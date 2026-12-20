@@ -300,6 +300,19 @@ TEST(DDTableTest, UnaryCacheDistributesAlignedPointers) {
   }
 }
 
+TEST(DDTableTest, CollectingOnlyMatrixNodesInvalidatesMatrixVectorProducts) {
+  auto package = value(Package::create(1));
+  const auto state = value(makeZeroState(1, *package));
+  const auto gate = value(package->makeDDFromMatrix({{1., 0.}, {0., -1.}}));
+  const auto& stats =
+      PackageInternals::matrixVectorMultiplication(*package).getStats();
+  EXPECT_EQ(package->multiply(gate, state), state);
+  ASSERT_GT(stats.numEntries, 0);
+  ASSERT_TRUE(package->garbageCollect(true));
+  EXPECT_EQ(stats.numEntries, 0);
+  package->decRef(state);
+}
+
 TEST(DDTableTest, AdaptiveMultiplicationCachePreservesStateAcrossCollection) {
   CVec input(8);
   for (size_t i = 0; i < input.size(); ++i) {

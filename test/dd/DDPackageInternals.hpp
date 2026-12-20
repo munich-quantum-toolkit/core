@@ -25,13 +25,13 @@ struct PackageInternals {
   static auto& mUniqueTable(Package& p) { return p.mUniqueTable; }
   static auto& cUniqueTable(Package& p) { return p.cUniqueTable; }
   static auto& mMemoryManager(Package& p) { return p.mMemoryManager; }
-  static auto& vectorAdd(Package& p) { return p.vectorAdd; }
-  static auto& matrixAdd(Package& p) { return p.matrixAdd; }
+  static auto& vectorAdd(Package& p) { return p.vectorTables.add; }
+  static auto& matrixAdd(Package& p) { return p.matrixTables.add; }
   static auto& matrixVectorMultiplication(Package& p) {
-    return p.matrixVectorMultiplication;
+    return p.vectorTables.multiply;
   }
   static auto& matrixMatrixMultiplication(Package& p) {
-    return p.matrixMatrixMultiplication;
+    return p.matrixTables.multiply;
   }
   static auto& vectorInnerProduct(Package& p) { return p.vectorInnerProduct; }
   static auto& matrixTrace(Package& p) { return p.matrixTrace; }

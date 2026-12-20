@@ -142,8 +142,8 @@ void Package::reset() {
   mUniqueTable.clear();
   cUniqueTable.clear();
   clearComputeTables();
-  vectorAddPolicy_ = {};
-  matrixAddPolicy_ = {};
+  vectorTables.addPolicy = {};
+  matrixTables.addPolicy = {};
   vRoots_.clear();
   mRoots_.clear();
 }
@@ -172,36 +172,17 @@ bool Package::garbageCollect(const bool force) {
   const bool invV = vUniqueTable.garbageCollect<vNode>(true) > 0;
   const bool invM = mUniqueTable.garbageCollect<mNode>(true) > 0;
 
-  // invalidate all compute tables involving vectors if any vector node has
-  // been collected
-  if (invV) {
-    conjugateVector.clear();
-    vectorAdd.clear();
-    vectorInnerProduct.clear();
-    vectorKronecker.clear();
-  }
-  // invalidate all compute tables involving matrices if any matrix node has
-  // been collected
-  if (invM) {
-    matrixAdd.clear();
-    conjugateMatrixTranspose.clear();
-    matrixKronecker.clear();
-    matrixTrace.clear();
-    matrixMatrixMultiplication.clear();
-  }
-  if (invV || invM) {
-    matrixVectorMultiplication.clear();
-  }
+  invalidateComputeTables(invV, invM);
 
   // Invalidate every affected cache before growth can allocate and fail.
-  const auto& stats = matrixVectorMultiplication.getStats();
+  const auto& stats = vectorTables.multiply.getStats();
   constexpr size_t limit = 1U << 20U;
   if (invV && stats.numBuckets < limit && stats.hits >= stats.numBuckets) {
     // Use live nodes to estimate the working-set size for bounded cache growth.
     const auto live = vUniqueTable.getNumEntries();
     const auto buckets = live > limit / 4U ? limit : std::bit_ceil(4U * live);
     if (buckets > stats.numBuckets) {
-      llvm::cantFail(matrixVectorMultiplication.resize(buckets));
+      llvm::cantFail(vectorTables.multiply.resize(buckets));
     }
   }
   return invC || invV || invM;
@@ -379,18 +360,23 @@ Expected<mEdge> Package::makeDDFromMatrix(const CMat& matrix) {
                             return matrix[row][col];
                           });
 }
-void Package::clearComputeTables() {
-  vectorAdd.clear();
-  matrixAdd.clear();
-  conjugateVector.clear();
-  conjugateMatrixTranspose.clear();
-  matrixMatrixMultiplication.clear();
-  matrixVectorMultiplication.clear();
-  vectorInnerProduct.clear();
-  vectorKronecker.clear();
-  matrixKronecker.clear();
-  matrixTrace.clear();
+
+void Package::invalidateComputeTables(const bool vectors, const bool matrices) {
+  if (vectors) {
+    vectorTables.clear();
+    vectorInnerProduct.clear();
+  } else if (matrices) {
+    // Matrix-vector multiplication depends on both node types.
+    vectorTables.multiply.clear();
+  }
+  if (matrices) {
+    matrixTables.clear();
+    matrixTrace.clear();
+  }
 }
+
+void Package::clearComputeTables() { invalidateComputeTables(true, true); }
+
 Error Package::sampleBasis(const vEdge& state, std::string& result,
                            std::mt19937_64& mt, fp epsilon) {
   if (auto error = checkMeasurementNormalization(state, epsilon)) {
@@ -686,9 +672,9 @@ vCachedEdge Package::project(const vEdge& state, mNode* projector,
     return vCachedEdge::zero();
   }
   assert(!state.isTerminal());
-  const auto key = matrixVectorMultiplication.hash(projector, state.p);
+  const auto key = vectorTables.multiply.hash(projector, state.p);
   if (const auto* cached =
-          matrixVectorMultiplication.lookupAt(key, projector, state.p);
+          vectorTables.multiply.lookupAt(key, projector, state.p);
       cached != nullptr) {
     return {cached->p, cached->w * static_cast<ComplexValue>(state.w)};
   }
@@ -704,24 +690,24 @@ vCachedEdge Package::project(const vEdge& state, mNode* projector,
     };
   }
   auto result = makeDDNode(state.p->v, edges);
-  matrixVectorMultiplication.insertAt(key, projector, state.p, result);
+  vectorTables.multiply.insertAt(key, projector, state.p, result);
   result.w = result.w * static_cast<ComplexValue>(state.w);
   return result;
 }
 
 vEdge Package::conjugate(const vEdge& a) {
-  const auto r = conjugateRec(*this, conjugateVector, a);
+  const auto r = conjugateRec(*this, vectorTables.adjoint, a);
   return {.p = r.p, .w = cn.lookup(r.w)};
 }
 
 mEdge Package::conjugateTranspose(const mEdge& a) {
-  return cn.lookup(conjugateRec(*this, conjugateMatrixTranspose, a));
+  return cn.lookup(conjugateRec(*this, matrixTables.adjoint, a));
 }
 
 template <class Node>
 CachedEdge<Node> Package::multiplyNodes(mNode* x, Node* y) {
   using ResultEdge = CachedEdge<Node>;
-  auto& computeTable = getMultiplicationComputeTable<Node>();
+  auto& computeTable = tables<Node>().multiply;
   const auto key = computeTable.hash(x, y);
   if (const auto* r = computeTable.lookupAt(key, x, y); r != nullptr) {
     return *r;

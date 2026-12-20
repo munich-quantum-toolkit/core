@@ -49,7 +49,6 @@
 #include <string>
 #include <system_error>
 #include <tuple>
-#include <type_traits>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -487,27 +486,6 @@ public:
   static constexpr size_t MULTIPLY_BUCKETS = 16384U;
   static constexpr size_t SMALL_BUCKETS = 4096U;
 
-private:
-  ///
-  /// Addition
-  ///
-  ComputeTable<vCachedEdge(vCachedEdge, vCachedEdge)> vectorAdd{ADD_BUCKETS};
-  ComputeTable<mCachedEdge(mCachedEdge, mCachedEdge)> matrixAdd{ADD_BUCKETS};
-
-  /// Get the compute table for addition operations.
-  ///
-  /// @tparam Node The type of the node.
-  /// @return A reference to the appropriate compute table for the given node
-  /// type.
-  template <class Node> [[nodiscard]] auto& getAddComputeTable() {
-    if constexpr (IsVector<Node>) {
-      return vectorAdd;
-    } else if constexpr (IsMatrix<Node>) {
-      return matrixAdd;
-    }
-  }
-
-public:
   /// Add two decision diagrams.
   ///
   /// @pre Two nonzero vectors must have the same number of qubits.
@@ -579,8 +557,8 @@ private:
     // above both roots even when the caller traversed a wider matrix.
     const auto var = std::max(x.isTerminal() ? Qubit{} : x.p->v,
                               y.isTerminal() ? Qubit{} : y.p->v);
-    auto& computeTable = getAddComputeTable<Node>();
-    auto& policy = IsVector<Node> ? vectorAddPolicy_ : matrixAddPolicy_;
+    auto& computeTable = tables<Node>().add;
+    auto& policy = tables<Node>().addPolicy;
     const bool cached = policy.caches(var);
     const auto key = cached ? computeTable.hash(left, right) : 0U;
     if (cached) {
@@ -644,11 +622,39 @@ private:
     uint32_t hits_ = 0;
     Qubit firstCachedLevel_ = 0;
   };
-  AdditionCachePolicy vectorAddPolicy_;
-  AdditionCachePolicy matrixAddPolicy_;
 
-  ComputeTable<vCachedEdge(vNode*)> conjugateVector{SMALL_BUCKETS};
-  ComputeTable<mCachedEdge(mNode*)> conjugateMatrixTranspose{SMALL_BUCKETS};
+  /// Caches returning a vector or matrix, with their local policy and offset.
+  template <class Node> struct ComputeTables {
+    using Result = CachedEdge<Node>;
+    ComputeTable<Result(Result, Result)> add{ADD_BUCKETS};
+    ComputeTable<Result(mNode*, Node*)> multiply{MULTIPLY_BUCKETS};
+    ComputeTable<Result(Node*)> adjoint{SMALL_BUCKETS};
+    ComputeTable<Result(Node*, Node*)> kronecker{SMALL_BUCKETS};
+    AdditionCachePolicy addPolicy;
+    size_t kroneckerShift = 0;
+
+    void clear() {
+      add.clear();
+      multiply.clear();
+      adjoint.clear();
+      kronecker.clear();
+    }
+  };
+  ComputeTables<vNode> vectorTables;
+  ComputeTables<mNode> matrixTables;
+  ComputeTable<vCachedEdge(vNode*, vNode*)> vectorInnerProduct{SMALL_BUCKETS};
+  ComputeTable<mCachedEdge(mNode*)> matrixTrace{SMALL_BUCKETS};
+
+  template <class Node> [[nodiscard]] ComputeTables<Node>& tables() {
+    if constexpr (IsVector<Node>) {
+      return vectorTables;
+    } else {
+      return matrixTables;
+    }
+  }
+
+  /// Invalidate cached results that depend on the collected node types.
+  void invalidateComputeTables(bool vectors, bool matrices);
 
 public:
   /// Conjugate a vector without changing its width.
@@ -657,30 +663,6 @@ public:
   /// Compute the conjugate transpose of a matrix.
   mEdge conjugateTranspose(const mEdge& a);
 
-private:
-  ///
-  /// Multiplication
-  ///
-  ComputeTable<vCachedEdge(mNode*, vNode*)> matrixVectorMultiplication{
-      MULTIPLY_BUCKETS};
-  ComputeTable<mCachedEdge(mNode*, mNode*)> matrixMatrixMultiplication{
-      MULTIPLY_BUCKETS};
-
-  /// Get the compute table for multiplication operations.
-  ///
-  /// @tparam RightOperandNode The type of the right operand node.
-  /// @return A reference to the appropriate compute table for the given node
-  /// type.
-  template <class RightOperandNode>
-  [[nodiscard]] auto& getMultiplicationComputeTable() {
-    if constexpr (std::is_same_v<RightOperandNode, vNode>) {
-      return matrixVectorMultiplication;
-    } else if constexpr (std::is_same_v<RightOperandNode, mNode>) {
-      return matrixMatrixMultiplication;
-    }
-  }
-
-public:
   /// Applies a matrix operation to a vector.
   ///
   /// The reference count of the input vector is decreased,
@@ -755,11 +737,6 @@ private:
 
   template <class Node> CachedEdge<Node> multiplyNodes(mNode* x, Node* y);
 
-  ///
-  /// Inner product, fidelity, expectation value
-  ///
-  ComputeTable<vCachedEdge(vNode*, vNode*)> vectorInnerProduct{SMALL_BUCKETS};
-
 public:
   /// Calculates the inner product of two vector decision diagrams.
   ///
@@ -829,24 +806,6 @@ public:
   /// Kronecker/tensor product
   ///
 
-private:
-  ComputeTable<vCachedEdge(vNode*, vNode*)> vectorKronecker{SMALL_BUCKETS};
-  ComputeTable<mCachedEdge(mNode*, mNode*)> matrixKronecker{SMALL_BUCKETS};
-
-  /// Get the compute table for Kronecker product operations.
-  ///
-  /// @tparam Node The type of the node.
-  /// @return A reference to the appropriate compute table for the given node
-  /// type.
-  template <class Node> [[nodiscard]] auto& getKroneckerComputeTable() {
-    if constexpr (IsVector<Node>) {
-      return vectorKronecker;
-    } else {
-      return matrixKronecker;
-    }
-  }
-
-public:
   /// Computes the Kronecker product of two decision diagrams.
   ///
   /// @tparam Node The type of the node.
@@ -883,20 +842,16 @@ public:
             "Kronecker product exceeds the package qubit capacity.");
       }
     }
-    auto& cachedShift =
-        IsVector<Node> ? vectorKroneckerShift_ : matrixKroneckerShift_;
-    if (cachedShift != shift) {
-      getKroneckerComputeTable<Node>().clear();
-      cachedShift = shift;
+    auto& cache = tables<Node>();
+    if (cache.kroneckerShift != shift) {
+      cache.kronecker.clear();
+      cache.kroneckerShift = shift;
     }
     const auto e = kronecker2(x, y, shift);
     return cn.lookup(e);
   }
 
 private:
-  size_t vectorKroneckerShift_ = 0;
-  size_t matrixKroneckerShift_ = 0;
-
   /// Internal function to compute the Kronecker product of two decision
   /// diagrams.
   ///
@@ -926,7 +881,7 @@ private:
     }
 
     // check if we already computed the product before and return the result
-    auto& computeTable = getKroneckerComputeTable<Node>();
+    auto& computeTable = tables<Node>().kronecker;
     const auto key = computeTable.hash(x.p, y.p);
     if (const auto* r = computeTable.lookupAt(key, x.p, y.p); r != nullptr) {
       return {r->p, r->w * rWeight};
@@ -946,7 +901,6 @@ private:
   ///
   /// (Partial) trace
   ///
-  ComputeTable<mCachedEdge(mNode*)> matrixTrace{SMALL_BUCKETS};
 
 public:
   /// Computes the partial trace of a matrix decision diagram.
