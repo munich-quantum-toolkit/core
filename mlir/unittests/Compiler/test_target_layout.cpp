@@ -57,6 +57,8 @@
 #include "mlir/IR/Value.h"
 #include "mlir/IR/Verifier.h"
 #include "mlir/Parser/Parser.h"
+#include "mlir/Pass/Pass.h"
+#include "mlir/Pass/PassInstrumentation.h"
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Pass/PassRegistry.h"
 #include "mlir/Support/LLVM.h"
@@ -127,11 +129,28 @@ TEST_F(CompilerPipelineTest, TargetPipelineForwardsMappingControls) {
                .searchMemoryLimit = 1024,
            },
        }) {
-    OpPassManager pm("builtin.module");
-    populateTargetCompilationPipeline(pm, environment, options);
-    std::string pipeline;
-    llvm::raw_string_ostream stream(pipeline);
-    pm.printAsTextualPipeline(stream);
+    auto qc = QCProgram::fromOpenQASMString(
+        R"(OPENQASM 3; include "stdgates.inc"; qubit[2] q; cx q[0], q[1];)");
+    MQT_ASSERT_SUCCESS(qc);
+    auto input = std::move(*qc).intoQCO();
+    ASSERT_TRUE(succeeded(input));
+    auto moduleOp = input->module();
+    attachTargetEnvironment(moduleOp, environment);
+    struct ObserveMapping final : PassInstrumentation {
+      std::string pipeline;
+      void runBeforePass(Pass* pass, Operation*) override {
+        if (pass->getArgument() == "place-and-route") {
+          llvm::raw_string_ostream stream(pipeline);
+          pass->printAsTextualPipeline(stream);
+        }
+      }
+    };
+    PassManager pm(moduleOp.getContext());
+    auto observer = std::make_unique<ObserveMapping>();
+    const auto& pipeline = observer->pipeline;
+    pm.addInstrumentation(std::move(observer));
+    pm.addPass(createCompileForTargetPass(options));
+    ASSERT_TRUE(succeeded(pm.run(moduleOp)));
     EXPECT_NE(
         pipeline.find("ntrials=" + std::to_string(options.trials.value_or(
                                        qco::MappingPassOptions{}.ntrials))),
@@ -191,31 +210,20 @@ c = measure q;
   for (const auto seed : {7ULL, 99ULL}) {
     SCOPED_TRACE(seed);
     const CompilationOptions options{.seed = seed, .mapping = {.trials = 2}};
-    for (const bool lowLevel : {false, true}) {
-      SCOPED_TRACE(lowLevel);
-      // Only compileForTarget compares a second CNOT-phase candidate.
-      // Compare equal seeds within each pipeline.
-      const auto compile = [&](QCOProgram& program) {
-        if (!lowLevel) {
-          return program.compileForTarget(environment, options);
-        }
-        auto moduleOp = program.module();
-        PassManager pm(moduleOp.getContext());
-        populateTargetCompilationPipeline(pm, environment, options.mapping);
-        return runWithCompilationOptions(pm, moduleOp, options);
-      };
-      auto expected = input->copy();
-      ASSERT_TRUE(succeeded(compile(expected)));
-      auto program = input->copy();
-      auto moduleOp = program.module();
-      const auto previousSeed =
-          Builder(moduleOp.getContext()).getI64IntegerAttr(99);
-      moduleOp->setAttr(COMPILATION_SEED_ATTR, previousSeed);
-      ASSERT_TRUE(succeeded(compile(program)));
-      EXPECT_EQ(moduleOp->getAttr(COMPILATION_SEED_ATTR), previousSeed);
-      moduleOp->removeAttr(COMPILATION_SEED_ATTR);
-      EXPECT_EQ(program.str(), expected.str());
-    }
+    auto expected = input->copy();
+    ASSERT_TRUE(succeeded(expected.compileForTarget(environment, options)));
+    auto program = input->copy();
+    auto moduleOp = program.module();
+    const auto previousSeed =
+        Builder(moduleOp.getContext()).getI64IntegerAttr(99);
+    moduleOp->setAttr(COMPILATION_SEED_ATTR, previousSeed);
+    attachTargetEnvironment(moduleOp, environment);
+    PassManager pm(moduleOp.getContext());
+    pm.addPass(createCompileForTargetPass(options.mapping));
+    ASSERT_TRUE(succeeded(runWithCompilationOptions(pm, moduleOp, options)));
+    EXPECT_EQ(moduleOp->getAttr(COMPILATION_SEED_ATTR), previousSeed);
+    moduleOp->removeAttr(COMPILATION_SEED_ATTR);
+    EXPECT_EQ(program.str(), expected.str());
   }
 }
 
@@ -456,7 +464,8 @@ TEST_F(CompilerPipelineTest, ChoosesCNOTPhaseNetworkAfterNativeLowering) {
     // Force both alternatives through the single-path lowering recipe.
     for (auto* program : {&ordinary, &candidate}) {
       PassManager pm(program->module().getContext());
-      populateTargetCompilationPipeline(pm, environment, options.mapping);
+      attachTargetEnvironment(program->module(), environment);
+      pm.addPass(createLowerForTargetPass(options.mapping));
       ASSERT_TRUE(
           succeeded(runWithCompilationOptions(pm, program->module(), options)));
     }
@@ -1673,9 +1682,10 @@ TEST_F(CompilerPipelineTest, CliffordSynthesisRespectsTerminalReadout) {
     MQT_ASSERT_SUCCESS(program);
     auto moduleOp = program->module();
     const TargetEnvironment environment(target, makePayloadSpecification());
-    PassManager pm(moduleOp.getContext());
     const CompilationOptions options{.seed = 42, .mapping = {.trials = 8}};
-    populateTargetCompilationPipeline(pm, environment, options.mapping);
+    attachTargetEnvironment(moduleOp, environment);
+    PassManager pm(moduleOp.getContext());
+    pm.addPass(createLowerForTargetPass(options.mapping));
     ASSERT_TRUE(succeeded(runWithCompilationOptions(pm, moduleOp, options)));
     if (!restricted) {
       EXPECT_LE(program->numTwoQubitGates(), 3U);

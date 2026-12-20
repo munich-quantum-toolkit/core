@@ -4310,8 +4310,9 @@ TEST_F(MappingPassFixture, RetainBestRefinementPlacement) {
         COMPILATION_SEED_ATTR,
         IntegerAttr::get(IntegerType::get(context.get(), 64), 42));
     PassManager pm(context.get());
-    populateTargetCompilationPipeline(
-        pm, environment, MappingOptions{.trials = 1, .iterations = rounds});
+    attachTargetEnvironment(*module, environment);
+    pm.addPass(createCompileForTargetPass(
+        MappingOptions{.trials = 1, .iterations = rounds}));
     ASSERT_TRUE(succeeded(pm.run(*module)));
     ASSERT_TRUE(succeeded(verify(*module)));
     ASSERT_TRUE(succeeded(verifyLinearity(*module)));
