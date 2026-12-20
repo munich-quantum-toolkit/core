@@ -20,7 +20,6 @@
 #include "dd/WorkerBudget.hpp"
 #include "mqt/Conversion/QCOToZX/QCOToZX.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
-#include "mqt/Dialect/MQT/IR/QubitLayout.h"
 #include "mqt/Dialect/MQT/Utils/DenseUnitary.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
@@ -118,31 +117,6 @@ static LogicalResult checkOutputs(func::FuncOp func,
 }
 
 constexpr size_t MIN_PARALLEL_GATES = 64;
-
-// A straight-line circuit contributes at most one gate per unitary.
-// Calls, control flow and layout permutations can expand during the walk.
-static bool mayRunInParallel(func::FuncOp left, func::FuncOp right) {
-  size_t count = 0;
-  for (auto func : {left, right}) {
-    if (func.isDeclaration() ||
-        func->getParentOfType<ModuleOp>()->hasAttr(mqt::kLayoutAttr)) {
-      return true;
-    }
-    for (auto& op : func.front()) {
-      if (isa<CallOp, func::CallOp>(op)) {
-        return true;
-      }
-      if (isa<UnitaryOpInterface>(op)) {
-        if (++count == MIN_PARALLEL_GATES) {
-          return true;
-        }
-      } else if (op.getNumRegions() != 0) {
-        return true;
-      }
-    }
-  }
-  return false;
-}
 
 namespace {
 // A recorded gate owns a DD root and a place on each wire it touches.
@@ -288,16 +262,6 @@ struct Comparison {
   FailureOr<VerificationResult> unfinished =
       VerificationResult{Verdict::Unsupported};
   double uncertainty = 0.;
-  std::unique_ptr<Checker> helper = nullptr;
-  size_t workers = 0;
-
-  void releaseHelper() {
-    if (workers == 2) {
-      helper.reset();
-      workerBudget().release(1);
-      workers = 1;
-    }
-  }
 
   LogicalResult interrupt() {
     unfinished = VerificationResult{Verdict::Inconclusive};
@@ -305,7 +269,7 @@ struct Comparison {
   }
 
   LogicalResult prepare(Circuit& circuit, func::FuncOp func,
-                        const DDArgumentBindings& bindings, func::FuncOp peer) {
+                        const DDArgumentBindings& bindings) {
     SmallVector<dd::Qubit> logical;
     SmallVector<dd::Qubit> destination;
     auto& package = circuit.package;
@@ -313,18 +277,14 @@ struct Comparison {
     const bool alternating = options.method == Method::Alternating;
     const bool automatic = options.method == Method::Auto && !readout;
     bool sampling = false;
-    Circuit* other = nullptr;
-    const auto apply = [&](DDGate gate) {
-      return succeeded(circuit.apply(gate, func)) &&
-             (!other || succeeded(other->apply(gate, func)));
-    };
     const auto permute = [&]() -> LogicalResult {
       // Fix one destination per swap, including any workspace moved by routing.
       for (size_t i = 0; i < destination.size(); ++i) {
         while (destination[i] != i) {
           const auto j = destination[i];
           const std::array pair{static_cast<dd::Qubit>(i), j};
-          if (options.limits.stop.stop_requested() || !apply(swapGate(pair))) {
+          if (options.limits.stop.stop_requested() ||
+              failed(circuit.apply(swapGate(pair), func))) {
             return interrupt();
           }
           std::swap(destination[i], destination[j]);
@@ -344,8 +304,7 @@ struct Comparison {
       if (inputs && *inputs != layout->numInputs) {
         return func.emitError("different numbers of program inputs");
       }
-      const bool first = !inputs;
-      if (first) {
+      if (!inputs) {
         inputs = layout->numInputs;
         zero.resize(*inputs);
         if (failed(markZeroInputs(func, options.zeroInputs, zero))) {
@@ -366,31 +325,6 @@ struct Comparison {
               "this verification method cannot check clean workspace");
         }
         circuit.pending.resize(width);
-      }
-      // Below seven wires the extra package and thread rarely pay off.
-      // Resolve gates once on the caller, even for single-threaded MLIR
-      // contexts. Only the independent DD calculations run concurrently.
-      if (first && useMiter && options.workers > 1 && width >= 7 &&
-          (zero.any() || options.maxSimulationSamples != 0) &&
-          mayRunInParallel(func, peer)) {
-        workers = workerBudget().reserve(2, workers);
-        if (workers == 2) {
-          auto second =
-              dd::Package::create(width, {
-                                             .exactMatrixWeights = true,
-                                             .compactMatrixAddition = true,
-                                         });
-          if (!second) {
-            func.emitError(llvm::toString(second.takeError()));
-            return interrupt();
-          }
-          helper = std::make_unique<Checker>(std::move(*second));
-        }
-      }
-      if (helper && useMiter) {
-        other = first ? &helper->left : &helper->right;
-        other->pending.resize(width);
-        other->initialize(width, zero, true);
       }
       if (width > package.qubits()) {
         if (auto error = package.resize(width)) {
@@ -445,7 +379,7 @@ struct Comparison {
       const auto controls = llvm::map_to_vector(gate.controls, remap);
       gate.targets = targets;
       gate.controls = controls;
-      if (!apply(gate)) {
+      if (failed(circuit.apply(gate, func))) {
         return interrupt();
       }
       return success();
@@ -950,16 +884,19 @@ static auto outcomeLabels(const Circuit& a, const Circuit& b) {
   return labels;
 }
 
-// Insert identity levels for the labels, then select the rows of A P
-// matching each joint outcome y. The Gram matrix stores all effects
-// P A† Π_y A P as diagonal blocks without enumerating outcomes.
-static LogicalResult stackEffects(Circuit& circuit, ArrayRef<dd::Qubit> data,
-                                  ArrayRef<std::pair<unsigned, size_t>> labels,
-                                  const std::stop_token& stop) {
-  auto& package = circuit.package;
+namespace {
+// Rebuild a matrix in a new package or insert identity levels for labels.
+struct MatrixCopy {
+  dd::Package& package;
+  const std::stop_token& stop;
+  ArrayRef<dd::Qubit> data;
   DenseMap<dd::mNode*, dd::mCachedEdge> cache;
-  const auto lift = [&](const auto& self,
-                        dd::MatrixDD edge) -> dd::mCachedEdge {
+
+  MatrixCopy(dd::Package& dd, const std::stop_token& token,
+             ArrayRef<dd::Qubit> labels = {})
+      : package(dd), stop(token), data(labels) {}
+
+  dd::mCachedEdge operator()(dd::MatrixDD edge) {
     const auto w = static_cast<dd::ComplexValue>(edge.w);
     if (edge.isTerminal() || stop.stop_requested()) {
       return dd::mCachedEdge::terminal(w);
@@ -969,12 +906,41 @@ static LogicalResult stackEffects(Circuit& circuit, ArrayRef<dd::Qubit> data,
     }
     std::array<dd::mCachedEdge, dd::NEDGE> children;
     llvm::transform(edge.p->e, children.begin(),
-                    [&](auto child) { return self(self, child); });
-    const auto block = package.makeDDNode(data[edge.p->v], children);
+                    [&](auto child) { return (*this)(child); });
+    const auto slot = data.empty() ? edge.p->v : data[edge.p->v];
+    const auto block = package.makeDDNode(slot, children);
     cache.try_emplace(edge.p, block);
     return {block.p, block.w * w};
-  };
-  auto lifted = package.cn.lookup(lift(lift, circuit.root));
+  }
+
+  LogicalResult copyGates(const Circuit& source, Circuit& dest,
+                          const llvm::SmallBitVector& fixed) {
+    dest.initialize(package.qubits(), fixed, true);
+    dest.scale = source.scale;
+    dest.pending.resize(source.pending.size());
+    dest.gates.reserve(source.gates.size());
+    for (const auto& gate : source.gates) {
+      if (stop.stop_requested()) {
+        return failure();
+      }
+      const auto matrix = package.cn.lookup((*this)(gate.matrix));
+      dest.gates.emplace_back(matrix, gate.wires);
+      package.incRef(matrix);
+    }
+    return success();
+  }
+};
+} // namespace
+
+// Insert identity levels for the labels, then select the rows of A P
+// matching each joint outcome y. The Gram matrix stores all effects
+// P A† Π_y A P as diagonal blocks without enumerating outcomes.
+static LogicalResult stackEffects(Circuit& circuit, ArrayRef<dd::Qubit> data,
+                                  ArrayRef<std::pair<unsigned, size_t>> labels,
+                                  const std::stop_token& stop) {
+  auto& package = circuit.package;
+  MatrixCopy transfer{package, stop, data};
+  auto lifted = package.cn.lookup(transfer(circuit.root));
   const auto zero = dd::MatrixDD::zero();
   auto guard = dd::MatrixDD::one();
   for (const auto& [level, index] : labels) {
@@ -1591,14 +1557,12 @@ FailureOr<VerificationResult> verify(func::FuncOp left, func::FuncOp right,
                     lhs == rhs ? leftOrigins : rightOrigins);
   }
   Comparison comparison{options, {}, {}};
-  comparison.workers = workerBudget().reserve(1, 0, options.limits.stop);
-  if (comparison.workers == 0) {
+  auto workers = workerBudget().reserve(1, 0, options.limits.stop);
+  if (workers == 0) {
     return VerificationResult{Verdict::Inconclusive};
   }
-  const auto release = llvm::scope_exit([&] {
-    comparison.releaseHelper();
-    workerBudget().release(1);
-  });
+  const auto release =
+      llvm::scope_exit([&] { workerBudget().release(workers); });
   if (options.limits.stop.stop_requested()) {
     return VerificationResult{Verdict::Inconclusive};
   }
@@ -1610,8 +1574,8 @@ FailureOr<VerificationResult> verify(func::FuncOp left, func::FuncOp right,
   Checker checker{std::move(*package)};
   auto& a = checker.left;
   auto& b = checker.right;
-  if (failed(comparison.prepare(a, left, leftBindings, right)) ||
-      failed(comparison.prepare(b, right, rightBindings, left))) {
+  if (failed(comparison.prepare(a, left, leftBindings)) ||
+      failed(comparison.prepare(b, right, rightBindings))) {
     return comparison.unfinished;
   }
   if (options.relation == Relation::TerminalProbabilities) {
@@ -1626,18 +1590,37 @@ FailureOr<VerificationResult> verify(func::FuncOp left, func::FuncOp right,
   if (options.method != Method::Auto) {
     return run(checker, options.method, comparison);
   }
-  // Even a wide circuit may need only a handful of DD operations.
-  if (!useMiter || !comparison.helper ||
-      a.gates.size() + b.gates.size() < MIN_PARALLEL_GATES) {
-    comparison.releaseHelper();
-    if (!useMiter) {
-      // Full construction uses neither adjoints nor prefix/suffix cancellation.
-      comparison.uncertainty = 0.;
-    }
-    return run(checker, useMiter ? Method::Alternating : Method::Construction,
-               comparison);
+  if (!useMiter) {
+    // Full construction uses neither adjoints nor prefix/suffix cancellation.
+    comparison.uncertainty = 0.;
+    return run(checker, Method::Construction, comparison);
   }
-
+  // Reserve a second worker only if enough gates survive cancellation.
+  const auto width = checker.package->qubits();
+  if (options.workers > 1 && width >= 7 &&
+      (comparison.zero.any() || options.maxSimulationSamples != 0) &&
+      a.gates.size() + b.gates.size() >= MIN_PARALLEL_GATES) {
+    workers = workerBudget().reserve(2, workers);
+  }
+  if (workers == 1) {
+    return run(checker, Method::Alternating, comparison);
+  }
+  auto copy = dd::Package::create(
+      width, {.exactMatrixWeights = true, .compactMatrixAddition = true});
+  if (!copy) {
+    left.emitError(llvm::toString(copy.takeError()));
+    return VerificationResult{Verdict::Inconclusive};
+  }
+  Checker helper{std::move(*copy)};
+  // Copy only the surviving gates. Product witnesses must still start at
+  // the original inputs, so keep any common prefix for the helper.
+  {
+    MatrixCopy transfer{*helper.package, options.limits.stop};
+    if (failed(transfer.copyGates(a, helper.left, comparison.zero)) ||
+        failed(transfer.copyGates(b, helper.right, comparison.zero))) {
+      return VerificationResult{Verdict::Inconclusive};
+    }
+  }
   std::stop_source stop;
   std::stop_callback forward(options.limits.stop, [&] { stop.request_stop(); });
   auto local = options;
@@ -1654,8 +1637,7 @@ FailureOr<VerificationResult> verify(func::FuncOp left, func::FuncOp right,
     if (method == Method::Construction) {
       result = simulate(worker.left, worker.right, state, true);
       // Keep the bound for a discarded suffix, drop probe compression error.
-      state.uncertainty =
-          local.maxSimulationSamples == 0 ? 0. : comparison.uncertainty;
+      state.uncertainty = comparison.uncertainty;
     }
     if (!decisive(result) && !stop.stop_requested()) {
       result = run(worker, method, state);
@@ -1668,8 +1650,8 @@ FailureOr<VerificationResult> verify(func::FuncOp left, func::FuncOp right,
   // With fixed inputs, construction only needs the selected columns.
   const auto second =
       comparison.zero.any() ? Method::Construction : Method::Simulation;
-  auto task = std::async(std::launch::async,
-                         [&] { return check(*comparison.helper, second); });
+  auto task =
+      std::async(std::launch::async, [&] { return check(helper, second); });
   auto result = check(checker, Method::Alternating);
   auto other = task.get();
   if (decisive(other)) {
