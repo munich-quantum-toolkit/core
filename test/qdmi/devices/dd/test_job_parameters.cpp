@@ -66,14 +66,22 @@ TEST(JobParameters, SetAndQueryBasics) {
           j.job, QDMI_DEVICE_JOB_PROPERTY_QUEUEPOSITION, 0, nullptr, nullptr),
       QDMI_ERROR_NOTSUPPORTED);
 
-  ASSERT_EQ(MQT_DDSIM_QDMI_device_job_query_property(
-                j.job, QDMI_DEVICE_JOB_PROPERTY_ID, 0, nullptr, &size),
-            QDMI_SUCCESS);
-  ASSERT_GT(size, 1U);
-  std::string id(size - 1, '\0');
-  EXPECT_EQ(MQT_DDSIM_QDMI_device_job_query_property(
-                j.job, QDMI_DEVICE_JOB_PROPERTY_ID, size, id.data(), nullptr),
-            QDMI_SUCCESS);
+  const auto jobId = [](MQT_DDSIM_QDMI_Device_Job job) {
+    size_t bytes = 0;
+    EXPECT_EQ(MQT_DDSIM_QDMI_device_job_query_property(
+                  job, QDMI_DEVICE_JOB_PROPERTY_ID, 0, nullptr, &bytes),
+              QDMI_SUCCESS);
+    EXPECT_GT(bytes, 1U);
+    std::string id(bytes, '\0');
+    EXPECT_EQ(MQT_DDSIM_QDMI_device_job_query_property(
+                  job, QDMI_DEVICE_JOB_PROPERTY_ID, bytes, id.data(), nullptr),
+              QDMI_SUCCESS);
+    return id;
+  };
+  const auto id = jobId(j.job);
+  const qdmi_test::JobGuard other{s.session};
+  EXPECT_NE(id, jobId(other.job));
+  EXPECT_EQ(id, jobId(j.job));
 
   EXPECT_EQ(MQT_DDSIM_QDMI_device_job_get_program(j.job, 0, 0, nullptr, &size),
             QDMI_SUCCESS);

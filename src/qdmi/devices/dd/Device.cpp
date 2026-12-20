@@ -56,11 +56,13 @@
 #include <new>
 #include <numeric>
 #include <optional>
+#include <random>
 #include <ranges>
 #include <span>
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -218,6 +220,7 @@ struct Execution {
 
 namespace {
 struct Executor {
+  std::atomic<size_t> runningPrograms{0};
   ::dd::WorkerBudget budget;
   WorkerPool workers;
   llvm::DefaultThreadPool threads{llvm::heavyweight_hardware_concurrency(
@@ -230,76 +233,6 @@ Executor& executor() {
   return instance;
 }
 } // namespace
-} // namespace qdmi::dd
-
-namespace qdmi::dd {
-Device::Device() : name_("MQT Core DDSIM QDMI Device") {}
-auto Device::sessionAlloc(MQT_DDSIM_QDMI_Device_Session* session)
-    -> QDMI_STATUS {
-  if (session == nullptr) {
-    return QDMI_ERROR_INVALIDARGUMENT;
-  }
-  *session = nullptr;
-  auto uniqueSession = std::make_unique<MQT_DDSIM_QDMI_Device_Session_impl_d>();
-  const std::scoped_lock<std::mutex> lock(sessionsMutex_);
-  sessions_.push_back(uniqueSession.get());
-  *session = uniqueSession.release();
-  return QDMI_SUCCESS;
-}
-auto Device::sessionFree(MQT_DDSIM_QDMI_Device_Session session) -> void {
-  if (session != nullptr) {
-    std::unique_lock lock(sessionsMutex_);
-    const std::unique_ptr<MQT_DDSIM_QDMI_Device_Session_impl_d> removed(
-        sessions_.remove(*session));
-    lock.unlock(); // Job destruction can wait for running programs.
-  }
-}
-auto Device::queryProperty(const QDMI_Device_Property prop, const size_t size,
-                           void* value, size_t* sizeRet) const -> QDMI_STATUS {
-  if ((value != nullptr && size == 0) ||
-      QDMI_IS_INVALID_ENUM_VALUE(prop, QDMI_DEVICE_PROPERTY)) {
-    return QDMI_ERROR_INVALIDARGUMENT;
-  }
-  switch (prop) {
-  case QDMI_DEVICE_PROPERTY_NAME:
-    return writeString(name_, size, value, sizeRet);
-  case QDMI_DEVICE_PROPERTY_VERSION:
-    // NOLINTNEXTLINE(misc-include-cleaner)
-    return writeString(MQT_CORE_VERSION, size, value, sizeRet);
-  case QDMI_DEVICE_PROPERTY_LIBRARYVERSION:
-    // NOLINTNEXTLINE(misc-include-cleaner)
-    return writeString(QDMI_VERSION, size, value, sizeRet);
-  case QDMI_DEVICE_PROPERTY_STATUS:
-    return writeValue(runningJobs_.load() == 0 ? QDMI_DEVICE_STATUS_IDLE
-                                               : QDMI_DEVICE_STATUS_BUSY,
-                      size, value, sizeRet);
-  case QDMI_DEVICE_PROPERTY_LENGTHUNIT:
-    return writeString("um", size, value, sizeRet);
-  case QDMI_DEVICE_PROPERTY_DURATIONUNIT:
-    return writeString("ns", size, value, sizeRet);
-  case QDMI_DEVICE_PROPERTY_LENGTHSCALEFACTOR:
-  case QDMI_DEVICE_PROPERTY_DURATIONSCALEFACTOR:
-    return writeValue(1.0, size, value, sizeRet);
-  case QDMI_DEVICE_PROPERTY_ISFULLYCONNECTED:
-    return writeValue(true, size, value, sizeRet);
-  case QDMI_DEVICE_PROPERTY_CUSTOM3:
-    return writeString(
-        R"({"schema":"mqt.payload-capabilities.v1","capabilities":[{"id":"forward-branching"},{"id":"counted-iteration"},{"id":"conditional-loop"},{"id":"multiway-branching"},{"id":"classical-assignment"},{"id":"qir.dynamic-qubit-management"},{"id":"qir.dynamic-result-management"},{"id":"qir.writable-results"},{"id":"qir.arrays"},{"id":"qir.ir-functions"},{"id":"qir.multiple-return-points"},{"id":"qir.int-computations"},{"id":"qir.float-computations"}]})",
-        size, value, sizeRet);
-  case QDMI_DEVICE_PROPERTY_SUPPORTEDPROGRAMFORMATS:
-    return writeList(SUPPORTED_PROGRAM_FORMATS, size, value, sizeRet);
-  default:
-    return QDMI_ERROR_NOTSUPPORTED;
-  }
-}
-
-auto Device::generateUniqueID() -> int {
-  const std::scoped_lock<std::mutex> lock(rngMutex_);
-  return dis_(rng_);
-}
-auto Device::increaseRunningJobs() -> void { ++runningJobs_; }
-auto Device::decreaseRunningJobs() -> void { --runningJobs_; }
-
 } // namespace qdmi::dd
 
 MQT_DDSIM_QDMI_Device_Session_impl_d::MQT_DDSIM_QDMI_Device_Session_impl_d()
@@ -398,8 +331,37 @@ auto MQT_DDSIM_QDMI_Device_Session_impl_d::queryDeviceProperty(
         });
   case QDMI_DEVICE_PROPERTY_OPERATIONS:
     return qdmi::writeList(operations_, size, value, sizeRet);
+  case QDMI_DEVICE_PROPERTY_NAME:
+    return qdmi::writeString("MQT Core DDSIM QDMI Device", size, value,
+                             sizeRet);
+  case QDMI_DEVICE_PROPERTY_VERSION:
+    // NOLINTNEXTLINE(misc-include-cleaner)
+    return qdmi::writeString(MQT_CORE_VERSION, size, value, sizeRet);
+  case QDMI_DEVICE_PROPERTY_LIBRARYVERSION:
+    // NOLINTNEXTLINE(misc-include-cleaner)
+    return qdmi::writeString(QDMI_VERSION, size, value, sizeRet);
+  case QDMI_DEVICE_PROPERTY_STATUS:
+    return qdmi::writeValue(qdmi::dd::executor().runningPrograms.load() == 0
+                                ? QDMI_DEVICE_STATUS_IDLE
+                                : QDMI_DEVICE_STATUS_BUSY,
+                            size, value, sizeRet);
+  case QDMI_DEVICE_PROPERTY_LENGTHUNIT:
+    return qdmi::writeString("um", size, value, sizeRet);
+  case QDMI_DEVICE_PROPERTY_DURATIONUNIT:
+    return qdmi::writeString("ns", size, value, sizeRet);
+  case QDMI_DEVICE_PROPERTY_LENGTHSCALEFACTOR:
+  case QDMI_DEVICE_PROPERTY_DURATIONSCALEFACTOR:
+    return qdmi::writeValue(1.0, size, value, sizeRet);
+  case QDMI_DEVICE_PROPERTY_ISFULLYCONNECTED:
+    return qdmi::writeValue(true, size, value, sizeRet);
+  case QDMI_DEVICE_PROPERTY_CUSTOM3:
+    return qdmi::writeString(
+        R"({"schema":"mqt.payload-capabilities.v1","capabilities":[{"id":"forward-branching"},{"id":"counted-iteration"},{"id":"conditional-loop"},{"id":"multiway-branching"},{"id":"classical-assignment"},{"id":"qir.dynamic-qubit-management"},{"id":"qir.dynamic-result-management"},{"id":"qir.writable-results"},{"id":"qir.arrays"},{"id":"qir.ir-functions"},{"id":"qir.multiple-return-points"},{"id":"qir.int-computations"},{"id":"qir.float-computations"}]})",
+        size, value, sizeRet);
+  case QDMI_DEVICE_PROPERTY_SUPPORTEDPROGRAMFORMATS:
+    return qdmi::writeList(SUPPORTED_PROGRAM_FORMATS, size, value, sizeRet);
   default:
-    return qdmi::dd::Device::get().queryProperty(prop, size, value, sizeRet);
+    return QDMI_ERROR_NOTSUPPORTED;
   }
 }
 auto MQT_DDSIM_QDMI_Device_Session_impl_d::querySiteProperty(
@@ -470,8 +432,14 @@ auto MQT_DDSIM_QDMI_Device_Session_impl_d::queryOperationProperty(
 }
 MQT_DDSIM_QDMI_Device_Job_impl_d::MQT_DDSIM_QDMI_Device_Job_impl_d(
     MQT_DDSIM_QDMI_Device_Session_impl_d* session)
-    : session_(session), id_(qdmi::dd::Device::get().generateUniqueID()),
-      execution_(std::make_shared<qdmi::dd::Execution>()) {}
+    : session_(session), execution_(std::make_shared<qdmi::dd::Execution>()) {
+  // Start at a random offset across processes and never redraw a live ID.
+  static std::atomic<uint64_t> nextId{[] {
+    std::random_device random;
+    return std::uniform_int_distribution<uint64_t>{}(random);
+  }()};
+  id_ = nextId++;
+}
 MQT_DDSIM_QDMI_Device_Job_impl_d::~MQT_DDSIM_QDMI_Device_Job_impl_d() {
   std::ignore = wait(0);
 }
@@ -727,8 +695,7 @@ auto MQT_DDSIM_QDMI_Device_Job_impl_d::submit() -> QDMI_STATUS {
           program.status = QDMI_JOB_STATUS_RUNNING;
           execution->status = QDMI_JOB_STATUS_RUNNING;
         }
-        auto& device = qdmi::dd::Device::get();
-        device.increaseRunningJobs();
+        ++executor.runningPrograms;
         bool reusable = false;
         std::unique_ptr<qdmi::dd::ProgramResult> result;
         const llvm::scope_exit completed([&] {
@@ -748,7 +715,7 @@ auto MQT_DDSIM_QDMI_Device_Job_impl_d::submit() -> QDMI_STATUS {
                                        error.what());
             }
           }
-          device.decreaseRunningJobs();
+          --executor.runningPrograms;
           const std::scoped_lock guard(execution->mutex);
           auto& program = execution->programs[index];
           if (program.cancelRequested) {
@@ -1172,7 +1139,6 @@ auto MQT_DDSIM_QDMI_Device_Job_impl_d::getResults(size_t programIndex,
 // NOLINTBEGIN(readability-identifier-naming)
 int MQT_DDSIM_QDMI_device_initialize() {
   return guardDeviceCall([] {
-    std::ignore = qdmi::dd::Device::get();
     qdmi::dd::executor().workers.initialize();
     return QDMI_SUCCESS;
   });
@@ -1187,8 +1153,15 @@ int MQT_DDSIM_QDMI_device_finalize() {
 
 int MQT_DDSIM_QDMI_device_session_alloc(
     MQT_DDSIM_QDMI_Device_Session* session) {
-  return guardDeviceCall(
-      [&] { return qdmi::dd::Device::get().sessionAlloc(session); });
+  if (session == nullptr) {
+    return QDMI_ERROR_INVALIDARGUMENT;
+  }
+  *session = nullptr;
+  return guardDeviceCall([&] {
+    *session =
+        std::make_unique<MQT_DDSIM_QDMI_Device_Session_impl_d>().release();
+    return QDMI_SUCCESS;
+  });
 }
 
 int MQT_DDSIM_QDMI_device_session_init(MQT_DDSIM_QDMI_Device_Session session) {
@@ -1199,7 +1172,8 @@ int MQT_DDSIM_QDMI_device_session_init(MQT_DDSIM_QDMI_Device_Session session) {
 }
 
 void MQT_DDSIM_QDMI_device_session_free(MQT_DDSIM_QDMI_Device_Session session) {
-  qdmi::dd::Device::get().sessionFree(session);
+  // NOLINTNEXTLINE(cppcoreguidelines-owning-memory)
+  delete session;
 }
 
 int MQT_DDSIM_QDMI_device_session_set_parameter(
@@ -1323,7 +1297,9 @@ int MQT_DDSIM_QDMI_device_session_query_device_property(
   if (session == nullptr) {
     return QDMI_ERROR_INVALIDARGUMENT;
   }
-  return session->queryDeviceProperty(prop, size, value, size_ret);
+  return guardDeviceCall([&] {
+    return session->queryDeviceProperty(prop, size, value, size_ret);
+  });
 }
 
 int MQT_DDSIM_QDMI_device_session_query_site_property(
