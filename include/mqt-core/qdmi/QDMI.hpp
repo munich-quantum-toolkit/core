@@ -458,24 +458,11 @@ public:
   /// @see QDMI_DEVICE_PROPERTY_SITES
   [[nodiscard]] llvm::Expected<std::vector<Site>> getSites() const;
 
-  /// Returns the list of regular sites (without zone sites) available
-  /// on the device.
-  ///
-  /// Filters all sites and only returns regular sites, i.e., where
-  /// `isZone()` yields `false`. These represent actual potential physical
-  /// qubit locations on the device lattice.
-  /// @returns vector of regular sites
-  /// @see QDMI_DEVICE_PROPERTY_SITES
+  /// Return sites for which `Site::isZone()` is false, in device order.
+  /// These can include non-qubit sites such as computational resonators.
   [[nodiscard]] llvm::Expected<std::vector<Site>> getRegularSites() const;
 
-  /// Returns the list of zone sites (without regular sites) available
-  /// on the device.
-  ///
-  /// Filters all sites and only returns zone sites, i.e., where
-  /// `isZone()` yields `true`. These represent a zone, i.e., an extent where
-  /// zoned operations can be performed, not individual qubit locations.
-  /// @returns a vector of zone sites
-  /// @see QDMI_DEVICE_PROPERTY_SITES
+  /// Return sites for which `Site::isZone()` is true, in device order.
   [[nodiscard]] llvm::Expected<std::vector<Site>> getZones() const;
 
   /// @see QDMI_DEVICE_PROPERTY_OPERATIONS
@@ -666,6 +653,10 @@ private:
   friend llvm::Expected<Device>
   builtin_driver::openDevice(std::string_view, std::string_view,
                              const std::optional<std::filesystem::path>&);
+
+  /// Filter by zone status only when requested.
+  [[nodiscard]] llvm::Expected<std::vector<Site>>
+  querySites(std::optional<bool> zones) const;
 
   /// Wrap operation handles while retaining their owning device session.
   [[nodiscard]] std::vector<Operation>
