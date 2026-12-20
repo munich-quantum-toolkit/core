@@ -38,22 +38,15 @@ void InvOp::build(OpBuilder& odsBuilder, OperationState& odsState,
                   ValueRange qubits,
                   function_ref<SmallVector<Value>(ValueRange)> bodyBuilder) {
   build(odsBuilder, odsState, qubits);
-  mqt::buildModifierBody<QubitType>(odsBuilder, odsState, qubits.size(),
-                                    [&](OpBuilder& builder, Block& block) {
-                                      YieldOp::create(
-                                          builder, odsState.location,
-                                          bodyBuilder(block.getArguments()));
-                                    });
+  mqt::buildModifierBody<QubitType, YieldOp>(odsBuilder, odsState,
+                                             qubits.size(), bodyBuilder);
 }
 
 void InvOp::build(OpBuilder& odsBuilder, OperationState& odsState, Value qubit,
                   function_ref<Value(Value)> bodyBuilder) {
-  build(odsBuilder, odsState, qubit.getType(), qubit);
-  mqt::buildModifierBody<QubitType>(
-      odsBuilder, odsState, 1, [&](OpBuilder& builder, Block& block) {
-        YieldOp::create(builder, odsState.location,
-                        bodyBuilder(block.getArgument(0)));
-      });
+  build(odsBuilder, odsState, ValueRange{qubit}, [&](ValueRange args) {
+    return SmallVector<Value>{bodyBuilder(args.front())};
+  });
 }
 
 LogicalResult InvOp::verifyRegions() {

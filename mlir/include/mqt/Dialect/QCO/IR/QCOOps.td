@@ -1247,8 +1247,6 @@ def CtrlOp
        OpBuilder<(ins "ValueRange":$controls, "ValueRange":$targets,
            "function_ref<SmallVector<Value>(ValueRange)>":$bodyBuilder)>,
        OpBuilder<(ins "ValueRange":$controls, "Value":$target,
-           "function_ref<Value(Value)>":$bodyBuilder)>,
-       OpBuilder<(ins "Value":$control, "Value":$target,
            "function_ref<Value(Value)>":$bodyBuilder)>];
 
   let hasCanonicalizer = 1;

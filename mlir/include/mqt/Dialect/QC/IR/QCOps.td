@@ -926,8 +926,6 @@ def CtrlOp
   let builders = [OpBuilder<(ins "ValueRange":$controls, "ValueRange":$targets,
                       "const function_ref<void(ValueRange)>&":$body)>,
                   OpBuilder<(ins "ValueRange":$controls, "Value":$target,
-                      "const function_ref<void(Value)>&":$bodyBuilder)>,
-                  OpBuilder<(ins "Value":$control, "Value":$target,
                       "const function_ref<void(Value)>&":$bodyBuilder)>];
 
   let hasCanonicalizer = 1;

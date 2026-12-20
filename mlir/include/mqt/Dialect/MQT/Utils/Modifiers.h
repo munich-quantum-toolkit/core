@@ -28,15 +28,16 @@
 #include "llvm/Support/Casting.h"
 
 #include <cstddef>
+#include <type_traits>
 
 namespace mlir::mqt {
 
-/// Populate a modifier region and invoke @p emitBody.
-template <typename QubitType>
-inline void
-buildModifierBody(OpBuilder& builder, OperationState& state,
-                  const size_t numBlockArgs,
-                  const function_ref<void(OpBuilder&, Block&)>& emitBody) {
+/// Populate a modifier body and yield the QCO callback results or an empty QC
+/// yield.
+template <typename QubitType, typename YieldOp, typename Result>
+inline void buildModifierBody(OpBuilder& builder, OperationState& state,
+                              size_t numBlockArgs,
+                              function_ref<Result(ValueRange)> emitBody) {
   auto& block = state.regions.front()->emplaceBlock();
   auto qubitType = QubitType::get(builder.getContext());
   for (size_t i = 0; i < numBlockArgs; ++i) {
@@ -45,7 +46,12 @@ buildModifierBody(OpBuilder& builder, OperationState& state,
 
   const OpBuilder::InsertionGuard guard(builder);
   builder.setInsertionPointToStart(&block);
-  emitBody(builder, block);
+  if constexpr (std::is_void_v<Result>) {
+    emitBody(block.getArguments());
+    YieldOp::create(builder, state.location);
+  } else {
+    YieldOp::create(builder, state.location, emitBody(block.getArguments()));
+  }
 }
 
 /// Parse a modifier's block arguments and aliased qubit operands.

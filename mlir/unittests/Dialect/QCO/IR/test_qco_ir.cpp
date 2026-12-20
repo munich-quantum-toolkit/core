@@ -1399,7 +1399,7 @@ buildInvalidModifierCapture(QCOProgramBuilder& builder,
   case VerifierModifierKind::Inv:
     return InvOp::create(builder, target, modifierBody).getOperation();
   case VerifierModifierKind::Ctrl:
-    return CtrlOp::create(builder, control, target, modifierBody)
+    return CtrlOp::create(builder, ValueRange{control}, target, modifierBody)
         .getOperation();
   case VerifierModifierKind::Pow:
     return PowOp::create(builder, target, 2.0, modifierBody).getOperation();
@@ -1466,7 +1466,7 @@ buildInvalidNestedModifierBody(QCOProgramBuilder& builder,
   case VerifierModifierKind::Inv:
     return InvOp::create(builder, target, modifierBody).getOperation();
   case VerifierModifierKind::Ctrl:
-    return CtrlOp::create(builder, control, target, modifierBody)
+    return CtrlOp::create(builder, ValueRange{control}, target, modifierBody)
         .getOperation();
   case VerifierModifierKind::Pow:
     return PowOp::create(builder, target, 2.0, modifierBody).getOperation();
@@ -1694,7 +1694,7 @@ TEST_F(QCOTest, GlobalPhaseMakesModifiersEffectfulAndNonSpeculatable) {
       modifierOp = InvOp::create(builder, target, body);
       break;
     case VerifierModifierKind::Ctrl:
-      modifierOp = CtrlOp::create(builder, control, target, body);
+      modifierOp = CtrlOp::create(builder, ValueRange{control}, target, body);
       break;
     case VerifierModifierKind::Pow:
       modifierOp = PowOp::create(builder, target, 2.0, body);

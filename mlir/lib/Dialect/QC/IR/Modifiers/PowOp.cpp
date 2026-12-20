@@ -28,7 +28,6 @@
 
 #include "llvm/ADT/SmallVector.h"
 
-#include <cstddef>
 #include <optional>
 #include <variant>
 
@@ -46,33 +45,15 @@ void PowOp::build(OpBuilder& odsBuilder, OperationState& odsState,
                   const function_ref<void(ValueRange)>& bodyBuilder) {
   auto expValue = variantToValue(odsBuilder, odsState.location, exponent);
   build(odsBuilder, odsState, expValue, qubits);
-  auto& block = odsState.regions.front()->emplaceBlock();
-
-  auto qubitType = QubitType::get(odsBuilder.getContext());
-  for (size_t i = 0; i < qubits.size(); ++i) {
-    block.addArgument(qubitType, odsState.location);
-  }
-
-  const OpBuilder::InsertionGuard guard(odsBuilder);
-  odsBuilder.setInsertionPointToStart(&block);
-  bodyBuilder(block.getArguments());
-  YieldOp::create(odsBuilder, odsState.location);
+  mqt::buildModifierBody<QubitType, YieldOp>(odsBuilder, odsState,
+                                             qubits.size(), bodyBuilder);
 }
 
 void PowOp::build(OpBuilder& odsBuilder, OperationState& odsState,
                   const std::variant<double, Value>& exponent, Value qubit,
                   const function_ref<void(Value)>& bodyBuilder) {
-  auto expValue = variantToValue(odsBuilder, odsState.location, exponent);
-  odsState.addOperands(expValue);
-  odsState.addOperands(qubit);
-  odsState.addRegion();
-  auto& block = odsState.regions.front()->emplaceBlock();
-  block.addArgument(QubitType::get(odsBuilder.getContext()), odsState.location);
-
-  const OpBuilder::InsertionGuard guard(odsBuilder);
-  odsBuilder.setInsertionPointToStart(&block);
-  bodyBuilder(block.getArgument(0));
-  YieldOp::create(odsBuilder, odsState.location);
+  build(odsBuilder, odsState, exponent, ValueRange{qubit},
+        [&](ValueRange args) { bodyBuilder(args.front()); });
 }
 
 LogicalResult PowOp::verify() {

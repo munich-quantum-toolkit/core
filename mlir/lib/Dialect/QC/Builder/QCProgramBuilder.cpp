@@ -624,14 +624,6 @@ QCProgramBuilder::ctrl(ValueRange controls, Value target,
 }
 
 QCProgramBuilder&
-QCProgramBuilder::ctrl(Value control, Value target,
-                       const function_ref<void(Value)>& body) {
-  checkFinalized();
-  CtrlOp::create(*this, control, target, body);
-  return *this;
-}
-
-QCProgramBuilder&
 QCProgramBuilder::inv(ValueRange qubits,
                       const function_ref<void(ValueRange)>& body) {
   checkFinalized();

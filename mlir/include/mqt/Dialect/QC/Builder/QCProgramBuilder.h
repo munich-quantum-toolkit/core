@@ -461,7 +461,7 @@ public:
   QCProgramBuilder& ctrl(ValueRange controls, ValueRange targets,
                          const function_ref<void(ValueRange)>& body);
 
-  /// Apply a control modifier with a single target and one-qubit body.
+  /// Apply a control modifier to one target with one or more controls.
   ///
   /// @param controls Control qubits
   /// @param target Target qubit
@@ -475,22 +475,6 @@ public:
   /// });
   /// ```
   QCProgramBuilder& ctrl(ValueRange controls, Value target,
-                         const function_ref<void(Value)>& body);
-
-  /// Apply a control modifier with one control and one target.
-  ///
-  /// @param control Control qubit
-  /// @param target Target qubit
-  /// @param body Function that builds the body containing the target operation
-  /// @return Reference to this builder for method chaining
-  ///
-  /// @par Example:
-  /// ```c++
-  /// builder.ctrl(q0_in, q1_in, [&](Value target) {
-  ///   builder.x(target);
-  /// });
-  /// ```
-  QCProgramBuilder& ctrl(Value control, Value target,
                          const function_ref<void(Value)>& body);
 
   /// Apply an inverse (i.e., adjoint) modifier to a collection of gates
