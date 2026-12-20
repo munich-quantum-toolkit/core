@@ -192,14 +192,15 @@ TEST_F(CombineControlledGatesTest, FoldsMixedFlipsOnlyOnAnUnobservedTarget) {
         QCOProgramBuilder::build(&context, [&](QCOProgramBuilder& b) {
           auto zero = b.reset(b.staticQubit(0));
           auto [control, t] = b.cx(b.staticQubit(1), b.x(zero));
-          auto target = b.mcx({b.staticQubit(2), b.staticQubit(3)}, t).second;
+          auto scratch = b.mcx({b.staticQubit(2), b.staticQubit(3)}, t).second;
           Value readout = b.staticQubit(4);
           if (observe) {
-            std::tie(target, readout) = b.cx(target, readout);
+            std::tie(scratch, readout) = b.cx(scratch, readout);
           }
-          Value result = b.cx(control, b.x(target)).second;
+          Value result = b.cx(control, b.x(scratch)).second;
           return SmallVector<Value>{
-              b.measure(observe ? readout : result).second};
+              b.measure(observe ? readout : result).second,
+          };
         });
     ASSERT_TRUE(moduleOp);
     ASSERT_NO_FATAL_FAILURE(combine(*moduleOp, false));

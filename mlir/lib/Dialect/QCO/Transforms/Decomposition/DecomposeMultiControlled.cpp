@@ -1687,7 +1687,7 @@ struct PhaseLadder {
     auto* after = phase->getNextNode();
     Wire carry{phase.getQubitIn(), phase.getQubitOut()};
     const DenseSet<Value> restored;
-    while (before && after) {
+    while (before != nullptr && after != nullptr) {
       auto compute = dyn_cast<CtrlOp>(before);
       auto undo = dyn_cast<CtrlOp>(after);
       if (!isPlainCCX(compute) || !isPlainCCX(undo) ||
@@ -1708,8 +1708,10 @@ struct PhaseLadder {
       // Either control can be the preceding carry. Each other control
       // passes directly to the matching inverse, with no intervening use.
       const auto i =
-          before && compute.getInputControl(1).getDefiningOp() == before ? 1U
-                                                                         : 0U;
+          before != nullptr &&
+                  compute.getInputControl(1).getDefiningOp() == before
+              ? 1U
+              : 0U;
       carry = {compute.getInputControl(i), undo.getOutputControl(i)};
       leaves.push_back(
           {compute.getInputControl(1 - i), undo.getOutputControl(1 - i)});
@@ -1792,6 +1794,8 @@ struct PhaseLadder {
   }
 };
 
+} // namespace
+
 static void reshapePhaseLadders(Block& block, const CompilerTarget& target,
                                 bool sweep, PatternRewriter& rewriter) {
   std::optional<InteractionOrder> order;
@@ -1809,6 +1813,8 @@ static void reshapePhaseLadders(Block& block, const CompilerTarget& target,
     ladder.lower(phase, order, sweep, rewriter);
   }
 }
+
+namespace {
 
 /// Track basis values through diagonal gates and nested reversible updates.
 class ToffoliPairs {
@@ -2384,7 +2390,8 @@ protected:
     // Borrowing on fixed sites could add edges that cannot be routed.
     if (planControls && fits && !(routed && hasStatic)) {
       PatternRewriter rewriter(&getContext());
-      if (target && !hasStatic && minQubits == 3 && minControls <= 2) {
+      if (target != nullptr && !hasStatic && minQubits == 3 &&
+          minControls <= 2) {
         if (const auto basis = target->synthesisBasis();
             basis && basis->entangler) {
           const bool sweep = routed && target->maxDegree() <= 2;

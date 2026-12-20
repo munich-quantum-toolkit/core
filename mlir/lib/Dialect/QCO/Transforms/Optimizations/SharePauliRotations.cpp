@@ -91,6 +91,8 @@ struct Frame {
   Axis x;
 };
 
+} // namespace
+
 // Recognize equivalent basis changes before adjacent gates are fused.
 static bool isHadamard(Operation* op) {
   auto u = dyn_cast<U2Op>(op);
@@ -117,6 +119,8 @@ static bool isPlainCX(CtrlOp op) {
            return nested.getDiscardableAttrs().empty();
          });
 }
+
+namespace {
 
 struct Rotation {
   Operation* angle = nullptr;
@@ -222,6 +226,8 @@ struct Rotation {
   }
 };
 
+} // namespace
+
 // Equal parity of the number of Ys ensures commutation when the Z
 // support is fixed and all other axes are X or Y. Share the actual
 // terms in Gray code order to limit changes in the parity.
@@ -262,20 +268,24 @@ static size_t shareGroup(MutableArrayRef<Rotation> rows,
         ys |= uint64_t{1} << k;
       }
     }
-    const auto weight = std::popcount(ys);
-    if (i != 0 && odd != ((weight & 1) != 0)) {
+    const auto weight = static_cast<unsigned>(std::popcount(ys));
+    if (i != 0 && odd != ((weight & 1U) != 0)) {
       break;
     }
-    odd = (weight & 1) != 0;
-    const auto mask = ys >> 1;
+    odd = (weight & 1U) != 0;
+    const auto mask = ys >> 1U;
     // Invert the reflected Gray code to order only the masks present.
     uint64_t rank = 0;
-    for (auto bits = mask; bits; bits >>= 1) {
+    for (auto bits = mask; bits != 0; bits >>= 1U) {
       rank ^= bits;
     }
     // Y = iXZ. The pivot supplies one factor of i for odd families.
-    terms.push_back(
-        {rank, mask, row.angle, row.negative != ((weight & 2) != 0)});
+    terms.push_back({
+        .rank = rank,
+        .mask = mask,
+        .gate = row.angle,
+        .negative = row.negative != ((weight & 2U) != 0),
+    });
   }
   if (terms.size() < 3) {
     return 0;
@@ -368,6 +378,8 @@ static size_t shareGroup(MutableArrayRef<Rotation> rows,
   }
   return terms.size();
 }
+
+namespace {
 
 // Cyclic permutations of X,Y,Z preserve signs. Choose which control
 // axis maps to Z and which target axis maps to X. A CX reduces exactly

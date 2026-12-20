@@ -898,12 +898,13 @@ static void removeReadoutPhases(Block& block, bool beforeSynthesis) {
     const auto count = llvm::count_if(op.getResults(), [&](Value v) {
       return measured.erase(v) && v.hasOneUse();
     });
-    if (count != op.getNumResults() || !op.getDiscardableAttrs().empty()) {
+    if (std::cmp_not_equal(count, op.getNumResults()) ||
+        !op.getDiscardableAttrs().empty()) {
       continue;
     }
     auto ctrl = dyn_cast<qco::CtrlOp>(op);
     auto* body = qco::getSingleTargetGate(ctrl);
-    if (body && !body->getDiscardableAttrs().empty()) {
+    if (body != nullptr && !body->getDiscardableAttrs().empty()) {
       continue;
     }
     const bool diagonal = qco::isDiagonalSingleQubitGate(&op) ||

@@ -428,7 +428,7 @@ struct WireFact {
   State state = State::Unknown;
   bool inverted = false;
 
-  bool isBasisState() const {
+  [[nodiscard]] bool isBasisState() const {
     return state == State::Zero || state == State::One;
   }
 };
@@ -519,7 +519,8 @@ static void simplifyBlock(Block& block, WireFacts& known, IRRewriter& rewriter,
           auto* prev = op.getPrevNode();
           removeRedundantControls(ctrl, std::move(redundant), rewriter);
           if (fromReset) {
-            it = prev ? std::next(prev->getIterator()) : block.begin();
+            it = prev != nullptr ? std::next(prev->getIterator())
+                                 : block.begin();
           }
           continue;
         }
@@ -543,7 +544,7 @@ static void simplifyBlock(Block& block, WireFacts& known, IRRewriter& rewriter,
             bit = {.source = ctrl.getOutputControl(0)};
             known.try_emplace(ctrl.getOutputControl(0), bit);
           }
-          bit.inverted ^= targetBit.state == State::One;
+          bit.inverted = bit.inverted != (targetBit.state == State::One);
           known.try_emplace(ctrl.getOutputTarget(0), bit);
         }
       }
@@ -579,7 +580,7 @@ static void simplifyBlock(Block& block, WireFacts& known, IRRewriter& rewriter,
     if (bit.source) {
       const bool flip = isa<XOp, YOp>(op);
       if (flip || isDiagonalSingleQubitGate(&op)) {
-        bit.inverted ^= flip;
+        bit.inverted = bit.inverted != flip;
         known.try_emplace(op.getResult(0), bit);
       }
     } else if (auto state = bit.state; state != State::Unknown) {

@@ -554,11 +554,17 @@ TEST_F(CompilerPipelineTest, DiagonalizeCommutingPauliRotations) {
     Noncommuting,
     Duplicate,
     Annotated,
-    Barrier
+    Barrier,
   };
-  for (const auto scenario :
-       {Case::Odd, Case::Even, Case::Sparse, Case::Noncommuting,
-        Case::Duplicate, Case::Annotated, Case::Barrier}) {
+  for (const auto scenario : {
+           Case::Odd,
+           Case::Even,
+           Case::Sparse,
+           Case::Noncommuting,
+           Case::Duplicate,
+           Case::Annotated,
+           Case::Barrier,
+       }) {
     SCOPED_TRACE(testing::PrintToString(scenario));
     auto moduleOp = QCOProgramBuilder::build(
         context.get(), [scenario](QCOProgramBuilder& builder) {
