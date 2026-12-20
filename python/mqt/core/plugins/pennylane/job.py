@@ -14,7 +14,6 @@ __lazy_modules__ = {
     "mqt.core.mlir._pennylane",
     "mqt.core.mlir._qdmi",
     "mqt.core.plugins.pennylane.exceptions",
-    "mqt.core.plugins.qdmi_batch",
     "mqt.core.qdmi",
     "numpy",
     "pennylane",
@@ -26,6 +25,7 @@ __lazy_modules__ = {
 from typing import TYPE_CHECKING, cast
 
 import numpy as np
+from typing_extensions import override
 
 from mqt.core.mlir._pennylane import samples
 from mqt.core.mlir._qdmi import Readout
@@ -55,7 +55,7 @@ if TYPE_CHECKING:
 __all__ = ["PennyLaneJob"]
 
 
-class PennyLaneJob:
+class PennyLaneJob(Batch[object]):
     """Retain results and attempts for one preprocessed device batch.
 
     Obtain this handle through ``device.last_job`` or an execution error's
@@ -93,45 +93,41 @@ class PennyLaneJob:
                 self._prepared.append((program, shots, index))
                 entries.append(BatchEntry(index, copy, attempts))
                 groups.append((program_format, shots))
-        self._batch: Batch[PennyLaneJob, object] = Batch(
-            self,
+        super().__init__(
             entries,
-            submit=PennyLaneJob._submit_programs,
-            decode=PennyLaneJob._readout,
-            supports_programs=PennyLaneJob._supports_programs,
             seed=self._context.reserve_seeds(len(self._prepared)),
             group_by=groups,
-            submission_error=lambda job, msg: PennyLaneExecutionError(msg, job=job),
-            execution_error=lambda job, msg: PennyLaneExecutionError(msg, job=job),
             max_retries=max_retries,
-            on_submit=PennyLaneJob._record_submission,
         )
 
-    @property
-    def entries(self) -> tuple[BatchEntry[object], ...]:
-        """Ordered attempts with completed per-tape measurement results."""
-        return self._batch.entries
+    @override
+    def _submission_error(self, message: str) -> PennyLaneExecutionError:
+        return PennyLaneExecutionError(message, job=self)
+
+    _execution_error = _submission_error
 
     def _program(self, index: int) -> CompiledProgram:
         program = self._prepared[index][0]
         assert program is not None
         return program
 
+    @override
     def _submit_programs(self, indices: Sequence[int]) -> Job | None:
         _, shots, _ = self._prepared[indices[0]]
         return self._context.try_submit(
             [self._program(index) for index in indices],
             shots,
-            seed=self._batch.seed_for(indices[0]),
+            seed=self._seed_for(indices[0]),
         )
 
+    @override
     def _supports_programs(self, indices: Sequence[int]) -> bool:
         _, shots, _ = self._prepared[indices[0]]
         return self._context.supports(
             self._program(indices[0]).program_format,
             len(indices),
             shots,
-            seed=self._batch.seed_for(indices[0]),
+            seed=self._seed_for(indices[0]),
         )
 
     def _local_result(self, tape_index: int, shots: int) -> object:
@@ -170,6 +166,7 @@ class PennyLaneJob:
         )
         return measured[0] if len(measured) == 1 else measured
 
+    @override
     def _readout(self, index: int, job: Job, program_index: int) -> object:
         _, shots, tape_index = self._prepared[index]
         tape = self._tapes[tape_index]
@@ -200,6 +197,7 @@ class PennyLaneJob:
                 measured.append(mean if type(measurement) is ExpectationMP else math.dot(value, eigvals**2) - mean**2)
         return measured[0] if len(measured) == 1 else tuple(measured)
 
+    @override
     def _record_submission(self, indices: Sequence[int]) -> None:
         self._device._submitted_jobs += 1  # ruff:ignore[private-member-access] Update the device's read-only total.
         if self._device.tracker.active:
@@ -207,21 +205,6 @@ class PennyLaneJob:
                 executions=len(indices), shots=sum(self._prepared[index][1] for index in indices)
             )
             self._device.tracker.record()
-
-    def submit(self, indices: Sequence[int] | None = None) -> None:
-        """Submit selected untouched entries, or all remaining untouched entries.
-
-        Previously attempted entries require :meth:`resubmit`.
-        """
-        self._batch.submit(indices)
-
-    def collect(self) -> tuple[BatchEntry[object], ...]:
-        """Read existing jobs without replacement executions or aggregate errors.
-
-        Returns:
-            Entry snapshots; successful results are cached.
-        """
-        return self._batch.collect()
 
     def result(self) -> Result | ResultBatch:
         """Collect, retry confirmed failures, and assemble the device's usual output.
@@ -233,7 +216,7 @@ class PennyLaneJob:
         Returns:
             Measurement results for the preprocessed input tapes.
         """
-        self._batch.complete()
+        self._complete()
         tape_results: list[list[object]] = [[] for _ in self._tapes]
         for entry in self.entries:
             assert entry.result is not None
@@ -245,24 +228,3 @@ class PennyLaneJob:
         if self._single:
             return cast("Result", results[0])
         return results
-
-    def resubmit(self, indices: Sequence[int], *, allow_unknown: bool = False) -> PennyLaneJob:
-        """Replace selected failed or cancelled entries, retaining earlier attempts.
-
-        Unknown outcomes require ``allow_unknown=True`` and may duplicate work.
-        Running or completed jobs cannot be replaced. Use :meth:`submit` for
-        entries that have never been submitted.
-
-        Returns:
-            This batch handle, with previous attempts retained.
-        """
-        self._batch.resubmit(indices, allow_unknown=allow_unknown)
-        return self
-
-    def cancel(self) -> bool:
-        """Disable automatic retries and explicitly cancel known attempts.
-
-        Returns:
-            Whether all cancellation requests succeeded without uncertain admissions.
-        """
-        return self._batch.cancel()

@@ -14,7 +14,6 @@ __lazy_modules__ = {
     "concurrent.futures",
     "datetime",
     "mqt.core.mlir._qiskit",
-    "mqt.core.plugins.qdmi_batch",
     "mqt.core.plugins.qiskit.exceptions",
     "mqt.core.qdmi",
     "qiskit.result",
@@ -123,7 +122,7 @@ def batch_job(
     return PrimitiveJob(evaluate)
 
 
-class QDMIJob(JobV1):
+class QDMIJob(Batch["ExperimentResult"], JobV1):
     """Qiskit job wrapping one or more QDMI jobs.
 
     This class handles both single-circuit and multi-circuit execution,
@@ -163,7 +162,7 @@ class QDMIJob(JobV1):
         if not programs:
             msg = "QDMIJob requires at least one compiled program."
             raise ValueError(msg)
-        super().__init__(backend=backend, job_id="")
+        JobV1.__init__(self, backend=backend, job_id="")
         self._backend: QDMIBackend = backend
         self._programs = tuple(programs)
         self._context = backend._context  # ruff:ignore[private-member-access] Shared native execution context.
@@ -195,62 +194,40 @@ class QDMIJob(JobV1):
                 msg = "Serialized result layout does not match the circuit's classical width."
                 raise JobError(msg)
         self._destinations = self._context.prepare(self._programs)
-        self._batch: Batch[QDMIJob, ExperimentResult] = Batch(
-            self,
+        super().__init__(
             [BatchEntry(i) for i in range(len(programs))],
-            submit=QDMIJob._submit_programs,
-            decode=QDMIJob._collect_result,
-            supports_programs=QDMIJob._supports_programs,
             seed=seed,
             group_by=[program.program_format for program in self._programs],
-            submission_error=lambda job, msg: JobSubmissionError(msg, job=job),
-            execution_error=lambda job, msg: JobExecutionError(msg, job=job),
             max_retries=max_retries,
         )
 
-    @property
-    def entries(self) -> tuple[BatchEntry[ExperimentResult], ...]:
-        """Ordered snapshots of inputs, submission attempts, results, and failures."""
-        return self._batch.entries
+    @override
+    def _submission_error(self, message: str) -> JobSubmissionError:
+        return JobSubmissionError(message, job=self)
 
+    @override
+    def _execution_error(self, message: str) -> JobExecutionError:
+        return JobExecutionError(message, job=self)
+
+    @override
     def _submit_programs(self, indices: Sequence[int]) -> QDMIJobHandle | None:
         programs = [self._programs[index] for index in indices]
         return self._context.try_submit(
             programs,
             self._shots,
             destination=self._destinations[programs[0].program_format],
-            seed=self._batch.seed_for(indices[0]),
+            seed=self._seed_for(indices[0]),
         )
 
+    @override
     def _supports_programs(self, indices: Sequence[int]) -> bool:
         program_format = self._programs[indices[0]].program_format
         return self._context.supports(
             program_format,
             len(indices),
             self._shots,
-            seed=self._batch.seed_for(indices[0]),
+            seed=self._seed_for(indices[0]),
         )
-
-    def collect(self) -> tuple[BatchEntry[ExperimentResult], ...]:
-        """Read existing jobs without replacement executions or aggregate errors.
-
-        Returns:
-            Entry snapshots; successful results are cached.
-        """
-        return self._batch.collect()
-
-    def resubmit(self, indices: Sequence[int], *, allow_unknown: bool = False) -> QDMIJob:
-        """Explicitly replace selected entries of a batch created by ``backend.run``.
-
-        Unknown outcomes require ``allow_unknown=True`` and may duplicate work.
-        Running or completed jobs cannot be replaced. Use :meth:`submit` for
-        entries that have never been submitted.
-
-        Returns:
-            This batch handle, with earlier attempts retained.
-        """
-        self._batch.resubmit(indices, allow_unknown=allow_unknown)
-        return self
 
     @override
     def job_id(self) -> str:
@@ -270,15 +247,6 @@ class QDMIJob(JobV1):
         return self._job_id
 
     @override
-    def cancel(self) -> bool:
-        """Disable automatic retries and attempt to cancel every job.
-
-        Returns:
-            Whether all cancellation requests succeeded.
-        """
-        return self._batch.cancel()
-
-    @override
     def result(self) -> Result:
         """Get the result of the job.
 
@@ -294,7 +262,7 @@ class QDMIJob(JobV1):
         """
         if self._result is not None:
             return self._result
-        self._batch.complete()
+        self._complete()
         try:
             self._result = Result(
                 backend_name=self._backend.name,
@@ -305,14 +273,15 @@ class QDMIJob(JobV1):
                 results=[entry.result for entry in self.entries],
             )
         except BaseException as exc:
-            self._batch.record_failure(0, FailureStage.ASSEMBLY, exc)
+            self._record_failure(0, FailureStage.ASSEMBLY, exc)
             if not isinstance(exc, Exception):
                 raise
             msg = f"Failed to assemble Qiskit results: {exc}"
             raise JobExecutionError(msg, job=self) from exc
         return self._result
 
-    def _collect_result(self, index: int, job: QDMIJobHandle, program_index: int) -> ExperimentResult:
+    @override
+    def _readout(self, index: int, job: QDMIJobHandle, program_index: int) -> ExperimentResult:
         """Collect and validate one circuit's result.
 
         Returns:
@@ -367,7 +336,7 @@ class QDMIJob(JobV1):
         }
 
         statuses = []
-        for program_status, entry in zip(self._batch.statuses(), self.entries, strict=True):
+        for program_status, entry in zip(self._statuses(), self.entries, strict=True):
             if not entry.attempts:
                 statuses.append(JobStatus.INITIALIZING)
                 continue
@@ -391,11 +360,3 @@ class QDMIJob(JobV1):
         if JobStatus.INITIALIZING in statuses:
             return JobStatus.INITIALIZING
         return JobStatus.DONE
-
-    @override
-    def submit(self, indices: Sequence[int] | None = None) -> None:
-        """Submit selected untouched entries, or all remaining untouched entries.
-
-        Previously attempted entries require :meth:`resubmit`.
-        """
-        self._batch.submit(indices)
