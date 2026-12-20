@@ -585,6 +585,29 @@ static void applyBlock(Circuit& circuit, dd::MatrixDD block, bool compressible,
   circuit.package.garbageCollect();
 }
 
+// A gate preserves the selected bits when no nonzero matrix entry
+// connects different values of those bits.
+static bool preservesBits(const dd::mNode* root,
+                          const llvm::SmallBitVector& bits) {
+  SmallVector<const dd::mNode*, 8> stack{root};
+  while (!stack.empty()) {
+    const auto* node = stack.pop_back_val();
+    if (dd::mNode::isTerminal(node)) {
+      continue;
+    }
+    if (bits[node->v] &&
+        (!node->e[1].w.exactlyZero() || !node->e[2].w.exactlyZero())) {
+      return false;
+    }
+    for (const auto& edge : node->e) {
+      if (!dd::mNode::isTerminal(edge.p)) {
+        stack.push_back(edge.p);
+      }
+    }
+  }
+  return true;
+}
+
 // A common output unitary preserves distance on every input. An input
 // unitary preserves it only when comparing all columns of the two maps.
 static void cancelCommon(Circuit& a, Circuit& b, bool suffix) {
@@ -791,11 +814,14 @@ static VerificationResult classify(const Comparison& comparison,
   };
 }
 
-// Unitary gates on discarded wires disappear under the partial trace.
-static void prune(Circuit& circuit) {
-  auto live = circuit.measuredWires();
+// Outside the support of retained gates, only the original computational
+// basis projectors matter. This includes controls with discarded targets.
+static void prune(Circuit& circuit, bool paired) {
+  const auto measured = circuit.measuredWires();
+  auto live = paired ? measured : llvm::SmallBitVector(measured.size());
   for (auto& gate : llvm::reverse(circuit.gates)) {
-    if (llvm::none_of(gate.wires, [&](auto q) { return live[q]; })) {
+    if (llvm::none_of(gate.wires, [&](auto q) { return live[q]; }) &&
+        (paired || preservesBits(gate.matrix.p, measured))) {
       circuit.package.decRef(gate.matrix);
       gate.wires.clear();
       continue;
@@ -1043,6 +1069,14 @@ static VerificationResult compareReadout(Circuit& a, Circuit& b,
   if (alternating && !unrestricted) {
     return {Verdict::Unsupported};
   }
+  // A common unitary input prefix conjugates every effect by the same
+  // matrix. This preserves Frobenius distance only on the full domain.
+  if (unrestricted) {
+    cancelCommon(a, b, /*suffix=*/false);
+  }
+  // Keep the relative DD small when alternating two nonempty circuits.
+  // Removing a phase from only one decomposition can spoil cancellation.
+  const bool paired = unrestricted && !a.gates.empty() && !b.gates.empty();
   for (auto* circuit : {&a, &b}) {
     const auto zero = dd::MatrixDD::zero();
     for (size_t i = circuit->pending.size(); i < width; ++i) {
@@ -1051,12 +1085,7 @@ static VerificationResult compareReadout(Circuit& a, Circuit& b,
                                std::array{circuit->root, zero, zero, zero}));
     }
     circuit->pending.resize(width);
-    prune(*circuit);
-  }
-  // A common unitary input prefix conjugates every effect by the same
-  // matrix. This preserves Frobenius distance only on the full domain.
-  if (unrestricted) {
-    cancelCommon(a, b, /*suffix=*/false);
+    prune(*circuit, paired);
   }
   SmallVector<std::array<dd::Qubit, 2>> swaps;
   const bool aligned = alignReadout(a, b, swaps);
