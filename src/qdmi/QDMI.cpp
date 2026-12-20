@@ -804,56 +804,41 @@ Expected<size_t> Device::getQubitsNum() const {
   return queryProperty<size_t>(QDMI_DEVICE_PROPERTY_QUBITSNUM);
 }
 
-Expected<std::vector<Site>> Device::getSites() const {
-  auto qdmiSitesResult =
+Expected<std::vector<Site>>
+Device::querySites(std::optional<bool> zones) const {
+  auto handles =
       queryProperty<std::vector<QDMI_Site>>(QDMI_DEVICE_PROPERTY_SITES);
-  if (!qdmiSitesResult) {
-    return qdmiSitesResult.takeError();
+  if (!handles) {
+    return handles.takeError();
   }
-  auto& qdmiSites = (*qdmiSitesResult);
   std::vector<Site> sites;
-  sites.reserve(qdmiSites.size());
-  std::ranges::transform(qdmiSites, std::back_inserter(sites),
-                         [this](const QDMI_Site& site) -> Site {
-                           return {device_, session_, site};
-                         });
+  sites.reserve(handles->size());
+  for (auto* const handle : *handles) {
+    Site site{device_, session_, handle};
+    if (zones.has_value()) {
+      auto zone = site.isZone();
+      if (!zone) {
+        return zone.takeError();
+      }
+      if (*zone != *zones) {
+        continue;
+      }
+    }
+    sites.emplace_back(std::move(site));
+  }
   return sites;
+}
+
+Expected<std::vector<Site>> Device::getSites() const {
+  return querySites(std::nullopt);
 }
 
 Expected<std::vector<Site>> Device::getRegularSites() const {
-  auto result = getSites();
-  if (!result) {
-    return result.takeError();
-  }
-  std::vector<Site> sites;
-  for (auto& site : (*result)) {
-    auto zone = site.isZone();
-    if (!zone) {
-      return zone.takeError();
-    }
-    if (!(*zone)) {
-      sites.emplace_back(std::move(site));
-    }
-  }
-  return sites;
+  return querySites(/*zones=*/false);
 }
 
 Expected<std::vector<Site>> Device::getZones() const {
-  auto result = getSites();
-  if (!result) {
-    return result.takeError();
-  }
-  std::vector<Site> sites;
-  for (auto& site : (*result)) {
-    auto zone = site.isZone();
-    if (!zone) {
-      return zone.takeError();
-    }
-    if ((*zone)) {
-      sites.emplace_back(std::move(site));
-    }
-  }
-  return sites;
+  return querySites(/*zones=*/true);
 }
 
 Expected<std::vector<Operation>> Device::getOperations() const {
