@@ -742,6 +742,7 @@ private:
     std::optional<Score> limit;
     Focus focus = Focus::Pair;
     bool extended = false;
+    bool shortest = false;
     // Sibling regions and successive routing rounds reuse the same buffers.
     std::vector<RoutingState> children;
   };
@@ -2177,6 +2178,10 @@ private:
       state.extended = extended;
       const bool share =
           focus == Focus::Pair && !extended && rounds != 0 && trials.size() > 1;
+      // Use cheaper traversals to refine competing starts. The alternative
+      // strategies still explore detours from the best layouts.
+      state.shortest = share && env.nativeCosts && !env.plan.hasControlFlow() &&
+                       nlookahead != 0;
       SmallVector<QubitIndex> previousEnd;
       for (size_t i = 0;; ++i) {
         const auto start = state.layout;
@@ -2657,6 +2662,56 @@ private:
     return swaps;
   }
 
+  /// Move either endpoint along a shortest path. All eligible moves save
+  /// one hop. Prefer the one that leaves cheaper interactions in the window.
+  [[nodiscard]] static Window
+  descend(Layout<QubitIndex>& layout, const CompilerTarget& target,
+          const DistanceMatrix& distances, ArrayRef<QubitIndexPair> window,
+          size_t distance, float reduction, float alpha, size_t standalone,
+          const auto& adjustment) {
+    Window moves;
+    moves.reserve(distance - 1);
+    const auto [a, b] = window.front();
+    while (distance > 1) {
+      const auto [first, second] = layout.getHardwareIndices(a, b);
+      std::optional<QubitIndexPair> best;
+      float priority = 0;
+      for (const auto from : {first, second}) {
+        const auto other = from == first ? second : first;
+        for (const QubitIndex to : target.explicitNeighbours(from)) {
+          if (distances(other, to) != distance - 1) {
+            continue;
+          }
+          const QubitIndexPair sites(std::minmax(from, to));
+          const auto prefix = moves.empty() ? adjustment(sites) : 0;
+          layout.swap(from, to);
+          float remaining = 0;
+          float decay = reduction;
+          for (const auto& [x, y] : window.drop_front()) {
+            const auto [u, v] = layout.getHardwareIndices(x, y);
+            remaining += decay * distances.estimatedSwaps(u, v);
+            decay *= reduction;
+          }
+          layout.swap(from, to);
+          const auto score =
+              searchPriority(prefix, alpha, standalone, remaining);
+          if (!best || score < priority) {
+            best = sites;
+            priority = score;
+          }
+        }
+      }
+      assert(best && "a shortest path must advance");
+      layout.swap(best->first, best->second);
+      moves.push_back(*best);
+      --distance;
+    }
+    for (const auto& [u, v] : llvm::reverse(moves)) {
+      layout.swap(u, v);
+    }
+    return moves;
+  }
+
   /// Route the leading interaction with bounded A* node storage.
   ///
   /// Drain queued states at the limit, then use distance-reducing SWAPs.
@@ -2682,6 +2737,11 @@ private:
                                                    standalone)
                  : int64_t{0};
     };
+    if (state.shortest && distance > 2 && reduction >= 0.F &&
+        reduction <= 1.F && frontier.fitsFirstMoves(distance - 1)) {
+      return descend(state.layout, env.target, distances, interactions,
+                     distance, reduction, alpha, standalone, adjustment);
+    }
     // Two hops apart, the first move popped can already solve the search.
     // Every move changes a different leading site or destination. Rank
     // them in insertion order without projecting or hashing their layouts.
