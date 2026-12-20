@@ -293,3 +293,12 @@ survives, ruling out equivalence even up to global phase.
 Both checks handle at most 64 spiders. Enumeration also needs at most 12
 independent bits after parity elimination. Larger graphs and incompatible
 constant phases can still use the existing refutation checks.
+
+If these checks leave a closed trace undecided, the verifier can retry with
+additional parity reductions. To limit edge growth during pivoting, it skips
+this retry when the trace has more than 128 edges per qubit on average. It can
+XOR a shorter even-parity constraint into a longer one when the shorter has at
+least three bits and at most one is absent from the longer constraint. This
+removes more edges than it adds. When no rule applies, the verifier raises the
+degree limit for local complementation, pivoting and parity reductions from 8 to
+16 and then to 32. All attempts share the original rewrite budget.

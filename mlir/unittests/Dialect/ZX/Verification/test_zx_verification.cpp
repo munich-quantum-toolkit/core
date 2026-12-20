@@ -38,9 +38,11 @@
 #include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
 
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <limits>
 #include <tuple>
@@ -365,6 +367,33 @@ TEST(ZXVerification, RefutesScaledAndCancellingAngles) {
   expectZX(id, negative, NotEquivalent);
   // Equal bindings hide θ − φ. Its extreme frequencies still differ.
   expectZX(id, difference, NotEquivalent);
+}
+
+TEST(ZXVerification, ReordersOverlappingParityRotations) {
+  MLIRContext context;
+  context.loadDialect<func::FuncDialect, arith::ArithDialect>();
+  qco::QCOProgramBuilder b(&context);
+  SmallVector<Type> types(9, qco::QubitType::get(&context));
+  types.push_back(b.getF64Type());
+  auto layer = [&](StringRef name, ArrayRef<unsigned> order) {
+    auto f = b.createFunction(name, types, [&](ValueRange args) {
+      auto wires = llvm::to_vector(args.drop_back());
+      for (auto [i, a] : llvm::enumerate(order)) {
+        for (auto other : order.drop_front(i + 1)) {
+          auto [l, r] = std::minmax(a, other);
+          std::tie(wires[l], wires[r]) = b.rzz(args.back(), wires[l], wires[r]);
+        }
+      }
+      return wires;
+    });
+    f.setArgAttr(9, "mqt.input_name", b.getStringAttr("theta"));
+    return f;
+  };
+  // Each pair receives the same ZZ rotation once. All of them commute.
+  auto left = layer("left", {0, 1, 2, 3, 4, 5, 6, 7, 8});
+  auto right = layer("right", {8, 7, 6, 5, 4, 3, 2, 1, 0});
+  auto moduleOp = b.finalize();
+  expectZX(left, right, Equivalent);
 }
 
 TEST(ZXVerification, SumsControlledPhasesOverIndependentParities) {

@@ -33,9 +33,10 @@
 #include <utility>
 
 namespace mlir::zx {
-// This cap bounds local complementation to 28 new H edges and pivoting to
-// 64. The pivot edge itself is excluded from the count at each endpoint.
+// The public simplifier adds at most 28 edges per complement or 64 per pivot.
+// Only verification can retry on a closed trace with larger neighborhoods.
 constexpr size_t MAX_ELIMINATION_DEGREE = 8;
+constexpr size_t MAX_TRACE_DEGREE = 32;
 
 static Value otherEnd(EdgeOp edge, Value node) {
   return edge.getLhs() == node ? edge.getRhs() : edge.getLhs();
@@ -76,7 +77,7 @@ static void shiftPhase(ZSpiderOp spider, int64_t shift) {
 
 // Elimination requires distinct H neighbors. The pivot itself is excluded.
 using Neighbors = SmallVector<Value, MAX_ELIMINATION_DEGREE>;
-static FailureOr<Neighbors> hadamardNeighbors(ZSpiderOp spider,
+static FailureOr<Neighbors> hadamardNeighbors(ZSpiderOp spider, size_t limit,
                                               EdgeOp excluded = {},
                                               bool allowPorts = false) {
   Neighbors neighbors;
@@ -90,8 +91,7 @@ static FailureOr<Neighbors> hadamardNeighbors(ZSpiderOp spider,
     if (!edge.getHadamard() || neighbor == node ||
         (!allowPorts && !neighbor.getDefiningOp<ZSpiderOp>()) ||
         (excluded && neighbor == otherEnd(excluded, node)) ||
-        neighbors.size() == MAX_ELIMINATION_DEGREE ||
-        llvm::is_contained(neighbors, neighbor)) {
+        neighbors.size() == limit || llvm::is_contained(neighbors, neighbor)) {
       return failure();
     }
     neighbors.push_back(neighbor);
@@ -198,7 +198,7 @@ static LogicalResult simplifyEdge(EdgeOp edge, IRRewriter& rewriter) {
 static LogicalResult substitute(ZSpiderOp center, EdgeOp join,
                                 ZSpiderOp flipped, ZSpiderOp survivor,
                                 IRRewriter& rewriter) {
-  auto targets = hadamardNeighbors(flipped, join);
+  auto targets = hadamardNeighbors(flipped, MAX_ELIMINATION_DEGREE, join);
   if (failed(targets)) {
     return failure();
   }
@@ -237,8 +237,8 @@ static LogicalResult substitute(ZSpiderOp center, EdgeOp join,
 }
 
 static LogicalResult complement(ZSpiderOp spider, int64_t phase,
-                                IRRewriter& rewriter) {
-  auto neighbors = hadamardNeighbors(spider);
+                                IRRewriter& rewriter, size_t limit) {
+  auto neighbors = hadamardNeighbors(spider, limit);
   if (failed(neighbors)) {
     return failure();
   }
@@ -260,9 +260,9 @@ static LogicalResult complement(ZSpiderOp spider, int64_t phase,
 }
 
 static LogicalResult pivot(ZSpiderOp lhs, int64_t lhsPhase,
-                           IRRewriter& rewriter) {
+                           IRRewriter& rewriter, size_t limit) {
   auto node = lhs.getNode();
-  if (node.hasNUsesOrMore(MAX_ELIMINATION_DEGREE + 2)) {
+  if (node.hasNUsesOrMore(limit + 2)) {
     return failure();
   }
   for (auto* user : node.getUsers()) {
@@ -278,12 +278,12 @@ static LogicalResult pivot(ZSpiderOp lhs, int64_t lhsPhase,
         !(lhsPhase == 0 && node.hasOneUse())) {
       continue;
     }
-    auto left = hadamardNeighbors(lhs, edge);
+    auto left = hadamardNeighbors(lhs, limit, edge);
     if (failed(left)) {
       // A non-simple neighborhood rules out every pivot at this endpoint.
       return failure();
     }
-    auto right = hadamardNeighbors(rhs, edge);
+    auto right = hadamardNeighbors(rhs, limit, edge);
     if (failed(right)) {
       continue;
     }
@@ -314,8 +314,9 @@ static LogicalResult pivot(ZSpiderOp lhs, int64_t lhsPhase,
 
 // A zero spider with d H edges enforces even parity, scaled by sqrt(2)^(2-d).
 // Two constraints with all but one term in common equate the differing bits.
-static LogicalResult reduceParity(ZSpiderOp center, IRRewriter& rewriter) {
-  auto support = hadamardNeighbors(center, {}, true);
+static LogicalResult reduceParity(ZSpiderOp center, IRRewriter& rewriter,
+                                  bool retry, size_t limit) {
+  auto support = hadamardNeighbors(center, limit, {}, !retry);
   if (failed(support) || support->size() < 3) {
     return failure();
   }
@@ -334,22 +335,41 @@ static LogicalResult reduceParity(ZSpiderOp center, IRRewriter& rewriter) {
           llvm::is_contained(bits, peer.getNode())) {
         continue;
       }
-      auto other = hadamardNeighbors(peer, {}, true);
-      if (failed(other) || other->size() != bits.size()) {
+      auto other = hadamardNeighbors(peer, limit, {}, !retry);
+      if (failed(other) || other->size() < bits.size() ||
+          (!retry && other->size() > bits.size())) {
         continue;
       }
-      auto extras = llvm::make_filter_range(
-          *other, [&](Value v) { return !llvm::is_contained(bits, v); });
-      if (!extras.empty() && !llvm::hasSingleElement(extras)) {
+      auto missing = llvm::make_filter_range(
+          bits, [&](Value v) { return !llvm::is_contained(*other, v); });
+      if (!missing.empty() && !llvm::hasSingleElement(missing)) {
         continue;
+      }
+      auto lhs = missing.empty() ? Value{} : *missing.begin();
+      if (other->size() > bits.size()) {
+        // XOR the shorter constraint into the longer one. At most one
+        // new edge replaces the shared edges, each normalized by 1/√2.
+        if (failed(adjustScalar(peer, lhs ? delta : delta - 2))) {
+          continue;
+        }
+        auto node = peer.getNode();
+        for (auto* edge : llvm::make_early_inc_range(node.getUsers())) {
+          if (llvm::is_contained(bits, otherEnd(cast<EdgeOp>(edge), node))) {
+            rewriter.eraseOp(edge);
+          }
+        }
+        if (lhs) {
+          EdgeOp::create(rewriter, center.getLoc(), lhs, node, true);
+        }
+        return success();
       }
       if (failed(adjustScalar(center, delta))) {
         return failure();
       }
       eraseSpider(rewriter, peer);
-      if (!extras.empty()) {
-        auto lhs = *llvm::find_if(
-            bits, [&](Value v) { return !llvm::is_contained(*other, v); });
+      if (lhs) {
+        auto rhs = *llvm::find_if(
+            *other, [&](Value v) { return !llvm::is_contained(bits, v); });
         if (!lhs.getDefiningOp<ZSpiderOp>()) {
           // A boundary cannot take a second edge. Split it with a zero spider.
           auto junction = rewriter.clone(*center)->getResult(0);
@@ -357,7 +377,7 @@ static LogicalResult reduceParity(ZSpiderOp center, IRRewriter& rewriter) {
           EdgeOp::create(rewriter, center.getLoc(), lhs, junction, false);
           lhs = junction;
         }
-        EdgeOp::create(rewriter, center.getLoc(), lhs, *extras.begin(), false);
+        EdgeOp::create(rewriter, center.getLoc(), lhs, rhs, false);
       }
       return success();
     }
@@ -365,11 +385,12 @@ static LogicalResult reduceParity(ZSpiderOp center, IRRewriter& rewriter) {
   return failure();
 }
 
-static LogicalResult simplifySpider(ZSpiderOp spider, IRRewriter& rewriter) {
+static LogicalResult simplifySpider(ZSpiderOp spider, IRRewriter& rewriter,
+                                    bool retry, size_t limit) {
   auto node = spider.getNode();
   const auto phase = constantPhase(spider);
   if (phase == 4 || phase == 12) {
-    return complement(spider, phase, rewriter);
+    return complement(spider, phase, rewriter, limit);
   }
   if (phase != 0 && phase != PI_PHASE) {
     return failure();
@@ -402,10 +423,10 @@ static LogicalResult simplifySpider(ZSpiderOp spider, IRRewriter& rewriter) {
       }
     }
   }
-  if (phase == 0 && succeeded(reduceParity(spider, rewriter))) {
+  if (phase == 0 && succeeded(reduceParity(spider, rewriter, retry, limit))) {
     return success();
   }
-  return pivot(spider, phase, rewriter);
+  return pivot(spider, phase, rewriter, limit);
 }
 
 namespace {
@@ -425,7 +446,8 @@ LogicalResult simplifyZX(DiagramOp diagram, int64_t maxRewrites) {
 }
 
 LogicalResult detail::simplifyWithBudget(DiagramOp diagram, int64_t& remaining,
-                                         const std::stop_token& stop) {
+                                         const std::stop_token& stop,
+                                         bool retry) {
   if (remaining < 0) {
     return failure();
   }
@@ -439,6 +461,7 @@ LogicalResult detail::simplifyWithBudget(DiagramOp diagram, int64_t& remaining,
   rewriter.setInsertionPointToEnd(&body.front());
   // A rewrite removes a spider or, at equal spider count, removes edges.
   // Rescan for changes to use-lists, including newly created edges.
+  size_t limit = MAX_ELIMINATION_DEGREE;
   bool changed;
   do {
     changed = false;
@@ -454,11 +477,15 @@ LogicalResult detail::simplifyWithBudget(DiagramOp diagram, int64_t& remaining,
         }
       } else {
         auto spider = dyn_cast<ZSpiderOp>(op);
-        if (!spider || failed(simplifySpider(spider, rewriter))) {
+        if (!spider || failed(simplifySpider(spider, rewriter, retry, limit))) {
           continue;
         }
       }
       --remaining;
+      changed = true;
+    }
+    if (!changed && retry && limit < MAX_TRACE_DEGREE) {
+      limit *= 2;
       changed = true;
     }
   } while (changed && !body.front().empty());
