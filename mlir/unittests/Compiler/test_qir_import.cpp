@@ -248,6 +248,27 @@ TEST(QIRImport, ImportsSwitchesPhisAndScalarOutputs) {
   EXPECT_NE(exported.find("int_record_output"), std::string::npos);
 }
 
+TEST(QIRImport, PreservesOutputsWhenAResultIsReused) {
+  constexpr auto source = R"llvm(
+define i64 @main() #0 {
+  call void @__quantum__qis__x__body(ptr null)
+  call void @__quantum__qis__mz__body(ptr null, ptr null)
+  call void @__quantum__rt__result_record_output(ptr null, ptr null)
+  call void @__quantum__qis__mz__body(ptr inttoptr (i64 1 to ptr), ptr null)
+  call void @__quantum__rt__result_record_output(ptr null, ptr null)
+  call void @__quantum__qis__mz__body(ptr null, ptr null)
+  ret i64 0
+}
+declare void @__quantum__qis__x__body(ptr)
+declare void @__quantum__qis__mz__body(ptr, ptr)
+declare void @__quantum__rt__result_record_output(ptr, ptr)
+attributes #0 = { "entry_point" "qir_profiles"="adaptive_profile" "required_num_qubits"="2" "required_num_results"="1" }
+)llvm";
+  EXPECT_EQ(sampleQIR(roundTrip(source, mlir::PayloadEncoding::Text,
+                                mlir::QIRProfile::Adaptive)),
+            sampleQIR(source));
+}
+
 // A program in the style of other toolchains: no profile name, a `void` entry
 // point, a barrier without arguments, and a tuple whose first field is
 // addressed through the tuple itself.
