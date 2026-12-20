@@ -2914,7 +2914,12 @@ Raises:
         .def_ro("input", &SimulationCounterexample::input,
                 "Basis states in program qubit order.")
         .def_ro("lower_bound", &SimulationCounterexample::lowerBound,
-                "Lower bound on the phase-minimized distance.");
+                "Lower bound on the phase-minimized distance.")
+        .def("__repr__", [](const SimulationCounterexample& witness) {
+          auto summary = nb::module_::import_("reprlib").attr("repr");
+          return nb::str("SimulationCounterexample(input={}, lower_bound={!r})")
+              .format(summary(witness.input), witness.lowerBound);
+        });
     nb::class_<VerificationResult>(
         m, "VerificationResult",
         "Verdict and any numerical evidence for one comparison.")
@@ -2927,6 +2932,23 @@ Raises:
         .def_ro("diagnostic", &VerificationResult::diagnostic,
                 "Explanation for an unsupported or inconclusive result, when "
                 "available.")
+        .def("__repr__",
+             [](const VerificationResult& result) {
+               std::string fields = "VerificationResult(verdict={0}";
+               if (result.distance) {
+                 fields += ", distance={1!r}";
+               }
+               if (result.counterexample) {
+                 fields += ", counterexample={2!r}";
+               }
+               if (result.diagnostic) {
+                 fields += ", diagnostic={3!r}";
+               }
+               fields += ')';
+               return nb::str(fields.c_str())
+                   .format(result.verdict, result.distance,
+                           result.counterexample, result.diagnostic);
+             })
         .def("__bool__", [](const VerificationResult&) -> bool {
           throw nb::type_error("inspect result.verdict explicitly");
         });
