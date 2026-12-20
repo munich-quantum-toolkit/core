@@ -869,6 +869,23 @@ TEST(CompilerVerification, ComparesWideReadoutOnEveryFreeInput) {
   EXPECT_EQ(result->distance, 1.);
 }
 
+TEST(CompilerVerification, PreservesPhasesBeforeABasisChange) {
+  // The final CX changes only the discarded wire. The CZ between Hadamards
+  // flips the measured wire when the other input is one.
+  auto a = fromQASM("qubit[2] q; bit c; h q[0]; cz q[0], q[1]; h q[0]; "
+                    "cx q[0], q[1]; c = measure q[0];");
+  auto b = fromQASM("qubit[2] q; bit c; cx q[1], q[0]; c = measure q[0];");
+  ASSERT_TRUE(succeeded(a));
+  ASSERT_TRUE(succeeded(b));
+  EXPECT_EQ(
+      value(verify(*a, *b, {.zeroInputs = {0}, .relation = READOUT})).verdict,
+      Verdict::Equivalent);
+  auto idle = fromQASM("qubit[2] q; bit c; c = measure q[0];");
+  ASSERT_TRUE(succeeded(idle));
+  EXPECT_EQ(value(verify(*a, *idle, {.relation = READOUT})).verdict,
+            Verdict::NotEquivalent);
+}
+
 TEST(CompilerVerification, TracesTerminalCopiesAndDiscardsWorkspace) {
   auto program = QCOProgram::fromMLIRString(R"(
     module attributes {mqt.layout = {initial = array<i64: 0, 1>, input_count = 1 : i64}} {
