@@ -16,6 +16,7 @@
 #include "mqt/Dialect/MQT/Utils/Parameters.h"
 #include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
+#include "mqt/Dialect/QCO/QCOUtils.h"
 #include "mqt/Dialect/QCO/Transforms/Decomposition/Euler.h"
 #include "mqt/Dialect/QCO/Transforms/Decomposition/Weyl.h"
 #include "mqt/Dialect/QCO/Transforms/NativeSynthesis/NativeCost.h"
@@ -150,7 +151,8 @@ std::optional<PauliRotationSequence> getPauliRotations(Operation* operation) {
       return std::nullopt;
     }
   }
-  if (isa<XXPlusYYOp, XXMinusYYOp>(unitary.getOperation())) {
+  auto* op = unitary.getOperation();
+  if (isa<XXPlusYYOp, XXMinusYYOp>(op)) {
     const auto beta = mqt::valueToConstantDouble(unitary.getParameter(1));
     if (beta != 0.) {
       return std::nullopt;
@@ -163,28 +165,16 @@ std::optional<PauliRotationSequence> getPauliRotations(Operation* operation) {
                 {.axes = {X, X}, .angleScale = 0.5},
                 {
                     .axes = {Y, Y},
-                    .angleScale =
-                        isa<XXPlusYYOp>(unitary.getOperation()) ? 0.5 : -0.5,
+                    .angleScale = isa<XXPlusYYOp>(op) ? 0.5 : -0.5,
                 },
             },
     };
   }
-  const auto gate =
-      TypeSwitch<Operation*, std::optional<CompilerTarget::GateKind>>(
-          unitary.getOperation())
-          .Case([](RXOp) { return CompilerTarget::GateKind::RX; })
-          .Case([](RYOp) { return CompilerTarget::GateKind::RY; })
-          .Case<RZOp, POp>([](auto) { return CompilerTarget::GateKind::RZ; })
-          .Case([](RXXOp) { return CompilerTarget::GateKind::RXX; })
-          .Case([](RYYOp) { return CompilerTarget::GateKind::RYY; })
-          .Case([](RZXOp) { return CompilerTarget::GateKind::RZX; })
-          .Case([](RZZOp) { return CompilerTarget::GateKind::RZZ; })
-          .Default([](auto) { return std::nullopt; });
-  if (!gate) {
+  if (!isSingleAngleRotation(op)) {
     return std::nullopt;
   }
-  const auto axes = pauliAxes(*gate);
-  const bool phase = isa<POp>(unitary.getOperation());
+  const auto axes = getPauliAxes(op);
+  const bool phase = isa<POp>(op);
   PauliRotationSequence result{
       .angle = unitary.getParameter(0),
       .rotations = {{.axes = axes}},

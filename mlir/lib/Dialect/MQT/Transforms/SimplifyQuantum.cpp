@@ -319,14 +319,9 @@ static LogicalResult pullRotation(Operation* rotation,
     [[nodiscard]] unsigned phase() const { return x && z ? 1U : 0U; }
   };
   const auto generator = [](Operation* op, unsigned index = 0) -> Pauli {
-    if (index >= op->getNumResults()) {
-      return {};
-    }
-    if (isa<RZXOp>(op)) {
-      return {.x = index == 1, .z = index == 0};
-    }
-    const auto axis = getCommutingAxis(op);
-    return {.x = axis != PauliAxis::Z, .z = axis != PauliAxis::X};
+    using enum PauliAxis;
+    const auto axis = getPauliAxes(op)[index];
+    return {.x = axis == X || axis == Y, .z = axis == Z || axis == Y};
   };
   struct Pending {
     Operation* op;

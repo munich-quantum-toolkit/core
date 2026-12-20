@@ -26,6 +26,7 @@
 #include "mqt/Dialect/QCO/Utils/Matrix.h"
 #include "mqt/Dialect/QCO/Utils/WireIterator.h"
 #include "mqt/Dialect/QTensor/IR/QTensorDialect.h"
+#include "mqt/Support/Pauli.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
@@ -49,7 +50,6 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallVector.h"
-#include "llvm/ADT/TypeSwitch.h"
 #include "llvm/Support/ErrorHandling.h"
 
 #include <algorithm>
@@ -58,7 +58,6 @@
 #include <cmath>
 #include <complex>
 #include <cstddef>
-#include <cstdint>
 #include <numbers>
 #include <optional>
 #include <utility>
@@ -71,9 +70,8 @@ namespace mlir::qco {
 
 namespace {
 
+using mqt::PauliAxis;
 using Val = mqt::FloatExpression;
-
-enum class RotationAxis : uint8_t { X, Y, Z };
 
 /// Unit quaternion w + x i + y j + z k over runtime scalars.
 struct Quat {
@@ -150,20 +148,20 @@ static Quat hamiltonProduct(const Quat& q1, const Quat& q2) {
 ///
 /// @see
 /// https://en.wikipedia.org/wiki/Conversion_between_quaternions_and_Euler_angles
-static Quat axisQuaternion(Val angle, RotationAxis axis,
-                           const ScalarConsts& c) {
+static Quat axisQuaternion(Val angle, PauliAxis axis, const ScalarConsts& c) {
   const auto half = angle / c.two;
   const auto cos = half.cos();
   const auto sin = half.sin();
   switch (axis) {
-  case RotationAxis::X:
+  case PauliAxis::X:
     return {.w = cos, .x = sin, .y = c.zero, .z = c.zero};
-  case RotationAxis::Y:
+  case PauliAxis::Y:
     return {.w = cos, .x = c.zero, .y = sin, .z = c.zero};
-  case RotationAxis::Z:
+  case PauliAxis::Z:
     return {.w = cos, .x = c.zero, .y = c.zero, .z = sin};
+  case PauliAxis::I:
+    llvm_unreachable("invalid rotation axis");
   }
-  llvm_unreachable("invalid rotation axis");
 }
 
 /// Converts a ZYZ Euler angle decomposition to quaternion.
@@ -182,9 +180,9 @@ static Quat axisQuaternion(Val angle, RotationAxis axis,
 /// (φ+λ)/2 separately.
 static Quat quaternionFromZYZ(Val theta, Val phi, Val lambda,
                               const ScalarConsts& c) {
-  const auto qTheta = axisQuaternion(theta, RotationAxis::Y, c);
-  const auto qPhi = axisQuaternion(phi, RotationAxis::Z, c);
-  const auto qLambda = axisQuaternion(lambda, RotationAxis::Z, c);
+  const auto qTheta = axisQuaternion(theta, PauliAxis::Y, c);
+  const auto qPhi = axisQuaternion(phi, PauliAxis::Z, c);
+  const auto qLambda = axisQuaternion(lambda, PauliAxis::Z, c);
   // Expand the sparse axis products without combining the input angles.
   const auto w = qPhi.w * qTheta.w;
   const auto yz = qPhi.z * qTheta.y;
@@ -197,16 +195,6 @@ static Quat quaternionFromZYZ(Val theta, Val phi, Val lambda,
       .y = y * qLambda.w - x * qLambda.z,
       .z = w * qLambda.z + z * qLambda.w,
   };
-}
-
-/// Returns the axis of a rotation or a named phase gate.
-static std::optional<RotationAxis> getRotationAxis(Operation* op) {
-  return TypeSwitch<Operation*, std::optional<RotationAxis>>(op)
-      .Case([](RXOp) { return RotationAxis::X; })
-      .Case([](RYOp) { return RotationAxis::Y; })
-      .Case<RZOp, POp, ZOp, SOp, SdgOp, TOp, TdgOp>(
-          [](auto) { return RotationAxis::Z; })
-      .Default([](auto) { return std::nullopt; });
 }
 
 static Value normalizedAngle(RewriterBase& rewriter, Location loc,
@@ -246,9 +234,9 @@ quaternionFromGate(UnitaryOpInterface op, const ScalarConsts& c,
     }
     return Val(rewriter, loc, normalized);
   };
-  if (const auto axis = getRotationAxis(op.getOperation())) {
+  if (const auto axis = getCommutingAxis(op); axis != PauliAxis::I) {
     const auto angle = param(0);
-    return {axisQuaternion(angle, *axis, c),
+    return {axisQuaternion(angle, axis, c),
             isa<POp>(op) ? angle / c.two : c.zero};
   }
   if (isa<ROp>(op)) {
@@ -675,30 +663,36 @@ struct MergeSingleQubitRotationGatesPattern final
 
   /// Diagonal gates commute with either control projector, regardless of
   /// the body. On a target, require a single gate about the same axis.
-  static bool canCross(CtrlOp ctrl, Value wire, RotationAxis axis) {
+  static bool canCross(CtrlOp ctrl, Value wire, PauliAxis axis) {
     if (cast<OpResult>(wire).getResultNumber() < ctrl.getNumControls()) {
-      return axis == RotationAxis::Z;
+      return axis == PauliAxis::Z;
     }
     if (ctrl.getNumTargets() != 1) {
       return false;
     }
     auto body = mqt::getSoleBodyUnitary<UnitaryOpInterface>(*ctrl.getBody());
-    return body && (getRotationAxis(body) == axis ||
-                    (axis == RotationAxis::X && isa<XOp, SXOp, SXdgOp>(body)) ||
-                    (axis == RotationAxis::Y && isa<YOp>(body)));
+    return body && body.isSingleQubit() && getCommutingAxis(body) == axis;
   }
 
-  static std::optional<RotationAxis> commutingAxis(UnitaryOpInterface gate) {
-    auto axis = getRotationAxis(gate);
-    return axis && llvm::all_of(gate.getParameters(),
-                                [](Value v) { return isSimpleAngle(v); })
+  static PauliAxis commutingAxis(UnitaryOpInterface gate) {
+    using enum PauliAxis;
+    if (!gate.isSingleQubit()) {
+      return I;
+    }
+    const auto axis = getCommutingAxis(gate);
+    // Fixed X and Y gates can commute, but only named phases enter the sum.
+    if (axis == I || (axis != Z && !isa<RXOp, RYOp>(gate))) {
+      return I;
+    }
+    return llvm::all_of(gate.getParameters(),
+                        [](Value v) { return isSimpleAngle(v); })
                ? axis
-               : std::nullopt;
+               : I;
   }
 
   /// Find the next isolated rotation without preempting adjacent fusion.
   static UnitaryOpInterface acrossControls(UnitaryOpInterface rotation,
-                                           RotationAxis axis,
+                                           PauliAxis axis,
                                            WireDirection direction) {
     WireIterator it(rotation.getOutputQubit(0));
     const bool forward = direction == WireDirection::Forward;
@@ -724,10 +718,11 @@ struct MergeSingleQubitRotationGatesPattern final
   LogicalResult mergeAcrossControls(UnitaryOpInterface last,
                                     PatternRewriter& rewriter) const {
     const auto axis = commutingAxis(last);
-    if (!axis || acrossControls(last, *axis, WireDirection::Backward)) {
+    if (axis == PauliAxis::I ||
+        acrossControls(last, axis, WireDirection::Backward)) {
       return failure();
     }
-    auto next = acrossControls(last, *axis, WireDirection::Forward);
+    auto next = acrossControls(last, axis, WireDirection::Forward);
     // Roundoff near -1 can flip the principal square root.
     if (!next || last->getParentOfType<PowOp>() ||
         (!poweredCallees.empty() &&
@@ -756,7 +751,7 @@ struct MergeSingleQubitRotationGatesPattern final
       }
       rewriter.replaceOp(last, last.getInputQubit(0));
       last = next;
-      next = acrossControls(last, *axis, WireDirection::Forward);
+      next = acrossControls(last, axis, WireDirection::Forward);
     }
 
     // Only the last rotation is guaranteed to see every angle definition.
@@ -786,9 +781,9 @@ struct MergeSingleQubitRotationGatesPattern final
       rewriter.replaceOp(last, input);
     } else if (phaseOnly) {
       rewriter.replaceOpWithNewOp<POp>(last, input, sum);
-    } else if (*axis == RotationAxis::Z) {
+    } else if (axis == PauliAxis::Z) {
       rewriter.replaceOpWithNewOp<RZOp>(last, input, sum);
-    } else if (*axis == RotationAxis::Y) {
+    } else if (axis == PauliAxis::Y) {
       rewriter.replaceOpWithNewOp<RYOp>(last, input, sum);
     } else {
       rewriter.replaceOpWithNewOp<RXOp>(last, input, sum);
@@ -902,10 +897,10 @@ struct MergeSingleQubitRotationGatesPattern final
             (Val(rewriter, loc, angle) * Val::constant(rewriter, loc, 0.5))
                 .getValue());
       }
-      return replaceChain(chain, rewriter,
-                          decomposition::synthesizePauliRotation1Q(
-                              rewriter, loc, input, decomposition::PauliAxis::X,
-                              angle, synthesis));
+      return replaceChain(
+          chain, rewriter,
+          decomposition::synthesizePauliRotation1Q(
+              rewriter, loc, input, PauliAxis::X, angle, synthesis));
     }
 
     // H exchanges X and Z, moving an adjacent Z rotation to the other side.
