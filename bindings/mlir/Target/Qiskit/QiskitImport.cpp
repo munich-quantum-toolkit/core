@@ -95,6 +95,35 @@ namespace mqt::bindings::qiskit {
 using ParameterValue = mlir::mqt::FloatParameter;
 using mlir::mqt::FloatExpression;
 
+/// Return the loose prefix length, or nullopt for views of a shared allocation.
+static std::optional<uint32_t>
+validateRegisterLayout(llvm::ArrayRef<Register> registers,
+                       llvm::StringSet<>& names, const uint32_t total,
+                       const std::string_view kind) {
+  uint32_t loose = total;
+  uint64_t expected = total;
+  bool canonical = true;
+  for (const auto& reg : registers) {
+    validateRegisterName(reg.name, names, kind);
+    if (reg.bits.empty()) {
+      throw std::runtime_error("MQT Core does not support empty " +
+                               std::string(kind) + " registers");
+    }
+    if (loose == total) {
+      loose = reg.bits.front();
+      expected = loose;
+    }
+    for (const auto bit : reg.bits) {
+      if (bit >= total) {
+        throw std::runtime_error("Qiskit register bit is out of bounds");
+      }
+      canonical &= bit == expected;
+      ++expected;
+    }
+  }
+  return canonical && expected == total ? std::optional(loose) : std::nullopt;
+}
+
 namespace {
 /// Keep the element comparison bound to the declaration. Qiskit 2.6 can
 /// compare symbols directly, without simplifying two expressions.
@@ -163,8 +192,8 @@ struct GateImportState {
   /// Whether translation emitted structured control flow.
   bool translatedControlFlow = false;
   bool hasDenseUnitary = false;
-  /// Parameter and register names with their input IDs (none for registers).
-  llvm::StringMap<std::optional<llvm::APInt>> parameterNames;
+  llvm::StringSet<> registerNames;
+  llvm::StringMap<llvm::APInt> parameterNames;
   llvm::StringMap<mlir::func::FuncOp> opaqueGates;
   // Equal bodies may share a function while binding different source symbols.
   struct Gate {
@@ -183,18 +212,18 @@ struct GateImportState {
 
   void declareParameter(const Parameter& parameter, bool loop) {
     const auto* symbol = parameter.getSymbol();
-    if (symbol == nullptr || symbol->name.empty()) {
+    if (symbol == nullptr || symbol->name.empty() || !symbol->identity) {
       throw std::runtime_error("Qiskit parameter has invalid symbol metadata");
     }
-    const auto [known, inserted] =
-        parameterNames.try_emplace(symbol->name, symbol->identity);
-    if (!inserted && (!loop || known->second != symbol->identity)) {
+    if (registerNames.contains(symbol->name)) {
       throw std::runtime_error(
-          known->second
-              ? "Qiskit circuit contains distinct parameters with the "
-                "same name"
-              : "Qiskit circuit requires unique parameter and register "
-                "names");
+          "Qiskit circuit requires unique parameter and register names");
+    }
+    const auto [known, inserted] =
+        parameterNames.try_emplace(symbol->name, *symbol->identity);
+    if (!inserted && (!loop || known->second != *symbol->identity)) {
+      throw std::runtime_error(
+          "Qiskit circuit contains distinct parameters with the same name");
     }
     if (symbol->group) {
       parameterGroups.add(*symbol->group);
@@ -1685,9 +1714,11 @@ void translateCircuit(mlir::qc::QCProgramBuilder& builder,
   }
   // importCircuit checks the root registers; captured blocks use bit maps.
   if (definitionDepth != 0U && controlFlowDepth == 0U) {
-    static_cast<void>(validateRegisterLayout(circuit.quantumRegisters(),
-                                             circuit.numQubits(), "quantum"));
-    static_cast<void>(validateRegisterLayout(circuit.classicalRegisters(),
+    const auto [quantum, classical] = circuit.registers();
+    llvm::StringSet<> names;
+    static_cast<void>(
+        validateRegisterLayout(quantum, names, circuit.numQubits(), "quantum"));
+    static_cast<void>(validateRegisterLayout(classical, names,
                                              circuit.numClbits(), "classical"));
   }
   std::vector<std::string> declared;
@@ -2516,35 +2547,25 @@ mlir::QCProgram importCircuit(const nb::handle circuit, const bool native,
   GateImportState gateState;
   gateState.native = native;
   gateState.budget.root.add(view->numInstructions());
+  const auto [quantumRegisters, classicalRegisters] = view->registers();
+  const auto quantumLayout = validateRegisterLayout(
+      quantumRegisters, gateState.registerNames, view->numQubits(), "quantum");
+  const auto classicalLayout =
+      validateRegisterLayout(classicalRegisters, gateState.registerNames,
+                             view->numClbits(), "classical");
   for (const auto& parameter : freeParameters) {
     gateState.declareParameter(parameter, /*loop=*/false);
   }
-
-  const auto quantumRegisters = view->quantumRegisters();
-  const auto classicalRegisters = view->classicalRegisters();
-  for (const auto& reg :
-       llvm::concat<const Register>(quantumRegisters, classicalRegisters)) {
-    if (!gateState.parameterNames.try_emplace(reg.name, std::nullopt).second) {
-      throw std::runtime_error(
-          "Qiskit circuit requires unique parameter and register names");
-    }
-  }
-  const auto quantumLayout =
-      validateRegisterLayout(quantumRegisters, view->numQubits(), "quantum");
-  const auto classicalLayout = validateRegisterLayout(
-      classicalRegisters, view->numClbits(), "classical");
 
   if (resultHeader != nullptr) {
     // Qiskit can split a shot only at consecutive register boundaries.
     nb::list sizes;
     if (classicalLayout == 0U) {
       for (const auto& reg : classicalRegisters) {
-        if (!reg.bits.empty()) {
-          nb::list item;
-          item.append(reg.name);
-          item.append(reg.bits.size());
-          sizes.append(item);
-        }
+        nb::list item;
+        item.append(reg.name);
+        item.append(reg.bits.size());
+        sizes.append(item);
       }
     }
     nb::dict header;
@@ -2588,13 +2609,11 @@ mlir::QCProgram importCircuit(const nb::handle circuit, const bool native,
         builder.getNamedAttr(
             mlir::mqt::MQTDialect::InputNameAttrHelper::getNameStr(),
             builder.getStringAttr(symbol->name)),
+        builder.getNamedAttr(
+            mlir::mqt::MQTDialect::InputIdAttrHelper::getNameStr(),
+            builder.getIntegerAttr(builder.getIntegerType(128),
+                                   *symbol->identity)),
     };
-    if (symbol->identity) {
-      argumentAttributes.push_back(builder.getNamedAttr(
-          mlir::mqt::MQTDialect::InputIdAttrHelper::getNameStr(),
-          builder.getIntegerAttr(builder.getIntegerType(128),
-                                 *symbol->identity)));
-    }
     if (symbol->group) {
       argumentAttributes.push_back(builder.getNamedAttr(
           mlir::mqt::MQTDialect::ParameterGroupAttrHelper::getNameStr(),
@@ -2647,30 +2666,29 @@ mlir::QCProgram importCircuit(const nb::handle circuit, const bool native,
       }
       return reg;
     };
-    const bool physical = native && !classical;
-    mlir::Value backing;
-    if (physical) {
+    if (native && !classical) {
       qubits.resize(total);
-    } else if (auto size = prefix.value_or(total)) {
-      backing = storage(size, {});
+      return;
     }
-    llvm::SmallVector<mlir::Attribute> views;
-    if (!physical) {
-      for (const auto& reg : registers) {
-        if (prefix) {
-          storage(static_cast<uint32_t>(reg.bits.size()), reg.name);
-        } else {
-          views.push_back(mlir::mqt::RegisterViewAttr::get(
-              context.get(), builder.getStringAttr(reg.name),
-              llvm::to_vector_of<int64_t>(reg.bits), {}, std::nullopt));
-        }
+    if (prefix) {
+      if (*prefix != 0U) {
+        storage(*prefix, {});
       }
+      for (const auto& reg : registers) {
+        storage(static_cast<uint32_t>(reg.bits.size()), reg.name);
+      }
+      return;
     }
-    if (!views.empty()) {
-      backing.getDefiningOp()->setAttr(
-          mlir::mqt::MQTDialect::RegisterViewsAttrHelper::getNameStr(),
-          builder.getArrayAttr(views));
-    }
+    const auto backing = storage(total, {});
+    const auto views = llvm::map_to_vector(
+        registers, [&](const Register& reg) -> mlir::Attribute {
+          return mlir::mqt::RegisterViewAttr::get(
+              context.get(), builder.getStringAttr(reg.name),
+              llvm::to_vector_of<int64_t>(reg.bits), {}, std::nullopt);
+        });
+    backing.getDefiningOp()->setAttr(
+        mlir::mqt::MQTDialect::RegisterViewsAttrHelper::getNameStr(),
+        builder.getArrayAttr(views));
   };
   allocate(quantumRegisters, quantumLayout, view->numQubits(), false);
   allocate(classicalRegisters, classicalLayout, view->numClbits(), true);

@@ -4719,6 +4719,13 @@ def test_parameter_and_register_names_must_be_unique() -> None:
 
     assert list(circuit.data) == source_data
 
+    loop = QuantumCircuit(1)
+    loop.add_register(ClassicalRegister(1, "theta"))
+    with loop.for_loop(range(2), theta):
+        loop.rx(theta, 0)
+    with pytest.raises(RuntimeError, match="unique parameter and register names"):
+        QCProgram.from_qiskit(loop)
+
     with pytest.raises(RuntimeError, match="duplicate program name 'theta'"):
         QCProgram.from_mlir_str(
             """module {

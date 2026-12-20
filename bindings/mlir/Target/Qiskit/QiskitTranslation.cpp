@@ -26,7 +26,6 @@
 #include <string>
 #include <string_view>
 #include <utility>
-#include <vector>
 
 namespace mqt::bindings::qiskit {
 
@@ -158,34 +157,6 @@ void validateRegisterName(const llvm::StringRef name, llvm::StringSet<>& names,
     throw std::runtime_error("Qiskit requires unique, non-empty " +
                              std::string(kind) + " register names");
   }
-}
-
-std::optional<uint32_t>
-validateRegisterLayout(const std::vector<Register>& registers,
-                       const uint32_t total, const std::string_view kind) {
-  llvm::StringSet<> names;
-  uint32_t loose = total;
-  uint64_t expected = total;
-  bool canonical = true;
-  for (const auto& reg : registers) {
-    validateRegisterName(reg.name, names, kind);
-    if (reg.bits.empty()) {
-      throw std::runtime_error("MQT Core does not support empty " +
-                               std::string(kind) + " registers");
-    }
-    if (loose == total) {
-      loose = reg.bits.front();
-      expected = loose;
-    }
-    for (const auto bit : reg.bits) {
-      if (bit >= total) {
-        throw std::runtime_error("Qiskit register bit is out of bounds");
-      }
-      canonical &= bit == expected;
-      ++expected;
-    }
-  }
-  return canonical && expected == total ? std::optional(loose) : std::nullopt;
 }
 
 } // namespace mqt::bindings::qiskit

@@ -838,38 +838,34 @@ public:
   }
   [[nodiscard]] std::vector<ClassicalVariable> variables() const override;
 
-  [[nodiscard]] std::vector<Register> quantumRegisters() const override {
-    // Qiskit rebuilds this list on access; read all names from one snapshot.
-    const nb::object registers = pythonCircuit_.attr("qregs");
-    std::vector<Register> result(qk_circuit_num_quantum_registers(circuit_));
-    for (size_t index = 0; index < result.size(); ++index) {
-      const auto* reg = qk_circuit_get_quantum_register(circuit_, index);
-      auto& [name, bits] = result[index];
-      name = pythonStringAttribute(registers[index], "name",
-                                   "Qiskit register has no name");
-      bits.resize(qk_quantum_register_num_bits(reg));
-      if (!bits.empty()) {
-        qk_quantum_register_circuit_bits(reg, circuit_, bits.data());
+  [[nodiscard]] CircuitRegisters registers() const override {
+    const auto read = [&](const char* attribute, size_t count, auto getRegister,
+                          auto numBits, auto circuitBits) {
+      // Qiskit rebuilds this list on access. Read names from one snapshot.
+      const nb::object registers = pythonCircuit_.attr(attribute);
+      std::vector<Register> result(count);
+      for (size_t index = 0; index < count; ++index) {
+        const auto* reg = getRegister(circuit_, index);
+        auto& [name, bits] = result[index];
+        name = pythonStringAttribute(registers[index], "name",
+                                     "Qiskit register has no name");
+        bits.resize(numBits(reg));
+        if (!bits.empty()) {
+          circuitBits(reg, circuit_, bits.data());
+        }
       }
-    }
-    return result;
-  }
-
-  [[nodiscard]] std::vector<Register> classicalRegisters() const override {
-    // Qiskit rebuilds this list on access; read all names from one snapshot.
-    const nb::object registers = pythonCircuit_.attr("cregs");
-    std::vector<Register> result(qk_circuit_num_classical_registers(circuit_));
-    for (size_t index = 0; index < result.size(); ++index) {
-      const auto* reg = qk_circuit_get_classical_register(circuit_, index);
-      auto& [name, bits] = result[index];
-      name = pythonStringAttribute(registers[index], "name",
-                                   "Qiskit register has no name");
-      bits.resize(qk_classical_register_num_bits(reg));
-      if (!bits.empty()) {
-        qk_classical_register_circuit_bits(reg, circuit_, bits.data());
-      }
-    }
-    return result;
+      return result;
+    };
+    return {
+        .quantum =
+            read("qregs", qk_circuit_num_quantum_registers(circuit_),
+                 qk_circuit_get_quantum_register, qk_quantum_register_num_bits,
+                 qk_quantum_register_circuit_bits),
+        .classical = read("cregs", qk_circuit_num_classical_registers(circuit_),
+                          qk_circuit_get_classical_register,
+                          qk_classical_register_num_bits,
+                          qk_classical_register_circuit_bits),
+    };
   }
 
   [[nodiscard]] std::vector<Parameter> parameters() const override {
