@@ -61,7 +61,6 @@
 #include <cstdint>
 #include <numbers>
 #include <optional>
-#include <type_traits>
 #include <utility>
 #include <variant>
 
@@ -448,36 +447,40 @@ static bool isNumeric(UnitaryOpInterface gate) {
 }
 
 /// Compose a maximal run without introducing quaternion expressions.
-template <typename RotationOp, bool synthesis = true>
-static LogicalResult mergeParameterizedRotations(RotationOp op,
-                                                 PatternRewriter& rewriter) {
-  const auto matches = [&](RotationOp other) {
-    if (!other || other->getBlock() != op->getBlock()) {
+static LogicalResult mergeParameterizedRotations(UnitaryOpInterface first,
+                                                 PatternRewriter& rewriter,
+                                                 bool synthesis) {
+  auto* op = first.getOperation();
+  const auto qubit = first.getInputQubits().getBeginOperandIndex();
+  const auto theta = first.getParameters().getBeginOperandIndex();
+  const auto matches = [&](Operation* other) {
+    if (!other || other->getName() != op->getName() ||
+        other->getBlock() != op->getBlock()) {
       return false;
     }
     // In a fixed basis a literal phase can be cheaper in its numeric run.
-    if constexpr (synthesis && std::is_same_v<RotationOp, POp>) {
+    if (auto phase = dyn_cast<POp>(other); synthesis && phase) {
       const auto numericNeighbor = [](Operation* neighbor) {
         auto gate = dyn_cast_or_null<UnitaryOpInterface>(neighbor);
         return gate && gate.isSingleQubit() && isNumeric(gate);
       };
-      return !mqt::valueToDouble(other.getTheta()) ||
-             !(numericNeighbor(other.getQubitIn().getDefiningOp()) ||
-               numericNeighbor(*other.getQubitOut().user_begin()));
+      return !mqt::valueToDouble(phase.getTheta()) ||
+             !(numericNeighbor(phase.getQubitIn().getDefiningOp()) ||
+               numericNeighbor(*phase.getQubitOut().user_begin()));
     }
-    if constexpr (std::is_same_v<RotationOp, ROp>) {
-      return valuesMatchWithinTolerance(op.getPhi(), other.getPhi());
+    if (auto r = dyn_cast<ROp>(other)) {
+      return valuesMatchWithinTolerance(cast<ROp>(op).getPhi(), r.getPhi());
     }
     return true;
   };
-  if (matches(op.getQubitIn().template getDefiningOp<RotationOp>())) {
+  if (matches(op->getOperand(qubit).getDefiningOp())) {
     return failure();
   }
   SmallVector<decomposition::RotationAngleTerm> angles;
-  auto last = op;
-  for (auto next = op; matches(next);
-       next = dyn_cast<RotationOp>(*next.getQubitOut().user_begin())) {
-    angles.push_back({next.getTheta()});
+  auto* last = op;
+  for (auto* next = op; matches(next);
+       next = *next->getResult(0).user_begin()) {
+    angles.push_back({next->getOperand(theta)});
     last = next;
   }
   if (last == op || llvm::all_of(angles, [](const auto& term) {
@@ -497,36 +500,41 @@ static LogicalResult mergeParameterizedRotations(RotationOp op,
   // Explicit synthesis prioritizes the native gate count.
   const size_t maxTerms = synthesis ? angles.size() : 4;
   rewriter.setInsertionPoint(last);
-  auto previous = last.getQubitIn().getDefiningOp();
-  auto input = op.getQubitIn();
+  auto* previous = last->getOperand(qubit).getDefiningOp();
+  auto input = op->getOperand(qubit);
   ArrayRef<decomposition::RotationAngleTerm> remaining(angles);
   while (!remaining.empty()) {
     auto terms = remaining.take_front(maxTerms);
     auto sum =
-        decomposition::emitRotationAngleSum(rewriter, last.getLoc(), terms);
+        decomposition::emitRotationAngleSum(rewriter, last->getLoc(), terms);
     remaining = remaining.drop_front(terms.size());
     if (mqt::valueToDouble(sum) == 0.) {
       continue;
     }
     // Only the tail is guaranteed to see all angle definitions.
-    auto gate =
-        remaining.empty() ? last : cast<RotationOp>(rewriter.clone(*last));
+    auto* gate = remaining.empty() ? last : rewriter.clone(*last);
     rewriter.modifyOpInPlace(gate, [&] {
-      gate.getQubitInMutable().assign(input);
-      gate.getThetaMutable().assign(sum);
+      gate->setOperand(qubit, input);
+      gate->setOperand(theta, sum);
     });
-    input = gate.getQubitOut();
+    input = gate->getResult(0);
   }
-  if (input != last.getQubitOut()) {
+  if (input != last->getResult(0)) {
     rewriter.replaceOp(last, input);
   }
   while (previous != op) {
-    auto gate = cast<RotationOp>(previous);
-    previous = gate.getQubitIn().getDefiningOp();
+    auto* gate = previous;
+    previous = gate->getOperand(qubit).getDefiningOp();
     rewriter.eraseOp(gate);
   }
   rewriter.eraseOp(op);
   return success();
+}
+
+template <typename RotationOp, bool synthesis = true>
+static LogicalResult mergeParameterizedRotations(RotationOp op,
+                                                 PatternRewriter& rewriter) {
+  return mergeParameterizedRotations(op, rewriter, synthesis);
 }
 
 /// Two positive equatorial half-turns are a Z rotation and phase pi.
