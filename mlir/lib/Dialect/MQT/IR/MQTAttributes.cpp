@@ -12,6 +12,7 @@
 
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/MQT/IR/PayloadVersion.h"
+#include "mqt/Dialect/MQT/IR/QubitLayout.h"
 
 #include "mlir/IR/Attributes.h"
 #include "mlir/IR/BuiltinAttributes.h"
@@ -72,6 +73,28 @@ void mlir::mqt::remapRegisterViews(Operation* allocation,
   } else if (!llvm::equal(retained, views)) {
     allocation->setAttr(key,
                         ArrayAttr::get(allocation->getContext(), retained));
+  }
+}
+
+void mlir::mqt::detail::compactRegister(Operation* source,
+                                        Operation* allocation,
+                                        RegisterSlots& slots) {
+  auto live = llvm::to_vector(slots.keys());
+  llvm::sort(live);
+  for (auto [index, slot] : llvm::enumerate(live)) {
+    slots[slot] = static_cast<int64_t>(index);
+  }
+
+  allocation->setDiscardableAttrs(source->getDiscardableAttrDictionary());
+  remapRegisterViews(allocation,
+                     [&](int64_t slot) { return slots.lookup_or(slot, -1); });
+  if (auto indices =
+          source->getAttrOfType<DenseI64ArrayAttr>(kSourceQubitIndicesAttr)) {
+    for (auto& slot : live) {
+      slot = indices[slot];
+    }
+    allocation->setAttr(kSourceQubitIndicesAttr,
+                        DenseI64ArrayAttr::get(allocation->getContext(), live));
   }
 }
 
