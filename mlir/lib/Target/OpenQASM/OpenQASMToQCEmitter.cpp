@@ -1683,8 +1683,6 @@ private:
     Value value;
     if (statement.initializer) {
       value = emitExpression(*statement.initializer);
-    } else if (statement.conditionInitializer) {
-      value = emitCondition(*statement.conditionInitializer);
     } else {
       // Definite initialization rejects reads until an assignment; a loop may
       // carry this unobservable placeholder before its first assignment.
@@ -2073,9 +2071,7 @@ private:
 
   void
   emitScalarAssignment(const frontend::ScalarAssignmentStatement& statement) {
-    auto value = statement.value ? emitExpression(*statement.value)
-                                 : emitCondition(*statement.condition);
-    if (value) {
+    if (auto value = emitExpression(statement.value)) {
       setScalarValue(statement.scalar, value);
     }
   }
