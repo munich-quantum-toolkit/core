@@ -10,7 +10,6 @@
 
 #include "mqt/Compiler/Target.h"
 #include "mqt/Compiler/TargetEnvironment.h"
-#include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/MQT/Transforms/Passes.h"
 #include "mqt/Dialect/MQT/Utils/Modifiers.h"
 #include "mqt/Dialect/QCO/Builder/QCOProgramBuilder.h"
@@ -505,10 +504,15 @@ TEST_F(CombineControlledGatesTest, PreservesControlFanoutBeforeRouting) {
         });
     ASSERT_TRUE(moduleOp);
     OwningOpRef<ModuleOp> original(moduleOp->clone());
+    attachTargetEnvironment(
+        *moduleOp, TargetEnvironment(
+                       target, llvm::cantFail(PayloadSpecification::create(
+                                   PayloadFormat{.id = "mqt.test.payload"}))));
     PassManager pm(&context);
-    pm.addPass(createCombineControlledGates(target));
+    pm.addPass(createCombineControlledGates({.useTarget = true}));
     ASSERT_TRUE(succeeded(pm.run(*moduleOp)));
-    ::mqt::test::expectFullUnitaryEqual(*original, *moduleOp, chained ? 5 : 4);
+    ::mqt::test::expectStaticUnitaryEqual(*original, *moduleOp, chained ? 5 : 4,
+                                          1e-12);
     // Keep the chain available for joint decomposition on the line.
     size_t toffolis = 0;
     moduleOp->walk([&](CtrlOp op) { toffolis += op.getNumControls() == 2; });
@@ -517,7 +521,6 @@ TEST_F(CombineControlledGatesTest, PreservesControlFanoutBeforeRouting) {
 }
 
 TEST_F(CombineControlledGatesTest, PreservesSiteSpecificToffolis) {
-  context.loadDialect<mlir::mqt::MQTDialect>();
   using Capability = CompilerTarget::OperationCapability;
   // A synthesis basis exists, but only one triple supports CCX.
   const auto target = llvm::cantFail(CompilerTarget::create(
@@ -543,7 +546,7 @@ TEST_F(CombineControlledGatesTest, PreservesSiteSpecificToffolis) {
   OwningOpRef<ModuleOp> original(moduleOp->clone());
   attachTargetEnvironment(*moduleOp, environment);
   PassManager pm(&context);
-  pm.addPass(createCombineControlledGates(target));
+  pm.addPass(createCombineControlledGates({.useTarget = true}));
   pm.addPass(createVerifyTargetConformance());
   ASSERT_TRUE(succeeded(pm.run(*moduleOp)));
   EXPECT_TRUE(succeeded(verifyLinearity(*moduleOp)));
@@ -551,7 +554,6 @@ TEST_F(CombineControlledGatesTest, PreservesSiteSpecificToffolis) {
 }
 
 TEST_F(CombineControlledGatesTest, TargetOptionPreservesNativeControls) {
-  context.loadDialect<mlir::mqt::MQTDialect>();
   using OperationCapability = CompilerTarget::OperationCapability;
   const auto target = llvm::cantFail(CompilerTarget::create(
       3, CompilerTarget::Connectivity::allToAll(),
@@ -582,20 +584,16 @@ TEST_F(CombineControlledGatesTest, TargetOptionPreservesNativeControls) {
         return SmallVector<Value>{};
       });
   ASSERT_TRUE(original);
-  for (const llvm::StringRef mode : {"generic", "target", "environment"}) {
-    SCOPED_TRACE(mode.str());
+  for (const bool useTarget : {false, true}) {
+    SCOPED_TRACE(useTarget);
     OwningOpRef<ModuleOp> moduleOp = original->clone();
     attachTargetEnvironment(*moduleOp, environment);
     PassManager pm(&context);
-    pm.addPass(mode == "target"
-                   ? createCombineControlledGates(target)
-                   : createCombineControlledGates(CombineControlledGatesOptions{
-                         .useTarget = mode == "environment",
-                     }));
+    pm.addPass(createCombineControlledGates({.useTarget = useTarget}));
     ASSERT_TRUE(succeeded(pm.run(*moduleOp)));
     ASSERT_TRUE(succeeded(verify(*moduleOp)));
     ASSERT_TRUE(succeeded(verifyLinearity(*moduleOp)));
-    EXPECT_EQ(countControls(*moduleOp), mode == "generic" ? 1U : 6U);
+    EXPECT_EQ(countControls(*moduleOp), useTarget ? 6U : 1U);
     ::mqt::test::expectStaticUnitaryEqual(*original, *moduleOp, 3);
   }
 }
