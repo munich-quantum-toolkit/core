@@ -20,6 +20,7 @@
 #include "dd/WorkerBudget.hpp"
 #include "mqt/Conversion/QCOToZX/QCOToZX.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
+#include "mqt/Dialect/MQT/IR/QubitLayout.h"
 #include "mqt/Dialect/MQT/Utils/DenseUnitary.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
@@ -121,6 +122,33 @@ static LogicalResult selectOutputs(func::FuncOp func,
     }
   }
   return success();
+}
+
+constexpr size_t MIN_PARALLEL_GATES = 64;
+
+// A straight-line circuit contributes at most one gate per unitary.
+// Calls, control flow and layout permutations can expand during the walk.
+static bool mayRunInParallel(func::FuncOp left, func::FuncOp right) {
+  size_t count = 0;
+  for (auto func : {left, right}) {
+    if (func.isDeclaration() ||
+        func->getParentOfType<ModuleOp>()->hasAttr(mqt::kLayoutAttr)) {
+      return true;
+    }
+    for (auto& op : func.front()) {
+      if (isa<CallOp, func::CallOp>(op)) {
+        return true;
+      }
+      if (isa<UnitaryOpInterface>(op)) {
+        if (++count == MIN_PARALLEL_GATES) {
+          return true;
+        }
+      } else if (op.getNumRegions() != 0) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 namespace {
@@ -294,7 +322,7 @@ struct Comparison {
   }
 
   LogicalResult prepare(Circuit& circuit, func::FuncOp func,
-                        const DDArgumentBindings& bindings) {
+                        const DDArgumentBindings& bindings, func::FuncOp peer) {
     SmallVector<dd::Qubit> logical;
     SmallVector<dd::Qubit> destination;
     auto& package = circuit.package;
@@ -360,7 +388,8 @@ struct Comparison {
       // Resolve gates once on the caller, even for single-threaded MLIR
       // contexts. Only the independent DD calculations run concurrently.
       if (first && useMiter && options.workers > 1 && width >= 7 &&
-          (zero.any() || options.maxSimulationSamples != 0)) {
+          (zero.any() || options.maxSimulationSamples != 0) &&
+          mayRunInParallel(func, peer)) {
         workers = workerBudget().reserve(2, workers);
         if (workers == 2) {
           auto second =
@@ -1525,8 +1554,8 @@ FailureOr<VerificationResult> verify(func::FuncOp left, func::FuncOp right,
   Checker checker{std::move(*package)};
   auto& a = checker.left;
   auto& b = checker.right;
-  if (failed(comparison.prepare(a, left, leftBindings)) ||
-      failed(comparison.prepare(b, right, rightBindings))) {
+  if (failed(comparison.prepare(a, left, leftBindings, right)) ||
+      failed(comparison.prepare(b, right, rightBindings, left))) {
     return comparison.unfinished;
   }
   if (options.relation == Relation::TerminalProbabilities) {
@@ -1538,7 +1567,8 @@ FailureOr<VerificationResult> verify(func::FuncOp left, func::FuncOp right,
   const bool useMiter = !a.pending.empty() && !b.pending.empty() &&
                         comparison.uncertainty <= NUMERICAL_GUARD / 2.;
   // Even a wide circuit may need only a handful of DD operations.
-  if (!useMiter || !comparison.helper || a.gates.size() + b.gates.size() < 64) {
+  if (!useMiter || !comparison.helper ||
+      a.gates.size() + b.gates.size() < MIN_PARALLEL_GATES) {
     comparison.releaseHelper();
     return run(checker, useMiter ? Method::Alternating : Method::Construction,
                comparison);
