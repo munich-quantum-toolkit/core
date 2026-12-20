@@ -130,11 +130,13 @@ its phase distinguishes the two positive verdicts.
 Even when spiders remain, a strict upper bound on the trace magnitude for some
 parameter assignment refutes equivalence. When the bound is insufficient, the
 checker can sum a [small residual graph](#summing-a-residual-graph) exactly.
-Otherwise, it tries setting all parameters to $\pi$, then $\pi/2$ and finally
-$\pi/4$. These exact values can expose more simplifications in the remaining
-graph. Agreement at all three assignments leaves the result `Inconclusive`. For
-example, $R_X(8\theta)$ agrees with the identity up to phase at every multiple
-of $\pi/4$, yet it flips a qubit at $\theta = \pi/8$.
+Otherwise, it tries setting all parameters to $\pi$, $\pi/2$ and $\pi/4$. If
+every remaining parameter coefficient is divisible by eight, the first two
+assignments give the same phases. The checker halves the assignments and repeats
+this step while the coefficients share another factor of two. For example,
+$R_X(8\theta)$ agrees with the identity up to phase at every multiple of
+$\pi/4$, yet it flips a qubit at $\theta = \pi/8$. Agreement at all three
+assignments leaves the result `Inconclusive`.
 
 To inspect the product directly, link `MLIRZXVerification`, include
 `mqt/Dialect/ZX/Verification/Verification.h` and call

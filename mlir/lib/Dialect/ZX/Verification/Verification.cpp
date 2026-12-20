@@ -36,6 +36,7 @@
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/MathExtras.h"
 
+#include <algorithm>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
@@ -423,20 +424,29 @@ static VerificationVerdict parityTrace(DiagramOp trace, int64_t target,
                                                   : EquivalentUpToGlobalPhase;
 }
 
-// A single strict trace bound refutes a universal claim. Try Clifford
-// assignments first, then π/4 to distinguish rotations by four times an angle.
+// One strict trace bound refutes a universal claim.
 static bool refuteAtBinding(ArrayRef<DiagramOp> traces,
                             std::optional<int64_t> target, int64_t& remaining,
                             const std::stop_token& stop) {
   auto first = traces.front();
-  if (first.getSignature().empty() ||
-      llvm::none_of(traces, [](DiagramOp trace) {
-        return llvm::any_of(
-            trace.getBody().getOps<ZSpiderOp>(),
-            [](auto spider) { return !spider.getCoefficients().empty(); });
-      })) {
+  if (first.getSignature().empty()) {
     return false;
   }
+  uint64_t mask = 0;
+  for (auto trace : traces) {
+    for (auto spider : trace.getBody().getOps<ZSpiderOp>()) {
+      for (auto term : spider.getCoefficients()) {
+        mask |= cast<IntegerAttr>(term.getValue()).getValue().getZExtValue();
+      }
+    }
+  }
+  if (mask == 0) {
+    return false;
+  }
+  // If every coefficient is divisible by eight, π and π/2 coincide.
+  // Keep the old phases and use the duplicate trials for finer angles.
+  const auto shift =
+      static_cast<unsigned>(std::max(0, std::countr_zero(mask) - 2));
   for (int64_t quarters : {4, 2, 1}) {
     auto power = target;
     for (auto trace : traces) {
@@ -450,7 +460,10 @@ static bool refuteAtBinding(ArrayRef<DiagramOp> traces,
       for (auto spider : sample->getBody().getOps<ZSpiderOp>()) {
         auto phase = spider.getPiEighths() % PHASE_PERIOD;
         for (auto term : spider.getCoefficients()) {
-          const auto coefficient = cast<IntegerAttr>(term.getValue()).getInt();
+          const auto coefficient = cast<IntegerAttr>(term.getValue())
+                                       .getValue()
+                                       .ashr(shift)
+                                       .getSExtValue();
           phase =
               (phase + quarters * (coefficient % PHASE_PERIOD)) % PHASE_PERIOD;
         }
