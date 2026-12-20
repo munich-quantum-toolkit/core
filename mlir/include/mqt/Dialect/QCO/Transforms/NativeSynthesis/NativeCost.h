@@ -99,21 +99,6 @@ public:
                               const NativeCostTable* shared = nullptr)
       : seed_(seed), shared_(shared) {}
 
-  /// Whether an operation is native, and whether its operands must be reversed.
-  ///
-  /// Only operand-swap-invariant operations can use reversed native support.
-  static std::optional<bool> nativeOrientation(UnitaryOpInterface operation,
-                                               const CompilerTarget& target,
-                                               Sites sites);
-
-  /// Recipe direction for a synthesis entangler, or unavailable placement.
-  ///
-  /// Symmetric entanglers use program order; native operands are legalized
-  /// separately.
-  static std::optional<bool>
-  entanglerOrientation(const CompilerTarget& target,
-                       CompilerTarget::Entangler entangler, Sites sites);
-
   /// Construct a recipe only if its count passes the optional benefit test.
   ///
   /// The returned reference is invalidated by the next decomposition query.
