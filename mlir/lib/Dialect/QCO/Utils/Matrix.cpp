@@ -26,9 +26,9 @@
 #include <cstdint>
 #include <limits>
 #include <optional>
+#include <span>
 #include <tuple>
 #include <utility>
-#include <vector>
 
 namespace mlir::qco {
 
@@ -41,8 +41,9 @@ namespace mlir::qco {
 
 /// Returns true if every entry pair differs by at most @p tol (complex
 /// modulus).
-[[nodiscard]] static bool entriesAreApprox(ArrayRef<Complex> lhs,
-                                           ArrayRef<Complex> rhs, double tol) {
+[[nodiscard]] static bool entriesAreApprox(std::span<const Complex> lhs,
+                                           std::span<const Complex> rhs,
+                                           double tol) {
   return llvm::equal(lhs, rhs, [tol](const Complex& a, const Complex& b) {
     return entryIsApprox(a, b, tol);
   });
@@ -58,37 +59,12 @@ static void adjointInto(ArrayRef<Complex> in, MutableArrayRef<Complex> out,
   }
 }
 
-template <size_t Dim, size_t Size>
-static void assignFixedImpl(int64_t& dim, std::vector<Complex>& data,
-                            const std::array<Complex, Size>& src) {
-  dim = static_cast<int64_t>(Dim);
-  data.assign(src.begin(), src.end());
-}
-
-template <size_t Dim, size_t Size>
-[[nodiscard]] static bool
-isApproxFixedImpl(const int64_t dim, ArrayRef<Complex> data,
-                  const std::array<Complex, Size>& other, const double tol) {
-  if (std::cmp_not_equal(dim, Dim)) {
+static bool assignFixed(const DynamicMatrix& src, std::span<Complex> dst) {
+  const auto entries = src.entries();
+  if (entries.size() != dst.size()) {
     return false;
   }
-  return entriesAreApprox(data, other, tol);
-}
-
-template <size_t Dim, size_t Size>
-[[nodiscard]] static bool
-assignFromDynamicImpl(const DynamicMatrix& src,
-                      std::array<Complex, Size>& dst) {
-  if (src.rows() != static_cast<int64_t>(Dim) ||
-      src.cols() != static_cast<int64_t>(Dim)) {
-    return false;
-  }
-  for (size_t row = 0; row < Dim; ++row) {
-    for (size_t col = 0; col < Dim; ++col) {
-      dst[(row * Dim) + col] =
-          src(static_cast<int64_t>(row), static_cast<int64_t>(col));
-    }
-  }
+  llvm::copy(entries, dst.begin());
   return true;
 }
 
@@ -225,31 +201,6 @@ checkedFlatIndex(const int64_t row, const int64_t col, const int64_t dim) {
   return static_cast<int64_t>(uint64_t{1} << numQubits);
 }
 
-static void validateCornerDims(const int64_t matrixDim,
-                               const int64_t blockDim) {
-  assert(matrixDim >= 0 && blockDim >= 0 && blockDim <= matrixDim &&
-         "block must fit in the bottom-right corner of the matrix");
-  std::ignore = checkedDim(matrixDim);
-}
-
-/// Copies @p blockData into the bottom-right @p blockDim x @p blockDim corner.
-static void copyBottomRightCorner(const int64_t matrixDim,
-                                  MutableArrayRef<Complex> matrixData,
-                                  const int64_t blockDim,
-                                  ArrayRef<Complex> blockData) {
-  validateCornerDims(matrixDim, blockDim);
-  assert(matrixData.size() >= checkedStorageSize(matrixDim));
-  assert(blockData.size() >= checkedStorageSize(blockDim));
-  const int64_t offset = matrixDim - blockDim;
-  for (int64_t row = 0; row < blockDim; ++row) {
-    for (int64_t col = 0; col < blockDim; ++col) {
-      matrixData[static_cast<size_t>(((offset + row) * matrixDim) + offset +
-                                     col)] =
-          blockData[static_cast<size_t>((row * blockDim) + col)];
-    }
-  }
-}
-
 /// Returns the @p qubitIndex bit of a computational-basis label.
 ///
 /// Qubit 0 is the MSB of @p stateIndex, matching @ref Matrix4x4::kron and
@@ -295,11 +246,7 @@ bool Matrix1x1::isApprox(const Matrix1x1& other, const double tol) const {
 }
 
 bool Matrix1x1::assignFrom(const DynamicMatrix& src) {
-  if (src.rows() != 1 || src.cols() != 1) {
-    return false;
-  }
-  value = src(0, 0);
-  return true;
+  return assignFixed(src, {&value, 1});
 }
 
 Matrix1x1 Matrix1x1::operator*(const Complex& scalar) const {
@@ -366,7 +313,7 @@ bool Matrix2x2::isApprox(const Matrix2x2& other, const double tol) const {
 }
 
 bool Matrix2x2::assignFrom(const DynamicMatrix& src) {
-  return assignFromDynamicImpl<K_ROWS, K_SIZE_AT_COMPILE_TIME>(src, data);
+  return assignFixed(src, data);
 }
 
 DynamicMatrix Matrix2x2::embedInNqubit(const size_t numQubits,
@@ -552,7 +499,7 @@ bool Matrix4x4::isApprox(const Matrix4x4& other, const double tol) const {
 }
 
 bool Matrix4x4::assignFrom(const DynamicMatrix& src) {
-  return assignFromDynamicImpl<K_ROWS, K_SIZE_AT_COMPILE_TIME>(src, data);
+  return assignFixed(src, data);
 }
 
 DynamicMatrix Matrix4x4::embedInNqubit(const size_t numQubits,
@@ -1830,17 +1777,11 @@ bool Matrix8x8::isApprox(const Matrix8x8& other, double tol) const {
 }
 
 bool Matrix8x8::assignFrom(const DynamicMatrix& src) {
-  return assignFromDynamicImpl<K_ROWS, K_SIZE_AT_COMPILE_TIME>(src, data);
+  return assignFixed(src, data);
 }
 
 DynamicMatrix::DynamicMatrix(const int64_t dim)
     : data_(checkedStorageSize(dim)), dim_(dim) {}
-
-DynamicMatrix::DynamicMatrix(const Matrix2x2& src) { assignFrom(src); }
-
-DynamicMatrix::DynamicMatrix(const Matrix4x4& src) { assignFrom(src); }
-
-DynamicMatrix::DynamicMatrix(const Matrix8x8& src) { assignFrom(src); }
 
 int64_t DynamicMatrix::rows() const {
   // Moving the entries leaves the source empty.
@@ -1858,10 +1799,6 @@ DynamicMatrix DynamicMatrix::identity(const int64_t dim) {
   return matrix;
 }
 
-DynamicMatrix DynamicMatrix::fromAdjoint(const Matrix2x2& src) {
-  return DynamicMatrix(src.adjoint());
-}
-
 Complex& DynamicMatrix::operator()(const int64_t row, const int64_t col) {
   return data_[static_cast<size_t>(checkedFlatIndex(row, col, rows()))];
 }
@@ -1874,18 +1811,19 @@ std::span<const Complex> DynamicMatrix::entries() const noexcept {
   return data_;
 }
 
-void DynamicMatrix::setBottomRightCorner(const Matrix2x2& block) {
-  copyBottomRightCorner(rows(), data_, static_cast<int64_t>(Matrix2x2::K_ROWS),
-                        block.data);
-}
-
-void DynamicMatrix::setBottomRightCorner(const Matrix4x4& block) {
-  copyBottomRightCorner(rows(), data_, static_cast<int64_t>(Matrix4x4::K_ROWS),
-                        block.data);
-}
-
 void DynamicMatrix::setBottomRightCorner(const DynamicMatrix& block) {
-  copyBottomRightCorner(rows(), data_, block.rows(), block.data_);
+  const auto dim = checkedDim(rows());
+  const auto size = checkedDim(block.rows());
+  assert(size <= dim &&
+         "block must fit in the bottom-right corner of the matrix");
+  assert(data_.size() == dim * dim && block.data_.size() == size * size);
+  const auto offset = dim - size;
+  for (size_t row = 0; row < size; ++row) {
+    for (size_t col = 0; col < size; ++col) {
+      data_[(offset + row) * dim + offset + col] =
+          block.data_[row * size + col];
+    }
+  }
 }
 
 DynamicMatrix DynamicMatrix::adjoint() const {
@@ -1894,50 +1832,9 @@ DynamicMatrix DynamicMatrix::adjoint() const {
   return out;
 }
 
-void DynamicMatrix::assignFrom(const Matrix1x1& src) {
-  dim_ = 1;
-  data_.assign({src.value});
-}
-
-void DynamicMatrix::assignFrom(const Matrix2x2& src) {
-  assignFixedImpl<Matrix2x2::K_ROWS, Matrix2x2::K_SIZE_AT_COMPILE_TIME>(
-      dim_, data_, src.data);
-}
-
-void DynamicMatrix::assignFrom(const Matrix4x4& src) {
-  assignFixedImpl<Matrix4x4::K_ROWS, Matrix4x4::K_SIZE_AT_COMPILE_TIME>(
-      dim_, data_, src.data);
-}
-
-void DynamicMatrix::assignFrom(const Matrix8x8& src) {
-  assignFixedImpl<Matrix8x8::K_ROWS, Matrix8x8::K_SIZE_AT_COMPILE_TIME>(
-      dim_, data_, src.data);
-}
-
-void DynamicMatrix::assignFrom(const DynamicMatrix& src) { *this = src; }
-
-bool DynamicMatrix::isApprox(const Matrix1x1& other, const double tol) const {
-  if (rows() != 1) {
-    return false;
-  }
-  return entryIsApprox(data_[0], other.value, tol);
-}
-
-bool DynamicMatrix::isApprox(const Matrix2x2& other, const double tol) const {
-  return isApproxFixedImpl<Matrix2x2::K_ROWS,
-                           Matrix2x2::K_SIZE_AT_COMPILE_TIME>(rows(), data_,
-                                                              other.data, tol);
-}
-
-bool DynamicMatrix::isApprox(const Matrix4x4& other, const double tol) const {
-  return isApproxFixedImpl<Matrix4x4::K_ROWS,
-                           Matrix4x4::K_SIZE_AT_COMPILE_TIME>(rows(), data_,
-                                                              other.data, tol);
-}
-
-bool DynamicMatrix::isApprox(const DynamicMatrix& other,
-                             const double tol) const {
-  return entriesAreApprox(data_, other.data_, tol);
+bool DynamicMatrix::isApproxEntries(std::span<const Complex> other,
+                                    double tol) const {
+  return entriesAreApprox(data_, other, tol);
 }
 
 Complex DynamicMatrix::trace() const {

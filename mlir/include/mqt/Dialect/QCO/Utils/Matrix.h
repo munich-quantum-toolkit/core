@@ -45,6 +45,7 @@ struct EigenDecomposition4x4;
 /// Wraps a single complex scalar. Used by operations such as `GPhaseOp` whose
 /// unitary is a global phase factor.
 struct Matrix1x1 {
+  static constexpr size_t K_ROWS = 1;
   /// The sole matrix entry.
   Complex value{0.0, 0.0};
 
@@ -576,6 +577,16 @@ struct Matrix8x8 {
   [[nodiscard]] bool assignFrom(const DynamicMatrix& src);
 };
 
+/// Fixed-size matrices supported by the unitary operation interface.
+template <typename T>
+concept FixedMatrix =
+    std::same_as<T, Matrix1x1> || std::same_as<T, Matrix2x2> ||
+    std::same_as<T, Matrix4x4> || std::same_as<T, Matrix8x8>;
+
+/// Matrix types supported by the unitary operation interface.
+template <typename T>
+concept SupportedMatrix = FixedMatrix<T> || std::same_as<T, DynamicMatrix>;
+
 /// Square matrix with runtime dimension.
 ///
 /// Used when the Hilbert-space dimension depends on the operation, for example,
@@ -591,30 +602,16 @@ public:
   /// @param dim Side length of the square matrix.
   explicit DynamicMatrix(int64_t dim);
 
-  /// Creates a dynamic matrix from a fixed 2x2 matrix.
-  ///
-  /// @param src Source matrix.
-  explicit DynamicMatrix(const Matrix2x2& src);
-
-  /// Creates a dynamic matrix from a fixed 4x4 matrix.
-  ///
-  /// @param src Source matrix.
-  explicit DynamicMatrix(const Matrix4x4& src);
-
-  /// Create a dynamic matrix from a fixed 8x8 matrix.
-  explicit DynamicMatrix(const Matrix8x8& src);
+  /// Copy a fixed-size matrix into dynamic storage.
+  template <FixedMatrix Matrix> explicit DynamicMatrix(const Matrix& src) {
+    assignFrom(src);
+  }
 
   /// Returns a square identity matrix of the given dimension.
   ///
   /// @param dim Side length of the identity matrix.
   /// @return Identity matrix with ones on the diagonal.
   [[nodiscard]] static DynamicMatrix identity(int64_t dim);
-
-  /// Creates a dynamic matrix holding the adjoint of a 2x2 matrix.
-  ///
-  /// @param src Source matrix.
-  /// @return Adjoint matrix `src†`.
-  [[nodiscard]] static DynamicMatrix fromAdjoint(const Matrix2x2& src);
 
   /// Returns the number of rows.
   ///
@@ -643,23 +640,9 @@ public:
   /// Return the matrix entries in row-major order.
   [[nodiscard]] std::span<const Complex> entries() const noexcept;
 
-  /// Copies a 2x2 block into the bottom-right corner.
+  /// Copy a square block into the bottom-right corner of this matrix.
   ///
-  /// @param block Source block placed at indices `(dim-2, dim-2)` through
-  /// `(dim-1, dim-1)`.
-  void setBottomRightCorner(const Matrix2x2& block);
-
-  /// Copies a 4x4 block into the bottom-right corner.
-  ///
-  /// @param block Source block placed at indices `(dim-4, dim-4)` through
-  /// `(dim-1, dim-1)`.
-  void setBottomRightCorner(const Matrix4x4& block);
-
-  /// Copies a dynamic block into the bottom-right corner.
-  ///
-  /// @param block Source block placed at indices `(dim - block.rows(), ...)`
-  /// through
-  /// `(dim-1, dim-1)`.
+  /// The block must fit in this matrix.
   void setBottomRightCorner(const DynamicMatrix& block);
 
   /// Returns the conjugate transpose (adjoint) of this matrix.
@@ -667,71 +650,19 @@ public:
   /// @return Adjoint matrix `A†`.
   [[nodiscard]] DynamicMatrix adjoint() const;
 
-  /// Replaces this matrix with a copy of a 1x1 matrix.
-  ///
-  /// @param src Source matrix.
-  void assignFrom(const Matrix1x1& src);
+  /// Replace this matrix with a copy of a fixed-size matrix.
+  template <FixedMatrix Matrix> void assignFrom(const Matrix& src) {
+    const auto values = src.entries();
+    data_.assign(values.begin(), values.end());
+    dim_ = Matrix::K_ROWS;
+  }
 
-  /// Replaces this matrix with a copy of a 2x2 matrix.
-  ///
-  /// @param src Source matrix.
-  void assignFrom(const Matrix2x2& src);
-
-  /// Replaces this matrix with a copy of a 4x4 matrix.
-  ///
-  /// @param src Source matrix.
-  void assignFrom(const Matrix4x4& src);
-
-  /// Replace this matrix with a copy of an 8x8 matrix.
-  void assignFrom(const Matrix8x8& src);
-
-  /// Replaces this matrix with a copy of another dynamic matrix.
-  ///
-  /// @param src Source matrix.
-  void assignFrom(const DynamicMatrix& src);
-
-  /// Checks approximate equality against a fixed 1x1 matrix.
-  ///
-  /// Returns false if this matrix is not 1x1.
-  ///
-  /// @param other Fixed-size matrix to compare against.
-  /// @param tol Maximum allowed complex modulus of the entry difference.
-  /// @return True if dimensions match and the entry differs by at most @p tol.
-  [[nodiscard]] bool isApprox(const Matrix1x1& other,
-                              double tol = MATRIX_TOLERANCE) const;
-
-  /// Checks approximate equality against a fixed 2x2 matrix.
-  ///
-  /// Returns false if this matrix is not 2x2.
-  ///
-  /// @param other Fixed-size matrix to compare against.
-  /// @param tol Maximum allowed complex modulus of each entry difference.
-  /// @return True if dimensions match and every entry differs by at most @p
-  /// tol.
-  [[nodiscard]] bool isApprox(const Matrix2x2& other,
-                              double tol = MATRIX_TOLERANCE) const;
-
-  /// Checks approximate equality against a fixed 4x4 matrix.
-  ///
-  /// Returns false if this matrix is not 4x4.
-  ///
-  /// @param other Fixed-size matrix to compare against.
-  /// @param tol Maximum allowed complex modulus of each entry difference.
-  /// @return True if dimensions match and every entry differs by at most @p
-  /// tol.
-  [[nodiscard]] bool isApprox(const Matrix4x4& other,
-                              double tol = MATRIX_TOLERANCE) const;
-
-  /// Checks approximate equality against another dynamic matrix.
-  ///
-  /// Returns false if the dimensions differ.
-  ///
-  /// @param other Matrix to compare against.
-  /// @param tol Maximum allowed complex modulus of each entry difference.
-  /// @return True if dimensions match and every entry differs by at most @p
-  /// tol.
-  [[nodiscard]] bool isApprox(const DynamicMatrix& other,
-                              double tol = MATRIX_TOLERANCE) const;
+  /// Check that dimensions match and each entry differs by at most @p tol.
+  template <SupportedMatrix Matrix>
+  [[nodiscard]] bool isApprox(const Matrix& other,
+                              double tol = MATRIX_TOLERANCE) const {
+    return isApproxEntries(other.entries(), tol);
+  }
 
   /// Returns the trace of this matrix.
   ///
@@ -805,16 +736,12 @@ public:
   [[nodiscard]] std::optional<EigenDecomposition> eigenDecomposition() const;
 
 private:
+  [[nodiscard]] bool isApproxEntries(std::span<const Complex> other,
+                                     double tol) const;
+
   std::vector<Complex> data_;
   int64_t dim_ = 0;
 };
-
-/// Matrix types supported by the unitary operation interface.
-template <typename T>
-concept SupportedMatrix =
-    std::same_as<T, Matrix1x1> || std::same_as<T, Matrix2x2> ||
-    std::same_as<T, Matrix4x4> || std::same_as<T, Matrix8x8> ||
-    std::same_as<T, DynamicMatrix>;
 
 /// Scalar-on-the-left multiply `scalar * matrix` (commutes with the member
 /// `matrix * scalar`).
