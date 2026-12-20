@@ -27,7 +27,7 @@ from qiskit.circuit import ClassicalRegister, Clbit, Parameter, QuantumRegister
 from qiskit.circuit.classical import expr, types
 from qiskit.circuit.library import UnitaryGate
 from qiskit.providers import JobStatus
-from test_mock_backend import MockQDMIDevice
+from test_mock_backend import CZ, MEASURE, MockQDMIDevice, Op
 
 from mqt.core import ddsim
 from mqt.core.mlir import (
@@ -687,7 +687,7 @@ def test_resonator_compilation_uses_native_device_snapshot(monkeypatch: pytest.M
     environment = TargetEnvironment(
         CompilerTarget.from_device(device), PayloadSpecification.from_program_format(ProgramFormat.IQM_JSON)
     )
-    transport = MockQDMIDevice(num_qubits=3, operations=["r", "cz", "measure"])
+    transport = MockQDMIDevice(sites=[0, 1, 2], operations=[Op("r", 1, 2), CZ, MEASURE])
     monkeypatch.setattr(TargetEnvironment, "from_device", lambda *_args, **_kwargs: environment)
     submitted = []
 

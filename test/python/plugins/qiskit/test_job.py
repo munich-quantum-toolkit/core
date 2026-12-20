@@ -23,7 +23,7 @@ from qiskit.primitives.containers.estimator_pub import EstimatorPub
 from qiskit.primitives.containers.sampler_pub import SamplerPub
 from qiskit.providers import JobError
 from qiskit.quantum_info import SparsePauliOp
-from test_mock_backend import MockQDMIDevice
+from test_mock_backend import MEASURE, MockQDMIDevice, Op, X
 
 from mqt.core.mlir import (
     CompilationOptions,
@@ -61,7 +61,19 @@ def recording_backend(
     Returns:
         The backend, submitted jobs, and ordered events.
     """
-    device = MockQDMIDevice(operations=["h", "s", "sdg", "x", "cx", "rx", "ry", "rz", "measure"])
+    device = MockQDMIDevice(
+        operations=[
+            Op("h", 1, 0),
+            Op("s", 1, 0),
+            Op("sdg", 1, 0),
+            X,
+            Op("cx", 2, 0),
+            Op("rx", 1, 1),
+            Op("ry", 1, 1),
+            Op("rz", 1, 1),
+            MEASURE,
+        ]
+    )
     jobs = []
     events = []
     submit = device.submit_job
@@ -396,7 +408,7 @@ def test_primitive_seed_is_not_silently_ignored(recording_backend: RecordingBack
 
 def test_counts_only_device() -> None:
     """A counts-only device supports Estimator but must not fake Sampler shots."""
-    backend = QDMIBackend(cast("Device", MockQDMIDevice(operations=["measure", "x"])))
+    backend = QDMIBackend(cast("Device", MockQDMIDevice(operations=[MEASURE, X])))
     qc = QuantumCircuit(1, 1)
     qc.measure(0, 0)
     assert sum(backend.run(qc, shots=4).result().get_counts().values()) == 4
@@ -680,7 +692,7 @@ def test_compiled_environment_preflight(recording_backend: RecordingBackend) -> 
     equivalent = serialize_program(circuit, target=TargetEnvironment.from_device(backend.device))
     backend.run(equivalent, shots=1)
     assert len(jobs) == 1
-    other = QDMIBackend(cast("Device", MockQDMIDevice(num_qubits=1, operations=["measure", "x"])))
+    other = QDMIBackend(cast("Device", MockQDMIDevice(sites=[0], operations=[MEASURE, X])))
     incompatible = serialize_program(circuit, target=TargetEnvironment.from_device(other.device))
     with pytest.raises(ValueError, match=r"incompatible.*ordered site"):
         backend.run([equivalent, incompatible], shots=1)
