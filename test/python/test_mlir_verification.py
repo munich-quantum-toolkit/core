@@ -47,6 +47,7 @@ def test_verify_compiler_inputs() -> None:
     assert result.verdict == VerificationVerdict.EQUIVALENT_UP_TO_GLOBAL_PHASE
     assert result.distance == pytest.approx(0)
     assert result.diagnostic is None
+    assert repr(result) == f"VerificationResult(verdict={result.verdict}, distance={result.distance!r})"
     with pytest.raises(TypeError, match="verdict"):
         bool(result)
     qco.to_qc()
@@ -66,11 +67,14 @@ def test_verify_bound_inputs() -> None:
     assert witness is not None
     assert witness.input == [BasisStates.plus]
     assert witness.lower_bound == pytest.approx(1)
+    assert f"counterexample={witness!r}" in repr(result)
+    assert "BasisStates.plus" in repr(witness)
     assert bound.verify(QUBIT, zero_inputs=[0]).verdict == VerificationVerdict.EQUIVALENT
     limited = bound.verify(QUBIT, max_steps=0)
     assert limited.verdict == VerificationVerdict.INCONCLUSIVE
     assert limited.diagnostic is not None
     assert "step limit" in limited.diagnostic
+    assert f"diagnostic={limited.diagnostic!r}" in repr(limited)
     assert "\n" not in limited.diagnostic
 
 
