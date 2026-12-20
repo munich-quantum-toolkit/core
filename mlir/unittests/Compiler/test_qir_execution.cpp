@@ -177,6 +177,18 @@ result = measure r;
                          "0101");
 }
 
+TEST(OpenQASMExecutionTest, CopiesStridedClassicalSlices) {
+  expectOpenQASMSampling(R"qasm(OPENQASM 3.1;
+qubit q;
+array[int, 6] a = {1, 2, 3, 4, 5, 6};
+a[0:2:4] = a[4:-2:0];
+if (a[0] == 5 && a[2] == 3 && a[4] == 1) { x q; }
+output bit result;
+result = measure q;
+)qasm",
+                         "1");
+}
+
 TEST(OpenQASMExecutionTest, ExecutesAliasedQuantumSlices) {
   expectOpenQASMSampling(R"qasm(OPENQASM 3.1;
 qubit[4] q;

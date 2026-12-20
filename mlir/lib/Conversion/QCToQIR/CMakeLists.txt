@@ -39,11 +39,9 @@ add_mlir_conversion_library(
   MLIRMemRefDialect
   MLIRMemRefTransforms
   MLIRMemRefUtils
-  MLIRLinalgDialect
-  MLIRLinalgTransforms
   MLIRSCFDialect
   MLIRSCFToControlFlow
-  MLIRTensorTransforms
+  MLIRTensorDialect
   MLIRMQTDialect
   MLIRFuncDialect
   MLIRControlFlowDialect

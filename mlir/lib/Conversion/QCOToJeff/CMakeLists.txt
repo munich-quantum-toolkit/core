@@ -18,7 +18,6 @@ add_mlir_conversion_library(
   MLIRDialect
   MLIRBufferizationDialect
   MLIRAffineToStandard
-  MLIRLinalgTransforms
   MLIRMemRefTransforms
   MLIRFuncInlinerExtension
   MLIRFuncTransforms

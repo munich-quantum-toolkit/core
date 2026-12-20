@@ -19,13 +19,19 @@
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/MemRef/IR/MemRefMemorySlot.h"
+#include "mlir/Dialect/SCF/IR/SCF.h"
+#include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinOps.h"
+#include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/DialectRegistry.h"
 #include "mlir/IR/Operation.h"
+#include "mlir/IR/Value.h"
+#include "mlir/IR/ValueRange.h"
 #include "mlir/IR/Visitors.h"
 #include "mlir/Interfaces/DataLayoutInterfaces.h"
 #include "mlir/Interfaces/MemorySlotInterfaces.h"
 #include "mlir/Pass/PassManager.h"
+#include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
 #include "mlir/Support/WalkResult.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
@@ -33,13 +39,56 @@
 #include "mlir/Transforms/SROA.h"
 
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SmallVector.h"
 
+#include <cstdint>
 #include <utility>
 
 namespace mlir::mqt {
 
 #define GEN_PASS_DEF_PROMOTECLASSICALMEMORY
 #include "mqt/Dialect/MQT/Transforms/Passes.h.inc"
+
+LogicalResult
+lowerArrayCopies(ModuleOp moduleOp,
+                 function_ref<bool(MemRefType, MemRefType)> keepCopy) {
+  const auto result = moduleOp.walk([&](memref::CopyOp copy) {
+    auto source = dyn_cast<MemRefType>(copy.getSource().getType());
+    auto target = dyn_cast<MemRefType>(copy.getTarget().getType());
+    if (!source || !target) {
+      copy.emitError("array copies require ranked storage");
+      return WalkResult::interrupt();
+    }
+    if (source.hasStaticShape() && source.getNumElements() == 0) {
+      copy.erase();
+      return WalkResult::advance();
+    }
+    if (keepCopy && keepCopy(source, target)) {
+      return WalkResult::advance();
+    }
+    ImplicitLocOpBuilder builder(copy.getLoc(), copy.getOperation());
+    SmallVector<Value> sizes;
+    for (int64_t dim = 0; dim < source.getRank(); ++dim) {
+      sizes.push_back(
+          builder.createOrFold<memref::DimOp>(copy.getSource(), dim));
+    }
+    SmallVector<Value> zeros(sizes.size(),
+                             arith::ConstantIndexOp::create(builder, 0));
+    SmallVector<Value> steps(sizes.size(),
+                             arith::ConstantIndexOp::create(builder, 1));
+    scf::buildLoopNest(
+        builder, copy.getLoc(), zeros, sizes, steps,
+        [&](OpBuilder& nested, Location loc, ValueRange indices) {
+          auto value =
+              memref::LoadOp::create(nested, loc, copy.getSource(), indices);
+          memref::StoreOp::create(nested, loc, value, copy.getTarget(),
+                                  indices);
+        });
+    copy.erase();
+    return WalkResult::advance();
+  });
+  return failure(result.wasInterrupted());
+}
 
 // Standalone export still relies on normalization outside straight-line
 // circuits with literal parameters. Even a resultless operation can fold.

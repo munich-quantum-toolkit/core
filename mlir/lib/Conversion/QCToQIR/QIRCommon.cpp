@@ -43,15 +43,12 @@
 #include "mlir/Dialect/Func/Transforms/FuncConversions.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/Dialect/LLVMIR/LLVMTypes.h"
-#include "mlir/Dialect/Linalg/IR/Linalg.h"
-#include "mlir/Dialect/Linalg/Transforms/Transforms.h"
 #include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/MemRef/Transforms/Transforms.h"
 #include "mlir/Dialect/MemRef/Utils/MemRefUtils.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
-#include "mlir/Dialect/Tensor/Transforms/BufferizableOpInterfaceImpl.h"
 #include "mlir/Dialect/Utils/StaticValueUtils.h"
 #include "mlir/IR/AttrTypeSubElements.h"
 #include "mlir/IR/BuiltinAttributes.h"
@@ -96,6 +93,11 @@ namespace mlir {
 using namespace qc;
 using namespace qir;
 
+static bool isContiguousCopy(MemRefType source, MemRefType target) {
+  return memref::isStaticShapeAndContiguousRowMajor(source) &&
+         memref::isStaticShapeAndContiguousRowMajor(target);
+}
+
 namespace {
 
 class ContiguousCopyOpLowering final
@@ -109,8 +111,7 @@ public:
     auto sourceType = dyn_cast<MemRefType>(copy.getSource().getType());
     auto targetType = dyn_cast<MemRefType>(copy.getTarget().getType());
     if (!sourceType || !targetType ||
-        !memref::isStaticShapeAndContiguousRowMajor(sourceType) ||
-        !memref::isStaticShapeAndContiguousRowMajor(targetType)) {
+        !isContiguousCopy(sourceType, targetType)) {
       return failure();
     }
     auto elementType =
@@ -138,11 +139,10 @@ public:
 } // namespace
 
 void registerQIRClassicalTensorDialects(DialectRegistry& registry) {
-  registry.insert<affine::AffineDialect, bufferization::BufferizationDialect,
-                  memref::MemRefDialect, scf::SCFDialect, tensor::TensorDialect,
-                  linalg::LinalgDialect>();
+  registry
+      .insert<affine::AffineDialect, bufferization::BufferizationDialect,
+              memref::MemRefDialect, scf::SCFDialect, tensor::TensorDialect>();
   arith::registerBufferizableOpInterfaceExternalModels(registry);
-  tensor::registerBufferizableOpInterfaceExternalModels(registry);
 }
 
 /// Bufferize classical tensors and expose strided-copy loops before lowering.
@@ -223,10 +223,25 @@ static LogicalResult prepareQIRClassicalMemory(ModuleOp moduleOp) {
   // Read-only tensors and explicit destinations need no alias analysis.
   bufferization::BufferizationOptions options;
   options.allowUnknownOps = true;
-  options.opFilter.allowOperation<arith::ConstantOp, tensor::ExtractOp,
+  options.opFilter.allowOperation<arith::ConstantOp,
                                   bufferization::MaterializeInDestinationOp>();
   bufferization::BufferizationState state;
-  if (failed(bufferization::bufferizeOp(moduleOp, options, state))) {
+  // An indexed read is the only tensor operation here. Registering the
+  // complete tensor bufferization models also links the Linalg dialect.
+  IRRewriter rewriter(moduleOp.getContext());
+  auto reads = moduleOp.walk([&](tensor::ExtractOp extract) {
+    auto buffer =
+        bufferization::getBuffer(rewriter, extract.getTensor(), options, state);
+    if (failed(buffer)) {
+      return WalkResult::interrupt();
+    }
+    rewriter.setInsertionPoint(extract);
+    rewriter.replaceOpWithNewOp<memref::LoadOp>(extract, *buffer,
+                                                extract.getIndices());
+    return WalkResult::advance();
+  });
+  if (reads.wasInterrupted() ||
+      failed(bufferization::bufferizeOp(moduleOp, options, state))) {
     return failure();
   }
 
@@ -256,43 +271,11 @@ static LogicalResult prepareQIRClassicalMemory(ModuleOp moduleOp) {
   }
 
   // QIR arrays provide loads/stores, not memcpy or the MLIR memrefCopy runtime.
-  if (moduleOp
-          .walk([](memref::CopyOp copy) {
-            auto sourceType = dyn_cast<MemRefType>(copy.getSource().getType());
-            auto targetType = dyn_cast<MemRefType>(copy.getTarget().getType());
-            if (!sourceType || !targetType) {
-              copy.emitError("QIR classical copies require ranked memrefs");
-              return WalkResult::interrupt();
-            }
-            if (isa<QubitType>(sourceType.getElementType())) {
-              return WalkResult::advance();
-            }
-            if (sourceType.hasStaticShape() &&
-                sourceType.getNumElements() == 0) {
-              copy.erase();
-              return WalkResult::advance();
-            }
-            if (memref::isStaticShapeAndContiguousRowMajor(sourceType) &&
-                memref::isStaticShapeAndContiguousRowMajor(targetType)) {
-              return WalkResult::advance();
-            }
-            IRRewriter rewriter(copy.getContext());
-            rewriter.setInsertionPoint(copy);
-            auto structuredCopy = linalg::CopyOp::create(
-                rewriter, copy.getLoc(), copy.getSource(), copy.getTarget());
-            if (failed(linalg::linalgOpToLoops(rewriter, structuredCopy))) {
-              copy.emitError("could not lower strided copy to loops");
-              return WalkResult::interrupt();
-            }
-            rewriter.eraseOp(structuredCopy);
-            rewriter.eraseOp(copy);
-            return WalkResult::advance();
-          })
-          .wasInterrupted()) {
-    return failure();
-  }
-
-  return success();
+  return mqt::lowerArrayCopies(
+      moduleOp, [](MemRefType source, MemRefType target) {
+        return isa<QubitType>(source.getElementType()) ||
+               isContiguousCopy(source, target);
+      });
 }
 
 LogicalResult finalizeQIRConversion(ModuleOp moduleOp, ConversionTarget& target,
@@ -302,11 +285,11 @@ LogicalResult finalizeQIRConversion(ModuleOp moduleOp, ConversionTarget& target,
   }
   auto* ctx = moduleOp.getContext();
   RewritePatternSet patterns(ctx);
-  target.addIllegalDialect<affine::AffineDialect, arith::ArithDialect,
-                           cf::ControlFlowDialect, math::MathDialect,
-                           memref::MemRefDialect, scf::SCFDialect,
-                           linalg::LinalgDialect, tensor::TensorDialect,
-                           bufferization::BufferizationDialect>();
+  target.addIllegalDialect<
+      affine::AffineDialect, arith::ArithDialect, cf::ControlFlowDialect,
+      math::MathDialect, memref::MemRefDialect, scf::SCFDialect,
+      tensor::TensorDialect, bufferization::BufferizationDialect>();
+  target.addIllegalDialect("linalg");
   populateSCFToControlFlowConversionPatterns(patterns);
   memref::populateExpandStridedMetadataPatterns(patterns);
   populateAffineToStdConversionPatterns(patterns);

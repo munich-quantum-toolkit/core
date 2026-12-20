@@ -19,11 +19,19 @@
 
 namespace mlir {
 class CompilerTarget;
+class MemRefType;
+class ModuleOp;
 class RewritePatternSet;
 class Value;
 } // namespace mlir
 
 namespace mlir::mqt {
+
+/// Expand ranked array copies into elementwise loads and stores unless the
+/// target has a direct lowering for the source and destination layouts.
+[[nodiscard]] LogicalResult
+lowerArrayCopies(ModuleOp moduleOp,
+                 function_ref<bool(MemRefType, MemRefType)> keepCopy = nullptr);
 
 /// Propagate scoped QCO branch conditions.
 void simplifyClassicalControl(Operation* operation);

@@ -16,6 +16,7 @@
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/MQT/IR/QubitLayout.h"
 #include "mqt/Dialect/MQT/Transforms/GlobalPhaseNormalization.h"
+#include "mqt/Dialect/MQT/Transforms/Passes.h"
 #include "mqt/Dialect/MQT/Utils/GatePowering.h"
 #include "mqt/Dialect/MQT/Utils/Modifiers.h"
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
@@ -40,8 +41,6 @@
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/Func/Transforms/FuncConversions.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
-#include "mlir/Dialect/Linalg/IR/Linalg.h"
-#include "mlir/Dialect/Linalg/Transforms/Transforms.h"
 #include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/MemRef/Transforms/ComposeSubView.h"
@@ -1611,27 +1610,7 @@ protected:
         return;
       }
 
-      if (moduleOp
-              .walk([](memref::CopyOp copy) {
-                if (!isa<MemRefType>(copy.getSource().getType()) ||
-                    !isa<MemRefType>(copy.getTarget().getType())) {
-                  copy.emitError("array copies require ranked storage");
-                  return WalkResult::interrupt();
-                }
-                IRRewriter rewriter(copy.getContext());
-                rewriter.setInsertionPoint(copy);
-                auto structuredCopy =
-                    linalg::CopyOp::create(rewriter, copy.getLoc(),
-                                           copy.getSource(), copy.getTarget());
-                if (failed(linalg::linalgOpToLoops(rewriter, structuredCopy))) {
-                  copy.emitError("could not lower array copy to loops");
-                  return WalkResult::interrupt();
-                }
-                rewriter.eraseOp(structuredCopy);
-                rewriter.eraseOp(copy);
-                return WalkResult::advance();
-              })
-              .wasInterrupted()) {
+      if (failed(mqt::lowerArrayCopies(moduleOp))) {
         signalPassFailure();
         return;
       }
