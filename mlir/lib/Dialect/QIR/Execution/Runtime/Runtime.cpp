@@ -15,7 +15,6 @@
 #include "dd/Operations.hpp"
 #include "dd/Package.hpp"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
-#include "mqt/Dialect/QCO/Utils/DDAdapter.h"
 #include "mqt/Dialect/QIR/Execution/Runtime/QIR.h"
 #include "mqt/Dialect/QIR/QIRDefinitions.h"
 
@@ -239,8 +238,7 @@ auto Runtime::apply(const std::span<const std::complex<dd::fp>> matrix,
   const auto mappedTargets = mappedAddresses.drop_front(controls.size());
   const dd::Controls mappedControls(mappedAddresses.begin(),
                                     mappedTargets.begin());
-  auto gate =
-      mlir::qco::makeGateDD(*qState.dd, matrix, mappedTargets, mappedControls);
+  auto gate = qState.dd->makeGateDD(matrix, mappedTargets, mappedControls);
   if (!gate) {
     return gate.takeError();
   }
@@ -549,7 +547,7 @@ auto Runtime::takeState() -> Expected<QState> {
       const auto other = qubitPermutation[q];
       const std::array targets{other, qubitPermutation[other]};
       qState.edge = qState.dd->applyOperation(
-          llvm::cantFail(mlir::qco::makeGateDD(*qState.dd, matrix, targets)),
+          llvm::cantFail(qState.dd->makeGateDD(matrix.entries(), targets)),
           qState.edge);
       std::swap(qubitPermutation[q], qubitPermutation[other]);
     }

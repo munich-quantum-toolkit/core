@@ -21,6 +21,7 @@
 
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <optional>
 #include <tuple>
 
@@ -63,6 +64,17 @@ public:
     return verifyQubitScope(operation);
   }
 };
+
+/// Build a standard gate matrix from a statically sized parameter list.
+template <typename GateOp, size_t N>
+[[nodiscard]] auto
+getStandardGateMatrix(const std::array<double, N>& parameters) {
+  if constexpr (N == 0) {
+    return GateOp::getUnitaryMatrix();
+  } else {
+    return std::apply(GateOp::unitaryMatrix, parameters);
+  }
+}
 
 /// Trait for operations with a fixed number of target qubits and
 /// parameters
@@ -109,8 +121,8 @@ public:
       requires(P > 0)
     {
       const auto parameters = getConstantParameters();
-      return parameters ? std::optional{std::apply(ConcreteType::unitaryMatrix,
-                                                   *parameters)}
+      return parameters ? std::optional{getStandardGateMatrix<ConcreteType>(
+                              *parameters)}
                         : std::nullopt;
     }
 

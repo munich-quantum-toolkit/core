@@ -22,8 +22,8 @@
 #include "mqt/Dialect/QCO/Builder/QCOProgramBuilder.h"
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
-#include "mqt/Dialect/QCO/Utils/DDAdapter.h"
 #include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
+#include "mqt/Dialect/QCO/Utils/Matrix.h"
 #include "mqt/Dialect/QTensor/IR/QTensorDialect.h"
 
 #include "gtest/gtest.h"
@@ -160,7 +160,7 @@ template <typename GateOp>
 [[nodiscard]] static dd::MatrixDD
 referenceGateDD(dd::Package& package, llvm::ArrayRef<dd::Qubit> targets) {
   return llvm::cantFail(
-      makeGateDD(package, GateOp::getUnitaryMatrix(), targets));
+      package.makeGateDD(GateOp::getUnitaryMatrix().entries(), targets));
 }
 
 namespace {
@@ -203,7 +203,7 @@ protected:
     auto referenceSim = llvm::cantFail(dd::makeZeroState(numQubits, *dd));
     for (const auto& gate : gates) {
       const auto operation = llvm::cantFail(
-          makeGateDD(*dd, gate.matrix, gate.targets, gate.controls));
+          dd->makeGateDD(gate.matrix.entries(), gate.targets, gate.controls));
       referenceFn = dd->applyOperation(operation, referenceFn);
       referenceSim = dd->applyOperation(operation, referenceSim);
     }
@@ -260,7 +260,7 @@ protected:
   }
 };
 
-TEST(DDAdapterTest, MatchesRawSingleQubitConstructor) {
+TEST(QCOMatrixEmbeddingTest, MatchesRawSingleQubitConstructor) {
   constexpr LiteralMatrix<2> literal{{{{0., 1.}}, {{-1., 0.}}}};
   constexpr dd::GateMatrix raw{0., 1., -1., 0.};
   constexpr size_t numQubits = 4;
@@ -268,13 +268,14 @@ TEST(DDAdapterTest, MatchesRawSingleQubitConstructor) {
   auto packageOwner = llvm::cantFail(dd::Package::create(numQubits));
   auto& package = *packageOwner;
 
-  EXPECT_EQ(llvm::cantFail(
-                makeGateDD(package, toDynamicMatrix(literal), {2}, controls)),
-            llvm::cantFail(package.makeGateDD(raw, std::array<dd::Qubit, 1>{2},
-                                              controls)));
+  EXPECT_EQ(
+      llvm::cantFail(package.makeGateDD(toDynamicMatrix(literal).entries(),
+                                        std::array<dd::Qubit, 1>{2}, controls)),
+      llvm::cantFail(
+          package.makeGateDD(raw, std::array<dd::Qubit, 1>{2}, controls)));
 }
 
-TEST(DDAdapterTest, EmbedsFourQubitMatrixOnNoncontiguousTargets) {
+TEST(QCOMatrixEmbeddingTest, EmbedsFourQubitMatrixOnNoncontiguousTargets) {
   constexpr std::array<size_t, 16> rowForColumn{
       0, 2, 4, 6, 8, 10, 12, 14, 1, 3, 5, 7, 9, 11, 13, 15,
   };
@@ -284,13 +285,13 @@ TEST(DDAdapterTest, EmbedsFourQubitMatrixOnNoncontiguousTargets) {
   auto packageOwner = llvm::cantFail(dd::Package::create(numQubits));
   auto& package = *packageOwner;
 
-  EXPECT_EQ(
-      llvm::cantFail(makeGateDD(package, toDynamicMatrix(literal), targets)),
-      llvm::cantFail(package.makeDDFromMatrix(
-          embedPermutation(numQubits, targets, rowForColumn))));
+  EXPECT_EQ(llvm::cantFail(package.makeGateDD(
+                toDynamicMatrix(literal).entries(), targets)),
+            llvm::cantFail(package.makeDDFromMatrix(
+                embedPermutation(numQubits, targets, rowForColumn))));
 }
 
-TEST(DDAdapterTest, PreservesComplexMatricesAcrossIdleWires) {
+TEST(QCOMatrixEmbeddingTest, PreservesComplexMatricesAcrossIdleWires) {
   constexpr size_t numQubits = 6;
   auto packageOwner = llvm::cantFail(dd::Package::create(numQubits));
   auto& package = *packageOwner;
@@ -305,9 +306,10 @@ TEST(DDAdapterTest, PreservesComplexMatricesAcrossIdleWires) {
            std::array<dd::Qubit, 4>{0, 1, 2, 3},
            std::array<dd::Qubit, 4>{4, 1, 5, 2},
        }) {
-    const auto matrix = llvm::cantFail(dd::getMatrix(
-        llvm::cantFail(makeGateDD(package, toDynamicMatrix(local), targets)),
-        numQubits));
+    const auto matrix = llvm::cantFail(
+        dd::getMatrix(llvm::cantFail(package.makeGateDD(
+                          toDynamicMatrix(local).entries(), targets)),
+                      numQubits));
     size_t targetMask = 0;
     for (const auto wire : targets) {
       targetMask |= size_t{1} << wire;
@@ -330,7 +332,7 @@ TEST(DDAdapterTest, PreservesComplexMatricesAcrossIdleWires) {
   }
 }
 
-TEST(DDAdapterTest, PreservesScalarMatricesWithAndWithoutIdleWires) {
+TEST(QCOMatrixEmbeddingTest, PreservesScalarMatricesWithAndWithoutIdleWires) {
   for (const size_t numQubits : {0U, 4U}) {
     auto packageOwner = llvm::cantFail(dd::Package::create(numQubits));
     auto& package = *packageOwner;
@@ -339,8 +341,8 @@ TEST(DDAdapterTest, PreservesScalarMatricesWithAndWithoutIdleWires) {
              std::polar(1., 0.37),
              std::complex<double>{1e-15, 0.},
          }) {
-      const std::array matrix{scalar};
-      EXPECT_EQ(llvm::cantFail(makeGateDD(package, std::span{matrix}, {})),
+      const auto matrix = Matrix1x1::fromElements(scalar);
+      EXPECT_EQ(llvm::cantFail(package.makeGateDD(matrix.entries(), {})),
                 dd::mEdge::terminal(package.cn.lookup(scalar)));
     }
   }

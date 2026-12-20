@@ -203,12 +203,6 @@ public:
   llvm::Error apply(std::span<const std::complex<dd::fp>> matrix,
                     std::span<Qubit* const> controls,
                     std::span<Qubit* const> targets);
-  template <typename Matrix>
-    requires requires(const Matrix& matrix) { matrix.entries(); }
-  llvm::Error apply(const Matrix& matrix, std::span<Qubit* const> controls,
-                    std::span<Qubit* const> targets) {
-    return apply(matrix.entries(), controls, targets);
-  }
   void applyGlobalPhase(dd::fp phase);
   llvm::Error measure(Qubit* qubit, Result* result);
   llvm::Error reset(std::span<Qubit* const> qubits);
