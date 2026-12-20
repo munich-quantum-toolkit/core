@@ -1069,7 +1069,7 @@ TEST(DDPackageTest, UniqueTableGrowthPreservesLookupsStatisticsAndRoots) {
         const auto& stats = value(table->getStats(q));
         EXPECT_EQ(stats.numEntries, 0);
         EXPECT_EQ(stats.lookups, 0);
-        EXPECT_EQ(stats.numBuckets, value(table->getStats(0)).numBuckets);
+        EXPECT_EQ(stats.numBuckets, 0);
         EXPECT_EQ(table->getTables()[q].size(), stats.numBuckets);
       }
     }

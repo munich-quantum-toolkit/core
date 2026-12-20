@@ -21,7 +21,6 @@
 #include <cstring>
 #include <limits>
 #include <memory>
-#include <utility>
 
 #if defined(_MSC_VER) && !defined(__clang__)
 #ifdef _M_X64
@@ -35,21 +34,12 @@ namespace dd {
 
 MemoryManager::MemoryManager(size_t entrySize,
                              const std::size_t initialAllocationSize)
-    : entrySize_(entrySize), chunks(1) {
+    : entrySize_(entrySize), initialAllocationSize_(initialAllocationSize) {
   assert(initialAllocationSize > 0 &&
          "Initial DD allocation size must be positive");
   if (initialAllocationSize > std::numeric_limits<size_t>::max() / entrySize) {
     llvm::report_bad_alloc_error("DD allocation size overflow");
   }
-  const auto bytes = initialAllocationSize * entrySize;
-  chunks[0] = {std::make_unique_for_overwrite<Storage>(bytes), bytes};
-  // The first slab must exist before its bounds can be initialized.
-  // NOLINTNEXTLINE(cppcoreguidelines-prefer-member-initializer)
-  chunkIt = chunks[0].first.get();
-  // NOLINTNEXTLINE(cppcoreguidelines-prefer-member-initializer,cppcoreguidelines-pro-bounds-pointer-arithmetic)
-  chunkEndIt = chunks[0].first.get() + chunks[0].second;
-  stats.numAllocations = 1U;
-  stats.numAllocated = initialAllocationSize;
 }
 
 LLBase* MemoryManager::get() {
@@ -78,6 +68,9 @@ void MemoryManager::returnEntry(NodeBase& node) noexcept {
 }
 
 void MemoryManager::reset() {
+  if (chunks.empty()) {
+    return;
+  }
   const auto numAllocations = stats.numAllocations;
   chunks.resize(1U);
   __asan_unpoison_memory_region(chunks[0].first.get(), chunks[0].second);
@@ -119,11 +112,14 @@ LLBase* MemoryManager::getEntryFromAvailableList() noexcept {
 void MemoryManager::allocateNewChunk() {
   assert(!entryAvailableInChunk());
 
-  const auto previousBytes = chunks.back().second;
-  if (previousBytes > std::numeric_limits<size_t>::max() / GROWTH_FACTOR) {
-    llvm::report_bad_alloc_error("DD allocation size overflow");
+  auto bytes = initialAllocationSize_ * entrySize_;
+  if (!chunks.empty()) {
+    if (chunks.back().second >
+        std::numeric_limits<size_t>::max() / GROWTH_FACTOR) {
+      llvm::report_bad_alloc_error("DD allocation size overflow");
+    }
+    bytes = chunks.back().second * GROWTH_FACTOR;
   }
-  const auto bytes = previousBytes * GROWTH_FACTOR;
   const auto numNewEntries = bytes / entrySize_;
 
   chunks.emplace_back(std::make_unique_for_overwrite<Storage>(bytes), bytes);

@@ -197,20 +197,20 @@ operation.
 ## Memory and Cache Growth
 
 Decision diagrams share identical nodes through unique tables and reuse computed
-results through caches. Unique tables grow as needed, so sparsely populated
-levels can start small. By default, each qubit level starts with 64 unique-table
-buckets and grows independently. The matrix-vector cache starts with 16,384
-entries. After garbage collection, it can grow to accommodate surviving vector
-nodes when past cache hits indicate reuse. Automatic growth stops at 1,048,576
-entries. Other compute caches keep their initial capacities.
+results through caches. Each unique table allocates buckets only when a node
+first uses a qubit level. By default, that level starts with 64 buckets and
+grows independently. The matrix-vector cache starts with 16,384 entries. After
+garbage collection, it can grow to accommodate surviving vector nodes when past
+cache hits indicate reuse. Automatic growth stops at 1,048,576 entries. Other
+compute caches keep their initial capacities.
 
 This policy trades memory for less recomputation. It can slow workloads whose
 useful cache entries already fit. The cache ceiling does not bound total package
 memory. C++ callers can set the initial unique-table and node-storage sizes with
 `dd::DDPackageConfig`; compute-table sizes are fixed. Collection and reset
-retain grown table capacities. Node pools retain their slabs until reset or
-destruction and zero fresh entries on acquisition, so unused reserved slots need
-not occupy resident memory.
+retain grown table capacities. Each node pool allocates its first slab on demand
+and zeros fresh entries on acquisition. Reset keeps the first slab of each used
+pool.
 
 ## How do Quantum Decision Diagrams Work?
 

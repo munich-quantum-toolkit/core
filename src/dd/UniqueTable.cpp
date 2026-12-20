@@ -47,23 +47,16 @@ Expected<UniqueTable> UniqueTable::create(MemoryManager& manager,
 
 UniqueTable::UniqueTable(MemoryManager& manager,
                          const UniqueTableConfig& config)
-    : cfg(config), gcLimit(config.initialGCLimit), memoryManager(&manager) {
-  llvm::cantFail(resize(config.nVars));
-}
+    : cfg(config), gcLimit(config.initialGCLimit), memoryManager(&manager),
+      tables(config.nVars), stats(config.nVars) {}
 
 Error UniqueTable::resize(const std::size_t nVars) {
-  const auto oldSize = tables.size();
-  if (nVars < oldSize) {
+  if (nVars < tables.size()) {
     return createStringError(std::make_error_code(std::errc::invalid_argument),
                              "A unique table cannot be shrunk.");
   }
   tables.resize(nVars);
   stats.resize(nVars);
-  for (auto i = oldSize; i < nVars; ++i) {
-    tables[i].resize(cfg.nBuckets);
-    stats[i].numBuckets = cfg.nBuckets;
-  }
-  cfg.nVars = nVars;
   return Error::success();
 }
 
