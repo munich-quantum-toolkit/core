@@ -3531,7 +3531,10 @@ TEST_F(QCODDFunctionalityTest, SampleFallbackHonorsExternalWorkerGrant) {
         %q = qco.static 0 : !qco.qubit
         %q1 = qco.h %q : !qco.qubit
         %q2 = func.call @measure(%q1) : (!qco.qubit) -> !qco.qubit
-        %q3 = qco.h %q2 : !qco.qubit
+        %zero = arith.constant 0.0 : f64
+        %angle = arith.mulf %zero, %zero upward : f64
+        %rotated = qco.ry(%angle) %q2 : !qco.qubit
+        %q3 = qco.h %rotated : !qco.qubit
         qco.sink %q3 : !qco.qubit
         return
       }
@@ -3583,6 +3586,10 @@ TEST_F(QCODDFunctionalityTest, SampleFallbackHonorsExternalWorkerGrant) {
                                     })));
   EXPECT_GT(requestedWorkers, 1U);
   EXPECT_EQ(capped, fullGrant);
+  // Workers must leave the shared constant's use list intact.
+  auto products = mainFunc(*mod).getBody().getOps<arith::MulFOp>();
+  ASSERT_FALSE(products.empty());
+  EXPECT_TRUE((*products.begin()).getLhs().hasNUses(2));
 }
 
 TEST_F(QCODDFunctionalityTest, SampleDefersNestedTerminalMeasurement) {
@@ -4283,11 +4290,15 @@ TEST_F(QCODDFunctionalityTest, RepeatedSimulationPreservesFoldableIR) {
   auto mod = parseSourceString<ModuleOp>(R"mlir(
     module {
       func.func @main() {
-        %zero = arith.constant 0 : i8
-        %wide = arith.extui %zero : i8 to i16
-        %narrow = arith.trunci %wide : i16 to i8
-        %wide_again = arith.extsi %narrow : i8 to i16
-        %equal = arith.cmpi eq, %wide, %wide_again : i16
+        %lo = arith.constant 0 : index
+        %hi = arith.constant 2 : index
+        %step = arith.constant 1 : index
+        %one = arith.constant 1.0 : f64
+        %twice = scf.for %i = %lo to %hi step %step iter_args(%x = %one) -> f64 {
+          %next = arith.subf %one, %x upward : f64
+          scf.yield %next : f64
+        }
+        %equal = arith.cmpf oeq, %twice, %one : f64
         %q = qco.static 0 : !qco.qubit
         %out = qco.if %equal args(%arg = %q) -> (!qco.qubit) {
           %flipped = qco.x %arg : !qco.qubit
@@ -4912,6 +4923,14 @@ TEST_F(QCODDFunctionalityTest,
                "1.5",
                "2.0",
                "3.0",
+               "fastmath<fast>",
+           },
+           std::array{
+               "arith.mulf",
+               "f64",
+               "-1.0",
+               "0.0",
+               "0.0",
                "fastmath<fast>",
            },
            std::array{"arith.sitofp", "i8", "-1", "0", "-1.0", ""},

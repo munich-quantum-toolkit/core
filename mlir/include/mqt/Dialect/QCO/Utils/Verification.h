@@ -148,8 +148,7 @@ struct VerificationResult {
 /// Compare two QCO functions on the selected input domain.
 ///
 /// The checker verifies each enclosing module and its QCO linearity.
-/// Each call walks the IR on the caller. Use separate modules for concurrent
-/// calls because classical folding can temporarily change SSA use lists.
+/// The caller walks the IR. Use separate modules for concurrent calls.
 /// Load the MQT and ZX dialects before sharing a context between calls.
 ///
 /// Quantum arguments correspond by position. For entries without quantum
