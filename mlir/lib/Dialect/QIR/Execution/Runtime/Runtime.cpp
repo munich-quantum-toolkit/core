@@ -39,6 +39,7 @@
 #include <string_view>
 #include <system_error>
 #include <utility>
+#include <variant>
 #include <vector>
 
 using llvm::createStringError;
@@ -264,10 +265,12 @@ auto Runtime::measure(Qubit* qubit, Result* result) -> Error {
   if (!value) {
     return value.takeError();
   }
-  if (extractState_) {
-    measuredQubits_.insert(*target);
+  if (extractState_ || deferredOutputs_ != nullptr) {
+    if (extractState_) {
+      measuredQubits_.insert(*target);
+    }
     (*value)->deferredWire = qubitPermutation[*target];
-  } else if (!deferMeasurements_) {
+  } else {
     auto measured = measureQubit(qubitPermutation[*target]);
     if (!measured) {
       return measured.takeError();
@@ -343,10 +346,9 @@ Expected<bool> Runtime::measureQubit(dd::Qubit target, const bool reset) {
 }
 
 auto Runtime::sampleMeasurements(
-    std::span<const uintptr_t> qubits, size_t shots,
-    llvm::function_ref<void(std::string_view)> emit) -> Error {
+    size_t shots, llvm::function_ref<void(std::string_view)> emit) -> Error {
   measurements.clear();
-  if (qubits.empty()) {
+  if (deferredOutputs_->empty()) {
     for (size_t i = 0; i < shots; ++i) {
       emit({});
     }
@@ -354,10 +356,11 @@ auto Runtime::sampleMeasurements(
   }
   const auto width = qState.edge.minWidth();
   llvm::SmallVector<dd::Qubit> positions;
-  positions.reserve(qubits.size());
-  bool ascending = width == qubits.size();
-  for (auto qubit : qubits) {
-    const auto wire = qubitPermutation[qubit];
+  positions.reserve(deferredOutputs_->size());
+  bool ascending = width == deferredOutputs_->size();
+  for (const auto& bit : *deferredOutputs_) {
+    // Static readout records only measured results.
+    const auto wire = std::get<dd::Qubit>(bit);
     ascending = ascending && wire == positions.size();
     positions.push_back(static_cast<dd::Qubit>(width - 1 - wire));
   }
@@ -520,8 +523,7 @@ auto Runtime::appendMeasurementBit(const bool result,
     } else {
       deferredOutputs_->emplace_back(result);
     }
-  }
-  if (!extractState_) {
+  } else if (!extractState_) {
     measurements.push_back(result ? '1' : '0');
   }
 }

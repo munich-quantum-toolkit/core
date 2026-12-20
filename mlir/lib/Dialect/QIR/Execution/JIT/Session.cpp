@@ -523,7 +523,7 @@ JitSession::sampleCounts(size_t shots, std::map<std::string, size_t>& counts,
   runtime.disableOutput();
   const auto restore = llvm::scope_exit([&] { runtime.os = output; });
   if (shots != 0 &&
-      (samplingOutputs_ || branchSampling_ == BranchSampling::TerminalTrial)) {
+      (staticReadout_ || branchSampling_ == BranchSampling::TerminalTrial)) {
     std::vector<dd::SamplingOutput> outputs;
     runtime.deferredOutputs_ = &outputs;
     runtime.extractState_ = true;
@@ -627,13 +627,14 @@ Expected<int64_t> JitSession::sampleWithRuntimeImpl(
     runtime.outputShotEnd(*code);
     return code;
   };
-  if (samplingOutputs_ && shots != 0) {
+  if (staticReadout_ && shots != 0) {
     SampledOutput record;
     llvm::raw_string_ostream captured(record.text);
     auto* output = runtime.os;
-    runtime.deferMeasurements_ = true;
+    std::vector<dd::SamplingOutput> outputs;
+    runtime.deferredOutputs_ = &outputs;
     const auto restore = llvm::scope_exit([&] {
-      runtime.deferMeasurements_ = false;
+      runtime.deferredOutputs_ = nullptr;
       runtime.os = output;
       runtime.outputResultPositions_ = nullptr;
     });
@@ -644,26 +645,20 @@ Expected<int64_t> JitSession::sampleWithRuntimeImpl(
     if (auto code = execute(); !code || *code != 0) {
       return code;
     }
-    if (output != nullptr && terminalOutput == nullptr) {
-      const auto writeShot = [&](std::string_view shot) {
-        for (size_t i = 0; i < record.resultOffsets.size(); ++i) {
-          record.text[record.resultOffsets[i]] = shot[i];
-        }
-        *output << record.text;
-        emit(shot);
-      };
-      if (auto error =
-              runtime.sampleMeasurements(*samplingOutputs_, shots, writeShot)) {
-        return error;
+    const auto writeShot = [&](std::string_view shot) {
+      for (size_t i = 0; i < record.resultOffsets.size(); ++i) {
+        record.text[record.resultOffsets[i]] = shot[i];
       }
-    } else {
-      if (auto error =
-              runtime.sampleMeasurements(*samplingOutputs_, shots, emit)) {
-        return error;
-      }
-      if (output != nullptr) {
-        *terminalOutput = std::move(record);
-      }
+      *output << record.text;
+      emit(shot);
+    };
+    if (auto error = runtime.sampleMeasurements(
+            shots, output != nullptr && terminalOutput == nullptr ? writeShot
+                                                                  : emit)) {
+      return error;
+    }
+    if (output != nullptr && terminalOutput != nullptr) {
+      *terminalOutput = std::move(record);
     }
     if (stateAvailable != nullptr) {
       *stateAvailable = true;
@@ -680,10 +675,6 @@ Expected<int64_t> JitSession::sampleWithRuntimeImpl(
 }
 
 auto JitSession::runtime() -> Runtime& { return *runtime_; }
-
-bool JitSession::canSampleTerminal() const {
-  return samplingOutputs_.has_value();
-}
 
 bool JitSession::canShareCompiledCode() const { return shareCompiledCode_; }
 
@@ -1009,7 +1000,7 @@ Error JitSession::initialize(llvm::orc::ThreadSafeModule loadedModule,
         execution == Execution::Sampling &&
         module.getNamedGlobal("llvm.global_dtors") == nullptr;
     if (allowTerminalSampling) {
-      samplingOutputs_ = getStaticSamplingOutputs(entryPoint);
+      staticReadout_ = hasStaticReadout(entryPoint);
     }
     return Error::success();
   });
@@ -1086,7 +1077,7 @@ Error JitSession::initialize(llvm::orc::ThreadSafeModule loadedModule,
   }
 
   // Avoid optimizer startup for programs eligible for terminal sampling.
-  if (!samplingOutputs_ &&
+  if (!staticReadout_ &&
       (execution == Execution::Sampling || hasAggregateLoads)) {
     loadedModule.withModuleDo([&](llvm::Module& module) {
       module.setDataLayout(jit_->getDataLayout());
@@ -1115,9 +1106,9 @@ Error JitSession::initialize(llvm::orc::ThreadSafeModule loadedModule,
       pipeline.run(module, moduleAnalyses);
       auto& entryPoint = *module.getFunction(entryPointName);
       if (allowTerminalSampling) {
-        samplingOutputs_ = getStaticSamplingOutputs(entryPoint);
+        staticReadout_ = hasStaticReadout(entryPoint);
       }
-      if (!samplingOutputs_ && execution == Execution::Sampling) {
+      if (!staticReadout_ && execution == Execution::Sampling) {
         branchSampling_ = classifyBranchSampling(entryPoint);
         if (!canShareCompiledCode() && canGroupWorkerCounts()) {
           branchSampling_ = BranchSampling::PerShot;

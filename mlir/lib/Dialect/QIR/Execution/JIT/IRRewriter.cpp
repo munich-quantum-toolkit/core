@@ -13,6 +13,7 @@
 #include "mqt/Dialect/QIR/QIRDefinitions.h"
 #include "mqt/Dialect/QIR/Utils/QIRNames.h"
 
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
@@ -43,8 +44,6 @@
 #include <limits>
 #include <optional>
 #include <system_error>
-#include <unordered_map>
-#include <vector>
 
 using llvm::createStringError;
 using llvm::Error;
@@ -279,16 +278,14 @@ static bool isStaticGate(const llvm::CallInst& call, llvm::StringRef name) {
          });
 }
 
-std::optional<std::vector<uintptr_t>>
-getStaticSamplingOutputs(const llvm::Function& entryPoint) {
+bool hasStaticReadout(const llvm::Function& entryPoint) {
   const auto profile = entryPoint.getFnAttribute(QIR_PROFILES_ATTR);
   if (entryPoint.isDeclaration() || !profile.isStringAttribute() ||
       (profile.getValueAsString().compare(BASE_PROFILE) != 0 &&
        profile.getValueAsString().compare(ADAPTIVE_PROFILE) != 0)) {
-    return std::nullopt;
+    return false;
   }
-  std::unordered_map<uintptr_t, uintptr_t> results;
-  std::vector<uintptr_t> outputs;
+  llvm::SmallDenseSet<uintptr_t, 8> measured;
   llvm::SmallPtrSet<const llvm::BasicBlock*, 4> visited;
   const auto* block = &entryPoint.getEntryBlock();
   bool terminal = false;
@@ -298,10 +295,7 @@ getStaticSamplingOutputs(const llvm::Function& entryPoint) {
       if (const auto* ret = llvm::dyn_cast<llvm::ReturnInst>(&instruction)) {
         const auto* code =
             llvm::dyn_cast_or_null<llvm::ConstantInt>(ret->getReturnValue());
-        if (code != nullptr && code->isZero()) {
-          return outputs;
-        }
-        return std::nullopt;
+        return code != nullptr && code->isZero();
       }
       if (llvm::isa<llvm::UncondBrInst>(instruction)) {
         break;
@@ -310,7 +304,7 @@ getStaticSamplingOutputs(const llvm::Function& entryPoint) {
       const auto* callee =
           call == nullptr ? nullptr : call->getCalledFunction();
       if (callee == nullptr || !callee->isDeclaration()) {
-        return std::nullopt;
+        return false;
       }
       const auto name = callee->getName();
       if (name == QIR_INITIALIZE && !started && call->arg_size() == 1 &&
@@ -326,23 +320,18 @@ getStaticSamplingOutputs(const llvm::Function& entryPoint) {
         const auto qubit = staticResourceId(call->getArgOperand(0));
         const auto result = staticResourceId(call->getArgOperand(1));
         if (!qubit || !result) {
-          return std::nullopt;
+          return false;
         }
         terminal = true;
-        results[*result] = *qubit;
+        measured.insert(*result);
         continue;
       }
       if (name == QIR_RECORD_OUTPUT && call->arg_size() == 2) {
         const auto result = staticResourceId(call->getArgOperand(0));
-        if (!result) {
-          return std::nullopt;
-        }
-        const auto it = results.find(*result);
-        if (it == results.end()) {
-          return std::nullopt;
+        if (!result || !measured.contains(*result)) {
+          return false;
         }
         terminal = true;
-        outputs.emplace_back(it->second);
         continue;
       }
       if ((name == QIR_TUPLE_RECORD_OUTPUT || name == QIR_ARRAY_RECORD_OUTPUT ||
@@ -353,16 +342,16 @@ getStaticSamplingOutputs(const llvm::Function& entryPoint) {
         terminal = true;
         continue;
       }
-      return std::nullopt;
+      return false;
     }
     const auto* branch =
         llvm::dyn_cast<llvm::UncondBrInst>(block->getTerminator());
     if (branch == nullptr) {
-      return std::nullopt;
+      return false;
     }
     block = branch->getSuccessor();
   }
-  return std::nullopt;
+  return false;
 }
 
 static bool isReplayMemory(const llvm::Value* pointer, bool writable = false) {

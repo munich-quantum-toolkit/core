@@ -192,7 +192,7 @@ public:
                     bool* stateAvailable = nullptr);
 
   /// Whether sampling can use one retained terminal state.
-  [[nodiscard]] bool canSampleTerminal() const;
+  [[nodiscard]] bool canSampleTerminal() const { return staticReadout_; }
 
   [[nodiscard]] Runtime& runtime();
 
@@ -202,7 +202,7 @@ private:
   std::unique_ptr<Runtime> runtime_;
   std::unique_ptr<llvm::orc::LLJIT> jit_;
   EntryPointFn* entryPointFn_ = nullptr;
-  std::optional<std::vector<uintptr_t>> samplingOutputs_;
+  bool staticReadout_ = false;
   bool initializesRuntime_ = false;
   bool shareCompiledCode_ = false;
   BranchSampling branchSampling_ = BranchSampling::PerShot;

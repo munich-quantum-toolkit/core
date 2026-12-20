@@ -127,7 +127,6 @@ private:
   std::optional<size_t> staticQubits_;
   std::optional<size_t> staticResults_;
   std::vector<ResultStruct> resultValues_;
-  bool deferMeasurements_ = false;
   bool extractState_ = false;
   bool invalidStateExtraction_ = false;
   llvm::SmallDenseSet<dd::Qubit, 8> measuredQubits_;
@@ -159,7 +158,7 @@ private:
   llvm::Error configureStaticResources(std::optional<size_t> qubits,
                                        std::optional<size_t> results);
   llvm::Error
-  sampleMeasurements(std::span<const uintptr_t> qubits, size_t shots,
+  sampleMeasurements(size_t shots,
                      llvm::function_ref<void(std::string_view)> emit);
   static llvm::Expected<dd::Qubit> staticQubitId(const Qubit* qubit) {
     const auto id = reinterpret_cast<uintptr_t>(qubit);
