@@ -338,9 +338,9 @@ TEST(CompilerVerification, AutomaticChecksPreserveTheInputDomainAndPhase) {
   EXPECT_EQ(value(verify(*idle, *balanced, {.zeroInputs = {0}})).verdict,
             Verdict::Equivalent);
 
-  const std::string layers = "for int i in [0:3] { h q; }";
-  auto a = fromQASM("qubit[8] q; " + layers);
-  auto b = fromQASM("qubit[8] q; gphase(0.5); z q[0]; " + layers);
+  auto a = fromQASM("qubit[8] q; h q[0]; for int i in [0:3] { h q; }");
+  auto b = fromQASM("qubit[8] q; gphase(0.5); z q[0]; h q[0]; "
+                    "for int i in [0:3] { x q; }");
   ASSERT_TRUE(succeeded(a));
   ASSERT_TRUE(succeeded(b));
   EXPECT_EQ(errorCode([&] { return verify(*a, *b, {.workers = 0}); }),
@@ -363,6 +363,12 @@ TEST(CompilerVerification, AutomaticChecksPreserveTheInputDomainAndPhase) {
     result = verify(*a, *b, options);
     ASSERT_TRUE(succeeded(result));
     EXPECT_EQ(result->verdict, Verdict::EquivalentUpToGlobalPhase);
+
+    // A loose tolerance skips probing. Construction must still apply Z first.
+    auto fallback = verify(
+        *a, *b, {.tolerance = 0.25, .zeroInputs = {0}, .workers = workers});
+    ASSERT_TRUE(succeeded(fallback));
+    EXPECT_EQ(fallback->verdict, Verdict::EquivalentUpToGlobalPhase);
 
     // Fixing a different wire leaves the phase fault observable. The first
     // two probes are basis states, so a complete check must find it.

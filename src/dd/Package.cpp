@@ -135,7 +135,11 @@ Package::Package(const size_t nq, const DDPackageConfig& config)
                        .nBuckets = config.utMatNumBucket,
                        .maxBuckets = config.utMaxNumBucket,
                    }),
-      cn(cUniqueTable, config.exactMatrixWeights) {}
+      cn(cUniqueTable, config.exactMatrixWeights) {
+  if (config.compactMatrixAddition) {
+    llvm::cantFail(matrixTables.add.resize(SMALL_BUCKETS));
+  }
+}
 
 Error Package::resize(const size_t nq) {
   if (nq < nqubits) {
