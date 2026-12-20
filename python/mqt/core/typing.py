@@ -24,10 +24,10 @@ def __dir__() -> list[str]:
 class QDMISessionParameters(TypedDict, total=False):
     """Keyword arguments accepted when opening a QDMI device session."""
 
-    driver_path: str | os.PathLike[str] | None
+    driver_path: str | bytes | os.PathLike[str | bytes] | None
     base_url: str | None
     token: str | None
-    auth_file: str | os.PathLike[str] | None
+    auth_file: str | bytes | os.PathLike[str | bytes] | None
     auth_url: str | None
     username: str | None
     password: str | None
@@ -35,7 +35,7 @@ class QDMISessionParameters(TypedDict, total=False):
     backend: str | None
     request_timeout_ms: int | None
     device_config: str | None
-    device_config_file: str | os.PathLike[str] | None
+    device_config_file: str | bytes | os.PathLike[str | bytes] | None
     custom_parameters: Mapping[CustomSessionParameter, str] | None
 
 

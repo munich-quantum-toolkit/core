@@ -297,8 +297,11 @@ public:
   fromQIRString(std::string_view source);
 
   /// Import QIR from the main buffer of @p sourceMgr.
+  ///
+  /// If requested, set @p profile to the default profile for re-export.
   [[nodiscard]] static FailureOr<QCProgram>
-  fromQIR(llvm::SourceMgr& sourceMgr, std::shared_ptr<MLIRContext> context);
+  fromQIR(llvm::SourceMgr& sourceMgr, std::shared_ptr<MLIRContext> context,
+          QIRProfile* profile = nullptr);
 
   /// Translate supported OpenQASM source to QC.
   ///
@@ -590,6 +593,9 @@ public:
 
   /// Return the selected QIR profile.
   [[nodiscard]] QIRProfile profile() const noexcept;
+
+  /// Import the QIR entry point as QC, consuming this program.
+  [[nodiscard]] FailureOr<QCProgram> intoQC() &&;
 
   /// Consume this program and return LLVM assembly or binary bitcode.
   /// Bitcode can contain null bytes. Pass its exact size to binary consumers.

@@ -27,14 +27,14 @@ __lazy_modules__ = {
 }
 
 from numbers import Integral
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, cast, overload
 
 from qiskit.circuit import Parameter, QuantumCircuit
 from qiskit.providers import BackendV2, Options
 from typing_extensions import override
 
 from mqt.core import ddsim
-from mqt.core.mlir import CompiledProgram, CompilerTarget, compile_program, serialize_program
+from mqt.core.mlir import CompiledProgram, CompilerTarget, OutputFormat, compile_program, serialize_program
 from mqt.core.mlir._qdmi import Context
 from mqt.core.mlir._qiskit import backend_target
 from mqt.core.plugins.qiskit.estimator import QDMIEstimator
@@ -50,7 +50,7 @@ from mqt.core.qdmi.builtin_driver import open_device
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping, Sequence
-    from typing import ClassVar, Unpack
+    from typing import ClassVar, Literal, Unpack
 
     from qiskit.circuit.parameterexpression import ParameterValueType
     from qiskit.transpiler import CouplingMap, Target
@@ -261,17 +261,56 @@ class QDMIBackend(BackendV2):
         """
         return circuit
 
+    @overload
+    def compile(
+        self, circuits: QuantumCircuit, *, options: CompilationOptions | None = None, output: None = None
+    ) -> CompiledProgram: ...
+
+    @overload
+    def compile(
+        self, circuits: Sequence[QuantumCircuit], *, options: CompilationOptions | None = None, output: None = None
+    ) -> list[CompiledProgram]: ...
+
+    @overload
+    def compile(
+        self,
+        circuits: QuantumCircuit,
+        *,
+        output: Literal[OutputFormat.QISKIT],
+        options: CompilationOptions | None = None,
+    ) -> QuantumCircuit: ...
+
+    @overload
+    def compile(
+        self,
+        circuits: Sequence[QuantumCircuit],
+        *,
+        output: Literal[OutputFormat.QISKIT],
+        options: CompilationOptions | None = None,
+    ) -> list[QuantumCircuit]: ...
+
     def compile(
         self,
         circuits: QuantumCircuit | Sequence[QuantumCircuit],
         *,
         options: CompilationOptions | None = None,
-    ) -> CompiledProgram | list[CompiledProgram]:
-        """Compile circuits to the backend's native gates and execution format.
+        output: Literal[OutputFormat.QISKIT] | None = None,
+    ) -> CompiledProgram | list[CompiledProgram] | QuantumCircuit | list[QuantumCircuit]:
+        """Compile circuits to the backend's native gates.
 
         Returns:
-            One compiled program, or an ordered list for a sequence.
+            A compiled program for :meth:`run`, or a native Qiskit circuit for
+            primitives with ``output=OutputFormat.QISKIT``. A sequence returns
+            a list in input order.
+
+        Raises:
+            ValueError: If an unsupported output format is requested.
         """
+        if output is OutputFormat.QISKIT:
+            return compile_program(circuits, target=self._environment, output=output, options=options)
+        if output is not None:
+            msg = "Use OutputFormat.QISKIT for circuits or omit output for compiled programs."
+            raise ValueError(msg)
         circuits = (
             self._preprocess_circuit(circuits)
             if isinstance(circuits, QuantumCircuit)

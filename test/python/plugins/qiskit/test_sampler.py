@@ -19,6 +19,7 @@ from qiskit.circuit import ClassicalRegister, Clbit, Parameter
 from qiskit.primitives import BackendSamplerV2, BasePrimitiveJob, BaseSamplerV2, PrimitiveJob
 from qiskit.primitives.containers import SamplerPub
 
+from mqt.core.mlir import OutputFormat
 from mqt.core.plugins.qiskit import QDMISampler
 
 if TYPE_CHECKING:
@@ -54,6 +55,16 @@ def test_sampler_run_parameterized_circuit(sampler: BaseSamplerV2) -> None:
 
     assert bit_array.get_counts(0) == {"0": 100}
     assert bit_array.get_counts(1) == {"1": 100}
+
+
+def test_compile_for_sampler(ddsim_backend: QDMIBackend) -> None:
+    """Compile a circuit for a primitive and retain its classical registers."""
+    circuit = QuantumCircuit(2)
+    circuit.x(0)
+    circuit.measure_all()
+    native = ddsim_backend.compile(circuit, output=OutputFormat.QISKIT)
+    result = ddsim_backend.sampler().run([native], shots=4).result()[0]
+    assert result.data["meas"].get_counts() == {"01": 4}
 
 
 def test_sampler_shot_defaults(ddsim_backend: QDMIBackend) -> None:

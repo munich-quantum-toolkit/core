@@ -18,6 +18,7 @@
 #include "mqt/Dialect/QC/IR/QCOps.h"
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/Utils/LinearityUtils.h"
+#include "mqt/Dialect/QIR/Utils/QIRProfile.h"
 #include "mqt/Dialect/QTensor/IR/QTensorDialect.h"
 #include "mqt/Dialect/ZX/IR/ZXDialect.h"
 #include "mqt/Support/Passes.h"
@@ -356,11 +357,12 @@ Expected<QCProgram> QCProgram::fromQIRString(const std::string_view source) {
 }
 
 FailureOr<QCProgram> QCProgram::fromQIR(llvm::SourceMgr& sourceMgr,
-                                        std::shared_ptr<MLIRContext> context) {
+                                        std::shared_ptr<MLIRContext> context,
+                                        QIRProfile* profile) {
   if (!context) {
     return failure();
   }
-  auto converted = qc::translateQIRToQC(sourceMgr, context.get());
+  auto converted = qc::translateQIRToQC(sourceMgr, context.get(), profile);
   if (!converted) {
     return failure();
   }
@@ -561,10 +563,11 @@ parseCompilerInput(llvm::SourceMgr& sourceMgr,
   case InputFormat::OpenQASM:
   case InputFormat::Quake:
   case InputFormat::QIR: {
-    const auto parse = format == InputFormat::Quake ? QCProgram::fromQuake
-                       : format == InputFormat::QIR ? QCProgram::fromQIR
-                                                    : QCProgram::fromOpenQASM;
-    auto program = parse(sourceMgr, std::move(context));
+    auto program = format == InputFormat::Quake
+                       ? QCProgram::fromQuake(sourceMgr, std::move(context))
+                   : format == InputFormat::QIR
+                       ? QCProgram::fromQIR(sourceMgr, std::move(context))
+                       : QCProgram::fromOpenQASM(sourceMgr, std::move(context));
     if (failed(program)) {
       return failure();
     }

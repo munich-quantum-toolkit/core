@@ -10,6 +10,7 @@
 
 #pragma once
 
+#include "qdmi/QDMI.hpp"
 #include "qdmi/common/Common.hpp"
 
 #include "nanobind/nanobind.h"
@@ -21,6 +22,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <utility>
 #include <variant>
@@ -30,6 +32,11 @@ using PythonCustomJobParameter =
     std::variant<std::string, bool, int, double, nanobind::bytes>;
 using SessionParameterMap = std::map<QDMI_Session_Parameter, std::string>;
 using JobParameterMap = std::map<QDMI_Job_Parameter, PythonCustomJobParameter>;
+
+/// Open only the selected device and apply the Python session overrides.
+[[nodiscard]] qdmi::Device
+openBuiltinDevice(std::string_view deviceId,
+                  const std::optional<nanobind::dict>& session);
 
 [[nodiscard]] inline qdmi::CustomJobParameter
 toCustomJobParameter(const PythonCustomJobParameter& parameter) {

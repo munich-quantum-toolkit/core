@@ -167,13 +167,16 @@ compile and submit the circuit in one session. Remote jobs can incur charges.
 uvx --with "$provider" mqt-core run circuit.qasm --qdmi-device="$device_id" --shots=1024
 ```
 
-`run` and `simulate` print counts as JSON. Both accept `--seed` for reproducible
-sampling on devices that support the QDMI seed parameter.
+To select a [registry file](qdmi/configuration.md), pass
+`--qdmi-config=registry.json` to both `compile` and `run`. `run` and `simulate`
+print counts as JSON. Both accept `--seed` for reproducible sampling on devices
+that support the QDMI seed parameter.
 
 For OpenQASM, QC MLIR, Quake (`.qke`), and `jeff` sources, the compiler restores
 logical output order and repeated measurements through the result layout. Return
 at least one classical bit to obtain counts. To sample the final qubits of an
-OpenQASM source without classical outputs, use {py:func}`mqt.core.mlir.sample`.
+OpenQASM source without classical outputs, use {py:func}`mqt.core.mlir.sample`
+without a target.
 
 QIR (`.ll`, `.bc`), IQM JSON (`.json`), and QPY (`.qpy`) files go directly to
 the device, which must support the format. These files omit the compiler's

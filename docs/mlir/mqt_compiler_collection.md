@@ -26,16 +26,17 @@ For a guided explanation of the representations and transformations, start with
 the {doc}`getting-started tutorial <../tutorials/index>`. This guide documents
 the interfaces and options for applying those concepts.
 
-The Python examples below accept source strings, {code}`.qasm`, {code}`.mlir`,
-{code}`.jeff`, {code}`.qke`, {code}`.ll`, and {code}`.bc` files, Qiskit
-{py:class}`~qiskit.circuit.QuantumCircuit` objects, and typed compiler programs.
-Select an output format to choose where compilation stops and which program type
-is returned, or use the [default selection rules](#select-an-output-format).
-When compilation takes a typed MLIR program, it transfers ownership of that
-program to the compiler: the original object becomes invalid, even if
-compilation fails. Set `copy=True` to keep it available for another use. The
-same rule applies to conversions between typed MLIR programs. Strings, paths,
-Qiskit circuits, and OpenQASM text programs remain reusable.
+The Python interface accepts source strings, QIR bitcode, {code}`.qasm`,
+{code}`.mlir`, {code}`.jeff`, {code}`.qke`, {code}`.ll`, and {code}`.bc` files,
+Qiskit {py:class}`~qiskit.circuit.QuantumCircuit` objects, and typed compiler
+programs. Select an output format to choose where compilation stops and which
+program type is returned, or use the
+[default selection rules](#select-an-output-format). When compilation takes a
+typed MLIR program, it transfers ownership of that program to the compiler: the
+original object becomes invalid, even if compilation fails. Set `copy=True` to
+keep it available for another use. The same rule applies to conversions between
+typed MLIR programs. Strings, paths, Qiskit circuits, and OpenQASM text programs
+remain reusable.
 
 When writing QC or QCO MLIR, mark one public, top-level function definition with
 `mqt.entry_point`. This identifies where execution starts. Every other function
@@ -108,14 +109,18 @@ extensions, specify `mqt-core compile --input-format=quake`.
 
 ## Compile a QIR program
 
-A QIR program can also be compiler input. Pass a `.ll` or `.bc` file or LLVM
-assembly text to `compile_program`, or pass a `.ll` or `.bc` file to
-`mqt-core compile`. {py:meth}`~mqt.core.mlir.QCProgram.from_qir` accepts LLVM
-assembly as `str` and bitcode as `bytes`. For other file extensions, specify
-`mqt-core compile --input-format=qir`. The import produces a QC program, so
-every output format and compiler pass is available. Without a selected output
-format, `compile_program` returns QIR again: the Base Profile for a program
-without control flow and the Adaptive Profile otherwise.
+Pass a `QIRProgram`, LLVM assembly (`str`), bitcode (`bytes`), or a path to a
+`.ll` or `.bc` file to `compile_program`. You can reuse the output of an earlier
+compilation without writing a file. Pass `copy=True` to keep the original
+`QIRProgram` available.
+
+To inspect the imported program before optimization, use
+{py:meth}`~mqt.core.mlir.QCProgram.from_qir` with assembly or bitcode. By
+default, `compile_program` keeps the Adaptive Profile if the input declares it.
+It also selects Adaptive for control flow. Otherwise, it uses the Base Profile.
+
+On the command line, use a `.ll` or `.bc` file. For other file extensions, pass
+`--input-format=qir`.
 
 ```console
 mqt-core compile bell.ll --emit=openqasm3 -o bell.qasm
@@ -145,7 +150,8 @@ static qubits and Results:
   read the latest measurement of a Result.
 - Conditional branches, switches, and loops become `scf.if`, `scf.index_switch`,
   and `scf.while`. The entry point takes no arguments and returns from one
-  block.
+  block. It must return void or a constant zero. The compiler cannot preserve a
+  runtime exit status.
 - Integer and `double` arithmetic, comparisons, conversions, `select`, and `phi`
   become `arith` operations and values. Memory instructions, pointer values
   other than static qubits and Results, and calls to functions that the program
@@ -162,10 +168,9 @@ static qubits and Results:
   into a Result that is never recorded still takes place, but produces no
   output.
 
-The import keeps the program's observable behavior, not its text. For example,
-Base Profile export rejects a reset and a gate on a measured qubit; emit the
-Adaptive Profile for imported programs that contain them. `mqt-core simulate`
-and `mqt-core run` still submit `.ll` and `.bc` files unchanged.
+If the input omits the profile and uses reset or applies a gate to a measured
+qubit, pass `output=OutputFormat.QIR_ADAPTIVE`. `mqt-core simulate` and
+`mqt-core run` still submit `.ll` and `.bc` files unchanged.
 
 ## Inspect a quantum program
 
@@ -284,15 +289,15 @@ A sequence of strings or paths can contain different program formats. For
 example, a list of paths to a `.qasm` file and a QC `.mlir` file returns an
 `OpenQASMProgram` and a `QCProgram` in that order.
 
-| Input                                             | Default result         |
-| ------------------------------------------------- | ---------------------- |
-| Qiskit `QuantumCircuit`                           | `QuantumCircuit`       |
-| `QCProgram`, QC MLIR text, or QC `.mlir` file     | `QCProgram`            |
-| Quake `.qke` file                                 | `QCProgram`            |
-| QIR text, `.ll` file, or `.bc` file               | `QIRProgram`           |
-| `QCOProgram` or QCO `.mlir` file                  | Optimized `QCOProgram` |
-| `JeffProgram` or `.jeff` file                     | `JeffProgram`          |
-| `OpenQASMProgram`, OpenQASM text, or `.qasm` file | `OpenQASMProgram`      |
+| Input                                                | Default result         |
+| ---------------------------------------------------- | ---------------------- |
+| Qiskit `QuantumCircuit`                              | `QuantumCircuit`       |
+| `QCProgram`, QC MLIR text, or QC `.mlir` file        | `QCProgram`            |
+| Quake `.qke` file                                    | `QCProgram`            |
+| `QIRProgram`, QIR text, bitcode, `.ll` or `.bc` file | `QIRProgram`           |
+| `QCOProgram` or QCO `.mlir` file                     | Optimized `QCOProgram` |
+| `JeffProgram` or `.jeff` file                        | `JeffProgram`          |
+| `OpenQASMProgram`, OpenQASM text, or `.qasm` file    | `OpenQASMProgram`      |
 
 A QDMI backend, device, registered device ID, or device environment defaults to
 a `CompiledProgram` containing the serialized program and its execution format.

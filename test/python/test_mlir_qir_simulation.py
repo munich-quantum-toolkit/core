@@ -56,9 +56,11 @@ def test_base_payload_order(*, bitcode: bool) -> None:
 
 def test_adaptive_feedback_and_reset() -> None:
     """Feedback samples agree analytically and cannot yield a coherent state."""
-    payload = (ROOT / "feedback.bc").read_bytes()
+    path = ROOT / "feedback.bc"
+    payload = path.read_bytes()
     assert sample(payload, shots=0) == {}
     counts = sample(payload, shots=1024, seed=71)
+    assert sample(path, shots=1024, seed=71) == counts
     assert set(counts) == {"000", "011"}
     assert abs(counts["011"] - 512) < 6 * np.sqrt(1024 / 4)
     with pytest.raises(RuntimeError, match="QIR execution failed"):

@@ -34,6 +34,7 @@
 #include "llvm/Support/FormatVariadic.h"
 #include "llvm/Support/JSON.h"
 
+#include <algorithm>
 #include <complex>
 #include <cstddef>
 #include <cstdint>
@@ -41,6 +42,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <utility>
 #include <variant>
@@ -82,84 +84,6 @@ auto withProgramPayload(const PythonProgram& program, Submit submit) {
         }
       },
       program);
-}
-
-[[nodiscard]] auto
-openBuiltinDevice(const std::string& deviceId,
-                  const std::optional<std::filesystem::path>& driverPath,
-                  const std::optional<std::string>& baseUrl,
-                  const std::optional<std::string>& token,
-                  const std::optional<std::filesystem::path>& authFile,
-                  const std::optional<std::string>& authUrl,
-                  const std::optional<std::string>& username,
-                  const std::optional<std::string>& password,
-                  const std::optional<std::string>& projectId,
-                  const std::optional<std::string>& backend,
-                  const std::optional<std::string>& deviceConfig,
-                  const std::optional<std::filesystem::path>& deviceConfigFile,
-                  std::optional<uint64_t> requestTimeoutMs,
-                  const std::optional<SessionParameterMap>& customParameters) {
-  if (deviceConfig && deviceConfigFile) {
-    throw nb::value_error(
-        "device_config and device_config_file are mutually exclusive");
-  }
-  llvm::json::Object session;
-  const auto setString = [&session](const char* key,
-                                    const std::optional<std::string>& value) {
-    if (value) {
-      if (!llvm::json::isUTF8(*value)) {
-        throw nb::value_error("session strings must be valid UTF-8");
-      }
-      session[key] = *value;
-    }
-  };
-  if (requestTimeoutMs) {
-    session["request-timeout-ms"] = *requestTimeoutMs;
-  }
-  setString("base-url", baseUrl);
-  setString("token", token);
-  if (authFile) {
-    auto path = qdmi::detail::pathToString(*authFile);
-    if (!path) {
-      throw nb::value_error(llvm::toString(path.takeError()).c_str());
-    }
-    setString("auth-file", *path);
-  }
-  setString("auth-url", authUrl);
-  setString("username", username);
-  setString("password", password);
-  setString("project-id", projectId);
-  setString("backend", backend);
-  if (customParameters) {
-    for (const auto& [slot, value] : *customParameters) {
-      session[llvm::StringRef(qdmi::toString(slot)).lower()] = value;
-    }
-  }
-  if (deviceConfig) {
-    auto parsed = llvm::json::parse(*deviceConfig);
-    if (!parsed) {
-      throw nb::value_error(llvm::toString(parsed.takeError()).c_str());
-    }
-    session["device-config"] =
-        llvm::json::Object{{"inline", std::move(*parsed)}};
-  } else if (deviceConfigFile) {
-    auto path = qdmi::detail::pathToString(*deviceConfigFile);
-    if (!path) {
-      throw nb::value_error(llvm::toString(path.takeError()).c_str());
-    }
-    if (!llvm::json::isUTF8(*path)) {
-      throw nb::value_error("device_config_file must be valid UTF-8");
-    }
-    session["device-config"] = llvm::json::Object{{"file", *path}};
-  }
-  const auto config =
-      session.empty()
-          ? std::string{}
-          : llvm::formatv("{0}", llvm::json::Value(std::move(session))).str();
-  const nb::gil_scoped_release release;
-  return invoke([&] {
-    return qdmi::builtin_driver::openDevice(deviceId, config, driverPath);
-  });
 }
 
 template <typename Query>
@@ -240,7 +164,99 @@ template <class Size, class Read>
   return bytes;
 }
 
+template <class T = std::string>
+std::optional<T> sessionValue(const std::string& name, nb::handle value) {
+  std::optional<T> result;
+  if (!nb::try_cast(value, result, false)) {
+    throw nb::type_error(
+        llvm::formatv("Invalid session parameter '{0}'", name).str().c_str());
+  }
+  return result;
+}
+
 } // namespace
+
+qdmi::Device
+bindings::openBuiltinDevice(std::string_view deviceId,
+                            const std::optional<nb::dict>& session) {
+  if (!session || session->empty()) {
+    const nb::gil_scoped_release release;
+    return unwrap(qdmi::builtin_driver::openDevice(deviceId));
+  }
+
+  std::optional<std::filesystem::path> driverPath;
+  llvm::json::Object overrides;
+  const auto setConfig = [&](llvm::StringRef kind, llvm::json::Value config) {
+    if (overrides.get("device-config")) {
+      throw nb::value_error(
+          "device_config and device_config_file are mutually exclusive");
+    }
+    overrides["device-config"] = llvm::json::Object{{kind, std::move(config)}};
+  };
+  // A path conversion can call back into Python and change the caller's dict.
+  nb::dict snapshot;
+  snapshot.update(*session);
+  for (const auto [key, value] : snapshot) {
+    std::string name;
+    if (!nb::try_cast(key, name)) {
+      throw nb::type_error("Session parameter names must be strings");
+    }
+    if (name == "driver_path") {
+      driverPath = sessionValue<std::filesystem::path>(name, value);
+    } else if (name == "request_timeout_ms") {
+      if (const auto timeout = sessionValue<uint64_t>(name, value)) {
+        overrides["request-timeout-ms"] = *timeout;
+      }
+    } else if (name == "custom_parameters") {
+      if (const auto custom = sessionValue<SessionParameterMap>(name, value)) {
+        for (const auto& [slot, parameter] : *custom) {
+          overrides[llvm::StringRef(qdmi::toString(slot)).lower()] = parameter;
+        }
+      }
+    } else if (name == "auth_file" || name == "device_config_file") {
+      if (const auto path = sessionValue<std::filesystem::path>(name, value)) {
+        auto text = qdmi::detail::pathToString(*path);
+        if (!text) {
+          throw nb::value_error(llvm::toString(text.takeError()).c_str());
+        }
+        if (!llvm::json::isUTF8(*text)) {
+          throw nb::value_error("session paths must be valid UTF-8");
+        }
+        if (name == "auth_file") {
+          overrides["auth-file"] = std::move(*text);
+        } else {
+          setConfig("file", std::move(*text));
+        }
+      }
+    } else if (name == "device_config") {
+      if (const auto config = sessionValue(name, value)) {
+        auto parsed = llvm::json::parse(*config);
+        if (!parsed) {
+          throw nb::value_error(llvm::toString(parsed.takeError()).c_str());
+        }
+        setConfig("inline", std::move(*parsed));
+      }
+    } else if (name == "base_url" || name == "token" || name == "auth_url" ||
+               name == "username" || name == "password" ||
+               name == "project_id" || name == "backend") {
+      if (auto text = sessionValue(name, value)) {
+        std::ranges::replace(name, '_', '-');
+        overrides[std::move(name)] = std::move(*text);
+      }
+    } else {
+      throw nb::type_error(
+          llvm::formatv("Unknown QDMI session parameter '{0}'", name)
+              .str()
+              .c_str());
+    }
+  }
+  const auto config =
+      overrides.empty()
+          ? std::string{}
+          : llvm::formatv("{0}", llvm::json::Value(std::move(overrides))).str();
+  const nb::gil_scoped_release release;
+  return unwrap(qdmi::builtin_driver::openDevice(deviceId, config, driverPath));
+}
 
 // NOLINTNEXTLINE(misc-use-internal-linkage): module entry point.
 void registerQDMI(nb::module_& qdmiModule) {
@@ -873,16 +889,14 @@ when the custom slot is unsupported.)pb");
 The first call fixes the MQT Core QDMI driver configuration.)pb");
 
   builtinDriver.def(
-      "open_device", &openBuiltinDevice, "device_id"_a, nb::kw_only(),
-      "driver_path"_a = std::nullopt, "base_url"_a = std::nullopt,
-      "token"_a = std::nullopt, "auth_file"_a = std::nullopt,
-      "auth_url"_a = std::nullopt, "username"_a = std::nullopt,
-      "password"_a = std::nullopt, "project_id"_a = std::nullopt,
-      "backend"_a = std::nullopt, "device_config"_a = std::nullopt,
-      "device_config_file"_a = std::nullopt,
-      "request_timeout_ms"_a.noconvert() = nb::none(),
-      "custom_parameters"_a.noconvert() = nb::none(),
-      "Open an independent device session with the MQT Core QDMI driver.");
+      "open_device",
+      [](std::string_view deviceId, const nb::kwargs& session) {
+        return bindings::openBuiltinDevice(deviceId, session);
+      },
+      "device_id"_a, "session_parameters"_a,
+      "Open an independent device session with the MQT Core QDMI driver.\n\n"
+      "For accepted settings, see "
+      ":class:`mqt.core.typing.QDMISessionParameters`.");
 }
 
 } // namespace mqt

@@ -30,9 +30,18 @@ from mqt.core.mlir import _pennylane as _pennylane
 from mqt.core.mlir import _qdmi as _qdmi
 from mqt.core.mlir import _qiskit as _qiskit
 from mqt.core.qdmi import Device
+from mqt.core.typing import QDMIJobParameters, QDMISessionParameters
 
 _CompilerInput: TypeAlias = (
-    str | os.PathLike[str] | qiskit.circuit.QuantumCircuit | QCProgram | QCOProgram | JeffProgram | OpenQASMProgram
+    str
+    | bytes
+    | os.PathLike[str]
+    | qiskit.circuit.QuantumCircuit
+    | QCProgram
+    | QCOProgram
+    | JeffProgram
+    | OpenQASMProgram
+    | QIRProgram
 )
 _CompilerTarget: TypeAlias = (
     CompilerTarget
@@ -45,22 +54,27 @@ _CompilerTarget: TypeAlias = (
 _CompilerOutput: TypeAlias = (
     qiskit.circuit.QuantumCircuit | QCProgram | QCOProgram | JeffProgram | OpenQASMProgram | QIRProgram | IQMJSONProgram
 )
-_ProgramT = TypeVar("_ProgramT", qiskit.circuit.QuantumCircuit, QCProgram, QCOProgram, JeffProgram, OpenQASMProgram)
+_ProgramT = TypeVar(
+    "_ProgramT", qiskit.circuit.QuantumCircuit, QCProgram, QCOProgram, JeffProgram, OpenQASMProgram, QIRProgram
+)
 _CompilerInputT = TypeVar(
     "_CompilerInputT",
     str,
+    bytes,
     os.PathLike[str],
     qiskit.circuit.QuantumCircuit,
     QCProgram,
     QCOProgram,
     JeffProgram,
     OpenQASMProgram,
+    QIRProgram,
 )
 _SourceT = TypeVar("_SourceT", str, os.PathLike[str])
 _TargetResult: TypeAlias = _CompilerOutput | CompiledProgram
 _TargetResultT_co = TypeVar("_TargetResultT_co", bound=_TargetResult, default=_TargetResult, covariant=True)
 
 class _CompileOptions(TypedDict, total=False, closed=True):
+    session_parameters: QDMISessionParameters | None
     copy: bool
     qco_pipeline: str
     options: CompilationOptions | None
@@ -743,7 +757,10 @@ class TargetEnvironment(Generic[_TargetResultT_co]):
 
     @staticmethod
     def from_device(
-        device: mqt.core.qdmi.Device | str, *, program_format: mqt.core.qdmi.ProgramFormat | None = None
+        device: mqt.core.qdmi.Device | str,
+        *,
+        program_format: mqt.core.qdmi.ProgramFormat | None = None,
+        session_parameters: QDMISessionParameters | None = None,
     ) -> TargetEnvironment[CompiledProgram]:
         """Snapshot a QDMI device and select its execution format."""
 
@@ -988,7 +1005,8 @@ class QCProgram(Program):
         """Import a QIR program as a QC program.
 
         Accepts QIR 1.0, 2.0, and 2.1 in the Base Profile and the Adaptive Profile with
-        static qubits and Results. Branches and loops become structured control flow.
+        static qubits and Results. The entry point must return void or constant zero.
+        Branches and loops become structured control flow.
         Integer and floating-point computations, measurement feedback, and Boolean,
         integer, and floating-point outputs are supported. Each recorded Result array
         becomes a classical register named after the array label. A Result recorded
@@ -1630,6 +1648,9 @@ class QIRProgram(Program):
             copy: Preserve the source program by exporting a copy.
         """
 
+    def verify(self, after: _CompilerInput, **kwargs: Unpack[_VerifyOptions]) -> VerificationResult:
+        """Compare this program with another compiler input using :func:`verify`."""
+
 class VerificationVerdict(enum.Enum):
     """Outcome of a program comparison."""
 
@@ -1736,7 +1757,9 @@ def build_functionality(
     | QCProgram
     | QCOProgram
     | JeffProgram
-    | OpenQASMProgram,
+    | OpenQASMProgram
+    | QIRProgram
+    | bytes,
 ) -> Annotated[np.typing.NDArray[np.complex128], {"shape": (None, None)}]:
     """Build the full unitary matrix of a supported compiler input.
 
@@ -1772,8 +1795,8 @@ def simulate(
     :meth:`QCOProgram.simulate` with an explicit DD package.
 
     Args:
-        program: Compiler input, compiled QIR, or QIR text/bitcode.
-            QIR profile and version are read from module metadata. Other inputs
+        program: A compiler input. DDSIM executes QIR programs, text, bitcode
+            and .ll or .bc files directly. Only pass trusted QIR. Other inputs
             lower to QCO.
 
     Returns:
@@ -1787,26 +1810,34 @@ def simulate(
         RuntimeError: When QIR execution fails.
     """
 
+@overload
+def sample(program: _CompilerInput, shots: int = 1024, seed: int | None = None) -> dict[str, int]: ...
+@overload
 def sample(
-    program: str
-    | os.PathLike[str]
-    | qiskit.circuit.QuantumCircuit
-    | QCProgram
-    | QCOProgram
-    | JeffProgram
-    | OpenQASMProgram
-    | QIRProgram
-    | bytes,
+    program: _CompilerInput | CompiledProgram,
     shots: int = 1024,
     seed: int | None = None,
+    *,
+    target: str | mqt.core.qdmi.Device,
+    session_parameters: QDMISessionParameters | None = None,
+    program_format: mqt.core.qdmi.ProgramFormat | None = None,
+    reservation_id: str | None = None,
+    custom_parameters: QDMIJobParameters | None = None,
+    options: CompilationOptions | None = None,
 ) -> dict[str, int]:
-    """Sample a supported compiler input or QIR program.
+    """Sample a program locally or on a QDMI device and return counts in program output order.
 
-    An existing QCO program is used without copying. See :meth:`QCOProgram.sample`
-    for shot counts, seeds, result ordering, and errors. QIR text and bitcode run in
-    the bundled DDSIM worker, which reads the profile and version from the module
-    metadata. Execute only trusted QIR: its profile declaration
-    does not validate arbitrary LLVM code.
+    Pass a device ID with optional ``session_parameters`` or an open device as
+    ``target``. MQT Core compiles the source or reuses a compiled program, waits
+    for the job and decodes the measurement layout. Use ``options`` for compilation
+    and ``seed`` for sampling. Zero shots return empty counts without opening a
+    device. For asynchronous execution, use :func:`submit_program`.
+
+    Without a target, sampling uses :meth:`QCOProgram.sample` for compiler inputs
+    and the bundled DDSIM worker for QIR. An existing QCO program is used without
+    copying. The worker executes QIR programs, text, bitcode and .ll or .bc files
+    directly. Execute only trusted QIR. Its profile declaration does not validate arbitrary
+    LLVM code.
     """
 
 def expectation_values(
@@ -1816,7 +1847,9 @@ def expectation_values(
     | QCProgram
     | QCOProgram
     | JeffProgram
-    | OpenQASMProgram,
+    | OpenQASMProgram
+    | QIRProgram
+    | bytes,
     observables: Sequence[Mapping[str, float]],
 ) -> list[float]:
     """Evaluate Pauli observables after translating or converting an input to QCO.
@@ -2014,6 +2047,14 @@ def compile_program(
 ) -> CompiledProgram: ...
 @overload
 def compile_program(
+    program: bytes,
+    *,
+    target: CompilerTarget | None = None,
+    output: None = None,
+    **kwargs: Unpack[_CompileOptions],
+) -> QIRProgram: ...
+@overload
+def compile_program(
     program: _ProgramT,
     *,
     target: CompilerTarget | None = None,
@@ -2027,7 +2068,7 @@ def compile_program(
     target: CompilerTarget | None = None,
     output: None = None,
     **kwargs: Unpack[_CompileOptions],
-) -> QCProgram | QCOProgram | JeffProgram | OpenQASMProgram: ...
+) -> QCProgram | QCOProgram | JeffProgram | OpenQASMProgram | QIRProgram: ...
 @overload
 def compile_program(
     program: _CompilerInput,
@@ -2158,6 +2199,14 @@ def compile_program(
 ) -> list[CompiledProgram]: ...
 @overload
 def compile_program(
+    program: Sequence[bytes],
+    *,
+    target: CompilerTarget | None = None,
+    output: None = None,
+    **kwargs: Unpack[_CompileOptions],
+) -> list[QIRProgram]: ...
+@overload
+def compile_program(
     program: Sequence[_ProgramT],
     *,
     target: CompilerTarget | None = None,
@@ -2171,7 +2220,7 @@ def compile_program(
     target: CompilerTarget | None = None,
     output: None = None,
     **kwargs: Unpack[_CompileOptions],
-) -> list[QCProgram | QCOProgram | JeffProgram | OpenQASMProgram]: ...
+) -> list[QCProgram | QCOProgram | JeffProgram | OpenQASMProgram | QIRProgram]: ...
 @overload
 def compile_program(
     program: Sequence[_CompilerInputT],
@@ -2185,8 +2234,8 @@ def compile_program(
     Pass one program to compile it, or a list or tuple of programs of the same
     input kind to compile a batch. A batch returns a list in input order, even when
     empty or containing only one program. Subclasses of supported input types are
-    accepted. Strings and paths each represent one program; generators and binary
-    buffers are unsupported.
+    accepted. Strings, paths and QIR bitcode (bytes) each represent one program.
+    Generators are unsupported.
 
     An explicit ``output`` selects each result's representation. Without it, a
     Qiskit target or environment using the Qiskit format selects QuantumCircuit. A QDMI
@@ -2194,7 +2243,8 @@ def compile_program(
     for :func:`submit_program`. Otherwise, each input retains its format family:
     OpenQASM source returns :class:`OpenQASMProgram`,
     QC MLIR returns :class:`QCProgram`, jeff files return :class:`JeffProgram`, and
-    QCO inputs return optimized QCO.
+    QCO inputs return optimized QCO. QIR text, bitcode and :class:`QIRProgram`
+    inputs follow the import rules of :meth:`QCProgram.from_qir` and return QIR.
 
     A target created by ``CompilerTarget.for_gate_set`` synthesizes gates without device placement.
     It preserves program-qubit order and idle qubits, including terminal permutations,
@@ -2231,6 +2281,7 @@ def compile_program(
             outputs when available. Defaults to True. Physical wire indices and
             measurement destinations are preserved either way. False requires
             Qiskit or explicit QPY output.
+        session_parameters: Session settings when target is a registered device ID.
 
     For a device, format selection prefers QPY when supported Qiskit is installed,
     then OpenQASM 3, Adaptive QIR (binary, then text), IQM JSON, Base QIR (binary,
@@ -2241,7 +2292,10 @@ def compile_program(
     """
 
 def serialize_program(
-    program: QCProgram | qiskit.circuit.QuantumCircuit, *, target: TargetEnvironment | mqt.core.qdmi.Device | str
+    program: QCProgram | qiskit.circuit.QuantumCircuit,
+    *,
+    target: TargetEnvironment | mqt.core.qdmi.Device | str,
+    session_parameters: QDMISessionParameters | None = None,
 ) -> CompiledProgram:
     """Serialize an already native circuit without compiling or routing it.
 
@@ -2258,6 +2312,7 @@ def serialize_program(
     Args:
         program: A native Qiskit circuit or QC program with static target sites.
         target: The destination device, registered device ID, or TargetEnvironment.
+        session_parameters: Session settings when target is a registered device ID.
 
     Raises:
         ValueError: If the device or the selected payload format does not support
@@ -2265,26 +2320,21 @@ def serialize_program(
     """
 
 def submit_program(
-    program: str
-    | os.PathLike[str]
-    | qiskit.circuit.QuantumCircuit
-    | QCProgram
-    | QCOProgram
-    | JeffProgram
-    | OpenQASMProgram
-    | CompiledProgram,
+    program: _CompilerInput | CompiledProgram,
     *,
     target: str | mqt.core.qdmi.Device,
     num_shots: int = 1024,
+    session_parameters: QDMISessionParameters | None = None,
     program_format: mqt.core.qdmi.ProgramFormat | None = None,
     seed: int | None = None,
     reservation_id: str | None = None,
-    custom_parameters: Mapping[mqt.core.qdmi.CustomJobParameter, str | bool | int | float | bytes] | None = None,
+    custom_parameters: QDMIJobParameters | None = None,
     options: CompilationOptions | None = None,
 ) -> mqt.core.qdmi.Job:
     """Compile source or submit a compiled program to a device.
 
-    ``target`` accepts a registered device ID or an open device. For source input,
+    Pass a registered device ID with optional ``session_parameters`` or an open
+    device as ``target``. For source input,
     ``program_format`` selects the exact QDMI execution format, including text or
     binary QIR; omitting it selects a supported native format. Pass provider
     settings in ``custom_parameters`` with ``CustomJobParameter`` keys. Use

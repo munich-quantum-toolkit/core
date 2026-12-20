@@ -355,8 +355,11 @@ def test_run_installed_provider(script_runner: ScriptRunner, tmp_path: Path, mon
         circuit = qpy.load(stream)[0]
     assert circuit.layout is not None
     assert circuit.num_clbits == 2
-    for program in [source, compiled]:
-        result = script_runner.run(["mqt-core", "run", str(program), "--qdmi-device=cli.test.device", "--shots=128"])
+    for program, selection in [
+        (source, ["--qdmi-device=cli.config.device", f"--qdmi-config={config}"]),
+        (compiled, ["--qdmi-device=cli.test.device"]),
+    ]:
+        result = script_runner.run(["mqt-core", "run", str(program), *selection, "--shots=128"])
         assert result.success
         assert "Skipping QDMI manifest" in result.stderr
         assert "broken.qdmi.json" in result.stderr

@@ -14,6 +14,7 @@
 #include "mqt/Dialect/QC/Translation/StandardGate.h"
 #include "mqt/Dialect/QIR/QIRDefinitions.h"
 #include "mqt/Dialect/QIR/Utils/QIRNames.h"
+#include "mqt/Dialect/QIR/Utils/QIRProfile.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
@@ -217,7 +218,8 @@ public:
   explicit QIRImporter(MLIRContext* context)
       : context_(context), builder_(context) {}
 
-  FailureOr<OwningOpRef<ModuleOp>> run(const llvm::Function& entry) {
+  FailureOr<OwningOpRef<ModuleOp>> run(const llvm::Function& entry,
+                                       QIRProfile* profile) {
     if (entry.getFnAttribute("required_num_qubits")
             .getValueAsString()
             .getAsInteger(10, numQubits_) ||
@@ -225,12 +227,34 @@ public:
       return error("QIR entry point requires a 'required_num_qubits' count "
                    "below 2^31");
     }
+    if (profile != nullptr) {
+      const auto attr = entry.getFnAttribute(::qir::QIR_PROFILES_ATTR);
+      *profile =
+          attr.isStringAttribute() &&
+                  attr.getValueAsString() == StringRef(::qir::ADAPTIVE_PROFILE)
+              ? QIRProfile::Adaptive
+              : QIRProfile::Base;
+    }
     // Visit the reachable blocks so that values precede their uses.
     const llvm::ReversePostOrderTraversal<const llvm::Function*> order(&entry);
     for (const auto* block : order) {
-      if (isa<llvm::ReturnInst>(block->getTerminator()) &&
-          std::exchange(exit_, blockRoot(block)) != nullptr) {
+      const auto* terminator = block->getTerminator();
+      if (profile != nullptr && terminator->getNumSuccessors() > 1) {
+        *profile = QIRProfile::Adaptive;
+      }
+      const auto* ret = dyn_cast<llvm::ReturnInst>(terminator);
+      if (ret == nullptr) {
+        continue;
+      }
+      if (std::exchange(exit_, blockRoot(block)) != nullptr) {
         return error("QIR with multiple return points is unsupported");
+      }
+      // QC cannot represent a QIR execution failure.
+      if (const auto* status = ret->getReturnValue()) {
+        const auto* code = dyn_cast<llvm::ConstantInt>(status);
+        if (code == nullptr || !code->isZero()) {
+          return error("QIR entry point must return void or constant zero");
+        }
       }
     }
     // Output records and Result reads determine the classical registers.
@@ -816,7 +840,8 @@ private:
 } // namespace
 
 OwningOpRef<ModuleOp> qc::translateQIRToQC(llvm::SourceMgr& sourceMgr,
-                                           MLIRContext* context) {
+                                           MLIRContext* context,
+                                           QIRProfile* profile) {
   llvm::LLVMContext llvmContext;
   llvm::SMDiagnostic diagnostic;
   const auto llvmModule =
@@ -829,9 +854,15 @@ OwningOpRef<ModuleOp> qc::translateQIRToQC(llvm::SourceMgr& sourceMgr,
     emitError(UnknownLoc::get(context)) << message;
     return {};
   }
+  return translateQIRToQC(*llvmModule, context, profile);
+}
+
+OwningOpRef<ModuleOp> qc::translateQIRToQC(const llvm::Module& llvmModule,
+                                           MLIRContext* context,
+                                           QIRProfile* profile) {
   // Modules without version flags predate them and use QIR 1.0 conventions.
   if (const auto* major = llvm::mdconst::dyn_extract_or_null<llvm::ConstantInt>(
-          llvmModule->getModuleFlag("qir_major_version"));
+          llvmModule.getModuleFlag("qir_major_version"));
       major != nullptr && !major->equalsInt(1) && !major->equalsInt(2)) {
     emitError(UnknownLoc::get(context))
         << "unsupported QIR major version " << major->getZExtValue()
@@ -840,7 +871,7 @@ OwningOpRef<ModuleOp> qc::translateQIRToQC(llvm::SourceMgr& sourceMgr,
   }
   const llvm::Function* entry = nullptr;
   unsigned numEntries = 0;
-  for (const auto& function : *llvmModule) {
+  for (const auto& function : llvmModule) {
     if (function.hasFnAttribute(::qir::ENTRY_POINT_ATTR)) {
       entry = &function;
       ++numEntries;
@@ -851,7 +882,7 @@ OwningOpRef<ModuleOp> qc::translateQIRToQC(llvm::SourceMgr& sourceMgr,
         << "QIR requires exactly one defined entry point without arguments";
     return {};
   }
-  auto converted = QIRImporter(context).run(*entry);
+  auto converted = QIRImporter(context).run(*entry, profile);
   return succeeded(converted) ? std::move(*converted) : OwningOpRef<ModuleOp>{};
 }
 

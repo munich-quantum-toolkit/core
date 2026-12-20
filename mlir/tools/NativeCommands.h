@@ -10,6 +10,14 @@
 
 #pragma once
 
+namespace llvm {
+class Error;
+class StringRef;
+} // namespace llvm
+
+/// Select the registry file before opening any QDMI device.
+[[nodiscard]] llvm::Error configureQDMIRegistry(llvm::StringRef path);
+
 int mqtCoreRunCompiler(int argc, char** argv);
 int mqtCoreRunBench(int argc, char** argv);
 int mqtCoreRunProgram(int argc, char** argv);

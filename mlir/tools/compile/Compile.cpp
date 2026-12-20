@@ -150,8 +150,7 @@ static llvm::cl::opt<unsigned> decomposeMultiControlledMinQubits(
   return code;
 }
 
-/// Configure the QDMI registry before initializing its singleton.
-[[nodiscard]] static llvm::Error configureQDMIRegistry(const StringRef path) {
+llvm::Error configureQDMIRegistry(StringRef path) {
 #ifdef _WIN32
   const auto status =
       _putenv_s("MQT_CORE_QDMI_CONFIG_FILE", path.str().c_str());

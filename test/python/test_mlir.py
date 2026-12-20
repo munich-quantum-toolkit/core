@@ -18,7 +18,7 @@ from itertools import starmap
 from pathlib import Path
 from threading import Event, Thread
 from time import monotonic
-from typing import assert_type
+from typing import TYPE_CHECKING, assert_type
 
 import numpy as np
 import pytest
@@ -47,6 +47,8 @@ from mqt.core.mlir import (
     QIRProfile,
     QIRProgram,
     TargetEnvironment,
+    VerificationRelation,
+    VerificationVerdict,
     build_functionality,
     compile_program,
     sample,
@@ -54,7 +56,10 @@ from mqt.core.mlir import (
     simulate,
     submit_program,
 )
-from mqt.core.qdmi import ProgramFormat, Session, open_ddsim_device
+from mqt.core.qdmi import CustomSessionParameter, ProgramFormat, Session, open_ddsim_device
+
+if TYPE_CHECKING:
+    from mqt.core.typing import QDMISessionParameters
 
 requires_qiskit_translation = pytest.mark.skipif(
     not supports_qiskit_translation(),
@@ -127,12 +132,22 @@ def test_qir_import() -> None:
     """Import QIR assembly and bitcode and compile QIR text and files."""
     directory = Path(__file__).parent / "qir"
     program = QCProgram.from_qir((directory / "asymmetric.ll").read_text(encoding="utf-8"))
-    assert QCProgram.from_qir((directory / "asymmetric.bc").read_bytes()).ir == program.ir
+    bitcode = (directory / "asymmetric.bc").read_bytes()
+    assert QCProgram.from_qir(bitcode).ir == program.ir
     assert program.gate_counts() == {"x": 2, "measure": 3}
     for source in (directory / "asymmetric.bc", (directory / "asymmetric.ll").read_text(encoding="utf-8")):
         compiled = compile_program(source)
         assert isinstance(compiled, QIRProgram)
         assert compiled.sample(shots=1) == {"011": 1}
+    (qir,) = compile_program([bitcode])
+    assert_type(qir, QIRProgram)
+    device = open_ddsim_device(3)
+    assert sample(qir, target=device, shots=1) == {"011": 1}
+    check = qir.verify(bitcode, relation=VerificationRelation.TERMINAL_PROBABILITIES)
+    assert check.verdict is VerificationVerdict.EQUIVALENT
+    job = submit_program(bitcode, target=device, num_shots=1)
+    job.wait()
+    assert job.get_counts() == {"011": 1}
     # Measurement feedback selects the Adaptive Profile by default.
     feedback = compile_program(
         'OPENQASM 3.0; include "stdgates.inc"; qubit[2] q; x q[0]; bit c = measure q[0];'
@@ -144,6 +159,16 @@ def test_qir_import() -> None:
     assert isinstance(imported, QIRProgram)
     assert imported.profile is QIRProfile.ADAPTIVE
     assert imported.sample(shots=1) == {"11": 1}
+    assert compile_program(imported).profile is QIRProfile.ADAPTIVE
+    assert not imported.is_valid
+
+    # Reset needs the Adaptive Profile even without control flow.
+    reset = compile_program(
+        'OPENQASM 3; include "stdgates.inc"; qubit q; x q; reset q; bit c = measure q;',
+        output=OutputFormat.QIR_ADAPTIVE,
+    )
+    for source in (reset.to_bitcode(copy=True), reset):
+        assert compile_program(source).profile is QIRProfile.ADAPTIVE
     with pytest.raises(RuntimeError, match="QIR requires static Results"):
         QCProgram.from_qir((directory / "feedback.ll").read_text(encoding="utf-8"))
 
@@ -2224,6 +2249,33 @@ def test_compiler_target_from_fresh_session() -> None:
     assert sample(compiled, shots=1) == {"1": 1}
 
 
+def test_compiler_device_id_session_parameters() -> None:
+    """Limit DDSIM to one site throughout compilation and execution by ID."""
+    device_id = "mqt.ddsim.default"
+    settings: QDMISessionParameters = {
+        "request_timeout_ms": 30_000,
+        "custom_parameters": {CustomSessionParameter.CUSTOM1: "1"},
+    }
+    environment = TargetEnvironment.from_device(device_id, session_parameters=settings)
+    assert environment.target.num_sites == 1
+
+    source = 'OPENQASM 3; include "stdgates.inc"; qubit q; x q; bit c = measure q;'
+    native = QCProgram.from_openqasm_str(source)
+    assert serialize_program(native, target=device_id, session_parameters=settings).target.num_sites == 1
+    assert compile_program(source, target=device_id, session_parameters=settings).target.num_sites == 1
+    assert compile_program(source, target=environment, session_parameters={}).target.num_sites == 1
+
+    wide = "OPENQASM 3; qubit[2] q; bit[2] c; cx q[0], q[1]; c=measure q;"
+    with pytest.raises(ValueError, match="requires 2 program qubits"):
+        submit_program(wide, target=device_id, session_parameters=settings)
+    with pytest.raises(ValueError, match="requires 2 program qubits"):
+        sample(wide, target=device_id, session_parameters=settings)
+    with pytest.raises(ValueError, match="session_parameters"):
+        compile_program(source, target=environment, session_parameters=settings)
+    with pytest.raises(RuntimeError, match="Element not found"):
+        TargetEnvironment.from_device("unknown.device")
+
+
 def test_qco_program_runs_textual_pipeline(capfd: pytest.CaptureFixture[str]) -> None:
     """Run registered QCO passes through MLIR textual pipeline syntax."""
     qco = compile_program(QASM_STRING, output=OutputFormat.QCO)
@@ -2765,6 +2817,11 @@ def test_source_submission_requires_explicit_result_layout() -> None:
         submit_program(source, target=device, num_shots=4)
     compiled = compile_program(source, target=device)
     assert compiled.result_layout is not None
+    assert sample(source, target=device, shots=4) == {"10": 4}
+    assert sample(compiled, target=device, shots=4) == {"10": 4}
+    assert sample(source, target="unknown.device", shots=0) == {}
+    with pytest.raises(ValueError, match="nonempty classical bit output"):
+        sample("OPENQASM 3; qubit q; x q;", target=device)
     job = submit_program(compiled, target=device, num_shots=4)
     assert job.wait()
     assert {compiled.result_layout.decode_bits(bits): count for bits, count in job.get_counts().items()} == {"10": 4}
