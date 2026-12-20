@@ -13,6 +13,7 @@
 #include "mlir/Support/LogicalResult.h"
 
 #include <cstdint>
+#include <stop_token>
 
 namespace mlir::zx {
 class DiagramOp;
@@ -26,9 +27,11 @@ class DiagramOp;
 [[nodiscard]] LogicalResult simplifyZX(DiagramOp diagram, int64_t maxRewrites);
 
 namespace detail {
-/// Deduct successful rewrites from a budget shared across simplification
-/// stages.
+/// Deduct successful rewrites from the shared simplification budget.
+///
+/// A stop request leaves the partially simplified diagram valid.
 [[nodiscard]] LogicalResult simplifyWithBudget(DiagramOp diagram,
-                                               int64_t& remaining);
+                                               int64_t& remaining,
+                                               const std::stop_token& stop);
 } // namespace detail
 } // namespace mlir::zx

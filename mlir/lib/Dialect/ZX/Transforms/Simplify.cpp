@@ -29,6 +29,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
+#include <stop_token>
 #include <utility>
 
 namespace mlir::zx {
@@ -420,11 +421,11 @@ struct Cursor final : RewriterBase::Listener {
 } // namespace
 
 LogicalResult simplifyZX(DiagramOp diagram, int64_t maxRewrites) {
-  return detail::simplifyWithBudget(diagram, maxRewrites);
+  return detail::simplifyWithBudget(diagram, maxRewrites, {});
 }
 
-LogicalResult detail::simplifyWithBudget(DiagramOp diagram,
-                                         int64_t& remaining) {
+LogicalResult detail::simplifyWithBudget(DiagramOp diagram, int64_t& remaining,
+                                         const std::stop_token& stop) {
   if (remaining < 0) {
     return failure();
   }
@@ -444,7 +445,7 @@ LogicalResult detail::simplifyWithBudget(DiagramOp diagram,
     cursor.next = &body.front().front();
     while (auto* op = cursor.next) {
       cursor.next = op->getNextNode();
-      if (remaining == 0) {
+      if (remaining == 0 || stop.stop_requested()) {
         return failure();
       }
       if (auto edge = dyn_cast<EdgeOp>(op)) {

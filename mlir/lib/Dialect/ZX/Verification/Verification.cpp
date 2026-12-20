@@ -459,7 +459,7 @@ static bool refuteAtBinding(ArrayRef<DiagramOp> traces,
         spider.setPiEighths(phase);
         spider.setCoefficientsAttr(empty);
       }
-      if (failed(detail::simplifyWithBudget(*sample, remaining))) {
+      if (failed(detail::simplifyWithBudget(*sample, remaining, stop))) {
         return false;
       }
       if (sample->getBody().getOps().empty() && !target) {
@@ -477,6 +477,7 @@ static bool refuteAtBinding(ArrayRef<DiagramOp> traces,
 
 static VerificationVerdict
 classify(DiagramOp miter, size_t width, int64_t& remaining,
+         const std::stop_token& stop,
          function_ref<VerificationVerdict(int64_t)> residual = {}) {
   using enum VerificationVerdict;
   auto& body = miter.getBody();
@@ -496,7 +497,7 @@ classify(DiagramOp miter, size_t width, int64_t& remaining,
   int64_t target = 0;
   if (indirect != llvm::range_size(body.getOps<ZSpiderOp>())) {
     closeTrace(miter, width);
-    if (failed(detail::simplifyWithBudget(miter, remaining))) {
+    if (failed(detail::simplifyWithBudget(miter, remaining, stop))) {
       return Inconclusive;
     }
     target = 2 * static_cast<int64_t>(indirect);
@@ -549,7 +550,8 @@ static Value attach(ImplicitLocOpBuilder& builder, Value port) {
 // Its other indices are the row and column of the effect on the free inputs.
 static OwningOpRef<DiagramOp> effects(DiagramOp map, size_t width,
                                       const detail::Readout& readout, bool left,
-                                      int64_t& remaining) {
+                                      int64_t& remaining,
+                                      const std::stop_token& stop) {
   OwningOpRef<DiagramOp> result(map.clone());
   auto& body = result->getBody();
   ImplicitLocOpBuilder builder(map.getLoc(), map.getContext());
@@ -584,7 +586,7 @@ static OwningOpRef<DiagramOp> effects(DiagramOp map, size_t width,
     in.getNode().replaceAllUsesWith(out.getNode());
     in.erase();
   }
-  if (failed(detail::simplifyWithBudget(*result, remaining))) {
+  if (failed(detail::simplifyWithBudget(*result, remaining, stop))) {
     return {};
   }
   return result;
@@ -629,9 +631,9 @@ static VerificationVerdict compareEffects(DiagramOp left, DiagramOp right,
                                           int64_t& remaining,
                                           const std::stop_token& stop) {
   using enum VerificationVerdict;
-  auto a = effects(left, width, readout, true, remaining);
+  auto a = effects(left, width, readout, true, remaining, stop);
   auto b = a && !stop.stop_requested()
-               ? effects(right, width, readout, false, remaining)
+               ? effects(right, width, readout, false, remaining, stop)
                : nullptr;
   if (!b) {
     return Inconclusive;
@@ -651,7 +653,7 @@ static VerificationVerdict compareEffects(DiagramOp left, DiagramOp right,
            std::pair{*a, *b},
        }) {
     if (stop.stop_requested() || failed(appendAdjoint(x, scalar, size)) ||
-        failed(detail::simplifyWithBudget(scalar, remaining))) {
+        failed(detail::simplifyWithBudget(scalar, remaining, stop))) {
       return Inconclusive;
     }
     if (!scalar.getBody().getOps().empty()) {
@@ -728,7 +730,7 @@ VerificationVerdict detail::verifyOverlap(DiagramOp left, DiagramOp right,
   }
   const auto compose = [&](DiagramOp adjoint) {
     return succeeded(appendAdjoint(adjoint, right, width)) &&
-           succeeded(detail::simplifyWithBudget(right, remaining));
+           succeeded(detail::simplifyWithBudget(right, remaining, stop));
   };
   if (!compose(left)) {
     return Inconclusive;
@@ -746,7 +748,7 @@ VerificationVerdict detail::verifyOverlap(DiagramOp left, DiagramOp right,
       return Inconclusive;
     }
   }
-  return classify(right, width, remaining, [&](int64_t target) {
+  return classify(right, width, remaining, stop, [&](int64_t target) {
     if (traceTooSmall(right, target)) {
       return NotEquivalent;
     }
@@ -756,7 +758,7 @@ VerificationVerdict detail::verifyOverlap(DiagramOp left, DiagramOp right,
         llvm::all_of(readout->wires, [](const auto& pair) {
           return pair.first == pair.second;
         })) {
-      auto verdict = classify(*original, width, remaining);
+      auto verdict = classify(*original, width, remaining, stop);
       if (verdict == Equivalent || verdict == EquivalentUpToGlobalPhase) {
         return Equivalent;
       }
