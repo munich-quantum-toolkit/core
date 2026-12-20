@@ -27,7 +27,7 @@ the {doc}`getting-started tutorial <../tutorials/index>`. This guide documents
 the interfaces and options for applying those concepts.
 
 The Python examples below accept source strings, {code}`.qasm`, {code}`.mlir`,
-{code}`.jeff`, and {code}`.qke` files, Qiskit
+{code}`.jeff`, {code}`.qke`, {code}`.ll`, and {code}`.bc` files, Qiskit
 {py:class}`~qiskit.circuit.QuantumCircuit` objects, and typed compiler programs.
 Select an output format to choose where compilation stops and which program type
 is returned, or use the [default selection rules](#select-an-output-format).
@@ -105,6 +105,55 @@ without loading CUDA-Q.
 Save either representation in a `.qke` file to use it with `compile_program`,
 `mqt-core compile` or `mqt-core run` on a machine without CUDA-Q. For other file
 extensions, specify `mqt-core compile --input-format=quake`.
+
+## Compile a QIR Base Profile program
+
+A QIR program can also be compiler input. Pass a `.ll` or `.bc` file or LLVM
+assembly text to `compile_program`, or pass a `.ll` or `.bc` file to
+`mqt-core compile`. {py:meth}`~mqt.core.mlir.QCProgram.from_qir` accepts LLVM
+assembly as `str` and bitcode as `bytes`. For other file extensions, specify
+`mqt-core compile --input-format=qir`. The import produces a QC program, so
+every output format and compiler pass is available. Without a selected output
+format, `compile_program` returns Base Profile QIR again.
+
+```console
+mqt-core compile bell.ll --emit=openqasm3 -o bell.qasm
+mqt-core compile bell.bc --emit=qir-base -o optimized.ll
+```
+
+The import reads QIR versions 1.0, 2.0, and 2.1, including QIR 1.0 with typed
+`%Qubit*` and `%Result*` pointers. It does not require a particular
+`qir_profiles` value. Instead, the entry point must stay within these limits,
+which include every Base Profile program:
+
+- It takes no arguments and runs its blocks in one fixed order. Loops,
+  conditional branches, and classical computation are rejected, so Adaptive
+  Profile programs with measurement feedback cannot be imported.
+- Qubits and Results are static references, `null` or `inttoptr (i64 N to ptr)`.
+  The `required_num_qubits` attribute sets the number of program qubits, and
+  qubit `N` becomes program qubit `N`.
+- Gates are calls to the `__quantum__qis__` functions that MQT Core emits, such
+  as `h__body`, `rz__body`, `t__adj`, `cx__body`, `cnot__body`, and `ccx__body`,
+  with constant `double` parameters.
+- A controlled gate such as `x__ctl` or `rz__ctl` takes its controls from an
+  array that the entry point creates with `__quantum__rt__array_create_1d` and
+  fills with static qubits. Its second argument is the target or a tuple from
+  `__quantum__rt__tuple_create` that holds the parameters and then the targets.
+- `mz__body`, `reset__body`, and `mresetz__body` are supported. A
+  `barrier__body` call covers its qubit arguments or, without arguments, all
+  qubits.
+- Each `array_record_output` call and the `result_record_output` calls that
+  follow it become one classical register named after the array label. A Result
+  recorded outside an array becomes a one-bit register. A `tuple_record_output`
+  call only groups records and is ignored. A repeated label gets a numeric
+  suffix. A measurement into a Result that is never recorded still takes place,
+  but produces no output.
+
+The import keeps the program's observable behavior, not its text. For example,
+Base Profile export rejects a reset and a gate on a measured qubit; emit the
+Adaptive Profile for imported programs that contain them. `mqt-core simulate`
+and `mqt-core run` still submit `.ll` and `.bc` files unchanged, including
+Adaptive Profile programs.
 
 ## Inspect a quantum program
 
@@ -228,6 +277,7 @@ example, a list of paths to a `.qasm` file and a QC `.mlir` file returns an
 | Qiskit `QuantumCircuit`                           | `QuantumCircuit`       |
 | `QCProgram`, QC MLIR text, or QC `.mlir` file     | `QCProgram`            |
 | Quake `.qke` file                                 | `QCProgram`            |
+| QIR text, `.ll` file, or `.bc` file               | Base `QIRProgram`      |
 | `QCOProgram` or QCO `.mlir` file                  | Optimized `QCOProgram` |
 | `JeffProgram` or `.jeff` file                     | `JeffProgram`          |
 | `OpenQASMProgram`, OpenQASM text, or `.qasm` file | `OpenQASMProgram`      |

@@ -123,6 +123,20 @@ def test_quake_import(tmp_path: Path) -> None:
     assert sample(path, shots=1) == {"1": 1}
 
 
+def test_qir_import() -> None:
+    """Import QIR assembly and bitcode and compile QIR text and files."""
+    directory = Path(__file__).parent / "qir"
+    program = QCProgram.from_qir((directory / "asymmetric.ll").read_text(encoding="utf-8"))
+    assert QCProgram.from_qir((directory / "asymmetric.bc").read_bytes()).ir == program.ir
+    assert program.gate_counts() == {"x": 2, "measure": 3}
+    for source in (directory / "asymmetric.bc", (directory / "asymmetric.ll").read_text(encoding="utf-8")):
+        compiled = compile_program(source)
+        assert isinstance(compiled, QIRProgram)
+        assert compiled.sample(shots=1) == {"011": 1}
+    with pytest.raises(RuntimeError, match="unsupported 'alloca' instruction"):
+        QCProgram.from_qir((directory / "feedback.ll").read_text(encoding="utf-8"))
+
+
 def test_mlir_verifier_notes_reach_python(capfd: pytest.CaptureFixture[str]) -> None:
     """Keep the operation note attached to a verifier error."""
     with pytest.raises(RuntimeError, match="operand #0") as error:

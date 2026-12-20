@@ -503,6 +503,7 @@ programFromPath(const std::filesystem::path& path) {
   const auto defaultFormat =
       *format == mlir::InputFormat::OpenQASM ? OutputFormat::OpenQASM3
       : *format == mlir::InputFormat::Jeff   ? OutputFormat::Jeff
+      : *format == mlir::InputFormat::QIR    ? OutputFormat::QIRBase
       : std::holds_alternative<mlir::QCOProgram>(program)
           ? OutputFormat::QCOOptimized
           : OutputFormat::QC;
@@ -517,6 +518,13 @@ programFromString(const std::string_view input) {
       return {
           .program = unwrap(mlir::QCProgram::fromOpenQASMString(input)),
           .format = OutputFormat::OpenQASM3,
+      };
+    }
+    // QIR names its runtime and instruction-set functions with this prefix.
+    if (input.find("__quantum__") != std::string_view::npos) {
+      return {
+          .program = unwrap(mlir::QCProgram::fromQIRString(input)),
+          .format = OutputFormat::QIRBase,
       };
     }
     return {
@@ -2192,6 +2200,33 @@ Args:
     source: Generic Quake MLIR assembly as text or UTF-8 bytes, or MLIR
         bytecode. Write CUDA-Q bytecode with ``desired_version=4`` to include
         the operation attributes needed for import.
+
+Returns:
+    The QC program, ready for compilation or conversion to another format.)pb")
+      .def_static(
+          "from_qir",
+          [](const std::variant<std::string_view, nb::bytes>& source) {
+            const auto* bytes = std::get_if<nb::bytes>(&source);
+            const auto data =
+                bytes == nullptr
+                    ? std::get<std::string_view>(source)
+                    : std::string_view{bytes->c_str(), bytes->size()};
+            const nb::gil_scoped_release release;
+            return unwrap(mlir::QCProgram::fromQIRString(data));
+          },
+          "source"_a,
+          R"pb(Import a QIR Base Profile program as a QC program.
+
+Accepts QIR 1.0, 2.0, and 2.1. The entry point must be straight-line code that
+calls quantum instruction set functions with static qubits, static Results, and
+constant parameters. Controlled gates can take their controls from a runtime
+array. Each recorded Result array becomes a classical register named after the
+array label. A Result recorded outside an array becomes a one-bit register.
+Programs with measurement feedback, loops, or classical computation are not
+supported.
+
+Args:
+    source: LLVM assembly as text or LLVM bitcode as bytes.
 
 Returns:
     The QC program, ready for compilation or conversion to another format.)pb")

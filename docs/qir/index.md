@@ -31,6 +31,9 @@ examples use the bundled simulator and need no hardware account.
 For experiments that compare static circuits with measurement feedback, continue
 with the {doc}`QIR tutorial <../tutorials/qir_execution>`.
 
+QIR Base Profile programs are also accepted as compiler input; see
+[Compile a QIR Base Profile program](../mlir/mqt_compiler_collection.md#compile-a-qir-base-profile-program).
+
 ## Compile a Base Profile program
 
 Use the Base Profile for a circuit whose measurements do not control subsequent

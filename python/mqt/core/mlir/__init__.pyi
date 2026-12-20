@@ -999,6 +999,25 @@ class QCProgram(Program):
         """
 
     @staticmethod
+    def from_qir(source: str | bytes) -> QCProgram:
+        """Import a QIR Base Profile program as a QC program.
+
+        Accepts QIR 1.0, 2.0, and 2.1. The entry point must be straight-line code that
+        calls quantum instruction set functions with static qubits, static Results, and
+        constant parameters. Controlled gates can take their controls from a runtime
+        array. Each recorded Result array becomes a classical register named after the
+        array label. A Result recorded outside an array becomes a one-bit register.
+        Programs with measurement feedback, loops, or classical computation are not
+        supported.
+
+        Args:
+            source: LLVM assembly as text or LLVM bitcode as bytes.
+
+        Returns:
+            The QC program, ready for compilation or conversion to another format.
+        """
+
+    @staticmethod
     def from_openqasm_str(source: str) -> QCProgram:
         """Translate supported OpenQASM to QC MLIR.
 
