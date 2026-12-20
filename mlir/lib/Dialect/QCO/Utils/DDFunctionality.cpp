@@ -397,6 +397,7 @@ struct RegionFrame {
 };
 struct SamplingPlan {
   bool dynamic = false;
+  std::optional<DenseSet<Operation*>> branchingOps;
   SmallVector<Value> outputs;
   size_t outputWidth = 0;
 };
@@ -1684,7 +1685,7 @@ FailureOr<Block*> RegionFrame::next(WalkState& walk, Operation* terminator) {
     return finish(terminator->getOperands());
   }
   if (auto call = dyn_cast<func::CallOp>(op)) {
-    // collectBranchingOps already checked the callee and its body.
+    // The sampling plan already checked the callee and its body.
     auto callee = walk.symbols.lookupNearestSymbolFrom<func::FuncOp>(
         call, call.getCalleeAttr());
     return enter(callee.getBody().front(), call.getArgOperands());
@@ -2690,55 +2691,64 @@ simulateOutputs(func::FuncOp func, std::mt19937_64& rng,
   return results;
 }
 
-static bool mayMeasureOrReset(func::FuncOp func, DenseSet<Operation*>& active,
-                              DenseMap<Operation*, bool>& cachedResults,
-                              SymbolTableCollection& symbols) {
-  if (const auto it = cachedResults.find(func); it != cachedResults.end()) {
-    return it->second;
-  }
-  if (!active.insert(func).second) {
-    return true;
-  }
-  const auto guard = llvm::scope_exit([&] { active.erase(func); });
-  const auto result = func.getBody().walk([&](Operation* op) -> WalkResult {
-    if (isa<MeasureOp, ResetOp>(op)) {
-      return WalkResult::interrupt();
-    }
-    if (auto call = dyn_cast<func::CallOp>(op)) {
-      auto callee = symbols.lookupNearestSymbolFrom<func::FuncOp>(
-          call, call.getCalleeAttr());
-      if (!callee || callee.isDeclaration() ||
-          mayMeasureOrReset(callee, active, cachedResults, symbols)) {
-        return WalkResult::interrupt();
-      }
-    }
-    return WalkResult::advance();
-  });
-  const bool found = result.wasInterrupted();
-  cachedResults[func] = found;
-  return found;
-}
-
 static void analyzeSampling(func::FuncOp func, SamplingPlan& plan) {
-  DenseMap<Operation*, bool> cachedResults;
+  DenseMap<Operation*, std::optional<bool>> cached;
   SymbolTableCollection symbols;
-  func.getBody().walk([&](Operation* op) {
-    if (isa<ResetOp>(op)) {
-      plan.dynamic = true;
-      return;
+  DenseSet<Operation*> regions;
+  bool canGroup = true;
+  const auto visit = [&](const auto& self, func::FuncOp current) -> bool {
+    if (!current || current.isDeclaration()) {
+      canGroup = false;
+      return true;
     }
-    auto call = dyn_cast<func::CallOp>(op);
-    if (!call) {
-      return;
+    const auto [it, inserted] = cached.try_emplace(current, std::nullopt);
+    if (!inserted) {
+      // An unfinished entry is a recursive call.
+      if (!it->second) {
+        canGroup = false;
+      }
+      return it->second.value_or(true);
     }
-    auto callee = symbols.lookupNearestSymbolFrom<func::FuncOp>(
-        call, call.getCalleeAttr());
-    DenseSet<Operation*> active;
-    if (!callee || callee.isDeclaration() ||
-        mayMeasureOrReset(callee, active, cachedResults, symbols)) {
-      plan.dynamic = true;
-    }
-  });
+    canGroup &= current.getBody().hasOneBlock();
+    bool branches = false;
+    current.getBody().walk([&](Operation* op) {
+      if (auto call = dyn_cast<func::CallOp>(op)) {
+        auto callee = symbols.lookupNearestSymbolFrom<func::FuncOp>(
+            call, call.getCalleeAttr());
+        if (!self(self, callee)) {
+          return;
+        }
+        regions.insert(op);
+      } else if (!isa<MeasureOp, ResetOp>(op)) {
+        return;
+      }
+
+      branches = true;
+      // Only measurements in the entry function can be deferred.
+      if (current != func || !isa<MeasureOp>(op)) {
+        plan.dynamic = true;
+      }
+      if (!canGroup) {
+        return;
+      }
+      for (Operation* parent = op->getParentOp();
+           parent != current.getOperation(); parent = parent->getParentOp()) {
+        if (!isa<scf::ForOp, scf::WhileOp, IfOp, IndexSwitchOp, scf::IfOp,
+                 scf::IndexSwitchOp>(parent)) {
+          canGroup = false;
+          return;
+        }
+        if (!regions.insert(parent).second) {
+          break;
+        }
+      }
+    });
+    cached[current] = branches;
+    return branches;
+  };
+  if (visit(visit, func) && canGroup) {
+    plan.branchingOps = std::move(regions);
+  }
 }
 
 static FailureOr<SamplingPlan>
@@ -2984,71 +2994,10 @@ static LogicalResult sampleReadout(func::FuncOp func, const dd::VectorDD& state,
   return success();
 }
 
-static std::optional<DenseSet<Operation*>>
-collectBranchingOps(func::FuncOp func) {
-  DenseSet<Operation*> regions;
-  DenseSet<Operation*> active;
-  DenseMap<Operation*, bool> cached;
-  SymbolTableCollection symbols;
-  const auto collect = [&](const auto& self,
-                           func::FuncOp current) -> FailureOr<bool> {
-    if (!current || current.isDeclaration() ||
-        !current.getBody().hasOneBlock()) {
-      return failure();
-    }
-    if (const auto it = cached.find(current); it != cached.end()) {
-      return it->second;
-    }
-    if (!active.insert(current).second) {
-      return failure();
-    }
-    const auto guard = llvm::scope_exit([&] { active.erase(current); });
-    bool found = false;
-    const auto result = current.getBody().walk([&](Operation* op) {
-      bool branches = isa<MeasureOp, ResetOp>(op);
-      if (auto call = dyn_cast<func::CallOp>(op)) {
-        auto callee = symbols.lookupNearestSymbolFrom<func::FuncOp>(
-            call, call.getCalleeAttr());
-        auto nested = self(self, callee);
-        if (failed(nested)) {
-          return WalkResult::interrupt();
-        }
-        branches = *nested;
-        if (branches) {
-          regions.insert(op);
-        }
-      }
-      if (branches) {
-        found = true;
-        for (Operation* parent = op->getParentOp();
-             parent != current.getOperation(); parent = parent->getParentOp()) {
-          if (!isa<scf::ForOp, scf::WhileOp, IfOp, IndexSwitchOp, scf::IfOp,
-                   scf::IndexSwitchOp>(parent)) {
-            return WalkResult::interrupt();
-          }
-          regions.insert(parent);
-        }
-      }
-      return WalkResult::advance();
-    });
-    if (result.wasInterrupted()) {
-      return failure();
-    }
-    cached.try_emplace(current, found);
-    return found;
-  };
-  auto found = collect(collect, func);
-  if (failed(found) || !*found) {
-    return std::nullopt;
-  }
-  return regions;
-}
-
 static LogicalResult sampleBranches(func::FuncOp func, dd::Package& dd,
                                     size_t shots, std::mt19937_64& rng,
                                     const PreparedState& prepared,
                                     const SamplingPlan& plan,
-                                    const DenseSet<Operation*>& branchingOps,
                                     SampleOutput output,
                                     const DDExecutionOptions& options) {
   struct Group {
@@ -3108,7 +3057,7 @@ static LogicalResult sampleBranches(func::FuncOp func, dd::Package& dd,
         continue;
       }
       Operation& op = *current;
-      if (branchingOps.contains(&op)) {
+      if (plan.branchingOps->contains(&op)) {
         RegionFrame frame{&op};
         auto block = frame.next(walk);
         if (failed(block)) {
@@ -3322,11 +3271,11 @@ sampleProgram(func::FuncOp func, size_t shots, std::optional<uint32_t> seed,
       return success();
     }
   }
-  if (auto regions = collectBranchingOps(func)) {
+  if (plan->branchingOps) {
     // shortcut: Shared structured-branch evaluation corrupts concurrent
     // shot groups; isolate its IR before enabling multiple workers.
-    return sampleBranches(func, *dd, shots, rng, *prepared, *plan, *regions,
-                          output, options);
+    return sampleBranches(func, *dd, shots, rng, *prepared, *plan, output,
+                          options);
   }
   if (requestedWorkers == 0) {
     // Keep small jobs serial and bound repeated prefix work per package.
