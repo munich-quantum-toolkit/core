@@ -10,6 +10,7 @@
 
 #include "mqt/Dialect/MQT/IR/QubitLayout.h"
 
+#include "mlir/Dialect/Utils/IndexingUtils.h"
 #include "mlir/IR/Builders.h"
 
 #include "llvm/ADT/ArrayRef.h"
@@ -65,14 +66,7 @@ QubitLayout::fromAttr(Attribute attribute,
     return failure();
   }
   const auto size = initialAttr.size();
-  const auto validPermutation = [size](ArrayRef<int64_t> values) {
-    llvm::SmallDenseSet<int64_t> seen;
-    return std::cmp_equal(values.size(), size) &&
-           llvm::all_of(values, [&](int64_t value) {
-             return value >= 0 && value < size && seen.insert(value).second;
-           });
-  };
-  if (!validPermutation(initialAttr.asArrayRef())) {
+  if (!isPermutationVector(initialAttr.asArrayRef())) {
     emitError() << "qubit layout initial must be a complete permutation";
     return failure();
   }
@@ -83,7 +77,8 @@ QubitLayout::fromAttr(Attribute attribute,
   };
   if (const auto raw = dict.get("routing")) {
     const auto routingAttr = dyn_cast<DenseI64ArrayAttr>(raw);
-    if (!routingAttr || !validPermutation(routingAttr.asArrayRef())) {
+    if (!routingAttr || routingAttr.size() != size ||
+        !isPermutationVector(routingAttr.asArrayRef())) {
       emitError() << "qubit layout routing must be a complete permutation";
       return failure();
     }
