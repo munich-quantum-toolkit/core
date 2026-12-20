@@ -64,7 +64,7 @@ def test_provider_get_backend_stops_after_exact_match(
     expected_name = ddsim_backend.name
     assert expected_name is not None
     with pytest.warns(RuntimeWarning, match="unavailable.device"):
-        assert provider.get_backend(expected_name).device_id == "matching.device"
+        assert provider.get_backend(expected_name).device is ddsim_backend.device
     assert opened_ids == ["unavailable.device", "matching.device"]
 
 
@@ -170,7 +170,7 @@ def test_provider_skips_unavailable_and_incompatible_devices(
     with pytest.warns(RuntimeWarning, match="unavailable.device") as caught:
         (backend,) = QDMIProvider().backends()
 
-    assert backend.device_id == "available.device"
+    assert backend.device_id == ddsim_backend.device.id
     (warning,) = caught
     assert warning.filename == __file__
     message = str(warning.message)

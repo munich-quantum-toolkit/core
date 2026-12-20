@@ -106,7 +106,7 @@ class QDMIProvider:
                 device = open_device(device_id)
                 if name is not None and name not in device.name():
                     continue
-                backend = QDMIBackend(device, provider=self, device_id=device_id)
+                backend = QDMIBackend(device, provider=self)
             except UnsupportedDeviceError:
                 continue
             except (IndexError, RuntimeError, ValueError):
