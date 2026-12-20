@@ -68,14 +68,12 @@ static void expectEntriesNear(dd::MatrixDD a, dd::MatrixDD b,
                               double tolerance) {
   const auto width = std::max(a.minWidth(), b.minWidth());
   llvm::cantFail(dd::traverseMatrix(
-      a, 1., 0, 0,
-      [&](size_t row, size_t col, std::complex<double> value) {
+      a, width, [&](size_t row, size_t col, std::complex<double> value) {
         const auto other =
             llvm::cantFail(dd::getValueByIndex(b, width, row, col));
         EXPECT_LE(std::abs(value - other), tolerance)
             << "entry (" << row << ", " << col << ")";
-      },
-      width));
+      }));
 }
 
 void expectStaticUnitaryEqual(mlir::ModuleOp expected, mlir::ModuleOp actual,
