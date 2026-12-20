@@ -318,32 +318,43 @@ TEST(ZXVerification, RefutesAtOneBindingButNeverProvesFromSamples) {
   MLIRContext context;
   context.loadDialect<func::FuncDialect, arith::ArithDialect>();
   qco::QCOProgramBuilder b(&context);
-  auto circuit = [&](StringRef name, double factor) {
+  auto f64 = b.getF64Type();
+  auto circuit = [&](StringRef name, double factor, bool difference = false) {
     auto f = b.createFunction(
-        name, TypeRange{qco::QubitType::get(&context), b.getF64Type()},
+        name, TypeRange{qco::QubitType::get(&context), f64, f64},
         [&](ValueRange args) {
           auto q = args[0];
           if (factor != 0.) {
             auto scale =
                 arith::ConstantOp::create(b, b.getF64FloatAttr(factor));
-            auto t = arith::MulFOp::create(b, scale, args[1]);
+            Value angle = args[1];
+            if (difference) {
+              angle = arith::SubFOp::create(b, angle, args[2]);
+            }
+            auto t = arith::MulFOp::create(b, scale, angle);
             q = b.ry(t, b.rz(t, b.ry(t, q)));
             q = b.rz(t, b.rx(t, q));
           }
           return SmallVector<Value>{q};
         });
     f.setArgAttr(1, "mqt.input_name", b.getStringAttr("theta"));
+    f.setArgAttr(2, "mqt.input_name", b.getStringAttr("phi"));
     return f;
   };
   auto id = circuit("id", 0.);
   auto four = circuit("four", 4.);
   auto eight = circuit("eight", 8.);
+  auto negative = circuit("negative", -128.);
+  auto difference = circuit("difference", 1., true);
   auto moduleOp = b.finalize();
   // At θ = π/4 the five rotations by 4θ give -iX. At multiples of
   // π/2 they differ from the identity only by a global phase.
   expectZX(id, four, NotEquivalent);
   // All π/4 samples match for 8θ, but θ = π/8 still gives -iX.
-  expectZX(id, eight, Inconclusive);
+  expectZX(id, eight, NotEquivalent);
+  expectZX(id, negative, NotEquivalent);
+  // Setting both parameters to the same value hides θ − φ.
+  expectZX(id, difference, Inconclusive);
 }
 
 TEST(ZXVerification, SumsControlledPhasesOverIndependentParities) {
