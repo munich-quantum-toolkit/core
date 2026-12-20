@@ -227,18 +227,21 @@ def GPhaseOp
   let hasVerifier = 1;
 }
 
-def IdOp
-    : QCOOp<"id", traits = [UnitaryOpInterface, OneTargetZeroParameter, Pure]> {
-  let summary = "Apply an Id gate to a qubit";
-  let description = [{
-        Applies an Id gate to a qubit and returns the transformed qubit.
+class OneQubitGate<string mnemonic, string gate, Trait arity, string parameters>
+    : QCOOp<mnemonic, [UnitaryOpInterface, arity, Pure]> {
+  let summary = "Apply "#gate#" gate to a qubit";
+  let description = !subst("$gate", gate, !subst("$op", mnemonic#parameters, [{
+        Applies $gate gate to a qubit and returns the transformed qubit.
 
         Example:
         ```mlir
-        %q_out = qco.id %q_in : !qco.qubit
+        %q_out = qco.$op %q_in : !qco.qubit
         ```
-    }];
+    }]));
+}
 
+class FixedOneQubitGate<string mnemonic, string gate>
+    : OneQubitGate<mnemonic, gate, OneTargetZeroParameter, ""> {
   let arguments = (ins Arg<QubitType, "the target qubit">:$qubit_in);
   let results = (outs QubitType:$qubit_out);
   let assemblyFormat = "$qubit_in attr-dict `:` type($qubit_in)";
@@ -248,228 +251,20 @@ def IdOp
     }];
 }
 
-def XOp
-    : QCOOp<"x", traits = [UnitaryOpInterface, OneTargetZeroParameter, Pure]> {
-  let summary = "Apply an X gate to a qubit";
-  let description = [{
-        Applies an X gate to a qubit and returns the transformed qubit.
+def IdOp : FixedOneQubitGate<"id", "an Id">;
+def XOp : FixedOneQubitGate<"x", "an X">;
+def YOp : FixedOneQubitGate<"y", "a Y">;
+def ZOp : FixedOneQubitGate<"z", "a Z">;
+def HOp : FixedOneQubitGate<"h", "a H">;
+def SOp : FixedOneQubitGate<"s", "an S">;
+def SdgOp : FixedOneQubitGate<"sdg", "an Sdg">;
+def TOp : FixedOneQubitGate<"t", "a T">;
+def TdgOp : FixedOneQubitGate<"tdg", "a Tdg">;
+def SXOp : FixedOneQubitGate<"sx", "an SX">;
+def SXdgOp : FixedOneQubitGate<"sxdg", "an SXdg">;
 
-        Example:
-        ```mlir
-        %q_out = qco.x %q_in : !qco.qubit
-        ```
-    }];
-
-  let arguments = (ins Arg<QubitType, "the target qubit">:$qubit_in);
-  let results = (outs QubitType:$qubit_out);
-  let assemblyFormat = "$qubit_in attr-dict `:` type($qubit_in)";
-
-  let extraClassDeclaration = [{
-        [[nodiscard]] static Matrix2x2 getUnitaryMatrix();
-    }];
-}
-
-def YOp
-    : QCOOp<"y", traits = [UnitaryOpInterface, OneTargetZeroParameter, Pure]> {
-  let summary = "Apply a Y gate to a qubit";
-  let description = [{
-        Applies a Y gate to a qubit and returns the transformed qubit.
-
-        Example:
-        ```mlir
-        %q_out = qco.y %q_in : !qco.qubit
-        ```
-    }];
-
-  let arguments = (ins Arg<QubitType, "the target qubit">:$qubit_in);
-  let results = (outs QubitType:$qubit_out);
-  let assemblyFormat = "$qubit_in attr-dict `:` type($qubit_in)";
-
-  let extraClassDeclaration = [{
-        [[nodiscard]] static Matrix2x2 getUnitaryMatrix();
-    }];
-}
-
-def ZOp
-    : QCOOp<"z", traits = [UnitaryOpInterface, OneTargetZeroParameter, Pure]> {
-  let summary = "Apply a Z gate to a qubit";
-  let description = [{
-        Applies a Z gate to a qubit and returns the transformed qubit.
-
-        Example:
-        ```mlir
-        %q_out = qco.z %q_in : !qco.qubit
-        ```
-    }];
-
-  let arguments = (ins Arg<QubitType, "the target qubit">:$qubit_in);
-  let results = (outs QubitType:$qubit_out);
-  let assemblyFormat = "$qubit_in attr-dict `:` type($qubit_in)";
-
-  let extraClassDeclaration = [{
-        [[nodiscard]] static Matrix2x2 getUnitaryMatrix();
-    }];
-}
-
-def HOp
-    : QCOOp<"h", traits = [UnitaryOpInterface, OneTargetZeroParameter, Pure]> {
-  let summary = "Apply a H gate to a qubit";
-  let description = [{
-        Applies a H gate to a qubit and returns the transformed qubit.
-
-        Example:
-        ```mlir
-        %q_out = qco.h %q_in : !qco.qubit
-        ```
-    }];
-
-  let arguments = (ins Arg<QubitType, "the target qubit">:$qubit_in);
-  let results = (outs QubitType:$qubit_out);
-  let assemblyFormat = "$qubit_in attr-dict `:` type($qubit_in)";
-
-  let extraClassDeclaration = [{
-        [[nodiscard]] static Matrix2x2 getUnitaryMatrix();
-    }];
-}
-
-def SOp
-    : QCOOp<"s", traits = [UnitaryOpInterface, OneTargetZeroParameter, Pure]> {
-  let summary = "Apply an S gate to a qubit";
-  let description = [{
-        Applies an S gate to a qubit and returns the transformed qubit.
-
-        Example:
-        ```mlir
-        %q_out = qco.s %q_in : !qco.qubit
-        ```
-    }];
-
-  let arguments = (ins Arg<QubitType, "the target qubit">:$qubit_in);
-  let results = (outs QubitType:$qubit_out);
-  let assemblyFormat = "$qubit_in attr-dict `:` type($qubit_in)";
-
-  let extraClassDeclaration = [{
-        [[nodiscard]] static Matrix2x2 getUnitaryMatrix();
-    }];
-}
-
-def SdgOp : QCOOp<"sdg",
-                  traits = [UnitaryOpInterface, OneTargetZeroParameter, Pure]> {
-  let summary = "Apply an Sdg gate to a qubit";
-  let description = [{
-        Applies an Sdg gate to a qubit and returns the transformed qubit.
-
-        Example:
-        ```mlir
-        %q_out = qco.sdg %q_in : !qco.qubit
-        ```
-    }];
-
-  let arguments = (ins Arg<QubitType, "the target qubit">:$qubit_in);
-  let results = (outs QubitType:$qubit_out);
-  let assemblyFormat = "$qubit_in attr-dict `:` type($qubit_in)";
-
-  let extraClassDeclaration = [{
-        [[nodiscard]] static Matrix2x2 getUnitaryMatrix();
-    }];
-}
-
-def TOp
-    : QCOOp<"t", traits = [UnitaryOpInterface, OneTargetZeroParameter, Pure]> {
-  let summary = "Apply a T gate to a qubit";
-  let description = [{
-        Applies a T gate to a qubit and returns the transformed qubit.
-
-        Example:
-        ```mlir
-        %q_out = qco.t %q_in : !qco.qubit
-        ```
-    }];
-
-  let arguments = (ins Arg<QubitType, "the target qubit">:$qubit_in);
-  let results = (outs QubitType:$qubit_out);
-  let assemblyFormat = "$qubit_in attr-dict `:` type($qubit_in)";
-
-  let extraClassDeclaration = [{
-        [[nodiscard]] static Matrix2x2 getUnitaryMatrix();
-    }];
-}
-
-def TdgOp : QCOOp<"tdg",
-                  traits = [UnitaryOpInterface, OneTargetZeroParameter, Pure]> {
-  let summary = "Apply a Tdg gate to a qubit";
-  let description = [{
-        Applies a Tdg gate to a qubit and returns the transformed qubit.
-
-        Example:
-        ```mlir
-        %q_out = qco.tdg %q_in : !qco.qubit
-        ```
-    }];
-
-  let arguments = (ins Arg<QubitType, "the target qubit">:$qubit_in);
-  let results = (outs QubitType:$qubit_out);
-  let assemblyFormat = "$qubit_in attr-dict `:` type($qubit_in)";
-
-  let extraClassDeclaration = [{
-        [[nodiscard]] static Matrix2x2 getUnitaryMatrix();
-    }];
-}
-
-def SXOp
-    : QCOOp<"sx", traits = [UnitaryOpInterface, OneTargetZeroParameter, Pure]> {
-  let summary = "Apply an SX gate to a qubit";
-  let description = [{
-        Applies an SX gate to a qubit and returns the transformed qubit.
-
-        Example:
-        ```mlir
-        %q_out = qco.sx %q_in : !qco.qubit
-        ```
-    }];
-
-  let arguments = (ins Arg<QubitType, "the target qubit">:$qubit_in);
-  let results = (outs QubitType:$qubit_out);
-  let assemblyFormat = "$qubit_in attr-dict `:` type($qubit_in)";
-
-  let extraClassDeclaration = [{
-        [[nodiscard]] static Matrix2x2 getUnitaryMatrix();
-    }];
-}
-
-def SXdgOp : QCOOp<"sxdg", traits = [UnitaryOpInterface, OneTargetZeroParameter,
-                                     Pure]> {
-  let summary = "Apply an SXdg gate to a qubit";
-  let description = [{
-        Applies an SXdg gate to a qubit and returns the transformed qubit.
-
-        Example:
-        ```mlir
-        %q_out = qco.sxdg %q_in : !qco.qubit
-        ```
-    }];
-
-  let arguments = (ins Arg<QubitType, "the target qubit">:$qubit_in);
-  let results = (outs QubitType:$qubit_out);
-  let assemblyFormat = "$qubit_in attr-dict `:` type($qubit_in)";
-
-  let extraClassDeclaration = [{
-        [[nodiscard]] static Matrix2x2 getUnitaryMatrix();
-    }];
-}
-
-def RXOp
-    : QCOOp<"rx", traits = [UnitaryOpInterface, OneTargetOneParameter, Pure]> {
-  let summary = "Apply an RX gate to a qubit";
-  let description = [{
-        Applies an RX gate to a qubit and returns the transformed qubit.
-
-        Example:
-        ```mlir
-        %q_out = qco.rx(%theta) %q_in : !qco.qubit
-        ```
-    }];
-
+class OneQubitRotation<string mnemonic, string gate>
+    : OneQubitGate<mnemonic, gate, OneTargetOneParameter, "(%theta)"> {
   let arguments = (ins Arg<QubitType, "the target qubit">:$qubit_in,
       Arg<F64, "the rotation angle theta in radians">:$theta);
   let results = (outs QubitType:$qubit_out);
@@ -482,77 +277,10 @@ def RXOp
   let builders = [MQT_OneQubitOneParameterBuilder];
 }
 
-def RYOp
-    : QCOOp<"ry", traits = [UnitaryOpInterface, OneTargetOneParameter, Pure]> {
-  let summary = "Apply an RY gate to a qubit";
-  let description = [{
-        Applies an RY gate to a qubit and returns the transformed qubit.
-
-        Example:
-        ```mlir
-        %q_out = qco.ry(%theta) %q_in : !qco.qubit
-        ```
-    }];
-
-  let arguments = (ins Arg<QubitType, "the target qubit">:$qubit_in,
-      Arg<F64, "the rotation angle theta in radians">:$theta);
-  let results = (outs QubitType:$qubit_out);
-  let assemblyFormat = "`(` $theta `)` $qubit_in attr-dict `:` type($qubit_in)";
-
-  let extraClassDeclaration = [{
-        [[nodiscard]] static Matrix2x2 unitaryMatrix(double theta);
-    }];
-
-  let builders = [MQT_OneQubitOneParameterBuilder];
-}
-
-def RZOp
-    : QCOOp<"rz", traits = [UnitaryOpInterface, OneTargetOneParameter, Pure]> {
-  let summary = "Apply an RZ gate to a qubit";
-  let description = [{
-        Applies an RZ gate to a qubit and returns the transformed qubit.
-
-        Example:
-        ```mlir
-        %q_out = qco.rz(%theta) %q_in : !qco.qubit
-        ```
-    }];
-
-  let arguments = (ins Arg<QubitType, "the target qubit">:$qubit_in,
-      Arg<F64, "the rotation angle theta in radians">:$theta);
-  let results = (outs QubitType:$qubit_out);
-  let assemblyFormat = "`(` $theta `)` $qubit_in attr-dict `:` type($qubit_in)";
-
-  let extraClassDeclaration = [{
-        [[nodiscard]] static Matrix2x2 unitaryMatrix(double theta);
-    }];
-
-  let builders = [MQT_OneQubitOneParameterBuilder];
-}
-
-def POp
-    : QCOOp<"p", traits = [UnitaryOpInterface, OneTargetOneParameter, Pure]> {
-  let summary = "Apply a P gate to a qubit";
-  let description = [{
-        Applies a P gate to a qubit and returns the transformed qubit.
-
-        Example:
-        ```mlir
-        %q_out = qco.p(%theta) %q_in : !qco.qubit
-        ```
-    }];
-
-  let arguments = (ins Arg<QubitType, "the target qubit">:$qubit_in,
-      Arg<F64, "the rotation angle theta in radians">:$theta);
-  let results = (outs QubitType:$qubit_out);
-  let assemblyFormat = "`(` $theta `)` $qubit_in attr-dict `:` type($qubit_in)";
-
-  let extraClassDeclaration = [{
-        [[nodiscard]] static Matrix2x2 unitaryMatrix(double theta);
-    }];
-
-  let builders = [MQT_OneQubitOneParameterBuilder];
-}
+def RXOp : OneQubitRotation<"rx", "an RX">;
+def RYOp : OneQubitRotation<"ry", "an RY">;
+def RZOp : OneQubitRotation<"rz", "an RZ">;
+def POp : OneQubitRotation<"p", "a P">;
 
 def ROp
     : QCOOp<"r", traits = [UnitaryOpInterface, OneTargetTwoParameter, Pure]> {
@@ -643,18 +371,21 @@ def UOp
   let builders = [MQT_OneQubitThreeParameterBuilder];
 }
 
-def SWAPOp : QCOOp<"swap", traits = [UnitaryOpInterface, TwoTargetZeroParameter,
-                                     Pure]> {
-  let summary = "Apply a SWAP gate to two qubits";
-  let description = [{
-        Applies a SWAP gate to two qubits and returns the transformed qubits.
+class TwoQubitGate<string mnemonic, string gate, Trait arity, string parameters>
+    : QCOOp<mnemonic, [UnitaryOpInterface, arity, Pure]> {
+  let summary = "Apply "#gate#" gate to two qubits";
+  let description = !subst("$gate", gate, !subst("$op", mnemonic#parameters, [{
+        Applies $gate gate to two qubits and returns the transformed qubits.
 
         Example:
         ```mlir
-        %q0_out, %q1_out = qco.swap %q0_in, %q1_in : !qco.qubit, !qco.qubit
+        %q0_out, %q1_out = qco.$op %q0_in, %q1_in : !qco.qubit, !qco.qubit
         ```
-    }];
+    }]));
+}
 
+class FixedTwoQubitGate<string mnemonic, string gate>
+    : TwoQubitGate<mnemonic, gate, TwoTargetZeroParameter, ""> {
   let arguments = (ins Arg<QubitType, "the first target qubit">:$qubit0_in,
       Arg<QubitType, "the second target qubit">:$qubit1_in);
   let results = (outs QubitType:$qubit0_out, QubitType:$qubit1_out);
@@ -667,90 +398,13 @@ def SWAPOp : QCOOp<"swap", traits = [UnitaryOpInterface, TwoTargetZeroParameter,
     }];
 }
 
-def iSWAPOp : QCOOp<"iswap", traits = [UnitaryOpInterface,
-                                       TwoTargetZeroParameter, Pure]> {
-  let summary = "Apply a iSWAP gate to two qubits";
-  let description = [{
-        Applies a iSWAP gate to two qubits and returns the transformed qubits.
+def SWAPOp : FixedTwoQubitGate<"swap", "a SWAP">;
+def iSWAPOp : FixedTwoQubitGate<"iswap", "a iSWAP">;
+def DCXOp : FixedTwoQubitGate<"dcx", "a DCX">;
+def ECROp : FixedTwoQubitGate<"ecr", "an ECR">;
 
-        Example:
-        ```mlir
-        %q0_out, %q1_out = qco.iswap %q0_in, %q1_in : !qco.qubit, !qco.qubit
-        ```
-    }];
-
-  let arguments = (ins Arg<QubitType, "the first target qubit">:$qubit0_in,
-      Arg<QubitType, "the second target qubit">:$qubit1_in);
-  let results = (outs QubitType:$qubit0_out, QubitType:$qubit1_out);
-  let assemblyFormat =
-      "$qubit0_in `,` $qubit1_in attr-dict `:` type($qubit0_in) `,` "
-      "type($qubit1_in)";
-
-  let extraClassDeclaration = [{
-        [[nodiscard]] static Matrix4x4 getUnitaryMatrix();
-    }];
-}
-
-def DCXOp : QCOOp<"dcx",
-                  traits = [UnitaryOpInterface, TwoTargetZeroParameter, Pure]> {
-  let summary = "Apply a DCX gate to two qubits";
-  let description = [{
-        Applies a DCX gate to two qubits and returns the transformed qubits.
-
-        Example:
-        ```mlir
-        %q0_out, %q1_out = qco.dcx %q0_in, %q1_in : !qco.qubit, !qco.qubit
-        ```
-    }];
-
-  let arguments = (ins Arg<QubitType, "the first target qubit">:$qubit0_in,
-      Arg<QubitType, "the second target qubit">:$qubit1_in);
-  let results = (outs QubitType:$qubit0_out, QubitType:$qubit1_out);
-  let assemblyFormat =
-      "$qubit0_in `,` $qubit1_in attr-dict `:` type($qubit0_in) `,` "
-      "type($qubit1_in)";
-
-  let extraClassDeclaration = [{
-        [[nodiscard]] static Matrix4x4 getUnitaryMatrix();
-    }];
-}
-
-def ECROp : QCOOp<"ecr",
-                  traits = [UnitaryOpInterface, TwoTargetZeroParameter, Pure]> {
-  let summary = "Apply an ECR gate to two qubits";
-  let description = [{
-        Applies an ECR gate to two qubits and returns the transformed qubits.
-
-        Example:
-        ```mlir
-        %q0_out, %q1_out = qco.ecr %q0_in, %q1_in : !qco.qubit, !qco.qubit
-        ```
-    }];
-
-  let arguments = (ins Arg<QubitType, "the first target qubit">:$qubit0_in,
-      Arg<QubitType, "the second target qubit">:$qubit1_in);
-  let results = (outs QubitType:$qubit0_out, QubitType:$qubit1_out);
-  let assemblyFormat =
-      "$qubit0_in `,` $qubit1_in attr-dict `:` type($qubit0_in) `,` "
-      "type($qubit1_in)";
-
-  let extraClassDeclaration = [{
-        [[nodiscard]] static Matrix4x4 getUnitaryMatrix();
-    }];
-}
-
-def RXXOp
-    : QCOOp<"rxx", traits = [UnitaryOpInterface, TwoTargetOneParameter, Pure]> {
-  let summary = "Apply an RXX gate to two qubits";
-  let description = [{
-        Applies an RXX gate to two qubits and returns the transformed qubits.
-
-        Example:
-        ```mlir
-        %q0_out, %q1_out = qco.rxx(%theta) %q0_in, %q1_in : !qco.qubit, !qco.qubit
-        ```
-    }];
-
+class TwoQubitRotation<string mnemonic, string gate>
+    : TwoQubitGate<mnemonic, gate, TwoTargetOneParameter, "(%theta)"> {
   let arguments = (ins Arg<QubitType, "the first target qubit">:$qubit0_in,
       Arg<QubitType, "the second target qubit">:$qubit1_in,
       Arg<F64, "the rotation angle theta in radians">:$theta);
@@ -766,99 +420,13 @@ def RXXOp
   let builders = [MQT_TwoQubitOneParameterBuilder];
 }
 
-def RYYOp
-    : QCOOp<"ryy", traits = [UnitaryOpInterface, TwoTargetOneParameter, Pure]> {
-  let summary = "Apply an RYY gate to two qubits";
-  let description = [{
-        Applies an RYY gate to two qubits and returns the transformed qubits.
+def RXXOp : TwoQubitRotation<"rxx", "an RXX">;
+def RYYOp : TwoQubitRotation<"ryy", "an RYY">;
+def RZXOp : TwoQubitRotation<"rzx", "an RZX">;
+def RZZOp : TwoQubitRotation<"rzz", "an RZZ">;
 
-        Example:
-        ```mlir
-        %q0_out, %q1_out = qco.ryy(%theta) %q0_in, %q1_in : !qco.qubit, !qco.qubit
-        ```
-    }];
-
-  let arguments = (ins Arg<QubitType, "the first target qubit">:$qubit0_in,
-      Arg<QubitType, "the second target qubit">:$qubit1_in,
-      Arg<F64, "the rotation angle theta in radians">:$theta);
-  let results = (outs QubitType:$qubit0_out, QubitType:$qubit1_out);
-  let assemblyFormat =
-      "`(` $theta `)` $qubit0_in `,` $qubit1_in attr-dict `:` type($qubit0_in) "
-      "`,` type($qubit1_in)";
-
-  let extraClassDeclaration = [{
-        [[nodiscard]] static Matrix4x4 unitaryMatrix(double theta);
-    }];
-
-  let builders = [MQT_TwoQubitOneParameterBuilder];
-}
-
-def RZXOp
-    : QCOOp<"rzx", traits = [UnitaryOpInterface, TwoTargetOneParameter, Pure]> {
-  let summary = "Apply an RZX gate to two qubits";
-  let description = [{
-        Applies an RZX gate to two qubits and returns the transformed qubits.
-
-        Example:
-        ```mlir
-        %q0_out, %q1_out = qco.rzx(%theta) %q0_in, %q1_in : !qco.qubit, !qco.qubit
-        ```
-    }];
-
-  let arguments = (ins Arg<QubitType, "the first target qubit">:$qubit0_in,
-      Arg<QubitType, "the second target qubit">:$qubit1_in,
-      Arg<F64, "the rotation angle theta in radians">:$theta);
-  let results = (outs QubitType:$qubit0_out, QubitType:$qubit1_out);
-  let assemblyFormat =
-      "`(` $theta `)` $qubit0_in `,` $qubit1_in attr-dict `:` type($qubit0_in) "
-      "`,` type($qubit1_in)";
-
-  let extraClassDeclaration = [{
-        [[nodiscard]] static Matrix4x4 unitaryMatrix(double theta);
-    }];
-
-  let builders = [MQT_TwoQubitOneParameterBuilder];
-}
-
-def RZZOp
-    : QCOOp<"rzz", traits = [UnitaryOpInterface, TwoTargetOneParameter, Pure]> {
-  let summary = "Apply an RZZ gate to two qubits";
-  let description = [{
-        Applies an RZZ gate to two qubits and returns the transformed qubits.
-
-        Example:
-        ```mlir
-        %q0_out, %q1_out = qco.rzz(%theta) %q0_in, %q1_in : !qco.qubit, !qco.qubit
-        ```
-    }];
-
-  let arguments = (ins Arg<QubitType, "the first target qubit">:$qubit0_in,
-      Arg<QubitType, "the second target qubit">:$qubit1_in,
-      Arg<F64, "the rotation angle theta in radians">:$theta);
-  let results = (outs QubitType:$qubit0_out, QubitType:$qubit1_out);
-  let assemblyFormat =
-      "`(` $theta `)` $qubit0_in `,` $qubit1_in attr-dict `:` type($qubit0_in) "
-      "`,` type($qubit1_in)";
-
-  let extraClassDeclaration = [{
-        [[nodiscard]] static Matrix4x4 unitaryMatrix(double theta);
-    }];
-
-  let builders = [MQT_TwoQubitOneParameterBuilder];
-}
-
-def XXPlusYYOp : QCOOp<"xx_plus_yy", traits = [UnitaryOpInterface,
-                                               TwoTargetTwoParameter, Pure]> {
-  let summary = "Apply an XX+YY gate to two qubits";
-  let description = [{
-        Applies an XX+YY gate to two qubits and returns the transformed qubits.
-
-        Example:
-        ```mlir
-        %q0_out, %q1_out = qco.xx_plus_yy(%theta, %beta) %q0_in, %q1_in : !qco.qubit, !qco.qubit
-        ```
-    }];
-
+class TwoQubitInteraction<string mnemonic, string gate>
+    : TwoQubitGate<mnemonic, gate, TwoTargetTwoParameter, "(%theta, %beta)"> {
   let arguments = (ins Arg<QubitType, "the first target qubit">:$qubit0_in,
       Arg<QubitType, "the second target qubit">:$qubit1_in,
       Arg<F64, "the rotation angle theta in radians">:$theta,
@@ -874,32 +442,8 @@ def XXPlusYYOp : QCOOp<"xx_plus_yy", traits = [UnitaryOpInterface,
   let builders = [MQT_TwoQubitTwoParameterBuilder];
 }
 
-def XXMinusYYOp : QCOOp<"xx_minus_yy", traits = [UnitaryOpInterface,
-                                                 TwoTargetTwoParameter, Pure]> {
-  let summary = "Apply an XX-YY gate to two qubits";
-  let description = [{
-        Applies an XX-YY gate to two qubits and returns the transformed qubits.
-
-        Example:
-        ```mlir
-        %q0_out, %q1_out = qco.xx_minus_yy(%theta, %beta) %q0_in, %q1_in : !qco.qubit, !qco.qubit
-        ```
-    }];
-
-  let arguments = (ins Arg<QubitType, "the first target qubit">:$qubit0_in,
-      Arg<QubitType, "the second target qubit">:$qubit1_in,
-      Arg<F64, "the rotation angle theta in radians">:$theta,
-      Arg<F64, "the rotation angle beta in radians">:$beta);
-  let results = (outs QubitType:$qubit0_out, QubitType:$qubit1_out);
-  let assemblyFormat = "`(` $theta `,` $beta `)` $qubit0_in `,` $qubit1_in "
-                       "attr-dict `:` type($qubit0_in) `,` type($qubit1_in)";
-
-  let extraClassDeclaration = [{
-        [[nodiscard]] static Matrix4x4 unitaryMatrix(double theta, double beta);
-    }];
-
-  let builders = [MQT_TwoQubitTwoParameterBuilder];
-}
+def XXPlusYYOp : TwoQubitInteraction<"xx_plus_yy", "an XX+YY">;
+def XXMinusYYOp : TwoQubitInteraction<"xx_minus_yy", "an XX-YY">;
 
 def RCCXOp : QCOOp<"rccx", traits = [UnitaryOpInterface,
                                      ThreeTargetZeroParameter, Pure]> {
