@@ -133,7 +133,18 @@ def test_qir_import() -> None:
         compiled = compile_program(source)
         assert isinstance(compiled, QIRProgram)
         assert compiled.sample(shots=1) == {"011": 1}
-    with pytest.raises(RuntimeError, match="unsupported 'alloca' instruction"):
+    # Measurement feedback selects the Adaptive Profile by default.
+    feedback = compile_program(
+        'OPENQASM 3.0; include "stdgates.inc"; qubit[2] q; x q[0]; bit c = measure q[0];'
+        " if (c) { x q[1]; } bit d = measure q[1];",
+        output=OutputFormat.QIR_ADAPTIVE,
+    )
+    assert isinstance(feedback, QIRProgram)
+    imported = compile_program(feedback.to_llvm_ir())
+    assert isinstance(imported, QIRProgram)
+    assert imported.profile is QIRProfile.ADAPTIVE
+    assert imported.sample(shots=1) == {"11": 1}
+    with pytest.raises(RuntimeError, match="QIR requires static Results"):
         QCProgram.from_qir((directory / "feedback.ll").read_text(encoding="utf-8"))
 
 

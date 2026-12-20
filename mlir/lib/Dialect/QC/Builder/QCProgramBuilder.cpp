@@ -140,34 +140,45 @@ FailureOr<SmallVector<Value>> QCProgramBuilder::LoopBuilder::finish() {
   }
   builder_.setInsertionPointToEnd(exit_);
   scf::YieldOp::create(builder_, location_, exit_->getArguments());
-  IRRewriter rewriter(builder_.getContext());
-  std::ignore = eraseUnreachableBlocks(rewriter, regionOp_->getRegions());
-  DominanceInfo dominance;
-  ControlFlowToSCFTransformation transformation;
-  if (failed(transformCFGToSCF(regionOp_.getRegion(), transformation,
-                               dominance))) {
-    return regionOp_.emitError("cannot structure loop control flow");
+  return liftControlFlow(builder_, regionOp_);
+}
+
+FailureOr<SmallVector<Value>>
+QCProgramBuilder::liftControlFlow(OpBuilder& builder,
+                                  scf::ExecuteRegionOp regionOp) {
+  IRRewriter rewriter(builder.getContext());
+  // Straight-line code needs no structuring.
+  if (!regionOp.getRegion().hasOneBlock()) {
+    std::ignore = eraseUnreachableBlocks(rewriter, regionOp->getRegions());
+    DominanceInfo dominance;
+    ControlFlowToSCFTransformation transformation;
+    if (failed(transformCFGToSCF(regionOp.getRegion(), transformation,
+                                 dominance))) {
+      return regionOp.emitError("cannot structure control flow");
+    }
+    RewritePatternSet patterns(builder.getContext());
+    scf::WhileOp::getCanonicalizationPatterns(patterns, builder.getContext());
+    scf::IfOp::getCanonicalizationPatterns(patterns, builder.getContext());
+    arith::SelectOp::getCanonicalizationPatterns(patterns,
+                                                 builder.getContext());
+    arith::TruncIOp::getCanonicalizationPatterns(patterns,
+                                                 builder.getContext());
+    SmallVector<Operation*> operations;
+    // The greedy worklist is LIFO: simplify children before their parents.
+    regionOp.getRegion().walk<WalkOrder::PreOrder>(
+        [&](Operation* op) { operations.push_back(op); });
+    if (failed(applyOpPatternsGreedily(operations, std::move(patterns)))) {
+      return regionOp.emitError("cannot canonicalize control flow");
+    }
+    std::ignore = runRegionDCE(rewriter, regionOp->getRegions());
   }
-  RewritePatternSet patterns(builder_.getContext());
-  scf::WhileOp::getCanonicalizationPatterns(patterns, builder_.getContext());
-  scf::IfOp::getCanonicalizationPatterns(patterns, builder_.getContext());
-  arith::SelectOp::getCanonicalizationPatterns(patterns, builder_.getContext());
-  arith::TruncIOp::getCanonicalizationPatterns(patterns, builder_.getContext());
-  SmallVector<Operation*> operations;
-  // The greedy worklist is LIFO: simplify children before their parents.
-  regionOp_.getRegion().walk<WalkOrder::PreOrder>(
-      [&](Operation* op) { operations.push_back(op); });
-  if (failed(applyOpPatternsGreedily(operations, std::move(patterns)))) {
-    return regionOp_.emitError("cannot canonicalize loop control flow");
-  }
-  std::ignore = runRegionDCE(rewriter, regionOp_->getRegions());
-  auto& block = regionOp_.getRegion().front();
+  auto& block = regionOp.getRegion().front();
   auto terminator = cast<scf::YieldOp>(block.getTerminator());
   SmallVector<Value> results(terminator.getResults());
-  rewriter.inlineBlockBefore(&block, regionOp_);
+  rewriter.inlineBlockBefore(&block, regionOp);
   rewriter.eraseOp(terminator);
-  builder_.setInsertionPointAfter(regionOp_);
-  rewriter.eraseOp(regionOp_);
+  builder.setInsertionPointAfter(regionOp);
+  rewriter.eraseOp(regionOp);
   return results;
 }
 

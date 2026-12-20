@@ -103,6 +103,14 @@ public:
     Value step_;
   };
 
+  /// Lift the control-flow graph of @p regionOp to SCF and inline the result.
+  ///
+  /// The region's blocks end in `cf` branches and exactly one `scf.yield`.
+  /// Return the yielded values and continue building after the region.
+  /// Diagnose control flow that cannot be structured.
+  [[nodiscard]] static FailureOr<SmallVector<Value>>
+  liftControlFlow(OpBuilder& builder, scf::ExecuteRegionOp regionOp);
+
   /// Start a program in the entry block of `main`.
   /// Finalization derives the result types from the returned values.
   explicit QCProgramBuilder(MLIRContext* context);

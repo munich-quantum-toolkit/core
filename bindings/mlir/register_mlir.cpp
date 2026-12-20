@@ -456,6 +456,13 @@ struct PythonInputAdapter<Function> {
 };
 } // namespace
 
+/// Return imported QIR as QIR: the Base Profile, unless the program branches.
+[[nodiscard]] static OutputFormat
+qirOutputFormat(const mlir::QCProgram& program) {
+  return program.inspect().hasControlFlow ? OutputFormat::QIRAdaptive
+                                          : OutputFormat::QIRBase;
+}
+
 /// Construct a frontend program from a file path.
 [[nodiscard]] static ImportedProgram
 programFromPath(const std::filesystem::path& path) {
@@ -503,7 +510,8 @@ programFromPath(const std::filesystem::path& path) {
   const auto defaultFormat =
       *format == mlir::InputFormat::OpenQASM ? OutputFormat::OpenQASM3
       : *format == mlir::InputFormat::Jeff   ? OutputFormat::Jeff
-      : *format == mlir::InputFormat::QIR    ? OutputFormat::QIRBase
+      : *format == mlir::InputFormat::QIR
+          ? qirOutputFormat(std::get<mlir::QCProgram>(program))
       : std::holds_alternative<mlir::QCOProgram>(program)
           ? OutputFormat::QCOOptimized
           : OutputFormat::QC;
@@ -522,10 +530,9 @@ programFromString(const std::string_view input) {
     }
     // QIR names its runtime and instruction-set functions with this prefix.
     if (input.find("__quantum__") != std::string_view::npos) {
-      return {
-          .program = unwrap(mlir::QCProgram::fromQIRString(input)),
-          .format = OutputFormat::QIRBase,
-      };
+      auto program = unwrap(mlir::QCProgram::fromQIRString(input));
+      const auto format = qirOutputFormat(program);
+      return {.program = std::move(program), .format = format};
     }
     return {
         .program = unwrap(mlir::QCProgram::fromMLIRString(input)),
@@ -2215,14 +2222,15 @@ Returns:
             return unwrap(mlir::QCProgram::fromQIRString(data));
           },
           "source"_a,
-          R"pb(Import a QIR Base Profile program as a QC program.
+          R"pb(Import a QIR program as a QC program.
 
-Accepts QIR 1.0, 2.0, and 2.1. The entry point must be straight-line code that
-calls quantum instruction set functions with static qubits, static Results, and
-constant parameters. Controlled gates can take their controls from a runtime
-array. Each recorded Result array becomes a classical register named after the
-array label. A Result recorded outside an array becomes a one-bit register.
-Programs with measurement feedback, loops, or classical computation are not
+Accepts QIR 1.0, 2.0, and 2.1 in the Base Profile and the Adaptive Profile with
+static qubits and Results. Branches and loops become structured control flow.
+Integer and floating-point computations, measurement feedback, and Boolean,
+integer, and floating-point outputs are supported. Each recorded Result array
+becomes a classical register named after the array label. A Result recorded
+outside an array becomes a one-bit register. Dynamically allocated qubits and
+Results, memory, and calls to functions that the program defines are not
 supported.
 
 Args:

@@ -45,6 +45,9 @@ inline constexpr char QIR_RESULT_RELEASE[] = "__quantum__rt__result_release";
 inline constexpr char QIR_INITIALIZE[] = "__quantum__rt__initialize";
 inline constexpr char QIR_MEASURE[] = "__quantum__qis__mz__body";
 inline constexpr char QIR_READ_RESULT[] = "__quantum__rt__read_result";
+// The QIR 1.0 name, accepted on import only.
+inline constexpr char QIR_READ_RESULT_BODY[] =
+    "__quantum__qis__read_result__body";
 inline constexpr char QIR_WRITE_RESULT[] = "__quantum__rt__write_result";
 inline constexpr char QIR_RECORD_OUTPUT[] =
     "__quantum__rt__result_record_output";
