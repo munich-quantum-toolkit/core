@@ -177,35 +177,15 @@ static auto withDiagnostics(mlir::MLIRContext* context, const char* message,
   }
 }
 
-namespace {
-template <auto Method> struct FallibleMemberAdapter;
-
-template <class Class, class... Args,
-          mlir::LogicalResult (Class::*Method)(Args...)>
-struct FallibleMemberAdapter<Method> {
-  static void call(Class& self, Args... args) {
-    if constexpr (std::is_base_of_v<mlir::Program, Class>) {
-      requireValid(self);
-    }
+template <class Program, class... Args>
+static auto bindAction(mlir::LogicalResult (Program::*method)(Args...)) {
+  return [method](Program& program, Args... args) {
+    requireValid(program);
     withDiagnostics<nb::exception_type::runtime_error>(
-        self.context().get(), "Compiler action failed",
-        [&] { return (self.*Method)(std::forward<Args>(args)...); });
-  }
-};
-
-template <class Class, class... Args,
-          mlir::LogicalResult (Class::*Method)(Args...) const>
-struct FallibleMemberAdapter<Method> {
-  static void call(const Class& self, Args... args) {
-    if constexpr (std::is_base_of_v<mlir::Program, Class>) {
-      requireValid(self);
-    }
-    withDiagnostics<nb::exception_type::runtime_error>(
-        self.context().get(), "Compiler action failed",
-        [&] { return (self.*Method)(std::forward<Args>(args)...); });
-  }
-};
-} // namespace
+        program.context().get(), "Compiler action failed",
+        [&] { return (program.*method)(std::forward<Args>(args)...); });
+  };
+}
 
 [[nodiscard]] static mlir::func::FuncOp
 entryFunc(const mlir::QCOProgram& program) {
@@ -362,6 +342,20 @@ template <class ProgramType>
     return program.copy();
   }
   return std::move(program);
+}
+
+template <class Program, class Result, class... Args>
+static auto bindConversion(Result (Program::*method)(Args...) &&,
+                           const char* message = "Compiler action failed") {
+  return [method, message](Program& program, Args... args, bool copy) {
+    auto source = copiedOrConsumed(program, copy);
+    // Keep the diagnostic handler's context alive after consuming the source.
+    const auto context = source.context();
+    return withDiagnostics<nb::exception_type::runtime_error>(
+        context.get(), message, [&] {
+          return (std::move(source).*method)(std::forward<Args>(args)...);
+        });
+  };
 }
 
 /// Check whether @p input unambiguously looks like source text.
@@ -2253,26 +2247,19 @@ Args:
       .def("copy", &copyProgram<mlir::QCProgram>,
            "Return an independent copy of this program.")
       .def(
-          "cleanup", &FallibleMemberAdapter<&mlir::QCProgram::cleanup>::call,
+          "cleanup", bindAction(&mlir::QCProgram::cleanup),
           R"pb(Fold classical values and remove structural scaffolding in place.
 
 Preserve supplied unitary gates. Use explicit quantum optimization passes to
 cancel, fuse, or specialize gates.)pb")
-      .def(
-          "normalize_global_phases",
-          &FallibleMemberAdapter<&mlir::QCProgram::normalizeGlobalPhases>::call,
-          "Normalize scoped global phases in place.")
-      .def(
-          "to_openqasm2",
-          [](mlir::QCProgram& program, const bool copy) {
-            auto source = copiedOrConsumed(program, copy);
-            const auto context = source.context();
-            return withDiagnostics<nb::exception_type::runtime_error>(
-                context.get(), "cannot export QC program to OpenQASM 2",
-                [&] { return std::move(source).intoOpenQASM2(); });
-          },
-          nb::kw_only(), "copy"_a = false,
-          R"pb(Emit OpenQASM 2, discarding program-wide global phase.
+      .def("normalize_global_phases",
+           bindAction(&mlir::QCProgram::normalizeGlobalPhases),
+           "Normalize scoped global phases in place.")
+      .def("to_openqasm2",
+           bindConversion(&mlir::QCProgram::intoOpenQASM2,
+                          "cannot export QC program to OpenQASM 2"),
+           nb::kw_only(), "copy"_a = false,
+           R"pb(Emit OpenQASM 2, discarding program-wide global phase.
 
 Direct export preserves the program qubits. It inlines functions and unrolls
 bounded loops, including loops with a bound supplied by the caller. Parameters
@@ -2285,17 +2272,11 @@ The source is consumed, including on failure. Set ``copy=True`` to preserve it.
 
 Args:
     copy: Export a copy of the program.)pb")
-      .def(
-          "to_openqasm3",
-          [](mlir::QCProgram& program, const bool copy) {
-            auto source = copiedOrConsumed(program, copy);
-            const auto context = source.context();
-            return withDiagnostics<nb::exception_type::runtime_error>(
-                context.get(), "cannot export QC program to OpenQASM 3",
-                [&] { return std::move(source).intoOpenQASM3(); });
-          },
-          nb::kw_only(), "copy"_a = false,
-          R"pb(Emit this QC program as OpenQASM 3.
+      .def("to_openqasm3",
+           bindConversion(&mlir::QCProgram::intoOpenQASM3,
+                          "cannot export QC program to OpenQASM 3"),
+           nb::kw_only(), "copy"_a = false,
+           R"pb(Emit this QC program as OpenQASM 3.
 
 Direct export preserves the program qubits and emits reusable gate definitions.
 It inlines other helpers. Use ``compile_program`` to optimize before export.
@@ -2326,48 +2307,22 @@ Args:
         None uses the attached environment's payload limits and applies its
         device mapping to statically mapped qubits.
     copy: Preserve the source program by exporting a copy.)pb")
-      .def(
-          "to_qco",
-          [](mlir::QCProgram& value, const bool copy) {
-            auto source = copiedOrConsumed(value, copy);
-            const auto context = source.context();
-            return withDiagnostics<nb::exception_type::runtime_error>(
-                context.get(), "Compiler action failed",
-                [&] { return std::move(source).intoQCO(); });
-          },
-          nb::kw_only(), "copy"_a = false,
-          R"pb(Convert this program to QCO.
+      .def("to_qco", bindConversion(&mlir::QCProgram::intoQCO), nb::kw_only(),
+           "copy"_a = false,
+           R"pb(Convert this program to QCO.
 
 The source is consumed even on failure. Set ``copy=True`` to preserve it.)pb")
-      .def(
-          "to_iqm_json",
-          [](mlir::QCProgram& value, const mlir::CompilerTarget& target,
-             const bool copy) {
-            auto source = copiedOrConsumed(value, copy);
-            const auto context = source.context();
-            return withDiagnostics<nb::exception_type::runtime_error>(
-                context.get(), "Compiler action failed",
-                [&] { return std::move(source).intoIQMJSON(target); });
-          },
-          "target"_a, nb::kw_only(), "copy"_a = false,
-          R"pb(Serialize PRX/CZ gates and terminal readout as IQM JSON.
+      .def("to_iqm_json", bindConversion(&mlir::QCProgram::intoIQMJSON),
+           "target"_a, nb::kw_only(), "copy"_a = false,
+           R"pb(Serialize PRX/CZ gates and terminal readout as IQM JSON.
 
 Qubits must be static target sites. Each output bit must have one terminal
 measurement. Entry-point global phases are normalized and discarded.
 This performs no routing, gate synthesis, or optimization.
 The source is consumed even on failure. Set ``copy=True`` to preserve it.)pb")
-      .def(
-          "to_qir",
-          [](mlir::QCProgram& value, const mlir::QIRProfile profile,
-             const bool copy) {
-            auto source = copiedOrConsumed(value, copy);
-            const auto context = source.context();
-            return withDiagnostics<nb::exception_type::runtime_error>(
-                context.get(), "Compiler action failed",
-                [&] { return std::move(source).intoQIR(profile); });
-          },
-          "profile"_a, nb::kw_only(), "copy"_a = false,
-          R"pb(Lower this program to QIR for the requested profile.
+      .def("to_qir", bindConversion(&mlir::QCProgram::intoQIR), "profile"_a,
+           nb::kw_only(), "copy"_a = false,
+           R"pb(Lower this program to QIR for the requested profile.
 
 Entry results may be direct measurements or CBit registers. Adaptive Profile
 also records Booleans (``i1``), signed integers up to 64 bits, and doubles
@@ -2385,6 +2340,7 @@ The source is consumed even on failure. Set ``copy=True`` to preserve it.)pb");
 
 QCO programs use value semantics and expose optimization and transformation
 operations.)pb");
+  const auto toQC = bindConversion(&mlir::QCOProgram::intoQC);
   qcoProgram
       .def_static("from_mlir_str",
                   bindResult(&mlir::QCOProgram::fromMLIRString), "source"_a,
@@ -2396,24 +2352,23 @@ operations.)pb");
       .def("copy", &copyProgram<mlir::QCOProgram>,
            "Return an independent copy of this program.")
       .def(
-          "cleanup", &FallibleMemberAdapter<&mlir::QCOProgram::cleanup>::call,
+          "cleanup", bindAction(&mlir::QCOProgram::cleanup),
           R"pb(Fold classical values and remove structural scaffolding in place.
 
 Preserve supplied unitary gates. Use explicit quantum optimization passes to
 cancel, fuse, or specialize gates.)pb")
       .def("normalize_global_phases",
-           &FallibleMemberAdapter<
-               &mlir::QCOProgram::normalizeGlobalPhases>::call,
+           bindAction(&mlir::QCOProgram::normalizeGlobalPhases),
            "Normalize scoped global phases in place.")
       .def(
           "run_pass_pipeline",
-          [](mlir::QCOProgram& program, const std::string& pipeline,
-             const mlir::TargetEnvironment* environment,
-             // Snapshot mutable options before releasing the GIL.
-             // NOLINTNEXTLINE(performance-unnecessary-value-param)
-             mlir::CompilationOptions options, bool preserveLayout) {
-            FallibleMemberAdapter<&mlir::QCOProgram::runPassPipeline>::call(
-                program, pipeline, options, environment, preserveLayout);
+          [run = bindAction(&mlir::QCOProgram::runPassPipeline)](
+              mlir::QCOProgram& program, const std::string& pipeline,
+              const mlir::TargetEnvironment* environment,
+              // Snapshot mutable options before releasing the GIL.
+              // NOLINTNEXTLINE(performance-unnecessary-value-param)
+              mlir::CompilationOptions options, bool preserveLayout) {
+            run(program, pipeline, options, environment, preserveLayout);
           },
           "pipeline"_a, nb::kw_only(), "target_environment"_a = nb::none(),
           "options"_a = mlir::CompilationOptions{}, "preserve_layout"_a = false,
@@ -2428,33 +2383,27 @@ the passes keep wire and site identities or update the layout to reflect changes
 The flag itself does not create or validate a mapping. Execution failure can leave
 partial changes; use ``copy()`` to preserve the input.)pb")
       .def("merge_single_qubit_rotation_gates",
-           &FallibleMemberAdapter<
-               &mlir::QCOProgram::mergeSingleQubitRotationGates>::call,
+           bindAction(&mlir::QCOProgram::mergeSingleQubitRotationGates),
            "Merge adjacent single-qubit gates and commuting rotations across "
            "controlled gates.")
       .def(
           "fuse_single_qubit_unitary_runs",
-          &FallibleMemberAdapter<
-              &mlir::QCOProgram::fuseSingleQubitUnitaryRuns>::call,
+          bindAction(&mlir::QCOProgram::fuseSingleQubitUnitaryRuns),
           nb::kw_only(), "basis"_a = "zyz",
           "Fuse single-qubit unitary runs into the chosen decomposition basis.")
       .def("unroll_quantum_loops",
-           &FallibleMemberAdapter<&mlir::QCOProgram::unrollQuantumLoops>::call,
-           nb::kw_only(), "unroll_factor"_a = -1,
+           bindAction(&mlir::QCOProgram::unrollQuantumLoops), nb::kw_only(),
+           "unroll_factor"_a = -1,
            "Unroll quantum loops, optionally using a maximum unroll factor.")
-      .def("lift_hadamards",
-           &FallibleMemberAdapter<&mlir::QCOProgram::liftHadamards>::call,
+      .def("lift_hadamards", bindAction(&mlir::QCOProgram::liftHadamards),
            "Move Hadamard gates through compatible operations.")
-      .def("reuse_qubits",
-           &FallibleMemberAdapter<&mlir::QCOProgram::reuseQubits>::call,
+      .def("reuse_qubits", bindAction(&mlir::QCOProgram::reuseQubits),
            "Reuse independent single-qubit allocations.")
       .def("run_qubit_reuse_pipeline",
-           &FallibleMemberAdapter<
-               &mlir::QCOProgram::runQubitReusePipeline>::call,
+           bindAction(&mlir::QCOProgram::runQubitReusePipeline),
            "Prepare the program for qubit reuse and reuse eligible qubits.")
       .def("decompose_multi_controlled",
-           &FallibleMemberAdapter<
-               &mlir::QCOProgram::decomposeMultiControlled>::call,
+           bindAction(&mlir::QCOProgram::decomposeMultiControlled),
            nb::kw_only(), "min_qubits"_a = 3,
            R"pb(Clean up and decompose gates on at least min_qubits qubits.
 
@@ -2504,14 +2453,9 @@ their IDs and must fit the target topology. Do not rely on the program contents 
 Failures raise RuntimeError with the emitted MLIR diagnostics.)pb")
       .def(
           "to_qiskit",
-          [](mlir::QCOProgram& program, const mlir::CompilerTarget* target,
-             const bool copy) {
-            auto source = copiedOrConsumed(program, copy);
-            const auto context = source.context();
-            auto qc = withDiagnostics<nb::exception_type::runtime_error>(
-                context.get(), "Compiler action failed",
-                [&] { return std::move(source).intoQC(); });
-            return bindings::qiskit::exportCircuit(std::move(qc), target);
+          [toQC](mlir::QCOProgram& program, const mlir::CompilerTarget* target,
+                 const bool copy) {
+            return bindings::qiskit::exportCircuit(toQC(program, copy), target);
           },
           nb::kw_only(), "target"_a = nb::none(), "copy"_a = false,
           nb::sig("def to_qiskit(self, *, target: CompilerTarget | None = "
@@ -2528,30 +2472,13 @@ Args:
         None uses the attached environment's payload limits and applies its
         device mapping to statically mapped qubits.
     copy: Preserve the source program by exporting a copy.)pb")
-      .def(
-          "to_qc",
-          [](mlir::QCOProgram& value, const bool copy) {
-            auto source = copiedOrConsumed(value, copy);
-            const auto context = source.context();
-            return withDiagnostics<nb::exception_type::runtime_error>(
-                context.get(), "Compiler action failed",
-                [&] { return std::move(source).intoQC(); });
-          },
-          nb::kw_only(), "copy"_a = false,
-          R"pb(Convert this program to QC.
+      .def("to_qc", toQC, nb::kw_only(), "copy"_a = false,
+           R"pb(Convert this program to QC.
 
 The source is consumed even on failure. Set ``copy=True`` to preserve it.)pb")
-      .def(
-          "to_jeff",
-          [](mlir::QCOProgram& value, const bool copy) {
-            auto source = copiedOrConsumed(value, copy);
-            const auto context = source.context();
-            return withDiagnostics<nb::exception_type::runtime_error>(
-                context.get(), "Compiler action failed",
-                [&] { return std::move(source).intoJeff(); });
-          },
-          nb::kw_only(), "copy"_a = false,
-          R"pb(Convert this program to ``jeff`` MLIR.
+      .def("to_jeff", bindConversion(&mlir::QCOProgram::intoJeff),
+           nb::kw_only(), "copy"_a = false,
+           R"pb(Convert this program to ``jeff`` MLIR.
 
 The source is consumed even on failure. Set ``copy=True`` to preserve it.)pb");
 
@@ -2626,7 +2553,7 @@ returned program does not retain the buffers.)pb")
                   "path"_a, "Read a ``jeff`` program from a file.")
       .def("copy", &copyProgram<mlir::JeffProgram>,
            "Return an independent copy of this program.")
-      .def("cleanup", &FallibleMemberAdapter<&mlir::JeffProgram::cleanup>::call,
+      .def("cleanup", bindAction(&mlir::JeffProgram::cleanup),
            "Run the standard ``jeff`` cleanup pipeline in place.")
       .def(
           "to_segment_views",
@@ -2666,19 +2593,19 @@ segment data is copied or flattened.)pb")
             return nb::bytes(bytes.begin(), bytes.size());
           },
           "Serialize this program to its ``jeff`` byte representation.")
-      .def("write", &FallibleMemberAdapter<&mlir::JeffProgram::write>::call,
-           "path"_a, "Write this program to a ``jeff`` file.")
       .def(
-          "to_qco",
-          [](mlir::JeffProgram& value, const bool copy) {
-            auto source = copiedOrConsumed(value, copy);
-            const auto context = source.context();
-            return withDiagnostics<nb::exception_type::runtime_error>(
-                context.get(), "Compiler action failed",
-                [&] { return std::move(source).intoQCO(); });
+          "write",
+          [](const mlir::JeffProgram& program,
+             const std::filesystem::path& path) {
+            requireValid(program);
+            withDiagnostics<nb::exception_type::runtime_error>(
+                program.context().get(), "Compiler action failed",
+                [&] { return program.write(path); });
           },
-          nb::kw_only(), "copy"_a = false,
-          R"pb(Convert this program to QCO.
+          "path"_a, "Write this program to a ``jeff`` file.")
+      .def("to_qco", bindConversion(&mlir::JeffProgram::intoQCO), nb::kw_only(),
+           "copy"_a = false,
+           R"pb(Convert this program to QCO.
 
 The source is consumed even on failure. Set ``copy=True`` to preserve it.)pb");
 
@@ -2757,21 +2684,15 @@ Returns:
     Counts keyed by the recorded output bitstrings.)pb")
       .def("copy", &copyProgram<mlir::QIRProgram>,
            "Return an independent copy of this program.")
-      .def("cleanup", &FallibleMemberAdapter<&mlir::QIRProgram::cleanup>::call,
+      .def("cleanup", bindAction(&mlir::QIRProgram::cleanup),
            "Run the standard QIR cleanup pipeline in place.")
       .def_prop_ro("profile", &mlir::QIRProgram::profile,
                    "The QIR target profile used to produce this program.")
-      .def(
-          "to_llvm_ir",
-          [](mlir::QIRProgram& value, const bool copy) {
-            auto source = copiedOrConsumed(value, copy);
-            const auto context = source.context();
-            return withDiagnostics<nb::exception_type::runtime_error>(
-                context.get(), "cannot export QIR as LLVM IR",
-                [&] { return std::move(source).intoLLVMIR(); });
-          },
-          nb::kw_only(), "copy"_a = false,
-          R"pb(Consume this program and emit LLVM IR text.
+      .def("to_llvm_ir",
+           bindConversion(&mlir::QIRProgram::intoLLVMIR,
+                          "cannot export QIR as LLVM IR"),
+           nb::kw_only(), "copy"_a = false,
+           R"pb(Consume this program and emit LLVM IR text.
 
 The source is consumed even on failure. Set ``copy=True`` to preserve it.
 
@@ -2796,18 +2717,11 @@ The source is consumed even on failure. Set ``copy=True`` to preserve it.
 
 Args:
     copy: Preserve the source program by exporting a copy.)pb")
-      .def(
-          "write_bitcode",
-          [](mlir::QIRProgram& value, const std::filesystem::path& path,
-             const bool copy) {
-            auto source = copiedOrConsumed(value, copy);
-            const auto context = source.context();
-            withDiagnostics<nb::exception_type::runtime_error>(
-                context.get(), "cannot write QIR bitcode",
-                [&] { return std::move(source).writeBitcode(path); });
-          },
-          "path"_a, nb::kw_only(), "copy"_a = false,
-          R"pb(Consume this program and write LLVM bitcode to a file.
+      .def("write_bitcode",
+           bindConversion(&mlir::QIRProgram::writeBitcode,
+                          "cannot write QIR bitcode"),
+           "path"_a, nb::kw_only(), "copy"_a = false,
+           R"pb(Consume this program and write LLVM bitcode to a file.
 
 The source is consumed even on failure. Set ``copy=True`` to preserve it.
 
