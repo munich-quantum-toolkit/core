@@ -1703,7 +1703,8 @@ static bool repeatsControls(ArrayRef<CtrlOp> fan, unsigned shared) {
   return true;
 }
 
-OwningOpRef<ModuleOp> reverseToffoliFans(ModuleOp moduleOp) {
+OwningOpRef<ModuleOp> reverseToffoliFans(ModuleOp moduleOp,
+                                         std::optional<size_t> maxFanSize) {
   OwningOpRef<ModuleOp> candidate;
   SmallVector<CtrlOp> fan;
   auto& block = mqt::getEntryPoint(moduleOp).front();
@@ -1731,6 +1732,12 @@ OwningOpRef<ModuleOp> reverseToffoliFans(ModuleOp moduleOp) {
     }
     if (fan.size() < 2 || !repeatsControls(fan, shared)) {
       continue;
+    }
+
+    // One long traversal can dominate a second route on a path. Abandon
+    // the whole alternative, even if an earlier short fan was eligible.
+    if (maxFanSize && fan.size() > *maxFanSize) {
+      return {};
     }
 
     // Work on the existing operations and leave an untouched copy for

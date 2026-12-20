@@ -992,7 +992,12 @@ void CompileForTargetPass::optimize(const CompilerTarget& target,
   OwningOpRef<ModuleOp> reversed;
   if (compare && explicitGraph && features.simple &&
       features.multiControlledX) {
-    reversed = qco::reverseToffoliFans(moduleOp);
+    // On a path or cycle, a routing window can guide the return along
+    // the shared control only for a short fan.
+    reversed = qco::reverseToffoliFans(
+        moduleOp, target.maxDegree() <= 2
+                      ? std::optional<size_t>(lookahead.getValue())
+                      : std::nullopt);
   }
   // Inlining exposes rotations in separate calls. Quantum simplification
   // can break up their CNOT trees.
@@ -1029,6 +1034,7 @@ void CompileForTargetPass::optimize(const CompilerTarget& target,
   };
   // Each grouping can expose different Clifford and phase rewrites.
   Search other{alternative.get(), target, pipeline, features, {}};
+  Search fan{reversed.get(), target, pipeline, features, {}};
   auto primary = failure();
   auto secondary = failure();
   const size_t branches = (alternative ? 2U : 1U) + (reversed ? 1U : 0U);
@@ -1043,7 +1049,6 @@ void CompileForTargetPass::optimize(const CompilerTarget& target,
       }
       return;
     }
-    Search fan{*reversed, target, pipeline, features, {}};
     if (failed(optimizeBranch(fan)) || failed(lowerCandidates(fan, compare))) {
       reversed = {};
       return;
@@ -1068,6 +1073,7 @@ void CompileForTargetPass::optimize(const CompilerTarget& target,
     }
     candidates.push_back(std::move(reversed));
   }
+  llvm::move(fan.circuits.logical, std::back_inserter(candidates));
   // Only detached modules remain. Release them during export when the
   // caller can join the work before the compiler context is released.
   if (cleanup_ == nullptr) {

@@ -27,6 +27,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 
 namespace mlir {
 class Block;
@@ -68,8 +69,10 @@ void sharePauliRotations(ModuleOp moduleOp);
 
 /// Try a reverse traversal of repeated Toffoli fans in a flat entry block.
 ///
-/// Return an empty reference if no fan can be reordered.
-[[nodiscard]] OwningOpRef<ModuleOp> reverseToffoliFans(ModuleOp moduleOp);
+/// Return no alternative if there is no match or a repeated fan exceeds
+/// the routing horizon on a path or cycle.
+[[nodiscard]] OwningOpRef<ModuleOp>
+reverseToffoliFans(ModuleOp moduleOp, std::optional<size_t> maxFanSize);
 
 /// Logical alternatives and rotation plans awaiting target lowering.
 struct RoutingCandidates {

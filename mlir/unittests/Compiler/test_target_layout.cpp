@@ -581,6 +581,18 @@ TEST_F(CompilerPipelineTest, RouteRepeatedToffoliFans) {
   checkNativeCircuit(prefix + fan + "h q[2]; h q[4];" + fan, environment,
                      options, 34, 29);
 
+  // The same fan is eligible exactly at the routing horizon. Declining
+  // a long traversal must leave its input intact for the ordinary search.
+  auto qc = QCProgram::fromOpenQASMString(prefix + fan + "h q[2];" + fan);
+  MQT_ASSERT_SUCCESS(qc);
+  auto program = std::move(*qc).intoQCO();
+  MQT_ASSERT_SUCCESS(program);
+  EXPECT_FALSE(qco::reverseToffoliFans(program->module(), 1));
+  auto candidate = qco::reverseToffoliFans(program->module(), 2);
+  ASSERT_TRUE(candidate);
+  EXPECT_TRUE(succeeded(qco::verifyLinearity(*candidate)));
+  EXPECT_TRUE(succeeded(qco::verifyLinearity(program->module())));
+
   // The repeated controls alone cannot justify moving a gate before
   // the definition of its target.
   checkNativeCircuit(prefix + fan +

@@ -185,7 +185,9 @@ these gates before routing unplaced program qubits.
 When a sequence of Toffoli gates repeats the same control pairs with one shared
 control, MQT Core can try the second sequence in reverse order. On an explicit
 coupling graph, this can save SWAPs by visiting nearby controls first. The gates
-must be consecutive and act on independent targets. MQT Core keeps the new order
+must be consecutive and act on independent targets. On paths and cycles, the
+compiler skips the extra routing search if a repeated group contains more
+Toffolis than the configured mapping lookahead. MQT Core keeps the new order
 only if it improves a native gate count or depth without increasing either the
 one- or two-qubit gate count, total depth or two-qubit depth.
 
@@ -762,11 +764,12 @@ site. The same native cost and depth estimates rank this route with the others.
 When a straight-line circuit fills a line with uniform routing costs, the mapper
 can plan several layers of disjoint pairs together. It groups consecutive gates
 on each pair and requires at least three layers, each using at least half the
-wires. It permits barriers and measurements at the end. The mapper orders pairs
-by their mean positions in neighboring layers. It then alternates SWAPs on even
-and odd edges to move between layouts. If this route improves the estimated
-two-qubit count or depth without increasing the other, the compiler compares
-both routes after native synthesis.
+wires. It permits barriers and measurements at the end. The mapper averages
+positions across neighboring layers before assigning pairs to adjacent sites. It
+alternates SWAPs on even and odd edges to move between layouts. The plan must
+improve the estimated two-qubit count or depth without increasing the other. As
+with other routes, the compiler compares close alternatives after native
+synthesis to account for SWAP fusion.
 
 By default, the trial limit is the number of logical CPUs available to LLVM,
 with a minimum of eight. Duplicate starting layouts are discarded. Set

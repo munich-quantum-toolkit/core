@@ -647,9 +647,10 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     On a uniform line without spare sites, the mapper can also plan at
     least three layers of disjoint pairs together. Each layer must use at
     least half the wires. The circuit must be unitary apart from terminal
-    barriers and measurements. The mapper tries up to eight initial orders
-    within the trial limit. It orders pairs by their mean position in
-    adjacent layers and uses odd-even transposition sort between layers.
+    barriers and measurements. The mapper tries up to four initial orders
+    within the trial limit. It averages pair positions across neighboring
+    layers before assigning sites and refining their order. Odd-even
+    transposition sort moves the wires between successive layouts.
     It skips the plan if the estimated storage exceeds the search
     budget or 32 MiB. The plan must improve the estimated two-qubit count
     or depth without increasing the other.

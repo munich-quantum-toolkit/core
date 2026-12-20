@@ -1397,7 +1397,7 @@ protected:
       // referenced by the shared wire streams.
       SmallVector<const Trial*> seen{&winner};
       for (auto& trial : runners) {
-        if (trial.score->first > result.twoQubitGates + result.fusionMargin ||
+        if (trial.score->first - result.twoQubitGates > result.fusionMargin ||
             llvm::any_of(seen, [&](const Trial* other) {
               return trial.layout == other->layout &&
                      trial.route == other->route;
@@ -2231,13 +2231,12 @@ private:
       std::swap(best, *std::ranges::min_element(runners, {}, &Trial::score));
     }
     if (auto alternative = routePairLayers(env, best)) {
-      // Keep the original route through native synthesis. Cleanup can
-      // change how many of the routing SWAPs fuse with adjacent gates.
+      // As for other refinements, replay the previous winner only
+      // when SWAP fusion can still close the estimated gap.
       if (estimate_ != nullptr) {
-        runners.push_back(std::move(*alternative));
-      } else {
-        best = std::move(*alternative);
+        runners.push_back(std::move(best));
       }
+      best = std::move(*alternative);
     }
     return best;
   }
@@ -2308,14 +2307,43 @@ private:
                                ArrayRef<size_t> line,
                                ArrayRef<QubitIndex> start) {
     const auto width = line.size();
-    SmallVector<SmallVector<QubitIndex>, 0> positions(layers.size());
-    SmallVector<size_t> scores(width);
-    const auto place = [&](size_t i, ArrayRef<QubitIndex> before,
-                           ArrayRef<QubitIndex> after) {
+    SmallVector<double> scores(width);
+    const auto neighbors = [&](size_t i, const auto& positions) {
       for (size_t q = 0; q < width; ++q) {
-        scores[q] =
-            (before.empty() ? 0 : before[q]) + (after.empty() ? 0 : after[q]);
+        scores[q] = (i == 0 ? 0 : positions[i - 1][q]) +
+                    (i + 1 == layers.size() ? 0 : positions[i + 1][q]);
       }
+    };
+    const auto sweep = [&](size_t rounds, auto update) {
+      for (size_t round = 0; round < rounds; ++round) {
+        for (size_t j = 0; j < layers.size(); ++j) {
+          update(round % 2 == 0 ? layers.size() - 1 - j : j);
+        }
+      }
+    };
+
+    // Relax the position of each pair towards its neighbors without
+    // rounding to sites after every step. This lets distant layers affect
+    // the order before the first sort.
+    SmallVector<double> seed;
+    for (auto site : start) {
+      seed.push_back(static_cast<double>(site) -
+                     0.5 * (static_cast<double>(width) - 1));
+    }
+    SmallVector<SmallVector<double>, 0> coordinates(layers.size(), seed);
+    sweep(32, [&](size_t i) {
+      neighbors(i, coordinates);
+      const auto weight = i == 0 || i + 1 == layers.size() ? 0.5 : 0.25;
+      for (auto [a, b] : layers[i]) {
+        const auto mean = weight * (scores[a] + scores[b]);
+        coordinates[i][a] = mean;
+        coordinates[i][b] = mean;
+      }
+    });
+
+    SmallVector<SmallVector<QubitIndex>, 0> positions(layers.size());
+    const auto place = [&](size_t i, const auto& adjacent) {
+      neighbors(i, adjacent);
       auto& layer = layers[i];
       std::ranges::sort(layer, {}, [&](QubitIndexPair pair) {
         return std::pair{scores[pair.first] + scores[pair.second], pair};
@@ -2333,19 +2361,10 @@ private:
         }
       }
     };
-    place(0, start, {});
-    for (size_t i = 1; i < layers.size(); ++i) {
-      place(i, positions[i - 1], {});
+    for (size_t i = 0; i < layers.size(); ++i) {
+      place(i, coordinates);
     }
-    // Alternate sweep direction so both endpoints can change freely.
-    for (size_t sweep = 0; sweep < 16; ++sweep) {
-      for (size_t j = 0; j < layers.size(); ++j) {
-        const auto i = sweep % 2 == 0 ? layers.size() - 1 - j : j;
-        place(i, i == 0 ? ArrayRef<QubitIndex>() : positions[i - 1],
-              i + 1 == layers.size() ? ArrayRef<QubitIndex>()
-                                     : positions[i + 1]);
-      }
-    }
+    sweep(4, [&](size_t i) { place(i, positions); });
 
     SmallVector<QubitIndex> order(width);
     SmallVector<QubitIndex> mapping(width);
@@ -2359,13 +2378,21 @@ private:
     // SWAPs within a phase act on disjoint edges.
     for (const auto& dest : ArrayRef(positions).drop_front()) {
       const auto begin = path.swaps.size();
+      bool idle = false;
       for (size_t phase = 0; phase < width; ++phase) {
+        const auto count = path.swaps.size();
         for (size_t i = phase % 2; i + 1 < width; i += 2) {
           if (dest[order[i]] > dest[order[i + 1]]) {
             std::swap(order[i], order[i + 1]);
             path.swaps.emplace_back(line[i], line[i + 1]);
           }
         }
+        // Two idle phases cover every edge of the line.
+        const bool unchanged = count == path.swaps.size();
+        if (idle && unchanged) {
+          break;
+        }
+        idle = unchanged;
       }
       if (path.swaps.size() != begin) {
         path.ends.push_back(path.swaps.size());
@@ -2402,9 +2429,11 @@ private:
     // many SWAPs. Keep space for the incumbent and the current candidate.
     const auto budget =
         std::min<size_t>(searchMemoryLimit, size_t{32} * 1024 * 1024);
-    const auto bytesPerLayer = sizeof(Window) +
-                               sizeof(SmallVector<QubitIndex>) +
-                               sizeof(QubitIndexPair) * width * width;
+    const auto bytesPerLayer =
+        sizeof(Window) + sizeof(SmallVector<QubitIndex>) +
+        sizeof(SmallVector<double>) +
+        width * (sizeof(double) + sizeof(QubitIndex) + sizeof(QubitIndexPair)) +
+        sizeof(QubitIndexPair) * width * width;
     const auto maxLayers = budget / bytesPerLayer;
     if (maxLayers < 3) {
       return std::nullopt;
@@ -2417,7 +2446,7 @@ private:
     std::iota(start.begin(), start.end(), QubitIndex{0});
     auto candidate = placePairLayers(layers, line, start);
     auto rng = makeMt19937(env.seed);
-    for (size_t i = 1; i < std::min<size_t>(ntrials, 8); ++i) {
+    for (size_t i = 1; i < std::min<size_t>(ntrials, 4); ++i) {
       llvm::shuffle(start.begin(), start.end(), rng);
       auto next = placePairLayers(layers, line, start);
       if (next.route.swaps.size() < candidate.route.swaps.size()) {
