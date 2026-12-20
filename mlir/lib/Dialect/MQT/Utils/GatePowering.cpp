@@ -50,7 +50,15 @@ bool isIntegerExponent(const double value) {
   return value == std::floor(value) && std::isfinite(value);
 }
 
-bool isEvenExponent(const double value) { return std::fmod(value, 2.0) == 0.0; }
+double reduceGateExponent(double exponent, unsigned period) {
+  if (period == 0) {
+    return exponent;
+  }
+  // Prefer the positive half-period so involutions and squares need no inverse.
+  const double half = 0.5 * period;
+  const auto reduced = std::remainder(exponent, static_cast<double>(period));
+  return reduced == -half ? half : reduced;
+}
 
 std::optional<UPowerParameters>
 powerUParameters(double theta, double phi, double lambda, double exponent) {

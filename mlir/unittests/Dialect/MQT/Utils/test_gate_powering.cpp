@@ -51,15 +51,6 @@ TEST(GatePoweringTest, recognizesIntegerExponents) {
       mlir::mqt::isIntegerExponent(std::numeric_limits<double>::infinity()));
 }
 
-TEST(GatePoweringTest, recognizesEvenIntegerExponents) {
-  EXPECT_TRUE(mlir::mqt::isEvenExponent(-2.0));
-  EXPECT_TRUE(mlir::mqt::isEvenExponent(0.0));
-  EXPECT_FALSE(mlir::mqt::isEvenExponent(3.0));
-  EXPECT_FALSE(mlir::mqt::isEvenExponent(2.5));
-  EXPECT_FALSE(
-      mlir::mqt::isEvenExponent(std::numeric_limits<double>::infinity()));
-}
-
 using ReferenceComplex = std::complex<long double>;
 using ReferenceMatrix = std::array<std::array<ReferenceComplex, 2>, 2>;
 

@@ -761,10 +761,9 @@ struct Circuit {
         return op.emitError("expected a literal integral power");
       }
       if (body.size() == 1) {
-        if (const auto period = mqt::getFixedGatePowerPeriod(
-                body.front()->getName().stripDialect())) {
-          exponent = std::remainder(*exponent, static_cast<double>(period));
-        }
+        exponent = mqt::reduceGateExponent(
+            *exponent, mqt::getFixedGatePowerPeriod(
+                           body.front()->getName().stripDialect()));
       }
       const auto count = std::abs(*exponent);
       if (count >= 0x1p64 || count > static_cast<double>(remaining)) {

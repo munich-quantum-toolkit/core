@@ -106,12 +106,17 @@ getLiteralRotationAngle(Operation* op) {
   return isa_and_present<ZOp, SOp, SdgOp, TOp, TdgOp, POp, RZOp, IdOp>(op);
 }
 
-/// Look through single-operation controls and inverses of diagonal gates.
-[[nodiscard]] inline bool isDiagonalGate(Operation* op) {
+/// Look through controls and inverses with a single unitary in each body.
+[[nodiscard]] inline Operation* stripControlsAndInverses(Operation* op) {
   while (isa_and_present<CtrlOp, InvOp>(op)) {
     op = mqt::getSoleBodyUnitary<UnitaryOpInterface>(op->getRegion(0).front());
   }
-  return isDiagonalSingleQubitGate(op);
+  return op;
+}
+
+/// Match a diagonal gate, including controls and inverses.
+[[nodiscard]] inline bool isDiagonalGate(Operation* op) {
+  return isDiagonalSingleQubitGate(stripControlsAndInverses(op));
 }
 
 /// Match a controlled X with one or more controls and no other body operations.

@@ -58,8 +58,9 @@ struct UPowerParameters {
 /// Check whether a floating-point exponent is an integer.
 [[nodiscard]] bool isIntegerExponent(double value);
 
-/// Check whether a floating-point exponent is an even integer.
-[[nodiscard]] bool isEvenExponent(double value);
+/// Reduce a fixed gate's exponent to (-period/2, period/2].
+/// A zero period leaves the exponent unchanged.
+[[nodiscard]] double reduceGateExponent(double exponent, unsigned period);
 
 /// Compute a positive integral power of a U gate with finite input angles.
 ///

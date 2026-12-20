@@ -104,13 +104,11 @@ std::optional<DynamicMatrix> PowOp::getUnitaryMatrix(double p) {
   if (!std::isfinite(p)) {
     return std::nullopt;
   }
-  if (getNumTargets() == 1) {
-    if (auto gate = mqt::getSoleBodyUnitary<UnitaryOpInterface>(*getBody())) {
-      if (const auto period =
-              getFixedGatePowerPeriod(gate->getName().stripDialect())) {
-        p = std::remainder(p, static_cast<double>(period));
-      }
-    }
+  // Controls and inverses preserve a gate's period.
+  if (auto* gate = stripControlsAndInverses(
+          mqt::getSoleBodyUnitary<UnitaryOpInterface>(*getBody()))) {
+    p = reduceGateExponent(
+        p, getFixedGatePowerPeriod(gate->getName().stripDialect()));
   }
 
   auto matrix = composeBodyMatrix(*getBody(), getNumTargets());
