@@ -114,14 +114,11 @@ protected:
     ASSERT_TRUE(succeeded(expected));
     ASSERT_TRUE(succeeded(actual));
     const auto expectedMatrix =
-        llvm::cantFail(dd::getMatrix(*expected, numQubits));
-    const auto actualMatrix = llvm::cantFail(dd::getMatrix(*actual, numQubits));
-    for (size_t row = 0; row < expectedMatrix.size(); ++row) {
-      for (size_t column = 0; column < expectedMatrix[row].size(); ++column) {
-        EXPECT_LE(
-            std::abs(expectedMatrix[row][column] - actualMatrix[row][column]),
-            1e-12);
-      }
+        llvm::cantFail(dd::getMatrixEntries(*expected, numQubits));
+    const auto actualMatrix =
+        llvm::cantFail(dd::getMatrixEntries(*actual, numQubits));
+    for (auto [lhs, rhs] : llvm::zip_equal(expectedMatrix, actualMatrix)) {
+      EXPECT_LE(std::abs(lhs - rhs), 1e-12);
     }
     package->decRef(*expected);
     package->decRef(*actual);

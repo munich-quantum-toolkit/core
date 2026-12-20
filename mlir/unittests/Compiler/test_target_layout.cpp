@@ -1010,8 +1010,8 @@ static void checkPlacedUnitary(ModuleOp before, ModuleOp after,
       qco::buildFunctionality(mlir::mqt::getEntryPoint(after), *package);
   ASSERT_TRUE(succeeded(input));
   ASSERT_TRUE(succeeded(output));
-  const auto expected = llvm::cantFail(dd::getMatrix(*input, width));
-  const auto actual = llvm::cantFail(dd::getMatrix(*output, width));
+  const auto expected = llvm::cantFail(dd::getMatrixEntries(*input, width));
+  const auto actual = llvm::cantFail(dd::getMatrixEntries(*output, width));
   package->decRef(*input);
   package->decRef(*output);
   const auto physicalIndex = [](size_t basis,
@@ -1028,11 +1028,12 @@ static void checkPlacedUnitary(ModuleOp before, ModuleOp after,
       site = (*layout.routing)[site];
     }
   }
-  for (size_t row = 0; row < expected.size(); ++row) {
-    for (size_t column = 0; column < expected[row].size(); ++column) {
-      EXPECT_LE(std::abs(actual[physicalIndex(row, final)]
-                               [physicalIndex(column, layout.initial)] -
-                         expected[row][column]),
+  const size_t dim = size_t{1} << width;
+  for (size_t row = 0; row < dim; ++row) {
+    for (size_t column = 0; column < dim; ++column) {
+      const auto index = (physicalIndex(row, final) * dim) +
+                         physicalIndex(column, layout.initial);
+      EXPECT_LE(std::abs(actual[index] - expected[(row * dim) + column]),
                 1e-12);
     }
   }

@@ -498,12 +498,11 @@ computeTwoQubitUnitaryFromFunc(func::FuncOp funcOp) {
   if (failed(u)) {
     return failure();
   }
-  // `getMatrix` is DD/LSB-first; QCO is MSB-first — index `1 ↔ 2` swaps the
-  // middle basis states (`|01⟩` ↔ `|10⟩`).
-  const auto& m = llvm::cantFail(dd::getMatrix(*u, 2));
+  // Swap the middle two rows and columns to convert DD to QCO wire order.
+  const auto& m = llvm::cantFail(dd::getMatrixEntries(*u, 2));
   const Matrix4x4 matrix = Matrix4x4::fromElements(
-      m[0][0], m[0][2], m[0][1], m[0][3], m[2][0], m[2][2], m[2][1], m[2][3],
-      m[1][0], m[1][2], m[1][1], m[1][3], m[3][0], m[3][2], m[3][1], m[3][3]);
+      m[0], m[2], m[1], m[3], m[8], m[10], m[9], m[11], m[4], m[6], m[5], m[7],
+      m[12], m[14], m[13], m[15]);
   dd->decRef(*u);
   return matrix;
 }

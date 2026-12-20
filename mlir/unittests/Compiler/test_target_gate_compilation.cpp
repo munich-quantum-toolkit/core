@@ -1475,7 +1475,7 @@ TEST_F(CompilerPipelineTest, TargetCompilationInlinesBorrowedRegisters) {
       mlir::mqt::getEntryPoint(program->module()), *package);
   ASSERT_TRUE(succeeded(expectedDD));
   ASSERT_TRUE(succeeded(actualDD));
-  const auto expected = llvm::cantFail(dd::getMatrix(*expectedDD, 2));
+  const auto expected = llvm::cantFail(dd::getMatrixEntries(*expectedDD, 2));
   const auto physicalIndex = [&](size_t basis, bool output) {
     size_t physical = 0;
     for (size_t qubit = 0; qubit < 2; ++qubit) {
@@ -1493,7 +1493,7 @@ TEST_F(CompilerPipelineTest, TargetCompilationInlinesBorrowedRegisters) {
           std::abs(llvm::cantFail(dd::getValueByIndex(
                        *actualDD, package->qubits(), physicalIndex(row, true),
                        physicalIndex(column, false))) -
-                   expected[row][column]),
+                   expected[(row * 4) + column]),
           1e-12);
     }
   }

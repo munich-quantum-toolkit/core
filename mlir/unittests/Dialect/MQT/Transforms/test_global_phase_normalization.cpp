@@ -1199,13 +1199,13 @@ TEST_F(GlobalPhaseNormalizationTest, DropPreservesObservableControlledPhase) {
   auto function = *moduleOp->getOps<func::FuncOp>().begin();
   auto result = qco::buildFunctionality(function, *package);
   ASSERT_TRUE(succeeded(result));
-  const auto matrix = llvm::cantFail(dd::getMatrix(*result, 1));
+  const auto matrix = llvm::cantFail(dd::getMatrixEntries(*result, 1));
   // H diag(1, exp(0.6i)) H retains the relative phase exactly.
   const auto phase = std::polar(1.0, 0.6);
   for (size_t row = 0; row < 2; ++row) {
     for (size_t column = 0; column < 2; ++column) {
       const auto expected = (1.0 + (row == column ? phase : -phase)) / 2.0;
-      EXPECT_NEAR(std::abs(matrix[row][column] - expected), 0.0, 1e-12);
+      EXPECT_NEAR(std::abs(matrix[(row * 2) + column] - expected), 0.0, 1e-12);
     }
   }
   package->decRef(*result);

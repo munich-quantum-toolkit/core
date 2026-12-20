@@ -54,6 +54,7 @@
 #include "mlir/Transforms/Passes.h"
 
 #include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/FormatVariadic.h"
@@ -110,9 +111,9 @@ toDynamicMatrix(const LiteralMatrix<Dimension>& source) -> DynamicMatrix {
 [[nodiscard]] static auto embedPermutation(size_t numQubits,
                                            llvm::ArrayRef<dd::Qubit> targets,
                                            llvm::ArrayRef<size_t> rowForColumn)
-    -> dd::CMat {
+    -> dd::CVec {
   const auto dimension = size_t{1} << numQubits;
-  dd::CMat matrix(dimension, dd::CVec(dimension));
+  dd::CVec matrix(dimension * dimension);
   for (size_t column = 0; column < dimension; ++column) {
     size_t localColumn = 0;
     for (const auto target : targets) {
@@ -130,7 +131,7 @@ toDynamicMatrix(const LiteralMatrix<Dimension>& source) -> DynamicMatrix {
         row &= ~targetMask;
       }
     }
-    matrix[row][column] = 1.;
+    matrix[(row * dimension) + column] = 1.;
   }
   return matrix;
 }
@@ -300,6 +301,7 @@ TEST(QCOMatrixEmbeddingTest, EmbedsFourQubitMatrixOnNoncontiguousTargets) {
 
 TEST(QCOMatrixEmbeddingTest, PreservesComplexMatricesAcrossIdleWires) {
   constexpr size_t numQubits = 6;
+  constexpr size_t dim = size_t{1} << numQubits;
   auto packageOwner = llvm::cantFail(dd::Package::create(numQubits));
   auto& package = *packageOwner;
   LiteralMatrix<16> local{};
@@ -314,9 +316,9 @@ TEST(QCOMatrixEmbeddingTest, PreservesComplexMatricesAcrossIdleWires) {
            std::array<dd::Qubit, 4>{4, 1, 5, 2},
        }) {
     const auto matrix = llvm::cantFail(
-        dd::getMatrix(llvm::cantFail(package.makeGateDD(
-                          toDynamicMatrix(local).entries(), targets)),
-                      numQubits));
+        dd::getMatrixEntries(llvm::cantFail(package.makeGateDD(
+                                 toDynamicMatrix(local).entries(), targets)),
+                             numQubits));
     size_t targetMask = 0;
     for (const auto wire : targets) {
       targetMask |= size_t{1} << wire;
@@ -328,12 +330,12 @@ TEST(QCOMatrixEmbeddingTest, PreservesComplexMatricesAcrossIdleWires) {
       }
       return result;
     };
-    for (size_t row = 0; row < matrix.size(); ++row) {
-      for (size_t col = 0; col < matrix.size(); ++col) {
+    for (size_t row = 0; row < dim; ++row) {
+      for (size_t col = 0; col < dim; ++col) {
         const auto expected = ((row ^ col) & ~targetMask) == 0
                                   ? local[localIndex(row)][localIndex(col)]
                                   : std::complex<double>{};
-        EXPECT_NEAR(std::abs(matrix[row][col] - expected), 0., 1e-12);
+        EXPECT_NEAR(std::abs(matrix[(row * dim) + col] - expected), 0., 1e-12);
       }
     }
   }
@@ -669,12 +671,10 @@ TEST_F(QCODDFunctionalityTest, Gphase) {
   ASSERT_TRUE(succeeded(u0));
   ASSERT_TRUE(succeeded(u1));
   const auto phase = std::polar(1.0, 0.25);
-  const auto m0 = llvm::cantFail(dd::getMatrix(*u0, 1));
-  const auto m1 = llvm::cantFail(dd::getMatrix(*u1, 1));
-  for (size_t r = 0; r < 2; ++r) {
-    for (size_t c = 0; c < 2; ++c) {
-      EXPECT_TRUE(std::abs(m1[r][c] - (m0[r][c] * phase)) < 1e-10);
-    }
+  const auto m0 = llvm::cantFail(dd::getMatrixEntries(*u0, 1));
+  const auto m1 = llvm::cantFail(dd::getMatrixEntries(*u1, 1));
+  for (auto [before, after] : llvm::zip_equal(m0, m1)) {
+    EXPECT_LT(std::abs(after - (before * phase)), 1e-10);
   }
   dd->decRef(*u0);
   dd->decRef(*u1);
@@ -2503,11 +2503,12 @@ TEST_F(QCODDFunctionalityTest, ExecuteParameterizedGateCallsWithGlobalPhase) {
                             bindings),
                 VerificationVerdict::Inconclusive);
 
-  const auto matrix = llvm::cantFail(dd::getMatrix(*result, 1));
+  const auto matrix = llvm::cantFail(dd::getMatrixEntries(*result, 1));
   for (size_t row = 0; row < 2; ++row) {
     for (size_t column = 0; column < 2; ++column) {
-      EXPECT_NEAR(std::abs(matrix[row][column] - (row == column ? 0. : -1.)),
-                  0., 1e-12);
+      EXPECT_NEAR(
+          std::abs(matrix[(2 * row) + column] - (row == column ? 0. : -1.)), 0.,
+          1e-12);
     }
   }
 }
@@ -2763,12 +2764,12 @@ TEST_F(QCODDFunctionalityTest, ParameterizedUnitaryCallsUseClassicalBindings) {
   auto& package = *packageOwner;
   auto matrix = buildFunctionality(func, package, bindings);
   ASSERT_TRUE(succeeded(matrix));
-  const auto dense = llvm::cantFail(dd::getMatrix(*matrix, 1));
+  const auto dense = llvm::cantFail(dd::getMatrixEntries(*matrix, 1));
   // Two rotations and their global phases give iX, checking the phase too.
-  EXPECT_NEAR(std::abs(dense[0][0]), 0., 1e-12);
-  EXPECT_NEAR(std::abs(dense[1][1]), 0., 1e-12);
-  EXPECT_NEAR(std::abs(dense[0][1] - std::complex<double>(0., 1.)), 0., 1e-12);
-  EXPECT_NEAR(std::abs(dense[1][0] - std::complex<double>(0., 1.)), 0., 1e-12);
+  EXPECT_NEAR(std::abs(dense[0]), 0., 1e-12);
+  EXPECT_NEAR(std::abs(dense[3]), 0., 1e-12);
+  EXPECT_NEAR(std::abs(dense[1] - std::complex<double>(0., 1.)), 0., 1e-12);
+  EXPECT_NEAR(std::abs(dense[2] - std::complex<double>(0., 1.)), 0., 1e-12);
   package.decRef(*matrix);
   auto state = simulateStatevector(func, package, bindings);
   ASSERT_TRUE(succeeded(state));
@@ -3671,17 +3672,14 @@ TEST_F(QCODDFunctionalityTest, FixedGatePowersPreserveFullMatrix) {
       auto expected =
           buildFunctionality(before, package, {{before.getArgument(0), value}});
       ASSERT_TRUE(succeeded(expected));
-      const auto left = llvm::cantFail(dd::getMatrix(*expected, 1));
+      const auto left = llvm::cantFail(dd::getMatrixEntries(*expected, 1));
       for (auto function : {after, constantFunction}) {
         auto actual = buildFunctionality(function, package,
                                          {{function.getArgument(0), value}});
         ASSERT_TRUE(succeeded(actual));
-        const auto right = llvm::cantFail(dd::getMatrix(*actual, 1));
-        for (size_t row = 0; row < 2; ++row) {
-          for (size_t column = 0; column < 2; ++column) {
-            EXPECT_NEAR(std::abs(left[row][column] - right[row][column]), 0.,
-                        5e-13);
-          }
+        const auto right = llvm::cantFail(dd::getMatrixEntries(*actual, 1));
+        for (auto [lhs, rhs] : llvm::zip_equal(left, right)) {
+          EXPECT_NEAR(std::abs(lhs - rhs), 0., 5e-13);
         }
         package.decRef(*actual);
       }
@@ -3723,8 +3721,8 @@ TEST_F(QCODDFunctionalityTest, SymbolicParametersUseBindings) {
   auto expected = buildFunctionality(mainFunc(*concrete), *dd);
   ASSERT_TRUE(succeeded(actual));
   ASSERT_TRUE(succeeded(expected));
-  EXPECT_EQ(llvm::cantFail(dd::getMatrix(*actual, 1)),
-            llvm::cantFail(dd::getMatrix(*expected, 1)));
+  EXPECT_EQ(llvm::cantFail(dd::getMatrixEntries(*actual, 1)),
+            llvm::cantFail(dd::getMatrixEntries(*expected, 1)));
   dd->decRef(*actual);
   dd->decRef(*expected);
 

@@ -97,7 +97,6 @@
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
-#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
@@ -1046,19 +1045,6 @@ sampleQCO(const mlir::QCOProgram& program, size_t shots,
       [&] { return mlir::qco::expectationValues(func, nativeObservables); });
 }
 
-[[nodiscard]] static DenseVector toDenseVector(const dd::VectorDD& state) {
-  if (!state.isTerminal()) {
-    const auto numQubits = static_cast<size_t>(state.p->v) + 1U;
-    if (numQubits >= std::numeric_limits<size_t>::digits ||
-        (size_t{1} << numQubits) >
-            std::numeric_limits<size_t>::max() / sizeof(std::complex<dd::fp>)) {
-      throw nb::value_error(
-          "dense statevector dimensions exceed addressable memory");
-    }
-  }
-  return bindings::ownedArray(unwrap(dd::getVector(state)));
-}
-
 [[nodiscard]] static DenseMatrix
 buildDenseFunctionality(PythonInputTypes& types, const nb::handle program) {
   return withQCOProgram(types, program, [](const mlir::QCOProgram& qco) {
@@ -1148,7 +1134,7 @@ executeQIRInput(nb::handle program, size_t shots,
     const auto state = withDiagnostics(
         func.getContext(), "cannot simulate this QCO program",
         [&] { return mlir::qco::simulateStatevector(func, *ddPackage); });
-    return toDenseVector(state);
+    return bindings::ownedArray(denseEntries(dd::getVector(state)));
   });
 }
 

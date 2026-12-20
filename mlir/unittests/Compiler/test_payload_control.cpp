@@ -786,7 +786,7 @@ TEST_F(CompilerPipelineTest, PayloadSpecializesDependentOuterLoops) {
     const auto expectedDD = qco::buildFunctionality(
         mlir::mqt::getEntryPoint(program->module()), *package);
     ASSERT_TRUE(succeeded(expectedDD));
-    const auto expected = llvm::cantFail(dd::getMatrix(*expectedDD, 3));
+    const auto expected = llvm::cantFail(dd::getMatrixEntries(*expectedDD, 3));
     package->decRef(*expectedDD);
     ASSERT_TRUE(succeeded(program->compileForTarget(TargetEnvironment(
         target, makeControlPayloadSpecification(
@@ -801,7 +801,7 @@ TEST_F(CompilerPipelineTest, PayloadSpecializesDependentOuterLoops) {
     const auto actualDD = qco::buildFunctionality(
         mlir::mqt::getEntryPoint(program->module()), *package);
     ASSERT_TRUE(succeeded(actualDD));
-    const auto actual = llvm::cantFail(dd::getMatrix(*actualDD, 3));
+    const auto actual = llvm::cantFail(dd::getMatrixEntries(*actualDD, 3));
     package->decRef(*actualDD);
     const auto physicalIndex = [&](size_t basis, bool output) {
       size_t physical = 0;
@@ -814,11 +814,10 @@ TEST_F(CompilerPipelineTest, PayloadSpecializesDependentOuterLoops) {
     };
     for (size_t row = 0; row < 8; ++row) {
       for (size_t column = 0; column < 8; ++column) {
-        EXPECT_LE(
-            std::abs(
-                actual[physicalIndex(row, true)][physicalIndex(column, false)] -
-                expected[row][column]),
-            1e-12);
+        EXPECT_LE(std::abs(actual[(physicalIndex(row, true) * 8) +
+                                  physicalIndex(column, false)] -
+                           expected[(row * 8) + column]),
+                  1e-12);
       }
     }
   }

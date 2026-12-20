@@ -467,11 +467,11 @@ TEST(DDPackageTest, PartialSWapMatTrace) {
 TEST(DDPackageTest, PartialTraceMatchesDenseOracleAcrossIdentityLevels) {
   auto packageOwner = value(Package::create(3));
   auto& package = *packageOwner;
-  CMat input(8, CVec(8));
+  CVec input(64);
   for (size_t row = 0; row < 8; ++row) {
     for (size_t col = 0; col < 8; ++col) {
-      input[row][col] = {std::sin(static_cast<fp>(row + (2 * col))),
-                         std::cos(static_cast<fp>((2 * row) + col))};
+      input[(row * 8) + col] = {std::sin(static_cast<fp>(row + (2 * col))),
+                                std::cos(static_cast<fp>((2 * row) + col))};
     }
   }
   const auto x = value(makeGate(package, X_MAT, {0}));
@@ -482,7 +482,7 @@ TEST(DDPackageTest, PartialTraceMatchesDenseOracleAcrossIdentityLevels) {
            zx,
            value(package.makeDDFromMatrix(input)),
        }) {
-    const auto dense = value(dd::getMatrix(matrix, 3));
+    const auto dense = value(dd::getMatrixEntries(matrix, 3));
     const auto fullTrace = value(package.trace(matrix, 3));
     for (size_t mask = 0; mask < 8; ++mask) {
       SCOPED_TRACE(mask);
@@ -498,27 +498,25 @@ TEST(DDPackageTest, PartialTraceMatchesDenseOracleAcrossIdentityLevels) {
         }
         return result;
       };
-      CMat expected(dimension, CVec(dimension));
+      CVec expected(dimension * dimension);
       for (size_t row = 0; row < 8; ++row) {
         for (size_t col = 0; col < 8; ++col) {
           if (((row ^ col) & mask) == 0) {
-            expected[compress(row)][compress(col)] +=
-                dense[row][col] / static_cast<fp>(size_t{1} << removed);
+            expected[(compress(row) * dimension) + compress(col)] +=
+                dense[(row * 8) + col] / static_cast<fp>(size_t{1} << removed);
           }
         }
       }
       const auto result = value(package.partialTrace(
           matrix, {(mask & 1U) != 0, (mask & 2U) != 0, (mask & 4U) != 0}));
-      const auto actual = value(dd::getMatrix(result, 3 - removed));
-      for (size_t row = 0; row < dimension; ++row) {
-        for (size_t col = 0; col < dimension; ++col) {
-          EXPECT_NEAR(std::abs(actual[row][col] - expected[row][col]), 0.,
-                      1e-12);
-        }
+      const auto actual = value(dd::getMatrixEntries(result, 3 - removed));
+      ASSERT_EQ(actual.size(), expected.size());
+      for (size_t i = 0; i < expected.size(); ++i) {
+        EXPECT_NEAR(std::abs(actual[i] - expected[i]), 0., 1e-12);
       }
       if (removed == 3) {
-        EXPECT_NEAR(fullTrace.r, expected[0][0].real(), 1e-12);
-        EXPECT_NEAR(fullTrace.i, expected[0][0].imag(), 1e-12);
+        EXPECT_NEAR(fullTrace.r, expected[0].real(), 1e-12);
+        EXPECT_NEAR(fullTrace.i, expected[0].imag(), 1e-12);
       }
     }
   }
@@ -666,12 +664,15 @@ TEST(DDPackageTest, BellMatrix) {
   ASSERT_EQ(value(bellMatrix.getValueByPath(dd->qubits(), "20")), 0.);
   ASSERT_EQ(value(bellMatrix.getValueByPath(dd->qubits(), "22")), SQRT2_2);
 
-  auto const goalRow0 = CVec{{SQRT2_2, 0.}, {0., 0.}, {SQRT2_2, 0.}, {0., 0.}};
-  auto const goalRow1 = CVec{{0., 0.}, {SQRT2_2, 0.}, {0., 0.}, {SQRT2_2, 0.}};
-  auto const goalRow2 = CVec{{0., 0.}, {SQRT2_2, 0.}, {0., 0.}, {-SQRT2_2, 0.}};
-  auto const goalRow3 = CVec{{SQRT2_2, 0.}, {0., 0.}, {-SQRT2_2, 0.}, {0., 0.}};
-  auto const goalMatrix = CMat{goalRow0, goalRow1, goalRow2, goalRow3};
-  ASSERT_EQ(value(dd::getMatrix(bellMatrix, dd->qubits())), goalMatrix);
+  // clang-format off
+  const CVec goalMatrix{
+      SQRT2_2, 0., SQRT2_2, 0.,
+      0., SQRT2_2, 0., SQRT2_2,
+      0., SQRT2_2, 0., -SQRT2_2,
+      SQRT2_2, 0., -SQRT2_2, 0.,
+  };
+  // clang-format on
+  ASSERT_EQ(value(dd::getMatrixEntries(bellMatrix, dd->qubits())), goalMatrix);
 
   checkDotFile(bellMatrix);
 }
@@ -805,9 +806,9 @@ TEST(DDPackageTest, DeserializationPreservesSharedChildWeights) {
   node(matrixBytes, 0, 0, {{-1, 2.}, {-1, 0.}, {-1, 0.}, {-1, 2.}});
   node(matrixBytes, 1, 1, {{0, 3.}, {-1, 0.}, {-1, 0.}, {-1, 0.}});
   const auto matrix = value(dd->deserialize<mNode>(matrixBytes));
-  CMat expected(4, CVec(4));
-  expected[0][0] = expected[1][1] = 6.;
-  EXPECT_EQ(value(getMatrix(matrix, 2)), expected);
+  CVec expected(16);
+  expected[0] = expected[5] = 6.;
+  EXPECT_EQ(value(getMatrixEntries(matrix, 2)), expected);
 }
 
 TEST(DDPackageTest, DeserializationRejectsInvalidBinaryFieldsAndRecovers) {
@@ -1222,8 +1223,8 @@ TEST(DDPackageTest, IdentityIgnoresPhaseButPreservesScale) {
   EXPECT_EQ(dd->multiply(twiceIdentity, x), twiceX);
   EXPECT_EQ(dd->multiply(x, twiceIdentity), twiceX);
   EXPECT_EQ(value(dd->kronecker(twiceIdentity, x, 1)), twiceX);
-  EXPECT_EQ(value(getMatrix(dd->add(x, twiceIdentity), 1)),
-            (CMat{{2., 1.}, {1., 2.}}));
+  EXPECT_EQ(value(getMatrixEntries(dd->add(x, twiceIdentity), 1)),
+            (CVec{2., 1., 1., 2.}));
 }
 
 TEST(DDPackageTest, KroneckerProductVectors) {
@@ -1250,17 +1251,13 @@ TEST(DDPackageTest, KroneckerIdentityHandling) {
   auto const id = Package::makeIdent();
   // kronecker both DDs
   const auto combined = value(dd->kronecker(h, id, 1));
-  const auto matrix = value(dd::getMatrix(combined, dd->qubits()));
-  const auto expectedMatrix = CMat{
-      {SQRT2_2, 0, 0, 0, SQRT2_2, 0, 0, 0},
-      {0, SQRT2_2, 0, 0, 0, SQRT2_2, 0, 0},
-      {0, 0, SQRT2_2, 0, 0, 0, SQRT2_2, 0},
-      {0, 0, 0, SQRT2_2, 0, 0, 0, SQRT2_2},
-      {SQRT2_2, 0, 0, 0, -SQRT2_2, 0, 0, 0},
-      {0, SQRT2_2, 0, 0, 0, -SQRT2_2, 0, 0},
-      {0, 0, SQRT2_2, 0, 0, 0, -SQRT2_2, 0},
-      {0, 0, 0, SQRT2_2, 0, 0, 0, -SQRT2_2},
-  };
+  const auto matrix = value(dd::getMatrixEntries(combined, dd->qubits()));
+  CVec expectedMatrix(64);
+  for (size_t i = 0; i < 4; ++i) {
+    expectedMatrix[(8 * i) + i] = expectedMatrix[(8 * i) + i + 4] = SQRT2_2;
+    expectedMatrix[(8 * (i + 4)) + i] = SQRT2_2;
+    expectedMatrix[(8 * (i + 4)) + i + 4] = -SQRT2_2;
+  }
   EXPECT_EQ(matrix, expectedMatrix);
 }
 
@@ -1268,21 +1265,22 @@ TEST(DDPackageTest, KroneckerRespectsBottomWidthAcrossCalls) {
   auto packageOwner = value(Package::create(4));
   auto& package = *packageOwner;
   const auto top = value(makeGate(package, H_MAT, {0}));
-  const auto topDense = value(dd::getMatrix(top, 1));
+  const auto topDense = value(dd::getMatrixEntries(top, 1));
   for (const auto& bottom : {
            Package::makeIdent(),
            value(makeGate(package, X_MAT, {0})),
        }) {
     for (const size_t width : {1U, 2U, 3U, 2U, 1U}) {
       SCOPED_TRACE(width);
-      const auto bottomDense = value(dd::getMatrix(bottom, width));
+      const auto bottomDense = value(dd::getMatrixEntries(bottom, width));
       const auto result = value(package.kronecker(top, bottom, width));
-      const auto actual = value(dd::getMatrix(result, width + 1));
-      const auto dim = bottomDense.size();
-      for (size_t row = 0; row < actual.size(); ++row) {
-        for (size_t col = 0; col < actual.size(); ++col) {
-          EXPECT_EQ(actual[row][col], topDense[row / dim][col / dim] *
-                                          bottomDense[row % dim][col % dim]);
+      const auto actual = value(dd::getMatrixEntries(result, width + 1));
+      const size_t dim = size_t{1} << width;
+      for (size_t row = 0; row < 2 * dim; ++row) {
+        for (size_t col = 0; col < 2 * dim; ++col) {
+          EXPECT_EQ(actual[(row * 2 * dim) + col],
+                    topDense[(2 * (row / dim)) + (col / dim)] *
+                        bottomDense[((row % dim) * dim) + (col % dim)]);
         }
       }
     }
@@ -1299,13 +1297,15 @@ TEST(DDPackageTest, KroneckerRespectsIndexModeAcrossCalls) {
     const auto expected = package.multiply(
         value(makeGate(package, H_MAT, {static_cast<Qubit>(shift ? 3 : 2)})),
         bottom);
-    EXPECT_EQ(value(dd::getMatrix(result, 4)),
-              value(dd::getMatrix(expected, 4)));
+    EXPECT_EQ(value(dd::getMatrixEntries(result, 4)),
+              value(dd::getMatrixEntries(expected, 4)));
   }
 }
 
 TEST(DDPackageTest, EmbedsDenseMatricesInOperandOrder) {
-  auto packageOwner = value(Package::create(6));
+  constexpr size_t width = 6;
+  constexpr size_t dim = size_t{1} << width;
+  auto packageOwner = value(Package::create(width));
   auto& package = *packageOwner;
   for (const size_t count : {1U, 2U, 3U, 4U}) {
     const std::array<Qubit, 4> wires{4, 1, 5, 2};
@@ -1321,8 +1321,8 @@ TEST(DDPackageTest, EmbedsDenseMatricesInOperandOrder) {
       if (count > 3 && !controls.empty()) {
         continue;
       }
-      const auto actual = value(dd::getMatrix(
-          value(package.makeGateDD(entries, targets, controls)), 6));
+      const auto actual = value(dd::getMatrixEntries(
+          value(package.makeGateDD(entries, targets, controls)), width));
       const auto localIndex = [targets](const size_t index) {
         size_t result = 0;
         for (const auto target : targets) {
@@ -1334,8 +1334,8 @@ TEST(DDPackageTest, EmbedsDenseMatricesInOperandOrder) {
       for (const auto target : targets) {
         targetMask |= size_t{1} << target;
       }
-      for (size_t row = 0; row < actual.size(); ++row) {
-        for (size_t col = 0; col < actual.size(); ++col) {
+      for (size_t row = 0; row < dim; ++row) {
+        for (size_t col = 0; col < dim; ++col) {
           const auto active =
               std::ranges::all_of(controls, [col](const auto& control) {
                 return ((col >> control.qubit) & 1U) ==
@@ -1347,7 +1347,8 @@ TEST(DDPackageTest, EmbedsDenseMatricesInOperandOrder) {
           } else if (((row ^ col) & ~targetMask) == 0) {
             expected = entries[(localIndex(row) * dimension) + localIndex(col)];
           }
-          EXPECT_NEAR(std::abs(actual[row][col] - expected), 0., 1e-12);
+          EXPECT_NEAR(std::abs(actual[(row * dim) + col] - expected), 0.,
+                      1e-12);
         }
       }
     }
@@ -1368,9 +1369,8 @@ TEST(DDPackageTest, MatrixViewsValidateDimensionsAndQubits) {
             std::errc::invalid_argument);
   EXPECT_EQ(errorCode([&] { return package.makeDDFromMatrix(32, entry); }),
             std::errc::invalid_argument);
-  EXPECT_EQ(
-      errorCode([&] { return package.makeDDFromMatrix(CMat(32, CVec(32))); }),
-      std::errc::invalid_argument);
+  EXPECT_EQ(errorCode([&] { return package.makeDDFromMatrix(CVec(1024)); }),
+            std::errc::invalid_argument);
   const std::array<Qubit, 4> targets{3, 0, 2, 1};
   const std::vector<std::complex<fp>> matrix(256);
   EXPECT_EQ(errorCode([&] { return package.makeGateDD(scalar, targets); }),
@@ -1395,19 +1395,6 @@ TEST(DDPackageTest, MatrixViewsValidateDimensionsAndQubits) {
   auto& empty = *emptyOwner;
   EXPECT_EQ(value(empty.makeGateDD(scalar, {})),
             mEdge::terminal(empty.cn.lookupRoot(ComplexValue{scalar[0]})));
-}
-
-TEST(DDPackageTest, MatrixConstructionRejectsRaggedRows) {
-  auto packageOwner = value(Package::create(1));
-  auto& package = *packageOwner;
-  for (const CMat& matrix : {
-           CMat{{1., 0.}, {}},
-           CMat{{1., 0.}, {0.}},
-           CMat{{1., 0.}, {0., 1., 0.}},
-       }) {
-    EXPECT_EQ(errorCode([&] { return package.makeDDFromMatrix(matrix); }),
-              std::errc::invalid_argument);
-  }
 }
 
 TEST(DDPackageTest, NormalizationDominantPhaseIsIndependentOfScale) {
@@ -1944,97 +1931,6 @@ TEST(DDPackageTest, ExpectationValueRejectsLargerObservable) {
             std::errc::invalid_argument);
 }
 
-TEST(DDPackageTest, DDFromSingleQubitMatrix) {
-  const auto inputMatrix = CMat{{SQRT2_2, SQRT2_2}, {SQRT2_2, -SQRT2_2}};
-
-  constexpr auto nrQubits = 1U;
-  const auto dd = value(Package::create(nrQubits));
-  const auto matDD = value(dd->makeDDFromMatrix(inputMatrix));
-  const auto outputMatrix = value(dd::getMatrix(matDD, dd->qubits()));
-
-  EXPECT_EQ(inputMatrix, outputMatrix);
-}
-
-TEST(DDPackageTest, DDFromTwoQubitMatrix) {
-  const auto inputMatrix =
-      CMat{{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 0, 1}, {0, 0, 1, 0}};
-
-  constexpr auto nrQubits = 2U;
-  const auto dd = value(Package::create(nrQubits));
-  const auto matDD = value(dd->makeDDFromMatrix(inputMatrix));
-  const auto outputMatrix = value(dd::getMatrix(matDD, dd->qubits()));
-
-  EXPECT_EQ(inputMatrix, outputMatrix);
-}
-
-TEST(DDPackageTest, DDFromTwoQubitAsymmetricalMatrix) {
-  const auto inputMatrix = CMat{
-      {SQRT2_2, SQRT2_2, 0, 0},
-      {-SQRT2_2, SQRT2_2, 0, 0},
-      {0, 0, SQRT2_2, -SQRT2_2},
-      {0, 0, SQRT2_2, SQRT2_2},
-  };
-
-  constexpr auto nrQubits = 2U;
-  const auto dd = value(Package::create(nrQubits));
-  const auto matDD = value(dd->makeDDFromMatrix(inputMatrix));
-  const auto outputMatrix = value(dd::getMatrix(matDD, dd->qubits()));
-
-  EXPECT_EQ(inputMatrix, outputMatrix);
-}
-
-TEST(DDPackageTest, DDFromThreeQubitMatrix) {
-  const auto inputMatrix = CMat{
-      {1, 0, 0, 0, 0, 0, 0, 0}, {0, 1, 0, 0, 0, 0, 0, 0},
-      {0, 0, 1, 0, 0, 0, 0, 0}, {0, 0, 0, 1, 0, 0, 0, 0},
-      {0, 0, 0, 0, 1, 0, 0, 0}, {0, 0, 0, 0, 0, 1, 0, 0},
-      {0, 0, 0, 0, 0, 0, 0, 1}, {0, 0, 0, 0, 0, 0, 1, 0},
-  };
-
-  constexpr auto nrQubits = 3U;
-  const auto dd = value(Package::create(nrQubits));
-  const auto matDD = value(dd->makeDDFromMatrix(inputMatrix));
-
-  const auto outputMatrix = value(dd::getMatrix(matDD, dd->qubits()));
-
-  EXPECT_EQ(inputMatrix, outputMatrix);
-}
-
-TEST(DDPackageTest, DDFromEmptyMatrix) {
-  const auto inputMatrix = CMat{};
-
-  constexpr auto nrQubits = 3U;
-  const auto dd = value(Package::create(nrQubits));
-  EXPECT_TRUE(value(dd->makeDDFromMatrix(inputMatrix)).isOneTerminal());
-}
-
-TEST(DDPackageTest, DDFromNonPowerOfTwoMatrix) {
-  auto const inputMatrix = CMat{{0, 1, 2}, {3, 4, 5}, {6, 7, 8}};
-
-  constexpr auto nrQubits = 3U;
-  const auto dd = value(Package::create(nrQubits));
-  EXPECT_EQ(errorCode([&] { return dd->makeDDFromMatrix(inputMatrix); }),
-            std::errc::invalid_argument);
-}
-
-TEST(DDPackageTest, DDFromNonSquareMatrix) {
-  const auto inputMatrix = CMat{{0, 1, 2, 3}, {4, 5, 6, 7}};
-
-  constexpr auto nrQubits = 3U;
-  const auto dd = value(Package::create(nrQubits));
-  EXPECT_EQ(errorCode([&] { return dd->makeDDFromMatrix(inputMatrix); }),
-            std::errc::invalid_argument);
-}
-
-TEST(DDPackageTest, DDFromSingleElementMatrix) {
-  const auto inputMatrix = CMat{{1}};
-
-  constexpr auto nrQubits = 1U;
-  const auto dd = value(Package::create(nrQubits));
-
-  EXPECT_TRUE(value(dd->makeDDFromMatrix(inputMatrix)).isOneTerminal());
-}
-
 // clang-format off
 constexpr TwoQubitGateMatrix CX_MAT{
     1, 0, 0, 0,
@@ -2049,6 +1945,38 @@ constexpr TwoQubitGateMatrix CZ_MAT{
     0, 0, 0, -1,
 };
 // clang-format on
+
+TEST(DDPackageTest, DenseMatrixRoundTrip) {
+  auto dd = value(Package::create(3));
+  const auto roundTrip = [&](size_t width,
+                             std::span<const std::complex<fp>> entries) {
+    const auto matrix = value(dd->makeDDFromMatrix(entries));
+    EXPECT_TRUE(std::ranges::equal(value(dd::getMatrixEntries(matrix, width)),
+                                   entries));
+  };
+  roundTrip(0, CVec{1.});
+  roundTrip(1, H_MAT);
+  roundTrip(2, CX_MAT);
+  // clang-format off
+  roundTrip(2, CVec{
+      SQRT2_2, SQRT2_2, 0., 0.,
+      -SQRT2_2, SQRT2_2, 0., 0.,
+      0., 0., SQRT2_2, -SQRT2_2,
+      0., 0., SQRT2_2, SQRT2_2,
+  });
+  // clang-format on
+  roundTrip(3, CCX_MAT);
+  EXPECT_TRUE(value(dd->makeDDFromMatrix(CVec{})).isOneTerminal());
+  EXPECT_TRUE(value(dd->makeDDFromMatrix(CVec{1.})).isOneTerminal());
+}
+
+TEST(DDPackageTest, RejectsInvalidMatrixEntryCounts) {
+  const auto dd = value(Package::create(3));
+  for (const size_t count : {2U, 3U, 5U, 8U, 9U}) {
+    EXPECT_EQ(errorCode([&] { return dd->makeDDFromMatrix(CVec(count)); }),
+              std::errc::invalid_argument);
+  }
+}
 
 TEST(DDPackageTest, TwoQubitControlledGateDDConstruction) {
   constexpr auto nrQubits = 5U;
@@ -2212,24 +2140,26 @@ TEST(DDPackageTest, ArithmeticAcrossSkippedMatrixLevels) {
   }
   for (const auto& left : operands) {
     for (const auto& right : operands) {
-      const auto a = value(dd::getMatrix(left, qubits));
-      const auto b = value(dd::getMatrix(right, qubits));
+      const auto a = value(dd::getMatrixEntries(left, qubits));
+      const auto b = value(dd::getMatrixEntries(right, qubits));
       for (const bool collect : {false, true}) {
         if (collect) {
           package.garbageCollect(true);
         }
-        const auto sum = value(dd::getMatrix(package.add(left, right), qubits));
+        const auto sum =
+            value(dd::getMatrixEntries(package.add(left, right), qubits));
         const auto product =
-            value(dd::getMatrix(package.multiply(left, right), qubits));
+            value(dd::getMatrixEntries(package.multiply(left, right), qubits));
         for (size_t row = 0; row < dimension; ++row) {
           for (size_t col = 0; col < dimension; ++col) {
             std::complex<fp> expected{};
             for (size_t inner = 0; inner < dimension; ++inner) {
-              expected += a[row][inner] * b[inner][col];
+              expected +=
+                  a[(row * dimension) + inner] * b[(inner * dimension) + col];
             }
-            EXPECT_NEAR(std::abs(product[row][col] - expected), 0., 1e-12);
-            EXPECT_NEAR(std::abs(sum[row][col] - a[row][col] - b[row][col]), 0.,
-                        1e-12);
+            const auto index = (row * dimension) + col;
+            EXPECT_NEAR(std::abs(product[index] - expected), 0., 1e-12);
+            EXPECT_NEAR(std::abs(sum[index] - a[index] - b[index]), 0., 1e-12);
           }
         }
       }
@@ -2243,10 +2173,10 @@ TEST(DDPackageTest, ArithmeticAcrossSkippedMatrixLevels) {
   EXPECT_EQ(package.add(zero, vEdge::zero()), zero);
   EXPECT_EQ(package.innerProduct(vEdge::zero(), zero), ComplexValue{0.});
   const auto vector = value(dd::getVector(package.multiply(x, zero)));
-  const auto matrix = value(dd::getMatrix(x, qubits));
+  const auto matrix = value(dd::getMatrixEntries(x, qubits));
   ASSERT_EQ(vector.size(), dimension);
   for (size_t row = 0; row < dimension; ++row) {
-    EXPECT_NEAR(std::abs(vector[row] - matrix[row][0]), 0., 1e-12);
+    EXPECT_NEAR(std::abs(vector[row] - matrix[row * dimension]), 0., 1e-12);
   }
   for (const auto& operand : operands) {
     package.decRef(operand);
@@ -2503,11 +2433,11 @@ TEST(DDPackageTest, VectorConjugate) {
 
 TEST(DDPackageTest, AdjointTransposesComplexBlocks) {
   auto dd = value(Package::create(1));
-  const CMat matrix{{0., {0., 2.}}, {-1., 0.}};
+  const CVec matrix{0., {0., 2.}, -1., 0.};
   const auto input = value(dd->makeDDFromMatrix(matrix));
   const auto adjoint = dd->conjugateTranspose(input);
-  const CMat expected{{0., -1.}, {{0., -2.}, 0.}};
-  EXPECT_EQ(value(getMatrix(adjoint, 1)), expected);
+  const CVec expected{0., -1., {0., -2.}, 0.};
+  EXPECT_EQ(value(getMatrixEntries(adjoint, 1)), expected);
 }
 
 TEST(DDPackageTest, WideHadamardMatricesPreserveRootScale) {
@@ -2594,14 +2524,15 @@ TEST(DDPackageTest, PreciseMatricesPreserveSmallWeightsLocally) {
   auto precise = value(Package::create(1, {.exactMatrixWeights = true}));
   const auto tiny = ComplexNumbers::tolerance() / 8.;
   const auto matrix = [tiny](const fp weight) {
-    return CMat{{1., weight * tiny}, {0., 1.}};
+    return CVec{1., weight * tiny, 0., 1.};
   };
   const auto operand = value(precise->makeDDFromMatrix(matrix(1.)));
-  EXPECT_EQ(value(getMatrix(operand, 1)), matrix(1.));
-  EXPECT_EQ(value(getMatrix(precise->multiply(operand, operand), 1)),
+  EXPECT_EQ(value(getMatrixEntries(operand, 1)), matrix(1.));
+  EXPECT_EQ(value(getMatrixEntries(precise->multiply(operand, operand), 1)),
             matrix(2.));
-  EXPECT_EQ(value(getMatrix(value(ordinary->makeDDFromMatrix(matrix(1.))), 1)),
-            matrix(0.));
+  EXPECT_EQ(
+      value(getMatrixEntries(value(ordinary->makeDDFromMatrix(matrix(1.))), 1)),
+      matrix(0.));
 
   const std::array scalar{std::complex<fp>{1. - tiny, tiny}};
   EXPECT_EQ(ComplexValue{value(precise->makeGateDD(scalar, {})).w},

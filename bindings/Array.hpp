@@ -16,6 +16,7 @@
 #include "nanobind/ndarray.h"
 
 #include <cstddef>
+#include <initializer_list>
 #include <memory>
 #include <span>
 #include <stdexcept>
@@ -29,22 +30,23 @@ template <class T>
 using Array =
     nb::ndarray<nb::numpy, T, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
 
-/// Expose `size` elements at `data` as a NumPy array that owns `storage`.
-template <class T, class Storage>
-Array<T> ownedArray(Storage storage, void* const data, const size_t size) {
+/// Expose `data` as a NumPy array that owns `storage`.
+template <class Result, class Storage>
+Result ownedArray(Storage storage, void* const data,
+                  std::initializer_list<size_t> shape) {
   auto owned = std::make_unique<Storage>(std::move(storage));
   const nb::capsule owner(owned.get(), [](void* ptr) noexcept {
     delete static_cast<Storage*>(ptr);
   });
   [[maybe_unused]] const auto* const released = owned.release();
-  return {data, {size}, owner};
+  return {data, shape, owner};
 }
 
 /// Transfer a native vector into a one-dimensional NumPy array.
 template <class T> Array<T> ownedArray(std::vector<T>&& values) {
   auto* const data = values.data();
   const auto size = values.size();
-  return ownedArray<T>(std::move(values), data, size);
+  return ownedArray<Array<T>>(std::move(values), data, {size});
 }
 
 /// Read a job result of `double` or `std::complex<double>` elements into a new
@@ -76,7 +78,7 @@ Array<T> readResultArray(const Job& job, const Result result,
         result, std::as_writable_bytes(std::span(data, count * components)),
         programIndex));
   }
-  return ownedArray<T>(std::move(storage), data, count);
+  return ownedArray<Array<T>>(std::move(storage), data, {count});
 }
 
 } // namespace mqt::bindings

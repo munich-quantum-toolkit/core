@@ -337,17 +337,20 @@ Package::makeControlledGateDD(const std::span<const std::complex<fp>> matrix,
   return buildGateDD(*this, matrix, targets, controls);
 }
 
-Expected<mEdge> Package::makeDDFromMatrix(const CMat& matrix) {
-  if (std::ranges::any_of(matrix, [&matrix](const auto& row) {
-        return row.size() != matrix.size();
-      })) {
-    return createStringError(std::make_error_code(std::errc::invalid_argument),
-                             "Matrix must be square.");
+Expected<mEdge>
+Package::makeDDFromMatrix(const std::span<const std::complex<fp>> entries) {
+  if (entries.empty()) {
+    return mEdge::one();
   }
-  return makeDDFromMatrix(matrix.size(),
-                          [&matrix](const size_t row, const size_t col) {
-                            return matrix[row][col];
-                          });
+  const auto bits = static_cast<unsigned>(std::countr_zero(entries.size()));
+  if (!std::has_single_bit(entries.size()) || bits % 2U != 0) {
+    return createStringError(std::make_error_code(std::errc::invalid_argument),
+                             "Matrix entry count must be a power of four.");
+  }
+  const size_t dim = size_t{1} << (bits / 2U);
+  return makeDDFromMatrix(dim, [entries, dim](size_t row, size_t col) {
+    return entries[(row * dim) + col];
+  });
 }
 
 void Package::invalidateComputeTables(const bool vectors, const bool matrices) {
