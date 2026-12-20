@@ -1902,9 +1902,6 @@ class CompiledProgram:
     def result_width(self) -> int | None:
         """Logical bit width, or None for non-bit outputs."""
 
-    def _validate_environment(self, environment: TargetEnvironment) -> None:
-        """Check every program before submitting any format group in a batch."""
-
     @property
     def result_layout(self) -> ResultLayout | None:
         """Logical output reconstruction, or None for an identity layout."""

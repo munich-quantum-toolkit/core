@@ -28,6 +28,7 @@ from test_mock_backend import MEASURE, MockQDMIDevice, Op, X
 from mqt.core.mlir import (
     CompilationOptions,
     CompiledProgram,
+    PayloadSpecification,
     TargetEnvironment,
     compile_program,
     serialize_program,
@@ -684,19 +685,24 @@ def test_compile_retains_source_header(recording_backend: RecordingBackend, *, s
     }
 
 
-def test_compiled_environment_preflight(recording_backend: RecordingBackend) -> None:
+def test_compiled_environment_preflight(monkeypatch: pytest.MonkeyPatch) -> None:
     """Accept equivalent snapshots and reject incompatible batches before dispatch."""
-    backend, jobs, _ = recording_backend
+    backend = QDMIBackend(open_ddsim_device(2))
     circuit = QuantumCircuit(1, 1)
     circuit.measure(0, 0)
-    equivalent = serialize_program(circuit, target=TargetEnvironment.from_device(backend.device))
-    backend.run(equivalent, shots=1)
-    assert len(jobs) == 1
-    other = QDMIBackend(cast("Device", MockQDMIDevice(sites=[0], operations=[MEASURE, X])))
-    incompatible = serialize_program(circuit, target=TargetEnvironment.from_device(other.device))
-    with pytest.raises(ValueError, match=r"incompatible.*ordered site"):
-        backend.run([equivalent, incompatible], shots=1)
-    assert len(jobs) == 1
+    snapshot = TargetEnvironment.from_device(backend.device)
+    equivalent = serialize_program(circuit, target=snapshot)
+    assert backend.run(equivalent, shots=1).result().get_counts() == {"0": 1}
+
+    incompatible = serialize_program(circuit, target=TargetEnvironment.from_device(open_ddsim_device(1)))
+    qpy = TargetEnvironment(snapshot.target, PayloadSpecification.from_program_format(ProgramFormat.QPY))
+    unsupported = serialize_program(circuit, target=qpy)
+    submit = MagicMock(side_effect=AssertionError("submitted before checking the complete batch"))
+    monkeypatch.setattr("mqt.core.mlir._qdmi.Context.try_submit", submit)
+    for program, reason in [(incompatible, "incompatible.*ordered site"), (unsupported, "does not support")]:
+        with pytest.raises(ValueError, match=reason):
+            backend.run([equivalent, program], shots=1)
+    submit.assert_not_called()
 
 
 @pytest.mark.parametrize("width", [0, 3])
@@ -729,25 +735,6 @@ def test_compiled_alternative_format_runs_on_ddsim(monkeypatch: pytest.MonkeyPat
         TargetEnvironment, "from_device", MagicMock(side_effect=AssertionError("submission requested calibration"))
     )
     assert backend.run([default, artifact], shots=4).result().get_counts() == [{"1": 4}, {"1": 4}]
-
-
-def test_compiled_unsupported_format_preflight(
-    recording_backend: RecordingBackend, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """An unsupported later artifact cannot dispatch an earlier valid one."""
-    backend, jobs, _ = recording_backend
-    circuit = QuantumCircuit(1, 1)
-    circuit.measure(0, 0)
-    valid = backend.compile(circuit)
-    assert isinstance(valid, CompiledProgram)
-    alternative = serialize_program(
-        circuit,
-        target=TargetEnvironment.from_device(backend.device, program_format=ProgramFormat.QASM2),
-    )
-    monkeypatch.setattr(backend.device, "supported_program_formats", lambda: [ProgramFormat.QASM3])
-    with pytest.raises(ValueError, match="does not support"):
-        backend.run([valid, alternative], shots=4)
-    assert not jobs
 
 
 def test_mixed_batch_parameter_bindings(recording_backend: RecordingBackend) -> None:
