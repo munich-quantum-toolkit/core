@@ -85,9 +85,19 @@ applying X to that control changes the output.
 Bind parameters for branches or other control flow. Computing angles from an
 induction variable is outside the supported angle arithmetic.
 
-ZX uses one worker and reports no numerical distance. Leave the tolerance at its
-default or set it to zero. A custom positive tolerance gives `Unsupported`. Each
-side has its own step and call-depth limits. Each executed block entry and
+ZX runs on the calling thread and reports no numerical distance. Leave the
+tolerance at its default or set it to zero. A custom positive tolerance gives
+`Unsupported`. For an unsupported or inconclusive result, check the optional
+`diagnostic` field. Compilation errors also include this explanation when
+available.
+
+For example, [angle conversion](Conversions.md#qco-to-zx) reports an unresolved
+denominator for `rz(theta / 2)`. For a check over all real parameters, you can
+rewrite both programs using the same input $t$ with $\theta = 2t$. Then
+`rz(theta / 2)` becomes `rz(t)` and `rz(theta)` becomes `rz(2 * t)`. Apply the
+substitution to every use of $\theta$, including global phases.
+
+Each side has its own step and call-depth limits. Each executed block entry and
 non-terminator operation costs one step, including calls and loop iterations.
 The miter, trace, parameter assignments and workspace checks share a limit of
 100,000 units. Each rewrite, residual assignment and parameter coefficient added

@@ -85,15 +85,39 @@ def test_verify_symbolic_programs() -> None:
     assert result.verdict == VerificationVerdict.EQUIVALENT
     assert result.distance is None
     assert result.counterexample is None
+    with pytest.raises(RuntimeError, match="default or zero tolerance"):
+        compile_program(
+            source + "rx(theta) q;",
+            output=OutputFormat.QCO_OPTIMIZED,
+            options=CompilationOptions(verify=True, verification_tolerance=1e-8),
+        )
+
     other = source + "rz(theta) q;"
-    assert before.verify(other, max_zx_rewrites=0).verdict == VerificationVerdict.INCONCLUSIVE
+    for limited, reason in [
+        (before.verify(other, max_zx_rewrites=0), "rewrite budget"),
+        (before.verify(other, max_steps=1), "step limit"),
+        (before.verify(other, max_call_depth=0), "call-depth limit"),
+        (before.verify(other, max_qubits=0), "qubit limit"),
+    ]:
+        assert limited.verdict == VerificationVerdict.INCONCLUSIVE
+        assert limited.diagnostic is not None
+        assert reason in limited.diagnostic
     with pytest.raises(ValueError, match="options"):
         before.verify(after, max_zx_rewrites=-1)
     phase = source + "h q; p(theta) q; h q;"
     assert (
         verify(before, phase, method=VerificationMethod.ZX).verdict == VerificationVerdict.EQUIVALENT_UP_TO_GLOBAL_PHASE
     )
-    assert before.verify(phase.replace("theta", "other")).verdict == VerificationVerdict.UNSUPPORTED
+    for unsupported, reason in [
+        (phase.replace("theta", "other"), "parameter"),
+        (source + "rx(theta / 2) q;", "denominator 2"),
+        (source + "rx(theta / 3) q;", "division by a literal 2 or 4"),
+        (source + "rx(0.25 * theta) q;", "literal scale of ±0.5"),
+    ]:
+        rejected = before.verify(unsupported)
+        assert rejected.verdict == VerificationVerdict.UNSUPPORTED
+        assert rejected.diagnostic is not None
+        assert reason in rejected.diagnostic
 
 
 def test_verify_literal_precision() -> None:

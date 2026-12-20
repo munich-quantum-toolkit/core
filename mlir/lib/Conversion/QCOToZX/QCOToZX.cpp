@@ -130,7 +130,10 @@ static LogicalResult lowerAngle(Operation& op, Builder& builder,
       }
     }
     if (!scale || (divide && *scale != 2 && *scale != 4)) {
-      return op.emitError("unsupported angle scale");
+      return op.emitOpError(
+          divide ? "ZX requires division by a literal 2 or 4"
+                 : "ZX requires a literal scale of ±0.5 or an integer in "
+                   "the signed 64-bit range");
     }
     angle = angles.lookup(input);
     if (divide || std::abs(*scale) == 0.5) {
@@ -532,7 +535,9 @@ struct Circuit {
       const auto angle = angles.lookup(parameter);
       if (angle.denominator != 1 &&
           (!isa<qco::GPhaseOp>(op) || angle.denominator != 2)) {
-        return op.emitError("expected a gate angle modulo 4π");
+        return op.emitOpError("ZX requires a gate angle modulo 4π, "
+                              "but the angle still has denominator ")
+               << angle.denominator;
       }
       params.push_back(angle.numerator);
     }
@@ -696,7 +701,7 @@ struct Circuit {
       return apply ? standard(gate, control, inverse) : success();
     }
     if (depth >= budget.limits.maxCallDepth) {
-      return interrupt(&op);
+      return interrupt(&op, "ZX expansion exceeded the call-depth limit");
     }
     // A validated single controlled Pauli has no classical side effects.
     // Avoid materializing inactive controls initialized to zero.
@@ -813,9 +818,13 @@ struct Circuit {
     return success();
   }
 
-  LogicalResult interrupt(Operation* op) {
+  LogicalResult
+  interrupt(Operation* op,
+            StringRef reason = "ZX expansion exceeded the step limit") {
     budget.interrupted = true;
-    return op->emitError("ZX circuit expansion interrupted");
+    return op->emitError(budget.limits.stop.stop_requested()
+                             ? "ZX expansion cancelled"
+                             : reason);
   }
 
   static bool supported(Type type) {
@@ -846,7 +855,7 @@ struct Circuit {
           "expected a nonrecursive call with qubits, registers and f64 angles");
     }
     if (calls.size() >= budget.limits.maxCallDepth) {
-      return interrupt(op);
+      return interrupt(op, "ZX expansion exceeded the call-depth limit");
     }
     bind(op.getArgOperands(), callee.getArguments());
     calls.push_back(callee);

@@ -86,11 +86,16 @@ LogicalResult verifyCompilation(ModuleOp source, ModuleOp result,
     return emitError(input.getLoc(),
                      "compilation verification failed: not equivalent");
   case Verdict::Unsupported:
-    return emitError(input.getLoc(),
-                     "compilation verification failed: unsupported program");
-  case Verdict::Inconclusive:
-    return emitError(input.getLoc(),
-                     "compilation verification failed: inconclusive");
+  case Verdict::Inconclusive: {
+    auto error = emitError(input.getLoc(), "compilation verification failed: ");
+    error << (comparison->verdict == Verdict::Unsupported
+                  ? "unsupported program"
+                  : "inconclusive");
+    if (comparison->diagnostic) {
+      error.attachNote() << *comparison->diagnostic;
+    }
+    return failure();
+  }
   }
   llvm_unreachable("unknown verification verdict");
 }
