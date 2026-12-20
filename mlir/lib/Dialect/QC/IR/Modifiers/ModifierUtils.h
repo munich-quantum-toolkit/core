@@ -10,6 +10,7 @@
 
 #pragma once
 
+#include "mqt/Dialect/MQT/Utils/Parameters.h"
 #include "mqt/Dialect/QC/IR/QCInterfaces.h"
 #include "mqt/Dialect/QC/IR/QCOps.h"
 
@@ -33,31 +34,9 @@ namespace qc::detail {
 [[nodiscard]] LogicalResult verifyModifierBody(Operation* modifierOp,
                                                Block& body);
 
-/// Return the positions of modifier qubits used by @p body.
-[[nodiscard]] SmallVector<size_t> getUsedQubitIndices(Block& body);
-
-/// Rebuild a modifier with only the qubits used by its body.
-///
-/// @param modifierOp The modifier to replace.
-/// @param body The modifier body.
-/// @param qubits The modifier qubits corresponding to the body arguments.
-/// @param rebuild A callback that creates the narrowed modifier.
-/// @param rewriter The rewriter used to replace the modifier.
-[[nodiscard]] LogicalResult
-dropUnusedQubits(Operation* modifierOp, Block& body, ValueRange qubits,
-                 function_ref<void(ValueRange, ArrayRef<size_t>)> rebuild,
-                 RewriterBase& rewriter);
-
-/// Inline @p body into the modifier currently being built, dropping the
-/// qubits that the body does not use.
-///
-/// The block arguments of unused qubits have no uses, so they are
-/// replaced with the corresponding qubit of the original modifier.
-void inlineNarrowedBody(Block& body, ValueRange qubits, ArrayRef<size_t> used,
-                        ValueRange args, RewriterBase& rewriter);
-
 /// The QC operations and accessors that the shared modifier patterns use.
 struct PatternOps {
+  using CtrlOp = qc::CtrlOp;
   using PowOp = qc::PowOp;
   using InvOp = qc::InvOp;
   using UnitaryOpInterface = qc::UnitaryOpInterface;
@@ -103,10 +82,25 @@ struct PatternOps {
     return op.getQubits();
   }
 
+  static CtrlOp
+  createCtrl(OpBuilder& builder, Location loc, ValueRange controls,
+             ValueRange targets,
+             function_ref<SmallVector<Value>(ValueRange)> bodyBuilder) {
+    return CtrlOp::create(
+        builder, loc, controls, targets,
+        [&](ValueRange args) { std::ignore = bodyBuilder(args); });
+  }
+
+  static void replacePermutedModifier(UnitaryOpInterface original,
+                                      UnitaryOpInterface /*replacement*/,
+                                      RewriterBase& rewriter) {
+    rewriter.eraseOp(original);
+  }
+
   /// Create a power modifier with the body that @p bodyBuilder builds.
   static PowOp
   createPow(OpBuilder& builder, Location loc, ValueRange qubits,
-            double exponent,
+            const mqt::FloatParameter& exponent,
             function_ref<SmallVector<Value>(ValueRange)> bodyBuilder) {
     return PowOp::create(builder, loc, exponent, qubits, [&](ValueRange args) {
       std::ignore = bodyBuilder(args);

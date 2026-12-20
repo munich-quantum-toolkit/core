@@ -17,6 +17,7 @@
 #include "mqt/Dialect/MQT/Utils/Parameters.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/IR/Block.h"
 #include "mlir/IR/Operation.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/Value.h"
@@ -32,6 +33,8 @@
 #include "llvm/Support/ErrorHandling.h"
 
 #include <cmath>
+#include <concepts>
+#include <cstddef>
 #include <numbers>
 #include <optional>
 
@@ -41,6 +44,123 @@
 // operations have no results, so replacing a QC operation erases it.
 
 namespace mlir::mqt {
+
+/// Rebuild a modifier with new targets, retaining its controls or exponent.
+template <typename Ops, typename ModifierOp>
+ModifierOp rebuildModifier(ModifierOp op, ValueRange targets,
+                           function_ref<SmallVector<Value>(ValueRange)> body,
+                           PatternRewriter& rewriter) {
+  if constexpr (std::same_as<ModifierOp, typename Ops::CtrlOp>) {
+    return Ops::createCtrl(rewriter, op.getLoc(),
+                           Ops::getQubits(op).take_front(op.getNumControls()),
+                           targets, body);
+  } else if constexpr (std::same_as<ModifierOp, typename Ops::PowOp>) {
+    return Ops::createPow(rewriter, op.getLoc(), targets, op.getExponent(),
+                          body);
+  } else {
+    return Ops::createInv(rewriter, op.getLoc(), targets, body);
+  }
+}
+
+/// Move a sole control outside an inverse or power, preserving wire order.
+template <typename Ops, typename ModifierOp>
+struct MoveCtrlOutside final : OpRewritePattern<ModifierOp> {
+  using OpRewritePattern<ModifierOp>::OpRewritePattern;
+
+  LogicalResult matchAndRewrite(ModifierOp op,
+                                PatternRewriter& rewriter) const override {
+    auto inner =
+        getSoleBodyUnitary<typename Ops::UnitaryOpInterface>(*op.getBody());
+    if (!inner) {
+      return failure();
+    }
+    auto ctrl = dyn_cast<typename Ops::CtrlOp>(inner.getOperation());
+    if (!ctrl) {
+      return failure();
+    }
+    // A QCO replacement must provide every output of the outer modifier.
+    if (op->getNumResults() != 0 && ctrl.getNumQubits() != op.getNumQubits()) {
+      return failure();
+    }
+
+    auto qubits = Ops::getQubits(op);
+    auto inputs = llvm::map_to_vector(Ops::getQubits(ctrl), [&](Value arg) {
+      return getValueFromBlockArgument(arg, qubits);
+    });
+    const auto count = ctrl.getNumControls();
+    hoistSupportingOpsBefore(*op.getBody(), ctrl, op, rewriter);
+    auto replacement = Ops::createCtrl(
+        rewriter, op.getLoc(), ValueRange(inputs).take_front(count),
+        ValueRange(inputs).drop_front(count),
+        [&](ValueRange targets) -> SmallVector<Value> {
+          return rebuildModifier<Ops>(
+                     op, targets,
+                     [&](ValueRange args) {
+                       return inlineBodyReturningYields(*ctrl.getBody(), args,
+                                                        rewriter);
+                     },
+                     rewriter)
+              ->getResults();
+        });
+    Ops::replacePermutedModifier(op, replacement, rewriter);
+    return success();
+  }
+};
+
+/// Drop untouched targets. QCO threads them through its yield and results.
+template <typename Ops, typename ModifierOp>
+struct DropUnusedTargets final : OpRewritePattern<ModifierOp> {
+  using OpRewritePattern<ModifierOp>::OpRewritePattern;
+
+  LogicalResult matchAndRewrite(ModifierOp op,
+                                PatternRewriter& rewriter) const override {
+    auto& body = *op.getBody();
+    auto yields = body.getTerminator()->getOperands();
+    SmallVector<size_t> used;
+    for (auto [index, arg] : llvm::enumerate(body.getArguments())) {
+      if (yields.empty() ? !arg.use_empty() : yields[index] != arg) {
+        used.push_back(index);
+      }
+    }
+    if (used.size() == op.getNumTargets()) {
+      return failure();
+    }
+
+    auto inputs = Ops::getQubits(op);
+    const auto numControls = op.getNumControls();
+    auto targets = inputs.drop_front(numControls);
+    const auto narrowed =
+        llvm::map_to_vector(used, [&](size_t i) { return targets[i]; });
+    auto replacement = rebuildModifier<Ops>(
+        op, narrowed,
+        [&](ValueRange args) -> SmallVector<Value> {
+          SmallVector<Value> replacements(targets);
+          for (auto [index, arg] : llvm::zip_equal(used, args)) {
+            replacements[index] = arg;
+          }
+          auto values = inlineBodyReturningYields(body, replacements, rewriter);
+          if (values.empty()) {
+            return {};
+          }
+          return llvm::map_to_vector(used, [&](size_t i) { return values[i]; });
+        },
+        rewriter);
+
+    if (op->getNumResults() == 0) {
+      rewriter.eraseOp(op);
+      return success();
+    }
+    auto outputs = replacement->getResults();
+    SmallVector<Value> results(outputs.take_front(numControls));
+    llvm::append_range(results, targets);
+    for (auto [index, output] :
+         llvm::zip_equal(used, outputs.drop_front(numControls))) {
+      results[numControls + index] = output;
+    }
+    rewriter.replaceOp(op, results);
+    return success();
+  }
+};
 
 /// Erase a zero power or inline a unit power of any body. For a single
 /// named gate, use its exact period when known and apply these folds.
