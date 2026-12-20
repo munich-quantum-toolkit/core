@@ -15,6 +15,7 @@
 #include "mqt/Dialect/MQT/Utils/GatePowering.h"
 #include "mqt/Dialect/MQT/Utils/Modifiers.h"
 #include "mqt/Dialect/MQT/Utils/Parameters.h"
+#include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/Utils/Matrix.h"
@@ -163,9 +164,7 @@ inline bool checkDeadGate(Operation* op) {
 getQubitValues(ValueRange values, bool includeTensors = false) {
   return llvm::filter_to_vector(values, [includeTensors](Value value) {
     auto type = value.getType();
-    auto tensor = dyn_cast<RankedTensorType>(type);
-    return isa<QubitType>(type) || (includeTensors && tensor &&
-                                    isa<QubitType>(tensor.getElementType()));
+    return includeTensors ? isQubitOrTensor(type) : isa<QubitType>(type);
   });
 }
 

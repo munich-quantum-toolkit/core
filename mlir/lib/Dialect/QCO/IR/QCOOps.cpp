@@ -42,15 +42,6 @@ LogicalResult DelayOp::verify() {
   return mqt::verifyDelayDuration(*this, getDuration(), getUnit());
 }
 
-static bool isQCOLinearType(Type type) {
-  if (isa<QubitType>(type)) {
-    return true;
-  }
-  const auto tensorType = dyn_cast<RankedTensorType>(type);
-  return tensorType && tensorType.getRank() == 1 &&
-         isa<QubitType>(tensorType.getElementType());
-}
-
 //===----------------------------------------------------------------------===//
 // Custom Parsers
 //===----------------------------------------------------------------------===//
@@ -107,7 +98,9 @@ static ParseResult parseBranch(OpAsmParser& parser, OperationState& result,
   }
 
   auto types = ArrayRef(result.types).take_back(count);
-  if (first && !llvm::all_of(types, isQCOLinearType)) {
+  if (first && !llvm::all_of(types, [](Type type) {
+        return isa<QubitType>(type) || isQubitTensor(type, 1);
+      })) {
     return parser.emitError(
         loc,
         "assigned arguments must correspond to trailing linear result types");

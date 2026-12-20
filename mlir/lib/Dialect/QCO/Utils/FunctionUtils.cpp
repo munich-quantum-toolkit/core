@@ -82,9 +82,7 @@ Value RegisterLengths::length(OpBuilder& rewriter, Value value, Location loc,
 SmallVector<unsigned> mlir::qco::getQuantumArgumentIndices(TypeRange types) {
   SmallVector<unsigned> arguments;
   for (auto [index, type] : llvm::enumerate(types)) {
-    auto tensor = dyn_cast<RankedTensorType>(type);
-    if (isa<QubitType>(type) ||
-        (tensor && isa<QubitType>(tensor.getElementType()))) {
+    if (isQubitOrTensor(type)) {
       arguments.emplace_back(index);
     }
   }
@@ -124,7 +122,7 @@ FailureOr<unsigned> mlir::qco::traceQubitArgument(Block& block, Value value) {
   while (true) {
     if (auto argument = dyn_cast<BlockArgument>(value)) {
       if (argument.getOwner() == &block &&
-          !getQuantumArgumentIndices(TypeRange{argument.getType()}).empty()) {
+          isQubitOrTensor(argument.getType())) {
         return argument.getArgNumber();
       }
       return failure();

@@ -41,7 +41,6 @@
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/Twine.h"
-#include "llvm/ADT/TypeSwitch.h"
 #include "llvm/Support/Debug.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/raw_ostream.h"
@@ -60,11 +59,6 @@ namespace mlir::qco {
 QCOProgramBuilder::QCOProgramBuilder(MLIRContext* context)
     : ProgramBuilder(context, "<qco-program-builder>") {
   context->loadDialect<QCODialect, qtensor::QTensorDialect>();
-}
-
-static bool isQubitTensor(Type type) {
-  auto tensor = dyn_cast<RankedTensorType>(type);
-  return tensor && isa<QubitType>(tensor.getElementType());
 }
 
 func::FuncOp QCOProgramBuilder::createFunction(
@@ -434,17 +428,8 @@ void QCOProgramBuilder::updateQubitValueTracking(ValueRange oldValues,
 }
 
 void QCOProgramBuilder::checkQubitType(ValueRange values) {
-  for (Type type : values.getTypes()) {
-    auto isQubitType = TypeSwitch<Type, bool>(type)
-                           .Case([](QubitType) { return true; })
-                           .Case([](RankedTensorType t) {
-                             return isa<QubitType>(t.getElementType());
-                           })
-                           .Default([](Type) { return false; });
-
-    if (!isQubitType) {
-      llvm::reportFatalUsageError("Elements must be qubit values");
-    }
+  if (!llvm::all_of(values.getTypes(), isQubitOrTensor)) {
+    llvm::reportFatalUsageError("Elements must be qubit values");
   }
 }
 

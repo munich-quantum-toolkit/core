@@ -39,6 +39,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
+#include <utility>
 
 using namespace mlir;
 using namespace mlir::qco;
@@ -51,8 +52,7 @@ ArrayRef<Value> TensorLifetimeAnalysis::getContinuations(OpOperand& use) {
   if (inserted) {
     next.resize(stride * op->getNumOperands());
     const auto isTensor = [](Value value) {
-      auto type = dyn_cast<RankedTensorType>(value.getType());
-      return type && isa<qco::QubitType>(type.getElementType());
+      return isQubitTensor(value.getType());
     };
     if (auto call = dyn_cast<func::CallOp>(op)) {
       auto arguments = getQuantumArgumentIndices(call.getOperandTypes());
@@ -332,8 +332,8 @@ analyzeWires(Operation* root, DenseMap<Value, Value>& origins,
       auto arguments = getQuantumArgumentIndices(call.getOperandTypes());
       const bool complete =
           successors == nullptr ||
-          getQuantumArgumentIndices(call.getResultTypes()).size() ==
-              arguments.size();
+          std::cmp_equal(llvm::count_if(call.getResultTypes(), isQubitOrTensor),
+                         arguments.size());
       if (call.getNumResults() >= arguments.size()) {
         for (auto [argument, result] : llvm::zip_equal(
                  arguments, call.getResults().take_back(arguments.size()))) {
@@ -505,7 +505,7 @@ LogicalResult mlir::qco::verifyLinearity(Operation* root,
     if (!needsWireChecks) {
       if (auto function = dyn_cast<func::FuncOp>(op)) {
         needsWireChecks =
-            !getQuantumArgumentIndices(function.getArgumentTypes()).empty();
+            llvm::any_of(function.getArgumentTypes(), isQubitOrTensor);
       } else {
         needsWireChecks = isa<qtensor::ExtractOp, qtensor::InsertOp,
                               qtensor::SplitOp, qtensor::JoinOp>(op) ||

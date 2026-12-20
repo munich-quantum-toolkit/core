@@ -368,12 +368,6 @@ struct SamplingPlan {
 };
 } // namespace
 
-[[nodiscard]] static bool isQTensorType(Type type) {
-  const auto tensorType = dyn_cast<RankedTensorType>(type);
-  return tensorType && tensorType.getRank() == 1 &&
-         isa<QubitType>(tensorType.getElementType());
-}
-
 static FailureOr<double>
 resolveDouble(Value value, const ClassicalEnv& classical, Operation* op) {
   if (const auto floating =
@@ -601,7 +595,7 @@ static LogicalResult validateReturn(func::ReturnOp returnOp,
                                     const TensorMap& tensors) {
   dd::Qubit expected = 0;
   for (Value value : returnOp.getOperands()) {
-    if (isQTensorType(value.getType())) {
+    if (isQubitTensor(value.getType(), 1)) {
       const auto slots = tensors.lookup(value);
       if (!slots) {
         return returnOp.emitError()
@@ -671,7 +665,7 @@ applyArgumentBindings(func::FuncOp func,
           "expected a binding attribute from the function context");
     }
     const Type type = argument.getType();
-    if (isQTensorType(type)) {
+    if (isQubitTensor(type, 1)) {
       const auto extent = dyn_cast<IntegerAttr>(attr);
       if (cast<RankedTensorType>(type).isDynamicDim(0) && extent &&
           isa<IndexType>(extent.getType())) {
@@ -1605,7 +1599,7 @@ static LogicalResult bindValuePairs(ValueRange sources, ValueRange dests,
                << "qubit SSA value is not mapped for QCO DD construction";
       }
       values.emplace_back(*q);
-    } else if (isQTensorType(dest.getType())) {
+    } else if (isQubitTensor(dest.getType(), 1)) {
       const auto slots = walk.tensors->lookup(src);
       if (!slots) {
         return op->emitError()
@@ -1643,7 +1637,7 @@ static LogicalResult bindValuePairs(ValueRange sources, ValueRange dests,
   for (auto [value, dest] : llvm::zip_equal(values, dests)) {
     if (isa<QubitType>(dest.getType())) {
       walk.qubits->bind(dest, std::get<dd::Qubit>(value));
-    } else if (isQTensorType(dest.getType())) {
+    } else if (isQubitTensor(dest.getType(), 1)) {
       walk.tensors->bind(dest, std::get<TensorState>(value));
     } else if (isa<cbit::RegisterType>(dest.getType())) {
       walk.classical->registers[dest] =
@@ -2318,7 +2312,7 @@ prepare(func::FuncOp func, dd::Package* dd,
         }
         recordOrigin(arg);
         qubits.bind(arg, static_cast<dd::Qubit>(next++));
-      } else if (isQTensorType(arg.getType())) {
+      } else if (isQubitTensor(arg.getType(), 1)) {
         const auto type = cast<RankedTensorType>(arg.getType());
         int64_t size = type.getDimSize(0);
         if (type.isDynamicDim(0)) {
@@ -2350,7 +2344,7 @@ prepare(func::FuncOp func, dd::Package* dd,
     qubits.numQubits = next;
   } else if (visit != nullptr &&
              llvm::any_of(func.getArgumentTypes(), [](Type type) {
-               return isa<QubitType>(type) || isQTensorType(type);
+               return isa<QubitType>(type) || isQubitTensor(type, 1);
              })) {
     return func.emitError("cannot mix static roots and quantum arguments");
   }
@@ -2546,7 +2540,7 @@ FailureOr<DDWireLayout> resolveDDWireLayout(func::FuncOp func,
   // including the slots of dynamically sized tensor arguments.
   size_t arguments = 0;
   for (Type type : func.getArgumentTypes()) {
-    if (isa<QubitType>(type) || isQTensorType(type)) {
+    if (isa<QubitType>(type) || isQubitTensor(type, 1)) {
       ++arguments;
     } else if (!isSupportedClassicalType(type)) {
       return func.emitError("unsupported DD wire interface argument");
@@ -2889,7 +2883,7 @@ getSamplingPlan(func::FuncOp func, bool statevectorAnalysis = false) {
               ? 1U
               : cast<cbit::RegisterType>(value.getType()).getWidth();
     } else if (!statevectorAnalysis && !isa<QubitType>(value.getType()) &&
-               !isQTensorType(value.getType())) {
+               !isQubitTensor(value.getType(), 1)) {
       return returnOp.emitError()
              << "QCO DD sampling supports only CBit registers and Boolean "
                 "classical outputs";
