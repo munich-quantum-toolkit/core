@@ -9,6 +9,7 @@
  */
 
 #include "mqt/Dialect/MQT/Transforms/GlobalPhaseNormalization.h"
+#include "mqt/Dialect/MQT/Transforms/Passes.h"
 #include "mqt/Dialect/MQT/Utils/Modifiers.h"
 #include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
@@ -219,10 +220,8 @@ protected:
 
     // Apply patterns in an iterative and greedy manner. Structured regions
     // keep one block; region DCE would only walk the IR.
-    if (failed(applyPatternsGreedily(
-            op, std::move(patterns),
-            GreedyRewriteConfig{}.setRegionSimplificationLevel(
-                GreedySimplifyRegionLevel::Disabled))) ||
+    if (failed(applyPatternsGreedily(op, std::move(patterns),
+                                     mqt::localRewriteConfig())) ||
         failed(mlir::mqt::normalizeGlobalPhases(op))) {
       signalPassFailure();
     }

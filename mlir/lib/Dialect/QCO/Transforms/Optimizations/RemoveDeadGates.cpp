@@ -8,6 +8,7 @@
  * Licensed under the MIT License
  */
 
+#include "mqt/Dialect/MQT/Transforms/Passes.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/QCOUtils.h"
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
@@ -53,11 +54,8 @@ protected:
     RewritePatternSet patterns(&getContext());
     patterns.add<RemoveDeadGatesBeforeSink, RemoveDeadGatesBeforeReset>(
         &getContext());
-    // Structured regions keep one block; region DCE would only walk the IR.
-    if (failed(applyPatternsGreedily(
-            getOperation(), std::move(patterns),
-            GreedyRewriteConfig{}.setRegionSimplificationLevel(
-                GreedySimplifyRegionLevel::Disabled)))) {
+    if (failed(applyPatternsGreedily(getOperation(), std::move(patterns),
+                                     mqt::localRewriteConfig()))) {
       signalPassFailure();
     }
   }

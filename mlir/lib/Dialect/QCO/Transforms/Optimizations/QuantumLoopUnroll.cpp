@@ -8,6 +8,7 @@
  * Licensed under the MIT License
  */
 
+#include "mqt/Dialect/MQT/Transforms/Passes.h"
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
 
@@ -136,11 +137,9 @@ protected:
           return;
         }
 
-        // Structured regions keep one block; region DCE would only walk the IR.
-        if (failed(applyPatternsGreedily(
-                getOperation(), RewritePatternSet(&getContext()),
-                GreedyRewriteConfig{}.setRegionSimplificationLevel(
-                    GreedySimplifyRegionLevel::Disabled)))) {
+        if (failed(applyPatternsGreedily(getOperation(),
+                                         RewritePatternSet(&getContext()),
+                                         mqt::localRewriteConfig()))) {
           signalPassFailure();
           return;
         }

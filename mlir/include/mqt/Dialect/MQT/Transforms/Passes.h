@@ -15,10 +15,12 @@
 #include "mlir/Support/LLVM.h"
 
 #include <cstdint>
+#include <memory>
 #include <string>
 
 namespace mlir {
 class CompilerTarget;
+class GreedyRewriteConfig;
 class MemRefType;
 class ModuleOp;
 class RewritePatternSet;
@@ -35,6 +37,13 @@ lowerArrayCopies(ModuleOp moduleOp,
 
 /// Fold array views into their accesses and lower the resulting affine indices.
 [[nodiscard]] LogicalResult foldArrayViews(ModuleOp moduleOp);
+
+/// Skip the extra control-flow walk when rewriting single-block regions.
+[[nodiscard]] GreedyRewriteConfig localRewriteConfig();
+
+/// Canonicalize structured programs with the pass's usual top-down traversal.
+[[nodiscard]] std::unique_ptr<Pass>
+createStructuredCanonicalizer(bool cseBetweenIterations = false);
 
 /// Propagate scoped QCO branch conditions.
 void simplifyClassicalControl(Operation* operation);

@@ -101,10 +101,8 @@ LogicalResult foldArrayViews(ModuleOp moduleOp) {
   RewritePatternSet patterns(context);
   memref::populateComposeSubViewPatterns(patterns, context);
   memref::populateFoldMemRefAliasOpPatterns(patterns);
-  if (failed(applyPatternsGreedily(
-          moduleOp, std::move(patterns),
-          GreedyRewriteConfig{}.setRegionSimplificationLevel(
-              GreedySimplifyRegionLevel::Disabled)))) {
+  if (failed(applyPatternsGreedily(moduleOp, std::move(patterns),
+                                   localRewriteConfig()))) {
     return moduleOp.emitError("array view folding did not converge");
   }
   // Lower the introduced affine index arithmetic like lower-affine, whose
@@ -184,9 +182,7 @@ protected:
     }
     // Control-flow cleanup can expose static indices required by promotion.
     OpPassManager normalization(ModuleOp::getOperationName());
-    normalization.addPass(createCanonicalizerPass(CanonicalizerPassOptions{
-        .regionSimplifyLevel = GreedySimplifyRegionLevel::Disabled,
-    }));
+    normalization.addPass(createStructuredCanonicalizer());
     if (failed(runPipeline(normalization, getOperation()))) {
       return signalPassFailure();
     }
@@ -204,10 +200,8 @@ protected:
       RewritePatternSet comparisons(&getContext());
       cbit::populateRegisterComparisonPatterns(comparisons,
                                                /*forPromotion=*/true);
-      if (failed(applyPatternsGreedily(
-              getOperation(), std::move(comparisons),
-              GreedyRewriteConfig{}.setRegionSimplificationLevel(
-                  GreedySimplifyRegionLevel::Disabled)))) {
+      if (failed(applyPatternsGreedily(getOperation(), std::move(comparisons),
+                                       localRewriteConfig()))) {
         return signalPassFailure();
       }
     }

@@ -2371,9 +2371,7 @@ protected:
         cleanup_ && cleanupWires(moduleOp, &needsComposition);
     if (cleanup_ && !wiresOnly) {
       OpPassManager pm(ModuleOp::getOperationName());
-      pm.addPass(createCanonicalizerPass(CanonicalizerPassOptions{
-          .regionSimplifyLevel = GreedySimplifyRegionLevel::Disabled,
-      }));
+      pm.addPass(mqt::createStructuredCanonicalizer());
       // Share classical reads before synthesis splits their uses.
       pm.addPass(createCSEPass());
       if (failed(runPipeline(pm, moduleOp))) {
@@ -2400,12 +2398,10 @@ protected:
     // Preserve native operations outside the explicit composition patterns.
     // Gate composition does not change control flow; avoid repeated CFG
     // cleanup.
-    const auto compositionConfig =
-        GreedyRewriteConfig{}
-            .setUseTopDownTraversal()
-            .setRegionSimplificationLevel(GreedySimplifyRegionLevel::Disabled)
-            .enableFolding(false)
-            .enableConstantCSE(false);
+    const auto compositionConfig = mqt::localRewriteConfig()
+                                       .setUseTopDownTraversal()
+                                       .enableFolding(false)
+                                       .enableConstantCSE(false);
     if (failed(prepareGlobalPhases(moduleOp, dropGlobalPhases))) {
       signalPassFailure();
       return;

@@ -53,7 +53,6 @@
 #include "mlir/Pass/PassRegistry.h"
 #include "mlir/Support/LLVM.h"
 #include "mlir/Support/WalkResult.h"
-#include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 #include "mlir/Transforms/Inliner.h"
 #include "mlir/Transforms/InliningUtils.h"
 #include "mlir/Transforms/Passes.h"
@@ -1124,18 +1123,14 @@ void CompileForTargetPass::Search::populateOptimizations(
     if (pipeline == TargetPipeline::Compile) {
       if (features.loops) {
         // Fold bounds and identity loops before applying the unroll budget.
-        pm.addPass(createCanonicalizerPass(CanonicalizerPassOptions{
-            .regionSimplifyLevel = GreedySimplifyRegionLevel::Disabled,
-        }));
+        pm.addPass(mqt::createStructuredCanonicalizer());
         pm.addPass(createSCCPPass());
         pm.addPass(qco::createUnrollLoopsForPayload());
       }
       pm.addPass(createSCCPPass());
       populateQCOCleanupPipeline(pm, /*shrinkQubitTensors=*/false);
     } else {
-      pm.addPass(createCanonicalizerPass(CanonicalizerPassOptions{
-          .regionSimplifyLevel = GreedySimplifyRegionLevel::Disabled,
-      }));
+      pm.addPass(mqt::createStructuredCanonicalizer());
     }
     pm.addPass(qco::createLegalizeControlFlow());
   }

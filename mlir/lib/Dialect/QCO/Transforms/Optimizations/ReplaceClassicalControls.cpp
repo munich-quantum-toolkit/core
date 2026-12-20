@@ -8,6 +8,7 @@
  * Licensed under the MIT License
  */
 
+#include "mqt/Dialect/MQT/Transforms/Passes.h"
 #include "mqt/Dialect/MQT/Utils/Modifiers.h"
 #include "mqt/Dialect/MQT/Utils/Parameters.h"
 #include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
@@ -401,10 +402,8 @@ protected:
 
     // Apply patterns in an iterative and greedy manner. Structured regions
     // keep one block; region DCE would only walk the IR.
-    if (failed(applyPatternsGreedily(
-            op, std::move(patterns),
-            GreedyRewriteConfig{}.setRegionSimplificationLevel(
-                GreedySimplifyRegionLevel::Disabled)))) {
+    if (failed(applyPatternsGreedily(op, std::move(patterns),
+                                     mqt::localRewriteConfig()))) {
       signalPassFailure();
     }
   }

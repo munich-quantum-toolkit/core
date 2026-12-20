@@ -10,6 +10,7 @@
 
 #include "mqt/Compiler/Target.h"
 #include "mqt/Compiler/TargetEnvironment.h"
+#include "mqt/Dialect/MQT/Transforms/Passes.h"
 #include "mqt/Dialect/MQT/Transforms/UnrollModifiers.h"
 #include "mqt/Dialect/MQT/Utils/ConstantFolding.h"
 #include "mqt/Dialect/MQT/Utils/Modifiers.h"
@@ -2336,10 +2337,8 @@ protected:
     qtensor::ExtractOp::getCanonicalizationPatterns(patterns, &getContext());
     qtensor::InsertOp::getCanonicalizationPatterns(patterns, &getContext());
 
-    GreedyRewriteConfig config;
+    auto config = mqt::localRewriteConfig();
     config.setListener(sites);
-    // Structured regions keep one block; region DCE would only walk the IR.
-    config.setRegionSimplificationLevel(GreedySimplifyRegionLevel::Disabled);
     // A rewrite can clone entire modifier bodies. Revisit the live regions
     // until the new gates and any tensor accesses have been simplified.
     if (failed(applyPatternsGreedily(getOperation(), std::move(patterns),

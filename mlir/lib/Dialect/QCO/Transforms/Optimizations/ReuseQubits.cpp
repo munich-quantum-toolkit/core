@@ -11,6 +11,7 @@
 #include "mqt/Dialect/CBit/IR/CBitOps.h"
 #include "mqt/Dialect/MQT/IR/MQTAttributes.h"
 #include "mqt/Dialect/MQT/IR/QubitLayout.h"
+#include "mqt/Dialect/MQT/Transforms/Passes.h"
 #include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/QCOUtils.h"
@@ -820,11 +821,8 @@ protected:
               .wasInterrupted()) {
         return WalkResult::advance();
       }
-      // Structured regions keep one block; region DCE would only walk the IR.
-      if (failed(applyPatternsGreedily(
-              function, frozenPatterns,
-              GreedyRewriteConfig{}.setRegionSimplificationLevel(
-                  GreedySimplifyRegionLevel::Disabled)))) {
+      if (failed(applyPatternsGreedily(function, frozenPatterns,
+                                       mqt::localRewriteConfig()))) {
         return WalkResult::interrupt();
       }
       return WalkResult::skip();

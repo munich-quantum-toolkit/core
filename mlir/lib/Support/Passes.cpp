@@ -268,11 +268,7 @@ void populateDefaultQCOOptimizationPipeline(OpPassManager& pm) {
   pm.addPass(qco::createMergeSingleQubitRotationGates());
   pm.addPass(qco::createCombineControlledGates());
   pm.addPass(mqt::createSimplifyQuantum());
-  // QCO regions have one block; region DCE would only walk the module.
-  pm.addPass(createCanonicalizerPass(CanonicalizerPassOptions{
-      .regionSimplifyLevel = GreedySimplifyRegionLevel::Disabled,
-      .cseBetweenIterations = true,
-  }));
+  pm.addPass(mqt::createStructuredCanonicalizer(/*cseBetweenIterations=*/true));
   pm.addPass(qco::createResynthesizeCNOTPhase({.preserveDepth = true}));
   pm.addPass(mqt::createRemoveUnusedQubits());
 }
@@ -471,14 +467,7 @@ LogicalResult runWithCompilationOptions(PassManager& pm, ModuleOp moduleOp,
 }
 
 void populateQCStructuralCleanupPipeline(OpPassManager& pm) {
-  // QC and QCO programs use structured control flow: their regions have one
-  // block and the driver already erases dead operations, so region
-  // simplification would only add a module walk per iteration.
-  pm.addPass(createCanonicalizerPass(
-      GreedyRewriteConfig{}
-          .enableCSEBetweenIterations()
-          .setUseTopDownTraversal()
-          .setRegionSimplificationLevel(GreedySimplifyRegionLevel::Disabled)));
+  pm.addPass(mqt::createStructuredCanonicalizer(/*cseBetweenIterations=*/true));
   pm.addPass(mqt::createRemoveUnusedQubits());
   pm.addPass(qc::createShrinkQubitRegistersPass());
   pm.addPass(createSymbolDCEPass());
@@ -504,9 +493,7 @@ void populateQCOCleanupPipeline(OpPassManager& pm, bool shrinkQubitTensors) {
 void populateQIRCleanupPipeline(OpPassManager& pm, QIRProfile profile) {
   // Region simplification dominates large programs; qir-cleanup erases the
   // unreachable blocks that folded branches leave behind.
-  GreedyRewriteConfig config;
-  config.setRegionSimplificationLevel(GreedySimplifyRegionLevel::Disabled);
-  pm.addPass(createCanonicalizerPass(config));
+  pm.addPass(createCanonicalizerPass(mqt::localRewriteConfig()));
   pm.addPass(createCSEPass());
   pm.addPass(createMem2Reg());
   pm.addPass(qir::createQIRCleanupPass());
@@ -514,10 +501,7 @@ void populateQIRCleanupPipeline(OpPassManager& pm, QIRProfile profile) {
 }
 
 void populateJeffCleanupPipeline(OpPassManager& pm) {
-  // jeff control flow is structured, like QC and QCO.
-  pm.addPass(createCanonicalizerPass(CanonicalizerPassOptions{
-      .regionSimplifyLevel = GreedySimplifyRegionLevel::Disabled,
-  }));
+  pm.addPass(mqt::createStructuredCanonicalizer());
   pm.addPass(createCSEPass());
 }
 
