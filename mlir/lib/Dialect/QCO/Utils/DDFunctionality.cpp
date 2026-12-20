@@ -1609,31 +1609,29 @@ static FailureOr<LoopRange> resolveLoop(scf::ForOp forOp,
   if (failed(lower) || failed(upper) || failed(step)) {
     return failure();
   }
-  if (!step->isStrictlyPositive()) {
+  const bool unsignedCmp = forOp.getUnsignedCmp();
+  if (step->isZero() || (!unsignedCmp && step->isNegative())) {
     return forOp.emitError(
         "scf.for step must be positive for QCO DD simulation");
   }
 
-  const bool unsignedCmp = forOp.getUnsignedCmp();
-  if (!(unsignedCmp ? lower->ult(*upper) : lower->slt(*upper))) {
-    return LoopRange{
-        .induction = *lower,
-        .step = *step,
-        .trips = llvm::APInt(1, 0),
-    };
-  }
-
-  const unsigned wideWidth = lower->getBitWidth() + 1;
-  const auto extend = [unsignedCmp, wideWidth](const llvm::APInt& value) {
-    return unsignedCmp ? value.zext(wideWidth) : value.sext(wideWidth);
+  const auto below = [&](const llvm::APInt& value) {
+    return unsignedCmp ? value.ult(*upper) : value.slt(*upper);
   };
-  const llvm::APInt lowerWide = extend(*lower);
-  const llvm::APInt upperWide = extend(*upper);
-  const llvm::APInt stepWide = step->zext(wideWidth);
-  const llvm::APInt span = upperWide - lowerWide;
-  const llvm::APInt trips =
-      (span + stepWide - llvm::APInt(wideWidth, 1)).udiv(stepWide);
-  return LoopRange{.induction = lowerWide, .step = stepWide, .trips = trips};
+  llvm::APInt trips(1, 0);
+  if (below(*lower)) {
+    // The span fits unsigned. A wrapped exit falls below the upper bound.
+    trips = llvm::APIntOps::RoundingUDiv(*upper - *lower, *step,
+                                         llvm::APInt::Rounding::UP);
+    if (below(*lower + trips * *step)) {
+      return forOp.emitError("induction variable would overflow");
+    }
+  }
+  return LoopRange{
+      .induction = std::move(*lower),
+      .step = std::move(*step),
+      .trips = std::move(trips),
+  };
 }
 
 static LogicalResult bindValuePairs(ValueRange sources, ValueRange dests,
@@ -2180,10 +2178,8 @@ static LogicalResult applyOp(Operation& op, WalkState& walk, StateDD& state) {
             return failure();
           }
           if (!forOp.getInductionVar().use_empty()) {
-            bindInteger(
-                forOp.getInductionVar(),
-                range->induction.trunc(range->induction.getBitWidth() - 1),
-                *walk.classical);
+            bindInteger(forOp.getInductionVar(), range->induction,
+                        *walk.classical);
           }
           if (failed(walkBlock(body, walk, state))) {
             return failure();
@@ -3284,10 +3280,8 @@ static LogicalResult sampleBranches(func::FuncOp func, dd::Package& dd,
                                    walk, forOp))) {
               return failure();
             }
-            bindInteger(
-                forOp.getBody()->getArgument(0),
-                range.induction.trunc(range.induction.getBitWidth() - 1),
-                group.classical);
+            bindInteger(forOp.getBody()->getArgument(0), range.induction,
+                        group.classical);
             current = forOp.getBody()->begin();
             continue;
           }
@@ -3372,8 +3366,7 @@ static LogicalResult sampleBranches(func::FuncOp func, dd::Package& dd,
                                   walk, forOp))) {
           return failure();
         }
-        bindInteger(forOp.getBody()->getArgument(0),
-                    range->induction.trunc(range->induction.getBitWidth() - 1),
+        bindInteger(forOp.getBody()->getArgument(0), range->induction,
                     group.classical);
         group.frames.push_back({
             .op = forOp,
