@@ -16,13 +16,10 @@
 #include "mqt_sc_qdmi/device.h"
 
 #include "llvm/ADT/SmallVector.h"
-#include "llvm/ADT/ilist.h"
-#include "llvm/ADT/ilist_node.h"
 
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
-#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -67,27 +64,6 @@ struct MQT_SC_QDMI_Operation_impl_d {
                     size_t* sizeRet) const;
 };
 
-struct MQT_SC_QDMI_Device_Job_impl_d
-    : llvm::ilist_node<MQT_SC_QDMI_Device_Job_impl_d> {
-  explicit MQT_SC_QDMI_Device_Job_impl_d(
-      MQT_SC_QDMI_Device_Session_impl_d* session) noexcept
-      : session(session) {}
-
-  MQT_SC_QDMI_Device_Session_impl_d* session;
-  int setParameter(QDMI_Device_Job_Parameter parameter, size_t size,
-                   const void* value);
-  int setPrograms(QDMI_Program_Format format, size_t count, const size_t* sizes,
-                  const void* const* programs);
-  int queryProperty(QDMI_Device_Job_Property property, size_t size, void* value,
-                    size_t* sizeRet);
-  int submit();
-  int cancel();
-  int check(QDMI_Job_Status* status);
-  int wait(size_t timeout);
-  int getResults(size_t programIndex, QDMI_Job_Result result, size_t size,
-                 void* data, size_t* sizeRet);
-};
-
 struct MQT_SC_QDMI_Device_Session_impl_d {
   enum class Status : uint8_t { ALLOCATED, INITIALIZED };
 
@@ -103,14 +79,10 @@ struct MQT_SC_QDMI_Device_Session_impl_d {
   std::vector<std::pair<MQT_SC_QDMI_Site, MQT_SC_QDMI_Site>> couplingMap;
   std::vector<MQT_SC_QDMI_Operation_impl_d> operationStorage;
   std::vector<MQT_SC_QDMI_Operation> operations;
-  std::mutex jobsMutex;
-  llvm::iplist<MQT_SC_QDMI_Device_Job_impl_d> jobs;
 
   int init();
   int setParameter(QDMI_Device_Session_Parameter parameter, size_t size,
                    const void* value) noexcept;
-  int createDeviceJob(MQT_SC_QDMI_Device_Job* job) noexcept;
-  void freeDeviceJob(MQT_SC_QDMI_Device_Job job);
   int queryDeviceProperty(QDMI_Device_Property property, size_t size,
                           void* value, size_t* sizeRet) const;
   int querySiteProperty(MQT_SC_QDMI_Site site, QDMI_Site_Property property,

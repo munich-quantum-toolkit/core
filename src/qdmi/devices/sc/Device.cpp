@@ -27,8 +27,6 @@
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
-#include <memory>
-#include <mutex>
 #include <new>
 #include <optional>
 #include <span>
@@ -179,37 +177,6 @@ int MQT_SC_QDMI_Device_Session_impl_d::setParameter(
   }
   return qdmi::detail::setDeviceConfigurationParameter(
       parameter, size, value, inlineConfiguration, fileConfiguration);
-}
-
-int MQT_SC_QDMI_Device_Session_impl_d::createDeviceJob(
-    MQT_SC_QDMI_Device_Job* job) noexcept {
-  if (job == nullptr) {
-    return QDMI_ERROR_INVALIDARGUMENT;
-  }
-
-  *job = nullptr;
-  if (status != Status::INITIALIZED) {
-    return QDMI_ERROR_BADSTATE;
-  }
-
-  auto value = std::unique_ptr<MQT_SC_QDMI_Device_Job_impl_d>(
-      new (std::nothrow) MQT_SC_QDMI_Device_Job_impl_d(this));
-  if (!value) {
-    return QDMI_ERROR_OUTOFMEM;
-  }
-  const std::scoped_lock lock(jobsMutex);
-  *job = value.release();
-  jobs.push_back(*job);
-  return QDMI_SUCCESS;
-}
-
-void MQT_SC_QDMI_Device_Session_impl_d::freeDeviceJob(
-    MQT_SC_QDMI_Device_Job job) {
-  std::unique_ptr<MQT_SC_QDMI_Device_Job_impl_d> ownedJob;
-  {
-    const std::scoped_lock lock(jobsMutex);
-    ownedJob.reset(jobs.remove(job));
-  }
 }
 
 int MQT_SC_QDMI_Device_Session_impl_d::queryDeviceProperty(
@@ -383,61 +350,6 @@ int MQT_SC_QDMI_Operation_impl_d::queryProperty(
              : QDMI_ERROR_NOTSUPPORTED;
 }
 
-// NOLINTNEXTLINE(readability-convert-member-functions-to-static)
-int MQT_SC_QDMI_Device_Job_impl_d::setParameter(
-    const QDMI_Device_Job_Parameter parameter, const size_t size,
-    const void* value) {
-  if ((value != nullptr && size == 0) ||
-      QDMI_IS_INVALID_ENUM_VALUE(parameter, QDMI_DEVICE_JOB_PARAMETER)) {
-    return QDMI_ERROR_INVALIDARGUMENT;
-  }
-  return QDMI_ERROR_NOTSUPPORTED;
-}
-// NOLINTNEXTLINE(readability-convert-member-functions-to-static)
-int MQT_SC_QDMI_Device_Job_impl_d::setPrograms(
-    const QDMI_Program_Format format, const size_t count,
-    [[maybe_unused]] const size_t* const sizes,
-    [[maybe_unused]] const void* const* const programs) {
-  if (count == 0U || QDMI_IS_INVALID_ENUM_VALUE(format, QDMI_PROGRAM_FORMAT)) {
-    return QDMI_ERROR_INVALIDARGUMENT;
-  }
-  return QDMI_ERROR_NOTSUPPORTED;
-}
-// NOLINTNEXTLINE(readability-convert-member-functions-to-static)
-int MQT_SC_QDMI_Device_Job_impl_d::queryProperty(
-    const QDMI_Device_Job_Property property, const size_t size, void* value,
-    size_t* /*sizeRet*/) {
-  if ((value != nullptr && size == 0) ||
-      QDMI_IS_INVALID_ENUM_VALUE(property, QDMI_DEVICE_JOB_PROPERTY)) {
-    return QDMI_ERROR_INVALIDARGUMENT;
-  }
-  return QDMI_ERROR_NOTSUPPORTED;
-}
-// NOLINTNEXTLINE(readability-convert-member-functions-to-static)
-int MQT_SC_QDMI_Device_Job_impl_d::submit() { return QDMI_ERROR_NOTSUPPORTED; }
-// NOLINTNEXTLINE(readability-convert-member-functions-to-static)
-int MQT_SC_QDMI_Device_Job_impl_d::cancel() { return QDMI_ERROR_NOTSUPPORTED; }
-// NOLINTNEXTLINE(readability-non-const-parameter,readability-convert-member-functions-to-static)
-int MQT_SC_QDMI_Device_Job_impl_d::check(QDMI_Job_Status* status) {
-  return status == nullptr ? QDMI_ERROR_INVALIDARGUMENT
-                           : QDMI_ERROR_NOTSUPPORTED;
-}
-// NOLINTNEXTLINE(readability-convert-member-functions-to-static)
-int MQT_SC_QDMI_Device_Job_impl_d::wait(size_t /*timeout*/) {
-  return QDMI_ERROR_NOTSUPPORTED;
-}
-// NOLINTNEXTLINE(readability-convert-member-functions-to-static)
-int MQT_SC_QDMI_Device_Job_impl_d::getResults(const size_t /*programIndex*/,
-                                              const QDMI_Job_Result result,
-                                              const size_t size, void* data,
-                                              size_t* /*sizeRet*/) {
-  if ((data != nullptr && size == 0) ||
-      QDMI_IS_INVALID_ENUM_VALUE(result, QDMI_JOB_RESULT)) {
-    return QDMI_ERROR_INVALIDARGUMENT;
-  }
-  return QDMI_ERROR_NOTSUPPORTED;
-}
-
 int MQT_SC_QDMI_device_initialize() { return QDMI_SUCCESS; }
 int MQT_SC_QDMI_device_finalize() { return QDMI_SUCCESS; }
 int MQT_SC_QDMI_device_session_alloc(MQT_SC_QDMI_Device_Session* session) {
@@ -465,72 +377,72 @@ int MQT_SC_QDMI_device_session_set_parameter(
 }
 int MQT_SC_QDMI_device_session_create_device_job(
     MQT_SC_QDMI_Device_Session session, MQT_SC_QDMI_Device_Job* job) {
-  return session == nullptr ? QDMI_ERROR_INVALIDARGUMENT
-                            : session->createDeviceJob(job);
+  if (session == nullptr || job == nullptr) {
+    return QDMI_ERROR_INVALIDARGUMENT;
+  }
+  *job = nullptr;
+  return session->status ==
+                 MQT_SC_QDMI_Device_Session_impl_d::Status::INITIALIZED
+             ? QDMI_ERROR_PERMISSIONDENIED
+             : QDMI_ERROR_BADSTATE;
 }
 int MQT_SC_QDMI_device_session_retrieve_device_job_by_id(
     [[maybe_unused]] MQT_SC_QDMI_Device_Session session,
     [[maybe_unused]] const char* jobId, MQT_SC_QDMI_Device_Job* /*job*/) {
   return QDMI_ERROR_NOTSUPPORTED;
 }
-void MQT_SC_QDMI_device_job_free(MQT_SC_QDMI_Device_Job job) {
-  if (job != nullptr) {
-    job->session->freeDeviceJob(job);
-  }
-}
+// QDMI requires the job entry points even for compilation-only devices.
+void MQT_SC_QDMI_device_job_free(MQT_SC_QDMI_Device_Job /*job*/) {}
 int MQT_SC_QDMI_device_job_set_parameter(
-    MQT_SC_QDMI_Device_Job job, const QDMI_Device_Job_Parameter parameter,
-    const size_t size, const void* value) {
-  return job == nullptr ? QDMI_ERROR_INVALIDARGUMENT
-                        : job->setParameter(parameter, size, value);
+    MQT_SC_QDMI_Device_Job /*job*/,
+    const QDMI_Device_Job_Parameter /*parameter*/, const size_t /*size*/,
+    const void* /*value*/) {
+  return QDMI_ERROR_INVALIDARGUMENT;
 }
-int MQT_SC_QDMI_device_job_set_programs(MQT_SC_QDMI_Device_Job job,
-                                        const QDMI_Program_Format format,
-                                        const size_t count, const size_t* sizes,
-                                        const void* const* programs) {
-  return job == nullptr ? QDMI_ERROR_INVALIDARGUMENT
-                        : job->setPrograms(format, count, sizes, programs);
+int MQT_SC_QDMI_device_job_set_programs(MQT_SC_QDMI_Device_Job /*job*/,
+                                        const QDMI_Program_Format /*format*/,
+                                        const size_t /*count*/,
+                                        const size_t* /*sizes*/,
+                                        const void* const* /*programs*/) {
+  return QDMI_ERROR_INVALIDARGUMENT;
 }
-int MQT_SC_QDMI_device_job_get_program(MQT_SC_QDMI_Device_Job job,
+int MQT_SC_QDMI_device_job_get_program(MQT_SC_QDMI_Device_Job /*job*/,
                                        size_t /*programIndex*/, size_t /*size*/,
                                        void* /*data*/, size_t* /*sizeRet*/) {
-  return job == nullptr ? QDMI_ERROR_INVALIDARGUMENT : QDMI_ERROR_NOTSUPPORTED;
+  return QDMI_ERROR_INVALIDARGUMENT;
 }
-int MQT_SC_QDMI_device_job_get_program_status(MQT_SC_QDMI_Device_Job job,
+int MQT_SC_QDMI_device_job_get_program_status(MQT_SC_QDMI_Device_Job /*job*/,
                                               size_t /*programIndex*/,
                                               QDMI_Job_Status* /*status*/) {
-  return job == nullptr ? QDMI_ERROR_INVALIDARGUMENT : QDMI_ERROR_NOTSUPPORTED;
+  return QDMI_ERROR_INVALIDARGUMENT;
+}
+int MQT_SC_QDMI_device_job_query_property(
+    MQT_SC_QDMI_Device_Job /*job*/, const QDMI_Device_Job_Property /*property*/,
+    const size_t /*size*/, void* /*value*/, size_t* /*sizeRet*/) {
+  return QDMI_ERROR_INVALIDARGUMENT;
+}
+int MQT_SC_QDMI_device_job_submit(MQT_SC_QDMI_Device_Job /*job*/) {
+  return QDMI_ERROR_INVALIDARGUMENT;
+}
+int MQT_SC_QDMI_device_job_cancel(MQT_SC_QDMI_Device_Job /*job*/) {
+  return QDMI_ERROR_INVALIDARGUMENT;
+}
+int MQT_SC_QDMI_device_job_check(MQT_SC_QDMI_Device_Job /*job*/,
+                                 QDMI_Job_Status* /*status*/) {
+  return QDMI_ERROR_INVALIDARGUMENT;
+}
+int MQT_SC_QDMI_device_job_wait(MQT_SC_QDMI_Device_Job /*job*/,
+                                const size_t /*timeout*/) {
+  return QDMI_ERROR_INVALIDARGUMENT;
+}
+int MQT_SC_QDMI_device_job_get_results(MQT_SC_QDMI_Device_Job /*job*/,
+                                       const size_t /*programIndex*/,
+                                       const QDMI_Job_Result /*result*/,
+                                       const size_t /*size*/, void* /*data*/,
+                                       size_t* /*sizeRet*/) {
+  return QDMI_ERROR_INVALIDARGUMENT;
 }
 
-int MQT_SC_QDMI_device_job_query_property(
-    MQT_SC_QDMI_Device_Job job, const QDMI_Device_Job_Property property,
-    const size_t size, void* value, size_t* sizeRet) {
-  return job == nullptr ? QDMI_ERROR_INVALIDARGUMENT
-                        : job->queryProperty(property, size, value, sizeRet);
-}
-int MQT_SC_QDMI_device_job_submit(MQT_SC_QDMI_Device_Job job) {
-  return job == nullptr ? QDMI_ERROR_INVALIDARGUMENT : job->submit();
-}
-int MQT_SC_QDMI_device_job_cancel(MQT_SC_QDMI_Device_Job job) {
-  return job == nullptr ? QDMI_ERROR_INVALIDARGUMENT : job->cancel();
-}
-int MQT_SC_QDMI_device_job_check(MQT_SC_QDMI_Device_Job job,
-                                 QDMI_Job_Status* status) {
-  return job == nullptr ? QDMI_ERROR_INVALIDARGUMENT : job->check(status);
-}
-int MQT_SC_QDMI_device_job_wait(MQT_SC_QDMI_Device_Job job,
-                                const size_t timeout) {
-  return job == nullptr ? QDMI_ERROR_INVALIDARGUMENT : job->wait(timeout);
-}
-int MQT_SC_QDMI_device_job_get_results(MQT_SC_QDMI_Device_Job job,
-                                       const size_t programIndex,
-                                       const QDMI_Job_Result result,
-                                       const size_t size, void* data,
-                                       size_t* sizeRet) {
-  return job == nullptr
-             ? QDMI_ERROR_INVALIDARGUMENT
-             : job->getResults(programIndex, result, size, data, sizeRet);
-}
 int MQT_SC_QDMI_device_session_query_device_property(
     MQT_SC_QDMI_Device_Session session, const QDMI_Device_Property property,
     const size_t size, void* value, size_t* sizeRet) {

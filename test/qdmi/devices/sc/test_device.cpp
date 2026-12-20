@@ -80,29 +80,6 @@ protected:
   }
 };
 
-class ScQDMIJobSpecificationTest : public ScQDMISpecificationTest {
-protected:
-  MQT_SC_QDMI_Device_Job job = nullptr;
-
-  void SetUp() override {
-    ScQDMISpecificationTest::SetUp();
-    ASSERT_EQ(MQT_SC_QDMI_device_session_create_device_job(session, &job),
-              QDMI_SUCCESS)
-        << "Failed to create a device job.";
-  }
-
-  void TearDown() override {
-    if (job != nullptr) {
-      MQT_SC_QDMI_device_job_free(job);
-      job = nullptr;
-    }
-    ScQDMISpecificationTest::TearDown();
-  }
-};
-
-} // namespace
-
-namespace {
 constexpr auto CUSTOM_SC = R"({
   "schema-version": 1,
   "name": "Custom SC",
@@ -569,113 +546,37 @@ TEST_F(ScQDMISpecificationTest, JobCreate) {
             QDMI_ERROR_INVALIDARGUMENT);
   EXPECT_EQ(MQT_SC_QDMI_device_session_create_device_job(nullptr, &job),
             QDMI_ERROR_INVALIDARGUMENT);
-  EXPECT_THAT(MQT_SC_QDMI_device_session_create_device_job(session, &job),
-              testing::AnyOf(QDMI_SUCCESS, QDMI_ERROR_NOTSUPPORTED));
-  MQT_SC_QDMI_device_job_free(job);
+  EXPECT_EQ(MQT_SC_QDMI_device_session_create_device_job(session, &job),
+            QDMI_ERROR_PERMISSIONDENIED);
+  EXPECT_EQ(job, nullptr);
   MQT_SC_QDMI_device_session_free(uninitializedSession);
 }
 
-TEST_F(ScQDMISpecificationTest, CreatesAndFreesJobsConcurrently) {
-  std::array<std::future<void>, 4> workers;
-  for (auto& worker : workers) {
-    worker = std::async(std::launch::async, [this] {
-      for (size_t iteration = 0; iteration < 1000; ++iteration) {
-        MQT_SC_QDMI_Device_Job concurrentJob = nullptr;
-        ASSERT_EQ(MQT_SC_QDMI_device_session_create_device_job(session,
-                                                               &concurrentJob),
-                  QDMI_SUCCESS);
-        ASSERT_NE(concurrentJob, nullptr);
-        MQT_SC_QDMI_device_job_free(concurrentJob);
-      }
-    });
-  }
-  for (auto& worker : workers) {
-    worker.get();
-  }
-}
-
-TEST_F(ScQDMISpecificationTest, JobSetParameter) {
+TEST_F(ScQDMISpecificationTest, RejectsNullJobHandles) {
+  MQT_SC_QDMI_device_job_free(nullptr);
   EXPECT_EQ(MQT_SC_QDMI_device_job_set_parameter(
                 nullptr, QDMI_DEVICE_JOB_PARAMETER_MAX, 0, nullptr),
             QDMI_ERROR_INVALIDARGUMENT);
-}
-
-TEST_F(ScQDMIJobSpecificationTest, JobSetParameter) {
-  // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
-  EXPECT_EQ(MQT_SC_QDMI_device_job_set_parameter(
-                job, static_cast<QDMI_Device_Job_Parameter>(0), 0, nullptr),
-            QDMI_ERROR_NOTSUPPORTED);
-  EXPECT_EQ(MQT_SC_QDMI_device_job_set_parameter(
-                job, QDMI_DEVICE_JOB_PARAMETER_MAX, 0, nullptr),
-            QDMI_ERROR_INVALIDARGUMENT);
-}
-
-TEST_F(ScQDMISpecificationTest, JobSetPrograms) {
   EXPECT_EQ(MQT_SC_QDMI_device_job_set_programs(
-                nullptr, QDMI_PROGRAM_FORMAT_MAX, 0U, nullptr, nullptr),
+                nullptr, QDMI_PROGRAM_FORMAT_QASM2, 1, nullptr, nullptr),
             QDMI_ERROR_INVALIDARGUMENT);
-}
-
-TEST_F(ScQDMIJobSpecificationTest, JobSetPrograms) {
-  constexpr QDMI_Program_Format format = QDMI_PROGRAM_FORMAT_QASM2;
-  constexpr char program = '\0';
-  constexpr std::array<size_t, 1> sizes{1U};
-  const std::array<const void*, 1> programs{&program};
-
-  EXPECT_EQ(MQT_SC_QDMI_device_job_set_programs(job, QDMI_PROGRAM_FORMAT_MAX,
-                                                1U, sizes.data(),
-                                                programs.data()),
-            QDMI_ERROR_INVALIDARGUMENT);
-  EXPECT_EQ(MQT_SC_QDMI_device_job_set_programs(job, format, 0U, sizes.data(),
-                                                programs.data()),
-            QDMI_ERROR_INVALIDARGUMENT);
-  EXPECT_EQ(MQT_SC_QDMI_device_job_set_programs(job, format, 1U, sizes.data(),
-                                                nullptr),
-            QDMI_ERROR_NOTSUPPORTED);
-  EXPECT_EQ(MQT_SC_QDMI_device_job_set_programs(job, format, 1U, nullptr,
-                                                programs.data()),
-            QDMI_ERROR_NOTSUPPORTED);
-}
-
-TEST_F(ScQDMISpecificationTest, JobQueryProperty) {
   EXPECT_EQ(MQT_SC_QDMI_device_job_query_property(
-                nullptr, QDMI_DEVICE_JOB_PROPERTY_MAX, 0, nullptr, nullptr),
+                nullptr, QDMI_DEVICE_JOB_PROPERTY_ID, 0, nullptr, nullptr),
             QDMI_ERROR_INVALIDARGUMENT);
-}
-
-TEST_F(ScQDMIJobSpecificationTest, JobQueryProperty) {
-  EXPECT_EQ(MQT_SC_QDMI_device_job_query_property(
-                job, QDMI_DEVICE_JOB_PROPERTY_ID, 0, nullptr, nullptr),
-            QDMI_ERROR_NOTSUPPORTED);
-  EXPECT_EQ(MQT_SC_QDMI_device_job_query_property(
-                job, QDMI_DEVICE_JOB_PROPERTY_MAX, 0, nullptr, nullptr),
-            QDMI_ERROR_INVALIDARGUMENT);
-}
-
-TEST_F(ScQDMIJobSpecificationTest, CannotExecuteJobs) {
   EXPECT_EQ(MQT_SC_QDMI_device_job_submit(nullptr), QDMI_ERROR_INVALIDARGUMENT);
-  EXPECT_EQ(MQT_SC_QDMI_device_job_submit(job), QDMI_ERROR_NOTSUPPORTED);
   EXPECT_EQ(MQT_SC_QDMI_device_job_cancel(nullptr), QDMI_ERROR_INVALIDARGUMENT);
-  EXPECT_EQ(MQT_SC_QDMI_device_job_cancel(job), QDMI_ERROR_NOTSUPPORTED);
-  QDMI_Job_Status jobStatus = QDMI_JOB_STATUS_RUNNING;
-  EXPECT_EQ(MQT_SC_QDMI_device_job_check(nullptr, &jobStatus),
+  QDMI_Job_Status status = QDMI_JOB_STATUS_RUNNING;
+  EXPECT_EQ(MQT_SC_QDMI_device_job_get_program(nullptr, 0, 0, nullptr, nullptr),
             QDMI_ERROR_INVALIDARGUMENT);
-  EXPECT_EQ(MQT_SC_QDMI_device_job_check(job, nullptr),
+  EXPECT_EQ(MQT_SC_QDMI_device_job_get_program_status(nullptr, 0, &status),
             QDMI_ERROR_INVALIDARGUMENT);
-  EXPECT_EQ(MQT_SC_QDMI_device_job_check(job, &jobStatus),
-            QDMI_ERROR_NOTSUPPORTED);
+  EXPECT_EQ(MQT_SC_QDMI_device_job_check(nullptr, &status),
+            QDMI_ERROR_INVALIDARGUMENT);
   EXPECT_EQ(MQT_SC_QDMI_device_job_wait(nullptr, 0),
             QDMI_ERROR_INVALIDARGUMENT);
-  EXPECT_EQ(MQT_SC_QDMI_device_job_wait(job, 1), QDMI_ERROR_NOTSUPPORTED);
   EXPECT_EQ(MQT_SC_QDMI_device_job_get_results(
                 nullptr, 0U, QDMI_JOB_RESULT_SHOTS, 0, nullptr, nullptr),
             QDMI_ERROR_INVALIDARGUMENT);
-  EXPECT_EQ(MQT_SC_QDMI_device_job_get_results(job, 0U, QDMI_JOB_RESULT_MAX, 0,
-                                               nullptr, nullptr),
-            QDMI_ERROR_INVALIDARGUMENT);
-  EXPECT_EQ(MQT_SC_QDMI_device_job_get_results(job, 0U, QDMI_JOB_RESULT_SHOTS,
-                                               0, nullptr, nullptr),
-            QDMI_ERROR_NOTSUPPORTED);
 }
 
 TEST_F(ScQDMISpecificationTest, QueryDeviceProperty) {
