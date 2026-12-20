@@ -385,87 +385,27 @@ public:
   Value cgphase(const mqt::FloatParameter& theta, Value control);
   ValueRange mcgphase(const mqt::FloatParameter& theta, ValueRange controls);
 
-#define MQT_GATE_1_0(OP_CLASS, OP_NAME)                                        \
-  Value OP_NAME(Value qubit);                                                  \
-  std::pair<Value, Value> c##OP_NAME(Value control, Value target);             \
-  std::pair<ValueRange, Value> mc##OP_NAME(ValueRange controls, Value target);
+#define MQT_BUILDER_GATE_1(OP, NAME, DECL, ...)                                \
+  Value NAME(DECL Value qubit);                                                \
+  std::pair<Value, Value> c##NAME(DECL Value control, Value target);           \
+  std::pair<ValueRange, Value> mc##NAME(DECL ValueRange controls, Value target);
 
-#define MQT_GATE_1_1(OP_CLASS, OP_NAME, PARAM)                                 \
-  Value OP_NAME(const mqt::FloatParameter&(PARAM), Value qubit);               \
-  std::pair<Value, Value> c##OP_NAME(const mqt::FloatParameter&(PARAM),        \
-                                     Value control, Value target);             \
-  std::pair<ValueRange, Value> mc##OP_NAME(const mqt::FloatParameter&(PARAM),  \
-                                           ValueRange controls, Value target);
+#define MQT_BUILDER_GATE_2(OP, NAME, DECL, ...)                                \
+  std::pair<Value, Value> NAME(DECL Value qubit0, Value qubit1);               \
+  std::pair<Value, std::pair<Value, Value>> c##NAME(                           \
+      DECL Value control, Value qubit0, Value qubit1);                         \
+  std::pair<ValueRange, std::pair<Value, Value>> mc##NAME(                     \
+      DECL ValueRange controls, Value qubit0, Value qubit1);
 
-#define MQT_GATE_1_2(OP_CLASS, OP_NAME, PARAM1, PARAM2)                        \
-  Value OP_NAME(const mqt::FloatParameter&(PARAM1),                            \
-                const mqt::FloatParameter&(PARAM2), Value qubit);              \
-  std::pair<Value, Value> c##OP_NAME(const mqt::FloatParameter&(PARAM1),       \
-                                     const mqt::FloatParameter&(PARAM2),       \
-                                     Value control, Value target);             \
-  std::pair<ValueRange, Value> mc##OP_NAME(const mqt::FloatParameter&(PARAM1), \
-                                           const mqt::FloatParameter&(PARAM2), \
-                                           ValueRange controls, Value target);
+#define MQT_BUILDER_GATE_3(OP, NAME, DECL, ...)                                \
+  std::tuple<Value, Value, Value> NAME(DECL Value qubit0, Value qubit1,        \
+                                       Value qubit2);                          \
+  std::pair<Value, std::tuple<Value, Value, Value>> c##NAME(                   \
+      DECL Value control, Value qubit0, Value qubit1, Value qubit2);           \
+  std::pair<ValueRange, std::tuple<Value, Value, Value>> mc##NAME(             \
+      DECL ValueRange controls, Value qubit0, Value qubit1, Value qubit2);
 
-#define MQT_GATE_1_3(OP_CLASS, OP_NAME, PARAM1, PARAM2, PARAM3)                \
-  Value OP_NAME(const mqt::FloatParameter&(PARAM1),                            \
-                const mqt::FloatParameter&(PARAM2),                            \
-                const mqt::FloatParameter&(PARAM3), Value qubit);              \
-  std::pair<Value, Value> c##OP_NAME(                                          \
-      const mqt::FloatParameter&(PARAM1), const mqt::FloatParameter&(PARAM2),  \
-      const mqt::FloatParameter&(PARAM3), Value control, Value target);        \
-  std::pair<ValueRange, Value> mc##OP_NAME(                                    \
-      const mqt::FloatParameter&(PARAM1), const mqt::FloatParameter&(PARAM2),  \
-      const mqt::FloatParameter&(PARAM3), ValueRange controls, Value target);
-
-#define MQT_GATE_2_0(OP_CLASS, OP_NAME)                                        \
-  std::pair<Value, Value> OP_NAME(Value qubit0, Value qubit1);                 \
-  std::pair<Value, std::pair<Value, Value>> c##OP_NAME(                        \
-      Value control, Value qubit0, Value qubit1);                              \
-  std::pair<ValueRange, std::pair<Value, Value>> mc##OP_NAME(                  \
-      ValueRange controls, Value qubit0, Value qubit1);
-
-#define MQT_GATE_2_1(OP_CLASS, OP_NAME, PARAM)                                 \
-  std::pair<Value, Value> OP_NAME(const mqt::FloatParameter&(PARAM),           \
-                                  Value qubit0, Value qubit1);                 \
-  std::pair<Value, std::pair<Value, Value>> c##OP_NAME(                        \
-      const mqt::FloatParameter&(PARAM), Value control, Value qubit0,          \
-      Value qubit1);                                                           \
-  std::pair<ValueRange, std::pair<Value, Value>> mc##OP_NAME(                  \
-      const mqt::FloatParameter&(PARAM), ValueRange controls, Value qubit0,    \
-      Value qubit1);
-
-#define MQT_GATE_2_2(OP_CLASS, OP_NAME, PARAM1, PARAM2)                        \
-  std::pair<Value, Value> OP_NAME(const mqt::FloatParameter&(PARAM1),          \
-                                  const mqt::FloatParameter&(PARAM2),          \
-                                  Value qubit0, Value qubit1);                 \
-  std::pair<Value, std::pair<Value, Value>> c##OP_NAME(                        \
-      const mqt::FloatParameter&(PARAM1), const mqt::FloatParameter&(PARAM2),  \
-      Value control, Value qubit0, Value qubit1);                              \
-  std::pair<ValueRange, std::pair<Value, Value>> mc##OP_NAME(                  \
-      const mqt::FloatParameter&(PARAM1), const mqt::FloatParameter&(PARAM2),  \
-      ValueRange controls, Value qubit0, Value qubit1);
-
-#define MQT_GATE_3_0(OP_CLASS, OP_NAME)                                        \
-  std::tuple<Value, Value, Value> OP_NAME(Value qubit0, Value qubit1,          \
-                                          Value qubit2);                       \
-  std::pair<Value, std::tuple<Value, Value, Value>> c##OP_NAME(                \
-      Value control, Value qubit0, Value qubit1, Value qubit2);                \
-  std::pair<ValueRange, std::tuple<Value, Value, Value>> mc##OP_NAME(          \
-      ValueRange controls, Value qubit0, Value qubit1, Value qubit2);
-
-#define MQT_PROGRAM_GATE(TARGETS, PARAMS, ...)                                 \
-  MQT_GATE_##TARGETS##_##PARAMS(__VA_ARGS__)
-#include "mqt/Conversion/GateTable.def"
-
-#undef MQT_GATE_1_0
-#undef MQT_GATE_1_1
-#undef MQT_GATE_1_2
-#undef MQT_GATE_1_3
-#undef MQT_GATE_2_0
-#undef MQT_GATE_2_1
-#undef MQT_GATE_2_2
-#undef MQT_GATE_3_0
+#include "mqt/Dialect/MQT/Utils/ProgramGates.def"
 
   /// @}
 

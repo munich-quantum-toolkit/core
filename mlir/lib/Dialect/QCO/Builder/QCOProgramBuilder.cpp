@@ -611,207 +611,61 @@ ValueRange QCOProgramBuilder::mcgphase(const mqt::FloatParameter& theta,
       .first;
 }
 
-#define MQT_GATE_1_0(OP_CLASS, OP_NAME)                                        \
-  Value QCOProgramBuilder::OP_NAME(Value qubit) {                              \
+#define MQT_BUILDER_GATE_1(OP, NAME, DECL, ARGS, OPERANDS, VALUES, EACH, ...)  \
+  Value QCOProgramBuilder::NAME(DECL Value qubit) {                            \
     checkFinalized();                                                          \
-    auto op = OP_CLASS::create(*this, qubit);                                  \
+    auto op = OP::create(*this, qubit OPERANDS);                               \
     auto qubitOut = op.getQubitOut();                                          \
     updateQubitTracking(qubit, qubitOut);                                      \
     return qubitOut;                                                           \
   }                                                                            \
-  std::pair<Value, Value> QCOProgramBuilder::c##OP_NAME(Value control,         \
-                                                        Value target) {        \
-    auto [controlsOut, targetsOut] = mc##OP_NAME(control, target);             \
+  std::pair<Value, Value> QCOProgramBuilder::c##NAME(DECL Value control,       \
+                                                     Value target) {           \
+    auto [controlsOut, targetsOut] = mc##NAME(ARGS control, target);           \
     return {controlsOut.front(), targetsOut};                                  \
   }                                                                            \
-  std::pair<ValueRange, Value> QCOProgramBuilder::mc##OP_NAME(                 \
-      ValueRange controls, Value target) {                                     \
+  std::pair<ValueRange, Value> QCOProgramBuilder::mc##NAME(                    \
+      DECL ValueRange controls, Value target) {                                \
+    checkFinalized();                                                          \
+    EACH(MQT_GATE_MATERIALIZE, __VA_ARGS__)                                    \
     return ctrl(controls, target,                                              \
-                [&](Value target) { return OP_NAME(target); });                \
+                [&](Value target) { return NAME(VALUES target); });            \
   }
 
-#define MQT_GATE_1_1(OP_CLASS, OP_NAME, PARAM)                                 \
-  Value QCOProgramBuilder::OP_NAME(const mqt::FloatParameter&(PARAM),          \
-                                   Value qubit) {                              \
+#define MQT_BUILDER_GATE_2(OP, NAME, DECL, ARGS, OPERANDS, VALUES, EACH, ...)  \
+  std::pair<Value, Value> QCOProgramBuilder::NAME(DECL Value qubit0,           \
+                                                  Value qubit1) {              \
     checkFinalized();                                                          \
-    auto op = OP_CLASS::create(*this, qubit, PARAM);                           \
-    auto qubitOut = op.getQubitOut();                                          \
-    updateQubitTracking(qubit, qubitOut);                                      \
-    return qubitOut;                                                           \
-  }                                                                            \
-  std::pair<Value, Value> QCOProgramBuilder::c##OP_NAME(                       \
-      const mqt::FloatParameter&(PARAM), Value control, Value target) {        \
-    auto [controlsOut, targetsOut] = mc##OP_NAME(PARAM, control, target);      \
-    return {controlsOut.front(), targetsOut};                                  \
-  }                                                                            \
-  std::pair<ValueRange, Value> QCOProgramBuilder::mc##OP_NAME(                 \
-      const mqt::FloatParameter&(PARAM), ValueRange controls, Value target) {  \
-    checkFinalized();                                                          \
-    auto param = variantToValue(*this, getLoc(), PARAM);                       \
-    return ctrl(controls, target,                                              \
-                [&](Value target) { return OP_NAME(param, target); });         \
-  }
-
-#define MQT_GATE_1_2(OP_CLASS, OP_NAME, PARAM1, PARAM2)                        \
-  Value QCOProgramBuilder::OP_NAME(const mqt::FloatParameter&(PARAM1),         \
-                                   const mqt::FloatParameter&(PARAM2),         \
-                                   Value qubit) {                              \
-    checkFinalized();                                                          \
-    auto op = OP_CLASS::create(*this, qubit, PARAM1, PARAM2);                  \
-    auto qubitOut = op.getQubitOut();                                          \
-    updateQubitTracking(qubit, qubitOut);                                      \
-    return qubitOut;                                                           \
-  }                                                                            \
-  std::pair<Value, Value> QCOProgramBuilder::c##OP_NAME(                       \
-      const mqt::FloatParameter&(PARAM1), const mqt::FloatParameter&(PARAM2),  \
-      Value control, Value target) {                                           \
-    auto [controlsOut, targetsOut] =                                           \
-        mc##OP_NAME(PARAM1, PARAM2, control, target);                          \
-    return {controlsOut.front(), targetsOut};                                  \
-  }                                                                            \
-  std::pair<ValueRange, Value> QCOProgramBuilder::mc##OP_NAME(                 \
-      const mqt::FloatParameter&(PARAM1), const mqt::FloatParameter&(PARAM2),  \
-      ValueRange controls, Value target) {                                     \
-    checkFinalized();                                                          \
-    auto param1 = variantToValue(*this, getLoc(), PARAM1);                     \
-    auto param2 = variantToValue(*this, getLoc(), PARAM2);                     \
-    return ctrl(controls, target, [&](Value target) {                          \
-      return OP_NAME(param1, param2, target);                                  \
-    });                                                                        \
-  }
-
-#define MQT_GATE_1_3(OP_CLASS, OP_NAME, PARAM1, PARAM2, PARAM3)                \
-  Value QCOProgramBuilder::OP_NAME(                                            \
-      const mqt::FloatParameter&(PARAM1), const mqt::FloatParameter&(PARAM2),  \
-      const mqt::FloatParameter&(PARAM3), Value qubit) {                       \
-    checkFinalized();                                                          \
-    auto op = OP_CLASS::create(*this, qubit, PARAM1, PARAM2, PARAM3);          \
-    auto qubitOut = op.getQubitOut();                                          \
-    updateQubitTracking(qubit, qubitOut);                                      \
-    return qubitOut;                                                           \
-  }                                                                            \
-  std::pair<Value, Value> QCOProgramBuilder::c##OP_NAME(                       \
-      const mqt::FloatParameter&(PARAM1), const mqt::FloatParameter&(PARAM2),  \
-      const mqt::FloatParameter&(PARAM3), Value control, Value target) {       \
-    auto [controlsOut, targetsOut] =                                           \
-        mc##OP_NAME(PARAM1, PARAM2, PARAM3, control, target);                  \
-    return {controlsOut.front(), targetsOut};                                  \
-  }                                                                            \
-  std::pair<ValueRange, Value> QCOProgramBuilder::mc##OP_NAME(                 \
-      const mqt::FloatParameter&(PARAM1), const mqt::FloatParameter&(PARAM2),  \
-      const mqt::FloatParameter&(PARAM3), ValueRange controls, Value target) { \
-    checkFinalized();                                                          \
-    auto param1 = variantToValue(*this, getLoc(), PARAM1);                     \
-    auto param2 = variantToValue(*this, getLoc(), PARAM2);                     \
-    auto param3 = variantToValue(*this, getLoc(), PARAM3);                     \
-    return ctrl(controls, target, [&](Value target) {                          \
-      return OP_NAME(param1, param2, param3, target);                          \
-    });                                                                        \
-  }
-
-#define MQT_GATE_2_0(OP_CLASS, OP_NAME)                                        \
-  std::pair<Value, Value> QCOProgramBuilder::OP_NAME(Value qubit0,             \
-                                                     Value qubit1) {           \
-    checkFinalized();                                                          \
-    auto op = OP_CLASS::create(*this, qubit0, qubit1);                         \
+    auto op = OP::create(*this, qubit0, qubit1 OPERANDS);                      \
     auto qubit0Out = op.getQubit0Out();                                        \
     auto qubit1Out = op.getQubit1Out();                                        \
     updateQubitTracking(qubit0, qubit0Out);                                    \
     updateQubitTracking(qubit1, qubit1Out);                                    \
     return {qubit0Out, qubit1Out};                                             \
   }                                                                            \
-  std::pair<Value, std::pair<Value, Value>> QCOProgramBuilder::c##OP_NAME(     \
-      Value control, Value qubit0, Value qubit1) {                             \
-    auto [controlsOut, targetsOut] = mc##OP_NAME(control, qubit0, qubit1);     \
+  std::pair<Value, std::pair<Value, Value>> QCOProgramBuilder::c##NAME(        \
+      DECL Value control, Value qubit0, Value qubit1) {                        \
+    auto [controlsOut, targetsOut] = mc##NAME(ARGS control, qubit0, qubit1);   \
     return {controlsOut.front(), targetsOut};                                  \
   }                                                                            \
-  std::pair<ValueRange, std::pair<Value, Value>>                               \
-      QCOProgramBuilder::mc##OP_NAME(ValueRange controls, Value qubit0,        \
-                                     Value qubit1) {                           \
+  std::pair<ValueRange, std::pair<Value, Value>> QCOProgramBuilder::mc##NAME(  \
+      DECL ValueRange controls, Value qubit0, Value qubit1) {                  \
+    checkFinalized();                                                          \
+    EACH(MQT_GATE_MATERIALIZE, __VA_ARGS__)                                    \
     auto [controlsOut, targetsOut] =                                           \
         ctrl(controls, {qubit0, qubit1},                                       \
              [&](ValueRange targets) -> SmallVector<Value> {                   \
-               auto [q0, q1] = OP_NAME(targets[0], targets[1]);                \
+               auto [q0, q1] = NAME(VALUES targets[0], targets[1]);            \
                return {q0, q1};                                                \
              });                                                               \
     return {controlsOut, {targetsOut[0], targetsOut[1]}};                      \
   }
 
-#define MQT_GATE_2_1(OP_CLASS, OP_NAME, PARAM)                                 \
-  std::pair<Value, Value> QCOProgramBuilder::OP_NAME(                          \
-      const mqt::FloatParameter&(PARAM), Value qubit0, Value qubit1) {         \
+#define MQT_BUILDER_GATE_3(OP, NAME, DECL, ARGS, OPERANDS, VALUES, EACH, ...)  \
+  std::tuple<Value, Value, Value> QCOProgramBuilder::NAME(                     \
+      DECL Value qubit0, Value qubit1, Value qubit2) {                         \
     checkFinalized();                                                          \
-    auto op = OP_CLASS::create(*this, qubit0, qubit1, PARAM);                  \
-    auto qubit0Out = op.getQubit0Out();                                        \
-    auto qubit1Out = op.getQubit1Out();                                        \
-    updateQubitTracking(qubit0, qubit0Out);                                    \
-    updateQubitTracking(qubit1, qubit1Out);                                    \
-    return {qubit0Out, qubit1Out};                                             \
-  }                                                                            \
-  std::pair<Value, std::pair<Value, Value>> QCOProgramBuilder::c##OP_NAME(     \
-      const mqt::FloatParameter&(PARAM), Value control, Value qubit0,          \
-      Value qubit1) {                                                          \
-    auto [controlsOut, targetsOut] =                                           \
-        mc##OP_NAME(PARAM, control, qubit0, qubit1);                           \
-    return {controlsOut.front(), targetsOut};                                  \
-  }                                                                            \
-  std::pair<ValueRange, std::pair<Value, Value>>                               \
-      QCOProgramBuilder::mc##OP_NAME(const mqt::FloatParameter&(PARAM),        \
-                                     ValueRange controls, Value qubit0,        \
-                                     Value qubit1) {                           \
-    checkFinalized();                                                          \
-    auto param = variantToValue(*this, getLoc(), PARAM);                       \
-    auto [controlsOut, targetsOut] =                                           \
-        ctrl(controls, {qubit0, qubit1},                                       \
-             [&](ValueRange targets) -> SmallVector<Value> {                   \
-               auto [q0, q1] = OP_NAME(param, targets[0], targets[1]);         \
-               return {q0, q1};                                                \
-             });                                                               \
-    return {controlsOut, {targetsOut[0], targetsOut[1]}};                      \
-  }
-
-#define MQT_GATE_2_2(OP_CLASS, OP_NAME, PARAM1, PARAM2)                        \
-  std::pair<Value, Value> QCOProgramBuilder::OP_NAME(                          \
-      const mqt::FloatParameter&(PARAM1), const mqt::FloatParameter&(PARAM2),  \
-      Value qubit0, Value qubit1) {                                            \
-    checkFinalized();                                                          \
-    auto op = OP_CLASS::create(*this, qubit0, qubit1, PARAM1, PARAM2);         \
-    auto qubit0Out = op.getQubit0Out();                                        \
-    auto qubit1Out = op.getQubit1Out();                                        \
-    updateQubitTracking(qubit0, qubit0Out);                                    \
-    updateQubitTracking(qubit1, qubit1Out);                                    \
-    return {qubit0Out, qubit1Out};                                             \
-  }                                                                            \
-  std::pair<Value, std::pair<Value, Value>> QCOProgramBuilder::c##OP_NAME(     \
-      const mqt::FloatParameter&(PARAM1), const mqt::FloatParameter&(PARAM2),  \
-      Value control, Value qubit0, Value qubit1) {                             \
-    auto [controlsOut, targetsOut] =                                           \
-        mc##OP_NAME(PARAM1, PARAM2, control, qubit0, qubit1);                  \
-    return {controlsOut.front(), targetsOut};                                  \
-  }                                                                            \
-  std::pair<ValueRange, std::pair<Value, Value>>                               \
-      QCOProgramBuilder::mc##OP_NAME(const mqt::FloatParameter&(PARAM1),       \
-                                     const mqt::FloatParameter&(PARAM2),       \
-                                     ValueRange controls, Value qubit0,        \
-                                     Value qubit1) {                           \
-    checkFinalized();                                                          \
-    auto param1 = variantToValue(*this, getLoc(), PARAM1);                     \
-    auto param2 = variantToValue(*this, getLoc(), PARAM2);                     \
-    auto [controlsOut, targetsOut] =                                           \
-        ctrl(controls, {qubit0, qubit1},                                       \
-             [&](ValueRange targets) -> SmallVector<Value> {                   \
-               auto [q0, q1] =                                                 \
-                   OP_NAME(param1, param2, targets[0], targets[1]);            \
-               return {q0, q1};                                                \
-             });                                                               \
-    return {controlsOut, {targetsOut[0], targetsOut[1]}};                      \
-  }
-
-#define MQT_GATE_3_0(OP_CLASS, OP_NAME)                                        \
-  std::tuple<Value, Value, Value> QCOProgramBuilder::OP_NAME(                  \
-      Value qubit0, Value qubit1, Value qubit2) {                              \
-    checkFinalized();                                                          \
-    auto op = OP_CLASS::create(*this, qubit0, qubit1, qubit2);                 \
+    auto op = OP::create(*this, qubit0, qubit1, qubit2 OPERANDS);              \
     auto qubit0Out = op.getQubit0Out();                                        \
     auto qubit1Out = op.getQubit1Out();                                        \
     auto qubit2Out = op.getQubit2Out();                                        \
@@ -821,37 +675,28 @@ ValueRange QCOProgramBuilder::mcgphase(const mqt::FloatParameter& theta,
     return {qubit0Out, qubit1Out, qubit2Out};                                  \
   }                                                                            \
   std::pair<Value, std::tuple<Value, Value, Value>>                            \
-      QCOProgramBuilder::c##OP_NAME(Value control, Value qubit0, Value qubit1, \
-                                    Value qubit2) {                            \
+      QCOProgramBuilder::c##NAME(DECL Value control, Value qubit0,             \
+                                 Value qubit1, Value qubit2) {                 \
     auto [controlsOut, targetsOut] =                                           \
-        mc##OP_NAME(control, qubit0, qubit1, qubit2);                          \
+        mc##NAME(ARGS control, qubit0, qubit1, qubit2);                        \
     return {controlsOut.front(), targetsOut};                                  \
   }                                                                            \
   std::pair<ValueRange, std::tuple<Value, Value, Value>>                       \
-      QCOProgramBuilder::mc##OP_NAME(ValueRange controls, Value qubit0,        \
-                                     Value qubit1, Value qubit2) {             \
+      QCOProgramBuilder::mc##NAME(DECL ValueRange controls, Value qubit0,      \
+                                  Value qubit1, Value qubit2) {                \
+    checkFinalized();                                                          \
+    EACH(MQT_GATE_MATERIALIZE, __VA_ARGS__)                                    \
     auto [controlsOut, targetsOut] =                                           \
         ctrl(controls, {qubit0, qubit1, qubit2},                               \
              [&](ValueRange targets) -> SmallVector<Value> {                   \
                auto [q0, q1, q2] =                                             \
-                   OP_NAME(targets[0], targets[1], targets[2]);                \
+                   NAME(VALUES targets[0], targets[1], targets[2]);            \
                return {q0, q1, q2};                                            \
              });                                                               \
     return {controlsOut, {targetsOut[0], targetsOut[1], targetsOut[2]}};       \
   }
 
-#define MQT_PROGRAM_GATE(TARGETS, PARAMS, ...)                                 \
-  MQT_GATE_##TARGETS##_##PARAMS(__VA_ARGS__)
-#include "mqt/Conversion/GateTable.def"
-
-#undef MQT_GATE_1_0
-#undef MQT_GATE_1_1
-#undef MQT_GATE_1_2
-#undef MQT_GATE_1_3
-#undef MQT_GATE_2_0
-#undef MQT_GATE_2_1
-#undef MQT_GATE_2_2
-#undef MQT_GATE_3_0
+#include "mqt/Dialect/MQT/Utils/ProgramGates.def"
 
 // BarrierOp
 

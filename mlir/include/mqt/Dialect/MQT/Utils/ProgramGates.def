@@ -1,0 +1,49 @@
+/*
+ * Copyright (c) 2023 - 2026 Chair for Design Automation, TUM
+ * Copyright (c) 2025 - 2026 Munich Quantum Software Company GmbH
+ * All rights reserved.
+ *
+ * SPDX-License-Identifier: MIT
+ *
+ * Licensed under the MIT License
+ */
+
+/// @file ProgramGates.def
+/// Define MQT_BUILDER_GATE_1, _2 and _3 to emit methods for each target count.
+/// Public builders take angles first. MLIR operations take them last.
+/// Controlled gates materialize their angles before entering the control
+/// region.
+
+#define MQT_GATE_PARAMS_0(F, ...)
+#define MQT_GATE_PARAMS_1(F, A) F(A)
+#define MQT_GATE_PARAMS_2(F, A, B) F(A) F(B)
+#define MQT_GATE_PARAMS_3(F, A, B, C) F(A) F(B) F(C)
+
+#define MQT_GATE_DECLARE(P) const mqt::FloatParameter&(P),
+#define MQT_GATE_FORWARD(P) P,
+#define MQT_GATE_OPERAND(P) , P
+#define MQT_GATE_MATERIALIZE(P)                                                \
+  const auto P##Value = variantToValue(*this, getLoc(), P);
+#define MQT_GATE_VALUE(P) P##Value,
+
+#define MQT_PROGRAM_GATE(N, K, OP, NAME, ...)                                  \
+  MQT_BUILDER_GATE_##N(OP, NAME,                                               \
+                       MQT_GATE_PARAMS_##K(MQT_GATE_DECLARE, __VA_ARGS__),     \
+                       MQT_GATE_PARAMS_##K(MQT_GATE_FORWARD, __VA_ARGS__),     \
+                       MQT_GATE_PARAMS_##K(MQT_GATE_OPERAND, __VA_ARGS__),     \
+                       MQT_GATE_PARAMS_##K(MQT_GATE_VALUE, __VA_ARGS__),       \
+                       MQT_GATE_PARAMS_##K, __VA_ARGS__)
+#include "mqt/Conversion/GateTable.def"
+
+#undef MQT_GATE_DECLARE
+#undef MQT_GATE_FORWARD
+#undef MQT_GATE_OPERAND
+#undef MQT_GATE_MATERIALIZE
+#undef MQT_GATE_VALUE
+#undef MQT_GATE_PARAMS_0
+#undef MQT_GATE_PARAMS_1
+#undef MQT_GATE_PARAMS_2
+#undef MQT_GATE_PARAMS_3
+#undef MQT_BUILDER_GATE_1
+#undef MQT_BUILDER_GATE_2
+#undef MQT_BUILDER_GATE_3

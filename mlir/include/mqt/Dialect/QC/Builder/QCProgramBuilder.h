@@ -324,84 +324,25 @@ public:
   QCProgramBuilder& mcgphase(const mqt::FloatParameter& theta,
                              ValueRange controls);
 
-#define MQT_GATE_1_0(OP_CLASS, OP_NAME)                                        \
-  QCProgramBuilder& OP_NAME(Value qubit);                                      \
-  QCProgramBuilder& c##OP_NAME(Value control, Value target);                   \
-  QCProgramBuilder& mc##OP_NAME(ValueRange controls, Value target);
+#define MQT_BUILDER_GATE_1(OP, NAME, DECL, ...)                                \
+  QCProgramBuilder& NAME(DECL Value qubit);                                    \
+  QCProgramBuilder& c##NAME(DECL Value control, Value target);                 \
+  QCProgramBuilder& mc##NAME(DECL ValueRange controls, Value target);
 
-#define MQT_GATE_1_1(OP_CLASS, OP_NAME, PARAM)                                 \
-  QCProgramBuilder& OP_NAME(const mqt::FloatParameter&(PARAM), Value qubit);   \
-  QCProgramBuilder& c##OP_NAME(const mqt::FloatParameter&(PARAM),              \
-                               Value control, Value target);                   \
-  QCProgramBuilder& mc##OP_NAME(const mqt::FloatParameter&(PARAM),             \
-                                ValueRange controls, Value target);
+#define MQT_BUILDER_GATE_2(OP, NAME, DECL, ...)                                \
+  QCProgramBuilder& NAME(DECL Value qubit0, Value qubit1);                     \
+  QCProgramBuilder& c##NAME(DECL Value control, Value qubit0, Value qubit1);   \
+  QCProgramBuilder& mc##NAME(DECL ValueRange controls, Value qubit0,           \
+                             Value qubit1);
 
-#define MQT_GATE_1_2(OP_CLASS, OP_NAME, PARAM1, PARAM2)                        \
-  QCProgramBuilder& OP_NAME(const mqt::FloatParameter&(PARAM1),                \
-                            const mqt::FloatParameter&(PARAM2), Value qubit);  \
-  QCProgramBuilder& c##OP_NAME(const mqt::FloatParameter&(PARAM1),             \
-                               const mqt::FloatParameter&(PARAM2),             \
-                               Value control, Value target);                   \
-  QCProgramBuilder& mc##OP_NAME(const mqt::FloatParameter&(PARAM1),            \
-                                const mqt::FloatParameter&(PARAM2),            \
-                                ValueRange controls, Value target);
+#define MQT_BUILDER_GATE_3(OP, NAME, DECL, ...)                                \
+  QCProgramBuilder& NAME(DECL Value qubit0, Value qubit1, Value qubit2);       \
+  QCProgramBuilder& c##NAME(DECL Value control, Value qubit0, Value qubit1,    \
+                            Value qubit2);                                     \
+  QCProgramBuilder& mc##NAME(DECL ValueRange controls, Value qubit0,           \
+                             Value qubit1, Value qubit2);
 
-#define MQT_GATE_1_3(OP_CLASS, OP_NAME, PARAM1, PARAM2, PARAM3)                \
-  QCProgramBuilder& OP_NAME(const mqt::FloatParameter&(PARAM1),                \
-                            const mqt::FloatParameter&(PARAM2),                \
-                            const mqt::FloatParameter&(PARAM3), Value qubit);  \
-  QCProgramBuilder& c##OP_NAME(                                                \
-      const mqt::FloatParameter&(PARAM1), const mqt::FloatParameter&(PARAM2),  \
-      const mqt::FloatParameter&(PARAM3), Value control, Value target);        \
-  QCProgramBuilder& mc##OP_NAME(                                               \
-      const mqt::FloatParameter&(PARAM1), const mqt::FloatParameter&(PARAM2),  \
-      const mqt::FloatParameter&(PARAM3), ValueRange controls, Value target);
-
-#define MQT_GATE_2_0(OP_CLASS, OP_NAME)                                        \
-  QCProgramBuilder& OP_NAME(Value qubit0, Value qubit1);                       \
-  QCProgramBuilder& c##OP_NAME(Value control, Value qubit0, Value qubit1);     \
-  QCProgramBuilder& mc##OP_NAME(ValueRange controls, Value qubit0,             \
-                                Value qubit1);
-
-#define MQT_GATE_2_1(OP_CLASS, OP_NAME, PARAM)                                 \
-  QCProgramBuilder& OP_NAME(const mqt::FloatParameter&(PARAM), Value qubit0,   \
-                            Value qubit1);                                     \
-  QCProgramBuilder& c##OP_NAME(const mqt::FloatParameter&(PARAM),              \
-                               Value control, Value qubit0, Value qubit1);     \
-  QCProgramBuilder& mc##OP_NAME(const mqt::FloatParameter&(PARAM),             \
-                                ValueRange controls, Value qubit0,             \
-                                Value qubit1);
-
-#define MQT_GATE_2_2(OP_CLASS, OP_NAME, PARAM1, PARAM2)                        \
-  QCProgramBuilder& OP_NAME(const mqt::FloatParameter&(PARAM1),                \
-                            const mqt::FloatParameter&(PARAM2), Value qubit0,  \
-                            Value qubit1);                                     \
-  QCProgramBuilder& c##OP_NAME(const mqt::FloatParameter&(PARAM1),             \
-                               const mqt::FloatParameter&(PARAM2),             \
-                               Value control, Value qubit0, Value qubit1);     \
-  QCProgramBuilder& mc##OP_NAME(                                               \
-      const mqt::FloatParameter&(PARAM1), const mqt::FloatParameter&(PARAM2),  \
-      ValueRange controls, Value qubit0, Value qubit1);
-
-#define MQT_GATE_3_0(OP_CLASS, OP_NAME)                                        \
-  QCProgramBuilder& OP_NAME(Value qubit0, Value qubit1, Value qubit2);         \
-  QCProgramBuilder& c##OP_NAME(Value control, Value qubit0, Value qubit1,      \
-                               Value qubit2);                                  \
-  QCProgramBuilder& mc##OP_NAME(ValueRange controls, Value qubit0,             \
-                                Value qubit1, Value qubit2);
-
-#define MQT_PROGRAM_GATE(TARGETS, PARAMS, ...)                                 \
-  MQT_GATE_##TARGETS##_##PARAMS(__VA_ARGS__)
-#include "mqt/Conversion/GateTable.def"
-
-#undef MQT_GATE_1_0
-#undef MQT_GATE_1_1
-#undef MQT_GATE_1_2
-#undef MQT_GATE_1_3
-#undef MQT_GATE_2_0
-#undef MQT_GATE_2_1
-#undef MQT_GATE_2_2
-#undef MQT_GATE_3_0
+#include "mqt/Dialect/MQT/Utils/ProgramGates.def"
 
   /// @}
 
