@@ -18,8 +18,7 @@
 namespace dd {
 /// Storage and matrix weight settings for a DD package.
 ///
-/// Compute tables have fixed sizes; the matrix-vector cache grows with the
-/// work it can reuse.
+/// Only the matrix-vector cache grows with the work it can reuse.
 struct DDPackageConfig {
   /// Initial buckets per vector level; must be a power of two.
   size_t utVecNumBucket = 64U;
@@ -35,6 +34,8 @@ struct DDPackageConfig {
   /// interning. Arithmetic still rounds to binary64. Vector lookup is
   /// unchanged.
   bool exactMatrixWeights = false;
+  /// Use 4096 instead of 16384 buckets for short-lived matrix addition caches.
+  bool compactMatrixAddition = false;
 };
 
 } // namespace dd

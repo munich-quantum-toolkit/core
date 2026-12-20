@@ -2259,9 +2259,10 @@ TEST(DDPackageTest, AdditionCacheAdaptsToRepeatedOperands) {
   constexpr Qubit qubits = 10;
   constexpr auto dimension = size_t{1} << qubits;
   // Additions of shared matrix structure repeat, so the cache must stay in
-  // use: Grover iterations as a matrix hit in about half of all lookups.
-  {
-    auto packageOwner = value(Package::create(qubits));
+  // use for both capacities on repeated Grover iterations.
+  for (const bool compact : {false, true}) {
+    auto packageOwner =
+        value(Package::create(qubits, {.compactMatrixAddition = compact}));
     auto& package = *packageOwner;
     Controls controls;
     for (Qubit q = 0; q + 1 < qubits; ++q) {
@@ -2287,6 +2288,8 @@ TEST(DDPackageTest, AdditionCacheAdaptsToRepeatedOperands) {
       layer(H_MAT);
     }
     const auto& stats = PackageInternals::matrixAdd(package).getStats();
+    EXPECT_EQ(stats.numBuckets,
+              compact ? Package::SMALL_BUCKETS : Package::ADD_BUCKETS);
     EXPECT_GT(stats.lookups, 8192U);
     EXPECT_GT(4 * stats.hits, stats.lookups);
   }

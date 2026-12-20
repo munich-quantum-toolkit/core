@@ -223,16 +223,6 @@ struct Circuit {
     return measured;
   }
 
-  // Simulation consumes the gate list. Share its DD roots with construction.
-  void copyGates(const Circuit& source) {
-    scale = source.scale;
-    pending.resize(source.pending.size());
-    gates = source.gates;
-    for (const auto& gate : gates) {
-      package.incRef(gate.matrix);
-    }
-  }
-
   void schedule() {
     remaining = gates.size();
     for (auto [i, gate] : llvm::enumerate(gates)) {
@@ -386,7 +376,10 @@ struct Comparison {
         workers = workerBudget().reserve(2, workers);
         if (workers == 2) {
           auto second =
-              dd::Package::create(width, {.exactMatrixWeights = true});
+              dd::Package::create(width, {
+                                             .exactMatrixWeights = true,
+                                             .compactMatrixAddition = true,
+                                         });
           if (!second) {
             func.emitError(llvm::toString(second.takeError()));
             return interrupt();
@@ -676,9 +669,13 @@ static LogicalResult alternate(Circuit& a, Circuit& b, Comparison& comparison) {
     // Identical blocks cancel around a scalar, preserving its phase.
     if (!miter.isTerminal() || lhs != rhs) {
       const auto adjoint = package.conjugateTranspose(rhs);
-      auto next = forward
-                      ? package.multiply(package.multiply(lhs, miter), adjoint)
-                      : package.multiply(adjoint, package.multiply(miter, lhs));
+      auto next =
+          forward ? package.multiply(lhs, miter) : package.multiply(miter, lhs);
+      if (stop.stop_requested()) {
+        return failure();
+      }
+      next = forward ? package.multiply(next, adjoint)
+                     : package.multiply(adjoint, next);
       if ((a.remaining != 0 || b.remaining != 0) && !next.isTerminal() &&
           std::isfinite(amplification)) {
         next = compress(package, next, comparison, amplification);
@@ -1173,6 +1170,8 @@ static dd::MatrixDD sampleInput(dd::Package& package,
 
 // Fuse once and retain the blocks across probes.
 static LogicalResult fuse(Circuit& circuit, const std::stop_token& stop) {
+  std::ranges::reverse(circuit.gates);
+  circuit.schedule();
   Circuit fused(circuit.package);
   while (circuit.remaining != 0) {
     auto zone = circuit.gates.back().wires;
@@ -1196,18 +1195,15 @@ static VerificationResult simulate(Circuit& a, Circuit& b,
     return {Verdict::Inconclusive};
   }
   cancelCommon(a, b, /*suffix=*/true);
-  std::ranges::reverse(a.gates);
-  std::ranges::reverse(b.gates);
-  a.schedule();
-  b.schedule();
-  auto used = comparison.zero;
-  SmallVector<size_t> free;
-  for (auto [i, left, right] : llvm::enumerate(a.pending, b.pending)) {
-    if (!used[i] && (!left.empty() || !right.empty())) {
-      free.push_back(i);
-      used.set(i);
+  llvm::SmallBitVector used(comparison.zero.size());
+  for (const auto& gate : llvm::concat<const Gate>(a.gates, b.gates)) {
+    for (auto wire : gate.wires) {
+      used.set(wire);
     }
   }
+  used.reset(comparison.zero);
+  const auto free = llvm::to_vector(used.set_bits());
+  used |= comparison.zero;
   // Orthogonal outputs give the largest phase-aligned separation, sqrt(2).
   const auto maximum = std::exp2(.5 * (1. - static_cast<double>(free.size())));
   if (maximum <= options.tolerance + NUMERICAL_GUARD || failed(fuse(a, stop)) ||
@@ -1291,7 +1287,6 @@ static VerificationResult run(Checker& checker, Method method,
   } else {
     // Replay recorded gates when the other side needs workspace, the
     // unitarity guard rules out the miter or construction runs alongside it.
-    comparison.uncertainty = 0.;
     for (auto* circuit : {&a, &b}) {
       if (circuit->pending.empty()) {
         continue;
@@ -1635,6 +1630,10 @@ FailureOr<VerificationResult> verify(func::FuncOp left, func::FuncOp right,
   if (!useMiter || !comparison.helper ||
       a.gates.size() + b.gates.size() < MIN_PARALLEL_GATES) {
     comparison.releaseHelper();
+    if (!useMiter) {
+      // Full construction uses neither adjoints nor prefix/suffix cancellation.
+      comparison.uncertainty = 0.;
+    }
     return run(checker, useMiter ? Method::Alternating : Method::Construction,
                comparison);
   }
@@ -1651,13 +1650,12 @@ FailureOr<VerificationResult> verify(func::FuncOp left, func::FuncOp right,
     Comparison state{local, comparison.inputs, comparison.zero};
     state.uncertainty = comparison.uncertainty;
     VerificationResult result{Verdict::Inconclusive};
-    // Try the uniform product inputs before building both projected maps.
-    if (method == Method::Construction && local.maxSimulationSamples != 0) {
-      Circuit leftProbe(*worker.package);
-      Circuit rightProbe(*worker.package);
-      leftProbe.copyGates(worker.left);
-      rightProbe.copyGates(worker.right);
-      result = simulate(leftProbe, rightProbe, state, true);
+    // Reuse the fused probe gates if we need both projected maps.
+    if (method == Method::Construction) {
+      result = simulate(worker.left, worker.right, state, true);
+      // Keep the bound for a discarded suffix, drop probe compression error.
+      state.uncertainty =
+          local.maxSimulationSamples == 0 ? 0. : comparison.uncertainty;
     }
     if (!decisive(result) && !stop.stop_requested()) {
       result = run(worker, method, state);
