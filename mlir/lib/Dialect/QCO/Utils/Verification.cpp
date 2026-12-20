@@ -560,6 +560,33 @@ static void applyBlock(Circuit& circuit, dd::MatrixDD block, bool compressible,
   circuit.package.garbageCollect();
 }
 
+// A common output unitary preserves distance on every input. An input
+// unitary preserves it only when comparing all columns of the two maps.
+static void cancelCommon(Circuit& a, Circuit& b, bool suffix) {
+  size_t common = 0;
+  const auto next = [&](const Circuit& circuit) {
+    const auto& gates = circuit.gates;
+    return gates[suffix ? gates.size() - common - 1 : common].matrix;
+  };
+  while (common < std::min(a.gates.size(), b.gates.size())) {
+    const auto x = next(a);
+    const auto y = next(b);
+    if (x.p != y.p || x.w != y.w) {
+      break;
+    }
+    a.package.decRef(x);
+    b.package.decRef(y);
+    ++common;
+  }
+  if (common != 0) {
+    for (auto* circuit : {&a, &b}) {
+      auto& gates = circuit->gates;
+      auto* begin = suffix ? gates.end() - common : gates.begin();
+      gates.erase(begin, begin + common);
+    }
+  }
+}
+
 // Work backwards for coherent checks to compare B† A P with P on the
 // input columns P. Terminal readout needs A B† at the output instead.
 static LogicalResult alternate(Circuit& a, Circuit& b, Comparison& comparison) {
@@ -567,6 +594,9 @@ static LogicalResult alternate(Circuit& a, Circuit& b, Comparison& comparison) {
   const auto& stop = comparison.options.limits.stop;
   const bool forward =
       comparison.options.relation == Relation::TerminalProbabilities;
+  if (!forward && comparison.zero.none()) {
+    cancelCommon(a, b, /*suffix=*/false);
+  }
   a.schedule();
   b.schedule();
   const auto left = a.remaining;
@@ -955,22 +985,6 @@ static VerificationResult compareEffects(Circuit& a, Circuit& b,
                   std::ldexp(squared, static_cast<int>(size - free) - 1));
 }
 
-static void cancelPrefix(Circuit& a, Circuit& b) {
-  size_t common = 0;
-  for (const auto& [x, y] : llvm::zip(a.gates, b.gates)) {
-    if (x.matrix.p != y.matrix.p || x.matrix.w != y.matrix.w) {
-      break;
-    }
-    a.package.decRef(x.matrix);
-    b.package.decRef(y.matrix);
-    ++common;
-  }
-  if (common != 0) {
-    a.gates.erase(a.gates.begin(), a.gates.begin() + common);
-    b.gates.erase(b.gates.begin(), b.gates.begin() + common);
-  }
-}
-
 static VerificationResult compareReadout(Circuit& a, Circuit& b,
                                          Comparison& comparison,
                                          func::FuncOp func) {
@@ -998,7 +1012,7 @@ static VerificationResult compareReadout(Circuit& a, Circuit& b,
   // A common unitary input prefix conjugates every effect by the same
   // matrix. This preserves Frobenius distance only on the full domain.
   if (unrestricted) {
-    cancelPrefix(a, b);
+    cancelCommon(a, b, /*suffix=*/false);
   }
   SmallVector<std::array<dd::Qubit, 2>> swaps;
   const bool aligned = alignReadout(a, b, swaps);
@@ -1109,10 +1123,9 @@ static VerificationResult simulate(Circuit& a, Circuit& b,
   if (options.maxSimulationSamples == 0) {
     return {Verdict::Inconclusive};
   }
-  // A shared output suffix preserves the distance on every input.
+  cancelCommon(a, b, /*suffix=*/true);
   std::ranges::reverse(a.gates);
   std::ranges::reverse(b.gates);
-  cancelPrefix(a, b);
   a.schedule();
   b.schedule();
   auto used = comparison.zero;
@@ -1511,11 +1524,15 @@ FailureOr<VerificationResult> verify(func::FuncOp left, func::FuncOp right,
   if (options.relation == Relation::TerminalProbabilities) {
     return compareReadout(a, b, comparison, right);
   }
+  const bool useMiter = !a.pending.empty() && !b.pending.empty() &&
+                        comparison.uncertainty <= NUMERICAL_GUARD / 2.;
+  if (options.method == Method::Alternating ||
+      (options.method == Method::Auto && useMiter)) {
+    cancelCommon(a, b, /*suffix=*/true);
+  }
   if (options.method != Method::Auto) {
     return run(checker, options.method, comparison);
   }
-  const bool useMiter = !a.pending.empty() && !b.pending.empty() &&
-                        comparison.uncertainty <= NUMERICAL_GUARD / 2.;
   // Even a wide circuit may need only a handful of DD operations.
   if (!useMiter || !comparison.helper || a.gates.size() + b.gates.size() < 64) {
     comparison.releaseHelper();

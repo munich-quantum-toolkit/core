@@ -560,6 +560,17 @@ TEST(CompilerVerification, AlternatingProjectsAtTheInput) {
   EXPECT_EQ(result->verdict, Verdict::NotEquivalent);
   ASSERT_TRUE(result->distance);
   EXPECT_NEAR(*result->distance, 1., 1e-12);
+
+  // The shared H turns |0> into |+>, where the extra Z is observable.
+  auto a = fromQASM("qubit[4] q; h q[0]; cx q[1], q[0];");
+  auto b = fromQASM("qubit[4] q; h q[0]; z q[0]; cx q[1], q[0];");
+  ASSERT_TRUE(succeeded(a));
+  ASSERT_TRUE(succeeded(b));
+  auto fixed = verify(*a, *b, {.zeroInputs = {0}});
+  ASSERT_TRUE(succeeded(fixed));
+  EXPECT_EQ(fixed->verdict, Verdict::NotEquivalent);
+  ASSERT_TRUE(fixed->distance);
+  EXPECT_NEAR(*fixed->distance, std::sqrt(2.), 1e-12);
 }
 
 TEST(CompilerVerification, AccountsForUnitarityOfResolvedPowers) {
