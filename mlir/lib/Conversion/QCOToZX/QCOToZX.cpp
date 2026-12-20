@@ -479,13 +479,7 @@ struct Circuit {
         return control->append(builder, gate.pi, gate.angle, gate.factor);
       }
       eighths = (eighths + gate.pi) % PHASE_PERIOD;
-      for (int64_t n = 0; n < std::abs(gate.factor); ++n) {
-        if (gate.angle.terms &&
-            failed(scalar.add(gate.angle, gate.factor < 0 ? -1 : 1))) {
-          return failure();
-        }
-      }
-      return success();
+      return gate.angle.terms ? scalar.add(gate.angle, gate.factor) : success();
     case Swap:
       if (control == nullptr) {
         std::swap(*gate.first, *gate.second);

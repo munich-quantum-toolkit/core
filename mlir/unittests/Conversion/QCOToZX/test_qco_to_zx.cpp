@@ -348,7 +348,10 @@ TEST(QCOToZX, KeepsSeparateSpidersWhenOnlyTheirSumOverflows) {
     func.func @apply(%x: f64 {mqt.input_name = "x"}, %q: !qco.qubit) -> !qco.qubit {
       %n = arith.constant 4.611686018427388e+18 : f64
       %angle = arith.mulf %n, %x : f64
-      %a = qco.rz(%angle) %q : !qco.qubit
+      %neg = arith.negf %angle : f64
+      %p = qco.p(%neg) %q : !qco.qubit
+      %cancel = qco.p(%angle) %p : !qco.qubit
+      %a = qco.rz(%angle) %cancel : !qco.qubit
       %b = qco.p(%angle) %a : !qco.qubit
       qco.gphase(%angle)
       return %b : !qco.qubit
@@ -360,7 +363,8 @@ TEST(QCOToZX, KeepsSeparateSpidersWhenOnlyTheirSumOverflows) {
   ASSERT_TRUE(diagram);
   ASSERT_TRUE(succeeded(verify(*diagram)));
 
-  // In half units the scalar is -n + 2n. Computing 2n first would overflow.
+  // The first phases cancel (-2n + 2n). The scalar is -n + 2n.
+  // Neither needs a split even though 2n alone overflows.
   auto n = Builder(&context).getI64IntegerAttr(static_cast<int64_t>(0x1p62));
   EXPECT_EQ(diagram->getScalarCoefficients().get("x"), n);
   auto spiders = diagram->getBody().getOps<zx::ZSpiderOp>();
