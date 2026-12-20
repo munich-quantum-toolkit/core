@@ -520,6 +520,9 @@ TEST(DeviceRegistry, ReportsInvalidDocumentsAndDefinitionTypes) {
       const auto* document : {
           R"({})",
           R"({"schema-version": 2, "qdmi": {}})",
+          R"({"schema-version": 1, "qdmi": []})",
+          R"({"schema-version": 1, "qdmi": {"devices": [{"id": "test", "library": [], "prefix": "P"}]}})",
+          R"({"schema-version": 1, "qdmi": {"devices": [{"id": "test", "library": "device", "prefix": "P", "session": {"auth-file": 42}}]}})",
           R"({"schema-version": 1, "qdmi": {"devices": {}}})",
           R"({"schema-version": 1, "qdmi": {"devices": [{"id": 4}]}})",
           R"({"schema-version": 1, "qdmi": {"devices": [{"id": "invalid", "library": "device", "prefix": "P", "enabled": "yes"}]}})",
