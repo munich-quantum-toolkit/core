@@ -50,33 +50,21 @@ template <typename QubitType>
 [[nodiscard]] ParseResult
 parseTargetAliasing(OpAsmParser& parser, Region& region,
                     SmallVectorImpl<OpAsmParser::UnresolvedOperand>& operands) {
-  if (parser.parseLParen()) {
+  SmallVector<OpAsmParser::Argument> blockArgs;
+  if (parser.parseAssignmentList(blockArgs, operands)) {
     return failure();
   }
-
-  SmallVector<OpAsmParser::Argument> blockArgs;
-  if (failed(parser.parseOptionalRParen())) {
-    do {
-      OpAsmParser::Argument newArg;
-      OpAsmParser::UnresolvedOperand oldOperand;
-      if (parser.parseArgument(newArg) || parser.parseEqual() ||
-          parser.parseOperand(oldOperand)) {
-        return failure();
-      }
-      operands.push_back(oldOperand);
-      newArg.type = QubitType::get(parser.getBuilder().getContext());
-      blockArgs.push_back(newArg);
-    } while (succeeded(parser.parseOptionalComma()));
-
-    if (parser.parseRParen()) {
-      return failure();
-    }
+  for (auto& arg : blockArgs) {
+    arg.type = QubitType::get(parser.getContext());
   }
-
   return parser.parseRegion(region, blockArgs);
 }
 
-/// Print a modifier's block arguments and aliased qubit operands.
+/// Print assignments from operands to region arguments.
+void printTargetAssignments(OpAsmPrinter& printer, Region& region,
+                            OperandRange targetsIn);
+
+/// Print the assignments and the region body.
 void printTargetAliasing(OpAsmPrinter& printer, Region& region,
                          OperandRange targetsIn);
 

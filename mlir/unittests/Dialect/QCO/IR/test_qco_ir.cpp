@@ -2279,6 +2279,26 @@ TEST_F(QCOTest, IndexSwitchParser) {
   EXPECT_TRUE(areModulesEquivalentWithPermutations(parsed.get(), ref.get()));
 }
 
+TEST_F(QCOTest, IndexSwitchRejectsReorderedDefaultInputs) {
+  constexpr StringLiteral source = R"mlir(
+    func.func @main(%i: index, %a: !qco.qubit, %b: !qco.qubit) -> (!qco.qubit, !qco.qubit) {
+      %r:2 = qco.index_switch %i -> (!qco.qubit, !qco.qubit)
+      case 3 args(%x = %a, %y = %b) {
+        qco.yield %x, %y : !qco.qubit, !qco.qubit
+      }
+      default args(%x = %b, %y = %a) {
+        qco.yield %x, %y : !qco.qubit, !qco.qubit
+      }
+      return %r#0, %r#1 : !qco.qubit, !qco.qubit
+    })mlir";
+  ScopedDiagnosticHandler handler(context.get(), [](Diagnostic& diagnostic) {
+    EXPECT_TRUE(StringRef(diagnostic.str())
+                    .contains("same SSA values in the same order"));
+    return success();
+  });
+  EXPECT_FALSE(parseSourceString<ModuleOp>(source, context.get()));
+}
+
 TEST_F(QCOTest, DefaultOnlyIndexSwitchParser) {
   const char* mlirCode = R"(
       module {
