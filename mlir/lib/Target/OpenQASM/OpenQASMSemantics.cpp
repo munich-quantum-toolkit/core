@@ -247,22 +247,6 @@ quantizeAngle(const double radians, const uint32_t bitWidth) {
   return {.bits = retained & angleMask(targetWidth), .bitWidth = targetWidth};
 }
 
-[[nodiscard]] static ScalarType scalarType(const ScalarKind kind) {
-  switch (kind) {
-  case ScalarKind::Bool:
-    return ScalarType::Bool;
-  case ScalarKind::Int:
-    return ScalarType::Int;
-  case ScalarKind::Uint:
-    return ScalarType::Uint;
-  case ScalarKind::Float:
-    return ScalarType::Float;
-  case ScalarKind::Angle:
-    return ScalarType::Angle;
-  }
-  llvm_unreachable("unknown syntax scalar kind");
-}
-
 [[nodiscard]] static bool isInteger(const ScalarType type) {
   return type == ScalarType::Int || type == ScalarType::Uint;
 }
@@ -3681,7 +3665,7 @@ private:
     if (isInput && program.openQASM2) {
       return fail(location, "OpenQASM 2 does not support input declarations");
     }
-    const auto type = scalarType(declaration.kind);
+    const auto type = declaration.kind;
     if (isInput && declaration.identifier.starts_with("_mqt_")) {
       return fail(location,
                   "the '_mqt_' prefix is reserved for generated names");
@@ -4238,7 +4222,7 @@ private:
                                 Twine(ARRAY_ELEMENT_LIMIT));
     }
     totalArrayElements += length;
-    const auto type = scalarType(declaration.kind);
+    const auto type = declaration.kind;
     unsigned width = 0;
     if (type == ScalarType::Angle) {
       MQT_OQ3_TRY_ASSIGN(bits, angleWidth(declaration.elementWidth, location));
@@ -4786,7 +4770,7 @@ private:
     SubroutineType type{
         .bitVector = syntaxType.bitVector,
         .scalarBit = syntaxType.bitVector && !syntaxType.width,
-        .scalar = scalarType(syntaxType.scalar),
+        .scalar = syntaxType.scalar,
     };
     if (syntaxType.readonly) {
       type.array = SubroutineArrayType{.readonly = *syntaxType.readonly};
@@ -5293,7 +5277,7 @@ private:
 
   [[nodiscard]] FailureOr<StatementId> analyzeFor(SMLoc location,
                                                   const SyntaxFor& loop) {
-    const auto type = scalarType(loop.type);
+    const auto type = loop.type;
     unsigned integerWidth = 0;
     unsigned angleBits = 0;
     if (isInteger(type) && loop.width) {
@@ -6022,31 +6006,26 @@ private:
                                      call.identifier + "'.");
     }
     for (const auto& modifier : call.modifiers) {
+      std::optional<ExpressionId> operand;
       switch (modifier.kind) {
-      case Modifier::Kind::Inv:
-        modifiers.push_back({
-            .kind = ModifierKind::Inv,
-            .operand = std::nullopt,
-        });
+      case ModifierKind::Inv:
         break;
-      case Modifier::Kind::Pow:
+      case ModifierKind::Pow: {
         if (!modifier.argument) {
           return fail(call.location, "pow modifier requires an argument");
         }
-        {
-          MQT_OQ3_TRY_ASSIGN(operand, analyzeExpression(*modifier.argument));
-          if (program.expressions[operand].type == ScalarType::Bool ||
-              program.expressions[operand].type == ScalarType::Angle) {
-            return fail(call.location,
-                        "pow modifier requires a numeric argument");
-          }
-          modifiers.push_back({.kind = ModifierKind::Pow, .operand = operand});
+        MQT_OQ3_TRY_ASSIGN(power, analyzeExpression(*modifier.argument));
+        const auto type = program.expressions[power].type;
+        if (type == ScalarType::Bool || type == ScalarType::Angle) {
+          return fail(call.location,
+                      "pow modifier requires a numeric argument");
         }
+        operand = power;
         break;
-      case Modifier::Kind::Ctrl:
-      case Modifier::Kind::NegCtrl: {
+      }
+      case ModifierKind::Ctrl:
+      case ModifierKind::NegCtrl: {
         uint64_t count = 1;
-        std::optional<ExpressionId> operand;
         if (modifier.argument) {
           MQT_OQ3_TRY_ASSIGN(
               constant,
@@ -6067,15 +6046,10 @@ private:
                           call.identifier + "'.");
         }
         addedControls += static_cast<size_t>(count);
-        modifiers.push_back({
-            .kind = modifier.kind == Modifier::Kind::Ctrl
-                        ? ModifierKind::Ctrl
-                        : ModifierKind::NegCtrl,
-            .operand = operand,
-        });
         break;
       }
       }
+      modifiers.push_back({.kind = modifier.kind, .operand = operand});
     }
     if (compatibilityControls != 0) {
       modifiers.insert(
