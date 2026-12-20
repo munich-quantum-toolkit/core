@@ -97,6 +97,8 @@ TEST(BenchmarkJSON, RejectsAlteredOrUnresolvedManifests) {
   const auto manifest = toManifestJSON(ghz);
   EXPECT_NE(manifest.find("\"case_id\":\"" + caseId(ghz) + "\""),
             std::string::npos);
+  expectInvalidJSON([&] { return wStateFromManifestJSON(manifest); },
+                    "must be 'w-state'");
   const auto reject = [](const std::string& invalid,
                          const std::string_view diagnostic) {
     expectInvalidJSON(
