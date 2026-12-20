@@ -92,7 +92,9 @@ backend = QDMIBackend.from_device_id(device_id, session_parameters=settings)
 
 You can also pass individual settings as keyword arguments. Supply each setting
 only once. To [reuse an open session](driver.md#reuse-a-device-across-sdks),
-pass the device to `QDMIBackend(device=device)`.
+pass the device to `QDMIBackend(device=device)`. The backend reports the open
+device's ID as `backend.device_id`. If you also pass `device_id`, it must match
+`device.id`.
 
 In either case, pass [job parameters](#device-specific-execution-options) to
 `backend.run` when you submit the circuit.

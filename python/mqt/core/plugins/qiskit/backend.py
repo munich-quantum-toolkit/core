@@ -85,6 +85,7 @@ class QDMIBackend(BackendV2):
     Args:
         device: QDMI device wrapper.
         provider: The provider instance that created this backend.
+        device_id: If supplied, must match the open device's ID.
 
     Examples:
         Open a backend by stable device ID:
@@ -108,14 +109,17 @@ class QDMIBackend(BackendV2):
         Args:
             device: QDMI device wrapper.
             provider: Provider instance that created this backend.
-            device_id: Stable ID for the opened device, if known.
+            device_id: If supplied, must match the open device's ID.
 
         Raises:
+            ValueError: If the supplied ID differs from the open device's ID.
             UnsupportedDeviceError: If the device cannot be represented in Qiskit's Target model.
         """
+        if device_id is not None and device_id != device.id:
+            msg = "The device ID must match the open QDMI device."
+            raise ValueError(msg)
         super().__init__(name=device.name(), provider=provider, backend_version=device.version())
         self._device = device
-        self._device_id = device_id
         try:
             self._context = Context(device)
             self._environment = self._context.environment
@@ -158,11 +162,7 @@ class QDMIBackend(BackendV2):
                 msg = f"Duplicate session parameters: {', '.join(sorted(duplicate))}"
                 raise TypeError(msg)
             overrides.update(session_parameters)
-        return cls(
-            device=open_device(device_id, **overrides),
-            provider=provider,
-            device_id=device_id,
-        )
+        return cls(device=open_device(device_id, **overrides), provider=provider)
 
     @property
     def device(self) -> QDMIDevice:
@@ -170,9 +170,9 @@ class QDMIBackend(BackendV2):
         return self._device
 
     @property
-    def device_id(self) -> str | None:
-        """Stable QDMI device ID, if known."""
-        return self._device_id
+    def device_id(self) -> str:
+        """Stable ID of the open QDMI device."""
+        return self._device.id
 
     def sampler(self, **options: Unpack[QiskitSamplerOptions]) -> QDMISampler:
         """Construct a Qiskit sampler that reads each register in its declared bit order.
@@ -466,8 +466,7 @@ class DDSIMBackend(QDMIBackend):
 
     def __init__(self, num_qubits: int | None = None, *, max_workers: int = 0) -> None:
         """Create a sampling backend with its own QDMI session."""
-        device = ddsim.open_device(num_qubits)
-        super().__init__(device, device_id=device.id)
+        super().__init__(ddsim.open_device(num_qubits))
         self.set_options(max_workers=max_workers)
 
     _job_options: ClassVar[Mapping[str, object]] = {"max_workers": 0}
