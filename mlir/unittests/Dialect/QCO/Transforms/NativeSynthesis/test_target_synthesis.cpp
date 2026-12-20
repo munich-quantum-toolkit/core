@@ -1860,6 +1860,8 @@ TEST_F(TargetSynthesisTest, ColdCostKeepsRunsAcrossCancelingPairs) {
           costs.append(gate, vertices);
         }
       }
+      // A further SWAP leaves one CX in place of two CXs plus a SWAP.
+      EXPECT_EQ(costs.swapCostAdjustment(0, 1, 3), -4);
       EXPECT_EQ(costs.score(), (std::pair<size_t, size_t>{2, 2}));
     }
   }

@@ -978,10 +978,25 @@ void NativeCostTracker::charge(size_t cost, size_t a, size_t b) {
   }
 }
 
+size_t NativeCostTracker::vertexCost(size_t a, size_t b, size_t vertex,
+                                     size_t separate) const {
+  if (prepared_ != nullptr) {
+    if (const auto cost = prepared_->vertexCosts_[vertex]) {
+      return std::min(*cost, separate);
+    }
+  }
+  const std::array sites{target_.siteForVertex(a), target_.siteForVertex(b)};
+  const auto choice = selectWeyl(target_, sites, WEYL_VERTICES[vertex]);
+  return choice ? std::min(choice->count, separate) : separate;
+}
+
 size_t NativeCostTracker::pendingCost(size_t a, size_t b) {
   const auto& run = runs_[a];
   if (!run.composed) {
     return run.separateCost;
+  }
+  if (run.weylVertex) {
+    return vertexCost(a, b, *run.weylVertex, run.separateCost);
   }
   return analysis_.runCost(
       run.matrix, run.separateCost, target_,
@@ -1031,7 +1046,7 @@ void NativeCostTracker::appendPair(const Matrix4x4& matrix, size_t cost,
     partners_[b] = a;
     return;
   }
-  if (run.weylVertex == 3) {
+  if (!run.composed && run.weylVertex == 3) {
     run.matrix = SWAPOp::getUnitaryMatrix();
   }
   auto ordered = a < b ? matrix : matrix.reorderForQubits(1, 0);
@@ -1048,7 +1063,13 @@ void NativeCostTracker::appendPair(const Matrix4x4& matrix, size_t cost,
   run.matrix = direction_ == WireDirection::Forward ? ordered * run.matrix
                                                     : run.matrix * ordered;
   run.separateCost += cost;
-  run.weylVertex.reset();
+  // Local gates on either side of SWAP do not change the reflected vertex.
+  if (run.weylVertex && weylVertex &&
+      (run.weylVertex == 3 || weylVertex == 3)) {
+    run.weylVertex = 3 - std::min(*run.weylVertex, *weylVertex);
+  } else {
+    run.weylVertex.reset();
+  }
   run.composed = true;
 }
 
@@ -1210,8 +1231,8 @@ void NativeCostTracker::appendSwap(size_t first, size_t second) {
     return;
   }
 
-  appendPair(SWAPOp::getUnitaryMatrix(), *cost, first, second,
-             /*weylVertex=*/3);
+  static const auto SWAP = SWAPOp::getUnitaryMatrix();
+  appendPair(SWAP, *cost, first, second, /*weylVertex=*/3);
 }
 
 void NativeCostTracker::merge(NativeCostTracker& child) {
@@ -1234,33 +1255,24 @@ int64_t NativeCostTracker::swapCostAdjustment(size_t first, size_t second,
     return 0;
   }
 
-  const std::array sites{
-      target_.siteForVertex(first),
-      target_.siteForVertex(second),
-  };
   const auto& run = runs_[first];
+  const size_t before = pendingCost(first, second) + standaloneCost;
+  const auto separate = run.separateCost + standaloneCost;
+  size_t after = 0;
   if (run.weylVertex) {
-    const auto vertex = 3U - *run.weylVertex;
-    auto fused =
-        prepared_ != nullptr ? prepared_->vertexCosts_[vertex] : std::nullopt;
-    if (!fused) {
-      if (const auto choice =
-              selectWeyl(target_, sites, WEYL_VERTICES[vertex])) {
-        fused = choice->count;
-      }
-    }
-    const auto separate = run.separateCost + standaloneCost;
-    return fused && *fused < separate ? -static_cast<int64_t>(separate - *fused)
-                                      : 0;
+    after = vertexCost(first, second, 3U - *run.weylVertex, separate);
+  } else {
+    static const auto SWAP = SWAPOp::getUnitaryMatrix();
+    const auto matrix = direction_ == WireDirection::Forward
+                            ? SWAP * run.matrix
+                            : run.matrix * SWAP;
+    after = analysis_.runCost(matrix, separate, target_,
+                              std::array{
+                                  target_.siteForVertex(first),
+                                  target_.siteForVertex(second),
+                              });
   }
-  const size_t before = pendingCost(first, second);
-  const auto swap = SWAPOp::getUnitaryMatrix();
-  const auto matrix = direction_ == WireDirection::Forward ? swap * run.matrix
-                                                           : run.matrix * swap;
-  const size_t after = analysis_.runCost(
-      matrix, run.separateCost + standaloneCost, target_, sites);
-  return static_cast<int64_t>(after) - static_cast<int64_t>(before) -
-         static_cast<int64_t>(standaloneCost);
+  return static_cast<int64_t>(after) - static_cast<int64_t>(before);
 }
 
 /// Choose local factors for a controlled reflection or SWAP.

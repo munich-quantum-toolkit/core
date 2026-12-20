@@ -57,6 +57,7 @@
 #include "mlir/Support/WalkResult.h"
 
 #include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/Hashing.h"
@@ -1083,6 +1084,7 @@ private:
     std::vector<QubitIndex> deferred;
     DenseMap<Operation*, SmallVector<QubitIndex>> barriers;
     Lookahead lookahead;
+    llvm::BitVector blocked;
 
     /// Resume at the blocked pairs in physical site order.
     template <WireDirection Direction>
@@ -1095,21 +1097,32 @@ private:
       // Each blocked pair meets at its later site. When this layer fills
       // the window, only the first limit + 1 pairs can affect the search.
       if (live.deferred.size() > limit) {
-        active.resize(limit + 1);
-        std::ranges::partial_sort_copy(live.deferred, active, {}, site, site);
-        for (const auto q : active) {
+        blocked.resize(state.layout.nHardwareQubits());
+        blocked.reset();
+        for (auto q : live.deferred) {
+          blocked.set(site(q));
+        }
+        for (auto index : blocked.set_bits()) {
+          const auto q = state.layout.getProgramIndex(index);
           lookahead.window.emplace_back(
               std::minmax(q, live.positions[q]->other));
+          if (lookahead.window.size() > limit) {
+            break;
+          }
         }
         return;
       }
       positions = live.positions;
       pending = live.pending;
       active = live.deferred;
-      std::ranges::sort(active, {}, site);
-      barriers = live.barriers;
-      for (auto& [op, wires] : barriers) {
-        std::ranges::sort(wires, {}, site);
+      const auto bySite = [&](QubitIndex a, QubitIndex b) {
+        return site(a) < site(b);
+      };
+      llvm::sort(active, bySite);
+      barriers.clear();
+      for (const auto& [op, wires] : live.barriers) {
+        auto& copy = barriers.try_emplace(op, wires).first->second;
+        llvm::sort(copy, bySite);
       }
       deferred.clear();
       lookahead.partner.assign(pending.size(), Step::NO_PARTNER);
@@ -2690,35 +2703,32 @@ private:
                                 env.target.explicitNeighbours(second).size())) {
       float best = std::numeric_limits<float>::infinity();
       std::optional<QubitIndexPair> move;
-      const auto prefix = interactions.take_front(4);
-      const auto rest = interactions.drop_front(prefix.size());
+      const auto rest = interactions.drop_front();
       for (auto from : {first, second}) {
         for (const QubitIndex to : env.target.explicitNeighbours(from)) {
           const QubitIndexPair sites(std::minmax(from, to));
           const auto cost =
               static_cast<int64_t>(standalone) + adjustment(sites);
-          state.layout.swap(from, to);
-          float remaining = 0.F;
-          float decay = 1.F;
-          const auto score = [&](ArrayRef<QubitIndexPair> pairs) {
-            for (const auto& [a, b] : pairs) {
-              const auto [u, v] = state.layout.getHardwareIndices(a, b);
-              remaining += decay * distances.estimatedSwaps(u, v);
-              decay *= reduction;
-            }
-            return searchPriority(cost, alpha, standalone, remaining);
-          };
-          // Later interactions have nonnegative weight. Only a strictly
-          // worse prefix can be discarded without changing heap ties.
-          auto priority = score(prefix);
-          if (priority <= best && !rest.empty()) {
-            priority = score(rest);
+          const auto other = from == first ? second : first;
+          float remaining = distances.estimatedSwaps(to, other);
+          // Later interactions have nonnegative weight. Preserve heap ties.
+          if (searchPriority(cost, alpha, standalone, remaining) > best) {
+            continue;
           }
           state.layout.swap(from, to);
+          float decay = reduction;
+          for (const auto& [a, b] : rest) {
+            const auto [u, v] = state.layout.getHardwareIndices(a, b);
+            remaining += decay * distances.estimatedSwaps(u, v);
+            decay *= reduction;
+          }
+          state.layout.swap(from, to);
+          const auto priority =
+              searchPriority(cost, alpha, standalone, remaining);
           if (priority < best) {
             best = priority;
             move.reset();
-            if (distances(to, from == first ? second : first) == 1) {
+            if (distances(to, other) == 1) {
               move = sites;
             }
           } else if (priority == best) {
