@@ -1180,13 +1180,23 @@ static VerificationResult simulate(Circuit& a, Circuit& b,
   const auto amplification =
       std::exp2(.5 * static_cast<double>(comparison.zero.count()));
   const auto initial = comparison.uncertainty;
-  const auto run = [&](const Circuit& circuit, Circuit& output) {
-    for (const auto& gate : circuit.gates) {
+  const auto split =
+      std::ranges::mismatch(a.gates, b.gates, {}, &Gate::matrix, &Gate::matrix);
+  ArrayRef<Gate> prefix(a.gates.begin(), split.in1);
+  const auto run = [&](ArrayRef<Gate> gates, Circuit& output, double factor) {
+    for (const auto& gate : gates) {
       if (stop.stop_requested()) {
         return failure();
       }
       applyBlock(output, gate.matrix, gate.wires.size() > 1, comparison,
-                 amplification);
+                 factor);
+    }
+    return success();
+  };
+  const auto finish = [&](const Circuit& circuit, Circuit& output) {
+    if (failed(run(ArrayRef<Gate>(circuit.gates).drop_front(prefix.size()),
+                   output, amplification))) {
+      return failure();
     }
     output.data = output.root.p;
     output.scale = circuit.scale * weight(output.root);
@@ -1220,9 +1230,13 @@ static VerificationResult simulate(Circuit& a, Circuit& b,
     Circuit left(a.package);
     Circuit right(a.package);
     left.replace(sampleInput(a.package, used, input));
+    // Evolve the common prefix once. Compression here affects both outputs.
+    if (stop.stop_requested() ||
+        failed(run(prefix, left, 2. * amplification))) {
+      break;
+    }
     right.replace(left.root);
-    if (stop.stop_requested() || failed(run(a, left)) ||
-        failed(run(b, right))) {
+    if (failed(finish(a, left)) || failed(finish(b, right))) {
       break;
     }
     // For every phase z and input projector P, the sample map S satisfies
