@@ -666,15 +666,22 @@ public:
       }
       children[i] = *child;
       result.norm += std::norm(y[i]) * child->norm;
-      result.coefficient +=
-          std::conj(y[i]) * x[i] * child->coefficient * child->norm;
+      if (a != b) {
+        result.coefficient +=
+            std::conj(y[i]) * x[i] * child->coefficient * child->norm;
+      }
     }
     if (!std::isnormal(result.norm)) {
       return failure();
     }
-    result.coefficient /= result.norm;
-    for (size_t i = 0; i < children.size(); ++i) {
-      result.residual += children[i].squared(x[i], result.coefficient * y[i]);
+    // The incoming weights can differ even when the block is shared.
+    if (a == b) {
+      result.coefficient = 1.L;
+    } else {
+      result.coefficient /= result.norm;
+      for (size_t i = 0; i < children.size(); ++i) {
+        result.residual += children[i].squared(x[i], result.coefficient * y[i]);
+      }
     }
     // A fixed input has only one allowed column. Skipped identity levels
     // are free and already normalized.
