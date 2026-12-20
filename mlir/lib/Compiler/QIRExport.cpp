@@ -81,8 +81,7 @@ static LogicalResult materializeNativeQISNames(ModuleOp moduleOp) {
   const auto result = moduleOp.walk([&](LLVM::CallOp call) {
     auto name = call->getAttrOfType<StringAttr>(qir::QIR_NATIVE_NAME_ATTR);
     if (!name) {
-      if (call.getCallee() &&
-          call.getCallee()->starts_with("__quantum__qis__")) {
+      if (call.getCallee() && call.getCallee()->starts_with(QIR_QIS_PREFIX)) {
         call.emitError("target QIR contains an unchecked quantum instruction");
         return WalkResult::interrupt();
       }
@@ -103,7 +102,7 @@ static LogicalResult materializeNativeQISNames(ModuleOp moduleOp) {
   if (result.wasInterrupted()) {
     return failure();
   }
-  removeUnusedDeclarations(moduleOp, "__quantum__qis__");
+  removeUnusedDeclarations(moduleOp, QIR_QIS_PREFIX);
   return success();
 }
 
