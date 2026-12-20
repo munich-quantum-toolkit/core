@@ -93,20 +93,13 @@ func::FuncOp QCOProgramBuilder::createFunction(
   }
   function.setType(
       getFunctionType(argumentTypes, ValueRange(results).getTypes()));
-  auto quantumArguments = getQuantumArgumentIndices(argumentTypes);
-  if (results.size() < quantumArguments.size()) {
+  const BorrowedQubits borrowed(argumentTypes, function.getResultTypes());
+  if (!borrowed.complete() || !llvm::all_of(borrowed.pairs, [&](auto pair) {
+        auto origin = traceQubitArgument(function, results[pair.result]);
+        return succeeded(origin) && *origin == pair.argument;
+      })) {
     llvm::reportFatalUsageError(
         "Function must return every quantum argument as a trailing result");
-  }
-  const auto firstQuantumResult = results.size() - quantumArguments.size();
-  for (auto [offset, argument] : llvm::enumerate(quantumArguments)) {
-    auto result = results[firstQuantumResult + offset];
-    auto origin = traceQubitArgument(function, result);
-    if (result.getType() != argumentTypes[argument] || failed(origin) ||
-        *origin != argument) {
-      llvm::reportFatalUsageError(
-          "Function must return every quantum argument as a trailing result");
-    }
   }
   for (Value result : results) {
     if (isa<QubitType>(result.getType())) {
@@ -119,16 +112,15 @@ func::FuncOp QCOProgramBuilder::createFunction(
   }
   disposeLinearValues();
   func::ReturnOp::create(*this, results);
-  auto ordinaryResults =
-      function.getResultTypes().take_front(firstQuantumResult);
+  auto ordinaryResults = function.getResultTypes().drop_back(borrowed.count);
   if (llvm::any_of(ordinaryResults, isLinearQubitType) &&
       failed(verifyScopedAllocations(function))) {
     llvm::reportFatalUsageError(
         "Function must release local quantum allocations");
   }
   TensorLifetimeAnalysis lifetimes;
-  for (auto argument : quantumArguments) {
-    auto value = block->getArgument(argument);
+  for (auto pair : borrowed.pairs) {
+    auto value = block->getArgument(pair.argument);
     if (isQubitTensor(value.getType()) && !lifetimes.isComplete(value)) {
       llvm::reportFatalUsageError(
           "Function must restore all extracted slots in borrowed registers");
@@ -148,7 +140,6 @@ func::FuncOp QCOProgramBuilder::createUnitaryFunction(
 SmallVector<Value> QCOProgramBuilder::call(func::FuncOp callee,
                                            ValueRange operands) {
   checkCall(callee, operands);
-  auto quantumArguments = getQuantumArgumentIndices(operands.getTypes());
   auto updatedOperands = prepareInitArgs(operands);
 
   SmallVector<Value> results;
@@ -162,17 +153,17 @@ SmallVector<Value> QCOProgramBuilder::call(func::FuncOp callee,
     llvm::append_range(results, call.getResults());
   }
 
-  if (results.size() < quantumArguments.size()) {
+  const BorrowedQubits borrowed(operands.getTypes(),
+                                ValueRange(results).getTypes());
+  if (!borrowed.complete()) {
     llvm::reportFatalUsageError(
         "Callee does not return its quantum arguments positionally");
   }
-  const auto firstQuantumResult = results.size() - quantumArguments.size();
-  for (auto [index, result] : llvm::enumerate(results)) {
-    if (index >= firstQuantumResult) {
-      updateQubitValueTracking(
-          updatedOperands[quantumArguments[index - firstQuantumResult]],
-          result);
-    } else if (isa<QubitType>(result.getType())) {
+  for (auto [argument, result] : borrowed.pairs) {
+    updateQubitValueTracking(updatedOperands[argument], results[result]);
+  }
+  for (auto result : ValueRange(results).drop_back(borrowed.count)) {
+    if (isa<QubitType>(result.getType())) {
       validQubits.try_emplace(result);
     } else if (isQubitTensor(result.getType())) {
       llvm::reportFatalUsageError(
