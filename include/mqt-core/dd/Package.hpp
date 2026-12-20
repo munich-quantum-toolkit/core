@@ -371,6 +371,14 @@ public:
   /// ready for new computations.
   void clearComputeTables();
 
+  /// Operation whose matrix results can use a smaller cache.
+  enum class MatrixCache : uint8_t { Addition, Multiplication };
+
+  /// Clear the selected cache and set its capacity to @ref SMALL_BUCKETS.
+  ///
+  /// A smaller cache saves memory on short checks but can increase collisions.
+  void compactMatrixCache(MatrixCache cache);
+
   //
   // Measurements from state decision diagrams
   //

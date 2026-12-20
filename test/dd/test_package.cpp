@@ -2226,6 +2226,13 @@ TEST(DDPackageTest, CTPerformanceRegressionTest) {
   const auto& ct = PackageInternals::matrixMatrixMultiplication(*dd);
   EXPECT_EQ(ct.getStats().lookups, repetitions);
   EXPECT_EQ(ct.getStats().hits, repetitions - 1U);
+  EXPECT_EQ(ct.getStats().numBuckets, Package::MULTIPLY_BUCKETS);
+  dd->compactMatrixCache(Package::MatrixCache::Multiplication);
+  EXPECT_EQ(PackageInternals::matrixAdd(*dd).getStats().numBuckets,
+            Package::ADD_BUCKETS);
+  EXPECT_EQ(ct.getStats().numBuckets, Package::SMALL_BUCKETS);
+  EXPECT_EQ(ct.getStats().numEntries, 0U);
+  EXPECT_TRUE(dd->multiply(dd1, dd2).isZeroTerminal());
 
   dd->garbageCollect(true);
   EXPECT_EQ(PackageInternals::mMemoryManager(*dd).getStats().numUsed, 0U);
@@ -2261,9 +2268,11 @@ TEST(DDPackageTest, AdditionCacheAdaptsToRepeatedOperands) {
   // Additions of shared matrix structure repeat, so the cache must stay in
   // use for both capacities on repeated Grover iterations.
   for (const bool compact : {false, true}) {
-    auto packageOwner =
-        value(Package::create(qubits, {.compactMatrixAddition = compact}));
+    auto packageOwner = value(Package::create(qubits));
     auto& package = *packageOwner;
+    if (compact) {
+      package.compactMatrixCache(Package::MatrixCache::Addition);
+    }
     Controls controls;
     for (Qubit q = 0; q + 1 < qubits; ++q) {
       controls.emplace(q);

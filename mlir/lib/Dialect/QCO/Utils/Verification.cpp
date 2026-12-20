@@ -1619,13 +1619,15 @@ FailureOr<VerificationResult> verify(func::FuncOp left, func::FuncOp right,
   if (workers == 1) {
     return run(checker, Method::Alternating, comparison);
   }
-  auto copy = dd::Package::create(
-      width, {.exactMatrixWeights = true, .compactMatrixAddition = true});
+  auto copy = dd::Package::create(width, {.exactMatrixWeights = true});
   if (!copy) {
     left.emitError(llvm::toString(copy.takeError()));
     return VerificationResult{Verdict::Inconclusive};
   }
   Checker helper{std::move(*copy)};
+  // Limit the two workers' combined storage only when both will run.
+  checker.package->compactMatrixCache(dd::Package::MatrixCache::Multiplication);
+  helper.package->compactMatrixCache(dd::Package::MatrixCache::Addition);
   // Copy only the surviving gates. Product witnesses must still start at
   // the original inputs, so keep any common prefix for the helper.
   {

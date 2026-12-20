@@ -211,11 +211,15 @@ compute caches keep their initial capacities.
 This policy trades memory for less recomputation. It can slow workloads whose
 useful cache entries already fit. The cache ceiling does not bound total package
 memory. C++ callers can set the initial unique-table and node-storage sizes with
-`dd::DDPackageConfig`. Set `compactMatrixAddition` to use 4,096 buckets instead
-of 16,384 for matrix sums. This saves space on short checks but can cost time
-when many sums repeat. Collection and reset retain grown table capacities. Each
+`dd::DDPackageConfig`. Collection and reset retain grown table capacities. Each
 node pool allocates its first slab on demand and zeros fresh entries on
 acquisition. Reset keeps the first slab of each used pool.
+
+For short checks, C++ callers can use `dd::Package::compactMatrixCache` to clear
+one matrix cache and reduce it from 16,384 to 4,096 buckets. Pass
+`dd::Package::MatrixCache::Addition` for sums or
+`dd::Package::MatrixCache::Multiplication` for products. A smaller cache saves
+memory but can slow down workloads that reuse many distinct results.
 
 ## How do Quantum Decision Diagrams Work?
 
