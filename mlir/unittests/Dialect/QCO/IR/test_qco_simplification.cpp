@@ -106,7 +106,7 @@ protected:
     ASSERT_TRUE(succeeded(verifyLinearity(*moduleOp)));
 
     RewritePatternSet patterns(&context_);
-    GateOp::getOptimizationPatterns(patterns, &context_);
+    populateFixedGatePatterns(patterns);
     FrozenRewritePatternSet frozen(std::move(patterns));
     PatternApplicator applicator(frozen);
     applicator.applyDefaultCostModel();

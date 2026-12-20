@@ -265,9 +265,6 @@ def XOp
   let assemblyFormat = "$qubit_in attr-dict `:` type($qubit_in)";
 
   let extraClassDeclaration = [{
-    /// Populate explicit quantum simplification patterns.
-    static void getOptimizationPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
-
         [[nodiscard]] static Matrix2x2 getUnitaryMatrix();
     }];
 }
@@ -289,9 +286,6 @@ def YOp
   let assemblyFormat = "$qubit_in attr-dict `:` type($qubit_in)";
 
   let extraClassDeclaration = [{
-    /// Populate explicit quantum simplification patterns.
-    static void getOptimizationPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
-
         [[nodiscard]] static Matrix2x2 getUnitaryMatrix();
     }];
 }
@@ -313,9 +307,6 @@ def ZOp
   let assemblyFormat = "$qubit_in attr-dict `:` type($qubit_in)";
 
   let extraClassDeclaration = [{
-    /// Populate explicit quantum simplification patterns.
-    static void getOptimizationPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
-
         [[nodiscard]] static Matrix2x2 getUnitaryMatrix();
     }];
 }
@@ -337,9 +328,6 @@ def HOp
   let assemblyFormat = "$qubit_in attr-dict `:` type($qubit_in)";
 
   let extraClassDeclaration = [{
-    /// Populate explicit quantum simplification patterns.
-    static void getOptimizationPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
-
         [[nodiscard]] static Matrix2x2 getUnitaryMatrix();
     }];
 }
@@ -361,9 +349,6 @@ def SOp
   let assemblyFormat = "$qubit_in attr-dict `:` type($qubit_in)";
 
   let extraClassDeclaration = [{
-    /// Populate explicit quantum simplification patterns.
-    static void getOptimizationPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
-
         [[nodiscard]] static Matrix2x2 getUnitaryMatrix();
     }];
 }
@@ -385,9 +370,6 @@ def SdgOp : QCOOp<"sdg",
   let assemblyFormat = "$qubit_in attr-dict `:` type($qubit_in)";
 
   let extraClassDeclaration = [{
-    /// Populate explicit quantum simplification patterns.
-    static void getOptimizationPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
-
         [[nodiscard]] static Matrix2x2 getUnitaryMatrix();
     }];
 }
@@ -409,9 +391,6 @@ def TOp
   let assemblyFormat = "$qubit_in attr-dict `:` type($qubit_in)";
 
   let extraClassDeclaration = [{
-    /// Populate explicit quantum simplification patterns.
-    static void getOptimizationPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
-
         [[nodiscard]] static Matrix2x2 getUnitaryMatrix();
     }];
 }
@@ -433,9 +412,6 @@ def TdgOp : QCOOp<"tdg",
   let assemblyFormat = "$qubit_in attr-dict `:` type($qubit_in)";
 
   let extraClassDeclaration = [{
-    /// Populate explicit quantum simplification patterns.
-    static void getOptimizationPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
-
         [[nodiscard]] static Matrix2x2 getUnitaryMatrix();
     }];
 }
@@ -457,9 +433,6 @@ def SXOp
   let assemblyFormat = "$qubit_in attr-dict `:` type($qubit_in)";
 
   let extraClassDeclaration = [{
-    /// Populate explicit quantum simplification patterns.
-    static void getOptimizationPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
-
         [[nodiscard]] static Matrix2x2 getUnitaryMatrix();
     }];
 }
@@ -481,9 +454,6 @@ def SXdgOp : QCOOp<"sxdg", traits = [UnitaryOpInterface, OneTargetZeroParameter,
   let assemblyFormat = "$qubit_in attr-dict `:` type($qubit_in)";
 
   let extraClassDeclaration = [{
-    /// Populate explicit quantum simplification patterns.
-    static void getOptimizationPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
-
         [[nodiscard]] static Matrix2x2 getUnitaryMatrix();
     }];
 }
@@ -705,9 +675,6 @@ def SWAPOp : QCOOp<"swap", traits = [UnitaryOpInterface, TwoTargetZeroParameter,
       "type($qubit1_in)";
 
   let extraClassDeclaration = [{
-    /// Populate explicit quantum simplification patterns.
-    static void getOptimizationPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
-
         [[nodiscard]] static Matrix4x4 getUnitaryMatrix();
     }];
 }
@@ -756,9 +723,6 @@ def DCXOp : QCOOp<"dcx",
       "type($qubit1_in)";
 
   let extraClassDeclaration = [{
-    /// Populate explicit quantum simplification patterns.
-    static void getOptimizationPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
-
         [[nodiscard]] static Matrix4x4 getUnitaryMatrix();
     }];
 }
@@ -783,9 +747,6 @@ def ECROp : QCOOp<"ecr",
       "type($qubit1_in)";
 
   let extraClassDeclaration = [{
-    /// Populate explicit quantum simplification patterns.
-    static void getOptimizationPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
-
         [[nodiscard]] static Matrix4x4 getUnitaryMatrix();
     }];
 }
@@ -975,9 +936,6 @@ def RCCXOp : QCOOp<"rccx", traits = [UnitaryOpInterface,
       "`,` type($qubit1_in) `,` type($qubit2_in)";
 
   let extraClassDeclaration = [{
-    /// Populate explicit quantum simplification patterns.
-    static void getOptimizationPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
-
         [[nodiscard]] static Matrix8x8 getUnitaryMatrix();
     }];
 }
