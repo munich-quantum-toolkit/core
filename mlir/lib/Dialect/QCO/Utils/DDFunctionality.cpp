@@ -773,110 +773,68 @@ static void allocateRegister(cbit::AllocOp alloc, ClassicalEnv& classical,
           std::vector<ClassicalEnv::RegisterBit>(width, initialValue), name);
 }
 
-static FailureOr<size_t> resolveRegisterIndex(Value index,
-                                              cbit::RegisterType type,
-                                              const ClassicalEnv& classical,
-                                              Operation* op) {
-  auto resolved = lookupIndex(index, classical, op);
-  if (failed(resolved)) {
-    return failure();
+// Whole-register and indexed operations share storage and bounds.
+// ZX already resolves induction variables while expanding static loops.
+template <typename Op>
+static LogicalResult accessRegister(Op op, ClassicalEnv& classical,
+                                    bool preserveDeferred,
+                                    std::optional<int64_t> induction = {}) {
+  const auto it = classical.registers.find(op.getReg());
+  if (it == classical.registers.end()) {
+    return op.emitError("CBit register is not mapped for QCO DD simulation");
   }
-  if (*resolved < 0 || *resolved >= type.getWidth()) {
-    return op->emitError() << "CBit register index " << *resolved
-                           << " is out of bounds for width " << type.getWidth();
-  }
-  return static_cast<size_t>(*resolved);
-}
-
-static LogicalResult storeRegister(cbit::StoreOp store,
-                                   ClassicalEnv& classical) {
-  const auto regIt = classical.registers.find(store.getReg());
-  if (regIt == classical.registers.end()) {
-    return store.emitError()
-           << "CBit register is not mapped for QCO DD simulation";
-  }
-  auto index = resolveRegisterIndex(store.getIndex(), store.getReg().getType(),
-                                    classical, store);
-  if (failed(index)) {
-    return failure();
-  }
-  const auto bit = classical.lookupBit(store.getValue());
-  if (!bit.value && !bit.deferredWire) {
-    return store.emitError()
-           << "classical SSA value is not mapped for QCO DD simulation";
-  }
-  regIt->second->bits[*index] = bit;
-  return success();
-}
-
-static LogicalResult loadRegister(cbit::LoadOp load, ClassicalEnv& classical,
-                                  bool preserveDeferred) {
-  const auto regIt = classical.registers.find(load.getReg());
-  if (regIt == classical.registers.end()) {
-    return load.emitError()
-           << "CBit register is not mapped for QCO DD simulation";
-  }
-  auto index = resolveRegisterIndex(load.getIndex(), load.getReg().getType(),
-                                    classical, load);
-  if (failed(index)) {
-    return failure();
-  }
-  const auto& cell = regIt->second->bits[*index];
-  if (preserveDeferred && cell.deferredWire) {
-    classical.values.erase(load.getResult());
-    classical.deferredMeasurements[load.getResult()] = *cell.deferredWire;
-    return success();
-  }
-  if (cell.deferredWire && classical.deferredMeasurementUse != nullptr) {
-    *classical.deferredMeasurementUse = load.getOperation();
-    return failure();
-  }
-  if (!cell.value) {
-    return load.emitError() << "read from an undefined CBit register element";
-  }
-  if (preserveDeferred) {
-    classical.deferredMeasurements.erase(load.getResult());
-  }
-  bindInteger(load.getResult(),
-              llvm::APInt(1, static_cast<uint64_t>(*cell.value)), classical);
-  return success();
-}
-
-static LogicalResult readRegister(cbit::ReadOp read, ClassicalEnv& classical) {
-  const auto regIt = classical.registers.find(read.getReg());
-  if (regIt == classical.registers.end()) {
-    return read.emitError()
-           << "CBit register is not mapped for QCO DD simulation";
-  }
-  llvm::APInt value(read.getResult().getType().getWidth(), 0);
-  for (const auto [index, cell] : llvm::enumerate(regIt->second->bits)) {
-    if (cell.deferredWire && classical.deferredMeasurementUse != nullptr) {
-      *classical.deferredMeasurementUse = read.getOperation();
+  MutableArrayRef<ClassicalEnv::RegisterBit> bits = it->second->bits;
+  if constexpr (requires { op.getIndex(); }) {
+    const auto index = induction && isa<BlockArgument>(op.getIndex())
+                           ? FailureOr<int64_t>(*induction)
+                           : lookupIndex(op.getIndex(), classical, op);
+    if (failed(index)) {
       return failure();
     }
-    if (!cell.value) {
-      return read.emitError() << "read from an undefined CBit register element";
+    if (*index < 0 || std::cmp_greater_equal(*index, bits.size())) {
+      return op.emitError() << "CBit register index " << *index
+                            << " is out of bounds for width " << bits.size();
     }
-    value.setBitVal(static_cast<unsigned>(index), *cell.value);
+    bits = bits.slice(static_cast<size_t>(*index), 1);
   }
-  bindInteger(read.getResult(), value, classical);
-  return success();
-}
 
-static LogicalResult writeRegister(cbit::WriteOp write,
-                                   ClassicalEnv& classical) {
-  const auto regIt = classical.registers.find(write.getReg());
-  if (regIt == classical.registers.end()) {
-    return write.emitError()
-           << "CBit register is not mapped for QCO DD simulation";
-  }
-  auto value = lookupInteger(write.getValue(), classical, write);
-  if (failed(value)) {
-    return failure();
-  }
-  for (auto&& [index, bit] : llvm::enumerate(regIt->second->bits)) {
-    bit.value.emplace((*value)[static_cast<unsigned>(index)]);
-    bit.deferredWire.reset();
+  if constexpr (std::is_same_v<Op, cbit::StoreOp>) {
+    const auto bit = classical.lookupBit(op.getValue());
+    if (!bit.value && !bit.deferredWire) {
+      return op.emitError(
+          "classical SSA value is not mapped for QCO DD simulation");
+    }
+    bits.front() = bit;
+  } else if constexpr (std::is_same_v<Op, cbit::WriteOp>) {
+    auto value = lookupInteger(op.getValue(), classical, op);
+    if (failed(value)) {
+      return failure();
+    }
+    for (auto [index, bit] : llvm::enumerate(bits)) {
+      bit.value.emplace((*value)[static_cast<unsigned>(index)]);
+      bit.deferredWire.reset();
+    }
+  } else {
+    if (preserveDeferred && std::is_same_v<Op, cbit::LoadOp>) {
+      if (auto wire = bits.front().deferredWire) {
+        classical.values.erase(op.getResult());
+        classical.deferredMeasurements[op.getResult()] = *wire;
+        return success();
+      }
+      classical.deferredMeasurements.erase(op.getResult());
+    }
+    llvm::APInt value(op.getResult().getType().getWidth(), 0);
+    for (const auto [index, cell] : llvm::enumerate(bits)) {
+      if (cell.deferredWire && classical.deferredMeasurementUse != nullptr) {
+        *classical.deferredMeasurementUse = op.getOperation();
+        return failure();
+      }
+      if (!cell.value) {
+        return op.emitError("read from an undefined CBit register element");
+      }
+      value.setBitVal(static_cast<unsigned>(index), *cell.value);
+    }
+    bindInteger(op.getResult(), value, classical);
   }
   return success();
 }
@@ -1795,9 +1753,10 @@ static LogicalResult applyOp(Operation& op, WalkState& walk, StateDD& state) {
           [](auto) { return success(); })
       .Case(
           [](arith::ConstantOp constant) { return validateConstant(constant); })
-      .Case([&](cbit::StoreOp store) {
-        return storeRegister(store, *walk.classical);
-      })
+      .template Case<cbit::StoreOp, cbit::LoadOp, cbit::ReadOp, cbit::WriteOp>(
+          [&](auto reg) {
+            return accessRegister(reg, *walk.classical, walk.collectsReadout());
+          })
       // Handle qco.call before the unitary interface it implements.
       .template Case<func::CallOp, CallOp>([&](auto call) -> LogicalResult {
         auto callee = walk.symbols.lookupNearestSymbolFrom<func::FuncOp>(
@@ -2079,15 +2038,6 @@ static LogicalResult applyOp(Operation& op, WalkState& walk, StateDD& state) {
       .Case([&](cbit::AllocOp alloc) {
         allocateRegister(alloc, *walk.classical, walk.collectsReadout());
         return success();
-      })
-      .Case([&](cbit::LoadOp load) {
-        return loadRegister(load, *walk.classical, walk.collectsReadout());
-      })
-      .Case([&](cbit::ReadOp read) {
-        return readRegister(read, *walk.classical);
-      })
-      .Case([&](cbit::WriteOp write) {
-        return writeRegister(write, *walk.classical);
       })
       .Case([](memref::DeallocOp) { return success(); })
       .Case([&](DelayOp delay) { return walk.qubits->remapWires(delay); })
@@ -2438,15 +2388,13 @@ LogicalResult resolveReadout(func::FuncOp func,
       return success();
     }
     if (auto write = dyn_cast<cbit::WriteOp>(op)) {
-      return writeRegister(write, classical);
+      return accessRegister(write, classical, /*preserveDeferred=*/true);
     }
-    auto store = dyn_cast<cbit::StoreOp>(op);
-    auto slot = store ? store.getIndex() : cast<cbit::LoadOp>(op).getIndex();
-    if (isa<BlockArgument>(slot)) {
-      bindInteger(slot, llvm::APInt(64, index), classical);
+    if (auto store = dyn_cast<cbit::StoreOp>(op)) {
+      return accessRegister(store, classical, /*preserveDeferred=*/true, index);
     }
-    return store ? storeRegister(store, classical)
-                 : loadRegister(cast<cbit::LoadOp>(op), classical, true);
+    return accessRegister(cast<cbit::LoadOp>(op), classical,
+                          /*preserveDeferred=*/true, index);
   };
   if (failed(walk(visit))) {
     return failure();
