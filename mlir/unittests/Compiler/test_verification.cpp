@@ -977,6 +977,34 @@ TEST(CompilerVerification, TracesTerminalCopiesAndDiscardsWorkspace) {
   EXPECT_EQ(result->verdict, Verdict::Equivalent);
 }
 
+TEST(CompilerVerification, RegisterLoadReplacesAnEarlierMeasurement) {
+  auto program = QCOProgram::fromMLIRString(R"(
+    module { func.func @main() -> !cbit.reg<2> attributes {mqt.entry_point} {
+      %a = qco.static 0 : !qco.qubit
+      %q, %bit = qco.measure %a : !qco.qubit
+      %c = cbit.alloc(#cbit.init<zero>) {mqt.register_name = "c"} : !cbit.reg<2>
+      %zero = arith.constant 0 : index
+      %one = arith.constant 1 : index
+      %two = arith.constant 2 : index
+      cbit.store %bit, %c[%zero] : !cbit.reg<2>
+      scf.for %i = %zero to %two step %one {
+        %v = cbit.load %c[%i] : !cbit.reg<2>
+        cbit.store %v, %c[%zero] : !cbit.reg<2>
+      }
+      qco.sink %q : !qco.qubit
+      return %c : !cbit.reg<2>
+    } })");
+  auto zero = fromQASM("qubit q; bit[2] c;");
+  MQT_ASSERT_SUCCESS(program);
+  ASSERT_TRUE(succeeded(zero));
+  for (auto method : {Method::Auto, Method::ZX}) {
+    EXPECT_EQ(
+        value(verify(*program, *zero, {.method = method, .relation = READOUT}))
+            .verdict,
+        Verdict::Equivalent);
+  }
+}
+
 TEST(CompilerVerification, DistinguishesBooleanAndUnnamedRegisterResults) {
   auto program = QCOProgram::fromMLIRString(R"(
     module {
