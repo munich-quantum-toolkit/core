@@ -1408,7 +1408,7 @@ for int i in [0:1] {
   if (i == 0) { c[i] = true; } else { c[i] = measure q; }
   if (c[i]) { reset q; }
 }
-for int i in [2:3] { c[i] = c[1]; }
+for int j in [2:3] { c[j] = c[j-2]; }
 )qasm";
   EXPECT_TRUE(openqasm::frontend::analyzeOpenQASM(feedback, strict));
   auto compatible = openqasm::frontend::analyzeOpenQASM(feedback);
@@ -1416,6 +1416,11 @@ for int i in [2:3] { c[i] = c[1]; }
   EXPECT_FALSE(compatible.program->registers.front().zeroInitialize);
 
   for (const auto* range : {"[1:-1:0]", "[-2:-1]"}) {
+    EXPECT_TRUE(openqasm::frontend::analyzeOpenQASM(
+        std::string("OPENQASM 3.1; output bit[2] c; for int i in ") + range +
+            " { c[i] = true; }",
+        strict))
+        << range;
     EXPECT_TRUE(openqasm::frontend::analyzeOpenQASM(
         std::string("OPENQASM 3.1; for int i in ") + range +
             " { bit[2] t; t[i] = true; bool b = t[i]; }",
@@ -1426,6 +1431,8 @@ for int i in [2:3] { c[i] = c[1]; }
   for (const auto* loop : {
            "for int i in [1:2] { c[i] = true; }",
            "for int i in [0:1] { c[i] = true; } c[2] = !c[2];",
+           "for int i in [0:2] { if (i == 1) { continue; } c[i] = true; }",
+           "c[0:2:2] = 0; for int i in [1:2] { c[1] = c[i]; }",
            "for int i in [0:2:2] { c[i] = true; }",
            "for int i in [0:2] { if (i == 0) { c[i] = true; } }",
            "for int i in [0:2] { c[i] = true; break; }",
@@ -1441,6 +1448,19 @@ for int i in [2:3] { c[i] = c[1]; }
     EXPECT_TRUE(openqasm::frontend::analyzeOpenQASM(source));
     EXPECT_FALSE(openqasm::frontend::analyzeOpenQASM(source, strict));
   }
+}
+
+TEST(OpenQASMFrontendTest, TracksInterleavedWritesAcrossMaskWords) {
+  constexpr llvm::StringLiteral source = R"qasm(
+OPENQASM 3.1;
+output bit[69] c;
+for int i in [66:-2:-1] { c[i] = false; continue; }
+for int i in [0:33] { c[67-2*i] = c[2*i]; }
+)qasm";
+  const auto strict = openqasm::frontend::GatePolicy::Strict;
+  EXPECT_FALSE(openqasm::frontend::analyzeOpenQASM(source, strict));
+  EXPECT_TRUE(openqasm::frontend::analyzeOpenQASM(
+      source.str() + "c[-1] = true;", strict));
 }
 
 TEST(OpenQASMFrontendTest, RejectsUninitializedScalarOutputs) {

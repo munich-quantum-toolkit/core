@@ -386,11 +386,26 @@ In the default MQT compatibility mode, unwritten OpenQASM 3 bits read as zero,
 including in output registers. Strict mode requires each bit to be initialized
 before it is read or returned. Both modes require array elements to be
 initialized before use. A read at a nonconstant index normally requires the
-whole register to be initialized. Within a loop, strict mode accepts a read of
-`c[i]` if every path to the read writes `c[i]` in the same iteration and the
-loop variable `i` stays unchanged. A loop such as
-`for int i in [1:3] { c[i] = true; }` initializes bits 1 through 3. Other loops
-or individual assignments can initialize the remaining bits.
+whole register to be initialized.
+
+The importer tracks which bits a loop writes. The first loop below initializes
+the even bits. The second loop can read those bits while it fills the gaps.
+
+```openqasm3
+OPENQASM 3.1;
+output bit[6] c;
+for int i in [0:2:5] { c[i] = true; }
+for int j in [0:2] { c[2*j+1] = c[2*j]; }
+```
+
+The loop bounds and step must be known, and the loop variable must stay
+unchanged. Only the indices the loop visits count. For example, the first loop
+above stops at 4. Increasing loops can use affine indices such as `2*j+1` or
+`5-j`. Decreasing loops can use the loop variable directly. Each iteration must
+write the bit on every path, including paths that reach `continue`. A possible
+`break` prevents the importer from assuming the loop finishes. Even when the
+bounds are unknown, a read of `c[i]` can follow a write to `c[i]` on every path
+in the same iteration if `i` stays unchanged.
 
 For convenience, import also accepts three-part slices with an omitted final
 bound and measurement between a scalar and a one-element register. Export
