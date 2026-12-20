@@ -101,6 +101,18 @@ class QAE:
     def evaluate(self, counts: Mapping[str, int]) -> Evaluation:
         """Compare sampled counts with the ideal distribution."""
 
+    @staticmethod
+    def estimate_maximum_likelihood(batches: Sequence[tuple[QAE, Mapping[str, int]]]) -> float:
+        """Estimate the good-state probability from maximum-likelihood rounds.
+
+        All rounds must use :class:`MaximumLikelihood` and the same problem.
+        Pass ``(round, counts)`` pairs in any order. Include each round once,
+        starting at zero and leaving no gaps.
+
+        The fit returns one of the maximizing probabilities if several tie.
+        The search cost grows exponentially with the number of rounds.
+        """
+
     def generate(self) -> mqt.core.mlir.QCProgram:
         """Generate the benchmark as a QC program."""
 
@@ -123,18 +135,6 @@ class QAE:
     @staticmethod
     def from_manifest_json(json: str, *, source: str = "<manifest>") -> QAE:
         """Parse a strict benchmark manifest."""
-
-    @staticmethod
-    def estimate_maximum_likelihood(batches: Sequence[tuple[QAE, Mapping[str, int]]]) -> float:
-        """Estimate the good-state probability from maximum-likelihood rounds.
-
-        All rounds must use :class:`MaximumLikelihood` and the same problem.
-        Pass ``(round, counts)`` pairs in any order. Include each round once,
-        starting at zero and leaving no gaps.
-
-        The fit returns one of the maximizing probabilities if several tie.
-        The search cost grows exponentially with the number of rounds.
-        """
 
 class IterativeEstimation:
     """Choose successive iQAE rounds from measured counts.

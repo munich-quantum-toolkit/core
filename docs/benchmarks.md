@@ -299,12 +299,12 @@ Adding a family requires five extension points:
 3. Implement the structured emitter under `mlir/bench/` and add its source to
    the program library. The catalog supplies the emitter declaration, typed
    `generate(...)` overload, generation wrapper, and JSON dispatch row.
-4. Define the Python types in a family registration source under
-   `bindings/bench/`. For benchmarks with options and an analytical
+4. Define the Python submodule and its types under `bindings/bench/`. Name the
+   registration function after the C++ type, as in `registerBV`, and return the
+   bound benchmark class. For benchmarks with options and an analytical
    distribution, use `registerBenchmarkAPI` for construction, properties, and
-   evaluation. Use `registerBenchmarkIO` for generation and JSON methods.
-   Register the submodule in `register_bench.cpp` and add its source to
-   `bindings/bench/CMakeLists.txt`.
+   evaluation. The catalog registers the family and attaches its generation and
+   JSON methods.
 5. Test the reference, instance specification validation, emitter structure,
    `jeff` conversion, and Python generation.
 
