@@ -304,7 +304,8 @@ TEST_F(CompilerPipelineTest, ElidesDecomposedSwapsAroundAnInteraction) {
     const TargetEnvironment line(makeSparseUCZTarget(true),
                                  makePayloadSpecification());
     ASSERT_TRUE(succeeded(sparse.runPassPipeline(
-        "mqt-target-prepare,elide-terminal-swaps", {}, &line, true)));
+        "mqt-target-prepare,elide-permutations{terminal-only=true}", {}, &line,
+        true)));
     ASSERT_TRUE(succeeded(qco::verifyLinearity(sparse.module())));
     EXPECT_EQ(sparse.numTwoQubitGates(), 4U);
 

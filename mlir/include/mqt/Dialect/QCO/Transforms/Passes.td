@@ -424,7 +424,7 @@ def ElidePermutations : Pass<"elide-permutations", "mlir::ModuleOp"> {
     the suffix. Single-qubit gates and barriers may follow those SWAPs.
     Earlier SWAPs remain, so a program already routed for a sparse topology
     keeps its local interactions. This mode requires source labels from
-    `mqt-target-prepare`. The `elide-terminal-swaps` pipeline selects it.
+    `mqt-target-prepare`.
 
     On explicit graphs, target compilation can compare both modes. Only
     terminal mode supports nonuniform gates. CZ works in either operand
