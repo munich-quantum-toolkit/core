@@ -71,20 +71,6 @@ class Session:
     def get_device(self, device_id: str) -> Device:
         """Find a device by stable ID within this session."""
 
-def open_device(
-    device_id: str,
-    *,
-    driver_path: str | bytes | os.PathLike[str | bytes] | None = None,
-    token: str | None = None,
-    auth_file: str | bytes | os.PathLike[str | bytes] | None = None,
-    auth_url: str | None = None,
-    username: str | None = None,
-    password: str | None = None,
-    project_id: str | None = None,
-    custom_parameters: Mapping[CustomSessionParameter, str] | None = None,
-) -> Device:
-    """Open a client-visible device by stable ID in a fresh session."""
-
 def open_ddsim_device(num_qubits: int | None = None) -> Device:
     """Open an independent DDSIM session through the builtin QDMI driver.
 
@@ -95,9 +81,6 @@ def open_ddsim_device(num_qubits: int | None = None) -> Device:
     Returns:
         The opened DDSIM device.
     """
-
-def device_ids() -> list[str]:
-    """Return the stable IDs visible to a fresh QDMI driver session."""
 
 class Job:
     """A job represents a submitted quantum program execution."""

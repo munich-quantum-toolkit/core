@@ -1857,21 +1857,6 @@ Returns:
 Raises:
     TypeError: If source is neither a Target nor a BackendV2.
     ValueError: If the selected operations or connectivity cannot be represented.)pb")
-      .def_static(
-          "from_device_id",
-          [](const std::string& deviceId, const nb::kwargs& sessionParameters) {
-            const auto device = nb::cast<qdmi::Device>(
-                nb::module_::import_("mqt.core.qdmi")
-                    .attr("open_device")(deviceId, **sessionParameters));
-            auto target = [&device] {
-              const nb::gil_scoped_release release;
-              return mlir::compilerTargetFromDevice(device);
-            }();
-            return unwrap(std::move(target));
-          },
-          "device_id"_a, "session_parameters"_a,
-          "Open a device through :func:`mqt.core.qdmi.open_device` and "
-          "snapshot its compiler target.")
       .def_prop_ro(
           "name",
           [](const mlir::CompilerTarget& target) {

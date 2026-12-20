@@ -36,19 +36,23 @@ from mqt.core.qdmi import (
     ProgramFormat,
     Session,
     builtin_driver,
-    device_ids,
     is_binary_program_format,
     open_ddsim_device,
-    open_device,
 )
 
 if TYPE_CHECKING:
     from pathlib import Path
 
 
-def test_device_ids() -> None:
-    """List the default session's client-visible stable IDs."""
-    assert device_ids() == Session().device_ids
+def test_session_devices() -> None:
+    """Discover and open devices in one driver session."""
+    session = Session()
+    assert session.device_ids == [device.id for device in session.devices]
+    assert session.get_device("mqt.ddsim.default").id == "mqt.ddsim.default"
+    with pytest.raises(IndexError, match="has no device with ID"):
+        session.get_device("unknown.device")
+    with pytest.raises(TypeError, match="incompatible"):
+        Session(unknown="value")  # ty: ignore[unknown-argument]
 
 
 def test_custom_session_parameters() -> None:
@@ -56,7 +60,7 @@ def test_custom_session_parameters() -> None:
     device_id = "mqt.ddsim.default"
     parameters = MappingProxyType({CustomSessionParameter.CUSTOM1: "2"})
     with pytest.raises(RuntimeError, match="CUSTOM1"):
-        open_device(device_id, custom_parameters=parameters)
+        Session(custom_parameters=parameters)
     assert builtin_driver.open_device(device_id, custom_parameters=parameters).qubits_num() == 2
 
 
@@ -84,7 +88,7 @@ def test_device_catalog(device_id: str) -> None:
         device = open_ddsim_device(2)
         assert device.qubits_num() == 2
     else:
-        device = open_device(device_id)
+        device = Session().get_device(device_id)
     assert device.is_fully_connected() is (device_id == "mqt.ddsim.default")
     assert device.id == device_id
     assert device.name()
@@ -295,7 +299,7 @@ def test_simulator_job_result_bindings(ddsim_device: Device) -> None:
 
 
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="Requires POSIX named pipes")
-@pytest.mark.parametrize("entrypoint", ["driver", "builtin_driver", "compiler"])
+@pytest.mark.parametrize("entrypoint", ["driver", "builtin_driver"])
 def test_device_open_releases_gil(tmp_path: Path, entrypoint: str) -> None:
     """A Python thread can supply configuration while native opening waits."""
     script = """
@@ -305,9 +309,7 @@ import sys
 from pathlib import Path
 from threading import Thread
 
-from mqt.core.mlir import CompilerTarget
-from mqt.core.qdmi import builtin_driver
-from mqt.core.qdmi import open_device
+from mqt.core.qdmi import Session, builtin_driver
 
 fifo = Path(sys.argv[1]) / "device.json"
 os.mkfifo(fifo)
@@ -329,11 +331,9 @@ writer = Thread(target=supply_configuration, daemon=True)
 writer.start()
 entrypoint = sys.argv[2]
 if entrypoint == "driver":
-    assert open_device("mqt.sc.default").qubits_num() > 0
-elif entrypoint == "builtin_driver":
-    assert builtin_driver.open_device("mqt.sc.default").qubits_num() > 0
+    assert Session().get_device("mqt.sc.default").qubits_num() > 0
 else:
-    assert CompilerTarget.from_device_id("mqt.sc.default").num_sites > 0
+    assert builtin_driver.open_device("mqt.sc.default").qubits_num() > 0
 writer.join()
 """
     subprocess.run(  # ruff: ignore[subprocess-without-shell-equals-true]
@@ -345,11 +345,11 @@ writer.join()
 
 def test_site_keeps_fresh_session_alive() -> None:
     """A site should remain usable after its device wrapper is destroyed."""
-    site = open_device("mqt.sc.default").sites()[0]
+    site = Session().get_device("mqt.sc.default").sites()[0]
     assert site.index() == 0
 
 
 def test_operation_keeps_fresh_session_alive() -> None:
     """An operation should remain usable after its device wrapper is destroyed."""
-    operation = open_device("mqt.sc.default").operations()[0]
+    operation = Session().get_device("mqt.sc.default").operations()[0]
     assert operation.name()

@@ -84,30 +84,6 @@ auto withProgramPayload(const PythonProgram& program, Submit submit) {
       program);
 }
 
-qdmi::SessionConfig makeDriverSessionConfig(
-    std::optional<std::filesystem::path> driverPath,
-    std::optional<std::string> token,
-    std::optional<std::filesystem::path> authFile,
-    std::optional<std::string> authUrl, std::optional<std::string> username,
-    std::optional<std::string> password, std::optional<std::string> projectId,
-    const std::optional<SessionParameterMap>& customParameters) {
-  qdmi::SessionConfig config{
-      .driverPath = std::move(driverPath),
-      .token = std::move(token),
-      .authFile = std::move(authFile),
-      .authUrl = std::move(authUrl),
-      .username = std::move(username),
-      .password = std::move(password),
-      .projectId = std::move(projectId),
-  };
-  if (customParameters) {
-    for (const auto& [slot, value] : *customParameters) {
-      config.custom.at(slot - QDMI_SESSION_PARAMETER_CUSTOM1) = value;
-    }
-  }
-  return config;
-}
-
 [[nodiscard]] auto
 openBuiltinDevice(const std::string& deviceId,
                   const std::optional<std::filesystem::path>& driverPath,
@@ -299,10 +275,20 @@ void registerQDMI(nb::module_& qdmiModule) {
              std::optional<std::string> password,
              std::optional<std::string> projectId,
              const std::optional<SessionParameterMap>& customParameters) {
-            const auto config = makeDriverSessionConfig(
-                std::move(driverPath), std::move(token), std::move(authFile),
-                std::move(authUrl), std::move(username), std::move(password),
-                std::move(projectId), customParameters);
+            qdmi::SessionConfig config{
+                .driverPath = std::move(driverPath),
+                .token = std::move(token),
+                .authFile = std::move(authFile),
+                .authUrl = std::move(authUrl),
+                .username = std::move(username),
+                .password = std::move(password),
+                .projectId = std::move(projectId),
+            };
+            if (customParameters) {
+              for (const auto& [slot, value] : *customParameters) {
+                config.custom.at(slot - QDMI_SESSION_PARAMETER_CUSTOM1) = value;
+              }
+            }
             const nb::gil_scoped_release release;
             new (self) qdmi::Session(
                 invoke([&] { return qdmi::Session::create(config); }));
@@ -323,32 +309,6 @@ void registerQDMI(nb::module_& qdmiModule) {
            "Find a device by stable ID within this session.");
 
   qdmiModule.def(
-      "open_device",
-      [](const std::string& deviceId,
-         std::optional<std::filesystem::path> driverPath,
-         std::optional<std::string> token,
-         std::optional<std::filesystem::path> authFile,
-         std::optional<std::string> authUrl,
-         std::optional<std::string> username,
-         std::optional<std::string> password,
-         std::optional<std::string> projectId,
-         const std::optional<SessionParameterMap>& customParameters) {
-        const auto config = makeDriverSessionConfig(
-            std::move(driverPath), std::move(token), std::move(authFile),
-            std::move(authUrl), std::move(username), std::move(password),
-            std::move(projectId), customParameters);
-        const nb::gil_scoped_release release;
-        return invoke(
-            [&] { return qdmi::Session::openDevice(deviceId, config); });
-      },
-      "device_id"_a, nb::kw_only(), "driver_path"_a = std::nullopt,
-      "token"_a = std::nullopt, "auth_file"_a = std::nullopt,
-      "auth_url"_a = std::nullopt, "username"_a = std::nullopt,
-      "password"_a = std::nullopt, "project_id"_a = std::nullopt,
-      "custom_parameters"_a.noconvert() = nb::none(),
-      "Open a client-visible device by stable ID in a fresh session.");
-
-  qdmiModule.def(
       "open_ddsim_device", bindResult(&qdmi::openDDSIMDevice),
       "num_qubits"_a = std::nullopt, nb::call_guard<nb::gil_scoped_release>(),
       R"pb(Open an independent DDSIM session through the builtin QDMI driver.
@@ -359,20 +319,6 @@ Args:
 
 Returns:
     The opened DDSIM device.)pb");
-
-  qdmiModule.def(
-      "device_ids",
-      [] {
-        return invoke([]() -> llvm::Expected<std::vector<std::string>> {
-          auto session = qdmi::Session::create();
-          if (!session) {
-            return session.takeError();
-          }
-          return session->getDeviceIds();
-        });
-      },
-      nb::call_guard<nb::gil_scoped_release>(),
-      "Return the stable IDs visible to a fresh QDMI driver session.");
 
   // Job class
   auto job = nb::class_<qdmi::Job>(

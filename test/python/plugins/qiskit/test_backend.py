@@ -44,7 +44,7 @@ from mqt.core.plugins.qiskit import (
     QDMIBackend,
     UnsupportedOperationError,
 )
-from mqt.core.qdmi import CustomSessionParameter, Job, ProgramFormat, open_ddsim_device, open_device
+from mqt.core.qdmi import CustomSessionParameter, Job, ProgramFormat, Session, open_ddsim_device
 from mqt.core.qdmi.builtin_driver import open_device as open_builtin_device
 from mqt.core.typing import QDMISessionParameters
 
@@ -599,7 +599,7 @@ def test_qir_serializer_profile_controls_feedback(
 
 def test_iqm_serializer_uses_device_site_names() -> None:
     """The fallback resolves device names and preserves the native PRX angles."""
-    device = open_device("mqt.sc.iqm.garnet")
+    device = Session().get_device("mqt.sc.iqm.garnet")
     circuit = QuantumCircuit(1, 1, global_phase=0.7)
     circuit.r(0.731, -0.419, 0)
     circuit.barrier(0)
