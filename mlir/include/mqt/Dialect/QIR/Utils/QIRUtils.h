@@ -34,7 +34,6 @@ class ModuleOp;
 class OpBuilder;
 class Operation;
 namespace LLVM {
-class AddressOfOp;
 class CallOp;
 class LLVMFuncOp;
 } // namespace LLVM
@@ -189,21 +188,6 @@ LLVM::LLVMFuncOp getMainFunction(Operation* op);
 LLVM::LLVMFuncOp getOrCreateFunctionDeclaration(OpBuilder& builder,
                                                 Operation* op, StringRef fnName,
                                                 Type fnType);
-
-/// Create a global string constant for result labeling
-///
-/// Creates a global string constant at the module level and inserts an
-/// AddressOfOp at the start of the main function's entry block.
-///
-/// @param builder The builder to use for creating operations
-/// @param op The operation requesting the label (for context/location)
-/// @param label The label string (e.g., "r0")
-/// @param symbolPrefix The prefix for the symbol name (default:
-/// "qir.result_label")
-/// @return AddressOf operation for the global constant
-LLVM::AddressOfOp
-createResultLabel(OpBuilder& builder, Operation* op, StringRef label,
-                  StringRef symbolPrefix = "qir.result_label");
 
 /// Create a pointer value from an integer index
 ///
