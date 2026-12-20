@@ -468,7 +468,7 @@ def RCCXOp : QCOOp<"rccx", traits = [UnitaryOpInterface,
       "`,` type($qubit1_in) `,` type($qubit2_in)";
 
   let extraClassDeclaration = [{
-        [[nodiscard]] static Matrix8x8 getUnitaryMatrix();
+        [[nodiscard]] static const DynamicMatrix& getUnitaryMatrix();
     }];
 }
 

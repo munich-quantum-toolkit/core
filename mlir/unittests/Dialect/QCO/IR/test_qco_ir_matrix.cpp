@@ -420,7 +420,7 @@ TEST_F(QCOMatrixTest, ModifierMatricesRespectBodyWireOrderAndArity) {
       } else {
         // Full-width gates use the dense path rather than embedded 1Q/2Q
         // kernels.
-        body.assignFrom(RCCXOp::getUnitaryMatrix());
+        body = RCCXOp::getUnitaryMatrix();
       }
       std::optional<DynamicMatrix> actual;
       DynamicMatrix expected;
@@ -1266,8 +1266,8 @@ TEST_F(QCOMatrixTest, POpMatrix) {
 /// \name QCO/Operations/StandardGates/RCCXOp.cpp
 /// @{
 TEST_F(QCOMatrixTest, RCCXOpMatrix) {
-  const auto matrix = RCCXOp::getUnitaryMatrix();
-  auto expected = Matrix8x8::identity();
+  const auto& matrix = RCCXOp::getUnitaryMatrix();
+  auto expected = DynamicMatrix::identity(8);
   expected(5, 5) = -1.0;
   expected(6, 6) = 0.0;
   expected(7, 7) = 0.0;
@@ -1281,21 +1281,19 @@ TEST_F(QCOMatrixTest, RCCXOpMatrix) {
   auto funcOp = *moduleOp->getBody()->getOps<func::FuncOp>().begin();
   auto rccxOp = *funcOp.getBody().getOps<RCCXOp>().begin();
   auto unitary = cast<UnitaryOpInterface>(rccxOp.getOperation());
-  const auto fixed = unitary.getUnitaryMatrix<Matrix8x8>();
-  ASSERT_TRUE(fixed);
-  EXPECT_TRUE(fixed->isApprox(expected));
   const auto dynamic = unitary.getUnitaryMatrix<DynamicMatrix>();
   ASSERT_TRUE(dynamic);
-  EXPECT_TRUE(dynamic->isApprox(DynamicMatrix{expected}));
+  EXPECT_TRUE(dynamic->isApprox(expected));
   EXPECT_FALSE(unitary.getUnitaryMatrix<Matrix4x4>());
+  EXPECT_FALSE(unitary.getUnitaryMatrix<Matrix2x2>());
 
   auto inverseModule = QCOProgramBuilder::build(context.get(), inverseRccx);
   ASSERT_TRUE(inverseModule);
   auto inverse =
       cast<UnitaryOpInterface>(firstInvOp(*inverseModule).getOperation());
-  const auto inverseFixed = inverse.getUnitaryMatrix<Matrix8x8>();
-  ASSERT_TRUE(inverseFixed);
-  EXPECT_TRUE(inverseFixed->isApprox(expected.adjoint()));
+  const auto adjoint = inverse.getUnitaryMatrix<DynamicMatrix>();
+  ASSERT_TRUE(adjoint);
+  EXPECT_TRUE(adjoint->isApprox(expected.adjoint()));
 }
 /// @}
 

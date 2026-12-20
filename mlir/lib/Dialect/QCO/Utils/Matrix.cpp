@@ -705,28 +705,6 @@ symmetricEigenDecomposition4x4(std::span<const double, 16> symmetric) {
   return result;
 }
 
-Complex& Matrix8x8::operator()(size_t row, size_t col) {
-  return data[checkedFlatIndex(row, col, K_COLS)];
-}
-
-Complex Matrix8x8::operator()(size_t row, size_t col) const {
-  return data[checkedFlatIndex(row, col, K_COLS)];
-}
-
-Matrix8x8 Matrix8x8::adjoint() const {
-  Matrix8x8 out;
-  adjointInto(data, out.data, K_ROWS);
-  return out;
-}
-
-bool Matrix8x8::isApprox(const Matrix8x8& other, double tol) const {
-  return entriesAreApprox(data, other.data, tol);
-}
-
-bool Matrix8x8::assignFrom(const DynamicMatrix& src) {
-  return assignFixed(src, data);
-}
-
 DynamicMatrix::DynamicMatrix(const int64_t dim)
     : data_(checkedStorageSize(dim)), dim_(dim) {}
 
