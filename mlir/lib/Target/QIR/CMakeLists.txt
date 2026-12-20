@@ -20,6 +20,7 @@ add_mlir_library(
   LLVMSupport
   MLIRArithDialect
   MLIRControlFlowDialect
+  MLIRMathDialect
   MLIRSCFDialect
   MLIRQCProgramBuilder
   MLIRQCTranslationSupport)

@@ -331,6 +331,83 @@ TEST(QIRImport, ImportsBarriersMeasureResetAndRepeatedRecords) {
   EXPECT_EQ(operations.at("qc.ctrl"), 1U);
 }
 
+// Names of other toolchains: no qubit count, gate aliases, an adjoint without
+// a table entry, C library and intrinsic calls, and an array of computed
+// Booleans.
+static constexpr std::string_view QIR_ALIASES = R"llvm(
+define void @main() #0 {
+entry:
+  call void @__quantum__qis__phased_rx__body(double 0x400921FB54442D18, double 0.0, ptr null)
+  call void @__quantum__qis__u__body(double 0x400921FB54442D18, double 0.0, double 0x400921FB54442D18, ptr inttoptr (i64 1 to ptr))
+  call void @__quantum__qis__ccnot__body(ptr null, ptr inttoptr (i64 1 to ptr), ptr inttoptr (i64 2 to ptr))
+  call void @__quantum__qis__toffoli__body(ptr null, ptr inttoptr (i64 1 to ptr), ptr inttoptr (i64 3 to ptr))
+  %pi = call double @llvm.fabs.f64(double 0xC00921FB54442D18)
+  %one = call double @sin(double 0x3FF921FB54442D18)
+  %scaled = fmul double %pi, %one
+  %angle = frem double %scaled, 4.0
+  call void @__quantum__qis__rx__adj(double %angle, ptr inttoptr (i64 3 to ptr))
+  call void @__quantum__qis__h__body(ptr inttoptr (i64 2 to ptr))
+  call void @__quantum__qis__r1__body(double %angle, ptr inttoptr (i64 2 to ptr))
+  call void @__quantum__qis__h__body(ptr inttoptr (i64 2 to ptr))
+  call void @__quantum__qis__h__body(ptr inttoptr (i64 1 to ptr))
+  call void @__quantum__qis__tdg__body(ptr inttoptr (i64 1 to ptr))
+  call void @__quantum__qis__tdg__body(ptr inttoptr (i64 1 to ptr))
+  call void @__quantum__qis__sdg__body(ptr inttoptr (i64 1 to ptr))
+  call void @__quantum__qis__h__body(ptr inttoptr (i64 1 to ptr))
+  call void @__quantum__qis__id__body(ptr null)
+  call void @__quantum__qis__m__body(ptr null, ptr null)
+  call void @__quantum__qis__m__body(ptr inttoptr (i64 1 to ptr), ptr inttoptr (i64 1 to ptr))
+  call void @__quantum__qis__m__body(ptr inttoptr (i64 2 to ptr), ptr inttoptr (i64 2 to ptr))
+  call void @__quantum__qis__m__body(ptr inttoptr (i64 3 to ptr), ptr inttoptr (i64 3 to ptr))
+  %bit = call i1 @__quantum__rt__read_result(ptr null)
+  %flipped = xor i1 %bit, true
+  %frozen = freeze i1 %flipped
+  call void @__quantum__rt__array_record_output(i64 4, ptr null)
+  call void @__quantum__rt__result_record_output(ptr null, ptr null)
+  call void @__quantum__rt__result_record_output(ptr inttoptr (i64 1 to ptr), ptr null)
+  call void @__quantum__rt__result_record_output(ptr inttoptr (i64 2 to ptr), ptr null)
+  call void @__quantum__rt__result_record_output(ptr inttoptr (i64 3 to ptr), ptr null)
+  call void @__quantum__rt__array_record_output(i64 2, ptr null)
+  call void @__quantum__rt__bool_record_output(i1 %bit, ptr null)
+  call void @__quantum__rt__bool_record_output(i1 %frozen, ptr null)
+  ret void
+}
+
+declare void @__quantum__qis__phased_rx__body(double, double, ptr)
+declare void @__quantum__qis__u__body(double, double, double, ptr)
+declare void @__quantum__qis__ccnot__body(ptr, ptr, ptr)
+declare void @__quantum__qis__toffoli__body(ptr, ptr, ptr)
+declare double @llvm.fabs.f64(double)
+declare double @sin(double)
+declare void @__quantum__qis__rx__adj(double, ptr)
+declare void @__quantum__qis__h__body(ptr)
+declare void @__quantum__qis__r1__body(double, ptr)
+declare void @__quantum__qis__tdg__body(ptr)
+declare void @__quantum__qis__sdg__body(ptr)
+declare void @__quantum__qis__id__body(ptr)
+declare void @__quantum__qis__m__body(ptr, ptr)
+declare i1 @__quantum__rt__read_result(ptr)
+declare void @__quantum__rt__array_record_output(i64, ptr)
+declare void @__quantum__rt__result_record_output(ptr, ptr)
+declare void @__quantum__rt__bool_record_output(i1, ptr)
+
+attributes #0 = { "entry_point" }
+)llvm";
+
+TEST(QIRImport, ImportsAliasesAdjointsMathCallsAndBooleanArrays) {
+  // The rotations by pi flip qubits 0 and 1, and the Toffoli gates then flip
+  // qubits 2 and 3. Three more flips clear qubits 3, 2, and 1: the adjoint
+  // rotation by the computed angle pi, a phase of pi between Hadamard gates,
+  // and the phases of tdg, tdg, and sdg, which add up to Z. The Booleans are
+  // Result 0 and its negation.
+  EXPECT_EQ(sampleQIR(roundTrip(QIR_ALIASES, mlir::PayloadEncoding::Text,
+                                mlir::QIRProfile::Adaptive)),
+            std::vector<std::string>(4, "100010"));
+  auto qc = mlir::QCProgram::fromQIRString(QIR_ALIASES);
+  MQT_ASSERT_SUCCESS(qc);
+  EXPECT_EQ(qc->inspect().numQubits, 4U);
+}
+
 // A QIR 1.0 program with typed pointers, as older toolchains emit it.
 static constexpr std::string_view QIR_V1 = R"llvm(
 %Qubit = type opaque
@@ -409,9 +486,11 @@ TEST(QIRImport, RejectsUnsupportedPrograms) {
       replace("call void @__quantum__rt__initialize(i8* null)",
               R"(call void @__quantum__rt__initialize(i8* null) [ "tag"() ])"),
       "unsupported 'call' instruction");
+  // Diagnostics quote the rejected instruction.
   expectImportError(
-      replace("t__adj", "tdg__body"),
-      "unsupported QIR function or arguments: '__quantum__qis__tdg__body'");
+      replace("t__adj", "delay__body"),
+      "unsupported QIR function or arguments: '__quantum__qis__delay__body' "
+      "in 'call void @__quantum__qis__delay__body(");
   expectImportError(
       replace("\"qir_major_version\", i32 1", "\"qir_major_version\", i32 3"),
       "unsupported QIR major version 3");

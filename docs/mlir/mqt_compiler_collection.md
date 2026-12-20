@@ -135,25 +135,31 @@ static qubits and Results:
 
 - Qubits and Results are static references, `null` or `inttoptr (i64 N to ptr)`.
   The `required_num_qubits` attribute sets the number of program qubits, and
-  qubit `N` becomes program qubit `N`.
+  qubit `N` becomes program qubit `N`. Without the attribute, the highest qubit
+  in use sets the number.
 - Gates are calls to the `__quantum__qis__` functions that MQT Core emits, such
   as `h__body`, `rz__body`, `t__adj`, `cx__body`, `cnot__body`, and `ccx__body`.
-  Parameters are `double` constants or computed values.
+  The import also accepts `id`, `sdg`, `tdg`, `r1`, `u`, `phased_rx`, `ccnot`,
+  and `toffoli`, and the `__adj` or `__ctladj` form of every gate. Parameters
+  are `double` constants or computed values.
 - A controlled gate such as `x__ctl` or `rz__ctl` takes its controls from an
   array that the entry point creates with `__quantum__rt__array_create_1d` and
   fills with static qubits in the same block. Its second argument is the target
   or a tuple from `__quantum__rt__tuple_create` that holds the parameters and
   then the targets.
-- `mz__body`, `reset__body`, and `mresetz__body` are supported. A
-  `barrier__body` call covers its qubit arguments or, without arguments, all
-  qubits. `__quantum__rt__read_result` and `__quantum__qis__read_result__body`
-  read the latest measurement of a Result.
+- `mz__body`, `m__body` with a Result argument, `reset__body`, and
+  `mresetz__body` are supported. A `barrier__body` call covers its qubit
+  arguments or, without arguments, all qubits. `__quantum__rt__read_result` and
+  `__quantum__qis__read_result__body` read the latest measurement of a Result.
 - Conditional branches, switches, and loops become `scf.if`, `scf.index_switch`,
   and `scf.while`. The entry point takes no arguments and returns from one
   block. It must return void or a constant zero. The compiler cannot preserve a
   runtime exit status.
 - Integer and `double` arithmetic, comparisons, conversions, `select`, and `phi`
-  become `arith` operations and values. Memory instructions, pointer values
+  become `arith` operations and values. Calls to `fabs`, `sqrt`, `exp`, `log`,
+  `pow`, `floor`, `ceil`, and the trigonometric functions and their inverses
+  become `math` operations, as do the LLVM intrinsics of the same names and the
+  integer minimum and maximum intrinsics. Memory instructions, pointer values
   other than static qubits and Results, and calls to functions that the program
   defines are rejected. This excludes programs that allocate qubits or Results
   dynamically or keep them in arrays, which MQT Core emits for registers with
@@ -161,7 +167,8 @@ static qubits and Results:
 - The block that returns records the output. Each `array_record_output` call and
   the `result_record_output` calls that follow it become one classical register
   named after the array label. A Result recorded outside an array becomes a
-  one-bit register. A value recorded with `bool_record_output`,
+  one-bit register. A Boolean recorded in an array becomes a bit of that
+  register. Outside an array, a value recorded with `bool_record_output`,
   `int_record_output`, or `double_record_output` becomes a scalar result of the
   entry point and loses its label. A `tuple_record_output` call only groups
   records and is ignored. A repeated label gets a numeric suffix. A measurement
