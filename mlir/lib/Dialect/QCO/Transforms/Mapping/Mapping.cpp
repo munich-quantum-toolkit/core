@@ -1103,7 +1103,7 @@ private:
       // Each blocked pair meets at its later site. When this layer fills
       // the window, only the first limit + 1 pairs can affect the search.
       if (live.deferred.size() > limit) {
-        blocked.resize(state.layout.nHardwareQubits());
+        blocked.resize(state.layout.size());
         blocked.reset();
         for (auto q : live.deferred) {
           blocked.set(site(q));
