@@ -153,6 +153,60 @@ only the standard QDMI Client Interface. The builtin driver's shared library
 exports that interface and the three C extensions, while keeping its C++
 implementation internal.
 
+## Run and recover a job
+
+Run this example on the local DDSIM simulator. It flips qubit 0 and measures
+both qubits. The rightmost bit is 1, so you should get `{"01": 32}`.
+
+```{code-cell} ipython3
+from mqt.core.qdmi import Job, ProgramFormat, builtin_driver
+
+device = builtin_driver.open_device("mqt.ddsim.default")
+program = 'OPENQASM 3; include "stdgates.inc"; qubit[2] q; x q[0]; bit[2] c = measure q;'
+job = device.submit_job(program, ProgramFormat.QASM3, num_shots=32)
+print(device.id, job.id, flush=True)
+```
+
+With a remote provider, save the device ID and job ID so you can find the job
+again. Keep any backend or region overrides you used to open the device. The
+provider determines when a job ID becomes available.
+
+```{code-cell} ipython3
+if not job.wait(timeout=60):
+    print("Still waiting for", job.id)
+else:
+    status = job.check()
+    print(job.get_counts() if status == Job.Status.DONE else status)
+```
+
+The `timeout` argument to `job.wait` is in seconds. The
+[request timeout](#set-session-parameters) limits individual requests in
+milliseconds. Neither cancels the job. A finished job can also have failed or
+been canceled. Check its status before reading results.
+
+### Resume a remote job
+
+If your provider supports retrieval, reopen the same backend with the same
+account and project. Use the saved IDs in a new Python session.
+
+```python
+from mqt.core.qdmi import Job, builtin_driver
+
+device = builtin_driver.open_device(device_id)
+job = device.retrieve_job_by_id(job_id)
+if job.wait(timeout=60) and job.check() == Job.Status.DONE:
+    print(job.get_counts())
+```
+
+Retrieval opens an existing job. DDSIM keeps jobs locally and cannot retrieve
+them by ID. For [remote devices](index.md#connect-to-a-provider), check the
+provider's capabilities for the identifiers and results it retains.
+
+If submission ended without an ID, check the provider's job history before
+submitting again. A lost response can hide an accepted job. To stop a job, call
+`job.cancel()` where supported and check its status again. The job may finish
+before cancellation takes effect.
+
 ## Multi-program jobs
 
 `Device.submit_job` accepts one program or an ordered program list with one
@@ -183,9 +237,6 @@ with an unknown outcome requires `resubmit([index], allow_unknown=True)` and can
 repeat an execution. Cancellation applies to the shared native job.
 
 ```{code-cell} ipython3
-from mqt.core.qdmi import ProgramFormat
-
-program = "OPENQASM 3; qubit q; bit c; c = measure q;"
 job = device.submit_job([program, program], ProgramFormat.QASM3, num_shots=32)
 assert job.wait()
 for index in range(job.num_programs):

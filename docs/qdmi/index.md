@@ -22,18 +22,19 @@ hardware.
 
 ## Connect to a provider
 
-Install the provider package in the Python environment where you run your
-program. Use `uv pip install` with the package name below. MQT Core discovers
-the devices when you start a new Python session.
+Install the provider package alongside MQT Core in the same Python environment.
+Follow the package link for installation instructions or select a device ID to
+browse the provider's catalogue.
 
-| Provider                                                                              | Package              | Example device ID   |
-| ------------------------------------------------------------------------------------- | -------------------- | ------------------- |
-| [Amazon Braket](https://github.com/munich-quantum-software/amazon-braket-qdmi-device) | `amazon-braket-qdmi` | `amazon.braket.sv1` |
-| [IBM Quantum](https://github.com/munich-quantum-software/ibm-qdmi-device)             | `ibm-qdmi`           | `ibm.berlin`        |
-| [IQM Resonance](https://github.com/iqm-finland/QDMI-on-IQM)                           | `iqm-qdmi`           | `iqm.emerald`       |
-| [Pasqal](https://github.com/munich-quantum-software/pasqal-qdmi-device)               | `pasqal-qdmi`        | `pasqal.emu-free`   |
+| Provider                                                                  | Package                                                                                           | Example device ID                                                                                  | Guides                                                                                                                                                                                  |
+| ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [Amazon Braket](https://amazon-braket-qdmi-device.readthedocs.io/latest/) | [`amazon-braket-qdmi`](https://amazon-braket-qdmi-device.readthedocs.io/latest/installation.html) | [`amazon.braket.sv1`](https://amazon-braket-qdmi-device.readthedocs.io/latest/device_catalog.html) | [Configuration](https://amazon-braket-qdmi-device.readthedocs.io/latest/configuration.html) · [Capabilities](https://amazon-braket-qdmi-device.readthedocs.io/latest/capabilities.html) |
+| [IBM Quantum](https://ibm-qdmi-device.readthedocs.io/latest/)             | [`ibm-qdmi`](https://ibm-qdmi-device.readthedocs.io/latest/installation.html)                     | [`ibm.berlin`](https://ibm-qdmi-device.readthedocs.io/latest/device_catalog.html)                  | [Configuration](https://ibm-qdmi-device.readthedocs.io/latest/configuration.html) · [Capabilities](https://ibm-qdmi-device.readthedocs.io/latest/capabilities.html)                     |
+| [IQM Resonance](https://iqm-finland.github.io/QDMI-on-IQM/)               | [`iqm-qdmi`](https://iqm-finland.github.io/QDMI-on-IQM/installation.html)                         | [`iqm.emerald.mock`](https://iqm-finland.github.io/QDMI-on-IQM/device_catalog.html)                | [Configuration](https://iqm-finland.github.io/QDMI-on-IQM/configuration.html) · [Capabilities](https://iqm-finland.github.io/QDMI-on-IQM/capabilities.html)                             |
+| [Pasqal](https://pasqal-qdmi-device.readthedocs.io/latest/)               | [`pasqal-qdmi`](https://pasqal-qdmi-device.readthedocs.io/latest/installation.html)               | [`pasqal.emu-free`](https://pasqal-qdmi-device.readthedocs.io/latest/device_catalog.html)          | [Configuration](https://pasqal-qdmi-device.readthedocs.io/latest/authentication.html) · [Capabilities](https://pasqal-qdmi-device.readthedocs.io/latest/capabilities.html)              |
 
-List the registered IDs without contacting the providers.
+Start a new Python session after installation. You can list the registered IDs
+without contacting the providers.
 
 ```python
 from mqt.core.qdmi import builtin_driver
@@ -43,7 +44,10 @@ print(builtin_driver.registered_device_ids())
 
 Before opening a device,
 [configure access to your provider](configuration.md#provider-credentials). Your
-account determines which devices you can use. Remote jobs can incur charges.
+account determines which devices you can use. Even a remote mock or emulator may
+require credentials. Check the provider's pricing before submitting a job. See
+[Run and recover a job](driver.md#run-and-recover-a-job) for the difference
+between waiting for a result and submitting new work.
 
 - **Gate-based circuits.** To run the Bell experiment on Amazon Braket, IBM
   Quantum, or IQM Resonance, choose a device in
@@ -53,7 +57,7 @@ account determines which devices you can use. Remote jobs can incur charges.
 - **Pulse sequences.** Pasqal requires a Pulser sequence. MQT Core cannot
   translate gate-based circuits into pulses. Run
   `uv pip install "pasqal-qdmi[mqt-core,pulser]"` and follow the
-  [Pasqal usage guide](https://pasqal-qdmi-device.readthedocs.io/stable/usage.html)
+  [Pasqal usage guide](https://pasqal-qdmi-device.readthedocs.io/latest/usage.html)
   to build and submit a sequence.
 
 ## What QDMI standardizes
