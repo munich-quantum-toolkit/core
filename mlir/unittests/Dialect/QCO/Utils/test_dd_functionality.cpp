@@ -4228,7 +4228,10 @@ TEST_F(QCODDFunctionalityTest, BindingsDriveObservableClassicalPath) {
       func.func @main(%idx: index, %word: i16, %flag: i1, %unbound: i1) {
         %one = arith.constant 1 : i16
         %expected = arith.constant 4 : i16
-        %sum = arith.addi %word, %one : i16
+        // The unchosen quotient is poison for the bound value 3.
+        %quotient = arith.divui %word, %expected exact : i16
+        %input = arith.select %flag, %word, %quotient : i16
+        %sum = arith.addi %input, %one : i16
         %integer_ok = arith.cmpi eq, %sum, %expected : i16
         %as_index = arith.index_cast %word : i16 to index
         %index_ok = arith.cmpi eq, %as_index, %idx : index
@@ -5021,6 +5024,40 @@ TEST_F(QCODDFunctionalityTest,
     llvm::raw_string_ostream afterStream(after);
     mod->print(afterStream);
     EXPECT_EQ(before, after);
+  }
+}
+
+TEST_F(QCODDFunctionalityTest, RejectsInvalidIntegerFlagsAndDivisionOverflow) {
+  for (const StringRef operation : {
+           "arith.divsi %min, %minusOne : i8",
+           "arith.divui %three, %two exact : i8",
+           "arith.shrsi %three, %two exact : i8",
+           "arith.addi %minusOne, %two overflow<nuw> : i8",
+           "arith.muli %min, %two overflow<nsw> : i8",
+           "arith.trunci %wide overflow<nsw> : i16 to i8",
+           "arith.extui %negative nneg : i4 to i8",
+       }) {
+    SCOPED_TRACE(operation.str());
+    expectMlirSimulationFails(0, llvm::formatv(R"mlir(
+      module {{
+        func.func @main() {{
+          %min = arith.constant -128 : i8
+          %minusOne = arith.constant -1 : i8
+          %two = arith.constant 2 : i8
+          %three = arith.constant 3 : i8
+          %wide = arith.constant 128 : i16
+          %negative = arith.constant -1 : i4
+          %invalid = {0}
+          %cmp = arith.cmpi eq, %invalid, %two : i8
+          scf.if %cmp {{
+            scf.yield
+          }
+          return
+        }
+      }
+    )mlir",
+                                               operation)
+                                     .str());
   }
 }
 
