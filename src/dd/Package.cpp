@@ -576,6 +576,36 @@ std::pair<fp, fp> outcomeProbabilities(const vEdge& rootEdge,
   }
   return {outcomes[0], outcomes[1]};
 }
+
+/// Conjugate vector entries or transpose and conjugate matrix blocks.
+/// Cache the node independently of the incoming weight.
+template <class Node>
+CachedEdge<Node> conjugateRec(Package& package,
+                              ComputeTable<CachedEdge<Node>(Node*)>& table,
+                              const Edge<Node>& a) {
+  const auto weight = ComplexNumbers::conj(a.w);
+  if (a.isTerminal()) {
+    return {a.p, weight};
+  }
+  const auto key = table.hash(a.p);
+  if (const auto* result = table.lookupAt(key, a.p)) {
+    return {result->p, result->w * weight};
+  }
+
+  constexpr size_t n = std::tuple_size_v<decltype(a.p->e)>;
+  constexpr size_t cols = n / RADIX;
+  std::array<CachedEdge<Node>, n> children{};
+  for (size_t i = 0; i < RADIX; ++i) {
+    for (size_t j = 0; j < cols; ++j) {
+      children[(cols * i) + j] =
+          conjugateRec(package, table, a.p->e[(RADIX * j) + i]);
+    }
+  }
+  const auto result = package.makeDDNode(a.p->v, children);
+  table.insertAt(key, a.p, result);
+  return {result.p, result.w * weight};
+}
+
 } // namespace
 
 Expected<std::pair<fp, fp>>
@@ -680,56 +710,12 @@ vCachedEdge Package::project(const vEdge& state, mNode* projector,
 }
 
 vEdge Package::conjugate(const vEdge& a) {
-  const auto r = conjugateRec(a);
+  const auto r = conjugateRec(*this, conjugateVector, a);
   return {.p = r.p, .w = cn.lookup(r.w)};
 }
-vCachedEdge Package::conjugateRec(const vEdge& a) {
-  if (a.isZeroTerminal()) {
-    return vCachedEdge::zero();
-  }
 
-  if (a.isTerminal()) {
-    return {a.p, ComplexNumbers::conj(a.w)};
-  }
-
-  if (const auto* r = conjugateVector.lookup(a.p); r != nullptr) {
-    return {r->p, r->w * ComplexNumbers::conj(a.w)};
-  }
-
-  std::array<vCachedEdge, 2> e{};
-  e[0] = conjugateRec(a.p->e[0]);
-  e[1] = conjugateRec(a.p->e[1]);
-  auto res = makeDDNode(a.p->v, e);
-  conjugateVector.insert(a.p, res);
-  res.w = res.w * ComplexNumbers::conj(a.w);
-  return res;
-}
 mEdge Package::conjugateTranspose(const mEdge& a) {
-  const auto r = conjugateTransposeRec(a);
-  return cn.lookup(r);
-}
-mCachedEdge Package::conjugateTransposeRec(const mEdge& a) {
-  if (a.isTerminal()) { // terminal case
-    return {a.p, ComplexNumbers::conj(a.w)};
-  }
-
-  if (const auto* r = conjugateMatrixTranspose.lookup(a.p); r != nullptr) {
-    return {r->p, r->w * ComplexNumbers::conj(a.w)};
-  }
-
-  std::array<mCachedEdge, NEDGE> e{};
-  // conjugate transpose submatrices and rearrange as required
-  for (auto i = 0U; i < RADIX; ++i) {
-    for (auto j = 0U; j < RADIX; ++j) {
-      e[(RADIX * i) + j] = conjugateTransposeRec(a.p->e[(RADIX * j) + i]);
-    }
-  }
-  auto const res = makeDDNode(a.p->v, e);
-
-  conjugateMatrixTranspose.insert(a.p, res);
-
-  // adjust top weight including conjugate
-  return {res.p, res.w * ComplexNumbers::conj(a.w)};
+  return cn.lookup(conjugateRec(*this, conjugateMatrixTranspose, a));
 }
 
 template <class Node>

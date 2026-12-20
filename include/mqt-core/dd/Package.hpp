@@ -647,44 +647,17 @@ private:
   AdditionCachePolicy vectorAddPolicy_;
   AdditionCachePolicy matrixAddPolicy_;
 
-  ///
-  /// Vector conjugation
-  ///
   ComputeTable<vCachedEdge(vNode*)> conjugateVector{SMALL_BUCKETS};
-
-public:
-  /// Conjugates a given decision diagram edge.
-  ///
-  /// @param a The decision diagram edge to conjugate.
-  /// @return The conjugated decision diagram edge.
-  vEdge conjugate(const vEdge& a);
-
-private:
-  /// Recursively conjugates a given decision diagram edge.
-  ///
-  /// @param a The decision diagram edge to conjugate.
-  /// @return The conjugated decision diagram edge.
-  vCachedEdge conjugateRec(const vEdge& a);
-
-  ///
-  /// Matrix (conjugate) transpose
-  ///
   ComputeTable<mCachedEdge(mNode*)> conjugateMatrixTranspose{SMALL_BUCKETS};
 
 public:
-  /// Computes the conjugate transpose of a given matrix edge.
-  ///
-  /// @param a The matrix edge to conjugate transpose.
-  /// @return The conjugated transposed matrix edge.
+  /// Conjugate a vector without changing its width.
+  vEdge conjugate(const vEdge& a);
+
+  /// Compute the conjugate transpose of a matrix.
   mEdge conjugateTranspose(const mEdge& a);
 
 private:
-  /// Recursively computes the conjugate transpose of a given matrix edge.
-  ///
-  /// @param a The matrix edge to conjugate transpose.
-  /// @return The conjugated transposed matrix edge.
-  mCachedEdge conjugateTransposeRec(const mEdge& a);
-
   ///
   /// Multiplication
   ///
