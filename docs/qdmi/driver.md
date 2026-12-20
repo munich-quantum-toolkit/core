@@ -93,8 +93,8 @@ Register manifests before the first enumeration or device opening.
 The Python `mqt-core` command discovers installed providers' advertised
 manifests without importing provider modules. Use
 `mqt-core compile --qdmi-list-devices` to list their IDs without contacting the
-devices. The launcher forwards manifest paths to the native `run` and `simulate`
-commands, which stop if a manifest fails to register.
+devices. If an [installed manifest](configuration.md#installed-device-manifests)
+fails to register, the command warns and skips it.
 `mqt-core run source.qasm --qdmi-device=<id>` opens only the selected device and
 shares its session between compilation and submission. See the
 [CLI guide](../installation.md#run-on-a-qdmi-device).
