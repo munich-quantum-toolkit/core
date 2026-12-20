@@ -40,79 +40,6 @@ struct EigenDecomposition;
 struct EigenDecomposition2x2;
 struct EigenDecomposition4x4;
 
-/// 1x1 matrix for global-phase gates.
-///
-/// Wraps a single complex scalar. Used by operations such as `GPhaseOp` whose
-/// unitary is a global phase factor.
-struct Matrix1x1 {
-  static constexpr size_t K_ROWS = 1;
-  /// The sole matrix entry.
-  Complex value{0.0, 0.0};
-
-  /// Constructs a matrix from its single entry.
-  ///
-  /// @param m00 Element at row 0, column 0.
-  /// @return A new `Matrix1x1` with the given element.
-  [[nodiscard]] static constexpr Matrix1x1 fromElements(Complex m00) {
-    return {m00};
-  }
-
-  /// Mutable element access with `(row, col)` indexing.
-  ///
-  /// @param row Row index (must be `0`).
-  /// @param col Column index (must be `0`).
-  /// @return Reference to the sole matrix entry.
-  [[nodiscard]] Complex& operator()(size_t row, size_t col);
-
-  /// Const element access with `(row, col)` indexing.
-  ///
-  /// @param row Row index (must be `0`).
-  /// @param col Column index (must be `0`).
-  /// @return Copy of the sole matrix entry.
-  [[nodiscard]] Complex operator()(size_t row, size_t col) const;
-
-  /// Return the matrix entries in row-major order.
-  [[nodiscard]] std::span<const Complex, 1> entries() const noexcept {
-    return std::span<const Complex, 1>{&value, 1};
-  }
-
-  /// Element-wise scaling by a complex scalar.
-  ///
-  /// @param scalar Factor applied to the matrix entry.
-  /// @return Scaled copy of this matrix.
-  [[nodiscard]] Matrix1x1 operator*(const Complex& scalar) const;
-
-  /// Element-wise in-place scaling by a complex scalar.
-  ///
-  /// @param scalar Factor applied to the matrix entry.
-  /// @return Reference to this matrix.
-  Matrix1x1& operator*=(const Complex& scalar);
-
-  /// Returns the conjugate transpose (adjoint) of this matrix.
-  ///
-  /// @return Adjoint matrix `A†`.
-  [[nodiscard]] Matrix1x1 adjoint() const;
-
-  /// Checks approximate equality using an absolute tolerance.
-  ///
-  /// @param other Matrix to compare against.
-  /// @param tol Maximum allowed complex modulus of the entry difference.
-  /// @return True if the difference is within @p tol.
-  [[nodiscard]] bool isApprox(const Matrix1x1& other,
-                              double tol = MATRIX_TOLERANCE) const;
-
-  /// Replaces this matrix with a copy of a 1x1 dynamic matrix.
-  ///
-  /// @param src Source matrix.
-  /// @return `true` when @p src is 1x1.
-  [[nodiscard]] bool assignFrom(const DynamicMatrix& src);
-
-  /// Computes the eigendecomposition of this matrix.
-  ///
-  /// @return The single eigenpair.
-  [[nodiscard]] EigenDecomposition eigenDecomposition() const;
-};
-
 /// Fixed-size 2x2 matrix in row-major layout.
 ///
 /// Used to represent single-qubit unitaries. Elements are stored in a flat
@@ -579,9 +506,8 @@ struct Matrix8x8 {
 
 /// Fixed-size matrices supported by the unitary operation interface.
 template <typename T>
-concept FixedMatrix =
-    std::same_as<T, Matrix1x1> || std::same_as<T, Matrix2x2> ||
-    std::same_as<T, Matrix4x4> || std::same_as<T, Matrix8x8>;
+concept FixedMatrix = std::same_as<T, Matrix2x2> ||
+                      std::same_as<T, Matrix4x4> || std::same_as<T, Matrix8x8>;
 
 /// Matrix types supported by the unitary operation interface.
 template <typename T>
@@ -649,6 +575,12 @@ public:
   ///
   /// @return Adjoint matrix `A†`.
   [[nodiscard]] DynamicMatrix adjoint() const;
+
+  /// Replace this matrix with a single entry, as for a global phase.
+  void assignFrom(Complex scalar) {
+    data_.assign(1, scalar);
+    dim_ = 1;
+  }
 
   /// Replace this matrix with a copy of a fixed-size matrix.
   template <FixedMatrix Matrix> void assignFrom(const Matrix& src) {
@@ -723,11 +655,8 @@ public:
 
   /// Computes the eigendecomposition of this square matrix.
   ///
-  /// Dispatches by dimension: empty matrices return `std::nullopt`; `1x1`,
-  /// `2x2`, and `4x4` delegate to the corresponding fixed-size @ref
-  /// eigenDecomposition members (lifting to @ref EigenDecomposition where
-  /// needed); all other square sizes use an internal EISPACK-based solver
-  /// (`corth`/`comqr2`).
+  /// A scalar is its own eigenvalue. The 2x2 and 4x4 cases use the fixed-size
+  /// solvers. Other nonempty matrices use the internal EISPACK-based solver.
   ///
   /// @return Eigenpairs, or `std::nullopt` if this matrix is empty or the
   /// solver does not converge.

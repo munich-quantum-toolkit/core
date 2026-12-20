@@ -238,35 +238,6 @@ embedGate(const Matrix& gate, const size_t numQubits,
   return out;
 }
 
-Complex& Matrix1x1::operator()(const size_t row, const size_t col) {
-  assert(row == 0 && col == 0 && "matrix index out of bounds");
-  return value;
-}
-
-Complex Matrix1x1::operator()(const size_t row, const size_t col) const {
-  assert(row == 0 && col == 0 && "matrix index out of bounds");
-  return value;
-}
-
-bool Matrix1x1::isApprox(const Matrix1x1& other, const double tol) const {
-  return entryIsApprox(value, other.value, tol);
-}
-
-bool Matrix1x1::assignFrom(const DynamicMatrix& src) {
-  return assignFixed(src, {&value, 1});
-}
-
-Matrix1x1 Matrix1x1::operator*(const Complex& scalar) const {
-  return fromElements(value * scalar);
-}
-
-Matrix1x1& Matrix1x1::operator*=(const Complex& scalar) {
-  value *= scalar;
-  return *this;
-}
-
-Matrix1x1 Matrix1x1::adjoint() const { return fromElements(std::conj(value)); }
-
 Complex& Matrix2x2::operator()(const size_t row, const size_t col) {
   return data[checkedFlatIndex(row, col, K_COLS)];
 }
@@ -1555,19 +1526,6 @@ eigenDecomposition4x4(const Matrix4x4& matrix) {
                                        eigenvectorReal, eigenvectorImag);
 }
 
-/// Closed-form eigendecomposition of a `1x1` matrix.
-///
-/// @param matrix Source matrix.
-/// @return The single eigenpair.
-[[nodiscard]] static EigenDecomposition
-eigenDecomposition1x1(const Matrix1x1& matrix) {
-  EigenDecomposition result;
-  result.eigenvalues.push_back(matrix.value);
-  result.eigenvectors = DynamicMatrix(1);
-  result.eigenvectors(0, 0) = 1.0;
-  return result;
-}
-
 /// Computes the eigendecomposition of a `2x2` complex matrix using a
 /// closed-form formula.
 ///
@@ -1702,10 +1660,6 @@ eigenDecompositionDynamic(const DynamicMatrix& matrix) {
     }
   }
   return result;
-}
-
-EigenDecomposition Matrix1x1::eigenDecomposition() const {
-  return eigenDecomposition1x1(*this);
 }
 
 std::optional<EigenDecomposition2x2> Matrix2x2::eigenDecomposition() const {
@@ -1935,11 +1889,10 @@ std::optional<EigenDecomposition> DynamicMatrix::eigenDecomposition() const {
     return std::nullopt;
   }
   if (dim == 1) {
-    Matrix1x1 fixed;
-    if (!fixed.assignFrom(*this)) {
-      return std::nullopt;
-    }
-    return fixed.eigenDecomposition();
+    return EigenDecomposition{
+        .eigenvalues = {data_.front()},
+        .eigenvectors = identity(1),
+    };
   }
   if (dim == 2) {
     Matrix2x2 fixed;

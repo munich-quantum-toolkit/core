@@ -54,6 +54,6 @@ void GPhaseOp::getOptimizationPatterns(RewritePatternSet& results,
   results.add<RemoveTrivialGPhase>(context);
 }
 
-Matrix1x1 GPhaseOp::unitaryMatrix(const double theta) {
-  return Matrix1x1::fromElements(std::polar(1.0, theta));
+qco::Complex GPhaseOp::unitaryMatrix(const double theta) {
+  return std::polar(1.0, theta);
 }

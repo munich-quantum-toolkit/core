@@ -417,7 +417,7 @@ static LogicalResult applyUnitaryMatrix(UnitaryOpInterface unitary,
       return gphase.emitError()
              << "global phase must be finite for QCO DD simulation";
     }
-    const auto phase = GPhaseOp::unitaryMatrix(*theta).value;
+    const auto phase = GPhaseOp::unitaryMatrix(*theta);
     if (walk.visitor != nullptr) {
       return walk.visitor->visit({nullptr, {}, ArrayRef{phase}, {}, {}});
     }

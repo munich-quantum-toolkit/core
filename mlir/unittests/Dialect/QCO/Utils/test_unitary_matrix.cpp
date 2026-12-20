@@ -27,7 +27,6 @@ using namespace std::complex_literals;
 
 namespace mlir::qco {
 
-static_assert(SupportedMatrix<Matrix1x1>);
 static_assert(SupportedMatrix<Matrix2x2>);
 static_assert(SupportedMatrix<Matrix4x4>);
 static_assert(SupportedMatrix<Matrix8x8>);
@@ -242,36 +241,6 @@ class EigenDecompositionFixedDynamicTest
 
 } // namespace
 
-TEST(UnitaryMatrix1x1, FromElementsAndAccess) {
-  Matrix1x1 matrix = Matrix1x1::fromElements(Complex{0.5, 0.5});
-  EXPECT_EQ(matrix(0, 0), 0.5 + 0.5i);
-  matrix(0, 0) = -1i;
-  EXPECT_EQ(matrix.value, -1i);
-}
-
-TEST(UnitaryMatrix1x1, ConstElementAccess) {
-  const Matrix1x1 matrix = Matrix1x1::fromElements(Complex{0.25, 0.5});
-  EXPECT_EQ(matrix(0, 0), (Complex{0.25, 0.5}));
-}
-
-TEST(UnitaryMatrix1x1, IsApprox) {
-  const Matrix1x1 a = Matrix1x1::fromElements(1.0);
-  const Matrix1x1 b = Matrix1x1::fromElements(Complex{1.0, 1e-16});
-  EXPECT_TRUE(a.isApprox(b));
-  EXPECT_FALSE(a.isApprox(Matrix1x1::fromElements(2.0)));
-  EXPECT_TRUE(a.isApprox(Matrix1x1::fromElements(1.1), 0.2));
-  EXPECT_EQ((Matrix1x1::fromElements(0.5) * 2.0)(0, 0), 1.0);
-  Matrix1x1 scaled = Matrix1x1::fromElements(0.5);
-  scaled *= 2.0;
-  EXPECT_EQ(scaled(0, 0), 1.0);
-}
-
-TEST(UnitaryMatrix1x1, Adjoint) {
-  const Matrix1x1 phase = Matrix1x1::fromElements(Complex{0.25, 0.5});
-  EXPECT_TRUE(phase.adjoint().isApprox(
-      Matrix1x1::fromElements(std::conj(phase.value))));
-}
-
 TEST(UnitaryMatrix2x2, IdentityAndAccess) {
   const Matrix2x2 identity = Matrix2x2::identity();
   EXPECT_TRUE(identity.isApprox(Matrix2x2::fromElements(1, 0, 0, 1)));
@@ -468,9 +437,9 @@ TEST(DynamicMatrix, PremultiplyByEmbeddedMatchesDense) {
 TEST(DynamicMatrix, AssignFrom) {
   DynamicMatrix dynamic;
 
-  dynamic.assignFrom(Matrix1x1::fromElements(0.25));
+  dynamic.assignFrom(Complex{0.25, 0.5});
   EXPECT_EQ(dynamic.rows(), 1);
-  EXPECT_EQ(dynamic(0, 0), 0.25);
+  EXPECT_EQ(dynamic(0, 0), (Complex{0.25, 0.5}));
 
   dynamic.assignFrom(pauliX());
   EXPECT_TRUE(dynamic.isApprox(pauliX()));
@@ -527,13 +496,8 @@ TEST(DynamicMatrix, IsApproxRejectsMismatchedExtents) {
 }
 
 TEST(DynamicMatrix, IsApproxOverloads) {
-  const Matrix1x1 phase = Matrix1x1::fromElements(Complex{0.25, 0.5});
   const Matrix2x2 x = pauliX();
   const Matrix4x4 swap = swapMatrix();
-
-  const DynamicMatrix as1x1(phase);
-  EXPECT_TRUE(as1x1.isApprox(phase));
-  EXPECT_FALSE(as1x1.isApprox(Matrix1x1::fromElements(1.0)));
 
   const DynamicMatrix as2x2(x);
   EXPECT_TRUE(as2x2.isApprox(x));
@@ -544,7 +508,6 @@ TEST(DynamicMatrix, IsApproxOverloads) {
   EXPECT_FALSE(as4x4.isApprox(Matrix4x4::identity()));
 
   DynamicMatrix wrongDim = DynamicMatrix::identity(3);
-  EXPECT_FALSE(wrongDim.isApprox(phase));
   EXPECT_FALSE(wrongDim.isApprox(x));
   EXPECT_FALSE(wrongDim.isApprox(swap));
 
@@ -553,18 +516,6 @@ TEST(DynamicMatrix, IsApproxOverloads) {
   b(1, 0) += 1e-15;
   EXPECT_TRUE(a.isApprox(b));
   EXPECT_FALSE(a.isApprox(DynamicMatrix::identity(3)));
-}
-
-TEST(Matrix1x1, AssignFromDynamicMatrix) {
-  const Matrix1x1 phase = Matrix1x1::fromElements(Complex{0.25, 0.5});
-
-  DynamicMatrix dynamic;
-  dynamic.assignFrom(phase);
-
-  Matrix1x1 out = Matrix1x1::fromElements(1.0);
-  EXPECT_TRUE(out.assignFrom(dynamic));
-  EXPECT_TRUE(out.isApprox(phase));
-  EXPECT_FALSE(out.assignFrom(DynamicMatrix::identity(2)));
 }
 
 TEST(Matrix2x2, AssignFromDynamicMatrix) {

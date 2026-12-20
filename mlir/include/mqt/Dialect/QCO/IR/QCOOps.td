@@ -219,7 +219,7 @@ def GPhaseOp
     /// Populate explicit quantum simplification patterns.
     static void getOptimizationPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
 
-        [[nodiscard]] static Matrix1x1 unitaryMatrix(double theta);
+        [[nodiscard]] static Complex unitaryMatrix(double theta);
     }];
 
   let builders = [MQT_GlobalPhaseBuilder];
