@@ -562,9 +562,11 @@ TEST_F(CompilerPipelineTest, BalanceCleanPhaseLadders) {
                 llvm::cantFail(Capability::create("gphase", 0, 1)),
             }))),
         makePayloadSpecification());
-    for (const auto& [dirty, mismatch] :
-         {std::pair{false, false}, std::pair{true, false},
-          std::pair{false, true}}) {
+    for (const auto& [dirty, mismatch] : {
+             std::pair{false, false},
+             std::pair{true, false},
+             std::pair{false, true},
+         }) {
       SCOPED_TRACE(dirty);
       SCOPED_TRACE(mismatch);
       // The carry alternates between the first and second control.
@@ -594,8 +596,10 @@ TEST_F(CompilerPipelineTest, BalanceCleanPhaseLadders) {
         EXPECT_LE(nativeDepth(program->module(), true), 7U);
       }
       auto result = verify(expected, *program,
-                           {.zeroInputs = {4, 5, 6},
-                            .method = qco::VerificationMethod::Construction});
+                           {
+                               .zeroInputs = {4, 5, 6},
+                               .method = qco::VerificationMethod::Construction,
+                           });
       ASSERT_TRUE(succeeded(result));
       EXPECT_EQ(result->verdict, qco::VerificationVerdict::Equivalent);
     }

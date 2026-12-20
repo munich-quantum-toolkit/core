@@ -708,6 +708,7 @@ def test_resonator_compilation_uses_native_device_snapshot(monkeypatch: pytest.M
     circuit.h(0)
     circuit.h(1)
     circuit.cz(0, 1)
+    circuit.h(1)  # Make the CZ observable at readout.
     circuit.measure([0, 1], [1, 0])
     compiled = backend.compile(circuit)
     assert isinstance(compiled, CompiledProgram)
