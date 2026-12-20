@@ -100,6 +100,25 @@ parseOutputFormat(const StringRef format) {
       .Default(std::nullopt);
 }
 
+template <typename Spec, typename Attr>
+static llvm::Expected<Spec>
+parseTargetOption(const llvm::cl::opt<std::string>& option,
+                  MLIRContext& context) {
+  const auto text = StringRef(option.getValue()).trim();
+  const auto attr = dyn_cast_if_present<Attr>(
+      text.empty() ? Attribute{} : parseAttribute(text, &context));
+  if (!attr) {
+    return llvm::createStringError("--" + option.ArgStr + " must be a valid #" +
+                                   Attr::name + " attribute.");
+  }
+  auto spec = Spec::create(attr);
+  if (!spec) {
+    return llvm::createStringError("Invalid --" + option.ArgStr + ": " +
+                                   llvm::toString(spec.takeError()));
+  }
+  return spec;
+}
+
 static llvm::cl::opt<bool>
     preserveUnitary("preserve-unitary",
                     llvm::cl::desc("Keep relative phases before measurement "
@@ -349,9 +368,10 @@ int mqtCoreRunCompiler(int argc, char** argv) {
   llvm::cl::ParseCommandLineOptions(argc, argv,
                                     "MQT Compiler Collection Driver\n");
   return exitCode([&]() -> llvm::Error {
+    const bool inferOutput = outputFormat.getNumOccurrences() == 0;
+    const auto extension = llvm::sys::path::extension(outputFilename);
     const bool emitQPY = outputFormat.getValue() == mlir::mqt::QPY_FORMAT_ID ||
-                         (outputFormat.getNumOccurrences() == 0 &&
-                          llvm::sys::path::extension(outputFilename) == ".qpy");
+                         (inferOutput && extension == ".qpy");
     const bool hasExplicitTarget = explicitTarget.getNumOccurrences() != 0;
     const bool hasTarget = !qdmiDevice.empty() || hasExplicitTarget;
     if ((mappingTrials.getNumOccurrences() != 0 ||
@@ -402,9 +422,8 @@ int mqtCoreRunCompiler(int argc, char** argv) {
         ((runIsolatedPipeline && runReproducer) ||
          (runIsolatedPipeline && passPipeline.getNumOccurrences() == 0) ||
          (runReproducer && passPipeline.getNumOccurrences() != 0) ||
-         outputFormat.getNumOccurrences() != 0 || !qdmiDevice.empty() ||
-         hasExplicitTarget || qdmiListDevices ||
-         enableDecomposeMultiControlled)) {
+         !inferOutput || !qdmiDevice.empty() || hasExplicitTarget ||
+         qdmiListDevices || enableDecomposeMultiControlled)) {
       return llvm::createStringError(
           "Use either --run-pipeline with --pass-pipeline or "
           "--run-reproducer, without --emit, target compilation, "
@@ -430,8 +449,8 @@ int mqtCoreRunCompiler(int argc, char** argv) {
           "--qdmi-device or --target and --payload-spec must be provided "
           "together.");
     }
-    if (hasTarget && outputFormat.getNumOccurrences() != 0 &&
-        outputFormat != "qco-optimized" && !emitQPY) {
+    if (hasTarget && !inferOutput && outputFormat != "qco-optimized" &&
+        !emitQPY) {
       return llvm::createStringError(
           "Only --emit=qco-optimized or qpy can be combined with target "
           "compilation; --payload-spec selects the executable output.");
@@ -468,7 +487,6 @@ int mqtCoreRunCompiler(int argc, char** argv) {
       return llvm::createStringError(
           "QPY output requires Qiskit: install mqt-core[qiskit].");
     }
-    const auto extension = llvm::sys::path::extension(outputFilename);
     const auto inferredOutput =
         llvm::StringSwitch<std::optional<ProgramFormat>>(extension)
             .Case(".jeff", ProgramFormat::Jeff)
@@ -476,18 +494,15 @@ int mqtCoreRunCompiler(int argc, char** argv) {
             .Cases({".bc", ".ll"}, ProgramFormat::QIRAdaptive)
             .Case(".json", ProgramFormat::IQMJSON)
             .Default(std::nullopt);
-    auto parsedOutputFormat =
-        emitQPY ? std::optional{ProgramFormat::QC}
-        : outputFormat.getNumOccurrences() == 0 && inferredOutput
-            ? inferredOutput
-            : parseOutputFormat(outputFormat);
+    auto parsedOutputFormat = emitQPY ? std::optional{ProgramFormat::QC}
+                              : inferOutput && inferredOutput
+                                  ? inferredOutput
+                                  : parseOutputFormat(outputFormat);
     if (!parsedOutputFormat) {
       return llvm::createStringError("Unknown output format '" + outputFormat +
                                      "'.");
     }
 
-    std::optional<CompilerTarget> compilerTarget;
-    std::optional<PayloadSpecification> selectedPayload;
     if (hasTarget && passPipeline.getNumOccurrences() != 0) {
       return llvm::createStringError(
           "Target compilation cannot be combined with --pass-pipeline.");
@@ -498,62 +513,6 @@ int mqtCoreRunCompiler(int argc, char** argv) {
           "--decompose-multi-controlled; target compilation already "
           "performs the required decomposition.");
     }
-    if (!qdmiDevice.empty()) {
-      auto target = [&]() -> llvm::Expected<CompilerTarget> {
-        auto device = qdmi::builtin_driver::openDevice(qdmiDevice.getValue());
-        if (!device) {
-          return device.takeError();
-        }
-        if (!payloadSpecification.empty()) {
-          return compilerTargetFromDevice(*device);
-        }
-        std::optional<QDMI_Program_Format> format;
-        if (outputFormat.getNumOccurrences() == 0 && inferredOutput) {
-          switch (*inferredOutput) {
-          case ProgramFormat::QIRAdaptive: {
-            auto supported = device->getSupportedProgramFormats();
-            if (!supported) {
-              return supported.takeError();
-            }
-            const auto adaptive = extension == ".bc"
-                                      ? QDMI_PROGRAM_FORMAT_QIRADAPTIVEMODULE
-                                      : QDMI_PROGRAM_FORMAT_QIRADAPTIVESTRING;
-            const auto base = extension == ".bc"
-                                  ? QDMI_PROGRAM_FORMAT_QIRBASEMODULE
-                                  : QDMI_PROGRAM_FORMAT_QIRBASESTRING;
-            format = llvm::is_contained(*supported, adaptive) ? adaptive : base;
-            break;
-          }
-          case ProgramFormat::OpenQASM3:
-            format = QDMI_PROGRAM_FORMAT_QASM3;
-            break;
-          case ProgramFormat::IQMJSON:
-            format = QDMI_PROGRAM_FORMAT_IQMJSON;
-            break;
-          case ProgramFormat::Jeff:
-            return llvm::createStringError(
-                "jeff export cannot be combined with a QDMI device target");
-          default:
-            llvm_unreachable("Unexpected inferred output format");
-          }
-        }
-        auto environment = outputFormat == "qco-optimized"
-                               ? inspectTargetEnvironment(*device, format)
-                               : targetEnvironmentFromDevice(*device, format);
-        if (!environment) {
-          return environment.takeError();
-        }
-        selectedPayload = environment->payloadSpecification();
-        return environment->target();
-      }();
-      if (!target) {
-        return llvm::createStringError(
-            "Failed to create compiler target from QDMI device '" + qdmiDevice +
-            "': " + llvm::toString(target.takeError()));
-      }
-      compilerTarget.emplace(std::move(*target));
-    }
-
     llvm::SourceMgr sourceMgr;
     auto context = createCompilerContext();
     SourceMgrDiagnosticHandler diagnosticHandler(sourceMgr, context.get());
@@ -583,53 +542,86 @@ int mqtCoreRunCompiler(int argc, char** argv) {
       reproducerOptions.attachResourceParser(parserConfig);
     }
 
-    if (hasExplicitTarget) {
-      const auto targetText = StringRef(explicitTarget).trim();
-      const auto attribute = targetText.empty()
-                                 ? Attribute{}
-                                 : parseAttribute(targetText, context.get());
-      const auto targetAttr =
-          dyn_cast_if_present<mlir::mqt::CompilationTargetAttr>(attribute);
-      if (!targetAttr) {
-        return llvm::createStringError(
-            "--target must be a valid #mqt.compilation_target attribute.");
-      }
-      auto target = CompilerTarget::create(targetAttr);
-      if (!target) {
-        return llvm::createStringError("Invalid --target: " +
-                                       llvm::toString(target.takeError()));
-      }
-      compilerTarget.emplace(std::move(*target));
-    }
-
-    if (!payloadSpecification.empty()) {
-      const auto attribute =
-          parseAttribute(payloadSpecification, context.get());
-      const auto payloadAttr =
-          dyn_cast_if_present<mlir::mqt::PayloadSpecAttr>(attribute);
-      if (!payloadAttr) {
-        return llvm::createStringError(
-            "--payload-spec must be a valid #mqt.payload_spec attribute.");
-      }
-      auto payload = PayloadSpecification::create(payloadAttr);
-      if (!payload) {
-        return llvm::createStringError("Invalid --payload-spec: " +
-                                       llvm::toString(payload.takeError()));
-      }
-      selectedPayload.emplace(std::move(*payload));
-    }
-
     std::optional<TargetEnvironment> targetEnvironment;
-    if (compilerTarget) {
-      if (outputFormat.getNumOccurrences() == 0 && !emitQPY) {
-        parsedOutputFormat = selectedPayload->compilerOutput();
-        if (!parsedOutputFormat) {
-          return llvm::createStringError(
-              "MQT Core cannot emit the selected payload format");
+    if (hasTarget) {
+      auto withPayload = [&](llvm::Expected<CompilerTarget> target)
+          -> llvm::Expected<TargetEnvironment> {
+        if (!target) {
+          return target.takeError();
         }
+        auto payload =
+            parseTargetOption<PayloadSpecification, mlir::mqt::PayloadSpecAttr>(
+                payloadSpecification, *context);
+        if (!payload) {
+          return payload.takeError();
+        }
+        return TargetEnvironment(*target, std::move(*payload));
+      };
+      auto fromDevice = [&]() -> llvm::Expected<TargetEnvironment> {
+        auto device = qdmi::builtin_driver::openDevice(qdmiDevice.getValue());
+        if (!device) {
+          return device.takeError();
+        }
+        if (!payloadSpecification.empty()) {
+          return withPayload(compilerTargetFromDevice(*device));
+        }
+        std::optional<QDMI_Program_Format> format;
+        if (inferOutput && inferredOutput) {
+          switch (*inferredOutput) {
+          case ProgramFormat::QIRAdaptive: {
+            auto supported = device->getSupportedProgramFormats();
+            if (!supported) {
+              return supported.takeError();
+            }
+            const auto adaptive = extension == ".bc"
+                                      ? QDMI_PROGRAM_FORMAT_QIRADAPTIVEMODULE
+                                      : QDMI_PROGRAM_FORMAT_QIRADAPTIVESTRING;
+            const auto base = extension == ".bc"
+                                  ? QDMI_PROGRAM_FORMAT_QIRBASEMODULE
+                                  : QDMI_PROGRAM_FORMAT_QIRBASESTRING;
+            format = llvm::is_contained(*supported, adaptive) ? adaptive : base;
+            break;
+          }
+          case ProgramFormat::OpenQASM3:
+            format = QDMI_PROGRAM_FORMAT_QASM3;
+            break;
+          case ProgramFormat::IQMJSON:
+            format = QDMI_PROGRAM_FORMAT_IQMJSON;
+            break;
+          case ProgramFormat::Jeff:
+            return llvm::createStringError(
+                "jeff export cannot be combined with a QDMI device target");
+          default:
+            llvm_unreachable("Unexpected inferred output format");
+          }
+        }
+        return outputFormat == "qco-optimized"
+                   ? inspectTargetEnvironment(*device, format)
+                   : targetEnvironmentFromDevice(*device, format);
+      };
+      auto environment =
+          hasExplicitTarget
+              ? withPayload(parseTargetOption<CompilerTarget,
+                                              mlir::mqt::CompilationTargetAttr>(
+                    explicitTarget, *context))
+              : fromDevice();
+      if (!environment) {
+        if (hasExplicitTarget) {
+          return environment.takeError();
+        }
+        return llvm::createStringError(
+            "Failed to create compiler target from QDMI device '" + qdmiDevice +
+            "': " + llvm::toString(environment.takeError()));
       }
-      targetEnvironment.emplace(std::move(*compilerTarget),
-                                std::move(*selectedPayload));
+      targetEnvironment.emplace(std::move(*environment));
+    }
+    if (targetEnvironment && inferOutput && !emitQPY) {
+      parsedOutputFormat =
+          targetEnvironment->payloadSpecification().compilerOutput();
+      if (!parsedOutputFormat) {
+        return llvm::createStringError(
+            "MQT Core cannot emit the selected payload format");
+      }
     }
 
     if (auto error = loadSourceFile(inputFilename, sourceMgr)) {
@@ -740,8 +732,7 @@ int mqtCoreRunCompiler(int argc, char** argv) {
       const auto encoding =
           targetEnvironment
               ? targetEnvironment->payloadSpecification().format().encoding
-          : outputFilename == "-" ||
-                  llvm::sys::path::extension(outputFilename) == ".ll"
+          : outputFilename == "-" || extension == ".ll"
               ? PayloadEncoding::Text
               : PayloadEncoding::Binary;
       auto payload = std::move(*qir).intoLLVMIR(encoding);
