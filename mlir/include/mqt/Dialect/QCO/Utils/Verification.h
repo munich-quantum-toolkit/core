@@ -86,6 +86,7 @@ struct VerificationOptions {
   /// Select distinct zero-based (result, bit) pairs for terminal readout.
   ///
   /// An empty list selects all bits. A Boolean result has bit index zero.
+  /// Unselected register bits may be undefined at return.
   std::vector<std::pair<size_t, size_t>> observedOutputs{};
 
   /// Limit the number of product inputs tested by Simulation.

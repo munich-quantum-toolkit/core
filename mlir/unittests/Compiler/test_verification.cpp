@@ -806,6 +806,33 @@ TEST(CompilerVerification, ChecksRoutedReadoutByDestination) {
             std::errc::invalid_argument);
 }
 
+TEST(CompilerVerification, OnlySelectedReadoutBitsMustBeDefined) {
+  auto partial = QCOProgram::fromMLIRString(R"(
+    module { func.func @main() -> !cbit.reg<2> attributes {mqt.entry_point} {
+      %c = cbit.alloc(#cbit.init<undefined>) {mqt.register_name = "c"} : !cbit.reg<2>
+      %q = qco.static 0 : !qco.qubit
+      %out, %bit = qco.measure %q : !qco.qubit
+      %one = arith.constant 1 : index
+      cbit.store %bit, %c[%one] : !cbit.reg<2>
+      qco.sink %out : !qco.qubit
+      return %c : !cbit.reg<2>
+    } })");
+  MQT_ASSERT_SUCCESS(partial);
+  auto full = fromQASM("qubit q; bit[2] c; c[1] = measure q;");
+  ASSERT_TRUE(succeeded(full));
+  for (auto method : {Method::Auto, Method::ZX}) {
+    qco::VerificationOptions options{.method = method, .relation = READOUT};
+    EXPECT_EQ(value(verify(*partial, *full, options)).verdict,
+              Verdict::Unsupported);
+    options.observedOutputs = {{0, 1}};
+    EXPECT_EQ(value(verify(*partial, *full, options)).verdict,
+              Verdict::Equivalent);
+    options.observedOutputs = {{0, 0}};
+    EXPECT_EQ(value(verify(*partial, *full, options)).verdict,
+              Verdict::Unsupported);
+  }
+}
+
 TEST(CompilerVerification, DistinguishesCorrelationsWithUniformMarginals) {
   auto bell =
       fromQASM("qubit[2] q; bit[2] c; h q[0]; cx q[0], q[1]; c = measure q;");
