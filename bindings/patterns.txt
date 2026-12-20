@@ -29,6 +29,13 @@ mqt\.core\.mlir\.JeffProgram\.to_segment_views$:
     def to_segment_views(self) -> list[memoryview]:
         \doc
 
+mqt\.core\.qdmi\.builtin_driver\.open_device$:
+    \from typing import Unpack
+    \from mqt.core.typing import QDMISessionParameters
+    \import mqt.core.qdmi
+    def open_device(device_id: str, **session_parameters: Unpack[QDMISessionParameters]) -> mqt.core.qdmi.Device:
+        \doc
+
 mqt\.core\.qdmi\.(?:Job|Device|Device\.Site)\.query_custom_property$:
     \from typing import overload
     @overload
@@ -183,6 +190,7 @@ mqt\.core\.mlir\.CompilerTarget\.from_device$:
         \doc
 
 mqt\.core\.mlir\.__prefix__$:
+    \from mqt.core.typing import QDMISessionParameters, QDMIJobParameters
     \from typing import TypeAlias, TypedDict, Unpack
     \from typing_extensions import TypeVar
     _CompilerInput: TypeAlias = str | os.PathLike[str] | qiskit.circuit.QuantumCircuit | QCProgram | QCOProgram | JeffProgram | OpenQASMProgram
@@ -195,6 +203,7 @@ mqt\.core\.mlir\.__prefix__$:
     _TargetResultT_co = TypeVar("_TargetResultT_co", bound=_TargetResult, default=_TargetResult, covariant=True)
 
     class _CompileOptions(TypedDict, total=False, closed=True):
+        session_parameters: QDMISessionParameters | None
         copy: bool
         qco_pipeline: str
         options: CompilationOptions | None
@@ -556,17 +565,35 @@ mqt\.core\.mlir\.compile_program$:
         \doc
 
 
+mqt\.core\.mlir\.sample$:
+    @overload
+    def sample(program: _CompilerInput | QIRProgram | bytes, shots: int = 1024, seed: int | None = None) -> dict[str, int]: ...
+    @overload
+    def sample(
+        program: _CompilerInput | CompiledProgram,
+        shots: int = 1024,
+        seed: int | None = None,
+        *,
+        target: str | mqt.core.qdmi.Device,
+        session_parameters: QDMISessionParameters | None = None,
+        program_format: mqt.core.qdmi.ProgramFormat | None = None,
+        reservation_id: str | None = None,
+        custom_parameters: QDMIJobParameters | None = None,
+        options: CompilationOptions | None = None,
+    ) -> dict[str, int]:
+        \doc
+
 mqt\.core\.mlir\.submit_program$:
-    \from collections.abc import Mapping
     def submit_program(
-        program: str | os.PathLike[str] | qiskit.circuit.QuantumCircuit | QCProgram | QCOProgram | JeffProgram | OpenQASMProgram | CompiledProgram,
+        program: _CompilerInput | CompiledProgram,
         *,
         target: str | mqt.core.qdmi.Device,
         num_shots: int = 1024,
+        session_parameters: QDMISessionParameters | None = None,
         program_format: mqt.core.qdmi.ProgramFormat | None = None,
         seed: int | None = None,
         reservation_id: str | None = None,
-        custom_parameters: Mapping[mqt.core.qdmi.CustomJobParameter, str | bool | int | float | bytes] | None = None,
+        custom_parameters: QDMIJobParameters | None = None,
         options: CompilationOptions | None = None,
     ) -> mqt.core.qdmi.Job:
         \doc

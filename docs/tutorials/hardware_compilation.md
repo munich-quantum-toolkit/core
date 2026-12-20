@@ -30,11 +30,9 @@ from mqt.core.mlir import (
     OutputFormat,
     QCProgram,
     compile_program,
-    decode_counts,
     sample,
-    submit_program,
 )
-from mqt.core.qdmi import Session
+from mqt.core.qdmi.builtin_driver import open_device
 ```
 
 ## Predict the logical result
@@ -320,8 +318,8 @@ QDMI can connect to a local simulator, a QPU, or a cloud service. The device
 reports which program formats it accepts; QDMI does not require every device to
 use the same format. `compile_program` uses those capabilities to prepare a
 program, and `submit_program` creates a job for it. The
-{doc}`QDMI overview <../qdmi/index>` explains the layers and links to Amazon
-Braket and IQM integration case studies.
+{doc}`QDMI overview <../qdmi/index>` explains the layers and links to the
+provider guides.
 
 ### Compile for an execution device
 
@@ -330,7 +328,7 @@ the packaged DDSIM device and compile the logical source for its actual
 capabilities:
 
 ```{code-cell} ipython3
-device = Session().get_device("mqt.ddsim.default")
+device = open_device("mqt.ddsim.default")
 compiled = compile_program(source, target=device)
 print(f"Selected program format: {compiled.program_format.name}")
 print(f"Payload type: {type(compiled.payload).__name__}")
@@ -341,21 +339,17 @@ The `CompiledProgram` holds the serialized program together with the device
 properties and format restrictions used to compile it. DDSIM also supports
 structured programs such as the previous notebook's feedback example.
 
-Submit the compiled program to the device, then use its result layout to decode
-the raw device counts. This restores the bit order of `result` even when the
-device returns measurements in a different order.
+Pass the compiled program to `sample` to run it without recompiling. MQT Core
+waits for the job and uses the result layout to restore the bit order of
+`result`, even when the device returns measurements in a different order.
 
 ```{code-cell} ipython3
-job = submit_program(compiled, target=device, num_shots=shots, seed=seed)
-job.wait()
-device_counts = decode_counts(job.get_counts(), compiled.result_width, shots, compiled.result_layout)
+device_counts = sample(compiled, target=device, shots=shots, seed=seed)
 assert set(device_counts) == {"000", "011"}
 assert sum(device_counts.values()) == shots
 assert abs(device_counts["000"] / shots - 0.5) < 0.05
 plot_distribution(device_counts, title="DDSIM logical outputs")
 ```
-
-`job.wait()` waits for completion and reports execution failure.
 
 A `CompiledProgram` is tied to the target and execution-format requirements used
 during compilation. Submission checks that the destination meets those

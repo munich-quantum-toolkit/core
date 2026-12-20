@@ -105,7 +105,7 @@ def test_backend_from_device_id_rejects_unknown_session_parameter() -> None:
 def test_qdmi_session_parameter_annotations_are_runtime_resolvable() -> None:
     """Expose the public TypedDict to runtime annotation consumers."""
     annotations = get_type_hints(QDMISessionParameters)
-    assert annotations["auth_file"] == str | os.PathLike[str] | None
+    assert annotations["auth_file"] == str | bytes | os.PathLike[str | bytes] | None
 
 
 def test_backend_instantiation(ddsim_backend: QDMIBackend) -> None:

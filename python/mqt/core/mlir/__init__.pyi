@@ -30,6 +30,7 @@ from mqt.core.mlir import _pennylane as _pennylane
 from mqt.core.mlir import _qdmi as _qdmi
 from mqt.core.mlir import _qiskit as _qiskit
 from mqt.core.qdmi import Device
+from mqt.core.typing import QDMIJobParameters, QDMISessionParameters
 
 _CompilerInput: TypeAlias = (
     str | os.PathLike[str] | qiskit.circuit.QuantumCircuit | QCProgram | QCOProgram | JeffProgram | OpenQASMProgram
@@ -61,6 +62,7 @@ _TargetResult: TypeAlias = _CompilerOutput | CompiledProgram
 _TargetResultT_co = TypeVar("_TargetResultT_co", bound=_TargetResult, default=_TargetResult, covariant=True)
 
 class _CompileOptions(TypedDict, total=False, closed=True):
+    session_parameters: QDMISessionParameters | None
     copy: bool
     qco_pipeline: str
     options: CompilationOptions | None
@@ -743,7 +745,10 @@ class TargetEnvironment(Generic[_TargetResultT_co]):
 
     @staticmethod
     def from_device(
-        device: mqt.core.qdmi.Device | str, *, program_format: mqt.core.qdmi.ProgramFormat | None = None
+        device: mqt.core.qdmi.Device | str,
+        *,
+        program_format: mqt.core.qdmi.ProgramFormat | None = None,
+        session_parameters: QDMISessionParameters | None = None,
     ) -> TargetEnvironment[CompiledProgram]:
         """Snapshot a QDMI device and select its execution format."""
 
@@ -1787,26 +1792,36 @@ def simulate(
         RuntimeError: When QIR execution fails.
     """
 
+@overload
 def sample(
-    program: str
-    | os.PathLike[str]
-    | qiskit.circuit.QuantumCircuit
-    | QCProgram
-    | QCOProgram
-    | JeffProgram
-    | OpenQASMProgram
-    | QIRProgram
-    | bytes,
+    program: _CompilerInput | QIRProgram | bytes, shots: int = 1024, seed: int | None = None
+) -> dict[str, int]: ...
+@overload
+def sample(
+    program: _CompilerInput | CompiledProgram,
     shots: int = 1024,
     seed: int | None = None,
+    *,
+    target: str | mqt.core.qdmi.Device,
+    session_parameters: QDMISessionParameters | None = None,
+    program_format: mqt.core.qdmi.ProgramFormat | None = None,
+    reservation_id: str | None = None,
+    custom_parameters: QDMIJobParameters | None = None,
+    options: CompilationOptions | None = None,
 ) -> dict[str, int]:
-    """Sample a supported compiler input or QIR program.
+    """Sample a program locally or on a QDMI device and return counts in program output order.
 
-    An existing QCO program is used without copying. See :meth:`QCOProgram.sample`
-    for shot counts, seeds, result ordering, and errors. QIR text and bitcode run in
-    the bundled DDSIM worker, which reads the profile and version from the module
-    metadata. Execute only trusted QIR: its profile declaration
-    does not validate arbitrary LLVM code.
+    Pass a device ID with optional ``session_parameters`` or an open device as
+    ``target``. MQT Core compiles the source or reuses a compiled program, waits
+    for the job and decodes the measurement layout. Use ``options`` for compilation
+    and ``seed`` for sampling. Zero shots return empty counts without opening a
+    device. For asynchronous execution, use :func:`submit_program`.
+
+    Without a target, sampling uses :meth:`QCOProgram.sample` for compiler inputs
+    and the bundled DDSIM worker for QIR. An existing QCO program is used without
+    copying. The worker reads the profile and version from the QIR module metadata.
+    Execute only trusted QIR. Its profile declaration does not validate arbitrary
+    LLVM code.
     """
 
 def expectation_values(
@@ -2231,6 +2246,7 @@ def compile_program(
             outputs when available. Defaults to True. Physical wire indices and
             measurement destinations are preserved either way. False requires
             Qiskit or explicit QPY output.
+        session_parameters: Session settings when target is a registered device ID.
 
     For a device, format selection prefers QPY when supported Qiskit is installed,
     then OpenQASM 3, Adaptive QIR (binary, then text), IQM JSON, Base QIR (binary,
@@ -2241,7 +2257,10 @@ def compile_program(
     """
 
 def serialize_program(
-    program: QCProgram | qiskit.circuit.QuantumCircuit, *, target: TargetEnvironment | mqt.core.qdmi.Device | str
+    program: QCProgram | qiskit.circuit.QuantumCircuit,
+    *,
+    target: TargetEnvironment | mqt.core.qdmi.Device | str,
+    session_parameters: QDMISessionParameters | None = None,
 ) -> CompiledProgram:
     """Serialize an already native circuit without compiling or routing it.
 
@@ -2258,6 +2277,7 @@ def serialize_program(
     Args:
         program: A native Qiskit circuit or QC program with static target sites.
         target: The destination device, registered device ID, or TargetEnvironment.
+        session_parameters: Session settings when target is a registered device ID.
 
     Raises:
         ValueError: If the device or the selected payload format does not support
@@ -2265,26 +2285,21 @@ def serialize_program(
     """
 
 def submit_program(
-    program: str
-    | os.PathLike[str]
-    | qiskit.circuit.QuantumCircuit
-    | QCProgram
-    | QCOProgram
-    | JeffProgram
-    | OpenQASMProgram
-    | CompiledProgram,
+    program: _CompilerInput | CompiledProgram,
     *,
     target: str | mqt.core.qdmi.Device,
     num_shots: int = 1024,
+    session_parameters: QDMISessionParameters | None = None,
     program_format: mqt.core.qdmi.ProgramFormat | None = None,
     seed: int | None = None,
     reservation_id: str | None = None,
-    custom_parameters: Mapping[mqt.core.qdmi.CustomJobParameter, str | bool | int | float | bytes] | None = None,
+    custom_parameters: QDMIJobParameters | None = None,
     options: CompilationOptions | None = None,
 ) -> mqt.core.qdmi.Job:
     """Compile source or submit a compiled program to a device.
 
-    ``target`` accepts a registered device ID or an open device. For source input,
+    Pass a registered device ID with optional ``session_parameters`` or an open
+    device as ``target``. For source input,
     ``program_format`` selects the exact QDMI execution format, including text or
     binary QIR; omitting it selects a supported native format. Pass provider
     settings in ``custom_parameters`` with ``CustomJobParameter`` keys. Use

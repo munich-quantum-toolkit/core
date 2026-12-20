@@ -21,9 +21,12 @@ targets, see the
 
 ## Python
 
+If you just need counts, pass a device ID to {py:func}`~mqt.core.mlir.sample`.
+MQT Core opens only that device, compiles the program, waits for the job and
+returns counts in the program's output order.
+
 ```{code-cell} ipython3
-from mqt.core.mlir import compile_program, submit_program
-from mqt.core.qdmi import Session
+from mqt.core.mlir import sample
 
 bell_qasm = """OPENQASM 3;
 include "stdgates.inc";
@@ -33,15 +36,36 @@ h q[0];
 cx q[0], q[1];
 result = measure q;
 """
-device = Session().get_device("mqt.ddsim.default")
-compiled = compile_program(bell_qasm, target=device)
-job = submit_program(compiled, target=device, num_shots=64)
-if not job.wait():
-    raise RuntimeError("The job did not complete.")
-print(f"Counts: {job.get_counts()}")
+device_id = "mqt.ddsim.default"
+print(sample(bell_qasm, target=device_id, shots=64))
 ```
 
-`target` accepts a device, registered device ID,
+To inspect the program or track the job, separate compilation from submission.
+Open the device once to share the same session across calls.
+
+```{code-cell} ipython3
+from mqt.core.mlir import compile_program, decode_counts, submit_program
+from mqt.core.qdmi import Job, builtin_driver
+
+device = builtin_driver.open_device(device_id)
+compiled = compile_program(bell_qasm, target=device)
+job = submit_program(compiled, target=device, num_shots=64)
+if not job.wait() or job.check() != Job.Status.DONE:
+    raise RuntimeError("The job did not complete successfully.")
+print(decode_counts(job.get_counts(), compiled.result_width, 64, compiled.result_layout))
+```
+
+You can reuse the compiled program with `sample(compiled, target=device)`. When
+you pass an ID instead, each call opens a fresh session. Pass
+[session settings](../qdmi/driver.md#set-session-parameters) with the ID, for
+example `sample(bell_qasm, target=device_id, session_parameters=settings)`. The
+same keyword works with `compile_program`, `serialize_program`, `submit_program`
+and `TargetEnvironment.from_device`. For a target snapshot, use
+`CompilerTarget.from_device(device)`. To use another QDMI driver, open a
+[session](../qdmi/driver.md#driver-selection) and pass the device returned by
+`session.get_device(device_id)`.
+
+For `compile_program`, `target` accepts a device, registered device ID,
 {py:class}`~mqt.core.mlir.CompilerTarget`,
 {py:class}`~mqt.core.mlir.TargetEnvironment`, or Qiskit backend/target. Device,
 `QDMIBackend`, and non-Qiskit device environment targets return a
@@ -141,11 +165,12 @@ program uses temporary storage.
 
 When device measurement order differs from the program's output order, the
 compiled program stores a {py:class}`~mqt.core.mlir.ResultLayout` describing the
-mapping. QDMI jobs return raw device results, so apply this mapping before using
-them. Keep the compiled program alongside the job; passing source directly to
+mapping. `sample` applies it for you. QDMI jobs return raw device results. Keep
+the compiled program alongside the job; passing source directly to
 `submit_program` is rejected when this mapping would be needed.
 
-Decode counts or individual shots with the compiled program:
+To decode counts or individual shots yourself, use the compiled program's result
+layout.
 
 ```python
 from mqt.core.mlir import decode_counts, decode_shots
@@ -1034,10 +1059,11 @@ mqt-core compile --qdmi-device=mqt.sc.iqm.garnet \
   -o circuit.json input.qasm
 ```
 
-`--qdmi-config` selects a registry file. The format specification selects
-format, encoding, and execution capabilities; its encoding takes precedence over
-the filename extension. Target compilation owns the pass ordering and rejects
-custom `--pass-pipeline` pipelines.
+Both `compile` and `run` accept `--qdmi-config=registry.json` to select a
+registry file. The format specification selects format, encoding, and execution
+capabilities; its encoding takes precedence over the filename extension. Target
+compilation owns the pass ordering and rejects custom `--pass-pipeline`
+pipelines.
 
 ## C++ source-tree API
 
@@ -1059,7 +1085,7 @@ Compile a file and submit it to DDSIM:
 #include <utility>
 
 int main() {
-  auto device = qdmi::Session::openDevice("mqt.ddsim.default");
+  auto device = qdmi::builtin_driver::openDevice("mqt.ddsim.default");
   if (!device) {
     llvm::errs() << llvm::toString(device.takeError()) << '\n';
     return 1;

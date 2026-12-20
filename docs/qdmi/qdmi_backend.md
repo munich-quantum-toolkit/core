@@ -225,20 +225,28 @@ Use `backend.sampler()` to collect individual shots and `backend.estimator()` to
 estimate observables. The factories return
 {py:class}`~mqt.core.plugins.qiskit.sampler.QDMISampler` and
 {py:class}`~mqt.core.plugins.qiskit.estimator.QDMIEstimator`. Both support PUB
-broadcasting. The Bell circuit above already uses DDSIM's native gates.
+broadcasting. To compile for a primitive, request a Qiskit circuit with
+`output=OutputFormat.QISKIT`. The default `backend.compile(qc)` produces a
+serialized program for `backend.run`.
 
 ```{code-cell} ipython3
 from qiskit.quantum_info import SparsePauliOp
+from mqt.core.mlir import OutputFormat
 
+circuit = backend.compile(qc, output=OutputFormat.QISKIT)
 sampler = backend.sampler(default_shots=128)
-samples = sampler.run([qc]).result()[0]
+samples = sampler.run([circuit]).result()[0]
 print(f"Sample counts: {samples.data.meas.get_counts()}")
 
-circuit = qc.remove_final_measurements(inplace=False)
+circuit = circuit.remove_final_measurements(inplace=False)
+observable = SparsePauliOp("ZZ").apply_layout(circuit.layout)
 estimator = backend.estimator(default_precision=0.1)
-estimate = estimator.run([(circuit, SparsePauliOp("ZZ"))]).result()[0]
+estimate = estimator.run([(circuit, observable)]).result()[0]
 print(f"Sampled ZZ expectation: {estimate.data.evs}")
 ```
+
+For the estimator, apply the circuit's layout to the observable so it acts on
+the sites chosen during compilation.
 
 You can also construct the sampler directly with the same options. Try measuring
 a single set bit into two registers that share it. The bit occupies position 1

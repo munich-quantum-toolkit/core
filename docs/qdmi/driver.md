@@ -101,7 +101,7 @@ shares its session between compilation and submission. See the
 
 ### Set session parameters
 
-All three SDK adapters accept the same
+The compiler and all three SDK adapters accept the same
 {py:class}`~mqt.core.typing.QDMISessionParameters`. For example, you can give
 each request to a [remote provider](index.md#connect-to-a-provider) up to 30
 seconds to complete. This timeout does not limit how long a job can run.
@@ -113,7 +113,8 @@ settings = {"request_timeout_ms": 30_000}
 You can keep this setting when you switch devices. DDSIM and the superconducting
 (SC) device models accept it but make no network requests.
 
-Pass `session_parameters=settings` when you select a device by ID in
+Pass `session_parameters=settings` when you select a device by ID in the
+[compiler](../mlir/target_compilation.md#python),
 [Qiskit](qdmi_backend.md#set-session-and-job-parameters),
 [PennyLane](pennylane_device.md#set-session-and-job-parameters), or
 [CUDA-Q](cudaq.md#set-session-and-job-parameters) with the standard wheel. The
@@ -155,7 +156,9 @@ device = ddsim.open_device(2)
 parameters = ddsim.job_parameters(max_workers=1)
 ```
 
-The device keeps its session settings, so omit `session_parameters`.
+The device keeps its session settings, so omit `session_parameters`. To sample a
+circuit directly with the [compiler](../mlir/target_compilation.md#python), use
+`sample(circuit, target=device, custom_parameters=parameters)`.
 
 - **[Qiskit](qdmi_backend.md#choose-another-device)** — Create a generic backend
   with `backend = QDMIBackend(device=device)`. Compile your circuit with

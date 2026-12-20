@@ -107,18 +107,17 @@ covers three parts of an interaction:
 | {doc}`Driver and application APIs <driver>`  | Load device libraries and provide C++ and Python access to sessions, queries, and jobs.  |
 | Device implementation                        | Translate QDMI calls into simulator operations or a provider's API.                      |
 
-You can compile a program once and submit it several times. `compile_program`
-prepares a `CompiledProgram` and `submit_program` sends it to a compatible
-device. The {doc}`compilation and execution guide <../compilation/index>`
-explains when to use each function. Try both steps with DDSIM in the
-{doc}`hardware compilation tutorial <../tutorials/hardware_compilation>` or see
-how to retrieve QIR output records in the {doc}`QIR guide <../qir/index>`.
+For counts in program order, use
+[`sample(program, target=device)`](../mlir/target_compilation.md#python).
+To track a job or run the same program several times, prepare it with
+`compile_program` and submit it with `submit_program`. Try both steps with DDSIM
+in the {doc}`QDMI tutorial <../tutorials/qdmi_execution>` or see how to retrieve
+QIR output records in the {doc}`QIR guide <../qir/index>`.
 
 ## Work directly with QDMI
 
-- Follow the {doc}`QDMI tutorial <../tutorials/qdmi_execution>` to inspect a
-  device, reuse a compiled program, and relate shots, counts, and simulator
-  states.
+- Compare targets and run a compiled program in the
+  {doc}`hardware compilation tutorial <../tutorials/hardware_compilation>`.
 - Use the {doc}`driver <driver>` and {doc}`configuration <configuration>` guides
   to register a device library and open a session from Python or C++.
 - Compile for a {doc}`superconducting device model <sc_device>` to see how

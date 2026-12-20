@@ -606,17 +606,26 @@ programFromInput(PythonInputTypes& types, const nb::handle program,
           .c_str());
 }
 
-/// Resolve an open device or registered ID.
-[[nodiscard]] static qdmi::Device resolveDevice(const nb::handle target) {
+/// Session overrides only apply when opening a registered ID.
+static void checkSessionParameters(nb::handle target,
+                                   const std::optional<nb::dict>& session) {
+  if (session && !session->empty() && !nb::isinstance<nb::str>(target)) {
+    throw nb::value_error("Pass session_parameters only with a QDMI device ID");
+  }
+}
+
+[[nodiscard]] static qdmi::Device
+resolveDevice(nb::handle target, const std::optional<nb::dict>& session) {
   if (nb::isinstance<qdmi::Device>(target)) {
+    checkSessionParameters(target, session);
     return nb::cast<qdmi::Device>(target);
   }
-  if (nb::isinstance<nb::str>(target)) {
-    const auto id = nb::cast<std::string>(target);
-    const nb::gil_scoped_release release;
-    return unwrap(qdmi::Session::openDevice(id));
+  if (!nb::isinstance<nb::str>(target)) {
+    throw nb::type_error(
+        "target must be a QDMI Device or registered device ID");
   }
-  throw nb::type_error("target must be a QDMI Device or registered device ID");
+  return bindings::openBuiltinDevice(nb::cast<std::string_view>(target),
+                                     session);
 }
 
 /// Lowering constraints for the requested Python representation.
@@ -813,7 +822,8 @@ payloadForOutput(OutputFormat output) {
     std::optional<OutputFormat> output, bool copy,
     const std::string& qcoPipeline,
     const std::optional<mlir::CompilationOptions>& suppliedOptions,
-    const bool ignoreInputLayout, const bool includeOutputLayout) {
+    const bool ignoreInputLayout, const bool includeOutputLayout,
+    const std::optional<nb::dict>& session) {
   const auto options = suppliedOptions.value_or(mlir::CompilationOptions{});
   if (!target.is_none() && qcoPipeline != "mqt-qco-default") {
     throw nb::value_error(
@@ -828,6 +838,7 @@ payloadForOutput(OutputFormat output) {
   const bool compilerTarget = nb::isinstance<mlir::CompilerTarget>(target);
   const bool environmentTarget =
       nb::isinstance<mlir::TargetEnvironment>(target);
+  checkSessionParameters(target, session);
   const bool deviceTarget =
       nb::isinstance<qdmi::Device>(target) || nb::isinstance<nb::str>(target);
   std::optional<nb::tuple> programs;
@@ -870,7 +881,7 @@ payloadForOutput(OutputFormat output) {
 
   std::optional<mlir::TargetEnvironment> targetEnvironment;
   if (deviceTarget) {
-    const auto device = resolveDevice(target);
+    const auto device = resolveDevice(target, session);
     const nb::gil_scoped_release release;
     targetEnvironment = unwrap(mlir::targetEnvironmentFromDevice(device));
   } else if (environmentTarget) {
@@ -903,8 +914,9 @@ payloadForOutput(OutputFormat output) {
   return results.commit();
 }
 
-[[nodiscard]] static nb::object serializeProgram(const nb::handle program,
-                                                 const nb::handle target) {
+[[nodiscard]] static nb::object
+serializeProgram(const nb::handle program, const nb::handle target,
+                 const std::optional<nb::dict>& session) {
   nb::object header;
   auto native =
       nb::isinstance<mlir::QCProgram>(program)
@@ -912,17 +924,33 @@ payloadForOutput(OutputFormat output) {
           : bindings::qiskit::importCircuit(program, true, false, &header);
   auto compiled = [&] {
     if (nb::isinstance<mlir::TargetEnvironment>(target)) {
+      checkSessionParameters(target, session);
       const auto& environment =
           nb::cast<const mlir::TargetEnvironment&>(target);
       const nb::gil_scoped_release release;
       return unwrap(
           mlir::CompiledProgram::serialize(std::move(native), environment));
     }
-    const auto device = resolveDevice(target);
+    const auto device = resolveDevice(target, session);
     const nb::gil_scoped_release release;
     return unwrap(mlir::CompiledProgram::serialize(std::move(native), device));
   }();
   return compiledResult(std::move(compiled), std::move(header));
+}
+
+[[nodiscard]] static const mlir::CompiledProgram&
+checkedProgram(nb::handle program,
+               std::optional<QDMI_Program_Format> programFormat,
+               const std::optional<mlir::CompilationOptions>& options) {
+  if (options) {
+    throw nb::value_error(
+        "Compilation options do not apply to an already compiled program");
+  }
+  const auto& compiled = nb::cast<const mlir::CompiledProgram&>(program);
+  if (programFormat && *programFormat != compiled.programFormat()) {
+    throw nb::value_error("program_format conflicts with the compiled payload");
+  }
+  return compiled;
 }
 
 [[nodiscard]] static qdmi::Job submitProgram(
@@ -930,24 +958,17 @@ payloadForOutput(OutputFormat output) {
     int64_t numShots, std::optional<QDMI_Program_Format> programFormat,
     std::optional<uint32_t> seed, std::optional<std::string> reservationId,
     const std::optional<JobParameterMap>& customParameters,
-    const std::optional<mlir::CompilationOptions>& options) {
+    const std::optional<mlir::CompilationOptions>& options,
+    const std::optional<nb::dict>& session) {
   if (numShots < 0) {
     throw nb::value_error("num_shots must be nonnegative");
   }
-  const auto device = resolveDevice(target);
+  const auto device = resolveDevice(target, session);
   const auto parameters =
       toJobParameters(customParameters, std::move(reservationId),
                       static_cast<size_t>(numShots), seed);
   if (nb::isinstance<mlir::CompiledProgram>(program)) {
-    if (options) {
-      throw nb::value_error(
-          "Compilation options do not apply to an already compiled program");
-    }
-    const auto& compiled = nb::cast<const mlir::CompiledProgram&>(program);
-    if (programFormat && *programFormat != compiled.programFormat()) {
-      throw nb::value_error(
-          "program_format conflicts with the compiled payload");
-    }
+    const auto& compiled = checkedProgram(program, programFormat, options);
     const nb::gil_scoped_release release;
     return unwrap(mlir::submitProgram(device, compiled, parameters));
   }
@@ -1166,6 +1187,48 @@ executeQIRInput(nb::handle program, size_t shots,
         [&] { return mlir::qco::simulateStatevector(func, *ddPackage); });
     return bindings::ownedArray(denseEntries(dd::getVector(state)));
   });
+}
+
+[[nodiscard]] static std::map<std::string, size_t>
+sampleDevice(PythonInputTypes& types, nb::handle program, size_t shots,
+             std::optional<uint32_t> seed, nb::handle target,
+             const std::optional<nb::dict>& session,
+             std::optional<QDMI_Program_Format> programFormat,
+             std::optional<std::string> reservationId,
+             const std::optional<JobParameterMap>& customParameters,
+             const std::optional<mlir::CompilationOptions>& options) {
+  if (shots == 0) {
+    checkSessionParameters(target, session);
+    return {};
+  }
+  const auto device = resolveDevice(target, session);
+  const auto parameters =
+      toJobParameters(customParameters, std::move(reservationId), shots, seed);
+  const auto run = [&](const mlir::CompiledProgram& compiled,
+                       const mlir::TargetEnvironment* destination) {
+    if (compiled.resultWidth().value_or(0) == 0) {
+      throw nb::value_error("Counts require a nonempty classical bit output");
+    }
+    const auto job =
+        unwrap(mlir::submitProgram(device, compiled, parameters, destination));
+    if (!unwrap(job.wait()) || unwrap(job.check()) != QDMI_JOB_STATUS_DONE) {
+      throw std::runtime_error("QDMI job did not complete successfully");
+    }
+    return unwrap(mlir::decodeCounts(unwrap(job.getCounts()),
+                                     compiled.resultWidth(), shots,
+                                     compiled.resultLayout()));
+  };
+  if (nb::isinstance<mlir::CompiledProgram>(program)) {
+    const auto& compiled = checkedProgram(program, programFormat, options);
+    const nb::gil_scoped_release release;
+    return run(compiled, nullptr);
+  }
+  auto input = programFromInput(types, program, true).program;
+  const nb::gil_scoped_release release;
+  const auto compiled = unwrap(
+      mlir::compileProgram(std::move(input), device, programFormat,
+                           options.value_or(mlir::CompilationOptions{})));
+  return run(compiled, &compiled.environment());
 }
 
 [[nodiscard]] static std::map<std::string, size_t>
@@ -1970,15 +2033,18 @@ Returns:
       .def_static(
           "from_device",
           [](const nb::handle device,
-             std::optional<QDMI_Program_Format> programFormat) {
-            const auto resolved = resolveDevice(device);
+             std::optional<QDMI_Program_Format> programFormat,
+             const std::optional<nb::dict>& session) {
+            const auto resolved = resolveDevice(device, session);
             const nb::gil_scoped_release release;
             return unwrap(
                 mlir::targetEnvironmentFromDevice(resolved, programFormat));
           },
           "device"_a, nb::kw_only(), "program_format"_a = nb::none(),
+          "session_parameters"_a = nb::none(),
           nb::sig("def from_device(device: mqt.core.qdmi.Device | str, *, "
-                  "program_format: mqt.core.qdmi.ProgramFormat | None = None) "
+                  "program_format: mqt.core.qdmi.ProgramFormat | None = None, "
+                  "session_parameters: QDMISessionParameters | None = None) "
                   "-> TargetEnvironment[CompiledProgram]"),
           "Snapshot a QDMI device and select its execution format.")
       .def_prop_ro("target", &mlir::TargetEnvironment::target,
@@ -2942,19 +3008,32 @@ Raises:
         simulation, or the statevector dimensions exceed addressable memory.
     RuntimeError: When QIR execution fails.)pb");
 
+  m.def(
+      "sample", PythonInputAdapter<&sampleDevice>{inputTypes}, "program"_a,
+      "shots"_a = 1024U, "seed"_a = nb::none(), nb::kw_only(), "target"_a,
+      "session_parameters"_a = nb::none(), "program_format"_a = nb::none(),
+      "reservation_id"_a = nb::none(),
+      "custom_parameters"_a.noconvert() = nb::none(), "options"_a = nb::none(),
+      R"pb(Sample a program locally or on a QDMI device and return counts in program output order.
+
+Pass a device ID with optional ``session_parameters`` or an open device as
+``target``. MQT Core compiles the source or reuses a compiled program, waits
+for the job and decodes the measurement layout. Use ``options`` for compilation
+and ``seed`` for sampling. Zero shots return empty counts without opening a
+device. For asynchronous execution, use :func:`submit_program`.
+
+Without a target, sampling uses :meth:`QCOProgram.sample` for compiler inputs
+and the bundled DDSIM worker for QIR. An existing QCO program is used without
+copying. The worker reads the profile and version from the QIR module metadata.
+Execute only trusted QIR. Its profile declaration does not validate arbitrary
+LLVM code.)pb");
+
   m.def("sample", PythonInputAdapter<&sample>{inputTypes}, "program"_a,
         "shots"_a = 1024U, "seed"_a = nb::none(),
         nb::sig("def sample(program: str | os.PathLike[str] | "
                 "qiskit.circuit.QuantumCircuit | QCProgram | QCOProgram | "
                 "JeffProgram | OpenQASMProgram | QIRProgram | bytes, shots: "
-                "int = 1024, seed: int | None = None) -> dict[str, int]"),
-        R"pb(Sample a supported compiler input or QIR program.
-
-An existing QCO program is used without copying. See :meth:`QCOProgram.sample`
-for shot counts, seeds, result ordering, and errors. QIR text and bitcode run in
-the bundled DDSIM worker, which reads the profile and version from the module
-metadata. Execute only trusted QIR: its profile declaration
-does not validate arbitrary LLVM code.)pb");
+                "int = 1024, seed: int | None = None) -> dict[str, int]"));
 
   m.def(
       "expectation_values", PythonInputAdapter<&expectationValues>{inputTypes},
@@ -3069,6 +3148,7 @@ device samples.)pb")
       "output"_a = nb::none(), "copy"_a = false,
       "qco_pipeline"_a = "mqt-qco-default", "options"_a = nb::none(),
       "ignore_input_layout"_a = false, "include_output_layout"_a = true,
+      "session_parameters"_a = nb::none(),
       R"pb(Compile a program or a homogeneous sequence for a gate set or hardware target.
 
 Pass one program to compile it, or a list or tuple of programs of the same
@@ -3120,6 +3200,7 @@ Args:
         outputs when available. Defaults to True. Physical wire indices and
         measurement destinations are preserved either way. False requires
         Qiskit or explicit QPY output.
+    session_parameters: Session settings when target is a registered device ID.
 
 For a device, format selection prefers QPY when supported Qiskit is installed,
 then OpenQASM 3, Adaptive QIR (binary, then text), IQM JSON, Base QIR (binary,
@@ -3130,10 +3211,11 @@ does not retain hardware placement.)pb");
 
   m.def(
       "serialize_program", &serializeProgram, "program"_a, nb::kw_only(),
-      "target"_a,
+      "target"_a, "session_parameters"_a = nb::none(),
       nb::sig("def serialize_program(program: QCProgram | "
               "qiskit.circuit.QuantumCircuit, *, target: TargetEnvironment | "
-              "mqt.core.qdmi.Device | str) -> CompiledProgram"),
+              "mqt.core.qdmi.Device | str, session_parameters: "
+              "QDMISessionParameters | None = None) -> CompiledProgram"),
       R"pb(Serialize an already native circuit without compiling or routing it.
 
 Use this for a circuit that already uses the device's native gates and physical
@@ -3149,6 +3231,7 @@ after serialization.
 Args:
     program: A native Qiskit circuit or QC program with static target sites.
     target: The destination device, registered device ID, or TargetEnvironment.
+    session_parameters: Session settings when target is a registered device ID.
 
 Raises:
     ValueError: If the device or the selected payload format does not support
@@ -3160,10 +3243,11 @@ Raises:
         "program_format"_a = nb::none(), "seed"_a = nb::none(),
         "reservation_id"_a = nb::none(),
         "custom_parameters"_a.noconvert() = nb::none(),
-        "options"_a = nb::none(),
+        "options"_a = nb::none(), "session_parameters"_a = nb::none(),
         R"pb(Compile source or submit a compiled program to a device.
 
-``target`` accepts a registered device ID or an open device. For source input,
+Pass a registered device ID with optional ``session_parameters`` or an open
+device as ``target``. For source input,
 ``program_format`` selects the exact QDMI execution format, including text or
 binary QIR; omitting it selects a supported native format. Pass provider
 settings in ``custom_parameters`` with ``CustomJobParameter`` keys. Use

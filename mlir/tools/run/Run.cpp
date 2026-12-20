@@ -15,6 +15,7 @@
 
 #include "NativeCommands.h"
 
+#include "llvm/ADT/StringRef.h"
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/JSON.h"
@@ -101,6 +102,10 @@ int mqtCoreRunProgram(int argc, char** argv) {
       "qdmi-device", llvm::cl::desc("QDMI device ID (required for run)"),
       llvm::cl::init(simulate ? "mqt.ddsim.default" : ""),
       llvm::cl::cat(category));
+  llvm::cl::opt<std::string> qdmiConfig(
+      "qdmi-config",
+      llvm::cl::desc("Use an explicit QDMI registry configuration file"),
+      llvm::cl::value_desc("registry.json"), llvm::cl::cat(category));
   llvm::cl::opt<std::string> input(
       llvm::cl::Positional, llvm::cl::Required,
       llvm::cl::desc("<file.qasm|file.ll|file.bc|file.json|file.jeff|file.qpy|"
@@ -131,6 +136,9 @@ int mqtCoreRunProgram(int argc, char** argv) {
   if (shots <= 0) {
     llvm::errs() << "mqt-core: --shots must be positive\n";
     return 1;
+  }
+  if (!qdmiConfig.empty()) {
+    exitOnError(configureQDMIRegistry(qdmiConfig));
   }
   const auto device =
       exitOnError(qdmi::builtin_driver::openDevice(deviceId.getValue()));
