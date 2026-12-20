@@ -373,18 +373,6 @@ private:
   Session() = default;
   [[nodiscard]] const detail::DriverAPI& api() const { return *session_->api; }
 
-  /// Query a session property.
-  template <typename T>
-  [[nodiscard]] llvm::Expected<T>
-  queryProperty(const QDMI_Session_Property prop) const {
-    return detail::queryProperty<T>(
-        [&](const size_t size, void* value, size_t* sizeRet) {
-          return session_->api->session_query_session_property(
-              session_->handle.get(), prop, size, value, sizeRet);
-        },
-        llvm::Twine("Querying ") + qdmi::toString(prop));
-  }
-
   std::shared_ptr<detail::DriverSession> session_;
 };
 
