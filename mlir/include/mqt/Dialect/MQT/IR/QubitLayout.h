@@ -15,6 +15,7 @@
 #include "mlir/IR/Diagnostics.h"
 #include "mlir/Support/LogicalResult.h"
 
+#include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/StringRef.h"
 
@@ -49,6 +50,18 @@ struct QubitLayout {
   int64_t inputCount = 0;
   /// Target site IDs in position order; absent for circuit-wire ordering.
   std::optional<std::vector<int64_t>> sites;
+
+  /// Apply a separate position permutation after the current routing.
+  template <typename Index>
+  void composeRouting(llvm::ArrayRef<Index> permutation) {
+    if (!routing) {
+      routing.emplace(permutation.begin(), permutation.end());
+      return;
+    }
+    for (auto& site : *routing) {
+      site = permutation[site];
+    }
+  }
 
   [[nodiscard]] DictionaryAttr toAttr(MLIRContext* context) const;
   [[nodiscard]] static FailureOr<QubitLayout>

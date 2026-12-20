@@ -1484,15 +1484,7 @@ private:
         circuit.emitError("routing layout width does not match the target");
         return failure();
       }
-      // Compose this routing after any routing an earlier pass recorded.
-      std::vector<int64_t> routing(permutation.size());
-      for (auto [site, output] : llvm::enumerate(routing)) {
-        output = static_cast<int64_t>(
-            permutation[parsed->routing
-                            ? static_cast<size_t>((*parsed->routing)[site])
-                            : site]);
-      }
-      parsed->routing = std::move(routing);
+      parsed->composeRouting(ArrayRef(permutation));
       circuit->setAttr(mqt::kLayoutAttr, parsed->toAttr(&getContext()));
     }
     return success();

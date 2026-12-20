@@ -23,6 +23,7 @@ add_mlir_dialect_library(
   LLVMSupport
   MLIRArithDialect
   MLIRCBitDialect
+  MLIRDialectUtils
   MLIRFuncDialect
   MLIRIR
   MLIRMemRefDialect
