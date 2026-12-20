@@ -308,6 +308,11 @@ enum class UnaryOperation : uint8_t {
   Negate,
 };
 
+[[nodiscard]] BinaryOperation pythonBinaryOperation(llvm::StringRef name);
+[[nodiscard]] UnaryOperation pythonUnaryOperation(llvm::StringRef name);
+[[nodiscard]] const char* expressionFunction(BinaryOperation op);
+[[nodiscard]] const char* expressionFunction(UnaryOperation op);
+
 struct ClassicalVariable {
   std::string identity;
   std::string name;

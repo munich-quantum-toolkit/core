@@ -1420,49 +1420,6 @@ static void setPythonExpressionType(Expression& result,
   throw std::runtime_error("Qiskit expression has an unknown Python type");
 }
 
-[[nodiscard]] static BinaryOperation
-pythonBinaryOperation(const std::string_view name) {
-  const auto operation =
-      llvm::StringSwitch<std::optional<BinaryOperation>>(name)
-          .Case("BIT_AND", BinaryOperation::BitAnd)
-          .Case("BIT_OR", BinaryOperation::BitOr)
-          .Case("BIT_XOR", BinaryOperation::BitXor)
-          .Case("LOGIC_AND", BinaryOperation::LogicAnd)
-          .Case("LOGIC_OR", BinaryOperation::LogicOr)
-          .Case("EQUAL", BinaryOperation::Equal)
-          .Case("NOT_EQUAL", BinaryOperation::NotEqual)
-          .Case("LESS", BinaryOperation::Less)
-          .Case("LESS_EQUAL", BinaryOperation::LessEqual)
-          .Case("GREATER", BinaryOperation::Greater)
-          .Case("GREATER_EQUAL", BinaryOperation::GreaterEqual)
-          .Case("SHIFT_LEFT", BinaryOperation::ShiftLeft)
-          .Case("SHIFT_RIGHT", BinaryOperation::ShiftRight)
-          .Case("ADD", BinaryOperation::Add)
-          .Case("SUB", BinaryOperation::Subtract)
-          .Case("MUL", BinaryOperation::Multiply)
-          .Case("DIV", BinaryOperation::Divide)
-          .Default(std::nullopt);
-  if (!operation) {
-    throw std::runtime_error(
-        "Qiskit expression has an unknown Python binary operation");
-  }
-  return *operation;
-}
-
-[[nodiscard]] static UnaryOperation
-pythonUnaryOperation(const std::string_view name) {
-  const auto operation = llvm::StringSwitch<std::optional<UnaryOperation>>(name)
-                             .Case("BIT_NOT", UnaryOperation::BitNot)
-                             .Case("LOGIC_NOT", UnaryOperation::LogicNot)
-                             .Case("NEGATE", UnaryOperation::Negate)
-                             .Default(std::nullopt);
-  if (!operation) {
-    throw std::runtime_error(
-        "Qiskit expression has an unknown Python unary operation");
-  }
-  return *operation;
-}
-
 static void normalizePythonVariable(const PythonTypes& types,
                                     Expression& result,
                                     const nb::handle pythonExpression,
@@ -2116,60 +2073,6 @@ private:
     return nb::borrow<nb::object>(clbits_[bit]);
   }
 
-  [[nodiscard]] static const char* binaryFunction(const BinaryOperation op) {
-    switch (op) {
-    case BinaryOperation::BitAnd:
-      return "bit_and";
-    case BinaryOperation::BitOr:
-      return "bit_or";
-    case BinaryOperation::BitXor:
-      return "bit_xor";
-    case BinaryOperation::LogicAnd:
-      return "logic_and";
-    case BinaryOperation::LogicOr:
-      return "logic_or";
-    case BinaryOperation::Equal:
-      return "equal";
-    case BinaryOperation::NotEqual:
-      return "not_equal";
-    case BinaryOperation::Less:
-      return "less";
-    case BinaryOperation::LessEqual:
-      return "less_equal";
-    case BinaryOperation::Greater:
-      return "greater";
-    case BinaryOperation::GreaterEqual:
-      return "greater_equal";
-    case BinaryOperation::ShiftLeft:
-      return "shift_left";
-    case BinaryOperation::ShiftRight:
-      return "shift_right";
-    case BinaryOperation::Add:
-      return "add";
-    case BinaryOperation::Subtract:
-      return "sub";
-    case BinaryOperation::Multiply:
-      return "mul";
-    case BinaryOperation::Divide:
-      return "div";
-    }
-    throw std::runtime_error(
-        "Qiskit expression has an unknown binary operation");
-  }
-
-  [[nodiscard]] static const char* unaryFunction(const UnaryOperation op) {
-    switch (op) {
-    case UnaryOperation::BitNot:
-      return "bit_not";
-    case UnaryOperation::LogicNot:
-      return "logic_not";
-    case UnaryOperation::Negate:
-      return "negate";
-    }
-    throw std::runtime_error(
-        "Qiskit expression has an unknown unary operation");
-  }
-
   [[nodiscard]] nb::object expression(const Expression& value,
                                       const size_t depth) const {
     if (depth >= MAX_EXPRESSION_DEPTH) {
@@ -2235,10 +2138,10 @@ private:
           cregs_[value.reg.index],
           classicalType(ClassicalType::Uint, value.width));
     case ExpressionKind::Unary:
-      return expressionModule_.attr(unaryFunction(value.unaryOperation))(
+      return expressionModule_.attr(expressionFunction(value.unaryOperation))(
           expression(*requireOperand(value.left), depth + 1U));
     case ExpressionKind::Binary:
-      return expressionModule_.attr(binaryFunction(value.binaryOperation))(
+      return expressionModule_.attr(expressionFunction(value.binaryOperation))(
           expression(*requireOperand(value.left), depth + 1U),
           expression(*requireOperand(value.right), depth + 1U));
     case ExpressionKind::Cast:

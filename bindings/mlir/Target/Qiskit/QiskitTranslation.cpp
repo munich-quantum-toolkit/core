@@ -12,18 +12,95 @@
 
 #include "mqt/Compiler/TargetEnvironment.h"
 
+#include "llvm/ADT/StringExtras.h"
+#include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/StringSet.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/JSON.h"
 
+#include <algorithm>
+#include <array>
 #include <cstdint>
 #include <limits>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace mqt::bindings::qiskit {
+
+// Qiskit names each operator enum after the uppercase expression function.
+static constexpr auto BINARY_FUNCTIONS =
+    std::to_array<std::pair<BinaryOperation, llvm::StringLiteral>>({
+        {BinaryOperation::BitAnd, "bit_and"},
+        {BinaryOperation::BitOr, "bit_or"},
+        {BinaryOperation::BitXor, "bit_xor"},
+        {BinaryOperation::LogicAnd, "logic_and"},
+        {BinaryOperation::LogicOr, "logic_or"},
+        {BinaryOperation::Equal, "equal"},
+        {BinaryOperation::NotEqual, "not_equal"},
+        {BinaryOperation::Less, "less"},
+        {BinaryOperation::LessEqual, "less_equal"},
+        {BinaryOperation::Greater, "greater"},
+        {BinaryOperation::GreaterEqual, "greater_equal"},
+        {BinaryOperation::ShiftLeft, "shift_left"},
+        {BinaryOperation::ShiftRight, "shift_right"},
+        {BinaryOperation::Add, "add"},
+        {BinaryOperation::Subtract, "sub"},
+        {BinaryOperation::Multiply, "mul"},
+        {BinaryOperation::Divide, "div"},
+    });
+
+static constexpr auto UNARY_FUNCTIONS =
+    std::to_array<std::pair<UnaryOperation, llvm::StringLiteral>>({
+        {UnaryOperation::BitNot, "bit_not"},
+        {UnaryOperation::LogicNot, "logic_not"},
+        {UnaryOperation::Negate, "negate"},
+    });
+
+static auto pythonOperation(const auto& functions, llvm::StringRef name,
+                            const char* error) {
+  for (const auto& [op, function] : functions) {
+    if (std::ranges::equal(name, function, {}, {}, llvm::toUpper)) {
+      return op;
+    }
+  }
+  throw std::runtime_error(error);
+}
+
+static const char* expressionFunction(const auto& functions, auto op,
+                                      const char* error) {
+  for (const auto& [candidate, function] : functions) {
+    if (candidate == op) {
+      return function.data();
+    }
+  }
+  throw std::runtime_error(error);
+}
+
+BinaryOperation pythonBinaryOperation(llvm::StringRef name) {
+  return pythonOperation(
+      BINARY_FUNCTIONS, name,
+      "Qiskit expression has an unknown Python binary operation");
+}
+
+const char* expressionFunction(BinaryOperation op) {
+  return expressionFunction(
+      BINARY_FUNCTIONS, op,
+      "Qiskit expression has an unknown binary operation");
+}
+
+UnaryOperation pythonUnaryOperation(llvm::StringRef name) {
+  return pythonOperation(
+      UNARY_FUNCTIONS, name,
+      "Qiskit expression has an unknown Python unary operation");
+}
+
+const char* expressionFunction(UnaryOperation op) {
+  return expressionFunction(UNARY_FUNCTIONS, op,
+                            "Qiskit expression has an unknown unary operation");
+}
 
 uint64_t closedControlState(const uint64_t controls) {
   if (controls == 0U || controls > std::numeric_limits<uint64_t>::digits) {
