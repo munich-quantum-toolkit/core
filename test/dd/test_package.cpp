@@ -950,6 +950,20 @@ TEST(DDPackageTest, RejectsOverlappingGateQubits) {
             std::errc::state_not_recoverable);
 }
 
+TEST(DDPackageTest, UnorderedPositiveControls) {
+  auto package = value(Package::create(5));
+  const std::array<Qubit, 1> targets{1};
+  const std::array<Qubit, 3> controls{3, 0, 4};
+  EXPECT_EQ(
+      value(package->makeControlledGateDD(X_MAT, targets, controls)),
+      value(package->makeGateDD(X_MAT, targets, Controls{{0}, {3}, {4}})));
+  const std::array<Qubit, 3> repeated{4, 0, 4};
+  EXPECT_EQ(errorCode([&] {
+              return package->makeControlledGateDD(X_MAT, targets, repeated);
+            }),
+            std::errc::state_not_recoverable);
+}
+
 TEST(DDPackageTest, RejectsConflictingControlPolarities) {
   auto packageOwner = value(Package::create(5));
   auto& package = *packageOwner;

@@ -295,6 +295,13 @@ public:
   makeGateDD(std::span<const std::complex<fp>> matrix,
              std::span<const Qubit> targets, const Controls& controls = {});
 
+  /// Like makeGateDD with positive controls in any order. All qubits
+  /// must be distinct. An empty control list gives an unconditional gate.
+  [[nodiscard]] llvm::Expected<mEdge>
+  makeControlledGateDD(std::span<const std::complex<fp>> matrix,
+                       std::span<const Qubit> targets,
+                       std::span<const Qubit> controls);
+
 private:
   /// Build the node at @p level from the entries below the given row and
   /// column prefix.
