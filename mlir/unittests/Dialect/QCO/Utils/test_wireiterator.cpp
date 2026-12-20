@@ -130,7 +130,7 @@ TEST_F(WireIteratorFixture, TraversalVisitsSourcesAndSinks) {
   QCOProgramBuilder builder(context.get());
   builder.initialize();
 
-  const auto q0 = builder.staticQubit(0);
+  auto q0 = builder.staticQubit(0);
   builder.sink(q0);
   [[maybe_unused]] auto moduleOp = builder.finalize();
 
@@ -140,13 +140,13 @@ TEST_F(WireIteratorFixture, TraversalVisitsSourcesAndSinks) {
   ASSERT_TRUE(isa<StaticOp>(it.operation()));
   ++it;
   ASSERT_EQ(it.value(), q0);
-  ASSERT_EQ(it.operation(), *(q0.value.user_begin()));
+  ASSERT_EQ(it.operation(), *(q0.user_begin()));
   ASSERT_TRUE(isa<SinkOp>(it.operation()));
   ++it;
   ASSERT_EQ(it, std::default_sentinel);
   --it;
   ASSERT_EQ(it.value(), q0);
-  ASSERT_EQ(it.operation(), *(q0.value.user_begin()));
+  ASSERT_EQ(it.operation(), *(q0.user_begin()));
   ASSERT_TRUE(isa<SinkOp>(it.operation()));
   --it;
   ASSERT_EQ(it.value(), q0);

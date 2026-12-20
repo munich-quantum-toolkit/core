@@ -70,7 +70,6 @@
 #include <memory>
 #include <string>
 #include <tuple>
-#include <type_traits>
 #include <utility>
 
 using namespace mlir;
@@ -281,29 +280,12 @@ TEST_F(QCOTest, BuilderRejectsDynamicAllocationOutsideFunctionEntryBlocks) {
       "Dynamic qubit allocation requires the entry block");
 }
 
-TEST_F(QCOTest, BuilderReturnsTrackedQubit) {
-  static_assert(std::is_convertible_v<Value, QCOProgramBuilder::Qubit>);
-  static_assert(std::is_constructible_v<QCOProgramBuilder::Qubit, Value>);
-  static_assert(std::is_assignable_v<QCOProgramBuilder::Qubit&, Value>);
-  static_assert(std::is_convertible_v<QCOProgramBuilder::Qubit, Value>);
-  static_assert(std::is_convertible_v<Value, QCOProgramBuilder::Tensor>);
-  static_assert(std::is_convertible_v<QCOProgramBuilder::Tensor, Value>);
-
+TEST_F(QCOTest, BuilderRejectsConsumedQubit) {
   QCOProgramBuilder builder(context.get());
   builder.initialize();
-  const auto qubit = builder.allocQubit();
-
+  auto qubit = builder.allocQubit();
   EXPECT_TRUE(qubit.getDefiningOp<AllocOp>());
-  EXPECT_EQ(qubit.regId, -1);
-  EXPECT_FALSE(qubit.regIndex);
-
   auto output = builder.x(qubit);
-  auto reassigned = QCOProgramBuilder::Qubit{qubit.value, 0, qubit.value};
-  reassigned = output;
-  EXPECT_EQ(reassigned.value, output);
-  EXPECT_EQ(reassigned.regId, -1);
-  EXPECT_FALSE(reassigned.regIndex);
-
   EXPECT_DEATH(builder.x(qubit), "Invalid qubit value used");
   EXPECT_NO_FATAL_FAILURE(builder.x(output));
 }
@@ -1318,7 +1300,7 @@ TEST_F(QCOTest, TraceQubitArgumentRejectsUnsupportedSources) {
 TEST_F(QCOTest, DirectSingleQubitPowBuilder) {
   QCOProgramBuilder builder(context.get());
   builder.initialize();
-  const auto qubit = builder.allocQubit();
+  auto qubit = builder.allocQubit();
 
   Value bodyQubit;
   Value bodyResult;
@@ -1332,7 +1314,7 @@ TEST_F(QCOTest, DirectSingleQubitPowBuilder) {
   ASSERT_EQ(pow.getQubitsOut().size(), 1);
   ASSERT_EQ(pow.getBody()->getNumArguments(), 1);
   ASSERT_EQ(pow.getBody()->getTerminator()->getNumOperands(), 1);
-  EXPECT_EQ(pow.getQubitsIn().front(), qubit.value);
+  EXPECT_EQ(pow.getQubitsIn().front(), qubit);
   EXPECT_EQ(pow.getBody()->getArgument(0), bodyQubit);
   EXPECT_EQ(pow.getBody()->getTerminator()->getOperand(0), bodyResult);
   EXPECT_TRUE(pow.verify().succeeded());

@@ -21,8 +21,7 @@
 #include "mlir/IR/Value.h"
 #include "mlir/Support/LLVM.h"
 
-#include "llvm/ADT/DenseMapInfo.h"
-#include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/DenseMap.h"
 
 #include <cstdint>
 #include <string>
@@ -33,7 +32,6 @@ namespace mlir {
 
 // Forward declarations
 class MLIRContext;
-class Operation;
 class ValueRange;
 
 namespace qco {
@@ -141,90 +139,6 @@ public:
   // Memory Management
   //===--------------------------------------------------------------------===//
 
-  /// A tracked qubit value and its register information.
-  struct Qubit {
-    /// The tracked SSA value
-    Value value;
-    /// ID of the register the qubit belongs to
-    int64_t regId = -1;
-    /// Index of the qubit within its register
-    Value regIndex;
-
-    /// Implicitly construct a tracked qubit from an SSA value.
-    ///
-    /// @param qubit The underlying qubit SSA value
-    /// @param id ID of the register containing the qubit, or `-1`
-    /// @param index Index of the qubit within its register, if applicable
-    // NOLINTNEXTLINE(misc-explicit-constructor)
-    Qubit(Value qubit, int64_t id = -1, Value index = {})
-        : value(qubit), regId(id), regIndex(index) {}
-
-    /// Implicitly convert this tracked qubit to its underlying SSA value.
-    ///
-    /// @return The underlying `Value`
-    // NOLINTNEXTLINE(misc-explicit-constructor)
-    operator Value() const { return value; }
-
-    /// Get the type of the underlying SSA value.
-    ///
-    /// @return The underlying value's type
-    Type getType() const { return value.getType(); }
-
-    /// Get the operation defining the underlying SSA value.
-    ///
-    /// @return The defining operation, or `nullptr` if the value has none
-    Operation* getDefiningOp() const { return value.getDefiningOp(); }
-
-    /// Get the operation defining the underlying SSA value as @p OpTy.
-    ///
-    /// @tparam OpTy The expected defining operation type
-    /// @return The defining operation as @p OpTy, or a null operation if the
-    /// value has no defining operation or it is not of type @p OpTy
-    template <typename OpTy> OpTy getDefiningOp() const {
-      return value.getDefiningOp<OpTy>();
-    }
-  };
-
-  /// A tracked qubit tensor value and its register information.
-  struct Tensor {
-    /// The tracked SSA value
-    Value value;
-    /// ID of the register the tensor corresponds to
-    int64_t regId = -1;
-
-    /// Implicitly construct a tracked tensor from an SSA value.
-    ///
-    /// @param tensor The underlying tensor SSA value
-    /// @param id ID of the corresponding register, or `-1`
-    // NOLINTNEXTLINE(misc-explicit-constructor)
-    Tensor(Value tensor, int64_t id = -1) : value(tensor), regId(id) {}
-
-    /// Implicitly convert this tracked tensor to its underlying SSA value.
-    ///
-    /// @return The underlying `Value`
-    // NOLINTNEXTLINE(misc-explicit-constructor)
-    operator Value() const { return value; }
-
-    /// Get the type of the underlying SSA value.
-    ///
-    /// @return The underlying value's type
-    Type getType() const { return value.getType(); }
-
-    /// Get the operation defining the underlying SSA value.
-    ///
-    /// @return The defining operation, or `nullptr` if the value has none
-    Operation* getDefiningOp() const { return value.getDefiningOp(); }
-
-    /// Get the operation defining the underlying SSA value as @p OpTy.
-    ///
-    /// @tparam OpTy The expected defining operation type
-    /// @return The defining operation as @p OpTy, or a null operation if the
-    /// value has no defining operation or it is not of type @p OpTy
-    template <typename OpTy> OpTy getDefiningOp() const {
-      return value.getDefiningOp<OpTy>();
-    }
-  };
-
   /// Represents a qubit register with its qubits.
   struct QubitRegister {
     /// The QTensor value representing the qubit register
@@ -248,7 +162,7 @@ public:
   ///
   /// Requires the entry block of a function.
   ///
-  /// @return A tracked qubit handle (convertible to `Value`)
+  /// @return The qubit SSA value
   ///
   /// @par Example:
   /// ```c++
@@ -257,12 +171,12 @@ public:
   /// ```mlir
   /// %q = qco.alloc : !qco.qubit
   /// ```
-  Qubit allocQubit();
+  Value allocQubit();
 
   /// Get a static qubit by index
   ///
   /// @param index The qubit index
-  /// @return A tracked qubit handle (convertible to `Value`)
+  /// @return The qubit SSA value
   ///
   /// @par Example:
   /// ```c++
@@ -271,7 +185,7 @@ public:
   /// ```mlir
   /// %q0 = qco.static 0 : !qco.qubit
   /// ```
-  Qubit staticQubit(uint64_t index);
+  Value staticQubit(uint64_t index);
 
   /// Allocate a qubit tensor and eagerly extract every element.
   ///
@@ -1829,17 +1743,13 @@ private:
   /// Count unique tensors
   int64_t tensorCounter = 0;
 
-  struct QubitDenseMapInfo {
-    static unsigned getHashValue(const Qubit& qubit) {
-      return llvm::DenseMapInfo<Value>::getHashValue(qubit.value);
-    }
-    static bool isEqual(const Qubit& lhs, const Qubit& rhs) {
-      return lhs.value == rhs.value;
-    }
+  struct RegisterSlot {
+    int64_t regId = -1;
+    Value index;
   };
 
-  /// Live qubit SSA values and their register associations.
-  DenseSet<Qubit, QubitDenseMapInfo> validQubits;
+  /// A live scalar is either standalone or extracted from a register slot.
+  DenseMap<Value, RegisterSlot> validQubits;
 
   /// Validate that a tensor value is valid and unconsumed.
   ///
@@ -1873,7 +1783,7 @@ private:
   SmallVector<Value> prepareInitArgs(ValueRange initArgs);
 
   /// Reinsert the given extracted qubits in definition order.
-  Value insertExtractedQubits(Value tensor, MutableArrayRef<Qubit> qubits);
+  Value insertExtractedQubits(Value tensor, MutableArrayRef<Value> qubits);
 
   /// Update linear-value tracking for one replaced value
   ///
@@ -1893,17 +1803,8 @@ private:
   /// Terminates with a usage error for any other type.
   static void checkQubitType(ValueRange values);
 
-  struct TensorDenseMapInfo {
-    static unsigned getHashValue(const Tensor& tensor) {
-      return llvm::DenseMapInfo<Value>::getHashValue(tensor.value);
-    }
-    static bool isEqual(const Tensor& lhs, const Tensor& rhs) {
-      return lhs.value == rhs.value;
-    }
-  };
-
-  /// Live tensor SSA values and their register associations.
-  DenseSet<Tensor, TensorDenseMapInfo> validTensors;
+  /// Keep the register identity across changes of the tensor SSA value.
+  DenseMap<Value, int64_t> validTensors;
 
   /// Track whether static or dynamic qubit allocation is used.
   AllocationMode allocationMode = AllocationMode::Unset;
