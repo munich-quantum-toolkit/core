@@ -360,6 +360,15 @@ using RuntimeValue = std::variant<dd::Qubit, TensorState, Attribute,
 struct LoopRange {
   llvm::APInt induction, step, trips;
 };
+// A sampling group copies the active frames when a measurement splits it.
+struct RegionFrame {
+  Operation* op;
+  std::optional<LoopRange> range = std::nullopt;
+
+  // Enter the operation or resume after a terminator. A null block means
+  // the operation has produced its results.
+  FailureOr<Block*> next(WalkState& walk, Operation* terminator = nullptr);
+};
 struct SamplingPlan {
   bool dynamic = false;
   SmallVector<Value> outputs;
@@ -1636,6 +1645,75 @@ static FailureOr<Block*> selectBranch(Operation* op, WalkState& walk) {
           });
 }
 
+FailureOr<Block*> RegionFrame::next(WalkState& walk, Operation* terminator) {
+  const auto finish = [&](ValueRange values) -> FailureOr<Block*> {
+    if (failed(bindValuePairs(values, op->getResults(), walk, op))) {
+      return failure();
+    }
+    return static_cast<Block*>(nullptr);
+  };
+  if (auto loop = dyn_cast<scf::ForOp>(op)) {
+    if (!range) {
+      auto resolved = resolveLoop(loop, *walk.classical);
+      if (failed(resolved)) {
+        return failure();
+      }
+      range = std::move(*resolved);
+    }
+    auto carried =
+        terminator != nullptr ? terminator->getOperands() : loop.getInits();
+    if (range->trips.isZero()) {
+      return finish(carried);
+    }
+    if (failed(bindValuePairs(carried, loop.getRegionIterArgs(), walk, op))) {
+      return failure();
+    }
+    if (!loop.getInductionVar().use_empty()) {
+      bindInteger(loop.getInductionVar(), range->induction, *walk.classical);
+    }
+    --range->trips;
+    range->induction += range->step;
+    return loop.getBody();
+  }
+  const auto enter = [&](Block& block, ValueRange values) -> FailureOr<Block*> {
+    if (failed(bindValuePairs(values, block.getArguments(), walk, op))) {
+      return failure();
+    }
+    return &block;
+  };
+  if (auto loop = dyn_cast<scf::WhileOp>(op)) {
+    auto condition = dyn_cast_if_present<scf::ConditionOp>(terminator);
+    if (!condition) {
+      return enter(loop.getBefore().front(), terminator != nullptr
+                                                 ? terminator->getOperands()
+                                                 : loop.getInits());
+    }
+    auto value = lookupBool(condition.getCondition(), *walk.classical, op);
+    if (failed(value)) {
+      return failure();
+    }
+    if (!*value) {
+      return finish(condition.getArgs());
+    }
+    if (walk.remainingWhileIterations == 0) {
+      return loop.emitError(
+          "QCO DD execution exceeds the configured while-iteration limit");
+    }
+    --walk.remainingWhileIterations;
+    return enter(loop.getAfter().front(), condition.getArgs());
+  }
+  if (terminator != nullptr) {
+    return finish(terminator->getOperands());
+  }
+  if (auto call = dyn_cast<func::CallOp>(op)) {
+    // collectBranchingOps already checked the callee and its body.
+    auto callee = walk.symbols.lookupNearestSymbolFrom<func::FuncOp>(
+        call, call.getCalleeAttr());
+    return enter(callee.getBody().front(), call.getArgOperands());
+  }
+  return selectBranch(op, walk);
+}
+
 static FailureOr<TensorSlots> allocateZeroQubits(size_t count, WalkState& walk,
                                                  dd::VectorDD& state,
                                                  Operation* op) {
@@ -2042,86 +2120,25 @@ static LogicalResult applyOp(Operation& op, WalkState& walk, StateDD& state) {
           return success();
         }
       })
-      .template Case<IfOp, IndexSwitchOp, scf::IfOp, scf::IndexSwitchOp>(
-          [&](Operation* branch) -> LogicalResult {
-            auto selected = selectBranch(branch, walk);
-            if (failed(selected)) {
-              return failure();
+      .template Case<IfOp, IndexSwitchOp, scf::IfOp, scf::IndexSwitchOp,
+                     scf::ForOp, scf::WhileOp>(
+          [&](Operation* regionOp) -> LogicalResult {
+            RegionFrame frame{regionOp};
+            Operation* terminator = nullptr;
+            while (true) {
+              auto block = frame.next(walk, terminator);
+              if (failed(block)) {
+                return failure();
+              }
+              if (*block == nullptr) {
+                return success();
+              }
+              if (failed(walkBlock(**block, walk, state))) {
+                return failure();
+              }
+              terminator = (*block)->getTerminator();
             }
-            if (*selected == nullptr) {
-              return success();
-            }
-            if (failed(walkBlock(**selected, walk, state))) {
-              return failure();
-            }
-            return bindValuePairs((*selected)->getTerminator()->getOperands(),
-                                  branch->getResults(), walk, branch);
           })
-      .Case([&](scf::ForOp forOp) -> LogicalResult {
-        auto range = resolveLoop(forOp, *walk.classical);
-        if (failed(range)) {
-          return failure();
-        }
-
-        Block& body = *forOp.getBody();
-        SmallVector<Value> carried(forOp.getInits().begin(),
-                                   forOp.getInits().end());
-
-        for (auto remaining = range->trips; !remaining.isZero();
-             --remaining, range->induction += range->step) {
-          auto iterArgs = body.getArguments().drop_front();
-          if (failed(bindValuePairs(carried, iterArgs, walk, forOp))) {
-            return failure();
-          }
-          if (!forOp.getInductionVar().use_empty()) {
-            bindInteger(forOp.getInductionVar(), range->induction,
-                        *walk.classical);
-          }
-          if (failed(walkBlock(body, walk, state))) {
-            return failure();
-          }
-          auto yield = cast<scf::YieldOp>(body.getTerminator());
-          carried.assign(yield.getOperands().begin(),
-                         yield.getOperands().end());
-        }
-        return bindValuePairs(carried, forOp.getResults(), walk, forOp);
-      })
-      .Case([&](scf::WhileOp whileOp) -> LogicalResult {
-        Block& before = whileOp.getBefore().front();
-        Block& after = whileOp.getAfter().front();
-        SmallVector<Value> carried(whileOp.getInits().begin(),
-                                   whileOp.getInits().end());
-        while (true) {
-          if (failed(bindValuePairs(carried, before.getArguments(), walk,
-                                    whileOp)) ||
-              failed(walkBlock(before, walk, state))) {
-            return failure();
-          }
-          auto condition = whileOp.getConditionOp();
-          auto value =
-              lookupBool(condition.getCondition(), *walk.classical, whileOp);
-          if (failed(value)) {
-            return failure();
-          }
-          if (!*value) {
-            return bindValuePairs(condition.getArgs(), whileOp.getResults(),
-                                  walk, whileOp);
-          }
-          if (walk.remainingWhileIterations == 0) {
-            return whileOp.emitError("QCO DD execution exceeds the configured "
-                                     "while-iteration limit");
-          }
-          --walk.remainingWhileIterations;
-          if (failed(bindValuePairs(condition.getArgs(), after.getArguments(),
-                                    walk, whileOp)) ||
-              failed(walkBlock(after, walk, state))) {
-            return failure();
-          }
-          auto yield = whileOp.getYieldOp();
-          carried.assign(yield.getOperands().begin(),
-                         yield.getOperands().end());
-        }
-      })
       .Default([&](Operation* unsupported) -> LogicalResult {
         if (isa<ub::PoisonOp>(unsupported) && unsupported->use_empty()) {
           return success();
@@ -3078,10 +3095,6 @@ static LogicalResult sampleBranches(func::FuncOp func, dd::Package& dd,
                                     const DenseSet<Operation*>& branchingOps,
                                     SampleOutput output,
                                     const DDExecutionOptions& options) {
-  struct Frame {
-    Operation* op;
-    std::optional<LoopRange> range;
-  };
   struct Group {
     dd::VectorDD state;
     QubitMap qubits;
@@ -3089,7 +3102,7 @@ static LogicalResult sampleBranches(func::FuncOp func, dd::Package& dd,
     ClassicalEnv classical;
     size_t remainingWhileIterations;
     size_t count;
-    SmallVector<Frame, 2> frames;
+    SmallVector<RegionFrame, 2> frames;
   };
   auto initial = dd::makeZeroState(prepared.qubits.numQubits, dd);
   if (!initial) {
@@ -3126,139 +3139,31 @@ static LogicalResult sampleBranches(func::FuncOp func, dd::Package& dd,
            current != entry.getTerminator()->getIterator()) {
       if (!group.frames.empty() && current->hasTrait<OpTrait::IsTerminator>()) {
         auto& frame = group.frames.back();
-        if (auto forOp = dyn_cast<scf::ForOp>(frame.op)) {
-          auto yield = cast<scf::YieldOp>(*current);
-          auto& range = *frame.range;
-          --range.trips;
-          if (!range.trips.isZero()) {
-            range.induction += range.step;
-            if (failed(
-                    bindValuePairs(yield.getOperands(),
-                                   forOp.getBody()->getArguments().drop_front(),
-                                   walk, forOp))) {
-              return failure();
-            }
-            bindInteger(forOp.getBody()->getArgument(0), range.induction,
-                        group.classical);
-            current = forOp.getBody()->begin();
-            continue;
-          }
-          if (failed(bindValuePairs(yield.getOperands(), forOp.getResults(),
-                                    walk, forOp))) {
-            return failure();
-          }
-        } else if (auto whileOp = dyn_cast<scf::WhileOp>(frame.op)) {
-          if (auto condition = dyn_cast<scf::ConditionOp>(*current)) {
-            auto value =
-                lookupBool(condition.getCondition(), group.classical, whileOp);
-            if (failed(value)) {
-              return failure();
-            }
-            if (*value) {
-              if (walk.remainingWhileIterations == 0) {
-                return whileOp.emitError("QCO DD execution exceeds the "
-                                         "configured while-iteration limit");
-              }
-              --walk.remainingWhileIterations;
-              if (failed(bindValuePairs(condition.getArgs(),
-                                        whileOp.getAfterArguments(), walk,
-                                        whileOp))) {
-                return failure();
-              }
-              current = whileOp.getAfter().front().begin();
-              continue;
-            }
-            if (failed(bindValuePairs(condition.getArgs(), whileOp.getResults(),
-                                      walk, whileOp))) {
-              return failure();
-            }
-          } else {
-            auto yield = cast<scf::YieldOp>(*current);
-            if (failed(bindValuePairs(yield.getOperands(),
-                                      whileOp.getBeforeArguments(), walk,
-                                      whileOp))) {
-              return failure();
-            }
-            current = whileOp.getBefore().front().begin();
-            continue;
-          }
-        } else if (failed(bindValuePairs(current->getOperands(),
-                                         frame.op->getResults(), walk,
-                                         frame.op))) {
+        auto block = frame.next(walk, &*current);
+        if (failed(block)) {
           return failure();
         }
-        current = std::next(frame.op->getIterator());
-        group.frames.pop_back();
+        if (*block != nullptr) {
+          current = (*block)->begin();
+        } else {
+          current = std::next(frame.op->getIterator());
+          group.frames.pop_back();
+        }
         continue;
       }
       Operation& op = *current;
-      if (auto call = dyn_cast<func::CallOp>(op);
-          call && branchingOps.contains(&op)) {
-        auto callee = walk.symbols.lookupNearestSymbolFrom<func::FuncOp>(
-            call, call.getCalleeAttr());
-        if (failed(bindValuePairs(call.getArgOperands(), callee.getArguments(),
-                                  walk, call))) {
+      if (branchingOps.contains(&op)) {
+        RegionFrame frame{&op};
+        auto block = frame.next(walk);
+        if (failed(block)) {
           return failure();
         }
-        group.frames.push_back({.op = call, .range = std::nullopt});
-        current = callee.getBody().front().begin();
-        continue;
-      }
-
-      if (auto forOp = dyn_cast<scf::ForOp>(op);
-          forOp && branchingOps.contains(&op)) {
-        auto range = resolveLoop(forOp, group.classical);
-        if (failed(range)) {
-          return failure();
-        }
-        if (range->trips.isZero()) {
-          if (failed(bindValuePairs(forOp.getInits(), forOp.getResults(), walk,
-                                    forOp))) {
-            return failure();
-          }
+        if (*block == nullptr) {
           ++current;
           continue;
         }
-        if (failed(bindValuePairs(forOp.getInits(),
-                                  forOp.getBody()->getArguments().drop_front(),
-                                  walk, forOp))) {
-          return failure();
-        }
-        bindInteger(forOp.getBody()->getArgument(0), range->induction,
-                    group.classical);
-        group.frames.push_back({
-            .op = forOp,
-            .range = std::move(range),
-        });
-        current = forOp.getBody()->begin();
-        continue;
-      }
-      if (auto whileOp = dyn_cast<scf::WhileOp>(op);
-          whileOp && branchingOps.contains(&op)) {
-        if (failed(bindValuePairs(whileOp.getInits(),
-                                  whileOp.getBeforeArguments(), walk,
-                                  whileOp))) {
-          return failure();
-        }
-        group.frames.push_back({
-            .op = whileOp,
-            .range = std::nullopt,
-        });
-        current = whileOp.getBefore().front().begin();
-        continue;
-      }
-      if (isa<IfOp, IndexSwitchOp, scf::IfOp, scf::IndexSwitchOp>(op) &&
-          branchingOps.contains(&op)) {
-        auto selected = selectBranch(&op, walk);
-        if (failed(selected)) {
-          return failure();
-        }
-        if (*selected == nullptr) {
-          ++current;
-          continue;
-        }
-        group.frames.push_back({.op = &op, .range = std::nullopt});
-        current = (*selected)->begin();
+        group.frames.push_back(std::move(frame));
+        current = (*block)->begin();
         continue;
       }
       auto measure = dyn_cast<MeasureOp>(op);
