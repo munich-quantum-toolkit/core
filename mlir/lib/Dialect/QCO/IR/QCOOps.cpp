@@ -12,12 +12,12 @@
 
 #include "mqt/Dialect/MQT/Utils/Modifiers.h"
 #include "mqt/Dialect/MQT/Utils/Parameters.h"
+#include "mqt/Dialect/MQT/Utils/UnitaryCall.h"
 #include "mqt/Dialect/QCO/IR/QCODialect.h" // IWYU pragma: associated
 
 #include "SCF/BranchUtils.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
-#include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/IR/Block.h"
 #include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/DialectImplementation.h" // IWYU pragma: keep (template instantiations)
@@ -28,7 +28,6 @@
 #include "mlir/IR/ValueRange.h"
 #include "mlir/Interfaces/ControlFlowInterfaces.h"
 #include "mlir/Support/LLVM.h"
-#include "mlir/Transforms/InliningUtils.h"
 
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/TypeSwitch.h" // IWYU pragma: keep (template instantiations)
@@ -42,40 +41,6 @@ using namespace mlir::qco;
 LogicalResult DelayOp::verify() {
   return mqt::verifyDelayDuration(*this, getDuration(), getUnit());
 }
-
-namespace {
-
-struct QCOInlinerInterface final : DialectInlinerInterface {
-  using DialectInlinerInterface::DialectInlinerInterface;
-
-  bool isLegalToInline(Operation* call, Operation* callable,
-                       bool /*wouldBeCloned*/) const final {
-    auto callee = dyn_cast<func::FuncOp>(callable);
-    return isa<CallOp>(call) && callee && !callee.getNoInline();
-  }
-
-  bool isLegalToInline(Region* destination, Region* source,
-                       bool /*wouldBeCloned*/,
-                       IRMapping& /*valueMapping*/) const final {
-    if (!destination->hasOneBlock() || !source->hasOneBlock()) {
-      return false;
-    }
-    // Modifier bodies cannot contain structured control flow.
-    return !isa<UnitaryOpInterface>(destination->getParentOp()) ||
-           llvm::all_of(source->front(), [](Operation& operation) {
-             return operation.getNumRegions() == 0 ||
-                    isa<UnitaryOpInterface>(operation);
-           });
-  }
-
-  bool isLegalToInline(Operation* /*operation*/, Region* /*destination*/,
-                       bool /*wouldBeCloned*/,
-                       IRMapping& /*valueMapping*/) const final {
-    return true;
-  }
-};
-
-} // namespace
 
 static bool isQCOLinearType(Type type) {
   if (isa<QubitType>(type)) {
@@ -285,7 +250,7 @@ void QCODialect::initialize() {
 
       >();
 
-  addInterfaces<QCOInlinerInterface>();
+  addInterfaces<mqt::UnitaryInlinerInterface<CallOp, UnitaryOpInterface>>();
 }
 
 //===----------------------------------------------------------------------===//
