@@ -179,6 +179,14 @@ public:
   }
 
 private:
+  /// Transfer an owned reference, even if both edges are identical.
+  template <class Node>
+  void replaceRoot(Edge<Node>& current, const Edge<Node>& replacement) {
+    incRef(replacement);
+    decRef(current);
+    current = replacement;
+  }
+
   /// Identify a referenced DD by its node and its canonical weight.
   template <class Node> struct RootInfo {
     static Edge<Node> getEmptyKey() {
@@ -650,30 +658,26 @@ public:
   /// Compute the conjugate transpose of a matrix.
   mEdge conjugateTranspose(const mEdge& a);
 
-  /// Applies a matrix operation to a vector.
+  /// Rotate the root weight of a referenced state by the given phase in
+  /// radians.
+  void applyGlobalPhase(VectorDD& state, fp phase);
+
+  /// Apply a matrix operation to a vector or multiply a matrix from the left.
   ///
-  /// The reference count of the input vector is decreased,
-  /// while the reference count of the result is increased. After the operation,
-  /// garbage collection is triggered.
+  /// The result takes over the input's reference before garbage collection.
   ///
-  /// @param operation Matrix operation to apply
   /// @pre The input owns a reference in this package.
   /// @pre A nonzero vector must cover every qubit the operation acts on.
-  /// @param e Vector to apply the operation to
-  /// @return The appropriately reference-counted result.
-  VectorDD applyOperation(const MatrixDD& operation, const VectorDD& e);
-
-  /// Applies a matrix operation to a matrix from the left.
-  ///
-  /// The reference count of the input matrix is decreased,
-  /// while the reference count of the result is increased. After the operation,
-  /// garbage collection is triggered.
-  ///
-  /// @param operation Matrix operation to apply
-  /// @pre The input owns a reference in this package.
-  /// @param e Matrix to apply the operation to
-  /// @return The appropriately reference-counted result.
-  MatrixDD applyOperation(const MatrixDD& operation, const MatrixDD& e);
+  /// @param operation Matrix operation to apply.
+  /// @param input Vector or matrix to transform.
+  /// @return The result with an owned reference.
+  template <class Node>
+  [[nodiscard]] Edge<Node> applyOperation(const MatrixDD& operation,
+                                          Edge<Node> input) {
+    replaceRoot(input, multiply(operation, input));
+    garbageCollect();
+    return input;
+  }
 
   /// Multiplies two decision diagrams.
   ///

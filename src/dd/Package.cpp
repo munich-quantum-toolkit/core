@@ -421,9 +421,7 @@ Expected<std::string> Package::measureAll(vEdge& rootEdge, const bool collapse,
       }
       e = makeDDNode(static_cast<Qubit>(p), edges);
     }
-    incRef(e);
-    decRef(rootEdge);
-    rootEdge = e;
+    replaceRoot(rootEdge, e);
   }
 
   return result;
@@ -660,10 +658,7 @@ void Package::collapse(vEdge& state, const Qubit qubit, const bool one,
     projected = project(state, projector.p, from, to);
   }
   projected.w = projected.w / std::sqrt(probability);
-  const auto e = cn.lookup(projected);
-  incRef(e);
-  decRef(state);
-  state = e;
+  replaceRoot(state, cn.lookup(projected));
 }
 
 vCachedEdge Package::project(const vEdge& state, mNode* projector,
@@ -752,19 +747,10 @@ CachedEdge<Node> Package::multiplyNodes(mNode* x, Node* y) {
 template vCachedEdge Package::multiplyNodes(mNode*, vNode*);
 template mCachedEdge Package::multiplyNodes(mNode*, mNode*);
 
-VectorDD Package::applyOperation(const MatrixDD& operation, const VectorDD& e) {
-  const auto tmp = multiply(operation, e);
-  incRef(tmp);
-  decRef(e);
-  garbageCollect();
-  return tmp;
-}
-MatrixDD Package::applyOperation(const MatrixDD& operation, const MatrixDD& e) {
-  const auto tmp = multiply(operation, e);
-  incRef(tmp);
-  decRef(e);
-  garbageCollect();
-  return tmp;
+void Package::applyGlobalPhase(VectorDD& state, const fp phase) {
+  auto next = state;
+  next.w = cn.lookup(state.w * ComplexValue{std::polar(1., phase)});
+  replaceRoot(state, next);
 }
 
 ComplexValue Package::innerProduct(const vEdge& x, const vEdge& y) {
