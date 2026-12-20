@@ -34,8 +34,6 @@ struct DDPackageConfig {
   /// interning. Arithmetic still rounds to binary64. Vector lookup is
   /// unchanged.
   bool exactMatrixWeights = false;
-  /// Use 4096 instead of 16384 buckets for short-lived matrix addition caches.
-  bool compactMatrixAddition = false;
 };
 
 } // namespace dd

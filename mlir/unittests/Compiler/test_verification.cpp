@@ -632,7 +632,7 @@ constexpr auto READOUT = qco::VerificationRelation::TerminalProbabilities;
 TEST(CompilerVerification, CommonPrefixesMustPreserveFixedInputs) {
   // The CX would be invisible if we also cancelled the common H on q[0].
   for (const bool readout : {false, true}) {
-    std::string prefix = "qubit[4] q; h q[2]; cz q[0], q[2]; h q[0]; ";
+    std::string prefix = "qubit[4] q; x q[2]; cz q[0], q[2]; h q[0]; ";
     const std::string tail = readout ? "bit c; c = measure q[1];" : "";
     auto a = fromQASM(prefix + tail);
     prefix += "cx q[0], q[1]; ";
@@ -642,6 +642,14 @@ TEST(CompilerVerification, CommonPrefixesMustPreserveFixedInputs) {
     qco::VerificationOptions options{.zeroInputs = {0}};
     if (readout) {
       options.relation = READOUT;
+    } else {
+      auto probe = options;
+      probe.method = Method::Simulation;
+      probe.maxSimulationSamples = 1;
+      const auto result = value(verify(*a, *b, probe));
+      ASSERT_TRUE(result.counterexample);
+      // The sampled outputs differ by norm 1 over four input columns.
+      EXPECT_NEAR(result.counterexample->lowerBound, 0.5, 1e-14);
     }
     EXPECT_EQ(value(verify(*a, *b, options)).verdict, Verdict::NotEquivalent);
   }

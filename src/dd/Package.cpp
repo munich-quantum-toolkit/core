@@ -135,11 +135,7 @@ Package::Package(const size_t nq, const DDPackageConfig& config)
                        .nBuckets = config.utMatNumBucket,
                        .maxBuckets = config.utMaxNumBucket,
                    }),
-      cn(cUniqueTable, config.exactMatrixWeights) {
-  if (config.compactMatrixAddition) {
-    llvm::cantFail(matrixTables.add.resize(SMALL_BUCKETS));
-  }
-}
+      cn(cUniqueTable, config.exactMatrixWeights) {}
 
 Error Package::resize(const size_t nq) {
   if (nq < nqubits) {
@@ -372,6 +368,14 @@ void Package::invalidateComputeTables(const bool vectors, const bool matrices) {
 }
 
 void Package::clearComputeTables() { invalidateComputeTables(true, true); }
+
+void Package::compactMatrixCache(MatrixCache cache) {
+  if (cache == MatrixCache::Addition) {
+    llvm::cantFail(matrixTables.add.resize(SMALL_BUCKETS));
+  } else {
+    llvm::cantFail(matrixTables.multiply.resize(SMALL_BUCKETS));
+  }
+}
 
 Error Package::sampleBasis(const vEdge& state, std::string& result,
                            std::mt19937_64& mt, fp epsilon) {
