@@ -182,6 +182,13 @@ On all-to-all targets, MQT Core can keep named controlled gates such as `ccx`,
 three and zero parameters. On explicit coupling graphs, MQT Core decomposes
 these gates before routing unplaced program qubits.
 
+When a sequence of Toffoli gates repeats the same control pairs with one shared
+control, MQT Core can try the second sequence in reverse order. On an explicit
+coupling graph, this can save SWAPs by visiting nearby controls first. The gates
+must be consecutive and act on independent targets. MQT Core keeps the new order
+only if it improves a native gate count or depth without increasing either the
+one- or two-qubit gate count, total depth or two-qubit depth.
+
 Controlled-gate decomposition can borrow other allocated qubits as ancilla
 qubits when this reduces estimated entangling cost. It restores their states and
 correlations and allocates no additional qubits. See

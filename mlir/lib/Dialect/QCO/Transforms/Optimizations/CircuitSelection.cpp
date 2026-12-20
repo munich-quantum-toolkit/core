@@ -181,6 +181,16 @@ void exchangeCircuits(ModuleOp first, ModuleOp second) {
   second.getBodyRegion().takeBody(prior);
 }
 
+bool improvesCircuit(ModuleOp original, ModuleOp candidate) {
+  const auto before = circuitCost(original);
+  const auto after = circuitCost(candidate);
+  return before && after && *after < *before &&
+         after->twoQubitDepth <= before->twoQubitDepth &&
+         after->depth <= before->depth &&
+         after->gates - after->twoQubitGates <=
+             before->gates - before->twoQubitGates;
+}
+
 bool selectCircuit(ModuleOp moduleOp,
                    ArrayRef<OwningOpRef<ModuleOp>> candidates,
                    bool preserveDepth) {

@@ -547,6 +547,47 @@ static void checkNativeCircuit(StringRef source,
   checkPlacedUnitary(expected.module(), program->module(), *layout);
 }
 
+TEST_F(CompilerPipelineTest, RouteRepeatedToffoliFans) {
+  using Capability = CompilerTarget::OperationCapability;
+  const TargetEnvironment environment(
+      llvm::cantFail(CompilerTarget::create(
+          5,
+          CompilerTarget::Connectivity::fromCouplings(
+              {{0, 1}, {1, 2}, {2, 3}, {3, 4}}),
+          CompilerTarget::NativeOperations::fromOperations({
+              llvm::cantFail(Capability::create("u", 1, 3)),
+              llvm::cantFail(Capability::create("cz", 2, 0)),
+              llvm::cantFail(Capability::create("gphase", 0, 1)),
+          }))),
+      makePayloadSpecification());
+  const CompilationOptions options{
+      .seed = 11,
+      .mapping = {.trials = 4, .iterations = 1},
+  };
+  const std::string prefix =
+      R"qasm(OPENQASM 3.0; include "stdgates.inc"; qubit[5] q;)qasm";
+  // Traversing the controls in reverse avoids retracing the full line.
+  for (const auto& [fan, gates, depth] : {
+           std::tuple{"ccx q[0],q[1],q[2]; ccx q[0],q[3],q[4];", 26U, 21U},
+           std::tuple{"ccx q[1],q[0],q[2]; ccx q[3],q[0],q[4];", 25U, 23U},
+       }) {
+    SCOPED_TRACE(fan);
+    checkNativeCircuit(prefix + fan + "h q[2]; cz q[4],q[2];" + fan,
+                       environment, options, gates, depth);
+  }
+
+  // With independent Hadamards, saving a CZ would increase depth.
+  const std::string fan = "ccx q[0],q[1],q[2]; ccx q[0],q[3],q[4];";
+  checkNativeCircuit(prefix + fan + "h q[2]; h q[4];" + fan, environment,
+                     options, 34, 29);
+
+  // The repeated controls alone cannot justify moving a gate before
+  // the definition of its target.
+  checkNativeCircuit(prefix + fan +
+                         "h q[2]; ccx q[0],q[1],q[2]; ccx q[0],q[3],q[2];",
+                     environment, options, 32, 28);
+}
+
 TEST_F(CompilerPipelineTest, BalanceCleanPhaseLadders) {
   using Capability = CompilerTarget::OperationCapability;
   for (const bool line : {false, true}) {

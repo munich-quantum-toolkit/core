@@ -10,6 +10,7 @@
 
 #include "mqt/Compiler/Target.h"
 #include "mqt/Compiler/TargetEnvironment.h"
+#include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/MQT/Transforms/Passes.h"
 #include "mqt/Dialect/MQT/Transforms/UnrollModifiers.h"
 #include "mqt/Dialect/MQT/Utils/ConstantFolding.h"
@@ -31,10 +32,13 @@
 #include "mlir/Dialect/Utils/StaticValueUtils.h"
 #include "mlir/IR/Block.h"
 #include "mlir/IR/Builders.h"
+#include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/IRMapping.h"
 #include "mlir/IR/Location.h"
 #include "mlir/IR/MLIRContext.h"
+#include "mlir/IR/Operation.h"
+#include "mlir/IR/OwningOpRef.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/RegionKindInterface.h"
 #include "mlir/IR/Value.h"
@@ -51,6 +55,7 @@
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/Sequence.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/ErrorHandling.h"
 
 #include <algorithm>
@@ -1503,6 +1508,14 @@ static bool isWithinTargetNativeUnitary(UnitaryOpInterface op,
   return false;
 }
 
+static bool isPlainCCX(CtrlOp op) {
+  return isControlledX(op) && op.getNumControls() == 2 &&
+         op->getDiscardableAttrs().empty() &&
+         llvm::all_of(*op.getBody(), [](Operation& bodyOp) {
+           return bodyOp.getDiscardableAttrs().empty();
+         });
+}
+
 namespace {
 
 /// Group data wires connected by surrounding CX gates.
@@ -1550,14 +1563,6 @@ struct PhaseLadder {
 
   SmallVector<Wire> leaves, scratch;
   SmallVector<std::pair<CtrlOp, CtrlOp>> steps;
-
-  static bool isPlainCCX(CtrlOp op) {
-    return isControlledX(op) && op.getNumControls() == 2 &&
-           op->getDiscardableAttrs().empty() &&
-           llvm::all_of(*op.getBody(), [](Operation& bodyOp) {
-             return bodyOp.getDiscardableAttrs().empty();
-           });
-  }
 
   bool read(ZOp phase) {
     if (!phase->getDiscardableAttrs().empty()) {
@@ -1675,6 +1680,77 @@ struct PhaseLadder {
 };
 
 } // namespace
+
+// Follow the shared control back through an earlier fan. Each other
+// control must come directly from its counterpart there. With the targets
+// also defined before the current fan, its only internal dependency is the
+// unchanged shared control. The earlier targets need not match.
+static bool repeatsControls(ArrayRef<CtrlOp> fan, unsigned shared) {
+  auto first = fan.front();
+  Value control = first.getInputControl(shared);
+  for (auto gate : llvm::reverse(fan)) {
+    auto prior = control.getDefiningOp<CtrlOp>();
+    auto* target = gate.getInputTarget(0).getDefiningOp();
+    if (!isPlainCCX(prior) || prior.getOutputControl(shared) != control ||
+        gate.getInputControl(1 - shared) !=
+            prior.getOutputControl(1 - shared) ||
+        (target != nullptr && target->getBlock() == first->getBlock() &&
+         !target->isBeforeInBlock(first))) {
+      return false;
+    }
+    control = prior.getInputControl(shared);
+  }
+  return true;
+}
+
+OwningOpRef<ModuleOp> reverseToffoliFans(ModuleOp moduleOp) {
+  OwningOpRef<ModuleOp> candidate;
+  SmallVector<CtrlOp> fan;
+  auto& block = mqt::getEntryPoint(moduleOp).front();
+  for (auto* next = &block.front(); next != nullptr;) {
+    auto first = dyn_cast<CtrlOp>(next);
+    next = next->getNextNode();
+    if (!isPlainCCX(first)) {
+      continue;
+    }
+    auto second = dyn_cast_if_present<CtrlOp>(next);
+    if (!isPlainCCX(second)) {
+      continue;
+    }
+    const unsigned shared =
+        first.getOutputControl(0) == second.getInputControl(0) ? 0 : 1;
+    fan.clear();
+    fan.push_back(first);
+    while (auto gate = dyn_cast_if_present<CtrlOp>(next)) {
+      Value control = fan.back().getOutputControl(shared);
+      if (!isPlainCCX(gate) || gate.getInputControl(shared) != control) {
+        break;
+      }
+      fan.push_back(gate);
+      next = next->getNextNode();
+    }
+    if (fan.size() < 2 || !repeatsControls(fan, shared)) {
+      continue;
+    }
+
+    // Work on the existing operations and leave an untouched copy for
+    // comparison. Reconnect only the common wire in reverse order.
+    if (!candidate) {
+      candidate = forkCircuit(moduleOp);
+    }
+    Value control = first.getInputControl(shared);
+    fan.back().getOutputControl(shared).replaceAllUsesWith(
+        first.getOutputControl(shared));
+    for (auto gate : llvm::reverse(fan)) {
+      if (gate != first) {
+        gate->moveBefore(first);
+      }
+      gate->setOperand(shared, control);
+      control = gate.getOutputControl(shared);
+    }
+  }
+  return candidate;
+}
 
 static void reshapePhaseLadders(Block& block, const CompilerTarget& target,
                                 bool sweep, PatternRewriter& rewriter) {

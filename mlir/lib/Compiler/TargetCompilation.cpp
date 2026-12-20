@@ -989,6 +989,11 @@ void CompileForTargetPass::optimize(const CompilerTarget& target,
   auto& circuits = search.circuits;
   const bool explicitGraph =
       target.connectivityKind() == CompilerTarget::Connectivity::Kind::Explicit;
+  OwningOpRef<ModuleOp> reversed;
+  if (compare && explicitGraph && features.simple &&
+      features.multiControlledX) {
+    reversed = qco::reverseToffoliFans(moduleOp);
+  }
   // Inlining exposes rotations in separate calls. Quantum simplification
   // can break up their CNOT trees.
   const auto optimizeBranch = [&](Search& branch) {
@@ -1014,18 +1019,36 @@ void CompileForTargetPass::optimize(const CompilerTarget& target,
   auto& alternative = circuits.controls;
   auto* context = moduleOp.getContext();
 
+  const auto select = [&](Search& branch) {
+    qco::selectCircuit(branch.input, branch.circuits.logical,
+                       /*preserveDepth=*/false);
+    if (readout) {
+      removeReadoutPhases(mqt::getEntryPoint(branch.input).front(),
+                          /*beforeSynthesis=*/false);
+    }
+  };
   // Each grouping can expose different Clifford and phase rewrites.
   Search other{alternative.get(), target, pipeline, features, {}};
   auto primary = failure();
   auto secondary = failure();
-  parallelFor(context, 0, alternative ? 2 : 1, [&](size_t i) {
+  const size_t branches = (alternative ? 2U : 1U) + (reversed ? 1U : 0U);
+  parallelFor(context, 0, branches, [&](size_t i) {
     if (i == 0) {
       primary = lowerCandidates(search, compare);
       return;
     }
-    if (succeeded(optimizeBranch(other))) {
-      secondary = lowerCandidates(other, compare);
+    if (i == 1 && alternative) {
+      if (succeeded(optimizeBranch(other))) {
+        secondary = lowerCandidates(other, compare);
+      }
+      return;
     }
+    Search fan{*reversed, target, pipeline, features, {}};
+    if (failed(optimizeBranch(fan)) || failed(lowerCandidates(fan, compare))) {
+      reversed = {};
+      return;
+    }
+    select(fan);
   });
   if (failed(primary)) {
     return signalPassFailure();
@@ -1036,10 +1059,14 @@ void CompileForTargetPass::optimize(const CompilerTarget& target,
     candidates.push_back(std::move(alternative));
     llvm::move(other.circuits.logical, std::back_inserter(candidates));
   }
-  qco::selectCircuit(moduleOp, candidates, /*preserveDepth=*/false);
-  if (readout) {
-    removeReadoutPhases(mqt::getEntryPoint(moduleOp).front(),
-                        /*beforeSynthesis=*/false);
+  select(search);
+  // A shorter route through the controls can serialize other interactions.
+  // Compare with the ordinary search after native synthesis and readout.
+  if (reversed) {
+    if (qco::improvesCircuit(moduleOp, *reversed)) {
+      qco::exchangeCircuits(moduleOp, *reversed);
+    }
+    candidates.push_back(std::move(reversed));
   }
   // Only detached modules remain. Release them during export when the
   // caller can join the work before the compiler context is released.

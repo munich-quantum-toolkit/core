@@ -66,6 +66,11 @@ void sharePauliRotations(ModuleOp moduleOp);
 /// Keep the current body for rewriting and copy it back to the original.
 [[nodiscard]] OwningOpRef<ModuleOp> forkCircuit(ModuleOp moduleOp);
 
+/// Try a reverse traversal of repeated Toffoli fans in a flat entry block.
+///
+/// Return an empty reference if no fan can be reordered.
+[[nodiscard]] OwningOpRef<ModuleOp> reverseToffoliFans(ModuleOp moduleOp);
+
 /// Logical alternatives and rotation plans awaiting target lowering.
 struct RoutingCandidates {
   SmallVector<OwningOpRef<ModuleOp>> logical, diagonal;
@@ -111,6 +116,11 @@ preferCliffordRewrite(ModuleOp original, ModuleOp rewritten,
 
 /// Exchange the bodies of two circuits together with their layout attributes.
 void exchangeCircuits(ModuleOp first, ModuleOp second);
+
+/// Does the native candidate improve a cost without increasing any?
+///
+/// Compare one- and two-qubit counts, total depth and two-qubit depth.
+[[nodiscard]] bool improvesCircuit(ModuleOp original, ModuleOp candidate);
 
 /// Replace the circuit and its layout if a verified alternative improves them.
 ///
