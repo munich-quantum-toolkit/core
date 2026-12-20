@@ -18,6 +18,7 @@
 #include "mlir/IR/OpImplementation.h"
 #include "mlir/Support/LLVM.h"
 
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseMapInfo.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
@@ -73,6 +74,14 @@ namespace mqt {
 /// Return -1 for a removed slot. Exporters omit incomplete views.
 void remapRegisterViews(Operation* allocation,
                         function_ref<int64_t(int64_t)> newIndex);
+
+namespace detail {
+using RegisterSlots = llvm::SmallDenseMap<int64_t, int64_t>;
+
+/// Number the live slots in source order and transfer the register metadata.
+void compactRegister(Operation* source, Operation* allocation,
+                     RegisterSlots& slots);
+} // namespace detail
 
 /// Whether a routed CZ can require additional MOVEs on the physical target.
 [[nodiscard]] bool usesVirtualCZ(ModuleOp moduleOp);
