@@ -1551,7 +1551,7 @@ TEST_F(QCOMatrixTest, TdgOpMatrix) {
 }
 /// @}
 
-/// \name QCO/Operations/StandardGates/U2Op.cpp
+/// \name QCO/Operations/StandardGates/UOp.cpp (U2)
 /// @{
 TEST_F(QCOMatrixTest, U2OpMatrix) {
   auto moduleOp = QCOProgramBuilder::build(context.get(), u2);
