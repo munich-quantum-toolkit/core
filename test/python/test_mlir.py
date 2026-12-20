@@ -2278,7 +2278,7 @@ def test_qco_program_runs_target_passes_in_stages(topology: str, basis: str) -> 
         "fuse-two-qubit-gates{use-target=true}",
     )
     elision, placement = (
-        ("elide-terminal-swaps", "place-and-route{ntrials=1 niterations=1}")
+        ("elide-permutations{terminal-only=true}", "place-and-route{ntrials=1 niterations=1}")
         if topology == "line"
         else ("elide-permutations", "place-qubits")
     )
