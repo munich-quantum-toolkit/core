@@ -61,6 +61,7 @@
 #include <random>
 #include <stop_token>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace mlir::qco {
@@ -92,7 +93,10 @@ static bool sameLabels(ArrayRef<DDReadoutBit> a, ArrayRef<DDReadoutBit> b) {
 
 // Two additional source indices encode the constants zero and one.
 static unsigned bitSource(const DDReadoutBit& bit, unsigned width) {
-  return bit.wire ? *bit.wire : width + static_cast<unsigned>(*bit.constant);
+  if (const auto* wire = bit.wire()) {
+    return *wire;
+  }
+  return width + static_cast<unsigned>(std::get<bool>(bit.source));
 }
 
 static LogicalResult markZeroInputs(func::FuncOp func, ArrayRef<size_t> inputs,
@@ -190,8 +194,8 @@ struct Circuit {
   [[nodiscard]] llvm::SmallBitVector measuredWires() const {
     llvm::SmallBitVector measured(pending.size());
     for (const auto& bit : outputs) {
-      if (bit.wire) {
-        measured.set(*bit.wire);
+      if (const auto* wire = bit.wire()) {
+        measured.set(*wire);
       }
     }
     return measured;
@@ -401,8 +405,8 @@ struct Comparison {
         return failure();
       }
       for (auto& bit : circuit.outputs) {
-        if (bit.wire) {
-          bit.wire = logical[*bit.wire];
+        if (const auto* wire = bit.wire()) {
+          bit.source = logical[*wire];
         }
       }
       return success();
@@ -777,11 +781,11 @@ static bool alignReadout(const Circuit& a, Circuit& b,
   auto source = position;
   llvm::SmallBitVector fixed(width);
   for (const auto& [x, y] : llvm::zip_equal(a.outputs, b.outputs)) {
-    if (!x.wire || !y.wire) {
+    if (x.wire() == nullptr || y.wire() == nullptr) {
       continue;
     }
-    const auto to = *x.wire;
-    const auto from = position[*y.wire];
+    const auto to = *x.wire();
+    const auto from = position[*y.wire()];
     if (fixed[to] || fixed[from]) {
       continue;
     }
@@ -794,10 +798,10 @@ static bool alignReadout(const Circuit& a, Circuit& b,
   }
   bool aligned = true;
   for (auto [x, y] : llvm::zip_equal(a.outputs, b.outputs)) {
-    if (y.wire) {
-      y.wire = position[*y.wire];
+    if (const auto* wire = y.wire()) {
+      y.source = position[*wire];
     }
-    aligned &= x.wire == y.wire && x.constant == y.constant;
+    aligned &= x.source == y.source;
   }
   return aligned;
 }
@@ -859,7 +863,7 @@ static auto outcomeLabels(const Circuit& a, const Circuit& b) {
   SmallVector<unsigned> degree(size_t{2} * stride);
   SmallVector<std::pair<unsigned, size_t>> labels;
   for (auto [i, x, y] : llvm::enumerate(a.outputs, b.outputs)) {
-    if (x.constant && x.constant == y.constant) {
+    if (x.wire() == nullptr && x.source == y.source) {
       continue;
     }
     const auto lhs = bitSource(x, n);
@@ -949,18 +953,21 @@ static LogicalResult stackEffects(Circuit& circuit, ArrayRef<dd::Qubit> data,
     }
     const auto label = static_cast<dd::Qubit>(level);
     const auto& bit = circuit.outputs[index];
-    const auto wire = bit.wire ? data[*bit.wire] : label;
+    const auto* source = bit.wire();
+    const auto wire = source != nullptr ? data[*source] : label;
     const auto [low, high] = std::minmax(label, wire);
     const bool append = guard.minWidth() <= low;
     const auto base = append ? guard : dd::MatrixDD::one();
     const auto first =
-        bit.wire ? package.makeDDNode(low, std::array{base, zero, zero, zero})
-        : *bit.constant ? zero
-                        : base;
+        source != nullptr
+            ? package.makeDDNode(low, std::array{base, zero, zero, zero})
+        : std::get<bool>(bit.source) ? zero
+                                     : base;
     const auto last =
-        bit.wire ? package.makeDDNode(low, std::array{zero, zero, zero, base})
-        : *bit.constant ? base
-                        : zero;
+        source != nullptr
+            ? package.makeDDNode(low, std::array{zero, zero, zero, base})
+        : std::get<bool>(bit.source) ? base
+                                     : zero;
     const auto tag =
         package.makeDDNode(high, std::array{first, zero, zero, last});
     guard = append ? tag : package.multiply(tag, guard);
@@ -1401,9 +1408,8 @@ verifyZX(func::FuncOp left, func::FuncOp right,
     }
     // A measured workspace output is zero whenever the projection is clean.
     for (auto& bit : bits) {
-      if (bit.wire && *bit.wire >= wires.inputs.size()) {
-        bit.wire.reset();
-        bit.constant = false;
+      if (const auto* wire = bit.wire(); wire && *wire >= wires.inputs.size()) {
+        bit.source = false;
       }
     }
     return graph;
@@ -1433,16 +1439,14 @@ verifyZX(func::FuncOp left, func::FuncOp right,
       llvm::IntEqClasses groups(2 * stride);
       // Every data bit takes both values on unrestricted inputs.
       for (const auto& [l, r] : llvm::zip_equal(leftBits, rightBits)) {
-        if (l.constant && r.constant) {
-          mask.mismatch |= l.constant != r.constant;
-        } else if (!mask.fixed && (!l.wire || !r.wire)) {
+        const auto x = bitSource(l, width);
+        const auto y = bitSource(r, width);
+        if (x >= width && y >= width) {
+          mask.mismatch |= x != y;
+        } else if (!mask.fixed && (x >= width || y >= width)) {
           mask.mismatch = true;
-        } else {
-          const auto x = bitSource(l, width);
-          const auto y = bitSource(r, width);
-          if (addOutcomeLabel(groups, x, stride + y)) {
-            mask.wires.emplace_back(x, y);
-          }
+        } else if (addOutcomeLabel(groups, x, stride + y)) {
+          mask.wires.emplace_back(x, y);
         }
       }
     }

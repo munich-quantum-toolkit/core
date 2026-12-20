@@ -186,10 +186,7 @@ struct TensorMap {
 };
 
 struct ClassicalEnv {
-  struct RegisterBit {
-    std::optional<bool> value;
-    std::optional<dd::Qubit> deferredWire;
-  };
+  using RegisterBit = std::optional<dd::SamplingOutput>;
   struct RegisterState {
     std::vector<RegisterBit> bits;
     StringRef name;
@@ -285,10 +282,10 @@ struct ClassicalEnv {
     assert(value.getType().isInteger(1));
     if (const auto wire = deferredMeasurements.find(value);
         wire != deferredMeasurements.end()) {
-      return {.deferredWire = wire->second};
+      return wire->second;
     }
     if (const auto bit = dyn_cast_if_present<IntegerAttr>(lookup(value))) {
-      return {.value = !bit.getValue().isZero()};
+      return !bit.getValue().isZero();
     }
     return {};
   }
@@ -750,7 +747,7 @@ static void allocateRegister(cbit::AllocOp alloc, ClassicalEnv& classical,
       static_cast<size_t>(alloc.getResult().getType().getWidth());
   ClassicalEnv::RegisterBit initialValue;
   if (alloc.getInitialization() == cbit::Initialization::Zero) {
-    initialValue.value = false;
+    initialValue = false;
   }
   StringRef name;
   if (captureName) {
@@ -790,7 +787,7 @@ static LogicalResult accessRegister(Op op, ClassicalEnv& classical,
 
   if constexpr (std::is_same_v<Op, cbit::StoreOp>) {
     const auto bit = classical.lookupBit(op.getValue());
-    if (!bit.value && !bit.deferredWire) {
+    if (!bit) {
       return op.emitError(
           "classical SSA value is not mapped for QCO DD simulation");
     }
@@ -801,12 +798,12 @@ static LogicalResult accessRegister(Op op, ClassicalEnv& classical,
       return failure();
     }
     for (auto [index, bit] : llvm::enumerate(bits)) {
-      bit.value.emplace((*value)[static_cast<unsigned>(index)]);
-      bit.deferredWire.reset();
+      bit = (*value)[static_cast<unsigned>(index)];
     }
   } else {
     if (preserveDeferred && std::is_same_v<Op, cbit::LoadOp>) {
-      if (auto wire = bits.front().deferredWire) {
+      const auto& cell = bits.front();
+      if (const auto* wire = std::get_if<dd::Qubit>(cell ? &*cell : nullptr)) {
         classical.values.erase(op.getResult());
         classical.deferredMeasurements[op.getResult()] = *wire;
         return success();
@@ -815,14 +812,15 @@ static LogicalResult accessRegister(Op op, ClassicalEnv& classical,
     }
     llvm::APInt value(op.getResult().getType().getWidth(), 0);
     for (const auto [index, cell] : llvm::enumerate(bits)) {
-      if (cell.deferredWire && classical.deferredMeasurementUse != nullptr) {
+      if (cell && std::holds_alternative<dd::Qubit>(*cell) &&
+          classical.deferredMeasurementUse != nullptr) {
         *classical.deferredMeasurementUse = op.getOperation();
         return failure();
       }
-      if (!cell.value) {
+      if (!cell || !std::holds_alternative<bool>(*cell)) {
         return op.emitError("read from an undefined CBit register element");
       }
-      value.setBitVal(static_cast<unsigned>(index), *cell.value);
+      value.setBitVal(static_cast<unsigned>(index), std::get<bool>(*cell));
     }
     bindInteger(op.getResult(), value, classical);
   }
@@ -2706,11 +2704,11 @@ simulateOutputs(func::FuncOp func, std::mt19937_64& rng,
       SmallVector<bool> bits;
       bits.reserve(reg->bits.size());
       for (const auto& cell : reg->bits) {
-        if (!cell.value) {
+        if (!cell || !std::holds_alternative<bool>(*cell)) {
           return terminator->emitError(
               "returned bit register contains an undefined element");
         }
-        bits.push_back(*cell.value);
+        bits.push_back(std::get<bool>(*cell));
       }
       results.push_back(DenseBoolArrayAttr::get(func.getContext(), bits));
       continue;
@@ -2905,7 +2903,7 @@ visitOutputBits(ValueRange outputs, const ClassicalEnv& classical,
         continue;
       }
       const auto& cell = bits[index];
-      if (!cell.value && !cell.deferredWire) {
+      if (!cell) {
         if (isScalar) {
           return emitError(value.getLoc()) << "returned Boolean value is not "
                                               "mapped for QCO DD simulation";
@@ -2913,9 +2911,7 @@ visitOutputBits(ValueRange outputs, const ClassicalEnv& classical,
         return emitError(value.getLoc())
                << "returned CBit register element " << index << " is undefined";
       }
-      if (failed(
-              visit({resultIndex, index, name, cell.deferredWire, cell.value},
-                    value))) {
+      if (failed(visit({resultIndex, index, name, *cell}, value))) {
         return failure();
       }
     }
@@ -2975,13 +2971,11 @@ static LogicalResult sampleReadout(func::FuncOp func, const dd::VectorDD& state,
     outputs.reserve(plan.outputWidth);
     const auto collect = [&](const DDReadoutBit& bit,
                              Value value) -> LogicalResult {
-      if (bit.constant) {
-        outputs.emplace_back(*bit.constant);
-      } else if (individual && (!draw || *bit.wire >= width)) {
+      if (const auto* wire = bit.wire();
+          individual && wire != nullptr && (!draw || *wire >= width)) {
         return emitError(value.getLoc()) << "output qubit is outside the state";
-      } else {
-        outputs.emplace_back(*bit.wire);
       }
+      outputs.push_back(bit.source);
       return success();
     };
     if (failed(visitOutputBits(plan.outputs, classical, collect))) {
