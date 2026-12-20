@@ -121,14 +121,16 @@ class QDMIProvider:
     def get_backend_by_device_id(
         self,
         device_id: str,
-        **session_parameters: Unpack[QDMISessionParameters],
+        *,
+        session_parameters: QDMISessionParameters | None = None,
+        **overrides: Unpack[QDMISessionParameters],
     ) -> QDMIBackend:
         """Open one fresh backend for an exact stable QDMI device ID.
 
         Returns:
             A backend for a fresh device session.
         """
-        return QDMIBackend.from_device_id(device_id, provider=self, **session_parameters)
+        return QDMIBackend.from_device_id(device_id, provider=self, session_parameters=session_parameters, **overrides)
 
     def get_backend(self, name: str) -> QDMIBackend:
         """Get a single backend by name.

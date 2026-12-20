@@ -136,20 +136,30 @@ class QDMIBackend(BackendV2):
         device_id: str,
         *,
         provider: QDMIProvider | None = None,
-        **session_parameters: Unpack[QDMISessionParameters],
+        session_parameters: QDMISessionParameters | None = None,
+        **overrides: Unpack[QDMISessionParameters],
     ) -> QDMIBackend:
         """Open a client-visible QDMI device and adapt it for Qiskit.
 
         Args:
             device_id: Stable ID reported by the QDMI driver.
             provider: Provider to associate with the backend.
-            session_parameters: Optional device-session parameters for the MQT Core QDMI driver.
+            session_parameters: Session settings for the MQT Core QDMI driver.
+            **overrides: Additional settings. Each key may be supplied only once.
 
         Returns:
             A Qiskit backend for a fresh QDMI device session.
+
+        Raises:
+            TypeError: A setting appears in both the mapping and the keyword arguments.
         """
+        if session_parameters is not None:
+            if duplicate := session_parameters.keys() & overrides.keys():
+                msg = f"Duplicate session parameters: {', '.join(sorted(duplicate))}"
+                raise TypeError(msg)
+            overrides.update(session_parameters)
         return cls(
-            device=open_device(device_id, **session_parameters),
+            device=open_device(device_id, **overrides),
             provider=provider,
             device_id=device_id,
         )
@@ -197,6 +207,20 @@ class QDMIBackend(BackendV2):
     def _default_options(cls) -> Options:
         """Return shared execution defaults and this backend's job options."""
         return Options(shots=1024, memory=False, max_retries=0, **cls._job_options)
+
+    def _normalize_job_parameters(self, options: dict[str, Any]) -> None:
+        # Keep a single default in Qiskit's Options under its original name.
+        if self._job_parameters is None and "job_parameters" in options:
+            if "custom_parameters" in options:
+                msg = "Pass either job_parameters or custom_parameters, not both."
+                raise CircuitValidationError(msg)
+            options["custom_parameters"] = options.pop("job_parameters")
+
+    @override
+    def set_options(self, **fields: Any) -> None:
+        """Set defaults for subsequent runs."""
+        self._normalize_job_parameters(fields)
+        super().set_options(**fields)
 
     def _build_target(self) -> Target:
         """Project the shared device snapshot into Qiskit's physical positions.
@@ -278,7 +302,8 @@ class QDMIBackend(BackendV2):
                 Memory requires genuine QDMI SHOTS results. Supporting devices accept
                 ``seed_simulator`` for reproducible sampling.
                 Devices with reservation support accept ``reservation_id`` for the whole run.
-                Generic backends accept a ``custom_parameters`` mapping keyed by ``CustomJobParameter``.
+                Generic backends accept ``job_parameters`` (also called ``custom_parameters``)
+                keyed by ``CustomJobParameter``.
                 Provider backends expose named options instead.
 
         Returns:
@@ -326,6 +351,7 @@ class QDMIBackend(BackendV2):
             )
             raise CircuitValidationError(msg)
 
+        self._normalize_job_parameters(options)
         options = {**self._options, **options}
         unsupported = options.keys() - self._supported_options
         reservation_id = options.pop("reservation_id", None)

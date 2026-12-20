@@ -116,7 +116,7 @@ You can keep this setting when you switch devices. DDSIM and the superconducting
 Pass the settings when you select the device in your SDK.
 
 - {doc}`Qiskit <qdmi_backend>` —
-  `QDMIBackend.from_device_id(device_id, **settings)`
+  `QDMIBackend.from_device_id(device_id, session_parameters=settings)`
 - {doc}`PennyLane <pennylane_device>` —
   `QDMIDevice(device_id=device_id, session_parameters=settings)`
 - {doc}`CUDA-Q <cudaq>` (standard wheel) —
@@ -127,8 +127,10 @@ If CUDA-Q includes the
 parameters in the [device manifest](configuration.md#device-definitions)
 instead.
 
-If you already have an open `Device`, you can pass it to `QDMIBackend` or
-`QDMIDevice`. CUDA-Q requires a registered ID.
+If you already have an open `Device`, reuse its session with
+`QDMIBackend(device=device)`, `QDMIDevice(device=device)`, or
+`set_target(device)` with the standard CUDA-Q wheel. Omit `session_parameters`
+in these calls. The native CUDA-Q target requires a registered ID.
 
 Use `custom_parameters` with {py:class}`mqt.core.qdmi.CustomSessionParameter`
 keys to select provider-defined session parameters. For example, open a
@@ -302,6 +304,11 @@ the supplied base seed. Reading it on an unseeded job reports
 report `QDMI_ERROR_INVALIDARGUMENT` for the seed parameter or property.
 
 ### Custom job parameter types
+
+You can reuse the same {py:obj}`~mqt.core.typing.QDMIJobParameters` mapping
+across SDKs. Pass it as `job_parameters` to a generic Qiskit backend's `run`
+method, to PennyLane's `QDMIDevice`, or to CUDA-Q's `set_target`. The native
+CUDA-Q target accepts only string values.
 
 Pass `custom_parameters` with {py:class}`mqt.core.qdmi.CustomJobParameter` keys
 to {py:meth}`mqt.core.qdmi.Device.submit_job` or

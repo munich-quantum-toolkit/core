@@ -44,9 +44,9 @@ def test_cudaq_samples_specialized_quake(monkeypatch: pytest.MonkeyPatch) -> Non
     """Preserve rotation precision, implicit measurements, and sparse CUDA-Q columns."""
     cudaq = pytest.importorskip("cudaq")
 
-    from mqt.core import mlir
+    from mqt.core import ddsim, mlir
     from mqt.core.mlir._qdmi import Context  # ruff: ignore[import-private-name]
-    from mqt.core.qdmi import CustomSessionParameter, Job
+    from mqt.core.qdmi import CustomJobParameter, CustomSessionParameter, Job
 
     monkeypatch.setattr(cudaq, "has_target", lambda _: False)
 
@@ -85,6 +85,19 @@ def test_cudaq_samples_specialized_quake(monkeypatch: pytest.MonkeyPatch) -> Non
             assert dict(cudaq.sample(vector, [math.pi, 0.0, 0.0], shots_count=1).items()) == {"10": 1}
             assert dict(cudaq.sample(vector, angles, shots_count=1).items()) == {"01": 1}
             assert compile_program.call_count == 3
+
+        device = ddsim.open_device(3)
+        with pytest.raises(ValueError, match="already-open"):
+            set_target(device, session_parameters={"request_timeout_ms": 100})
+        with pytest.raises(ValueError, match="either job_parameters"):
+            set_target(device, job_parameters=ddsim.job_parameters(max_workers=1), job_custom3="1")
+        with patch("mqt.core.qdmi.builtin_driver.open_device", side_effect=AssertionError):
+            assert set_target(device, job_parameters=ddsim.job_parameters(max_workers=1)) is not None
+        del device
+        assert dict(cudaq.sample(implicit, angle, shots_count=2).items()) == {"011": 2}
+        set_target("mqt.ddsim.default", job_parameters={CustomJobParameter.CUSTOM1: b"unsupported"})
+        with pytest.raises(RuntimeError, match="Setting custom parameter: Not supported"):
+            cudaq.sample(implicit, angle, shots_count=1)
 
         # A QDMI wait can succeed even when execution has failed.
         failed = Mock(spec=Job)
@@ -145,6 +158,23 @@ def test_cudaq_delegates_to_native_target() -> None:
     ):
         assert options[key].startswith("base64_")
         assert b64decode(options[key][7:], validate=True) == value
+
+
+def test_native_job_parameters() -> None:
+    """Forward strings using the native option encoding without coercing typed values."""
+    from mqt.core import ddsim
+    from mqt.core.qdmi import CustomJobParameter
+
+    cudaq = Mock()
+    cudaq.has_target.return_value = True
+    with patch.dict(sys.modules, {"cudaq": cudaq}):
+        with pytest.raises(ValueError, match="device ID"):
+            set_target(ddsim.open_device(1))
+        with pytest.raises(TypeError, match="string values"):
+            set_target("mqt.ddsim.default", job_parameters=ddsim.job_parameters(max_workers=1))
+        cudaq.set_target.assert_not_called()
+        set_target("iqm.default", job_parameters={CustomJobParameter.CUSTOM2: "a;b"})
+    assert cudaq.set_target.call_args.kwargs["job_custom2"] == "base64_YTti"
 
 
 def test_cudaq_target_errors() -> None:
