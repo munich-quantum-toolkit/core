@@ -236,9 +236,8 @@ auto Runtime::apply(const std::span<const std::complex<dd::fp>> matrix,
 
   const llvm::ArrayRef mappedAddresses(*addresses);
   const auto mappedTargets = mappedAddresses.drop_front(controls.size());
-  const dd::Controls mappedControls(mappedAddresses.begin(),
-                                    mappedTargets.begin());
-  auto gate = qState.dd->makeGateDD(matrix, mappedTargets, mappedControls);
+  auto gate = qState.dd->makeControlledGateDD(
+      matrix, mappedTargets, mappedAddresses.take_front(controls.size()));
   if (!gate) {
     return gate.takeError();
   }

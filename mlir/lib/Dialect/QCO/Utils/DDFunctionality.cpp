@@ -311,8 +311,7 @@ struct ClassicalEnv {
 struct GateCache {
   struct Entry {
     size_t numQubits;
-    SmallVector<dd::Qubit> targets;
-    dd::Controls controls;
+    SmallVector<dd::Qubit> wires;
     SmallVector<double> parameters;
     dd::MatrixDD matrix;
   };
@@ -384,15 +383,15 @@ resolveDouble(Value value, const ClassicalEnv& classical, Operation* op) {
 template <typename GateOp, size_t NumParams>
 static auto
 buildStandardGateDD(dd::Package& package, ArrayRef<double> parameters,
-                    ArrayRef<dd::Qubit> targets, const dd::Controls& controls)
+                    ArrayRef<dd::Qubit> targets, ArrayRef<dd::Qubit> controls)
     -> llvm::Expected<dd::MatrixDD> {
   if (parameters.size() != NumParams) {
     return llvm::createStringError("wrong number of gate parameters");
   }
   std::array<double, NumParams> values{};
   std::copy_n(parameters.begin(), NumParams, values.begin());
-  return package.makeGateDD(getStandardGateMatrix<GateOp>(values).entries(),
-                            targets, controls);
+  return package.makeControlledGateDD(
+      getStandardGateMatrix<GateOp>(values).entries(), targets, controls);
 }
 
 static DDGate::Builder standardGateBuilder(Operation* op) {
@@ -479,12 +478,9 @@ static LogicalResult applyUnitaryMatrix(UnitaryOpInterface unitary,
 }
 
 llvm::Expected<dd::MatrixDD> DDGate::getDD(dd::Package& package) const {
-  dd::Controls sparse(controls.begin(), controls.end());
-  if (sparse.size() != controls.size()) {
-    return llvm::createStringError("gate controls overlap");
-  }
-  return build != nullptr ? build(package, parameters, targets, sparse)
-                          : package.makeGateDD(matrix, targets, sparse);
+  return build != nullptr
+             ? build(package, parameters, targets, controls)
+             : package.makeControlledGateDD(matrix, targets, controls);
 }
 
 template <typename StateDD>
@@ -548,18 +544,16 @@ static LogicalResult applyUnitary(UnitaryOpInterface unitary, WalkState& walk,
     if (walk.gates != nullptr &&
         unitary->getBlock() != walk.gates->uncachedBlock) {
       dd::MatrixDD matrix;
-      dd::Controls controls(gate.controls.begin(), gate.controls.end());
       auto& variants = walk.gates->entries[unitary.getOperation()];
       auto found = llvm::find_if(variants, [&](const GateCache::Entry& entry) {
         return entry.numQubits == walk.qubits->numQubits &&
-               llvm::equal(entry.targets, gate.targets) &&
-               entry.controls == controls &&
+               entry.wires == *wires &&
                llvm::equal(entry.parameters, parameters);
       });
       if (found != variants.end()) {
         matrix = found->matrix;
       } else {
-        auto result = gate.build(*walk.dd, parameters, gate.targets, controls);
+        auto result = gate.getDD(*walk.dd);
         if (!result) {
           return unitary.emitError(llvm::toString(result.takeError()));
         }
@@ -569,9 +563,7 @@ static LogicalResult applyUnitary(UnitaryOpInterface unitary, WalkState& walk,
           walk.dd->incRef(matrix);
           variants.push_back(GateCache::Entry{
               .numQubits = walk.qubits->numQubits,
-              .targets = SmallVector<dd::Qubit>(gate.targets.begin(),
-                                                gate.targets.end()),
-              .controls = controls,
+              .wires = std::move(*wires),
               .parameters =
                   SmallVector<double>(parameters.begin(), parameters.end()),
               .matrix = matrix,

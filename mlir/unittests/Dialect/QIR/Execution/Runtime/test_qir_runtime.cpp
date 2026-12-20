@@ -166,6 +166,20 @@ TEST_F(QIRRuntimeTest, RollsBackFailedBulkQubitAllocation) {
   __quantum__rt__initialize(nullptr);
 }
 
+TEST_F(QIRRuntimeTest, RejectsRepeatedControlsBeforeApplyingGate) {
+  Runtime runtime{0};
+  auto* control = value(runtime.qAlloc());
+  auto* target = value(runtime.qAlloc());
+  const std::array<std::complex<dd::fp>, 4> x{0., 1., 1., 0.};
+  MQT_ASSERT_SUCCESS(runtime.apply(x, {}, std::array{control}));
+  EXPECT_THAT(llvm::toString(runtime.apply(x, std::array{control, control},
+                                           std::array{target})),
+              testing::HasSubstr("duplicate"));
+  auto* result = value(runtime.rAlloc());
+  MQT_ASSERT_SUCCESS(runtime.measure(target, result));
+  EXPECT_FALSE(value(runtime.deref(result))->r);
+}
+
 TEST_F(QIRRuntimeTest, RejectsStaticQubitBeyondDDRange) {
   __quantum__rt__initialize(nullptr);
   auto* qubit = reinterpret_cast<Qubit*>(dd::Package::MAX_POSSIBLE_QUBITS);

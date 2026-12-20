@@ -53,7 +53,7 @@ struct DDGate {
   using Builder = llvm::Expected<dd::MatrixDD> (*)(dd::Package&,
                                                    ArrayRef<double>,
                                                    ArrayRef<dd::Qubit>,
-                                                   const dd::Controls&);
+                                                   ArrayRef<dd::Qubit>);
   Builder build = nullptr;
   ArrayRef<double> parameters;
   ArrayRef<std::complex<double>> matrix;

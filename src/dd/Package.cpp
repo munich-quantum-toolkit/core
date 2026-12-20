@@ -38,6 +38,7 @@
 #include <cmath>
 #include <complex>
 #include <cstddef>
+#include <functional>
 #include <initializer_list>
 #include <limits>
 #include <map>
@@ -224,40 +225,6 @@ namespace {
       "Requested gate has duplicate or overlapping control/target qubits.");
 }
 
-Error ensureGateQubitsInRange(const std::size_t nqubits,
-                              const Controls& controls,
-                              const std::span<const Qubit> targets) {
-  if (nqubits == 0U ||
-      std::ranges::any_of(controls,
-                          [nqubits](const auto& c) {
-                            return static_cast<std::size_t>(c.qubit) >= nqubits;
-                          }) ||
-      std::ranges::any_of(targets, [nqubits](const Qubit target) {
-        return static_cast<std::size_t>(target) >= nqubits;
-      })) {
-    return gateQubitOutOfRange(nqubits);
-  }
-
-  if (std::ranges::adjacent_find(controls, {}, &Control::qubit) !=
-      controls.end()) {
-    return gateQubitsNotDistinct();
-  }
-
-  for (size_t i = 0; i < targets.size(); ++i) {
-    if (std::ranges::find(targets.first(i), targets[i]) !=
-        targets.first(i).end()) {
-      return gateQubitsNotDistinct();
-    }
-  }
-
-  if (std::ranges::any_of(controls, [&targets](const auto& control) {
-        return std::ranges::find(targets, control.qubit) != targets.end();
-      })) {
-    return gateQubitsNotDistinct();
-  }
-  return Error::success();
-}
-
 [[nodiscard]] mCachedEdge makeControlledNode(Package& dd,
                                              const Qubit controlQubit,
                                              const Control::Type type,
@@ -287,11 +254,23 @@ Error ensureGateQubitsInRange(const std::size_t nqubits,
 ///
 /// DD levels follow ascending qubit indices, so the builder visits targets and
 /// controls from the highest qubit down and selects matrix bits by mask.
+template <class ControlRange>
 [[nodiscard]] Expected<mEdge>
 buildGateDD(Package& dd, const std::span<const std::complex<fp>> matrix,
-            const std::span<const Qubit> targets, const Controls& controls) {
-  if (auto error = ensureGateQubitsInRange(dd.qubits(), controls, targets)) {
-    return error;
+            const std::span<const Qubit> targets,
+            const ControlRange& controls) {
+  if (targets.size() >= std::numeric_limits<size_t>::digits / 2 ||
+      matrix.size() != (size_t{1} << (2 * targets.size()))) {
+    return createStringError(std::make_error_code(std::errc::invalid_argument),
+                             "Matrix size does not match its target count.");
+  }
+  if (!controls.empty() && (targets.empty() || targets.size() > 3)) {
+    return createStringError(
+        std::make_error_code(std::errc::invalid_argument),
+        "Sparse controls require one to three target qubits.");
+  }
+  if (targets.empty()) {
+    return dd.cn.lookup(mCachedEdge::terminal(matrix[0]));
   }
   struct Level {
     Qubit qubit;
@@ -299,21 +278,24 @@ buildGateDD(Package& dd, const std::span<const std::complex<fp>> matrix,
     size_t mask;
     Control::Type type;
   };
-  // Controls are stored in ascending order. Insert each target at its place
-  // among them to obtain all levels from the highest qubit down.
   llvm::SmallVector<Level, 8> levels;
   levels.reserve(targets.size() + controls.size());
-  for (const auto& control : llvm::reverse(controls)) {
+  for (const Control control : controls) {
     levels.push_back({.qubit = control.qubit, .mask = 0, .type = control.type});
   }
   for (size_t i = 0; i < targets.size(); ++i) {
-    auto* position = llvm::find_if(
-        levels, [&](const Level& level) { return level.qubit < targets[i]; });
-    levels.insert(position, Level{
-                                .qubit = targets[i],
-                                .mask = size_t{1} << (targets.size() - 1 - i),
-                                .type = Control::Type::Pos,
-                            });
+    levels.push_back({
+        .qubit = targets[i],
+        .mask = size_t{1} << (targets.size() - 1 - i),
+        .type = Control::Type::Pos,
+    });
+  }
+  std::ranges::sort(levels, std::ranges::greater{}, &Level::qubit);
+  if (levels.front().qubit >= dd.qubits()) {
+    return gateQubitOutOfRange(dd.qubits());
+  }
+  if (std::ranges::adjacent_find(levels, {}, &Level::qubit) != levels.end()) {
+    return gateQubitsNotDistinct();
   }
 
   const auto dimension = size_t{1} << targets.size();
@@ -345,19 +327,13 @@ Expected<mEdge>
 Package::makeGateDD(const std::span<const std::complex<fp>> matrix,
                     const std::span<const Qubit> targets,
                     const Controls& controls) {
-  if (targets.size() >= std::numeric_limits<size_t>::digits / 2 ||
-      matrix.size() != (size_t{1} << (2 * targets.size()))) {
-    return createStringError(std::make_error_code(std::errc::invalid_argument),
-                             "Matrix size does not match its target count.");
-  }
-  if (!controls.empty() && (targets.empty() || targets.size() > 3)) {
-    return createStringError(
-        std::make_error_code(std::errc::invalid_argument),
-        "Sparse controls require one to three target qubits.");
-  }
-  if (targets.empty()) {
-    return cn.lookup(mCachedEdge::terminal(matrix[0]));
-  }
+  return buildGateDD(*this, matrix, targets, controls);
+}
+
+Expected<mEdge>
+Package::makeControlledGateDD(const std::span<const std::complex<fp>> matrix,
+                              const std::span<const Qubit> targets,
+                              const std::span<const Qubit> controls) {
   return buildGateDD(*this, matrix, targets, controls);
 }
 
