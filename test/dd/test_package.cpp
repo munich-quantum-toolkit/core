@@ -2487,6 +2487,15 @@ TEST(DDPackageTest, VectorConjugate) {
   }
 }
 
+TEST(DDPackageTest, AdjointTransposesComplexBlocks) {
+  auto dd = value(Package::create(1));
+  const CMat matrix{{0., {0., 2.}}, {-1., 0.}};
+  const auto input = value(dd->makeDDFromMatrix(matrix));
+  const auto adjoint = dd->conjugateTranspose(input);
+  const CMat expected{{0., -1.}, {{0., -2.}, 0.}};
+  EXPECT_EQ(value(getMatrix(adjoint, 1)), expected);
+}
+
 TEST(DDPackageTest, WideHadamardMatricesPreserveRootScale) {
   constexpr size_t width = 128;
   auto package = value(Package::create(width + 1));
