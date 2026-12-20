@@ -1892,6 +1892,7 @@ TEST(CompilerQDMIAdapterTest, SerializesNativeProgramsInExecutableFormats) {
   auto iqmPayload =
       mlir::CompiledProgram::serialize(std::move(nativeIqm), iqmEnvironment);
   MQT_ASSERT_SUCCESS(iqmPayload);
+  EXPECT_EQ(iqmPayload->programFormat(), QDMI_PROGRAM_FORMAT_IQMJSON);
   ASSERT_TRUE(iqmPayload->resultLayout());
   EXPECT_EQ(llvm::cantFail(iqmPayload->resultLayout()->decodeBits("1")), "11");
   const auto json = llvm::cantFail(llvm::json::parse(iqmPayload->payload()));

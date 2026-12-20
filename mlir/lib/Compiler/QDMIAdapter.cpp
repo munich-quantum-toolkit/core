@@ -596,16 +596,34 @@ QPYExporter getQPYExporter() {
                                                                       : nullptr;
 }
 
-constexpr std::array PROGRAM_FORMAT_PREFERENCE{
-    QDMI_PROGRAM_FORMAT_QPY,
-    QDMI_PROGRAM_FORMAT_QASM3,
-    QDMI_PROGRAM_FORMAT_QIRADAPTIVEMODULE,
-    QDMI_PROGRAM_FORMAT_QIRADAPTIVESTRING,
-    QDMI_PROGRAM_FORMAT_IQMJSON,
-    QDMI_PROGRAM_FORMAT_QIRBASEMODULE,
-    QDMI_PROGRAM_FORMAT_QIRBASESTRING,
-    QDMI_PROGRAM_FORMAT_QASM2,
+namespace {
+struct ExecutableFormat {
+  QDMI_Program_Format format;
+  std::optional<ProgramFormat> output;
 };
+
+// Prefer QPY when its external serializer is available.
+constexpr auto PROGRAM_FORMAT_PREFERENCE = std::to_array<ExecutableFormat>({
+    {QDMI_PROGRAM_FORMAT_QPY, std::nullopt},
+    {QDMI_PROGRAM_FORMAT_QASM3, ProgramFormat::OpenQASM3},
+    {QDMI_PROGRAM_FORMAT_QIRADAPTIVEMODULE, ProgramFormat::QIRAdaptive},
+    {QDMI_PROGRAM_FORMAT_QIRADAPTIVESTRING, ProgramFormat::QIRAdaptive},
+    {QDMI_PROGRAM_FORMAT_IQMJSON, ProgramFormat::IQMJSON},
+    {QDMI_PROGRAM_FORMAT_QIRBASEMODULE, ProgramFormat::QIRBase},
+    {QDMI_PROGRAM_FORMAT_QIRBASESTRING, ProgramFormat::QIRBase},
+    {QDMI_PROGRAM_FORMAT_QASM2, ProgramFormat::OpenQASM2},
+});
+} // namespace
+
+static QDMI_Program_Format qdmiFormat(ProgramFormat output, bool binary) {
+  for (const auto& candidate : PROGRAM_FORMAT_PREFERENCE) {
+    if (candidate.output == output &&
+        qdmi::isBinaryProgramFormat(candidate.format) == binary) {
+      return candidate.format;
+    }
+  }
+  llvm_unreachable("Expected an executable compiler output");
+}
 
 static Error incompatible(const llvm::Twine& detail) {
   return createStringError(
@@ -690,38 +708,17 @@ qdmiFormatForPayload(const PayloadSpecification& payload) {
       payload.versionRange()->contains(llvm::VersionTuple(mqt::QPY_VERSION))) {
     return QDMI_PROGRAM_FORMAT_QPY;
   }
-  const auto output = payload.compilerOutput();
-  if (!output) {
-    return createStringError(
-        std::errc::invalid_argument,
-        "MQT Core cannot emit the selected payload format");
+  if (const auto output = payload.compilerOutput()) {
+    return qdmiFormat(*output,
+                      payload.format().encoding == PayloadEncoding::Binary);
   }
-  const bool binary = payload.format().encoding == PayloadEncoding::Binary;
-  switch (*output) {
-  case ProgramFormat::OpenQASM2:
-    return QDMI_PROGRAM_FORMAT_QASM2;
-  case ProgramFormat::OpenQASM3:
-    return QDMI_PROGRAM_FORMAT_QASM3;
-  case ProgramFormat::IQMJSON:
-    return QDMI_PROGRAM_FORMAT_IQMJSON;
-  case ProgramFormat::QIRBase:
-    return binary ? QDMI_PROGRAM_FORMAT_QIRBASEMODULE
-                  : QDMI_PROGRAM_FORMAT_QIRBASESTRING;
-  case ProgramFormat::QIRAdaptive:
-    return binary ? QDMI_PROGRAM_FORMAT_QIRADAPTIVEMODULE
-                  : QDMI_PROGRAM_FORMAT_QIRADAPTIVESTRING;
-  default:
-    llvm_unreachable("PayloadSpecification accepted a non-executable format");
-  }
+  return createStringError(std::errc::invalid_argument,
+                           "MQT Core cannot emit the selected payload format");
 }
 
 Expected<PayloadSpecification>
 payloadSpecificationForProgramFormat(QDMI_Program_Format format) {
-  const auto encoding = qdmi::isBinaryProgramFormat(format)
-                            ? PayloadEncoding::Binary
-                            : PayloadEncoding::Text;
-  switch (format) {
-  case QDMI_PROGRAM_FORMAT_QPY:
+  if (format == QDMI_PROGRAM_FORMAT_QPY) {
     return PayloadSpecification::create(
         {
             .id = mqt::QPY_FORMAT_ID.str(),
@@ -735,28 +732,19 @@ payloadSpecificationForProgramFormat(QDMI_Program_Format format) {
             {.id = ProgramCapability::MULTIWAY_BRANCHING.str()},
             {.id = ProgramCapability::CLASSICAL_ASSIGNMENT.str()},
         });
-  case QDMI_PROGRAM_FORMAT_IQMJSON:
-    return PayloadSpecification::forProgramFormat(ProgramFormat::IQMJSON,
-                                                  encoding);
-  case QDMI_PROGRAM_FORMAT_QASM2:
-    return PayloadSpecification::forProgramFormat(ProgramFormat::OpenQASM2,
-                                                  encoding);
-  case QDMI_PROGRAM_FORMAT_QASM3:
-    return PayloadSpecification::forProgramFormat(ProgramFormat::OpenQASM3,
-                                                  encoding);
-  case QDMI_PROGRAM_FORMAT_QIRBASEMODULE:
-  case QDMI_PROGRAM_FORMAT_QIRBASESTRING:
-    return PayloadSpecification::forProgramFormat(ProgramFormat::QIRBase,
-                                                  encoding);
-  case QDMI_PROGRAM_FORMAT_QIRADAPTIVEMODULE:
-  case QDMI_PROGRAM_FORMAT_QIRADAPTIVESTRING:
-    return PayloadSpecification::forProgramFormat(ProgramFormat::QIRAdaptive,
-                                                  encoding);
-  default:
-    return createStringError(
-        std::make_error_code(std::errc::invalid_argument),
-        "MQT compiler cannot emit the requested QDMI program format");
   }
+  for (const auto& candidate : PROGRAM_FORMAT_PREFERENCE) {
+    if (candidate.format == format && candidate.output) {
+      const auto encoding = qdmi::isBinaryProgramFormat(format)
+                                ? PayloadEncoding::Binary
+                                : PayloadEncoding::Text;
+      return PayloadSpecification::forProgramFormat(*candidate.output,
+                                                    encoding);
+    }
+  }
+  return createStringError(
+      std::make_error_code(std::errc::invalid_argument),
+      "MQT compiler cannot emit the requested QDMI program format");
 }
 
 Expected<PayloadSpecification>
@@ -865,10 +853,10 @@ snapshotTargetEnvironment(const qdmi::Device& device,
           "QPY output requires the Python Qiskit bindings");
     }
   } else {
-    for (const auto candidate : PROGRAM_FORMAT_PREFERENCE) {
-      if (llvm::is_contained(*supported, candidate) &&
-          canSerialize(candidate)) {
-        format = candidate;
+    for (const auto& candidate : PROGRAM_FORMAT_PREFERENCE) {
+      if (llvm::is_contained(*supported, candidate.format) &&
+          canSerialize(candidate.format)) {
+        format = candidate.format;
         break;
       }
     }
@@ -1254,11 +1242,9 @@ detectQIRFormat(const StringRef payload, const bool otherText) {
                              ? attribute.getValueAsString()
                              : StringRef{};
     if (profile == StringRef(::qir::BASE_PROFILE)) {
-      format = binary ? QDMI_PROGRAM_FORMAT_QIRBASEMODULE
-                      : QDMI_PROGRAM_FORMAT_QIRBASESTRING;
+      format = qdmiFormat(ProgramFormat::QIRBase, binary);
     } else if (profile == StringRef(::qir::ADAPTIVE_PROFILE)) {
-      format = binary ? QDMI_PROGRAM_FORMAT_QIRADAPTIVEMODULE
-                      : QDMI_PROGRAM_FORMAT_QIRADAPTIVESTRING;
+      format = qdmiFormat(ProgramFormat::QIRAdaptive, binary);
     } else {
       return createStringError(
           std::make_error_code(std::errc::invalid_argument),
