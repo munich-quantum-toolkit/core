@@ -120,6 +120,18 @@ verifyTensorSlot(qtensor::InsertOp insert,
   return success();
 }
 
+static LogicalResult checkBorrowedAttributes(Operation* op, ArrayAttr attrs,
+                                             size_t count) {
+  if (attrs &&
+      llvm::any_of(attrs.getValue().take_back(count), [](Attribute attr) {
+        return !cast<DictionaryAttr>(attr).empty();
+      })) {
+    return op->emitOpError(
+        "cannot preserve attributes on pass-through qubit results in QC");
+  }
+  return success();
+}
+
 [[nodiscard]] static LogicalResult
 checkFunction(func::FuncOp function, qco::TensorLifetimeAnalysis& lifetimes) {
   for (auto& block : function.getBody()) {
@@ -153,17 +165,8 @@ checkFunction(func::FuncOp function, qco::TensorLifetimeAnalysis& lifetimes) {
         "cannot transfer ownership of quantum registers");
   }
 
-  const auto firstQubitResult =
-      function.getNumResults() - qubitArguments.size();
-  for (unsigned index = firstQubitResult; index < function.getNumResults();
-       ++index) {
-    if (auto attrs = function.getResultAttrDict(index);
-        attrs && !attrs.empty()) {
-      return function.emitOpError(
-          "cannot preserve attributes on pass-through qubit results in QC");
-    }
-  }
-  return success();
+  return checkBorrowedAttributes(function, function.getResAttrsAttr(),
+                                 qubitArguments.size());
 }
 
 /// Operations outside the conversion must remain well typed after forwarding.
@@ -245,17 +248,9 @@ verifyConversionInput(ModuleOp moduleOp, AllocationMode& mode, bool& hasJoin) {
       return WalkResult::advance();
     }
     if (auto call = dyn_cast<func::CallOp>(op)) {
-      if (auto attrs = call.getResAttrsAttr()) {
-        const auto count = static_cast<size_t>(
-            llvm::count_if(call.getOperandTypes(), qco::isQubitOrTensor));
-        if (llvm::any_of(attrs.getValue().take_back(count), [](Attribute attr) {
-              return !cast<DictionaryAttr>(attr).empty();
-            })) {
-          return call.emitOpError(
-              "cannot preserve attributes on pass-through qubit results in QC");
-        }
-      }
-      return WalkResult::advance();
+      return checkBorrowedAttributes(
+          call, call.getResAttrsAttr(),
+          llvm::count_if(call.getOperandTypes(), qco::isQubitOrTensor));
     }
     if (auto insert = dyn_cast<qtensor::InsertOp>(op)) {
       return verifyTensorSlot(insert, origins);
@@ -1073,9 +1068,10 @@ static auto registerGroups(Block& block) {
   SmallVector<std::pair<Value, Operation*>> ops;
   for (auto& op : block) {
     if (auto call = dyn_cast<func::CallOp>(op)) {
-      auto args = qco::getQuantumArgumentIndices(call.getOperandTypes());
-      for (auto [i, result] :
-           llvm::zip_equal(args, call.getResults().take_back(args.size()))) {
+      const qco::BorrowedQubits borrowed(call.getOperandTypes(),
+                                         call.getResultTypes());
+      for (auto [i, resultIndex] : borrowed.pairs) {
+        auto result = call.getResult(resultIndex);
         if (isa<RankedTensorType>(result.getType())) {
           groups.unionSets(call.getOperand(i), result);
         }

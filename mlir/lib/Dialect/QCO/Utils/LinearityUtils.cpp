@@ -38,7 +38,6 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <iterator>
 #include <utility>
 
 using namespace mlir;
@@ -55,15 +54,12 @@ ArrayRef<Value> TensorLifetimeAnalysis::getContinuations(OpOperand& use) {
       return isQubitTensor(value.getType());
     };
     if (auto call = dyn_cast<func::CallOp>(op)) {
-      auto arguments = getQuantumArgumentIndices(call.getOperandTypes());
-      if (call.getNumResults() >= arguments.size() &&
-          SymbolTable::lookupNearestSymbolFrom<func::FuncOp>(
+      if (SymbolTable::lookupNearestSymbolFrom<func::FuncOp>(
               call, call.getCalleeAttr())) {
-        for (auto [index, result] : llvm::zip_equal(
-                 arguments, call.getResults().take_back(arguments.size()))) {
-          if (call.getOperand(index).getType() == result.getType()) {
-            next[index] = result;
-          }
+        const BorrowedQubits borrowed(call.getOperandTypes(),
+                                      call.getResultTypes());
+        for (auto [index, result] : borrowed.pairs) {
+          next[index] = call.getResult(result);
         }
       }
     } else {
@@ -159,24 +155,15 @@ analyzeWires(Operation* root, DenseMap<Value, Value>& origins,
     }
   };
   const auto quantum = [](ValueRange values) {
-    SmallVector<Value> result;
-    llvm::copy_if(values, std::back_inserter(result), [](Value value) {
-      return isLinearQubitType(value.getType());
-    });
-    return result;
+    return llvm::filter_to_vector(
+        values, [](Value value) { return isLinearQubitType(value.getType()); });
   };
   const auto corresponds = [&](ValueRange inputs, ValueRange outputs) {
-    auto quantumInputs = quantum(inputs);
-    auto quantumOutputs = quantum(outputs);
-    if (quantumInputs.size() != quantumOutputs.size()) {
-      return false;
-    }
-    return llvm::all_of(llvm::zip_equal(quantumInputs, quantumOutputs),
-                        [&](auto pair) {
-                          auto [input, output] = pair;
-                          return input.getType() == output.getType() &&
-                                 origin(input) == origin(output);
-                        });
+    return llvm::equal(quantum(inputs), quantum(outputs),
+                       [&](Value input, Value output) {
+                         return input.getType() == output.getType() &&
+                                origin(input) == origin(output);
+                       });
   };
   const auto tie = [&](ValueRange inputs, ValueRange outputs) {
     auto quantumInputs = quantum(inputs);
@@ -242,23 +229,14 @@ analyzeWires(Operation* root, DenseMap<Value, Value>& origins,
       }
       tieWires(cast<WireOpInterface>(op));
     } else if (auto function = dyn_cast<func::FuncOp>(op)) {
-      auto arguments = getQuantumArgumentIndices(function.getArgumentTypes());
-      if (arguments.empty()) {
-        return WalkResult::advance();
-      }
-      if (function.getNumResults() < arguments.size() ||
-          !llvm::all_of(
-              llvm::zip_equal(arguments, function.getResultTypes().take_back(
-                                             arguments.size())),
-              [&](auto pair) {
-                auto [argument, type] = pair;
-                return function.getArgumentTypes()[argument] == type;
-              })) {
+      const BorrowedQubits borrowed(function.getArgumentTypes(),
+                                    function.getResultTypes());
+      if (!borrowed.complete()) {
         function.emitOpError(
             "must return one trailing quantum value for each quantum argument");
         return WalkResult::interrupt();
       }
-      if (function.isDeclaration()) {
+      if (borrowed.count == 0 || function.isDeclaration()) {
         return WalkResult::advance();
       }
       if (!function.getBody().hasOneBlock()) {
@@ -270,7 +248,7 @@ analyzeWires(Operation* root, DenseMap<Value, Value>& origins,
           dyn_cast<func::ReturnOp>(function.getBody().front().back());
       if (!returned ||
           !corresponds(function.getArguments(),
-                       returned.getOperands().take_back(arguments.size()))) {
+                       returned.getOperands().take_back(borrowed.count))) {
         function.emitOpError("must return its quantum arguments positionally");
         return WalkResult::interrupt();
       }
@@ -329,19 +307,14 @@ analyzeWires(Operation* root, DenseMap<Value, Value>& origins,
       // The tensor can end before the qubits extracted from it.
       extractedSlots.erase(origin(dealloc.getTensor()));
     } else if (auto call = dyn_cast<func::CallOp>(op)) {
-      auto arguments = getQuantumArgumentIndices(call.getOperandTypes());
+      const BorrowedQubits borrowed(call.getOperandTypes(),
+                                    call.getResultTypes());
       const bool complete =
           successors == nullptr ||
           std::cmp_equal(llvm::count_if(call.getResultTypes(), isQubitOrTensor),
-                         arguments.size());
-      if (call.getNumResults() >= arguments.size()) {
-        for (auto [argument, result] : llvm::zip_equal(
-                 arguments, call.getResults().take_back(arguments.size()))) {
-          auto input = call.getOperand(argument);
-          if (result.getType() == input.getType()) {
-            record(input, result, complete);
-          }
-        }
+                         borrowed.count);
+      for (auto [argument, result] : borrowed.pairs) {
+        record(call.getOperand(argument), call.getResult(result), complete);
       }
     }
     if (!positional) {

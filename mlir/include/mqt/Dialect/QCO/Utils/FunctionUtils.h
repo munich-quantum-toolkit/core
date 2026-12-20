@@ -21,6 +21,8 @@
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SmallVector.h"
 
+#include <cstddef>
+
 namespace mlir::qco {
 /// Compute lengths of split and joined registers before or after conversion
 /// to references. A caller supplies the lengths of borrowed arguments.
@@ -38,6 +40,21 @@ struct RegisterLengths {
 
 /// Positions of scalar qubits and qubit tensors in argument order.
 [[nodiscard]] SmallVector<unsigned> getQuantumArgumentIndices(TypeRange types);
+
+/// Quantum arguments continue in matching trailing results, in order.
+///
+/// A malformed signature can still contain individual matching positions.
+struct BorrowedQubits {
+  struct Pair {
+    unsigned argument;
+    unsigned result;
+  };
+  SmallVector<Pair> pairs;
+  size_t count;
+
+  BorrowedQubits(TypeRange inputs, TypeRange outputs);
+  [[nodiscard]] bool complete() const { return pairs.size() == count; }
+};
 
 /// Values forwarded by a block terminator, excluding an SCF condition
 /// predicate.

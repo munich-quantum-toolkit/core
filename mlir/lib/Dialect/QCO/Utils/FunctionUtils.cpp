@@ -23,6 +23,7 @@
 
 #include "llvm/ADT/STLExtras.h"
 
+#include <algorithm>
 #include <iterator>
 
 using namespace mlir;
@@ -96,26 +97,20 @@ OperandRange mlir::qco::getYieldedValues(Block& block) {
   return block.getTerminator()->getOperands();
 }
 
-/// Find the quantum argument continued by a synthetic trailing call result.
-static FailureOr<unsigned> getCallArgumentForResult(func::CallOp call,
-                                                    unsigned result) {
-  if (!SymbolTable::lookupNearestSymbolFrom<func::FuncOp>(
-          call, call.getCalleeAttr())) {
-    return failure();
+BorrowedQubits::BorrowedQubits(TypeRange inputs, TypeRange outputs)
+    : count(llvm::count_if(inputs, isQubitOrTensor)) {
+  if (outputs.size() < count) {
+    return;
   }
-  auto arguments = getQuantumArgumentIndices(call.getOperandTypes());
-  if (call.getNumResults() < arguments.size()) {
-    return failure();
+  auto result = outputs.size() - count;
+  for (auto [argument, type] : llvm::enumerate(inputs)) {
+    if (isQubitOrTensor(type)) {
+      if (type == outputs[result]) {
+        pairs.emplace_back(argument, result);
+      }
+      ++result;
+    }
   }
-  const auto first = call.getNumResults() - arguments.size();
-  if (result < first || result >= call.getNumResults()) {
-    return failure();
-  }
-  const auto argument = arguments[result - first];
-  if (call.getResult(result).getType() != call.getOperand(argument).getType()) {
-    return failure();
-  }
-  return argument;
 }
 
 FailureOr<unsigned> mlir::qco::traceQubitArgument(Block& block, Value value) {
@@ -129,12 +124,19 @@ FailureOr<unsigned> mlir::qco::traceQubitArgument(Block& block, Value value) {
     }
 
     if (auto call = value.getDefiningOp<func::CallOp>()) {
-      auto argument = getCallArgumentForResult(
-          call, cast<OpResult>(value).getResultNumber());
-      if (failed(argument)) {
+      if (!SymbolTable::lookupNearestSymbolFrom<func::FuncOp>(
+              call, call.getCalleeAttr())) {
         return failure();
       }
-      value = call.getOperand(*argument);
+      const BorrowedQubits borrowed(call.getOperandTypes(),
+                                    call.getResultTypes());
+      const auto* match = std::ranges::find(
+          borrowed.pairs, cast<OpResult>(value).getResultNumber(),
+          &BorrowedQubits::Pair::result);
+      if (match == borrowed.pairs.end()) {
+        return failure();
+      }
+      value = call.getOperand(match->argument);
       continue;
     }
 
