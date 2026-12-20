@@ -153,8 +153,8 @@ struct VerificationResult {
 /// or fixed-size allocations. Workspace follows the layout. Direct
 /// nonrecursive calls and constant-bound scf.for loops use the gate and
 /// angle subset of convertToZX. A register index can be a constant or a
-/// loop induction variable. Cancellation is checked during expansion and
-/// between proof stages.
+/// loop induction variable. Cancellation is checked during expansion,
+/// between proof stages and while simplifying diagrams.
 ///
 /// Each side can have its own workspace initialized to zero. All coherent
 /// checks and ZX readout require it to return to zero for every allowed

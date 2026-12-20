@@ -29,6 +29,7 @@
 #include <cstdint>
 #include <iterator>
 #include <limits>
+#include <stop_token>
 
 namespace {
 using namespace mlir;
@@ -189,6 +190,12 @@ TEST(ZXSimplify, ResumesAfterExhaustionAndRetriesOverflow) {
                                               &context);
   ASSERT_TRUE(moduleOp);
   auto diagram = *moduleOp->getOps<zx::DiagramOp>().begin();
+  std::stop_source stop;
+  stop.request_stop();
+  int64_t remaining = 10;
+  EXPECT_TRUE(failed(
+      zx::detail::simplifyWithBudget(diagram, remaining, stop.get_token())));
+  EXPECT_EQ(remaining, 10);
   // a + b overflows. Once b + c fuses the remaining sum fits.
   EXPECT_TRUE(failed(zx::simplifyZX(diagram, 1)));
   ASSERT_TRUE(succeeded(verify(diagram)));
