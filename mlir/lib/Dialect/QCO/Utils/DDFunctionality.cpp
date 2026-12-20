@@ -121,12 +121,17 @@ struct QubitMap {
   LogicalResult remapWires(WireOpInterface wires) {
     for (auto [in, out] :
          llvm::zip_equal(wires.getInputQubits(), wires.getOutputQubits())) {
-      const auto q = lookup(in);
-      if (!q) {
+      const auto it = qubits.find(in);
+      if (it == qubits.end()) {
         return wires.emitError()
                << "qubit SSA value is not mapped for QCO DD construction";
       }
-      bind(out, *q);
+      const auto q = it->second;
+      // A captured value can be used again on the next loop iteration.
+      if (in.getParentBlock() == wires->getBlock()) {
+        qubits.erase(it);
+      }
+      bind(out, q);
     }
     return success();
   }
