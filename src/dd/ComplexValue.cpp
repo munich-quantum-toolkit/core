@@ -12,6 +12,7 @@
 
 #include "dd/ComplexNumbers.hpp"
 #include "dd/DDDefinitions.hpp"
+#include "dd/Export.hpp"
 
 #include "llvm/ADT/APFloat.h"
 #include "llvm/ADT/SmallString.h"
@@ -72,87 +73,74 @@ ComplexValue::getLowestFraction(const fp x,
   return lowerBound;
 }
 
+namespace {
+enum class Coefficient : std::uint8_t { Real, Imaginary, Phase };
+
+void printCoefficient(llvm::raw_ostream& os, fp value, Coefficient part,
+                      int precision = -1) {
+  const bool phase = part == Coefficient::Phase;
+  const auto* suffix = part == Coefficient::Imaginary ? "i" : "";
+  for (const fp unit : {1., SQRT2_2, PI}) {
+    const auto scaled = value / unit;
+    const auto [num, den] = ComplexValue::getLowestFraction(scaled);
+    const auto error = scaled - (static_cast<fp>(num) / static_cast<fp>(den));
+    // Phase labels use a strict tolerance, Cartesian components include it.
+    if (phase ? std::abs(error) >= ComplexNumbers::tolerance()
+              : !ComplexNumbers::approximatelyZero(error)) {
+      continue;
+    }
+
+    if (phase && (num != 1 || unit == PI)) {
+      os << ' ';
+    }
+    if (num != 1 || (part == Coefficient::Real && unit != PI)) {
+      os << num;
+    }
+    if (unit == PI) {
+      os << "π";
+    }
+    os << suffix;
+    if (unit == SQRT2_2) {
+      if (den == 1) {
+        os << "/√2";
+      } else {
+        os << "/(" << den << "√2)";
+      }
+    } else if (den != 1) {
+      os << '/' << den;
+    }
+    return;
+  }
+  if (phase) {
+    os << ' ';
+  }
+  os << ComplexValue::toString(value, 0., false, precision) << suffix;
+}
+} // namespace
+
 void ComplexValue::printFormatted(llvm::raw_ostream& os, fp num, bool imaginary,
                                   int precision) {
   if (std::signbit(num)) {
-    os << "-";
-    num = -num;
+    os << '-';
   } else if (imaginary) {
-    os << "+";
+    os << '+';
   }
-
   if (ComplexNumbers::approximatelyZero(num)) {
-    os << "0" << (imaginary ? "i" : "");
+    os << (imaginary ? "0i" : "0");
     return;
   }
-
-  const auto absnum = std::abs(num);
-  auto fraction = getLowestFraction(absnum);
-  auto approx =
-      static_cast<fp>(fraction.first) / static_cast<fp>(fraction.second);
-
-  // suitable fraction a/b found
-  if (const auto error = absnum - approx;
-      ComplexNumbers::approximatelyZero(error)) {
-    if (fraction.first == 1U && fraction.second == 1U) {
-      os << (imaginary ? "i" : "1");
-    } else if (fraction.second == 1U) {
-      os << fraction.first << (imaginary ? "i" : "");
-    } else if (fraction.first == 1U) {
-      os << (imaginary ? "i" : "1") << "/" << fraction.second;
-    } else {
-      os << fraction.first << (imaginary ? "i" : "") << "/" << fraction.second;
-    }
-
-    return;
-  }
-
-  const auto abssqrt = absnum / SQRT2_2;
-  fraction = getLowestFraction(abssqrt);
-  approx = static_cast<fp>(fraction.first) / static_cast<fp>(fraction.second);
-  // suitable fraction a/(b * sqrt(2)) found
-  if (const auto error = abssqrt - approx;
-      ComplexNumbers::approximatelyZero(error)) {
-
-    if (fraction.first == 1U && fraction.second == 1U) {
-      os << (imaginary ? "i" : "1") << "/√2";
-    } else if (fraction.second == 1U) {
-      os << fraction.first << (imaginary ? "i" : "") << "/√2";
-    } else if (fraction.first == 1U) {
-      os << (imaginary ? "i" : "1") << "/(" << fraction.second << "√2)";
-    } else {
-      os << fraction.first << (imaginary ? "i" : "") << "/(" << fraction.second
-         << "√2)";
-    }
-    return;
-  }
-
-  const auto abspi = absnum / PI;
-  fraction = getLowestFraction(abspi);
-  approx = static_cast<fp>(fraction.first) / static_cast<fp>(fraction.second);
-  // suitable fraction a/b π found
-  if (const auto error = abspi - approx;
-      ComplexNumbers::approximatelyZero(error)) {
-    const std::string imagUnit = imaginary ? "i" : "";
-
-    if (fraction.first == 1U && fraction.second == 1U) {
-      os << "π" << imagUnit;
-    } else if (fraction.second == 1U) {
-      os << fraction.first << "π" << imagUnit;
-    } else if (fraction.first == 1U) {
-      os << "π" << imagUnit << "/" << fraction.second;
-    } else {
-      os << fraction.first << "π" << imagUnit << "/" << fraction.second;
-    }
-    return;
-  }
-
-  if (imaginary) { // default
-    os << toString(num, 0., false, precision) << "i";
-  } else {
-    os << toString(num, 0., false, precision);
-  }
+  printCoefficient(os, std::abs(num),
+                   imaginary ? Coefficient::Imaginary : Coefficient::Real,
+                   precision);
 }
+
+void printPhaseFormatted(llvm::raw_ostream& os, fp r) {
+  const auto phase = r / PI;
+  os << (std::signbit(phase) ? "ℯ(-iπ" : "ℯ(iπ");
+  printCoefficient(os, std::abs(phase), Coefficient::Phase);
+  os << ')';
+}
+
 std::string ComplexValue::toString(const fp& real, const fp& imag,
                                    bool formatted, int precision) {
   std::string result;

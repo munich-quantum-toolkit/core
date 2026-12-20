@@ -101,71 +101,6 @@ raw_ostream& memoryAttributes(raw_ostream& os, const Complex& w,
 }
 } // namespace
 
-void printPhaseFormatted(raw_ostream& os, fp r) {
-  const auto tol = ComplexNumbers::tolerance();
-
-  r /= PI;
-  // special case treatment for +-i
-  os << "ℯ(" << (std::signbit(r) ? "-" : "") << "iπ";
-
-  const auto absr = std::abs(r);
-  auto fraction = ComplexValue::getLowestFraction(absr);
-  auto approx =
-      static_cast<fp>(fraction.first) / static_cast<fp>(fraction.second);
-  auto error = std::abs(absr - approx);
-
-  if (error < tol) { // suitable fraction a/b found
-    if (fraction.first == 1U && fraction.second == 1U) {
-      os << ")";
-    } else if (fraction.second == 1U) {
-      os << " " << fraction.first << ")";
-    } else if (fraction.first == 1U) {
-      os << "/" << fraction.second << ")";
-    } else {
-      os << " " << fraction.first << "/" << fraction.second << ")";
-    }
-    return;
-  }
-
-  auto const abssqrt = absr / SQRT2_2;
-  fraction = ComplexValue::getLowestFraction(abssqrt);
-  approx = static_cast<fp>(fraction.first) / static_cast<fp>(fraction.second);
-  error = std::abs(abssqrt - approx);
-
-  if (error < tol) { // suitable fraction a/(b * sqrt(2)) found
-    if (fraction.first == 1U && fraction.second == 1U) {
-      os << "/√2)";
-    } else if (fraction.second == 1U) {
-      os << " " << fraction.first << "/√2)";
-    } else if (fraction.first == 1U) {
-      os << "/(" << fraction.second << "√2))";
-    } else {
-      os << " " << fraction.first << "/(" << fraction.second << "√2))";
-    }
-    return;
-  }
-
-  auto const abspi = absr / PI;
-  fraction = ComplexValue::getLowestFraction(abspi);
-  approx = static_cast<fp>(fraction.first) / static_cast<fp>(fraction.second);
-  error = std::abs(abspi - approx);
-
-  if (error < tol) { // suitable fraction a/b π found
-    if (fraction.first == 1U && fraction.second == 1U) {
-      os << " π)";
-    } else if (fraction.second == 1U) {
-      os << " " << fraction.first << "π)";
-    } else if (fraction.first == 1U) {
-      os << " π/" << fraction.second << ")";
-    } else {
-      os << " " << fraction.first << "π/" << fraction.second << ")";
-    }
-    return;
-  }
-
-  // default
-  os << " " << ComplexValue::toString(absr, 0., false) << ")";
-}
 std::string conditionalFormat(const Complex& a, const bool formatAsPolar) {
   if (!formatAsPolar) {
     return a.toString();
@@ -198,20 +133,16 @@ std::string conditionalFormat(const Complex& a, const bool formatAsPolar) {
     return result;
   }
 
-  if (ComplexNumbers::approximatelyEquals(std::abs(phase), PI)) {
-    ss << "-";
-    ComplexValue::printFormatted(ss, mag);
-    return result;
+  const bool negative =
+      ComplexNumbers::approximatelyEquals(std::abs(phase), PI);
+  if (negative) {
+    ss << '-';
   }
-  if (ComplexNumbers::approximatelyZero(phase)) {
-    ComplexValue::printFormatted(ss, mag);
-    return result;
-  }
-
   ComplexValue::printFormatted(ss, mag);
-  ss << " ";
-  printPhaseFormatted(ss, phase);
-
+  if (!negative && !ComplexNumbers::approximatelyZero(phase)) {
+    ss << ' ';
+    printPhaseFormatted(ss, phase);
+  }
   return result;
 }
 namespace {
