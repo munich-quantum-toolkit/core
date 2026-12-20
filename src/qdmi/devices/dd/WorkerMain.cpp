@@ -19,6 +19,7 @@
 #include "mqt/Dialect/QIR/Execution/Runtime/Runtime.h"
 #include "mqt/Dialect/QIR/QIRDefinitions.h"
 #include "mqt/Target/OpenQASM/Detail/NativeOpaqueGates.h"
+#include "qdmi/common/Common.hpp"
 #include "qdmi/common/Diagnostics.hpp"
 
 #include "NativeCommands.h"
@@ -136,10 +137,13 @@ bool qasmProgram(const WorkerRequest& request, const WorkerStream& stream,
 
 bool qirProgram(const WorkerRequest& request, const WorkerStream& stream,
                 WorkerResponse& response) {
-  const auto format = request.format;
-  const bool binary = format == QDMI_PROGRAM_FORMAT_QIRBASEMODULE ||
-                      format == QDMI_PROGRAM_FORMAT_QIRADAPTIVEMODULE;
-  if (binary !=
+  if (std::ranges::find(qdmi::dd::PROGRAM_FORMATS, request.format) ==
+      qdmi::dd::PROGRAM_FORMATS.end()) {
+    qdmi::diagnostics::error("Unsupported worker program format");
+    return false;
+  }
+  const auto format = static_cast<QDMI_Program_Format>(request.format);
+  if (qdmi::isBinaryProgramFormat(format) !=
       (llvm::identify_magic(request.program) == llvm::file_magic::bitcode)) {
     qdmi::diagnostics::error(
         "QIR encoding does not match the submitted program format");

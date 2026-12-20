@@ -251,22 +251,6 @@ customProperty(const CustomProperty property, const Property first) {
 }
 } // namespace detail
 
-/// Returns whether a program format carries a binary payload.
-///
-/// `QDMI_PROGRAM_FORMAT_QIRBASEMODULE`,
-/// `QDMI_PROGRAM_FORMAT_QIRADAPTIVEMODULE`, and `QDMI_PROGRAM_FORMAT_QPY` hold
-/// bitcode or another serialized object. Such a payload can contain a null byte
-/// and is not text, so it must be submitted as exact bytes. The string overload
-/// of `Device::submitJob` rejects these formats.
-/// @param format The program format to classify.
-/// @return True if the format requires exact-byte submission.
-[[nodiscard]] constexpr bool
-isBinaryProgramFormat(const QDMI_Program_Format format) noexcept {
-  return format == QDMI_PROGRAM_FORMAT_QIRBASEMODULE ||
-         format == QDMI_PROGRAM_FORMAT_QIRADAPTIVEMODULE ||
-         format == QDMI_PROGRAM_FORMAT_QPY;
-}
-
 namespace detail {
 /// Borrow the exact bytes of an owned payload, including the text terminator.
 [[nodiscard]] inline llvm::Expected<std::span<const std::byte>>

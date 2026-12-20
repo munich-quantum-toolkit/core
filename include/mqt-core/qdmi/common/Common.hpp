@@ -38,6 +38,22 @@
 #include <variant>
 
 namespace qdmi {
+/// Returns whether a program format carries a binary payload.
+///
+/// `QDMI_PROGRAM_FORMAT_QIRBASEMODULE`,
+/// `QDMI_PROGRAM_FORMAT_QIRADAPTIVEMODULE`, and `QDMI_PROGRAM_FORMAT_QPY` hold
+/// bitcode or another serialized object. Such a payload can contain a null byte
+/// and is not text, so it must be submitted as exact bytes. The string overload
+/// of `Device::submitJob` rejects these formats.
+/// @param format The program format to classify.
+/// @return True if the format requires exact-byte submission.
+[[nodiscard]] constexpr bool
+isBinaryProgramFormat(const QDMI_Program_Format format) noexcept {
+  return format == QDMI_PROGRAM_FORMAT_QIRBASEMODULE ||
+         format == QDMI_PROGRAM_FORMAT_QIRADAPTIVEMODULE ||
+         format == QDMI_PROGRAM_FORMAT_QPY;
+}
+
 /// Custom scalars use their native C++ representation.
 ///
 /// Byte spans borrow an exact, nonempty payload until the preparation or

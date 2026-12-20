@@ -10,12 +10,23 @@
 
 #pragma once
 
+#include "qdmi/constants.h"
+
 #include <algorithm>
 #include <array>
 #include <cstddef>
 #include <string_view>
 
 namespace qdmi::dd {
+inline constexpr std::array PROGRAM_FORMATS = {
+    QDMI_PROGRAM_FORMAT_QASM2,
+    QDMI_PROGRAM_FORMAT_QASM3,
+    QDMI_PROGRAM_FORMAT_QIRBASESTRING,
+    QDMI_PROGRAM_FORMAT_QIRBASEMODULE,
+    QDMI_PROGRAM_FORMAT_QIRADAPTIVESTRING,
+    QDMI_PROGRAM_FORMAT_QIRADAPTIVEMODULE,
+};
+
 struct OperationInfo {
   const char* name{};
   std::size_t numSites{};
