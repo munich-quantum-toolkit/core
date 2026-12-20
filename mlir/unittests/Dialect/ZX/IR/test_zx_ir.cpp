@@ -53,7 +53,7 @@ TEST(ZXIR, GraphConnectivitySurvivesRoundTripAndGenericCleanup) {
       zx.edge %a - H - %b
       zx.edge %b - %out
       %out = zx.output 0
-      %isolated = zx.z("pi" + "true" - 9223372036854775808*"mqt:1"/2) rad -0.5
+      %isolated = zx.z("pi" + "true" - 9223372036854775808*"mqt:1"/2) half_rad -1.0
     }
   )mlir";
   auto moduleOp = parseSourceString<ModuleOp>(source, &context);
@@ -106,7 +106,7 @@ TEST(ZXIR, RejectsInvalidGraphContracts) {
   reject("zx.diagram { %s = zx.z(a/4) }", "not representable");
   reject("zx.diagram { %s = zx.z(pi/16) }", "not representable");
   reject("zx.diagram phase(1152921504606846976*pi) {}", "not representable");
-  reject("zx.diagram { %s = zx.z rad 0.0 }", "finite and nonzero");
+  reject("zx.diagram { %s = zx.z half_rad 0.0 }", "finite and nonzero");
   reject("zx.diagram half_rad 0x7FF0000000000000 {}", "finite and nonzero");
   reject("zx.diagram half_rad 0 : i2176 {}", "nonzero");
   reject(R"mlir(zx.diagram params ["a"] {
