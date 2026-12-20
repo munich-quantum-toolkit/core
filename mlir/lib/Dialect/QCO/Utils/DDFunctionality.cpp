@@ -1839,6 +1839,54 @@ static LogicalResult applyOp(Operation& op, WalkState& walk, StateDD& state) {
           [](auto) { return success(); })
       .Case(
           [](arith::ConstantOp constant) { return validateConstant(constant); })
+      .Case([&](cbit::StoreOp store) {
+        return storeRegister(store, *walk.classical);
+      })
+      // Handle qco.call before the unitary interface it implements.
+      .template Case<func::CallOp, CallOp>([&](auto call) -> LogicalResult {
+        auto callee = walk.symbols.lookupNearestSymbolFrom<func::FuncOp>(
+            call, call.getCalleeAttr());
+        if (!callee) {
+          return call.emitError() << "call callee '" << call.getCallee()
+                                  << "' could not be resolved";
+        }
+        if (callee.isDeclaration()) {
+          return call.emitError() << "call callee must have a body";
+        }
+        Operation* calleeOp = callee.getOperation();
+        if (walk.visitor != nullptr &&
+            walk.activeCalls.size() >= walk.visitor->options.maxCallDepth) {
+          walk.visitor->interrupted = true;
+          return call.emitError("gate visit exceeded its call-depth limit");
+        }
+        if (!walk.activeCalls.insert(calleeOp).second) {
+          return call.emitError()
+                 << "recursive call is not supported for QCO DD "
+                    "simulation";
+        }
+        const auto guard =
+            llvm::scope_exit([&] { walk.activeCalls.erase(calleeOp); });
+
+        if (failed(bindValuePairs(call.getArgOperands(), callee.getArguments(),
+                                  walk, call))) {
+          return failure();
+        }
+
+        auto returnOp = walkFunctionBody(callee, walk, state);
+        if (failed(returnOp)) {
+          return failure();
+        }
+
+        // Map callee return operands onto call results via the return op.
+        return bindValuePairs(returnOp->getOperands(), call.getResults(), walk,
+                              call);
+      })
+      .Case([&](UnitaryOpInterface unitary) -> LogicalResult {
+        if (failed(checkDeferredMeasurementUse(unitary, walk))) {
+          return failure();
+        }
+        return applyUnitary(unitary, walk, state);
+      })
       .Case([&](tensor::InsertOp insert) {
         return applyTensorInsert(insert, *walk.classical);
       })
@@ -2086,9 +2134,6 @@ static LogicalResult applyOp(Operation& op, WalkState& walk, StateDD& state) {
       .Case([&](cbit::WriteOp write) {
         return writeRegister(write, *walk.classical);
       })
-      .Case([&](cbit::StoreOp store) {
-        return storeRegister(store, *walk.classical);
-      })
       .Case([](memref::DeallocOp) { return success(); })
       .Case([&](DelayOp delay) { return walk.qubits->remapWires(delay); })
       .Case([&](MeasureOp measureOp) -> LogicalResult {
@@ -2229,50 +2274,6 @@ static LogicalResult applyOp(Operation& op, WalkState& walk, StateDD& state) {
           carried.assign(yield.getOperands().begin(),
                          yield.getOperands().end());
         }
-      })
-      .template Case<func::CallOp, CallOp>([&](auto call) -> LogicalResult {
-        auto callee = walk.symbols.lookupNearestSymbolFrom<func::FuncOp>(
-            call, call.getCalleeAttr());
-        if (!callee) {
-          return call.emitError() << "call callee '" << call.getCallee()
-                                  << "' could not be resolved";
-        }
-        if (callee.isDeclaration()) {
-          return call.emitError() << "call callee must have a body";
-        }
-        Operation* calleeOp = callee.getOperation();
-        if (walk.visitor != nullptr &&
-            walk.activeCalls.size() >= walk.visitor->options.maxCallDepth) {
-          walk.visitor->interrupted = true;
-          return call.emitError("gate visit exceeded its call-depth limit");
-        }
-        if (!walk.activeCalls.insert(calleeOp).second) {
-          return call.emitError()
-                 << "recursive call is not supported for QCO DD "
-                    "simulation";
-        }
-        const auto guard =
-            llvm::scope_exit([&] { walk.activeCalls.erase(calleeOp); });
-
-        if (failed(bindValuePairs(call.getArgOperands(), callee.getArguments(),
-                                  walk, call))) {
-          return failure();
-        }
-
-        auto returnOp = walkFunctionBody(callee, walk, state);
-        if (failed(returnOp)) {
-          return failure();
-        }
-
-        // Map callee return operands onto call results via the return op.
-        return bindValuePairs(returnOp->getOperands(), call.getResults(), walk,
-                              call);
-      })
-      .Case([&](UnitaryOpInterface unitary) -> LogicalResult {
-        if (failed(checkDeferredMeasurementUse(unitary, walk))) {
-          return failure();
-        }
-        return applyUnitary(unitary, walk, state);
       })
       .Default([&](Operation* unsupported) -> LogicalResult {
         if (isa<ub::PoisonOp>(unsupported) && unsupported->use_empty()) {
