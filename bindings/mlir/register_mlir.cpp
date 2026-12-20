@@ -942,14 +942,15 @@ payloadForOutput(OutputFormat output) {
     targetEnvironment = unwrap(mlir::targetEnvironmentFromDevice(device));
   } else if (environmentTarget) {
     targetEnvironment = nb::cast<const mlir::TargetEnvironment&>(target);
-  } else if (!target.is_none() && nb::hasattr(target, "_environment") &&
-             nb::isinstance<mlir::TargetEnvironment>(
-                 target.attr("_environment"))) {
-    targetEnvironment =
-        nb::cast<const mlir::TargetEnvironment&>(target.attr("_environment"));
   } else if (!target.is_none() && !compilerTarget) {
-    targetEnvironment.emplace(
-        bindings::qiskit::importTargetEnvironment(target, std::nullopt, false));
+    const auto environment =
+        nb::getattr(target, "target_environment", nb::none());
+    if (nb::isinstance<mlir::TargetEnvironment>(environment)) {
+      targetEnvironment = nb::cast<const mlir::TargetEnvironment&>(environment);
+    } else {
+      targetEnvironment.emplace(bindings::qiskit::importTargetEnvironment(
+          target, std::nullopt, false));
+    }
   }
   if (targetEnvironment &&
       targetEnvironment->payloadSpecification().format().id == "qiskit") {
