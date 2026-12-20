@@ -258,17 +258,10 @@ emitCliffordSandwich(RewriterBase& rewriter, Location loc, Value wire0,
                      const CompilerTarget::SynthesisBasis& basis) {
   auto fixedBasis = basis;
   fixedBasis.entangler->angles = CompilerTarget::AngleSupport::Fixed;
-  const auto identity = Matrix2x2::identity();
   const auto axes = conjugatedPaulis(basis.entangler->gate);
   const TwoQubitNativeDecomposition before{
-      .numBasisUses = 1,
-      .singleQubitFactors =
-          {
-              frames[1].adjoint(),
-              frames[0].adjoint(),
-              identity,
-              identity,
-          },
+      .initial = {frames[0].adjoint(), frames[1].adjoint()},
+      .steps = {{}},
   };
   double phase = 0.;
   // E^dagger = D E. D is identity for CX/CZ/ECR, ZZ for iSWAP,
@@ -286,8 +279,7 @@ emitCliffordSandwich(RewriterBase& rewriter, Location loc, Value wire0,
     phase += std::numbers::pi / 2.;
   }
   const TwoQubitNativeDecomposition after{
-      .numBasisUses = 1,
-      .singleQubitFactors = {identity, identity, frames[1], frames[0]},
+      .steps = {{.after = {frames[0], frames[1]}}},
   };
   const auto first =
       emitUnitary2QWeyl(rewriter, loc, wire0, wire1, before, fixedBasis);

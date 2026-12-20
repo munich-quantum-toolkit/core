@@ -662,7 +662,7 @@ NativeCostAnalysis::cachedDecompose(
   static const std::optional<decomposition::TwoQubitNativeDecomposition>
       UNAVAILABLE;
   const auto accepted = [&](const auto& native) -> const auto& {
-    return native && improves && !improves(native->numBasisUses) ? UNAVAILABLE
+    return native && improves && !improves(native->steps.size()) ? UNAVAILABLE
                                                                  : native;
   };
   if (decompositions_.empty()) {
@@ -1266,7 +1266,7 @@ controlledFactors(IRRewriter& rewriter, UnitaryOpInterface op, Operation* inner,
     } else {
       v = decomposition::pauliFrame(getCommutingAxis(inner), from);
     }
-    return {.numBasisUses = 1, .singleQubitFactors = {v.adjoint(), id, v, id}};
+    return {.initial = {id, v.adjoint()}, .steps = {{.after = {id, v}}}};
   }
 
   // (CZ (V ⊗ V))³ is SWAP for H and -SWAP for an X or Y quarter turn.
@@ -1278,14 +1278,13 @@ controlledFactors(IRRewriter& rewriter, UnitaryOpInterface op, Operation* inner,
                  : rotateY                  ? RYOp::unitaryMatrix(angle)
                                             : RXOp::unitaryMatrix(angle);
   decomposition::TwoQubitNativeDecomposition result{
-      .numBasisUses = 3,
-      .singleQubitFactors = {v, v, v, v, v, v, id, id},
+      .initial = {v, v},
+      .steps = {{.after = {v, v}}, {.after = {v, v}}, {}},
       .globalPhase = basis.xRotationViaHadamard ? 0. : std::numbers::pi,
   };
 
   // Lowering visits consumers first. Move each constant output run
   // through the SWAP to the opposite input and combine it with V.
-  // Local factors use the order q1, q0, so output i maps to factor i.
   for (unsigned i = 0; i != 2; ++i) {
     auto wire = op.getOutputQubit(i);
     auto next = uniqueUnitaryUser(wire);
@@ -1298,7 +1297,7 @@ controlledFactors(IRRewriter& rewriter, UnitaryOpInterface op, Operation* inner,
       rewriter.replaceOp(next, wire);
       next = uniqueUnitaryUser(wire);
     }
-    result.singleQubitFactors[i] = v * local;
+    (i == 0 ? result.initial.q1 : result.initial.q0) = v * local;
   }
   return result;
 }
@@ -1459,7 +1458,7 @@ lowerNative(UnitaryOpInterface op, const CompilerTarget& target,
         rewriter.replaceOp(operation, emitFactors(rewriter, op, native, *basis,
                                                   reverse, &emit->phases,
                                                   emit->constant(op.getLoc())));
-        return native.numBasisUses;
+        return native.steps.size();
       };
   if (const auto fixed = getWeylVertex(operation, inner)) {
     const auto choice = selectWeyl(target, sites, WEYL_VERTICES[*fixed]);
@@ -1618,7 +1617,7 @@ static bool fuseTwoQubitGateRun(IRRewriter& rewriter, UnitaryOpInterface head,
         analysis.decompose(run.composed, *basis.entangler, improves);
     native = cached ? &*cached : nullptr;
   }
-  if (native == nullptr || !improves(native->numBasisUses)) {
+  if (native == nullptr || !improves(native->steps.size())) {
     return false;
   }
 
@@ -2212,7 +2211,8 @@ static void pairBlocks(ModuleOp moduleOp, const CompilerTarget& target,
     if (!choice) {
       return;
     }
-    savings += static_cast<int64_t>(count) - choice->native->numBasisUses;
+    savings += static_cast<int64_t>(count) -
+               static_cast<int64_t>(choice->native->steps.size());
     replacements.emplace_back(index, choice->selection, *choice->native);
   }
   if (savings <= 0) {

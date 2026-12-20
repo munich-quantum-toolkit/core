@@ -26,8 +26,8 @@
 #include <array>
 #include <cmath>
 #include <complex>
-#include <cstddef>
 #include <cstdint>
+#include <numbers>
 #include <optional>
 
 namespace mlir {
@@ -160,36 +160,24 @@ private:
   Matrix2x2 k2r_;
 };
 
-/// Native two-qubit synthesis result.
-///
-/// Emission order: for each `i`, apply `singleQubitFactors[2*i+1]` on q0 and
-/// `singleQubitFactors[2*i]` on q1, then the basis gate (except after the last
-/// pair). Factor count is `2 * (numBasisUses + 1)` (at most @ref
-/// kMaxSingleQubitBasisFactors).
-inline constexpr std::size_t kMaxSingleQubitBasisFactors = 8;
-
-[[nodiscard]] constexpr std::size_t
-singleQubitFactorCount(const std::uint8_t numBasisUses) {
-  return 2u * (static_cast<std::size_t>(numBasisUses) + 1u);
-}
-
+/// Apply the initial pair of local gates, then one entangler and its
+/// following local gates per step. The first wire is the left Kronecker factor.
 struct TwoQubitNativeDecomposition {
-  std::uint8_t numBasisUses = 0;
-  SmallVector<Matrix2x2> singleQubitFactors;
-  double globalPhase = 0.0;
-  /// Per-use rotation angles; empty means the fixed synthesis gate.
-  SmallVector<double, 3> entanglerParameters;
-};
+  struct Local {
+    Matrix2x2 q0 = Matrix2x2::identity();
+    Matrix2x2 q1 = Matrix2x2::identity();
+  };
 
-/// Reconstructs the target unitary from a native basis decomposition.
-///
-/// Applies `singleQubitFactors` and `numBasisUses` copies of @p basisGate in
-/// the emission order documented on @ref TwoQubitNativeDecomposition, then the
-/// global phase. For a parameterized decomposition, @p basisGate must be the
-/// corresponding Pauli rotation at pi/2; each use takes its stored angle.
-[[nodiscard]] Matrix4x4
-unitaryMatrix(const TwoQubitNativeDecomposition& decomposition,
-              const Matrix4x4& basisGate);
+  struct Step {
+    Local after{};
+    /// Pauli rotation angle, ignored by non-rotation gates.
+    double angle = std::numbers::pi / 2.;
+  };
+
+  Local initial{};
+  SmallVector<Step, 0> steps;
+  double globalPhase = 0.;
+};
 
 /// Decomposer for a fixed two-qubit basis gate (e.g. CX/CZ).
 ///
@@ -236,8 +224,7 @@ private:
   ///
   /// Populated once in @ref create from the Weyl decomposition of the basis
   /// gate. Members are combined with target Weyl factors (`K1l`, `K1r`, `K2l`,
-  /// `K2r`) and parameterized `RZ` rotations in @ref decomp2Supercontrolled and
-  /// @ref decomp3Supercontrolled.
+  /// `K2r`) and parameterized `RZ` rotations in @ref twoQubitDecompose.
   ///
   /// Naming: suffix `l` / `r` is the q0 / q1 factor in `kron(q0_factor,
   /// q1_factor)`. Pairs `*la` / `*ra` and `*lb` / `*rb` sandwich an `RZ` on
@@ -248,13 +235,9 @@ private:
   /// two-basis-only substitutes for the inner `u0*` and the `u2*a` halves of
   /// layer 1. `u3*`, `u2l*b`, and `u2r*b` are reused in both decomp paths.
   ///
-  /// Emission order matches @ref TwoQubitNativeDecomposition: layer `i` applies
-  /// `kron(factors[2*i+1], factors[2*i])`, then the basis gate `E` (except
-  /// after the last layer). `E` is the fixed basis entangler (e.g. CX).
-  ///
   // clang-format off
   /// @verbatim
-  /// Two basis gates (numBasisUses = 2); left = outer, right = inner:
+  /// Two basis gates (left = outer, right = inner):
   ///
   ///          +---------+         +-------------------+         +---------+
   ///     q_0: | u3l.K2l |----+----| q1la.RZ(-2a).u2lb |----+----| K1l.q0l |
@@ -264,7 +247,7 @@ private:
   ///     q_1: | u3r.K2r |----+----| q1ra.RZ(2b).u2rb  |----+----| K1r.q0r |
   ///          +---------+         +-------------------+         +---------+
   ///
-  /// Three basis gates (numBasisUses = 3):
+  /// Three basis gates:
   ///
   ///          +---------+         +-------------------+         +-------------------+         +---------+
   ///     q_0: | u3l.K2l |----+----| u2la.RZ(-2a).u2lb |----+----|        u1l        |----+----| K1l.u0l |
@@ -294,15 +277,6 @@ private:
     Matrix2x2 q1la; ///< q0 factor before `RZ(-2a)` (2-basis layer 1).
     Matrix2x2 q1ra; ///< q1 factor before `RZ(2b)` (2-basis layer 1).
   };
-
-  static void decomp0(SmallVectorImpl<Matrix2x2>& out,
-                      const TwoQubitWeylDecomposition& target);
-  void decomp1(SmallVectorImpl<Matrix2x2>& out,
-               const TwoQubitWeylDecomposition& target) const;
-  void decomp2Supercontrolled(SmallVectorImpl<Matrix2x2>& out,
-                              const TwoQubitWeylDecomposition& target) const;
-  void decomp3Supercontrolled(SmallVectorImpl<Matrix2x2>& out,
-                              const TwoQubitWeylDecomposition& target) const;
 
   TwoQubitBasisDecomposer() = default;
 

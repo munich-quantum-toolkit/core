@@ -20,7 +20,6 @@
 #include "mlir/Support/LLVM.h"
 
 #include "llvm/ADT/SmallVector.h"
-#include "llvm/Support/ErrorHandling.h"
 
 #include <array>
 #include <cmath>
@@ -28,7 +27,6 @@
 #include <cstdint>
 #include <numbers>
 #include <optional>
-#include <utility>
 
 namespace mlir::qco::decomposition {
 
@@ -149,76 +147,42 @@ uint8_t TwoQubitBasisDecomposer::numBasisGates(
 TwoQubitNativeDecomposition TwoQubitBasisDecomposer::twoQubitDecompose(
     const TwoQubitWeylDecomposition& target) const {
   const auto count = numBasisGates(target.coordinates());
-  SmallVector<Matrix2x2> factors;
-  factors.reserve(singleQubitFactorCount(count));
-  switch (count) {
-  case 0:
-    decomp0(factors, target);
-    break;
-  case 1:
-    decomp1(factors, target);
-    break;
-  case 2:
-    decomp2Supercontrolled(factors, target);
-    break;
-  case 3:
-    decomp3Supercontrolled(factors, target);
-    break;
-  default:
-    llvm_unreachable("unexpected number of basis gates");
+  TwoQubitNativeDecomposition result;
+  result.globalPhase = mqt::normalizeAngle(target.globalPhase() -
+                                           count * basisWeyl.globalPhase() +
+                                           (count == 2 ? BASIS_PI : 0.));
+  if (count == 0) {
+    result.initial = {target.k1l() * target.k2l(), target.k1r() * target.k2r()};
+  } else if (count == 1) {
+    result.initial = {
+        basisWeyl.k2l().adjoint() * target.k2l(),
+        basisWeyl.k2r().adjoint() * target.k2r(),
+    };
+    result.steps.emplace_back().after = {
+        target.k1l() * basisWeyl.k1l().adjoint(),
+        target.k1r() * basisWeyl.k1r().adjoint(),
+    };
+  } else {
+    result.initial = {smb.u3l * target.k2l(), smb.u3r * target.k2r()};
+    result.steps.reserve(count);
+    const auto& left = count == 2 ? smb.q1la : smb.u2la;
+    const auto& right = count == 2 ? smb.q1ra : smb.u2ra;
+    result.steps.emplace_back().after = {
+        left * RZOp::unitaryMatrix(-2. * target.a()) * smb.u2lb,
+        right * RZOp::unitaryMatrix(2. * target.b()) * smb.u2rb,
+    };
+    if (count == 3) {
+      result.steps.emplace_back().after = {
+          smb.u1l,
+          smb.u1ra * RZOp::unitaryMatrix(-2. * target.c()) * smb.u1rb,
+      };
+    }
+    result.steps.emplace_back().after = {
+        target.k1l() * (count == 2 ? smb.q0l : smb.u0l),
+        target.k1r() * (count == 2 ? smb.q0r : smb.u0r),
+    };
   }
-
-  double globalPhase = target.globalPhase();
-  globalPhase -= count * basisWeyl.globalPhase();
-  if (count == 2) {
-    globalPhase += BASIS_PI;
-  }
-  globalPhase = mqt::normalizeAngle(globalPhase);
-
-  return TwoQubitNativeDecomposition{
-      .numBasisUses = count,
-      .singleQubitFactors = std::move(factors),
-      .globalPhase = globalPhase,
-  };
-}
-
-void TwoQubitBasisDecomposer::decomp0(SmallVectorImpl<Matrix2x2>& out,
-                                      const TwoQubitWeylDecomposition& target) {
-  out.emplace_back(target.k1r() * target.k2r());
-  out.emplace_back(target.k1l() * target.k2l());
-}
-
-void TwoQubitBasisDecomposer::decomp1(
-    SmallVectorImpl<Matrix2x2>& out,
-    const TwoQubitWeylDecomposition& target) const {
-  out.emplace_back(basisWeyl.k2r().adjoint() * target.k2r());
-  out.emplace_back(basisWeyl.k2l().adjoint() * target.k2l());
-  out.emplace_back(target.k1r() * basisWeyl.k1r().adjoint());
-  out.emplace_back(target.k1l() * basisWeyl.k1l().adjoint());
-}
-
-void TwoQubitBasisDecomposer::decomp2Supercontrolled(
-    SmallVectorImpl<Matrix2x2>& out,
-    const TwoQubitWeylDecomposition& target) const {
-  out.emplace_back(smb.u3r * target.k2r());
-  out.emplace_back(smb.u3l * target.k2l());
-  out.emplace_back(smb.q1ra * RZOp::unitaryMatrix(2. * target.b()) * smb.u2rb);
-  out.emplace_back(smb.q1la * RZOp::unitaryMatrix(-2. * target.a()) * smb.u2lb);
-  out.emplace_back(target.k1r() * smb.q0r);
-  out.emplace_back(target.k1l() * smb.q0l);
-}
-
-void TwoQubitBasisDecomposer::decomp3Supercontrolled(
-    SmallVectorImpl<Matrix2x2>& out,
-    const TwoQubitWeylDecomposition& target) const {
-  out.emplace_back(smb.u3r * target.k2r());
-  out.emplace_back(smb.u3l * target.k2l());
-  out.emplace_back(smb.u2ra * RZOp::unitaryMatrix(2. * target.b()) * smb.u2rb);
-  out.emplace_back(smb.u2la * RZOp::unitaryMatrix(-2. * target.a()) * smb.u2lb);
-  out.emplace_back(smb.u1ra * RZOp::unitaryMatrix(-2. * target.c()) * smb.u1rb);
-  out.emplace_back(smb.u1l);
-  out.emplace_back(target.k1r() * smb.u0r);
-  out.emplace_back(target.k1l() * smb.u0l);
+  return result;
 }
 
 SmallVector<Value, 2> TwoQubitBasisDecomposer::emitCartan(
@@ -229,39 +193,27 @@ SmallVector<Value, 2> TwoQubitBasisDecomposer::emitCartan(
   // angles. The second rotation enters this decomposition negated.
   const auto turn = RZOp::unitaryMatrix(BASIS_PI / 2.);
   // Split the same three-gate template at its parameterized RZ factors.
-  const std::array<TwoQubitNativeDecomposition, 3> stages{
-      {
+  using Local = TwoQubitNativeDecomposition::Local;
+  const auto stage = [](const Local& initial, const Local& after) {
+    return TwoQubitNativeDecomposition{
+        .initial = initial,
+        .steps = {{.after = after}},
+    };
+  };
+  const std::array stages{
+      stage(
           {
-              .numBasisUses = 1,
-              .singleQubitFactors =
-                  {
-                      smb.u3r * frames[swapped ? 0 : 1].adjoint(),
-                      smb.u3l * frames[swapped ? 1 : 0].adjoint(),
-                      swapped ? turn.adjoint() * smb.u2rb : smb.u2rb,
-                      swapped ? turn * smb.u2lb : smb.u2lb,
-                  },
+              smb.u3l * frames[swapped ? 1 : 0].adjoint(),
+              smb.u3r * frames[swapped ? 0 : 1].adjoint(),
           },
           {
-              .numBasisUses = 1,
-              .singleQubitFactors =
-                  {
-                      smb.u2ra,
-                      smb.u2la,
-                      swapped ? turn * smb.u1rb : smb.u1rb,
-                      smb.u1l,
-                  },
-          },
-          {
-              .numBasisUses = 1,
-              .singleQubitFactors =
-                  {
-                      smb.u1ra,
-                      Matrix2x2::identity(),
-                      frames[1] * smb.u0r,
-                      frames[0] * smb.u0l,
-                  },
-          },
-      },
+              swapped ? turn * smb.u2lb : smb.u2lb,
+              swapped ? turn.adjoint() * smb.u2rb : smb.u2rb,
+          }),
+      stage({smb.u2la, smb.u2ra},
+            {smb.u1l, swapped ? turn * smb.u1rb : smb.u1rb}),
+      stage({Matrix2x2::identity(), smb.u1ra},
+            {frames[0] * smb.u0l, frames[1] * smb.u0r}),
   };
   double phase =
       (swapped ? BASIS_PI_OVER_4 : 0.) - 3. * basisWeyl.globalPhase();
