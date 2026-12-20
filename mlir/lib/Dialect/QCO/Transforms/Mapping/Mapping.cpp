@@ -2116,6 +2116,8 @@ private:
     // Avoid embedding a layout in the vector object.
     SmallVector<Trial, 0> trials;
     trials.reserve(ntrials);
+    size_t randomBegin = 0;
+    size_t randomEnd = 0;
 
     {
       // The reserved trial slots keep these borrowed permutations stable.
@@ -2132,19 +2134,21 @@ private:
       if (trials.size() < ntrials) {
         const size_t firstRandom = trials.size() + 1;
         addStart({Layout<QubitIndex>::identity(env.target.numSites())});
-        const auto randomBegin = trials.size();
+        randomBegin = trials.size();
         auto rng = makeMt19937(env.seed);
         for (size_t i = firstRandom; i < ntrials; ++i) {
           auto random =
               Layout<QubitIndex>::random(env.target.numSites(), rng());
           addStart({std::move(random)});
         }
-        if (alternative && trials.size() > randomBegin &&
+        randomEnd = trials.size();
+        if (alternative && randomEnd > randomBegin &&
             !starts.contains(alternative->layout.getProgramToHardware())) {
           // Replace the last distinct random start, preserving the trial budget
           // and the precedence of the other layouts on ties.
           starts.clear();
           trials.back() = std::move(*alternative);
+          --randomEnd;
         }
       }
     }
@@ -2168,9 +2172,10 @@ private:
 
     std::mutex trialsMutex;
     const Trial* bestCompleted = nullptr;
-    DenseMap<SmallVector<QubitIndex>, const Trial*> ends, roots;
+    // A common layout implies the same suffix only within one strategy.
+    std::array<DenseMap<SmallVector<QubitIndex>, const Trial*>, 2> ends, roots;
     const auto refine = [&, this](Trial& t, Focus focus, size_t rounds,
-                                  bool extended = false) {
+                                  bool extended = false, bool sampled = false) {
       Route path;
       Arena arena(env.target.numSites(), searchMemoryLimit, path);
       RoutingState state({}, t.layout, env);
@@ -2178,10 +2183,9 @@ private:
       state.extended = extended;
       const bool share =
           focus == Focus::Pair && !extended && rounds != 0 && trials.size() > 1;
-      // Use cheaper traversals to refine competing starts. The alternative
-      // strategies still explore detours from the best layouts.
-      state.shortest = share && env.nativeCosts && !env.plan.hasControlFlow() &&
-                       nlookahead != 0;
+      // Preserve the full search for graph-based and identity layouts.
+      state.shortest = share && sampled && env.nativeCosts &&
+                       !env.plan.hasControlFlow() && nlookahead != 0;
       SmallVector<QubitIndex> previousEnd;
       for (size_t i = 0;; ++i) {
         const auto start = state.layout;
@@ -2246,17 +2250,19 @@ private:
           }
           return false;
         };
-        if (covered(ends)) {
+        if (covered(ends[state.shortest])) {
           break;
         }
         route<WireDirection::Backward>(env.plan, state, arena, env);
-        if (state.layout == start || covered(roots)) {
+        if (state.layout == start || covered(roots[state.shortest])) {
           break;
         }
       }
     };
-    parallelForEach(&getContext(), trials, [&](Trial& t) {
-      refine(t, Focus::Pair, niterations);
+    parallelFor(&getContext(), 0, trials.size(), [&](size_t i) {
+      auto& t = trials[i];
+      refine(t, Focus::Pair, niterations, /*extended=*/false,
+             /*sampled=*/i >= randomBegin && i < randomEnd);
       std::scoped_lock lock(trialsMutex);
       if (!bestCompleted || t.score < bestCompleted->score) {
         bestCompleted = &t;

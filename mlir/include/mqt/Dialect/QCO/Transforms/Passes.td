@@ -540,13 +540,14 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     nonuniform SWAP costs retain distance costs for all searches.
     This is heuristic search, not a guarantee of optimal native cost.
 
-    When refining several starting layouts on a straight-line circuit with
+    When refining random starting layouts on a straight-line circuit with
     native costs and lookahead, the mapper can choose a shortest route
     directly for pairs more than two hops apart. Each move must save a hop.
     The mapper breaks ties by the weighted distances in the remaining
     window and the first move's fusion cost. This requires a budget for a
-    shortest route and a decay factor between zero and one. The alternative
-    strategies retain A* and can choose longer routes.
+    shortest route and a decay factor between zero and one. The identity
+    layout, graph-based layouts and later refinements retain A* and can
+    choose longer routes.
 
     Routing uses undirected target connectivity. Target-native synthesis realizes operations and inserted SWAPs in a supported operand direction.
 
@@ -628,7 +629,8 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     flow is `scf.for`, a forward traversal suffices. Each loop restores its
     incoming layout.
     After either traversal a trial can stop if an earlier trial reached
-    the same layout in the same direction in its first round. Both would
+    the same layout in the same direction with the same routing strategy
+    in its first round. Both would
     refine the same layout, and the earlier trial wins ties. With zero
     rounds the starting layouts are compared directly.
 
