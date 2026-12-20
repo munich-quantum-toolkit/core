@@ -2348,9 +2348,10 @@ prepare(func::FuncOp func, dd::Package* dd,
           applyArgumentBindings(func, argumentBindings, prepared.classical))) {
     return failure();
   }
-  const auto recordOrigin = [visit](Value source, size_t element = 0) {
+  SmallVector<DDWireRoot> roots;
+  const auto recordOrigin = [&](Value source, size_t element = 0) {
     if (visit != nullptr) {
-      visit->roots.push_back({source, element});
+      roots.push_back({source, element});
     }
   };
   const auto widthError = [&] {
@@ -2362,7 +2363,7 @@ prepare(func::FuncOp func, dd::Package* dd,
   QubitMap& qubits = prepared.qubits;
   for (StaticOp staticOp : func.getBody().front().getOps<StaticOp>()) {
     const auto index = visit != nullptr
-                           ? visit->roots.size()
+                           ? roots.size()
                            : static_cast<size_t>(staticOp.getIndex());
     if (index >= maxQubits) {
       if (visit != nullptr) {
@@ -2450,6 +2451,9 @@ prepare(func::FuncOp func, dd::Package* dd,
       }
     }
   }
+  if (visit != nullptr && failed(visit->initialize(roots))) {
+    return failure();
+  }
   if (dd != nullptr && dd->qubits() < qubits.numQubits) {
     if (auto error = dd->resize(qubits.numQubits)) {
       return func.emitError(llvm::toString(std::move(error)));
@@ -2519,10 +2523,6 @@ static FailureOr<dd::MatrixDD> walkUnitary(func::FuncOp func, dd::Package* dd,
   auto prepared =
       prepare(func, dd, bindings, options.maxQubits, bindAllocations, visit);
   if (failed(prepared)) {
-    return failure();
-  }
-  if (visit != nullptr && visit->initialize &&
-      failed(visit->initialize(visit->roots))) {
     return failure();
   }
   SymbolTableCollection symbols;
@@ -2595,22 +2595,6 @@ LogicalResult GateWalk::run(func::FuncOp func,
       func, nullptr, bindings,
       {.maxWhileIterations = options.maxSteps, .maxQubits = options.maxQubits},
       this);
-}
-
-FailureOr<std::vector<DDWireRoot>>
-visitDDGates(func::FuncOp func, function_ref<LogicalResult(DDGate)> visit,
-             const DDArgumentBindings& bindings,
-             const DDVisitOptions& options) {
-  GateWalk visitor{visit, options, nullptr, {}};
-  if (failed(visitor.run(func, bindings))) {
-    return failure();
-  }
-  return std::move(visitor.roots);
-}
-
-FailureOr<DDWireLayout> resolveDDWireLayout(func::FuncOp func,
-                                            ArrayRef<DDWireRoot> roots) {
-  return resolveDDWireLayout(func, roots, false);
 }
 
 FailureOr<DDWireLayout> resolveDDWireLayout(func::FuncOp func,
