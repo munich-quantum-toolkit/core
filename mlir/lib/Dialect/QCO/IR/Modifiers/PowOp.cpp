@@ -32,8 +32,8 @@
 #include "llvm/ADT/SmallVector.h"
 
 #include <cmath>
-#include <cstddef>
 #include <optional>
+#include <utility>
 #include <variant>
 
 using namespace mlir;
@@ -112,41 +112,7 @@ std::optional<DynamicMatrix> PowOp::getUnitaryMatrix(double p) {
   }
 
   auto matrix = composeBodyMatrix(*getBody(), getNumTargets());
-  if (!matrix || p == 1.) {
-    return matrix;
-  }
-  if (p == 0.) {
-    return DynamicMatrix::identity(matrix->cols());
-  }
-  if (p == -1.) {
-    return matrix->adjoint();
-  }
-  if (p == 2.) {
-    return *matrix * *matrix;
-  }
-
-  auto eigen = matrix->eigenDecomposition();
-  if (!eigen) {
-    return std::nullopt;
-  }
-  auto& v = eigen->eigenvectors;
-  const auto adjoint = v.adjoint();
-  const auto dim = v.cols();
-  // Degenerate eigenspaces can yield non-orthonormal eigenvectors.
-  constexpr double eigenSolverTol = 1e-10;
-  if (!(v * adjoint).isApprox(DynamicMatrix::identity(dim), eigenSolverTol)) {
-    return std::nullopt;
-  }
-
-  // U^p = V D^p V†. Scale the columns of V in place instead of building D^p.
-  for (std::int64_t col = 0; col < dim; ++col) {
-    const auto factor =
-        std::pow(eigen->eigenvalues[static_cast<size_t>(col)], p);
-    for (std::int64_t row = 0; row < dim; ++row) {
-      v(row, col) *= factor;
-    }
-  }
-  return v * adjoint;
+  return matrix ? powerUnitary(std::move(*matrix), p) : std::nullopt;
 }
 
 void PowOp::getCanonicalizationPatterns(RewritePatternSet& results,
