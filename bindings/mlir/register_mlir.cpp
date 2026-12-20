@@ -1479,44 +1479,35 @@ these hardware facts with the format and program features accepted for execution
   nb::implicitly_convertible<std::vector<mlir::CompilerTarget::SiteId>,
                              mlir::CompilerTarget::SiteTuple>();
 
-  nb::enum_<mlir::CompilerTarget::OperationCapability::Arity::Kind>(
-      compilerTarget, "OperationArityKind",
-      "How an operation capability accepts qubit widths.")
-      .value("FIXED",
-             mlir::CompilerTarget::OperationCapability::Arity::Kind::Fixed)
-      .value("VARIADIC",
-             mlir::CompilerTarget::OperationCapability::Arity::Kind::Variadic);
+  using Capability = mlir::CompilerTarget::OperationCapability;
+  using Arity = Capability::Arity;
+  nb::enum_<Arity::Kind>(compilerTarget, "OperationArityKind",
+                         "How an operation capability accepts qubit widths.")
+      .value("FIXED", Arity::Kind::Fixed)
+      .value("VARIADIC", Arity::Kind::Variadic);
 
-  auto operationArity =
-      nb::class_<mlir::CompilerTarget::OperationCapability::Arity>(
-          compilerTarget, "OperationArity", "Accepted operation qubit widths.");
+  auto operationArity = nb::class_<Arity>(compilerTarget, "OperationArity",
+                                          "Accepted operation qubit widths.");
   operationArity
-      .def_static("fixed",
-                  &mlir::CompilerTarget::OperationCapability::Arity::fixed,
-                  "value"_a, "Create an exact operation arity.")
-      .def_static("variadic",
-                  &mlir::CompilerTarget::OperationCapability::Arity::variadic,
-                  "minimum"_a,
+      .def_static("fixed", &Arity::fixed, "value"_a,
+                  "Create an exact operation arity.")
+      .def_static("variadic", &Arity::variadic, "minimum"_a,
                   "Create an operation arity with an inclusive minimum.")
-      .def_prop_ro("kind",
-                   &mlir::CompilerTarget::OperationCapability::Arity::kind,
-                   "The arity kind.")
-      .def_prop_ro("value",
-                   &mlir::CompilerTarget::OperationCapability::Arity::value,
+      .def_prop_ro("kind", &Arity::kind, "The arity kind.")
+      .def_prop_ro("value", &Arity::value,
                    "The exact arity or inclusive variadic minimum.")
-      .def("accepts",
-           &mlir::CompilerTarget::OperationCapability::Arity::accepts,
-           "width"_a, "Whether this arity accepts a concrete width.");
+      .def("accepts", &Arity::accepts, "width"_a,
+           "Whether this arity accepts a concrete width.");
 
-  auto targetOperation = nb::class_<mlir::CompilerTarget::OperationCapability>(
+  auto targetOperation = nb::class_<Capability>(
       compilerTarget, "OperationCapability", nb::pooled(),
       "A target operation capability, calibration, and ordered "
       "applicability.");
   targetOperation
       .def(
           "__init__",
-          [](mlir::CompilerTarget::OperationCapability& self, std::string name,
-             const mlir::CompilerTarget::OperationCapability::Arity arity,
+          [](Capability& self, std::string name,
+             const std::variant<size_t, Arity>& arity,
              const size_t numParameters,
              std::optional<std::vector<mlir::CompilerTarget::SiteTuple>>
                  siteTuples,
@@ -1524,13 +1515,15 @@ these hardware facts with the format and program features accepted for execution
              const std::optional<double> fidelity,
              std::vector<std::optional<double>> fixedParameters,
              std::optional<std::string> canonicalName,
-             std::vector<std::optional<
-                 mlir::CompilerTarget::OperationCapability::ParameterBounds>>
+             std::vector<std::optional<Capability::ParameterBounds>>
                  parameterBounds) {
+            const auto* width = std::get_if<size_t>(&arity);
             constructFromExpected(
                 self,
-                mlir::CompilerTarget::OperationCapability::create(
-                    std::move(name), arity, numParameters,
+                Capability::create(
+                    std::move(name),
+                    width ? Arity::fixed(*width) : std::get<Arity>(arity),
+                    numParameters,
                     std::move(siteTuples)
                         .value_or(
                             std::vector<mlir::CompilerTarget::SiteTuple>{}),
@@ -1541,80 +1534,47 @@ these hardware facts with the format and program features accepted for execution
           "duration"_a = nb::none(), "fidelity"_a = nb::none(), nb::kw_only(),
           "fixed_parameters"_a = std::vector<std::optional<double>>{},
           "canonical_name"_a = nb::none(),
-          "parameter_bounds"_a = std::vector<std::optional<
-              mlir::CompilerTarget::OperationCapability::ParameterBounds>>{})
-      .def(
-          "__init__",
-          [](mlir::CompilerTarget::OperationCapability& self, std::string name,
-             const size_t arity, const size_t numParameters,
-             std::optional<std::vector<mlir::CompilerTarget::SiteTuple>>
-                 siteTuples,
-             const std::optional<uint64_t> duration,
-             const std::optional<double> fidelity,
-             std::vector<std::optional<double>> fixedParameters,
-             std::optional<std::string> canonicalName,
-             std::vector<std::optional<
-                 mlir::CompilerTarget::OperationCapability::ParameterBounds>>
-                 parameterBounds) {
-            constructFromExpected(
-                self,
-                mlir::CompilerTarget::OperationCapability::create(
-                    std::move(name), arity, numParameters,
-                    std::move(siteTuples)
-                        .value_or(
-                            std::vector<mlir::CompilerTarget::SiteTuple>{}),
-                    duration, fidelity, std::move(fixedParameters),
-                    std::move(canonicalName), std::move(parameterBounds)));
-          },
-          "name"_a, "arity"_a, "num_parameters"_a, "site_tuples"_a = nb::none(),
-          "duration"_a = nb::none(), "fidelity"_a = nb::none(), nb::kw_only(),
-          "fixed_parameters"_a = std::vector<std::optional<double>>{},
-          "canonical_name"_a = nb::none(),
-          "parameter_bounds"_a = std::vector<std::optional<
-              mlir::CompilerTarget::OperationCapability::ParameterBounds>>{})
+          "parameter_bounds"_a =
+              std::vector<std::optional<Capability::ParameterBounds>>{})
       .def_prop_ro(
           "name",
-          [](const mlir::CompilerTarget::OperationCapability& operation) {
+          [](const Capability& operation) {
             return std::string_view(operation.name());
           },
           "The exact reported operation name.")
       .def_prop_ro(
           "canonical_name",
-          [](const mlir::CompilerTarget::OperationCapability& operation) {
+          [](const Capability& operation) {
             return std::string_view(operation.canonicalName());
           },
           "The normalized compiler operation name.")
-      .def_prop_ro("arity", &mlir::CompilerTarget::OperationCapability::arity,
-                   "The accepted operation arity.")
-      .def_prop_ro("num_parameters",
-                   &mlir::CompilerTarget::OperationCapability::numParameters,
+      .def_prop_ro("arity", &Capability::arity, "The accepted operation arity.")
+      .def_prop_ro("num_parameters", &Capability::numParameters,
                    "The number of real-valued parameters.")
       .def_prop_ro(
           "site_tuples",
-          [](const mlir::CompilerTarget::OperationCapability& operation) {
+          [](const Capability& operation) {
             return toPythonList(operation.siteTuples());
           },
           "Supported ordered placements with optional calibration; empty means "
           "general applicability.")
       .def_prop_ro(
           "parameter_bounds",
-          [](const mlir::CompilerTarget::OperationCapability& operation) {
+          [](const Capability& operation) {
             return toPythonList(operation.parameterBounds());
           },
           "Inclusive parameter intervals; None leaves a parameter unbounded.")
       .def_prop_ro(
           "fixed_parameters",
-          [](const mlir::CompilerTarget::OperationCapability& operation) {
+          [](const Capability& operation) {
             return toPythonList(operation.fixedParameters());
           },
           R"pb(Fixed values or None per parameter; empty means unrestricted.
 
 Constants use absolute tolerance 1e-15 without angle wrapping.)pb")
-      .def_prop_ro("duration",
-                   &mlir::CompilerTarget::OperationCapability::duration,
+      .def_prop_ro("duration", &Capability::duration,
                    "The raw default duration, if available.")
-      .def_prop_ro("fidelity",
-                   &mlir::CompilerTarget::OperationCapability::fidelity,
+      .def_prop_ro("fidelity", &Capability::fidelity,
                    "The default fidelity, if available.");
 
   auto qiskit = m.def_submodule("_qiskit", "Qiskit backend integration.");
