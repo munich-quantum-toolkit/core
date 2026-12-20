@@ -28,6 +28,7 @@
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/IR/OperationSupport.h"
 #include "mlir/IR/OwningOpRef.h"
+#include "mlir/IR/Region.h"
 #include "mlir/IR/Types.h"
 #include "mlir/IR/Value.h"
 #include "mlir/Support/LLVM.h"
@@ -199,19 +200,6 @@ static StringRef arithOperation(unsigned opcode) {
   }
 }
 
-/// Return the block that receives the instructions of @p block.
-///
-/// A block continues its only predecessor if that one branches nowhere else.
-static const llvm::BasicBlock* blockRoot(const llvm::BasicBlock* block) {
-  for (const auto* predecessor = block->getSinglePredecessor();
-       predecessor != nullptr &&
-       isa<llvm::UncondBrInst>(predecessor->getTerminator());
-       predecessor = block->getSinglePredecessor()) {
-    block = predecessor;
-  }
-  return block;
-}
-
 namespace {
 class QIRImporter {
 public:
@@ -237,7 +225,23 @@ public:
     }
     // Visit the reachable blocks so that values precede their uses.
     const llvm::ReversePostOrderTraversal<const llvm::Function*> order(&entry);
+    Region body;
     for (const auto* block : order) {
+      // A single incoming unconditional edge continues the predecessor.
+      const auto* pred = block->getSinglePredecessor();
+      if (pred != nullptr && isa<llvm::UncondBrInst>(pred->getTerminator())) {
+        blocks_[block] = blocks_.lookup(pred);
+      } else {
+        auto& created = body.emplaceBlock();
+        blocks_[block] = &created;
+        for (const auto& phi : block->phis()) {
+          const auto type = convertType(phi.getType());
+          if (!type) {
+            return error("QIR phi nodes require integer or double values");
+          }
+          values_[&phi] = created.addArgument(type, builder_.getLoc());
+        }
+      }
       const auto* terminator = block->getTerminator();
       if (profile != nullptr && terminator->getNumSuccessors() > 1) {
         *profile = QIRProfile::Adaptive;
@@ -246,7 +250,7 @@ public:
       if (ret == nullptr) {
         continue;
       }
-      if (std::exchange(exit_, blockRoot(block)) != nullptr) {
+      if (std::exchange(exit_, blocks_.lookup(block)) != nullptr) {
         return error("QIR with multiple return points is unsupported");
       }
       // QC cannot represent a QIR execution failure.
@@ -288,28 +292,9 @@ public:
     // Translate each block, then lift the branches between them to SCF.
     region_ =
         scf::ExecuteRegionOp::create(builder_, builder_.getLoc(), scalarTypes_);
+    region_.getRegion().takeBody(body);
     for (const auto* block : order) {
-      if (blockRoot(block) != block) {
-        continue;
-      }
-      SmallVector<Type> types;
-      for (const auto& phi : block->phis()) {
-        types.push_back(convertType(phi.getType()));
-        if (!types.back()) {
-          return error("QIR phi nodes require integer or double values");
-        }
-      }
-      auto* created = builder_.createBlock(
-          &region_.getRegion(), {}, types,
-          SmallVector<Location>(types.size(), builder_.getLoc()));
-      blocks_[block] = created;
-      for (auto [phi, argument] :
-           llvm::zip(block->phis(), created->getArguments())) {
-        values_[&phi] = argument;
-      }
-    }
-    for (const auto* block : order) {
-      builder_.setInsertionPointToEnd(blocks_.lookup(blockRoot(block)));
+      builder_.setInsertionPointToEnd(blocks_.lookup(block));
       for (const auto& instruction : *block) {
         if (failed(translate(instruction))) {
           return failure();
@@ -421,7 +406,7 @@ private:
         !name.ends_with("_record_output") || call.arg_size() != 2) {
       return success();
     }
-    if (blockRoot(call.getParent()) != exit_) {
+    if (blocks_.lookup(call.getParent()) != exit_) {
       return error("QIR must record its output in the block that returns");
     }
     // A tuple header only groups the records that follow it.
@@ -542,7 +527,7 @@ private:
     }
     // The target of the only edge into a block continues this block.
     if (isa<llvm::UncondBrInst>(terminator) &&
-        blockRoot(terminator.getSuccessor(0)) != terminator.getSuccessor(0)) {
+        terminator.getSuccessor(0)->getSinglePredecessor() != nullptr) {
       return true;
     }
     const auto numTargets = terminator.getNumSuccessors();
@@ -833,7 +818,7 @@ private:
   DenseMap<const llvm::Value*, Field> fields_;
   /// Holds the blocks of the entry point until their branches are lifted.
   scf::ExecuteRegionOp region_;
-  const llvm::BasicBlock* exit_ = nullptr;
+  Block* exit_ = nullptr;
   DenseMap<const llvm::BasicBlock*, Block*> blocks_;
   DenseMap<const llvm::Value*, Value> values_;
 };

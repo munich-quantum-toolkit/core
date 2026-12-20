@@ -212,10 +212,11 @@ continue:
   call void @__quantum__qis__mz__body(ptr inttoptr (i64 2 to ptr), ptr inttoptr (i64 2 to ptr))
   br label %output
 output:
+  %forwarded = phi i1 [ %large, %continue ]
   call void @__quantum__rt__result_record_output(ptr inttoptr (i64 1 to ptr), ptr null)
   call void @__quantum__rt__result_record_output(ptr inttoptr (i64 2 to ptr), ptr null)
   call void @__quantum__rt__int_record_output(i64 %count, ptr null)
-  call void @__quantum__rt__bool_record_output(i1 %large, ptr null)
+  call void @__quantum__rt__bool_record_output(i1 %forwarded, ptr null)
   ret i64 0
 }
 
