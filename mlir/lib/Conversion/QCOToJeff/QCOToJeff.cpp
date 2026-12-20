@@ -32,7 +32,6 @@
 #include "jeff/IR/JeffOps.h"
 #include "jeff/Translation/Metadata.hpp"
 
-#include "mlir/Conversion/AffineToStandard/AffineToStandard.h"
 #include "mlir/Dialect/Affine/IR/AffineOps.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Bufferization/IR/Bufferization.h"
@@ -43,9 +42,6 @@
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
-#include "mlir/Dialect/MemRef/Transforms/ComposeSubView.h"
-#include "mlir/Dialect/MemRef/Transforms/Passes.h"
-#include "mlir/Dialect/MemRef/Transforms/Transforms.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "mlir/IR/Builders.h"
@@ -1614,18 +1610,11 @@ protected:
         signalPassFailure();
         return;
       }
-      RewritePatternSet arrays(context);
-      memref::populateComposeSubViewPatterns(arrays, context);
-      memref::populateFoldMemRefAliasOpPatterns(arrays);
-      if (failed(applyPatternsGreedily(
-              moduleOp, std::move(arrays),
-              GreedyRewriteConfig{}.setRegionSimplificationLevel(
-                  GreedySimplifyRegionLevel::Disabled)))) {
+      if (failed(mqt::foldArrayViews(moduleOp))) {
         signalPassFailure();
         return;
       }
       OpPassManager normalization(ModuleOp::getOperationName());
-      normalization.addPass(createLowerAffinePass());
       normalization.addPass(createCanonicalizerPass(CanonicalizerPassOptions{
           .regionSimplifyLevel = GreedySimplifyRegionLevel::Disabled,
       }));

@@ -42,9 +42,7 @@
 #include "mlir/Analysis/DataFlow/IntegerRangeAnalysis.h"
 #include "mlir/Analysis/DataFlowFramework.h"
 #include "mlir/Analysis/Presburger/IntegerRelation.h"
-#include "mlir/Conversion/AffineToStandard/AffineToStandard.h"
 #include "mlir/Dialect/Affine/IR/AffineOps.h"
-#include "mlir/Dialect/Affine/Transforms/Transforms.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Arith/IR/ValueBoundsOpInterfaceImpl.h"
 #include "mlir/Dialect/Bufferization/IR/Bufferization.h"
@@ -53,8 +51,6 @@
 #include "mlir/Dialect/LLVMIR/Transforms/InlinerInterfaceImpl.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/MemRef/IR/ValueBoundsOpInterfaceImpl.h"
-#include "mlir/Dialect/MemRef/Transforms/ComposeSubView.h"
-#include "mlir/Dialect/MemRef/Transforms/Transforms.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "mlir/Dialect/UB/IR/UBOps.h"
@@ -86,8 +82,6 @@
 #include "mlir/Support/IndentedOstream.h"
 #include "mlir/Support/LLVM.h"
 #include "mlir/Support/WalkResult.h"
-#include "mlir/Transforms/DialectConversion.h"
-#include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 #include "mlir/Transforms/Inliner.h"
 
 #include "llvm/ADT/APInt.h"
@@ -4456,7 +4450,8 @@ protected:
     }
     const auto attemptedInlining =
         hasCalls ? inlineHelpers() : FailureOr<bool>(false);
-    if (failed(attemptedInlining) || (hasViews && failed(foldArrayViews()))) {
+    if (failed(attemptedInlining) ||
+        (hasViews && failed(mqt::foldArrayViews(getOperation())))) {
       return signalPassFailure();
     }
     if (!openqasm2 && *attemptedInlining) {
@@ -4511,29 +4506,6 @@ private:
       return failure();
     }
     return attempted;
-  }
-
-  /// Rewrite array accesses through views to the underlying allocations.
-  [[nodiscard]] LogicalResult foldArrayViews() {
-    auto moduleOp = getOperation();
-    RewritePatternSet patterns(&getContext());
-    memref::populateComposeSubViewPatterns(patterns, &getContext());
-    memref::populateFoldMemRefAliasOpPatterns(patterns);
-    if (failed(applyPatternsGreedily(
-            moduleOp, std::move(patterns),
-            GreedyRewriteConfig{}.setRegionSimplificationLevel(
-                GreedySimplifyRegionLevel::Disabled)))) {
-      return moduleOp.emitError("array view folding did not converge");
-    }
-    // Lower the introduced affine index arithmetic like lower-affine, whose
-    // vector patterns cannot apply here and whose dependencies load vector.
-    RewritePatternSet lowering(&getContext());
-    populateAffineToStdConversionPatterns(lowering);
-    affine::populateAffineExpandIndexOpsPatterns(lowering);
-    ConversionTarget target(getContext());
-    target.addLegalDialect<arith::ArithDialect, memref::MemRefDialect,
-                           scf::SCFDialect>();
-    return applyPartialConversion(moduleOp, target, std::move(lowering));
   }
 };
 

@@ -33,6 +33,9 @@ namespace mlir::mqt {
 lowerArrayCopies(ModuleOp moduleOp,
                  function_ref<bool(MemRefType, MemRefType)> keepCopy = nullptr);
 
+/// Fold array views into their accesses and lower the resulting affine indices.
+[[nodiscard]] LogicalResult foldArrayViews(ModuleOp moduleOp);
+
 /// Propagate scoped QCO branch conditions.
 void simplifyClassicalControl(Operation* operation);
 
