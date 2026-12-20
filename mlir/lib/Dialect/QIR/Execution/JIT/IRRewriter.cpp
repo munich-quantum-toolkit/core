@@ -258,18 +258,13 @@ static std::optional<uintptr_t> staticResourceId(const llvm::Value* value) {
   return static_cast<uintptr_t>(id->getZExtValue());
 }
 
-static bool isQISGateName(llvm::StringRef name) {
-  return llvm::StringSwitch<bool>(name)
-#define MQT_GATE(KEY, NAME, GETTER, TARGETS, PARAMS, SUFFIX, CTL_SUFFIX)       \
-  .Cases({QIR_##GETTER, QIR_C##GETTER, QIR_CC##GETTER}, true)
-#include "mqt/Conversion/GateTable.def"
-      .Case(QIR_GPHASE, true)
-      .Case(QIR_CNOT, true)
-      .Default(false);
+static bool isDirectGate(llvm::StringRef name) {
+  const auto gate = lookupQISGate(name);
+  return gate && !gate->packed;
 }
 
 static bool isStaticGate(const llvm::CallInst& call, llvm::StringRef name) {
-  return isQISGateName(name) &&
+  return isDirectGate(name) &&
          std::ranges::all_of(call.args(), [](const llvm::Value* arg) {
            if (const auto* fp = llvm::dyn_cast<llvm::ConstantFP>(arg)) {
              return fp->getValueAPF().isFinite();
@@ -392,7 +387,7 @@ static bool isReplayCall(const llvm::CallInst& call) {
            llvm::isSafeToSpeculativelyExecute(&call);
   }
   const auto name = callee->getName();
-  if (isQISGateName(name)) {
+  if (isDirectGate(name)) {
     return true;
   }
   if (name == QIR_INITIALIZE) {
@@ -442,17 +437,6 @@ static llvm::StringRef nativeCallName(const llvm::Value& value) {
                  !call->hasOperandBundles()
              ? callee->getName()
              : llvm::StringRef{};
-}
-
-static std::optional<unsigned> controlledParameters(llvm::StringRef name,
-                                                    bool tuple) {
-  return llvm::StringSwitch<std::optional<unsigned>>(name)
-#define MQT_GATE(KEY, NAME, GETTER, TARGETS, PARAMS, SUFFIX, CTL_SUFFIX)       \
-  .Case(QIR_##GETTER##_CTL, tuple == ((TARGETS) != 1 || (PARAMS) != 0)         \
-                                ? std::optional<unsigned>(PARAMS)              \
-                                : std::nullopt)
-#include "mqt/Conversion/GateTable.def"
-      .Default(std::nullopt);
 }
 
 // Offsets of the two address forms accepted by the control-buffer proof.
@@ -569,15 +553,16 @@ static bool recordLocalControl(const llvm::CallInst& allocation,
     const auto* controls = gate->getArgOperand(0);
     const auto* target = gate->getArgOperand(1);
     const bool tuple = nativeCallName(*target) == QIR_TUPLE_CREATE;
-    const auto parameters = controlledParameters(nativeCallName(*gate), tuple);
-    if (!parameters || (array ? controls : target) != &allocation ||
+    const auto qis = lookupQISGate(nativeCallName(*gate));
+    if (!qis || !qis->packed || qis->usesTuple() != tuple ||
+        (array ? controls : target) != &allocation ||
         nativeCallName(*controls) != QIR_ARRAY_CREATE) {
       continue;
     }
     if (!recordControlBuffer(llvm::cast<llvm::CallInst>(*controls), *gate, true,
                              0, local) ||
         (tuple && !recordControlBuffer(llvm::cast<llvm::CallInst>(*target),
-                                       *gate, false, *parameters, local))) {
+                                       *gate, false, qis->parameters, local))) {
       return false;
     }
     local.insert(gate);

@@ -41,7 +41,6 @@
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/StringSet.h"
-#include "llvm/ADT/StringSwitch.h"
 #include "llvm/ADT/Twine.h"
 #include "llvm/IR/BasicBlock.h"
 #include "llvm/IR/CFG.h"
@@ -72,32 +71,6 @@
 #include <utility>
 
 namespace mlir {
-
-namespace {
-struct QISGate {
-  qc::StandardGate gate;
-  /// Number of leading control arguments of a direct call.
-  unsigned controls = 0;
-  /// Whether a runtime array packs the controls.
-  bool packed = false;
-};
-} // namespace
-
-/// Map a QIS symbol to its gate using the names that QIR export emits.
-static std::optional<QISGate> lookupQISGate(StringRef name) {
-  using Gate = qc::StandardGate;
-  return llvm::StringSwitch<std::optional<QISGate>>(name)
-#define MQT_GATE(KEY, NAME, GETTER, ...)                                       \
-  .Case(qir::QIR_##GETTER, QISGate{.gate = Gate::KEY})                         \
-      .Case(qir::QIR_C##GETTER, QISGate{.gate = Gate::KEY, .controls = 1})     \
-      .Case(qir::QIR_CC##GETTER, QISGate{.gate = Gate::KEY, .controls = 2})    \
-      .Case(qir::QIR_##GETTER##_CTL,                                           \
-            QISGate{.gate = Gate::KEY, .packed = true})
-#include "mqt/Conversion/GateTable.def"
-      .Case(qir::QIR_CNOT, QISGate{.gate = Gate::X, .controls = 1})
-      .Case(qir::QIR_GPHASE, QISGate{.gate = Gate::GPhase})
-      .Default(std::nullopt);
-}
 
 /// Return the ID of a static qubit or result: `null` or `inttoptr (i64 N)`
 /// with N below 2^63.
@@ -655,7 +628,7 @@ private:
     // Compare the name with the gate table once per declaration.
     const auto [cached, isNew] = gates_.try_emplace(call.getCalledFunction());
     if (isNew) {
-      cached->second = lookupQISGate(name);
+      cached->second = qir::lookupQISGate(name);
     }
     if (const auto gate = cached->second) {
       return translateGate(call, *gate)
@@ -750,11 +723,10 @@ private:
   }
 
   /// Emit a gate, or return false if its arguments are unsupported.
-  bool translateGate(const llvm::CallInst& call, QISGate gate) {
+  bool translateGate(const llvm::CallInst& call, qir::QISGate gate) {
     // Order the operands as parameters, controls, and targets.
     SmallVector<const llvm::Value*> operands(call.args());
-    const auto& descriptor = qc::getStandardGateDescriptor(gate.gate);
-    const auto numParameters = descriptor.parameterCount;
+    const size_t numParameters = gate.parameters;
     size_t numControls = gate.controls;
     if (gate.packed) {
       // The payload is one target or a tuple of parameters and targets.
@@ -772,8 +744,7 @@ private:
                           std::min(numParameters, operands.size()),
                       controls->fields.begin(), controls->fields.end());
     }
-    if (operands.size() !=
-        numParameters + numControls + descriptor.targetCount) {
+    if (operands.size() != numParameters + numControls + gate.targets) {
       return false;
     }
     SmallVector<Value> parameters;
@@ -813,7 +784,7 @@ private:
   SmallVector<uint64_t> reads_;
   int64_t registerSize_ = 0;
   int64_t pendingElements_ = 0;
-  DenseMap<const llvm::Function*, std::optional<QISGate>> gates_;
+  DenseMap<const llvm::Function*, std::optional<qir::QISGate>> gates_;
   DenseMap<const llvm::Value*, Aggregate> aggregates_;
   DenseMap<const llvm::Value*, Field> fields_;
   /// Holds the blocks of the entry point until their branches are lifted.
