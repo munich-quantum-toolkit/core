@@ -1831,68 +1831,6 @@ TEST(DDPackageTest, FullMeasurementPreservesBitOrder) {
   package.decRef(state);
 }
 
-TEST(DDPackageTest, ExportPolarPhaseFormatted) {
-  std::string phaseStringStorage;
-  llvm::raw_string_ostream phaseString(phaseStringStorage);
-
-  // zero case
-  printPhaseFormatted(phaseString, 0);
-  EXPECT_STREQ(phaseString.str().c_str(), "ℯ(iπ 0)");
-  phaseString.str().clear();
-
-  // one cases
-  printPhaseFormatted(phaseString, 0.5 * PI);
-  EXPECT_STREQ(phaseString.str().c_str(), "ℯ(iπ/2)");
-  phaseString.str().clear();
-
-  printPhaseFormatted(phaseString, -0.5 * PI);
-  EXPECT_STREQ(phaseString.str().c_str(), "ℯ(-iπ/2)");
-  phaseString.str().clear();
-
-  printPhaseFormatted(phaseString, PI);
-  EXPECT_STREQ(phaseString.str().c_str(), "ℯ(iπ)");
-  phaseString.str().clear();
-
-  printPhaseFormatted(phaseString, -PI);
-  EXPECT_STREQ(phaseString.str().c_str(), "ℯ(-iπ)");
-  phaseString.str().clear();
-
-  // 1/sqrt(2) cases
-  printPhaseFormatted(phaseString, SQRT2_2 * PI);
-  EXPECT_STREQ(phaseString.str().c_str(), "ℯ(iπ/√2)");
-  phaseString.str().clear();
-
-  printPhaseFormatted(phaseString, 2 * SQRT2_2 * PI);
-  EXPECT_STREQ(phaseString.str().c_str(), "ℯ(iπ 2/√2)");
-  phaseString.str().clear();
-
-  printPhaseFormatted(phaseString, 0.5 * SQRT2_2 * PI);
-  EXPECT_STREQ(phaseString.str().c_str(), "ℯ(iπ/(2√2))");
-  phaseString.str().clear();
-
-  printPhaseFormatted(phaseString, 0.75 * SQRT2_2 * PI);
-  EXPECT_STREQ(phaseString.str().c_str(), "ℯ(iπ 3/(4√2))");
-  phaseString.str().clear();
-
-  // pi cases mhhh pie
-  printPhaseFormatted(phaseString, 2 * PI);
-  EXPECT_STREQ(phaseString.str().c_str(), "ℯ(iπ 2)");
-  phaseString.str().clear();
-
-  printPhaseFormatted(phaseString, 0.75 * PI);
-  EXPECT_STREQ(phaseString.str().c_str(), "ℯ(iπ 3/4)");
-  phaseString.str().clear();
-
-  printPhaseFormatted(phaseString, 0.25 * PI);
-  EXPECT_STREQ(phaseString.str().c_str(), "ℯ(iπ/4)");
-  phaseString.str().clear();
-
-  // general case
-  printPhaseFormatted(phaseString, 0.12345 * PI);
-  EXPECT_STREQ(phaseString.str().c_str(), "ℯ(iπ 0.12345)");
-  phaseString.str().clear();
-}
-
 TEST(DDPackageTest, BasicNumericStabilityTest) {
   using limits = std::numeric_limits<fp>;
   EXPECT_EQ(SQRT2_2, std::sqrt(0.5));

@@ -282,32 +282,35 @@ TEST_F(CNTest, NumberPrintingToString) {
 TEST(DDComplexTest, NumberPrintingFormatted) {
   EXPECT_EQ(ComplexValue::toString(0.123456789, 0., true, 3), "0.123");
   EXPECT_EQ(ComplexValue::toString(0.123456789, 0., false, 0), "0.1");
-  using Case = std::tuple<fp, const char*, const char*>;
+  using Case = std::tuple<fp, const char*, const char*, const char*>;
   constexpr std::array cases{
-      Case{0.0, "0", "+0i"},
-      Case{-0.0, "-0", "-0i"},
-      Case{0.25, "1/4", "+i/4"},
-      Case{0.5, "1/2", "+i/2"},
-      Case{0.75, "3/4", "+3i/4"},
-      Case{1., "1", "+i"},
-      Case{1.5, "3/2", "+3i/2"},
-      Case{2., "2", "+2i"},
-      Case{0.25 * SQRT2_2, "1/(4√2)", "+i/(4√2)"},
-      Case{0.5 * SQRT2_2, "1/(2√2)", "+i/(2√2)"},
-      Case{0.75 * SQRT2_2, "3/(4√2)", "+3i/(4√2)"},
-      Case{SQRT2_2, "1/√2", "+i/√2"},
-      Case{1.5 * SQRT2_2, "3/(2√2)", "+3i/(2√2)"},
-      Case{2 * SQRT2_2, "2/√2", "+2i/√2"},
-      Case{0.25 * PI, "π/4", "+πi/4"},
-      Case{0.5 * PI, "π/2", "+πi/2"},
-      Case{0.75 * PI, "3π/4", "+3πi/4"},
-      Case{PI, "π", "+πi"},
-      Case{1.5 * PI, "3π/2", "+3πi/2"},
-      Case{2 * PI, "2π", "+2πi"},
-      Case{0.1234, "0.1234", "+0.1234i"},
+      Case{0.0, "0", "+0i", "ℯ(iπ 0)"},
+      Case{-0.0, "-0", "-0i", "ℯ(-iπ 0)"},
+      Case{-0.5, "-1/2", "-i/2", "ℯ(-iπ/2)"},
+      Case{-1., "-1", "-i", "ℯ(-iπ)"},
+      Case{0.12345, "0.12345", "+0.12345i", "ℯ(iπ 0.12345)"},
+      Case{0.25, "1/4", "+i/4", "ℯ(iπ/4)"},
+      Case{0.5, "1/2", "+i/2", "ℯ(iπ/2)"},
+      Case{0.75, "3/4", "+3i/4", "ℯ(iπ 3/4)"},
+      Case{1., "1", "+i", "ℯ(iπ)"},
+      Case{1.5, "3/2", "+3i/2", "ℯ(iπ 3/2)"},
+      Case{2., "2", "+2i", "ℯ(iπ 2)"},
+      Case{0.25 * SQRT2_2, "1/(4√2)", "+i/(4√2)", "ℯ(iπ/(4√2))"},
+      Case{0.5 * SQRT2_2, "1/(2√2)", "+i/(2√2)", "ℯ(iπ/(2√2))"},
+      Case{0.75 * SQRT2_2, "3/(4√2)", "+3i/(4√2)", "ℯ(iπ 3/(4√2))"},
+      Case{SQRT2_2, "1/√2", "+i/√2", "ℯ(iπ/√2)"},
+      Case{1.5 * SQRT2_2, "3/(2√2)", "+3i/(2√2)", "ℯ(iπ 3/(2√2))"},
+      Case{2 * SQRT2_2, "2/√2", "+2i/√2", "ℯ(iπ 2/√2)"},
+      Case{0.25 * PI, "π/4", "+πi/4", "ℯ(iπ π/4)"},
+      Case{0.5 * PI, "π/2", "+πi/2", "ℯ(iπ π/2)"},
+      Case{0.75 * PI, "3π/4", "+3πi/4", "ℯ(iπ 3π/4)"},
+      Case{PI, "π", "+πi", "ℯ(iπ π)"},
+      Case{1.5 * PI, "3π/2", "+3πi/2", "ℯ(iπ 3π/2)"},
+      Case{2 * PI, "2π", "+2πi", "ℯ(iπ 2π)"},
+      Case{0.1234, "0.1234", "+0.1234i", "ℯ(iπ 0.1234)"},
   };
 
-  for (const auto& [value, real, imaginary] : cases) {
+  for (const auto& [value, real, imaginary, phase] : cases) {
     SCOPED_TRACE(value);
     std::string buffer;
     llvm::raw_string_ostream ss(buffer);
@@ -316,6 +319,9 @@ TEST(DDComplexTest, NumberPrintingFormatted) {
     buffer.clear();
     ComplexValue::printFormatted(ss, value, true);
     EXPECT_STREQ(ss.str().c_str(), imaginary);
+    buffer.clear();
+    printPhaseFormatted(ss, value * PI);
+    EXPECT_STREQ(ss.str().c_str(), phase);
   }
 }
 
