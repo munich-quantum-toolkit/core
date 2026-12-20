@@ -3746,31 +3746,26 @@ private:
         explicitOutputs.push_back(output);
       }
     }
-    ScalarDeclarationStatement typed{
-        .scalar = id,
-        .initializer = std::nullopt,
-        .conditionInitializer = std::nullopt,
-    };
+    ScalarDeclarationStatement typed{.scalar = id, .initializer = std::nullopt};
     if (declaration.initializer) {
-      if (type == ScalarType::Bool) {
-        MQT_OQ3_TRY_ASSIGN(conditionInitializer,
-                           analyzeBoolValue(*declaration.initializer));
-        typed.conditionInitializer = conditionInitializer;
-      } else {
-        MQT_OQ3_TRY_ASSIGN(
-            convertedInitializer,
-            analyzeElementValue(type, integerWidth, *declaration.initializer));
-        typed.initializer = convertedInitializer;
-        if (buildAffineForm(convertedInitializer)) {
-          affineScalarValues[scalarStateSlots_[id]] =
-              expandAffineScalarValues(convertedInitializer);
-        }
-      }
-      initializedScalars[scalarStateSlots_[id]] = true;
+      MQT_OQ3_TRY_ASSIGN(value, analyzeElementValue(type, integerWidth,
+                                                    *declaration.initializer));
+      typed.initializer = value;
+      recordScalarWrite(id, value);
     }
     MQT_OQ3_TRY_ASSIGN(statement, addStatement(location, typed));
     destination.push_back(statement);
     return success();
+  }
+
+  void recordScalarWrite(ScalarId id, ExpressionId value) {
+    const auto slot = scalarStateSlots_[id];
+    initializedScalars[slot] = true;
+    if (isInteger(program.scalars[id].type)) {
+      affineScalarValues[slot] = buildAffineForm(value)
+                                     ? expandAffineScalarValues(value)
+                                     : std::nullopt;
+    }
   }
 
   [[nodiscard]] FailureOr<ExpressionId>
@@ -4466,34 +4461,17 @@ private:
       if (assignment.target.index || assignment.target.slice) {
         return fail(location, "scalar assignments cannot have an index");
       }
-      ScalarAssignmentStatement typed{
-          .scalar = symbol->id,
-          .value = std::nullopt,
-          .condition = std::nullopt,
-      };
-      if (symbol->type == ScalarType::Bool) {
-        MQT_OQ3_TRY_ASSIGN(condition, analyzeBoolValue(assignment.value));
-        typed.condition = condition;
-        affineScalarValues[scalarStateSlots_[symbol->id]].reset();
-      } else if (symbol->type == ScalarType::Angle) {
-        MQT_OQ3_TRY_ASSIGN(value,
-                           analyzeElementValue(symbol->type, symbol->angleWidth,
-                                               assignment.value));
-        typed.value = value;
-      } else {
-        MQT_OQ3_TRY_ASSIGN(convertedValue,
-                           analyzeElementValue(symbol->type,
-                                               symbol->integerWidth,
-                                               assignment.value));
-        typed.value = convertedValue;
-        affineScalarValues[scalarStateSlots_[symbol->id]] =
-            buildAffineForm(convertedValue)
-                ? expandAffineScalarValues(convertedValue)
-                : std::nullopt;
-      }
-      initializedScalars[scalarStateSlots_[symbol->id]] = true;
-      ++scalarGenerations[scalarStateSlots_[symbol->id]];
-      MQT_OQ3_TRY_ASSIGN(statement, addStatement(location, typed));
+      const auto id = symbol->id;
+      const auto width = symbol->type == ScalarType::Angle
+                             ? symbol->angleWidth
+                             : symbol->integerWidth;
+      MQT_OQ3_TRY_ASSIGN(
+          value, analyzeElementValue(symbol->type, width, assignment.value));
+      recordScalarWrite(id, value);
+      ++scalarGenerations[scalarStateSlots_[id]];
+      MQT_OQ3_TRY_ASSIGN(
+          statement, addStatement(location, ScalarAssignmentStatement{
+                                                .scalar = id, .value = value}));
       destination.push_back(statement);
       return success();
     }
@@ -4863,12 +4841,8 @@ private:
                          const SubroutineType& type) {
     if (type.bitVector) {
       if (type.scalarBit) {
-        MQT_OQ3_TRY_ASSIGN(condition, analyzeBoolValue(expression));
-        const auto scalar = addExpression({
-            .kind = ExpressionKind::Condition,
-            .type = ScalarType::Bool,
-            .condition = condition,
-        });
+        MQT_OQ3_TRY_ASSIGN(
+            scalar, analyzeElementValue(ScalarType::Bool, 0, expression));
         return addBitVectorExpression({
             .kind = BitVectorExpressionKind::ScalarCast,
             .width = 1,

@@ -380,13 +380,11 @@ struct DeclarationStatement {
 struct ScalarDeclarationStatement {
   ScalarId scalar = 0;
   std::optional<ExpressionId> initializer;
-  std::optional<ConditionId> conditionInitializer;
 };
 
 struct ScalarAssignmentStatement {
   ScalarId scalar = 0;
-  std::optional<ExpressionId> value;
-  std::optional<ConditionId> condition;
+  ExpressionId value = 0;
 };
 
 struct BitAssignmentStatement {

@@ -1580,8 +1580,7 @@ result = pow(base, exponent);
     }
   }
   ASSERT_NE(assignment, nullptr);
-  ASSERT_TRUE(assignment->value);
-  const auto& power = analyzed.program->expressions[*assignment->value];
+  const auto& power = analyzed.program->expressions[assignment->value];
   EXPECT_EQ(power.kind, openqasm::frontend::ExpressionKind::Power);
   EXPECT_EQ(power.type, openqasm::frontend::ScalarType::Int);
   EXPECT_EQ(analyzed.program->expressions[power.lhs].type,

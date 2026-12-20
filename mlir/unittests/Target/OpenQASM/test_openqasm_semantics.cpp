@@ -2190,8 +2190,9 @@ result = maximum + 1 == 0 && -one == maximum &&
   const auto& assignment =
       std::get<openqasm::frontend::ScalarAssignmentStatement>(
           analyzed.program->statements[analyzed.program->body.back()].data);
-  ASSERT_TRUE(assignment.condition);
-  const auto& result = analyzed.program->conditions[*assignment.condition];
+  const auto& expression = analyzed.program->expressions[assignment.value];
+  ASSERT_EQ(expression.kind, openqasm::frontend::ExpressionKind::Condition);
+  const auto& result = analyzed.program->conditions[expression.condition];
   ASSERT_EQ(result.kind, openqasm::frontend::ConditionKind::Literal);
   EXPECT_TRUE(result.literal);
 }
@@ -2372,8 +2373,7 @@ if (mutable_bool) { x q; }
   const auto& assignment =
       std::get<openqasm::frontend::ScalarAssignmentStatement>(
           analyzed.program->statements[4].data);
-  ASSERT_TRUE(assignment.value);
-  EXPECT_EQ(analyzed.program->expressions[*assignment.value].kind,
+  EXPECT_EQ(analyzed.program->expressions[assignment.value].kind,
             openqasm::frontend::ExpressionKind::Cast);
 }
 
