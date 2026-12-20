@@ -650,6 +650,12 @@ private:
     BlockPlan plan;
     std::deque<Matrix2x2> singles;
 
+    // One SWAP can fuse differently on each side of the comparison.
+    static constexpr size_t SWAP_MARGIN = 2;
+    [[nodiscard]] size_t fusionMargin() const {
+      return SWAP_MARGIN * nativeSwapCost.value_or(1);
+    }
+
     [[nodiscard]] bool canScoreNative() const {
       const auto& basis = target.synthesisBasis();
       return basis && basis->entangler &&
@@ -1404,14 +1410,13 @@ protected:
           .twoQubitGates = winner.score->first,
           .twoQubitDepth = winner.score->second,
           .swaps = winner.route.totalSwaps,
-          .fusionMargin = 2 * env.nativeSwapCost.value_or(1),
+          .fusionMargin = env.fusionMargin(),
       });
-      // Replay close, distinct routes before changing the operations
+      // Replay distinct routes before changing the operations
       // referenced by the shared wire streams.
       SmallVector<const Trial*> seen{&winner};
       for (auto& trial : runners) {
-        if (trial.score->first - result.twoQubitGates > result.fusionMargin ||
-            llvm::any_of(seen, [&](const Trial* other) {
+        if (llvm::any_of(seen, [&](const Trial* other) {
               return trial.layout == other->layout &&
                      trial.route == other->route;
             })) {
@@ -2224,10 +2229,15 @@ private:
     runners.assign(env.plan.hasControlFlow() ? 2 * count : count,
                    Trial{best.layout, false, best.score});
     auto windows = MutableArrayRef(runners).drop_front(count);
-    const size_t searches = count + static_cast<size_t>(previous != winner);
+    std::optional<Trial> line;
+    const size_t searches = count + 1 + static_cast<size_t>(previous != winner);
     parallelFor(&getContext(), 0, searches, [&](size_t i) {
-      if (i == count) {
+      if (i > count) {
         refine(*previous, Focus::Layer, niterations);
+        return;
+      }
+      if (i == count) {
+        line = routePairLayers(env);
         return;
       }
       auto& trial = runners[i];
@@ -2260,14 +2270,22 @@ private:
                    [&](const Trial& t) { return t.score >= best.score; });
     if (!runners.empty()) {
       std::swap(best, *std::ranges::min_element(runners, {}, &Trial::score));
+      llvm::erase_if(runners, [&](const Trial& trial) {
+        return trial.score->first - best.score->first > env.fusionMargin();
+      });
     }
-    if (auto alternative = routePairLayers(env, best)) {
-      // As for other refinements, replay the previous winner only
-      // when SWAP fusion can still close the estimated gap.
-      if (estimate_ != nullptr) {
+    if (line && line->score < best.score &&
+        line->score->second <= best.score->second) {
+      // Changing interaction order can change fusion throughout the route.
+      // Skip replay only when both estimates agree on a clear lead.
+      if (best.route.totalSwaps >
+              line->route.totalSwaps + Environment::SWAP_MARGIN &&
+          best.score->first - line->score->first > env.fusionMargin()) {
+        runners.clear();
+      } else if (estimate_ != nullptr) {
         runners.push_back(std::move(best));
       }
-      best = std::move(*alternative);
+      best = std::move(*line);
     }
     return best;
   }
@@ -2278,29 +2296,17 @@ private:
   /// intervening single-qubit gates. Represent an idle wire by (q, q).
   static SmallVector<Window, 0> pairLayers(const Streams& streams,
                                            size_t maxLayers) {
-    SmallVector<ArrayRef<Step>> pending;
-    for (const auto& stream : streams) {
-      auto steps = ArrayRef(stream).drop_front();
-      while (!steps.empty() &&
-             (steps.back().op == nullptr || steps.back().terminal ||
-              isa<BarrierOp>(steps.back().op))) {
-        steps = steps.drop_back();
-      }
-      if (llvm::any_of(steps, [](const Step& step) {
-            return isa<BarrierOp>(step.op) || !isa<UnitaryOpInterface>(step.op);
-          })) {
-        return {};
-      }
-      pending.push_back(steps);
-    }
-
+    auto pending = llvm::map_to_vector(streams, [](const auto& stream) {
+      return ArrayRef(stream).drop_front();
+    });
     const auto partner = [&](size_t q) {
       auto& steps = pending[q];
-      while (!steps.empty() && steps.front().other == q) {
-        steps = steps.drop_front();
-      }
+      steps = steps.drop_while([&](const Step& step) {
+        return step.other == q || step.other == Step::NO_PARTNER;
+      });
       return steps.empty() ? Step::NO_PARTNER : steps.front().other;
     };
+    size_t interactions = 0;
     SmallVector<Window, 0> layers;
     while (true) {
       Window layer;
@@ -2315,10 +2321,13 @@ private:
         }
       }
       if (pairs == 0) {
+        if (4 * interactions < layers.size() * streams.size()) {
+          return {};
+        }
         return layers;
       }
-      // At least half the wires must participate in each layer.
-      if (pairs * 4 < streams.size() || layers.size() == maxLayers) {
+      interactions += pairs;
+      if (layers.size() == maxLayers) {
         return {};
       }
       for (const auto& [a, b] : layer) {
@@ -2333,68 +2342,11 @@ private:
     }
   }
 
-  // Exchanging neighboring blocks changes only crossings between their
-  // wires. Each crossing costs one SWAP. Long moves can serialize SWAPs,
-  // so also count hops beyond a third of the line in either transition.
-  static void
-  refinePairOrder(Window& layer, size_t i,
-                  MutableArrayRef<SmallVector<QubitIndex>> positions) {
-    auto& pos = positions[i];
-    const auto limit = static_cast<int>(pos.size() / 3);
-    const auto wires = [](QubitIndexPair pair) {
-      SmallVector<QubitIndex, 2> block{pair.first};
-      if (pair.first != pair.second) {
-        block.push_back(pair.second);
-      }
-      return block;
-    };
-    for (size_t j = 1; j < layer.size(); ++j) {
-      const auto left = wires(layer[j - 1]);
-      const auto right = wires(layer[j]);
-      const auto forward = static_cast<int>(right.size());
-      const auto backward = static_cast<int>(left.size());
-      int crossings = 0;
-      int travel = 0;
-      const auto compare = [&](ArrayRef<QubitIndex> adjacent) {
-        const auto move = [&](QubitIndex q, int shift) {
-          const int offset = pos[q] - adjacent[q];
-          travel += std::max(limit, std::abs(offset + shift)) -
-                    std::max(limit, std::abs(offset));
-        };
-        for (auto a : left) {
-          move(a, forward);
-          for (auto b : right) {
-            crossings += adjacent[a] < adjacent[b] ? 1 : -1;
-          }
-        }
-        for (auto b : right) {
-          move(b, -backward);
-        }
-      };
-      if (i != 0) {
-        compare(positions[i - 1]);
-      }
-      if (i + 1 < positions.size()) {
-        compare(positions[i + 1]);
-      }
-      if (crossings > 0 || travel > 0 || (crossings == 0 && travel == 0)) {
-        continue;
-      }
-      std::swap(layer[j - 1], layer[j]);
-      for (auto a : left) {
-        pos[a] = static_cast<QubitIndex>(pos[a] + forward);
-      }
-      for (auto b : right) {
-        pos[b] = static_cast<QubitIndex>(pos[b] - backward);
-      }
-    }
-  }
-
   /// Place pairs by their mean position in the neighboring layers.
   static Trial placePairLayers(MutableArrayRef<Window> layers,
                                ArrayRef<size_t> line,
                                ArrayRef<QubitIndex> start) {
-    const auto width = line.size();
+    const auto width = start.size();
     SmallVector<double> scores(width);
     const auto neighbors = [&](size_t i, const auto& positions) {
       for (size_t q = 0; q < width; ++q) {
@@ -2413,11 +2365,9 @@ private:
     // Relax the position of each pair towards its neighbors without
     // rounding to sites after every step. This lets distant layers affect
     // the order before the first sort.
-    SmallVector<double> seed;
-    for (auto site : start) {
-      seed.push_back(static_cast<double>(site) -
-                     0.5 * (static_cast<double>(width) - 1));
-    }
+    const auto seed = llvm::map_to_vector(start, [width](auto site) {
+      return site - 0.5 * (static_cast<double>(width) - 1);
+    });
     SmallVector<SmallVector<double>, 0> coordinates(layers.size(), seed);
     sweep(32, [&](size_t i) {
       neighbors(i, coordinates);
@@ -2430,14 +2380,33 @@ private:
     });
 
     SmallVector<SmallVector<QubitIndex>, 0> positions(layers.size());
-    const auto place = [&](size_t i, const auto& adjacent) {
+    const auto place = [&](size_t i, const auto& adjacent,
+                           bool refine = false) {
       neighbors(i, adjacent);
       auto& layer = layers[i];
-      std::ranges::sort(layer, {}, [&](QubitIndexPair pair) {
-        return std::pair{scores[pair.first] + scores[pair.second], pair};
-      });
+      if (refine) {
+        // Swap if a majority of endpoint comparisons favor the other order.
+        // Count an idle wire twice so it has the same weight as a pair.
+        for (auto [left, right] : llvm::zip(layer, llvm::drop_begin(layer))) {
+          auto [a, b] = left;
+          auto [c, d] = right;
+          const auto crossings = [&](ArrayRef<QubitIndex> row) {
+            return (row[a] > row[c]) + (row[a] > row[d]) + (row[b] > row[c]) +
+                   (row[b] > row[d]);
+          };
+          if ((i == 0 ? 2 : crossings(positions[i - 1])) +
+                  (i + 1 == layers.size() ? 2 : crossings(positions[i + 1])) >
+              4) {
+            std::swap(left, right);
+          }
+        }
+      } else {
+        std::ranges::sort(layer, {}, [&](QubitIndexPair pair) {
+          return std::pair{scores[pair.first] + scores[pair.second], pair};
+        });
+      }
       auto& pos = positions[i];
-      pos.resize(width);
+      pos.resize_for_overwrite(width);
       QubitIndex next = 0;
       for (auto [a, b] : layer) {
         if (scores[a] > scores[b]) {
@@ -2453,10 +2422,10 @@ private:
       place(i, coordinates);
     }
     sweep(4, [&](size_t i) { place(i, positions); });
-    sweep(5, [&](size_t i) { refinePairOrder(layers[i], i, positions); });
+    sweep(5, [&](size_t i) { place(i, positions, /*refine=*/true); });
 
     SmallVector<QubitIndex> order(width);
-    SmallVector<QubitIndex> mapping(width);
+    SmallVector<QubitIndex> mapping(line.begin(), line.end());
     for (auto [q, pos] : enumerate(positions.front())) {
       order[pos] = static_cast<QubitIndex>(q);
       mapping[q] = static_cast<QubitIndex>(line[pos]);
@@ -2490,18 +2459,16 @@ private:
     return trial;
   }
 
-  /// Plan several layers together when the program fills a uniform line.
-  std::optional<Trial> routePairLayers(const Environment& env,
-                                       const Trial& best) {
+  /// Plan several layers together on a uniform line.
+  std::optional<Trial> routePairLayers(const Environment& env) {
     const auto& target = env.target;
-    const auto width = target.numSites();
-    if (env.plan.hasControlFlow() || width != env.numProgramQubits ||
-        width < 4 || target.maxDegree() != 2 ||
-        !target.hasUniformRoutingCosts() || best.route.swaps.empty()) {
+    const size_t width = env.numProgramQubits;
+    if (env.plan.hasControlFlow() || width < 4 || target.maxDegree() != 2 ||
+        !target.hasUniformRoutingCosts()) {
       return std::nullopt;
     }
     SmallVector<size_t, 2> ends;
-    for (size_t site = 0; site < width; ++site) {
+    for (size_t site = 0; site < target.numSites(); ++site) {
       if (target.explicitNeighbours(site).size() == 1) {
         ends.push_back(site);
       }
@@ -2510,7 +2477,7 @@ private:
       return std::nullopt;
     }
     const auto line = target.shortestPathBetween(ends.front(), ends.back());
-    if (line.size() != width) {
+    if (line.size() != target.numSites()) {
       return std::nullopt;
     }
 
@@ -2531,8 +2498,7 @@ private:
     if (layers.size() < 3) {
       return std::nullopt;
     }
-    SmallVector<QubitIndex> start(width);
-    std::iota(start.begin(), start.end(), QubitIndex{0});
+    auto start = llvm::to_vector(llvm::seq(env.numProgramQubits));
     auto candidate = placePairLayers(layers, line, start);
     auto rng = makeMt19937(env.seed);
     for (size_t i = 1; i < std::min<size_t>(ntrials, 4); ++i) {
@@ -2546,7 +2512,7 @@ private:
     // Score the planned transitions with the same traversal as replay.
     // If early adjacency releases the final gates, omit unused transitions.
     auto& path = candidate.route;
-    Arena arena(width, searchMemoryLimit, path);
+    Arena arena(target.numSites(), searchMemoryLimit, path);
     RoutingState state({}, candidate.layout, env);
     route<WireDirection::Forward>(env.plan, state, arena, env);
     if (arena.batch < arena.replayBatches) {
@@ -2556,10 +2522,6 @@ private:
     path.totalSwaps = arena.swaps;
     candidate.adjacent = arena.swaps == 0;
     candidate.score = state.score(arena.swaps);
-    if (candidate.score >= best.score ||
-        candidate.score->second > best.score->second) {
-      return std::nullopt;
-    }
     return candidate;
   }
 
