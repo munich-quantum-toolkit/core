@@ -116,8 +116,7 @@ protected:
       return;
     }
     RewritePatternSet patterns(&getContext());
-    GreedyRewriteConfig config;
-    config.setRegionSimplificationLevel(GreedySimplifyRegionLevel::Disabled);
+    auto config = localRewriteConfig();
     if (canonicalize) {
       configureCleanup(moduleOp, patterns, config);
     } else {

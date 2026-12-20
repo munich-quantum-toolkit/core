@@ -180,10 +180,8 @@ static LogicalResult foldStaticBranches(ModuleOp moduleOp) {
   // module walk per iteration.
   return applyPatternsGreedily(
       moduleOp, std::move(patterns),
-      GreedyRewriteConfig{}
-          .setUseTopDownTraversal()
-          .setMaxIterations(GreedyRewriteConfig::kNoLimit)
-          .setRegionSimplificationLevel(GreedySimplifyRegionLevel::Disabled));
+      mqt::localRewriteConfig().setUseTopDownTraversal().setMaxIterations(
+          GreedyRewriteConfig::kNoLimit));
 }
 
 /// Recover the mapping from integer labels to quantum bodies. OpenQASM
@@ -507,10 +505,8 @@ protected:
       if (whileLoop.wasInterrupted()) {
         RewritePatternSet patterns(&getContext());
         patterns.add<UpliftStaticWhile>(&getContext(), *support);
-        if (failed(applyPatternsGreedily(
-                getOperation(), std::move(patterns),
-                GreedyRewriteConfig{}.setRegionSimplificationLevel(
-                    GreedySimplifyRegionLevel::Disabled)))) {
+        if (failed(applyPatternsGreedily(getOperation(), std::move(patterns),
+                                         mqt::localRewriteConfig()))) {
           signalPassFailure();
           return;
         }

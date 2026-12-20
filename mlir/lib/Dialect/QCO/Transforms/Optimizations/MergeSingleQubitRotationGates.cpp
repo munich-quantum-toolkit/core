@@ -10,6 +10,7 @@
 
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/MQT/Transforms/GlobalPhaseNormalization.h"
+#include "mqt/Dialect/MQT/Transforms/Passes.h"
 #include "mqt/Dialect/MQT/Utils/Angles.h"
 #include "mqt/Dialect/MQT/Utils/ConstantFolding.h"
 #include "mqt/Dialect/MQT/Utils/GatePowering.h"
@@ -563,13 +564,12 @@ static bool isMergeable(Operation* op) {
 static LogicalResult mergeGates(ModuleOp moduleOp,
                                 const FrozenRewritePatternSet& patterns,
                                 bool needsFolding) {
-  GreedyRewriteConfig config;
   if (needsFolding) {
-    config.setUseTopDownTraversal().setRegionSimplificationLevel(
-        GreedySimplifyRegionLevel::Disabled);
-    return applyPatternsGreedily(moduleOp, patterns, config);
+    return applyPatternsGreedily(
+        moduleOp, patterns, mqt::localRewriteConfig().setUseTopDownTraversal());
   }
 
+  GreedyRewriteConfig config;
   auto& region = moduleOp.getBodyRegion();
   config.enableFolding(false).setScope(&region).setStrictness(
       GreedyRewriteStrictness::ExistingOps);

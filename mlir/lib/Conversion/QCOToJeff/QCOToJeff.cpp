@@ -64,7 +64,6 @@
 #include "mlir/Transforms/DialectConversion.h"
 #include "mlir/Transforms/FoldUtils.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
-#include "mlir/Transforms/Passes.h"
 #include "mlir/Transforms/RegionUtils.h"
 
 #include "llvm/ADT/ArrayRef.h"
@@ -1615,9 +1614,7 @@ protected:
         return;
       }
       OpPassManager normalization(ModuleOp::getOperationName());
-      normalization.addPass(createCanonicalizerPass(CanonicalizerPassOptions{
-          .regionSimplifyLevel = GreedySimplifyRegionLevel::Disabled,
-      }));
+      normalization.addPass(mqt::createStructuredCanonicalizer());
       if (failed(runPipeline(normalization, moduleOp))) {
         signalPassFailure();
         return;
@@ -1639,10 +1636,8 @@ protected:
       RewritePatternSet comparisons(context);
       cbit::populateRegisterComparisonPatterns(comparisons);
       mqt::populateIntegerExpansionPatterns(comparisons);
-      if (failed(applyPatternsGreedily(
-              moduleOp, std::move(comparisons),
-              GreedyRewriteConfig{}.setRegionSimplificationLevel(
-                  GreedySimplifyRegionLevel::Disabled)))) {
+      if (failed(applyPatternsGreedily(moduleOp, std::move(comparisons),
+                                       mqt::localRewriteConfig()))) {
         signalPassFailure();
         return;
       }

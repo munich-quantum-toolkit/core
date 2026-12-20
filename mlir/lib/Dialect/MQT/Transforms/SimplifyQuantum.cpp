@@ -35,6 +35,7 @@
 #include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
+#include "mlir/Transforms/Passes.h"
 
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
@@ -45,11 +46,23 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <memory>
 #include <optional>
 #include <type_traits>
 #include <utility>
 
 namespace mlir::mqt {
+GreedyRewriteConfig localRewriteConfig() {
+  return GreedyRewriteConfig{}.setRegionSimplificationLevel(
+      GreedySimplifyRegionLevel::Disabled);
+}
+
+std::unique_ptr<Pass> createStructuredCanonicalizer(bool cseBetweenIterations) {
+  return createCanonicalizerPass(
+      localRewriteConfig().setUseTopDownTraversal().enableCSEBetweenIterations(
+          cseBetweenIterations));
+}
+
 #define GEN_PASS_DEF_SIMPLIFYQUANTUM
 #define GEN_PASS_DEF_LOWERQUANTUMMODIFIERS
 #include "mqt/Dialect/MQT/Transforms/Passes.h.inc"
@@ -85,11 +98,8 @@ protected:
       qco::InvOp::getLoweringPatterns(patterns, &getContext());
       qco::PowOp::getLoweringPatterns(patterns, &getContext());
     }
-    // Structured regions keep one block; region DCE would only walk the IR.
-    GreedyRewriteConfig config;
-    config.setRegionSimplificationLevel(GreedySimplifyRegionLevel::Disabled);
     if (failed(applyPatternsGreedily(getOperation(), std::move(patterns),
-                                     config))) {
+                                     localRewriteConfig()))) {
       signalPassFailure();
     }
   }
@@ -515,12 +525,9 @@ protected:
         return success();
       });
     }
-    // Structured regions keep one block; region DCE would only walk the IR.
-    GreedyRewriteConfig config;
-    config.setRegionSimplificationLevel(GreedySimplifyRegionLevel::Disabled);
     bool changed = false;
     if (failed(applyPatternsGreedily(getOperation(), std::move(patterns),
-                                     config, &changed))) {
+                                     localRewriteConfig(), &changed))) {
       signalPassFailure();
     } else if (!changed) {
       markAllAnalysesPreserved();

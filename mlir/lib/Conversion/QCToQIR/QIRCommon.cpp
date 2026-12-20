@@ -69,8 +69,6 @@
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Support/LLVM.h"
 #include "mlir/Transforms/DialectConversion.h"
-#include "mlir/Transforms/GreedyPatternRewriteDriver.h"
-#include "mlir/Transforms/Passes.h"
 #include "mlir/Transforms/RegionUtils.h"
 
 #include "llvm/ADT/ArrayRef.h"
@@ -183,9 +181,7 @@ prepareQIRTarget(ModuleOp moduleOp, QIRProfile profile, LoweringState& state,
     preparation.addPass(
         mqt::createPromoteClassicalMemory({.deferOutputFolding = true}));
     // Fold computed bounds before checking limits, even without storage.
-    preparation.addPass(createCanonicalizerPass(CanonicalizerPassOptions{
-        .regionSimplifyLevel = GreedySimplifyRegionLevel::Disabled,
-    }));
+    preparation.addPass(mqt::createStructuredCanonicalizer());
     preparation.addPass(mqt::createLegalizeControlFlow());
     if (failed(runPipeline(preparation))) {
       return failure();
