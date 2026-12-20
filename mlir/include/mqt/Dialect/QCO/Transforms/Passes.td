@@ -616,6 +616,10 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     the same layout in the same direction in its first round. Both would
     refine the same layout, and the earlier trial wins ties. With zero
     rounds the starting layouts are compared directly.
+    For straight-line circuits the last forward traversal can stop when
+    its native gate count and depth already score worse than a retained
+    route from the same or an earlier trial. Runs that can still fuse
+    do not count toward this bound.
 
     The mapper records the SWAPs found by each search and replays the
     winning searches in traversal order across all regions. It reconciles

@@ -1885,6 +1885,7 @@ TEST_F(TargetSynthesisTest, ColdCostHandlesNegativeSwapMarginalsAndRegions) {
        }) {
     costs.reset(direction);
     costs.appendSwap(0, 1);
+    EXPECT_EQ(costs.committedScore(), (std::pair<size_t, size_t>{0, 0}));
     EXPECT_EQ(costs.swapCostAdjustment(0, 1, 3), -6);
     EXPECT_EQ(costs.swapCostAdjustment(0, 1, 3), -6);
     costs.appendSwap(1, 0);
@@ -1894,6 +1895,7 @@ TEST_F(TargetSynthesisTest, ColdCostHandlesNegativeSwapMarginalsAndRegions) {
     child.appendSwap(0, 1);
     costs.merge(child);
     costs.appendSwap(0, 1);
+    EXPECT_EQ(costs.committedScore(), (std::pair<size_t, size_t>{3, 3}));
     EXPECT_EQ(costs.score(), (std::pair<size_t, size_t>{6, 3}));
   }
 }
