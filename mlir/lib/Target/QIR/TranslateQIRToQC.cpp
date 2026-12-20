@@ -373,10 +373,14 @@ private:
       return success();
     }
     const auto name = call.getCalledFunction()->getName();
-    if (!name.starts_with("__quantum__rt__") ||
-        !name.ends_with("_record_output") || call.arg_size() != 2) {
+    if (!qir::isOutputRecord(name)) {
       return success();
     }
+    if (!call.getType()->isVoidTy() || call.arg_size() != 2 ||
+        !call.getArgOperand(1)->getType()->isPointerTy()) {
+      return error("unsupported QIR output record '" + name + "'");
+    }
+    const auto* type = call.getArgOperand(0)->getType();
     if (blocks_.lookup(call.getParent()) != exit_) {
       return error("QIR must record its output in the block that returns");
     }
@@ -384,7 +388,7 @@ private:
     const bool array = name == qir::QIR_ARRAY_RECORD_OUTPUT;
     if (array || name == qir::QIR_TUPLE_RECORD_OUTPUT) {
       const auto size = constantSize(call.getArgOperand(0));
-      if (pendingElements_ != 0 || !size) {
+      if (pendingElements_ != 0 || !type->isIntegerTy(64) || !size) {
         return error("QIR output containers require a constant size and "
                      "cannot nest inside an array");
       }
@@ -395,12 +399,15 @@ private:
     }
     if (name != qir::QIR_RECORD_OUTPUT) {
       // A Boolean, integer, or double becomes a result of the entry point.
-      const auto type = convertType(call.getArgOperand(0)->getType());
-      if (pendingElements_ != 0 || !type) {
+      const bool valid =
+          (name == qir::QIR_BOOL_RECORD_OUTPUT && type->isIntegerTy(1)) ||
+          (name == qir::QIR_INT_RECORD_OUTPUT && type->isIntegerTy(64)) ||
+          (name == qir::QIR_DOUBLE_RECORD_OUTPUT && type->isDoubleTy());
+      if (pendingElements_ != 0 || !valid) {
         return error("unsupported QIR output record '" + name + "'");
       }
       scalars_.push_back(call.getArgOperand(0));
-      scalarTypes_.push_back(type);
+      scalarTypes_.push_back(convertType(type));
       outputs_.emplace_back();
       return success();
     }
@@ -644,7 +651,7 @@ private:
       return success();
     }
     if (name == qir::QIR_INITIALIZE || name == qir::QIR_ARRAY_RELEASE ||
-        name == qir::QIR_TUPLE_RELEASE || name.ends_with("_record_output")) {
+        name == qir::QIR_TUPLE_RELEASE || qir::isOutputRecord(name)) {
       return success();
     }
     if (isCall(call, qir::QIR_MEASURE, 2)) {
