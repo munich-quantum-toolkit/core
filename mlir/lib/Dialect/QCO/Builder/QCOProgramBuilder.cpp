@@ -40,6 +40,7 @@
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/Twine.h"
 #include "llvm/ADT/TypeSwitch.h"
 #include "llvm/Support/Debug.h"
 #include "llvm/Support/ErrorHandling.h"
@@ -1024,42 +1025,46 @@ ValueRange QCOProgramBuilder::unitary(ValueRange qubits,
 // Modifiers
 //===----------------------------------------------------------------------===//
 
+template <typename ModifierOp>
+ValueRange QCOProgramBuilder::buildModifierBody(
+    ModifierOp op, function_ref<SmallVector<Value>(ValueRange)> body) {
+  auto& block = op.getBodyRegion().emplaceBlock();
+  auto qubitType = QubitType::get(getContext());
+  for (auto target : op.getInputTargets()) {
+    updateQubitTracking(target, block.addArgument(qubitType, getLoc()));
+  }
+
+  const InsertionGuard guard(*this);
+  setInsertionPointToStart(&block);
+  const auto yielded = body(block.getArguments());
+  if (yielded.size() != op.getNumTargets()) {
+    llvm::reportFatalUsageError(
+        llvm::Twine(op.getOperationName()) +
+        " body must return exactly one output qubit per target");
+  }
+  YieldOp::create(*this, yielded);
+
+  auto outputs = op.getOutputTargets();
+  for (auto [input, output] : llvm::zip_equal(yielded, outputs)) {
+    updateQubitTracking(input, output);
+  }
+  return outputs;
+}
+
 std::pair<ValueRange, ValueRange>
 QCOProgramBuilder::ctrl(ValueRange controls, ValueRange targets,
                         function_ref<SmallVector<Value>(ValueRange)> body) {
   checkFinalized();
-
-  for (Value qubit : controls) {
-    validateQubitValue(qubit);
+  for (Value control : controls) {
+    validateQubitValue(control);
   }
 
-  auto ctrlOp = CtrlOp::create(*this, controls, targets);
-  auto& block = ctrlOp.getBodyRegion().emplaceBlock();
-  auto qubitType = QubitType::get(getContext());
-  for (auto target : targets) {
-    auto arg = block.addArgument(qubitType, getLoc());
-    updateQubitTracking(target, arg);
-  }
-  const InsertionGuard guard(*this);
-  setInsertionPointToStart(&block);
-  const auto innerTargetsOut = body(block.getArguments());
-  YieldOp::create(*this, innerTargetsOut);
-
-  if (innerTargetsOut.size() != targets.size()) {
-    llvm::reportFatalUsageError(
-        "Ctrl body must return exactly one output qubit per target");
-  }
-
-  auto controlsOut = ctrlOp.getControlsOut();
+  auto op = CtrlOp::create(*this, controls, targets);
+  auto targetsOut = buildModifierBody(op, body);
+  auto controlsOut = op.getControlsOut();
   for (auto [control, controlOut] : llvm::zip_equal(controls, controlsOut)) {
-    updateQubitTracking(control, controlOut, false);
+    updateQubitTracking(control, controlOut);
   }
-  auto targetsOut = ctrlOp.getTargetsOut();
-  for (auto [target, targetOut] :
-       llvm::zip_equal(innerTargetsOut, targetsOut)) {
-    updateQubitTracking(target, targetOut);
-  }
-
   return {controlsOut, targetsOut};
 }
 
@@ -1067,70 +1072,14 @@ ValueRange
 QCOProgramBuilder::inv(ValueRange qubits,
                        function_ref<SmallVector<Value>(ValueRange)> body) {
   checkFinalized();
-
-  auto invOp = InvOp::create(*this, qubits);
-
-  // Add block arguments for all qubits
-  auto& block = invOp.getBodyRegion().emplaceBlock();
-  auto qubitType = QubitType::get(getContext());
-  for (auto qubit : qubits) {
-    auto arg = block.addArgument(qubitType, getLoc());
-    updateQubitTracking(qubit, arg);
-  }
-
-  // Create the final yield operation
-  const InsertionGuard guard(*this);
-  setInsertionPointToStart(&block);
-  const auto innerTargetsOut = body(block.getArguments());
-  YieldOp::create(*this, innerTargetsOut);
-
-  if (innerTargetsOut.size() != qubits.size()) {
-    llvm::reportFatalUsageError(
-        "Inv body must return exactly one output qubit per target");
-  }
-
-  auto targetsOut = invOp.getQubitsOut();
-  for (auto [target, targetOut] :
-       llvm::zip_equal(innerTargetsOut, targetsOut)) {
-    updateQubitTracking(target, targetOut);
-  }
-
-  return targetsOut;
+  return buildModifierBody(InvOp::create(*this, qubits), body);
 }
 
 ValueRange
 QCOProgramBuilder::pow(const mqt::FloatParameter& exponent, ValueRange qubits,
                        function_ref<SmallVector<Value>(ValueRange)> body) {
   checkFinalized();
-
-  auto powOp = PowOp::create(*this, qubits, exponent);
-
-  // Add block arguments for all qubits
-  auto& block = powOp.getBodyRegion().emplaceBlock();
-  auto qubitType = QubitType::get(getContext());
-  for (auto qubit : qubits) {
-    auto arg = block.addArgument(qubitType, getLoc());
-    updateQubitTracking(qubit, arg);
-  }
-
-  // Create the final yield operation
-  const InsertionGuard guard(*this);
-  setInsertionPointToStart(&block);
-  const auto innerTargetsOut = body(block.getArguments());
-  YieldOp::create(*this, innerTargetsOut);
-
-  if (innerTargetsOut.size() != qubits.size()) {
-    llvm::reportFatalUsageError(
-        "Pow body must return exactly one output qubit per target");
-  }
-
-  auto targetsOut = powOp.getQubitsOut();
-  for (auto [target, targetOut] :
-       llvm::zip_equal(innerTargetsOut, targetsOut)) {
-    updateQubitTracking(target, targetOut);
-  }
-
-  return targetsOut;
+  return buildModifierBody(PowOp::create(*this, qubits, exponent), body);
 }
 
 Value QCOProgramBuilder::pow(const mqt::FloatParameter& exponent, Value qubit,
