@@ -257,11 +257,28 @@ struct ClassicalEnv {
     return copy;
   }
 
-  [[nodiscard]] Attribute lookup(Value value) const {
+  [[nodiscard]] Attribute lookup(Value value,
+                                 Operation* consumer = nullptr) const {
     if (auto constant = value.getDefiningOp<arith::ConstantOp>()) {
       return constant.getValue();
     }
-    return values.lookup(value);
+    const auto it = values.find(value);
+    if (it != values.end()) {
+      if (!it->second && consumer != nullptr) {
+        consumer->emitOpError("cannot consume a poison arithmetic result");
+      }
+      return it->second;
+    }
+    if (consumer != nullptr) {
+      if (deferredMeasurementUse != nullptr &&
+          deferredMeasurements.contains(value)) {
+        *deferredMeasurementUse = consumer;
+      } else {
+        consumer->emitError(
+            "classical SSA value is not mapped for QCO DD simulation");
+      }
+    }
+    return {};
   }
 
   [[nodiscard]] RegisterBit lookupBit(Value value) const {
@@ -282,28 +299,12 @@ struct ClassicalEnv {
     return success();
   }
 
-  [[nodiscard]] FailureOr<Attribute> require(Value value, Operation* op) const {
-    if (auto attr = lookup(value)) {
-      return attr;
-    }
-    if (values.contains(value)) {
-      return op->emitOpError("cannot consume a poison arithmetic result");
-    }
-    if (deferredMeasurements.contains(value) &&
-        deferredMeasurementUse != nullptr) {
-      *deferredMeasurementUse = op;
-      return failure();
-    }
-    return op->emitError(
-        "classical SSA value is not mapped for QCO DD simulation");
-  }
-
   LogicalResult bindFrom(Value source, Value dest, Operation* op) {
-    auto attr = require(source, op);
-    if (failed(attr)) {
+    auto attr = lookup(source, op);
+    if (!attr) {
       return failure();
     }
-    values[dest] = *attr;
+    values[dest] = attr;
     return success();
   }
 };
@@ -681,9 +682,7 @@ applyArgumentBindings(func::FuncOp func,
 
 static FailureOr<bool> lookupBool(Value value, const ClassicalEnv& classical,
                                   Operation* op) {
-  auto attr = classical.require(value, op);
-  const auto integer =
-      succeeded(attr) ? dyn_cast<IntegerAttr>(*attr) : IntegerAttr{};
+  auto integer = dyn_cast_if_present<IntegerAttr>(classical.lookup(value, op));
   if (!integer || !value.getType().isInteger(1)) {
     return failure();
   }
@@ -692,9 +691,7 @@ static FailureOr<bool> lookupBool(Value value, const ClassicalEnv& classical,
 
 static FailureOr<int64_t>
 lookupIndex(Value value, const ClassicalEnv& classical, Operation* op) {
-  auto attr = classical.require(value, op);
-  const auto integer =
-      succeeded(attr) ? dyn_cast<IntegerAttr>(*attr) : IntegerAttr{};
+  auto integer = dyn_cast_if_present<IntegerAttr>(classical.lookup(value, op));
   if (!integer || !isa<IndexType>(value.getType())) {
     return failure();
   }
@@ -703,11 +700,11 @@ lookupIndex(Value value, const ClassicalEnv& classical, Operation* op) {
 
 static FailureOr<FloatAttr>
 lookupFloat(Value value, const ClassicalEnv& classical, Operation* op) {
-  auto attr = classical.require(value, op);
-  if (failed(attr)) {
+  auto attr = classical.lookup(value, op);
+  if (!attr) {
     return failure();
   }
-  auto floating = dyn_cast<FloatAttr>(*attr);
+  auto floating = dyn_cast<FloatAttr>(attr);
   if (!floating || !value.getType().isF64()) {
     return op->emitError() << "expected an f64 SSA value";
   }
@@ -719,9 +716,7 @@ lookupInteger(Value value, const ClassicalEnv& classical, Operation* op) {
   if (!isa<IntegerType, IndexType>(value.getType())) {
     return op->emitError() << "expected an integer or index SSA value";
   }
-  auto attr = classical.require(value, op);
-  const auto integer =
-      succeeded(attr) ? dyn_cast<IntegerAttr>(*attr) : IntegerAttr{};
+  auto integer = dyn_cast_if_present<IntegerAttr>(classical.lookup(value, op));
   if (!integer) {
     return failure();
   }
@@ -962,8 +957,8 @@ static LogicalResult applyTensorInsert(tensor::InsertOp insert,
         "QCO DD simulation requires a static rank-one scalar tensor");
   }
   auto index = lookupIndex(insert.getIndices().front(), classical, insert);
-  auto element = classical.require(insert.getScalar(), insert);
-  if (failed(index) || failed(element)) {
+  auto element = classical.lookup(insert.getScalar(), insert);
+  if (failed(index) || !element) {
     return failure();
   }
   if (*index < 0 || *index >= type.getDimSize(0)) {
@@ -984,7 +979,7 @@ static LogicalResult applyTensorInsert(tensor::InsertOp insert,
     auto values = data.getValues<Attribute>();
     elements.assign(values.begin(), values.end());
   }
-  elements[static_cast<size_t>(*index)] = *element;
+  elements[static_cast<size_t>(*index)] = element;
   if (insert->hasOneUse()) {
     auto next = dyn_cast<tensor::InsertOp>(*insert->getUsers().begin());
     if (next && next->getBlock() == insert->getBlock() &&
@@ -1005,11 +1000,11 @@ static LogicalResult applyMemRefStore(memref::StoreOp store,
   if (failed(slot)) {
     return failure();
   }
-  auto value = classical.require(store.getValue(), store);
-  if (failed(value)) {
+  auto value = classical.lookup(store.getValue(), store);
+  if (!value) {
     return failure();
   }
-  **slot = *value;
+  **slot = value;
   return success();
 }
 
@@ -1539,11 +1534,11 @@ static LogicalResult bindValuePairs(ValueRange sources, ValueRange dests,
         values.emplace_back(deferred->second);
         continue;
       }
-      auto attr = walk.classical->require(src, op);
-      if (failed(attr)) {
+      auto attr = walk.classical->lookup(src, op);
+      if (!attr) {
         return failure();
       }
-      values.emplace_back(*attr);
+      values.emplace_back(attr);
     }
   }
 
@@ -1755,11 +1750,11 @@ static LogicalResult applyOp(Operation& op, WalkState& walk, StateDD& state) {
         return applyTensorInsert(insert, *walk.classical);
       })
       .Case([&](tensor::ExtractOp extract) -> LogicalResult {
-        auto value = walk.classical->require(extract.getTensor(), extract);
-        if (failed(value)) {
+        auto value = walk.classical->lookup(extract.getTensor(), extract);
+        if (!value) {
           return failure();
         }
-        auto table = dyn_cast<DenseElementsAttr>(*value);
+        auto table = dyn_cast<DenseElementsAttr>(value);
         if (!table || extract.getIndices().size() != 1) {
           return extract.emitError()
                  << "QCO DD simulation requires a dense rank-one scalar tensor";
@@ -2703,11 +2698,11 @@ simulateOutputs(func::FuncOp func, std::mt19937_64& rng,
       results.push_back(DenseBoolArrayAttr::get(func.getContext(), bits));
       continue;
     }
-    auto value = classical.require(output, terminator);
-    if (failed(value)) {
+    auto value = classical.lookup(output, terminator);
+    if (!value) {
       return failure();
     }
-    results.push_back(*value);
+    results.push_back(value);
   }
   return results;
 }
