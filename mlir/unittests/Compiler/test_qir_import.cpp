@@ -407,6 +407,18 @@ TEST(QIRImport, RejectsUnsupportedPrograms) {
   expectImportError(
       replace("\"qir_major_version\", i32 1", "\"qir_major_version\", i32 3"),
       "unsupported QIR major version 3");
+  expectImportError(replace("\"qir_major_version\", i32 1",
+                            "\"qir_major_version\", i128 18446744073709551616"),
+                    "unsupported QIR major version 18446744073709551616");
+  expectImportError(
+      replace("\"qir_major_version\", i32 1", R"("qir_major_version", !"1")"),
+      "nonnegative numeric version flags");
+  expectImportError(
+      replace("\"qir_minor_version\", i32 0", "\"qir_minor_version\", i32 -1"),
+      "nonnegative numeric version flags");
+  expectImportError(
+      replace("body:\n", "body:\n  %bad = phi i64 [ 0, %output ]\n"),
+      "Invalid QIR module");
   expectImportError(
       replace("cnot__body(%Qubit* inttoptr (i64 2 to %Qubit*), %Qubit* null)",
               "cnot__body(%Qubit* null, %Qubit* null)"),

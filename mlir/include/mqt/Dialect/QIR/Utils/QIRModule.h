@@ -1,0 +1,60 @@
+/*
+ * Copyright (c) 2023 - 2026 Chair for Design Automation, TUM
+ * Copyright (c) 2025 - 2026 Munich Quantum Software Company GmbH
+ * All rights reserved.
+ *
+ * SPDX-License-Identifier: MIT
+ *
+ * Licensed under the MIT License
+ */
+
+#pragma once
+
+#include "llvm/ADT/StringExtras.h"
+#include "llvm/ADT/StringRef.h"
+#include "llvm/IR/Constants.h"
+#include "llvm/IR/Metadata.h"
+#include "llvm/IR/Module.h"
+#include "llvm/IR/Verifier.h"
+#include "llvm/Support/Error.h"
+#include "llvm/Support/raw_ostream.h"
+
+#include <string>
+#include <system_error>
+
+namespace mlir::qir {
+
+/// Validate LLVM IR and the version flags shared by import and execution.
+[[nodiscard]] inline llvm::Error verifyQIRModule(const llvm::Module& module) {
+  const auto invalid = std::make_error_code(std::errc::invalid_argument);
+  std::string diagnostics;
+  llvm::raw_string_ostream stream(diagnostics);
+  if (llvm::verifyModule(module, &stream)) {
+    return llvm::createStringError(invalid,
+                                   "Invalid QIR module: " + diagnostics);
+  }
+
+  // Older modules may omit the flags. Later minor versions are compatible.
+  for (llvm::StringRef key : {"qir_major_version", "qir_minor_version"}) {
+    const auto* metadata = module.getModuleFlag(key);
+    if (!metadata) {
+      continue;
+    }
+    const auto* value = llvm::mdconst::dyn_extract<llvm::ConstantInt>(metadata);
+    if (value == nullptr || value->isNegative()) {
+      return llvm::createStringError(invalid,
+                                     "QIR requires nonnegative numeric version "
+                                     "flags and major version 1 or 2");
+    }
+    if (key == "qir_major_version" && !value->equalsInt(1) &&
+        !value->equalsInt(2)) {
+      return llvm::createStringError(
+          invalid, "unsupported QIR major version " +
+                       llvm::toString(value->getValue(), 10, false) +
+                       " (expected major version 1 or 2)");
+    }
+  }
+  return llvm::Error::success();
+}
+
+} // namespace mlir::qir

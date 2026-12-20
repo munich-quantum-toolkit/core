@@ -15,6 +15,7 @@
 #include "mqt/Dialect/QIR/Execution/Runtime/QIR.h"
 #include "mqt/Dialect/QIR/Execution/Runtime/Runtime.h"
 #include "mqt/Dialect/QIR/QIRDefinitions.h"
+#include "mqt/Dialect/QIR/Utils/QIRModule.h"
 #include "mqt/Dialect/QIR/Utils/QIRNames.h"
 
 #include "llvm/ADT/ArrayRef.h"
@@ -50,7 +51,6 @@
 #include "llvm/IR/Module.h"
 #include "llvm/IR/PassManager.h"
 #include "llvm/IR/Type.h"
-#include "llvm/IR/Verifier.h"
 #include "llvm/IRReader/IRReader.h"
 #include "llvm/Passes/OptimizationLevel.h"
 #include "llvm/Passes/PassBuilder.h"
@@ -870,30 +870,8 @@ Error JitSession::initialize(llvm::orc::ThreadSafeModule loadedModule,
     if (auto error = normalizeNativeQISNames(module)) {
       return error;
     }
-    std::string verification;
-    llvm::raw_string_ostream diagnostics(verification);
-    if (llvm::verifyModule(module, &diagnostics)) {
-      return createStringError(
-          std::make_error_code(std::errc::invalid_argument),
-          "Invalid QIR module: " + verification);
-    }
-    // Runtime declarations are type-checked below, so a QIR 1 program runs
-    // when its calls match; later minor versions are assumed compatible.
-    for (const auto* key : {"qir_major_version", "qir_minor_version"}) {
-      auto* metadata = module.getModuleFlag(key);
-      if (!metadata) {
-        continue;
-      }
-      const auto* value =
-          llvm::mdconst::dyn_extract<llvm::ConstantInt>(metadata);
-      if (value == nullptr || value->getValue().isNegative() ||
-          (llvm::StringRef(key) == "qir_major_version" &&
-           value->getValue() != 1 && value->getValue() != 2)) {
-        return createStringError(
-            std::make_error_code(std::errc::invalid_argument),
-            "QIR requires nonnegative numeric version flags and major "
-            "version 1 or 2");
-      }
+    if (auto error = verifyQIRModule(module)) {
+      return error;
     }
     for (const auto& function : module) {
       if (!hasLoops && function.size() > 1) {
