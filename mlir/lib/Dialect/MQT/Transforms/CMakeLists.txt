@@ -21,6 +21,8 @@ add_mlir_library(
   LINK_LIBS
   PRIVATE
   MQTCompilerTarget
+  MLIRAffineToStandard
+  MLIRAffineTransforms
   MLIRArithDialect
   MLIRAsmParser
   MLIRCBitDialect
@@ -28,6 +30,7 @@ add_mlir_library(
   MLIRIR
   MLIRMathDialect
   MLIRMemRefDialect
+  MLIRMemRefTransforms
   MLIRMemorySlotInterfaces
   MLIRLLVMIRTransforms
   MLIRMQTDialect

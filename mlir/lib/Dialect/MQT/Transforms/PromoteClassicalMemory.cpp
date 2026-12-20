@@ -15,16 +15,21 @@
 #include "mqt/Dialect/QC/IR/QCDialect.h"
 #include "mqt/Dialect/QC/IR/QCOps.h"
 
+#include "mlir/Conversion/AffineToStandard/AffineToStandard.h"
+#include "mlir/Dialect/Affine/Transforms/Transforms.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/MemRef/IR/MemRefMemorySlot.h"
+#include "mlir/Dialect/MemRef/Transforms/ComposeSubView.h"
+#include "mlir/Dialect/MemRef/Transforms/Transforms.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/DialectRegistry.h"
 #include "mlir/IR/Operation.h"
+#include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/Value.h"
 #include "mlir/IR/ValueRange.h"
 #include "mlir/IR/Visitors.h"
@@ -34,6 +39,7 @@
 #include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
 #include "mlir/Support/WalkResult.h"
+#include "mlir/Transforms/DialectConversion.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 #include "mlir/Transforms/Passes.h"
 #include "mlir/Transforms/SROA.h"
@@ -88,6 +94,28 @@ lowerArrayCopies(ModuleOp moduleOp,
     return WalkResult::advance();
   });
   return failure(result.wasInterrupted());
+}
+
+LogicalResult foldArrayViews(ModuleOp moduleOp) {
+  auto* context = moduleOp.getContext();
+  RewritePatternSet patterns(context);
+  memref::populateComposeSubViewPatterns(patterns, context);
+  memref::populateFoldMemRefAliasOpPatterns(patterns);
+  if (failed(applyPatternsGreedily(
+          moduleOp, std::move(patterns),
+          GreedyRewriteConfig{}.setRegionSimplificationLevel(
+              GreedySimplifyRegionLevel::Disabled)))) {
+    return moduleOp.emitError("array view folding did not converge");
+  }
+  // Lower the introduced affine index arithmetic like lower-affine, whose
+  // vector patterns cannot apply here and whose dependencies load vector.
+  RewritePatternSet lowering(context);
+  populateAffineToStdConversionPatterns(lowering);
+  affine::populateAffineExpandIndexOpsPatterns(lowering);
+  ConversionTarget target(*context);
+  target.addLegalDialect<arith::ArithDialect, memref::MemRefDialect,
+                         scf::SCFDialect>();
+  return applyPartialConversion(moduleOp, target, std::move(lowering));
 }
 
 // Standalone export still relies on normalization outside straight-line

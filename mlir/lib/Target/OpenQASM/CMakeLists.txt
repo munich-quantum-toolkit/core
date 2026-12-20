@@ -40,8 +40,7 @@ add_mlir_library(
   MLIRFuncInlinerExtension
   MLIRLLVMIRTransforms
   MLIRTransforms
-  MLIRAffineToStandard
-  MLIRAffineTransforms
+  MLIRAffineDialect
   MLIRArithDialect
   MLIRArithUtils
   MLIRArithValueBoundsOpInterfaceImpl
@@ -52,7 +51,6 @@ add_mlir_library(
   MLIRMathDialect
   MLIRBufferizationDialect
   MLIRMemRefDialect
-  MLIRMemRefTransforms
   MLIRMQTDialect
   MLIRMQTUtils
   MLIRMQTTransforms
