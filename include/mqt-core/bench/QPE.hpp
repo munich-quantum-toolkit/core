@@ -13,11 +13,11 @@
 #include "bench/Evaluation.hpp"
 #include "bench/mqt_core_bench_export.h"
 
+#include "llvm/ADT/APInt.h"
 #include "llvm/Support/Error.h"
 
 #include <cstddef>
 #include <cstdint>
-#include <string>
 #include <string_view>
 
 namespace mqt::bench {
@@ -84,8 +84,8 @@ private:
 
   QPEOptions options_;
   Output output_;
-  std::string lowerOutcome_;
-  uint64_t scaledRemainder_;
+  llvm::APInt lowerOutcome_;
+  uint64_t scaledRemainder_ = 0;
 };
 
 } // namespace mqt::bench
