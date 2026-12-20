@@ -384,187 +384,65 @@ QCProgramBuilder& QCProgramBuilder::mcgphase(const mqt::FloatParameter& theta,
   return *this;
 }
 
-#define MQT_GATE_1_0(OP_CLASS, OP_NAME)                                        \
-  QCProgramBuilder& QCProgramBuilder::OP_NAME(Value qubit) {                   \
+#define MQT_BUILDER_GATE_1(OP, NAME, DECL, ARGS, OPERANDS, VALUES, EACH, ...)  \
+  QCProgramBuilder& QCProgramBuilder::NAME(DECL Value qubit) {                 \
     checkFinalized();                                                          \
-    OP_CLASS::create(*this, qubit);                                            \
+    OP::create(*this, qubit OPERANDS);                                         \
     return *this;                                                              \
   }                                                                            \
-  QCProgramBuilder& QCProgramBuilder::c##OP_NAME(Value control,                \
-                                                 Value target) {               \
-    return mc##OP_NAME({control}, target);                                     \
+  QCProgramBuilder& QCProgramBuilder::c##NAME(DECL Value control,              \
+                                              Value target) {                  \
+    return mc##NAME(ARGS control, target);                                     \
   }                                                                            \
-  QCProgramBuilder& QCProgramBuilder::mc##OP_NAME(ValueRange controls,         \
-                                                  Value target) {              \
-    ctrl(controls, target,                                                     \
-         [&](Value targetArg) { OP_CLASS::create(*this, targetArg); });        \
-    return *this;                                                              \
+  QCProgramBuilder& QCProgramBuilder::mc##NAME(DECL ValueRange controls,       \
+                                               Value target) {                 \
+    checkFinalized();                                                          \
+    EACH(MQT_GATE_MATERIALIZE, __VA_ARGS__)                                    \
+    return ctrl(controls, target,                                              \
+                [&](Value targetArg) { NAME(VALUES targetArg); });             \
   }
 
-#define MQT_GATE_1_1(OP_CLASS, OP_NAME, PARAM)                                 \
-  QCProgramBuilder& QCProgramBuilder::OP_NAME(                                 \
-      const mqt::FloatParameter&(PARAM), Value qubit) {                        \
+#define MQT_BUILDER_GATE_2(OP, NAME, DECL, ARGS, OPERANDS, VALUES, EACH, ...)  \
+  QCProgramBuilder& QCProgramBuilder::NAME(DECL Value qubit0, Value qubit1) {  \
     checkFinalized();                                                          \
-    OP_CLASS::create(*this, qubit, PARAM);                                     \
+    OP::create(*this, qubit0, qubit1 OPERANDS);                                \
     return *this;                                                              \
   }                                                                            \
-  QCProgramBuilder& QCProgramBuilder::c##OP_NAME(                              \
-      const mqt::FloatParameter&(PARAM), Value control, Value target) {        \
-    return mc##OP_NAME(PARAM, {control}, target);                              \
+  QCProgramBuilder& QCProgramBuilder::c##NAME(DECL Value control,              \
+                                              Value qubit0, Value qubit1) {    \
+    return mc##NAME(ARGS control, qubit0, qubit1);                             \
   }                                                                            \
-  QCProgramBuilder& QCProgramBuilder::mc##OP_NAME(                             \
-      const mqt::FloatParameter&(PARAM), ValueRange controls, Value target) {  \
-    auto param = variantToValue(*this, getLoc(), PARAM);                       \
-    ctrl(controls, target,                                                     \
-         [&](Value targetArg) { OP_CLASS::create(*this, targetArg, param); }); \
-    return *this;                                                              \
+  QCProgramBuilder& QCProgramBuilder::mc##NAME(DECL ValueRange controls,       \
+                                               Value qubit0, Value qubit1) {   \
+    checkFinalized();                                                          \
+    EACH(MQT_GATE_MATERIALIZE, __VA_ARGS__)                                    \
+    return ctrl(                                                               \
+        controls, ValueRange{qubit0, qubit1},                                  \
+        [&](ValueRange targets) { NAME(VALUES targets[0], targets[1]); });     \
   }
 
-#define MQT_GATE_1_2(OP_CLASS, OP_NAME, PARAM1, PARAM2)                        \
-  QCProgramBuilder& QCProgramBuilder::OP_NAME(                                 \
-      const mqt::FloatParameter&(PARAM1), const mqt::FloatParameter&(PARAM2),  \
-      Value qubit) {                                                           \
+#define MQT_BUILDER_GATE_3(OP, NAME, DECL, ARGS, OPERANDS, VALUES, EACH, ...)  \
+  QCProgramBuilder& QCProgramBuilder::NAME(DECL Value qubit0, Value qubit1,    \
+                                           Value qubit2) {                     \
     checkFinalized();                                                          \
-    OP_CLASS::create(*this, qubit, PARAM1, PARAM2);                            \
+    OP::create(*this, qubit0, qubit1, qubit2 OPERANDS);                        \
     return *this;                                                              \
   }                                                                            \
-  QCProgramBuilder& QCProgramBuilder::c##OP_NAME(                              \
-      const mqt::FloatParameter&(PARAM1), const mqt::FloatParameter&(PARAM2),  \
-      Value control, Value target) {                                           \
-    return mc##OP_NAME(PARAM1, PARAM2, {control}, target);                     \
+  QCProgramBuilder& QCProgramBuilder::c##NAME(                                 \
+      DECL Value control, Value qubit0, Value qubit1, Value qubit2) {          \
+    return mc##NAME(ARGS control, qubit0, qubit1, qubit2);                     \
   }                                                                            \
-  QCProgramBuilder& QCProgramBuilder::mc##OP_NAME(                             \
-      const mqt::FloatParameter&(PARAM1), const mqt::FloatParameter&(PARAM2),  \
-      ValueRange controls, Value target) {                                     \
-    auto param1 = variantToValue(*this, getLoc(), PARAM1);                     \
-    auto param2 = variantToValue(*this, getLoc(), PARAM2);                     \
-    ctrl(controls, target, [&](Value targetArg) {                              \
-      OP_CLASS::create(*this, targetArg, param1, param2);                      \
-    });                                                                        \
-    return *this;                                                              \
+  QCProgramBuilder& QCProgramBuilder::mc##NAME(                                \
+      DECL ValueRange controls, Value qubit0, Value qubit1, Value qubit2) {    \
+    checkFinalized();                                                          \
+    EACH(MQT_GATE_MATERIALIZE, __VA_ARGS__)                                    \
+    return ctrl(controls, ValueRange{qubit0, qubit1, qubit2},                  \
+                [&](ValueRange targets) {                                      \
+                  NAME(VALUES targets[0], targets[1], targets[2]);             \
+                });                                                            \
   }
 
-#define MQT_GATE_1_3(OP_CLASS, OP_NAME, PARAM1, PARAM2, PARAM3)                \
-  QCProgramBuilder& QCProgramBuilder::OP_NAME(                                 \
-      const mqt::FloatParameter&(PARAM1), const mqt::FloatParameter&(PARAM2),  \
-      const mqt::FloatParameter&(PARAM3), Value qubit) {                       \
-    checkFinalized();                                                          \
-    OP_CLASS::create(*this, qubit, PARAM1, PARAM2, PARAM3);                    \
-    return *this;                                                              \
-  }                                                                            \
-  QCProgramBuilder& QCProgramBuilder::c##OP_NAME(                              \
-      const mqt::FloatParameter&(PARAM1), const mqt::FloatParameter&(PARAM2),  \
-      const mqt::FloatParameter&(PARAM3), Value control, Value target) {       \
-    return mc##OP_NAME(PARAM1, PARAM2, PARAM3, {control}, target);             \
-  }                                                                            \
-  QCProgramBuilder& QCProgramBuilder::mc##OP_NAME(                             \
-      const mqt::FloatParameter&(PARAM1), const mqt::FloatParameter&(PARAM2),  \
-      const mqt::FloatParameter&(PARAM3), ValueRange controls, Value target) { \
-    auto param1 = variantToValue(*this, getLoc(), PARAM1);                     \
-    auto param2 = variantToValue(*this, getLoc(), PARAM2);                     \
-    auto param3 = variantToValue(*this, getLoc(), PARAM3);                     \
-    ctrl(controls, target, [&](Value targetArg) {                              \
-      OP_CLASS::create(*this, targetArg, param1, param2, param3);              \
-    });                                                                        \
-    return *this;                                                              \
-  }
-
-#define MQT_GATE_2_0(OP_CLASS, OP_NAME)                                        \
-  QCProgramBuilder& QCProgramBuilder::OP_NAME(Value qubit0, Value qubit1) {    \
-    checkFinalized();                                                          \
-    OP_CLASS::create(*this, qubit0, qubit1);                                   \
-    return *this;                                                              \
-  }                                                                            \
-  QCProgramBuilder& QCProgramBuilder::c##OP_NAME(Value control, Value qubit0,  \
-                                                 Value qubit1) {               \
-    return mc##OP_NAME({control}, qubit0, qubit1);                             \
-  }                                                                            \
-  QCProgramBuilder& QCProgramBuilder::mc##OP_NAME(                             \
-      ValueRange controls, Value qubit0, Value qubit1) {                       \
-    ctrl(controls, ValueRange{qubit0, qubit1}, [&](ValueRange targets) {       \
-      OP_CLASS::create(*this, targets[0], targets[1]);                         \
-    });                                                                        \
-    return *this;                                                              \
-  }
-
-#define MQT_GATE_2_1(OP_CLASS, OP_NAME, PARAM)                                 \
-  QCProgramBuilder& QCProgramBuilder::OP_NAME(                                 \
-      const mqt::FloatParameter&(PARAM), Value qubit0, Value qubit1) {         \
-    checkFinalized();                                                          \
-    OP_CLASS::create(*this, qubit0, qubit1, PARAM);                            \
-    return *this;                                                              \
-  }                                                                            \
-  QCProgramBuilder& QCProgramBuilder::c##OP_NAME(                              \
-      const mqt::FloatParameter&(PARAM), Value control, Value qubit0,          \
-      Value qubit1) {                                                          \
-    return mc##OP_NAME(PARAM, {control}, qubit0, qubit1);                      \
-  }                                                                            \
-  QCProgramBuilder& QCProgramBuilder::mc##OP_NAME(                             \
-      const mqt::FloatParameter&(PARAM), ValueRange controls, Value qubit0,    \
-      Value qubit1) {                                                          \
-    auto param = variantToValue(*this, getLoc(), PARAM);                       \
-    ctrl(controls, ValueRange{qubit0, qubit1}, [&](ValueRange targets) {       \
-      OP_CLASS::create(*this, targets[0], targets[1], param);                  \
-    });                                                                        \
-    return *this;                                                              \
-  }
-
-#define MQT_GATE_2_2(OP_CLASS, OP_NAME, PARAM1, PARAM2)                        \
-  QCProgramBuilder& QCProgramBuilder::OP_NAME(                                 \
-      const mqt::FloatParameter&(PARAM1), const mqt::FloatParameter&(PARAM2),  \
-      Value qubit0, Value qubit1) {                                            \
-    checkFinalized();                                                          \
-    OP_CLASS::create(*this, qubit0, qubit1, PARAM1, PARAM2);                   \
-    return *this;                                                              \
-  }                                                                            \
-  QCProgramBuilder& QCProgramBuilder::c##OP_NAME(                              \
-      const mqt::FloatParameter&(PARAM1), const mqt::FloatParameter&(PARAM2),  \
-      Value control, Value qubit0, Value qubit1) {                             \
-    return mc##OP_NAME(PARAM1, PARAM2, {control}, qubit0, qubit1);             \
-  }                                                                            \
-  QCProgramBuilder& QCProgramBuilder::mc##OP_NAME(                             \
-      const mqt::FloatParameter&(PARAM1), const mqt::FloatParameter&(PARAM2),  \
-      ValueRange controls, Value qubit0, Value qubit1) {                       \
-    auto param1 = variantToValue(*this, getLoc(), PARAM1);                     \
-    auto param2 = variantToValue(*this, getLoc(), PARAM2);                     \
-    ctrl(controls, ValueRange{qubit0, qubit1}, [&](ValueRange targets) {       \
-      OP_CLASS::create(*this, targets[0], targets[1], param1, param2);         \
-    });                                                                        \
-    return *this;                                                              \
-  }
-
-#define MQT_GATE_3_0(OP_CLASS, OP_NAME)                                        \
-  QCProgramBuilder& QCProgramBuilder::OP_NAME(Value qubit0, Value qubit1,      \
-                                              Value qubit2) {                  \
-    checkFinalized();                                                          \
-    OP_CLASS::create(*this, qubit0, qubit1, qubit2);                           \
-    return *this;                                                              \
-  }                                                                            \
-  QCProgramBuilder& QCProgramBuilder::c##OP_NAME(Value control, Value qubit0,  \
-                                                 Value qubit1, Value qubit2) { \
-    return mc##OP_NAME({control}, qubit0, qubit1, qubit2);                     \
-  }                                                                            \
-  QCProgramBuilder& QCProgramBuilder::mc##OP_NAME(                             \
-      ValueRange controls, Value qubit0, Value qubit1, Value qubit2) {         \
-    ctrl(controls, ValueRange{qubit0, qubit1, qubit2},                         \
-         [&](ValueRange targets) {                                             \
-           OP_CLASS::create(*this, targets[0], targets[1], targets[2]);        \
-         });                                                                   \
-    return *this;                                                              \
-  }
-
-#define MQT_PROGRAM_GATE(TARGETS, PARAMS, ...)                                 \
-  MQT_GATE_##TARGETS##_##PARAMS(__VA_ARGS__)
-#include "mqt/Conversion/GateTable.def"
-
-#undef MQT_GATE_1_0
-#undef MQT_GATE_1_1
-#undef MQT_GATE_1_2
-#undef MQT_GATE_1_3
-#undef MQT_GATE_2_0
-#undef MQT_GATE_2_1
-#undef MQT_GATE_2_2
-#undef MQT_GATE_3_0
+#include "mqt/Dialect/MQT/Utils/ProgramGates.def"
 
 // BarrierOp
 
