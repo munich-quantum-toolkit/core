@@ -103,7 +103,7 @@ static OwningOpRef<ModuleOp> buildControlledPower(MLIRContext* context,
 
 [[nodiscard]] static DynamicMatrix controlledMatrix(const Matrix2x2& body) {
   DynamicMatrix result = DynamicMatrix::identity(4);
-  result.setBottomRightCorner(body);
+  result.setBottomRightCorner(DynamicMatrix(body));
   return result;
 }
 
@@ -363,7 +363,7 @@ TEST_F(QCOMatrixTest, DenseUnitaryComposesThroughModifiers) {
   const auto controlledMatrix = firstCtrlOp(*controlled).getUnitaryMatrix();
   ASSERT_TRUE(controlledMatrix);
   DynamicMatrix expected = DynamicMatrix::identity(4);
-  expected.setBottomRightCorner(SOp::getUnitaryMatrix());
+  expected.setBottomRightCorner(DynamicMatrix(SOp::getUnitaryMatrix()));
   EXPECT_TRUE(controlledMatrix->isApprox(expected));
 
   auto powered =
@@ -626,7 +626,7 @@ TEST_F(QCOMatrixTest, ComposeNTargetRejectsExcessiveTargets) {
 
 TEST_F(QCOMatrixTest, ComposeNTargetSupportsFullWidthThreeQubitOp) {
   auto expected = DynamicMatrix::identity(8);
-  expected.setBottomRightCorner(XOp::getUnitaryMatrix());
+  expected.setBottomRightCorner(DynamicMatrix(XOp::getUnitaryMatrix()));
   assertInvBodyAdjoint(context.get(), inverseWithThreeQubitOpInBody, expected);
 }
 
@@ -994,9 +994,7 @@ TEST_F(QCOMatrixTest, InverseTwoXOpMatrix) {
   const auto matrix = invMatrix(*moduleOp);
   ASSERT_TRUE(matrix);
 
-  DynamicMatrix expected;
-  expected.assignFrom(Matrix2x2::identity());
-  ASSERT_TRUE(matrix->isApprox(expected));
+  ASSERT_TRUE(matrix->isApprox(Matrix2x2::identity()));
 }
 
 TEST_F(QCOMatrixTest, InverseXOpMatrix) {
@@ -1006,9 +1004,7 @@ TEST_F(QCOMatrixTest, InverseXOpMatrix) {
   const auto matrix = invMatrix(*moduleOp);
   ASSERT_TRUE(matrix);
 
-  DynamicMatrix expected;
-  expected.assignFrom(XOp::getUnitaryMatrix());
-  ASSERT_TRUE(matrix->isApprox(expected));
+  ASSERT_TRUE(matrix->isApprox(XOp::getUnitaryMatrix()));
 }
 
 TEST_F(QCOMatrixTest, InverseSxOpMatrix) {
@@ -1018,9 +1014,7 @@ TEST_F(QCOMatrixTest, InverseSxOpMatrix) {
   const auto matrix = invMatrix(*moduleOp);
   ASSERT_TRUE(matrix);
 
-  DynamicMatrix expected;
-  expected.assignFrom(SXdgOp::getUnitaryMatrix());
-  ASSERT_TRUE(matrix->isApprox(expected));
+  ASSERT_TRUE(matrix->isApprox(SXdgOp::getUnitaryMatrix()));
 }
 
 TEST_F(QCOMatrixTest, InverseGphaseXOpMatrix) {
@@ -1033,7 +1027,7 @@ TEST_F(QCOMatrixTest, InverseGphaseXOpMatrix) {
   const auto composeGlobal = std::polar(1.0, -0.123);
   const Matrix2x2 body = XOp::getUnitaryMatrix() * composeGlobal;
 
-  ASSERT_TRUE(matrix->isApprox(DynamicMatrix::fromAdjoint(body)));
+  ASSERT_TRUE(matrix->isApprox(body.adjoint()));
 }
 
 TEST_F(QCOMatrixTest, InverseGphaseBarrierOpMatrix) {
@@ -1044,9 +1038,7 @@ TEST_F(QCOMatrixTest, InverseGphaseBarrierOpMatrix) {
   ASSERT_TRUE(matrix);
 
   const auto global = std::conj(std::polar(1.0, 0.123));
-  DynamicMatrix expected;
-  expected.assignFrom(Matrix2x2::fromElements(global, 0, 0, global));
-  ASSERT_TRUE(matrix->isApprox(expected));
+  ASSERT_TRUE(matrix->isApprox(Matrix2x2::fromElements(global, 0, 0, global)));
 }
 
 TEST_F(QCOMatrixTest, InverseTwoBarriersInInvOpMatrix) {
@@ -1147,7 +1139,7 @@ TEST_F(QCOMatrixTest, ControlledSwapRemainsConditional) {
   const auto matrix = controls.front().getUnitaryMatrix();
   ASSERT_TRUE(matrix);
   auto expected = DynamicMatrix::identity(8);
-  expected.setBottomRightCorner(SWAPOp::getUnitaryMatrix());
+  expected.setBottomRightCorner(DynamicMatrix(SWAPOp::getUnitaryMatrix()));
   EXPECT_TRUE(matrix->isApprox(expected));
   EXPECT_FALSE(
       matrix->isApprox(SWAPOp::getUnitaryMatrix().embedInNqubit(3, 1, 2)));

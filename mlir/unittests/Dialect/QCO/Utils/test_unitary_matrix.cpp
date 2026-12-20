@@ -415,12 +415,12 @@ TEST(DynamicMatrix, IdentityAndElementAccess) {
   EXPECT_EQ(mutableMatrix(1, 1), 0.5);
 }
 
-TEST(DynamicMatrix, FromAdjoint) {
+TEST(DynamicMatrix, FromFixedMatrix) {
   const Matrix2x2 x = pauliX();
-  EXPECT_TRUE(DynamicMatrix::fromAdjoint(x).isApprox(x.adjoint()));
+  EXPECT_TRUE(DynamicMatrix(x).adjoint().isApprox(x.adjoint()));
   const Complex global = std::polar(1.0, 0.25);
   EXPECT_TRUE(
-      DynamicMatrix::fromAdjoint(x * global).isApprox((x * global).adjoint()));
+      DynamicMatrix(x * global).adjoint().isApprox((x * global).adjoint()));
   EXPECT_TRUE(DynamicMatrix(x).isApprox(x));
   EXPECT_TRUE(DynamicMatrix(swapMatrix()).isApprox(swapMatrix()));
 }
@@ -489,10 +489,6 @@ TEST(DynamicMatrix, AssignFrom) {
 
   dynamic.assignFrom(swapMatrix());
   EXPECT_TRUE(dynamic.isApprox(swapMatrix()));
-
-  const DynamicMatrix source = DynamicMatrix::identity(2);
-  dynamic.assignFrom(source);
-  EXPECT_TRUE(dynamic.isApprox(source));
 }
 
 TEST(DynamicMatrix, SetBottomRightCorner) {
@@ -500,14 +496,14 @@ TEST(DynamicMatrix, SetBottomRightCorner) {
   const Matrix4x4 swap = swapMatrix();
 
   DynamicMatrix with2x2 = DynamicMatrix::identity(4);
-  with2x2.setBottomRightCorner(x);
+  with2x2.setBottomRightCorner(DynamicMatrix(x));
   EXPECT_EQ(with2x2(0, 0), 1.0);
   EXPECT_EQ(with2x2(2, 2), 0.0);
   EXPECT_EQ(with2x2(2, 3), 1.0);
   EXPECT_EQ(with2x2(3, 2), 1.0);
 
   DynamicMatrix with4x4 = DynamicMatrix::identity(6);
-  with4x4.setBottomRightCorner(swap);
+  with4x4.setBottomRightCorner(DynamicMatrix(swap));
   EXPECT_EQ(with4x4(0, 0), 1.0);
   EXPECT_EQ(with4x4(1, 1), 1.0);
   EXPECT_EQ(with4x4(2, 2), 1.0);
@@ -547,18 +543,15 @@ TEST(DynamicMatrix, IsApproxOverloads) {
   const Matrix2x2 x = pauliX();
   const Matrix4x4 swap = swapMatrix();
 
-  DynamicMatrix as1x1;
-  as1x1.assignFrom(phase);
+  const DynamicMatrix as1x1(phase);
   EXPECT_TRUE(as1x1.isApprox(phase));
   EXPECT_FALSE(as1x1.isApprox(Matrix1x1::fromElements(1.0)));
 
-  DynamicMatrix as2x2;
-  as2x2.assignFrom(x);
+  const DynamicMatrix as2x2(x);
   EXPECT_TRUE(as2x2.isApprox(x));
   EXPECT_FALSE(as2x2.isApprox(Matrix2x2::identity()));
 
-  DynamicMatrix as4x4;
-  as4x4.assignFrom(swap);
+  const DynamicMatrix as4x4(swap);
   EXPECT_TRUE(as4x4.isApprox(swap));
   EXPECT_FALSE(as4x4.isApprox(Matrix4x4::identity()));
 
@@ -619,6 +612,7 @@ TEST(Matrix8x8, AccessAdjointAndDynamicRoundtrip) {
   EXPECT_EQ(matrix.adjoint()(7, 1), Complex(0.25, 0.5));
 
   const DynamicMatrix dynamic{matrix};
+  EXPECT_TRUE(dynamic.isApprox(matrix));
   Matrix8x8 copy;
   ASSERT_TRUE(copy.assignFrom(dynamic));
   EXPECT_TRUE(copy.isApprox(matrix));
