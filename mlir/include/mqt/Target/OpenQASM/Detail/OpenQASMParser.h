@@ -10,6 +10,7 @@
 
 #pragma once
 
+#include "mqt/Target/OpenQASM/Detail/Frontend.h"
 #include "mqt/Target/OpenQASM/Detail/OpenQASMLexer.h"
 #include "mqt/Target/OpenQASM/Detail/OpenQASMSyntax.h"
 
@@ -108,18 +109,34 @@ private:
   }
 
   /// The scalar type that a type keyword names, if any.
-  [[nodiscard]] static std::optional<ScalarKind> scalarKind(TokenKind kind) {
+  [[nodiscard]] static std::optional<ScalarType> scalarType(TokenKind kind) {
     switch (kind) {
     case TokenKind::Bool:
-      return ScalarKind::Bool;
+      return ScalarType::Bool;
     case TokenKind::Int:
-      return ScalarKind::Int;
+      return ScalarType::Int;
     case TokenKind::Uint:
-      return ScalarKind::Uint;
+      return ScalarType::Uint;
     case TokenKind::Float:
-      return ScalarKind::Float;
+      return ScalarType::Float;
     case TokenKind::Angle:
-      return ScalarKind::Angle;
+      return ScalarType::Angle;
+    default:
+      return std::nullopt;
+    }
+  }
+
+  [[nodiscard]] static std::optional<ModifierKind>
+  modifierKind(TokenKind kind) {
+    switch (kind) {
+    case TokenKind::Inv:
+      return ModifierKind::Inv;
+    case TokenKind::Pow:
+      return ModifierKind::Pow;
+    case TokenKind::Ctrl:
+      return ModifierKind::Ctrl;
+    case TokenKind::NegCtrl:
+      return ModifierKind::NegCtrl;
     default:
       return std::nullopt;
     }
@@ -301,18 +318,24 @@ private:
 
   //===--- Helpers ------------------------------------------------------===//
 
-  [[nodiscard]] FailureOr<SyntaxExpressionId> parseDesignator() {
-    if (failed(expect(TokenKind::LBracket))) {
+  [[nodiscard]] FailureOr<SyntaxExpressionId>
+  parseEnclosedExpression(TokenKind open, TokenKind close) {
+    if (failed(expect(open))) {
       return failure();
     }
     auto expr = parseExpression();
-    if (failed(expr)) {
-      return failure();
-    }
-    if (failed(expect(TokenKind::RBracket))) {
+    if (failed(expr) || failed(expect(close))) {
       return failure();
     }
     return *expr;
+  }
+
+  [[nodiscard]] FailureOr<SyntaxExpressionId> parseDesignator() {
+    return parseEnclosedExpression(TokenKind::LBracket, TokenKind::RBracket);
+  }
+
+  [[nodiscard]] FailureOr<SyntaxExpressionId> parseParenthesizedExpression() {
+    return parseEnclosedExpression(TokenKind::LParen, TokenKind::RParen);
   }
 
   [[nodiscard]] LogicalResult
@@ -463,7 +486,7 @@ private:
     }
     SyntaxArrayDeclaration declaration;
     declaration.output = output;
-    const auto elementKind = scalarKind(current().kind);
+    const auto elementKind = scalarType(current().kind);
     if (!elementKind) {
       return sink.error(current().loc, "unsupported array element type");
     }
@@ -644,7 +667,7 @@ private:
       return failure();
     }
     sink.addStatement(loc, SyntaxScalarDeclaration{
-                               .kind = *scalarKind(kind),
+                               .kind = *scalarType(kind),
                                .identifier = id,
                                .size = size,
                                .initializer = initializer.value,
@@ -1131,8 +1154,8 @@ private:
     }
     if (current().kind == TokenKind::Bit) {
       type.bitVector = true;
-    } else if (const auto scalar = scalarKind(current().kind)) {
-      if (*scalar == ScalarKind::Angle && !type.readonly) {
+    } else if (const auto scalar = scalarType(current().kind)) {
+      if (*scalar == ScalarType::Angle && !type.readonly) {
         return sink.error(current().loc,
                           "runtime angle subroutine types are not supported");
       }
@@ -1261,21 +1284,24 @@ private:
     SyntaxGateCall call;
     call.location = current().loc;
 
-    while (current().kind == TokenKind::Inv ||
-           current().kind == TokenKind::Pow ||
-           current().kind == TokenKind::Ctrl ||
-           current().kind == TokenKind::NegCtrl) {
+    while (const auto kind = modifierKind(current().kind)) {
       if (call.modifiers.size() >= MODIFIER_DEPTH_LIMIT) {
         return sink.error(
             current().loc,
             Twine("gate modifier depth exceeds the limit of ") +
                 Twine(static_cast<unsigned>(MODIFIER_DEPTH_LIMIT)));
       }
-      auto modifier = parseModifier();
-      if (failed(modifier)) {
-        return failure();
+      advance();
+      Modifier modifier{.kind = *kind};
+      if (*kind == ModifierKind::Pow ||
+          (*kind != ModifierKind::Inv && current().kind == TokenKind::LParen)) {
+        auto argument = parseParenthesizedExpression();
+        if (failed(argument)) {
+          return failure();
+        }
+        modifier.argument = *argument;
       }
-      call.modifiers.push_back(*modifier);
+      call.modifiers.push_back(modifier);
       if (failed(expect(TokenKind::At))) {
         return failure();
       }
@@ -1329,53 +1355,6 @@ private:
     }
     advance(); // ;
     return call;
-  }
-
-  [[nodiscard]] FailureOr<Modifier> parseModifier() {
-    Modifier modifier;
-    switch (current().kind) {
-    case TokenKind::Inv:
-      modifier.kind = Modifier::Kind::Inv;
-      advance();
-      return modifier;
-    case TokenKind::Pow:
-      modifier.kind = Modifier::Kind::Pow;
-      advance();
-      if (failed(expect(TokenKind::LParen))) {
-        return failure();
-      }
-      {
-        auto argument = parseExpression();
-        if (failed(argument)) {
-          return failure();
-        }
-        modifier.argument = *argument;
-      }
-      if (failed(expect(TokenKind::RParen))) {
-        return failure();
-      }
-      return modifier;
-    case TokenKind::Ctrl:
-    case TokenKind::NegCtrl:
-      modifier.kind = current().kind == TokenKind::Ctrl
-                          ? Modifier::Kind::Ctrl
-                          : Modifier::Kind::NegCtrl;
-      advance();
-      if (current().kind == TokenKind::LParen) {
-        advance();
-        auto argument = parseExpression();
-        if (failed(argument)) {
-          return failure();
-        }
-        modifier.argument = *argument;
-        if (failed(expect(TokenKind::RParen))) {
-          return failure();
-        }
-      }
-      return modifier;
-    default:
-      return sink.error(current().loc, "expected a gate modifier");
-    }
   }
 
   [[nodiscard]] FailureOr<Operand> parseGateOperand() {
@@ -1437,18 +1416,12 @@ private:
   [[nodiscard]] LogicalResult parseIf() {
     const auto loc = current().loc;
     advance(); // if
-    if (failed(expect(TokenKind::LParen))) {
-      return failure();
-    }
-    auto conditionOrFailure = parseExpression();
-    if (failed(conditionOrFailure)) {
-      return failure();
-    }
-    if (failed(expect(TokenKind::RParen))) {
+    auto condition = parseParenthesizedExpression();
+    if (failed(condition)) {
       return failure();
     }
     return sink.ifStmt(
-        loc, *conditionOrFailure, [this] { return parseBlock(); },
+        loc, *condition, [this] { return parseBlock(); },
         [this] { return parseElse(); });
   }
 
@@ -1463,11 +1436,8 @@ private:
   [[nodiscard]] LogicalResult parseSwitch() {
     const auto loc = current().loc;
     advance(); // switch
-    if (failed(expect(TokenKind::LParen))) {
-      return failure();
-    }
-    auto control = parseExpression();
-    if (failed(control) || failed(expect(TokenKind::RParen))) {
+    auto control = parseParenthesizedExpression();
+    if (failed(control)) {
       return failure();
     }
     return sink.switchStmt(loc, *control, [this] { return parseSwitchBody(); });
@@ -1534,13 +1504,13 @@ private:
       return unsupportedKeyword();
     }
     SyntaxFor loop;
-    const auto type = scalarKind(current().kind);
+    const auto type = scalarType(current().kind);
     if (!type) {
       return sink.error(current().loc, "expected a scalar type after 'for'");
     }
     loop.type = *type;
     advance(); // type
-    if (loop.type != ScalarKind::Bool &&
+    if (loop.type != ScalarType::Bool &&
         current().kind == TokenKind::LBracket) {
       auto width = parseDesignator();
       if (failed(width)) {
@@ -1611,18 +1581,11 @@ private:
   [[nodiscard]] LogicalResult parseWhile() {
     const auto loc = current().loc;
     advance(); // while
-    if (failed(expect(TokenKind::LParen))) {
+    auto condition = parseParenthesizedExpression();
+    if (failed(condition)) {
       return failure();
     }
-    auto conditionOrFailure = parseExpression();
-    if (failed(conditionOrFailure)) {
-      return failure();
-    }
-    if (failed(expect(TokenKind::RParen))) {
-      return failure();
-    }
-    return sink.whileStmt(loc, *conditionOrFailure,
-                          [this] { return parseBlock(); });
+    return sink.whileStmt(loc, *condition, [this] { return parseBlock(); });
   }
 
   //===--- Expressions --------------------------------------------------===//
@@ -1835,11 +1798,8 @@ private:
         }
         size = *designator;
       }
-      if (failed(expect(TokenKind::LParen))) {
-        return failure();
-      }
-      auto operand = parseExpression();
-      if (failed(operand) || failed(expect(TokenKind::RParen))) {
+      auto operand = parseParenthesizedExpression();
+      if (failed(operand)) {
         return failure();
       }
       expr.kind = type == TokenKind::Int     ? Expr::Kind::IntCast
@@ -1884,17 +1844,8 @@ private:
       return parseBuiltinCall(Expr::Kind::BuiltinPow, expr);
     case TokenKind::SizeOf:
       return parseBuiltinCall(Expr::Kind::SizeOf, expr);
-    case TokenKind::LParen: {
-      advance();
-      auto inner = parseExpression();
-      if (failed(inner)) {
-        return failure();
-      }
-      if (failed(expect(TokenKind::RParen))) {
-        return failure();
-      }
-      return *inner;
-    }
+    case TokenKind::LParen:
+      return parseParenthesizedExpression();
     case TokenKind::UnsupportedKeyword:
       return unsupportedKeyword();
     default:

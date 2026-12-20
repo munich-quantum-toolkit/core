@@ -10,6 +10,8 @@
 
 #pragma once
 
+#include "mqt/Target/OpenQASM/Detail/Frontend.h"
+
 #include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
 
@@ -34,8 +36,6 @@ struct Version {
   uint32_t major = 0;
   uint32_t minor = 0;
 };
-
-enum class ScalarKind : uint8_t { Bool, Int, Uint, Float, Angle };
 
 /// @defgroup ParseVocabulary Parser vocabulary
 /// The vocabulary the parser hands to a sink.
@@ -133,8 +133,7 @@ getMathFunctionKind(StringRef name) {
 /// @ingroup ParseVocabulary
 /// A gate modifier: `inv @`, `pow(e) @`, `ctrl(e) @`, or `negctrl(e) @`.
 struct Modifier {
-  enum class Kind : uint8_t { Inv, Pow, Ctrl, NegCtrl };
-  Kind kind = Kind::Inv;
+  ModifierKind kind = ModifierKind::Inv;
   std::optional<SyntaxExpressionId> argument = std::nullopt;
 };
 
@@ -205,7 +204,7 @@ struct SyntaxGateCall {
 enum class IOQualifier : uint8_t { None, Input, Output };
 
 struct SyntaxScalarDeclaration {
-  ScalarKind kind = ScalarKind::Int;
+  ScalarType kind = ScalarType::Int;
   StringRef identifier;
   std::optional<SyntaxExpressionId> size;
   std::optional<SyntaxExpressionId> initializer;
@@ -226,7 +225,7 @@ struct SyntaxArrayInitializer {
 
 struct SyntaxArrayDeclaration {
   bool output = false;
-  ScalarKind kind = ScalarKind::Int;
+  ScalarType kind = ScalarType::Int;
   StringRef identifier;
   std::optional<SyntaxExpressionId> elementWidth;
   std::vector<SyntaxExpressionId> dimensions;
@@ -296,7 +295,7 @@ struct SyntaxGateDefinition {
 
 struct SyntaxSubroutineType {
   bool bitVector = false;
-  ScalarKind scalar = ScalarKind::Int;
+  ScalarType scalar = ScalarType::Int;
   std::optional<SyntaxExpressionId> width;
   std::optional<bool> readonly;
   std::vector<SyntaxExpressionId> dimensions;
@@ -331,7 +330,7 @@ struct SyntaxIf {
 
 struct SyntaxFor {
   StringRef inductionVariable;
-  ScalarKind type = ScalarKind::Int;
+  ScalarType type = ScalarType::Int;
   std::optional<SyntaxExpressionId> width;
   std::optional<SyntaxExpressionId> iterable;
   SyntaxExpressionId start = 0;
