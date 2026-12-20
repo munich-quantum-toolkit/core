@@ -715,15 +715,17 @@ lookupIndex(Value value, const ClassicalEnv& classical, Operation* op) {
   return integer.getValue().getSExtValue();
 }
 
-static FailureOr<double> lookupFloat(Value value, const ClassicalEnv& classical,
-                                     Operation* op) {
+static FailureOr<FloatAttr>
+lookupFloat(Value value, const ClassicalEnv& classical, Operation* op) {
   auto attr = classical.require(value, op);
-  const auto floating =
-      succeeded(attr) ? dyn_cast<FloatAttr>(*attr) : FloatAttr{};
-  if (!floating || !value.getType().isF64()) {
+  if (failed(attr)) {
     return failure();
   }
-  return floating.getValue().convertToDouble();
+  auto floating = dyn_cast<FloatAttr>(*attr);
+  if (!floating || !value.getType().isF64()) {
+    return op->emitError() << "expected an f64 SSA value";
+  }
+  return floating;
 }
 
 static FailureOr<llvm::APInt>
@@ -1226,54 +1228,6 @@ static LogicalResult applyIntegerCast(Operation* castOp,
   return success();
 }
 
-static LogicalResult foldClassicalOp(Operation& op, ClassicalEnv& classical) {
-  if (llvm::any_of(op.getOperandTypes(),
-                   [](Type type) { return !isSupportedClassicalType(type); }) ||
-      llvm::any_of(op.getResultTypes(),
-                   [](Type type) { return !isSupportedClassicalType(type); })) {
-    return op.emitError()
-           << "QCO DD simulation only supports integer, index, and f64 values";
-  }
-
-  // Fold a clone because some arithmetic folders canonicalize in place.
-  Operation* clone = op.clone();
-  const auto destroyClone = llvm::scope_exit([&] { clone->destroy(); });
-  Attribute result;
-  for (unsigned attempt = 0; attempt < 2 && !result; ++attempt) {
-    SmallVector<Attribute> operands;
-    operands.reserve(clone->getNumOperands());
-    for (Value operand : clone->getOperands()) {
-      auto attr = classical.require(operand, &op);
-      if (failed(attr)) {
-        return failure();
-      }
-      operands.push_back(*attr);
-    }
-
-    SmallVector<OpFoldResult, 1> results;
-    if (failed(clone->fold(operands, results))) {
-      break;
-    }
-    if (results.size() == 1) {
-      result = dyn_cast_if_present<Attribute>(results.front());
-      if (!result) {
-        const auto value = cast<Value>(results.front());
-        if (value != clone->getResult(0)) {
-          return classical.bindFrom(value, op.getResult(0), &op);
-        }
-      }
-    } else if (!results.empty()) {
-      break;
-    }
-  }
-  if (!result) {
-    return op.emitError()
-           << "could not evaluate classical op during QCO DD simulation";
-  }
-  classical.values[op.getResult(0)] = result;
-  return success();
-}
-
 template <typename OpTy, typename Combine>
 static LogicalResult applyIntegerBinaryOp(OpTy op, ClassicalEnv& classical,
                                           Combine combine) {
@@ -1329,32 +1283,30 @@ static LogicalResult applyIntegerBinaryOp(OpTy op, ClassicalEnv& classical,
 }
 
 static LogicalResult applyFloatOp(Operation& op, ClassicalEnv& classical) {
-  // Keep MLIR's flag-dependent folds and explicit rounding modes.
-  if (auto flagged = dyn_cast<arith::ArithFastMathInterface>(op);
-      (flagged && flagged.getFastMathFlagsAttr().getValue() !=
-                      arith::FastMathFlags::none) ||
-      op.hasAttr("roundingmode")) {
-    return foldClassicalOp(op, classical);
-  }
   SmallVector<llvm::APFloat, 2> operands;
   for (Value operand : op.getOperands()) {
-    auto attr = classical.require(operand, &op);
-    if (failed(attr)) {
+    auto floating = lookupFloat(operand, classical, &op);
+    if (failed(floating)) {
       return failure();
     }
-    auto floating = dyn_cast<FloatAttr>(*attr);
-    if (!floating) {
-      return op.emitError() << "expected an f64 SSA value";
-    }
-    // Folders can preserve NaN payloads through algebraic identities.
-    if (!floating.getValue().isFinite()) {
-      return foldClassicalOp(op, classical);
-    }
-    operands.push_back(floating.getValue());
+    operands.push_back(floating->getValue());
   }
   auto& lhs = operands.front();
-  if (isa<math::LogOp, math::SqrtOp>(op) && lhs.isNegative()) {
-    return foldClassicalOp(op, classical);
+  // Preserve NaN payloads, explicit rounding and MLIR's atan2(±0, ±0).
+  if (op.hasAttr("roundingmode") ||
+      llvm::any_of(operands,
+                   [](const auto& value) { return !value.isFinite(); }) ||
+      (isa<math::LogOp, math::SqrtOp>(op) && lhs.isNegative()) ||
+      (isa<math::Atan2Op>(op) && lhs.isZero() && operands[1].isZero())) {
+    // Fold on private IR to keep live use lists intact across sampling workers.
+    // An earlier iteration may have bound this result with different operands.
+    Value result = op.getResult(0);
+    classical.values.erase(result);
+    if (!mqt::valueToConstantAttr(result, classical.values)) {
+      return op.emitError()
+             << "could not evaluate classical op during QCO DD simulation";
+    }
+    return success();
   }
   if (auto cmp = dyn_cast<arith::CmpFOp>(op)) {
     bindInteger(cmp.getResult(),
@@ -1367,7 +1319,16 @@ static LogicalResult applyFloatOp(Operation& op, ClassicalEnv& classical) {
       TypeSwitch<Operation*, llvm::APFloat>(&op)
           .Case([&](arith::AddFOp) { return lhs + operands[1]; })
           .Case([&](arith::SubFOp) { return lhs - operands[1]; })
-          .Case([&](arith::MulFOp) { return lhs * operands[1]; })
+          .Case([&](arith::MulFOp mul) {
+            // Mirror MLIR's fold of a zero multiplier, including its sign.
+            if (operands[1].isZero() &&
+                arith::bitEnumContainsAll(mul.getFastmath(),
+                                          arith::FastMathFlags::nnan |
+                                              arith::FastMathFlags::nsz)) {
+              return operands[1];
+            }
+            return lhs * operands[1];
+          })
           .Case([&](arith::DivFOp) { return lhs / operands[1]; })
           .Case([&](arith::RemFOp) {
             lhs.mod(operands[1]);
@@ -1392,6 +1353,19 @@ static LogicalResult applyFloatOp(Operation& op, ClassicalEnv& classical) {
           .Case([&](math::FloorOp) {
             lhs.roundToIntegral(llvm::APFloat::rmTowardNegative);
             return lhs;
+          })
+          .Case([&](math::AcosOp) {
+            return llvm::APFloat(std::acos(lhs.convertToDouble()));
+          })
+          .Case([&](math::AsinOp) {
+            return llvm::APFloat(std::asin(lhs.convertToDouble()));
+          })
+          .Case([&](math::AtanOp) {
+            return llvm::APFloat(std::atan(lhs.convertToDouble()));
+          })
+          .Case([&](math::Atan2Op) {
+            return llvm::APFloat(std::atan2(lhs.convertToDouble(),
+                                            operands[1].convertToDouble()));
           })
           .Case([&](math::CosOp) {
             return llvm::APFloat(std::cos(lhs.convertToDouble()));
@@ -1502,13 +1476,10 @@ static LogicalResult applyClassicalOp(Operation& op, WalkState& walk) {
             arith::RemFOp, arith::NegFOp, arith::CmpFOp, arith::MaximumFOp,
             arith::MinimumFOp, arith::MaxNumFOp, arith::MinNumFOp, math::AbsFOp,
             math::CeilOp, math::CosOp, math::ExpOp, math::FloorOp, math::LogOp,
-            math::SinOp, math::SqrtOp, math::TanOp, math::PowFOp>(
+            math::SinOp, math::SqrtOp, math::TanOp, math::PowFOp, math::AcosOp,
+            math::AsinOp, math::AtanOp, math::Atan2Op>(
           [&](Operation* floating) {
             return applyFloatOp(*floating, classical);
-          })
-      .Case<math::AcosOp, math::AsinOp, math::AtanOp, math::Atan2Op>(
-          [&](Operation* inverse) {
-            return foldClassicalOp(*inverse, classical);
           })
       .Case<LLVM::FshlOp, LLVM::FshrOp>([&](Operation* shift) -> LogicalResult {
         auto lhs = lookupInteger(shift->getOperand(0), classical, shift);
@@ -1572,7 +1543,7 @@ static LogicalResult applyClassicalOp(Operation& op, WalkState& walk) {
             const bool isSigned = isa<arith::FPToSIOp>(castOp);
             llvm::APSInt result(width, /*isUnsigned=*/!isSigned);
             bool exact = false;
-            const auto status = llvm::APFloat(*value).convertToInteger(
+            const auto status = value->getValue().convertToInteger(
                 result, llvm::APFloat::rmTowardZero, &exact);
             if ((status & llvm::APFloat::opInvalidOp) != 0) {
               return castOp->emitError()
