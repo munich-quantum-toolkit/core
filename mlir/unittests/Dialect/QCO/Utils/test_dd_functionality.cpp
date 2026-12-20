@@ -2849,6 +2849,7 @@ TEST_F(QCODDFunctionalityTest, HandlesScfForBounds) {
            {0, 100001, 1, true},
            {0, 3, 0, false},
            {0, 3, -1, false},
+           {1, 2, std::numeric_limits<int64_t>::max(), false},
        }) {
     auto mod = buildModule([=](QCOProgramBuilder& b) {
       auto q = b.staticQubit(0);
@@ -2895,21 +2896,29 @@ TEST_F(QCODDFunctionalityTest, HandlesScfForBounds) {
           %next = qco.x %qarg : !qco.qubit
           scf.yield %next : !qco.qubit
         }
-        qco.sink %result : !qco.qubit
+        %zero = arith.constant 0 : index
+        %high = arith.constant -9223372036854775808 : index
+        %once = scf.for unsigned %iv = %zero to %upper step %high
+            iter_args(%qarg = %result) -> !qco.qubit {
+          %next = qco.x %qarg : !qco.qubit
+          scf.yield %next : !qco.qubit
+        }
+        qco.sink %once : !qco.qubit
         return
       }
     }
   )mlir",
                                                   context.get());
   ASSERT_TRUE(unsignedLoop);
-  expectSimulatesFromZero(mainFunc(*unsignedLoop), false);
+  expectSimulatesFromZero(mainFunc(*unsignedLoop), true);
 
   auto signedExtreme = buildModule([](QCOProgramBuilder& b) {
     auto q = b.staticQubit(0);
     auto results =
         b.scfFor(std::numeric_limits<int64_t>::min(),
                  std::numeric_limits<int64_t>::max(),
-                 std::numeric_limits<int64_t>::max(), ValueRange{q},
+                 static_cast<int64_t>(std::numeric_limits<uint64_t>::max() / 3),
+                 ValueRange{q},
                  [&](Value /*iv*/, ValueRange args) -> SmallVector<Value> {
                    return {b.x(args[0])};
                  });
@@ -2938,7 +2947,8 @@ TEST_F(QCODDFunctionalityTest, HandlesScfForBounds) {
   )mlir",
                                                      context.get());
   ASSERT_TRUE(unsignedExtreme);
-  expectSimulatesFromZero(mainFunc(*unsignedExtreme), false);
+  // The second increment would exceed the unsigned index range.
+  expectSimulationFails(mainFunc(*unsignedExtreme), 1);
 }
 
 TEST_F(QCODDFunctionalityTest, ExecutesNestedCountedLoops) {
