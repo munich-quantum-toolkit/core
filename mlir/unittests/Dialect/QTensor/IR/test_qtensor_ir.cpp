@@ -248,7 +248,6 @@ TEST_F(QTensorTest, DeallocOpAllocDeallocPairIsRemoved) {
 // An extract at a negative constant index fails verification.
 TEST_F(QTensorTest, ExtractOpNegativeIndexFailsVerification) {
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
   auto tensor = builder.qtensorAlloc(3);
   auto index = arith::ConstantIndexOp::create(builder, -1);
   ExtractOp::create(builder, tensor, index.getResult());
@@ -261,7 +260,6 @@ TEST_F(QTensorTest, ExtractOpNegativeIndexFailsVerification) {
 // An extract at an index equal to the tensor dimension fails verification.
 TEST_F(QTensorTest, ExtractOpIndexAtDimFailsVerification) {
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
   auto tensor = builder.qtensorAlloc(3);
   auto index = arith::ConstantIndexOp::create(builder, 3);
   ExtractOp::create(builder, tensor, index.getResult());
@@ -278,7 +276,6 @@ TEST_F(QTensorTest, ExtractOpIndexAtDimFailsVerification) {
 // An insert at a negative constant index fails verification.
 TEST_F(QTensorTest, InsertOpNegativeIndexFailsVerification) {
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
   auto tensor0 = builder.qtensorAlloc(3);
   auto [tensor1, q0] = builder.qtensorExtract(tensor0, 0);
   auto index = arith::ConstantIndexOp::create(builder, -1);
@@ -292,7 +289,6 @@ TEST_F(QTensorTest, InsertOpNegativeIndexFailsVerification) {
 // An insert at an index equal to the destination dimension fails verification.
 TEST_F(QTensorTest, InsertOpIndexAtDimFailsVerification) {
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
   auto tensor0 = builder.qtensorAlloc(3);
   auto [tensor1, q0] = builder.qtensorExtract(tensor0, 0);
   auto index = arith::ConstantIndexOp::create(builder, 3);
@@ -305,7 +301,6 @@ TEST_F(QTensorTest, InsertOpIndexAtDimFailsVerification) {
 
 TEST_F(QTensorTest, NestedRegisterAccessInsideModifierFailsVerification) {
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
   const auto tensor = builder.qtensorAlloc(1);
   const auto target = builder.allocQubit();
   const auto condition = builder.boolConstant(true);
@@ -399,7 +394,6 @@ static OwningOpRef<ModuleOp>
 buildTwoQubitInsertChainProgram(MLIRContext* context,
                                 const bool reverseInsertOrder) {
   QCOProgramBuilder builder(context);
-  builder.initialize();
 
   Value q0 = nullptr;
   Value q1 = nullptr;
@@ -423,7 +417,6 @@ static OwningOpRef<ModuleOp>
 buildResetWithCommutingInsertProgram(MLIRContext* context,
                                      const bool withReset) {
   QCOProgramBuilder builder(context);
-  builder.initialize();
 
   Value q0 = nullptr;
   Value q1 = nullptr;
@@ -444,7 +437,6 @@ static OwningOpRef<ModuleOp>
 buildResetWithSameIndexInsertProgram(MLIRContext* context,
                                      const bool withReset) {
   QCOProgramBuilder builder(context);
-  builder.initialize();
 
   Value q0 = nullptr;
   Value q10 = nullptr;
@@ -530,7 +522,6 @@ TEST_F(QTensorTest, ResetAfterExtractThroughCommutingInsertIsEliminated) {
 
 TEST_F(QTensorTest, ResetsOnFreshSlotsAreRemovedAcrossAWideTensor) {
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
   auto tensor = builder.qtensorAlloc(1024);
   for (int64_t index = 0; index < 1024; ++index) {
     Value qubit;
@@ -552,7 +543,6 @@ TEST_F(QTensorTest, ResetsOnFreshSlotsAreRemovedAcrossAWideTensor) {
 
 TEST_F(QTensorTest, ResetsOnUsedSlotsSurviveAcrossAWideTensor) {
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
   auto tensor = builder.qtensorAlloc(128);
   for (int phase = 0; phase < 2; ++phase) {
     for (int64_t index = 0; index < 128; ++index) {
@@ -590,7 +580,6 @@ TEST_F(QTensorTest, SplitJoinRejectsInvalidLengthsAndCuts) {
 
 TEST_F(QTensorTest, SplitJoinPreservesBorrowedRegisterWithDynamicCut) {
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
   auto type = RankedTensorType::get({4}, qco::QubitType::get(context.get()));
   auto helper = builder.createFunction(
       "mark", TypeRange{builder.getIndexType(), type}, [&](ValueRange args) {
@@ -610,7 +599,6 @@ TEST_F(QTensorTest, SplitJoinPreservesBorrowedRegisterWithDynamicCut) {
 
 TEST_F(QTensorTest, ChecksLifetimeAcrossManyFlatSplits) {
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
   constexpr int64_t width = 96;
   auto root = builder.qtensorAlloc(width);
   auto suffix = root;
@@ -630,7 +618,6 @@ TEST_F(QTensorTest, ChecksLifetimeAcrossManyFlatSplits) {
 
 TEST_F(QTensorTest, RejoinsUpdatedSlicesWithoutMovingWires) {
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
   auto [left, right] = builder.qtensorSplit(builder.qtensorAlloc(5), 2);
   EXPECT_EQ(cast<RankedTensorType>(left.getType()).getDimSize(0), 2);
   EXPECT_EQ(cast<RankedTensorType>(right.getType()).getDimSize(0), 3);

@@ -1918,7 +1918,6 @@ TEST(CompilerQDMIAdapterTest, ReconstructsTerminalReceiverReadout) {
                   QDMI_PROGRAM_FORMAT_QASM3)));
   const auto context = mlir::createCompilerContext();
   mlir::qc::QCProgramBuilder builder(context.get());
-  builder.initialize();
   auto q0 = builder.staticQubit(0);
   auto q1 = builder.staticQubit(1);
   auto q2 = builder.staticQubit(2);

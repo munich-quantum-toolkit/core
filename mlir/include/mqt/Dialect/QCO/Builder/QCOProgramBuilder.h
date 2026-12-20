@@ -68,7 +68,6 @@ namespace qco {
 /// @par Example Usage:
 /// ```c++
 /// QCOProgramBuilder builder(context);
-/// builder.initialize();
 ///
 /// auto q0 = builder.staticQubit(0);
 /// auto q1 = builder.staticQubit(1);
@@ -81,21 +80,9 @@ namespace qco {
 /// ```
 class QCOProgramBuilder final : public ImplicitLocOpBuilder {
 public:
-  /// Construct a new QCOProgramBuilder
-  ///
-  /// @param context The MLIR context to use for building operations
+  /// Start a program in the entry block of `main`.
+  /// Finalization derives the result types from the returned values.
   explicit QCOProgramBuilder(MLIRContext* context);
-
-  //===--------------------------------------------------------------------===//
-  // Initialization
-  //===--------------------------------------------------------------------===//
-
-  /// Initialize the builder with an entry function that returns no values.
-  ///
-  /// Creates a main function with an `mqt.entry_point` attribute. Finalization
-  /// derives its result types from the returned program data. Must be called
-  /// before adding operations.
-  void initialize();
 
   //===--------------------------------------------------------------------===//
   // Functions
@@ -1695,11 +1682,7 @@ public:
   /// Convenience method for building quantum programs.
   ///
   /// @param context The MLIR context to use for building the program
-  /// @param buildFunc A function that takes a reference to a QCOProgramBuilder
-  /// and uses it to build the desired quantum program. The builder will be
-  /// properly initialized before calling this function, and the resulting
-  /// module will be finalized using the returned Values after this function
-  /// completes.
+  /// @param buildFunc Builds the program and returns its result values.
   /// @return The module containing the quantum program built by buildFunc.
   static OwningOpRef<ModuleOp>
   build(MLIRContext* context,

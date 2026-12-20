@@ -2141,7 +2141,6 @@ TEST(OpenQASM3EmissionTest, EmitsCatalogHelpersUnderTheirNativeNames) {
   MLIRContext context(registry);
   context.loadAllAvailableDialects();
   qc::QCProgramBuilder builder(&context);
-  builder.initialize();
   const auto qubits = builder.allocQubitRegister(3);
   auto q0 = qubits[0];
   auto q1 = qubits[1];
@@ -3330,7 +3329,6 @@ TEST(OpenQASM3EmissionTest, EmitsLargeConstantTables) {
   MLIRContext context(emissionDialects());
   context.loadAllAvailableDialects();
   qc::QCProgramBuilder builder(&context);
-  builder.initialize();
   std::vector<double> values(65538);
   std::iota(values.begin(), values.end(), 0.);
   auto type = RankedTensorType::get({static_cast<int64_t>(values.size())},
@@ -3354,7 +3352,6 @@ TEST(OpenQASM3EmissionTest, EmitsPhysicalQubitOperations) {
   MLIRContext context(registry);
   context.loadAllAvailableDialects();
   qc::QCProgramBuilder builder(&context);
-  builder.initialize();
   auto qubit = builder.staticQubit(7);
   builder.h(qubit).reset(qubit).barrier(qubit);
   std::ignore = builder.measure(qubit);
@@ -3403,7 +3400,6 @@ TEST(OpenQASM3EmissionTest, ReusesQubitRegisterNames) {
   MLIRContext context(registry);
   context.loadAllAvailableDialects();
   qc::QCProgramBuilder builder(&context);
-  builder.initialize();
   std::ignore = builder.allocQubitRegister(2, "named_qubits");
   std::ignore = builder.allocQubitRegister(2, "not-valid");
   auto moduleOp = builder.finalize();
@@ -3450,7 +3446,6 @@ TEST(OpenQASM3EmissionTest, DefinesECRWithOneEntanglingGate) {
   MLIRContext context(registry);
   context.loadAllAvailableDialects();
   qc::QCProgramBuilder builder(&context);
-  builder.initialize();
   const auto qubits = builder.allocQubitRegister(2);
   builder.ecr(qubits[0], qubits[1]);
   auto moduleOp = builder.finalize();
@@ -3621,7 +3616,6 @@ TEST(OpenQASM3EmissionTest, RejectsInvalidModifierBodies) {
   context.loadAllAvailableDialects();
 
   qc::QCProgramBuilder nonUnitaryBuilder(&context);
-  nonUnitaryBuilder.initialize();
   auto nonUnitaryQubit = nonUnitaryBuilder.allocQubit();
   nonUnitaryBuilder.inv(nonUnitaryQubit,
                         [&](Value target) { nonUnitaryBuilder.reset(target); });
@@ -3630,7 +3624,6 @@ TEST(OpenQASM3EmissionTest, RejectsInvalidModifierBodies) {
   EXPECT_TRUE(failed(verify(*nonUnitaryModule)));
 
   qc::QCProgramBuilder emptyBuilder(&context);
-  emptyBuilder.initialize();
   auto emptyQubit = emptyBuilder.allocQubit();
   emptyBuilder.inv(emptyQubit, [](Value) {});
   auto emptyModule = emptyBuilder.finalize();
@@ -3638,7 +3631,6 @@ TEST(OpenQASM3EmissionTest, RejectsInvalidModifierBodies) {
   EXPECT_TRUE(failed(qc::emitOpenQASM(*emptyModule, ProgramFormat::OpenQASM3)));
 
   qc::QCProgramBuilder capturedQubitBuilder(&context);
-  capturedQubitBuilder.initialize();
   auto target = capturedQubitBuilder.allocQubit();
   auto captured = capturedQubitBuilder.allocQubit();
   capturedQubitBuilder.inv(target, [&](Value argument) {
@@ -3649,7 +3641,6 @@ TEST(OpenQASM3EmissionTest, RejectsInvalidModifierBodies) {
   EXPECT_TRUE(failed(verify(*capturedQubitModule)));
 
   qc::QCProgramBuilder zeroTargetBuilder(&context);
-  zeroTargetBuilder.initialize();
   zeroTargetBuilder.inv(ValueRange{}, [&](ValueRange) {
     zeroTargetBuilder.gphase(0.25).gphase(0.5);
   });

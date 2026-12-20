@@ -86,8 +86,6 @@ protected:
     context.loadDialect<func::FuncDialect>();
     context.loadDialect<arith::ArithDialect>();
     context.loadDialect<scf::SCFDialect>();
-
-    builder.initialize();
   }
 
   /// Counts the amount of operations the current module/circuit contains.
@@ -517,7 +515,6 @@ TEST_F(MergeSingleQubitRotationGatesTest,
       }
       SCOPED_TRACE(testing::Message() << angles[0] << ", " << angles[1]);
       QCOProgramBuilder circuitBuilder(&context);
-      circuitBuilder.initialize();
       Value qubit = circuitBuilder.staticQubit(0);
       qubit = circuitBuilder.rx(angles[0], qubit);
       qubit = circuitBuilder.ry(angles[1], qubit);

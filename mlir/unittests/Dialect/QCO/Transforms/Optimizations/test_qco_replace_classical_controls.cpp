@@ -157,7 +157,6 @@ TEST(QCOClassicalControlPhaseIdentityTest,
 // Test: Tests replacing a classically controlled gate where there is
 // only one control.
 TEST_F(QCOReplaceClassicalControlsTest, replaceClassicalControlsOnlyControl) {
-  programBuilder.initialize();
   auto q0 = programBuilder.allocQubit();
   auto q1 = programBuilder.allocQubit();
   q0 = programBuilder.h(q0);
@@ -173,7 +172,6 @@ TEST_F(QCOReplaceClassicalControlsTest, replaceClassicalControlsOnlyControl) {
   programBuilder.sink(q1);
   program = programBuilder.finalize({c0, c1});
 
-  referenceBuilder.initialize();
   auto r0 = referenceBuilder.allocQubit();
   auto r1 = referenceBuilder.allocQubit();
   r0 = referenceBuilder.h(r0);
@@ -202,7 +200,6 @@ TEST_F(QCOReplaceClassicalControlsTest, replaceClassicalControlsOnlyControl) {
 // two controls can be replaced.
 TEST_F(QCOReplaceClassicalControlsTest,
        replaceClassicalControlsOneOfTwoControls) {
-  programBuilder.initialize();
   auto q0 = programBuilder.allocQubit();
   auto q1 = programBuilder.allocQubit();
   auto q2 = programBuilder.allocQubit();
@@ -228,7 +225,6 @@ TEST_F(QCOReplaceClassicalControlsTest,
   programBuilder.sink(q2);
   program = programBuilder.finalize({c0, c1, c2});
 
-  referenceBuilder.initialize();
   auto r0 = referenceBuilder.allocQubit();
   auto r1 = referenceBuilder.allocQubit();
   auto r2 = referenceBuilder.allocQubit();
@@ -267,7 +263,6 @@ TEST_F(QCOReplaceClassicalControlsTest,
 // two controls can be replaced.
 TEST_F(QCOReplaceClassicalControlsTest,
        replaceClassicalControlsTwoOfTwoControls) {
-  programBuilder.initialize();
   auto q0 = programBuilder.allocQubit();
   auto q1 = programBuilder.allocQubit();
   auto q2 = programBuilder.allocQubit();
@@ -293,7 +288,6 @@ TEST_F(QCOReplaceClassicalControlsTest,
   programBuilder.sink(q2);
   program = programBuilder.finalize({c0, c1, c2});
 
-  referenceBuilder.initialize();
   auto r0 = referenceBuilder.allocQubit();
   auto r1 = referenceBuilder.allocQubit();
   auto r2 = referenceBuilder.allocQubit();
@@ -330,7 +324,6 @@ TEST_F(QCOReplaceClassicalControlsTest,
 // three controls can be replaced.
 TEST_F(QCOReplaceClassicalControlsTest,
        replaceClassicalControlsTwoOfThreeControls) {
-  programBuilder.initialize();
   auto q0 = programBuilder.allocQubit();
   auto q1 = programBuilder.allocQubit();
   auto q2 = programBuilder.allocQubit();
@@ -361,7 +354,6 @@ TEST_F(QCOReplaceClassicalControlsTest,
   programBuilder.sink(q3);
   program = programBuilder.finalize({c0, c1, c2, c3});
 
-  referenceBuilder.initialize();
   auto r0 = referenceBuilder.allocQubit();
   auto r1 = referenceBuilder.allocQubit();
   auto r2 = referenceBuilder.allocQubit();
@@ -408,7 +400,6 @@ TEST_F(QCOReplaceClassicalControlsTest,
 // Test: A measured target of a non-phase gate must not be mistaken for a
 // replaceable classical control.
 TEST_F(QCOReplaceClassicalControlsTest, doNotReplaceMeasuredNonPhaseTarget) {
-  programBuilder.initialize();
   auto target = programBuilder.h(programBuilder.allocQubit());
   auto control = programBuilder.h(programBuilder.allocQubit());
 
@@ -425,7 +416,6 @@ TEST_F(QCOReplaceClassicalControlsTest, doNotReplaceMeasuredNonPhaseTarget) {
   program = programBuilder.finalize(
       {initialTargetOutcome, controlOutcome, targetOutcome});
 
-  referenceBuilder.initialize();
   auto referenceTarget = referenceBuilder.h(referenceBuilder.allocQubit());
   auto referenceControl = referenceBuilder.h(referenceBuilder.allocQubit());
 
@@ -460,7 +450,6 @@ TEST_F(QCOReplaceClassicalControlsTest, doNotReplaceMeasuredNonPhaseTarget) {
 // without attempting a single-target phase-gate swap.
 TEST_F(QCOReplaceClassicalControlsTest,
        replaceMeasuredControlOfMultiTargetGate) {
-  programBuilder.initialize();
   auto control = programBuilder.h(programBuilder.allocQubit());
   auto target0 = programBuilder.h(programBuilder.allocQubit());
   auto target1 = programBuilder.h(programBuilder.allocQubit());
@@ -480,7 +469,6 @@ TEST_F(QCOReplaceClassicalControlsTest,
   program =
       programBuilder.finalize({controlOutcome, target0Outcome, target1Outcome});
 
-  referenceBuilder.initialize();
   auto referenceControl = referenceBuilder.h(referenceBuilder.allocQubit());
   auto referenceTarget0 = referenceBuilder.h(referenceBuilder.allocQubit());
   auto referenceTarget1 = referenceBuilder.h(referenceBuilder.allocQubit());
@@ -520,7 +508,6 @@ TEST_F(QCOReplaceClassicalControlsTest,
 // Test: Tests replacing a classically controlled gate where a phase
 // target gate needs to be swapped with to achieve a replaceable control.
 TEST_F(QCOReplaceClassicalControlsTest, replaceClassicalControlsSwapPhase) {
-  programBuilder.initialize();
   auto q0 = programBuilder.allocQubit();
   auto q1 = programBuilder.allocQubit();
   q0 = programBuilder.h(q0);
@@ -536,7 +523,6 @@ TEST_F(QCOReplaceClassicalControlsTest, replaceClassicalControlsSwapPhase) {
   programBuilder.sink(q1);
   program = programBuilder.finalize({c0, c1});
 
-  referenceBuilder.initialize();
   auto r0 = referenceBuilder.allocQubit();
   auto r1 = referenceBuilder.allocQubit();
   r0 = referenceBuilder.h(r0);
@@ -564,7 +550,6 @@ TEST_F(QCOReplaceClassicalControlsTest, replaceClassicalControlsSwapPhase) {
 TEST_F(QCOReplaceClassicalControlsTest,
        replaceMeasuredRZTargetWithSelectedPhase) {
   constexpr double theta = 0.789;
-  programBuilder.initialize();
   auto target = programBuilder.h(programBuilder.allocQubit());
   auto control = programBuilder.h(programBuilder.allocQubit());
 
@@ -577,7 +562,6 @@ TEST_F(QCOReplaceClassicalControlsTest,
   programBuilder.sink(target);
   program = programBuilder.finalize({initialTargetOutcome, controlOutcome});
 
-  referenceBuilder.initialize();
   auto referenceTarget = referenceBuilder.h(referenceBuilder.allocQubit());
   auto referenceControl = referenceBuilder.h(referenceBuilder.allocQubit());
 
@@ -603,7 +587,6 @@ TEST_F(QCOReplaceClassicalControlsTest,
 TEST_F(QCOReplaceClassicalControlsTest,
        replaceMeasuredRZTargetWithMultiControlPhase) {
   constexpr double theta = 0.789;
-  programBuilder.initialize();
   auto q = programBuilder.allocQubitRegister(3);
   for (auto& qubit : q.qubits) {
     qubit = programBuilder.h(qubit);
@@ -619,7 +602,6 @@ TEST_F(QCOReplaceClassicalControlsTest,
   program = programBuilder.finalize(
       {targetOutcome, control0Outcome, control1Outcome});
 
-  referenceBuilder.initialize();
   auto r = referenceBuilder.allocQubitRegister(3);
   for (auto& qubit : r.qubits) {
     qubit = referenceBuilder.h(qubit);
@@ -649,7 +631,6 @@ TEST_F(QCOReplaceClassicalControlsTest,
 
 TEST_F(QCOReplaceClassicalControlsTest,
        removesRZWhenControlAndTargetAreMeasured) {
-  programBuilder.initialize();
   auto control = programBuilder.h(programBuilder.allocQubit());
   auto target = programBuilder.h(programBuilder.allocQubit());
   Value controlOutcome;
@@ -670,7 +651,6 @@ TEST_F(QCOReplaceClassicalControlsTest,
       outputTargetOutcome,
   });
 
-  referenceBuilder.initialize();
   auto referenceControl = referenceBuilder.h(referenceBuilder.allocQubit());
   auto referenceTarget = referenceBuilder.h(referenceBuilder.allocQubit());
   Value referenceControlOutcome;
@@ -705,7 +685,6 @@ TEST_P(QCOReplaceClassicalControlsRZZTest,
   const size_t measuredTargetIndex = GetParam();
   const size_t otherTargetIndex = 1U - measuredTargetIndex;
 
-  programBuilder.initialize();
   auto control = programBuilder.h(programBuilder.allocQubit());
   std::array targets{
       programBuilder.h(programBuilder.allocQubit()),
@@ -729,7 +708,6 @@ TEST_P(QCOReplaceClassicalControlsRZZTest,
   program = programBuilder.finalize(
       {measuredTargetOutcome, controlOutcome, otherTargetOutcome});
 
-  referenceBuilder.initialize();
   auto referenceControl = referenceBuilder.h(referenceBuilder.allocQubit());
   std::array referenceTargets{
       referenceBuilder.h(referenceBuilder.allocQubit()),
@@ -766,7 +744,6 @@ TEST_P(QCOReplaceClassicalControlsRZZTest,
 
 TEST_F(QCOReplaceClassicalControlsTest,
        replaceMeasuredRZZTargetPreservesReversedGateInputs) {
-  programBuilder.initialize();
   auto control = programBuilder.h(programBuilder.allocQubit());
   auto target0 = programBuilder.h(programBuilder.allocQubit());
   auto target1 = programBuilder.h(programBuilder.allocQubit());
@@ -801,7 +778,6 @@ TEST_F(QCOReplaceClassicalControlsTest,
 
 TEST_F(QCOReplaceClassicalControlsTest,
        doesNotReplaceMeasuredRZZTargetWithAdditionalTarget) {
-  programBuilder.initialize();
   auto control = programBuilder.h(programBuilder.allocQubit());
   auto target0 = programBuilder.h(programBuilder.allocQubit());
   auto target1 = programBuilder.h(programBuilder.allocQubit());
@@ -831,7 +807,6 @@ TEST_F(QCOReplaceClassicalControlsTest,
 TEST_F(QCOReplaceClassicalControlsTest,
        replacesMeasuredRZZTargetWhenAllControlsAreMeasured) {
   constexpr double theta = 0.789;
-  programBuilder.initialize();
   auto control = programBuilder.h(programBuilder.allocQubit());
   auto target0 = programBuilder.h(programBuilder.allocQubit());
   auto target1 = programBuilder.h(programBuilder.allocQubit());
@@ -850,7 +825,6 @@ TEST_F(QCOReplaceClassicalControlsTest,
   program = programBuilder.finalize(
       {controlOutcome, targetOutcome, otherTargetOutcome});
 
-  referenceBuilder.initialize();
   auto referenceControl = referenceBuilder.h(referenceBuilder.allocQubit());
   auto referenceTarget0 = referenceBuilder.h(referenceBuilder.allocQubit());
   auto referenceTarget1 = referenceBuilder.h(referenceBuilder.allocQubit());
@@ -884,7 +858,6 @@ TEST_F(QCOReplaceClassicalControlsTest,
 
 TEST_F(QCOReplaceClassicalControlsTest, replacesRZZWhenBothTargetsAreMeasured) {
   constexpr double theta = 0.789;
-  programBuilder.initialize();
   auto control = programBuilder.h(programBuilder.allocQubit());
   auto target0 = programBuilder.h(programBuilder.allocQubit());
   auto target1 = programBuilder.h(programBuilder.allocQubit());
@@ -901,7 +874,6 @@ TEST_F(QCOReplaceClassicalControlsTest, replacesRZZWhenBothTargetsAreMeasured) {
   programBuilder.sink(outputTargets.second);
   program = programBuilder.finalize({outcome0, outcome1, controlOutcome});
 
-  referenceBuilder.initialize();
   auto referenceControl = referenceBuilder.h(referenceBuilder.allocQubit());
   auto referenceTarget0 = referenceBuilder.h(referenceBuilder.allocQubit());
   auto referenceTarget1 = referenceBuilder.h(referenceBuilder.allocQubit());
@@ -932,7 +904,6 @@ TEST_F(QCOReplaceClassicalControlsTest, replacesRZZWhenBothTargetsAreMeasured) {
 }
 
 TEST_F(QCOReplaceClassicalControlsTest, removesRZZWhenAllQubitsAreMeasured) {
-  programBuilder.initialize();
   auto control = programBuilder.h(programBuilder.allocQubit());
   auto target0 = programBuilder.h(programBuilder.allocQubit());
   auto target1 = programBuilder.h(programBuilder.allocQubit());
@@ -965,7 +936,6 @@ TEST_F(QCOReplaceClassicalControlsTest, removesRZZWhenAllQubitsAreMeasured) {
       outputTarget1Outcome,
   });
 
-  referenceBuilder.initialize();
   auto referenceControl = referenceBuilder.h(referenceBuilder.allocQubit());
   auto referenceTarget0 = referenceBuilder.h(referenceBuilder.allocQubit());
   auto referenceTarget1 = referenceBuilder.h(referenceBuilder.allocQubit());
@@ -1006,7 +976,6 @@ TEST_F(QCOReplaceClassicalControlsTest, removesRZZWhenAllQubitsAreMeasured) {
 
 TEST_F(QCOReplaceClassicalControlsTest,
        replacesMeasuredRZZControlWithoutMeasuredTargets) {
-  programBuilder.initialize();
   auto control = programBuilder.h(programBuilder.allocQubit());
   auto target0 = programBuilder.h(programBuilder.allocQubit());
   auto target1 = programBuilder.h(programBuilder.allocQubit());
@@ -1041,7 +1010,6 @@ INSTANTIATE_TEST_SUITE_P(MeasuredTargetPositions,
 TEST_F(QCOReplaceClassicalControlsTest,
        replaceMeasuredRZZTargetWithMultipleControls) {
   constexpr double theta = 0.789;
-  programBuilder.initialize();
   auto q = programBuilder.allocQubitRegister(4);
   for (auto& qubit : q.qubits) {
     qubit = programBuilder.h(qubit);
@@ -1061,7 +1029,6 @@ TEST_F(QCOReplaceClassicalControlsTest,
   program = programBuilder.finalize(
       {measuredTargetOutcome, controlOutcome, otherTargetOutcome});
 
-  referenceBuilder.initialize();
   auto r = referenceBuilder.allocQubitRegister(4);
   for (auto& qubit : r.qubits) {
     qubit = referenceBuilder.h(qubit);
@@ -1097,7 +1064,6 @@ TEST_F(QCOReplaceClassicalControlsTest,
 TEST_F(QCOReplaceClassicalControlsTest,
        replaceMeasuredRZZTargetAndMeasuredControl) {
   constexpr double theta = 0.789;
-  programBuilder.initialize();
   auto q = programBuilder.allocQubitRegister(4);
   for (auto& qubit : q.qubits) {
     qubit = programBuilder.h(qubit);
@@ -1125,7 +1091,6 @@ TEST_F(QCOReplaceClassicalControlsTest,
       otherTargetOutcome,
   });
 
-  referenceBuilder.initialize();
   auto r = referenceBuilder.allocQubitRegister(4);
   for (auto& qubit : r.qubits) {
     qubit = referenceBuilder.h(qubit);
@@ -1171,7 +1136,6 @@ TEST_F(QCOReplaceClassicalControlsTest,
 // classical control if it's not necessary.
 TEST_F(QCOReplaceClassicalControlsTest,
        replaceClassicalControlsDontSwapPhaseIfNotNecessary) {
-  programBuilder.initialize();
   auto q0 = programBuilder.allocQubit();
   auto q1 = programBuilder.allocQubit();
   q0 = programBuilder.h(q0);
@@ -1189,7 +1153,6 @@ TEST_F(QCOReplaceClassicalControlsTest,
   programBuilder.sink(q1);
   program = programBuilder.finalize({c0, c1, c2});
 
-  referenceBuilder.initialize();
   auto r0 = referenceBuilder.allocQubit();
   auto r1 = referenceBuilder.allocQubit();
   r0 = referenceBuilder.h(r0);
@@ -1221,7 +1184,6 @@ TEST_F(QCOReplaceClassicalControlsTest,
 // control qubits of a phase gate is swapped with the target qubit.
 TEST_F(QCOReplaceClassicalControlsTest,
        replaceClassicalControlsSwapOneOfTwoPhase) {
-  programBuilder.initialize();
   auto q0 = programBuilder.allocQubit();
   auto q1 = programBuilder.allocQubit();
   auto q2 = programBuilder.allocQubit();
@@ -1243,7 +1205,6 @@ TEST_F(QCOReplaceClassicalControlsTest,
   programBuilder.sink(q12[1]);
   program = programBuilder.finalize({c0, c1});
 
-  referenceBuilder.initialize();
   auto r0 = referenceBuilder.allocQubit();
   auto r1 = referenceBuilder.allocQubit();
   auto r2 = referenceBuilder.allocQubit();
@@ -1281,7 +1242,6 @@ TEST_F(QCOReplaceClassicalControlsTest,
 // operation.
 TEST_F(QCOReplaceClassicalControlsTest,
        replaceClassicalControlsSwapOnlyPossiblePhase) {
-  programBuilder.initialize();
   auto q0 = programBuilder.allocQubit();
   auto q1 = programBuilder.allocQubit();
   auto q2 = programBuilder.allocQubit();
@@ -1305,7 +1265,6 @@ TEST_F(QCOReplaceClassicalControlsTest,
   programBuilder.sink(q2);
   program = programBuilder.finalize({c0, c1, c2});
 
-  referenceBuilder.initialize();
   auto r0 = referenceBuilder.allocQubit();
   auto r1 = referenceBuilder.allocQubit();
   auto r2 = referenceBuilder.allocQubit();

@@ -55,7 +55,6 @@ protected:
     registry.insert<QCODialect, arith::ArithDialect, func::FuncDialect>();
     context.appendDialectRegistry(registry);
     context.loadAllAvailableDialects();
-    builder.initialize();
   }
 
   [[nodiscard]] OwningOpRef<ModuleOp> buildGate(const GateKind kind) {

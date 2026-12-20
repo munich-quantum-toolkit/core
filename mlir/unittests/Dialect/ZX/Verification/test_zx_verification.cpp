@@ -279,7 +279,6 @@ TEST(ZXVerification, ClosesTheTraceOfASymbolicParityRotation) {
   MLIRContext context;
   context.loadDialect<func::FuncDialect, arith::ArithDialect>();
   qco::QCOProgramBuilder b(&context);
-  b.initialize();
   auto q = qco::QubitType::get(&context);
   auto circuit = [&](StringRef name, auto body) {
     auto f = b.createFunction(name, TypeRange{q, q, q, b.getF64Type()}, body);
@@ -319,7 +318,6 @@ TEST(ZXVerification, RefutesAtOneBindingButNeverProvesFromSamples) {
   MLIRContext context;
   context.loadDialect<func::FuncDialect, arith::ArithDialect>();
   qco::QCOProgramBuilder b(&context);
-  b.initialize();
   auto circuit = [&](StringRef name, double factor) {
     auto f = b.createFunction(
         name, TypeRange{qco::QubitType::get(&context), b.getF64Type()},
@@ -352,7 +350,6 @@ TEST(ZXVerification, SumsControlledPhasesOverIndependentParities) {
   MLIRContext context;
   context.loadDialect<func::FuncDialect>();
   qco::QCOProgramBuilder b(&context);
-  b.initialize();
   auto q = qco::QubitType::get(&context);
   auto circuit = [&](StringRef name, auto body) {
     auto f = b.createFunction(name, TypeRange{q, q, q, b.getF64Type()}, body);
@@ -410,7 +407,6 @@ TEST(ZXVerification, BoundsTheTraceOfNonCliffordCycles) {
   MLIRContext context;
   context.loadDialect<func::FuncDialect>();
   qco::QCOProgramBuilder b(&context);
-  b.initialize();
   auto q = qco::QubitType::get(&context);
   auto chain = [&](Value x, unsigned count) {
     for (unsigned i = 0; i < count; ++i) {

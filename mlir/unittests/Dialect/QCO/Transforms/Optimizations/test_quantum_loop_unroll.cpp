@@ -47,7 +47,6 @@ using namespace mlir::qco;
 /// @return A module with an entry point function containing the GHZ logic.
 static OwningOpRef<ModuleOp> getGHZ(MLIRContext* context, int64_t n) {
   QCOProgramBuilder builder(context);
-  builder.initialize();
 
   const auto inputTensor = builder.qtensorAlloc(n);
   auto [tensor, q0] = builder.qtensorExtract(inputTensor, 0);

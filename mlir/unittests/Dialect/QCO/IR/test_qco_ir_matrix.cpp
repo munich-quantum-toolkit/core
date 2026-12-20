@@ -76,7 +76,6 @@ template <typename Build>
 static OwningOpRef<ModuleOp>
 buildQuantumFunction(MLIRContext* context, size_t numQubits, Build build) {
   QCOProgramBuilder builder(context);
-  builder.initialize();
   SmallVector<Type> types(numQubits, QubitType::get(context));
   auto function = builder.createFunction(
       "test", types, [&](ValueRange qubits) { return build(builder, qubits); });
@@ -201,7 +200,6 @@ protected:
 /// @{
 TEST_F(QCOMatrixTest, DenseUnitaryBuilderExposesMatrixAndFoldsIdentity) {
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
   const auto qubit = builder.allocQubit();
   const auto matrixType =
       RankedTensorType::get({2, 2}, ComplexType::get(builder.getF64Type()));
@@ -251,7 +249,6 @@ TEST_F(QCOMatrixTest, DenseUnitaryBuilderExposesMatrixAndFoldsIdentity) {
 
 TEST_F(QCOMatrixTest, DenseUnitaryVerifierRejectsRepeatedQubit) {
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
   const auto qubit = builder.allocQubit();
   const auto matrixType =
       RankedTensorType::get({4, 4}, ComplexType::get(builder.getF64Type()));
@@ -287,7 +284,6 @@ TEST_F(QCOMatrixTest, DenseUnitaryVerifierRejectsRepeatedQubit) {
 
 TEST_F(QCOMatrixTest, DenseUnitaryVerifierRejectsNonFiniteMatrices) {
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
   const auto qubit = builder.allocQubit();
   const auto matrixType =
       RankedTensorType::get({2, 2}, ComplexType::get(builder.getF64Type()));
@@ -307,7 +303,6 @@ TEST_F(QCOMatrixTest, DenseUnitaryVerifierRejectsNonFiniteMatrices) {
 
 TEST_F(QCOMatrixTest, DenseUnitaryVerifierRejectsOutputArityMismatch) {
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
   const auto qubit = builder.allocQubit();
   const auto matrixType =
       RankedTensorType::get({2, 2}, ComplexType::get(builder.getF64Type()));

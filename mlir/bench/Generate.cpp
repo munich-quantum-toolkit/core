@@ -35,7 +35,6 @@ using namespace mlir;
     const llvm::function_ref<SmallVector<Value>(qc::QCProgramBuilder&)>& emit) {
   auto context = createCompilerContext();
   qc::QCProgramBuilder builder(context.get());
-  builder.initialize();
   auto results = emit(builder);
   if (results.empty()) {
     return failure();

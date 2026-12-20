@@ -112,7 +112,6 @@ class QuakeImporter {
 public:
   explicit QuakeImporter(MLIRContext* context) : builder_(context) {
     context->loadDialect<arith::ArithDialect, func::FuncDialect>();
-    builder_.initialize();
   }
 
   FailureOr<OwningOpRef<ModuleOp>> run(func::FuncOp entry) {

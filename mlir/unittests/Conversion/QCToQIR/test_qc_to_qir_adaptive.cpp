@@ -603,7 +603,6 @@ TEST_F(QCToQIRAdaptiveNativeTest,
 
 TEST_F(QCToQIRAdaptiveNativeTest, AssignsStaticResultIdsToArrays) {
   qc::QCProgramBuilder builder(&context);
-  builder.initialize();
   SmallVector<Value> registers;
   for (int64_t width : {1, 2}) {
     registers.push_back(builder.allocClassicalBitRegister(
@@ -704,7 +703,6 @@ TEST_F(QCToQIRAdaptiveNativeTest, RejectsForwardedQuantumRegisterHandles) {
 TEST_F(QCToQIRAdaptiveNativeTest,
        NormalizesFactorableControlledGlobalPhaseBeforeLowering) {
   qc::QCProgramBuilder builder(&context);
-  builder.initialize();
   auto control = builder.allocQubit();
   auto target = builder.allocQubit();
   builder.ctrl(control, target, [&](Value targetArg) {
@@ -720,7 +718,6 @@ TEST_F(QCToQIRAdaptiveNativeTest,
 
 TEST_F(QCToQIRAdaptiveNativeTest, LowersPopulationCountThroughMathToLLVM) {
   qc::QCProgramBuilder builder(&context);
-  builder.initialize();
   auto value = LLVM::UndefOp::create(builder, builder.getIntegerType(5));
   auto count = math::CtPopOp::create(builder, value);
   auto angle = arith::UIToFPOp::create(builder, builder.getF64Type(), count);
@@ -743,7 +740,6 @@ TEST_F(QCToQIRAdaptiveNativeTest, LowersPopulationCountThroughMathToLLVM) {
 
 TEST_F(QCToQIRAdaptiveNativeTest, LowersUnreturnedClassicalControlRegister) {
   qc::QCProgramBuilder builder(&context);
-  builder.initialize();
   auto q = builder.allocQubit();
   auto c = builder.allocClassicalBitRegister(1);
   builder.measure(q, c, 0);
@@ -765,7 +761,6 @@ TEST_F(QCToQIRAdaptiveNativeTest, LowersUnreturnedClassicalControlRegister) {
 TEST_F(QCToQIRAdaptiveNativeTest,
        LowersZeroInitializedClassicalControlRegister) {
   qc::QCProgramBuilder builder(&context);
-  builder.initialize();
   auto q = builder.allocQubit();
   auto c = builder.allocClassicalBitRegister(1);
   builder.scfIf(c, 0, [&] { builder.x(q); });
@@ -783,7 +778,6 @@ TEST_F(QCToQIRAdaptiveNativeTest,
 
 TEST_F(QCToQIRAdaptiveNativeTest, LowersClassicalRegisterComparison) {
   qc::QCProgramBuilder builder(&context);
-  builder.initialize();
   auto q = builder.allocQubit();
   auto c = builder.allocClassicalBitRegister(3);
   builder.measure(q, c, 0);
@@ -1060,7 +1054,6 @@ TEST_F(QCToQIRAdaptiveNativeTest, RejectsHelperLocalClassicalRegisters) {
 
 TEST_F(QCToQIRAdaptiveNativeTest, RejectsSelectedRegisterOutput) {
   qc::QCProgramBuilder builder(&context);
-  builder.initialize();
   auto first = builder.allocClassicalBitRegister(1);
   auto second = builder.allocClassicalBitRegister(1);
   auto selected = arith::SelectOp::create(builder, builder.boolConstant(true),
@@ -1108,7 +1101,6 @@ TEST_F(QCToQIRAdaptiveNativeTest, RejectsConflictingQIRSymbols) {
 
 TEST_F(QCToQIRAdaptiveNativeTest, RequiresIntegerCapabilityForConstantOutput) {
   qc::QCProgramBuilder builder(&context);
-  builder.initialize();
   auto moduleOp = builder.finalize(builder.intConstant(0));
   ASSERT_TRUE(moduleOp);
   const auto target = llvm::cantFail(
@@ -1123,7 +1115,6 @@ TEST_F(QCToQIRAdaptiveNativeTest, RequiresIntegerCapabilityForConstantOutput) {
 
 TEST_F(QCToQIRAdaptiveNativeTest, MaterializesBooleanOutputsBeforeRecording) {
   qc::QCProgramBuilder builder(&context);
-  builder.initialize();
   auto measured = builder.measure(builder.allocQubit());
   auto first = builder.allocClassicalBitRegister(1);
   auto second = builder.allocClassicalBitRegister(1);
@@ -1151,7 +1142,6 @@ TEST_F(QCToQIRAdaptiveNativeTest, MaterializesBooleanOutputsBeforeRecording) {
 
 TEST_F(QCToQIRAdaptiveNativeTest, AcceptsZeroInitializedClassicalRegister) {
   qc::QCProgramBuilder builder(&context);
-  builder.initialize();
   auto c = builder.allocClassicalBitRegister(1);
 
   auto module = builder.finalize(c);
@@ -1164,7 +1154,6 @@ TEST_F(QCToQIRAdaptiveNativeTest, AcceptsZeroInitializedClassicalRegister) {
 TEST_F(QCToQIRAdaptiveNativeTest,
        LowersInternalZeroInitializedRegisterStorage) {
   qc::QCProgramBuilder builder(&context);
-  builder.initialize();
   auto c = builder.allocClassicalBitRegister(8192);
   auto first = builder.loadClassicalBit(c, 0);
   builder.storeClassicalBit(first, c, 1);
@@ -1241,7 +1230,6 @@ TEST_F(QCToQIRAdaptiveNativeTest, InitializesLocalRegisterInsideLoop) {
 
 TEST_F(QCToQIRAdaptiveNativeTest, SupportsDynamicInternalRegisterIndices) {
   qc::QCProgramBuilder builder(&context);
-  builder.initialize();
   auto c = builder.allocClassicalBitRegister(2);
   auto unknown = LLVM::UndefOp::create(builder, builder.getI64Type());
   auto index = arith::IndexCastOp::create(builder, builder.getIndexType(),
@@ -1258,7 +1246,6 @@ TEST_F(QCToQIRAdaptiveNativeTest, SupportsDynamicInternalRegisterIndices) {
 
 TEST_F(QCToQIRAdaptiveNativeTest, RecordsComputedStoreAfterMeasurement) {
   qc::QCProgramBuilder builder(&context);
-  builder.initialize();
   auto q = builder.allocQubit();
   auto c = builder.allocClassicalBitRegister(1);
   auto first = builder.measure(q, c, 0);
@@ -1330,7 +1317,6 @@ TEST_F(QCToQIRAdaptiveNativeTest, RecordsComputedStoreAfterMeasurement) {
 
 TEST_F(QCToQIRAdaptiveNativeTest, RejectsClassicalMemrefOutput) {
   qc::QCProgramBuilder builder(&context);
-  builder.initialize();
   const auto type = MemRefType::get({1}, builder.getI8Type());
   auto memref = memref::AllocOp::create(builder, type).getResult();
 

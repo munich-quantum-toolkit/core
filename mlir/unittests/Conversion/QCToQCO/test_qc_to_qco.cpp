@@ -794,7 +794,6 @@ module {
 
 TEST_F(QCToQCORegressionTest, RetainsQubitRegisterName) {
   qc::QCProgramBuilder builder(&context);
-  builder.initialize();
   std::ignore = builder.allocQubitRegisterStorage(2, "named_qubits");
   auto moduleOp = builder.finalize();
   ASSERT_TRUE(moduleOp);
@@ -812,7 +811,6 @@ TEST_F(QCToQCORegressionTest, RetainsQubitRegisterName) {
 TEST_F(QCToQCORegressionTest, ThreadsConstantRegisterSlotsThroughAliases) {
   context.getOrLoadDialect<cbit::CBitDialect>();
   qc::QCProgramBuilder builder(&context);
-  builder.initialize();
   auto reg = builder.allocQubitRegisterStorage(3);
   auto other = builder.allocQubitRegisterStorage(1);
   auto zero = builder.indexConstant(0);
@@ -1788,7 +1786,6 @@ static OwningOpRef<ModuleOp>
 buildClassicalCaptureProgram(MLIRContext* context,
                              const ModifierKind modifier) {
   qc::QCProgramBuilder builder(context);
-  builder.initialize();
   auto target = builder.allocQubit();
   auto theta = arith::ConstantOp::create(builder, builder.getF64FloatAttr(0.75))
                    .getResult();
