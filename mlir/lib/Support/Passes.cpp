@@ -22,6 +22,7 @@
 #include "mqt/Dialect/QC/Transforms/Passes.h"
 #include "mqt/Dialect/QCO/QCOUtils.h"
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
+#include "mqt/Dialect/QCO/Utils/LinearityUtils.h"
 #include "mqt/Dialect/QIR/Transforms/Passes.h"
 #include "mqt/Dialect/QTensor/Transforms/Passes.h"
 #include "mqt/Support/RandomSeed.h"
@@ -522,23 +523,26 @@ void populateJeffCleanupPipeline(OpPassManager& pm) {
 
 [[nodiscard]] LogicalResult runQCCleanupPipeline(ModuleOp mod) {
   return runWithPassManager(mod, populateQCCleanupPipeline,
-                            "Failed to run the QC cleanup pipeline.");
+                            "failed to run the QC cleanup pipeline");
 }
 
 [[nodiscard]] LogicalResult runQCOCleanupPipeline(ModuleOp mod) {
-  return runWithPassManager(
-      mod, [](OpPassManager& pm) { populateQCOCleanupPipeline(pm); },
-      "Failed to run the QCO cleanup pipeline.");
+  if (failed(runWithPassManager(
+          mod, [](OpPassManager& pm) { populateQCOCleanupPipeline(pm); },
+          "failed to run the QCO cleanup pipeline"))) {
+    return failure();
+  }
+  return qco::verifyLinearity(mod);
 }
 
 [[nodiscard]] LogicalResult runQIRCleanupPipeline(ModuleOp mod,
                                                   QIRProfile profile) {
   return runWithPassManager(
       mod, [&](OpPassManager& pm) { populateQIRCleanupPipeline(pm, profile); },
-      "Failed to run the QIR cleanup pipeline.");
+      "failed to run the QIR cleanup pipeline");
 }
 
 [[nodiscard]] LogicalResult runJeffCleanupPipeline(ModuleOp moduleOp) {
   return runWithPassManager(moduleOp, populateJeffCleanupPipeline,
-                            "Failed to run the jeff cleanup pipeline.");
+                            "failed to run the jeff cleanup pipeline");
 }

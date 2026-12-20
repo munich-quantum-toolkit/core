@@ -120,10 +120,7 @@ static void populateQCOToJeffPipeline(OpPassManager& pm) {
 // QCProgram
 //===----------------------------------------------------------------------===//
 
-LogicalResult QCProgram::cleanup() {
-  return runWithPassManager(mod(), populateQCCleanupPipeline,
-                            "failed to run the QC cleanup pipeline");
-}
+LogicalResult QCProgram::cleanup() { return runQCCleanupPipeline(mod()); }
 
 LogicalResult QCProgram::normalizeGlobalPhases() {
   return mqt::normalizeGlobalPhases(mod());
@@ -173,11 +170,7 @@ FailureOr<QIRProgram> QCProgram::intoQIR(QIRProfile profile) && {
 // QCOProgram
 //===----------------------------------------------------------------------===//
 
-LogicalResult QCOProgram::cleanup() {
-  return runQCOTransformPasses(
-      mod(), [](OpPassManager& pm) { populateQCOCleanupPipeline(pm); },
-      "failed to run the QCO cleanup pipeline");
-}
+LogicalResult QCOProgram::cleanup() { return runQCOCleanupPipeline(mod()); }
 
 LogicalResult QCOProgram::normalizeGlobalPhases() {
   if (failed(mqt::normalizeGlobalPhases(mod()))) {
@@ -312,10 +305,7 @@ FailureOr<JeffProgram> QCOProgram::intoJeff() && {
 
 JeffProgram JeffProgram::copy() const { return JeffProgram(cloneStorage()); }
 
-LogicalResult JeffProgram::cleanup() {
-  return runWithPassManager(mod(), populateJeffCleanupPipeline,
-                            "failed to run the jeff cleanup pipeline");
-}
+LogicalResult JeffProgram::cleanup() { return runJeffCleanupPipeline(mod()); }
 
 LogicalResult JeffProgram::toMessage(capnp::MessageBuilder& message) const {
   return serialize(mod(), message);
@@ -361,10 +351,7 @@ QIRProgram::QIRProgram(Storage storage, QIRProfile profile)
 QIRProgram QIRProgram::copy() const { return {cloneStorage(), profile_}; }
 
 LogicalResult QIRProgram::cleanup() {
-  return runWithPassManager(
-      mod(),
-      [this](OpPassManager& pm) { populateQIRCleanupPipeline(pm, profile_); },
-      "failed to run the QIR cleanup pipeline");
+  return runQIRCleanupPipeline(mod(), profile_);
 }
 
 QIRProfile QIRProgram::profile() const noexcept { return profile_; }
