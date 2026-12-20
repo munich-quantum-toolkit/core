@@ -155,12 +155,13 @@ TEST(ZXVerification, ComparesAllBindingsByIdAndPreservesGlobalPhase) {
   auto get = [&](StringRef name) {
     return moduleOp->lookupSymbol<func::FuncOp>(name);
   };
-  expectZX(get("rotate"), get("rx"), Equivalent);
+  // Equal lowered graphs need no rewrites, even with renamed inputs.
+  expectZX(get("rotate"), get("rx"), Equivalent, 0);
   expectZX(get("rx"), get("phase"), EquivalentUpToGlobalPhase);
   // On the entire pi/4 grid the additional rotation is only a global phase.
   expectZX(get("rx"), get("scaled"), NotEquivalent);
   expectZX(get("rx"), get("different"), Unsupported);
-  expectZX(get("rotate"), get("rx"), Inconclusive, 1);
+  expectZX(get("rx"), get("scaled"), Inconclusive, 1);
 }
 
 TEST(ZXVerification, CarriesAnglesAndWiresThroughNestedCallsAndLoops) {

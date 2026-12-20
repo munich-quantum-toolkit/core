@@ -80,7 +80,8 @@ def test_verify_symbolic_programs() -> None:
     assert result.verdict == VerificationVerdict.EQUIVALENT
     assert result.distance is None
     assert result.counterexample is None
-    assert before.verify(after, max_zx_rewrites=0).verdict == VerificationVerdict.INCONCLUSIVE
+    other = source + "rz(theta) q;"
+    assert before.verify(other, max_zx_rewrites=0).verdict == VerificationVerdict.INCONCLUSIVE
     with pytest.raises(ValueError, match="options"):
         before.verify(after, max_zx_rewrites=-1)
     phase = source + "h q; p(theta) q; h q;"

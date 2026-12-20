@@ -73,23 +73,20 @@ static std::pair<EdgeOp, Value> incident(Value port) {
   return {edge, edge->getOperand(1U - use.getOperandNumber())};
 }
 
+static Angle scalarAngle(DiagramOp diagram) {
+  return {diagram.getScalarCoefficients(), diagram.getScalarRadianOffsetAttr()};
+}
+
 // Append the conjugated left graph to an owned copy of the right graph.
 // Real, symmetric edge tensors are unchanged by the adjoint.
 static LogicalResult appendAdjoint(DiagramOp left, DiagramOp right,
                                    size_t width) {
   int64_t power = 0;
   AngleSum scalar;
-  const Angle lhs{
-      left.getScalarCoefficients(),
-      left.getScalarRadianOffsetAttr(),
-  };
-  const Angle rhs{
-      right.getScalarCoefficients(),
-      right.getScalarRadianOffsetAttr(),
-  };
   if (llvm::AddOverflow(left.getSqrt2Power(), right.getSqrt2Power(), power) !=
           0 ||
-      failed(scalar.add(rhs)) || failed(scalar.add(lhs, -1))) {
+      failed(scalar.add(scalarAngle(right))) ||
+      failed(scalar.add(scalarAngle(left), -1))) {
     return failure();
   }
   ImplicitLocOpBuilder builder(right.getLoc(), right.getContext());
@@ -412,10 +409,7 @@ static VerificationVerdict parityTrace(DiagramOp trace, int64_t target,
     return NotEquivalent;
   }
   AngleSum scalar;
-  if (failed(scalar.add({
-          trace.getScalarCoefficients(),
-          trace.getScalarRadianOffsetAttr(),
-      })) ||
+  if (failed(scalar.add(scalarAngle(trace))) ||
       failed(scalar.add({coefficients, radians}))) {
     return Inconclusive;
   }
@@ -588,25 +582,32 @@ static OwningOpRef<DiagramOp> effects(DiagramOp map, size_t width,
   return result;
 }
 
-// A common ordering certifies proportional effects even when their norms
-// depend on parameters. The effects of a clean map sum to the identity.
-static bool sameEffects(DiagramOp a, DiagramOp b) {
+static bool sameAngle(Angle a, Angle b) {
+  AngleSum difference;
+  return succeeded(difference.add(a)) && succeeded(difference.add(b, -1)) &&
+         difference.empty();
+}
+
+// Matching vertices and edges in order suffices. Other orderings fall
+// through to the overlap proof.
+static bool sameGraph(DiagramOp a, DiagramOp b) {
   DenseMap<Value, Value> vertices;
   const auto match = [&](ZSpiderOp x, ZSpiderOp y) {
     vertices[x.getNode()] = y.getNode();
-    AngleSum difference;
-    return x.getPiEighths() == y.getPiEighths() &&
-           succeeded(difference.add(
-               {x.getCoefficients(), x.getRadianOffsetAttr()})) &&
-           succeeded(difference.add(
-               {y.getCoefficients(), y.getRadianOffsetAttr()}, -1)) &&
-           difference.empty();
+    return llvm::mod(x.getPiEighths(), PHASE_PERIOD) ==
+               llvm::mod(y.getPiEighths(), PHASE_PERIOD) &&
+           sameAngle({x.getCoefficients(), x.getRadianOffsetAttr()},
+                     {y.getCoefficients(), y.getRadianOffsetAttr()});
   };
   if (!llvm::equal(a.getBody().getOps<ZSpiderOp>(),
                    b.getBody().getOps<ZSpiderOp>(), match)) {
     return false;
   }
   const auto same = [&](Value x, Value y) {
+    if (auto in = x.getDefiningOp<InputOp>()) {
+      auto other = y.getDefiningOp<InputOp>();
+      return other && in.getIndex() == other.getIndex();
+    }
     if (auto out = x.getDefiningOp<OutputOp>()) {
       auto other = y.getDefiningOp<OutputOp>();
       return other && out.getIndex() == other.getIndex();
@@ -634,7 +635,8 @@ static VerificationVerdict compareEffects(DiagramOp left, DiagramOp right,
   if (!b) {
     return Inconclusive;
   }
-  if (sameEffects(*a, *b)) {
+  // Proportional effects of a clean map agree since both sum to identity.
+  if (sameGraph(*a, *b)) {
     return Equivalent;
   }
   // The two squared norms and the inner product are real and nonnegative.
@@ -675,7 +677,8 @@ static VerificationVerdict compareEffects(DiagramOp left, DiagramOp right,
 // A plain edge or a shared Z spider already equates two basis bits.
 // Only constrain the other pairs and copy the graph if needed.
 static OwningOpRef<DiagramOp> maskReadout(DiagramOp map, size_t width,
-                                          const detail::Readout& readout) {
+                                          const detail::Readout& readout,
+                                          bool workspace) {
   auto& body = map.getBody();
   SmallVector<Value> inputs(width), outputs(width);
   for (auto in : body.getOps<InputOp>()) {
@@ -699,14 +702,15 @@ static OwningOpRef<DiagramOp> maskReadout(DiagramOp map, size_t width,
     auto out = attach(builder, outputs[a]);
     EdgeOp::create(builder, out, attach(builder, inputs[b]), false);
   }
-  if (!original && readout.workspace) {
+  if (!original && workspace) {
     original = map.clone();
   }
   return original;
 }
 
 VerificationVerdict detail::verifyOverlap(DiagramOp left, DiagramOp right,
-                                          size_t width, int64_t& remaining,
+                                          size_t width, bool workspace,
+                                          int64_t& remaining,
                                           const Readout* readout,
                                           const std::stop_token& stop) {
   using enum VerificationVerdict;
@@ -717,12 +721,27 @@ VerificationVerdict detail::verifyOverlap(DiagramOp left, DiagramOp right,
     if (readout->mismatch) {
       return NotEquivalent;
     }
-    if (readout->wires.empty() && (!readout->workspace || readout->fixed)) {
+    if (readout->wires.empty() && (!workspace || readout->fixed)) {
       return Equivalent;
     }
-    if (readout->fixed) {
-      return compareEffects(left, right, width, *readout, remaining, stop);
+  }
+  const bool aligned =
+      readout == nullptr || llvm::all_of(readout->wires, [](const auto& pair) {
+        return pair.first == pair.second;
+      });
+  // An identical projection could still leak workspace.
+  if (!workspace && aligned && left.getSqrt2Power() == right.getSqrt2Power() &&
+      sameGraph(left, right)) {
+    if (readout != nullptr ||
+        (llvm::mod(left.getScalarPiEighths(), PHASE_PERIOD) ==
+             llvm::mod(right.getScalarPiEighths(), PHASE_PERIOD) &&
+         sameAngle(scalarAngle(left), scalarAngle(right)))) {
+      return Equivalent;
     }
+    return EquivalentUpToGlobalPhase;
+  }
+  if (readout != nullptr && readout->fixed) {
+    return compareEffects(left, right, width, *readout, remaining, stop);
   }
   const auto compose = [&](DiagramOp adjoint) {
     return succeeded(appendAdjoint(adjoint, right, width)) &&
@@ -736,7 +755,7 @@ VerificationVerdict detail::verifyOverlap(DiagramOp left, DiagramOp right,
     // M = (R L†)^T. The overlap with its mask is the squared Frobenius
     // norm inside equal-outcome blocks. It reaches 2^width exactly when
     // both maps are clean and all joint effects agree.
-    original = maskReadout(right, width, *readout);
+    original = maskReadout(right, width, *readout, workspace);
     if (!original) {
       return Equivalent;
     }
@@ -750,10 +769,7 @@ VerificationVerdict detail::verifyOverlap(DiagramOp left, DiagramOp right,
     }
     // A scalar identity suffices for aligned labels. A coherent difference
     // need not affect the measured probabilities.
-    if (original && remaining > 0 && !stop.stop_requested() &&
-        llvm::all_of(readout->wires, [](const auto& pair) {
-          return pair.first == pair.second;
-        })) {
+    if (original && remaining > 0 && !stop.stop_requested() && aligned) {
       auto verdict = classify(*original, width, remaining, stop);
       if (verdict == Equivalent || verdict == EquivalentUpToGlobalPhase) {
         return Equivalent;
