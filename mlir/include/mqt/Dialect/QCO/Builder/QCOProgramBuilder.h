@@ -1813,6 +1813,12 @@ private:
   /// Linear Ownership Tracking Helpers
   //===--------------------------------------------------------------------===//
 
+  /// Transfer each target into the modifier body and track its yielded value.
+  template <typename ModifierOp>
+  ValueRange
+  buildModifierBody(ModifierOp op,
+                    function_ref<SmallVector<Value>(ValueRange)> body);
+
   /// Validate that a qubit value is valid and unconsumed
   ///
   /// @param qubit Qubit value to validate
