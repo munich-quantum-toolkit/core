@@ -49,6 +49,7 @@
 #include "llvm/ADT/IntEqClasses.h"
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/Sequence.h"
 #include "llvm/Support/ErrorHandling.h"
 
 #include <algorithm>
@@ -84,17 +85,21 @@ public:
   GateEmitter(OpBuilder& builder, Location loc, MutableArrayRef<Value> wires)
       : builder_(&builder), loc_(loc), wires_(wires) {}
 
-  // Single- and two-qubit primitives
+  // Elementary gates and controlled X and P
   void h(size_t q) {
     setWire(q, HOp::create(*builder_, loc_, wire(q)).getOutputQubit(0));
   }
 
-  void x(size_t q) {
-    setWire(q, XOp::create(*builder_, loc_, wire(q)).getOutputQubit(0));
+  void x(ArrayRef<size_t> wires) {
+    emitControlled(wires, [&](Value arg) {
+      return XOp::create(*builder_, loc_, arg).getOutputQubit(0);
+    });
   }
 
-  void p(size_t q, const mqt::FloatParameter& theta) {
-    setWire(q, POp::create(*builder_, loc_, wire(q), theta).getOutputQubit(0));
+  void p(ArrayRef<size_t> wires, const mqt::FloatParameter& theta) {
+    emitControlled(wires, [&](Value arg) {
+      return POp::create(*builder_, loc_, arg, theta).getOutputQubit(0);
+    });
   }
 
   void rz(size_t q, const mqt::FloatParameter& theta) {
@@ -113,26 +118,7 @@ public:
     setWire(q, TdgOp::create(*builder_, loc_, wire(q)).getOutputQubit(0));
   }
 
-  void cx(size_t control, size_t target) {
-    auto ctrlOp = CtrlOp::create(
-        *builder_, loc_, wire(control), wire(target),
-        [&](Value targetArg) -> Value {
-          return XOp::create(*builder_, loc_, targetArg).getOutputQubit(0);
-        });
-    setWire(control, ctrlOp.getControlsOut()[0]);
-    setWire(target, ctrlOp.getTargetsOut()[0]);
-  }
-
-  void cp(size_t control, size_t target, const mqt::FloatParameter& theta) {
-    auto ctrlOp =
-        CtrlOp::create(*builder_, loc_, wire(control), wire(target),
-                       [&](Value targetArg) -> Value {
-                         return POp::create(*builder_, loc_, targetArg, theta)
-                             .getOutputQubit(0);
-                       });
-    setWire(control, ctrlOp.getControlsOut()[0]);
-    setWire(target, ctrlOp.getTargetsOut()[0]);
-  }
+  void cx(size_t control, size_t target) { x({control, target}); }
 
   void crz(size_t control, size_t target, const mqt::FloatParameter& theta) {
     const auto half = mqt::scaleParameter(*builder_, loc_, theta, 0.5);
@@ -149,20 +135,6 @@ public:
     h(target);
   }
 
-  // Building blocks left as QCO ops (further lowered by min-qubits)
-  void emitCcx(size_t c0, size_t c1, size_t target) {
-    emitCtrl({c0, c1}, target, [](OpBuilder& builder, Location loc, Value arg) {
-      return XOp::create(builder, loc, arg).getOutputQubit(0);
-    });
-  }
-
-  void emitThreeControlledX(size_t c0, size_t c1, size_t c2, size_t target) {
-    emitCtrl({c0, c1, c2}, target,
-             [](OpBuilder& builder, Location loc, Value arg) {
-               return XOp::create(builder, loc, arg).getOutputQubit(0);
-             });
-  }
-
   void emitRCCX(size_t c0, size_t c1, size_t target) {
     auto rccxOp =
         RCCXOp::create(*builder_, loc_, wire(c0), wire(c1), wire(target));
@@ -171,16 +143,7 @@ public:
     setWire(target, rccxOp.getOutputQubit(2));
   }
 
-  void ccp(const mqt::FloatParameter& theta, size_t c0, size_t c1,
-           size_t target) {
-    emitCtrl({c0, c1}, target,
-             [theta](OpBuilder& builder, Location loc, Value arg) {
-               return POp::create(builder, loc, arg, theta).getOutputQubit(0);
-             });
-  }
-
   // Fully expanded elementary sequences
-  // (relative-phase gadgets are expanded directly in the HP24 planner)
   void emitRCCXSequence(size_t c0, size_t c1, size_t target) {
     h(target);
     t(target);
@@ -246,21 +209,19 @@ public:
   }
 
 private:
-  void emitCtrl(ArrayRef<size_t> controls, size_t target,
-                function_ref<Value(OpBuilder&, Location, Value)> body) {
-    SmallVector<Value> controlValues;
-    controlValues.reserve(controls.size());
-    for (size_t control : controls) {
-      controlValues.push_back(wire(control));
+  // The target follows the controls in both the plan and the QCO results.
+  void emitControlled(ArrayRef<size_t> wires, function_ref<Value(Value)> body) {
+    const auto target = wires.back();
+    if (wires.size() == 1) {
+      setWire(target, body(wire(target)));
+      return;
     }
-    auto ctrlOp = CtrlOp::create(*builder_, loc_, controlValues, wire(target),
-                                 [&](Value targetArg) -> Value {
-                                   return body(*builder_, loc_, targetArg);
-                                 });
-    for (size_t i = 0; i < controls.size(); ++i) {
-      setWire(controls[i], ctrlOp.getControlsOut()[i]);
+    const auto controls = llvm::map_to_vector(
+        wires.drop_back(), [&](size_t i) { return wire(i); });
+    auto op = CtrlOp::create(*builder_, loc_, controls, wire(target), body);
+    for (auto [index, result] : llvm::zip_equal(wires, op->getResults())) {
+      setWire(index, result);
     }
-    setWire(target, ctrlOp.getTargetsOut()[0]);
   }
 
   [[nodiscard]] Value wire(size_t local) const { return wires_[local]; }
@@ -276,22 +237,8 @@ private:
 // Circuit plan
 //===----------------------------------------------------------------------===//
 
-/// Plan-level op kinds.
-enum class PlanOpKind : uint8_t {
-  H,
-  X,
-  P,
-  RZ,
-  RY,
-  CX,
-  CP,
-  CCP,
-  CRX,
-  CRZ,
-  CCX,
-  CCCX,
-  RCCX,
-};
+/// X and P take zero or more controls followed by their target.
+enum class PlanOpKind : uint8_t { H, X, P, RZ, RY, CRX, CRZ, RCCX };
 
 /// One plan op. `wires` are local indices for `lowerPlan`.
 struct PlanOp {
@@ -301,11 +248,7 @@ struct PlanOp {
 };
 
 /// Ordered plan ops lowered by `lowerPlan`.
-struct CircuitPlan {
-  SmallVector<PlanOp> ops;
-
-  void append(PlanOp op) { ops.push_back(std::move(op)); }
-};
+using CircuitPlan = SmallVector<PlanOp>;
 
 /// A qubit available at the gate, either directly or in an occupied tensor
 /// slot.
@@ -401,34 +344,36 @@ controlledAngle(UnitaryOpInterface inner) {
   return ControlledAngle{theta, rotation};
 }
 
-[[nodiscard]] static size_t estimateBorrowedMcxOps(size_t numControls) {
-  if (numControls <= 3) {
-    return 1;
-  }
-  // Two passes: CCX + (n-3)*5 gadget + RCCX + (n-3)*5 gadget each.
-  return 2 * (2 + (10 * (numControls - 3)));
-}
-
 [[nodiscard]] static size_t estimateIncrementerPartitionedOps(size_t n) {
   return (16 * n) + 4;
 }
 
-static void appendPlanOps(CircuitPlan& dest, const CircuitPlan& src) {
-  dest.ops.append(src.ops.begin(), src.ops.end());
+/// Undo a numeric block of self-inverse gates, phases and controlled RXs.
+static void appendAdjoint(CircuitPlan& plan, size_t begin, size_t end) {
+  for (size_t i = end; i-- > begin;) {
+    auto op = plan[i];
+    if (op.kind == PlanOpKind::P || op.kind == PlanOpKind::CRX) {
+      op.angle = -std::get<double>(op.angle);
+    } else {
+      assert(op.kind == PlanOpKind::H || op.kind == PlanOpKind::X ||
+             op.kind == PlanOpKind::RCCX);
+    }
+    plan.push_back(std::move(op));
+  }
 }
 
 /// Lower every `PlanOp` in `plan` onto `emitter`, in order.
-static void lowerPlan(GateEmitter& emitter, const CircuitPlan& plan) {
-  for (const PlanOp& op : plan.ops) {
+static void lowerPlan(GateEmitter& emitter, ArrayRef<PlanOp> plan) {
+  for (const PlanOp& op : plan) {
     switch (op.kind) {
     case PlanOpKind::H:
       emitter.h(op.wires[0]);
       break;
     case PlanOpKind::X:
-      emitter.x(op.wires[0]);
+      emitter.x(op.wires);
       break;
     case PlanOpKind::P:
-      emitter.p(op.wires[0], op.angle);
+      emitter.p(op.wires, op.angle);
       break;
     case PlanOpKind::RZ:
       emitter.rz(op.wires[0], op.angle);
@@ -436,27 +381,11 @@ static void lowerPlan(GateEmitter& emitter, const CircuitPlan& plan) {
     case PlanOpKind::RY:
       emitter.ry(op.wires[0], op.angle);
       break;
-    case PlanOpKind::CX:
-      emitter.cx(op.wires[0], op.wires[1]);
-      break;
-    case PlanOpKind::CP:
-      emitter.cp(op.wires[0], op.wires[1], op.angle);
-      break;
-    case PlanOpKind::CCP:
-      emitter.ccp(op.angle, op.wires[0], op.wires[1], op.wires[2]);
-      break;
     case PlanOpKind::CRX:
       emitter.crx(op.wires[0], op.wires[1], op.angle);
       break;
     case PlanOpKind::CRZ:
       emitter.crz(op.wires[0], op.wires[1], op.angle);
-      break;
-    case PlanOpKind::CCX:
-      emitter.emitCcx(op.wires[0], op.wires[1], op.wires[2]);
-      break;
-    case PlanOpKind::CCCX:
-      emitter.emitThreeControlledX(op.wires[0], op.wires[1], op.wires[2],
-                                   op.wires[3]);
       break;
     case PlanOpKind::RCCX:
       emitter.emitRCCX(op.wires[0], op.wires[1], op.wires[2]);
@@ -466,15 +395,15 @@ static void lowerPlan(GateEmitter& emitter, const CircuitPlan& plan) {
 }
 
 /// Append `src` into `dest`, remapping each wire `w` to `map[w]`.
-static void appendRemapped(CircuitPlan& dest, CircuitPlan src,
+static void appendRemapped(CircuitPlan& dest, ArrayRef<PlanOp> src,
                            ArrayRef<size_t> map) {
-  dest.ops.reserve(dest.ops.size() + src.ops.size());
-  for (PlanOp& op : src.ops) {
-    for (size_t& wire : op.wires) {
+  dest.reserve(dest.size() + src.size());
+  for (const PlanOp& op : src) {
+    auto& mapped = dest.emplace_back(op);
+    for (size_t& wire : mapped.wires) {
       assert(wire < map.size() && "plan wire out of remap range");
       wire = map[wire];
     }
-    dest.append(std::move(op));
   }
 }
 
@@ -484,80 +413,63 @@ static void appendRemapped(CircuitPlan& dest, CircuitPlan src,
 // Phase-π core on all-ones; no clean ancillas (borrow target / a control as
 // dirty). Callers use `MCZ = core` and `MCX = H . core . H` on the target.
 
-// HP24 §4.3 relative-phase Toffoli gadget (and its reverse-order adjoint).
-static void appendGadget(CircuitPlan& plan, size_t q0, size_t q1, size_t q2,
-                         bool invert) {
-  const double quarterPi = K_PI / 4.0; // T = p(π/4), Tdg = p(-π/4)
-  if (!invert) {
-    plan.append({.kind = PlanOpKind::H, .wires = {q2}});
-    plan.append({.kind = PlanOpKind::P, .wires = {q2}, .angle = quarterPi});
-    plan.append({.kind = PlanOpKind::CX, .wires = {q0, q2}});
-    plan.append({.kind = PlanOpKind::P, .wires = {q2}, .angle = -quarterPi});
-    plan.append({.kind = PlanOpKind::CX, .wires = {q1, q2}});
-    return;
-  }
-  plan.append({.kind = PlanOpKind::CX, .wires = {q1, q2}});
-  plan.append({.kind = PlanOpKind::P, .wires = {q2}, .angle = quarterPi});
-  plan.append({.kind = PlanOpKind::CX, .wires = {q0, q2}});
-  plan.append({.kind = PlanOpKind::P, .wires = {q2}, .angle = -quarterPi});
-  plan.append({.kind = PlanOpKind::H, .wires = {q2}});
-}
-
 // Relative-phase HP24 Fig. 5 carries: same basis permutation, cheaper phases.
 static void appendRelativeCarry(CircuitPlan& plan, size_t carry, size_t hi,
                                 size_t lo) {
-  plan.append({.kind = PlanOpKind::CX, .wires = {carry, lo}});
-  plan.append({.kind = PlanOpKind::CX, .wires = {carry, hi}});
-  plan.append({.kind = PlanOpKind::RCCX, .wires = {hi, lo, carry}});
+  plan.push_back({.kind = PlanOpKind::X, .wires = {carry, lo}});
+  plan.push_back({.kind = PlanOpKind::X, .wires = {carry, hi}});
+  plan.push_back({.kind = PlanOpKind::RCCX, .wires = {hi, lo, carry}});
 }
 
 static void appendRelativeUncarry(CircuitPlan& plan, size_t carry, size_t hi,
                                   size_t lo) {
-  plan.append({.kind = PlanOpKind::RCCX, .wires = {hi, lo, carry}});
-  plan.append({.kind = PlanOpKind::CX, .wires = {carry, hi}});
-  plan.append({.kind = PlanOpKind::CX, .wires = {hi, lo}});
+  plan.push_back({.kind = PlanOpKind::RCCX, .wires = {hi, lo, carry}});
+  plan.push_back({.kind = PlanOpKind::X, .wires = {carry, hi}});
+  plan.push_back({.kind = PlanOpKind::X, .wires = {hi, lo}});
 }
 
 /// Hermitian carry block shared by the borrowed-MCX and rotation plans.
 static CircuitPlan planBorrowedMcxCarry(size_t k) {
   CircuitPlan carry;
+  carry.reserve(10 * (k - 3) + 1);
+  // HP24 §4.3 relative-phase Toffoli gadgets.
   for (size_t i = k - 3; i-- > 0;) {
-    appendGadget(carry, i + 2, k + 1 + i, k + 2 + i, false);
+    const auto target = k + 2 + i;
+    carry.push_back({.kind = PlanOpKind::H, .wires = {target}});
+    carry.push_back(
+        {.kind = PlanOpKind::P, .wires = {target}, .angle = K_PI / 4});
+    carry.push_back({.kind = PlanOpKind::X, .wires = {i + 2, target}});
+    carry.push_back(
+        {.kind = PlanOpKind::P, .wires = {target}, .angle = -K_PI / 4});
+    carry.push_back({.kind = PlanOpKind::X, .wires = {target - 1, target}});
   }
-  carry.append({.kind = PlanOpKind::RCCX, .wires = {0, 1, k + 1}});
-  for (size_t i = 0; i < k - 3; ++i) {
-    appendGadget(carry, i + 2, k + 1 + i, k + 2 + i, true);
-  }
+  const auto prefix = carry.size();
+  carry.push_back({.kind = PlanOpKind::RCCX, .wires = {0, 1, k + 1}});
+  appendAdjoint(carry, 0, prefix);
   return carry;
 }
 
 // HP24 Eq. (2) borrowed-ancilla MCX (controls, target, then dirty ancillas).
 static CircuitPlan planBorrowedMcx(size_t numControls) {
   CircuitPlan plan;
-  if (numControls == 1) {
-    plan.append({.kind = PlanOpKind::CX, .wires = {0, 1}});
+  if (numControls <= 3) {
+    plan.push_back({
+        .kind = PlanOpKind::X,
+        .wires = llvm::to_vector<4>(llvm::seq<size_t>(0, numControls + 1)),
+    });
     return plan;
   }
-  if (numControls == 2) {
-    plan.append({.kind = PlanOpKind::CCX, .wires = {0, 1, 2}});
-    return plan;
-  }
-  if (numControls == 3) {
-    plan.append({.kind = PlanOpKind::CCCX, .wires = {0, 1, 2, 3}});
-    return plan;
-  }
-
-  plan.ops.reserve(estimateBorrowedMcxOps(numControls));
 
   const size_t target = numControls;
   const size_t topControl = numControls - 1;
   const size_t lastAncilla = 2 * numControls - 2;
   const CircuitPlan carry = planBorrowedMcxCarry(numControls);
+  plan.reserve(2 * (1 + carry.size()));
 
   for (size_t pass = 0; pass < 2; ++pass) {
-    plan.append(
-        {.kind = PlanOpKind::CCX, .wires = {topControl, lastAncilla, target}});
-    appendPlanOps(plan, carry);
+    plan.push_back(
+        {.kind = PlanOpKind::X, .wires = {topControl, lastAncilla, target}});
+    plan.append(carry);
   }
   return plan;
 }
@@ -565,16 +477,16 @@ static CircuitPlan planBorrowedMcx(size_t numControls) {
 // Relative-phase incrementer: restore ancillas' bits, not their phases yet.
 static CircuitPlan planRelativeIncrementerPartitioned(size_t n) {
   CircuitPlan plan;
-  plan.ops.reserve(estimateIncrementerPartitionedOps(n));
+  plan.reserve(estimateIncrementerPartitionedOps(n));
   const size_t lastRegister = n - 1;
   const size_t carry = n;
 
   const auto conditionOnCarry = [&] {
-    plan.append({.kind = PlanOpKind::X, .wires = {carry}});
+    plan.push_back({.kind = PlanOpKind::X, .wires = {carry}});
     for (size_t q = 0; q < n; ++q) {
-      plan.append({.kind = PlanOpKind::CX, .wires = {carry, q}});
+      plan.push_back({.kind = PlanOpKind::X, .wires = {carry, q}});
     }
-    plan.append({.kind = PlanOpKind::X, .wires = {carry}});
+    plan.push_back({.kind = PlanOpKind::X, .wires = {carry}});
   };
   const auto sweepUp = [&] {
     for (size_t i = 0; i < n - 1; ++i) {
@@ -588,18 +500,18 @@ static CircuitPlan planRelativeIncrementerPartitioned(size_t n) {
   };
   const auto flipAncillas = [&] {
     for (size_t i = 0; i < n - 1; ++i) {
-      plan.append({.kind = PlanOpKind::X, .wires = {carry + 1 + i}});
+      plan.push_back({.kind = PlanOpKind::X, .wires = {carry + 1 + i}});
     }
   };
 
   conditionOnCarry();
   for (size_t repeat = 0; repeat < 2; ++repeat) {
     sweepUp();
-    plan.append({.kind = PlanOpKind::CX, .wires = {carry, lastRegister}});
+    plan.push_back({.kind = PlanOpKind::X, .wires = {carry, lastRegister}});
     sweepDown();
     flipAncillas();
   }
-  plan.append({.kind = PlanOpKind::X, .wires = {lastRegister}});
+  plan.push_back({.kind = PlanOpKind::X, .wires = {lastRegister}});
   conditionOnCarry();
   return plan;
 }
@@ -615,8 +527,7 @@ static CircuitPlan planRelativeBorrowedIncrementer(size_t n,
   const CircuitPlan increment = planRelativeIncrementerPartitioned(k);
   const CircuitPlan toggle = planBorrowedMcx(k);
   CircuitPlan plan;
-  plan.ops.reserve(3 * increment.ops.size() + 2 * toggle.ops.size() +
-                   2 * (n - k) + 2);
+  plan.reserve(3 * increment.size() + 2 * toggle.size() + 2 * (n - k) + 2);
 
   // Sub-incrementer over the low half: wire order [ancilla, high half, low
   // half, (ancilla2)]; the trailing ancillas become the borrowed workspace of
@@ -648,19 +559,19 @@ static CircuitPlan planRelativeBorrowedIncrementer(size_t n,
   }
   const auto fanOutAncilla = [&] {
     for (size_t q = k; q < n; ++q) {
-      plan.append({.kind = PlanOpKind::CX, .wires = {ancilla, q}});
+      plan.push_back({.kind = PlanOpKind::X, .wires = {ancilla, q}});
     }
   };
 
   appendRemapped(plan, increment, lowIncrementWires);
-  plan.append({.kind = PlanOpKind::X, .wires = {ancilla}});
+  plan.push_back({.kind = PlanOpKind::X, .wires = {ancilla}});
   fanOutAncilla();
   appendRemapped(plan, toggle, halfMcxWires);
   appendRemapped(plan, increment, lowIncrementWires);
-  plan.append({.kind = PlanOpKind::X, .wires = {ancilla}});
+  plan.push_back({.kind = PlanOpKind::X, .wires = {ancilla}});
   appendRemapped(plan, toggle, halfMcxWires);
   fanOutAncilla();
-  appendPlanOps(plan, increment);
+  plan.append(increment);
   return plan;
 }
 
@@ -672,24 +583,16 @@ static CircuitPlan planHp24Core(size_t numControls) {
   assert(numControls >= 9 && "narrower widths use the phase-corrected RZ plan");
   const bool secondAncilla = numControls % 2 == 0;
   const size_t registerWidth = numControls - static_cast<size_t>(secondAncilla);
-  const CircuitPlan compute =
-      planRelativeBorrowedIncrementer(registerWidth, secondAncilla);
-  CircuitPlan plan;
-  plan.ops.reserve(2 * compute.ops.size() + 2 * registerWidth - 1);
+  auto plan = planRelativeBorrowedIncrementer(registerWidth, secondAncilla);
+  const auto computeSize = plan.size();
+  plan.reserve(2 * computeSize + 2 * registerWidth - 1);
   const auto appendPhase = [&](size_t control, double angle) {
+    PlanOp phase{.kind = PlanOpKind::P, .wires = {control}, .angle = angle};
     if (secondAncilla) {
-      plan.append({
-          .kind = PlanOpKind::CCP,
-          .wires = {control, numControls - 1, numControls},
-          .angle = angle,
-      });
-    } else {
-      plan.append({
-          .kind = PlanOpKind::CP,
-          .wires = {control, numControls},
-          .angle = angle,
-      });
+      phase.wires.push_back(numControls - 1);
     }
+    phase.wires.push_back(numControls);
+    plan.push_back(std::move(phase));
   };
   const auto appendLadder = [&](bool inverse) {
     double angle = inverse ? -K_PI : K_PI;
@@ -702,15 +605,8 @@ static CircuitPlan planHp24Core(size_t numControls) {
     }
   };
 
-  appendPlanOps(plan, compute);
   appendLadder(true);
-  for (PlanOp op : llvm::reverse(compute.ops)) {
-    // All non-P operations in this incrementer are Hermitian.
-    if (op.kind == PlanOpKind::P) {
-      op.angle = -std::get<double>(op.angle);
-    }
-    plan.append(std::move(op));
-  }
+  appendAdjoint(plan, 0, computeSize);
   appendLadder(false);
   return plan;
 }
@@ -757,10 +653,6 @@ synthesizeControlledPauli(OpBuilder& builder, Location loc, ValueRange controls,
 }
 
 //===----------------------------------------------------------------------===//
-// Multi-controlled phase synthesis
-//===----------------------------------------------------------------------===//
-
-//===----------------------------------------------------------------------===//
 // Balanced-control rotations and phase correction
 //===----------------------------------------------------------------------===//
 
@@ -774,25 +666,23 @@ static CircuitPlan planMultiControlledRz(OpBuilder& builder, Location loc,
 static CircuitPlan planMcpTwoControlled(OpBuilder& builder, Location loc,
                                         const mqt::FloatParameter& theta) {
   CircuitPlan plan;
-  plan.ops.reserve(10);
+  plan.reserve(10);
   const auto quarter = mqt::scaleParameter(builder, loc, theta, 0.25);
   const auto negativeQuarter = mqt::scaleParameter(builder, loc, quarter, -1.0);
   const auto half = mqt::scaleParameter(builder, loc, theta, 0.5);
   constexpr size_t c0 = 0;
   constexpr size_t c1 = 1;
   constexpr size_t target = 2;
-  plan.append({.kind = PlanOpKind::CX, .wires = {c0, target}});
-  plan.append(
-      {.kind = PlanOpKind::P, .wires = {target}, .angle = negativeQuarter});
-  plan.append({.kind = PlanOpKind::CX, .wires = {c1, target}});
-  plan.append({.kind = PlanOpKind::P, .wires = {target}, .angle = quarter});
-  plan.append({.kind = PlanOpKind::CX, .wires = {c0, target}});
-  plan.append(
-      {.kind = PlanOpKind::P, .wires = {target}, .angle = negativeQuarter});
-  plan.append({.kind = PlanOpKind::CX, .wires = {c1, target}});
-  plan.append({.kind = PlanOpKind::P, .wires = {target}, .angle = quarter});
-  plan.append({.kind = PlanOpKind::CRZ, .wires = {c0, c1}, .angle = half});
-  plan.append({.kind = PlanOpKind::P, .wires = {c0}, .angle = quarter});
+  for (size_t repeat = 0; repeat < 2; ++repeat) {
+    plan.push_back({.kind = PlanOpKind::X, .wires = {c0, target}});
+    plan.push_back(
+        {.kind = PlanOpKind::P, .wires = {target}, .angle = negativeQuarter});
+    plan.push_back({.kind = PlanOpKind::X, .wires = {c1, target}});
+    plan.push_back(
+        {.kind = PlanOpKind::P, .wires = {target}, .angle = quarter});
+  }
+  plan.push_back({.kind = PlanOpKind::CRZ, .wires = {c0, c1}, .angle = half});
+  plan.push_back({.kind = PlanOpKind::P, .wires = {c0}, .angle = quarter});
   return plan;
 }
 
@@ -803,7 +693,7 @@ static CircuitPlan planMcpTwoControlled(OpBuilder& builder, Location loc,
 /// SP22 Eq. (1) `P_m` as single-controlled CRX ladder; `sign = -1` → dagger.
 static void appendSp22PRx(CircuitPlan& plan, size_t m, double sign) {
   for (size_t c = 1; c < m; ++c) {
-    plan.append({
+    plan.push_back({
         .kind = PlanOpKind::CRX,
         .wires = {c, m},
         .angle = sign * std::ldexp(K_PI, -static_cast<int>(m - c)),
@@ -812,14 +702,12 @@ static void appendSp22PRx(CircuitPlan& plan, size_t m, double sign) {
 }
 
 /// SP22 Theorem 2: expand `Q_m` into CRX gates for `m >= 5`.
-static CircuitPlan buildSp22Q(size_t m) {
-  CircuitPlan q;
-  q.ops.reserve((m - 1) * (m - 1));
+static void appendSp22Q(CircuitPlan& q, size_t m) {
   // Q_m = P_{m-1} CRX Q_{m-1} P_{m-1}^dagger. Emit the nested
   // prefixes first, then their suffixes, without moving child plans.
   for (size_t level = m; level > 1; --level) {
     appendSp22PRx(q, level - 1, 1.0);
-    q.append({
+    q.push_back({
         .kind = PlanOpKind::CRX,
         .wires = {0, level - 1},
         .angle = std::ldexp(K_PI, -static_cast<int>(level - 2)),
@@ -828,7 +716,6 @@ static CircuitPlan buildSp22Q(size_t m) {
   for (size_t level = 2; level <= m; ++level) {
     appendSp22PRx(q, level - 1, -1.0);
   }
-  return q;
 }
 
 /// SP22 LDD MCP (arXiv:2203.11882 Them. 1): CP ladder + CRX `Q_n` conjugation.
@@ -840,7 +727,7 @@ static CircuitPlan planMcpSp22(OpBuilder& builder, Location loc,
   CircuitPlan plan;
   const size_t n = numControls;
   const size_t target = n;
-  plan.ops.reserve((2 * n * n) - (2 * n) + 1);
+  plan.reserve((2 * n * n) - (2 * n) + 1);
 
   const auto rootAngle = [&](double sign, size_t exponent) {
     if (const auto* constant = std::get_if<double>(&theta)) {
@@ -853,43 +740,35 @@ static CircuitPlan planMcpSp22(OpBuilder& builder, Location loc,
 
   // P_n(U)
   for (size_t c = 1; c < n; ++c) {
-    plan.append({
-        .kind = PlanOpKind::CP,
+    plan.push_back({
+        .kind = PlanOpKind::P,
         .wires = {c, target},
         .angle = rootAngle(1.0, n - c),
     });
   }
 
   // Mid-root
-  plan.append({
-      .kind = PlanOpKind::CP,
+  plan.push_back({
+      .kind = PlanOpKind::P,
       .wires = {0, target},
       .angle = rootAngle(1.0, n - 1),
   });
 
   // Q_n
-  const CircuitPlan qn = buildSp22Q(n);
-  plan.ops.append(qn.ops.begin(), qn.ops.end());
+  const auto qStart = plan.size();
+  appendSp22Q(plan, n);
+  const auto qEnd = plan.size();
 
   // P_n(U)^dagger
   for (size_t c = 1; c < n; ++c) {
-    plan.append({
-        .kind = PlanOpKind::CP,
+    plan.push_back({
+        .kind = PlanOpKind::P,
         .wires = {c, target},
         .angle = rootAngle(-1.0, n - c),
     });
   }
 
-  // Q_n^dagger
-  for (size_t i = qn.ops.size(); i-- > 0;) {
-    const PlanOp& op = qn.ops[i];
-    plan.append({
-        .kind = op.kind,
-        .wires = op.wires,
-        .angle = -std::get<double>(op.angle),
-    });
-  }
-
+  appendAdjoint(plan, qStart, qEnd);
   return plan;
 }
 
@@ -908,8 +787,7 @@ static CircuitPlan planMcpForWidth(OpBuilder& builder, Location loc,
   // MCP(k, θ) = MCRZ(k, θ) MCP(k−1, θ/2) on the controls. Omitting the
   // second factor would lose a conditional scalar phase, not a global phase.
   for (size_t width = 3; width <= k; ++width) {
-    appendPlanOps(
-        plan, planMultiControlledRz(builder, loc, scaledAngle(width), width));
+    plan.append(planMultiControlledRz(builder, loc, scaledAngle(width), width));
   }
   return plan;
 }
@@ -931,22 +809,22 @@ static CircuitPlan mczCoreForWidth(OpBuilder& builder, Location loc,
 /// The residual gate preserves the controls and ancilla wires, so the relative
 /// phases of the RCCX compute ladder cancel with its inverse. Leave at least
 /// two controls: another compute/uncompute pair costs more than it saves.
-static CircuitPlan planWithCleanAncillas(CircuitPlan residual, size_t k,
+static CircuitPlan planWithCleanAncillas(ArrayRef<PlanOp> residual, size_t k,
                                          size_t ancillas) {
   CircuitPlan plan;
-  plan.append({.kind = PlanOpKind::RCCX, .wires = {0, 1, k + 1}});
+  plan.reserve(2 * ancillas + residual.size());
+  plan.push_back({.kind = PlanOpKind::RCCX, .wires = {0, 1, k + 1}});
   for (size_t i = 1; i < ancillas; ++i) {
-    plan.append({.kind = PlanOpKind::RCCX, .wires = {i + 1, k + i, k + i + 1}});
+    plan.push_back(
+        {.kind = PlanOpKind::RCCX, .wires = {i + 1, k + i, k + i + 1}});
   }
   SmallVector<size_t> map{k + ancillas};
   for (size_t i = ancillas + 1; i < k; ++i) {
     map.push_back(i);
   }
   map.push_back(k);
-  appendRemapped(plan, std::move(residual), map);
-  for (size_t i = ancillas; i-- > 0;) {
-    plan.append(plan.ops[i]);
-  }
+  appendRemapped(plan, residual, map);
+  appendAdjoint(plan, 0, ancillas);
   return plan;
 }
 
@@ -971,8 +849,8 @@ static CircuitPlan planMultiControlledRz(OpBuilder& builder, Location loc,
         builder, loc, theta, 1. / static_cast<double>(toggles.size()));
     const auto negative = mqt::scaleParameter(builder, loc, angle, -1.0);
     for (const auto [i, control] : llvm::enumerate(toggles)) {
-      plan.append({.kind = PlanOpKind::CX, .wires = {control, k}});
-      plan.append({
+      plan.push_back({.kind = PlanOpKind::X, .wires = {control, k}});
+      plan.push_back({
           .kind = PlanOpKind::RZ,
           .wires = {k},
           .angle = i % 2 == 0 ? negative : angle,
@@ -981,14 +859,14 @@ static CircuitPlan planMultiControlledRz(OpBuilder& builder, Location loc,
     return plan;
   }
   const auto appendHalfToggle = [&](size_t begin, size_t count, bool inverse) {
-    plan.append({.kind = PlanOpKind::H, .wires = {k}});
+    plan.push_back({.kind = PlanOpKind::H, .wires = {k}});
     const size_t firstOpposite = begin == 0 ? count : 0;
     const auto borrowed = [&](size_t i) {
       return i == count - 2 ? k : firstOpposite + i;
     };
-    const size_t computeStart = plan.ops.size();
+    const size_t computeStart = plan.size();
     for (size_t i = count - 2; i-- > 0;) {
-      plan.append({
+      plan.push_back({
           .kind = PlanOpKind::RCCX,
           .wires = {begin + i + 2, borrowed(i + 1), borrowed(i)},
       });
@@ -997,17 +875,16 @@ static CircuitPlan planMultiControlledRz(OpBuilder& builder, Location loc,
     // control-dependent and is cancelled by the inverse half-gate.
     const double quarter = (inverse ? -1.0 : 1.0) * K_PI / 4;
     for (size_t repeat = 0; repeat < 2; ++repeat) {
-      plan.append({.kind = PlanOpKind::CX, .wires = {begin, borrowed(0)}});
-      plan.append(
+      plan.push_back({.kind = PlanOpKind::X, .wires = {begin, borrowed(0)}});
+      plan.push_back(
           {.kind = PlanOpKind::P, .wires = {borrowed(0)}, .angle = quarter});
-      plan.append({.kind = PlanOpKind::CX, .wires = {begin + 1, borrowed(0)}});
-      plan.append(
+      plan.push_back(
+          {.kind = PlanOpKind::X, .wires = {begin + 1, borrowed(0)}});
+      plan.push_back(
           {.kind = PlanOpKind::P, .wires = {borrowed(0)}, .angle = -quarter});
     }
-    for (size_t i = count - 2; i-- > 0;) {
-      plan.append(plan.ops[computeStart + i]);
-    }
-    plan.append({.kind = PlanOpKind::H, .wires = {k}});
+    appendAdjoint(plan, computeStart, computeStart + count - 2);
+    plan.push_back({.kind = PlanOpKind::H, .wires = {k}});
   };
   const auto quarter = mqt::scaleParameter(builder, loc, theta, 0.25);
   const auto negativeQuarter = mqt::scaleParameter(builder, loc, quarter, -1.0);
@@ -1015,10 +892,10 @@ static CircuitPlan planMultiControlledRz(OpBuilder& builder, Location loc,
   const size_t second = k / 2;
   for (size_t repeat = 0; repeat < 2; ++repeat) {
     appendHalfToggle(0, first, repeat != 0);
-    plan.append(
+    plan.push_back(
         {.kind = PlanOpKind::RZ, .wires = {k}, .angle = negativeQuarter});
     appendHalfToggle(first, second, repeat != 0);
-    plan.append({.kind = PlanOpKind::RZ, .wires = {k}, .angle = quarter});
+    plan.push_back({.kind = PlanOpKind::RZ, .wires = {k}, .angle = quarter});
   }
   return plan;
 }
@@ -1038,18 +915,18 @@ static CircuitPlan planWithDirtyRzAncillas(OpBuilder& builder, Location loc,
   const PlanOp toggle{.kind = PlanOpKind::RCCX, .wires = {k - 1, 2 * k - 2, k}};
   const auto half = mqt::scaleParameter(builder, loc, theta, 0.5);
   CircuitPlan plan;
-  plan.append({.kind = PlanOpKind::RZ, .wires = {k}, .angle = half});
-  plan.append(toggle);
-  appendPlanOps(plan, carry);
-  plan.append(toggle);
-  plan.append({
+  plan.push_back({.kind = PlanOpKind::RZ, .wires = {k}, .angle = half});
+  plan.push_back(toggle);
+  plan.append(carry);
+  plan.push_back(toggle);
+  plan.push_back({
       .kind = PlanOpKind::RZ,
       .wires = {k},
       .angle = mqt::scaleParameter(builder, loc, half, -1.0),
   });
-  plan.append(toggle);
-  appendPlanOps(plan, carry);
-  plan.append(toggle);
+  plan.push_back(toggle);
+  plan.append(carry);
+  plan.push_back(toggle);
   return plan;
 }
 
@@ -1093,7 +970,7 @@ static CircuitPlan planControlledAngle(OpBuilder& builder, Location loc,
   const bool isY = isa<RYOp>(inner.getOperation());
   if (k <= 3 && isY) {
     // The CX toggles flip the RY angle directly.
-    for (auto& operation : core.ops) {
+    for (auto& operation : core) {
       if (operation.kind == PlanOpKind::RZ) {
         operation.kind = PlanOpKind::RY;
       }
@@ -1107,13 +984,13 @@ static CircuitPlan planControlledAngle(OpBuilder& builder, Location loc,
   }
   CircuitPlan plan;
   if (isY) {
-    plan.append({.kind = PlanOpKind::P, .wires = {k}, .angle = -K_PI / 2});
+    plan.push_back({.kind = PlanOpKind::P, .wires = {k}, .angle = -K_PI / 2});
   }
-  plan.append({.kind = PlanOpKind::H, .wires = {k}});
-  appendPlanOps(plan, core);
-  plan.append({.kind = PlanOpKind::H, .wires = {k}});
+  plan.push_back({.kind = PlanOpKind::H, .wires = {k}});
+  plan.append(core);
+  plan.push_back({.kind = PlanOpKind::H, .wires = {k}});
   if (isY) {
-    plan.append({.kind = PlanOpKind::P, .wires = {k}, .angle = K_PI / 2});
+    plan.push_back({.kind = PlanOpKind::P, .wires = {k}, .angle = K_PI / 2});
   }
   return plan;
 }
@@ -1307,10 +1184,12 @@ static CircuitPlan planOneAncillaMcx(size_t k, bool clean) {
   }
   CircuitPlan plan;
   appendRemapped(plan, planBorrowedMcx(split), first);
+  const auto firstEnd = plan.size();
   appendRemapped(plan, planBorrowedMcx(k - split + 1), second);
-  appendRemapped(plan, planBorrowedMcx(split), first);
-  if (!clean) {
-    appendRemapped(plan, planBorrowedMcx(k - split + 1), second);
+  const auto repeat = clean ? firstEnd : plan.size();
+  plan.reserve(plan.size() + repeat);
+  for (size_t i = 0; i < repeat; ++i) {
+    plan.push_back(plan[i]);
   }
   return plan;
 }
@@ -1409,7 +1288,7 @@ static LogicalResult synthesizeWithAncillas(CtrlOp op, UnitaryOpInterface inner,
                                dirtyParameterized ? k : k - used, inner,
                                dirtyParameterized);
     if (!dirtyParameterized) {
-      best = planWithCleanAncillas(std::move(best), k, used);
+      best = planWithCleanAncillas(best, k, used);
     }
   } else if (fullAncillaPlan) {
     best = ancillas.back().clean
