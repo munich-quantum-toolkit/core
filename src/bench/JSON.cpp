@@ -67,10 +67,12 @@ template <class Benchmark> struct BenchmarkMetadata;
     static constexpr std::string_view id = ID;                                 \
     static constexpr uint64_t definitionVersion = DEFINITION_VERSION;          \
   };                                                                           \
-  [[nodiscard]] Json STEM##InstanceSpecificationSchema();                      \
-  [[nodiscard]] llvm::Expected<BenchmarkInstance> parse##TYPE##Instance(       \
-      const Json& parameters, std::string_view source);
+  [[nodiscard]] Json STEM##InstanceSpecificationSchema();
 #include "bench/BenchmarkFamilies.inc"
+
+template <class Benchmark>
+[[nodiscard]] llvm::Expected<BenchmarkInstance>
+parseInstance(const Json& parameters, std::string_view source);
 
 using InstanceSpecificationSchemaFunction = Json (*)();
 struct RegistryEntry {
@@ -85,7 +87,7 @@ constexpr std::array REGISTRY{
                 .definitionVersion = (DEFINITION_VERSION),                     \
                 .instanceSpecificationSchema =                                 \
                     STEM##InstanceSpecificationSchema,                         \
-                .parse = parse##TYPE##Instance},
+                .parse = parseInstance<TYPE>},
 #include "bench/BenchmarkFamilies.inc"
 };
 static_assert(
@@ -132,56 +134,6 @@ bool keys(const Json& value, std::initializer_list<llvm::StringRef> known,
     path.field(key).report("unknown key");
     return false;
   });
-}
-
-template <class Benchmark>
-[[nodiscard]] llvm::Expected<Benchmark>
-withParameterSource(const std::string_view source,
-                    llvm::Expected<Benchmark> result) {
-  if (!result) {
-    return fail(source, "$/parameters", llvm::toString(result.takeError()));
-  }
-  return result;
-}
-
-template <class Enum>
-bool enumValue(const Json& parameters, llvm::StringRef key, Enum& out,
-               std::initializer_list<std::pair<llvm::StringRef, Enum>> values,
-               llvm::json::Path path) {
-  const auto* field = parameters.getAsObject()->get(key);
-  if (!field) {
-    return true;
-  }
-  if (const auto name = field->getAsString()) {
-    for (const auto& [spelling, value] : values) {
-      if (*name == spelling) {
-        out = value;
-        return true;
-      }
-    }
-  }
-  path.field(key).report("has an unsupported value");
-  return false;
-}
-
-// LLVM's integer mappers do not cover size_t on every supported platform.
-bool sizeValue(const Json& parameters, llvm::StringRef key, size_t& out,
-               llvm::json::Path path, bool optional = false) {
-  const auto* field = parameters.getAsObject()->get(key);
-  if (field == nullptr) {
-    if (optional) {
-      return true;
-    }
-    path.field(key).report("missing value");
-    return false;
-  }
-  const auto value = field->getAsUINT64();
-  if (!value || !std::in_range<size_t>(*value)) {
-    path.field(key).report("expected uint64_t fitting size_t");
-    return false;
-  }
-  out = static_cast<size_t>(*value);
-  return true;
 }
 
 [[nodiscard]] llvm::Expected<Json> envelope(const std::string_view text,
@@ -248,105 +200,137 @@ bool sizeValue(const Json& parameters, llvm::StringRef key, size_t& out,
   return root;
 }
 
-[[nodiscard]] llvm::Expected<BV> parseBVParameters(const Json& parameters,
-                                                   std::string_view source) {
+struct ParameterReader {
+  const Json& parameters;
+  std::string_view source;
+  const std::string diagnosticSource = std::string(source) + ":$/parameters";
+  llvm::json::Path::Root diagnostic{diagnosticSource};
+  llvm::json::Path path{diagnostic};
+  llvm::json::ObjectMapper object{parameters, path};
+
+  template <class Benchmark> [[nodiscard]] llvm::Expected<Benchmark> read();
+
+  [[nodiscard]] bool
+  checkKeys(std::initializer_list<llvm::StringRef> known) const {
+    return object && keys(parameters, known, path);
+  }
+
+  template <class Benchmark>
+  [[nodiscard]] llvm::Expected<Benchmark>
+  withSource(llvm::Expected<Benchmark> result) const {
+    if (!result) {
+      return fail(source, "$/parameters", llvm::toString(result.takeError()));
+    }
+    return result;
+  }
+
+  template <class Enum>
+  bool enumValue(
+      llvm::StringRef key, Enum& out,
+      std::initializer_list<std::pair<llvm::StringRef, Enum>> values) const {
+    const auto* field = parameters.getAsObject()->get(key);
+    if (!field) {
+      return true;
+    }
+    if (const auto name = field->getAsString()) {
+      for (const auto& [spelling, value] : values) {
+        if (*name == spelling) {
+          out = value;
+          return true;
+        }
+      }
+    }
+    path.field(key).report("has an unsupported value");
+    return false;
+  }
+
+  // LLVM's integer mappers do not cover size_t on every supported platform.
+  bool sizeValue(llvm::StringRef key, size_t& out,
+                 bool optional = false) const {
+    const auto* field = parameters.getAsObject()->get(key);
+    if (field == nullptr) {
+      if (optional) {
+        return true;
+      }
+      path.field(key).report("missing value");
+      return false;
+    }
+    const auto value = field->getAsUINT64();
+    if (!value || !std::in_range<size_t>(*value)) {
+      path.field(key).report("expected uint64_t fitting size_t");
+      return false;
+    }
+    out = static_cast<size_t>(*value);
+    return true;
+  }
+};
+
+template <> llvm::Expected<BV> ParameterReader::read<BV>() {
   BVOptions options{};
-  const auto diagnosticSource = std::string(source) + ":$/parameters";
-  llvm::json::Path::Root diagnostic(diagnosticSource);
-  const llvm::json::Path path(diagnostic);
-  llvm::json::ObjectMapper object(parameters, path);
-  if (!object || !keys(parameters, {"hidden_bitstring", "method"}, path) ||
+  if (!checkKeys({"hidden_bitstring", "method"}) ||
       !object.map("hidden_bitstring", options.hiddenBitstring) ||
-      !enumValue<BVMethod>(
-          parameters, "method", options.method,
-          {{"static", BVMethod::Static}, {"dynamic", BVMethod::Dynamic}},
-          path)) {
+      !enumValue(
+          "method", options.method,
+          {{"static", BVMethod::Static}, {"dynamic", BVMethod::Dynamic}})) {
     return diagnostic.getError();
   }
-  return withParameterSource(source, BV::create(std::move(options)));
+  return withSource(BV::create(std::move(options)));
 }
 
-[[nodiscard]] llvm::Expected<DJ> parseDJParameters(const Json& parameters,
-                                                   std::string_view source) {
+template <> llvm::Expected<DJ> ParameterReader::read<DJ>() {
   DJOptions options{};
-  const auto diagnosticSource = std::string(source) + ":$/parameters";
-  llvm::json::Path::Root diagnostic(diagnosticSource);
-  const llvm::json::Path path(diagnostic);
-  llvm::json::ObjectMapper object(parameters, path);
-  if (!object || !keys(parameters, {"mask", "offset"}, path) ||
-      !object.map("mask", options.mask) ||
+  if (!checkKeys({"mask", "offset"}) || !object.map("mask", options.mask) ||
       !object.mapOptional("offset", options.offset)) {
     return diagnostic.getError();
   }
-  return withParameterSource(source, DJ::create(std::move(options)));
+  return withSource(DJ::create(std::move(options)));
 }
 
-[[nodiscard]] llvm::Expected<FanOut>
-parseFanOutParameters(const Json& parameters, std::string_view source) {
+template <> llvm::Expected<FanOut> ParameterReader::read<FanOut>() {
   FanOutOptions options{};
-  const auto diagnosticSource = std::string(source) + ":$/parameters";
-  llvm::json::Path::Root diagnostic(diagnosticSource);
-  const llvm::json::Path path(diagnostic);
-  if (!keys(parameters, {"controls"}, path) ||
-      !sizeValue(parameters, "controls", options.controls, path)) {
+  if (!checkKeys({"controls"}) || !sizeValue("controls", options.controls)) {
     return diagnostic.getError();
   }
-  return withParameterSource(source, FanOut::create(options));
+  return withSource(FanOut::create(options));
 }
 
-[[nodiscard]] llvm::Expected<GHZ> parseGHZParameters(const Json& parameters,
-                                                     std::string_view source) {
+template <> llvm::Expected<GHZ> ParameterReader::read<GHZ>() {
   GHZOptions options{};
-  const auto diagnosticSource = std::string(source) + ":$/parameters";
-  llvm::json::Path::Root diagnostic(diagnosticSource);
-  const llvm::json::Path path(diagnostic);
-  if (!keys(parameters, {"qubits", "topology", "basis"}, path) ||
-      !sizeValue(parameters, "qubits", options.qubits, path) ||
-      !enumValue<GHZTopology>(
-          parameters, "topology", options.topology,
-          {
-              {"linear", GHZTopology::Linear},
-              {"star", GHZTopology::Star},
-              {"measurement_based", GHZTopology::MeasurementBased},
-          },
-          path) ||
-      !enumValue<GHZBasis>(parameters, "basis", options.basis,
-                           {{"z", GHZBasis::Z}, {"x", GHZBasis::X}}, path)) {
+  if (!checkKeys({"qubits", "topology", "basis"}) ||
+      !sizeValue("qubits", options.qubits) ||
+      !enumValue("topology", options.topology,
+                 {
+                     {"linear", GHZTopology::Linear},
+                     {"star", GHZTopology::Star},
+                     {"measurement_based", GHZTopology::MeasurementBased},
+                 }) ||
+      !enumValue("basis", options.basis,
+                 {{"z", GHZBasis::Z}, {"x", GHZBasis::X}})) {
     return diagnostic.getError();
   }
-  return withParameterSource(source, GHZ::create(options));
+  return withSource(GHZ::create(options));
 }
 
-[[nodiscard]] llvm::Expected<Grover>
-parseGroverParameters(const Json& parameters, std::string_view source) {
+template <> llvm::Expected<Grover> ParameterReader::read<Grover>() {
   GroverOptions options{};
-  const auto diagnosticSource = std::string(source) + ":$/parameters";
-  llvm::json::Path::Root diagnostic(diagnosticSource);
-  const llvm::json::Path path(diagnostic);
-  llvm::json::ObjectMapper object(parameters, path);
   size_t iterations = 0;
-  if (!object || !keys(parameters, {"marked_bitstring", "iterations"}, path) ||
+  if (!checkKeys({"marked_bitstring", "iterations"}) ||
       !object.map("marked_bitstring", options.markedBitstring) ||
-      !sizeValue(parameters, "iterations", iterations, path, true)) {
+      !sizeValue("iterations", iterations, true)) {
     return diagnostic.getError();
   }
   if (parameters.getAsObject()->get("iterations") != nullptr) {
     options.iterations = iterations;
   }
-  return withParameterSource(source, Grover::create(std::move(options)));
+  return withSource(Grover::create(std::move(options)));
 }
 
-[[nodiscard]] llvm::Expected<GroverWeakMeasurement>
-parseGroverWeakMeasurementParameters(const Json& parameters,
-                                     std::string_view source) {
+template <>
+llvm::Expected<GroverWeakMeasurement>
+ParameterReader::read<GroverWeakMeasurement>() {
   GroverWeakMeasurementOptions options{};
-  const auto diagnosticSource = std::string(source) + ":$/parameters";
-  llvm::json::Path::Root diagnostic(diagnosticSource);
-  const llvm::json::Path path(diagnostic);
-  llvm::json::ObjectMapper object(parameters, path);
   double measurementStrength = 0;
-  if (!object ||
-      !keys(parameters, {"marked_bitstring", "measurement_strength"}, path) ||
+  if (!checkKeys({"marked_bitstring", "measurement_strength"}) ||
       !object.map("marked_bitstring", options.markedBitstring) ||
       !object.mapOptional("measurement_strength", measurementStrength)) {
     return diagnostic.getError();
@@ -354,36 +338,24 @@ parseGroverWeakMeasurementParameters(const Json& parameters,
   if (parameters.getAsObject()->get("measurement_strength") != nullptr) {
     options.measurementStrength = measurementStrength;
   }
-  return withParameterSource(source,
-                             GroverWeakMeasurement::create(std::move(options)));
+  return withSource(GroverWeakMeasurement::create(std::move(options)));
 }
 
-[[nodiscard]] llvm::Expected<MagicStateDistillation>
-parseMagicStateDistillationParameters(const Json& parameters,
-                                      std::string_view source) {
+template <>
+llvm::Expected<MagicStateDistillation>
+ParameterReader::read<MagicStateDistillation>() {
   MagicStateDistillationOptions options{};
-  const auto diagnosticSource = std::string(source) + ":$/parameters";
-  llvm::json::Path::Root diagnostic(diagnosticSource);
-  const llvm::json::Path path(diagnostic);
-  if (!keys(parameters, {"levels"}, path) ||
-      !sizeValue(parameters, "levels", options.levels, path, true)) {
+  if (!checkKeys({"levels"}) || !sizeValue("levels", options.levels, true)) {
     return diagnostic.getError();
   }
-  return withParameterSource(source, MagicStateDistillation::create(options));
+  return withSource(MagicStateDistillation::create(options));
 }
 
-[[nodiscard]] llvm::Expected<ModularMultiplier>
-parseModularMultiplierParameters(const Json& parameters,
-                                 std::string_view source) {
+template <>
+llvm::Expected<ModularMultiplier> ParameterReader::read<ModularMultiplier>() {
   ModularMultiplierOptions options{};
   std::string control = "1";
-  const auto diagnosticSource = std::string(source) + ":$/parameters";
-  llvm::json::Path::Root diagnostic(diagnosticSource);
-  const llvm::json::Path path(diagnostic);
-  llvm::json::ObjectMapper object(parameters, path);
-  if (!object ||
-      !keys(parameters, {"multiplier", "modulus", "multiplicand", "control"},
-            path) ||
+  if (!checkKeys({"multiplier", "modulus", "multiplicand", "control"}) ||
       !object.map("multiplier", options.multiplier) ||
       !object.map("modulus", options.modulus) ||
       !object.map("multiplicand", options.multiplicand) ||
@@ -394,30 +366,19 @@ parseModularMultiplierParameters(const Json& parameters,
     return fail(source, "$/parameters/control", "must be 0, 1, or +");
   }
   options.control = control.front();
-  return withParameterSource(source,
-                             ModularMultiplier::create(std::move(options)));
+  return withSource(ModularMultiplier::create(std::move(options)));
 }
 
-[[nodiscard]] llvm::Expected<Multiplexer>
-parseMultiplexerParameters(const Json& parameters, std::string_view source) {
+template <> llvm::Expected<Multiplexer> ParameterReader::read<Multiplexer>() {
   MultiplexerOptions options{};
-  const auto diagnosticSource = std::string(source) + ":$/parameters";
-  llvm::json::Path::Root diagnostic(diagnosticSource);
-  const llvm::json::Path path(diagnostic);
-  if (!keys(parameters, {"qubits"}, path) ||
-      !sizeValue(parameters, "qubits", options.qubits, path)) {
+  if (!checkKeys({"qubits"}) || !sizeValue("qubits", options.qubits)) {
     return diagnostic.getError();
   }
-  return withParameterSource(source, Multiplexer::create(options));
+  return withSource(Multiplexer::create(options));
 }
 
-[[nodiscard]] llvm::Expected<QAE> parseQAEParameters(const Json& parameters,
-                                                     std::string_view source) {
+template <> llvm::Expected<QAE> ParameterReader::read<QAE>() {
   QAEProblem problem{};
-  const auto diagnosticSource = std::string(source) + ":$/parameters";
-  llvm::json::Path::Root diagnostic(diagnosticSource);
-  llvm::json::Path path(diagnostic);
-  llvm::json::ObjectMapper object(parameters, path);
   if (!object || !object.map("good_states", problem.goodStates) ||
       !object.map("amplitude", problem.amplitude)) {
     return diagnostic.getError();
@@ -425,12 +386,11 @@ parseMultiplexerParameters(const Json& parameters, std::string_view source) {
   const auto readMethod = [&](llvm::StringRef key,
                               auto method) -> llvm::Expected<QAE> {
     auto& [value] = method;
-    if (!keys(parameters, {"good_states", "amplitude", key}, path) ||
-        !sizeValue(parameters, key, value, path)) {
+    if (!checkKeys({"good_states", "amplitude", key}) ||
+        !sizeValue(key, value)) {
       return diagnostic.getError();
     }
-    return withParameterSource(source,
-                               QAE::create({std::move(problem), method}));
+    return withSource(QAE::create({std::move(problem), method}));
   };
   const auto& fields = *parameters.getAsObject();
   if (fields.get("precision") != nullptr) {
@@ -446,185 +406,127 @@ parseMultiplexerParameters(const Json& parameters, std::string_view source) {
   return diagnostic.getError();
 }
 
-[[nodiscard]] llvm::Expected<QAOA>
-parseQAOAParameters(const Json& parameters, std::string_view source) {
+template <> llvm::Expected<QAOA> ParameterReader::read<QAOA>() {
   QAOAOptions options{};
-  const auto diagnosticSource = std::string(source) + ":$/parameters";
-  llvm::json::Path::Root diagnostic(diagnosticSource);
-  const llvm::json::Path path(diagnostic);
-  if (!keys(parameters, {"qubits", "depth"}, path) ||
-      !sizeValue(parameters, "qubits", options.qubits, path) ||
-      !sizeValue(parameters, "depth", options.depth, path, true)) {
+  if (!checkKeys({"qubits", "depth"}) || !sizeValue("qubits", options.qubits) ||
+      !sizeValue("depth", options.depth, true)) {
     return diagnostic.getError();
   }
-  return withParameterSource(source, QAOA::create(options));
+  return withSource(QAOA::create(options));
 }
 
-[[nodiscard]] llvm::Expected<QFT> parseQFTParameters(const Json& parameters,
-                                                     std::string_view source) {
+template <> llvm::Expected<QFT> ParameterReader::read<QFT>() {
   QFTOptions options{};
-  const auto diagnosticSource = std::string(source) + ":$/parameters";
-  llvm::json::Path::Root diagnostic(diagnosticSource);
-  const llvm::json::Path path(diagnostic);
-  if (!keys(parameters, {"qubits", "period_exponent", "method"}, path) ||
-      !sizeValue(parameters, "qubits", options.qubits, path) ||
-      !sizeValue(parameters, "period_exponent", options.periodExponent, path) ||
-      !enumValue<QFTMethod>(parameters, "method", options.method,
-                            {
-                                {"standard", QFTMethod::Standard},
-                                {"semiclassical", QFTMethod::Semiclassical},
-                            },
-                            path)) {
+  if (!checkKeys({"qubits", "period_exponent", "method"}) ||
+      !sizeValue("qubits", options.qubits) ||
+      !sizeValue("period_exponent", options.periodExponent) ||
+      !enumValue("method", options.method,
+                 {
+                     {"standard", QFTMethod::Standard},
+                     {"semiclassical", QFTMethod::Semiclassical},
+                 })) {
     return diagnostic.getError();
   }
-  return withParameterSource(source, QFT::create(options));
+  return withSource(QFT::create(options));
 }
 
-[[nodiscard]] llvm::Expected<QFTAdder>
-parseQFTAdderParameters(const Json& parameters, std::string_view source) {
+template <> llvm::Expected<QFTAdder> ParameterReader::read<QFTAdder>() {
   QFTAdderOptions options{};
-  const auto diagnosticSource = std::string(source) + ":$/parameters";
-  llvm::json::Path::Root diagnostic(diagnosticSource);
-  const llvm::json::Path path(diagnostic);
-  llvm::json::ObjectMapper object(parameters, path);
-  if (!object ||
-      !keys(parameters, {"addend", "accumulator", "method", "overflow"},
-            path) ||
+  if (!checkKeys({"addend", "accumulator", "method", "overflow"}) ||
       !object.map("addend", options.addend) ||
       !object.map("accumulator", options.accumulator) ||
-      !enumValue<QFTAdderMethod>(parameters, "method", options.method,
-                                 {
-                                     {"register", QFTAdderMethod::Register},
-                                     {"constant", QFTAdderMethod::Constant},
-                                 },
-                                 path) ||
-      !enumValue<QFTAdderOverflow>(parameters, "overflow", options.overflow,
-                                   {
-                                       {"wrap", QFTAdderOverflow::Wrap},
-                                       {"carry", QFTAdderOverflow::Carry},
-                                   },
-                                   path)) {
+      !enumValue("method", options.method,
+                 {
+                     {"register", QFTAdderMethod::Register},
+                     {"constant", QFTAdderMethod::Constant},
+                 }) ||
+      !enumValue("overflow", options.overflow,
+                 {
+                     {"wrap", QFTAdderOverflow::Wrap},
+                     {"carry", QFTAdderOverflow::Carry},
+                 })) {
     return diagnostic.getError();
   }
-  return withParameterSource(source, QFTAdder::create(std::move(options)));
+  return withSource(QFTAdder::create(std::move(options)));
 }
 
-[[nodiscard]] llvm::Expected<RippleCarryAdder>
-parseRippleCarryAdderParameters(const Json& parameters,
-                                std::string_view source) {
+template <>
+llvm::Expected<RippleCarryAdder> ParameterReader::read<RippleCarryAdder>() {
   RippleCarryAdderOptions options{};
-  const auto diagnosticSource = std::string(source) + ":$/parameters";
-  llvm::json::Path::Root diagnostic(diagnosticSource);
-  const llvm::json::Path path(diagnostic);
-  llvm::json::ObjectMapper object(parameters, path);
-  if (!object ||
-      !keys(parameters, {"addend", "accumulator", "method", "kind", "carry_in"},
-            path) ||
+  if (!checkKeys({"addend", "accumulator", "method", "kind", "carry_in"}) ||
       !object.map("addend", options.addend) ||
       !object.map("accumulator", options.accumulator) ||
       !object.mapOptional("carry_in", options.carryIn) ||
-      !enumValue<RippleCarryAdderMethod>(
-          parameters, "method", options.method,
-          {
-              {"cdkm", RippleCarryAdderMethod::CDKM},
-              {"vbe", RippleCarryAdderMethod::VBE},
-          },
-          path) ||
-      !enumValue<RippleCarryAdderKind>(
-          parameters, "kind", options.kind,
-          {
-              {"full", RippleCarryAdderKind::Full},
-              {"half", RippleCarryAdderKind::Half},
-              {"fixed", RippleCarryAdderKind::Fixed},
-          },
-          path)) {
+      !enumValue("method", options.method,
+                 {
+                     {"cdkm", RippleCarryAdderMethod::CDKM},
+                     {"vbe", RippleCarryAdderMethod::VBE},
+                 }) ||
+      !enumValue("kind", options.kind,
+                 {
+                     {"full", RippleCarryAdderKind::Full},
+                     {"half", RippleCarryAdderKind::Half},
+                     {"fixed", RippleCarryAdderKind::Fixed},
+                 })) {
     return diagnostic.getError();
   }
-  return withParameterSource(source,
-                             RippleCarryAdder::create(std::move(options)));
+  return withSource(RippleCarryAdder::create(std::move(options)));
 }
 
-[[nodiscard]] llvm::Expected<RepeatUntilSuccess>
-parseRepeatUntilSuccessParameters(const Json& parameters,
-                                  std::string_view source) {
+template <>
+llvm::Expected<RepeatUntilSuccess> ParameterReader::read<RepeatUntilSuccess>() {
   RepeatUntilSuccessOptions options{};
-  const auto diagnosticSource = std::string(source) + ":$/parameters";
-  llvm::json::Path::Root diagnostic(diagnosticSource);
-  const llvm::json::Path path(diagnostic);
-  if (!keys(parameters, {"data_qubits"}, path) ||
-      !sizeValue(parameters, "data_qubits", options.dataQubits, path, true)) {
+  if (!checkKeys({"data_qubits"}) ||
+      !sizeValue("data_qubits", options.dataQubits, true)) {
     return diagnostic.getError();
   }
-  return withParameterSource(source, RepeatUntilSuccess::create(options));
+  return withSource(RepeatUntilSuccess::create(options));
 }
 
-[[nodiscard]] llvm::Expected<Shor>
-parseShorParameters(const Json& parameters, std::string_view source) {
+template <> llvm::Expected<Shor> ParameterReader::read<Shor>() {
   ShorOptions options{};
-  const auto diagnosticSource = std::string(source) + ":$/parameters";
-  llvm::json::Path::Root diagnostic(diagnosticSource);
-  const llvm::json::Path path(diagnostic);
-  llvm::json::ObjectMapper object(parameters, path);
-  if (!object || !keys(parameters, {"number", "base"}, path) ||
-      !object.map("number", options.number) ||
+  if (!checkKeys({"number", "base"}) || !object.map("number", options.number) ||
       !object.mapOptional("base", options.base)) {
     return diagnostic.getError();
   }
-  return withParameterSource(source, Shor::create(options));
+  return withSource(Shor::create(options));
 }
 
-[[nodiscard]] llvm::Expected<Simon>
-parseSimonParameters(const Json& parameters, std::string_view source) {
+template <> llvm::Expected<Simon> ParameterReader::read<Simon>() {
   SimonOptions options{};
-  const auto diagnosticSource = std::string(source) + ":$/parameters";
-  llvm::json::Path::Root diagnostic(diagnosticSource);
-  const llvm::json::Path path(diagnostic);
-  llvm::json::ObjectMapper object(parameters, path);
-  if (!object || !keys(parameters, {"hidden_bitstring"}, path) ||
+  if (!checkKeys({"hidden_bitstring"}) ||
       !object.map("hidden_bitstring", options.hiddenBitstring)) {
     return diagnostic.getError();
   }
-  return withParameterSource(source, Simon::create(std::move(options)));
+  return withSource(Simon::create(std::move(options)));
 }
 
-[[nodiscard]] llvm::Expected<WState>
-parseWStateParameters(const Json& parameters, std::string_view source) {
+template <> llvm::Expected<WState> ParameterReader::read<WState>() {
   WStateOptions options{};
-  const auto diagnosticSource = std::string(source) + ":$/parameters";
-  llvm::json::Path::Root diagnostic(diagnosticSource);
-  const llvm::json::Path path(diagnostic);
-  if (!keys(parameters, {"qubits"}, path) ||
-      !sizeValue(parameters, "qubits", options.qubits, path)) {
+  if (!checkKeys({"qubits"}) || !sizeValue("qubits", options.qubits)) {
     return diagnostic.getError();
   }
-  return withParameterSource(source, WState::create(options));
+  return withSource(WState::create(options));
 }
 
-[[nodiscard]] llvm::Expected<Teleportation>
-parseTeleportationParameters(const Json& parameters, std::string_view source) {
-  const auto diagnosticSource = std::string(source) + ":$/parameters";
-  llvm::json::Path::Root diagnostic(diagnosticSource);
-  if (!keys(parameters, {}, diagnostic)) {
+template <>
+llvm::Expected<Teleportation> ParameterReader::read<Teleportation>() {
+  if (!checkKeys({})) {
     return diagnostic.getError();
   }
   return Teleportation{};
 }
 
-[[nodiscard]] llvm::Expected<QPE> parseQPEParameters(const Json& parameters,
-                                                     std::string_view source) {
-  const auto diagnosticSource = std::string(source) + ":$/parameters";
-  llvm::json::Path::Root diagnostic(diagnosticSource);
-  const llvm::json::Path path(diagnostic);
+template <> llvm::Expected<QPE> ParameterReader::read<QPE>() {
   size_t precision = 0;
   auto method = QPEMethod::Standard;
-  if (!keys(parameters, {"precision", "phase", "method"}, path) ||
-      !sizeValue(parameters, "precision", precision, path) ||
-      !enumValue<QPEMethod>(parameters, "method", method,
-                            {
-                                {"standard", QPEMethod::Standard},
-                                {"iterative", QPEMethod::Iterative},
-                            },
-                            path)) {
+  if (!checkKeys({"precision", "phase", "method"}) ||
+      !sizeValue("precision", precision) ||
+      !enumValue("method", method,
+                 {
+                     {"standard", QPEMethod::Standard},
+                     {"iterative", QPEMethod::Iterative},
+                 })) {
     return diagnostic.getError();
   }
   const auto* phase = parameters.getAsObject()->get("phase");
@@ -645,11 +547,17 @@ parseTeleportationParameters(const Json& parameters, std::string_view source) {
     return fail(source, "$/parameters",
                 llvm::toString(parsedPhase.takeError()));
   }
-  return withParameterSource(source, QPE::create({
-                                         .precision = precision,
-                                         .phase = *parsedPhase,
-                                         .method = method,
-                                     }));
+  return withSource(QPE::create({
+      .precision = precision,
+      .phase = *parsedPhase,
+      .method = method,
+  }));
+}
+
+template <class Benchmark>
+llvm::Expected<BenchmarkInstance> parseInstance(const Json& parameters,
+                                                const std::string_view source) {
+  return ParameterReader{parameters, source}.read<Benchmark>();
 }
 
 [[nodiscard]] llvm::StringRef topologyName(const GHZTopology topology) {
@@ -1022,10 +930,10 @@ template <class Benchmark>
   };
 }
 
-template <class Benchmark, class ParseParameters>
+template <class Benchmark>
 [[nodiscard]] llvm::Expected<Benchmark>
 parseBenchmark(const std::string_view text, const std::string_view source,
-               const bool manifest, const ParseParameters& parseParameters) {
+               const bool manifest) {
   auto root = envelope(text, source, manifest);
   if (!root) {
     return root.takeError();
@@ -1037,7 +945,8 @@ parseBenchmark(const std::string_view text, const std::string_view source,
                     "'");
   }
   auto benchmark =
-      parseParameters(*root->getAsObject()->get("parameters"), source);
+      ParameterReader{*root->getAsObject()->get("parameters"), source}
+          .read<Benchmark>();
   if (!benchmark) {
     return benchmark.takeError();
   }
@@ -1461,16 +1370,6 @@ template <class Benchmark>
   };
 }
 
-#define MQT_BENCHMARK_FAMILY(TYPE, STEM, ID, DEFINITION_VERSION)               \
-  llvm::Expected<BenchmarkInstance> parse##TYPE##Instance(                     \
-      const Json& parameters, const std::string_view source) {                 \
-    auto parsed = parse##TYPE##Parameters(parameters, source);                 \
-    if (!parsed)                                                               \
-      return parsed.takeError();                                               \
-    return std::move(*parsed);                                                 \
-  }
-#include "bench/BenchmarkFamilies.inc"
-
 [[nodiscard]] std::string
 referenceEvaluationToJSON(std::string_view caseIdValue,
                           const Evaluation& evaluation,
@@ -1593,14 +1492,14 @@ describeBenchmarkJSON(const std::string_view benchmark) {
 #define MQT_BENCHMARK_FAMILY(TYPE, STEM, ID, DEFINITION_VERSION)               \
   llvm::Expected<TYPE> STEM##FromInstanceSpecificationJSON(                    \
       std::string_view json, std::string_view source) {                        \
-    return parseBenchmark<TYPE>(json, source, false, parse##TYPE##Parameters); \
+    return parseBenchmark<TYPE>(json, source, false);                          \
   }                                                                            \
   std::string toInstanceSpecificationJSON(const TYPE& benchmark) {             \
     return llvm::formatv("{0}", instanceSpecificationJSON(benchmark)).str();   \
   }                                                                            \
   llvm::Expected<TYPE> STEM##FromManifestJSON(std::string_view json,           \
                                               std::string_view source) {       \
-    return parseBenchmark<TYPE>(json, source, true, parse##TYPE##Parameters);  \
+    return parseBenchmark<TYPE>(json, source, true);                           \
   }                                                                            \
   std::string toManifestJSON(const TYPE& benchmark) {                          \
     return llvm::formatv("{0}", manifestJSON(benchmark)).str();                \
