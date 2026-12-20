@@ -749,14 +749,19 @@ private:
       }
     }
 
-    // Fall back to the SWAP count if native lowering is unavailable.
-    Score score(size_t swaps) {
-      return (costs ? costs->score() : std::nullopt)
-          .value_or(Score{std::numeric_limits<size_t>::max(), swaps});
+    // A missing native score ranks below any native route.
+    static Score swapScore(size_t swaps) {
+      return {std::numeric_limits<size_t>::max(), swaps};
     }
 
-    [[nodiscard]] bool exceedsLimit() const {
-      return limit && costs->committedScore() > *limit;
+    Score score(size_t swaps) {
+      return (costs ? costs->score() : std::nullopt).value_or(swapScore(swaps));
+    }
+
+    // Pending runs can still fuse. Keep ties for layout refinement.
+    [[nodiscard]] bool exceedsLimit(size_t swaps) const {
+      return limit &&
+             (costs ? costs->committedScore() : swapScore(swaps)) > *limit;
     }
 
     Wires wires;
@@ -2147,8 +2152,6 @@ private:
                                                  DistanceMatrix::swapEstimate);
     }
 
-    const bool boundTrials =
-        niterations != 0 && env.nativeCosts && !env.plan.hasControlFlow();
     std::mutex trialsMutex;
     const Trial* bestCompleted = nullptr;
     DenseMap<SmallVector<QubitIndex>, const Trial*> ends, roots;
@@ -2159,32 +2162,29 @@ private:
       RoutingState state({}, t.layout, env);
       state.focus = focus;
       state.extended = extended;
+      const bool share =
+          focus == Focus::Pair && !extended && rounds != 0 && trials.size() > 1;
       SmallVector<QubitIndex> previousEnd;
       for (size_t i = 0;; ++i) {
         const auto start = state.layout;
         path.swaps.clear();
         path.ends.clear();
 
-        // Earlier traversals supply the end layout for the next round.
-        // On the last one a strictly worse prefix cannot affect the winner.
-        // Keep ties because they may supply a new layout for refinement.
-        if (boundTrials && i == rounds && t.score) {
-          auto limit = *t.score;
-          // The best trial before the winner also advances. Only an
-          // earlier start can rule out both ways to reach refinement.
-          if (focus == Focus::Pair && !extended && rounds != 0) {
+        // Earlier rounds need the final layout even when the score loses.
+        if (i == rounds && t.score) {
+          state.limit = t.score;
+          // The best start before the winner also advances. Only an
+          // earlier trial can rule out both ways to reach refinement.
+          if (share) {
             std::scoped_lock lock(trialsMutex);
             if (bestCompleted && bestCompleted < &t) {
-              limit = std::min(limit, *bestCompleted->score);
+              state.limit = std::min(*bestCompleted->score, *t.score);
             }
-          }
-          if (limit.first != std::numeric_limits<size_t>::max()) {
-            state.limit = limit;
           }
         }
         arena.swaps = 0;
         route<WireDirection::Forward>(env.plan, state, arena, env);
-        if (state.exceedsLimit()) {
+        if (state.exceedsLimit(arena.swaps)) {
           return;
         }
         const auto score = state.score(arena.swaps);
@@ -2214,7 +2214,7 @@ private:
         // An earlier trial in its first round has at least as many rounds
         // left and wins ties. Only store that round to bound the cache.
         const auto covered = [&](auto& layouts) {
-          if (focus != Focus::Pair || extended || trials.size() == 1) {
+          if (!share) {
             return false;
           }
           auto layout = llvm::to_vector(state.layout.getProgramToHardware());
@@ -2239,11 +2239,9 @@ private:
     };
     parallelForEach(&getContext(), trials, [&](Trial& t) {
       refine(t, Focus::Pair, niterations);
-      if (boundTrials) {
-        std::scoped_lock lock(trialsMutex);
-        if (!bestCompleted || t.score < bestCompleted->score) {
-          bestCompleted = &t;
-        }
+      std::scoped_lock lock(trialsMutex);
+      if (!bestCompleted || t.score < bestCompleted->score) {
+        bestCompleted = &t;
       }
     });
     auto* winner = std::ranges::min_element(trials, {}, &Trial::score);
@@ -3099,14 +3097,8 @@ private:
     }
     while (true) {
       live.walk<Direction, Mode>(state, env, nlookahead);
-      if (live.deferred.empty()) {
+      if (live.deferred.empty() || state.exceedsLimit(arena.swaps)) {
         break;
-      }
-      if constexpr (Mode == RoutingMode::Cold &&
-                    Direction == WireDirection::Forward) {
-        if (state.exceedsLimit()) {
-          return;
-        }
       }
       auto& path = arena.route;
       assert((Mode != RoutingMode::Hot || path.ends.empty() ||
@@ -3179,9 +3171,12 @@ private:
     if constexpr (Direction == WireDirection::Forward) {
       for (const auto& section : plan.sections) {
         visit(section);
+        if (state.exceedsLimit(arena.swaps)) {
+          return;
+        }
         visitControl(section);
       }
-      if (state.costs && !state.exceedsLimit()) {
+      if (state.costs) {
         for (const auto& [op, q] : plan.readout) {
           state.costs->append(op, {state.layout.getHardwareIndex(q)});
         }
