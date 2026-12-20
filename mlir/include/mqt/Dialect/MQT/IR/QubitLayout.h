@@ -51,6 +51,10 @@ struct QubitLayout {
   /// Target site IDs in position order; absent for circuit-wire ordering.
   std::optional<std::vector<int64_t>> sites;
 
+  /// Embed this layout into the given positions, filling -1 slots in order.
+  /// The placement must cover the existing wires without duplicate positions.
+  [[nodiscard]] LogicalResult place(std::vector<int64_t> positions);
+
   /// Apply a separate position permutation after the current routing.
   template <typename Index>
   void composeRouting(llvm::ArrayRef<Index> permutation) {
