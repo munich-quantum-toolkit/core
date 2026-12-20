@@ -2448,20 +2448,29 @@ static bool ownsEntryMetadata(func::FuncOp func, ModuleOp moduleOp) {
 
 static LogicalResult
 visitOutputBits(ValueRange outputs, const ClassicalEnv& classical,
-                function_ref<LogicalResult(const DDReadoutBit&, Value)> visit);
+                function_ref<LogicalResult(const DDReadoutBit&, Value)> visit,
+                ReadoutSelection selected = {});
 
 static LogicalResult collectReadout(ValueRange returned,
                                     const ClassicalEnv& classical,
-                                    SmallVectorImpl<DDReadoutBit>& outputs) {
-  return visitOutputBits(returned, classical,
-                         [&](const DDReadoutBit& bit, Value) {
-                           outputs.push_back(bit);
-                           return success();
-                         });
+                                    SmallVectorImpl<DDReadoutBit>& outputs,
+                                    ReadoutSelection observed) {
+  // Keep output order and visit each bit once for the final count check.
+  auto selected = llvm::to_vector(observed);
+  llvm::sort(selected, std::greater<>());
+  selected.erase(llvm::unique(selected), selected.end());
+  return visitOutputBits(
+      returned, classical,
+      [&](const DDReadoutBit& bit, Value) {
+        outputs.push_back(bit);
+        return success();
+      },
+      selected);
 }
 
 LogicalResult resolveReadout(func::FuncOp func,
                              SmallVectorImpl<DDReadoutBit>& outputs,
+                             ReadoutSelection observed,
                              function_ref<LogicalResult(ReadoutVisitor)> walk) {
   ClassicalEnv classical;
   const auto visit = [&](Operation& op, int64_t index) {
@@ -2488,7 +2497,8 @@ LogicalResult resolveReadout(func::FuncOp func,
   if (failed(walk(visit))) {
     return failure();
   }
-  return collectReadout(func.front().back().getOperands(), classical, outputs);
+  return collectReadout(func.front().back().getOperands(), classical, outputs,
+                        observed);
 }
 
 static FailureOr<dd::MatrixDD> walkUnitary(func::FuncOp func, dd::Package* dd,
@@ -2539,7 +2549,7 @@ static FailureOr<dd::MatrixDD> walkUnitary(func::FuncOp func, dd::Package* dd,
   }
   if (terminalReadout &&
       failed(collectReadout(returned->getOperands(), prepared->classical,
-                            *visit->readout))) {
+                            *visit->readout, visit->observed))) {
     return failure();
   }
   return state;
@@ -2997,10 +3007,18 @@ expectationValues(func::FuncOp func,
 
 static LogicalResult
 visitOutputBits(ValueRange outputs, const ClassicalEnv& classical,
-                function_ref<LogicalResult(const DDReadoutBit&, Value)> visit) {
+                function_ref<LogicalResult(const DDReadoutBit&, Value)> visit,
+                ReadoutSelection selected) {
+  const bool all = selected.empty();
   size_t resultIndex = outputs.size();
   for (Value value : llvm::reverse(outputs)) {
     --resultIndex;
+    const auto indices =
+        selected.take_while([&](auto bit) { return bit.first == resultIndex; });
+    selected = selected.drop_front(indices.size());
+    if (!all && indices.empty()) {
+      continue;
+    }
     std::optional<StringRef> name;
     const bool isScalar = value.getType().isInteger(1);
     ClassicalEnv::RegisterBit scalar;
@@ -3017,8 +3035,12 @@ visitOutputBits(ValueRange outputs, const ClassicalEnv& classical,
       name = reg->second->name;
       bits = reg->second->bits;
     }
-    for (size_t i = bits.size(); i > 0; --i) {
-      const size_t index = i - 1;
+    const auto count = all ? bits.size() : indices.size();
+    for (size_t i = 0; i < count; ++i) {
+      const size_t index = all ? bits.size() - 1 - i : indices[i].second;
+      if (index >= bits.size()) {
+        continue;
+      }
       const auto& cell = bits[index];
       if (!cell.value && !cell.deferredWire) {
         if (isScalar) {

@@ -42,7 +42,6 @@
 
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
-#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/IntEqClasses.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/ScopeExit.h"
@@ -108,18 +107,12 @@ static LogicalResult markZeroInputs(func::FuncOp func, ArrayRef<size_t> inputs,
   return success();
 }
 
-static LogicalResult selectOutputs(func::FuncOp func,
-                                   SmallVectorImpl<DDReadoutBit>& outputs,
-                                   const VerificationOptions& options) {
-  if (!options.observedOutputs.empty()) {
-    llvm::SmallDenseSet<std::pair<size_t, size_t>> selected(
-        options.observedOutputs.begin(), options.observedOutputs.end());
-    llvm::erase_if(outputs, [&](const auto& bit) {
-      return !selected.contains({bit.resultIndex, bit.bitIndex});
-    });
-    if (outputs.size() != options.observedOutputs.size()) {
-      return func.emitError("expected distinct readout destinations in range");
-    }
+static LogicalResult checkOutputs(func::FuncOp func,
+                                  ArrayRef<DDReadoutBit> outputs,
+                                  const VerificationOptions& options) {
+  if (!options.observedOutputs.empty() &&
+      outputs.size() != options.observedOutputs.size()) {
+    return func.emitError("expected distinct readout destinations in range");
   }
   return success();
 }
@@ -464,16 +457,19 @@ struct Comparison {
       }
       return success();
     };
-    GateWalk walk{visit, options.limits, initialize};
-    if (readout) {
-      walk.readout = &circuit.outputs;
-    }
+    GateWalk walk{
+        .visit = visit,
+        .options = options.limits,
+        .initialize = initialize,
+        .observed = options.observedOutputs,
+        .readout = readout ? &circuit.outputs : nullptr,
+    };
     if (failed(walk.run(func, bindings))) {
       return walk.interrupted ? interrupt() : failure();
     }
 
     if (readout) {
-      if (failed(selectOutputs(func, circuit.outputs, options))) {
+      if (failed(checkOutputs(func, circuit.outputs, options))) {
         unfinished = failure();
         return failure();
       }
@@ -1387,7 +1383,7 @@ verifyZX(func::FuncOp left, func::FuncOp right,
       graph = visit.lower(func, wires, record);
       return success(graph.get() != nullptr);
     };
-    if (failed(resolveReadout(func, bits, walk))) {
+    if (failed(resolveReadout(func, bits, options.observedOutputs, walk))) {
       return OwningOpRef<zx::DiagramOp>{};
     }
     // A measured workspace output is zero whenever the projection is clean.
@@ -1412,8 +1408,8 @@ verifyZX(func::FuncOp left, func::FuncOp right,
   }
   zx::detail::Readout mask;
   if (readout) {
-    if (failed(selectOutputs(left, leftBits, options)) ||
-        failed(selectOutputs(right, rightBits, options))) {
+    if (failed(checkOutputs(left, leftBits, options)) ||
+        failed(checkOutputs(right, rightBits, options))) {
       return failure();
     }
     mask.fixed = !options.zeroInputs.empty();

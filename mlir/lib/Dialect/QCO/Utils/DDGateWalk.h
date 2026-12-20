@@ -31,6 +31,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <utility>
 #include <vector>
 
 namespace dd {
@@ -93,11 +94,13 @@ struct DDReadoutBit {
   std::optional<bool> constant;
 };
 
+using ReadoutSelection = ArrayRef<std::pair<size_t, size_t>>;
 using ReadoutVisitor = function_ref<LogicalResult(Operation&, int64_t)>;
 
 /// Resolve terminal measurements and register writes during a symbolic walk.
 LogicalResult resolveReadout(func::FuncOp func,
                              SmallVectorImpl<DDReadoutBit>& outputs,
+                             ReadoutSelection observed,
                              function_ref<LogicalResult(ReadoutVisitor)> walk);
 
 /// Resolve all wire origins before visiting the gates of one execution.
@@ -105,10 +108,12 @@ struct GateWalk {
   function_ref<LogicalResult(DDGate)> visit;
   const VerificationLimits& options;
   function_ref<LogicalResult(ArrayRef<DDWireRoot>)> initialize;
+  /// An empty selection observes all returned bits.
+  ReadoutSelection observed;
+  /// Opt into terminal readout and receive the returned classical bits.
+  SmallVectorImpl<DDReadoutBit>* readout;
   size_t steps = 0;
   bool interrupted = false;
-  /// Opt into terminal readout and receive the returned classical bits.
-  SmallVectorImpl<DDReadoutBit>* readout = nullptr;
 
   LogicalResult step(Operation* op);
   LogicalResult run(func::FuncOp func, const DDArgumentBindings& bindings);
