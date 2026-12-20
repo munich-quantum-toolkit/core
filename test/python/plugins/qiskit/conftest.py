@@ -65,28 +65,6 @@ def mock_device_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(TargetEnvironment, "from_device", environment)
 
-    def submit_programs(
-        device: Device,
-        programs: Sequence[CompiledProgram],
-        num_shots: int,
-        *,
-        destination: TargetEnvironment | None = None,
-        custom_parameters: QDMIJobParameters | None = None,
-    ) -> Job | None:
-        if destination is not None:
-            for program in programs:
-                program._validate_environment(destination)  # ruff:ignore[private-member-access] Match native submission preflight for device doubles.
-        if len(programs) == 1:
-            return device.submit_job(
-                programs[0].payload, programs[0].program_format, num_shots, custom_parameters=custom_parameters
-            )
-        return device.try_submit_job(
-            cast("Sequence[str] | Sequence[bytes]", [program.payload for program in programs]),
-            programs[0].program_format,
-            num_shots,
-            custom_parameters=custom_parameters,
-        )
-
     class FakeContext:
         def __init__(self, device: Device) -> None:
             self.device = device
@@ -102,25 +80,8 @@ def mock_device_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
             return context
 
         def prepare(self, programs: tuple[CompiledProgram, ...]) -> dict[ProgramFormat, TargetEnvironment]:
-            destinations: dict[ProgramFormat, TargetEnvironment] = {}
-            for program in programs:
-                program_format = program.program_format
-                if program_format not in destinations:
-                    # Doubles compile for their own snapshot, so only other formats need a fresh one.
-                    own, requested = (
-                        (payload.format_id, payload.version, payload.profile, payload.encoding)
-                        for payload in (
-                            self.environment.payload_specification.format,
-                            PayloadSpecification.from_program_format(program_format).format,
-                        )
-                    )
-                    destinations[program_format] = (
-                        self.environment
-                        if own == requested
-                        else TargetEnvironment.from_device(self.device, program_format=program_format)
-                    )
-                program._validate_environment(destinations[program_format])  # ruff:ignore[private-member-access] Exercise the native compatibility check for device doubles.
-            return destinations
+            # Device doubles only handle programs compiled for their own snapshot.
+            return {program.program_format: self.environment for program in programs}
 
         def try_submit(
             self,
@@ -131,8 +92,16 @@ def mock_device_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
             seed: int | None = None,
         ) -> Job | None:
             assert seed is None
-            return submit_programs(
-                self.device, programs, num_shots, destination=destination, custom_parameters=self.parameters
+            assert destination is not None
+            if len(programs) == 1:
+                return self.device.submit_job(
+                    programs[0].payload, programs[0].program_format, num_shots, custom_parameters=self.parameters
+                )
+            return self.device.try_submit_job(
+                cast("Sequence[str] | Sequence[bytes]", [program.payload for program in programs]),
+                programs[0].program_format,
+                num_shots,
+                custom_parameters=self.parameters,
             )
 
         @staticmethod
