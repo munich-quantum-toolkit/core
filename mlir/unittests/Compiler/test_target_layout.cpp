@@ -1414,6 +1414,30 @@ rzz(0.348) q[0],q[4]; rzz(0.348) q[1],q[2];
         20, 14);
 }
 
+TEST_F(CompilerPipelineTest, RoutePairLayersOnLine) {
+  const auto environment = cliffordEnvironment(
+      8, {{0, 1}, {1, 2}, {2, 3}, {3, 4}, {4, 5}, {5, 6}, {6, 7}});
+  const CompilationOptions options{.seed = 42, .mapping = {.trials = 8}};
+  std::string source;
+  llvm::raw_string_ostream stream(source);
+  stream << "OPENQASM 3.0; include \"stdgates.inc\"; qubit[8] q;";
+  const auto layer = [&](ArrayRef<std::pair<size_t, size_t>> pairs) {
+    stream << "ry(0.13) q;";
+    for (const auto& [a, b] : pairs) {
+      stream << "cx q[" << a << "],q[" << b << "]; ry(0.23) q[" << a
+             << "]; rz(0.27) q[" << b << "]; cx q[" << a << "],q[" << b << "];";
+    }
+  };
+  layer({{0, 6}, {1, 3}, {2, 7}, {4, 5}});
+  layer({{0, 4}, {1, 7}, {2, 6}, {3, 5}});
+  layer({{0, 5}, {1, 2}, {3, 4}, {6, 7}});
+  layer({{0, 2}, {1, 4}, {3, 7}, {5, 6}});
+
+  // Four layers of eight CX gates. Fourteen SWAPs add at most eighteen
+  // levels when disjoint edges run in parallel.
+  checkNativeCircuit(source, environment, options, 32 + 3 * 14, 8 + 3 * 6);
+}
+
 TEST_F(CompilerPipelineTest, CompactRepeatedInteractionsOnLine) {
   const auto check = [&](ArrayRef<size_t> cycle, size_t maxGates,
                          size_t maxDepth) {

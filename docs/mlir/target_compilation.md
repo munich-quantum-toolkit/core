@@ -759,6 +759,15 @@ placement. It orders active wires and hardware sites with Cuthill–McKee and ma
 the wires to the first sites in that order. This can move a wire to a spare
 site. The same native cost and depth estimates rank this route with the others.
 
+When a straight-line circuit fills a line with uniform routing costs, the mapper
+can plan several layers of disjoint pairs together. It groups consecutive gates
+on each pair and requires at least three layers, each using at least half the
+wires. It permits barriers and measurements at the end. The mapper orders pairs
+by their mean positions in neighboring layers. It then alternates SWAPs on even
+and odd edges to move between layouts. If this route improves the estimated
+two-qubit count or depth without increasing the other, the compiler compares
+both routes after native synthesis.
+
 By default, the trial limit is the number of logical CPUs available to LLVM,
 with a minimum of eight. Duplicate starting layouts are discarded. Set
 `MappingOptions.trials` and `CompilationOptions.seed` for reproducible choices.
