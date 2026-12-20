@@ -16,7 +16,6 @@
 
 #include "ModifierUtils.h"
 
-#include "mlir/IR/Block.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/MLIRContext.h"
@@ -32,23 +31,14 @@ void InvOp::build(OpBuilder& odsBuilder, OperationState& odsState,
                   ValueRange qubits,
                   const function_ref<void(ValueRange)>& body) {
   build(odsBuilder, odsState, qubits);
-  mqt::buildModifierBody<QubitType>(odsBuilder, odsState, qubits.size(),
-                                    [&](OpBuilder& builder, Block& block) {
-                                      body(block.getArguments());
-                                      YieldOp::create(builder,
-                                                      odsState.location);
-                                    });
+  mqt::buildModifierBody<QubitType, YieldOp>(odsBuilder, odsState,
+                                             qubits.size(), body);
 }
 
 void InvOp::build(OpBuilder& odsBuilder, OperationState& odsState, Value qubit,
                   const function_ref<void(Value)>& bodyBuilder) {
-  odsState.addOperands(qubit);
-  odsState.addRegion();
-  mqt::buildModifierBody<QubitType>(
-      odsBuilder, odsState, 1, [&](OpBuilder& builder, Block& block) {
-        bodyBuilder(block.getArgument(0));
-        YieldOp::create(builder, odsState.location);
-      });
+  build(odsBuilder, odsState, ValueRange{qubit},
+        [&](ValueRange args) { bodyBuilder(args.front()); });
 }
 
 LogicalResult InvOp::verify() {
