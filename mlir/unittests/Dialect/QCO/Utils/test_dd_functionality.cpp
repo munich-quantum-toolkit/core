@@ -645,13 +645,15 @@ TEST_F(QCODDFunctionalityTest, Gphase) {
   dd->decRef(*u0);
   dd->decRef(*u1);
 
-  auto dd0 =
-      llvm::cantFail(dd::Package::create(0, {.exactMatrixWeights = true}));
-  const auto uZ = buildFunctionality(mainFunc(*zeroQubit), *dd0);
-  ASSERT_TRUE(succeeded(uZ));
-  EXPECT_TRUE(uZ->isTerminal());
-  EXPECT_DOUBLE_EQ(uZ->w.imag(), 2e-14);
-  dd0->decRef(*uZ);
+  for (const bool exact : {false, true}) {
+    auto dd0 =
+        llvm::cantFail(dd::Package::create(0, {.exactMatrixWeights = exact}));
+    const auto uZ = buildFunctionality(mainFunc(*zeroQubit), *dd0);
+    ASSERT_TRUE(succeeded(uZ));
+    EXPECT_TRUE(uZ->isTerminal());
+    EXPECT_DOUBLE_EQ(uZ->w.imag(), 2e-14);
+    dd0->decRef(*uZ);
+  }
 }
 
 TEST_F(QCODDFunctionalityTest, FuncArgs) {
