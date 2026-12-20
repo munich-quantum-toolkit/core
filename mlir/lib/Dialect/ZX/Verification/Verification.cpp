@@ -721,6 +721,7 @@ VerificationVerdict detail::verifyOverlap(DiagramOp left, DiagramOp right,
                                           const std::stop_token& stop) {
   using enum VerificationVerdict;
   if (!sameParameters(left.getSignature(), right.getSignature())) {
+    left.emitError("ZX verification requires matching parameter IDs");
     return Unsupported;
   }
   if (readout != nullptr) {

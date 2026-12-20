@@ -1315,45 +1315,54 @@ static VerificationResult run(Checker& checker, Method method,
 }
 
 // Reuse the DD layout for program order, routed outputs and idle wires.
-static std::optional<Verdict> prepareZX(func::FuncOp func,
-                                        zx::detail::CircuitWires& wires,
-                                        const VerificationLimits& limits,
-                                        bool readout) {
+static std::optional<VerificationResult>
+prepareZX(func::FuncOp func, zx::detail::CircuitWires& wires,
+          const VerificationLimits& limits, bool readout) {
   if (!func.getBody().hasOneBlock()) {
-    return Verdict::Unsupported;
+    return VerificationResult{Verdict::Unsupported};
   }
   if (limits.maxCallDepth == 0 || limits.maxSteps == 0) {
-    return Verdict::Inconclusive;
+    return VerificationResult{
+        .verdict = Verdict::Inconclusive,
+        .diagnostic = limits.maxCallDepth == 0 ? "ZX call-depth limit is zero"
+                                               : "ZX step limit is zero",
+    };
   }
+  const auto tooWide = [] {
+    return VerificationResult{
+        .verdict = Verdict::Inconclusive,
+        .diagnostic = "ZX verification exceeds the qubit limit",
+    };
+  };
   const auto maxWidth =
       std::min(limits.maxQubits, dd::Package::MAX_POSSIBLE_QUBITS);
   SmallVector<DDWireRoot> roots;
   for (auto arg : func.getArguments()) {
     if (isa<QubitType>(arg.getType())) {
       if (roots.size() == maxWidth) {
-        return Verdict::Inconclusive;
+        return tooWide();
       }
       wires.positions[arg] = roots.size();
       roots.push_back({arg, 0});
     } else if (!arg.getType().isF64()) {
-      return Verdict::Unsupported;
+      return VerificationResult{Verdict::Unsupported};
     }
   }
   for (auto& op : func.front().without_terminator()) {
     if (isa<AllocOp, StaticOp, qtensor::AllocOp>(op)) {
       if (!mqt::isEntryPoint(func)) {
-        return Verdict::Unsupported;
+        return VerificationResult{Verdict::Unsupported};
       }
       size_t count = 1;
       if (auto alloc = dyn_cast<qtensor::AllocOp>(op)) {
         auto type = alloc.getResult().getType();
         if (!type.hasStaticShape()) {
-          return Verdict::Unsupported;
+          return VerificationResult{Verdict::Unsupported};
         }
         count = static_cast<size_t>(type.getDimSize(0));
       }
       if (count > maxWidth - roots.size()) {
-        return Verdict::Inconclusive;
+        return tooWide();
       }
       auto root = op.getResult(0);
       wires.positions[root] = roots.size();
@@ -1364,10 +1373,10 @@ static std::optional<Verdict> prepareZX(func::FuncOp func,
   }
   auto layout = resolveDDWireLayout(func, roots, readout);
   if (failed(layout)) {
-    return Verdict::Unsupported;
+    return VerificationResult{Verdict::Unsupported};
   }
   if (layout->inputWires.size() > limits.maxQubits) {
-    return Verdict::Inconclusive;
+    return tooWide();
   }
   llvm::append_range(
       wires.inputs, ArrayRef(layout->inputWires).take_front(layout->numInputs));
@@ -1389,10 +1398,11 @@ verifyZX(func::FuncOp left, func::FuncOp right,
   const bool readout = options.relation == Relation::TerminalProbabilities;
   for (auto [func, wires] : {std::pair{left, &a}, std::pair{right, &b}}) {
     if (auto error = prepareZX(func, *wires, limits, readout)) {
-      return VerificationResult{*error};
+      return std::move(*error);
     }
   }
   if (a.inputs.size() != b.inputs.size()) {
+    right.emitError("different numbers of program inputs");
     return VerificationResult{Verdict::Unsupported};
   }
   zx::detail::Lowering visit{.limits = limits};
@@ -1496,12 +1506,21 @@ verifyZX(func::FuncOp left, func::FuncOp right,
       OwningOpRef<zx::DiagramOp> copy(map.clone());
       auto clean = overlap(map, *copy);
       if (clean == Verdict::NotEquivalent) {
+        map.emitError("workspace does not return to zero");
         return VerificationResult{Verdict::Unsupported};
       }
       if (clean != Verdict::Equivalent) {
-        return VerificationResult{Verdict::Inconclusive};
+        verdict = Verdict::Inconclusive;
+        break;
       }
     }
+  }
+  if (verdict == Verdict::Inconclusive && remaining == 0 &&
+      !limits.stop.stop_requested()) {
+    return VerificationResult{
+        .verdict = verdict,
+        .diagnostic = "ZX verification exhausted the rewrite budget",
+    };
   }
   return VerificationResult{verdict};
 }
