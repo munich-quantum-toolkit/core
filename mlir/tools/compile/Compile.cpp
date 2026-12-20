@@ -98,6 +98,11 @@ parseOutputFormat(const StringRef format) {
       .Default(std::nullopt);
 }
 
+static llvm::cl::opt<bool>
+    preserveUnitary("preserve-unitary",
+                    llvm::cl::desc("Keep relative phases before measurement "
+                                   "and reset during target compilation."));
+
 static llvm::cl::opt<bool> verifyCompilation(
     "verify",
     llvm::cl::desc(
@@ -381,6 +386,7 @@ int mqtCoreRunCompiler(int argc, char** argv) {
             verificationTolerance.getNumOccurrences() == 0
                 ? std::nullopt
                 : std::optional<double>{verificationTolerance.getValue()},
+        .preserveUnitary = preserveUnitary,
     };
 
     const bool isolated = runIsolatedPipeline || runReproducer;

@@ -2100,11 +2100,15 @@ Zero disables node expansion. Container overhead, caches, and IR are extra.)pb")
 An explicit seed overrides all compiler randomness; None preserves pass defaults and custom pipeline seeds.)pb")
       .def(nb::init<std::optional<uint64_t>, bool, bool, mlir::MappingOptions,
                     std::optional<std::filesystem::path>, bool,
-                    std::optional<double>>(),
+                    std::optional<double>, bool>(),
            nb::kw_only(), "seed"_a = nb::none(), "enable_timing"_a = false,
            "enable_statistics"_a = false, "mapping"_a = mlir::MappingOptions{},
            "trace_file"_a = nb::none(), "verify"_a = false,
-           "verification_tolerance"_a = nb::none())
+           "verification_tolerance"_a = nb::none(),
+           "preserve_unitary"_a = false)
+      .def_rw("preserve_unitary", &mlir::CompilationOptions::preserveUnitary,
+              "Keep relative phases before measurement and reset during target "
+              "compilation.")
       .def_rw("verify", &mlir::CompilationOptions::verify,
               "Require equivalence after optimization or target compilation.")
       .def_rw("verification_tolerance",

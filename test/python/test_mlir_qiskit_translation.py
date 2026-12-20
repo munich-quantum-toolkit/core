@@ -5783,6 +5783,34 @@ def test_native_import_bounds_control_flow_expansion() -> None:
         QCProgram.from_qiskit(nested([0, 2, *range(3, 41)]), native=True)
 
 
+def test_preserve_unitary_before_readout() -> None:
+    """Standalone synthesis and opt-in compilation preserve coherent reuse."""
+    target = Target(num_qubits=2)
+    target.add_instruction(library.RGate(Parameter("theta"), Parameter("phi")))
+    target.add_instruction(library.CZGate())
+    target.add_instruction(Measure())
+    circuit = QuantumCircuit(2, 2)
+    circuit.h(0)
+    circuit.h(1)
+    circuit.cz(0, 1)
+    circuit.rz(0.37, 1)
+    circuit.measure(range(2), range(2))
+
+    compiled = compile_program(circuit, target=target)
+    assert isinstance(compiled, QuantumCircuit)
+    assert "cz" not in compiled.count_ops()
+
+    preserved = compile_program(circuit, target=target, options=CompilationOptions(preserve_unitary=True))
+    assert isinstance(preserved, QuantumCircuit)
+    program = QCProgram.from_qiskit(circuit).to_qco()
+    environment = TargetEnvironment.from_qiskit(target)
+    program.synthesize_for_target(environment)
+    circuit.remove_final_measurements()
+    for result in (preserved, program.to_qiskit(target=environment.target)):
+        result.remove_final_measurements()
+        assert Operator.from_circuit(result).equiv(Operator(circuit))
+
+
 def test_qiskit_target_retains_disabled_site_holes_and_source_header() -> None:
     """Keep physical addresses and local metadata through explicit compilation."""
     sites = (0, 1, 3, 4)

@@ -1524,7 +1524,14 @@ def test_equatorial_composition_and_discarded_frames(shape: str) -> None:
         ]),
     )
     program = QCProgram.from_qiskit(source).to_qco()
-    program.synthesize_for_target(_test_target_environment(target))
+    environment = _test_target_environment(target)
+    if shape in {"measure", "reset"}:
+        synthesized = program.copy()
+        synthesized.synthesize_for_target(environment)
+        assert set(synthesized.to_qiskit(target=target).parameters) == {a}
+        program.compile_for_target(environment)
+    else:
+        program.synthesize_for_target(environment)
     result = program.to_qiskit(target=target)
     if shape in {"inverse", "measure", "reset"}:
         assert not result.parameters

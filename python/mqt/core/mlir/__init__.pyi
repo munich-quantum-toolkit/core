@@ -847,7 +847,14 @@ class CompilationOptions:
         trace_file: str | bytes | os.PathLike[str | bytes] | None = None,
         verify: bool = False,
         verification_tolerance: float | None = None,
+        preserve_unitary: bool = False,
     ) -> None: ...
+    @property
+    def preserve_unitary(self) -> bool:
+        """Keep relative phases before measurement and reset during target compilation."""
+
+    @preserve_unitary.setter
+    def preserve_unitary(self, arg: bool, /) -> None: ...
     @property
     def verify(self) -> bool:
         """Require equivalence after optimization or target compilation."""

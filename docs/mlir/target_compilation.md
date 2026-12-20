@@ -286,11 +286,20 @@ JSON, compilation and export drop the entry-point global phase, which no
 measurement can observe. Compilation keeps phases in controlled operations and
 reusable gate definitions because they can affect relative phase.
 
-For straight-line circuits, compilation also removes diagonal gates such as `cz`
-and `rzz` when every affected qubit reaches a computational-basis measurement or
-reset through only basis permutations. Gates such as `x` and `cx` can change the
-measured bits and stay in the circuit. A basis change such as `h` can make a
-phase observable and stops this simplification.
+By default, target compilation preserves the joint readout probabilities. For
+straight-line circuits, it removes diagonal gates such as `cz` and `rzz` when
+every affected qubit reaches a computational-basis measurement or reset through
+only basis permutations. Gates such as `x` and `cx` can change the measured bits
+and stay in the circuit. A basis change such as `h` can make a phase observable
+and stops this simplification.
+
+If you plan to remove the final measurements and reuse the circuit coherently,
+set `CompilationOptions(preserve_unitary=True)` in Python,
+`CompilationOptions::preserveUnitary` in C++, or `--preserve-unitary` on the
+command line. This keeps relative phases before measurement and reset.
+Standalone `synthesize_for_target` always keeps them. The target's global phase
+policy still applies. The `verify` option still checks joint probabilities for
+measured programs.
 
 A phase on the control of a `cx` commutes with the gate. If the target still
 changes basis, MQT Core can keep the phase available for fusion during native
@@ -317,8 +326,9 @@ angle in radians. A general single-qubit gate needs at most three pulses.
 Equatorial half and quarter turns need one pulse, and Hadamard and general Z
 rotations need at most two. Between diagonal gates, the compiler can use two
 quarter turns for an arbitrary rotation and carry the remaining Z rotation
-forward. It adjusts the axes of later pulses and discards the Z rotation at a
-measurement or reset.
+forward. It adjusts the axes of later pulses. At measurement or reset, default
+target compilation discards the remaining rotation. Standalone synthesis and
+compilation with `preserve_unitary=True` emit it.
 
 These rotation matrices differ from the native gate matrices by
 
@@ -750,8 +760,9 @@ Omitting it, or passing `None`, keeps the stored environment.
 `mqt-compile-for-target` runs the complete target compilation for the stored
 environment as one pass, just as `compile_for_target` does. Its `trials`,
 `iterations`, `lookahead`, and `search-memory-limit` options correspond to
-`MappingOptions`. The default compiler pipeline uses this pass, so a crash
-reproducer saved during target compilation replays with
+`MappingOptions`. Use `mqt-compile-for-target{preserve-unitary=true}` to retain
+relative phases at readout. The default compiler pipeline uses this pass, so a
+crash reproducer saved during target compilation replays with
 `mqt-core compile <reproducer> --run-reproducer`.
 
 To compare pass orders, prepare the source once and compile independent copies.

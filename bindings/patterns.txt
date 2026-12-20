@@ -590,6 +590,7 @@ mqt\.core\.mlir\.CompilationOptions\.__init__$:
         trace_file: str | bytes | os.PathLike[str | bytes] | None = None,
         verify: bool = False,
         verification_tolerance: float | None = None,
+        preserve_unitary: bool = False,
     ) -> None: ...
 
 mqt\.core\.mlir\.CompilationOptions\.trace_file$:

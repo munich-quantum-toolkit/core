@@ -268,7 +268,8 @@ LogicalResult QCOProgram::compileForTarget(const TargetEnvironment& environment,
       mod(),
       [&](OpPassManager& pm) {
         attachTargetEnvironment(mod(), environment);
-        pm.addPass(createCompileForTargetPass(options.mapping));
+        pm.addPass(createCompileForTargetPass(options.mapping,
+                                              options.preserveUnitary));
       },
       "failed to compile the QCO program for the target", options,
       /*preservesLayout=*/true);
@@ -669,7 +670,7 @@ runDefaultPipelineImpl(CompilerInput program, ProgramFormat output,
       if (moduleOp.getContext()->isMultithreadingEnabled()) {
         cleanup.emplace(moduleOp.getContext()->getThreadPool());
       }
-      addExportCompilation(pm, options.mapping, cleanup ? &*cleanup : nullptr);
+      addExportCompilation(pm, options, cleanup ? &*cleanup : nullptr);
     } else {
       if (output == ProgramFormat::QIRAdaptive) {
         addAdaptiveQIRInliner(pm);

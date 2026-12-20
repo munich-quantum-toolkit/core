@@ -57,6 +57,8 @@ struct CompilationOptions {
   bool verify = false;
   /// Override the normalized distance accepted when verification runs.
   std::optional<double> verificationTolerance;
+  /// Keep relative phases before measurement and reset in target compilation.
+  bool preserveUnitary = false;
 };
 
 } // namespace mlir
