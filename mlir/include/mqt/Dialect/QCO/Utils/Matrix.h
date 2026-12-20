@@ -13,7 +13,6 @@
 #include "mlir/Support/LLVM.h"
 
 #include "llvm/ADT/ArrayRef.h"
-#include "llvm/ADT/SmallVector.h"
 
 #include <array>
 #include <complex>
@@ -35,9 +34,6 @@ inline constexpr double MATRIX_TOLERANCE = 1e-14;
 
 class DynamicMatrix;
 struct Matrix4x4;
-struct EigenDecomposition;
-struct EigenDecomposition2x2;
-struct EigenDecomposition4x4;
 
 /// Fixed-size 2x2 matrix in row-major layout.
 ///
@@ -158,12 +154,6 @@ struct Matrix2x2 {
   /// @param src Source matrix.
   /// @return `true` when @p src is 2x2.
   [[nodiscard]] bool assignFrom(const DynamicMatrix& src);
-
-  /// Computes the eigendecomposition of this complex matrix.
-  ///
-  /// @return Eigenpairs, or `std::nullopt` if the closed-form solver produces
-  /// non-finite eigenvalues.
-  [[nodiscard]] std::optional<EigenDecomposition2x2> eigenDecomposition() const;
 
   /// Embed this single-qubit matrix into an @p numQubits-qubit Hilbert
   /// space.
@@ -386,14 +376,6 @@ struct Matrix4x4 {
   /// @return `true` when @p src is 4x4.
   [[nodiscard]] bool assignFrom(const DynamicMatrix& src);
 
-  /// Computes the eigendecomposition of this complex matrix.
-  ///
-  /// Uses the same EISPACK `corth`/`comqr2` path as @ref
-  /// DynamicMatrix::eigenDecomposition, specialized for `4x4`.
-  ///
-  /// @return Eigenpairs, or `std::nullopt` if the solver does not converge.
-  [[nodiscard]] std::optional<EigenDecomposition4x4> eigenDecomposition() const;
-
   /// Embed this two-qubit matrix into an @p numQubits-qubit Hilbert
   /// space.
   ///
@@ -599,15 +581,6 @@ public:
   /// @return True when the matrix is close to the identity.
   [[nodiscard]] bool isIdentity(double tol = MATRIX_TOLERANCE) const;
 
-  /// Computes the eigendecomposition of this square matrix.
-  ///
-  /// A scalar is its own eigenvalue. The 2x2 and 4x4 cases use the fixed-size
-  /// solvers. Other nonempty matrices use the internal EISPACK-based solver.
-  ///
-  /// @return Eigenpairs, or `std::nullopt` if this matrix is empty or the
-  /// solver does not converge.
-  [[nodiscard]] std::optional<EigenDecomposition> eigenDecomposition() const;
-
 private:
   [[nodiscard]] bool isApproxEntries(std::span<const Complex> other,
                                      double tol) const;
@@ -646,53 +619,11 @@ struct SymmetricEigenDecomposition4x4 {
 [[nodiscard]] SymmetricEigenDecomposition4x4
 symmetricEigenDecomposition4x4(std::span<const double, 16> symmetric);
 
-/// Eigenvalues and eigenvectors of a complex `4x4` matrix.
-///
-/// `eigenvalues[i]` matches column `i` of `eigenvectors` (column `j` is the
-/// eigenvector for `eigenvalues[j]`).
-struct EigenDecomposition4x4 {
-  /// Eigenvalues in no particular order.
-  std::array<Complex, 4> eigenvalues{};
-  /// Eigenvectors as columns (column `j` matches `eigenvalues[j]`).
-  Matrix4x4 eigenvectors{};
-};
-
-/// Eigenvalues and eigenvectors of a complex `2x2` matrix.
-///
-/// `eigenvalues[i]` matches column `i` of `eigenvectors` (column `j` is the
-/// eigenvector for `eigenvalues[j]`).
-struct EigenDecomposition2x2 {
-  /// Eigenvalues in no particular order.
-  std::array<Complex, 2> eigenvalues{};
-  /// Eigenvectors as columns (column `j` matches `eigenvalues[j]`).
-  Matrix2x2 eigenvectors{};
-};
-
-/// Eigenvalues and eigenvectors of a square complex matrix.
-///
-/// `eigenvalues[i]` matches column `i` of `eigenvectors` (column `j` is the
-/// eigenvector for `eigenvalues[j]`).
-struct EigenDecomposition {
-  /// Eigenvalues in no particular order.
-  SmallVector<Complex> eigenvalues;
-  /// Eigenvectors as columns (column `j` matches `eigenvalues[j]`).
-  DynamicMatrix eigenvectors;
-
-  /// Lifts a fixed `2x2` eigendecomposition to dynamic storage.
-  ///
-  /// @param eigen2 Fixed-size eigenpairs from @ref
-  /// Matrix2x2::eigenDecomposition.
-  /// @return Dynamic-matrix eigenvector storage with the same eigenvalues.
-  [[nodiscard]] static EigenDecomposition
-  from(const EigenDecomposition2x2& eigen2);
-
-  /// Lifts a fixed `4x4` eigendecomposition to dynamic storage.
-  ///
-  /// @param eigen4 Fixed-size eigenpairs from @ref
-  /// Matrix4x4::eigenDecomposition.
-  /// @return Dynamic-matrix eigenvector storage with the same eigenvalues.
-  [[nodiscard]] static EigenDecomposition
-  from(const EigenDecomposition4x4& eigen4);
-};
+/// Compute a unitary matrix's principal power, preserving the global phase.
+/// @pre The matrix is unitary.
+/// @return No result for an empty matrix, non-finite exponent, failed
+/// diagonalization or an unresolved phase at the principal branch cut.
+[[nodiscard]] std::optional<DynamicMatrix> powerUnitary(DynamicMatrix matrix,
+                                                        double exponent);
 
 } // namespace mlir::qco

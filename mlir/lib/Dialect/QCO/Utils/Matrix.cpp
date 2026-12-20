@@ -10,10 +10,13 @@
 
 #include "mqt/Dialect/QCO/Utils/Matrix.h"
 
+#include "mqt/Dialect/MQT/Utils/GatePowering.h"
+
 #include "mlir/Support/LLVM.h"
 
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/Sequence.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/ErrorHandling.h"
 
@@ -27,7 +30,6 @@
 #include <limits>
 #include <optional>
 #include <span>
-#include <tuple>
 #include <utility>
 
 namespace mlir::qco {
@@ -703,914 +705,6 @@ symmetricEigenDecomposition4x4(std::span<const double, 16> symmetric) {
   return result;
 }
 
-[[nodiscard]] static bool isFiniteComplex(const Complex& value) {
-  return std::isfinite(value.real()) && std::isfinite(value.imag());
-}
-
-static void normalizeInPlace(const llvm::MutableArrayRef<Complex> values) {
-  double sumSq = 0.0;
-  for (const Complex& value : values) {
-    sumSq += std::norm(value);
-  }
-  const double norm = std::sqrt(sumSq);
-  if (norm <= MATRIX_TOLERANCE) {
-    return;
-  }
-  for (Complex& value : values) {
-    value /= norm;
-  }
-}
-
-// Complex EISPACK helpers:
-// - `pythag` and `csroot`: John Burkardt's MIT-licensed C port
-//   https://people.sc.fsu.edu/~jburkardt/c_src/eispack/eispack.c
-// - `cdiv`, `corth`, `comqr2`: NETLIB EISPACK Fortran
-//   https://netlib.org/eispack/cdiv.f
-//   https://netlib.org/eispack/corth.f
-//   https://netlib.org/eispack/comqr2.f
-// Local names: eigenDecompositionStableHypot (pythag),
-// eigenDecompositionComplexSqrt (csroot), eigenDecompositionComplexDivide
-// (cdiv), eigenDecompositionReduceToHessenberg (corth),
-// eigenDecompositionQrSolve (comqr2).
-
-namespace {
-
-/// Row-major `ld x n` matrix view for EISPACK storage (`values[row + col *
-/// ld]`).
-class EispackMatrixView {
-public:
-  EispackMatrixView(MutableArrayRef<double> values, const int ld)
-      : values_(values), ld_(ld) {}
-
-  [[nodiscard]] static size_t rowMajorIndex(const int row, const int col,
-                                            const int ld) {
-    return static_cast<size_t>(row) +
-           (static_cast<size_t>(col) * static_cast<size_t>(ld));
-  }
-
-  [[nodiscard]] double& at(const int row, const int col) {
-    return values_[rowMajorIndex(row, col, ld_)];
-  }
-
-  [[nodiscard]] const double& at(const int row, const int col) const {
-    return values_[rowMajorIndex(row, col, ld_)];
-  }
-
-private:
-  MutableArrayRef<double> values_;
-  int ld_;
-};
-
-} // namespace
-
-[[nodiscard]] static double eigenDecompositionStableHypot(const double a,
-                                                          const double b) {
-  double p = std::max(std::abs(a), std::abs(b));
-  if (p != 0.0) {
-    double r = std::min(std::abs(a), std::abs(b)) / p;
-    r = r * r;
-    while (true) {
-      const double t = 4.0 + r;
-      if (t == 4.0) {
-        break;
-      }
-      const double s = r / t;
-      const double u = 1.0 + (2.0 * s);
-      p = u * p;
-      r = (s / u) * (s / u) * r;
-    }
-  }
-  return p;
-}
-
-[[nodiscard]] static std::pair<double, double>
-eigenDecompositionComplexSqrt(const double xr, const double xi) {
-  const double inputReal = xr;
-  const double inputImag = xi;
-  const double s =
-      std::sqrt(0.5 * (eigenDecompositionStableHypot(inputReal, inputImag) +
-                       std::abs(inputReal)));
-
-  double yr = 0.0;
-  double yi = 0.0;
-  if (0.0 <= inputReal) {
-    yr = s;
-  }
-
-  double sSign = s;
-  if (inputImag < 0.0) {
-    sSign = -s;
-  }
-
-  if (inputReal <= 0.0) {
-    yi = sSign;
-  }
-
-  if (inputReal < 0.0) {
-    yr = 0.5 * (inputImag / yi);
-  } else if (0.0 < inputReal) {
-    yi = 0.5 * (inputImag / yr);
-  }
-  return {yr, yi};
-}
-
-[[nodiscard]] static std::pair<double, double> eigenDecompositionComplexDivide(
-    const double dividendReal, const double dividendImag,
-    const double divisorReal, const double divisorImag) {
-  const double s = std::abs(divisorReal) + std::abs(divisorImag);
-  const double dividendRealScaled = dividendReal / s;
-  const double dividendImagScaled = dividendImag / s;
-  const double divisorRealScaled = divisorReal / s;
-  const double divisorImagScaled = divisorImag / s;
-  const double denom = (divisorRealScaled * divisorRealScaled) +
-                       (divisorImagScaled * divisorImagScaled);
-  return {((dividendRealScaled * divisorRealScaled) +
-           (dividendImagScaled * divisorImagScaled)) /
-              denom,
-          ((dividendImagScaled * divisorRealScaled) -
-           (dividendRealScaled * divisorImagScaled)) /
-              denom};
-}
-
-static void eigenDecompositionReduceToHessenberg(
-    const int leadingDim, const int order, const int rowLow, const int rowHigh,
-    MutableArrayRef<double> matrixRealBuf,
-    MutableArrayRef<double> matrixImagBuf,
-    MutableArrayRef<double> householderRealBuf,
-    MutableArrayRef<double> householderImagBuf) {
-  EispackMatrixView matrixReal(matrixRealBuf, leadingDim);
-  EispackMatrixView matrixImag(matrixImagBuf, leadingDim);
-  const auto householderRealAt =
-      [&householderRealBuf](const int index) -> double& {
-    return householderRealBuf[static_cast<size_t>(index)];
-  };
-  const auto householderImagAt =
-      [&householderImagBuf](const int index) -> double& {
-    return householderImagBuf[static_cast<size_t>(index)];
-  };
-
-  const int kp1 = rowLow + 1;
-  const int la = rowHigh - 1;
-  if (la < kp1) {
-    return;
-  }
-
-  for (int m = kp1; m <= la; ++m) {
-    double h = 0.0;
-    householderRealAt(m) = 0.0;
-    householderImagAt(m) = 0.0;
-    double scale = 0.0;
-    const int subCol = m - 1;
-    for (int i = m; i <= rowHigh; ++i) {
-      scale += std::abs(matrixReal.at(i, subCol)) +
-               std::abs(matrixImag.at(i, subCol));
-    }
-
-    if (scale == 0.0) {
-      continue;
-    }
-
-    const int mp = m + rowHigh;
-    for (int ii = m; ii <= rowHigh; ++ii) {
-      const int i = mp - ii;
-      householderRealAt(i) = matrixReal.at(i, subCol) / scale;
-      householderImagAt(i) = matrixImag.at(i, subCol) / scale;
-      h += (householderRealAt(i) * householderRealAt(i)) +
-           (householderImagAt(i) * householderImagAt(i));
-    }
-
-    double g = std::sqrt(h);
-    const double f = eigenDecompositionStableHypot(householderRealAt(m),
-                                                   householderImagAt(m));
-    if (f == 0.0) {
-      householderRealAt(m) = g;
-      matrixReal.at(m, subCol) = scale;
-    } else {
-      h += f * g;
-      g /= f;
-      householderRealAt(m) = (1.0 + g) * householderRealAt(m);
-      householderImagAt(m) = (1.0 + g) * householderImagAt(m);
-    }
-
-    for (int j = m; j < order; ++j) {
-      double fr = 0.0;
-      double fi = 0.0;
-      for (int ii = m; ii <= rowHigh; ++ii) {
-        const int i = mp - ii;
-        fr += (householderRealAt(i) * matrixReal.at(i, j)) +
-              (householderImagAt(i) * matrixImag.at(i, j));
-        fi += (householderRealAt(i) * matrixImag.at(i, j)) -
-              (householderImagAt(i) * matrixReal.at(i, j));
-      }
-      fr /= h;
-      fi /= h;
-      for (int i = m; i <= rowHigh; ++i) {
-        matrixReal.at(i, j) -=
-            (fr * householderRealAt(i)) - (fi * householderImagAt(i));
-        matrixImag.at(i, j) -=
-            (fr * householderImagAt(i)) + (fi * householderRealAt(i));
-      }
-    }
-
-    for (int i = 0; i <= rowHigh; ++i) {
-      double fr = 0.0;
-      double fi = 0.0;
-      for (int jj = m; jj <= rowHigh; ++jj) {
-        const int j = mp - jj;
-        fr += (householderRealAt(j) * matrixReal.at(i, j)) -
-              (householderImagAt(j) * matrixImag.at(i, j));
-        fi += (householderRealAt(j) * matrixImag.at(i, j)) +
-              (householderImagAt(j) * matrixReal.at(i, j));
-      }
-      fr /= h;
-      fi /= h;
-      for (int j = m; j <= rowHigh; ++j) {
-        matrixReal.at(i, j) -=
-            (fr * householderRealAt(j)) + (fi * householderImagAt(j));
-        matrixImag.at(i, j) +=
-            (fr * householderImagAt(j)) - (fi * householderRealAt(j));
-      }
-    }
-
-    householderRealAt(m) = scale * householderRealAt(m);
-    householderImagAt(m) = scale * householderImagAt(m);
-    matrixReal.at(m, subCol) = -g * matrixReal.at(m, subCol);
-    matrixImag.at(m, subCol) = -g * matrixImag.at(m, subCol);
-  }
-}
-
-[[nodiscard]] static int
-eigenDecompositionQrSolve(const int leadingDim, const int order,
-                          const int rowLow, const int rowHigh,
-                          MutableArrayRef<double> householderRealBuf,
-                          MutableArrayRef<double> householderImagBuf,
-                          MutableArrayRef<double> hessenbergRealBuf,
-                          MutableArrayRef<double> hessenbergImagBuf,
-                          MutableArrayRef<double> eigenvalueRealBuf,
-                          MutableArrayRef<double> eigenvalueImagBuf,
-                          MutableArrayRef<double> eigenvectorRealBuf,
-                          MutableArrayRef<double> eigenvectorImagBuf) {
-  EispackMatrixView hessenbergReal(hessenbergRealBuf, leadingDim);
-  EispackMatrixView hessenbergImag(hessenbergImagBuf, leadingDim);
-  EispackMatrixView eigenvectorReal(eigenvectorRealBuf, leadingDim);
-  EispackMatrixView eigenvectorImag(eigenvectorImagBuf, leadingDim);
-  const auto householderRealAt =
-      [&householderRealBuf](const int index) -> double& {
-    return householderRealBuf[static_cast<size_t>(index)];
-  };
-  const auto householderImagAt =
-      [&householderImagBuf](const int index) -> double& {
-    return householderImagBuf[static_cast<size_t>(index)];
-  };
-  const auto eigenvalueRealAt =
-      [&eigenvalueRealBuf](const int index) -> double& {
-    return eigenvalueRealBuf[static_cast<size_t>(index)];
-  };
-  const auto eigenvalueImagAt =
-      [&eigenvalueImagBuf](const int index) -> double& {
-    return eigenvalueImagBuf[static_cast<size_t>(index)];
-  };
-
-  for (int j = 0; j < order; ++j) {
-    for (int i = 0; i < order; ++i) {
-      eigenvectorReal.at(i, j) = 0.0;
-      eigenvectorImag.at(i, j) = 0.0;
-    }
-    eigenvectorReal.at(j, j) = 1.0;
-  }
-
-  const int numHouseholderReflections = rowHigh - rowLow - 1;
-  if (numHouseholderReflections > 0) {
-    for (int ii = 1; ii <= numHouseholderReflections; ++ii) {
-      const int i = rowHigh - ii;
-      if (householderRealAt(i) == 0.0 && householderImagAt(i) == 0.0) {
-        continue;
-      }
-      if (hessenbergReal.at(i, i - 1) == 0.0 &&
-          hessenbergImag.at(i, i - 1) == 0.0) {
-        continue;
-      }
-      const double householderNorm =
-          (hessenbergReal.at(i, i - 1) * householderRealAt(i)) +
-          (hessenbergImag.at(i, i - 1) * householderImagAt(i));
-      const int ip1 = i + 1;
-      for (int k = ip1; k <= rowHigh; ++k) {
-        householderRealAt(k) = hessenbergReal.at(k, i - 1);
-        householderImagAt(k) = hessenbergImag.at(k, i - 1);
-      }
-      for (int j = i; j <= rowHigh; ++j) {
-        double sr = 0.0;
-        double si = 0.0;
-        for (int k = i; k <= rowHigh; ++k) {
-          sr += (householderRealAt(k) * eigenvectorReal.at(k, j)) +
-                (householderImagAt(k) * eigenvectorImag.at(k, j));
-          si += (householderRealAt(k) * eigenvectorImag.at(k, j)) -
-                (householderImagAt(k) * eigenvectorReal.at(k, j));
-        }
-        sr /= householderNorm;
-        si /= householderNorm;
-        for (int k = i; k <= rowHigh; ++k) {
-          eigenvectorReal.at(k, j) +=
-              (sr * householderRealAt(k)) - (si * householderImagAt(k));
-          eigenvectorImag.at(k, j) +=
-              (sr * householderImagAt(k)) + (si * householderRealAt(k));
-        }
-      }
-    }
-  }
-
-  if (numHouseholderReflections >= 0) {
-    const int hessLow = rowLow + 1;
-    for (int i = hessLow; i <= rowHigh; ++i) {
-      const int ll = std::min(i + 1, rowHigh);
-      if (hessenbergImag.at(i, i - 1) == 0.0) {
-        continue;
-      }
-      const double subdiagonalNorm = eigenDecompositionStableHypot(
-          hessenbergReal.at(i, i - 1), hessenbergImag.at(i, i - 1));
-      const double yr = hessenbergReal.at(i, i - 1) / subdiagonalNorm;
-      const double yi = hessenbergImag.at(i, i - 1) / subdiagonalNorm;
-      hessenbergReal.at(i, i - 1) = subdiagonalNorm;
-      hessenbergImag.at(i, i - 1) = 0.0;
-      for (int j = i; j < order; ++j) {
-        const double si =
-            (yr * hessenbergImag.at(i, j)) - (yi * hessenbergReal.at(i, j));
-        hessenbergReal.at(i, j) =
-            (yr * hessenbergReal.at(i, j)) + (yi * hessenbergImag.at(i, j));
-        hessenbergImag.at(i, j) = si;
-      }
-      for (int j = 0; j <= ll; ++j) {
-        const double si =
-            (yr * hessenbergImag.at(j, i)) + (yi * hessenbergReal.at(j, i));
-        hessenbergReal.at(j, i) =
-            (yr * hessenbergReal.at(j, i)) - (yi * hessenbergImag.at(j, i));
-        hessenbergImag.at(j, i) = si;
-      }
-      for (int j = rowLow; j <= rowHigh; ++j) {
-        const double si =
-            (yr * eigenvectorImag.at(j, i)) + (yi * eigenvectorReal.at(j, i));
-        eigenvectorReal.at(j, i) =
-            (yr * eigenvectorReal.at(j, i)) - (yi * eigenvectorImag.at(j, i));
-        eigenvectorImag.at(j, i) = si;
-      }
-    }
-  }
-
-  for (int i = 0; i < order; ++i) {
-    if (i >= rowLow && i <= rowHigh) {
-      continue;
-    }
-    eigenvalueRealAt(i) = hessenbergReal.at(i, i);
-    eigenvalueImagAt(i) = hessenbergImag.at(i, i);
-  }
-
-  int activeEigenIndex = rowHigh;
-  double eigenSumReal = 0.0;
-  double eigenSumImag = 0.0;
-  int qrIterationBudget = 30 * order;
-
-  while (activeEigenIndex >= rowLow) {
-    int qrIterationStep = 0;
-    const int activeEigenIndexMinus1 = activeEigenIndex - 1;
-
-    while (true) {
-      int l = rowLow;
-      for (int ll = rowLow; ll <= activeEigenIndex; ++ll) {
-        l = activeEigenIndex + rowLow - ll;
-        if (l == rowLow) {
-          break;
-        }
-        const double tst1Local = std::abs(hessenbergReal.at((l - 1), l - 1)) +
-                                 std::abs(hessenbergImag.at((l - 1), l - 1)) +
-                                 std::abs(hessenbergReal.at(l, l)) +
-                                 std::abs(hessenbergImag.at(l, l));
-        const double tst2Local =
-            tst1Local + std::abs(hessenbergReal.at(l, l - 1));
-        if (tst2Local == tst1Local) {
-          break;
-        }
-      }
-
-      if (l == activeEigenIndex) {
-        break;
-      }
-      if (qrIterationBudget == 0) {
-        return activeEigenIndex;
-      }
-
-      double sr = hessenbergReal.at(activeEigenIndex, activeEigenIndex);
-      double si = hessenbergImag.at(activeEigenIndex, activeEigenIndex);
-      if (qrIterationStep == 10 || qrIterationStep == 20) {
-        sr = std::abs(
-            hessenbergReal.at(activeEigenIndex, activeEigenIndexMinus1));
-        if (activeEigenIndex >= rowLow + 2) {
-          sr += std::abs(
-              hessenbergReal.at(activeEigenIndexMinus1, activeEigenIndex - 2));
-        }
-        si = 0.0;
-      } else {
-        double xr =
-            hessenbergReal.at(activeEigenIndexMinus1, activeEigenIndex) *
-            hessenbergReal.at(activeEigenIndex, activeEigenIndexMinus1);
-        double xi =
-            hessenbergImag.at(activeEigenIndexMinus1, activeEigenIndex) *
-            hessenbergReal.at(activeEigenIndex, activeEigenIndexMinus1);
-        if (xr != 0.0 || xi != 0.0) {
-          const double yr = (hessenbergReal.at(activeEigenIndexMinus1,
-                                               activeEigenIndexMinus1) -
-                             sr) /
-                            2.0;
-          const double yi = (hessenbergImag.at(activeEigenIndexMinus1,
-                                               activeEigenIndexMinus1) -
-                             si) /
-                            2.0;
-          auto [zzr, zzi] = eigenDecompositionComplexSqrt(
-              (yr * yr) - (yi * yi) + xr, (2.0 * yr * yi) + xi);
-          if ((yr * zzr) + (yi * zzi) < 0.0) {
-            zzr = -zzr;
-            zzi = -zzi;
-          }
-          std::tie(xr, xi) =
-              eigenDecompositionComplexDivide(xr, xi, yr + zzr, yi + zzi);
-          sr -= xr;
-          si -= xi;
-        }
-      }
-
-      for (int i = rowLow; i <= activeEigenIndex; ++i) {
-        hessenbergReal.at(i, i) -= sr;
-        hessenbergImag.at(i, i) -= si;
-      }
-      eigenSumReal += sr;
-      eigenSumImag += si;
-      ++qrIterationStep;
-      --qrIterationBudget;
-
-      {
-        const int lp1 = l + 1;
-        for (int i = lp1; i <= activeEigenIndex; ++i) {
-          sr = hessenbergReal.at(i, i - 1);
-          hessenbergReal.at(i, i - 1) = 0.0;
-          const double stepNorm = eigenDecompositionStableHypot(
-              eigenDecompositionStableHypot(hessenbergReal.at((i - 1), i - 1),
-                                            hessenbergImag.at((i - 1), i - 1)),
-              sr);
-          const double xr = hessenbergReal.at((i - 1), i - 1) / stepNorm;
-          eigenvalueRealAt(i - 1) = xr;
-          const double xi = hessenbergImag.at((i - 1), i - 1) / stepNorm;
-          eigenvalueImagAt(i - 1) = xi;
-          hessenbergReal.at((i - 1), i - 1) = stepNorm;
-          hessenbergImag.at((i - 1), i - 1) = 0.0;
-          hessenbergImag.at(i, i - 1) = sr / stepNorm;
-
-          for (int j = i; j < order; ++j) {
-            const double yr = hessenbergReal.at((i - 1), j);
-            const double yi = hessenbergImag.at((i - 1), j);
-            const double zzr = hessenbergReal.at(i, j);
-            const double zzi = hessenbergImag.at(i, j);
-            hessenbergReal.at((i - 1), j) =
-                (xr * yr) + (xi * yi) + (hessenbergImag.at(i, i - 1) * zzr);
-            hessenbergImag.at((i - 1), j) =
-                (xr * yi) - (xi * yr) + (hessenbergImag.at(i, i - 1) * zzi);
-            hessenbergReal.at(i, j) =
-                (xr * zzr) - (xi * zzi) - (hessenbergImag.at(i, i - 1) * yr);
-            hessenbergImag.at(i, j) =
-                (xr * zzi) + (xi * zzr) - (hessenbergImag.at(i, i - 1) * yi);
-          }
-        }
-      }
-
-      si = hessenbergImag.at(activeEigenIndex, activeEigenIndex);
-      if (si != 0.0) {
-        const double stepNorm = eigenDecompositionStableHypot(
-            hessenbergReal.at(activeEigenIndex, activeEigenIndex), si);
-        sr = hessenbergReal.at(activeEigenIndex, activeEigenIndex) / stepNorm;
-        si /= stepNorm;
-        hessenbergReal.at(activeEigenIndex, activeEigenIndex) = stepNorm;
-        hessenbergImag.at(activeEigenIndex, activeEigenIndex) = 0.0;
-        if (activeEigenIndex != order - 1) {
-          const int ip1 = activeEigenIndex + 1;
-          for (int j = ip1; j < order; ++j) {
-            const double yr = hessenbergReal.at(activeEigenIndex, j);
-            const double yi = hessenbergImag.at(activeEigenIndex, j);
-            hessenbergReal.at(activeEigenIndex, j) = (sr * yr) + (si * yi);
-            hessenbergImag.at(activeEigenIndex, j) = (sr * yi) - (si * yr);
-          }
-        }
-      }
-
-      {
-        const int lp1 = l + 1;
-        for (int j = lp1; j <= activeEigenIndex; ++j) {
-          const double xr = eigenvalueRealAt(j - 1);
-          const double xi = eigenvalueImagAt(j - 1);
-          for (int i = 0; i <= j; ++i) {
-            const double yr = hessenbergReal.at(i, j - 1);
-            double yi = 0.0;
-            const double zzr = hessenbergReal.at(i, j);
-            const double zzi = hessenbergImag.at(i, j);
-            if (i != j) {
-              yi = hessenbergImag.at(i, j - 1);
-              hessenbergImag.at(i, j - 1) =
-                  (xr * yi) + (xi * yr) + (hessenbergImag.at(j, j - 1) * zzi);
-            }
-            hessenbergReal.at(i, j - 1) =
-                (xr * yr) - (xi * yi) + (hessenbergImag.at(j, j - 1) * zzr);
-            hessenbergReal.at(i, j) =
-                (xr * zzr) + (xi * zzi) - (hessenbergImag.at(j, j - 1) * yr);
-            hessenbergImag.at(i, j) =
-                (xr * zzi) - (xi * zzr) - (hessenbergImag.at(j, j - 1) * yi);
-          }
-          for (int i = rowLow; i <= rowHigh; ++i) {
-            const double yr = eigenvectorReal.at(i, j - 1);
-            const double yi = eigenvectorImag.at(i, j - 1);
-            const double zzr = eigenvectorReal.at(i, j);
-            const double zzi = eigenvectorImag.at(i, j);
-            eigenvectorReal.at(i, j - 1) =
-                (xr * yr) - (xi * yi) + (hessenbergImag.at(j, j - 1) * zzr);
-            eigenvectorImag.at(i, j - 1) =
-                (xr * yi) + (xi * yr) + (hessenbergImag.at(j, j - 1) * zzi);
-            eigenvectorReal.at(i, j) =
-                (xr * zzr) + (xi * zzi) - (hessenbergImag.at(j, j - 1) * yr);
-            eigenvectorImag.at(i, j) =
-                (xr * zzi) - (xi * zzr) - (hessenbergImag.at(j, j - 1) * yi);
-          }
-        }
-      }
-
-      if (si != 0.0) {
-        for (int i = 0; i <= activeEigenIndex; ++i) {
-          const double yr = hessenbergReal.at(i, activeEigenIndex);
-          const double yi = hessenbergImag.at(i, activeEigenIndex);
-          hessenbergReal.at(i, activeEigenIndex) = (sr * yr) - (si * yi);
-          hessenbergImag.at(i, activeEigenIndex) = (sr * yi) + (si * yr);
-        }
-        for (int i = rowLow; i <= rowHigh; ++i) {
-          const double yr = eigenvectorReal.at(i, activeEigenIndex);
-          const double yi = eigenvectorImag.at(i, activeEigenIndex);
-          eigenvectorReal.at(i, activeEigenIndex) = (sr * yr) - (si * yi);
-          eigenvectorImag.at(i, activeEigenIndex) = (sr * yi) + (si * yr);
-        }
-      }
-    }
-
-    hessenbergReal.at(activeEigenIndex, activeEigenIndex) += eigenSumReal;
-    eigenvalueRealAt(activeEigenIndex) =
-        hessenbergReal.at(activeEigenIndex, activeEigenIndex);
-    hessenbergImag.at(activeEigenIndex, activeEigenIndex) += eigenSumImag;
-    eigenvalueImagAt(activeEigenIndex) =
-        hessenbergImag.at(activeEigenIndex, activeEigenIndex);
-    activeEigenIndex = activeEigenIndexMinus1;
-  }
-
-  double norm = 0.0;
-  for (int i = 0; i < order; ++i) {
-    for (int j = i; j < order; ++j) {
-      const double matrixNorm =
-          std::abs(hessenbergReal.at(i, j)) + std::abs(hessenbergImag.at(i, j));
-      norm = std::max(norm, matrixNorm);
-    }
-  }
-
-  if (order != 1 && norm != 0.0) {
-    for (int nn = 2; nn <= order; ++nn) {
-      activeEigenIndex = order + 1 - nn;
-      double xr = eigenvalueRealAt(activeEigenIndex);
-      double xi = eigenvalueImagAt(activeEigenIndex);
-      hessenbergReal.at(activeEigenIndex, activeEigenIndex) = 1.0;
-      hessenbergImag.at(activeEigenIndex, activeEigenIndex) = 0.0;
-      for (int ii = 1; ii <= activeEigenIndex; ++ii) {
-        const int i = activeEigenIndex - ii;
-        double zzr = 0.0;
-        double zzi = 0.0;
-        const int ip1 = i + 1;
-        for (int j = ip1; j <= activeEigenIndex; ++j) {
-          zzr += (hessenbergReal.at(i, j) *
-                  hessenbergReal.at(j, activeEigenIndex)) -
-                 (hessenbergImag.at(i, j) *
-                  hessenbergImag.at(j, activeEigenIndex));
-          zzi += (hessenbergReal.at(i, j) *
-                  hessenbergImag.at(j, activeEigenIndex)) +
-                 (hessenbergImag.at(i, j) *
-                  hessenbergReal.at(j, activeEigenIndex));
-        }
-        double yr = xr - eigenvalueRealAt(i);
-        double yi = xi - eigenvalueImagAt(i);
-        if (yr == 0.0 && yi == 0.0) {
-          double tst1 = norm;
-          yr = tst1;
-          double tst2 = 0.0;
-          do {
-            yr = 0.01 * yr;
-            tst2 = norm + yr;
-          } while (tst2 <= tst1);
-        }
-        auto [divReal, divImag] =
-            eigenDecompositionComplexDivide(zzr, zzi, yr, yi);
-        hessenbergReal.at(i, activeEigenIndex) = divReal;
-        hessenbergImag.at(i, activeEigenIndex) = divImag;
-        const double trLocal =
-            std::abs(hessenbergReal.at(i, activeEigenIndex)) +
-            std::abs(hessenbergImag.at(i, activeEigenIndex));
-        if (trLocal == 0.0) {
-          continue;
-        }
-        const double tst1 = trLocal;
-        const double tst2 = tst1 + (1.0 / tst1);
-        if (tst2 > tst1) {
-          continue;
-        }
-        for (int j = i; j <= activeEigenIndex; ++j) {
-          hessenbergReal.at(j, activeEigenIndex) /= trLocal;
-          hessenbergImag.at(j, activeEigenIndex) /= trLocal;
-        }
-      }
-    }
-
-    for (int i = 0; i < order; ++i) {
-      if (i >= rowLow && i <= rowHigh) {
-        continue;
-      }
-      for (int j = i; j < order; ++j) {
-        eigenvectorReal.at(i, j) = hessenbergReal.at(i, j);
-        eigenvectorImag.at(i, j) = hessenbergImag.at(i, j);
-      }
-    }
-
-    for (int jj = rowLow; jj <= rowHigh; ++jj) {
-      const int j = rowHigh + rowLow - jj;
-      const int m = std::min(j, rowHigh);
-      for (int i = rowLow; i <= rowHigh; ++i) {
-        double zzr = 0.0;
-        double zzi = 0.0;
-        for (int k = rowLow; k <= m; ++k) {
-          zzr += (eigenvectorReal.at(i, k) * hessenbergReal.at(k, j)) -
-                 (eigenvectorImag.at(i, k) * hessenbergImag.at(k, j));
-          zzi += (eigenvectorReal.at(i, k) * hessenbergImag.at(k, j)) +
-                 (eigenvectorImag.at(i, k) * hessenbergReal.at(k, j));
-        }
-        eigenvectorReal.at(i, j) = zzr;
-        eigenvectorImag.at(i, j) = zzi;
-      }
-    }
-  }
-
-  return 0;
-}
-
-constexpr int K_COMPLEX_EIGEN4_SIZE = 4;
-constexpr int K_COMPLEX_EIGEN4_LD = K_COMPLEX_EIGEN4_SIZE;
-// EISPACK `comqr2` backsubstitution uses column/row index `n` in an `nm`-stride
-// layout.
-constexpr int K_COMPLEX_EIGEN4_MATRIX_STORAGE =
-    (K_COMPLEX_EIGEN4_LD * K_COMPLEX_EIGEN4_SIZE) + K_COMPLEX_EIGEN4_SIZE + 1;
-constexpr int K_COMPLEX_EIGEN4_EIGENVALUE_STORAGE = K_COMPLEX_EIGEN4_SIZE + 1;
-
-[[nodiscard]] static double
-eigenvectorColumnNorm(const int order, const int col, const int leadingDim,
-                      const ArrayRef<double> eigenvectorReal,
-                      const ArrayRef<double> eigenvectorImag) {
-  double normSq = 0.0;
-  for (int row = 0; row < order; ++row) {
-    const size_t idx = EispackMatrixView::rowMajorIndex(row, col, leadingDim);
-    normSq += (eigenvectorReal[idx] * eigenvectorReal[idx]) +
-              (eigenvectorImag[idx] * eigenvectorImag[idx]);
-  }
-  return std::sqrt(normSq);
-}
-
-[[nodiscard]] static Complex normalizedEigenvectorEntry(const double real,
-                                                        const double imag,
-                                                        const double norm) {
-  if (norm > MATRIX_TOLERANCE) {
-    return {real / norm, imag / norm};
-  }
-  return {real, imag};
-}
-
-[[nodiscard]] static EigenDecomposition4x4 assembleEigenDecomposition4x4(
-    const std::array<double, K_COMPLEX_EIGEN4_EIGENVALUE_STORAGE>&
-        eigenvalueReal,
-    const std::array<double, K_COMPLEX_EIGEN4_EIGENVALUE_STORAGE>&
-        eigenvalueImag,
-    const std::array<double, K_COMPLEX_EIGEN4_MATRIX_STORAGE>& eigenvectorReal,
-    const std::array<double, K_COMPLEX_EIGEN4_MATRIX_STORAGE>&
-        eigenvectorImag) {
-  EigenDecomposition4x4 result;
-  for (int col = 0; col < K_COMPLEX_EIGEN4_SIZE; ++col) {
-    result.eigenvalues[static_cast<size_t>(col)] =
-        Complex(eigenvalueReal[static_cast<size_t>(col)],
-                eigenvalueImag[static_cast<size_t>(col)]);
-    const double norm =
-        eigenvectorColumnNorm(K_COMPLEX_EIGEN4_SIZE, col, K_COMPLEX_EIGEN4_SIZE,
-                              eigenvectorReal, eigenvectorImag);
-    for (int row = 0; row < K_COMPLEX_EIGEN4_SIZE; ++row) {
-      const size_t idx =
-          EispackMatrixView::rowMajorIndex(row, col, K_COMPLEX_EIGEN4_SIZE);
-      result.eigenvectors(static_cast<size_t>(row), static_cast<size_t>(col)) =
-          normalizedEigenvectorEntry(eigenvectorReal[idx], eigenvectorImag[idx],
-                                     norm);
-    }
-  }
-  return result;
-}
-
-static void splitMatrix4x4ToRealImag(
-    const Matrix4x4& matrix,
-    std::array<double, K_COMPLEX_EIGEN4_MATRIX_STORAGE>& matrixReal,
-    std::array<double, K_COMPLEX_EIGEN4_MATRIX_STORAGE>& matrixImag) {
-  for (size_t row = 0; row < Matrix4x4::K_ROWS; ++row) {
-    for (size_t col = 0; col < Matrix4x4::K_COLS; ++col) {
-      const Complex& value = matrix(row, col);
-      const size_t idx = row + (col * Matrix4x4::K_ROWS);
-      matrixReal[idx] = std::real(value);
-      matrixImag[idx] = std::imag(value);
-    }
-  }
-}
-
-/// Computes the eigendecomposition of a `4x4` complex matrix.
-///
-/// Stack-specialized variant of the dynamic-matrix EISPACK solver for `n = 4`.
-///
-/// @param matrix Source matrix.
-/// @return Eigenpairs, or `std::nullopt` if the solver does not converge.
-[[nodiscard]] static std::optional<EigenDecomposition4x4>
-eigenDecomposition4x4(const Matrix4x4& matrix) {
-  constexpr int order = K_COMPLEX_EIGEN4_SIZE;
-  constexpr int leadingDim = order;
-  constexpr int rowLow = 0;
-  constexpr int rowHigh = order - 1;
-
-  std::array<double, K_COMPLEX_EIGEN4_MATRIX_STORAGE> matrixReal{};
-  std::array<double, K_COMPLEX_EIGEN4_MATRIX_STORAGE> matrixImag{};
-  splitMatrix4x4ToRealImag(matrix, matrixReal, matrixImag);
-
-  std::array<double, 4> householderReal{};
-  std::array<double, 4> householderImag{};
-  std::array<double, K_COMPLEX_EIGEN4_EIGENVALUE_STORAGE> eigenvalueReal{};
-  std::array<double, K_COMPLEX_EIGEN4_EIGENVALUE_STORAGE> eigenvalueImag{};
-  std::array<double, K_COMPLEX_EIGEN4_MATRIX_STORAGE> eigenvectorReal{};
-  std::array<double, K_COMPLEX_EIGEN4_MATRIX_STORAGE> eigenvectorImag{};
-
-  eigenDecompositionReduceToHessenberg(leadingDim, order, rowLow, rowHigh,
-                                       matrixReal, matrixImag, householderReal,
-                                       householderImag);
-  const int convergenceStatus = eigenDecompositionQrSolve(
-      leadingDim, order, rowLow, rowHigh, householderReal, householderImag,
-      matrixReal, matrixImag, eigenvalueReal, eigenvalueImag, eigenvectorReal,
-      eigenvectorImag);
-  if (convergenceStatus != 0) {
-    return std::nullopt;
-  }
-  return assembleEigenDecomposition4x4(eigenvalueReal, eigenvalueImag,
-                                       eigenvectorReal, eigenvectorImag);
-}
-
-/// Computes the eigendecomposition of a `2x2` complex matrix using a
-/// closed-form formula.
-///
-/// @param matrix Source matrix.
-/// @return Eigenpairs, or `std::nullopt` if the closed-form solver produces
-/// non-finite eigenvalues.
-[[nodiscard]] static std::optional<EigenDecomposition2x2>
-eigenDecomposition2x2(const Matrix2x2& matrix) {
-  const Complex a = matrix(0, 0);
-  const Complex b = matrix(0, 1);
-  const Complex c = matrix(1, 0);
-  const Complex d = matrix(1, 1);
-  const Complex trace = a + d;
-  const Complex determinant = a * d - b * c;
-  const Complex discriminant = std::sqrt(trace * trace - 4.0 * determinant);
-  const Complex lambda0 = (trace + discriminant) * 0.5;
-  const Complex lambda1 = (trace - discriminant) * 0.5;
-  if (!isFiniteComplex(lambda0) || !isFiniteComplex(lambda1)) {
-    return std::nullopt;
-  }
-
-  if (std::abs(b) <= MATRIX_TOLERANCE && std::abs(c) <= MATRIX_TOLERANCE) {
-    if (!isFiniteComplex(a) || !isFiniteComplex(d)) {
-      return std::nullopt;
-    }
-    EigenDecomposition2x2 result;
-    result.eigenvalues = {a, d};
-    result.eigenvectors = Matrix2x2::identity();
-    return result;
-  }
-
-  auto eigenvectorFor = [&](const Complex& lambda) -> SmallVector<Complex> {
-    SmallVector<Complex> vector(2);
-    if (std::abs(b) > MATRIX_TOLERANCE) {
-      vector[0] = b;
-      vector[1] = lambda - a;
-    } else {
-      vector[0] = lambda - d;
-      vector[1] = c;
-    }
-    normalizeInPlace(vector);
-    return vector;
-  };
-
-  const SmallVector<Complex> vector0 = eigenvectorFor(lambda0);
-  const SmallVector<Complex> vector1 = eigenvectorFor(lambda1);
-
-  EigenDecomposition2x2 result;
-  result.eigenvalues = {lambda0, lambda1};
-  result.eigenvectors(0, 0) = vector0[0];
-  result.eigenvectors(1, 0) = vector0[1];
-  result.eigenvectors(0, 1) = vector1[0];
-  result.eigenvectors(1, 1) = vector1[1];
-  return result;
-}
-
-/// EISPACK eigendecomposition for square dynamic matrices.
-///
-/// For dimensions other than `1`, `2`, and `4`, which have specialized paths in
-/// @ref DynamicMatrix::eigenDecomposition. Uses EISPACK `corth` followed by
-/// `comqr2` (complex Hessenberg reduction and QR eigenanalysis). `pythag` and
-/// `csroot` follow John Burkardt's MIT-licensed EISPACK C port; `cdiv`,
-/// `corth`, and `comqr2` follow NETLIB EISPACK Fortran
-/// (https://netlib.org/eispack/cdiv.f, https://netlib.org/eispack/corth.f,
-/// https://netlib.org/eispack/comqr2.f). See also
-/// https://people.sc.fsu.edu/~jburkardt/c_src/eispack/eispack.c
-///
-/// @pre @p matrix has dimension at least `3` and not equal to `4`.
-///
-/// @param matrix Square source matrix.
-/// @return Eigenpairs, or `std::nullopt` if the matrix is not square, its
-/// dimension exceeds `INT_MAX`, or the solver does not converge.
-[[nodiscard]] static std::optional<EigenDecomposition>
-eigenDecompositionDynamic(const DynamicMatrix& matrix) {
-  const int64_t dim = matrix.rows();
-  if (dim != matrix.cols()) {
-    return std::nullopt;
-  }
-  if (dim > static_cast<int64_t>(std::numeric_limits<int>::max())) {
-    return std::nullopt;
-  }
-  assert(dim >= 3 && dim != 4);
-  const int order = static_cast<int>(dim);
-  const int leadingDim = order;
-  const int rowLow = 0;
-  const int rowHigh = order - 1;
-
-  const size_t matrixStorage =
-      (static_cast<size_t>(leadingDim) * static_cast<size_t>(order)) +
-      static_cast<size_t>(order) + 1U;
-  SmallVector<double> matrixReal(matrixStorage);
-  SmallVector<double> matrixImag(matrixStorage);
-  for (int row = 0; row < order; ++row) {
-    for (int col = 0; col < order; ++col) {
-      const Complex value = matrix(row, col);
-      const size_t idx = EispackMatrixView::rowMajorIndex(row, col, leadingDim);
-      matrixReal[idx] = std::real(value);
-      matrixImag[idx] = std::imag(value);
-    }
-  }
-
-  SmallVector<double> householderReal(static_cast<size_t>(order));
-  SmallVector<double> householderImag(static_cast<size_t>(order));
-  SmallVector<double> eigenvalueReal(static_cast<size_t>(order) + 1U);
-  SmallVector<double> eigenvalueImag(static_cast<size_t>(order) + 1U);
-  SmallVector<double> eigenvectorReal(matrixStorage);
-  SmallVector<double> eigenvectorImag(matrixStorage);
-
-  eigenDecompositionReduceToHessenberg(leadingDim, order, rowLow, rowHigh,
-                                       matrixReal, matrixImag, householderReal,
-                                       householderImag);
-  const int convergenceStatus = eigenDecompositionQrSolve(
-      leadingDim, order, rowLow, rowHigh, householderReal, householderImag,
-      matrixReal, matrixImag, eigenvalueReal, eigenvalueImag, eigenvectorReal,
-      eigenvectorImag);
-  if (convergenceStatus != 0) {
-    return std::nullopt;
-  }
-
-  EigenDecomposition result;
-  result.eigenvalues.reserve(static_cast<size_t>(order));
-  result.eigenvectors = DynamicMatrix(dim);
-  for (int col = 0; col < order; ++col) {
-    result.eigenvalues.emplace_back(eigenvalueReal[static_cast<size_t>(col)],
-                                    eigenvalueImag[static_cast<size_t>(col)]);
-    const double norm = eigenvectorColumnNorm(order, col, leadingDim,
-                                              eigenvectorReal, eigenvectorImag);
-    for (int row = 0; row < order; ++row) {
-      const size_t idx = EispackMatrixView::rowMajorIndex(row, col, leadingDim);
-      result.eigenvectors(row, col) = normalizedEigenvectorEntry(
-          eigenvectorReal[idx], eigenvectorImag[idx], norm);
-    }
-  }
-  return result;
-}
-
-std::optional<EigenDecomposition2x2> Matrix2x2::eigenDecomposition() const {
-  return eigenDecomposition2x2(*this);
-}
-
-std::optional<EigenDecomposition4x4> Matrix4x4::eigenDecomposition() const {
-  return eigenDecomposition4x4(*this);
-}
-
 Complex& Matrix8x8::operator()(size_t row, size_t col) {
   return data[checkedFlatIndex(row, col, K_COLS)];
 }
@@ -1790,60 +884,233 @@ DynamicMatrix operator*(const Complex& scalar, const DynamicMatrix& matrix) {
   return matrix * scalar;
 }
 
-EigenDecomposition
-EigenDecomposition::from(const EigenDecomposition2x2& eigen2) {
-  EigenDecomposition result;
-  result.eigenvalues.assign(eigen2.eigenvalues.begin(),
-                            eigen2.eigenvalues.end());
-  result.eigenvectors = DynamicMatrix(eigen2.eigenvectors);
-  return result;
+/// Choose the eigenvalue of the trailing 2x2 block closest to its last entry.
+static Complex wilkinsonShift(const DynamicMatrix& a, const int64_t end) {
+  const auto d = a(end, end);
+  const auto h = .5 * (a(end - 1, end - 1) - d);
+  const auto bc = a(end - 1, end) * a(end, end - 1);
+  const auto delta = std::sqrt(h * h + bc);
+  const auto denominator =
+      std::norm(h + delta) >= std::norm(h - delta) ? h + delta : h - delta;
+  return denominator == 0. ? d : d - bc / denominator;
 }
 
-EigenDecomposition
-EigenDecomposition::from(const EigenDecomposition4x4& eigen4) {
-  EigenDecomposition result;
-  result.eigenvalues.assign(eigen4.eigenvalues.begin(),
-                            eigen4.eigenvalues.end());
-  result.eigenvectors = DynamicMatrix(eigen4.eigenvectors);
-  return result;
+/// Reduce a normal matrix to diagonal Schur form, accumulating the basis
+/// change in rows. Repeated eigenvalues need no back substitution.
+static bool diagonalize(DynamicMatrix& a, DynamicMatrix& vectors,
+                        const double tolerance) {
+  const auto n = a.rows();
+  // Apply G A G† and G V, with G chosen to eliminate y in (x,y).
+  const auto rotate = [&](int64_t i, Complex x, Complex y, int64_t first,
+                          int64_t last, int64_t lastRow) {
+    if (y == 0.) {
+      return;
+    }
+    const auto ax = std::abs(x);
+    const auto length = std::hypot(ax, std::abs(y));
+    const auto cosine = ax / length;
+    const auto sine = (ax == 0. ? 1. : std::conj(x) / ax) * (y / length);
+    const auto apply = [cosine](Complex& u, Complex& v, Complex s) {
+      const auto old = u;
+      u = cosine * old + std::conj(s) * v;
+      v = cosine * v - s * old;
+    };
+    for (int64_t k = first; k <= last; ++k) {
+      apply(a(i, k), a(i + 1, k), sine);
+    }
+    for (int64_t k = 0; k <= lastRow; ++k) {
+      apply(a(k, i), a(k, i + 1), std::conj(sine));
+    }
+    for (int64_t k = 0; k < n; ++k) {
+      apply(vectors(i, k), vectors(i + 1, k), sine);
+    }
+  };
+
+  // Upper Hessenberg form permits an implicit QR step with adjacent rotations.
+  for (int64_t j = 0; j + 2 < n; ++j) {
+    for (int64_t i = n - 2; i > j; --i) {
+      rotate(i, a(i, j), a(i + 1, j), j, n - 1, n - 1);
+      a(i + 1, j) = 0.;
+    }
+  }
+  const auto active = [&](int64_t i) {
+    return std::abs(a(i, i - 1)) > tolerance;
+  };
+  for (int64_t end = n - 1; end > 0; --end) {
+    for (int step = 0; active(end); ++step) {
+      if (step == 48) {
+        return false;
+      }
+      int64_t start = end - 1;
+      while (start > 0 && active(start)) {
+        --start;
+      }
+      auto shift = wilkinsonShift(a, end);
+      // Break cycles, e.g. a cyclic permutation with a constant diagonal.
+      if (shift == 1. || step % 12 == 11) {
+        shift = a(end, end) + std::abs(a(end, end - 1));
+      }
+      for (int64_t i = start; i < end; ++i) {
+        const auto x = i == start ? a(i, i) - shift : a(i, i - 1);
+        const auto y = i == start ? a(i + 1, i) : a(i + 1, i - 1);
+        rotate(i, x, y, i == start ? i : i - 1, end, std::min(i + 2, end));
+        if (i != start) {
+          a(i + 1, i - 1) = 0.;
+        }
+      }
+    }
+  }
+  return true;
 }
 
-std::optional<EigenDecomposition> DynamicMatrix::eigenDecomposition() const {
-  const size_t dim = checkedDim(rows());
-  if (dim == 0) {
+/// Recover the side of the branch cut for an isolated eigenvalue from the
+/// original unitary. Row i of the accumulated basis is the adjoint eigenvector.
+static double rayleighImaginaryPart(const DynamicMatrix& unitary,
+                                    const DynamicMatrix& vectors,
+                                    const int64_t i) {
+  double imaginary = 0.;
+  for (int64_t j = 0; j < unitary.rows(); ++j) {
+    Complex product{};
+    for (int64_t k = 0; k < unitary.rows(); ++k) {
+      product += unitary(j, k) * std::conj(vectors(i, k));
+    }
+    imaginary += std::imag(vectors(i, j) * product);
+  }
+  return imaginary;
+}
+
+std::optional<DynamicMatrix> powerUnitary(DynamicMatrix matrix,
+                                          double exponent) {
+  const auto n = matrix.rows();
+  if (n == 0 || !std::isfinite(exponent)) {
     return std::nullopt;
   }
-  if (dim == 1) {
-    return EigenDecomposition{
-        .eigenvalues = {data_.front()},
-        .eigenvectors = identity(1),
-    };
+  if (exponent == 0.) {
+    return DynamicMatrix::identity(n);
   }
-  if (dim == 2) {
-    Matrix2x2 fixed;
-    if (!fixed.assignFrom(*this)) {
-      return std::nullopt;
-    }
-    const std::optional<EigenDecomposition2x2> eigen2 =
-        fixed.eigenDecomposition();
-    if (!eigen2) {
-      return std::nullopt;
-    }
-    return EigenDecomposition::from(*eigen2);
+  if (exponent == 1.) {
+    return matrix;
   }
-  if (dim == 4) {
-    Matrix4x4 fixed;
-    if (!fixed.assignFrom(*this)) {
-      return std::nullopt;
-    }
-    const std::optional<EigenDecomposition4x4> eigen4 =
-        fixed.eigenDecomposition();
-    if (!eigen4) {
-      return std::nullopt;
-    }
-    return EigenDecomposition::from(*eigen4);
+  if (exponent == -1.) {
+    return matrix.adjoint();
   }
-  return eigenDecompositionDynamic(*this);
+  if (exponent == 2.) {
+    return matrix * matrix;
+  }
+
+  constexpr auto eps = std::numeric_limits<double>::epsilon();
+  const bool fractional = !mqt::isIntegerExponent(exponent);
+  const auto original = fractional ? matrix : DynamicMatrix{};
+  // A phase on an uncoupled basis state must not set the scale of a rotation.
+  SmallVector<int64_t> isolated;
+  const auto restorePhases =
+      [&](DynamicMatrix result) -> std::optional<DynamicMatrix> {
+    for (const auto i : isolated) {
+      const auto phase = std::pow(original(i, i) + 0., exponent);
+      if (!std::isfinite(phase.real()) || !std::isfinite(phase.imag())) {
+        return std::nullopt;
+      }
+      result(i, i) = phase;
+    }
+    return result;
+  };
+  if (fractional) {
+    for (int64_t i = 0; i < n; ++i) {
+      if (llvm::all_of(llvm::seq<int64_t>(0, n), [&](int64_t j) {
+            return i == j || (matrix(i, j) == 0. && matrix(j, i) == 0.);
+          })) {
+        isolated.push_back(i);
+        matrix(i, i) = 1.;
+      }
+    }
+    if (isolated.size() == static_cast<size_t>(n)) {
+      return restorePhases(std::move(matrix));
+    }
+  }
+
+  // Shift -1 to zero so small phases on either side of the cut survive QR.
+  double skewNorm = 0.;
+  bool commonScale = true;
+  double magnitude = 0.;
+  bool real = true;
+  for (int64_t i = 0; i < n; ++i) {
+    matrix(i, i) += 1.;
+    for (int64_t j = 0; j < n; ++j) {
+      real &= matrix(i, j).imag() == 0.;
+      const auto skew = matrix(i, j) - std::conj(matrix(j, i));
+      skewNorm += std::norm(skew);
+      for (const auto part : {std::abs(skew.real()), std::abs(skew.imag())}) {
+        if (part != 0.) {
+          commonScale &= magnitude == 0. || magnitude == part;
+          magnitude = part;
+        }
+      }
+    }
+  }
+  skewNorm = .5 * std::sqrt(skewNorm);
+  const bool hermitian = skewNorm == 0.;
+  // A Pauli rotation has one signed scale in its skew-Hermitian part.
+  // Amplifying independently rounded components can change the rotation axis.
+  const auto scale =
+      commonScale && skewNorm > 2. * eps && skewNorm < 1. ? skewNorm : 1.;
+  if (scale < 1.) {
+    for (int64_t i = 0; i < n; ++i) {
+      for (int64_t j = i; j < n; ++j) {
+        const auto a = matrix(i, j);
+        const auto b = std::conj(matrix(j, i));
+        const auto h = .5 * (a + b);
+        const auto k = .5 * (a - b) / scale;
+        matrix(i, j) = h + k;
+        matrix(j, i) = std::conj(h - k);
+      }
+    }
+  }
+  constexpr double tolerance = 8. * eps;
+  auto vectors = DynamicMatrix::identity(n);
+  if (!diagonalize(matrix, vectors, tolerance)) {
+    return std::nullopt;
+  }
+
+  std::optional<double> nearCut;
+  const auto adjoint = vectors.adjoint();
+  for (int64_t i = 0; i < n; ++i) {
+    const auto x = matrix(i, i).real() - 1.;
+    auto y = matrix(i, i).imag();
+    if (x < 0.) {
+      // Opposite sides of the cut give different principal roots even
+      // when both roots square back to the original matrix.
+      if (fractional && !hermitian && std::abs(y) * 1.e-10 <= tolerance) {
+        if (skewNorm <= 2. * eps ||
+            (nearCut &&
+             (std::signbit(*nearCut) != std::signbit(y) ||
+              std::min(std::abs(*nearCut), std::abs(y)) <= tolerance))) {
+          return std::nullopt;
+        }
+        nearCut = y;
+        if (!real && std::abs(y) <= tolerance) {
+          y = rayleighImaginaryPart(original, vectors, i) / scale;
+          if (std::abs(y) <= 2. * eps) {
+            return std::nullopt;
+          }
+        }
+      }
+      if (hermitian || (real && std::abs(y) <= tolerance)) {
+        y = 0.;
+      }
+    }
+    // Verification observes small deviations from unitarity after powering.
+    const auto factor = std::pow(Complex(x, y * scale + 0.), exponent);
+    if (!std::isfinite(factor.real()) || !std::isfinite(factor.imag())) {
+      return std::nullopt;
+    }
+    for (int64_t j = 0; j < n; ++j) {
+      if (i != j && std::abs(matrix(i, j)) > 1.e-11) {
+        return std::nullopt;
+      }
+      vectors(i, j) *= factor;
+    }
+  }
+  return restorePhases(adjoint * vectors);
 }
 
 } // namespace mlir::qco
