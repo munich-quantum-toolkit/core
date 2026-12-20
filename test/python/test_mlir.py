@@ -54,7 +54,7 @@ from mqt.core.mlir import (
     simulate,
     submit_program,
 )
-from mqt.core.qdmi import CustomSessionParameter, Device, ProgramFormat, open_ddsim_device
+from mqt.core.qdmi import ProgramFormat, Session, open_ddsim_device
 
 requires_qiskit_translation = pytest.mark.skipif(
     not supports_qiskit_translation(),
@@ -560,7 +560,7 @@ def test_iqm_json_program(frontend: str, tmp_path: Path) -> None:
         source = circuit
     else:
         source = qasm3.dumps(circuit)
-    target = CompilerTarget.from_device_id("mqt.sc.iqm.garnet")
+    target = CompilerTarget.from_device(Session().get_device("mqt.sc.iqm.garnet"))
     if frontend == "native":
         circuit.global_phase = 0.137
         direct = QCProgram.from_qiskit(circuit, native=True).to_iqm_json(target)
@@ -947,7 +947,7 @@ def garnet_target() -> CompilerTarget:
     Returns:
         The detached compiler target.
     """
-    return CompilerTarget.from_device_id("mqt.sc.iqm.garnet")
+    return CompilerTarget.from_device(Session().get_device("mqt.sc.iqm.garnet"))
 
 
 def test_compile_program_for_qdmi_target(garnet_target: CompilerTarget) -> None:
@@ -2187,7 +2187,7 @@ def test_compiler_target_construction_preserves_validation_errors() -> None:
 @pytest.mark.parametrize(("family", "qubits", "edges"), [("heron", 156, 176), ("nighthawk", 120, 218)])
 def test_ibm_sc_models_compile(family: str, qubits: int, edges: int) -> None:
     """Packaged IBM models preserve topology through QDMI import and compilation."""
-    target = CompilerTarget.from_device_id(f"mqt.sc.ibm.{family}")
+    target = CompilerTarget.from_device(Session().get_device(f"mqt.sc.ibm.{family}"))
     assert target.num_sites == qubits
     assert len(target.couplings) == edges
     assert {op.name for op in target.operations} == {"id", "x", "sx", "rz", "cz", "measure", "reset"}
@@ -2205,32 +2205,12 @@ def test_ibm_sc_models_compile(family: str, qubits: int, edges: int) -> None:
         assert target.supports_operation(item.operation.name, len(sites), len(item.operation.params), sites)
 
 
-def test_compiler_target_from_device_id_forwards_parameters_and_compiles(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Forward driver-session options and compile with the returned target."""
-    device = open_ddsim_device(1)
-    calls = []
-
-    def capture_open(device_id: str, **parameters: object) -> Device:
-        calls.append((device_id, parameters))
-        return device
-
-    monkeypatch.setattr("mqt.core.qdmi.open_device", capture_open)
-    custom_parameters = {CustomSessionParameter.CUSTOM2: "typed"}
-    by_id = CompilerTarget.from_device_id("mqt.ddsim.default", project_id="test", custom_parameters=custom_parameters)
-
-    assert calls == [("mqt.ddsim.default", {"project_id": "test", "custom_parameters": custom_parameters})]
+def test_compiler_target_from_fresh_session() -> None:
+    """Compile with a target after the session and device wrappers have gone out of scope."""
+    target = CompilerTarget.from_device(Session().get_device("mqt.ddsim.default"))
     source = 'OPENQASM 3; include "stdgates.inc"; qubit q; x q; bit c = measure q;'
-    compiled = compile_program(source, target=by_id)
+    compiled = compile_program(source, target=target)
     assert sample(compiled, shots=1) == {"1": 1}
-
-
-def test_compiler_target_from_device_id_preserves_open_errors() -> None:
-    """Stable-ID construction retains Client lookup errors."""
-    with pytest.raises(IndexError, match="has no device with ID"):
-        CompilerTarget.from_device_id("unknown.device")
-    # Exercise runtime validation with a deliberately unknown keyword.
-    with pytest.raises(TypeError, match="incompatible"):
-        CompilerTarget.from_device_id("mqt.ddsim.default", unknown="value")  # ty: ignore[unknown-argument]
 
 
 def test_qco_program_runs_textual_pipeline(capfd: pytest.CaptureFixture[str]) -> None:

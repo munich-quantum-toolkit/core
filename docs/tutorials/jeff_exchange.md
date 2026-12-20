@@ -212,9 +212,9 @@ let the compiler select a supported execution format, then submit it through
 QDMI:
 
 ```{code-cell} ipython3
-from mqt.core.qdmi import open_device
+from mqt.core.qdmi import Session
 
-device = open_device("mqt.ddsim.default")
+device = Session().get_device("mqt.ddsim.default")
 compiled = compile_program(feedback_received, target=device)
 job = submit_program(compiled, target=device, num_shots=64, seed=17)
 assert job.wait()

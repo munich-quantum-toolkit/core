@@ -23,7 +23,7 @@ targets, see the
 
 ```{code-cell} ipython3
 from mqt.core.mlir import compile_program, submit_program
-from mqt.core.qdmi import open_device
+from mqt.core.qdmi import Session
 
 bell_qasm = """OPENQASM 3;
 include "stdgates.inc";
@@ -33,7 +33,7 @@ h q[0];
 cx q[0], q[1];
 result = measure q;
 """
-device = open_device("mqt.ddsim.default")
+device = Session().get_device("mqt.ddsim.default")
 compiled = compile_program(bell_qasm, target=device)
 job = submit_program(compiled, target=device, num_shots=64)
 if not job.wait():

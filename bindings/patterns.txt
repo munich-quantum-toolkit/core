@@ -182,12 +182,6 @@ mqt\.core\.mlir\.CompilerTarget\.from_device$:
     def from_device(device: Device) -> CompilerTarget:
         \doc
 
-mqt\.core\.mlir\.CompilerTarget\.from_device_id$:
-    \from collections.abc import Mapping
-    @staticmethod
-    def from_device_id(device_id: str, *, driver_path: str | os.PathLike[str] | None = None, token: str | None = None, auth_file: str | os.PathLike[str] | None = None, auth_url: str | None = None, username: str | None = None, password: str | None = None, project_id: str | None = None, custom_parameters: Mapping[mqt.core.qdmi.CustomSessionParameter, str] | None = None) -> CompilerTarget:
-        \doc
-
 mqt\.core\.mlir\.__prefix__$:
     \from typing import TypeAlias, TypedDict, Unpack
     \from typing_extensions import TypeVar
@@ -644,23 +638,6 @@ mqt\.core\.qdmi\.Session\.__init__$:
         project_id: str | None = None,
         custom_parameters: Mapping[CustomSessionParameter, str] | None = None,
     ) -> None: ...
-
-mqt\.core\.qdmi\.open_device$:
-    \from collections.abc import Mapping
-    \import os
-    def open_device(
-        device_id: str,
-        *,
-        driver_path: str | bytes | os.PathLike[str | bytes] | None = None,
-        token: str | None = None,
-        auth_file: str | bytes | os.PathLike[str | bytes] | None = None,
-        auth_url: str | None = None,
-        username: str | None = None,
-        password: str | None = None,
-        project_id: str | None = None,
-        custom_parameters: Mapping[CustomSessionParameter, str] | None = None,
-    ) -> Device:
-        \doc
 
 mqt\.core\.qdmi\.builtin_driver\.add_manifest$:
     \import os

@@ -45,19 +45,19 @@ job handle fails. Internal registry and configuration allocations are not
 recoverable; applications must not rely on a status return for general memory
 exhaustion. The driver does not install a process-wide allocation handler.
 
-Any compatible driver can be selected through the standard opening API:
+Select a compatible driver when you open a {py:class}`~mqt.core.qdmi.Session`.
 
 ```python
-from mqt.core.qdmi import open_device
+from mqt.core.qdmi import Session
 
-device = open_device("example.device", driver_path="/path/to/libdriver.so", token="...")
+session = Session(driver_path="/path/to/libdriver.so", token="...")
+device = session.get_device("example.device")
 ```
 
 The driver defines how it uses the token and which devices it exposes. Only the
 builtin driver accepts per-device session overrides from manifests.
 
-Use {py:class}`~mqt.core.qdmi.Session` to reuse a driver session across device
-lookups:
+Omit `driver_path` to use the default driver. Reuse the session across lookups.
 
 ```{code-cell} ipython3
 from mqt.core.qdmi import Session
@@ -137,11 +137,10 @@ Providers can publish descriptive names as aliases of these enum members. Pass
 the aliases directly as mapping keys. Omit a key to use the provider default.
 
 Manifest registration, listing configured IDs without opening devices, and
-opening a single configured device use MQT Core driver extensions. Use the
-generic `Session` and `open_device` APIs with other drivers; these APIs require
-only the standard QDMI Client Interface. The builtin driver's shared library
-exports that interface and the three C extensions, while keeping its C++
-implementation internal.
+opening a single configured device use MQT Core driver extensions. Use `Session`
+with other drivers. It requires only the standard QDMI Client Interface. The
+builtin driver's shared library exports that interface and the three C
+extensions, while keeping its C++ implementation internal.
 
 ### Reuse a device across SDKs
 
@@ -355,16 +354,11 @@ The bytes describe a local QDMI ABI value, not a network encoding.
 
 ## Usage
 
-Use `device_ids()` to list the stable IDs visible with default session
-parameters. `open_device` starts a fresh session and finds the requested ID in
-its device list. Use `Session` when authentication or other session parameters
-are needed.
+Use `session.device_ids` to list the stable IDs visible to a session. To inspect
+each device, iterate over `session.devices`.
 
 ```{code-cell} ipython3
-from mqt.core.qdmi import device_ids, open_device
-
-for device_id in device_ids():
-    device = open_device(device_id)
+for device in session.devices:
     print(device.name())
 ```
 

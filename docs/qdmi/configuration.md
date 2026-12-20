@@ -11,7 +11,7 @@ without loading libraries or contacting providers. `builtin_driver.open_device`
 loads only the device you select.
 
 Other QDMI drivers can use their own configuration formats. The C++ and Python
-`Session` and `open_device` APIs work with any compatible QDMI client library.
+`Session` APIs work with any compatible QDMI client library.
 
 :::{warning}
 QDMI configuration is a native-code loading trust boundary. Use configuration
@@ -241,8 +241,8 @@ immutable when the driver first reads the catalogue, either for enumeration or
 for opening a device.
 
 `builtin_driver` always uses the builtin MQT Core QDMI driver, independently of
-`MQT_CORE_QDMI_DRIVER`. Standard `Session` and `open_device` calls honor that
-environment variable.
+`MQT_CORE_QDMI_DRIVER`. Standard `Session` calls honor that environment
+variable.
 
 ## Using configured devices
 
@@ -265,9 +265,8 @@ devices and skips those that fail to open. Another driver may present a
 different device list and configuration behavior.
 
 Set `MQT_CORE_QDMI_CONFIG_FILE` or `MQT_CORE_QDMI_CONFIG_JSON` before the first
-driver call. Every {py:func}`~mqt.core.qdmi.open_device` call creates a fresh
-driver session and finds the stable ID in the session’s device list. The
-returned {py:class}`~mqt.core.qdmi.Device` and any
+driver call. Use `Session().get_device(device_id)` to select a device in a fresh
+driver session. The returned {py:class}`~mqt.core.qdmi.Device` and any
 {py:class}`~mqt.core.qdmi.Device.Site`,
 {py:class}`~mqt.core.qdmi.Device.Operation`, or {py:class}`~mqt.core.qdmi.Job`
 wrapper derived from it keeps that driver session alive. The session is released

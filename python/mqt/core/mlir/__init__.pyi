@@ -632,21 +632,6 @@ class CompilerTarget:
             ValueError: If the selected operations or connectivity cannot be represented.
         """
 
-    @staticmethod
-    def from_device_id(
-        device_id: str,
-        *,
-        driver_path: str | os.PathLike[str] | None = None,
-        token: str | None = None,
-        auth_file: str | os.PathLike[str] | None = None,
-        auth_url: str | None = None,
-        username: str | None = None,
-        password: str | None = None,
-        project_id: str | None = None,
-        custom_parameters: Mapping[mqt.core.qdmi.CustomSessionParameter, str] | None = None,
-    ) -> CompilerTarget:
-        """Open a device through :func:`mqt.core.qdmi.open_device` and snapshot its compiler target."""
-
     @property
     def name(self) -> str | None:
         """The target name, if available."""
