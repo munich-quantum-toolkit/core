@@ -35,6 +35,7 @@
 #include "llvm/ADT/TypeSwitch.h"
 #include "llvm/Support/ErrorHandling.h"
 
+#include <array>
 #include <cassert>
 #include <cmath>
 #include <cstddef>
@@ -56,6 +57,17 @@ namespace mlir::qco {
     return X;
   }
   return isa<YOp, RYOp, RYYOp>(op) ? Y : I;
+}
+
+/// Ordered generator of a Pauli gate or single-angle rotation.
+/// The unused second wire of a single-qubit gate carries the identity.
+[[nodiscard]] inline std::array<mqt::PauliAxis, 2> getPauliAxes(Operation* op) {
+  using enum mqt::PauliAxis;
+  if (isa<RZXOp>(op)) {
+    return {Z, X};
+  }
+  const auto axis = getCommutingAxis(op);
+  return {axis, op->getNumResults() == 2 ? axis : I};
 }
 
 /// Match a rotation whose only parameter adds on the same ordered wires.

@@ -18,7 +18,6 @@
 #include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/QCOUtils.h"
-#include "mqt/Dialect/QCO/Transforms/Decomposition/Pauli.h"
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
 #include "mqt/Dialect/QCO/Utils/FunctionUtils.h"
 #include "mqt/Dialect/QCO/Utils/WireIterator.h"
@@ -2074,9 +2073,7 @@ struct DecomposeControlledGatePattern final : OpRewritePattern<CtrlOp> {
 
     if (op.getNumTargets() == 2 &&
         isa<RXXOp, RYYOp, RZXOp, RZZOp>(inner.getOperation())) {
-      const auto axes = decomposition::getPauliRotations(inner.getOperation())
-                            ->rotations.front()
-                            .axes;
+      const auto axes = getPauliAxes(inner.getOperation());
       const std::array targets{
           numControls +
               cast<BlockArgument>(inner.getInputQubit(0)).getArgNumber(),
