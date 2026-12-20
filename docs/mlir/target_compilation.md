@@ -468,16 +468,25 @@ remaining rotations stay in order. The compiler considers both directions along
 the factors of each parity tree and emits the plan that saves more CNOT pairs.
 
 On all-to-all targets, the compiler shares parities before inlining so repeated
-calls copy the smaller circuit. On an explicit coupling graph, the compiler
-inlines first so rotations in separate calls can share a parity. The new
-interactions can require extra SWAPs. When the compiler can compare native
-circuits, it keeps the original circuit and tries sharing on a second circuit.
-The same alternative can share rotations within branches and loop bodies. In a
-nested block, the compiler only tries a shared parity plan if it covers at least
-as many CNOT pairs as remain in the individual rotations. This avoids routing
-another copy of the program for a small overlap. It computes the remaining
-parity along a chain to limit the number of partners per qubit. Both circuits
-use the same mapping settings and the native cost comparison described below.
+calls copy the smaller circuit. The ordered planner can share factors across
+consecutive groups of RZ rotations. It excludes P gates because negating their
+angles changes the global phase. For groups that use only P gates, the compiler
+can also share a parity between two distinct commuting products with two active
+qubits and at least two common Z factors. For example, XYZZ and YXZZ need eight
+CNOTs together and twelve separately. When a group of P gates has five or more
+common Z factors, the compiler combines them in a balanced tree so independent
+CNOTs can run in parallel.
+
+On an explicit coupling graph, the compiler inlines first so rotations in
+separate calls can share a parity. New interactions can require extra SWAPs.
+When the compiler can compare native circuits, it keeps the original circuit and
+tries sharing on a second circuit. The same alternative can share rotations
+within branches and loop bodies. In a nested block, the compiler only tries a
+shared parity plan if it covers at least as many CNOT pairs as remain in the
+individual rotations. This avoids routing another copy of the program for a
+small overlap. It computes the remaining parity along a chain to limit the
+number of partners per qubit. Both circuits use the same mapping settings and
+the native cost comparison described below.
 
 After routing, a SWAP and a runtime RZZ on the same pair can share three CZ
 gates. Lowering them separately takes five. The compiler tracks which wire each

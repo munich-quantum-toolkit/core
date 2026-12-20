@@ -636,6 +636,37 @@ rzz(-1.15) q[2], q[6]; rzz(-0.89) q[2], q[7];
 h q[3]; rzz(0.27) q[3], q[4];
 )",
                      environment, {}, 26, 20);
+
+  const std::string header =
+      R"(OPENQASM 3.0; include "stdgates.inc"; qubit[8] q;)";
+  auto source = header;
+  const auto rotate = [&](bool y0, bool y7, const char* phase) {
+    source += y0 ? "rx(pi/2) q[0];" : "h q[0];";
+    source += y7 ? "rx(pi/2) q[7];" : "h q[7];";
+    source += "cx q[0],q[1]; cx q[1],q[2]; cx q[2],q[3]; cx q[3],q[4];"
+              "cx q[4],q[5]; cx q[5],q[6]; cx q[6],q[7];";
+    source += phase;
+    source += "cx q[6],q[7]; cx q[5],q[6]; cx q[4],q[5]; cx q[3],q[4];"
+              "cx q[2],q[3]; cx q[1],q[2]; cx q[0],q[1];";
+    source += y0 ? "rx(-pi/2) q[0];" : "h q[0];";
+    source += y7 ? "rx(-pi/2) q[7];" : "h q[7];";
+  };
+  // The two products share six Z factors. Three layers reduce these
+  // factors and a fourth joins the pivot. Reverse the tree after two
+  // CXs that change and restore the active parity.
+  rotate(false, false, "p(0.13) q[7];");
+  rotate(true, true, "p(-0.31) q[7];");
+  checkNativeCircuit(source, environment, {}, 16, 10);
+
+  // The RZ products form two commuting pairs, XX/YY and XY/YX. Keeping
+  // their order lets all four share the six Z factors. Compute and undo
+  // those factors once and allow two further CXs per rotation.
+  source = header;
+  rotate(false, false, "rz(0.13) q[7];");
+  rotate(true, true, "rz(-0.31) q[7];");
+  rotate(false, true, "rz(0.19) q[7];");
+  rotate(true, false, "rz(-0.25) q[7];");
+  checkNativeCircuit(source, environment, {}, 20, 20);
 }
 
 TEST_F(CompilerPipelineTest, SharePauliRotationsInsideLoopAndBranch) {

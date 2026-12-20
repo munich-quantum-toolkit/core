@@ -231,7 +231,7 @@ struct Rotation {
 // Equal parity of the number of Ys ensures commutation when the Z
 // support is fixed and all other axes are X or Y. Share the actual
 // terms in Gray code order to limit changes in the parity.
-static size_t shareGroup(MutableArrayRef<Rotation> rows,
+static size_t shareGroup(MutableArrayRef<Rotation> rows, bool allToAll,
                          llvm::function_ref<void()> preserveOriginal) {
   auto& first = rows.front();
   SmallVector<size_t> active, path;
@@ -287,7 +287,16 @@ static size_t shareGroup(MutableArrayRef<Rotation> rows,
         .negative = row.negative != ((weight & 2U) != 0),
     });
   }
-  if (terms.size() < 3) {
+  // The ordered planner can share RZ factors across group boundaries.
+  // It cannot handle P gates, whose global phase depends on the angle.
+  const bool phaseGroup = allToAll && llvm::all_of(terms, [](const Term& term) {
+                            return isa<POp>(term.gate);
+                          });
+  // With two active wires, visiting the other mask and returning costs
+  // two CXs. Sharing saves two CXs per common Z factor without routing.
+  const bool pair = phaseGroup && terms.size() == 2 && active.size() == 2 &&
+                    path.size() >= 2 && terms.front().mask != terms.back().mask;
+  if (terms.size() < 3 && !pair) {
     return 0;
   }
   llvm::stable_sort(
@@ -304,10 +313,10 @@ static size_t shareGroup(MutableArrayRef<Rotation> rows,
     mask = term.mask;
   }
   cost += std::popcount(mask);
-  // Save at least one full parity computation. Nested blocks must
-  // also pay for routing a second circuit, as in ordered sharing.
+  // Larger groups must save at least one full parity computation.
+  // Nested blocks must also pay for routing a second circuit.
   const auto original = terms.size() * baseCost;
-  if (distinct < 3 || cost + baseCost > original ||
+  if ((!pair && (distinct < 3 || cost + baseCost > original)) ||
       (!isa<func::FuncOp>(first.angle->getParentOp()) && 2 * cost > original)) {
     return 0;
   }
@@ -331,9 +340,26 @@ static size_t shareGroup(MutableArrayRef<Rotation> rows,
     cx(root, j);
   }
   pivot = HOp::create(builder, loc, pivot).getQubitOut();
-  path.push_back(root);
-  for (size_t i = 1; i < path.size(); ++i) {
-    cx(path[i - 1], path[i]);
+  // The fanout on four active wires can hide three layers of the Z
+  // reduction. Pair neighboring parities in rounds for longer paths.
+  SmallVector<std::pair<size_t, size_t>> parity;
+  parity.reserve(path.size());
+  if (phaseGroup && path.size() > 4) {
+    std::ranges::reverse(path);
+    for (size_t stride = 1; stride < path.size(); stride *= 2) {
+      for (size_t i = stride; i < path.size(); i += 2 * stride) {
+        parity.emplace_back(path[i], path[i - stride]);
+      }
+    }
+    parity.emplace_back(path.front(), root);
+  } else {
+    path.push_back(root);
+    for (size_t i = 1; i < path.size(); ++i) {
+      parity.emplace_back(path[i - 1], path[i]);
+    }
+  }
+  for (auto [a, b] : parity) {
+    cx(a, b);
   }
 
   const auto changeParity = [&](uint64_t next) {
@@ -360,8 +386,8 @@ static size_t shareGroup(MutableArrayRef<Rotation> rows,
     }
   }
   changeParity(0);
-  for (size_t i = path.size() - 1; i > 0; --i) {
-    cx(path[i - 1], path[i]);
+  for (auto [a, b] : llvm::reverse(parity)) {
+    cx(a, b);
   }
   pivot = HOp::create(builder, loc, pivot).getQubitOut();
   for (const auto j : llvm::reverse(llvm::drop_begin(active))) {
@@ -1017,9 +1043,10 @@ static void share(Block& block, RoutingCandidates* routed = nullptr) {
   }
   // Consumed rows have no angle. Skip their entire span before linking
   // the remaining RZ rotations, whose input operands were updated in place.
-  for (size_t i = 0; i + 2 < rows.size();) {
-    const auto count = shareGroup(MutableArrayRef<Rotation>(rows).drop_front(i),
-                                  preserveOriginal);
+  for (size_t i = 0; i + 1 < rows.size();) {
+    const auto count =
+        shareGroup(MutableArrayRef<Rotation>(rows).drop_front(i),
+                   /*allToAll=*/routed == nullptr, preserveOriginal);
     i += std::max<size_t>(1, count);
   }
   llvm::erase_if(rows, [](const Rotation& row) {
