@@ -630,13 +630,7 @@ payloadForOutput(OutputFormat output) {
     // Intermediate representations have no execution transport constraints.
     return unwrap(mlir::PayloadSpecification::create(
         {.id = "mqt", .version = "1.0", .profile = ""},
-        {
-            {.id = mlir::ProgramCapability::FORWARD_BRANCHING.str()},
-            {.id = mlir::ProgramCapability::COUNTED_ITERATION.str()},
-            {.id = mlir::ProgramCapability::CONDITIONAL_LOOP.str()},
-            {.id = mlir::ProgramCapability::MULTIWAY_BRANCHING.str()},
-            {.id = mlir::ProgramCapability::CLASSICAL_ASSIGNMENT.str()},
-        }));
+        mlir::controlFlowCapabilities()));
   }
 }
 

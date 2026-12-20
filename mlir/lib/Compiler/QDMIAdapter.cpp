@@ -725,13 +725,7 @@ payloadSpecificationForProgramFormat(QDMI_Program_Format format) {
             .version = std::to_string(mqt::QPY_VERSION),
             .encoding = PayloadEncoding::Binary,
         },
-        {
-            {.id = ProgramCapability::FORWARD_BRANCHING.str()},
-            {.id = ProgramCapability::COUNTED_ITERATION.str()},
-            {.id = ProgramCapability::CONDITIONAL_LOOP.str()},
-            {.id = ProgramCapability::MULTIWAY_BRANCHING.str()},
-            {.id = ProgramCapability::CLASSICAL_ASSIGNMENT.str()},
-        });
+        controlFlowCapabilities());
   }
   for (const auto& candidate : PROGRAM_FORMAT_PREFERENCE) {
     if (candidate.format == format && candidate.output) {

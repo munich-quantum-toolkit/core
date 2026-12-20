@@ -91,6 +91,9 @@ struct ProgramCapability {
                          const ProgramCapability&) = default;
 };
 
+/// All structural control flow and classical assignment without restrictions.
+[[nodiscard]] std::vector<ProgramCapability> controlFlowCapabilities();
+
 /// Whether a capability describes classical control flow or assignment.
 [[nodiscard]] bool isControlFlowCapability(llvm::StringRef id);
 

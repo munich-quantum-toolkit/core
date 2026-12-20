@@ -37,6 +37,7 @@
 #include "llvm/Support/VersionTuple.h"
 
 #include <algorithm>
+#include <array>
 #include <cassert>
 #include <cstdint>
 #include <memory>
@@ -56,12 +57,25 @@ namespace mlir {
   return value.contains('\0');
 }
 
+static constexpr std::array CONTROL_FLOW_IDS{
+    ProgramCapability::FORWARD_BRANCHING,
+    ProgramCapability::COUNTED_ITERATION,
+    ProgramCapability::CONDITIONAL_LOOP,
+    ProgramCapability::MULTIWAY_BRANCHING,
+    ProgramCapability::CLASSICAL_ASSIGNMENT,
+};
+
+std::vector<ProgramCapability> controlFlowCapabilities() {
+  std::vector<ProgramCapability> capabilities;
+  capabilities.reserve(CONTROL_FLOW_IDS.size());
+  for (auto id : CONTROL_FLOW_IDS) {
+    capabilities.push_back({.id = id.str()});
+  }
+  return capabilities;
+}
+
 bool isControlFlowCapability(const llvm::StringRef id) {
-  return id == ProgramCapability::FORWARD_BRANCHING ||
-         id == ProgramCapability::COUNTED_ITERATION ||
-         id == ProgramCapability::CONDITIONAL_LOOP ||
-         id == ProgramCapability::MULTIWAY_BRANCHING ||
-         id == ProgramCapability::CLASSICAL_ASSIGNMENT;
+  return llvm::is_contained(CONTROL_FLOW_IDS, id);
 }
 
 /// Return the compiler output for a format, if the compiler can emit it.
@@ -129,13 +143,7 @@ PayloadSpecification::forProgramFormat(ProgramFormat format,
             .profile = "",
             .encoding = encoding,
         },
-        {
-            {.id = ProgramCapability::FORWARD_BRANCHING.str()},
-            {.id = ProgramCapability::COUNTED_ITERATION.str()},
-            {.id = ProgramCapability::CONDITIONAL_LOOP.str()},
-            {.id = ProgramCapability::MULTIWAY_BRANCHING.str()},
-            {.id = ProgramCapability::CLASSICAL_ASSIGNMENT.str()},
-        });
+        controlFlowCapabilities());
   case ProgramFormat::IQMJSON:
     return create({.id = mqt::IQM_JSON_FORMAT_ID.str(), .encoding = encoding});
   case ProgramFormat::QIRBase:
@@ -146,6 +154,7 @@ PayloadSpecification::forProgramFormat(ProgramFormat format,
         .encoding = encoding,
     });
   case ProgramFormat::QIRAdaptive: {
+    // Multiway branching comes from the QIR multiple_target_branching flag.
     std::vector<ProgramCapability> capabilities{
         {.id = ProgramCapability::FORWARD_BRANCHING.str()},
         {.id = ProgramCapability::COUNTED_ITERATION.str()},
