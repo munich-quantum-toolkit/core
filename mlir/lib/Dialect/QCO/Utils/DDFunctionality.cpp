@@ -2597,7 +2597,9 @@ FailureOr<DDWireLayout> resolveDDWireLayout(func::FuncOp func,
           "terminal readout requires Boolean or CBit register results");
     }
   } else if (func.getNumResults() != arguments) {
-    return func.emitError("expected only the quantum arguments as results");
+    return func.emitError(
+        "coherent verification expects only the quantum arguments as results. "
+        "For classical results, select terminal readout");
   }
 
   auto moduleOp = func->getParentOfType<ModuleOp>();

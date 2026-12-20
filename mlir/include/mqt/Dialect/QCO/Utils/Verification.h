@@ -20,6 +20,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -139,6 +140,9 @@ struct VerificationResult {
   VerificationVerdict verdict;
   std::optional<double> distance = std::nullopt;
   std::optional<SimulationCounterexample> counterexample = std::nullopt;
+
+  /// A diagnostic captured by program verification, when available.
+  std::optional<std::string> diagnostic = std::nullopt;
 };
 
 /// Compare two QCO functions on the selected input domain.

@@ -52,6 +52,7 @@
 #include "qdmi/QDMI.hpp"
 
 #include "Array.hpp"
+#include "Compiler/Diagnostics.h"
 #include "NativeCommands.h"
 #include "QDMIRuntime.h"
 #include "Result.hpp"
@@ -106,7 +107,6 @@
 #include <string>
 #include <string_view>
 #include <system_error>
-#include <thread>
 #include <type_traits>
 #include <utility>
 #include <variant>
@@ -162,40 +162,13 @@ template <nb::exception_type Exception = nb::exception_type::value_error,
           typename Fn>
 static auto withDiagnostics(mlir::MLIRContext* context, const char* message,
                             Fn&& fn, mlir::MLIRContext* other = nullptr) {
-  std::string diagnostics;
-  const auto caller = std::this_thread::get_id();
-  const auto collect = [&](mlir::Diagnostic& diag) {
-    // Copies can share a context. Both verification walks run on the caller.
-    if (other && std::this_thread::get_id() != caller) {
-      return mlir::failure();
-    }
-    if (!diagnostics.empty()) {
-      diagnostics.push_back('\n');
-    }
-    llvm::raw_string_ostream os(diagnostics);
-    if (!llvm::isa<mlir::UnknownLoc>(diag.getLocation())) {
-      os << diag.getLocation() << ": ";
-    }
-    os << diag;
-    for (auto& note : diag.getNotes()) {
-      os << "\nnote: ";
-      if (!llvm::isa<mlir::UnknownLoc>(note.getLocation())) {
-        os << note.getLocation() << ": ";
-      }
-      os << note;
-    }
-    return mlir::success();
-  };
-  const mlir::ScopedDiagnosticHandler handler(context, collect);
-  std::optional<mlir::ScopedDiagnosticHandler> second;
-  if (other && other != context) {
-    second.emplace(other, collect);
-  }
+  mlir::CompilerDiagnostics diagnostics(
+      context, other, mlir::CompilerDiagnostics::Capture::All);
   auto result = std::forward<Fn>(fn)();
   if (mlir::failed(result)) {
     std::string full = message;
-    if (!diagnostics.empty()) {
-      full.append(": ").append(diagnostics);
+    if (auto detail = diagnostics.takeMessage(); !detail.empty()) {
+      full.append(": ").append(detail);
     }
     throw nb::builtin_exception(Exception, full.c_str());
   }
@@ -1023,10 +996,7 @@ verifyPrograms(PythonInputTypes& types, nb::handle before, nb::handle after,
       requireValid(left);
       requireValid(right);
       const nb::gil_scoped_release release;
-      return withDiagnostics(
-          left.module().getContext(), "invalid verification inputs or options",
-          [&] { return mlir::verify(left, right, options); },
-          right.module().getContext());
+      return unwrap(mlir::verify(left, right, options));
     });
   });
 }
@@ -2950,6 +2920,9 @@ Raises:
                 "Normalized distance, when computed.")
         .def_ro("counterexample", &VerificationResult::counterexample,
                 "The refuting input, if found by simulation.")
+        .def_ro("diagnostic", &VerificationResult::diagnostic,
+                "Explanation for an unsupported or inconclusive result, when "
+                "available.")
         .def("__bool__", [](const VerificationResult&) -> bool {
           throw nb::type_error("inspect result.verdict explicitly");
         });

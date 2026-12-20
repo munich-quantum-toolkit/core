@@ -34,6 +34,7 @@
 #include <cstddef>
 #include <stop_token>
 #include <string>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -183,14 +184,14 @@ TEST(CompilerVerification, ChecksSymbolicRotationsInProgramOrder) {
   moduleOp->setAttr(mlir::mqt::kLayoutAttr,
                     layout.toAttr(moduleOp.getContext()));
   auto check = [&](const qco::VerificationOptions& options = {}) {
-    auto result = verify(*source, *placed, options);
-    EXPECT_TRUE(succeeded(result));
-    return succeeded(result) ? result->verdict : Verdict::Inconclusive;
+    return value(verify(*source, *placed, options)).verdict;
   };
   EXPECT_EQ(check(), Verdict::Equivalent);
   EXPECT_EQ(check({.method = Method::Construction}), Verdict::Unsupported);
   EXPECT_EQ(check({.zeroInputs = {0}}), Verdict::Equivalent);
-  EXPECT_TRUE(failed(verify(*source, *placed, {.zeroInputs = {3}})));
+  EXPECT_EQ(
+      errorCode([&] { return verify(*source, *placed, {.zeroInputs = {3}}); }),
+      std::errc::invalid_argument);
   EXPECT_EQ(check({.tolerance = 0.1}), Verdict::Unsupported);
   EXPECT_EQ(check({.limits = {.maxQubits = 2}}), Verdict::Inconclusive);
   EXPECT_EQ(check({.limits = {.maxSteps = 2}}), Verdict::Inconclusive);
@@ -258,9 +259,7 @@ TEST(CompilerVerification, ChecksCleanWorkspaceInLogicalOrder) {
                       layout.toAttr(moduleOp.getContext()));
   }
   const auto check = [](QCOProgram& a, QCOProgram& b) {
-    auto result = verify(a, b);
-    EXPECT_TRUE(succeeded(result));
-    return succeeded(result) ? result->verdict : Verdict::Inconclusive;
+    return value(verify(a, b)).verdict;
   };
   EXPECT_EQ(check(*direct, *clean), Verdict::Equivalent);
   EXPECT_EQ(check(*phase, *direct), Verdict::EquivalentUpToGlobalPhase);
@@ -338,7 +337,8 @@ TEST(CompilerVerification, AutomaticChecksPreserveTheInputDomainAndPhase) {
   auto b = fromQASM("qubit[8] q; gphase(0.5); z q[0]; " + layers);
   ASSERT_TRUE(succeeded(a));
   ASSERT_TRUE(succeeded(b));
-  EXPECT_TRUE(failed(verify(*a, *b, {.workers = 0})));
+  EXPECT_EQ(errorCode([&] { return verify(*a, *b, {.workers = 0}); }),
+            std::errc::invalid_argument);
   for (size_t workers : {1U, 2U}) {
     qco::VerificationOptions options{.workers = workers};
     auto result = verify(*a, *b, options);
@@ -524,7 +524,10 @@ TEST(CompilerVerification, FixedInputsStillHaveObservableOutputs) {
   EXPECT_EQ(result->verdict, Verdict::NotEquivalent);
   EXPECT_FALSE(result->distance);
 
-  EXPECT_TRUE(failed(verify(*identity, *flipped, {.zeroInputs = {1, 1}})));
+  EXPECT_EQ(errorCode([&] {
+              return verify(*identity, *flipped, {.zeroInputs = {1, 1}});
+            }),
+            std::errc::invalid_argument);
   result = verify(*identity, *flipped, {.limits = {.maxQubits = 1}});
   ASSERT_TRUE(succeeded(result));
   EXPECT_EQ(result->verdict, Verdict::Inconclusive);
@@ -625,12 +628,9 @@ TEST(CompilerVerification, ChecksSymbolicReadoutByDestination) {
       return Verdict::Inconclusive;
     }
     options.relation = READOUT;
-    auto result = verify(*source, *other, options);
-    if (failed(result)) {
-      return Verdict::Inconclusive;
-    }
-    EXPECT_FALSE(result->distance);
-    return result->verdict;
+    auto result = value(verify(*source, *other, options));
+    EXPECT_FALSE(result.distance);
+    return result.verdict;
   };
   // Starting with control |0> and target |+>, the CNOT correlates
   // two uniform bits without changing their individual distributions.
@@ -761,7 +761,8 @@ TEST(CompilerVerification, ChecksRoutedReadoutByDestination) {
   ASSERT_TRUE(succeeded(result));
   EXPECT_EQ(result->verdict, Verdict::Equivalent);
   options.observedOutputs.emplace_back(0, 1);
-  EXPECT_TRUE(failed(verify(*original, *swapped, options)));
+  EXPECT_EQ(errorCode([&] { return verify(*original, *swapped, options); }),
+            std::errc::invalid_argument);
 }
 
 TEST(CompilerVerification, DistinguishesCorrelationsWithUniformMarginals) {

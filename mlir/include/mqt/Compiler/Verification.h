@@ -15,6 +15,8 @@
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/Support/LogicalResult.h"
 
+#include "llvm/Support/Error.h"
+
 #include <optional>
 
 namespace mlir {
@@ -26,8 +28,10 @@ class QCOProgram;
 /// comparison. Use copy() first to keep the QC program. Auto checks unbound
 /// angles symbolically with ZX. Use bindParameters to check specific values
 /// or qco::verify for explicit functions and bindings.
-/// A missing entry or a consumed owner returns failure.
-[[nodiscard]] FailureOr<qco::VerificationResult>
+///
+/// Invalid inputs or options return an error. For unsupported or inconclusive
+/// comparisons, inspect the result's diagnostic when available.
+[[nodiscard]] llvm::Expected<qco::VerificationResult>
 verify(const QCOProgram& left, const QCOProgram& right,
        const qco::VerificationOptions& options = {});
 
