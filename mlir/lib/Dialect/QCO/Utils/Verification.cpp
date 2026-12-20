@@ -464,7 +464,7 @@ struct Comparison {
       }
       return success();
     };
-    GateWalk walk{visit, options.limits, initialize, {}};
+    GateWalk walk{visit, options.limits, initialize};
     if (readout) {
       walk.readout = &circuit.outputs;
     }
@@ -1287,7 +1287,7 @@ static VerificationResult run(Checker& checker, Method method,
 // Reuse the DD layout for program order, routed outputs and idle wires.
 static std::optional<Verdict> prepareZX(func::FuncOp func,
                                         zx::detail::CircuitWires& wires,
-                                        const DDVisitOptions& limits,
+                                        const VerificationLimits& limits,
                                         bool readout) {
   if (!func.getBody().hasOneBlock()) {
     return Verdict::Unsupported;

@@ -20,6 +20,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <stop_token>
 #include <utility>
 #include <vector>
 
@@ -68,6 +69,16 @@ enum class VerificationMethod : uint8_t {
 /// classical outputs. It makes no claim about the remaining quantum state.
 enum class VerificationRelation : uint8_t { Coherent, TerminalProbabilities };
 
+/// Each block entry and non-terminator operation costs one step.
+///
+/// The entry function counts as one call. These limits do not bound memory.
+struct VerificationLimits {
+  size_t maxSteps = 1'000'000;
+  size_t maxCallDepth = 64;
+  size_t maxQubits = 256;
+  std::stop_token stop{};
+};
+
 /// Compare all quantum inputs with the listed program wires fixed to zero.
 ///
 /// The zero input positions must be distinct and in range. The tolerance
@@ -78,7 +89,7 @@ enum class VerificationRelation : uint8_t { Coherent, TerminalProbabilities };
 struct VerificationOptions {
   double tolerance = 1e-10;
   std::vector<size_t> zeroInputs{};
-  DDVisitOptions limits{.maxQubits = 256};
+  VerificationLimits limits{};
   VerificationMethod method = VerificationMethod::Auto;
   VerificationRelation relation = VerificationRelation::Coherent;
 
@@ -147,7 +158,10 @@ struct VerificationResult {
 /// Each call walks the IR on the caller. Use separate modules for concurrent
 /// calls because classical folding can temporarily change SSA use lists.
 /// Load the MQT and ZX dialects before sharing a context between calls.
-/// Program wire order follows resolveDDWireLayout.
+///
+/// Quantum arguments correspond by position. For entries without quantum
+/// arguments, the layout and source slots recover program order and routing.
+/// Without metadata, allocation order or static indices define the wires.
 ///
 /// ZX accepts scalar qubit functions and marked entries with static wires
 /// or fixed-size allocations. Workspace follows the layout. Direct
