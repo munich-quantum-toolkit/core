@@ -625,21 +625,20 @@ Expected<std::optional<uint64_t>> Site::getSubmoduleIndex() const {
   return queryProperty<std::optional<uint64_t>>(
       QDMI_SITE_PROPERTY_SUBMODULEINDEX);
 }
-Expected<std::string>
-Operation::getName(const std::vector<Site>& sites,
-                   const std::vector<double>& params) const {
+Expected<std::string> Operation::getName(std::span<const Site> sites,
+                                         std::span<const double> params) const {
   return queryProperty<std::string>(QDMI_OPERATION_PROPERTY_NAME, sites,
                                     params);
 }
 Expected<std::optional<size_t>>
-Operation::getQubitsNum(const std::vector<Site>& sites,
-                        const std::vector<double>& params) const {
+Operation::getQubitsNum(std::span<const Site> sites,
+                        std::span<const double> params) const {
   return queryProperty<std::optional<size_t>>(QDMI_OPERATION_PROPERTY_QUBITSNUM,
                                               sites, params);
 }
 Expected<size_t>
-Operation::getParametersNum(const std::vector<Site>& sites,
-                            const std::vector<double>& params) const {
+Operation::getParametersNum(std::span<const Site> sites,
+                            std::span<const double> params) const {
   return queryProperty<size_t>(QDMI_OPERATION_PROPERTY_PARAMETERSNUM, sites,
                                params);
 }
@@ -680,32 +679,32 @@ Expected<Operation::ParameterDomain> Operation::getParameterDomain() const {
   return result;
 }
 Expected<std::optional<uint64_t>>
-Operation::getDuration(const std::vector<Site>& sites,
-                       const std::vector<double>& params) const {
+Operation::getDuration(std::span<const Site> sites,
+                       std::span<const double> params) const {
   return queryProperty<std::optional<uint64_t>>(
       QDMI_OPERATION_PROPERTY_DURATION, sites, params);
 }
 Expected<std::optional<double>>
-Operation::getFidelity(const std::vector<Site>& sites,
-                       const std::vector<double>& params) const {
+Operation::getFidelity(std::span<const Site> sites,
+                       std::span<const double> params) const {
   return queryProperty<std::optional<double>>(QDMI_OPERATION_PROPERTY_FIDELITY,
                                               sites, params);
 }
 Expected<std::optional<uint64_t>>
-Operation::getInteractionRadius(const std::vector<Site>& sites,
-                                const std::vector<double>& params) const {
+Operation::getInteractionRadius(std::span<const Site> sites,
+                                std::span<const double> params) const {
   return queryProperty<std::optional<uint64_t>>(
       QDMI_OPERATION_PROPERTY_INTERACTIONRADIUS, sites, params);
 }
 Expected<std::optional<uint64_t>>
-Operation::getBlockingRadius(const std::vector<Site>& sites,
-                             const std::vector<double>& params) const {
+Operation::getBlockingRadius(std::span<const Site> sites,
+                             std::span<const double> params) const {
   return queryProperty<std::optional<uint64_t>>(
       QDMI_OPERATION_PROPERTY_BLOCKINGRADIUS, sites, params);
 }
 Expected<std::optional<double>>
-Operation::getIdlingFidelity(const std::vector<Site>& sites,
-                             const std::vector<double>& params) const {
+Operation::getIdlingFidelity(std::span<const Site> sites,
+                             std::span<const double> params) const {
   return queryProperty<std::optional<double>>(
       QDMI_OPERATION_PROPERTY_IDLINGFIDELITY, sites, params);
 }
@@ -777,8 +776,8 @@ Operation::getSitePairs() const {
   return std::optional<std::vector<std::pair<Site, Site>>>{std::move(pairs)};
 }
 Expected<std::optional<uint64_t>>
-Operation::getMeanShuttlingSpeed(const std::vector<Site>& sites,
-                                 const std::vector<double>& params) const {
+Operation::getMeanShuttlingSpeed(std::span<const Site> sites,
+                                 std::span<const double> params) const {
   return queryProperty<std::optional<uint64_t>>(
       QDMI_OPERATION_PROPERTY_MEANSHUTTLINGSPEED, sites, params);
 }

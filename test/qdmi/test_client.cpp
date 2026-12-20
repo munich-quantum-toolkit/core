@@ -664,8 +664,9 @@ TEST(DeviceMetadataTest, QueriesLocalCalibrationAndTopology) {
   const auto& [first, second] = pairs->front();
   EXPECT_EQ(value(first.getIndex()), 0);
   EXPECT_EQ(value(second.getIndex()), 1);
-  EXPECT_EQ(value(cz->getDuration({first, second})), 180);
-  EXPECT_EQ(value(cz->getFidelity({first, second})), 0.995);
+  const std::array placement{first, second};
+  EXPECT_EQ(value(cz->getDuration(placement)), 180);
+  EXPECT_EQ(value(cz->getFidelity(placement)), 0.995);
   EXPECT_FALSE(value(cz->isZoned()));
   EXPECT_EQ(value(cz->getInteractionRadius()), std::nullopt);
   EXPECT_EQ(value(cz->getBlockingRadius()), std::nullopt);
