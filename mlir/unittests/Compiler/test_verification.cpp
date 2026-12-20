@@ -57,26 +57,24 @@ INSTANTIATE_TEST_SUITE_P(Methods, CoherentVerification,
                                          Method::Alternating));
 
 TEST_P(CoherentVerification, ChecksCompilationAndDetectsReversedOutputs) {
-  auto qc = QCProgram::fromOpenQASMString(R"(
-    OPENQASM 3.0; include "stdgates.inc";
+  auto source = fromQASM(R"(
     qubit[3] q;
     x q[0]; h q[2]; cx q[0], q[1]; cx q[1], q[2]; cx q[2], q[0];
   )");
-  MQT_ASSERT_SUCCESS(qc);
-  auto compiled = qc->copy().intoQCO();
-  ASSERT_TRUE(succeeded(compiled));
-  ASSERT_TRUE(succeeded(compiled->compileForTarget(
+  ASSERT_TRUE(succeeded(source));
+  auto compiled = source->copy();
+  ASSERT_TRUE(succeeded(compiled.compileForTarget(
       TargetEnvironment(makeSparseUCZTarget(false), makePayloadSpecification()),
       {.verify = true})));
-  const auto before = compiled->str();
-  auto result = verify(*qc, *compiled, {.method = GetParam()});
+  const auto before = compiled.str();
+  auto result = verify(*source, compiled, {.method = GetParam()});
   ASSERT_TRUE(succeeded(result));
   // The target provides U and CZ, with no global-phase instruction.
   EXPECT_TRUE(result->verdict == Verdict::Equivalent ||
               result->verdict == Verdict::EquivalentUpToGlobalPhase);
-  EXPECT_EQ(compiled->str(), before);
+  EXPECT_EQ(compiled.str(), before);
 
-  auto moduleOp = compiled->module();
+  auto moduleOp = compiled.module();
   auto layout = mlir::mqt::QubitLayout::fromAttr(
       moduleOp->getAttr(mlir::mqt::kLayoutAttr),
       [&] { return moduleOp.emitError(); });
@@ -87,7 +85,7 @@ TEST_P(CoherentVerification, ChecksCompilationAndDetectsReversedOutputs) {
   std::swap(layout->routing->front(), layout->routing->back());
   moduleOp->setAttr(mlir::mqt::kLayoutAttr,
                     layout->toAttr(moduleOp.getContext()));
-  result = verify(*compiled, *qc, {.method = GetParam()});
+  result = verify(compiled, *source, {.method = GetParam()});
   ASSERT_TRUE(succeeded(result));
   EXPECT_EQ(result->verdict, Verdict::NotEquivalent);
   ASSERT_TRUE(result->distance);
@@ -530,17 +528,13 @@ TEST(CompilerVerification, FixedInputsStillHaveObservableOutputs) {
 }
 
 TEST(CompilerVerification, AlternatingProjectsAtTheInput) {
-  auto left = QCProgram::fromOpenQASMString(R"(
-    OPENQASM 3.0; include "stdgates.inc";
-    qubit[2] q; x q[0];
-  )");
-  auto right = QCProgram::fromOpenQASMString(R"(
-    OPENQASM 3.0; include "stdgates.inc";
+  auto left = fromQASM("qubit[2] q; x q[0];");
+  auto right = fromQASM(R"(
     qubit[2] q;
     ry(1.979e-10) q[1]; cx q[0], q[1]; ry(4e-13) q[1]; x q[0];
   )");
-  MQT_ASSERT_SUCCESS(left);
-  MQT_ASSERT_SUCCESS(right);
+  ASSERT_TRUE(succeeded(left));
+  ASSERT_TRUE(succeeded(right));
   // The control is off at the input, on at the output. The two rotations
   // give distance 2 sin(1.983e-10 / 4), just inside the uncertainty band.
   // Dropping the small one without charging it would report equivalence.
