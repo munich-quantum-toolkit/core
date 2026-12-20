@@ -324,7 +324,7 @@ TEST(ZXVerification, ClosesTheTraceOfASymbolicParityRotation) {
   expectZX(left, same, Inconclusive, 10);
 }
 
-TEST(ZXVerification, RefutesAtOneBindingButNeverProvesFromSamples) {
+TEST(ZXVerification, RefutesScaledAndCancellingAngles) {
   MLIRContext context;
   context.loadDialect<func::FuncDialect, arith::ArithDialect>();
   qco::QCOProgramBuilder b(&context);
@@ -363,8 +363,8 @@ TEST(ZXVerification, RefutesAtOneBindingButNeverProvesFromSamples) {
   // All π/4 samples match for 8θ, but θ = π/8 still gives -iX.
   expectZX(id, eight, NotEquivalent);
   expectZX(id, negative, NotEquivalent);
-  // Setting both parameters to the same value hides θ − φ.
-  expectZX(id, difference, Inconclusive);
+  // Equal bindings hide θ − φ. Its extreme frequencies still differ.
+  expectZX(id, difference, NotEquivalent);
 }
 
 TEST(ZXVerification, SumsControlledPhasesOverIndependentParities) {

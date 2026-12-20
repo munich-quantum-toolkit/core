@@ -266,6 +266,20 @@ magnitude. For a single term, the checker compares its magnitude with the trace
 target and includes its sign and the diagram scalar when determining global
 phase.
 
-This step handles closed graphs with at most 64 spiders and 12 independent bits
-after parity elimination. Larger graphs and incompatible constant phases can
-still use the existing refutation checks.
+The checker can sometimes see both extreme terms without enumerating paths.
+Treat each exact binary radian offset as an integer multiple of a common dyadic
+unit $d$. This adds one exponent to the parameter vector. By the
+Lindemann–Weierstrass theorem, $e^{i d}$ is transcendental for nonzero dyadic
+$d$. A nonzero polynomial with algebraic coefficients cannot vanish at this
+value.
+
+If every constant spider is non-Pauli and no two constant spiders are adjacent,
+each extreme fixes every bit with a nonzero exponent vector. Each remaining bit
+independently contributes $1 \pm e^{i\alpha}$, which cannot vanish. If any
+exponent vector is nonzero, the two extremes are distinct. Their difference
+occurs exactly once in the squared magnitude of the trace. Its coefficient
+survives, ruling out equivalence even up to global phase.
+
+Both checks handle at most 64 spiders. Enumeration also needs at most 12
+independent bits after parity elimination. Larger graphs and incompatible
+constant phases can still use the existing refutation checks.
