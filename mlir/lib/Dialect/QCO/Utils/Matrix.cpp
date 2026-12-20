@@ -400,62 +400,6 @@ Matrix4x4 Matrix4x4::kron(const Matrix2x2& lhs, const Matrix2x2& rhs) {
                       a[2] * b[2], a[2] * b[3], a[3] * b[2], a[3] * b[3]);
 }
 
-std::array<Complex, Matrix4x4::K_ROWS>
-Matrix4x4::column(const size_t col) const {
-  assert(col < K_COLS && "matrix index out of bounds");
-  return {
-      data[col],
-      data[K_COLS + col],
-      data[(2 * K_COLS) + col],
-      data[(3 * K_COLS) + col],
-  };
-}
-
-void Matrix4x4::setColumn(const size_t col, const ArrayRef<Complex> values) {
-  assert(col < K_COLS && "matrix index out of bounds");
-  assert(values.size() == K_ROWS &&
-         "setColumn requires exactly K_ROWS entries");
-  data[col] = values[0];
-  data[K_COLS + col] = values[1];
-  data[(2 * K_COLS) + col] = values[2];
-  data[(3 * K_COLS) + col] = values[3];
-}
-
-ArrayRef<const Complex> Matrix4x4::row(const size_t row) const {
-  assert(row < K_ROWS && "matrix index out of bounds");
-  return ArrayRef(data).slice(row * K_COLS, K_COLS);
-}
-
-void Matrix4x4::setRow(const size_t row, const ArrayRef<Complex> values) {
-  assert(row < K_ROWS && "matrix index out of bounds");
-  assert(values.size() == K_COLS && "setRow requires exactly K_COLS entries");
-  const size_t rowBase = row * K_COLS;
-  data[rowBase + 0] = values[0];
-  data[rowBase + 1] = values[1];
-  data[rowBase + 2] = values[2];
-  data[rowBase + 3] = values[3];
-}
-
-std::array<double, Matrix4x4::K_SIZE_AT_COMPILE_TIME>
-Matrix4x4::realPart() const {
-  return {
-      data[0].real(),  data[1].real(),  data[2].real(),  data[3].real(),
-      data[4].real(),  data[5].real(),  data[6].real(),  data[7].real(),
-      data[8].real(),  data[9].real(),  data[10].real(), data[11].real(),
-      data[12].real(), data[13].real(), data[14].real(), data[15].real(),
-  };
-}
-
-std::array<double, Matrix4x4::K_SIZE_AT_COMPILE_TIME>
-Matrix4x4::imagPart() const {
-  return {
-      data[0].imag(),  data[1].imag(),  data[2].imag(),  data[3].imag(),
-      data[4].imag(),  data[5].imag(),  data[6].imag(),  data[7].imag(),
-      data[8].imag(),  data[9].imag(),  data[10].imag(), data[11].imag(),
-      data[12].imag(), data[13].imag(), data[14].imag(), data[15].imag(),
-  };
-}
-
 bool Matrix4x4::isApprox(const Matrix4x4& other, const double tol) const {
   return entriesAreApprox(data, other.data, tol);
 }
@@ -497,7 +441,8 @@ Matrix4x4 Matrix4x4::reorderForQubits(const size_t q0Index,
 // Specialized to `n = 4`; input is row-major, accumulator `z` is column-major.
 
 /// EISPACK `tred2` for `n = 4` (column-major `z[row + col*n]`).
-static void symmetricTred24(ArrayRef<double> input, std::array<double, 16>& z,
+static void symmetricTred24(std::span<const double, 16> input,
+                            std::array<double, 16>& z,
                             std::array<double, 4>& diag,
                             std::array<double, 4>& subdiag) {
   constexpr size_t n = 4;
@@ -740,12 +685,8 @@ static void symmetricTql24(std::array<double, 4>& diag,
 ///
 /// @param symmetric Row-major real symmetric `4x4` matrix (`16` entries).
 /// @return Ascending eigenvalues and matching eigenvectors (as columns).
-[[nodiscard]] static SymmetricEigenDecomposition4x4
-symmetricEigenDecomposition4x4(const ArrayRef<double> symmetric) {
-  if (symmetric.size() != 16) {
-    llvm::reportFatalInternalError(
-        "symmetricEigenDecomposition4x4 expects 16 row-major entries");
-  }
+SymmetricEigenDecomposition4x4
+symmetricEigenDecomposition4x4(std::span<const double, 16> symmetric) {
   constexpr size_t n = 4;
 
   SymmetricEigenDecomposition4x4 result;
@@ -1666,24 +1607,8 @@ std::optional<EigenDecomposition2x2> Matrix2x2::eigenDecomposition() const {
   return eigenDecomposition2x2(*this);
 }
 
-Matrix4x4 Matrix4x4::fromRealRowMajor(const ArrayRef<double> entries) {
-  if (entries.size() != K_SIZE_AT_COMPILE_TIME) {
-    llvm::reportFatalInternalError(
-        "Matrix4x4::fromRealRowMajor expects 16 row-major entries");
-  }
-  Matrix4x4 result;
-  for (size_t i = 0; i < K_SIZE_AT_COMPILE_TIME; ++i) {
-    result.data[i] = entries[i];
-  }
-  return result;
-}
-
 std::optional<EigenDecomposition4x4> Matrix4x4::eigenDecomposition() const {
   return eigenDecomposition4x4(*this);
-}
-
-SymmetricEigenDecomposition4x4 Matrix4x4::symmetricEigenDecomposition() const {
-  return symmetricEigenDecomposition4x4(realPart());
 }
 
 Complex& Matrix8x8::operator()(size_t row, size_t col) {

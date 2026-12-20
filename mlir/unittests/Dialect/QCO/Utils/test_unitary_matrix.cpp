@@ -582,42 +582,15 @@ TEST(UnitaryMatrix4x4, TransposeAndIsIdentity) {
   EXPECT_FALSE(swapMatrix().isIdentity());
 }
 
-TEST(UnitaryMatrix4x4, DiagonalRowsColumnsAndParts) {
-  Matrix4x4 m = Matrix4x4::fromElements(Complex{1, 1}, 0, 0, 0,  // row 0
-                                        0, Complex{2, 2}, 0, 0,  // row 1
-                                        0, 0, Complex{3, 3}, 0,  // row 2
-                                        0, 0, 0, Complex{4, 4}); // row 3
+TEST(UnitaryMatrix4x4, Diagonal) {
+  const Matrix4x4 m = Matrix4x4::fromElements(Complex{1, 1}, 0, 0, 0,  // row 0
+                                              0, Complex{2, 2}, 0, 0,  // row 1
+                                              0, 0, Complex{3, 3}, 0,  // row 2
+                                              0, 0, 0, Complex{4, 4}); // row 3
   const auto diag = m.diagonal();
   EXPECT_EQ(diag[0], (Complex{1, 1}));
   EXPECT_EQ(diag[3], (Complex{4, 4}));
   EXPECT_TRUE(Matrix4x4::fromDiagonal(diag).isApprox(m));
-
-  const auto col1 = m.column(1);
-  EXPECT_EQ(col1[1], (Complex{2, 2}));
-  Matrix4x4 n = Matrix4x4::identity();
-  n.setColumn(2, {1i, 2i, 3i, 4i});
-  EXPECT_EQ(n(0, 2), 1i);
-  EXPECT_EQ(n(3, 2), 4i);
-
-  const auto row1 = m.row(1);
-  ASSERT_EQ(row1.size(), Matrix4x4::K_COLS);
-  EXPECT_EQ(row1[0], (Complex{0, 0}));
-  EXPECT_EQ(row1[1], (Complex{2, 2}));
-  EXPECT_EQ(row1[0], m(1, 0));
-  EXPECT_EQ(row1[3], m(1, 3));
-
-  Matrix4x4 r = Matrix4x4::identity();
-  r.setRow(2, {1.0, 2.0, 3.0, 4.0});
-  EXPECT_EQ(r(2, 0), 1.0);
-  EXPECT_EQ(r(2, 3), 4.0);
-  EXPECT_EQ(r.row(2)[1], 2.0);
-
-  const auto re = m.realPart();
-  const auto im = m.imagPart();
-  EXPECT_EQ(re[0], 1.0);
-  EXPECT_EQ(im[0], 1.0);
-  EXPECT_EQ(re[15], 4.0);
-  EXPECT_EQ(im[15], 4.0);
 }
 
 TEST(UnitaryMatrix4x4, KroneckerProduct) {
@@ -733,32 +706,11 @@ TEST(SymmetricEigensolver, DiagonalMatrix) {
   a[10] = 4.0;
   a[15] = 2.0;
   const SymmetricEigenDecomposition4x4 result =
-      Matrix4x4::fromRealRowMajor(a).symmetricEigenDecomposition();
+      symmetricEigenDecomposition4x4(a);
   EXPECT_NEAR(result.eigenvalues[0], 1.0, MATRIX_TOLERANCE);
   EXPECT_NEAR(result.eigenvalues[1], 2.0, MATRIX_TOLERANCE);
   EXPECT_NEAR(result.eigenvalues[2], 3.0, MATRIX_TOLERANCE);
   EXPECT_NEAR(result.eigenvalues[3], 4.0, MATRIX_TOLERANCE);
-}
-
-TEST(SymmetricEigensolver, Matrix4x4Overload) {
-  std::array<double, 16> a{};
-  a[0] = 3.0;
-  a[5] = 1.0;
-  a[10] = 4.0;
-  a[15] = 2.0;
-  const Matrix4x4 matrix = Matrix4x4::fromElements(3.0, 0.0, 0.0, 0.0,  // row 0
-                                                   0.0, 1.0, 0.0, 0.0,  // row 1
-                                                   0.0, 0.0, 4.0, 0.0,  // row 2
-                                                   0.0, 0.0, 0.0, 2.0); // row 3
-  const SymmetricEigenDecomposition4x4 fromArray =
-      Matrix4x4::fromRealRowMajor(a).symmetricEigenDecomposition();
-  const SymmetricEigenDecomposition4x4 fromMatrix =
-      matrix.symmetricEigenDecomposition();
-  for (size_t i = 0; i < 4; ++i) {
-    EXPECT_NEAR(fromMatrix.eigenvalues[i], fromArray.eigenvalues[i],
-                MATRIX_TOLERANCE);
-  }
-  EXPECT_TRUE(fromMatrix.eigenvectors.isApprox(fromArray.eigenvectors));
 }
 
 TEST(SymmetricEigensolver, ReconstructsRandomSymmetric) {
@@ -774,7 +726,7 @@ TEST(SymmetricEigensolver, ReconstructsRandomSymmetric) {
       }
     }
     const SymmetricEigenDecomposition4x4 result =
-        Matrix4x4::fromRealRowMajor(a).symmetricEigenDecomposition();
+        symmetricEigenDecomposition4x4(a);
 
     // Eigenvalues are ascending.
     for (size_t i = 0; i + 1 < 4; ++i) {
@@ -811,7 +763,7 @@ TEST(SymmetricEigensolver, HandlesDegenerateSpectrum) {
     a[(i * 4) + i] = 2.5;
   }
   const SymmetricEigenDecomposition4x4 result =
-      Matrix4x4::fromRealRowMajor(a).symmetricEigenDecomposition();
+      symmetricEigenDecomposition4x4(a);
   for (const double value : result.eigenvalues) {
     EXPECT_NEAR(value, 2.5, MATRIX_TOLERANCE);
   }
@@ -927,12 +879,6 @@ TEST(Eigensolver, RandomComplex4x4Eispack) {
 }
 
 TEST(Eigensolver, DirectDecomposeHelpers) {
-  const Matrix4x4 diagonal = Matrix4x4::fromDiagonal({1.0, 2.0, 3.0, 4.0});
-  const SymmetricEigenDecomposition4x4 symmetric =
-      diagonal.symmetricEigenDecomposition();
-  EXPECT_NEAR(symmetric.eigenvalues[0], 1.0, MATRIX_TOLERANCE);
-  EXPECT_NEAR(symmetric.eigenvalues[3], 4.0, MATRIX_TOLERANCE);
-
   DynamicMatrix scalar(1);
   scalar(0, 0) = Complex{2.0, -1.0};
   const std::optional<EigenDecomposition> oneByOne =
@@ -962,7 +908,7 @@ TEST(SymmetricEigensolver, SparseCornerElement) {
   std::array<double, 16> sparse{};
   sparse[15] = 7.0;
   const SymmetricEigenDecomposition4x4 fromArray =
-      Matrix4x4::fromRealRowMajor(sparse).symmetricEigenDecomposition();
+      symmetricEigenDecomposition4x4(sparse);
   EXPECT_NEAR(fromArray.eigenvalues[3], 7.0, MATRIX_TOLERANCE);
   for (size_t i = 0; i + 1 < 4; ++i) {
     EXPECT_NEAR(fromArray.eigenvalues[i], 0.0, MATRIX_TOLERANCE);

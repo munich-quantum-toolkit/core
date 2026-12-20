@@ -195,9 +195,6 @@ diagonalizeComplexSymmetric(const Matrix4x4& m, uint64_t seed) {
   std::optional<std::mt19937> state;
   std::optional<std::pair<Matrix4x4, std::array<Complex, 4>>> fallback;
 
-  const auto mReal = m.realPart();
-  const auto mImag = m.imagPart();
-
   constexpr auto maxDiagonalizationAttempts = 100;
   for (int i = 0; i < maxDiagonalizationAttempts; ++i) {
     double randA{};
@@ -217,12 +214,11 @@ diagonalizeComplexSymmetric(const Matrix4x4& m, uint64_t seed) {
       randB = normalSample(*state);
     }
     std::array<double, 16> m2Real{};
-    for (std::size_t k = 0; k < m2Real.size(); ++k) {
-      m2Real[k] = (randA * mReal[k]) + (randB * mImag[k]);
-    }
-    const Matrix4x4 p = Matrix4x4::fromRealRowMajor(m2Real)
-                            .symmetricEigenDecomposition()
-                            .eigenvectors;
+    std::ranges::transform(
+        m.entries(), m2Real.begin(), [randA, randB](Complex value) {
+          return (randA * value.real()) + (randB * value.imag());
+        });
+    const Matrix4x4 p = symmetricEigenDecomposition4x4(m2Real).eigenvectors;
     const auto diagonalized = p.transpose() * m * p;
     const std::array<Complex, 4> d = diagonalized.diagonal();
 
@@ -383,27 +379,19 @@ computeOrderedWeylCoordinates(const Matrix4x4& u, uint64_t seed) {
   });
   order = {order[1], order[2], order[0]};
   cs = {cs[order[0]], cs[order[1]], cs[order[2]]};
-  {
-    const std::array<double, 3> reordered{
-        dReal[order[0]],
-        dReal[order[1]],
-        dReal[order[2]],
-    };
-    dReal[0] = reordered[0];
-    dReal[1] = reordered[1];
-    dReal[2] = reordered[2];
-  }
+  dReal = {dReal[order[0]], dReal[order[1]], dReal[order[2]], dReal[3]};
 
   const Matrix4x4 pOrig = p;
-  for (std::size_t i = 0; i < order.size(); ++i) {
-    p.setColumn(i, pOrig.column(order[i]));
+  for (std::size_t row = 0; row < Matrix4x4::K_ROWS; ++row) {
+    for (std::size_t col = 0; col < order.size(); ++col) {
+      p(row, col) = pOrig(row, order[col]);
+    }
   }
   if (p.determinant().real() < 0.0) {
-    auto lastColumn = p.column(3);
-    for (auto& entry : lastColumn) {
+    for (std::size_t row = 0; row < Matrix4x4::K_ROWS; ++row) {
+      auto& entry = p(row, 3);
       entry = -entry;
     }
-    p.setColumn(3, lastColumn);
   }
   return std::tuple{uP, p, cs, dReal};
 }
