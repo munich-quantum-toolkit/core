@@ -856,7 +856,7 @@ private:
       return count < budget;
     }
 
-    /// Project only the window wires needed for scoring.
+    /// Prepare the root layout and the weighted lookahead window.
     Node* start(const Layout<QubitIndex>& layout,
                 ArrayRef<QubitIndexPair> window, QubitIndex active,
                 float lambda, size_t distance) {
@@ -871,31 +871,39 @@ private:
       auto* root = candidate();
       ++used;
       root->gap = static_cast<QubitIndex>(distance);
-      root->programToHardware.clear();
-      windowIndex.assign(layout.size(), Node::SPARE);
-      projected.clear();
+      auto& positions = root->programToHardware;
+      auto sites = layout.getProgramToHardware();
+      // Keep direct indices when the layout fits inline in every node.
+      if (sites.size() <= Node::WINDOW_SLOTS) {
+        positions.assign(sites.begin(), sites.end());
+        if (windowIndex.empty()) {
+          windowIndex.resize_for_overwrite(sites.size());
+          std::iota(windowIndex.begin(), windowIndex.end(), QubitIndex{0});
+        }
+      } else {
+        positions.clear();
+        windowIndex.assign(sites.size(), Node::SPARE);
+      }
       const auto include = [&](QubitIndex program) {
         auto& label = windowIndex[program];
         if (label == Node::SPARE) {
-          label = static_cast<QubitIndex>(root->programToHardware.size());
-          root->programToHardware.push_back(layout.getHardwareIndex(program));
+          label = static_cast<QubitIndex>(positions.size());
+          positions.push_back(sites[program]);
         }
         return label;
       };
-      // Project each interaction once. The leading pair always receives
-      // labels 0 and 1, in order. All nodes use the same lookahead weights.
+      projected.resize_for_overwrite(window.size());
       float decay = 1;
-      for (const auto& [a, b] : window) {
-        const auto first = include(a);
-        projected.push_back(
-            {.first = first, .second = include(b), .decay = decay});
+      for (auto [pair, interaction] : llvm::zip_equal(window, projected)) {
+        interaction.wires = {include(pair.first), include(pair.second)};
+        interaction.decay = decay;
         decay *= lambda;
       }
       while (weights.size() < active) {
         weights.push_back(llvm::hash_value(weights.size()));
       }
       for (auto [i, pred] : llvm::enumerate(predecessor)) {
-        const auto site = root->programToHardware[i];
+        const auto site = positions[projected.front().wires[i]];
         root->front[i] = site;
         frontWeights[i] = weights[layout.getProgramIndex(site)];
         pred.assign(layout.size(), Node::SPARE);
@@ -957,14 +965,14 @@ private:
 
       auto& positions = node->programToHardware;
       positions = parent->programToHardware;
-      positions[moving] = to;
+      positions[projected.front().wires[moving]] = to;
       if (const auto label = windowIndex[displaced]; label != Node::SPARE) {
         positions[label] = from;
       }
       float remaining = 0;
-      for (const auto& [first, second, decay] : projected) {
-        remaining += decay * distances.estimatedSwaps(positions[first],
-                                                      positions[second]);
+      for (const auto& [wires, decay] : projected) {
+        remaining += decay * distances.estimatedSwaps(positions[wires[0]],
+                                                      positions[wires[1]]);
       }
       const auto priority = searchPriority(cost, alpha, standalone, remaining);
       queue.push({.node = node, .priority = priority});
@@ -1055,8 +1063,7 @@ private:
 
     DenseSet<LayoutKey, LayoutKeyInfo> best;
     struct Interaction {
-      QubitIndex first;
-      QubitIndex second;
+      std::array<QubitIndex, 2> wires;
       float decay;
     };
     SmallVector<Interaction> projected;
