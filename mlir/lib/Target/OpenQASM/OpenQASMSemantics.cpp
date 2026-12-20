@@ -460,8 +460,18 @@ private:
 
   // One bit per initialized bit-register or classical-array element.
   using BitInitialization = llvm::BitVector;
-  // A write to c[i] initializes that bit for the current iteration of i.
-  using IndexedWrites = llvm::DenseSet<std::pair<RegisterId, ScalarId>>;
+  struct Induction {
+    std::optional<unsigned> dimension;
+    int64_t start = 0;
+    int64_t stop = 0;
+    // Zero denotes an unknown or empty range.
+    int64_t step = 0;
+  };
+  // Track c[scale * i + offset]. A write to c[i] does not establish
+  // c[n-1-i] in the same iteration, even if both span the same range.
+  using IndexedWrite = std::tuple<RegisterId, ScalarId, int64_t, int64_t>;
+  // Two buckets keep a single write inline and FlowState below 256 bytes.
+  using IndexedWrites = llvm::SmallDenseSet<IndexedWrite, 2>;
   // The path-sensitive analysis state that control flow saves and joins.
   struct FlowState {
     std::vector<std::shared_ptr<BitInitialization>> bits;
@@ -544,13 +554,12 @@ private:
     }
   }
 
-  // A loop body may run any number of times, so a scalar it reassigns has no
-  // known affine value after the loop.
-  void forgetLoopAssignments(ArrayRef<uint64_t> afterBodyGenerations) {
-    for (size_t scalar = 0; scalar < scalarGenerations.size(); ++scalar) {
-      if (afterBodyGenerations[scalar] != scalarGenerations[scalar]) {
-        scalarGenerations[scalar] = afterBodyGenerations[scalar];
-        affineScalarValues[scalar].reset();
+  // A scalar reassigned on any iteration has no known value after the loop.
+  void forgetLoopAssignments(ArrayRef<uint64_t> entryGenerations) {
+    for (auto [entry, current, value] : llvm::zip_equal(
+             entryGenerations, scalarGenerations, affineScalarValues)) {
+      if (current != entry) {
+        value.reset();
       }
     }
   }
@@ -582,7 +591,7 @@ private:
   // arrays and borrowed views whose callers checked the selected elements.
   std::vector<size_t> arrayStateSlots_;
   // Only proven positive ranges have a dimension in the affine domain.
-  llvm::DenseMap<ScalarId, std::optional<unsigned>> activeInductions;
+  llvm::SmallDenseMap<ScalarId, Induction> activeInductions;
   llvm::DenseSet<ScalarId> loopVariantScalars;
   // A nested index can depend on outer loop bounds as well as its own.
   size_t dynamicQubitIndices_ = 0;
@@ -700,25 +709,15 @@ private:
     return zeroConstant(type, width);
   }
 
-  [[nodiscard]] static llvm::DynamicAPInt
-  unsignedCoefficient(const uint64_t value) {
-    return llvm::DynamicAPInt(llvm::APInt(65, value));
-  }
+  // The emitter evaluates affine index expressions in signed i64.
+  static constexpr auto AFFINE_MIN = std::numeric_limits<int64_t>::min();
+  static constexpr auto AFFINE_MAX = std::numeric_limits<int64_t>::max();
 
-  [[nodiscard]] static llvm::DynamicAPInt signedMinimum() {
-    return llvm::DynamicAPInt(llvm::APInt::getSignedMinValue(64));
-  }
-
-  [[nodiscard]] static llvm::DynamicAPInt signedMaximum() {
-    return llvm::DynamicAPInt(llvm::APInt::getSignedMaxValue(64));
-  }
-
-  [[nodiscard]] AffineForm
-  constantAffineForm(const llvm::DynamicAPInt& value) const {
+  [[nodiscard]] AffineForm constantAffineForm(int64_t value) const {
     return {
-        .coefficients = SmallVector<llvm::DynamicAPInt>(
-            affineDomain.getNumDimVars(), llvm::DynamicAPInt(0)),
-        .constant = value,
+        .coefficients =
+            SmallVector<llvm::DynamicAPInt>(affineDomain.getNumDimVars()),
+        .constant = llvm::DynamicAPInt(value),
     };
   }
 
@@ -764,61 +763,50 @@ private:
     return result;
   }
 
-  [[nodiscard]] bool
-  domainIsEmptyWithInequality(const AffineForm& inequality) const {
-    if (isAffineConstant(inequality)) {
-      return inequality.constant < 0 || affineDomain.isIntegerEmpty();
+  using Bound = presburger::BoundType;
+  [[nodiscard]] bool provesBound(const AffineForm& form, Bound type,
+                                 int64_t bound) const {
+    const bool upper = type == Bound::UB;
+    // Independent loop bounds give the exact extremum at a corner.
+    auto extreme = form.constant;
+    for (const auto& [scalar, iv] : activeInductions) {
+      if (!iv.dimension) {
+        continue;
+      }
+      if (iv.step == 0) {
+        presburger::IntegerPolyhedron candidate(affineDomain);
+        candidate.addBound(upper ? Bound::LB : Bound::UB,
+                           affineConstraint(form),
+                           llvm::DynamicAPInt(bound) + (upper ? 1 : -1));
+        return candidate.isIntegerEmpty();
+      }
+      const auto& coefficient = form.coefficients[*iv.dimension];
+      extreme +=
+          coefficient * ((coefficient > 0) == upper ? iv.stop : iv.start);
     }
-    presburger::IntegerPolyhedron candidate(affineDomain);
-    candidate.addInequality(affineConstraint(inequality));
-    return candidate.isIntegerEmpty();
-  }
-
-  [[nodiscard]] bool
-  domainIsEmptyWithEquality(const AffineForm& equality) const {
-    if (isAffineConstant(equality)) {
-      return equality.constant != 0 || affineDomain.isIntegerEmpty();
-    }
-    presburger::IntegerPolyhedron candidate(affineDomain);
-    candidate.addEquality(affineConstraint(equality));
-    return candidate.isIntegerEmpty();
-  }
-
-  [[nodiscard]] bool provesLowerBound(const AffineForm& form,
-                                      const llvm::DynamicAPInt& lower) const {
-    auto counterexample = negateAffineForm(form);
-    counterexample.constant += lower - 1;
-    return domainIsEmptyWithInequality(counterexample);
-  }
-
-  [[nodiscard]] bool provesUpperBound(const AffineForm& form,
-                                      const llvm::DynamicAPInt& upper) const {
-    auto counterexample = form;
-    counterexample.constant -= upper + 1;
-    return domainIsEmptyWithInequality(counterexample);
+    return upper ? extreme <= bound : extreme >= bound;
   }
 
   [[nodiscard]] bool affineFormFitsType(const AffineForm& form,
                                         const ScalarType type) const {
-    if (type != ScalarType::Int && type != ScalarType::Uint) {
-      return false;
+    const auto lower = type == ScalarType::Int ? AFFINE_MIN : 0;
+    if (isAffineConstant(form)) {
+      return form.constant >= lower && form.constant <= AFFINE_MAX;
     }
-    return provesLowerBound(form, type == ScalarType::Int
-                                      ? signedMinimum()
-                                      : llvm::DynamicAPInt(0)) &&
-           provesUpperBound(form, signedMaximum());
+    return provesBound(form, Bound::LB, lower) &&
+           provesBound(form, Bound::UB, AFFINE_MAX);
   }
 
   [[nodiscard]] std::optional<AffineForm>
   buildAffineForm(ExpressionId expression) const {
     // Facts depend on the active scope and induction domains.
-    llvm::DenseMap<ExpressionId, std::optional<AffineForm>> cache;
+    llvm::SmallDenseMap<ExpressionId, std::optional<AffineForm>> cache;
     return buildAffineForm(expression, cache, 0);
   }
 
   [[nodiscard]] std::optional<AffineForm> buildAffineForm(
       ExpressionId expression,
-      llvm::DenseMap<ExpressionId, std::optional<AffineForm>>& cache,
+      llvm::SmallDenseMap<ExpressionId, std::optional<AffineForm>>& cache,
       size_t depth) const {
     if (const auto found = cache.find(expression); found != cache.end()) {
       return found->second;
@@ -828,26 +816,24 @@ private:
     }
     cache.try_emplace(expression, std::nullopt);
     const auto& value = program.expressions.at(expression);
-    if (value.integerWidth != 0 && value.integerWidth != 64) {
+    if (!isInteger(value.type) ||
+        (value.integerWidth != 0 && value.integerWidth != 64)) {
       return std::nullopt;
     }
     std::optional<AffineForm> result;
     switch (value.kind) {
     case ExpressionKind::Constant:
-      if (value.type == ScalarType::Int) {
-        result = constantAffineForm(
-            llvm::DynamicAPInt(std::get<int64_t>(value.constant)));
-      } else if (value.type == ScalarType::Uint) {
-        result = constantAffineForm(
-            unsignedCoefficient(std::get<uint64_t>(value.constant)));
+      if (const auto integer = asSigned(scalarConstant(value))) {
+        result = constantAffineForm(*integer);
       }
       break;
     case ExpressionKind::Variable: {
       if (loopVariantScalars.contains(value.variable)) {
         break;
       }
-      if (const auto dimension = activeInductions.lookup(value.variable)) {
-        result = constantAffineForm(llvm::DynamicAPInt(0));
+      if (const auto dimension =
+              activeInductions.lookup(value.variable).dimension) {
+        result = constantAffineForm(0);
         result->coefficients[*dimension] = llvm::DynamicAPInt(1);
         break;
       }
@@ -857,10 +843,7 @@ private:
       break;
     }
     case ExpressionKind::Cast:
-      if (isInteger(value.type) &&
-          isInteger(program.expressions.at(value.lhs).type)) {
-        result = buildAffineForm(value.lhs, cache, depth + 1);
-      }
+      result = buildAffineForm(value.lhs, cache, depth + 1);
       break;
     case ExpressionKind::Negate:
       if (auto operand = buildAffineForm(value.lhs, cache, depth + 1)) {
@@ -908,7 +891,7 @@ private:
     case ExpressionKind::Constant:
       return expression;
     case ExpressionKind::Variable:
-      if (activeInductions.lookup(value.variable)) {
+      if (activeInductions.lookup(value.variable).dimension) {
         return expression;
       }
       return affineScalarValue(value.variable);
@@ -1028,7 +1011,7 @@ private:
       if (reference.provenIndex) {
         return buildAffineForm(*reference.provenIndex);
       }
-      return constantAffineForm(unsignedCoefficient(reference.index));
+      return constantAffineForm(static_cast<int64_t>(reference.index));
     };
     auto left = indexForm(lhs);
     auto right = indexForm(rhs);
@@ -1043,7 +1026,9 @@ private:
       return false;
     }
     ++affineComparisons;
-    return domainIsEmptyWithEquality(difference);
+    presburger::IntegerPolyhedron candidate(affineDomain);
+    candidate.addEquality(affineConstraint(difference));
+    return candidate.isIntegerEmpty();
   }
 
   [[nodiscard]] LogicalResult validateExpressionDepth() const {
@@ -3227,12 +3212,13 @@ private:
     if (!form) {
       return std::nullopt;
     }
-    const bool negative = provesUpperBound(*form, llvm::DynamicAPInt(-1));
+    const auto signedWidth = static_cast<int64_t>(width);
+    const bool negative = provesBound(*form, Bound::UB, -1);
     if (negative) {
-      form->constant += unsignedCoefficient(width);
+      form->constant += signedWidth;
     }
-    if (!provesLowerBound(*form, llvm::DynamicAPInt(0)) ||
-        !provesUpperBound(*form, unsignedCoefficient(width - 1))) {
+    if (!provesBound(*form, Bound::LB, 0) ||
+        !provesBound(*form, Bound::UB, signedWidth - 1)) {
       return std::nullopt;
     }
     if (isAffineConstant(*form)) {
@@ -3250,8 +3236,7 @@ private:
         .kind = ExpressionKind::Add,
         .type = ScalarType::Int,
         .lhs = *expanded,
-        .rhs = addConstant(
-            {.type = ScalarType::Int, .value = static_cast<int64_t>(width)}),
+        .rhs = addConstant({.type = ScalarType::Int, .value = signedWidth}),
     });
   }
 
@@ -4383,32 +4368,145 @@ private:
     });
   }
 
-  [[nodiscard]] std::optional<ScalarId>
-  bitInduction(const frontend::BitReference& bit) const {
-    const auto* index = &program.expressions[*bit.dynamicIndex];
-    // normalizeProvenIndex adds the register width to a known negative index.
-    if (bit.provenInBounds && index->kind == ExpressionKind::Add) {
-      const auto& offset = program.expressions[index->rhs];
-      if (offset.kind == ExpressionKind::Constant &&
-          offset.type == ScalarType::Int &&
-          std::cmp_equal(std::get<int64_t>(offset.constant),
-                         program.registers[bit.reg].width)) {
-        index = &program.expressions[index->lhs];
-      }
+  [[nodiscard]] std::optional<IndexedWrite>
+  indexedBit(const frontend::BitReference& bit) const {
+    const auto& expr = program.expressions[*bit.dynamicIndex];
+    // Even a loop with unknown bounds can read its own write to c[i].
+    if (expr.kind == ExpressionKind::Variable &&
+        activeInductions.contains(expr.variable) &&
+        !loopVariantScalars.contains(expr.variable)) {
+      return IndexedWrite{bit.reg, expr.variable, 1, 0};
     }
-    if (index->kind != ExpressionKind::Variable ||
-        !activeInductions.contains(index->variable) ||
-        loopVariantScalars.contains(index->variable)) {
+    if (!bit.provenInBounds) {
       return std::nullopt;
     }
-    return index->variable;
+    const auto form = buildAffineForm(*bit.dynamicIndex);
+    if (!form || form->constant < AFFINE_MIN || form->constant > AFFINE_MAX) {
+      return std::nullopt;
+    }
+    std::optional<IndexedWrite> write;
+    for (const auto& [scalar, iv] : activeInductions) {
+      if (!iv.dimension || form->coefficients[*iv.dimension] == 0) {
+        continue;
+      }
+      const auto& scale = form->coefficients[*iv.dimension];
+      if (write || scale < AFFINE_MIN || scale > AFFINE_MAX) {
+        return std::nullopt;
+      }
+      write.emplace(bit.reg, scalar, static_cast<int64_t>(scale),
+                    static_cast<int64_t>(form->constant));
+    }
+    return write;
+  }
+
+  struct IndexRange {
+    unsigned first;
+    unsigned last;
+    unsigned step;
+
+    // A step dividing 32 repeats in 32-bit and 64-bit words. Use a mask
+    // only when there are fewer mask words than selected bits.
+    [[nodiscard]] bool useMask() const {
+      return last >= 32 && 32 % step == 0 && last / 32 < (last - first) / step;
+    }
+
+    void markPattern(BitInitialization& bits) const {
+      const auto pattern =
+          llvm::APInt::getSplat(64,
+                                llvm::APInt::getOneBitSet(step, first % step))
+              .getZExtValue();
+      BitInitialization::apply([pattern](auto word) { return word | pattern; },
+                               bits, bits);
+    }
+
+    [[nodiscard]] BitInitialization mask() const {
+      BitInitialization selected(last + 1);
+      markPattern(selected);
+      selected.reset(0, first);
+      return selected;
+    }
+
+    void mark(BitInitialization& bits) const {
+      if (step == 1) {
+        bits.set(first, last + 1);
+      } else if (!useMask()) {
+        for (unsigned i = first; i <= last; i += step) {
+          bits.set(i);
+        }
+      } else if (first < step && bits.size() - last <= step) {
+        // The pattern covers the whole register. Apply it in place.
+        markPattern(bits);
+      } else {
+        bits |= mask();
+      }
+    }
+
+    [[nodiscard]] bool initialized(const BitInitialization& bits) const {
+      if (step == 1) {
+        return bits.find_first_unset_in(first, last + 1) == -1;
+      }
+      if (useMask()) {
+        return bits[first] && mask().subsetOf(bits);
+      }
+      for (unsigned i = first; i <= last; i += step) {
+        if (!bits[i]) {
+          return false;
+        }
+      }
+      return true;
+    }
+  };
+
+  [[nodiscard]] std::optional<IndexRange>
+  indexRange(const IndexedWrite& write, const Induction& iv) const {
+    if (iv.step == 0) {
+      return std::nullopt;
+    }
+    const auto& [reg, scalar, scale, offset] = write;
+    const auto width = static_cast<int64_t>(program.registers[reg].width);
+    auto first = llvm::DynamicAPInt(iv.start) * scale + offset;
+    auto last = llvm::DynamicAPInt(iv.stop) * scale + offset;
+    const auto stride = abs(llvm::DynamicAPInt(iv.step) * scale);
+    // Only visited indices must be in bounds. The inclusive stop can be
+    // outside.
+    last -= (last - first) % stride;
+    if (first < 0 && last < 0) {
+      first += width;
+      last += width;
+    }
+    const auto [low, high] = std::minmax(first, last);
+    if (low < 0 || high >= width) {
+      return std::nullopt;
+    }
+    return IndexRange{
+        .first = static_cast<unsigned>(static_cast<int64_t>(low)),
+        .last = static_cast<unsigned>(static_cast<int64_t>(high)),
+        .step = first == last
+                    ? 1U
+                    : static_cast<unsigned>(static_cast<int64_t>(stride)),
+    };
+  }
+
+  [[nodiscard]] bool
+  indexedBitInitialized(const frontend::BitReference& bit) const {
+    const auto write = indexedBit(bit);
+    if (!write) {
+      return false;
+    }
+    if (indexedWrites_.contains(*write)) {
+      return true;
+    }
+    const auto& [reg, scalar, scale, offset] = *write;
+    const auto range = indexRange(*write, activeInductions.lookup(scalar));
+    return range &&
+           range->initialized(*initializedBits[registerStateSlots_[reg]]);
   }
 
   void markBitInitialized(const frontend::BitReference& target) {
     if (!target.dynamicIndex) {
       markElementInitialized(registerStateSlots_[target.reg], target.index);
-    } else if (const auto index = bitInduction(target)) {
-      indexedWrites_.insert({target.reg, *index});
+    } else if (const auto write = indexedBit(target)) {
+      indexedWrites_.insert(*write);
     }
   }
 
@@ -5235,9 +5333,7 @@ private:
     if (knownCondition ? *knownCondition : thenReachable && !elseReachable) {
       restore(afterThen);
     } else if (!knownCondition && thenReachable == elseReachable) {
-      const auto afterElse = snapshot();
-      restore(afterThen);
-      joinFlow(afterElse, before.scalarGenerations);
+      joinFlow(afterThen, before.scalarGenerations);
     }
     return addStatement(location, std::move(result));
   }
@@ -5263,7 +5359,7 @@ private:
     ForStatement result;
     std::optional<AffineForm> startForm, stopForm;
     std::optional<bool> nonempty;
-    std::optional<uint64_t> sweepEnd;
+    Induction induction;
     if (loop.iterable) {
       if (!activeGate_.empty()) {
         return fail(location, "gate definitions cannot capture arrays");
@@ -5322,41 +5418,44 @@ private:
       const bool unsignedEndpoints =
           first.type == ScalarType::Uint || last.type == ScalarType::Uint;
       const auto& stride = program.expressions[result.step];
-      if (first.kind == ExpressionKind::Constant &&
-          last.kind == ExpressionKind::Constant &&
-          stride.kind == ExpressionKind::Constant) {
-        const auto type =
-            unsignedEndpoints ? ScalarType::Uint : ScalarType::Int;
-        const auto startValue = scalarConstant(first);
-        const auto stopValue = scalarConstant(last);
-        const auto order = compareConstants(type, startValue, stopValue);
-        const bool positive = stride.type == ScalarType::Uint ||
-                              std::get<int64_t>(stride.constant) > 0;
-        nonempty = positive ? order <= 0 : order >= 0;
-        if (*nonempty && unsignedBits(startValue) == 0 &&
-            unsignedBits(scalarConstant(stride)) == 1) {
-          sweepEnd = unsignedBits(stopValue);
-        }
-      }
       startForm = buildAffineForm(result.start);
       const auto stepForm = buildAffineForm(result.step);
       stopForm = buildAffineForm(result.stop);
-      if (stepForm && isAffineConstant(*stepForm) && stepForm->constant == 0) {
-        return fail(location, "for-loop range step must not be zero");
+      const bool affineEndpoints =
+          startForm && stopForm &&
+          (!unsignedEndpoints || (provesBound(*startForm, Bound::LB, 0) &&
+                                  provesBound(*stopForm, Bound::LB, 0)));
+      std::optional<int64_t> delta;
+      if (stepForm && isAffineConstant(*stepForm)) {
+        delta = static_cast<int64_t>(stepForm->constant);
+        if (*delta == 0) {
+          return fail(location, "for-loop range step must not be zero");
+        }
       }
-      const bool endpointValuesPreserved =
-          !unsignedEndpoints ||
-          (startForm && stopForm &&
-           provesLowerBound(*startForm, llvm::DynamicAPInt(0)) &&
-           provesLowerBound(*stopForm, llvm::DynamicAPInt(0)));
-      std::optional<llvm::DynamicAPInt> positiveStep;
-      if (stepForm && isAffineConstant(*stepForm) && stepForm->constant > 0) {
-        positiveStep = stepForm->constant;
+      if (affineEndpoints && delta && isAffineConstant(*startForm) &&
+          isAffineConstant(*stopForm)) {
+        induction.start = static_cast<int64_t>(startForm->constant);
+        induction.stop = static_cast<int64_t>(stopForm->constant);
+        nonempty = *delta > 0 ? induction.start <= induction.stop
+                              : induction.start >= induction.stop;
+        if (*nonempty && (type == ScalarType::Int ||
+                          std::min(induction.start, induction.stop) >= 0)) {
+          induction.step = *delta;
+        }
+      } else if (first.kind == ExpressionKind::Constant &&
+                 last.kind == ExpressionKind::Constant &&
+                 stride.kind == ExpressionKind::Constant) {
+        // Unsigned endpoints and steps can exceed the signed affine model.
+        const auto order = compareConstants(
+            unsignedEndpoints ? ScalarType::Uint : ScalarType::Int,
+            scalarConstant(first), scalarConstant(last));
+        const bool positive = stride.type == ScalarType::Uint ||
+                              std::get<int64_t>(stride.constant) > 0;
+        nonempty = positive ? order <= 0 : order >= 0;
       }
       result.provenPositiveRange =
-          startForm && stopForm && endpointValuesPreserved && positiveStep &&
-          *positiveStep <= signedMaximum() &&
-          provesUpperBound(*stopForm, signedMaximum() - *positiveStep);
+          affineEndpoints && delta && *delta > 0 &&
+          provesBound(*stopForm, Bound::UB, AFFINE_MAX - *delta);
       if (result.provenPositiveRange) {
         const auto expandedStart = expandAffineScalarValues(result.start);
         const auto expandedStop = expandAffineScalarValues(result.stop);
@@ -5368,14 +5467,16 @@ private:
         if (program.expressions[result.step].kind != ExpressionKind::Constant) {
           result.step = addConstant({
               .type = ScalarType::Int,
-              .value = static_cast<int64_t>(*positiveStep),
+              .value = *delta,
           });
         }
         result.stop = *expandedStop;
       }
     }
 
-    const auto before = snapshot();
+    const auto before = nonempty == true
+                            ? FlowState{.scalarGenerations = scalarGenerations}
+                            : snapshot();
     enterScope();
     const auto bound = bindScalar(
         location, loop.inductionVariable, type, integerWidth,
@@ -5388,26 +5489,21 @@ private:
     }
     const auto scalar = *bound;
     result.inductionVariable = scalar;
-    const auto outerDomain = affineDomain;
+    const auto outerDomain = affineDomain.getCounts();
     const auto outerLoopVariantScalars = loopVariantScalars;
     llvm::DenseSet<StringRef> blockLocalScalars;
     collectLoopMutations(loop.body, loopVariantScalars, blockLocalScalars);
     if (result.provenPositiveRange) {
       affineDomain.appendVar(presburger::VarKind::SetDim);
-      auto lower = *startForm;
-      auto upper = *stopForm;
-      lower.coefficients.push_back(llvm::DynamicAPInt(0));
-      upper.coefficients.push_back(llvm::DynamicAPInt(0));
-      auto induction = constantAffineForm(llvm::DynamicAPInt(0));
-      induction.coefficients.back() = llvm::DynamicAPInt(1);
-      affineDomain.addInequality(
-          affineConstraint(addAffineForms(induction, negateAffineForm(lower))));
-      affineDomain.addInequality(
-          affineConstraint(addAffineForms(upper, negateAffineForm(induction))));
-      activeInductions.try_emplace(scalar, affineDomain.getNumDimVars() - 1);
-    } else {
-      activeInductions.try_emplace(scalar);
+      // Append the induction coefficient to the two inclusive bounds.
+      auto lower = negateAffineForm(*startForm);
+      lower.coefficients.emplace_back(1);
+      stopForm->coefficients.emplace_back(-1);
+      affineDomain.addInequality(affineConstraint(lower));
+      affineDomain.addInequality(affineConstraint(*stopForm));
+      induction.dimension = affineDomain.getNumDimVars() - 1;
     }
+    activeInductions.try_emplace(scalar, induction);
     const auto indicesBefore = dynamicQubitIndices_;
     const bool entryReachable = reachable;
     loopExits.emplace_back();
@@ -5418,36 +5514,43 @@ private:
     loopExits.pop_back();
     reachable = entryReachable;
     activeInductions.erase(scalar);
-    affineDomain = outerDomain;
+    affineDomain.truncate(outerDomain);
     loopVariantScalars = outerLoopVariantScalars;
     leaveScope();
     if (failed(bodyResult)) {
       return failure();
     }
-    mergeExitGenerations(exits);
-    const auto afterBody = snapshot();
-    restore(before);
-    if (nonempty.value_or(false)) {
-      initializedBits = afterBody.bits;
-      initializedScalars = afterBody.scalars;
-      for (const auto& [reg, index] : afterBody.indexedWrites) {
-        const auto slot = registerStateSlots_[reg];
-        if (slot >= initializedBits.size()) {
-          continue; // The register was local to the loop.
-        }
-        if (index != scalar) {
-          indexedWrites_.insert({reg, index});
-        } else if (exits.empty() && sweepEnd &&
-                   program.registers[reg].width - 1 == *sweepEnd) {
-          mutableBitInitialization(slot).set();
-        }
-      }
+    if (nonempty == false) {
+      restore(before);
+      return addStatement(location, std::move(result));
     }
-    if (nonempty.value_or(true)) {
-      forgetLoopAssignments(afterBody.scalarGenerations);
+    mergeExitGenerations(exits);
+    forgetLoopAssignments(before.scalarGenerations);
+    if (!nonempty) {
+      intersectInitialization(before);
+    } else {
+      // A break can skip later iterations even if it follows a write.
+      bool complete = true;
       for (const auto& state : exits) {
         intersectInitialization(state);
+        complete &= state.continuing;
       }
+      indexedWrites_.remove_if([&](const IndexedWrite& write) {
+        const auto& [reg, index, scale, offset] = write;
+        const auto slot = registerStateSlots_[reg];
+        if (slot >= initializedBits.size()) {
+          return true; // Local to the loop.
+        }
+        if (index != scalar) {
+          return false;
+        }
+        if (complete) {
+          if (const auto range = indexRange(write, induction)) {
+            range->mark(mutableBitInitialization(slot));
+          }
+        }
+        return true;
+      });
     }
     return addStatement(location, std::move(result));
   }
@@ -5477,9 +5580,7 @@ private:
       return failure();
     }
     mergeExitGenerations(exits);
-    const auto afterBodyGenerations = scalarGenerations;
-    restore(before);
-    forgetLoopAssignments(afterBodyGenerations);
+    forgetLoopAssignments(before.scalarGenerations);
     llvm::erase_if(exits, [](const auto& state) { return state.continuing; });
     if (constantCondition(condition) == true && !exits.empty()) {
       const auto& first = exits.front();
@@ -5491,6 +5592,8 @@ private:
       for (const auto& state : exits) {
         intersectInitialization(state);
       }
+    } else {
+      intersectInitialization(before);
     }
     return addStatement(location, std::move(result));
   }
@@ -6411,9 +6514,8 @@ private:
   [[nodiscard]] LogicalResult
   ensureBitInitialized(const frontend::BitReference& bit, SMLoc location) {
     if (bit.dynamicIndex) {
-      const auto index = bitInduction(bit);
-      if ((index && indexedWrites_.contains({bit.reg, *index})) ||
-          ensureBitsInitialized(bit.reg)) {
+      if (typeCheckOnly_ || program.registers[bit.reg].zeroInitialize ||
+          indexedBitInitialized(bit) || ensureBitsInitialized(bit.reg)) {
         return success();
       }
       return fail(location,
