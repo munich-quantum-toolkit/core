@@ -118,10 +118,8 @@ both to use the configured width. Set `max_workers=1` for serial sampling. See
 
 ## Choose another device
 
-[Configure your provider](index.md#connect-to-a-provider) and choose a device
-that accepts gate-based circuits. For example, set `device_id` to
-`"amazon.braket.sv1"` for Amazon Braket, `"ibm.berlin"` for IBM Quantum, or
-`"iqm.emerald"` for IQM Resonance.
+[Configure your provider](index.md#connect-to-a-provider) and set `device_id` to
+the ID of a device that accepts gate-based circuits.
 
 Replace the DDSIM device in the Bell example before defining the QNode. The
 decorator binds the QNode to the device when you define it.
@@ -143,34 +141,17 @@ and return computational-basis samples or counts.
 
 ### Set session and job parameters
 
-Pass [session settings](driver.md#set-session-parameters) in
-`session_parameters` when you create the device. For example, allow up to 30
-seconds for each request to the provider.
+Pass [session settings](driver.md#set-session-parameters) when you create the
+device. For example, allow up to 30 seconds for each request to the provider.
 
 ```python
-device = QDMIDevice(
-    device_id=device_id,
-    wires=2,
-    session_parameters={"request_timeout_ms": 30_000},
-)
+settings = {"request_timeout_ms": 30_000}
+device = QDMIDevice(device_id=device_id, wires=2, session_parameters=settings)
 ```
 
-You can include connection settings such as `token` and `base_url` in the same
-dictionary. Use `job_parameters` for options that apply to each job. The
-available options depend on the provider.
-
-```python
-from mqt.core.qdmi import CustomJobParameter
-
-device = QDMIDevice(
-    device_id=device_id,
-    wires=2,
-    session_parameters={"request_timeout_ms": 30_000},
-    job_parameters={
-        CustomJobParameter.CUSTOM1: "device-specific job value",
-    },
-)
-```
+Use `job_parameters` for
+[provider options](driver.md#custom-job-parameter-types) that apply to each job
+submitted through this device.
 
 ### Retry failed jobs
 
@@ -187,17 +168,9 @@ reused; errors that do not confirm job failure require
 
 ### Reuse an open device
 
-If you already have a QDMI device, pass it directly to `QDMIDevice`. You set
-session parameters when you open the device.
-
-```python
-from mqt.core.plugins.pennylane import QDMIDevice
-from mqt.core.qdmi import builtin_driver
-
-device = QDMIDevice(
-    device=builtin_driver.open_device("mqt.ddsim.default"),
-)
-```
+Pass an open device to `QDMIDevice(device=device)` to keep its session settings.
+See [Reuse a device across SDKs](driver.md#reuse-a-device-across-sdks) for an
+example.
 
 ## Run and track QNodes
 

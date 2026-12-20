@@ -20,6 +20,9 @@ hardware.
 - {doc}`CUDA-Q <cudaq>` — Sample a kernel with the Python wheel or use the
   native QDMI target from Python or C++.
 
+If you already have an open QDMI device, you can
+[reuse its session across SDKs](driver.md#reuse-a-device-across-sdks).
+
 ## Connect to a provider
 
 You can install the provider package, MQT Core, and your SDK with a single

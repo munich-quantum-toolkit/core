@@ -113,24 +113,12 @@ settings = {"request_timeout_ms": 30_000}
 You can keep this setting when you switch devices. DDSIM and the superconducting
 (SC) device models accept it but make no network requests.
 
-Pass the settings when you select the device in your SDK.
-
-- {doc}`Qiskit <qdmi_backend>` —
-  `QDMIBackend.from_device_id(device_id, session_parameters=settings)`
-- {doc}`PennyLane <pennylane_device>` —
-  `QDMIDevice(device_id=device_id, session_parameters=settings)`
-- {doc}`CUDA-Q <cudaq>` (standard wheel) —
-  `set_target(device_id, session_parameters=settings)`
-
-If CUDA-Q includes the
-[native QDMI target](cudaq.md#use-the-native-qdmi-target), set the session
-parameters in the [device manifest](configuration.md#device-definitions)
-instead.
-
-If you already have an open `Device`, reuse its session with
-`QDMIBackend(device=device)`, `QDMIDevice(device=device)`, or
-`set_target(device)` with the standard CUDA-Q wheel. Omit `session_parameters`
-in these calls. The native CUDA-Q target requires a registered ID.
+Pass `session_parameters=settings` when you select a device by ID in
+[Qiskit](qdmi_backend.md#set-session-and-job-parameters),
+[PennyLane](pennylane_device.md#set-session-and-job-parameters), or
+[CUDA-Q](cudaq.md#set-session-and-job-parameters) with the standard wheel. The
+[native CUDA-Q target](cudaq.md#use-the-native-qdmi-target) reads session
+settings from the [device manifest](configuration.md#device-definitions).
 
 Use `custom_parameters` with {py:class}`mqt.core.qdmi.CustomSessionParameter`
 keys to select provider-defined session parameters. For example, open a
@@ -154,6 +142,39 @@ generic `Session` and `open_device` APIs with other drivers; these APIs require
 only the standard QDMI Client Interface. The builtin driver's shared library
 exports that interface and the three C extensions, while keeping its C++
 implementation internal.
+
+### Reuse a device across SDKs
+
+You can pass an open device and the same
+[job parameters](#custom-job-parameter-types) to all three SDKs. For example,
+open a two-qubit DDSIM device and limit each job to one worker.
+
+```python
+from mqt.core import ddsim
+
+device = ddsim.open_device(2)
+parameters = ddsim.job_parameters(max_workers=1)
+```
+
+The device keeps its session settings, so omit `session_parameters`.
+
+- **[Qiskit](qdmi_backend.md#choose-another-device)** — Create a generic backend
+  with `backend = QDMIBackend(device=device)`. Compile your circuit with
+  `native = backend.compile(qc)` and submit it with
+  `job = backend.run(native, shots=1000, job_parameters=parameters)`.
+  [Track the job](qdmi_backend.md#track-jobs) or call `job.result()` to wait.
+- **[PennyLane](pennylane_device.md#choose-another-device)** — Use
+  `QDMIDevice(device=device, job_parameters=parameters)` as the device for your
+  QNode. Calling the QNode compiles the circuit, submits it, and returns the
+  requested measurements. To retain job handles, see
+  [PennyLane job recovery](pennylane_device.md#recovering-results-after-a-failure).
+- **[CUDA-Q](cudaq.md#choose-another-device)** — With the standard wheel, call
+  `set_target(device, job_parameters=parameters)` before sampling.
+  [`cudaq.sample`](cudaq.md#what-happens-when-you-call-cudaqsample) compiles and
+  submits the kernel, then waits for counts. It returns no job handle.
+
+The [native CUDA-Q target](cudaq.md#use-the-native-qdmi-target) requires a
+device ID and accepts only string job parameters.
 
 ## Run and recover a job
 
@@ -306,9 +327,9 @@ report `QDMI_ERROR_INVALIDARGUMENT` for the seed parameter or property.
 ### Custom job parameter types
 
 You can reuse the same {py:obj}`~mqt.core.typing.QDMIJobParameters` mapping
-across SDKs. Pass it as `job_parameters` to a generic Qiskit backend's `run`
-method, to PennyLane's `QDMIDevice`, or to CUDA-Q's `set_target`. The native
-CUDA-Q target accepts only string values.
+[across SDKs](#reuse-a-device-across-sdks). If your provider offers a
+`job_parameters()` helper, use it to build the mapping from named options. The
+helper selects the slots and value types the device expects.
 
 Pass `custom_parameters` with {py:class}`mqt.core.qdmi.CustomJobParameter` keys
 to {py:meth}`mqt.core.qdmi.Device.submit_job` or
