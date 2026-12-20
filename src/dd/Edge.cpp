@@ -23,6 +23,7 @@
 #include "llvm/Support/raw_ostream.h"
 
 #include <array>
+#include <bit>
 #include <cassert>
 #include <cmath>
 #include <complex>
@@ -40,6 +41,9 @@ using llvm::Expected;
 
 namespace dd {
 namespace {
+
+constexpr auto MAX_DENSE_QUBITS =
+    static_cast<size_t>(std::bit_width(CVec{}.max_size()) - 1);
 
 void traverseVectorImpl(const vEdge& edge, const std::complex<fp>& amp,
                         const size_t i, AmplitudeFunc f, const fp threshold) {
@@ -217,14 +221,13 @@ Expected<CVec> getVector(const vEdge& edge, const fp threshold) {
   if (edge.isTerminal()) {
     return CVec{static_cast<std::complex<fp>>(edge.w)};
   }
-  if (edge.p->v >= std::numeric_limits<size_t>::digits - 1U) {
+  if (edge.minWidth() > MAX_DENSE_QUBITS) {
     return createStringError(
         std::make_error_code(std::errc::result_out_of_range),
-        "Vector dimension does not fit in size_t.");
+        "dense statevector dimensions exceed addressable memory");
   }
 
-  const size_t dim = size_t{1} << (edge.p->v + 1U);
-  auto vec = CVec(dim, 0.);
+  CVec vec(size_t{1} << edge.minWidth());
   traverseVectorImpl(
       edge, 1., 0,
       [&vec](const size_t i, const std::complex<fp>& c) { vec.at(i) = c; },
@@ -280,30 +283,27 @@ Expected<std::complex<fp>> getValueByIndex(const mEdge& edge,
   });
 }
 
-Expected<CMat> getMatrix(const mEdge& edge, const size_t numQubits,
-                         const fp threshold) {
+Expected<CVec> getMatrixEntries(const mEdge& edge, const size_t numQubits,
+                                const fp threshold) {
   if (auto error = edge.checkWidth(numQubits)) {
     return error;
   }
-  if (numQubits >= std::numeric_limits<size_t>::digits) {
+  if (numQubits > MAX_DENSE_QUBITS / 2) {
     return createStringError(
         std::make_error_code(std::errc::result_out_of_range),
-        "Matrix dimension does not fit in size_t.");
+        "dense unitary dimensions exceed addressable memory");
   }
   if (numQubits == 0U) {
-    return CMat{1, {static_cast<std::complex<fp>>(edge.w)}};
+    return CVec{static_cast<std::complex<fp>>(edge.w)};
   }
-
   const size_t dim = size_t{1} << numQubits;
-  auto mat = CMat(dim, CVec(dim, 0.));
-  if (auto error = traverseMatrix(
-          edge, 1, 0ULL, 0ULL,
-          [&mat](const size_t i, const size_t j, const std::complex<fp>& c) {
-            mat.at(i).at(j) = c;
-          },
-          numQubits, threshold)) {
-    return error;
-  }
+  CVec mat(dim * dim);
+  traverseMatrixImpl(
+      edge, 1., 0, 0,
+      [&mat, dim](size_t i, size_t j, const std::complex<fp>& c) {
+        mat[(i * dim) + j] = c;
+      },
+      numQubits, threshold);
   return mat;
 }
 

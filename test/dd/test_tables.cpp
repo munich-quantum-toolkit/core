@@ -303,7 +303,7 @@ TEST(DDTableTest, UnaryCacheDistributesAlignedPointers) {
 TEST(DDTableTest, CollectingOnlyMatrixNodesInvalidatesMatrixVectorProducts) {
   auto package = value(Package::create(1));
   const auto state = value(makeZeroState(1, *package));
-  const auto gate = value(package->makeDDFromMatrix({{1., 0.}, {0., -1.}}));
+  const auto gate = value(package->makeDDFromMatrix(CVec{1., 0., 0., -1.}));
   const auto& stats =
       PackageInternals::matrixVectorMultiplication(*package).getStats();
   EXPECT_EQ(package->multiply(gate, state), state);

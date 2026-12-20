@@ -56,6 +56,7 @@
 
 #include "llvm/ADT/APFloat.h"
 #include "llvm/ADT/APInt.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/raw_ostream.h"
@@ -887,17 +888,15 @@ ctrl(2) @ z q[0], q[1], q[2];
   auto expected =
       qco::buildFunctionality(mlir::mqt::getEntryPoint(*original), package);
   ASSERT_TRUE(succeeded(expected));
-  const auto expectedMatrix = llvm::cantFail(dd::getMatrix(*expected, 3));
+  const auto expectedMatrix =
+      llvm::cantFail(dd::getMatrixEntries(*expected, 3));
   auto actual =
       qco::buildFunctionality(mlir::mqt::getEntryPoint(*restored), package);
   ASSERT_TRUE(succeeded(actual));
-  const auto actualMatrix = llvm::cantFail(dd::getMatrix(*actual, 3));
-  for (size_t row = 0; row < 8; ++row) {
-    for (size_t column = 0; column < 8; ++column) {
-      EXPECT_NEAR(
-          std::abs(actualMatrix[row][column] - expectedMatrix[row][column]), 0.,
-          1e-12);
-    }
+  const auto actualMatrix = llvm::cantFail(dd::getMatrixEntries(*actual, 3));
+  ASSERT_EQ(actualMatrix.size(), 8 * 8);
+  for (auto [lhs, rhs] : llvm::zip_equal(expectedMatrix, actualMatrix)) {
+    EXPECT_NEAR(std::abs(lhs - rhs), 0., 1e-12);
   }
 }
 
@@ -2301,13 +2300,11 @@ TEST(OpenQASM3EmissionTest, CapturesFinalParametersInCompositeGates) {
       qco::buildFunctionality(mlir::mqt::getEntryPoint(*restored), package);
   ASSERT_TRUE(succeeded(before));
   ASSERT_TRUE(succeeded(after));
-  const auto expected = llvm::cantFail(dd::getMatrix(*before, 2));
-  const auto actual = llvm::cantFail(dd::getMatrix(*after, 2));
-  for (size_t row = 0; row < 4; ++row) {
-    for (size_t column = 0; column < 4; ++column) {
-      EXPECT_NEAR(std::abs(actual[row][column] - expected[row][column]), 0.,
-                  1e-12);
-    }
+  const auto expected = llvm::cantFail(dd::getMatrixEntries(*before, 2));
+  const auto actual = llvm::cantFail(dd::getMatrixEntries(*after, 2));
+  ASSERT_EQ(actual.size(), 4 * 4);
+  for (auto [lhs, rhs] : llvm::zip_equal(expected, actual)) {
+    EXPECT_NEAR(std::abs(lhs - rhs), 0., 1e-12);
   }
 }
 
@@ -2350,13 +2347,11 @@ U(0.4, -0.2, 0.7) q;
       qco::buildFunctionality(mlir::mqt::getEntryPoint(*roundTrip), package);
   ASSERT_TRUE(succeeded(before));
   ASSERT_TRUE(succeeded(after));
-  const auto expected = llvm::cantFail(dd::getMatrix(*before, 1));
-  const auto actual = llvm::cantFail(dd::getMatrix(*after, 1));
-  for (size_t row = 0; row < 2; ++row) {
-    for (size_t column = 0; column < 2; ++column) {
-      EXPECT_NEAR(std::abs(actual[row][column] - expected[row][column]), 0.,
-                  1e-12);
-    }
+  const auto expected = llvm::cantFail(dd::getMatrixEntries(*before, 1));
+  const auto actual = llvm::cantFail(dd::getMatrixEntries(*after, 1));
+  ASSERT_EQ(actual.size(), 2 * 2);
+  for (auto [lhs, rhs] : llvm::zip_equal(expected, actual)) {
+    EXPECT_NEAR(std::abs(lhs - rhs), 0., 1e-12);
   }
 }
 
@@ -2450,14 +2445,14 @@ wrapper(0.25) q;
     auto functionality =
         qco::buildFunctionality(mlir::mqt::getEntryPoint(moduleOp), package);
     ASSERT_TRUE(succeeded(functionality));
-    const auto matrix = llvm::cantFail(dd::getMatrix(*functionality, 1));
+    const auto matrix = llvm::cantFail(dd::getMatrixEntries(*functionality, 1));
     // The six iterations sum to RX(6 * 0.25 + 3 * (1/2 + 1/3)) = RX(4).
     for (size_t row = 0; row < 2; ++row) {
       for (size_t column = 0; column < 2; ++column) {
         const auto expected = row == column
                                   ? std::complex<double>{std::cos(2.), 0.}
                                   : std::complex<double>{0., -std::sin(2.)};
-        EXPECT_NEAR(std::abs(matrix[row][column] - expected), 0., 1e-12);
+        EXPECT_NEAR(std::abs(matrix[(row * 2) + column] - expected), 0., 1e-12);
       }
     }
     PassManager back(&context);
@@ -3286,11 +3281,11 @@ TEST(OpenQASM3EmissionTest, PreservesControlledGatesAndAngleTables) {
   auto functionality = qco::buildFunctionality(
       restored->lookupSymbol<func::FuncOp>("main"), package);
   ASSERT_TRUE(succeeded(functionality));
-  const auto matrix = llvm::cantFail(dd::getMatrix(*functionality, 2));
+  const auto matrix = llvm::cantFail(dd::getMatrixEntries(*functionality, 2));
   for (size_t row = 0; row < 4; ++row) {
     for (size_t column = 0; column < 4; ++column) {
       const auto expected = row != column ? 0.0 : row == 3 ? -1.0 : 1.0;
-      EXPECT_NEAR(std::abs(matrix[row][column] - expected), 0., 1e-12);
+      EXPECT_NEAR(std::abs(matrix[(row * 4) + column] - expected), 0., 1e-12);
     }
   }
 }
@@ -4333,18 +4328,19 @@ TEST(OpenQASM3EmissionTest,
       auto lhs = qco::buildFunctionality(
           original->lookupSymbol<func::FuncOp>("main"), package);
       ASSERT_TRUE(succeeded(lhs));
-      const auto expected = llvm::cantFail(dd::getMatrix(*lhs, width));
+      const auto expected = llvm::cantFail(dd::getMatrixEntries(*lhs, width));
       auto rhs = qco::buildFunctionality(
           restored->lookupSymbol<func::FuncOp>("main"), package);
       ASSERT_TRUE(succeeded(rhs));
-      const auto actual = llvm::cantFail(dd::getMatrix(*rhs, width));
+      const auto actual = llvm::cantFail(dd::getMatrixEntries(*rhs, width));
+      const size_t dim = size_t{1} << width;
       bool nonIdentity = false;
-      for (size_t row = 0; row < expected.size(); ++row) {
-        for (size_t column = 0; column < expected.size(); ++column) {
-          nonIdentity |= std::abs(expected[row][column] -
-                                  (row == column ? 1.0 : 0.0)) > 1e-10;
-          EXPECT_LT(std::abs(expected[row][column] - actual[row][column]),
-                    1e-10);
+      for (size_t row = 0; row < dim; ++row) {
+        for (size_t column = 0; column < dim; ++column) {
+          const auto index = (row * dim) + column;
+          nonIdentity |=
+              std::abs(expected[index] - (row == column ? 1.0 : 0.0)) > 1e-10;
+          EXPECT_LT(std::abs(expected[index] - actual[index]), 1e-10);
         }
       }
       EXPECT_TRUE(nonIdentity);

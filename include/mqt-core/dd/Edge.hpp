@@ -153,7 +153,7 @@ getValueByIndex(const Edge<vNode>& edge, size_t i);
 /// @param edge the vector DD
 /// @param threshold amplitudes with a magnitude below this threshold will be
 /// ignored
-/// Returns an error if the vector dimension does not fit in size_t.
+/// Returns an error if the vector exceeds the maximum container size.
 /// @return the vector
 [[nodiscard]] llvm::Expected<CVec> getVector(const Edge<vNode>& edge,
                                              fp threshold = 0.);
@@ -192,10 +192,10 @@ getValueByIndex(const Edge<mNode>& edge, size_t numQubits, size_t i, size_t j);
 /// @param threshold entries with a magnitude below this threshold will be
 /// ignored
 /// Returns an error if the width does not cover the DD or the matrix
-/// dimension does not fit in size_t.
-/// @return the matrix
-[[nodiscard]] llvm::Expected<CMat>
-getMatrix(const Edge<mNode>& edge, size_t numQubits, fp threshold = 0.);
+/// exceeds the maximum container size.
+/// @return The entries in row-major order.
+[[nodiscard]] llvm::Expected<CVec>
+getMatrixEntries(const Edge<mNode>& edge, size_t numQubits, fp threshold = 0.);
 
 /// Recursively traverse the DD and call a function for each non-zero
 /// matrix entry.

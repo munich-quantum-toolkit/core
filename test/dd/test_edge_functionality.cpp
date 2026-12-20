@@ -92,6 +92,9 @@ TEST(VectorFunctionality, WideIndices) {
                                         [](size_t, const std::complex<fp>&) {});
             }),
             std::errc::result_out_of_range);
+  const auto tooLarge = value(makeZeroState(digits - 1U, *dd));
+  EXPECT_EQ(errorCode([&] { return dd::getVector(tooLarge); }),
+            std::errc::result_out_of_range);
   EXPECT_EQ(errorCode([&] { return dd::getVector(ones, 2.); }),
             std::errc::result_out_of_range);
 }
@@ -125,7 +128,7 @@ TEST(MatrixFunctionality, WideIndices) {
     EXPECT_EQ(
         errorCode([&] { return dd::getValueByIndex(twoQubit, width, 0, 0); }),
         std::errc::invalid_argument);
-    EXPECT_EQ(errorCode([&] { return dd::getMatrix(twoQubit, width); }),
+    EXPECT_EQ(errorCode([&] { return dd::getMatrixEntries(twoQubit, width); }),
               std::errc::invalid_argument);
     EXPECT_EQ(errorCode([&] {
                 return dd::traverseMatrix(
@@ -152,7 +155,13 @@ TEST(MatrixFunctionality, WideIndices) {
   EXPECT_EQ(
       errorCode([&] { return dd::getValueByIndex(mEdge::one(), 1, 0, 2); }),
       std::errc::result_out_of_range);
-  EXPECT_EQ(errorCode([&] { return dd::getMatrix(mEdge::zero(), digits, 2.); }),
+  EXPECT_EQ(errorCode([&] {
+              return dd::getMatrixEntries(mEdge::one(), digits / 2U);
+            }),
+            std::errc::result_out_of_range);
+  EXPECT_EQ(errorCode([&] {
+              return dd::getMatrixEntries(mEdge::zero(), digits, 2.);
+            }),
             std::errc::result_out_of_range);
   EXPECT_EQ(errorCode([&] {
               return dd::traverseMatrix(
@@ -181,8 +190,8 @@ TEST(EdgeFunctionality, NonpositiveExportThresholds) {
   for (const auto threshold : {0., -1., std::numeric_limits<fp>::quiet_NaN()}) {
     EXPECT_EQ(value(dd::getVector(vector, threshold)),
               value(dd::getVector(vector)));
-    EXPECT_EQ(value(dd::getMatrix(matrix, 1, threshold)),
-              value(dd::getMatrix(matrix, 1)));
+    EXPECT_EQ(value(dd::getMatrixEntries(matrix, 1, threshold)),
+              value(dd::getMatrixEntries(matrix, 1)));
   }
 }
 
@@ -264,38 +273,45 @@ TEST(MatrixFunctionality, ScalarAccessPreservesImplicitIdentities) {
       package.makeGateDD(GateMatrix{0., 1., 1., 0.}, std::array<Qubit, 1>{1}));
   gate.w = phase;
   for (const auto& matrix : {mEdge::zero(), mEdge::terminal(phase), gate}) {
-    const auto dense = value(dd::getMatrix(matrix, 3));
-    for (size_t row = 0; row < dense.size(); ++row) {
-      for (size_t col = 0; col < dense.size(); ++col) {
+    const auto dense = value(dd::getMatrixEntries(matrix, 3));
+    for (size_t row = 0; row < 8; ++row) {
+      for (size_t col = 0; col < 8; ++col) {
         std::string path(3, '0');
         for (size_t bit = 0; bit < path.size(); ++bit) {
           path[bit] = static_cast<char>('0' + (2 * ((row >> bit) & 1U)) +
                                         ((col >> bit) & 1U));
         }
         EXPECT_EQ(value(dd::getValueByIndex(matrix, 3, row, col)),
-                  dense[row][col]);
-        EXPECT_EQ(value(matrix.getValueByPath(3, path)), dense[row][col]);
+                  dense[(row * 8) + col]);
+        EXPECT_EQ(value(matrix.getValueByPath(3, path)),
+                  dense[(row * 8) + col]);
       }
     }
   }
 }
 
+namespace {
+CVec thresholdMatrix() {
+  // clang-format off
+  return {
+    std::sqrt(0.1),  std::sqrt(0.2),  std::sqrt(0.3),  std::sqrt(0.4),
+    -std::sqrt(0.2), -std::sqrt(0.3), std::sqrt(0.4),  std::sqrt(0.1),
+    -std::sqrt(0.3), -std::sqrt(0.4), std::sqrt(0.1),  std::sqrt(0.2),
+    -std::sqrt(0.4), -std::sqrt(0.1), -std::sqrt(0.2), std::sqrt(0.3),
+  };
+  // clang-format on
+}
+} // namespace
+
 TEST(MatrixFunctionality, GetValueByIndexEndianness) {
   auto dd = value(Package::create(2));
-  // clang-format off
-  const CMat mat = {
-    {std::sqrt(0.1),  std::sqrt(0.2),  std::sqrt(0.3),  std::sqrt(0.4)},
-    {-std::sqrt(0.2), -std::sqrt(0.3), std::sqrt(0.4),  std::sqrt(0.1)},
-    {-std::sqrt(0.3), -std::sqrt(0.4), std::sqrt(0.1),  std::sqrt(0.2)},
-    {-std::sqrt(0.4), -std::sqrt(0.1), -std::sqrt(0.2), std::sqrt(0.3)},};
-  // clang-format on
-
+  const auto mat = thresholdMatrix();
   const auto matDD = value(dd->makeDDFromMatrix(mat));
 
-  for (std::size_t i = 0U; i < mat.size(); ++i) {
-    for (std::size_t j = 0U; j < mat.size(); ++j) {
+  for (std::size_t i = 0U; i < 4; ++i) {
+    for (std::size_t j = 0U; j < 4; ++j) {
       const auto val = value(dd::getValueByIndex(matDD, dd->qubits(), i, j));
-      const auto ref = mat[i][j];
+      const auto ref = mat[(4 * i) + j];
       EXPECT_NEAR(ref.real(), val.real(), 1e-10);
       EXPECT_NEAR(ref.imag(), val.imag(), 1e-10);
     }
@@ -303,48 +319,35 @@ TEST(MatrixFunctionality, GetValueByIndexEndianness) {
 }
 
 TEST(MatrixFunctionality, GetMatrixTerminal) {
-  EXPECT_EQ(value(dd::getMatrix(mEdge::zero(), 0)), CMat{{0.}});
-  EXPECT_EQ(value(dd::getMatrix(mEdge::one(), 0)), CMat{{1.}});
+  EXPECT_EQ(value(dd::getMatrixEntries(mEdge::zero(), 0)), CVec{0.});
+  EXPECT_EQ(value(dd::getMatrixEntries(mEdge::one(), 0)), CVec{1.});
 }
 
 TEST(MatrixFunctionality, GetMatrixTolerance) {
   auto dd = value(Package::create(2));
-  // clang-format off
-  const CMat mat = {
-    {std::sqrt(0.1),  std::sqrt(0.2),  std::sqrt(0.3),  std::sqrt(0.4)},
-    {-std::sqrt(0.2), -std::sqrt(0.3), std::sqrt(0.4),  std::sqrt(0.1)},
-    {-std::sqrt(0.3), -std::sqrt(0.4), std::sqrt(0.1),  std::sqrt(0.2)},
-    {-std::sqrt(0.4), -std::sqrt(0.1), -std::sqrt(0.2), std::sqrt(0.3)},};
-  // clang-format on
-
+  const auto mat = thresholdMatrix();
   const auto matDD = value(dd->makeDDFromMatrix(mat));
-  const auto matVec = value(dd::getMatrix(matDD, dd->qubits(), std::sqrt(0.1)));
-  const auto matVec2 = value(dd::getMatrix(
+  const auto matVec =
+      value(dd::getMatrixEntries(matDD, dd->qubits(), std::sqrt(0.1)));
+  const auto matVec2 = value(dd::getMatrixEntries(
       matDD, dd->qubits(), std::sqrt(0.1) + ComplexNumbers::tolerance()));
   EXPECT_NE(matVec2, matVec);
-  EXPECT_EQ(matVec2[0][0], 0.);
-  EXPECT_EQ(matVec2[1][3], 0.);
-  EXPECT_EQ(matVec2[2][2], 0.);
-  EXPECT_EQ(matVec2[3][1], 0.);
+  EXPECT_EQ(matVec2[0], 0.);
+  EXPECT_EQ(matVec2[7], 0.);
+  EXPECT_EQ(matVec2[10], 0.);
+  EXPECT_EQ(matVec2[13], 0.);
 }
 
 TEST(MatrixFunctionality, TraversalKeepsEntriesAtThreshold) {
   auto dd = value(Package::create(2));
-  // clang-format off
-  const CMat mat = {
-    {std::sqrt(0.1),  std::sqrt(0.2),  std::sqrt(0.3),  std::sqrt(0.4)},
-    {-std::sqrt(0.2), -std::sqrt(0.3), std::sqrt(0.4),  std::sqrt(0.1)},
-    {-std::sqrt(0.3), -std::sqrt(0.4), std::sqrt(0.1),  std::sqrt(0.2)},
-    {-std::sqrt(0.4), -std::sqrt(0.1), -std::sqrt(0.2), std::sqrt(0.3)},};
-  // clang-format on
-
+  const auto mat = thresholdMatrix();
   const auto matDD = value(dd->makeDDFromMatrix(mat));
   const auto visit = [&](const fp threshold) {
     std::vector<std::pair<size_t, size_t>> indices;
     value(dd::traverseMatrix(
         matDD, 1., 0, 0,
         [&](const size_t i, const size_t j, const std::complex<fp>& entry) {
-          EXPECT_NEAR(std::abs(entry - mat.at(i).at(j)), 0., 1e-10);
+          EXPECT_NEAR(std::abs(entry - mat.at((4 * i) + j)), 0., 1e-10);
           indices.emplace_back(i, j);
         },
         dd->qubits(), threshold));
@@ -397,11 +400,11 @@ TEST(MatrixFunctionality, SizeTerminal) {
 TEST(MatrixFunctionality, SizeBellState) {
   auto dd = value(Package::create(2));
   // clang-format off
-  const CMat mat = {
-    {SQRT2_2, 0., 0., SQRT2_2},
-    {0., SQRT2_2, SQRT2_2, 0.},
-    {0., SQRT2_2, -SQRT2_2, 0.},
-    {SQRT2_2, 0., 0., -SQRT2_2},};
+  const CVec mat = {
+    SQRT2_2, 0., 0., SQRT2_2,
+    0., SQRT2_2, SQRT2_2, 0.,
+    0., SQRT2_2, -SQRT2_2, 0.,
+    SQRT2_2, 0., 0., -SQRT2_2,};
   // clang-format on
 
   const auto bell = value(dd->makeDDFromMatrix(mat));

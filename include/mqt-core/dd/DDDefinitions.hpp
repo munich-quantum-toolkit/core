@@ -134,7 +134,6 @@ constexpr void hashCombine(std::size_t& hash, const std::size_t with) noexcept {
 static constexpr std::uint64_t SERIALIZATION_VERSION = 1;
 
 using CVec = std::vector<std::complex<fp>>;
-using CMat = std::vector<CVec>;
 
 using GateMatrix = std::array<std::complex<fp>, NEDGE>;
 

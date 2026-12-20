@@ -13,15 +13,27 @@
 #include "dd/DDDefinitions.hpp"
 #include "dd/Node.hpp"
 
+#include "nanobind/nanobind.h"
 #include "nanobind/ndarray.h"
+
+#include "llvm/Support/Error.h"
 
 #include <complex>
 #include <cstddef>
+#include <utility>
 
 namespace mqt {
 using DenseMatrix =
     nanobind::ndarray<nanobind::numpy, std::complex<dd::fp>, nanobind::ndim<2>,
                       nanobind::c_contig, nanobind::device::cpu>;
+
+/// Report invalid dense dimensions as ValueError in the compiler API.
+inline dd::CVec denseEntries(llvm::Expected<dd::CVec> result) {
+  if (!result) {
+    throw nanobind::value_error(llvm::toString(result.takeError()).c_str());
+  }
+  return std::move(*result);
+}
 
 /// Materialize a DD directly into a NumPy-owned row-major matrix.
 DenseMatrix toDenseMatrix(const dd::mEdge& matrix, size_t numQubits,

@@ -242,14 +242,11 @@ public:
   // Matrix nodes, edges and quantum gates
   //
 
-  /// Converts a given matrix to a decision diagram
-  ///
-  /// @param matrix A complex matrix to convert to a DD.
-  /// @return A decision diagram representing the matrix.
-  /// Returns an error if the given matrix is not square or its
-  /// length is not a power of two.
-  /// Returns an error if the matrix exceeds the package capacity.
-  [[nodiscard]] llvm::Expected<mEdge> makeDDFromMatrix(const CMat& matrix);
+  /// Convert row-major entries of a square matrix to a DD.
+  /// An empty input represents the identity. Otherwise the number of entries
+  /// must be a power of four and the matrix must fit the package capacity.
+  [[nodiscard]] llvm::Expected<mEdge>
+  makeDDFromMatrix(std::span<const std::complex<fp>> entries);
 
   /// Construct a matrix DD without copying its storage.
   ///

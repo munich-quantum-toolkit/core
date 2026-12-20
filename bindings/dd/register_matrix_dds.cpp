@@ -12,6 +12,7 @@
 #include "dd/Edge.hpp"
 #include "dd/Node.hpp"
 
+#include "Array.hpp"
 #include "DDHandle.hpp"
 #include "Dense.hpp"
 #include "Result.hpp"
@@ -22,11 +23,9 @@
 #include "nanobind/stl/string.h"  // NOLINT(misc-include-cleaner)
 #include "nanobind/stl/vector.h"  // NOLINT(misc-include-cleaner)
 
-#include <complex>
 #include <cstddef>
-#include <limits>
-#include <memory>
 #include <string>
+#include <utility>
 
 namespace mqt {
 
@@ -37,28 +36,12 @@ using bindings::unwrap;
 
 DenseMatrix toDenseMatrix(const dd::MatrixDD& matrix, size_t numQubits,
                           dd::fp threshold) {
-  if (numQubits >= std::numeric_limits<size_t>::digits) {
-    throw nb::value_error("dense unitary dimensions exceed addressable memory");
-  }
-
+  auto entries =
+      denseEntries(dd::getMatrixEntries(matrix, numQubits, threshold));
   const size_t dim = size_t{1} << numQubits;
-  if (dim >
-      std::numeric_limits<size_t>::max() / sizeof(std::complex<dd::fp>) / dim) {
-    throw nb::value_error("dense unitary dimensions exceed addressable memory");
-  }
-  auto dataPtr = std::make_unique<dd::CVec>(dim * dim);
-  auto* const data = dataPtr->data();
-  unwrap(dd::traverseMatrix(
-      matrix, std::complex<dd::fp>{1., 0.}, 0ULL, 0ULL,
-      [&dataPtr, dim](size_t i, size_t j, const std::complex<dd::fp>& value) {
-        (*dataPtr)[(i * dim) + j] = value;
-      },
-      numQubits, threshold));
-  const nb::capsule owner(dataPtr.get(), [](void* ptr) noexcept {
-    delete static_cast<dd::CVec*>(ptr);
-  });
-  [[maybe_unused]] const auto* const releasedDataPtr = dataPtr.release();
-  return DenseMatrix(data, {dim, dim}, owner);
+  auto* const data = entries.data();
+  return bindings::ownedArray<DenseMatrix>(std::move(entries), data,
+                                           {dim, dim});
 }
 
 // NOLINTNEXTLINE(misc-use-internal-linkage)
@@ -128,7 +111,7 @@ Returns:
           throw nb::value_error(
               "num_qubits exceeds the 20-qubit dense matrix limit");
         }
-        return toDenseMatrix(m, numQubits, numQubits == 0 ? 0. : threshold);
+        return toDenseMatrix(m, numQubits, threshold);
       },
       "num_qubits"_a, "threshold"_a = 0.,
       R"pb(Get the matrix represented by the DD.
