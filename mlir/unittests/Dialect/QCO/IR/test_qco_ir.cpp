@@ -3499,7 +3499,7 @@ INSTANTIATE_TEST_SUITE_P(
                                 MQT_NAMED_BUILDER(powThirdTdg),
                                 MQT_NAMED_BUILDER(powThirdTdgRef)}));
 
-// QCO/Operations/StandardGates/U2Op.cpp
+// QCO/Operations/StandardGates/UOp.cpp (U2)
 INSTANTIATE_TEST_SUITE_P(
     QCOU2OpTest, QCOTest,
     testing::Values(
