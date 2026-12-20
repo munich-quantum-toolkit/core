@@ -142,6 +142,32 @@ TEST_F(CombineControlledGatesTest, UsesCorrelatedControlsAfterReset) {
   }
 }
 
+TEST_F(CombineControlledGatesTest, RecoversKnownBitAfterUncomputingCopy) {
+  for (const bool opposite : {false, true}) {
+    SCOPED_TRACE(opposite);
+    auto moduleOp =
+        QCOProgramBuilder::build(&context, [&](QCOProgramBuilder& b) {
+          auto [source, copy] =
+              b.cx(b.h(b.staticQubit(0)), b.reset(b.staticQubit(1)));
+          if (opposite) {
+            copy = b.x(copy);
+          }
+          auto [control, phased] = b.ctrl(b.x(b.staticQubit(2)), copy,
+                                          [&](Value q) { return b.z(q); });
+          auto [restored, scratch] = b.cx(source, phased);
+          auto result = b.mcx({scratch, control}, b.h(restored)).second;
+          return SmallVector<Value>{b.measure(result).second};
+        });
+    ASSERT_TRUE(moduleOp);
+    ASSERT_NO_FATAL_FAILURE(combine(*moduleOp, false));
+    moduleOp->walk([](CtrlOp ctrl) { EXPECT_EQ(ctrl.getNumControls(), 1U); });
+    auto counts = sample(mlir::mqt::getEntryPoint(*moduleOp), 1, 42);
+    ASSERT_TRUE(succeeded(counts));
+    ASSERT_EQ(counts->size(), 1U);
+    EXPECT_EQ(counts->begin()->first, opposite ? "0" : "1");
+  }
+}
+
 TEST_F(CombineControlledGatesTest, PropagatesFlipsExposedByResetControls) {
   auto moduleOp = QCOProgramBuilder::build(&context, [](QCOProgramBuilder& b) {
     auto one = b.x(b.reset(b.staticQubit(0)));
@@ -182,6 +208,30 @@ TEST_F(CombineControlledGatesTest, FoldsMixedFlipsOnlyOnAnUnobservedTarget) {
     ASSERT_TRUE(succeeded(counts));
     ASSERT_EQ(counts->size(), 1U);
     EXPECT_EQ(counts->begin()->first, observe ? "1" : "0");
+  }
+}
+
+TEST_F(CombineControlledGatesTest, CancelsFlipsAcrossXAxisWithoutReset) {
+  for (const bool phase : {false, true}) {
+    SCOPED_TRACE(phase);
+    auto moduleOp =
+        QCOProgramBuilder::build(&context, [&](QCOProgramBuilder& b) {
+          auto target = b.x(b.staticQubit(1));
+          target = b.cx(b.staticQubit(0), target).second;
+          target = b.rx(0.37, target);
+          if (phase) {
+            target = b.z(target);
+          }
+          b.x(target);
+          return SmallVector<Value>{};
+        });
+    ASSERT_TRUE(moduleOp);
+    OwningOpRef<ModuleOp> original(moduleOp->clone());
+    ASSERT_NO_FATAL_FAILURE(combine(*moduleOp, false));
+    auto function = mlir::mqt::getEntryPoint(*moduleOp);
+    EXPECT_EQ(llvm::range_size(function.front().getOps<XOp>()),
+              phase ? 2U : 0U);
+    ::mqt::test::expectFullUnitaryEqual(*original, *moduleOp, 2);
   }
 }
 

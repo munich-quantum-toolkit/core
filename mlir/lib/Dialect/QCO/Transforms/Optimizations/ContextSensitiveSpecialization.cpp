@@ -421,6 +421,20 @@ struct Callee {
   }
 };
 
+// A wire has either a known state or a computational basis bit shared
+// with other wires, possibly inverted. The source only identifies the bit.
+struct WireFact {
+  Value source = {};
+  State state = State::Unknown;
+  bool inverted = false;
+
+  bool isBasisState() const {
+    return state == State::Zero || state == State::One;
+  }
+};
+
+using WireFacts = llvm::SmallDenseMap<Value, WireFact, 8>;
+
 } // namespace
 
 // Keep the body and its eager classical computations when dropping controls.
@@ -446,59 +460,45 @@ static void removeRedundantControls(CtrlOp ctrl, llvm::SmallBitVector redundant,
   rewriter.replaceOp(ctrl, outputs);
 }
 
-static void simplifyBlock(Block& block, DenseMap<Value, State>& known,
-                          IRRewriter& rewriter, bool fromReset = false,
+static void simplifyBlock(Block& block, WireFacts& known, IRRewriter& rewriter,
+                          bool fromReset = false,
                           const CompilerTarget* target = nullptr) {
-  // Two wires can agree or disagree on every computational basis component
-  // even when neither wire has a definite value.
-  struct BasisBit {
-    Value source;
-    bool inverted = false;
-  };
-  DenseMap<Value, BasisBit> copies;
-  const auto forward = [&](Value input, Value output, bool control) {
-    const auto state = known.lookup(input);
-    if (state != State::Unknown) {
-      known.erase(input);
-      if (!control || state == State::Zero || state == State::One) {
-        known.try_emplace(output, state);
-      }
-    } else if (auto bit = copies.lookup(input); bit.source) {
-      copies.erase(input);
-      copies.try_emplace(output, bit);
+  const auto forward = [&](Value input, Value output, bool basisOnly) {
+    auto it = known.find(input);
+    if (it == known.end()) {
+      return;
+    }
+    auto fact = it->second;
+    known.erase(it);
+    if (!basisOnly || fact.source || fact.isBasisState()) {
+      known.try_emplace(output, fact);
     }
   };
   for (auto it = block.begin(); it != block.end();) {
     auto& op = *it++;
     if (fromReset && isa<ResetOp>(op)) {
       known.erase(op.getOperand(0));
-      known.try_emplace(op.getResult(0), State::Zero);
+      known.try_emplace(op.getResult(0), WireFact{.state = State::Zero});
       continue;
     }
-    if (known.empty() && copies.empty()) {
+    if (known.empty()) {
       continue;
     }
     if (auto ctrl = dyn_cast<CtrlOp>(op)) {
       llvm::SmallBitVector redundant(ctrl.getNumControls());
       bool disabled = false;
+      llvm::SmallDenseMap<Value, bool, 4> required;
       for (auto [index, control] : llvm::enumerate(ctrl.getControlsIn())) {
-        auto state = known.lookup(control);
-        if (state == State::Zero) {
+        auto fact = known.lookup(control);
+        if (fact.state == State::Zero) {
           disabled = true;
-        } else if (state == State::One) {
+        } else if (fact.state == State::One) {
           redundant.set(index);
-        }
-      }
-      if (!copies.empty() && ctrl.getNumControls() > 1) {
-        llvm::SmallDenseMap<Value, bool, 4> required;
-        for (auto [index, control] : llvm::enumerate(ctrl.getControlsIn())) {
-          auto bit = copies.lookup(control);
-          if (!bit.source) {
-            continue;
-          }
-          auto [entry, first] = required.try_emplace(bit.source, bit.inverted);
+        } else if (fact.source && ctrl.getNumControls() > 1) {
+          auto [entry, first] =
+              required.try_emplace(fact.source, fact.inverted);
           if (!first) {
-            if (entry->second == bit.inverted) {
+            if (entry->second == fact.inverted) {
               redundant.set(index);
             } else {
               disabled = true;
@@ -525,25 +525,40 @@ static void simplifyBlock(Block& block, DenseMap<Value, State>& known,
         }
       }
       if (!fromReset) {
+        for (auto input : ctrl.getOperands()) {
+          known.erase(input);
+        }
         continue;
       }
       if (isCX(ctrl) && !disabled && redundant.none()) {
-        auto state = known.lookup(ctrl.getInputTarget(0));
-        if (state == State::Zero || state == State::One) {
-          auto bit = copies.lookup(ctrl.getInputControl(0));
+        auto bit = known.lookup(ctrl.getInputControl(0));
+        auto targetBit = known.lookup(ctrl.getInputTarget(0));
+        if (bit.source && targetBit.source == bit.source) {
+          // XOR of two equal or opposite bits is constant.
+          const auto state =
+              bit.inverted == targetBit.inverted ? State::Zero : State::One;
+          known.try_emplace(ctrl.getOutputTarget(0), WireFact{.state = state});
+        } else if (targetBit.isBasisState()) {
           if (!bit.source) {
-            bit.source = ctrl.getOutputControl(0);
-            copies.try_emplace(ctrl.getOutputControl(0), bit);
+            bit = {.source = ctrl.getOutputControl(0)};
+            known.try_emplace(ctrl.getOutputControl(0), bit);
           }
-          bit.inverted ^= state == State::One;
-          copies.try_emplace(ctrl.getOutputTarget(0), bit);
+          bit.inverted ^= targetBit.state == State::One;
+          known.try_emplace(ctrl.getOutputTarget(0), bit);
         }
       }
-      // Controlled unitaries preserve computational basis values on
-      // their controls, including correlations with other wires.
+      // Controlled unitaries preserve basis values on their controls.
       for (auto [input, output] :
            llvm::zip_equal(ctrl.getControlsIn(), ctrl.getControlsOut())) {
-        forward(input, output, /*control=*/true);
+        forward(input, output, /*basisOnly=*/true);
+      }
+      for (auto [input, output] :
+           llvm::zip_equal(ctrl.getTargetsIn(), ctrl.getTargetsOut())) {
+        if (disabled || (known.contains(input) && isDiagonalGate(ctrl))) {
+          forward(input, output, /*basisOnly=*/!disabled);
+        } else {
+          known.erase(input);
+        }
       }
       continue;
     }
@@ -552,7 +567,7 @@ static void simplifyBlock(Block& block, DenseMap<Value, State>& known,
       auto wires = op.getOperands().take_front(op.getNumResults());
       for (auto [i, input] : llvm::enumerate(wires)) {
         auto output = op.getResult(isa<SWAPOp>(op) ? 1U - i : i);
-        forward(input, output, /*control=*/false);
+        forward(input, output, /*basisOnly=*/false);
       }
       continue;
     }
@@ -560,40 +575,39 @@ static void simplifyBlock(Block& block, DenseMap<Value, State>& known,
       continue;
     }
     auto input = op.getOperand(0);
-    if (auto bit = copies.lookup(input); bit.source) {
-      copies.erase(input);
+    auto bit = known.lookup(input);
+    if (bit.source) {
       const bool flip = isa<XOp, YOp>(op);
       if (flip || isDiagonalSingleQubitGate(&op)) {
         bit.inverted ^= flip;
-        copies.try_emplace(op.getResult(0), bit);
+        known.try_emplace(op.getResult(0), bit);
       }
-      continue;
-    }
-    auto state = known.lookup(input);
-    if (state == State::Unknown) {
-      continue;
-    }
-    if (const auto* gate = getQubitStateTransition(&op)) {
-      if (!fromReset && state == gate->identity) {
+    } else if (auto state = bit.state; state != State::Unknown) {
+      if (const auto* gate = getQubitStateTransition(&op)) {
+        if (!fromReset && state == gate->identity) {
+          rewriter.replaceOp(&op, input);
+          continue;
+        }
+        for (auto [before, after] : llvm::zip_equal(gate->inputs, ALL_STATES)) {
+          if (before == state) {
+            known.try_emplace(op.getResult(0), WireFact{.state = after});
+            break;
+          }
+        }
+      } else if (isa<ResetOp>(op) && state == State::Zero) {
         rewriter.replaceOp(&op, input);
         continue;
       }
-      known.erase(input);
-      for (auto [before, after] : llvm::zip_equal(gate->inputs, ALL_STATES)) {
-        if (before == state) {
-          known.try_emplace(op.getResult(0), after);
-          break;
-        }
-      }
-    } else if (isa<ResetOp>(op) && state == State::Zero) {
-      rewriter.replaceOp(&op, input);
+    }
+    for (auto operand : op.getOperands()) {
+      known.erase(operand);
     }
   }
 }
 
 void simplifyResetControls(Block& block, IRRewriter& rewriter,
                            const CompilerTarget* target) {
-  DenseMap<Value, State> known;
+  WireFacts known;
   simplifyBlock(block, known, rewriter, true, target);
 }
 
@@ -611,10 +625,10 @@ static void specialize(func::FuncOp callee, func::FuncOp copy,
   }
   // Follow the actual wires in the copy. Removing a disabled control also
   // exposes its unchanged targets to later gates in the same traversal.
-  DenseMap<Value, State> known;
+  WireFacts known;
   for (auto [arg, state] : llvm::zip_equal(arguments, inputs)) {
     if (state != State::Unknown) {
-      known.try_emplace(copy.getArgument(arg.index), state);
+      known.try_emplace(copy.getArgument(arg.index), WireFact{.state = state});
     }
   }
   if (known.empty()) {

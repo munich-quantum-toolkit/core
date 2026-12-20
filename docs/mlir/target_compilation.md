@@ -287,16 +287,16 @@ measurement can observe. Compilation keeps phases in controlled operations and
 reusable gate definitions because they can affect relative phase.
 
 For straight-line circuits, compilation also removes diagonal gates such as `cz`
-and `rzz` when every affected qubit reaches a computational-basis measurement
-through only basis permutations. Gates such as `x` and `cx` can change the
+and `rzz` when every affected qubit reaches a computational-basis measurement or
+reset through only basis permutations. Gates such as `x` and `cx` can change the
 measured bits and stay in the circuit. A basis change such as `h` can make a
 phase observable and stops this simplification.
 
 A phase on the control of a `cx` commutes with the gate. If the target still
 changes basis, MQT Core can keep the phase available for fusion during native
-synthesis. After selecting a native circuit, MQT Core removes single-qubit
-diagonal gates immediately before measurement. This also removes final Z
-rotations introduced when decomposing gates such as `h`.
+synthesis. After selecting a native circuit, MQT Core repeats the readout
+simplification to remove final Z rotations introduced by decomposing gates such
+as `h`.
 
 ### Native single-qubit gates
 
@@ -438,15 +438,16 @@ factor, with the inverse gates after the tree. It also recognizes matching
 inverse quarter turns about X or Y. For example, RX(π/2) before the tree and
 RX(−π/2) after it give Y. The same angles about Y give −X.
 
-A complete group of commuting rotations can share one change of basis and one
-parity computation. The compiler looks for RZ or P gates whose Pauli products
-share the same Z factors. On two to four other qubits the products must cover
-every combination of X and Y with an even number of Y factors, or every
-combination with an odd number. For example, XYZ and YXZ commute because they
-differ on two axes. A cyclic Gray code changes one parity bit between terms and
-returns to the starting parity. Conjugating a phase gate with X preserves the
-global phase when a sign changes. With four active qubits and one common Z
-factor, the eight rotations need 16 CNOTs instead of 64.
+Commuting rotations can share one change of basis and one parity computation.
+MQT Core looks for RZ or P rotations on the same wires with the same Z factors.
+The remaining factors must be X or Y, with the same parity of the number of Ys
+in every product. For example, XYZ and YXZ commute because they differ on two
+axes. MQT Core orders the products present in the circuit by Gray code and
+counts the CNOTs needed to change and restore parity. For at least three
+distinct products, the plan must save at least one full parity computation and
+its inverse. Conjugating a phase gate with X preserves the global phase when a
+sign changes. With four active qubits and one common Z factor, the eight
+rotations need 16 CNOTs instead of 64.
 
 Other rotations can share part of this computation even when their axes change.
 For example, the same CNOT reduces both ZZ and ZY to rotations on its target.

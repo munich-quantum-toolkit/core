@@ -42,13 +42,14 @@ def CombineControlledGates
     A CX into a known zero or one establishes equal or opposite bits on the
     two wires, even when the control is in superposition. If both wires
     control a later operation, one equal control suffices and opposite
-    controls disable the body. Diagonal single-qubit gates preserve this
-    relation, X and Y invert it, and SWAP moves it between wires.
+    controls disable the body. A CX between equal or opposite bits recovers
+    a known zero or one on the target. Diagonal single-qubit gates preserve
+    the relation, X and Y invert it, and SWAP moves it between wires.
     Barriers and unsupported operations stop propagation on affected wires.
 
-    In blocks with resets, the pass also cancels pairs of X gates across
-    controlled flips on the same target and considers CX pairs before
-    decomposition.
+    The pass cancels X pairs across controlled flips on the same target
+    and single-qubit rotations about X. In blocks with resets it also
+    considers CX pairs before decomposition.
 
     Cancels matching multi-controlled Paulis when the intervening operations
     preserve Z on the controls and the Pauli axis on the target. Control order
@@ -753,7 +754,7 @@ def TargetNativeSynthesis : Pass<"target-native-synthesis", "mlir::ModuleOp"> {
 
     Single-qubit fusion can absorb a Z rotation across a diagonal entangler.
     Z frames can also pass through control wires. With native RZ on every
-    site and a non-equatorial basis, a full iSWAP transfers each Z frame
+    site and a non-equatorial basis, SWAP and full iSWAP transfer each Z frame
     to the opposite output. Inverse runtime angles cancel before reduction.
     Phase corrections inside modifier bodies stay local because they can
     become relative phases.

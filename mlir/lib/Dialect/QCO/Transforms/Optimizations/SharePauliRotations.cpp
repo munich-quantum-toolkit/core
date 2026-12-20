@@ -46,12 +46,13 @@
 #include "llvm/ADT/SmallVector.h"
 
 #include <algorithm>
-#include <array>
 #include <bit>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <iterator>
+#include <limits>
 #include <numbers>
 #include <optional>
 #include <tuple>
@@ -221,64 +222,86 @@ struct Rotation {
   }
 };
 
-// A complete commuting family has a fixed Z support and X or Y on
-// every other wire. Equal parity of the number of Ys ensures commutation.
-// The axes on all but the pivot then identify each term uniquely.
+// Equal parity of the number of Ys ensures commutation when the Z
+// support is fixed and all other axes are X or Y. Share the actual
+// terms in Gray code order to limit changes in the parity.
 static size_t shareGroup(MutableArrayRef<Rotation> rows,
                          llvm::function_ref<void()> preserveOriginal) {
   auto& first = rows.front();
-  if (first.factors.size() < 3) {
-    return 0;
-  }
-  // Four active wires bound the complete family to eight terms.
-  SmallVector<size_t, 4> active;
+  SmallVector<size_t> active, path;
   for (size_t j = first.factors.size(); j-- > 0;) {
-    if (first.factors[j].axis != Axis::Z) {
-      if (active.size() == 4) {
-        return 0;
-      }
-      active.push_back(j);
-    }
+    (first.factors[j].axis == Axis::Z ? path : active).push_back(j);
   }
-  // As for ordered rotations, require at least half the CNOTs to be
-  // removable before routing another circuit for a nested block.
   if (active.size() < 2 ||
-      (active.size() == 2 && !isa<func::FuncOp>(first.angle->getParentOp()))) {
+      active.size() > std::numeric_limits<uint64_t>::digits) {
     return 0;
   }
-  const size_t count = size_t{1} << (active.size() - 1);
-  if (rows.size() < count) {
-    return 0;
-  }
-  auto group = rows.take_front(count);
-  std::array<Operation*, 8> terms{};
-  std::array<bool, 8> negative{};
+
+  struct Term {
+    uint64_t rank;
+    uint64_t mask;
+    Operation* gate;
+    bool negative;
+  };
+  SmallVector<Term, 8> terms;
   bool odd = false;
-  for (auto [i, row] : llvm::enumerate(group)) {
-    if (i != 0 && !llvm::equal(group[i - 1].factors, row.factors,
+  // Bound the lookahead as in the ordered rotation planner.
+  for (auto [i, row] :
+       llvm::enumerate(rows.take_front(std::min<size_t>(64, rows.size())))) {
+    if (i != 0 && !llvm::equal(rows[i - 1].factors, row.factors,
                                [](const Factor& a, const Factor& b) {
                                  return a.output == b.input->get() &&
                                         (a.axis == Axis::Z) ==
                                             (b.axis == Axis::Z);
                                })) {
-      return 0;
+      break;
     }
-    size_t ys = 0;
+    uint64_t ys = 0;
     for (auto [k, j] : llvm::enumerate(active)) {
       if (row.factors[j].axis == Axis::Y) {
-        ys |= size_t{1} << k;
+        ys |= uint64_t{1} << k;
       }
     }
     const auto weight = std::popcount(ys);
-    const auto mask = ys >> 1;
-    if (terms[mask] || (i != 0 && odd != ((weight & 1) != 0))) {
-      return 0;
+    if (i != 0 && odd != ((weight & 1) != 0)) {
+      break;
     }
     odd = (weight & 1) != 0;
-    terms[mask] = row.angle;
+    const auto mask = ys >> 1;
+    // Invert the reflected Gray code to order only the masks present.
+    uint64_t rank = 0;
+    for (auto bits = mask; bits; bits >>= 1) {
+      rank ^= bits;
+    }
     // Y = iXZ. The pivot supplies one factor of i for odd families.
-    negative[mask] = row.negative != ((weight & 2) != 0);
+    terms.push_back(
+        {rank, mask, row.angle, row.negative != ((weight & 2) != 0)});
   }
+  if (terms.size() < 3) {
+    return 0;
+  }
+  llvm::stable_sort(
+      terms, [](const Term& a, const Term& b) { return a.rank < b.rank; });
+  const size_t baseCost = 2 * (first.factors.size() - 1);
+  size_t cost = baseCost;
+  size_t distinct = 0;
+  uint64_t mask = 0;
+  for (const auto& term : terms) {
+    if (distinct == 0 || mask != term.mask) {
+      ++distinct;
+    }
+    cost += std::popcount(mask ^ term.mask);
+    mask = term.mask;
+  }
+  cost += std::popcount(mask);
+  // Save at least one full parity computation. Nested blocks must
+  // also pay for routing a second circuit, as in ordered sharing.
+  const auto original = terms.size() * baseCost;
+  if (distinct < 3 || cost + baseCost > original ||
+      (!isa<func::FuncOp>(first.angle->getParentOp()) && 2 * cost > original)) {
+    return 0;
+  }
+  auto group = rows.take_front(terms.size());
 
   preserveOriginal();
   // All angle operands dominate this point, even when computed at runtime.
@@ -298,37 +321,35 @@ static size_t shareGroup(MutableArrayRef<Rotation> rows,
     cx(root, j);
   }
   pivot = HOp::create(builder, loc, pivot).getQubitOut();
-  SmallVector<size_t> path;
-  for (size_t j = first.factors.size(); j-- > 0;) {
-    if (first.factors[j].axis == Axis::Z) {
-      path.push_back(j);
-    }
-  }
   path.push_back(root);
   for (size_t i = 1; i < path.size(); ++i) {
     cx(path[i - 1], path[i]);
   }
 
-  // A cyclic Gray code changes one parity bit per term and returns to
-  // the initial mask. Conjugate P as well as RZ to preserve global phase.
-  for (size_t i = 0; i < count; ++i) {
-    const auto mask = i ^ (i >> 1);
-    auto* gate = terms[mask];
+  const auto changeParity = [&](uint64_t next) {
+    for (auto changed = mask ^ next; changed != 0; changed &= changed - 1) {
+      cx(active[1 + static_cast<size_t>(std::countr_zero(changed))], root);
+    }
+    mask = next;
+  };
+  mask = 0;
+  // Conjugate P as well as RZ to preserve global phase.
+  for (const auto& term : terms) {
+    changeParity(term.mask);
+    auto* gate = term.gate;
     auto theta = gate->getOperand(1);
-    if (negative[mask]) {
+    if (term.negative) {
       pivot = XOp::create(builder, loc, pivot).getQubitOut();
     }
     pivot =
         isa<POp>(gate)
             ? POp::create(builder, gate->getLoc(), pivot, theta).getQubitOut()
             : RZOp::create(builder, gate->getLoc(), pivot, theta).getQubitOut();
-    if (negative[mask]) {
+    if (term.negative) {
       pivot = XOp::create(builder, loc, pivot).getQubitOut();
     }
-    const auto next = (i + 1) % count;
-    const auto changed = mask ^ next ^ (next >> 1);
-    cx(active[1 + static_cast<size_t>(std::countr_zero(changed))], root);
   }
+  changeParity(0);
   for (size_t i = path.size() - 1; i > 0; --i) {
     cx(path[i - 1], path[i]);
   }
@@ -345,7 +366,7 @@ static size_t shareGroup(MutableArrayRef<Rotation> rows,
   for (auto& row : llvm::reverse(group)) {
     row.replace(/*cancel=*/true);
   }
-  return count;
+  return terms.size();
 }
 
 // Cyclic permutations of X,Y,Z preserve signs. Choose which control
@@ -984,7 +1005,7 @@ static void share(Block& block, RoutingCandidates* routed = nullptr) {
   }
   // Consumed rows have no angle. Skip their entire span before linking
   // the remaining RZ rotations, whose input operands were updated in place.
-  for (size_t i = 0; i + 1 < rows.size();) {
+  for (size_t i = 0; i + 2 < rows.size();) {
     const auto count = shareGroup(MutableArrayRef<Rotation>(rows).drop_front(i),
                                   preserveOriginal);
     i += std::max<size_t>(1, count);

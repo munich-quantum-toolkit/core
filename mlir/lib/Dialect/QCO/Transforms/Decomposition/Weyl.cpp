@@ -1043,7 +1043,31 @@ decomposeUnitary2QWeyl(const TwoQubitWeylDecomposition& target,
   if (entangler.gate == CompilerTarget::GateKind::SQRTISWAP) {
     return decomposeSqrtISwap(target, seed);
   }
-  return cachedNativeBasisDecomposer(entangler.gate).twoQubitDecompose(target);
+  auto result =
+      cachedNativeBasisDecomposer(entangler.gate).twoQubitDecompose(target);
+  // Factor out a basis permutation before CZ. It commutes through CZ
+  // with a Z on the opposite wire for a flip. Fuse it into the next layer.
+  if (entangler.gate == CompilerTarget::GateKind::CZ &&
+      result.numBasisUses == 1) {
+    auto& factors = result.singleQubitFactors;
+    for (size_t i : {0U, 1U}) {
+      auto prefix = Matrix2x2::identity();
+      auto frame = factors[i];
+      if (std::abs(frame(0, 0)) > MATRIX_TOLERANCE &&
+          std::abs(frame(0, 1)) > MATRIX_TOLERANCE) {
+        prefix = SXOp::getUnitaryMatrix();
+        frame = frame * prefix.adjoint();
+      }
+      if (std::abs(frame(0, 0)) <= MATRIX_TOLERANCE) {
+        factors[3 - i] = factors[3 - i] * ZOp::getUnitaryMatrix();
+      } else if (std::abs(frame(0, 1)) > MATRIX_TOLERANCE) {
+        continue;
+      }
+      factors[i + 2] = factors[i + 2] * frame;
+      factors[i] = prefix;
+    }
+  }
+  return result;
 }
 
 uint8_t countUnitary2QWeyl(std::array<double, 3> coordinates,

@@ -305,26 +305,15 @@ LogicalResult propagateZFrames(RewriterBase& rewriter, ModuleOp moduleOp,
             return normalizeRotationParameter(rewriter, loc, angle);
           };
           auto gate = dyn_cast<UnitaryOpInterface>(operation);
-          if (!equatorial && isa<iSWAPOp>(operation)) {
-            // A full iSWAP exchanges the Z frames without changing the
-            // physical wires. Native RZ is available on both outputs.
-            auto first = take(gate.getInputQubit(0));
-            auto second = take(gate.getInputQubit(1));
-            if (!first.empty()) {
-              frames.try_emplace(gate.getOutputQubit(1), std::move(first));
-            }
-            if (!second.empty()) {
-              frames.try_emplace(gate.getOutputQubit(0), std::move(second));
-            }
-            continue;
-          }
-          if (gate && (gate.isControlled() || commutesWithZFrames(gate))) {
-            for (auto [input, output] : llvm::zip_equal(
-                     gate.getInputQubits(), gate.getOutputQubits())) {
+          const bool exchange = !equatorial && isa<SWAPOp, iSWAPOp>(operation);
+          if (gate &&
+              (exchange || gate.isControlled() || commutesWithZFrames(gate))) {
+            for (auto [i, input] : llvm::enumerate(gate.getInputQubits())) {
               if (!frames.contains(input)) {
                 continue;
               }
-              if (commutesWithZFrameOn(gate, input)) {
+              if (exchange || commutesWithZFrameOn(gate, input)) {
+                auto output = gate.getOutputQubit(exchange ? 1 - i : i);
                 frames.try_emplace(output, take(input));
               } else {
                 flush(input, loc);
@@ -340,7 +329,7 @@ LogicalResult propagateZFrames(RewriterBase& rewriter, ModuleOp moduleOp,
                   *gate.getOutputQubit(0).user_begin());
               // Leave isolated native rotations and their angles intact.
               if (!next ||
-                  (!isa<iSWAPOp>(next.getOperation()) &&
+                  (!isa<SWAPOp, iSWAPOp>(next.getOperation()) &&
                    !commutesWithZFrameOn(next, gate.getOutputQubit(0)))) {
                 continue;
               }

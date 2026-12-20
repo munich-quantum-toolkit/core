@@ -1721,11 +1721,13 @@ struct PhaseLadder {
     return true;
   }
 
-  void lower(ZOp phase, const InteractionOrder& order, bool sweep,
-             PatternRewriter& rewriter) {
-    llvm::sort(leaves, [&](const Wire& a, const Wire& b) {
-      return order.key(a.input) < order.key(b.input);
-    });
+  void lower(ZOp phase, const std::optional<InteractionOrder>& order,
+             bool sweep, PatternRewriter& rewriter) {
+    if (order) {
+      llvm::sort(leaves, [&](const Wire& a, const Wire& b) {
+        return order->key(a.input) < order->key(b.input);
+      });
+    }
     std::ranges::reverse(scratch);
     const auto n = leaves.size();
     if (sweep) {
@@ -1800,10 +1802,11 @@ static void reshapePhaseLadders(Block& block, const CompilerTarget& target,
     if (!ladder.read(phase) || target.supports(ladder.steps.front().first)) {
       continue;
     }
-    if (!order) {
+    if (!order && target.connectivityKind() !=
+                      CompilerTarget::Connectivity::Kind::AllToAll) {
       order.emplace(block);
     }
-    ladder.lower(phase, *order, sweep, rewriter);
+    ladder.lower(phase, order, sweep, rewriter);
   }
 }
 

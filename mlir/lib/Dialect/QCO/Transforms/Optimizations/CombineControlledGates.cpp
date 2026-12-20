@@ -16,6 +16,7 @@
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/QCOUtils.h"
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
+#include "mqt/Support/Pauli.h"
 
 #include "ControlledGates.h"
 
@@ -286,9 +287,8 @@ static void rewriteToffolis(ArrayRef<std::pair<Toffoli*, unsigned>> reduced,
 
 static constexpr unsigned MAX_STEPS = 128;
 
-// On a common target, unconditional and controlled X gates add XOR
-// terms. Cancel the constant terms first so the Pauli pair scan can
-// see through the resulting unchanged controls.
+// Cancel unconditional X pairs across gates preserving the target's X
+// axis before searching for controlled Pauli pairs.
 static void cancelTargetFlips(Block& block, IRRewriter& rewriter) {
   for (auto last : llvm::make_early_inc_range(block.getOps<XOp>())) {
     if (!last->getDiscardableAttrs().empty()) {
@@ -307,10 +307,13 @@ static void cancelTargetFlips(Block& block, IRRewriter& rewriter) {
         break;
       }
       auto ctrl = dyn_cast<CtrlOp>(op);
-      if (!isControlledX(ctrl) || ctrl.getOutputTarget(0) != wire) {
+      if (isControlledX(ctrl) && ctrl.getOutputTarget(0) == wire) {
+        wire = ctrl.getInputTarget(0);
+      } else if (isa<RXOp, SXOp, SXdgOp>(op)) {
+        wire = op->getOperand(0);
+      } else {
         break;
       }
-      wire = ctrl.getInputTarget(0);
     }
   }
 }
@@ -718,6 +721,8 @@ protected:
                    (isa<CtrlOp>(op) && op.getNumOperands() > 2);
           })) {
         if (uniform) {
+          // Preserve surrounding X gates for Toffoli pairing unless
+          // reset propagation has exposed simpler controlled flips.
           if (!block->getOps<ResetOp>().empty()) {
             simplifyResetControls(*block, rewriter, target);
             cancelTargetFlips(*block, rewriter);
@@ -727,6 +732,8 @@ protected:
         if (reduce && isa<func::FuncOp>(block->getParentOp())) {
           reduceToffoliControls(*block, rewriter, routing);
         }
+      } else if (!inGate && uniform) {
+        cancelTargetFlips(*block, rewriter);
       }
       // Share the prefix up to the first competing grouping. Only the
       // alternative continues folding across gaps after that point.
