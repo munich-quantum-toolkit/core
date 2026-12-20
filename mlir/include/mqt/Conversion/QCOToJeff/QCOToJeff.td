@@ -49,7 +49,6 @@ def QCOToJeff : Pass<"qco-to-jeff", "mlir::ModuleOp"> {
   let dependentDialects = ["mlir::func::FuncDialect", "mlir::jeff::JeffDialect",
                            "mlir::arith::ArithDialect",
                            "mlir::affine::AffineDialect",
-                           "mlir::linalg::LinalgDialect",
                            "mlir::memref::MemRefDialect",
                            "mlir::scf::SCFDialect", "mlir::qco::QCODialect",
                            "mlir::qtensor::QTensorDialect"];

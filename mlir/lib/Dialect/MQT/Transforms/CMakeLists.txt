@@ -27,6 +27,7 @@ add_mlir_library(
   MLIRFuncInlinerExtension
   MLIRIR
   MLIRMathDialect
+  MLIRMemRefDialect
   MLIRMemorySlotInterfaces
   MLIRLLVMIRTransforms
   MLIRMQTDialect
