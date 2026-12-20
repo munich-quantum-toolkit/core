@@ -36,7 +36,6 @@
 
 #include <complex>
 #include <cstddef>
-#include <memory>
 #include <optional>
 #include <utility>
 
@@ -229,27 +228,15 @@ struct FuseSingleQubitUnitaryRunsPass final
     : impl::FuseSingleQubitUnitaryRunsBase<FuseSingleQubitUnitaryRunsPass> {
   using Base::Base;
 
-  explicit FuseSingleQubitUnitaryRunsPass(
-      FuseSingleQubitUnitaryRunsOptions options)
-      : Base(std::move(options)) {}
-
-  explicit FuseSingleQubitUnitaryRunsPass(const CompilerTarget& target)
-      : target_(target) {}
-
 protected:
   void runOnOperation() override {
     auto moduleOp = getOperation();
 
-    const auto* target = target_ ? &*target_ : nullptr;
-    if (useTarget) {
-      const auto& environment = getAnalysis<TargetEnvironmentAnalysis>();
-      if (!environment) {
-        moduleOp.emitError()
-            << "expected a valid mqt.target_env: " << environment.error();
-        signalPassFailure();
-        return;
-      }
-      target = &environment.environment().target();
+    const auto* target =
+        useTarget ? getAnalysis<TargetEnvironmentAnalysis>().requireTarget()
+                  : nullptr;
+    if (useTarget && target == nullptr) {
+      return signalPassFailure();
     }
     auto parsed = decomposition::parseSingleQubitBasis(basis);
     if (target != nullptr) {
@@ -283,17 +270,9 @@ protected:
       signalPassFailure();
     }
   }
-
-private:
-  std::optional<CompilerTarget> target_;
 };
 
 } // namespace
-
-std::unique_ptr<Pass>
-createFuseSingleQubitUnitaryRuns(const CompilerTarget& target) {
-  return std::make_unique<FuseSingleQubitUnitaryRunsPass>(target);
-}
 
 } // namespace mlir::qco
 

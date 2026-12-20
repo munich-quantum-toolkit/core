@@ -14,60 +14,45 @@
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/QCO/Utils/Verification.h"
 
+#include "Diagnostics.h"
+
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/Diagnostics.h"
 #include "mlir/Support/LogicalResult.h"
 
+#include "llvm/Support/Error.h"
 #include "llvm/Support/ErrorHandling.h"
 
 #include <optional>
+#include <system_error>
+#include <utility>
 
 namespace mlir {
-FailureOr<qco::VerificationResult>
+llvm::Expected<qco::VerificationResult>
 verify(const QCOProgram& left, const QCOProgram& right,
        const qco::VerificationOptions& options) {
   if (!left.isValid() || !right.isValid()) {
-    return failure();
+    return llvm::createStringError(std::errc::invalid_argument,
+                                   "consumed verification input");
   }
-  return qco::verify(mqt::getEntryPoint(left.module()),
-                     mqt::getEntryPoint(right.module()), options);
-}
-
-static FailureOr<QCOProgram> lower(const QCProgram& program) {
-  if (!program.isValid()) {
-    return failure();
+  CompilerDiagnostics diagnostics(left.module().getContext(),
+                                  right.module().getContext(),
+                                  CompilerDiagnostics::Capture::Summary);
+  auto result = qco::verify(mqt::getEntryPoint(left.module()),
+                            mqt::getEntryPoint(right.module()), options);
+  auto message = diagnostics.takeMessage();
+  if (failed(result)) {
+    return llvm::createStringError(
+        message.empty() ? "invalid verification inputs or options"
+                        : std::move(message),
+        std::make_error_code(std::errc::invalid_argument));
   }
-  return program.copy().intoQCO();
-}
-
-FailureOr<qco::VerificationResult>
-verify(const QCProgram& left, const QCOProgram& right,
-       const qco::VerificationOptions& options) {
-  auto converted = lower(left);
-  if (failed(converted)) {
-    return failure();
+  if ((result->verdict == qco::VerificationVerdict::Unsupported ||
+       result->verdict == qco::VerificationVerdict::Inconclusive) &&
+      !message.empty()) {
+    result->diagnostic = std::move(message);
   }
-  return verify(*converted, right, options);
-}
-
-FailureOr<qco::VerificationResult>
-verify(const QCOProgram& left, const QCProgram& right,
-       const qco::VerificationOptions& options) {
-  auto converted = lower(right);
-  if (failed(converted)) {
-    return failure();
-  }
-  return verify(left, *converted, options);
-}
-
-FailureOr<qco::VerificationResult>
-verify(const QCProgram& left, const QCProgram& right,
-       const qco::VerificationOptions& options) {
-  auto converted = lower(left);
-  if (failed(converted)) {
-    return failure();
-  }
-  return verify(*converted, right, options);
+  return std::move(*result);
 }
 
 LogicalResult verifyCompilation(ModuleOp source, ModuleOp result,

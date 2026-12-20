@@ -46,6 +46,7 @@ def test_verify_compiler_inputs() -> None:
     result = verify(qc, QUBIT + "h q; gphase(pi);")
     assert result.verdict == VerificationVerdict.EQUIVALENT_UP_TO_GLOBAL_PHASE
     assert result.distance == pytest.approx(0)
+    assert result.diagnostic is None
     with pytest.raises(TypeError, match="verdict"):
         bool(result)
     qco.to_qc()
@@ -66,7 +67,11 @@ def test_verify_bound_inputs() -> None:
     assert witness.input == [BasisStates.plus]
     assert witness.lower_bound == pytest.approx(1)
     assert bound.verify(QUBIT, zero_inputs=[0]).verdict == VerificationVerdict.EQUIVALENT
-    assert bound.verify(QUBIT, max_steps=0).verdict == VerificationVerdict.INCONCLUSIVE
+    limited = bound.verify(QUBIT, max_steps=0)
+    assert limited.verdict == VerificationVerdict.INCONCLUSIVE
+    assert limited.diagnostic is not None
+    assert "step limit" in limited.diagnostic
+    assert "\n" not in limited.diagnostic
 
 
 def test_verify_symbolic_programs() -> None:
@@ -80,6 +85,10 @@ def test_verify_symbolic_programs() -> None:
     assert result.verdict == VerificationVerdict.EQUIVALENT
     assert result.distance is None
     assert result.counterexample is None
+    other = source + "rz(theta) q;"
+    assert before.verify(other, max_zx_rewrites=0).verdict == VerificationVerdict.INCONCLUSIVE
+    with pytest.raises(ValueError, match="options"):
+        before.verify(after, max_zx_rewrites=-1)
     phase = source + "h q; p(theta) q; h q;"
     assert (
         verify(before, phase, method=VerificationMethod.ZX).verdict == VerificationVerdict.EQUIVALENT_UP_TO_GLOBAL_PHASE
@@ -100,6 +109,10 @@ def test_verify_selected_readout() -> None:
     readout = "out = measure q;"
     before = QCProgram.from_openqasm_str(source + readout)
     after = source + "x q[1];" + readout
+    coherent = verify(QUBIT, before)
+    assert coherent.verdict == VerificationVerdict.UNSUPPORTED
+    assert coherent.diagnostic is not None
+    assert "terminal readout" in coherent.diagnostic
     relation = VerificationRelation.TERMINAL_PROBABILITIES
     assert before.verify(after, relation=relation).verdict == VerificationVerdict.NOT_EQUIVALENT
     assert before.verify(after, relation=relation, observed_outputs=[(0, 0)]).verdict == VerificationVerdict.EQUIVALENT

@@ -62,6 +62,10 @@
 
 using mlir::CompilerTarget;
 
+static mlir::QCProgram parseQC(std::string_view source) {
+  return llvm::cantFail(mlir::QCProgram::fromOpenQASMString(source));
+}
+
 static qdmi::Device openTwoQubitDdsimDevice() {
   return llvm::cantFail(qdmi::openDDSIMDevice(2));
 }
@@ -237,18 +241,6 @@ TEST(CompilerQDMIAdapterTest, InfersDDSIMTargetFacts) {
   EXPECT_EQ(target.supportsOperation("barrier", 0, 0), false);
 }
 
-TEST(CompilerQDMIAdapterTest, ListsRegisteredDeviceIds) {
-  const auto deviceIds = llvm::cantFail(mlir::registeredQDMIDeviceIds());
-  EXPECT_TRUE(llvm::is_contained(deviceIds, "mqt.ddsim.default"));
-}
-
-TEST(CompilerQDMIAdapterTest, ConvertsUnknownDeviceFailureToError) {
-  auto target = mlir::compilerTargetFromDeviceId("mqt.unknown.device");
-  ASSERT_FALSE(target);
-  const auto message = llvm::toString(target.takeError());
-  EXPECT_NE(message.find("mqt.unknown.device"), std::string::npos);
-}
-
 TEST(CompilerQDMIAdapterTest, RetainsSparseOperationsWithoutChangingBasis) {
   const auto device = openScDevice("sparse-extra-sc.json");
   const auto target = llvm::cantFail(mlir::compilerTargetFromDevice(device));
@@ -297,17 +289,17 @@ TEST(CompilerQDMIAdapterTest, PreservesNonhomogeneousOperationSupport) {
            "qubit[3] q; cx q[0], q[2]; bit[3] c = measure q;",
        }) {
     auto output = mlir::CompiledProgram::compile(
-        mlir::OpenQASMProgram(
-            std::string("OPENQASM 3; include \"stdgates.inc\"; ") + circuit),
+        parseQC(std::string("OPENQASM 3; include \"stdgates.inc\"; ") +
+                circuit),
         environment);
     MQT_ASSERT_SUCCESS(output);
     EXPECT_EQ(output->environment().target().numSites(), 3U);
   }
   // Two distinct pairs cannot share the only usable link without routing.
   auto compiled = mlir::CompiledProgram::compile(
-      mlir::OpenQASMProgram("OPENQASM 3; include \"stdgates.inc\"; "
-                            "qubit[3] q; cx q[0], q[2]; cx q[1], q[2]; "
-                            "bit[3] c = measure q;"),
+      parseQC("OPENQASM 3; include \"stdgates.inc\"; "
+              "qubit[3] q; cx q[0], q[2]; cx q[1], q[2]; "
+              "bit[3] c = measure q;"),
       environment);
   ASSERT_FALSE(compiled);
   const auto message = llvm::toString(compiled.takeError());
@@ -327,9 +319,9 @@ TEST(CompilerQDMIAdapterTest, CompilesWithSiteRestrictedAdditionalOperations) {
       target, llvm::cantFail(mlir::payloadSpecificationForProgramFormat(
                   QDMI_PROGRAM_FORMAT_QIRBASESTRING)));
   auto compiled = mlir::CompiledProgram::compile(
-      mlir::OpenQASMProgram("OPENQASM 3; include \"stdgates.inc\"; "
-                            "qubit[2] q; h q[0]; cx q[0], q[1]; "
-                            "bit[2] c = measure q;"),
+      parseQC("OPENQASM 3; include \"stdgates.inc\"; "
+              "qubit[2] q; h q[0]; cx q[0], q[1]; "
+              "bit[2] c = measure q;"),
       environment);
   MQT_ASSERT_SUCCESS(compiled);
 }
@@ -362,12 +354,12 @@ TEST(CompilerQDMIAdapterTest, SerializesExactHeterogeneousPlacements) {
     return QDMI_SUCCESS;
   };
   for (const auto& [first, last] : {std::pair{0, 1}, std::pair{1, 2}}) {
-    auto program = llvm::cantFail(mlir::QCProgram::fromOpenQASMString(
-        llvm::formatv(
-            "OPENQASM 3; include \"stdgates.inc\"; bit[1] c; cz ${0}, "
-            "${1}; c[0] = measure ${0};",
-            first, last)
-            .str()));
+    auto program =
+        parseQC(llvm::formatv(
+                    "OPENQASM 3; include \"stdgates.inc\"; bit[1] c; cz ${0}, "
+                    "${1}; c[0] = measure ${0};",
+                    first, last)
+                    .str());
     auto compiled = mlir::CompiledProgram::serialize(std::move(program), device,
                                                      QDMI_PROGRAM_FORMAT_QASM3);
     if (last == 1) {
@@ -559,8 +551,7 @@ TEST(CompilerQDMIAdapterTest,
     EXPECT_EQ(intermediate.payloadSpecification().format(), qpy.format());
     EXPECT_EQ(intermediate.payloadSpecification().capabilities(),
               qpy.capabilities());
-    auto program = llvm::cantFail(mlir::QCProgram::fromOpenQASMString(
-        "OPENQASM 3; include \"stdgates.inc\"; x $0;"));
+    auto program = parseQC("OPENQASM 3; include \"stdgates.inc\"; x $0;");
     auto compiled = mlir::runDefaultPipeline(
         program.copy(), mlir::ProgramFormat::QCOOptimized, intermediate);
     MQT_ASSERT_SUCCESS(compiled);
@@ -594,8 +585,7 @@ TEST(CompilerQDMIAdapterTest,
           return std::string("fake QPY payload");
         });
     formats = {QDMI_PROGRAM_FORMAT_QASM3, QDMI_PROGRAM_FORMAT_QPY};
-    auto program = llvm::cantFail(mlir::QCProgram::fromOpenQASMString(
-        "OPENQASM 3; include \"stdgates.inc\"; x $0;"));
+    auto program = parseQC("OPENQASM 3; include \"stdgates.inc\"; x $0;");
     program.module()->setAttr("mqt.layout",
                               mlir::mqt::QubitLayout{
                                   .initial = {0},
@@ -869,9 +859,9 @@ TEST(CompilerQDMIAdapterTest,
     return QDMI_ERROR_NOTSUPPORTED;
   };
   auto compiled = mlir::compileProgram(
-      mlir::OpenQASMProgram("OPENQASM 3.0; include \"stdgates.inc\"; "
-                            "qubit[2] q; bit[2] c; h q[0]; cx q[0],q[1]; "
-                            "c[1] = measure q[0]; c[0] = measure q[1];"),
+      parseQC("OPENQASM 3.0; include \"stdgates.inc\"; "
+              "qubit[2] q; bit[2] c; h q[0]; cx q[0],q[1]; "
+              "c[1] = measure q[0]; c[0] = measure q[1];"),
       device);
   MQT_ASSERT_SUCCESS(compiled);
   EXPECT_EQ(compiled->programFormat(), QDMI_PROGRAM_FORMAT_IQMJSON);
@@ -915,8 +905,8 @@ TEST(CompilerQDMIAdapterTest,
   constexpr auto source =
       "OPENQASM 3.0; include \"stdgates.inc\"; "
       "qubit[2] q; bit[2] c; h q[0]; cx q[0],q[1]; c = measure q;";
-  const auto compiled = llvm::cantFail(
-      mlir::compileProgram(mlir::OpenQASMProgram(source), device));
+  const auto compiled =
+      llvm::cantFail(mlir::compileProgram(parseQC(source), device));
   EXPECT_EQ(creations, 0);
   EXPECT_EQ(compiled.programFormat(), QDMI_PROGRAM_FORMAT_QASM3);
   ASSERT_GE(compiled.payload().size(), 4);
@@ -944,8 +934,7 @@ TEST(CompilerQDMIAdapterTest,
       llvm::cantFail(mlir::payloadSpecificationForProgramFormat(
           QDMI_PROGRAM_FORMAT_QIRADAPTIVEMODULE));
   const auto otherArtifact = llvm::cantFail(mlir::CompiledProgram::compile(
-      mlir::OpenQASMProgram(source),
-      mlir::TargetEnvironment(explicitTarget, payload)));
+      parseQC(source), mlir::TargetEnvironment(explicitTarget, payload)));
   EXPECT_TRUE(llvm::errorToBool(
       mlir::submitProgram(device, otherArtifact).takeError()));
   EXPECT_TRUE(llvm::errorToBool(
@@ -1062,8 +1051,7 @@ TEST(CompilerQDMIAdapterTest, CompilesAdaptiveMeasurementControlledLoop) {
   constexpr auto source =
       "OPENQASM 3.0; include \"stdgates.inc\"; qubit q; bit c; x q; "
       "c = measure q; while (c) { x q; c = measure q; }";
-  auto compiled = llvm::cantFail(
-      mlir::compileProgram(mlir::OpenQASMProgram(source), device));
+  auto compiled = llvm::cantFail(mlir::compileProgram(parseQC(source), device));
   auto job =
       llvm::cantFail(mlir::submitProgram(device, compiled, {.shots = 8}));
   ASSERT_TRUE(llvm::cantFail(job.wait()));
@@ -1214,8 +1202,8 @@ TEST(CompilerQDMIAdapterTest, SubmissionQueriesOnlyTheRequiredMetadata) {
         return querySite(session, site, property, size, value, sizeRet);
       };
   constexpr auto source = "OPENQASM 3.1; qubit q; bit c = measure q;";
-  const auto compiled = llvm::cantFail(
-      mlir::compileProgram(mlir::OpenQASMProgram(source), device));
+  const auto compiled =
+      llvm::cantFail(mlir::compileProgram(parseQC(source), device));
   siteLists = calibrationQueries = 0;
   const auto destination = llvm::cantFail(
       mlir::prepareProgramSubmission(device, {&compiled, &compiled}));
@@ -1240,7 +1228,7 @@ TEST(CompilerQDMIAdapterTest, SubmissionQueriesOnlyTheRequiredMetadata) {
 
   siteLists = calibrationQueries = 0;
   auto sourceJob = llvm::cantFail(
-      mlir::submitProgram(device, mlir::OpenQASMProgram(source), {.shots = 4}));
+      mlir::submitProgram(device, parseQC(source), {.shots = 4}));
   EXPECT_EQ(siteLists, 1);
   EXPECT_GT(calibrationQueries, 0);
   ASSERT_TRUE(llvm::cantFail(sourceJob.wait()));
@@ -1254,8 +1242,7 @@ TEST(CompilerQDMIAdapterTest, NativeOpenQASMDeclaresStandardGates) {
           llvm::cantFail(
               CompilerTarget::OperationCapability::create("rx", 1, 1)),
       })));
-  auto program = llvm::cantFail(mlir::QCProgram::fromOpenQASMString(
-      "OPENQASM 3; include \"stdgates.inc\"; rx(0.3) $0;"));
+  auto program = parseQC("OPENQASM 3; include \"stdgates.inc\"; rx(0.3) $0;");
   auto compiled = mlir::CompiledProgram::serialize(
       std::move(program),
       mlir::TargetEnvironment(
@@ -1353,9 +1340,9 @@ TEST(CompilerQDMIAdapterTest, EmitsOnlyAdvertisedNativeNames) {
           target,
           llvm::cantFail(mlir::payloadSpecificationForProgramFormat(format)));
       auto compiled = mlir::CompiledProgram::compile(
-          mlir::OpenQASMProgram("OPENQASM 3; include \"stdgates.inc\"; "
-                                "qubit[2] q; h q[0]; cx q[0], q[1]; "
-                                "bit[2] c = measure q;"),
+          parseQC("OPENQASM 3; include \"stdgates.inc\"; "
+                  "qubit[2] q; h q[0]; cx q[0], q[1]; "
+                  "bit[2] c = measure q;"),
           environment);
       if (format == QDMI_PROGRAM_FORMAT_QASM3 &&
           (std::string_view(single) == "U" ||
@@ -1469,9 +1456,9 @@ TEST(CompilerQDMIAdapterTest, ExecutesNativeAliasPayloadsOnDDSIM) {
        }) {
     SCOPED_TRACE(format);
     auto compiled = mlir::CompiledProgram::compile(
-        mlir::OpenQASMProgram("OPENQASM 3; include \"stdgates.inc\"; "
-                              "qubit[2] q; x q[0]; cx q[0], q[1]; "
-                              "bit[2] c = measure q;"),
+        parseQC("OPENQASM 3; include \"stdgates.inc\"; "
+                "qubit[2] q; x q[0]; cx q[0], q[1]; "
+                "bit[2] c = measure q;"),
         mlir::TargetEnvironment(
             target, llvm::cantFail(
                         mlir::payloadSpecificationForProgramFormat(format))));
@@ -1506,11 +1493,11 @@ TEST(CompilerQDMIAdapterTest, NativeOpenQASM2RoundTripsOnDDSIM) {
                      "00"},
        }) {
     SCOPED_TRACE(gates);
-    auto source = mlir::OpenQASMProgram(
-        std::string{"OPENQASM 3; include \"stdgates.inc\"; qubit[2] q; "
-                    "bit[2] c; "} +
-        gates + " c = measure q;");
-    auto compiled = mlir::compileProgram(source, device, format);
+    auto source =
+        parseQC(std::string{"OPENQASM 3; include \"stdgates.inc\"; qubit[2] q; "
+                            "bit[2] c; "} +
+                gates + " c = measure q;");
+    auto compiled = mlir::compileProgram(std::move(source), device, format);
     MQT_ASSERT_SUCCESS(compiled);
     const auto job = submit(compiled->payload());
     ASSERT_EQ(llvm::cantFail(job.check()), QDMI_JOB_STATUS_DONE);
@@ -1596,9 +1583,9 @@ TEST(CompilerQDMIAdapterTest, NativeAliasDevicesUseTheirOwnSignatures) {
         target,
         llvm::cantFail(mlir::payloadSpecificationForProgramFormat(format)));
     auto synthesized = mlir::CompiledProgram::compile(
-        mlir::OpenQASMProgram("OPENQASM 3; include \"stdgates.inc\"; "
-                              "qubit[2] q; x q[0]; cx q[0], q[1]; "
-                              "bit[2] c = measure q;"),
+        parseQC("OPENQASM 3; include \"stdgates.inc\"; "
+                "qubit[2] q; x q[0]; cx q[0], q[1]; "
+                "bit[2] c = measure q;"),
         environment);
     MQT_ASSERT_SUCCESS(synthesized);
     auto program = mlir::QCProgram::fromMLIRString(opaque);
@@ -1634,7 +1621,7 @@ TEST(CompilerQDMIAdapterTest, NativeAliasDevicesUseTheirOwnSignatures) {
 
 TEST(CompilerQDMIAdapterTest, ExecutesControlledGlobalPhaseOnDDSIM) {
   const auto device = openTwoQubitDdsimDevice();
-  const mlir::OpenQASMProgram source(
+  const auto source = parseQC(
       "OPENQASM 3; include \"stdgates.inc\"; qubit[2] q; h q[0]; h q[1]; "
       "gphase(pi/2); ctrl(2) @ gphase(pi) q[0], q[1];");
   for (const auto format : {
@@ -1642,7 +1629,7 @@ TEST(CompilerQDMIAdapterTest, ExecutesControlledGlobalPhaseOnDDSIM) {
            QDMI_PROGRAM_FORMAT_QIRADAPTIVESTRING,
        }) {
     SCOPED_TRACE(format);
-    auto compiled = mlir::compileProgram(source, device, format);
+    auto compiled = mlir::compileProgram(source.copy(), device, format);
     MQT_ASSERT_SUCCESS(compiled);
     auto job = llvm::cantFail(
         device.submitJob(compiled->payload(), format, {.shots = 0}));
@@ -1667,9 +1654,9 @@ TEST(CompilerQDMIAdapterTest, NativeAliasQIRPreservesGlobalPhase) {
       })));
   auto compiled = mlir::CompiledProgram::compile(
       // The square is exactly X, including the phase from the inlined gate.
-      mlir::OpenQASMProgram("OPENQASM 3; include \"stdgates.inc\"; "
-                            "gate root q { gphase(pi/4); rx(pi/2) q; } qubit "
-                            "q; pow(2) @ root q;"),
+      parseQC("OPENQASM 3; include \"stdgates.inc\"; "
+              "gate root q { gphase(pi/4); rx(pi/2) q; } qubit "
+              "q; pow(2) @ root q;"),
       mlir::TargetEnvironment(
           target, llvm::cantFail(mlir::payloadSpecificationForProgramFormat(
                       QDMI_PROGRAM_FORMAT_QIRBASESTRING))));
@@ -1856,8 +1843,7 @@ TEST(CompilerQDMIAdapterTest, RejectsGateSetsForExecutablePrograms) {
   const mlir::TargetEnvironment environment(
       target, llvm::cantFail(mlir::payloadSpecificationForProgramFormat(
                   QDMI_PROGRAM_FORMAT_QASM3)));
-  auto program = llvm::cantFail(mlir::QCProgram::fromOpenQASMString(
-      "OPENQASM 3; include \"stdgates.inc\"; qubit q; x q;"));
+  auto program = parseQC("OPENQASM 3; include \"stdgates.inc\"; qubit q; x q;");
   for (const bool compile : {false, true}) {
     auto result =
         compile ? mlir::CompiledProgram::compile(program.copy(), environment)
@@ -1873,9 +1859,9 @@ TEST(CompilerQDMIAdapterTest, SerializesNativeProgramsInExecutableFormats) {
   const auto target = llvm::cantFail(
       CompilerTarget::create(2, CompilerTarget::Connectivity::allToAll(),
                              CompilerTarget::NativeOperations::unrestricted()));
-  auto program = llvm::cantFail(mlir::QCProgram::fromOpenQASMString(
-      "OPENQASM 3; include \"stdgates.inc\"; bit[1] c; x $0; "
-      "c[0] = measure $0;"));
+  auto program =
+      parseQC("OPENQASM 3; include \"stdgates.inc\"; bit[1] c; x $0; "
+              "c[0] = measure $0;");
   for (const auto format : {
            QDMI_PROGRAM_FORMAT_QASM3,
            QDMI_PROGRAM_FORMAT_QASM2,
@@ -1900,9 +1886,9 @@ TEST(CompilerQDMIAdapterTest, SerializesNativeProgramsInExecutableFormats) {
           CompilerTarget::NativeOperations::unrestricted())),
       llvm::cantFail(mlir::payloadSpecificationForProgramFormat(
           QDMI_PROGRAM_FORMAT_IQMJSON)));
-  auto nativeIqm = llvm::cantFail(mlir::QCProgram::fromOpenQASMString(
+  auto nativeIqm = parseQC(
       "OPENQASM 3; bit[2] c; gphase(0.7); c[1] = measure $0; c[0] = measure "
-      "$0;"));
+      "$0;");
   auto iqmPayload =
       mlir::CompiledProgram::serialize(std::move(nativeIqm), iqmEnvironment);
   MQT_ASSERT_SUCCESS(iqmPayload);
@@ -1932,7 +1918,6 @@ TEST(CompilerQDMIAdapterTest, ReconstructsTerminalReceiverReadout) {
                   QDMI_PROGRAM_FORMAT_QASM3)));
   const auto context = mlir::createCompilerContext();
   mlir::qc::QCProgramBuilder builder(context.get());
-  builder.initialize();
   auto q0 = builder.staticQubit(0);
   auto q1 = builder.staticQubit(1);
   auto q2 = builder.staticQubit(2);
@@ -2036,10 +2021,10 @@ TEST(CompilerQDMIAdapterTest, PreservesKnownZeroOutputsWithoutMeasurements) {
 }
 
 TEST(CompilerQDMIAdapterTest, DefaultSerializationPreservesDynamicReadout) {
-  auto program = llvm::cantFail(mlir::QCProgram::fromOpenQASMString(
-      "OPENQASM 3; include \"stdgates.inc\"; bit[1] c; x $0; "
-      "c[0] = measure $0; if (c[0]) { x $1; } "
-      "reset $0; c[0] = measure $0; c[0] = measure $1;"));
+  auto program =
+      parseQC("OPENQASM 3; include \"stdgates.inc\"; bit[1] c; x $0; "
+              "c[0] = measure $0; if (c[0]) { x $1; } "
+              "reset $0; c[0] = measure $0; c[0] = measure $1;");
   const auto device = openTwoQubitDdsimDevice();
   auto compiled = mlir::CompiledProgram::serialize(std::move(program), device,
                                                    QDMI_PROGRAM_FORMAT_QASM3);
@@ -2060,9 +2045,9 @@ TEST(CompilerQDMIAdapterTest, SerializationHonorsPayloadControlFlow) {
       mlir::payloadSpecificationForProgramFormat(QDMI_PROGRAM_FORMAT_QASM3));
   const auto restricted =
       llvm::cantFail(mlir::PayloadSpecification::create(full.format()));
-  auto input = llvm::cantFail(mlir::QCProgram::fromOpenQASMString(
-      "OPENQASM 3; include \"stdgates.inc\"; bit[2] c; h $0; "
-      "c[0] = measure $0; if (c[0]) { x $1; } c[1] = measure $1;"));
+  auto input =
+      parseQC("OPENQASM 3; include \"stdgates.inc\"; bit[2] c; h $0; "
+              "c[0] = measure $0; if (c[0]) { x $1; } c[1] = measure $1;");
   auto rejected = mlir::CompiledProgram::serialize(
       input.copy(), mlir::TargetEnvironment(target, restricted));
   EXPECT_FALSE(static_cast<bool>(rejected));
@@ -2072,8 +2057,7 @@ TEST(CompilerQDMIAdapterTest, SerializationHonorsPayloadControlFlow) {
   MQT_ASSERT_SUCCESS(accepted);
   EXPECT_EQ(accepted->payload().find("output "), std::string::npos);
 
-  auto noOutput = llvm::cantFail(
-      mlir::QCProgram::fromOpenQASMString("OPENQASM 3; qubit q; x q;"));
+  auto noOutput = parseQC("OPENQASM 3; qubit q; x q;");
   auto rejectedScope = mlir::CompiledProgram::serialize(
       std::move(noOutput), mlir::TargetEnvironment(target, restricted));
   MQT_ASSERT_SUCCESS(rejectedScope);
@@ -2114,8 +2098,8 @@ module {
                                  },
                          },
                      }));
-  auto singleBranch = llvm::cantFail(mlir::QCProgram::fromOpenQASMString(
-      "OPENQASM 3; bit c; c = measure $0; if (c) { x $1; }"));
+  auto singleBranch =
+      parseQC("OPENQASM 3; bit c; c = measure $0; if (c) { x $1; }");
   auto acceptedBranch = mlir::CompiledProgram::serialize(
       std::move(singleBranch), mlir::TargetEnvironment(target, bounded));
   MQT_ASSERT_SUCCESS(acceptedBranch);
@@ -2145,8 +2129,8 @@ TEST(CompilerQDMIAdapterTest, RejectsNonNativeSerialization) {
            "bit[1] c; h $0; c[0] = measure $0;",
            "bit[1] c; x $2; c[0] = measure $2;",
        }) {
-    auto program = llvm::cantFail(mlir::QCProgram::fromOpenQASMString(
-        std::string("OPENQASM 3; include \"stdgates.inc\"; ") + source));
+    auto program =
+        parseQC(std::string("OPENQASM 3; include \"stdgates.inc\"; ") + source);
     auto compiled =
         mlir::CompiledProgram::serialize(std::move(program), environment);
     EXPECT_FALSE(static_cast<bool>(compiled));
@@ -2195,12 +2179,12 @@ TEST(CompilerQDMIAdapterTest, TerminalReadoutAllowsIndependentGates) {
   for (const std::string_view operation : {"x", "reset", "flip", "barrier"}) {
     for (const auto site : {0, 1}) {
       SCOPED_TRACE(llvm::formatv("{0} on site {1}", operation, site).str());
-      auto program = llvm::cantFail(mlir::QCProgram::fromOpenQASMString(
+      auto program = parseQC(
           llvm::formatv("OPENQASM 3; include \"stdgates.inc\"; "
                         "gate flip q {{ x q; } bit[2] c; x $0; x $1; "
                         "c[0] = measure $0; {0} ${1}; c[1] = measure $1;",
                         operation, site)
-              .str()));
+              .str());
       auto compiled =
           mlir::CompiledProgram::serialize(std::move(program), environment);
       MQT_ASSERT_SUCCESS(compiled);
@@ -2630,18 +2614,16 @@ TEST(CompilerQDMIAdapterTest, SubmitsCompatibleProgramsTogether) {
   const auto device = openTwoQubitDdsimDevice();
   constexpr auto source = "OPENQASM 3.0; include \"stdgates.inc\"; "
                           "qubit[2] q; bit[2] c; x q[0]; c = measure q;";
-  const auto binary = llvm::cantFail(
-      mlir::compileProgram(mlir::OpenQASMProgram(source), device,
-                           QDMI_PROGRAM_FORMAT_QIRADAPTIVEMODULE));
-  const auto text = llvm::cantFail(
-      mlir::compileProgram(mlir::OpenQASMProgram(source), device,
-                           QDMI_PROGRAM_FORMAT_QIRADAPTIVESTRING));
+  const auto binary = llvm::cantFail(mlir::compileProgram(
+      parseQC(source), device, QDMI_PROGRAM_FORMAT_QIRADAPTIVEMODULE));
+  const auto text = llvm::cantFail(mlir::compileProgram(
+      parseQC(source), device, QDMI_PROGRAM_FORMAT_QIRADAPTIVESTRING));
   EXPECT_TRUE(llvm::errorToBool(
       mlir::trySubmitPrograms(device, {&binary, &text}).takeError()));
   for (const auto* program : {&binary, &text}) {
     const auto other = llvm::cantFail(mlir::compileProgram(
-        mlir::OpenQASMProgram("OPENQASM 3.0; include \"stdgates.inc\"; "
-                              "qubit[2] q; bit[2] c; x q[1]; c = measure q;"),
+        parseQC("OPENQASM 3.0; include \"stdgates.inc\"; "
+                "qubit[2] q; bit[2] c; x q[1]; c = measure q;"),
         device, program->programFormat()));
     auto job = llvm::cantFail(
         mlir::trySubmitPrograms(device, {program, &other}, {.shots = 3}));
@@ -2703,9 +2685,8 @@ TEST(CompilerQDMIAdapterTest, RejectsInvalidDevicePayloadMetadata) {
   const auto environment = llvm::cantFail(
       mlir::targetEnvironmentFromDevice(device, QDMI_PROGRAM_FORMAT_QASM3));
   EXPECT_TRUE(environment.payloadSpecification().capabilities().empty());
-  auto conditional = llvm::cantFail(mlir::QCProgram::fromOpenQASMString(
-      "OPENQASM 3; include \"stdgates.inc\"; bit[1] c; "
-      "c[0] = measure $0; if (c[0]) { x $1; }"));
+  auto conditional = parseQC("OPENQASM 3; include \"stdgates.inc\"; bit[1] c; "
+                             "c[0] = measure $0; if (c[0]) { x $1; }");
   auto rejected =
       mlir::CompiledProgram::serialize(std::move(conditional), environment);
   EXPECT_FALSE(static_cast<bool>(rejected));

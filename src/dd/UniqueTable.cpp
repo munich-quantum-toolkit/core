@@ -12,6 +12,7 @@
 
 #include "dd/MemoryManager.hpp"
 #include "dd/Node.hpp"
+#include "dd/statistics/TableStatistics.hpp"
 
 #include "llvm/Support/Error.h"
 
@@ -47,23 +48,15 @@ Expected<UniqueTable> UniqueTable::create(MemoryManager& manager,
 
 UniqueTable::UniqueTable(MemoryManager& manager,
                          const UniqueTableConfig& config)
-    : cfg(config), gcLimit(config.initialGCLimit), memoryManager(&manager) {
-  llvm::cantFail(resize(config.nVars));
-}
+    : cfg(config), gcLimit(config.initialGCLimit), memoryManager(&manager),
+      levels(config.nVars) {}
 
 Error UniqueTable::resize(const std::size_t nVars) {
-  const auto oldSize = tables.size();
-  if (nVars < oldSize) {
+  if (nVars < levels.size()) {
     return createStringError(std::make_error_code(std::errc::invalid_argument),
                              "A unique table cannot be shrunk.");
   }
-  tables.resize(nVars);
-  stats.resize(nVars);
-  for (auto i = oldSize; i < nVars; ++i) {
-    tables[i].resize(cfg.nBuckets);
-    stats[i].numBuckets = cfg.nBuckets;
-  }
-  cfg.nVars = nVars;
+  levels.resize(nVars);
   return Error::success();
 }
 
@@ -86,8 +79,9 @@ std::size_t UniqueTable::garbageCollect(const bool force) {
       return false;
     }
     p.unmark();
-    link(p, fullHash(p));
-    ++stats[p.v].numEntries;
+    auto& level = levels[p.v];
+    level.link(p, fullHash(p));
+    ++level.numEntries;
     return true;
   });
 
@@ -104,30 +98,32 @@ template std::size_t UniqueTable::garbageCollect<vNode>(bool);
 template std::size_t UniqueTable::garbageCollect<mNode>(bool);
 
 void UniqueTable::clearBuckets() {
-  for (auto& table : tables) {
-    std::ranges::fill(table, Bucket{});
-  }
-  for (auto& stat : stats) {
-    stat.numEntries = 0U;
+  for (auto& level : levels) {
+    std::ranges::fill(level.buckets, Bucket{});
+    level.numEntries = 0U;
   }
 }
 
 void UniqueTable::clear() {
   clearBuckets();
   memoryManager->reset();
-  resetIds();
+  nextId_ = 0U;
   gcLimit = cfg.initialGCLimit;
   entryCount_ = 0U;
 }
 
-Expected<const TableStatistics&>
-UniqueTable::getStats(const std::size_t idx) const {
-  if (idx >= stats.size()) {
+Expected<TableStatistics> UniqueTable::getStats(const std::size_t idx) const {
+  if (idx >= levels.size()) {
     return createStringError(
         std::make_error_code(std::errc::result_out_of_range),
         "Unique table level is out of range.");
   }
-  return stats[idx];
+  const auto& level = levels[idx];
+  return TableStatistics{
+      .numBuckets = level.buckets.size(),
+      .numEntries = level.numEntries,
+      .lookups = level.lookups,
+  };
 }
 
 std::size_t UniqueTable::getNumEntries() const noexcept { return entryCount_; }

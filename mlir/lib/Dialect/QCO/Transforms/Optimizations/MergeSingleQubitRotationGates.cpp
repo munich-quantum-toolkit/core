@@ -1253,15 +1253,13 @@ void populateParameterizedSingleQubitRunCompositionPatterns(
   if (target == nullptr) {
     patterns.add(mergeParameterizedRotations<POp>);
   }
-  RZOp::getOptimizationPatterns(patterns, patterns.getContext());
-  if (basis.singleQubit == SingleQubitBasis::ZSXX && target != nullptr) {
-    return;
+  const bool rzOnly =
+      basis.singleQubit == SingleQubitBasis::ZSXX && target != nullptr;
+  populateSingleQubitRotationPatterns(patterns, rzOnly);
+  if (!rzOnly) {
+    patterns.add<MergeSingleQubitRotationGatesPattern>(patterns.getContext(),
+                                                       basis, target);
   }
-  RXOp::getOptimizationPatterns(patterns, patterns.getContext());
-  RYOp::getOptimizationPatterns(patterns, patterns.getContext());
-  POp::getOptimizationPatterns(patterns, patterns.getContext());
-  patterns.add<MergeSingleQubitRotationGatesPattern>(patterns.getContext(),
-                                                     basis, target);
 }
 
 } // namespace mlir::qco::decomposition

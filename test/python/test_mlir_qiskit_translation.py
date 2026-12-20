@@ -2656,6 +2656,22 @@ def test_for_loop_range_edges_round_trip(values: range, expected: list[int]) -> 
     assert loop.blocks[0].data[0].operation.params[0].uuid == loop.params[1].uuid
 
 
+@pytest.mark.parametrize(("lower", "upper", "count"), [(-2, 1, 0), (1, -2, 253)])
+def test_unsigned_for_loop_trip_count(lower: int, upper: int, count: int) -> None:
+    """Compare i8 bounds as unsigned integers when exporting a counted loop."""
+    program = _single_qubit_program([
+        f"%lower = arith.constant {lower} : i8",
+        f"%upper = arith.constant {upper} : i8",
+        "%step = arith.constant 1 : i8",
+        "scf.for unsigned %i = %lower to %upper step %step : i8 {",
+        "  qc.x %q : !qc.qubit",
+        "}",
+    ])
+
+    loop = program.to_qiskit().data[0].operation
+    assert len(loop.params[0]) == count
+
+
 def test_for_loop_affine_projection_checks_the_fused_result() -> None:
     """Accept a fitting affine value whose intermediate product overflows."""
     program = _single_qubit_program([
@@ -3610,14 +3626,20 @@ def test_narrow_uint_switch_literal_is_rejected() -> None:
         QCProgram.from_qiskit(circuit)
 
 
-def test_malformed_public_expression_type_is_rejected() -> None:
-    """Reject a public expression whose declared result type is inconsistent."""
-    invalid = expr.Binary(
-        expr.Binary.Op.ADD,
-        expr.Value(1, types.Uint(1)),
-        expr.Value(1, types.Uint(1)),
-        types.Bool(),
-    )
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        expr.Binary(expr.Binary.Op.ADD, expr.Value(1, types.Uint(1)), expr.Value(1, types.Uint(1)), types.Bool()),
+        expr.Cast(
+            expr.Unary(expr.Unary.Op.NEGATE, expr.Value(1, types.Uint(2)), types.Uint(2)),
+            types.Bool(),
+            implicit=False,
+        ),
+    ],
+    ids=["boolean-sum", "unsigned-negation"],
+)
+def test_malformed_public_expression_type_is_rejected(invalid: expr.Expr) -> None:
+    """Reject inconsistent operator types even inside a Boolean condition."""
     circuit = QuantumCircuit(1)
     with circuit.if_test(expr.equal(1, 1)):
         circuit.x(0)

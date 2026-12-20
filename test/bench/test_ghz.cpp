@@ -132,7 +132,7 @@ TEST(GHZ, RoundTripsJSON) {
     const auto restored = llvm::cantFail(ghzFromManifestJSON(manifest));
     EXPECT_EQ(restored.options().topology, topology);
     EXPECT_EQ(toManifestJSON(restored), manifest);
-    EXPECT_EQ(llvm::cantFail(benchmarkIdFromManifestJSON(manifest)), "ghz");
+    test::expectManifestBenchmark(manifest, "ghz");
   }
 }
 

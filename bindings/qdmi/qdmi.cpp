@@ -189,21 +189,25 @@ openBuiltinDevice(const std::string& deviceId,
 template <typename Query>
 [[nodiscard]] nb::object queryCustomValue(Query query,
                                           const nb::handle valueType) {
+  const auto read = [&]<typename T> {
+    const nb::gil_scoped_release release;
+    return bindings::unwrap(query.template operator()<T>());
+  };
   const auto builtins = nb::builtins();
   if (valueType.is(builtins["str"])) {
-    return nb::cast(query.template operator()<std::string>());
+    return nb::cast(read.template operator()<std::string>());
   }
   if (valueType.is(builtins["bool"])) {
-    return nb::cast(query.template operator()<bool>());
+    return nb::cast(read.template operator()<bool>());
   }
   if (valueType.is(builtins["int"])) {
-    return nb::cast(query.template operator()<int>());
+    return nb::cast(read.template operator()<int>());
   }
   if (valueType.is(builtins["float"])) {
-    return nb::cast(query.template operator()<double>());
+    return nb::cast(read.template operator()<double>());
   }
   if (valueType.is(builtins["bytes"])) {
-    const auto value = query.template operator()<std::vector<std::byte>>();
+    const auto value = read.template operator()<std::vector<std::byte>>();
     if (!value.has_value()) {
       return nb::none();
     }
@@ -212,6 +216,31 @@ template <typename Query>
   }
   throw nb::type_error(
       "value_type must be exactly str, bool, int, float, or bytes");
+}
+
+void bindQuery(auto& cls, const char* name, auto getter, const char* doc) {
+  cls.def(name, bindResult(getter), nb::call_guard<nb::gil_scoped_release>(),
+          doc);
+}
+
+template <typename Class>
+void bindCustomProperty(nb::class_<Class>& cls, const char* doc) {
+  cls.def(
+      "query_custom_property",
+      [](const Class& self, const qdmi::CustomProperty customProperty,
+         const nb::handle valueType) {
+        return queryCustomValue(
+            [&]<qdmi::custom_property_value T> {
+              return self.template queryCustomProperty<T>(customProperty);
+            },
+            valueType);
+      },
+      "custom_property"_a, "value_type"_a,
+      nb::sig("def query_custom_property(self, custom_property: "
+              "CustomProperty, "
+              "value_type: type[str] | type[bool] | type[int] | type[float] | "
+              "type[bytes]) -> str | bool | int | float | bytes | None"),
+      doc);
 }
 
 /// Read a job result or program into a new, uninitialized bytes object.
@@ -407,24 +436,8 @@ Returns:
           "Returns the sparse probabilities from the job (typically only "
           "available from simulator devices).");
 
-  job.def(
-      "query_custom_property",
-      [](const qdmi::Job& self, const qdmi::CustomProperty customProperty,
-         const nb::handle valueType) {
-        return queryCustomValue(
-            [&self, customProperty]<qdmi::custom_property_value T> {
-              const nb::gil_scoped_release release;
-              return invoke(
-                  [&] { return self.queryCustomProperty<T>(customProperty); });
-            },
-            valueType);
-      },
-      "custom_property"_a, "value_type"_a,
-      nb::sig("def query_custom_property(self, custom_property: "
-              "CustomProperty, "
-              "value_type: type[str] | type[bool] | type[int] | type[float] | "
-              "type[bytes]) -> str | bool | int | float | bytes | None"),
-      R"pb(Query an implementation-defined custom job property.
+  bindCustomProperty(job,
+                     R"pb(Query an implementation-defined custom job property.
 
 The caller must provide the type documented by the device implementation.
 Use ``bytes`` to retrieve the value without interpretation. Returns ``None``
@@ -435,12 +448,8 @@ when the custom slot is unsupported.)pb");
       [](const qdmi::Job& self, const qdmi::CustomProperty customProperty,
          const nb::handle valueType, const size_t programIndex) {
         return queryCustomValue(
-            [&self, customProperty,
-             programIndex]<qdmi::custom_property_value T> {
-              const nb::gil_scoped_release release;
-              return invoke([&] {
-                return self.getCustomResult<T>(customProperty, programIndex);
-              });
+            [&]<qdmi::custom_property_value T> {
+              return self.getCustomResult<T>(customProperty, programIndex);
             },
             valueType);
       },
@@ -599,96 +608,75 @@ Returns:
       .value("MAINTENANCE", QDMI_DEVICE_STATUS_MAINTENANCE)
       .value("CALIBRATION", QDMI_DEVICE_STATUS_CALIBRATION);
 
-  device.def("name", bindResult(&qdmi::Device::getName),
-             nb::call_guard<nb::gil_scoped_release>(),
-             "Returns the name of the device.");
+  bindQuery(device, "name", &qdmi::Device::getName,
+            "Returns the name of the device.");
 
   device.def_prop_ro("id", bindResult(&qdmi::Device::getId),
                      "The stable client-visible device ID.");
 
-  device.def("version", bindResult(&qdmi::Device::getVersion),
-             nb::call_guard<nb::gil_scoped_release>(),
-             "Returns the version of the device.");
+  bindQuery(device, "version", &qdmi::Device::getVersion,
+            "Returns the version of the device.");
 
-  device.def("status", bindResult(&qdmi::Device::getStatus),
-             nb::call_guard<nb::gil_scoped_release>(),
-             "Returns the current status of the device.");
+  bindQuery(device, "status", &qdmi::Device::getStatus,
+            "Returns the current status of the device.");
 
-  device.def("library_version", bindResult(&qdmi::Device::getLibraryVersion),
-             nb::call_guard<nb::gil_scoped_release>(),
-             "Returns the version of the library used to define the device.");
+  bindQuery(device, "library_version", &qdmi::Device::getLibraryVersion,
+            "Returns the version of the library used to define the device.");
 
-  device.def("qubits_num", bindResult(&qdmi::Device::getQubitsNum),
-             nb::call_guard<nb::gil_scoped_release>(),
-             "Returns the number of qubits available on the device.");
+  bindQuery(device, "qubits_num", &qdmi::Device::getQubitsNum,
+            "Returns the number of qubits available on the device.");
 
-  device.def("sites", bindResult(&qdmi::Device::getSites),
-             nb::call_guard<nb::gil_scoped_release>(),
-             "Returns the list of all sites (zone and regular sites) available "
-             "on the device.");
+  bindQuery(device, "sites", &qdmi::Device::getSites,
+            "Returns the list of all sites (zone and regular sites) available "
+            "on the device.");
 
-  device.def("regular_sites", bindResult(&qdmi::Device::getRegularSites),
-             nb::call_guard<nb::gil_scoped_release>(),
-             "Returns the list of regular sites (without zone sites) available "
-             "on the device.");
+  bindQuery(device, "regular_sites", &qdmi::Device::getRegularSites,
+            "Returns the list of regular sites (without zone sites) available "
+            "on the device.");
 
-  device.def("zones", bindResult(&qdmi::Device::getZones),
-             nb::call_guard<nb::gil_scoped_release>(),
-             "Returns the list of zone sites (without regular sites) available "
-             "on the device.");
+  bindQuery(device, "zones", &qdmi::Device::getZones,
+            "Returns the list of zone sites (without regular sites) available "
+            "on the device.");
 
-  device.def("operations", bindResult(&qdmi::Device::getOperations),
-             nb::call_guard<nb::gil_scoped_release>(),
-             "Returns the list of operations supported by the device.");
+  bindQuery(device, "operations", &qdmi::Device::getOperations,
+            "Returns the list of operations supported by the device.");
 
-  device.def("is_fully_connected", bindResult(&qdmi::Device::isFullyConnected),
-             nb::call_guard<nb::gil_scoped_release>(),
-             "Returns whether every ordered pair of distinct regular sites is "
-             "coupled, or None if unavailable.");
+  bindQuery(device, "is_fully_connected", &qdmi::Device::isFullyConnected,
+            "Returns whether every ordered pair of distinct regular sites is "
+            "coupled, or None if unavailable.");
 
-  device.def("coupling_map", bindResult(&qdmi::Device::getCouplingMap),
-             nb::call_guard<nb::gil_scoped_release>(),
-             "Returns the coupling map of the device as a list of site pairs.");
+  bindQuery(device, "coupling_map", &qdmi::Device::getCouplingMap,
+            "Returns the coupling map of the device as a list of site pairs.");
 
-  device.def("queue_length", bindResult(&qdmi::Device::getQueueLength),
-             nb::call_guard<nb::gil_scoped_release>(),
-             "Returns the current queue length, or None if unavailable.");
+  bindQuery(device, "queue_length", &qdmi::Device::getQueueLength,
+            "Returns the current queue length, or None if unavailable.");
 
-  device.def("length_unit", bindResult(&qdmi::Device::getLengthUnit),
-             nb::call_guard<nb::gil_scoped_release>(),
-             "Returns the unit of length used by the device.");
+  bindQuery(device, "length_unit", &qdmi::Device::getLengthUnit,
+            "Returns the unit of length used by the device.");
 
-  device.def("length_scale_factor",
-             bindResult(&qdmi::Device::getLengthScaleFactor),
-             nb::call_guard<nb::gil_scoped_release>(),
-             "Returns the scale factor for length used by the device.");
+  bindQuery(device, "length_scale_factor", &qdmi::Device::getLengthScaleFactor,
+            "Returns the scale factor for length used by the device.");
 
-  device.def("duration_unit", bindResult(&qdmi::Device::getDurationUnit),
-             nb::call_guard<nb::gil_scoped_release>(),
-             "Returns the unit of duration used by the device.");
+  bindQuery(device, "duration_unit", &qdmi::Device::getDurationUnit,
+            "Returns the unit of duration used by the device.");
 
-  device.def("duration_scale_factor",
-             bindResult(&qdmi::Device::getDurationScaleFactor),
-             nb::call_guard<nb::gil_scoped_release>(),
-             "Returns the scale factor for duration used by the device.");
+  bindQuery(device, "duration_scale_factor",
+            &qdmi::Device::getDurationScaleFactor,
+            "Returns the scale factor for duration used by the device.");
 
-  device.def("min_atom_distance", bindResult(&qdmi::Device::getMinAtomDistance),
-             nb::call_guard<nb::gil_scoped_release>(),
-             "Returns the minimum atom distance on the device.");
+  bindQuery(device, "min_atom_distance", &qdmi::Device::getMinAtomDistance,
+            "Returns the minimum atom distance on the device.");
 
-  device.def("supported_program_formats",
-             bindResult(&qdmi::Device::getSupportedProgramFormats),
-             nb::call_guard<nb::gil_scoped_release>(),
-             "Returns the list of program formats supported by the device.");
+  bindQuery(device, "supported_program_formats",
+            &qdmi::Device::getSupportedProgramFormats,
+            "Returns the list of program formats supported by the device.");
 
-  device.def("job_parameter_support",
-             bindResult(&qdmi::Device::getJobParameterSupport),
-             nb::call_guard<nb::gil_scoped_release>(),
-             "Check optional job parameters without submitting a job.");
+  bindQuery(device, "job_parameter_support",
+            &qdmi::Device::getJobParameterSupport,
+            "Check optional job parameters without submitting a job.");
 
-  device.def("child_devices", bindResult(&qdmi::Device::getChildDevices),
-             nb::call_guard<nb::gil_scoped_release>(),
-             "Returns the direct child devices managed by this device.");
+  bindQuery(device, "child_devices", &qdmi::Device::getChildDevices,
+            "Returns the direct child devices managed by this device.");
 
   device.def(
       "query_custom_operations",
@@ -699,24 +687,8 @@ Returns:
 Returns normal :class:`Device.Operation` objects, or ``None`` when the custom
 slot is unsupported. A supported empty list is returned as an empty list.)pb");
 
-  device.def(
-      "query_custom_property",
-      [](const qdmi::Device& self, const qdmi::CustomProperty customProperty,
-         const nb::handle valueType) {
-        return queryCustomValue(
-            [&self, customProperty]<qdmi::custom_property_value T> {
-              const nb::gil_scoped_release release;
-              return invoke(
-                  [&] { return self.queryCustomProperty<T>(customProperty); });
-            },
-            valueType);
-      },
-      "custom_property"_a, "value_type"_a,
-      nb::sig("def query_custom_property(self, custom_property: "
-              "CustomProperty, "
-              "value_type: type[str] | type[bool] | type[int] | type[float] | "
-              "type[bytes]) -> str | bool | int | float | bytes | None"),
-      R"pb(Query an implementation-defined custom device property.
+  bindCustomProperty(
+      device, R"pb(Query an implementation-defined custom device property.
 
 The caller must provide the type documented by the device implementation.
 Use ``bytes`` to retrieve the value without interpretation. Returns ``None``
@@ -776,76 +748,47 @@ when the custom slot is unsupported.)pb");
       device, "Site",
       "A site represents a potential qubit location on a quantum device.");
 
-  site.def("index", bindResult(&qdmi::Site::getIndex),
-           nb::call_guard<nb::gil_scoped_release>(),
-           "Returns the index of the site.");
+  bindQuery(site, "index", &qdmi::Site::getIndex,
+            "Returns the index of the site.");
 
-  site.def("t1", bindResult(&qdmi::Site::getT1),
-           nb::call_guard<nb::gil_scoped_release>(),
-           "Returns the T1 coherence time of the site.");
+  bindQuery(site, "t1", &qdmi::Site::getT1,
+            "Returns the T1 coherence time of the site.");
 
-  site.def("t2", bindResult(&qdmi::Site::getT2),
-           nb::call_guard<nb::gil_scoped_release>(),
-           "Returns the T2 coherence time of the site.");
+  bindQuery(site, "t2", &qdmi::Site::getT2,
+            "Returns the T2 coherence time of the site.");
 
-  site.def("name", bindResult(&qdmi::Site::getName),
-           nb::call_guard<nb::gil_scoped_release>(),
-           "Returns the name of the site.");
+  bindQuery(site, "name", &qdmi::Site::getName,
+            "Returns the name of the site.");
 
-  site.def("x_coordinate", bindResult(&qdmi::Site::getXCoordinate),
-           nb::call_guard<nb::gil_scoped_release>(),
-           "Returns the x coordinate of the site.");
+  bindQuery(site, "x_coordinate", &qdmi::Site::getXCoordinate,
+            "Returns the x coordinate of the site.");
 
-  site.def("y_coordinate", bindResult(&qdmi::Site::getYCoordinate),
-           nb::call_guard<nb::gil_scoped_release>(),
-           "Returns the y coordinate of the site.");
+  bindQuery(site, "y_coordinate", &qdmi::Site::getYCoordinate,
+            "Returns the y coordinate of the site.");
 
-  site.def("z_coordinate", bindResult(&qdmi::Site::getZCoordinate),
-           nb::call_guard<nb::gil_scoped_release>(),
-           "Returns the z coordinate of the site.");
+  bindQuery(site, "z_coordinate", &qdmi::Site::getZCoordinate,
+            "Returns the z coordinate of the site.");
 
-  site.def("is_zone", bindResult(&qdmi::Site::isZone),
-           nb::call_guard<nb::gil_scoped_release>(),
-           "Returns whether the site is a zone.");
+  bindQuery(site, "is_zone", &qdmi::Site::isZone,
+            "Returns whether the site is a zone.");
 
-  site.def("x_extent", bindResult(&qdmi::Site::getXExtent),
-           nb::call_guard<nb::gil_scoped_release>(),
-           "Returns the x extent of the site.");
+  bindQuery(site, "x_extent", &qdmi::Site::getXExtent,
+            "Returns the x extent of the site.");
 
-  site.def("y_extent", bindResult(&qdmi::Site::getYExtent),
-           nb::call_guard<nb::gil_scoped_release>(),
-           "Returns the y extent of the site.");
+  bindQuery(site, "y_extent", &qdmi::Site::getYExtent,
+            "Returns the y extent of the site.");
 
-  site.def("z_extent", bindResult(&qdmi::Site::getZExtent),
-           nb::call_guard<nb::gil_scoped_release>(),
-           "Returns the z extent of the site.");
+  bindQuery(site, "z_extent", &qdmi::Site::getZExtent,
+            "Returns the z extent of the site.");
 
-  site.def("module_index", bindResult(&qdmi::Site::getModuleIndex),
-           nb::call_guard<nb::gil_scoped_release>(),
-           "Returns the index of the module the site belongs to.");
+  bindQuery(site, "module_index", &qdmi::Site::getModuleIndex,
+            "Returns the index of the module the site belongs to.");
 
-  site.def("submodule_index", bindResult(&qdmi::Site::getSubmoduleIndex),
-           nb::call_guard<nb::gil_scoped_release>(),
-           "Returns the index of the submodule the site belongs to.");
+  bindQuery(site, "submodule_index", &qdmi::Site::getSubmoduleIndex,
+            "Returns the index of the submodule the site belongs to.");
 
-  site.def(
-      "query_custom_property",
-      [](const qdmi::Site& self, const qdmi::CustomProperty customProperty,
-         const nb::handle valueType) {
-        return queryCustomValue(
-            [&self, customProperty]<qdmi::custom_property_value T> {
-              const nb::gil_scoped_release release;
-              return invoke(
-                  [&] { return self.queryCustomProperty<T>(customProperty); });
-            },
-            valueType);
-      },
-      "custom_property"_a, "value_type"_a,
-      nb::sig("def query_custom_property(self, custom_property: "
-              "CustomProperty, "
-              "value_type: type[str] | type[bool] | type[int] | type[float] | "
-              "type[bytes]) -> str | bool | int | float | bytes | None"),
-      R"pb(Query an implementation-defined custom site property.
+  bindCustomProperty(site,
+                     R"pb(Query an implementation-defined custom site property.
 
 The caller must provide the type documented by the device implementation.
 Use ``bytes`` to retrieve the value without interpretation. Returns ``None``
@@ -867,95 +810,71 @@ when the custom slot is unsupported.)pb");
       "An operation represents a quantum operation that can be performed on a "
       "quantum device.");
 
-  operation.def("name", bindResult(&qdmi::Operation::getName),
-                nb::call_guard<nb::gil_scoped_release>(),
-                "sites"_a.sig("...") = std::vector<qdmi::Site>{},
-                "params"_a.sig("...") = std::vector<double>{},
-                "Returns the name of the operation.");
+  const auto bindPlacementProperty = [&](const char* name, auto getter,
+                                         const char* doc) {
+    operation.def(
+        name,
+        [getter](const qdmi::Operation& self,
+                 const std::vector<qdmi::Site>& sites,
+                 const std::vector<double>& params) {
+          return bindings::invoke(getter, self, sites, params);
+        },
+        nb::call_guard<nb::gil_scoped_release>(),
+        "sites"_a.sig("...") = std::vector<qdmi::Site>{},
+        "params"_a.sig("...") = std::vector<double>{}, doc);
+  };
+  bindPlacementProperty("name", &qdmi::Operation::getName,
+                        "Returns the name of the operation.");
 
-  operation.def("qubits_num", bindResult(&qdmi::Operation::getQubitsNum),
-                nb::call_guard<nb::gil_scoped_release>(),
-                "sites"_a.sig("...") = std::vector<qdmi::Site>{},
-                "params"_a.sig("...") = std::vector<double>{},
-                "Returns the number of qubits the operation acts on.");
+  bindPlacementProperty("qubits_num", &qdmi::Operation::getQubitsNum,
+                        "Returns the number of qubits the operation acts on.");
 
-  operation.def("parameters_num",
-                bindResult(&qdmi::Operation::getParametersNum),
-                nb::call_guard<nb::gil_scoped_release>(),
-                "sites"_a.sig("...") = std::vector<qdmi::Site>{},
-                "params"_a.sig("...") = std::vector<double>{},
-                "Returns the number of parameters the operation has.");
+  bindPlacementProperty("parameters_num", &qdmi::Operation::getParametersNum,
+                        "Returns the number of parameters the operation has.");
 
-  operation.def("parameter_domain",
-                bindResult(&qdmi::Operation::getParameterDomain),
-                nb::call_guard<nb::gil_scoped_release>(),
-                "Return the operation's parameter domain. An empty list means "
-                "its numeric parameters are unrestricted.");
+  bindQuery(operation, "parameter_domain", &qdmi::Operation::getParameterDomain,
+            "Return the operation's parameter domain. An empty list means "
+            "its numeric parameters are unrestricted.");
 
-  operation.def("duration", bindResult(&qdmi::Operation::getDuration),
-                nb::call_guard<nb::gil_scoped_release>(),
-                "sites"_a.sig("...") = std::vector<qdmi::Site>{},
-                "params"_a.sig("...") = std::vector<double>{},
-                "Returns the duration of the operation.");
+  bindPlacementProperty("duration", &qdmi::Operation::getDuration,
+                        "Returns the duration of the operation.");
 
-  operation.def("fidelity", bindResult(&qdmi::Operation::getFidelity),
-                nb::call_guard<nb::gil_scoped_release>(),
-                "sites"_a.sig("...") = std::vector<qdmi::Site>{},
-                "params"_a.sig("...") = std::vector<double>{},
-                "Returns the fidelity of the operation.");
+  bindPlacementProperty("fidelity", &qdmi::Operation::getFidelity,
+                        "Returns the fidelity of the operation.");
 
-  operation.def("interaction_radius",
-                bindResult(&qdmi::Operation::getInteractionRadius),
-                nb::call_guard<nb::gil_scoped_release>(),
-                "sites"_a.sig("...") = std::vector<qdmi::Site>{},
-                "params"_a.sig("...") = std::vector<double>{},
-                "Returns the interaction radius of the operation.");
+  bindPlacementProperty("interaction_radius",
+                        &qdmi::Operation::getInteractionRadius,
+                        "Returns the interaction radius of the operation.");
 
-  operation.def("blocking_radius",
-                bindResult(&qdmi::Operation::getBlockingRadius),
-                nb::call_guard<nb::gil_scoped_release>(),
-                "sites"_a.sig("...") = std::vector<qdmi::Site>{},
-                "params"_a.sig("...") = std::vector<double>{},
-                "Returns the blocking radius of the operation.");
+  bindPlacementProperty("blocking_radius", &qdmi::Operation::getBlockingRadius,
+                        "Returns the blocking radius of the operation.");
 
-  operation.def("idling_fidelity",
-                bindResult(&qdmi::Operation::getIdlingFidelity),
-                nb::call_guard<nb::gil_scoped_release>(),
-                "sites"_a.sig("...") = std::vector<qdmi::Site>{},
-                "params"_a.sig("...") = std::vector<double>{},
-                "Returns the idling fidelity of the operation.");
+  bindPlacementProperty("idling_fidelity", &qdmi::Operation::getIdlingFidelity,
+                        "Returns the idling fidelity of the operation.");
 
-  operation.def("is_applicable_everywhere",
-                bindResult(&qdmi::Operation::isApplicableEverywhere),
-                nb::call_guard<nb::gil_scoped_release>(),
-                "Returns whether the operation supports every ordered "
-                "placement at each supported arity, or None if unavailable.");
+  bindQuery(operation, "is_applicable_everywhere",
+            &qdmi::Operation::isApplicableEverywhere,
+            "Returns whether the operation supports every ordered "
+            "placement at each supported arity, or None if unavailable.");
 
-  operation.def("supports_arbitrary_controls",
-                bindResult(&qdmi::Operation::supportsArbitraryControls),
-                nb::call_guard<nb::gil_scoped_release>(),
-                "Returns whether the gate accepts any number of additional "
-                "positive controls, or None if unavailable.");
+  bindQuery(operation, "supports_arbitrary_controls",
+            &qdmi::Operation::supportsArbitraryControls,
+            "Returns whether the gate accepts any number of additional "
+            "positive controls, or None if unavailable.");
 
-  operation.def("is_zoned", bindResult(&qdmi::Operation::isZoned),
-                nb::call_guard<nb::gil_scoped_release>(),
-                "Returns whether the operation is zoned.");
+  bindQuery(operation, "is_zoned", &qdmi::Operation::isZoned,
+            "Returns whether the operation is zoned.");
 
-  operation.def("sites", bindResult(&qdmi::Operation::getSites),
-                nb::call_guard<nb::gil_scoped_release>(),
-                "Returns the list of sites the operation can be performed on.");
+  bindQuery(operation, "sites", &qdmi::Operation::getSites,
+            "Returns the list of sites the operation can be performed on.");
 
-  operation.def("site_pairs", bindResult(&qdmi::Operation::getSitePairs),
-                nb::call_guard<nb::gil_scoped_release>(),
-                "Returns the list of site pairs the local 2-qubit operation "
-                "can be performed on.");
+  bindQuery(operation, "site_pairs", &qdmi::Operation::getSitePairs,
+            "Returns the list of site pairs the local 2-qubit operation "
+            "can be performed on.");
 
-  operation.def("mean_shuttling_speed",
-                bindResult(&qdmi::Operation::getMeanShuttlingSpeed),
-                nb::call_guard<nb::gil_scoped_release>(),
-                "sites"_a.sig("...") = std::vector<qdmi::Site>{},
-                "params"_a.sig("...") = std::vector<double>{},
-                "Returns the mean shuttling speed of the operation.");
+  bindPlacementProperty("mean_shuttling_speed",
+                        &qdmi::Operation::getMeanShuttlingSpeed,
+                        "Returns the mean shuttling speed of the operation.");
 
   operation.def(
       "query_custom_property",
@@ -963,13 +882,8 @@ when the custom slot is unsupported.)pb");
          const nb::handle valueType, const std::vector<qdmi::Site>& sites,
          const std::vector<double>& params) {
         return queryCustomValue(
-            [&self, customProperty, &sites,
-             &params]<qdmi::custom_property_value T> {
-              const nb::gil_scoped_release release;
-              return invoke([&] {
-                return self.queryCustomProperty<T>(customProperty, sites,
-                                                   params);
-              });
+            [&]<qdmi::custom_property_value T> {
+              return self.queryCustomProperty<T>(customProperty, sites, params);
             },
             valueType);
       },

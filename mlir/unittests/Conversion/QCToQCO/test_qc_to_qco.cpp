@@ -8,7 +8,6 @@
  * Licensed under the MIT License
  */
 
-#include "mqt/Conversion/ConversionUtils.h"
 #include "mqt/Conversion/QCOToQC/QCOToQC.h"
 #include "mqt/Conversion/QCToQCO/QCToQCO.h"
 #include "mqt/Dialect/CBit/IR/CBitAttributes.h"
@@ -57,7 +56,6 @@
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
-#include "mlir/Transforms/DialectConversion.h"
 
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
@@ -70,10 +68,8 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <optional>
 #include <string>
 #include <tuple>
-#include <utility>
 
 using namespace mlir;
 
@@ -218,83 +214,7 @@ public:
   }
 };
 
-class RejectingRegionMovePattern final
-    : public OpConversionPattern<func::FuncOp> {
-public:
-  RejectingRegionMovePattern(TypeConverter& typeConverter, MLIRContext* context,
-                             bool& sourcePreserved)
-      : OpConversionPattern(typeConverter, context),
-        sourcePreserved(sourcePreserved) {}
-
-  LogicalResult
-  matchAndRewrite(func::FuncOp op, OpAdaptor /*adaptor*/,
-                  ConversionPatternRewriter& rewriter) const override {
-    if (!op->hasAttr("test.reject_region_move")) {
-      return failure();
-    }
-    auto moduleOp = op->getParentOfType<ModuleOp>();
-    auto destination = moduleOp.lookupSymbol<func::FuncOp>("destination");
-    if (!destination) {
-      return failure();
-    }
-
-    const auto result = moveRegion(op.getBody(), destination.getBody(),
-                                   rewriter, getTypeConverter());
-    if (failed(result)) {
-      sourcePreserved = !op.getBody().empty() && destination.getBody().empty();
-    }
-    return result;
-  }
-
-private:
-  bool& sourcePreserved;
-};
-
 } // namespace
-
-TEST_F(QCToQCORegressionTest, RejectedRegionMovePreservesSource) {
-  constexpr llvm::StringLiteral source = R"mlir(
-module {
-  func.func private @destination()
-  func.func @source(%arg: index) attributes {test.reject_region_move} {
-    return
-  }
-}
-)mlir";
-
-  auto moduleOp = parseSourceString<ModuleOp>(source, &context);
-  ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
-
-  TypeConverter typeConverter;
-  typeConverter.addConversion([](Type type) -> std::optional<Type> {
-    if (isa<IndexType>(type)) {
-      return std::nullopt;
-    }
-    return type;
-  });
-  ConversionTarget target(context);
-  target.markUnknownOpDynamicallyLegal([](Operation*) { return true; });
-  target.addDynamicallyLegalOp<func::FuncOp>(
-      [](func::FuncOp op) { return !op->hasAttr("test.reject_region_move"); });
-
-  bool sourcePreserved = false;
-  RewritePatternSet patterns(&context);
-  patterns.add<RejectingRegionMovePattern>(typeConverter, &context,
-                                           sourcePreserved);
-  ScopedDiagnosticHandler handler(
-      &context, [](Diagnostic& /*diagnostic*/) { return success(); });
-  EXPECT_TRUE(
-      failed(applyPartialConversion(*moduleOp, target, std::move(patterns))));
-  EXPECT_TRUE(sourcePreserved);
-
-  auto sourceFunc = moduleOp->lookupSymbol<func::FuncOp>("source");
-  auto destination = moduleOp->lookupSymbol<func::FuncOp>("destination");
-  ASSERT_TRUE(sourceFunc);
-  ASSERT_TRUE(destination);
-  EXPECT_FALSE(sourceFunc.getBody().empty());
-  EXPECT_TRUE(destination.getBody().empty());
-}
 
 TEST_F(QCToQCORegressionTest, RejectsYieldOutsideModifier) {
   auto moduleOp = parseSourceString<ModuleOp>(
@@ -794,7 +714,6 @@ module {
 
 TEST_F(QCToQCORegressionTest, RetainsQubitRegisterName) {
   qc::QCProgramBuilder builder(&context);
-  builder.initialize();
   std::ignore = builder.allocQubitRegisterStorage(2, "named_qubits");
   auto moduleOp = builder.finalize();
   ASSERT_TRUE(moduleOp);
@@ -812,7 +731,6 @@ TEST_F(QCToQCORegressionTest, RetainsQubitRegisterName) {
 TEST_F(QCToQCORegressionTest, ThreadsConstantRegisterSlotsThroughAliases) {
   context.getOrLoadDialect<cbit::CBitDialect>();
   qc::QCProgramBuilder builder(&context);
-  builder.initialize();
   auto reg = builder.allocQubitRegisterStorage(3);
   auto other = builder.allocQubitRegisterStorage(1);
   auto zero = builder.indexConstant(0);
@@ -1788,7 +1706,6 @@ static OwningOpRef<ModuleOp>
 buildClassicalCaptureProgram(MLIRContext* context,
                              const ModifierKind modifier) {
   qc::QCProgramBuilder builder(context);
-  builder.initialize();
   auto target = builder.allocQubit();
   auto theta = arith::ConstantOp::create(builder, builder.getF64FloatAttr(0.75))
                    .getResult();

@@ -58,6 +58,12 @@ if(BUILD_MQT_CORE_BINDINGS)
     Python 3.11.5
     REQUIRED
     COMPONENTS Interpreter Development.Module ${SKBUILD_SABI_COMPONENT})
+
+  # FindPython can select a suffix that older interpreters cannot import.
+  # https://github.com/scikit-build/scikit-build-core/pull/1650
+  if(SKBUILD_SABI_VERSION AND SKBUILD_SOABI AND Python_SOSABI)
+    set(Python_SOSABI "${SKBUILD_SOABI}")
+  endif()
 endif()
 
 option(MQT_CORE_INSTALL "Generate installation instructions for MQT Core" ${PROJECT_IS_TOP_LEVEL})

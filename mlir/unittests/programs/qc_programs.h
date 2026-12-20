@@ -84,16 +84,10 @@ SmallVector<Value> allocDeallocPair(QCProgramBuilder& b);
 
 // --- Invalid / mixed addressing (unit tests) --------------------------------
 
-/// Builds an invalid program that mixes static and dynamic allocation.
-///
-/// @pre `builder.initialize()`. Fatal mixed addressing: static then dynamic
-/// alloc.
+/// Triggers a fatal error by allocating a qubit after a static one.
 Value mixedStaticThenDynamicQubit(QCProgramBuilder& b);
 
-/// Builds an invalid program that mixes static and dynamic allocation.
-///
-/// @pre `builder.initialize()`. Fatal mixed addressing: dynamic register then
-/// static.
+/// Triggers a fatal error by using a static qubit after a dynamic register.
 Value mixedDynamicRegisterThenStaticQubit(QCProgramBuilder& b);
 
 // --- MeasureOp ------------------------------------------------------------ //

@@ -37,6 +37,7 @@
 #include <cmath>
 #include <complex>
 #include <cstddef>
+#include <format>
 #include <functional>
 #include <numbers>
 #include <numeric>
@@ -152,10 +153,10 @@ TEST(GenerateProgramTest, SamplesQFTAdderCarryAndWrap) {
            }) {
         const auto sumWidth =
             width + (overflow == QFTAdderOverflow::Carry ? 1U : 0U);
-        const auto addendBits = dd::intToBinaryString(addend, width);
+        const auto addendBits = std::format("{:0{}b}", addend, width);
         const auto benchmark = llvm::cantFail(QFTAdder::create({
             .addend = addendBits,
-            .accumulator = dd::intToBinaryString(accumulator, width),
+            .accumulator = std::format("{:0{}b}", accumulator, width),
             .method = method,
             .overflow = overflow,
         }));
@@ -163,7 +164,7 @@ TEST(GenerateProgramTest, SamplesQFTAdderCarryAndWrap) {
         const auto total = (addend + accumulator) % (size_t{1} << sumWidth);
         const auto expected =
             (method == QFTAdderMethod::Register ? addendBits : "") +
-            dd::intToBinaryString(total, sumWidth);
+            std::format("{:0{}b}", total, sumWidth);
         EXPECT_EQ(benchmark.expectedResult(), expected);
         auto program = test::generateQCO(benchmark);
         ASSERT_TRUE(mlir::succeeded(program));
@@ -186,7 +187,7 @@ TEST(GenerateProgramTest, PreservesQFTAdderRelativePhases) {
            ++accumulator) {
         const auto benchmark = llvm::cantFail(QFTAdder::create({
             .addend = std::string(width, '+'),
-            .accumulator = dd::intToBinaryString(accumulator, width),
+            .accumulator = std::format("{:0{}b}", accumulator, width),
             .overflow = overflow,
         }));
         SCOPED_TRACE(toInstanceSpecificationJSON(benchmark));

@@ -180,7 +180,9 @@ Inspect `result.verdict` explicitly. The tolerance applies to normalized
 Frobenius distance, which can hide a large error on one input. A sampled
 refutation supplies `result.counterexample` in place of a full distance.
 Matching samples alone cannot prove equivalence. Numerical uncertainty and
-execution limits can give `INCONCLUSIVE`.
+execution limits can give `INCONCLUSIVE`. For `UNSUPPORTED` or `INCONCLUSIVE`,
+`result.diagnostic` gives the checker's explanation when available. Use the
+verdict to make decisions, as diagnostic wording can change.
 
 On larger coherent comparisons, automatic verification can search for a
 counterexample while the alternating checker runs. When some inputs are fixed to
@@ -191,26 +193,27 @@ the allowed inputs. Set `max_simulation_samples=0` to skip the probes.
 For repeated checks, convert to QCO once. Verification borrows QCO programs and
 lowers other inputs without optimization. Use separate program objects for
 concurrent calls. Set `workers=1` to disable parallel checking within a call.
-The step and qubit limits do not bound the time or memory of a single DD
-operation.
+Numerical verification shares the DD worker budget with sampling. ZX runs on the
+calling thread and does not reserve a DD worker. The step and qubit limits do
+not bound the time or memory of a single DD operation.
 
 ## Memory and Cache Growth
 
 Decision diagrams share identical nodes through unique tables and reuse computed
-results through caches. Unique tables grow as needed, so sparsely populated
-levels can start small. By default, each qubit level starts with 64 unique-table
-buckets and grows independently. The matrix-vector cache starts with 16,384
-entries. After garbage collection, it can grow to accommodate surviving vector
-nodes when past cache hits indicate reuse. Automatic growth stops at 1,048,576
-entries. Other compute caches keep their initial capacities.
+results through caches. Each unique table allocates buckets only when a node
+first uses a qubit level. By default, that level starts with 64 buckets and
+grows independently. The matrix-vector cache starts with 16,384 entries. After
+garbage collection, it can grow to accommodate surviving vector nodes when past
+cache hits indicate reuse. Automatic growth stops at 1,048,576 entries. Other
+compute caches keep their initial capacities.
 
 This policy trades memory for less recomputation. It can slow workloads whose
 useful cache entries already fit. The cache ceiling does not bound total package
 memory. C++ callers can set the initial unique-table and node-storage sizes with
 `dd::DDPackageConfig`; compute-table sizes are fixed. Collection and reset
-retain grown table capacities. Node pools retain their slabs until reset or
-destruction and zero fresh entries on acquisition, so unused reserved slots need
-not occupy resident memory.
+retain grown table capacities. Each node pool allocates its first slab on demand
+and zeros fresh entries on acquisition. Reset keeps the first slab of each used
+pool.
 
 ## How do Quantum Decision Diagrams Work?
 
@@ -454,6 +457,11 @@ error amplification in small subproblems, but may also prevent sharing of nearly
 equal subgraphs. Neither tolerance choice guarantees polynomial DD size for a
 circuit. Set the tolerance before creating packages. Existing decision diagrams
 keep their stored weights.
+
+Within a package, C++ `dd::Edge::operator==` compares the node and the stored
+weight by identity. Use `a.approximatelyEquals(b)` to compare weights within the
+DD tolerance on the same node. Neither comparison checks whether diagrams from
+different packages represent the same map.
 
 ````{admonition} Example _(Normalization of Decision Diagrams)_
 :class: tip

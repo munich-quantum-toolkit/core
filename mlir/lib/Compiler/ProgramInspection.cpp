@@ -17,8 +17,6 @@
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QTensor/IR/QTensorOps.h"
 
-#include "ProgramAccess.h"
-
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/Visitors.h"
@@ -90,7 +88,8 @@ std::map<std::string, size_t> Program::operationCounts() const {
   return countOperationsIf(mod(), [](Operation*) { return true; });
 }
 
-QuantumProgramInfo countGates(ModuleOp moduleOp, bool withNames) {
+static QuantumProgramInfo countGates(ModuleOp moduleOp,
+                                     bool withNames = false) {
   QuantumProgramInfo info;
   auto entryPoint = mqt::getEntryPoint(moduleOp);
   if (!entryPoint) {
@@ -183,45 +182,28 @@ static QuantumProgramInfo inspectProgram(ModuleOp moduleOp) {
   }
   return info;
 }
-QuantumProgramInfo QCProgram::inspect() const { return inspectProgram(mod()); }
-QuantumProgramInfo QCOProgram::inspect() const { return inspectProgram(mod()); }
+QuantumProgramInfo QuantumProgram::inspect() const {
+  return inspectProgram(mod());
+}
 
 QuantumProgramAnalysis::QuantumProgramAnalysis(ModuleOp moduleOp)
     : info_(inspectProgram(moduleOp)) {}
 
-size_t QCProgram::numGates() const { return countGates(mod()).numGates; }
+size_t QuantumProgram::numGates() const { return countGates(mod()).numGates; }
 
-size_t QCProgram::numSingleQubitGates() const {
+size_t QuantumProgram::numSingleQubitGates() const {
   return countGates(mod()).numSingleQubitGates;
 }
 
-size_t QCProgram::numTwoQubitGates() const {
+size_t QuantumProgram::numTwoQubitGates() const {
   return countGates(mod()).numTwoQubitGates;
 }
 
-std::map<std::string, size_t> QCProgram::gateCounts() const {
+std::map<std::string, size_t> QuantumProgram::gateCounts() const {
   return countGates(mod(), /*withNames=*/true).gateCounts;
 }
 
-std::map<std::string, size_t> QCProgram::controlFlowCounts() const {
-  return countOperationsIf(mqt::getEntryPoint(mod()), isControlFlow);
-}
-
-size_t QCOProgram::numGates() const { return countGates(mod()).numGates; }
-
-size_t QCOProgram::numSingleQubitGates() const {
-  return countGates(mod()).numSingleQubitGates;
-}
-
-size_t QCOProgram::numTwoQubitGates() const {
-  return countGates(mod()).numTwoQubitGates;
-}
-
-std::map<std::string, size_t> QCOProgram::gateCounts() const {
-  return countGates(mod(), /*withNames=*/true).gateCounts;
-}
-
-std::map<std::string, size_t> QCOProgram::controlFlowCounts() const {
+std::map<std::string, size_t> QuantumProgram::controlFlowCounts() const {
   return countOperationsIf(mqt::getEntryPoint(mod()), isControlFlow);
 }
 } // namespace mlir

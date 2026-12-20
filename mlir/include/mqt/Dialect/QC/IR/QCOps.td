@@ -744,13 +744,7 @@ def UnitaryOp : QCOp<"unitary", traits = [UnitaryOpInterface]> {
         size_t getNumQubits() { return getNumTargets(); }
         size_t getNumTargets() { return getQubits().size(); }
         static size_t getNumControls() { return 0; }
-        static OperandRange getControls() { return {nullptr, 0}; }
-        Value getQubit(size_t i) { return getTarget(i); }
-        Value getTarget(size_t i) { return getQubits()[i]; }
-        OperandRange getTargets() { return getQubits(); }
-        static Value getControl(size_t i) { llvm::reportFatalUsageError("UnitaryOp cannot be controlled directly"); }
         static size_t getNumParams() { return 0; }
-        static Value getParameter(size_t i) { llvm::reportFatalUsageError("UnitaryOp does not have parameters"); }
         static OperandRange getParameters() { return {nullptr, 0}; }
     }];
 
@@ -783,13 +777,7 @@ def BarrierOp : QCOp<"barrier", traits = [UnitaryOpInterface]> {
         size_t getNumQubits() { return getNumTargets(); }
         size_t getNumTargets() { return getQubits().size(); }
         static size_t getNumControls() { return 0; }
-        static OperandRange getControls() { return {nullptr, 0}; }
-        Value getQubit(size_t i) { return getTarget(i); }
-        Value getTarget(size_t i);
-        OperandRange getTargets() { return getQubits(); }
-        static Value getControl(size_t i) { llvm::reportFatalUsageError("BarrierOp cannot be controlled"); }
         static size_t getNumParams() { return 0; }
-        static Value getParameter(size_t i) { llvm::reportFatalUsageError("BarrierOp does not have parameters"); }
         static OperandRange getParameters() { return {nullptr, 0}; }
     }];
 }
@@ -829,16 +817,8 @@ def CallOp
     size_t getNumQubits();
     size_t getNumTargets() { return getNumQubits(); }
     static size_t getNumControls() { return 0; }
-    Value getQubit(size_t i) { return getTarget(i); }
-    Value getTarget(size_t i) { return getQubits()[i]; }
-    static Value getControl(size_t i) {
-      llvm::reportFatalUsageError("CallOp does not have controls");
-    }
     OperandRange getQubits();
-    OperandRange getTargets() { return getQubits(); }
-    static OperandRange getControls() { return {nullptr, 0}; }
     size_t getNumParams();
-    Value getParameter(size_t i) { return getParameters()[i]; }
     OperandRange getParameters();
     StringRef getBaseSymbol() { return getCallee(); }
 
@@ -915,19 +895,13 @@ def CtrlOp
         size_t getNumTargets() { return getTargets().size(); }
         size_t getNumControls() { return getControls().size(); }
         OperandRange getQubits() { return getOperands(); }
-        Value getQubit(size_t i) { return getQubits()[i]; }
-        Value getTarget(size_t i) { return getTargets()[i]; }
-        Value getControl(size_t i) { return getControls()[i]; }
         size_t getNumParams() { return 0; }
-        Value getParameter(size_t i) { llvm::reportFatalUsageError("CtrlOp does not have parameters"); }
         OperandRange getParameters() { return {nullptr, 0}; }
     }];
 
   let builders = [OpBuilder<(ins "ValueRange":$controls, "ValueRange":$targets,
                       "const function_ref<void(ValueRange)>&":$body)>,
                   OpBuilder<(ins "ValueRange":$controls, "Value":$target,
-                      "const function_ref<void(Value)>&":$bodyBuilder)>,
-                  OpBuilder<(ins "Value":$control, "Value":$target,
                       "const function_ref<void(Value)>&":$bodyBuilder)>];
 
   let hasCanonicalizer = 1;
@@ -975,13 +949,7 @@ def InvOp : QCOp<"inv",
         size_t getNumQubits() { return getNumTargets(); }
         size_t getNumTargets() { return getQubits().size(); }
         size_t getNumControls() { return 0; }
-        Value getQubit(size_t i) { return getTarget(i); }
-        Value getTarget(size_t i) { return getQubits()[i]; }
-        OperandRange getTargets() { return getQubits(); }
-        Value getControl(size_t i) { llvm::reportFatalUsageError("InvOp does not have controls"); }
-        OperandRange getControls() { return {nullptr, 0}; }
         size_t getNumParams() { return 0; }
-        Value getParameter(size_t i) { llvm::reportFatalUsageError("InvOp does not have parameters"); }
         OperandRange getParameters() { return {nullptr, 0}; }
     }];
 
@@ -1041,18 +1009,7 @@ def PowOp : QCOp<"pow",
           size_t getNumQubits() { return getNumTargets(); }
           size_t getNumTargets() { return getQubits().size(); }
           size_t getNumControls() { return 0; }
-          Value getQubit(size_t i) { return getQubits()[i]; }
-          Value getTarget(size_t i) { return getQubits()[i]; }
-          OperandRange getTargets() { return getQubits(); }
-          Value getControl(size_t i) { llvm::reportFatalUsageError("PowOp does not have controls"); }
-          OperandRange getControls() { return {nullptr, 0}; }
           static size_t getNumParams() { return 1; }
-          Value getParameter(size_t i) {
-            if (i != 0) {
-              llvm::reportFatalUsageError("Parameter index out of bounds");
-            }
-            return getExponent();
-          }
           OperandRange getParameters() { return getOperation()->getOperands().slice(0, 1); }
           std::optional<double> getExponentValue();
       }];

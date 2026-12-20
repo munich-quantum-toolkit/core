@@ -78,6 +78,7 @@ class _VerifyOptions(TypedDict, total=False, closed=True):
     max_steps: int
     max_call_depth: int
     max_qubits: int
+    max_zx_rewrites: int
 
 class QIRProfile(enum.Enum):
     """QIR target profiles."""
@@ -1676,6 +1677,10 @@ class VerificationResult:
     def counterexample(self) -> SimulationCounterexample | None:
         """The refuting input, if found by simulation."""
 
+    @property
+    def diagnostic(self) -> str | None:
+        """Explanation for an unsupported or inconclusive result, when available."""
+
     def __bool__(self) -> bool: ...
 
 def verify(before: _CompilerInput, after: _CompilerInput, **kwargs: Unpack[_VerifyOptions]) -> VerificationResult:
@@ -1700,6 +1705,7 @@ def verify(before: _CompilerInput, after: _CompilerInput, **kwargs: Unpack[_Veri
         max_steps: Execution steps per program.
         max_call_depth: Call depth per program.
         max_qubits: Qubits per program including workspace.
+        max_zx_rewrites: Budget for rewrites and residual summation across the ZX proof.
 
     Returns:
         A result that distinguishes global phase for coherent comparisons.

@@ -138,22 +138,6 @@ using CMat = std::vector<CVec>;
 
 using GateMatrix = std::array<std::complex<fp>, NEDGE>;
 
-/// Converts a decimal number to a binary string (big endian)
-///
-/// @param value The decimal number to convert
-/// @param nbits The number of bits to use for the binary representation
-/// @return The binary representation of the decimal number
-[[nodiscard, maybe_unused]] static std::string
-intToBinaryString(const std::size_t value, const std::size_t nbits) {
-  std::string binary(nbits, '0');
-  for (std::size_t j = 0; j < nbits; ++j) {
-    if ((value & (1ULL << j)) != 0U) {
-      binary[nbits - 1 - j] = '1';
-    }
-  }
-  return binary;
-}
-
 /// 64bit mixing hash (from MurmurHash3)
 ///
 /// Hash function for 64bit integers adapted from MurmurHash3

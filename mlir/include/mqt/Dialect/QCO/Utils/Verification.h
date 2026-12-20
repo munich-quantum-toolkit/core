@@ -12,7 +12,7 @@
 
 #include "dd/DDDefinitions.hpp"
 #include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
-#include "mqt/Dialect/QCO/Utils/VerificationVerdict.h"
+#include "mqt/Dialect/QCO/Utils/VerificationTypes.h"
 
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Support/LogicalResult.h"
@@ -20,6 +20,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -78,7 +79,7 @@ enum class VerificationRelation : uint8_t { Coherent, TerminalProbabilities };
 struct VerificationOptions {
   double tolerance = 1e-10;
   std::vector<size_t> zeroInputs{};
-  DDVisitOptions limits{.maxQubits = 256};
+  VerificationLimits limits{};
   VerificationMethod method = VerificationMethod::Auto;
   VerificationRelation relation = VerificationRelation::Coherent;
 
@@ -97,11 +98,14 @@ struct VerificationOptions {
 
   /// Cap concurrent checkers including the caller. Must be positive.
   ///
-  /// Auto uses at most two workers from the budget shared with DD sampling
-  /// (MQT_CORE_DD_WORKER_BUDGET). One disables parallelism. Explicit methods
-  /// always use one worker. A decisive result cancels the other checker.
-  /// Conflicting completed verdicts yield Inconclusive.
+  /// Auto uses at most two DD workers from the budget shared with sampling
+  /// (MQT_CORE_DD_WORKER_BUDGET). One disables parallelism. A decisive result
+  /// cancels the other checker. Conflicting verdicts yield Inconclusive.
+  /// ZX runs on the caller without reserving a DD worker.
   size_t workers = 2;
+
+  /// Limit ZX rewrites and residual summation across the entire proof.
+  int64_t maxZXRewrites = 100'000;
 };
 
 /// A product input that refutes coherent equivalence even up to global phase.
@@ -136,6 +140,9 @@ struct VerificationResult {
   VerificationVerdict verdict;
   std::optional<double> distance = std::nullopt;
   std::optional<SimulationCounterexample> counterexample = std::nullopt;
+
+  /// A diagnostic captured by program verification, when available.
+  std::optional<std::string> diagnostic = std::nullopt;
 };
 
 /// Compare two QCO functions on the selected input domain.
@@ -144,14 +151,17 @@ struct VerificationResult {
 /// Each call walks the IR on the caller. Use separate modules for concurrent
 /// calls because classical folding can temporarily change SSA use lists.
 /// Load the MQT and ZX dialects before sharing a context between calls.
-/// Program wire order follows resolveDDWireLayout.
+///
+/// Quantum arguments correspond by position. For entries without quantum
+/// arguments, the layout and source slots recover program order and routing.
+/// Without metadata, allocation order or static indices define the wires.
 ///
 /// ZX accepts scalar qubit functions and marked entries with static wires
 /// or fixed-size allocations. Workspace follows the layout. Direct
 /// nonrecursive calls and constant-bound scf.for loops use the gate and
 /// angle subset of convertToZX. A register index can be a constant or a
-/// loop induction variable. Cancellation is checked during expansion and
-/// between proof stages.
+/// loop induction variable. Cancellation is checked during expansion,
+/// between proof stages and while simplifying diagrams.
 ///
 /// Each side can have its own workspace initialized to zero. All coherent
 /// checks and ZX readout require it to return to zero for every allowed

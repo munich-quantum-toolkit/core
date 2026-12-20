@@ -21,6 +21,7 @@
 
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <optional>
 #include <tuple>
 
@@ -64,6 +65,17 @@ public:
   }
 };
 
+/// Build a standard gate matrix from a statically sized parameter list.
+template <typename GateOp, size_t N>
+[[nodiscard]] auto
+getStandardGateMatrix(const std::array<double, N>& parameters) {
+  if constexpr (N == 0) {
+    return GateOp::getUnitaryMatrix();
+  } else {
+    return std::apply(GateOp::unitaryMatrix, parameters);
+  }
+}
+
 /// Trait for operations with a fixed number of target qubits and
 /// parameters
 ///
@@ -89,12 +101,6 @@ public:
 
     static constexpr size_t getNumParams() { return P; }
 
-    Value getParameter(const size_t i) {
-      if (i >= P) {
-        llvm::reportFatalUsageError("Parameter index out of bounds");
-      }
-      return this->getOperation()->getOperand(T + i);
-    }
     OperandRange getParameters() {
       return this->getOperation()->getOperands().slice(T, P);
     }
@@ -109,8 +115,8 @@ public:
       requires(P > 0)
     {
       const auto parameters = getConstantParameters();
-      return parameters ? std::optional{std::apply(ConcreteType::unitaryMatrix,
-                                                   *parameters)}
+      return parameters ? std::optional{getStandardGateMatrix<ConcreteType>(
+                              *parameters)}
                         : std::nullopt;
     }
 

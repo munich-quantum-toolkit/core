@@ -10,8 +10,8 @@
 
 #include "dd/DDDefinitions.hpp"
 #include "dd/Edge.hpp"
+#include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
-#include "mqt/Dialect/QCO/Utils/DDAdapter.h"
 #include "mqt/Dialect/QIR/Execution/Runtime/QIR.h"
 #include "mqt/Dialect/QIR/Execution/Runtime/Runtime.h"
 
@@ -396,8 +396,8 @@ static void expectEntryPointMatchesMatrix(auto entry) {
   const auto adjoint =
       mlir::qco::getStandardGateMatrix<GateOp>(parameters).adjoint();
   const std::span<Qubit* const> all(qubits);
-  ASSERT_FALSE(
-      runtime.apply(adjoint, all.first<Controls>(), all.last<Targets>()));
+  ASSERT_FALSE(runtime.apply(adjoint.entries(), all.first<Controls>(),
+                             all.last<Targets>()));
   prepare(-1.);
   const auto state = value(runtime.takeState());
   EXPECT_NEAR(std::abs(value(dd::getValueByIndex(state.edge, 0))), 1., 1e-9);

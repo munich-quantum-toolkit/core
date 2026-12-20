@@ -63,6 +63,15 @@ TEST(DDTableTest, CachedAdditionKeepsDistinctOperandsInOneBucket) {
   EXPECT_EQ(table.lookup(left, different), nullptr);
 }
 
+TEST(DDTableTest, ExactEdgeKeysKeepSmallRootComponents) {
+  auto dd = value(Package::create(0));
+  const auto unit = mEdge::one();
+  const auto tiny = ComplexNumbers::tolerance() / 8.;
+  const mEdge shifted{unit.p, dd->cn.lookupRoot({1., tiny})};
+  EXPECT_NE(unit, shifted);
+  EXPECT_TRUE(unit.approximatelyEquals(shifted));
+}
+
 TEST(DDTableTest, CanonicalHashesAreIndependentOfAllocationAddresses) {
   auto firstOwner = value(Package::create(2));
   auto& first = *firstOwner;
@@ -150,10 +159,10 @@ TEST(DDTableTest, RehashPreservesCanonicalNodesAndOwnedRoots) {
            &PackageInternals::vUniqueTable(package),
            &PackageInternals::mUniqueTable(package),
        }) {
-    EXPECT_EQ(value(table->getStats(2)).numBuckets, 2);
+    EXPECT_EQ(value(table->getStats(2)).numBuckets, 0);
     EXPECT_EQ(value(table->getStats(0)).numBuckets, 16);
     EXPECT_EQ(value(table->getStats(0)).numEntries, 40);
-    EXPECT_EQ(value(table->getStats(1)).numBuckets, 2);
+    EXPECT_EQ(value(table->getStats(1)).numBuckets, 0);
     EXPECT_EQ(value(table->getStats(1)).numEntries, 0);
   }
   package.garbageCollect(true);
@@ -252,6 +261,9 @@ TEST(DDTableTest, DefaultPackageGrowsPopulatedLevels) {
   auto packageOwner = value(Package::create(2));
   auto& package = *packageOwner;
   EXPECT_EQ(
+      value(PackageInternals::vUniqueTable(package).getStats(0)).numBuckets, 0);
+  package.decRef(value(makeZeroState(1, package)));
+  EXPECT_EQ(
       value(PackageInternals::vUniqueTable(package).getStats(0)).numBuckets,
       64);
   for (size_t i = 1; i <= 129; ++i) {
@@ -264,11 +276,9 @@ TEST(DDTableTest, DefaultPackageGrowsPopulatedLevels) {
       value(PackageInternals::vUniqueTable(package).getStats(0)).numBuckets,
       64);
   EXPECT_EQ(
-      value(PackageInternals::vUniqueTable(package).getStats(1)).numBuckets,
-      64);
+      value(PackageInternals::vUniqueTable(package).getStats(1)).numBuckets, 0);
   EXPECT_EQ(
-      value(PackageInternals::mUniqueTable(package).getStats(0)).numBuckets,
-      64);
+      value(PackageInternals::mUniqueTable(package).getStats(0)).numBuckets, 0);
   package.garbageCollect(true);
   EXPECT_EQ(PackageInternals::vUniqueTable(package).getNumEntries(), 0);
 }
@@ -338,6 +348,9 @@ TEST(DDTableTest, AdaptiveMultiplicationCachePreservesStateAcrossCollection) {
 TEST(DDTableTest, MemoryManagerGrowthReuseAndResetStatistics) {
   const auto check = []<class T> {
     auto manager = MemoryManager::create<T>(2);
+    manager.reset();
+    EXPECT_EQ(manager.getStats().numAllocations, 0);
+    EXPECT_EQ(manager.getStats().numAllocated, 0);
     auto* first = manager.template get<T>();
     auto* second = manager.template get<T>();
     if constexpr (std::derived_from<T, NodeBase>) {

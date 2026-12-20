@@ -320,7 +320,6 @@ TEST_F(QCTest, QubitIsVectorElement) {
 
 TEST_F(QCTest, PrintsReadableQubitAndMeasurementNames) {
   QCProgramBuilder builder(context.get());
-  builder.initialize();
   auto bit = builder.measure(builder.allocQubit());
 
   auto moduleOp = builder.finalize({bit});
@@ -396,7 +395,6 @@ TEST_F(QCTest, BuilderRejectsMixedStaticAndDynamicQubitAllocationModes) {
   EXPECT_DEATH(
       {
         QCProgramBuilder builder(context.get());
-        builder.initialize();
         mixedStaticThenDynamicQubit(builder);
       },
       "Cannot mix static and dynamic qubit allocation modes");
@@ -404,7 +402,6 @@ TEST_F(QCTest, BuilderRejectsMixedStaticAndDynamicQubitAllocationModes) {
   EXPECT_DEATH(
       {
         QCProgramBuilder builder(context.get());
-        builder.initialize();
         mixedDynamicRegisterThenStaticQubit(builder);
       },
       "Cannot mix dynamic and static qubit allocation modes");
@@ -412,7 +409,6 @@ TEST_F(QCTest, BuilderRejectsMixedStaticAndDynamicQubitAllocationModes) {
   EXPECT_DEATH(
       {
         QCProgramBuilder builder(context.get());
-        builder.initialize();
         builder.allocQubit();
         builder.createFunction("static_helper", {}, [&](ValueRange) {
           builder.staticQubit(0);
@@ -424,7 +420,6 @@ TEST_F(QCTest, BuilderRejectsMixedStaticAndDynamicQubitAllocationModes) {
 
 TEST_F(QCTest, BuilderReleasesHelperFunctionAllocations) {
   QCProgramBuilder builder(context.get());
-  builder.initialize();
   const auto outer = builder.allocQubit();
   auto helper = builder.createFunction("scratch", {}, [&](ValueRange) {
     builder.dealloc(builder.allocQubit());
@@ -442,7 +437,6 @@ TEST_F(QCTest, BuilderReleasesHelperFunctionAllocations) {
 
 TEST_F(QCTest, BuilderCanForwardFreshQubitsInDynamicPrograms) {
   QCProgramBuilder builder(context.get());
-  builder.initialize();
   builder.allocQubit();
   OpBuilder declarations(builder.getInsertionBlock()->getParentOp());
   auto fresh = func::FuncOp::create(
@@ -464,7 +458,6 @@ TEST_F(QCTest, BuilderRejectsReturningLocalAllocations) {
     EXPECT_DEATH(
         {
           QCProgramBuilder builder(context.get());
-          builder.initialize();
           builder.createFunction("escape", {}, [&](ValueRange) {
             if (resource == Resource::Qubit) {
               return SmallVector<Value>{builder.allocQubit()};
@@ -480,7 +473,6 @@ TEST_F(QCTest, BuilderRejectsReturningLocalAllocations) {
 
 TEST_F(QCTest, VerificationRejectsAllocationInUnitaryFunction) {
   QCProgramBuilder builder(context.get());
-  builder.initialize();
   builder.createUnitaryFunction("unitary_helper",
                                 {builder.getType<QubitType>()},
                                 [&](ValueRange) { builder.allocQubit(); });
@@ -502,7 +494,6 @@ TEST_F(QCTest, BuilderRejectsDynamicAllocationOutsideFunctionEntryBlocks) {
   EXPECT_DEATH(
       {
         QCProgramBuilder builder(context.get());
-        builder.initialize();
         builder.allocQubit();
         builder.scfIf(true, [&] { builder.allocQubit(); });
       },
@@ -511,7 +502,6 @@ TEST_F(QCTest, BuilderRejectsDynamicAllocationOutsideFunctionEntryBlocks) {
   EXPECT_DEATH(
       {
         QCProgramBuilder builder(context.get());
-        builder.initialize();
         builder.scfIf(true, [&] { builder.allocQubitRegisterStorage(1); });
       },
       "Dynamic qubit allocation requires the entry block");
@@ -521,7 +511,6 @@ TEST_F(QCTest, BuilderRejectsFreeingEntryQubitsFromHelpers) {
   EXPECT_DEATH(
       {
         QCProgramBuilder builder(context.get());
-        builder.initialize();
         const auto qubit = builder.allocQubit();
         builder.createFunction("helper", {}, [&](ValueRange) {
           builder.dealloc(qubit);
@@ -535,7 +524,6 @@ TEST_F(QCTest, BuilderRejectsOutOfBoundsClassicalRegisterIndices) {
   EXPECT_DEATH(
       {
         QCProgramBuilder builder(context.get());
-        builder.initialize();
         auto q = builder.allocQubit();
         auto c = builder.allocClassicalBitRegister(1);
         builder.measure(q, c, -1);
@@ -545,7 +533,6 @@ TEST_F(QCTest, BuilderRejectsOutOfBoundsClassicalRegisterIndices) {
   EXPECT_DEATH(
       {
         QCProgramBuilder builder(context.get());
-        builder.initialize();
         auto q = builder.allocQubit();
         auto c = builder.allocClassicalBitRegister(1);
         builder.measure(q, c, 1);
@@ -555,7 +542,6 @@ TEST_F(QCTest, BuilderRejectsOutOfBoundsClassicalRegisterIndices) {
   EXPECT_DEATH(
       {
         QCProgramBuilder builder(context.get());
-        builder.initialize();
         auto c = builder.allocClassicalBitRegister(1);
         builder.scfIf(c, -1, [] {});
       },
@@ -564,7 +550,6 @@ TEST_F(QCTest, BuilderRejectsOutOfBoundsClassicalRegisterIndices) {
   EXPECT_DEATH(
       {
         QCProgramBuilder builder(context.get());
-        builder.initialize();
         auto c = builder.allocClassicalBitRegister(1);
         builder.scfCondition(c, 1);
       },
@@ -573,7 +558,6 @@ TEST_F(QCTest, BuilderRejectsOutOfBoundsClassicalRegisterIndices) {
 
 TEST_F(QCTest, BuilderSupportsIndependentClassicalRegisterInitialization) {
   QCProgramBuilder builder(context.get());
-  builder.initialize();
   auto zero = builder.allocClassicalBitRegister(3);
   auto undefined = builder.allocClassicalBitRegister(
       2, "undefined", cbit::Initialization::Undefined);
@@ -600,7 +584,6 @@ TEST_F(QCTest, BuilderSupportsIndependentClassicalRegisterInitialization) {
 
 TEST_F(QCTest, BuilderDisposesResourcesInAllocationOrder) {
   QCProgramBuilder builder(context.get());
-  builder.initialize();
 
   SmallVector<Value> allocatedQubits;
   SmallVector<Value> allocatedRegisters;
@@ -633,7 +616,6 @@ TEST_F(QCTest, BuilderDisposesResourcesInAllocationOrder) {
 
 TEST_F(QCTest, BuilderAllowsRepeatedQubitLoadsAcrossNestedRegions) {
   QCProgramBuilder builder(context.get());
-  builder.initialize();
   auto reg = builder.allocQubitRegisterStorage(1);
   auto index = arith::ConstantIndexOp::create(builder, 0).getResult();
 
@@ -661,7 +643,6 @@ TEST_F(QCTest, BuilderAllowsRepeatedQubitLoadsAcrossNestedRegions) {
 
 TEST_F(QCTest, BuilderCanAllocateQubitRegisterStorageWithoutEagerLoads) {
   QCProgramBuilder builder(context.get());
-  builder.initialize();
   auto reg = builder.allocQubitRegisterStorage(4);
 
   auto moduleOp = builder.finalize();
@@ -691,7 +672,6 @@ TEST_F(QCTest, BuilderCanAllocateQubitRegisterStorageWithoutEagerLoads) {
 
 TEST_F(QCTest, BuilderCreatesGenericAndUnitaryFunctions) {
   QCProgramBuilder builder(context.get());
-  builder.initialize();
 
   auto generic = builder.createFunction(
       "identity", TypeRange{builder.getI1Type()},
@@ -722,7 +702,9 @@ TEST_F(QCTest, BuilderCreatesGenericAndUnitaryFunctions) {
   EXPECT_EQ(llvm::range_size(mainFunc.getBody().getOps<CallOp>()), 1U);
   auto directCall = *mainFunc.getBody().getOps<CallOp>().begin();
   ASSERT_EQ(directCall.getQubits().size(), 1U);
-  EXPECT_EQ(directCall.getQubits().front(), qubit);
+  EXPECT_EQ(directCall.getTarget(0), qubit);
+  EXPECT_DEATH(directCall.getParameter(0), "Parameter index out of bounds");
+  EXPECT_DEATH(directCall.getTarget(1), "Qubit index out of bounds");
   auto inverse = *mainFunc.getBody().getOps<InvOp>().begin();
   auto nestedCall = *inverse.getRegion().getOps<CallOp>().begin();
   EXPECT_TRUE(isa<UnitaryOpInterface>(nestedCall.getOperation()));
@@ -730,7 +712,6 @@ TEST_F(QCTest, BuilderCreatesGenericAndUnitaryFunctions) {
 
 TEST_F(QCTest, BuilderFinalizesRenamedEntryPoint) {
   QCProgramBuilder builder(context.get());
-  builder.initialize();
   auto entry = cast<func::FuncOp>(builder.getInsertionBlock()->getParentOp());
   entry.setName("entry");
   builder.allocQubit();
@@ -745,7 +726,6 @@ TEST_F(QCTest, BuilderFinalizesRenamedEntryPoint) {
 
 TEST_F(QCTest, BuilderCreatesFunctionLocalStaticQubits) {
   QCProgramBuilder builder(context.get());
-  builder.initialize();
   auto helper = builder.createFunction("helper", {}, [&](ValueRange) {
     builder.x(builder.staticQubit(0));
     return SmallVector<Value>{};
@@ -766,7 +746,6 @@ TEST_F(QCTest, BuilderRejectsInvalidCalls) {
   EXPECT_DEATH(
       {
         QCProgramBuilder builder(context.get());
-        builder.initialize();
         auto function = builder.createFunction(
             "identity", TypeRange{builder.getI1Type()},
             [](ValueRange arguments) {
@@ -779,9 +758,7 @@ TEST_F(QCTest, BuilderRejectsInvalidCalls) {
   EXPECT_DEATH(
       {
         QCProgramBuilder first(context.get());
-        first.initialize();
         QCProgramBuilder second(context.get());
-        second.initialize();
         auto function = second.createFunction(
             "identity", TypeRange{second.getI1Type()},
             [](ValueRange arguments) {
@@ -794,7 +771,6 @@ TEST_F(QCTest, BuilderRejectsInvalidCalls) {
 
 TEST_F(QCTest, UnitaryFunctionMarkerRejectsNonUnitaryBody) {
   QCProgramBuilder builder(context.get());
-  builder.initialize();
   auto function = builder.createFunction(
       "measure", TypeRange{QubitType::get(context.get())},
       [&](ValueRange arguments) {
@@ -818,7 +794,6 @@ TEST_F(QCTest, UnitaryFunctionMarkerRejectsNonUnitaryBody) {
 
 TEST_F(QCTest, UnitaryFunctionMarkerRequiresFunctionReturn) {
   QCProgramBuilder builder(context.get());
-  builder.initialize();
   auto function = builder.createUnitaryFunction(
       "flip", TypeRange{QubitType::get(context.get())},
       [&](ValueRange arguments) { builder.x(arguments[0]); });
@@ -963,7 +938,6 @@ TEST_F(QCTest, CleanupPrunesUnreachableUnitaryFunctions) {
 
 TEST_F(QCTest, DirectSingleQubitPowBuilder) {
   QCProgramBuilder builder(context.get());
-  builder.initialize();
   auto qubit = builder.allocQubit();
 
   Value bodyQubit;
@@ -1031,7 +1005,6 @@ TEST_F(QCTest, DenseUnitaryBuilderVerifiesAndCanonicalizesIdentity) {
       matrixType, llvm::ArrayRef<std::complex<double>>(xValues));
 
   QCProgramBuilder builder(context.get());
-  builder.initialize();
   auto qubit = builder.allocQubit();
   builder.unitary(ValueRange{qubit}, xMatrix);
   auto moduleOp = builder.finalize();
@@ -1063,7 +1036,6 @@ TEST_F(QCTest, DenseUnitaryBuilderVerifiesAndCanonicalizesIdentity) {
 
 TEST_F(QCTest, DenseUnitaryVerifierRejectsNonUnitaryMatrix) {
   QCProgramBuilder builder(context.get());
-  builder.initialize();
   auto qubit = builder.allocQubit();
   const auto matrixType =
       RankedTensorType::get({2, 2}, ComplexType::get(builder.getF64Type()));
@@ -1095,7 +1067,6 @@ TEST_F(QCTest, DenseUnitaryVerifierRejectsNonUnitaryMatrix) {
 
 TEST_F(QCTest, DenseUnitaryVerifierRejectsMalformedShapeAndDimension) {
   QCProgramBuilder builder(context.get());
-  builder.initialize();
   auto qubit = builder.allocQubit();
   const auto complexType = ComplexType::get(builder.getF64Type());
   const auto expectRejected = [&](const ArrayRef<int64_t> shape) {
@@ -1115,7 +1086,6 @@ TEST_F(QCTest, DenseUnitaryVerifierRejectsMalformedShapeAndDimension) {
 
 TEST_F(QCTest, DenseUnitaryVerifierRejectsUnsupportedArityAndAttributes) {
   QCProgramBuilder builder(context.get());
-  builder.initialize();
   auto qubit = builder.allocQubit();
   const auto complexType = ComplexType::get(builder.getF64Type());
 
@@ -1159,7 +1129,6 @@ TEST_F(QCTest, DenseUnitaryVerifierRejectsUnsupportedArityAndAttributes) {
 
 TEST_F(QCTest, DenseUnitaryVerifierRejectsRepeatedQubit) {
   QCProgramBuilder builder(context.get());
-  builder.initialize();
   auto qubit = builder.allocQubit();
   const auto matrixType =
       RankedTensorType::get({4, 4}, ComplexType::get(builder.getF64Type()));
@@ -1195,7 +1164,6 @@ TEST_F(QCTest, DenseUnitaryVerifierRejectsRepeatedQubit) {
 
 TEST_F(QCTest, DenseUnitaryVerifierRejectsMoreThanEightQubits) {
   QCProgramBuilder builder(context.get());
-  builder.initialize();
   llvm::SmallVector<Value, 9> qubits;
   for (size_t index = 0; index < 9U; ++index) {
     qubits.push_back(builder.allocQubit());
@@ -1363,7 +1331,6 @@ static OwningOpRef<ModuleOp> buildInvalidNestedModifierProgram(
     MLIRContext* context, const VerifierModifierKind modifier,
     ForbiddenModifierBodyOp forbiddenOperation, bool nested) {
   QCProgramBuilder builder(context);
-  builder.initialize();
   auto control = builder.allocQubit();
   auto qubitReg = builder.allocQubitRegisterStorage(1);
   auto target = builder.allocQubit();
@@ -1462,7 +1429,6 @@ static OwningOpRef<ModuleOp> buildInvalidModifierCaptureProgram(
     MLIRContext* context, const VerifierModifierKind modifier,
     const bool registerBacked, const bool nested) {
   QCProgramBuilder builder(context);
-  builder.initialize();
   Value target;
   Value captured;
   if (registerBacked) {
@@ -1759,7 +1725,7 @@ INSTANTIATE_TEST_SUITE_P(
 
 // QC/Operations/ResetOp.cpp
 
-// QC/Operations/StandardGates/BarrierOp.cpp
+// QC barrier
 INSTANTIATE_TEST_SUITE_P(
     QCBarrierOpTest, QCTest,
     testing::Values(QCTestCase{"SingleControlledBarrier",

@@ -1395,6 +1395,7 @@ TEST_F(CompilerPipelineTest, PayloadControlBoundsSwitchLowering) {
     SCOPED_TRACE(quantum);
     for (const auto& [cases, native, depth, expected] :
          std::vector<std::tuple<size_t, bool, uint64_t, bool>>{
+             {0, false, 0, true},
              {256, false, 0, true},
              {257, false, 0, false},
              {257, true, 0, true},

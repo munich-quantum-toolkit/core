@@ -120,16 +120,9 @@ getLiteralRotationAngle(Operation* op) {
          op->getNumOperands() > 1;
 }
 
-/// Eliminate a rotation within the explicit optimization tolerance.
-template <typename Op>
-LogicalResult removeZeroRotation(Op op, PatternRewriter& rewriter) {
-  const auto theta = mqt::valueToDouble(op.getTheta());
-  if (!theta || !(std::abs(*theta) <= mqt::PARAMETER_COMPARISON_TOLERANCE)) {
-    return failure();
-  }
-  rewriter.replaceOp(op, op.getInputQubits());
-  return success();
-}
+/// Remove zero rotations and merge consecutive literal P, RX, RY and RZ gates.
+void populateSingleQubitRotationPatterns(RewritePatternSet& patterns,
+                                         bool rzOnly = false);
 
 /// Fold QCO if operations with literal conditions, without changing signatures.
 void populateFoldStaticIfPatterns(RewritePatternSet& patterns);
@@ -226,115 +219,8 @@ static bool valuesMatchWithinTolerance(Value lhs, Value rhs) {
          std::abs(*lhsVal - *rhsVal) <= mqt::PARAMETER_COMPARISON_TOLERANCE;
 }
 
-/// Remove a pair of inverse one-target, zero-parameter operations
-///
-/// @tparam InverseOpType The type of the inverse operation.
-/// @tparam OpType The type of the operation to be checked.
-/// @param op The operation instance.
-/// @param rewriter The pattern rewriter.
-/// @return LogicalResult Success or failure of the removal.
-template <typename InverseOpType, typename OpType>
-LogicalResult
-removeInversePairOneTargetZeroParameter(OpType op, PatternRewriter& rewriter) {
-  // Check if the successor is the inverse operation
-  auto nextOp = dyn_cast<InverseOpType>(*op.getOutputQubit(0).user_begin());
-  if (!nextOp) {
-    return failure();
-  }
-
-  // Erase both operations
-  rewriter.replaceOp(op, op.getInputQubits());
-  rewriter.replaceOp(nextOp, nextOp.getInputQubits());
-  return success();
-}
-
-/// Remove a pair of inverse two-target, zero-parameter operations.
-///
-/// @tparam InverseOpType The type of the inverse operation.
-/// @tparam OpType The type of the operation to be checked.
-/// @param op The operation instance.
-/// @param rewriter The pattern rewriter.
-/// @param symmetric Whether the two-target gate is symmetric (order of the
-/// qubits does not matter)
-/// @param swappedTargets Whether the successor consumes swapped target wires.
-/// @return LogicalResult Success or failure of the removal.
-template <typename InverseOpType, typename OpType>
-LogicalResult
-removeInversePairTwoTargetZeroParameter(OpType op, PatternRewriter& rewriter,
-                                        bool symmetric = false,
-                                        bool swappedTargets = false) {
-  auto output0 = op.getOutputQubit(0);
-
-  // Check if the successor is the inverse operation
-  auto nextOp = dyn_cast<InverseOpType>(*output0.user_begin());
-  if (!nextOp) {
-    return failure();
-  }
-
-  // Both qubits have to point to the same successor
-  auto nextOp2 = *op.getOutputQubit(1).user_begin();
-  if (nextOp2 != nextOp) {
-    return failure();
-  }
-
-  if (symmetric || (swappedTargets && output0 == nextOp.getInputQubit(1)) ||
-      (!swappedTargets && output0 == nextOp.getInputQubit(0))) {
-    rewriter.replaceOp(op, op.getInputQubits());
-    rewriter.replaceOp(nextOp, nextOp.getInputQubits());
-    return success();
-  }
-  return failure();
-}
-
-/// Remove a pair of inverse three-target, zero-parameter operations.
-///
-/// @tparam InverseOpType The type of the inverse operation.
-/// @tparam OpType The type of the operation to be checked.
-/// @param op The operation instance.
-/// @param rewriter The pattern rewriter.
-/// @return LogicalResult Success or failure of the removal.
-template <typename InverseOpType, typename OpType>
-LogicalResult
-removeInversePairThreeTargetZeroParameter(OpType op,
-                                          PatternRewriter& rewriter) {
-  auto nextOp = dyn_cast<InverseOpType>(*op.getOutputQubit(0).user_begin());
-  if (!nextOp || op.getOutputQubits() != nextOp.getInputQubits()) {
-    return failure();
-  }
-
-  rewriter.replaceOp(op, op.getInputQubits());
-  rewriter.replaceOp(nextOp, nextOp.getInputQubits());
-  return success();
-}
-
-/// Merge two compatible one-target, zero-parameter operations
-///
-/// The two operations are replaced by a single operation corresponding to their
-/// square.
-///
-/// @tparam SquareOpType The type of the square operation to be created.
-/// @tparam OpType The type of the operation to be merged.
-/// @param op The operation instance.
-/// @param rewriter The pattern rewriter.
-/// @return LogicalResult Success or failure of the merge.
-template <typename SquareOpType, typename OpType>
-LogicalResult mergeOneTargetZeroParameter(OpType op,
-                                          PatternRewriter& rewriter) {
-  // Check if the successor is the same operation
-  auto nextOp = dyn_cast<OpType>(*op.getOutputQubit(0).user_begin());
-  if (!nextOp) {
-    return failure();
-  }
-
-  // Replace the first operation with the square operation
-  auto newOp =
-      rewriter.replaceOpWithNewOp<SquareOpType>(op, op.getInputQubit(0));
-
-  // Replace the second operation with the result of the square operation
-  rewriter.replaceOp(nextOp, newOp.getResult());
-
-  return success();
-}
+/// Cancel inverse pairs and combine repeated fixed gates during optimization.
+void populateFixedGatePatterns(RewritePatternSet& patterns);
 
 /// Merge two compatible one-target, one-parameter operations.
 ///
@@ -396,8 +282,7 @@ inline LogicalResult tryEliminateDeadGateValue(Value qubit,
               return newValue;
             })
             .Case<IfOp>([&](auto ifOp) {
-              auto* tiedQubit = ifOp.getTiedQubit(cast<OpResult>(qubit));
-              auto newValue = tiedQubit->get();
+              auto newValue = ifOp.getInputForOutput(qubit);
               rewriter.replaceAllUsesWith(ifOp.getLinearResults(),
                                           ifOp.getQubits());
               rewriter.eraseOp(ifOp);

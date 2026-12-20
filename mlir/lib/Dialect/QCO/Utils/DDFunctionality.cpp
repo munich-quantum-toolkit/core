@@ -28,7 +28,6 @@
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
-#include "mqt/Dialect/QCO/Utils/DDAdapter.h"
 #include "mqt/Dialect/QCO/Utils/Matrix.h"
 #include "mqt/Dialect/QTensor/IR/QTensorOps.h"
 
@@ -121,12 +120,17 @@ struct QubitMap {
   LogicalResult remapWires(WireOpInterface wires) {
     for (auto [in, out] :
          llvm::zip_equal(wires.getInputQubits(), wires.getOutputQubits())) {
-      const auto q = lookup(in);
-      if (!q) {
+      const auto it = qubits.find(in);
+      if (it == qubits.end()) {
         return wires.emitError()
                << "qubit SSA value is not mapped for QCO DD construction";
       }
-      bind(out, *q);
+      const auto q = it->second;
+      // A captured value can be used again on the next loop iteration.
+      if (in.getParentBlock() == wires->getBlock()) {
+        qubits.erase(it);
+      }
+      bind(out, q);
     }
     return success();
   }
@@ -382,13 +386,6 @@ resolveDouble(Value value, const ClassicalEnv& classical, Operation* op) {
          << "floating-point SSA value has no concrete QCO DD binding";
 }
 
-namespace {
-struct DecodedStandardGate {
-  DDGate::Builder build;
-  SmallVector<double, 3> parameters;
-};
-} // namespace
-
 template <typename GateOp, size_t NumParams>
 static auto
 buildStandardGateDD(dd::Package& package, ArrayRef<double> parameters,
@@ -399,38 +396,17 @@ buildStandardGateDD(dd::Package& package, ArrayRef<double> parameters,
   }
   std::array<double, NumParams> values{};
   std::copy_n(parameters.begin(), NumParams, values.begin());
-  return makeGateDD(package, getStandardGateMatrix<GateOp>(values), targets,
-                    controls);
+  return package.makeGateDD(getStandardGateMatrix<GateOp>(values).entries(),
+                            targets, controls);
 }
 
-/// `std::nullopt` if @p unitary is not a standard gate; failure if its unitary
-/// parameters are not concrete.
-static FailureOr<std::optional<DecodedStandardGate>>
-decodeStandardGate(UnitaryOpInterface unitary, const ClassicalEnv& classical) {
-  Operation* op = unitary.getOperation();
+static DDGate::Builder standardGateBuilder(Operation* op) {
   TypeSwitch<Operation*, DDGate::Builder> typeSwitch(op);
 #define MQT_GATE(KEY, NAME, GETTER, TARGETS, PARAMS, SUFFIX, CTL_SUFFIX)       \
   typeSwitch.Case<KEY##Op>(                                                    \
       [](auto) { return &buildStandardGateDD<KEY##Op, PARAMS>; });
 #include "mqt/Conversion/GateTable.def"
-  const auto factory = typeSwitch.Default(nullptr);
-  if (factory == nullptr) {
-    return std::optional<DecodedStandardGate>{std::nullopt};
-  }
-
-  DecodedStandardGate gate{.build = factory, .parameters = {}};
-  for (Value param : unitary.getParameters()) {
-    auto concrete = resolveDouble(param, classical, op);
-    if (failed(concrete)) {
-      return failure();
-    }
-    if (!std::isfinite(*concrete)) {
-      return op->emitError()
-             << "gate parameters must be finite for QCO DD simulation";
-    }
-    gate.parameters.push_back(*concrete);
-  }
-  return std::optional{std::move(gate)};
+  return typeSwitch.Default(nullptr);
 }
 
 template <typename StateDD>
@@ -451,7 +427,7 @@ static LogicalResult applyUnitaryMatrix(UnitaryOpInterface unitary,
       return walk.visitor->visit({nullptr, {}, ArrayRef{phase}, {}, {}});
     }
     auto id = dd::Package::makeIdent();
-    id.w = walk.dd->cn.lookupMatrixWeight({phase.real(), phase.imag()});
+    id.w = walk.dd->cn.lookupRoot({phase.real(), phase.imag()});
     state = walk.dd->applyOperation(id, state);
     return success();
   }
@@ -498,7 +474,7 @@ static LogicalResult applyUnitaryMatrix(UnitaryOpInterface unitary,
       return failure();
     }
   } else {
-    auto matrix = makeGateDD(*walk.dd, local, wires);
+    auto matrix = walk.dd->makeGateDD(local.entries(), wires);
     if (!matrix) {
       return op->emitError(llvm::toString(matrix.takeError()));
     }
@@ -513,32 +489,62 @@ llvm::Expected<dd::MatrixDD> DDGate::getDD(dd::Package& package) const {
     return llvm::createStringError("gate controls overlap");
   }
   return build != nullptr ? build(package, parameters, targets, sparse)
-                          : makeGateDD(package, matrix, targets, sparse);
+                          : package.makeGateDD(matrix, targets, sparse);
 }
 
 template <typename StateDD>
-static LogicalResult applyDecodedStandard(UnitaryOpInterface unitary,
-                                          const DecodedStandardGate& gate,
-                                          ArrayRef<dd::Qubit> controlWires,
-                                          WalkState& walk, StateDD& state,
-                                          UnitaryOpInterface inner = {}) {
-  SmallVector<Value> targetVals;
-  if (inner) {
+static LogicalResult applyUnitary(UnitaryOpInterface unitary, WalkState& walk,
+                                  StateDD& state) {
+  auto ctrl = dyn_cast<CtrlOp>(unitary.getOperation());
+  auto base = ctrl
+                  ? mqt::getSoleBodyUnitary<UnitaryOpInterface>(*ctrl.getBody())
+                  : unitary;
+  auto build = base ? standardGateBuilder(base.getOperation()) : nullptr;
+  auto count = ctrl ? ctrl.getControlsIn().size() : 0;
+  if (count != 0 && base && isa<GPhaseOp>(base)) {
+    // The last control becomes the phase target. Idle targets stay untouched.
+    --count;
+    build = &buildStandardGateDD<POp, 1>;
+  }
+  if (build == nullptr) {
+    return applyUnitaryMatrix(unitary, walk, state);
+  }
+  SmallVector<double, 3> parameters;
+  for (Value param : base.getParameters()) {
+    auto concrete = resolveDouble(param, *walk.classical, base.getOperation());
+    if (failed(concrete)) {
+      return failure();
+    }
+    if (!std::isfinite(*concrete)) {
+      return base.emitError(
+          "gate parameters must be finite for QCO DD simulation");
+    }
+    parameters.push_back(*concrete);
+  }
+  SmallVector<Value> operands;
+  if (ctrl) {
+    llvm::append_range(operands, ctrl.getControlsIn());
     // A modifier can have idle targets or use them in a different order.
-    for (Value input : inner.getInputTargets()) {
-      targetVals.push_back(
-          mqt::getValueFromBlockArgument(input, unitary.getInputTargets()));
+    for (Value input : base.getInputTargets()) {
+      operands.push_back(
+          mqt::getValueFromBlockArgument(input, ctrl.getTargetsIn()));
     }
   }
-  auto targets = walk.qubits->lookupRange(
-      inner ? ValueRange(targetVals) : ValueRange(unitary.getInputTargets()),
+  auto wires = walk.qubits->lookupRange(
+      ctrl ? ValueRange(operands) : ValueRange(unitary.getInputTargets()),
       unitary.getOperation());
-  if (failed(targets)) {
+  if (failed(wires)) {
     return failure();
   }
-  DDGate resolved{gate.build, gate.parameters, {}, *targets, controlWires};
+  DDGate gate{
+      build,
+      parameters,
+      {},
+      ArrayRef(*wires).drop_front(count),
+      ArrayRef(*wires).take_front(count),
+  };
   if (walk.visitor != nullptr) {
-    if (failed(walk.visitor->visit(resolved))) {
+    if (failed(walk.visitor->visit(gate))) {
       return failure();
     }
     return walk.qubits->remapWires(unitary);
@@ -547,18 +553,18 @@ static LogicalResult applyDecodedStandard(UnitaryOpInterface unitary,
     if (walk.gates != nullptr &&
         unitary->getBlock() != walk.gates->uncachedBlock) {
       dd::MatrixDD matrix;
-      dd::Controls controls(controlWires.begin(), controlWires.end());
+      dd::Controls controls(gate.controls.begin(), gate.controls.end());
       auto& variants = walk.gates->entries[unitary.getOperation()];
       auto found = llvm::find_if(variants, [&](const GateCache::Entry& entry) {
         return entry.numQubits == walk.qubits->numQubits &&
-               llvm::equal(entry.targets, *targets) &&
+               llvm::equal(entry.targets, gate.targets) &&
                entry.controls == controls &&
-               llvm::equal(entry.parameters, gate.parameters);
+               llvm::equal(entry.parameters, parameters);
       });
       if (found != variants.end()) {
         matrix = found->matrix;
       } else {
-        auto result = gate.build(*walk.dd, gate.parameters, *targets, controls);
+        auto result = gate.build(*walk.dd, parameters, gate.targets, controls);
         if (!result) {
           return unitary.emitError(llvm::toString(result.takeError()));
         }
@@ -568,11 +574,11 @@ static LogicalResult applyDecodedStandard(UnitaryOpInterface unitary,
           walk.dd->incRef(matrix);
           variants.push_back(GateCache::Entry{
               .numQubits = walk.qubits->numQubits,
-              .targets =
-                  SmallVector<dd::Qubit>(targets->begin(), targets->end()),
+              .targets = SmallVector<dd::Qubit>(gate.targets.begin(),
+                                                gate.targets.end()),
               .controls = controls,
-              .parameters = SmallVector<double>(gate.parameters.begin(),
-                                                gate.parameters.end()),
+              .parameters =
+                  SmallVector<double>(parameters.begin(), parameters.end()),
               .matrix = matrix,
           });
         }
@@ -581,7 +587,7 @@ static LogicalResult applyDecodedStandard(UnitaryOpInterface unitary,
       return walk.qubits->remapWires(unitary);
     }
   }
-  auto result = resolved.getDD(*walk.dd);
+  auto result = gate.getDD(*walk.dd);
   if (!result) {
     return unitary.emitError(llvm::toString(result.takeError()));
   }
@@ -2262,40 +2268,11 @@ static LogicalResult applyOp(Operation& op, WalkState& walk, StateDD& state) {
         return bindValuePairs(returnOp->getOperands(), call.getResults(), walk,
                               call);
       })
-      .Case([&](CtrlOp ctrlOp) -> LogicalResult {
-        if (failed(checkDeferredMeasurementUse(ctrlOp, walk))) {
-          return failure();
-        }
-        if (auto inner = mqt::getSoleBodyUnitary<UnitaryOpInterface>(
-                *ctrlOp.getBody())) {
-          auto decoded = decodeStandardGate(inner, *walk.classical);
-          if (failed(decoded)) {
-            return failure();
-          }
-          if (*decoded) {
-            auto controlQubits =
-                walk.qubits->lookupRange(ctrlOp.getControlsIn(), ctrlOp);
-            if (failed(controlQubits)) {
-              return failure();
-            }
-            return applyDecodedStandard(ctrlOp, **decoded, *controlQubits, walk,
-                                        state, inner);
-          }
-        }
-        return applyUnitaryMatrix(ctrlOp, walk, state);
-      })
       .Case([&](UnitaryOpInterface unitary) -> LogicalResult {
         if (failed(checkDeferredMeasurementUse(unitary, walk))) {
           return failure();
         }
-        auto decoded = decodeStandardGate(unitary, *walk.classical);
-        if (failed(decoded)) {
-          return failure();
-        }
-        if (*decoded) {
-          return applyDecodedStandard(unitary, **decoded, {}, walk, state);
-        }
-        return applyUnitaryMatrix(unitary, walk, state);
+        return applyUnitary(unitary, walk, state);
       })
       .Default([&](Operation* unsupported) -> LogicalResult {
         if (isa<ub::PoisonOp>(unsupported) && unsupported->use_empty()) {
@@ -2349,9 +2326,10 @@ prepare(func::FuncOp func, dd::Package* dd,
           applyArgumentBindings(func, argumentBindings, prepared.classical))) {
     return failure();
   }
-  const auto recordOrigin = [visit](Value source, size_t element = 0) {
+  SmallVector<DDWireRoot> roots;
+  const auto recordOrigin = [&](Value source, size_t element = 0) {
     if (visit != nullptr) {
-      visit->roots.push_back({source, element});
+      roots.push_back({source, element});
     }
   };
   const auto widthError = [&] {
@@ -2363,7 +2341,7 @@ prepare(func::FuncOp func, dd::Package* dd,
   QubitMap& qubits = prepared.qubits;
   for (StaticOp staticOp : func.getBody().front().getOps<StaticOp>()) {
     const auto index = visit != nullptr
-                           ? visit->roots.size()
+                           ? roots.size()
                            : static_cast<size_t>(staticOp.getIndex());
     if (index >= maxQubits) {
       if (visit != nullptr) {
@@ -2451,6 +2429,9 @@ prepare(func::FuncOp func, dd::Package* dd,
       }
     }
   }
+  if (visit != nullptr && failed(visit->initialize(roots))) {
+    return failure();
+  }
   if (dd != nullptr && dd->qubits() < qubits.numQubits) {
     if (auto error = dd->resize(qubits.numQubits)) {
       return func.emitError(llvm::toString(std::move(error)));
@@ -2520,10 +2501,6 @@ static FailureOr<dd::MatrixDD> walkUnitary(func::FuncOp func, dd::Package* dd,
   auto prepared =
       prepare(func, dd, bindings, options.maxQubits, bindAllocations, visit);
   if (failed(prepared)) {
-    return failure();
-  }
-  if (visit != nullptr && visit->initialize &&
-      failed(visit->initialize(visit->roots))) {
     return failure();
   }
   SymbolTableCollection symbols;
@@ -2598,22 +2575,6 @@ LogicalResult GateWalk::run(func::FuncOp func,
       this);
 }
 
-FailureOr<std::vector<DDWireRoot>>
-visitDDGates(func::FuncOp func, function_ref<LogicalResult(DDGate)> visit,
-             const DDArgumentBindings& bindings,
-             const DDVisitOptions& options) {
-  GateWalk visitor{visit, options, nullptr, {}};
-  if (failed(visitor.run(func, bindings))) {
-    return failure();
-  }
-  return std::move(visitor.roots);
-}
-
-FailureOr<DDWireLayout> resolveDDWireLayout(func::FuncOp func,
-                                            ArrayRef<DDWireRoot> roots) {
-  return resolveDDWireLayout(func, roots, false);
-}
-
 FailureOr<DDWireLayout> resolveDDWireLayout(func::FuncOp func,
                                             ArrayRef<DDWireRoot> roots,
                                             bool terminalReadout) {
@@ -2636,7 +2597,9 @@ FailureOr<DDWireLayout> resolveDDWireLayout(func::FuncOp func,
           "terminal readout requires Boolean or CBit register results");
     }
   } else if (func.getNumResults() != arguments) {
-    return func.emitError("expected only the quantum arguments as results");
+    return func.emitError(
+        "coherent verification expects only the quantum arguments as results. "
+        "For classical results, select terminal readout");
   }
 
   auto moduleOp = func->getParentOfType<ModuleOp>();

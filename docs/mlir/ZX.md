@@ -89,15 +89,17 @@ ZX uses one worker and reports no numerical distance. Leave the tolerance at its
 default or set it to zero. A custom positive tolerance gives `Unsupported`. Each
 side has its own step and call-depth limits. Each executed block entry and
 non-terminator operation costs one step, including calls and loop iterations.
-The miter and any workspace checks share one rewrite limit.
+The miter, trace, parameter assignments and workspace checks share a limit of
+100,000 units. Each rewrite, residual assignment and parameter coefficient added
+while summing a residual costs one unit. Set `max_zx_rewrites` in Python or
+`VerificationOptions::maxZXRewrites` in C++ to adjust it.
 
-Use `mlir::zx::verify(left, right)` to compare two coherent QCO functions for
-every quantum input and every real assignment of their parameters. Link
-`MLIRZXVerification` and include `mqt/Dialect/ZX/Verification/Verification.h`.
-Both functions must satisfy the [QCO to ZX conversion](Conversions.md#qco-to-zx)
-and have the same number of qubits. Qubits correspond by position. The sets of
-parameter IDs must match, including unused parameters. Their declaration order
-can differ.
+To compare QCO functions in C++, link `MLIRQCOVerification` and include
+`mqt/Dialect/QCO/Utils/Verification.h`. Call
+`mlir::qco::verify(left, right, {.method = mlir::qco::VerificationMethod::ZX})`
+for an exact comparison. The functions must belong to valid modules and have the
+same number of program qubits. Check that the call succeeded before reading the
+verdict.
 
 For example, $H R_Z(\theta) H$ and $R_X(\theta)$ agree exactly. Replacing
 $R_Z(\theta)$ with $P(\theta)$ adds the global phase $e^{i\theta/2}$. The
@@ -112,12 +114,17 @@ uses exact phases, so even a small synthesis error can change the verdict.
 | `Unsupported`                    | Conversion failed, the interfaces differ or an ancilla does not return to zero.                       |
 | `Inconclusive`                   | The proof is incomplete, the rewrite budget ran out or the miter exceeded the scalar or phase bounds. |
 
-The checker joins corresponding outputs to form the **miter** $L^\dagger R$ and
-simplifies it. Straight wires with matching indices give the identity up to the
-remaining scalar. A direct wire between different indices or a Hadamard edge
-between boundaries refutes equivalence. If spiders remain and each touches both
-boundaries, a relative phase or a controlled sign in a local basis also rules
-out a scalar identity.
+When neither circuit uses workspace, the checker first compares the lowered
+graphs in order. Matching graphs with aligned outputs need no rewrites. A
+difference in the scalar phase alone gives `EquivalentUpToGlobalPhase` for a
+coherent comparison. Projected workspace still requires a cleanup proof.
+
+Otherwise, the checker joins corresponding outputs to form the **miter**
+$L^\dagger R$ and simplifies it. Straight wires with matching indices give the
+identity up to the remaining scalar. A direct wire between different indices or
+a Hadamard edge between boundaries refutes equivalence. If spiders remain and
+each touches both boundaries, a relative phase or a controlled sign in a local
+basis also rules out a scalar identity.
 
 For harder graphs, the checker joins matching inputs and outputs of the miter
 and simplifies again. This computes the trace. For isometries on $n$ free
@@ -126,22 +133,23 @@ agree up to global phase. If the graph reduces to a scalar of this magnitude,
 its phase distinguishes the two positive verdicts.
 
 Even when spiders remain, a strict upper bound on the trace magnitude for some
-parameter assignment refutes equivalence. If the symbolic bound is insufficient,
-the checker tries setting all parameters to $\pi$, then $\pi/2$ and finally
-$\pi/4$. These exact values can expose more simplifications in the remaining
-graph. Agreement at all three assignments leaves the result `Inconclusive`. For
-example, $R_X(8\theta)$ agrees with the identity up to phase at every multiple
-of $\pi/4$, yet it flips a qubit at $\theta = \pi/8$.
+parameter assignment refutes equivalence. When the bound is insufficient, the
+checker can sum a [small residual graph](#summing-a-residual-graph) exactly.
+Otherwise, it tries setting all parameters to $\pi$, $\pi/2$ and $\pi/4$. If
+every remaining parameter coefficient is divisible by eight, the first two
+assignments give the same phases. The checker halves the assignments and repeats
+this step while the coefficients share another factor of two. For example,
+$R_X(8\theta)$ agrees with the identity up to phase at every multiple of
+$\pi/4$, yet it flips a qubit at $\theta = \pi/8$. Agreement at all three
+assignments leaves the result `Inconclusive`.
 
-The optional third argument limits successful rewrites across simplification,
-trace closure and all parameter assignments. The default is 100,000.
-
-To inspect the product directly, call `mlir::zx::buildMiter(left, right)` on two
-ZX diagrams. The input counts, output counts and parameter sets must match. The
-returned diagram belongs to the right MLIR context. Both source diagrams remain
-unchanged. Failure produces a diagnostic and a null handle. This operation also
-accepts nonunitary diagrams, for which an identity product alone cannot
-establish equality.
+To inspect the product directly, link `MLIRZXVerification`, include
+`mqt/Dialect/ZX/Verification/Verification.h` and call
+`mlir::zx::buildMiter(left, right)` on two ZX diagrams. The input counts, output
+counts and parameter sets must match. The returned diagram belongs to the right
+MLIR context. Both source diagrams remain unchanged. Failure produces a
+diagnostic and a null handle. This operation also accepts nonunitary diagrams,
+for which an identity product alone cannot establish equality.
 
 ### Clean ancillas
 
@@ -178,10 +186,12 @@ the joint distribution. For example, a Bell pair yields only 00 or 11, whereas
 measuring two independent $|+\rangle$ states gives all four outcomes.
 
 For each program map $A$ and outcome $y$, let $\Pi_y$ select the output rows
-that report $y$. ZX keeps one open wire per selected bit in $A^\dagger \Pi_y A$.
-This represents the entire collection of effects as one vector $E$, without
-enumerating outcomes. The other indices are the row and column on the free
-inputs. Two vectors $E$ and $F$ agree exactly when
+that report $y$. ZX keeps one open wire in $A^\dagger \Pi_y A$ for each selected
+bit that adds a constraint. For example, if both programs copy one measurement
+to several destinations, one wire suffices for all those copies. This represents
+the entire collection of effects as one vector $E$, without enumerating
+outcomes. The other indices are the row and column on the free inputs. Two
+vectors $E$ and $F$ agree exactly when
 
 $$
 \langle E,E\rangle = \langle E,F\rangle = \langle F,F\rangle.
@@ -236,3 +246,26 @@ autocorrelation at every nonzero shift. Flipping all selected bits gives an
 autocorrelation proportional to a product of cosines of the spider phases at
 even internal degree and sines at odd internal degree. Non-Clifford phases admit
 a common assignment where every factor is nonzero, making the bound strict.
+
+### Summing a residual graph
+
+Some controlled gates leave many spiders but very few independent bits. Summing
+a zero-phase spider connected by Hadamard edges gives a factor of two when its
+neighbors have even parity and zero otherwise. A phase of $\pi$ requires odd
+parity instead. The checker applies these constraints to a set of mutually
+nonadjacent spiders and enumerates only the remaining independent choices. For
+example, comparing two doubly controlled phase gates can leave 31 spiders but
+only nine independent bits.
+
+Opposite contributions cancel. If the remaining terms have a common constant
+phase up to sign, factoring it out leaves a Laurent polynomial in the parameter
+phases. Only a single nonzero term can have constant nonzero magnitude. With two
+or more terms, the difference between the largest and smallest exponent vectors
+in lexicographic order contributes a unique nonzero term to the squared
+magnitude. For a single term, the checker compares its magnitude with the trace
+target and includes its sign and the diagram scalar when determining global
+phase.
+
+This step handles closed graphs with at most 64 spiders and 12 independent bits
+after parity elimination. Larger graphs and incompatible constant phases can
+still use the existing refutation checks.

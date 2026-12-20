@@ -13,6 +13,7 @@
 #include "mqt/Dialect/CBit/IR/CBitOps.h"
 #include "mqt/Dialect/MQT/IR/MQTAttributes.h"
 #include "mqt/Dialect/MQT/IR/QubitLayout.h"
+#include "mqt/Dialect/MQT/Utils/Modifiers.h"
 #include "mqt/Dialect/QC/IR/QCDialect.h"
 #include "mqt/Dialect/QC/IR/QCInterfaces.h"
 #include "mqt/Dialect/QC/IR/QCOps.h"
@@ -41,7 +42,6 @@
 #include "mlir/IR/Verifier.h"
 #include "mlir/IR/Visitors.h"
 #include "mlir/Interfaces/FunctionInterfaces.h"
-#include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
 
@@ -202,64 +202,22 @@ verifyEntryPoint(Operation* operation, const NamedAttribute attribute) {
   return verifyQuantumAllocations(moduleOp);
 }
 
-[[nodiscard]] static LogicalResult verifyQCUnitaryBody(func::FuncOp function) {
-  bool valid = true;
-  function.walk([&](Operation* nested) {
-    if (!valid || nested == function.getOperation()) {
-      return;
+template <typename UnitaryInterface, typename QubitType, typename YieldOp>
+[[nodiscard]] static bool hasUnitaryBody(func::FuncOp function) {
+  const auto result = function.getBody().walk([](Operation* op) {
+    if (isa<func::ReturnOp, YieldOp>(op) ||
+        (isa<scf::YieldOp>(op) && isa<scf::ForOp>(op->getParentOp()))) {
+      return WalkResult::advance();
     }
-    if (isa<func::ReturnOp>(nested)) {
-      return;
+    if (auto loop = dyn_cast<scf::ForOp>(op)) {
+      return loop.getStaticTripCount() ? WalkResult::advance()
+                                       : WalkResult::interrupt();
     }
-    if (isa<qc::UnitaryOpInterface, qc::YieldOp>(nested) ||
-        (isa<scf::YieldOp>(nested) && isa<scf::ForOp>(nested->getParentOp()))) {
-      return;
-    }
-    if (auto loop = dyn_cast<scf::ForOp>(nested)) {
-      valid = loop.getStaticTripCount().has_value();
-      return;
-    }
-    valid =
-        nested->getNumRegions() == 0 && isMemoryEffectFree(nested) &&
-        llvm::none_of(nested->getOperandTypes(),
-                      llvm::IsaPred<qc::QubitType>) &&
-        llvm::none_of(nested->getResultTypes(), llvm::IsaPred<qc::QubitType>);
+    return isUnitaryBodyOperation<UnitaryInterface, QubitType>(*op)
+               ? WalkResult::advance()
+               : WalkResult::interrupt();
   });
-  if (!valid) {
-    return function.emitError()
-           << "unitary QC function body contains an unsupported operation";
-  }
-
-  return success();
-}
-
-[[nodiscard]] static LogicalResult verifyQCOUnitaryBody(func::FuncOp function) {
-  bool valid = true;
-  function.walk([&](Operation* nested) {
-    if (!valid || nested == function.getOperation()) {
-      return;
-    }
-    if (isa<func::ReturnOp, qco::UnitaryOpInterface, qco::YieldOp>(nested) ||
-        (isa<scf::YieldOp>(nested) && isa<scf::ForOp>(nested->getParentOp()))) {
-      return;
-    }
-    if (auto loop = dyn_cast<scf::ForOp>(nested)) {
-      valid = loop.getStaticTripCount().has_value();
-      return;
-    }
-    valid =
-        nested->getNumRegions() == 0 && isMemoryEffectFree(nested) &&
-        llvm::none_of(nested->getOperandTypes(),
-                      llvm::IsaPred<qco::QubitType>) &&
-        llvm::none_of(nested->getResultTypes(), llvm::IsaPred<qco::QubitType>);
-  });
-  if (!valid) {
-    return function.emitError()
-           << "unitary QCO function body contains an unsupported operation";
-  }
-
-  DenseMap<Value, Value> origins;
-  return qco::collectWireOrigins(function, origins);
+  return !result.wasInterrupted();
 }
 
 [[nodiscard]] static LogicalResult
@@ -331,8 +289,22 @@ verifyUnitaryFunction(Operation* operation, const NamedAttribute attribute) {
       return failure();
     }
   }
-  return usesQC ? verifyQCUnitaryBody(function)
-                : verifyQCOUnitaryBody(function);
+  const bool valid =
+      usesQC
+          ? hasUnitaryBody<qc::UnitaryOpInterface, qc::QubitType, qc::YieldOp>(
+                function)
+          : hasUnitaryBody<qco::UnitaryOpInterface, qco::QubitType,
+                           qco::YieldOp>(function);
+  if (!valid) {
+    return function.emitError()
+           << "unitary " << (usesQC ? "QC" : "QCO")
+           << " function body contains an unsupported operation";
+  }
+  if (usesQC) {
+    return success();
+  }
+  DenseMap<Value, Value> origins;
+  return qco::collectWireOrigins(function, origins);
 }
 
 [[nodiscard]] static LogicalResult verifyName(Operation* operation,

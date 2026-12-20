@@ -197,6 +197,10 @@ TEST(ClientRuntimeTest, ValidatesDriversAndRetainsSessions) {
   EXPECT_THAT(value(value(second.getDevice("test.example")).getName()),
               testing::HasSubstr("token=second-token"));
 
+  EXPECT_THAT(errorMessage([&] {
+                return Session::openDevice("test.unknown", firstConfig);
+              }),
+              testing::HasSubstr("test.unknown"));
   const auto retained = value(Session::openDevice("test.example", firstConfig));
   EXPECT_THAT(value(retained.getName()),
               testing::HasSubstr("token=first-token"));

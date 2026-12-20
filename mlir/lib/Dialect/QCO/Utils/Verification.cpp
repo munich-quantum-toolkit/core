@@ -20,6 +20,7 @@
 #include "dd/WorkerBudget.hpp"
 #include "mqt/Conversion/QCOToZX/QCOToZX.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
+#include "mqt/Dialect/MQT/IR/QubitLayout.h"
 #include "mqt/Dialect/MQT/Utils/DenseUnitary.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
@@ -121,6 +122,33 @@ static LogicalResult selectOutputs(func::FuncOp func,
     }
   }
   return success();
+}
+
+constexpr size_t MIN_PARALLEL_GATES = 64;
+
+// A straight-line circuit contributes at most one gate per unitary.
+// Calls, control flow and layout permutations can expand during the walk.
+static bool mayRunInParallel(func::FuncOp left, func::FuncOp right) {
+  size_t count = 0;
+  for (auto func : {left, right}) {
+    if (func.isDeclaration() ||
+        func->getParentOfType<ModuleOp>()->hasAttr(mqt::kLayoutAttr)) {
+      return true;
+    }
+    for (auto& op : func.front()) {
+      if (isa<CallOp, func::CallOp>(op)) {
+        return true;
+      }
+      if (isa<UnitaryOpInterface>(op)) {
+        if (++count == MIN_PARALLEL_GATES) {
+          return true;
+        }
+      } else if (op.getNumRegions() != 0) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 namespace {
@@ -294,7 +322,7 @@ struct Comparison {
   }
 
   LogicalResult prepare(Circuit& circuit, func::FuncOp func,
-                        const DDArgumentBindings& bindings) {
+                        const DDArgumentBindings& bindings, func::FuncOp peer) {
     SmallVector<dd::Qubit> logical;
     SmallVector<dd::Qubit> destination;
     auto& package = circuit.package;
@@ -360,7 +388,8 @@ struct Comparison {
       // Resolve gates once on the caller, even for single-threaded MLIR
       // contexts. Only the independent DD calculations run concurrently.
       if (first && useMiter && options.workers > 1 && width >= 7 &&
-          (zero.any() || options.maxSimulationSamples != 0)) {
+          (zero.any() || options.maxSimulationSamples != 0) &&
+          mayRunInParallel(func, peer)) {
         workers = workerBudget().reserve(2, workers);
         if (workers == 2) {
           auto second =
@@ -435,7 +464,7 @@ struct Comparison {
       }
       return success();
     };
-    GateWalk walk{visit, options.limits, initialize, {}};
+    GateWalk walk{visit, options.limits, initialize};
     if (readout) {
       walk.readout = &circuit.outputs;
     }
@@ -560,6 +589,33 @@ static void applyBlock(Circuit& circuit, dd::MatrixDD block, bool compressible,
   circuit.package.garbageCollect();
 }
 
+// A common output unitary preserves distance on every input. An input
+// unitary preserves it only when comparing all columns of the two maps.
+static void cancelCommon(Circuit& a, Circuit& b, bool suffix) {
+  size_t common = 0;
+  const auto next = [&](const Circuit& circuit) {
+    const auto& gates = circuit.gates;
+    return gates[suffix ? gates.size() - common - 1 : common].matrix;
+  };
+  while (common < std::min(a.gates.size(), b.gates.size())) {
+    const auto x = next(a);
+    const auto y = next(b);
+    if (x != y) {
+      break;
+    }
+    a.package.decRef(x);
+    b.package.decRef(y);
+    ++common;
+  }
+  if (common != 0) {
+    for (auto* circuit : {&a, &b}) {
+      auto& gates = circuit->gates;
+      auto* begin = suffix ? gates.end() - common : gates.begin();
+      gates.erase(begin, begin + common);
+    }
+  }
+}
+
 // Work backwards for coherent checks to compare B† A P with P on the
 // input columns P. Terminal readout needs A B† at the output instead.
 static LogicalResult alternate(Circuit& a, Circuit& b, Comparison& comparison) {
@@ -567,6 +623,9 @@ static LogicalResult alternate(Circuit& a, Circuit& b, Comparison& comparison) {
   const auto& stop = comparison.options.limits.stop;
   const bool forward =
       comparison.options.relation == Relation::TerminalProbabilities;
+  if (!forward && comparison.zero.none()) {
+    cancelCommon(a, b, /*suffix=*/false);
+  }
   a.schedule();
   b.schedule();
   const auto left = a.remaining;
@@ -589,7 +648,7 @@ static LogicalResult alternate(Circuit& a, Circuit& b, Comparison& comparison) {
       return failure();
     }
     // Identical blocks cancel around a scalar, preserving its phase.
-    if (!miter.isTerminal() || lhs.p != rhs.p || lhs.w != rhs.w) {
+    if (!miter.isTerminal() || lhs != rhs) {
       const auto adjoint = package.conjugateTranspose(rhs);
       auto next = forward
                       ? package.multiply(package.multiply(lhs, miter), adjoint)
@@ -666,15 +725,22 @@ public:
       }
       children[i] = *child;
       result.norm += std::norm(y[i]) * child->norm;
-      result.coefficient +=
-          std::conj(y[i]) * x[i] * child->coefficient * child->norm;
+      if (a != b) {
+        result.coefficient +=
+            std::conj(y[i]) * x[i] * child->coefficient * child->norm;
+      }
     }
     if (!std::isnormal(result.norm)) {
       return failure();
     }
-    result.coefficient /= result.norm;
-    for (size_t i = 0; i < children.size(); ++i) {
-      result.residual += children[i].squared(x[i], result.coefficient * y[i]);
+    // The incoming weights can differ even when the block is shared.
+    if (a == b) {
+      result.coefficient = 1.L;
+    } else {
+      result.coefficient /= result.norm;
+      for (size_t i = 0; i < children.size(); ++i) {
+        result.residual += children[i].squared(x[i], result.coefficient * y[i]);
+      }
     }
     // A fixed input has only one allowed column. Skipped identity levels
     // are free and already normalized.
@@ -815,9 +881,17 @@ static VerificationResult offBlock(dd::MatrixDD matrix, const Circuit& a,
   return classify(comparison, std::norm(weight(matrix)) * mass.outside);
 }
 
-// Encode a joint outcome by diagonal label wires. Keep a spanning forest
-// of the equalities between the two programs' sources. Each omitted label
-// is determined on both sides and cannot distinguish two more outcomes.
+// Keep a spanning forest of the equalities between the programs' bit
+// sources. Each omitted label is determined by the others on both sides.
+static bool addOutcomeLabel(llvm::IntEqClasses& groups, unsigned lhs,
+                            unsigned rhs) {
+  if (groups.findLeader(lhs) == groups.findLeader(rhs)) {
+    return false;
+  }
+  groups.join(lhs, rhs);
+  return true;
+}
+
 static auto outcomeLabels(const Circuit& a, const Circuit& b) {
   const auto n = static_cast<unsigned>(a.pending.size());
   const auto stride = n + 2;
@@ -830,8 +904,7 @@ static auto outcomeLabels(const Circuit& a, const Circuit& b) {
     }
     const auto lhs = bitSource(x, n);
     const auto rhs = stride + bitSource(y, n);
-    if (groups.findLeader(lhs) != groups.findLeader(rhs)) {
-      groups.join(lhs, rhs);
+    if (addOutcomeLabel(groups, lhs, rhs)) {
       ++degree[lhs];
       ++degree[rhs];
       labels.emplace_back(0, i);
@@ -955,22 +1028,6 @@ static VerificationResult compareEffects(Circuit& a, Circuit& b,
                   std::ldexp(squared, static_cast<int>(size - free) - 1));
 }
 
-static void cancelPrefix(Circuit& a, Circuit& b) {
-  size_t common = 0;
-  for (const auto& [x, y] : llvm::zip(a.gates, b.gates)) {
-    if (x.matrix.p != y.matrix.p || x.matrix.w != y.matrix.w) {
-      break;
-    }
-    a.package.decRef(x.matrix);
-    b.package.decRef(y.matrix);
-    ++common;
-  }
-  if (common != 0) {
-    a.gates.erase(a.gates.begin(), a.gates.begin() + common);
-    b.gates.erase(b.gates.begin(), b.gates.begin() + common);
-  }
-}
-
 static VerificationResult compareReadout(Circuit& a, Circuit& b,
                                          Comparison& comparison,
                                          func::FuncOp func) {
@@ -998,7 +1055,7 @@ static VerificationResult compareReadout(Circuit& a, Circuit& b,
   // A common unitary input prefix conjugates every effect by the same
   // matrix. This preserves Frobenius distance only on the full domain.
   if (unrestricted) {
-    cancelPrefix(a, b);
+    cancelCommon(a, b, /*suffix=*/false);
   }
   SmallVector<std::array<dd::Qubit, 2>> swaps;
   const bool aligned = alignReadout(a, b, swaps);
@@ -1109,10 +1166,9 @@ static VerificationResult simulate(Circuit& a, Circuit& b,
   if (options.maxSimulationSamples == 0) {
     return {Verdict::Inconclusive};
   }
-  // A shared output suffix preserves the distance on every input.
+  cancelCommon(a, b, /*suffix=*/true);
   std::ranges::reverse(a.gates);
   std::ranges::reverse(b.gates);
-  cancelPrefix(a, b);
   a.schedule();
   b.schedule();
   auto used = comparison.zero;
@@ -1231,7 +1287,7 @@ static VerificationResult run(Checker& checker, Method method,
 // Reuse the DD layout for program order, routed outputs and idle wires.
 static std::optional<Verdict> prepareZX(func::FuncOp func,
                                         zx::detail::CircuitWires& wires,
-                                        const DDVisitOptions& limits,
+                                        const VerificationLimits& limits,
                                         bool readout) {
   if (!func.getBody().hasOneBlock()) {
     return Verdict::Unsupported;
@@ -1309,11 +1365,7 @@ verifyZX(func::FuncOp left, func::FuncOp right,
   if (a.inputs.size() != b.inputs.size()) {
     return VerificationResult{Verdict::Unsupported};
   }
-  zx::detail::Lowering visit{
-      .maxSteps = limits.maxSteps,
-      .maxCallDepth = limits.maxCallDepth,
-      .stop = limits.stop,
-  };
+  zx::detail::Lowering visit{.limits = limits};
   if (!options.zeroInputs.empty()) {
     visit.zeroInputs.resize(a.inputs.size());
     if (failed(markZeroInputs(left, options.zeroInputs, visit.zeroInputs))) {
@@ -1359,10 +1411,12 @@ verifyZX(func::FuncOp left, func::FuncOp right,
         failed(selectOutputs(right, rightBits, options))) {
       return failure();
     }
-    mask.workspace = a.hasWorkspace() || b.hasWorkspace();
     mask.fixed = !options.zeroInputs.empty();
     mask.mismatch = !sameLabels(leftBits, rightBits);
     if (!mask.mismatch) {
+      const auto width = static_cast<unsigned>(a.inputs.size());
+      const auto stride = width + 2;
+      llvm::IntEqClasses groups(2 * stride);
       // Every data bit takes both values on unrestricted inputs.
       for (const auto& [l, r] : llvm::zip_equal(leftBits, rightBits)) {
         if (l.constant && r.constant) {
@@ -1370,17 +1424,21 @@ verifyZX(func::FuncOp left, func::FuncOp right,
         } else if (!mask.fixed && (!l.wire || !r.wire)) {
           mask.mismatch = true;
         } else {
-          mask.wires.emplace_back(bitSource(l, a.inputs.size()),
-                                  bitSource(r, b.inputs.size()));
+          const auto x = bitSource(l, width);
+          const auto y = bitSource(r, width);
+          if (addOutcomeLabel(groups, x, stride + y)) {
+            mask.wires.emplace_back(x, y);
+          }
         }
       }
     }
   }
-  auto remaining = zx::DEFAULT_MAX_REWRITES;
+  const bool workspace = a.hasWorkspace() || b.hasWorkspace();
+  auto remaining = options.maxZXRewrites;
   const auto overlap = [&](zx::DiagramOp x, zx::DiagramOp y,
                            const zx::detail::Readout* labels = nullptr) {
-    auto result = zx::detail::verifyOverlap(x, y, a.inputs.size(), remaining,
-                                            labels, limits.stop);
+    auto result = zx::detail::verifyOverlap(x, y, a.inputs.size(), workspace,
+                                            remaining, labels, limits.stop);
     return limits.stop.stop_requested() ? Verdict::Inconclusive : result;
   };
   // Consume a graph without workspace when possible. Only two projected
@@ -1400,8 +1458,7 @@ verifyZX(func::FuncOp left, func::FuncOp right,
   // does not, so check the workspace even on a positive result.
   const bool checkCleanup = verdict == Verdict::NotEquivalent ||
                             (mask.fixed && verdict != Verdict::Unsupported);
-  if (checkCleanup && (a.hasWorkspace() || b.hasWorkspace()) &&
-      !limits.stop.stop_requested()) {
+  if (checkCleanup && workspace && !limits.stop.stop_requested()) {
     for (auto map : {*lhs, saved.get()}) {
       if (!map) {
         break;
@@ -1426,7 +1483,8 @@ FailureOr<VerificationResult> verify(func::FuncOp left, func::FuncOp right,
   if ((options.relation == Relation::Coherent &&
        !options.observedOutputs.empty()) ||
       !left || !right || !std::isfinite(options.tolerance) ||
-      options.tolerance < 0. || options.workers == 0) {
+      options.tolerance < 0. || options.workers == 0 ||
+      options.maxZXRewrites < 0) {
     return failure();
   }
   if (options.limits.stop.stop_requested()) {
@@ -1474,7 +1532,25 @@ FailureOr<VerificationResult> verify(func::FuncOp left, func::FuncOp right,
   }
   if (options.method == Method::Simulation &&
       options.relation == Relation::TerminalProbabilities) {
-    return VerificationResult{Verdict::Unsupported};
+    return VerificationResult{
+        .verdict = Verdict::Unsupported,
+        .diagnostic = "simulation requires coherent verification",
+    };
+  }
+  if (exact) {
+    if (options.limits.stop.stop_requested()) {
+      return VerificationResult{Verdict::Inconclusive};
+    }
+    if (!unbound || (options.tolerance != 0. &&
+                     options.tolerance != VerificationOptions{}.tolerance)) {
+      return VerificationResult{
+          .verdict = Verdict::Unsupported,
+          .diagnostic =
+              "ZX requires unbound inputs and the default or zero tolerance",
+      };
+    }
+    return verifyZX(left, right, options, leftOrigins,
+                    lhs == rhs ? leftOrigins : rightOrigins);
   }
   Comparison comparison{options, {}, {}};
   comparison.workers = workerBudget().reserve(1, 0, options.limits.stop);
@@ -1488,14 +1564,6 @@ FailureOr<VerificationResult> verify(func::FuncOp left, func::FuncOp right,
   if (options.limits.stop.stop_requested()) {
     return VerificationResult{Verdict::Inconclusive};
   }
-  if (exact) {
-    if (!unbound || (options.tolerance != 0. &&
-                     options.tolerance != VerificationOptions{}.tolerance)) {
-      return VerificationResult{Verdict::Unsupported};
-    }
-    return verifyZX(left, right, options, leftOrigins,
-                    lhs == rhs ? leftOrigins : rightOrigins);
-  }
   auto package = dd::Package::create(0, {.exactMatrixWeights = true});
   if (!package) {
     left.emitError(llvm::toString(package.takeError()));
@@ -1504,20 +1572,25 @@ FailureOr<VerificationResult> verify(func::FuncOp left, func::FuncOp right,
   Checker checker{std::move(*package)};
   auto& a = checker.left;
   auto& b = checker.right;
-  if (failed(comparison.prepare(a, left, leftBindings)) ||
-      failed(comparison.prepare(b, right, rightBindings))) {
+  if (failed(comparison.prepare(a, left, leftBindings, right)) ||
+      failed(comparison.prepare(b, right, rightBindings, left))) {
     return comparison.unfinished;
   }
   if (options.relation == Relation::TerminalProbabilities) {
     return compareReadout(a, b, comparison, right);
   }
+  const bool useMiter = !a.pending.empty() && !b.pending.empty() &&
+                        comparison.uncertainty <= NUMERICAL_GUARD / 2.;
+  if (options.method == Method::Alternating ||
+      (options.method == Method::Auto && useMiter)) {
+    cancelCommon(a, b, /*suffix=*/true);
+  }
   if (options.method != Method::Auto) {
     return run(checker, options.method, comparison);
   }
-  const bool useMiter = !a.pending.empty() && !b.pending.empty() &&
-                        comparison.uncertainty <= NUMERICAL_GUARD / 2.;
   // Even a wide circuit may need only a handful of DD operations.
-  if (!useMiter || !comparison.helper || a.gates.size() + b.gates.size() < 64) {
+  if (!useMiter || !comparison.helper ||
+      a.gates.size() + b.gates.size() < MIN_PARALLEL_GATES) {
     comparison.releaseHelper();
     return run(checker, useMiter ? Method::Alternating : Method::Construction,
                comparison);

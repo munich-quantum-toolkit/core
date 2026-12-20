@@ -62,9 +62,9 @@
 #include <optional>
 #include <span>
 #include <string>
-#include <string_view>
 #include <system_error>
 #include <utility>
+#include <variant>
 #include <vector>
 
 using llvm::createStringError;
@@ -198,8 +198,8 @@ struct OperationProperties {
 
 [[nodiscard]] static Expected<OperationCalibration>
 snapshotOperationCalibration(const qdmi::Operation& operation,
-                             const std::vector<qdmi::Site>& sites,
-                             const std::vector<double>& parameters) {
+                             ArrayRef<qdmi::Site> sites,
+                             ArrayRef<double> parameters) {
   auto duration = operation.getDuration(sites, parameters);
   if (!duration) {
     return duration.takeError();
@@ -216,7 +216,7 @@ snapshotOperationProperties(const qdmi::Operation& operation,
                             const OperationApplicability& applicability,
                             ArrayRef<qdmi::Site> deviceSites,
                             SiteIndices& indices, bool includeCalibration,
-                            const std::vector<double>& parameters) {
+                            ArrayRef<double> parameters) {
   OperationProperties result;
   if (includeCalibration) {
     auto defaults = snapshotOperationCalibration(operation, {}, parameters);
@@ -244,16 +244,14 @@ snapshotOperationProperties(const qdmi::Operation& operation,
   }
   bool retainTuples = !applicability.everywhere;
   result.placements.reserve(flattenedSites.size() / arity);
-  std::vector<qdmi::Site> sites;
   SmallVector<CompilerTarget::SiteId, 2> siteIds;
   siteIds.reserve(arity);
   for (size_t offset = 0; offset < flattenedSites.size(); offset += arity) {
     const auto locus = flattenedSites.slice(offset, arity);
     OperationCalibration overrides;
     if (includeCalibration) {
-      sites.assign(locus.begin(), locus.end());
       auto calibration =
-          snapshotOperationCalibration(operation, sites, parameters);
+          snapshotOperationCalibration(operation, locus, parameters);
       if (!calibration) {
         return calibration.takeError();
       }
@@ -581,31 +579,10 @@ Expected<CompilerTarget> compilerTargetFromDevice(const qdmi::Device& device) {
   return snapshotCompilerTarget(device);
 }
 
-Expected<CompilerTarget>
-compilerTargetFromDeviceId(const std::string_view deviceId) {
-  auto device = qdmi::Session::openDevice(deviceId);
-  if (!device) {
-    return device.takeError();
-  }
-  return snapshotCompilerTarget(*device);
-}
-
-Expected<std::vector<std::string>> registeredQDMIDeviceIds() {
-  auto session = qdmi::Session::create();
-  if (!session) {
-    return session.takeError();
-  }
-  return session->getDeviceIds();
-}
-
 static std::mutex qpyMutex;
 static std::pair<QPYExporter, bool (*)()> qpyExporter;
 
-void setQPYExporter(QPYExporter exporter) {
-  setConditionalQPYExporter(exporter, nullptr);
-}
-
-void setConditionalQPYExporter(QPYExporter exporter, bool (*available)()) {
+void setQPYExporter(QPYExporter exporter, bool (*available)()) {
   const std::scoped_lock lock(qpyMutex);
   qpyExporter = {exporter, available};
 }
@@ -1052,8 +1029,9 @@ CompiledProgram::compile(CompilerInput program,
     return createStringError(std::errc::invalid_argument,
                              "Executable programs require a device target");
   }
+  const auto context = std::visit(&Program::context, program);
   return withActionTrace<CompiledProgram>(
-      program, options,
+      *context, options,
       [&](const CompilationOptions& stepOptions) -> Expected<CompiledProgram> {
         auto native = runDefaultPipeline(std::move(program), ProgramFormat::QC,
                                          environment, stepOptions);

@@ -2247,23 +2247,14 @@ struct FuseTwoQubitGatesPass final
     : impl::FuseTwoQubitGatesBase<FuseTwoQubitGatesPass> {
   using Base::Base;
 
-  FuseTwoQubitGatesPass() = default;
-  explicit FuseTwoQubitGatesPass(const CompilerTarget& target)
-      : target_(target) {}
-
 protected:
   void runOnOperation() override {
     ModuleOp moduleOp = getOperation();
-    const auto* target = target_ ? &*target_ : nullptr;
-    if (useTarget) {
-      const auto& environment = getAnalysis<TargetEnvironmentAnalysis>();
-      if (!environment) {
-        moduleOp.emitError()
-            << "expected a valid mqt.target_env: " << environment.error();
-        signalPassFailure();
-        return;
-      }
-      target = &environment.environment().target();
+    const auto* target =
+        useTarget ? getAnalysis<TargetEnvironmentAnalysis>().requireTarget()
+                  : nullptr;
+    if (useTarget && target == nullptr) {
+      return signalPassFailure();
     }
     const std::optional defaultBasis{CompilerTarget::SynthesisBasis{
         .singleQubit = CompilerTarget::SingleQubitBasis::U,
@@ -2285,9 +2276,6 @@ protected:
       signalPassFailure();
     }
   }
-
-private:
-  std::optional<CompilerTarget> target_;
 };
 
 /// Track generated wire sites during fusion. Standalone synthesis interns its
@@ -2703,10 +2691,6 @@ protected:
 };
 
 } // namespace
-
-std::unique_ptr<Pass> createFuseTwoQubitGates(const CompilerTarget& target) {
-  return std::make_unique<FuseTwoQubitGatesPass>(target);
-}
 
 void populateTargetNativeSynthesisPipeline(OpPassManager& pm) {
   pm.addPass(std::make_unique<TargetNativeSynthesisPass>(true));

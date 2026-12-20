@@ -34,6 +34,7 @@
 #include <cstddef>
 #include <stop_token>
 #include <string>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -57,26 +58,24 @@ INSTANTIATE_TEST_SUITE_P(Methods, CoherentVerification,
                                          Method::Alternating));
 
 TEST_P(CoherentVerification, ChecksCompilationAndDetectsReversedOutputs) {
-  auto qc = QCProgram::fromOpenQASMString(R"(
-    OPENQASM 3.0; include "stdgates.inc";
+  auto source = fromQASM(R"(
     qubit[3] q;
     x q[0]; h q[2]; cx q[0], q[1]; cx q[1], q[2]; cx q[2], q[0];
   )");
-  MQT_ASSERT_SUCCESS(qc);
-  auto compiled = qc->copy().intoQCO();
-  ASSERT_TRUE(succeeded(compiled));
-  ASSERT_TRUE(succeeded(compiled->compileForTarget(
+  ASSERT_TRUE(succeeded(source));
+  auto compiled = source->copy();
+  ASSERT_TRUE(succeeded(compiled.compileForTarget(
       TargetEnvironment(makeSparseUCZTarget(false), makePayloadSpecification()),
       {.verify = true})));
-  const auto before = compiled->str();
-  auto result = verify(*qc, *compiled, {.method = GetParam()});
+  const auto before = compiled.str();
+  auto result = verify(*source, compiled, {.method = GetParam()});
   ASSERT_TRUE(succeeded(result));
   // The target provides U and CZ, with no global-phase instruction.
   EXPECT_TRUE(result->verdict == Verdict::Equivalent ||
               result->verdict == Verdict::EquivalentUpToGlobalPhase);
-  EXPECT_EQ(compiled->str(), before);
+  EXPECT_EQ(compiled.str(), before);
 
-  auto moduleOp = compiled->module();
+  auto moduleOp = compiled.module();
   auto layout = mlir::mqt::QubitLayout::fromAttr(
       moduleOp->getAttr(mlir::mqt::kLayoutAttr),
       [&] { return moduleOp.emitError(); });
@@ -87,7 +86,7 @@ TEST_P(CoherentVerification, ChecksCompilationAndDetectsReversedOutputs) {
   std::swap(layout->routing->front(), layout->routing->back());
   moduleOp->setAttr(mlir::mqt::kLayoutAttr,
                     layout->toAttr(moduleOp.getContext()));
-  result = verify(*compiled, *qc, {.method = GetParam()});
+  result = verify(compiled, *source, {.method = GetParam()});
   ASSERT_TRUE(succeeded(result));
   EXPECT_EQ(result->verdict, Verdict::NotEquivalent);
   ASSERT_TRUE(result->distance);
@@ -185,14 +184,14 @@ TEST(CompilerVerification, ChecksSymbolicRotationsInProgramOrder) {
   moduleOp->setAttr(mlir::mqt::kLayoutAttr,
                     layout.toAttr(moduleOp.getContext()));
   auto check = [&](const qco::VerificationOptions& options = {}) {
-    auto result = verify(*source, *placed, options);
-    EXPECT_TRUE(succeeded(result));
-    return succeeded(result) ? result->verdict : Verdict::Inconclusive;
+    return value(verify(*source, *placed, options)).verdict;
   };
   EXPECT_EQ(check(), Verdict::Equivalent);
   EXPECT_EQ(check({.method = Method::Construction}), Verdict::Unsupported);
   EXPECT_EQ(check({.zeroInputs = {0}}), Verdict::Equivalent);
-  EXPECT_TRUE(failed(verify(*source, *placed, {.zeroInputs = {3}})));
+  EXPECT_EQ(
+      errorCode([&] { return verify(*source, *placed, {.zeroInputs = {3}}); }),
+      std::errc::invalid_argument);
   EXPECT_EQ(check({.tolerance = 0.1}), Verdict::Unsupported);
   EXPECT_EQ(check({.limits = {.maxQubits = 2}}), Verdict::Inconclusive);
   EXPECT_EQ(check({.limits = {.maxSteps = 2}}), Verdict::Inconclusive);
@@ -260,9 +259,7 @@ TEST(CompilerVerification, ChecksCleanWorkspaceInLogicalOrder) {
                       layout.toAttr(moduleOp.getContext()));
   }
   const auto check = [](QCOProgram& a, QCOProgram& b) {
-    auto result = verify(a, b);
-    EXPECT_TRUE(succeeded(result));
-    return succeeded(result) ? result->verdict : Verdict::Inconclusive;
+    return value(verify(a, b)).verdict;
   };
   EXPECT_EQ(check(*direct, *clean), Verdict::Equivalent);
   EXPECT_EQ(check(*phase, *direct), Verdict::EquivalentUpToGlobalPhase);
@@ -327,12 +324,21 @@ TEST(CompilerVerification, RejectsAliasedLoopSlots) {
 }
 
 TEST(CompilerVerification, AutomaticChecksPreserveTheInputDomainAndPhase) {
+  auto idle = fromQASM("qubit[8] q;");
+  auto controlled = fromQASM("qubit[8] q; cx q[0], q[7];");
+  ASSERT_TRUE(succeeded(idle));
+  ASSERT_TRUE(succeeded(controlled));
+  auto fixed = verify(*idle, *controlled, {.zeroInputs = {0}});
+  ASSERT_TRUE(succeeded(fixed));
+  EXPECT_EQ(fixed->verdict, Verdict::Equivalent);
+
   const std::string layers = "for int i in [0:3] { h q; }";
   auto a = fromQASM("qubit[8] q; " + layers);
   auto b = fromQASM("qubit[8] q; gphase(0.5); z q[0]; " + layers);
   ASSERT_TRUE(succeeded(a));
   ASSERT_TRUE(succeeded(b));
-  EXPECT_TRUE(failed(verify(*a, *b, {.workers = 0})));
+  EXPECT_EQ(errorCode([&] { return verify(*a, *b, {.workers = 0}); }),
+            std::errc::invalid_argument);
   for (size_t workers : {1U, 2U}) {
     qco::VerificationOptions options{.workers = workers};
     auto result = verify(*a, *b, options);
@@ -518,7 +524,10 @@ TEST(CompilerVerification, FixedInputsStillHaveObservableOutputs) {
   EXPECT_EQ(result->verdict, Verdict::NotEquivalent);
   EXPECT_FALSE(result->distance);
 
-  EXPECT_TRUE(failed(verify(*identity, *flipped, {.zeroInputs = {1, 1}})));
+  EXPECT_EQ(errorCode([&] {
+              return verify(*identity, *flipped, {.zeroInputs = {1, 1}});
+            }),
+            std::errc::invalid_argument);
   result = verify(*identity, *flipped, {.limits = {.maxQubits = 1}});
   ASSERT_TRUE(succeeded(result));
   EXPECT_EQ(result->verdict, Verdict::Inconclusive);
@@ -530,17 +539,13 @@ TEST(CompilerVerification, FixedInputsStillHaveObservableOutputs) {
 }
 
 TEST(CompilerVerification, AlternatingProjectsAtTheInput) {
-  auto left = QCProgram::fromOpenQASMString(R"(
-    OPENQASM 3.0; include "stdgates.inc";
-    qubit[2] q; x q[0];
-  )");
-  auto right = QCProgram::fromOpenQASMString(R"(
-    OPENQASM 3.0; include "stdgates.inc";
+  auto left = fromQASM("qubit[2] q; x q[0];");
+  auto right = fromQASM(R"(
     qubit[2] q;
     ry(1.979e-10) q[1]; cx q[0], q[1]; ry(4e-13) q[1]; x q[0];
   )");
-  MQT_ASSERT_SUCCESS(left);
-  MQT_ASSERT_SUCCESS(right);
+  ASSERT_TRUE(succeeded(left));
+  ASSERT_TRUE(succeeded(right));
   // The control is off at the input, on at the output. The two rotations
   // give distance 2 sin(1.983e-10 / 4), just inside the uncertainty band.
   // Dropping the small one without charging it would report equivalence.
@@ -560,6 +565,17 @@ TEST(CompilerVerification, AlternatingProjectsAtTheInput) {
   EXPECT_EQ(result->verdict, Verdict::NotEquivalent);
   ASSERT_TRUE(result->distance);
   EXPECT_NEAR(*result->distance, 1., 1e-12);
+
+  // The shared H turns |0> into |+>, where the extra Z is observable.
+  auto a = fromQASM("qubit[4] q; h q[0]; cx q[1], q[0];");
+  auto b = fromQASM("qubit[4] q; h q[0]; z q[0]; cx q[1], q[0];");
+  ASSERT_TRUE(succeeded(a));
+  ASSERT_TRUE(succeeded(b));
+  auto fixed = verify(*a, *b, {.zeroInputs = {0}});
+  ASSERT_TRUE(succeeded(fixed));
+  EXPECT_EQ(fixed->verdict, Verdict::NotEquivalent);
+  ASSERT_TRUE(fixed->distance);
+  EXPECT_NEAR(*fixed->distance, std::sqrt(2.), 1e-12);
 }
 
 TEST(CompilerVerification, AccountsForUnitarityOfResolvedPowers) {
@@ -612,12 +628,9 @@ TEST(CompilerVerification, ChecksSymbolicReadoutByDestination) {
       return Verdict::Inconclusive;
     }
     options.relation = READOUT;
-    auto result = verify(*source, *other, options);
-    if (failed(result)) {
-      return Verdict::Inconclusive;
-    }
-    EXPECT_FALSE(result->distance);
-    return result->verdict;
+    auto result = value(verify(*source, *other, options));
+    EXPECT_FALSE(result.distance);
+    return result.verdict;
   };
   // Starting with control |0> and target |+>, the CNOT correlates
   // two uniform bits without changing their individual distributions.
@@ -657,15 +670,17 @@ TEST(CompilerVerification, ChecksAlignedReadoutUpToGlobalPhase) {
 
 TEST(CompilerVerification, ChecksSymbolicReadoutOnFixedInputs) {
   const std::string gates =
-      "input float[64] a; qubit q; bit c; h q; p(a) q; h q; ";
-  auto source = fromQASM(gates + "c = measure q;");
+      "input float[64] a; qubit q; bit[2] c; h q; p(a) q; h q; ";
+  const std::string copied = "c[0] = measure q; c[1] = c[0];";
+  auto source = fromQASM(gates + copied);
   ASSERT_TRUE(succeeded(source));
   // A final phase preserves Pr(0) = cos²(a/2). X changes it to sin²(a/2).
-  for (const auto& [gate, expected] : {
-           std::pair{"p(a) q;", Verdict::Equivalent},
-           std::pair{"x q;", Verdict::NotEquivalent},
+  for (const auto& [tail, expected] : {
+           std::pair{"p(a) q; " + copied, Verdict::Equivalent},
+           std::pair{"x q; " + copied, Verdict::NotEquivalent},
+           std::pair{std::string{"c[0] = measure q;"}, Verdict::NotEquivalent},
        }) {
-    auto other = fromQASM(gates + gate + " c = measure q;");
+    auto other = fromQASM(gates + tail);
     ASSERT_TRUE(succeeded(other));
     auto result =
         verify(*source, *other, {.zeroInputs = {0}, .relation = READOUT});
@@ -781,7 +796,8 @@ TEST(CompilerVerification, ChecksRoutedReadoutByDestination) {
   ASSERT_TRUE(succeeded(result));
   EXPECT_EQ(result->verdict, Verdict::Equivalent);
   options.observedOutputs.emplace_back(0, 1);
-  EXPECT_TRUE(failed(verify(*original, *swapped, options)));
+  EXPECT_EQ(errorCode([&] { return verify(*original, *swapped, options); }),
+            std::errc::invalid_argument);
 }
 
 TEST(CompilerVerification, DistinguishesCorrelationsWithUniformMarginals) {

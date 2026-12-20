@@ -10,7 +10,20 @@
 
 #pragma once
 
+#include <cstddef>
+#include <stop_token>
+
 namespace mlir::qco {
+
+/// Each block entry and non-terminator operation costs one step.
+///
+/// The entry function counts as one call. These limits do not bound memory.
+struct VerificationLimits {
+  size_t maxSteps = 1'000'000;
+  size_t maxCallDepth = 64;
+  size_t maxQubits = 256;
+  std::stop_token stop{};
+};
 
 /// Outcome of a circuit equivalence check.
 ///

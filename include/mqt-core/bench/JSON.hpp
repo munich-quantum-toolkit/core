@@ -65,17 +65,6 @@ parseInstanceSpecificationJSON(
     std::string_view json,
     std::string_view source = "<instance-specification>");
 
-/// Return the benchmark ID from an instance specification.
-[[nodiscard]] MQT_CORE_BENCH_EXPORT llvm::Expected<std::string>
-benchmarkIdFromInstanceSpecificationJSON(
-    std::string_view json,
-    std::string_view source = "<instance-specification>");
-
-/// Return the benchmark ID from a manifest envelope.
-[[nodiscard]] MQT_CORE_BENCH_EXPORT llvm::Expected<std::string>
-benchmarkIdFromManifestJSON(std::string_view json,
-                            std::string_view source = "<manifest>");
-
 /// Return the fixed benchmark registry as canonical JSON.
 [[nodiscard]] MQT_CORE_BENCH_EXPORT std::string listBenchmarksJSON();
 

@@ -16,18 +16,36 @@
 #include "llvm/Support/Error.h"
 #include "llvm/Support/raw_ostream.h"
 
+#include <cstdint>
+#include <optional>
 #include <string>
 #include <system_error>
+#include <thread>
 #include <utility>
 
 namespace mlir {
-// Capture diagnostics only while a native entry point owns the context.
 class CompilerDiagnostics {
 public:
-  explicit CompilerDiagnostics(MLIRContext* context)
-      : handler(context, [this](Diagnostic& diagnostic) {
-          if (diagnostic.getSeverity() != DiagnosticSeverity::Error) {
+  enum class Capture : uint8_t { Errors, All, Summary };
+
+  explicit CompilerDiagnostics(MLIRContext* context,
+                               MLIRContext* other = nullptr,
+                               Capture capture = Capture::Errors) {
+    // Program verification borrows both contexts and walks on the caller.
+    const auto collect =
+        [this, other, capture,
+         caller = std::this_thread::get_id()](Diagnostic& diagnostic) {
+          if ((capture != Capture::All &&
+               diagnostic.getSeverity() != DiagnosticSeverity::Error) ||
+              (other != nullptr && std::this_thread::get_id() != caller)) {
             return failure();
+          }
+          if (capture == Capture::Summary) {
+            // An operation note may contain the entire program.
+            if (message.empty()) {
+              message = diagnostic.str();
+            }
+            return success();
           }
           if (!message.empty()) {
             message.push_back('\n');
@@ -39,7 +57,14 @@ public:
             print(stream, note);
           }
           return success();
-        }) {}
+        };
+    handler.emplace(context, collect);
+    if (other != nullptr && other != context) {
+      second.emplace(other, collect);
+    }
+  }
+
+  [[nodiscard]] std::string takeMessage() { return std::move(message); }
 
   [[nodiscard]] llvm::Error
   takeError(std::error_code code = llvm::inconvertibleErrorCode()) {
@@ -58,6 +83,7 @@ private:
   }
 
   std::string message;
-  ScopedDiagnosticHandler handler;
+  std::optional<ScopedDiagnosticHandler> handler;
+  std::optional<ScopedDiagnosticHandler> second;
 };
 } // namespace mlir

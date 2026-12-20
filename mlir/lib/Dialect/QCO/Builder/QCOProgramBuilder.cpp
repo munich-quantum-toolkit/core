@@ -10,10 +10,8 @@
 
 #include "mqt/Dialect/QCO/Builder/QCOProgramBuilder.h"
 
-#include "mqt/Dialect/CBit/IR/CBitAttributes.h"
-#include "mqt/Dialect/CBit/IR/CBitDialect.h"
-#include "mqt/Dialect/CBit/IR/CBitOps.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
+#include "mqt/Dialect/MQT/IR/ProgramBuilder.h"
 #include "mqt/Dialect/MQT/Utils/Parameters.h"
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
@@ -23,38 +21,35 @@
 #include "mqt/Dialect/QTensor/IR/QTensorDialect.h"
 #include "mqt/Dialect/QTensor/IR/QTensorOps.h"
 
-#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/Utils/StaticValueUtils.h"
 #include "mlir/IR/Block.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinOps.h"
-#include "mlir/IR/Location.h"
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/IR/OwningOpRef.h"
 #include "mlir/IR/Region.h"
-#include "mlir/IR/SymbolTable.h"
 #include "mlir/IR/Value.h"
 #include "mlir/IR/ValueRange.h"
 #include "mlir/Support/LLVM.h"
 
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/Twine.h"
 #include "llvm/ADT/TypeSwitch.h"
 #include "llvm/Support/Debug.h"
 #include "llvm/Support/ErrorHandling.h"
-#include "llvm/Support/FormatVariadic.h"
 #include "llvm/Support/raw_ostream.h"
 
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
-#include <string>
 #include <tuple>
 #include <utility>
 #include <variant>
@@ -63,28 +58,8 @@ using namespace mlir::mqt;
 
 namespace mlir::qco {
 QCOProgramBuilder::QCOProgramBuilder(MLIRContext* context)
-    : ImplicitLocOpBuilder(
-          FileLineColLoc::get(context, "<qco-program-builder>", 1, 1), context),
-      moduleOp_(ModuleOp::create(*this)) {
-  getContext()
-      ->loadDialect<cbit::CBitDialect, mqt::MQTDialect, QCODialect,
-                    qtensor::QTensorDialect>();
-}
-
-void QCOProgramBuilder::initialize() {
-  checkFinalized();
-  // Set insertion point to the module body
-  setInsertionPointToStart(moduleOp_->getBody());
-
-  // Create main function as entry point
-  auto funcType = getFunctionType({}, {});
-  auto mainFunc = func::FuncOp::create(*this, "main", funcType);
-
-  mqt::setEntryPoint(mainFunc);
-
-  // Create entry block and set insertion point
-  auto& entryBlock = mainFunc.getBody().emplaceBlock();
-  setInsertionPointToStart(&entryBlock);
+    : ProgramBuilder(context, "<qco-program-builder>") {
+  context->loadDialect<QCODialect, qtensor::QTensorDialect>();
 }
 
 static bool isQubitTensor(Type type) {
@@ -95,17 +70,6 @@ static bool isQubitTensor(Type type) {
 func::FuncOp QCOProgramBuilder::createFunction(
     const StringRef name, const TypeRange argumentTypes,
     const function_ref<SmallVector<Value>(ValueRange)> body) {
-  checkFinalized();
-  auto moduleOp = *moduleOp_;
-  auto mainFunc = mqt::getEntryPoint(moduleOp);
-  if (!mainFunc) {
-    llvm::reportFatalUsageError(
-        "QCOProgramBuilder must be initialized before creating a function");
-  }
-  if (SymbolTable::lookupSymbolIn(moduleOp, name) != nullptr) {
-    llvm::reportFatalUsageError("Function name is already defined");
-  }
-
   const InsertionGuard insertionGuard(*this);
   auto savedQubits = std::move(validQubits);
   auto savedTensors = std::move(validTensors);
@@ -118,17 +82,13 @@ func::FuncOp QCOProgramBuilder::createFunction(
   validQubits.clear();
   validTensors.clear();
 
-  setInsertionPoint(mainFunc);
-  auto function = func::FuncOp::create(
-      *this, name, getFunctionType(argumentTypes, TypeRange{}));
-  function.setPrivate();
-  auto* block = function.addEntryBlock();
-  setInsertionPointToStart(block);
+  auto function = beginFunction(name, argumentTypes);
+  auto* block = getInsertionBlock();
   for (auto argument : block->getArguments()) {
     if (isa<QubitType>(argument.getType())) {
-      validQubits.insert(argument);
+      validQubits.try_emplace(argument);
     } else if (isQubitTensor(argument.getType())) {
-      validTensors.insert(Tensor{argument, tensorCounter++});
+      validTensors.try_emplace(argument, tensorCounter++);
     }
   }
 
@@ -193,12 +153,7 @@ func::FuncOp QCOProgramBuilder::createUnitaryFunction(
 
 SmallVector<Value> QCOProgramBuilder::call(func::FuncOp callee,
                                            ValueRange operands) {
-  checkFinalized();
-  if (callee->getParentOp() != moduleOp_->getOperation() ||
-      callee.getArgumentTypes() != operands.getTypes()) {
-    llvm::reportFatalUsageError(
-        "Call operands must match a function in the current module");
-  }
+  checkCall(callee, operands);
   auto quantumArguments = getQuantumArgumentIndices(operands.getTypes());
   auto updatedOperands = prepareInitArgs(operands);
 
@@ -224,28 +179,13 @@ SmallVector<Value> QCOProgramBuilder::call(func::FuncOp callee,
           updatedOperands[quantumArguments[index - firstQuantumResult]],
           result);
     } else if (isa<QubitType>(result.getType())) {
-      validQubits.insert(result);
+      validQubits.try_emplace(result);
     } else if (isQubitTensor(result.getType())) {
       llvm::reportFatalUsageError(
           "Calls cannot transfer ownership of quantum registers");
     }
   }
   return results;
-}
-
-Value QCOProgramBuilder::intConstant(const int64_t value) {
-  checkFinalized();
-  return arith::ConstantOp::create(*this, getI64IntegerAttr(value)).getResult();
-}
-
-Value QCOProgramBuilder::floatConstant(const double value) {
-  checkFinalized();
-  return arith::ConstantOp::create(*this, getF64FloatAttr(value)).getResult();
-}
-
-Value QCOProgramBuilder::boolConstant(const bool value) {
-  checkFinalized();
-  return arith::ConstantOp::create(*this, getBoolAttr(value)).getResult();
 }
 
 Value& QCOProgramBuilder::QubitRegister::operator[](const size_t index) {
@@ -255,7 +195,7 @@ Value& QCOProgramBuilder::QubitRegister::operator[](const size_t index) {
   return qubits[index];
 }
 
-QCOProgramBuilder::Qubit QCOProgramBuilder::allocQubit() {
+Value QCOProgramBuilder::allocQubit() {
   checkFinalized();
   ensureAllocationMode(AllocationMode::Dynamic);
 
@@ -263,12 +203,12 @@ QCOProgramBuilder::Qubit QCOProgramBuilder::allocQubit() {
   auto qubit = allocOp.getResult();
 
   // Track the allocated qubit as valid
-  validQubits.insert(qubit);
+  validQubits.try_emplace(qubit);
 
   return qubit;
 }
 
-QCOProgramBuilder::Qubit QCOProgramBuilder::staticQubit(const uint64_t index) {
+Value QCOProgramBuilder::staticQubit(const uint64_t index) {
   checkFinalized();
   ensureAllocationMode(AllocationMode::Static);
 
@@ -276,7 +216,7 @@ QCOProgramBuilder::Qubit QCOProgramBuilder::staticQubit(const uint64_t index) {
   auto qubit = staticOp.getQubit();
 
   // Track the static qubit as valid
-  validQubits.insert(qubit);
+  validQubits.try_emplace(qubit);
 
   return qubit;
 }
@@ -308,42 +248,6 @@ QCOProgramBuilder::allocQubitRegister(const int64_t size,
   return {.value = qtensor, .qubits = std::move(qubits)};
 }
 
-Value QCOProgramBuilder::allocClassicalBitRegister(
-    const int64_t size, const StringRef name,
-    const cbit::Initialization initialization) {
-  checkFinalized();
-
-  if (size <= 0) {
-    llvm::reportFatalUsageError("Size must be positive");
-  }
-
-  const auto type = cbit::RegisterType::get(getContext(), size);
-  auto alloc = cbit::AllocOp::create(*this, type, initialization);
-  if (!name.empty()) {
-    getContext()
-        ->getLoadedDialect<mqt::MQTDialect>()
-        ->getRegisterNameAttrHelper()
-        .setAttr(alloc, getStringAttr(name));
-  }
-  return alloc.getResult();
-}
-
-Value QCOProgramBuilder::loadClassicalBit(
-    Value reg, const std::variant<int64_t, Value>& index) {
-  checkFinalized();
-  cbit::validateStaticRegisterIndex(reg, index);
-  auto indexValue = variantToValue(*this, getLoc(), index);
-  return cbit::LoadOp::create(*this, getI1Type(), reg, indexValue).getResult();
-}
-
-void QCOProgramBuilder::storeClassicalBit(
-    Value value, Value reg, const std::variant<int64_t, Value>& index) {
-  checkFinalized();
-  cbit::validateStaticRegisterIndex(reg, index);
-  auto indexValue = variantToValue(*this, getLoc(), index);
-  cbit::StoreOp::create(*this, value, reg, indexValue);
-}
-
 //===----------------------------------------------------------------------===//
 // Linear Ownership Tracking Helpers
 //===----------------------------------------------------------------------===//
@@ -365,18 +269,11 @@ void QCOProgramBuilder::validateQubitValue(Value qubit, bool checkScope) const {
 
 void QCOProgramBuilder::updateQubitTracking(Value inputQubit, Value outputQubit,
                                             bool checkScope) {
-  // Validate the input qubit
   validateQubitValue(inputQubit, checkScope);
-
   auto it = validQubits.find(inputQubit);
-  auto trackedQubit = *it;
-
-  // Remove the input (consumed) value from tracking
+  const auto slot = it->second;
   validQubits.erase(it);
-
-  // Add the output (new) value to tracking
-  validQubits.insert(
-      Qubit{outputQubit, trackedQubit.regId, trackedQubit.regIndex});
+  validQubits.try_emplace(outputQubit, slot);
 }
 
 void QCOProgramBuilder::validateTensorValue(Value tensor,
@@ -406,17 +303,11 @@ void QCOProgramBuilder::validateTensorValue(Value tensor,
 void QCOProgramBuilder::updateTensorTracking(Value inputTensor,
                                              Value outputTensor,
                                              bool checkScope) {
-  // Validate the input tensor
   validateTensorValue(inputTensor, checkScope);
-
   auto it = validTensors.find(inputTensor);
-  auto trackedTensor = *it;
-
-  // Remove the input (consumed) value from tracking
+  const auto regId = it->second;
   validTensors.erase(it);
-
-  // Add the output (new) value to tracking
-  validTensors.insert(Tensor{outputTensor, trackedTensor.regId});
+  validTensors.try_emplace(outputTensor, regId);
 }
 
 /// Live values dominate the insertion point, so their blocks are nested.
@@ -442,15 +333,14 @@ static bool isDefinedBefore(Value lhs, Value rhs) {
 }
 
 Value QCOProgramBuilder::insertExtractedQubits(Value tensor,
-                                               MutableArrayRef<Qubit> qubits) {
+                                               MutableArrayRef<Value> qubits) {
   validateTensorValue(tensor);
   auto inputTensor = tensor;
-  llvm::sort(qubits, [](const Qubit& lhs, const Qubit& rhs) {
-    return isDefinedBefore(lhs, rhs);
-  });
+  llvm::sort(qubits, isDefinedBefore);
   for (const auto& qubit : qubits) {
     validateQubitValue(qubit);
-    tensor = qtensor::InsertOp::create(*this, qubit, tensor, qubit.regIndex)
+    tensor = qtensor::InsertOp::create(*this, qubit, tensor,
+                                       validQubits.at(qubit).index)
                  .getResult();
     validQubits.erase(qubit);
   }
@@ -461,14 +351,13 @@ Value QCOProgramBuilder::insertExtractedQubits(Value tensor,
 }
 
 SmallVector<Value> QCOProgramBuilder::prepareInitArgs(ValueRange initArgs) {
-  DenseMap<int64_t, SmallVector<Qubit>> qubitsByRegister;
+  DenseMap<int64_t, SmallVector<Value>> qubitsByRegister;
   for (auto initArg : initArgs) {
     if (isa<QubitType>(initArg.getType())) {
       validateQubitValue(initArg);
     } else if (isQubitTensor(initArg.getType())) {
       validateTensorValue(initArg);
-      if (!qubitsByRegister.try_emplace(validTensors.find(initArg)->regId)
-               .second) {
+      if (!qubitsByRegister.try_emplace(validTensors.at(initArg)).second) {
         llvm::reportFatalUsageError(
             "Quantum operands must denote distinct registers");
       }
@@ -481,8 +370,8 @@ SmallVector<Value> QCOProgramBuilder::prepareInitArgs(ValueRange initArgs) {
         initQubits.insert(initArg);
       }
     }
-    for (const auto& qubit : validQubits) {
-      auto it = qubitsByRegister.find(qubit.regId);
+    for (const auto& [qubit, slot] : validQubits) {
+      auto it = qubitsByRegister.find(slot.regId);
       if (it != qubitsByRegister.end()) {
         if (initQubits.contains(qubit)) {
           llvm::reportFatalUsageError(
@@ -502,7 +391,7 @@ SmallVector<Value> QCOProgramBuilder::prepareInitArgs(ValueRange initArgs) {
     }
     validateTensorValue(initArg);
     updatedArgs.push_back(insertExtractedQubits(
-        initArg, qubitsByRegister[validTensors.find(initArg)->regId]));
+        initArg, qubitsByRegister.at(validTensors.at(initArg))));
   }
   return updatedArgs;
 }
@@ -572,8 +461,7 @@ Value QCOProgramBuilder::qtensorAlloc(
   auto allocOp = qtensor::AllocOp::create(*this, sizeValue);
 
   auto result = allocOp.getResult();
-  const auto regId = tensorCounter++;
-  validTensors.insert(Tensor{result, regId});
+  validTensors.try_emplace(result, tensorCounter++);
 
   return result;
 }
@@ -586,8 +474,8 @@ QCOProgramBuilder::qtensorSplit(Value tensor,
   auto split = qtensor::SplitOp::create(*this, tensor,
                                         variantToValue(*this, getLoc(), index));
   validTensors.erase(tensor);
-  validTensors.insert(Tensor{split.getLeft(), tensorCounter++});
-  validTensors.insert(Tensor{split.getRight(), tensorCounter++});
+  validTensors.try_emplace(split.getLeft(), tensorCounter++);
+  validTensors.try_emplace(split.getRight(), tensorCounter++);
   return {split.getLeft(), split.getRight()};
 }
 
@@ -597,7 +485,7 @@ Value QCOProgramBuilder::qtensorJoin(Value left, Value right) {
   auto join = qtensor::JoinOp::create(*this, inputs[0], inputs[1]);
   validTensors.erase(inputs[0]);
   validTensors.erase(inputs[1]);
-  validTensors.insert(Tensor{join.getResult(), tensorCounter++});
+  validTensors.try_emplace(join.getResult(), tensorCounter++);
   return join.getResult();
 }
 
@@ -618,8 +506,7 @@ Value QCOProgramBuilder::qtensorFromElements(ValueRange elements) {
 
   auto fromElementsOp = qtensor::FromElementsOp::create(*this, elements);
   auto result = fromElementsOp.getResult();
-  const auto regId = tensorCounter++;
-  validTensors.insert(Tensor{result, regId});
+  validTensors.try_emplace(result, tensorCounter++);
   return result;
 }
 
@@ -634,9 +521,9 @@ QCOProgramBuilder::qtensorExtract(Value tensor,
   auto outTensor = extractOp.getOutTensor();
 
   validateTensorValue(tensor);
-  const auto regId = validTensors.find(tensor)->regId;
+  const auto regId = validTensors.at(tensor);
 
-  validQubits.insert(Qubit{qubit, regId, indexValue});
+  validQubits.try_emplace(qubit, RegisterSlot{regId, indexValue});
   updateTensorTracking(tensor, outTensor);
 
   return {outTensor, qubit};
@@ -649,12 +536,12 @@ Value QCOProgramBuilder::qtensorInsert(
   validateQubitValue(scalar);
   validateTensorValue(tensor);
   auto indexValue = variantToValue(*this, getLoc(), index);
-  const auto& qubit = *validQubits.find(scalar);
-  if (qubit.regId != validTensors.find(tensor)->regId || !qubit.regIndex) {
+  const auto& slot = validQubits.at(scalar);
+  if (slot.regId != validTensors.at(tensor) || !slot.index) {
     llvm::reportFatalUsageError(
         "Inserted qubit must belong to the destination register");
   }
-  auto originalIndex = getConstantIntValue(qubit.regIndex);
+  auto originalIndex = getConstantIntValue(slot.index);
   auto indexConstant = getConstantIntValue(indexValue);
   if (originalIndex && indexConstant && originalIndex != indexConstant) {
     llvm::reportFatalUsageError(
@@ -726,43 +613,29 @@ Value QCOProgramBuilder::reset(Value qubit) {
 // Unitary Operations
 //===----------------------------------------------------------------------===//
 
-// ZeroTargetOneParameter
+void QCOProgramBuilder::gphase(const mqt::FloatParameter& theta) {
+  checkFinalized();
+  GPhaseOp::create(*this, theta);
+}
 
-#define DEFINE_ZERO_TARGET_ONE_PARAMETER(OP_CLASS, OP_NAME, PARAM)             \
-  void QCOProgramBuilder::OP_NAME(const mqt::FloatParameter&(PARAM)) {         \
-    checkFinalized();                                                          \
-    OP_CLASS::create(*this, PARAM);                                            \
-  }                                                                            \
-  Value QCOProgramBuilder::c##OP_NAME(const mqt::FloatParameter&(PARAM),       \
-                                      Value control) {                         \
-    checkFinalized();                                                          \
-    auto param = variantToValue(*this, getLoc(), PARAM);                       \
-    auto controlsOut =                                                         \
-        ctrl(control, {}, [&](ValueRange /*targets*/) -> SmallVector<Value> {  \
-          OP_NAME(param);                                                      \
-          return {};                                                           \
-        }).first;                                                              \
-    return controlsOut[0];                                                     \
-  }                                                                            \
-  ValueRange QCOProgramBuilder::mc##OP_NAME(const mqt::FloatParameter&(PARAM), \
-                                            ValueRange controls) {             \
-    checkFinalized();                                                          \
-    auto param = variantToValue(*this, getLoc(), PARAM);                       \
-    auto controlsOut =                                                         \
-        ctrl(controls, {}, [&](ValueRange /*targets*/) -> SmallVector<Value> { \
-          OP_NAME(param);                                                      \
-          return {};                                                           \
-        }).first;                                                              \
-    return controlsOut;                                                        \
-  }
+Value QCOProgramBuilder::cgphase(const mqt::FloatParameter& theta,
+                                 Value control) {
+  return mcgphase(theta, control).front();
+}
 
-DEFINE_ZERO_TARGET_ONE_PARAMETER(GPhaseOp, gphase, theta)
+ValueRange QCOProgramBuilder::mcgphase(const mqt::FloatParameter& theta,
+                                       ValueRange controls) {
+  checkFinalized();
+  auto param = variantToValue(*this, getLoc(), theta);
+  return ctrl(controls, {},
+              [&](ValueRange /*targets*/) -> SmallVector<Value> {
+                gphase(param);
+                return {};
+              })
+      .first;
+}
 
-#undef DEFINE_ZERO_TARGET_ONE_PARAMETER
-
-// OneTargetZeroParameter
-
-#define DEFINE_ONE_TARGET_ZERO_PARAMETER(OP_CLASS, OP_NAME)                    \
+#define MQT_GATE_1_0(OP_CLASS, OP_NAME)                                        \
   Value QCOProgramBuilder::OP_NAME(Value qubit) {                              \
     checkFinalized();                                                          \
     auto op = OP_CLASS::create(*this, qubit);                                  \
@@ -772,36 +645,16 @@ DEFINE_ZERO_TARGET_ONE_PARAMETER(GPhaseOp, gphase, theta)
   }                                                                            \
   std::pair<Value, Value> QCOProgramBuilder::c##OP_NAME(Value control,         \
                                                         Value target) {        \
-    checkFinalized();                                                          \
-    auto [controlsOut, targetsOut] =                                           \
-        ctrl(control, target, [&](Value target) { return OP_NAME(target); });  \
-    return {controlsOut, targetsOut};                                          \
+    auto [controlsOut, targetsOut] = mc##OP_NAME(control, target);             \
+    return {controlsOut.front(), targetsOut};                                  \
   }                                                                            \
   std::pair<ValueRange, Value> QCOProgramBuilder::mc##OP_NAME(                 \
       ValueRange controls, Value target) {                                     \
-    checkFinalized();                                                          \
-    auto [controlsOut, targetsOut] =                                           \
-        ctrl(controls, target, [&](Value target) { return OP_NAME(target); }); \
-    return {controlsOut, targetsOut};                                          \
+    return ctrl(controls, target,                                              \
+                [&](Value target) { return OP_NAME(target); });                \
   }
 
-DEFINE_ONE_TARGET_ZERO_PARAMETER(IdOp, id)
-DEFINE_ONE_TARGET_ZERO_PARAMETER(XOp, x)
-DEFINE_ONE_TARGET_ZERO_PARAMETER(YOp, y)
-DEFINE_ONE_TARGET_ZERO_PARAMETER(ZOp, z)
-DEFINE_ONE_TARGET_ZERO_PARAMETER(HOp, h)
-DEFINE_ONE_TARGET_ZERO_PARAMETER(SOp, s)
-DEFINE_ONE_TARGET_ZERO_PARAMETER(SdgOp, sdg)
-DEFINE_ONE_TARGET_ZERO_PARAMETER(TOp, t)
-DEFINE_ONE_TARGET_ZERO_PARAMETER(TdgOp, tdg)
-DEFINE_ONE_TARGET_ZERO_PARAMETER(SXOp, sx)
-DEFINE_ONE_TARGET_ZERO_PARAMETER(SXdgOp, sxdg)
-
-#undef DEFINE_ONE_TARGET_ZERO_PARAMETER
-
-// OneTargetOneParameter
-
-#define DEFINE_ONE_TARGET_ONE_PARAMETER(OP_CLASS, OP_NAME, PARAM)              \
+#define MQT_GATE_1_1(OP_CLASS, OP_NAME, PARAM)                                 \
   Value QCOProgramBuilder::OP_NAME(const mqt::FloatParameter&(PARAM),          \
                                    Value qubit) {                              \
     checkFinalized();                                                          \
@@ -812,33 +665,18 @@ DEFINE_ONE_TARGET_ZERO_PARAMETER(SXdgOp, sxdg)
   }                                                                            \
   std::pair<Value, Value> QCOProgramBuilder::c##OP_NAME(                       \
       const mqt::FloatParameter&(PARAM), Value control, Value target) {        \
-    checkFinalized();                                                          \
-    auto param = variantToValue(*this, getLoc(), PARAM);                       \
-    auto [controlsOut, targetsOut] = ctrl(control, target, [&](Value target) { \
-      return OP_NAME(param, target);                                           \
-    });                                                                        \
-    return {controlsOut, targetsOut};                                          \
+    auto [controlsOut, targetsOut] = mc##OP_NAME(PARAM, control, target);      \
+    return {controlsOut.front(), targetsOut};                                  \
   }                                                                            \
   std::pair<ValueRange, Value> QCOProgramBuilder::mc##OP_NAME(                 \
       const mqt::FloatParameter&(PARAM), ValueRange controls, Value target) {  \
     checkFinalized();                                                          \
     auto param = variantToValue(*this, getLoc(), PARAM);                       \
-    auto [controlsOut, targetsOut] =                                           \
-        ctrl(controls, target,                                                 \
-             [&](Value target) { return OP_NAME(param, target); });            \
-    return {controlsOut, targetsOut};                                          \
+    return ctrl(controls, target,                                              \
+                [&](Value target) { return OP_NAME(param, target); });         \
   }
 
-DEFINE_ONE_TARGET_ONE_PARAMETER(RXOp, rx, theta)
-DEFINE_ONE_TARGET_ONE_PARAMETER(RYOp, ry, theta)
-DEFINE_ONE_TARGET_ONE_PARAMETER(RZOp, rz, theta)
-DEFINE_ONE_TARGET_ONE_PARAMETER(POp, p, phi)
-
-#undef DEFINE_ONE_TARGET_ONE_PARAMETER
-
-// OneTargetTwoParameter
-
-#define DEFINE_ONE_TARGET_TWO_PARAMETER(OP_CLASS, OP_NAME, PARAM1, PARAM2)     \
+#define MQT_GATE_1_2(OP_CLASS, OP_NAME, PARAM1, PARAM2)                        \
   Value QCOProgramBuilder::OP_NAME(const mqt::FloatParameter&(PARAM1),         \
                                    const mqt::FloatParameter&(PARAM2),         \
                                    Value qubit) {                              \
@@ -851,13 +689,9 @@ DEFINE_ONE_TARGET_ONE_PARAMETER(POp, p, phi)
   std::pair<Value, Value> QCOProgramBuilder::c##OP_NAME(                       \
       const mqt::FloatParameter&(PARAM1), const mqt::FloatParameter&(PARAM2),  \
       Value control, Value target) {                                           \
-    checkFinalized();                                                          \
-    auto param1 = variantToValue(*this, getLoc(), PARAM1);                     \
-    auto param2 = variantToValue(*this, getLoc(), PARAM2);                     \
-    auto [controlsOut, targetsOut] = ctrl(control, target, [&](Value target) { \
-      return OP_NAME(param1, param2, target);                                  \
-    });                                                                        \
-    return {controlsOut, targetsOut};                                          \
+    auto [controlsOut, targetsOut] =                                           \
+        mc##OP_NAME(PARAM1, PARAM2, control, target);                          \
+    return {controlsOut.front(), targetsOut};                                  \
   }                                                                            \
   std::pair<ValueRange, Value> QCOProgramBuilder::mc##OP_NAME(                 \
       const mqt::FloatParameter&(PARAM1), const mqt::FloatParameter&(PARAM2),  \
@@ -865,21 +699,12 @@ DEFINE_ONE_TARGET_ONE_PARAMETER(POp, p, phi)
     checkFinalized();                                                          \
     auto param1 = variantToValue(*this, getLoc(), PARAM1);                     \
     auto param2 = variantToValue(*this, getLoc(), PARAM2);                     \
-    auto [controlsOut, targetsOut] =                                           \
-        ctrl(controls, target,                                                 \
-             [&](Value target) { return OP_NAME(param1, param2, target); });   \
-    return {controlsOut, targetsOut};                                          \
+    return ctrl(controls, target, [&](Value target) {                          \
+      return OP_NAME(param1, param2, target);                                  \
+    });                                                                        \
   }
 
-DEFINE_ONE_TARGET_TWO_PARAMETER(ROp, r, theta, phi)
-DEFINE_ONE_TARGET_TWO_PARAMETER(U2Op, u2, phi, lambda)
-
-#undef DEFINE_ONE_TARGET_TWO_PARAMETER
-
-// OneTargetThreeParameter
-
-#define DEFINE_ONE_TARGET_THREE_PARAMETER(OP_CLASS, OP_NAME, PARAM1, PARAM2,   \
-                                          PARAM3)                              \
+#define MQT_GATE_1_3(OP_CLASS, OP_NAME, PARAM1, PARAM2, PARAM3)                \
   Value QCOProgramBuilder::OP_NAME(                                            \
       const mqt::FloatParameter&(PARAM1), const mqt::FloatParameter&(PARAM2),  \
       const mqt::FloatParameter&(PARAM3), Value qubit) {                       \
@@ -892,14 +717,9 @@ DEFINE_ONE_TARGET_TWO_PARAMETER(U2Op, u2, phi, lambda)
   std::pair<Value, Value> QCOProgramBuilder::c##OP_NAME(                       \
       const mqt::FloatParameter&(PARAM1), const mqt::FloatParameter&(PARAM2),  \
       const mqt::FloatParameter&(PARAM3), Value control, Value target) {       \
-    checkFinalized();                                                          \
-    auto param1 = variantToValue(*this, getLoc(), PARAM1);                     \
-    auto param2 = variantToValue(*this, getLoc(), PARAM2);                     \
-    auto param3 = variantToValue(*this, getLoc(), PARAM3);                     \
-    auto [controlsOut, targetsOut] = ctrl(control, target, [&](Value target) { \
-      return OP_NAME(param1, param2, param3, target);                          \
-    });                                                                        \
-    return {controlsOut, targetsOut};                                          \
+    auto [controlsOut, targetsOut] =                                           \
+        mc##OP_NAME(PARAM1, PARAM2, PARAM3, control, target);                  \
+    return {controlsOut.front(), targetsOut};                                  \
   }                                                                            \
   std::pair<ValueRange, Value> QCOProgramBuilder::mc##OP_NAME(                 \
       const mqt::FloatParameter&(PARAM1), const mqt::FloatParameter&(PARAM2),  \
@@ -908,20 +728,12 @@ DEFINE_ONE_TARGET_TWO_PARAMETER(U2Op, u2, phi, lambda)
     auto param1 = variantToValue(*this, getLoc(), PARAM1);                     \
     auto param2 = variantToValue(*this, getLoc(), PARAM2);                     \
     auto param3 = variantToValue(*this, getLoc(), PARAM3);                     \
-    auto [controlsOut, targetsOut] =                                           \
-        ctrl(controls, target, [&](Value target) {                             \
-          return OP_NAME(param1, param2, param3, target);                      \
-        });                                                                    \
-    return {controlsOut, targetsOut};                                          \
+    return ctrl(controls, target, [&](Value target) {                          \
+      return OP_NAME(param1, param2, param3, target);                          \
+    });                                                                        \
   }
 
-DEFINE_ONE_TARGET_THREE_PARAMETER(UOp, u, theta, phi, lambda)
-
-#undef DEFINE_ONE_TARGET_THREE_PARAMETER
-
-// TwoTargetZeroParameter
-
-#define DEFINE_TWO_TARGET_ZERO_PARAMETER(OP_CLASS, OP_NAME)                    \
+#define MQT_GATE_2_0(OP_CLASS, OP_NAME)                                        \
   std::pair<Value, Value> QCOProgramBuilder::OP_NAME(Value qubit0,             \
                                                      Value qubit1) {           \
     checkFinalized();                                                          \
@@ -934,19 +746,12 @@ DEFINE_ONE_TARGET_THREE_PARAMETER(UOp, u, theta, phi, lambda)
   }                                                                            \
   std::pair<Value, std::pair<Value, Value>> QCOProgramBuilder::c##OP_NAME(     \
       Value control, Value qubit0, Value qubit1) {                             \
-    checkFinalized();                                                          \
-    auto [controlsOut, targetsOut] =                                           \
-        ctrl(control, {qubit0, qubit1},                                        \
-             [&](ValueRange targets) -> SmallVector<Value> {                   \
-               auto [q0, q1] = OP_NAME(targets[0], targets[1]);                \
-               return {q0, q1};                                                \
-             });                                                               \
-    return {controlsOut[0], {targetsOut[0], targetsOut[1]}};                   \
+    auto [controlsOut, targetsOut] = mc##OP_NAME(control, qubit0, qubit1);     \
+    return {controlsOut.front(), targetsOut};                                  \
   }                                                                            \
   std::pair<ValueRange, std::pair<Value, Value>>                               \
       QCOProgramBuilder::mc##OP_NAME(ValueRange controls, Value qubit0,        \
                                      Value qubit1) {                           \
-    checkFinalized();                                                          \
     auto [controlsOut, targetsOut] =                                           \
         ctrl(controls, {qubit0, qubit1},                                       \
              [&](ValueRange targets) -> SmallVector<Value> {                   \
@@ -956,16 +761,7 @@ DEFINE_ONE_TARGET_THREE_PARAMETER(UOp, u, theta, phi, lambda)
     return {controlsOut, {targetsOut[0], targetsOut[1]}};                      \
   }
 
-DEFINE_TWO_TARGET_ZERO_PARAMETER(SWAPOp, swap)
-DEFINE_TWO_TARGET_ZERO_PARAMETER(iSWAPOp, iswap)
-DEFINE_TWO_TARGET_ZERO_PARAMETER(DCXOp, dcx)
-DEFINE_TWO_TARGET_ZERO_PARAMETER(ECROp, ecr)
-
-#undef DEFINE_TWO_TARGET_ZERO_PARAMETER
-
-// TwoTargetOneParameter
-
-#define DEFINE_TWO_TARGET_ONE_PARAMETER(OP_CLASS, OP_NAME, PARAM)              \
+#define MQT_GATE_2_1(OP_CLASS, OP_NAME, PARAM)                                 \
   std::pair<Value, Value> QCOProgramBuilder::OP_NAME(                          \
       const mqt::FloatParameter&(PARAM), Value qubit0, Value qubit1) {         \
     checkFinalized();                                                          \
@@ -979,15 +775,9 @@ DEFINE_TWO_TARGET_ZERO_PARAMETER(ECROp, ecr)
   std::pair<Value, std::pair<Value, Value>> QCOProgramBuilder::c##OP_NAME(     \
       const mqt::FloatParameter&(PARAM), Value control, Value qubit0,          \
       Value qubit1) {                                                          \
-    checkFinalized();                                                          \
-    auto param = variantToValue(*this, getLoc(), PARAM);                       \
     auto [controlsOut, targetsOut] =                                           \
-        ctrl(control, {qubit0, qubit1},                                        \
-             [&](ValueRange targets) -> SmallVector<Value> {                   \
-               auto [q0, q1] = OP_NAME(param, targets[0], targets[1]);         \
-               return {q0, q1};                                                \
-             });                                                               \
-    return {controlsOut[0], {targetsOut[0], targetsOut[1]}};                   \
+        mc##OP_NAME(PARAM, control, qubit0, qubit1);                           \
+    return {controlsOut.front(), targetsOut};                                  \
   }                                                                            \
   std::pair<ValueRange, std::pair<Value, Value>>                               \
       QCOProgramBuilder::mc##OP_NAME(const mqt::FloatParameter&(PARAM),        \
@@ -1004,16 +794,7 @@ DEFINE_TWO_TARGET_ZERO_PARAMETER(ECROp, ecr)
     return {controlsOut, {targetsOut[0], targetsOut[1]}};                      \
   }
 
-DEFINE_TWO_TARGET_ONE_PARAMETER(RXXOp, rxx, theta)
-DEFINE_TWO_TARGET_ONE_PARAMETER(RYYOp, ryy, theta)
-DEFINE_TWO_TARGET_ONE_PARAMETER(RZXOp, rzx, theta)
-DEFINE_TWO_TARGET_ONE_PARAMETER(RZZOp, rzz, theta)
-
-#undef DEFINE_TWO_TARGET_ONE_PARAMETER
-
-// TwoTargetTwoParameter
-
-#define DEFINE_TWO_TARGET_TWO_PARAMETER(OP_CLASS, OP_NAME, PARAM1, PARAM2)     \
+#define MQT_GATE_2_2(OP_CLASS, OP_NAME, PARAM1, PARAM2)                        \
   std::pair<Value, Value> QCOProgramBuilder::OP_NAME(                          \
       const mqt::FloatParameter&(PARAM1), const mqt::FloatParameter&(PARAM2),  \
       Value qubit0, Value qubit1) {                                            \
@@ -1028,17 +809,9 @@ DEFINE_TWO_TARGET_ONE_PARAMETER(RZZOp, rzz, theta)
   std::pair<Value, std::pair<Value, Value>> QCOProgramBuilder::c##OP_NAME(     \
       const mqt::FloatParameter&(PARAM1), const mqt::FloatParameter&(PARAM2),  \
       Value control, Value qubit0, Value qubit1) {                             \
-    checkFinalized();                                                          \
-    auto param1 = variantToValue(*this, getLoc(), PARAM1);                     \
-    auto param2 = variantToValue(*this, getLoc(), PARAM2);                     \
     auto [controlsOut, targetsOut] =                                           \
-        ctrl(control, {qubit0, qubit1},                                        \
-             [&](ValueRange targets) -> SmallVector<Value> {                   \
-               auto [q0, q1] =                                                 \
-                   OP_NAME(param1, param2, targets[0], targets[1]);            \
-               return {q0, q1};                                                \
-             });                                                               \
-    return {controlsOut[0], {targetsOut[0], targetsOut[1]}};                   \
+        mc##OP_NAME(PARAM1, PARAM2, control, qubit0, qubit1);                  \
+    return {controlsOut.front(), targetsOut};                                  \
   }                                                                            \
   std::pair<ValueRange, std::pair<Value, Value>>                               \
       QCOProgramBuilder::mc##OP_NAME(const mqt::FloatParameter&(PARAM1),       \
@@ -1058,14 +831,7 @@ DEFINE_TWO_TARGET_ONE_PARAMETER(RZZOp, rzz, theta)
     return {controlsOut, {targetsOut[0], targetsOut[1]}};                      \
   }
 
-DEFINE_TWO_TARGET_TWO_PARAMETER(XXPlusYYOp, xx_plus_yy, theta, beta)
-DEFINE_TWO_TARGET_TWO_PARAMETER(XXMinusYYOp, xx_minus_yy, theta, beta)
-
-#undef DEFINE_TWO_TARGET_TWO_PARAMETER
-
-// ThreeTargetZeroParameter
-
-#define DEFINE_THREE_TARGET_ZERO_PARAMETER(OP_CLASS, OP_NAME)                  \
+#define MQT_GATE_3_0(OP_CLASS, OP_NAME)                                        \
   std::tuple<Value, Value, Value> QCOProgramBuilder::OP_NAME(                  \
       Value qubit0, Value qubit1, Value qubit2) {                              \
     checkFinalized();                                                          \
@@ -1081,20 +847,13 @@ DEFINE_TWO_TARGET_TWO_PARAMETER(XXMinusYYOp, xx_minus_yy, theta, beta)
   std::pair<Value, std::tuple<Value, Value, Value>>                            \
       QCOProgramBuilder::c##OP_NAME(Value control, Value qubit0, Value qubit1, \
                                     Value qubit2) {                            \
-    checkFinalized();                                                          \
     auto [controlsOut, targetsOut] =                                           \
-        ctrl(control, {qubit0, qubit1, qubit2},                                \
-             [&](ValueRange targets) -> SmallVector<Value> {                   \
-               auto [q0, q1, q2] =                                             \
-                   OP_NAME(targets[0], targets[1], targets[2]);                \
-               return {q0, q1, q2};                                            \
-             });                                                               \
-    return {controlsOut[0], {targetsOut[0], targetsOut[1], targetsOut[2]}};    \
+        mc##OP_NAME(control, qubit0, qubit1, qubit2);                          \
+    return {controlsOut.front(), targetsOut};                                  \
   }                                                                            \
   std::pair<ValueRange, std::tuple<Value, Value, Value>>                       \
       QCOProgramBuilder::mc##OP_NAME(ValueRange controls, Value qubit0,        \
                                      Value qubit1, Value qubit2) {             \
-    checkFinalized();                                                          \
     auto [controlsOut, targetsOut] =                                           \
         ctrl(controls, {qubit0, qubit1, qubit2},                               \
              [&](ValueRange targets) -> SmallVector<Value> {                   \
@@ -1105,9 +864,18 @@ DEFINE_TWO_TARGET_TWO_PARAMETER(XXMinusYYOp, xx_minus_yy, theta, beta)
     return {controlsOut, {targetsOut[0], targetsOut[1], targetsOut[2]}};       \
   }
 
-DEFINE_THREE_TARGET_ZERO_PARAMETER(RCCXOp, rccx)
+#define MQT_PROGRAM_GATE(TARGETS, PARAMS, ...)                                 \
+  MQT_GATE_##TARGETS##_##PARAMS(__VA_ARGS__)
+#include "mqt/Conversion/GateTable.def"
 
-#undef DEFINE_THREE_TARGET_ZERO_PARAMETER
+#undef MQT_GATE_1_0
+#undef MQT_GATE_1_1
+#undef MQT_GATE_1_2
+#undef MQT_GATE_1_3
+#undef MQT_GATE_2_0
+#undef MQT_GATE_2_1
+#undef MQT_GATE_2_2
+#undef MQT_GATE_3_0
 
 // BarrierOp
 
@@ -1138,42 +906,46 @@ ValueRange QCOProgramBuilder::unitary(ValueRange qubits,
 // Modifiers
 //===----------------------------------------------------------------------===//
 
+template <typename ModifierOp>
+ValueRange QCOProgramBuilder::buildModifierBody(
+    ModifierOp op, function_ref<SmallVector<Value>(ValueRange)> body) {
+  auto& block = op.getBodyRegion().emplaceBlock();
+  auto qubitType = QubitType::get(getContext());
+  for (auto target : op.getInputTargets()) {
+    updateQubitTracking(target, block.addArgument(qubitType, getLoc()));
+  }
+
+  const InsertionGuard guard(*this);
+  setInsertionPointToStart(&block);
+  const auto yielded = body(block.getArguments());
+  if (yielded.size() != op.getNumTargets()) {
+    llvm::reportFatalUsageError(
+        llvm::Twine(op.getOperationName()) +
+        " body must return exactly one output qubit per target");
+  }
+  YieldOp::create(*this, yielded);
+
+  auto outputs = op.getOutputTargets();
+  for (auto [input, output] : llvm::zip_equal(yielded, outputs)) {
+    updateQubitTracking(input, output);
+  }
+  return outputs;
+}
+
 std::pair<ValueRange, ValueRange>
 QCOProgramBuilder::ctrl(ValueRange controls, ValueRange targets,
                         function_ref<SmallVector<Value>(ValueRange)> body) {
   checkFinalized();
-
-  for (Value qubit : controls) {
-    validateQubitValue(qubit);
+  for (Value control : controls) {
+    validateQubitValue(control);
   }
 
-  auto ctrlOp = CtrlOp::create(*this, controls, targets);
-  auto& block = ctrlOp.getBodyRegion().emplaceBlock();
-  auto qubitType = QubitType::get(getContext());
-  for (auto target : targets) {
-    auto arg = block.addArgument(qubitType, getLoc());
-    updateQubitTracking(target, arg);
-  }
-  const InsertionGuard guard(*this);
-  setInsertionPointToStart(&block);
-  const auto innerTargetsOut = body(block.getArguments());
-  YieldOp::create(*this, innerTargetsOut);
-
-  if (innerTargetsOut.size() != targets.size()) {
-    llvm::reportFatalUsageError(
-        "Ctrl body must return exactly one output qubit per target");
-  }
-
-  auto controlsOut = ctrlOp.getControlsOut();
+  auto op = CtrlOp::create(*this, controls, targets);
+  auto targetsOut = buildModifierBody(op, body);
+  auto controlsOut = op.getControlsOut();
   for (auto [control, controlOut] : llvm::zip_equal(controls, controlsOut)) {
-    updateQubitTracking(control, controlOut, false);
+    updateQubitTracking(control, controlOut);
   }
-  auto targetsOut = ctrlOp.getTargetsOut();
-  for (auto [target, targetOut] :
-       llvm::zip_equal(innerTargetsOut, targetsOut)) {
-    updateQubitTracking(target, targetOut);
-  }
-
   return {controlsOut, targetsOut};
 }
 
@@ -1181,70 +953,14 @@ ValueRange
 QCOProgramBuilder::inv(ValueRange qubits,
                        function_ref<SmallVector<Value>(ValueRange)> body) {
   checkFinalized();
-
-  auto invOp = InvOp::create(*this, qubits);
-
-  // Add block arguments for all qubits
-  auto& block = invOp.getBodyRegion().emplaceBlock();
-  auto qubitType = QubitType::get(getContext());
-  for (auto qubit : qubits) {
-    auto arg = block.addArgument(qubitType, getLoc());
-    updateQubitTracking(qubit, arg);
-  }
-
-  // Create the final yield operation
-  const InsertionGuard guard(*this);
-  setInsertionPointToStart(&block);
-  const auto innerTargetsOut = body(block.getArguments());
-  YieldOp::create(*this, innerTargetsOut);
-
-  if (innerTargetsOut.size() != qubits.size()) {
-    llvm::reportFatalUsageError(
-        "Inv body must return exactly one output qubit per target");
-  }
-
-  auto targetsOut = invOp.getQubitsOut();
-  for (auto [target, targetOut] :
-       llvm::zip_equal(innerTargetsOut, targetsOut)) {
-    updateQubitTracking(target, targetOut);
-  }
-
-  return targetsOut;
+  return buildModifierBody(InvOp::create(*this, qubits), body);
 }
 
 ValueRange
 QCOProgramBuilder::pow(const mqt::FloatParameter& exponent, ValueRange qubits,
                        function_ref<SmallVector<Value>(ValueRange)> body) {
   checkFinalized();
-
-  auto powOp = PowOp::create(*this, qubits, exponent);
-
-  // Add block arguments for all qubits
-  auto& block = powOp.getBodyRegion().emplaceBlock();
-  auto qubitType = QubitType::get(getContext());
-  for (auto qubit : qubits) {
-    auto arg = block.addArgument(qubitType, getLoc());
-    updateQubitTracking(qubit, arg);
-  }
-
-  // Create the final yield operation
-  const InsertionGuard guard(*this);
-  setInsertionPointToStart(&block);
-  const auto innerTargetsOut = body(block.getArguments());
-  YieldOp::create(*this, innerTargetsOut);
-
-  if (innerTargetsOut.size() != qubits.size()) {
-    llvm::reportFatalUsageError(
-        "Pow body must return exactly one output qubit per target");
-  }
-
-  auto targetsOut = powOp.getQubitsOut();
-  for (auto [target, targetOut] :
-       llvm::zip_equal(innerTargetsOut, targetsOut)) {
-    updateQubitTracking(target, targetOut);
-  }
-
-  return targetsOut;
+  return buildModifierBody(PowOp::create(*this, qubits, exponent), body);
 }
 
 Value QCOProgramBuilder::pow(const mqt::FloatParameter& exponent, Value qubit,
@@ -1617,74 +1333,33 @@ QCOProgramBuilder::scfCondition(Value reg,
 // Finalization
 //===----------------------------------------------------------------------===//
 
-void QCOProgramBuilder::checkFinalized() const {
-  if (!moduleOp_) {
-    llvm::reportFatalUsageError(
-        "QCOProgramBuilder instance has been finalized");
-  }
-}
-
-void QCOProgramBuilder::ensureAllocationMode(
-    const AllocationMode requestedMode) {
-  if (requestedMode == AllocationMode::Dynamic) {
-    auto* block = getInsertionBlock();
-    auto function = dyn_cast_or_null<func::FuncOp>(
-        block != nullptr ? block->getParentOp() : nullptr);
-    if (!function || block != &function.getBody().front()) {
-      llvm::reportFatalUsageError(
-          "Dynamic qubit allocation requires the entry block of a function");
-    }
-  }
-  if (allocationMode == AllocationMode::Unset) {
-    allocationMode = requestedMode;
-    return;
-  }
-  if (allocationMode == requestedMode) {
-    return;
-  }
-
-  const char* const existingName =
-      allocationMode == AllocationMode::Static ? "static" : "dynamic";
-  const char* const requestedName =
-      requestedMode == AllocationMode::Static ? "static" : "dynamic";
-
-  const std::string message =
-      llvm::formatv("Cannot mix {0} and {1} qubit allocation modes in "
-                    "QCOProgramBuilder",
-                    existingName, requestedName)
-          .str();
-  llvm::reportFatalUsageError(message.c_str());
-}
-
 void QCOProgramBuilder::disposeLinearValues() {
   auto tensors = llvm::to_vector(validTensors);
-  llvm::sort(tensors, [](const Tensor& lhs, const Tensor& rhs) {
-    return lhs.regId < rhs.regId;
+  llvm::sort(tensors, [](const auto& lhs, const auto& rhs) {
+    return lhs.second < rhs.second;
   });
-  DenseMap<int64_t, SmallVector<Qubit>> qubitsByRegister;
+  DenseMap<int64_t, SmallVector<Value>> qubitsByRegister;
   for (const auto& tensor : tensors) {
-    qubitsByRegister.try_emplace(tensor.regId);
+    qubitsByRegister.try_emplace(tensor.second);
   }
 
-  SmallVector<Qubit> qubitsToSink;
-  for (const auto& qubit : validQubits) {
-    auto it = qubitsByRegister.find(qubit.regId);
+  SmallVector<Value> qubitsToSink;
+  for (const auto& [qubit, slot] : validQubits) {
+    auto it = qubitsByRegister.find(slot.regId);
     if (it == qubitsByRegister.end()) {
       qubitsToSink.push_back(qubit);
     } else {
       it->second.push_back(qubit);
     }
   }
-  llvm::sort(qubitsToSink, [](const Qubit& lhs, const Qubit& rhs) {
-    return isDefinedBefore(lhs, rhs);
-  });
+  llvm::sort(qubitsToSink, isDefinedBefore);
   for (const auto& qubit : qubitsToSink) {
     validateQubitValue(qubit);
     SinkOp::create(*this, qubit);
   }
-  for (const auto& tensor : tensors) {
+  for (const auto& [tensor, regId] : tensors) {
     auto currentTensor =
-        insertExtractedQubits(tensor, qubitsByRegister[tensor.regId]);
+        insertExtractedQubits(tensor, qubitsByRegister.at(regId));
     qtensor::DeallocOp::create(*this, currentTensor);
   }
   validQubits.clear();
@@ -1692,41 +1367,13 @@ void QCOProgramBuilder::disposeLinearValues() {
 }
 
 OwningOpRef<ModuleOp> QCOProgramBuilder::finalize(ValueRange returnValues) {
-  checkFinalized();
-
-  // Ensure that the entry-point function exists and the insertion point is
-  // valid.
-  auto* insertionBlock = getInsertionBlock();
-  auto mainFunc = mqt::getEntryPoint(*moduleOp_);
-  if (mainFunc == nullptr) {
-    llvm::reportFatalUsageError("Could not find entry-point function");
-  }
-  if ((insertionBlock == nullptr) ||
-      insertionBlock != &mainFunc.getBody().front()) {
-    llvm::reportFatalUsageError(
-        "Insertion point is not in entry block of main function");
-  }
-
-  mainFunc.setType(
-      getFunctionType(mainFunc.getArgumentTypes(), returnValues.getTypes()));
-  if (failed(mqt::verifyEntryPointResults(mainFunc))) {
-    llvm::reportFatalUsageError(
-        "Entry-point function cannot return quantum values");
-  }
-
-  disposeLinearValues();
-
-  // Add return statement with the given return values to the main function
-  func::ReturnOp::create(*this, returnValues);
-
-  return moduleOp_.release();
+  return finishProgram(returnValues, [this] { disposeLinearValues(); });
 }
 
 OwningOpRef<ModuleOp> QCOProgramBuilder::build(
     MLIRContext* context,
     const function_ref<SmallVector<Value>(QCOProgramBuilder&)>& buildFunc) {
   QCOProgramBuilder builder(context);
-  builder.initialize();
   auto result = buildFunc(builder);
   return builder.finalize(result);
 }
@@ -1735,7 +1382,6 @@ OwningOpRef<ModuleOp> QCOProgramBuilder::build(
     MLIRContext* context,
     const function_ref<Value(QCOProgramBuilder&)>& buildFunc) {
   QCOProgramBuilder builder(context);
-  builder.initialize();
   auto result = buildFunc(builder);
   return builder.finalize(result);
 }

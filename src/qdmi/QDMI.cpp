@@ -125,8 +125,7 @@ queryOptionalProperty(const Query& query, const char* message) {
     }
     return status;
   };
-  return detail::queryProperty<std::optional<T>>(compatibleQuery, message,
-                                                 message);
+  return detail::queryProperty<std::optional<T>>(compatibleQuery, message);
 }
 
 [[nodiscard]] auto resultQuery(const detail::DriverAPI& api, QDMI_Job job,
@@ -626,21 +625,20 @@ Expected<std::optional<uint64_t>> Site::getSubmoduleIndex() const {
   return queryProperty<std::optional<uint64_t>>(
       QDMI_SITE_PROPERTY_SUBMODULEINDEX);
 }
-Expected<std::string>
-Operation::getName(const std::vector<Site>& sites,
-                   const std::vector<double>& params) const {
+Expected<std::string> Operation::getName(std::span<const Site> sites,
+                                         std::span<const double> params) const {
   return queryProperty<std::string>(QDMI_OPERATION_PROPERTY_NAME, sites,
                                     params);
 }
 Expected<std::optional<size_t>>
-Operation::getQubitsNum(const std::vector<Site>& sites,
-                        const std::vector<double>& params) const {
+Operation::getQubitsNum(std::span<const Site> sites,
+                        std::span<const double> params) const {
   return queryProperty<std::optional<size_t>>(QDMI_OPERATION_PROPERTY_QUBITSNUM,
                                               sites, params);
 }
 Expected<size_t>
-Operation::getParametersNum(const std::vector<Site>& sites,
-                            const std::vector<double>& params) const {
+Operation::getParametersNum(std::span<const Site> sites,
+                            std::span<const double> params) const {
   return queryProperty<size_t>(QDMI_OPERATION_PROPERTY_PARAMETERSNUM, sites,
                                params);
 }
@@ -681,32 +679,32 @@ Expected<Operation::ParameterDomain> Operation::getParameterDomain() const {
   return result;
 }
 Expected<std::optional<uint64_t>>
-Operation::getDuration(const std::vector<Site>& sites,
-                       const std::vector<double>& params) const {
+Operation::getDuration(std::span<const Site> sites,
+                       std::span<const double> params) const {
   return queryProperty<std::optional<uint64_t>>(
       QDMI_OPERATION_PROPERTY_DURATION, sites, params);
 }
 Expected<std::optional<double>>
-Operation::getFidelity(const std::vector<Site>& sites,
-                       const std::vector<double>& params) const {
+Operation::getFidelity(std::span<const Site> sites,
+                       std::span<const double> params) const {
   return queryProperty<std::optional<double>>(QDMI_OPERATION_PROPERTY_FIDELITY,
                                               sites, params);
 }
 Expected<std::optional<uint64_t>>
-Operation::getInteractionRadius(const std::vector<Site>& sites,
-                                const std::vector<double>& params) const {
+Operation::getInteractionRadius(std::span<const Site> sites,
+                                std::span<const double> params) const {
   return queryProperty<std::optional<uint64_t>>(
       QDMI_OPERATION_PROPERTY_INTERACTIONRADIUS, sites, params);
 }
 Expected<std::optional<uint64_t>>
-Operation::getBlockingRadius(const std::vector<Site>& sites,
-                             const std::vector<double>& params) const {
+Operation::getBlockingRadius(std::span<const Site> sites,
+                             std::span<const double> params) const {
   return queryProperty<std::optional<uint64_t>>(
       QDMI_OPERATION_PROPERTY_BLOCKINGRADIUS, sites, params);
 }
 Expected<std::optional<double>>
-Operation::getIdlingFidelity(const std::vector<Site>& sites,
-                             const std::vector<double>& params) const {
+Operation::getIdlingFidelity(std::span<const Site> sites,
+                             std::span<const double> params) const {
   return queryProperty<std::optional<double>>(
       QDMI_OPERATION_PROPERTY_IDLINGFIDELITY, sites, params);
 }
@@ -778,8 +776,8 @@ Operation::getSitePairs() const {
   return std::optional<std::vector<std::pair<Site, Site>>>{std::move(pairs)};
 }
 Expected<std::optional<uint64_t>>
-Operation::getMeanShuttlingSpeed(const std::vector<Site>& sites,
-                                 const std::vector<double>& params) const {
+Operation::getMeanShuttlingSpeed(std::span<const Site> sites,
+                                 std::span<const double> params) const {
   return queryProperty<std::optional<uint64_t>>(
       QDMI_OPERATION_PROPERTY_MEANSHUTTLINGSPEED, sites, params);
 }
@@ -806,56 +804,41 @@ Expected<size_t> Device::getQubitsNum() const {
   return queryProperty<size_t>(QDMI_DEVICE_PROPERTY_QUBITSNUM);
 }
 
-Expected<std::vector<Site>> Device::getSites() const {
-  auto qdmiSitesResult =
+Expected<std::vector<Site>>
+Device::querySites(std::optional<bool> zones) const {
+  auto handles =
       queryProperty<std::vector<QDMI_Site>>(QDMI_DEVICE_PROPERTY_SITES);
-  if (!qdmiSitesResult) {
-    return qdmiSitesResult.takeError();
+  if (!handles) {
+    return handles.takeError();
   }
-  auto& qdmiSites = (*qdmiSitesResult);
   std::vector<Site> sites;
-  sites.reserve(qdmiSites.size());
-  std::ranges::transform(qdmiSites, std::back_inserter(sites),
-                         [this](const QDMI_Site& site) -> Site {
-                           return {device_, session_, site};
-                         });
+  sites.reserve(handles->size());
+  for (auto* const handle : *handles) {
+    Site site{device_, session_, handle};
+    if (zones.has_value()) {
+      auto zone = site.isZone();
+      if (!zone) {
+        return zone.takeError();
+      }
+      if (*zone != *zones) {
+        continue;
+      }
+    }
+    sites.emplace_back(std::move(site));
+  }
   return sites;
+}
+
+Expected<std::vector<Site>> Device::getSites() const {
+  return querySites(std::nullopt);
 }
 
 Expected<std::vector<Site>> Device::getRegularSites() const {
-  auto result = getSites();
-  if (!result) {
-    return result.takeError();
-  }
-  std::vector<Site> sites;
-  for (auto& site : (*result)) {
-    auto zone = site.isZone();
-    if (!zone) {
-      return zone.takeError();
-    }
-    if (!(*zone)) {
-      sites.emplace_back(std::move(site));
-    }
-  }
-  return sites;
+  return querySites(/*zones=*/false);
 }
 
 Expected<std::vector<Site>> Device::getZones() const {
-  auto result = getSites();
-  if (!result) {
-    return result.takeError();
-  }
-  std::vector<Site> sites;
-  for (auto& site : (*result)) {
-    auto zone = site.isZone();
-    if (!zone) {
-      return zone.takeError();
-    }
-    if ((*zone)) {
-      sites.emplace_back(std::move(site));
-    }
-  }
-  return sites;
+  return querySites(/*zones=*/true);
 }
 
 Expected<std::vector<Operation>> Device::getOperations() const {
@@ -1327,23 +1310,14 @@ Error Job::cancel() const {
 }
 
 Expected<std::string> Job::getId() const {
-  return detail::queryProperty<std::string>(
-      [this](const size_t size, void* value, size_t* sizeRet) {
-        return api().job_query_property(job_.get(), QDMI_JOB_PROPERTY_ID, size,
-                                        value, sizeRet);
-      },
-      "Querying job ID", "Querying job ID size");
+  return detail::queryProperty<std::string>(propertyQuery(QDMI_JOB_PROPERTY_ID),
+                                            "Querying job ID");
 }
 
 Expected<QDMI_Program_Format> Job::getProgramFormat() const {
-  QDMI_Program_Format format{};
-  if (auto error = qdmi::checkError(
-          api().job_query_property(job_.get(), QDMI_JOB_PROPERTY_PROGRAMFORMAT,
-                                   sizeof(format), &format, nullptr),
-          "Querying program format")) {
-    return error;
-  }
-  return format;
+  return detail::queryProperty<QDMI_Program_Format>(
+      propertyQuery(QDMI_JOB_PROPERTY_PROGRAMFORMAT),
+      "Querying program format");
 }
 
 Expected<std::vector<std::byte>>
@@ -1367,69 +1341,39 @@ Error Job::readProgram(const std::span<std::byte> buffer,
 }
 
 Expected<std::string> Job::getProgram(const size_t programIndex) const {
-  auto formatResult = getProgramFormat();
-  if (!formatResult) {
-    return formatResult.takeError();
+  auto format = getProgramFormat();
+  if (!format) {
+    return format.takeError();
   }
-  auto const& format = (*formatResult);
-  if (isBinaryProgramFormat(format)) {
+  if (isBinaryProgramFormat(*format)) {
     return qdmi::makeError(QDMI_ERROR_INVALIDARGUMENT,
                            "Cannot decode a binary program as a string; use "
                            "getProgramBytes()");
   }
 
-  auto program = qdmi::queryRequiredBuffer<std::string>(
-      programQuery(api(), job_.get(), programIndex), "Querying program size",
-      "Querying program");
-  if (!program) {
-    return program.takeError();
-  }
-  if (auto error = detail::stripTerminator(*program, "Querying program")) {
-    return error;
-  }
-  return program;
+  return detail::queryProperty<std::string>(
+      programQuery(api(), job_.get(), programIndex), "Querying program");
 }
 
 Expected<size_t> Job::getNumShots() const {
-  size_t numShots = 0;
-  if (auto error = qdmi::checkError(
-          api().job_query_property(job_.get(), QDMI_JOB_PROPERTY_SHOTSNUM,
-                                   sizeof(numShots), &numShots, nullptr),
-          "Querying number of shots")) {
-    return error;
-  }
-  return numShots;
+  return detail::queryProperty<size_t>(
+      propertyQuery(QDMI_JOB_PROPERTY_SHOTSNUM), "Querying number of shots");
 }
 
 Expected<uint32_t> Job::getSeed() const {
-  uint32_t seed = 0;
-  if (auto error = qdmi::checkError(
-          api().job_query_property(job_.get(), QDMI_JOB_PROPERTY_SEED,
-                                   sizeof(seed), &seed, nullptr),
-          "Querying simulator seed")) {
-    return error;
-  }
-  return seed;
+  return detail::queryProperty<uint32_t>(propertyQuery(QDMI_JOB_PROPERTY_SEED),
+                                         "Querying simulator seed");
 }
 
 Expected<std::string> Job::getReservationId() const {
   return detail::queryProperty<std::string>(
-      [this](const size_t size, void* value, size_t* sizeRet) {
-        return api().job_query_property(
-            job_.get(), QDMI_JOB_PROPERTY_RESERVATIONID, size, value, sizeRet);
-      },
-      "Querying reservation ID", "Querying reservation ID size");
+      propertyQuery(QDMI_JOB_PROPERTY_RESERVATIONID),
+      "Querying reservation ID");
 }
 
 Expected<size_t> Job::getNumPrograms() const {
-  size_t count = 0;
-  if (auto error = qdmi::checkError(
-          api().job_query_property(job_.get(), QDMI_JOB_PROPERTY_PROGRAMSNUM,
-                                   sizeof(count), &count, nullptr),
-          "Querying program count")) {
-    return error;
-  }
-  return count;
+  return detail::queryProperty<size_t>(
+      propertyQuery(QDMI_JOB_PROPERTY_PROGRAMSNUM), "Querying program count");
 }
 
 Expected<std::optional<QDMI_Job_Status>>
@@ -1469,9 +1413,8 @@ Error Job::readResult(const QDMI_Job_Result result,
 
 Expected<std::optional<size_t>> Job::getQueuePosition() const {
   size_t queuePosition = 0;
-  const auto result =
-      api().job_query_property(job_.get(), QDMI_JOB_PROPERTY_QUEUEPOSITION,
-                               sizeof(queuePosition), &queuePosition, nullptr);
+  const auto result = propertyQuery(QDMI_JOB_PROPERTY_QUEUEPOSITION)(
+      sizeof(queuePosition), &queuePosition, nullptr);
   return detail::queuePositionFromResult(result, queuePosition);
 }
 

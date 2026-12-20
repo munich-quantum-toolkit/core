@@ -88,7 +88,6 @@ static Chain getChain(Value q, std::ptrdiff_t n = 1) {
 
 TEST_F(WireIteratorFixture, TraversalRespectsStraightLineSemantics) {
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
 
   const auto q00 = builder.allocQubit();
   const auto q10 = builder.allocQubit();
@@ -128,9 +127,8 @@ TEST_F(WireIteratorFixture, TraversalRespectsStraightLineSemantics) {
 
 TEST_F(WireIteratorFixture, TraversalVisitsSourcesAndSinks) {
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
 
-  const auto q0 = builder.staticQubit(0);
+  auto q0 = builder.staticQubit(0);
   builder.sink(q0);
   [[maybe_unused]] auto moduleOp = builder.finalize();
 
@@ -140,13 +138,13 @@ TEST_F(WireIteratorFixture, TraversalVisitsSourcesAndSinks) {
   ASSERT_TRUE(isa<StaticOp>(it.operation()));
   ++it;
   ASSERT_EQ(it.value(), q0);
-  ASSERT_EQ(it.operation(), *(q0.value.user_begin()));
+  ASSERT_EQ(it.operation(), *(q0.user_begin()));
   ASSERT_TRUE(isa<SinkOp>(it.operation()));
   ++it;
   ASSERT_EQ(it, std::default_sentinel);
   --it;
   ASSERT_EQ(it.value(), q0);
-  ASSERT_EQ(it.operation(), *(q0.value.user_begin()));
+  ASSERT_EQ(it.operation(), *(q0.user_begin()));
   ASSERT_TRUE(isa<SinkOp>(it.operation()));
   --it;
   ASSERT_EQ(it.value(), q0);
@@ -158,7 +156,6 @@ TEST_F(WireIteratorFixture, TraversalVisitsSourcesAndSinks) {
 
 TEST_F(WireIteratorFixture, TraversalRespectsNestedBoundaries) {
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
 
   Value inLoop = nullptr;
 
@@ -196,7 +193,6 @@ TEST_F(WireIteratorFixture, TraversalRespectsNestedBoundaries) {
 
 TEST_F(WireIteratorFixture, FailOnSentinelAccess) {
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
 
   const auto q0 = builder.staticQubit(0);
   builder.sink(q0);
@@ -212,7 +208,6 @@ TEST_F(WireIteratorFixture, FailOnSentinelAccess) {
 
 TEST_F(WireIteratorFixture, TraversalRespectsStructuredSemantics) {
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
 
   constexpr auto identity = [](ValueRange args) {
     return SmallVector<Value>(args);
@@ -453,7 +448,6 @@ TEST_F(WireIteratorFixture, TraversalTerminatesAtUnknownCarrier) {
 
 TEST_F(WireIteratorFixture, UnitaryCallContinuesWire) {
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
   auto flip = builder.createUnitaryFunction(
       "flip",
       TypeRange{
@@ -488,7 +482,6 @@ TEST_F(WireIteratorFixture, UnitaryCallContinuesWire) {
 
 TEST_F(WireIteratorFixture, GenericCallIsWireBoundary) {
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
   auto reset = builder.createFunction(
       "reset", TypeRange{QubitType::get(context.get())},
       [&](ValueRange arguments) {

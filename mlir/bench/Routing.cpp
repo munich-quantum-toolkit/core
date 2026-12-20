@@ -179,7 +179,6 @@ generateRoutingBenchmark(const mlir::CompilerTarget& target, int64_t depth,
 
   auto context = createCompilerContext();
   qc::QCProgramBuilder builder(context.get());
-  builder.initialize();
   auto reg = builder.allocQubitRegister(static_cast<int64_t>(ids.size()), "q");
   SmallVector<Value> wires(ids.size());
   for (auto [i, id] : llvm::enumerate(layout)) {

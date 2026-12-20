@@ -2028,16 +2028,6 @@ exportSwitchTarget(mlir::Value value, ExportState& state,
   return result.getSExtValue();
 }
 
-[[nodiscard]] static uint64_t
-rangeLength(const int64_t lower, const int64_t upper, const int64_t step) {
-  if (lower >= upper) {
-    return 0U;
-  }
-  const auto distance =
-      static_cast<uint64_t>(upper) - static_cast<uint64_t>(lower);
-  return ((distance - 1U) / static_cast<uint64_t>(step)) + 1U;
-}
-
 namespace {
 struct LoopParameterProjection {
   mlir::Value value;
@@ -2339,29 +2329,29 @@ collectFor(mlir::scf::ForOp loop, ExportedCircuit& containing,
     state.locals[argument] = state.locals.at(result);
   }
   validateControlFlowDepth(controlFlowDepth);
-  const auto lower = mlir::getConstantIntValue(loop.getLowerBound());
-  const auto upper = mlir::getConstantIntValue(loop.getUpperBound());
   const auto step = mlir::getConstantIntValue(loop.getStep());
-  if (!lower || !upper || !step || *step <= 0) {
+  const auto trips = step && *step > 0
+                         ? mlir::mqt::getExactConstantTripCount(loop)
+                         : std::nullopt;
+  if (!trips) {
     throw std::runtime_error(
         "Qiskit for-loop export requires constant bounds and a positive step");
   }
-
-  const auto count = rangeLength(*lower, *upper, *step);
   if (state.controlSupport != nullptr &&
       !state.controlSupport->coversIteration(
           PayloadControlFeature::CountedIteration, controlFlowDepth + 1U,
-          llvm::APInt(64U, count))) {
+          trips)) {
     throwControlFlowCapabilityError(ControlFlowKind::For);
   }
+  if (trips->getActiveBits() > 63U) {
+    throw std::runtime_error("scf.for iteration count is too large for Qiskit");
+  }
+  const auto count = static_cast<int64_t>(trips->getZExtValue());
   auto result = std::make_unique<ExportedControlFlow>();
   result->kind = ControlFlowKind::For;
-  result->loop = {
-      .isRange = true,
-      .start = *lower,
-      .stop = *upper,
-      .step = *step,
-  };
+  // Only a live parameter observes the induction values. Otherwise use the
+  // trip count directly, including for unsigned comparisons.
+  result->loop.stop = count;
   std::optional<ParameterGroup> sourceGroup;
   if (const auto attribute = loop->getAttr(
           mlir::mqt::MQTDialect::ParameterGroupAttrHelper::getNameStr())) {
@@ -2395,7 +2385,8 @@ collectFor(mlir::scf::ForOp loop, ExportedCircuit& containing,
   if (projection && loopParameter &&
       circuitUsesParameterName(body, loopParameterName)) {
     result->loop.parameter = *loopParameter;
-    if (count != 0U) {
+    if (count != 0) {
+      const auto lower = mlir::getConstantIntValue(loop.getLowerBound());
       result->loop.start =
           checkedAffine(projection->multiplier, *lower, projection->offset,
                         "scf.for induction start");
@@ -2406,13 +2397,9 @@ collectFor(mlir::scf::ForOp loop, ExportedCircuit& containing,
             "Qiskit for-loop export cannot represent a constant induction "
             "projection");
       }
-      if (count > static_cast<uint64_t>(std::numeric_limits<int64_t>::max())) {
-        throw std::runtime_error(
-            "scf.for iteration count is too large for Qiskit");
-      }
       result->loop.stop =
-          checkedAffine(result->loop.step, static_cast<int64_t>(count),
-                        result->loop.start, "scf.for induction stop");
+          checkedAffine(result->loop.step, count, result->loop.start,
+                        "scf.for induction stop");
     }
   }
   result->blocks.push_back(std::move(body));

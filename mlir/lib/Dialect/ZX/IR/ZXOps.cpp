@@ -10,7 +10,6 @@
 
 #include "mqt/Dialect/ZX/IR/ZXOps.h"
 
-#include "mqt/Dialect/ZX/IR/Phase.h"
 #include "mqt/Dialect/ZX/IR/ZXDialect.h"
 
 #include "mlir/Dialect/Utils/IndexingUtils.h"
@@ -193,43 +192,6 @@ static void printPhase(OpAsmPrinter& printer, Operation*, IntegerAttr constant,
   }
   if (!first) {
     printer << ')';
-  }
-}
-
-static ParseResult parseSpiderOffset(OpAsmParser& parser, Attribute& offset) {
-  if (succeeded(parser.parseOptionalKeyword("half_rad"))) {
-    return parser.parseAttribute(offset);
-  }
-  if (failed(parser.parseOptionalKeyword("rad"))) {
-    return success();
-  }
-  if (failed(parser.parseAttribute(offset))) {
-    return failure();
-  }
-  // Normalize whole-radian literals to the common half-radian unit.
-  const auto literal = dyn_cast<FloatAttr>(offset);
-  const auto exact = dyn_cast<IntegerAttr>(offset);
-  if ((literal && literal.getType().isF64() &&
-       literal.getValue().isFiniteNonZero()) ||
-      (exact && exact.getType().isInteger(2176) &&
-       !exact.getValue().isZero())) {
-    AngleSum sum;
-    if (failed(
-            sum.add({parser.getBuilder().getDictionaryAttr({}), offset}, 2))) {
-      return parser.emitError(parser.getCurrentLocation(),
-                              "phase offset overflow");
-    }
-    offset = sum.get(parser.getBuilder()).radians;
-  }
-  // The verifier diagnoses an invalid literal or integer attribute.
-  return success();
-}
-
-static void printSpiderOffset(OpAsmPrinter& printer, Operation*,
-                              Attribute offset) {
-  if (offset) {
-    printer << " half_rad ";
-    printer.printAttribute(offset);
   }
 }
 

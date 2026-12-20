@@ -52,6 +52,7 @@
 #include "qdmi/QDMI.hpp"
 
 #include "Array.hpp"
+#include "Compiler/Diagnostics.h"
 #include "NativeCommands.h"
 #include "QDMIRuntime.h"
 #include "Result.hpp"
@@ -106,7 +107,6 @@
 #include <string>
 #include <string_view>
 #include <system_error>
-#include <thread>
 #include <type_traits>
 #include <utility>
 #include <variant>
@@ -162,40 +162,13 @@ template <nb::exception_type Exception = nb::exception_type::value_error,
           typename Fn>
 static auto withDiagnostics(mlir::MLIRContext* context, const char* message,
                             Fn&& fn, mlir::MLIRContext* other = nullptr) {
-  std::string diagnostics;
-  const auto caller = std::this_thread::get_id();
-  const auto collect = [&](mlir::Diagnostic& diag) {
-    // Copies can share a context. Both verification walks run on the caller.
-    if (other && std::this_thread::get_id() != caller) {
-      return mlir::failure();
-    }
-    if (!diagnostics.empty()) {
-      diagnostics.push_back('\n');
-    }
-    llvm::raw_string_ostream os(diagnostics);
-    if (!llvm::isa<mlir::UnknownLoc>(diag.getLocation())) {
-      os << diag.getLocation() << ": ";
-    }
-    os << diag;
-    for (auto& note : diag.getNotes()) {
-      os << "\nnote: ";
-      if (!llvm::isa<mlir::UnknownLoc>(note.getLocation())) {
-        os << note.getLocation() << ": ";
-      }
-      os << note;
-    }
-    return mlir::success();
-  };
-  const mlir::ScopedDiagnosticHandler handler(context, collect);
-  std::optional<mlir::ScopedDiagnosticHandler> second;
-  if (other && other != context) {
-    second.emplace(other, collect);
-  }
+  mlir::CompilerDiagnostics diagnostics(
+      context, other, mlir::CompilerDiagnostics::Capture::All);
   auto result = std::forward<Fn>(fn)();
   if (mlir::failed(result)) {
     std::string full = message;
-    if (!diagnostics.empty()) {
-      full.append(": ").append(diagnostics);
+    if (auto detail = diagnostics.takeMessage(); !detail.empty()) {
+      full.append(": ").append(detail);
     }
     throw nb::builtin_exception(Exception, full.c_str());
   }
@@ -753,22 +726,13 @@ payloadForOutput(OutputFormat output) {
     outputEnvironment = &adapted.emplace(compilerTarget, std::move(payload));
   }
   // Device compilation composes input layouts; other pipelines clear them.
-  if (qiskitOutput && outputEnvironment == nullptr) {
-    std::visit(
-        [](const auto& value) {
-          if constexpr (std::is_base_of_v<
-                            mlir::Program,
-                            std::remove_cvref_t<decltype(value)>>) {
-            if (value.module()->hasAttr(mlir::mqt::kLayoutAttr)) {
-              throw nb::builtin_exception(
-                  nb::exception_type::runtime_error,
-                  "Qiskit and QPY output require input without layout "
-                  "metadata; use "
-                  "to_qiskit() for a layout-preserving conversion");
-            }
-          }
-        },
-        input.program);
+  if (qiskitOutput && outputEnvironment == nullptr &&
+      std::visit(&mlir::Program::module, input.program)
+          ->hasAttr(mlir::mqt::kLayoutAttr)) {
+    throw nb::builtin_exception(
+        nb::exception_type::runtime_error,
+        "Qiskit and QPY output require input without layout metadata; use "
+        "to_qiskit() for a layout-preserving conversion");
   }
   const auto nativeOutput = qiskitOutput
                                 ? mlir::ProgramFormat::QC
@@ -1010,7 +974,7 @@ verifyPrograms(PythonInputTypes& types, nb::handle before, nb::handle after,
                std::vector<size_t> zeroInputs,
                std::vector<std::pair<size_t, size_t>> observedOutputs,
                size_t maxSimulationSamples, size_t workers, size_t maxSteps,
-               size_t maxCallDepth, size_t maxQubits) {
+               size_t maxCallDepth, size_t maxQubits, int64_t maxZXRewrites) {
   const mlir::qco::VerificationOptions options{
       .tolerance = tolerance,
       .zeroInputs = std::move(zeroInputs),
@@ -1025,16 +989,14 @@ verifyPrograms(PythonInputTypes& types, nb::handle before, nb::handle after,
       .observedOutputs = std::move(observedOutputs),
       .maxSimulationSamples = maxSimulationSamples,
       .workers = workers,
+      .maxZXRewrites = maxZXRewrites,
   };
   return withQCOProgram(types, before, [&](const mlir::QCOProgram& left) {
     return withQCOProgram(types, after, [&](const mlir::QCOProgram& right) {
       requireValid(left);
       requireValid(right);
       const nb::gil_scoped_release release;
-      return withDiagnostics(
-          left.module().getContext(), "invalid verification inputs or options",
-          [&] { return mlir::verify(left, right, options); },
-          right.module().getContext());
+      return unwrap(mlir::verify(left, right, options));
     });
   });
 }
@@ -1288,7 +1250,7 @@ exportQPY(mlir::QCProgram program) {
 // NOLINTNEXTLINE(misc-use-internal-linkage): module entry point.
 void registerMLIR(nb::module_& m) {
   m.doc() = "MQT Core MLIR compiler bindings.";
-  mlir::setConditionalQPYExporter(&exportQPY, &qpyAvailable);
+  mlir::setQPYExporter(&exportQPY, &qpyAvailable);
 
   nb::module_::import_("typing");
   const auto inputTypes = std::make_shared<PythonInputTypes>();
@@ -2958,6 +2920,9 @@ Raises:
                 "Normalized distance, when computed.")
         .def_ro("counterexample", &VerificationResult::counterexample,
                 "The refuting input, if found by simulation.")
+        .def_ro("diagnostic", &VerificationResult::diagnostic,
+                "Explanation for an unsupported or inconclusive result, when "
+                "available.")
         .def("__bool__", [](const VerificationResult&) -> bool {
           throw nb::type_error("inspect result.verdict explicitly");
         });
@@ -2974,6 +2939,7 @@ Raises:
           "max_steps"_a = defaults.limits.maxSteps,
           "max_call_depth"_a = defaults.limits.maxCallDepth,
           "max_qubits"_a = defaults.limits.maxQubits,
+          "max_zx_rewrites"_a = defaults.maxZXRewrites,
           sizeof...(first) == 0
               ? "Compare this program with another compiler input using "
                 ":func:`verify`."
@@ -2999,6 +2965,7 @@ Args:
     max_steps: Execution steps per program.
     max_call_depth: Call depth per program.
     max_qubits: Qubits per program including workspace.
+    max_zx_rewrites: Budget for rewrites and residual summation across the ZX proof.
 
 Returns:
     A result that distinguishes global phase for coherent comparisons.

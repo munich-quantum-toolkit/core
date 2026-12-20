@@ -67,9 +67,8 @@ public:
 
   /// Get an entry from the manager.
   ///
-  /// If an entry is available for reuse, it is returned. Otherwise, an
-  /// entry from the pre-allocated chunks is returned. If no entry is available,
-  /// a new chunk is allocated.
+  /// Reuse a returned entry first. Allocate a chunk on first use and
+  /// whenever the current chunk is full.
   /// @tparam T The type of the entry.
   /// @return A pointer to an entry.
   template <class T>
@@ -175,6 +174,7 @@ private:
 
   /// The size of an entry in bytes (as reported by `sizeof`)
   size_t entrySize_;
+  size_t initialAllocationSize_;
 
   /// Raw byte storage and its size.
   ///

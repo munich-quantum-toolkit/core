@@ -43,6 +43,7 @@ foreach(registration IN LISTS qiskit_version_registrations)
 endforeach()
 
 target_sources(${TARGET_NAME} PRIVATE ${SOURCES})
+target_include_directories(${TARGET_NAME} PRIVATE "${PROJECT_SOURCE_DIR}/mlir/lib")
 target_link_libraries(
   ${TARGET_NAME}
   PRIVATE

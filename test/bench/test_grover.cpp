@@ -91,7 +91,7 @@ TEST(Grover, RoundTripsJSON) {
   const auto manifest = toManifestJSON(configured);
   EXPECT_EQ(toManifestJSON(llvm::cantFail(groverFromManifestJSON(manifest))),
             manifest);
-  EXPECT_EQ(llvm::cantFail(benchmarkIdFromManifestJSON(manifest)), "grover");
+  test::expectManifestBenchmark(manifest, "grover");
   EXPECT_NE(manifest.find("\"success_outcome\":\"001\""), std::string::npos);
 }
 

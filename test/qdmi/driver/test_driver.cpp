@@ -587,6 +587,14 @@ TEST_P(DriverTest, JobQueryProperty) {
 }
 
 TEST_P(DriverJobTest, JobQueryProperty) {
+  // The former PROGRAM slot is reserved.
+  // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
+  EXPECT_EQ(QDMI_job_query_property(job, static_cast<QDMI_Job_Property>(2), 0,
+                                    nullptr, nullptr),
+            QDMI_ERROR_NOTSUPPORTED);
+  EXPECT_EQ(
+      QDMI_job_query_property(job, QDMI_JOB_PROPERTY_MAX, 0, nullptr, nullptr),
+      QDMI_ERROR_INVALIDARGUMENT);
   EXPECT_THAT(
       QDMI_job_query_property(job, QDMI_JOB_PROPERTY_ID, 0, nullptr, nullptr),
       testing::AnyOf(QDMI_SUCCESS, QDMI_ERROR_NOTSUPPORTED));
@@ -1337,8 +1345,8 @@ TEST(DeviceRegistrationTest,
   const auto firstOperations = value(first.getOperations());
   ASSERT_EQ(firstOperations.size(), 1);
   EXPECT_EQ(value(firstOperations[0].getName()), "r");
-  EXPECT_EQ(value(firstOperations[0].getDuration({firstSites[0]})), 7);
-  EXPECT_EQ(value(firstOperations[0].getFidelity({firstSites[0]})), 0.8);
+  EXPECT_EQ(value(firstOperations[0].getDuration(firstSites)), 7);
+  EXPECT_EQ(value(firstOperations[0].getFidelity(firstSites)), 0.8);
   EXPECT_EQ(value(second.getName()), "SC runtime two");
   EXPECT_EQ(value(second.getQubitsNum()), 2);
   const auto secondCouplingMap = value(second.getCouplingMap());

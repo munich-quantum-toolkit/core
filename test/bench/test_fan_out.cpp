@@ -101,7 +101,7 @@ TEST(FanOut, RoundTripsJSON) {
   const auto manifest = toManifestJSON(parsed);
   EXPECT_EQ(toManifestJSON(llvm::cantFail(fanOutFromManifestJSON(manifest))),
             manifest);
-  EXPECT_EQ(llvm::cantFail(benchmarkIdFromManifestJSON(manifest)), "fan-out");
+  test::expectManifestBenchmark(manifest, "fan-out");
   EXPECT_NE(manifest.find(R"("model":"fan_out")"), std::string::npos);
   EXPECT_EQ(caseId(parsed),
             caseId(llvm::cantFail(FanOut::create({.controls = 7}))));

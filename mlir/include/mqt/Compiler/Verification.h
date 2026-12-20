@@ -15,36 +15,24 @@
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/Support/LogicalResult.h"
 
+#include "llvm/Support/Error.h"
+
 #include <optional>
 
 namespace mlir {
-class QCProgram;
 class QCOProgram;
 
 /// Compare two programs at their marked entry functions.
 ///
-/// Borrow QCO programs and lower a copy of each QC program without optimizing
-/// it. For repeated comparisons, convert to QCO once. Auto checks unbound
+/// Both QCO programs are borrowed. Convert QC inputs with intoQCO() before
+/// comparison. Use copy() first to keep the QC program. Auto checks unbound
 /// angles symbolically with ZX. Use bindParameters to check specific values
 /// or qco::verify for explicit functions and bindings.
-/// A missing entry, a consumed owner or a failed conversion returns failure.
-[[nodiscard]] FailureOr<qco::VerificationResult>
+///
+/// Invalid inputs or options return an error. For unsupported or inconclusive
+/// comparisons, inspect the result's diagnostic when available.
+[[nodiscard]] llvm::Expected<qco::VerificationResult>
 verify(const QCOProgram& left, const QCOProgram& right,
-       const qco::VerificationOptions& options = {});
-
-/// Compare a QC program with a borrowed QCO program.
-[[nodiscard]] FailureOr<qco::VerificationResult>
-verify(const QCProgram& left, const QCOProgram& right,
-       const qco::VerificationOptions& options = {});
-
-/// Compare a borrowed QCO program with a QC program.
-[[nodiscard]] FailureOr<qco::VerificationResult>
-verify(const QCOProgram& left, const QCProgram& right,
-       const qco::VerificationOptions& options = {});
-
-/// Compare two QC programs after lowering a copy of each.
-[[nodiscard]] FailureOr<qco::VerificationResult>
-verify(const QCProgram& left, const QCProgram& right,
        const qco::VerificationOptions& options = {});
 
 /// Require equivalent QCO entries for a compilation result.

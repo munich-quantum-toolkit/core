@@ -309,8 +309,7 @@ TEST(ModularMultiplier, RoundTripsJSON) {
   EXPECT_EQ(toManifestJSON(llvm::cantFail(
                 modularMultiplierFromManifestJSON(superposedManifest))),
             superposedManifest);
-  EXPECT_EQ(llvm::cantFail(benchmarkIdFromManifestJSON(superposedManifest)),
-            "modular-multiplier");
+  test::expectManifestBenchmark(superposedManifest, "modular-multiplier");
   EXPECT_NE(superposedManifest.find("\"model\":\"modular_multiplier\""),
             std::string::npos);
   EXPECT_NE(superposedManifest.find("\"width\":8"), std::string::npos);

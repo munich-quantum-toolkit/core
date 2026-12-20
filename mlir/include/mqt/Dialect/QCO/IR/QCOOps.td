@@ -265,9 +265,6 @@ def XOp
   let assemblyFormat = "$qubit_in attr-dict `:` type($qubit_in)";
 
   let extraClassDeclaration = [{
-    /// Populate explicit quantum simplification patterns.
-    static void getOptimizationPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
-
         [[nodiscard]] static Matrix2x2 getUnitaryMatrix();
     }];
 }
@@ -289,9 +286,6 @@ def YOp
   let assemblyFormat = "$qubit_in attr-dict `:` type($qubit_in)";
 
   let extraClassDeclaration = [{
-    /// Populate explicit quantum simplification patterns.
-    static void getOptimizationPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
-
         [[nodiscard]] static Matrix2x2 getUnitaryMatrix();
     }];
 }
@@ -313,9 +307,6 @@ def ZOp
   let assemblyFormat = "$qubit_in attr-dict `:` type($qubit_in)";
 
   let extraClassDeclaration = [{
-    /// Populate explicit quantum simplification patterns.
-    static void getOptimizationPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
-
         [[nodiscard]] static Matrix2x2 getUnitaryMatrix();
     }];
 }
@@ -337,9 +328,6 @@ def HOp
   let assemblyFormat = "$qubit_in attr-dict `:` type($qubit_in)";
 
   let extraClassDeclaration = [{
-    /// Populate explicit quantum simplification patterns.
-    static void getOptimizationPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
-
         [[nodiscard]] static Matrix2x2 getUnitaryMatrix();
     }];
 }
@@ -361,9 +349,6 @@ def SOp
   let assemblyFormat = "$qubit_in attr-dict `:` type($qubit_in)";
 
   let extraClassDeclaration = [{
-    /// Populate explicit quantum simplification patterns.
-    static void getOptimizationPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
-
         [[nodiscard]] static Matrix2x2 getUnitaryMatrix();
     }];
 }
@@ -385,9 +370,6 @@ def SdgOp : QCOOp<"sdg",
   let assemblyFormat = "$qubit_in attr-dict `:` type($qubit_in)";
 
   let extraClassDeclaration = [{
-    /// Populate explicit quantum simplification patterns.
-    static void getOptimizationPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
-
         [[nodiscard]] static Matrix2x2 getUnitaryMatrix();
     }];
 }
@@ -409,9 +391,6 @@ def TOp
   let assemblyFormat = "$qubit_in attr-dict `:` type($qubit_in)";
 
   let extraClassDeclaration = [{
-    /// Populate explicit quantum simplification patterns.
-    static void getOptimizationPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
-
         [[nodiscard]] static Matrix2x2 getUnitaryMatrix();
     }];
 }
@@ -433,9 +412,6 @@ def TdgOp : QCOOp<"tdg",
   let assemblyFormat = "$qubit_in attr-dict `:` type($qubit_in)";
 
   let extraClassDeclaration = [{
-    /// Populate explicit quantum simplification patterns.
-    static void getOptimizationPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
-
         [[nodiscard]] static Matrix2x2 getUnitaryMatrix();
     }];
 }
@@ -457,9 +433,6 @@ def SXOp
   let assemblyFormat = "$qubit_in attr-dict `:` type($qubit_in)";
 
   let extraClassDeclaration = [{
-    /// Populate explicit quantum simplification patterns.
-    static void getOptimizationPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
-
         [[nodiscard]] static Matrix2x2 getUnitaryMatrix();
     }];
 }
@@ -481,9 +454,6 @@ def SXdgOp : QCOOp<"sxdg", traits = [UnitaryOpInterface, OneTargetZeroParameter,
   let assemblyFormat = "$qubit_in attr-dict `:` type($qubit_in)";
 
   let extraClassDeclaration = [{
-    /// Populate explicit quantum simplification patterns.
-    static void getOptimizationPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
-
         [[nodiscard]] static Matrix2x2 getUnitaryMatrix();
     }];
 }
@@ -506,9 +476,6 @@ def RXOp
   let assemblyFormat = "`(` $theta `)` $qubit_in attr-dict `:` type($qubit_in)";
 
   let extraClassDeclaration = [{
-    /// Populate explicit quantum simplification patterns.
-    static void getOptimizationPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
-
         [[nodiscard]] static Matrix2x2 unitaryMatrix(double theta);
     }];
 
@@ -533,9 +500,6 @@ def RYOp
   let assemblyFormat = "`(` $theta `)` $qubit_in attr-dict `:` type($qubit_in)";
 
   let extraClassDeclaration = [{
-    /// Populate explicit quantum simplification patterns.
-    static void getOptimizationPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
-
         [[nodiscard]] static Matrix2x2 unitaryMatrix(double theta);
     }];
 
@@ -560,9 +524,6 @@ def RZOp
   let assemblyFormat = "`(` $theta `)` $qubit_in attr-dict `:` type($qubit_in)";
 
   let extraClassDeclaration = [{
-    /// Populate explicit quantum simplification patterns.
-    static void getOptimizationPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
-
         [[nodiscard]] static Matrix2x2 unitaryMatrix(double theta);
     }];
 
@@ -587,9 +548,6 @@ def POp
   let assemblyFormat = "`(` $theta `)` $qubit_in attr-dict `:` type($qubit_in)";
 
   let extraClassDeclaration = [{
-    /// Populate explicit quantum simplification patterns.
-    static void getOptimizationPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
-
         [[nodiscard]] static Matrix2x2 unitaryMatrix(double theta);
     }];
 
@@ -705,9 +663,6 @@ def SWAPOp : QCOOp<"swap", traits = [UnitaryOpInterface, TwoTargetZeroParameter,
       "type($qubit1_in)";
 
   let extraClassDeclaration = [{
-    /// Populate explicit quantum simplification patterns.
-    static void getOptimizationPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
-
         [[nodiscard]] static Matrix4x4 getUnitaryMatrix();
     }];
 }
@@ -756,9 +711,6 @@ def DCXOp : QCOOp<"dcx",
       "type($qubit1_in)";
 
   let extraClassDeclaration = [{
-    /// Populate explicit quantum simplification patterns.
-    static void getOptimizationPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
-
         [[nodiscard]] static Matrix4x4 getUnitaryMatrix();
     }];
 }
@@ -783,9 +735,6 @@ def ECROp : QCOOp<"ecr",
       "type($qubit1_in)";
 
   let extraClassDeclaration = [{
-    /// Populate explicit quantum simplification patterns.
-    static void getOptimizationPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
-
         [[nodiscard]] static Matrix4x4 getUnitaryMatrix();
     }];
 }
@@ -975,9 +924,6 @@ def RCCXOp : QCOOp<"rccx", traits = [UnitaryOpInterface,
       "`,` type($qubit1_in) `,` type($qubit2_in)";
 
   let extraClassDeclaration = [{
-    /// Populate explicit quantum simplification patterns.
-    static void getOptimizationPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
-
         [[nodiscard]] static Matrix8x8 getUnitaryMatrix();
     }];
 }
@@ -1018,7 +964,6 @@ def UnitaryOp
         OperandRange getInputQubits() { return getQubitsIn(); }
         ResultRange getOutputQubits() { return getQubitsOut(); }
         static size_t getNumParams() { return 0; }
-        static Value getParameter(size_t i) { llvm::reportFatalUsageError("UnitaryOp has no parameters"); }
         static OperandRange getParameters() { return {nullptr, 0}; }
         [[nodiscard]] static bool hasCompileTimeKnownUnitaryMatrix() { return true; }
         [[nodiscard]] DynamicMatrix getUnitaryMatrix();
@@ -1058,7 +1003,6 @@ def BarrierOp
         OperandRange getInputQubits() { return getQubitsIn(); }
         ResultRange getOutputQubits() { return getQubitsOut(); }
         static size_t getNumParams() { return 0; }
-        static Value getParameter(size_t i) { llvm::reportFatalUsageError("BarrierOp has no parameters"); }
         static OperandRange getParameters() { return {nullptr, 0}; }
         [[nodiscard]] bool hasCompileTimeKnownUnitaryMatrix() const { return true; }
         [[nodiscard]] DynamicMatrix getUnitaryMatrix();
@@ -1111,7 +1055,6 @@ def CallOp
     OperandRange getInputQubits();
     ResultRange getOutputQubits() { return getQubitsOut(); }
     size_t getNumParams();
-    Value getParameter(size_t i) { return getParameters()[i]; }
     OperandRange getParameters();
     StringRef getBaseSymbol() { return getCallee(); }
     static bool hasCompileTimeKnownUnitaryMatrix() { return false; }
@@ -1232,7 +1175,6 @@ def CtrlOp
         ResultRange getOutputTargets() { return getTargetsOut(); }
         ResultRange getOutputControls() { return getControlsOut(); }
         size_t getNumParams() { return 0; }
-        Value getParameter(size_t i) { llvm::reportFatalUsageError("CtrlOp does not have parameters"); }
         OperandRange getParameters() { return {nullptr, 0}; }
         [[nodiscard]] bool hasCompileTimeKnownUnitaryMatrix();
         [[nodiscard]] bool getUnitaryMatrix4x4(Matrix4x4& out);
@@ -1247,8 +1189,6 @@ def CtrlOp
        OpBuilder<(ins "ValueRange":$controls, "ValueRange":$targets,
            "function_ref<SmallVector<Value>(ValueRange)>":$bodyBuilder)>,
        OpBuilder<(ins "ValueRange":$controls, "Value":$target,
-           "function_ref<Value(Value)>":$bodyBuilder)>,
-       OpBuilder<(ins "Value":$control, "Value":$target,
            "function_ref<Value(Value)>":$bodyBuilder)>];
 
   let hasCanonicalizer = 1;
@@ -1303,7 +1243,6 @@ def InvOp
         OperandRange getInputQubits() { return getQubitsIn(); }
         ResultRange getOutputQubits() { return getQubitsOut(); }
         size_t getNumParams() { return 0; }
-        Value getParameter(size_t i) { llvm::reportFatalUsageError("InvOp does not have parameters"); }
         OperandRange getParameters() { return {nullptr, 0}; }
         [[nodiscard]] bool hasCompileTimeKnownUnitaryMatrix();
         [[nodiscard]] std::optional<DynamicMatrix> getUnitaryMatrix();
@@ -1377,12 +1316,6 @@ def PowOp
         OperandRange getInputQubits() { return getQubitsIn(); }
         ResultRange getOutputQubits() { return getResults(); }
         static size_t getNumParams() { return 1; }
-        Value getParameter(size_t i) {
-          if (i != 0) {
-            llvm::reportFatalUsageError("Parameter index out of bounds");
-          }
-          return getExponent();
-        }
         OperandRange getParameters() { return getOperation()->getOperands().slice(0, 1); }
         std::optional<double> getExponentValue();
         [[nodiscard]] bool hasCompileTimeKnownUnitaryMatrix();
@@ -1421,20 +1354,69 @@ def PowOp
 // SCF operations
 //===----------------------------------------------------------------------===//
 
-def IfOp
+class QCOBranchOp<string mnemonic>
     : QCOOp<
-          "if",
-          traits = [DeclareOpInterfaceMethods<
-                        RegionBranchOpInterface, ["getNumRegionInvocations",
-                                                  "getRegionInvocationBounds",
-                                                  "getEntrySuccessorRegions",
-                                                  "getEntrySuccessorOperands"]>,
-                    DeclareOpInterfaceMethods<PromotableRegionOpInterface>,
-                    QubitScope, SingleBlock,
-                    SingleBlockImplicitTerminator<"YieldOp">,
-                    RecursivelySpeculatable, RecursiveMemoryEffects,
-                    AttrSizedResultSegments, WireOpInterface]> {
+          mnemonic, [DeclareOpInterfaceMethods<
+                         RegionBranchOpInterface, ["getRegionInvocationBounds",
+                                                   "getEntrySuccessorRegions",
+                                                   "getEntrySuccessorOperands",
+                                                   "getSuccessorInputs"]>,
+                     DeclareOpInterfaceMethods<PromotableRegionOpInterface>,
+                     QubitScope, SingleBlockImplicitTerminator<"YieldOp">,
+                     RecursivelySpeculatable, RecursiveMemoryEffects,
+                     AttrSizedResultSegments, WireOpInterface]> {
+  let results = (outs Variadic<AnyType>:$classicalResults,
+      Variadic<LinearType>:$linearResults);
+  let hasCustomAssemblyFormat = 1;
+  let skipDefaultBuilders = 1;
+  let hasCanonicalizer = 1;
+  let hasVerifier = 1;
 
+  code branchMethods = [{
+    void $cppClass::getSuccessorRegions(
+        RegionBranchPoint point, SmallVectorImpl<RegionSuccessor>& regions) {
+      if (!point.isParent()) {
+        regions.emplace_back(getOperation());
+        return;
+      }
+      for (Region* region : getRegions()) {
+        regions.emplace_back(region);
+      }
+    }
+
+    void $cppClass::getRegionInvocationBounds(
+        ArrayRef<Attribute> operands, SmallVectorImpl<InvocationBounds>& bounds) {
+      auto selector = dyn_cast_or_null<IntegerAttr>(operands.front());
+      auto* live = selector ? &selectedRegion(*this, selector) : nullptr;
+      for (Region* region : getRegions()) {
+        bounds.emplace_back(0, !live || live == region ? 1 : 0);
+      }
+    }
+
+    void $cppClass::getEntrySuccessorRegions(
+        ArrayRef<Attribute> operands, SmallVectorImpl<RegionSuccessor>& regions) {
+      if (auto selector = dyn_cast_or_null<IntegerAttr>(operands.front())) {
+        regions.emplace_back(&selectedRegion(*this, selector));
+        return;
+      }
+      getSuccessorRegions(RegionBranchPoint::parent(), regions);
+    }
+
+    ValueRange $cppClass::getSuccessorInputs(RegionSuccessor successor) {
+      if (successor.isOperation()) {
+        return getResults();
+      }
+      return successor.getSuccessor()->getArguments();
+    }
+
+    OperandRange $cppClass::getEntrySuccessorOperands(
+        RegionSuccessor /*successor*/) {
+      return getInputQubits();
+    }
+  }];
+}
+
+def IfOp : QCOBranchOp<"if"> {
   let summary = "If-then-else operation with classical and linear results";
   let description = [{
         The `qco.if` operation is an if-then-else construct similar to the standard scf.if operation.
@@ -1460,11 +1442,7 @@ def IfOp
     }];
 
   let arguments = (ins I1:$condition, Variadic<LinearType>:$qubits);
-  let results = (outs Variadic<AnyType>:$classicalResults,
-      Variadic<LinearType>:$linearResults);
   let regions = (region SizedRegion<1>:$thenRegion, SizedRegion<1>:$elseRegion);
-  let hasCustomAssemblyFormat = 1;
-  let skipDefaultBuilders = 1;
 
   let builders =
       [OpBuilder<(ins "TypeRange":$classicalResultTypes,
@@ -1506,7 +1484,7 @@ def IfOp
           return &getThenRegion().back();
         }
 
-        /// Return the yield of the else-block.
+        /// Return the yield of the then-block.
         YieldOp thenYield();
 
         /// Return the else-block.
@@ -1516,44 +1494,9 @@ def IfOp
 
         /// Return the yield of the else-block.
         YieldOp elseYield();
-
-        /// Return the result that corresponds to the given qubit operand,
-        /// or "empty" OpResult on failure.
-        OpResult getTiedResult(OpOperand* qubit);
-
-        /// Return the qubit operand that corresponds to the given result,
-        /// or `nullptr` on failure.
-        OpOperand* getTiedQubit(OpResult result);
-
-        /// Return the argument that corresponds to the given qubit operand
-        /// for the then-block, or "empty" BlockArgument on failure.
-        BlockArgument getTiedThenBlockArgument(OpOperand* qubit);
-
-        /// Return the argument that corresponds to the given qubit operand
-        /// for the else-block, or "empty" BlockArgument on failure.
-        BlockArgument getTiedElseBlockArgument(OpOperand* qubit);
-
-        /// Return the yielded value that corresponds to the given argument
-        /// for the then-block, or `nullptr` on failure.
-        OpOperand* getTiedThenYieldedValue(BlockArgument bbArg);
-
-        /// Return the yielded value that corresponds to the given argument
-        /// for the else-block, or `nullptr` on failure.
-        OpOperand* getTiedElseYieldedValue(BlockArgument bbArg);
-
-        /// Return the values populated when branching to the successor.
-        ValueRange getSuccessorInputs(RegionSuccessor successor);
-
-        /// Append the specified additional "qubit" operands: replace this if-op
-        /// with a new if-op that has the additional qubit operands.
-        ///
-        /// The operands can be of qubit or qtensor type. The branch bodies of
-        /// this if-op are moved over to the new if-op. The newly added qubits
-        /// are yielded from each branch.
-        IfOp replaceWithAdditionalQubits(RewriterBase& rewriter, ValueRange addons);
     }];
 
-  let extraClassDefinition = [{
+  let extraClassDefinition = branchMethods#[{
         YieldOp $cppClass::thenYield() {
            return cast<YieldOp>(&thenBlock()->back());
         }
@@ -1561,27 +1504,13 @@ def IfOp
            return cast<YieldOp>(&elseBlock()->back());
         }
     }];
-
-  let hasCanonicalizer = 1;
-  let hasVerifier = 1;
 }
 
 //===----------------------------------------------------------------------===//
 // Index Switch Operation
 //===----------------------------------------------------------------------===//
 
-def IndexSwitchOp
-    : QCOOp<
-          "index_switch",
-          traits = [DeclareOpInterfaceMethods<
-                        RegionBranchOpInterface, ["getRegionInvocationBounds",
-                                                  "getEntrySuccessorRegions",
-                                                  "getEntrySuccessorOperands"]>,
-                    DeclareOpInterfaceMethods<PromotableRegionOpInterface>,
-                    QubitScope, SingleBlockImplicitTerminator<"YieldOp">,
-                    RecursivelySpeculatable, RecursiveMemoryEffects,
-                    AttrSizedResultSegments, WireOpInterface]> {
-
+def IndexSwitchOp : QCOBranchOp<"index_switch"> {
   let summary =
       "Index-based switch operation with classical and linear results";
   let description = [{
@@ -1618,12 +1547,8 @@ def IndexSwitchOp
 
   let arguments = (ins Index:$arg, DenseI64ArrayAttr:$cases,
       Variadic<LinearType>:$targets);
-  let results = (outs Variadic<AnyType>:$classicalResults,
-      Variadic<LinearType>:$linearResults);
   let regions = (region SizedRegion<1>:$defaultRegion,
       VariadicRegion<SizedRegion<1>>:$caseRegions);
-  let hasCustomAssemblyFormat = 1;
-  let skipDefaultBuilders = 1;
 
   let builders =
       [OpBuilder<(ins "TypeRange":$classicalResultTypes,
@@ -1677,45 +1602,9 @@ def IndexSwitchOp
 
         /// Return the default yield operation
         YieldOp getDefaultYield();
-
-        /// Return the result that corresponds to the given target operand,
-        /// or "empty" OpResult on failure.
-        OpResult getTiedResult(OpOperand* target);
-
-        /// Return the target operand that corresponds to the given result,
-        /// or `nullptr` on failure.
-        OpOperand* getTiedTarget(OpResult result);
-
-        /// Return the argument that corresponds to the given target operand
-        /// for the i-th case, or "empty" BlockArgument on failure.
-        BlockArgument getTiedCaseBlockArgument(OpOperand* target, size_t i);
-
-        /// Return the yielded value that corresponds to the given argument
-        /// for the i-th case, or `nullptr` on failure.
-        OpOperand* getTiedCaseYieldedValue(BlockArgument bbArg, size_t i);
-
-        /// Return the argument that corresponds to the given target operand
-        /// for the default case, or "empty" BlockArgument on failure.
-        BlockArgument getTiedDefaultBlockArgument(OpOperand* target);
-
-        /// Return the yielded value that corresponds to the given argument
-        /// for the default case, or `nullptr` on failure.
-        OpOperand* getTiedDefaultYieldedValue(BlockArgument bbArg);
-
-        /// Return the values populated when branching to the successor.
-        ValueRange getSuccessorInputs(RegionSuccessor successor);
-
-        /// Append the specified additional linear operands: replace this
-        /// index_switch with a new index_switch that has the additional linear
-        /// operands.
-        ///
-        /// The operands can be of qubit or qtensor type. The branch bodies of
-        /// this index_switch are moved over to the new index_switch. The newly
-        /// added qubits are yielded from each branch.
-        IndexSwitchOp replaceWithAdditionalTargets(RewriterBase& rewriter, ValueRange addons);
     }];
 
-  let extraClassDefinition = [{
+  let extraClassDefinition = branchMethods#[{
         size_t $cppClass::getNumCases() {
           return getCaseRegions().size();
         }
@@ -1736,9 +1625,6 @@ def IndexSwitchOp
           return cast<YieldOp>(getDefaultBlock()->getTerminator());
         }
     }];
-
-  let hasCanonicalizer = 1;
-  let hasVerifier = 1;
 }
 
 #endif // MLIR_DIALECT_QCO_IR_QCOOPS_TD

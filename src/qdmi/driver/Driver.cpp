@@ -499,34 +499,6 @@ int QDMI_Device_impl_d::queryOperationProperty(
       value, sizeRet);
 }
 
-namespace {
-[[nodiscard]] QDMI_Device_Job_Parameter
-toDeviceJobParameter(const QDMI_Job_Parameter& param) {
-  switch (param) {
-  case QDMI_JOB_PARAMETER_SEED:
-    return QDMI_DEVICE_JOB_PARAMETER_SEED;
-  case QDMI_JOB_PARAMETER_RESERVATIONID:
-    return QDMI_DEVICE_JOB_PARAMETER_RESERVATIONID;
-  case QDMI_JOB_PARAMETER_SHOTSNUM:
-    return QDMI_DEVICE_JOB_PARAMETER_SHOTSNUM;
-  case QDMI_JOB_PARAMETER_CUSTOM1:
-    return QDMI_DEVICE_JOB_PARAMETER_CUSTOM1;
-  case QDMI_JOB_PARAMETER_CUSTOM2:
-    return QDMI_DEVICE_JOB_PARAMETER_CUSTOM2;
-  case QDMI_JOB_PARAMETER_CUSTOM3:
-    return QDMI_DEVICE_JOB_PARAMETER_CUSTOM3;
-  case QDMI_JOB_PARAMETER_CUSTOM4:
-    return QDMI_DEVICE_JOB_PARAMETER_CUSTOM4;
-  case QDMI_JOB_PARAMETER_CUSTOM5:
-    return QDMI_DEVICE_JOB_PARAMETER_CUSTOM5;
-  default:
-    // Reserved slots 0 and 1 are representable but have no named enumerators.
-    // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
-    return static_cast<QDMI_Device_Job_Parameter>(param);
-  }
-}
-} // namespace
-
 QDMI_Session_impl_d::QDMI_Session_impl_d(
     llvm::ArrayRef<QDMI_Device> devices) noexcept
     : devices_(devices) {}
@@ -549,7 +521,7 @@ int QDMI_Job_impl_d::setParameter(QDMI_Job_Parameter param, const size_t size,
     return QDMI_ERROR_INVALIDARGUMENT;
   }
   return device_->api().device_job_set_parameter(
-      deviceJob_, toDeviceJobParameter(param), size, value);
+      deviceJob_, static_cast<QDMI_Device_Job_Parameter>(param), size, value);
 }
 
 int QDMI_Job_impl_d::setPrograms(const QDMI_Program_Format format,
@@ -571,44 +543,14 @@ int QDMI_Job_impl_d::getProgramStatus(const size_t programIndex,
                                                       status);
 }
 
-namespace {
-[[nodiscard]] QDMI_Device_Job_Property
-toDeviceJobProperty(const QDMI_Job_Property& prop) {
-  switch (prop) {
-  case QDMI_JOB_PROPERTY_ID:
-    return QDMI_DEVICE_JOB_PROPERTY_ID;
-  case QDMI_JOB_PROPERTY_PROGRAMFORMAT:
-    return QDMI_DEVICE_JOB_PROPERTY_PROGRAMFORMAT;
-  case QDMI_JOB_PROPERTY_SEED:
-    return QDMI_DEVICE_JOB_PROPERTY_SEED;
-  case QDMI_JOB_PROPERTY_RESERVATIONID:
-    return QDMI_DEVICE_JOB_PROPERTY_RESERVATIONID;
-  case QDMI_JOB_PROPERTY_SHOTSNUM:
-    return QDMI_DEVICE_JOB_PROPERTY_SHOTSNUM;
-  case QDMI_JOB_PROPERTY_QUEUEPOSITION:
-    return QDMI_DEVICE_JOB_PROPERTY_QUEUEPOSITION;
-  case QDMI_JOB_PROPERTY_PROGRAMSNUM:
-    return QDMI_DEVICE_JOB_PROPERTY_PROGRAMSNUM;
-  case QDMI_JOB_PROPERTY_CUSTOM1:
-    return QDMI_DEVICE_JOB_PROPERTY_CUSTOM1;
-  case QDMI_JOB_PROPERTY_CUSTOM2:
-    return QDMI_DEVICE_JOB_PROPERTY_CUSTOM2;
-  case QDMI_JOB_PROPERTY_CUSTOM3:
-    return QDMI_DEVICE_JOB_PROPERTY_CUSTOM3;
-  case QDMI_JOB_PROPERTY_CUSTOM4:
-    return QDMI_DEVICE_JOB_PROPERTY_CUSTOM4;
-  case QDMI_JOB_PROPERTY_CUSTOM5:
-    return QDMI_DEVICE_JOB_PROPERTY_CUSTOM5;
-  default:
-    return QDMI_DEVICE_JOB_PROPERTY_MAX;
-  }
-}
-} // namespace
-
 int QDMI_Job_impl_d::queryProperty(QDMI_Job_Property prop, const size_t size,
                                    void* value, size_t* sizeRet) const {
+  if (QDMI_IS_INVALID_ENUM_VALUE(prop, QDMI_JOB_PROPERTY)) {
+    return QDMI_ERROR_INVALIDARGUMENT;
+  }
   return device_->api().device_job_query_property(
-      deviceJob_, toDeviceJobProperty(prop), size, value, sizeRet);
+      deviceJob_, static_cast<QDMI_Device_Job_Property>(prop), size, value,
+      sizeRet);
 }
 
 int QDMI_Job_impl_d::submit() const {

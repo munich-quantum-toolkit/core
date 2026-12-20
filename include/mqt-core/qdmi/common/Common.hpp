@@ -107,37 +107,6 @@ pathFromString(std::string_view value);
 /// Log an owned error and return its original QDMI status at a C boundary.
 int toStatus(llvm::Error error);
 
-template <class Concrete> class Singleton {
-protected:
-  /// Protected constructor to enforce the singleton pattern.
-  Singleton() = default;
-
-public:
-  // Delete move constructor and move assignment operator because of the
-  // following reason:
-  //
-  // - Users access the singleton via get() which returns a reference
-  // - Moving would invalidate the singleton's state
-  // - Users never own the singleton instance
-  Singleton(Singleton&&) = delete;
-  Singleton& operator=(Singleton&&) = delete;
-  // Delete copy constructor and assignment operator to enforce singleton.
-  Singleton(const Singleton&) = delete;
-  Singleton& operator=(const Singleton&) = delete;
-
-  /// Virtual destructor for the Singleton base class.
-  virtual ~Singleton() = default;
-
-  /// Returns the singleton instance of the derived class.
-  [[nodiscard]] static auto get() -> Concrete& {
-    // NOLINTNEXTLINE(cppcoreguidelines-owning-memory)
-    static auto* instance = new Concrete();
-    // The instance is intentionally leaked to avoid static deinitialization
-    // issues (cf. static (de)initialization order fiasco)
-    return *instance;
-  }
-};
-
 /// Report the size of `count` elements of type `T` in `sizeRet` and, when
 /// `data` is set, let `fill` write them into the caller's buffer of `size`
 /// bytes.

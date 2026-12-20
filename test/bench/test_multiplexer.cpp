@@ -110,8 +110,7 @@ TEST(Multiplexer, RoundTripsJSON) {
   EXPECT_EQ(
       toManifestJSON(llvm::cantFail(multiplexerFromManifestJSON(manifest))),
       manifest);
-  EXPECT_EQ(llvm::cantFail(benchmarkIdFromManifestJSON(manifest)),
-            "multiplexer");
+  test::expectManifestBenchmark(manifest, "multiplexer");
   EXPECT_NE(manifest.find("\"model\":\"multiplexer\""), std::string::npos);
 }
 

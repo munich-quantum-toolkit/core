@@ -73,6 +73,7 @@
 #include "llvm/Support/FileUtilities.h"
 #include "llvm/Support/LogicalResult.h"
 #include "llvm/Support/MemoryBuffer.h"
+#include "llvm/Support/SMLoc.h"
 #include "llvm/Support/SourceMgr.h"
 #include "llvm/Support/raw_ostream.h"
 
@@ -90,6 +91,7 @@
 #include <string>
 #include <system_error>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace mqt::test::compiler::programs {
@@ -142,7 +144,6 @@ TEST(CompilerProgramOwnershipTest, ValidatesAndOwnsExistingQCModules) {
   context->loadAllAvailableDialects();
 
   QCProgramBuilder builder(context.get());
-  builder.initialize();
   auto qubit = builder.allocQubit();
   builder.h(qubit);
   auto moduleOp = builder.finalize();
@@ -158,20 +159,17 @@ TEST(CompilerProgramOwnershipTest, ValidatesAndOwnsExistingQCModules) {
       mlir::failed(QCProgram::fromModule(context, OwningOpRef<ModuleOp>{})));
 
   QCProgramBuilder contextlessBuilder(context.get());
-  contextlessBuilder.initialize();
   contextlessBuilder.h(contextlessBuilder.allocQubit());
   auto contextlessModule = contextlessBuilder.finalize();
   EXPECT_TRUE(
       mlir::failed(QCProgram::fromModule({}, std::move(contextlessModule))));
 
   QCProgramBuilder emptyBuilder(context.get());
-  emptyBuilder.initialize();
   auto emptyModule = emptyBuilder.finalize();
   EXPECT_TRUE(
       mlir::succeeded(QCProgram::fromModule(context, std::move(emptyModule))));
 
   QCProgramBuilder mismatchedBuilder(context.get());
-  mismatchedBuilder.initialize();
   mismatchedBuilder.h(mismatchedBuilder.allocQubit());
   auto mismatchedModule = mismatchedBuilder.finalize();
   auto otherContext = std::make_shared<MLIRContext>(registry);
@@ -182,7 +180,6 @@ TEST(CompilerProgramOwnershipTest, ValidatesAndOwnsExistingQCModules) {
 TEST(CompilerProgramOwnershipTest, AdoptsBuiltQCModules) {
   auto context = createCompilerContext();
   QCProgramBuilder builder(context.get());
-  builder.initialize();
   builder.h(builder.allocQubit());
   auto moduleOp = builder.finalize();
   auto borrowed = *moduleOp;
@@ -478,9 +475,10 @@ h q;
   EXPECT_EQ(qcFromMLIR->str(), qcFromMLIR->copy().str());
   EXPECT_TRUE(llvm::errorToBool(
       (QCProgram::fromMLIRString("not valid MLIR")).takeError()));
-  EXPECT_TRUE(llvm::errorToBool(
-      (QCProgram::fromMLIRFile(temporaryDirectory / "missing.mlir"))
-          .takeError()));
+  auto missing = QCProgram::fromMLIRFile(temporaryDirectory / "missing.mlir");
+  ASSERT_FALSE(missing);
+  EXPECT_TRUE(
+      StringRef(llvm::toString(missing.takeError())).contains("missing.mlir"));
   EXPECT_TRUE(llvm::errorToBool(
       (QCProgram::fromOpenQASMString("not valid OpenQASM")).takeError()));
   EXPECT_TRUE(llvm::errorToBool(
@@ -606,6 +604,12 @@ TEST_F(CompilerPipelineTest, ProgramImportsRecognizeQTensorOnlyModules) {
   ASSERT_TRUE(moduleOp);
   ASSERT_TRUE(succeeded(verify(*moduleOp)));
 
+  llvm::SourceMgr buffer;
+  buffer.AddNewSourceBuffer(llvm::MemoryBuffer::getMemBufferCopy(source),
+                            llvm::SMLoc());
+  auto inferred = parseCompilerInput(buffer, context, InputFormat::MLIR);
+  ASSERT_TRUE(succeeded(inferred));
+  EXPECT_TRUE(std::holds_alternative<QCOProgram>(*inferred));
   EXPECT_TRUE(static_cast<bool>(QCOProgram::fromMLIRString(source)));
   EXPECT_TRUE(
       llvm::errorToBool((QCProgram::fromMLIRString(source)).takeError()));
@@ -1580,8 +1584,9 @@ TEST(MergeSingleQubitRotations, CancelsAcrossTheWholeRun) {
   for (int i = 0; i < 10; ++i) {
     source += "z $2; cx $2,$3;";
   }
-  auto result = value(runDefaultPipeline(OpenQASMProgram(std::move(source)),
-                                         ProgramFormat::QCOOptimized));
+  auto result =
+      value(runDefaultPipeline(value(QCProgram::fromOpenQASMString(source)),
+                               ProgramFormat::QCOOptimized));
   const auto& program = std::get<QCOProgram>(result);
   EXPECT_EQ(program.numSingleQubitGates(), 0U);
   EXPECT_EQ(program.numTwoQubitGates(), 1U);
@@ -1611,7 +1616,7 @@ TEST(MergeSingleQubitRotations, SharesRepeatedAngleSums) {
 }
 
 TEST(MergeSingleQubitRotations, PreservesAdjacentFusionAndOpenQASMExport) {
-  OpenQASMProgram input(R"(
+  auto input = value(QCProgram::fromOpenQASMString(R"(
     OPENQASM 3; include "stdgates.inc";
     input float a;
     rz(a) $0;
@@ -1624,7 +1629,7 @@ TEST(MergeSingleQubitRotations, PreservesAdjacentFusionAndOpenQASMExport) {
     cx $1, $2;
     rz(0.31) $1;
     rx(0.4) $2;
-  )");
+  )"));
   auto result =
       value(runDefaultPipeline(std::move(input), ProgramFormat::OpenQASM3));
   auto program = value(QCProgram::fromOpenQASMString(

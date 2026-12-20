@@ -29,6 +29,7 @@
 #include <cstdint>
 #include <iterator>
 #include <limits>
+#include <stop_token>
 
 namespace {
 using namespace mlir;
@@ -89,9 +90,9 @@ TEST(ZXSimplify, CommutesAnExactAffinePhaseThroughX) {
   auto moduleOp = parseSourceString<ModuleOp>(R"mlir(
     zx.diagram params ["theta"] sqrt2_pow 1 phase(pi/8 - theta/2) half_rad 1.0 : f64 {
       %in = zx.input 0
-      %a = zx.z(theta) rad 0x3C80000000000000 : f64
+      %a = zx.z(theta) half_rad 0x3C90000000000000 : f64
       %x = zx.z(pi)
-      %b = zx.z(theta) rad 0x3C80000000000000 : f64
+      %b = zx.z(theta) half_rad 0x3C90000000000000 : f64
       %c = zx.z(pi)
       %out = zx.output 0
       zx.edge %in - %a
@@ -189,6 +190,12 @@ TEST(ZXSimplify, ResumesAfterExhaustionAndRetriesOverflow) {
                                               &context);
   ASSERT_TRUE(moduleOp);
   auto diagram = *moduleOp->getOps<zx::DiagramOp>().begin();
+  std::stop_source stop;
+  stop.request_stop();
+  int64_t remaining = 10;
+  EXPECT_TRUE(failed(
+      zx::detail::simplifyWithBudget(diagram, remaining, stop.get_token())));
+  EXPECT_EQ(remaining, 10);
   // a + b overflows. Once b + c fuses the remaining sum fits.
   EXPECT_TRUE(failed(zx::simplifyZX(diagram, 1)));
   ASSERT_TRUE(succeeded(verify(diagram)));

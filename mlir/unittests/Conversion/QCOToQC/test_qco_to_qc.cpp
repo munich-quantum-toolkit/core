@@ -427,7 +427,6 @@ TEST(QCOToQCRegressionTest, RejectsUnrepresentableFunctionResultAttributes) {
   context.loadAllAvailableDialects();
 
   qco::QCOProgramBuilder builder(&context);
-  builder.initialize();
   auto function = builder.createFunction(
       "passthrough", TypeRange{qco::QubitType::get(&context)},
       [](ValueRange arguments) {
@@ -788,7 +787,6 @@ TEST(QCOToQCRegressionTest, RoundTripsBorrowedPermutation) {
   MLIRContext context(registry);
   context.loadAllAvailableDialects();
   qco::QCOProgramBuilder builder(&context);
-  builder.initialize();
   auto type = RankedTensorType::get({3}, qco::QubitType::get(&context));
   auto helper =
       builder.createFunction("mark", TypeRange{type}, [&](ValueRange args) {
@@ -827,7 +825,6 @@ TEST(QCOToQCRegressionTest, RetainsQubitRegisterName) {
   MLIRContext context(registry);
   context.loadAllAvailableDialects();
   qco::QCOProgramBuilder builder(&context);
-  builder.initialize();
   std::ignore = builder.allocQubitRegister(2, "named_qubits");
   auto moduleOp = builder.finalize();
   ASSERT_TRUE(moduleOp);

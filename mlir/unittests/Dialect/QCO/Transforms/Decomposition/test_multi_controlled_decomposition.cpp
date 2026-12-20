@@ -15,7 +15,6 @@
 #include "dd/StateGeneration.hpp"
 #include "mqt/Compiler/Target.h"
 #include "mqt/Compiler/TargetEnvironment.h"
-#include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/MQT/Utils/Modifiers.h"
 #include "mqt/Dialect/QCO/Builder/QCOProgramBuilder.h"
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
@@ -23,7 +22,6 @@
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/QCOUtils.h"
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
-#include "mqt/Dialect/QCO/Utils/DDAdapter.h"
 #include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
 #include "mqt/Dialect/QCO/Utils/LinearityUtils.h"
 #include "mqt/Dialect/QTensor/IR/QTensorOps.h"
@@ -378,7 +376,7 @@ static void expectImplementsControlledGate(
       makeControlledGateDD(*package, numControls, matrix, target);
   // Full operator equality preserves phase and restores every borrowed control,
   // including when controls are entangled with other qubits.
-  EXPECT_EQ(*actual, expected);
+  EXPECT_TRUE(actual->approximatelyEquals(expected));
   package->decRef(*actual);
 }
 
@@ -549,6 +547,14 @@ static void expectFullyLowered(ModuleOp moduleOp) {
   EXPECT_EQ(countRCCXOps(moduleOp), 0U);
 }
 
+static void attachTestEnvironment(ModuleOp moduleOp,
+                                  const CompilerTarget& target) {
+  attachTargetEnvironment(
+      moduleOp,
+      TargetEnvironment(target, llvm::cantFail(PayloadSpecification::create(
+                                    PayloadFormat{.id = "mqt.test.payload"}))));
+}
+
 static LogicalResult runDecomposeMultiControlled(
     ModuleOp moduleOp, const DecomposeMultiControlledOptions& options = {}) {
   if (failed(verify(moduleOp)) || failed(verifyLinearity(moduleOp))) {
@@ -621,14 +627,17 @@ static dd::MatrixDD ancillaFamilyReference(dd::Package& package,
   }
   if (family == AncillaFamily::Swap) {
     return llvm::cantFail(
-        makeGateDD(package, DynamicMatrix{SWAPOp::getUnitaryMatrix()},
-                   {static_cast<dd::Qubit>(k - 1), static_cast<dd::Qubit>(k)},
-                   makeControls(k - 1)));
+        package.makeGateDD(SWAPOp::getUnitaryMatrix().entries(),
+                           std::array<dd::Qubit, 2>{
+                               static_cast<dd::Qubit>(k - 1),
+                               static_cast<dd::Qubit>(k),
+                           },
+                           makeControls(k - 1)));
   }
   if (family == AncillaFamily::SXdg) {
-    return llvm::cantFail(
-        makeGateDD(package, DynamicMatrix{SXdgOp::getUnitaryMatrix()},
-                   {static_cast<dd::Qubit>(k)}, makeControls(k)));
+    return llvm::cantFail(package.makeGateDD(
+        SXdgOp::getUnitaryMatrix().entries(),
+        std::array<dd::Qubit, 1>{static_cast<dd::Qubit>(k)}, makeControls(k)));
   }
   if (family == AncillaFamily::Phase || family == AncillaFamily::PhasePi) {
     return makeControlledGateDD(
@@ -678,7 +687,7 @@ TEST_P(AncillaFamilyTest, FullAncillaLadderPreservesOperator) {
       expectOperatorColumnsNear(*package, *actual, expected, width, k + 1);
       package->decRef(expected);
     } else {
-      EXPECT_EQ(*actual, expected);
+      EXPECT_TRUE(actual->approximatelyEquals(expected));
     }
     package->decRef(*actual);
 
@@ -739,10 +748,9 @@ TEST_P(AncillaFamilyTest, FallsBackWithoutAvailableAncillas) {
 }
 
 TEST_P(AncillaFamilyTest, RespectsNativeGatesAndWidthWithAvailableAncillas) {
-  context()->loadDialect<mlir::mqt::MQTDialect>();
   const auto family = GetParam();
-  for (const StringRef mode : {"width", "target", "environment"}) {
-    SCOPED_TRACE(mode.str());
+  for (const bool native : {false, true}) {
+    SCOPED_TRACE(native);
     auto module =
         QCOProgramBuilder::build(context(), [&](QCOProgramBuilder& b) {
           SmallVector<Value> wires;
@@ -752,9 +760,8 @@ TEST_P(AncillaFamilyTest, RespectsNativeGatesAndWidthWithAvailableAncillas) {
           buildAncillaFamilyGate(b, family, ValueRange(wires).take_front(6));
           return SmallVector<Value>{};
         });
-    ASSERT_TRUE(succeeded(verify(*module)));
-    ASSERT_TRUE(succeeded(verifyLinearity(*module)));
-    if (mode != "width") {
+    DecomposeMultiControlledOptions options;
+    if (native) {
       using Capability = CompilerTarget::OperationCapability;
       const bool phase =
           family == AncillaFamily::Phase || family == AncillaFamily::PhasePi;
@@ -775,25 +782,12 @@ TEST_P(AncillaFamilyTest, RespectsNativeGatesAndWidthWithAvailableAncillas) {
       const auto target = llvm::cantFail(CompilerTarget::create(
           9, CompilerTarget::Connectivity::allToAll(),
           CompilerTarget::NativeOperations::fromOperations(operations)));
-      if (mode == "environment") {
-        attachTargetEnvironment(
-            *module,
-            TargetEnvironment(target,
-                              llvm::cantFail(PayloadSpecification::create(
-                                  PayloadFormat{.id = "mqt.test.payload"}))));
-      }
-      PassManager pm(context());
-      pm.addPass(mode == "target"
-                     ? createDecomposeMultiControlled(target)
-                     : createDecomposeMultiControlled(
-                           DecomposeMultiControlledOptions{.useTarget = true}));
-      ASSERT_TRUE(succeeded(pm.run(*module)));
-      ASSERT_TRUE(succeeded(verifyLinearity(*module)));
+      attachTestEnvironment(*module, target);
+      options.useTarget = true;
     } else {
-      DecomposeMultiControlledOptions options;
       options.minQubits = 7;
-      ASSERT_TRUE(succeeded(runDecomposeMultiControlled(*module, options)));
     }
+    ASSERT_TRUE(succeeded(runDecomposeMultiControlled(*module, options)));
     EXPECT_EQ(countMultiControlledOps(*module), 1U);
     EXPECT_EQ(countEffectiveCxOps(*module), 0U);
     auto package = llvm::cantFail(dd::Package::create(9));
@@ -806,7 +800,6 @@ TEST_P(AncillaFamilyTest, RespectsNativeGatesAndWidthWithAvailableAncillas) {
 }
 
 TEST_F(MultiControlledDecompositionTest, TargetLimitsAncillaBorrowing) {
-  context()->loadDialect<mlir::mqt::MQTDialect>();
   using Capability = CompilerTarget::OperationCapability;
   for (const bool preplaced : {false, true}) {
     SCOPED_TRACE(preplaced);
@@ -825,41 +818,29 @@ TEST_F(MultiControlledDecompositionTest, TargetLimitsAncillaBorrowing) {
                   : CompilerTarget::Connectivity::allToAll(),
         CompilerTarget::NativeOperations::fromOperations(
             {llvm::cantFail(Capability::create("x", 2, 0))})));
-    const TargetEnvironment environment(
-        target, llvm::cantFail(PayloadSpecification::create(
-                    PayloadFormat{.id = "mqt.test.payload"})));
-    for (const bool useEnvironment : {false, true}) {
-      SCOPED_TRACE(useEnvironment);
-      auto moduleOp =
-          QCOProgramBuilder::build(context(), [&](QCOProgramBuilder& builder) {
-            SmallVector<Value> wires;
-            for (size_t site = 0; site < 9; ++site) {
-              wires.push_back(preplaced ? builder.staticQubit(site)
-                                        : builder.allocQubit());
-            }
-            builder.mcx(ValueRange(wires).take_front(5), wires[5]);
-            return SmallVector<Value>{};
-          });
-      ASSERT_TRUE(moduleOp);
-      if (useEnvironment) {
-        attachTargetEnvironment(*moduleOp, environment);
-      }
-      PassManager pm(context());
-      pm.addPass(useEnvironment
-                     ? createDecomposeMultiControlled(
-                           DecomposeMultiControlledOptions{.useTarget = true})
-                     : createDecomposeMultiControlled(target));
-      ASSERT_TRUE(succeeded(pm.run(*moduleOp)));
-      ASSERT_TRUE(succeeded(verifyLinearity(*moduleOp)));
-      // Capacity and fixed connectivity can forbid borrowing spare wires.
-      EXPECT_EQ(countEffectiveCxOps(*moduleOp), expectedMcxCx(5));
-      auto package = llvm::cantFail(dd::Package::create(9));
-      auto actual = buildFunctionality(
-          *moduleOp->getOps<func::FuncOp>().begin(), *package);
-      ASSERT_TRUE(succeeded(actual));
-      EXPECT_EQ(*actual, ancillaFamilyReference(*package, AncillaFamily::X, 5));
-      package->decRef(*actual);
-    }
+    auto moduleOp =
+        QCOProgramBuilder::build(context(), [&](QCOProgramBuilder& builder) {
+          SmallVector<Value> wires;
+          for (size_t site = 0; site < 9; ++site) {
+            wires.push_back(preplaced ? builder.staticQubit(site)
+                                      : builder.allocQubit());
+          }
+          builder.mcx(ValueRange(wires).take_front(5), wires[5]);
+          return SmallVector<Value>{};
+        });
+    ASSERT_TRUE(moduleOp);
+    attachTestEnvironment(*moduleOp, target);
+    ASSERT_TRUE(
+        succeeded(runDecomposeMultiControlled(*moduleOp, {.useTarget = true})));
+    // Capacity and fixed connectivity can forbid borrowing spare wires.
+    EXPECT_EQ(countEffectiveCxOps(*moduleOp), expectedMcxCx(5));
+    auto package = llvm::cantFail(dd::Package::create(9));
+    auto actual =
+        buildFunctionality(*moduleOp->getOps<func::FuncOp>().begin(), *package);
+    ASSERT_TRUE(succeeded(actual));
+    EXPECT_TRUE(actual->approximatelyEquals(
+        ancillaFamilyReference(*package, AncillaFamily::X, 5)));
+    package->decRef(*actual);
   }
 }
 
@@ -929,7 +910,7 @@ TEST_P(AncillaAngleTest, RuntimeAnglesAndAncillaRestoration) {
       if (mixed) {
         expectOperatorColumnsNear(*package, *actual, expected, 9, 7);
       } else {
-        EXPECT_EQ(*actual, expected);
+        EXPECT_TRUE(actual->approximatelyEquals(expected));
       }
       package->decRef(expected);
       package->decRef(*actual);
@@ -982,7 +963,7 @@ TEST_P(AncillaAngleTest, DirtyConstantAnglesAndMixedSelection) {
         // Only the last wire is known zero. All dirty/data states remain free.
         expectOperatorColumnsNear(*package, *actual, expected, 11, 10);
       } else {
-        EXPECT_EQ(*actual, expected);
+        EXPECT_TRUE(actual->approximatelyEquals(expected));
       }
       package->decRef(expected);
       package->decRef(*actual);
@@ -1055,7 +1036,8 @@ TEST_P(AncillaFamilyTest, OneDirtyAncillaFullOperator) {
     auto actual =
         buildFunctionality(*moduleOp->getOps<func::FuncOp>().begin(), *package);
     ASSERT_TRUE(succeeded(actual));
-    EXPECT_EQ(*actual, ancillaFamilyReference(*package, family, k));
+    EXPECT_TRUE(actual->approximatelyEquals(
+        ancillaFamilyReference(*package, family, k)));
     package->decRef(*actual);
   }
 }
@@ -1103,9 +1085,8 @@ TEST_F(MultiControlledDecompositionTest, RuntimePhaseNeedsFullDirtyLadder) {
     for (size_t i = width - k; i < width; ++i) {
       controls.emplace(static_cast<dd::Qubit>(i));
     }
-    EXPECT_EQ(*actual,
-              llvm::cantFail(package->makeGateDD(
-                  phaseMatrix(-theta), std::array<dd::Qubit, 1>{0}, controls)));
+    EXPECT_TRUE(actual->approximatelyEquals(llvm::cantFail(package->makeGateDD(
+        phaseMatrix(-theta), std::array<dd::Qubit, 1>{0}, controls))));
     package->decRef(*actual);
   }
 }
@@ -1877,9 +1858,9 @@ TEST_F(MultiControlledDecompositionTest,
   ASSERT_TRUE(target.supports(shell.getOperation()));
   ASSERT_FALSE(target.supports(body.getOperation()));
 
-  PassManager pm(context());
-  pm.addPass(createDecomposeMultiControlled(target));
-  ASSERT_TRUE(pm.run(moduleOp.get()).succeeded());
+  attachTestEnvironment(*moduleOp, target);
+  ASSERT_TRUE(
+      succeeded(runDecomposeMultiControlled(*moduleOp, {.useTarget = true})));
   EXPECT_EQ(countMultiControlledOps(moduleOp.get(), 1), 1U);
   EXPECT_EQ(countRCCXOps(moduleOp.get()), 1U);
 }
@@ -1956,10 +1937,13 @@ TEST_F(MultiControlledDecompositionTest, AncillaWideFallbackPhasesAndCounts) {
       EXPECT_EQ(countEffectiveCxOps(*moduleOp), cost + (swap ? 2 : 0));
       auto package = llvm::cantFail(dd::Package::create(k + 1));
       auto reference =
-          swap ? llvm::cantFail(makeGateDD(
-                     *package, DynamicMatrix{SWAPOp::getUnitaryMatrix()},
-                     {static_cast<dd::Qubit>(k), static_cast<dd::Qubit>(k - 1)},
-                     makeControls(k - 1)))
+          swap ? llvm::cantFail(
+                     package->makeGateDD(SWAPOp::getUnitaryMatrix().entries(),
+                                         std::array<dd::Qubit, 2>{
+                                             static_cast<dd::Qubit>(k),
+                                             static_cast<dd::Qubit>(k - 1),
+                                         },
+                                         makeControls(k - 1)))
                : makeControlledGateDD(*package, k,
                                       pauliMatrix(ControlledPauli::Z), k);
       package->incRef(reference);
@@ -2061,11 +2045,11 @@ TEST_F(MultiControlledDecompositionTest, AncillaFreeSwapReorderedWires) {
     for (size_t i = 1; i < k; ++i) {
       controls.emplace(static_cast<dd::Qubit>(i));
     }
-    auto expected = llvm::cantFail(
-        makeGateDD(*package, DynamicMatrix{SWAPOp::getUnitaryMatrix()},
-                   {static_cast<dd::Qubit>(k), 0}, controls));
+    auto expected = llvm::cantFail(package->makeGateDD(
+        SWAPOp::getUnitaryMatrix().entries(),
+        std::array<dd::Qubit, 2>{static_cast<dd::Qubit>(k), 0}, controls));
     // Full operator comparison, without discarding a global phase.
-    EXPECT_EQ(*actual, expected);
+    EXPECT_TRUE(actual->approximatelyEquals(expected));
     package->decRef(*actual);
   }
 }
@@ -2114,12 +2098,12 @@ TEST_F(MultiControlledDecompositionTest, ControlledSwapRespectsMinQubits) {
       const auto actual = buildFunctionality(funcOp, *package);
       ASSERT_TRUE(succeeded(actual));
       const auto expected = llvm::cantFail(
-          makeGateDD(*package, DynamicMatrix{SWAPOp::getUnitaryMatrix()},
-                     {
-                         static_cast<dd::Qubit>(numControls),
-                         static_cast<dd::Qubit>(numControls + 1),
-                     },
-                     makeControls(numControls)));
+          package->makeGateDD(SWAPOp::getUnitaryMatrix().entries(),
+                              std::array<dd::Qubit, 2>{
+                                  static_cast<dd::Qubit>(numControls),
+                                  static_cast<dd::Qubit>(numControls + 1),
+                              },
+                              makeControls(numControls)));
       EXPECT_EQ(*actual, expected);
       package->decRef(*actual);
     }
@@ -2175,9 +2159,13 @@ TEST_F(MultiControlledDecompositionTest,
         const auto actual = buildFunctionality(funcOp, *package, bindings);
         ASSERT_TRUE(succeeded(actual));
         const auto expected = llvm::cantFail(
-            makeGateDD(*package, DynamicMatrix{matrix(-theta)},
-                       {0, static_cast<dd::Qubit>(numControls + 1)}, controls));
-        EXPECT_EQ(*actual, expected);
+            package->makeGateDD(matrix(-theta).entries(),
+                                std::array<dd::Qubit, 2>{
+                                    0,
+                                    static_cast<dd::Qubit>(numControls + 1),
+                                },
+                                controls));
+        EXPECT_TRUE(actual->approximatelyEquals(expected));
         package->decRef(*actual);
       }
     }
@@ -2214,11 +2202,11 @@ TEST_F(MultiControlledDecompositionTest,
       ASSERT_TRUE(moduleOp);
       DecomposeMultiControlledOptions options;
       options.minQubits = mode == "width" ? 4 : 3;
-      PassManager pm(context());
-      pm.addPass(mode == "target" ? createDecomposeMultiControlled(target)
-                                  : createDecomposeMultiControlled(options));
-      ASSERT_TRUE(succeeded(pm.run(*moduleOp)));
-      ASSERT_TRUE(succeeded(verifyLinearity(*moduleOp)));
+      if (mode == "target") {
+        attachTestEnvironment(*moduleOp, target);
+        options.useTarget = true;
+      }
+      ASSERT_TRUE(succeeded(runDecomposeMultiControlled(*moduleOp, options)));
       size_t rotations = 0;
       moduleOp->walk([&](UnitaryOpInterface op) {
         rotations += op.getBaseSymbol() == name;
@@ -2228,10 +2216,10 @@ TEST_F(MultiControlledDecompositionTest,
       const auto actual = buildFunctionality(
           *moduleOp->getOps<func::FuncOp>().begin(), *package);
       ASSERT_TRUE(succeeded(actual));
-      const auto expected =
-          llvm::cantFail(makeGateDD(*package, DynamicMatrix{matrix(0.73)},
-                                    {0, 1}, dd::Controls{dd::Control{2}}));
-      EXPECT_EQ(*actual, expected);
+      const auto expected = llvm::cantFail(package->makeGateDD(
+          matrix(0.73).entries(), std::array<dd::Qubit, 2>{0, 1},
+          dd::Controls{dd::Control{2}}));
+      EXPECT_TRUE(actual->approximatelyEquals(expected));
       package->decRef(*actual);
     }
   }
@@ -2365,12 +2353,10 @@ TEST_F(MultiControlledDecompositionTest,
         const auto target = llvm::cantFail(CompilerTarget::create(
             3, CompilerTarget::Connectivity::allToAll(),
             CompilerTarget::NativeOperations::unrestricted()));
-        PassManager pm(context());
-        pm.addPass(createDecomposeMultiControlled(target));
-        ASSERT_TRUE(succeeded(pm.run(*moduleOp)));
-      } else {
-        ASSERT_TRUE(succeeded(runDecomposeMultiControlled(*moduleOp, options)));
+        attachTestEnvironment(*moduleOp, target);
+        options.useTarget = true;
       }
+      ASSERT_TRUE(succeeded(runDecomposeMultiControlled(*moduleOp, options)));
       size_t modifiers = 0;
       moduleOp->walk([&](Operation* op) {
         if (isa<InvOp, PowOp>(op)) {

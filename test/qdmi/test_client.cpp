@@ -189,32 +189,30 @@ TEST(CustomPropertyTest, RejectsInvalidSelector) {
 TEST(StandardPropertyTest, PreservesValuesAndOptionalSupport) {
   const auto bytes = bytesOf(size_t{42});
   const auto query = queryBytes(bytes);
-  EXPECT_EQ(value(detail::queryProperty<size_t>(query, "value", "size")), 42);
-  EXPECT_EQ(value(detail::queryProperty<std::optional<size_t>>(query, "value",
-                                                               "size")),
+  EXPECT_EQ(value(detail::queryProperty<size_t>(query, "value")), 42);
+  EXPECT_EQ(value(detail::queryProperty<std::optional<size_t>>(query, "value")),
             42);
-  EXPECT_EQ(
-      value(detail::queryProperty<std::vector<size_t>>(query, "value", "size")),
-      std::vector<size_t>{42});
+  EXPECT_EQ(value(detail::queryProperty<std::vector<size_t>>(query, "value")),
+            std::vector<size_t>{42});
   const std::vector<std::byte> text{std::byte{'x'}, std::byte{0}};
-  EXPECT_EQ(value(detail::queryProperty<std::string>(queryBytes(text), "value",
-                                                     "size")),
-            "x");
+  EXPECT_EQ(
+      value(detail::queryProperty<std::string>(queryBytes(text), "value")),
+      "x");
 
   const auto unsupported = [](size_t, void*, size_t*) {
     return QDMI_ERROR_NOTSUPPORTED;
   };
-  EXPECT_EQ(value(detail::queryProperty<std::optional<size_t>>(
-                unsupported, "value", "size")),
-            std::nullopt);
-  EXPECT_EQ(value(detail::queryProperty<std::optional<std::string>>(
-                unsupported, "value", "size")),
+  EXPECT_EQ(
+      value(detail::queryProperty<std::optional<size_t>>(unsupported, "value")),
+      std::nullopt);
+  EXPECT_EQ(value(detail::queryProperty<std::optional<std::string>>(unsupported,
+                                                                    "value")),
             std::nullopt);
   EXPECT_EQ(value(detail::queryProperty<std::optional<std::vector<size_t>>>(
-                unsupported, "value", "size")),
+                unsupported, "value")),
             std::nullopt);
   const auto required = [&] {
-    return detail::queryProperty<size_t>(unsupported, "value", "size");
+    return detail::queryProperty<size_t>(unsupported, "value");
   };
   EXPECT_EQ(errorStatus(required), QDMI_ERROR_NOTSUPPORTED);
   EXPECT_EQ(errorMessage(required), "value: Not supported.");
@@ -228,14 +226,13 @@ TEST(StandardPropertyTest, ReportsStringReadErrors) {
     return output == nullptr ? QDMI_SUCCESS : QDMI_ERROR_BADSTATE;
   };
   EXPECT_EQ(errorMessage([&] {
-              return detail::queryProperty<std::string>(badState, "value",
-                                                        "size");
+              return detail::queryProperty<std::string>(badState, "value");
             }),
             "value: Bad state.");
   const std::vector<std::byte> unterminated{std::byte{'x'}};
   EXPECT_EQ(errorMessage([&] {
               return detail::queryProperty<std::string>(
-                  queryBytes(unterminated), "value", "size");
+                  queryBytes(unterminated), "value");
             }),
             "value: missing string terminator");
 }
@@ -250,13 +247,13 @@ TEST(StandardPropertyTest, RejectsMalformedSizesBeforeReading) {
     return QDMI_SUCCESS;
   };
   EXPECT_TRUE(errorStatus([&] {
-                return detail::queryProperty<std::vector<size_t>>(
-                    query, "value", "size");
+                return detail::queryProperty<std::vector<size_t>>(query,
+                                                                  "value");
               }).has_value());
   EXPECT_TRUE(
       errorStatus([&] {
         return detail::queryProperty<std::optional<std::vector<size_t>>>(
-            query, "value", "size");
+            query, "value");
       }).has_value());
   EXPECT_FALSE(read);
 }
@@ -264,20 +261,20 @@ TEST(StandardPropertyTest, RejectsMalformedSizesBeforeReading) {
 TEST(StandardPropertyTest, ValidatesStringsAndPreservesEmptyValues) {
   const std::vector<std::byte> empty;
   EXPECT_TRUE(value(detail::queryProperty<std::vector<size_t>>(
-                        queryBytes(empty), "value", "size"))
+                        queryBytes(empty), "value"))
                   .empty());
   EXPECT_TRUE(errorStatus([&] {
                 return detail::queryProperty<std::string>(queryBytes(empty),
-                                                          "value", "size");
+                                                          "value");
               }).has_value());
   const std::vector<std::byte> unterminated{std::byte{'x'}};
   EXPECT_TRUE(errorStatus([&] {
                 return detail::queryProperty<std::optional<std::string>>(
-                    queryBytes(unterminated), "value", "size");
+                    queryBytes(unterminated), "value");
               }).has_value());
   const std::vector<std::byte> terminated{std::byte{0}};
   EXPECT_EQ(value(detail::queryProperty<std::string>(queryBytes(terminated),
-                                                     "value", "size")),
+                                                     "value")),
             "");
 }
 
@@ -667,8 +664,9 @@ TEST(DeviceMetadataTest, QueriesLocalCalibrationAndTopology) {
   const auto& [first, second] = pairs->front();
   EXPECT_EQ(value(first.getIndex()), 0);
   EXPECT_EQ(value(second.getIndex()), 1);
-  EXPECT_EQ(value(cz->getDuration({first, second})), 180);
-  EXPECT_EQ(value(cz->getFidelity({first, second})), 0.995);
+  const std::array placement{first, second};
+  EXPECT_EQ(value(cz->getDuration(placement)), 180);
+  EXPECT_EQ(value(cz->getFidelity(placement)), 0.995);
   EXPECT_FALSE(value(cz->isZoned()));
   EXPECT_EQ(value(cz->getInteractionRadius()), std::nullopt);
   EXPECT_EQ(value(cz->getBlockingRadius()), std::nullopt);

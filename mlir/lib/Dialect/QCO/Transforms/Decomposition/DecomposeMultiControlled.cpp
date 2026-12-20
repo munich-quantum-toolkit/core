@@ -2321,10 +2321,6 @@ struct DecomposeMultiControlled final
     : impl::DecomposeMultiControlledBase<DecomposeMultiControlled> {
   using DecomposeMultiControlledBase::DecomposeMultiControlledBase;
 
-  DecomposeMultiControlled(const CompilerTarget& target,
-                           OwningOpRef<ModuleOp>* alternative)
-      : target_(target), alternative_(alternative) {}
-
 protected:
   void runOnOperation() override {
     if (minQubits < 3) {
@@ -2338,16 +2334,11 @@ protected:
         .minQubits = minQubits,
         .minControls = minControls,
     };
-    const auto* target = target_ ? &*target_ : nullptr;
-    if (useTarget) {
-      const auto& environment = getAnalysis<TargetEnvironmentAnalysis>();
-      if (!environment) {
-        getOperation().emitError()
-            << "expected a valid mqt.target_env: " << environment.error();
-        signalPassFailure();
-        return;
-      }
-      target = &environment.environment().target();
+    const auto* target =
+        useTarget ? getAnalysis<TargetEnvironmentAnalysis>().requireTarget()
+                  : nullptr;
+    if (useTarget && target == nullptr) {
+      return signalPassFailure();
     }
 
     bool planControls = false;
@@ -2403,8 +2394,8 @@ protected:
         }
       }
       SmallVector<CtrlOp> candidates;
-      const bool compare = alternative_ != nullptr && !*alternative_;
-      ToffoliPairs pairs(alternative_ == nullptr), products(true);
+      const bool compare = alternative != nullptr && !*alternative;
+      ToffoliPairs pairs(alternative == nullptr), products(true);
       getOperation().walk([&](CtrlOp op) {
         if (op.getNumQubits() <= 3) {
           if (minQubits == 3 && minControls <= 2) {
@@ -2433,7 +2424,7 @@ protected:
       // Keep the ordinary routing search intact when products expose a
       // different pairing.
       if (compare && !products.samePairs(pairs)) {
-        *alternative_ = products.lowerCopy(getOperation(), rewriter);
+        *alternative = products.lowerCopy(getOperation(), rewriter);
       }
       pairs.lower(rewriter);
       // These proofs remain valid only during this input-gate sweep. Discard
@@ -2478,17 +2469,18 @@ protected:
     }
   }
 
-private:
-  std::optional<CompilerTarget> target_;
-  OwningOpRef<ModuleOp>* alternative_ = nullptr;
+public:
+  OwningOpRef<ModuleOp>* alternative = nullptr;
 };
 
 } // namespace
 
 std::unique_ptr<Pass>
-createDecomposeMultiControlled(const CompilerTarget& target,
-                               OwningOpRef<ModuleOp>* alternative) {
-  return std::make_unique<DecomposeMultiControlled>(target, alternative);
+createDecomposeMultiControlledForRouting(OwningOpRef<ModuleOp>& alternative) {
+  auto pass = std::make_unique<DecomposeMultiControlled>(
+      DecomposeMultiControlledOptions{.useTarget = true});
+  pass->alternative = &alternative;
+  return pass;
 }
 
 } // namespace mlir::qco

@@ -14,81 +14,23 @@
 /// The MQT QDMI device implementation for its DD-based simulator.
 
 #include "mqt_ddsim_qdmi/device.h"
-#include "qdmi/common/Common.hpp"
 
 #include "llvm/ADT/ilist.h"
 #include "llvm/ADT/ilist_node.h"
 
-#include <atomic>
 #include <cstddef>
 #include <cstdint>
-#include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <random>
-#include <string>
 #include <vector>
 
 namespace qdmi::dd {
 struct Execution;
-class Device final : public Singleton<Device> {
-  friend class Singleton;
-
-  /// Provides access to the device name.
-  std::string name_;
-
-  /// The list of device sessions.
-  llvm::iplist<MQT_DDSIM_QDMI_Device_Session_impl_d> sessions_;
-  /// Mutex protecting access to sessions_.
-  mutable std::mutex sessionsMutex_;
-
-  /// RNG for generating unique IDs.
-  std::mt19937_64 rng_{std::random_device{}()};
-  /// Mutex protecting RNG usage.
-  mutable std::mutex rngMutex_;
-
-  /// Distribution for generating unique IDs.
-  std::uniform_int_distribution<> dis_ =
-      std::uniform_int_distribution<>(0, std::numeric_limits<int>::max());
-
-  /// The number of running jobs.
-  std::atomic<size_t> runningJobs_{0};
-
-  /// Private constructor to enforce the singleton pattern.
-  Device();
-
-public:
-  /// Allocates a new device session.
-  ///
-  /// @see MQT_DDSIM_QDMI_device_session_alloc
-  auto sessionAlloc(MQT_DDSIM_QDMI_Device_Session* session) -> QDMI_STATUS;
-
-  /// Frees a device session.
-  ///
-  /// @see MQT_DDSIM_QDMI_device_session_free
-  auto sessionFree(MQT_DDSIM_QDMI_Device_Session session) -> void;
-
-  /// Query a device property.
-  ///
-  /// @see MQT_DDSIM_QDMI_device_session_query_device_property
-  auto queryProperty(QDMI_Device_Property prop, size_t size, void* value,
-                     size_t* sizeRet) const -> QDMI_STATUS;
-
-  /// Generates a unique ID.
-  auto generateUniqueID() -> int;
-
-  /// Bumps the number of running programs.
-  auto increaseRunningJobs() -> void;
-
-  /// Decreases the number of running programs.
-  auto decreaseRunningJobs() -> void;
-};
 } // namespace qdmi::dd
 
 /// Implementation of the MQT_DDSIM_QDMI_Device_Session structure.
-struct MQT_DDSIM_QDMI_Device_Session_impl_d
-    : llvm::ilist_node<MQT_DDSIM_QDMI_Device_Session_impl_d> {
+struct MQT_DDSIM_QDMI_Device_Session_impl_d {
 private:
   /// The status of the session.
   enum class Status : uint8_t {
@@ -163,7 +105,7 @@ private:
   MQT_DDSIM_QDMI_Device_Session_impl_d* session_;
 
   /// The unique identifier of the job.
-  int id_ = 0;
+  uint64_t id_;
 
   QDMI_Program_Format format_ = QDMI_PROGRAM_FORMAT_MAX;
   size_t numShots_ = 1024;

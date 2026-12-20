@@ -529,6 +529,11 @@ protected:
                               : TargetPipeline::Synthesize;
     const bool compare =
         canCompareNativeCircuits(target, analysis.environment().target());
+    // The first nested pass must see the routing target, even on a flat
+    // circuit.
+    if (moduleOp->getAttr(mqt::TargetEnvAttr::name) != original) {
+      getAnalysisManager().invalidate({});
+    }
     prepare(*working, pipeline, compare);
     moduleOp->setAttr(mqt::TargetEnvAttr::name, original);
   }
@@ -1096,7 +1101,9 @@ void CompileForTargetPass::Search::populateOptimizations(
   if (features.simple && features.phase) {
     pm.addPass(mqt::createNormalizeGlobalPhases());
   }
-  pm.addPass(qco::createCombineControlledGates(target, grouping));
+  pm.addPass(grouping != nullptr
+                 ? qco::createCombineControlledGatesForRouting(*grouping)
+                 : qco::createCombineControlledGates({.useTarget = true}));
   pm.addPass(mqt::createSimplifyQuantum());
   // Only calls and structured control flow can transfer constants across
   // blocks. Target preparation rejects unstructured branches.
@@ -1122,8 +1129,9 @@ void CompileForTargetPass::Search::populateOptimizations(
   // Borrow before placement while allocations still prove clean states.
   if ((!features.simple || features.multiControlledX) &&
       !needsSitesForDecomposition(target)) {
-    pm.addPass(qco::createDecomposeMultiControlled(
-        target, collectRoutes ? grouping : nullptr));
+    pm.addPass(collectRoutes && grouping != nullptr
+                   ? qco::createDecomposeMultiControlledForRouting(*grouping)
+                   : qco::createDecomposeMultiControlled({.useTarget = true}));
   }
   if (target.hasDeviceConstraints()) {
     // Drop unused slots before placement checks target capacity.
@@ -1153,15 +1161,15 @@ populateTargetMapping(OpPassManager& pm, const CompilerTarget& target,
           CompilerTarget::Connectivity::Kind::AllToAll) {
     pm.addPass(qco::createPlacementPass());
     if (needsSitesForDecomposition(target)) {
-      pm.addPass(qco::createDecomposeMultiControlled(target));
+      pm.addPass(qco::createDecomposeMultiControlled({.useTarget = true}));
     }
   }
-  pm.addPass(qco::createFuseTwoQubitGates(target));
+  pm.addPass(qco::createFuseTwoQubitGates({.useTarget = true}));
   // U fusion shrinks runs before routing. Other bases can expand symbolic
   // runs, so emit them once during native synthesis, after cleanup.
   if (const auto basis = target.synthesisBasis();
       basis && basis->singleQubit == CompilerTarget::SingleQubitBasis::U) {
-    pm.addPass(qco::createFuseSingleQubitUnitaryRuns(target));
+    pm.addPass(qco::createFuseSingleQubitUnitaryRuns({.useTarget = true}));
   }
   // Keep native controlled U bodies; distribute other composites for lowering.
   if (unroll) {

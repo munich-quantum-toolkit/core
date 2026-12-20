@@ -10,8 +10,8 @@
 
 #include "mqt/Dialect/QIR/Execution/Runtime/QIR.h"
 
+#include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
-#include "mqt/Dialect/QCO/Utils/DDAdapter.h"
 #include "mqt/Dialect/QIR/Execution/Runtime/Runtime.h"
 
 #include "llvm/ADT/SmallVector.h"
@@ -96,7 +96,8 @@ static auto applyGateMatrix(const std::array<double, NumParams>& parameters,
     }
   }
   requireSuccess(runtime.apply(
-      mlir::qco::getStandardGateMatrix<GateOp>(parameters), controls, targets));
+      mlir::qco::getStandardGateMatrix<GateOp>(parameters).entries(), controls,
+      targets));
 }
 
 template <typename GateOp, size_t NumTargets, typename... Args>

@@ -23,11 +23,11 @@ namespace dd {
 struct DDPackageConfig {
   /// Initial buckets per vector level; must be a power of two.
   size_t utVecNumBucket = 64U;
-  /// Vector nodes allocated up front; must be positive.
+  /// Vector nodes allocated on first use; must be positive.
   size_t utVecInitialAllocationSize = 2048U;
   /// Initial buckets per matrix level; must be a power of two.
   size_t utMatNumBucket = 64U;
-  /// Matrix nodes allocated up front; must be positive.
+  /// Matrix nodes allocated on first use; must be positive.
   size_t utMatInitialAllocationSize = 2048U;
   /// Per-level unique-table bucket ceiling; must cover both initial capacities.
   size_t utMaxNumBucket = 1048576U;

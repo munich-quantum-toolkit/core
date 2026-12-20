@@ -487,17 +487,11 @@ protected:
       });
       qco::CtrlOp::getOptimizationPatterns(patterns, &getContext());
       qco::InvOp::getLoweringPatterns(patterns, &getContext());
-      qco::DCXOp::getOptimizationPatterns(patterns, &getContext());
-      qco::ECROp::getOptimizationPatterns(patterns, &getContext());
+      qco::populateFixedGatePatterns(patterns);
       qco::GPhaseOp::getOptimizationPatterns(patterns, &getContext());
-      qco::HOp::getOptimizationPatterns(patterns, &getContext());
-      qco::POp::getOptimizationPatterns(patterns, &getContext());
-      qco::RCCXOp::getOptimizationPatterns(patterns, &getContext());
       qco::ROp::getOptimizationPatterns(patterns, &getContext());
       populateTwoQubitRotationPatterns(patterns, target ? &*target : nullptr);
-      qco::RXOp::getOptimizationPatterns(patterns, &getContext());
-      qco::RYOp::getOptimizationPatterns(patterns, &getContext());
-      qco::RZOp::getOptimizationPatterns(patterns, &getContext());
+      qco::populateSingleQubitRotationPatterns(patterns);
       patterns.add(mergeCommutingRotations<qco::RXOp>);
       patterns.add(mergeCommutingRotations<qco::RYOp>);
       patterns.add(mergeCommutingRotations<qco::RZOp>);
@@ -506,18 +500,8 @@ protected:
       patterns.add(mergeCommutingRotations<qco::RZXOp>);
       patterns.add(mergeCommutingRotations<qco::RZZOp>);
       patterns.add(mergeCommutingRotations<qco::POp>);
-      qco::SOp::getOptimizationPatterns(patterns, &getContext());
-      qco::SWAPOp::getOptimizationPatterns(patterns, &getContext());
-      qco::SXOp::getOptimizationPatterns(patterns, &getContext());
-      qco::SXdgOp::getOptimizationPatterns(patterns, &getContext());
-      qco::SdgOp::getOptimizationPatterns(patterns, &getContext());
-      qco::TOp::getOptimizationPatterns(patterns, &getContext());
-      qco::TdgOp::getOptimizationPatterns(patterns, &getContext());
       qco::U2Op::getOptimizationPatterns(patterns, &getContext());
       qco::UOp::getOptimizationPatterns(patterns, &getContext());
-      qco::XOp::getOptimizationPatterns(patterns, &getContext());
-      qco::YOp::getOptimizationPatterns(patterns, &getContext());
-      qco::ZOp::getOptimizationPatterns(patterns, &getContext());
 
       patterns.add(+[](qco::IdOp op, PatternRewriter& rewriter) {
         rewriter.replaceOp(op, op.getQubitIn());

@@ -60,13 +60,13 @@ TEST(BenchmarkJSON, ReportsParameterErrorsAtTheirSource) {
 TEST(BenchmarkJSON, RejectsInvalidInstanceEnvelopes) {
   expectInvalidJSON(
       [] {
-        return benchmarkIdFromInstanceSpecificationJSON(
+        return parseInstanceSpecificationJSON(
             R"({"schema_version":1,"benchmark":"ghz","parameters":{"qubits":2},"extra":true})");
       },
       "extra");
   expectInvalidJSON(
       [] {
-        return benchmarkIdFromInstanceSpecificationJSON(
+        return parseInstanceSpecificationJSON(
             R"({"schema_version":1,"benchmark":"new","parameters":{}})");
       },
       "unsupported benchmark 'new'");

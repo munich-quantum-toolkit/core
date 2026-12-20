@@ -110,17 +110,6 @@ struct JobDeleter {
   std::shared_ptr<DriverSession> session;
 };
 
-/// Remove the terminator that a QDMI provider must append to a string.
-[[nodiscard]] inline llvm::Error stripTerminator(std::string& value,
-                                                 const llvm::Twine& message) {
-  if (value.empty() || value.back() != '\0') {
-    return qdmi::makeError(QDMI_ERROR_FATAL,
-                           message + ": missing string terminator");
-  }
-  value.pop_back();
-  return llvm::Error::success();
-}
-
 [[nodiscard]] inline llvm::Expected<std::optional<size_t>>
 queuePositionFromResult(const int result, const size_t queuePosition) {
   if (result == QDMI_ERROR_NOTSUPPORTED || result == QDMI_ERROR_BADSTATE) {
@@ -179,27 +168,31 @@ template <typename T> struct PropertyValue<std::optional<T>> {
 
 /// Decode a standard property, distinguishing unsupported from empty values.
 template <typename T, typename Query>
-[[nodiscard]] llvm::Expected<T>
-queryProperty(Query query, const llvm::Twine& msg, const llvm::Twine& sizeMsg) {
+[[nodiscard]] llvm::Expected<T> queryProperty(Query query,
+                                              const llvm::Twine& msg) {
   using Value = PropertyValue<T>::type;
   constexpr bool optional = !std::same_as<T, Value>;
   if constexpr (std::ranges::contiguous_range<Value>) {
-    auto value = queryBuffer<Value>(query, sizeMsg, msg);
+    auto value = queryBuffer<Value>(query, msg + " size", msg);
     if constexpr (std::same_as<Value, std::string>) {
       if (value && *value) {
-        if (auto error = stripTerminator(**value, msg)) {
-          return error;
+        auto& text = **value;
+        if (text.empty() || text.back() != '\0') {
+          return qdmi::makeError(QDMI_ERROR_FATAL,
+                                 msg + ": missing string terminator");
         }
+        text.pop_back();
       }
     }
     if constexpr (optional) {
       return value;
     } else {
-      return requireSupported(std::move(value), sizeMsg);
+      return requireSupported(std::move(value), msg + " size");
     }
   } else {
     static_assert(std::is_arithmetic_v<Value> ||
-                  std::same_as<Value, QDMI_Device_Status>);
+                  std::same_as<Value, QDMI_Device_Status> ||
+                  std::same_as<Value, QDMI_Program_Format>);
     Value value{};
     const auto result = query(sizeof(value), &value, nullptr);
     if constexpr (optional) {
@@ -218,8 +211,7 @@ template <custom_property_value T, typename Query>
 [[nodiscard]] llvm::Expected<std::optional<T>>
 queryCustomValue(Query query, const llvm::Twine& description) {
   if constexpr (std::ranges::contiguous_range<T>) {
-    return queryProperty<std::optional<T>>(query, "Querying " + description,
-                                           "Querying " + description + " size");
+    return queryProperty<std::optional<T>>(query, "Querying " + description);
   } else {
     // The caller chooses the scalar type, so verify its size before reading.
     auto size = querySize(query, "Querying " + description + " size");
@@ -406,8 +398,7 @@ private:
           return session_->api->session_query_session_property(
               session_->handle.get(), prop, size, value, sizeRet);
         },
-        llvm::Twine("Querying ") + qdmi::toString(prop),
-        llvm::Twine("Querying the size of ") + qdmi::toString(prop));
+        llvm::Twine("Querying ") + qdmi::toString(prop));
   }
 
   std::shared_ptr<detail::DriverSession> session_;
@@ -458,24 +449,11 @@ public:
   /// @see QDMI_DEVICE_PROPERTY_SITES
   [[nodiscard]] llvm::Expected<std::vector<Site>> getSites() const;
 
-  /// Returns the list of regular sites (without zone sites) available
-  /// on the device.
-  ///
-  /// Filters all sites and only returns regular sites, i.e., where
-  /// `isZone()` yields `false`. These represent actual potential physical
-  /// qubit locations on the device lattice.
-  /// @returns vector of regular sites
-  /// @see QDMI_DEVICE_PROPERTY_SITES
+  /// Return sites for which `Site::isZone()` is false, in device order.
+  /// These can include non-qubit sites such as computational resonators.
   [[nodiscard]] llvm::Expected<std::vector<Site>> getRegularSites() const;
 
-  /// Returns the list of zone sites (without regular sites) available
-  /// on the device.
-  ///
-  /// Filters all sites and only returns zone sites, i.e., where
-  /// `isZone()` yields `true`. These represent a zone, i.e., an extent where
-  /// zoned operations can be performed, not individual qubit locations.
-  /// @returns a vector of zone sites
-  /// @see QDMI_DEVICE_PROPERTY_SITES
+  /// Return sites for which `Site::isZone()` is true, in device order.
   [[nodiscard]] llvm::Expected<std::vector<Site>> getZones() const;
 
   /// @see QDMI_DEVICE_PROPERTY_OPERATIONS
@@ -667,6 +645,10 @@ private:
   builtin_driver::openDevice(std::string_view, std::string_view,
                              const std::optional<std::filesystem::path>&);
 
+  /// Filter by zone status only when requested.
+  [[nodiscard]] llvm::Expected<std::vector<Site>>
+  querySites(std::optional<bool> zones) const;
+
   /// Wrap operation handles while retaining their owning device session.
   [[nodiscard]] std::vector<Operation>
   wrapOperations(std::span<const QDMI_Operation> operations) const;
@@ -680,7 +662,6 @@ private:
           return api().device_query_device_property(device_, prop, size, value,
                                                     sizeRet);
         },
-        llvm::Twine("Querying ") + qdmi::toString(prop),
         llvm::Twine("Querying ") + qdmi::toString(prop));
   }
 
@@ -712,6 +693,12 @@ private:
 ///
 /// @see QDMI_Job
 class Job {
+  [[nodiscard]] auto propertyQuery(QDMI_Job_Property prop) const {
+    return [this, prop](size_t size, void* value, size_t* sizeRet) {
+      return api().job_query_property(job_.get(), prop, size, value, sizeRet);
+    };
+  }
+
 public:
   Job(Job&&) noexcept = default;
   Job& operator=(Job&&) noexcept = default;
@@ -819,12 +806,8 @@ public:
     if (!qdmiPropertyResult) {
       return qdmiPropertyResult.takeError();
     }
-    const auto qdmiProperty = *qdmiPropertyResult;
     return detail::queryCustomValue<T>(
-        [this, qdmiProperty](const size_t size, void* value, size_t* sizeRet) {
-          return api().job_query_property(job_.get(), qdmiProperty, size, value,
-                                          sizeRet);
-        },
+        propertyQuery(*qdmiPropertyResult),
         "custom job property CUSTOM" +
             llvm::Twine(static_cast<unsigned>(property)));
   }
@@ -1021,9 +1004,8 @@ private:
       return api().device_query_site_property(device_, site_, prop, size, value,
                                               sizeRet);
     };
-    return detail::queryProperty<T>(
-        query, llvm::Twine("Querying ") + qdmi::toString(prop),
-        llvm::Twine("Querying the size of ") + qdmi::toString(prop));
+    return detail::queryProperty<T>(query, llvm::Twine("Querying ") +
+                                               qdmi::toString(prop));
   }
 
   /// The QDMI device handle that owns the site.
@@ -1068,18 +1050,18 @@ public:
 
   /// @see QDMI_OPERATION_PROPERTY_NAME
   [[nodiscard]] llvm::Expected<std::string>
-  getName(const std::vector<Site>& sites = {},
-          const std::vector<double>& params = {}) const;
+  getName(std::span<const Site> sites = {},
+          std::span<const double> params = {}) const;
 
   /// @see QDMI_OPERATION_PROPERTY_QUBITSNUM
   [[nodiscard]] llvm::Expected<std::optional<size_t>>
-  getQubitsNum(const std::vector<Site>& sites = {},
-               const std::vector<double>& params = {}) const;
+  getQubitsNum(std::span<const Site> sites = {},
+               std::span<const double> params = {}) const;
 
   /// @see QDMI_OPERATION_PROPERTY_PARAMETERSNUM
   [[nodiscard]] llvm::Expected<size_t>
-  getParametersNum(const std::vector<Site>& sites = {},
-                   const std::vector<double>& params = {}) const;
+  getParametersNum(std::span<const Site> sites = {},
+                   std::span<const double> params = {}) const;
 
   /// Each alternative gives one inclusive (lower, upper) range per parameter,
   /// in parameter order.
@@ -1092,28 +1074,28 @@ public:
 
   /// @see QDMI_OPERATION_PROPERTY_DURATION
   [[nodiscard]] llvm::Expected<std::optional<uint64_t>>
-  getDuration(const std::vector<Site>& sites = {},
-              const std::vector<double>& params = {}) const;
+  getDuration(std::span<const Site> sites = {},
+              std::span<const double> params = {}) const;
 
   /// @see QDMI_OPERATION_PROPERTY_FIDELITY
   [[nodiscard]] llvm::Expected<std::optional<double>>
-  getFidelity(const std::vector<Site>& sites = {},
-              const std::vector<double>& params = {}) const;
+  getFidelity(std::span<const Site> sites = {},
+              std::span<const double> params = {}) const;
 
   /// @see QDMI_OPERATION_PROPERTY_INTERACTIONRADIUS
   [[nodiscard]] llvm::Expected<std::optional<uint64_t>>
-  getInteractionRadius(const std::vector<Site>& sites = {},
-                       const std::vector<double>& params = {}) const;
+  getInteractionRadius(std::span<const Site> sites = {},
+                       std::span<const double> params = {}) const;
 
   /// @see QDMI_OPERATION_PROPERTY_BLOCKINGRADIUS
   [[nodiscard]] llvm::Expected<std::optional<uint64_t>>
-  getBlockingRadius(const std::vector<Site>& sites = {},
-                    const std::vector<double>& params = {}) const;
+  getBlockingRadius(std::span<const Site> sites = {},
+                    std::span<const double> params = {}) const;
 
   /// @see QDMI_OPERATION_PROPERTY_IDLINGFIDELITY
   [[nodiscard]] llvm::Expected<std::optional<double>>
-  getIdlingFidelity(const std::vector<Site>& sites = {},
-                    const std::vector<double>& params = {}) const;
+  getIdlingFidelity(std::span<const Site> sites = {},
+                    std::span<const double> params = {}) const;
 
   /// @see QDMI_OPERATION_PROPERTY_ISAPPLICABLEEVERYWHERE
   [[nodiscard]] llvm::Expected<std::optional<bool>>
@@ -1146,8 +1128,8 @@ public:
 
   /// @see QDMI_OPERATION_PROPERTY_MEANSHUTTLINGSPEED
   [[nodiscard]] llvm::Expected<std::optional<uint64_t>>
-  getMeanShuttlingSpeed(const std::vector<Site>& sites = {},
-                        const std::vector<double>& params = {}) const;
+  getMeanShuttlingSpeed(std::span<const Site> sites = {},
+                        std::span<const double> params = {}) const;
 
   /// Queries an implementation-defined custom operation property.
   ///
@@ -1161,8 +1143,8 @@ public:
   template <custom_property_value T>
   [[nodiscard]] llvm::Expected<std::optional<T>>
   queryCustomProperty(const CustomProperty property,
-                      const std::vector<Site>& sites = {},
-                      const std::vector<double>& params = {}) const {
+                      std::span<const Site> sites = {},
+                      std::span<const double> params = {}) const {
     auto qdmiPropertyResult =
         detail::customProperty(property, QDMI_OPERATION_PROPERTY_CUSTOM1);
     if (!qdmiPropertyResult) {
@@ -1191,13 +1173,11 @@ private:
   /// Query an operation property.
   template <typename T>
   [[nodiscard]] llvm::Expected<T>
-  queryProperty(const QDMI_Operation_Property prop,
-                const std::vector<Site>& sites,
-                const std::vector<double>& params) const {
-    return detail::queryProperty<T>(
-        propertyQuery(prop, sites, params),
-        llvm::Twine("Querying ") + qdmi::toString(prop),
-        llvm::Twine("Querying ") + qdmi::toString(prop));
+  queryProperty(const QDMI_Operation_Property prop, std::span<const Site> sites,
+                std::span<const double> params) const {
+    return detail::queryProperty<T>(propertyQuery(prop, sites, params),
+                                    llvm::Twine("Querying ") +
+                                        qdmi::toString(prop));
   }
 
   /// The QDMI device handle that owns the operation.

@@ -115,15 +115,16 @@ bit[2] c = measure q;
   EXPECT_EQ((*input)->getBuffer(), direct->source());
   EXPECT_TRUE(static_cast<bool>(QCProgram::fromOpenQASMFile(path)));
 
+  auto inputQC = QCProgram::fromOpenQASMString(direct->source());
+  MQT_ASSERT_SUCCESS(inputQC);
   auto imported =
-      runDefaultPipeline(CompilerInput(*direct), ProgramFormat::QCImport);
+      runDefaultPipeline(std::move(*inputQC), ProgramFormat::QCImport);
   MQT_ASSERT_SUCCESS(imported);
   ASSERT_TRUE(std::holds_alternative<QCProgram>(*imported));
   EXPECT_EQ(std::get<QCProgram>(*imported).inspect().numQubits, 3);
 
-  auto compiled =
-      runDefaultPipeline(CompilerInput(OpenQASMProgram(direct->source())),
-                         ProgramFormat::QIRAdaptive);
+  auto compiled = runDefaultPipeline(std::move(std::get<QCProgram>(*imported)),
+                                     ProgramFormat::QIRAdaptive);
   MQT_ASSERT_SUCCESS(compiled);
   EXPECT_TRUE(std::holds_alternative<QIRProgram>(*compiled));
 

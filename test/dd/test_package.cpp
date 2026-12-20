@@ -1052,7 +1052,7 @@ TEST(DDPackageTest, UniqueTableGrowthPreservesLookupsStatisticsAndRoots) {
   const auto gate = value(makeGate(package, x, {0}));
   package.incRef(gate);
   const auto counters = [](const UniqueTable& table) {
-    const auto& s = value(table.getStats(0));
+    const auto s = value(table.getStats(0));
     return std::array{s.numBuckets, s.numEntries, s.lookups};
   };
   const auto vectorStats = counters(PackageInternals::vUniqueTable(package));
@@ -1066,11 +1066,10 @@ TEST(DDPackageTest, UniqueTableGrowthPreservesLookupsStatisticsAndRoots) {
              &PackageInternals::mUniqueTable(package),
          }) {
       for (size_t q = 1; q < width; ++q) {
-        const auto& stats = value(table->getStats(q));
+        const auto stats = value(table->getStats(q));
         EXPECT_EQ(stats.numEntries, 0);
         EXPECT_EQ(stats.lookups, 0);
-        EXPECT_EQ(stats.numBuckets, value(table->getStats(0)).numBuckets);
-        EXPECT_EQ(table->getTables()[q].size(), stats.numBuckets);
+        EXPECT_EQ(stats.numBuckets, 0);
       }
     }
   }
@@ -1124,11 +1123,14 @@ TEST(DDPackageTest, UniqueTableEntryCountControlsCollection) {
   EXPECT_EQ(errorCode([&] { return table.resize(1); }),
             std::errc::invalid_argument);
   EXPECT_EQ(table.getNumEntries(), 2);
-  EXPECT_EQ(value(table.getStats(1)).numEntries, 1);
+  const auto before = value(table.getStats(1));
+  EXPECT_EQ(before.numEntries, 1);
   EXPECT_EQ(errorCode([&] { return table.getStats(2); }),
             std::errc::result_out_of_range);
   low->mark();
   EXPECT_EQ(table.garbageCollect<vNode>(), 1);
+  EXPECT_EQ(value(table.getStats(1)).numEntries, 0);
+  EXPECT_EQ(value(table.getStats(1)).lookups, before.lookups);
   EXPECT_FALSE(low->isMarked());
   EXPECT_EQ(table.getNumEntries(), 1);
   EXPECT_FALSE(table.possiblyNeedsCollection());
@@ -1343,7 +1345,7 @@ TEST(DDPackageTest, MatrixViewsValidateDimensionsAndQubits) {
   auto& package = *packageOwner;
   const std::array scalar{std::complex<fp>{0.25, 0.5}};
   EXPECT_EQ(value(package.makeGateDD(scalar, {})),
-            mEdge::terminal(package.cn.lookup(scalar[0])));
+            mEdge::terminal(package.cn.lookupRoot(ComplexValue{scalar[0]})));
   const auto entry = [&scalar](size_t, size_t) { return scalar[0]; };
   EXPECT_TRUE(value(package.makeDDFromMatrix(0, entry)).isOneTerminal());
   EXPECT_EQ(value(package.makeDDFromMatrix(1, entry)),
@@ -1378,7 +1380,7 @@ TEST(DDPackageTest, MatrixViewsValidateDimensionsAndQubits) {
   auto emptyOwner = value(Package::create(0));
   auto& empty = *emptyOwner;
   EXPECT_EQ(value(empty.makeGateDD(scalar, {})),
-            mEdge::terminal(empty.cn.lookup(scalar[0])));
+            mEdge::terminal(empty.cn.lookupRoot(ComplexValue{scalar[0]})));
 }
 
 TEST(DDPackageTest, MatrixConstructionRejectsRaggedRows) {

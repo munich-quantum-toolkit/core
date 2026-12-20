@@ -10,6 +10,7 @@
 
 #include "mqt/Dialect/MQT/Utils/Angles.h"
 #include "mqt/Dialect/MQT/Utils/ConstantFolding.h"
+#include "mqt/Dialect/MQT/Utils/ModifierPatterns.h"
 #include "mqt/Dialect/MQT/Utils/Modifiers.h"
 #include "mqt/Dialect/MQT/Utils/Parameters.h"
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
@@ -20,7 +21,6 @@
 
 #include "ModifierUtils.h"
 
-#include "mlir/IR/Block.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/MLIRContext.h"
@@ -34,9 +34,6 @@
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/SmallVectorExtras.h"
 
-#include <cassert>
-#include <cstddef>
-#include <cstdint>
 #include <optional>
 
 using namespace mlir;
@@ -165,37 +162,7 @@ private:
 
     // Every qubit output of the original control follows its input qubit to the
     // corresponding output of the merged control.
-    qco::detail::replacePermutedModifier(op, merged, rewriter);
-  }
-};
-
-/// Drop the target qubits that the body does not use.
-struct DropUnusedTargets final : OpRewritePattern<CtrlOp> {
-  using OpRewritePattern::OpRewritePattern;
-
-  LogicalResult matchAndRewrite(CtrlOp op,
-                                PatternRewriter& rewriter) const override {
-    auto* body = op.getBody();
-    const auto used = qco::detail::getUsedQubitIndices(*body);
-    if (used.size() == op.getNumTargets()) {
-      return failure();
-    }
-
-    const auto targets = llvm::map_to_vector(
-        used, [&](const size_t index) { return op.getTargetsIn()[index]; });
-    auto newOp =
-        CtrlOp::create(rewriter, op.getLoc(), op.getControlsIn(), targets,
-                       [&](ValueRange args) -> SmallVector<Value> {
-                         return qco::detail::inlineNarrowedBody(
-                             *body, op.getTargetsIn(), used, args, rewriter);
-                       });
-
-    SmallVector<Value> results(newOp.getControlsOut());
-    llvm::append_range(results,
-                       qco::detail::restoreUnusedQubits(op.getTargetsIn(), used,
-                                                        newOp.getTargetsOut()));
-    rewriter.replaceOp(op, results);
-    return success();
+    qco::detail::PatternOps::replacePermutedModifier(op, merged, rewriter);
   }
 };
 
@@ -205,30 +172,17 @@ void CtrlOp::build(OpBuilder& odsBuilder, OperationState& odsState,
                    ValueRange controls, ValueRange targets,
                    function_ref<SmallVector<Value>(ValueRange)> bodyBuilder) {
   build(odsBuilder, odsState, controls, targets);
-  mqt::buildModifierBody<QubitType>(odsBuilder, odsState, targets.size(),
-                                    [&](OpBuilder& builder, Block& block) {
-                                      YieldOp::create(
-                                          builder, odsState.location,
-                                          bodyBuilder(block.getArguments()));
-                                    });
+  mqt::buildModifierBody<QubitType, YieldOp>(odsBuilder, odsState,
+                                             targets.size(), bodyBuilder);
 }
 
 void CtrlOp::build(OpBuilder& odsBuilder, OperationState& odsState,
                    ValueRange controls, Value target,
                    function_ref<Value(Value)> bodyBuilder) {
-  build(odsBuilder, odsState, controls.getTypes(), target.getType(), controls,
-        target);
-  mqt::buildModifierBody<QubitType>(
-      odsBuilder, odsState, 1, [&](OpBuilder& builder, Block& block) {
-        YieldOp::create(builder, odsState.location,
-                        bodyBuilder(block.getArgument(0)));
-      });
-}
-
-void CtrlOp::build(OpBuilder& odsBuilder, OperationState& odsState,
-                   Value control, Value target,
-                   function_ref<Value(Value)> bodyBuilder) {
-  build(odsBuilder, odsState, ValueRange{control}, target, bodyBuilder);
+  build(odsBuilder, odsState, controls, ValueRange{target},
+        [&](ValueRange args) {
+          return SmallVector<Value>{bodyBuilder(args.front())};
+        });
 }
 
 LogicalResult CtrlOp::verifyRegions() {
@@ -288,7 +242,7 @@ std::optional<DynamicMatrix> CtrlOp::getUnitaryMatrix() {
 void CtrlOp::getCanonicalizationPatterns(RewritePatternSet& results,
                                          MLIRContext* context) {
   results.add(mqt::eraseEmptyModifier<UnitaryOpInterface, CtrlOp>);
-  results.add<DropUnusedTargets>(context);
+  results.add<mqt::DropUnusedTargets<detail::PatternOps, CtrlOp>>(context);
 }
 
 void CtrlOp::getOptimizationPatterns(RewritePatternSet& results,

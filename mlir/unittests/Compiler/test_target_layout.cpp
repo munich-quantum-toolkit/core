@@ -29,6 +29,7 @@
 #include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
 #include "mqt/Dialect/QCO/Utils/LinearityUtils.h"
 #include "mqt/Dialect/QCO/Utils/Verification.h"
+#include "mqt/Dialect/QCO/Utils/VerificationTypes.h"
 #include "mqt/Dialect/QIR/Utils/QIRProfile.h"
 #include "mqt/Dialect/QIR/Utils/QIRUtils.h"
 #include "mqt/Dialect/QTensor/IR/QTensorOps.h"
@@ -2092,9 +2093,9 @@ TEST_F(CompilerPipelineTest, RestrictedNativeExtraDoesNotBlockDecomposition) {
             llvm::cantFail(Capability::create("measure", 1, 0)),
         })));
     auto result = runDefaultPipeline(
-        CompilerInput{OpenQASMProgram(
+        llvm::cantFail(QCProgram::fromOpenQASMString(
             "OPENQASM 3; include \"stdgates.inc\"; qubit[3] q; bit[3] c; "
-            "h q[0]; rccx q[2], q[1], q[0]; c = measure q;")},
+            "h q[0]; rccx q[2], q[1], q[0]; c = measure q;")),
         TargetEnvironment(target,
                           llvm::cantFail(PayloadSpecification::forProgramFormat(
                               ProgramFormat::OpenQASM3))));
@@ -2412,7 +2413,7 @@ TEST_F(CompilerPipelineTest, IndexedPlacementRetainsTargetAndPayloadChecks) {
   for (const auto format :
        {ProgramFormat::QIRAdaptive, ProgramFormat::OpenQASM3}) {
     auto result = runDefaultPipeline(
-        CompilerInput{OpenQASMProgram(source)},
+        llvm::cantFail(QCProgram::fromOpenQASMString(source)),
         TargetEnvironment(
             target,
             llvm::cantFail(PayloadSpecification::forProgramFormat(format))));
@@ -2450,14 +2451,6 @@ x q;
   EXPECT_NE(qco->str().find("qco.static"), std::string::npos);
 }
 
-static FailureOr<DDWireLayout> wireLayout(func::FuncOp func) {
-  auto roots = visitDDGates(func, [](DDGate) { return success(); });
-  if (failed(roots)) {
-    return failure();
-  }
-  return resolveDDWireLayout(func, *roots);
-}
-
 TEST_F(CompilerPipelineTest, DDWiresRetainMovedAndOccupiedWorkspace) {
   auto program = QCOProgram::fromMLIRString(R"mlir(
     module attributes {mqt.layout = {
@@ -2468,8 +2461,9 @@ TEST_F(CompilerPipelineTest, DDWiresRetainMovedAndOccupiedWorkspace) {
         %a = qco.static 7 : !qco.qubit
         %b = qco.static 9007199254740993 : !qco.qubit
         %c = qco.static 42 : !qco.qubit
-        qco.sink %a : !qco.qubit
-        qco.sink %b : !qco.qubit
+        %x, %y = qco.swap %a, %b : !qco.qubit, !qco.qubit
+        qco.sink %x : !qco.qubit
+        qco.sink %y : !qco.qubit
         qco.sink %c : !qco.qubit
         return
       }
@@ -2480,20 +2474,20 @@ TEST_F(CompilerPipelineTest, DDWiresRetainMovedAndOccupiedWorkspace) {
   MQT_ASSERT_SUCCESS(program);
   auto moduleOp = program->module();
   auto entry = mlir::mqt::getEntryPoint(moduleOp);
-  auto result = wireLayout(entry);
+  auto identity = moduleOp.lookupSymbol<func::FuncOp>("identity");
+  // Site 19 moves, 42 is occupied and 20 is idle. Only four sites are needed.
+  auto result = qco::verify(entry, identity, {.limits = {.maxQubits = 4}});
   ASSERT_TRUE(succeeded(result));
-  // Site 19 routes to the data input site, 42 is occupied and 20 is idle.
-  EXPECT_EQ(result->numInputs, 1U);
-  EXPECT_EQ(result->inputWires, (std::vector<dd::Qubit>{1, 3, 2, 0}));
-  EXPECT_EQ(result->outputWires, (std::vector<dd::Qubit>{0, 1, 2, 3}));
-
-  auto helper = wireLayout(moduleOp.lookupSymbol<func::FuncOp>("identity"));
-  ASSERT_TRUE(succeeded(helper));
-  EXPECT_EQ(helper->numInputs, 1U);
+  EXPECT_EQ(result->verdict, VerificationVerdict::Equivalent);
+  result = qco::verify(entry, identity, {.limits = {.maxQubits = 3}});
+  ASSERT_TRUE(succeeded(result));
+  EXPECT_EQ(result->verdict, VerificationVerdict::Inconclusive);
 
   auto first = *entry.getOps<StaticOp>().begin();
   first.setIndex(8);
-  EXPECT_TRUE(failed(wireLayout(entry)));
+  result = qco::verify(entry, identity);
+  ASSERT_TRUE(succeeded(result));
+  EXPECT_EQ(result->verdict, VerificationVerdict::Unsupported);
 }
 
 TEST_F(CompilerPipelineTest, DDWiresComposeLayoutOverOriginalSourceSlots) {
@@ -2506,26 +2500,39 @@ TEST_F(CompilerPipelineTest, DDWiresComposeLayoutOverOriginalSourceSlots) {
         %ab = qtensor.alloc(%n) {mqt.source_qubit_indices = array<i64: 2, 0>}
             : tensor<2x!qco.qubit>
         %c = qco.alloc {mqt.source_qubit_indices = array<i64: 3>} : !qco.qubit
-        qtensor.dealloc %ab : tensor<2x!qco.qubit>
+        %zero = arith.constant 0 : index
+        %rest, %a = qtensor.extract %ab[%zero] : tensor<2x!qco.qubit>
+        %x = qco.x %a : !qco.qubit
+        %out = qtensor.insert %x into %rest[%zero] : tensor<2x!qco.qubit>
+        qtensor.dealloc %out : tensor<2x!qco.qubit>
         qco.sink %c : !qco.qubit
         return
+      }
+      func.func private @expected(%a: !qco.qubit, %b: !qco.qubit, %c: !qco.qubit)
+          -> (!qco.qubit, !qco.qubit, !qco.qubit) {
+        %x = qco.x %a : !qco.qubit
+        %y, %z = qco.swap %b, %c : !qco.qubit, !qco.qubit
+        return %x, %y, %z : !qco.qubit, !qco.qubit, !qco.qubit
       }
     })mlir");
   MQT_ASSERT_SUCCESS(program);
   auto entry = mlir::mqt::getEntryPoint(program->module());
-  auto result = wireLayout(entry);
+  auto expected = program->module().lookupSymbol<func::FuncOp>("expected");
+  // Slot 1 is absent from the register but still participates in routing.
+  auto result = qco::verify(entry, expected);
   ASSERT_TRUE(succeeded(result));
-  // Source slot 1 is absent from the register but remains part of the map.
-  EXPECT_EQ(result->numInputs, 3U);
-  EXPECT_EQ(result->inputWires, (std::vector<dd::Qubit>{0, 1, 3, 2}));
-  EXPECT_EQ(result->outputWires, (std::vector<dd::Qubit>{0, 3, 1, 2}));
+  EXPECT_EQ(result->verdict, VerificationVerdict::Equivalent);
 
   auto alloc = *entry.getOps<qco::AllocOp>().begin();
   alloc->setAttr(mlir::mqt::kSourceQubitIndicesAttr,
                  DenseI64ArrayAttr::get(entry.getContext(), {0}));
-  EXPECT_TRUE(failed(wireLayout(entry)));
+  result = qco::verify(entry, expected);
+  ASSERT_TRUE(succeeded(result));
+  EXPECT_EQ(result->verdict, VerificationVerdict::Unsupported);
   alloc->removeAttr(mlir::mqt::kSourceQubitIndicesAttr);
-  EXPECT_TRUE(failed(wireLayout(entry)));
+  result = qco::verify(entry, expected);
+  ASSERT_TRUE(succeeded(result));
+  EXPECT_EQ(result->verdict, VerificationVerdict::Unsupported);
 }
 
 TEST_F(CompilerPipelineTest, StagedPreparationRetainsIdleSourceWireOrder) {
@@ -2534,6 +2541,7 @@ TEST_F(CompilerPipelineTest, StagedPreparationRetainsIdleSourceWireOrder) {
   MQT_ASSERT_SUCCESS(qc);
   auto program = std::move(*qc).intoQCO();
   ASSERT_TRUE(succeeded(program));
+  auto original = program->copy();
   const auto target = llvm::cantFail(
       CompilerTarget::create(4, CompilerTarget::Connectivity::allToAll(),
                              CompilerTarget::NativeOperations::unrestricted()));
@@ -2546,22 +2554,7 @@ TEST_F(CompilerPipelineTest, StagedPreparationRetainsIdleSourceWireOrder) {
   ASSERT_TRUE(sourceCount);
   EXPECT_EQ(sourceCount.getInt(), 4);
 
-  const auto checkWires = [&] {
-    auto entry = mlir::mqt::getEntryPoint(moduleOp);
-    std::vector<dd::Qubit> targets;
-    auto roots = visitDDGates(entry, [&](DDGate gate) {
-      targets.insert(targets.end(), gate.targets.begin(), gate.targets.end());
-      return success();
-    });
-    ASSERT_TRUE(succeeded(roots));
-    const auto wires = resolveDDWireLayout(entry, *roots);
-    ASSERT_TRUE(succeeded(wires));
-    ASSERT_EQ(wires->numInputs, 4U);
-    ASSERT_EQ(wires->inputWires.size(), 4U);
-    EXPECT_EQ(targets, (std::vector<dd::Qubit>{wires->inputWires[1]}));
-    EXPECT_EQ(wires->inputWires, wires->outputWires);
-  };
-  checkWires();
+  expectFullUnitaryEqual(original.module(), moduleOp, 4);
 
   const auto prepared = program->str();
   EXPECT_TRUE(failed(
@@ -2581,9 +2574,12 @@ TEST_F(CompilerPipelineTest, StagedPreparationRetainsIdleSourceWireOrder) {
   ASSERT_TRUE(site);
   EXPECT_EQ(layout->initial[1], site.getIndex());
   EXPECT_EQ(program->str().find("source_qubit_"), std::string::npos);
-  checkWires();
+  expectFullUnitaryEqual(original.module(), moduleOp, 4);
   moduleOp->removeAttr(mlir::mqt::kLayoutAttr);
-  EXPECT_TRUE(failed(wireLayout(mlir::mqt::getEntryPoint(moduleOp))));
+  const auto result = qco::verify(mlir::mqt::getEntryPoint(original.module()),
+                                  mlir::mqt::getEntryPoint(moduleOp));
+  ASSERT_TRUE(succeeded(result));
+  EXPECT_EQ(result->verdict, VerificationVerdict::Unsupported);
 }
 
 TEST_F(CompilerPipelineTest, StagedCompilationRestoresExecutionTarget) {
