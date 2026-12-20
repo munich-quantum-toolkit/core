@@ -2515,28 +2515,33 @@ TEST_F(TargetSynthesisTest, OverlappingControlledPhasesReachNativeBasis) {
 }
 
 TEST_F(TargetSynthesisTest, NativeSynthesisSharesRepeatedParameterConstants) {
-  const auto hadamards = [](QCOProgramBuilder& builder) {
+  const auto circuit = [](QCOProgramBuilder& builder) {
     for (int64_t wire = 0; wire < 2; ++wire) {
       auto qubit = builder.staticQubit(wire);
       builder.sink(builder.h(qubit));
     }
+    for (int64_t wire = 2; wire < 4; ++wire) {
+      builder.sink(builder.u(.37, -.19, .23, builder.staticQubit(wire)));
+    }
     return llvm::SmallVector<Value>{};
   };
-  auto expected = build(hadamards);
-  auto synthesized = build(hadamards);
-  const auto target = makeUCxTarget();
+  auto expected = build(circuit);
+  auto synthesized = build(circuit);
+  const auto target = makeUCxTarget(4);
   ASSERT_TRUE(mlir::succeeded(mlir::verify(*synthesized)));
   ASSERT_TRUE(mlir::succeeded(mlir::qco::verifyLinearity(*synthesized)));
   ASSERT_TRUE(mlir::succeeded(runTargetPass(
       *synthesized, target, mlir::qco::createTargetNativeSynthesis())));
 
   auto gates = llvm::to_vector(mainFunction(*synthesized).getOps<UOp>());
-  ASSERT_EQ(gates.size(), 2U);
-  // Standalone synthesis must avoid duplicate constants without a CSE pass.
-  for (auto [first, second] :
-       llvm::zip_equal(gates[0].getParameters(), gates[1].getParameters())) {
-    ASSERT_TRUE(first.getDefiningOp<mlir::arith::ConstantOp>());
-    EXPECT_EQ(first, second);
+  ASSERT_EQ(gates.size(), 4U);
+  // Share both generated and preexisting literals without a CSE pass.
+  for (const auto i : {0U, 2U}) {
+    for (auto [first, second] : llvm::zip_equal(gates[i].getParameters(),
+                                                gates[i + 1].getParameters())) {
+      ASSERT_TRUE(first.getDefiningOp<mlir::arith::ConstantOp>());
+      EXPECT_EQ(first, second);
+    }
   }
   ASSERT_TRUE(mlir::succeeded(runTargetPass(
       *synthesized, target, mlir::qco::createVerifyTargetConformance())));
