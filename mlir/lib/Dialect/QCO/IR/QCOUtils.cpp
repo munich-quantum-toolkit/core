@@ -137,8 +137,6 @@ premultiplyUnitaryInBody(UnitaryOpInterface unitary, size_t numTargets,
   }
   if (!acc) {
     acc = matrix->embedInNqubit(numTargets, *q0, *q1);
-  } else if (numTargets == 2) {
-    acc->premultiplyByEmbedded2Q(matrix->reorderForQubits(*q0, *q1), 2, 0, 1);
   } else {
     acc->premultiplyByEmbedded2Q(*matrix, numTargets, *q0, *q1);
   }
