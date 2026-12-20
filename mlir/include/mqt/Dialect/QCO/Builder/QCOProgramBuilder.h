@@ -10,7 +10,7 @@
 
 #pragma once
 
-#include "mqt/Dialect/CBit/IR/CBitAttributes.h"
+#include "mqt/Dialect/MQT/IR/ProgramBuilder.h"
 #include "mqt/Dialect/MQT/Utils/Parameters.h"
 
 #include "mlir/Dialect/Func/IR/FuncOps.h"
@@ -24,7 +24,6 @@
 #include "llvm/ADT/DenseMap.h"
 
 #include <cstdint>
-#include <string>
 #include <utility>
 #include <variant>
 
@@ -78,7 +77,7 @@ namespace qco {
 ///
 /// auto moduleOp = builder.finalize();
 /// ```
-class QCOProgramBuilder final : public ImplicitLocOpBuilder {
+class QCOProgramBuilder final : public mqt::ProgramBuilder {
 public:
   /// Start a program in the entry block of `main`.
   /// Finalization derives the result types from the returned values.
@@ -108,19 +107,6 @@ public:
   ///
   /// Ordinary results are followed by updated scalar qubits and registers.
   SmallVector<Value> call(func::FuncOp callee, ValueRange operands);
-
-  //===--------------------------------------------------------------------===//
-  // Constants
-  //===--------------------------------------------------------------------===//
-
-  /// Create an arithmetic i64 constant.
-  Value intConstant(int64_t value);
-
-  /// Create an arithmetic f64 constant.
-  Value floatConstant(double value);
-
-  /// Create an arithmetic i1 constant.
-  Value boolConstant(bool value);
 
   //===--------------------------------------------------------------------===//
   // Memory Management
@@ -194,36 +180,6 @@ public:
   /// %t3, %q2 = qtensor.extract %t2[%c2]: tensor<3x!qco.qubit>
   /// ```
   QubitRegister allocQubitRegister(int64_t size, StringRef name = {});
-
-  /// Allocate a classical bit register
-  ///
-  /// The register uses `!cbit.reg<N>`. Its initialization is explicit
-  /// and independent of every other register built by this builder.
-  ///
-  /// @param size Number of bits (must be positive)
-  /// @param name Optional source-level register name; defaults to no name
-  /// @param initialization Initial value of the register elements; defaults to
-  /// zero
-  /// @return The CBit register value
-  ///
-  /// @par Example:
-  /// ```c++
-  /// auto c = builder.allocClassicalBitRegister(3, "c");
-  /// ```
-  /// ```mlir
-  /// %c = cbit.alloc(#cbit.init<zero>) {mqt.register_name = "c"}
-  ///     : !cbit.reg<3>
-  /// ```
-  Value allocClassicalBitRegister(
-      int64_t size, StringRef name = {},
-      cbit::Initialization initialization = cbit::Initialization::Zero);
-
-  /// Load one value from a classical-bit register.
-  Value loadClassicalBit(Value reg, const std::variant<int64_t, Value>& index);
-
-  /// Store one value in a classical-bit register.
-  void storeClassicalBit(Value value, Value reg,
-                         const std::variant<int64_t, Value>& index);
 
   //===--------------------------------------------------------------------===//
   // QTensor operations
@@ -1699,13 +1655,6 @@ public:
         const function_ref<Value(QCOProgramBuilder&)>& buildFunc);
 
 private:
-  enum class AllocationMode : uint8_t { Unset, Static, Dynamic };
-
-  OwningOpRef<ModuleOp> moduleOp_;
-
-  /// Check if the builder has been finalized
-  void checkFinalized() const;
-
   //===--------------------------------------------------------------------===//
   /// Linear Ownership Tracking Helpers
   //===--------------------------------------------------------------------===//
@@ -1788,12 +1737,6 @@ private:
 
   /// Keep the register identity across changes of the tensor SSA value.
   DenseMap<Value, int64_t> validTensors;
-
-  /// Track whether static or dynamic qubit allocation is used.
-  AllocationMode allocationMode = AllocationMode::Unset;
-
-  /// Check allocation mode and placement.
-  void ensureAllocationMode(AllocationMode requestedMode);
 };
 } // namespace qco
 } // namespace mlir
