@@ -13,6 +13,7 @@
 #include "mqt/Dialect/MQT/IR/MQTAttributes.h"
 #include "mqt/Dialect/QIR/Utils/QIRUtils.h"
 #include "mqt/Target/IQM/Export.h"
+#include "mqt/Target/QIR/TranslateQIRToQC.h"
 
 #include "Export.h"
 
@@ -150,6 +151,21 @@ FailureOr<IQMJSONProgram> exportIQMJSON(ModuleOp moduleOp,
     return failure();
   }
   return IQMJSONProgram(std::move(*source));
+}
+
+FailureOr<QCProgram> QIRProgram::intoQC() && {
+  auto storage = std::move(*this).releaseStorage();
+  llvm::LLVMContext context;
+  auto llvmModule = qir::translateToLLVM(*storage.mod, context);
+  if (!llvmModule) {
+    return failure();
+  }
+  auto converted = qc::translateQIRToQC(*llvmModule, storage.context.get());
+  if (!converted) {
+    return failure();
+  }
+  return QCProgram::fromModule(std::move(storage.context),
+                               std::move(converted));
 }
 
 FailureOr<std::string>

@@ -100,13 +100,14 @@ optimizations. It also consumes typed MLIR programs unless `copy=True` is set.
 
 ## Execute LLVM text or bitcode
 
-For a synchronous result, pass LLVM text as `str` or bitcode as `bytes` to
-`sample` or `simulate`. MQT Core reads the entry point's Base or Adaptive
-profile and the QIR version from module metadata. Omit `seed` for fresh
-randomness or pass an unsigned 32-bit integer for reproducible sampling.
-Reproducibility requires the same program, build, execution path, and worker
-configuration. A profile declaration is not LLVM conformance validation. Use the
-QDMI job API below for asynchronous execution and additional result types.
+To run trusted QIR directly on DDSIM, pass LLVM text (`str`), bitcode (`bytes`),
+or a path to a `.ll` or `.bc` file to `sample` or `simulate`. MQT Core reads the
+entry point's Base or Adaptive profile and the QIR version from module metadata.
+Omit `seed` for fresh randomness or pass an unsigned 32-bit integer for
+reproducible sampling. Reproducibility requires the same program, build,
+execution path, and worker configuration. A profile declaration is not LLVM
+conformance validation. Use the QDMI job API below for asynchronous execution
+and additional result types.
 
 ```{code-cell} ipython3
 from mqt.core.mlir import sample, simulate
@@ -115,21 +116,33 @@ print(sample(base_llvm, shots=32, seed=71))
 print(simulate(base_llvm))
 ```
 
-When submitting a QDMI job, choose the format for both the serialized data and
-the profile declared on its entry point. The DDSIM worker rejects a mismatch
-before running the program.
+To
+[compile QIR for a device](../mlir/mqt_compiler_collection.md#compile-a-qir-program),
+pass `target` to `sample` with the same input or a `QIRProgram`. MQT Core
+imports the program, maps it to the device and chooses an execution format. Use
+`submit_program` if you need the job handle.
+
+```{code-cell} ipython3
+from mqt.core.qdmi import builtin_driver
+
+device = builtin_driver.open_device("mqt.ddsim.default")
+print(sample(base, target=device, shots=32, seed=71))
+```
+
+To run the original QIR unchanged, use `device.submit_job`. Choose the format
+that matches the encoding and the profile declared on the entry point. The DDSIM
+worker rejects a mismatch before running the program.
 
 | Profile  | LLVM text (`str`)                   | LLVM bitcode (`bytes`)              |
 | -------- | ----------------------------------- | ----------------------------------- |
 | Base     | `ProgramFormat.QIR_BASE_STRING`     | `ProgramFormat.QIR_BASE_MODULE`     |
 | Adaptive | `ProgramFormat.QIR_ADAPTIVE_STRING` | `ProgramFormat.QIR_ADAPTIVE_MODULE` |
 
-Open DDSIM by its stable device ID and submit the Base program as text:
+Submit the Base Profile program as text:
 
 ```{code-cell} ipython3
-from mqt.core.qdmi import ProgramFormat, Session
+from mqt.core.qdmi import ProgramFormat
 
-device = Session().get_device("mqt.ddsim.default")
 job = device.submit_job(base_llvm, ProgramFormat.QIR_BASE_STRING, num_shots=256, seed=7)
 assert job.wait()
 counts = job.get_counts()

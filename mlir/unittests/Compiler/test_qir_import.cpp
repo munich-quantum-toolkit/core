@@ -367,6 +367,9 @@ TEST(QIRImport, ImportsTypedPointerProgramWithUnrecordedResult) {
 }
 
 TEST(QIRImport, RejectsUnsupportedPrograms) {
+  expectImportError(
+      replaceAll(std::string(QIR_FEEDBACK), "ret i64 0", "ret i64 42"),
+      "must return void or constant zero");
   const std::string source(QIR_V1);
   const auto replace = [&](std::string_view from, std::string_view to) {
     return replaceAll(source, from, to);

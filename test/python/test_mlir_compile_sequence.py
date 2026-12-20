@@ -23,6 +23,7 @@ from mqt.core.mlir import (
     OutputFormat,
     QCOProgram,
     QCProgram,
+    QIRProgram,
     compile_program,
     sample,
     submit_program,
@@ -62,7 +63,7 @@ def test_sequence_infers_each_source_format(tmp_path: Path, *, as_paths: bool) -
         outputs = compile_program(paths, target=target)
     else:
         outputs = compile_program(sources, target=target)
-    assert_type(outputs, list[QCProgram | QCOProgram | JeffProgram | OpenQASMProgram])
+    assert_type(outputs, list[QCProgram | QCOProgram | JeffProgram | OpenQASMProgram | QIRProgram])
     assert isinstance(outputs[0], OpenQASMProgram)
     assert isinstance(outputs[1], QCProgram)
     assert sample(outputs[0], shots=1) == {"0": 1}

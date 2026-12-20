@@ -48,6 +48,7 @@
 #include "mqt/Dialect/MQT/IR/QubitLayout.h"
 #include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
 #include "mqt/Dialect/QCO/Utils/Verification.h"
+#include "mqt/Dialect/QIR/Utils/QIRProfile.h"
 #include "mqt/bench/Generate.h"
 #include "qdmi/Parameters.hpp"
 #include "qdmi/QDMI.hpp"
@@ -87,6 +88,8 @@
 #include "llvm/Support/Error.h"
 #include "llvm/Support/FormatVariadic.h"
 #include "llvm/Support/LogicalResult.h"
+#include "llvm/Support/MemoryBuffer.h"
+#include "llvm/Support/SourceMgr.h"
 #include "llvm/Support/raw_ostream.h"
 
 #include <array>
@@ -358,6 +361,16 @@ static auto bindConversion(Result (Program::*method)(Args...) &&,
   };
 }
 
+using PythonSource = std::variant<std::string_view, nb::bytes>;
+
+/// Borrow Python's text or binary buffer, including any embedded nulls.
+[[nodiscard]] static std::string_view sourceView(const PythonSource& source) {
+  if (const auto* bytes = std::get_if<nb::bytes>(&source)) {
+    return {bytes->c_str(), bytes->size()};
+  }
+  return std::get<std::string_view>(source);
+}
+
 /// Check whether @p input unambiguously looks like source text.
 [[nodiscard]] static bool isSourceString(const std::string_view input) {
   auto source = input;
@@ -366,6 +379,7 @@ static auto bindConversion(Result (Program::*method)(Args...) &&,
     source.remove_prefix(1);
   }
   return input.find('\n') != std::string_view::npos ||
+         source.starts_with("define ") ||
          input.find("OPENQASM") != std::string_view::npos ||
          (source.starts_with("module") && source.size() > 6U &&
           std::isspace(static_cast<unsigned char>(source[6])) != 0);
@@ -398,6 +412,7 @@ struct PythonInputTypes {
       nb::module_::import_("collections.abc").attr("Sequence");
   nb::object pathLike = nb::module_::import_("os").attr("PathLike");
   nb::object string = nb::borrow<nb::object>(nb::str("").type());
+  nb::object bytes = nb::borrow<nb::object>(nb::bytes("").type());
   nb::object list = nb::borrow<nb::object>(nb::list().type());
   nb::object tuple = nb::borrow<nb::object>(nb::tuple().type());
   nb::object qiskitCircuit;
@@ -422,6 +437,9 @@ struct PythonInputTypes {
     if (nb::isinstance<nb::str>(item)) {
       return string;
     }
+    if (nb::isinstance<nb::bytes>(item)) {
+      return bytes;
+    }
     if (nb::hasattr(item, "__fspath__") && nb::isinstance(item, pathLike)) {
       return pathLike;
     }
@@ -430,6 +448,7 @@ struct PythonInputTypes {
              nb::type<mlir::QCOProgram>(),
              nb::type<mlir::JeffProgram>(),
              nb::type<mlir::OpenQASMProgram>(),
+             nb::type<mlir::QIRProgram>(),
          }) {
       if (nb::isinstance(item, type)) {
         return type;
@@ -456,11 +475,31 @@ struct PythonInputAdapter<Function> {
 };
 } // namespace
 
-/// Return imported QIR as QIR: the Base Profile, unless the program branches.
-[[nodiscard]] static OutputFormat
-qirOutputFormat(const mlir::QCProgram& program) {
-  return program.inspect().hasControlFlow ? OutputFormat::QIRAdaptive
-                                          : OutputFormat::QIRBase;
+[[nodiscard]] static OutputFormat qirOutputFormat(mlir::QIRProfile profile) {
+  return profile == mlir::QIRProfile::Base ? OutputFormat::QIRBase
+                                           : OutputFormat::QIRAdaptive;
+}
+
+[[nodiscard]] static std::unique_ptr<llvm::MemoryBuffer>
+readQIRFile(const std::filesystem::path& path) {
+  auto file = llvm::MemoryBuffer::getFile(path.string());
+  if (!file) {
+    throw std::filesystem::filesystem_error("Cannot read QIR file", path,
+                                            file.getError());
+  }
+  return std::move(*file);
+}
+
+[[nodiscard]] static ImportedProgram
+importQIR(std::unique_ptr<llvm::MemoryBuffer> buffer) {
+  llvm::SourceMgr source;
+  source.AddNewSourceBuffer(std::move(buffer), llvm::SMLoc());
+  auto context = mlir::createCompilerContext();
+  mlir::QIRProfile profile{};
+  auto program = withDiagnostics<nb::exception_type::runtime_error>(
+      context.get(), "cannot import QIR",
+      [&] { return mlir::QCProgram::fromQIR(source, context, &profile); });
+  return {.program = std::move(program), .format = qirOutputFormat(profile)};
 }
 
 /// Construct a frontend program from a file path.
@@ -505,13 +544,14 @@ programFromPath(const std::filesystem::path& path) {
             .str()
             .c_str());
   }
+  if (*format == mlir::InputFormat::QIR) {
+    return importQIR(readQIRFile(path));
+  }
   auto program = unwrap(mlir::loadCompilerInput(path, format));
   // Default to the input representation; QCO input continues optimized.
   const auto defaultFormat =
       *format == mlir::InputFormat::OpenQASM ? OutputFormat::OpenQASM3
       : *format == mlir::InputFormat::Jeff   ? OutputFormat::Jeff
-      : *format == mlir::InputFormat::QIR
-          ? qirOutputFormat(std::get<mlir::QCProgram>(program))
       : std::holds_alternative<mlir::QCOProgram>(program)
           ? OutputFormat::QCOOptimized
           : OutputFormat::QC;
@@ -528,11 +568,10 @@ programFromString(const std::string_view input) {
           .format = OutputFormat::OpenQASM3,
       };
     }
-    // QIR names its runtime and instruction-set functions with this prefix.
-    if (input.find("__quantum__") != std::string_view::npos) {
-      auto program = unwrap(mlir::QCProgram::fromQIRString(input));
-      const auto format = qirOutputFormat(program);
-      return {.program = std::move(program), .format = format};
+    // An entry point without quantum operations has no QIS calls.
+    if (input.find("__quantum__") != std::string_view::npos ||
+        input.find("\"entry_point\"") != std::string_view::npos) {
+      return importQIR(llvm::MemoryBuffer::getMemBuffer(input));
     }
     return {
         .program = unwrap(mlir::QCProgram::fromMLIRString(input)),
@@ -554,6 +593,23 @@ programFromInput(PythonInputTypes& types, const nb::handle program,
     const auto input = nb::cast<std::string_view>(program);
     const nb::gil_scoped_release release;
     return programFromString(input);
+  }
+  if (nb::isinstance<nb::bytes>(program)) {
+    const auto data = sourceView(nb::borrow<nb::bytes>(program));
+    const nb::gil_scoped_release release;
+    return importQIR(llvm::MemoryBuffer::getMemBuffer(data));
+  }
+  if (nb::isinstance<mlir::QIRProgram>(program)) {
+    auto value = copiedOrConsumed(nb::cast<mlir::QIRProgram&>(program), copy);
+    const auto context = value.context();
+    const nb::gil_scoped_release release;
+    const auto format = qirOutputFormat(value.profile());
+    return {
+        .program = withDiagnostics<nb::exception_type::runtime_error>(
+            context.get(), "cannot import QIR",
+            [&] { return std::move(value).intoQC(); }),
+        .format = format,
+    };
   }
   if (nb::hasattr(program, "__fspath__")) {
     const auto path = nb::cast<std::filesystem::path>(program);
@@ -1142,31 +1198,38 @@ executeQIRInput(nb::handle program, size_t shots,
     return executeQIRProgram(nb::cast<const mlir::QIRProgram&>(program), shots,
                              seed);
   }
+  const bool text = nb::isinstance<nb::str>(program);
+  std::unique_ptr<llvm::MemoryBuffer> file;
+  std::string_view payload;
   if (nb::isinstance<nb::bytes>(program)) {
-    const auto bytes = nb::borrow<nb::bytes>(program);
-    const llvm::StringRef payload(static_cast<const char*>(bytes.data()),
-                                  bytes.size());
-    const auto format = [&] {
-      const nb::gil_scoped_release release;
-      return unwrap(mlir::detectQIRFormat(payload));
-    }();
-    return executeQIR(std::as_bytes(std::span(payload.data(), payload.size())),
-                      *format, shots, seed);
-  }
-  if (nb::isinstance<nb::str>(program)) {
-    const auto payload = nb::cast<std::string_view>(program);
-    const auto format = [&] {
-      const nb::gil_scoped_release release;
-      return unwrap(mlir::detectQIRFormat(payload, true));
-    }();
-    if (format) {
-      // Python's UTF-8 storage includes the QDMI text terminator.
-      return executeQIR(
-          std::as_bytes(std::span(payload.data(), payload.size() + 1)), *format,
-          shots, seed);
+    payload = sourceView(nb::borrow<nb::bytes>(program));
+  } else if (const auto input = text ? nb::cast<std::string_view>(program)
+                                     : std::string_view{};
+             isSourceString(input)) {
+    payload = input;
+  } else if (text || nb::hasattr(program, "__fspath__")) {
+    const auto path = nb::cast<std::filesystem::path>(program);
+    if (mlir::inputFormatForPath(path.string()) != mlir::InputFormat::QIR) {
+      return std::nullopt;
     }
+    const nb::gil_scoped_release release;
+    file = readQIRFile(path);
+    payload = file->getBuffer();
+  } else {
+    return std::nullopt;
   }
-  return std::nullopt;
+  const auto format = [&] {
+    const nb::gil_scoped_release release;
+    return unwrap(mlir::detectQIRFormat(payload, text && !file));
+  }();
+  if (!format) {
+    return std::nullopt;
+  }
+  // Python and LLVM buffers have a trailing null. Only text needs it for QDMI.
+  const auto terminator = qdmi::isBinaryProgramFormat(*format) ? 0U : 1U;
+  return executeQIR(
+      std::as_bytes(std::span(payload.data(), payload.size() + terminator)),
+      *format, shots, seed);
 }
 
 [[nodiscard]] static DenseVector qirState(const qdmi::Job& job) {
@@ -2197,12 +2260,8 @@ before conversion to QCO.)pb");
           "Read a QC MLIR file with a function marked ``mqt.entry_point``.")
       .def_static(
           "from_quake",
-          [](const std::variant<std::string_view, nb::bytes>& source) {
-            const auto* bytes = std::get_if<nb::bytes>(&source);
-            const auto data =
-                bytes == nullptr
-                    ? std::get<std::string_view>(source)
-                    : std::string_view{bytes->c_str(), bytes->size()};
+          [](const PythonSource& source) {
+            const auto data = sourceView(source);
             const nb::gil_scoped_release release;
             return unwrap(mlir::QCProgram::fromQuakeString(data));
           },
@@ -2223,12 +2282,8 @@ Returns:
     The QC program, ready for compilation or conversion to another format.)pb")
       .def_static(
           "from_qir",
-          [](const std::variant<std::string_view, nb::bytes>& source) {
-            const auto* bytes = std::get_if<nb::bytes>(&source);
-            const auto data =
-                bytes == nullptr
-                    ? std::get<std::string_view>(source)
-                    : std::string_view{bytes->c_str(), bytes->size()};
+          [](const PythonSource& source) {
+            const auto data = sourceView(source);
             const nb::gil_scoped_release release;
             return unwrap(mlir::QCProgram::fromQIRString(data));
           },
@@ -2236,7 +2291,8 @@ Returns:
           R"pb(Import a QIR program as a QC program.
 
 Accepts QIR 1.0, 2.0, and 2.1 in the Base Profile and the Adaptive Profile with
-static qubits and Results. Branches and loops become structured control flow.
+static qubits and Results. The entry point must return void or constant zero.
+Branches and loops become structured control flow.
 Integer and floating-point computations, measurement feedback, and Boolean,
 integer, and floating-point outputs are supported. Each recorded Result array
 becomes a classical register named after the array label. A Result recorded
@@ -2957,13 +3013,14 @@ Raises:
     bindVerify(qcoProgram);
     bindVerify(jeffProgram);
     bindVerify(openQASMProgram);
+    bindVerify(qirProgram);
   }
 
   m.def("build_functionality",
         PythonInputAdapter<&buildDenseFunctionality>{inputTypes}, "program"_a,
         nb::sig("def build_functionality(program: str | os.PathLike[str] | "
                 "qiskit.circuit.QuantumCircuit | QCProgram | QCOProgram | "
-                "JeffProgram | OpenQASMProgram) -> "
+                "JeffProgram | OpenQASMProgram | QIRProgram | bytes) -> "
                 "typing.Annotated[numpy.typing.NDArray[numpy.complex128], "
                 "{'shape': (None, None)}]"),
         R"pb(Build the full unitary matrix of a supported compiler input.
@@ -2994,8 +3051,8 @@ For a custom initial state, resets, or mid-circuit measurement feedback, use
 :meth:`QCOProgram.simulate` with an explicit DD package.
 
 Args:
-    program: Compiler input, compiled QIR, or QIR text/bitcode.
-        QIR profile and version are read from module metadata. Other inputs
+    program: A compiler input. DDSIM executes QIR programs, text, bitcode
+        and .ll or .bc files directly. Only pass trusted QIR. Other inputs
         lower to QCO.
 
 Returns:
@@ -3024,8 +3081,8 @@ device. For asynchronous execution, use :func:`submit_program`.
 
 Without a target, sampling uses :meth:`QCOProgram.sample` for compiler inputs
 and the bundled DDSIM worker for QIR. An existing QCO program is used without
-copying. The worker reads the profile and version from the QIR module metadata.
-Execute only trusted QIR. Its profile declaration does not validate arbitrary
+copying. The worker executes QIR programs, text, bitcode and .ll or .bc files
+directly. Execute only trusted QIR. Its profile declaration does not validate arbitrary
 LLVM code.)pb");
 
   m.def("sample", PythonInputAdapter<&sample>{inputTypes}, "program"_a,
@@ -3038,11 +3095,12 @@ LLVM code.)pb");
   m.def(
       "expectation_values", PythonInputAdapter<&expectationValues>{inputTypes},
       "program"_a, "observables"_a,
-      nb::sig("def expectation_values(program: str | os.PathLike[str] | "
-              "qiskit.circuit.QuantumCircuit | QCProgram | QCOProgram | "
-              "JeffProgram | OpenQASMProgram, observables: "
-              "collections.abc.Sequence[collections.abc.Mapping[str, float]]) "
-              "-> list[float]"),
+      nb::sig(
+          "def expectation_values(program: str | os.PathLike[str] | "
+          "qiskit.circuit.QuantumCircuit | QCProgram | QCOProgram | "
+          "JeffProgram | OpenQASMProgram | QIRProgram | bytes, observables: "
+          "collections.abc.Sequence[collections.abc.Mapping[str, float]]) "
+          "-> list[float]"),
       R"pb(Evaluate Pauli observables after translating or converting an input to QCO.
 
 An existing QCO program is used without copying. See
@@ -3154,8 +3212,8 @@ device samples.)pb")
 Pass one program to compile it, or a list or tuple of programs of the same
 input kind to compile a batch. A batch returns a list in input order, even when
 empty or containing only one program. Subclasses of supported input types are
-accepted. Strings and paths each represent one program; generators and binary
-buffers are unsupported.
+accepted. Strings, paths and QIR bitcode (bytes) each represent one program.
+Generators are unsupported.
 
 An explicit ``output`` selects each result's representation. Without it, a
 Qiskit target or environment using the Qiskit format selects QuantumCircuit. A QDMI
@@ -3163,7 +3221,8 @@ backend, device or other device target environment selects :class:`CompiledProgr
 for :func:`submit_program`. Otherwise, each input retains its format family:
 OpenQASM source returns :class:`OpenQASMProgram`,
 QC MLIR returns :class:`QCProgram`, jeff files return :class:`JeffProgram`, and
-QCO inputs return optimized QCO.
+QCO inputs return optimized QCO. QIR text, bitcode and :class:`QIRProgram`
+inputs follow the import rules of :meth:`QCProgram.from_qir` and return QIR.
 
 A target created by ``CompilerTarget.for_gate_set`` synthesizes gates without device placement.
 It preserves program-qubit order and idle qubits, including terminal permutations,

@@ -10,11 +10,14 @@
 
 #pragma once
 
+#include "mqt/Dialect/QIR/Utils/QIRProfile.h"
+
 #include "mlir/IR/OwningOpRef.h"
 
 namespace llvm {
+class Module;
 class SourceMgr;
-}
+} // namespace llvm
 
 namespace mlir {
 class MLIRContext;
@@ -27,8 +30,15 @@ namespace qc {
 /// Read LLVM assembly or bitcode from the main buffer of @p sourceMgr. Lift the
 /// branches of the entry point to structured control flow. Build QC in
 /// @p context and report translation failures through its diagnostic engine.
-[[nodiscard]] OwningOpRef<ModuleOp> translateQIRToQC(llvm::SourceMgr& sourceMgr,
-                                                     MLIRContext* context);
+/// If requested, set @p profile to the default profile for re-export.
+[[nodiscard]] OwningOpRef<ModuleOp>
+translateQIRToQC(llvm::SourceMgr& sourceMgr, MLIRContext* context,
+                 QIRProfile* profile = nullptr);
+
+/// Import the entry point of an in-memory LLVM module using the same QIR rules.
+[[nodiscard]] OwningOpRef<ModuleOp>
+translateQIRToQC(const llvm::Module& llvmModule, MLIRContext* context,
+                 QIRProfile* profile = nullptr);
 
 } // namespace qc
 } // namespace mlir

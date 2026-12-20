@@ -33,7 +33,15 @@ from mqt.core.qdmi import Device
 from mqt.core.typing import QDMIJobParameters, QDMISessionParameters
 
 _CompilerInput: TypeAlias = (
-    str | os.PathLike[str] | qiskit.circuit.QuantumCircuit | QCProgram | QCOProgram | JeffProgram | OpenQASMProgram
+    str
+    | bytes
+    | os.PathLike[str]
+    | qiskit.circuit.QuantumCircuit
+    | QCProgram
+    | QCOProgram
+    | JeffProgram
+    | OpenQASMProgram
+    | QIRProgram
 )
 _CompilerTarget: TypeAlias = (
     CompilerTarget
@@ -46,16 +54,20 @@ _CompilerTarget: TypeAlias = (
 _CompilerOutput: TypeAlias = (
     qiskit.circuit.QuantumCircuit | QCProgram | QCOProgram | JeffProgram | OpenQASMProgram | QIRProgram | IQMJSONProgram
 )
-_ProgramT = TypeVar("_ProgramT", qiskit.circuit.QuantumCircuit, QCProgram, QCOProgram, JeffProgram, OpenQASMProgram)
+_ProgramT = TypeVar(
+    "_ProgramT", qiskit.circuit.QuantumCircuit, QCProgram, QCOProgram, JeffProgram, OpenQASMProgram, QIRProgram
+)
 _CompilerInputT = TypeVar(
     "_CompilerInputT",
     str,
+    bytes,
     os.PathLike[str],
     qiskit.circuit.QuantumCircuit,
     QCProgram,
     QCOProgram,
     JeffProgram,
     OpenQASMProgram,
+    QIRProgram,
 )
 _SourceT = TypeVar("_SourceT", str, os.PathLike[str])
 _TargetResult: TypeAlias = _CompilerOutput | CompiledProgram
@@ -993,7 +1005,8 @@ class QCProgram(Program):
         """Import a QIR program as a QC program.
 
         Accepts QIR 1.0, 2.0, and 2.1 in the Base Profile and the Adaptive Profile with
-        static qubits and Results. Branches and loops become structured control flow.
+        static qubits and Results. The entry point must return void or constant zero.
+        Branches and loops become structured control flow.
         Integer and floating-point computations, measurement feedback, and Boolean,
         integer, and floating-point outputs are supported. Each recorded Result array
         becomes a classical register named after the array label. A Result recorded
@@ -1635,6 +1648,9 @@ class QIRProgram(Program):
             copy: Preserve the source program by exporting a copy.
         """
 
+    def verify(self, after: _CompilerInput, **kwargs: Unpack[_VerifyOptions]) -> VerificationResult:
+        """Compare this program with another compiler input using :func:`verify`."""
+
 class VerificationVerdict(enum.Enum):
     """Outcome of a program comparison."""
 
@@ -1741,7 +1757,9 @@ def build_functionality(
     | QCProgram
     | QCOProgram
     | JeffProgram
-    | OpenQASMProgram,
+    | OpenQASMProgram
+    | QIRProgram
+    | bytes,
 ) -> Annotated[np.typing.NDArray[np.complex128], {"shape": (None, None)}]:
     """Build the full unitary matrix of a supported compiler input.
 
@@ -1777,8 +1795,8 @@ def simulate(
     :meth:`QCOProgram.simulate` with an explicit DD package.
 
     Args:
-        program: Compiler input, compiled QIR, or QIR text/bitcode.
-            QIR profile and version are read from module metadata. Other inputs
+        program: A compiler input. DDSIM executes QIR programs, text, bitcode
+            and .ll or .bc files directly. Only pass trusted QIR. Other inputs
             lower to QCO.
 
     Returns:
@@ -1793,9 +1811,7 @@ def simulate(
     """
 
 @overload
-def sample(
-    program: _CompilerInput | QIRProgram | bytes, shots: int = 1024, seed: int | None = None
-) -> dict[str, int]: ...
+def sample(program: _CompilerInput, shots: int = 1024, seed: int | None = None) -> dict[str, int]: ...
 @overload
 def sample(
     program: _CompilerInput | CompiledProgram,
@@ -1819,8 +1835,8 @@ def sample(
 
     Without a target, sampling uses :meth:`QCOProgram.sample` for compiler inputs
     and the bundled DDSIM worker for QIR. An existing QCO program is used without
-    copying. The worker reads the profile and version from the QIR module metadata.
-    Execute only trusted QIR. Its profile declaration does not validate arbitrary
+    copying. The worker executes QIR programs, text, bitcode and .ll or .bc files
+    directly. Execute only trusted QIR. Its profile declaration does not validate arbitrary
     LLVM code.
     """
 
@@ -1831,7 +1847,9 @@ def expectation_values(
     | QCProgram
     | QCOProgram
     | JeffProgram
-    | OpenQASMProgram,
+    | OpenQASMProgram
+    | QIRProgram
+    | bytes,
     observables: Sequence[Mapping[str, float]],
 ) -> list[float]:
     """Evaluate Pauli observables after translating or converting an input to QCO.
@@ -2029,6 +2047,14 @@ def compile_program(
 ) -> CompiledProgram: ...
 @overload
 def compile_program(
+    program: bytes,
+    *,
+    target: CompilerTarget | None = None,
+    output: None = None,
+    **kwargs: Unpack[_CompileOptions],
+) -> QIRProgram: ...
+@overload
+def compile_program(
     program: _ProgramT,
     *,
     target: CompilerTarget | None = None,
@@ -2042,7 +2068,7 @@ def compile_program(
     target: CompilerTarget | None = None,
     output: None = None,
     **kwargs: Unpack[_CompileOptions],
-) -> QCProgram | QCOProgram | JeffProgram | OpenQASMProgram: ...
+) -> QCProgram | QCOProgram | JeffProgram | OpenQASMProgram | QIRProgram: ...
 @overload
 def compile_program(
     program: _CompilerInput,
@@ -2173,6 +2199,14 @@ def compile_program(
 ) -> list[CompiledProgram]: ...
 @overload
 def compile_program(
+    program: Sequence[bytes],
+    *,
+    target: CompilerTarget | None = None,
+    output: None = None,
+    **kwargs: Unpack[_CompileOptions],
+) -> list[QIRProgram]: ...
+@overload
+def compile_program(
     program: Sequence[_ProgramT],
     *,
     target: CompilerTarget | None = None,
@@ -2186,7 +2220,7 @@ def compile_program(
     target: CompilerTarget | None = None,
     output: None = None,
     **kwargs: Unpack[_CompileOptions],
-) -> list[QCProgram | QCOProgram | JeffProgram | OpenQASMProgram]: ...
+) -> list[QCProgram | QCOProgram | JeffProgram | OpenQASMProgram | QIRProgram]: ...
 @overload
 def compile_program(
     program: Sequence[_CompilerInputT],
@@ -2200,8 +2234,8 @@ def compile_program(
     Pass one program to compile it, or a list or tuple of programs of the same
     input kind to compile a batch. A batch returns a list in input order, even when
     empty or containing only one program. Subclasses of supported input types are
-    accepted. Strings and paths each represent one program; generators and binary
-    buffers are unsupported.
+    accepted. Strings, paths and QIR bitcode (bytes) each represent one program.
+    Generators are unsupported.
 
     An explicit ``output`` selects each result's representation. Without it, a
     Qiskit target or environment using the Qiskit format selects QuantumCircuit. A QDMI
@@ -2209,7 +2243,8 @@ def compile_program(
     for :func:`submit_program`. Otherwise, each input retains its format family:
     OpenQASM source returns :class:`OpenQASMProgram`,
     QC MLIR returns :class:`QCProgram`, jeff files return :class:`JeffProgram`, and
-    QCO inputs return optimized QCO.
+    QCO inputs return optimized QCO. QIR text, bitcode and :class:`QIRProgram`
+    inputs follow the import rules of :meth:`QCProgram.from_qir` and return QIR.
 
     A target created by ``CompilerTarget.for_gate_set`` synthesizes gates without device placement.
     It preserves program-qubit order and idle qubits, including terminal permutations,
