@@ -1029,12 +1029,13 @@ static void initializeWritableRegister(cbit::AllocOp alloc,
   }
 }
 
-void visitForwardedCBitRegisters(Operation* op,
-                                 function_ref<void(Value, Value)> visit) {
+/// A forwarded register handle must have one representation on every path.
+static void collectRegisterAliases(Operation* op,
+                                   llvm::EquivalenceClasses<Value>& aliases) {
   if (auto select = dyn_cast<arith::SelectOp>(op)) {
     if (isa<cbit::RegisterType>(select.getType())) {
-      visit(select.getTrueValue(), select.getResult());
-      visit(select.getFalseValue(), select.getResult());
+      aliases.unionSets(select.getTrueValue(), select.getResult());
+      aliases.unionSets(select.getFalseValue(), select.getResult());
     }
   } else if (auto branch = dyn_cast<BranchOpInterface>(op)) {
     for (auto [i, successor] : llvm::enumerate(op->getSuccessors())) {
@@ -1044,7 +1045,7 @@ void visitForwardedCBitRegisters(Operation* op,
       for (auto [source, dest] :
            llvm::zip_equal(operands.getForwardedOperands(), args)) {
         if (isa<cbit::RegisterType>(dest.getType())) {
-          visit(source, dest);
+          aliases.unionSets(source, dest);
         }
       }
     }
@@ -1054,18 +1055,19 @@ void visitForwardedCBitRegisters(Operation* op,
     for (const auto& [operand, inputs] : mapping) {
       if (isa<cbit::RegisterType>(operand->get().getType())) {
         for (Value input : inputs) {
-          visit(operand->get(), input);
+          aliases.unionSets(operand->get(), input);
         }
       }
     }
   }
 }
 
-LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
-                                      bool allowComputedOutputs) {
+LogicalResult prepareClassicalResults(Operation* moduleOp,
+                                      LoweringState& state) {
   auto funcOp = mqt::getEntryPoint(cast<ModuleOp>(moduleOp));
   bool hasInvalidMemory = false;
   bool registerCalls = false;
+  llvm::EquivalenceClasses<Value> aliases;
   const bool adaptive = state.profile == QIRProfile::Adaptive;
   moduleOp->walk([&](Operation* operation) {
     if (operation->getDiscardableAttr(qir::QIR_NATIVE_NAME_ATTR)) {
@@ -1074,7 +1076,7 @@ LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
     if (operation->getDiscardableAttr(QIR_FUSED_STORE_ATTR)) {
       operation->removeDiscardableAttr(QIR_FUSED_STORE_ATTR);
     }
-    if (!allowComputedOutputs &&
+    if (!adaptive &&
         isa<cbit::LoadOp, cbit::ReadOp, cbit::WriteOp>(operation)) {
       operation->emitError(
           "QIR Base Profile does not support classical-register accesses");
@@ -1152,6 +1154,9 @@ LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
         isa<BranchOpInterface, RegionBranchOpInterface,
             RegionBranchTerminatorOpInterface, arith::SelectOp, func::ReturnOp>(
             operation);
+    if (adaptive && transfersValue) {
+      collectRegisterAliases(operation, aliases);
+    }
     const bool mayBorrow = adaptive && isa<func::CallOp>(operation);
     if (transfersValue &&
         ((!mayBorrow &&
@@ -1231,7 +1236,7 @@ LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
   SmallVector<Value> scalarOutputs;
   for (auto operand : returnOp.getOperands()) {
     if (isa<RankedTensorType>(operand.getType())) {
-      if (!allowComputedOutputs) {
+      if (!adaptive) {
         return returnOp.emitError(
             "QIR array outputs require the Adaptive Profile");
       }
@@ -1259,7 +1264,7 @@ LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
         reg.record = true;
       }
       state.returnedOutputs.push_back(definition);
-    } else if (allowComputedOutputs && isRecordableScalar(operand.getType())) {
+    } else if (adaptive && isRecordableScalar(operand.getType())) {
       scalarOutputs.push_back(operand);
       state.returnedOutputs.emplace_back(
           static_cast<int64_t>(scalarOutputs.size()));
@@ -1271,27 +1276,13 @@ LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
     }
   }
 
-  std::optional<llvm::EquivalenceClasses<Value>> aliases;
   const auto useBooleanStorage = [&](Value reg) {
     auto& info = state.lookupRegister(reg.getDefiningOp());
     if (info.booleanStorage) {
       return;
     }
     info.booleanStorage = true;
-    if (llvm::all_of(reg.getUsers(), [](Operation* user) {
-          return isa<cbit::StoreOp, cbit::LoadOp, func::ReturnOp>(user);
-        })) {
-      return;
-    }
-    if (!aliases) {
-      aliases.emplace();
-      funcOp.walk([&](Operation* op) {
-        visitForwardedCBitRegisters(op, [&](Value source, Value dest) {
-          aliases->unionSets(source, dest);
-        });
-      });
-    }
-    for (Value alias : aliases->members(reg)) {
+    for (Value alias : aliases.members(reg)) {
       if (auto* const it = state.cregs.find(alias.getDefiningOp());
           it != state.cregs.end()) {
         it->second.booleanStorage = true;
@@ -1299,7 +1290,7 @@ LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
     }
   };
 
-  if (allowComputedOutputs) {
+  if (adaptive) {
     for (const auto& [alloc, reg] : state.cregs) {
       // A handle that can refer to a local register must address i1 elements.
       if (!reg.record) {
@@ -1322,7 +1313,7 @@ LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
   }
 
   const auto preserveStore = [&](Value reg) {
-    if (!allowComputedOutputs) {
+    if (!adaptive) {
       return false;
     }
     if (!state.useWritableResults) {
@@ -1337,8 +1328,8 @@ LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
   DenseMap<Value, DenseMap<int64_t, Value>> uniqueStores;
   funcOp.walk([&](cbit::StoreOp storeOp) {
     auto allocOp = storeOp.getReg().getDefiningOp<cbit::AllocOp>();
-    if (!allocOp && allowComputedOutputs) {
-      // Adaptive conversion checks forwarded registers after lowering SCF.
+    if (!allocOp && adaptive) {
+      // Check forwarded writes once every register has its final storage.
       return;
     }
     if (!allocOp) {
@@ -1362,7 +1353,7 @@ LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
       hasInvalidMemory = true;
       return;
     }
-    if (!allowComputedOutputs && !getConstantIntValue(storeOp.getIndex())) {
+    if (!adaptive && !getConstantIntValue(storeOp.getIndex())) {
       measureOp.emitError("QIR Base Profile requires constant "
                           "classical-register measurement indices");
       hasInvalidMemory = true;
@@ -1447,6 +1438,10 @@ LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
     }
     storeOp->setAttr(QIR_FUSED_STORE_ATTR, rewriter.getUnitAttr());
   }
+  if (!adaptive) {
+    return success();
+  }
+
   if (state.useWritableResults) {
     for (const auto& [operation, reg] : state.cregs) {
       auto alloc = cast<cbit::AllocOp>(operation);
@@ -1456,7 +1451,39 @@ LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
       }
     }
   }
-  return success();
+
+  // SCF lowering moves the accesses but replaces their register operands.
+  // Classify them here while their original aliases are still available.
+  const auto markAccesses = [&](Value value) {
+    for (auto* user : value.getUsers()) {
+      if (!isa<cbit::LoadOp, cbit::StoreOp>(user) ||
+          user->hasAttr(QIR_FUSED_STORE_ATTR)) {
+        continue;
+      }
+      if (isa<cbit::StoreOp>(user) && !state.useWritableResults) {
+        user->emitOpError("adaptive QIR conversion does not support "
+                          "non-measurement writes to returned CBit registers");
+        hasInvalidMemory = true;
+      } else {
+        state.returnedCBitAccesses.insert(user);
+      }
+    }
+  };
+  DenseSet<Value> marked;
+  for (const auto& [operation, reg] : state.cregs) {
+    if (!reg.record || reg.booleanStorage) {
+      continue;
+    }
+    auto value = operation->getResult(0);
+    if (!aliases.contains(value)) {
+      markAccesses(value);
+    } else if (marked.insert(aliases.getLeaderValue(value)).second) {
+      for (Value alias : aliases.members(value)) {
+        markAccesses(alias);
+      }
+    }
+  }
+  return success(!hasInvalidMemory);
 }
 
 } // namespace mlir

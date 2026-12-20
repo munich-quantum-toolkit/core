@@ -504,7 +504,8 @@ TEST_F(QCToQIRAdaptiveNativeTest,
   EXPECT_TRUE(measure->isBeforeInBlock(producer));
 
   LoweringState state;
-  ASSERT_TRUE(succeeded(prepareClassicalResults(*moduleOp, state, true)));
+  state.profile = QIRProfile::Adaptive;
+  ASSERT_TRUE(succeeded(prepareClassicalResults(*moduleOp, state)));
   ASSERT_TRUE(succeeded(verify(*moduleOp)));
   const auto fused = getFusedStores(measure);
   ASSERT_EQ(fused.size(), 1U);
@@ -593,7 +594,8 @@ TEST_F(QCToQIRAdaptiveNativeTest,
     // A previous conversion may have left a stale fusion marker.
     store->setAttr(QIR_FUSED_STORE_ATTR, UnitAttr::get(&context));
     LoweringState state;
-    ASSERT_TRUE(succeeded(prepareClassicalResults(*moduleOp, state, true)));
+    state.profile = QIRProfile::Adaptive;
+    ASSERT_TRUE(succeeded(prepareClassicalResults(*moduleOp, state)));
     EXPECT_TRUE(succeeded(verify(*moduleOp)));
     EXPECT_TRUE(getFusedStores(measurement).empty());
     EXPECT_EQ(store.getIndex(), index);
