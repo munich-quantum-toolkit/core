@@ -822,9 +822,17 @@ static VerificationResult offBlock(dd::MatrixDD matrix, const Circuit& a,
   return classify(comparison, std::norm(weight(matrix)) * mass.outside);
 }
 
-// Encode a joint outcome by diagonal label wires. Keep a spanning forest
-// of the equalities between the two programs' sources. Each omitted label
-// is determined on both sides and cannot distinguish two more outcomes.
+// Keep a spanning forest of the equalities between the programs' bit
+// sources. Each omitted label is determined by the others on both sides.
+static bool addOutcomeLabel(llvm::IntEqClasses& groups, unsigned lhs,
+                            unsigned rhs) {
+  if (groups.findLeader(lhs) == groups.findLeader(rhs)) {
+    return false;
+  }
+  groups.join(lhs, rhs);
+  return true;
+}
+
 static auto outcomeLabels(const Circuit& a, const Circuit& b) {
   const auto n = static_cast<unsigned>(a.pending.size());
   const auto stride = n + 2;
@@ -837,8 +845,7 @@ static auto outcomeLabels(const Circuit& a, const Circuit& b) {
     }
     const auto lhs = bitSource(x, n);
     const auto rhs = stride + bitSource(y, n);
-    if (groups.findLeader(lhs) != groups.findLeader(rhs)) {
-      groups.join(lhs, rhs);
+    if (addOutcomeLabel(groups, lhs, rhs)) {
       ++degree[lhs];
       ++degree[rhs];
       labels.emplace_back(0, i);
@@ -1370,6 +1377,9 @@ verifyZX(func::FuncOp left, func::FuncOp right,
     mask.fixed = !options.zeroInputs.empty();
     mask.mismatch = !sameLabels(leftBits, rightBits);
     if (!mask.mismatch) {
+      const auto width = static_cast<unsigned>(a.inputs.size());
+      const auto stride = width + 2;
+      llvm::IntEqClasses groups(2 * stride);
       // Every data bit takes both values on unrestricted inputs.
       for (const auto& [l, r] : llvm::zip_equal(leftBits, rightBits)) {
         if (l.constant && r.constant) {
@@ -1377,8 +1387,11 @@ verifyZX(func::FuncOp left, func::FuncOp right,
         } else if (!mask.fixed && (!l.wire || !r.wire)) {
           mask.mismatch = true;
         } else {
-          mask.wires.emplace_back(bitSource(l, a.inputs.size()),
-                                  bitSource(r, b.inputs.size()));
+          const auto x = bitSource(l, width);
+          const auto y = bitSource(r, width);
+          if (addOutcomeLabel(groups, x, stride + y)) {
+            mask.wires.emplace_back(x, y);
+          }
         }
       }
     }

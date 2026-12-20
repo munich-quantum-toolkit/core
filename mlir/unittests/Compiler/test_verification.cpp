@@ -651,15 +651,17 @@ TEST(CompilerVerification, ChecksAlignedReadoutUpToGlobalPhase) {
 
 TEST(CompilerVerification, ChecksSymbolicReadoutOnFixedInputs) {
   const std::string gates =
-      "input float[64] a; qubit q; bit c; h q; p(a) q; h q; ";
-  auto source = fromQASM(gates + "c = measure q;");
+      "input float[64] a; qubit q; bit[2] c; h q; p(a) q; h q; ";
+  const std::string copied = "c[0] = measure q; c[1] = c[0];";
+  auto source = fromQASM(gates + copied);
   ASSERT_TRUE(succeeded(source));
   // A final phase preserves Pr(0) = cos²(a/2). X changes it to sin²(a/2).
-  for (const auto& [gate, expected] : {
-           std::pair{"p(a) q;", Verdict::Equivalent},
-           std::pair{"x q;", Verdict::NotEquivalent},
+  for (const auto& [tail, expected] : {
+           std::pair{"p(a) q; " + copied, Verdict::Equivalent},
+           std::pair{"x q; " + copied, Verdict::NotEquivalent},
+           std::pair{std::string{"c[0] = measure q;"}, Verdict::NotEquivalent},
        }) {
-    auto other = fromQASM(gates + gate + " c = measure q;");
+    auto other = fromQASM(gates + tail);
     ASSERT_TRUE(succeeded(other));
     auto result =
         verify(*source, *other, {.zeroInputs = {0}, .relation = READOUT});
