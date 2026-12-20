@@ -1052,7 +1052,7 @@ TEST(DDPackageTest, UniqueTableGrowthPreservesLookupsStatisticsAndRoots) {
   const auto gate = value(makeGate(package, x, {0}));
   package.incRef(gate);
   const auto counters = [](const UniqueTable& table) {
-    const auto& s = value(table.getStats(0));
+    const auto s = value(table.getStats(0));
     return std::array{s.numBuckets, s.numEntries, s.lookups};
   };
   const auto vectorStats = counters(PackageInternals::vUniqueTable(package));
@@ -1066,11 +1066,10 @@ TEST(DDPackageTest, UniqueTableGrowthPreservesLookupsStatisticsAndRoots) {
              &PackageInternals::mUniqueTable(package),
          }) {
       for (size_t q = 1; q < width; ++q) {
-        const auto& stats = value(table->getStats(q));
+        const auto stats = value(table->getStats(q));
         EXPECT_EQ(stats.numEntries, 0);
         EXPECT_EQ(stats.lookups, 0);
         EXPECT_EQ(stats.numBuckets, 0);
-        EXPECT_EQ(table->getTables()[q].size(), stats.numBuckets);
       }
     }
   }
@@ -1124,11 +1123,14 @@ TEST(DDPackageTest, UniqueTableEntryCountControlsCollection) {
   EXPECT_EQ(errorCode([&] { return table.resize(1); }),
             std::errc::invalid_argument);
   EXPECT_EQ(table.getNumEntries(), 2);
-  EXPECT_EQ(value(table.getStats(1)).numEntries, 1);
+  const auto before = value(table.getStats(1));
+  EXPECT_EQ(before.numEntries, 1);
   EXPECT_EQ(errorCode([&] { return table.getStats(2); }),
             std::errc::result_out_of_range);
   low->mark();
   EXPECT_EQ(table.garbageCollect<vNode>(), 1);
+  EXPECT_EQ(value(table.getStats(1)).numEntries, 0);
+  EXPECT_EQ(value(table.getStats(1)).lookups, before.lookups);
   EXPECT_FALSE(low->isMarked());
   EXPECT_EQ(table.getNumEntries(), 1);
   EXPECT_FALSE(table.possiblyNeedsCollection());
