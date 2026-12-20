@@ -73,6 +73,7 @@
 #include "mlir/Transforms/Passes.h"
 #include "mlir/Transforms/RegionUtils.h"
 
+#include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/EquivalenceClasses.h"
 #include "llvm/ADT/STLExtras.h"
@@ -408,124 +409,107 @@ static LogicalResult emitNativePhase(ConversionPatternRewriter& rewriter,
   return success();
 }
 
-/// Helper to convert a QC operation to a LLVM CallOp
-///
-/// @tparam QCOpType The operation type of the QC operation
-/// @tparam QCOpAdaptorType The OpAdaptor type of the QC operation
-/// @param op The QC operation instance to convert
-/// @param adaptor The OpAdaptor of the QC operation
-/// @param rewriter The pattern rewriter
-/// @param controls Converted controls for this gate
-/// @param fnName The name of the QIR function to call
-/// @param numTargets The number of targets
-/// @param numParams The number of parameters
-/// @return LogicalResult Success or failure of the conversion
-template <typename QCOpType, typename QCOpAdaptorType>
-static LogicalResult convertUnitaryToCallOp(
-    QCOpType& op, QCOpAdaptorType& adaptor, ConversionPatternRewriter& rewriter,
-    ValueRange controls, StringRef fnName, const size_t numTargets,
-    const size_t numParams, LoweringState& state, StringRef genericName = {}) {
-  auto convertedOperands = adaptor.getOperands();
-  ValueRange targets = convertedOperands.take_front(numTargets);
-  auto parameters = convertedOperands.drop_front(numTargets);
-  assert(parameters.size() == numParams && "unexpected gate parameter count");
-
-  std::string nativeName;
-  SmallVector<Value> callParameters(parameters);
-  bool nativeDeclaration = false;
-  if (state.nativeTarget) {
-    auto unitary = cast<UnitaryOpInterface>(op.getOperation());
-    SmallVector<Value> qubits(controls);
-    llvm::append_range(qubits, targets);
-    const auto symbol = unitary.getBaseSymbol();
-    auto match =
-        state.nativeOperation(symbol, qubits, parameters, controls.size());
-    if (match.capability == nullptr && fnName == QIR_CZ) {
-      match = state.nativeOperation(symbol, {qubits[1], qubits[0]}, {}, 1);
-      std::swap(controls, targets);
-    }
-    const auto [capability, genericControls] = match;
-    if (capability == nullptr) {
-      return op.emitError("target does not support emitted QIR operation");
-    }
-    if (genericControls) {
-      fnName = genericName;
-    }
-    nativeName = nativeQISName(capability->name(), genericControls);
-    // A native alias call takes only the open parameters, like opaque calls.
-    if (const auto alias = capability->nativeAlias()) {
-      callParameters.clear();
-      for (const auto [fixed, parameter] :
-           llvm::zip_equal(alias->parameters, parameters)) {
-        if (!fixed) {
-          callParameters.push_back(parameter);
-        }
-      }
-      nativeDeclaration = true;
-      if (alias->globalPhase != 0. &&
-          failed(emitNativePhase(rewriter, op, -alias->globalPhase, state))) {
-        return failure();
-      }
-    }
-    if (!genericControls && !controls.empty() && fnName == genericName) {
-      nativeDeclaration = true;
-    }
-    if (nativeDeclaration) {
-      fnName = nativeName;
-    }
-  }
-  auto call = qir::emitQISCall(rewriter, op, op.getLoc(), callParameters,
-                               controls, targets, fnName);
-  if (!call) {
-    return failure();
-  }
-  if (!nativeName.empty()) {
-    call->setAttr(qir::QIR_NATIVE_NAME_ATTR,
-                  rewriter.getStringAttr(nativeName));
-  }
-  if (nativeDeclaration) {
-    auto declaration = SymbolTable::lookupNearestSymbolFrom<LLVM::LLVMFuncOp>(
-        call, call.getCalleeAttr());
-    for (auto index = callParameters.size();
-         index < declaration.getNumArguments(); ++index) {
-      declaration.setArgAttr(index, qir::QIR_QUBIT_ARG_ATTR,
-                             rewriter.getUnitAttr());
-    }
-  }
-  rewriter.eraseOp(op);
-  return success();
-}
-
 namespace {
 
-/// Lower a unitary gate to a QIR call selected by its active control count.
-///
-/// For example, qc.rx(θ) becomes
-/// `__quantum__qis__rx__body(θ, qubit)` without controls. The shared
-/// qir::emitQISCall helper owns argument packing for controlled calls.
-///
-/// @tparam GetFnName Map the number of controls to the QIR callee name.
-template <typename OpType, std::size_t NumTargets, std::size_t NumParams,
-          auto GetFnName>
-struct ConvertQCUnitaryOpQIR : StatefulOpConversionPattern<OpType> {
-  using StatefulOpConversionPattern<OpType>::StatefulOpConversionPattern;
+/// All standard gates store targets before parameters. Only the QIS name
+/// depends on the gate and the number of controls.
+class ConvertQCUnitaryOpQIR final : public ConversionPattern {
+  using Name = StringRef (*)(size_t);
+  LoweringState& state_;
+  Name getFnName_;
+
+public:
+  ConvertQCUnitaryOpQIR(TypeConverter& converter, MLIRContext* ctx,
+                        LoweringState& lowering, StringRef opName, Name name)
+      : ConversionPattern(converter, opName, 1, ctx), state_(lowering),
+        getFnName_(name) {}
 
   LogicalResult
-  matchAndRewrite(OpType op, OpType::Adaptor adaptor,
+  matchAndRewrite(Operation* operation, ArrayRef<Value> operands,
                   ConversionPatternRewriter& rewriter) const override {
-    auto& state = this->getState();
-    const auto it = state.controlledGates.find(op);
-    ValueRange controls = it != state.controlledGates.end()
-                              ? ValueRange(it->second)
-                              : ValueRange{};
-    const auto fnName = GetFnName(controls.size());
-    auto result =
-        convertUnitaryToCallOp(op, adaptor, rewriter, controls, fnName,
-                               NumTargets, NumParams, state, GetFnName(3));
-    if (it != state.controlledGates.end()) {
-      state.controlledGates.erase(it);
+    auto op = cast<UnitaryOpInterface>(operation);
+    SmallVector<Value> activeControls;
+    if (auto it = state_.controlledGates.find(operation);
+        it != state_.controlledGates.end()) {
+      if (isa<GPhaseOp>(operation)) {
+        return op.emitError("Controlled GPhaseOps cannot be converted to QIR");
+      }
+      activeControls = std::move(it->second);
+      state_.controlledGates.erase(it);
     }
-    return result;
+    ValueRange controls = activeControls;
+    auto fnName = getFnName_(controls.size());
+    const auto numTargets = op.getNumTargets();
+    ValueRange targets = operands.take_front(numTargets);
+    auto parameters = operands.drop_front(numTargets);
+    assert(parameters.size() == op.getNumParams() &&
+           "unexpected gate parameter count");
+
+    std::string nativeName;
+    SmallVector<Value> callParameters(parameters);
+    bool nativeDeclaration = false;
+    if (state_.nativeTarget) {
+      const auto genericName = getFnName_(3);
+      SmallVector<Value> qubits(controls);
+      llvm::append_range(qubits, targets);
+      const auto symbol = op.getBaseSymbol();
+      auto match =
+          state_.nativeOperation(symbol, qubits, parameters, controls.size());
+      if (match.capability == nullptr && fnName == QIR_CZ) {
+        match = state_.nativeOperation(symbol, {qubits[1], qubits[0]}, {}, 1);
+        std::swap(controls, targets);
+      }
+      const auto [capability, genericControls] = match;
+      if (capability == nullptr) {
+        return op.emitError("target does not support emitted QIR operation");
+      }
+      if (genericControls) {
+        fnName = genericName;
+      }
+      nativeName = nativeQISName(capability->name(), genericControls);
+      // A native alias call takes only the open parameters, like opaque calls.
+      if (const auto alias = capability->nativeAlias()) {
+        callParameters.clear();
+        for (const auto [fixed, parameter] :
+             llvm::zip_equal(alias->parameters, parameters)) {
+          if (!fixed) {
+            callParameters.push_back(parameter);
+          }
+        }
+        nativeDeclaration = true;
+        if (alias->globalPhase != 0. &&
+            failed(
+                emitNativePhase(rewriter, op, -alias->globalPhase, state_))) {
+          return failure();
+        }
+      }
+      if (!genericControls && !controls.empty() && fnName == genericName) {
+        nativeDeclaration = true;
+      }
+      if (nativeDeclaration) {
+        fnName = nativeName;
+      }
+    }
+    auto call = qir::emitQISCall(rewriter, op, op.getLoc(), callParameters,
+                                 controls, targets, fnName);
+    if (!call) {
+      return failure();
+    }
+    if (!nativeName.empty()) {
+      call->setAttr(qir::QIR_NATIVE_NAME_ATTR,
+                    rewriter.getStringAttr(nativeName));
+    }
+    if (nativeDeclaration) {
+      auto declaration = SymbolTable::lookupNearestSymbolFrom<LLVM::LLVMFuncOp>(
+          call, call.getCalleeAttr());
+      for (auto index = callParameters.size();
+           index < declaration.getNumArguments(); ++index) {
+        declaration.setArgAttr(index, qir::QIR_QUBIT_ARG_ATTR,
+                               rewriter.getUnitAttr());
+      }
+    }
+    rewriter.eraseOp(op);
+    return success();
   }
 };
 
@@ -568,31 +552,6 @@ struct ConvertQCStaticOp final : StatefulOpConversionPattern<StaticOp> {
     rewriter.replaceOp(op, qubit);
 
     return success();
-  }
-};
-
-/// Converts qc.gphase to QIR gphase
-///
-/// @par Example:
-/// ```mlir
-/// qc.gphase(%theta)
-/// ```
-/// is converted to
-/// ```mlir
-/// llvm.call @__quantum__qis__gphase__body(%theta) : (f64) -> ()
-/// ```
-struct ConvertQCGPhaseOp final : StatefulOpConversionPattern<GPhaseOp> {
-  using StatefulOpConversionPattern::StatefulOpConversionPattern;
-
-  LogicalResult
-  matchAndRewrite(GPhaseOp op, OpAdaptor adaptor,
-                  ConversionPatternRewriter& rewriter) const override {
-    auto& state = getState();
-    if (state.controlledGates.contains(op)) {
-      return op.emitError("Controlled GPhaseOps cannot be converted to QIR");
-    }
-    return convertUnitaryToCallOp(op, adaptor, rewriter, ValueRange{},
-                                  QIR_GPHASE, 0, 1, state);
   }
 };
 
@@ -795,13 +754,15 @@ void populateQCToQIRPatterns(RewritePatternSet& patterns,
                              QCToQIRTypeConverter& typeConverter,
                              MLIRContext* ctx, LoweringState& state) {
 #define MQT_GATE(KEY, NAME, GETTER, TARGETS, PARAMS, SUFFIX, CTL_SUFFIX)       \
-  patterns.add<ConvertQCUnitaryOpQIR<qc::KEY##Op, (TARGETS), (PARAMS),         \
-                                     &getFnName##GETTER>>(typeConverter, ctx,  \
-                                                          &state);
+  patterns.add<ConvertQCUnitaryOpQIR>(typeConverter, ctx, state,               \
+                                      qc::KEY##Op::getOperationName(),         \
+                                      &getFnName##GETTER);
 #include "mqt/Conversion/GateTable.def"
 
-  patterns.add<ConvertQCCtrlOp, ConvertQCStaticOp, ConvertQCGPhaseOp>(
-      typeConverter, ctx, &state);
+  patterns.add<ConvertQCUnitaryOpQIR>(
+      typeConverter, ctx, state, GPhaseOp::getOperationName(),
+      [](size_t) -> StringRef { return QIR_GPHASE; });
+  patterns.add<ConvertQCCtrlOp, ConvertQCStaticOp>(typeConverter, ctx, &state);
   // Barriers have no QIR counterpart; ctrl bodies are inlined without yields.
   patterns.add<EraseOp<BarrierOp>, EraseOp<YieldOp>>(typeConverter, ctx);
 }
