@@ -54,6 +54,5 @@ target_link_libraries(
     MLIRSCFDialect
     MLIRSupport
     MLIRSupportMQT
-    MLIRTargetLLVMIRExport
-    MLIRTransforms)
+    MLIRTargetLLVMIRExport)
 mqt_mlir_configure_unittest_target(${target_name} UNITY_GROUP_BY_DIRECTORY SHARDS 2)
