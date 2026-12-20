@@ -11,6 +11,7 @@
 #pragma once
 
 #include "dd/DDDefinitions.hpp"
+#include "dd/Package.hpp"
 #include "dd/Package_fwd.hpp"
 #include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
 #include "mqt/Dialect/QCO/Utils/VerificationTypes.h"
@@ -32,6 +33,7 @@
 #include <cstdint>
 #include <optional>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace dd {
@@ -90,8 +92,11 @@ struct DDReadoutBit {
   size_t bitIndex;
   /// Absent for a scalar, empty for an unnamed register.
   std::optional<StringRef> name;
-  std::optional<dd::Qubit> wire;
-  std::optional<bool> constant;
+  dd::SamplingOutput source;
+
+  [[nodiscard]] const dd::Qubit* wire() const {
+    return std::get_if<dd::Qubit>(&source);
+  }
 };
 
 using ReadoutSelection = ArrayRef<std::pair<size_t, size_t>>;
