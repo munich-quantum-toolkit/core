@@ -191,8 +191,9 @@ the allowed inputs. Set `max_simulation_samples=0` to skip the probes.
 For repeated checks, convert to QCO once. Verification borrows QCO programs and
 lowers other inputs without optimization. Use separate program objects for
 concurrent calls. Set `workers=1` to disable parallel checking within a call.
-The step and qubit limits do not bound the time or memory of a single DD
-operation.
+Numerical verification shares the DD worker budget with sampling. ZX runs on the
+calling thread and does not reserve a DD worker. The step and qubit limits do
+not bound the time or memory of a single DD operation.
 
 ## Memory and Cache Growth
 

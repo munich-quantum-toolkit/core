@@ -97,10 +97,10 @@ struct VerificationOptions {
 
   /// Cap concurrent checkers including the caller. Must be positive.
   ///
-  /// Auto uses at most two workers from the budget shared with DD sampling
-  /// (MQT_CORE_DD_WORKER_BUDGET). One disables parallelism. Explicit methods
-  /// always use one worker. A decisive result cancels the other checker.
-  /// Conflicting completed verdicts yield Inconclusive.
+  /// Auto uses at most two DD workers from the budget shared with sampling
+  /// (MQT_CORE_DD_WORKER_BUDGET). One disables parallelism. A decisive result
+  /// cancels the other checker. Conflicting verdicts yield Inconclusive.
+  /// ZX runs on the caller without reserving a DD worker.
   size_t workers = 2;
 
   /// Limit ZX rewrites and residual summation across the entire proof.
