@@ -1050,7 +1050,13 @@ parseBenchmark(const std::string_view text, const std::string_view source,
 
 template <class Benchmark>
 [[nodiscard]] Json
-baseInstanceSpecificationSchema(llvm::json::Object parameters) {
+baseInstanceSpecificationSchema(llvm::json::Object properties,
+                                llvm::json::Array required = {},
+                                llvm::json::Object parameters = {}) {
+  parameters["properties"] = std::move(properties);
+  if (!required.empty()) {
+    parameters["required"] = std::move(required);
+  }
   parameters["additionalProperties"] = false;
   parameters["type"] = "object";
   using Metadata = BenchmarkMetadata<Benchmark>;
@@ -1077,273 +1083,168 @@ baseInstanceSpecificationSchema(llvm::json::Object parameters) {
   };
 }
 
-[[nodiscard]] Json bitstringSchema(size_t minLength, size_t maxLength) {
+[[nodiscard]] Json bitstringSchema(size_t minLength, size_t maxLength,
+                                   llvm::StringRef pattern = "^[01]+$") {
   return llvm::json::Object{
       {"type", "string"},
-      {"pattern", "^[01]+$"},
+      {"pattern", pattern},
       {"minLength", minLength},
       {"maxLength", maxLength},
   };
 }
 
-[[nodiscard]] Json bvInstanceSpecificationSchema() {
-  return baseInstanceSpecificationSchema<BV>(llvm::json::Object{
+[[nodiscard]] llvm::json::Object
+integerSchema(uint64_t minimum, uint64_t maximum,
+              std::optional<uint64_t> defaultValue = std::nullopt) {
+  llvm::json::Object result{
+      {"type", "integer"},
+      {"minimum", minimum},
+      {"maximum", maximum},
+  };
+  if (defaultValue) {
+    result["default"] = *defaultValue;
+  }
+  return result;
+}
+
+[[nodiscard]] Json enumSchema(llvm::json::Array values,
+                              llvm::StringRef defaultValue) {
+  return llvm::json::Object{
+      {"enum", std::move(values)},
+      {"default", defaultValue},
+  };
+}
+
+[[nodiscard]] llvm::json::Object
+conditionalProperties(llvm::StringRef key, Json value,
+                      llvm::json::Object properties) {
+  llvm::json::Object condition{
       {
           "properties",
           llvm::json::Object{
-              {"hidden_bitstring", bitstringSchema(1, BVOptions::MAX_BITS)},
-              {
-                  "method",
-                  llvm::json::Object{
-                      {"default", "static"},
-                      {"enum", llvm::json::Array{"static", "dynamic"}},
-                  },
-              },
+              {key, llvm::json::Object{{"const", std::move(value)}}},
           },
       },
-      {"required", llvm::json::Array{"hidden_bitstring"}},
-  });
+      {"required", llvm::json::Array{key}},
+  };
+  return llvm::json::Object{
+      {"if", std::move(condition)},
+      {"then", llvm::json::Object{{"properties", std::move(properties)}}},
+  };
+}
+
+[[nodiscard]] Json bvInstanceSpecificationSchema() {
+  return baseInstanceSpecificationSchema<BV>(
+      llvm::json::Object{
+          {"hidden_bitstring", bitstringSchema(1, BVOptions::MAX_BITS)},
+          {
+              "method",
+              enumSchema(llvm::json::Array{"static", "dynamic"}, "static"),
+          },
+      },
+      llvm::json::Array{"hidden_bitstring"});
 }
 
 [[nodiscard]] Json djInstanceSpecificationSchema() {
-  return baseInstanceSpecificationSchema<DJ>(llvm::json::Object{
-      {
-          "properties",
-          llvm::json::Object{
-              {"mask", bitstringSchema(1, DJOptions::MAX_BITS)},
-              {
-                  "offset",
-                  llvm::json::Object{{"default", false}, {"type", "boolean"}},
-              },
+  return baseInstanceSpecificationSchema<DJ>(
+      llvm::json::Object{
+          {"mask", bitstringSchema(1, DJOptions::MAX_BITS)},
+          {
+              "offset",
+              llvm::json::Object{{"default", false}, {"type", "boolean"}},
           },
       },
-      {"required", llvm::json::Array{"mask"}},
-  });
+      llvm::json::Array{"mask"});
 }
 
 [[nodiscard]] Json fanOutInstanceSpecificationSchema() {
-  return baseInstanceSpecificationSchema<FanOut>(llvm::json::Object{
-      {
-          "properties",
-          llvm::json::Object{
-              {
-                  "controls",
-                  llvm::json::Object{
-                      {"maximum", FanOutOptions::MAX_CONTROLS},
-                      {"minimum", 1},
-                      {"type", "integer"},
-                  },
-              },
-          },
+  return baseInstanceSpecificationSchema<FanOut>(
+      llvm::json::Object{
+          {"controls", integerSchema(1, FanOutOptions::MAX_CONTROLS)},
       },
-      {"required", llvm::json::Array{"controls"}},
-  });
+      llvm::json::Array{"controls"});
 }
 
 [[nodiscard]] Json ghzInstanceSpecificationSchema() {
-  auto parameters = llvm::json::Object{
-      {
-          "properties",
-          llvm::json::Object{
-              {
-                  "basis",
-                  llvm::json::Object{
-                      {"default", "z"},
-                      {"enum", llvm::json::Array{"z", "x"}},
-                  },
-              },
-              {
-                  "qubits",
-                  llvm::json::Object{
-                      {"maximum", GHZOptions::MAX_QUBITS},
-                      {"minimum", 1},
-                      {"type", "integer"},
-                  },
-              },
-              {
-                  "topology",
-                  llvm::json::Object{
-                      {"default", "linear"},
-                      {
-                          "enum",
-                          llvm::json::Array{
-                              "linear",
-                              "star",
-                              "measurement_based",
-                          },
-                      },
-                  },
-              },
-          },
-      },
-      {"required", llvm::json::Array{"qubits"}},
-  };
-  parameters["allOf"] = llvm::json::Array{
+  auto xBasis = conditionalProperties(
+      "basis", "x",
       llvm::json::Object{
           {
-              "if",
-              llvm::json::Object{
-                  {
-                      "properties",
-                      llvm::json::Object{
-                          {"basis", llvm::json::Object{{"const", "x"}}},
-                      },
-                  },
-                  {"required", llvm::json::Array{"basis"}},
-              },
+              "qubits",
+              llvm::json::Object{{"maximum", GHZOptions::MAX_X_BASIS_QUBITS}},
           },
+      });
+  return baseInstanceSpecificationSchema<GHZ>(
+      llvm::json::Object{
+          {"basis", enumSchema(llvm::json::Array{"z", "x"}, "z")},
+          {"qubits", integerSchema(1, GHZOptions::MAX_QUBITS)},
           {
-              "then",
-              llvm::json::Object{
-                  {
-                      "properties",
-                      llvm::json::Object{
-                          {
-                              "qubits",
-                              llvm::json::Object{
-                                  {
-                                      "maximum",
-                                      GHZOptions::MAX_X_BASIS_QUBITS,
-                                  },
-                              },
-                          },
-                      },
-                  },
-              },
+              "topology",
+              enumSchema(
+                  llvm::json::Array{"linear", "star", "measurement_based"},
+                  "linear"),
           },
       },
-  };
-  return baseInstanceSpecificationSchema<GHZ>(std::move(parameters));
+      llvm::json::Array{"qubits"},
+      llvm::json::Object{{"allOf", llvm::json::Array{std::move(xBasis)}}});
 }
 
 [[nodiscard]] Json groverInstanceSpecificationSchema() {
-  return baseInstanceSpecificationSchema<Grover>(llvm::json::Object{
-      {
-          "properties",
-          llvm::json::Object{
-              {
-                  "iterations",
-                  llvm::json::Object{
-                      {"maximum", std::numeric_limits<int32_t>::max()},
-                      {"minimum", 0},
-                      {"type", "integer"},
-                  },
-              },
-              {"marked_bitstring", bitstringSchema(2, 62)},
-          },
+  return baseInstanceSpecificationSchema<Grover>(
+      llvm::json::Object{
+          {"iterations", integerSchema(0, std::numeric_limits<int32_t>::max())},
+          {"marked_bitstring", bitstringSchema(2, 62)},
       },
-      {"required", llvm::json::Array{"marked_bitstring"}},
-  });
+      llvm::json::Array{"marked_bitstring"});
 }
 
 [[nodiscard]] Json groverWeakMeasurementInstanceSpecificationSchema() {
   return baseInstanceSpecificationSchema<GroverWeakMeasurement>(
       llvm::json::Object{
           {
-              "properties",
+              "marked_bitstring",
+              bitstringSchema(2, GroverWeakMeasurementOptions::MAX_QUBITS),
+          },
+          {
+              "measurement_strength",
               llvm::json::Object{
-                  {
-                      "marked_bitstring",
-                      bitstringSchema(2,
-                                      GroverWeakMeasurementOptions::MAX_QUBITS),
-                  },
-                  {
-                      "measurement_strength",
-                      llvm::json::Object{
-                          {"exclusiveMinimum", 0},
-                          {"maximum", 0.5},
-                          {"type", "number"},
-                      },
-                  },
+                  {"exclusiveMinimum", 0},
+                  {"maximum", 0.5},
+                  {"type", "number"},
               },
           },
-          {"required", llvm::json::Array{"marked_bitstring"}},
-      });
+      },
+      llvm::json::Array{"marked_bitstring"});
 }
 
 [[nodiscard]] Json magicStateDistillationInstanceSpecificationSchema() {
   return baseInstanceSpecificationSchema<MagicStateDistillation>(
       llvm::json::Object{
           {
-              "properties",
-              llvm::json::Object{
-                  {
-                      "levels",
-                      llvm::json::Object{
-                          {"default", 1},
-                          {"minimum", 1},
-                          {"maximum", std::numeric_limits<int64_t>::max() / 5},
-                          {"type", "integer"},
-                      },
-                  },
-              },
+              "levels",
+              integerSchema(1, std::numeric_limits<int64_t>::max() / 5, 1),
           },
       });
 }
 
 [[nodiscard]] Json modularMultiplierInstanceSpecificationSchema() {
-  return baseInstanceSpecificationSchema<ModularMultiplier>(llvm::json::Object{
-      {
-          "properties",
-          llvm::json::Object{
-              {
-                  "control",
-                  llvm::json::Object{
-                      {"default", "1"},
-                      {"enum", llvm::json::Array{"0", "1", "+"}},
-                  },
-              },
-              {
-                  "multiplicand",
-                  llvm::json::Object{
-                      {"type", "string"},
-                      {"minLength", 2},
-                      {"maxLength", ModularMultiplierOptions::MAX_BITS},
-                      {"pattern", "^[01+]+$"},
-                  },
-              },
-              {
-                  "modulus",
-                  llvm::json::Object{
-                      {
-                          "maxLength",
-                          ModularMultiplierOptions::MAX_BITS,
-                      },
-                      {"minLength", 2},
-                      {"pattern", "^1[01]+$"},
-                      {"type", "string"},
-                  },
-              },
-              {
-                  "multiplier",
-                  bitstringSchema(2, ModularMultiplierOptions::MAX_BITS),
-              },
-          },
+  constexpr auto maxBits = ModularMultiplierOptions::MAX_BITS;
+  return baseInstanceSpecificationSchema<ModularMultiplier>(
+      llvm::json::Object{
+          {"control", enumSchema(llvm::json::Array{"0", "1", "+"}, "1")},
+          {"multiplicand", bitstringSchema(2, maxBits, "^[01+]+$")},
+          {"modulus", bitstringSchema(2, maxBits, "^1[01]+$")},
+          {"multiplier", bitstringSchema(2, maxBits)},
       },
-      {
-          "required",
-          llvm::json::Array{"multiplier", "modulus", "multiplicand"},
-      },
-  });
+      llvm::json::Array{"multiplier", "modulus", "multiplicand"});
 }
 
 [[nodiscard]] Json multiplexerInstanceSpecificationSchema() {
-  return baseInstanceSpecificationSchema<Multiplexer>(llvm::json::Object{
-      {
-          "properties",
-          llvm::json::Object{
-              {
-                  "qubits",
-                  llvm::json::Object{
-                      {"maximum", MultiplexerOptions::MAX_QUBITS},
-                      {"minimum", 2},
-                      {"type", "integer"},
-                  },
-              },
-          },
+  return baseInstanceSpecificationSchema<Multiplexer>(
+      llvm::json::Object{
+          {"qubits", integerSchema(2, MultiplexerOptions::MAX_QUBITS)},
       },
-      {"required", llvm::json::Array{"qubits"}},
-  });
+      llvm::json::Array{"qubits"});
 }
 
 [[nodiscard]] Json qaeInstanceSpecificationSchema() {
@@ -1374,188 +1275,93 @@ baseInstanceSpecificationSchema(llvm::json::Object parameters) {
   llvm::json::Array alternatives;
   const auto addMethod = [&](llvm::StringRef key, size_t minimum,
                              size_t maximum) {
-    properties[key] = llvm::json::Object{
-        {"type", "integer"},
-        {"minimum", minimum},
-        {"maximum", maximum},
-    };
+    properties[key] = integerSchema(minimum, maximum);
     alternatives.push_back(
         llvm::json::Object{{"required", llvm::json::Array{key}}});
   };
   addMethod("precision", 1, QAEOptions::MAX_PRECISION);
   addMethod("round_index", 0, QAEOptions::MAX_ROUND);
   addMethod("iterations", 0, QAEOptions::MAX_ITERATIONS);
-  return baseInstanceSpecificationSchema<QAE>(llvm::json::Object{
-      {"properties", std::move(properties)},
-      {"required", llvm::json::Array{"amplitude", "good_states"}},
-      {"oneOf", std::move(alternatives)},
-  });
+  return baseInstanceSpecificationSchema<QAE>(
+      std::move(properties), llvm::json::Array{"amplitude", "good_states"},
+      llvm::json::Object{{"oneOf", std::move(alternatives)}});
 }
 
 [[nodiscard]] Json qaoaInstanceSpecificationSchema() {
   const QAOAOptions defaults{.qubits = 3};
-  return baseInstanceSpecificationSchema<QAOA>(llvm::json::Object{
-      {
-          "properties",
-          llvm::json::Object{
-              {
-                  "depth",
-                  llvm::json::Object{
-                      {"default", defaults.depth},
-                      {"maximum", QAOAOptions::MAX_DEPTH},
-                      {"minimum", 1},
-                      {"type", "integer"},
-                  },
-              },
-              {
-                  "qubits",
-                  llvm::json::Object{
-                      {"maximum", std::numeric_limits<int64_t>::max()},
-                      {"minimum", 3},
-                      {"type", "integer"},
-                  },
-              },
-          },
+  return baseInstanceSpecificationSchema<QAOA>(
+      llvm::json::Object{
+          {"depth", integerSchema(1, QAOAOptions::MAX_DEPTH, defaults.depth)},
+          {"qubits", integerSchema(3, std::numeric_limits<int64_t>::max())},
       },
-      {"required", llvm::json::Array{"qubits"}},
-  });
+      llvm::json::Array{"qubits"});
 }
 
 [[nodiscard]] Json qftInstanceSpecificationSchema() {
-  return baseInstanceSpecificationSchema<QFT>(llvm::json::Object{
-      {
-          "properties",
-          llvm::json::Object{
-              {
-                  "method",
-                  llvm::json::Object{
-                      {"default", "standard"},
-                      {"enum", llvm::json::Array{"standard", "semiclassical"}},
-                  },
-              },
-              {
-                  "period_exponent",
-                  llvm::json::Object{
-                      {"maximum", QFTOptions::MAX_PERIOD_EXPONENT},
-                      {"minimum", 0},
-                      {"type", "integer"},
-                  },
-              },
-              {
-                  "qubits",
-                  llvm::json::Object{
-                      {"maximum", QFTOptions::MAX_QUBITS},
-                      {"minimum", 1},
-                      {"type", "integer"},
-                  },
-              },
+  return baseInstanceSpecificationSchema<QFT>(
+      llvm::json::Object{
+          {
+              "method",
+              enumSchema(llvm::json::Array{"standard", "semiclassical"},
+                         "standard"),
           },
+          {
+              "period_exponent",
+              integerSchema(0, QFTOptions::MAX_PERIOD_EXPONENT),
+          },
+          {"qubits", integerSchema(1, QFTOptions::MAX_QUBITS)},
       },
-      {"required", llvm::json::Array{"qubits", "period_exponent"}},
-  });
+      llvm::json::Array{"qubits", "period_exponent"});
 }
 
 [[nodiscard]] Json qftAdderInstanceSpecificationSchema() {
-  llvm::json::Object properties{
-      {
-          "addend",
-          llvm::json::Object{
-              {"type", "string"},
-              {"minLength", 1},
-              {"maxLength", QFTAdderOptions::MAX_QUBITS},
-              {"pattern", "^[01+]+$"},
-          },
-      },
-      {"accumulator", bitstringSchema(1, QFTAdderOptions::MAX_QUBITS)},
-      {
-          "method",
-          llvm::json::Object{
-              {"type", "string"},
-              {"enum", llvm::json::Array{"register", "constant"}},
-              {"default", "register"},
-          },
-      },
-      {
-          "overflow",
-          llvm::json::Object{
-              {"type", "string"},
-              {"enum", llvm::json::Array{"wrap", "carry"}},
-              {"default", "wrap"},
-          },
-      },
-  };
-  llvm::json::Object constantCondition{
-      {
-          "properties",
-          llvm::json::Object{
-              {"method", llvm::json::Object{{"const", "constant"}}},
-          },
-      },
-      {"required", llvm::json::Array{"method"}},
-  };
-  llvm::json::Object constantProperties{
-      {"addend", llvm::json::Object{{"pattern", "^[01]+$"}}},
-  };
-  llvm::json::Object carryCondition{
-      {
-          "properties",
-          llvm::json::Object{
-              {"overflow", llvm::json::Object{{"const", "carry"}}},
-          },
-      },
-      {"required", llvm::json::Array{"overflow"}},
-  };
-  llvm::json::Object carryProperties{
-      {
-          "addend",
-          llvm::json::Object{{"maxLength", QFTAdderOptions::MAX_QUBITS - 1U}},
-      },
-      {
-          "accumulator",
-          llvm::json::Object{{"maxLength", QFTAdderOptions::MAX_QUBITS - 1U}},
-      },
-  };
+  constexpr auto maxQubits = QFTAdderOptions::MAX_QUBITS;
   llvm::json::Array constraints{
-      llvm::json::Object{
-          {"if", std::move(constantCondition)},
-          {
-              "then",
-              llvm::json::Object{{"properties", std::move(constantProperties)}},
-          },
-      },
-      llvm::json::Object{
-          {"if", std::move(carryCondition)},
-          {
-              "then",
-              llvm::json::Object{{"properties", std::move(carryProperties)}},
-          },
-      },
+      conditionalProperties(
+          "method", "constant",
+          llvm::json::Object{
+              {"addend", llvm::json::Object{{"pattern", "^[01]+$"}}},
+          }),
+      conditionalProperties(
+          "overflow", "carry",
+          llvm::json::Object{
+              {"addend", llvm::json::Object{{"maxLength", maxQubits - 1U}}},
+              {
+                  "accumulator",
+                  llvm::json::Object{{"maxLength", maxQubits - 1U}},
+              },
+          }),
   };
-  return baseInstanceSpecificationSchema<QFTAdder>(llvm::json::Object{
-      {"properties", std::move(properties)},
-      {"allOf", std::move(constraints)},
-      {"required", llvm::json::Array{"addend", "accumulator"}},
-  });
+  return baseInstanceSpecificationSchema<QFTAdder>(
+      llvm::json::Object{
+          {"addend", bitstringSchema(1, maxQubits, "^[01+]+$")},
+          {"accumulator", bitstringSchema(1, maxQubits)},
+          {
+              "method",
+              llvm::json::Object{
+                  {"type", "string"},
+                  {"enum", llvm::json::Array{"register", "constant"}},
+                  {"default", "register"},
+              },
+          },
+          {
+              "overflow",
+              llvm::json::Object{
+                  {"type", "string"},
+                  {"enum", llvm::json::Array{"wrap", "carry"}},
+                  {"default", "wrap"},
+              },
+          },
+      },
+      llvm::json::Array{"addend", "accumulator"},
+      llvm::json::Object{{"allOf", std::move(constraints)}});
 }
 
 [[nodiscard]] Json qpeInstanceSpecificationSchema() {
+  constexpr auto max = std::numeric_limits<uint64_t>::max();
   llvm::json::Object phaseProperties{
-      {
-          "denominator",
-          llvm::json::Object{
-              {"maximum", std::numeric_limits<uint64_t>::max()},
-              {"minimum", 1},
-              {"type", "integer"},
-          },
-      },
-      {
-          "numerator",
-          llvm::json::Object{
-              {"maximum", std::numeric_limits<uint64_t>::max()},
-              {"minimum", 0},
-              {"type", "integer"},
-          },
-      },
+      {"denominator", integerSchema(1, max)},
+      {"numerator", integerSchema(0, max)},
   };
   llvm::json::Object phase{
       {"additionalProperties", false},
@@ -1563,182 +1369,85 @@ baseInstanceSpecificationSchema(llvm::json::Object parameters) {
       {"required", llvm::json::Array{"numerator", "denominator"}},
       {"type", "object"},
   };
-  llvm::json::Object properties{
-      {
-          "method",
-          llvm::json::Object{
-              {"default", "standard"},
-              {
-                  "enum",
-                  llvm::json::Array{
-                      "standard",
-                      "iterative",
-                  },
-              },
+  return baseInstanceSpecificationSchema<QPE>(
+      llvm::json::Object{
+          {
+              "method",
+              enumSchema(llvm::json::Array{"standard", "iterative"},
+                         "standard"),
           },
+          {"phase", std::move(phase)},
+          {"precision", integerSchema(1, QPEOptions::MAX_PRECISION)},
       },
-      {"phase", std::move(phase)},
-      {
-          "precision",
-          llvm::json::Object{
-              {"maximum", QPEOptions::MAX_PRECISION},
-              {"minimum", 1},
-              {"type", "integer"},
-          },
-      },
-  };
-  return baseInstanceSpecificationSchema<QPE>(llvm::json::Object{
-      {"properties", std::move(properties)},
-      {"required", llvm::json::Array{"precision", "phase"}},
-  });
+      llvm::json::Array{"precision", "phase"});
 }
 
 [[nodiscard]] Json repeatUntilSuccessInstanceSpecificationSchema() {
   return baseInstanceSpecificationSchema<RepeatUntilSuccess>(llvm::json::Object{
       {
-          "properties",
-          llvm::json::Object{
-              {
-                  "data_qubits",
-                  llvm::json::Object{
-                      {"default", 1},
-                      {"minimum", 1},
-                      {"maximum", RepeatUntilSuccessOptions::MAX_DATA_QUBITS},
-                      {"type", "integer"},
-                  },
-              },
-          },
+          "data_qubits",
+          integerSchema(1, RepeatUntilSuccessOptions::MAX_DATA_QUBITS, 1),
       },
   });
 }
 
 [[nodiscard]] Json rippleCarryAdderInstanceSpecificationSchema() {
-  llvm::json::Object properties{
-      {"addend", bitstringSchema(1, RippleCarryAdderOptions::MAX_BITS)},
-      {"accumulator", bitstringSchema(1, RippleCarryAdderOptions::MAX_BITS)},
-      {
-          "method",
-          llvm::json::Object{
-              {"default", "cdkm"},
-              {"enum", llvm::json::Array{"cdkm", "vbe"}},
+  return baseInstanceSpecificationSchema<RippleCarryAdder>(
+      llvm::json::Object{
+          {"addend", bitstringSchema(1, RippleCarryAdderOptions::MAX_BITS)},
+          {
+              "accumulator",
+              bitstringSchema(1, RippleCarryAdderOptions::MAX_BITS),
+          },
+          {"method", enumSchema(llvm::json::Array{"cdkm", "vbe"}, "cdkm")},
+          {
+              "kind",
+              enumSchema(llvm::json::Array{"full", "half", "fixed"}, "full"),
+          },
+          {
+              "carry_in",
+              llvm::json::Object{{"type", "boolean"}, {"default", false}},
           },
       },
-      {
-          "kind",
-          llvm::json::Object{
-              {"default", "full"},
-              {
-                  "enum",
-                  llvm::json::Array{
-                      "full",
-                      "half",
-                      "fixed",
-                  },
-              },
-          },
-      },
-      {"carry_in", llvm::json::Object{{"type", "boolean"}, {"default", false}}},
-  };
-  return baseInstanceSpecificationSchema<RippleCarryAdder>(llvm::json::Object{
-      {"properties", std::move(properties)},
-      {"required", llvm::json::Array{"addend", "accumulator"}},
-      {
-          "if",
-          llvm::json::Object{
-              {
-                  "properties",
-                  llvm::json::Object{
-                      {"carry_in", llvm::json::Object{{"const", true}}},
-                  },
-              },
-              {"required", llvm::json::Array{"carry_in"}},
-          },
-      },
-      {
-          "then",
-          llvm::json::Object{
-              {
-                  "properties",
-                  llvm::json::Object{
-                      {"kind", llvm::json::Object{{"const", "full"}}},
-                  },
-              },
-          },
-      },
-  });
+      llvm::json::Array{"addend", "accumulator"},
+      conditionalProperties("carry_in", true,
+                            llvm::json::Object{
+                                {"kind", llvm::json::Object{{"const", "full"}}},
+                            }));
 }
 
 [[nodiscard]] Json shorInstanceSpecificationSchema() {
-  return baseInstanceSpecificationSchema<Shor>(llvm::json::Object{
-      {
-          "properties",
-          llvm::json::Object{
-              {
-                  "number",
-                  llvm::json::Object{
-                      {"type", "integer"},
-                      {"minimum", 3},
-                      {"maximum", ShorOptions::MAX_NUMBER},
-                      {"not", llvm::json::Object{{"multipleOf", 2}}},
-                  },
-              },
-              {
-                  "base",
-                  llvm::json::Object{
-                      {"type", "integer"},
-                      {"minimum", 2},
-                      {"maximum", ShorOptions::MAX_NUMBER - 1},
-                      {"default", 2},
-                  },
-              },
-          },
+  auto number = integerSchema(3, ShorOptions::MAX_NUMBER);
+  number["not"] = llvm::json::Object{{"multipleOf", 2}};
+  return baseInstanceSpecificationSchema<Shor>(
+      llvm::json::Object{
+          {"number", std::move(number)},
+          {"base", integerSchema(2, ShorOptions::MAX_NUMBER - 1, 2)},
       },
-      {"required", llvm::json::Array{"number"}},
-  });
+      llvm::json::Array{"number"});
 }
 
 [[nodiscard]] Json simonInstanceSpecificationSchema() {
-  return baseInstanceSpecificationSchema<Simon>(llvm::json::Object{
-      {
-          "properties",
-          llvm::json::Object{
-              {
-                  "hidden_bitstring",
-                  llvm::json::Object{
-                      {"maxLength", SimonOptions::MAX_BITS},
-                      {"minLength", 1},
-                      {"pattern", "^0*1[01]*$"},
-                      {"type", "string"},
-                  },
-              },
+  return baseInstanceSpecificationSchema<Simon>(
+      llvm::json::Object{
+          {
+              "hidden_bitstring",
+              bitstringSchema(1, SimonOptions::MAX_BITS, "^0*1[01]*$"),
           },
       },
-      {"required", llvm::json::Array{"hidden_bitstring"}},
-  });
+      llvm::json::Array{"hidden_bitstring"});
 }
 
 [[nodiscard]] Json teleportationInstanceSpecificationSchema() {
-  return baseInstanceSpecificationSchema<Teleportation>(
-      llvm::json::Object{{"properties", llvm::json::Object{}}});
+  return baseInstanceSpecificationSchema<Teleportation>(llvm::json::Object{});
 }
 
 [[nodiscard]] Json wStateInstanceSpecificationSchema() {
-  return baseInstanceSpecificationSchema<WState>(llvm::json::Object{
-      {
-          "properties",
-          llvm::json::Object{
-              {
-                  "qubits",
-                  llvm::json::Object{
-                      {"maximum", std::numeric_limits<int64_t>::max()},
-                      {"minimum", 1},
-                      {"type", "integer"},
-                  },
-              },
-          },
+  return baseInstanceSpecificationSchema<WState>(
+      llvm::json::Object{
+          {"qubits", integerSchema(1, std::numeric_limits<int64_t>::max())},
       },
-      {"required", llvm::json::Array{"qubits"}},
-  });
+      llvm::json::Array{"qubits"});
 }
 
 template <class Benchmark>
