@@ -114,12 +114,17 @@ uses exact phases, so even a small synthesis error can change the verdict.
 | `Unsupported`                    | Conversion failed, the interfaces differ or an ancilla does not return to zero.                       |
 | `Inconclusive`                   | The proof is incomplete, the rewrite budget ran out or the miter exceeded the scalar or phase bounds. |
 
-The checker joins corresponding outputs to form the **miter** $L^\dagger R$ and
-simplifies it. Straight wires with matching indices give the identity up to the
-remaining scalar. A direct wire between different indices or a Hadamard edge
-between boundaries refutes equivalence. If spiders remain and each touches both
-boundaries, a relative phase or a controlled sign in a local basis also rules
-out a scalar identity.
+When neither circuit uses workspace, the checker first compares the lowered
+graphs in order. Matching graphs with aligned outputs need no rewrites. A
+difference in the scalar phase alone gives `EquivalentUpToGlobalPhase` for a
+coherent comparison. Projected workspace still requires a cleanup proof.
+
+Otherwise, the checker joins corresponding outputs to form the **miter**
+$L^\dagger R$ and simplifies it. Straight wires with matching indices give the
+identity up to the remaining scalar. A direct wire between different indices or
+a Hadamard edge between boundaries refutes equivalence. If spiders remain and
+each touches both boundaries, a relative phase or a controlled sign in a local
+basis also rules out a scalar identity.
 
 For harder graphs, the checker joins matching inputs and outputs of the miter
 and simplifies again. This computes the trace. For isometries on $n$ free

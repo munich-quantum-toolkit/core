@@ -1402,7 +1402,6 @@ verifyZX(func::FuncOp left, func::FuncOp right,
         failed(selectOutputs(right, rightBits, options))) {
       return failure();
     }
-    mask.workspace = a.hasWorkspace() || b.hasWorkspace();
     mask.fixed = !options.zeroInputs.empty();
     mask.mismatch = !sameLabels(leftBits, rightBits);
     if (!mask.mismatch) {
@@ -1425,11 +1424,12 @@ verifyZX(func::FuncOp left, func::FuncOp right,
       }
     }
   }
+  const bool workspace = a.hasWorkspace() || b.hasWorkspace();
   auto remaining = options.maxZXRewrites;
   const auto overlap = [&](zx::DiagramOp x, zx::DiagramOp y,
                            const zx::detail::Readout* labels = nullptr) {
-    auto result = zx::detail::verifyOverlap(x, y, a.inputs.size(), remaining,
-                                            labels, limits.stop);
+    auto result = zx::detail::verifyOverlap(x, y, a.inputs.size(), workspace,
+                                            remaining, labels, limits.stop);
     return limits.stop.stop_requested() ? Verdict::Inconclusive : result;
   };
   // Consume a graph without workspace when possible. Only two projected
@@ -1449,8 +1449,7 @@ verifyZX(func::FuncOp left, func::FuncOp right,
   // does not, so check the workspace even on a positive result.
   const bool checkCleanup = verdict == Verdict::NotEquivalent ||
                             (mask.fixed && verdict != Verdict::Unsupported);
-  if (checkCleanup && (a.hasWorkspace() || b.hasWorkspace()) &&
-      !limits.stop.stop_requested()) {
+  if (checkCleanup && workspace && !limits.stop.stop_requested()) {
     for (auto map : {*lhs, saved.get()}) {
       if (!map) {
         break;
