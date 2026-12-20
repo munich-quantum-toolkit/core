@@ -363,783 +363,111 @@ public:
   // Unitary Operations
   //===--------------------------------------------------------------------===//
 
-  // ZeroTargetOneParameter
+  /// @name Standard gates
+  /// Use the QCO mnemonic as the method name. Prefix it with `c` for one
+  /// control or `mc` for a range of controls. Pass angles in radians first,
+  /// then controls, then targets in operand order. Angles may also be SSA
+  /// values.
+  ///
+  /// Each input must be a live qubit. Use the returned SSA values for all
+  /// subsequent operations. A controlled gate returns the updated controls
+  /// and targets as a pair, preserving the order within each group. Global
+  /// phase has no targets and returns only its controls, if any.
+  ///
+  /// ```cpp
+  /// q0 = builder.h(q0);
+  /// auto [control, target] = builder.crx(theta, q0, q1);
+  /// auto [controls, targets] = builder.mcswap({control, target}, q2, q3);
+  /// ```
+  /// @{
 
-#define DECLARE_ZERO_TARGET_ONE_PARAMETER(OP_CLASS, OP_NAME, PARAM)            \
-  /**                                                                          \
-   * @brief Apply a OP_CLASS                                                   \
-   *                                                                           \
-   * @param PARAM Rotation angle in radians                                    \
-   *                                                                           \
-   * @par Example:                                                             \
-   * ```c++                                                                    \
-   * builder.OP_NAME(PARAM);                                                   \
-   * ```                                                                       \
-   * ```mlir                                                                   \
-   * qco.OP_NAME(%PARAM)                                                       \
-   * ```                                                                       \
-   */                                                                          \
-  void OP_NAME(const mqt::FloatParameter&(PARAM));                             \
-  /**                                                                          \
-   * @brief Apply a controlled OP_CLASS                                        \
-   *                                                                           \
-   * @param PARAM Rotation angle in radians                                    \
-   * @param control Input control qubit                                        \
-   * @return Output control qubit                                              \
-   *                                                                           \
-   * @par Example:                                                             \
-   * ```c++                                                                    \
-   * q_out = builder.c##OP_NAME(PARAM, q_in);                                  \
-   * ```                                                                       \
-   * ```mlir                                                                   \
-   * %q_out = qco.ctrl(%q_in) {                                                \
-   *   qco.OP_NAME(%PARAM)                                                     \
-   *   qco.yield                                                               \
-   * } : ({!qco.qubit})                                                        \
-   * ```                                                                       \
-   */                                                                          \
-  Value c##OP_NAME(const mqt::FloatParameter&(PARAM), Value control);          \
-  /**                                                                          \
-   * @brief Apply a multi-controlled OP_CLASS                                  \
-   *                                                                           \
-   * @param PARAM Rotation angle in radians                                    \
-   * @param controls Control qubits                                            \
-   * @return Output control qubits                                             \
-   *                                                                           \
-   * @par Example:                                                             \
-   * ```c++                                                                    \
-   * auto [q0_out, q1_out] = builder.mc##OP_NAME(PARAM, {q0_in, q1_in});       \
-   * ```                                                                       \
-   * ```mlir                                                                   \
-   * %q0_out, %q1_out = qco.ctrl(%q0_in, %q1_in) {                             \
-   *   qco.OP_NAME(%PARAM)                                                     \
-   *   qco.yield                                                               \
-   * } : ({!qco.qubit, !qco.qubit})                                            \
-   * ```                                                                       \
-   */                                                                          \
-  ValueRange mc##OP_NAME(const mqt::FloatParameter&(PARAM),                    \
-                         ValueRange controls);
+  void gphase(const mqt::FloatParameter& theta);
+  Value cgphase(const mqt::FloatParameter& theta, Value control);
+  ValueRange mcgphase(const mqt::FloatParameter& theta, ValueRange controls);
 
-  DECLARE_ZERO_TARGET_ONE_PARAMETER(GPhaseOp, gphase, theta)
-
-#undef DECLARE_ZERO_TARGET_ONE_PARAMETER
-
-  // OneTargetZeroParameter
-
-#define DECLARE_ONE_TARGET_ZERO_PARAMETER(OP_CLASS, OP_NAME)                   \
-  /**                                                                          \
-   * @brief Apply a OP_CLASS                                                   \
-   *                                                                           \
-   * @details                                                                  \
-   * Consumes the input qubit and produces a new output qubit SSA value. The   \
-   * input is validated and the tracking is updated.                           \
-   *                                                                           \
-   * @param qubit Input qubit (must be valid/unconsumed)                       \
-   * @return Output qubit                                                      \
-   *                                                                           \
-   * @par Example:                                                             \
-   * ```c++                                                                    \
-   * q_out = builder.OP_NAME(q_in);                                            \
-   * ```                                                                       \
-   * ```mlir                                                                   \
-   * %q_out = qco.OP_NAME %q_in : !qco.qubit                                   \
-   * ```                                                                       \
-   */                                                                          \
+#define MQT_GATE_1_0(OP_CLASS, OP_NAME)                                        \
   Value OP_NAME(Value qubit);                                                  \
-  /**                                                                          \
-   * @brief Apply a controlled OP_CLASS                                        \
-   *                                                                           \
-   * @details                                                                  \
-   * Consumes the input control and target qubits and produces new output      \
-   * qubit SSA values. The inputs are validated and the tracking is updated.   \
-   *                                                                           \
-   * @param control Input control qubit (must be valid/unconsumed)             \
-   * @param target Input target qubit (must be valid/unconsumed)               \
-   * @return Pair of (output_control_qubit, output_target_qubit)               \
-   *                                                                           \
-   * @par Example:                                                             \
-   * ```c++                                                                    \
-   * auto [q0_out, q1_out] = builder.c##OP_NAME(q0_in, q1_in);                 \
-   * ```                                                                       \
-   * ```mlir                                                                   \
-   * %q0_out, %q1_out = qco.ctrl(%q0_in) %q1_in {                              \
-   *   %q1_res = qco.OP_NAME %q1_in : !qco.qubit                               \
-   *   qco.yield %q1_res : !qco.qubit                                          \
-   * } : ({!qco.qubit}, {!qco.qubit})                                          \
-   * ```                                                                       \
-   */                                                                          \
   std::pair<Value, Value> c##OP_NAME(Value control, Value target);             \
-  /**                                                                          \
-   * @brief Apply a multi-controlled OP_CLASS                                  \
-   *                                                                           \
-   * @details                                                                  \
-   * Consumes the input control and target qubits and produces new output      \
-   * qubit SSA values. The inputs are validated and the tracking is updated.   \
-   *                                                                           \
-   * @param controls Input control qubits (must be valid/unconsumed)           \
-   * @param target Input target qubit (must be valid/unconsumed)               \
-   * @return Pair of (output_control_qubits, output_target_qubit)              \
-   *                                                                           \
-   * @par Example:                                                             \
-   * ```c++                                                                    \
-   * auto [controls_out, target_out] = builder.mc##OP_NAME({q0_in, q1_in},     \
-   * q2_in);                                                                   \
-   * ```                                                                       \
-   * ```mlir                                                                   \
-   * %controls_out, %target_out = qco.ctrl(%q0_in, %q1_in) %q2_in {            \
-   *   %q2_res = qco.OP_NAME %q2_in : !qco.qubit                               \
-   *   qco.yield %q2_res : !qco.qubit                                          \
-   * } : ({!qco.qubit, !qco.qubit}, {!qco.qubit})                              \
-   * ```                                                                       \
-   */                                                                          \
   std::pair<ValueRange, Value> mc##OP_NAME(ValueRange controls, Value target);
 
-  DECLARE_ONE_TARGET_ZERO_PARAMETER(IdOp, id)
-  DECLARE_ONE_TARGET_ZERO_PARAMETER(XOp, x)
-  DECLARE_ONE_TARGET_ZERO_PARAMETER(YOp, y)
-  DECLARE_ONE_TARGET_ZERO_PARAMETER(ZOp, z)
-  DECLARE_ONE_TARGET_ZERO_PARAMETER(HOp, h)
-  DECLARE_ONE_TARGET_ZERO_PARAMETER(SOp, s)
-  DECLARE_ONE_TARGET_ZERO_PARAMETER(SdgOp, sdg)
-  DECLARE_ONE_TARGET_ZERO_PARAMETER(TOp, t)
-  DECLARE_ONE_TARGET_ZERO_PARAMETER(TdgOp, tdg)
-  DECLARE_ONE_TARGET_ZERO_PARAMETER(SXOp, sx)
-  DECLARE_ONE_TARGET_ZERO_PARAMETER(SXdgOp, sxdg)
-
-#undef DECLARE_ONE_TARGET_ZERO_PARAMETER
-
-  // OneTargetOneParameter
-
-#define DECLARE_ONE_TARGET_ONE_PARAMETER(OP_CLASS, OP_NAME, PARAM)             \
-  /**                                                                          \
-   * @brief Apply a OP_CLASS                                                   \
-   *                                                                           \
-   * @details                                                                  \
-   * Consumes the input qubit and produces a new output qubit SSA value. The   \
-   * input is validated and the tracking is updated.                           \
-   *                                                                           \
-   * @param PARAM Rotation angle in radians                                    \
-   * @param qubit Input qubit (must be valid/unconsumed)                       \
-   * @return Output qubit                                                      \
-   *                                                                           \
-   * @par Example:                                                             \
-   * ```c++                                                                    \
-   * q_out = builder.OP_NAME(PARAM, q_in);                                     \
-   * ```                                                                       \
-   * ```mlir                                                                   \
-   * %q_out = qco.OP_NAME(%PARAM) %q_in : !qco.qubit                           \
-   * ```                                                                       \
-   */                                                                          \
+#define MQT_GATE_1_1(OP_CLASS, OP_NAME, PARAM)                                 \
   Value OP_NAME(const mqt::FloatParameter&(PARAM), Value qubit);               \
-  /**                                                                          \
-   * @brief Apply a controlled OP_CLASS                                        \
-   *                                                                           \
-   * @details                                                                  \
-   * Consumes the input control and target qubits and produces new output      \
-   * qubit SSA values. The inputs are validated and the tracking is updated.   \
-   *                                                                           \
-   * @param PARAM Rotation angle in radians                                    \
-   * @param control Input control qubit (must be valid/unconsumed)             \
-   * @param target Input target qubit (must be valid/unconsumed)               \
-   * @return Pair of (output_control_qubit, output_target_qubit)               \
-   *                                                                           \
-   * @par Example:                                                             \
-   * ```c++                                                                    \
-   * auto [q0_out, q1_out] = builder.c##OP_NAME(PARAM, q0_in, q1_in);          \
-   * ```                                                                       \
-   * ```mlir                                                                   \
-   * %q0_out, %q1_out = qco.ctrl(%q0_in) %q1_in {                              \
-   *   %q1_res = qco.OP_NAME(%PARAM) %q1_in : !qco.qubit                       \
-   *   qco.yield %q1_res : !qco.qubit                                          \
-   * } : ({!qco.qubit}, {!qco.qubit})                                          \
-   * ```                                                                       \
-   */                                                                          \
   std::pair<Value, Value> c##OP_NAME(const mqt::FloatParameter&(PARAM),        \
                                      Value control, Value target);             \
-  /**                                                                          \
-   * @brief Apply a multi-controlled OP_CLASS                                  \
-   *                                                                           \
-   * @details                                                                  \
-   * Consumes the input control and target qubits and produces new output      \
-   * qubit SSA values. The inputs are validated and the tracking is updated.   \
-   *                                                                           \
-   * @param PARAM Rotation angle in radians                                    \
-   * @param controls Input control qubits (must be valid/unconsumed)           \
-   * @param target Input target qubit (must be valid/unconsumed)               \
-   * @return Pair of (output_control_qubits, output_target_qubit)              \
-   *                                                                           \
-   * @par Example:                                                             \
-   * ```c++                                                                    \
-   * auto [controls_out, target_out] = builder.mc##OP_NAME(PARAM, {q0_in,      \
-   * q1_in}, q2_in);                                                           \
-   * ```                                                                       \
-   * ```mlir                                                                   \
-   * %controls_out, %target_out = qco.ctrl(%q0_in, %q1_in) %q2_in {            \
-   *   %q2_res = qco.OP_NAME(%PARAM) %q2_in : !qco.qubit                       \
-   *   qco.yield %q2_res : !qco.qubit                                          \
-   * } : ({!qco.qubit, !qco.qubit}, {!qco.qubit})                              \
-   * ```                                                                       \
-   */                                                                          \
   std::pair<ValueRange, Value> mc##OP_NAME(const mqt::FloatParameter&(PARAM),  \
                                            ValueRange controls, Value target);
 
-  DECLARE_ONE_TARGET_ONE_PARAMETER(RXOp, rx, theta)
-  DECLARE_ONE_TARGET_ONE_PARAMETER(RYOp, ry, theta)
-  DECLARE_ONE_TARGET_ONE_PARAMETER(RZOp, rz, theta)
-  DECLARE_ONE_TARGET_ONE_PARAMETER(POp, p, theta)
-
-#undef DECLARE_ONE_TARGET_ONE_PARAMETER
-
-  // OneTargetTwoParameter
-
-#define DECLARE_ONE_TARGET_TWO_PARAMETER(OP_CLASS, OP_NAME, PARAM1, PARAM2)    \
-  /**                                                                          \
-   * @brief Apply a OP_CLASS                                                   \
-   *                                                                           \
-   * @details                                                                  \
-   * Consumes the input qubit and produces a new output qubit SSA value. The   \
-   * input is validated and the tracking is updated.                           \
-   *                                                                           \
-   * @param PARAM1 Rotation angle in radians                                   \
-   * @param PARAM2 Rotation angle in radians                                   \
-   * @param qubit Input qubit (must be valid/unconsumed)                       \
-   * @return Output qubit                                                      \
-   *                                                                           \
-   * @par Example:                                                             \
-   * ```c++                                                                    \
-   * q_out = builder.OP_NAME(PARAM1, PARAM2, q_in);                            \
-   * ```                                                                       \
-   * ```mlir                                                                   \
-   * %q_out = qco.OP_NAME(%PARAM1, %PARAM2) %q_in : !qco.qubit                 \
-   * ```                                                                       \
-   */                                                                          \
+#define MQT_GATE_1_2(OP_CLASS, OP_NAME, PARAM1, PARAM2)                        \
   Value OP_NAME(const mqt::FloatParameter&(PARAM1),                            \
                 const mqt::FloatParameter&(PARAM2), Value qubit);              \
-  /**                                                                          \
-   * @brief Apply a controlled OP_CLASS                                        \
-   *                                                                           \
-   * @details                                                                  \
-   * Consumes the input control and target qubits and produces new output      \
-   * qubit SSA values. The inputs are validated and the tracking is updated.   \
-   *                                                                           \
-   * @param PARAM1 Rotation angle in radians                                   \
-   * @param PARAM2 Rotation angle in radians                                   \
-   * @param control Input control qubit (must be valid/unconsumed)             \
-   * @param target Input target qubit (must be valid/unconsumed)               \
-   * @return Pair of (output_control_qubit, output_target_qubit)               \
-   *                                                                           \
-   * @par Example:                                                             \
-   * ```c++                                                                    \
-   * auto [q0_out, q1_out] = builder.c##OP_NAME(PARAM1, PARAM2, q0_in, q1_in); \
-   * ```                                                                       \
-   * ```mlir                                                                   \
-   * %q0_out, %q1_out = qco.ctrl(%q0_in) %q1_in {                              \
-   *   %q1_res = qco.OP_NAME(%PARAM1, %PARAM2) %q1_in : !qco.qubit             \
-   *   qco.yield %q1_res : !qco.qubit                                          \
-   * } : ({!qco.qubit}, {!qco.qubit})                                          \
-   * ```                                                                       \
-   */                                                                          \
   std::pair<Value, Value> c##OP_NAME(const mqt::FloatParameter&(PARAM1),       \
                                      const mqt::FloatParameter&(PARAM2),       \
                                      Value control, Value target);             \
-  /**                                                                          \
-   * @brief Apply a multi-controlled OP_CLASS                                  \
-   *                                                                           \
-   * @details                                                                  \
-   * Consumes the input control and target qubits and produces new output      \
-   * qubit SSA values. The inputs are validated and the tracking is updated.   \
-   *                                                                           \
-   * @param PARAM1 Rotation angle in radians                                   \
-   * @param PARAM2 Rotation angle in radians                                   \
-   * @param controls Input control qubits (must be valid/unconsumed)           \
-   * @param target Input target qubit (must be valid/unconsumed)               \
-   * @return Pair of (output_control_qubits, output_target_qubit)              \
-   *                                                                           \
-   * @par Example:                                                             \
-   * ```c++                                                                    \
-   * auto [controls_out, target_out] = builder.mc##OP_NAME(PARAM1, PARAM2,     \
-   * {q0_in, q1_in}, q2_in);                                                   \
-   * ```                                                                       \
-   * ```mlir                                                                   \
-   * %controls_out, %target_out = qco.ctrl(%q0_in, %q1_in) %q2_in {            \
-   *   %q2_res = qco.OP_NAME(%PARAM1, %PARAM2) %q2_in : !qco.qubit             \
-   *   qco.yield %q2_res : !qco.qubit                                          \
-   * } : ({!qco.qubit, !qco.qubit}, {!qco.qubit})                              \
-   * ```                                                                       \
-   */                                                                          \
   std::pair<ValueRange, Value> mc##OP_NAME(const mqt::FloatParameter&(PARAM1), \
                                            const mqt::FloatParameter&(PARAM2), \
                                            ValueRange controls, Value target);
 
-  DECLARE_ONE_TARGET_TWO_PARAMETER(ROp, r, theta, phi)
-  DECLARE_ONE_TARGET_TWO_PARAMETER(U2Op, u2, phi, lambda)
-
-#undef DECLARE_ONE_TARGET_TWO_PARAMETER
-
-  // OneTargetThreeParameter
-
-#define DECLARE_ONE_TARGET_THREE_PARAMETER(OP_CLASS, OP_NAME, PARAM1, PARAM2,  \
-                                           PARAM3)                             \
-  /**                                                                          \
-   * @brief Apply a OP_CLASS                                                   \
-   *                                                                           \
-   * @details                                                                  \
-   * Consumes the input qubit and produces a new output qubit SSA value. The   \
-   * input is validated and the tracking is updated.                           \
-   *                                                                           \
-   * @param PARAM1 Rotation angle in radians                                   \
-   * @param PARAM2 Rotation angle in radians                                   \
-   * @param PARAM3 Rotation angle in radians                                   \
-   * @param qubit Input qubit (must be valid/unconsumed)                       \
-   * @return Output qubit                                                      \
-   *                                                                           \
-   * @par Example:                                                             \
-   * ```c++                                                                    \
-   * q_out = builder.OP_NAME(PARAM1, PARAM2, PARAM3, q_in);                    \
-   * ```                                                                       \
-   * ```mlir                                                                   \
-   * %q_out = qco.OP_NAME(%PARAM1, %PARAM2, %PARAM3) %q_in : !qco.qubit        \
-   * ```                                                                       \
-   */                                                                          \
+#define MQT_GATE_1_3(OP_CLASS, OP_NAME, PARAM1, PARAM2, PARAM3)                \
   Value OP_NAME(const mqt::FloatParameter&(PARAM1),                            \
                 const mqt::FloatParameter&(PARAM2),                            \
                 const mqt::FloatParameter&(PARAM3), Value qubit);              \
-  /**                                                                          \
-   * @brief Apply a controlled OP_CLASS                                        \
-   *                                                                           \
-   * @details                                                                  \
-   * Consumes the input control and target qubits and produces new output      \
-   * qubit SSA values. The inputs are validated and the tracking is updated.   \
-   *                                                                           \
-   * @param PARAM1 Rotation angle in radians                                   \
-   * @param PARAM2 Rotation angle in radians                                   \
-   * @param PARAM3 Rotation angle in radians                                   \
-   * @param control Input control qubit (must be valid/unconsumed)             \
-   * @param target Input target qubit (must be valid/unconsumed)               \
-   * @return Pair of (output_control_qubit, output_target_qubit)               \
-   *                                                                           \
-   * @par Example:                                                             \
-   * ```c++                                                                    \
-   * auto [q0_out, q1_out] = builder.c##OP_NAME(PARAM1, PARAM2, PARAM3, q0_in, \
-   * q1_in);                                                                   \
-   * ```                                                                       \
-   * ```mlir                                                                   \
-   * %q0_out, %q1_out = qco.ctrl(%q0_in) %q1_in {                              \
-   *   %q1_res = qco.OP_NAME(%PARAM1, %PARAM2, %PARAM3) %q1_in : !qco.qubit    \
-   *   qco.yield %q1_res : !qco.qubit                                          \
-   * } : ({!qco.qubit}, {!qco.qubit})                                          \
-   * ```                                                                       \
-   */                                                                          \
   std::pair<Value, Value> c##OP_NAME(                                          \
       const mqt::FloatParameter&(PARAM1), const mqt::FloatParameter&(PARAM2),  \
       const mqt::FloatParameter&(PARAM3), Value control, Value target);        \
-  /**                                                                          \
-   * @brief Apply a multi-controlled OP_CLASS                                  \
-   *                                                                           \
-   * @details                                                                  \
-   * Consumes the input control and target qubits and produces new output      \
-   * qubit SSA values. The inputs are validated and the tracking is updated.   \
-   *                                                                           \
-   * @param PARAM1 Rotation angle in radians                                   \
-   * @param PARAM2 Rotation angle in radians                                   \
-   * @param PARAM3 Rotation angle in radians                                   \
-   * @param controls Input control qubits (must be valid/unconsumed)           \
-   * @param target Input target qubit (must be valid/unconsumed)               \
-   * @return Pair of (output_control_qubits, output_target_qubit)              \
-   *                                                                           \
-   * @par Example:                                                             \
-   * ```c++                                                                    \
-   * auto [controls_out, target_out] = builder.mc##OP_NAME(PARAM1, PARAM2,     \
-   * PARAM3, {q0_in, q1_in}, q2_in);                                           \
-   * ```                                                                       \
-   * ```mlir                                                                   \
-   * %controls_out, %target_out = qco.ctrl(%q0_in, %q1_in) %q2_in {            \
-   *   %q2_res = qco.OP_NAME(%PARAM1, %PARAM2, %PARAM3) %q2_in : !qco.qubit    \
-   *   qco.yield %q2_res : !qco.qubit                                          \
-   * } : ({!qco.qubit, !qco.qubit}, {!qco.qubit})                              \
-   * ```                                                                       \
-   */                                                                          \
   std::pair<ValueRange, Value> mc##OP_NAME(                                    \
       const mqt::FloatParameter&(PARAM1), const mqt::FloatParameter&(PARAM2),  \
       const mqt::FloatParameter&(PARAM3), ValueRange controls, Value target);
 
-  DECLARE_ONE_TARGET_THREE_PARAMETER(UOp, u, theta, phi, lambda)
-
-#undef DECLARE_ONE_TARGET_THREE_PARAMETER
-
-  // TwoTargetZeroParameter
-
-#define DECLARE_TWO_TARGET_ZERO_PARAMETER(OP_CLASS, OP_NAME)                   \
-  /**                                                                          \
-   * @brief Apply a OP_CLASS                                                   \
-   *                                                                           \
-   * @details                                                                  \
-   * Consumes the input qubits and produces new output qubit SSA values. The   \
-   * inputs are validated and the tracking is updated.                         \
-   *                                                                           \
-   * @param qubit0 Input qubit (must be valid/unconsumed)                      \
-   * @param qubit1 Input qubit (must be valid/unconsumed)                      \
-   * @return Output qubits                                                     \
-   *                                                                           \
-   * @par Example:                                                             \
-   * ```c++                                                                    \
-   * auto [q0_out, q1_out] = builder.OP_NAME(q0_in, q1_in);                    \
-   * ```                                                                       \
-   * ```mlir                                                                   \
-   * %q0_out, %q1_out = qco.OP_NAME %q0_in, %q1_in : !qco.qubit, !qco.qubit    \
-   * ```                                                                       \
-   */                                                                          \
+#define MQT_GATE_2_0(OP_CLASS, OP_NAME)                                        \
   std::pair<Value, Value> OP_NAME(Value qubit0, Value qubit1);                 \
-  /**                                                                          \
-   * @brief Apply a controlled OP_CLASS                                        \
-   *                                                                           \
-   * @details                                                                  \
-   * Consumes the input control and target qubits and produces new output      \
-   * qubit SSA values. The inputs are validated and the tracking is updated.   \
-   *                                                                           \
-   * @param control Input control qubit (must be valid/unconsumed)             \
-   * @param qubit0 Target qubit (must be valid/unconsumed)                     \
-   * @param qubit1 Target qubit (must be valid/unconsumed)                     \
-   * @return Pair of (output_control_qubit, (output_qubit0, output_qubit1))    \
-   *                                                                           \
-   * @par Example:                                                             \
-   * ```c++                                                                    \
-   * auto [q0_out, targets_out] = builder.c##OP_NAME(q0_in, q1_in, q2_in);     \
-   * auto [q1_out, q2_out] = targets_out;                                      \
-   * ```                                                                       \
-   * ```mlir                                                                   \
-   * %q0_out, %q1_out, %q2_out = qco.ctrl(%q0_in) %q1_in, %q2_in {             \
-   *   %q1_res, %q2_res = qco.OP_NAME %q1_in, %q2_in : !qco.qubit,             \
-   * !qco.qubit                                                                \
-   *   qco.yield %q1_res, %q2_res : !qco.qubit, !qco.qubit                     \
-   * } : ({!qco.qubit}, {!qco.qubit, !qco.qubit})                              \
-   * ```                                                                       \
-   */                                                                          \
   std::pair<Value, std::pair<Value, Value>> c##OP_NAME(                        \
       Value control, Value qubit0, Value qubit1);                              \
-  /**                                                                          \
-   * @brief Apply a multi-controlled OP_CLASS                                  \
-   *                                                                           \
-   * @details                                                                  \
-   * Consumes the input control and target qubits and produces new output      \
-   * qubit SSA values. The inputs are validated and the tracking is updated.   \
-   *                                                                           \
-   * @param controls Input control qubits (must be valid/unconsumed)           \
-   * @param qubit0 Target qubit (must be valid/unconsumed)                     \
-   * @param qubit1 Target qubit (must be valid/unconsumed)                     \
-   * @return Pair of (output_control_qubits, (output_qubit0, output_qubit1))   \
-   *                                                                           \
-   * @par Example:                                                             \
-   * ```c++                                                                    \
-   * auto [controls_out, targets_out] = builder.mc##OP_NAME({q0_in, q1_in},    \
-   * q2_in, q3_in);                                                            \
-   * auto [q1_out, q2_out] = targets_out;                                      \
-   * ```                                                                       \
-   * ```mlir                                                                   \
-   * %controls_out, %q1_out, %q2_out = qco.ctrl(%q0_in, %q1_in) %q2_in,        \
-   * %q3_in {                                                                  \
-   *   %q2_res, %q3_res = qco.OP_NAME %q2_in, %q3_in : !qco.qubit,             \
-   * !qco.qubit                                                                \
-   *   qco.yield %q2_res, %q3_res : !qco.qubit, !qco.qubit                     \
-   * } : ({!qco.qubit, !qco.qubit}, {!qco.qubit, !qco.qubit})                  \
-   * ```                                                                       \
-   */                                                                          \
   std::pair<ValueRange, std::pair<Value, Value>> mc##OP_NAME(                  \
       ValueRange controls, Value qubit0, Value qubit1);
 
-  DECLARE_TWO_TARGET_ZERO_PARAMETER(SWAPOp, swap)
-  DECLARE_TWO_TARGET_ZERO_PARAMETER(iSWAPOp, iswap)
-  DECLARE_TWO_TARGET_ZERO_PARAMETER(DCXOp, dcx)
-  DECLARE_TWO_TARGET_ZERO_PARAMETER(ECROp, ecr)
-
-#undef DECLARE_TWO_TARGET_ZERO_PARAMETER
-
-  // TwoTargetOneParameter
-
-#define DECLARE_TWO_TARGET_ONE_PARAMETER(OP_CLASS, OP_NAME, PARAM)             \
-  /**                                                                          \
-   * @brief Apply a OP_CLASS                                                   \
-   *                                                                           \
-   * @details                                                                  \
-   * Consumes the input qubits and produces new output qubit SSA values. The   \
-   * inputs are validated and the tracking is updated.                         \
-   *                                                                           \
-   * @param PARAM Rotation angle in radians                                    \
-   * @param qubit0 Input qubit (must be valid/unconsumed)                      \
-   * @param qubit1 Input qubit (must be valid/unconsumed)                      \
-   * @return Output qubits                                                     \
-   *                                                                           \
-   * @par Example:                                                             \
-   * ```c++                                                                    \
-   * auto [q0_out, q1_out] = builder.OP_NAME(PARAM, q0_in, q1_in);             \
-   * ```                                                                       \
-   * ```mlir                                                                   \
-   * %q0_out, %q1_out = qco.OP_NAME(%PARAM) %q0_in, %q1_in : !qco.qubit,       \
-   * !qco.qubit                                                                \
-   * ```                                                                       \
-   */                                                                          \
+#define MQT_GATE_2_1(OP_CLASS, OP_NAME, PARAM)                                 \
   std::pair<Value, Value> OP_NAME(const mqt::FloatParameter&(PARAM),           \
                                   Value qubit0, Value qubit1);                 \
-  /**                                                                          \
-   * @brief Apply a controlled OP_CLASS                                        \
-   *                                                                           \
-   * @details                                                                  \
-   * Consumes the input control and target qubits and produces new output      \
-   * qubit SSA values. The inputs are validated and the tracking is updated.   \
-   *                                                                           \
-   * @param PARAM Rotation angle in radians                                    \
-   * @param control Input control qubit (must be valid/unconsumed)             \
-   * @param qubit0 Target qubit (must be valid/unconsumed)                     \
-   * @param qubit1 Target qubit (must be valid/unconsumed)                     \
-   * @return Pair of (output_control_qubit, (output_qubit0, output_qubit1))    \
-   *                                                                           \
-   * @par Example:                                                             \
-   * ```c++                                                                    \
-   * auto [q0_out, targets_out] = builder.c##OP_NAME(PARAM, q0_in, q1_in,      \
-   * q2_in);                                                                   \
-   * auto [q1_out, q2_out] = targets_out;                                      \
-   * ```                                                                       \
-   * ```mlir                                                                   \
-   * %q0_out, %q1_out, %q2_out = qco.ctrl(%q0_in) %q1_in, %q2_in {             \
-   *   %q1_res, %q2_res = qco.OP_NAME(%PARAM) %q1_in, %q2_in : !qco.qubit,     \
-   * !qco.qubit                                                                \
-   *   qco.yield %q1_res, %q2_res : !qco.qubit, !qco.qubit                     \
-   * } : ({!qco.qubit}, {!qco.qubit, !qco.qubit})                              \
-   * ```                                                                       \
-   */                                                                          \
   std::pair<Value, std::pair<Value, Value>> c##OP_NAME(                        \
       const mqt::FloatParameter&(PARAM), Value control, Value qubit0,          \
       Value qubit1);                                                           \
-  /**                                                                          \
-   * @brief Apply a multi-controlled OP_CLASS                                  \
-   *                                                                           \
-   * @details                                                                  \
-   * Consumes the input control and target qubits and produces new output      \
-   * qubit SSA values. The inputs are validated and the tracking is updated.   \
-   *                                                                           \
-   * @param PARAM Rotation angle in radians                                    \
-   * @param controls Input control qubits (must be valid/unconsumed)           \
-   * @param qubit0 Target qubit (must be valid/unconsumed)                     \
-   * @param qubit1 Target qubit (must be valid/unconsumed)                     \
-   * @return Pair of (output_control_qubits, (output_qubit0, output_qubit1))   \
-   *                                                                           \
-   * @par Example:                                                             \
-   * ```c++                                                                    \
-   * auto [controls_out, targets_out] = builder.mc##OP_NAME(PARAM, {q0_in,     \
-   * q1_in}, q2_in, q3_in);                                                    \
-   * auto [q1_out, q2_out] = targets_out;                                      \
-   * ```                                                                       \
-   * ```mlir                                                                   \
-   * %controls_out, %q1_out, %q2_out = qco.ctrl(%q0_in, %q1_in) %q2_in,        \
-   * %q3_in {                                                                  \
-   *   %q2_res, %q3_res = qco.OP_NAME(%PARAM) %q2_in, %q3_in : !qco.qubit,     \
-   * !qco.qubit                                                                \
-   *   qco.yield %q2_res, %q3_res : !qco.qubit, !qco.qubit                     \
-   * } : ({!qco.qubit, !qco.qubit}, {!qco.qubit, !qco.qubit})                  \
-   * ```                                                                       \
-   */                                                                          \
   std::pair<ValueRange, std::pair<Value, Value>> mc##OP_NAME(                  \
       const mqt::FloatParameter&(PARAM), ValueRange controls, Value qubit0,    \
       Value qubit1);
 
-  DECLARE_TWO_TARGET_ONE_PARAMETER(RXXOp, rxx, theta)
-  DECLARE_TWO_TARGET_ONE_PARAMETER(RYYOp, ryy, theta)
-  DECLARE_TWO_TARGET_ONE_PARAMETER(RZXOp, rzx, theta)
-  DECLARE_TWO_TARGET_ONE_PARAMETER(RZZOp, rzz, theta)
-
-#undef DECLARE_TWO_TARGET_ONE_PARAMETER
-
-  // TwoTargetTwoParameter
-
-#define DECLARE_TWO_TARGET_TWO_PARAMETER(OP_CLASS, OP_NAME, PARAM1, PARAM2)    \
-  /**                                                                          \
-   * @brief Apply a OP_CLASS                                                   \
-   *                                                                           \
-   * @details                                                                  \
-   * Consumes the input qubits and produces new output qubit SSA values. The   \
-   * inputs are validated and the tracking is updated.                         \
-   *                                                                           \
-   * @param PARAM1 Rotation angle in radians                                   \
-   * @param PARAM2 Rotation angle in radians                                   \
-   * @param qubit0 Input qubit (must be valid/unconsumed)                      \
-   * @param qubit1 Input qubit (must be valid/unconsumed)                      \
-   * @return Output qubits                                                     \
-   *                                                                           \
-   * @par Example:                                                             \
-   * ```c++                                                                    \
-   * auto [q0_out, q1_out] = builder.OP_NAME(PARAM1, PARAM2, q0_in, q1_in);    \
-   * ```                                                                       \
-   * ```mlir                                                                   \
-   * %q0_out, %q1_out = qco.OP_NAME(%PARAM1, %PARAM2) %q0_in, %q1_in :         \
-   * !qco.qubit, !qco.qubit                                                    \
-   * ```                                                                       \
-   */                                                                          \
+#define MQT_GATE_2_2(OP_CLASS, OP_NAME, PARAM1, PARAM2)                        \
   std::pair<Value, Value> OP_NAME(const mqt::FloatParameter&(PARAM1),          \
                                   const mqt::FloatParameter&(PARAM2),          \
                                   Value qubit0, Value qubit1);                 \
-  /**                                                                          \
-   * @brief Apply a controlled OP_CLASS                                        \
-   *                                                                           \
-   * @details                                                                  \
-   * Consumes the input control and target qubits and produces new output      \
-   * qubit SSA values. The inputs are validated and the tracking is updated.   \
-   *                                                                           \
-   * @param PARAM1 Rotation angle in radians                                   \
-   * @param PARAM2 Rotation angle in radians                                   \
-   * @param control Input control qubit (must be valid/unconsumed)             \
-   * @param qubit0 Target qubit (must be valid/unconsumed)                     \
-   * @param qubit1 Target qubit (must be valid/unconsumed)                     \
-   * @return Pair of (output_control_qubit, (output_qubit0, output_qubit1))    \
-   *                                                                           \
-   * @par Example:                                                             \
-   * ```c++                                                                    \
-   * auto [q0_out, targets_out] = builder.c##OP_NAME(PARAM1, PARAM2, q0_in,    \
-   * q1_in, q2_in);                                                            \
-   * auto [q1_out, q2_out] = targets_out;                                      \
-   * ```                                                                       \
-   * ```mlir                                                                   \
-   * %q0_out, %q1_out, %q2_out = qco.ctrl(%q0_in) %q1_in, %q2_in {             \
-   *   %q1_res, %q2_res = qco.OP_NAME(%PARAM1, %PARAM2) %q1_in, %q2_in :       \
-   * !qco.qubit, !qco.qubit                                                    \
-   *   qco.yield %q1_res, %q2_res : !qco.qubit, !qco.qubit                     \
-   * } : ({!qco.qubit}, {!qco.qubit, !qco.qubit})                              \
-   * ```                                                                       \
-   */                                                                          \
   std::pair<Value, std::pair<Value, Value>> c##OP_NAME(                        \
       const mqt::FloatParameter&(PARAM1), const mqt::FloatParameter&(PARAM2),  \
       Value control, Value qubit0, Value qubit1);                              \
-  /**                                                                          \
-   * @brief Apply a multi-controlled OP_CLASS                                  \
-   *                                                                           \
-   * @details                                                                  \
-   * Consumes the input control and target qubits and produces new output      \
-   * qubit SSA values. The inputs are validated and the tracking is updated.   \
-   *                                                                           \
-   * @param PARAM1 Rotation angle in radians                                   \
-   * @param PARAM2 Rotation angle in radians                                   \
-   * @param controls Input control qubits (must be valid/unconsumed)           \
-   * @param qubit0 Target qubit (must be valid/unconsumed)                     \
-   * @param qubit1 Target qubit (must be valid/unconsumed)                     \
-   * @return Pair of (output_control_qubits, (output_qubit0, output_qubit1))   \
-   *                                                                           \
-   * @par Example:                                                             \
-   * ```c++                                                                    \
-   * auto [controls_out, targets_out] = builder.mc##OP_NAME(PARAM1, PARAM2,    \
-   * {q0_in, q1_in}, q2_in, q3_in);                                            \
-   * auto [q1_out, q2_out] = targets_out;                                      \
-   * ```                                                                       \
-   * ```mlir                                                                   \
-   * %controls_out, %q1_out, %q2_out = qco.ctrl(%q0_in, %q1_in) %q2_in,        \
-   * %q3_in {                                                                  \
-   *   %q2_res, %q3_res = qco.OP_NAME(%PARAM1, %PARAM2) %q2_in, %q3_in :       \
-   * !qco.qubit, !qco.qubit                                                    \
-   *   qco.yield %q2_res, %q3_res : !qco.qubit, !qco.qubit                     \
-   * } : ({!qco.qubit, !qco.qubit}, {!qco.qubit, !qco.qubit})                  \
-   * ```                                                                       \
-   */                                                                          \
   std::pair<ValueRange, std::pair<Value, Value>> mc##OP_NAME(                  \
       const mqt::FloatParameter&(PARAM1), const mqt::FloatParameter&(PARAM2),  \
       ValueRange controls, Value qubit0, Value qubit1);
 
-  DECLARE_TWO_TARGET_TWO_PARAMETER(XXPlusYYOp, xx_plus_yy, theta, beta)
-  DECLARE_TWO_TARGET_TWO_PARAMETER(XXMinusYYOp, xx_minus_yy, theta, beta)
-
-#undef DECLARE_TWO_TARGET_TWO_PARAMETER
-
-  // ThreeTargetZeroParameter
-
-#define DECLARE_THREE_TARGET_ZERO_PARAMETER(OP_CLASS, OP_NAME)                 \
-  /**                                                                          \
-   * @brief Apply a OP_CLASS                                                   \
-   *                                                                           \
-   * @details                                                                  \
-   * Consumes the input qubits and produces new output qubit SSA values. The   \
-   * inputs are validated and the tracking is updated.                         \
-   *                                                                           \
-   * @param qubit0 Input qubit (must be valid/unconsumed)                      \
-   * @param qubit1 Input qubit (must be valid/unconsumed)                      \
-   * @param qubit2 Input qubit (must be valid/unconsumed)                      \
-   * @return Output qubits                                                     \
-   *                                                                           \
-   * @par Example:                                                             \
-   * ```c++                                                                    \
-   * auto [q0_out, q1_out, q2_out] = builder.OP_NAME(q0_in, q1_in, q2_in);     \
-   * ```                                                                       \
-   * ```mlir                                                                   \
-   * %q0_out, %q1_out, %q2_out = qco.OP_NAME %q0_in, %q1_in, %q2_in :          \
-   * !qco.qubit, !qco.qubit, !qco.qubit                                        \
-   * ```                                                                       \
-   */                                                                          \
+#define MQT_GATE_3_0(OP_CLASS, OP_NAME)                                        \
   std::tuple<Value, Value, Value> OP_NAME(Value qubit0, Value qubit1,          \
                                           Value qubit2);                       \
-  /**                                                                          \
-   * @brief Apply a controlled OP_CLASS                                        \
-   *                                                                           \
-   * @details                                                                  \
-   * Consumes the input control and target qubits and produces new output      \
-   * qubit SSA values. The inputs are validated and the tracking is updated.   \
-   *                                                                           \
-   * @param control Input control qubit (must be valid/unconsumed)             \
-   * @param qubit0 Target qubit (must be valid/unconsumed)                     \
-   * @param qubit1 Target qubit (must be valid/unconsumed)                     \
-   * @param qubit2 Target qubit (must be valid/unconsumed)                     \
-   * @return Pair of (output_control_qubit, (output_qubit0, output_qubit1,     \
-   * output_qubit2))                                                           \
-   *                                                                           \
-   * @par Example:                                                             \
-   * ```c++                                                                    \
-   * auto [q0_out, targets_out] = builder.c##OP_NAME(q0_in, q1_in, q2_in,      \
-   * q3_in);                                                                   \
-   * auto [q1_out, q2_out, q3_out] = targets_out;                              \
-   * ```                                                                       \
-   * ```mlir                                                                   \
-   * %q0_out, %q1_out, %q2_out, %q3_out = qco.ctrl(%q0_in) %q1_in, %q2_in,     \
-   * %q3_in {                                                                  \
-   *   %q1_res, %q2_res, %q3_res = qco.OP_NAME %q1_in, %q2_in, %q3_in :        \
-   * !qco.qubit, !qco.qubit, !qco.qubit                                        \
-   *   qco.yield %q1_res, %q2_res, %q3_res : !qco.qubit, !qco.qubit,           \
-   * !qco.qubit                                                                \
-   * } : ({!qco.qubit}, {!qco.qubit, !qco.qubit, !qco.qubit})                  \
-   * ```                                                                       \
-   */                                                                          \
   std::pair<Value, std::tuple<Value, Value, Value>> c##OP_NAME(                \
       Value control, Value qubit0, Value qubit1, Value qubit2);                \
-  /**                                                                          \
-   * @brief Apply a multi-controlled OP_CLASS                                  \
-   *                                                                           \
-   * @details                                                                  \
-   * Consumes the input control and target qubits and produces new output      \
-   * qubit SSA values. The inputs are validated and the tracking is updated.   \
-   *                                                                           \
-   * @param controls Input control qubits (must be valid/unconsumed)           \
-   * @param qubit0 Target qubit (must be valid/unconsumed)                     \
-   * @param qubit1 Target qubit (must be valid/unconsumed)                     \
-   * @param qubit2 Target qubit (must be valid/unconsumed)                     \
-   * @return Pair of (output_control_qubits, (output_qubit0, output_qubit1,    \
-   * output_qubit2))                                                           \
-   *                                                                           \
-   * @par Example:                                                             \
-   * ```c++                                                                    \
-   * auto [controls_out, targets_out] = builder.mc##OP_NAME(                   \
-   *     {q0_in, q1_in}, q2_in, q3_in, q4_in);                                 \
-   * auto [q2_out, q3_out, q4_out] = targets_out;                              \
-   * ```                                                                       \
-   * ```mlir                                                                   \
-   * %controls_out, %q2_out, %q3_out, %q4_out = qco.ctrl(%q0_in, %q1_in)       \
-   * %q2_in, %q3_in, %q4_in {                                                  \
-   *   %q2_res, %q3_res, %q4_res = qco.OP_NAME %q2_in, %q3_in, %q4_in :        \
-   * !qco.qubit, !qco.qubit, !qco.qubit                                        \
-   *   qco.yield %q2_res, %q3_res, %q4_res : !qco.qubit, !qco.qubit,           \
-   * !qco.qubit                                                                \
-   * } : ({!qco.qubit, !qco.qubit}, {!qco.qubit, !qco.qubit, !qco.qubit})      \
-   * ```                                                                       \
-   */                                                                          \
   std::pair<ValueRange, std::tuple<Value, Value, Value>> mc##OP_NAME(          \
       ValueRange controls, Value qubit0, Value qubit1, Value qubit2);
 
-  DECLARE_THREE_TARGET_ZERO_PARAMETER(RCCXOp, rccx)
+#define MQT_PROGRAM_GATE(TARGETS, PARAMS, ...)                                 \
+  MQT_GATE_##TARGETS##_##PARAMS(__VA_ARGS__)
+#include "mqt/Conversion/GateTable.def"
 
-#undef DECLARE_THREE_TARGET_ZERO_PARAMETER
+#undef MQT_GATE_1_0
+#undef MQT_GATE_1_1
+#undef MQT_GATE_1_2
+#undef MQT_GATE_1_3
+#undef MQT_GATE_2_0
+#undef MQT_GATE_2_1
+#undef MQT_GATE_2_2
+#undef MQT_GATE_3_0
+
+  /// @}
 
   // BarrierOp
 

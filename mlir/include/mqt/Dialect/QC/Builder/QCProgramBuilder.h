@@ -308,629 +308,102 @@ public:
   // Unitary Operations
   //===--------------------------------------------------------------------===//
 
-  // ZeroTargetOneParameter
+  /// @name Standard gates
+  /// Use the QC mnemonic as the method name. Prefix it with `c` for one
+  /// control or `mc` for a range of controls. Pass angles in radians first,
+  /// then controls, then targets in operand order. Angles may also be SSA
+  /// values. Each method returns the builder for chaining.
+  ///
+  /// ```cpp
+  /// builder.h(q0).crx(theta, q0, q1).mcswap({q0, q1}, q2, q3);
+  /// ```
+  /// @{
 
-#define DECLARE_ZERO_TARGET_ONE_PARAMETER(OP_CLASS, OP_NAME, PARAM)            \
-  /**                                                                          \
-   * @brief Apply a OP_CLASS                                                   \
-   *                                                                           \
-   * @param PARAM Rotation angle in radians                                    \
-   * @return Reference to this builder for method chaining                     \
-   *                                                                           \
-   * @par Example:                                                             \
-   * ```c++                                                                    \
-   * builder.OP_NAME(PARAM);                                                   \
-   * ```                                                                       \
-   * ```mlir                                                                   \
-   * qc.OP_NAME(%PARAM)                                                        \
-   * ```                                                                       \
-   */                                                                          \
-  QCProgramBuilder& OP_NAME(const mqt::FloatParameter&(PARAM));                \
-  /**                                                                          \
-   * Apply a controlled OP_CLASS                                               \
-   *                                                                           \
-   * @param PARAM Rotation angle in radians                                    \
-   * @param control Control qubit                                              \
-   * @return Reference to this builder for method chaining                     \
-   *                                                                           \
-   * @par Example:                                                             \
-   * ```c++                                                                    \
-   * builder.c##OP_NAME(PARAM, q);                                             \
-   * ```                                                                       \
-   * ```mlir                                                                   \
-   * qc.ctrl(%q) {                                                             \
-   *   qc.OP_NAME(%PARAM)                                                      \
-   * } : !qc.qubit                                                             \
-   * ```                                                                       \
-   */                                                                          \
-  QCProgramBuilder& c##OP_NAME(const mqt::FloatParameter&(PARAM),              \
-                               Value control);                                 \
-  /**                                                                          \
-   * @brief Apply a multi-controlled OP_CLASS                                  \
-   *                                                                           \
-   * @param PARAM Rotation angle in radians                                    \
-   * @param controls Control qubits                                            \
-   * @return Reference to this builder for method chaining                     \
-   *                                                                           \
-   * @par Example:                                                             \
-   * ```c++                                                                    \
-   * builder.mc##OP_NAME(PARAM, {q0, q1});                                     \
-   * ```                                                                       \
-   * ```mlir                                                                   \
-   * qc.ctrl(%q0, %q1) {                                                       \
-   *   qc.OP_NAME(%PARAM)                                                      \
-   * } : !qc.qubit, !qc.qubit                                                  \
-   * ```                                                                       \
-   */                                                                          \
-  QCProgramBuilder& mc##OP_NAME(const mqt::FloatParameter&(PARAM),             \
-                                ValueRange controls);
+  QCProgramBuilder& gphase(const mqt::FloatParameter& theta);
+  QCProgramBuilder& cgphase(const mqt::FloatParameter& theta, Value control);
+  QCProgramBuilder& mcgphase(const mqt::FloatParameter& theta,
+                             ValueRange controls);
 
-  DECLARE_ZERO_TARGET_ONE_PARAMETER(GPhaseOp, gphase, theta)
-
-#undef DECLARE_ZERO_TARGET_ONE_PARAMETER
-
-  // OneTargetZeroParameter
-
-#define DECLARE_ONE_TARGET_ZERO_PARAMETER(OP_CLASS, OP_NAME)                   \
-  /**                                                                          \
-   * @brief Apply a OP_CLASS                                                   \
-   *                                                                           \
-   * @param qubit Target qubit                                                 \
-   * @return Reference to this builder for method chaining                     \
-   *                                                                           \
-   * @par Example:                                                             \
-   * ```c++                                                                    \
-   * builder.OP_NAME(q);                                                       \
-   * ```                                                                       \
-   * ```mlir                                                                   \
-   * qc.OP_NAME %q : !qc.qubit                                                 \
-   * ```                                                                       \
-   */                                                                          \
+#define MQT_GATE_1_0(OP_CLASS, OP_NAME)                                        \
   QCProgramBuilder& OP_NAME(Value qubit);                                      \
-  /**                                                                          \
-   * @brief Apply a controlled OP_CLASS                                        \
-   *                                                                           \
-   * @param control Control qubit                                              \
-   * @param target Target qubit                                                \
-   * @return Reference to this builder for method chaining                     \
-   *                                                                           \
-   * @par Example:                                                             \
-   * ```c++                                                                    \
-   * builder.c##OP_NAME(q0, q1);                                               \
-   * ```                                                                       \
-   * ```mlir                                                                   \
-   * qc.ctrl(%q0) targets(%a0 = %q1) {                                         \
-   *   qc.OP_NAME %a0 : !qc.qubit                                              \
-   * } : !qc.qubit                                                             \
-   * ```                                                                       \
-   */                                                                          \
   QCProgramBuilder& c##OP_NAME(Value control, Value target);                   \
-  /**                                                                          \
-   * @brief Apply a multi-controlled OP_CLASS                                  \
-   *                                                                           \
-   * @param controls Control qubits                                            \
-   * @param target Target qubit                                                \
-   * @return Reference to this builder for method chaining                     \
-   *                                                                           \
-   * @par Example:                                                             \
-   * ```c++                                                                    \
-   * builder.mc##OP_NAME({q0, q1}, q2);                                        \
-   * ```                                                                       \
-   * ```mlir                                                                   \
-   * qc.ctrl(%q0, %q1) targets(%a0 = %q2) {                                    \
-   *   qc.OP_NAME %a0 : !qc.qubit                                              \
-   * } : !qc.qubit, !qc.qubit                                                  \
-   * ```                                                                       \
-   */                                                                          \
   QCProgramBuilder& mc##OP_NAME(ValueRange controls, Value target);
 
-  DECLARE_ONE_TARGET_ZERO_PARAMETER(IdOp, id)
-  DECLARE_ONE_TARGET_ZERO_PARAMETER(XOp, x)
-  DECLARE_ONE_TARGET_ZERO_PARAMETER(YOp, y)
-  DECLARE_ONE_TARGET_ZERO_PARAMETER(ZOp, z)
-  DECLARE_ONE_TARGET_ZERO_PARAMETER(HOp, h)
-  DECLARE_ONE_TARGET_ZERO_PARAMETER(SOp, s)
-  DECLARE_ONE_TARGET_ZERO_PARAMETER(SdgOp, sdg)
-  DECLARE_ONE_TARGET_ZERO_PARAMETER(TOp, t)
-  DECLARE_ONE_TARGET_ZERO_PARAMETER(TdgOp, tdg)
-  DECLARE_ONE_TARGET_ZERO_PARAMETER(SXOp, sx)
-  DECLARE_ONE_TARGET_ZERO_PARAMETER(SXdgOp, sxdg)
-
-#undef DECLARE_ONE_TARGET_ZERO_PARAMETER
-
-  // OneTargetOneParameter
-
-#define DECLARE_ONE_TARGET_ONE_PARAMETER(OP_CLASS, OP_NAME, PARAM)             \
-  /**                                                                          \
-   * @brief Apply a OP_CLASS                                                   \
-   *                                                                           \
-   * @param PARAM Rotation angle in radians                                    \
-   * @param qubit Target qubit                                                 \
-   * @return Reference to this builder for method chaining                     \
-   *                                                                           \
-   * @par Example:                                                             \
-   * ```c++                                                                    \
-   * builder.OP_NAME(PARAM, q);                                                \
-   * ```                                                                       \
-   * ```mlir                                                                   \
-   * qc.OP_NAME(%PARAM) %q : !qc.qubit                                         \
-   * ```                                                                       \
-   */                                                                          \
+#define MQT_GATE_1_1(OP_CLASS, OP_NAME, PARAM)                                 \
   QCProgramBuilder& OP_NAME(const mqt::FloatParameter&(PARAM), Value qubit);   \
-  /**                                                                          \
-   * @brief Apply a controlled OP_CLASS                                        \
-   *                                                                           \
-   * @param PARAM Rotation angle in radians                                    \
-   * @param control Control qubit                                              \
-   * @param target Target qubit                                                \
-   * @return Reference to this builder for method chaining                     \
-   *                                                                           \
-   * @par Example:                                                             \
-   * ```c++                                                                    \
-   * builder.c##OP_NAME(PARAM, q0, q1);                                        \
-   * ```                                                                       \
-   * ```mlir                                                                   \
-   * qc.ctrl(%q0) targets(%a0 = %q1) {                                         \
-   *   qc.OP_NAME(%PARAM) %a0 : !qc.qubit                                      \
-   * } : !qc.qubit                                                             \
-   * ```                                                                       \
-   */                                                                          \
   QCProgramBuilder& c##OP_NAME(const mqt::FloatParameter&(PARAM),              \
                                Value control, Value target);                   \
-  /**                                                                          \
-   * @brief Apply a multi-controlled OP_CLASS                                  \
-   *                                                                           \
-   * @param PARAM Rotation angle in radians                                    \
-   * @param controls Control qubits                                            \
-   * @param target Target qubit                                                \
-   * @return Reference to this builder for method chaining                     \
-   *                                                                           \
-   * @par Example:                                                             \
-   * ```c++                                                                    \
-   * builder.mc##OP_NAME(PARAM, {q0, q1}, q2);                                 \
-   * ```                                                                       \
-   * ```mlir                                                                   \
-   * qc.ctrl(%q0, %q1) targets(%a0 = %q2) {                                    \
-   *   qc.OP_NAME(%PARAM) %a0 : !qc.qubit                                      \
-   * } : !qc.qubit, !qc.qubit                                                  \
-   * ```                                                                       \
-   */                                                                          \
   QCProgramBuilder& mc##OP_NAME(const mqt::FloatParameter&(PARAM),             \
                                 ValueRange controls, Value target);
 
-  DECLARE_ONE_TARGET_ONE_PARAMETER(RXOp, rx, theta)
-  DECLARE_ONE_TARGET_ONE_PARAMETER(RYOp, ry, theta)
-  DECLARE_ONE_TARGET_ONE_PARAMETER(RZOp, rz, theta)
-  DECLARE_ONE_TARGET_ONE_PARAMETER(POp, p, theta)
-
-#undef DECLARE_ONE_TARGET_ONE_PARAMETER
-
-  // OneTargetTwoParameter
-
-#define DECLARE_ONE_TARGET_TWO_PARAMETER(OP_CLASS, OP_NAME, PARAM1, PARAM2)    \
-  /**                                                                          \
-   * @brief Apply a OP_CLASS                                                   \
-   *                                                                           \
-   * @param PARAM1 Rotation angle in radians                                   \
-   * @param PARAM2 Rotation angle in radians                                   \
-   * @param qubit Target qubit                                                 \
-   * @return Reference to this builder for method chaining                     \
-   *                                                                           \
-   * @par Example:                                                             \
-   * ```c++                                                                    \
-   * builder.OP_NAME(PARAM1, PARAM2, q);                                       \
-   * ```                                                                       \
-   * ```mlir                                                                   \
-   * qc.OP_NAME(%PARAM1, %PARAM2) %q : !qc.qubit                               \
-   * ```                                                                       \
-   */                                                                          \
+#define MQT_GATE_1_2(OP_CLASS, OP_NAME, PARAM1, PARAM2)                        \
   QCProgramBuilder& OP_NAME(const mqt::FloatParameter&(PARAM1),                \
                             const mqt::FloatParameter&(PARAM2), Value qubit);  \
-  /**                                                                          \
-   * @brief Apply a controlled OP_CLASS                                        \
-   *                                                                           \
-   * @param PARAM1 Rotation angle in radians                                   \
-   * @param PARAM2 Rotation angle in radians                                   \
-   * @param control Control qubit                                              \
-   * @param target Target qubit                                                \
-   * @return Reference to this builder for method chaining                     \
-   *                                                                           \
-   * @par Example:                                                             \
-   * ```c++                                                                    \
-   * builder.c##OP_NAME(PARAM1, PARAM2, q0, q1);                               \
-   * ```                                                                       \
-   * ```mlir                                                                   \
-   * qc.ctrl(%q0) targets(%a0 = %q1) {                                         \
-   *   qc.OP_NAME(%PARAM1, %PARAM2) %a0 : !qc.qubit                            \
-   * } : !qc.qubit                                                             \
-   * ```                                                                       \
-   */                                                                          \
   QCProgramBuilder& c##OP_NAME(const mqt::FloatParameter&(PARAM1),             \
                                const mqt::FloatParameter&(PARAM2),             \
                                Value control, Value target);                   \
-  /**                                                                          \
-   * @brief Apply a multi-controlled OP_CLASS                                  \
-   *                                                                           \
-   * @param PARAM1 Rotation angle in radians                                   \
-   * @param PARAM2 Rotation angle in radians                                   \
-   * @param controls Control qubits                                            \
-   * @param target Target qubit                                                \
-   * @return Reference to this builder for method chaining                     \
-   *                                                                           \
-   * @par Example:                                                             \
-   * ```c++                                                                    \
-   * builder.mc##OP_NAME(PARAM1, PARAM2, {q0, q1}, q2);                        \
-   * ```                                                                       \
-   * ```mlir                                                                   \
-   * qc.ctrl(%q0, %q1) targets(%a0 = %q2) {                                    \
-   *   qc.OP_NAME(%PARAM1, %PARAM2) %a0 : !qc.qubit                            \
-   * } : !qc.qubit, !qc.qubit                                                  \
-   * ```                                                                       \
-   */                                                                          \
   QCProgramBuilder& mc##OP_NAME(const mqt::FloatParameter&(PARAM1),            \
                                 const mqt::FloatParameter&(PARAM2),            \
                                 ValueRange controls, Value target);
 
-  DECLARE_ONE_TARGET_TWO_PARAMETER(ROp, r, theta, phi)
-  DECLARE_ONE_TARGET_TWO_PARAMETER(U2Op, u2, phi, lambda)
-
-#undef DECLARE_ONE_TARGET_TWO_PARAMETER
-
-  // OneTargetThreeParameter
-
-#define DECLARE_ONE_TARGET_THREE_PARAMETER(OP_CLASS, OP_NAME, PARAM1, PARAM2,  \
-                                           PARAM3)                             \
-  /**                                                                          \
-   * @brief Apply a OP_CLASS                                                   \
-   *                                                                           \
-   * @param PARAM1 Rotation angle in radians                                   \
-   * @param PARAM2 Rotation angle in radians                                   \
-   * @param PARAM3 Rotation angle in radians                                   \
-   * @param qubit Target qubit                                                 \
-   * @return Reference to this builder for method chaining                     \
-   *                                                                           \
-   * @par Example:                                                             \
-   * ```c++                                                                    \
-   * builder.OP_NAME(PARAM1, PARAM2, PARAM3, q);                               \
-   * ```                                                                       \
-   * ```mlir                                                                   \
-   * qc.OP_NAME(%PARAM1, %PARAM2, %PARAM3) %q : !qc.qubit                      \
-   * ```                                                                       \
-   */                                                                          \
+#define MQT_GATE_1_3(OP_CLASS, OP_NAME, PARAM1, PARAM2, PARAM3)                \
   QCProgramBuilder& OP_NAME(const mqt::FloatParameter&(PARAM1),                \
                             const mqt::FloatParameter&(PARAM2),                \
                             const mqt::FloatParameter&(PARAM3), Value qubit);  \
-  /**                                                                          \
-   * @brief Apply a controlled OP_CLASS                                        \
-   *                                                                           \
-   * @param PARAM1 Rotation angle in radians                                   \
-   * @param PARAM2 Rotation angle in radians                                   \
-   * @param PARAM3 Rotation angle in radians                                   \
-   * @param control Control qubit                                              \
-   * @param target Target qubit                                                \
-   * @return Reference to this builder for method chaining                     \
-   *                                                                           \
-   * @par Example:                                                             \
-   * ```c++                                                                    \
-   * builder.c##OP_NAME(PARAM1, PARAM2, PARAM3, q0, q1);                       \
-   * ```                                                                       \
-   * ```mlir                                                                   \
-   * qc.ctrl(%q0) targets(%a0 = %q1) {                                         \
-   *   qc.OP_NAME(%PARAM1, %PARAM2, %PARAM3) %a0 : !qc.qubit                   \
-   * } : !qc.qubit                                                             \
-   * ```                                                                       \
-   */                                                                          \
   QCProgramBuilder& c##OP_NAME(                                                \
       const mqt::FloatParameter&(PARAM1), const mqt::FloatParameter&(PARAM2),  \
       const mqt::FloatParameter&(PARAM3), Value control, Value target);        \
-  /**                                                                          \
-   * @brief Apply a multi-controlled OP_CLASS                                  \
-   *                                                                           \
-   * @param PARAM1 Rotation angle in radians                                   \
-   * @param PARAM2 Rotation angle in radians                                   \
-   * @param PARAM3 Rotation angle in radians                                   \
-   * @param controls Control qubits                                            \
-   * @param target Target qubit                                                \
-   * @return Reference to this builder for method chaining                     \
-   *                                                                           \
-   * @par Example:                                                             \
-   * ```c++                                                                    \
-   * builder.mc##OP_NAME(PARAM1, PARAM2, PARAM3, {q0, q1}, q2);                \
-   * ```                                                                       \
-   * ```mlir                                                                   \
-   * qc.ctrl(%q0, %q1) targets(%a0 = %q2) {                                    \
-   *   qc.OP_NAME(%PARAM1, %PARAM2, %PARAM3) %a0 : !qc.qubit                   \
-   * } : !qc.qubit, !qc.qubit                                                  \
-   * ```                                                                       \
-   */                                                                          \
   QCProgramBuilder& mc##OP_NAME(                                               \
       const mqt::FloatParameter&(PARAM1), const mqt::FloatParameter&(PARAM2),  \
       const mqt::FloatParameter&(PARAM3), ValueRange controls, Value target);
 
-  DECLARE_ONE_TARGET_THREE_PARAMETER(UOp, u, theta, phi, lambda)
-
-#undef DECLARE_ONE_TARGET_THREE_PARAMETER
-
-  // TwoTargetZeroParameter
-
-#define DECLARE_TWO_TARGET_ZERO_PARAMETER(OP_CLASS, OP_NAME)                   \
-  /**                                                                          \
-   * @brief Apply a OP_CLASS                                                   \
-   *                                                                           \
-   * @param qubit0 Target qubit                                                \
-   * @param qubit1 Target qubit                                                \
-   * @return Reference to this builder for method chaining                     \
-   *                                                                           \
-   * @par Example:                                                             \
-   * ```c++                                                                    \
-   * builder.OP_NAME(q0, q1);                                                  \
-   * ```                                                                       \
-   * ```mlir                                                                   \
-   * qc.OP_NAME %q0, %q1 : !qc.qubit, !qc.qubit                                \
-   * ```                                                                       \
-   */                                                                          \
+#define MQT_GATE_2_0(OP_CLASS, OP_NAME)                                        \
   QCProgramBuilder& OP_NAME(Value qubit0, Value qubit1);                       \
-  /**                                                                          \
-   * @brief Apply a controlled OP_CLASS                                        \
-   *                                                                           \
-   * @param control Control qubit                                              \
-   * @param qubit0 Target qubit                                                \
-   * @param qubit1 Target qubit                                                \
-   * @return Reference to this builder for method chaining                     \
-   *                                                                           \
-   * @par Example:                                                             \
-   * ```c++                                                                    \
-   * builder.c##OP_NAME(q0, q1, q2);                                           \
-   * ```                                                                       \
-   * ```mlir                                                                   \
-   * qc.ctrl(%q0) targets(%a0 = %q1, %a1 = %q2) {                              \
-   *   qc.OP_NAME %a0, %a1 : !qc.qubit, !qc.qubit                              \
-   * } : !qc.qubit                                                             \
-   * ```                                                                       \
-   */                                                                          \
   QCProgramBuilder& c##OP_NAME(Value control, Value qubit0, Value qubit1);     \
-  /**                                                                          \
-   * @brief Apply a multi-controlled OP_CLASS                                  \
-   *                                                                           \
-   * @param controls Control qubits                                            \
-   * @param qubit0 Target qubit                                                \
-   * @param qubit1 Target qubit                                                \
-   * @return Reference to this builder for method chaining                     \
-   *                                                                           \
-   * @par Example:                                                             \
-   * ```c++                                                                    \
-   * builder.mc##OP_NAME({q0, q1}, q2, q3);                                    \
-   * ```                                                                       \
-   * ```mlir                                                                   \
-   * qc.ctrl(%q0, %q1) targets(%a0 = %q2, %a1 = %q3) {                         \
-   *   qc.OP_NAME %a0, %a1 : !qc.qubit, !qc.qubit                              \
-   * } : !qc.qubit, !qc.qubit                                                  \
-   * ```                                                                       \
-   */                                                                          \
   QCProgramBuilder& mc##OP_NAME(ValueRange controls, Value qubit0,             \
                                 Value qubit1);
 
-  DECLARE_TWO_TARGET_ZERO_PARAMETER(SWAPOp, swap)
-  DECLARE_TWO_TARGET_ZERO_PARAMETER(iSWAPOp, iswap)
-  DECLARE_TWO_TARGET_ZERO_PARAMETER(DCXOp, dcx)
-  DECLARE_TWO_TARGET_ZERO_PARAMETER(ECROp, ecr)
-
-#undef DECLARE_TWO_TARGET_ZERO_PARAMETER
-
-  // TwoTargetOneParameter
-
-#define DECLARE_TWO_TARGET_ONE_PARAMETER(OP_CLASS, OP_NAME, PARAM)             \
-  /**                                                                          \
-   * @brief Apply a OP_CLASS                                                   \
-   *                                                                           \
-   * @param PARAM Rotation angle in radians                                    \
-   * @param qubit0 Target qubit                                                \
-   * @param qubit1 Target qubit                                                \
-   * @return Reference to this builder for method chaining                     \
-   *                                                                           \
-   * @par Example:                                                             \
-   * ```c++                                                                    \
-   * builder.OP_NAME(PARAM, q0, q1);                                           \
-   * ```                                                                       \
-   * ```mlir                                                                   \
-   * qc.OP_NAME(%PARAM) %q0, %q1 : !qc.qubit, !qc.qubit                        \
-   * ```                                                                       \
-   */                                                                          \
+#define MQT_GATE_2_1(OP_CLASS, OP_NAME, PARAM)                                 \
   QCProgramBuilder& OP_NAME(const mqt::FloatParameter&(PARAM), Value qubit0,   \
                             Value qubit1);                                     \
-  /**                                                                          \
-   * @brief Apply a controlled OP_CLASS                                        \
-   *                                                                           \
-   * @param PARAM Rotation angle in radians                                    \
-   * @param control Control qubit                                              \
-   * @param qubit0 Target qubit                                                \
-   * @param qubit1 Target qubit                                                \
-   * @return Reference to this builder for method chaining                     \
-   *                                                                           \
-   * @par Example:                                                             \
-   * ```c++                                                                    \
-   * builder.c##OP_NAME(PARAM, q0, q1, q2);                                    \
-   * ```                                                                       \
-   * ```mlir                                                                   \
-   * qc.ctrl(%q0) targets(%a0 = %q1, %a1 = %q2) {                              \
-   *   qc.OP_NAME(%PARAM) %a0, %a1 : !qc.qubit, !qc.qubit                      \
-   * } : !qc.qubit                                                             \
-   * ```                                                                       \
-   */                                                                          \
   QCProgramBuilder& c##OP_NAME(const mqt::FloatParameter&(PARAM),              \
                                Value control, Value qubit0, Value qubit1);     \
-  /**                                                                          \
-   * @brief Apply a multi-controlled OP_CLASS                                  \
-   *                                                                           \
-   * @param PARAM Rotation angle in radians                                    \
-   * @param controls Control qubits                                            \
-   * @param qubit0 Target qubit                                                \
-   * @param qubit1 Target qubit                                                \
-   * @return Reference to this builder for method chaining                     \
-   *                                                                           \
-   * @par Example:                                                             \
-   * ```c++                                                                    \
-   * builder.mc##OP_NAME(PARAM, {q0, q1}, q2, q3);                             \
-   * ```                                                                       \
-   * ```mlir                                                                   \
-   * qc.ctrl(%q0, %q1) targets(%a0 = %q2, %a1 = %q3) {                         \
-   *   qc.OP_NAME(%PARAM) %a0, %a1 : !qc.qubit, !qc.qubit                      \
-   * } : !qc.qubit, !qc.qubit                                                  \
-   * ```                                                                       \
-   */                                                                          \
   QCProgramBuilder& mc##OP_NAME(const mqt::FloatParameter&(PARAM),             \
                                 ValueRange controls, Value qubit0,             \
                                 Value qubit1);
 
-  DECLARE_TWO_TARGET_ONE_PARAMETER(RXXOp, rxx, theta)
-  DECLARE_TWO_TARGET_ONE_PARAMETER(RYYOp, ryy, theta)
-  DECLARE_TWO_TARGET_ONE_PARAMETER(RZXOp, rzx, theta)
-  DECLARE_TWO_TARGET_ONE_PARAMETER(RZZOp, rzz, theta)
-
-#undef DECLARE_TWO_TARGET_ONE_PARAMETER
-
-  // TwoTargetTwoParameter
-
-#define DECLARE_TWO_TARGET_TWO_PARAMETER(OP_CLASS, OP_NAME, PARAM1, PARAM2)    \
-  /**                                                                          \
-   * @brief Apply a OP_CLASS                                                   \
-   *                                                                           \
-   * @param PARAM1 Rotation angle in radians                                   \
-   * @param PARAM2 Rotation angle in radians                                   \
-   * @param qubit0 Target qubit                                                \
-   * @param qubit1 Target qubit                                                \
-   * @return Reference to this builder for method chaining                     \
-   *                                                                           \
-   * @par Example:                                                             \
-   * ```c++                                                                    \
-   * builder.OP_NAME(PARAM1, PARAM2, q0, q1);                                  \
-   * ```                                                                       \
-   * ```mlir                                                                   \
-   * qc.OP_NAME(%PARAM1, %PARAM2) %q0, %q1 : !qc.qubit, !qc.qubit              \
-   * ```                                                                       \
-   */                                                                          \
+#define MQT_GATE_2_2(OP_CLASS, OP_NAME, PARAM1, PARAM2)                        \
   QCProgramBuilder& OP_NAME(const mqt::FloatParameter&(PARAM1),                \
                             const mqt::FloatParameter&(PARAM2), Value qubit0,  \
                             Value qubit1);                                     \
-  /**                                                                          \
-   * @brief Apply a controlled OP_CLASS                                        \
-   *                                                                           \
-   * @param PARAM1 Rotation angle in radians                                   \
-   * @param PARAM2 Rotation angle in radians                                   \
-   * @param control Control qubit                                              \
-   * @param qubit0 Target qubit                                                \
-   * @param qubit1 Target qubit                                                \
-   * @return Reference to this builder for method chaining                     \
-   *                                                                           \
-   * @par Example:                                                             \
-   * ```c++                                                                    \
-   * builder.c##OP_NAME(PARAM1, PARAM2, q0, q1, q2);                           \
-   * ```                                                                       \
-   * ```mlir                                                                   \
-   * qc.ctrl(%q0) targets(%a0 = %q1, %a1 = %q2) {                              \
-   *   qc.OP_NAME(%PARAM1, %PARAM2) %a0, %a1 : !qc.qubit,                      \
-   * !qc.qubit                                                                 \
-   * } : !qc.qubit                                                             \
-   * ```                                                                       \
-   */                                                                          \
   QCProgramBuilder& c##OP_NAME(const mqt::FloatParameter&(PARAM1),             \
                                const mqt::FloatParameter&(PARAM2),             \
                                Value control, Value qubit0, Value qubit1);     \
-  /**                                                                          \
-   * @brief Apply a multi-controlled OP_CLASS                                  \
-   *                                                                           \
-   * @param PARAM1 Rotation angle in radians                                   \
-   * @param PARAM2 Rotation angle in radians                                   \
-   * @param controls Control qubits                                            \
-   * @param qubit0 Target qubit                                                \
-   * @param qubit1 Target qubit                                                \
-   * @return Reference to this builder for method chaining                     \
-   *                                                                           \
-   * @par Example:                                                             \
-   * ```c++                                                                    \
-   * builder.mc##OP_NAME(PARAM1, PARAM2, {q0, q1}, q2, q3);                    \
-   * ```                                                                       \
-   * ```mlir                                                                   \
-   * qc.ctrl(%q0, %q1) targets(%a0 = %q2, %a1 = %q3) {                         \
-   *  qc.OP_NAME(%PARAM1, %PARAM2) %a0, %a1 : !qc.qubit, !qc.qubit             \
-   * } : !qc.qubit, !qc.qubit                                                  \
-   * ```                                                                       \
-   */                                                                          \
   QCProgramBuilder& mc##OP_NAME(                                               \
       const mqt::FloatParameter&(PARAM1), const mqt::FloatParameter&(PARAM2),  \
       ValueRange controls, Value qubit0, Value qubit1);
 
-  DECLARE_TWO_TARGET_TWO_PARAMETER(XXPlusYYOp, xx_plus_yy, theta, beta)
-  DECLARE_TWO_TARGET_TWO_PARAMETER(XXMinusYYOp, xx_minus_yy, theta, beta)
-
-#undef DECLARE_TWO_TARGET_TWO_PARAMETER
-
-  // ThreeTargetZeroParameter
-
-#define DECLARE_THREE_TARGET_ZERO_PARAMETER(OP_CLASS, OP_NAME)                 \
-  /**                                                                          \
-   * @brief Apply a OP_CLASS                                                   \
-   *                                                                           \
-   * @param qubit0 Target qubit                                                \
-   * @param qubit1 Target qubit                                                \
-   * @param qubit2 Target qubit                                                \
-   * @return Reference to this builder for method chaining                     \
-   *                                                                           \
-   * @par Example:                                                             \
-   * ```c++                                                                    \
-   * builder.OP_NAME(q0, q1, q2);                                              \
-   * ```                                                                       \
-   * ```mlir                                                                   \
-   * qc.OP_NAME %q0, %q1, %q2 : !qc.qubit, !qc.qubit, !qc.qubit                \
-   * ```                                                                       \
-   */                                                                          \
+#define MQT_GATE_3_0(OP_CLASS, OP_NAME)                                        \
   QCProgramBuilder& OP_NAME(Value qubit0, Value qubit1, Value qubit2);         \
-  /**                                                                          \
-   * @brief Apply a controlled OP_CLASS                                        \
-   *                                                                           \
-   * @param control Control qubit                                              \
-   * @param qubit0 Target qubit                                                \
-   * @param qubit1 Target qubit                                                \
-   * @param qubit2 Target qubit                                                \
-   * @return Reference to this builder for method chaining                     \
-   *                                                                           \
-   * @par Example:                                                             \
-   * ```c++                                                                    \
-   * builder.c##OP_NAME(q0, q1, q2, q3);                                       \
-   * ```                                                                       \
-   * ```mlir                                                                   \
-   * qc.ctrl(%q0) targets(%a0 = %q1, %a1 = %q2, %a2 = %q3) {                   \
-   *   qc.OP_NAME %a0, %a1, %a2 : !qc.qubit, !qc.qubit, !qc.qubit              \
-   * } : !qc.qubit                                                             \
-   * ```                                                                       \
-   */                                                                          \
   QCProgramBuilder& c##OP_NAME(Value control, Value qubit0, Value qubit1,      \
                                Value qubit2);                                  \
-  /**                                                                          \
-   * @brief Apply a multi-controlled OP_CLASS                                  \
-   *                                                                           \
-   * @param controls Control qubits                                            \
-   * @param qubit0 Target qubit                                                \
-   * @param qubit1 Target qubit                                                \
-   * @param qubit2 Target qubit                                                \
-   * @return Reference to this builder for method chaining                     \
-   *                                                                           \
-   * @par Example:                                                             \
-   * ```c++                                                                    \
-   * builder.mc##OP_NAME({q0, q1}, q2, q3, q4);                                \
-   * ```                                                                       \
-   * ```mlir                                                                   \
-   * qc.ctrl(%q0, %q1) targets(%a0 = %q2, %a1 = %q3, %a2 = %q4) {              \
-   *   qc.OP_NAME %a0, %a1, %a2 : !qc.qubit, !qc.qubit, !qc.qubit              \
-   * } : !qc.qubit, !qc.qubit                                                  \
-   * ```                                                                       \
-   */                                                                          \
   QCProgramBuilder& mc##OP_NAME(ValueRange controls, Value qubit0,             \
                                 Value qubit1, Value qubit2);
 
-  DECLARE_THREE_TARGET_ZERO_PARAMETER(RCCXOp, rccx)
+#define MQT_PROGRAM_GATE(TARGETS, PARAMS, ...)                                 \
+  MQT_GATE_##TARGETS##_##PARAMS(__VA_ARGS__)
+#include "mqt/Conversion/GateTable.def"
 
-#undef DECLARE_THREE_TARGET_ZERO_PARAMETER
+#undef MQT_GATE_1_0
+#undef MQT_GATE_1_1
+#undef MQT_GATE_1_2
+#undef MQT_GATE_1_3
+#undef MQT_GATE_2_0
+#undef MQT_GATE_2_1
+#undef MQT_GATE_2_2
+#undef MQT_GATE_3_0
+
+  /// @}
 
   // BarrierOp
 
