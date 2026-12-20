@@ -1680,6 +1680,44 @@ TEST_F(MultiControlledDecompositionTest, LeavesSingleControlledUntouched) {
   EXPECT_EQ(singleControlled, 6U);
 }
 
+TEST_F(MultiControlledDecompositionTest, FactorAdjacentControlledFlips) {
+  for (const size_t different : {0U, 1U, 2U, 3U}) {
+    for (const bool reverse : {false, true}) {
+      SCOPED_TRACE(different);
+      SCOPED_TRACE(reverse);
+      auto moduleOp =
+          QCOProgramBuilder::build(context(), [&](QCOProgramBuilder& b) {
+            auto d = b.staticQubit(3);
+            auto [bits, t] =
+                b.mcx({b.staticQubit(0), b.staticQubit(1)}, b.staticQubit(2));
+            std::array<Value, 3> next{bits[0], bits[1], t};
+            if (different < 3) {
+              next[different] = d;
+            } else {
+              // Feeding the first target into a control changes the product.
+              next = {t, bits[0], d};
+            }
+            if (reverse) {
+              std::swap(next[0], next[1]);
+            }
+            auto [controls, target] = b.mcx({next[0], next[1]}, next[2]);
+            b.h(controls[0]);
+            b.t(controls[1]);
+            b.x(target);
+            return SmallVector<Value>{};
+          });
+      ASSERT_TRUE(moduleOp);
+      OwningOpRef<ModuleOp> original(moduleOp->clone());
+      ASSERT_TRUE(succeeded(runDecomposeMultiControlled(*moduleOp)));
+      expectFullyLowered(*moduleOp);
+      ::mqt::test::expectFullUnitaryEqual(*original, *moduleOp, 4);
+      if (different < 3) {
+        EXPECT_LE(countEffectiveCxOps(*moduleOp), 8U);
+      }
+    }
+  }
+}
+
 TEST_F(MultiControlledDecompositionTest, ToffoliPairsPreserveAllInputPhases) {
   for (const StringRef middle : {
            "control",

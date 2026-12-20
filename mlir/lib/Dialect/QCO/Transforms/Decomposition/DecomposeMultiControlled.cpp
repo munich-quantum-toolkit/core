@@ -1786,6 +1786,55 @@ static void reshapePhaseLadders(Block& block, const CompilerTarget& target,
   }
 }
 
+// Align the controls and require exactly one different input. With a
+// common target, ab XOR ac = a(b XOR c). With common controls, toggling
+// the first target between two copies into the second adds ab to both.
+static void factorAdjacentFlips(CtrlOp last, PatternRewriter& rewriter) {
+  if (last.getNumControls() != 2) {
+    return;
+  }
+  auto first = dyn_cast_or_null<CtrlOp>(last->getPrevNode());
+  if (!isPlainControlledX(first, 2) || !isPlainControlledX(last, 2)) {
+    return;
+  }
+  SmallVector<Value, 3> next(last.getInputQubits());
+  const bool reversed = next[0] == first.getOutputControl(1) ||
+                        next[1] == first.getOutputControl(0);
+  if (reversed) {
+    std::swap(next[0], next[1]);
+  }
+  std::optional<size_t> different;
+  for (auto [i, wire] : llvm::enumerate(next)) {
+    if (wire != first.getOutputQubits()[i]) {
+      if (different) {
+        return;
+      }
+      different = i;
+    }
+  }
+  if (!different) {
+    return;
+  }
+  // The gates are adjacent, so the fourth input is already available
+  // at the first gate and the unused output has no earlier consumer.
+  SmallVector<Value, 4> wires(first.getInputQubits());
+  wires.push_back(next[*different]);
+  rewriter.setInsertionPoint(first);
+  GateEmitter emit(rewriter, first.getLoc(), wires);
+  const size_t control = *different == 2 ? 2 : 3;
+  const size_t target = *different == 2 ? 3 : *different;
+  emit.cx(control, target);
+  emit.emitTwoControlledXSequence(0, 1, 2);
+  emit.cx(control, target);
+  next.assign(wires.begin(), wires.begin() + 3);
+  next[*different] = wires.back();
+  if (reversed) {
+    std::swap(next[0], next[1]);
+  }
+  rewriter.replaceOp(last, next);
+  rewriter.replaceOp(first, ArrayRef(wires).drop_back());
+}
+
 namespace {
 
 /// Track basis values through diagonal gates and nested reversible updates.
@@ -2397,6 +2446,23 @@ protected:
         *alternative = products.lowerCopy(getOperation(), rewriter);
       }
       pairs.lower(rewriter);
+      // Give cancellation and relative-phase pairs priority. The two
+      // extra CXs can introduce an edge, so skip fixed device placements.
+      if (minQubits == 3 && minControls <= 2 &&
+          (target == nullptr ||
+           (!hasStatic && target->hasUniformOperationSupport() &&
+            !target->synthesisEntanglers().empty() &&
+            !target->supportsOperation("ccx", 3, 0) &&
+            !target->supportsOperation("x", 3, 0)))) {
+        for (auto function : getOperation().getOps<func::FuncOp>()) {
+          for (auto& block : function.getBody()) {
+            for (auto gate :
+                 llvm::make_early_inc_range(block.getOps<CtrlOp>())) {
+              factorAdjacentFlips(gate, rewriter);
+            }
+          }
+        }
+      }
       // These proofs remain valid only during this input-gate sweep. Discard
       // them before greedy rewriting can erase or recycle the SSA values.
       DenseSet<Value> restoredZeros;
