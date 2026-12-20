@@ -364,7 +364,7 @@ static FailureOr<Wires> applyPlacement(Region& body,
                                        const Computation& computation,
                                        IRRewriter& rewriter) {
   SmallVector<Value> staticQubits;
-  const auto nhardware = layout.nHardwareQubits();
+  const auto nhardware = layout.size();
   staticQubits.reserve(nhardware);
 
   rewriter.setInsertionPointToStart(&body.front());
@@ -855,7 +855,7 @@ private:
       ++used;
       root->gap = static_cast<QubitIndex>(distance);
       root->programToHardware.clear();
-      windowIndex.assign(layout.nProgramQubits(), Node::SPARE);
+      windowIndex.assign(layout.size(), Node::SPARE);
       projected.clear();
       const auto include = [&](QubitIndex program) {
         auto& label = windowIndex[program];
@@ -881,7 +881,7 @@ private:
         const auto site = root->programToHardware[i];
         root->front[i] = site;
         frontWeights[i] = weights[layout.getProgramIndex(site)];
-        pred.assign(layout.nHardwareQubits(), Node::SPARE);
+        pred.assign(layout.size(), Node::SPARE);
         pred[site] = site;
       }
       best.insert(LayoutKey(root));
@@ -2089,8 +2089,8 @@ private:
         const auto randomBegin = trials.size();
         auto rng = makeMt19937(env.seed);
         for (size_t i = firstRandom; i < ntrials; ++i) {
-          auto random = Layout<QubitIndex>::random(
-              env.target.numSites(), env.target.numSites(), rng());
+          auto random =
+              Layout<QubitIndex>::random(env.target.numSites(), rng());
           addStart({std::move(random)});
         }
         if (alternative && trials.size() > randomBegin &&
@@ -2242,7 +2242,7 @@ private:
     // Each candidate moves just two program qubits. Visit only the
     // interactions incident to those qubits, including any repeated pairs.
     auto& partners = arena.partners;
-    partners.resize(layout.nProgramQubits());
+    partners.resize(layout.size());
     for (const auto& [i, pair] : enumerate(pairs)) {
       partners[pair.first].push_back(
           {.wire = pair.second, .ready = i < frontSize});
@@ -2606,7 +2606,7 @@ private:
   /// Destination of each physical slot after a layout change.
   static SmallVector<QubitIndex> sitePermutation(const Layout<QubitIndex>& from,
                                                  const Layout<QubitIndex>& to) {
-    SmallVector<QubitIndex> permutation(from.nHardwareQubits());
+    SmallVector<QubitIndex> permutation(from.size());
     for (size_t site = 0; site < permutation.size(); ++site) {
       permutation[site] = to.getHardwareIndex(from.getProgramIndex(site));
     }
