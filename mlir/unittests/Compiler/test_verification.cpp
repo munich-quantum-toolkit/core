@@ -332,6 +332,12 @@ TEST(CompilerVerification, AutomaticChecksPreserveTheInputDomainAndPhase) {
   ASSERT_TRUE(succeeded(fixed));
   EXPECT_EQ(fixed->verdict, Verdict::Equivalent);
 
+  // The RZ phase on |0> must cancel the global phase on the same side.
+  auto balanced = fromQASM("qubit[8] q; gphase(0.5); rz(1.) q[0];");
+  ASSERT_TRUE(succeeded(balanced));
+  EXPECT_EQ(value(verify(*idle, *balanced, {.zeroInputs = {0}})).verdict,
+            Verdict::Equivalent);
+
   const std::string layers = "for int i in [0:3] { h q; }";
   auto a = fromQASM("qubit[8] q; " + layers);
   auto b = fromQASM("qubit[8] q; gphase(0.5); z q[0]; " + layers);

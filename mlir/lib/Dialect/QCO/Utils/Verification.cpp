@@ -626,6 +626,11 @@ static LogicalResult alternate(Circuit& a, Circuit& b, Comparison& comparison) {
   if (!forward && comparison.zero.none()) {
     cancelCommon(a, b, /*suffix=*/false);
   }
+  // By symmetry, a one-sided comparison needs no adjoints.
+  if (a.gates.empty()) {
+    a.gates.swap(b.gates);
+    std::swap(a.scale, b.scale);
+  }
   a.schedule();
   b.schedule();
   const auto left = a.remaining;
