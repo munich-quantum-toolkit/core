@@ -608,9 +608,11 @@ static bool preservesBits(const dd::mNode* root,
   return true;
 }
 
-// A common output unitary preserves distance on every input. An input
-// unitary preserves it only when comparing all columns of the two maps.
-static void cancelCommon(Circuit& a, Circuit& b, bool suffix) {
+// A common suffix preserves distance on every input. An input prefix
+// must also preserve the subspace selected by the fixed bits.
+static void cancelCommon(Circuit& a, Circuit& b, bool suffix,
+                         const llvm::SmallBitVector& fixed = {}) {
+  const bool restricted = fixed.any();
   size_t common = 0;
   const auto next = [&](const Circuit& circuit) {
     const auto& gates = circuit.gates;
@@ -619,7 +621,7 @@ static void cancelCommon(Circuit& a, Circuit& b, bool suffix) {
   while (common < std::min(a.gates.size(), b.gates.size())) {
     const auto x = next(a);
     const auto y = next(b);
-    if (x != y) {
+    if (x != y || (restricted && !preservesBits(x.p, fixed))) {
       break;
     }
     a.package.decRef(x);
@@ -642,8 +644,8 @@ static LogicalResult alternate(Circuit& a, Circuit& b, Comparison& comparison) {
   const auto& stop = comparison.options.limits.stop;
   const bool forward =
       comparison.options.relation == Relation::TerminalProbabilities;
-  if (!forward && comparison.zero.none()) {
-    cancelCommon(a, b, /*suffix=*/false);
+  if (!forward) {
+    cancelCommon(a, b, /*suffix=*/false, comparison.zero);
   }
   // By symmetry, a one-sided comparison needs no adjoints.
   if (a.gates.empty()) {
@@ -1064,16 +1066,13 @@ static VerificationResult compareReadout(Circuit& a, Circuit& b,
   const auto& options = comparison.options;
   const bool alternating = options.method == Method::Alternating;
   const auto width = a.package.qubits();
-  const bool unrestricted =
-      comparison.zero.none() && *comparison.inputs == width;
+  auto fixed = comparison.zero;
+  fixed.resize(width, true); // Workspace also starts in zero.
+  const bool unrestricted = fixed.none();
   if (alternating && !unrestricted) {
     return {Verdict::Unsupported};
   }
-  // A common unitary input prefix conjugates every effect by the same
-  // matrix. This preserves Frobenius distance only on the full domain.
-  if (unrestricted) {
-    cancelCommon(a, b, /*suffix=*/false);
-  }
+  cancelCommon(a, b, /*suffix=*/false, fixed);
   // Keep the relative DD small when alternating two nonempty circuits.
   // Removing a phase from only one decomposition can spoil cancellation.
   const bool paired = unrestricted && !a.gates.empty() && !b.gates.empty();
