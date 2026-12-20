@@ -771,9 +771,8 @@ static void prune(Circuit& circuit, bool paired) {
                  [](const Gate& gate) { return gate.wires.empty(); });
 }
 
-// Move the right output wires and their projectors together. Each swap
-// fixes one source pair without disturbing any previously fixed pair.
-static bool alignReadout(const Circuit& a, Circuit& b,
+// Construct a permutation only when every pair of sources can be aligned.
+static bool alignReadout(const Circuit& a, const Circuit& b,
                          SmallVectorImpl<std::array<dd::Qubit, 2>>& swaps) {
   const size_t width = b.pending.size();
   SmallVector<dd::Qubit> position(width);
@@ -782,12 +781,15 @@ static bool alignReadout(const Circuit& a, Circuit& b,
   llvm::SmallBitVector fixed(width);
   for (const auto& [x, y] : llvm::zip_equal(a.outputs, b.outputs)) {
     if (x.wire() == nullptr || y.wire() == nullptr) {
+      if (x.source != y.source) {
+        return false;
+      }
       continue;
     }
     const auto to = *x.wire();
     const auto from = position[*y.wire()];
-    if (fixed[to] || fixed[from]) {
-      continue;
+    if (from != to && (fixed[to] || fixed[from])) {
+      return false;
     }
     fixed.set(to);
     if (from != to) {
@@ -796,14 +798,7 @@ static bool alignReadout(const Circuit& a, Circuit& b,
       std::swap(source[from], source[to]);
     }
   }
-  bool aligned = true;
-  for (auto [x, y] : llvm::zip_equal(a.outputs, b.outputs)) {
-    if (const auto* wire = y.wire()) {
-      y.source = position[*wire];
-    }
-    aligned &= x.source == y.source;
-  }
-  return aligned;
+  return true;
 }
 
 // With unrestricted inputs and aligned projectors the squared distance
@@ -1057,24 +1052,26 @@ static VerificationResult compareReadout(Circuit& a, Circuit& b,
     prune(*circuit, paired);
   }
   SmallVector<std::array<dd::Qubit, 2>> swaps;
-  const bool aligned = alignReadout(a, b, swaps);
+  const bool aligned = unrestricted && alignReadout(a, b, swaps);
   if (alternating && !aligned) {
     return {Verdict::Unsupported};
   }
-  if (unrestricted && aligned && a.gates.empty() && b.gates.empty()) {
-    // Each swap joins two independent bits in the identity comparison.
-    const auto independent = static_cast<long double>(swaps.size());
-    return classify(comparison, 1.L - std::exp2(-independent));
-  }
-  for (const auto& pair : swaps) {
-    if (options.limits.stop.stop_requested() ||
-        failed(b.apply(swapGate(pair), func))) {
-      return {Verdict::Inconclusive};
+  if (aligned) {
+    if (a.gates.empty() && b.gates.empty()) {
+      // Each swap joins two independent bits in the identity comparison.
+      const auto independent = static_cast<long double>(swaps.size());
+      return classify(comparison, 1.L - std::exp2(-independent));
+    }
+    for (const auto& pair : swaps) {
+      if (options.limits.stop.stop_requested() ||
+          failed(b.apply(swapGate(pair), func))) {
+        return {Verdict::Inconclusive};
+      }
     }
   }
   std::ranges::reverse(a.gates);
   std::ranges::reverse(b.gates);
-  if (unrestricted && aligned) {
+  if (aligned) {
     if (failed(alternate(a, b, comparison))) {
       return {Verdict::Inconclusive};
     }
