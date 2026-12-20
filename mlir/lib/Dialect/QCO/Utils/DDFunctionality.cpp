@@ -276,18 +276,34 @@ struct ClassicalEnv {
     return {};
   }
 
-  LogicalResult bindFrom(Value source, Value dest, Operation* op) {
-    auto value = lookup(source);
-    if (!value) {
-      if (deferredMeasurements.contains(source) &&
-          deferredMeasurementUse != nullptr) {
-        *deferredMeasurementUse = op;
-        return failure();
-      }
-      return op->emitError()
-             << "classical SSA value is not mapped for QCO DD simulation";
+  // A select can ignore poison. Replace any binding from an earlier iteration.
+  LogicalResult poison(Value result) {
+    values[result] = {};
+    return success();
+  }
+
+  [[nodiscard]] FailureOr<Attribute> require(Value value, Operation* op) const {
+    if (auto attr = lookup(value)) {
+      return attr;
     }
-    values[dest] = value;
+    if (values.contains(value)) {
+      return op->emitOpError("cannot consume a poison arithmetic result");
+    }
+    if (deferredMeasurements.contains(value) &&
+        deferredMeasurementUse != nullptr) {
+      *deferredMeasurementUse = op;
+      return failure();
+    }
+    return op->emitError(
+        "classical SSA value is not mapped for QCO DD simulation");
+  }
+
+  LogicalResult bindFrom(Value source, Value dest, Operation* op) {
+    auto attr = require(source, op);
+    if (failed(attr)) {
+      return failure();
+    }
+    values[dest] = *attr;
     return success();
   }
 };
@@ -356,21 +372,6 @@ struct SamplingPlan {
   const auto tensorType = dyn_cast<RankedTensorType>(type);
   return tensorType && tensorType.getRank() == 1 &&
          isa<QubitType>(tensorType.getElementType());
-}
-
-static FailureOr<Attribute>
-lookupAttribute(Value value, const ClassicalEnv& classical, Operation* op) {
-  auto attribute = classical.lookup(value);
-  if (!attribute) {
-    if (classical.deferredMeasurements.contains(value) &&
-        classical.deferredMeasurementUse != nullptr) {
-      *classical.deferredMeasurementUse = op;
-      return failure();
-    }
-    return op->emitError()
-           << "classical SSA value is not mapped for QCO DD simulation";
-  }
-  return attribute;
 }
 
 static FailureOr<double>
@@ -694,7 +695,7 @@ applyArgumentBindings(func::FuncOp func,
 
 static FailureOr<bool> lookupBool(Value value, const ClassicalEnv& classical,
                                   Operation* op) {
-  auto attr = lookupAttribute(value, classical, op);
+  auto attr = classical.require(value, op);
   const auto integer =
       succeeded(attr) ? dyn_cast<IntegerAttr>(*attr) : IntegerAttr{};
   if (!integer || !value.getType().isInteger(1)) {
@@ -705,7 +706,7 @@ static FailureOr<bool> lookupBool(Value value, const ClassicalEnv& classical,
 
 static FailureOr<int64_t>
 lookupIndex(Value value, const ClassicalEnv& classical, Operation* op) {
-  auto attr = lookupAttribute(value, classical, op);
+  auto attr = classical.require(value, op);
   const auto integer =
       succeeded(attr) ? dyn_cast<IntegerAttr>(*attr) : IntegerAttr{};
   if (!integer || !isa<IndexType>(value.getType())) {
@@ -716,7 +717,7 @@ lookupIndex(Value value, const ClassicalEnv& classical, Operation* op) {
 
 static FailureOr<double> lookupFloat(Value value, const ClassicalEnv& classical,
                                      Operation* op) {
-  auto attr = lookupAttribute(value, classical, op);
+  auto attr = classical.require(value, op);
   const auto floating =
       succeeded(attr) ? dyn_cast<FloatAttr>(*attr) : FloatAttr{};
   if (!floating || !value.getType().isF64()) {
@@ -730,7 +731,7 @@ lookupInteger(Value value, const ClassicalEnv& classical, Operation* op) {
   if (!isa<IntegerType, IndexType>(value.getType())) {
     return op->emitError() << "expected an integer or index SSA value";
   }
-  auto attr = lookupAttribute(value, classical, op);
+  auto attr = classical.require(value, op);
   const auto integer =
       succeeded(attr) ? dyn_cast<IntegerAttr>(*attr) : IntegerAttr{};
   if (!integer) {
@@ -739,11 +740,15 @@ lookupInteger(Value value, const ClassicalEnv& classical, Operation* op) {
   return integer.getValue();
 }
 
+static unsigned integerWidth(Type type) {
+  return isa<IndexType>(type) ? IndexType::kInternalStorageBitWidth
+                              : cast<IntegerType>(type).getWidth();
+}
+
 static void bindInteger(Value dest, const llvm::APInt& value,
                         ClassicalEnv& classical) {
   const Type type = dest.getType();
-  const unsigned width =
-      isa<IndexType>(type) ? 64U : cast<IntegerType>(type).getWidth();
+  const unsigned width = integerWidth(type);
   classical.values[dest] = IntegerAttr::get(type, value.zextOrTrunc(width));
 }
 
@@ -1011,7 +1016,7 @@ static LogicalResult applyTensorInsert(tensor::InsertOp insert,
         "QCO DD simulation requires a static rank-one scalar tensor");
   }
   auto index = lookupIndex(insert.getIndices().front(), classical, insert);
-  auto element = lookupAttribute(insert.getScalar(), classical, insert);
+  auto element = classical.require(insert.getScalar(), insert);
   if (failed(index) || failed(element)) {
     return failure();
   }
@@ -1054,7 +1059,7 @@ static LogicalResult applyMemRefStore(memref::StoreOp store,
   if (failed(slot)) {
     return failure();
   }
-  auto value = lookupAttribute(store.getValue(), classical, store);
+  auto value = classical.require(store.getValue(), store);
   if (failed(value)) {
     return failure();
   }
@@ -1190,39 +1195,34 @@ static LogicalResult applyMemRefCopy(memref::CopyOp copy,
   return success();
 }
 
-template <typename OpTy, typename Combine>
-static LogicalResult applyDivision(OpTy op, ClassicalEnv& classical,
-                                   Combine combine) {
-  auto rhs = lookupInteger(op.getRhs(), classical, op);
-  if (failed(rhs)) {
-    return failure();
-  }
-  if (rhs->isZero()) {
-    return op.emitError() << "division by zero during QCO DD simulation";
-  }
-  auto lhs = lookupInteger(op.getLhs(), classical, op);
-  if (failed(lhs)) {
-    return failure();
-  }
-  bindInteger(op.getResult(), combine(*lhs, *rhs), classical);
-  return success();
-}
-
-static LogicalResult applyIntegerCast(Value in, Value out, Operation* op,
-                                      ClassicalEnv& classical, bool isSigned) {
-  auto value = lookupInteger(in, classical, op);
+static LogicalResult applyIntegerCast(Operation* castOp,
+                                      ClassicalEnv& classical) {
+  auto value = lookupInteger(castOp->getOperand(0), classical, castOp);
   if (failed(value)) {
     return failure();
   }
-  const unsigned width = isa<IndexType>(out.getType())
-                             ? 64U
-                             : cast<IntegerType>(out.getType()).getWidth();
-  if (width > value->getBitWidth()) {
-    *value = isSigned ? value->sext(width) : value->zext(width);
-  } else if (width < value->getBitWidth()) {
-    *value = value->trunc(width);
+  Value out = castOp->getResult(0);
+  if (auto cast = dyn_cast<arith::ArithNonNegFlagInterface>(castOp);
+      cast && cast.getNonNeg() && value->isNegative()) {
+    return classical.poison(out);
   }
-  bindInteger(out, *value, classical);
+  if (isa<arith::SIToFPOp, arith::UIToFPOp>(castOp)) {
+    llvm::APFloat result(0.0);
+    result.convertFromAPInt(*value, isa<arith::SIToFPOp>(castOp),
+                            llvm::APFloat::rmNearestTiesToEven);
+    classical.values[out] = FloatAttr::get(out.getType(), result);
+    return success();
+  }
+  const unsigned width = integerWidth(out.getType());
+  if (auto trunc = dyn_cast<arith::TruncIOp>(castOp);
+      trunc && ((trunc.hasNoSignedWrap() && !value->isSignedIntN(width)) ||
+                (trunc.hasNoUnsignedWrap() && !value->isIntN(width)))) {
+    return classical.poison(out);
+  }
+  const bool sign = isa<arith::ExtSIOp, arith::IndexCastOp>(castOp);
+  classical.values[out] =
+      IntegerAttr::get(out.getType(), sign ? value->sextOrTrunc(width)
+                                           : value->zextOrTrunc(width));
   return success();
 }
 
@@ -1243,7 +1243,7 @@ static LogicalResult foldClassicalOp(Operation& op, ClassicalEnv& classical) {
     SmallVector<Attribute> operands;
     operands.reserve(clone->getNumOperands());
     for (Value operand : clone->getOperands()) {
-      auto attr = lookupAttribute(operand, classical, &op);
+      auto attr = classical.require(operand, &op);
       if (failed(attr)) {
         return failure();
       }
@@ -1282,25 +1282,49 @@ static LogicalResult applyIntegerBinaryOp(OpTy op, ClassicalEnv& classical,
   if (failed(lhs) || failed(rhs)) {
     return failure();
   }
-  if constexpr (std::is_same_v<OpTy, arith::ShLIOp> ||
-                std::is_same_v<OpTy, arith::ShRUIOp> ||
-                std::is_same_v<OpTy, arith::ShRSIOp>) {
-    if (rhs->uge(lhs->getBitWidth())) {
+  constexpr bool shift = std::is_same_v<OpTy, arith::ShLIOp> ||
+                         std::is_same_v<OpTy, arith::ShRUIOp> ||
+                         std::is_same_v<OpTy, arith::ShRSIOp>;
+  const auto width = lhs->getBitWidth();
+  if constexpr (shift) {
+    if (rhs->uge(width)) {
       return op.emitError()
              << "shift amount out of range for QCO DD simulation";
     }
   }
-  if constexpr (requires { op.getOverflowFlags(); }) {
-    if (op.getOverflowFlags() != arith::IntegerOverflowFlags::none) {
-      return foldClassicalOp(*op, classical);
+  if constexpr (std::is_same_v<OpTy, arith::DivSIOp> ||
+                std::is_same_v<OpTy, arith::DivUIOp> ||
+                std::is_same_v<OpTy, arith::RemSIOp> ||
+                std::is_same_v<OpTy, arith::RemUIOp>) {
+    if (rhs->isZero()) {
+      return op.emitError() << "division by zero during QCO DD simulation";
+    }
+    if (std::is_same_v<OpTy, arith::DivSIOp> && lhs->isMinSignedValue() &&
+        rhs->isAllOnes()) {
+      return op.emitOpError("signed division overflow");
     }
   }
+  if constexpr (requires { op.hasNoSignedWrap(); }) {
+    // A double-width result is exact for add, subtract, multiply and shift.
+    if ((op.hasNoSignedWrap() &&
+         !combine(lhs->sext(2 * width), rhs->sext(2 * width))
+              .isSignedIntN(width)) ||
+        (op.hasNoUnsignedWrap() &&
+         !combine(lhs->zext(2 * width), rhs->zext(2 * width)).isIntN(width))) {
+      return classical.poison(op.getResult());
+    }
+  }
+  const auto result = combine(*lhs, *rhs);
   if constexpr (requires { op.getIsExact(); }) {
     if (op.getIsExact()) {
-      return foldClassicalOp(*op, classical);
+      // An exact right shift or division must reconstruct the dividend.
+      const auto restored = shift ? result.shl(*rhs) : result * rhs.value();
+      if (restored != *lhs) {
+        return classical.poison(op.getResult());
+      }
     }
   }
-  bindInteger(op.getResult(), combine(*lhs, *rhs), classical);
+  bindInteger(op.getResult(), result, classical);
   return success();
 }
 
@@ -1314,7 +1338,7 @@ static LogicalResult applyFloatOp(Operation& op, ClassicalEnv& classical) {
   }
   SmallVector<llvm::APFloat, 2> operands;
   for (Value operand : op.getOperands()) {
-    auto attr = lookupAttribute(operand, classical, &op);
+    auto attr = classical.require(operand, &op);
     if (failed(attr)) {
       return failure();
     }
@@ -1443,23 +1467,17 @@ static LogicalResult applyClassicalOp(Operation& op, WalkState& walk) {
       .Case([&](arith::ShLIOp shift) {
         return applyIntegerBinaryOp(
             shift, classical,
-            [](const llvm::APInt& lhs, const llvm::APInt& rhs) {
-              return lhs.shl(rhs);
-            });
+            [](const auto& a, const auto& b) { return a.shl(b); });
       })
       .Case([&](arith::ShRUIOp shift) {
         return applyIntegerBinaryOp(
             shift, classical,
-            [](const llvm::APInt& lhs, const llvm::APInt& rhs) {
-              return lhs.lshr(rhs);
-            });
+            [](const auto& a, const auto& b) { return a.lshr(b); });
       })
       .Case([&](arith::ShRSIOp shift) {
         return applyIntegerBinaryOp(
             shift, classical,
-            [](const llvm::APInt& lhs, const llvm::APInt& rhs) {
-              return lhs.ashr(rhs);
-            });
+            [](const auto& a, const auto& b) { return a.ashr(b); });
       })
       .Case([&](arith::CmpIOp cmp) {
         return applyIntegerBinaryOp(
@@ -1510,32 +1528,24 @@ static LogicalResult applyClassicalOp(Operation& op, WalkState& walk) {
         return success();
       })
       .Case([&](arith::DivUIOp value) {
-        return applyDivision(
+        return applyIntegerBinaryOp(
             value, classical,
-            [](const llvm::APInt& lhs, const llvm::APInt& rhs) {
-              return lhs.udiv(rhs);
-            });
+            [](const auto& a, const auto& b) { return a.udiv(b); });
       })
       .Case([&](arith::DivSIOp value) {
-        return applyDivision(
+        return applyIntegerBinaryOp(
             value, classical,
-            [](const llvm::APInt& lhs, const llvm::APInt& rhs) {
-              return lhs.sdiv(rhs);
-            });
+            [](const auto& a, const auto& b) { return a.sdiv(b); });
       })
       .Case([&](arith::RemUIOp value) {
-        return applyDivision(
+        return applyIntegerBinaryOp(
             value, classical,
-            [](const llvm::APInt& lhs, const llvm::APInt& rhs) {
-              return lhs.urem(rhs);
-            });
+            [](const auto& a, const auto& b) { return a.urem(b); });
       })
       .Case([&](arith::RemSIOp value) {
-        return applyDivision(
+        return applyIntegerBinaryOp(
             value, classical,
-            [](const llvm::APInt& lhs, const llvm::APInt& rhs) {
-              return lhs.srem(rhs);
-            });
+            [](const auto& a, const auto& b) { return a.srem(b); });
       })
       .Case([&](arith::SelectOp select) -> LogicalResult {
         auto condition = lookupBool(select.getCondition(), classical, select);
@@ -1546,33 +1556,11 @@ static LogicalResult applyClassicalOp(Operation& op, WalkState& walk) {
             *condition ? select.getTrueValue() : select.getFalseValue();
         return bindValuePairs(selected, select.getResult(), walk, select);
       })
-      .Case<arith::ExtUIOp, arith::IndexCastUIOp, arith::TruncIOp>(
-          [&](auto cast) {
-            return applyIntegerCast(cast.getIn(), cast.getOut(), cast,
-                                    classical, false);
-          })
-      .Case<arith::ExtSIOp, arith::IndexCastOp>([&](auto cast) {
-        return applyIntegerCast(cast.getIn(), cast.getOut(), cast, classical,
-                                true);
+      .Case<arith::ExtUIOp, arith::IndexCastUIOp, arith::TruncIOp,
+            arith::ExtSIOp, arith::IndexCastOp, arith::SIToFPOp,
+            arith::UIToFPOp>([&](Operation* castOp) {
+        return applyIntegerCast(castOp, classical);
       })
-      .Case<arith::SIToFPOp, arith::UIToFPOp>(
-          [&](Operation* castOp) -> LogicalResult {
-            if (auto cast = dyn_cast<arith::UIToFPOp>(castOp);
-                cast && cast.getNonNeg()) {
-              return foldClassicalOp(*castOp, classical);
-            }
-            auto value =
-                lookupInteger(castOp->getOperand(0), classical, castOp);
-            if (failed(value)) {
-              return failure();
-            }
-            llvm::APFloat result(0.0);
-            result.convertFromAPInt(*value, isa<arith::SIToFPOp>(castOp),
-                                    llvm::APFloat::rmNearestTiesToEven);
-            classical.values[castOp->getResult(0)] =
-                FloatAttr::get(castOp->getResult(0).getType(), result);
-            return success();
-          })
       .Case<arith::FPToSIOp, arith::FPToUIOp>(
           [&](Operation* castOp) -> LogicalResult {
             auto value = lookupFloat(castOp->getOperand(0), classical, castOp);
@@ -1673,12 +1661,11 @@ static LogicalResult bindValuePairs(ValueRange sources, ValueRange dests,
         values.emplace_back(deferred->second);
         continue;
       }
-      auto value = walk.classical->lookup(src);
-      if (!value) {
-        return op->emitError()
-               << "classical SSA value is not mapped for QCO DD simulation";
+      auto attr = walk.classical->require(src, op);
+      if (failed(attr)) {
+        return failure();
       }
-      values.emplace_back(value);
+      values.emplace_back(*attr);
     }
   }
 
@@ -1841,8 +1828,7 @@ static LogicalResult applyOp(Operation& op, WalkState& walk, StateDD& state) {
         return applyTensorInsert(insert, *walk.classical);
       })
       .Case([&](tensor::ExtractOp extract) -> LogicalResult {
-        auto value =
-            lookupAttribute(extract.getTensor(), *walk.classical, extract);
+        auto value = walk.classical->require(extract.getTensor(), extract);
         if (failed(value)) {
           return failure();
         }
@@ -2838,7 +2824,7 @@ simulateOutputs(func::FuncOp func, std::mt19937_64& rng,
       results.push_back(DenseBoolArrayAttr::get(func.getContext(), bits));
       continue;
     }
-    auto value = lookupAttribute(output, classical, terminator);
+    auto value = classical.require(output, terminator);
     if (failed(value)) {
       return failure();
     }
