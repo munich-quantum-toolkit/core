@@ -932,6 +932,15 @@ struct Circuit {
       if (&op != &body.back() && failed(lower(op))) {
         return failure();
       }
+      // Flat owned circuits skip origin analysis. Keep only the live wires.
+      if (auto gate = dyn_cast<qco::WireOpInterface>(op);
+          gate && layout.origins.empty()) {
+        for (auto [input, output] :
+             llvm::zip_equal(gate.getInputQubits(), gate.getOutputQubits())) {
+          layout.positions[output] = layout.positions.at(input);
+          layout.positions.erase(input);
+        }
+      }
     }
     return success();
   }

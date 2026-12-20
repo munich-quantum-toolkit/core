@@ -1568,13 +1568,8 @@ FailureOr<VerificationResult> verify(func::FuncOp left, func::FuncOp right,
   DenseMap<Value, Value> rightOrigins;
   const auto linear = [exact](ModuleOp moduleOp,
                               DenseMap<Value, Value>& origins) {
-    if (!exact) {
-      return succeeded(verifyLinearity(moduleOp));
-    }
-    // Linearity skips the origin walk for flat allocation-only circuits.
-    return succeeded(verifyLinearity(moduleOp, origins)) &&
-           (!origins.empty() ||
-            succeeded(collectWireOrigins(moduleOp, origins)));
+    return succeeded(exact ? verifyLinearity(moduleOp, origins)
+                           : verifyLinearity(moduleOp));
   };
   if (!linear(lhs, leftOrigins) || (lhs != rhs && !linear(rhs, rightOrigins))) {
     return failure();

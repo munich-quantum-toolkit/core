@@ -683,6 +683,9 @@ TEST(CompilerVerification, ChecksSymbolicReadoutOnFixedInputs) {
   // A final phase preserves Pr(0) = cos²(a/2). X changes it to sin²(a/2).
   for (const auto& [tail, expected] : {
            std::pair{"p(a) q; " + copied, Verdict::Equivalent},
+           std::pair{std::string{"delay[32dt] q; c[0] = measure q; barrier q; "
+                                 "c[1] = measure q;"},
+                     Verdict::Equivalent},
            std::pair{"x q; " + copied, Verdict::NotEquivalent},
            std::pair{std::string{"c[0] = measure q;"}, Verdict::NotEquivalent},
        }) {
