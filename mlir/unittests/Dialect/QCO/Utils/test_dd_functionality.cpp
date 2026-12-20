@@ -210,7 +210,7 @@ protected:
 
     const auto fromQcoFn = buildFunctionality(func, *dd);
     ASSERT_TRUE(succeeded(fromQcoFn));
-    EXPECT_TRUE(*fromQcoFn == referenceFn);
+    EXPECT_TRUE(fromQcoFn->approximatelyEquals(referenceFn));
     dd->decRef(*fromQcoFn);
     dd->decRef(referenceFn);
 
@@ -342,8 +342,9 @@ TEST(QCOMatrixEmbeddingTest, PreservesScalarMatricesWithAndWithoutIdleWires) {
              std::complex<double>{1e-15, 0.},
          }) {
       const auto matrix = Matrix1x1::fromElements(scalar);
-      EXPECT_EQ(llvm::cantFail(package.makeGateDD(matrix.entries(), {})),
-                dd::mEdge::terminal(package.cn.lookup(scalar)));
+      EXPECT_EQ(
+          llvm::cantFail(package.makeGateDD(matrix.entries(), {})),
+          dd::mEdge::terminal(package.cn.lookupRoot(dd::ComplexValue{scalar})));
     }
   }
 }

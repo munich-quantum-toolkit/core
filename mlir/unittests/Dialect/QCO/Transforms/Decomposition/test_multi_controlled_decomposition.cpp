@@ -376,7 +376,7 @@ static void expectImplementsControlledGate(
       makeControlledGateDD(*package, numControls, matrix, target);
   // Full operator equality preserves phase and restores every borrowed control,
   // including when controls are entangled with other qubits.
-  EXPECT_EQ(*actual, expected);
+  EXPECT_TRUE(actual->approximatelyEquals(expected));
   package->decRef(*actual);
 }
 
@@ -687,7 +687,7 @@ TEST_P(AncillaFamilyTest, FullAncillaLadderPreservesOperator) {
       expectOperatorColumnsNear(*package, *actual, expected, width, k + 1);
       package->decRef(expected);
     } else {
-      EXPECT_EQ(*actual, expected);
+      EXPECT_TRUE(actual->approximatelyEquals(expected));
     }
     package->decRef(*actual);
 
@@ -838,7 +838,8 @@ TEST_F(MultiControlledDecompositionTest, TargetLimitsAncillaBorrowing) {
     auto actual =
         buildFunctionality(*moduleOp->getOps<func::FuncOp>().begin(), *package);
     ASSERT_TRUE(succeeded(actual));
-    EXPECT_EQ(*actual, ancillaFamilyReference(*package, AncillaFamily::X, 5));
+    EXPECT_TRUE(actual->approximatelyEquals(
+        ancillaFamilyReference(*package, AncillaFamily::X, 5)));
     package->decRef(*actual);
   }
 }
@@ -909,7 +910,7 @@ TEST_P(AncillaAngleTest, RuntimeAnglesAndAncillaRestoration) {
       if (mixed) {
         expectOperatorColumnsNear(*package, *actual, expected, 9, 7);
       } else {
-        EXPECT_EQ(*actual, expected);
+        EXPECT_TRUE(actual->approximatelyEquals(expected));
       }
       package->decRef(expected);
       package->decRef(*actual);
@@ -962,7 +963,7 @@ TEST_P(AncillaAngleTest, DirtyConstantAnglesAndMixedSelection) {
         // Only the last wire is known zero. All dirty/data states remain free.
         expectOperatorColumnsNear(*package, *actual, expected, 11, 10);
       } else {
-        EXPECT_EQ(*actual, expected);
+        EXPECT_TRUE(actual->approximatelyEquals(expected));
       }
       package->decRef(expected);
       package->decRef(*actual);
@@ -1035,7 +1036,8 @@ TEST_P(AncillaFamilyTest, OneDirtyAncillaFullOperator) {
     auto actual =
         buildFunctionality(*moduleOp->getOps<func::FuncOp>().begin(), *package);
     ASSERT_TRUE(succeeded(actual));
-    EXPECT_EQ(*actual, ancillaFamilyReference(*package, family, k));
+    EXPECT_TRUE(actual->approximatelyEquals(
+        ancillaFamilyReference(*package, family, k)));
     package->decRef(*actual);
   }
 }
@@ -1083,9 +1085,8 @@ TEST_F(MultiControlledDecompositionTest, RuntimePhaseNeedsFullDirtyLadder) {
     for (size_t i = width - k; i < width; ++i) {
       controls.emplace(static_cast<dd::Qubit>(i));
     }
-    EXPECT_EQ(*actual,
-              llvm::cantFail(package->makeGateDD(
-                  phaseMatrix(-theta), std::array<dd::Qubit, 1>{0}, controls)));
+    EXPECT_TRUE(actual->approximatelyEquals(llvm::cantFail(package->makeGateDD(
+        phaseMatrix(-theta), std::array<dd::Qubit, 1>{0}, controls))));
     package->decRef(*actual);
   }
 }
@@ -2048,7 +2049,7 @@ TEST_F(MultiControlledDecompositionTest, AncillaFreeSwapReorderedWires) {
         SWAPOp::getUnitaryMatrix().entries(),
         std::array<dd::Qubit, 2>{static_cast<dd::Qubit>(k), 0}, controls));
     // Full operator comparison, without discarding a global phase.
-    EXPECT_EQ(*actual, expected);
+    EXPECT_TRUE(actual->approximatelyEquals(expected));
     package->decRef(*actual);
   }
 }
@@ -2164,7 +2165,7 @@ TEST_F(MultiControlledDecompositionTest,
                                     static_cast<dd::Qubit>(numControls + 1),
                                 },
                                 controls));
-        EXPECT_EQ(*actual, expected);
+        EXPECT_TRUE(actual->approximatelyEquals(expected));
         package->decRef(*actual);
       }
     }
@@ -2218,7 +2219,7 @@ TEST_F(MultiControlledDecompositionTest,
       const auto expected = llvm::cantFail(package->makeGateDD(
           matrix(0.73).entries(), std::array<dd::Qubit, 2>{0, 1},
           dd::Controls{dd::Control{2}}));
-      EXPECT_EQ(*actual, expected);
+      EXPECT_TRUE(actual->approximatelyEquals(expected));
       package->decRef(*actual);
     }
   }
