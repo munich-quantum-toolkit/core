@@ -47,7 +47,7 @@ public:
     /// The number of variables
     std::size_t nVars = 0U;
 
-    /// Initial buckets per level (must be a power of two).
+    /// Buckets allocated on first use of a level (must be a power of two).
     std::size_t nBuckets = 64U;
 
     /// The initial garbage collection limit
@@ -96,10 +96,11 @@ public:
     const auto v = p->v;
     ++stats[v].lookups;
 
-    // search bucket in table corresponding to hashed value for the given node
-    // and return it if found.
-    if (auto* hashedNode = searchTable(*p, full);
-        !Node::isTerminal(hashedNode)) {
+    if (tables[v].empty()) {
+      tables[v].resize(cfg.nBuckets);
+      stats[v].numBuckets = cfg.nBuckets;
+    } else if (auto* hashedNode = searchTable(*p, full);
+               !Node::isTerminal(hashedNode)) {
       return hashedNode;
     }
 
