@@ -12,7 +12,7 @@
 
 #include "dd/DDDefinitions.hpp"
 #include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
-#include "mqt/Dialect/QCO/Utils/VerificationVerdict.h"
+#include "mqt/Dialect/QCO/Utils/VerificationTypes.h"
 
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Support/LogicalResult.h"
@@ -20,7 +20,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
-#include <stop_token>
 #include <utility>
 #include <vector>
 
@@ -68,16 +67,6 @@ enum class VerificationMethod : uint8_t {
 /// TerminalProbabilities compares the joint distribution of the selected
 /// classical outputs. It makes no claim about the remaining quantum state.
 enum class VerificationRelation : uint8_t { Coherent, TerminalProbabilities };
-
-/// Each block entry and non-terminator operation costs one step.
-///
-/// The entry function counts as one call. These limits do not bound memory.
-struct VerificationLimits {
-  size_t maxSteps = 1'000'000;
-  size_t maxCallDepth = 64;
-  size_t maxQubits = 256;
-  std::stop_token stop{};
-};
 
 /// Compare all quantum inputs with the listed program wires fixed to zero.
 ///

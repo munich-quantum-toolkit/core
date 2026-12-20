@@ -10,7 +10,7 @@
 
 #pragma once
 
-#include "mqt/Dialect/QCO/Utils/VerificationVerdict.h"
+#include "mqt/Dialect/QCO/Utils/VerificationTypes.h"
 #include "mqt/Dialect/ZX/IR/ZXOps.h"
 
 #include "mlir/IR/OwningOpRef.h"

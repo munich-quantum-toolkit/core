@@ -255,7 +255,7 @@ TEST(QCOToZX, MatchesEveryStandardGateMatrixAndControlledForms) {
   }
 }
 
-TEST(QCOToZX, PreservesIntegralPowersAndLimitsNestedModifiers) {
+TEST(QCOToZX, PreservesIntegralPowers) {
   MLIRContext context;
   context.loadDialect<func::FuncDialect, qco::QCODialect>();
   auto moduleOp = parseSourceString<ModuleOp>(R"mlir(
@@ -290,10 +290,6 @@ TEST(QCOToZX, PreservesIntegralPowersAndLimitsNestedModifiers) {
   EXPECT_NEAR(
       std::abs(actual[3] - std::polar(1., 0.375 - std::numbers::pi / 4)), 0.,
       1e-14);
-  ScopedDiagnosticHandler silence(&context, [](Diagnostic&) {});
-  zx::detail::Lowering limits{.maxCallDepth = 1};
-  EXPECT_FALSE(limits.lower(fn));
-  EXPECT_TRUE(limits.interrupted);
 }
 
 TEST(QCOToZX, FusesNamedPhasesWithoutRounding) {

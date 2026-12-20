@@ -1365,11 +1365,7 @@ verifyZX(func::FuncOp left, func::FuncOp right,
   if (a.inputs.size() != b.inputs.size()) {
     return VerificationResult{Verdict::Unsupported};
   }
-  zx::detail::Lowering visit{
-      .maxSteps = limits.maxSteps,
-      .maxCallDepth = limits.maxCallDepth,
-      .stop = limits.stop,
-  };
+  zx::detail::Lowering visit{.limits = limits};
   if (!options.zeroInputs.empty()) {
     visit.zeroInputs.resize(a.inputs.size());
     if (failed(markZeroInputs(left, options.zeroInputs, visit.zeroInputs))) {
