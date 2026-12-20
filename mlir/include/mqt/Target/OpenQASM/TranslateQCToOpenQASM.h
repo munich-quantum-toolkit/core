@@ -39,8 +39,9 @@ namespace qc {
 /// slices; without them, such copies keep a scratch array or fail on the
 /// storage limit. Emission borrows the module. An attached `mqt.target_env`
 /// selects native gate names, alias phase corrections, and payload limits.
-/// OpenQASM 3 can retain supported classical subroutines and borrowed array
-/// parameters alongside gate definitions. Diagnostics report failures.
+/// OpenQASM 3 can retain gates, classical subroutines with borrowed arrays,
+/// and quantum subroutines with borrowed registers. Diagnostics report
+/// failures.
 ///
 /// For binary sampling, pass extraBits to allow implicit outputs on
 /// register-only hardware. It receives the number of temporary bits

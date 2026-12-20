@@ -52,6 +52,7 @@
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/MemRef/IR/ValueBoundsOpInterfaceImpl.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
+#include "mlir/Dialect/SCF/IR/ValueBoundsOpInterfaceImpl.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "mlir/Dialect/UB/IR/UBOps.h"
 #include "mlir/Dialect/Utils/StaticValueUtils.h"
@@ -272,6 +273,15 @@ constexpr size_t MAX_CLASSICAL_BITS = 1U << 20U;
   return type.isF64() ? "float[64]" : "";
 }
 
+// Some dialects promise bounds models without registering them. Querying
+// their interfaces would abort. Treat these values as opaque instead.
+[[nodiscard]] static bool hasBoundsModel(Value value) {
+  auto* owner = isa<BlockArgument>(value)
+                    ? value.getParentBlock()->getParentOp()
+                    : value.getDefiningOp();
+  return owner->getName().hasInterface<ValueBoundsOpInterface>();
+}
+
 namespace {
 
 struct ArrayAssignments {
@@ -339,13 +349,7 @@ struct ArrayAssignments {
                      {Variable(offset), Variable(size), Variable(limit)}),
             [&](Value value, std::optional<int64_t>,
                 ValueBoundsConstraintSet&) {
-              // A dialect may promise bounds models that no one registered,
-              // and querying those aborts; keep such values opaque.
-              auto* owner = isa<BlockArgument>(value)
-                                ? value.getParentBlock()->getParentOp()
-                                : value.getDefiningOp();
-              return value == dyn_cast<Value>(offset) ||
-                     !owner->getName().hasInterface<ValueBoundsOpInterface>();
+              return value == dyn_cast<Value>(offset) || !hasBoundsModel(value);
             });
         return succeeded(difference) && *difference == 0;
       };
@@ -481,9 +485,25 @@ struct ArrayAssignments {
   }
 };
 
+/// Test equality over integer loop iterations. Two distinct indices can
+/// change order during a loop, as with i and 3 - i.
+struct QubitIndexBounds final : ValueBoundsConstraintSet {
+  explicit QubitIndexBounds(MLIRContext* context)
+      : ValueBoundsConstraintSet(
+            context,
+            [](Value value, std::optional<int64_t>, ValueBoundsConstraintSet&) {
+              return !hasBoundsModel(value);
+            }) {}
+
+  [[nodiscard]] bool areDistinct(Value lhs, Value rhs) {
+    populateConstraints(lhs, std::nullopt);
+    bound(lhs) == getExpr(rhs);
+    processWorklist();
+    return cstr.isIntegerEmpty();
+  }
+};
+
 /// Shared by the preparation pass and direct emission on the prepared IR.
-/// A definition is retained only if its callees can be emitted in the same
-/// form.
 struct ExportFunctions {
   enum class Kind : uint8_t { Gate, Subroutine };
   llvm::MapVector<func::FuncOp, Kind> definitions;
@@ -576,6 +596,91 @@ struct ExportFunctions {
                 .wasInterrupted();
   }
 
+  [[nodiscard]] static bool isQubitRegister(Type type) {
+    auto reg = dyn_cast<BaseMemRefType>(type);
+    return reg && isa<QubitType>(reg.getElementType());
+  }
+
+  [[nodiscard]] static bool isQuantumArgument(Type type) {
+    return isa<QubitType>(type) || isQubitRegister(type);
+  }
+
+  /// Quantum subroutines borrow whole registers. Check before inlining can
+  /// hide an invalid call, including calls supplied directly as QC.
+  [[nodiscard]] static LogicalResult checkQuantumCall(func::CallOp call) {
+    if (failed(verifyDistinctQubitOperands(call, call.getOperands()))) {
+      return failure();
+    }
+    llvm::SmallDenseSet<Value> registers;
+    for (auto operand : call.getOperands()) {
+      if (!isQubitRegister(operand.getType())) {
+        continue;
+      }
+      auto type = dyn_cast<MemRefType>(operand.getType());
+      if (!type || type.getRank() != 1 || type.getDimSize(0) <= 0 ||
+          !type.getLayout().isIdentity() || type.getMemorySpace() ||
+          !(isa<BlockArgument>(operand) ||
+            operand.getDefiningOp<memref::AllocOp>())) {
+        return fail(call,
+                    "expected a whole fixed-size qubit register argument");
+      }
+      if (!registers.insert(operand).second) {
+        return fail(call, "duplicate qubit register argument");
+      }
+    }
+    llvm::SmallDenseSet<std::pair<Value, int64_t>> constants;
+    SmallVector<memref::LoadOp> dynamicLoads;
+    for (auto operand : call.getOperands()) {
+      auto load = operand.getDefiningOp<memref::LoadOp>();
+      if (!load || !isa<QubitType>(operand.getType())) {
+        continue;
+      }
+      if (registers.contains(load.getMemRef()) ||
+          load.getIndices().size() != 1 ||
+          load.getMemRef().getDefiningOp<ViewLikeOpInterface>()) {
+        return fail(call, "quantum arguments must be provably disjoint");
+      }
+      if (auto constant = getConstantIntValue(load.getIndices().front())) {
+        if (!constants.insert({load.getMemRef(), *constant}).second) {
+          return fail(call, "duplicate qubit argument");
+        }
+      } else {
+        dynamicLoads.push_back(load);
+      }
+    }
+    for (auto dynamic : dynamicLoads) {
+      auto index = dynamic.getIndices().front();
+      for (auto operand : call.getOperands()) {
+        auto load = operand.getDefiningOp<memref::LoadOp>();
+        if (!load || load == dynamic ||
+            load.getMemRef() != dynamic.getMemRef()) {
+          continue;
+        }
+        auto other = load.getIndices().front();
+        if (!QubitIndexBounds(call.getContext()).areDistinct(index, other)) {
+          return fail(call, "quantum arguments must be provably disjoint");
+        }
+      }
+    }
+    return success();
+  }
+
+  [[nodiscard]] static bool isQuantumSubroutine(func::FuncOp helper) {
+    if (!helper.isPrivate() || helper.getNumResults() != 0 ||
+        !llvm::any_of(helper.getArgumentTypes(), isQubitRegister) ||
+        !llvm::all_of(helper.getArgumentTypes(), isQuantumArgument)) {
+      return false;
+    }
+    return !helper
+                .walk([](Operation* op) {
+                  return isa<qc::AllocOp, qc::StaticOp, memref::AllocOp,
+                             memref::AllocaOp>(op)
+                             ? WalkResult::interrupt()
+                             : WalkResult::advance();
+                })
+                .wasInterrupted();
+  }
+
   [[nodiscard]] static bool hasSubroutineSignature(func::FuncOp function) {
     return function.getNumResults() <= 1 &&
            llvm::all_of(function.getArgumentTypes(),
@@ -627,6 +732,16 @@ struct ExportFunctions {
       if (component.hasCycle()) {
         return fail(current, "recursive function calls are not supported");
       }
+      const auto checkCall = [](func::CallOp call) {
+        if (llvm::any_of(call.getOperandTypes(), isQuantumArgument) &&
+            failed(checkQuantumCall(call))) {
+          return WalkResult::interrupt();
+        }
+        return WalkResult::advance();
+      };
+      if (!version2 && current->walk(checkCall).wasInterrupted()) {
+        return failure();
+      }
       if (current == entry) {
         continue;
       }
@@ -647,6 +762,8 @@ struct ExportFunctions {
       if (hasGateSignature(helper) && allCalleesAre(Kind::Gate) &&
           hasGateBody(helper)) {
         definitions.insert({helper, Kind::Gate});
+      } else if (isQuantumSubroutine(helper)) {
+        definitions.insert({helper, Kind::Subroutine});
       } else if (hasSubroutineSignature(helper) &&
                  allCalleesAre(Kind::Subroutine) && hasClassicalBody(helper)) {
         for (Value argument : helper.getArguments()) {
@@ -673,7 +790,8 @@ struct ExportFunctions {
     SmallVector<std::pair<Value, bool>> arrays;
     for (auto [argument, parameter] :
          llvm::zip_equal(call.getOperands(), callee.getArguments())) {
-      if (!isa<MemRefType>(argument.getType())) {
+      if (!isa<MemRefType>(argument.getType()) ||
+          isQubitRegister(argument.getType())) {
         continue;
       }
       while (auto castOp = argument.getDefiningOp<memref::CastOp>()) {
@@ -1803,7 +1921,22 @@ private:
     for (Value argument : helper.getArguments()) {
       auto name = uniqueName("arg", nextScalar);
       definitionOutput << separator;
+      if (isa<QubitType>(argument.getType())) {
+        definitionOutput << "qubit " << name;
+        valueNames[argument] = std::move(name);
+        continue;
+      }
       if (auto array = dyn_cast<MemRefType>(argument.getType())) {
+        if (isa<QubitType>(array.getElementType())) {
+          const auto width = array.getDimSize(0);
+          definitionOutput << "qubit[" << width << "] " << name;
+          resources.try_emplace(argument, Resource{
+                                              .kind = ResourceKind::Qubit,
+                                              .name = std::move(name),
+                                              .width = width,
+                                          });
+          continue;
+        }
         definitionOutput << (functions_.readonlyArguments.contains(argument)
                                  ? "readonly "
                                  : "mutable ")
@@ -2166,7 +2299,17 @@ private:
       if (auto callee = resolveSubroutineCallee(call)) {
         SmallVector<std::string> arguments;
         for (Value argument : call.getOperands()) {
-          auto expression = isa<MemRefType>(argument.getType())
+          if (ExportFunctions::isQubitRegister(argument.getType())) {
+            auto resource = resources.find(argument);
+            if (resource == resources.end()) {
+              return fail(call, "expected a named qubit register argument");
+            }
+            arguments.push_back(resource->second.name);
+            continue;
+          }
+          auto expression = isa<QubitType>(argument.getType())
+                                ? emitQubit(argument)
+                            : isa<MemRefType>(argument.getType())
                                 ? emitArraySelection(argument)
                                 : emitSubroutineValue(argument);
           if (failed(expression)) {
@@ -4394,6 +4537,7 @@ struct PrepareOpenQASMExport final
     PrepareOpenQASMExportBase::getDependentDialects(registry);
     arith::registerValueBoundsOpInterfaceExternalModels(registry);
     memref::registerValueBoundsOpInterfaceExternalModels(registry);
+    scf::registerValueBoundsOpInterfaceExternalModels(registry);
     func::registerInlinerExtension(registry);
     LLVM::registerInlinerInterface(registry);
     // Promotion runs nested after inlining.

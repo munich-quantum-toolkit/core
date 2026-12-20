@@ -62,7 +62,6 @@ TEST(OpenQASMFrontendTest, RejectsInvalidScalarSubroutines) {
            "def f() { array[int, 1] x; }",
            "def f() { qubit q; }",
            "def f() { delay[1ns] $0; }",
-           "def f(qubit q) {}",
            "def f(angle x) {}",
            "def f() -> angle { return pi; }",
            "def f(float[32] x) {}",
@@ -85,6 +84,58 @@ TEST(OpenQASMFrontendTest, RejectsInvalidScalarSubroutines) {
         std::string("OPENQASM 3.1; ") + source);
     EXPECT_FALSE(analyzed);
     EXPECT_FALSE(analyzed.diagnostics.empty());
+  }
+}
+
+TEST(OpenQASMFrontendTest, RejectsInvalidQuantumSubroutines) {
+  using Case = std::pair<StringRef, StringRef>;
+  for (const auto& [source, diagnostic] : {
+           Case{"def f(qubit[] a) {}", "fixed positive width"},
+           Case{"def f(qubit[0] a) {}", "greater than zero"},
+           Case{"int n = 2; def f(qubit[n] a) {}", "constant integer"},
+           Case{"def f(qubit q) -> bit { return measure q; }", "return void"},
+           Case{"def f(qubit q, int i) {}", "only qubit parameters"},
+           Case{"def f(qubit q) { qubit local; }", "global scope"},
+           Case{"def f(qubit q) { f(q); }", "recursive"},
+           Case{"def f(qubit[2] q) { for int i in [0:1] { break; f(q); } }",
+                "recursive"},
+           Case{"def f(qubit q) { while (true) { continue; if (true) { g(q); } "
+                "} }",
+                "precede calls"},
+           Case{"def f(qubit q) {} qubit q; inv @ f(q);", "gate modifiers"},
+           Case{"def f(qubit[2] q) {} f(missing);", "unknown qubit register"},
+           Case{"def f(qubit q) { g(q); } def g(qubit q) {}", "precede calls"},
+           Case{"def f(qubit q) { reset $0; }", "physical qubits"},
+           Case{"qubit a; def f(qubit q) { reset a; }", "unknown qubit"},
+           Case{"def f(qubit[1] a) {} qubit b; f(b);", "whole qubit register"},
+           Case{"def f(qubit q) {} qubit[1] b; f(b);", "scalar qubit"},
+           Case{"def f(qubit[2] a) {} qubit[3] b; f(b);", "wrong width"},
+           Case{"def f(qubit[2] a) {} qubit[3] b; f(b[0:1]);",
+                "whole qubit register"},
+           Case{"def f(qubit[2] a) {} qubit b; qubit c; f(b ++ c);",
+                "whole qubit register"},
+           Case{"def f(qubit[2] a, qubit[2] b) {} qubit[2] q; f(q,q);",
+                "duplicate"},
+           Case{"def f(qubit a, qubit[2] b) {} qubit[2] q; f(q[1],q);",
+                "disjoint"},
+           Case{"def f(qubit a, qubit b) {} qubit[2] q; f(q[0],q[0]);",
+                "disjoint"},
+           Case{"def f(qubit[2] a, qubit b) {} qubit[2] q; let r = q[0]; "
+                "f(q,r);",
+                "disjoint"},
+           Case{"def f(qubit a, qubit b) {} qubit[3] q; "
+                "for int i in [0:2] { f(q[i], q[2-i]); }",
+                "disjoint"},
+           Case{"def f(qubit a, qubit b) {} f($1,$1);", "disjoint"},
+       }) {
+    SCOPED_TRACE(source.str());
+    auto result =
+        openqasm::frontend::analyzeOpenQASM("OPENQASM 3.0; " + source.str());
+    EXPECT_FALSE(result);
+    ASSERT_FALSE(result.diagnostics.empty());
+    EXPECT_NE(result.diagnostics.front().message.find(diagnostic.str()),
+              std::string::npos)
+        << result.diagnostics.front().message;
   }
 }
 

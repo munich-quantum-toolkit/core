@@ -83,6 +83,9 @@ void registerMQTCompilerPasses();
 /// Populate the default QCO optimization pipeline.
 void populateDefaultQCOOptimizationPipeline(mlir::OpPassManager& pm);
 
+/// Preserve register helpers through QCO optimization for OpenQASM 3.
+void addOpenQASM3Inliner(mlir::OpPassManager& pm);
+
 /// Inline before QCO optimization and after conversion to QC for adaptive QIR.
 void addAdaptiveQIRInliner(mlir::OpPassManager& pm);
 

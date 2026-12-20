@@ -479,6 +479,70 @@ TEST(OpenQASM3EmissionTest, RenamesSubroutinesThatCollideWithBuiltins) {
   EXPECT_TRUE(restored->lookupSymbol<func::FuncOp>("ordinary"));
 }
 
+TEST(OpenQASM3EmissionTest, BorrowsDisjointIndexedQubitsInALoop) {
+  expectSubroutineRoundTrip(R"qasm(
+    include "stdgates.inc";
+    def step(qubit[1] flag, qubit a, qubit b) {
+      cx a, b;
+      cx b, flag[0];
+    }
+    def advance(qubit[4] chain, qubit[1] flag) {
+      for int i in [0:3] { step(flag, chain[i], chain[3-i]); }
+      barrier;
+    }
+    qubit[4] chain;
+    qubit[1] flag;
+    x chain[0];
+    advance(chain, flag);
+    bit result = measure chain[3];
+  )qasm",
+                            /*expectNoArrayCopies=*/true);
+}
+
+TEST(OpenQASM3EmissionTest, BorrowsQubitsAcrossMeasurementAndReset) {
+  expectSubroutineRoundTrip(R"qasm(
+    include "stdgates.inc";
+    qubit[2] storage;
+    def apply_if_set(qubit[2] data, qubit flag) {
+      bit enabled = measure flag;
+      if (enabled) {
+        x data[1];
+        reset flag;
+      }
+      barrier;
+    }
+    qubit[2] controls;
+    let flag = controls[1];
+    x flag;
+    apply_if_set(storage, flag);
+    apply_if_set(storage, flag);
+    bit result = measure storage[1];
+  )qasm",
+                            /*expectNoArrayCopies=*/true);
+}
+
+TEST(OpenQASM3EmissionTest, RejectsOverlappingRegisterCallsBeforeInlining) {
+  MLIRContext context;
+  auto moduleOp = qc::translateOpenQASMToQC(R"qasm(OPENQASM 3;
+    def helper(qubit[2] data, qubit flag) { reset flag; }
+    qubit[2] data;
+    qubit[2] controls;
+    helper(data, controls[0]);
+  )qasm",
+                                            &context);
+  ASSERT_TRUE(moduleOp);
+  // A rewrite must not make a register and one of its elements alias at a call.
+  auto calls = mlir::mqt::getEntryPoint(*moduleOp).getOps<func::CallOp>();
+  ASSERT_TRUE(llvm::hasSingleElement(calls));
+  auto call = *calls.begin();
+  auto flag = call.getOperand(1).getDefiningOp<memref::LoadOp>();
+  ASSERT_TRUE(flag);
+  call.setOperand(0, flag.getMemRef());
+  PassManager manager(&context);
+  manager.addPass(qc::createPrepareOpenQASMExport());
+  EXPECT_TRUE(failed(manager.run(*moduleOp)));
+}
+
 TEST(OpenQASM3EmissionTest, PreservesScalarHelpersOnlyInVersionThree) {
   constexpr llvm::StringLiteral source = R"mlir(module {
     func.func private @identity(%value: f64) -> f64 { return %value : f64 }

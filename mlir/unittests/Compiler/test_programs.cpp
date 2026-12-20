@@ -48,6 +48,7 @@
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/BuiltinOps.h"
+#include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/Diagnostics.h"
 #include "mlir/IR/DialectRegistry.h"
 #include "mlir/IR/MLIRContext.h"
@@ -1314,6 +1315,47 @@ TEST_F(CompilerPipelineTest, QCOProgramQubitReuseAPIs) {
       mlir::succeeded(compositeQCO->runPassPipeline("mqt-qubit-reuse")));
   EXPECT_EQ(countAllocations(*compositeQCO), 1U);
   EXPECT_NE(compositeQCO->str().find("qco.reset"), std::string::npos);
+}
+
+TEST_F(CompilerPipelineTest, RoundTripsQuantumSubroutinesInOpenQASM3) {
+  auto original = value(QCProgram::fromOpenQASMString(R"qasm(OPENQASM 3.0;
+    include "stdgates.inc";
+    gate mark w { x w; }
+    def clear(qubit q) { reset q; }
+    def prepare(qubit[2] left) { clear(left[1]); mark left[1]; }
+    def combine(qubit[2] left, qubit control, qubit[3] right) {
+      prepare(left);
+      cx left[1], control;
+      cx control, right[2];
+    }
+    qubit[2] a;
+    qubit[3] b;
+    qubit[2] aux;
+    combine(a, aux[0], b);
+    bit result = measure b[2];
+  )qasm"));
+  auto direct = value(original.copy().intoOpenQASM3());
+  EXPECT_NE(direct.source().find("gate mark "), std::string::npos);
+  auto compiled =
+      value(runDefaultPipeline(std::move(original), ProgramFormat::OpenQASM3));
+  for (const auto* output : {&direct, &std::get<OpenQASMProgram>(compiled)}) {
+    SCOPED_TRACE(output->source());
+    auto restored = value(QCProgram::fromOpenQASMString(output->source()));
+    auto helper = restored.module().lookupSymbol<func::FuncOp>("combine");
+    ASSERT_TRUE(helper && helper.isPrivate());
+    ASSERT_EQ(helper.getNumArguments(), 3U);
+    auto qubit = qc::QubitType::get(helper.getContext());
+    EXPECT_EQ(helper.getArgumentTypes()[0], MemRefType::get({2}, qubit));
+    EXPECT_EQ(helper.getArgumentTypes()[1], qubit);
+    EXPECT_EQ(helper.getArgumentTypes()[2], MemRefType::get({3}, qubit));
+    auto calls = helper.getOps<func::CallOp>();
+    ASSERT_TRUE(llvm::hasSingleElement(calls));
+    EXPECT_EQ((*calls.begin()).getCallee(), "prepare");
+    auto qcoProgram = value(std::move(restored).intoQCO());
+    auto samples = value(
+        qco::sample(mlir::mqt::getEntryPoint(qcoProgram.module()), 4, 42));
+    EXPECT_EQ(samples.at("1"), 4U);
+  }
 }
 
 TEST_F(CompilerPipelineTest, ReusesWholeRegistersInOpenQASM) {

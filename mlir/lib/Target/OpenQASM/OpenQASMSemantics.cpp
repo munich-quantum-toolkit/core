@@ -1573,6 +1573,7 @@ private:
     case Expr::Kind::Greater:
     case Expr::Kind::GreaterEqual:
       return foldCondition(expression);
+    case Expr::Kind::HardwareQubit:
     case Expr::Kind::Index:
     case Expr::Kind::Call:
     case Expr::Kind::Slice:
@@ -2439,6 +2440,9 @@ private:
       return assignmentLhs_->second;
     }
     const auto& expression = syntax.expressions[syntaxId];
+    if (expression.kind == Expr::Kind::HardwareQubit) {
+      return fail(expression.location, "expected a classical expression");
+    }
     if (expression.kind == Expr::Kind::Range) {
       return fail(expression.location,
                   "array range is not a scalar expression");
@@ -4672,6 +4676,7 @@ private:
         .isScalar = isScalar,
         .location = getSourceLocation(location),
         .zeroInitialize = zeroInitialize,
+        .isQubitParameter = isQubit && !activeSubroutine_.empty(),
     });
     registerStateSlots_.push_back(init.bits.size());
     init.bits.push_back(std::make_shared<BitInitialization>(
@@ -4812,6 +4817,17 @@ private:
     });
     definition.parameters.reserve(declaration.parameters.size());
     for (const auto& parameter : declaration.parameters) {
+      if (parameter.type.qubit) {
+        MQT_OQ3_TRY_ASSIGN(width, constantWidth(parameter.type.width, location,
+                                                "qubit parameter width"));
+        MQT_OQ3_TRY_ASSIGN(id, bindRegister(location, parameter.identifier,
+                                            width, !parameter.type.width,
+                                            /*isQubit=*/true,
+                                            /*initialized=*/true));
+        definition.parameters.push_back(
+            {.type = {.qubit = true}, .symbol = id});
+        continue;
+      }
       MQT_OQ3_TRY_ASSIGN(type, analyzeSubroutineType(parameter.type, location));
       uint32_t symbol = 0;
       if (type.array) {
@@ -4860,6 +4876,15 @@ private:
           value,
           analyzeSubroutineValue(*finalReturn->value, definition.result->type));
       definition.result->value = value;
+    }
+    // A break or continue can hide a call even in a nested block.
+    for (const auto& expression :
+         ArrayRef(syntax.expressions)
+             .slice(declaration.firstExpression, declaration.expressionCount)) {
+      if (expression.kind == Expr::Kind::Call &&
+          failed(resolveSubroutine(expression))) {
+        return failure();
+      }
     }
     subroutines_.try_emplace(declaration.identifier,
                              static_cast<uint32_t>(program.subroutines.size()));
@@ -5016,12 +5041,75 @@ private:
     return false;
   }
 
-  [[nodiscard]] FailureOr<SubroutineCallId>
-  analyzeSubroutineCall(const SyntaxExpression& expression) {
-    if (lookup(expression.identifier) != nullptr) {
-      return fail(expression.location, "identifier '" + expression.identifier +
-                                           "' is not a subroutine");
+  /// Check register identity without expanding registers into qubits.
+  [[nodiscard]] LogicalResult
+  analyzeQuantumArguments(const SyntaxExpression& expression,
+                          const SubroutineDefinition& definition,
+                          SubroutineCall& call) {
+    llvm::SmallDenseSet<RegisterId> registers;
+    SmallVector<QubitReference> scalars;
+    for (const auto [argument, parameter] :
+         llvm::zip_equal(expression.operands, definition.parameters)) {
+      const auto& actual = syntax.expressions[argument];
+      const auto& expected = program.registers[parameter.symbol];
+      const auto* symbol = lookup(actual.identifier);
+      const bool namedRegister =
+          symbol != nullptr && symbol->kind == SymbolKind::Register &&
+          program.registers[symbol->id].kind == RegisterKind::Qubit &&
+          !program.registers[symbol->id].isScalar;
+      if (!expected.isScalar) {
+        if (actual.kind == Expr::Kind::Identifier && symbol == nullptr) {
+          return fail(actual.location,
+                      "unknown qubit register '" + actual.identifier + "'");
+        }
+        if (actual.kind != Expr::Kind::Identifier || !namedRegister) {
+          return fail(actual.location,
+                      "expected a whole qubit register argument");
+        }
+        if (program.registers[symbol->id].width != expected.width) {
+          return fail(actual.location,
+                      "qubit register argument has the wrong width");
+        }
+        if (!registers.insert(symbol->id).second) {
+          return fail(actual.location, "duplicate qubit register argument");
+        }
+        call.arguments.emplace_back(QubitReference{.symbol = symbol->id});
+        continue;
+      }
+      Operand operand{
+          .location = actual.location,
+          .identifier = actual.identifier,
+      };
+      if (actual.kind == Expr::Kind::HardwareQubit) {
+        operand.hardwareQubit = actual.integer;
+      } else if (actual.kind == Expr::Kind::Index && actual.operands.empty()) {
+        operand.index = actual.lhs;
+      } else if (actual.kind != Expr::Kind::Identifier || namedRegister) {
+        return fail(actual.location, "expected a scalar qubit argument");
+      }
+      const auto first = scalars.size();
+      if (failed(resolveQubitOperand(operand, scalars))) {
+        return failure();
+      }
+      if (scalars.size() != first + 1) {
+        return fail(actual.location, "expected a scalar qubit argument");
+      }
+      call.arguments.emplace_back(scalars.back());
     }
+    size_t comparisons = 0;
+    if (!gateOperandsAreDistinct(scalars, comparisons) ||
+        llvm::any_of(scalars, [&](const QubitReference& qubit) {
+          return qubit.kind == QubitReferenceKind::Register &&
+                 registers.contains(qubit.symbol);
+        })) {
+      return fail(expression.location,
+                  "quantum arguments must be provably disjoint");
+    }
+    return success();
+  }
+
+  [[nodiscard]] FailureOr<uint32_t>
+  resolveSubroutine(const SyntaxExpression& expression) {
     if (expression.identifier == activeSubroutine_) {
       return fail(expression.location,
                   "recursive subroutine calls are not supported");
@@ -5032,38 +5120,55 @@ private:
                                            expression.identifier +
                                            "'; definitions must precede calls");
     }
-    const auto& definition = program.subroutines[found->second];
+    return found->second;
+  }
+
+  [[nodiscard]] FailureOr<SubroutineCallId>
+  analyzeSubroutineCall(const SyntaxExpression& expression) {
+    if (lookup(expression.identifier) != nullptr) {
+      return fail(expression.location, "identifier '" + expression.identifier +
+                                           "' is not a subroutine");
+    }
+    MQT_OQ3_TRY_ASSIGN(callee, resolveSubroutine(expression));
+    const auto& definition = program.subroutines[callee];
     if (expression.operands.size() != definition.parameters.size()) {
       return fail(expression.location,
                   "subroutine argument count does not match its definition");
     }
     SubroutineCall call{
-        .callee = found->second,
+        .callee = callee,
         .location = getSourceLocation(expression.location),
     };
     call.arguments.reserve(expression.operands.size());
-    for (const auto [argument, parameter] :
-         llvm::zip_equal(expression.operands, definition.parameters)) {
-      if (!parameter.type.array) {
-        MQT_OQ3_TRY_ASSIGN(value,
-                           analyzeSubroutineValue(argument, parameter.type));
-        call.arguments.emplace_back(value);
-        continue;
+    if (!definition.parameters.empty() &&
+        definition.parameters.front().type.qubit) {
+      if (failed(analyzeQuantumArguments(expression, definition, call))) {
+        return failure();
       }
-      MQT_OQ3_TRY_ASSIGN(source,
-                         analyzeArrayArgument(argument, parameter.type));
-      for (const auto [index, previous] : llvm::enumerate(call.arguments)) {
-        if (const auto* other = std::get_if<ArrayCopySource>(&previous);
-            other != nullptr &&
-            (!parameter.type.array->readonly ||
-             !definition.parameters[index].type.array->readonly) &&
-            !arrayArgumentsDisjoint(source, *other)) {
-          return fail(expression.location,
-                      "mutable array arguments must be provably disjoint "
-                      "from other array arguments");
+    } else {
+      for (const auto [argument, parameter] :
+           llvm::zip_equal(expression.operands, definition.parameters)) {
+        if (!parameter.type.array) {
+          MQT_OQ3_TRY_ASSIGN(value,
+                             analyzeSubroutineValue(argument, parameter.type));
+          call.arguments.emplace_back(value);
+          continue;
         }
+        MQT_OQ3_TRY_ASSIGN(source,
+                           analyzeArrayArgument(argument, parameter.type));
+        for (const auto [index, previous] : llvm::enumerate(call.arguments)) {
+          if (const auto* other = std::get_if<ArrayCopySource>(&previous);
+              other != nullptr &&
+              (!parameter.type.array->readonly ||
+               !definition.parameters[index].type.array->readonly) &&
+              !arrayArgumentsDisjoint(source, *other)) {
+            return fail(expression.location,
+                        "mutable array arguments must be provably disjoint "
+                        "from other array arguments");
+          }
+        }
+        call.arguments.emplace_back(std::move(source));
       }
-      call.arguments.emplace_back(std::move(source));
     }
     const auto id = static_cast<SubroutineCallId>(program.calls.size());
     program.calls.push_back(std::move(call));
@@ -5214,9 +5319,13 @@ private:
   analyzeBarrier(SMLoc location, const SyntaxBarrier& barrier) {
     std::vector<QubitReference> qubits;
     if (barrier.operands.empty()) {
+      const bool inSubroutine = !activeSubroutine_.empty();
       for (const auto [registerId, declaration] :
            llvm::enumerate(program.registers)) {
-        if (declaration.kind != RegisterKind::Qubit) {
+        if (declaration.kind != RegisterKind::Qubit ||
+            declaration.isQubitParameter != inSubroutine ||
+            registerStateSlots_[registerId] ==
+                std::numeric_limits<size_t>::max()) {
           continue;
         }
         if (failed(checkRegisterExpansion(qubits.size() + declaration.width,
@@ -5232,16 +5341,18 @@ private:
           });
         }
       }
-      if (failed(checkRegisterExpansion(qubits.size() + hardwareQubits.size(),
-                                        location))) {
-        return failure();
-      }
-      for (const auto index : hardwareQubits) {
-        qubits.push_back({
-            .kind = QubitReferenceKind::Hardware,
-            .index = index,
-            .provenIndex = std::nullopt,
-        });
+      if (!inSubroutine) {
+        if (failed(checkRegisterExpansion(qubits.size() + hardwareQubits.size(),
+                                          location))) {
+          return failure();
+        }
+        for (const auto index : hardwareQubits) {
+          qubits.push_back({
+              .kind = QubitReferenceKind::Hardware,
+              .index = index,
+              .provenIndex = std::nullopt,
+          });
+        }
       }
     }
     for (const auto& operand : barrier.operands) {
@@ -6038,6 +6149,12 @@ private:
   analyzeGateApplication(const SyntaxGateCall& call,
                          std::vector<StatementId>& destination) {
     auto callee = call.identifier;
+    if (subroutines_.contains(callee)) {
+      return fail(call.location,
+                  call.modifiers.empty()
+                      ? "subroutine arguments must be enclosed in parentheses"
+                      : "gate modifiers cannot be applied to subroutines");
+    }
     const GateCatalogEntry* standard = lookupGate(callee);
     auto custom = customGates.find(callee);
     uint64_t compatibilityControls = 0;
@@ -6318,6 +6435,10 @@ private:
   resolveQubitOperand(const Operand& operand,
                       SmallVectorImpl<QubitReference>& selection) {
     if (operand.hardwareQubit) {
+      if (!activeSubroutine_.empty()) {
+        return fail(operand.location,
+                    "pass physical qubits as subroutine arguments");
+      }
       if (!activeGate_.empty()) {
         return fail(operand.location,
                     "hardware qubits are not allowed in gate definitions");

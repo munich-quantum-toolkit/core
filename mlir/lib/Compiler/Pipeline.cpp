@@ -451,9 +451,10 @@ populateOptimizations(OpPassManager& pm, ProgramFormat output,
                       std::optional<std::string_view> custom) {
   if (output == ProgramFormat::QIRAdaptive) {
     addAdaptiveQIRInliner(pm);
+  } else if (output == ProgramFormat::OpenQASM3) {
+    addOpenQASM3Inliner(pm);
   } else if (output == ProgramFormat::QIRBase ||
-             output == ProgramFormat::OpenQASM2 ||
-             output == ProgramFormat::OpenQASM3) {
+             output == ProgramFormat::OpenQASM2) {
     pm.addPass(createInlinerPass({}, [](OpPassManager&) {}));
   }
   // Optimizations need promoted classical values, not compact storage.

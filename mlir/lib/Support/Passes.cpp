@@ -20,6 +20,7 @@
 #include "mqt/Dialect/MQT/Transforms/Passes.h"
 #include "mqt/Dialect/QC/IR/QCDialect.h"
 #include "mqt/Dialect/QC/Transforms/Passes.h"
+#include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/QCOUtils.h"
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
 #include "mqt/Dialect/QCO/Utils/LinearityUtils.h"
@@ -104,6 +105,44 @@ runWithPassManager(ModuleOp mod,
 }
 
 namespace {
+/// Keep register boundaries until the OpenQASM 3 exporter can check the body.
+struct InlinerForOpenQASM3 final
+    : PassWrapper<InlinerForOpenQASM3, OperationPass<ModuleOp>> {
+  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(InlinerForOpenQASM3)
+  [[nodiscard]] StringRef getArgument() const override {
+    return "inline-openqasm3-calls";
+  }
+
+protected:
+  void runOnOperation() override {
+    const auto needsInlining = [](func::FuncOp f) {
+      if (!f.isPrivate()) {
+        return false;
+      }
+      // A void quantum subroutine returns exactly its borrowed wires in QCO.
+      if (f.getArgumentTypes() != f.getResultTypes()) {
+        return true;
+      }
+      bool hasRegister = false;
+      for (Type type : f.getArgumentTypes()) {
+        if (isa<qco::QubitType>(type)) {
+          continue;
+        }
+        if (!qco::isQubitTensor(type, 1) ||
+            cast<RankedTensorType>(type).getDimSize(0) <= 0) {
+          return true;
+        }
+        hasRegister = true;
+      }
+      return !hasRegister;
+    };
+    if (failed(inlineHelpers(getOperation(), *this, getAnalysisManager(),
+                             needsInlining))) {
+      signalPassFailure();
+    }
+  }
+};
+
 struct InlinerForAdaptiveQIR final
     : PassWrapper<InlinerForAdaptiveQIR, OperationPass<ModuleOp>> {
   MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(InlinerForAdaptiveQIR)
@@ -184,6 +223,7 @@ void registerMQTCompilerPasses() {
     registerTransformsPasses();
     PassRegistration<PropagateCallConstants>();
     PassRegistration<InlinerForAdaptiveQIR>();
+    PassRegistration<InlinerForOpenQASM3>();
     registerConvertCBitToMemRef();
     qco::registerQCOPasses();
     mqt::registerMQTPasses();
@@ -233,6 +273,10 @@ void populateDefaultQCOOptimizationPipeline(OpPassManager& pm) {
   pm.addPass(mqt::createStructuredCanonicalizer(/*cseBetweenIterations=*/true));
   pm.addPass(qco::createResynthesizeCNOTPhase({.preserveDepth = true}));
   pm.addPass(mqt::createRemoveUnusedQubits());
+}
+
+void addOpenQASM3Inliner(OpPassManager& pm) {
+  pm.addPass(std::make_unique<InlinerForOpenQASM3>());
 }
 
 void addAdaptiveQIRInliner(OpPassManager& pm) {

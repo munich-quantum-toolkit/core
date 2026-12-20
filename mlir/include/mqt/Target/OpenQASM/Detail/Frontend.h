@@ -129,7 +129,7 @@ struct ScalarExpression {
   ScalarId variable = 0;
   ArrayId array = 0;
   uint32_t arraySizeQuery = 0;
-  std::vector<ExpressionId> indices{};
+  std::vector<ExpressionId> indices;
   ExpressionId lhs = 0;
   ExpressionId rhs = 0;
   BitVectorExpressionId bitVector = 0;
@@ -204,6 +204,7 @@ struct RegisterDeclaration {
   bool isScalar = false;
   SourceLocation location;
   bool zeroInitialize = false;
+  bool isQubitParameter = false;
 };
 
 enum class QubitReferenceKind : uint8_t {
@@ -332,6 +333,7 @@ struct SubroutineArrayType {
 };
 
 struct SubroutineType {
+  bool qubit = false;
   bool bitVector = false;
   bool scalarBit = false;
   ScalarType scalar = ScalarType::Int;
@@ -341,7 +343,7 @@ struct SubroutineType {
 
 struct SubroutineParameter {
   SubroutineType type;
-  /// ArrayId for a reference, RegisterId for a bit value, otherwise ScalarId.
+  /// ArrayId for an array, RegisterId for bits or qubits, otherwise ScalarId.
   uint32_t symbol = 0;
 };
 
@@ -361,7 +363,8 @@ struct SubroutineDefinition {
 };
 
 /// The formal type distinguishes scalar and bit-vector expression IDs.
-using SubroutineArgument = std::variant<uint32_t, ArrayCopySource>;
+using SubroutineArgument =
+    std::variant<uint32_t, ArrayCopySource, QubitReference>;
 
 struct SubroutineCall {
   uint32_t callee = 0;
