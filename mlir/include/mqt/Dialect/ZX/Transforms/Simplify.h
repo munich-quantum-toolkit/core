@@ -29,9 +29,11 @@ class DiagramOp;
 namespace detail {
 /// Deduct successful rewrites from the shared simplification budget.
 ///
+/// Retry on a closed trace with parity row additions and wider neighborhoods.
 /// A stop request leaves the partially simplified diagram valid.
 [[nodiscard]] LogicalResult simplifyWithBudget(DiagramOp diagram,
                                                int64_t& remaining,
-                                               const std::stop_token& stop);
+                                               const std::stop_token& stop,
+                                               bool retry = false);
 } // namespace detail
 } // namespace mlir::zx

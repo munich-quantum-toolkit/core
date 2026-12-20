@@ -331,7 +331,7 @@ static VerificationVerdict parityTrace(DiagramOp trace, int64_t target,
     }
     flips.push_back(bit);
   }
-  if (eliminated == 0) {
+  if (eliminated == 0 && !labels.empty()) {
     // At either extreme frequency the variable bits are fixed. Independent
     // non-Pauli bits contribute nonzero factors, so both extrema survive.
     return variable != 0 && (constantNeighbors & ~variable) == 0 ? NotEquivalent
@@ -788,6 +788,20 @@ VerificationVerdict detail::verifyOverlap(DiagramOp left, DiagramOp right,
     }
     if (refuteAtBinding(right, target, remaining, stop)) {
       return NotEquivalent;
+    }
+    // A different elimination order can hide a proof. Retry only after
+    // the usual reductions and binding trials leave the trace undecided.
+    // shortcut: skip dense traces until pivoting can limit edge growth.
+    // A per-wire bound still admits independent copies of a small circuit.
+    constexpr size_t maxTraceEdgesPerQubit = 128;
+    const auto before = remaining;
+    if (remaining > 0 && !stop.stop_requested() &&
+        llvm::range_size(right.getBody().getOps<EdgeOp>()) <=
+            maxTraceEdgesPerQubit * width &&
+        succeeded(detail::simplifyWithBudget(right, remaining, stop,
+                                             /*retry=*/true)) &&
+        remaining != before) {
+      return parityTrace(right, target, remaining, stop);
     }
     return Inconclusive;
   });
