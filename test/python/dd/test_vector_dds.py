@@ -134,7 +134,7 @@ def test_vector_operation_widths() -> None:
     for operation in (package.vector_add, package.inner_product, package.fidelity):
         with pytest.raises(ValueError, match="same number of qubits"):
             operation(short, wide)
-    x = package.single_qubit_gate(np.array([[0, 1], [1, 0]], dtype=np.complex128), 2)
+    x = package.gate(np.array([[0, 1], [1, 0]], dtype=np.complex128), [2])
     with pytest.raises(ValueError, match="does not cover"):
         package.matrix_vector_multiply(x, short)
 

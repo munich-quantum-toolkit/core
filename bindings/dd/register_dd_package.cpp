@@ -25,7 +25,6 @@
 #include "nanobind/stl/unique_ptr.h" // NOLINT(misc-include-cleaner)
 #include "nanobind/stl/vector.h"     // NOLINT(misc-include-cleaner)
 
-#include <array>
 #include <complex>
 #include <cstddef>
 #include <cstdint>
@@ -71,10 +70,8 @@ using VectorInput =
     nb::ndarray<nb::numpy, const std::complex<dd::fp>, nb::ndim<1>>;
 using MatrixInput =
     nb::ndarray<nb::numpy, const std::complex<dd::fp>, nb::ndim<2>>;
-using SingleQubitMatrix =
-    nb::ndarray<nb::numpy, std::complex<dd::fp>, nb::shape<2, 2>, nb::c_contig>;
-using TwoQubitMatrix =
-    nb::ndarray<nb::numpy, std::complex<dd::fp>, nb::shape<4, 4>, nb::c_contig>;
+using GateInput = nb::ndarray<nb::numpy, const std::complex<dd::fp>,
+                              nb::ndim<2>, nb::c_contig>;
 
 // NOLINTNEXTLINE(misc-use-internal-linkage)
 void registerDDPackage(const nb::module_& m) {
@@ -290,148 +287,33 @@ Returns:
     The DD for the identity matrix.)pb");
 
   dd.def(
-      "single_qubit_gate",
-      [](dd::Package& p, const SingleQubitMatrix& mat, const dd::Qubit target) {
+      "gate",
+      [](dd::Package& p, const GateInput& mat,
+         const std::vector<dd::Qubit>& targets, const dd::Controls& controls) {
+        if (mat.shape(0) != mat.shape(1)) {
+          throw nb::value_error("Matrix must be square.");
+        }
         return MatrixDDHandle::acquire(
-            p, unwrap(p.makeGateDD({mat.data(), 4}, std::array{target})));
+            p,
+            unwrap(p.makeGateDD({mat.data(), mat.size()}, targets, controls)));
       },
-      "matrix"_a, "target"_a,
-      // Inputs in any memory layout are accepted and converted.
+      "matrix"_a, "targets"_a, nb::kw_only(), "controls"_a = dd::Controls{},
       nb::sig(
-          "def single_qubit_gate(self, "
-          "matrix: Annotated[NDArray[numpy.complex128], {\"shape\": (2, 2)}],"
-          "target: int) -> mqt.core.dd.MatrixDD"),
-      R"pb(Create the DD for a single-qubit gate.
+          "def gate(self, matrix: Annotated[NDArray[numpy.complex128], "
+          "{\"shape\": (None, None)}], targets: collections.abc.Sequence[int], "
+          "*, controls: collections.abc.Set[mqt.core.dd.Control | int] = ...) "
+          "-> mqt.core.dd.MatrixDD"),
+      R"pb(Embed a local gate on ordered target qubits.
 
 Args:
-    matrix: The :math:`2 \times 2` matrix representing the single-qubit gate.
-    target: The target qubit.
+    matrix: A square matrix with one row per target basis state.
+    targets: Distinct qubit indices, most significant first. An empty
+        sequence takes a one-by-one matrix.
+    controls: Control qubits disjoint from the targets. Integers denote
+        positive controls. A controlled gate needs one to three targets.
 
 Returns:
-    The DD for the single-qubit gate.)pb");
-
-  dd.def(
-      "controlled_single_qubit_gate",
-      [](dd::Package& p, const SingleQubitMatrix& mat,
-         const dd::Control& control, const dd::Qubit target) {
-        return MatrixDDHandle::acquire(
-            p, unwrap(p.makeGateDD({mat.data(), 4}, std::array{target},
-                                   {control})));
-      },
-      "matrix"_a, "control"_a, "target"_a,
-      nb::sig(
-          "def controlled_single_qubit_gate(self, "
-          "matrix: Annotated[NDArray[numpy.complex128], {\"shape\": (2, 2)}],"
-          "control: mqt.core.dd.Control | int,"
-          "target: int) -> mqt.core.dd.MatrixDD"),
-      R"pb(Create the DD for a controlled single-qubit gate.
-
-Args:
-    matrix: The :math:`2 \times 2` matrix representing the single-qubit gate.
-    control: The control qubit.
-    target: The target qubit.
-
-Returns:
-    The DD for the controlled single-qubit gate.)pb");
-
-  dd.def(
-      "multi_controlled_single_qubit_gate",
-      [](dd::Package& p, const SingleQubitMatrix& mat,
-         const dd::Controls& controls, const dd::Qubit target) {
-        return MatrixDDHandle::acquire(
-            p, unwrap(p.makeGateDD({mat.data(), 4}, std::array{target},
-                                   controls)));
-      },
-      "matrix"_a, "controls"_a, "target"_a,
-      nb::sig(
-          "def multi_controlled_single_qubit_gate(self, "
-          "matrix: Annotated[NDArray[numpy.complex128], {\"shape\": (2, 2)}],"
-          "controls: collections.abc.Set[mqt.core.dd.Control | int],"
-          "target: int) -> mqt.core.dd.MatrixDD"),
-      R"pb(Create the DD for a multi-controlled single-qubit gate.
-
-Args:
-    matrix: The :math:`2 \times 2` matrix representing the single-qubit gate.
-    controls: The control qubits.
-    target: The target qubit.
-
-Returns:
-    The DD for the multi-controlled single-qubit gate.)pb");
-
-  dd.def(
-      "two_qubit_gate",
-      [](dd::Package& p, const TwoQubitMatrix& mat, const dd::Qubit target0,
-         const dd::Qubit target1) {
-        return MatrixDDHandle::acquire(
-            p, unwrap(p.makeGateDD({mat.data(), 16},
-                                   std::array{target0, target1})));
-      },
-      "matrix"_a, "target0"_a, "target1"_a,
-      // Inputs in any memory layout are accepted and converted.
-      nb::sig(
-          "def two_qubit_gate(self, "
-          "matrix: Annotated[NDArray[numpy.complex128], {\"shape\": (4, 4)}],"
-          "target0: int, target1: int) -> mqt.core.dd.MatrixDD"),
-      R"pb(Create the DD for a two-qubit gate.
-
-Args:
-    matrix: The :math:`4 \times 4` matrix representing the two-qubit gate.
-    target0: The first target qubit.
-    target1: The second target qubit.
-
-Returns:
-    The DD for the two-qubit gate.)pb");
-
-  dd.def(
-      "controlled_two_qubit_gate",
-      [](dd::Package& p, const TwoQubitMatrix& mat, const dd::Control& control,
-         const dd::Qubit target0, const dd::Qubit target1) {
-        return MatrixDDHandle::acquire(
-            p, unwrap(p.makeGateDD({mat.data(), 16},
-                                   std::array{target0, target1}, {control})));
-      },
-      "matrix"_a, "control"_a, "target0"_a, "target1"_a,
-      nb::sig(
-          "def controlled_two_qubit_gate(self, "
-          "matrix: Annotated[NDArray[numpy.complex128], {\"shape\": (4, 4)}],"
-          "control: mqt.core.dd.Control | int,"
-          "target0: int, target1: int) -> mqt.core.dd.MatrixDD"),
-      R"pb(Create the DD for a controlled two-qubit gate.
-
-Args:
-    matrix: The :math:`4 \times 4` matrix representing the two-qubit gate.
-    control: The control qubit.
-    target0: The first target qubit.
-    target1: The second target qubit.
-
-Returns:
-    The DD for the controlled two-qubit gate.)pb");
-
-  dd.def(
-      "multi_controlled_two_qubit_gate",
-      [](dd::Package& p, const TwoQubitMatrix& mat,
-         const dd::Controls& controls, const dd::Qubit target0,
-         const dd::Qubit target1) {
-        return MatrixDDHandle::acquire(
-            p, unwrap(p.makeGateDD({mat.data(), 16},
-                                   std::array{target0, target1}, controls)));
-      },
-      "matrix"_a, "controls"_a, "target0"_a, "target1"_a,
-      nb::sig(
-          "def multi_controlled_two_qubit_gate(self, "
-          "matrix: Annotated[NDArray[numpy.complex128], {\"shape\": (4, 4)}],"
-          "controls: collections.abc.Set[mqt.core.dd.Control | int],"
-          "target0: int, target1: int) -> mqt.core.dd.MatrixDD"),
-      R"pb(Create the DD for a multi-controlled two-qubit gate.
-
-Args:
-    matrix: The :math:`4 \times 4` matrix representing the two-qubit gate.
-    controls: The control qubits.
-    target0: The first target qubit.
-    target1: The second target qubit.
-
-Returns:
-    The DD for the multi-controlled two-qubit gate.)pb");
+    The matrix DD, with identity on the remaining qubits.)pb");
 
   dd.def(
       "from_matrix",
