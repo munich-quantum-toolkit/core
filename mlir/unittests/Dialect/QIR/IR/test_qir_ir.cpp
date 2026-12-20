@@ -186,52 +186,45 @@ TEST_F(QIRTest, CanonicalizesDuplicateStaticQubits) {
 
 TEST_F(QIRTest, ResultLabelsAvoidConflictingSymbols) {
   auto moduleOp = parseSourceString<ModuleOp>(R"mlir(module {
+    llvm.func @l1()
+    llvm.mlir.global internal constant @l2("other\00")
+    llvm.mlir.global internal @l3("mutable\00")
+    llvm.mlir.global internal constant @l4("address_space\00") {addr_space = 1 : i32}
+    llvm.mlir.global available_externally constant @l5("import\00")
     llvm.func @main() attributes {passthrough = ["entry_point"]} {
       llvm.return
     }
   })mlir",
                                               context.get());
   ASSERT_TRUE(moduleOp);
-  OpBuilder builder(context.get());
-  builder.setInsertionPointToEnd(moduleOp->getBody());
-  auto function = LLVM::LLVMFuncOp::create(
-      builder, moduleOp->getLoc(), "qir.result_label_collision",
-      LLVM::LLVMFunctionType::get(LLVM::LLVMVoidType::get(context.get()), {}));
-  auto address = createResultLabel(builder, *moduleOp, "collision");
-  auto global = moduleOp->lookupSymbol<LLVM::GlobalOp>(address.getGlobalName());
-  ASSERT_TRUE(global);
-  EXPECT_NE(global.getSymName(), function.getSymName());
-  EXPECT_EQ(global.getValueAttr(),
-            builder.getStringAttr(StringRef("collision\0", 10)));
-  auto original = createResultLabel(builder, *moduleOp, "first");
-  auto conflicting =
-      moduleOp->lookupSymbol<LLVM::GlobalOp>(original.getGlobalName());
-  conflicting.setValueAttr(builder.getStringAttr(StringRef("other\0", 6)));
-  auto corrected = createResultLabel(builder, *moduleOp, "first");
-  EXPECT_NE(corrected.getGlobalName(), original.getGlobalName());
-  EXPECT_EQ(moduleOp->lookupSymbol<LLVM::GlobalOp>(corrected.getGlobalName())
-                .getValueAttr(),
-            builder.getStringAttr(StringRef("first\0", 6)));
-  for (const bool isConstant : {false, true}) {
-    const StringRef label = isConstant ? "address_space" : "mutable";
-    auto initializer = builder.getStringAttr(label.str() + '\0');
-    builder.setInsertionPointToEnd(moduleOp->getBody());
-    auto collision = LLVM::GlobalOp::create(
-        builder, moduleOp->getLoc(),
-        LLVM::LLVMArrayType::get(builder.getI8Type(), label.size() + 1),
-        isConstant, LLVM::Linkage::Internal,
-        ("qir.result_label_" + label).str(), initializer);
-    collision.setAddrSpace(isConstant ? 1U : 0U);
-    auto resolved = createResultLabel(builder, *moduleOp, label);
-    auto labelGlobal =
-        moduleOp->lookupSymbol<LLVM::GlobalOp>(resolved.getGlobalName());
-    ASSERT_TRUE(labelGlobal);
-    EXPECT_NE(labelGlobal.getSymName(), collision.getSymName());
-    EXPECT_TRUE(labelGlobal.getConstant());
-    EXPECT_EQ(labelGlobal.getAddrSpace(), 0U);
-    EXPECT_EQ(labelGlobal.getValueAttr(), initializer);
+  auto main = getMainFunction(*moduleOp);
+  ASSERT_TRUE(main);
+  OpBuilder builder(main.front().getTerminator());
+  auto value = LLVM::ConstantOp::create(builder, main.getLoc(),
+                                        builder.getI64IntegerAttr(42))
+                   .getResult();
+  const std::array outputs{
+      OutputRecord{"collision", value}, OutputRecord{"first", value},
+      OutputRecord{"mutable", value},   OutputRecord{"address_space", value},
+      OutputRecord{"import", value},
+  };
+  ASSERT_TRUE(succeeded(emitOutputRecording(builder, main, outputs)));
+  ASSERT_TRUE(succeeded(verify(*moduleOp)));
+
+  auto calls = llvm::to_vector(main.front().getOps<LLVM::CallOp>());
+  ASSERT_EQ(calls.size(), outputs.size());
+  for (auto [call, output] : llvm::zip_equal(calls, outputs)) {
+    auto address = call.getOperand(1).getDefiningOp<LLVM::AddressOfOp>();
+    ASSERT_TRUE(address);
+    auto global =
+        moduleOp->lookupSymbol<LLVM::GlobalOp>(address.getGlobalName());
+    ASSERT_TRUE(global);
+    EXPECT_TRUE(global.getConstant());
+    EXPECT_EQ(global.getAddrSpace(), 0U);
+    EXPECT_EQ(global.getLinkage(), LLVM::Linkage::Internal);
+    EXPECT_EQ(global.getValueAttr(),
+              builder.getStringAttr(output.label + '\0'));
   }
-  EXPECT_TRUE(succeeded(verify(*moduleOp)));
 }
 
 TEST_F(QIRTest, ReusedDeclarationsPreserveAttributesIdempotently) {

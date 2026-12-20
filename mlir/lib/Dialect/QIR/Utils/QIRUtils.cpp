@@ -37,7 +37,6 @@
 #include "llvm/IR/Metadata.h"
 #include "llvm/IR/Module.h"
 #include "llvm/Support/Casting.h"
-#include "llvm/Support/ErrorHandling.h"
 
 #include <cassert>
 #include <cstdint>
@@ -318,38 +317,6 @@ LLVM::LLVMFuncOp getOrCreateFunctionDeclaration(OpBuilder& builder,
   return function;
 }
 
-static LLVM::AddressOfOp createResultLabel(OpBuilder& builder,
-                                           LLVM::LLVMFuncOp main, Location loc,
-                                           SymbolTable& symbols,
-                                           StringAttr name, StringRef label) {
-  const OpBuilder::InsertionGuard guard(builder);
-  auto moduleOp = main->getParentOfType<ModuleOp>();
-  auto global = symbols.lookup<LLVM::GlobalOp>(name);
-  auto initializer = builder.getStringAttr(label.str() + '\0');
-  if (!global || !global.getConstant() || global.getAddrSpace() != 0 ||
-      global.getValueAttr() != initializer) {
-    builder.setInsertionPointToStart(moduleOp.getBody());
-    global = LLVM::GlobalOp::create(
-        builder, loc,
-        LLVM::LLVMArrayType::get(builder.getI8Type(), label.size() + 1),
-        /*isConstant=*/true, LLVM::Linkage::Internal, name, initializer);
-    symbols.insert(global);
-  }
-  builder.setInsertionPointToStart(&main.front());
-  return LLVM::AddressOfOp::create(builder, loc, global);
-}
-
-LLVM::AddressOfOp createResultLabel(OpBuilder& builder, Operation* op,
-                                    StringRef label, StringRef symbolPrefix) {
-  auto main = getMainFunction(op);
-  if (!main) {
-    llvm::reportFatalInternalError("Main function not found");
-  }
-  SymbolTable symbols(main->getParentOfType<ModuleOp>());
-  auto name = builder.getStringAttr((symbolPrefix + "_" + label).str());
-  return createResultLabel(builder, main, op->getLoc(), symbols, name, label);
-}
-
 Value createPointerFromIndex(OpBuilder& builder, const Location loc,
                              const int64_t index) {
   auto constantOp =
@@ -371,7 +338,8 @@ LogicalResult emitOutputRecording(OpBuilder& builder, LLVM::LLVMFuncOp main,
   auto voidType = LLVM::LLVMVoidType::get(ctx);
   assert(main && "output recording requires the entry function");
   auto loc = main.getLoc();
-  SymbolTable symbols(main->getParentOfType<ModuleOp>());
+  auto moduleOp = main->getParentOfType<ModuleOp>();
+  SymbolTable symbols(moduleOp);
   llvm::StringSet<> outputLabels;
   for (const auto& output : outputs) {
     outputLabels.insert(output.label);
@@ -388,8 +356,17 @@ LogicalResult emitOutputRecording(OpBuilder& builder, LLVM::LLVMFuncOp main,
     }
     // Keep the full label only in the string data, once per output.
     auto name = builder.getStringAttr("l" + std::to_string(labels.size()));
-    return createResultLabel(builder, main, loc, symbols, name, label)
-        .getResult();
+    // An existing symbol may have no definition in the linked program.
+    const OpBuilder::InsertionGuard guard(builder);
+    builder.setInsertionPointToStart(moduleOp.getBody());
+    auto global = LLVM::GlobalOp::create(
+        builder, loc,
+        LLVM::LLVMArrayType::get(builder.getI8Type(), label.size() + 1),
+        /*isConstant=*/true, LLVM::Linkage::Internal, name,
+        builder.getStringAttr(label + '\0'));
+    symbols.insert(global);
+    builder.setInsertionPointToStart(&main.front());
+    return LLVM::AddressOfOp::create(builder, loc, global).getResult();
   };
 
   Operation* firstRecord = nullptr;
