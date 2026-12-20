@@ -150,7 +150,7 @@ void populateJeffCleanupPipeline(mlir::OpPassManager& pm);
 /// Run the QC-oriented cleanup pipeline on a module.
 [[nodiscard]] mlir::LogicalResult runQCCleanupPipeline(mlir::ModuleOp moduleOp);
 
-/// Run the QCO-oriented cleanup pipeline on a module.
+/// Run QCO cleanup and verify linearity of the result.
 [[nodiscard]] mlir::LogicalResult
 runQCOCleanupPipeline(mlir::ModuleOp moduleOp);
 

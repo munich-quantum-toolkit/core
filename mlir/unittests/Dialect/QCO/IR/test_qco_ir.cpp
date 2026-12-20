@@ -470,6 +470,7 @@ TEST_F(QCOTest, RejectsMismatchedInsertionBeforeDeallocation) {
     });
     EXPECT_TRUE(failed(qco::verifyLinearity(*moduleOp)));
     EXPECT_NE(diagnostics.find("original register slot"), std::string::npos);
+    EXPECT_TRUE(failed(runQCOCleanupPipeline(*moduleOp)));
   }
 }
 
@@ -2966,10 +2967,9 @@ TEST_F(QCOTest, CtrlPowSxExpands) {
 TEST_F(QCOTest, CtrlGPhasePassesTargetsThrough) {
   auto program = parseSourceString<ModuleOp>(R"mlir(
     module {
-      func.func @test() -> (!qco.qubit, !qco.qubit) {
+      func.func @test(%control: !qco.qubit, %target: !qco.qubit)
+          -> (!qco.qubit, !qco.qubit) {
         %angle = arith.constant 0.123 : f64
-        %control = qco.static 0 : !qco.qubit
-        %target = qco.static 1 : !qco.qubit
         %out_control, %out_target = qco.ctrl(%control) targets(%arg = %target) {
           qco.gphase(%angle)
           qco.yield %arg : !qco.qubit
@@ -2989,7 +2989,7 @@ TEST_F(QCOTest, CtrlGPhasePassesTargetsThrough) {
   auto returnOp = cast<func::ReturnOp>(mainFunc.getBody().front().back());
   ASSERT_EQ(returnOp.getNumOperands(), 2U);
   EXPECT_TRUE(returnOp.getOperand(0).getDefiningOp<POp>());
-  EXPECT_TRUE(returnOp.getOperand(1).getDefiningOp<StaticOp>());
+  EXPECT_EQ(returnOp.getOperand(1), mainFunc.getArgument(1));
   EXPECT_TRUE(mainFunc.getBody().getOps<CtrlOp>().empty());
 }
 
