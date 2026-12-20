@@ -486,12 +486,13 @@ public:
         pipeline_(other.pipeline_), cleanup_(other.cleanup_) {}
 
   explicit CompileForTargetPass(
-      const MappingOptions& mapping = {},
+      const MappingOptions& mapping = {}, bool preserve = false,
       std::optional<TargetEnvironment> environment = std::nullopt,
       TargetPipeline pipeline = TargetPipeline::Compile,
       llvm::ThreadPoolTaskGroup* cleanup = nullptr)
       : environment_(std::move(environment)), pipeline_(pipeline),
         cleanup_(cleanup) {
+    preserveUnitary = preserve;
     if (mapping.trials) {
       trials = *mapping.trials;
     }
@@ -690,6 +691,10 @@ private:
   std::optional<TargetEnvironment> environment_;
   TargetPipeline pipeline_;
   llvm::ThreadPoolTaskGroup* cleanup_;
+  Option<bool> preserveUnitary{
+      *this, "preserve-unitary",
+      llvm::cl::desc("Keep relative phases before measurement and reset"),
+      llvm::cl::init(false)};
   Option<size_t> trials{*this, "trials",
                         llvm::cl::desc("Maximum number of starting layouts"),
                         llvm::cl::init(qco::MappingPassOptions{}.ntrials)};
@@ -746,7 +751,8 @@ protected:
     }
     OpPassManager pm(ModuleOp::getOperationName());
     pm.addPass(std::make_unique<CompileForTargetPass>(
-        MappingOptions{}, *working, TargetPipeline::PrepareOnly));
+        MappingOptions{}, /*preserve=*/true, *working,
+        TargetPipeline::PrepareOnly));
     if (failed(runPipeline(pm, moduleOp))) {
       moduleOp->setAttr(mqt::TargetEnvAttr::name, original);
       signalPassFailure();
@@ -760,6 +766,9 @@ class FinalizeStagedTargetCompilationPass final
 public:
   MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(
       FinalizeStagedTargetCompilationPass)
+
+  explicit FinalizeStagedTargetCompilationPass(bool preserve = false)
+      : preserveUnitary_(preserve) {}
 
   [[nodiscard]] StringRef getArgument() const override {
     return "mqt-target-finalize";
@@ -781,7 +790,7 @@ protected:
     const auto environment =
         moduleOp->getAttrOfType<mqt::TargetEnvAttr>(mqt::TargetEnvAttr::name);
     OpPassManager pm(ModuleOp::getOperationName());
-    qco::populateTargetNativeSynthesisPipeline(pm);
+    qco::populateTargetNativeSynthesisPipeline(pm, preserveUnitary_);
     if (failed(runPipeline(pm, moduleOp))) {
       signalPassFailure();
       return;
@@ -791,6 +800,9 @@ protected:
                         environment.withRoutingTarget({}));
     }
   }
+
+private:
+  bool preserveUnitary_;
 };
 
 } /* namespace */
@@ -969,7 +981,8 @@ void CompileForTargetPass::optimize(const CompilerTarget& target,
                                                  : WalkResult::advance();
     });
   }
-  const bool readout = features.simple && features.measurement;
+  const bool readout =
+      !preserveUnitary && features.simple && features.measurement;
   if (readout) {
     removeReadoutPhases(mqt::getEntryPoint(moduleOp).front(),
                         /*beforeSynthesis=*/true);
@@ -1308,7 +1321,7 @@ LogicalResult CompileForTargetPass::lowerCandidates(Search& search,
                           routed ? &route.estimate : nullptr,
                           unroll || optimize);
     if (!routed) {
-      qco::populateTargetNativeSynthesisPipeline(pm);
+      qco::populateTargetNativeSynthesisPipeline(pm, preserveUnitary);
     }
   };
   if (failed(lower(map))) {
@@ -1334,8 +1347,8 @@ LogicalResult CompileForTargetPass::lowerCandidates(Search& search,
       llvm::move(route.estimate->alternatives, std::back_inserter(candidates));
     }
     enqueue(Plan::Logical, candidates);
-    if (failed(lower([](OpPassManager& pm, Route&) {
-          qco::populateTargetNativeSynthesisPipeline(pm);
+    if (failed(lower([this](OpPassManager& pm, Route&) {
+          qco::populateTargetNativeSynthesisPipeline(pm, preserveUnitary);
         }))) {
       return failure();
     }
@@ -1350,33 +1363,37 @@ LogicalResult CompileForTargetPass::lowerCandidates(Search& search,
 
 void populateTargetCompilationPipeline(OpPassManager& pm,
                                        const TargetEnvironment& environment,
-                                       const MappingOptions& mapping) {
-  pm.addPass(std::make_unique<CompileForTargetPass>(mapping, environment,
-                                                    TargetPipeline::Compile));
+                                       const MappingOptions& mapping,
+                                       bool preserveUnitary) {
+  pm.addPass(std::make_unique<CompileForTargetPass>(
+      mapping, preserveUnitary, environment, TargetPipeline::Compile));
   populateTargetMapping(pm, environment.target(), mapping,
                         TargetPipeline::Compile);
-  pm.addPass(std::make_unique<FinalizeStagedTargetCompilationPass>());
+  pm.addPass(
+      std::make_unique<FinalizeStagedTargetCompilationPass>(preserveUnitary));
 }
 
 void populateTargetSynthesisPipeline(OpPassManager& pm,
                                      const TargetEnvironment& environment,
                                      const MappingOptions& mapping) {
   pm.addPass(std::make_unique<CompileForTargetPass>(
-      mapping, environment, TargetPipeline::Synthesize));
+      mapping, /*preserve=*/true, environment, TargetPipeline::Synthesize));
   populateTargetMapping(pm, environment.target(), mapping,
                         TargetPipeline::Synthesize);
-  pm.addPass(std::make_unique<FinalizeStagedTargetCompilationPass>());
+  pm.addPass(
+      std::make_unique<FinalizeStagedTargetCompilationPass>(/*preserve=*/true));
 }
 
-std::unique_ptr<Pass>
-createCompileForTargetPass(const MappingOptions& mapping) {
-  return std::make_unique<CompileForTargetPass>(mapping);
+std::unique_ptr<Pass> createCompileForTargetPass(const MappingOptions& mapping,
+                                                 bool preserveUnitary) {
+  return std::make_unique<CompileForTargetPass>(mapping, preserveUnitary);
 }
 
-void addExportCompilation(OpPassManager& pm, const MappingOptions& mapping,
+void addExportCompilation(OpPassManager& pm, const CompilationOptions& options,
                           llvm::ThreadPoolTaskGroup* cleanup) {
   pm.addPass(std::make_unique<CompileForTargetPass>(
-      mapping, std::nullopt, TargetPipeline::Compile, cleanup));
+      options.mapping, options.preserveUnitary, std::nullopt,
+      TargetPipeline::Compile, cleanup));
 }
 
 void registerTargetCompilationPasses() {

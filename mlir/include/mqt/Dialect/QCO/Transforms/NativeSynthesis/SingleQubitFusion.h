@@ -99,6 +99,7 @@ void populateParameterizedSingleQubitRunCompositionPatterns(
 /// the remaining single-qubit factors, and absorb Z frames into R. Symbolic
 /// gates and barriers bound constant runs.
 LogicalResult propagateZFrames(RewriterBase& rewriter, ModuleOp moduleOp,
-                               const CompilerTarget& target);
+                               const CompilerTarget& target,
+                               bool preserveUnitary = true);
 
 } // namespace mlir::qco::decomposition

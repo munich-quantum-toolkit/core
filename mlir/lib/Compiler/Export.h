@@ -40,7 +40,7 @@ template <typename... Ops> bool mayContain(ModuleOp input) {
 
 /// Compile for export. The caller joins cleanup before releasing the IR
 /// context.
-void addExportCompilation(OpPassManager& pm, const MappingOptions& mapping,
+void addExportCompilation(OpPassManager& pm, const CompilationOptions& options,
                           llvm::ThreadPoolTaskGroup* cleanup);
 
 /// Check whether device compilation needs only gates and qubit storage.

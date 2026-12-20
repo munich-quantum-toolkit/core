@@ -57,7 +57,8 @@ void registerTargetCompilationPasses();
 /// instrumentation settings when running this pipeline.
 void populateTargetCompilationPipeline(OpPassManager& pm,
                                        const TargetEnvironment& environment,
-                                       const MappingOptions& mapping = {});
+                                       const MappingOptions& mapping = {},
+                                       bool preserveUnitary = false);
 
 /// Populate target-native block synthesis without routing.
 ///
@@ -86,6 +87,7 @@ void populateTargetSynthesisPipeline(OpPassManager& pm,
 /// lowering. The execution environment is restored afterwards.
 /// Run the pass with layout preservation.
 [[nodiscard]] std::unique_ptr<Pass>
-createCompileForTargetPass(const MappingOptions& mapping = {});
+createCompileForTargetPass(const MappingOptions& mapping = {},
+                           bool preserveUnitary = false);
 
 } // namespace mlir

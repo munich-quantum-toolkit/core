@@ -192,7 +192,8 @@ static bool commutesWithZFrameOn(UnitaryOpInterface gate, Value input) {
 }
 
 LogicalResult propagateZFrames(RewriterBase& rewriter, ModuleOp moduleOp,
-                               const CompilerTarget& target) {
+                               const CompilerTarget& target,
+                               bool preserveUnitary) {
   const auto& basis = target.synthesisBasis();
   const bool equatorial = basis && basis->isEquatorial();
   // Reuse cached coverage before checking heterogeneous site capabilities.
@@ -295,7 +296,7 @@ LogicalResult propagateZFrames(RewriterBase& rewriter, ModuleOp moduleOp,
           }
           rewriter.setInsertionPoint(&operation);
           auto loc = operation.getLoc();
-          if (isa<MeasureOp, ResetOp>(operation)) {
+          if (!preserveUnitary && isa<MeasureOp, ResetOp>(operation)) {
             // A Z frame changes only the phase of each measurement
             // branch; reset discards the previous state altogether.
             frames.erase(operation.getOperand(0));

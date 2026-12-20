@@ -139,6 +139,7 @@ createDecomposeMultiControlledForRouting(OwningOpRef<ModuleOp>& alternative);
 /// Normalize placed QCO, synthesize native gates, and verify target support.
 ///
 /// Requires a valid target environment and placed qubits.
-void populateTargetNativeSynthesisPipeline(OpPassManager& pm);
+void populateTargetNativeSynthesisPipeline(OpPassManager& pm,
+                                           bool preserveUnitary = true);
 
 } // namespace mlir::qco
