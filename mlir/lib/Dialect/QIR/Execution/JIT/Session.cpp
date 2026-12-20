@@ -15,6 +15,7 @@
 #include "mqt/Dialect/QIR/Execution/Runtime/QIR.h"
 #include "mqt/Dialect/QIR/Execution/Runtime/Runtime.h"
 #include "mqt/Dialect/QIR/QIRDefinitions.h"
+#include "mqt/Dialect/QIR/Utils/QIRNames.h"
 
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
@@ -87,6 +88,7 @@ using llvm::Expected;
 #define DEBUG_TYPE "mqt-core-qir-jit"
 
 namespace qir {
+using namespace mlir::qir;
 
 static auto isEntryPoint(const llvm::Function& function) -> bool {
   return function.hasFnAttribute(ENTRY_POINT_ATTR);
@@ -332,13 +334,13 @@ static auto createRuntimeRegistry() -> RuntimeRegistry {
 #undef MQT_QIR_REGISTER
 
   addSymbol(
-      registry, "__quantum__rt__write_result", &__quantum__rt__write_result,
+      registry, QIR_WRITE_RESULT, &__quantum__rt__write_result,
       +[](uint8_t bits, Result* result) {
         __quantum__rt__write_result((bits & 1U) != 0, result);
       });
   addSymbol(
-      registry, "__quantum__rt__bool_record_output",
-      &__quantum__rt__bool_record_output, +[](uint8_t bits, const char* label) {
+      registry, QIR_BOOL_RECORD_OUTPUT, &__quantum__rt__bool_record_output,
+      +[](uint8_t bits, const char* label) {
         __quantum__rt__bool_record_output((bits & 1U) != 0, label);
       });
   return registry;
@@ -772,8 +774,7 @@ static Error expandNativeAlias(llvm::Function& function,
   llvm::FunctionCallee phase;
   if (alias.globalPhase != 0.) {
     phase = module.getOrInsertFunction(
-        "__quantum__qis__gphase__body",
-        llvm::FunctionType::get(voidType, {f64}, false));
+        QIR_GPHASE, llvm::FunctionType::get(voidType, {f64}, false));
   }
   for (auto* user : llvm::make_early_inc_range(function.users())) {
     auto* call = llvm::dyn_cast<llvm::CallInst>(user);
@@ -805,7 +806,7 @@ static Error expandNativeAlias(llvm::Function& function,
 static Error normalizeNativeQISNames(llvm::Module& module) {
   for (auto& function : llvm::make_early_inc_range(module)) {
     auto name = function.getName();
-    if (!function.isDeclaration() || !name.consume_front("__quantum__qis__")) {
+    if (!function.isDeclaration() || !name.consume_front(QIR_QIS_PREFIX)) {
       continue;
     }
     auto [gate, specialization] = name.split("__");
@@ -837,8 +838,7 @@ static Error normalizeNativeQISNames(llvm::Module& module) {
       continue;
     }
     const auto replacement =
-        (llvm::Twine("__quantum__qis__") + canonical + "__" + specialization)
-            .str();
+        (llvm::Twine(QIR_QIS_PREFIX) + canonical + "__" + specialization).str();
     if (alias) {
       if (auto error = expandNativeAlias(function, *alias, replacement)) {
         return error;
@@ -875,8 +875,7 @@ Error JitSession::initialize(llvm::orc::ThreadSafeModule loadedModule,
   bool allowTerminalSampling = false;
   bool hasLoops = false;
   bool closedModule = false;
-  auto preparation = loadedModule.withModuleDo([&](llvm::Module& module)
-                                                   -> Error {
+  auto setup = loadedModule.withModuleDo([&](llvm::Module& module) -> Error {
     if (auto error = normalizeNativeQISNames(module)) {
       return error;
     }
@@ -921,7 +920,7 @@ Error JitSession::initialize(llvm::orc::ThreadSafeModule loadedModule,
           const auto* callee =
               call == nullptr ? nullptr : call->getCalledFunction();
           if (callee != nullptr &&
-              callee->getName().starts_with("__quantum__qis__") &&
+              callee->getName().starts_with(QIR_QIS_PREFIX) &&
               !callee->getName().starts_with("__quantum__qis__mz")) {
             ++quantumCallSites_;
           }
@@ -1003,7 +1002,7 @@ Error JitSession::initialize(llvm::orc::ThreadSafeModule loadedModule,
     initializesRuntime_ =
         first != nullptr && first->getCalledFunction() != nullptr &&
         first->getCalledFunction()->isDeclaration() &&
-        first->getCalledFunction()->getName() == "__quantum__rt__initialize";
+        first->getCalledFunction()->getName() == QIR_INITIALIZE;
     // Destructors may inspect the last shot's collapsed state and Result
     // values.
     allowTerminalSampling =
@@ -1014,8 +1013,8 @@ Error JitSession::initialize(llvm::orc::ThreadSafeModule loadedModule,
     }
     return Error::success();
   });
-  if (preparation) {
-    return preparation;
+  if (setup) {
+    return setup;
   }
   initNativeTargets();
 

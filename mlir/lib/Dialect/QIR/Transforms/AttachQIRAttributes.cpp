@@ -325,7 +325,7 @@ private:
     if (callee == QIR_MEASURE || callee == QIR_RESET) {
       return {0, 1};
     }
-    if (callee == "__quantum__qis__cnot__body") {
+    if (callee == QIR_CNOT) {
       return {0, 2};
     }
 #define MQT_GATE(KEY, NAME, GETTER, TARGETS, PARAMS, SUFFIX, CTL_SUFFIX)       \

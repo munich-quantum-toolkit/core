@@ -337,8 +337,7 @@ QCToQIRTypeConverter::QCToQIRTypeConverter(MLIRContext* ctx)
 
 /// Spell the QIS function of a native operation stem.
 static std::string nativeQISName(StringRef stem, bool genericControls = false) {
-  return (Twine("__quantum__qis__") + stem +
-          (genericControls ? "__ctl" : "__body"))
+  return (Twine(QIR_QIS_PREFIX) + stem + (genericControls ? "__ctl" : "__body"))
       .str();
 }
 

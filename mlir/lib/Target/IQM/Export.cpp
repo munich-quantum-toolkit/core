@@ -12,7 +12,7 @@
 
 #include "mqt/Compiler/Target.h"
 #include "mqt/Dialect/QIR/QIRDefinitions.h"
-#include "mqt/Dialect/QIR/Utils/QIRUtils.h"
+#include "mqt/Dialect/QIR/Utils/QIRNames.h"
 
 #include "mlir/Support/LLVM.h"
 

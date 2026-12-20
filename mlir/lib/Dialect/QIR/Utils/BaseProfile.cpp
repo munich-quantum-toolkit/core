@@ -103,9 +103,9 @@ LogicalResult verifyBaseInstructions(LLVM::LLVMFuncOp function) {
                        "classical outputs");
         return WalkResult::interrupt();
       }
-      if (name.starts_with("__quantum__qis__") || name == QIR_INITIALIZE ||
-          name == "__quantum__rt__tuple_record_output" ||
-          name == QIR_ARRAY_RECORD_OUTPUT || name == QIR_RECORD_OUTPUT) {
+      if (name.starts_with(QIR_QIS_PREFIX) || name == QIR_INITIALIZE ||
+          name == QIR_TUPLE_RECORD_OUTPUT || name == QIR_ARRAY_RECORD_OUTPUT ||
+          name == QIR_RECORD_OUTPUT) {
         return WalkResult::advance();
       }
     }
