@@ -203,7 +203,7 @@ def test_native_result_layouts(recording_backend: RecordingBackend, *, memory: b
     prepared = [
         serialize_program(
             native,
-            target=backend._environment,  # ruff:ignore[private-member-access] Native serialization contract.
+            target=backend.target_environment,
         )
         for native in (circuit, subset)
     ]
@@ -227,7 +227,7 @@ def test_result_layout_rejects_mismatched_circuit_width(recording_backend: Recor
     native.measure(1, 0)
     program = serialize_program(
         native,
-        target=backend._environment,  # ruff:ignore[private-member-access] Native serialization contract.
+        target=backend.target_environment,
     )
     assert program.result_layout is not None
     vars(program)["_qiskit_header"]["memory_slots"] = 1
@@ -243,7 +243,7 @@ def test_result_layout_rejects_malformed_raw_samples(recording_backend: Recordin
     circuit.measure(1, 0)
     program = serialize_program(
         circuit,
-        target=backend._environment,  # ruff:ignore[private-member-access] Native serialization contract.
+        target=backend.target_environment,
     )
     job = backend.run(program, shots=1, memory=True)
     jobs[0].get_shots.side_effect = lambda _program_index=0: ["00"]
@@ -587,7 +587,7 @@ def test_prepared_job_submits_once(recording_backend: RecordingBackend) -> None:
     """Construction prepares circuits; submission creates remote work once."""
     backend, jobs, events = recording_backend
     circuits = [QuantumCircuit(1, 1)] * 2
-    programs = [serialize_program(circuit, target=backend._environment) for circuit in circuits]  # ruff:ignore[private-member-access] Constructor contract.
+    programs = [serialize_program(circuit, target=backend.target_environment) for circuit in circuits]
     job = QDMIJob(backend, programs, shots=4, memory=False)
     assert not jobs
     job.submit()
@@ -840,13 +840,11 @@ def test_mixed_artifacts_check_a_fresh_destination(monkeypatch: pytest.MonkeyPat
     """A backend-native artifact cannot hide a foreign artifact's fresh preflight."""
     backend = QDMIBackend(open_ddsim_device(4))
     other = QDMIBackend(open_ddsim_device(8))
-    stale = TargetEnvironment.from_device(other.device)
-    monkeypatch.setattr(backend, "_environment", stale)
     circuit = QuantumCircuit(1, 1)
     circuit.measure(0, 0)
     native = backend.compile(circuit)
     assert isinstance(native, CompiledProgram)
-    foreign = serialize_program(circuit, target=TargetEnvironment.from_device(other.device))
+    foreign = serialize_program(circuit, target=other.target_environment)
 
     def unexpected_submission(*_args: object, **_kwargs: object) -> None:
         pytest.fail("submitted before checking the complete batch")

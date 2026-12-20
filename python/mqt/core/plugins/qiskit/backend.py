@@ -55,7 +55,7 @@ if TYPE_CHECKING:
     from qiskit.circuit.parameterexpression import ParameterValueType
     from qiskit.transpiler import CouplingMap, Target
 
-    from mqt.core.mlir import CompilationOptions
+    from mqt.core.mlir import CompilationOptions, TargetEnvironment
     from mqt.core.plugins.qiskit.provider import QDMIProvider
     from mqt.core.qdmi import Device as QDMIDevice
     from mqt.core.typing import QDMIJobParameters, QDMISessionParameters, QiskitEstimatorOptions, QiskitSamplerOptions
@@ -122,7 +122,6 @@ class QDMIBackend(BackendV2):
         self._device = device
         try:
             self._context = Context(device)
-            self._environment = self._context.environment
             self._target = self._build_target()
         except ValueError as exc:
             raise UnsupportedDeviceError(str(exc)) from exc
@@ -191,6 +190,11 @@ class QDMIBackend(BackendV2):
         return QDMIEstimator(self, **options)
 
     @property
+    def target_environment(self) -> TargetEnvironment[CompiledProgram]:
+        """The compiler target and payload specification used by this backend."""
+        return self._context.environment
+
+    @property
     @override
     def target(self) -> Target:
         """The Target describing the capabilities of the backend."""
@@ -231,7 +235,7 @@ class QDMIBackend(BackendV2):
         Raises:
             UnsupportedDeviceError: If no computational sites remain.
         """
-        target = backend_target(self._environment, f"QDMI device: {self.name}")
+        target = backend_target(self.target_environment, f"QDMI device: {self.name}")
         if target is None:
             msg = "The device has no sites with single-qubit gates and measurement."
             raise UnsupportedDeviceError(msg)
@@ -241,7 +245,7 @@ class QDMIBackend(BackendV2):
     @override
     def coupling_map(self) -> CouplingMap | None:
         """Explicit coupling constraints, without expanding all-to-all devices."""
-        if self._environment.target.connectivity_kind == CompilerTarget.ConnectivityKind.ALL_TO_ALL:
+        if self.target_environment.target.connectivity_kind == CompilerTarget.ConnectivityKind.ALL_TO_ALL:
             return None
         return cast("CouplingMap | None", super().coupling_map)
 
@@ -307,7 +311,7 @@ class QDMIBackend(BackendV2):
             ValueError: If an unsupported output format is requested.
         """
         if output is OutputFormat.QISKIT:
-            return compile_program(circuits, target=self._environment, output=output, options=options)
+            return compile_program(circuits, target=self.target_environment, output=output, options=options)
         if output is not None:
             msg = "Use OutputFormat.QISKIT for circuits or omit output for compiled programs."
             raise ValueError(msg)
@@ -316,7 +320,7 @@ class QDMIBackend(BackendV2):
             if isinstance(circuits, QuantumCircuit)
             else [self._preprocess_circuit(circuit) for circuit in circuits]
         )
-        return compile_program(circuits, target=self._environment, options=options)
+        return compile_program(circuits, target=self.target_environment, options=options)
 
     @override
     def run(
@@ -465,7 +469,7 @@ class QDMIBackend(BackendV2):
 
             bound_circuit = self._preprocess_circuit(bound_circuit)
             try:
-                prepared_programs.append(serialize_program(bound_circuit, target=self._environment))
+                prepared_programs.append(serialize_program(bound_circuit, target=self.target_environment))
             except ValueError as exc:
                 # The device rejects an operation, placement, or physical site.
                 msg = f"{exc} Use backend.compile to compile and place logical circuits."
