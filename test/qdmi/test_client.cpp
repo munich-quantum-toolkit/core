@@ -65,9 +65,8 @@ auto queryBytes(const std::vector<std::byte>& bytes) {
 }
 
 template <typename T> auto bytesOf(const T& value) {
-  std::vector<std::byte> bytes(sizeof(T));
-  std::memcpy(bytes.data(), &value, sizeof(T));
-  return bytes;
+  const auto bytes = std::as_bytes(std::span{&value, 1});
+  return std::vector(bytes.begin(), bytes.end());
 }
 
 class DDSimulatorDeviceTest : public testing::Test {
@@ -218,7 +217,7 @@ TEST(StandardPropertyTest, PreservesValuesAndOptionalSupport) {
   EXPECT_EQ(errorMessage(required), "value: Not supported.");
 }
 
-TEST(StandardPropertyTest, ReportsStringReadErrors) {
+TEST(StandardPropertyTest, ReportsPropertyReadErrors) {
   const auto badState = [](size_t, void* output, size_t* sizeRet) {
     if (sizeRet != nullptr) {
       *sizeRet = 4;
@@ -235,6 +234,12 @@ TEST(StandardPropertyTest, ReportsStringReadErrors) {
                   queryBytes(unterminated), "value");
             }),
             "value: missing string terminator");
+  const auto nullDevice = bytesOf(QDMI_Device{});
+  EXPECT_EQ(errorStatus([&] {
+              return detail::queryProperty<std::vector<QDMI_Device>>(
+                  queryBytes(nullDevice), "devices");
+            }),
+            QDMI_ERROR_FATAL);
 }
 
 TEST(StandardPropertyTest, RejectsMalformedSizesBeforeReading) {
