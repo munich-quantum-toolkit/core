@@ -9,7 +9,7 @@
 #ifndef MLIR_DIALECT_QCO_IR_QCOINTERFACES_TD
 #define MLIR_DIALECT_QCO_IR_QCOINTERFACES_TD
 
-include "mlir/IR/OpBase.td"
+include "mqt/Dialect/MQT/Utils/UnitaryInterfaces.td"
 
 //===----------------------------------------------------------------------===//
 // WireOpInterface
@@ -37,16 +37,12 @@ def WireOpInterface : OpInterface<"WireOpInterface"> {
   }];
   let cppNamespace = "::mlir::qco";
   let methods =
-      [InterfaceMethod<"Returns the i-th input quantum value.", "Value",
-                       "getInputQubit", (ins "size_t":$i), [{}], [{
-         return ::mlir::qco::detail::getQubitAt($_op.getInputQubits(), i);
-       }]>,
+      [MQT_IndexedValue<"Returns the i-th input quantum value.",
+                        "getInputQubit", [{$_op.getInputQubits()}]>,
        InterfaceMethod<"Returns the input quantum values in wire order.",
                        "OperandRange", "getInputQubits", (ins)>,
-       InterfaceMethod<"Returns the i-th output quantum value.", "Value",
-                       "getOutputQubit", (ins "size_t":$i), [{}], [{
-         return ::mlir::qco::detail::getQubitAt($_op.getOutputQubits(), i);
-       }]>,
+       MQT_IndexedValue<"Returns the i-th output quantum value.",
+                        "getOutputQubit", [{$_op.getOutputQubits()}]>,
        InterfaceMethod<"Returns the output quantum values in wire order.",
                        "ResultRange", "getOutputQubits", (ins)>,
        InterfaceMethod<
@@ -90,7 +86,7 @@ def WireOpInterface : OpInterface<"WireOpInterface"> {
 // UnitaryOpInterface
 //===----------------------------------------------------------------------===//
 
-def UnitaryOpInterface : OpInterface<"UnitaryOpInterface", [WireOpInterface]> {
+def UnitaryOpInterface : MQT_UnitaryOpInterface<[WireOpInterface]> {
   let description = [{
         Describes unitary transformations in QCO, including base gates,
         user-defined gates, and modifiers (control, inverse, power).
@@ -130,89 +126,49 @@ def UnitaryOpInterface : OpInterface<"UnitaryOpInterface", [WireOpInterface]> {
       }
     }];
 
-  let methods = [
-      // Qubit accessors
-      InterfaceMethod<
-          "Returns the number of qubits acted on by the unitary operation.",
-          "size_t", "getNumQubits", (ins)>,
-      InterfaceMethod<
-          "Returns the number of target qubits (excluding control qubits).",
-          "size_t", "getNumTargets", (ins)>,
-      InterfaceMethod<
-          "Returns the number of control qubits (both positive and negative).",
-          "size_t", "getNumControls", (ins)>,
-      InterfaceMethod<"Returns the i-th target input qubit.", "Value",
-                      "getInputTarget", (ins "size_t":$i), [{}], [{
-        return ::mlir::qco::detail::getQubitAt($_op.getInputTargets(), i);
-      }]>,
-      InterfaceMethod<"Returns a range of all target input qubits.",
-                      "OperandRange", "getInputTargets", (ins), [{}],
-                      [{ return $_op.getInputQubits(); }]>,
-      InterfaceMethod<"Returns the i-th target output qubit.", "Value",
-                      "getOutputTarget", (ins "size_t":$i), [{}], [{
-        return ::mlir::qco::detail::getQubitAt($_op.getOutputTargets(), i);
-      }]>,
-      InterfaceMethod<"Returns a range of all target output qubits.",
-                      "ResultRange", "getOutputTargets", (ins), [{}],
-                      [{ return $_op.getOutputQubits(); }]>,
-      InterfaceMethod<"Returns the i-th control input qubit.", "Value",
-                      "getInputControl", (ins "size_t":$i), [{}], [{
-        return ::mlir::qco::detail::getQubitAt($_op.getInputControls(), i);
-      }]>,
-      InterfaceMethod<"Returns a range of all control input qubits.",
-                      "OperandRange", "getInputControls", (ins), [{}],
-                      [{ return {nullptr, 0}; }]>,
-      InterfaceMethod<"Returns the i-th control output qubit.", "Value",
-                      "getOutputControl", (ins "size_t":$i), [{}], [{
-        return ::mlir::qco::detail::getQubitAt($_op.getOutputControls(), i);
-      }]>,
-      InterfaceMethod<"Returns a range of all control output qubits.",
-                      "ResultRange", "getOutputControls", (ins), [{}],
-                      [{ return {nullptr, 0}; }]>,
-      // Parameter handling
-      InterfaceMethod<"Returns the number of parameters.", "size_t",
-                      "getNumParams", (ins)>,
-      InterfaceMethod<"Returns the i-th parameter.", "Value", "getParameter",
-                      (ins "size_t":$i)>,
-      InterfaceMethod<"Returns a range of all parameters.", "OperandRange",
-                      "getParameters", (ins)>,
+  let qubitAccessors =
+      [MQT_IndexedValue<"Returns the i-th target input qubit.",
+                        "getInputTarget", [{$_op.getInputTargets()}]>,
+       InterfaceMethod<"Returns a range of all target input qubits.",
+                       "OperandRange", "getInputTargets", (ins), [{}],
+                       [{ return $_op.getInputQubits(); }]>,
+       MQT_IndexedValue<"Returns the i-th target output qubit.",
+                        "getOutputTarget", [{$_op.getOutputTargets()}]>,
+       InterfaceMethod<"Returns a range of all target output qubits.",
+                       "ResultRange", "getOutputTargets", (ins), [{}],
+                       [{ return $_op.getOutputQubits(); }]>,
+       MQT_IndexedValue<"Returns the i-th control input qubit.",
+                        "getInputControl", [{$_op.getInputControls()}]>,
+       InterfaceMethod<"Returns a range of all control input qubits.",
+                       "OperandRange", "getInputControls", (ins), [{}],
+                       [{ return {nullptr, 0}; }]>,
+       MQT_IndexedValue<"Returns the i-th control output qubit.",
+                        "getOutputControl", [{$_op.getOutputControls()}]>,
+       InterfaceMethod<"Returns a range of all control output qubits.",
+                       "ResultRange", "getOutputControls", (ins), [{}],
+                       [{ return {nullptr, 0}; }]>,
+  ];
 
-      // Convenience methods
-      InterfaceMethod<"Returns true if the operation has any control qubits, "
-                      "otherwise false.",
-                      "bool", "isControlled", (ins),
-                      [{ return $_op.getNumControls() > 0; }]>,
-      InterfaceMethod<
-          "Returns true if the operation only acts on a single qubit.", "bool",
-          "isSingleQubit", (ins), [{ return $_op.getNumQubits() == 1; }]>,
-      InterfaceMethod<"Returns true if the operation acts on two qubits.",
-                      "bool", "isTwoQubit", (ins),
-                      [{ return $_op.getNumQubits() == 2; }]>,
-
-      // Identification
-      InterfaceMethod<"Returns the base symbol of the operation.", "StringRef",
-                      "getBaseSymbol", (ins)>,
-
-      // Unitary matrix helpers
-      InterfaceMethod<"Returns true if the operation has a compile-time known "
-                      "unitary matrix representation, false otherwise.",
-                      "bool", "hasCompileTimeKnownUnitaryMatrix", (ins)>,
-      InterfaceMethod<"Populates the given 1x1 unitary matrix if possible.",
-                      "bool", "getUnitaryMatrix1x1", (ins "Matrix1x1&":$out),
-                      unitaryMatrixMethodBody>,
-      InterfaceMethod<"Populates the given 2x2 unitary matrix if possible.",
-                      "bool", "getUnitaryMatrix2x2", (ins "Matrix2x2&":$out),
-                      unitaryMatrixMethodBody>,
-      InterfaceMethod<"Populates the given 4x4 unitary matrix if possible.",
-                      "bool", "getUnitaryMatrix4x4", (ins "Matrix4x4&":$out),
-                      /*methodBody=*/[{}], /*defaultImplementation=*/
-                      unitaryMatrixMethodBody>,
-      InterfaceMethod<"Populates the given 8x8 unitary matrix if possible.",
-                      "bool", "getUnitaryMatrix8x8", (ins "Matrix8x8&":$out),
-                      unitaryMatrixMethodBody>,
-      InterfaceMethod<"Populates the given dynamic unitary matrix.", "bool",
-                      "getUnitaryMatrixDynamic", (ins "DynamicMatrix&":$out),
-                      unitaryMatrixMethodBody>];
+  let matrixMethods =
+      [InterfaceMethod<"Returns true if the operation has a compile-time known "
+                       "unitary matrix representation, false otherwise.",
+                       "bool", "hasCompileTimeKnownUnitaryMatrix", (ins)>,
+       InterfaceMethod<"Populates the given 1x1 unitary matrix if possible.",
+                       "bool", "getUnitaryMatrix1x1", (ins "Matrix1x1&":$out),
+                       unitaryMatrixMethodBody>,
+       InterfaceMethod<"Populates the given 2x2 unitary matrix if possible.",
+                       "bool", "getUnitaryMatrix2x2", (ins "Matrix2x2&":$out),
+                       unitaryMatrixMethodBody>,
+       InterfaceMethod<"Populates the given 4x4 unitary matrix if possible.",
+                       "bool", "getUnitaryMatrix4x4", (ins "Matrix4x4&":$out),
+                       /*methodBody=*/[{}], /*defaultImplementation=*/
+                       unitaryMatrixMethodBody>,
+       InterfaceMethod<"Populates the given 8x8 unitary matrix if possible.",
+                       "bool", "getUnitaryMatrix8x8", (ins "Matrix8x8&":$out),
+                       unitaryMatrixMethodBody>,
+       InterfaceMethod<"Populates the given dynamic unitary matrix.", "bool",
+                       "getUnitaryMatrixDynamic", (ins "DynamicMatrix&":$out),
+                       unitaryMatrixMethodBody>];
 
   let extraClassDeclaration = [{
         template<SupportedMatrix MatrixType>
@@ -236,14 +192,6 @@ def UnitaryOpInterface : OpInterface<"UnitaryOpInterface", [WireOpInterface]> {
             return out;
           }
           return std::nullopt;
-        }
-    }];
-
-  let extraTraitClassDeclaration = [{
-        /// Returns the mnemonic; operations with another base symbol override it.
-        static constexpr StringRef getBaseSymbol() {
-          constexpr std::string_view name = ConcreteOp::getOperationName();
-          return name.substr(name.find('.') + 1);
         }
     }];
 

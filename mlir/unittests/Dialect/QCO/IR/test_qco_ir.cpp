@@ -1084,6 +1084,7 @@ TEST_F(QCOTest, BuilderCreatesGenericAndUnitaryFunctions) {
   EXPECT_EQ(llvm::range_size(mainFunc.getBody().getOps<func::CallOp>()), 1U);
   EXPECT_EQ(llvm::range_size(mainFunc.getBody().getOps<CallOp>()), 1U);
   auto call = *mainFunc.getBody().getOps<CallOp>().begin();
+  EXPECT_DEATH(call.getParameter(0), "Parameter index out of bounds");
   EXPECT_FALSE(call.getInputForOutput(qubit));
   EXPECT_FALSE(call.getOutputForInput(qubit));
   auto inverse = *mainFunc.getBody().getOps<InvOp>().begin();
