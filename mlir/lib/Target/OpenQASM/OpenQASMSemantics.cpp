@@ -5263,7 +5263,7 @@ private:
     ForStatement result;
     std::optional<AffineForm> startForm, stopForm;
     std::optional<bool> nonempty;
-    std::optional<uint64_t> sweepEnd;
+    std::optional<std::pair<uint64_t, uint64_t>> sweep;
     if (loop.iterable) {
       if (!activeGate_.empty()) {
         return fail(location, "gate definitions cannot capture arrays");
@@ -5333,9 +5333,8 @@ private:
         const bool positive = stride.type == ScalarType::Uint ||
                               std::get<int64_t>(stride.constant) > 0;
         nonempty = positive ? order <= 0 : order >= 0;
-        if (*nonempty && unsignedBits(startValue) == 0 &&
-            unsignedBits(scalarConstant(stride)) == 1) {
-          sweepEnd = unsignedBits(stopValue);
+        if (unsignedBits(scalarConstant(stride)) == 1) {
+          sweep.emplace(unsignedBits(startValue), unsignedBits(stopValue));
         }
       }
       startForm = buildAffineForm(result.start);
@@ -5437,9 +5436,12 @@ private:
         }
         if (index != scalar) {
           indexedWrites_.insert({reg, index});
-        } else if (exits.empty() && sweepEnd &&
-                   program.registers[reg].width - 1 == *sweepEnd) {
-          mutableBitInitialization(slot).set();
+        } else if (exits.empty() && sweep) {
+          const auto [first, last] = *sweep;
+          if (first <= last && last < initializedBits[slot]->size()) {
+            mutableBitInitialization(slot).set(static_cast<unsigned>(first),
+                                               static_cast<unsigned>(last + 1));
+          }
         }
       }
     }

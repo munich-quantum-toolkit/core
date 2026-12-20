@@ -1400,11 +1400,16 @@ if (c >= 1) { x q; }
                 "has not been initialized"),
             std::string::npos);
 
-  const std::string output = "OPENQASM 3.1; output bit[3] c; ";
-  const auto feedback =
-      output + "qubit q; for int i in [0:2] { "
-               "if (i == 0) { c[i] = true; } else { c[i] = measure q; } "
-               "if (c[i]) { reset q; } }";
+  constexpr llvm::StringLiteral feedback = R"qasm(
+OPENQASM 3.1;
+output bit[4] c;
+qubit q;
+for int i in [0:1] {
+  if (i == 0) { c[i] = true; } else { c[i] = measure q; }
+  if (c[i]) { reset q; }
+}
+for int i in [2:3] { c[i] = c[1]; }
+)qasm";
   EXPECT_TRUE(openqasm::frontend::analyzeOpenQASM(feedback, strict));
   auto compatible = openqasm::frontend::analyzeOpenQASM(feedback);
   ASSERT_TRUE(compatible);
@@ -1417,8 +1422,10 @@ if (c >= 1) { x q; }
         strict))
         << range;
   }
+  const std::string output = "OPENQASM 3.1; output bit[3] c; ";
   for (const auto* loop : {
            "for int i in [1:2] { c[i] = true; }",
+           "for int i in [0:1] { c[i] = true; } c[2] = !c[2];",
            "for int i in [0:2:2] { c[i] = true; }",
            "for int i in [0:2] { if (i == 0) { c[i] = true; } }",
            "for int i in [0:2] { c[i] = true; break; }",

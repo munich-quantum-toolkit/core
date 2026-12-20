@@ -388,8 +388,9 @@ before it is read or returned. Both modes require array elements to be
 initialized before use. A read at a nonconstant index normally requires the
 whole register to be initialized. Within a loop, strict mode accepts a read of
 `c[i]` if every path to the read writes `c[i]` in the same iteration and the
-loop variable `i` stays unchanged. It also recognizes simple loops that write
-every bit in order from index zero.
+loop variable `i` stays unchanged. A loop such as
+`for int i in [1:3] { c[i] = true; }` initializes bits 1 through 3. Other loops
+or individual assignments can initialize the remaining bits.
 
 For convenience, import also accepts three-part slices with an omitted final
 bound and measurement between a scalar and a one-element register. Export
