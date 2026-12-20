@@ -36,6 +36,7 @@
 #include "llvm/ADT/APInt.h"
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/PostOrderIterator.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
@@ -247,19 +248,18 @@ public:
     if (pendingElements_ != 0) {
       return error("QIR output array has fewer Result records than elements");
     }
-    // Results that are read but never recorded share a scratch register.
-    SmallVector<uint64_t> unrecorded;
-    for (auto result : reads_) {
-      if (bits_.try_emplace(result).second) {
-        unrecorded.push_back(result);
+    // Reuse the last record for storage unless the Result is used again.
+    SmallVector<Bit*> scratch;
+    for (auto& item : bits_) {
+      if (!item.second.reg) {
+        scratch.push_back(&item.second);
       }
     }
-    if (!unrecorded.empty()) {
-      auto scratch = builder_.allocClassicalBitRegister(
-          static_cast<int64_t>(unrecorded.size()));
-      for (auto [index, result] : llvm::enumerate(unrecorded)) {
-        bits_[result].push_back(
-            {.reg = scratch, .index = static_cast<int64_t>(index)});
+    if (!scratch.empty()) {
+      auto reg = builder_.allocClassicalBitRegister(
+          static_cast<int64_t>(scratch.size()));
+      for (auto [index, bit] : llvm::enumerate(scratch)) {
+        *bit = {reg, static_cast<int64_t>(index)};
       }
     }
     // Translate each block, then lift the branches between them to SCF.
@@ -366,12 +366,16 @@ private:
   }
 
   LogicalResult recordOutput(const llvm::CallInst& call) {
-    if (isResultRead(call)) {
-      const auto result = staticID(call.getArgOperand(0));
+    const bool read = isResultRead(call);
+    if (read || isCall(call, qir::QIR_MEASURE, 2) ||
+        isCall(call, qir::QIR_MEASURE_RESET, 2)) {
+      const auto result = staticID(call.getArgOperand(read ? 0 : 1));
       if (!result) {
         return error("QIR requires static Results");
       }
-      reads_.push_back(*result);
+      if (read || bits_.contains(*result)) {
+        bits_[*result] = {};
+      }
       return success();
     }
     const auto name = call.getCalledFunction()->getName();
@@ -414,10 +418,9 @@ private:
     if (!result) {
       return error("QIR requires static Results");
     }
-    bits_[*result].push_back({
-        .reg = outputs_.back(),
-        .index = registerSize_ - pendingElements_--,
-    });
+    const Bit output{outputs_.back(), registerSize_ - pendingElements_--};
+    records_[&call] = output;
+    bits_[*result] = output;
     return success();
   }
 
@@ -457,7 +460,7 @@ private:
       return error("QIR requires static Results");
     }
     auto bit = builder_.measure(*measured);
-    for (const auto& output : bits_.lookup(*result)) {
+    if (const auto output = bits_.lookup(*result); output.reg) {
       builder_.storeClassicalBit(bit, output.reg, output.index);
     }
     return success();
@@ -637,6 +640,15 @@ private:
                          "' requires double parameters and distinct static "
                          "qubits");
     }
+    if (const auto output = records_.lookup(&call); output.reg) {
+      const auto bit = bits_.lookup(*staticID(call.getArgOperand(0)));
+      if (bit.reg != output.reg || bit.index != output.index) {
+        builder_.storeClassicalBit(
+            builder_.loadClassicalBit(bit.reg, bit.index), output.reg,
+            output.index);
+      }
+      return success();
+    }
     if (name == qir::QIR_INITIALIZE || name == qir::QIR_ARRAY_RELEASE ||
         name == qir::QIR_TUPLE_RELEASE || name.ends_with("_record_output")) {
       return success();
@@ -651,9 +663,8 @@ private:
       return reset(call);
     }
     if (isResultRead(call)) {
-      const auto& bit = bits_.find(*staticID(call.getArgOperand(0)))->second;
-      values_[&call] =
-          builder_.loadClassicalBit(bit.front().reg, bit.front().index);
+      const auto bit = bits_.lookup(*staticID(call.getArgOperand(0)));
+      values_[&call] = builder_.loadClassicalBit(bit.reg, bit.index);
       return success();
     }
     if (name == qir::QIR_BARRIER) {
@@ -779,9 +790,8 @@ private:
   SmallVector<const llvm::Value*> scalars_;
   SmallVector<Type> scalarTypes_;
   llvm::StringSet<> labels_;
-  /// Register bits that hold each Result; the first one serves reads.
-  DenseMap<uint64_t, SmallVector<Bit, 1>> bits_;
-  SmallVector<uint64_t> reads_;
+  llvm::MapVector<uint64_t, Bit> bits_;
+  DenseMap<const llvm::CallInst*, Bit> records_;
   int64_t registerSize_ = 0;
   int64_t pendingElements_ = 0;
   DenseMap<const llvm::Function*, std::optional<qir::QISGate>> gates_;
