@@ -10,7 +10,6 @@
 
 #include "bench/JSON.hpp"
 #include "bench/RippleCarryAdder.hpp"
-#include "dd/DDDefinitions.hpp"
 #include "dd/Edge.hpp"
 #include "dd/Package.hpp"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
@@ -28,6 +27,7 @@
 
 #include <array>
 #include <cstddef>
+#include <format>
 
 namespace mqt::bench {
 
@@ -72,8 +72,8 @@ TEST(GenerateProgramTest, RippleCarryAdderRestoresInputsAndWorkspace) {
                  {3, 5, 2},
              }) {
           const auto benchmark = llvm::cantFail(RippleCarryAdder::create({
-              .addend = dd::intToBinaryString(a, width),
-              .accumulator = dd::intToBinaryString(b, width),
+              .addend = std::format("{:0{}b}", a, width),
+              .accumulator = std::format("{:0{}b}", b, width),
               .method = method,
               .kind = kind,
               .carryIn = carryIn,
