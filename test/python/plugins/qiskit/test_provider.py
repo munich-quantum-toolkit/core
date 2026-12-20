@@ -136,14 +136,14 @@ def test_provider_exact_id_lookup_forwards_session_parameters(
     token = str(123)
 
     backend = provider.get_backend_by_device_id(
-        "test.device", token=token, custom_parameters={CustomSessionParameter.CUSTOM1: "queue"}
+        "test.device", session_parameters={"token": token}, custom_parameters={CustomSessionParameter.CUSTOM1: "queue"}
     )
 
     assert backend is ddsim_backend
     assert observed == (
         "test.device",
         provider,
-        {"token": token, "custom_parameters": {CustomSessionParameter.CUSTOM1: "queue"}},
+        {"session_parameters": {"token": token}, "custom_parameters": {CustomSessionParameter.CUSTOM1: "queue"}},
     )
 
 

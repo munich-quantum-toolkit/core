@@ -84,13 +84,16 @@ print(job.result().get_counts())
 
 ### Set session and job parameters
 
-Pass [session settings](driver.md#set-session-parameters) as keyword arguments
-when you open the backend. For example, allow up to 30 seconds for each request
-to the provider.
+Pass [session settings](driver.md#set-session-parameters) in
+`session_parameters` when you open the backend. For example, allow up to 30
+seconds for each request to the provider.
 
 ```python
-backend = QDMIBackend.from_device_id(device_id, request_timeout_ms=30_000)
+backend = QDMIBackend.from_device_id(device_id, session_parameters={"request_timeout_ms": 30_000})
 ```
+
+You can also pass individual settings as keyword arguments. Supply each setting
+only once.
 
 Pass [device-specific job parameters](#device-specific-execution-options) to
 `backend.run` when you submit the circuit.
@@ -327,9 +330,10 @@ job ID alone cannot recover frontend outputs.
 ### Device-specific execution options
 
 For a generic `QDMIBackend`, including one returned by discovery, pass a slot
-mapping with `backend.run(circuit, custom_parameters=parameters)`. The job keeps
-a copy for retries. Provider backends expose named options instead, for example
-`DDSIMBackend(max_workers=1)` or `backend.run(circuit, max_workers=1)`.
+mapping with `backend.run(circuit, job_parameters=parameters)`. The existing
+`custom_parameters` spelling also works. Use one spelling per call. The job
+keeps a copy for retries. Provider backends expose named options instead, for
+example `DDSIMBackend(max_workers=1)` or `backend.run(circuit, max_workers=1)`.
 
 Backend subclasses declare named defaults in `_job_options`. The backend passes
 their effective values as keyword arguments to `_job_parameters` once per run. A

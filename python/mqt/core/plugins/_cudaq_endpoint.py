@@ -31,14 +31,15 @@ import cudaq
 
 from mqt.core import mlir
 from mqt.core.mlir._qdmi import Context, Readout
-from mqt.core.qdmi import CustomJobParameter, Job, ProgramFormat, builtin_driver
+from mqt.core.qdmi import Job, ProgramFormat, builtin_driver
 
 if TYPE_CHECKING:
     from cudaq._experimental import CustomTarget
     from cudaq._experimental.runtime_endpoint import CompiledModule, KernelArgs, SampleResult
 
     from mqt.core.mlir import CompiledProgram
-    from mqt.core.typing import QDMISessionParameters
+    from mqt.core.qdmi import Device
+    from mqt.core.typing import QDMIJobParameters, QDMISessionParameters
 
 
 def _quake_bytecode(module: CompiledModule) -> bytes | None:
@@ -113,7 +114,10 @@ class _Endpoint:
 
 
 def set_python_target(
-    device: str, program_format: str, job_options: dict[str, str], session_parameters: QDMISessionParameters | None
+    device: str | Device,
+    program_format: str,
+    job_parameters: QDMIJobParameters | None,
+    session_parameters: QDMISessionParameters | None,
 ) -> CustomTarget:
     try:
         from cudaq._experimental import (  # ruff: ignore[import-outside-top-level, import-private-name]
@@ -136,12 +140,9 @@ def set_python_target(
     compile_target.support_explicit_measurements = False
     compile_target.support_sample_without_measurements = False
     requested_format = None if program_format == "auto" else ProgramFormat[program_format.upper().replace("-", "_")]
-    parameters = {CustomJobParameter[name.removeprefix("job_").upper()]: value for name, value in job_options.items()}
-    execution = Context(
-        builtin_driver.open_device(device, **(session_parameters or {})),
-        program_format=requested_format,
-        custom_parameters=parameters,
-    )
+    if isinstance(device, str):
+        device = builtin_driver.open_device(device, **(session_parameters or {}))
+    execution = Context(device, program_format=requested_format, custom_parameters=job_parameters)
     target = CustomTarget(
         compile_target=compile_target,
         runtime_endpoint=_Endpoint(execution),

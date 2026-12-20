@@ -88,9 +88,11 @@ def test_backend_from_device_id_forwards_session_parameters(monkeypatch: pytest.
         "device_config": "{}",
         "custom_parameters": {CustomSessionParameter.CUSTOM3: "three"},
     }
-    backend = QDMIBackend.from_device_id("test.device", **session_parameters)
+    with pytest.raises(TypeError, match="base_url"):
+        QDMIBackend.from_device_id("test.device", session_parameters=session_parameters, base_url="duplicate")
+    backend = QDMIBackend.from_device_id("test.device", session_parameters=session_parameters, request_timeout_ms=500)
 
-    assert observed == ("test.device", session_parameters)
+    assert observed == ("test.device", {**session_parameters, "request_timeout_ms": 500})
     assert backend.target.num_qubits > 0
 
 
@@ -767,7 +769,7 @@ def test_explicit_none_clears_backend_seed() -> None:
     """Omitting the run option inherits the backend seed, including zero."""
     backend = QDMIBackend.from_device_id("mqt.ddsim.default", custom_parameters={CustomSessionParameter.CUSTOM1: "1"})
     assert "seed_simulator" in backend.options
-    backend.set_options(seed_simulator=0, custom_parameters=ddsim.job_parameters(max_workers=1))
+    backend.set_options(seed_simulator=0, job_parameters=ddsim.job_parameters(max_workers=1))
     circuit = QuantumCircuit(1, 1)
     circuit.measure(0, 0)
     inherited = backend.run(circuit, shots=1).entries[0].attempts[0].handle

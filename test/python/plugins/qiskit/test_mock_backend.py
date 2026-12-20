@@ -486,9 +486,12 @@ def test_execution_options_survive_retry(monkeypatch: pytest.MonkeyPatch) -> Non
     circuit = QuantumCircuit(1, 1)
     circuit.measure(0, 0)
     parameters = {CustomJobParameter.CUSTOM1: b"\x00\xff"}
-    backend.set_options(custom_parameters=parameters)
-    job = backend.run(circuit, shots=3, max_retries=1)
-    backend.set_options(custom_parameters=None)
+    with pytest.raises(CircuitValidationError, match="either job_parameters"):
+        backend.run(circuit, job_parameters=parameters, custom_parameters=parameters)
+    backend.set_options(custom_parameters={CustomJobParameter.CUSTOM1: b"default"})
+    job = backend.run(circuit, shots=3, max_retries=1, job_parameters=parameters)
+    backend.set_options(job_parameters=None)
+    assert backend.options.custom_parameters is None
     parameters[CustomJobParameter.CUSTOM1] = b"changed"
     job.result()
     assert [call.kwargs["custom_parameters"][CustomJobParameter.CUSTOM1] for call in submit.call_args_list] == [

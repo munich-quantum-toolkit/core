@@ -71,10 +71,24 @@ configure the session in the
 [device manifest](configuration.md#device-definitions). Passing a nonempty
 `session_parameters` dictionary raises a `ValueError` in that case.
 
+With the standard wheel, you can also reuse an open device. For example, limit
+each DDSIM job to one worker while keeping the same device session.
+
+```python
+from mqt.core import ddsim
+
+device = ddsim.open_device(2)
+set_target(device, job_parameters=ddsim.job_parameters(max_workers=1))
+```
+
+Set session parameters when you open the device. You can pass
+[custom job parameters](driver.md#custom-job-parameter-types) with either an
+open device or a device ID. The native target requires an ID and string values.
+The string options `job_custom1` through `job_custom5` still work on both
+targets. Use either those options or `job_parameters` in a single call.
+
 By default, MQT Core selects a program format the device accepts. To request
-OpenQASM 3, pass `program_format="qasm3"` to `set_target`. If your provider
-defines custom job parameters, pass their values as strings using `job_custom1`
-through `job_custom5`.
+OpenQASM 3, pass `program_format="qasm3"` to `set_target`.
 
 ## What happens when you call `cudaq.sample`?
 
