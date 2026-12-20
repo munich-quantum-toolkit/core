@@ -14,6 +14,9 @@
 
 namespace mlir {
 
+/// Text or binary program encoding.
+enum class PayloadEncoding : uint8_t { Text, Binary };
+
 /// Formats accepted and produced by the default compiler pipeline.
 enum class ProgramFormat : uint8_t {
   /// QC directly after frontend import, without any compiler pass.

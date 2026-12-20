@@ -10,6 +10,7 @@
 
 #include "mqt/Compiler/QDMIAdapter.h"
 
+#include "mqt/Compiler/ProgramFormat.h"
 #include "mqt/Compiler/Target.h"
 #include "mqt/Dialect/CBit/IR/CBitOps.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
@@ -979,7 +980,7 @@ CompiledProgram::CompiledProgram(TargetEnvironment environment,
       resultWidth_(resultWidth) {}
 
 static Expected<std::string> serializeQIR(QIRProgram program,
-                                          QDMI_Program_Format format) {
+                                          const PayloadEncoding encoding) {
   auto entryPoint = qir::getMainFunction(program.module());
   if (!entryPoint || entryPoint.isVarArg() ||
       entryPoint.getNumArguments() != 0 ||
@@ -990,13 +991,8 @@ static Expected<std::string> serializeQIR(QIRProgram program,
   }
   const auto context = program.context();
   CompilerDiagnostics diagnostics(context.get());
-  if (qdmi::isBinaryProgramFormat(format)) {
-    std::string bytes;
-    llvm::raw_string_ostream stream(bytes);
-    if (succeeded(std::move(program).intoBitcode(stream))) {
-      return bytes;
-    }
-  } else if (auto source = std::move(program).intoLLVMIR(); succeeded(source)) {
+  if (auto source = std::move(program).intoLLVMIR(encoding);
+      succeeded(source)) {
     return std::move(*source);
   }
   return diagnostics.takeError(
@@ -1159,7 +1155,8 @@ CompiledProgram::serializeAttached(QCProgram program,
     if (auto* json = std::get_if<IQMJSONProgram>(&*exported)) {
       return std::move(*json).intoSource();
     }
-    return serializeQIR(std::move(std::get<QIRProgram>(*exported)), *format);
+    return serializeQIR(std::move(std::get<QIRProgram>(*exported)),
+                        environment.payloadSpecification().format().encoding);
   }();
   if (!payload) {
     return payload.takeError();

@@ -1055,18 +1055,19 @@ h q;
   EXPECT_FALSE(base->isValid());
   EXPECT_TRUE(baseCopy.isValid());
   EXPECT_FALSE(llvmIR->empty());
-  auto bitcode = std::move(*adaptive).intoBitcode();
+  auto bitcode = std::move(*adaptive).intoLLVMIR(PayloadEncoding::Binary);
   ASSERT_TRUE(mlir::succeeded(bitcode));
   EXPECT_FALSE(adaptive->isValid());
-  ASSERT_GE(bitcode->size(), 4U);
-  EXPECT_EQ((*bitcode)[0], std::byte{'B'});
-  EXPECT_EQ((*bitcode)[1], std::byte{'C'});
+  EXPECT_NE(bitcode->find('\0'), std::string::npos);
   const auto bitcodePath =
       std::filesystem::path(testing::TempDir()) / "typed_program_output.bc";
-  EXPECT_TRUE(mlir::succeeded(std::move(baseCopy).writeBitcode(bitcodePath)));
-  EXPECT_TRUE(mlir::failed(
-      std::move(adaptiveCopy)
-          .writeBitcode(bitcodePath.parent_path() / "missing" / "output.bc")));
+  ASSERT_TRUE(
+      mlir::succeeded(std::move(adaptiveCopy).writeBitcode(bitcodePath)));
+  auto file = llvm::MemoryBuffer::getFile(bitcodePath.string());
+  ASSERT_TRUE(file);
+  EXPECT_EQ((*file)->getBuffer(), *bitcode);
+  EXPECT_TRUE(mlir::failed(std::move(baseCopy).writeBitcode(
+      bitcodePath.parent_path() / "missing" / "output.bc")));
 }
 
 TEST_F(CompilerPipelineTest, QuantumIPOPreservesCallsAndHoistsScratch) {

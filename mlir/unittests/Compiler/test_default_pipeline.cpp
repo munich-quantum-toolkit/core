@@ -376,14 +376,11 @@ static void expectQIRArtifacts(QIRProgram program, const llvm::StringRef name,
   auto llvmIR = program.copy().intoLLVMIR();
   ASSERT_TRUE(mlir::succeeded(llvmIR)) << name.str() << ": LLVM IR translation";
   EXPECT_FALSE(llvmIR->empty()) << name.str() << ": LLVM IR is empty";
-  auto bitcode = std::move(program).intoBitcode();
+  auto bitcode = std::move(program).intoLLVMIR(PayloadEncoding::Binary);
   ASSERT_TRUE(mlir::succeeded(bitcode))
       << name.str() << ": bitcode translation";
-  ASSERT_GE(bitcode->size(), 4) << name.str() << ": bitcode header";
-  EXPECT_EQ(std::to_integer<std::uint8_t>((*bitcode)[0]), 0x42U);
-  EXPECT_EQ(std::to_integer<std::uint8_t>((*bitcode)[1]), 0x43U);
-  EXPECT_EQ(std::to_integer<std::uint8_t>((*bitcode)[2]), 0xC0U);
-  EXPECT_EQ(std::to_integer<std::uint8_t>((*bitcode)[3]), 0xDEU);
+  EXPECT_TRUE(bitcode->starts_with("BC\xc0\xde"))
+      << name.str() << ": bitcode header";
 }
 
 namespace {
