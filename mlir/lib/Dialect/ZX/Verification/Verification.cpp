@@ -314,6 +314,7 @@ static VerificationVerdict parityTrace(DiagramOp trace, int64_t target,
   }
 
   uint64_t variable = 0;
+  uint64_t constantNeighbors = 0;
   uint64_t eliminated = 0;
   SmallVector<uint64_t, 32> flips;
   for (auto [i, label] : llvm::enumerate(labels)) {
@@ -325,11 +326,16 @@ static VerificationVerdict parityTrace(DiagramOp trace, int64_t target,
                (label.neighbors & eliminated) == 0) {
       eliminated |= bit;
       continue;
+    } else {
+      constantNeighbors |= label.neighbors;
     }
     flips.push_back(bit);
   }
   if (eliminated == 0) {
-    return Inconclusive;
+    // At either extreme frequency the variable bits are fixed. Independent
+    // non-Pauli bits contribute nonzero factors, so both extrema survive.
+    return variable != 0 && (constantNeighbors & ~variable) == 0 ? NotEquivalent
+                                                                 : Inconclusive;
   }
   uint64_t state = 0;
   for (; eliminated != 0; eliminated &= eliminated - 1) {
