@@ -1172,60 +1172,6 @@ static LogicalResult applyIntegerCast(Operation* castOp,
   return success();
 }
 
-template <typename OpTy, typename Combine>
-static LogicalResult applyIntegerBinaryOp(OpTy op, ClassicalEnv& classical,
-                                          Combine combine) {
-  auto lhs = lookupInteger(op.getLhs(), classical, op);
-  auto rhs = lookupInteger(op.getRhs(), classical, op);
-  if (failed(lhs) || failed(rhs)) {
-    return failure();
-  }
-  constexpr bool shift = std::is_same_v<OpTy, arith::ShLIOp> ||
-                         std::is_same_v<OpTy, arith::ShRUIOp> ||
-                         std::is_same_v<OpTy, arith::ShRSIOp>;
-  const auto width = lhs->getBitWidth();
-  if constexpr (shift) {
-    if (rhs->uge(width)) {
-      return op.emitError()
-             << "shift amount out of range for QCO DD simulation";
-    }
-  }
-  if constexpr (std::is_same_v<OpTy, arith::DivSIOp> ||
-                std::is_same_v<OpTy, arith::DivUIOp> ||
-                std::is_same_v<OpTy, arith::RemSIOp> ||
-                std::is_same_v<OpTy, arith::RemUIOp>) {
-    if (rhs->isZero()) {
-      return op.emitError() << "division by zero during QCO DD simulation";
-    }
-    if (std::is_same_v<OpTy, arith::DivSIOp> && lhs->isMinSignedValue() &&
-        rhs->isAllOnes()) {
-      return op.emitOpError("signed division overflow");
-    }
-  }
-  if constexpr (requires { op.hasNoSignedWrap(); }) {
-    // A double-width result is exact for add, subtract, multiply and shift.
-    if ((op.hasNoSignedWrap() &&
-         !combine(lhs->sext(2 * width), rhs->sext(2 * width))
-              .isSignedIntN(width)) ||
-        (op.hasNoUnsignedWrap() &&
-         !combine(lhs->zext(2 * width), rhs->zext(2 * width)).isIntN(width))) {
-      return classical.poison(op.getResult());
-    }
-  }
-  const auto result = combine(*lhs, *rhs);
-  if constexpr (requires { op.getIsExact(); }) {
-    if (op.getIsExact()) {
-      // An exact right shift or division must reconstruct the dividend.
-      const auto restored = shift ? result.shl(*rhs) : result * rhs.value();
-      if (restored != *lhs) {
-        return classical.poison(op.getResult());
-      }
-    }
-  }
-  bindInteger(op.getResult(), result, classical);
-  return success();
-}
-
 static LogicalResult applyFloatOp(Operation& op, ClassicalEnv& classical) {
   SmallVector<llvm::APFloat, 2> operands;
   for (Value operand : op.getOperands()) {
@@ -1351,60 +1297,100 @@ static LogicalResult applyClassicalOp(Operation& op, WalkState& walk) {
     return op.emitError()
            << "QCO DD simulation only supports f64 classical values";
   }
+  const auto binary = [&classical]<typename Op>(Op integer,
+                                                auto combine) -> LogicalResult {
+    auto lhs = lookupInteger(integer.getLhs(), classical, integer);
+    auto rhs = lookupInteger(integer.getRhs(), classical, integer);
+    if (failed(lhs) || failed(rhs)) {
+      return failure();
+    }
+    constexpr bool shift = llvm::is_one_of<Op, arith::ShLIOp, arith::ShRUIOp,
+                                           arith::ShRSIOp>::value;
+    const auto width = lhs->getBitWidth();
+    if constexpr (shift) {
+      if (rhs->uge(width)) {
+        return integer.emitError()
+               << "shift amount out of range for QCO DD simulation";
+      }
+    }
+    if constexpr (llvm::is_one_of<Op, arith::DivUIOp, arith::DivSIOp,
+                                  arith::RemUIOp, arith::RemSIOp>::value) {
+      if (rhs->isZero()) {
+        return integer.emitError()
+               << "division by zero during QCO DD simulation";
+      }
+      if (std::is_same_v<Op, arith::DivSIOp> && lhs->isMinSignedValue() &&
+          rhs->isAllOnes()) {
+        return integer.emitOpError("signed division overflow");
+      }
+    }
+    if constexpr (requires { integer.hasNoSignedWrap(); }) {
+      // A double-width result is exact for add, subtract, multiply and shift.
+      if ((integer.hasNoSignedWrap() &&
+           !combine(lhs->sext(2 * width), rhs->sext(2 * width))
+                .isSignedIntN(width)) ||
+          (integer.hasNoUnsignedWrap() &&
+           !combine(lhs->zext(2 * width), rhs->zext(2 * width))
+                .isIntN(width))) {
+        return classical.poison(integer.getResult());
+      }
+    }
+    const auto result = combine(*lhs, *rhs);
+    if constexpr (requires { integer.getIsExact(); }) {
+      if (integer.getIsExact()) {
+        // An exact right shift or division must reconstruct the dividend.
+        const auto restored = shift ? result.shl(*rhs) : result * rhs.value();
+        if (restored != *lhs) {
+          return classical.poison(integer.getResult());
+        }
+      }
+    }
+    bindInteger(integer.getResult(), result, classical);
+    return success();
+  };
   return TypeSwitch<Operation*, LogicalResult>(&op)
-      .Case([&](arith::AddIOp integer) {
-        return applyIntegerBinaryOp(integer, classical, std::plus<>{});
+      .Case([&](arith::AddIOp i) { return binary(i, std::plus<>{}); })
+      .Case([&](arith::SubIOp i) { return binary(i, std::minus<>{}); })
+      .Case([&](arith::MulIOp i) { return binary(i, std::multiplies<>{}); })
+      .Case([&](arith::AndIOp i) { return binary(i, std::bit_and<>{}); })
+      .Case([&](arith::OrIOp i) { return binary(i, std::bit_or<>{}); })
+      .Case([&](arith::XOrIOp i) { return binary(i, std::bit_xor<>{}); })
+      .Case([&](arith::MaxSIOp i) { return binary(i, llvm::APIntOps::smax); })
+      .Case([&](arith::MinSIOp i) { return binary(i, llvm::APIntOps::smin); })
+      .Case([&](arith::MaxUIOp i) { return binary(i, llvm::APIntOps::umax); })
+      .Case([&](arith::MinUIOp i) { return binary(i, llvm::APIntOps::umin); })
+      .Case([&](arith::ShLIOp i) {
+        return binary(i, [](const auto& a, const auto& b) { return a.shl(b); });
       })
-      .Case([&](arith::SubIOp integer) {
-        return applyIntegerBinaryOp(integer, classical, std::minus<>{});
+      .Case([&](arith::ShRUIOp i) {
+        return binary(i,
+                      [](const auto& a, const auto& b) { return a.lshr(b); });
       })
-      .Case([&](arith::MulIOp integer) {
-        return applyIntegerBinaryOp(integer, classical, std::multiplies<>{});
+      .Case([&](arith::ShRSIOp i) {
+        return binary(i,
+                      [](const auto& a, const auto& b) { return a.ashr(b); });
       })
-      .Case([&](arith::AndIOp integer) {
-        return applyIntegerBinaryOp(integer, classical, std::bit_and<>{});
+      .Case([&](arith::DivUIOp i) {
+        return binary(i,
+                      [](const auto& a, const auto& b) { return a.udiv(b); });
       })
-      .Case([&](arith::OrIOp integer) {
-        return applyIntegerBinaryOp(integer, classical, std::bit_or<>{});
+      .Case([&](arith::DivSIOp i) {
+        return binary(i,
+                      [](const auto& a, const auto& b) { return a.sdiv(b); });
       })
-      .Case([&](arith::XOrIOp integer) {
-        return applyIntegerBinaryOp(integer, classical, std::bit_xor<>{});
+      .Case([&](arith::RemUIOp i) {
+        return binary(i,
+                      [](const auto& a, const auto& b) { return a.urem(b); });
       })
-      .Case([&](arith::MaxSIOp integer) {
-        return applyIntegerBinaryOp(integer, classical, llvm::APIntOps::smax);
-      })
-      .Case([&](arith::MinSIOp integer) {
-        return applyIntegerBinaryOp(integer, classical, llvm::APIntOps::smin);
-      })
-      .Case([&](arith::MaxUIOp integer) {
-        return applyIntegerBinaryOp(integer, classical, llvm::APIntOps::umax);
-      })
-      .Case([&](arith::MinUIOp integer) {
-        return applyIntegerBinaryOp(integer, classical, llvm::APIntOps::umin);
-      })
-      .Case([&](arith::ShLIOp shift) {
-        return applyIntegerBinaryOp(
-            shift, classical,
-            [](const auto& a, const auto& b) { return a.shl(b); });
-      })
-      .Case([&](arith::ShRUIOp shift) {
-        return applyIntegerBinaryOp(
-            shift, classical,
-            [](const auto& a, const auto& b) { return a.lshr(b); });
-      })
-      .Case([&](arith::ShRSIOp shift) {
-        return applyIntegerBinaryOp(
-            shift, classical,
-            [](const auto& a, const auto& b) { return a.ashr(b); });
+      .Case([&](arith::RemSIOp i) {
+        return binary(i,
+                      [](const auto& a, const auto& b) { return a.srem(b); });
       })
       .Case([&](arith::CmpIOp cmp) {
-        return applyIntegerBinaryOp(
-            cmp, classical,
-            [&](const llvm::APInt& lhs, const llvm::APInt& rhs) {
-              return llvm::APInt(1,
-                                 static_cast<uint64_t>(arith::applyCmpPredicate(
-                                     cmp.getPredicate(), lhs, rhs)));
-            });
+        return binary(cmp, [&](const auto& lhs, const auto& rhs) {
+          return llvm::APInt(1, static_cast<uint64_t>(arith::applyCmpPredicate(
+                                    cmp.getPredicate(), lhs, rhs)));
+        });
       })
       .Case([&](math::CtPopOp count) -> LogicalResult {
         auto value = lookupInteger(count.getOperand(), classical, count);
@@ -1432,35 +1418,12 @@ static LogicalResult applyClassicalOp(Operation& op, WalkState& walk) {
         if (failed(lhs) || failed(rhs) || failed(distance)) {
           return failure();
         }
-        const auto width = lhs->getBitWidth();
-        const auto amount = static_cast<unsigned>(distance->urem(width));
-        const bool left = isa<LLVM::FshlOp>(shift);
-        auto value = amount == 0
-                         ? (left ? *lhs : *rhs)
-                         : lhs->shl(left ? amount : width - amount) |
-                               rhs->lshr(left ? width - amount : amount);
-        bindInteger(shift->getResult(0), value, classical);
+        const auto funnelShift = isa<LLVM::FshlOp>(shift)
+                                     ? llvm::APIntOps::fshl
+                                     : llvm::APIntOps::fshr;
+        bindInteger(shift->getResult(0), funnelShift(*lhs, *rhs, *distance),
+                    classical);
         return success();
-      })
-      .Case([&](arith::DivUIOp value) {
-        return applyIntegerBinaryOp(
-            value, classical,
-            [](const auto& a, const auto& b) { return a.udiv(b); });
-      })
-      .Case([&](arith::DivSIOp value) {
-        return applyIntegerBinaryOp(
-            value, classical,
-            [](const auto& a, const auto& b) { return a.sdiv(b); });
-      })
-      .Case([&](arith::RemUIOp value) {
-        return applyIntegerBinaryOp(
-            value, classical,
-            [](const auto& a, const auto& b) { return a.urem(b); });
-      })
-      .Case([&](arith::RemSIOp value) {
-        return applyIntegerBinaryOp(
-            value, classical,
-            [](const auto& a, const auto& b) { return a.srem(b); });
       })
       .Case([&](arith::SelectOp select) -> LogicalResult {
         auto condition = lookupBool(select.getCondition(), classical, select);
