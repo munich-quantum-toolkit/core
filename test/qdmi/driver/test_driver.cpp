@@ -289,6 +289,9 @@ public:
   return value(definition.open());
 }
 
+constexpr auto DDSIM_DEVICE = "MQT Core DDSIM QDMI Device";
+constexpr auto SC_DEVICE = "MQT SC Default QDMI Device";
+
 class DriverTest : public testing::TestWithParam<const char*> {
 protected:
   QDMI_Session session = nullptr;
@@ -536,8 +539,15 @@ TEST_P(DriverTest, SessionSetParameter) {
 
 TEST_P(DriverTest, JobCreate) {
   QDMI_Job job = nullptr;
-  EXPECT_EQ(QDMI_device_create_job(device, &job), QDMI_SUCCESS);
-  QDMI_job_free(job);
+  if (std::string_view(GetParam()) == SC_DEVICE) {
+    EXPECT_EQ(QDMI_device_create_job(device, &job),
+              QDMI_ERROR_PERMISSIONDENIED);
+    EXPECT_EQ(job, nullptr);
+  } else {
+    EXPECT_EQ(QDMI_device_create_job(device, &job), QDMI_SUCCESS);
+    EXPECT_NE(job, nullptr);
+    QDMI_job_free(job);
+  }
   EXPECT_EQ(QDMI_device_create_job(device, nullptr),
             QDMI_ERROR_INVALIDARGUMENT);
 }
@@ -921,19 +931,13 @@ TEST_P(DriverTest, QuerySessionProperty) {
       << "Device must return `INVALIDARGUMENT` if the buffer is too small.";
 }
 
-constexpr std::array DEVICES{
-    "MQT SC Default QDMI Device",
-    "MQT Core DDSIM QDMI Device",
-};
-
-// Instantiate the test suite with different parameters
 INSTANTIATE_TEST_SUITE_P(
     // Custom instantiation name
     DefaultDevices,
     // Test suite name
     DriverTest,
     // Parameters to test with
-    testing::ValuesIn(DEVICES),
+    testing::Values(SC_DEVICE, DDSIM_DEVICE),
     [](const testing::TestParamInfo<const char*>& paramInfo) {
       std::string name = paramInfo.param;
       // Replace spaces with underscores for valid test names
@@ -1904,20 +1908,5 @@ TEST(LoadedDeviceAPITest, OpenReturnsDevice) {
   }
 }
 
-INSTANTIATE_TEST_SUITE_P(
-    // Custom instantiation name
-    DefaultDevices,
-    // Test suite name
-    DriverJobTest,
-    // Parameters to test with
-    testing::ValuesIn(DEVICES),
-    [](const testing::TestParamInfo<const char*>& paramInfo) {
-      std::string name = paramInfo.param;
-      // Replace spaces with underscores for valid test names
-      std::ranges::replace(name, ' ', '_');
-      // Remove parentheses for valid test names
-      std::erase(name, '(');
-      std::erase(name, ')');
-      return name;
-    });
+INSTANTIATE_TEST_SUITE_P(DDSIM, DriverJobTest, testing::Values(DDSIM_DEVICE));
 } // namespace

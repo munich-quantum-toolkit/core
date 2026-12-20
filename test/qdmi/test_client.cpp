@@ -611,6 +611,9 @@ TEST(DeviceMetadataTest, QueriesLocalCalibrationAndTopology) {
   EXPECT_EQ(value(device.getDurationUnit()), "ns");
   EXPECT_EQ(value(device.getDurationScaleFactor()), 1.0);
   EXPECT_TRUE(value(device.getSupportedProgramFormats()).empty());
+  const auto support = value(device.getJobParameterSupport());
+  EXPECT_FALSE(support.seed);
+  EXPECT_FALSE(support.reservationId);
   EXPECT_TRUE(value(device.getChildDevices()).empty());
   EXPECT_EQ(value(device.getLengthUnit()), std::nullopt);
   EXPECT_EQ(value(device.getLengthScaleFactor()), std::nullopt);
