@@ -111,11 +111,26 @@ static void apply2x2LeftToRowPair(const ArrayRef<Complex> gate, Complex& a,
   b = newB;
 }
 
+/// Wire zero is the most significant bit.
+[[nodiscard]] static size_t qubitMask(size_t numQubits, size_t qubitIndex) {
+  assert(qubitIndex < numQubits &&
+         numQubits <= std::numeric_limits<size_t>::digits);
+  return size_t{1} << (numQubits - 1 - qubitIndex);
+}
+
+[[nodiscard]] static std::array<size_t, Matrix4x4::K_ROWS>
+twoQubitOffsets(size_t numQubits, size_t q0Index, size_t q1Index) {
+  assert(q0Index != q1Index);
+  const auto high = qubitMask(numQubits, q0Index);
+  const auto low = qubitMask(numQubits, q1Index);
+  return {0, low, high, high | low};
+}
+
 /// Apply a single-qubit gate to the row pairs that differ in its target bit.
 static void applyEmbedded1Q(MutableArrayRef<Complex> data, size_t dim,
                             const Matrix2x2& gate, size_t numQubits,
                             size_t qubitIndex) {
-  const size_t mask = size_t{1} << (numQubits - 1 - qubitIndex);
+  const size_t mask = qubitMask(numQubits, qubitIndex);
   const size_t step = mask << 1U;
   for (size_t chunk = 0; chunk < dim; chunk += step) {
     for (size_t inner = 0; inner < mask; ++inner) {
@@ -201,34 +216,26 @@ checkedFlatIndex(const int64_t row, const int64_t col, const int64_t dim) {
   return static_cast<int64_t>(uint64_t{1} << numQubits);
 }
 
-/// Returns the @p qubitIndex bit of a computational-basis label.
-///
-/// Qubit 0 is the MSB of @p stateIndex, matching @ref Matrix4x4::kron and
-/// @ref Matrix2x2::embedInNqubit.
-[[nodiscard]] static size_t qubitBitAt(const size_t stateIndex,
-                                       const size_t numQubits,
-                                       const size_t qubitIndex) {
-  return (stateIndex >> (numQubits - 1 - qubitIndex)) & 1U;
-}
-
-/// True when row and col agree on every wire except @p skipA and @p
-/// skipB.
-///
-/// Used when embedding a gate: untouched qubits must match or the matrix entry
-/// is zero. For a single-qubit embed, pass @p skipB = @p numQubits so only @p
-/// skipA is skipped.
-[[nodiscard]] static bool
-otherQubitBitsMatch(const size_t row, const size_t col, const size_t numQubits,
-                    const size_t skipA, const size_t skipB) {
-  for (size_t q = 0; q < numQubits; ++q) {
-    if (q == skipA || q == skipB) {
+/// For each assignment of the spectator wires, place one copy of the gate.
+/// The last offset has all target bits set, so it also serves as the mask.
+template <typename Matrix>
+[[nodiscard]] static DynamicMatrix
+embedGate(const Matrix& gate, const size_t numQubits,
+          const std::array<size_t, Matrix::K_ROWS>& offsets) {
+  const auto dim = checkedHilbertDim(numQubits);
+  DynamicMatrix out(dim);
+  for (size_t base = 0; base < checkedDim(dim); ++base) {
+    if ((base & offsets.back()) != 0) {
       continue;
     }
-    if (qubitBitAt(row, numQubits, q) != qubitBitAt(col, numQubits, q)) {
-      return false;
+    for (size_t row = 0; row < offsets.size(); ++row) {
+      for (size_t col = 0; col < offsets.size(); ++col) {
+        out(static_cast<int64_t>(base | offsets[row]),
+            static_cast<int64_t>(base | offsets[col])) = gate(row, col);
+      }
     }
   }
-  return true;
+  return out;
 }
 
 Complex& Matrix1x1::operator()(const size_t row, const size_t col) {
@@ -318,26 +325,10 @@ bool Matrix2x2::assignFrom(const DynamicMatrix& src) {
 
 DynamicMatrix Matrix2x2::embedInNqubit(const size_t numQubits,
                                        const size_t qubitIndex) const {
-  assert(qubitIndex < numQubits &&
-         "Invalid qubit index for single-qubit embed");
   if (numQubits == 2) {
     return DynamicMatrix(embedInTwoQubit(qubitIndex));
   }
-  const auto dim = checkedHilbertDim(numQubits);
-  DynamicMatrix out(dim);
-  const auto udim = static_cast<size_t>(dim);
-  for (size_t row = 0; row < udim; ++row) {
-    for (size_t col = 0; col < udim; ++col) {
-      if (!otherQubitBitsMatch(row, col, numQubits, qubitIndex, numQubits)) {
-        continue;
-      }
-      const size_t rowBit = qubitBitAt(row, numQubits, qubitIndex);
-      const size_t colBit = qubitBitAt(col, numQubits, qubitIndex);
-      out(static_cast<int64_t>(row), static_cast<int64_t>(col)) =
-          (*this)(rowBit, colBit);
-    }
-  }
-  return out;
+  return embedGate(*this, numQubits, {0, qubitMask(numQubits, qubitIndex)});
 }
 
 Matrix4x4 Matrix2x2::embedInTwoQubit(const size_t qubitIndex) const {
@@ -505,28 +496,11 @@ bool Matrix4x4::assignFrom(const DynamicMatrix& src) {
 DynamicMatrix Matrix4x4::embedInNqubit(const size_t numQubits,
                                        const size_t q0Index,
                                        const size_t q1Index) const {
-  assert(q0Index < numQubits && q1Index < numQubits && q0Index != q1Index &&
-         "Invalid qubit indices for two-qubit embed");
   if (numQubits == 2) {
     return DynamicMatrix(reorderForQubits(q0Index, q1Index));
   }
-  const auto dim = checkedHilbertDim(numQubits);
-  DynamicMatrix out(dim);
-  const auto udim = static_cast<size_t>(dim);
-  for (size_t row = 0; row < udim; ++row) {
-    for (size_t col = 0; col < udim; ++col) {
-      if (!otherQubitBitsMatch(row, col, numQubits, q0Index, q1Index)) {
-        continue;
-      }
-      const size_t rowPair = (qubitBitAt(row, numQubits, q0Index) << 1U) |
-                             qubitBitAt(row, numQubits, q1Index);
-      const size_t colPair = (qubitBitAt(col, numQubits, q0Index) << 1U) |
-                             qubitBitAt(col, numQubits, q1Index);
-      out(static_cast<int64_t>(row), static_cast<int64_t>(col)) =
-          (*this)(rowPair, colPair);
-    }
-  }
-  return out;
+  return embedGate(*this, numQubits,
+                   twoQubitOffsets(numQubits, q0Index, q1Index));
 }
 
 Matrix4x4 Matrix4x4::reorderForQubits(const size_t q0Index,
@@ -1880,16 +1854,8 @@ void DynamicMatrix::premultiplyBy(const DynamicMatrix& lhs) {
 void DynamicMatrix::premultiplyByEmbedded1Q(const Matrix2x2& gate,
                                             const size_t numQubits,
                                             const size_t qubitIndex) {
-  assert(qubitIndex < numQubits &&
-         static_cast<uint64_t>(rows()) == (uint64_t{1} << numQubits) &&
+  assert(rows() == checkedHilbertDim(numQubits) &&
          "Matrix dimension must match numQubits");
-  if (std::cmp_equal(rows(), Matrix2x2::K_ROWS)) {
-    assert(qubitIndex == 0);
-    std::array<Complex, Matrix2x2::K_SIZE_AT_COMPILE_TIME> tmp{};
-    multiply2x2(gate.data, data_, tmp);
-    data_.assign(tmp.begin(), tmp.end());
-    return;
-  }
   applyEmbedded1Q(data_, checkedDim(rows()), gate, numQubits, qubitIndex);
 }
 
@@ -1897,42 +1863,19 @@ void DynamicMatrix::premultiplyByEmbedded2Q(const Matrix4x4& gate,
                                             const size_t numQubits,
                                             const size_t q0Index,
                                             const size_t q1Index) {
-  assert(q0Index < numQubits && q1Index < numQubits && q0Index != q1Index &&
-         static_cast<uint64_t>(rows()) == (uint64_t{1} << numQubits) &&
+  assert(rows() == checkedHilbertDim(numQubits) &&
          "Matrix dimension must match numQubits");
-  if (std::cmp_equal(rows(), Matrix4x4::K_ROWS)) {
-    assert(q0Index == 0 && q1Index == 1);
-    std::array<Complex, Matrix4x4::K_SIZE_AT_COMPILE_TIME> tmp{};
-    multiply4x4(gate.data, data_, tmp);
-    data_.assign(tmp.begin(), tmp.end());
-    return;
-  }
   const auto udim = checkedDim(rows());
-  const size_t mask0 = size_t{1} << (numQubits - 1 - q0Index);
-  const size_t mask1 = size_t{1} << (numQubits - 1 - q1Index);
-  for (size_t block = 0; block < (udim >> 2U); ++block) {
-    size_t base = 0;
-    size_t rest = block;
-    for (size_t q = 0; q < numQubits; ++q) {
-      if (q == q0Index || q == q1Index) {
-        continue;
-      }
-      if ((rest & 1U) != 0) {
-        base |= size_t{1} << (numQubits - 1 - q);
-      }
-      rest >>= 1U;
+  const auto offsets = twoQubitOffsets(numQubits, q0Index, q1Index);
+  for (size_t base = 0; base < udim; ++base) {
+    if ((base & offsets.back()) != 0) {
+      continue;
     }
-    const std::array<size_t, Matrix4x4::K_ROWS> rowIdx = {
-        base,
-        base | mask1,
-        base | mask0,
-        base | mask0 | mask1,
-    };
     for (size_t col = 0; col < udim; ++col) {
-      apply4x4LeftToColumn(gate.data, data_[(rowIdx[0] * udim) + col],
-                           data_[(rowIdx[1] * udim) + col],
-                           data_[(rowIdx[2] * udim) + col],
-                           data_[(rowIdx[3] * udim) + col]);
+      apply4x4LeftToColumn(gate.data, data_[(base * udim) + col],
+                           data_[((base | offsets[1]) * udim) + col],
+                           data_[((base | offsets[2]) * udim) + col],
+                           data_[((base | offsets[3]) * udim) + col]);
     }
   }
 }

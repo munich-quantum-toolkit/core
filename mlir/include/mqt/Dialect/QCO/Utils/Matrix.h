@@ -693,9 +693,7 @@ public:
   /// Premultiplies by a two-qubit gate embedded on @p q0Index and @p
   /// q1Index.
   ///
-  /// @p gate must already be reordered for wires @p q0Index and @p q1Index when
-  /// @p numQubits is 2. Uses the same MSB-first convention as @ref
-  /// Matrix4x4::embedInNqubit.
+  /// Uses the same MSB-first wire convention as @ref Matrix4x4::embedInNqubit.
   ///
   /// @param gate Two-qubit unitary.
   /// @param numQubits Number of qubits in this matrix.
