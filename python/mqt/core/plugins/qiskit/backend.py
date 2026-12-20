@@ -50,7 +50,7 @@ from mqt.core.qdmi.builtin_driver import open_device
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping, Sequence
-    from typing import ClassVar, Literal, Unpack
+    from typing import ClassVar, Literal, Self, Unpack
 
     from qiskit.circuit.parameterexpression import ParameterValueType
     from qiskit.transpiler import CouplingMap, Target
@@ -142,7 +142,7 @@ class QDMIBackend(BackendV2):
         provider: QDMIProvider | None = None,
         session_parameters: QDMISessionParameters | None = None,
         **overrides: Unpack[QDMISessionParameters],
-    ) -> QDMIBackend:
+    ) -> Self:
         """Open a client-visible QDMI device and adapt it for Qiskit.
 
         Args:
@@ -497,15 +497,37 @@ class DDSIMBackend(QDMIBackend):
     Set ``max_workers=0`` for automatic concurrency or ``1`` for serial sampling.
 
     Args:
-        num_qubits: Maximum circuit width, from 1 to 65,535. None selects
-            the full simulator capacity. Set this to the required width
-            to limit target construction and transpiler circuit expansion.
+        num_qubits: Maximum circuit width for a new session, from 1 to 65,535.
+            Set this to the required width to limit target construction and
+            transpiler circuit expansion. Omit it to use the configured width.
         max_workers: Default worker limit for each run. Zero selects automatic concurrency.
+        device: An open DDSIM device. Omit ``num_qubits`` to keep its session width.
+        provider: The provider instance that created this backend.
     """
 
-    def __init__(self, num_qubits: int | None = None, *, max_workers: int = 0) -> None:
-        """Create a sampling backend with its own QDMI session."""
-        super().__init__(ddsim.open_device(num_qubits))
+    def __init__(
+        self,
+        num_qubits: int | None = None,
+        *,
+        max_workers: int = 0,
+        device: QDMIDevice | None = None,
+        provider: QDMIProvider | None = None,
+    ) -> None:
+        """Open a DDSIM session or reuse an existing one.
+
+        Raises:
+            ValueError: If the device is not DDSIM or both ``device`` and ``num_qubits`` are supplied.
+        """
+        if device is None:
+            device = ddsim.open_device(num_qubits)
+        elif num_qubits is not None:
+            msg = "Omit num_qubits when reusing an open DDSIM device."
+            raise ValueError(msg)
+        # A catalogue can register the DDSIM library under several device IDs.
+        elif device.name() != "MQT Core DDSIM QDMI Device":
+            msg = "DDSIMBackend requires a DDSIM device."
+            raise ValueError(msg)
+        super().__init__(device, provider)
         self.set_options(max_workers=max_workers)
 
     _job_options: ClassVar[Mapping[str, object]] = {"max_workers": 0}

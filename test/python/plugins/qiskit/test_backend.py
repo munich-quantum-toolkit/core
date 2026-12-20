@@ -17,7 +17,7 @@ import re
 import struct
 import weakref
 from pathlib import Path
-from typing import TYPE_CHECKING, cast, get_type_hints
+from typing import TYPE_CHECKING, assert_type, cast, get_type_hints
 from unittest.mock import MagicMock
 
 import numpy as np
@@ -42,6 +42,7 @@ from mqt.core.plugins.qiskit import (
     CircuitValidationError,
     DDSIMBackend,
     QDMIBackend,
+    QDMIProvider,
     UnsupportedOperationError,
 )
 from mqt.core.qdmi import CustomSessionParameter, Job, ProgramFormat, Session, open_ddsim_device
@@ -121,8 +122,25 @@ def test_direct_backend_device_id() -> None:
     device = open_ddsim_device(1)
     assert QDMIBackend(device).device_id == device.id
     assert QDMIBackend(device, device_id=device.id).device is device
+    assert DDSIMBackend(device=device).device is device
     with pytest.raises(ValueError, match="must match"):
         QDMIBackend(device, device_id="other.device")
+    with pytest.raises(ValueError, match="num_qubits"):
+        DDSIMBackend(device=device, num_qubits=1)
+
+
+def test_ddsim_from_device_id() -> None:
+    """Keep the provider, session width and DDSIM options through the inherited factory."""
+    provider = QDMIProvider()
+    backend = DDSIMBackend.from_device_id(
+        "mqt.ddsim.default", provider=provider, custom_parameters={CustomSessionParameter.CUSTOM1: "2"}
+    )
+    assert_type(backend, DDSIMBackend)
+    assert backend.provider is provider
+    assert backend.num_qubits == 2
+    assert backend.options.max_workers == 0
+    with pytest.raises(ValueError, match="DDSIM"):
+        DDSIMBackend.from_device_id("mqt.sc.default")
 
 
 @pytest.mark.parametrize(

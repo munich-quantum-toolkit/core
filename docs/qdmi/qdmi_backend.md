@@ -60,8 +60,13 @@ execution path, shot count, and worker configuration. Use `backend.sampler()`
 and `backend.estimator()` for Qiskit V2 primitives.
 
 Choose `num_qubits` to cover the circuit width. It limits target construction
-and the idle qubits added by Qiskit for an explicit layout. Omitting it selects
-all 65,535 sites. See {doc}`ddsim_device` for session configuration.
+and the idle qubits added by Qiskit for an explicit layout. Omitting it uses the
+[configured width](ddsim_device.md#session-width), which defaults to 65,535.
+
+Use `DDSIMBackend.from_device_id("mqt.ddsim.default")` to select DDSIM by ID. To
+reuse an open DDSIM session, pass `DDSIMBackend(device=device)` and omit
+`num_qubits`. The session fixes the width. In both cases, you can set
+`max_workers` on each call to `backend.run`.
 
 ## Choose another device
 
