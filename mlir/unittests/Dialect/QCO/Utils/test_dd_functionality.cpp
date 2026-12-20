@@ -2535,6 +2535,25 @@ TEST_F(QCODDFunctionalityTest, SimulateScfForAndFuncCallWithClassicalValues) {
   EXPECT_EQ(visits, 1U);
 }
 
+TEST_F(QCODDFunctionalityTest, ScfForKeepsCapturedWire) {
+  auto mod = parseSourceString<ModuleOp>(R"mlir(
+    func.func @main() attributes {mqt.entry_point} {
+      %q = qco.static 0 : !qco.qubit
+      %zero = arith.constant 0 : index
+      %one = arith.constant 1 : index
+      %three = arith.constant 3 : index
+      scf.for %i = %zero to %three step %one {
+        %out = qco.x %q : !qco.qubit
+        qco.sink %out : !qco.qubit
+      }
+      return
+    }
+  )mlir",
+                                         context.get());
+  ASSERT_TRUE(mod);
+  expectSimulatesFromZero(mainFunc(*mod), true);
+}
+
 TEST_F(QCODDFunctionalityTest, ScfForCarriesQubitsSimultaneously) {
   auto mod = parseSourceString<ModuleOp>(R"mlir(
     module {
