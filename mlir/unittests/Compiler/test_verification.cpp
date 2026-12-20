@@ -623,6 +623,24 @@ TEST(CompilerVerification, AccountsForUnitarityOfResolvedPowers) {
 
 constexpr auto READOUT = qco::VerificationRelation::TerminalProbabilities;
 
+TEST(CompilerVerification, CommonPrefixesMustPreserveFixedInputs) {
+  // The CX would be invisible if we also cancelled the common H on q[0].
+  for (const bool readout : {false, true}) {
+    std::string prefix = "qubit[4] q; h q[2]; cz q[0], q[2]; h q[0]; ";
+    const std::string tail = readout ? "bit c; c = measure q[1];" : "";
+    auto a = fromQASM(prefix + tail);
+    prefix += "cx q[0], q[1]; ";
+    auto b = fromQASM(prefix + tail);
+    ASSERT_TRUE(succeeded(a));
+    ASSERT_TRUE(succeeded(b));
+    qco::VerificationOptions options{.zeroInputs = {0}};
+    if (readout) {
+      options.relation = READOUT;
+    }
+    EXPECT_EQ(value(verify(*a, *b, options)).verdict, Verdict::NotEquivalent);
+  }
+}
+
 TEST(CompilerVerification, ChecksSymbolicReadoutByDestination) {
   const std::string decl = "input float[64] a; qubit[3] q; bit[3] c; h q; ";
   auto source = fromQASM(decl + "for int i in [0:2] { c[i] = measure q[i]; }");
