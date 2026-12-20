@@ -425,12 +425,9 @@ protected:
       qco::InvOp::getLoweringPatterns(patterns, &getContext());
       qco::populateFixedGatePatterns(patterns);
       qco::GPhaseOp::getOptimizationPatterns(patterns, &getContext());
-      qco::POp::getOptimizationPatterns(patterns, &getContext());
       qco::ROp::getOptimizationPatterns(patterns, &getContext());
       populateTwoQubitRotationPatterns(patterns, target ? &*target : nullptr);
-      qco::RXOp::getOptimizationPatterns(patterns, &getContext());
-      qco::RYOp::getOptimizationPatterns(patterns, &getContext());
-      qco::RZOp::getOptimizationPatterns(patterns, &getContext());
+      qco::populateSingleQubitRotationPatterns(patterns);
       patterns.add(mergeCommutingRotations<qco::RXOp>);
       patterns.add(mergeCommutingRotations<qco::RYOp>);
       patterns.add(mergeCommutingRotations<qco::RZOp>);
