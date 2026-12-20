@@ -30,6 +30,7 @@
 #include "mqt/Dialect/QCO/Utils/WireIterator.h"
 #include "mqt/Dialect/QTensor/IR/QTensorDialect.h"
 
+#include "Dialect/QCO/Transforms/NativeDecomposition.h"
 #include "VerificationTest.h"
 
 #include "gtest/gtest.h"
@@ -1170,14 +1171,14 @@ TEST_F(TargetSynthesisTest, NativeCostSelectsCheapestAvailableEntangler) {
                                [count](size_t cost) { return cost <= count; });
         ASSERT_TRUE(decomposition);
         EXPECT_EQ(decomposition->selection.entangler.gate, entangler);
-        EXPECT_EQ(decomposition->native->numBasisUses, count);
+        EXPECT_EQ(decomposition->native->steps.size(), count);
         const auto early =
             analysis.decompose(matrix, target, sites, {},
                                NativeCostAnalysis::Stage::BeforeRouting);
         ASSERT_TRUE(early);
         EXPECT_EQ(early->selection.entangler.gate,
                   entangler == GateKind::CZ ? GateKind::RZZ : entangler);
-        EXPECT_EQ(early->native->numBasisUses, count);
+        EXPECT_EQ(early->native->steps.size(), count);
         EXPECT_FALSE(
             analysis.decompose(matrix, target, sites,
                                [count](size_t cost) { return cost < count; }));
@@ -1431,6 +1432,20 @@ TEST_F(TargetSynthesisTest, SharedNativeCostsPreserveSwapOrientations) {
   }
 }
 
+static void expectSameDecomposition(
+    const mlir::qco::decomposition::TwoQubitNativeDecomposition& actual,
+    const mlir::qco::decomposition::TwoQubitNativeDecomposition& expected) {
+  EXPECT_EQ(actual.globalPhase, expected.globalPhase);
+  EXPECT_EQ(actual.initial.q0.data, expected.initial.q0.data);
+  EXPECT_EQ(actual.initial.q1.data, expected.initial.q1.data);
+  ASSERT_EQ(actual.steps.size(), expected.steps.size());
+  for (const auto& [a, b] : llvm::zip_equal(actual.steps, expected.steps)) {
+    EXPECT_EQ(a.angle, b.angle);
+    EXPECT_EQ(a.after.q0.data, b.after.q0.data);
+    EXPECT_EQ(a.after.q1.data, b.after.q1.data);
+  }
+}
+
 TEST_F(TargetSynthesisTest, NativeCachesPreserveDecompositionsAfterEviction) {
   using mlir::qco::Matrix4x4;
   using mlir::qco::NativeCostAnalysis;
@@ -1465,7 +1480,7 @@ TEST_F(TargetSynthesisTest, NativeCachesPreserveDecompositionsAfterEviction) {
       }
       EXPECT_EQ(analysis.matrixCost(matrix, target, sites),
                 expectedCount
-                    ? std::optional<size_t>(expectedCount->numBasisUses)
+                    ? std::optional<size_t>(expectedCount->steps.size())
                     : std::nullopt);
       for (const auto basis : {
                Target::GateKind::CX,
@@ -1480,20 +1495,13 @@ TEST_F(TargetSynthesisTest, NativeCachesPreserveDecompositionsAfterEviction) {
         if (!expected) {
           continue;
         }
-        EXPECT_EQ(actual->numBasisUses, expected->numBasisUses);
-        EXPECT_EQ(actual->globalPhase, expected->globalPhase);
-        ASSERT_EQ(actual->singleQubitFactors.size(),
-                  expected->singleQubitFactors.size());
-        for (size_t j = 0; j < actual->singleQubitFactors.size(); ++j) {
-          EXPECT_EQ(actual->singleQubitFactors[j].data,
-                    expected->singleQubitFactors[j].data);
-        }
+        expectSameDecomposition(*actual, *expected);
       }
       const auto expectedOther = decomposeUnitary2QWeyl(
           matrix, {.gate = Target::GateKind::CX}, seed + 1);
       EXPECT_EQ(otherSeed.matrixCost(matrix, target, sites),
                 expectedOther
-                    ? std::optional<size_t>(expectedOther->numBasisUses)
+                    ? std::optional<size_t>(expectedOther->steps.size())
                     : std::nullopt);
     }
   }
@@ -1510,20 +1518,13 @@ TEST_F(TargetSynthesisTest, NativeCacheCopiesAndMovesOwnTheirEntries) {
   ASSERT_TRUE(expected);
   const auto check = [&](NativeCostAnalysis& analysis) {
     const auto improves = [&](size_t count) {
-      return count < expected->numBasisUses;
+      return count < expected->steps.size();
     };
     EXPECT_FALSE(analysis.decompose(matrix, {.gate = basis}, improves));
     const auto& actual = analysis.decompose(matrix, {.gate = basis});
     ASSERT_TRUE(actual);
     EXPECT_FALSE(analysis.decompose(matrix, {.gate = basis}, improves));
-    EXPECT_EQ(actual->numBasisUses, expected->numBasisUses);
-    EXPECT_EQ(actual->globalPhase, expected->globalPhase);
-    ASSERT_EQ(actual->singleQubitFactors.size(),
-              expected->singleQubitFactors.size());
-    for (size_t i = 0; i < actual->singleQubitFactors.size(); ++i) {
-      EXPECT_EQ(actual->singleQubitFactors[i].data,
-                expected->singleQubitFactors[i].data);
-    }
+    expectSameDecomposition(*actual, *expected);
   };
   NativeCostAnalysis original(7);
   check(original);
@@ -3970,12 +3971,14 @@ TEST_F(TargetSynthesisTest, ParameterizedEntanglersUseCartanAngles) {
   using mlir::qco::decomposition::TwoQubitWeylDecomposition;
   for (const auto* name : {"rxx", "ryy", "rzx", "rzz"}) {
     SCOPED_TRACE(name);
-    const double angle = std::numbers::pi / 2.;
-    const auto primitive =
-        std::string(name) == "rxx"   ? RXXOp::unitaryMatrix(angle)
-        : std::string(name) == "ryy" ? mlir::qco::RYYOp::unitaryMatrix(angle)
-        : std::string(name) == "rzx" ? mlir::qco::RZXOp::unitaryMatrix(angle)
-                                     : mlir::qco::RZZOp::unitaryMatrix(angle);
+    const auto primitive = [name](double angle) {
+      return std::string(name) == "rxx" ? RXXOp::unitaryMatrix(angle)
+             : std::string(name) == "ryy"
+                 ? mlir::qco::RYYOp::unitaryMatrix(angle)
+             : std::string(name) == "rzx"
+                 ? mlir::qco::RZXOp::unitaryMatrix(angle)
+                 : mlir::qco::RZZOp::unitaryMatrix(angle);
+    };
     std::vector operations{
         valid(OperationCapability::create("u", 1, 3)),
         valid(OperationCapability::create("gphase", 0, 1)),
@@ -4015,8 +4018,8 @@ TEST_F(TargetSynthesisTest, ParameterizedEntanglersUseCartanAngles) {
       const auto& native =
           analysis.decompose(matrix, *target.synthesisBasis()->entangler);
       ASSERT_TRUE(native);
-      EXPECT_EQ(native->numBasisUses, count);
-      EXPECT_TRUE(mlir::qco::decomposition::unitaryMatrix(*native, primitive)
+      EXPECT_EQ(native->steps.size(), count);
+      EXPECT_TRUE(::mqt::test::reconstructNative(*native, primitive)
                       .isApprox(matrix, mlir::qco::MATRIX_TOLERANCE));
       EXPECT_EQ(analysis.matrixCost(matrix, target,
                                     std::array<Target::SiteId, 2>{0, 1}),
@@ -4046,7 +4049,7 @@ TEST_F(TargetSynthesisTest, ParameterizedEntanglersUseCartanAngles) {
                                             : Target::AngleSupport::Fixed,
                 });
     ASSERT_TRUE(native);
-    EXPECT_EQ(native->numBasisUses, parameterized ? 1U : 2U);
+    EXPECT_EQ(native->steps.size(), parameterized ? 1U : 2U);
   }
 }
 

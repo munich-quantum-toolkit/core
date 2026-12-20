@@ -19,6 +19,8 @@
 #include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
 #include "mqt/Dialect/QCO/Utils/Matrix.h"
 
+#include "Dialect/QCO/Transforms/NativeDecomposition.h"
+
 #include "gtest/gtest.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -54,6 +56,12 @@
 using namespace mlir;
 using namespace mlir::qco;
 using namespace mlir::qco::decomposition;
+
+static Matrix4x4 reconstructFixed(const TwoQubitNativeDecomposition& native,
+                                  const Matrix4x4& entangler) {
+  return ::mqt::test::reconstructNative(native,
+                                        [&](double) { return entangler; });
+}
 
 static constexpr Matrix4x4 TWO_QUBIT_CONTROLLED_X01 =
     Matrix4x4::fromElements(1.0, 0.0, 0.0, 0.0, //
@@ -302,13 +310,13 @@ TEST(WeylDecompositionStandalone, SeededNumericalRetriesReconstructUnitary) {
       const auto native = decomposeUnitary2QWeyl(unitary, {.gate = gate}, seed);
       ASSERT_TRUE(native);
       EXPECT_EQ(countUnitary2QWeyl(canonical->coordinates(), {.gate = gate}),
-                native->numBasisUses);
+                native->steps.size());
       const auto entangler =
           gate == CompilerTarget::GateKind::CZ
               ? TWO_QUBIT_CONTROLLED_Z
               : XXPlusYYOp::unitaryMatrix(-std::numbers::pi / 2., 0.);
-      EXPECT_TRUE(decomposition::unitaryMatrix(*native, entangler)
-                      .isApprox(unitary, 1e-10));
+      EXPECT_TRUE(
+          reconstructFixed(*native, entangler).isApprox(unitary, 1e-10));
     }
   }
 }
@@ -382,8 +390,8 @@ TEST_P(BasisDecomposerTest, ReconstructsTarget) {
   const auto decomposer = TwoQubitBasisDecomposer::create(basisMatrix);
   ASSERT_TRUE(decomposer);
   const auto decomposed = decomposer->twoQubitDecompose(*targetDecomposition);
-  EXPECT_TRUE(
-      unitaryMatrix(decomposed, basisMatrix).isApprox(target, WEYL_TOLERANCE));
+  EXPECT_TRUE(reconstructFixed(decomposed, basisMatrix)
+                  .isApprox(target, WEYL_TOLERANCE));
 }
 
 TEST(BasisDecomposerTest, Random) {
@@ -408,7 +416,7 @@ TEST(BasisDecomposerTest, Random) {
     const auto basis = distBasisGate(rng);
     const auto decomposed =
         decomposers[basis]->twoQubitDecompose(*targetDecomposition);
-    EXPECT_TRUE(unitaryMatrix(decomposed, basisMatrices[basis])
+    EXPECT_TRUE(reconstructFixed(decomposed, basisMatrices[basis])
                     .isApprox(originalMatrix, WEYL_TOLERANCE));
   }
 }
@@ -438,9 +446,9 @@ TEST(BasisDecomposerTest, PreservesResolvableAnglesAtUnitFidelity) {
     const auto weyl = TwoQubitWeylDecomposition::create(target, 1.);
     ASSERT_TRUE(weyl);
     const auto exact = decomposer->twoQubitDecompose(*weyl);
-    EXPECT_EQ(exact.numBasisUses, count);
-    EXPECT_EQ(exact.singleQubitFactors.size(), singleQubitFactorCount(count));
-    EXPECT_TRUE(unitaryMatrix(exact, basis).isApprox(target, WEYL_TOLERANCE));
+    EXPECT_EQ(exact.steps.size(), count);
+    EXPECT_TRUE(
+        reconstructFixed(exact, basis).isApprox(target, WEYL_TOLERANCE));
   }
 }
 
@@ -672,9 +680,9 @@ TEST(WeylSynthesisTest, CountsMatchNativeDecomposition) {
       const auto native = decomposeUnitary2QWeyl(target, {.gate = entangler});
       ASSERT_TRUE(native);
       EXPECT_EQ(countUnitary2QWeyl(kak->coordinates(), {.gate = entangler}),
-                native->numBasisUses);
+                native->steps.size());
       if (coordinates == 0) {
-        EXPECT_EQ(native->numBasisUses, 0U);
+        EXPECT_EQ(native->steps.size(), 0U);
       }
       if (entangler == CompilerTarget::GateKind::RZZ) {
         for (const auto angles : {
@@ -687,9 +695,9 @@ TEST(WeylSynthesisTest, CountsMatchNativeDecomposition) {
           };
           const auto rotations = decomposeUnitary2QWeyl(target, basis);
           ASSERT_TRUE(rotations);
-          EXPECT_EQ(rotations->numBasisUses, coordinates);
+          EXPECT_EQ(rotations->steps.size(), coordinates);
           EXPECT_EQ(countUnitary2QWeyl(kak->coordinates(), basis),
-                    rotations->numBasisUses);
+                    rotations->steps.size());
         }
       }
     }
@@ -720,7 +728,7 @@ reconstructSqrtISwap(const TwoQubitNativeDecomposition& result) {
                               0., s, qco::Complex(0., s), 0., // row 1
                               0., qco::Complex(0., s), s, 0., // row 2
                               0., 0., 0., 1.);                // row 3
-  return unitaryMatrix(result, gate);
+  return reconstructFixed(result, gate);
 }
 
 TEST(SqrtISwap, ChamberGridWithLocalFactorsAndPhase) {
@@ -749,7 +757,7 @@ TEST(SqrtISwap, ChamberGridWithLocalFactorsAndPhase) {
                              : (a == steps / 2 && b == steps / 2 && c == 0) ? 1
                              : a >= b + std::abs(c)                         ? 2
                                                                             : 3;
-        EXPECT_EQ(result->numBasisUses, expected);
+        EXPECT_EQ(result->steps.size(), expected);
         EXPECT_EQ(
             countUnitary2QWeyl(canonical->coordinates(),
                                {.gate = CompilerTarget::GateKind::SQRTISWAP}),
@@ -789,7 +797,7 @@ TEST(SqrtISwap, NearChamberBoundaries) {
       EXPECT_EQ(
           countUnitary2QWeyl(canonical->coordinates(),
                              {.gate = CompilerTarget::GateKind::SQRTISWAP}),
-          result->numBasisUses);
+          result->steps.size());
       const auto actual = reconstructSqrtISwap(*result);
       EXPECT_TRUE(
           actual.isApprox(canonical->unitaryMatrix(), 2. * WEYL_TOLERANCE));
@@ -797,7 +805,7 @@ TEST(SqrtISwap, NearChamberBoundaries) {
       EXPECT_GE(traceToFidelity(overlap), WEYL_DEFAULT_FIDELITY - 2e-15);
       EXPECT_NEAR(std::arg(overlap), 0., 1e-12);
       if (traceToFidelity(target.trace()) >= WEYL_DEFAULT_FIDELITY) {
-        EXPECT_EQ(result->numBasisUses, 0U);
+        EXPECT_EQ(result->steps.size(), 0U);
       }
     }
   }
@@ -836,12 +844,12 @@ TEST(SqrtISwap, RandomInteractionsAndLocalFactors) {
     const auto canonical =
         TwoQubitWeylDecomposition::create(target, WEYL_DEFAULT_FIDELITY);
     ASSERT_TRUE(canonical);
-    EXPECT_EQ(result->numBasisUses,
+    EXPECT_EQ(result->steps.size(),
               coordinates[0] >= coordinates[1] + std::abs(coordinates[2]) ? 2
                                                                           : 3);
     EXPECT_EQ(countUnitary2QWeyl(canonical->coordinates(),
                                  {.gate = CompilerTarget::GateKind::SQRTISWAP}),
-              result->numBasisUses);
+              result->steps.size());
     EXPECT_TRUE(reconstructSqrtISwap(*result).isApprox(target, 1e-9));
   }
 }
