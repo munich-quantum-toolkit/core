@@ -587,6 +587,14 @@ TEST_P(DriverTest, JobQueryProperty) {
 }
 
 TEST_P(DriverJobTest, JobQueryProperty) {
+  // The former PROGRAM slot is reserved.
+  // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
+  EXPECT_EQ(QDMI_job_query_property(job, static_cast<QDMI_Job_Property>(2), 0,
+                                    nullptr, nullptr),
+            QDMI_ERROR_NOTSUPPORTED);
+  EXPECT_EQ(
+      QDMI_job_query_property(job, QDMI_JOB_PROPERTY_MAX, 0, nullptr, nullptr),
+      QDMI_ERROR_INVALIDARGUMENT);
   EXPECT_THAT(
       QDMI_job_query_property(job, QDMI_JOB_PROPERTY_ID, 0, nullptr, nullptr),
       testing::AnyOf(QDMI_SUCCESS, QDMI_ERROR_NOTSUPPORTED));
