@@ -1345,7 +1345,7 @@ TEST(DDPackageTest, MatrixViewsValidateDimensionsAndQubits) {
   auto& package = *packageOwner;
   const std::array scalar{std::complex<fp>{0.25, 0.5}};
   EXPECT_EQ(value(package.makeGateDD(scalar, {})),
-            mEdge::terminal(package.cn.lookup(scalar[0])));
+            mEdge::terminal(package.cn.lookupRoot(ComplexValue{scalar[0]})));
   const auto entry = [&scalar](size_t, size_t) { return scalar[0]; };
   EXPECT_TRUE(value(package.makeDDFromMatrix(0, entry)).isOneTerminal());
   EXPECT_EQ(value(package.makeDDFromMatrix(1, entry)),
@@ -1380,7 +1380,7 @@ TEST(DDPackageTest, MatrixViewsValidateDimensionsAndQubits) {
   auto emptyOwner = value(Package::create(0));
   auto& empty = *emptyOwner;
   EXPECT_EQ(value(empty.makeGateDD(scalar, {})),
-            mEdge::terminal(empty.cn.lookup(scalar[0])));
+            mEdge::terminal(empty.cn.lookupRoot(ComplexValue{scalar[0]})));
 }
 
 TEST(DDPackageTest, MatrixConstructionRejectsRaggedRows) {

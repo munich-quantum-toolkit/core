@@ -456,6 +456,11 @@ equal subgraphs. Neither tolerance choice guarantees polynomial DD size for a
 circuit. Set the tolerance before creating packages. Existing decision diagrams
 keep their stored weights.
 
+Within a package, C++ `dd::Edge::operator==` compares the node and the stored
+weight by identity. Use `a.approximatelyEquals(b)` to compare weights within the
+DD tolerance on the same node. Neither comparison checks whether diagrams from
+different packages represent the same map.
+
 ````{admonition} Example _(Normalization of Decision Diagrams)_
 :class: tip
 

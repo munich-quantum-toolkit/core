@@ -221,7 +221,7 @@ private:
       return llvm::DenseMapInfo<Key>::getHashValue({e.p, e.w.tagged_});
     }
     static bool isEqual(const Edge<Node>& a, const Edge<Node>& b) {
-      return a.p == b.p && a.w == b.w;
+      return a == b;
     }
   };
   template <class Node>

@@ -45,14 +45,12 @@ template <class Node> struct Edge {
   Node* p;
   Complex w;
 
-  /// Compares node pointers and approximately compares the weights.
-  ///
-  /// Weight comparison uses a tolerance to account for floating-point error.
-  constexpr bool operator==(const Edge& other) const {
+  /// Compare the node and interned weight handles within a DD package.
+  [[nodiscard]] constexpr bool operator==(const Edge&) const noexcept = default;
+
+  /// Compare weights within tolerance on the same node.
+  [[nodiscard]] constexpr bool approximatelyEquals(const Edge& other) const {
     return p == other.p && w.approximatelyEquals(other.w);
-  }
-  constexpr bool operator!=(const Edge& other) const {
-    return !operator==(other);
   }
 
   /// Get the static zero terminal

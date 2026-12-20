@@ -600,7 +600,7 @@ static void cancelCommon(Circuit& a, Circuit& b, bool suffix) {
   while (common < std::min(a.gates.size(), b.gates.size())) {
     const auto x = next(a);
     const auto y = next(b);
-    if (x.p != y.p || x.w != y.w) {
+    if (x != y) {
       break;
     }
     a.package.decRef(x);
@@ -648,7 +648,7 @@ static LogicalResult alternate(Circuit& a, Circuit& b, Comparison& comparison) {
       return failure();
     }
     // Identical blocks cancel around a scalar, preserving its phase.
-    if (!miter.isTerminal() || lhs.p != rhs.p || lhs.w != rhs.w) {
+    if (!miter.isTerminal() || lhs != rhs) {
       const auto adjoint = package.conjugateTranspose(rhs);
       auto next = forward
                       ? package.multiply(package.multiply(lhs, miter), adjoint)

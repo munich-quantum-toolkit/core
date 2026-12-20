@@ -63,6 +63,15 @@ TEST(DDTableTest, CachedAdditionKeepsDistinctOperandsInOneBucket) {
   EXPECT_EQ(table.lookup(left, different), nullptr);
 }
 
+TEST(DDTableTest, ExactEdgeKeysKeepSmallRootComponents) {
+  auto dd = value(Package::create(0));
+  const auto unit = mEdge::one();
+  const auto tiny = ComplexNumbers::tolerance() / 8.;
+  const mEdge shifted{unit.p, dd->cn.lookupRoot({1., tiny})};
+  EXPECT_NE(unit, shifted);
+  EXPECT_TRUE(unit.approximatelyEquals(shifted));
+}
+
 TEST(DDTableTest, CanonicalHashesAreIndependentOfAllocationAddresses) {
   auto firstOwner = value(Package::create(2));
   auto& first = *firstOwner;
