@@ -25,10 +25,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
-#include <memory>
 #include <optional>
 #include <tuple>
 #include <utility>
+#include <vector>
 
 namespace mlir::qco {
 
@@ -59,7 +59,7 @@ static void adjointInto(ArrayRef<Complex> in, MutableArrayRef<Complex> out,
 }
 
 template <size_t Dim, size_t Size>
-static void assignFixedImpl(int64_t& dim, SmallVectorImpl<Complex>& data,
+static void assignFixedImpl(int64_t& dim, std::vector<Complex>& data,
                             const std::array<Complex, Size>& src) {
   dim = static_cast<int64_t>(Dim);
   data.assign(src.begin(), src.end());
@@ -1833,60 +1833,27 @@ bool Matrix8x8::assignFrom(const DynamicMatrix& src) {
   return assignFromDynamicImpl<K_ROWS, K_SIZE_AT_COMPILE_TIME>(src, data);
 }
 
-struct DynamicMatrix::Impl {
-  int64_t dim = 0;
-  SmallVector<Complex> data;
-};
-
-DynamicMatrix::DynamicMatrix() : impl_(std::make_unique<Impl>()) {}
-
 DynamicMatrix::DynamicMatrix(const int64_t dim)
-    : impl_(std::make_unique<Impl>()) {
-  impl_->dim = dim;
-  impl_->data.assign(checkedStorageSize(dim), Complex{});
+    : data_(checkedStorageSize(dim)), dim_(dim) {}
+
+DynamicMatrix::DynamicMatrix(const Matrix2x2& src) { assignFrom(src); }
+
+DynamicMatrix::DynamicMatrix(const Matrix4x4& src) { assignFrom(src); }
+
+DynamicMatrix::DynamicMatrix(const Matrix8x8& src) { assignFrom(src); }
+
+int64_t DynamicMatrix::rows() const {
+  // Moving the entries leaves the source empty.
+  return data_.empty() ? 0 : dim_;
 }
 
-DynamicMatrix::DynamicMatrix(const Matrix2x2& src)
-    : impl_(std::make_unique<Impl>()) {
-  assignFrom(src);
-}
-
-DynamicMatrix::DynamicMatrix(const Matrix4x4& src)
-    : impl_(std::make_unique<Impl>()) {
-  assignFrom(src);
-}
-
-DynamicMatrix::DynamicMatrix(const Matrix8x8& src)
-    : impl_(std::make_unique<Impl>()) {
-  assignFrom(src);
-}
-
-DynamicMatrix::DynamicMatrix(const DynamicMatrix& other)
-    : impl_(std::make_unique<Impl>(*other.impl_)) {}
-
-DynamicMatrix::DynamicMatrix(DynamicMatrix&& other) noexcept = default;
-
-DynamicMatrix& DynamicMatrix::operator=(const DynamicMatrix& other) {
-  if (this != &other) {
-    *impl_ = *other.impl_;
-  }
-  return *this;
-}
-
-DynamicMatrix&
-DynamicMatrix::operator=(DynamicMatrix&& other) noexcept = default;
-
-DynamicMatrix::~DynamicMatrix() = default;
-
-int64_t DynamicMatrix::rows() const { return impl_->dim; }
-
-int64_t DynamicMatrix::cols() const { return impl_->dim; }
+int64_t DynamicMatrix::cols() const { return rows(); }
 
 DynamicMatrix DynamicMatrix::identity(const int64_t dim) {
   DynamicMatrix matrix(dim);
   const auto udim = checkedDim(dim);
   for (size_t i = 0; i < udim; ++i) {
-    matrix.impl_->data[(i * udim) + i] = 1.0;
+    matrix.data_[(i * udim) + i] = 1.0;
   }
   return matrix;
 }
@@ -1896,92 +1863,87 @@ DynamicMatrix DynamicMatrix::fromAdjoint(const Matrix2x2& src) {
 }
 
 Complex& DynamicMatrix::operator()(const int64_t row, const int64_t col) {
-  return impl_
-      ->data[static_cast<size_t>(checkedFlatIndex(row, col, impl_->dim))];
+  return data_[static_cast<size_t>(checkedFlatIndex(row, col, rows()))];
 }
 
 Complex DynamicMatrix::operator()(const int64_t row, const int64_t col) const {
-  return impl_
-      ->data[static_cast<size_t>(checkedFlatIndex(row, col, impl_->dim))];
+  return data_[static_cast<size_t>(checkedFlatIndex(row, col, rows()))];
 }
 
 std::span<const Complex> DynamicMatrix::entries() const noexcept {
-  return {impl_->data.data(), impl_->data.size()};
+  return data_;
 }
 
 void DynamicMatrix::setBottomRightCorner(const Matrix2x2& block) {
-  copyBottomRightCorner(impl_->dim, impl_->data,
-                        static_cast<int64_t>(Matrix2x2::K_ROWS), block.data);
+  copyBottomRightCorner(rows(), data_, static_cast<int64_t>(Matrix2x2::K_ROWS),
+                        block.data);
 }
 
 void DynamicMatrix::setBottomRightCorner(const Matrix4x4& block) {
-  copyBottomRightCorner(impl_->dim, impl_->data,
-                        static_cast<int64_t>(Matrix4x4::K_ROWS), block.data);
+  copyBottomRightCorner(rows(), data_, static_cast<int64_t>(Matrix4x4::K_ROWS),
+                        block.data);
 }
 
 void DynamicMatrix::setBottomRightCorner(const DynamicMatrix& block) {
-  copyBottomRightCorner(impl_->dim, impl_->data, block.impl_->dim,
-                        block.impl_->data);
+  copyBottomRightCorner(rows(), data_, block.rows(), block.data_);
 }
 
 DynamicMatrix DynamicMatrix::adjoint() const {
-  DynamicMatrix out(impl_->dim);
-  adjointInto(impl_->data, out.impl_->data, checkedDim(impl_->dim));
+  DynamicMatrix out(rows());
+  adjointInto(data_, out.data_, checkedDim(rows()));
   return out;
 }
 
 void DynamicMatrix::assignFrom(const Matrix1x1& src) {
-  impl_->dim = 1;
-  impl_->data.assign({src.value});
+  dim_ = 1;
+  data_.assign({src.value});
 }
 
 void DynamicMatrix::assignFrom(const Matrix2x2& src) {
   assignFixedImpl<Matrix2x2::K_ROWS, Matrix2x2::K_SIZE_AT_COMPILE_TIME>(
-      impl_->dim, impl_->data, src.data);
+      dim_, data_, src.data);
 }
 
 void DynamicMatrix::assignFrom(const Matrix4x4& src) {
   assignFixedImpl<Matrix4x4::K_ROWS, Matrix4x4::K_SIZE_AT_COMPILE_TIME>(
-      impl_->dim, impl_->data, src.data);
+      dim_, data_, src.data);
 }
 
 void DynamicMatrix::assignFrom(const Matrix8x8& src) {
   assignFixedImpl<Matrix8x8::K_ROWS, Matrix8x8::K_SIZE_AT_COMPILE_TIME>(
-      impl_->dim, impl_->data, src.data);
+      dim_, data_, src.data);
 }
 
-void DynamicMatrix::assignFrom(const DynamicMatrix& src) {
-  *impl_ = *src.impl_;
-}
+void DynamicMatrix::assignFrom(const DynamicMatrix& src) { *this = src; }
 
 bool DynamicMatrix::isApprox(const Matrix1x1& other, const double tol) const {
-  if (impl_->dim != 1) {
+  if (rows() != 1) {
     return false;
   }
-  return entryIsApprox(impl_->data[0], other.value, tol);
+  return entryIsApprox(data_[0], other.value, tol);
 }
 
 bool DynamicMatrix::isApprox(const Matrix2x2& other, const double tol) const {
   return isApproxFixedImpl<Matrix2x2::K_ROWS,
-                           Matrix2x2::K_SIZE_AT_COMPILE_TIME>(
-      impl_->dim, impl_->data, other.data, tol);
+                           Matrix2x2::K_SIZE_AT_COMPILE_TIME>(rows(), data_,
+                                                              other.data, tol);
 }
 
 bool DynamicMatrix::isApprox(const Matrix4x4& other, const double tol) const {
   return isApproxFixedImpl<Matrix4x4::K_ROWS,
-                           Matrix4x4::K_SIZE_AT_COMPILE_TIME>(
-      impl_->dim, impl_->data, other.data, tol);
+                           Matrix4x4::K_SIZE_AT_COMPILE_TIME>(rows(), data_,
+                                                              other.data, tol);
 }
 
 bool DynamicMatrix::isApprox(const DynamicMatrix& other,
                              const double tol) const {
-  return entriesAreApprox(impl_->data, other.impl_->data, tol);
+  return entriesAreApprox(data_, other.data_, tol);
 }
 
 Complex DynamicMatrix::trace() const {
   Complex sum{0.0, 0.0};
-  const auto udim = checkedDim(impl_->dim);
-  const ArrayRef<Complex> storage = impl_->data;
+  const auto udim = checkedDim(rows());
+  const ArrayRef<Complex> storage = data_;
   for (size_t i = 0; i < udim; ++i) {
     sum += storage[(i * udim) + i];
   }
@@ -1989,27 +1951,26 @@ Complex DynamicMatrix::trace() const {
 }
 
 DynamicMatrix DynamicMatrix::operator*(const DynamicMatrix& rhs) const {
-  assert(impl_->dim == rhs.impl_->dim &&
+  assert(rows() == rhs.rows() &&
          "DynamicMatrix multiply requires matching dimensions");
-  DynamicMatrix out(impl_->dim);
-  if (std::cmp_equal(impl_->dim, Matrix2x2::K_ROWS)) {
-    multiply2x2(impl_->data, rhs.impl_->data, out.impl_->data);
+  DynamicMatrix out(rows());
+  if (std::cmp_equal(rows(), Matrix2x2::K_ROWS)) {
+    multiply2x2(data_, rhs.data_, out.data_);
     return out;
   }
-  if (std::cmp_equal(impl_->dim, Matrix4x4::K_ROWS)) {
-    multiply4x4(impl_->data, rhs.impl_->data, out.impl_->data);
+  if (std::cmp_equal(rows(), Matrix4x4::K_ROWS)) {
+    multiply4x4(data_, rhs.data_, out.data_);
     return out;
   }
 
-  const auto udim = checkedDim(impl_->dim);
+  const auto udim = checkedDim(rows());
   for (size_t row = 0; row < udim; ++row) {
     for (size_t col = 0; col < udim; ++col) {
       Complex sum{0.0, 0.0};
       for (size_t k = 0; k < udim; ++k) {
-        sum +=
-            impl_->data[(row * udim) + k] * rhs.impl_->data[(k * udim) + col];
+        sum += data_[(row * udim) + k] * rhs.data_[(k * udim) + col];
       }
-      out.impl_->data[(row * udim) + col] = sum;
+      out.data_[(row * udim) + col] = sum;
     }
   }
   return out;
@@ -2023,17 +1984,16 @@ void DynamicMatrix::premultiplyByEmbedded1Q(const Matrix2x2& gate,
                                             const size_t numQubits,
                                             const size_t qubitIndex) {
   assert(qubitIndex < numQubits &&
-         static_cast<uint64_t>(impl_->dim) == (uint64_t{1} << numQubits) &&
+         static_cast<uint64_t>(rows()) == (uint64_t{1} << numQubits) &&
          "Matrix dimension must match numQubits");
-  if (std::cmp_equal(impl_->dim, Matrix2x2::K_ROWS)) {
+  if (std::cmp_equal(rows(), Matrix2x2::K_ROWS)) {
     assert(qubitIndex == 0);
     std::array<Complex, Matrix2x2::K_SIZE_AT_COMPILE_TIME> tmp{};
-    multiply2x2(gate.data, impl_->data, tmp);
-    impl_->data.assign(tmp.begin(), tmp.end());
+    multiply2x2(gate.data, data_, tmp);
+    data_.assign(tmp.begin(), tmp.end());
     return;
   }
-  applyEmbedded1Q(impl_->data, checkedDim(impl_->dim), gate, numQubits,
-                  qubitIndex);
+  applyEmbedded1Q(data_, checkedDim(rows()), gate, numQubits, qubitIndex);
 }
 
 void DynamicMatrix::premultiplyByEmbedded2Q(const Matrix4x4& gate,
@@ -2041,19 +2001,18 @@ void DynamicMatrix::premultiplyByEmbedded2Q(const Matrix4x4& gate,
                                             const size_t q0Index,
                                             const size_t q1Index) {
   assert(q0Index < numQubits && q1Index < numQubits && q0Index != q1Index &&
-         static_cast<uint64_t>(impl_->dim) == (uint64_t{1} << numQubits) &&
+         static_cast<uint64_t>(rows()) == (uint64_t{1} << numQubits) &&
          "Matrix dimension must match numQubits");
-  if (std::cmp_equal(impl_->dim, Matrix4x4::K_ROWS)) {
+  if (std::cmp_equal(rows(), Matrix4x4::K_ROWS)) {
     assert(q0Index == 0 && q1Index == 1);
     std::array<Complex, Matrix4x4::K_SIZE_AT_COMPILE_TIME> tmp{};
-    multiply4x4(gate.data, impl_->data, tmp);
-    impl_->data.assign(tmp.begin(), tmp.end());
+    multiply4x4(gate.data, data_, tmp);
+    data_.assign(tmp.begin(), tmp.end());
     return;
   }
-  const auto udim = checkedDim(impl_->dim);
+  const auto udim = checkedDim(rows());
   const size_t mask0 = size_t{1} << (numQubits - 1 - q0Index);
   const size_t mask1 = size_t{1} << (numQubits - 1 - q1Index);
-  auto& data = impl_->data;
   for (size_t block = 0; block < (udim >> 2U); ++block) {
     size_t base = 0;
     size_t rest = block;
@@ -2073,31 +2032,31 @@ void DynamicMatrix::premultiplyByEmbedded2Q(const Matrix4x4& gate,
         base | mask0 | mask1,
     };
     for (size_t col = 0; col < udim; ++col) {
-      apply4x4LeftToColumn(gate.data, data[(rowIdx[0] * udim) + col],
-                           data[(rowIdx[1] * udim) + col],
-                           data[(rowIdx[2] * udim) + col],
-                           data[(rowIdx[3] * udim) + col]);
+      apply4x4LeftToColumn(gate.data, data_[(rowIdx[0] * udim) + col],
+                           data_[(rowIdx[1] * udim) + col],
+                           data_[(rowIdx[2] * udim) + col],
+                           data_[(rowIdx[3] * udim) + col]);
     }
   }
 }
 
 DynamicMatrix DynamicMatrix::operator*(const Complex& scalar) const {
-  DynamicMatrix out(impl_->dim);
-  for (size_t i = 0; i < impl_->data.size(); ++i) {
-    out.impl_->data[i] = impl_->data[i] * scalar;
+  DynamicMatrix out(rows());
+  for (size_t i = 0; i < data_.size(); ++i) {
+    out.data_[i] = data_[i] * scalar;
   }
   return out;
 }
 
 DynamicMatrix& DynamicMatrix::operator*=(const Complex& scalar) {
-  for (Complex& entry : impl_->data) {
+  for (Complex& entry : data_) {
     entry *= scalar;
   }
   return *this;
 }
 
 bool DynamicMatrix::isIdentity(const double tol) const {
-  return isIdentityEntries(impl_->data, checkedDim(impl_->dim), tol);
+  return isIdentityEntries(data_, checkedDim(rows()), tol);
 }
 
 Matrix2x2 operator*(const Complex& scalar, const Matrix2x2& matrix) {
@@ -2131,7 +2090,7 @@ EigenDecomposition::from(const EigenDecomposition4x4& eigen4) {
 }
 
 std::optional<EigenDecomposition> DynamicMatrix::eigenDecomposition() const {
-  const size_t dim = checkedDim(impl_->dim);
+  const size_t dim = checkedDim(rows());
   if (dim == 0) {
     return std::nullopt;
   }

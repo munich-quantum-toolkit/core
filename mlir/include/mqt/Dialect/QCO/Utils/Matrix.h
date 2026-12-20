@@ -13,16 +13,17 @@
 #include "mlir/Support/LLVM.h"
 
 #include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/SmallVector.h"
 
 #include <array>
 #include <complex>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
-#include <memory>
 #include <optional>
 #include <span>
 #include <type_traits>
+#include <vector>
 
 namespace mlir::qco {
 
@@ -578,12 +579,12 @@ struct Matrix8x8 {
 /// Square matrix with runtime dimension.
 ///
 /// Used when the Hilbert-space dimension depends on the operation, for example,
-/// in controlled gates (`CtrlOp`) and inverses (`InvOp`). Storage is row-major
-/// and held behind a private implementation pointer.
+/// in controlled gates (`CtrlOp`) and inverses (`InvOp`). Entries are stored in
+/// row-major order.
 class DynamicMatrix {
 public:
   /// Creates an empty 0x0 matrix.
-  DynamicMatrix();
+  DynamicMatrix() = default;
 
   /// Creates a zero-initialized square matrix.
   ///
@@ -602,17 +603,6 @@ public:
 
   /// Create a dynamic matrix from a fixed 8x8 matrix.
   explicit DynamicMatrix(const Matrix8x8& src);
-
-  /// Copy constructor.
-  DynamicMatrix(const DynamicMatrix& other);
-  /// Move constructor.
-  DynamicMatrix(DynamicMatrix&& other) noexcept;
-  /// Copy assignment.
-  DynamicMatrix& operator=(const DynamicMatrix& other);
-  /// Move assignment.
-  DynamicMatrix& operator=(DynamicMatrix&& other) noexcept;
-  /// Destructor.
-  ~DynamicMatrix();
 
   /// Returns a square identity matrix of the given dimension.
   ///
@@ -815,8 +805,8 @@ public:
   [[nodiscard]] std::optional<EigenDecomposition> eigenDecomposition() const;
 
 private:
-  struct Impl;
-  std::unique_ptr<Impl> impl_;
+  std::vector<Complex> data_;
+  int64_t dim_ = 0;
 };
 
 /// Matrix types supported by the unitary operation interface.
