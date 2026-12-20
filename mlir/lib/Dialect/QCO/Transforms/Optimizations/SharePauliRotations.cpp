@@ -287,16 +287,7 @@ static size_t shareGroup(MutableArrayRef<Rotation> rows, bool allToAll,
         .negative = row.negative != ((weight & 2U) != 0),
     });
   }
-  // The ordered planner can share RZ factors across group boundaries.
-  // It cannot handle P gates, whose global phase depends on the angle.
-  const bool phaseGroup = allToAll && llvm::all_of(terms, [](const Term& term) {
-                            return isa<POp>(term.gate);
-                          });
-  // With two active wires, visiting the other mask and returning costs
-  // two CXs. Sharing saves two CXs per common Z factor without routing.
-  const bool pair = phaseGroup && terms.size() == 2 && active.size() == 2 &&
-                    path.size() >= 2 && terms.front().mask != terms.back().mask;
-  if (terms.size() < 3 && !pair) {
+  if (terms.size() < (allToAll ? 2U : 3U)) {
     return 0;
   }
   llvm::stable_sort(
@@ -313,15 +304,27 @@ static size_t shareGroup(MutableArrayRef<Rotation> rows, bool allToAll,
     mask = term.mask;
   }
   cost += std::popcount(mask);
-  // Larger groups must save at least one full parity computation.
-  // Nested blocks must also pay for routing a second circuit.
   const auto original = terms.size() * baseCost;
+  auto group = rows.take_front(terms.size());
+  // Keep the original chain where neighboring parities can cancel or
+  // a named phase gate can simplify the product.
+  const bool balance =
+      allToAll && !first.sameSupport &&
+      (rows.size() == terms.size() || !rows[terms.size()].sameSupport) &&
+      llvm::none_of(terms, [](const Term& term) {
+        const auto angle = mqt::valueToDouble(term.gate->getOperand(1));
+        return angle && mqt::classifyPhaseGate(*angle);
+      });
+  // A pair pays for a single parity change and its inverse. Leave pure
+  // RZ pairs to the ordered planner.
+  const bool pair =
+      balance && terms.size() == 2 && distinct == 2 && cost == baseCost + 2 &&
+      cost + 4 <= original &&
+      llvm::any_of(terms, [](const Term& term) { return isa<POp>(term.gate); });
   if ((!pair && (distinct < 3 || cost + baseCost > original)) ||
       (!isa<func::FuncOp>(first.angle->getParentOp()) && 2 * cost > original)) {
     return 0;
   }
-  auto group = rows.take_front(terms.size());
-
   preserveOriginal();
   // All angle operands dominate this point, even when computed at runtime.
   OpBuilder builder(group.back().angle);
@@ -340,26 +343,15 @@ static size_t shareGroup(MutableArrayRef<Rotation> rows, bool allToAll,
     cx(root, j);
   }
   pivot = HOp::create(builder, loc, pivot).getQubitOut();
-  // The fanout on four active wires can hide three layers of the Z
-  // reduction. Pair neighboring parities in rounds for longer paths.
-  SmallVector<std::pair<size_t, size_t>> parity;
-  parity.reserve(path.size());
-  if (phaseGroup && path.size() > 4) {
-    std::ranges::reverse(path);
-    for (size_t stride = 1; stride < path.size(); stride *= 2) {
-      for (size_t i = stride; i < path.size(); i += 2 * stride) {
-        parity.emplace_back(path[i], path[i - stride]);
-      }
-    }
-    parity.emplace_back(path.front(), root);
-  } else {
-    path.push_back(root);
-    for (size_t i = 1; i < path.size(); ++i) {
-      parity.emplace_back(path[i - 1], path[i]);
-    }
-  }
-  for (auto [a, b] : parity) {
-    cx(a, b);
+  // Clear the highest bit of the distance to the last Z factor.
+  // Each round halves the remaining width without touching the pivot.
+  const auto parity = [&](size_t i) {
+    const auto distance = path.size() - 1 - i;
+    const auto step = balance ? std::bit_floor(distance) : 1;
+    cx(path[i], distance == 0 ? root : path[i + step]);
+  };
+  for (auto i : llvm::seq(path.size())) {
+    parity(i);
   }
 
   const auto changeParity = [&](uint64_t next) {
@@ -386,8 +378,8 @@ static size_t shareGroup(MutableArrayRef<Rotation> rows, bool allToAll,
     }
   }
   changeParity(0);
-  for (auto [a, b] : llvm::reverse(parity)) {
-    cx(a, b);
+  for (auto i : llvm::reverse(llvm::seq(path.size()))) {
+    parity(i);
   }
   pivot = HOp::create(builder, loc, pivot).getQubitOut();
   for (const auto j : llvm::reverse(llvm::drop_begin(active))) {
@@ -1039,6 +1031,14 @@ static void share(Block& block, RoutingCandidates* routed = nullptr) {
         }
         rows.pop_back_n(2);
       }
+    }
+  }
+  if (routed == nullptr) {
+    for (size_t i = 1; i < rows.size(); ++i) {
+      rows[i].sameSupport = llvm::equal(rows[i - 1].factors, rows[i].factors,
+                                        [](const Factor& a, const Factor& b) {
+                                          return a.output == b.input->get();
+                                        });
     }
   }
   // Consumed rows have no angle. Skip their entire span before linking

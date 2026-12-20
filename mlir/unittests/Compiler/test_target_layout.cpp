@@ -728,8 +728,14 @@ h q[3]; rzz(0.27) q[3], q[4];
   // factors and a fourth joins the pivot. Reverse the tree after two
   // CXs that change and restore the active parity.
   rotate(false, false, "p(0.13) q[7];");
-  rotate(true, true, "p(-0.31) q[7];");
+  rotate(true, true, "rz(-0.31) q[7];");
   checkNativeCircuit(source, environment, {}, 16, 10);
+
+  // Equal products can merge before computing the parity.
+  source = header;
+  rotate(true, true, "p(0.13) q[7];");
+  rotate(true, true, "p(-0.31) q[7];");
+  checkNativeCircuit(source, environment, {}, 14, 14);
 
   // The RZ products form two commuting pairs, XX/YY and XY/YX. Keeping
   // their order lets all four share the six Z factors. Compute and undo

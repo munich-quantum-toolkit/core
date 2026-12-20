@@ -484,14 +484,18 @@ remaining rotations stay in order. The compiler considers both directions along
 the factors of each parity tree and emits the plan that saves more CNOT pairs.
 
 On all-to-all targets, the compiler shares parities before inlining so repeated
-calls copy the smaller circuit. The ordered planner can share factors across
-consecutive groups of RZ rotations. It excludes P gates because negating their
-angles changes the global phase. For groups that use only P gates, the compiler
-can also share a parity between two distinct commuting products with two active
-qubits and at least two common Z factors. For example, XYZZ and YXZZ need eight
-CNOTs together and twelve separately. When a group of P gates has five or more
-common Z factors, the compiler combines them in a balanced tree so independent
-CNOTs can run in parallel.
+calls copy the smaller circuit. For an isolated group of commuting products, the
+compiler can combine common Z factors in a balanced tree. Independent CNOTs then
+run in parallel. It keeps the chain if a neighboring rotation uses the same
+wires or an angle reduces to a named phase gate, so later passes can simplify
+the sequence.
+
+The ordered planner can share factors across consecutive groups of RZ rotations.
+It excludes P gates because negating their angles changes the global phase. When
+at least one rotation uses P, the compiler can share a tree between two distinct
+commuting products if changing and restoring the parity takes two CNOTs and
+sharing saves at least four. For example, XYZZ and YXZZ need eight CNOTs
+together and twelve separately.
 
 On an explicit coupling graph, the compiler inlines first so rotations in
 separate calls can share a parity. New interactions can require extra SWAPs.
