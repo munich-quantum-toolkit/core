@@ -23,6 +23,7 @@
 
 #include <string>
 #include <string_view>
+#include <utility>
 
 static int printInstalledPath(const char* argv0, llvm::StringRef relativePath) {
   llvm::SmallString<256> path(llvm::sys::fs::getMainExecutable(
@@ -47,6 +48,17 @@ int main(int argc, char** argv) {
   if (argc > 1 && (std::string_view(argv[1]) == "bench" ||
                    std::string_view(argv[1]) == "simulate" ||
                    std::string_view(argv[1]) == "run")) {
+    llvm::cl::list<std::string> discoveredManifests(
+        "qdmi-discovered-manifest", llvm::cl::Hidden,
+        llvm::cl::desc(
+            "Register a manifest advertised by an installed package"),
+        llvm::cl::callback([](const std::string& path) {
+          if (auto error = qdmi::builtin_driver::addManifest(path)) {
+            llvm::logAllUnhandledErrors(std::move(error), llvm::errs(),
+                                        "Skipping QDMI manifest " + path +
+                                            ": ");
+          }
+        }));
     llvm::cl::list<std::string> manifests(
         "qdmi-manifest", llvm::cl::Hidden,
         llvm::cl::desc("Register a QDMI provider manifest"),
