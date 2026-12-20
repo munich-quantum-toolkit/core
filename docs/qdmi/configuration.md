@@ -173,6 +173,22 @@ retaining installed manifests.
 
 ## Installed device manifests
 
+If a device ID is missing, check which packages advertise QDMI manifests in your
+Python environment. You can do this before configuring the driver.
+
+```python
+from mqt.core.qdmi_discovery import installed_manifests
+
+for package, path in installed_manifests():
+    print(package, path)
+```
+
+{py:func}`~mqt.core.qdmi_discovery.installed_manifests` reads package metadata
+without importing providers or opening the files. To see which devices the
+driver enables after applying
+[configuration overrides](#discovery-and-precedence), use
+[`registered_device_ids()`](#using-configured-devices).
+
 Set `MQT_CORE_QDMI_MANIFEST_DIRS` before using the driver to discover manifests
 in directories supplied by independently installed providers. Separate the
 directories with `:` on Unix or `;` on Windows. The driver reads `*.qdmi.json`

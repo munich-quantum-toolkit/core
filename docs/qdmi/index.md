@@ -57,7 +57,9 @@ All four providers offer the `mqt-core` extra for direct access to the
 `pasqal-qdmi` for Pasqal, and run `uv pip install "${provider}[mqt-core]"`.
 
 Start a new Python session after installation. You can list the registered IDs
-without contacting the providers.
+without contacting the providers. If an ID is missing, check the
+[installed manifests](configuration.md#installed-device-manifests) in this
+environment.
 
 ```python
 from mqt.core.qdmi import builtin_driver
