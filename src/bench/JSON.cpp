@@ -1566,26 +1566,6 @@ parseInstanceSpecificationJSON(const std::string_view json,
       *parsed);
 }
 
-llvm::Expected<std::string>
-benchmarkIdFromInstanceSpecificationJSON(const std::string_view json,
-                                         const std::string_view source) {
-  auto root = envelope(json, source, false);
-  if (!root) {
-    return root.takeError();
-  }
-  return root->getAsObject()->getString("benchmark")->str();
-}
-
-llvm::Expected<std::string>
-benchmarkIdFromManifestJSON(const std::string_view json,
-                            const std::string_view source) {
-  auto root = envelope(json, source, true);
-  if (!root) {
-    return root.takeError();
-  }
-  return root->getAsObject()->getString("benchmark")->str();
-}
-
 std::string listBenchmarksJSON() {
   llvm::json::Array benchmarks;
   for (const auto& entry : REGISTRY) {

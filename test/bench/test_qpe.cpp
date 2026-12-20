@@ -147,7 +147,7 @@ TEST(QPE, RoundTripsJSON) {
   const auto manifest = toManifestJSON(benchmark);
   EXPECT_EQ(toManifestJSON(llvm::cantFail(qpeFromManifestJSON(manifest))),
             manifest);
-  EXPECT_EQ(llvm::cantFail(benchmarkIdFromManifestJSON(manifest)), "qpe");
+  test::expectManifestBenchmark(manifest, "qpe");
   EXPECT_EQ(manifest.find("0.333"), std::string::npos);
 }
 

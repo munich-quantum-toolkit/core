@@ -83,7 +83,7 @@ TEST(QFT, RoundTripsJSON) {
   const auto manifest = toManifestJSON(benchmark);
   EXPECT_EQ(toManifestJSON(llvm::cantFail(qftFromManifestJSON(manifest))),
             manifest);
-  EXPECT_EQ(llvm::cantFail(benchmarkIdFromManifestJSON(manifest)), "qft");
+  test::expectManifestBenchmark(manifest, "qft");
 }
 
 TEST(QFT, UsesSemanticCaseIds) {

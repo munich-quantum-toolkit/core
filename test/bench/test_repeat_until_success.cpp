@@ -81,8 +81,7 @@ TEST(RepeatUntilSuccess, RoundTripsJSON) {
   EXPECT_EQ(toManifestJSON(
                 llvm::cantFail(repeatUntilSuccessFromManifestJSON(manifest))),
             manifest);
-  EXPECT_EQ(llvm::cantFail(benchmarkIdFromManifestJSON(manifest)),
-            "repeat-until-success");
+  test::expectManifestBenchmark(manifest, "repeat-until-success");
   EXPECT_NE(manifest.find("\"model\":\"repeat_until_success\""),
             std::string::npos);
   EXPECT_NE(manifest.find("\"parameters\":{\"data_qubits\":1}"),
