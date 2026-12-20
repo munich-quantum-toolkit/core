@@ -65,10 +65,8 @@ all 65,535 sites. See {doc}`ddsim_device` for session configuration.
 
 ## Choose another device
 
-[Configure your provider](index.md#connect-to-a-provider) and choose a device
-that accepts gate-based circuits. For example, set `device_id` to
-`"amazon.braket.sv1"` for Amazon Braket, `"ibm.berlin"` for IBM Quantum, or
-`"iqm.emerald"` for IQM Resonance.
+[Configure your provider](index.md#connect-to-a-provider) and set `device_id` to
+the ID of a device that accepts gate-based circuits.
 
 Compile the original circuit for the new backend. Leave out the DDSIM sampling
 seed unless the device supports it.
@@ -84,18 +82,19 @@ print(job.result().get_counts())
 
 ### Set session and job parameters
 
-Pass [session settings](driver.md#set-session-parameters) in
-`session_parameters` when you open the backend. For example, allow up to 30
-seconds for each request to the provider.
+Pass [session settings](driver.md#set-session-parameters) when you open the
+backend. For example, allow up to 30 seconds for each request to the provider.
 
 ```python
-backend = QDMIBackend.from_device_id(device_id, session_parameters={"request_timeout_ms": 30_000})
+settings = {"request_timeout_ms": 30_000}
+backend = QDMIBackend.from_device_id(device_id, session_parameters=settings)
 ```
 
 You can also pass individual settings as keyword arguments. Supply each setting
-only once.
+only once. To [reuse an open session](driver.md#reuse-a-device-across-sdks),
+pass the device to `QDMIBackend(device=device)`.
 
-Pass [device-specific job parameters](#device-specific-execution-options) to
+In either case, pass [job parameters](#device-specific-execution-options) to
 `backend.run` when you submit the circuit.
 
 ### Discover backends
