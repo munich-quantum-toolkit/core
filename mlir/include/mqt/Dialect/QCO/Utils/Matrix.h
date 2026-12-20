@@ -35,7 +35,6 @@ inline constexpr double MATRIX_TOLERANCE = 1e-14;
 
 class DynamicMatrix;
 struct Matrix4x4;
-struct SymmetricEigenDecomposition4x4;
 struct EigenDecomposition;
 struct EigenDecomposition2x2;
 struct EigenDecomposition4x4;
@@ -370,41 +369,6 @@ struct Matrix4x4 {
   [[nodiscard]] static Matrix4x4 kron(const Matrix2x2& lhs,
                                       const Matrix2x2& rhs);
 
-  /// Returns the entries of column @p col, top to bottom.
-  ///
-  /// @param col Column index in `[0, K_COLS)`.
-  /// @return Array of the four column entries.
-  [[nodiscard]] std::array<Complex, K_ROWS> column(size_t col) const;
-
-  /// Overwrites column @p col with @p values.
-  ///
-  /// @param col Column index in `[0, K_COLS)`.
-  /// @param values New column entries, top to bottom; must have length
-  /// `K_ROWS`.
-  void setColumn(size_t col, ArrayRef<Complex> values);
-
-  /// Returns the entries of row @p row, left to right.
-  ///
-  /// @param row Row index in `[0, K_ROWS)`.
-  /// @return View over the four row entries.
-  [[nodiscard]] ArrayRef<const Complex> row(size_t row) const;
-
-  /// Overwrites row @p row with @p values.
-  ///
-  /// @param row Row index in `[0, K_ROWS)`.
-  /// @param values New row entries, left to right; must have length `K_COLS`.
-  void setRow(size_t row, ArrayRef<Complex> values);
-
-  /// Returns the element-wise real parts in row-major order.
-  ///
-  /// @return Real parts of all entries.
-  [[nodiscard]] std::array<double, K_SIZE_AT_COMPILE_TIME> realPart() const;
-
-  /// Returns the element-wise imaginary parts in row-major order.
-  ///
-  /// @return Imaginary parts of all entries.
-  [[nodiscard]] std::array<double, K_SIZE_AT_COMPILE_TIME> imagPart() const;
-
   /// Checks approximate equality using an absolute entry-wise tolerance.
   ///
   /// For each entry `i`, the comparison uses `|a_i - b_i| <= tol`, where the
@@ -422,13 +386,6 @@ struct Matrix4x4 {
   /// @return `true` when @p src is 4x4.
   [[nodiscard]] bool assignFrom(const DynamicMatrix& src);
 
-  /// Constructs a matrix from row-major real entries (imaginary part
-  /// zero).
-  ///
-  /// @param entries Row-major storage with length `16`.
-  /// @return A new `Matrix4x4` with the given real entries.
-  [[nodiscard]] static Matrix4x4 fromRealRowMajor(ArrayRef<double> entries);
-
   /// Computes the eigendecomposition of this complex matrix.
   ///
   /// Uses the same EISPACK `corth`/`comqr2` path as @ref
@@ -436,17 +393,6 @@ struct Matrix4x4 {
   ///
   /// @return Eigenpairs, or `std::nullopt` if the solver does not converge.
   [[nodiscard]] std::optional<EigenDecomposition4x4> eigenDecomposition() const;
-
-  /// Computes the eigendecomposition of this real symmetric matrix.
-  ///
-  /// Uses the real parts of @p *this; imaginary parts must be negligible.
-  /// Householder tridiagonalization (EISPACK `tred2`) followed by implicit QL
-  /// iteration (`tql2`).
-  ///
-  /// @pre The real parts form a symmetric matrix.
-  /// @return Ascending eigenvalues and matching eigenvectors (as columns).
-  [[nodiscard]] SymmetricEigenDecomposition4x4
-  symmetricEigenDecomposition() const;
 
   /// Embed this two-qubit matrix into an @p numQubits-qubit Hilbert
   /// space.
@@ -694,6 +640,11 @@ struct SymmetricEigenDecomposition4x4 {
   /// Orthonormal eigenvectors as columns (column `j` matches `eigenvalues[j]`).
   Matrix4x4 eigenvectors{};
 };
+
+/// Compute the eigenpairs of a real symmetric 4x4 matrix in row-major order.
+/// Only the lower triangle, including the diagonal, is read.
+[[nodiscard]] SymmetricEigenDecomposition4x4
+symmetricEigenDecomposition4x4(std::span<const double, 16> symmetric);
 
 /// Eigenvalues and eigenvectors of a complex `4x4` matrix.
 ///
