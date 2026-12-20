@@ -495,6 +495,12 @@ static LogicalResult applyUnitary(UnitaryOpInterface unitary, WalkState& walk,
                   ? mqt::getSoleBodyUnitary<UnitaryOpInterface>(*ctrl.getBody())
                   : unitary;
   auto build = base ? standardGateBuilder(base.getOperation()) : nullptr;
+  auto count = ctrl ? ctrl.getControlsIn().size() : 0;
+  if (count != 0 && base && isa<GPhaseOp>(base)) {
+    // The last control becomes the phase target. Idle targets stay untouched.
+    --count;
+    build = &buildStandardGateDD<POp, 1>;
+  }
   if (build == nullptr) {
     return applyUnitaryMatrix(unitary, walk, state);
   }
@@ -525,7 +531,6 @@ static LogicalResult applyUnitary(UnitaryOpInterface unitary, WalkState& walk,
   if (failed(wires)) {
     return failure();
   }
-  const auto count = ctrl ? ctrl.getControlsIn().size() : 0;
   DDGate gate{
       build,
       parameters,

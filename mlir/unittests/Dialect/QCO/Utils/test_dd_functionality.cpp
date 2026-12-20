@@ -607,6 +607,32 @@ TEST_F(QCODDFunctionalityTest, TwoQubitDensePathBeyondFallbackLimit) {
   dd->decRef(*functionality);
 }
 
+TEST_F(QCODDFunctionalityTest, ControlledPhaseBeyondDenseLimit) {
+  auto mod = buildModule([](QCOProgramBuilder& b) {
+    SmallVector<Value> controls;
+    for (int64_t i = 0; i < 11; ++i) {
+      controls.push_back(b.staticQubit(i));
+    }
+    auto [outputs, idle] = b.ctrl(controls, b.staticQubit(11), [&](Value q) {
+      b.gphase(0.375);
+      return q;
+    });
+    for (Value output : outputs) {
+      b.sink(output);
+    }
+    b.sink(idle);
+    return SmallVector<Value>{};
+  });
+  ASSERT_TRUE(mod);
+  expectEqualToReference(
+      mainFunc(*mod), 12,
+      {
+          referenceGate<POp>(
+              {10}, std::array{0.375},
+              {{0}, {1}, {2}, {3}, {4}, {5}, {6}, {7}, {8}, {9}}),
+      });
+}
+
 TEST_F(QCODDFunctionalityTest, Gphase) {
   auto without = buildModule([](QCOProgramBuilder& b) {
     auto q0 = b.staticQubit(0);
