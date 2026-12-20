@@ -1723,12 +1723,20 @@ public:
         "Qiskit control flow has incompatible classical-bit captures");
   }
 
-  [[nodiscard]] ClassicalTarget condition() const override {
+  [[nodiscard]] Expression condition() const override {
     // Native conditions can be stale after a public Python condition edit.
     const auto condition = pythonAttribute(
         operation_, "condition", "Qiskit control flow has no condition");
     if (!nb::isinstance<nb::tuple>(condition)) {
-      return normalizePythonTarget(condition);
+      if (!nb::isinstance(condition, definitions_.python.expression)) {
+        throw std::runtime_error(
+            "Qiskit control-flow condition has no classical expression");
+      }
+      size_t nodeCount = 0U;
+      auto expression = normalizePythonExpressionOnly(
+          definitions_.python, condition, nodeCount,
+          [&](const nb::handle bit) { return rootClbitIndex(bit); });
+      return std::move(*expression);
     }
     if (nb::len(condition) != 2U) {
       throw std::runtime_error("Qiskit control-flow condition has an invalid "
@@ -1738,10 +1746,7 @@ public:
         condition[1], std::numeric_limits<uint32_t>::max(),
         "Qiskit control-flow condition has an invalid value");
     const auto operand = nb::borrow<nb::object>(condition[0]);
-    ClassicalTarget result{
-        .kind = ClassicalTargetKind::Expression,
-        .expression = std::make_unique<Expression>(),
-    };
+    Expression result;
     auto target = std::make_unique<Expression>();
     auto value = std::make_unique<Expression>();
     if (nb::isinstance(operand, definitions_.python.clbit)) {
@@ -1771,9 +1776,9 @@ public:
       throw std::runtime_error("Qiskit control flow has an unknown condition "
                                "target");
     }
-    result.expression->kind = ExpressionKind::Binary;
-    result.expression->left = std::move(target);
-    result.expression->right = std::move(value);
+    result.kind = ExpressionKind::Binary;
+    result.left = std::move(target);
+    result.right = std::move(value);
     return result;
   }
 

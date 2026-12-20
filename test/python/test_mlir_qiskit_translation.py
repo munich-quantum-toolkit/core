@@ -3626,14 +3626,20 @@ def test_narrow_uint_switch_literal_is_rejected() -> None:
         QCProgram.from_qiskit(circuit)
 
 
-def test_malformed_public_expression_type_is_rejected() -> None:
-    """Reject a public expression whose declared result type is inconsistent."""
-    invalid = expr.Binary(
-        expr.Binary.Op.ADD,
-        expr.Value(1, types.Uint(1)),
-        expr.Value(1, types.Uint(1)),
-        types.Bool(),
-    )
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        expr.Binary(expr.Binary.Op.ADD, expr.Value(1, types.Uint(1)), expr.Value(1, types.Uint(1)), types.Bool()),
+        expr.Cast(
+            expr.Unary(expr.Unary.Op.NEGATE, expr.Value(1, types.Uint(2)), types.Uint(2)),
+            types.Bool(),
+            implicit=False,
+        ),
+    ],
+    ids=["boolean-sum", "unsigned-negation"],
+)
+def test_malformed_public_expression_type_is_rejected(invalid: expr.Expr) -> None:
+    """Reject inconsistent operator types even inside a Boolean condition."""
     circuit = QuantumCircuit(1)
     with circuit.if_test(expr.equal(1, 1)):
         circuit.x(0)

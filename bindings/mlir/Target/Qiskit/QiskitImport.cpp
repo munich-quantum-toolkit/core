@@ -960,6 +960,8 @@ struct ImportedVariables {
 
 } // namespace
 
+/// Emit a tree checked by validateExpression. Variable state and bit
+/// captures still depend on the block where the expression is used.
 [[nodiscard]] static mlir::Value emitExpression(
     mlir::qc::QCProgramBuilder& builder, const Expression& expression,
     const llvm::ArrayRef<ClassicalBitRef> classicalBits,
@@ -998,15 +1000,10 @@ struct ImportedVariables {
     return loadClassicalBit(builder, classicalBits, rootClbitMap,
                             expression.bit);
   case ExpressionKind::ClassicalRegister: {
-    const auto target = llvm::dyn_cast<mlir::IntegerType>(resultType);
-    if (!target) {
-      throw std::runtime_error(
-          "Qiskit classical-register expressions must have Uint type");
-    }
     return castInteger(
         builder,
         packRegister(builder, classicalBits, rootClbitMap, expression.reg),
-        target);
+        llvm::cast<mlir::IntegerType>(resultType));
   }
   case ExpressionKind::Cast: {
     auto operand = emitExpression(builder, *expression.left, classicalBits,
@@ -1050,11 +1047,7 @@ struct ImportedVariables {
                                   rootClbitMap, variables);
     switch (expression.unaryOperation) {
     case UnaryOperation::BitNot: {
-      const auto type = llvm::dyn_cast<mlir::IntegerType>(operand.getType());
-      if (!type) {
-        throw std::runtime_error(
-            "Qiskit bitwise not requires an integer operand");
-      }
+      const auto type = llvm::cast<mlir::IntegerType>(resultType);
       auto ones = mlir::arith::ConstantOp::create(
           builder, builder.getIntegerAttr(
                        type, llvm::APInt::getAllOnes(type.getWidth())));
@@ -1062,26 +1055,11 @@ struct ImportedVariables {
           .getResult();
     }
     case UnaryOperation::LogicNot:
-      if (!operand.getType().isInteger(1)) {
-        throw std::runtime_error(
-            "Qiskit logical not requires a Boolean operand");
-      }
       return mlir::arith::XOrIOp::create(builder, operand,
                                          builder.boolConstant(true))
           .getResult();
     case UnaryOperation::Negate:
-      if (operand.getType().isF64()) {
-        return mlir::arith::NegFOp::create(builder, operand).getResult();
-      }
-      if (const auto type =
-              llvm::dyn_cast<mlir::IntegerType>(operand.getType())) {
-        return mlir::arith::SubIOp::create(
-                   builder, integerConstant(builder, type.getWidth(), 0U),
-                   operand)
-            .getResult();
-      }
-      throw std::runtime_error(
-          "Qiskit arithmetic negation has an unsupported type");
+      return mlir::arith::NegFOp::create(builder, operand).getResult();
     }
     break;
   }
@@ -1090,18 +1068,9 @@ struct ImportedVariables {
                                rootClbitMap, variables);
     if (expression.binaryOperation == BinaryOperation::LogicAnd ||
         expression.binaryOperation == BinaryOperation::LogicOr) {
-      if (!left.getType().isInteger(1)) {
-        throw std::runtime_error(
-            "Qiskit logical operation requires Boolean operands");
-      }
       const auto emitRight = [&] {
-        auto right = emitExpression(builder, *expression.right, classicalBits,
-                                    rootClbitMap, variables);
-        if (!right.getType().isInteger(1)) {
-          throw std::runtime_error(
-              "Qiskit logical operation requires Boolean operands");
-        }
-        return right;
+        return emitExpression(builder, *expression.right, classicalBits,
+                              rootClbitMap, variables);
       };
       const auto isAnd =
           expression.binaryOperation == BinaryOperation::LogicAnd;
@@ -1152,14 +1121,9 @@ struct ImportedVariables {
       default:
         return std::nullopt;
       }
-      if (left.getType().isF64() && right.getType().isF64()) {
+      if (left.getType().isF64()) {
         return mlir::arith::CmpFOp::create(builder, floatPredicate, left, right)
             .getResult();
-      }
-      if (left.getType() != right.getType() ||
-          !llvm::isa<mlir::IntegerType>(left.getType())) {
-        throw std::runtime_error(
-            "Qiskit classical comparison has incompatible operand types");
       }
       return mlir::arith::CmpIOp::create(builder, integerPredicate, left, right)
           .getResult();
@@ -1167,7 +1131,7 @@ struct ImportedVariables {
     if (comparison) {
       return *comparison;
     }
-    if (left.getType().isF64() && right.getType().isF64()) {
+    if (left.getType().isF64()) {
       switch (expression.binaryOperation) {
       case BinaryOperation::Add:
         return mlir::arith::AddFOp::create(builder, left, right).getResult();
@@ -1182,23 +1146,12 @@ struct ImportedVariables {
             "unsupported floating-point Qiskit classical operation");
       }
     }
-    const auto integerType = llvm::dyn_cast<mlir::IntegerType>(left.getType());
-    if (!integerType) {
-      throw std::runtime_error(
-          "Qiskit classical operation requires integer operands");
-    }
     if (expression.binaryOperation == BinaryOperation::ShiftLeft ||
         expression.binaryOperation == BinaryOperation::ShiftRight) {
-      const auto shiftType = llvm::dyn_cast<mlir::IntegerType>(right.getType());
-      if (!shiftType) {
-        throw std::runtime_error(
-            "Qiskit shift distance must have integer type");
-      }
       return mlir::mqt::buildZeroFillingShift(
           builder, builder.getUnknownLoc(), left, right,
           expression.binaryOperation == BinaryOperation::ShiftLeft);
     }
-    right = castInteger(builder, right, integerType);
     switch (expression.binaryOperation) {
     case BinaryOperation::BitAnd:
       return mlir::arith::AndIOp::create(builder, left, right).getResult();
@@ -1224,66 +1177,28 @@ struct ImportedVariables {
                                  rootClbitMap, variables);
     auto index = emitExpression(builder, *expression.right, classicalBits,
                                 rootClbitMap, variables);
-    const auto targetType = llvm::dyn_cast<mlir::IntegerType>(target.getType());
-    if (!targetType) {
-      throw std::runtime_error(
-          "Qiskit index expressions require a Uint target");
-    }
-    const auto indexType = llvm::dyn_cast<mlir::IntegerType>(index.getType());
-    if (!indexType) {
-      throw std::runtime_error("Qiskit index expressions require a Uint index");
-    }
     auto shifted = mlir::mqt::buildZeroFillingShift(
         builder, builder.getLoc(), target, index, /*left=*/false);
-    const auto integerResult = llvm::dyn_cast<mlir::IntegerType>(resultType);
-    if (!integerResult) {
-      throw std::runtime_error(
-          "Qiskit index expressions must produce a Boolean or Uint value");
-    }
-    return castInteger(builder, shifted, integerResult);
+    return castInteger(builder, shifted, builder.getI1Type());
   }
   }
   throw std::runtime_error("unsupported normalized Qiskit expression");
-}
-
-[[nodiscard]] static mlir::Value emitCondition(
-    mlir::qc::QCProgramBuilder& builder, const ClassicalTarget& target,
-    const llvm::ArrayRef<ClassicalBitRef> classicalBits,
-    const llvm::ArrayRef<uint32_t> rootClbitMap, ImportedVariables& variables) {
-  if (target.kind != ClassicalTargetKind::Expression || !target.expression) {
-    throw std::runtime_error(
-        "Qiskit control-flow condition has no classical expression");
-  }
-  auto condition = emitExpression(builder, *target.expression, classicalBits,
-                                  rootClbitMap, variables);
-  if (!condition.getType().isInteger(1)) {
-    throw std::runtime_error(
-        "Qiskit control-flow condition expression must have Boolean type");
-  }
-  return condition;
 }
 
 [[nodiscard]] static mlir::Value emitSwitchTarget(
     mlir::qc::QCProgramBuilder& builder, const ClassicalTarget& target,
     const llvm::ArrayRef<ClassicalBitRef> classicalBits,
     const llvm::ArrayRef<uint32_t> rootClbitMap, ImportedVariables& variables) {
-  mlir::Value value;
   switch (target.kind) {
   case ClassicalTargetKind::ClassicalBit:
-    value = loadClassicalBit(builder, classicalBits, rootClbitMap, target.bit);
-    break;
+    return loadClassicalBit(builder, classicalBits, rootClbitMap, target.bit);
   case ClassicalTargetKind::ClassicalRegister:
-    value = packRegister(builder, classicalBits, rootClbitMap, target.reg);
-    break;
+    return packRegister(builder, classicalBits, rootClbitMap, target.reg);
   case ClassicalTargetKind::Expression:
-    value = emitExpression(builder, *target.expression, classicalBits,
-                           rootClbitMap, variables);
-    break;
+    return emitExpression(builder, *target.expression, classicalBits,
+                          rootClbitMap, variables);
   }
-  if (!llvm::isa<mlir::IntegerType>(value.getType())) {
-    throw std::runtime_error("Qiskit switch targets must be Boolean or Uint");
-  }
-  return value;
+  throw std::runtime_error("unknown normalized Qiskit switch target");
 }
 
 static void translateCircuit(
@@ -1347,8 +1262,7 @@ loopParameterValue(mlir::qc::QCProgramBuilder& builder, mlir::Value iteration,
       .getResult();
 }
 
-static void validateCondition(const ClassicalTarget& condition,
-                              uint32_t rootClbits);
+static void validateCondition(const Expression& condition, uint32_t rootClbits);
 [[nodiscard]] static int64_t validateLoop(const Loop& loop,
                                           GateImportState& state);
 static void validateSwitch(const std::vector<SwitchCase>& cases,
@@ -1509,8 +1423,8 @@ static void translateControlFlow(mlir::qc::QCProgramBuilder& builder,
     }
     const auto condition = controlFlow.condition();
     validateCondition(condition, rootClbits);
-    auto value = emitCondition(builder, condition, classicalBits, rootClbitMap,
-                               variables);
+    auto value = emitExpression(builder, condition, classicalBits, rootClbitMap,
+                                variables);
     const auto thenBlock = controlFlow.block(0);
     const auto elseBlock =
         controlFlow.numBlocks() == 2U ? controlFlow.block(1) : nullptr;
@@ -1531,15 +1445,13 @@ static void translateControlFlow(mlir::qc::QCProgramBuilder& builder,
     validateCondition(condition, rootClbits);
     const auto body = controlFlow.block(0);
     if (containsLoopJump(*body)) {
-      const bool always = condition.kind == ClassicalTargetKind::Expression &&
-                          condition.expression &&
-                          condition.expression->kind == ExpressionKind::Value &&
-                          condition.expression->boolValue;
+      const bool always =
+          condition.kind == ExpressionKind::Value && condition.boolValue;
       translateLoopWithJumps(
           {},
           [&](mlir::Value) {
-            return emitCondition(builder, condition, classicalBits,
-                                 rootClbitMap, variables);
+            return emitExpression(builder, condition, classicalBits,
+                                  rootClbitMap, variables);
           },
           [&](mlir::Value) { translateBlock(*body, localParameters); }, always);
       return;
@@ -1558,11 +1470,11 @@ static void translateControlFlow(mlir::qc::QCProgramBuilder& builder,
                                     nested.getInsertionPoint());
           variables.variables = saved;
           variables.assign(keys, arguments);
-          mlir::scf::ConditionOp::create(builder,
-                                         emitCondition(builder, condition,
-                                                       classicalBits,
-                                                       rootClbitMap, variables),
-                                         arguments);
+          mlir::scf::ConditionOp::create(
+              builder,
+              emitExpression(builder, condition, classicalBits, rootClbitMap,
+                             variables),
+              arguments);
         },
         [&](mlir::OpBuilder& nested, mlir::Location,
             mlir::ValueRange arguments) {
@@ -2308,11 +2220,10 @@ static void validateTarget(const ClassicalTarget& target,
   }
 }
 
-static void validateCondition(const ClassicalTarget& condition,
+static void validateCondition(const Expression& condition,
                               const uint32_t rootClbits) {
-  validateTarget(condition, rootClbits);
-  if (condition.kind == ClassicalTargetKind::Expression &&
-      condition.expression->type != ClassicalType::Bool) {
+  validateExpression(condition, rootClbits);
+  if (condition.type != ClassicalType::Bool) {
     throw std::runtime_error(
         "Qiskit control-flow condition expression must have Boolean type");
   }
