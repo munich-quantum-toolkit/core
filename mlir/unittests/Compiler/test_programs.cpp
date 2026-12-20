@@ -974,6 +974,21 @@ TEST_F(CompilerPipelineTest, BitcodeWriteReportsDeviceFailure) {
   EXPECT_FALSE(program->isValid());
 }
 
+TEST_F(CompilerPipelineTest, BuildsCustomPipelineOnce) {
+  static size_t calls = 0;
+  static const PassPipelineRegistration<> REGISTRATION(
+      "count-pipeline-builds", "Count custom pipeline constructions",
+      [](OpPassManager&) { ++calls; });
+  const auto before = calls;
+  auto source = QCProgram::fromOpenQASMString(qasm::multipleControlledX);
+  MQT_ASSERT_SUCCESS(source);
+  auto compiled =
+      runDefaultPipeline(CompilerInput{std::move(*source)}, ProgramFormat::QC,
+                         "count-pipeline-builds");
+  MQT_ASSERT_SUCCESS(compiled);
+  EXPECT_EQ(calls, before + 1);
+}
+
 TEST_F(CompilerPipelineTest, InvalidPipelineIncludesParserDiagnostic) {
   auto program = QCProgram::fromOpenQASMString("OPENQASM 3.0; qubit q;");
   MQT_ASSERT_SUCCESS(program);
