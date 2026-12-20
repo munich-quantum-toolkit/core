@@ -1476,6 +1476,17 @@ FailureOr<VerificationResult> verify(func::FuncOp left, func::FuncOp right,
       options.relation == Relation::TerminalProbabilities) {
     return VerificationResult{Verdict::Unsupported};
   }
+  if (exact) {
+    if (options.limits.stop.stop_requested()) {
+      return VerificationResult{Verdict::Inconclusive};
+    }
+    if (!unbound || (options.tolerance != 0. &&
+                     options.tolerance != VerificationOptions{}.tolerance)) {
+      return VerificationResult{Verdict::Unsupported};
+    }
+    return verifyZX(left, right, options, leftOrigins,
+                    lhs == rhs ? leftOrigins : rightOrigins);
+  }
   Comparison comparison{options, {}, {}};
   comparison.workers = workerBudget().reserve(1, 0, options.limits.stop);
   if (comparison.workers == 0) {
@@ -1487,14 +1498,6 @@ FailureOr<VerificationResult> verify(func::FuncOp left, func::FuncOp right,
   });
   if (options.limits.stop.stop_requested()) {
     return VerificationResult{Verdict::Inconclusive};
-  }
-  if (exact) {
-    if (!unbound || (options.tolerance != 0. &&
-                     options.tolerance != VerificationOptions{}.tolerance)) {
-      return VerificationResult{Verdict::Unsupported};
-    }
-    return verifyZX(left, right, options, leftOrigins,
-                    lhs == rhs ? leftOrigins : rightOrigins);
   }
   auto package = dd::Package::create(0, {.exactMatrixWeights = true});
   if (!package) {
