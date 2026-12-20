@@ -187,9 +187,16 @@ control, MQT Core can try the second sequence in reverse order. On an explicit
 coupling graph, this can save SWAPs by visiting nearby controls first. The gates
 must be consecutive and act on independent targets. On paths and cycles, the
 compiler skips the extra routing search if a repeated group contains more
-Toffolis than the configured mapping lookahead. MQT Core keeps the new order
-only if it improves a native gate count or depth without increasing either the
-one- or two-qubit gate count, total depth or two-qubit depth.
+Toffolis than the configured mapping lookahead.
+
+On a branching graph with uniform routing costs, a group longer than the
+lookahead can benefit from retracing the control pairs. With at least three
+trials, positive lookahead, refinement and search storage, MQT Core scores two
+forward starts for the original order and spends the refinement rounds on the
+reverse order. If a random layout wins the first round, the mapper can also
+refine the best structured layout. MQT Core accepts the reversal only if it
+improves a native gate count or depth without increasing the one- or two-qubit
+gate count, total depth or two-qubit depth of the original route it evaluated.
 
 Controlled-gate decomposition can borrow other allocated qubits as ancilla
 qubits when this reduces estimated entangling cost. It restores their states and
@@ -766,10 +773,12 @@ can plan several layers of disjoint pairs together. It groups consecutive gates
 on each pair and requires at least three layers, each using at least half the
 wires. It permits barriers and measurements at the end. The mapper averages
 positions across neighboring layers before assigning pairs to adjacent sites. It
-alternates SWAPs on even and odd edges to move between layouts. The plan must
-improve the estimated two-qubit count or depth without increasing the other. As
-with other routes, the compiler compares close alternatives after native
-synthesis to account for SWAP fusion.
+then exchanges neighboring pairs or idle wires to reduce crossings and long
+moves between layouts. Each crossing costs one SWAP. The mapper alternates SWAPs
+on even and odd edges to move between layouts. The plan must improve the
+estimated two-qubit count or depth without increasing the other. As with other
+routes, the compiler compares close alternatives after native synthesis to
+account for SWAP fusion.
 
 By default, the trial limit is the number of logical CPUs available to LLVM,
 with a minimum of eight. Duplicate starting layouts are discarded. Set

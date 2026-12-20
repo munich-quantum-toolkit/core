@@ -1313,8 +1313,10 @@ public:
   MappingPass() = default;
 
   explicit MappingPass(const MappingPassOptions& options,
-                       std::optional<RouteEstimate>* estimate = nullptr)
-      : MappingPassBase(options), estimate_(estimate) {}
+                       std::optional<RouteEstimate>* estimate = nullptr,
+                       bool refineStructured = false)
+      : MappingPassBase(options), estimate_(estimate),
+        refineStructured_(refineStructured) {}
 
 protected:
   void runOnOperation() override {
@@ -1420,6 +1422,7 @@ protected:
 
 private:
   std::optional<RouteEstimate>* estimate_ = nullptr;
+  bool refineStructured_ = false;
 
   LogicalResult applyRoute(ModuleOp circuit, Trial& trial, Computation& program,
                            const Environment& env) {
@@ -2074,6 +2077,7 @@ private:
     // Avoid embedding a layout in the vector object.
     SmallVector<Trial, 0> trials;
     trials.reserve(ntrials);
+    SmallVector<size_t, 3> structured;
 
     {
       // The reserved trial slots keep these borrowed permutations stable.
@@ -2091,6 +2095,9 @@ private:
         const size_t firstRandom = trials.size() + 1;
         addStart({Layout<QubitIndex>::identity(env.target.numSites())});
         const auto randomBegin = trials.size();
+        for (size_t i = 0; i < randomBegin; ++i) {
+          structured.push_back(i);
+        }
         auto rng = makeMt19937(env.seed);
         for (size_t i = firstRandom; i < ntrials; ++i) {
           auto random = Layout<QubitIndex>::random(
@@ -2103,6 +2110,7 @@ private:
           // and the precedence of the other layouts on ties.
           starts.clear();
           trials.back() = std::move(*alternative);
+          structured.push_back(trials.size() - 1);
         }
       }
     }
@@ -2167,7 +2175,10 @@ private:
         // On fixed streams the end layout determines the backward route.
         // An earlier trial at that layout on its first round explores the
         // same suffix with at least as many rounds left and wins any tie.
-        if (focus == Focus::Pair && !extended && trials.size() > 1) {
+        // A random start cannot stand in for a structured one when the
+        // two groups compete separately for refinement.
+        if (!refineStructured_ && focus == Focus::Pair && !extended &&
+            trials.size() > 1) {
           auto end = llvm::to_vector(placement);
           std::scoped_lock lock(endsMutex);
           if (auto it = ends.find(end); it != ends.end() && it->second < &t) {
@@ -2186,30 +2197,47 @@ private:
     };
     parallelForEach(&getContext(), trials,
                     [&](Trial& t) { refine(t, Focus::Pair, niterations); });
-    auto best = std::move(*std::ranges::min_element(trials, {}, &Trial::score));
+    auto& best = *std::ranges::min_element(trials, {}, &Trial::score);
     if (best.route.swaps.empty() ||
         best.score->first == std::numeric_limits<size_t>::max() ||
         niterations == 0 || nlookahead == 0 || searchMemoryLimit == 0 ||
         trials.size() == 1) {
-      return best;
+      return std::move(best);
     }
 
     // Compare the full layer, a fixed window and slower decay from the
     // same winning layout, including when a layer exceeds the window.
     const bool wide = env.numProgramQubits > nlookahead;
     const size_t count = (wide ? 4U : 3U) + (graph.empty() ? 0U : 1U);
-    runners.assign(env.plan.hasControlFlow() ? 2 * count : count,
+    // A different routing window can favor the structured layout even
+    // when a random layout won the first round. Reuse its refined start.
+    const Trial* second = nullptr;
+    if (refineStructured_ && wide && !env.plan.hasControlFlow() &&
+        !structured.empty()) {
+      const auto index = *std::ranges::min_element(
+          structured, {}, [&](size_t i) { return trials[i].score; });
+      if (trials[index].layout != best.layout) {
+        second = &trials[index];
+      }
+    }
+    const size_t extra = second != nullptr ? 4U : 0U;
+    runners.assign(env.plan.hasControlFlow() ? 2 * count : count + extra,
                    Trial{best.layout, false, best.score});
-    auto windows = MutableArrayRef(runners).drop_front(count);
-    parallelFor(&getContext(), 0, count, [&](size_t i) {
+    auto windows = MutableArrayRef(runners).drop_front(count + extra);
+    parallelFor(&getContext(), 0, count + extra, [&](size_t i) {
       auto& trial = runners[i];
+      const auto& start = i < count ? best.layout : second->layout;
+      if (i >= count) {
+        i -= count;
+        trial.layout = start;
+      }
       if (i == 0) {
         refine(trial, Focus::Layer, niterations);
       } else if (i == 1) {
         refine(trial, Focus::Window, 0);
       } else if (i == 2) {
         refine(trial, Focus::Pair, niterations, /*extended=*/true);
-        if (trial.layout != best.layout) {
+        if (trial.layout != start) {
           refine(trial, Focus::Window, niterations, /*extended=*/true);
         }
       } else if (i == 3 && wide) {
@@ -2220,11 +2248,22 @@ private:
       }
       // Lookahead stops at region boundaries. Try the fixed window once
       // from each new layout and keep both routes for close native scores.
-      if (!windows.empty() && trial.layout != best.layout) {
+      if (!windows.empty() && trial.layout != start) {
         windows[i].layout = trial.layout;
         refine(windows[i], Focus::Window, 0);
       }
     });
+    if (second != nullptr) {
+      auto* const split = runners.begin() + count;
+      auto* const standard =
+          std::ranges::min_element(runners.begin(), split, {}, &Trial::score);
+      runners.erase(std::remove_if(split, runners.end(),
+                                   [&](const Trial& t) {
+                                     return t.score->second >
+                                            standard->score->second;
+                                   }),
+                    runners.end());
+    }
     llvm::erase_if(runners,
                    [&](const Trial& t) { return t.score >= best.score; });
     if (!runners.empty()) {
@@ -2238,7 +2277,7 @@ private:
       }
       best = std::move(*alternative);
     }
-    return best;
+    return std::move(best);
   }
 
   /// Collect dense layers of independent pairs in wire order.
@@ -2299,6 +2338,63 @@ private:
         }
       }
       layers.push_back(std::move(layer));
+    }
+  }
+
+  // Exchanging neighboring blocks changes only crossings between their
+  // wires. Each crossing costs one SWAP. Long moves can serialize SWAPs,
+  // so also count hops beyond a third of the line in either transition.
+  static void
+  refinePairOrder(Window& layer, size_t i,
+                  MutableArrayRef<SmallVector<QubitIndex>> positions) {
+    auto& pos = positions[i];
+    const auto limit = static_cast<int>(pos.size() / 3);
+    const auto wires = [](QubitIndexPair pair) {
+      SmallVector<QubitIndex, 2> block{pair.first};
+      if (pair.first != pair.second) {
+        block.push_back(pair.second);
+      }
+      return block;
+    };
+    for (size_t j = 1; j < layer.size(); ++j) {
+      const auto left = wires(layer[j - 1]);
+      const auto right = wires(layer[j]);
+      const auto forward = static_cast<int>(right.size());
+      const auto backward = static_cast<int>(left.size());
+      int crossings = 0;
+      int travel = 0;
+      const auto compare = [&](ArrayRef<QubitIndex> adjacent) {
+        const auto move = [&](QubitIndex q, int shift) {
+          const int offset = pos[q] - adjacent[q];
+          travel += std::max(limit, std::abs(offset + shift)) -
+                    std::max(limit, std::abs(offset));
+        };
+        for (auto a : left) {
+          move(a, forward);
+          for (auto b : right) {
+            crossings += adjacent[a] < adjacent[b] ? 1 : -1;
+          }
+        }
+        for (auto b : right) {
+          move(b, -backward);
+        }
+      };
+      if (i != 0) {
+        compare(positions[i - 1]);
+      }
+      if (i + 1 < positions.size()) {
+        compare(positions[i + 1]);
+      }
+      if (crossings > 0 || travel > 0 || (crossings == 0 && travel == 0)) {
+        continue;
+      }
+      std::swap(layer[j - 1], layer[j]);
+      for (auto a : left) {
+        pos[a] = static_cast<QubitIndex>(pos[a] + forward);
+      }
+      for (auto b : right) {
+        pos[b] = static_cast<QubitIndex>(pos[b] - backward);
+      }
     }
   }
 
@@ -2365,6 +2461,7 @@ private:
       place(i, coordinates);
     }
     sweep(4, [&](size_t i) { place(i, positions); });
+    sweep(5, [&](size_t i) { refinePairOrder(layers[i], i, positions); });
 
     SmallVector<QubitIndex> order(width);
     SmallVector<QubitIndex> mapping(width);
@@ -2593,6 +2690,8 @@ private:
                                 env.target.explicitNeighbours(second).size())) {
       float best = std::numeric_limits<float>::infinity();
       std::optional<QubitIndexPair> move;
+      const auto prefix = interactions.take_front(4);
+      const auto rest = interactions.drop_front(prefix.size());
       for (auto from : {first, second}) {
         for (const QubitIndex to : env.target.explicitNeighbours(from)) {
           const QubitIndexPair sites(std::minmax(from, to));
@@ -2601,14 +2700,21 @@ private:
           state.layout.swap(from, to);
           float remaining = 0.F;
           float decay = 1.F;
-          for (const auto& [a, b] : interactions) {
-            const auto [u, v] = state.layout.getHardwareIndices(a, b);
-            remaining += decay * distances.estimatedSwaps(u, v);
-            decay *= reduction;
+          const auto score = [&](ArrayRef<QubitIndexPair> pairs) {
+            for (const auto& [a, b] : pairs) {
+              const auto [u, v] = state.layout.getHardwareIndices(a, b);
+              remaining += decay * distances.estimatedSwaps(u, v);
+              decay *= reduction;
+            }
+            return searchPriority(cost, alpha, standalone, remaining);
+          };
+          // Later interactions have nonnegative weight. Only a strictly
+          // worse prefix can be discarded without changing heap ties.
+          auto priority = score(prefix);
+          if (priority <= best && !rest.empty()) {
+            priority = score(rest);
           }
           state.layout.swap(from, to);
-          const auto priority =
-              searchPriority(cost, alpha, standalone, remaining);
           if (priority < best) {
             best = priority;
             move.reset();
@@ -3099,9 +3205,9 @@ private:
 
 } // namespace
 
-std::unique_ptr<Pass>
-createMappingPass(const MappingPassOptions& options,
-                  std::optional<RouteEstimate>& estimate) {
-  return std::make_unique<MappingPass>(options, &estimate);
+std::unique_ptr<Pass> createMappingPass(const MappingPassOptions& options,
+                                        std::optional<RouteEstimate>& estimate,
+                                        bool refineStructured) {
+  return std::make_unique<MappingPass>(options, &estimate, refineStructured);
 }
 } // namespace mlir::qco

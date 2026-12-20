@@ -588,10 +588,30 @@ TEST_F(CompilerPipelineTest, RouteRepeatedToffoliFans) {
   auto program = std::move(*qc).intoQCO();
   MQT_ASSERT_SUCCESS(program);
   EXPECT_FALSE(qco::reverseToffoliFans(program->module(), 1));
-  auto candidate = qco::reverseToffoliFans(program->module(), 2);
+  size_t longest = 0;
+  auto candidate = qco::reverseToffoliFans(program->module(), 2, &longest);
   ASSERT_TRUE(candidate);
+  EXPECT_EQ(longest, 2U);
   EXPECT_TRUE(succeeded(qco::verifyLinearity(*candidate)));
   EXPECT_TRUE(succeeded(qco::verifyLinearity(program->module())));
+
+  // A branching device can route the return traversal even when the
+  // group exceeds lookahead. Check the resulting placement and unitary.
+  const TargetEnvironment branching(
+      llvm::cantFail(CompilerTarget::create(
+          5,
+          CompilerTarget::Connectivity::fromCouplings(
+              {{0, 1}, {1, 2}, {1, 3}, {3, 4}}),
+          CompilerTarget::NativeOperations::fromOperations({
+              llvm::cantFail(Capability::create("u", 1, 3)),
+              llvm::cantFail(Capability::create("cz", 2, 0)),
+              llvm::cantFail(Capability::create("gphase", 0, 1)),
+          }))),
+      makePayloadSpecification());
+  auto shortWindow = options;
+  shortWindow.mapping.lookahead = 1;
+  checkNativeCircuit(prefix + fan + "h q[2]; cz q[4],q[2];" + fan, branching,
+                     shortWindow, 34, 29);
 
   // The repeated controls alone cannot justify moving a gate before
   // the definition of its target.

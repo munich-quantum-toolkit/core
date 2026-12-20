@@ -586,6 +586,10 @@ static bool sameMatrix(const Matrix4x4& a, const Matrix4x4& b) {
   return std::memcmp(aBytes.data(), bBytes.data(), aBytes.size()) == 0;
 }
 
+static std::optional<NativeCostAnalysis::Selection>
+selectWeyl(const CompilerTarget& target, NativeCostAnalysis::Sites sites,
+           Coordinates coordinates);
+
 std::unique_ptr<const NativeCostTable>
 NativeCostTable::precompute(Operation* root, uint64_t seed,
                             const CompilerTarget* target) {
@@ -601,6 +605,11 @@ NativeCostTable::precompute(Operation* root, uint64_t seed,
     if (uniform && !target->interactionCouplings().empty()) {
       const auto [a, b] = target->interactionCouplings().front();
       sites = std::array{a, b};
+      for (const auto& [i, vertex] : llvm::enumerate(WEYL_VERTICES)) {
+        if (const auto choice = selectWeyl(*target, sites, vertex)) {
+          result->vertexCosts_[i] = choice->count;
+        }
+      }
     }
 
     DenseMap<uint64_t, size_t> index;
@@ -1002,7 +1011,7 @@ void NativeCostTracker::appendPair(const Matrix4x4& matrix, size_t cost,
                                    size_t a, size_t b,
                                    std::optional<uint8_t> weylVertex) {
   const auto [first, second] = std::minmax(a, b);
-  auto ordered = a < b ? matrix : matrix.reorderForQubits(1, 0);
+  auto& run = runs_[first];
   if (partners_[a] != b) {
     // A numeric suffix lets synthesis apply the Weyl tolerance even to a
     // single entangling gate. Its local factors leave the coordinates intact.
@@ -1011,17 +1020,21 @@ void NativeCostTracker::appendPair(const Matrix4x4& matrix, size_t cost,
                           (trailingGates_[a] || trailingGates_[b]);
     flush(a);
     flush(b);
-    runs_[first] = {
-        .matrix = ordered,
-        .separateCost = cost,
-        .weylVertex = weylVertex,
-        .composed = composed,
-    };
+    // A standalone SWAP needs no matrix until another gate joins it.
+    if (weylVertex != 3) {
+      run.matrix = a < b ? matrix : matrix.reorderForQubits(1, 0);
+    }
+    run.separateCost = cost;
+    run.weylVertex = weylVertex;
+    run.composed = composed;
     partners_[a] = b;
     partners_[b] = a;
     return;
   }
-  auto& run = runs_[first];
+  if (run.weylVertex == 3) {
+    run.matrix = SWAPOp::getUnitaryMatrix();
+  }
+  auto ordered = a < b ? matrix : matrix.reorderForQubits(1, 0);
   // Local rotations only affect the cost between two entangling operations.
   // Multiply them into the earlier matrix, in forward circuit order.
   for (auto vertex : {first, second}) {
@@ -1227,12 +1240,18 @@ int64_t NativeCostTracker::swapCostAdjustment(size_t first, size_t second,
   };
   const auto& run = runs_[first];
   if (run.weylVertex) {
-    const auto choice =
-        selectWeyl(target_, sites, WEYL_VERTICES[3 - *run.weylVertex]);
+    const auto vertex = 3U - *run.weylVertex;
+    auto fused =
+        prepared_ != nullptr ? prepared_->vertexCosts_[vertex] : std::nullopt;
+    if (!fused) {
+      if (const auto choice =
+              selectWeyl(target_, sites, WEYL_VERTICES[vertex])) {
+        fused = choice->count;
+      }
+    }
     const auto separate = run.separateCost + standaloneCost;
-    return choice && choice->count < separate
-               ? -static_cast<int64_t>(separate - choice->count)
-               : 0;
+    return fused && *fused < separate ? -static_cast<int64_t>(separate - *fused)
+                                      : 0;
   }
   const size_t before = pendingCost(first, second);
   const auto swap = SWAPOp::getUnitaryMatrix();

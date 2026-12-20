@@ -684,7 +684,9 @@ private:
   LogicalResult runCandidate(ModuleOp input, auto populate);
   // Returns whether the Clifford rewrite merits priority during routing.
   bool extendCandidates(Search& search);
-  LogicalResult lowerCandidates(Search& search, bool compare);
+  enum class FanOrder : uint8_t { Ordinary, Forward, Reverse };
+  LogicalResult lowerCandidates(Search& search, bool compare,
+                                FanOrder order = FanOrder::Ordinary);
 
   // A pipeline that supplies an environment also schedules its own lowering.
   std::optional<TargetEnvironment> environment_;
@@ -990,15 +992,24 @@ void CompileForTargetPass::optimize(const CompilerTarget& target,
   const bool explicitGraph =
       target.connectivityKind() == CompilerTarget::Connectivity::Kind::Explicit;
   OwningOpRef<ModuleOp> reversed;
+  size_t longest = 0;
   if (compare && explicitGraph && features.simple &&
       features.multiControlledX) {
     // On a path or cycle, a routing window can guide the return along
     // the shared control only for a short fan.
     reversed = qco::reverseToffoliFans(
-        moduleOp, target.maxDegree() <= 2
-                      ? std::optional<size_t>(lookahead.getValue())
-                      : std::nullopt);
+        moduleOp,
+        target.maxDegree() <= 2 ? std::optional<size_t>(lookahead.getValue())
+                                : std::nullopt,
+        &longest);
   }
+  // A return traversal can keep a long sequence of controls nearby.
+  // Spend the refinement budget on that order and price the original
+  // with two forward starts for the native comparison.
+  const bool longFan = reversed && lookahead != 0 && longest > lookahead &&
+                       trials > 2 && iterations != 0 &&
+                       searchMemoryLimit != 0 &&
+                       target.hasUniformRoutingCosts();
   // Inlining exposes rotations in separate calls. Quantum simplification
   // can break up their CNOT trees.
   const auto optimizeBranch = [&](Search& branch) {
@@ -1009,7 +1020,7 @@ void CompileForTargetPass::optimize(const CompilerTarget& target,
     }
     const bool explore = compare && !branch.circuits.direct;
     return runCandidate(branch.input, [&](OpPassManager& pm) {
-      auto* output = explore && branch.input == moduleOp
+      auto* output = explore && !longFan && branch.input == moduleOp
                          ? &branch.circuits.controls
                          : nullptr;
       branch.populateOptimizations(pm, output, explore && explicitGraph);
@@ -1040,7 +1051,8 @@ void CompileForTargetPass::optimize(const CompilerTarget& target,
   const size_t branches = (alternative ? 2U : 1U) + (reversed ? 1U : 0U);
   parallelFor(context, 0, branches, [&](size_t i) {
     if (i == 0) {
-      primary = lowerCandidates(search, compare);
+      primary = lowerCandidates(
+          search, compare, longFan ? FanOrder::Forward : FanOrder::Ordinary);
       return;
     }
     if (i == 1 && alternative) {
@@ -1049,7 +1061,9 @@ void CompileForTargetPass::optimize(const CompilerTarget& target,
       }
       return;
     }
-    if (failed(optimizeBranch(fan)) || failed(lowerCandidates(fan, compare))) {
+    if (failed(optimizeBranch(fan)) ||
+        failed(lowerCandidates(
+            fan, compare, longFan ? FanOrder::Reverse : FanOrder::Ordinary))) {
       reversed = {};
       return;
     }
@@ -1196,7 +1210,7 @@ static void
 populateTargetMapping(OpPassManager& pm, const CompilerTarget& target,
                       const MappingOptions& mapping, TargetPipeline pipeline,
                       std::optional<qco::RouteEstimate>* estimate = nullptr,
-                      bool unroll = true) {
+                      bool unroll = true, bool refineStructured = false) {
   if (target.hasDeviceConstraints() &&
       target.connectivityKind() ==
           CompilerTarget::Connectivity::Kind::AllToAll) {
@@ -1225,7 +1239,8 @@ populateTargetMapping(OpPassManager& pm, const CompilerTarget& target,
     mappingOptions.nlookahead = mapping.lookahead;
     mappingOptions.searchMemoryLimit = mapping.searchMemoryLimit;
     pm.addPass(estimate != nullptr
-                   ? qco::createMappingPass(mappingOptions, *estimate)
+                   ? qco::createMappingPass(mappingOptions, *estimate,
+                                            refineStructured)
                    : qco::createMappingPass(mappingOptions));
   }
 }
@@ -1252,7 +1267,8 @@ void CompileForTargetPass::getDependentDialects(
 }
 
 LogicalResult CompileForTargetPass::lowerCandidates(Search& search,
-                                                    bool compare) {
+                                                    bool compare,
+                                                    FanOrder order) {
   auto& [moduleOp, target, pipeline, features, circuits] = search;
   compare = compare && !circuits.direct;
   const bool routed =
@@ -1338,7 +1354,8 @@ LogicalResult CompileForTargetPass::lowerCandidates(Search& search,
         .lookahead = lookahead,
         .searchMemoryLimit = searchMemoryLimit,
     };
-    if (route.plan == Plan::Input && prioritizeRewrite) {
+    if (order == FanOrder::Forward ||
+        (route.plan == Plan::Input && prioritizeRewrite)) {
       // Score two starts without backward refinement.
       options.trials = 2;
       options.iterations = 0;
@@ -1347,7 +1364,7 @@ LogicalResult CompileForTargetPass::lowerCandidates(Search& search,
     }
     populateTargetMapping(pm, target, options, pipeline,
                           routed ? &route.estimate : nullptr,
-                          unroll || optimize);
+                          unroll || optimize, order == FanOrder::Reverse);
     if (!routed) {
       qco::populateTargetNativeSynthesisPipeline(pm, preserveUnitary);
     }

@@ -35,9 +35,11 @@ struct RouteEstimate {
 };
 
 /// Report the winning estimate when available. The output must outlive
-/// the module pass.
+/// the module pass. For long control sequences, refine the best structured
+/// layout as well when a random start wins the initial trials.
 [[nodiscard]] std::unique_ptr<Pass>
 createMappingPass(const MappingPassOptions& options,
-                  std::optional<RouteEstimate>& estimate);
+                  std::optional<RouteEstimate>& estimate,
+                  bool refineStructured = false);
 
 } // namespace mlir::qco

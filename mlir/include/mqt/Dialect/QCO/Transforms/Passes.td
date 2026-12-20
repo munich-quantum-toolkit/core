@@ -649,8 +649,10 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     least half the wires. The circuit must be unitary apart from terminal
     barriers and measurements. The mapper tries up to four initial orders
     within the trial limit. It averages pair positions across neighboring
-    layers before assigning sites and refining their order. Odd-even
-    transposition sort moves the wires between successive layouts.
+    layers before assigning sites. It exchanges adjacent groups to
+    reduce crossings or travel beyond a third of the line without
+    increasing either cost. Odd-even transposition sort moves the
+    wires between successive layouts.
     It skips the plan if the estimated storage exceeds the search
     budget or 32 MiB. The plan must improve the estimated two-qubit count
     or depth without increasing the other.

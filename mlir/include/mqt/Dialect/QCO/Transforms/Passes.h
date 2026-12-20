@@ -70,9 +70,11 @@ void sharePauliRotations(ModuleOp moduleOp);
 /// Try a reverse traversal of repeated Toffoli fans in a flat entry block.
 ///
 /// Return no alternative if there is no match or a repeated fan exceeds
-/// the routing horizon on a path or cycle.
+/// the routing horizon on a path or cycle. Record the longest reversal
+/// when the caller provides a length.
 [[nodiscard]] OwningOpRef<ModuleOp>
-reverseToffoliFans(ModuleOp moduleOp, std::optional<size_t> maxFanSize);
+reverseToffoliFans(ModuleOp moduleOp, std::optional<size_t> maxFanSize,
+                   size_t* longest = nullptr);
 
 /// Logical alternatives and rotation plans awaiting target lowering.
 struct RoutingCandidates {

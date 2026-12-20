@@ -1704,8 +1704,10 @@ static bool repeatsControls(ArrayRef<CtrlOp> fan, unsigned shared) {
 }
 
 OwningOpRef<ModuleOp> reverseToffoliFans(ModuleOp moduleOp,
-                                         std::optional<size_t> maxFanSize) {
+                                         std::optional<size_t> maxFanSize,
+                                         size_t* longest) {
   OwningOpRef<ModuleOp> candidate;
+  size_t largest = 0;
   SmallVector<CtrlOp> fan;
   auto& block = mqt::getEntryPoint(moduleOp).front();
   for (auto* next = &block.front(); next != nullptr;) {
@@ -1737,8 +1739,11 @@ OwningOpRef<ModuleOp> reverseToffoliFans(ModuleOp moduleOp,
     // One long traversal can dominate a second route on a path. Abandon
     // the whole alternative, even if an earlier short fan was eligible.
     if (maxFanSize && fan.size() > *maxFanSize) {
-      return {};
+      largest = 0;
+      candidate = {};
+      break;
     }
+    largest = std::max(largest, fan.size());
 
     // Work on the existing operations and leave an untouched copy for
     // comparison. Reconnect only the common wire in reverse order.
@@ -1755,6 +1760,9 @@ OwningOpRef<ModuleOp> reverseToffoliFans(ModuleOp moduleOp,
       gate->setOperand(shared, control);
       control = gate.getOutputControl(shared);
     }
+  }
+  if (longest != nullptr) {
+    *longest = largest;
   }
   return candidate;
 }
