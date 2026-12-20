@@ -168,7 +168,7 @@ def ExtractOp
   let results = (outs 1DTensorOf<[QubitType]>:$out_tensor, QubitType:$result);
   let assemblyFormat = "$tensor `[` $index `]` attr-dict `:` type($tensor)";
 
-  let hasCanonicalizer = 1;
+  let hasCanonicalizeMethod = 1;
   let hasVerifier = 1;
 }
 
@@ -207,7 +207,7 @@ def InsertOp
     /// Return whether this insert may fold or commute with an extract.
     [[nodiscard]] bool maySimplifyAccess();
   }];
-  let hasCanonicalizer = 1;
+  let hasCanonicalizeMethod = 1;
   let hasVerifier = 1;
 }
 
