@@ -602,7 +602,8 @@ TEST(QDMITest, BinaryProgramFormatClassification) {
 TEST(DeviceMetadataTest, QueriesLocalCalibrationAndTopology) {
   // Expected calibration and topology come from
   // json/sc/mqt-core-qdmi-sc-device.json.
-  const auto device = value(Session::openDevice("mqt.sc.default"));
+  const auto device =
+      value(value(Session::create()).getDevice("mqt.sc.default"));
   EXPECT_EQ(value(device.getName()), "MQT SC Default QDMI Device");
   EXPECT_FALSE(value(device.getVersion()).empty());
   EXPECT_FALSE(value(device.getLibraryVersion()).empty());
@@ -967,7 +968,8 @@ TEST(AuthenticationTest, ReportsSkippedUnsupportedParameter) {
 
 TEST(DeviceOwnershipTest, SiteKeepsFreshSessionAlive) {
   const auto site = [] {
-    auto const device = value(Session::openDevice("mqt.sc.default"));
+    auto const device =
+        value(value(Session::create()).getDevice("mqt.sc.default"));
     return value(device.getSites()).front();
   }();
 
@@ -976,7 +978,8 @@ TEST(DeviceOwnershipTest, SiteKeepsFreshSessionAlive) {
 
 TEST(DeviceOwnershipTest, OperationKeepsFreshSessionAlive) {
   const auto operation = [] {
-    auto const device = value(Session::openDevice("mqt.sc.default"));
+    auto const device =
+        value(value(Session::create()).getDevice("mqt.sc.default"));
     return value(device.getOperations()).front();
   }();
 
@@ -985,7 +988,8 @@ TEST(DeviceOwnershipTest, OperationKeepsFreshSessionAlive) {
 
 TEST(DeviceOwnershipTest, SiteFromOperationKeepsFreshSessionAlive) {
   const auto site = [] {
-    auto const device = value(Session::openDevice("mqt.sc.default"));
+    auto const device =
+        value(value(Session::create()).getDevice("mqt.sc.default"));
     const auto operation = value(device.getOperations()).front();
     return value(operation.getSites()).value().front();
   }();

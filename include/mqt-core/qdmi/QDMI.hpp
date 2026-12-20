@@ -337,14 +337,6 @@ openDDSIMDevice(std::optional<int64_t> numQubits = std::nullopt);
 /// @see QDMI_Session
 class Session {
 public:
-  /// Opens a client-visible QDMI device in a fresh session.
-  ///
-  /// @param id Stable device ID.
-  /// @param config QDMI driver and authentication configuration.
-  /// @return A device wrapper that retains the fresh session.
-  [[nodiscard]] static llvm::Expected<Device>
-  openDevice(std::string_view id, const SessionConfig& config = {});
-
   /// Constructs a new QDMI Session with optional authentication.
   ///
   /// @param config Optional session configuration containing authentication
