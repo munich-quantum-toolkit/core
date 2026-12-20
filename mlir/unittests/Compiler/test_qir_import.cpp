@@ -402,6 +402,14 @@ TEST(QIRImport, RejectsUnsupportedPrograms) {
   expectImportError(replace("i64 2 to %Qubit*", "i64 3 to %Qubit*"),
                     "below 'required_num_qubits'");
   expectImportError(
+      replace("declare void @__quantum__qis__t__adj(%Qubit*)",
+              "define void @__quantum__qis__t__adj(%Qubit*) { ret void }"),
+      "unsupported 'call' instruction");
+  expectImportError(
+      replace("call void @__quantum__rt__initialize(i8* null)",
+              R"(call void @__quantum__rt__initialize(i8* null) [ "tag"() ])"),
+      "unsupported 'call' instruction");
+  expectImportError(
       replace("t__adj", "tdg__body"),
       "unsupported QIR function or arguments: '__quantum__qis__tdg__body'");
   expectImportError(
