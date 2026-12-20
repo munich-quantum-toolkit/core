@@ -12,6 +12,7 @@
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
+#include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
 
 #include "Support/IRVerification.h"
 
@@ -503,6 +504,24 @@ TEST_F(QCOReplaceClassicalControlsTest,
 
   EXPECT_TRUE(
       areModulesEquivalentWithPermutations(program.get(), reference.get()));
+}
+
+TEST_F(QCOReplaceClassicalControlsTest, MeasuredIdleTargetIsNotAControl) {
+  auto moduleOp = QCOProgramBuilder::build(&context, [](QCOProgramBuilder& b) {
+    auto control = b.x(b.staticQubit(0));
+    auto idle = b.measure(b.staticQubit(1)).first;
+    auto target = b.h(b.staticQubit(2));
+    auto outputs = b.ctrl({control}, {idle, target}, [&](ValueRange args) {
+      return SmallVector<Value>{args[0], b.z(args[1])};
+    });
+    return b.measure(b.h(outputs.second[1])).second;
+  });
+  ASSERT_TRUE(moduleOp);
+  ASSERT_TRUE(succeeded(runReplaceClassicalControlsPass(*moduleOp)));
+  // H Z H flips the target because the control is one. The idle wire is zero.
+  auto counts = sample(moduleOp->lookupSymbol<func::FuncOp>("main"), 1, 42);
+  ASSERT_TRUE(succeeded(counts));
+  EXPECT_EQ(counts->begin()->first, "1");
 }
 
 // Test: Tests replacing a classically controlled gate where a phase
