@@ -661,89 +661,6 @@ using lowering::loadPointer;
 
 namespace {
 
-constexpr uint32_t LOCAL_CBIT_REGISTER = 1U;
-constexpr uint32_t RETURNED_CBIT_REGISTER = 2U;
-constexpr uint32_t MIXED_CBIT_REGISTER =
-    LOCAL_CBIT_REGISTER | RETURNED_CBIT_REGISTER;
-
-} // namespace
-
-static LogicalResult prepareCBitRegisterAccesses(Operation* moduleOp,
-                                                 LoweringState& state) {
-  // Output recording and fused stores need no register-access analysis.
-  if (llvm::none_of(state.cregs, [&](const auto& entry) {
-        const auto& reg = entry.second;
-        return reg.record && !reg.booleanStorage && !reg.staticResults &&
-               llvm::any_of(entry.first->getUsers(), [](Operation* user) {
-                 return !user->hasAttr(QIR_FUSED_STORE_ATTR);
-               });
-      })) {
-    return success();
-  }
-  DenseMap<Value, SmallVector<Value>> forwardedRegisters;
-  SmallVector<std::pair<Operation*, Value>> accesses;
-  moduleOp->walk([&](Operation* op) {
-    if (auto load = dyn_cast<cbit::LoadOp>(op)) {
-      accesses.emplace_back(op, load.getReg());
-    } else if (auto store = dyn_cast<cbit::StoreOp>(op)) {
-      if (!op->hasAttr(QIR_FUSED_STORE_ATTR)) {
-        accesses.emplace_back(op, store.getReg());
-      }
-    } else {
-      visitForwardedCBitRegisters(op, [&](Value source, Value dest) {
-        forwardedRegisters[source].push_back(dest);
-      });
-    }
-  });
-
-  DenseMap<Value, uint32_t> representations;
-  SmallVector<Value> worklist;
-  for (const auto& [allocation, reg] : state.cregs) {
-    auto value = allocation->getResult(0);
-    representations[value] = reg.record && !reg.booleanStorage
-                                 ? RETURNED_CBIT_REGISTER
-                                 : LOCAL_CBIT_REGISTER;
-    worklist.push_back(value);
-  }
-
-  while (!worklist.empty()) {
-    auto source = worklist.pop_back_val();
-    const auto it = forwardedRegisters.find(source);
-    if (it == forwardedRegisters.end()) {
-      continue;
-    }
-    for (auto destination : it->second) {
-      auto& representation = representations[destination];
-      const auto merged = representation | representations.lookup(source);
-      if (merged != representation) {
-        representation = merged;
-        worklist.push_back(destination);
-      }
-    }
-  }
-
-  bool hasInvalidAccess = false;
-  for (auto [op, reg] : accesses) {
-    const auto representation = representations.lookup(reg);
-    if (representation == MIXED_CBIT_REGISTER) {
-      op->emitOpError("adaptive QIR conversion cannot merge returned and "
-                      "local CBit registers");
-      hasInvalidAccess = true;
-    } else if (representation == RETURNED_CBIT_REGISTER) {
-      if (isa<cbit::StoreOp>(op) && !state.useWritableResults) {
-        op->emitOpError("adaptive QIR conversion does not support "
-                        "non-measurement writes to returned CBit registers");
-        hasInvalidAccess = true;
-      } else {
-        state.returnedCBitAccesses.insert(op);
-      }
-    }
-  }
-  return success(!hasInvalidAccess);
-}
-
-namespace {
-
 struct ConvertCBitLoadOp final : StatefulOpConversionPattern<cbit::LoadOp> {
   using StatefulOpConversionPattern::StatefulOpConversionPattern;
 
@@ -1055,14 +972,10 @@ private:
       walkAndApplyPatterns(moduleOp,
                            FrozenRewritePatternSet(std::move(patterns)));
     }
-    if (failed(prepareClassicalResults(moduleOp, state,
-                                       /*allowComputedOutputs=*/adaptive))) {
-      return failure();
-    }
-    if (failed(lowering::reserveRegisterResults(moduleOp, state)) ||
+    if (failed(prepareClassicalResults(moduleOp, state)) ||
+        failed(lowering::reserveRegisterResults(moduleOp, state)) ||
         (adaptive &&
-         (failed(adaptive::lowerStructuredControlFlow(moduleOp, target)) ||
-          failed(adaptive::prepareCBitRegisterAccesses(moduleOp, state))))) {
+         failed(adaptive::lowerStructuredControlFlow(moduleOp, target)))) {
       return failure();
     }
 

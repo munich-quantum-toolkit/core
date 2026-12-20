@@ -46,11 +46,6 @@ class OpPassManager;
 /// Register dialects and bufferization interfaces for constant tensor reads.
 void registerQIRClassicalTensorDialects(DialectRegistry& registry);
 
-/// Visit CBit register handles forwarded to a select result or control-flow
-/// successor.
-void visitForwardedCBitRegisters(Operation* op,
-                                 function_ref<void(Value, Value)> visit);
-
 /// State object for tracking lowering information during QIR conversion
 struct LoweringState {
   /// Selected QIR profile.
@@ -242,7 +237,7 @@ inline constexpr auto QIR_FUSED_STORE_ATTR = "qir.fused_store";
 /// must be effect-free, affect only quantum resources, or store to a provably
 /// distinct constant index of the same register.
 ///
-/// With \p allowComputedOutputs, returned registers use Boolean storage when
+/// In the Adaptive Profile, returned registers use Boolean storage when
 /// they contain computed bits or fusion cannot preserve their stores and
 /// returned measurement snapshots. Otherwise these cases fail.
 /// With writable results enabled in \p state, these stores retain result
@@ -252,9 +247,8 @@ inline constexpr auto QIR_FUSED_STORE_ATTR = "qir.fused_store";
 ///
 /// Call while `func::ReturnOp`, `qc::MeasureOp`, and `cbit::StoreOp` remain in
 /// the IR.
-[[nodiscard]] LogicalResult
-prepareClassicalResults(Operation* moduleOp, LoweringState& state,
-                        bool allowComputedOutputs = false);
+[[nodiscard]] LogicalResult prepareClassicalResults(Operation* moduleOp,
+                                                    LoweringState& state);
 
 /// Returns a result pointer for a measurement that does not write into a
 /// returned classical bit register
