@@ -390,12 +390,15 @@ TEST(DynamicMatrix, CopyMoveAssign) {
   DynamicMatrix moved(std::move(copied));
   EXPECT_TRUE(moved.isApprox(original));
 
-  const DynamicMatrix assigned = original;
-  EXPECT_TRUE(assigned.isApprox(original));
+  copied = original;
+  EXPECT_TRUE(copied.isApprox(original));
 
   DynamicMatrix moveAssigned(1);
   moveAssigned = std::move(moved);
   EXPECT_TRUE(moveAssigned.isApprox(original));
+  moved = original;
+  moved(0, 0) = 2.0;
+  EXPECT_EQ(original(0, 0), 1.0);
 }
 
 TEST(DynamicMatrix, IdentityAndElementAccess) {
