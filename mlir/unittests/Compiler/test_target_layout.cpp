@@ -547,6 +547,62 @@ static void checkNativeCircuit(StringRef source,
   checkPlacedUnitary(expected.module(), program->module(), *layout);
 }
 
+TEST_F(CompilerPipelineTest, RouteRepeatedToffoliFans) {
+  using Capability = CompilerTarget::OperationCapability;
+  const auto device = [](ArrayRef<CompilerTarget::Coupling> edges) {
+    return TargetEnvironment(
+        llvm::cantFail(CompilerTarget::create(
+            5, CompilerTarget::Connectivity::fromCouplings(edges),
+            CompilerTarget::NativeOperations::fromOperations({
+                llvm::cantFail(Capability::create("u", 1, 3)),
+                llvm::cantFail(Capability::create("cz", 2, 0)),
+                llvm::cantFail(Capability::create("gphase", 0, 1)),
+            }))),
+        makePayloadSpecification());
+  };
+  const auto environment = device({{0, 1}, {1, 2}, {2, 3}, {3, 4}});
+  const CompilationOptions options{
+      .seed = 11,
+      .mapping = {.trials = 4, .iterations = 1},
+  };
+  const std::string prefix =
+      R"qasm(OPENQASM 3.0; include "stdgates.inc"; qubit[5] q;)qasm";
+  // Traversing the controls in reverse avoids retracing the full line.
+  for (const auto& [fan, gates, depth] : {
+           std::tuple{"ccx q[0],q[1],q[2]; ccx q[0],q[3],q[4];", 26U, 21U},
+           std::tuple{"ccx q[1],q[0],q[2]; ccx q[3],q[0],q[4];", 25U, 23U},
+       }) {
+    SCOPED_TRACE(fan);
+    checkNativeCircuit(prefix + fan + "h q[2]; cz q[4],q[2];" + fan,
+                       environment, options, gates, depth);
+  }
+
+  // The shared control can change operand index across a disjoint gate.
+  checkNativeCircuit(prefix + "ccx q[0],q[1],q[2]; ccx q[3],q[0],q[4];"
+                              "h q[2]; cz q[4],q[2];"
+                              "ccx q[1],q[0],q[2]; z q[2]; ccx q[0],q[3],q[4];",
+                     environment, options, 32, 28);
+
+  // With independent Hadamards, saving a CZ would increase depth.
+  const std::string fan = "ccx q[0],q[1],q[2]; ccx q[0],q[3],q[4];";
+  checkNativeCircuit(prefix + fan + "h q[2]; h q[4];" + fan, environment,
+                     options, 34, 29);
+
+  // A branching device can route the return traversal even when the
+  // group exceeds lookahead. Check the resulting placement and unitary.
+  const auto branching = device({{0, 1}, {1, 2}, {1, 3}, {3, 4}});
+  auto shortWindow = options;
+  shortWindow.mapping.lookahead = 1;
+  checkNativeCircuit(prefix + fan + "h q[2]; cz q[4],q[2];" + fan, branching,
+                     shortWindow, 34, 29);
+
+  // The repeated controls alone cannot justify moving a gate before
+  // the definition of its target.
+  checkNativeCircuit(prefix + fan +
+                         "h q[2]; ccx q[0],q[1],q[2]; ccx q[0],q[3],q[2];",
+                     environment, options, 32, 28);
+}
+
 TEST_F(CompilerPipelineTest, BalanceCleanPhaseLadders) {
   using Capability = CompilerTarget::OperationCapability;
   for (const bool line : {false, true}) {
@@ -636,6 +692,43 @@ rzz(-1.15) q[2], q[6]; rzz(-0.89) q[2], q[7];
 h q[3]; rzz(0.27) q[3], q[4];
 )",
                      environment, {}, 26, 20);
+
+  const std::string header =
+      R"(OPENQASM 3.0; include "stdgates.inc"; qubit[8] q;)";
+  auto source = header;
+  const auto rotate = [&](bool y0, bool y7, const char* phase) {
+    source += y0 ? "rx(pi/2) q[0];" : "h q[0];";
+    source += y7 ? "rx(pi/2) q[7];" : "h q[7];";
+    source += "cx q[0],q[1]; cx q[1],q[2]; cx q[2],q[3]; cx q[3],q[4];"
+              "cx q[4],q[5]; cx q[5],q[6]; cx q[6],q[7];";
+    source += phase;
+    source += "cx q[6],q[7]; cx q[5],q[6]; cx q[4],q[5]; cx q[3],q[4];"
+              "cx q[2],q[3]; cx q[1],q[2]; cx q[0],q[1];";
+    source += y0 ? "rx(-pi/2) q[0];" : "h q[0];";
+    source += y7 ? "rx(-pi/2) q[7];" : "h q[7];";
+  };
+  // The two products share six Z factors. Three layers reduce these
+  // factors and a fourth joins the pivot. Reverse the tree after two
+  // CXs that change and restore the active parity.
+  rotate(false, false, "p(0.13) q[7];");
+  rotate(true, true, "rz(-0.31) q[7];");
+  checkNativeCircuit(source, environment, {}, 16, 10);
+
+  // Equal products can merge before computing the parity.
+  source = header;
+  rotate(true, true, "p(0.13) q[7];");
+  rotate(true, true, "p(-0.31) q[7];");
+  checkNativeCircuit(source, environment, {}, 14, 14);
+
+  // The RZ products form two commuting pairs, XX/YY and XY/YX. Keeping
+  // their order lets all four share the six Z factors. Compute and undo
+  // those factors once and allow two further CXs per rotation.
+  source = header;
+  rotate(false, false, "rz(0.13) q[7];");
+  rotate(true, true, "rz(-0.31) q[7];");
+  rotate(false, true, "rz(0.19) q[7];");
+  rotate(true, false, "rz(-0.25) q[7];");
+  checkNativeCircuit(source, environment, {}, 20, 20);
 }
 
 TEST_F(CompilerPipelineTest, SharePauliRotationsInsideLoopAndBranch) {
@@ -1239,6 +1332,14 @@ TEST_F(CompilerPipelineTest, SelectNativeCircuitAfterRouting) {
              h q[2]; cz q[1], q[2]; h q[2];)qasm",
                0U,
            },
+           // The first layout wins on whole layers after losing on pairs.
+           Example{
+               R"qasm(
+             cx q[0], q[1]; cp(0.3) q[2], q[3]; cx q[0], q[3]; cx q[2], q[0];
+             cx q[0], q[2]; cp(0.3) q[3], q[2]; cz q[1], q[0]; cx q[1], q[2];)qasm",
+               11U,
+               2U,
+           },
            // Native cleanup reverses the order of two close routes.
            Example{
                R"qasm(
@@ -1340,6 +1441,46 @@ rzz(0.348) q[0],q[3]; rzz(0.348) q[4],q[2];
 rzz(0.348) q[0],q[4]; rzz(0.348) q[1],q[2];
 )",
         20, 14);
+}
+
+TEST_F(CompilerPipelineTest, RoutePairLayersOnLine) {
+  // The program uses only eight of the nine sites.
+  const auto environment = cliffordEnvironment(
+      9, {{0, 1}, {1, 2}, {2, 3}, {3, 4}, {4, 5}, {5, 6}, {6, 7}, {7, 8}});
+  const CompilationOptions options{.seed = 42, .mapping = {.trials = 8}};
+  std::string source;
+  llvm::raw_string_ostream stream(source);
+  stream << "OPENQASM 3.0; include \"stdgates.inc\"; qubit[8] q;";
+  const auto layer = [&](ArrayRef<std::pair<size_t, size_t>> pairs) {
+    stream << "ry(0.13) q;";
+    for (const auto& [a, b] : pairs) {
+      stream << "cx q[" << a << "],q[" << b << "]; ry(0.23) q[" << a
+             << "]; rz(0.27) q[" << b << "]; cx q[" << a << "],q[" << b << "];";
+    }
+  };
+  layer({{0, 6}, {1, 3}, {2, 7}, {4, 5}});
+  layer({{0, 4}, {1, 7}, {2, 6}, {3, 5}});
+  layer({{0, 5}, {1, 2}, {3, 4}, {6, 7}});
+  layer({{0, 2}, {1, 4}, {3, 7}, {5, 6}});
+
+  // Four layers of eight CX gates. Fourteen SWAPs add at most eighteen
+  // levels when disjoint edges run in parallel.
+  checkNativeCircuit(source, environment, options, 32 + 3 * 14, 8 + 3 * 6);
+
+  // The layer plan leads by more than two SWAPs before synthesis. Fusion
+  // along the previous route saves one more CX than the plan.
+  const auto line =
+      cliffordEnvironment(6, {{0, 1}, {1, 2}, {2, 3}, {3, 4}, {4, 5}});
+  checkNativeCircuit(R"(OPENQASM 3.0; include "stdgates.inc"; qubit[6] q;
+    rzz(0.3) q[1],q[3]; rzz(0.3) q[0],q[5]; cz q[2],q[4];
+    cz q[5],q[1]; cx q[0],q[4]; rz(0.3) q[2]; cx q[3],q[2];
+    cx q[1],q[4]; cx q[5],q[0]; rz(0.3) q[0]; cx q[5],q[0];
+    cz q[0],q[2]; rz(0.3) q[1]; cx q[3],q[1]; cx q[4],q[5];
+    cz q[2],q[5]; cx q[0],q[1]; cz q[4],q[3];
+    rz(0.3) q[1]; cx q[2],q[1]; cz q[4],q[3]; cx q[2],q[4];
+    rzz(0.3) q[1],q[3]; cx q[0],q[1]; rz(0.3) q[1]; cx q[0],q[1];
+    cx q[3],q[2];)",
+                     line, options, 42, 25);
 }
 
 TEST_F(CompilerPipelineTest, CompactRepeatedInteractionsOnLine) {

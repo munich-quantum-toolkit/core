@@ -612,10 +612,10 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     layout. If the entry block has no two-qubit gates and its only control
     flow is `scf.for`, a forward traversal suffices. Each loop restores its
     incoming layout.
-    A trial can also stop if an earlier trial reached the same end
-    layout in its first forward traversal. Both would refine the same
-    layout, and the earlier trial wins ties. With zero rounds the starting
-    layouts are compared directly.
+    After either traversal a trial can stop if an earlier trial reached
+    the same layout in the same direction in its first round. Both would
+    refine the same layout, and the earlier trial wins ties. With zero
+    rounds the starting layouts are compared directly.
 
     The mapper records the SWAPs found by each search and replays the
     winning searches in traversal order across all regions. It reconciles
@@ -632,17 +632,32 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     program qubits. If no pair becomes adjacent within `nlookahead` SWAPs,
     the mapper discards the sequence and runs A* on the leading pair.
 
-    The mapper also tries the original fixed window and a decay factor of
-    0.85 for longer lookahead. When the program is wider than the window,
-    it can try up to one interaction per program qubit from the same
-    starting layout. A changed placement from the longer lookahead also
-    gets a window refinement. Each search uses the same storage and round
-    limits.
+    If a later trial took the lead, the mapper also tries the full layer
+    from the best earlier placement. Other refinements use a fixed window
+    and a decay factor of 0.85 for longer lookahead. When the program is
+    wider than the window, the mapper can try up to one interaction per
+    program qubit from the same starting layout. A changed placement from
+    the longer lookahead also gets a window refinement. Each search uses
+    the same storage and round limits.
 
     For straight-line target compilation the mapper can also try one
     forward route from a compact placement. It orders the interaction
     and device graphs with Cuthill–McKee, breaking degree ties by index,
     and matches active wires to the first sites in the device order.
+
+    On a line with uniform routing costs, the mapper can plan at least
+    three layers of disjoint pairs together, including on devices with
+    spare sites. The circuit must have no control flow and pair at least
+    half the program qubits on average. The mapper tries up to four initial
+    orders within the trial limit. It averages pair positions across
+    neighboring layers, assigns adjacent sites and exchanges neighboring
+    groups to reduce crossings. Odd-even transposition sort moves wires
+    between layouts. The mapper skips this plan if the estimated storage
+    exceeds the search budget or 32 MiB. The plan must improve the
+    estimated two-qubit count or depth without increasing the other.
+    When the plan wins, target compilation keeps the previous routes for
+    native comparison unless the plan saves more than two SWAPs and more
+    than their estimated two-qubit cost against the previous winner.
 
     All refinements rank routes by estimated native two-qubit count, then
     by estimated two-qubit depth. A route can use more SWAPs if fusion

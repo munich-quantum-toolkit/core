@@ -231,7 +231,7 @@ struct Rotation {
 // Equal parity of the number of Ys ensures commutation when the Z
 // support is fixed and all other axes are X or Y. Share the actual
 // terms in Gray code order to limit changes in the parity.
-static size_t shareGroup(MutableArrayRef<Rotation> rows,
+static size_t shareGroup(MutableArrayRef<Rotation> rows, bool allToAll,
                          llvm::function_ref<void()> preserveOriginal) {
   auto& first = rows.front();
   SmallVector<size_t> active, path;
@@ -287,7 +287,7 @@ static size_t shareGroup(MutableArrayRef<Rotation> rows,
         .negative = row.negative != ((weight & 2U) != 0),
     });
   }
-  if (terms.size() < 3) {
+  if (terms.size() < (allToAll ? 2U : 3U)) {
     return 0;
   }
   llvm::stable_sort(
@@ -304,15 +304,27 @@ static size_t shareGroup(MutableArrayRef<Rotation> rows,
     mask = term.mask;
   }
   cost += std::popcount(mask);
-  // Save at least one full parity computation. Nested blocks must
-  // also pay for routing a second circuit, as in ordered sharing.
   const auto original = terms.size() * baseCost;
-  if (distinct < 3 || cost + baseCost > original ||
+  auto group = rows.take_front(terms.size());
+  // Keep the original chain where neighboring parities can cancel or
+  // a named phase gate can simplify the product.
+  const bool balance =
+      allToAll && !first.sameSupport &&
+      (rows.size() == terms.size() || !rows[terms.size()].sameSupport) &&
+      llvm::none_of(terms, [](const Term& term) {
+        const auto angle = mqt::valueToDouble(term.gate->getOperand(1));
+        return angle && mqt::classifyPhaseGate(*angle);
+      });
+  // A pair pays for a single parity change and its inverse. Leave pure
+  // RZ pairs to the ordered planner.
+  const bool pair =
+      balance && terms.size() == 2 && distinct == 2 && cost == baseCost + 2 &&
+      cost + 4 <= original &&
+      llvm::any_of(terms, [](const Term& term) { return isa<POp>(term.gate); });
+  if ((!pair && (distinct < 3 || cost + baseCost > original)) ||
       (!isa<func::FuncOp>(first.angle->getParentOp()) && 2 * cost > original)) {
     return 0;
   }
-  auto group = rows.take_front(terms.size());
-
   preserveOriginal();
   // All angle operands dominate this point, even when computed at runtime.
   OpBuilder builder(group.back().angle);
@@ -331,9 +343,15 @@ static size_t shareGroup(MutableArrayRef<Rotation> rows,
     cx(root, j);
   }
   pivot = HOp::create(builder, loc, pivot).getQubitOut();
-  path.push_back(root);
-  for (size_t i = 1; i < path.size(); ++i) {
-    cx(path[i - 1], path[i]);
+  // Clear the highest bit of the distance to the last Z factor.
+  // Each round halves the remaining width without touching the pivot.
+  const auto parity = [&](size_t i) {
+    const auto distance = path.size() - 1 - i;
+    const auto step = balance ? std::bit_floor(distance) : 1;
+    cx(path[i], distance == 0 ? root : path[i + step]);
+  };
+  for (auto i : llvm::seq(path.size())) {
+    parity(i);
   }
 
   const auto changeParity = [&](uint64_t next) {
@@ -360,8 +378,8 @@ static size_t shareGroup(MutableArrayRef<Rotation> rows,
     }
   }
   changeParity(0);
-  for (size_t i = path.size() - 1; i > 0; --i) {
-    cx(path[i - 1], path[i]);
+  for (auto i : llvm::reverse(llvm::seq(path.size()))) {
+    parity(i);
   }
   pivot = HOp::create(builder, loc, pivot).getQubitOut();
   for (const auto j : llvm::reverse(llvm::drop_begin(active))) {
@@ -1015,11 +1033,20 @@ static void share(Block& block, RoutingCandidates* routed = nullptr) {
       }
     }
   }
+  if (routed == nullptr) {
+    for (size_t i = 1; i < rows.size(); ++i) {
+      rows[i].sameSupport = llvm::equal(rows[i - 1].factors, rows[i].factors,
+                                        [](const Factor& a, const Factor& b) {
+                                          return a.output == b.input->get();
+                                        });
+    }
+  }
   // Consumed rows have no angle. Skip their entire span before linking
   // the remaining RZ rotations, whose input operands were updated in place.
-  for (size_t i = 0; i + 2 < rows.size();) {
-    const auto count = shareGroup(MutableArrayRef<Rotation>(rows).drop_front(i),
-                                  preserveOriginal);
+  for (size_t i = 0; i + 1 < rows.size();) {
+    const auto count =
+        shareGroup(MutableArrayRef<Rotation>(rows).drop_front(i),
+                   /*allToAll=*/routed == nullptr, preserveOriginal);
     i += std::max<size_t>(1, count);
   }
   llvm::erase_if(rows, [](const Rotation& row) {

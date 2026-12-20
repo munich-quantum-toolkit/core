@@ -64,6 +64,8 @@ private:
   };
   const CompilerTarget* target_ = nullptr;
   DenseMap<Operation*, Gate> gates_;
+  // Native costs of the four Weyl vertices on a uniform routing graph.
+  std::array<std::optional<size_t>, 4> vertexCosts_;
 
   struct Entry {
     Matrix4x4 matrix;
@@ -243,6 +245,8 @@ private:
     bool composed = false;
   };
 
+  [[nodiscard]] size_t vertexCost(size_t a, size_t b, size_t vertex,
+                                  size_t separate) const;
   size_t pendingCost(size_t a, size_t b);
   void flush(size_t vertex);
   void appendPair(const Matrix4x4& matrix, size_t cost, size_t a, size_t b,

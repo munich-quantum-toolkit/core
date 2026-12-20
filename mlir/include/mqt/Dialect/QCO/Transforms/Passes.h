@@ -20,6 +20,7 @@
 #include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
 
+#include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/Threading.h"
 
@@ -66,6 +67,9 @@ void sharePauliRotations(ModuleOp moduleOp);
 /// Keep the current body for rewriting and copy it back to the original.
 [[nodiscard]] OwningOpRef<ModuleOp> forkCircuit(ModuleOp moduleOp);
 
+/// Reverse commuting Toffolis to bring repeated controls together.
+[[nodiscard]] OwningOpRef<ModuleOp> reverseControls(ModuleOp moduleOp);
+
 /// Logical alternatives and rotation plans awaiting target lowering.
 struct RoutingCandidates {
   SmallVector<OwningOpRef<ModuleOp>> logical, diagonal;
@@ -111,6 +115,11 @@ preferCliffordRewrite(ModuleOp original, ModuleOp rewritten,
 
 /// Exchange the bodies of two circuits together with their layout attributes.
 void exchangeCircuits(ModuleOp first, ModuleOp second);
+
+/// Select the best native alternative that increases neither gate count
+/// (one- or two-qubit) nor depth (total or two-qubit) over the input.
+void selectNativeImprovement(ModuleOp moduleOp,
+                             ArrayRef<OwningOpRef<ModuleOp>> candidates);
 
 /// Replace the circuit and its layout if a verified alternative improves them.
 ///

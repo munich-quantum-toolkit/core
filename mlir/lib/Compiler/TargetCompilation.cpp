@@ -57,6 +57,7 @@
 #include "mlir/Transforms/InliningUtils.h"
 #include "mlir/Transforms/Passes.h"
 
+#include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/EquivalenceClasses.h"
 #include "llvm/ADT/STLExtras.h"
@@ -684,7 +685,8 @@ private:
   LogicalResult runCandidate(ModuleOp input, auto populate);
   // Returns whether the Clifford rewrite merits priority during routing.
   bool extendCandidates(Search& search);
-  LogicalResult lowerCandidates(Search& search, bool compare);
+  LogicalResult lowerCandidates(Search& search, bool compare,
+                                bool reordered = false);
 
   // A pipeline that supplies an environment also schedules its own lowering.
   std::optional<TargetEnvironment> environment_;
@@ -989,6 +991,11 @@ void CompileForTargetPass::optimize(const CompilerTarget& target,
   auto& circuits = search.circuits;
   const bool explicitGraph =
       target.connectivityKind() == CompilerTarget::Connectivity::Kind::Explicit;
+  OwningOpRef<ModuleOp> reversed;
+  if (compare && explicitGraph && features.simple &&
+      features.multiControlledX) {
+    reversed = qco::reverseControls(moduleOp);
+  }
   // Inlining exposes rotations in separate calls. Quantum simplification
   // can break up their CNOT trees.
   const auto optimizeBranch = [&](Search& branch) {
@@ -1011,7 +1018,9 @@ void CompileForTargetPass::optimize(const CompilerTarget& target,
   if (environment_) {
     return;
   }
-  auto& alternative = circuits.controls;
+  // Keep the existing grouping when the two transformations compete.
+  const bool reordered = reversed && !circuits.controls;
+  auto& alternative = reordered ? reversed : circuits.controls;
   auto* context = moduleOp.getContext();
 
   // Each grouping can expose different Clifford and phase rewrites.
@@ -1024,7 +1033,7 @@ void CompileForTargetPass::optimize(const CompilerTarget& target,
       return;
     }
     if (succeeded(optimizeBranch(other))) {
-      secondary = lowerCandidates(other, compare);
+      secondary = lowerCandidates(other, compare, reordered);
     }
   });
   if (failed(primary)) {
@@ -1032,15 +1041,29 @@ void CompileForTargetPass::optimize(const CompilerTarget& target,
   }
 
   auto& candidates = circuits.logical;
+  const auto ordinary = candidates.size();
   if (succeeded(secondary)) {
     candidates.push_back(std::move(alternative));
     llvm::move(other.circuits.logical, std::back_inserter(candidates));
   }
-  qco::selectCircuit(moduleOp, candidates, /*preserveDepth=*/false);
+  // Score each reversal against the same native winner. The cheapest one
+  // may increase depth while another improves every metric.
+  auto choices = ArrayRef(candidates);
+  const size_t count = reordered ? ordinary : choices.size();
+  qco::selectCircuit(moduleOp, choices.take_front(count),
+                     /*preserveDepth=*/false);
+  auto extra = choices.drop_front(count);
   if (readout) {
-    removeReadoutPhases(mqt::getEntryPoint(moduleOp).front(),
-                        /*beforeSynthesis=*/false);
+    const auto cleanup = [](ModuleOp circuit) {
+      removeReadoutPhases(mqt::getEntryPoint(circuit).front(),
+                          /*beforeSynthesis=*/false);
+    };
+    cleanup(moduleOp);
+    for (const auto& candidate : extra) {
+      cleanup(*candidate);
+    }
   }
+  qco::selectNativeImprovement(moduleOp, extra);
   // Only detached modules remain. Release them during export when the
   // caller can join the work before the compiler context is released.
   if (cleanup_ == nullptr) {
@@ -1219,14 +1242,21 @@ void CompileForTargetPass::getDependentDialects(
 }
 
 LogicalResult CompileForTargetPass::lowerCandidates(Search& search,
-                                                    bool compare) {
+                                                    bool compare,
+                                                    bool reordered) {
   auto& [moduleOp, target, pipeline, features, circuits] = search;
   compare = compare && !circuits.direct;
   const bool routed =
       compare &&
       target.connectivityKind() == CompilerTarget::Connectivity::Kind::Explicit;
-  const bool prioritizeRewrite = compare && extendCandidates(search);
+  const bool prioritizeRewrite =
+      compare && extendCandidates(search) && !reordered;
   auto& candidates = circuits.logical;
+  if (reordered) {
+    // Spend the speculative trials on a single logical network.
+    qco::selectCircuit(moduleOp, candidates, /*preserveDepth=*/false);
+    candidates.clear();
+  }
   // CombineControlledGates can join modifier bodies. Inspect the result
   // once. Clifford, parity and permutation rewrites only add primitive gates.
   bool unroll = !features.simple || needsSitesForDecomposition(target);
@@ -1261,18 +1291,20 @@ LogicalResult CompileForTargetPass::lowerCandidates(Search& search,
     }
     group.clear();
   };
-  enqueue(Plan::Logical, candidates);
-  // An explicit SWAP can help route the next gate. Also try carrying its
-  // permutation in the layout when the target allows both choices.
-  if (routed && swaps && !features.delay && target.hasUniformRoutingCosts()) {
-    routes.emplace_back(Plan::Elide, OwningOpRef<ModuleOp>(moduleOp.clone()));
-  }
-  if (circuits.pauli) {
-    routes.emplace_back(Plan::Pauli, std::move(circuits.pauli));
-  }
-  enqueue(Plan::Diagonal, circuits.diagonal);
-  if (circuits.connected) {
-    routes.emplace_back(Plan::Logical, std::move(circuits.connected));
+  if (!reordered) {
+    enqueue(Plan::Logical, candidates);
+    // An explicit SWAP can help route the next gate. Also try carrying its
+    // permutation in the layout when the target allows both choices.
+    if (routed && swaps && !features.delay && target.hasUniformRoutingCosts()) {
+      routes.emplace_back(Plan::Elide, OwningOpRef<ModuleOp>(moduleOp.clone()));
+    }
+    if (circuits.pauli) {
+      routes.emplace_back(Plan::Pauli, std::move(circuits.pauli));
+    }
+    enqueue(Plan::Diagonal, circuits.diagonal);
+    if (circuits.connected) {
+      routes.emplace_back(Plan::Logical, std::move(circuits.connected));
+    }
   }
   auto* context = moduleOp.getContext();
   const auto lower = [&](auto populate) {
@@ -1309,7 +1341,7 @@ LogicalResult CompileForTargetPass::lowerCandidates(Search& search,
       // Score two starts without backward refinement.
       options.trials = 2;
       options.iterations = 0;
-    } else if (diagonal) {
+    } else if (diagonal || reordered) {
       options.trials = std::min<size_t>(trials, 3);
     }
     populateTargetMapping(pm, target, options, pipeline,

@@ -182,6 +182,22 @@ On all-to-all targets, MQT Core can keep named controlled gates such as `ccx`,
 three and zero parameters. On explicit coupling graphs, MQT Core decomposes
 these gates before routing unplaced program qubits.
 
+On an explicit coupling graph, a shared control can travel back along the same
+route when a circuit reuses Toffoli control pairs. MQT Core can reverse the
+return sequence if only the shared control depends on earlier gates in that
+sequence. Unrelated operations may intervene. The shared control can be either
+operand of each gate.
+
+The compiler keeps the original routing search. If no other control grouping
+competes, it selects the cheapest logical network for the reversed order before
+routing. It tries up to three additional starting layouts for that network,
+subject to the requested trial limit.
+
+After native synthesis and readout cleanup, the compiler compares each surviving
+reversal with the same winner of the original search. It accepts a reversal only
+if it improves at least one of the one-qubit count, two-qubit count, two-qubit
+depth and total depth without increasing any of them.
+
 Controlled-gate decomposition can borrow other allocated qubits as ancilla
 qubits when this reduces estimated entangling cost. It restores their states and
 correlations and allocates no additional qubits. See
@@ -468,16 +484,29 @@ remaining rotations stay in order. The compiler considers both directions along
 the factors of each parity tree and emits the plan that saves more CNOT pairs.
 
 On all-to-all targets, the compiler shares parities before inlining so repeated
-calls copy the smaller circuit. On an explicit coupling graph, the compiler
-inlines first so rotations in separate calls can share a parity. The new
-interactions can require extra SWAPs. When the compiler can compare native
-circuits, it keeps the original circuit and tries sharing on a second circuit.
-The same alternative can share rotations within branches and loop bodies. In a
-nested block, the compiler only tries a shared parity plan if it covers at least
-as many CNOT pairs as remain in the individual rotations. This avoids routing
-another copy of the program for a small overlap. It computes the remaining
-parity along a chain to limit the number of partners per qubit. Both circuits
-use the same mapping settings and the native cost comparison described below.
+calls copy the smaller circuit. For an isolated group of commuting products, the
+compiler can combine common Z factors in a balanced tree. Independent CNOTs then
+run in parallel. It keeps the chain if a neighboring rotation uses the same
+wires or an angle reduces to a named phase gate, so later passes can simplify
+the sequence.
+
+The ordered planner can share factors across consecutive groups of RZ rotations.
+It excludes P gates because negating their angles changes the global phase. When
+at least one rotation uses P, the compiler can share a tree between two distinct
+commuting products if changing and restoring the parity takes two CNOTs and
+sharing saves at least four. For example, XYZZ and YXZZ need eight CNOTs
+together and twelve separately.
+
+On an explicit coupling graph, the compiler inlines first so rotations in
+separate calls can share a parity. New interactions can require extra SWAPs.
+When the compiler can compare native circuits, it keeps the original circuit and
+tries sharing on a second circuit. The same alternative can share rotations
+within branches and loop bodies. In a nested block, the compiler only tries a
+shared parity plan if it covers at least as many CNOT pairs as remain in the
+individual rotations. This avoids routing another copy of the program for a
+small overlap. It computes the remaining parity along a chain to limit the
+number of partners per qubit. Both circuits use the same mapping settings and
+the native cost comparison described below.
 
 After routing, a SWAP and a runtime RZZ on the same pair can share three CZ
 gates. Lowering them separately takes five. The compiler tracks which wire each
@@ -707,9 +736,10 @@ Trials share numeric gate matrices and compute Weyl coordinates on demand. They
 also share gate costs when these are independent of the routing edge. Each trial
 evaluates fusion in its own layout.
 
-Two trials that reach the same layout would take the same route backwards. The
-later trial can stop if the earlier one reached this layout on its first forward
-traversal. The earlier trial has at least as many rounds left and wins ties.
+Two trials that finish a traversal in the same direction with the same layout
+would take the same route back. The later trial can stop if the earlier one
+reached this layout in its first round. The earlier trial has at least as many
+rounds left and wins ties.
 
 The mapper saves the SWAP sequences found by each trial and replays the winner
 without repeating the searches. The extra storage scales with the wire records
@@ -731,17 +761,39 @@ strategy inside branches and loops, counting each body once. This requires a
 native cost estimate, nonzero lookahead, refinement rounds and search storage.
 
 A fixed window can omit some ready pairs on wide circuits. The mapper tries both
-the full layer and the fixed window from the same placement. It also tries a
-decay factor of 0.85 to give later interactions more weight. The mapper ranks
-refinements by estimated native two-qubit count, then two-qubit depth. An extra
-SWAP can reduce the count if it fuses with a neighboring gate. For straight-line
-circuits the compiler carries distinct routes within the same two-SWAP margin
-through native synthesis, since cleanup can reverse their estimated order.
+the full layer and the fixed window from the winning placement. If a later trial
+took the lead, the mapper also tries the full layer from the best earlier
+placement. A placement that works well for one pair can be worse for several
+ready pairs. The mapper also tries a decay factor of 0.85 to give later
+interactions more weight. The mapper ranks refinements by estimated native
+two-qubit count, then two-qubit depth. An extra SWAP can reduce the count if it
+fuses with a neighboring gate. For straight-line circuits the compiler carries
+distinct routes within the same two-SWAP margin through native synthesis, since
+cleanup can reverse their estimated order.
 
 For straight-line circuits the mapper also tries a forward route from a compact
 placement. It orders active wires and hardware sites with Cuthill–McKee and maps
 the wires to the first sites in that order. This can move a wire to a spare
 site. The same native cost and depth estimates rank this route with the others.
+
+On a line with uniform routing costs, the mapper can plan several layers of
+disjoint pairs together, even with spare sites. It groups successive
+interactions on the same pair. A straight-line circuit needs at least three
+layers with at least half the program qubits paired on average. The mapper tries
+up to four initial orders within the trial limit. It skips this search if the
+estimated storage exceeds the search budget or 32 MiB.
+
+The mapper averages positions across neighboring layers for 32 sweeps, then
+assigns adjacent sites to pairs. Four more sweeps update these discrete
+positions. Five final sweeps exchange neighboring groups to reduce crossings.
+Each crossing costs one SWAP. Alternating even and odd edges lets independent
+SWAPs run in parallel. The mapper scores the plan with the ordinary routing
+traversal, which enforces barriers and other dependencies. The plan must improve
+the estimated two-qubit count or depth without increasing the other. Changing
+the interaction order can change which gates fuse throughout the circuit. Target
+compilation skips native synthesis of the previous routes only if the plan saves
+more than two SWAPs and more than their estimated two-qubit cost compared with
+the previous winner.
 
 By default, the trial limit is the number of logical CPUs available to LLVM,
 with a minimum of eight. Duplicate starting layouts are discarded. Set

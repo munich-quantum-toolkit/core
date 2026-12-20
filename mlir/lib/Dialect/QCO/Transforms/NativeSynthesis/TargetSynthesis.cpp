@@ -586,6 +586,10 @@ static bool sameMatrix(const Matrix4x4& a, const Matrix4x4& b) {
   return std::memcmp(aBytes.data(), bBytes.data(), aBytes.size()) == 0;
 }
 
+static std::optional<NativeCostAnalysis::Selection>
+selectWeyl(const CompilerTarget& target, NativeCostAnalysis::Sites sites,
+           Coordinates coordinates);
+
 std::unique_ptr<const NativeCostTable>
 NativeCostTable::precompute(Operation* root, uint64_t seed,
                             const CompilerTarget* target) {
@@ -601,6 +605,11 @@ NativeCostTable::precompute(Operation* root, uint64_t seed,
     if (uniform && !target->interactionCouplings().empty()) {
       const auto [a, b] = target->interactionCouplings().front();
       sites = std::array{a, b};
+      for (const auto& [i, vertex] : llvm::enumerate(WEYL_VERTICES)) {
+        if (const auto choice = selectWeyl(*target, sites, vertex)) {
+          result->vertexCosts_[i] = choice->count;
+        }
+      }
     }
 
     DenseMap<uint64_t, size_t> index;
@@ -969,10 +978,25 @@ void NativeCostTracker::charge(size_t cost, size_t a, size_t b) {
   }
 }
 
+size_t NativeCostTracker::vertexCost(size_t a, size_t b, size_t vertex,
+                                     size_t separate) const {
+  if (prepared_ != nullptr) {
+    if (const auto cost = prepared_->vertexCosts_[vertex]) {
+      return std::min(*cost, separate);
+    }
+  }
+  const std::array sites{target_.siteForVertex(a), target_.siteForVertex(b)};
+  const auto choice = selectWeyl(target_, sites, WEYL_VERTICES[vertex]);
+  return choice ? std::min(choice->count, separate) : separate;
+}
+
 size_t NativeCostTracker::pendingCost(size_t a, size_t b) {
   const auto& run = runs_[a];
   if (!run.composed) {
     return run.separateCost;
+  }
+  if (run.weylVertex) {
+    return vertexCost(a, b, *run.weylVertex, run.separateCost);
   }
   return analysis_.runCost(
       run.matrix, run.separateCost, target_,
@@ -1002,7 +1026,7 @@ void NativeCostTracker::appendPair(const Matrix4x4& matrix, size_t cost,
                                    size_t a, size_t b,
                                    std::optional<uint8_t> weylVertex) {
   const auto [first, second] = std::minmax(a, b);
-  auto ordered = a < b ? matrix : matrix.reorderForQubits(1, 0);
+  auto& run = runs_[first];
   if (partners_[a] != b) {
     // A numeric suffix lets synthesis apply the Weyl tolerance even to a
     // single entangling gate. Its local factors leave the coordinates intact.
@@ -1011,17 +1035,21 @@ void NativeCostTracker::appendPair(const Matrix4x4& matrix, size_t cost,
                           (trailingGates_[a] || trailingGates_[b]);
     flush(a);
     flush(b);
-    runs_[first] = {
-        .matrix = ordered,
-        .separateCost = cost,
-        .weylVertex = weylVertex,
-        .composed = composed,
-    };
+    // A standalone SWAP needs no matrix until another gate joins it.
+    if (weylVertex != 3) {
+      run.matrix = a < b ? matrix : matrix.reorderForQubits(1, 0);
+    }
+    run.separateCost = cost;
+    run.weylVertex = weylVertex;
+    run.composed = composed;
     partners_[a] = b;
     partners_[b] = a;
     return;
   }
-  auto& run = runs_[first];
+  if (!run.composed && run.weylVertex == 3) {
+    run.matrix = SWAPOp::getUnitaryMatrix();
+  }
+  auto ordered = a < b ? matrix : matrix.reorderForQubits(1, 0);
   // Local rotations only affect the cost between two entangling operations.
   // Multiply them into the earlier matrix, in forward circuit order.
   for (auto vertex : {first, second}) {
@@ -1035,7 +1063,13 @@ void NativeCostTracker::appendPair(const Matrix4x4& matrix, size_t cost,
   run.matrix = direction_ == WireDirection::Forward ? ordered * run.matrix
                                                     : run.matrix * ordered;
   run.separateCost += cost;
-  run.weylVertex.reset();
+  // Local gates on either side of SWAP do not change the reflected vertex.
+  if (run.weylVertex && weylVertex &&
+      (run.weylVertex == 3 || weylVertex == 3)) {
+    run.weylVertex = 3 - std::min(*run.weylVertex, *weylVertex);
+  } else {
+    run.weylVertex.reset();
+  }
   run.composed = true;
 }
 
@@ -1197,8 +1231,8 @@ void NativeCostTracker::appendSwap(size_t first, size_t second) {
     return;
   }
 
-  appendPair(SWAPOp::getUnitaryMatrix(), *cost, first, second,
-             /*weylVertex=*/3);
+  static const auto SWAP = SWAPOp::getUnitaryMatrix();
+  appendPair(SWAP, *cost, first, second, /*weylVertex=*/3);
 }
 
 void NativeCostTracker::merge(NativeCostTracker& child) {
@@ -1221,27 +1255,24 @@ int64_t NativeCostTracker::swapCostAdjustment(size_t first, size_t second,
     return 0;
   }
 
-  const std::array sites{
-      target_.siteForVertex(first),
-      target_.siteForVertex(second),
-  };
   const auto& run = runs_[first];
+  const size_t before = pendingCost(first, second) + standaloneCost;
+  const auto separate = run.separateCost + standaloneCost;
+  size_t after = 0;
   if (run.weylVertex) {
-    const auto choice =
-        selectWeyl(target_, sites, WEYL_VERTICES[3 - *run.weylVertex]);
-    const auto separate = run.separateCost + standaloneCost;
-    return choice && choice->count < separate
-               ? -static_cast<int64_t>(separate - choice->count)
-               : 0;
+    after = vertexCost(first, second, 3U - *run.weylVertex, separate);
+  } else {
+    static const auto SWAP = SWAPOp::getUnitaryMatrix();
+    const auto matrix = direction_ == WireDirection::Forward
+                            ? SWAP * run.matrix
+                            : run.matrix * SWAP;
+    after = analysis_.runCost(matrix, separate, target_,
+                              std::array{
+                                  target_.siteForVertex(first),
+                                  target_.siteForVertex(second),
+                              });
   }
-  const size_t before = pendingCost(first, second);
-  const auto swap = SWAPOp::getUnitaryMatrix();
-  const auto matrix = direction_ == WireDirection::Forward ? swap * run.matrix
-                                                           : run.matrix * swap;
-  const size_t after = analysis_.runCost(
-      matrix, run.separateCost + standaloneCost, target_, sites);
-  return static_cast<int64_t>(after) - static_cast<int64_t>(before) -
-         static_cast<int64_t>(standaloneCost);
+  return static_cast<int64_t>(after) - static_cast<int64_t>(before);
 }
 
 /// Choose local factors for a controlled reflection or SWAP.

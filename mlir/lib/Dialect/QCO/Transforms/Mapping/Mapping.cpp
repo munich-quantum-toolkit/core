@@ -57,6 +57,7 @@
 #include "mlir/Support/WalkResult.h"
 
 #include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/Hashing.h"
@@ -649,6 +650,12 @@ private:
     BlockPlan plan;
     std::deque<Matrix2x2> singles;
 
+    // One SWAP can fuse differently on each side of the comparison.
+    static constexpr size_t SWAP_MARGIN = 2;
+    [[nodiscard]] size_t fusionMargin() const {
+      return SWAP_MARGIN * nativeSwapCost.value_or(1);
+    }
+
     [[nodiscard]] bool canScoreNative() const {
       const auto& basis = target.synthesisBasis();
       return basis && basis->entangler &&
@@ -1083,6 +1090,7 @@ private:
     std::vector<QubitIndex> deferred;
     DenseMap<Operation*, SmallVector<QubitIndex>> barriers;
     Lookahead lookahead;
+    llvm::BitVector blocked;
 
     /// Resume at the blocked pairs in physical site order.
     template <WireDirection Direction>
@@ -1095,21 +1103,32 @@ private:
       // Each blocked pair meets at its later site. When this layer fills
       // the window, only the first limit + 1 pairs can affect the search.
       if (live.deferred.size() > limit) {
-        active.resize(limit + 1);
-        std::ranges::partial_sort_copy(live.deferred, active, {}, site, site);
-        for (const auto q : active) {
+        blocked.resize(state.layout.nHardwareQubits());
+        blocked.reset();
+        for (auto q : live.deferred) {
+          blocked.set(site(q));
+        }
+        for (auto index : blocked.set_bits()) {
+          const auto q = state.layout.getProgramIndex(index);
           lookahead.window.emplace_back(
               std::minmax(q, live.positions[q]->other));
+          if (lookahead.window.size() > limit) {
+            break;
+          }
         }
         return;
       }
       positions = live.positions;
       pending = live.pending;
       active = live.deferred;
-      std::ranges::sort(active, {}, site);
-      barriers = live.barriers;
-      for (auto& [op, wires] : barriers) {
-        std::ranges::sort(wires, {}, site);
+      const auto bySite = [&](QubitIndex a, QubitIndex b) {
+        return site(a) < site(b);
+      };
+      llvm::sort(active, bySite);
+      barriers.clear();
+      for (const auto& [op, wires] : live.barriers) {
+        auto& copy = barriers.try_emplace(op, wires).first->second;
+        llvm::sort(copy, bySite);
       }
       deferred.clear();
       lookahead.partner.assign(pending.size(), Step::NO_PARTNER);
@@ -1236,13 +1255,17 @@ private:
     // A single cursor replays searches in traversal order. Branch convergence
     // and loop restoration use the resulting layouts and add to the count.
     Route& route;
+    // Cold scoring can consume a preplanned route. Never replay batches
+    // appended by the search in this arena.
+    const size_t replayBatches;
     size_t batch = 0;
     size_t swaps = 0;
 
     SearchFrontier frontier;
 
     Arena(size_t nsites, size_t searchMemoryLimit, Route& route)
-        : route(route), frontier(nsites, searchMemoryLimit) {}
+        : route(route), replayBatches(route.ends.size()),
+          frontier(nsites, searchMemoryLimit) {}
   };
 
   /// Describes the graph F of arXiv:1602.05150v3.
@@ -1387,14 +1410,13 @@ protected:
           .twoQubitGates = winner.score->first,
           .twoQubitDepth = winner.score->second,
           .swaps = winner.route.totalSwaps,
-          .fusionMargin = 2 * env.nativeSwapCost.value_or(1),
+          .fusionMargin = env.fusionMargin(),
       });
-      // Replay close, distinct routes before changing the operations
+      // Replay distinct routes before changing the operations
       // referenced by the shared wire streams.
       SmallVector<const Trial*> seen{&winner};
       for (auto& trial : runners) {
-        if (trial.score->first - result.twoQubitGates > result.fusionMargin ||
-            llvm::any_of(seen, [&](const Trial* other) {
+        if (llvm::any_of(seen, [&](const Trial* other) {
               return trial.layout == other->layout &&
                      trial.route == other->route;
             })) {
@@ -2120,8 +2142,8 @@ private:
                                                  DistanceMatrix::swapEstimate);
     }
 
-    std::mutex endsMutex;
-    DenseMap<SmallVector<QubitIndex>, const Trial*> ends;
+    std::mutex layoutsMutex;
+    DenseMap<SmallVector<QubitIndex>, const Trial*> ends, roots;
     const auto refine = [&, this](Trial& t, Focus focus, size_t rounds,
                                   bool extended = false) {
       Route path;
@@ -2160,29 +2182,37 @@ private:
         if (i + 1 < rounds) {
           previousEnd.assign(placement.begin(), placement.end());
         }
-        // On fixed streams the end layout determines the backward route.
-        // An earlier trial at that layout on its first round explores the
-        // same suffix with at least as many rounds left and wins any tie.
-        if (focus == Focus::Pair && !extended && trials.size() > 1) {
-          auto end = llvm::to_vector(placement);
-          std::scoped_lock lock(endsMutex);
-          if (auto it = ends.find(end); it != ends.end() && it->second < &t) {
-            break;
+        // A shared layout at either end gives the same remaining route.
+        // An earlier trial in its first round has at least as many rounds
+        // left and wins ties. Only store that round to bound the cache.
+        const auto covered = [&](auto& layouts) {
+          if (focus != Focus::Pair || extended || trials.size() == 1) {
+            return false;
+          }
+          auto layout = llvm::to_vector(state.layout.getProgramToHardware());
+          std::scoped_lock lock(layoutsMutex);
+          if (auto it = layouts.find(layout);
+              it != layouts.end() && it->second < &t) {
+            return true;
           }
           if (i == 0) {
-            ends[std::move(end)] = &t;
+            layouts[std::move(layout)] = &t;
           }
+          return false;
+        };
+        if (covered(ends)) {
+          break;
         }
         route<WireDirection::Backward>(env.plan, state, arena, env);
-        // Back at the roots each wire occupies its layout entry.
-        if (state.layout == start) {
+        if (state.layout == start || covered(roots)) {
           break;
         }
       }
     };
     parallelForEach(&getContext(), trials,
                     [&](Trial& t) { refine(t, Focus::Pair, niterations); });
-    auto best = std::move(*std::ranges::min_element(trials, {}, &Trial::score));
+    auto* winner = std::ranges::min_element(trials, {}, &Trial::score);
+    auto best = std::move(*winner);
     if (best.route.swaps.empty() ||
         best.score->first == std::numeric_limits<size_t>::max() ||
         niterations == 0 || nlookahead == 0 || searchMemoryLimit == 0 ||
@@ -2190,14 +2220,26 @@ private:
       return best;
     }
 
-    // Compare the full layer, a fixed window and slower decay from the
-    // same winning layout, including when a layer exceeds the window.
+    // A later start can win on pairs but lose on whole layers. The best
+    // earlier trial is stable even when workers skip shared suffixes.
+    auto* previous =
+        std::ranges::min_element(trials.begin(), winner, {}, &Trial::score);
     const bool wide = env.numProgramQubits > nlookahead;
     const size_t count = (wide ? 4U : 3U) + (graph.empty() ? 0U : 1U);
     runners.assign(env.plan.hasControlFlow() ? 2 * count : count,
                    Trial{best.layout, false, best.score});
     auto windows = MutableArrayRef(runners).drop_front(count);
-    parallelFor(&getContext(), 0, count, [&](size_t i) {
+    std::optional<Trial> line;
+    const size_t searches = count + 1 + static_cast<size_t>(previous != winner);
+    parallelFor(&getContext(), 0, searches, [&](size_t i) {
+      if (i > count) {
+        refine(*previous, Focus::Layer, niterations);
+        return;
+      }
+      if (i == count) {
+        line = routePairLayers(env);
+        return;
+      }
       auto& trial = runners[i];
       if (i == 0) {
         refine(trial, Focus::Layer, niterations);
@@ -2221,12 +2263,266 @@ private:
         refine(windows[i], Focus::Window, 0);
       }
     });
+    if (previous != winner) {
+      runners.push_back(std::move(*previous));
+    }
     llvm::erase_if(runners,
                    [&](const Trial& t) { return t.score >= best.score; });
     if (!runners.empty()) {
       std::swap(best, *std::ranges::min_element(runners, {}, &Trial::score));
+      llvm::erase_if(runners, [&](const Trial& trial) {
+        return trial.score->first - best.score->first > env.fusionMargin();
+      });
+    }
+    if (line && line->score < best.score &&
+        line->score->second <= best.score->second) {
+      // Changing interaction order can change fusion throughout the route.
+      // Skip replay only when both estimates agree on a clear lead.
+      if (best.route.totalSwaps >
+              line->route.totalSwaps + Environment::SWAP_MARGIN &&
+          best.score->first - line->score->first > env.fusionMargin()) {
+        runners.clear();
+      } else if (estimate_ != nullptr) {
+        runners.push_back(std::move(best));
+      }
+      best = std::move(*line);
     }
     return best;
+  }
+
+  /// Collect dense layers of independent pairs in wire order.
+  ///
+  /// Keep consecutive interactions on a pair together, including any
+  /// intervening single-qubit gates. Represent an idle wire by (q, q).
+  static SmallVector<Window, 0> pairLayers(const Streams& streams,
+                                           size_t maxLayers) {
+    auto pending = llvm::map_to_vector(streams, [](const auto& stream) {
+      return ArrayRef(stream).drop_front();
+    });
+    const auto partner = [&](size_t q) {
+      auto& steps = pending[q];
+      steps = steps.drop_while([&](const Step& step) {
+        return step.other == q || step.other == Step::NO_PARTNER;
+      });
+      return steps.empty() ? Step::NO_PARTNER : steps.front().other;
+    };
+    size_t interactions = 0;
+    SmallVector<Window, 0> layers;
+    while (true) {
+      Window layer;
+      size_t pairs = 0;
+      for (size_t q = 0; q < streams.size(); ++q) {
+        const auto other = partner(q);
+        if (other == Step::NO_PARTNER || partner(other) != q) {
+          layer.emplace_back(q, q);
+        } else if (q < other) {
+          layer.emplace_back(q, other);
+          ++pairs;
+        }
+      }
+      if (pairs == 0) {
+        if (4 * interactions < layers.size() * streams.size()) {
+          return {};
+        }
+        return layers;
+      }
+      interactions += pairs;
+      if (layers.size() == maxLayers) {
+        return {};
+      }
+      for (const auto& [a, b] : layer) {
+        if (a != b) {
+          do {
+            pending[a] = pending[a].drop_front();
+            pending[b] = pending[b].drop_front();
+          } while (partner(a) == b && partner(b) == a);
+        }
+      }
+      layers.push_back(std::move(layer));
+    }
+  }
+
+  /// Place pairs by their mean position in the neighboring layers.
+  static Trial placePairLayers(MutableArrayRef<Window> layers,
+                               ArrayRef<size_t> line,
+                               ArrayRef<QubitIndex> start) {
+    const auto width = start.size();
+    SmallVector<double> scores(width);
+    const auto neighbors = [&](size_t i, const auto& positions) {
+      for (size_t q = 0; q < width; ++q) {
+        scores[q] = (i == 0 ? 0 : positions[i - 1][q]) +
+                    (i + 1 == layers.size() ? 0 : positions[i + 1][q]);
+      }
+    };
+    const auto sweep = [&](size_t rounds, auto update) {
+      for (size_t round = 0; round < rounds; ++round) {
+        for (size_t j = 0; j < layers.size(); ++j) {
+          update(round % 2 == 0 ? layers.size() - 1 - j : j);
+        }
+      }
+    };
+
+    // Relax the position of each pair towards its neighbors without
+    // rounding to sites after every step. This lets distant layers affect
+    // the order before the first sort.
+    const auto seed = llvm::map_to_vector(start, [width](auto site) {
+      return site - 0.5 * (static_cast<double>(width) - 1);
+    });
+    SmallVector<SmallVector<double>, 0> coordinates(layers.size(), seed);
+    sweep(32, [&](size_t i) {
+      neighbors(i, coordinates);
+      const auto weight = i == 0 || i + 1 == layers.size() ? 0.5 : 0.25;
+      for (auto [a, b] : layers[i]) {
+        const auto mean = weight * (scores[a] + scores[b]);
+        coordinates[i][a] = mean;
+        coordinates[i][b] = mean;
+      }
+    });
+
+    SmallVector<SmallVector<QubitIndex>, 0> positions(layers.size());
+    const auto place = [&](size_t i, const auto& adjacent,
+                           bool refine = false) {
+      neighbors(i, adjacent);
+      auto& layer = layers[i];
+      if (refine) {
+        // Swap if a majority of endpoint comparisons favor the other order.
+        // Count an idle wire twice so it has the same weight as a pair.
+        for (auto [left, right] : llvm::zip(layer, llvm::drop_begin(layer))) {
+          auto [a, b] = left;
+          auto [c, d] = right;
+          const auto crossings = [&](ArrayRef<QubitIndex> row) {
+            return (row[a] > row[c]) + (row[a] > row[d]) + (row[b] > row[c]) +
+                   (row[b] > row[d]);
+          };
+          if ((i == 0 ? 2 : crossings(positions[i - 1])) +
+                  (i + 1 == layers.size() ? 2 : crossings(positions[i + 1])) >
+              4) {
+            std::swap(left, right);
+          }
+        }
+      } else {
+        std::ranges::sort(layer, {}, [&](QubitIndexPair pair) {
+          return std::pair{scores[pair.first] + scores[pair.second], pair};
+        });
+      }
+      auto& pos = positions[i];
+      pos.resize_for_overwrite(width);
+      QubitIndex next = 0;
+      for (auto [a, b] : layer) {
+        if (scores[a] > scores[b]) {
+          std::swap(a, b);
+        }
+        pos[a] = next++;
+        if (a != b) {
+          pos[b] = next++;
+        }
+      }
+    };
+    for (size_t i = 0; i < layers.size(); ++i) {
+      place(i, coordinates);
+    }
+    sweep(4, [&](size_t i) { place(i, positions); });
+    sweep(5, [&](size_t i) { place(i, positions, /*refine=*/true); });
+
+    SmallVector<QubitIndex> order(width);
+    SmallVector<QubitIndex> mapping(line.begin(), line.end());
+    for (auto [q, pos] : enumerate(positions.front())) {
+      order[pos] = static_cast<QubitIndex>(q);
+      mapping[q] = static_cast<QubitIndex>(line[pos]);
+    }
+    Trial trial{Layout<QubitIndex>::fromMapping(mapping)};
+    auto& path = trial.route;
+    // Odd-even transposition sort exchanges each inverted pair once.
+    // SWAPs within a phase act on disjoint edges.
+    for (const auto& dest : ArrayRef(positions).drop_front()) {
+      const auto begin = path.swaps.size();
+      bool idle = false;
+      for (size_t phase = 0; phase < width; ++phase) {
+        const auto count = path.swaps.size();
+        for (size_t i = phase % 2; i + 1 < width; i += 2) {
+          if (dest[order[i]] > dest[order[i + 1]]) {
+            std::swap(order[i], order[i + 1]);
+            path.swaps.emplace_back(line[i], line[i + 1]);
+          }
+        }
+        // Two idle phases cover every edge of the line.
+        const bool unchanged = count == path.swaps.size();
+        if (idle && unchanged) {
+          break;
+        }
+        idle = unchanged;
+      }
+      if (path.swaps.size() != begin) {
+        path.ends.push_back(path.swaps.size());
+      }
+    }
+    return trial;
+  }
+
+  /// Plan several layers together on a uniform line.
+  std::optional<Trial> routePairLayers(const Environment& env) {
+    const auto& target = env.target;
+    const size_t width = env.numProgramQubits;
+    if (env.plan.hasControlFlow() || width < 4 || target.maxDegree() != 2 ||
+        !target.hasUniformRoutingCosts()) {
+      return std::nullopt;
+    }
+    SmallVector<size_t, 2> ends;
+    for (size_t site = 0; site < target.numSites(); ++site) {
+      if (target.explicitNeighbours(site).size() == 1) {
+        ends.push_back(site);
+      }
+    }
+    if (ends.size() != 2) {
+      return std::nullopt;
+    }
+    const auto line = target.shortestPathBetween(ends.front(), ends.back());
+    if (line.size() != target.numSites()) {
+      return std::nullopt;
+    }
+
+    // A transition needs at most width squared comparisons and half as
+    // many SWAPs. Keep space for the incumbent and the current candidate.
+    const auto budget =
+        std::min<size_t>(searchMemoryLimit, size_t{32} * 1024 * 1024);
+    const auto bytesPerLayer =
+        sizeof(Window) + sizeof(SmallVector<QubitIndex>) +
+        sizeof(SmallVector<double>) +
+        width * (sizeof(double) + sizeof(QubitIndex) + sizeof(QubitIndexPair)) +
+        sizeof(QubitIndexPair) * width * width;
+    const auto maxLayers = budget / bytesPerLayer;
+    if (maxLayers < 3) {
+      return std::nullopt;
+    }
+    auto layers = pairLayers(env.streams, maxLayers);
+    if (layers.size() < 3) {
+      return std::nullopt;
+    }
+    auto start = llvm::to_vector(llvm::seq(env.numProgramQubits));
+    auto candidate = placePairLayers(layers, line, start);
+    auto rng = makeMt19937(env.seed);
+    for (size_t i = 1; i < std::min<size_t>(ntrials, 4); ++i) {
+      llvm::shuffle(start.begin(), start.end(), rng);
+      auto next = placePairLayers(layers, line, start);
+      if (next.route.swaps.size() < candidate.route.swaps.size()) {
+        candidate = std::move(next);
+      }
+    }
+
+    // Score the planned transitions with the same traversal as replay.
+    // If early adjacency releases the final gates, omit unused transitions.
+    auto& path = candidate.route;
+    Arena arena(target.numSites(), searchMemoryLimit, path);
+    RoutingState state({}, candidate.layout, env);
+    route<WireDirection::Forward>(env.plan, state, arena, env);
+    if (arena.batch < arena.replayBatches) {
+      path.ends.resize(arena.batch);
+      path.swaps.resize(arena.swaps);
+    }
+    path.totalSwaps = arena.swaps;
+    candidate.adjacent = arena.swaps == 0;
+    candidate.score = state.score(arena.swaps);
+    return candidate;
   }
 
   /// Shorten a layer of disjoint interactions together.
@@ -2348,15 +2644,21 @@ private:
                                 env.target.explicitNeighbours(second).size())) {
       float best = std::numeric_limits<float>::infinity();
       std::optional<QubitIndexPair> move;
+      const auto rest = interactions.drop_front();
       for (auto from : {first, second}) {
         for (const QubitIndex to : env.target.explicitNeighbours(from)) {
           const QubitIndexPair sites(std::minmax(from, to));
           const auto cost =
               static_cast<int64_t>(standalone) + adjustment(sites);
+          const auto other = from == first ? second : first;
+          float remaining = distances.estimatedSwaps(to, other);
+          // Later interactions have nonnegative weight. Preserve heap ties.
+          if (searchPriority(cost, alpha, standalone, remaining) > best) {
+            continue;
+          }
           state.layout.swap(from, to);
-          float remaining = 0.F;
-          float decay = 1.F;
-          for (const auto& [a, b] : interactions) {
+          float decay = reduction;
+          for (const auto& [a, b] : rest) {
             const auto [u, v] = state.layout.getHardwareIndices(a, b);
             remaining += decay * distances.estimatedSwaps(u, v);
             decay *= reduction;
@@ -2367,7 +2669,7 @@ private:
           if (priority < best) {
             best = priority;
             move.reset();
-            if (distances(to, from == first ? second : first) == 1) {
+            if (distances(to, other) == 1) {
               move = sites;
             }
           } else if (priority == best) {
@@ -2766,8 +3068,10 @@ private:
         break;
       }
       auto& path = arena.route;
-      if (Mode == RoutingMode::Hot && !path.ends.empty()) {
-        assert(arena.batch < path.ends.size());
+      assert((Mode != RoutingMode::Hot || path.ends.empty() ||
+              arena.batch < arena.replayBatches) &&
+             "route replay exhausted before the final gate");
+      if (arena.batch < arena.replayBatches) {
         const auto begin = arena.batch ? path.ends[arena.batch - 1] : 0;
         const auto end = path.ends[arena.batch++];
         const auto swaps = ArrayRef(path.swaps).slice(begin, end - begin);
