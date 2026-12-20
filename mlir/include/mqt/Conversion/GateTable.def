@@ -8,54 +8,62 @@
  * Licensed under the MIT License
  */
 
-/**
- * @file GateTable.def
- * @brief Central registry of the standard gates.
- *
- * The `qc::StandardGate` enumeration and the conversions between QC, QCO, and
- * QIR derive from this table. Source formats such as OpenQASM and Qiskit keep
- * their own spellings and map them to `qc::StandardGate`.
- *
- * Define
- * `MQT_GATE(KEY, NAME, GETTER, TARGETS, PARAMS, SUFFIX, CTL_SUFFIX)` before
- * including this file. `KEY` names the MLIR QC/QCO operation, `NAME` is the QIR
- * symbol stem, `GETTER` identifies the QIR function-name selector, `TARGETS`
- * and `PARAMS` describe the body signature, and `SUFFIX`/`CTL_SUFFIX` select
- * the uncontrolled and controlled QIR specializations.
- */
+/// @file GateTable.def
+/// Standard gate signatures for QC, QCO, and QIR. Define one of the
+/// following macros before including this file. Global phase has no target
+/// and is handled separately by the program builders and conversions.
+///
+/// - `MQT_GATE(KEY, NAME, GETTER, TARGETS, PARAMS, SUFFIX, CTL_SUFFIX)`
+///   receives the operation class stem, QIR symbol stem and selector,
+///   operand counts, and the two QIR specializations.
+/// - `MQT_PROGRAM_GATE(TARGETS, PARAMS, OP_CLASS, METHOD, ...)` receives
+///   the same counts, the operation class, the C++ method name, and the
+///   parameter names in source order.
 
 #ifndef MQT_GATE
-#define MQT_GATE(KEY, NAME, GETTER, TARGETS, PARAMS, SUFFIX, CTL_SUFFIX)
+#define MQT_GATE(...)
+#endif
+#ifndef MQT_PROGRAM_GATE
+#define MQT_PROGRAM_GATE(...)
 #endif
 
-MQT_GATE(Id, i, I, 1, 0, body, ctl)
-MQT_GATE(X, x, X, 1, 0, body, ctl)
-MQT_GATE(Y, y, Y, 1, 0, body, ctl)
-MQT_GATE(Z, z, Z, 1, 0, body, ctl)
-MQT_GATE(H, h, H, 1, 0, body, ctl)
-MQT_GATE(S, s, S, 1, 0, body, ctl)
-MQT_GATE(Sdg, s, SDG, 1, 0, adj, ctladj)
-MQT_GATE(T, t, T, 1, 0, body, ctl)
-MQT_GATE(Tdg, t, TDG, 1, 0, adj, ctladj)
-MQT_GATE(SX, sx, SX, 1, 0, body, ctl)
-MQT_GATE(SXdg, sx, SXDG, 1, 0, adj, ctladj)
-MQT_GATE(RX, rx, RX, 1, 1, body, ctl)
-MQT_GATE(RY, ry, RY, 1, 1, body, ctl)
-MQT_GATE(RZ, rz, RZ, 1, 1, body, ctl)
-MQT_GATE(P, p, P, 1, 1, body, ctl)
-MQT_GATE(R, prx, R, 1, 2, body, ctl)
-MQT_GATE(U2, u2, U2, 1, 2, body, ctl)
-MQT_GATE(U, u3, U, 1, 3, body, ctl)
-MQT_GATE(SWAP, swap, SWAP, 2, 0, body, ctl)
-MQT_GATE(iSWAP, iswap, ISWAP, 2, 0, body, ctl)
-MQT_GATE(DCX, dcx, DCX, 2, 0, body, ctl)
-MQT_GATE(ECR, ecr, ECR, 2, 0, body, ctl)
-MQT_GATE(RXX, rxx, RXX, 2, 1, body, ctl)
-MQT_GATE(RYY, ryy, RYY, 2, 1, body, ctl)
-MQT_GATE(RZX, rzx, RZX, 2, 1, body, ctl)
-MQT_GATE(RZZ, rzz, RZZ, 2, 1, body, ctl)
-MQT_GATE(XXPlusYY, xx_plus_yy, XXPLUSYY, 2, 2, body, ctl)
-MQT_GATE(XXMinusYY, xx_minus_yy, XXMINUSYY, 2, 2, body, ctl)
-MQT_GATE(RCCX, rccx, RCCX, 3, 0, body, ctl)
+#define MQT_GATE_ROW(KEY, NAME, GETTER, TARGETS, PARAMS, SUFFIX, CTL_SUFFIX,   \
+                     ...)                                                      \
+  MQT_GATE(KEY, NAME, GETTER, TARGETS, PARAMS, SUFFIX, CTL_SUFFIX)             \
+  MQT_PROGRAM_GATE(TARGETS, PARAMS, KEY##Op, __VA_ARGS__)
 
+MQT_GATE_ROW(Id, i, I, 1, 0, body, ctl, id)
+MQT_GATE_ROW(X, x, X, 1, 0, body, ctl, x)
+MQT_GATE_ROW(Y, y, Y, 1, 0, body, ctl, y)
+MQT_GATE_ROW(Z, z, Z, 1, 0, body, ctl, z)
+MQT_GATE_ROW(H, h, H, 1, 0, body, ctl, h)
+MQT_GATE_ROW(S, s, S, 1, 0, body, ctl, s)
+MQT_GATE_ROW(Sdg, s, SDG, 1, 0, adj, ctladj, sdg)
+MQT_GATE_ROW(T, t, T, 1, 0, body, ctl, t)
+MQT_GATE_ROW(Tdg, t, TDG, 1, 0, adj, ctladj, tdg)
+MQT_GATE_ROW(SX, sx, SX, 1, 0, body, ctl, sx)
+MQT_GATE_ROW(SXdg, sx, SXDG, 1, 0, adj, ctladj, sxdg)
+MQT_GATE_ROW(RX, rx, RX, 1, 1, body, ctl, rx, theta)
+MQT_GATE_ROW(RY, ry, RY, 1, 1, body, ctl, ry, theta)
+MQT_GATE_ROW(RZ, rz, RZ, 1, 1, body, ctl, rz, theta)
+MQT_GATE_ROW(P, p, P, 1, 1, body, ctl, p, theta)
+MQT_GATE_ROW(R, prx, R, 1, 2, body, ctl, r, theta, phi)
+MQT_GATE_ROW(U2, u2, U2, 1, 2, body, ctl, u2, phi, lambda)
+MQT_GATE_ROW(U, u3, U, 1, 3, body, ctl, u, theta, phi, lambda)
+MQT_GATE_ROW(SWAP, swap, SWAP, 2, 0, body, ctl, swap)
+MQT_GATE_ROW(iSWAP, iswap, ISWAP, 2, 0, body, ctl, iswap)
+MQT_GATE_ROW(DCX, dcx, DCX, 2, 0, body, ctl, dcx)
+MQT_GATE_ROW(ECR, ecr, ECR, 2, 0, body, ctl, ecr)
+MQT_GATE_ROW(RXX, rxx, RXX, 2, 1, body, ctl, rxx, theta)
+MQT_GATE_ROW(RYY, ryy, RYY, 2, 1, body, ctl, ryy, theta)
+MQT_GATE_ROW(RZX, rzx, RZX, 2, 1, body, ctl, rzx, theta)
+MQT_GATE_ROW(RZZ, rzz, RZZ, 2, 1, body, ctl, rzz, theta)
+MQT_GATE_ROW(XXPlusYY, xx_plus_yy, XXPLUSYY, 2, 2, body, ctl, xx_plus_yy, theta,
+             beta)
+MQT_GATE_ROW(XXMinusYY, xx_minus_yy, XXMINUSYY, 2, 2, body, ctl, xx_minus_yy,
+             theta, beta)
+MQT_GATE_ROW(RCCX, rccx, RCCX, 3, 0, body, ctl, rccx)
+
+#undef MQT_GATE_ROW
+#undef MQT_PROGRAM_GATE
 #undef MQT_GATE

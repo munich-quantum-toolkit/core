@@ -448,34 +448,26 @@ QCProgramBuilder& QCProgramBuilder::reset(Value qubit) {
 // Unitary Operations
 //===----------------------------------------------------------------------===//
 
-// ZeroTargetOneParameter
+QCProgramBuilder& QCProgramBuilder::gphase(const mqt::FloatParameter& theta) {
+  checkFinalized();
+  GPhaseOp::create(*this, theta);
+  return *this;
+}
 
-#define DEFINE_ZERO_TARGET_ONE_PARAMETER(OP_CLASS, OP_NAME, PARAM)             \
-  QCProgramBuilder& QCProgramBuilder::OP_NAME(                                 \
-      const mqt::FloatParameter&(PARAM)) {                                     \
-    checkFinalized();                                                          \
-    OP_CLASS::create(*this, PARAM);                                            \
-    return *this;                                                              \
-  }                                                                            \
-  QCProgramBuilder& QCProgramBuilder::c##OP_NAME(                              \
-      const mqt::FloatParameter&(PARAM), Value control) {                      \
-    return mc##OP_NAME(PARAM, {control});                                      \
-  }                                                                            \
-  QCProgramBuilder& QCProgramBuilder::mc##OP_NAME(                             \
-      const mqt::FloatParameter&(PARAM), ValueRange controls) {                \
-    auto param = variantToValue(*this, getLoc(), PARAM);                       \
-    ctrl(controls, ValueRange{},                                               \
-         [&](ValueRange /*targets*/) { OP_CLASS::create(*this, param); });     \
-    return *this;                                                              \
-  }
+QCProgramBuilder& QCProgramBuilder::cgphase(const mqt::FloatParameter& theta,
+                                            Value control) {
+  return mcgphase(theta, {control});
+}
 
-DEFINE_ZERO_TARGET_ONE_PARAMETER(GPhaseOp, gphase, theta)
+QCProgramBuilder& QCProgramBuilder::mcgphase(const mqt::FloatParameter& theta,
+                                             ValueRange controls) {
+  auto param = variantToValue(*this, getLoc(), theta);
+  ctrl(controls, ValueRange{},
+       [&](ValueRange /*targets*/) { GPhaseOp::create(*this, param); });
+  return *this;
+}
 
-#undef DEFINE_ZERO_TARGET_ONE_PARAMETER
-
-// OneTargetZeroParameter
-
-#define DEFINE_ONE_TARGET_ZERO_PARAMETER(OP_CLASS, OP_NAME)                    \
+#define MQT_GATE_1_0(OP_CLASS, OP_NAME)                                        \
   QCProgramBuilder& QCProgramBuilder::OP_NAME(Value qubit) {                   \
     checkFinalized();                                                          \
     OP_CLASS::create(*this, qubit);                                            \
@@ -492,23 +484,7 @@ DEFINE_ZERO_TARGET_ONE_PARAMETER(GPhaseOp, gphase, theta)
     return *this;                                                              \
   }
 
-DEFINE_ONE_TARGET_ZERO_PARAMETER(IdOp, id)
-DEFINE_ONE_TARGET_ZERO_PARAMETER(XOp, x)
-DEFINE_ONE_TARGET_ZERO_PARAMETER(YOp, y)
-DEFINE_ONE_TARGET_ZERO_PARAMETER(ZOp, z)
-DEFINE_ONE_TARGET_ZERO_PARAMETER(HOp, h)
-DEFINE_ONE_TARGET_ZERO_PARAMETER(SOp, s)
-DEFINE_ONE_TARGET_ZERO_PARAMETER(SdgOp, sdg)
-DEFINE_ONE_TARGET_ZERO_PARAMETER(TOp, t)
-DEFINE_ONE_TARGET_ZERO_PARAMETER(TdgOp, tdg)
-DEFINE_ONE_TARGET_ZERO_PARAMETER(SXOp, sx)
-DEFINE_ONE_TARGET_ZERO_PARAMETER(SXdgOp, sxdg)
-
-#undef DEFINE_ONE_TARGET_ZERO_PARAMETER
-
-// OneTargetOneParameter
-
-#define DEFINE_ONE_TARGET_ONE_PARAMETER(OP_CLASS, OP_NAME, PARAM)              \
+#define MQT_GATE_1_1(OP_CLASS, OP_NAME, PARAM)                                 \
   QCProgramBuilder& QCProgramBuilder::OP_NAME(                                 \
       const mqt::FloatParameter&(PARAM), Value qubit) {                        \
     checkFinalized();                                                          \
@@ -527,16 +503,7 @@ DEFINE_ONE_TARGET_ZERO_PARAMETER(SXdgOp, sxdg)
     return *this;                                                              \
   }
 
-DEFINE_ONE_TARGET_ONE_PARAMETER(RXOp, rx, theta)
-DEFINE_ONE_TARGET_ONE_PARAMETER(RYOp, ry, theta)
-DEFINE_ONE_TARGET_ONE_PARAMETER(RZOp, rz, theta)
-DEFINE_ONE_TARGET_ONE_PARAMETER(POp, p, theta)
-
-#undef DEFINE_ONE_TARGET_ONE_PARAMETER
-
-// OneTargetTwoParameter
-
-#define DEFINE_ONE_TARGET_TWO_PARAMETER(OP_CLASS, OP_NAME, PARAM1, PARAM2)     \
+#define MQT_GATE_1_2(OP_CLASS, OP_NAME, PARAM1, PARAM2)                        \
   QCProgramBuilder& QCProgramBuilder::OP_NAME(                                 \
       const mqt::FloatParameter&(PARAM1), const mqt::FloatParameter&(PARAM2),  \
       Value qubit) {                                                           \
@@ -560,15 +527,7 @@ DEFINE_ONE_TARGET_ONE_PARAMETER(POp, p, theta)
     return *this;                                                              \
   }
 
-DEFINE_ONE_TARGET_TWO_PARAMETER(ROp, r, theta, phi)
-DEFINE_ONE_TARGET_TWO_PARAMETER(U2Op, u2, phi, lambda)
-
-#undef DEFINE_ONE_TARGET_TWO_PARAMETER
-
-// OneTargetThreeParameter
-
-#define DEFINE_ONE_TARGET_THREE_PARAMETER(OP_CLASS, OP_NAME, PARAM1, PARAM2,   \
-                                          PARAM3)                              \
+#define MQT_GATE_1_3(OP_CLASS, OP_NAME, PARAM1, PARAM2, PARAM3)                \
   QCProgramBuilder& QCProgramBuilder::OP_NAME(                                 \
       const mqt::FloatParameter&(PARAM1), const mqt::FloatParameter&(PARAM2),  \
       const mqt::FloatParameter&(PARAM3), Value qubit) {                       \
@@ -593,13 +552,7 @@ DEFINE_ONE_TARGET_TWO_PARAMETER(U2Op, u2, phi, lambda)
     return *this;                                                              \
   }
 
-DEFINE_ONE_TARGET_THREE_PARAMETER(UOp, u, theta, phi, lambda)
-
-#undef DEFINE_ONE_TARGET_THREE_PARAMETER
-
-// TwoTargetZeroParameter
-
-#define DEFINE_TWO_TARGET_ZERO_PARAMETER(OP_CLASS, OP_NAME)                    \
+#define MQT_GATE_2_0(OP_CLASS, OP_NAME)                                        \
   QCProgramBuilder& QCProgramBuilder::OP_NAME(Value qubit0, Value qubit1) {    \
     checkFinalized();                                                          \
     OP_CLASS::create(*this, qubit0, qubit1);                                   \
@@ -617,16 +570,7 @@ DEFINE_ONE_TARGET_THREE_PARAMETER(UOp, u, theta, phi, lambda)
     return *this;                                                              \
   }
 
-DEFINE_TWO_TARGET_ZERO_PARAMETER(SWAPOp, swap)
-DEFINE_TWO_TARGET_ZERO_PARAMETER(iSWAPOp, iswap)
-DEFINE_TWO_TARGET_ZERO_PARAMETER(DCXOp, dcx)
-DEFINE_TWO_TARGET_ZERO_PARAMETER(ECROp, ecr)
-
-#undef DEFINE_TWO_TARGET_ZERO_PARAMETER
-
-// TwoTargetOneParameter
-
-#define DEFINE_TWO_TARGET_ONE_PARAMETER(OP_CLASS, OP_NAME, PARAM)              \
+#define MQT_GATE_2_1(OP_CLASS, OP_NAME, PARAM)                                 \
   QCProgramBuilder& QCProgramBuilder::OP_NAME(                                 \
       const mqt::FloatParameter&(PARAM), Value qubit0, Value qubit1) {         \
     checkFinalized();                                                          \
@@ -648,16 +592,7 @@ DEFINE_TWO_TARGET_ZERO_PARAMETER(ECROp, ecr)
     return *this;                                                              \
   }
 
-DEFINE_TWO_TARGET_ONE_PARAMETER(RXXOp, rxx, theta)
-DEFINE_TWO_TARGET_ONE_PARAMETER(RYYOp, ryy, theta)
-DEFINE_TWO_TARGET_ONE_PARAMETER(RZXOp, rzx, theta)
-DEFINE_TWO_TARGET_ONE_PARAMETER(RZZOp, rzz, theta)
-
-#undef DEFINE_TWO_TARGET_ONE_PARAMETER
-
-// TwoTargetTwoParameter
-
-#define DEFINE_TWO_TARGET_TWO_PARAMETER(OP_CLASS, OP_NAME, PARAM1, PARAM2)     \
+#define MQT_GATE_2_2(OP_CLASS, OP_NAME, PARAM1, PARAM2)                        \
   QCProgramBuilder& QCProgramBuilder::OP_NAME(                                 \
       const mqt::FloatParameter&(PARAM1), const mqt::FloatParameter&(PARAM2),  \
       Value qubit0, Value qubit1) {                                            \
@@ -681,14 +616,7 @@ DEFINE_TWO_TARGET_ONE_PARAMETER(RZZOp, rzz, theta)
     return *this;                                                              \
   }
 
-DEFINE_TWO_TARGET_TWO_PARAMETER(XXPlusYYOp, xx_plus_yy, theta, beta)
-DEFINE_TWO_TARGET_TWO_PARAMETER(XXMinusYYOp, xx_minus_yy, theta, beta)
-
-#undef DEFINE_TWO_TARGET_TWO_PARAMETER
-
-// ThreeTargetZeroParameter
-
-#define DEFINE_THREE_TARGET_ZERO_PARAMETER(OP_CLASS, OP_NAME)                  \
+#define MQT_GATE_3_0(OP_CLASS, OP_NAME)                                        \
   QCProgramBuilder& QCProgramBuilder::OP_NAME(Value qubit0, Value qubit1,      \
                                               Value qubit2) {                  \
     checkFinalized();                                                          \
@@ -708,9 +636,18 @@ DEFINE_TWO_TARGET_TWO_PARAMETER(XXMinusYYOp, xx_minus_yy, theta, beta)
     return *this;                                                              \
   }
 
-DEFINE_THREE_TARGET_ZERO_PARAMETER(RCCXOp, rccx)
+#define MQT_PROGRAM_GATE(TARGETS, PARAMS, ...)                                 \
+  MQT_GATE_##TARGETS##_##PARAMS(__VA_ARGS__)
+#include "mqt/Conversion/GateTable.def"
 
-#undef DEFINE_THREE_TARGET_ZERO_PARAMETER
+#undef MQT_GATE_1_0
+#undef MQT_GATE_1_1
+#undef MQT_GATE_1_2
+#undef MQT_GATE_1_3
+#undef MQT_GATE_2_0
+#undef MQT_GATE_2_1
+#undef MQT_GATE_2_2
+#undef MQT_GATE_3_0
 
 // BarrierOp
 
