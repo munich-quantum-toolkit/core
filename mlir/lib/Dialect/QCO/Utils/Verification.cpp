@@ -1396,7 +1396,7 @@ verifyZX(func::FuncOp left, func::FuncOp right,
       }
     }
   }
-  auto remaining = zx::DEFAULT_MAX_REWRITES;
+  auto remaining = options.maxZXRewrites;
   const auto overlap = [&](zx::DiagramOp x, zx::DiagramOp y,
                            const zx::detail::Readout* labels = nullptr) {
     auto result = zx::detail::verifyOverlap(x, y, a.inputs.size(), remaining,
@@ -1446,7 +1446,8 @@ FailureOr<VerificationResult> verify(func::FuncOp left, func::FuncOp right,
   if ((options.relation == Relation::Coherent &&
        !options.observedOutputs.empty()) ||
       !left || !right || !std::isfinite(options.tolerance) ||
-      options.tolerance < 0. || options.workers == 0) {
+      options.tolerance < 0. || options.workers == 0 ||
+      options.maxZXRewrites < 0) {
     return failure();
   }
   if (options.limits.stop.stop_requested()) {

@@ -102,6 +102,9 @@ struct VerificationOptions {
   /// always use one worker. A decisive result cancels the other checker.
   /// Conflicting completed verdicts yield Inconclusive.
   size_t workers = 2;
+
+  /// Limit ZX rewrites and residual summation across the entire proof.
+  int64_t maxZXRewrites = 100'000;
 };
 
 /// A product input that refutes coherent equivalence even up to global phase.

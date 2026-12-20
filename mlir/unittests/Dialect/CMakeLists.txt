@@ -95,6 +95,7 @@ target_link_libraries(
     MLIRQCOToQC
     MLIRQCOTransforms
     MLIRQCOUtils
+    MLIRQCOVerification
     MLIRQCProgramBuilder
     MLIRQCPrograms
     MLIRQCToQCO
