@@ -121,40 +121,15 @@ public:
 private:
   Package(size_t nq, const DDPackageConfig& config);
   std::size_t nqubits;
-  DDPackageConfig config_;
-
-  /// The memory manager for vector nodes
-  MemoryManager vMemoryManager{
-      MemoryManager::create<vNode>(config_.utVecInitialAllocationSize),
-  };
-  /// The memory manager for matrix nodes
-  MemoryManager mMemoryManager{
-      MemoryManager::create<mNode>(config_.utMatInitialAllocationSize),
-  };
-
-  /// The unique table used for vector nodes
-  UniqueTable vUniqueTable{
-      vMemoryManager,
-      {
-          .nVars = 0U,
-          .nBuckets = config_.utVecNumBucket,
-          .maxBuckets = config_.utMaxNumBucket,
-      },
-  };
-  /// The unique table used for matrix nodes
-  UniqueTable mUniqueTable{
-      mMemoryManager,
-      {
-          .nVars = 0U,
-          .nBuckets = config_.utMatNumBucket,
-          .maxBuckets = config_.utMaxNumBucket,
-      },
-  };
+  MemoryManager vMemoryManager;
+  MemoryManager mMemoryManager;
+  UniqueTable vUniqueTable;
+  UniqueTable mUniqueTable;
   ComplexTable cUniqueTable;
 
 public:
   /// Interns the complex weights of this package's DDs.
-  ComplexNumbers cn{cUniqueTable, config_.exactMatrixWeights};
+  ComplexNumbers cn;
 
   /// Acquire a reference that keeps a DD alive during garbage collection.
   ///

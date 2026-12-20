@@ -118,10 +118,23 @@ Package::create(const size_t nq, const DDPackageConfig& config) {
 }
 
 Package::Package(const size_t nq, const DDPackageConfig& config)
-    : nqubits(nq), config_(config) {
-  llvm::cantFail(vUniqueTable.resize(nqubits));
-  llvm::cantFail(mUniqueTable.resize(nqubits));
-}
+    : nqubits(nq), vMemoryManager(MemoryManager::create<vNode>(
+                       config.utVecInitialAllocationSize)),
+      mMemoryManager(
+          MemoryManager::create<mNode>(config.utMatInitialAllocationSize)),
+      vUniqueTable(vMemoryManager,
+                   {
+                       .nVars = nq,
+                       .nBuckets = config.utVecNumBucket,
+                       .maxBuckets = config.utMaxNumBucket,
+                   }),
+      mUniqueTable(mMemoryManager,
+                   {
+                       .nVars = nq,
+                       .nBuckets = config.utMatNumBucket,
+                       .maxBuckets = config.utMaxNumBucket,
+                   }),
+      cn(cUniqueTable, config.exactMatrixWeights) {}
 
 Error Package::resize(const size_t nq) {
   if (nq < nqubits) {

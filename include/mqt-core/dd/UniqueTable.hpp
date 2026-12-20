@@ -92,14 +92,14 @@ public:
     auto& level = levels[p->v];
     ++level.lookups;
     if (level.buckets.empty()) {
-      level.buckets.resize(cfg.nBuckets);
+      level.buckets.resize(initialBuckets);
     } else if (auto* match = searchTable(*p, level.bucket(full), full)) {
       return match;
     }
 
     // Rehashing only this level preserves node addresses and roots.
     if (level.numEntries >= Bucket::MAX_LOAD * level.buckets.size() &&
-        level.buckets.size() < cfg.maxBuckets) {
+        level.buckets.size() < maxBuckets) {
       grow<Node>(level);
     }
 
@@ -164,10 +164,12 @@ private:
     }
   };
 
-  UniqueTableConfig cfg;
+  std::size_t initialBuckets;
+  std::size_t maxBuckets;
+  std::size_t initialGCLimit;
 
   /// The current garbage collection limit
-  std::size_t gcLimit;
+  std::size_t gcLimit = initialGCLimit;
 
   /// A pointer to the memory manager for the nodes stored in the table.
   MemoryManager* memoryManager;
