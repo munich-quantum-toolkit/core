@@ -615,6 +615,9 @@ public:
   /// Square-root iSWAP also accepts XXPlusYY(-pi/2, 0).
   [[nodiscard]] bool supports(GateKind gate) const;
 
+  /// Whether a gate accepts arbitrary parameters at every legal placement.
+  [[nodiscard]] bool supportsUnrestricted(GateKind gate) const;
+
   /// Return whether a recognized gate is supported on ordered target sites.
   [[nodiscard]] bool supports(GateKind gate,
                               llvm::ArrayRef<SiteId> sites) const;

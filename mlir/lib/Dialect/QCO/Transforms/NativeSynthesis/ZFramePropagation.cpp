@@ -196,17 +196,8 @@ LogicalResult propagateZFrames(RewriterBase& rewriter, ModuleOp moduleOp,
                                bool preserveUnitary) {
   const auto& basis = target.synthesisBasis();
   const bool equatorial = basis && basis->isEquatorial();
-  // Reuse cached coverage before checking heterogeneous site capabilities.
   const bool nativeRZ =
-      target.findOperation("rz", 1, {std::nullopt}, std::nullopt).capability !=
-          nullptr ||
-      (target.hasDeviceConstraints()
-           ? llvm::all_of(target.siteIds(),
-                          [&](auto site) {
-                            return target.supports(CompilerTarget::GateKind::RZ,
-                                                   ArrayRef(&site, 1));
-                          })
-           : target.supports(CompilerTarget::GateKind::RZ));
+      target.supportsUnrestricted(CompilerTarget::GateKind::RZ);
   if (!equatorial && !nativeRZ) {
     return success();
   }
