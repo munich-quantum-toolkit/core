@@ -20,6 +20,7 @@
 #include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
 
+#include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/Threading.h"
 
@@ -27,7 +28,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
-#include <optional>
 
 namespace mlir {
 class Block;
@@ -67,14 +67,8 @@ void sharePauliRotations(ModuleOp moduleOp);
 /// Keep the current body for rewriting and copy it back to the original.
 [[nodiscard]] OwningOpRef<ModuleOp> forkCircuit(ModuleOp moduleOp);
 
-/// Try a reverse traversal of repeated Toffoli fans in a flat entry block.
-///
-/// Return no alternative if there is no match or a repeated fan exceeds
-/// the routing horizon on a path or cycle. Record the longest reversal
-/// when the caller provides a length.
-[[nodiscard]] OwningOpRef<ModuleOp>
-reverseToffoliFans(ModuleOp moduleOp, std::optional<size_t> maxFanSize,
-                   size_t* longest = nullptr);
+/// Reverse commuting Toffolis to bring repeated controls together.
+[[nodiscard]] OwningOpRef<ModuleOp> reverseControls(ModuleOp moduleOp);
 
 /// Logical alternatives and rotation plans awaiting target lowering.
 struct RoutingCandidates {
@@ -122,10 +116,10 @@ preferCliffordRewrite(ModuleOp original, ModuleOp rewritten,
 /// Exchange the bodies of two circuits together with their layout attributes.
 void exchangeCircuits(ModuleOp first, ModuleOp second);
 
-/// Does the native candidate improve a cost without increasing any?
-///
-/// Compare one- and two-qubit counts, total depth and two-qubit depth.
-[[nodiscard]] bool improvesCircuit(ModuleOp original, ModuleOp candidate);
+/// Select the best native alternative that increases neither gate count
+/// (one- or two-qubit) nor depth (total or two-qubit) over the input.
+void selectNativeImprovement(ModuleOp moduleOp,
+                             ArrayRef<OwningOpRef<ModuleOp>> candidates);
 
 /// Replace the circuit and its layout if a verified alternative improves them.
 ///

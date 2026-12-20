@@ -182,21 +182,21 @@ On all-to-all targets, MQT Core can keep named controlled gates such as `ccx`,
 three and zero parameters. On explicit coupling graphs, MQT Core decomposes
 these gates before routing unplaced program qubits.
 
-When a sequence of Toffoli gates repeats the same control pairs with one shared
-control, MQT Core can try the second sequence in reverse order. On an explicit
-coupling graph, this can save SWAPs by visiting nearby controls first. The gates
-must be consecutive and act on independent targets. On paths and cycles, the
-compiler skips the extra routing search if a repeated group contains more
-Toffolis than the configured mapping lookahead.
+On an explicit coupling graph, a shared control can travel back along the same
+route when a circuit reuses Toffoli control pairs. MQT Core can reverse the
+return sequence if only the shared control depends on earlier gates in that
+sequence. Unrelated operations may intervene. The shared control can be either
+operand of each gate.
 
-On a branching graph with uniform routing costs, a group longer than the
-lookahead can benefit from retracing the control pairs. With at least three
-trials, positive lookahead, refinement and search storage, MQT Core scores two
-forward starts for the original order and spends the refinement rounds on the
-reverse order. If a random layout wins the first round, the mapper can also
-refine the best structured layout. MQT Core accepts the reversal only if it
-improves a native gate count or depth without increasing the one- or two-qubit
-gate count, total depth or two-qubit depth of the original route it evaluated.
+The compiler keeps the original routing search. If no other control grouping
+competes, it selects the cheapest logical network for the reversed order before
+routing. It tries up to three additional starting layouts for that network,
+subject to the requested trial limit.
+
+After native synthesis and readout cleanup, the compiler compares each surviving
+reversal with the same winner of the original search. It accepts a reversal only
+if it improves at least one of the one-qubit count, two-qubit count, two-qubit
+depth and total depth without increasing any of them.
 
 Controlled-gate decomposition can borrow other allocated qubits as ancilla
 qubits when this reduces estimated entangling cost. It restores their states and
@@ -736,9 +736,10 @@ Trials share numeric gate matrices and compute Weyl coordinates on demand. They
 also share gate costs when these are independent of the routing edge. Each trial
 evaluates fusion in its own layout.
 
-Two trials that reach the same layout would take the same route backwards. The
-later trial can stop if the earlier one reached this layout on its first forward
-traversal. The earlier trial has at least as many rounds left and wins ties.
+Two trials that finish a traversal in the same direction with the same layout
+would take the same route back. The later trial can stop if the earlier one
+reached this layout in its first round. The earlier trial has at least as many
+rounds left and wins ties.
 
 The mapper saves the SWAP sequences found by each trial and replays the winner
 without repeating the searches. The extra storage scales with the wire records
@@ -760,12 +761,15 @@ strategy inside branches and loops, counting each body once. This requires a
 native cost estimate, nonzero lookahead, refinement rounds and search storage.
 
 A fixed window can omit some ready pairs on wide circuits. The mapper tries both
-the full layer and the fixed window from the same placement. It also tries a
-decay factor of 0.85 to give later interactions more weight. The mapper ranks
-refinements by estimated native two-qubit count, then two-qubit depth. An extra
-SWAP can reduce the count if it fuses with a neighboring gate. For straight-line
-circuits the compiler carries distinct routes within the same two-SWAP margin
-through native synthesis, since cleanup can reverse their estimated order.
+the full layer and the fixed window from the winning placement. If a later trial
+took the lead, the mapper also tries the full layer from the best earlier
+placement. A placement that works well for one pair can be worse for several
+ready pairs. The mapper also tries a decay factor of 0.85 to give later
+interactions more weight. The mapper ranks refinements by estimated native
+two-qubit count, then two-qubit depth. An extra SWAP can reduce the count if it
+fuses with a neighboring gate. For straight-line circuits the compiler carries
+distinct routes within the same two-SWAP margin through native synthesis, since
+cleanup can reverse their estimated order.
 
 For straight-line circuits the mapper also tries a forward route from a compact
 placement. It orders active wires and hardware sites with Cuthill–McKee and maps

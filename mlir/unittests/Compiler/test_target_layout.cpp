@@ -549,17 +549,18 @@ static void checkNativeCircuit(StringRef source,
 
 TEST_F(CompilerPipelineTest, RouteRepeatedToffoliFans) {
   using Capability = CompilerTarget::OperationCapability;
-  const TargetEnvironment environment(
-      llvm::cantFail(CompilerTarget::create(
-          5,
-          CompilerTarget::Connectivity::fromCouplings(
-              {{0, 1}, {1, 2}, {2, 3}, {3, 4}}),
-          CompilerTarget::NativeOperations::fromOperations({
-              llvm::cantFail(Capability::create("u", 1, 3)),
-              llvm::cantFail(Capability::create("cz", 2, 0)),
-              llvm::cantFail(Capability::create("gphase", 0, 1)),
-          }))),
-      makePayloadSpecification());
+  const auto device = [](ArrayRef<CompilerTarget::Coupling> edges) {
+    return TargetEnvironment(
+        llvm::cantFail(CompilerTarget::create(
+            5, CompilerTarget::Connectivity::fromCouplings(edges),
+            CompilerTarget::NativeOperations::fromOperations({
+                llvm::cantFail(Capability::create("u", 1, 3)),
+                llvm::cantFail(Capability::create("cz", 2, 0)),
+                llvm::cantFail(Capability::create("gphase", 0, 1)),
+            }))),
+        makePayloadSpecification());
+  };
+  const auto environment = device({{0, 1}, {1, 2}, {2, 3}, {3, 4}});
   const CompilationOptions options{
       .seed = 11,
       .mapping = {.trials = 4, .iterations = 1},
@@ -576,38 +577,20 @@ TEST_F(CompilerPipelineTest, RouteRepeatedToffoliFans) {
                        environment, options, gates, depth);
   }
 
+  // The shared control can change operand index across a disjoint gate.
+  checkNativeCircuit(prefix + "ccx q[0],q[1],q[2]; ccx q[3],q[0],q[4];"
+                              "h q[2]; cz q[4],q[2];"
+                              "ccx q[1],q[0],q[2]; z q[2]; ccx q[0],q[3],q[4];",
+                     environment, options, 32, 28);
+
   // With independent Hadamards, saving a CZ would increase depth.
   const std::string fan = "ccx q[0],q[1],q[2]; ccx q[0],q[3],q[4];";
   checkNativeCircuit(prefix + fan + "h q[2]; h q[4];" + fan, environment,
                      options, 34, 29);
 
-  // The same fan is eligible exactly at the routing horizon. Declining
-  // a long traversal must leave its input intact for the ordinary search.
-  auto qc = QCProgram::fromOpenQASMString(prefix + fan + "h q[2];" + fan);
-  MQT_ASSERT_SUCCESS(qc);
-  auto program = std::move(*qc).intoQCO();
-  MQT_ASSERT_SUCCESS(program);
-  EXPECT_FALSE(qco::reverseToffoliFans(program->module(), 1));
-  size_t longest = 0;
-  auto candidate = qco::reverseToffoliFans(program->module(), 2, &longest);
-  ASSERT_TRUE(candidate);
-  EXPECT_EQ(longest, 2U);
-  EXPECT_TRUE(succeeded(qco::verifyLinearity(*candidate)));
-  EXPECT_TRUE(succeeded(qco::verifyLinearity(program->module())));
-
   // A branching device can route the return traversal even when the
   // group exceeds lookahead. Check the resulting placement and unitary.
-  const TargetEnvironment branching(
-      llvm::cantFail(CompilerTarget::create(
-          5,
-          CompilerTarget::Connectivity::fromCouplings(
-              {{0, 1}, {1, 2}, {1, 3}, {3, 4}}),
-          CompilerTarget::NativeOperations::fromOperations({
-              llvm::cantFail(Capability::create("u", 1, 3)),
-              llvm::cantFail(Capability::create("cz", 2, 0)),
-              llvm::cantFail(Capability::create("gphase", 0, 1)),
-          }))),
-      makePayloadSpecification());
+  const auto branching = device({{0, 1}, {1, 2}, {1, 3}, {3, 4}});
   auto shortWindow = options;
   shortWindow.mapping.lookahead = 1;
   checkNativeCircuit(prefix + fan + "h q[2]; cz q[4],q[2];" + fan, branching,
@@ -1348,6 +1331,14 @@ TEST_F(CompilerPipelineTest, SelectNativeCircuitAfterRouting) {
              h q[1]; cz q[2], q[1]; h q[1];
              h q[2]; cz q[1], q[2]; h q[2];)qasm",
                0U,
+           },
+           // The first layout wins on whole layers after losing on pairs.
+           Example{
+               R"qasm(
+             cx q[0], q[1]; cp(0.3) q[2], q[3]; cx q[0], q[3]; cx q[2], q[0];
+             cx q[0], q[2]; cp(0.3) q[3], q[2]; cz q[1], q[0]; cx q[1], q[2];)qasm",
+               11U,
+               2U,
            },
            // Native cleanup reverses the order of two close routes.
            Example{

@@ -1681,88 +1681,76 @@ struct PhaseLadder {
 
 } // namespace
 
-// Follow the shared control back through an earlier fan. Each other
-// control must come directly from its counterpart there. With the targets
-// also defined before the current fan, its only internal dependency is the
-// unchanged shared control. The earlier targets need not match.
-static bool repeatsControls(ArrayRef<CtrlOp> fan, unsigned shared) {
-  auto first = fan.front();
-  Value control = first.getInputControl(shared);
-  for (auto gate : llvm::reverse(fan)) {
-    auto prior = control.getDefiningOp<CtrlOp>();
-    auto* target = gate.getInputTarget(0).getDefiningOp();
-    if (!isPlainCCX(prior) || prior.getOutputControl(shared) != control ||
-        gate.getInputControl(1 - shared) !=
-            prior.getOutputControl(1 - shared) ||
-        (target != nullptr && target->getBlock() == first->getBlock() &&
-         !target->isBeforeInBlock(first))) {
-      return false;
-    }
-    control = prior.getInputControl(shared);
-  }
-  return true;
-}
-
-OwningOpRef<ModuleOp> reverseToffoliFans(ModuleOp moduleOp,
-                                         std::optional<size_t> maxFanSize,
-                                         size_t* longest) {
+// Revisit a pair of controls as soon as both are available. Follow the
+// shared wire through commuting gates, even when its operand index changes.
+OwningOpRef<ModuleOp> reverseControls(ModuleOp moduleOp) {
   OwningOpRef<ModuleOp> candidate;
-  size_t largest = 0;
-  SmallVector<CtrlOp> fan;
+  SmallVector<OpOperand*> fan;
   auto& block = mqt::getEntryPoint(moduleOp).front();
-  for (auto* next = &block.front(); next != nullptr;) {
-    auto first = dyn_cast<CtrlOp>(next);
-    next = next->getNextNode();
-    if (!isPlainCCX(first)) {
+  for (auto prior : block.getOps<CtrlOp>()) {
+    if (!isPlainCCX(prior)) {
       continue;
     }
-    auto second = dyn_cast_if_present<CtrlOp>(next);
-    if (!isPlainCCX(second)) {
+    auto a = prior.getOutputControl(0);
+    auto b = prior.getOutputControl(1);
+    auto* first = *a.user_begin();
+    auto* last = *b.user_begin();
+    if (first == last || first->getBlock() != &block ||
+        last->getBlock() != &block || a.use_begin()->getOperandNumber() >= 2 ||
+        b.use_begin()->getOperandNumber() >= 2 ||
+        !isPlainCCX(dyn_cast<CtrlOp>(first)) ||
+        !isPlainCCX(dyn_cast<CtrlOp>(last))) {
       continue;
     }
-    const unsigned shared =
-        first.getOutputControl(0) == second.getInputControl(0) ? 0 : 1;
+    if (last->isBeforeInBlock(first)) {
+      std::swap(a, b);
+      std::swap(first, last);
+    }
+    // A return starts when both controls come from earlier Toffolis.
+    auto other = first->getOperand(1 - a.use_begin()->getOperandNumber());
+    if (!isPlainCCX(other.getDefiningOp<CtrlOp>())) {
+      continue;
+    }
     fan.clear();
-    fan.push_back(first);
-    while (auto gate = dyn_cast_if_present<CtrlOp>(next)) {
-      Value control = fan.back().getOutputControl(shared);
-      if (!isPlainCCX(gate) || gate.getInputControl(shared) != control) {
+    Value wire = a;
+    while (true) {
+      auto& use = *wire.use_begin();
+      auto gate = dyn_cast<CtrlOp>(use.getOwner());
+      const auto i = use.getOperandNumber();
+      if (i >= 2 || !isPlainCCX(gate) || gate->getBlock() != &block ||
+          last->isBeforeInBlock(gate)) {
         break;
       }
-      fan.push_back(gate);
-      next = next->getNextNode();
+      // Only the shared control can depend on another gate in the run.
+      const auto available = [&](Value input) {
+        auto* op = input.getDefiningOp();
+        return !op || op->getBlock() != &block || op->isBeforeInBlock(first);
+      };
+      if (!available(gate.getInputControl(1 - i)) ||
+          !available(gate.getInputTarget(0))) {
+        break;
+      }
+      fan.push_back(&use);
+      wire = gate.getOutputControl(i);
+      if (gate == last) {
+        break;
+      }
     }
-    if (fan.size() < 2 || !repeatsControls(fan, shared)) {
+    if (fan.empty() || fan.back()->getOwner() != last) {
       continue;
     }
-
-    // One long traversal can dominate a second route on a path. Abandon
-    // the whole alternative, even if an earlier short fan was eligible.
-    if (maxFanSize && fan.size() > *maxFanSize) {
-      largest = 0;
-      candidate = {};
-      break;
-    }
-    largest = std::max(largest, fan.size());
-
-    // Work on the existing operations and leave an untouched copy for
-    // comparison. Reconnect only the common wire in reverse order.
     if (!candidate) {
       candidate = forkCircuit(moduleOp);
     }
-    Value control = first.getInputControl(shared);
-    fan.back().getOutputControl(shared).replaceAllUsesWith(
-        first.getOutputControl(shared));
-    for (auto gate : llvm::reverse(fan)) {
-      if (gate != first) {
-        gate->moveBefore(first);
+    wire.replaceAllUsesWith(first->getResult(fan.front()->getOperandNumber()));
+    for (auto* operand : llvm::reverse(fan)) {
+      auto* op = operand->getOwner();
+      if (op != first) {
+        op->moveBefore(first);
       }
-      gate->setOperand(shared, control);
-      control = gate.getOutputControl(shared);
+      operand->set(a);
+      a = op->getResult(operand->getOperandNumber());
     }
-  }
-  if (longest != nullptr) {
-    *longest = largest;
   }
   return candidate;
 }

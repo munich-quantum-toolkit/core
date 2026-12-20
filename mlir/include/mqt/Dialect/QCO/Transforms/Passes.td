@@ -612,10 +612,10 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     layout. If the entry block has no two-qubit gates and its only control
     flow is `scf.for`, a forward traversal suffices. Each loop restores its
     incoming layout.
-    A trial can also stop if an earlier trial reached the same end
-    layout in its first forward traversal. Both would refine the same
-    layout, and the earlier trial wins ties. With zero rounds the starting
-    layouts are compared directly.
+    After either traversal a trial can stop if an earlier trial reached
+    the same layout in the same direction in its first round. Both would
+    refine the same layout, and the earlier trial wins ties. With zero
+    rounds the starting layouts are compared directly.
 
     The mapper records the SWAPs found by each search and replays the
     winning searches in traversal order across all regions. It reconciles
@@ -632,12 +632,13 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     program qubits. If no pair becomes adjacent within `nlookahead` SWAPs,
     the mapper discards the sequence and runs A* on the leading pair.
 
-    The mapper also tries the original fixed window and a decay factor of
-    0.85 for longer lookahead. When the program is wider than the window,
-    it can try up to one interaction per program qubit from the same
-    starting layout. A changed placement from the longer lookahead also
-    gets a window refinement. Each search uses the same storage and round
-    limits.
+    If a later trial took the lead, the mapper also tries the full layer
+    from the best earlier placement. Other refinements use a fixed window
+    and a decay factor of 0.85 for longer lookahead. When the program is
+    wider than the window, the mapper can try up to one interaction per
+    program qubit from the same starting layout. A changed placement from
+    the longer lookahead also gets a window refinement. Each search uses
+    the same storage and round limits.
 
     For straight-line target compilation the mapper can also try one
     forward route from a compact placement. It orders the interaction

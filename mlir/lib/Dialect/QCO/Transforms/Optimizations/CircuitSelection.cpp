@@ -181,19 +181,9 @@ void exchangeCircuits(ModuleOp first, ModuleOp second) {
   second.getBodyRegion().takeBody(prior);
 }
 
-bool improvesCircuit(ModuleOp original, ModuleOp candidate) {
-  const auto before = circuitCost(original);
-  const auto after = circuitCost(candidate);
-  return before && after && *after < *before &&
-         after->twoQubitDepth <= before->twoQubitDepth &&
-         after->depth <= before->depth &&
-         after->gates - after->twoQubitGates <=
-             before->gates - before->twoQubitGates;
-}
-
-bool selectCircuit(ModuleOp moduleOp,
-                   ArrayRef<OwningOpRef<ModuleOp>> candidates,
-                   bool preserveDepth) {
+static bool selectBest(ModuleOp moduleOp,
+                       ArrayRef<OwningOpRef<ModuleOp>> candidates,
+                       auto accept) {
   if (candidates.empty()) {
     return false;
   }
@@ -201,11 +191,11 @@ bool selectCircuit(ModuleOp moduleOp,
   if (!best) {
     return false;
   }
-  const auto depth = best->depth;
+  const auto original = *best;
   ModuleOp winner;
   for (const auto& candidate : candidates) {
     const auto cost = circuitCost(candidate.get());
-    if (cost && *cost < *best && (!preserveDepth || cost->depth <= depth)) {
+    if (cost && *cost < *best && accept(*cost, original)) {
       best = cost;
       winner = *candidate;
     }
@@ -215,6 +205,27 @@ bool selectCircuit(ModuleOp moduleOp,
   }
   exchangeCircuits(moduleOp, winner);
   return true;
+}
+
+bool selectCircuit(ModuleOp moduleOp,
+                   ArrayRef<OwningOpRef<ModuleOp>> candidates,
+                   bool preserveDepth) {
+  return selectBest(
+      moduleOp, candidates,
+      [preserveDepth](const CircuitCost& cost, const CircuitCost& input) {
+        return !preserveDepth || cost.depth <= input.depth;
+      });
+}
+
+void selectNativeImprovement(ModuleOp moduleOp,
+                             ArrayRef<OwningOpRef<ModuleOp>> candidates) {
+  selectBest(moduleOp, candidates,
+             [](const CircuitCost& cost, const CircuitCost& input) {
+               return cost.twoQubitDepth <= input.twoQubitDepth &&
+                      cost.depth <= input.depth &&
+                      cost.gates - cost.twoQubitGates <=
+                          input.gates - input.twoQubitGates;
+             });
 }
 
 } // namespace mlir::qco

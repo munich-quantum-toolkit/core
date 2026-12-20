@@ -405,12 +405,11 @@ TEST_F(CNOTPhaseResynthesisTest, BreaksCountTiesByTwoQubitDepth) {
   EXPECT_EQ(countOps<ZOp>(prior), 0U);
 }
 
-TEST_F(CNOTPhaseResynthesisTest, LimitLogicalDepthAgainstTheInput) {
-  // All three circuits implement the identity. Both alternatives fit the
-  // original depth, even though the first is shallower than the second.
+TEST_F(CNOTPhaseResynthesisTest, CompareAlternativesAgainstTheInput) {
+  // All circuits implement the identity on the same six wires.
   const auto network = [&](unsigned pairs, unsigned layers) {
     QCOProgramBuilder circuit(&context);
-    auto q = staticQubits(circuit, 2 * pairs);
+    auto q = staticQubits(circuit, 6);
     for (unsigned i = 0; i < pairs; ++i) {
       cx(circuit, q, 2 * i, 2 * i + 1);
       cx(circuit, q, 2 * i, 2 * i + 1);
@@ -425,8 +424,18 @@ TEST_F(CNOTPhaseResynthesisTest, LimitLogicalDepthAgainstTheInput) {
   alternatives.push_back(network(2, 0));
   alternatives.emplace_back();
   alternatives.push_back(network(1, 2));
+  // Both fit the input depth even though the first is shallower.
+  auto native = network(3, 2);
   ASSERT_TRUE(selectCircuit(*baseline, alternatives, /*preserveDepth=*/true));
   EXPECT_EQ(countOps<CtrlOp>(*baseline), 2U);
+
+  // Eliminating all entanglers would double the local gate count.
+  // The other two improvements must still compete against the input.
+  alternatives.back() = network(1, 2);
+  alternatives.push_back(network(0, 4));
+  selectNativeImprovement(*native, alternatives);
+  EXPECT_EQ(countOps<CtrlOp>(*native), 2U);
+  EXPECT_EQ(countOps<ZOp>(*native), 2U);
 }
 
 TEST_F(CNOTPhaseResynthesisTest, RejectsInvalidOptions) {

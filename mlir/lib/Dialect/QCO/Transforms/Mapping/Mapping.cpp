@@ -1326,10 +1326,8 @@ public:
   MappingPass() = default;
 
   explicit MappingPass(const MappingPassOptions& options,
-                       std::optional<RouteEstimate>* estimate = nullptr,
-                       bool refineStructured = false)
-      : MappingPassBase(options), estimate_(estimate),
-        refineStructured_(refineStructured) {}
+                       std::optional<RouteEstimate>* estimate = nullptr)
+      : MappingPassBase(options), estimate_(estimate) {}
 
 protected:
   void runOnOperation() override {
@@ -1435,7 +1433,6 @@ protected:
 
 private:
   std::optional<RouteEstimate>* estimate_ = nullptr;
-  bool refineStructured_ = false;
 
   LogicalResult applyRoute(ModuleOp circuit, Trial& trial, Computation& program,
                            const Environment& env) {
@@ -2090,7 +2087,6 @@ private:
     // Avoid embedding a layout in the vector object.
     SmallVector<Trial, 0> trials;
     trials.reserve(ntrials);
-    SmallVector<size_t, 3> structured;
 
     {
       // The reserved trial slots keep these borrowed permutations stable.
@@ -2108,9 +2104,6 @@ private:
         const size_t firstRandom = trials.size() + 1;
         addStart({Layout<QubitIndex>::identity(env.target.numSites())});
         const auto randomBegin = trials.size();
-        for (size_t i = 0; i < randomBegin; ++i) {
-          structured.push_back(i);
-        }
         auto rng = makeMt19937(env.seed);
         for (size_t i = firstRandom; i < ntrials; ++i) {
           auto random = Layout<QubitIndex>::random(
@@ -2123,7 +2116,6 @@ private:
           // and the precedence of the other layouts on ties.
           starts.clear();
           trials.back() = std::move(*alternative);
-          structured.push_back(trials.size() - 1);
         }
       }
     }
@@ -2145,8 +2137,8 @@ private:
                                                  DistanceMatrix::swapEstimate);
     }
 
-    std::mutex endsMutex;
-    DenseMap<SmallVector<QubitIndex>, const Trial*> ends;
+    std::mutex layoutsMutex;
+    DenseMap<SmallVector<QubitIndex>, const Trial*> ends, roots;
     const auto refine = [&, this](Trial& t, Focus focus, size_t rounds,
                                   bool extended = false) {
       Route path;
@@ -2185,72 +2177,67 @@ private:
         if (i + 1 < rounds) {
           previousEnd.assign(placement.begin(), placement.end());
         }
-        // On fixed streams the end layout determines the backward route.
-        // An earlier trial at that layout on its first round explores the
-        // same suffix with at least as many rounds left and wins any tie.
-        // A random start cannot stand in for a structured one when the
-        // two groups compete separately for refinement.
-        if (!refineStructured_ && focus == Focus::Pair && !extended &&
-            trials.size() > 1) {
-          auto end = llvm::to_vector(placement);
-          std::scoped_lock lock(endsMutex);
-          if (auto it = ends.find(end); it != ends.end() && it->second < &t) {
-            break;
+        // A shared layout at either end gives the same remaining route.
+        // An earlier trial in its first round has at least as many rounds
+        // left and wins ties. Only store that round to bound the cache.
+        const auto covered = [&](auto& layouts) {
+          if (focus != Focus::Pair || extended || trials.size() == 1) {
+            return false;
+          }
+          auto layout = llvm::to_vector(state.layout.getProgramToHardware());
+          std::scoped_lock lock(layoutsMutex);
+          if (auto it = layouts.find(layout);
+              it != layouts.end() && it->second < &t) {
+            return true;
           }
           if (i == 0) {
-            ends[std::move(end)] = &t;
+            layouts[std::move(layout)] = &t;
           }
+          return false;
+        };
+        if (covered(ends)) {
+          break;
         }
         route<WireDirection::Backward>(env.plan, state, arena, env);
-        // Back at the roots each wire occupies its layout entry.
-        if (state.layout == start) {
+        if (state.layout == start || covered(roots)) {
           break;
         }
       }
     };
     parallelForEach(&getContext(), trials,
                     [&](Trial& t) { refine(t, Focus::Pair, niterations); });
-    auto& best = *std::ranges::min_element(trials, {}, &Trial::score);
+    auto* winner = std::ranges::min_element(trials, {}, &Trial::score);
+    auto best = std::move(*winner);
     if (best.route.swaps.empty() ||
         best.score->first == std::numeric_limits<size_t>::max() ||
         niterations == 0 || nlookahead == 0 || searchMemoryLimit == 0 ||
         trials.size() == 1) {
-      return std::move(best);
+      return best;
     }
 
-    // Compare the full layer, a fixed window and slower decay from the
-    // same winning layout, including when a layer exceeds the window.
+    // A later start can win on pairs but lose on whole layers. The best
+    // earlier trial is stable even when workers skip shared suffixes.
+    auto* previous =
+        std::ranges::min_element(trials.begin(), winner, {}, &Trial::score);
     const bool wide = env.numProgramQubits > nlookahead;
     const size_t count = (wide ? 4U : 3U) + (graph.empty() ? 0U : 1U);
-    // A different routing window can favor the structured layout even
-    // when a random layout won the first round. Reuse its refined start.
-    const Trial* second = nullptr;
-    if (refineStructured_ && wide && !env.plan.hasControlFlow() &&
-        !structured.empty()) {
-      const auto index = *std::ranges::min_element(
-          structured, {}, [&](size_t i) { return trials[i].score; });
-      if (trials[index].layout != best.layout) {
-        second = &trials[index];
-      }
-    }
-    const size_t extra = second != nullptr ? 4U : 0U;
-    runners.assign(env.plan.hasControlFlow() ? 2 * count : count + extra,
+    runners.assign(env.plan.hasControlFlow() ? 2 * count : count,
                    Trial{best.layout, false, best.score});
-    auto windows = MutableArrayRef(runners).drop_front(count + extra);
-    parallelFor(&getContext(), 0, count + extra, [&](size_t i) {
-      auto& trial = runners[i];
-      const auto& start = i < count ? best.layout : second->layout;
-      if (i >= count) {
-        i -= count;
-        trial.layout = start;
+    auto windows = MutableArrayRef(runners).drop_front(count);
+    const size_t searches = count + static_cast<size_t>(previous != winner);
+    parallelFor(&getContext(), 0, searches, [&](size_t i) {
+      if (i == count) {
+        refine(*previous, Focus::Layer, niterations);
+        return;
       }
+      auto& trial = runners[i];
       if (i == 0) {
         refine(trial, Focus::Layer, niterations);
       } else if (i == 1) {
         refine(trial, Focus::Window, 0);
       } else if (i == 2) {
         refine(trial, Focus::Pair, niterations, /*extended=*/true);
-        if (trial.layout != start) {
+        if (trial.layout != best.layout) {
           refine(trial, Focus::Window, niterations, /*extended=*/true);
         }
       } else if (i == 3 && wide) {
@@ -2261,21 +2248,13 @@ private:
       }
       // Lookahead stops at region boundaries. Try the fixed window once
       // from each new layout and keep both routes for close native scores.
-      if (!windows.empty() && trial.layout != start) {
+      if (!windows.empty() && trial.layout != best.layout) {
         windows[i].layout = trial.layout;
         refine(windows[i], Focus::Window, 0);
       }
     });
-    if (second != nullptr) {
-      auto* const split = runners.begin() + count;
-      auto* const standard =
-          std::ranges::min_element(runners.begin(), split, {}, &Trial::score);
-      runners.erase(std::remove_if(split, runners.end(),
-                                   [&](const Trial& t) {
-                                     return t.score->second >
-                                            standard->score->second;
-                                   }),
-                    runners.end());
+    if (previous != winner) {
+      runners.push_back(std::move(*previous));
     }
     llvm::erase_if(runners,
                    [&](const Trial& t) { return t.score >= best.score; });
@@ -2290,7 +2269,7 @@ private:
       }
       best = std::move(*alternative);
     }
-    return std::move(best);
+    return best;
   }
 
   /// Collect dense layers of independent pairs in wire order.
@@ -3215,9 +3194,9 @@ private:
 
 } // namespace
 
-std::unique_ptr<Pass> createMappingPass(const MappingPassOptions& options,
-                                        std::optional<RouteEstimate>& estimate,
-                                        bool refineStructured) {
-  return std::make_unique<MappingPass>(options, &estimate, refineStructured);
+std::unique_ptr<Pass>
+createMappingPass(const MappingPassOptions& options,
+                  std::optional<RouteEstimate>& estimate) {
+  return std::make_unique<MappingPass>(options, &estimate);
 }
 } // namespace mlir::qco
