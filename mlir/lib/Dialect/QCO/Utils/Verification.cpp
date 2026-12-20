@@ -1537,7 +1537,10 @@ FailureOr<VerificationResult> verify(func::FuncOp left, func::FuncOp right,
   }
   if (options.method == Method::Simulation &&
       options.relation == Relation::TerminalProbabilities) {
-    return VerificationResult{Verdict::Unsupported};
+    return VerificationResult{
+        .verdict = Verdict::Unsupported,
+        .diagnostic = "simulation requires coherent verification",
+    };
   }
   if (exact) {
     if (options.limits.stop.stop_requested()) {
@@ -1545,7 +1548,11 @@ FailureOr<VerificationResult> verify(func::FuncOp left, func::FuncOp right,
     }
     if (!unbound || (options.tolerance != 0. &&
                      options.tolerance != VerificationOptions{}.tolerance)) {
-      return VerificationResult{Verdict::Unsupported};
+      return VerificationResult{
+          .verdict = Verdict::Unsupported,
+          .diagnostic =
+              "ZX requires unbound inputs and the default or zero tolerance",
+      };
     }
     return verifyZX(left, right, options, leftOrigins,
                     lhs == rhs ? leftOrigins : rightOrigins);

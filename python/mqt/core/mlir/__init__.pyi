@@ -1677,6 +1677,10 @@ class VerificationResult:
     def counterexample(self) -> SimulationCounterexample | None:
         """The refuting input, if found by simulation."""
 
+    @property
+    def diagnostic(self) -> str | None:
+        """Explanation for an unsupported or inconclusive result, when available."""
+
     def __bool__(self) -> bool: ...
 
 def verify(before: _CompilerInput, after: _CompilerInput, **kwargs: Unpack[_VerifyOptions]) -> VerificationResult:

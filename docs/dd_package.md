@@ -180,7 +180,9 @@ Inspect `result.verdict` explicitly. The tolerance applies to normalized
 Frobenius distance, which can hide a large error on one input. A sampled
 refutation supplies `result.counterexample` in place of a full distance.
 Matching samples alone cannot prove equivalence. Numerical uncertainty and
-execution limits can give `INCONCLUSIVE`.
+execution limits can give `INCONCLUSIVE`. For `UNSUPPORTED` or `INCONCLUSIVE`,
+`result.diagnostic` gives the checker's explanation when available. Use the
+verdict to make decisions, as diagnostic wording can change.
 
 On larger coherent comparisons, automatic verification can search for a
 counterexample while the alternating checker runs. When some inputs are fixed to
