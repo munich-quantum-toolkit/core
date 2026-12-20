@@ -48,7 +48,8 @@ Expected<UniqueTable> UniqueTable::create(MemoryManager& manager,
 
 UniqueTable::UniqueTable(MemoryManager& manager,
                          const UniqueTableConfig& config)
-    : cfg(config), gcLimit(config.initialGCLimit), memoryManager(&manager),
+    : initialBuckets(config.nBuckets), maxBuckets(config.maxBuckets),
+      initialGCLimit(config.initialGCLimit), memoryManager(&manager),
       levels(config.nVars) {}
 
 Error UniqueTable::resize(const std::size_t nVars) {
@@ -89,7 +90,7 @@ std::size_t UniqueTable::garbageCollect(const bool force) {
   // trigger a complete scan on every subsequent collection request.
   entryCount_ = memoryManager->getStats().numUsed;
   if (entryCount_ > gcLimit / 10 * 9) {
-    gcLimit = entryCount_ + cfg.initialGCLimit;
+    gcLimit = entryCount_ + initialGCLimit;
   }
   return numEntriesBefore - entryCount_;
 }
@@ -108,7 +109,7 @@ void UniqueTable::clear() {
   clearBuckets();
   memoryManager->reset();
   nextId_ = 0U;
-  gcLimit = cfg.initialGCLimit;
+  gcLimit = initialGCLimit;
   entryCount_ = 0U;
 }
 
