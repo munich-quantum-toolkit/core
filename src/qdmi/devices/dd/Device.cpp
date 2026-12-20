@@ -111,20 +111,12 @@ constexpr std::array SUPPORTED_PROGRAM_FORMATS = {
 namespace qdmi::dd {
 namespace {
 struct ProgramResult {
-  std::optional<std::string> qirOutput_;
-  std::optional<OutputTemplate> outputTemplate_;
-  /// Comma-terminated QIR outcomes aligned with output records.
-  std::string shots_;
-  /// Histogram outcomes stay compact until serialized into a SHOTS buffer.
-  std::map<std::string, size_t> compactCounts_;
+  WorkerResponse response_;
 
-  /// QIR histogram keys borrow from shots_.
+  /// QIR histogram keys borrow from response_.shots.
   std::map<std::string_view, size_t> counts_;
   std::once_flag countsOnce_;
 
-  /// Retains state bytes until the first state or probability query.
-  std::optional<std::string> serializedState_;
-  uint32_t stateQubits_ = 0;
   std::once_flag stateOnce_;
   QDMI_STATUS stateStatus_ = QDMI_ERROR_NOTSUPPORTED;
 
@@ -748,12 +740,7 @@ auto MQT_DDSIM_QDMI_Device_Job_impl_d::submit() -> QDMI_STATUS {
           grant = 1;
           if (reusable && response.succeeded) {
             result = std::make_unique<qdmi::dd::ProgramResult>();
-            result->shots_ = std::move(response.shots);
-            result->compactCounts_ = std::move(response.counts);
-            result->qirOutput_ = std::move(response.output);
-            result->outputTemplate_ = std::move(response.outputTemplate);
-            result->serializedState_ = std::move(response.state);
-            result->stateQubits_ = response.qubits;
+            result->response_ = std::move(response);
           }
         } catch (const std::exception& error) {
           result.reset();
@@ -829,34 +816,35 @@ auto MQT_DDSIM_QDMI_Device_Job_impl_d::wait(size_t timeout) const
 }
 auto qdmi::dd::ProgramResult::materializeState() -> QDMI_STATUS {
   std::call_once(stateOnce_, [this] {
-    if (!serializedState_) {
+    if (!response_.state) {
       return;
     }
     stateStatus_ = QDMI_ERROR_FATAL;
-    auto package = ::dd::Package::create(stateQubits_, RESULT_PACKAGE_CONFIG);
+    auto package =
+        ::dd::Package::create(response_.qubits, RESULT_PACKAGE_CONFIG);
     if (!package) {
       qdmi::diagnostics::error("DDSIM state result failed: {0}",
                                llvm::toString(package.takeError()));
-      serializedState_.reset();
+      response_.state.reset();
       return;
     }
-    auto state = (*package)->deserialize<::dd::vNode>(*serializedState_);
+    auto state = (*package)->deserialize<::dd::vNode>(*response_.state);
     if (!state) {
       qdmi::diagnostics::error("DDSIM state result failed: {0}",
                                llvm::toString(state.takeError()));
-      serializedState_.reset();
+      response_.state.reset();
       return;
     }
     const auto qubits =
         state->isTerminal() ? 0U : static_cast<uint32_t>(state->p->v) + 1;
-    if (qubits != stateQubits_) {
-      serializedState_.reset();
+    if (qubits != response_.qubits) {
+      response_.state.reset();
       return;
     }
     (*package)->incRef(*state);
     stateVecDD_ = *state;
     dd_ = std::move(*package);
-    serializedState_.reset();
+    response_.state.reset();
     stateStatus_ = QDMI_SUCCESS;
   });
   return stateStatus_;
@@ -864,23 +852,21 @@ auto qdmi::dd::ProgramResult::materializeState() -> QDMI_STATUS {
 
 auto qdmi::dd::ProgramResult::getShots(const size_t size, void* data,
                                        size_t* sizeRet) const -> QDMI_STATUS {
-  size_t required = shots_.size();
-  if (!compactCounts_.empty()) {
-    for (const auto& [shot, count] : compactCounts_) {
-      const auto width = shot.size() + 1;
-      if (count > (std::numeric_limits<size_t>::max() - required) / width) {
-        return QDMI_ERROR_OUTOFMEM;
-      }
-      required += count * width;
+  size_t required = response_.shots.size();
+  for (const auto& [shot, count] : response_.counts) {
+    const auto width = shot.size() + 1;
+    if (count > (std::numeric_limits<size_t>::max() - required) / width) {
+      return QDMI_ERROR_OUTOFMEM;
     }
+    required += count * width;
   }
   return writeResult<char>(
       required, size, data, sizeRet, [&](std::span<char> output) {
-        if (compactCounts_.empty()) {
-          std::ranges::copy(shots_, output.begin());
+        if (response_.counts.empty()) {
+          std::ranges::copy(response_.shots, output.begin());
         } else {
           auto next = output.begin();
-          for (const auto& [shot, count] : compactCounts_) {
+          for (const auto& [shot, count] : response_.counts) {
             for (size_t i = 0; i < count; ++i) {
               next = std::ranges::copy(shot, next).out;
               *next++ = ',';
@@ -895,10 +881,10 @@ auto qdmi::dd::ProgramResult::getShots(const size_t size, void* data,
 auto qdmi::dd::ProgramResult::getHistogram(const QDMI_Job_Result result,
                                            const size_t size, void* data,
                                            size_t* sizeRet) -> QDMI_STATUS {
-  if (compactCounts_.empty()) {
+  if (response_.counts.empty()) {
     std::call_once(countsOnce_, [this] {
       decltype(counts_) counts;
-      std::string_view remaining(shots_);
+      std::string_view remaining(response_.shots);
       while (!remaining.empty()) {
         const auto delimiter = remaining.find(',');
         ++counts[remaining.substr(0, delimiter)];
@@ -933,8 +919,8 @@ auto qdmi::dd::ProgramResult::getHistogram(const QDMI_Job_Result result,
           output.back() = '\0';
         });
   };
-  return compactCounts_.empty() ? writeHistogram(counts_)
-                                : writeHistogram(compactCounts_);
+  return response_.counts.empty() ? writeHistogram(counts_)
+                                  : writeHistogram(response_.counts);
 }
 auto qdmi::dd::ProgramResult::getDenseResults(const QDMI_Job_Result result,
                                               const size_t size, void* data,
@@ -1043,14 +1029,13 @@ auto qdmi::dd::ProgramResult::getSparseResults(const QDMI_Job_Result result,
 auto qdmi::dd::ProgramResult::getQIROutput(const size_t size, void* data,
                                            size_t* sizeRet) const
     -> QDMI_STATUS {
-  if (!qirOutput_) {
+  if (!response_.output) {
     return QDMI_ERROR_NOTSUPPORTED;
   }
-  size_t required = qirOutput_->size() + 1;
-  if (outputTemplate_) {
-    const size_t recordSize = outputTemplate_->text.size();
-    const auto shots =
-        shots_.size() / (outputTemplate_->resultOffsets.size() + 1);
+  size_t required = response_.output->size() + 1;
+  if (response_.outputTemplate) {
+    const size_t recordSize = response_.outputTemplate->text.size();
+    const auto shots = response_.shotCount;
     if (recordSize != 0 &&
         shots > (std::numeric_limits<size_t>::max() - required) / recordSize) {
       return QDMI_ERROR_OUTOFMEM;
@@ -1059,11 +1044,11 @@ auto qdmi::dd::ProgramResult::getQIROutput(const size_t size, void* data,
   }
   return writeResult<char>(
       required, size, data, sizeRet, [&](std::span<char> output) {
-        std::ranges::copy(*qirOutput_, output.begin());
-        output = output.subspan(qirOutput_->size());
-        if (outputTemplate_) {
-          const auto& record = *outputTemplate_;
-          std::string_view remaining(shots_);
+        std::ranges::copy(*response_.output, output.begin());
+        output = output.subspan(response_.output->size());
+        if (response_.outputTemplate) {
+          const auto& record = *response_.outputTemplate;
+          std::string_view remaining(response_.shots);
           const auto width = record.resultOffsets.size();
           while (!remaining.empty()) {
             std::ranges::copy(record.text, output.begin());
