@@ -185,6 +185,11 @@ struct TensorMap {
   }
 };
 
+struct DeferredReadout {
+  DenseSet<dd::Qubit> wires;
+  Operation* use = nullptr;
+};
+
 struct ClassicalEnv {
   using RegisterBit = std::optional<dd::SamplingOutput>;
   struct RegisterState {
@@ -225,7 +230,7 @@ struct ClassicalEnv {
   // Consecutive single-use tensor inserts can share one construction buffer.
   DenseMap<Value, SmallVector<Attribute>> pendingInserts;
   DenseMap<Value, dd::Qubit> deferredMeasurements;
-  Operation** deferredMeasurementUse = nullptr;
+  DeferredReadout* deferred = nullptr;
   /// Shared storage preserves CBit register identity across `func.call`.
   DenseMap<Value, std::shared_ptr<RegisterState>> registers;
   /// Shared storage preserves caller-visible writes through `func.call`.
@@ -267,9 +272,8 @@ struct ClassicalEnv {
       return it->second;
     }
     if (consumer != nullptr) {
-      if (deferredMeasurementUse != nullptr &&
-          deferredMeasurements.contains(value)) {
-        *deferredMeasurementUse = consumer;
+      if (deferred != nullptr && deferredMeasurements.contains(value)) {
+        deferred->use = consumer;
       } else {
         consumer->emitError(
             "classical SSA value is not mapped for QCO DD simulation");
@@ -366,8 +370,6 @@ struct WalkState {
   GateWalk* visitor = nullptr;
   GateCache* gates = nullptr;
   std::mt19937_64* rng = nullptr;
-  const DenseSet<Operation*>* deferredMeasurements = nullptr;
-  DenseSet<dd::Qubit>* deferredMeasuredWires = nullptr;
   size_t remainingWhileIterations;
   size_t maxQubits;
   llvm::SmallPtrSet<Operation*, 4> activeCalls;
@@ -397,7 +399,6 @@ struct SamplingPlan {
   bool dynamic = false;
   SmallVector<Value> outputs;
   size_t outputWidth = 0;
-  DenseSet<Operation*> deferredMeasurements;
 };
 } // namespace
 
@@ -792,8 +793,8 @@ static LogicalResult accessRegister(Op op, ClassicalEnv& classical,
     llvm::APInt value(op.getResult().getType().getWidth(), 0);
     for (const auto [index, cell] : llvm::enumerate(bits)) {
       if (cell && std::holds_alternative<dd::Qubit>(*cell) &&
-          classical.deferredMeasurementUse != nullptr) {
-        *classical.deferredMeasurementUse = op.getOperation();
+          classical.deferred != nullptr) {
+        classical.deferred->use = op.getOperation();
         return failure();
       }
       if (!cell || !std::holds_alternative<bool>(*cell)) {
@@ -1726,8 +1727,8 @@ static FailureOr<TensorSlots> allocateZeroQubits(size_t count, WalkState& walk,
 
 static LogicalResult checkDeferredMeasurementUse(UnitaryOpInterface unitary,
                                                  WalkState& walk) {
-  if (walk.deferredMeasuredWires == nullptr ||
-      walk.deferredMeasuredWires->empty() ||
+  auto* deferred = walk.classical->deferred;
+  if (deferred == nullptr || deferred->wires.empty() ||
       isa<BarrierOp>(unitary.getOperation())) {
     return success();
   }
@@ -1737,11 +1738,11 @@ static LogicalResult checkDeferredMeasurementUse(UnitaryOpInterface unitary,
     return failure();
   }
   if (llvm::none_of(*wires, [&](dd::Qubit wire) {
-        return walk.deferredMeasuredWires->contains(wire);
+        return deferred->wires.contains(wire);
       })) {
     return success();
   }
-  *walk.classical->deferredMeasurementUse = unitary.getOperation();
+  deferred->use = unitary.getOperation();
   return failure();
 }
 
@@ -2046,14 +2047,10 @@ static LogicalResult applyOp(Operation& op, WalkState& walk, StateDD& state) {
           return measureOp.emitError()
                  << "qubit SSA value is not mapped for QCO DD construction";
         }
-        const bool deferred =
-            walk.collectsReadout() ||
-            (walk.deferredMeasurements != nullptr &&
-             walk.deferredMeasurements->contains(measureOp.getOperation()));
-        if (deferred) {
+        if (auto* deferred = walk.classical->deferred) {
           walk.classical->values.erase(measureOp.getResult());
           walk.classical->deferredMeasurements[measureOp.getResult()] = *q;
-          walk.deferredMeasuredWires->insert(*q);
+          deferred->wires.insert(*q);
           walk.qubits->bind(measureOp.getQubitOut(), *q);
           return success();
         }
@@ -2355,10 +2352,9 @@ static FailureOr<dd::MatrixDD> walkUnitary(func::FuncOp func, dd::Package* dd,
   }
   SymbolTableCollection symbols;
   const bool terminalReadout = visit != nullptr && visit->readout != nullptr;
-  DenseSet<dd::Qubit> measuredWires;
-  Operation* deferredUse = nullptr;
+  DeferredReadout deferred;
   if (terminalReadout) {
-    prepared->classical.deferredMeasurementUse = &deferredUse;
+    prepared->classical.deferred = &deferred;
   }
   WalkState walkState{
       .qubits = &prepared->qubits,
@@ -2366,7 +2362,6 @@ static FailureOr<dd::MatrixDD> walkUnitary(func::FuncOp func, dd::Package* dd,
       .classical = &prepared->classical,
       .dd = dd,
       .visitor = visit,
-      .deferredMeasuredWires = terminalReadout ? &measuredWires : nullptr,
       .remainingWhileIterations = options.maxWhileIterations,
       .maxQubits =
           std::min(options.maxQubits, dd::Package::MAX_POSSIBLE_QUBITS),
@@ -2381,8 +2376,8 @@ static FailureOr<dd::MatrixDD> walkUnitary(func::FuncOp func, dd::Package* dd,
     if (dd != nullptr) {
       dd->decRef(state);
     }
-    if (deferredUse != nullptr) {
-      return deferredUse->emitError(
+    if (deferred.use != nullptr) {
+      return deferred.use->emitError(
           "terminal readout cannot use a measurement result or measured wire");
     }
     return failure();
@@ -2580,16 +2575,12 @@ FailureOr<DDWireLayout> resolveDDWireLayout(func::FuncOp func,
   return result;
 }
 
-static FailureOr<dd::VectorDD>
-simulateImpl(func::FuncOp func, const dd::VectorDD& in, dd::Package& dd,
-             const PreparedState& prepared, std::mt19937_64* rng,
-             const DDExecutionOptions& options, SymbolTableCollection& symbols,
-             const DenseSet<Operation*>* deferredMeasurements = nullptr,
-             ClassicalEnv* finalClassical = nullptr,
-             DenseSet<dd::Qubit>* deferredMeasuredWires = nullptr,
-             Operation** deferredMeasurementUse = nullptr,
-             bool validateQuantumReturn = true,
-             GateCache* gateCache = nullptr) {
+static FailureOr<dd::VectorDD> simulateImpl(
+    func::FuncOp func, const dd::VectorDD& in, dd::Package& dd,
+    const PreparedState& prepared, std::mt19937_64* rng,
+    const DDExecutionOptions& options, SymbolTableCollection& symbols,
+    ClassicalEnv* finalClassical = nullptr, DeferredReadout* deferred = nullptr,
+    bool validateQuantumReturn = true, GateCache* gateCache = nullptr) {
   const size_t inputQubits =
       in.isTerminal() ? 0U : static_cast<size_t>(in.p->v) + 1U;
   if (inputQubits > options.maxQubits) {
@@ -2606,7 +2597,7 @@ simulateImpl(func::FuncOp func, const dd::VectorDD& in, dd::Package& dd,
   qubits.numQubits = inputQubits;
   TensorMap tensors = prepared.tensors.clone();
   ClassicalEnv classical = prepared.classical;
-  classical.deferredMeasurementUse = deferredMeasurementUse;
+  classical.deferred = deferred;
   WalkState walkState{
       .qubits = &qubits,
       .tensors = &tensors,
@@ -2614,8 +2605,6 @@ simulateImpl(func::FuncOp func, const dd::VectorDD& in, dd::Package& dd,
       .dd = &dd,
       .gates = gateCache,
       .rng = rng,
-      .deferredMeasurements = deferredMeasurements,
-      .deferredMeasuredWires = deferredMeasuredWires,
       .remainingWhileIterations = options.maxWhileIterations,
       .maxQubits =
           std::min(options.maxQubits, dd::Package::MAX_POSSIBLE_QUBITS),
@@ -2670,7 +2659,7 @@ simulateOutputs(func::FuncOp func, std::mt19937_64& rng,
   SymbolTableCollection symbols;
   ClassicalEnv classical;
   auto state = simulateImpl(func, *initial, package, *prepared, &rng, options,
-                            symbols, nullptr, &classical);
+                            symbols, &classical);
   if (failed(state)) {
     return failure();
   }
@@ -2738,10 +2727,6 @@ static void analyzeSampling(func::FuncOp func, SamplingPlan& plan) {
       plan.dynamic = true;
       return;
     }
-    if (isa<MeasureOp>(op)) {
-      plan.deferredMeasurements.insert(op);
-      return;
-    }
     auto call = dyn_cast<func::CallOp>(op);
     if (!call) {
       return;
@@ -2804,8 +2789,7 @@ simulateStatevector(func::FuncOp func, dd::Package& dd,
               "whose results are unused, returned directly, or stored in "
               "returned CBit registers";
   }
-  DenseSet<dd::Qubit> measuredWires;
-  Operation* deferredMeasurementUse = nullptr;
+  DeferredReadout deferred;
   auto initial = dd::makeZeroState(prepared->qubits.numQubits, dd);
   if (!initial) {
     return func.emitError(llvm::toString(initial.takeError()));
@@ -2813,10 +2797,9 @@ simulateStatevector(func::FuncOp func, dd::Package& dd,
   SymbolTableCollection symbols;
   auto state =
       simulateImpl(func, *initial, dd, *prepared, nullptr, options, symbols,
-                   &plan->deferredMeasurements, nullptr, &measuredWires,
-                   &deferredMeasurementUse, /*validateQuantumReturn=*/false);
-  if (failed(state) && deferredMeasurementUse != nullptr) {
-    return deferredMeasurementUse->emitError()
+                   nullptr, &deferred, /*validateQuantumReturn=*/false);
+  if (failed(state) && deferred.use != nullptr) {
+    return deferred.use->emitError()
            << "statevector extraction cannot use a measurement result or "
               "measured qubit before program end";
   }
@@ -3248,13 +3231,10 @@ sampleImpl(func::FuncOp func, dd::Package& dd, size_t shots,
     // Entry-block gates execute only once during a terminal trial.
     gateCache.uncachedBlock = &func.getBody().front();
     ClassicalEnv classical;
-    DenseSet<dd::Qubit> measuredWires;
-    Operation* deferredMeasurementUse = nullptr;
+    DeferredReadout deferred;
     dd.incRef(in);
-    auto state =
-        simulateImpl(func, in, dd, prepared, nullptr, options, symbols,
-                     &plan.deferredMeasurements, &classical, &measuredWires,
-                     &deferredMeasurementUse, true, &gateCache);
+    auto state = simulateImpl(func, in, dd, prepared, nullptr, options, symbols,
+                              &classical, &deferred, true, &gateCache);
     if (succeeded(state)) {
       const auto guard = llvm::scope_exit([&] { dd.decRef(*state); });
       if (failed(sampleReadout(func, *state, plan, classical, shots, rng,
@@ -3267,7 +3247,7 @@ sampleImpl(func::FuncOp func, dd::Package& dd, size_t shots,
       }
       return success();
     }
-    if (deferredMeasurementUse == nullptr) {
+    if (deferred.use == nullptr) {
       return failure();
     }
     *adaptiveFallback = true;
@@ -3277,9 +3257,8 @@ sampleImpl(func::FuncOp func, dd::Package& dd, size_t shots,
   for (size_t i = 0; i < shots; ++i) {
     ClassicalEnv classical;
     dd.incRef(in);
-    auto state =
-        simulateImpl(func, in, dd, prepared, &rng, options, symbols, nullptr,
-                     &classical, nullptr, nullptr, true, &gateCache);
+    auto state = simulateImpl(func, in, dd, prepared, &rng, options, symbols,
+                              &classical, nullptr, true, &gateCache);
     if (failed(state)) {
       return failure();
     }
