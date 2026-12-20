@@ -327,6 +327,14 @@ TEST(CompilerVerification, RejectsAliasedLoopSlots) {
 }
 
 TEST(CompilerVerification, AutomaticChecksPreserveTheInputDomainAndPhase) {
+  auto idle = fromQASM("qubit[8] q;");
+  auto controlled = fromQASM("qubit[8] q; cx q[0], q[7];");
+  ASSERT_TRUE(succeeded(idle));
+  ASSERT_TRUE(succeeded(controlled));
+  auto fixed = verify(*idle, *controlled, {.zeroInputs = {0}});
+  ASSERT_TRUE(succeeded(fixed));
+  EXPECT_EQ(fixed->verdict, Verdict::Equivalent);
+
   const std::string layers = "for int i in [0:3] { h q; }";
   auto a = fromQASM("qubit[8] q; " + layers);
   auto b = fromQASM("qubit[8] q; gphase(0.5); z q[0]; " + layers);
