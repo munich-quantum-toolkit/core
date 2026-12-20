@@ -2653,8 +2653,13 @@ private:
       if (failed(lhs) || failed(rhs)) {
         return failure();
       }
-      return (Twine("(") + *lhs + " " + integerPredicate(cmp.getPredicate()) +
-              " " + *rhs + ")")
+      const auto* predicate =
+          mqt::findComparison<openqasm::frontend::ComparisonKind>(
+              cmp.getPredicate());
+      if (predicate == nullptr) {
+        return failExpression(value, "unsupported integer comparison");
+      }
+      return (Twine("(") + *lhs + " " + predicate->symbol + " " + *rhs + ")")
           .str();
     }
     if (auto selection = dyn_cast<arith::SelectOp>(operation)) {
@@ -2776,11 +2781,13 @@ private:
                        .str();
     }
     if (auto cmp = dyn_cast<arith::CmpFOp>(operation)) {
-      auto predicate = floatPredicate(cmp.getPredicate());
-      if (predicate.empty()) {
+      const auto* predicate =
+          mqt::findComparison<openqasm::frontend::ComparisonKind>(
+              cmp.getPredicate());
+      if (predicate == nullptr) {
         return failExpression(value, "unsupported floating-point comparison");
       }
-      return emitBinary(cmp.getLhs(), predicate, cmp.getRhs());
+      return emitBinary(cmp.getLhs(), predicate->symbol, cmp.getRhs());
     }
     const auto name = operation->getName().getStringRef();
     if (name == "llvm.intr.fshl" || name == "llvm.intr.fshr") {
@@ -2960,49 +2967,6 @@ private:
       return failure();
     }
     return (Twine("(") + *lhs + " " + operation + " " + *rhs + ")").str();
-  }
-
-  [[nodiscard]] static StringRef
-  integerPredicate(const arith::CmpIPredicate predicate) {
-    switch (predicate) {
-    case arith::CmpIPredicate::eq:
-      return "==";
-    case arith::CmpIPredicate::ne:
-      return "!=";
-    case arith::CmpIPredicate::slt:
-    case arith::CmpIPredicate::ult:
-      return "<";
-    case arith::CmpIPredicate::sle:
-    case arith::CmpIPredicate::ule:
-      return "<=";
-    case arith::CmpIPredicate::sgt:
-    case arith::CmpIPredicate::ugt:
-      return ">";
-    case arith::CmpIPredicate::sge:
-    case arith::CmpIPredicate::uge:
-      return ">=";
-    }
-    return {};
-  }
-
-  [[nodiscard]] static StringRef
-  floatPredicate(const arith::CmpFPredicate predicate) {
-    switch (predicate) {
-    case arith::CmpFPredicate::OEQ:
-      return "==";
-    case arith::CmpFPredicate::UNE:
-      return "!=";
-    case arith::CmpFPredicate::OLT:
-      return "<";
-    case arith::CmpFPredicate::OLE:
-      return "<=";
-    case arith::CmpFPredicate::OGT:
-      return ">";
-    case arith::CmpFPredicate::OGE:
-      return ">=";
-    default:
-      return {};
-    }
   }
 
   [[nodiscard]] static std::string castTarget(const StringRef name,

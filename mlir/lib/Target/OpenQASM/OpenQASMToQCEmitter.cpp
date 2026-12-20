@@ -1426,26 +1426,6 @@ private:
     return index ? builder.loadClassicalBit(reg, index) : Value{};
   }
 
-  [[nodiscard]] static arith::CmpIPredicate
-  integerPredicate(const frontend::ComparisonKind comparison,
-                   const bool isUnsigned) {
-    switch (comparison) {
-    case frontend::ComparisonKind::Equal:
-      return arith::CmpIPredicate::eq;
-    case frontend::ComparisonKind::NotEqual:
-      return arith::CmpIPredicate::ne;
-    case frontend::ComparisonKind::Less:
-      return isUnsigned ? arith::CmpIPredicate::ult : arith::CmpIPredicate::slt;
-    case frontend::ComparisonKind::LessEqual:
-      return isUnsigned ? arith::CmpIPredicate::ule : arith::CmpIPredicate::sle;
-    case frontend::ComparisonKind::Greater:
-      return isUnsigned ? arith::CmpIPredicate::ugt : arith::CmpIPredicate::sgt;
-    case frontend::ComparisonKind::GreaterEqual:
-      return isUnsigned ? arith::CmpIPredicate::uge : arith::CmpIPredicate::sge;
-    }
-    llvm_unreachable("unknown integer comparison");
-  }
-
   [[nodiscard]] Value
   emitComparison(const frontend::ConditionExpression& condition) {
     auto lhs = emitExpression(condition.comparisonLhs);
@@ -1459,31 +1439,9 @@ private:
     const auto lhsType = program.expressions.at(condition.comparisonLhs).type;
     assert(lhsType == program.expressions.at(condition.comparisonRhs).type &&
            "semantic analysis must normalize comparison operands");
-    if (lhsType == frontend::ScalarType::Float ||
-        lhsType == frontend::ScalarType::Angle) {
-      const auto predicate = [&] {
-        switch (condition.comparison) {
-        case frontend::ComparisonKind::Equal:
-          return arith::CmpFPredicate::OEQ;
-        case frontend::ComparisonKind::NotEqual:
-          return arith::CmpFPredicate::UNE;
-        case frontend::ComparisonKind::Less:
-          return arith::CmpFPredicate::OLT;
-        case frontend::ComparisonKind::LessEqual:
-          return arith::CmpFPredicate::OLE;
-        case frontend::ComparisonKind::Greater:
-          return arith::CmpFPredicate::OGT;
-        case frontend::ComparisonKind::GreaterEqual:
-          return arith::CmpFPredicate::OGE;
-        }
-        llvm_unreachable("unknown floating-point comparison");
-      }();
-      return arith::CmpFOp::create(builder, predicate, lhs, rhs);
-    }
-
-    const auto predicate = integerPredicate(
-        condition.comparison, lhsType == frontend::ScalarType::Uint);
-    return arith::CmpIOp::create(builder, predicate, lhs, rhs);
+    return mqt::buildComparison(builder, builder.getLoc(), condition.comparison,
+                                lhs, rhs,
+                                lhsType == frontend::ScalarType::Uint);
   }
 
   [[nodiscard]] Value emitCondition(const frontend::ConditionId id) {
@@ -1504,9 +1462,9 @@ private:
       if (!rhs) {
         return {};
       }
-      return arith::CmpIOp::create(
-          builder, integerPredicate(condition.comparison, /*isUnsigned=*/true),
-          lhs, rhs);
+      return mqt::buildComparison(builder, builder.getLoc(),
+                                  condition.comparison, lhs, rhs,
+                                  /*isUnsigned=*/true);
     }
     case frontend::ConditionKind::Not: {
       auto operand = emitCondition(condition.lhs);

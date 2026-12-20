@@ -1290,27 +1290,6 @@ static void setExpressionType(Expression& expression, const mlir::Type type) {
       "Qiskit classical expressions support only Bool, Uint, and Float");
 }
 
-[[nodiscard]] static BinaryOperation
-comparisonOperation(const mlir::arith::CmpIPredicate predicate) {
-  switch (predicate) {
-  case mlir::arith::CmpIPredicate::eq:
-    return BinaryOperation::Equal;
-  case mlir::arith::CmpIPredicate::ne:
-    return BinaryOperation::NotEqual;
-  case mlir::arith::CmpIPredicate::ult:
-    return BinaryOperation::Less;
-  case mlir::arith::CmpIPredicate::ule:
-    return BinaryOperation::LessEqual;
-  case mlir::arith::CmpIPredicate::ugt:
-    return BinaryOperation::Greater;
-  case mlir::arith::CmpIPredicate::uge:
-    return BinaryOperation::GreaterEqual;
-  default:
-    throw std::runtime_error(
-        "Qiskit Uint expressions do not support signed comparisons");
-  }
-}
-
 [[noreturn]] static void throwClassicalExpressionSizeError() {
   throw std::runtime_error(
       "QC classical expression exceeds the size limit of 16384 nodes");
@@ -1730,9 +1709,12 @@ ExpressionExporter::emit(mlir::Value value, mlir::Block& evaluationBlock,
           "Qiskit integer comparisons require integer operands");
     }
     const auto width = type.getWidth();
-    auto comparison = binary(
-        comparisonOperation(mlir::mqt::unsignedPredicate(op.getPredicate())),
-        width);
+    const auto* predicate =
+        mlir::mqt::findComparison<BinaryOperation>(op.getPredicate());
+    if (predicate == nullptr) {
+      throw std::runtime_error("unsupported Qiskit integer comparison");
+    }
+    auto comparison = binary(predicate->kind, width);
     if (mlir::mqt::unsignedPredicate(op.getPredicate()) != op.getPredicate()) {
       for (auto* operand : {&comparison->left, &comparison->right}) {
         *operand =
@@ -1743,31 +1725,13 @@ ExpressionExporter::emit(mlir::Value value, mlir::Block& evaluationBlock,
     return comparison;
   }
   if (auto op = llvm::dyn_cast<mlir::arith::CmpFOp>(operation)) {
-    auto kind = BinaryOperation::Equal;
-    switch (op.getPredicate()) {
-    case mlir::arith::CmpFPredicate::OEQ:
-      kind = BinaryOperation::Equal;
-      break;
-    case mlir::arith::CmpFPredicate::UNE:
-      kind = BinaryOperation::NotEqual;
-      break;
-    case mlir::arith::CmpFPredicate::OLT:
-      kind = BinaryOperation::Less;
-      break;
-    case mlir::arith::CmpFPredicate::OLE:
-      kind = BinaryOperation::LessEqual;
-      break;
-    case mlir::arith::CmpFPredicate::OGT:
-      kind = BinaryOperation::Greater;
-      break;
-    case mlir::arith::CmpFPredicate::OGE:
-      kind = BinaryOperation::GreaterEqual;
-      break;
-    default:
+    const auto* predicate =
+        mlir::mqt::findComparison<BinaryOperation>(op.getPredicate());
+    if (predicate == nullptr) {
       throw std::runtime_error(
           "Qiskit Float expressions require ordered comparisons");
     }
-    return binary(kind);
+    return binary(predicate->kind);
   }
   const auto bits = value.getType().isInteger(1)
                         ? std::nullopt

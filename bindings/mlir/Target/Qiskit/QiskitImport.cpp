@@ -1090,46 +1090,10 @@ struct ImportedVariables {
     }
     auto right = emitExpression(builder, *expression.right, classicalBits,
                                 rootClbitMap, variables);
-    const auto comparison = [&]() -> std::optional<mlir::Value> {
-      mlir::arith::CmpIPredicate integerPredicate;
-      mlir::arith::CmpFPredicate floatPredicate;
-      switch (expression.binaryOperation) {
-      case BinaryOperation::Equal:
-        integerPredicate = mlir::arith::CmpIPredicate::eq;
-        floatPredicate = mlir::arith::CmpFPredicate::OEQ;
-        break;
-      case BinaryOperation::NotEqual:
-        integerPredicate = mlir::arith::CmpIPredicate::ne;
-        floatPredicate = mlir::arith::CmpFPredicate::UNE;
-        break;
-      case BinaryOperation::Less:
-        integerPredicate = mlir::arith::CmpIPredicate::ult;
-        floatPredicate = mlir::arith::CmpFPredicate::OLT;
-        break;
-      case BinaryOperation::LessEqual:
-        integerPredicate = mlir::arith::CmpIPredicate::ule;
-        floatPredicate = mlir::arith::CmpFPredicate::OLE;
-        break;
-      case BinaryOperation::Greater:
-        integerPredicate = mlir::arith::CmpIPredicate::ugt;
-        floatPredicate = mlir::arith::CmpFPredicate::OGT;
-        break;
-      case BinaryOperation::GreaterEqual:
-        integerPredicate = mlir::arith::CmpIPredicate::uge;
-        floatPredicate = mlir::arith::CmpFPredicate::OGE;
-        break;
-      default:
-        return std::nullopt;
-      }
-      if (left.getType().isF64()) {
-        return mlir::arith::CmpFOp::create(builder, floatPredicate, left, right)
-            .getResult();
-      }
-      return mlir::arith::CmpIOp::create(builder, integerPredicate, left, right)
-          .getResult();
-    }();
-    if (comparison) {
-      return *comparison;
+    if (auto comparison = mlir::mqt::buildComparison(
+            builder, builder.getLoc(), expression.binaryOperation, left, right,
+            /*isUnsigned=*/true)) {
+      return comparison;
     }
     if (left.getType().isF64()) {
       switch (expression.binaryOperation) {
