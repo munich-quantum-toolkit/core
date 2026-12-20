@@ -12,7 +12,6 @@
 
 #include "dd/DDDefinitions.hpp"
 #include "dd/Node.hpp"
-#include "dd/Operations.hpp"
 #include "dd/Package.hpp"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QIR/Execution/Runtime/QIR.h"
@@ -250,7 +249,7 @@ auto Runtime::applyGlobalPhase(dd::fp phase) -> void {
   if (!qState.dd) {
     qState.dd = llvm::cantFail(dd::Package::create(0));
   }
-  qState.edge = dd::applyGlobalPhase(qState.edge, phase, *qState.dd);
+  qState.dd->applyGlobalPhase(qState.edge, phase);
 }
 
 auto Runtime::measure(Qubit* qubit, Result* result) -> Error {

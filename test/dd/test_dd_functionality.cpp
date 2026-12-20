@@ -12,7 +12,6 @@
 #include "dd/DDDefinitions.hpp"
 #include "dd/Edge.hpp"
 #include "dd/Node.hpp"
-#include "dd/Operations.hpp"
 #include "dd/Package.hpp"
 #include "dd/StateGeneration.hpp"
 
@@ -134,9 +133,9 @@ TEST(DDGateConstruction, AppliesGlobalPhase) {
   auto& package = *packageOwner;
   auto state = value(makeZeroState(1, package));
 
-  const auto phased = applyGlobalPhase(state, std::numbers::pi / 2., package);
-  EXPECT_EQ(state, phased);
-  const auto vector = value(dd::getVector(phased));
+  package.applyGlobalPhase(state, std::numbers::pi / 2.);
+  EXPECT_EQ(package.referenceCount(state), 1U);
+  const auto vector = value(dd::getVector(state));
 
   ASSERT_EQ(vector.size(), 2);
   EXPECT_NEAR(vector[0].real(), 0., ComplexNumbers::tolerance());
@@ -157,7 +156,7 @@ TEST(DDGateConstruction, ScalarGlobalPhaseSurvivesCollection) {
   auto packageOwner = value(Package::create(0));
   auto& package = *packageOwner;
   auto state = vEdge::one();
-  applyGlobalPhase(state, 0.3, package);
+  package.applyGlobalPhase(state, 0.3);
   package.garbageCollect(true);
   EXPECT_NEAR(
       std::abs(value(dd::getVector(state)).front() - std::polar(1., 0.3)), 0.,
