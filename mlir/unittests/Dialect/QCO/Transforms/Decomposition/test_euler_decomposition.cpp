@@ -170,8 +170,8 @@ static WalkResult visit1QUnitaryOp(Operation* op, Matrix2x2& acc,
     return WalkResult::advance();
   }
   if (auto gphase = dyn_cast<GPhaseOp>(*op)) {
-    if (auto matrix = gphase.getUnitaryMatrix()) {
-      global *= matrix.value()(0, 0);
+    if (const auto phase = gphase.getUnitaryMatrix()) {
+      global *= *phase;
     }
     return WalkResult::advance();
   }

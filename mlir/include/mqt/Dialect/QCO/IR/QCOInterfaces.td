@@ -153,9 +153,6 @@ def UnitaryOpInterface : MQT_UnitaryOpInterface<[WireOpInterface]> {
       [InterfaceMethod<"Returns true if the operation has a compile-time known "
                        "unitary matrix representation, false otherwise.",
                        "bool", "hasCompileTimeKnownUnitaryMatrix", (ins)>,
-       InterfaceMethod<"Populates the given 1x1 unitary matrix if possible.",
-                       "bool", "getUnitaryMatrix1x1", (ins "Matrix1x1&":$out),
-                       unitaryMatrixMethodBody>,
        InterfaceMethod<"Populates the given 2x2 unitary matrix if possible.",
                        "bool", "getUnitaryMatrix2x2", (ins "Matrix2x2&":$out),
                        unitaryMatrixMethodBody>,
@@ -176,9 +173,7 @@ def UnitaryOpInterface : MQT_UnitaryOpInterface<[WireOpInterface]> {
           MatrixType out;
           bool result = false;
 
-          if constexpr (std::is_same_v<MatrixType, Matrix1x1>) {
-            result = this->getUnitaryMatrix1x1(out);
-          } else if constexpr (std::is_same_v<MatrixType, Matrix2x2>) {
+          if constexpr (std::is_same_v<MatrixType, Matrix2x2>) {
             result = this->getUnitaryMatrix2x2(out);
           } else if constexpr (std::is_same_v<MatrixType, Matrix4x4>) {
             result = this->getUnitaryMatrix4x4(out);

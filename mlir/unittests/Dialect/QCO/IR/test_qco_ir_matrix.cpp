@@ -414,7 +414,7 @@ TEST_F(QCOMatrixTest, ModifierMatricesRespectBodyWireOrderAndArity) {
 
       DynamicMatrix body;
       if (numTargets == 0) {
-        body.assignFrom(Matrix1x1::fromElements(std::polar(1.0, 0.25)));
+        body.assignFrom(std::polar(1.0, 0.25));
       } else if (numTargets == 2) {
         body.assignFrom(DCXOp::getUnitaryMatrix().reorderForQubits(1, 0));
       } else {
@@ -1197,14 +1197,15 @@ TEST_F(QCOMatrixTest, GPhaseOpMatrix) {
 
   auto funcOp = *moduleOp->getBody()->getOps<func::FuncOp>().begin();
   auto gPhaseOp = *funcOp.getBody().getOps<GPhaseOp>().begin();
-  const auto matrix = *gPhaseOp.getUnitaryMatrix();
-
-  // Get the definition
-  const auto definition = std::polar(1.0, 0.123); // e^(i*0.123)
-
-  const Matrix1x1 expected = Matrix1x1::fromElements(definition);
-
-  ASSERT_TRUE(matrix.isApprox(expected));
+  const auto phase = gPhaseOp.getUnitaryMatrix();
+  ASSERT_TRUE(phase);
+  EXPECT_LE(std::abs(*phase - std::polar(1.0, 0.123)), MATRIX_TOLERANCE);
+  auto unitary = cast<UnitaryOpInterface>(gPhaseOp.getOperation());
+  const auto matrix = unitary.getUnitaryMatrix<DynamicMatrix>();
+  ASSERT_TRUE(matrix);
+  ASSERT_EQ(matrix->rows(), 1);
+  EXPECT_EQ((*matrix)(0, 0), *phase);
+  EXPECT_FALSE(unitary.getUnitaryMatrix<Matrix2x2>());
 }
 /// @}
 

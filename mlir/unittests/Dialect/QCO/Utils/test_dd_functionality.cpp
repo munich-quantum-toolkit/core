@@ -350,9 +350,8 @@ TEST(QCOMatrixEmbeddingTest, PreservesScalarMatricesWithAndWithoutIdleWires) {
              std::polar(1., 0.37),
              std::complex<double>{1e-15, 0.},
          }) {
-      const auto matrix = Matrix1x1::fromElements(scalar);
       EXPECT_EQ(
-          llvm::cantFail(package.makeGateDD(matrix.entries(), {})),
+          llvm::cantFail(package.makeGateDD(std::array{scalar}, {})),
           dd::mEdge::terminal(package.cn.lookupRoot(dd::ComplexValue{scalar})));
     }
   }

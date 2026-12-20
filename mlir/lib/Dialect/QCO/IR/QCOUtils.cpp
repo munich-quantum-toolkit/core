@@ -166,11 +166,11 @@ std::optional<DynamicMatrix> composeBodyMatrix(Block& block,
               return true;
             })
             .Case([&](GPhaseOp gphase) {
-              const auto matrix = gphase.getUnitaryMatrix();
-              if (!matrix) {
+              const auto phase = gphase.getUnitaryMatrix();
+              if (!phase) {
                 return false;
               }
-              global *= matrix->value;
+              global *= *phase;
               return true;
             })
             .Case([&](UnitaryOpInterface unitary) {
