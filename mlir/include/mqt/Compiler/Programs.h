@@ -282,6 +282,21 @@ public:
   [[nodiscard]] static FailureOr<QCProgram>
   fromQuake(llvm::SourceMgr& sourceMgr, std::shared_ptr<MLIRContext> context);
 
+  /// Import a QIR Base Profile program from LLVM assembly or bitcode.
+  ///
+  /// Accepts QIR 1.0, 2.0, and 2.1 with one straight-line entry point, static
+  /// qubit and Result references, and constant gate parameters. Controlled
+  /// gates can take their controls from a runtime array. Each recorded Result
+  /// array becomes a classical register that carries the array label; a Result
+  /// recorded outside an array becomes a one-bit register. Qubit IDs index one
+  /// register of `required_num_qubits` program qubits.
+  [[nodiscard]] static llvm::Expected<QCProgram>
+  fromQIRString(std::string_view source);
+
+  /// Import QIR from the main buffer of @p sourceMgr.
+  [[nodiscard]] static FailureOr<QCProgram>
+  fromQIR(llvm::SourceMgr& sourceMgr, std::shared_ptr<MLIRContext> context);
+
   /// Translate supported OpenQASM source to QC.
   ///
   /// Accepts versionless input and versions 2.0, 3.0, and 3.1.
@@ -611,18 +626,22 @@ enum class InputFormat : uint8_t {
   Jeff,
   /// Specialized CUDA-Q Quake in generic MLIR syntax.
   Quake,
+  /// A QIR Base Profile program as LLVM assembly or bitcode.
+  QIR,
 };
 
 /// Select the input format from a file extension.
 ///
-/// Supported extensions are `.mlir`, `.qasm`, `.jeff`, and `.qke`.
+/// Supported extensions are `.mlir`, `.qasm`, `.jeff`, `.qke`, `.ll`, and
+/// `.bc`.
 /// Return no format for other extensions.
 [[nodiscard]] std::optional<InputFormat> inputFormatForPath(StringRef path);
 
 /// Parse the main buffer of @p sourceMgr as a compiler input in @p context.
 ///
 /// MLIR input becomes a QCO program if it contains QCO or QTensor operations,
-/// and a QC program otherwise. OpenQASM and Quake become QC programs. Report
+/// and a QC program otherwise. OpenQASM, Quake, and QIR become QC programs.
+/// Report
 /// failures as diagnostics in @p context.
 [[nodiscard]] FailureOr<CompilerInput>
 parseCompilerInput(llvm::SourceMgr& sourceMgr,

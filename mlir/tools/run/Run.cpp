@@ -65,7 +65,9 @@ submit(const qdmi::Device& device, const std::string& path,
     return mlir::submitProgram(device, *compiled, parameters,
                                &compiled->environment());
   };
-  if (const auto format = mlir::inputFormatForPath(path)) {
+  // Submit QIR files unchanged instead of importing and recompiling them.
+  if (const auto format = mlir::inputFormatForPath(path);
+      format && *format != mlir::InputFormat::QIR) {
     return submitSource(mlir::loadCompilerInput(path, format));
   }
   const auto extension = llvm::sys::path::extension(path);

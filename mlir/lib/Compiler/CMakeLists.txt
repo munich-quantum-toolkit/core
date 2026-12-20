@@ -106,6 +106,7 @@ add_mlir_library(
   MLIRQCProgramBuilder
   MLIRQCTranslationSupport
   MLIRQCOpenQASMTranslation
+  MLIRQCQIRTranslation
   MLIRQCQuakeTranslation
   MLIRQCToQCO
   MQT::MLIRSupport

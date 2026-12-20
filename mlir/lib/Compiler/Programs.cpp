@@ -22,6 +22,7 @@
 #include "mqt/Dialect/ZX/IR/ZXDialect.h"
 #include "mqt/Support/Passes.h"
 #include "mqt/Target/OpenQASM/TranslateOpenQASMToQC.h"
+#include "mqt/Target/QIR/TranslateQIRToQC.h"
 #include "mqt/Target/Quake/TranslateQuakeToQC.h"
 
 #include "Diagnostics.h"
@@ -341,6 +342,31 @@ QCProgram::fromQuake(llvm::SourceMgr& sourceMgr,
   return fromModule(std::move(context), std::move(converted));
 }
 
+Expected<QCProgram> QCProgram::fromQIRString(const std::string_view source) {
+  auto context = createCompilerContext();
+  CompilerDiagnostics diagnostics(context.get());
+  llvm::SourceMgr sourceMgr;
+  sourceMgr.AddNewSourceBuffer(llvm::MemoryBuffer::getMemBufferCopy(source),
+                               SMLoc());
+  auto program = fromQIR(sourceMgr, context);
+  if (failed(program)) {
+    return diagnostics.takeError();
+  }
+  return std::move(*program);
+}
+
+FailureOr<QCProgram> QCProgram::fromQIR(llvm::SourceMgr& sourceMgr,
+                                        std::shared_ptr<MLIRContext> context) {
+  if (!context) {
+    return failure();
+  }
+  auto converted = qc::translateQIRToQC(sourceMgr, context.get());
+  if (!converted) {
+    return failure();
+  }
+  return fromModule(std::move(context), std::move(converted));
+}
+
 Expected<QCProgram>
 QCProgram::fromOpenQASMString(const std::string_view source) {
   auto context = createCompilerContext();
@@ -516,6 +542,7 @@ std::optional<InputFormat> inputFormatForPath(const StringRef path) {
       .Case(".qasm", InputFormat::OpenQASM)
       .Case(".jeff", InputFormat::Jeff)
       .Case(".qke", InputFormat::Quake)
+      .Cases({".ll", ".bc"}, InputFormat::QIR)
       .Default(std::nullopt);
 }
 
@@ -532,8 +559,10 @@ parseCompilerInput(llvm::SourceMgr& sourceMgr,
   }
   switch (format) {
   case InputFormat::OpenQASM:
-  case InputFormat::Quake: {
+  case InputFormat::Quake:
+  case InputFormat::QIR: {
     const auto parse = format == InputFormat::Quake ? QCProgram::fromQuake
+                       : format == InputFormat::QIR ? QCProgram::fromQIR
                                                     : QCProgram::fromOpenQASM;
     auto program = parse(sourceMgr, std::move(context));
     if (failed(program)) {
@@ -583,7 +612,8 @@ Expected<CompilerInput> loadCompilerInput(const std::filesystem::path& path,
   if (!format) {
     emitError(UnknownLoc::get(context.get()))
         << "input file '" << path.string()
-        << "' has an unsupported extension; use .mlir, .qasm, .jeff, or .qke";
+        << "' has an unsupported extension; use .mlir, .qasm, .jeff, .qke, "
+           ".ll, or .bc";
     return diagnostics.takeError();
   }
   std::string errorMessage;

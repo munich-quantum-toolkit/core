@@ -505,6 +505,7 @@ TEST(CompilerInputTest, RejectsMissingSourceBuffer) {
            InputFormat::OpenQASM,
            InputFormat::Jeff,
            InputFormat::Quake,
+           InputFormat::QIR,
        }) {
     EXPECT_TRUE(failed(parseCompilerInput(source, context, format)));
   }

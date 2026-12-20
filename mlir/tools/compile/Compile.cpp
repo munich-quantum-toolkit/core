@@ -80,6 +80,7 @@ parseInputFormat(const StringRef format, const StringRef filename) {
       .Case("openqasm", InputFormat::OpenQASM)
       .Case("jeff", InputFormat::Jeff)
       .Case("quake", InputFormat::Quake)
+      .Case("qir", InputFormat::QIR)
       .Default(std::nullopt);
 }
 
@@ -244,13 +245,14 @@ int mqtCoreRunCompiler(int argc, char** argv) {
   // Command-line options
   llvm::cl::opt<std::string> inputFilename(
       llvm::cl::Positional,
-      llvm::cl::desc("<input .jeff/.mlir/.qasm/.qke file>"),
+      llvm::cl::desc("<input .jeff/.mlir/.qasm/.qke/.ll/.bc file>"),
       llvm::cl::init("-"));
 
   llvm::cl::opt<std::string> inputFormat(
       "input-format",
       llvm::cl::desc(
-          "Input format: auto, jeff, mlir, openqasm, or quake (default: auto)"),
+          "Input format: auto, jeff, mlir, openqasm, quake, or qir (default: "
+          "auto)"),
       llvm::cl::value_desc("format"), llvm::cl::init("auto"));
 
   llvm::cl::opt<std::string> outputFilename(
