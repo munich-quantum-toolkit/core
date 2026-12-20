@@ -3153,6 +3153,9 @@ TEST_F(QCODDFunctionalityTest,
   const auto histogram = sample(mainFunc(*mod), 8, 3);
   ASSERT_TRUE(succeeded(histogram));
   EXPECT_EQ(*histogram, (std::map<std::string, size_t>{{"111011", 8}}));
+  std::vector<std::string> shots;
+  ASSERT_TRUE(succeeded(sampleShots(mainFunc(*mod), 8, 3, shots)));
+  EXPECT_EQ(shots, std::vector<std::string>(8, "111011"));
 }
 
 TEST_F(QCODDFunctionalityTest, SampleRejectsUndefinedAndMixedResults) {

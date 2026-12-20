@@ -3038,33 +3038,6 @@ visitOutputBits(ValueRange outputs, const ClassicalEnv& classical,
   return success();
 }
 
-static FailureOr<std::string> encodeOutcome(ArrayRef<Value> outputs,
-                                            const ClassicalEnv& classical,
-                                            std::string basis,
-                                            size_t outputWidth) {
-  if (outputs.empty()) {
-    return basis;
-  }
-  std::string outcome;
-  outcome.reserve(outputWidth);
-  if (failed(visitOutputBits(
-          outputs, classical,
-          [&](const auto& bit, Value value) -> LogicalResult {
-            if (bit.constant) {
-              outcome.push_back(*bit.constant ? '1' : '0');
-            } else if (*bit.wire < basis.size()) {
-              outcome.push_back(basis[basis.size() - 1 - *bit.wire]);
-            } else {
-              return emitError(value.getLoc())
-                     << "output qubit is outside the state";
-            }
-            return success();
-          }))) {
-    return failure();
-  }
-  return outcome;
-}
-
 namespace {
 enum class ReadoutMode : uint8_t { Terminal, Branch, SingleShot };
 
@@ -3108,46 +3081,59 @@ static LogicalResult sampleReadout(func::FuncOp func, const dd::VectorDD& state,
                                    const ClassicalEnv& classical, size_t shots,
                                    std::mt19937_64& rng, SampleOutput output,
                                    ReadoutMode mode) {
-  if (output.shots != nullptr || mode == ReadoutMode::SingleShot) {
-    if (mode != ReadoutMode::Terminal && !plan.outputs.empty()) {
-      auto outcome =
-          encodeOutcome(plan.outputs, classical, {}, plan.outputWidth);
-      if (failed(outcome)) {
-        return failure();
+  const bool individual =
+      output.shots != nullptr || mode == ReadoutMode::SingleShot;
+  const bool draw = mode == ReadoutMode::Terminal || plan.outputs.empty();
+  const auto width = state.minWidth();
+  SmallVector<dd::SamplingOutput> outputs;
+  if (!plan.outputs.empty()) {
+    outputs.reserve(plan.outputWidth);
+    const auto collect = [&](const DDReadoutBit& bit,
+                             Value value) -> LogicalResult {
+      if (bit.constant) {
+        outputs.emplace_back(*bit.constant);
+      } else if (individual && (!draw || *bit.wire >= width)) {
+        return emitError(value.getLoc()) << "output qubit is outside the state";
+      } else {
+        outputs.emplace_back(*bit.wire);
       }
-      output.record(std::move(*outcome), shots);
       return success();
+    };
+    if (failed(visitOutputBits(plan.outputs, classical, collect))) {
+      return failure();
     }
-    for (size_t i = 0; i < shots; ++i) {
+  }
+  if (individual) {
+    // Adaptive execution already fixed every returned bit for this branch.
+    const size_t copies = draw ? 1 : shots;
+    for (size_t i = 0; i < shots; i += copies) {
       std::string basis;
-      if (auto error = dd::Package::sampleBasis(state, basis, rng)) {
-        return func.emitError(llvm::toString(std::move(error)));
+      if (draw) {
+        if (auto error = dd::Package::sampleBasis(state, basis, rng)) {
+          return func.emitError(llvm::toString(std::move(error)));
+        }
       }
-      auto outcome = encodeOutcome(plan.outputs, classical, std::move(basis),
-                                   plan.outputWidth);
-      if (failed(outcome)) {
-        return failure();
+      if (plan.outputs.empty()) {
+        output.record(std::move(basis));
+        continue;
       }
-      output.record(std::move(*outcome));
+      std::string outcome;
+      outcome.reserve(outputs.size());
+      for (const auto& bit : outputs) {
+        if (const auto* wire = std::get_if<dd::Qubit>(&bit)) {
+          outcome.push_back(basis[width - 1 - *wire]);
+        } else {
+          outcome.push_back(std::get<bool>(bit) ? '1' : '0');
+        }
+      }
+      output.record(std::move(outcome), copies);
     }
     return success();
   }
-  SmallVector<dd::SamplingOutput> outputs;
   if (plan.outputs.empty()) {
-    const size_t width = state.isTerminal() ? 0 : size_t{state.p->v} + 1;
     for (size_t i = width; i > 0; --i) {
       outputs.emplace_back(static_cast<dd::Qubit>(i - 1));
     }
-  } else if (failed(visitOutputBits(plan.outputs, classical,
-                                    [&](const auto& bit, Value) {
-                                      if (bit.constant) {
-                                        outputs.emplace_back(*bit.constant);
-                                      } else {
-                                        outputs.emplace_back(*bit.wire);
-                                      }
-                                      return success();
-                                    }))) {
-    return failure();
   }
   auto counts = dd::Package::sampleCounts(state, outputs, shots, rng);
   if (!counts) {
