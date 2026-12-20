@@ -3115,7 +3115,6 @@ INSTANTIATE_TEST_SUITE_P(
                     QCOTestCase{"PowHalfiSWAP", MQT_NAMED_BUILDER(powHalfIswap),
                                 MQT_NAMED_BUILDER(powHalfIswapRef)}));
 
-// QCO/Operations/StandardGates/POp.cpp
 INSTANTIATE_TEST_SUITE_P(
     QCOPOpTest, QCOTest,
     testing::Values(
@@ -3173,7 +3172,6 @@ INSTANTIATE_TEST_SUITE_P(
         QCOTestCase{"PowRScaled", MQT_NAMED_BUILDER(powRScaled),
                     MQT_NAMED_BUILDER(powRScaledRef)}));
 
-// QCO/Operations/StandardGates/RxOp.cpp
 INSTANTIATE_TEST_SUITE_P(
     QCORXOpTest, QCOTest,
     testing::Values(QCOTestCase{"NestedControlledRX",
@@ -3193,7 +3191,6 @@ INSTANTIATE_TEST_SUITE_P(
                     QCOTestCase{"PowRxScaled", MQT_NAMED_BUILDER(powRxScaled),
                                 MQT_NAMED_BUILDER(rxScaled)}));
 
-// QCO/Operations/StandardGates/RxxOp.cpp
 INSTANTIATE_TEST_SUITE_P(
     QCORXXOpTest, QCOTest,
     testing::Values(QCOTestCase{"NestedControlledRXX",
@@ -3220,7 +3217,6 @@ INSTANTIATE_TEST_SUITE_P(
                         MQT_NAMED_BUILDER(twoRxxOppositePhaseSwappedTargets),
                         MQT_NAMED_BUILDER(alloc2QubitRegister)}));
 
-// QCO/Operations/StandardGates/RyOp.cpp
 INSTANTIATE_TEST_SUITE_P(
     QCORYOpTest, QCOTest,
     testing::Values(QCOTestCase{"NestedControlledRY",
@@ -3238,7 +3234,6 @@ INSTANTIATE_TEST_SUITE_P(
                                 MQT_NAMED_BUILDER(twoRyOppositePhase),
                                 MQT_NAMED_BUILDER(alloc1QubitRegister)}));
 
-// QCO/Operations/StandardGates/RyyOp.cpp
 INSTANTIATE_TEST_SUITE_P(
     QCORYYOpTest, QCOTest,
     testing::Values(QCOTestCase{"NestedControlledRYY",
@@ -3265,7 +3260,6 @@ INSTANTIATE_TEST_SUITE_P(
                                 MQT_NAMED_BUILDER(twoRyyOppositePhase),
                                 MQT_NAMED_BUILDER(alloc2QubitRegister)}));
 
-// QCO/Operations/StandardGates/RzOp.cpp
 INSTANTIATE_TEST_SUITE_P(
     QCORZOpTest, QCOTest,
     testing::Values(QCOTestCase{"NestedControlledRZ",
@@ -3283,7 +3277,6 @@ INSTANTIATE_TEST_SUITE_P(
                                 MQT_NAMED_BUILDER(twoRzOppositePhase),
                                 MQT_NAMED_BUILDER(alloc1QubitRegister)}));
 
-// QCO/Operations/StandardGates/RzxOp.cpp
 INSTANTIATE_TEST_SUITE_P(
     QCORZXOpTest, QCOTest,
     testing::Values(QCOTestCase{"NestedControlledRZX",
@@ -3301,7 +3294,6 @@ INSTANTIATE_TEST_SUITE_P(
                                 MQT_NAMED_BUILDER(twoRzxOppositePhase),
                                 MQT_NAMED_BUILDER(alloc2QubitRegister)}));
 
-// QCO/Operations/StandardGates/RzzOp.cpp
 INSTANTIATE_TEST_SUITE_P(
     QCORZZOpTest, QCOTest,
     testing::Values(QCOTestCase{"NestedControlledRZZ",
@@ -3550,7 +3542,6 @@ INSTANTIATE_TEST_SUITE_P(
         QCOTestCase{"PowThirdXGeneral", MQT_NAMED_BUILDER(powThirdX),
                     MQT_NAMED_BUILDER(powThirdXRef)}));
 
-// QCO/Operations/StandardGates/XxMinusYyOp.cpp
 INSTANTIATE_TEST_SUITE_P(
     QCOXXMinusYYOpTest, QCOTest,
     testing::Values(
@@ -3574,7 +3565,6 @@ INSTANTIATE_TEST_SUITE_P(
         QCOTestCase{"PowXxMinusYYScaled", MQT_NAMED_BUILDER(powXxMinusYYScaled),
                     MQT_NAMED_BUILDER(powXxMinusYYScaledRef)}));
 
-// QCO/Operations/StandardGates/XxPlusYyOp.cpp
 INSTANTIATE_TEST_SUITE_P(
     QCOXXPlusYYOpTest, QCOTest,
     testing::Values(

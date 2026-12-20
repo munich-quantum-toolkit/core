@@ -476,9 +476,6 @@ def RXOp
   let assemblyFormat = "`(` $theta `)` $qubit_in attr-dict `:` type($qubit_in)";
 
   let extraClassDeclaration = [{
-    /// Populate explicit quantum simplification patterns.
-    static void getOptimizationPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
-
         [[nodiscard]] static Matrix2x2 unitaryMatrix(double theta);
     }];
 
@@ -503,9 +500,6 @@ def RYOp
   let assemblyFormat = "`(` $theta `)` $qubit_in attr-dict `:` type($qubit_in)";
 
   let extraClassDeclaration = [{
-    /// Populate explicit quantum simplification patterns.
-    static void getOptimizationPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
-
         [[nodiscard]] static Matrix2x2 unitaryMatrix(double theta);
     }];
 
@@ -530,9 +524,6 @@ def RZOp
   let assemblyFormat = "`(` $theta `)` $qubit_in attr-dict `:` type($qubit_in)";
 
   let extraClassDeclaration = [{
-    /// Populate explicit quantum simplification patterns.
-    static void getOptimizationPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
-
         [[nodiscard]] static Matrix2x2 unitaryMatrix(double theta);
     }];
 
@@ -557,9 +548,6 @@ def POp
   let assemblyFormat = "`(` $theta `)` $qubit_in attr-dict `:` type($qubit_in)";
 
   let extraClassDeclaration = [{
-    /// Populate explicit quantum simplification patterns.
-    static void getOptimizationPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
-
         [[nodiscard]] static Matrix2x2 unitaryMatrix(double theta);
     }];
 

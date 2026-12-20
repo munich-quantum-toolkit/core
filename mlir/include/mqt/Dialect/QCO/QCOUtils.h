@@ -120,16 +120,9 @@ getLiteralRotationAngle(Operation* op) {
          op->getNumOperands() > 1;
 }
 
-/// Eliminate a rotation within the explicit optimization tolerance.
-template <typename Op>
-LogicalResult removeZeroRotation(Op op, PatternRewriter& rewriter) {
-  const auto theta = mqt::valueToDouble(op.getTheta());
-  if (!theta || !(std::abs(*theta) <= mqt::PARAMETER_COMPARISON_TOLERANCE)) {
-    return failure();
-  }
-  rewriter.replaceOp(op, op.getInputQubits());
-  return success();
-}
+/// Remove zero rotations and merge consecutive literal P, RX, RY and RZ gates.
+void populateSingleQubitRotationPatterns(RewritePatternSet& patterns,
+                                         bool rzOnly = false);
 
 /// Fold QCO if operations with literal conditions, without changing signatures.
 void populateFoldStaticIfPatterns(RewritePatternSet& patterns);
