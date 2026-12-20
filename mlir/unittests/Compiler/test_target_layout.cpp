@@ -28,7 +28,7 @@
 #include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
 #include "mqt/Dialect/QCO/Utils/LinearityUtils.h"
 #include "mqt/Dialect/QCO/Utils/Verification.h"
-#include "mqt/Dialect/QCO/Utils/VerificationVerdict.h"
+#include "mqt/Dialect/QCO/Utils/VerificationTypes.h"
 #include "mqt/Dialect/QIR/Utils/QIRProfile.h"
 #include "mqt/Dialect/QIR/Utils/QIRUtils.h"
 #include "mqt/Dialect/QTensor/IR/QTensorOps.h"

@@ -13,7 +13,7 @@
 #include "dd/DDDefinitions.hpp"
 #include "dd/Package_fwd.hpp"
 #include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
-#include "mqt/Dialect/QCO/Utils/Verification.h"
+#include "mqt/Dialect/QCO/Utils/VerificationTypes.h"
 
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/IR/Operation.h"

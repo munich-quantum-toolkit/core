@@ -10,7 +10,7 @@
 
 #include "mqt/Dialect/ZX/Verification/Verification.h"
 
-#include "mqt/Dialect/QCO/Utils/VerificationVerdict.h"
+#include "mqt/Dialect/QCO/Utils/VerificationTypes.h"
 #include "mqt/Dialect/ZX/IR/Phase.h"
 #include "mqt/Dialect/ZX/IR/ZXOps.h"
 #include "mqt/Dialect/ZX/Transforms/Simplify.h"

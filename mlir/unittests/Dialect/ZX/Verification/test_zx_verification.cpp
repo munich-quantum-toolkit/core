@@ -13,7 +13,7 @@
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/Utils/Verification.h"
-#include "mqt/Dialect/QCO/Utils/VerificationVerdict.h"
+#include "mqt/Dialect/QCO/Utils/VerificationTypes.h"
 #include "mqt/Dialect/ZX/IR/ZXDialect.h"
 #include "mqt/Dialect/ZX/IR/ZXOps.h"
 #include "mqt/Dialect/ZX/Transforms/Simplify.h"
@@ -247,7 +247,10 @@ TEST(ZXVerification, RefutesNonScalarMiters) {
     }
     func.func @cz(%a: !qco.qubit, %b: !qco.qubit) -> (!qco.qubit, !qco.qubit) {
       %c, %t = qco.ctrl(%a) targets(%arg = %b) {
-        %z = qco.z %arg : !qco.qubit
+        %z = qco.inv (%in = %arg) {
+          %p = qco.z %in : !qco.qubit
+          qco.yield %p : !qco.qubit
+        } : {!qco.qubit} -> {!qco.qubit}
         qco.yield %z : !qco.qubit
       } : ({!qco.qubit}, {!qco.qubit})
       return %c, %t : !qco.qubit, !qco.qubit
@@ -274,6 +277,12 @@ TEST(ZXVerification, RefutesNonScalarMiters) {
     expectZX(get("id"), get(name), NotEquivalent);
   }
   expectZX(get("cz"), get("cz"), Equivalent);
+  ScopedDiagnosticHandler silence(&context, [](Diagnostic&) {});
+  auto result = qco::verify(
+      get("id"), get("cz"),
+      {.limits = {.maxCallDepth = 1}, .method = qco::VerificationMethod::ZX});
+  ASSERT_TRUE(succeeded(result));
+  EXPECT_EQ(result->verdict, Inconclusive);
 }
 
 TEST(ZXVerification, ClosesTheTraceOfASymbolicParityRotation) {

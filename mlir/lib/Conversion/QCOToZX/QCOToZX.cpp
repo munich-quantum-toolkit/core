@@ -258,9 +258,9 @@ struct Circuit {
   int64_t sqrt2Power = 0;
 
   Circuit(func::FuncOp function, zx::detail::CircuitWires& positions,
-          zx::detail::Lowering& limits)
+          zx::detail::Lowering& options)
       : builder(function.getLoc(), function.getContext()), layout(positions),
-        budget(limits), calls{function}, remaining(limits.maxSteps),
+        budget(options), calls{function}, remaining(options.limits.maxSteps),
         extracted(layout.outputs.size()), wires(layout.outputs.size()) {}
 
   [[nodiscard]] unsigned position(Value value) const {
@@ -326,10 +326,9 @@ struct Circuit {
     if (controls.size() < 2) {
       return body(controls.empty() ? nullptr : controls.front());
     }
-    if (remaining < controls.size() - 1 || budget.stop.stop_requested()) {
-      return interrupt(&owner);
+    if (failed(consume(&owner, controls.size() - 1))) {
+      return failure();
     }
-    remaining -= controls.size() - 1;
     SmallVector<Wire> scratch(controls.size() - 1);
     auto* a = controls.front();
     for (auto [i, t] : llvm::enumerate(scratch)) {
@@ -696,7 +695,7 @@ struct Circuit {
     if (!isa<qco::CtrlOp, qco::InvOp, qco::PowOp>(op)) {
       return apply ? standard(gate, control, inverse) : success();
     }
-    if (depth >= budget.maxCallDepth) {
+    if (depth >= budget.limits.maxCallDepth) {
       return interrupt(&op);
     }
     // A validated single controlled Pauli has no classical side effects.
@@ -711,10 +710,9 @@ struct Circuit {
         const auto count =
             ctrl.getNumControls() + static_cast<size_t>(control != nullptr);
         if (inactive || (count != 0 && count <= 2)) {
-          if (remaining == 0 || budget.stop.stop_requested()) {
-            return interrupt(&op);
+          if (failed(consume(&op))) {
+            return failure();
           }
-          --remaining;
           if (inactive) {
             return success();
           }
@@ -739,10 +737,9 @@ struct Circuit {
     }
     SmallVector<qco::UnitaryOpInterface> body;
     for (auto& nested : region.without_terminator()) {
-      if (remaining == 0 || budget.stop.stop_requested()) {
-        return interrupt(&nested);
+      if (failed(consume(&nested))) {
+        return failure();
       }
-      --remaining;
       if (auto inner = dyn_cast<qco::UnitaryOpInterface>(nested)) {
         body.push_back(inner);
         for (auto output : inner.getOutputQubits()) {
@@ -796,12 +793,8 @@ struct Circuit {
       };
       for (uint64_t i = 0; i < repetitions; ++i) {
         // Count each extra body visit, including an empty repetition.
-        if (i != 0) {
-          const auto steps = region.getOperations().size();
-          if (remaining < steps || budget.stop.stop_requested()) {
-            return interrupt(&op);
-          }
-          remaining -= steps;
+        if (i != 0 && failed(consume(&op, region.getOperations().size()))) {
+          return failure();
         }
         if (inverse ? llvm::any_of(llvm::reverse(body), emit)
                     : llvm::any_of(body, emit)) {
@@ -810,6 +803,14 @@ struct Circuit {
       }
       return success();
     });
+  }
+
+  LogicalResult consume(Operation* op, size_t count = 1) {
+    if (remaining < count || budget.limits.stop.stop_requested()) {
+      return interrupt(op);
+    }
+    remaining -= count;
+    return success();
   }
 
   LogicalResult interrupt(Operation* op) {
@@ -844,7 +845,7 @@ struct Circuit {
       return op.emitError(
           "expected a nonrecursive call with qubits, registers and f64 angles");
     }
-    if (calls.size() >= budget.maxCallDepth) {
+    if (calls.size() >= budget.limits.maxCallDepth) {
       return interrupt(op);
     }
     bind(op.getArgOperands(), callee.getArguments());
@@ -916,10 +917,9 @@ struct Circuit {
   LogicalResult block(Block& body) {
     // Count the terminator as the block entry, including empty iterations.
     for (auto& op : body) {
-      if (remaining == 0 || budget.stop.stop_requested()) {
-        return interrupt(&op);
+      if (failed(consume(&op))) {
+        return failure();
       }
-      --remaining;
       if (&op != &body.back() && failed(lower(op))) {
         return failure();
       }
@@ -1017,11 +1017,6 @@ static StringAttr parameterID(func::FuncOp function, unsigned index) {
 }
 
 OwningOpRef<DiagramOp> mlir::zx::convertToZX(func::FuncOp function) {
-  return zx::detail::Lowering{}.lower(function);
-}
-
-OwningOpRef<DiagramOp>
-mlir::zx::detail::Lowering::lower(func::FuncOp function) {
   auto* context = function.getContext();
   context->getOrLoadDialect<mqt::MQTDialect>();
   DenseMap<Value, Value> origins;
@@ -1056,7 +1051,7 @@ mlir::zx::detail::Lowering::lower(func::FuncOp function) {
     function.emitError("expected only the input qubits as results");
     return {};
   }
-  return lower(function, layout);
+  return zx::detail::Lowering{}.lower(function, layout);
 }
 
 OwningOpRef<DiagramOp>

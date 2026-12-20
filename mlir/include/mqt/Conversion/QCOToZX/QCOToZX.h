@@ -10,6 +10,7 @@
 
 #pragma once
 
+#include "mqt/Dialect/QCO/Utils/VerificationTypes.h"
 #include "mqt/Dialect/ZX/IR/ZXOps.h"
 
 #include "mlir/Dialect/Func/IR/FuncOps.h"
@@ -25,7 +26,6 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <stop_token>
 
 namespace mlir::zx {
 
@@ -74,14 +74,10 @@ using ReadoutVisitor = function_ref<LogicalResult(Operation&, int64_t)>;
 
 /// Input domain and expansion budget for a comparison.
 struct Lowering {
-  size_t maxSteps = 1'000'000;
-  size_t maxCallDepth = 64;
-  std::stop_token stop{};
+  qco::VerificationLimits limits{};
   llvm::SmallBitVector zeroInputs{};
   bool interrupted = false;
 
-  /// Validate a scalar function and lower its circuit.
-  [[nodiscard]] OwningOpRef<DiagramOp> lower(func::FuncOp function);
   /// Lower an already verified function with resolved logical boundaries.
   /// Transpose for readout only when all program inputs are free.
   [[nodiscard]] OwningOpRef<DiagramOp> lower(func::FuncOp function,
