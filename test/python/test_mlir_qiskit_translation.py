@@ -2656,6 +2656,22 @@ def test_for_loop_range_edges_round_trip(values: range, expected: list[int]) -> 
     assert loop.blocks[0].data[0].operation.params[0].uuid == loop.params[1].uuid
 
 
+@pytest.mark.parametrize(("lower", "upper", "count"), [(-2, 1, 0), (1, -2, 253)])
+def test_unsigned_for_loop_trip_count(lower: int, upper: int, count: int) -> None:
+    """Compare i8 bounds as unsigned integers when exporting a counted loop."""
+    program = _single_qubit_program([
+        f"%lower = arith.constant {lower} : i8",
+        f"%upper = arith.constant {upper} : i8",
+        "%step = arith.constant 1 : i8",
+        "scf.for unsigned %i = %lower to %upper step %step : i8 {",
+        "  qc.x %q : !qc.qubit",
+        "}",
+    ])
+
+    loop = program.to_qiskit().data[0].operation
+    assert len(loop.params[0]) == count
+
+
 def test_for_loop_affine_projection_checks_the_fused_result() -> None:
     """Accept a fitting affine value whose intermediate product overflows."""
     program = _single_qubit_program([
