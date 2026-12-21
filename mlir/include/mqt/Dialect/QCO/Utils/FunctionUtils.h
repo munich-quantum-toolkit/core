@@ -29,10 +29,7 @@ namespace mlir::qco {
 struct RegisterLengths {
   DenseMap<Value, Value> lengths;
   DenseMap<Value, Value> origins;
-  [[nodiscard]] Value source(Value v) const {
-    auto root = origins.lookup(v);
-    return root ? root : v;
-  }
+  [[nodiscard]] Value source(Value v) const { return origins.lookup_or(v, v); }
   [[nodiscard]] Value
   length(OpBuilder& builder, Value reg, Location loc,
          function_ref<Value(BlockArgument)> borrowed = nullptr);

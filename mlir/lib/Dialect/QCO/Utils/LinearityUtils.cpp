@@ -145,8 +145,7 @@ analyzeWires(Operation* root, DenseMap<Value, Value>& origins,
   };
   DenseMap<Value, ExtractedSlots> extractedSlots;
   const auto origin = [&](Value value) {
-    auto known = origins.lookup(value);
-    return known ? known : value;
+    return origins.lookup_or(value, value);
   };
   const auto record = [&](Value input, Value output, bool continues = true) {
     origins[output] = origin(input);

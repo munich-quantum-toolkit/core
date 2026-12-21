@@ -63,10 +63,7 @@ struct CircuitWires {
   SmallVector<unsigned> outputs{};
   bool hasWorkspace() const { return inputs.size() != outputs.size(); }
 
-  Value origin(Value value) const {
-    auto root = origins.lookup(value);
-    return root ? root : value;
-  }
+  Value origin(Value value) const { return origins.lookup_or(value, value); }
 };
 
 /// Visit a terminal measurement or register operation with its wire or index.
