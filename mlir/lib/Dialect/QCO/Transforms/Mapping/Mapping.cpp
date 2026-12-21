@@ -2230,7 +2230,7 @@ private:
       state.allowShortcuts = share && sampled && env.nativeCosts &&
                              !env.plan.hasControlFlow() &&
                              env.target.maxDegree() > 2 && nlookahead != 0 &&
-                             nlookahead < env.numProgramQubits / 2;
+                             nlookahead < env.numProgramQubits / 2U;
       SmallVector<QubitIndex> previousEnd;
       for (size_t i = 0;; ++i) {
         const auto start = state.layout;
