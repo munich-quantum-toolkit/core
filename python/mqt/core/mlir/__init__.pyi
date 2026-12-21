@@ -1394,7 +1394,7 @@ class JeffProgram(Program):
         """Serialize this program to its ``jeff`` byte representation."""
 
     def write(self, path: str | bytes | os.PathLike[str | bytes]) -> None:
-        """Write this program to a ``jeff`` file."""
+        """Write this program to a ``jeff`` file or to stdout for ``-``."""
 
     def to_qco(self, *, copy: bool = False) -> QCOProgram:
         """Convert this program to QCO.

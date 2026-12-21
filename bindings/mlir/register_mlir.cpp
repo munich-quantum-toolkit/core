@@ -2593,7 +2593,8 @@ segment data is copied or flattened.)pb")
                 program.context().get(), "Compiler action failed",
                 [&] { return program.write(path); });
           },
-          "path"_a, "Write this program to a ``jeff`` file.")
+          "path"_a,
+          "Write this program to a ``jeff`` file or to stdout for ``-``.")
       .def("to_qco", bindConversion(&mlir::JeffProgram::intoQCO), nb::kw_only(),
            "copy"_a = false,
            R"pb(Convert this program to QCO.

@@ -317,6 +317,32 @@ set(jeff "${OUTPUT_DIR}/input.jeff")
 set(jeff_profile "${OUTPUT_DIR}/jeff-profile.json")
 file(REMOVE "${jeff_profile}")
 run_compiler(0 "${QASM_INPUT}" --emit=jeff -o "${jeff}")
+# Capture binary stdout directly. CMake strings do not preserve embedded NULs.
+file(WRITE "${OUTPUT_DIR}/-" "keep")
+execute_process(
+  COMMAND "${MQT_CORE_CLI}" compile "${QASM_INPUT}" --emit=jeff
+  WORKING_DIRECTORY "${OUTPUT_DIR}"
+  OUTPUT_FILE "${OUTPUT_DIR}/stdout.jeff"
+  COMMAND_ERROR_IS_FATAL ANY)
+file(SHA256 "${jeff}" jeff_file)
+file(SHA256 "${OUTPUT_DIR}/stdout.jeff" jeff_stdout)
+file(READ "${OUTPUT_DIR}/-" marker)
+if(NOT jeff_file STREQUAL jeff_stdout OR NOT marker STREQUAL "keep")
+  message(FATAL_ERROR "Expected binary jeff on stdout and the file named '-' unchanged")
+endif()
+if(EXISTS "/dev/full")
+  foreach(format IN ITEMS jeff openqasm3)
+    execute_process(
+      COMMAND "${MQT_CORE_CLI}" compile "${QASM_INPUT}" "--emit=${format}" -o -
+      WORKING_DIRECTORY "${OUTPUT_DIR}"
+      OUTPUT_FILE "/dev/full"
+      ERROR_VARIABLE error
+      RESULT_VARIABLE result)
+    if(NOT result STREQUAL "1" OR NOT error OR error MATCHES "LLVM ERROR")
+      message(FATAL_ERROR "Expected a recoverable ${format} output error: ${error}")
+    endif()
+  endforeach()
+endif()
 reject_compiler("without disabling multi-threading" "${jeff}" --emit=qco
                 --mlir-print-ir-module-scope --mlir-disable-threading=false)
 run_compiler(

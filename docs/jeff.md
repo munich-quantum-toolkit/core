@@ -159,6 +159,10 @@ mqt-core compile exchange.jeff --emit=openqasm3 -o output.qasm
 mqt-core compile exchange.jeff --emit=qir-adaptive -o output.bc
 ```
 
+Omit `-o` or pass `-o -` to send binary jeff to standard output. In Python and
+C++, pass `"-"` to `JeffProgram.write` for the same behavior. Use `"./-"` to
+write a file named `-`.
+
 ## Supported conversion boundary
 
 Exchange requires both compilers to support the program's operations and format

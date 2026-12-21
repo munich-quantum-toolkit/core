@@ -156,7 +156,6 @@ add_mlir_library(
   MLIRTargetLLVMIRExport
   MLIRQCOTransforms
   MLIRQCOpenQASMTranslation
-  MLIRJeffTranslation
   MLIRJeffToQCO
   MQTCompilerPrograms
   MQTCompilerTarget
