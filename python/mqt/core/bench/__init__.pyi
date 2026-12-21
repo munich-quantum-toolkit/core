@@ -28,6 +28,7 @@ from mqt.core.bench import routing as routing
 from mqt.core.bench import shor as shor
 from mqt.core.bench import simon as simon
 from mqt.core.bench import teleportation as teleportation
+from mqt.core.bench import vqe_ansatz as vqe_ansatz
 from mqt.core.bench import w_state as w_state
 
 class Output:
@@ -82,6 +83,7 @@ def from_instance_specification_json(
     | shor.Shor
     | simon.Simon
     | teleportation.Teleportation
+    | vqe_ansatz.VQEAnsatz
     | w_state.WState
 ):
     """Parse a strict benchmark instance specification."""
@@ -108,6 +110,7 @@ def from_manifest_json(
     | shor.Shor
     | simon.Simon
     | teleportation.Teleportation
+    | vqe_ansatz.VQEAnsatz
     | w_state.WState
 ):
     """Parse a strict benchmark manifest."""

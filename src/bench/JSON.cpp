@@ -31,6 +31,7 @@
 #include "bench/Shor.hpp"
 #include "bench/Simon.hpp"
 #include "bench/Teleportation.hpp"
+#include "bench/VQEAnsatz.hpp"
 #include "bench/WState.hpp"
 
 #include "llvm/ADT/StringExtras.h"
@@ -605,6 +606,10 @@ template <class Benchmark>
   return analyticReferenceJSON(benchmark.output(), "teleportation", "0");
 }
 
+[[nodiscard]] Json referenceJSON(const VQEAnsatz& /*unused*/) {
+  return llvm::json::Object{{"kind", "none"}};
+}
+
 [[nodiscard]] Json referenceJSON(const WState& benchmark) {
   return analyticReferenceJSON(benchmark.output(), "w_state");
 }
@@ -885,6 +890,14 @@ void extendSchema<Shor>(llvm::json::Object& properties,
                         llvm::json::Object& /*parameters*/) {
   (*properties.getObject("number"))["not"] =
       llvm::json::Object{{"multipleOf", 2}};
+}
+
+template <>
+void extendSchema<VQEAnsatz>(llvm::json::Object& /*properties*/,
+                             llvm::json::Object& parameters) {
+  parameters["description"] =
+      "The angle count qubits * (depth + 1) * rotations per qubit must fit a "
+      "signed 64-bit integer.";
 }
 
 template <> Json instanceSpecificationSchema<GroverWeakMeasurement>() {
@@ -1168,12 +1181,17 @@ llvm::Expected<std::string> evaluateJSON(const std::string_view manifest,
   const auto id = *document->root.getAsObject()->getString("case_id");
   return std::visit(
       [&](const auto& benchmark) -> llvm::Expected<std::string> {
-        auto evaluation = benchmark.evaluate(*parsedCounts);
-        if (!evaluation) {
-          return fail(countsSource, "$/counts",
-                      llvm::toString(evaluation.takeError()));
+        if constexpr (requires { benchmark.evaluate(*parsedCounts); }) {
+          auto evaluation = benchmark.evaluate(*parsedCounts);
+          if (!evaluation) {
+            return fail(countsSource, "$/counts",
+                        llvm::toString(evaluation.takeError()));
+          }
+          return evaluationToJSON(id, *evaluation);
+        } else {
+          return fail(manifestSource, "$/reference",
+                      "benchmark does not define a built-in evaluation");
         }
-        return evaluationToJSON(id, *evaluation);
       },
       *parsed);
 }

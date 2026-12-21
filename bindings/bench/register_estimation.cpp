@@ -12,6 +12,7 @@
 #include "bench/QAE.hpp"
 #include "bench/QAOA.hpp"
 #include "bench/QPE.hpp"
+#include "bench/VQEAnsatz.hpp"
 
 #include "register_benchmark.hpp"
 
@@ -255,24 +256,59 @@ Each layer applies :math:`e^{-i\gamma_\ell C}` followed by
 
 For :math:`d` layers, the generated program takes two arrays of :math:`d`
 angles: ``gammas`` and ``betas``. Bind angles in radians with
-:meth:`mqt.core.mlir.QCProgram.bind_parameters` before sampling or export.
-Copy the program first to reuse it for other angles.
+:meth:`mqt.core.mlir.QCProgram.bind_parameters` before sampling. Pass
+``copy=True`` to reuse the template for other angles.
 
 The benchmark does not run an optimizer. Evaluation measures cut quality,
 not agreement with an ideal output distribution.)pb");
-  qaoa.def("__init__", benchmarkInit(&bench::QAOA::create), "options"_a)
-      .def_prop_ro("options", &bench::QAOA::options,
-                   nb::rv_policy::reference_internal,
-                   "The resolved benchmark parameters.")
-      .def_prop_ro("output", &bench::QAOA::output,
-                   nb::rv_policy::reference_internal,
-                   "The logical output register.")
-      .def("cut_size", benchmarkOutcome(&bench::QAOA::cutSize), "outcome"_a,
+  registerBenchmarkAPI(qaoa);
+  qaoa.def("cut_size", benchmarkOutcome(&bench::QAOA::cutSize), "outcome"_a,
            "Count cycle edges whose measured endpoint bits differ.")
       .def("evaluate", benchmarkMethod<bench::QAOA>(&bench::QAOA::evaluate),
            "counts"_a,
            "Compute the mean cut and its ratio to the maximum cut size.");
   return qaoa;
+}
+
+nb::class_<bench::VQEAnsatz> registerVQEAnsatz(nb::module_& parent) {
+  const auto m = parent.def_submodule(
+      "vqe_ansatz", "VQE ansatz benchmark instances and options.");
+  registerEnum(m, "Rotation", "Single-qubit rotations in circuit order.",
+               bench::VQE_ROTATIONS);
+  registerEnum(m, "Entanglement", "CNOT pattern between rotation layers.",
+               bench::VQE_ENTANGLEMENTS);
+  registerOptions<bench::VQEAnsatzOptions>(
+      m, "Parameters for a VQE ansatz benchmark.",
+      {
+          "The number of qubits.",
+          "The number of rotation-entanglement layers.",
+          "The rotation sequence on each qubit.",
+          "The CNOT pattern between rotation layers.",
+      });
+
+  auto ansatz = nb::class_<bench::VQEAnsatz>(
+      m, "VQEAnsatz", R"pb(A validated VQE ansatz benchmark.
+
+The circuit starts in :math:`|0\rangle^{\otimes n}`.
+For depth :math:`d`, the circuit alternates :math:`d+1` rotation layers
+with :math:`d` CNOT layers and measures in the computational basis.
+The default applies :math:`R_y` rotations and a linear CNOT chain.
+
+The input ``thetas`` contains one angle per rotation. Order angles by
+layer, then by rotation in the sequence, then by qubit. For example,
+``Rotation.RY_RZ`` takes :math:`2n(d+1)` angles, with all :math:`n` Y
+angles followed by all :math:`n` Z angles in each layer.
+Bind angles in radians with
+:meth:`mqt.core.mlir.QCProgram.bind_parameters` before sampling. Pass
+``copy=True`` to reuse the template for other angles.
+
+The benchmark leaves the Hamiltonian and optimizer to the caller. Use
+:func:`mqt.core.mlir.expectation_values` to evaluate observables.)pb");
+  registerBenchmarkAPI(ansatz);
+  ansatz.def_prop_ro(
+      "num_parameters", &bench::VQEAnsatz::numParameters,
+      "The number of rotation angles, including the final layer.");
+  return ansatz;
 }
 
 } // namespace mqt

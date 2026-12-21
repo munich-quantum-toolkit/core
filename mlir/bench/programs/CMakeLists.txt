@@ -33,6 +33,7 @@ add_library(
     Shor.cpp
     Simon.cpp
     Teleportation.cpp
+    VQEAnsatz.cpp
     WState.cpp)
 target_link_libraries(
   MQTBenchmarkPrograms

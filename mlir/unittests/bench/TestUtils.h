@@ -15,6 +15,8 @@
 #include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
 #include "mqt/bench/Generate.h"
 
+#include "support/TestSupport.hpp"
+
 #include "gtest/gtest.h"
 
 #include "mlir/Dialect/SCF/IR/SCF.h"
@@ -120,6 +122,14 @@ void expectStructuredCircuit(const Benchmark& benchmark) {
   ASSERT_TRUE(mlir::succeeded(program));
   EXPECT_GT(countOps<mlir::scf::ForOp>(program->module()), 0U);
   EXPECT_LT(countOperations(program->module()), 100U);
+}
+
+[[nodiscard]] inline mlir::QCOProgram
+roundTripQCOThroughJeff(mlir::QCOProgram&& program) {
+  using ::mqt::test::value;
+  auto jeff = value(std::move(program).intoJeff());
+  auto restored = value(mlir::JeffProgram::fromBytes(jeff.toBytes()));
+  return value(std::move(restored).intoQCO());
 }
 
 inline void expectJeffRoundTrip(mlir::QCProgram&& program) {

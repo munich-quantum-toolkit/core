@@ -15,21 +15,30 @@
 #include "llvm/Support/Error.h"
 
 #include <cstddef>
+#include <string_view>
 #include <utility>
 
 namespace mqt::bench {
 
+/// Whether the benchmark supplies an ideal outcome distribution.
+template <class Benchmark>
+concept HasProbability =
+    requires(const Benchmark& benchmark, std::string_view outcome) {
+      benchmark.probability(outcome);
+    };
+
 /// Validated options and the logical output register of a benchmark.
 ///
-/// The output register is named `result`. `Derived` provides
-/// `probability()`; the default `evaluate()` compares counts with it.
+/// The output register is named `result`. When `Derived` provides
+/// `probability()`, the default `evaluate()` compares counts with it.
 /// Benchmarks with a success outcome or another reference hide `evaluate()`.
 template <class Derived, class Options> class BenchmarkBase {
 public:
   [[nodiscard]] const Options& options() const noexcept { return options_; }
   [[nodiscard]] const Output& output() const noexcept { return output_; }
   /// Compare sampled logical outcomes with the ideal distribution.
-  [[nodiscard]] llvm::Expected<Evaluation> evaluate(const Counts& counts) const;
+  [[nodiscard]] llvm::Expected<Evaluation> evaluate(const Counts& counts) const
+    requires HasProbability<Derived>;
 
 protected:
   explicit BenchmarkBase(Options options, const size_t width = 0)

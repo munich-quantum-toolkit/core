@@ -28,6 +28,7 @@ add_executable(
   test_benchmark_generate_shor.cpp
   test_benchmark_generate_simon.cpp
   test_benchmark_generate_teleportation.cpp
+  test_benchmark_generate_vqe_ansatz.cpp
   test_benchmark_generate_w_state.cpp)
 
 target_link_libraries(

@@ -148,7 +148,9 @@ namespace mqt::bench {
 
 template <class Derived, class Options>
 llvm::Expected<Evaluation>
-BenchmarkBase<Derived, Options>::evaluate(const Counts& counts) const {
+BenchmarkBase<Derived, Options>::evaluate(const Counts& counts) const
+  requires HasProbability<Derived>
+{
   return detail::evaluate(static_cast<const Derived&>(*this), counts);
 }
 

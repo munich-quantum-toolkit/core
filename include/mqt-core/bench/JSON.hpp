@@ -30,6 +30,7 @@
 #include "bench/Shor.hpp"
 #include "bench/Simon.hpp"
 #include "bench/Teleportation.hpp"
+#include "bench/VQEAnsatz.hpp"
 #include "bench/WState.hpp"
 #include "bench/mqt_core_bench_export.h"
 
@@ -46,7 +47,7 @@ using BenchmarkInstance =
     std::variant<BV, DJ, FanOut, GHZ, Grover, GroverWeakMeasurement,
                  MagicStateDistillation, ModularMultiplier, Multiplexer, QAE,
                  QAOA, QFT, QFTAdder, QPE, RepeatUntilSuccess, RippleCarryAdder,
-                 Shor, Simon, Teleportation, WState>;
+                 Shor, Simon, Teleportation, VQEAnsatz, WState>;
 
 /// Owns a validated benchmark and its canonical manifest metadata.
 struct ParsedBenchmark {
@@ -94,6 +95,8 @@ caseId(const BenchmarkInstance& benchmark);
 countsFromJSON(std::string_view text, std::string_view source = "<counts>");
 
 /// Evaluate a counts document against a benchmark manifest.
+///
+/// Returns an error if the benchmark has no evaluation reference.
 [[nodiscard]] MQT_CORE_BENCH_EXPORT llvm::Expected<std::string>
 evaluateJSON(std::string_view manifest, std::string_view counts,
              std::string_view manifestSource = "<manifest>",

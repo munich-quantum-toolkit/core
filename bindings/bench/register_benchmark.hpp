@@ -10,6 +10,7 @@
 
 #pragma once
 
+#include "bench/BenchmarkBase.hpp"
 #include "bench/Fields.hpp"
 #include "bench/JSON.hpp" // IWYU pragma: keep
 
@@ -93,11 +94,14 @@ void registerBenchmarkAPI(
                    "The resolved benchmark parameters.")
       .def_prop_ro("output", &Benchmark::output,
                    nb::rv_policy::reference_internal,
-                   "The logical output register.")
-      .def("probability", benchmarkOutcome(&Benchmark::probability),
-           "outcome"_a, "Return the ideal probability of an outcome.")
-      .def("evaluate", benchmarkMethod<Benchmark>(&Benchmark::evaluate),
-           "counts"_a, "Compare sampled counts with the ideal distribution.");
+                   "The logical output register.");
+  if constexpr (bench::HasProbability<Benchmark>) {
+    benchmark
+        .def("probability", benchmarkOutcome(&Benchmark::probability),
+             "outcome"_a, "Return the ideal probability of an outcome.")
+        .def("evaluate", benchmarkMethod<Benchmark>(&Benchmark::evaluate),
+             "counts"_a, "Compare sampled counts with the ideal distribution.");
+  }
 }
 
 /// Register an enum whose member names are the upper-case JSON spellings.
