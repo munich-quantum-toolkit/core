@@ -1592,6 +1592,23 @@ private:
     DenseSet<Operation*> routingMeasurements;
     DenseMap<QubitIndexPair, size_t> weights;
 
+    // Both gates belong to the same two-qubit run. With a common control,
+    // target gates and phases on the control preserve the two diagonal
+    // blocks. The entire run is still a controlled unitary.
+    static bool preservesControl(UnitaryOpInterface gate) {
+      auto ctrl = dyn_cast<CtrlOp>(gate.getOperation());
+      if (!ctrl || ctrl.getNumControls() != 1) {
+        return false;
+      }
+      Value control = ctrl.getInputControl(0);
+      while (isDiagonalSingleQubitGate(control.getDefiningOp())) {
+        control = control.getDefiningOp<UnitaryOpInterface>().getInputQubit(0);
+      }
+      auto previous = control.getDefiningOp<CtrlOp>();
+      return previous && previous.getNumControls() == 1 &&
+             previous.getOutputControl(0) == control;
+    }
+
     LogicalResult record(Block& block, BlockPlan& plan,
                          DenseMap<Value, QubitIndex> labels,
                          size_t repetitions) {
@@ -1686,7 +1703,8 @@ private:
           canSkipRanking = canSkipRanking &&
                            (gate.isControlled() ||
                             isa<ECROp, RXXOp, RYYOp, RZZOp, RZXOp>(op)) &&
-                           (weight == 0 || !feedsFromSameTwoQubitRun(gate));
+                           (weight == 0 || !feedsFromSameTwoQubitRun(gate) ||
+                            preservesControl(gate));
           weight += std::min(repetitions, maximumWeight - weight);
         }
       }
