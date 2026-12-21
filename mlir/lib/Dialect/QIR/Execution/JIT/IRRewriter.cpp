@@ -238,16 +238,8 @@ llvm::Expected<bool> prepareForStateExtraction(llvm::Function& entryPoint) {
 }
 
 static std::optional<uintptr_t> staticResourceId(const llvm::Value* value) {
-  if (llvm::isa<llvm::ConstantPointerNull>(value)) {
-    return 0;
-  }
-  const auto* cast = llvm::dyn_cast<llvm::ConstantExpr>(value);
-  if (cast == nullptr || cast->getOpcode() != llvm::Instruction::IntToPtr) {
-    return std::nullopt;
-  }
-  const auto* id = llvm::dyn_cast<llvm::ConstantInt>(cast->getOperand(0));
-  if (id == nullptr ||
-      id->getValue().getActiveBits() > std::numeric_limits<uintptr_t>::digits) {
+  const auto id = staticResource(value);
+  if (!id || !id->isIntN(std::numeric_limits<uintptr_t>::digits)) {
     return std::nullopt;
   }
   return static_cast<uintptr_t>(id->getZExtValue());

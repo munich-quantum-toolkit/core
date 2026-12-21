@@ -273,7 +273,8 @@ attributes #0 = { "entry_point" "qir_profiles"="adaptive_profile" "required_num_
 // point, a barrier without arguments, and a tuple whose first field is
 // addressed through the tuple itself.
 static constexpr std::string_view QIR_EXTERNAL = R"llvm(
-@a = internal constant [2 x i8] c"a\00"
+@q = internal constant [2 x i8] c"q\00"
+@labels = internal constant [6 x i8] c"q_1\00q\00"
 
 define void @main() #0 {
 entry:
@@ -292,12 +293,12 @@ entry:
   call void @__quantum__qis__mresetz__body(ptr null, ptr null)
   call void @__quantum__qis__mz__body(ptr null, ptr inttoptr (i64 1 to ptr))
   call void @__quantum__qis__mz__body(ptr inttoptr (i64 1 to ptr), ptr inttoptr (i64 2 to ptr))
-  call void @__quantum__rt__array_record_output(i64 2, ptr @a)
+  call void @__quantum__rt__array_record_output(i64 2, ptr @q)
   call void @__quantum__rt__result_record_output(ptr null, ptr null)
   call void @__quantum__rt__result_record_output(ptr inttoptr (i64 1 to ptr), ptr null)
-  call void @__quantum__rt__array_record_output(i64 1, ptr @a)
+  call void @__quantum__rt__array_record_output(i64 1, ptr @labels)
   call void @__quantum__rt__result_record_output(ptr null, ptr null)
-  call void @__quantum__rt__result_record_output(ptr inttoptr (i64 2 to ptr), ptr null)
+  call void @__quantum__rt__result_record_output(ptr inttoptr (i64 2 to ptr), ptr getelementptr ([6 x i8], ptr @labels, i64 0, i64 4))
   ret void
 }
 
@@ -318,11 +319,12 @@ attributes #0 = { "entry_point" "qir_profiles"="custom" "required_num_qubits"="2
 )llvm";
 
 TEST(QIRImport, ImportsBarriersMeasureResetAndRepeatedRecords) {
-  // Result 0 is one before the reset and appears in both arrays. The arrays
-  // share a label.
-  EXPECT_EQ(sampleQIR(roundTrip(QIR_EXTERNAL, mlir::PayloadEncoding::Text,
-                                mlir::QIRProfile::Adaptive)),
-            std::vector<std::string>(4, "1011"));
+  // Result 0 is one before the reset and appears in both arrays.
+  const auto output = roundTrip(QIR_EXTERNAL, mlir::PayloadEncoding::Text,
+                                mlir::QIRProfile::Adaptive);
+  EXPECT_EQ(sampleQIR(output), std::vector<std::string>(4, "1011"));
+  // The arrays claim q and q_1. The last label points at q in the table.
+  EXPECT_NE(output.find(R"(c"q_2\00")"), std::string::npos);
   auto qc = mlir::QCProgram::fromQIRString(QIR_EXTERNAL);
   MQT_ASSERT_SUCCESS(qc);
   const auto operations = qc->operationCounts();

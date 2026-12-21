@@ -30,6 +30,8 @@ namespace qc {
 /// Read LLVM assembly or bitcode from the main buffer of @p sourceMgr. Lift the
 /// branches of the entry point to structured control flow. Build QC in
 /// @p context and report translation failures through its diagnostic engine.
+/// Constant, null-terminated output labels name the classical registers.
+/// Repeated names receive the first free suffix starting with `_1`.
 /// If requested, set @p profile to the default profile for re-export.
 [[nodiscard]] OwningOpRef<ModuleOp>
 translateQIRToQC(llvm::SourceMgr& sourceMgr, MLIRContext* context,

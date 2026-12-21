@@ -10,10 +10,13 @@
 
 #pragma once
 
+#include "llvm/ADT/APInt.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringRef.h"
+#include "llvm/Analysis/ValueTracking.h"
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/Function.h"
+#include "llvm/IR/Instruction.h"
 #include "llvm/IR/Instructions.h"
 #include "llvm/IR/Metadata.h"
 #include "llvm/IR/Module.h"
@@ -23,6 +26,7 @@
 #include "llvm/Support/Error.h"
 #include "llvm/Support/raw_ostream.h"
 
+#include <optional>
 #include <string>
 #include <system_error>
 
@@ -59,6 +63,31 @@ namespace mlir::qir {
     }
   }
   return llvm::Error::success();
+}
+
+/// Decode a static handle without imposing a consumer's index width.
+[[nodiscard]] inline std::optional<llvm::APInt>
+staticResource(const llvm::Value* value) {
+  if (llvm::isa_and_present<llvm::ConstantPointerNull>(value)) {
+    return llvm::APInt(1, 0);
+  }
+  const auto* cast = llvm::dyn_cast_if_present<llvm::ConstantExpr>(value);
+  if (cast == nullptr || cast->getOpcode() != llvm::Instruction::IntToPtr) {
+    return std::nullopt;
+  }
+  const auto* id = llvm::dyn_cast<llvm::ConstantInt>(cast->getOperand(0));
+  return id ? std::optional(id->getValue()) : std::nullopt;
+}
+
+/// Read a constant C string, including a label within a larger string table.
+[[nodiscard]] inline std::optional<llvm::StringRef>
+outputLabel(const llvm::Value* value) {
+  llvm::StringRef bytes;
+  if (!llvm::getConstantStringInfo(value, bytes, /*TrimAtNul=*/false) ||
+      !bytes.contains('\0')) {
+    return std::nullopt;
+  }
+  return bytes.split('\0').first;
 }
 
 /// Only a direct call to a declaration can stand for a native QIR operation.
