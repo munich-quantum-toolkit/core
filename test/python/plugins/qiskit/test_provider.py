@@ -23,15 +23,17 @@ if TYPE_CHECKING:
     from mqt.core.qdmi import Device
 
 
-def test_provider_discovers_and_filters_backends() -> None:
-    """List installed devices, filter by substring, and retrieve the DDSIM backend by name."""
+def test_provider_discovers_and_filters_backends(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Discover DDSIM and distinguish substring filters from exact lookup without opening external devices."""
     provider = QDMIProvider()
-    names = {backend.name for backend in provider.backends()}
+    assert "mqt.ddsim.default" in provider.device_ids()
+    monkeypatch.setattr(provider, "device_ids", lambda: ["mqt.ddsim.default"])
+
     ddsim = "MQT Core DDSIM QDMI Device"
-    assert ddsim in names
-    assert {backend.name for backend in provider.backends(name="DDSIM")} == {
-        name for name in names if name is not None and "DDSIM" in name
-    }
+    assert [backend.name for backend in provider.backends()] == [ddsim]
+    assert [backend.name for backend in provider.backends(name="DDSIM")] == [ddsim]
+    with pytest.raises(ValueError, match="No backend found with name"):
+        provider.get_backend("DDSIM")
 
     backend = provider.get_backend(ddsim)
     assert backend.name == ddsim
@@ -66,13 +68,6 @@ def test_provider_get_backend_stops_after_exact_match(
     with pytest.warns(RuntimeWarning, match="unavailable.device"):
         assert provider.get_backend(expected_name).device is ddsim_backend.device
     assert opened_ids == ["unavailable.device", "matching.device"]
-
-
-def test_provider_get_backend_requires_exact_name() -> None:
-    """A substring can filter the catalogue but cannot select a backend by name."""
-    provider = QDMIProvider()
-    with pytest.raises(ValueError, match="No backend found with name"):
-        provider.get_backend("DDSIM")
 
 
 def test_provider_get_backend_no_devices(monkeypatch: pytest.MonkeyPatch) -> None:
