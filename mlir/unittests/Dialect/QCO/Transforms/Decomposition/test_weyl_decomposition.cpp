@@ -252,6 +252,9 @@ TEST_P(WeylDecompositionTest, ReconstructsWithinRequestedFidelity) {
     const auto decomposition =
         TwoQubitWeylDecomposition::create(originalMatrix, fidelity);
     ASSERT_TRUE(decomposition.has_value());
+    EXPECT_EQ(
+        TwoQubitWeylDecomposition::weylCoordinates(originalMatrix, fidelity),
+        decomposition->coordinates());
     EXPECT_TRUE(decomposition->unitaryMatrix().isApprox(originalMatrix,
                                                         WEYL_TOLERANCE));
   }

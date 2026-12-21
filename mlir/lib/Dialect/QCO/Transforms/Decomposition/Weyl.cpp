@@ -56,7 +56,6 @@ using namespace std::complex_literals;
 namespace {
 
 enum class Specialization : std::uint8_t {
-  General,
   IdEquiv,
   SWAPEquiv,
   PartialSWAPEquiv,
@@ -68,16 +67,11 @@ enum class Specialization : std::uint8_t {
   FSimabmbEquiv,
 };
 
-struct ChamberState {
-  std::array<double, 3> cs{};
-  Matrix2x2 k1l;
-  Matrix2x2 k1r;
-  Matrix2x2 k2l;
-  Matrix2x2 k2r;
-  double globalPhase{};
-  double a{};
-  double b{};
-  double c{};
+struct Projection {
+  Specialization kind;
+  double a;
+  double b;
+  double c;
 };
 
 } // namespace
@@ -287,61 +281,44 @@ static std::complex<double> getTrace(double a, double b, double c, double ap,
                                    std::sin(da) * std::sin(db) * std::sin(dc)};
 }
 
-static Specialization
-bestSpecialization(const TwoQubitWeylDecomposition& decomposition,
+static std::optional<std::pair<Projection, Complex>>
+bestSpecialization(const std::array<double, 3>& coordinates,
                    double requestedFidelity) {
-  auto isClose = [&](double ap, double bp, double cp) -> bool {
-    if (requestedFidelity == 1.) {
-      // Fidelity rounds to one for resolvable differences in interaction
-      // angles.
-      return std::abs(decomposition.a() - ap) <=
-                 WEYL_DIAGONALIZATION_TOLERANCE &&
-             std::abs(decomposition.b() - bp) <=
-                 WEYL_DIAGONALIZATION_TOLERANCE &&
-             std::abs(decomposition.c() - cp) <= WEYL_DIAGONALIZATION_TOLERANCE;
+  const auto [a, b, c] = coordinates;
+  constexpr auto q = WEYL_PI_OVER_4;
+  const auto partial = closestPartialSwap(a, b, c);
+  const auto flipped = closestPartialSwap(a, b, -c);
+  const auto ab = (a + b) / 2.;
+  const auto bc = (b + c) / 2.;
+  using enum Specialization;
+  // The first admissible family determines both the estimate and the factors.
+  const auto candidates = std::to_array<Projection>({
+      {.kind = IdEquiv, .a = 0., .b = 0., .c = 0.},
+      {.kind = SWAPEquiv, .a = q, .b = q, .c = q},
+      {.kind = SWAPEquiv, .a = q, .b = q, .c = -q},
+      {.kind = PartialSWAPEquiv, .a = partial, .b = partial, .c = partial},
+      {.kind = PartialSWAPFlipEquiv, .a = flipped, .b = flipped, .c = -flipped},
+      {.kind = ControlledEquiv, .a = a, .b = 0., .c = 0.},
+      {.kind = MirrorControlledEquiv, .a = q, .b = q, .c = c},
+      {.kind = FSimaabEquiv, .a = ab, .b = ab, .c = c},
+      {.kind = FSimabbEquiv, .a = a, .b = bc, .c = bc},
+      {.kind = FSimabmbEquiv, .a = a, .b = (b - c) / 2., .c = (c - b) / 2.},
+  });
+  for (const auto& candidate : candidates) {
+    // Fidelity can round to one for resolvable angle differences.
+    if (requestedFidelity == 1. &&
+        !(std::abs(a - candidate.a) <= WEYL_DIAGONALIZATION_TOLERANCE &&
+          std::abs(b - candidate.b) <= WEYL_DIAGONALIZATION_TOLERANCE &&
+          std::abs(c - candidate.c) <= WEYL_DIAGONALIZATION_TOLERANCE)) {
+      continue;
     }
-    const auto tr = getTrace(decomposition.a(), decomposition.b(),
-                             decomposition.c(), ap, bp, cp);
-    return traceToFidelity(tr) >= requestedFidelity;
-  };
-
-  if (isClose(0., 0., 0.)) {
-    return Specialization::IdEquiv;
+    const auto trace = getTrace(a, b, c, candidate.a, candidate.b, candidate.c);
+    if (requestedFidelity == 1. ||
+        traceToFidelity(trace) >= requestedFidelity) {
+      return std::pair{candidate, trace};
+    }
   }
-  if (isClose(WEYL_PI_OVER_4, WEYL_PI_OVER_4, WEYL_PI_OVER_4) ||
-      isClose(WEYL_PI_OVER_4, WEYL_PI_OVER_4, -WEYL_PI_OVER_4)) {
-    return Specialization::SWAPEquiv;
-  }
-  if (const auto closestAbc = closestPartialSwap(
-          decomposition.a(), decomposition.b(), decomposition.c());
-      isClose(closestAbc, closestAbc, closestAbc)) {
-    return Specialization::PartialSWAPEquiv;
-  }
-  if (const auto closestAbMinusC = closestPartialSwap(
-          decomposition.a(), decomposition.b(), -decomposition.c());
-      isClose(closestAbMinusC, closestAbMinusC, -closestAbMinusC)) {
-    return Specialization::PartialSWAPFlipEquiv;
-  }
-  if (isClose(decomposition.a(), 0., 0.)) {
-    return Specialization::ControlledEquiv;
-  }
-  if (isClose(WEYL_PI_OVER_4, WEYL_PI_OVER_4, decomposition.c())) {
-    return Specialization::MirrorControlledEquiv;
-  }
-  if (isClose((decomposition.a() + decomposition.b()) / 2.,
-              (decomposition.a() + decomposition.b()) / 2.,
-              decomposition.c())) {
-    return Specialization::FSimaabEquiv;
-  }
-  if (isClose(decomposition.a(), (decomposition.b() + decomposition.c()) / 2.,
-              (decomposition.b() + decomposition.c()) / 2.)) {
-    return Specialization::FSimabbEquiv;
-  }
-  if (isClose(decomposition.a(), (decomposition.b() - decomposition.c()) / 2.,
-              (decomposition.c() - decomposition.b()) / 2.)) {
-    return Specialization::FSimabmbEquiv;
-  }
-  return Specialization::General;
+  return std::nullopt;
 }
 
 static std::pair<Matrix4x4, double> projectToSU4(const Matrix4x4& unitary) {
@@ -402,15 +379,26 @@ computeOrderedWeylCoordinates(const Matrix4x4& u, uint64_t seed) {
   return std::tuple{uP, p, cs, dReal};
 }
 
-/// Without factors, the chamber keeps identity single-qubit factors and
-/// only its coordinates are meaningful.
-static std::optional<ChamberState>
-buildChamberState(const Matrix4x4& uP, const Matrix4x4& p,
-                  std::array<double, 3> cs, const std::array<double, 4>& dReal,
-                  double globalPhase, bool withFactors) {
-  std::optional<std::tuple<Matrix2x2, Matrix2x2, double>> factors1{
-      std::tuple{Matrix2x2::identity(), Matrix2x2::identity(), 0.}};
-  auto factors2 = factors1;
+bool TwoQubitWeylDecomposition::decompose(const Matrix4x4& unitary,
+                                          std::optional<double> fidelity,
+                                          uint64_t seed, bool withFactors) {
+  if (fidelity && !(*fidelity >= 0.0 && *fidelity <= 1.0)) {
+    llvm::reportFatalInternalError(llvm::formatv(
+        "TwoQubitWeylDecomposition: fidelity must be finite and in [0, 1] "
+        "(got {0})",
+        *fidelity));
+  }
+  // A coordinate-only estimate cannot check the reconstruction below.
+  if (!withFactors &&
+      !(unitary * unitary.adjoint()).isIdentity(WEYL_TOLERANCE)) {
+    return false;
+  }
+  const auto [u, phase] = projectToSU4(unitary);
+  auto ordered = computeOrderedWeylCoordinates(u, seed);
+  if (!ordered) {
+    return false;
+  }
+  auto& [uP, p, cs, dReal] = *ordered;
   if (withFactors) {
     const Matrix4x4 temp = Matrix4x4::fromDiagonal(
         std::exp(1i * dReal[0]), std::exp(1i * dReal[1]),
@@ -418,165 +406,98 @@ buildChamberState(const Matrix4x4& uP, const Matrix4x4& p,
     const auto k1 =
         magicBasisTransform(uP * p * temp, /*outOfMagicBasis=*/false);
     const auto k2 = magicBasisTransform(p.adjoint(), /*outOfMagicBasis=*/false);
-    factors1 = decomposeTwoQubitProductGate(k1);
-    factors2 = decomposeTwoQubitProductGate(k2);
+    const auto left = decomposeTwoQubitProductGate(k1);
+    const auto right = decomposeTwoQubitProductGate(k2);
+    if (!left || !right) {
+      return false;
+    }
+    double phaseL = 0., phaseR = 0.;
+    std::tie(k1l_, k1r_, phaseL) = *left;
+    std::tie(k2l_, k2r_, phaseR) = *right;
+    globalPhase_ = phase + (phaseL + phaseR);
   }
-  if (!factors1 || !factors2) {
-    return std::nullopt;
-  }
-  auto& [k1l, k1r, phaseL] = *factors1;
-  auto& [k2l, k2r, phaseR] = *factors2;
-  globalPhase += phaseL + phaseR;
 
-  if (cs[0] > (WEYL_PI / 2.0)) {
-    cs[0] -= 3.0 * (WEYL_PI / 2.0);
-    k1l = k1l * I_PAULI_Y;
-    k1r = k1r * I_PAULI_Y;
-    globalPhase += (WEYL_PI / 2.0);
+  constexpr auto halfPi = WEYL_PI / 2.;
+  int reflections = 0;
+  const auto shift = [&](double& angle, const Matrix2x2& pauli) {
+    if (angle > halfPi) {
+      angle -= 3. * halfPi;
+      if (withFactors) {
+        k1l_ = k1l_ * pauli;
+        k1r_ = k1r_ * pauli;
+      }
+      globalPhase_ += halfPi;
+      if (reflections == 1) {
+        globalPhase_ -= WEYL_PI;
+      }
+    }
+  };
+  const auto reflect = [&](double& angle, const Matrix2x2& pauli) {
+    angle = halfPi - angle;
+    if (withFactors) {
+      k1l_ = k1l_ * pauli;
+      k2r_ = pauli * k2r_;
+    }
+  };
+  auto& [b, a, c] = cs;
+  shift(b, I_PAULI_Y);
+  shift(a, I_PAULI_X);
+  if (b > WEYL_PI_OVER_4) {
+    reflect(b, I_PAULI_Y);
+    ++reflections;
+    globalPhase_ -= halfPi;
   }
-  if (cs[1] > (WEYL_PI / 2.0)) {
-    cs[1] -= 3.0 * (WEYL_PI / 2.0);
-    k1l = k1l * I_PAULI_X;
-    k1r = k1r * I_PAULI_X;
-    globalPhase += (WEYL_PI / 2.0);
-  }
-  auto conjs = 0;
-  if (cs[0] > WEYL_PI_OVER_4) {
-    cs[0] = (WEYL_PI / 2.0) - cs[0];
-    k1l = k1l * I_PAULI_Y;
-    k2r = I_PAULI_Y * k2r;
-    conjs += 1;
-    globalPhase -= (WEYL_PI / 2.0);
-  }
-  if (cs[1] > WEYL_PI_OVER_4) {
-    cs[1] = (WEYL_PI / 2.0) - cs[1];
-    k1l = k1l * I_PAULI_X;
-    k2r = I_PAULI_X * k2r;
-    conjs += 1;
-    globalPhase += (WEYL_PI / 2.0);
-    if (conjs == 1) {
-      globalPhase -= WEYL_PI;
+  if (a > WEYL_PI_OVER_4) {
+    reflect(a, I_PAULI_X);
+    ++reflections;
+    globalPhase_ += halfPi;
+    if (reflections == 1) {
+      globalPhase_ -= WEYL_PI;
     }
   }
-  if (cs[2] > (WEYL_PI / 2.0)) {
-    cs[2] -= 3.0 * (WEYL_PI / 2.0);
-    k1l = k1l * I_PAULI_Z;
-    k1r = k1r * I_PAULI_Z;
-    globalPhase += (WEYL_PI / 2.0);
-    if (conjs == 1) {
-      globalPhase -= WEYL_PI;
+  shift(c, I_PAULI_Z);
+  if (reflections == 1) {
+    reflect(c, I_PAULI_Z);
+    globalPhase_ += halfPi;
+  }
+  if (c > WEYL_PI_OVER_4) {
+    c -= halfPi;
+    if (withFactors) {
+      k1l_ = k1l_ * I_PAULI_Z;
+      k1r_ = k1r_ * I_PAULI_Z;
     }
+    globalPhase_ -= halfPi;
   }
-  if (conjs == 1) {
-    cs[2] = (WEYL_PI / 2.0) - cs[2];
-    k1l = k1l * I_PAULI_Z;
-    k2r = I_PAULI_Z * k2r;
-    globalPhase += (WEYL_PI / 2.0);
+  a_ = a;
+  b_ = b;
+  c_ = c;
+  // Near-unitary inputs can fail the stricter local-factor postcondition.
+  if (withFactors && !unitaryMatrix().isApprox(unitary, WEYL_TOLERANCE)) {
+    return false;
   }
-  if (cs[2] > WEYL_PI_OVER_4) {
-    cs[2] -= (WEYL_PI / 2.0);
-    k1l = k1l * I_PAULI_Z;
-    k1r = k1r * I_PAULI_Z;
-    globalPhase -= (WEYL_PI / 2.0);
-  }
-
-  ChamberState chamber;
-  chamber.cs = cs;
-  chamber.k1l = k1l;
-  chamber.k1r = k1r;
-  chamber.k2l = k2l;
-  chamber.k2r = k2r;
-  chamber.globalPhase = globalPhase;
-  chamber.a = cs[1];
-  chamber.b = cs[0];
-  chamber.c = cs[2];
-  return chamber;
-}
-
-//===----------------------------------------------------------------------===//
-// TwoQubitWeylDecomposition
-//===----------------------------------------------------------------------===//
-
-static void checkFidelity(std::optional<double> fidelity) {
-  if (fidelity &&
-      (!std::isfinite(*fidelity) || *fidelity < 0.0 || *fidelity > 1.0)) {
-    llvm::reportFatalInternalError(llvm::formatv(
-        "TwoQubitWeylDecomposition: fidelity must be finite and in [0, 1] "
-        "(got {0})",
-        *fidelity));
-  }
-}
-
-static std::optional<ChamberState> chamberOf(const Matrix4x4& unitaryMatrix,
-                                             uint64_t seed, bool withFactors) {
-  const auto [u, globalPhase0] = projectToSU4(unitaryMatrix);
-  const auto coordinates = computeOrderedWeylCoordinates(u, seed);
-  if (!coordinates) {
-    return std::nullopt;
-  }
-  const auto& [uP, p, cs, dReal] = *coordinates;
-  return buildChamberState(uP, p, cs, dReal, globalPhase0, withFactors);
+  return !fidelity || applySpecialization(*fidelity, withFactors);
 }
 
 std::optional<TwoQubitWeylDecomposition>
 TwoQubitWeylDecomposition::create(const Matrix4x4& unitaryMatrix,
                                   std::optional<double> fidelity,
                                   uint64_t seed) {
-  checkFidelity(fidelity);
-  const auto chamber = chamberOf(unitaryMatrix, seed, /*withFactors=*/true);
-  if (!chamber) {
+  TwoQubitWeylDecomposition result;
+  if (!result.decompose(unitaryMatrix, fidelity, seed, /*withFactors=*/true)) {
     return std::nullopt;
   }
-  TwoQubitWeylDecomposition decomposition;
-  decomposition.a_ = chamber->a;
-  decomposition.b_ = chamber->b;
-  decomposition.c_ = chamber->c;
-  decomposition.globalPhase_ = chamber->globalPhase;
-  decomposition.k1l_ = chamber->k1l;
-  decomposition.k2l_ = chamber->k2l;
-  decomposition.k1r_ = chamber->k1r;
-  decomposition.k2r_ = chamber->k2r;
-
-  // Near-unitary inputs can satisfy the dense-matrix contract without meeting
-  // every exact-unitarity assumption in the intermediate factors.
-  if (!decomposition.unitaryMatrix().isApprox(unitaryMatrix, WEYL_TOLERANCE)) {
-    return std::nullopt;
-  }
-
-  if (fidelity && !decomposition.applySpecialization(*fidelity)) {
-    return std::nullopt;
-  }
-
-  return decomposition;
+  return result;
 }
 
 std::optional<std::array<double, 3>>
 TwoQubitWeylDecomposition::weylCoordinates(const Matrix4x4& unitaryMatrix,
                                            std::optional<double> fidelity,
                                            uint64_t seed) {
-  checkFidelity(fidelity);
-  // Without factors there is no reconstruction to check. Reject the
-  // near-unitary inputs that @ref create rejects by testing unitarity.
-  if (!(unitaryMatrix * unitaryMatrix.adjoint()).isIdentity(WEYL_TOLERANCE)) {
+  TwoQubitWeylDecomposition result;
+  if (!result.decompose(unitaryMatrix, fidelity, seed, /*withFactors=*/false)) {
     return std::nullopt;
   }
-  const auto chamber = chamberOf(unitaryMatrix, seed, /*withFactors=*/false);
-  if (!chamber) {
-    return std::nullopt;
-  }
-  // Specialization only adjusts the identity factors here.
-  TwoQubitWeylDecomposition decomposition;
-  decomposition.a_ = chamber->a;
-  decomposition.b_ = chamber->b;
-  decomposition.c_ = chamber->c;
-  decomposition.k1l_ = chamber->k1l;
-  decomposition.k2l_ = chamber->k2l;
-  decomposition.k1r_ = chamber->k1r;
-  decomposition.k2r_ = chamber->k2r;
-  if (fidelity && !decomposition.applySpecialization(*fidelity)) {
-    return std::nullopt;
-  }
-  return decomposition.coordinates();
+  return result.coordinates();
 }
 
 Matrix4x4 TwoQubitWeylDecomposition::unitaryMatrix() const {
@@ -603,68 +524,63 @@ Matrix4x4 TwoQubitWeylDecomposition::getCanonicalMatrix(double a, double b,
       iSinAMinusB * expPlusC, zero, zero, cosAMinusB * expPlusC);
 }
 
-bool TwoQubitWeylDecomposition::applySpecialization(double requestedFidelity) {
-  const auto [originalA, originalB, originalC] = coordinates();
-  bool flippedFromOriginal = false;
-  switch (bestSpecialization(*this, requestedFidelity)) {
+bool TwoQubitWeylDecomposition::applySpecialization(double requestedFidelity,
+                                                    bool withFactors) {
+  auto selected = bestSpecialization(coordinates(), requestedFidelity);
+  if (!selected) {
+    return true;
+  }
+  auto& [projection, trace] = *selected;
+  auto& [kind, a, b, c] = projection;
+  // Both corners map to the positive SWAP, with different local corrections.
+  const bool flipped = kind == Specialization::SWAPEquiv && c_ <= 0.;
+  if (kind == Specialization::SWAPEquiv) {
+    c = WEYL_PI_OVER_4;
+    trace = flipped ? getTrace(WEYL_PI / 2. - a_, b_, -c_, a, b, c)
+                    : getTrace(a_, b_, c_, a, b, c);
+  }
+  if (traceToFidelity(trace) + WEYL_DIAGONALIZATION_TOLERANCE <
+      requestedFidelity) {
+    return false;
+  }
+  a_ = a;
+  b_ = b;
+  c_ = c;
+  if (!withFactors) {
+    return true;
+  }
+  switch (kind) {
+  case Specialization::SWAPEquiv:
+    if (flipped) {
+      globalPhase_ += WEYL_PI / 2.;
+      k1l_ = k1l_ * I_PAULI_Z;
+      k1r_ = k1r_ * I_PAULI_Z;
+    }
+    std::swap(k2l_, k2r_);
+    [[fallthrough]];
   case Specialization::IdEquiv:
-    a_ = 0.;
-    b_ = 0.;
-    c_ = 0.;
     k1l_ = k1l_ * k2l_;
-    k2l_ = Matrix2x2::identity();
     k1r_ = k1r_ * k2r_;
+    k2l_ = Matrix2x2::identity();
     k2r_ = Matrix2x2::identity();
     break;
-  case Specialization::SWAPEquiv:
-    if (c_ > 0.) {
-      k1l_ = k1l_ * k2r_;
+  case Specialization::PartialSWAPEquiv:
+  case Specialization::PartialSWAPFlipEquiv:
+    k1l_ = k1l_ * k2l_;
+    if (kind == Specialization::PartialSWAPEquiv) {
       k1r_ = k1r_ * k2l_;
-      k2l_ = Matrix2x2::identity();
-      k2r_ = Matrix2x2::identity();
+      k2r_ = k2l_.adjoint() * k2r_;
     } else {
-      flippedFromOriginal = true;
-      globalPhase_ += (WEYL_PI / 2.0);
-      k1l_ = k1l_ * I_PAULI_Z * k2r_;
-      k1r_ = k1r_ * I_PAULI_Z * k2l_;
-      k2l_ = Matrix2x2::identity();
-      k2r_ = Matrix2x2::identity();
+      k1r_ = k1r_ * I_PAULI_Z * k2l_ * I_PAULI_Z;
+      k2r_ = I_PAULI_Z * k2l_.adjoint() * I_PAULI_Z * k2r_;
     }
-    a_ = WEYL_PI_OVER_4;
-    b_ = WEYL_PI_OVER_4;
-    c_ = WEYL_PI_OVER_4;
-    break;
-  case Specialization::PartialSWAPEquiv: {
-    const auto closest = closestPartialSwap(a_, b_, c_);
-    const auto k2lDagger = k2l_.adjoint();
-    a_ = closest;
-    b_ = closest;
-    c_ = closest;
-    k1l_ = k1l_ * k2l_;
-    k1r_ = k1r_ * k2l_;
-    k2r_ = k2lDagger * k2r_;
     k2l_ = Matrix2x2::identity();
     break;
-  }
-  case Specialization::PartialSWAPFlipEquiv: {
-    const auto closest = closestPartialSwap(a_, b_, -c_);
-    const auto k2lDagger = k2l_.adjoint();
-    a_ = closest;
-    b_ = closest;
-    c_ = -closest;
-    k1l_ = k1l_ * k2l_;
-    k1r_ = k1r_ * I_PAULI_Z * k2l_ * I_PAULI_Z;
-    k2r_ = I_PAULI_Z * k2lDagger * I_PAULI_Z * k2r_;
-    k2l_ = Matrix2x2::identity();
-    break;
-  }
   case Specialization::ControlledEquiv: {
     const auto [k2ltheta, k2lphi, k2llambda, k2lphase] =
         anglesFromUnitary(k2l_, SingleQubitBasis::XYX);
     const auto [k2rtheta, k2rphi, k2rlambda, k2rphase] =
         anglesFromUnitary(k2r_, SingleQubitBasis::XYX);
-    b_ = 0.;
-    c_ = 0.;
     globalPhase_ = globalPhase_ + k2lphase + k2rphase;
     k1l_ = k1l_ * RXOp::unitaryMatrix(k2lphi);
     k2l_ = RYOp::unitaryMatrix(k2ltheta) * RXOp::unitaryMatrix(k2llambda);
@@ -677,8 +593,6 @@ bool TwoQubitWeylDecomposition::applySpecialization(double requestedFidelity) {
         anglesFromUnitary(k2l_, SingleQubitBasis::ZYZ);
     const auto [k2rtheta, k2rphi, k2rlambda, k2rphase] =
         anglesFromUnitary(k2r_, SingleQubitBasis::ZYZ);
-    a_ = WEYL_PI_OVER_4;
-    b_ = WEYL_PI_OVER_4;
     globalPhase_ = globalPhase_ + k2lphase + k2rphase;
     k1l_ = k1l_ * RZOp::unitaryMatrix(k2rphi);
     k2l_ = RYOp::unitaryMatrix(k2ltheta) * RZOp::unitaryMatrix(k2llambda);
@@ -689,9 +603,6 @@ bool TwoQubitWeylDecomposition::applySpecialization(double requestedFidelity) {
   case Specialization::FSimaabEquiv: {
     const auto [k2ltheta, k2lphi, k2llambda, k2lphase] =
         anglesFromUnitary(k2l_, SingleQubitBasis::ZYZ);
-    const auto ab = (a_ + b_) / 2.;
-    a_ = ab;
-    b_ = ab;
     globalPhase_ += k2lphase;
     k1l_ = k1l_ * RZOp::unitaryMatrix(k2lphi);
     k2l_ = RYOp::unitaryMatrix(k2ltheta) * RZOp::unitaryMatrix(k2llambda);
@@ -699,43 +610,22 @@ bool TwoQubitWeylDecomposition::applySpecialization(double requestedFidelity) {
     k2r_ = RZOp::unitaryMatrix(-k2lphi) * k2r_;
     break;
   }
-  case Specialization::FSimabbEquiv: {
-    const auto [k2ltheta, k2lphi, k2llambda, k2lphase] =
-        anglesFromUnitary(k2l_, SingleQubitBasis::XYX);
-    const auto bc = (b_ + c_) / 2.;
-    b_ = bc;
-    c_ = bc;
-    globalPhase_ += k2lphase;
-    k1l_ = k1l_ * RXOp::unitaryMatrix(k2lphi);
-    k2l_ = RYOp::unitaryMatrix(k2ltheta) * RXOp::unitaryMatrix(k2llambda);
-    k1r_ = k1r_ * RXOp::unitaryMatrix(k2lphi);
-    k2r_ = RXOp::unitaryMatrix(-k2lphi) * k2r_;
-    break;
-  }
+  case Specialization::FSimabbEquiv:
   case Specialization::FSimabmbEquiv: {
-    const auto [k2ltheta, k2lphi, k2llambda, k2lphase] =
+    const auto [theta, phi, lambda, phase] =
         anglesFromUnitary(k2l_, SingleQubitBasis::XYX);
-    const auto bc = (b_ - c_) / 2.;
-    b_ = bc;
-    c_ = -bc;
-    globalPhase_ += k2lphase;
-    k1l_ = k1l_ * RXOp::unitaryMatrix(k2lphi);
-    k2l_ = RYOp::unitaryMatrix(k2ltheta) * RXOp::unitaryMatrix(k2llambda);
-    k1r_ = k1r_ * I_PAULI_Z * RXOp::unitaryMatrix(k2lphi) * I_PAULI_Z;
-    k2r_ = I_PAULI_Z * RXOp::unitaryMatrix(-k2lphi) * I_PAULI_Z * k2r_;
+    globalPhase_ += phase;
+    k1l_ = k1l_ * RXOp::unitaryMatrix(phi);
+    k2l_ = RYOp::unitaryMatrix(theta) * RXOp::unitaryMatrix(lambda);
+    if (kind == Specialization::FSimabbEquiv) {
+      k1r_ = k1r_ * RXOp::unitaryMatrix(phi);
+      k2r_ = RXOp::unitaryMatrix(-phi) * k2r_;
+    } else {
+      k1r_ = k1r_ * I_PAULI_Z * RXOp::unitaryMatrix(phi) * I_PAULI_Z;
+      k2r_ = I_PAULI_Z * RXOp::unitaryMatrix(-phi) * I_PAULI_Z * k2r_;
+    }
     break;
   }
-  case Specialization::General:
-    return true;
-  }
-  const auto trace =
-      flippedFromOriginal
-          ? getTrace(WEYL_PI / 2. - originalA, originalB, -originalC, a_, b_,
-                     c_)
-          : getTrace(originalA, originalB, originalC, a_, b_, c_);
-  if (traceToFidelity(trace) + WEYL_DIAGONALIZATION_TOLERANCE <
-      requestedFidelity) {
-    return false;
   }
   globalPhase_ += std::arg(trace);
   return true;
