@@ -19,7 +19,6 @@
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
-#include "llvm/ADT/StringSwitch.h"
 #include "llvm/Analysis/ValueTracking.h"
 #include "llvm/IR/Attributes.h"
 #include "llvm/IR/BasicBlock.h"
@@ -402,24 +401,9 @@ static bool isReplayCall(const llvm::CallInst& call) {
       name == QIR_RESULT_ARRAY_RECORD_OUTPUT) {
     return isReplayMemory(call.getArgOperand(1));
   }
-  return llvm::StringSwitch<bool>(name)
-      .Cases(
-          {
-              QIR_MEASURE,
-              QIR_RESET,
-              QIR_QUBIT_RELEASE,
-              QIR_RESULT_RELEASE,
-              QIR_READ_RESULT,
-              QIR_WRITE_RESULT,
-              QIR_RECORD_OUTPUT,
-              QIR_BOOL_RECORD_OUTPUT,
-              QIR_INT_RECORD_OUTPUT,
-              QIR_DOUBLE_RECORD_OUTPUT,
-              QIR_TUPLE_RECORD_OUTPUT,
-              QIR_ARRAY_RECORD_OUTPUT,
-          },
-          true)
-      .Default(false);
+  return isOutputRecord(name) || name == QIR_MEASURE || name == QIR_RESET ||
+         name == QIR_QUBIT_RELEASE || name == QIR_RESULT_RELEASE ||
+         name == QIR_READ_RESULT || name == QIR_WRITE_RESULT;
 }
 
 using ReplayInstructions = llvm::SmallPtrSetImpl<const llvm::Instruction*>;

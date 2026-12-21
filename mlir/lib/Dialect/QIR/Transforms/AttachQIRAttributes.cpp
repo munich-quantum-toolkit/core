@@ -637,8 +637,8 @@ private:
               llvm::all_of(gep.getResult().getUses(), [](OpOperand& use) {
                 auto call = dyn_cast<LLVM::CallOp>(use.getOwner());
                 return call && call.getCallee() &&
-                       call.getCallee()->starts_with("__quantum__rt__") &&
-                       call.getCallee()->ends_with("_record_output") &&
+                       (isOutputRecord(*call.getCallee()) ||
+                        *call.getCallee() == QIR_RESULT_ARRAY_RECORD_OUTPUT) &&
                        use.getOperandNumber() + 1 == call.getNumOperands();
               });
           metadata.useArrays |= !label;

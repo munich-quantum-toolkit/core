@@ -96,6 +96,14 @@ inline constexpr char QIR_TUPLE_RELEASE[] =
   }
 #include "mqt/Conversion/GateTable.def"
 
+/// Runtime output calls that take a value or container size and a label.
+/// The three-argument Result array call also accesses a buffer.
+[[nodiscard]] inline bool isOutputRecord(llvm::StringRef name) {
+  return name == QIR_RECORD_OUTPUT || name == QIR_BOOL_RECORD_OUTPUT ||
+         name == QIR_INT_RECORD_OUTPUT || name == QIR_DOUBLE_RECORD_OUTPUT ||
+         name == QIR_TUPLE_RECORD_OUTPUT || name == QIR_ARRAY_RECORD_OUTPUT;
+}
+
 /// A standard QIS gate and the layout of its operands.
 struct QISGate {
   qc::StandardGate gate;

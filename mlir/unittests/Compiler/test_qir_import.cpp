@@ -427,6 +427,12 @@ TEST(QIRImport, RejectsUnsupportedPrograms) {
   expectImportError(
       replace("body:\n", "body:\n  %bad = phi i64 [ 0, %output ]\n"),
       "Invalid QIR module");
+  expectImportError(replace("tuple_record_output", "custom_record_output"),
+                    "unsupported QIR function or arguments");
+  expectImportError(replace("tuple_record_output", "bool_record_output"),
+                    "unsupported QIR output record");
+  expectImportError(replace("rt__initialize", "rt__bool_record_output"),
+                    "unsupported QIR output record");
   expectImportError(
       replace("cnot__body(%Qubit* inttoptr (i64 2 to %Qubit*), %Qubit* null)",
               "cnot__body(%Qubit* null, %Qubit* null)"),
