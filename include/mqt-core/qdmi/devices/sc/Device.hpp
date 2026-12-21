@@ -15,7 +15,9 @@
 
 #include "mqt_sc_qdmi/device.h"
 
-#include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/DenseSet.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -23,7 +25,6 @@
 #include <optional>
 #include <string>
 #include <string_view>
-#include <utility>
 #include <vector>
 
 struct MQT_SC_QDMI_Device_Session_impl_d;
@@ -45,19 +46,23 @@ struct MQT_SC_QDMI_Operation_impl_d {
     std::optional<double> fidelity;
   };
 
+  struct Placements {
+    /// QDMI order. Both lookup tables borrow slices of these immutable handles.
+    std::vector<MQT_SC_QDMI_Site> handles;
+    llvm::DenseSet<llvm::ArrayRef<MQT_SC_QDMI_Site>> tuples;
+
+    void index(size_t arity);
+  };
+
   MQT_SC_QDMI_Device_Session_impl_d* owner = nullptr;
   std::string name;
   size_t numParameters = 0;
   size_t numQubits = 0;
-  /// Sorted lexicographically by site ID for lookup.
-  using SiteTuple = llvm::SmallVector<MQT_SC_QDMI_Site, 2>;
-  std::vector<SiteTuple> supportedSites;
-  /// Supported tuples in their configured order for QDMI queries.
-  std::vector<MQT_SC_QDMI_Site> flattenedSites;
+  std::optional<Placements> explicitSites;
   Calibration defaults;
-  /// Sorted by the same tuple order as supportedSites.
-  std::vector<std::pair<SiteTuple, Calibration>> overrides;
+  llvm::DenseMap<llvm::ArrayRef<MQT_SC_QDMI_Site>, Calibration> overrides;
 
+  [[nodiscard]] const Placements& placements() const;
   int queryProperty(size_t numSites, const MQT_SC_QDMI_Site* sites,
                     size_t numParams, const double* params,
                     QDMI_Operation_Property property, size_t size, void* value,
@@ -73,10 +78,9 @@ struct MQT_SC_QDMI_Device_Session_impl_d {
   std::string name;
   std::string durationUnit;
   double durationScaleFactor = 1.;
-  size_t qubitsNum = 0;
   std::vector<MQT_SC_QDMI_Site_impl_d> siteStorage;
-  std::vector<MQT_SC_QDMI_Site> sites;
-  std::vector<std::pair<MQT_SC_QDMI_Site, MQT_SC_QDMI_Site>> couplingMap;
+  MQT_SC_QDMI_Operation_impl_d::Placements sites;
+  MQT_SC_QDMI_Operation_impl_d::Placements couplingMap;
   std::vector<MQT_SC_QDMI_Operation_impl_d> operationStorage;
   std::vector<MQT_SC_QDMI_Operation> operations;
 
