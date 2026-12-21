@@ -29,13 +29,14 @@ mqt_mlir_target_use_project_options(MLIRQCPrograms)
 add_library(MLIRQCOProgramBuilder QCOProgramBuilder.cpp)
 target_link_libraries(
   MLIRQCOProgramBuilder
-  PUBLIC MLIRArithDialect
-         MLIRCBitDialect
-         MLIRFuncDialect
-         MLIRMQTDialect
-         MLIRSCFDialect
-         MLIRQCODialect
-         MLIRQTensorDialect
+  PUBLIC
+    MLIRArithDialect
+    MLIRCBitDialect
+    MLIRFuncDialect
+    MLIRMQTDialect
+    MLIRSCFDialect
+    MLIRQCODialect
+    MLIRQTensorDialect
   PRIVATE MLIRMQTUtils MLIRQCOUtils)
 target_sources(
   MLIRQCOProgramBuilder
