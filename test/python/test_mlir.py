@@ -134,7 +134,7 @@ def test_qir_import() -> None:
     program = QCProgram.from_qir((directory / "asymmetric.ll").read_text(encoding="utf-8"))
     bitcode = (directory / "asymmetric.bc").read_bytes()
     assert QCProgram.from_qir(bitcode).ir == program.ir
-    assert program.gate_counts() == {"x": 2, "measure": 3}
+    assert program.inspect().gate_counts == {"x": 2, "measure": 3}
     for source in (directory / "asymmetric.bc", (directory / "asymmetric.ll").read_text(encoding="utf-8")):
         compiled = compile_program(source)
         assert isinstance(compiled, QIRProgram)
@@ -264,7 +264,7 @@ def test_openqasm_import_versions(version_header: str, tmp_path: Path) -> None:
 
     for program in (QCProgram.from_openqasm_str(source), QCProgram.from_openqasm_file(path)):
         assert program.is_valid
-        assert program.num_gates() == 1
+        assert program.inspect().num_gates == 1
         assert compile_program(program, output=OutputFormat.QCO).is_valid
 
 
@@ -444,7 +444,7 @@ def test_jeff_multiple_segments() -> None:
     segments = program.to_segment_views()
     assert len(segments) > 1
     restored = JeffProgram.from_segments(segments).to_qco()
-    assert restored.num_gates() == 1200
+    assert restored.inspect().num_gates == 1200
 
 
 @pytest.mark.parametrize(
@@ -2501,11 +2501,11 @@ def test_program_inspection(*, qco: bool) -> None:
     qc = QCProgram.from_openqasm_str(QASM_STRING)
     program = qc.to_qco() if qco else qc
     info = program.inspect()
-    assert info.num_gates == program.num_gates() == 4
-    assert info.num_single_qubit_gates == program.num_single_qubit_gates() == 3
-    assert info.num_two_qubit_gates == program.num_two_qubit_gates() == 1
-    assert info.gate_counts == program.gate_counts() == {"cx": 1, "h": 1, "measure": 2}
-    assert info.control_flow_counts == program.control_flow_counts() == {}
+    assert info.num_gates == 4
+    assert info.num_single_qubit_gates == 3
+    assert info.num_two_qubit_gates == 1
+    assert info.gate_counts == {"cx": 1, "h": 1, "measure": 2}
+    assert info.control_flow_counts == {}
     assert info.operation_counts == program.operation_counts()
     assert info.operation_counts["qco.ctrl" if qco else "qc.ctrl"] == 1
     assert info.operation_counts["qco.x" if qco else "qc.x"] == 1
@@ -2516,15 +2516,7 @@ def test_program_inspection(*, qco: bool) -> None:
         program.to_qc()
     else:
         program.to_qco()
-    for query in (
-        "inspect",
-        "num_gates",
-        "num_single_qubit_gates",
-        "num_two_qubit_gates",
-        "gate_counts",
-        "control_flow_counts",
-        "operation_counts",
-    ):
+    for query in ("inspect", "operation_counts"):
         with pytest.raises(RuntimeError, match="consumed"):
             getattr(program, query)()
 
@@ -2557,9 +2549,9 @@ def test_program_inspection_matches_qiskit(frontend: str) -> None:
     for representation in (program, program.to_qco(copy=True)):
         info = representation.inspect()
         assert info.gate_counts == expected
-        assert info.num_gates == representation.num_gates() == circuit.size()
-        assert info.num_single_qubit_gates == representation.num_single_qubit_gates() == single
-        assert info.num_two_qubit_gates == representation.num_two_qubit_gates() == two
+        assert info.num_gates == circuit.size()
+        assert info.num_single_qubit_gates == single
+        assert info.num_two_qubit_gates == two
         dialect = "qco" if isinstance(representation, QCOProgram) else "qc"
         assert info.operation_counts[f"{dialect}.barrier"] == 3
         assert info.num_qubits == circuit.num_qubits  # Includes the idle qubit.

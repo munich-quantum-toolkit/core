@@ -201,10 +201,7 @@ qco = compiled.to_qco()
 print("QCO two-qubit gates:", qco.inspect().num_two_qubit_gates)
 ```
 
-For an individual count, use `num_gates()`, `num_single_qubit_gates()`,
-`num_two_qubit_gates()`, `gate_counts()`, `control_flow_counts()`, or
-`operation_counts()` directly on the program. These methods compute only the
-requested count. `operation_counts()` is available on every MLIR program type.
+`operation_counts()` is also available directly on every MLIR program type.
 
 MQT Core's static gate count describes the entry-point IR. Each gate in a
 structured control-flow region counts once, regardless of runtime paths or loop
