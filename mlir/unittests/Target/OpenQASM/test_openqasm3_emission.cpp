@@ -3462,6 +3462,20 @@ TEST(OpenQASM3EmissionTest, DefinesECRWithOneEntanglingGate) {
 TEST(OpenQASM3EmissionTest, RoundTripsIntegerExpressions) {
   constexpr std::array sources{
       R"qasm(OPENQASM 3.1;
+        output bit[2] result;
+        for int i in [-2:-1] {
+          result[i] = i < 0 && uint(i) > 2;
+          continue;
+        }
+      )qasm",
+      R"qasm(OPENQASM 3.1;
+        output bit[2] result;
+        for int i in [-1:-1:-2] {
+          for int j in [i:i+1] { result[i] = j > i; }
+          continue;
+        }
+      )qasm",
+      R"qasm(OPENQASM 3.1;
         include "stdgates.inc";
         qubit q;
         bit[3] bits = "000";
@@ -3511,7 +3525,9 @@ TEST(OpenQASM3EmissionTest, RoundTripsIntegerExpressions) {
     });
     auto emitted = qc::emitOpenQASM(*original, ProgramFormat::OpenQASM3);
     ASSERT_TRUE(succeeded(emitted));
-    auto restored = qc::translateOpenQASMToQC(*emitted, &context);
+    auto restored = qc::translateOpenQASMToQC(
+        *emitted, &context,
+        {.gatePolicy = openqasm::frontend::GatePolicy::Strict});
     ASSERT_TRUE(restored) << *emitted;
     expectOneSample(*restored, "11");
   }

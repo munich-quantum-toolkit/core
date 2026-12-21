@@ -66,6 +66,7 @@
 #include "mlir/IR/DialectRegistry.h"
 #include "mlir/IR/Dominance.h"
 #include "mlir/IR/Location.h"
+#include "mlir/IR/Matchers.h"
 #include "mlir/IR/Operation.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/SymbolTable.h"
@@ -954,6 +955,7 @@ private:
   DenseSet<Value> qubitReferenceStorage_;
   SmallVector<Value> resourceOrder;
   DenseMap<Value, std::string> valueNames;
+  llvm::SmallDenseSet<Value, 4> integerInductions;
   DenseMap<FloatAttr, std::string> floatTexts_;
   DenseSet<Value> returnedRegisters;
   SmallVector<ProgramOutput> outputs;
@@ -2611,10 +2613,9 @@ private:
                                     "signed integers support at most 64 bits")
                    : text;
       }
-      auto loop = scf::getForInductionVarOwner(operand);
       if (width > 1 && valueNames.contains(operand) &&
           isSigned == (operand.getType().isIndex() ||
-                       (loop && loop.getInductionVar() == operand))) {
+                       integerInductions.contains(operand))) {
         return text;
       }
       if (auto constant = operand.getDefiningOp<arith::ConstantOp>();
@@ -3447,11 +3448,13 @@ private:
     }
 
     const auto induction = uniqueName("i", nextLoop);
-    valueNames.try_emplace(body.getArgument(0),
-                           increment != nullptr &&
-                                   lowerBound.getType().isInteger(64)
-                               ? "uint[64](" + induction + ")"
-                               : induction);
+    // OpenQASM declares a signed induction variable for both scf.for and
+    // counted scf.while loops. Cast only at unsigned uses.
+    auto iv = body.getArgument(0);
+    valueNames.try_emplace(iv, induction);
+    if (!iv.getType().isIndex()) {
+      integerInductions.insert(iv);
+    }
 
     if (increment == nullptr && controlSupport_ &&
         failed(checkLoop(
@@ -3467,7 +3470,7 @@ private:
     *output << ':' << last << "] {\n";
     output->indent();
     auto* terminator = body.getTerminator();
-    auto yielded = terminator->getOperands().drop_front(offset);
+    auto yielded = terminator->getOperands().slice(offset, results.size());
     if (failed(emitBlock(body, increment != nullptr && increment->hasOneUse()
                                    ? increment
                                    : nullptr))) {
@@ -3476,13 +3479,12 @@ private:
     // Snapshot the exit decision before replacing any carried values.
     std::string flag;
     if (active) {
-      auto condition = emitExpression(yielded.back());
+      auto condition = emitExpression(active);
       if (failed(condition)) {
         return failure();
       }
       flag = uniqueName("active", nextScalar);
       *output << "bool " << flag << " = " << *condition << ";\n";
-      yielded = yielded.drop_back();
     }
     if (failed(assignEdge(results, yielded, terminator))) {
       return failure();
@@ -3507,6 +3509,11 @@ private:
     }
     auto lower = loop.getInits().front();
     auto upper = range->upper;
+    auto active =
+        range->active ? loop.getYieldOp().getOperands().back() : Value{};
+    if (active && matchPattern(active, m_One())) {
+      active = {};
+    }
     if (controlSupport_) {
       const bool guarded =
           !getConstantIntValue(lower) || !getConstantIntValue(upper);
@@ -3517,14 +3524,14 @@ private:
                             /*isSigned=*/true, scf::computeUbMinusLb);
       if (!controlSupport_->coversIteration(
               mqt::PayloadControlFeature::CountedIteration, depth, count) ||
-          (range->active && !controlSupport_->coversBranch(
-                                Value{}, depth + 1, [] { return false; }))) {
+          (active && !controlSupport_->coversBranch(Value{}, depth + 1,
+                                                    [] { return false; }))) {
         return emitConditionalLoop(loop);
       }
     }
     return emitCountedLoop(
         *loop.getAfterBody(), lower, upper, *getConstantIntValue(range->step),
-        loop.getInits().slice(1, loop.getNumResults() - 1), range->active,
+        loop.getInits().slice(1, loop.getNumResults() - 1), active,
         loop.getYieldOp().getOperand(0).getDefiningOp());
   }
 
