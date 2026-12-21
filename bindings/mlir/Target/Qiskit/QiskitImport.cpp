@@ -1454,31 +1454,29 @@ static void translateControlFlow(mlir::qc::QCProgramBuilder& builder,
     const auto keys = variables.slots();
     const auto saved = variables.variables;
     auto initial = variables.values(keys);
-    auto loop = mlir::scf::WhileOp::create(
-        builder, mlir::ValueRange(initial).getTypes(), initial,
-        [&](mlir::OpBuilder& nested, mlir::Location,
-            mlir::ValueRange arguments) {
-          mlir::OpBuilder::InsertionGuard guard(builder);
-          builder.setInsertionPoint(nested.getInsertionBlock(),
-                                    nested.getInsertionPoint());
-          variables.variables = saved;
-          variables.assign(keys, arguments);
-          mlir::scf::ConditionOp::create(
-              builder,
-              emitExpression(builder, condition, classicalBits, rootClbitMap,
-                             variables),
-              arguments);
-        },
-        [&](mlir::OpBuilder& nested, mlir::Location,
-            mlir::ValueRange arguments) {
-          mlir::OpBuilder::InsertionGuard guard(builder);
-          builder.setInsertionPoint(nested.getInsertionBlock(),
-                                    nested.getInsertionPoint());
-          variables.variables = saved;
-          variables.assign(keys, arguments);
-          translateBlock(*body, localParameters);
-          mlir::scf::YieldOp::create(builder, variables.values(keys));
-        });
+    const auto types = mlir::ValueRange(initial).getTypes();
+    // Build the regions after the loop is in the IR: imported opaque gates
+    // find the module through the parent operations.
+    auto loop = mlir::scf::WhileOp::create(builder, types, initial);
+    {
+      mlir::OpBuilder::InsertionGuard guard(builder);
+      const llvm::SmallVector<mlir::Location> locations(initial.size(),
+                                                        builder.getLoc());
+      auto* before =
+          builder.createBlock(&loop.getBefore(), {}, types, locations);
+      variables.variables = saved;
+      variables.assign(keys, before->getArguments());
+      mlir::scf::ConditionOp::create(builder,
+                                     emitExpression(builder, condition,
+                                                    classicalBits, rootClbitMap,
+                                                    variables),
+                                     before->getArguments());
+      auto* after = builder.createBlock(&loop.getAfter(), {}, types, locations);
+      variables.variables = saved;
+      variables.assign(keys, after->getArguments());
+      translateBlock(*body, localParameters);
+      mlir::scf::YieldOp::create(builder, variables.values(keys));
+    }
     variables.variables = saved;
     variables.assign(keys, loop.getResults());
     return;
