@@ -318,7 +318,7 @@ TEST_F(QCOMatrixTest, DenseUnitaryVerifierRejectsOutputArityMismatch) {
 
   ScopedDiagnosticHandler handler(context.get(),
                                   [](Diagnostic&) { return success(); });
-  EXPECT_TRUE(failed(unitary.verify()));
+  EXPECT_TRUE(failed(mlir::verify(unitary)));
   unitary.erase();
 }
 

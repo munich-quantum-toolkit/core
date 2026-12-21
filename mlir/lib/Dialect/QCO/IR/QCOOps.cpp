@@ -148,18 +148,11 @@ void IfOp::print(OpAsmPrinter& p) {
 }
 
 LogicalResult YieldOp::verify() {
-  SmallVector<Type> expectedTypes;
-  bool validParent = true;
-  TypeSwitch<Operation*>(getOperation()->getParentOp())
-      .Case<IfOp, IndexSwitchOp, InvOp, PowOp>([&](auto parent) {
-        llvm::append_range(expectedTypes, parent.getResultTypes());
-      })
-      .Case([&](CtrlOp parent) {
-        llvm::append_range(expectedTypes, parent.getTargetsOut().getTypes());
-      })
-      .Default([&](Operation*) { validParent = false; });
-  if (!validParent) {
-    return emitOpError("has an unsupported parent operation");
+  // ParentOneOf restricts the parent before this verifier runs.
+  auto* parent = getOperation()->getParentOp();
+  TypeRange expectedTypes = parent->getResultTypes();
+  if (auto ctrl = dyn_cast<CtrlOp>(parent)) {
+    expectedTypes = ctrl.getTargetsOut().getTypes();
   }
 
   if (getTargets().size() != expectedTypes.size()) {
@@ -168,8 +161,8 @@ LogicalResult YieldOp::verify() {
                          << getTargets().size();
   }
 
-  for (const auto [index, types] : llvm::enumerate(llvm::zip_equal(
-           getTargets().getTypes(), TypeRange(expectedTypes)))) {
+  for (const auto [index, types] : llvm::enumerate(
+           llvm::zip_equal(getTargets().getTypes(), expectedTypes))) {
     const auto [actual, expected] = types;
     if (actual != expected) {
       return emitOpError() << "operand " << index << " has type " << actual

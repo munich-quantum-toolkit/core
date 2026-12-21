@@ -186,9 +186,6 @@ void CtrlOp::build(OpBuilder& odsBuilder, OperationState& odsState,
 }
 
 LogicalResult CtrlOp::verifyRegions() {
-  if (getControlsIn().size() != getControlsOut().size()) {
-    return emitOpError("number of output controls must match input controls");
-  }
   return detail::verifyModifierBody(getOperation(), *getBody());
 }
 

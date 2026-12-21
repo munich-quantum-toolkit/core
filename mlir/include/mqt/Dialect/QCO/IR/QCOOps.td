@@ -556,7 +556,6 @@ def BarrierOp
       CArg<"StringAttr", "{}">:$label)>];
 
   let hasCanonicalizer = 1;
-  let hasVerifier = 1;
 }
 
 def CallOp
@@ -659,7 +658,6 @@ def CtrlOp
                                       "controls_in", "controls_out", "$_self">,
                  RangedTypesMatchWith<"target qubit types match", "targets_in",
                                       "targets_out", "$_self">,
-                 SameOperandsAndResultShape,
                  SingleBlockImplicitTerminator<"YieldOp">,
                  RecursivelySpeculatable, RecursiveMemoryEffects]> {
   let summary = "Apply a control modifier to a collection of gates";

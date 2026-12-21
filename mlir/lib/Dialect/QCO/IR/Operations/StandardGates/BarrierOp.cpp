@@ -49,13 +49,6 @@ struct MergeSubsequentBarrier final : OpRewritePattern<BarrierOp> {
 
 } // namespace
 
-LogicalResult BarrierOp::verify() {
-  if (getQubitsIn().size() != getQubitsOut().size()) {
-    return emitOpError("requires one output qubit for each input qubit");
-  }
-  return success();
-}
-
 void BarrierOp::build(OpBuilder& odsBuilder, OperationState& odsState,
                       ValueRange qubits, StringAttr label) {
   SmallVector<Type> resultTypes;
