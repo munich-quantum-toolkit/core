@@ -219,7 +219,8 @@ small sums. This keeps repeated parameter binding inexpensive.
 For example, an isolated `RX(a) RX(b) RZ(c)` can become one U gate with a global
 phase correction. When many independent rotations would contribute to the same
 phase, the default optimizer keeps the symbolic RZ gates separate. To prioritize
-gate count, run `program.fuse_single_qubit_unitary_runs(basis="u")` on a QCO
+gate count, run
+`program.run_pass_pipeline("fuse-single-qubit-unitary-runs{basis=u}")` on a QCO
 program. You can also call `program.bind_parameters(values, copy=True)` and run
 fusion on the bound copy. Binding alone leaves the gate sequence unchanged.
 

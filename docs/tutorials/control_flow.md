@@ -141,7 +141,7 @@ Compare the same program after explicit loop unrolling:
 
 ```{code-cell} ipython3
 unrolled = ghz_qco.copy()
-unrolled.unroll_quantum_loops()
+unrolled.run_pass_pipeline("func.func(quantum-loop-unroll)")
 unrolled_qc = unrolled.to_qc()
 assert unrolled_qc.inspect().num_two_qubit_gates == width - 1
 print(f"Controlled-X operations after unrolling: {unrolled_qc.inspect().num_two_qubit_gates}")

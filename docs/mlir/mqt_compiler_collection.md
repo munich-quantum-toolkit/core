@@ -495,9 +495,9 @@ available. {code}`OpenQASMProgram` instead owns immutable source text and
 remains reusable when passed to {code}`compile_program`.
 
 `cleanup()` folds classical expressions, removes structural scaffolding and
-normalizes global phases. To cancel, combine or specialize quantum gates, use
-`simplify-quantum` or an optimization method such as
-`merge_single_qubit_rotation_gates()`.
+normalizes global phases. To cancel, combine or specialize quantum gates, use a
+pass such as `simplify-quantum` or `merge-single-qubit-rotation-gates` with
+`run_pass_pipeline()`.
 
 The following example keeps the imported QC program, applies transformations to
 QCO, and converts the result back to QC:
@@ -506,8 +506,8 @@ QCO, and converts the result back to QC:
 qc = QCProgram.from_openqasm_str(bell_qasm)
 qco = qc.to_qco(copy=True)
 qco.cleanup()
-qco.merge_single_qubit_rotation_gates()
-qco.lift_hadamards()
+qco.run_pass_pipeline("merge-single-qubit-rotation-gates")
+qco.run_pass_pipeline("hadamard-lifting")
 final_qc = qco.to_qc()
 
 assert qc.is_valid
@@ -578,9 +578,9 @@ target compilation pipeline.
 
 Qubit reuse reduces the number of physical qubits needed by scheduling
 independent parts of a circuit in sequence. Two independent measured qubits can
-share a physical qubit if it is reset between uses. Use `reuse_qubits()` to
-apply this transformation directly, or `run_qubit_reuse_pipeline()` to prepare
-the program first.
+share a physical qubit if it is reset between uses. Run the `reuse-qubits` pass
+to apply this transformation directly, or the `mqt-qubit-reuse` pipeline to
+prepare the program first.
 
 The Bell circuit above needs two qubits for the controlled X. The combined
 pipeline moves the control measurement before the gate and uses its result to
@@ -591,8 +591,8 @@ only when you need the measurement results and can discard the quantum state.
 ```{code-cell} ipython3
 raw_reuse = QCProgram.from_openqasm_str(bell_qasm).to_qco()
 composite_reuse = raw_reuse.copy()
-raw_reuse.reuse_qubits()
-composite_reuse.run_qubit_reuse_pipeline()
+raw_reuse.run_pass_pipeline("reuse-qubits")
+composite_reuse.run_pass_pipeline("mqt-qubit-reuse")
 
 assert raw_reuse.inspect().num_qubits == 2
 assert composite_reuse.inspect().num_qubits == 1

@@ -514,7 +514,7 @@ def test_program_conversions_are_composable() -> None:
     assert isinstance(qco, QCOProgram)
 
     qco.cleanup()
-    qco.merge_single_qubit_rotation_gates()
+    qco.run_pass_pipeline("merge-single-qubit-rotation-gates")
     optimized = compile_program(qco, copy=True)
     assert_type(optimized, QCOProgram)
     assert isinstance(optimized, QCOProgram)
@@ -1740,7 +1740,7 @@ def test_symbolic_fusion_normalizes_gate_operands_after_scalar_expressions() -> 
     source.rz(angle, 0)
     program = QCProgram.from_qiskit(source).to_qco()
     program.cleanup()
-    program.fuse_single_qubit_unitary_runs(basis="zsxx")
+    program.run_pass_pipeline("fuse-single-qubit-unitary-runs{basis=zsxx}")
     result = program.to_qiskit(copy=True)
     assert result.parameters == source.parameters
     assert program.to_jeff().is_valid
@@ -2283,7 +2283,7 @@ def test_qco_program_runs_textual_pipeline(capfd: pytest.CaptureFixture[str]) ->
 
     qco.run_pass_pipeline("mqt-qco-default")
     qco.run_pass_pipeline("normalize-global-phases{drop-entry-phase=true}")
-    qco.lift_hadamards()
+    qco.run_pass_pipeline("hadamard-lifting")
 
     before = qco.ir
     with pytest.raises(RuntimeError, match="does not refer to a registered pass") as error:
@@ -2456,9 +2456,9 @@ def test_qco_program_reuses_qubits() -> None:
     c[1] = measure b;
     """
     program = QCProgram.from_openqasm_str(source).to_qco()
-    for method in ("reuse_qubits", "run_qubit_reuse_pipeline"):
+    for pipeline in ("reuse-qubits", "mqt-qubit-reuse"):
         reused = program.copy()
-        getattr(reused, method)()
+        reused.run_pass_pipeline(pipeline)
         info = reused.inspect()
         assert info.num_qubits == 1
         assert info.gate_counts["measure"] == 2

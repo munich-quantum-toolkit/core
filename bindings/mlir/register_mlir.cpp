@@ -2450,26 +2450,6 @@ Layout metadata is cleared unless ``preserve_layout=True``. Set this only when
 the passes keep wire and site identities or update the layout to reflect changes.
 The flag itself does not create or validate a mapping. Execution failure can leave
 partial changes; use ``copy()`` to preserve the input.)pb")
-      .def("merge_single_qubit_rotation_gates",
-           bindAction(&mlir::QCOProgram::mergeSingleQubitRotationGates),
-           "Merge adjacent single-qubit gates and commuting rotations across "
-           "controlled gates.")
-      .def(
-          "fuse_single_qubit_unitary_runs",
-          bindAction(&mlir::QCOProgram::fuseSingleQubitUnitaryRuns),
-          nb::kw_only(), "basis"_a = "zyz",
-          "Fuse single-qubit unitary runs into the chosen decomposition basis.")
-      .def("unroll_quantum_loops",
-           bindAction(&mlir::QCOProgram::unrollQuantumLoops), nb::kw_only(),
-           "unroll_factor"_a = -1,
-           "Unroll quantum loops, optionally using a maximum unroll factor.")
-      .def("lift_hadamards", bindAction(&mlir::QCOProgram::liftHadamards),
-           "Move Hadamard gates through compatible operations.")
-      .def("reuse_qubits", bindAction(&mlir::QCOProgram::reuseQubits),
-           "Reuse independent single-qubit allocations.")
-      .def("run_qubit_reuse_pipeline",
-           bindAction(&mlir::QCOProgram::runQubitReusePipeline),
-           "Prepare the program for qubit reuse and reuse eligible qubits.")
       .def("decompose_multi_controlled",
            bindAction(&mlir::QCOProgram::decomposeMultiControlled),
            nb::kw_only(), "min_qubits"_a = 3,

@@ -3871,7 +3871,7 @@ def test_merged_symbolic_rotations_round_trip() -> None:
     circuit.rx(-theta, 4)
     circuit.p(theta, 4)
     program = QCProgram.from_qiskit(circuit).to_qco()
-    program.merge_single_qubit_rotation_gates()
+    program.run_pass_pipeline("merge-single-qubit-rotation-gates")
     restored = program.to_qiskit()
 
     assert len(restored.data) == circuit.num_qubits
@@ -3895,7 +3895,7 @@ def test_merged_u_preserves_large_outer_phases() -> None:
     circuit.ry(0.4, 1)
     circuit.p(theta, 1)
     program = QCProgram.from_qiskit(circuit).to_qco()
-    program.merge_single_qubit_rotation_gates()
+    program.run_pass_pipeline("merge-single-qubit-rotation-gates")
     restored = program.to_qiskit(copy=True)
 
     assert restored.size() == 2
@@ -3937,7 +3937,7 @@ def test_long_rotation_sums_bind_after_qpy_round_trip() -> None:
     for angle in angles:
         circuit.ry(angle, 1)
     program = QCProgram.from_qiskit(circuit).to_qco()
-    program.merge_single_qubit_rotation_gates()
+    program.run_pass_pipeline("merge-single-qubit-rotation-gates")
     data = BytesIO()
     qpy.dump(program.to_qiskit(), data, version=17)
     data.seek(0)
@@ -3966,7 +3966,7 @@ def test_rotation_merge_keeps_deep_expressions_exportable() -> None:
     circuit.cx(0, 1)
     values = {theta: 0.37}
     program = QCProgram.from_qiskit(circuit).to_qco()
-    program.fuse_single_qubit_unitary_runs(basis="u")
+    program.run_pass_pipeline("fuse-single-qubit-unitary-runs{basis=u}")
     synthesized = program.to_qiskit()
     assert synthesized.size() == 2
     np.testing.assert_allclose(
@@ -4088,7 +4088,7 @@ def test_symbolic_angles_for_qiskit_output() -> None:
         np.testing.assert_allclose(Operator(restored).data, Operator(expected).data, rtol=0, atol=1e-12)
 
     qco = program.to_qco()
-    qco.merge_single_qubit_rotation_gates()
+    qco.run_pass_pipeline("merge-single-qubit-rotation-gates")
     assert qco.to_qiskit().num_parameters == 1
 
 
@@ -4106,7 +4106,7 @@ def test_rotation_merge_retains_custom_gate_parameters(tail: type[library.RXGate
     circuit = QuantumCircuit(1)
     circuit.append(definition.to_gate(), [0])
     program = QCProgram.from_qiskit(circuit).to_qco()
-    program.merge_single_qubit_rotation_gates()
+    program.run_pass_pipeline("merge-single-qubit-rotation-gates")
     stream = BytesIO()
     qpy.dump(program.to_qiskit(), stream, version=17)
     stream.seek(0)
@@ -4134,7 +4134,7 @@ def test_merged_gate_arguments_avoid_name_conflicts(*, nested: bool) -> None:
     circuit = QuantumCircuit(1)
     circuit.append(body.to_gate(), [0])
     program = QCProgram.from_qiskit(circuit).to_qco()
-    program.merge_single_qubit_rotation_gates()
+    program.run_pass_pipeline("merge-single-qubit-rotation-gates")
     restored = program.to_qiskit()
 
     assert restored.data[0].operation.params == [a, b]
@@ -4157,7 +4157,7 @@ def test_fusion_cancels_rotations_with_reused_custom_gate_parameter() -> None:
     circuit = QuantumCircuit(1)
     circuit.append(definition.to_gate(), [0])
     program = QCProgram.from_qiskit(circuit).to_qco()
-    program.fuse_single_qubit_unitary_runs(basis="zyz")
+    program.run_pass_pipeline("fuse-single-qubit-unitary-runs{basis=zyz}")
     restored = program.to_qiskit()
     assert restored.data[0].operation.definition.size() == 1
     np.testing.assert_allclose(
@@ -4180,7 +4180,7 @@ def test_mixed_rotations_with_local_parameters_round_trip() -> None:
         circuit.ry(0.2, 0)
         circuit.append(definition.to_gate(), [0])
     program = QCProgram.from_qiskit(circuit).to_qco()
-    program.merge_single_qubit_rotation_gates()
+    program.run_pass_pipeline("merge-single-qubit-rotation-gates")
     restored = program.to_qiskit()
 
     loop = restored.data[0].operation
