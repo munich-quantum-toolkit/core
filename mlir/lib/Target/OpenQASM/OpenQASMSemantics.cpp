@@ -554,6 +554,22 @@ private:
     }
   }
 
+  void mergeLoopInitialization(ArrayRef<FlowState> exits, bool fallsThrough) {
+    if (!fallsThrough && !exits.empty()) {
+      // Start with a reachable exit and omit slots local to the loop body.
+      const auto& first = exits.front();
+      std::copy_n(first.bits.begin(), initializedBits.size(),
+                  initializedBits.begin());
+      indexedWrites_ = first.indexedWrites;
+      std::copy_n(first.scalars.begin(), initializedScalars.size(),
+                  initializedScalars.begin());
+      exits = exits.drop_front();
+    }
+    for (const auto& state : exits) {
+      intersectInitialization(state);
+    }
+  }
+
   // A scalar reassigned on any iteration has no known value after the loop.
   void forgetLoopAssignments(ArrayRef<uint64_t> entryGenerations) {
     for (auto [entry, current, value] : llvm::zip_equal(
@@ -5524,6 +5540,7 @@ private:
     const auto bodyResult =
         analyzeBody(loop.body, result.body, /*global=*/false);
     result.indexesQubits = dynamicQubitIndices_ != indicesBefore;
+    const bool fallsThrough = reachable;
     auto exits = std::move(loopExits.back());
     loopExits.pop_back();
     reachable = entryReachable;
@@ -5543,12 +5560,10 @@ private:
     if (!nonempty) {
       intersectInitialization(before);
     } else {
+      mergeLoopInitialization(exits, fallsThrough);
       // A break can skip later iterations even if it follows a write.
-      bool complete = true;
-      for (const auto& state : exits) {
-        intersectInitialization(state);
-        complete &= state.continuing;
-      }
+      const bool complete = llvm::all_of(
+          exits, [](const auto& state) { return state.continuing; });
       indexedWrites_.remove_if([&](const IndexedWrite& write) {
         const auto& [reg, index, scale, offset] = write;
         const auto slot = registerStateSlots_[reg];
@@ -5597,15 +5612,7 @@ private:
     forgetLoopAssignments(before.scalarGenerations);
     llvm::erase_if(exits, [](const auto& state) { return state.continuing; });
     if (constantCondition(condition) == true && !exits.empty()) {
-      const auto& first = exits.front();
-      std::copy_n(first.bits.begin(), initializedBits.size(),
-                  initializedBits.begin());
-      indexedWrites_ = first.indexedWrites;
-      std::copy_n(first.scalars.begin(), initializedScalars.size(),
-                  initializedScalars.begin());
-      for (const auto& state : exits) {
-        intersectInitialization(state);
-      }
+      mergeLoopInitialization(exits, /*fallsThrough=*/false);
     } else {
       intersectInitialization(before);
     }
@@ -5691,13 +5698,6 @@ private:
     }
 
     restore(merged);
-    if (!anyFallthrough) {
-      // An absent fallthrough path must not constrain loop-exit initialization.
-      for (size_t reg = 0; reg < initializedBits.size(); ++reg) {
-        mutableBitInitialization(reg).set();
-      }
-      llvm::fill(initializedScalars, true);
-    }
     reachable = anyFallthrough;
     return addStatement(location, std::move(result));
   }
