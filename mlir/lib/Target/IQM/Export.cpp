@@ -23,12 +23,10 @@
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/StringSet.h"
 #include "llvm/ADT/Twine.h"
-#include "llvm/Analysis/ValueTracking.h"
 #include "llvm/IR/BasicBlock.h"
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/Function.h"
 #include "llvm/IR/InstrTypes.h"
-#include "llvm/IR/Instruction.h"
 #include "llvm/IR/Instructions.h"
 #include "llvm/IR/Module.h"
 #include "llvm/IR/Type.h"
@@ -51,19 +49,8 @@ static llvm::Error fail(const Twine& message) {
 }
 
 static std::optional<uint64_t> staticIndex(const llvm::Value* value) {
-  if (llvm::isa<llvm::ConstantPointerNull>(value)) {
-    return 0;
-  }
-  const auto* cast = llvm::dyn_cast<llvm::ConstantExpr>(value);
-  if (cast == nullptr || cast->getOpcode() != llvm::Instruction::IntToPtr) {
-    return std::nullopt;
-  }
-  const auto* index = llvm::dyn_cast<llvm::ConstantInt>(cast->getOperand(0));
-  if (index == nullptr || index->isNegative() ||
-      index->getValue().getActiveBits() > 64) {
-    return std::nullopt;
-  }
-  return index->getZExtValue();
+  const auto index = staticResource(value);
+  return index && !index->isNegative() ? index->tryZExtValue() : std::nullopt;
 }
 
 static std::optional<double> parameter(const llvm::Value* value) {
@@ -185,13 +172,12 @@ private:
     if (llvm::isa<llvm::ConstantPointerNull>(label)) {
       registerName_ = "c" + std::to_string(registerCount_);
     } else {
-      StringRef name;
-      if (!llvm::getConstantStringInfo(label, name, false) ||
-          !name.contains('\0') || !llvm::json::isUTF8(name.split('\0').first)) {
+      const auto name = outputLabel(label);
+      if (!name || !llvm::json::isUTF8(*name)) {
         return fail(
             "output labels must be constant null-terminated UTF-8 strings");
       }
-      registerName_ = name.split('\0').first.str();
+      registerName_ = name->str();
     }
     registerSize_ = pendingArrayElements_ = size;
     ++registerCount_;

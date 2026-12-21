@@ -11,6 +11,7 @@ add_mlir_library(
   EXCLUDE_FROM_LIBMLIR
   TranslateQIRToQC.cpp
   LINK_COMPONENTS
+  Analysis
   Core
   IRReader
   LINK_LIBS

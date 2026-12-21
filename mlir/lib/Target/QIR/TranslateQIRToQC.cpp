@@ -42,8 +42,8 @@
 #include "llvm/ADT/PostOrderIterator.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringRef.h"
-#include "llvm/ADT/StringSet.h"
 #include "llvm/ADT/StringSwitch.h"
 #include "llvm/ADT/Twine.h"
 #include "llvm/IR/BasicBlock.h"
@@ -51,7 +51,6 @@
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/DerivedTypes.h"
 #include "llvm/IR/Function.h"
-#include "llvm/IR/GlobalVariable.h"
 #include "llvm/IR/InstrTypes.h"
 #include "llvm/IR/Instruction.h"
 #include "llvm/IR/Instructions.h"
@@ -138,35 +137,11 @@ static StringRef mathOperation(StringRef function) {
       .Default({});
 }
 
-/// Return the ID of a static qubit or result: `null` or `inttoptr (i64 N)`
-/// with N below 2^63.
+/// Return a static qubit or Result ID that fits a nonnegative MLIR index.
 static std::optional<uint64_t> staticID(const llvm::Value* value) {
-  if (value == nullptr) {
-    return std::nullopt;
-  }
-  if (isa<llvm::ConstantPointerNull>(value)) {
-    return 0;
-  }
-  const auto* cast = dyn_cast<llvm::ConstantExpr>(value);
-  const auto* id =
-      cast != nullptr && cast->getOpcode() == llvm::Instruction::IntToPtr
-          ? dyn_cast<llvm::ConstantInt>(cast->getOperand(0))
-          : nullptr;
-  return id != nullptr && id->getValue().isIntN(63)
-             ? std::optional(id->getZExtValue())
-             : std::nullopt;
-}
-
-/// Return an output label, or an empty name for `null` and other pointers.
-static StringRef outputLabel(const llvm::Value* value) {
-  const auto* global =
-      dyn_cast<llvm::GlobalVariable>(value->stripPointerCasts());
-  const auto* data =
-      global != nullptr && global->hasInitializer()
-          ? dyn_cast<llvm::ConstantDataSequential>(global->getInitializer())
-          : nullptr;
-  return data != nullptr && data->isCString() ? data->getAsCString()
-                                              : StringRef{};
+  const auto id = qir::staticResource(value);
+  return id && id->isIntN(63) ? std::optional(id->getZExtValue())
+                              : std::nullopt;
 }
 
 /// Return a constant that fits a non-negative `int32_t`.
@@ -460,12 +435,18 @@ private:
                : Value();
   }
 
-  Value allocRegister(int64_t size, const llvm::Value* label) {
-    // Repeated labels are valid QIR, but register names are unique.
-    auto name = outputLabel(label).str();
-    for (size_t suffix = 0; !name.empty() && !labels_.insert(name).second;) {
-      name = (outputLabel(label) + "_" + Twine(++suffix)).str();
+  // Output labels can repeat and can also name the generated qubit register.
+  std::string registerName(StringRef base) {
+    auto name = base.str();
+    while (!name.empty() && !labels_.try_emplace(name).second) {
+      name = (base + "_" + Twine(++labels_[base])).str();
     }
+    return name;
+  }
+
+  Value allocRegister(int64_t size, const llvm::Value* label) {
+    const auto name =
+        registerName(qir::outputLabel(label).value_or(StringRef{}));
     registerSize_ = pendingElements_ = size;
     return outputs_.emplace_back(
         builder_.allocClassicalBitRegister(size, name));
@@ -559,7 +540,7 @@ private:
       builder_.setInsertionPoint(region_);
       if (!qubits_) {
         qubits_ = builder_.allocQubitRegisterStorage(
-            static_cast<int64_t>(numQubits_), "q");
+            static_cast<int64_t>(numQubits_), registerName("q"));
       }
       loaded = builder_.loadQubit(
           qubits_, builder_.indexConstant(static_cast<int64_t>(id)));
@@ -932,7 +913,7 @@ private:
   SmallVector<Value> outputs_;
   SmallVector<const llvm::Value*> scalars_;
   SmallVector<Type> scalarTypes_;
-  llvm::StringSet<> labels_;
+  llvm::StringMap<size_t> labels_;
   llvm::MapVector<uint64_t, Bit> bits_;
   DenseMap<const llvm::CallInst*, Bit> records_;
   int64_t registerSize_ = 0;
