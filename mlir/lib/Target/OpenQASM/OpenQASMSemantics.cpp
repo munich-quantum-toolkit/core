@@ -462,7 +462,7 @@ private:
   using BitInitialization = llvm::BitVector;
   struct Induction {
     std::optional<unsigned> dimension;
-    int64_t start = 0;
+    int64_t first = 0;
     int64_t last = 0;
     // Zero denotes an unknown or empty range.
     int64_t step = 0;
@@ -782,7 +782,7 @@ private:
       }
       const auto& coefficient = form.coefficients[*iv.dimension];
       extreme +=
-          coefficient * ((coefficient > 0) == upper ? iv.last : iv.start);
+          coefficient * ((coefficient > 0) == upper ? iv.last : iv.first);
     }
     return upper ? extreme <= bound : extreme >= bound;
   }
@@ -4464,7 +4464,7 @@ private:
     }
     const auto& [reg, scalar, scale, offset] = write;
     const auto width = static_cast<int64_t>(program.registers[reg].width);
-    auto first = DynamicAPInt(iv.start) * scale + offset;
+    auto first = DynamicAPInt(iv.first) * scale + offset;
     auto last = DynamicAPInt(iv.last) * scale + offset;
     const auto stride = abs(DynamicAPInt(iv.step) * scale);
     if (first < 0 && last < 0) {
@@ -5431,12 +5431,12 @@ private:
       }
       if (affineEndpoints && delta && isAffineConstant(*startForm) &&
           isAffineConstant(*stopForm)) {
-        induction.start = static_cast<int64_t>(startForm->constant);
+        induction.first = static_cast<int64_t>(startForm->constant);
         const auto stop = static_cast<int64_t>(stopForm->constant);
         nonempty =
-            *delta > 0 ? induction.start <= stop : induction.start >= stop;
+            *delta > 0 ? induction.first <= stop : induction.first >= stop;
         if (*nonempty &&
-            (type == ScalarType::Int || std::min(induction.start, stop) >= 0)) {
+            (type == ScalarType::Int || std::min(induction.first, stop) >= 0)) {
           // A stride can skip the inclusive stop. The distance may exceed i64.
           const auto distance = stopForm->constant - startForm->constant;
           induction.last = static_cast<int64_t>(
@@ -5464,7 +5464,7 @@ private:
             id = addConstant({.type = ScalarType::Int, .value = value});
           }
         };
-        fold(result.start, induction.start);
+        fold(result.start, induction.first);
         fold(result.step, induction.step);
         fold(result.stop, static_cast<int64_t>(stopForm->constant));
       } else if (result.provenPositiveRange) {
@@ -6515,7 +6515,7 @@ private:
       const auto& [regId, scalar, scale, offset] = *write;
       const auto iv = activeInductions.lookup(scalar);
       if (indexRange(*write, iv)) {
-        bit.sign = iv.start < 0 ? IndexSign::Negative : IndexSign::NonNegative;
+        bit.sign = iv.first < 0 ? IndexSign::Negative : IndexSign::NonNegative;
       }
     }
     bits.push_back(bit);

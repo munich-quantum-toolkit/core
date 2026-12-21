@@ -155,11 +155,12 @@ enum class BitVectorExpressionKind : uint8_t {
 };
 
 struct BitReference {
+  enum class IndexSign : uint8_t { Unknown, NonNegative, Negative };
+
   RegisterId reg = 0;
   uint64_t index = 0;
   std::optional<ExpressionId> dynamicIndex;
-  /// Proven indices need no runtime check for negative indexing.
-  enum class IndexSign : uint8_t { Unknown, NonNegative, Negative };
+  /// The sign of `dynamicIndex` when analysis proves it is in bounds.
   IndexSign sign = IndexSign::Unknown;
 };
 
