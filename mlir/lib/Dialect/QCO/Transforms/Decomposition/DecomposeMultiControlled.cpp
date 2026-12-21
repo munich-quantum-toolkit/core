@@ -1845,26 +1845,27 @@ static OpResult precedingFlip(CtrlOp gate, CtrlOp last, size_t& varying) {
 // Factoring across intervening gates reschedules interactions. A longer
 // run also introduces several new edges between the varying wires.
 static bool changesFlipNetwork(ModuleOp moduleOp) {
-  return moduleOp
-      .walk([](CtrlOp last) {
-        if (!isPlainControlledX(last, 2) ||
-            !isa<func::FuncOp>(last->getParentOp())) {
-          return WalkResult::advance();
+  for (auto func : moduleOp.getOps<func::FuncOp>()) {
+    for (auto& block : func.getBody()) {
+      for (auto last : block.getOps<CtrlOp>()) {
+        if (!isPlainControlledX(last, 2)) {
+          continue;
         }
         size_t varying = 3;
         auto output = precedingFlip(last, last, varying);
         if (!output) {
-          return WalkResult::advance();
+          continue;
         }
         auto prior = cast<CtrlOp>(output.getOwner());
         varying = output.getResultNumber();
         if (last->getPrevNode() != prior.getOperation() ||
             precedingFlip(prior, last, varying)) {
-          return WalkResult::interrupt();
+          return true;
         }
-        return WalkResult::advance();
-      })
-      .wasInterrupted();
+      }
+    }
+  }
+  return false;
 }
 
 // Equal controls toggle every target by the same product. With one
