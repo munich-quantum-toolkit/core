@@ -2784,7 +2784,8 @@ validateCircuit(const ExportedCircuit& circuit,
   }
 }
 
-static void emitCircuit(ExportedCircuit& circuit, CircuitWriter& writer) {
+static void emitCircuit(ExportedCircuit& circuit, CircuitWriter& writer,
+                        TargetUse use) {
   writer.setGlobalPhase(circuit.globalPhase);
   for (const auto& variable : circuit.variables) {
     writer.declareVariable(variable);
@@ -2797,7 +2798,8 @@ static void emitCircuit(ExportedCircuit& circuit, CircuitWriter& writer) {
       break;
     case ExportedInstruction::Kind::CustomGate:
       writer.addCustomGate(instruction.customGate, instruction.qubits,
-                           instruction.parameters, instruction.modifiers);
+                           instruction.parameters, instruction.modifiers,
+                           use == TargetUse::QPY);
       break;
     case ExportedInstruction::Kind::Measure:
       writer.addMeasure(instruction.qubits.front(), instruction.clbit);
@@ -2825,7 +2827,7 @@ static void emitCircuit(ExportedCircuit& circuit, CircuitWriter& writer) {
       blocks.reserve(control.blocks.size());
       for (auto& block : control.blocks) {
         auto blockWriter = writer.createBlock();
-        emitCircuit(block, *blockWriter);
+        emitCircuit(block, *blockWriter, use);
         blocks.push_back(std::move(blockWriter));
       }
       writer.addControlFlow(control.kind, std::move(control.target),
@@ -3067,7 +3069,7 @@ exportCircuitImpl(mlir::QCProgram program, const mlir::CompilerTarget* target,
   }
   for (auto& definition : gateDefinitions) {
     auto definitionWriter = translation->createCircuit(definition.numQubits);
-    emitCircuit(definition.circuit, *definitionWriter);
+    emitCircuit(definition.circuit, *definitionWriter, use);
     translation->registerCustomGate(definition.symbol, definition.name,
                                     definition.formalParameters,
                                     std::move(definitionWriter));
@@ -3080,7 +3082,7 @@ exportCircuitImpl(mlir::QCProgram program, const mlir::CompilerTarget* target,
                           list == &state.classical);
     }
   }
-  emitCircuit(circuit, *writer);
+  emitCircuit(circuit, *writer, use);
   if (layout && layout->sites && target != nullptr &&
       llvm::all_of(*layout->sites, [&](auto site) {
         return target->vertexForSite(site).has_value();

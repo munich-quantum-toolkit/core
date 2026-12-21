@@ -2453,7 +2453,8 @@ public:
 
   void addCustomGate(std::string_view name, llvm::ArrayRef<uint32_t> qubits,
                      const std::vector<Parameter>& parameters,
-                     const std::vector<GateModifier>& gateModifiers) override {
+                     const std::vector<GateModifier>& gateModifiers,
+                     bool forQPY) override {
     const auto gate = gates_->find(name);
     if (gate == gates_->end()) {
       throw std::runtime_error("Qiskit custom Gate '" + std::string(name) +
@@ -2520,7 +2521,25 @@ public:
                         parameterMap.attr("values")());
       operation.attr("definition") = std::move(bound);
     }
-    if (!gateModifiers.empty()) {
+    // QPY 17 loses the parameter table of annotated operations. Materialize
+    // symbolic modifiers until Qiskit restores their parameters on load.
+    if (forQPY && !gateModifiers.empty() &&
+        nb::cast<bool>(operation.attr("is_parameterized")())) {
+      for (const auto& modifier : gateModifiers) {
+        switch (modifier.kind) {
+        case GateModifierKind::Inverse:
+          operation = operation.attr("inverse")(nb::arg("annotated") = false);
+          break;
+        case GateModifierKind::Control:
+          operation = operation.attr("control")(modifier.numControls,
+                                                nb::arg("annotated") = false);
+          break;
+        case GateModifierKind::Power:
+          throw std::runtime_error(
+              "Bind custom gate parameters before exporting a power to QPY");
+        }
+      }
+    } else if (!gateModifiers.empty()) {
       nb::list modifiers;
       for (const auto& modifier : gateModifiers) {
         switch (modifier.kind) {

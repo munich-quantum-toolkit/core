@@ -1693,6 +1693,41 @@ def test_modified_custom_definitions_round_trip(
     assert np.allclose(Operator(restored).data, Operator(circuit).data)
 
 
+def test_qpy_binds_modified_custom_gate_parameters() -> None:
+    """Bind the original parameter after reloading a controlled inverse with a relative phase."""
+    theta = Parameter("theta")
+    definition = QuantumCircuit(1, name="turn")
+    definition.rx(theta, 0)
+    definition.global_phase = theta / 3
+    circuit = QuantumCircuit(2)
+    circuit.append(AnnotatedOperation(definition.to_gate(), [InverseModifier(), ControlModifier(1)]), [1, 0])
+
+    (restored,) = qpy.load(BytesIO(compile_program(circuit, output=OutputFormat.QPY)))
+    values = {theta: 0.37}
+    np.testing.assert_allclose(
+        Operator(restored.assign_parameters(values)).data,
+        Operator(circuit.assign_parameters(values)).data,
+        atol=1e-12,
+        rtol=0,
+    )
+
+
+def test_qpy_rejects_unbindable_custom_gate_power() -> None:
+    """Require binding before writing a deferred custom gate power to QPY."""
+    theta = Parameter("theta")
+    definition = QuantumCircuit(1, name="turn")
+    definition.rx(theta, 0)
+    circuit = QuantumCircuit(1)
+    circuit.append(AnnotatedOperation(definition.to_gate(), PowerModifier(0.5)), [0])
+
+    with pytest.raises(RuntimeError, match="Bind custom gate parameters"):
+        compile_program(circuit, output=OutputFormat.QPY)
+
+    bound = circuit.assign_parameters({theta: 0.43})
+    (restored,) = qpy.load(BytesIO(compile_program(bound, output=OutputFormat.QPY)))
+    np.testing.assert_allclose(Operator(restored).data, Operator(bound).data, atol=1e-12, rtol=0)
+
+
 def test_mixed_custom_gate_modifiers_are_canonicalized() -> None:
     """Preserve semantics while combining commuting closed controls."""
     definition = QuantumCircuit(1, name="custom")

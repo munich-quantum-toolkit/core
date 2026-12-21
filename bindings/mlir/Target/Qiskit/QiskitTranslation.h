@@ -465,7 +465,8 @@ public:
   virtual void addCustomGate(std::string_view name,
                              llvm::ArrayRef<uint32_t> qubits,
                              const std::vector<Parameter>& parameters,
-                             const std::vector<GateModifier>& modifiers) = 0;
+                             const std::vector<GateModifier>& modifiers,
+                             bool forQPY) = 0;
   virtual void addMeasure(uint32_t qubit, uint32_t clbit) = 0;
   virtual void addReset(uint32_t qubit) = 0;
   virtual void addDelay(uint32_t qubit, const DelayDuration& duration) = 0;
