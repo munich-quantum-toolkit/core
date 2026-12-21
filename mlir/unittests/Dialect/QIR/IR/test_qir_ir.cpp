@@ -26,6 +26,7 @@
 #include "mlir/IR/DialectRegistry.h"
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/IR/OperationSupport.h"
+#include "mlir/IR/OwningOpRef.h"
 #include "mlir/IR/Verifier.h"
 #include "mlir/Parser/Parser.h"
 #include "mlir/Pass/PassManager.h"
@@ -230,8 +231,8 @@ TEST_F(QIRTest, ResultLabelsAvoidConflictingSymbols) {
 TEST_F(QIRTest, ReusedDeclarationsPreserveAttributesIdempotently) {
   OpBuilder builder(context.get());
   const auto location = builder.getUnknownLoc();
-  auto moduleOp = ModuleOp::create(location);
-  builder.setInsertionPointToStart(moduleOp.getBody());
+  OwningOpRef moduleOp = ModuleOp::create(location);
+  builder.setInsertionPointToStart(moduleOp->getBody());
   const auto ptrType = LLVM::LLVMPointerType::get(context.get());
   const Type voidType = LLVM::LLVMVoidType::get(context.get());
   const auto nounwind = builder.getStringAttr("nounwind");
@@ -254,10 +255,10 @@ TEST_F(QIRTest, ReusedDeclarationsPreserveAttributesIdempotently) {
                          builder.getArrayAttr({nounwind, targetCPU}));
 
     EXPECT_EQ(
-        getOrCreateFunctionDeclaration(builder, moduleOp, name, functionType),
+        getOrCreateFunctionDeclaration(builder, *moduleOp, name, functionType),
         declaration);
     EXPECT_EQ(
-        getOrCreateFunctionDeclaration(builder, moduleOp, name, functionType),
+        getOrCreateFunctionDeclaration(builder, *moduleOp, name, functionType),
         declaration);
 
     const auto passthrough =
@@ -283,8 +284,8 @@ TEST_F(QIRTest, MetadataPassRequiresExactlyOneEntryPointAtomically) {
     SCOPED_TRACE(testing::Message() << "numEntryPoints=" << numEntryPoints);
     OpBuilder builder(context.get());
     const auto location = builder.getUnknownLoc();
-    auto module = ModuleOp::create(location);
-    builder.setInsertionPointToStart(module.getBody());
+    OwningOpRef module = ModuleOp::create(location);
+    builder.setInsertionPointToStart(module->getBody());
     const auto functionType =
         LLVM::LLVMFunctionType::get(LLVM::LLVMVoidType::get(context.get()), {});
     for (size_t i = 0; i < std::max<size_t>(numEntryPoints, 1); ++i) {
@@ -297,22 +298,23 @@ TEST_F(QIRTest, MetadataPassRequiresExactlyOneEntryPointAtomically) {
       auto* block = function.addEntryBlock(builder);
       builder.setInsertionPointToEnd(block);
       LLVM::ReturnOp::create(builder, location, ValueRange{});
-      builder.setInsertionPointToEnd(module.getBody());
+      builder.setInsertionPointToEnd(module->getBody());
     }
-    ASSERT_TRUE(succeeded(verify(module)));
+    ASSERT_TRUE(succeeded(verify(*module)));
 
-    OwningOpRef<ModuleOp> before = cast<ModuleOp>(module->clone());
-    EXPECT_TRUE(failed(attachQIRMetadata(module)));
+    OwningOpRef before = module->clone();
+    EXPECT_TRUE(failed(attachQIRMetadata(*module)));
     EXPECT_TRUE(OperationEquivalence::isEquivalentTo(
-        module, before->getOperation(), OperationEquivalence::Flags::None));
+        module.get(), before->getOperation(),
+        OperationEquivalence::Flags::None));
   }
 }
 
 TEST_F(QIRTest, PreservesUnrelatedMetadataIdempotently) {
   OpBuilder builder(context.get());
   const auto location = builder.getUnknownLoc();
-  auto module = ModuleOp::create(location);
-  builder.setInsertionPointToStart(module.getBody());
+  OwningOpRef module = ModuleOp::create(location);
+  builder.setInsertionPointToStart(module->getBody());
   const auto unrelated =
       LLVM::ModuleFlagAttr::get(context.get(), LLVM::ModFlagBehavior::Warning,
                                 builder.getStringAttr("Debug Info Version"),
@@ -338,17 +340,17 @@ TEST_F(QIRTest, PreservesUnrelatedMetadataIdempotently) {
   auto* block = main.addEntryBlock(builder);
   builder.setInsertionPointToEnd(block);
   LLVM::ReturnOp::create(builder, location, ValueRange{});
-  ASSERT_TRUE(succeeded(verify(module)));
+  ASSERT_TRUE(succeeded(verify(*module)));
 
-  ASSERT_TRUE(succeeded(attachQIRMetadata(module)));
-  const auto preserved = findModuleFlag(module, "Debug Info Version");
+  ASSERT_TRUE(succeeded(attachQIRMetadata(*module)));
+  const auto preserved = findModuleFlag(*module, "Debug Info Version");
   ASSERT_TRUE(preserved);
   EXPECT_EQ(preserved.getBehavior(), LLVM::ModFlagBehavior::Warning);
   EXPECT_EQ(cast<IntegerAttr>(preserved.getValue()).getInt(), 3);
-  const auto qirMajor = findModuleFlag(module, "qir_major_version");
+  const auto qirMajor = findModuleFlag(*module, "qir_major_version");
   ASSERT_TRUE(qirMajor);
   EXPECT_EQ(cast<IntegerAttr>(qirMajor.getValue()).getInt(), 2);
-  EXPECT_FALSE(findModuleFlag(module, "writable_results"));
+  EXPECT_FALSE(findModuleFlag(*module, "writable_results"));
 
   const auto passthrough = main.getPassthroughAttr();
   ASSERT_TRUE(passthrough);
@@ -359,10 +361,10 @@ TEST_F(QIRTest, PreservesUnrelatedMetadataIdempotently) {
   EXPECT_EQ(llvm::count(passthrough, baseProfile), 1U);
   EXPECT_FALSE(llvm::is_contained(passthrough, staleProfile));
 
-  OwningOpRef<ModuleOp> afterFirstRun = cast<ModuleOp>(module->clone());
-  ASSERT_TRUE(succeeded(attachQIRMetadata(module)));
+  OwningOpRef afterFirstRun = module->clone();
+  ASSERT_TRUE(succeeded(attachQIRMetadata(*module)));
   EXPECT_TRUE(OperationEquivalence::isEquivalentTo(
-      module, afterFirstRun->getOperation(),
+      module.get(), afterFirstRun->getOperation(),
       OperationEquivalence::Flags::None));
 }
 
@@ -924,8 +926,8 @@ TEST_F(QIRTest, IntegerOutputUsesComputationWidths) {
 TEST_F(QIRTest, DerivesAdaptiveClassicalCapabilities) {
   OpBuilder builder(context.get());
   const auto location = builder.getUnknownLoc();
-  auto moduleOp = ModuleOp::create(location);
-  builder.setInsertionPointToStart(moduleOp.getBody());
+  OwningOpRef moduleOp = ModuleOp::create(location);
+  builder.setInsertionPointToStart(moduleOp->getBody());
 
   const auto mainType = LLVM::LLVMFunctionType::get(builder.getI64Type(), {});
   auto main = LLVM::LLVMFuncOp::create(builder, location, "main", mainType);
@@ -937,7 +939,7 @@ TEST_F(QIRTest, DerivesAdaptiveClassicalCapabilities) {
           .getResult();
   LLVM::ReturnOp::create(builder, location, exitCode);
 
-  builder.setInsertionPointToEnd(moduleOp.getBody());
+  builder.setInsertionPointToEnd(moduleOp->getBody());
   const auto helperType = LLVM::LLVMFunctionType::get(
       builder.getF64Type(), {builder.getI8Type(), builder.getF32Type()});
   auto helper =
@@ -971,8 +973,8 @@ TEST_F(QIRTest, DerivesAdaptiveClassicalCapabilities) {
   builder.setInsertionPointToEnd(caseBlock);
   LLVM::ReturnOp::create(builder, location, doubled);
 
-  ASSERT_TRUE(attachQIRMetadata(moduleOp, QIRProfile::Adaptive).succeeded());
-  const auto integerFlag = findModuleFlag(moduleOp, "int_computations");
+  ASSERT_TRUE(attachQIRMetadata(*moduleOp, QIRProfile::Adaptive).succeeded());
+  const auto integerFlag = findModuleFlag(*moduleOp, "int_computations");
   ASSERT_TRUE(integerFlag);
   EXPECT_EQ(integerFlag.getBehavior(), LLVM::ModFlagBehavior::Append);
   const auto integerTypes = cast<ArrayAttr>(integerFlag.getValue());
@@ -980,7 +982,7 @@ TEST_F(QIRTest, DerivesAdaptiveClassicalCapabilities) {
   ASSERT_EQ(integerTypes.size(), 2U);
   EXPECT_EQ(cast<StringAttr>(integerTypes[0]).getValue(), "i32");
   EXPECT_EQ(cast<StringAttr>(integerTypes[1]).getValue(), "i8");
-  const auto floatingFlag = findModuleFlag(moduleOp, "float_computations");
+  const auto floatingFlag = findModuleFlag(*moduleOp, "float_computations");
   ASSERT_TRUE(floatingFlag);
   EXPECT_EQ(floatingFlag.getBehavior(), LLVM::ModFlagBehavior::Append);
   const auto floatingTypes = cast<ArrayAttr>(floatingFlag.getValue());
@@ -994,17 +996,17 @@ TEST_F(QIRTest, DerivesAdaptiveClassicalCapabilities) {
            "multiple_target_branching",
            "multiple_return_points",
        }) {
-    const auto moduleFlag = findModuleFlag(moduleOp, flag);
+    const auto moduleFlag = findModuleFlag(*moduleOp, flag);
     ASSERT_TRUE(moduleFlag) << flag;
     EXPECT_EQ(moduleFlag.getValue(), builder.getI32IntegerAttr(1)) << flag;
   }
 
-  ASSERT_TRUE(attachQIRMetadata(moduleOp).succeeded());
-  EXPECT_FALSE(findModuleFlag(moduleOp, "int_computations"));
-  EXPECT_FALSE(findModuleFlag(moduleOp, "float_computations"));
-  EXPECT_FALSE(findModuleFlag(moduleOp, "ir_functions"));
-  EXPECT_FALSE(findModuleFlag(moduleOp, "multiple_target_branching"));
-  EXPECT_FALSE(findModuleFlag(moduleOp, "multiple_return_points"));
+  ASSERT_TRUE(attachQIRMetadata(*moduleOp).succeeded());
+  EXPECT_FALSE(findModuleFlag(*moduleOp, "int_computations"));
+  EXPECT_FALSE(findModuleFlag(*moduleOp, "float_computations"));
+  EXPECT_FALSE(findModuleFlag(*moduleOp, "ir_functions"));
+  EXPECT_FALSE(findModuleFlag(*moduleOp, "multiple_target_branching"));
+  EXPECT_FALSE(findModuleFlag(*moduleOp, "multiple_return_points"));
 }
 
 TEST(QIRModuleFlagsTest, RecordsAdaptiveClassicalCapabilities) {

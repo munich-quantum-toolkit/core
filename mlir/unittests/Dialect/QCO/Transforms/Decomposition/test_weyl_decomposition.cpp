@@ -712,14 +712,14 @@ TEST_F(WeylSynthesisMlirTest, ReconstructionRejectsUnhandledOps) {
   const auto qubitTy = QubitType::get(mlir.ctx());
   const auto funcTy =
       builder.getFunctionType({qubitTy, qubitTy}, {qubitTy, qubitTy});
-  auto func = func::FuncOp::create(builder, loc, "main", funcTy);
-  auto* entry = func.addEntryBlock();
+  OwningOpRef func = func::FuncOp::create(builder, loc, "main", funcTy);
+  auto* entry = func->addEntryBlock();
   builder.setInsertionPointToStart(entry);
   Value q0 = entry->getArgument(0);
   Value q1 = entry->getArgument(1);
   auto meas = MeasureOp::create(builder, loc, q0);
   func::ReturnOp::create(builder, loc, ValueRange{meas.getQubitOut(), q1});
-  EXPECT_TRUE(failed(computeTwoQubitUnitaryFromFunc(func)));
+  EXPECT_TRUE(failed(computeTwoQubitUnitaryFromFunc(*func)));
 }
 
 static Matrix4x4

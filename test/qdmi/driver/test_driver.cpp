@@ -514,29 +514,6 @@ TEST(ChildDeviceTest, CleansUpWhenQueryingChildDevicesFails) {
   EXPECT_EQ(library->freedSessions, 1);
 }
 
-TEST_P(DriverTest, SessionSetParameter) {
-  const std::string authFile = "authfile.txt";
-  QDMI_Session uninitializedSession = nullptr;
-  ASSERT_EQ(QDMI_session_alloc(&uninitializedSession), QDMI_SUCCESS);
-  EXPECT_EQ(QDMI_session_set_parameter(uninitializedSession,
-                                       QDMI_SESSION_PARAMETER_AUTHFILE, 13,
-                                       authFile.c_str()),
-            QDMI_ERROR_NOTSUPPORTED);
-  EXPECT_EQ(QDMI_session_set_parameter(uninitializedSession,
-                                       QDMI_SESSION_PARAMETER_CUSTOM1, 0,
-                                       nullptr),
-            QDMI_ERROR_NOTSUPPORTED);
-  EXPECT_EQ(QDMI_session_set_parameter(uninitializedSession,
-                                       QDMI_SESSION_PARAMETER_MAX, 0, nullptr),
-            QDMI_ERROR_INVALIDARGUMENT);
-  EXPECT_EQ(QDMI_session_set_parameter(session, QDMI_SESSION_PARAMETER_AUTHFILE,
-                                       13, authFile.c_str()),
-            QDMI_ERROR_BADSTATE);
-  EXPECT_EQ(QDMI_session_set_parameter(nullptr, QDMI_SESSION_PARAMETER_AUTHFILE,
-                                       13, authFile.c_str()),
-            QDMI_ERROR_INVALIDARGUMENT);
-}
-
 TEST_P(DriverTest, JobCreate) {
   QDMI_Job job = nullptr;
   if (std::string_view(GetParam()) == SC_DEVICE) {
@@ -878,10 +855,6 @@ TEST_P(DriverTest, QueryOperations) {
   }
 }
 
-TEST_P(DriverTest, SessionAlloc) {
-  EXPECT_EQ(QDMI_session_alloc(nullptr), QDMI_ERROR_INVALIDARGUMENT);
-}
-
 TEST_P(DriverTest, RetrieveJobById) {
   QDMI_Job job = nullptr;
   EXPECT_EQ(QDMI_session_retrieve_job_by_id(nullptr, "job-id", &job),
@@ -895,40 +868,6 @@ TEST_P(DriverTest, RetrieveJobById) {
   EXPECT_EQ(QDMI_session_retrieve_job_by_id(device, "job-id", &job),
             QDMI_ERROR_NOTSUPPORTED);
   EXPECT_EQ(job, nullptr);
-}
-
-TEST_P(DriverTest, SessionInit) {
-  EXPECT_EQ(QDMI_session_init(nullptr), QDMI_ERROR_INVALIDARGUMENT)
-      << "`session == nullptr` is not a valid argument.";
-  EXPECT_EQ(QDMI_session_init(session), QDMI_ERROR_BADSTATE)
-      << "Session must return `BADSTATE` if it is initialized again.";
-}
-
-TEST_P(DriverTest, QuerySessionProperty) {
-  EXPECT_EQ(QDMI_session_query_session_property(
-                nullptr, QDMI_SESSION_PROPERTY_DEVICES, 0, nullptr, nullptr),
-            QDMI_ERROR_INVALIDARGUMENT)
-      << "`session == nullptr` is not a valid argument.";
-  EXPECT_EQ(QDMI_session_query_session_property(
-                session, QDMI_SESSION_PROPERTY_MAX, 0, nullptr, nullptr),
-            QDMI_ERROR_INVALIDARGUMENT)
-      << "`prop >= QDMI_SESSION_PROPERTY_MAX` is not a valid argument.";
-
-  // Must not query on an uninitialized session
-  QDMI_Session uninitializedSession = nullptr;
-  ASSERT_EQ(QDMI_session_alloc(&uninitializedSession), QDMI_SUCCESS);
-  EXPECT_EQ(QDMI_session_query_session_property(uninitializedSession,
-                                                QDMI_SESSION_PROPERTY_DEVICES,
-                                                0, nullptr, nullptr),
-            QDMI_ERROR_BADSTATE);
-
-  constexpr size_t size = sizeof(QDMI_Device) - 1;
-  std::array<char, size> devices{};
-  EXPECT_EQ(QDMI_session_query_session_property(
-                session, QDMI_SESSION_PROPERTY_DEVICES, size,
-                static_cast<void*>(devices.data()), nullptr),
-            QDMI_ERROR_INVALIDARGUMENT)
-      << "Device must return `INVALIDARGUMENT` if the buffer is too small.";
 }
 
 INSTANTIATE_TEST_SUITE_P(
@@ -948,9 +887,33 @@ INSTANTIATE_TEST_SUITE_P(
       return name;
     });
 
-TEST(DriverSessionTest, CustomEnumsAreValidButUnsupported) {
+TEST(DriverSessionTest, RejectsNullArguments) {
+  EXPECT_EQ(QDMI_session_alloc(nullptr), QDMI_ERROR_INVALIDARGUMENT);
+  EXPECT_EQ(QDMI_session_init(nullptr), QDMI_ERROR_INVALIDARGUMENT);
+  EXPECT_EQ(QDMI_session_set_parameter(nullptr, QDMI_SESSION_PARAMETER_AUTHFILE,
+                                       0, nullptr),
+            QDMI_ERROR_INVALIDARGUMENT);
+  EXPECT_EQ(QDMI_session_query_session_property(
+                nullptr, QDMI_SESSION_PROPERTY_DEVICES, 0, nullptr, nullptr),
+            QDMI_ERROR_INVALIDARGUMENT);
+}
+
+TEST(DriverSessionTest, ParametersAndProperties) {
   QDMI_Session session = nullptr;
   ASSERT_EQ(QDMI_session_alloc(&session), QDMI_SUCCESS);
+  const auto cleanup =
+      llvm::make_scope_exit([&] { QDMI_session_free(session); });
+
+  constexpr auto authFile = std::to_array("authfile.txt");
+  EXPECT_EQ(QDMI_session_set_parameter(session, QDMI_SESSION_PARAMETER_AUTHFILE,
+                                       authFile.size(), authFile.data()),
+            QDMI_ERROR_NOTSUPPORTED);
+  EXPECT_EQ(QDMI_session_set_parameter(session, QDMI_SESSION_PARAMETER_MAX, 0,
+                                       nullptr),
+            QDMI_ERROR_INVALIDARGUMENT);
+  EXPECT_EQ(QDMI_session_query_session_property(
+                session, QDMI_SESSION_PROPERTY_DEVICES, 0, nullptr, nullptr),
+            QDMI_ERROR_BADSTATE);
   for (const auto parameter : {
            QDMI_SESSION_PARAMETER_CUSTOM1,
            QDMI_SESSION_PARAMETER_CUSTOM2,
@@ -961,7 +924,20 @@ TEST(DriverSessionTest, CustomEnumsAreValidButUnsupported) {
     EXPECT_EQ(QDMI_session_set_parameter(session, parameter, 0, nullptr),
               QDMI_ERROR_NOTSUPPORTED);
   }
+
   ASSERT_EQ(QDMI_session_init(session), QDMI_SUCCESS);
+  EXPECT_EQ(QDMI_session_init(session), QDMI_ERROR_BADSTATE);
+  EXPECT_EQ(QDMI_session_set_parameter(session, QDMI_SESSION_PARAMETER_AUTHFILE,
+                                       authFile.size(), authFile.data()),
+            QDMI_ERROR_BADSTATE);
+  EXPECT_EQ(QDMI_session_query_session_property(
+                session, QDMI_SESSION_PROPERTY_MAX, 0, nullptr, nullptr),
+            QDMI_ERROR_INVALIDARGUMENT);
+  std::array<char, sizeof(QDMI_Device) - 1> tooSmall{};
+  EXPECT_EQ(QDMI_session_query_session_property(
+                session, QDMI_SESSION_PROPERTY_DEVICES, tooSmall.size(),
+                tooSmall.data(), nullptr),
+            QDMI_ERROR_INVALIDARGUMENT);
   for (const auto property : {
            QDMI_SESSION_PROPERTY_CUSTOM1,
            QDMI_SESSION_PROPERTY_CUSTOM2,
@@ -973,7 +949,6 @@ TEST(DriverSessionTest, CustomEnumsAreValidButUnsupported) {
                                                   nullptr),
               QDMI_ERROR_NOTSUPPORTED);
   }
-  QDMI_session_free(session);
 }
 
 TEST(ConfiguredDriverTest, ExposesWorkingDefinitionsAndIsolatesFailures) {

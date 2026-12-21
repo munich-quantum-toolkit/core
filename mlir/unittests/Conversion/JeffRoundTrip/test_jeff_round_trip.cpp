@@ -1020,8 +1020,8 @@ TEST(JeffRoundTripRegressionTest, RejectsInvalidJeffModuleMetadata) {
 
   const auto rejects = [&](const ArrayRef<NamedAttribute> attributes,
                            const StringRef expected) {
-    auto moduleOp = ModuleOp::create(builder.getUnknownLoc());
-    moduleOp->setAttrs(builder.getDictionaryAttr(attributes));
+    OwningOpRef moduleOp = ModuleOp::create(builder.getUnknownLoc());
+    (*moduleOp)->setAttrs(builder.getDictionaryAttr(attributes));
     bool sawExpectedDiagnostic = false;
     ScopedDiagnosticHandler handler(&context, [&](Diagnostic& diagnostic) {
       std::string message;
@@ -1030,7 +1030,7 @@ TEST(JeffRoundTripRegressionTest, RejectsInvalidJeffModuleMetadata) {
       sawExpectedDiagnostic |= StringRef(message).contains(expected);
       return success();
     });
-    EXPECT_TRUE(failed(convertJeffToQCO(moduleOp)));
+    EXPECT_TRUE(failed(convertJeffToQCO(*moduleOp)));
     EXPECT_TRUE(sawExpectedDiagnostic);
   };
 
@@ -1062,23 +1062,23 @@ TEST(JeffRoundTripRegressionTest, PreservesVoidEntryPoint) {
   context.loadAllAvailableDialects();
   OpBuilder builder(&context);
   auto loc = builder.getUnknownLoc();
-  auto program = ModuleOp::create(loc);
-  program->setAttr(
+  OwningOpRef program = ModuleOp::create(loc);
+  (*program)->setAttr(
       "jeff.entrypoint",
       builder.getIntegerAttr(builder.getIntegerType(16, false), 0));
-  program->setAttr("jeff.strings",
-                   builder.getArrayAttr({builder.getStringAttr("main")}));
+  (*program)->setAttr("jeff.strings",
+                      builder.getArrayAttr({builder.getStringAttr("main")}));
 
   auto main = func::FuncOp::create(builder, loc, "main",
                                    builder.getFunctionType({}, {}));
-  program.push_back(main);
+  program->push_back(main);
   auto* block = main.addEntryBlock();
   builder.setInsertionPointToEnd(block);
   arith::ConstantIntOp::create(builder, loc, 1, 1);
   func::ReturnOp::create(builder, loc);
 
-  ASSERT_TRUE(succeeded(convertJeffToQCO(program)));
-  EXPECT_TRUE(succeeded(verify(program)));
+  ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
+  EXPECT_TRUE(succeeded(verify(*program)));
   EXPECT_EQ(main.getFunctionType(), builder.getFunctionType({}, {}));
   auto returnOp = cast<func::ReturnOp>(block->getTerminator());
   EXPECT_EQ(returnOp.getNumOperands(), 0);
