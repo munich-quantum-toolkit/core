@@ -58,7 +58,7 @@ struct InspectQuantumProgramPass final
 
 protected:
   void runOnOperation() override {
-    snapshots_.push_back(getAnalysis<mlir::QuantumProgramAnalysis>().info());
+    snapshots_.push_back(getAnalysis<mlir::QuantumProgramInfo>());
     markAllAnalysesPreserved();
   }
 
@@ -283,10 +283,10 @@ TEST(ProgramInspection, UnknownAndEmptyWidthsDiffer) {
       << llvm::toString(dynamic.takeError());
   EXPECT_EQ(empty->inspect().numQubits, 0);
   EXPECT_TRUE(empty->inspect().gateCounts.empty());
-  const mlir::QuantumProgramAnalysis libraryAnalysis(*library);
-  EXPECT_FALSE(libraryAnalysis.info().numQubits);
-  EXPECT_EQ(libraryAnalysis.info().numGates, 0);
-  EXPECT_TRUE(libraryAnalysis.info().gateCounts.empty());
+  const mlir::QuantumProgramInfo libraryInfo(*library);
+  EXPECT_FALSE(libraryInfo.numQubits);
+  EXPECT_EQ(libraryInfo.numGates, 0);
+  EXPECT_TRUE(libraryInfo.gateCounts.empty());
   EXPECT_FALSE(dynamic->inspect().numQubits);
   auto qco = std::move(*dynamic).intoQCO();
   ASSERT_TRUE(mlir::succeeded(qco));

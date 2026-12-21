@@ -89,9 +89,8 @@ analyzeArgument(BlockArgument argument, const DenseMap<Value, Value>& origins,
       }
       auto& access = slot->second.back();
       auto scalar = insert.getScalar();
-      auto source = origins.lookup(scalar);
       if (access.insert ||
-          (source ? source : scalar) != access.extract.getResult()) {
+          origins.lookup_or(scalar, scalar) != access.extract.getResult()) {
         return {};
       }
       access.insert = insert;

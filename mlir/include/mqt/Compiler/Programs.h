@@ -60,6 +60,14 @@ using ParameterValue = std::variant<std::vector<double>, int64_t, double>;
 
 /// Quantum resources and static IR statistics.
 struct QuantumProgramInfo {
+  QuantumProgramInfo() = default;
+
+  /// Inspect a QC or QCO module.
+  ///
+  /// Module passes can read the cached snapshot with
+  /// `getAnalysis<QuantumProgramInfo>()`.
+  explicit QuantumProgramInfo(ModuleOp moduleOp);
+
   /// Declared quantum capacity.
   ///
   /// Counts allocated qubits or distinct static site IDs.
@@ -96,23 +104,6 @@ struct QuantumProgramInfo {
   std::map<std::string, size_t> controlFlowCounts;
   /// All operations in the module, as in Program::operationCounts().
   std::map<std::string, size_t> operationCounts;
-};
-
-/// Cached resource and gate inspection for QC and QCO module passes.
-///
-/// Uses the same counting rules as QuantumProgram::inspect().
-/// Request it with getAnalysis<QuantumProgramAnalysis>()
-/// from a module pass. MLIR invalidates the snapshot after passes that do not
-/// preserve this analysis. Direct IR changes require explicit invalidation.
-class QuantumProgramAnalysis {
-public:
-  explicit QuantumProgramAnalysis(ModuleOp moduleOp);
-
-  /// Return the resource and operation counts without changing the IR.
-  [[nodiscard]] const QuantumProgramInfo& info() const { return info_; }
-
-private:
-  QuantumProgramInfo info_;
 };
 
 /// A move-aware MLIR program with a shared dialect context.

@@ -22,6 +22,7 @@
 #include "mqt/Support/Pauli.h"
 
 #include "mlir/IR/Block.h"
+#include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/Operation.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/Value.h"
@@ -155,12 +156,12 @@ void populateFoldStaticIfPatterns(RewritePatternSet& patterns);
 
 /// Check whether @p type carries a linear qubit value.
 [[nodiscard]] inline bool isLinearQubitType(Type type) {
-  if (isa<QubitType>(type)) {
+  if (isa<QubitType>(type) || isQubitTensor(type, 1)) {
     return true;
   }
-  const auto shapedType = dyn_cast<ShapedType>(type);
-  return isa<RankedTensorType, VectorType>(type) && shapedType.getRank() == 1 &&
-         isa<QubitType>(shapedType.getElementType());
+  auto vector = dyn_cast<VectorType>(type);
+  return vector && vector.getRank() == 1 &&
+         isa<QubitType>(vector.getElementType());
 }
 
 /// Collect scalar qubits and optionally quantum tensors in signature order.
