@@ -100,6 +100,10 @@ b[0] = measure q[0];
   EXPECT_EQ(expected, std::vector<std::string>(4, "1011"));
   EXPECT_EQ(sampleQIR(roundTrip(*assembly)), expected);
   EXPECT_EQ(sampleQIR(roundTrip(*bitcode)), expected);
+  const auto native = replaceAll(*assembly, "__quantum__qis__mz__body",
+                                 "__quantum__qis__measure__body");
+  ASSERT_NE(native, *assembly);
+  EXPECT_EQ(sampleQIR(roundTrip(native)), expected);
   // The second export reads the labels that the first one wrote.
   EXPECT_EQ(roundTrip(roundTrip(*assembly)), roundTrip(*assembly));
 }

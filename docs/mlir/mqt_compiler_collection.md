@@ -147,9 +147,10 @@ static qubits and Results:
   fills with static qubits in the same block. Its second argument is the target
   or a tuple from `__quantum__rt__tuple_create` that holds the parameters and
   then the targets.
-- `mz__body`, `m__body` with a Result argument, `reset__body`, and
-  `mresetz__body` are supported. A `barrier__body` call covers its qubit
-  arguments or, without arguments, all qubits. `__quantum__rt__read_result` and
+- `mz__body`, `m__body`, and `measure__body` take a qubit and a Result. The
+  importer also accepts `reset__body` and `mresetz__body`. A `barrier__body`
+  call covers its qubit arguments or, without arguments, all qubits.
+  `__quantum__rt__read_result` and
   `__quantum__qis__read_result__body` read the latest measurement of a Result.
 - Conditional branches, switches, and loops become `scf.if`, `scf.index_switch`,
   and `scf.while`. The entry point takes no arguments and returns from one

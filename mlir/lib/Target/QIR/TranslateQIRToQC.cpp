@@ -380,6 +380,7 @@ private:
   static bool isMeasurement(const llvm::CallInst& call) {
     return isCall(call, qir::QIR_MEASURE, 2) ||
            isCall(call, "__quantum__qis__m__body", 2) ||
+           isCall(call, "__quantum__qis__measure__body", 2) ||
            isCall(call, qir::QIR_MEASURE_RESET, 2);
   }
 
