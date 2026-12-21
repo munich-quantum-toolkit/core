@@ -13,6 +13,7 @@
 #include "mqt/Dialect/QC/Builder/QCProgramBuilder.h"
 #include "mqt/Dialect/QC/Translation/StandardGate.h"
 #include "mqt/Dialect/QIR/QIRDefinitions.h"
+#include "mqt/Dialect/QIR/Utils/QIRModule.h"
 #include "mqt/Dialect/QIR/Utils/QIRNames.h"
 #include "mqt/Dialect/QIR/Utils/QIRProfile.h"
 
@@ -53,11 +54,11 @@
 #include "llvm/IR/Instruction.h"
 #include "llvm/IR/Instructions.h"
 #include "llvm/IR/LLVMContext.h"
-#include "llvm/IR/Metadata.h"
 #include "llvm/IR/Module.h"
 #include "llvm/IR/Type.h"
 #include "llvm/IR/Value.h"
 #include "llvm/IRReader/IRReader.h"
+#include "llvm/Support/Error.h"
 #include "llvm/Support/LogicalResult.h"
 #include "llvm/Support/SourceMgr.h"
 #include "llvm/Support/raw_ostream.h"
@@ -826,13 +827,8 @@ OwningOpRef<ModuleOp> qc::translateQIRToQC(llvm::SourceMgr& sourceMgr,
 OwningOpRef<ModuleOp> qc::translateQIRToQC(const llvm::Module& llvmModule,
                                            MLIRContext* context,
                                            QIRProfile* profile) {
-  // Modules without version flags predate them and use QIR 1.0 conventions.
-  if (const auto* major = llvm::mdconst::dyn_extract_or_null<llvm::ConstantInt>(
-          llvmModule.getModuleFlag("qir_major_version"));
-      major != nullptr && !major->equalsInt(1) && !major->equalsInt(2)) {
-    emitError(UnknownLoc::get(context))
-        << "unsupported QIR major version " << major->getZExtValue()
-        << "; expected 1 or 2";
+  if (auto error = qir::verifyQIRModule(llvmModule)) {
+    emitError(UnknownLoc::get(context)) << llvm::toString(std::move(error));
     return {};
   }
   const llvm::Function* entry = nullptr;
