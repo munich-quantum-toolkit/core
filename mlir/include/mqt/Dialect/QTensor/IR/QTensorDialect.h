@@ -20,10 +20,3 @@
 //===----------------------------------------------------------------------===//
 
 #include "mqt/Dialect/QTensor/IR/QTensorOpsDialect.h.inc" // IWYU pragma: export
-
-//===----------------------------------------------------------------------===//
-// Types
-//===----------------------------------------------------------------------===//
-
-#define GET_TYPEDEF_CLASSES
-#include "mqt/Dialect/QTensor/IR/QTensorOpsTypes.h.inc" // IWYU pragma: export

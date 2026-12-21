@@ -45,26 +45,12 @@ struct QTensorInlinerInterface final : DialectInlinerInterface {
 
 void QTensorDialect::initialize() {
   addInterfaces<QTensorInlinerInterface>();
-  // NOLINTNEXTLINE(clang-analyzer-core.StackAddressEscape)
-  addTypes<
-#define GET_TYPEDEF_LIST
-#include "mqt/Dialect/QTensor/IR/QTensorOpsTypes.cpp.inc"
-
-      >();
-
   addOperations<
 #define GET_OP_LIST
 #include "mqt/Dialect/QTensor/IR/QTensorOps.cpp.inc"
 
       >();
 }
-
-//===----------------------------------------------------------------------===//
-// Types
-//===----------------------------------------------------------------------===//
-
-#define GET_TYPEDEF_CLASSES
-#include "mqt/Dialect/QTensor/IR/QTensorOpsTypes.cpp.inc"
 
 //===----------------------------------------------------------------------===//
 // Operations
