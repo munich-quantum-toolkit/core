@@ -25,7 +25,6 @@
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
-#include "llvm/Support/Error.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -164,39 +163,12 @@ void scheduleTerminalReadout(ModuleOp moduleOp) {
   }
 }
 
-static bool hasNativeCallAfterMeasurement(func::FuncOp entry) {
-  bool measured = false;
-  SymbolTableCollection symbols;
-  const auto result = entry.walk([&](Operation* op) {
-    if (isa<qc::MeasureOp>(op)) {
-      measured = true;
-    } else if (auto call = dyn_cast<func::CallOp>(op); measured && call) {
-      auto callee = symbols.lookupNearestSymbolFrom<func::FuncOp>(
-          call, call.getCalleeAttr());
-      if (callee && callee.isExternal()) {
-        return WalkResult::interrupt();
-      }
-    }
-    return WalkResult::advance();
-  });
-  return result.wasInterrupted();
-}
-
-llvm::Expected<std::optional<ResultLayout>>
-normalizeTerminalReadout(func::FuncOp entry, bool requireTerminalNativeCalls) {
+std::optional<ResultLayout> normalizeTerminalReadout(func::FuncOp entry) {
   auto plan = analyzeTerminalReadout(entry);
-  if (failed(plan)) {
-    if (requireTerminalNativeCalls && hasNativeCallAfterMeasurement(entry)) {
-      return llvm::createStringError(
-          "native calls after measurements require static terminal readout "
-          "and cannot reuse a measured qubit");
-    }
+  if (failed(plan) || plan->measuredSites.empty()) {
     return std::nullopt;
   }
   auto& [returnOp, measuredSites, oldReadout, layout] = *plan;
-  if (measuredSites.empty()) {
-    return std::nullopt;
-  }
   OpBuilder builder(returnOp);
   auto raw = cbit::AllocOp::create(
       builder, returnOp.getLoc(),

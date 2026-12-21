@@ -29,6 +29,7 @@
 #include "TerminalReadout.h"
 
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
+#include "mlir/IR/SymbolTable.h"
 #include "mlir/Interfaces/ControlFlowInterfaces.h"
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Support/LLVM.h"
@@ -1066,6 +1067,24 @@ CompiledProgram::serialize(QCProgram program,
   return serializeAttached(std::move(program), environment, options);
 }
 
+static bool hasNativeCallAfterMeasurement(func::FuncOp entry) {
+  bool measured = false;
+  SymbolTableCollection symbols;
+  const auto result = entry.walk([&](Operation* op) {
+    if (isa<qc::MeasureOp>(op)) {
+      measured = true;
+    } else if (auto call = dyn_cast<func::CallOp>(op); measured && call) {
+      auto callee = symbols.lookupNearestSymbolFrom<func::FuncOp>(
+          call, call.getCalleeAttr());
+      if (callee && callee.isExternal()) {
+        return WalkResult::interrupt();
+      }
+    }
+    return WalkResult::advance();
+  });
+  return result.wasInterrupted();
+}
+
 Expected<CompiledProgram>
 CompiledProgram::serializeAttached(QCProgram program,
                                    const TargetEnvironment& environment,
@@ -1118,12 +1137,13 @@ CompiledProgram::serializeAttached(QCProgram program,
       break;
     }
   }
-  auto normalized = normalizeTerminalReadout(
-      entry, /*requireTerminalNativeCalls=*/output != ProgramFormat::IQMJSON);
-  if (!normalized) {
-    return normalized.takeError();
+  auto layout = normalizeTerminalReadout(entry);
+  if (!layout && output != ProgramFormat::IQMJSON &&
+      hasNativeCallAfterMeasurement(entry)) {
+    return createStringError(
+        "native calls after measurements require static terminal readout "
+        "and cannot reuse a measured qubit");
   }
-  auto layout = std::move(*normalized);
   Expected<std::string> payload = [&]() -> Expected<std::string> {
     if (output == ProgramFormat::IQMJSON) {
       auto json = exportIQMJSON(program.module(), environment.target(),
