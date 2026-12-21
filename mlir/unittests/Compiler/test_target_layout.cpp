@@ -596,6 +596,14 @@ TEST_F(CompilerPipelineTest, RouteRepeatedToffoliFans) {
                               "ccx q[1],q[0],q[2]; z q[2]; ccx q[0],q[3],q[4];",
                      environment, options, 32, 28);
 
+  // The 25-CZ flip tree is two layers deeper than the best ordinary route.
+  checkNativeCircuit(
+      prefix + "cx q[0],q[4]; cx q[3],q[4]; cx q[2],q[1];"
+               "ccx q[1],q[4],q[3]; ccx q[1],q[2],q[3]; ccx q[1],q[0],q[3];"
+               "cx q[1],q[4]; cx q[3],q[4]; cx q[0],q[1];",
+      environment, {.seed = 11, .mapping = {.trials = 4}}, 27, 39,
+      /*twoQubitOnly=*/false);
+
   // With independent Hadamards, saving a CZ would increase depth.
   const std::string fan = "ccx q[0],q[1],q[2]; ccx q[0],q[3],q[4];";
   checkNativeCircuit(prefix + fan + "h q[2]; h q[4];" + fan, environment,

@@ -23,6 +23,7 @@
 #include "mlir/IR/Operation.h"
 #include "mlir/IR/OwningOpRef.h"
 #include "mlir/IR/Region.h"
+#include "mlir/IR/Threading.h"
 #include "mlir/IR/Value.h"
 #include "mlir/IR/ValueRange.h"
 #include "mlir/Support/LLVM.h"
@@ -30,6 +31,7 @@
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SmallVector.h"
 
 #include <algorithm>
 #include <compare>
@@ -156,9 +158,9 @@ static std::optional<CircuitCost> circuitCost(ModuleOp moduleOp) {
   return dependencies.cost;
 }
 
-bool preferCliffordRewrite(ModuleOp original, ModuleOp rewritten,
-                           ArrayRef<OwningOpRef<ModuleOp>> variants,
-                           size_t width) {
+bool preferShorterNetwork(ModuleOp original, ModuleOp rewritten,
+                          ArrayRef<OwningOpRef<ModuleOp>> variants,
+                          size_t width) {
   const auto best = circuitCost(rewritten);
   const auto beats = [&](ModuleOp other) {
     const auto cost = circuitCost(other);
@@ -184,17 +186,23 @@ void exchangeCircuits(ModuleOp first, ModuleOp second) {
 static bool selectBest(ModuleOp moduleOp,
                        ArrayRef<OwningOpRef<ModuleOp>> candidates,
                        auto accept) {
-  if (candidates.empty()) {
+  if (!moduleOp || candidates.empty()) {
     return false;
   }
-  auto best = circuitCost(moduleOp);
+  // Score independent modules concurrently. Reduce in input order so the
+  // original circuit and earlier candidates retain precedence on ties.
+  SmallVector<std::optional<CircuitCost>, 4> costs(candidates.size() + 1);
+  parallelFor(moduleOp.getContext(), 0, costs.size(), [&](size_t i) {
+    costs[i] = circuitCost(i == 0 ? moduleOp : candidates[i - 1].get());
+  });
+  auto best = costs.front();
   if (!best) {
     return false;
   }
   const auto original = *best;
   ModuleOp winner;
-  for (const auto& candidate : candidates) {
-    const auto cost = circuitCost(candidate.get());
+  for (const auto& [candidate, cost] :
+       llvm::zip_equal(candidates, ArrayRef(costs).drop_front())) {
     if (cost && *cost < *best && accept(*cost, original)) {
       best = cost;
       winner = *candidate;

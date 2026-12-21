@@ -15,6 +15,7 @@
 #include "dd/StateGeneration.hpp"
 #include "mqt/Compiler/Target.h"
 #include "mqt/Compiler/TargetEnvironment.h"
+#include "mqt/Dialect/MQT/IR/MQTAttributes.h"
 #include "mqt/Dialect/MQT/Utils/Modifiers.h"
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
@@ -1678,6 +1679,186 @@ TEST_F(MultiControlledDecompositionTest, LeavesSingleControlledUntouched) {
     }
   });
   EXPECT_EQ(singleControlled, 6U);
+}
+
+TEST_F(MultiControlledDecompositionTest, FactorAdjacentControlledFlips) {
+  for (const size_t different : {0U, 1U, 2U, 3U}) {
+    for (const bool reverse : {false, true}) {
+      SCOPED_TRACE(different);
+      SCOPED_TRACE(reverse);
+      auto moduleOp =
+          QCOProgramBuilder::build(context(), [&](QCOProgramBuilder& b) {
+            auto d = b.staticQubit(3);
+            auto [bits, t] =
+                b.mcx({b.staticQubit(0), b.staticQubit(1)}, b.staticQubit(2));
+            std::array<Value, 3> next{bits[0], bits[1], t};
+            if (different < 3) {
+              next[different] = d;
+            } else {
+              // Feeding the first target into a control changes the product.
+              next = {t, bits[0], d};
+            }
+            if (reverse) {
+              std::swap(next[0], next[1]);
+            }
+            auto [controls, target] = b.mcx({next[0], next[1]}, next[2]);
+            b.h(controls[0]);
+            b.t(controls[1]);
+            b.x(target);
+            return SmallVector<Value>{};
+          });
+      ASSERT_TRUE(moduleOp);
+      OwningOpRef<ModuleOp> original(moduleOp->clone());
+      ASSERT_TRUE(succeeded(runDecomposeMultiControlled(*moduleOp)));
+      expectFullyLowered(*moduleOp);
+      ::mqt::test::expectFullUnitaryEqual(*original, *moduleOp, 4);
+      if (different < 3) {
+        EXPECT_LE(countEffectiveCxOps(*moduleOp), 8U);
+      }
+    }
+  }
+}
+
+TEST_F(MultiControlledDecompositionTest, FactorControlledFlipRuns) {
+  using Capability = CompilerTarget::OperationCapability;
+  const auto target = llvm::cantFail(CompilerTarget::create(
+      7,
+      CompilerTarget::Connectivity::fromCouplings(
+          {{0, 1}, {1, 2}, {2, 3}, {3, 4}, {4, 5}, {5, 6}}),
+      CompilerTarget::NativeOperations::fromOperations({
+          llvm::cantFail(Capability::create("u", 1, 3)),
+          llvm::cantFail(Capability::create("cz", 2, 0)),
+          llvm::cantFail(Capability::create("gphase", 0, 1)),
+      })));
+  for (const size_t k : {2U, 3U, 4U}) {
+    SCOPED_TRACE(k);
+    for (bool fanout : {false, true}) {
+      SCOPED_TRACE(fanout);
+      auto moduleOp =
+          QCOProgramBuilder::build(context(), [&](QCOProgramBuilder& b) {
+            SmallVector<Value> common;
+            for (size_t i = 1; i < k; ++i) {
+              common.push_back(b.h(b.allocQubit()));
+            }
+            auto shared = b.h(b.allocQubit());
+            SmallVector<Value> varying;
+            for (size_t i = 0; i < 7 - k; ++i) {
+              varying.push_back(b.h(b.allocQubit()));
+            }
+            for (auto [i, other] : llvm::enumerate(varying)) {
+              if ((k == 2 && !fanout && i != 0) || (i == 1 && k == 3)) {
+                common.front() = b.rz(0.17, common.front());
+              }
+              common.push_back(fanout ? shared : other);
+              if (i % 2) {
+                std::ranges::reverse(common);
+              }
+              auto [bits, t] = b.mcx(common, fanout ? other : shared);
+              common.assign(bits.begin(), bits.end());
+              if (i % 2) {
+                std::ranges::reverse(common);
+              }
+              shared = fanout ? common.back() : t;
+              common.pop_back();
+            }
+            return SmallVector<Value>{};
+          });
+      ASSERT_TRUE(moduleOp);
+      auto original = OwningOpRef<ModuleOp>(moduleOp->clone());
+      attachTestEnvironment(*moduleOp, target);
+      OwningOpRef<ModuleOp> alternative, flips;
+      PassManager pm(moduleOp->getContext());
+      pm.addPass(createDecomposeMultiControlledForRouting(
+          fanout ? &alternative : nullptr, &flips));
+      ASSERT_TRUE(succeeded(pm.run(*moduleOp)));
+      EXPECT_FALSE(alternative);
+      expectFullyLowered(*moduleOp);
+      if (k == 2) {
+        ASSERT_TRUE(flips);
+        (*moduleOp)->removeAttr(mlir::mqt::TargetEnvAttr::name);
+        ::mqt::test::expectFullUnitaryEqual(*original, *moduleOp, 7);
+        moduleOp = std::move(flips);
+        ASSERT_TRUE(succeeded(
+            runDecomposeMultiControlled(*moduleOp, {.useTarget = true})));
+        expectFullyLowered(*moduleOp);
+      }
+      // The four-control flip can borrow the other two varying wires.
+      const size_t central = k == 2 ? 6 : k == 3 ? 14 : 26;
+      EXPECT_LE(countEffectiveCxOps(*moduleOp), central + 2 * (6 - k));
+      (*moduleOp)->removeAttr(mlir::mqt::TargetEnvAttr::name);
+      ::mqt::test::expectFullUnitaryEqual(*original, *moduleOp, 7);
+    }
+  }
+}
+
+TEST_F(MultiControlledDecompositionTest, KeepNativeOrUnselectedFlipRuns) {
+  for (const bool native : {false, true}) {
+    SCOPED_TRACE(native);
+    auto moduleOp =
+        QCOProgramBuilder::build(context(), [](QCOProgramBuilder& b) {
+          auto [bits, t] = b.mcx(
+              {b.allocQubit(), b.allocQubit(), b.allocQubit()}, b.allocQubit());
+          b.mcx(bits, b.allocQubit());
+          return SmallVector<Value>{};
+        });
+    ASSERT_TRUE(moduleOp);
+    DecomposeMultiControlledOptions options;
+    if (native) {
+      using Capability = CompilerTarget::OperationCapability;
+      const auto target = llvm::cantFail(CompilerTarget::create(
+          5, CompilerTarget::Connectivity::allToAll(),
+          CompilerTarget::NativeOperations::fromOperations({
+              llvm::cantFail(Capability::create("u", 1, 3)),
+              llvm::cantFail(Capability::create("cz", 2, 0)),
+              llvm::cantFail(
+                  Capability::create("x", Capability::Arity::variadic(4), 0)),
+          })));
+      attachTestEnvironment(*moduleOp, target);
+      options.useTarget = true;
+    } else {
+      options.minControls = 4;
+    }
+    ASSERT_TRUE(succeeded(runDecomposeMultiControlled(*moduleOp, options)));
+    EXPECT_EQ(countMultiControlledOps(*moduleOp), 2U);
+    EXPECT_EQ(countEffectiveCxOps(*moduleOp), 0U);
+  }
+}
+
+TEST_F(MultiControlledDecompositionTest, FactorFlipsAcrossControlPhases) {
+  for (const StringRef middle :
+       {"both controls", "one control", "target", "basis change", "barrier"}) {
+    SCOPED_TRACE(middle.str());
+    auto moduleOp =
+        QCOProgramBuilder::build(context(), [&](QCOProgramBuilder& b) {
+          auto [bits, t] =
+              b.mcx({b.staticQubit(0), b.staticQubit(1)}, b.staticQubit(2));
+          auto a = b.rz(0.37, b.t(bits[0]));
+          auto other = b.staticQubit(3);
+          if (middle == "both controls") {
+            b.mcx({b.p(0.21, bits[1]), a}, other);
+          } else {
+            if (middle == "target") {
+              t = b.p(0.21, t);
+            } else if (middle == "basis change") {
+              a = b.h(a);
+            } else if (middle == "barrier") {
+              a = b.barrier({a})[0];
+            }
+            b.mcx({other, a}, t);
+          }
+          return SmallVector<Value>{};
+        });
+    ASSERT_TRUE(moduleOp);
+    auto original = OwningOpRef<ModuleOp>(moduleOp->clone());
+    ASSERT_TRUE(succeeded(runDecomposeMultiControlled(*moduleOp)));
+    expectFullyLowered(*moduleOp);
+    ::mqt::test::expectFullUnitaryEqual(*original, *moduleOp, 4);
+    if (middle == "both controls" || middle == "one control") {
+      EXPECT_LE(countEffectiveCxOps(*moduleOp), 8U);
+    } else if (middle == "barrier") {
+      EXPECT_EQ(countEffectiveCxOps(*moduleOp), 12U);
+    }
+  }
 }
 
 TEST_F(MultiControlledDecompositionTest, ToffoliPairsPreserveAllInputPhases) {

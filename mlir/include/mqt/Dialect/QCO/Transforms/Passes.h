@@ -73,7 +73,7 @@ void sharePauliRotations(ModuleOp moduleOp);
 /// Logical alternatives and rotation plans awaiting target lowering.
 struct RoutingCandidates {
   SmallVector<OwningOpRef<ModuleOp>> logical, diagonal;
-  OwningOpRef<ModuleOp> pauli, connected, controls;
+  OwningOpRef<ModuleOp> pauli, connected, controls, flips;
   bool direct = false;
 };
 
@@ -107,11 +107,11 @@ elidePermutations(ModuleOp moduleOp, bool terminalOnly,
 [[nodiscard]] SmallVector<OwningOpRef<ModuleOp>>
 createCNOTPhaseCandidates(ModuleOp moduleOp, bool earlyCancellation = true);
 
-/// Does the Clifford rewrite save more than one two-qubit gate per qubit
+/// Does the rewrite save more than one two-qubit gate per qubit
 /// and reduce two-qubit depth against every competing network?
 [[nodiscard]] bool
-preferCliffordRewrite(ModuleOp original, ModuleOp rewritten,
-                      ArrayRef<OwningOpRef<ModuleOp>> variants, size_t width);
+preferShorterNetwork(ModuleOp original, ModuleOp rewritten,
+                     ArrayRef<OwningOpRef<ModuleOp>> variants, size_t width);
 
 /// Exchange the bodies of two circuits together with their layout attributes.
 void exchangeCircuits(ModuleOp first, ModuleOp second);
@@ -140,8 +140,15 @@ bool cancelCommutingPairs(
 [[nodiscard]] std::unique_ptr<Pass>
 createCombineControlledGatesForRouting(OwningOpRef<ModuleOp>& alternative);
 
-/// Decompose controls using the attached target and capture a competing
-/// pairing for routing. The output must outlive the pass.
+/// Decompose controls and retain competing pairings and flip trees for routing.
+///
+/// Pass a null pairing to use product grouping and null flips to factor in
+/// place. Supplied outputs must outlive the pass.
+[[nodiscard]] std::unique_ptr<Pass>
+createDecomposeMultiControlledForRouting(OwningOpRef<ModuleOp>* pairing,
+                                         OwningOpRef<ModuleOp>* flips);
+
+/// Capture only the competing pairing for routing.
 [[nodiscard]] std::unique_ptr<Pass>
 createDecomposeMultiControlledForRouting(OwningOpRef<ModuleOp>& alternative);
 

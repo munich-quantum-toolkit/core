@@ -370,12 +370,12 @@ TEST_F(CNOTPhaseResynthesisTest, RetainsCompetingParityNetworks) {
   auto rewritten = network(1);
   SmallVector<OwningOpRef<ModuleOp>> alternatives;
   alternatives.push_back(network(3));
-  EXPECT_TRUE(preferCliffordRewrite(*input, *rewritten, alternatives, 2));
+  EXPECT_TRUE(preferShorterNetwork(*input, *rewritten, alternatives, 2));
   alternatives.emplace_back();
-  EXPECT_FALSE(preferCliffordRewrite(*input, *rewritten, alternatives, 2));
+  EXPECT_FALSE(preferShorterNetwork(*input, *rewritten, alternatives, 2));
   // A lead of exactly one CNOT per wire keeps the other networks in play.
   alternatives.back() = network(2);
-  EXPECT_FALSE(preferCliffordRewrite(*input, *rewritten, alternatives, 2));
+  EXPECT_FALSE(preferShorterNetwork(*input, *rewritten, alternatives, 2));
 }
 
 TEST_F(CNOTPhaseResynthesisTest, BreaksCountTiesByTwoQubitDepth) {

@@ -11,6 +11,7 @@
 #include "mqt/Compiler/Target.h"
 #include "mqt/Compiler/TargetEnvironment.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
+#include "mqt/Dialect/MQT/IR/QubitLayout.h"
 #include "mqt/Dialect/MQT/Transforms/GlobalPhaseNormalization.h"
 #include "mqt/Dialect/MQT/Utils/ConstantFolding.h"
 #include "mqt/Dialect/MQT/Utils/Parameters.h"
@@ -983,6 +984,80 @@ TEST_F(TargetSynthesisTest, NativeSynthesisFusesSwapWithCx) {
       // four.
       EXPECT_EQ(countOps<CtrlOp>(*optimized), 2U);
       expectEquivalent(expected, optimized);
+    }
+  }
+}
+
+TEST_F(TargetSynthesisTest, OnlyTransferIntoKnownZeroWorkspace) {
+  const auto target =
+      makeUCxTarget(3, Connectivity::fromCouplings({{0, 1}, {0, 2}, {1, 2}}));
+  const auto nativeSwap = valid(
+      Target::create(3, Connectivity::fromCouplings({{0, 1}, {0, 2}}),
+                     NativeOperations::fromOperations({
+                         valid(OperationCapability::create("u", 1, 3)),
+                         valid(OperationCapability::create("cx", 2, 0)),
+                         valid(OperationCapability::create("swap", 2, 0)),
+                         valid(OperationCapability::create("gphase", 0, 1)),
+                     })));
+  enum class Case : uint8_t { Clean, Control, Input, Dirty, Preserve, Native };
+  for (auto test : {
+           Case::Clean,
+           Case::Control,
+           Case::Input,
+           Case::Dirty,
+           Case::Preserve,
+           Case::Native,
+       }) {
+    SCOPED_TRACE(static_cast<int>(test));
+    auto expected = build([&](QCOProgramBuilder& builder) {
+      auto a = builder.staticQubit(0);
+      auto b = builder.staticQubit(1);
+      auto c = builder.staticQubit(2);
+      if (test == Case::Dirty) {
+        b = builder.x(b);
+      }
+      if (test == Case::Control) {
+        std::tie(b, c) = builder.cx(b, c);
+      }
+      std::tie(a, b) = builder.swap(a, b);
+      std::tie(c, a) = builder.swap(c, a);
+      builder.sink(a);
+      builder.sink(b);
+      builder.sink(test == Case::Dirty ? builder.x(c) : c);
+      return llvm::SmallVector<Value>{};
+    });
+    // The last logical wire moves from site 1 to 0 and then to 2.
+    const mlir::mqt::QubitLayout layout{
+        .initial = {2, 0, 1},
+        .routing = std::vector<int64_t>{1, 2, 0},
+        .inputCount = test == Case::Input ? 3 : 2,
+        .sites = std::vector<int64_t>{0, 1, 2},
+    };
+    (*expected)->setAttr(mlir::mqt::kLayoutAttr, layout.toAttr(context.get()));
+    OwningOpRef<ModuleOp> compiled = expected->clone();
+    attachTestEnvironment(*compiled,
+                          test == Case::Native ? nativeSwap : target);
+    mlir::PassManager manager(context.get());
+    mlir::qco::populateTargetNativeSynthesisPipeline(manager,
+                                                     test == Case::Preserve);
+    ASSERT_TRUE(mlir::succeeded(manager.run(*compiled)));
+    if (test == Case::Native) {
+      EXPECT_EQ(countOps<SWAPOp>(*compiled), 2U);
+      EXPECT_EQ(countOps<CtrlOp>(*compiled), 0U);
+    } else if (test == Case::Clean || test == Case::Control) {
+      EXPECT_EQ(countOps<CtrlOp>(*compiled), 4U);
+    } else {
+      EXPECT_EQ(countOps<CtrlOp>(*compiled), 6U);
+    }
+    ASSERT_EQ((*expected)->getAttr(mlir::mqt::kLayoutAttr),
+              (*compiled)->getAttr(mlir::mqt::kLayoutAttr));
+    if (test == Case::Clean || test == Case::Control) {
+      ::mqt::test::expectFullUnitaryEqual(*expected, *compiled, 3);
+    } else {
+      // Check every physical input, including a nonzero third wire.
+      (*expected)->removeAttr(mlir::mqt::kLayoutAttr);
+      (*compiled)->removeAttr(mlir::mqt::kLayoutAttr);
+      expectEquivalent(expected, compiled);
     }
   }
 }

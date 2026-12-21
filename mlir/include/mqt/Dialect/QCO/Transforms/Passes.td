@@ -1054,6 +1054,14 @@ def DecomposeMultiControlled
     For example, `min-controls=256` preserves gates with up to 255 controls
     regardless of the number of targets. The `qco.rccx` gate has two controls.
 
+    A run of multi-controlled X gates with the same controls can share
+    one flip across several targets. With a common target and all but
+    one control in common, the pass computes and uncomputes the parity
+    of the varying controls instead. Both forms use a balanced CX tree
+    and need no extra workspace. The remaining flip can use the usual
+    ancilla optimizations. Diagonal single-qubit gates can intervene
+    on the shared controls. A shared target must stay idle between flips.
+
     A pair of Toffolis with controls a and b and target t can use relative-phase
     Toffolis when the intervening circuit preserves the products ab and at.
     The pass tries both control orders and tracks X gates, diagonal gates,
