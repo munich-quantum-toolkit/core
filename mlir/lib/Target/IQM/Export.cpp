@@ -12,6 +12,7 @@
 
 #include "mqt/Compiler/Target.h"
 #include "mqt/Dialect/QIR/QIRDefinitions.h"
+#include "mqt/Dialect/QIR/Utils/QIRModule.h"
 #include "mqt/Dialect/QIR/Utils/QIRNames.h"
 
 #include "mlir/Support/LLVM.h"
@@ -199,12 +200,10 @@ private:
 
   llvm::Error emitCall(const llvm::CallInst& call,
                        llvm::json::OStream& stream) {
-    const auto* function = call.getCalledFunction();
-    if (function == nullptr || !function->isDeclaration() ||
-        !call.getType()->isVoidTy()) {
+    const auto name = nativeCallName(call);
+    if (name.empty() || !call.getType()->isVoidTy()) {
       return fail("only direct QIR calls returning void are supported");
     }
-    const auto name = function->getName();
     const auto arity = call.arg_size();
     if (name == QIR_INITIALIZE && arity == 1 &&
         llvm::isa<llvm::ConstantPointerNull>(call.getArgOperand(0)) &&

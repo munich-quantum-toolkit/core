@@ -240,7 +240,7 @@ public:
     // Allocate them in the entry block, where they dominate all control flow.
     for (const auto* block : order) {
       for (const auto& instruction : *block) {
-        if (const auto* call = directCall(instruction);
+        if (const auto* call = qir::nativeCall(instruction);
             call != nullptr && failed(recordOutput(*call))) {
           return failure();
         }
@@ -310,13 +310,6 @@ private:
 
   InFlightDiagnostic error(const Twine& message) {
     return emitError(UnknownLoc::get(context_), message);
-  }
-
-  static const llvm::CallInst*
-  directCall(const llvm::Instruction& instruction) {
-    const auto* call = dyn_cast<llvm::CallInst>(&instruction);
-    return call != nullptr && call->getCalledFunction() != nullptr ? call
-                                                                   : nullptr;
   }
 
   static bool isCall(const llvm::CallInst& call, StringRef name,
@@ -542,7 +535,7 @@ private:
   }
 
   LogicalResult translate(const llvm::Instruction& instruction) {
-    if (const auto* call = directCall(instruction)) {
+    if (const auto* call = qir::nativeCall(instruction)) {
       return translate(*call);
     }
     const auto loc = builder_.getLoc();

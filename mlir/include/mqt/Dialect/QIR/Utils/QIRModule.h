@@ -13,9 +13,13 @@
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/IR/Constants.h"
+#include "llvm/IR/Function.h"
+#include "llvm/IR/Instructions.h"
 #include "llvm/IR/Metadata.h"
 #include "llvm/IR/Module.h"
+#include "llvm/IR/Value.h"
 #include "llvm/IR/Verifier.h"
+#include "llvm/Support/Casting.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/raw_ostream.h"
 
@@ -55,6 +59,23 @@ namespace mlir::qir {
     }
   }
   return llvm::Error::success();
+}
+
+/// Only a direct call to a declaration can stand for a native QIR operation.
+[[nodiscard]] inline const llvm::CallInst*
+nativeCall(const llvm::Value& value) {
+  const auto* call = llvm::dyn_cast<llvm::CallInst>(&value);
+  const auto* callee = call == nullptr ? nullptr : call->getCalledFunction();
+  return callee != nullptr && callee->isDeclaration() &&
+                 !call->hasOperandBundles()
+             ? call
+             : nullptr;
+}
+
+[[nodiscard]] inline llvm::StringRef nativeCallName(const llvm::Value& value) {
+  const auto* call = nativeCall(value);
+  return call != nullptr ? call->getCalledFunction()->getName()
+                         : llvm::StringRef{};
 }
 
 } // namespace mlir::qir

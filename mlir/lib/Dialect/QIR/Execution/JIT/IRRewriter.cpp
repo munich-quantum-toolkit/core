@@ -11,6 +11,7 @@
 #include "mqt/Dialect/QIR/Execution/JIT/IRRewriter.h"
 
 #include "mqt/Dialect/QIR/QIRDefinitions.h"
+#include "mqt/Dialect/QIR/Utils/QIRModule.h"
 #include "mqt/Dialect/QIR/Utils/QIRNames.h"
 
 #include "llvm/ADT/DenseSet.h"
@@ -134,12 +135,7 @@ static Error validateAdaptiveStateExtraction(llvm::Function& entryPoint) {
         const bool readsForComputation =
             name == QIR_READ_RESULT &&
             !std::ranges::all_of(call->users(), [](const auto* user) {
-              const auto* output = llvm::dyn_cast<llvm::CallInst>(user);
-              return output != nullptr &&
-                     output->getCalledFunction() != nullptr &&
-                     output->getCalledFunction()->isDeclaration() &&
-                     output->getCalledFunction()->getName() ==
-                         QIR_BOOL_RECORD_OUTPUT;
+              return nativeCallName(*user) == QIR_BOOL_RECORD_OUTPUT;
             });
         if (readsForComputation || name == QIR_RESET ||
             (isIrreversible(*call) && name != QIR_MEASURE)) {
@@ -295,13 +291,11 @@ bool hasStaticReadout(const llvm::Function& entryPoint) {
       if (llvm::isa<llvm::UncondBrInst>(instruction)) {
         break;
       }
-      const auto* call = llvm::dyn_cast<llvm::CallInst>(&instruction);
-      const auto* callee =
-          call == nullptr ? nullptr : call->getCalledFunction();
-      if (callee == nullptr || !callee->isDeclaration()) {
+      const auto* call = nativeCall(instruction);
+      if (call == nullptr) {
         return false;
       }
-      const auto name = callee->getName();
+      const auto name = call->getCalledFunction()->getName();
       if (name == QIR_INITIALIZE && !started && call->arg_size() == 1 &&
           llvm::isa<llvm::ConstantPointerNull>(call->getArgOperand(0))) {
         started = true;
@@ -429,15 +423,6 @@ static bool isReplayCall(const llvm::CallInst& call) {
 }
 
 using ReplayInstructions = llvm::SmallPtrSetImpl<const llvm::Instruction*>;
-
-static llvm::StringRef nativeCallName(const llvm::Value& value) {
-  const auto* call = llvm::dyn_cast<llvm::CallInst>(&value);
-  const auto* callee = call == nullptr ? nullptr : call->getCalledFunction();
-  return callee != nullptr && callee->isDeclaration() &&
-                 !call->hasOperandBundles()
-             ? callee->getName()
-             : llvm::StringRef{};
-}
 
 // Offsets of the two address forms accepted by the control-buffer proof.
 static std::optional<uint64_t> controlField(const llvm::Instruction& address,
