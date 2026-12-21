@@ -588,11 +588,15 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     A complete embedding skips trials when scoring SWAPs or when only one
     distinct layout remains. When comparing layouts by native cost, the mapper
     scores a complete embedding in one forward traversal. On a target with
-    uniform operation support and no iSWAP synthesis basis, it can skip trials
-    if each two-qubit run contains only one controlled gate, ECR, or Pauli
-    rotation (RXX, RYY, RZZ, RZX). This includes cycles and repeated pairs
-    separated by an interaction with another qubit. Constant single-qubit
-    gates alone do not separate runs. If the selected layout needs no SWAPs,
+    uniform routing costs and no iSWAP synthesis basis, it can skip trials
+    if each two-qubit run contains a single controlled gate, ECR, or Pauli
+    rotation (RXX, RYY, RZZ, RZX). A run of controlled gates also qualifies
+    if all share the same control and only diagonal single-qubit gates act
+    on that control between them. Direct neighbours can cancel and join
+    otherwise separate runs, so they require ranking. For a straight-line
+    identity layout, an isolated pair with opposite controls can also skip
+    ranking if it cannot cancel and adding a SWAP costs at least two
+    entanglers. If the selected layout needs no SWAPs,
     only control flow that carries qubits needs a final routing traversal.
     When no complete embedding is available, the greedy layout places
     frequently interacting qubits near each other. Each branch and each

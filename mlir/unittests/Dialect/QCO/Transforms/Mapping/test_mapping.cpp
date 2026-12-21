@@ -2963,6 +2963,12 @@ TEST_F(MappingPassFixture, EmbedShuffledInteractionPathWithoutSwaps) {
     const auto a = order[i - 1];
     const auto b = order[i];
     std::tie(qubits[a], qubits[b]) = builder.cx(qubits[a], qubits[b]);
+    if (i % 2 == 0) {
+      // These pairs still share a control across both local rotations.
+      qubits[a] = builder.rz(0.13, qubits[a]);
+      qubits[b] = builder.ry(0.37, qubits[b]);
+      std::tie(qubits[a], qubits[b]) = builder.cx(qubits[a], qubits[b]);
+    }
   }
   for (Value qubit : qubits) {
     builder.sink(qubit);
@@ -4399,15 +4405,29 @@ TEST_F(MappingPassFixture, RankAdjacentLayoutsWhenSwapsCanReduceNativeCost) {
   const auto line = llvm::cantFail(
       CompilerTarget::create(3, Connectivity::fromCouplings({{0, 1}, {1, 2}}),
                              NativeOperations::unrestricted()));
-  for (const bool iswap : {false, true}) {
+  enum class Run : uint8_t { Reversed, ChangedBasis, Cancelled, Single };
+  for (const auto run :
+       {Run::Reversed, Run::ChangedBasis, Run::Cancelled, Run::Single}) {
+    const bool iswap = run == Run::Single;
     const auto target = withNativeBasis(line, iswap ? "iswap" : "cz");
     QCOProgramBuilder builder(context.get());
     auto a = builder.allocQubit();
     auto b = builder.allocQubit();
     auto c = builder.allocQubit();
     std::tie(b, a) = builder.cx(b, a);
-    if (!iswap) {
+    if (run == Run::Cancelled) {
+      // Cancelling the middle pair reunites the two opposite CX gates.
+      std::tie(b, c) = builder.cx(b, c);
+      std::tie(b, c) = builder.cx(b, c);
+      std::tie(a, b) = builder.cx(a, b);
+    } else if (run == Run::Reversed) {
       std::tie(a, b) = builder.cx(a, builder.rz(0.37, b));
+    } else if (run == Run::ChangedBasis) {
+      // Conjugating a CX by Hadamards reverses its direction. Matching
+      // control operands alone cannot rule out a cheaper route.
+      b = builder.h(b);
+      a = builder.h(a);
+      std::tie(b, a) = builder.cx(b, a);
     }
     std::tie(b, c) = builder.cx(b, c);
     builder.sink(a);

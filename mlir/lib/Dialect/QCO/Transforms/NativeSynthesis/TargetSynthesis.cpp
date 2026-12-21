@@ -244,11 +244,52 @@ static bool canRejoin(UnitaryOpInterface head) {
          isa<UnitaryOpInterface>(next);
 }
 
-bool feedsFromSameTwoQubitRun(UnitaryOpInterface op) {
+static bool feedsFromSameTwoQubitRun(UnitaryOpInterface op) {
   auto gate = previousRunBoundary(op.getInputQubit(0));
   return gate && gate.isTwoQubit() &&
          gate == previousRunBoundary(op.getInputQubit(1)) &&
          twoQubitRunMemberMatrix(gate).has_value();
+}
+
+bool preservesRunCost(UnitaryOpInterface gate, bool& requiresIdentity) {
+  auto ctrl = dyn_cast<CtrlOp>(gate.getOperation());
+  if (!ctrl || ctrl.getNumControls() != 1) {
+    return !feedsFromSameTwoQubitRun(gate);
+  }
+  Value control = ctrl.getInputControl(0);
+  auto prev = control.getDefiningOp<CtrlOp>();
+  if (prev && prev == ctrl.getInputTarget(0).getDefiningOp()) {
+    // Same-direction neighbours may cancel and join runs on other wires.
+    if (prev.getNumControls() != 1 || prev.getOutputControl(0) == control ||
+        feedsFromSameTwoQubitRun(prev) || canRejoin(gate)) {
+      return false;
+    }
+    const auto first = twoQubitRunMemberMatrix(prev);
+    const auto last = twoQubitRunMemberMatrix(gate);
+    if (!first || !last) {
+      return false;
+    }
+    auto product = last->reorderForQubits(1, 0) * *first;
+    if (product.isIdentity()) {
+      return false;
+    }
+    // Two controlled gates cost at most two entanglers. With SWAP the
+    // largest Weyl coordinate is pi/4, so a second nonzero one rules out
+    // a cheaper synthesis on any of the allowed bases.
+    applySwap(product, WireDirection::Forward);
+    const auto coords =
+        decomposition::TwoQubitWeylDecomposition::weylCoordinates(
+            product, decomposition::WEYL_DEFAULT_FIDELITY);
+    requiresIdentity = true;
+    return coords && (*coords)[1] > decomposition::WEYL_TOLERANCE;
+  }
+  while (isDiagonalSingleQubitGate(control.getDefiningOp())) {
+    control = control.getDefiningOp<UnitaryOpInterface>().getInputQubit(0);
+  }
+  prev = control.getDefiningOp<CtrlOp>();
+  return (prev && prev.getNumControls() == 1 &&
+          prev.getOutputControl(0) == control) ||
+         !feedsFromSameTwoQubitRun(gate);
 }
 
 // --- Run scanning --------------------------------------------------------- //
