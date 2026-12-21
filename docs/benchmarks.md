@@ -1017,21 +1017,44 @@ for k in range(8):
 
 The `vqe-ansatz` family prepares trial states for the
 {term}`variational quantum eigensolver <VQE>` introduced by
-[Peruzzo et al.](https://arxiv.org/html/1304.3061). The benchmark uses the
-[real-amplitudes circuit](https://quantum.cloud.ibm.com/docs/en/api/qiskit/qiskit.circuit.library.real_amplitudes)
-with linear entanglement. You choose the Hamiltonian and optimizer.
+[Peruzzo et al.](https://arxiv.org/html/1304.3061). You choose the Hamiltonian
+and optimizer.
 
-Set `qubits` to the number of qubits $n$ and `depth` to the number of layers
-$d$. Both must be positive. The default depth is one. Starting from
-$|0\rangle^{\otimes n}$, each layer applies an $R_y$ rotation to every qubit,
-then a CNOT from qubit $q$ to qubit $q+1$ in ascending order of $q$. A final
-layer of rotations precedes measurement in the computational basis.
+Set `qubits` to the number of qubits $n$ and `depth` to the number of CNOT
+layers $d$. Both must be positive. The default depth is one. Starting from
+$|0\rangle^{\otimes n}$, the circuit applies a rotation layer, then repeats a
+CNOT layer and a rotation layer $d$ times before measurement.
 
-Bind $n(d+1)$ angles in radians to `thetas`. Entry `thetas[layer * n + qubit]`
-controls that qubit's rotation in the given layer. Both indices start at zero.
-For example, the following angles prepare the Bell state
-$(|00\rangle + |11\rangle)/\sqrt{2}$, a ground state of
-$H = -X\otimes X - Z\otimes Z$ with energy $-2$.
+Choose a `rotation` sequence for every qubit. The default `ry` keeps the
+amplitudes real. Use `rx` for X rotations or `ry_rz` to add a phase after each Y
+rotation, as in Qiskit's
+[EfficientSU2](https://quantum.cloud.ibm.com/docs/en/api/qiskit/qiskit.circuit.library.efficient_su2).
+The Euler sequence `rz_ry_rz` can express any single-qubit rotation, as in
+PennyLane's
+[Rot](https://docs.pennylane.ai/en/stable/code/api/pennylane.Rot.html).
+
+The `entanglement` patterns follow
+[Qiskit's gate order](https://quantum.cloud.ibm.com/docs/en/api/qiskit/qiskit.circuit.library.n_local).
+For one qubit all patterns omit CNOTs. For two qubits all apply one CNOT from
+qubit zero to qubit one.
+
+| Pattern            | CNOT order                                                              |
+| ------------------ | ----------------------------------------------------------------------- |
+| `linear` (default) | Apply $q \to q+1$ in ascending order of $q$.                            |
+| `reverse_linear`   | Apply the same gates in descending order of $q$.                        |
+| `circular`         | Apply $n-1 \to 0$ before the linear chain.                              |
+| `pairwise`         | Apply the linear chain's even controls first, then its odd controls.    |
+| `full`             | Apply every $q \to r$ with $q < r$, ordered by control and then target. |
+
+Use `full` and `reverse_linear` to compare two circuits with the same unitary
+but different routing costs. They use $n(n-1)/2$ and $n-1$ CNOTs per layer,
+respectively.
+
+For $k$ rotations per qubit, bind $n k (d+1)$ angles in radians to `thetas`.
+Order them by layer, then by rotation in the sequence, then by qubit. For
+example, the following circuit prepares $(|00\rangle + i|11\rangle)/\sqrt{2}$ up
+to a global phase. This is a ground state of $H = -X\otimes Y - Z\otimes Z$ with
+energy $-2$.
 
 ```{code-cell} ipython3
 import numpy as np
@@ -1039,12 +1062,14 @@ import numpy as np
 from mqt.core.bench import vqe_ansatz
 from mqt.core.mlir import expectation_values
 
-ansatz = vqe_ansatz.VQEAnsatz(vqe_ansatz.Options(qubits=2))
+options = vqe_ansatz.Options(qubits=2, rotation=vqe_ansatz.Rotation.RY_RZ)
+ansatz = vqe_ansatz.VQEAnsatz(options)
 template = ansatz.generate()
-angles = np.zeros(ansatz.num_parameters)
-angles[0] = np.pi / 2
-program = template.bind_parameters({"thetas": angles}, copy=True)
-hamiltonian = {"XX": -1.0, "ZZ": -1.0}
+angles = np.zeros((options.depth + 1, 2, options.qubits))
+angles[0, 0, 0] = np.pi / 2  # First layer, Y rotation on qubit 0
+angles[1, 1, 1] = np.pi / 2  # Final layer, Z rotation on qubit 1
+program = template.bind_parameters({"thetas": angles.ravel()}, copy=True)
+hamiltonian = {"XY": -1.0, "ZZ": -1.0}
 energy, = expectation_values(program, [hamiltonian])
 print(f"Energy: {energy:.3f}")
 ```

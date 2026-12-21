@@ -273,24 +273,32 @@ not agreement with an ideal output distribution.)pb");
 nb::class_<bench::VQEAnsatz> registerVQEAnsatz(nb::module_& parent) {
   const auto m = parent.def_submodule(
       "vqe_ansatz", "VQE ansatz benchmark instances and options.");
+  registerEnum(m, "Rotation", "Single-qubit rotations in circuit order.",
+               bench::VQE_ROTATIONS);
+  registerEnum(m, "Entanglement", "CNOT pattern between rotation layers.",
+               bench::VQE_ENTANGLEMENTS);
   registerOptions<bench::VQEAnsatzOptions>(
       m, "Parameters for a VQE ansatz benchmark.",
       {
           "The number of qubits.",
           "The number of rotation-entanglement layers.",
+          "The rotation sequence on each qubit.",
+          "The CNOT pattern between rotation layers.",
       });
 
   auto ansatz = nb::class_<bench::VQEAnsatz>(
       m, "VQEAnsatz", R"pb(A validated VQE ansatz benchmark.
 
 The circuit starts in :math:`|0\rangle^{\otimes n}`.
-Each layer applies :math:`R_y` rotations to all qubits, then a chain of
-CNOTs from qubit :math:`q` to qubit :math:`q+1` in ascending order.
-A final rotation layer precedes measurement in the computational basis.
+For depth :math:`d`, the circuit alternates :math:`d+1` rotation layers
+with :math:`d` CNOT layers and measures in the computational basis.
+The default applies :math:`R_y` rotations and a linear CNOT chain.
 
-For :math:`d` layers, the generated program takes an array ``thetas`` of
-:math:`n(d+1)` angles. Entry :math:`\ell n+q` controls qubit :math:`q` in
-rotation layer :math:`\ell`, counting from zero. Bind angles in radians with
+The input ``thetas`` contains one angle per rotation. Order angles by
+layer, then by rotation in the sequence, then by qubit. For example,
+``Rotation.RY_RZ`` takes :math:`2n(d+1)` angles, with all :math:`n` Y
+angles followed by all :math:`n` Z angles in each layer.
+Bind angles in radians with
 :meth:`mqt.core.mlir.QCProgram.bind_parameters` before sampling. Pass
 ``copy=True`` to reuse the template for other angles.
 

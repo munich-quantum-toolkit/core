@@ -47,6 +47,11 @@ TEST(VQEAnsatz, ValidatesParameterDimensionsWithoutOverflow) {
     test::expectError(VQEAnsatz::create({.qubits = width, .depth = layers}),
                       std::errc::invalid_argument);
   }
+  test::expectError(VQEAnsatz::create({
+                        .qubits = (maximum / 6) + 1,
+                        .rotation = VQERotation::RZRYRZ,
+                    }),
+                    std::errc::invalid_argument);
   test::expectError(
       VQEAnsatz::create(
           {.qubits = 1, .depth = std::numeric_limits<size_t>::max()}),
@@ -55,14 +60,16 @@ TEST(VQEAnsatz, ValidatesParameterDimensionsWithoutOverflow) {
 
 TEST(VQEAnsatz, RoundTripsJSON) {
   const auto parsed = test::fromInstanceSpecification<VQEAnsatz>(
-      R"({"schema_version":1,"benchmark":"vqe-ansatz","parameters":{"qubits":5,"depth":2}})");
+      R"({"schema_version":1,"benchmark":"vqe-ansatz","parameters":{"qubits":5,"depth":2,"rotation":"ry_rz","entanglement":"pairwise"}})");
   EXPECT_EQ(parsed.options().qubits, 5);
   EXPECT_EQ(parsed.options().depth, 2);
-  EXPECT_EQ(parsed.numParameters(), 15);
+  EXPECT_EQ(parsed.options().rotation, VQERotation::RYRZ);
+  EXPECT_EQ(parsed.options().entanglement, VQEEntanglement::Pairwise);
+  EXPECT_EQ(parsed.numParameters(), 30);
   EXPECT_EQ(parsed.output(), (Output{"result", 5}));
   EXPECT_EQ(
       toInstanceSpecificationJSON(parsed),
-      R"({"benchmark":"vqe-ansatz","parameters":{"depth":2,"qubits":5},"schema_version":1})");
+      R"({"benchmark":"vqe-ansatz","parameters":{"depth":2,"entanglement":"pairwise","qubits":5,"rotation":"ry_rz"},"schema_version":1})");
   const auto manifest = toManifestJSON(parsed);
   EXPECT_EQ(toManifestJSON(test::fromManifest<VQEAnsatz>(manifest)), manifest);
   test::expectManifestBenchmark(manifest, "vqe-ansatz");
@@ -73,9 +80,17 @@ TEST(VQEAnsatz, RoundTripsJSON) {
   EXPECT_EQ(
       caseId(omitted),
       caseId(llvm::cantFail(VQEAnsatz::create({.qubits = 5, .depth = 1}))));
-  EXPECT_NE(caseId(parsed), caseId(omitted));
-  EXPECT_NE(caseId(parsed), caseId(llvm::cantFail(
-                                VQEAnsatz::create({.qubits = 7, .depth = 2}))));
+  EXPECT_EQ(omitted.options().rotation, VQERotation::RY);
+  EXPECT_EQ(omitted.options().entanglement, VQEEntanglement::Linear);
+  for (const auto& options : {
+           VQEAnsatzOptions{.qubits = 7},
+           VQEAnsatzOptions{.qubits = 5, .depth = 2},
+           VQEAnsatzOptions{.qubits = 5, .rotation = VQERotation::RX},
+           VQEAnsatzOptions{.qubits = 5, .entanglement = VQEEntanglement::Full},
+       }) {
+    EXPECT_NE(caseId(omitted),
+              caseId(llvm::cantFail(VQEAnsatz::create(options))));
+  }
 }
 
 TEST(VQEAnsatz, DescribesJSONSchema) {
@@ -85,16 +100,17 @@ TEST(VQEAnsatz, DescribesJSONSchema) {
       *schema.getAsObject()->getObject("properties")->getObject("parameters");
   const auto& fields = *parameters.getObject("properties");
   constexpr auto maximum = VQEAnsatzOptions::MAX_PARAMETERS;
-  EXPECT_EQ(fields,
-            (llvm::json::Object{
-                {"qubits", llvm::json::Object{{"type", "integer"},
-                                              {"minimum", 1},
-                                              {"maximum", maximum / 2}}},
-                {"depth", llvm::json::Object{{"type", "integer"},
-                                             {"minimum", 1},
-                                             {"maximum", maximum - 1},
-                                             {"default", 1}}},
-            }));
+  EXPECT_EQ(*fields.getObject("qubits"),
+            (llvm::json::Object{{"type", "integer"},
+                                {"minimum", 1},
+                                {"maximum", maximum / 2}}));
+  EXPECT_EQ(*fields.getObject("depth"),
+            (llvm::json::Object{{"type", "integer"},
+                                {"minimum", 1},
+                                {"maximum", maximum - 1},
+                                {"default", 1}}));
+  EXPECT_EQ(fields.getObject("rotation")->getString("default"), "ry");
+  EXPECT_EQ(fields.getObject("entanglement")->getString("default"), "linear");
   EXPECT_EQ(*parameters.getArray("required"), llvm::json::Array{"qubits"});
 }
 
@@ -113,6 +129,8 @@ TEST(VQEAnsatz, RejectsInvalidJSONParameters) {
   reject(R"({"qubits":0})", "qubits");
   reject(R"({"qubits":3,"depth":0})", "depth");
   reject(R"({"qubits":3,"depth":4611686018427387903})", "parameter count");
+  reject(R"({"qubits":3,"rotation":"rz"})", "rotation");
+  reject(R"({"qubits":3,"entanglement":"unknown"})", "entanglement");
   reject(R"({"qubits":3,"thetas":[1]})", "thetas");
 }
 

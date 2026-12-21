@@ -31,11 +31,15 @@ static void prepareStaticGHZ(qc::QCProgramBuilder& b, Value q, int64_t size,
                              GHZTopology topology) {
   auto root = b.loadQubit(q, b.indexConstant(0));
   b.h(root);
-  if (topology == GHZTopology::Linear) {
-    detail::applyCNOTChain(b, q, size);
-  } else {
-    b.scfFor(1, size, 1, [&](Value i) { b.cx(root, b.loadQubit(q, i)); });
-  }
+  auto one = b.indexConstant(1);
+  b.scfFor(one, size, one, [&](Value i) {
+    auto control = root;
+    if (topology == GHZTopology::Linear) {
+      auto previous = arith::SubIOp::create(b, i, one);
+      control = b.loadQubit(q, previous);
+    }
+    b.cx(control, b.loadQubit(q, i));
+  });
 }
 
 static void prepareMeasurementBasedGHZ(qc::QCProgramBuilder& b, Value q,

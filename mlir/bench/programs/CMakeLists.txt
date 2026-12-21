@@ -9,6 +9,7 @@
 add_library(
   MQTBenchmarkPrograms
   STATIC
+    AngleInput.cpp
     BV.cpp
     Bitstring.cpp
     DJ.cpp
@@ -21,7 +22,6 @@ add_library(
     ModularArithmetic.cpp
     ModularMultiplier.cpp
     Multiplexer.cpp
-    Programs.cpp
     QAE.cpp
     QAOA.cpp
     QFT.cpp

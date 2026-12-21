@@ -8,17 +8,18 @@
  * Licensed under the MIT License
  */
 
-#include "Programs.h"
+#include "AngleInput.h"
 
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/QC/Builder/QCProgramBuilder.h"
 
-#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "mlir/IR/Block.h"
 #include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/Value.h"
+#include "mlir/IR/ValueRange.h"
 #include "mlir/Support/LLVM.h"
 
 #include "llvm/ADT/StringRef.h"
@@ -30,7 +31,9 @@ namespace mqt::bench::detail {
 
 using namespace mlir;
 
-Value angleInput(qc::QCProgramBuilder& builder, StringRef name, int64_t size) {
+AngleInput::AngleInput(qc::QCProgramBuilder& builder, StringRef name,
+                       int64_t size)
+    : builder_(builder) {
   auto* block = builder.getInsertionBlock();
   auto entry = cast<func::FuncOp>(block->getParentOp());
   auto type = RankedTensorType::get({size}, builder.getF64Type());
@@ -40,16 +43,12 @@ Value angleInput(qc::QCProgramBuilder& builder, StringRef name, int64_t size) {
   entry.setArgAttr(input.getArgNumber(),
                    mlir::mqt::MQTDialect::InputNameAttrHelper::getNameStr(),
                    builder.getStringAttr(name));
-  return input;
+  angles_ = input;
 }
 
-void applyCNOTChain(qc::QCProgramBuilder& builder, Value qubits, int64_t size) {
-  auto one = builder.indexConstant(1);
-  builder.scfFor(one, size, one, [&](Value i) {
-    auto previous = arith::SubIOp::create(builder, i, one);
-    builder.cx(builder.loadQubit(qubits, previous),
-               builder.loadQubit(qubits, i));
-  });
+Value AngleInput::operator[](Value index) const {
+  return tensor::ExtractOp::create(builder_, angles_, ValueRange{index})
+      .getResult();
 }
 
 } // namespace mqt::bench::detail

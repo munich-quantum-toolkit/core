@@ -896,7 +896,8 @@ template <>
 void extendSchema<VQEAnsatz>(llvm::json::Object& /*properties*/,
                              llvm::json::Object& parameters) {
   parameters["description"] =
-      "The angle count qubits * (depth + 1) must fit a signed 64-bit integer.";
+      "The angle count qubits * (depth + 1) * rotations per qubit must fit a "
+      "signed 64-bit integer.";
 }
 
 template <> Json instanceSpecificationSchema<GroverWeakMeasurement>() {

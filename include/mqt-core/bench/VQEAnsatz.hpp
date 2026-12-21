@@ -16,12 +16,36 @@
 
 #include "llvm/Support/Error.h"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <string_view>
 #include <tuple>
 
 namespace mqt::bench {
+
+/// Single-qubit rotations in circuit order.
+enum class VQERotation : uint8_t { RY, RX, RYRZ, RZRYRZ };
+inline constexpr std::array VQE_ROTATIONS{
+    Spelling{"ry", VQERotation::RY}, Spelling{"rx", VQERotation::RX},
+    Spelling{"ry_rz", VQERotation::RYRZ},
+    Spelling{"rz_ry_rz", VQERotation::RZRYRZ}};
+
+/// Order of the CNOTs between rotation layers.
+enum class VQEEntanglement : uint8_t {
+  Linear,
+  ReverseLinear,
+  Circular,
+  Pairwise,
+  Full
+};
+inline constexpr std::array VQE_ENTANGLEMENTS{
+    Spelling{"linear", VQEEntanglement::Linear},
+    Spelling{"reverse_linear", VQEEntanglement::ReverseLinear},
+    Spelling{"circular", VQEEntanglement::Circular},
+    Spelling{"pairwise", VQEEntanglement::Pairwise},
+    Spelling{"full", VQEEntanglement::Full}};
 
 /// Parameters for a VQE ansatz benchmark.
 struct VQEAnsatzOptions {
@@ -34,10 +58,33 @@ struct VQEAnsatzOptions {
   /// Number of rotation-entanglement layers.
   size_t depth = 1;
 
+  /// Rotation sequence on each qubit.
+  VQERotation rotation = VQERotation::RY;
+  /// CNOT pattern between rotation layers.
+  VQEEntanglement entanglement = VQEEntanglement::Linear;
+
+  /// Rotation axes in the order of the angle blocks in each layer.
+  [[nodiscard]] constexpr std::string_view rotationAxes() const noexcept {
+    switch (rotation) {
+    case VQERotation::RY:
+      return "y";
+    case VQERotation::RX:
+      return "x";
+    case VQERotation::RYRZ:
+      return "yz";
+    case VQERotation::RZRYRZ:
+      return "zyz";
+    }
+    return {};
+  }
+
   static constexpr std::tuple FIELDS{
       integer("qubits", &VQEAnsatzOptions::qubits, 1, MAX_PARAMETERS / 2),
       integer("depth", &VQEAnsatzOptions::depth, 1, MAX_PARAMETERS - 1,
               Presence::Optional),
+      choice("rotation", &VQEAnsatzOptions::rotation, VQE_ROTATIONS),
+      choice("entanglement", &VQEAnsatzOptions::entanglement,
+             VQE_ENTANGLEMENTS),
   };
 };
 

@@ -35,7 +35,14 @@ def test_vqe_ansatz_json_roundtrip() -> None:
 
 def test_vqe_ansatz_binding() -> None:
     """Bind a NumPy array to a copy of the template."""
-    benchmark = vqe_ansatz.VQEAnsatz(vqe_ansatz.Options(qubits=4, depth=2))
+    options = vqe_ansatz.Options(
+        qubits=4,
+        depth=2,
+        rotation=vqe_ansatz.Rotation.RY_RZ,
+        entanglement=vqe_ansatz.Entanglement.REVERSE_LINEAR,
+    )
+    benchmark = vqe_ansatz.VQEAnsatz(options)
+    assert benchmark.num_parameters == 24
     template = benchmark.generate()
     program = template.bind_parameters({"thetas": np.zeros(benchmark.num_parameters)}, copy=True)
     assert not program.parameters

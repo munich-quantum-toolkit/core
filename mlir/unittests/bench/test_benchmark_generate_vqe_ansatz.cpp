@@ -36,14 +36,10 @@ namespace mqt::bench {
 using ::mqt::test::value;
 using std::numbers::pi;
 
-TEST(GenerateProgramTest, VQEAnsatzPreservesRelativePhasesAndWireOrder) {
-  const auto benchmark = value(VQEAnsatz::create({.qubits = 3, .depth = 2}));
-  auto program = value(test::generateQCO(benchmark));
-  // The first layer prepares GHZ. The second gives (|110> - |011>)/sqrt(2)
-  // before the final rotation on qubit zero.
-  const std::vector<double> thetas{
-      pi / 2., 0., 0., 0., pi, 0., -pi / 2., 0., 0.,
-  };
+static void expectTrialState(VQEAnsatzOptions options,
+                             const std::vector<double>& thetas,
+                             const dd::CVec& expected) {
+  auto program = value(test::generateQCO(value(VQEAnsatz::create(options))));
   ASSERT_TRUE(mlir::succeeded(program.bindParameters({{"thetas", thetas}})));
   auto packageOwner = value(dd::Package::create(0));
   auto& package = *packageOwner;
@@ -51,11 +47,59 @@ TEST(GenerateProgramTest, VQEAnsatzPreservesRelativePhasesAndWireOrder) {
       mlir::mqt::getEntryPoint(program.module()), package));
   const auto actual = value(dd::getVector(state));
   package.decRef(state);
-  const dd::CVec expected{0., 0., -0.5, -0.5, 0., 0., 0.5, -0.5};
   ASSERT_EQ(actual.size(), expected.size());
   for (size_t index = 0; index < actual.size(); ++index) {
     EXPECT_NEAR(std::abs(actual[index] - expected[index]), 0., 1e-12);
   }
+}
+
+TEST(GenerateProgramTest, VQEAnsatzPreservesRelativePhasesAndWireOrder) {
+  // The first layer prepares GHZ. The second gives (|110> - |011>)/sqrt(2)
+  // before the final rotation on qubit zero.
+  expectTrialState({.qubits = 3, .depth = 2},
+                   {pi / 2., 0., 0., 0., pi, 0., -pi / 2., 0., 0.},
+                   {0., 0., -0.5, -0.5, 0., 0., 0.5, -0.5});
+  // RX(pi) followed by the circular pattern's single CX prepares -i|11>.
+  expectTrialState(
+      {
+          .qubits = 2,
+          .rotation = VQERotation::RX,
+          .entanglement = VQEEntanglement::Circular,
+      },
+      {pi, 0., 0., 0.}, {0., 0., 0., {0., -1.}});
+  // RZ(pi/2) on one half of a Bell pair changes its relative phase to i.
+  expectTrialState({.qubits = 2, .rotation = VQERotation::RYRZ},
+                   {pi / 2., 0., 0., 0., 0., 0., 0., pi / 2.},
+                   {{0.5, -0.5}, 0., 0., {0.5, 0.5}});
+  expectTrialState({.qubits = 1, .rotation = VQERotation::RZRYRZ},
+                   {pi, pi / 2., pi / 2., 0., 0., 0.},
+                   {{-0.5, -0.5}, {0.5, -0.5}});
+}
+
+TEST(GenerateProgramTest, VQEAnsatzEntanglesInCircuitOrder) {
+  const auto check = [](VQEEntanglement pattern, const char* outcome,
+                        size_t cnots) {
+    SCOPED_TRACE(static_cast<int>(pattern));
+    const auto benchmark =
+        value(VQEAnsatz::create({.qubits = 4, .entanglement = pattern}));
+    auto program = value(test::generateQCO(benchmark));
+    const std::vector<double> angles{pi, 0., 0., pi, 0., 0., 0., 0.};
+    ASSERT_TRUE(mlir::succeeded(program.bindParameters({{"thetas", angles}})));
+    const auto counts = value(
+        mlir::qco::sample(mlir::mqt::getEntryPoint(program.module()), 1, 17));
+    EXPECT_EQ(counts, (Counts{{outcome, 1}}));
+    ASSERT_TRUE(mlir::succeeded(
+        program.runPassPipeline("func.func(quantum-loop-unroll)")));
+    ASSERT_TRUE(mlir::succeeded(program.cleanup()));
+    EXPECT_EQ(program.inspect().gateCounts.at("cx"), cnots);
+  };
+  // Starting from |1001>, full and reverse linear give the same state
+  // but represent different routing workloads.
+  check(VQEEntanglement::Linear, "0111", 3);
+  check(VQEEntanglement::ReverseLinear, "1011", 3);
+  check(VQEEntanglement::Circular, "1000", 4);
+  check(VQEEntanglement::Pairwise, "1111", 3);
+  check(VQEEntanglement::Full, "1011", 6);
 }
 
 TEST(GenerateProgramTest, EvaluatesVQEAnsatzTrialEnergies) {
@@ -102,8 +146,12 @@ TEST(GenerateProgramTest, SamplesBoundVQEAnsatzAfterJeffRoundTrip) {
 }
 
 TEST(GenerateProgramTest, SerializesWideVQEAnsatzWithCompactLoops) {
-  test::expectStructuredCircuit(
-      value(VQEAnsatz::create({.qubits = 1'024, .depth = 1'000'000'000})));
+  test::expectStructuredCircuit(value(VQEAnsatz::create({
+      .qubits = 1'024,
+      .depth = 1'000'000'000,
+      .rotation = VQERotation::RZRYRZ,
+      .entanglement = VQEEntanglement::Full,
+  })));
   // Even at depth one, the last angle index can overflow in jeff.
   auto oversized = value(
       test::generateQCO(value(VQEAnsatz::create({.qubits = 1'073'741'825}))));

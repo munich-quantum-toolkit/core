@@ -27,7 +27,8 @@ llvm::Expected<VQEAnsatz> VQEAnsatz::create(VQEAnsatzOptions options) {
   if (auto error = validateFields(options, "VQE ansatz")) {
     return error;
   }
-  if (options.depth >= VQEAnsatzOptions::MAX_PARAMETERS / options.qubits) {
+  if (options.depth >= VQEAnsatzOptions::MAX_PARAMETERS / options.qubits /
+                           options.rotationAxes().size()) {
     return llvm::createStringError(
         std::errc::invalid_argument,
         "VQE ansatz parameter count must fit circuit input dimensions");
@@ -36,7 +37,8 @@ llvm::Expected<VQEAnsatz> VQEAnsatz::create(VQEAnsatzOptions options) {
 }
 
 size_t VQEAnsatz::numParameters() const noexcept {
-  return options_.qubits * (options_.depth + 1);
+  return options_.qubits * options_.rotationAxes().size() *
+         (options_.depth + 1);
 }
 
 } // namespace mqt::bench
