@@ -462,8 +462,8 @@ private:
   using BitInitialization = llvm::BitVector;
   struct Induction {
     std::optional<unsigned> dimension;
-    int64_t first = 0;
-    int64_t last = 0;
+    int64_t lower = 0;
+    int64_t upper = 0;
     // Zero denotes an unknown or empty range.
     int64_t step = 0;
   };
@@ -590,13 +590,12 @@ private:
   // An empty mask has no elements left to track. This includes initialized
   // arrays and borrowed views whose callers checked the selected elements.
   std::vector<size_t> arrayStateSlots_;
-  // Only proven positive ranges have a dimension in the affine domain.
+  // Each enclosing loop reserves one coefficient, used only for proven ranges.
   llvm::SmallDenseMap<ScalarId, Induction> activeInductions;
   llvm::DenseSet<ScalarId> loopVariantScalars;
   // A nested index can depend on outer loop bounds as well as its own.
   size_t dynamicQubitIndices_ = 0;
-  presburger::IntegerPolyhedron affineDomain{
-      presburger::PresburgerSpace::getSetSpace()};
+  SmallVector<AffineForm> dependentBounds;
   std::vector<ProgramOutput> implicitOutputs;
   std::vector<ProgramOutput> explicitOutputs;
   std::vector<int8_t> constantExpressionStatus;
@@ -716,9 +715,17 @@ private:
   [[nodiscard]] AffineForm constantAffineForm(int64_t value) const {
     return {
         .coefficients =
-            SmallVector<llvm::DynamicAPInt>(affineDomain.getNumDimVars()),
+            SmallVector<llvm::DynamicAPInt>(activeInductions.size()),
         .constant = llvm::DynamicAPInt(value),
     };
+  }
+
+  [[nodiscard]] std::optional<AffineForm>
+  integerForm(const ScalarExpression& expr) const {
+    if (const auto value = asSigned(scalarConstant(expr))) {
+      return constantAffineForm(*value);
+    }
+    return std::nullopt;
   }
 
   [[nodiscard]] static bool isAffineConstant(const AffineForm& form) {
@@ -756,35 +763,59 @@ private:
     return result;
   }
 
-  [[nodiscard]] static SmallVector<llvm::DynamicAPInt>
-  affineConstraint(const AffineForm& form) {
-    SmallVector<llvm::DynamicAPInt> result(form.coefficients);
+  [[nodiscard]] SmallVector<DynamicAPInt>
+  affineConstraint(const AffineForm& form) const {
+    // Outer bounds have zero coefficients for loops entered since.
+    auto result = form.coefficients;
+    result.resize(activeInductions.size());
     result.push_back(form.constant);
     return result;
   }
 
   using Bound = presburger::BoundType;
+  // Materialize independent bounds only for relational queries.
+  [[nodiscard]] presburger::IntegerPolyhedron indexDomain() const {
+    presburger::IntegerPolyhedron domain(
+        presburger::PresburgerSpace::getSetSpace(activeInductions.size()));
+    for (const auto& bound : dependentBounds) {
+      domain.addInequality(affineConstraint(bound));
+    }
+    for (const auto& iv : llvm::make_second_range(activeInductions)) {
+      if (iv.dimension && iv.step != 0) {
+        domain.addBound(Bound::LB, *iv.dimension, iv.lower);
+        domain.addBound(Bound::UB, *iv.dimension, iv.upper);
+      }
+    }
+    return domain;
+  }
+
   [[nodiscard]] bool provesBound(const AffineForm& form, Bound type,
                                  int64_t bound) const {
     const bool upper = type == Bound::UB;
-    // Independent loop bounds give the exact extremum at a corner.
+    const auto exact = [&] {
+      auto candidate = indexDomain();
+      candidate.addBound(upper ? Bound::LB : Bound::UB, affineConstraint(form),
+                         DynamicAPInt(bound) + (upper ? 1 : -1));
+      return candidate.isIntegerEmpty();
+    };
+    // A dependent loop can restrict outer dimensions even if unused here.
     auto extreme = form.constant;
-    for (const auto& [scalar, iv] : activeInductions) {
+    for (const auto& iv : llvm::make_second_range(activeInductions)) {
       if (!iv.dimension) {
         continue;
       }
-      if (iv.step == 0) {
-        presburger::IntegerPolyhedron candidate(affineDomain);
-        candidate.addBound(upper ? Bound::LB : Bound::UB,
-                           affineConstraint(form),
-                           llvm::DynamicAPInt(bound) + (upper ? 1 : -1));
-        return candidate.isIntegerEmpty();
-      }
       const auto& coefficient = form.coefficients[*iv.dimension];
-      extreme +=
-          coefficient * ((coefficient > 0) == upper ? iv.last : iv.first);
+      if (iv.step == 0) {
+        if (coefficient != 0) {
+          return exact();
+        }
+      } else {
+        extreme +=
+            coefficient * ((coefficient > 0) == upper ? iv.upper : iv.lower);
+      }
     }
-    return upper ? extreme <= bound : extreme >= bound;
+    return (upper ? extreme <= bound : extreme >= bound) ||
+           (!dependentBounds.empty() && exact());
   }
 
   [[nodiscard]] bool affineFormFitsType(const AffineForm& form,
@@ -799,34 +830,35 @@ private:
 
   [[nodiscard]] std::optional<AffineForm>
   buildAffineForm(ExpressionId expression) const {
-    // Facts depend on the active scope and induction domains.
     llvm::SmallDenseMap<ExpressionId, std::optional<AffineForm>> cache;
     return buildAffineForm(expression, cache, 0);
   }
 
   [[nodiscard]] std::optional<AffineForm> buildAffineForm(
-      ExpressionId expression,
+      ExpressionId id,
       llvm::SmallDenseMap<ExpressionId, std::optional<AffineForm>>& cache,
       size_t depth) const {
-    if (const auto found = cache.find(expression); found != cache.end()) {
-      return found->second;
-    }
-    if (depth == 256 || cache.size() == 4096) {
-      return std::nullopt;
-    }
-    cache.try_emplace(expression, std::nullopt);
-    const auto& value = program.expressions.at(expression);
+    const auto& value = program.expressions.at(id);
     if (!isInteger(value.type) ||
         (value.integerWidth != 0 && value.integerWidth != 64)) {
       return std::nullopt;
     }
+    const auto operand = [&](ExpressionId child) -> std::optional<AffineForm> {
+      auto [it, inserted] = cache.try_emplace(child, std::nullopt);
+      if (!inserted) {
+        return it->second;
+      }
+      if (depth + 1 == EXPRESSION_DEPTH_LIMIT || cache.size() >= 4096) {
+        return std::nullopt;
+      }
+      auto form = buildAffineForm(child, cache, depth + 1);
+      cache[child] = form;
+      return form;
+    };
     std::optional<AffineForm> result;
     switch (value.kind) {
     case ExpressionKind::Constant:
-      if (const auto integer = asSigned(scalarConstant(value))) {
-        result = constantAffineForm(*integer);
-      }
-      break;
+      return integerForm(value);
     case ExpressionKind::Variable: {
       if (loopVariantScalars.contains(value.variable)) {
         break;
@@ -834,40 +866,38 @@ private:
       if (const auto dimension =
               activeInductions.lookup(value.variable).dimension) {
         result = constantAffineForm(0);
-        result->coefficients[*dimension] = llvm::DynamicAPInt(1);
+        result->coefficients[*dimension] = DynamicAPInt(1);
+        if (value.type == ScalarType::Int) {
+          return result;
+        }
         break;
       }
       if (const auto known = affineScalarValue(value.variable)) {
-        result = buildAffineForm(*known, cache, depth + 1);
+        result = operand(*known);
       }
       break;
     }
     case ExpressionKind::Cast:
-      result = buildAffineForm(value.lhs, cache, depth + 1);
+      result = operand(value.lhs);
       break;
     case ExpressionKind::Negate:
-      if (auto operand = buildAffineForm(value.lhs, cache, depth + 1)) {
-        result = negateAffineForm(*operand);
+      if (auto arg = operand(value.lhs)) {
+        result = negateAffineForm(*arg);
       }
       break;
     case ExpressionKind::Add:
-    case ExpressionKind::Subtract: {
-      auto lhs = buildAffineForm(value.lhs, cache, depth + 1);
-      auto rhs = buildAffineForm(value.rhs, cache, depth + 1);
-      if (lhs && rhs) {
-        result = addAffineForms(*lhs, value.kind == ExpressionKind::Add
-                                          ? *rhs
-                                          : negateAffineForm(*rhs));
-      }
-      break;
-    }
+    case ExpressionKind::Subtract:
     case ExpressionKind::Multiply: {
-      auto lhs = buildAffineForm(value.lhs, cache, depth + 1);
-      auto rhs = buildAffineForm(value.rhs, cache, depth + 1);
+      auto lhs = operand(value.lhs);
+      auto rhs = operand(value.rhs);
       if (!lhs || !rhs) {
         break;
       }
-      if (isAffineConstant(*lhs)) {
+      if (value.kind == ExpressionKind::Add) {
+        result = addAffineForms(*lhs, *rhs);
+      } else if (value.kind == ExpressionKind::Subtract) {
+        result = addAffineForms(*lhs, negateAffineForm(*rhs));
+      } else if (isAffineConstant(*lhs)) {
         result = scaleAffineForm(*rhs, lhs->constant);
       } else if (isAffineConstant(*rhs)) {
         result = scaleAffineForm(*lhs, rhs->constant);
@@ -880,13 +910,12 @@ private:
     if (!result || !affineFormFitsType(*result, value.type)) {
       return std::nullopt;
     }
-    cache[expression] = result;
     return result;
   }
 
   [[nodiscard]] std::optional<ExpressionId>
   expandAffineScalarValues(const ExpressionId expression) {
-    const auto value = program.expressions.at(expression);
+    const auto& value = program.expressions.at(expression);
     switch (value.kind) {
     case ExpressionKind::Constant:
       return expression;
@@ -896,33 +925,28 @@ private:
       }
       return affineScalarValue(value.variable);
     case ExpressionKind::Cast:
-    case ExpressionKind::Negate: {
-      auto operand = expandAffineScalarValues(value.lhs);
-      if (!operand) {
-        return std::nullopt;
-      }
-      if (*operand == value.lhs) {
-        return expression;
-      }
-      auto expanded = value;
-      expanded.lhs = *operand;
-      return addExpression(expanded);
-    }
+    case ExpressionKind::Negate:
     case ExpressionKind::Add:
     case ExpressionKind::Subtract:
     case ExpressionKind::Multiply: {
-      auto lhs = expandAffineScalarValues(value.lhs);
-      auto rhs = expandAffineScalarValues(value.rhs);
+      // Recursion may reallocate the expression arena. Keep only the IDs.
+      const auto left = value.lhs;
+      const auto right = value.rhs;
+      const bool unary = value.kind == ExpressionKind::Cast ||
+                         value.kind == ExpressionKind::Negate;
+      const auto lhs = expandAffineScalarValues(left);
+      const auto rhs =
+          unary ? std::optional{right} : expandAffineScalarValues(right);
       if (!lhs || !rhs) {
         return std::nullopt;
       }
-      if (*lhs == value.lhs && *rhs == value.rhs) {
+      if (*lhs == left && *rhs == right) {
         return expression;
       }
-      auto expanded = value;
+      auto expanded = program.expressions[expression];
       expanded.lhs = *lhs;
       expanded.rhs = *rhs;
-      return addExpression(expanded);
+      return addExpression(std::move(expanded));
     }
     default:
       return std::nullopt;
@@ -1026,7 +1050,7 @@ private:
       return false;
     }
     ++affineComparisons;
-    presburger::IntegerPolyhedron candidate(affineDomain);
+    auto candidate = indexDomain();
     candidate.addEquality(affineConstraint(difference));
     return candidate.isIntegerEmpty();
   }
@@ -3213,12 +3237,14 @@ private:
       return std::nullopt;
     }
     const auto signedWidth = static_cast<int64_t>(width);
-    const bool negative = provesBound(*form, Bound::UB, -1);
+    const bool negative = !provesBound(*form, Bound::LB, 0);
     if (negative) {
+      if (!provesBound(*form, Bound::UB, -1) ||
+          !provesBound(*form, Bound::LB, -signedWidth)) {
+        return std::nullopt;
+      }
       form->constant += signedWidth;
-    }
-    if (!provesBound(*form, Bound::LB, 0) ||
-        !provesBound(*form, Bound::UB, signedWidth - 1)) {
+    } else if (!provesBound(*form, Bound::UB, signedWidth - 1)) {
       return std::nullopt;
     }
     if (isAffineConstant(*form)) {
@@ -4377,7 +4403,7 @@ private:
         !loopVariantScalars.contains(expr.variable)) {
       return IndexedWrite{bit.reg, expr.variable, 1, 0};
     }
-    if (bit.sign == frontend::BitReference::IndexSign::Unknown) {
+    if (!bit.provenInBounds) {
       return std::nullopt;
     }
     const auto form = buildAffineForm(*bit.dynamicIndex);
@@ -4464,8 +4490,8 @@ private:
     }
     const auto& [reg, scalar, scale, offset] = write;
     const auto width = static_cast<int64_t>(program.registers[reg].width);
-    auto first = DynamicAPInt(iv.first) * scale + offset;
-    auto last = DynamicAPInt(iv.last) * scale + offset;
+    auto first = DynamicAPInt(iv.lower) * scale + offset;
+    auto last = DynamicAPInt(iv.upper) * scale + offset;
     const auto stride = abs(DynamicAPInt(iv.step) * scale);
     if (first < 0 && last < 0) {
       first += width;
@@ -5414,74 +5440,76 @@ private:
       const auto& last = program.expressions[result.stop];
       const bool unsignedEndpoints =
           first.type == ScalarType::Uint || last.type == ScalarType::Uint;
-      const auto& stride = program.expressions[result.step];
-      startForm = buildAffineForm(result.start);
-      const auto stepForm = buildAffineForm(result.step);
-      stopForm = buildAffineForm(result.stop);
+      const auto rangeForm = [&](ExpressionId id) -> std::optional<AffineForm> {
+        const auto& expr = program.expressions[id];
+        return expr.kind == ExpressionKind::Constant ? integerForm(expr)
+                                                     : buildAffineForm(id);
+      };
+      startForm = rangeForm(result.start);
+      const auto stepForm = rangeForm(result.step);
+      stopForm = rangeForm(result.stop);
       const bool affineEndpoints =
           startForm && stopForm &&
           (!unsignedEndpoints || (provesBound(*startForm, Bound::LB, 0) &&
                                   provesBound(*stopForm, Bound::LB, 0)));
-      std::optional<int64_t> delta;
-      if (stepForm && isAffineConstant(*stepForm)) {
-        delta = static_cast<int64_t>(stepForm->constant);
-        if (*delta == 0) {
-          return fail(location, "for-loop range step must not be zero");
-        }
-      }
-      if (affineEndpoints && delta && isAffineConstant(*startForm) &&
-          isAffineConstant(*stopForm)) {
-        induction.first = static_cast<int64_t>(startForm->constant);
-        const auto stop = static_cast<int64_t>(stopForm->constant);
-        nonempty =
-            *delta > 0 ? induction.first <= stop : induction.first >= stop;
-        if (*nonempty &&
-            (type == ScalarType::Int || std::min(induction.first, stop) >= 0)) {
-          // A stride can skip the inclusive stop. The distance may exceed i64.
-          const auto distance = stopForm->constant - startForm->constant;
-          induction.last = static_cast<int64_t>(
-              stopForm->constant - distance % abs(DynamicAPInt(*delta)));
-          induction.step = *delta;
-        }
-      } else if (first.kind == ExpressionKind::Constant &&
-                 last.kind == ExpressionKind::Constant &&
-                 stride.kind == ExpressionKind::Constant) {
-        // Unsigned endpoints and steps can exceed the signed affine model.
-        const auto order = compareConstants(
-            unsignedEndpoints ? ScalarType::Uint : ScalarType::Int,
-            scalarConstant(first), scalarConstant(last));
-        const bool positive = stride.type == ScalarType::Uint ||
-                              std::get<int64_t>(stride.constant) > 0;
-        nonempty = positive ? order <= 0 : order >= 0;
-      }
-      result.provenPositiveRange =
-          affineEndpoints && delta && *delta > 0 &&
-          provesBound(*stopForm, Bound::UB, AFFINE_MAX - *delta);
-      if (induction.step != 0 && !result.provenPositiveRange) {
-        // Keep a known descending range countable even through scalar aliases.
-        const auto fold = [&](ExpressionId& id, int64_t value) {
-          if (program.expressions[id].kind != ExpressionKind::Constant) {
-            id = addConstant({.type = ScalarType::Int, .value = value});
+      // Preserve mixed endpoint promotion when folding scalar aliases.
+      const auto constant =
+          [&](ExpressionId& id, const std::optional<AffineForm>& form,
+              bool promoteUnsigned = false) -> std::optional<DynamicAPInt> {
+        if (program.expressions[id].kind != ExpressionKind::Constant) {
+          if (!affineEndpoints || !form || !isAffineConstant(*form)) {
+            return std::nullopt;
           }
-        };
-        fold(result.start, induction.first);
-        fold(result.step, induction.step);
-        fold(result.stop, static_cast<int64_t>(stopForm->constant));
-      } else if (result.provenPositiveRange) {
-        const auto expandedStart = expandAffineScalarValues(result.start);
-        const auto expandedStop = expandAffineScalarValues(result.stop);
-        assert(expandedStart && expandedStop &&
-               "proven affine ranges must have expandable expressions");
-        result.start = *expandedStart;
-        // Preserve the proven constant even when its expression refers to
-        // an outer induction variable that cancels algebraically.
-        if (program.expressions[result.step].kind != ExpressionKind::Constant) {
-          result.step = addConstant({
+          id = addConstant({
               .type = ScalarType::Int,
-              .value = *delta,
+              .value = static_cast<int64_t>(form->constant),
           });
         }
-        result.stop = *expandedStop;
+        if (form && (!promoteUnsigned || form->constant >= 0)) {
+          return form->constant;
+        }
+        // Zero-extend unsigned values outside the signed affine model.
+        return DynamicAPInt(
+            APInt(65, unsignedBits(scalarConstant(program.expressions[id]))));
+      };
+      const auto begin = constant(result.start, startForm, unsignedEndpoints);
+      const auto end = constant(result.stop, stopForm, unsignedEndpoints);
+      const auto delta = constant(result.step, stepForm);
+      if (stepForm && isAffineConstant(*stepForm) && stepForm->constant == 0) {
+        return fail(location, "for-loop range step must not be zero");
+      }
+      if (begin && end && delta) {
+        nonempty = *delta > 0 ? *begin <= *end : *begin >= *end;
+        const auto count =
+            *nonempty ? (*end - *begin) / *delta + 1 : DynamicAPInt(0);
+        if (count <= AFFINE_MAX) {
+          result.tripCount = static_cast<int64_t>(count);
+        }
+        if (*nonempty && affineEndpoints && stepForm) {
+          const auto offset = (count - 1) * *delta;
+          const auto visited = *begin + offset;
+          induction.lower = static_cast<int64_t>(std::min(*begin, visited));
+          induction.upper = static_cast<int64_t>(std::max(*begin, visited));
+          if (type == ScalarType::Int || induction.lower >= 0) {
+            induction.step = static_cast<int64_t>(*delta);
+            result.provenRange =
+                *delta < 0 && result.tripCount && offset >= AFFINE_MIN;
+          }
+        }
+      }
+      if (affineEndpoints && delta && *delta > 0 && stepForm &&
+          provesBound(*stopForm, Bound::UB,
+                      AFFINE_MAX - static_cast<int64_t>(*delta))) {
+        result.provenRange = true;
+        if (!nonempty) {
+          result.start = *expandAffineScalarValues(result.start);
+          result.stop = *expandAffineScalarValues(result.stop);
+          const auto distance =
+              addAffineForms(*stopForm, negateAffineForm(*startForm));
+          if (provesBound(distance, Bound::LB, 0)) {
+            nonempty = true;
+          }
+        }
       }
     }
 
@@ -5500,22 +5528,19 @@ private:
     }
     const auto scalar = *bound;
     result.inductionVariable = scalar;
-    const auto outerDomain = affineDomain.getCounts();
+    const auto outerBounds = dependentBounds.size();
     const auto outerLoopVariantScalars = loopVariantScalars;
     llvm::DenseSet<StringRef> blockLocalScalars;
     collectLoopMutations(loop.body, loopVariantScalars, blockLocalScalars);
-    if (result.provenPositiveRange) {
-      affineDomain.appendVar(presburger::VarKind::SetDim);
-      // Append the induction coefficient to the two inclusive bounds.
-      auto lower = negateAffineForm(*startForm);
-      lower.coefficients.emplace_back(1);
-      if (induction.step != 0) {
-        stopForm->constant = DynamicAPInt(induction.last);
+    if (result.provenRange) {
+      induction.dimension = activeInductions.size();
+      if (induction.step == 0) {
+        auto lower = negateAffineForm(*startForm);
+        lower.coefficients.emplace_back(1);
+        stopForm->coefficients.emplace_back(-1);
+        dependentBounds.push_back(std::move(lower));
+        dependentBounds.push_back(std::move(*stopForm));
       }
-      stopForm->coefficients.emplace_back(-1);
-      affineDomain.addInequality(affineConstraint(lower));
-      affineDomain.addInequality(affineConstraint(*stopForm));
-      induction.dimension = affineDomain.getNumDimVars() - 1;
     }
     activeInductions.try_emplace(scalar, induction);
     const auto indicesBefore = dynamicQubitIndices_;
@@ -5528,7 +5553,7 @@ private:
     loopExits.pop_back();
     reachable = entryReachable;
     activeInductions.erase(scalar);
-    affineDomain.truncate(outerDomain);
+    dependentBounds.truncate(outerBounds);
     loopVariantScalars = outerLoopVariantScalars;
     leaveScope();
     if (failed(bodyResult)) {
@@ -6455,7 +6480,6 @@ private:
     if (reference.slice && program.registers[reg].isScalar) {
       return fail(reference.location, "cannot slice a scalar bit");
     }
-    using IndexSign = frontend::BitReference::IndexSign;
     const auto makeReference = [&](ExpressionId index) {
       frontend::BitReference result{.reg = reg};
       const auto& expression = program.expressions[index];
@@ -6464,7 +6488,7 @@ private:
             static_cast<uint64_t>(std::get<int64_t>(expression.constant));
       } else {
         result.dynamicIndex = index;
-        result.sign = IndexSign::NonNegative;
+        result.provenInBounds = true;
       }
       return result;
     };
@@ -6508,17 +6532,7 @@ private:
       bits.push_back(makeReference(*normalized));
       return success();
     }
-    // A descending loop has no affine dimension, but its induction variable
-    // can still have a known sign throughout the loop.
-    frontend::BitReference bit{.reg = reg, .dynamicIndex = dynamic};
-    if (const auto write = indexedBit(bit)) {
-      const auto& [regId, scalar, scale, offset] = *write;
-      const auto iv = activeInductions.lookup(scalar);
-      if (indexRange(*write, iv)) {
-        bit.sign = iv.first < 0 ? IndexSign::Negative : IndexSign::NonNegative;
-      }
-    }
-    bits.push_back(bit);
+    bits.push_back({.reg = reg, .dynamicIndex = dynamic});
     return success();
   }
 

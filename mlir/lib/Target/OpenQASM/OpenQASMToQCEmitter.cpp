@@ -55,7 +55,6 @@
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/ErrorHandling.h"
-#include "llvm/Support/MathExtras.h"
 #include "llvm/Support/SaveAndRestore.h"
 
 #include <algorithm>
@@ -296,8 +295,7 @@ private:
     return llvm::all_of(statements, [&](const auto id) {
       const auto& data = program.statements.at(id).data;
       if (const auto* loop = std::get_if<frontend::ForStatement>(&data)) {
-        return constantRangeTripCount(*loop).has_value() &&
-               statementsAreUnitary(loop->body);
+        return loop->tripCount.has_value() && statementsAreUnitary(loop->body);
       }
       const auto* application = std::get_if<frontend::GateApplication>(&data);
       if (application == nullptr) {
@@ -1395,19 +1393,13 @@ private:
       return arith::ConstantIndexOp::create(
           builder, static_cast<int64_t>(reference.index));
     }
-    const auto width =
-        static_cast<int64_t>(program.registers.at(reference.reg).width);
-    using IndexSign = frontend::BitReference::IndexSign;
-    if (reference.sign != IndexSign::Unknown) {
-      auto index = emitProvenIndexExpression(*reference.dynamicIndex,
-                                             builder.getIndexType());
-      if (reference.sign == IndexSign::Negative) {
-        return arith::AddIOp::create(builder, index,
-                                     builder.indexConstant(width));
-      }
-      return index;
+    if (reference.provenInBounds) {
+      return emitProvenIndexExpression(*reference.dynamicIndex,
+                                       builder.getIndexType());
     }
-    auto index = emitClassicalIndex(*reference.dynamicIndex, width);
+    auto index = emitClassicalIndex(
+        *reference.dynamicIndex,
+        static_cast<int64_t>(program.registers.at(reference.reg).width));
     return index ? arith::IndexCastOp::create(builder, builder.getIndexType(),
                                               index)
                        .getResult()
@@ -2288,40 +2280,6 @@ private:
     assignState(slots, ifOp.getResults());
   }
 
-  [[nodiscard]] std::optional<int64_t>
-  constantRangeTripCount(const frontend::ForStatement& loop) const {
-    const auto& first = program.expressions.at(loop.start);
-    const auto& stride = program.expressions.at(loop.step);
-    const auto& last = program.expressions.at(loop.stop);
-    using frontend::ExpressionKind;
-    using frontend::ScalarType;
-    if (first.kind != ExpressionKind::Constant ||
-        last.kind != ExpressionKind::Constant ||
-        stride.kind != ExpressionKind::Constant) {
-      return std::nullopt;
-    }
-    auto start = integerBits(first);
-    auto stop = integerBits(last);
-    auto step = integerBits(stride);
-    if (step.isZero()) {
-      return std::nullopt;
-    }
-    if (stride.type == ScalarType::Int && step.isNegative()) {
-      std::swap(start, stop);
-      step = -step;
-    }
-    const bool isUnsigned =
-        first.type == ScalarType::Uint || last.type == ScalarType::Uint;
-    if (isUnsigned ? start.ugt(stop) : start.sgt(stop)) {
-      return 0;
-    }
-    const auto quotient = (stop - start).udiv(step);
-    if (quotient.uge(APInt::getSignedMaxValue(64))) {
-      return std::nullopt;
-    }
-    return static_cast<int64_t>(quotient.getZExtValue()) + 1;
-  }
-
   /// Use unsigned distance even across zero. A wrapping final increment
   /// is unused when the remaining distance is smaller than the step.
   Value canAdvance(Value current, Value step, Value stop, Value ascending,
@@ -2445,45 +2403,36 @@ private:
       return arith::ConstantOp::create(builder,
                                        builder.getIntegerAttr(type, value));
     };
-    const auto bindInduction = [&](Value iv) {
-      provenInductionValues[loop.inductionVariable] = iv;
-      setScalarValue(loop.inductionVariable,
-                     getValueOrCreateCastToIndexLike(builder, builder.getLoc(),
-                                                     builder.getI64Type(), iv));
+    const auto asInteger = [&](Value iv) {
+      return integer ? iv
+                     : builder.createOrFold<arith::IndexCastOp>(
+                           builder.getI64Type(), iv);
     };
-    if (loop.provenPositiveRange) {
+    if (loop.provenRange) {
       auto start = emitProvenIndexExpression(loop.start, type);
-      auto step = emitProvenIndexExpression(loop.step, type);
-      auto stop = emitProvenIndexExpression(loop.stop, type);
-      auto upper = builder.createOrFold<arith::AddIOp>(
-          stop, constant(1), arith::IntegerOverflowFlags::nsw);
-      emitLoop(start, upper, step, bindInduction);
-      provenInductionValues.erase(loop.inductionVariable);
-      return;
-    }
-
-    if (const auto tripCount = constantRangeTripCount(loop)) {
-      const auto start =
-          integerBits(program.expressions[loop.start]).getSExtValue();
       const auto step =
           integerBits(program.expressions[loop.step]).getSExtValue();
-      // Preserve signed index arithmetic through export when the offset and
-      // the last iteration fit. Wider ranges still use wrapping arithmetic.
-      int64_t offset = 0;
-      int64_t last = 0;
-      const bool bounded =
-          llvm::MulOverflow(*tripCount - 1, step, offset) == 0 &&
-          llvm::AddOverflow(start, offset, last) == 0;
-      emitLoop(
-          constant(0), constant(*tripCount), constant(1), [&](Value counter) {
-            using Flags = arith::IntegerOverflowFlags;
-            ArithBuilder math(builder, builder.getLoc(),
-                              bounded ? Flags::nsw : Flags::none);
-            auto index = getValueOrCreateCastToIndexLike(
-                builder, builder.getLoc(), builder.getIndexType(), counter);
-            auto delta = math.mul(index, builder.indexConstant(step));
-            bindInduction(math.add(builder.indexConstant(start), delta));
-          });
+      const auto bind = [&](Value iv) {
+        provenInductionValues[loop.inductionVariable] = iv;
+        setScalarValue(loop.inductionVariable, asInteger(iv));
+      };
+      if (step < 0) {
+        ArithIndexingBuilder math(builder, builder.getLoc());
+        emitLoop(constant(0), constant(*loop.tripCount), constant(1),
+                 [&](Value counter) {
+                   if (step == -1) {
+                     bind(math.sub(start, counter));
+                     return;
+                   }
+                   auto offset = math.mul(counter, constant(step));
+                   bind(math.add(start, offset));
+                 });
+      } else {
+        auto stop = emitProvenIndexExpression(loop.stop, type);
+        auto upper = builder.createOrFold<arith::AddIOp>(
+            stop, constant(1), arith::IntegerOverflowFlags::nsw);
+        emitLoop(start, upper, constant(step), bind);
+      }
       provenInductionValues.erase(loop.inductionVariable);
       return;
     }
@@ -2492,6 +2441,16 @@ private:
     auto stepValue = emitExpression(loop.step);
     auto stopValue = emitExpression(loop.stop);
     if (!startValue || !stepValue || !stopValue) {
+      return;
+    }
+    if (const auto tripCount = loop.tripCount) {
+      auto zero = constant(0);
+      auto count = constant(*tripCount);
+      emitLoop(zero, count, constant(1), [&](Value counter) {
+        ArithBuilder math(builder, builder.getLoc());
+        auto offset = math.mul(asInteger(counter), stepValue);
+        setScalarValue(loop.inductionVariable, math.add(startValue, offset));
+      });
       return;
     }
 

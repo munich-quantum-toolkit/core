@@ -335,24 +335,25 @@ dimension.
 
 A loop can select qubits using its loop variable, provided the compiler can
 establish that every index stays within the register and that a gate or barrier
-never receives the same qubit twice. For example, an increasing loop over a
-register can apply a gate to `q[i]`. The following rules describe which index
-expressions the compiler can check. Proven expressions can contain constants,
-positive constant-step `for` induction variables, known scalar values, negation,
-addition, subtraction, multiplication by an integer constant, and
+never receives the same qubit twice. For example, on a four-qubit register,
+`for int i in [3:-2:0] { x q[i-1]; }` visits `q[2]` and `q[0]`. For constant
+ranges, the proof uses the interval between the first and last values visited,
+including any skipped values between them.
+
+Index expressions can use constants, known scalar values, loop variables,
+negation, addition, subtraction, multiplication by an integer constant, and
 value-preserving `int`/`uint` casts. Assignments and control-flow joins preserve
-a scalar value only while its affine form remains known. A nested loop bound can
-use proven induction variables from enclosing loops. For constant ranges, the
-proof considers the interval from the first to the last index visited, including
-any skipped indices between them.
+a scalar value only while its affine form remains known. Increasing loops need a
+positive constant step and can use bounds that depend on enclosing loops.
+Decreasing loops need constant bounds and a constant step. The counter and index
+arithmetic must fit signed 64-bit integers.
 
 The frontend normalizes negative indices relative to the register width when it
 can prove their sign. It rejects measurement-derived values, indices whose sign
-is unknown, nonlinear expressions, unsupported integer operators, and ranges
-whose step is not known to be positive when their induction variable reaches a
-qubit index. Mutations in repeating loops and unequal branch values invalidate
-scalar facts. Branch conditions do not add proof facts. Classical bit and array
-indexing and loops that do not index qubits keep their runtime behavior.
+is unknown, nonlinear expressions, and unsupported integer operators. Mutations
+in repeating loops and unequal branch values invalidate scalar facts. Branch
+conditions do not add proof facts. Classical bit and array indexing and loops
+that do not index qubits keep their runtime behavior.
 
 Use `let` to name a fixed selection of qubits. For example,
 `let pair = q[2] ++ r[0];` makes `pair[1]` refer to `r[0]`. Aliases can include
@@ -401,12 +402,12 @@ for int j in [0:2] { c[2*j+1] = c[2*j]; }
 
 The loop bounds and step must be known, and the loop variable must stay
 unchanged. Only the indices the loop visits count. For example, the first loop
-above stops at 4. Increasing loops can use affine indices such as `2*j+1` or
-`5-j`. Decreasing loops can use the loop variable directly. Each iteration must
-write the bit on every path, including paths that reach `continue`. A possible
-`break` prevents the importer from assuming the loop finishes. Even when the
-bounds are unknown, a read of `c[i]` can follow a write to `c[i]` on every path
-in the same iteration if `i` stays unchanged.
+above stops at 4. Both increasing and decreasing loops can use affine indices
+such as `2*j+1` or `5-j`. Each iteration must write the bit on every path,
+including paths that reach `continue`. A possible `break` prevents the importer
+from assuming the loop finishes. Even when the bounds are unknown, a read of
+`c[i]` can follow a write to `c[i]` on every path in the same iteration if `i`
+stays unchanged.
 
 For convenience, import also accepts three-part slices with an omitted final
 bound and measurement between a scalar and a one-element register. Export
@@ -643,12 +644,13 @@ unsigned bounds, negative steps, or a possible overflow on the last increment,
 the loop can test the unsigned distance to the endpoint before continuing. A
 final increment that wraps cannot start another iteration.
 
-OpenQASM 3 export preserves a counted range when the compiler can prove a
-positive constant step and a safe final increment. This lets the frontend check
-qubit indices again on import. A `continue` can appear as a conditional around
-the rest of the body. A `break` still exits immediately. The exporter checks the
-full range against any target iteration limit, even if an early exit is
-possible. In this example, `x` acts on `q[0]` and `q[2]` only.
+OpenQASM 3 export preserves a counted range for positive constant steps with a
+safe final increment. A descending range can use an increasing counter to
+compute the original index. This lets the frontend check qubit indices again on
+import. A `continue` can appear as a conditional around the rest of the body. A
+`break` still exits immediately. The exporter checks the full range against any
+target iteration limit, even if an early exit is possible. In this example, `x`
+acts on `q[0]` and `q[2]` only.
 
 ```openqasm3
 OPENQASM 3;

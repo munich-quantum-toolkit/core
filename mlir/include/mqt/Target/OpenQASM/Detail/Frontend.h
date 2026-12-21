@@ -155,13 +155,11 @@ enum class BitVectorExpressionKind : uint8_t {
 };
 
 struct BitReference {
-  enum class IndexSign : uint8_t { Unknown, NonNegative, Negative };
-
   RegisterId reg = 0;
   uint64_t index = 0;
   std::optional<ExpressionId> dynamicIndex;
-  /// The sign of `dynamicIndex` when analysis proves it is in bounds.
-  IndexSign sign = IndexSign::Unknown;
+  /// Semantic analysis proved bounds for this nonconstant index.
+  bool provenInBounds = false;
 };
 
 struct BitVectorExpression {
@@ -451,9 +449,10 @@ struct ForStatement {
   ExpressionId start = 0;
   ExpressionId step = 0;
   ExpressionId stop = 0;
-  /// Whether the inclusive range has a positive constant step and all range
-  /// arithmetic is proven to fit the frontend's signed 64-bit index model.
-  bool provenPositiveRange = false;
+  /// Number of iterations if known and representable by a signed counter.
+  std::optional<int64_t> tripCount;
+  /// The loop can use signed affine index arithmetic.
+  bool provenRange = false;
   /// The body or a nested loop uses a nonconstant qubit index.
   bool indexesQubits = false;
   std::vector<StatementId> body;
