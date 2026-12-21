@@ -315,7 +315,11 @@ template <class Function>
 }
 
 [[nodiscard]] Expected<std::shared_ptr<const LoadedDriverAPI>>
-loadDriverAPI(const std::filesystem::path& path) {
+loadDriverAPI(Expected<std::filesystem::path> driverPath) {
+  if (!driverPath) {
+    return driverPath.takeError();
+  }
+  const auto& path = *driverPath;
   struct DriverAPICache {
     std::mutex mutex;
     std::map<std::filesystem::path, std::shared_ptr<const LoadedDriverAPI>>
@@ -402,49 +406,45 @@ loadDriverAPI(const std::filesystem::path& path) {
   return cache.apis.emplace(path, std::move(api)).first->second;
 }
 
-using SessionGuard =
-    std::unique_ptr<QDMI_Session_impl_d, decltype(&QDMI_session_free)>;
+Error validateDeviceId(std::string_view id) {
+  if (id.empty() || id.find('\0') != std::string_view::npos) {
+    return qdmi::makeError(
+        QDMI_ERROR_INVALIDARGUMENT,
+        "QDMI device ID must not be empty or contain null bytes");
+  }
+  return Error::success();
+}
 
-Error validateSessionAllocation(const int status, QDMI_Session session) {
+[[nodiscard]] Expected<std::shared_ptr<detail::DriverSession>>
+adoptSession(const std::shared_ptr<const LoadedDriverAPI>& api, int status,
+             QDMI_Session session) {
+  // Own partial allocations even when the driver reports an error.
+  detail::DriverSession owner(api, session);
   if (session == nullptr &&
       (status == QDMI_SUCCESS || status == QDMI_WARN_GENERAL)) {
     return qdmi::makeError(QDMI_ERROR_FATAL,
                            "The QDMI driver returned a null session");
   }
-  return qdmi::checkError(status, "Allocating QDMI session");
-}
-
-[[nodiscard]] Expected<std::shared_ptr<detail::DriverSession>>
-allocateSession(const SessionConfig& config) {
-  auto path = requestedDriverPath(config);
-  if (!path) {
-    return path.takeError();
-  }
-  auto loaded = loadDriverAPI(*path);
-  if (!loaded) {
-    return loaded.takeError();
-  }
-  const auto& api = *loaded;
-  QDMI_Session session = nullptr;
-  const auto status = api->session_alloc(&session);
-  SessionGuard guard{session, api->session_free};
-  if (auto error = validateSessionAllocation(status, session)) {
+  if (auto error = qdmi::checkError(status, "Allocating QDMI session")) {
     return error;
   }
-  auto owner = std::make_shared<detail::DriverSession>(api, session);
-  // Ownership transfers only after the shared allocation succeeds.
-  // NOLINTNEXTLINE(bugprone-unused-return-value)
-  guard.release();
-  return owner;
+  return std::make_shared<detail::DriverSession>(std::move(owner));
+}
+
+[[nodiscard]] Expected<llvm::SmallVector<QDMI_Device, 1>>
+sessionDevices(const detail::DriverSession& session) {
+  return detail::queryProperty<llvm::SmallVector<QDMI_Device, 1>>(
+      [&](const size_t size, void* value, size_t* sizeRet) {
+        return session.api->session_query_session_property(
+            session.handle.get(), QDMI_SESSION_PROPERTY_DEVICES, size, value,
+            sizeRet);
+      },
+      "Querying QDMI devices");
 }
 } // namespace
 
 Error builtin_driver::addManifest(const std::filesystem::path& path) {
-  auto driverPath = packagedDriverPath();
-  if (!driverPath) {
-    return driverPath.takeError();
-  }
-  auto loaded = loadDriverAPI(*driverPath);
+  auto loaded = loadDriverAPI(packagedDriverPath());
   if (!loaded) {
     return loaded.takeError();
   }
@@ -467,11 +467,7 @@ Error builtin_driver::addManifest(const std::filesystem::path& path) {
 }
 
 Expected<std::vector<std::string>> builtin_driver::registeredDeviceIds() {
-  auto path = packagedDriverPath();
-  if (!path) {
-    return path.takeError();
-  }
-  auto loaded = loadDriverAPI(*path);
+  auto loaded = loadDriverAPI(packagedDriverPath());
   if (!loaded) {
     return loaded.takeError();
   }
@@ -509,16 +505,11 @@ Expected<std::vector<std::string>> builtin_driver::registeredDeviceIds() {
 Expected<Device> builtin_driver::openDevice(
     const std::string_view id, const std::string_view deviceSessionJson,
     const std::optional<std::filesystem::path>& driverPath) {
-  if (id.empty() || id.find('\0') != std::string_view::npos) {
-    return qdmi::makeError(
-        QDMI_ERROR_INVALIDARGUMENT,
-        "QDMI device ID must not be empty or contain null bytes");
+  if (auto error = validateDeviceId(id)) {
+    return error;
   }
-  auto path = driverPath ? normalizePath(*driverPath) : packagedDriverPath();
-  if (!path) {
-    return path.takeError();
-  }
-  auto loaded = loadDriverAPI(*path);
+  auto loaded = loadDriverAPI(driverPath ? normalizePath(*driverPath)
+                                         : packagedDriverPath());
   if (!loaded) {
     return loaded.takeError();
   }
@@ -532,23 +523,15 @@ Expected<Device> builtin_driver::openDevice(
   const auto status = driver->extension.allocateSession(
       deviceId.c_str(), deviceSessionJson.size(),
       deviceSessionJson.empty() ? nullptr : deviceSessionJson.data(), &session);
-  SessionGuard guard{session, driver->session_free};
-  if (auto error = validateSessionAllocation(status, session)) {
-    return error;
+  auto owner = adoptSession(driver, status, session);
+  if (!owner) {
+    return owner.takeError();
   }
-  auto owner = std::make_shared<detail::DriverSession>(driver, session);
-  // NOLINTNEXTLINE(bugprone-unused-return-value)
-  guard.release();
   if (auto error = qdmi::checkError(driver->session_init(session),
                                     "Initializing QDMI device session")) {
     return error;
   }
-  auto devices = qdmi::queryRequiredBuffer<llvm::SmallVector<QDMI_Device, 0>>(
-      [&](const size_t size, void* value, size_t* sizeRet) {
-        return driver->session_query_session_property(
-            session, QDMI_SESSION_PROPERTY_DEVICES, size, value, sizeRet);
-      },
-      "Querying QDMI device", "Querying QDMI device");
+  auto devices = sessionDevices(**owner);
   if (!devices) {
     return devices.takeError();
   }
@@ -562,7 +545,7 @@ Expected<Device> builtin_driver::openDevice(
     return qdmi::makeError(QDMI_ERROR_FATAL,
                            "A targeted QDMI session returned a null device");
   }
-  return Device{device, std::move(owner)};
+  return Device{device, std::move(*owner)};
 }
 
 Expected<Device> openDDSIMDevice(std::optional<int64_t> numQubits) {
@@ -1482,10 +1465,8 @@ Expected<std::vector<std::string>> Session::getDeviceIds() {
 }
 
 Expected<Device> Session::getDevice(const std::string_view id) {
-  if (id.empty() || id.find('\0') != std::string_view::npos) {
-    return qdmi::makeError(
-        QDMI_ERROR_INVALIDARGUMENT,
-        "QDMI device ID must not be empty or contain null bytes");
+  if (auto error = validateDeviceId(id)) {
+    return error;
   }
   auto devices = getDevices();
   if (!devices) {
@@ -1512,7 +1493,13 @@ Expected<Device> Session::getDevice(const std::string_view id) {
 }
 
 Expected<Session> Session::create(const SessionConfig& config) {
-  auto allocated = allocateSession(config);
+  auto driver = loadDriverAPI(requestedDriverPath(config));
+  if (!driver) {
+    return driver.takeError();
+  }
+  QDMI_Session handle = nullptr;
+  const auto allocation = (*driver)->session_alloc(&handle);
+  auto allocated = adoptSession(*driver, allocation, handle);
   if (!allocated) {
     return allocated.takeError();
   }
@@ -1577,18 +1564,15 @@ Expected<Session> Session::create(const SessionConfig& config) {
 }
 
 Expected<std::vector<Device>> Session::getDevices() {
-  auto qdmiDevicesResult =
-      queryProperty<std::vector<QDMI_Device>>(QDMI_SESSION_PROPERTY_DEVICES);
-  if (!qdmiDevicesResult) {
-    return qdmiDevicesResult.takeError();
+  auto handles = sessionDevices(*session_);
+  if (!handles) {
+    return handles.takeError();
   }
-  auto& qdmiDevices = (*qdmiDevicesResult);
   std::vector<Device> devices;
-  devices.reserve(qdmiDevices.size());
-  std::ranges::transform(qdmiDevices, std::back_inserter(devices),
-                         [this](QDMI_Device_impl_d* const& dev) -> Device {
-                           return {dev, session_};
-                         });
+  devices.reserve(handles->size());
+  for (auto* handle : *handles) {
+    devices.push_back(Device{handle, session_});
+  }
   return devices;
 }
 } // namespace qdmi
