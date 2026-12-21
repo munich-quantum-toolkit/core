@@ -60,6 +60,19 @@ LogicalResult PowOp::verify() {
   return detail::verifyModifierBody(getOperation(), *getBody());
 }
 
+void mlir::qc::populateGateModifierFoldingPatterns(
+    RewritePatternSet& patterns) {
+  patterns.add<FoldPowIntoGate<detail::PatternOps>,
+               mqt::MergeNestedPow<detail::PatternOps>,
+               mqt::NegPowToInvPow<detail::PatternOps>,
+               mqt::MoveCtrlOutside<detail::PatternOps, PowOp>,
+               mqt::MoveCtrlOutside<detail::PatternOps, InvOp>,
+               mqt::CancelNestedInv<detail::PatternOps>,
+               mqt::InlineSelfAdjoint<detail::PatternOps>,
+               mqt::ReplaceWithKnownGates<detail::PatternOps>>(
+      patterns.getContext());
+}
+
 void PowOp::getLoweringPatterns(RewritePatternSet& results,
                                 MLIRContext* context) {
   results.add<FoldPowIntoGate<detail::PatternOps>,

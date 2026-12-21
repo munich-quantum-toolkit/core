@@ -624,14 +624,6 @@ modifierQubitMap(const llvm::DenseMap<mlir::Value, uint32_t>& outer,
   return result;
 }
 
-/// Negate a parameter. Numbers stay numeric so that targets can match them.
-[[nodiscard]] static Parameter negate(Parameter parameter) {
-  if (const auto number = parameter.numericValue()) {
-    return Parameter::number(-*number);
-  }
-  return Parameter::unary(UnaryParameterKind::Negate, std::move(parameter));
-}
-
 // A phase followed by U under one control is a single Qiskit CU instruction.
 [[nodiscard]] static bool isControlledU(mlir::qc::CtrlOp control) {
   auto body = control.getBody()->getOps<mlir::qc::UnitaryOpInterface>();
@@ -640,90 +632,35 @@ modifierQubitMap(const llvm::DenseMap<mlir::Value, uint32_t>& outer,
          llvm::isa<mlir::qc::UOp>(*std::next(body.begin()));
 }
 
+// Export preparation folds every other inverse into a standard gate.
 static void invertGate(ExportedInstruction& instruction) {
-  if (instruction.kind == ExportedInstruction::Kind::Unitary) {
-    if (instruction.unitaryControls > instruction.qubits.size()) {
-      throw std::runtime_error("QC unitary has an invalid control count");
-    }
-    const auto numTargets =
-        instruction.qubits.size() - instruction.unitaryControls;
-    if (numTargets >= std::numeric_limits<size_t>::digits / 2U) {
-      throw std::runtime_error("QC unitary matrix is too large to represent");
-    }
-    const auto dimension = size_t{1} << numTargets;
-    if (dimension * dimension != instruction.matrix.size()) {
-      throw std::runtime_error("QC unitary matrix has an invalid dimension");
-    }
-    for (size_t row = 0U; row < dimension; ++row) {
-      instruction.matrix[row * dimension + row] =
-          std::conj(instruction.matrix[row * dimension + row]);
-      for (size_t column = row + 1U; column < dimension; ++column) {
-        auto& upper = instruction.matrix[row * dimension + column];
-        auto& lower = instruction.matrix[column * dimension + row];
-        std::swap(upper, lower);
-        upper = std::conj(upper);
-        lower = std::conj(lower);
-      }
-    }
-    return;
+  if (instruction.kind != ExportedInstruction::Kind::Unitary) {
+    throw std::runtime_error(
+        "QC inverse modifier has no supported Qiskit gate equivalent");
   }
-  using Gate = mlir::qc::StandardGate;
-  switch (instruction.gate.gate) {
-  case Gate::Id:
-  case Gate::X:
-  case Gate::Y:
-  case Gate::Z:
-  case Gate::H:
-  case Gate::SWAP:
-  case Gate::ECR:
-    return;
-  case Gate::S:
-    instruction.gate.gate = Gate::Sdg;
-    return;
-  case Gate::Sdg:
-    instruction.gate.gate = Gate::S;
-    return;
-  case Gate::T:
-    instruction.gate.gate = Gate::Tdg;
-    return;
-  case Gate::Tdg:
-    instruction.gate.gate = Gate::T;
-    return;
-  case Gate::SX:
-    instruction.gate.gate = Gate::SXdg;
-    return;
-  case Gate::SXdg:
-    instruction.gate.gate = Gate::SX;
-    return;
-  default:
-    break;
+  if (instruction.unitaryControls > instruction.qubits.size()) {
+    throw std::runtime_error("QC unitary has an invalid control count");
   }
-
-  if (instruction.gate.gate == Gate::GPhase ||
-      instruction.gate.gate == Gate::P || instruction.gate.gate == Gate::RX ||
-      instruction.gate.gate == Gate::RY || instruction.gate.gate == Gate::RZ ||
-      instruction.gate.gate == Gate::R || instruction.gate.gate == Gate::RXX ||
-      instruction.gate.gate == Gate::RYY ||
-      instruction.gate.gate == Gate::RZZ ||
-      instruction.gate.gate == Gate::RZX) {
-    if (instruction.parameters.empty()) {
-      throw std::runtime_error("QC inverse modifier has invalid arity");
+  const auto numTargets =
+      instruction.qubits.size() - instruction.unitaryControls;
+  if (numTargets >= std::numeric_limits<size_t>::digits / 2U) {
+    throw std::runtime_error("QC unitary matrix is too large to represent");
+  }
+  const auto dimension = size_t{1} << numTargets;
+  if (dimension * dimension != instruction.matrix.size()) {
+    throw std::runtime_error("QC unitary matrix has an invalid dimension");
+  }
+  for (size_t row = 0U; row < dimension; ++row) {
+    instruction.matrix[row * dimension + row] =
+        std::conj(instruction.matrix[row * dimension + row]);
+    for (size_t column = row + 1U; column < dimension; ++column) {
+      auto& upper = instruction.matrix[row * dimension + column];
+      auto& lower = instruction.matrix[column * dimension + row];
+      std::swap(upper, lower);
+      upper = std::conj(upper);
+      lower = std::conj(lower);
     }
-    instruction.parameters.front() =
-        negate(std::move(instruction.parameters.front()));
-    return;
   }
-  auto& params = instruction.parameters;
-  if ((instruction.gate.gate == Gate::U && params.size() == 3U) ||
-      (instruction.gate.gate == Gate::CU && params.size() == 4U)) {
-    std::swap(params[1], params[2]);
-    for (auto& param : params) {
-      param = negate(std::move(param));
-    }
-    return;
-  }
-  throw std::runtime_error(
-      "QC inverse modifier has no supported Qiskit gate equivalent");
 }
 
 [[nodiscard]] ExportedInstruction
@@ -3028,14 +2965,11 @@ exportCircuitImpl(mlir::QCProgram program, const mlir::CompilerTarget* target,
   // Folding can erase whole regions. Record which modifiers may need
   // expansion without keeping pointers to them across the rewrite.
   llvm::SmallVector<mlir::Operation*> scalarOperations;
-  bool hasCompositeModifier = false;
+  bool hasModifier = false;
   moduleOp.walk([&](mlir::Operation* operation) {
     if (llvm::isa<mlir::qc::UnitaryOpInterface>(operation)) {
-      // Only modifiers have regions. A single gate and its yield need no work.
-      if (operation->getNumRegions() != 0 &&
-          llvm::hasNItemsOrMore(operation->getRegion(0).front(), 3)) {
-        hasCompositeModifier = true;
-      }
+      // Only modifiers have regions.
+      hasModifier |= operation->getNumRegions() != 0;
     } else if (operation != moduleOp &&
                !llvm::isa<mlir::arith::ConstantOp, mlir::qc::YieldOp>(
                    operation)) {
@@ -3046,8 +2980,28 @@ exportCircuitImpl(mlir::QCProgram program, const mlir::CompilerTarget* target,
                                                  std::move(patterns)))) {
     throw std::runtime_error("failed to normalize arithmetic for Qiskit");
   }
-  if (hasCompositeModifier) {
-    mlir::mqt::unrollModifiersForExport(moduleOp, isControlledU);
+  if (hasModifier) {
+    // Fold inverses and integer powers into the standard gates they wrap.
+    // Moving a control outside an inverse can leave a composite body, which
+    // the second unrolling splits.
+    mlir::RewritePatternSet folding(moduleOp.getContext());
+    mlir::qc::populateGateModifierFoldingPatterns(folding);
+    const mlir::FrozenRewritePatternSet frozen(std::move(folding));
+    mlir::GreedyRewriteConfig config;
+    config.setStrictness(mlir::GreedyRewriteStrictness::ExistingAndNewOps);
+    for (int round = 0; round < 2; ++round) {
+      mlir::mqt::unrollModifiersForExport(moduleOp, isControlledU);
+      llvm::SmallVector<mlir::Operation*> modifiers;
+      moduleOp.walk([&](mlir::Operation* operation) {
+        if (llvm::isa<mlir::qc::InvOp, mlir::qc::PowOp>(operation)) {
+          modifiers.push_back(operation);
+        }
+      });
+      if (mlir::failed(
+              mlir::applyOpPatternsGreedily(modifiers, frozen, config))) {
+        throw std::runtime_error("failed to fold modifiers for Qiskit");
+      }
+    }
   }
   if (function.getBody().empty() ||
       !llvm::hasSingleElement(function.getBody())) {
