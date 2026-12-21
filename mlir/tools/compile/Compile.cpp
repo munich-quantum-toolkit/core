@@ -119,39 +119,6 @@ parseTargetOption(const llvm::cl::opt<std::string>& option,
   return spec;
 }
 
-static llvm::cl::opt<bool>
-    preserveUnitary("preserve-unitary",
-                    llvm::cl::desc("Keep relative phases before measurement "
-                                   "and reset during target compilation."));
-
-static llvm::cl::opt<bool> verifyCompilation(
-    "verify",
-    llvm::cl::desc(
-        "Require equivalence after optimization or target compilation."),
-    llvm::cl::init(false));
-
-static llvm::cl::opt<double> verificationTolerance(
-    "verification-tolerance",
-    llvm::cl::desc("Override the accepted normalized distance for --verify."));
-
-static llvm::cl::opt<bool> enableDecomposeMultiControlled(
-    "decompose-multi-controlled",
-    llvm::cl::desc(
-        "Decompose controlled X/Y/Z/rotation/phase/SWAP gates and qco.rccx "
-        "that act on at "
-        "least --decompose-multi-controlled-min-qubits qubits (default 3)."),
-    llvm::cl::init(false));
-
-static llvm::cl::opt<unsigned> decomposeMultiControlledMinQubits(
-    "decompose-multi-controlled-min-qubits",
-    llvm::cl::desc(
-        "Minimum qubit count for --decompose-multi-controlled: decompose "
-        "controlled X/Y/Z/rotation/phase/SWAP gates and qco.rccx that act on "
-        "at least "
-        "this many qubits (default 3; must be at least 3). Higher values leave "
-        "narrower gates undecomposed."),
-    llvm::cl::init(3));
-
 /// An error whose diagnostics were already reported.
 [[nodiscard]] static llvm::Error reportedError() {
   return llvm::createStringError(llvm::inconvertibleErrorCode(), "");
@@ -252,33 +219,37 @@ static llvm::Error writePayload(StringRef payload, StringRef filename,
 }
 
 int mqtCoreRunCompiler(int argc, char** argv) {
+  llvm::cl::OptionCategory category("Compiler options");
   llvm::cl::list<std::string> manifests(
       "qdmi-manifest", llvm::cl::Hidden,
       llvm::cl::desc("Register a QDMI provider manifest"),
       llvm::cl::callback([](const std::string& path) {
         llvm::ExitOnError("mqt-core: ")(
             qdmi::builtin_driver::addManifest(path));
-      }));
+      }),
+      llvm::cl::cat(category));
 
   // Command-line options
   llvm::cl::opt<std::string> inputFilename(
       llvm::cl::Positional,
       llvm::cl::desc("<input .jeff/.mlir/.qasm/.qke/.ll/.bc file>"),
-      llvm::cl::init("-"));
+      llvm::cl::init("-"), llvm::cl::cat(category));
 
   llvm::cl::opt<std::string> inputFormat(
       "input-format",
       llvm::cl::desc(
           "Input format: auto, jeff, mlir, openqasm, quake, or qir (default: "
           "auto)"),
-      llvm::cl::value_desc("format"), llvm::cl::init("auto"));
+      llvm::cl::value_desc("format"), llvm::cl::init("auto"),
+      llvm::cl::cat(category));
 
   llvm::cl::opt<std::string> outputFilename(
       "o",
       llvm::cl::desc("Output filename (for untargeted QIR, - and .ll write "
                      "textual LLVM IR; .bc and other names write LLVM "
                      "bitcode)"),
-      llvm::cl::value_desc("filename"), llvm::cl::init("-"));
+      llvm::cl::value_desc("filename"), llvm::cl::init("-"),
+      llvm::cl::cat(category));
 
   llvm::cl::opt<std::string> outputFormat(
       "emit",
@@ -287,67 +258,112 @@ int mqtCoreRunCompiler(int argc, char** argv) {
                      "qco, qco-optimized, qir-base, "
                      "qir-adaptive, openqasm2, openqasm3, or jeff "
                      "(Python launcher also supports qpy with Qiskit)"),
-      llvm::cl::value_desc("format"), llvm::cl::init("qc"));
+      llvm::cl::value_desc("format"), llvm::cl::init("qc"),
+      llvm::cl::cat(category));
 
   llvm::cl::opt<std::string> passPipeline(
       "pass-pipeline",
       llvm::cl::desc("Module pipeline replacing the default QCO optimizations "
-                     "(e.g. builtin.module(canonicalize,cse))"));
-  llvm::cl::alias passesAlias("passes", llvm::cl::aliasopt(passPipeline),
-                              llvm::cl::desc("Alias for --pass-pipeline"));
+                     "(e.g. builtin.module(canonicalize,cse))"),
+      llvm::cl::cat(category));
   llvm::cl::opt<bool> runIsolatedPipeline(
       "run-pipeline",
-      llvm::cl::desc("Run only --pass-pipeline on MLIR input and write MLIR"));
+      llvm::cl::desc("Run only --pass-pipeline on MLIR input and write MLIR"),
+      llvm::cl::cat(category));
   llvm::cl::opt<bool> runReproducer(
       "run-reproducer",
       llvm::cl::desc("Replay an MLIR file's recorded pipeline and verification "
-                     "settings, then write MLIR"));
+                     "settings, then write MLIR"),
+      llvm::cl::cat(category));
 
   llvm::cl::opt<bool> qdmiListDevices(
       "qdmi-list-devices",
       llvm::cl::desc("List configured QDMI device IDs and exit"),
-      llvm::cl::init(false));
+      llvm::cl::init(false), llvm::cl::cat(category));
 
   llvm::cl::opt<std::string> qdmiDevice(
       "qdmi-device",
       llvm::cl::desc("Compile for the QDMI device with this stable ID"),
-      llvm::cl::value_desc("id"), llvm::cl::init(""));
+      llvm::cl::value_desc("id"), llvm::cl::init(""), llvm::cl::cat(category));
 
   llvm::cl::opt<std::string> payloadSpecification(
       "payload-spec",
       llvm::cl::desc("Payload as #mqt.payload_spec (default: selected from the "
                      "QDMI device)"),
-      llvm::cl::value_desc("attribute"), llvm::cl::init(""));
+      llvm::cl::value_desc("attribute"), llvm::cl::init(""),
+      llvm::cl::cat(category));
 
   llvm::cl::opt<std::string> explicitTarget(
       "target", llvm::cl::desc("Explicit #mqt.compilation_target attribute"),
-      llvm::cl::value_desc("attribute"), llvm::cl::init(""));
+      llvm::cl::value_desc("attribute"), llvm::cl::init(""),
+      llvm::cl::cat(category));
 
   llvm::cl::opt<uint64_t> compilationSeedOption(
-      "seed", llvm::cl::desc("Override all compiler random seeds"));
+      "seed", llvm::cl::desc("Override all compiler random seeds"),
+      llvm::cl::cat(category));
   llvm::cl::opt<size_t> mappingTrials(
-      "mapping-trials", llvm::cl::desc("Positive native mapping trial count "
-                                       "(default: max(8, logical CPUs))"));
+      "mapping-trials",
+      llvm::cl::desc("Positive native mapping trial count "
+                     "(default: max(8, logical CPUs))"),
+      llvm::cl::cat(category));
   llvm::cl::opt<size_t> mappingIterations(
       "mapping-iterations",
       llvm::cl::desc(
           "Forward/backward layout refinement rounds; zero skips refinement"),
-      llvm::cl::init(MappingOptions{}.iterations));
+      llvm::cl::init(MappingOptions{}.iterations), llvm::cl::cat(category));
   llvm::cl::opt<size_t> mappingLookahead(
       "mapping-lookahead",
       llvm::cl::desc("Additional two-qubit gates considered "
                      "during routing (zero disables lookahead)"),
-      llvm::cl::init(MappingOptions{}.lookahead));
+      llvm::cl::init(MappingOptions{}.lookahead), llvm::cl::cat(category));
   llvm::cl::opt<size_t> mappingSearchMemoryLimit(
       "mapping-search-memory-limit",
       llvm::cl::desc("Estimated node and layout bytes per routing search, per "
                      "concurrent trial (zero disables node expansion)"),
-      llvm::cl::init(MappingOptions{}.searchMemoryLimit));
+      llvm::cl::init(MappingOptions{}.searchMemoryLimit),
+      llvm::cl::cat(category));
+
+  llvm::cl::opt<bool> preserveUnitary(
+      "preserve-unitary",
+      llvm::cl::desc("Keep relative phases before measurement "
+                     "and reset during target compilation."),
+      llvm::cl::cat(category));
+
+  llvm::cl::opt<bool> verifyCompilation(
+      "verify",
+      llvm::cl::desc(
+          "Require equivalence after optimization or target compilation."),
+      llvm::cl::init(false), llvm::cl::cat(category));
+
+  llvm::cl::opt<double> verificationTolerance(
+      "verification-tolerance",
+      llvm::cl::desc("Override the accepted normalized distance for --verify."),
+      llvm::cl::cat(category));
+
+  llvm::cl::opt<bool> enableDecomposeMultiControlled(
+      "decompose-multi-controlled",
+      llvm::cl::desc(
+          "Decompose controlled X/Y/Z/rotation/phase/SWAP gates and qco.rccx "
+          "that act on at "
+          "least --decompose-multi-controlled-min-qubits qubits (default 3)."),
+      llvm::cl::init(false), llvm::cl::cat(category));
+
+  llvm::cl::opt<unsigned> decomposeMultiControlledMinQubits(
+      "decompose-multi-controlled-min-qubits",
+      llvm::cl::desc(
+          "Minimum qubit count for --decompose-multi-controlled: decompose "
+          "controlled X/Y/Z/rotation/phase/SWAP gates and qco.rccx that act on "
+          "at least "
+          "this many qubits (default 3; must be at least 3). Higher values "
+          "leave "
+          "narrower gates undecomposed."),
+      llvm::cl::init(3), llvm::cl::cat(category));
 
   llvm::cl::opt<std::string> qdmiConfig(
       "qdmi-config",
       llvm::cl::desc("Use an explicit QDMI registry configuration file"),
-      llvm::cl::value_desc("registry.json"), llvm::cl::init(""));
+      llvm::cl::value_desc("registry.json"), llvm::cl::init(""),
+      llvm::cl::cat(category));
 
   registerMQTCompilerPasses();
   registerTargetCompilationPasses();
@@ -364,6 +380,13 @@ int mqtCoreRunCompiler(int argc, char** argv) {
   registerDefaultTimingManagerCLOptions();
   tracing::DebugConfig::registerCLOptions();
 
+  llvm::cl::OptionCategory mlirCategory("MLIR debugging options");
+  for (auto& [name, option] : llvm::cl::getRegisteredOptions()) {
+    if (name.starts_with("mlir-")) {
+      option->addCategory(mlirCategory);
+    }
+  }
+  llvm::cl::HideUnrelatedOptions({&category, &mlirCategory});
   // Parse command-line options; exit on error and print to stderr
   llvm::cl::ParseCommandLineOptions(argc, argv,
                                     "MQT Compiler Collection Driver\n");
