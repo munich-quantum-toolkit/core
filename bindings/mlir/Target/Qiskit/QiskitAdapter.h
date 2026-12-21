@@ -3139,9 +3139,11 @@ public:
     auto gate = python_->gate(nb::str(name.data(), name.size()),
                               circuit.attr("num_qubits"), parameters);
     gate.attr("definition") = circuit;
-    gates_->try_emplace(symbol, OutputGate{.operation = std::move(gate),
-                                           .nativeName = {},
-                                           .materializeModifiers = forQPY});
+    gates_->try_emplace(symbol, OutputGate{
+                                    .operation = std::move(gate),
+                                    .nativeName = {},
+                                    .materializeModifiers = forQPY,
+                                });
   }
 
   [[nodiscard]] bool matchesDefinition(nb::handle operation,
