@@ -422,8 +422,8 @@ TEST_F(WireIteratorFixture, TraversalTerminatesAtFunctionReturn) {
 TEST_F(WireIteratorFixture, TraversalTerminatesAtUnknownCarrier) {
   OpBuilder builder(context.get());
   const auto location = builder.getUnknownLoc();
-  auto moduleOp = ModuleOp::create(location);
-  builder.setInsertionPointToStart(moduleOp.getBody());
+  OwningOpRef moduleOp = ModuleOp::create(location);
+  builder.setInsertionPointToStart(moduleOp->getBody());
   auto function = func::FuncOp::create(builder, location, "main",
                                        builder.getFunctionType({}, {}));
   Block* body = function.addEntryBlock();
