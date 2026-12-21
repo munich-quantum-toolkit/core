@@ -47,6 +47,8 @@
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/MQT/IR/PayloadVersion.h"
 #include "mqt/Dialect/MQT/IR/QubitLayout.h"
+#include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
+#include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
 #include "mqt/Dialect/QCO/Utils/Verification.h"
 #include "mqt/Dialect/QIR/Utils/QIRProfile.h"
@@ -80,8 +82,10 @@
 #include "nanobind/stl/vector.h"
 
 #include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/Diagnostics.h"
 #include "mlir/IR/MLIRContext.h"
+#include "mlir/Support/WalkResult.h"
 
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/STLExtras.h"
@@ -89,6 +93,7 @@
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/StringSwitch.h"
+#include "llvm/Support/Casting.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/FormatVariadic.h"
 #include "llvm/Support/LogicalResult.h"
@@ -193,10 +198,30 @@ static auto bindAction(mlir::LogicalResult (Program::*method)(Args...)) {
   };
 }
 
-[[nodiscard]] static mlir::func::FuncOp
-entryFunc(const mlir::QCOProgram& program) {
+template <class Fn>
+[[nodiscard]] static auto withDDEntry(const mlir::QCOProgram& program,
+                                      const char* message, Fn&& fn) {
   requireValid(program);
-  return mlir::mqt::getEntryPoint(program.module());
+  auto moduleOp = program.module();
+  // The DD interpreter executes ordinary calls directly. A call inside a
+  // modifier must expose its body before the matrix can be computed.
+  std::optional<mlir::QCOProgram> inlined;
+  if (!llvm::hasSingleElement(moduleOp.getOps<mlir::func::FuncOp>()) &&
+      moduleOp
+          .walk([](mlir::qco::CallOp call) {
+            return llvm::isa<mlir::qco::UnitaryOpInterface>(call->getParentOp())
+                       ? mlir::WalkResult::interrupt()
+                       : mlir::WalkResult::advance();
+          })
+          .wasInterrupted()) {
+    inlined.emplace(program.copy());
+    withDiagnostics(inlined->context().get(), message,
+                    [&] { return inlined->runPassPipeline("inline"); });
+    moduleOp = inlined->module();
+  }
+  return withDiagnostics(moduleOp.getContext(), message, [&] {
+    return std::forward<Fn>(fn)(mlir::mqt::getEntryPoint(moduleOp));
+  });
 }
 
 template <class T>
@@ -1019,10 +1044,11 @@ verifyPrograms(PythonInputTypes& types, nb::handle before, nb::handle after,
 
 [[nodiscard]] static dd::MatrixDD
 buildQCOFunctionality(const mlir::QCOProgram& program, dd::Package& ddPackage) {
-  auto func = entryFunc(program);
-  return withDiagnostics(
-      func.getContext(), "cannot build DD functionality for this QCO program",
-      [&] { return mlir::qco::buildFunctionality(func, ddPackage); });
+  return withDDEntry(program,
+                     "cannot build DD functionality for this QCO program",
+                     [&](mlir::func::FuncOp func) {
+                       return mlir::qco::buildFunctionality(func, ddPackage);
+                     });
 }
 
 [[nodiscard]] static MatrixDDHandle
@@ -1036,23 +1062,25 @@ buildQCOFunctionalityDD(const mlir::QCOProgram& program,
 simulateQCO(const mlir::QCOProgram& program, const VectorDDHandle& initialState,
             dd::Package& ddPackage, std::optional<uint32_t> seed) {
   const auto& in = initialState.edgeIn(ddPackage);
-  auto func = entryFunc(program);
   std::mt19937_64 rng(seed ? *seed : std::random_device{}());
-  // Simulation consumes one reference to its input, also on failure.
-  ddPackage.incRef(in);
   return VectorDDHandle::adopt(
-      ddPackage,
-      withDiagnostics(
-          func.getContext(), "cannot simulate this QCO program",
-          [&] { return mlir::qco::simulate(func, in, ddPackage, rng); }));
+      ddPackage, withDDEntry(program, "cannot simulate this QCO program",
+                             [&](mlir::func::FuncOp func) {
+                               // Simulation consumes one reference to its
+                               // input, also on failure.
+                               ddPackage.incRef(in);
+                               return mlir::qco::simulate(func, in, ddPackage,
+                                                          rng);
+                             }));
 }
 
 [[nodiscard]] static std::map<std::string, size_t>
 sampleQCO(const mlir::QCOProgram& program, size_t shots,
           std::optional<uint32_t> seed) {
-  auto func = entryFunc(program);
-  return withDiagnostics(func.getContext(), "cannot sample this QCO program",
-                         [&] { return mlir::qco::sample(func, shots, seed); });
+  return withDDEntry(program, "cannot sample this QCO program",
+                     [&](mlir::func::FuncOp func) {
+                       return mlir::qco::sample(func, shots, seed);
+                     });
 }
 
 [[nodiscard]] static std::vector<dd::fp> expectationValuesQCO(
@@ -1067,11 +1095,12 @@ sampleQCO(const mlir::QCOProgram& program, size_t shots,
       terms.push_back({.paulis = paulis, .coefficient = coefficient});
     }
   }
-  auto func = entryFunc(program);
-  const nb::gil_scoped_release release;
-  return withDiagnostics(
-      func.getContext(), "cannot evaluate expectations for this QCO program",
-      [&] { return mlir::qco::expectationValues(func, nativeObservables); });
+  return withDDEntry(
+      program, "cannot evaluate expectations for this QCO program",
+      [&](mlir::func::FuncOp func) {
+        const nb::gil_scoped_release release;
+        return mlir::qco::expectationValues(func, nativeObservables);
+      });
 }
 
 [[nodiscard]] static DenseMatrix
@@ -1180,10 +1209,10 @@ executeQIRInput(nb::handle program, size_t shots,
   }
   return withQCOProgram(types, program, [](const mlir::QCOProgram& qco) {
     auto ddPackage = unwrap(dd::Package::create(0));
-    auto func = entryFunc(qco);
-    const auto state = withDiagnostics(
-        func.getContext(), "cannot simulate this QCO program",
-        [&] { return mlir::qco::simulateStatevector(func, *ddPackage); });
+    const auto state = withDDEntry(
+        qco, "cannot simulate this QCO program", [&](mlir::func::FuncOp func) {
+          return mlir::qco::simulateStatevector(func, *ddPackage);
+        });
     return bindings::ownedArray(denseEntries(dd::getVector(state)));
   });
 }
@@ -2869,9 +2898,10 @@ and ``seed`` for sampling. Zero shots return empty counts without opening a
 device. For asynchronous execution, use :func:`submit_program`.
 
 Without a target, compiler inputs are sampled from their QCO representation and
-QIR runs on the bundled DDSIM worker. An existing QCO program is used without
-copying. Histogram keys use conventional count-string order: the last returned
-CBit register or Boolean value comes first, and each register is MSB-first.
+QIR runs on the bundled DDSIM worker. Gate calls inside modifiers are inlined
+on a copy of the QCO program. Histogram keys use conventional count-string
+order. The last returned CBit register or Boolean value comes first, and each
+register is MSB-first.
 Other classical output types are rejected. Without classical results, final
 ``measureAll`` bitstrings are used instead. The worker executes QIR programs,
 text, bitcode and .ll or .bc files directly. Execute only trusted QIR. Its
@@ -2895,9 +2925,9 @@ profile declaration does not validate arbitrary LLVM code.)pb");
             "-> list[float]"),
         R"pb(Evaluate Pauli observables on the state prepared by a program.
 
-Inputs other than QCO are translated or converted to QCO first; an existing QCO
-program is used without copying and remains available. The calculation starts
-with all qubits in zero and evaluates every observable on the resulting state
+MQT Core converts inputs to QCO as needed. Gate calls inside modifiers are
+inlined on a copy, leaving the original QCO program available. The calculation
+starts with all qubits in zero and evaluates each observable on the resulting state
 before measurement. It uses decision diagrams, so it does not need dense state
 or observable arrays. Terminal measurements are deferred under the same
 conditions as :func:`simulate`; resets and measurement-dependent evolution are
