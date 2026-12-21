@@ -3317,10 +3317,10 @@ private:
       }
       // Keep short parameter expressions in the gates of result-free
       // programs. Bound the text copied at each use of a shared expression.
-      constexpr size_t MAX_INLINE_ANGLE_LENGTH = 128;
+      constexpr size_t maxInlineAngleLength = 128;
       auto* op = value.getDefiningOp();
       if (outputs.empty() && controlDepth_ == 0 && value.getType().isF64() &&
-          emitted->size() <= MAX_INLINE_ANGLE_LENGTH &&
+          emitted->size() <= maxInlineAngleLength &&
           isMemoryEffectFree(op) &&
           llvm::all_of(op->getOperandTypes(),
                        [](Type t) { return t.isF64(); })) {
