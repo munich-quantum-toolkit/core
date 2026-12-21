@@ -155,6 +155,17 @@ static constexpr std::array WEYL_VERTICES{
     Coordinates{QUARTER_PI, QUARTER_PI, QUARTER_PI},
 };
 
+/// SWAP exchanges the middle two rows or columns of the run matrix.
+static void applySwap(Matrix4x4& matrix, WireDirection direction) {
+  for (size_t i = 0; i < Matrix4x4::DIM; ++i) {
+    if (direction == WireDirection::Forward) {
+      std::swap(matrix(1, i), matrix(2, i));
+    } else {
+      std::swap(matrix(i, 1), matrix(i, 2));
+    }
+  }
+}
+
 /// Local basis changes preserve these interactions. In particular every
 /// controlled reflection is locally equivalent to CX.
 static std::optional<uint8_t> getWeylVertex(Operation* op, Operation* inner) {
@@ -584,7 +595,7 @@ NativeCostTable::precompute(Operation* root, uint64_t seed,
       }
     }
 
-    DenseMap<uint64_t, size_t> index;
+    DenseMap<uint64_t, const Matrix4x4*> index;
     root->walk([&](UnitaryOpInterface unitary) {
       const auto matrix = twoQubitRunMemberMatrix(unitary);
       if (!matrix) {
@@ -597,15 +608,14 @@ NativeCostTable::precompute(Operation* root, uint64_t seed,
         }
         return;
       }
-      auto [it, inserted] =
-          index.try_emplace(matrixHash(*matrix), result->matrices_.size());
-      if (inserted) {
-        result->matrices_.push_back(*matrix);
-      } else if (!sameMatrix(*matrix, result->matrices_[it->second])) {
+      auto& cached = index[matrixHash(*matrix)];
+      if (cached == nullptr) {
+        cached = &result->matrices_.emplace_back(*matrix);
+      } else if (!sameMatrix(*matrix, *cached)) {
         return;
       }
       Gate gate{
-          .index = it->second,
+          .matrix = cached,
           .weylVertex = getWeylVertex(unitary.getOperation()),
       };
       if (uniform) {
@@ -625,6 +635,15 @@ NativeCostTable::precompute(Operation* root, uint64_t seed,
       std::bit_ceil(std::min<size_t>(limit, 8 * result->gates_.size() + 64));
   result->slots_ = std::vector<Slot>(slots);
   return result;
+}
+
+NativeCostTable::RecordedPair
+NativeCostTable::recordedPair(Operation* op) const {
+  auto it = gates_.find(op);
+  if (it == gates_.end() || !it->second.isolated || !it->second.cost) {
+    return nullptr;
+  }
+  return &it->second;
 }
 
 const std::optional<decomposition::TwoQubitNativeDecomposition>&
@@ -1032,18 +1051,24 @@ void NativeCostTracker::appendPair(const Matrix4x4& matrix, size_t cost,
     run.matrix = SWAPOp::getUnitaryMatrix();
   }
   auto ordered = a < b ? matrix : matrix.reorderForQubits(1, 0);
+  const bool forward = direction_ == WireDirection::Forward;
   // Local rotations only affect the cost between two entangling operations.
   // Multiply them into the earlier matrix, in forward circuit order.
+  bool plainSwap = weylVertex == 3;
   for (auto vertex : {first, second}) {
     if (auto& local = trailingGates_[vertex]) {
-      auto& earlier =
-          direction_ == WireDirection::Forward ? run.matrix : ordered;
+      auto& earlier = forward ? run.matrix : ordered;
       earlier.premultiplyByEmbedded1Q(*local, vertex == first ? 0 : 1);
+      // In reverse traversal the local gate modifies the incoming matrix.
+      plainSwap &= forward;
       local.reset();
     }
   }
-  run.matrix = direction_ == WireDirection::Forward ? ordered * run.matrix
-                                                    : run.matrix * ordered;
+  if (plainSwap) {
+    applySwap(run.matrix, direction_);
+  } else {
+    run.matrix = forward ? ordered * run.matrix : run.matrix * ordered;
+  }
   run.separateCost += cost;
   // Local gates on either side of SWAP do not change the reflected vertex.
   if (run.weylVertex && weylVertex &&
@@ -1076,22 +1101,12 @@ void NativeCostTracker::appendSingle(const Matrix2x2& matrix, size_t vertex) {
   }
 }
 
-void NativeCostTracker::appendRecordedPair(Operation* operation, size_t a,
-                                           size_t b) {
-  if (!available_) {
-    return;
+void NativeCostTracker::appendRecordedPair(NativeCostTable::RecordedPair pair,
+                                           size_t a, size_t b) {
+  assert(pair && pair->matrix && pair->cost && pair->isolated);
+  if (available_) {
+    appendPair(*pair->matrix, *pair->cost, a, b, pair->weylVertex);
   }
-  if (prepared_ != nullptr) {
-    auto it = prepared_->gates_.find(operation);
-    if (it != prepared_->gates_.end() && it->second.isolated &&
-        it->second.cost) {
-      const auto& gate = it->second;
-      appendPair(prepared_->matrices_[*gate.index], *gate.cost, a, b,
-                 gate.weylVertex);
-      return;
-    }
-  }
-  append(operation, std::array{a, b});
 }
 
 void NativeCostTracker::append(Operation* operation,
@@ -1141,10 +1156,10 @@ void NativeCostTracker::append(Operation* operation,
   }
   const auto gate = prepared_ != nullptr ? prepared_->gates_.lookup(operation)
                                          : NativeCostTable::Gate{};
-  const auto computed =
-      gate.index || gate.cost ? std::nullopt : twoQubitRunMemberMatrix(unitary);
-  const auto* twoQubitMatrix = gate.index ? &prepared_->matrices_[*gate.index]
-                                          : (computed ? &*computed : nullptr);
+  const auto computed = gate.matrix != nullptr || gate.cost
+                            ? std::nullopt
+                            : twoQubitRunMemberMatrix(unitary);
+  const auto* twoQubitMatrix = computed ? &*computed : gate.matrix;
   // Inverse pairs must not split a pending run on another pair. Inspect
   // the live neighbors because SWAP insertion can change them.
   if (twoQubitMatrix != nullptr) {
@@ -1186,7 +1201,8 @@ void NativeCostTracker::append(Operation* operation,
   const size_t b = vertices[1];
   if (twoQubitMatrix != nullptr) {
     appendPair(*twoQubitMatrix, *cost, a, b,
-               gate.index ? gate.weylVertex : getWeylVertex(operation));
+               gate.matrix != nullptr ? gate.weylVertex
+                                      : getWeylVertex(operation));
   } else {
     flush(a);
     flush(b);
@@ -1244,10 +1260,8 @@ int64_t NativeCostTracker::swapCostAdjustment(size_t first, size_t second,
   if (run.weylVertex) {
     after = vertexCost(first, second, 3U - *run.weylVertex, separate);
   } else {
-    static const auto SWAP = SWAPOp::getUnitaryMatrix();
-    const auto matrix = direction_ == WireDirection::Forward
-                            ? SWAP * run.matrix
-                            : run.matrix * SWAP;
+    auto matrix = run.matrix;
+    applySwap(matrix, direction_);
     after = analysis_.runCost(matrix, separate, target_,
                               std::array{
                                   target_.siteForVertex(first),

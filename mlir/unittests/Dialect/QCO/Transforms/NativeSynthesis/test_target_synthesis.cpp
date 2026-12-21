@@ -1286,13 +1286,14 @@ TEST_F(TargetSynthesisTest, NativeCostPreservesCircuitOrderInBothDirections) {
   for (const bool reverseOperands : {false, true}) {
     const auto local = (RYOp::unitaryMatrix(0.37) * HOp::getUnitaryMatrix())
                            .embedInTwoQubit(reverseOperands ? 1 : 0);
-    const auto c = (b * local * a).adjoint();
+    const auto c = (b * local * SWAPOp::getUnitaryMatrix() * a).adjoint();
     auto moduleOp = build([&](QCOProgramBuilder& builder) {
       auto q0 = builder.staticQubit(0);
       auto q1 = builder.staticQubit(1);
       const std::array matrices{a, b, c};
       for (size_t i = 0; i < matrices.size(); ++i) {
         if (i == 1) {
+          std::tie(q0, q1) = builder.swap(q0, q1);
           q0 = builder.ry(0.37, builder.h(q0));
         }
         auto values = builder.unitary(
@@ -1324,7 +1325,7 @@ TEST_F(TargetSynthesisTest, NativeCostPreservesCircuitOrderInBothDirections) {
         tracker.append(gate, gate.isTwoQubit() ? llvm::ArrayRef(vertices)
                                                : llvm::ArrayRef<size_t>{0});
       }
-      // Only the correct order of both local gates gives the identity.
+      // Only the correct order of the local gates and SWAP gives the identity.
       auto completed = tracker;
       EXPECT_EQ(completed.score(), (std::pair<size_t, size_t>{0, 0}));
       EXPECT_EQ(tracker.swapCostAdjustment(0, 1, 3), 0);
@@ -1734,9 +1735,8 @@ TEST_F(TargetSynthesisTest, SharedGateCostsRespectParametersAndSites) {
       costs.reset(mlir::qco::WireDirection::Forward);
       costs.append(gate, std::array{site, site + 1});
       EXPECT_EQ(costs.score(), std::pair(expected, expected));
-      costs.reset(mlir::qco::WireDirection::Forward);
-      costs.appendRecordedPair(gate, site, site + 1);
-      EXPECT_EQ(costs.score(), std::pair(expected, expected));
+      // Consecutive pairs still need live inverse checks.
+      EXPECT_EQ(shared->recordedPair(gate), nullptr);
     };
     check(gates.front(), 1, 1);
     check(gates.back(), 1, 2);
@@ -1802,7 +1802,8 @@ module {
     mlir::qco::NativeCostTracker tracker(device, 2023, table.get());
     // The unknown phase prevents the two SWAPs from cancelling.
     tracker.appendSwap(0, 1);
-    tracker.appendRecordedPair(gate, 0, 1);
+    EXPECT_EQ(table->recordedPair(gate), nullptr);
+    tracker.append(gate, std::array<size_t, 2>{0, 1});
     tracker.appendSwap(0, 1);
     EXPECT_EQ(tracker.score(), (std::pair<size_t, size_t>{8, 8}));
   }
@@ -1854,8 +1855,10 @@ TEST_F(TargetSynthesisTest, ColdCostKeepsRunsAcrossCancelingPairs) {
             ordered[direction == mlir::qco::WireDirection::Forward
                         ? i
                         : ordered.size() - i - 1];
-        if (recorded) {
-          costs.appendRecordedPair(gate, vertices[0], vertices[1]);
+        const auto* pair = shared->recordedPair(gate);
+        EXPECT_EQ(pair != nullptr, i == 0 || i == ordered.size() - 1);
+        if (recorded && pair != nullptr) {
+          costs.appendRecordedPair(pair, vertices[0], vertices[1]);
         } else {
           costs.append(gate, vertices);
         }
