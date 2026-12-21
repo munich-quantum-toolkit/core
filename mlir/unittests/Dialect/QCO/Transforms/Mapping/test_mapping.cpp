@@ -4564,16 +4564,18 @@ TEST_F(MappingPassFixture, PreserveBasisStatesAfterNativeScoredCompilation) {
       for (const auto& [topology, bytes, starts] : {
                std::tuple{lineTarget, 0U, 1U}, // Force fallback.
                std::tuple{getSquareGridTarget(3), 1024U * 1024U, 1U},
-               // Competing placements can advance both ends of a long path.
-               std::tuple{lineTarget, 1024U * 1024U, 7U},
+               // Let competing layouts exhaust the initial A* allowance.
+               std::tuple{getSquareGridTarget(3), 2048U, 7U},
            }) {
         SCOPED_TRACE(starts);
+        SCOPED_TRACE(bytes);
         for (const char* entangler : {"cx", "cz", "ecr", "sqrt_iswap"}) {
           SCOPED_TRACE(entangler);
           const auto target = withNativeBasis(topology, entangler);
           SCOPED_TRACE(target.numSites());
           OwningOpRef<ModuleOp> moduleOp = input->clone();
           const MappingPassOptions options{
+              .nlookahead = starts > 1 ? 2U : 20U,
               .ntrials = starts,
               .searchMemoryLimit = bytes,
           };

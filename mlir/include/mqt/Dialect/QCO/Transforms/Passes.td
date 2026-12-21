@@ -540,14 +540,18 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     nonuniform SWAP costs retain distance costs for all searches.
     This is heuristic search, not a guarantee of optimal native cost.
 
-    When refining random starting layouts on a straight-line circuit with
-    native costs and lookahead, the mapper can choose a shortest route
-    directly for pairs more than two hops apart. Each move must save a hop.
-    The mapper breaks ties by the weighted distances in the remaining
-    window and the first move's fusion cost. This requires a budget for a
-    shortest route and a decay factor between zero and one. The identity
-    layout, graph-based layouts and later refinements retain A* and can
-    choose longer routes.
+    The mapper can limit A* work for random starting layouts on a
+    straight-line circuit with native costs. The target must have a site
+    with at least three neighbors. The program must have enough qubits to
+    fill the lookahead window with disjoint pairs.
+
+    Each traversal starts with A*. Once its searches have retained as many
+    nodes in total as one full search can hold, the mapper can take a
+    shortest path for subsequent pairs more than two hops apart. Each move
+    must save a hop. The mapper ranks moves by the weighted distances in the
+    remaining window and the first move's fusion cost. This requires nonzero
+    lookahead, a decay factor between zero and one and enough memory for the
+    path. Identity and graph-based starts and later strategies keep A*.
 
     Routing uses undirected target connectivity. Target-native synthesis realizes operations and inserted SWAPs in a supported operand direction.
 

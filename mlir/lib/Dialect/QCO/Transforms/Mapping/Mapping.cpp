@@ -742,7 +742,7 @@ private:
     std::optional<Score> limit;
     Focus focus = Focus::Pair;
     bool extended = false;
-    bool shortest = false;
+    bool allowShortcuts = false;
     // Sibling regions and successive routing rounds reuse the same buffers.
     std::vector<RoutingState> children;
   };
@@ -831,6 +831,11 @@ private:
     [[nodiscard]] bool fitsFirstMoves(size_t count) const {
       return count < budget;
     }
+
+    [[nodiscard]] size_t capacity() const { return budget; }
+
+    // A direct move can bypass start(). Charge each retained node once.
+    [[nodiscard]] size_t takeWork() { return std::exchange(used, 0); }
 
     /// Prepare the root layout and the weighted lookahead window.
     Node* start(const Layout<QubitIndex>& layout,
@@ -2219,9 +2224,13 @@ private:
       state.extended = extended;
       const bool share =
           focus == Focus::Pair && !extended && rounds != 0 && trials.size() > 1;
-      // Preserve the full search for graph-based and identity layouts.
-      state.shortest = share && sampled && env.nativeCosts &&
-                       !env.plan.hasControlFlow() && nlookahead != 0;
+      // A chain offers little choice once a direction is fixed. Keep
+      // searching there and on programs too narrow to fill the window
+      // with disjoint pairs.
+      state.allowShortcuts = share && sampled && env.nativeCosts &&
+                             !env.plan.hasControlFlow() &&
+                             env.target.maxDegree() > 2 && nlookahead != 0 &&
+                             nlookahead < env.numProgramQubits / 2;
       SmallVector<QubitIndex> previousEnd;
       for (size_t i = 0;; ++i) {
         const auto start = state.layout;
@@ -2286,11 +2295,11 @@ private:
           }
           return false;
         };
-        if (covered(ends[state.shortest])) {
+        if (covered(ends[state.allowShortcuts])) {
           break;
         }
         route<WireDirection::Backward>(env.plan, state, arena, env);
-        if (state.layout == start || covered(roots[state.shortest])) {
+        if (state.layout == start || covered(roots[state.allowShortcuts])) {
           break;
         }
       }
@@ -2759,7 +2768,7 @@ private:
   /// Drain queued states at the limit, then use distance-reducing SWAPs.
   [[nodiscard]] SmallVector<QubitIndexPair>
   search(ArrayRef<QubitIndexPair> interactions, RoutingState& state,
-         Arena& arena, const Environment& env) const {
+         Arena& arena, const Environment& env, bool shortest) const {
     auto& frontier = arena.frontier;
     const DistanceMatrix distances(env.target, env.swapEstimates);
     const auto [first, second] = state.layout.getHardwareIndices(
@@ -2779,8 +2788,8 @@ private:
                                                    standalone)
                  : int64_t{0};
     };
-    if (state.shortest && distance > 2 && reduction >= 0.F &&
-        reduction <= 1.F && frontier.fitsFirstMoves(distance - 1)) {
+    if (shortest && distance > 2 && reduction >= 0.F && reduction <= 1.F &&
+        frontier.fitsFirstMoves(distance - 1)) {
       return descend(state.layout, env.target, distances, interactions,
                      distance, reduction, alpha, standalone, adjustment);
     }
@@ -3204,6 +3213,9 @@ private:
                     const Environment& env, IRRewriter* rewriter) {
     // Each section drains the frontier before the next section starts.
     auto& live = arena.live;
+    // Give each traversal one frontier's worth of A* nodes before taking
+    // shortcuts. Reset the budget so identical layouts share a suffix.
+    size_t allowance = arena.frontier.capacity();
     live.pending.resize(env.streams.size(), Step::NO_PARTNER);
     live.positions.resize(env.streams.size());
     for (const auto& [q, begin, end] : section.ranges) {
@@ -3254,7 +3266,11 @@ private:
         }
         if (swaps.empty()) {
           const auto size = 1 + std::min<size_t>(window.size() - 1, nlookahead);
-          swaps = search(window.take_front(size), state, arena, env);
+          swaps = search(window.take_front(size), state, arena, env,
+                         state.allowShortcuts && allowance == 0);
+          if (state.allowShortcuts) {
+            allowance -= std::min(allowance, arena.frontier.takeWork());
+          }
         }
         insertSWAPs<Mode>(swaps, state, arena, rewriter);
         if constexpr (Direction == WireDirection::Forward &&
