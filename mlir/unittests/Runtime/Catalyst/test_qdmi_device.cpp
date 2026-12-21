@@ -153,6 +153,7 @@ TEST(CatalystQDMI, ValidatesProviderResultsAndRetainsBinaryParameters) {
   returnedShots = "100,10 0";
   const auto counts = readout(job, 3, 2, 0, std::nullopt, false);
   EXPECT_TRUE(counts.order.empty());
+  EXPECT_EQ(counts.outcomes.size(), 1U);
   EXPECT_EQ(marginalCounts(counts, {2, 1, 0}),
             (std::map<std::string, size_t>{{"100", 2}}));
   returnedShots = "10 0,001";
