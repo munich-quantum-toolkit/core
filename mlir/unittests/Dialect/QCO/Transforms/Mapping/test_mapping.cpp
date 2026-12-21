@@ -4405,8 +4405,9 @@ TEST_F(MappingPassFixture, RankAdjacentLayoutsWhenSwapsCanReduceNativeCost) {
   const auto line = llvm::cantFail(
       CompilerTarget::create(3, Connectivity::fromCouplings({{0, 1}, {1, 2}}),
                              NativeOperations::unrestricted()));
-  enum class Run : uint8_t { Reversed, ChangedBasis, Single };
-  for (const auto run : {Run::Reversed, Run::ChangedBasis, Run::Single}) {
+  enum class Run : uint8_t { Reversed, ChangedBasis, Cancelled, Single };
+  for (const auto run :
+       {Run::Reversed, Run::ChangedBasis, Run::Cancelled, Run::Single}) {
     const bool iswap = run == Run::Single;
     const auto target = withNativeBasis(line, iswap ? "iswap" : "cz");
     QCOProgramBuilder builder(context.get());
@@ -4414,7 +4415,12 @@ TEST_F(MappingPassFixture, RankAdjacentLayoutsWhenSwapsCanReduceNativeCost) {
     auto b = builder.allocQubit();
     auto c = builder.allocQubit();
     std::tie(b, a) = builder.cx(b, a);
-    if (run == Run::Reversed) {
+    if (run == Run::Cancelled) {
+      // Cancelling the middle pair reunites the two opposite CX gates.
+      std::tie(b, c) = builder.cx(b, c);
+      std::tie(b, c) = builder.cx(b, c);
+      std::tie(a, b) = builder.cx(a, b);
+    } else if (run == Run::Reversed) {
       std::tie(a, b) = builder.cx(a, builder.rz(0.37, b));
     } else if (run == Run::ChangedBasis) {
       // Conjugating a CX by Hadamards reverses its direction. Matching

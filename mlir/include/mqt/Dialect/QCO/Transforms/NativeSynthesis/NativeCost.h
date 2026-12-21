@@ -39,9 +39,9 @@ class UnitaryOpInterface;
 [[nodiscard]] std::optional<Matrix2x2>
 oneQubitRunMemberMatrix(UnitaryOpInterface unitary);
 
-/// Check whether both inputs of a two-qubit gate follow the same constant
-/// two-qubit gate through zero or more constant single-qubit gates.
-[[nodiscard]] bool feedsFromSameTwoQubitRun(UnitaryOpInterface op);
+/// Can this interaction still skip ranking on a uniform basis without iSWAP?
+[[nodiscard]] bool preservesRunCost(UnitaryOpInterface gate,
+                                    bool& requiresIdentity);
 
 /// Gate data and lazily computed Weyl coordinates shared by routing trials.
 ///

@@ -1589,25 +1589,9 @@ private:
     Streams& streams;
     const size_t maximumWeight;
     bool canSkipRanking;
+    bool requiresIdentity = false;
     DenseSet<Operation*> routingMeasurements;
     DenseMap<QubitIndexPair, size_t> weights;
-
-    // Both gates belong to the same two-qubit run. With a common control,
-    // target gates and phases on the control preserve the two diagonal
-    // blocks. The entire run is still a controlled unitary.
-    static bool preservesControl(UnitaryOpInterface gate) {
-      auto ctrl = dyn_cast<CtrlOp>(gate.getOperation());
-      if (!ctrl || ctrl.getNumControls() != 1) {
-        return false;
-      }
-      Value control = ctrl.getInputControl(0);
-      while (isDiagonalSingleQubitGate(control.getDefiningOp())) {
-        control = control.getDefiningOp<UnitaryOpInterface>().getInputQubit(0);
-      }
-      auto previous = control.getDefiningOp<CtrlOp>();
-      return previous && previous.getNumControls() == 1 &&
-             previous.getOutputControl(0) == control;
-    }
 
     LogicalResult record(Block& block, BlockPlan& plan,
                          DenseMap<Value, QubitIndex> labels,
@@ -1700,11 +1684,11 @@ private:
           auto gate = cast<UnitaryOpInterface>(op);
           plan.canChangeLayout = true;
           auto& weight = weights[std::minmax(a, b)];
-          canSkipRanking = canSkipRanking &&
-                           (gate.isControlled() ||
-                            isa<ECROp, RXXOp, RYYOp, RZZOp, RZXOp>(op)) &&
-                           (weight == 0 || !feedsFromSameTwoQubitRun(gate) ||
-                            preservesControl(gate));
+          canSkipRanking =
+              canSkipRanking &&
+              (gate.isControlled() ||
+               isa<ECROp, RXXOp, RYYOp, RZZOp, RZXOp>(op)) &&
+              (weight == 0 || preservesRunCost(gate, requiresIdentity));
           weight += std::min(repetitions, maximumWeight - weight);
         }
       }
@@ -1929,7 +1913,7 @@ private:
   [[nodiscard]] InitialLayouts
   generateInitialLayouts(const Environment& env, const Recorder& recorder) {
     const auto& weights = recorder.weights;
-    const bool rankAdjacent = env.canScoreNative() && !recorder.canSkipRanking;
+    bool rankAdjacent = env.canScoreNative() && !recorder.canSkipRanking;
 
     // Physical links need not support any two-qubit operation. In that
     // case even an adjacent layout needs to be checked by the embedding.
@@ -1942,7 +1926,8 @@ private:
       return {
           Trial{Layout<QubitIndex>::identity(env.target.numSites()), true},
           std::nullopt,
-          rankAdjacent,
+          rankAdjacent ||
+              (recorder.requiresIdentity && env.plan.hasControlFlow()),
           {},
       };
     }
@@ -1983,6 +1968,8 @@ private:
       fan.rewrite();
       return {std::move(alternative), std::nullopt, false, {}};
     }
+    // A greedy start can beat a non-identity embedding on a native cost tie.
+    rankAdjacent |= recorder.requiresIdentity;
     if (alternative && alternative->adjacent &&
         (!rankAdjacent || ntrials < 3)) {
       return {std::move(alternative), std::nullopt, rankAdjacent, {}};
