@@ -5326,7 +5326,19 @@ private:
         .thenStatements = {},
         .elseStatements = {},
     };
-    const auto knownCondition = constantCondition(condition);
+    auto knownCondition = constantCondition(condition);
+    // An exported range guard can be true for every outer iteration.
+    const auto& test = program.conditions[condition];
+    if (!activeInductions.empty() && test.kind == ConditionKind::Comparison &&
+        test.comparison == ComparisonKind::Less) {
+      const auto lhs = buildAffineForm(test.comparisonLhs);
+      const auto rhs = buildAffineForm(test.comparisonRhs);
+      if (lhs && rhs &&
+          provesBound(addAffineForms(*rhs, negateAffineForm(*lhs)), Bound::LB,
+                      1)) {
+        knownCondition = true;
+      }
+    }
     const bool entryReachable = reachable;
     const bool entryActive = activePath;
     activePath = entryActive && (!knownCondition || *knownCondition);

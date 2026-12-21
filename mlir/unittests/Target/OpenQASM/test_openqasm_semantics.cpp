@@ -1452,6 +1452,7 @@ for int j in [2:3] { c[j] = c[j-2]; }
            "c[0:2:2] = 0; for int i in [1:2] { c[1] = c[i]; }",
            "for int i in [0:2:2] { c[i] = true; }",
            "for int i in [0:2] { if (i == 0) { c[i] = true; } }",
+           "for int i in [0:2] { if (i < 2) { c[i] = true; } }",
            "for int i in [0:2] { c[i] = true; break; }",
            "for int i in [0:2] { int j = i % 2; c[j] = true; }",
            "for int i in [0:2] { i = 1; c[i] = true; }",

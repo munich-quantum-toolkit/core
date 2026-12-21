@@ -66,6 +66,7 @@
 #include "mlir/IR/DialectRegistry.h"
 #include "mlir/IR/Dominance.h"
 #include "mlir/IR/Location.h"
+#include "mlir/IR/Matchers.h"
 #include "mlir/IR/Operation.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/SymbolTable.h"
@@ -3467,7 +3468,7 @@ private:
     *output << ':' << last << "] {\n";
     output->indent();
     auto* terminator = body.getTerminator();
-    auto yielded = terminator->getOperands().drop_front(offset);
+    auto yielded = terminator->getOperands().slice(offset, results.size());
     if (failed(emitBlock(body, increment != nullptr && increment->hasOneUse()
                                    ? increment
                                    : nullptr))) {
@@ -3476,13 +3477,12 @@ private:
     // Snapshot the exit decision before replacing any carried values.
     std::string flag;
     if (active) {
-      auto condition = emitExpression(yielded.back());
+      auto condition = emitExpression(active);
       if (failed(condition)) {
         return failure();
       }
       flag = uniqueName("active", nextScalar);
       *output << "bool " << flag << " = " << *condition << ";\n";
-      yielded = yielded.drop_back();
     }
     if (failed(assignEdge(results, yielded, terminator))) {
       return failure();
@@ -3507,6 +3507,11 @@ private:
     }
     auto lower = loop.getInits().front();
     auto upper = range->upper;
+    auto active =
+        range->active ? loop.getYieldOp().getOperands().back() : Value{};
+    if (active && matchPattern(active, m_One())) {
+      active = {};
+    }
     if (controlSupport_) {
       const bool guarded =
           !getConstantIntValue(lower) || !getConstantIntValue(upper);
@@ -3517,14 +3522,14 @@ private:
                             /*isSigned=*/true, scf::computeUbMinusLb);
       if (!controlSupport_->coversIteration(
               mqt::PayloadControlFeature::CountedIteration, depth, count) ||
-          (range->active && !controlSupport_->coversBranch(
-                                Value{}, depth + 1, [] { return false; }))) {
+          (active && !controlSupport_->coversBranch(Value{}, depth + 1,
+                                                    [] { return false; }))) {
         return emitConditionalLoop(loop);
       }
     }
     return emitCountedLoop(
         *loop.getAfterBody(), lower, upper, *getConstantIntValue(range->step),
-        loop.getInits().slice(1, loop.getNumResults() - 1), range->active,
+        loop.getInits().slice(1, loop.getNumResults() - 1), active,
         loop.getYieldOp().getOperand(0).getDefiningOp());
   }
 

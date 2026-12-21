@@ -2404,12 +2404,10 @@ private:
                                        builder.getIntegerAttr(type, value));
     };
     const auto asInteger = [&](Value iv) {
-      return integer ? iv
-                     : builder.createOrFold<arith::IndexCastOp>(
-                           builder.getI64Type(), iv);
+      return getValueOrCreateCastToIndexLike(builder, builder.getLoc(),
+                                             builder.getI64Type(), iv);
     };
     if (loop.provenRange) {
-      auto start = emitProvenIndexExpression(loop.start, type);
       const auto step =
           integerBits(program.expressions[loop.step]).getSExtValue();
       const auto bind = [&](Value iv) {
@@ -2417,17 +2415,24 @@ private:
         setScalarValue(loop.inductionVariable, asInteger(iv));
       };
       if (step < 0) {
+        // Keep the signed index separate from the classical jump counter.
+        auto start =
+            emitProvenIndexExpression(loop.start, builder.getIndexType());
         ArithIndexingBuilder math(builder, builder.getLoc());
         emitLoop(constant(0), constant(*loop.tripCount), constant(1),
                  [&](Value counter) {
+                   counter = getValueOrCreateCastToIndexLike(
+                       builder, builder.getLoc(), builder.getIndexType(),
+                       counter);
                    if (step == -1) {
                      bind(math.sub(start, counter));
                      return;
                    }
-                   auto offset = math.mul(counter, constant(step));
+                   auto offset = math.mul(counter, builder.indexConstant(step));
                    bind(math.add(start, offset));
                  });
       } else {
+        auto start = emitProvenIndexExpression(loop.start, type);
         auto stop = emitProvenIndexExpression(loop.stop, type);
         auto upper = builder.createOrFold<arith::AddIOp>(
             stop, constant(1), arith::IntegerOverflowFlags::nsw);
