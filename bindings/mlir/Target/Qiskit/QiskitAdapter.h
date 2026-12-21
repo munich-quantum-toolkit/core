@@ -2521,6 +2521,13 @@ public:
                         parameterMap.attr("values")());
       operation.attr("definition") = std::move(bound);
     }
+    // Qiskit constructs controls by gate name, even inside definitions.
+    // Keep custom calls distinct from standard gates during QPY export.
+    if (forQPY &&
+        versionGate(nb::cast<std::string>(operation.attr("name"))) != nullptr) {
+      operation = operation.attr("copy")(nb::arg("name") = "_mqt_custom_" +
+                                                           std::string(name));
+    }
     // QPY 17 loses the parameter table of annotated operations. Materialize
     // symbolic modifiers until Qiskit restores their parameters on load.
     if (forQPY && !gateModifiers.empty() &&

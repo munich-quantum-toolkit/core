@@ -1712,6 +1712,24 @@ def test_qpy_binds_modified_custom_gate_parameters() -> None:
     )
 
 
+def test_qpy_controls_custom_definition_with_standard_name() -> None:
+    """A nested custom gate named rx must still rotate about Y."""
+    theta = Parameter("theta")
+    inner = QuantumCircuit(1, name="rx")
+    inner.ry(theta, 0)
+    outer = QuantumCircuit(1, name="turn")
+    outer.append(inner.to_gate(), [0])
+    circuit = QuantumCircuit(2)
+    circuit.append(AnnotatedOperation(outer.to_gate(), ControlModifier(1)), [0, 1])
+
+    (restored,) = qpy.load(BytesIO(compile_program(circuit, output=OutputFormat.QPY)))
+    expected = QuantumCircuit(2)
+    expected.cry(0.43, 0, 1)
+    np.testing.assert_allclose(
+        Operator(restored.assign_parameters({theta: 0.43})).data, Operator(expected).data, atol=1e-12, rtol=0
+    )
+
+
 def test_qpy_rejects_unbindable_custom_gate_power() -> None:
     """Require binding before writing a deferred custom gate power to QPY."""
     theta = Parameter("theta")
