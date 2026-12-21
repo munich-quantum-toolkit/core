@@ -1182,7 +1182,7 @@ measure q[0] -> c[0];
                          TargetEnvironment(makeUnrestrictedTarget(), payload));
   MQT_ASSERT_SUCCESS(output);
   ASSERT_TRUE(std::holds_alternative<OpenQASMProgram>(*output));
-  const StringRef text = std::get<OpenQASMProgram>(*output).source();
+  const StringRef text = std::get<OpenQASMProgram>(*output).source;
   EXPECT_TRUE(text.contains("if (")) << text.str();
   auto reparsed = QCProgram::fromOpenQASMString(text);
   MQT_ASSERT_SUCCESS(reparsed);
@@ -1241,7 +1241,7 @@ out = measure q;
       auto output = runDefaultPipeline(CompilerInput{std::move(*input)},
                                        TargetEnvironment(target, payload));
       MQT_ASSERT_SUCCESS(output);
-      const StringRef text = std::get<OpenQASMProgram>(*output).source();
+      const StringRef text = std::get<OpenQASMProgram>(*output).source;
       EXPECT_EQ(text.contains("switch ("), nativeSwitch) << text.str();
       auto reparsed = QCProgram::fromOpenQASMString(text);
       MQT_ASSERT_SUCCESS(reparsed);
@@ -1342,7 +1342,7 @@ c = measure q;
         TargetEnvironment(makeUnrestrictedTarget(), payload));
     MQT_ASSERT_SUCCESS(output);
     ASSERT_TRUE(std::holds_alternative<OpenQASMProgram>(*output));
-    const StringRef text = std::get<OpenQASMProgram>(*output).source();
+    const StringRef text = std::get<OpenQASMProgram>(*output).source;
     EXPECT_EQ(text.contains("switch ("), supportsSwitch) << text.str();
     EXPECT_TRUE(
         text.starts_with(supportsSwitch ? "OPENQASM 3.1;" : "OPENQASM 3;"))
@@ -1380,7 +1380,7 @@ TEST_F(CompilerPipelineTest, TableSwitchCountsExplicitLabelsAgainstPayload) {
     auto source = std::move(copy).intoOpenQASM3();
     ASSERT_EQ(succeeded(source), limit == 2);
     if (succeeded(source)) {
-      EXPECT_TRUE(StringRef(source->source()).contains("case 1, 3"));
+      EXPECT_TRUE(StringRef(source->source).contains("case 1, 3"));
     }
   }
 }

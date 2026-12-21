@@ -1410,17 +1410,17 @@ class IQMJSONProgram:
 
     @property
     def source(self) -> str:
-        """The emitted IQM JSON source."""
+        """The emitted source text."""
 
     def write(self, path: str | bytes | os.PathLike[str | bytes]) -> None:
-        """Write the IQM JSON source to a file."""
+        """Write the emitted source to a file."""
 
 class OpenQASMProgram:
     """An immutable compiler program containing OpenQASM 2 or 3 source."""
 
     @property
     def source(self) -> str:
-        """The emitted OpenQASM 2 or 3 source."""
+        """The emitted source text."""
 
     def write(self, path: str | bytes | os.PathLike[str | bytes]) -> None:
         """Write the emitted source to a file."""

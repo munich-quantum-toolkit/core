@@ -1747,9 +1747,9 @@ TEST(CompilerQDMIAdapterTest, PreservesNativeGateNamesThroughExport) {
   mlir::attachTargetEnvironment(program->module(), environment);
   auto qasm = program->copy().intoOpenQASM3();
   ASSERT_TRUE(mlir::succeeded(qasm));
-  EXPECT_NE(qasm->source().find("cnot $0, $1;"), std::string::npos);
-  EXPECT_NE(qasm->source().find("cnot $1, $2;"), std::string::npos);
-  EXPECT_EQ(qasm->source().find("gphase("), std::string::npos);
+  EXPECT_NE(qasm->source.find("cnot $0, $1;"), std::string::npos);
+  EXPECT_NE(qasm->source.find("cnot $1, $2;"), std::string::npos);
+  EXPECT_EQ(qasm->source.find("gphase("), std::string::npos);
   auto qir = std::move(*program).intoQIR(mlir::QIRProfile::Base);
   ASSERT_TRUE(mlir::succeeded(qir));
   auto references =

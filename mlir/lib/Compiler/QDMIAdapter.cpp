@@ -1143,17 +1143,17 @@ CompiledProgram::serializeAttached(QCProgram program,
       return diagnostics.takeError(
           std::make_error_code(std::errc::invalid_argument));
     }
-    if (auto* source = std::get_if<OpenQASMProgram>(&*exported)) {
+    if (auto* qasm = std::get_if<OpenQASMProgram>(&*exported)) {
       if (extraBits != 0) {
         layout.emplace();
         layout->rawWidth = *resultWidth + extraBits;
         layout->bits.resize(*resultWidth);
         std::iota(layout->bits.begin(), layout->bits.end(), size_t{0});
       }
-      return std::move(*source).intoSource();
+      return std::move(qasm->source);
     }
     if (auto* json = std::get_if<IQMJSONProgram>(&*exported)) {
-      return std::move(*json).intoSource();
+      return std::move(json->source);
     }
     return serializeQIR(std::move(std::get<QIRProgram>(*exported)),
                         environment.payloadSpecification().format().encoding);

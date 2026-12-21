@@ -87,7 +87,7 @@ countOperations(Operation* root, bool controlFlowOnly = false) {
 }
 
 std::map<std::string, size_t> Program::operationCounts() const {
-  return countOperations(mod());
+  return countOperations(module());
 }
 
 static void countGates(func::FuncOp entryPoint, QuantumProgramInfo& info) {
@@ -178,7 +178,7 @@ QuantumProgramInfo::QuantumProgramInfo(ModuleOp moduleOp)
 }
 
 QuantumProgramInfo QuantumProgram::inspect() const {
-  return QuantumProgramInfo(mod());
+  return QuantumProgramInfo(module());
 }
 
 } // namespace mlir

@@ -230,12 +230,10 @@ bool Program::isValid() const noexcept {
   return static_cast<bool>(storage_.mod);
 }
 
-ModuleOp Program::mod() const {
+ModuleOp Program::module() const {
   assert(storage_.mod && "cannot use a consumed compiler program");
   return *storage_.mod;
 }
-
-ModuleOp Program::module() const { return mod(); }
 
 std::shared_ptr<MLIRContext> Program::context() const noexcept {
   return storage_.context;
@@ -244,12 +242,12 @@ std::shared_ptr<MLIRContext> Program::context() const noexcept {
 std::string Program::str() const {
   std::string result;
   llvm::raw_string_ostream stream(result);
-  mod().print(stream);
+  module().print(stream);
   return result;
 }
 
 Program::Storage Program::cloneStorage() const {
-  auto cloned = cast<ModuleOp>(mod()->clone());
+  auto cloned = cast<ModuleOp>(module()->clone());
   return {.context = storage_.context, .mod = OwningOpRef<ModuleOp>(cloned)};
 }
 
@@ -283,26 +281,12 @@ static Error writeTextProgram(StringRef source,
   return Error::success();
 }
 
-//===----------------------------------------------------------------------===//
-// OpenQASMProgram
-//===----------------------------------------------------------------------===//
-
-const std::string& OpenQASMProgram::source() const noexcept { return source_; }
-
-std::string OpenQASMProgram::intoSource() && { return std::move(source_); }
-
-const std::string& OpenQASMProgram::str() const noexcept { return source_; }
-
 Error OpenQASMProgram::write(const std::filesystem::path& path) const {
-  return writeTextProgram(source_, path, "OpenQASM");
+  return writeTextProgram(source, path, "OpenQASM");
 }
 
-//===----------------------------------------------------------------------===//
-// IQMJSONProgram
-//===----------------------------------------------------------------------===//
-
 Error IQMJSONProgram::write(const std::filesystem::path& path) const {
-  return writeTextProgram(source_, path, "IQM JSON");
+  return writeTextProgram(source, path, "IQM JSON");
 }
 
 //===----------------------------------------------------------------------===//
@@ -468,11 +452,11 @@ deserializeJeff(MLIRContext* context, std::span<const std::byte> bytes) {
 }
 
 LogicalResult JeffProgram::toMessage(capnp::MessageBuilder& message) const {
-  return serialize(mod(), message);
+  return serialize(module(), message);
 }
 
 std::vector<std::byte> JeffProgram::toBytes() const {
-  const auto serialized = serialize(mod());
+  const auto serialized = serialize(module());
   const auto bytes = serialized.asBytes();
   std::vector<std::byte> result(bytes.size());
   if (!result.empty()) {
@@ -489,18 +473,18 @@ LogicalResult JeffProgram::write(const std::filesystem::path& path) const {
       return failure();
     }
     if (const auto error = llvm::sys::ChangeStdoutToBinary()) {
-      return emitError(mod().getLoc(), error.message());
+      return emitError(module().getLoc(), error.message());
     }
     auto exception = kj::runCatchingExceptions(
         [&] { capnp::writeMessageToFd(/*fd=*/1, message); });
     KJ_IF_MAYBE (error, exception) {
-      return emitError(mod().getLoc(), "failed to write jeff to stdout: ")
+      return emitError(module().getLoc(), "failed to write jeff to stdout: ")
              << error->getDescription().cStr();
     }
     return success();
   }
-  if (failed(serializeToFile(mod(), path.string()))) {
-    return emitError(mod().getLoc())
+  if (failed(serializeToFile(module(), path.string()))) {
+    return emitError(module().getLoc())
            << "failed to write jeff file '" << path.string() << "'";
   }
   return success();

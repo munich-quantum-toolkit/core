@@ -685,10 +685,10 @@ int mqtCoreRunCompiler(int argc, char** argv) {
                  : llvm::Error::success();
     }
     if (auto* qasm = std::get_if<OpenQASMProgram>(&*compiled)) {
-      return writePayload(qasm->source(), outputFilename);
+      return writePayload(qasm->source, outputFilename);
     }
     if (auto* iqm = std::get_if<IQMJSONProgram>(&*compiled)) {
-      return writePayload(iqm->source(), outputFilename);
+      return writePayload(iqm->source, outputFilename);
     }
     if (auto* qir = std::get_if<QIRProgram>(&*compiled)) {
       const auto encoding =
