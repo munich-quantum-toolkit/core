@@ -2224,13 +2224,13 @@ private:
       state.extended = extended;
       const bool share =
           focus == Focus::Pair && !extended && rounds != 0 && trials.size() > 1;
-      // A chain offers little choice once a direction is fixed. Keep
-      // searching there and on programs too narrow to fill the window
-      // with disjoint pairs.
+      // Use the number of ordered endpoint pairs as a lower bound on
+      // the full layout space. Keep A* when even this projection fits
+      // the frontier, or when the target has no branching sites.
       state.allowShortcuts = share && sampled && env.nativeCosts &&
                              !env.plan.hasControlFlow() &&
                              env.target.maxDegree() > 2 && nlookahead != 0 &&
-                             nlookahead < env.numProgramQubits / 2U;
+                             arena.frontier.capacity() < sites * (sites - 1);
       SmallVector<QubitIndex> previousEnd;
       for (size_t i = 0;; ++i) {
         const auto start = state.layout;

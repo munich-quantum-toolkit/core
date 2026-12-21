@@ -542,8 +542,10 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
 
     The mapper can limit A* work for random starting layouts on a
     straight-line circuit with native costs. The target must have a site
-    with at least three neighbors. The program must have enough qubits to
-    fill the lookahead window with disjoint pairs.
+    with at least three neighbors. The number of ordered pairs of distinct
+    sites must exceed the node capacity of one search. These pairs count
+    only the placements of the two qubits in the leading interaction.
+    Spectator positions can distinguish additional layouts.
 
     Each traversal starts with A*. Once its searches have retained as many
     nodes in total as one full search can hold, the mapper can take a
