@@ -228,7 +228,7 @@ static void expectOpenQASMRoundTrip(const Benchmark& benchmark, size_t shots) {
       qasm = qc->copy().intoOpenQASM3();
     }
     ASSERT_TRUE(mlir::succeeded(qasm));
-    auto restored = QCProgram::fromOpenQASMString(qasm->source());
+    auto restored = QCProgram::fromOpenQASMString(qasm->source);
     MQT_ASSERT_SUCCESS(restored);
     if (hasLoop) {
       EXPECT_GT(test::countOps<scf::ForOp>(restored->module()), 0);
@@ -291,7 +291,7 @@ static void expectStaticTargetExecution(const Benchmark& benchmark) {
   compiled = runDefaultPipeline(CompilerInput{std::move(*qc)}, qasmTarget);
   MQT_ASSERT_SUCCESS(compiled);
   auto restored = QCProgram::fromOpenQASMString(
-      std::get<OpenQASMProgram>(*compiled).source());
+      std::get<OpenQASMProgram>(*compiled).source);
   MQT_ASSERT_SUCCESS(restored);
   auto qco = std::move(*restored).intoQCO();
   ASSERT_TRUE(mlir::succeeded(qco));
@@ -323,7 +323,7 @@ TEST(GenerateProgramTest, RoundTripsWStateThroughOpenQASM) {
   ASSERT_TRUE(mlir::succeeded(qc));
   auto qasm = std::move(*qc).intoOpenQASM3();
   ASSERT_TRUE(mlir::succeeded(qasm));
-  auto restored = QCProgram::fromOpenQASMString(qasm->source());
+  auto restored = QCProgram::fromOpenQASMString(qasm->source);
   MQT_ASSERT_SUCCESS(restored);
   auto qco = std::move(*restored).intoQCO();
   ASSERT_TRUE(mlir::succeeded(qco));

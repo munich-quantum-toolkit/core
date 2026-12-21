@@ -922,6 +922,15 @@ TEST_F(QCOTest, CleanupPreservesQuantumHelperResults) {
   }
 }
 
+TEST_F(QCOTest, BuilderRejectsScalarTensorOperands) {
+  QCOProgramBuilder builder(context.get());
+  auto qubit = builder.allocQubit();
+  auto tensor = builder.qtensorAlloc(2);
+  EXPECT_DEATH(builder.qtensorExtract(qubit, 0), "Invalid tensor value used");
+  EXPECT_DEATH(builder.qtensorSplit(qubit, 1), "Invalid tensor value used");
+  EXPECT_DEATH(builder.qtensorJoin(tensor, qubit), "Invalid tensor value used");
+}
+
 TEST_F(QCOTest, BuilderRejectsUntrackedTensorInitArg) {
   EXPECT_DEATH(
       {

@@ -263,7 +263,7 @@ TEST_P(ResonatorRouting,
       environment);
   ASSERT_TRUE(static_cast<bool>(output)) << llvm::toString(output.takeError());
   const auto value = llvm::cantFail(
-      llvm::json::parse(std::get<IQMJSONProgram>(*output).source()));
+      llvm::json::parse(std::get<IQMJSONProgram>(*output).source));
   const auto& instructions = *value.getAsObject()->getArray("instructions");
   const bool checkBridgeOrder = StringRef(scenario.name) == PATCH_BRIDGE.name;
   bool sawBridgeRotation = false;
@@ -403,7 +403,7 @@ TEST(ResonatorRouting, PreservesNativeCZSpellingWithVirtualConnections) {
         llvm::cantFail(QCProgram::fromOpenQASMString(source)), environment);
     ASSERT_TRUE(static_cast<bool>(result))
         << llvm::toString(result.takeError());
-    const StringRef qasm = std::get<OpenQASMProgram>(*result).source();
+    const StringRef qasm = std::get<OpenQASMProgram>(*result).source;
     EXPECT_EQ(qasm.count("controlled_phase $"), 2U) << qasm.str();
     EXPECT_EQ(qasm.count("move $"), 2U) << qasm.str();
   }

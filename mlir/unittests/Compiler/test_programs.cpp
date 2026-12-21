@@ -961,8 +961,8 @@ TEST_F(CompilerPipelineTest, OpenQASMWriteReportsDeviceFailure) {
   if (!std::filesystem::exists("/dev/full")) {
     GTEST_SKIP() << "requires /dev/full";
   }
-  EXPECT_TRUE(
-      llvm::errorToBool(OpenQASMProgram("OPENQASM 3.0;").write("/dev/full")));
+  EXPECT_TRUE(llvm::errorToBool(
+      OpenQASMProgram{.source = "OPENQASM 3.0;"}.write("/dev/full")));
 }
 
 TEST_F(CompilerPipelineTest, BitcodeWriteReportsDeviceFailure) {
@@ -1335,12 +1335,12 @@ TEST_F(CompilerPipelineTest, RoundTripsQuantumSubroutinesInOpenQASM3) {
     bit result = measure b[2];
   )qasm"));
   auto direct = value(original.copy().intoOpenQASM3());
-  EXPECT_NE(direct.source().find("gate mark "), std::string::npos);
+  EXPECT_NE(direct.source.find("gate mark "), std::string::npos);
   auto compiled =
       value(runDefaultPipeline(std::move(original), ProgramFormat::OpenQASM3));
   for (const auto* output : {&direct, &std::get<OpenQASMProgram>(compiled)}) {
-    SCOPED_TRACE(output->source());
-    auto restored = value(QCProgram::fromOpenQASMString(output->source()));
+    SCOPED_TRACE(output->source);
+    auto restored = value(QCProgram::fromOpenQASMString(output->source));
     EXPECT_TRUE(restored.module().lookupSymbol<func::FuncOp>("set_one"));
     auto helper = restored.module().lookupSymbol<func::FuncOp>("combine");
     ASSERT_TRUE(helper && helper.isPrivate());
@@ -1378,7 +1378,7 @@ TEST_F(CompilerPipelineTest, VerifiesCompactedIdleWiresAfterCancellation) {
     auto compiled = value(runDefaultPipeline(input.copy(), format, std::nullopt,
                                              {.verify = true}));
     auto output = value(QCProgram::fromOpenQASMString(
-        std::get<OpenQASMProgram>(compiled).source()));
+        std::get<OpenQASMProgram>(compiled).source));
     const auto stats = output.inspect();
     EXPECT_EQ(stats.numQubits, 3U);
     EXPECT_EQ(stats.numTwoQubitGates, 2U);
@@ -1404,7 +1404,7 @@ TEST_F(CompilerPipelineTest, OptimizesAcrossGateCallsAndPreservesReadout) {
       value(runDefaultPipeline(std::move(input), ProgramFormat::OpenQASM3,
                                std::nullopt, {.verify = true}));
   auto output = value(QCProgram::fromOpenQASMString(
-      std::get<OpenQASMProgram>(compiled).source()));
+      std::get<OpenQASMProgram>(compiled).source));
   auto expanded = value(std::move(output).intoQCO());
   ASSERT_TRUE(succeeded(expanded.runPassPipeline("inline")));
   const auto stats = expanded.inspect();
@@ -1752,8 +1752,8 @@ TEST(MergeSingleQubitRotations, PreservesAdjacentFusionAndOpenQASMExport) {
   )"));
   auto result =
       value(runDefaultPipeline(std::move(input), ProgramFormat::OpenQASM3));
-  auto program = value(QCProgram::fromOpenQASMString(
-      std::get<OpenQASMProgram>(result).source()));
+  auto program = value(
+      QCProgram::fromOpenQASMString(std::get<OpenQASMProgram>(result).source));
   EXPECT_LE(program.inspect().numSingleQubitGates, 4U);
 }
 
@@ -1838,8 +1838,8 @@ TEST(ProgramSerialization, PreservesRegisterWidth) {
   MQT_ASSERT_SUCCESS(program);
   auto source = std::move(*program).intoOpenQASM3();
   ASSERT_TRUE(succeeded(source));
-  EXPECT_NE(source->source().find("qubit[3] q;"), std::string::npos);
-  EXPECT_NE(source->source().find("x q[2];"), std::string::npos);
+  EXPECT_NE(source->source.find("qubit[3] q;"), std::string::npos);
+  EXPECT_NE(source->source.find("x q[2];"), std::string::npos);
 }
 
 TEST(ProgramSerialization, PreservesQuantumOperationsAndStaticSites) {
@@ -1848,7 +1848,7 @@ TEST(ProgramSerialization, PreservesQuantumOperationsAndStaticSites) {
   MQT_ASSERT_SUCCESS(program);
   auto source = program->copy().intoOpenQASM3();
   ASSERT_TRUE(succeeded(source));
-  EXPECT_EQ(StringRef(source->source()).count("x $2;"), 2U);
+  EXPECT_EQ(StringRef(source->source).count("x $2;"), 2U);
   for (const auto profile : {QIRProfile::Base, QIRProfile::Adaptive}) {
     auto qir = program->copy().intoQIR(profile);
     ASSERT_TRUE(succeeded(qir));

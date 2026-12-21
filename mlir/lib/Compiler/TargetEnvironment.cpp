@@ -418,7 +418,7 @@ PayloadSpecification::materialize(MLIRContext& context) const {
 
 TargetEnvironment::TargetEnvironment(const CompilerTarget& target,
                                      PayloadSpecification payload)
-    : target_(target), payloadSpecification_(std::move(payload)) {}
+    : storage_(std::make_shared<const Storage>(target, std::move(payload))) {}
 
 // Program copies share attributes. Keep only weak references to live devices.
 class TargetAttributeCache final
@@ -499,25 +499,17 @@ TargetEnvironment::create(const mqt::TargetEnvAttr attribute) {
   return readEnvironment(attribute, nullptr);
 }
 
-const CompilerTarget& TargetEnvironment::target() const noexcept {
-  return target_;
-}
-
-const PayloadSpecification&
-TargetEnvironment::payloadSpecification() const noexcept {
-  return payloadSpecification_;
-}
-
 bool TargetEnvironment::supportsIndexedQubits() const noexcept {
-  return payloadSpecification_.compilerOutput() == ProgramFormat::QIRAdaptive &&
-         target_.connectivityKind() ==
+  return payloadSpecification().compilerOutput() ==
+             ProgramFormat::QIRAdaptive &&
+         target().connectivityKind() ==
              CompilerTarget::Connectivity::Kind::AllToAll &&
-         target_.supportsIndexedSynthesis();
+         target().supportsIndexedSynthesis();
 }
 
 bool TargetEnvironment::dropsGlobalPhases() const {
-  return payloadSpecification_.compilerOutput() == ProgramFormat::IQMJSON ||
-         !target_.supportsOperation("gphase", 0, 1);
+  return payloadSpecification().compilerOutput() == ProgramFormat::IQMJSON ||
+         !target().supportsOperation("gphase", 0, 1);
 }
 
 mqt::CompilationTargetAttr
@@ -528,8 +520,8 @@ CompilerTarget::materialize(MLIRContext& context) const {
 }
 
 mqt::TargetEnvAttr TargetEnvironment::materialize(MLIRContext& context) const {
-  return mqt::TargetEnvAttr::get(&context, target_.materialize(context),
-                                 payloadSpecification_.materialize(context));
+  return mqt::TargetEnvAttr::get(&context, target().materialize(context),
+                                 payloadSpecification().materialize(context));
 }
 
 void attachTargetEnvironment(ModuleOp moduleOp,

@@ -933,18 +933,15 @@ private:
   buildModifierBody(ModifierOp op,
                     function_ref<SmallVector<Value>(ValueRange)> body);
 
-  /// Validate that a qubit value is valid and unconsumed
-  ///
-  /// @param qubit Qubit value to validate
-  /// Terminates with a usage error if the qubit is consumed or untracked.
-  void validateQubitValue(Value qubit, bool checkScope = true) const;
+  /// Check ownership before using a scalar or register.
+  template <class Slot>
+  auto findLive(DenseMap<Value, Slot>& live, Value value,
+                bool checkScope = true) const;
 
-  /// Update tracking when an operation consumes and produces a qubit
-  ///
-  /// @param inputQubit Input qubit being consumed (must be valid)
-  /// @param outputQubit New output qubit being produced
-  void updateQubitTracking(Value inputQubit, Value outputQubit,
-                           bool checkScope = true);
+  /// Consume a value and pass its slot on to its replacement, if any.
+  template <class Slot>
+  Slot consume(DenseMap<Value, Slot>& live, Value value, Value replacement = {},
+               bool checkScope = true);
 
   /// Count unique tensors
   int64_t tensorCounter = 0;
@@ -957,21 +954,8 @@ private:
   /// A live scalar is either standalone or extracted from a register slot.
   DenseMap<Value, RegisterSlot> validQubits;
 
-  /// Validate that a tensor value is valid and unconsumed.
-  ///
-  /// This also checks if the tensor is one-dimensional and contains !qco.qubit
-  /// as its values
-  ///
-  /// @param tensor Tensor value to validate
-  /// Terminates with a usage error if the tensor is consumed or untracked.
-  void validateTensorValue(Value tensor, bool checkScope = true) const;
-
-  /// Update tracking when an operation consumes and produces a tensor
-  ///
-  /// @param inputTensor Input tensor being consumed (must be valid)
-  /// @param outputTensor New output tensor being produced
-  void updateTensorTracking(Value inputTensor, Value outputTensor,
-                            bool checkScope = true);
+  /// Keep the register identity across changes of the tensor SSA value.
+  DenseMap<Value, int64_t> validTensors;
 
   /// Dispose of every live linear value in the current function.
   void disposeLinearValues();
@@ -1008,9 +992,6 @@ private:
   /// @param values The values that are checked
   /// Terminates with a usage error for any other type.
   static void checkQubitType(ValueRange values);
-
-  /// Keep the register identity across changes of the tensor SSA value.
-  DenseMap<Value, int64_t> validTensors;
 };
 } // namespace qco
 } // namespace mlir

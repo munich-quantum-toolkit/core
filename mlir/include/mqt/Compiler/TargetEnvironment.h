@@ -23,6 +23,7 @@
 #include "llvm/Support/Error.h"
 
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -184,11 +185,15 @@ public:
   create(mqt::TargetEnvAttr attribute);
 
   /// Return the compiler target.
-  [[nodiscard]] const CompilerTarget& target() const noexcept;
+  [[nodiscard]] const CompilerTarget& target() const noexcept {
+    return storage_->target;
+  }
 
   /// Return the selected execution format and supported program features.
   [[nodiscard]] const PayloadSpecification&
-  payloadSpecification() const noexcept;
+  payloadSpecification() const noexcept {
+    return storage_->payload;
+  }
 
   /// Whether indexed qubits can retain runtime addresses through placement.
   ///
@@ -206,9 +211,18 @@ public:
   /// Materialize the pair as a typed MLIR attribute.
   [[nodiscard]] mqt::TargetEnvAttr materialize(MLIRContext& context) const;
 
+  /// Copies share both the hardware and payload snapshot.
+  [[nodiscard]] bool
+  sharesSnapshot(const TargetEnvironment& other) const noexcept {
+    return storage_ == other.storage_;
+  }
+
 private:
-  CompilerTarget target_;
-  PayloadSpecification payloadSpecification_;
+  struct Storage {
+    CompilerTarget target;
+    PayloadSpecification payload;
+  };
+  std::shared_ptr<const Storage> storage_;
 };
 
 /// Attach the canonical typed target environment to a module.

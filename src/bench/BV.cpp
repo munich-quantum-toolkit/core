@@ -32,21 +32,20 @@ llvm::Expected<BV> BV::create(BVOptions options) {
   if (auto error = validateFields(options, "Bernstein--Vazirani")) {
     return error;
   }
-  if (auto error = detail::validateOutcome(options.hiddenBitstring,
-                                           options.hiddenBitstring.size())) {
+  if (auto error = validateOutcome(options.hiddenBitstring,
+                                   options.hiddenBitstring.size())) {
     return error;
   }
   return BV(std::move(options));
 }
 
 double BV::probability(const std::string_view outcome) const {
-  assert(outcome.size() == output_.width &&
-         outcome.find_first_not_of("01") == std::string_view::npos);
+  assert(!validateOutcome(outcome, output_.width));
   return outcome == options_.hiddenBitstring ? 1. : 0.;
 }
 
 llvm::Expected<Evaluation> BV::evaluate(const Counts& counts) const {
-  return detail::evaluate(*this, counts, options_.hiddenBitstring);
+  return detail::evaluateDeterministic(counts, options_.hiddenBitstring);
 }
 
 } // namespace mqt::bench

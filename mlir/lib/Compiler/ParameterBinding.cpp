@@ -83,7 +83,7 @@ forEachParameter(func::FuncOp entry,
 std::vector<std::string> QuantumProgram::parameters() const {
   std::vector<std::string> names;
   forEachParameter(
-      mqt::getEntryPoint(mod()),
+      mqt::getEntryPoint(module()),
       [&](StringRef name, BlockArgument) { names.emplace_back(name); });
   return names;
 }
@@ -228,13 +228,13 @@ static LogicalResult bind(ModuleOp moduleOp,
 
 LogicalResult
 QCProgram::bindParameters(const std::map<std::string, ParameterValue>& values) {
-  return bind(mod(), values);
+  return bind(module(), values);
 }
 LogicalResult QCOProgram::bindParameters(
     const std::map<std::string, ParameterValue>& values) {
-  if (failed(bind(mod(), values))) {
+  if (failed(bind(module(), values))) {
     return failure();
   }
-  return qco::verifyLinearity(mod());
+  return qco::verifyLinearity(module());
 }
 } // namespace mlir

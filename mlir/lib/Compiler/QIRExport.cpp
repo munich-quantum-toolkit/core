@@ -150,7 +150,7 @@ FailureOr<IQMJSONProgram> exportIQMJSON(ModuleOp moduleOp,
     moduleOp.emitError() << llvm::toString(source.takeError());
     return failure();
   }
-  return IQMJSONProgram(std::move(*source));
+  return IQMJSONProgram{.source = std::move(*source)};
 }
 
 FailureOr<QCProgram> QIRProgram::intoQC() && {

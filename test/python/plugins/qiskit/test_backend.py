@@ -58,7 +58,9 @@ if TYPE_CHECKING:
 @pytest.mark.parametrize("memory", [False, True])
 def test_native_readout_preserves_wide_classical_outputs(*, memory: bool) -> None:
     """Native hex conversion retains projected bits above the machine word size."""
-    backend = QDMIBackend.from_device_id("mqt.ddsim.default", custom_parameters={CustomSessionParameter.CUSTOM1: "1"})
+    backend = QDMIBackend.from_device_id(
+        "mqt.ddsim.default", session_parameters={"custom_parameters": {CustomSessionParameter.CUSTOM1: "1"}}
+    )
     circuit = QuantumCircuit(1, 81)
     circuit.x(0)
     circuit.measure(0, 80)
@@ -88,21 +90,22 @@ def test_backend_from_device_id_forwards_session_parameters(monkeypatch: pytest.
         "username": "user",
         "password": "password",
         "base_url": "https://device.example",
+        "request_timeout_ms": 500,
         "device_config": "{}",
         "custom_parameters": {CustomSessionParameter.CUSTOM3: "three"},
     }
-    with pytest.raises(TypeError, match="base_url"):
-        QDMIBackend.from_device_id("test.device", session_parameters=session_parameters, base_url="duplicate")
-    backend = QDMIBackend.from_device_id("test.device", session_parameters=session_parameters, request_timeout_ms=500)
+    backend = QDMIBackend.from_device_id("test.device", session_parameters=session_parameters)
 
-    assert observed == ("test.device", {**session_parameters, "request_timeout_ms": 500})
+    assert observed == ("test.device", session_parameters)
     assert backend.target.num_qubits > 0
 
 
 def test_backend_from_device_id_rejects_unknown_session_parameter() -> None:
-    """Reject unknown stable-ID factory keywords at runtime."""
+    """Reject unknown session settings at runtime."""
     with pytest.raises(TypeError, match="unknown"):
-        QDMIBackend.from_device_id("mqt.ddsim.default", unknown="value")
+        QDMIBackend.from_device_id(
+            "mqt.ddsim.default", session_parameters=cast("QDMISessionParameters", {"unknown": "value"})
+        )
 
 
 def test_qdmi_session_parameter_annotations_are_runtime_resolvable() -> None:
@@ -135,7 +138,9 @@ def test_ddsim_from_device_id() -> None:
     """Keep the provider, session width and DDSIM options through the inherited factory."""
     provider = QDMIProvider()
     backend = DDSIMBackend.from_device_id(
-        "mqt.ddsim.default", provider=provider, custom_parameters={CustomSessionParameter.CUSTOM1: "2"}
+        "mqt.ddsim.default",
+        provider=provider,
+        session_parameters={"custom_parameters": {CustomSessionParameter.CUSTOM1: "2"}},
     )
     assert_type(backend, DDSIMBackend)
     assert backend.provider is provider
@@ -785,7 +790,9 @@ def test_seeded_retries_keep_circuit_streams(monkeypatch: pytest.MonkeyPatch, ma
 
 def test_explicit_none_clears_backend_seed() -> None:
     """Omitting the run option inherits the backend seed, including zero."""
-    backend = QDMIBackend.from_device_id("mqt.ddsim.default", custom_parameters={CustomSessionParameter.CUSTOM1: "1"})
+    backend = QDMIBackend.from_device_id(
+        "mqt.ddsim.default", session_parameters={"custom_parameters": {CustomSessionParameter.CUSTOM1: "1"}}
+    )
     assert "seed_simulator" in backend.options
     backend.set_options(seed_simulator=0, job_parameters=ddsim.job_parameters(max_workers=1))
     circuit = QuantumCircuit(1, 1)

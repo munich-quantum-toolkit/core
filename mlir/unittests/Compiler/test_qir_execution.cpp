@@ -67,7 +67,7 @@ static void expectOpenQASMSampling(std::string_view source,
 static void expectRegisterReadout(mlir::QCOProgram qco) {
   auto exported = value(
       mlir::runDefaultPipeline(qco.copy(), mlir::ProgramFormat::OpenQASM3));
-  expectOpenQASMSampling(std::get<mlir::OpenQASMProgram>(exported).source(),
+  expectOpenQASMSampling(std::get<mlir::OpenQASMProgram>(exported).source,
                          "11");
   auto qc = value(std::move(qco).intoQC());
   auto restored = value(qc.copy().intoQCO());

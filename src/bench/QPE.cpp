@@ -88,8 +88,7 @@ llvm::Expected<QPE> QPE::create(QPEOptions options) {
 }
 
 double QPE::probability(const std::string_view outcome) const {
-  assert(outcome.size() == output_.width &&
-         outcome.find_first_not_of("01") == std::string_view::npos);
+  assert(!validateOutcome(outcome, output_.width));
   const auto width = lowerOutcome_.getBitWidth();
   // Set bits directly so parsing stays linear even for a million-bit outcome.
   llvm::APInt observed(width, 0);

@@ -32,7 +32,6 @@ from mqt.core.qdmi.builtin_driver import open_device, registered_device_ids
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
-    from typing import Unpack
 
     from mqt.core.typing import QDMISessionParameters
 
@@ -123,14 +122,13 @@ class QDMIProvider:
         device_id: str,
         *,
         session_parameters: QDMISessionParameters | None = None,
-        **overrides: Unpack[QDMISessionParameters],
     ) -> QDMIBackend:
         """Open one fresh backend for an exact stable QDMI device ID.
 
         Returns:
             A backend for a fresh device session.
         """
-        return QDMIBackend.from_device_id(device_id, provider=self, session_parameters=session_parameters, **overrides)
+        return QDMIBackend.from_device_id(device_id, provider=self, session_parameters=session_parameters)
 
     def get_backend(self, name: str) -> QDMIBackend:
         """Get a single backend by name.

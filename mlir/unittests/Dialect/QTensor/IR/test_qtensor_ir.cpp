@@ -98,9 +98,9 @@ protected:
 
 TEST_F(QTensorTest, PrintsReadableTensorAndQubitNames) {
   auto loc = UnknownLoc::get(context.get());
-  auto moduleOp = ModuleOp::create(loc);
+  OwningOpRef moduleOp = ModuleOp::create(loc);
   ImplicitLocOpBuilder builder(loc, context.get());
-  builder.setInsertionPointToStart(moduleOp.getBody());
+  builder.setInsertionPointToStart(moduleOp->getBody());
   auto tensorType =
       RankedTensorType::get({1}, qco::QubitType::get(context.get()));
   auto zero = arith::ConstantIndexOp::create(builder, 0);
@@ -115,7 +115,7 @@ TEST_F(QTensorTest, PrintsReadableTensorAndQubitNames) {
 
   std::string text;
   llvm::raw_string_ostream stream(text);
-  moduleOp.print(stream);
+  moduleOp->print(stream);
   stream.flush();
   EXPECT_NE(text.find("%qs = qtensor.alloc"), std::string::npos) << text;
   EXPECT_NE(text.find(", %q = qtensor.extract"), std::string::npos) << text;
@@ -155,57 +155,29 @@ TEST_F(QTensorTest, PrintsSourceRegisterNames) {
 // AllocOp
 // ============================================================================
 
-// AllocOp with a constant size ≤ 0 must fail verification.
-TEST_F(QTensorTest, AllocOpZeroSizeFailsVerification) {
-  auto loc = UnknownLoc::get(context.get());
-  auto module = ModuleOp::create(loc);
-  ImplicitLocOpBuilder b(loc, context.get());
-  b.setInsertionPointToStart(module.getBody());
-
-  auto qubitType = qco::QubitType::get(context.get());
-  auto tensorType = RankedTensorType::get({ShapedType::kDynamic}, qubitType);
-  auto c0 = arith::ConstantIndexOp::create(b, 0);
-  qtensor::AllocOp::create(b, tensorType, c0.getResult());
-
-  EXPECT_TRUE(verify(module).failed());
-}
-
-// AllocOp where static result type dim ≠ constant size must fail.
-TEST_F(QTensorTest, AllocOpStaticTypeMismatchFailsVerification) {
-  auto loc = UnknownLoc::get(context.get());
-  auto module = ModuleOp::create(loc);
-  ImplicitLocOpBuilder b(loc, context.get());
-  b.setInsertionPointToStart(module.getBody());
-
-  auto qubitType = qco::QubitType::get(context.get());
-  auto tensorType = RankedTensorType::get({3}, qubitType);
-  auto c2 = arith::ConstantIndexOp::create(b, 2);
-  qtensor::AllocOp::create(b, tensorType, c2.getResult());
-
-  EXPECT_TRUE(verify(module).failed());
-}
-
-// AllocOp with a dynamic result type but a constant size operand is valid.
-TEST_F(QTensorTest, AllocOpDynamicTypeWithConstantSizeVerifies) {
-  auto loc = UnknownLoc::get(context.get());
-  auto module = ModuleOp::create(loc);
-  ImplicitLocOpBuilder b(loc, context.get());
-  b.setInsertionPointToStart(module.getBody());
-
-  auto qubitType = qco::QubitType::get(context.get());
-  auto tensorType = RankedTensorType::get({ShapedType::kDynamic}, qubitType);
-  auto c3 = arith::ConstantIndexOp::create(b, 3);
-  qtensor::AllocOp::create(b, tensorType, c3.getResult());
-
-  EXPECT_TRUE(verify(module).succeeded());
+TEST_F(QTensorTest, AllocOpVerifiesConstantSize) {
+  const auto check = [&](int64_t dim, int64_t size) {
+    auto loc = UnknownLoc::get(context.get());
+    OwningOpRef module = ModuleOp::create(loc);
+    ImplicitLocOpBuilder b(loc, context.get());
+    b.setInsertionPointToStart(module->getBody());
+    auto type =
+        RankedTensorType::get({dim}, qco::QubitType::get(context.get()));
+    auto value = arith::ConstantIndexOp::create(b, size);
+    qtensor::AllocOp::create(b, type, value.getResult());
+    return verify(*module);
+  };
+  EXPECT_TRUE(failed(check(ShapedType::kDynamic, 0)));
+  EXPECT_TRUE(failed(check(3, 2)));
+  EXPECT_TRUE(succeeded(check(ShapedType::kDynamic, 3)));
 }
 
 // AllocOp with a static result type but a dynamic size fails verification.
 TEST_F(QTensorTest, AllocOpStaticTypeWithDynamicSizeOperandFailsVerification) {
   auto loc = UnknownLoc::get(context.get());
-  auto module = ModuleOp::create(loc);
+  OwningOpRef module = ModuleOp::create(loc);
   ImplicitLocOpBuilder b(loc, context.get());
-  b.setInsertionPointToStart(module.getBody());
+  b.setInsertionPointToStart(module->getBody());
 
   // We need a block argument to act as a non-constant size
   // Create a func.func to hold the block argument
@@ -221,7 +193,7 @@ TEST_F(QTensorTest, AllocOpStaticTypeWithDynamicSizeOperandFailsVerification) {
   qtensor::AllocOp::create(b, tensorType, size);
   func::ReturnOp::create(b);
 
-  EXPECT_TRUE(verify(module).failed());
+  EXPECT_TRUE(verify(*module).failed());
 }
 
 // ============================================================================

@@ -940,6 +940,16 @@ TEST(CompilerQDMIAdapterTest,
   EXPECT_TRUE(llvm::errorToBool(
       mlir::trySubmitPrograms(device, {&compiled, &otherArtifact})
           .takeError()));
+  // Hardware identity alone cannot validate a second program's payload.
+  const auto& environment = compiled.environment();
+  const auto extra = llvm::cantFail(mlir::PayloadSpecification::create(
+      environment.payloadSpecification().format(), {{.id = "extra"}}));
+  const auto changed = llvm::cantFail(mlir::CompiledProgram::compile(
+      parseQC(source), mlir::TargetEnvironment(environment.target(), extra)));
+  EXPECT_TRUE(llvm::errorToBool(
+      mlir::trySubmitPrograms(device, {&compiled, &compiled, &changed},
+                              {.shots = 16}, &destination)
+          .takeError()));
   EXPECT_EQ(creations, 2);
 
   const auto restricted = llvm::cantFail(mlir::PayloadSpecification::create(
@@ -1737,9 +1747,9 @@ TEST(CompilerQDMIAdapterTest, PreservesNativeGateNamesThroughExport) {
   mlir::attachTargetEnvironment(program->module(), environment);
   auto qasm = program->copy().intoOpenQASM3();
   ASSERT_TRUE(mlir::succeeded(qasm));
-  EXPECT_NE(qasm->source().find("cnot $0, $1;"), std::string::npos);
-  EXPECT_NE(qasm->source().find("cnot $1, $2;"), std::string::npos);
-  EXPECT_EQ(qasm->source().find("gphase("), std::string::npos);
+  EXPECT_NE(qasm->source.find("cnot $0, $1;"), std::string::npos);
+  EXPECT_NE(qasm->source.find("cnot $1, $2;"), std::string::npos);
+  EXPECT_EQ(qasm->source.find("gphase("), std::string::npos);
   auto qir = std::move(*program).intoQIR(mlir::QIRProfile::Base);
   ASSERT_TRUE(mlir::succeeded(qir));
   auto references =
@@ -2331,9 +2341,10 @@ TEST(CompilerQDMIAdapterTest, DecodesCountsAndOrderedShots) {
   EXPECT_EQ(llvm::cantFail(
                 mlir::decodeCounts({{"000", 0}, {"101", 4}}, std::nullopt, 4)),
             (std::map<std::string, size_t>{{"101", 4}}));
-  const std::vector<std::string> samples{"10 0", "000", "101"};
-  EXPECT_EQ(llvm::cantFail(mlir::decodeShots(samples, 2, 3, layout)),
-            (std::vector<std::string>{"01", "00", "01"}));
+  const std::vector<std::string> samples{"10 0", "000", "101", "10 0", "000"};
+  EXPECT_EQ(
+      llvm::cantFail(mlir::decodeShots(samples, 2, samples.size(), layout)),
+      (std::vector<std::string>{"01", "00", "01", "01", "00"}));
   for (const auto* raw : {"10", "10x", "10\t0"}) {
     EXPECT_TRUE(
         llvm::errorToBool(mlir::decodeCounts({{raw, 4}}, 3, 4).takeError()));

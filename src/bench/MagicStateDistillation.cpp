@@ -19,6 +19,7 @@
 #include "llvm/Support/Error.h"
 
 #include <cassert>
+#include <string>
 #include <string_view>
 
 namespace mqt::bench {
@@ -37,14 +38,13 @@ MagicStateDistillation::create(MagicStateDistillationOptions options) {
 
 double
 MagicStateDistillation::probability(const std::string_view outcome) const {
-  assert(outcome.size() == output_.width &&
-         outcome.find_first_not_of("01") == std::string_view::npos);
+  assert(!validateOutcome(outcome, output_.width));
   return outcome == "00" ? 1. : 0.;
 }
 
 llvm::Expected<Evaluation>
 MagicStateDistillation::evaluate(const Counts& counts) const {
-  return detail::evaluate(*this, counts, "00");
+  return detail::evaluateDeterministic(counts, std::string(output_.width, '0'));
 }
 
 } // namespace mqt::bench

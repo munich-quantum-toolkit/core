@@ -35,8 +35,7 @@ llvm::Expected<QAOA> QAOA::create(QAOAOptions options) {
 }
 
 size_t QAOA::cutSize(const std::string_view outcome) const {
-  assert(outcome.size() == output_.width &&
-         outcome.find_first_not_of("01") == std::string_view::npos);
+  assert(!validateOutcome(outcome, output_.width));
   auto cut = size_t{outcome.front() != outcome.back()};
   for (size_t index = 1; index < outcome.size(); ++index) {
     if (outcome[index - 1] != outcome[index]) {

@@ -86,7 +86,7 @@ TEST(IQMJSONPipelineTest, CompilesInputFormatsForAnExplicitTarget) {
         << llvm::toString(output.takeError());
     ASSERT_TRUE(std::holds_alternative<IQMJSONProgram>(*output));
     const auto& exported = std::get<IQMJSONProgram>(*output);
-    const auto circuit = llvm::cantFail(llvm::json::parse(exported.source()));
+    const auto circuit = llvm::cantFail(llvm::json::parse(exported.source));
     const auto& instructions = *circuit.getAsObject()->getArray("instructions");
     EXPECT_EQ(instructions.front().getAsObject()->getString("name"), "prx");
     EXPECT_EQ(instructions.back().getAsObject()->getArray("locus")->size(), 1U);
@@ -115,7 +115,7 @@ TEST(IQMJSONPipelineTest, DiscardsPhaseForTheRequestedIQMOutput) {
                                    ProgramFormat::IQMJSON, environment);
   ASSERT_TRUE(static_cast<bool>(output)) << llvm::toString(output.takeError());
   const auto circuit = llvm::cantFail(
-      llvm::json::parse(std::get<IQMJSONProgram>(*output).source()));
+      llvm::json::parse(std::get<IQMJSONProgram>(*output).source));
   const auto& instructions = *circuit.getAsObject()->getArray("instructions");
   ASSERT_EQ(instructions.size(), 2U);
   EXPECT_EQ(instructions.front().getAsObject()->getString("name"), "prx");
@@ -140,7 +140,7 @@ TEST(IQMJSONPipelineTest, PreservesReversedStoresToDistinctOutputRegisters) {
                                    makeIQMEnvironment());
   ASSERT_TRUE(static_cast<bool>(output)) << llvm::toString(output.takeError());
   const auto circuit = llvm::cantFail(
-      llvm::json::parse(std::get<IQMJSONProgram>(*output).source()));
+      llvm::json::parse(std::get<IQMJSONProgram>(*output).source));
   const auto& instructions = *circuit.getAsObject()->getArray("instructions");
   ASSERT_GE(instructions.size(), 3U);
   const auto& firstOutput = instructions[instructions.size() - 2];
@@ -167,7 +167,7 @@ TEST(IQMJSONPipelineTest, UnrollsLoopsAndSynthesizesIQMBasis) {
                          makeIQMEnvironment());
   ASSERT_TRUE(static_cast<bool>(output)) << llvm::toString(output.takeError());
   const auto circuit = llvm::cantFail(
-      llvm::json::parse(std::get<IQMJSONProgram>(*output).source()));
+      llvm::json::parse(std::get<IQMJSONProgram>(*output).source));
   const auto& instructions = *circuit.getAsObject()->getArray("instructions");
   size_t rotations = 0;
   size_t entanglers = 0;
@@ -237,7 +237,7 @@ TEST(IQMJSONPipelineTest, DelaysIndependentReadoutUntilRoutedGatesFinish) {
                          environment);
   ASSERT_TRUE(static_cast<bool>(output)) << llvm::toString(output.takeError());
   const auto circuit = llvm::cantFail(
-      llvm::json::parse(std::get<IQMJSONProgram>(*output).source()));
+      llvm::json::parse(std::get<IQMJSONProgram>(*output).source));
   const auto& instructions = *circuit.getAsObject()->getArray("instructions");
   ASSERT_GT(instructions.size(), 3U);
   EXPECT_EQ(instructions[instructions.size() - 3]
@@ -275,7 +275,7 @@ TEST(IQMJSONPipelineTest,
   const auto environment = makeIQMEnvironment();
   auto output = std::move(*qc).intoIQMJSON(environment.target());
   ASSERT_TRUE(succeeded(output));
-  const auto circuit = llvm::cantFail(llvm::json::parse(output->source()));
+  const auto circuit = llvm::cantFail(llvm::json::parse(output->source));
   EXPECT_EQ(*circuit.getAsObject()->get("instructions"),
             llvm::cantFail(llvm::json::parse(R"json([
     {"name":"prx","locus":["readout-b"],"args":{"angle":0.25,"phase":0.5}},

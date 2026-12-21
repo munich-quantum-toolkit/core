@@ -48,8 +48,6 @@ namespace mlir {
 class QCProgram;
 class QCOProgram;
 class JeffProgram;
-class OpenQASMProgram;
-class IQMJSONProgram;
 class QIRProgram;
 class TargetEnvironment;
 class CompilerTarget;
@@ -134,8 +132,8 @@ public:
 
   /// Borrow the owned MLIR module.
   ///
-  /// The returned operation remains valid while this program owns its
-  /// module. Consuming or destroying the program invalidates the operation.
+  /// Requires a valid program. Consuming or destroying the program
+  /// invalidates the borrowed operation.
   /// Changes through it must keep the module valid and, for a QCO program,
   /// linear; later program operations rely on both.
   [[nodiscard]] ModuleOp module() const;
@@ -153,11 +151,6 @@ protected:
 
   explicit Program(Storage storage);
 
-  /// Return the owned module.
-  ///
-  /// Requires a valid program.
-  [[nodiscard]] ModuleOp mod() const;
-
   /// Clone the owned module while sharing its immutable dialect context.
   [[nodiscard]] Storage cloneStorage() const;
 
@@ -169,45 +162,19 @@ private:
 };
 
 /// An owned OpenQASM source program.
-class OpenQASMProgram final {
-public:
-  explicit OpenQASMProgram(std::string source) : source_(std::move(source)) {}
-
-  /// Return the OpenQASM source.
-  [[nodiscard]] const std::string& source() const noexcept;
-
-  /// Transfer ownership of the OpenQASM source.
-  [[nodiscard]] std::string intoSource() &&;
-
-  /// Return the OpenQASM source.
-  [[nodiscard]] const std::string& str() const noexcept;
+struct OpenQASMProgram final {
+  std::string source;
 
   /// Write the OpenQASM source to a file.
   [[nodiscard]] llvm::Error write(const std::filesystem::path& path) const;
-
-private:
-  std::string source_;
 };
 
 /// An emitted IQM circuit object, without submission options.
-class IQMJSONProgram final {
-public:
-  explicit IQMJSONProgram(std::string source) : source_(std::move(source)) {}
-
-  /// Return the IQM JSON source.
-  [[nodiscard]] const std::string& source() const noexcept { return source_; }
-
-  /// Transfer ownership of the IQM JSON source.
-  [[nodiscard]] std::string intoSource() && { return std::move(source_); }
-
-  /// Return the IQM JSON source.
-  [[nodiscard]] const std::string& str() const noexcept { return source_; }
+struct IQMJSONProgram final {
+  std::string source;
 
   /// Write the IQM JSON source to a file.
   [[nodiscard]] llvm::Error write(const std::filesystem::path& path) const;
-
-private:
-  std::string source_;
 };
 
 /// Shared queries for circuits in the QC and QCO dialects.

@@ -32,20 +32,19 @@ llvm::Expected<DJ> DJ::create(DJOptions options) {
   if (auto error = validateFields(options, "Deutsch-Jozsa")) {
     return error;
   }
-  if (auto error = detail::validateOutcome(options.mask, options.mask.size())) {
+  if (auto error = validateOutcome(options.mask, options.mask.size())) {
     return error;
   }
   return DJ(std::move(options));
 }
 
 double DJ::probability(std::string_view outcome) const {
-  assert(outcome.size() == output_.width &&
-         outcome.find_first_not_of("01") == std::string_view::npos);
+  assert(!validateOutcome(outcome, output_.width));
   return outcome == options_.mask ? 1. : 0.;
 }
 
 llvm::Expected<Evaluation> DJ::evaluate(const Counts& counts) const {
-  return detail::evaluate(*this, counts, options_.mask);
+  return detail::evaluateDeterministic(counts, options_.mask);
 }
 
 } // namespace mqt::bench

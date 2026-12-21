@@ -41,8 +41,7 @@ llvm::Expected<QFT> QFT::create(QFTOptions options) {
 }
 
 double QFT::probability(const std::string_view outcome) const {
-  assert(outcome.size() == output_.width &&
-         outcome.find_first_not_of("01") == std::string_view::npos);
+  assert(!validateOutcome(outcome, output_.width));
   if (!std::ranges::all_of(outcome.substr(options_.periodExponent),
                            [](const char bit) { return bit == '0'; })) {
     return 0.;

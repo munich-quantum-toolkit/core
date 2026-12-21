@@ -2299,8 +2299,8 @@ TEST_F(CompilerPipelineTest, RestrictedNativeExtraDoesNotBlockDecomposition) {
                           llvm::cantFail(PayloadSpecification::forProgramFormat(
                               ProgramFormat::OpenQASM3))));
     MQT_ASSERT_SUCCESS(result);
-    EXPECT_FALSE(StringRef(std::get<OpenQASMProgram>(*result).source())
-                     .contains("rccx"));
+    EXPECT_FALSE(
+        StringRef(std::get<OpenQASMProgram>(*result).source).contains("rccx"));
   }
 }
 
@@ -2476,13 +2476,13 @@ TEST_F(CompilerPipelineTest, RuntimePauliApproximationExportsOpenQASM3) {
     MQT_ASSERT_SUCCESS(qc);
     auto output = std::move(*qc).intoOpenQASM3();
     MQT_ASSERT_SUCCESS(output);
-    EXPECT_TRUE(StringRef(output->source()).contains("theta"));
-    EXPECT_EQ(StringRef(output->source()).contains("theta >="), branching);
-    EXPECT_TRUE(StringRef(output->source()).contains("cz "));
+    EXPECT_TRUE(StringRef(output->source).contains("theta"));
+    EXPECT_EQ(StringRef(output->source).contains("theta >="), branching);
+    EXPECT_TRUE(StringRef(output->source).contains("cz "));
     if (branching) {
-      EXPECT_TRUE(StringRef(output->source()).contains("if ("));
+      EXPECT_TRUE(StringRef(output->source).contains("if ("));
     }
-    auto reparsed = QCProgram::fromOpenQASMString(output->source());
+    auto reparsed = QCProgram::fromOpenQASMString(output->source);
     MQT_ASSERT_SUCCESS(reparsed);
     EXPECT_TRUE(succeeded(verify(reparsed->module())));
   }
@@ -2540,9 +2540,9 @@ TEST_F(CompilerPipelineTest, IndexedPlacementPreservesSparseSitesAndLoopBody) {
   ASSERT_TRUE(mlir::succeeded(qasmQC));
   auto qasm = std::move(*qasmQC).intoOpenQASM3();
   ASSERT_TRUE(mlir::succeeded(qasm));
-  EXPECT_TRUE(StringRef(qasm->source()).contains("$7"));
-  EXPECT_FALSE(StringRef(qasm->source()).contains("$42"));
-  EXPECT_FALSE(StringRef(qasm->source()).contains("for int"));
+  EXPECT_TRUE(StringRef(qasm->source).contains("$7"));
+  EXPECT_FALSE(StringRef(qasm->source).contains("$42"));
+  EXPECT_FALSE(StringRef(qasm->source).contains("for int"));
   const auto payload = llvm::cantFail(
       PayloadSpecification::forProgramFormat(ProgramFormat::QIRAdaptive));
   ASSERT_TRUE(mlir::succeeded(
@@ -2619,7 +2619,7 @@ TEST_F(CompilerPipelineTest, IndexedPlacementRetainsTargetAndPayloadChecks) {
     MQT_ASSERT_SUCCESS(result);
     if (format == ProgramFormat::OpenQASM3) {
       EXPECT_TRUE(static_cast<bool>(QCProgram::fromOpenQASMString(
-          std::get<OpenQASMProgram>(*result).source())));
+          std::get<OpenQASMProgram>(*result).source)));
     } else {
       EXPECT_TRUE(mlir::succeeded(
           std::get<QIRProgram>(std::move(*result)).intoLLVMIR()));
