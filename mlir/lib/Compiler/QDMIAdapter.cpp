@@ -1270,54 +1270,43 @@ Expected<qdmi::Job> submitProgram(const qdmi::Device& device,
   return submitProgram(device, *compiled, parameters, &compiled->environment());
 }
 
-// A newly queried destination is owned by the caller. A retained destination
-// only needs validating, so submission can reuse it without copying it.
-static Expected<std::optional<TargetEnvironment>>
-checkProgramSubmission(const qdmi::Device& device,
-                       ArrayRef<const CompiledProgram*> programs,
-                       const TargetEnvironment* destination) {
+Expected<TargetEnvironment>
+prepareProgramSubmission(const qdmi::Device& device,
+                         ArrayRef<const CompiledProgram*> programs,
+                         const TargetEnvironment* destination) {
   if (programs.empty() || llvm::is_contained(programs, nullptr)) {
     return llvm::createStringError(
         std::make_error_code(std::errc::invalid_argument),
         "A program batch requires non-null programs");
   }
   const auto format = programs.front()->programFormat();
-  std::optional<TargetEnvironment> snapshot;
-  if (destination == nullptr) {
-    auto environment =
-        inspectTargetEnvironment(device, format, /*includeCalibration=*/false);
-    if (!environment) {
-      return environment.takeError();
-    }
-    snapshot = std::move(*environment);
-    destination = &*snapshot;
+  auto snapshot = destination != nullptr
+                      ? *destination
+                      : inspectTargetEnvironment(device, format,
+                                                 /*includeCalibration=*/false);
+  if (!snapshot) {
+    return snapshot.takeError();
   }
+
+  // Compiling a batch together gives its programs the same immutable
+  // hardware and payload snapshot. Validate each run of copies once.
+  const auto* checked = &*snapshot;
   for (const auto* program : programs) {
     if (program->programFormat() != format) {
       return llvm::createStringError(
           std::make_error_code(std::errc::invalid_argument),
           "A program batch must use the same payload format");
     }
-    if (auto error =
-            validateTargetCompatibility(program->environment(), *destination)) {
+    const auto& environment = program->environment();
+    if (environment.sharesSnapshot(*checked)) {
+      continue;
+    }
+    if (auto error = validateTargetCompatibility(environment, *snapshot)) {
       return error;
     }
+    checked = &environment;
   }
   return snapshot;
-}
-
-Expected<TargetEnvironment>
-prepareProgramSubmission(const qdmi::Device& device,
-                         ArrayRef<const CompiledProgram*> programs,
-                         const TargetEnvironment* destination) {
-  auto snapshot = checkProgramSubmission(device, programs, destination);
-  if (!snapshot) {
-    return snapshot.takeError();
-  }
-  if (*snapshot) {
-    return std::move(**snapshot);
-  }
-  return *destination;
 }
 
 llvm::Expected<std::optional<qdmi::Job>>
@@ -1325,7 +1314,7 @@ trySubmitPrograms(const qdmi::Device& device,
                   ArrayRef<const CompiledProgram*> programs,
                   const qdmi::JobParameters& parameters,
                   const TargetEnvironment* destination) {
-  auto prepared = checkProgramSubmission(device, programs, destination);
+  auto prepared = prepareProgramSubmission(device, programs, destination);
   if (!prepared) {
     return prepared.takeError();
   }
