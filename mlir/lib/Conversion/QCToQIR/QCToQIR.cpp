@@ -953,6 +953,7 @@ private:
     };
     LoweringState state;
     state.profile = profile;
+    state.preserveBarriers = preserveBarriers;
     auto payload = prepareQIRTarget(moduleOp, profile, state, run, environment);
     if (failed(payload)) {
       return failure();

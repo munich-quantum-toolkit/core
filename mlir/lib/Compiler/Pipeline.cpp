@@ -83,13 +83,17 @@ namespace mlir {
 }
 
 /// Lower quantum modifiers and convert QC to QIR.
-static void populateQCToQIRPipeline(OpPassManager& pm, QIRProfile profile) {
+static void populateQCToQIRPipeline(OpPassManager& pm, QIRProfile profile,
+                                    bool preserveBarriers = false) {
   pm.addPass(mqt::createUnrollModifiers());
   pm.addPass(mqt::createLowerQuantumModifiers());
   if (profile == QIRProfile::Adaptive) {
     pm.addPass(mqt::createPromoteClassicalMemory());
   }
-  pm.addPass(createQCToQIR(QCToQIROptions{.profile = profile}));
+  pm.addPass(createQCToQIR(QCToQIROptions{
+      .profile = profile,
+      .preserveBarriers = preserveBarriers,
+  }));
 }
 
 /// Convert QCO to QC and expand virtual resonator couplings.
@@ -346,7 +350,8 @@ static void populateExportPipeline(OpPassManager& pm, ProgramFormat output,
                               environment->dropsGlobalPhases();
   populateExportPreparationPipeline(pm, output, dropEntryPhase, context);
   if (lowersToQIR(output)) {
-    populateQCToQIRPipeline(pm, qirProfile(output));
+    populateQCToQIRPipeline(pm, qirProfile(output),
+                            output == ProgramFormat::IQMJSON);
   }
 }
 
@@ -393,7 +398,8 @@ FailureOr<CompilerProgram> finishQCExport(QCProgram qc, ProgramFormat output,
                                           const CompilationOptions& options,
                                           size_t* extraBits) {
   const auto lower = [&](OpPassManager& pm) {
-    populateQCToQIRPipeline(pm, qirProfile(output));
+    populateQCToQIRPipeline(pm, qirProfile(output),
+                            output == ProgramFormat::IQMJSON);
   };
   if (lowersToQIR(output) &&
       failed(runWithPassManager(qc.module(), lower,

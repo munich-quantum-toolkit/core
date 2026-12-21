@@ -51,6 +51,9 @@ struct LoweringState {
   /// Selected QIR profile.
   QIRProfile profile = QIRProfile::Base;
 
+  /// Preserve barrier calls for IQM JSON export.
+  bool preserveBarriers = false;
+
   /// The runtime cannot mix static and dynamic qubit management.
   bool dynamicQubits = false;
 

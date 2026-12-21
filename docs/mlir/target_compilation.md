@@ -1037,11 +1037,13 @@ to correct MOVE frames.
 
 Select `OutputFormat.IQM_JSON` for an inspectable circuit or
 `ProgramFormat.IQM_JSON` for a compiled submission. The target supplies physical
-site names. The exporter supports constant native PRX, CZ and MOVE calls and
-terminal measurement records; it discards global phase. MOVE operands preserve
-the advertised qubit/resonator order. Native serialization does not route or
-synthesize MOVE; the IQM server checks MOVE pairing rules. Unsupported reset,
-feedback or classical result computation fails before submission.
+site names. The exporter supports constant native PRX, CZ and MOVE calls,
+barriers on their physical loci, and terminal measurement records. It discards
+global phase and barrier labels. A barrier that requires an earlier measurement
+to retain its position fails export. MOVE operands preserve the advertised
+qubit/resonator order. Native serialization does not route or synthesize MOVE;
+the IQM server checks MOVE pairing rules. Unsupported reset, feedback or
+classical result computation fails before submission.
 
 Direct IQM JSON export requires one measurement per output position. Compiling
 through `CompiledProgram` also supports output positions that stay zero and

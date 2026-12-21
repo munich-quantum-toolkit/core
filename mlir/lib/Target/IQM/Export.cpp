@@ -20,6 +20,7 @@
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/SmallString.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/StringSet.h"
 #include "llvm/ADT/Twine.h"
@@ -245,6 +246,29 @@ private:
     }
     if (!measuredQubits_.empty()) {
       return fail("gates must precede all measurements");
+    }
+    if (name == QIR_BARRIER && arity != 0) {
+      DenseSet<uint64_t> seen;
+      SmallVector<StringRef> locus;
+      for (const auto& argument : call.args()) {
+        const auto site = staticIndex(argument.get());
+        if (!site || !siteNames_.contains(*site) ||
+            !seen.insert(*site).second) {
+          return fail("barriers require distinct target sites");
+        }
+        locus.push_back(siteNames_.at(*site));
+      }
+      stream.object([&] {
+        stream.attribute("name", "barrier");
+        stream.attributeArray("locus", [&] {
+          for (auto site : locus) {
+            stream.value(site);
+          }
+        });
+        stream.attributeObject("args", [] {});
+      });
+      hasInstructions_ = true;
+      return llvm::Error::success();
     }
     if (name == QIR_R && arity == 3) {
       const auto angle = parameter(call.getArgOperand(0));
