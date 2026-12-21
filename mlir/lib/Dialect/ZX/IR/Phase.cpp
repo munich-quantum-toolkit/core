@@ -78,10 +78,17 @@ LogicalResult AngleSum::add(Angle angle, int64_t factor) {
     const auto coefficient = cast<IntegerAttr>(term.getValue()).getInt();
     int64_t value = 0;
     const auto total = terms_.lookup(id);
-    // Subtraction can cancel INT64_MIN without negating it first.
-    if (factor == -1 ? llvm::SubOverflow(total, coefficient, value) != 0
-                     : llvm::MulOverflow(coefficient, factor, value) != 0 ||
-                           llvm::AddOverflow(total, value, value) != 0) {
+    if (llvm::MulOverflow(coefficient, factor, value) != 0) {
+      // Only the final coefficient has to fit, even for -INT64_MIN.
+      const auto wide = [](int64_t n) {
+        return llvm::APInt(128, static_cast<uint64_t>(n), /*isSigned=*/true);
+      };
+      const auto sum = wide(coefficient) * wide(factor) + wide(total);
+      if (!sum.isSignedIntN(64)) {
+        return failure();
+      }
+      value = sum.getSExtValue();
+    } else if (llvm::AddOverflow(total, value, value) != 0) {
       return failure();
     }
     updates.emplace_back(id, value);
