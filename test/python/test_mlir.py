@@ -597,6 +597,18 @@ def test_native_cz_order(garnet_target: CompilerTarget, cz: Gate) -> None:
 
 
 @requires_qiskit_translation
+def test_iqm_delay_units(garnet_target: CompilerTarget) -> None:
+    """A calibration time unit does not specify the duration of a device tick."""
+    assert garnet_target.duration_unit is not None
+    iqm = TargetEnvironment(garnet_target, PayloadSpecification.from_program_format(ProgramFormat.IQM_JSON))
+    circuit = QuantumCircuit(1, 1)
+    circuit.delay(40, 0, unit="dt")
+    circuit.measure(0, 0)
+    with pytest.raises(ValueError, match=r"sample period.*SI units"):
+        serialize_program(circuit, target=iqm)
+
+
+@requires_qiskit_translation
 def test_iqm_native_call_after_measurement(garnet_target: CompilerTarget) -> None:
     """An opaque PRX can use a measured qubit just like a native R gate."""
     circuit = QuantumCircuit(1, 2)

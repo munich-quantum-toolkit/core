@@ -1067,9 +1067,11 @@ IQM server checks MOVE pairing.
 
 For a circuit already placed on physical sites, `serialize_program` also accepts
 measurements before later operations, reset and delays in SI units. A delay of
-40 ns requests a minimum duration of 0.00000004 seconds. A delay in device ticks
-requires a sample period and fails export. If the target lists reset or delay,
-its placement restrictions apply even to preplaced circuits.
+40 ns requests a minimum duration of 0.00000004 seconds. Use `delay[40ns]` in
+OpenQASM or `circuit.delay(40, 0, unit="ns")` in Qiskit. IQM requires seconds,
+and the device does not report how long a hardware tick (`dt`) lasts. The unit
+used for calibration data cannot supply that information. If the target lists
+reset or delay, its placement restrictions apply even to preplaced circuits.
 
 For real-time feedback, use a single PRX conditioned on a preceding measurement
 being one. The exporter uses the measurement key and source qubit to identify
@@ -1078,12 +1080,14 @@ bits fails export. The IQM compiler checks feedback routes, timing and reset
 availability. Automatic placement requires target support for these operations.
 A CZ coupling does not establish a feedback route.
 
-Standalone IQM JSON requires one measurement per output position. Independent
-terminal measurements can follow output order. For other permutations, zero bits
-and overwritten measurement results, keep the `CompiledProgram` and its
-[result layout](#terminal-readout-and-results). QDMI-on-IQM returns raw bits in
-measurement order. MQT Core uses the layout to reconstruct the requested
-classical output.
+QDMI-on-IQM returns one bit per measurement in circuit order. For example, if a
+circuit measures twice into the same bit, only the second result belongs in the
+output. Use `serialize_program` to keep the
+[result layout](#terminal-readout-and-results) that tells MQT Core which
+measurements to return and where to insert zeros. The JSON circuit alone can
+represent the output only when there is one measurement per output bit in the
+requested order. MQT Core can reorder independent final measurements to achieve
+this.
 
 ## Command line from a source build
 

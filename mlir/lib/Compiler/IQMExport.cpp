@@ -262,7 +262,8 @@ static LogicalResult emitInstruction(Operation* op,
   } else if (auto delay = dyn_cast<qc::DelayOp>(op)) {
     auto value = dyn_cast<FloatAttr>(delay.getDuration());
     if (!value) {
-      return op->emitError("IQM delay in dt requires a sample period");
+      return op->emitError("IQM delay in dt requires a known sample period. "
+                           "Use SI units such as ns");
     }
     const auto unit =
         llvm::cantFail(CompilerTarget::DurationUnit::create(

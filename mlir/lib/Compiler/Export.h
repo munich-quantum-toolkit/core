@@ -56,7 +56,9 @@ void populateExportPreparationPipeline(OpPassManager& pm, ProgramFormat output,
                                        bool dropEntryPhase,
                                        MLIRContext& context);
 
-/// Emit placed QC in acquisition order. Standalone JSON has no layout sidecar.
+/// Emit IQM JSON from placed QC. With a layout, record how to reconstruct
+/// output bits from measurements. Otherwise the measurements themselves must
+/// produce the requested bits in order.
 [[nodiscard]] FailureOr<IQMJSONProgram>
 exportIQMJSON(ModuleOp moduleOp, const CompilerTarget& target,
               ResultLayout* layout = nullptr);
