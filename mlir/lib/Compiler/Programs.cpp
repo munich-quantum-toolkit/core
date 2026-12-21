@@ -616,7 +616,8 @@ parseCompilerInput(llvm::SourceMgr& sourceMgr,
 }
 
 Expected<CompilerInput> loadCompilerInput(const std::filesystem::path& path,
-                                          std::optional<InputFormat> format) {
+                                          std::optional<InputFormat> format,
+                                          QIRProfile* profile) {
   auto context = createCompilerContext();
   CompilerDiagnostics diagnostics(context.get());
   if (!format) {
@@ -639,7 +640,7 @@ Expected<CompilerInput> loadCompilerInput(const std::filesystem::path& path,
   llvm::SourceMgr sourceMgr;
   sourceMgr.AddNewSourceBuffer(std::move(file), SMLoc());
   // Keep the context alive until the diagnostic handler is removed.
-  auto input = parseCompilerInput(sourceMgr, context, *format);
+  auto input = parseCompilerInput(sourceMgr, context, *format, profile);
   if (failed(input)) {
     return diagnostics.takeError();
   }

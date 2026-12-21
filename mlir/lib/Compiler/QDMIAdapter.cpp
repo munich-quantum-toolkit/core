@@ -1199,8 +1199,7 @@ requireSubmission(Expected<std::optional<qdmi::Job>> submitted) {
   return std::move(**submitted);
 }
 
-Expected<std::optional<QDMI_Program_Format>>
-detectQIRFormat(const StringRef payload, const bool otherText) {
+Expected<QDMI_Program_Format> detectQIRFormat(const StringRef payload) {
   const bool binary =
       llvm::identify_magic(payload) == llvm::file_magic::bitcode;
   llvm::LLVMContext context;
@@ -1209,9 +1208,6 @@ detectQIRFormat(const StringRef payload, const bool otherText) {
       llvm::MemoryBuffer::getMemBuffer(payload, "<qir>", false), diagnostic,
       context);
   if (!module) {
-    if (otherText && !binary) {
-      return std::nullopt;
-    }
     std::string message;
     llvm::raw_string_ostream stream(message);
     diagnostic.print("qir", stream);
@@ -1246,7 +1242,7 @@ detectQIRFormat(const StringRef payload, const bool otherText) {
     return createStringError(std::make_error_code(std::errc::invalid_argument),
                              "QIR requires exactly one entry point");
   }
-  return format;
+  return *format;
 }
 
 Expected<qdmi::Job> submitProgram(const qdmi::Device& device,

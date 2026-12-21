@@ -79,7 +79,7 @@ run_compiler(0 "${register_input}" --emit=qco)
 file(APPEND "${register_input}"
      "\nfunc.func private @unused(%q: !qc.qubit) { qc.x %q : !qc.qubit return }")
 reject_compiler("QCO programs must not contain QC" "${register_input}" --emit=qc
-                --decompose-multi-controlled)
+                "--pass-pipeline=decompose-multi-controlled,mqt-qco-default")
 
 foreach(option IN ITEMS profile-actions-to log-actions-to)
   reject_compiler("Opening file for --${option} failed" "${QASM_INPUT}" "--${option}=${OUTPUT_DIR}")
@@ -115,13 +115,12 @@ if(output MATCHES "qco.h")
   message(FATAL_ERROR "pass-pipeline did not run the registered optimization passes: ${output}")
 endif()
 
-# Both pipeline routes require registered passes and a module anchor.
+# Both routes accept a module body or a full module pipeline.
 foreach(mode IN ITEMS --run-pipeline --emit=qco-optimized)
   reject_compiler("does not refer to a registered pass" "${reduced}" "${mode}"
                   "--pass-pipeline=builtin.module(not-a-pass)")
-  reject_compiler("must be anchored on builtin.module" "${reduced}" "${mode}"
-                  "--pass-pipeline=func.func(cse)")
-  reject_compiler("must be anchored on builtin.module" "${reduced}" "${mode}"
+  run_compiler(0 "${reduced}" "${mode}" "--pass-pipeline=func.func(cse)")
+  reject_compiler("unclosed builtin.module pass pipeline" "${reduced}" "${mode}"
                   "--pass-pipeline=builtin.module(cse")
   reject_compiler(
     "without disabling multi-threading" "${reduced}" "${mode}" "--pass-pipeline=builtin.module()"

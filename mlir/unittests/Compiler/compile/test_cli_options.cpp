@@ -143,11 +143,6 @@ TEST(CompilerCLI, ValidatesExplicitTarget) {
                .diagnostic = "cannot be combined with --pass-pipeline",
            },
            InvalidOptions{
-               .arguments = {target, payload, "--decompose-multi-controlled"},
-               .diagnostic =
-                   "cannot be combined with --decompose-multi-controlled",
-           },
-           InvalidOptions{
                .arguments = {target, payload, "--run-reproducer"},
                .diagnostic = "without --emit, target compilation",
            },

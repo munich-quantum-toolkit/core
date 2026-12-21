@@ -1536,9 +1536,8 @@ TEST_F(CompilerPipelineTest, TracingPreservesExistingHandler) {
   CompilationOptions options;
   options.traceFile = path.str().str();
 
-  auto rejected =
-      runDefaultPipeline(CompilerInput{std::move(*input)}, ProgramFormat::QC,
-                         "mqt-qco-default", options);
+  auto rejected = runDefaultPipeline(CompilerInput{std::move(*input)},
+                                     ProgramFormat::QC, std::nullopt, options);
   EXPECT_NE(
       llvm::toString(rejected.takeError()).find("existing action handler"),
       std::string::npos);
@@ -1558,9 +1557,9 @@ TEST_F(CompilerPipelineTest, TracingReportsWriteFailure) {
   auto context = input->context();
   CompilationOptions options;
   options.traceFile = "/dev/full";
-  auto result = runDefaultPipeline(CompilerInput{std::move(*input)},
-                                   ProgramFormat::QCOOptimized,
-                                   "mqt-qco-default", options);
+  auto result =
+      runDefaultPipeline(CompilerInput{std::move(*input)},
+                         ProgramFormat::QCOOptimized, std::nullopt, options);
   EXPECT_NE(
       llvm::toString(result.takeError()).find("failed to write trace file"),
       std::string::npos);

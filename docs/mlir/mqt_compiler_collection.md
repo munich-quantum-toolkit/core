@@ -299,7 +299,7 @@ example, a list of paths to a `.qasm` file and a QC `.mlir` file returns an
 | `QCProgram`, QC MLIR text, or QC `.mlir` file        | `QCProgram`            |
 | Quake `.qke` file                                    | `QCProgram`            |
 | `QIRProgram`, QIR text, bitcode, `.ll` or `.bc` file | `QIRProgram`           |
-| `QCOProgram` or QCO `.mlir` file                     | Optimized `QCOProgram` |
+| `QCOProgram`, QCO MLIR text, or QCO `.mlir` file     | Optimized `QCOProgram` |
 | `JeffProgram` or `.jeff` file                        | `JeffProgram`          |
 | `OpenQASMProgram`, OpenQASM text, or `.qasm` file    | `OpenQASMProgram`      |
 
@@ -515,9 +515,24 @@ assert not qco.is_valid
 print(final_qc.ir)
 ```
 
-Architecture-independent QCO transformations can also be composed with MLIR's
-textual pass-pipeline syntax. The same pass names and options are accepted by
-{code}`mqt-core compile`:
+Use the same pass names and options in C++ (`runPassPipeline`), Python
+(`run_pass_pipeline`) and the compiler driver (`--pass-pipeline`). For example,
+to decompose gates on four or more qubits before the default optimizations, run
+the following command.
+
+```console
+mqt-core compile input.qasm \
+  --pass-pipeline='decompose-multi-controlled{min-qubits=4},mqt-qco-default'
+```
+
+The in-place `decompose_multi_controlled()` method includes preparation that
+keeps unused qubits available as ancillas. A decomposition that borrows clean
+ancillas can differ on inputs where those qubits start in state $|1\rangle$. If
+you know which inputs start in zero, specify them with `zero_inputs` in the
+[standalone verifier](../dd_package.md#verify-a-compiled-program). The
+compiler's `--verify` checks all inputs.
+
+You can also pass a pipeline to `compile_program`.
 
 ```{code-cell} ipython3
 custom = compile_program(
@@ -633,9 +648,12 @@ Dynamic indices and registers carried through control flow prevent register
 reuse. Apply reuse before placement so the compiler can assign a site to each
 remaining qubit.
 
-The {code}`qco_pipeline` argument replaces the default QCO optimization
-pipeline. It is applied when compilation proceeds beyond the raw
-{code}`OutputFormat.QCO` checkpoint.
+Omit {code}`qco_pipeline` or pass {code}`None` to use the compiler default with
+layout tracking. Every string, including {code}`"mqt-qco-default"`, selects a
+custom pipeline. Custom pipelines require an output beyond raw
+{code}`OutputFormat.QCO` and cannot be combined with a target. Both
+{code}`qco_pipeline` and {code}`--pass-pipeline` accept a comma-separated list
+of passes with or without the enclosing {code}`builtin.module(...)`.
 
 To optimize a QCO program while retaining helper calls, use
 `qco_program.run_pass_pipeline("quantum-ipo")` or run the registered pipeline on

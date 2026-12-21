@@ -164,11 +164,9 @@ private:
 
 /// Detect the QDMI format of a QIR payload from its single entry point.
 ///
-/// Reads only the module header and function attributes. Text that is not
-/// LLVM IR yields `std::nullopt` if `otherText` is set, and an error with the
-/// parser diagnostic otherwise.
-[[nodiscard]] llvm::Expected<std::optional<QDMI_Program_Format>>
-detectQIRFormat(llvm::StringRef payload, bool otherText = false);
+/// Reads the module header and function attributes to select the profile.
+[[nodiscard]] llvm::Expected<QDMI_Program_Format>
+detectQIRFormat(llvm::StringRef payload);
 
 /// Compile for a QDMI device.
 [[nodiscard]] llvm::Expected<CompiledProgram>

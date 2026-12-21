@@ -195,7 +195,8 @@ LogicalResult QCOProgram::decomposeMultiControlled(uint64_t minQubits) {
       [minQubits](OpPassManager& pm) {
         // Keep unused qubits available as ancillas.
         populateQCOCleanupPipeline(pm, /*shrinkQubitTensors=*/false);
-        populateDecomposeMultiControlledPipeline(pm, minQubits);
+        pm.addPass(
+            qco::createDecomposeMultiControlled({.minQubits = minQubits}));
       },
       "failed to decompose multi-controlled gates");
 }
@@ -718,12 +719,9 @@ runNativePipeline(CompilerInput program, ProgramFormat output,
 
 Expected<CompilerProgram>
 runDefaultPipeline(CompilerInput program, ProgramFormat output,
-                   std::string_view qcoPipeline,
+                   std::optional<std::string_view> qcoPipeline,
                    const CompilationOptions& options) {
-  return runNativePipeline(std::move(program), output, nullptr,
-                           qcoPipeline == "mqt-qco-default"
-                               ? std::nullopt
-                               : std::optional{qcoPipeline},
+  return runNativePipeline(std::move(program), output, nullptr, qcoPipeline,
                            options);
 }
 

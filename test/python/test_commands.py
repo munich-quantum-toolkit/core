@@ -100,8 +100,8 @@ def test_decomposition_threshold(tmp_path: Path) -> None:
     """Keep multi-controlled gates below the requested decomposition width."""
     source = tmp_path / "input.qasm"
     source.write_text("OPENQASM 3; qubit[3] q; x q[0]; x q[1]; ctrl(2) @ x q[0],q[1],q[2];")
-    arguments = ["--decompose-multi-controlled", "--decompose-multi-controlled-min-qubits=4"]
-    result = run_command(["compile", *arguments, str(source), "--emit=qc"])
+    pipeline = "decompose-multi-controlled{min-qubits=4},mqt-qco-default"
+    result = run_command(["compile", f"--pass-pipeline={pipeline}", str(source), "--emit=qc", "--verify"])
     assert result.returncode == 0
     assert QCProgram.from_mlir_str(result.stdout.decode()).inspect().gate_counts == {"ccx": 1, "x": 2}
 
