@@ -2828,8 +2828,7 @@ validateQPYGatePowers(llvm::ArrayRef<ExportedGateDefinition> definitions,
   check(check, circuit, nullptr);
 }
 
-static void emitCircuit(ExportedCircuit& circuit, CircuitWriter& writer,
-                        TargetUse use) {
+static void emitCircuit(ExportedCircuit& circuit, CircuitWriter& writer) {
   writer.setGlobalPhase(circuit.globalPhase);
   for (const auto& variable : circuit.variables) {
     writer.declareVariable(variable);
@@ -2842,8 +2841,7 @@ static void emitCircuit(ExportedCircuit& circuit, CircuitWriter& writer,
       break;
     case ExportedInstruction::Kind::CustomGate:
       writer.addCustomGate(instruction.customGate, instruction.qubits,
-                           instruction.parameters, instruction.modifiers,
-                           use == TargetUse::QPY);
+                           instruction.parameters, instruction.modifiers);
       break;
     case ExportedInstruction::Kind::Measure:
       writer.addMeasure(instruction.qubits.front(), instruction.clbit);
@@ -2871,7 +2869,7 @@ static void emitCircuit(ExportedCircuit& circuit, CircuitWriter& writer,
       blocks.reserve(control.blocks.size());
       for (auto& block : control.blocks) {
         auto blockWriter = writer.createBlock();
-        emitCircuit(block, *blockWriter, use);
+        emitCircuit(block, *blockWriter);
         blocks.push_back(std::move(blockWriter));
       }
       writer.addControlFlow(control.kind, std::move(control.target),
@@ -3074,7 +3072,7 @@ exportCircuitImpl(mlir::QCProgram program, const mlir::CompilerTarget* target,
   indexWrites(function.getBody().front(), state);
   auto circuit = collectBlock(function.getBody().front(), state, 0U);
   validateExportParameters(circuit);
-  if (use == TargetUse::QPY) {
+  if (use == TargetUse::QPY && !gateDefinitions.empty()) {
     validateQPYGatePowers(gateDefinitions, circuit);
   }
   auto translation = selectTranslation();
@@ -3116,10 +3114,10 @@ exportCircuitImpl(mlir::QCProgram program, const mlir::CompilerTarget* target,
   }
   for (auto& definition : gateDefinitions) {
     auto definitionWriter = translation->createCircuit(definition.numQubits);
-    emitCircuit(definition.circuit, *definitionWriter, use);
-    translation->registerCustomGate(definition.symbol, definition.name,
-                                    definition.formalParameters,
-                                    std::move(definitionWriter));
+    emitCircuit(definition.circuit, *definitionWriter);
+    translation->registerCustomGate(
+        definition.symbol, definition.name, definition.formalParameters,
+        std::move(definitionWriter), use == TargetUse::QPY);
   }
   auto writer =
       translation->createCircuit(state.looseQubits, state.looseClbits, target);
@@ -3129,7 +3127,7 @@ exportCircuitImpl(mlir::QCProgram program, const mlir::CompilerTarget* target,
                           list == &state.classical);
     }
   }
-  emitCircuit(circuit, *writer, use);
+  emitCircuit(circuit, *writer);
   if (layout && layout->sites && target != nullptr &&
       llvm::all_of(*layout->sites, [&](auto site) {
         return target->vertexForSite(site).has_value();

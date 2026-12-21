@@ -473,8 +473,7 @@ public:
   virtual void addCustomGate(std::string_view name,
                              llvm::ArrayRef<uint32_t> qubits,
                              const std::vector<Parameter>& parameters,
-                             const std::vector<GateModifier>& modifiers,
-                             bool forQPY) = 0;
+                             const std::vector<GateModifier>& modifiers) = 0;
   virtual void addMeasure(uint32_t qubit, uint32_t clbit) = 0;
   virtual void addReset(uint32_t qubit) = 0;
   virtual void addDelay(uint32_t qubit, const DelayDuration& duration) = 0;
@@ -523,7 +522,8 @@ public:
   virtual void
   registerCustomGate(std::string_view symbol, std::string_view name,
                      const std::vector<std::string>& formalParameters,
-                     std::unique_ptr<CircuitWriter> definition) = 0;
+                     std::unique_ptr<CircuitWriter> definition,
+                     bool forQPY) = 0;
 };
 
 #define MQT_QISKIT_VERSION(minor, minimumPatch, minimum, range)                \

@@ -2168,6 +2168,7 @@ using PythonSymbols = llvm::StringMap<nb::object>;
 struct OutputGate {
   nb::object operation;
   std::string nativeName;
+  bool materializeModifiers = false;
 };
 using NativeGateRegistry = llvm::StringMap<OutputGate>;
 
@@ -2453,8 +2454,7 @@ public:
 
   void addCustomGate(std::string_view name, llvm::ArrayRef<uint32_t> qubits,
                      const std::vector<Parameter>& parameters,
-                     const std::vector<GateModifier>& gateModifiers,
-                     bool forQPY) override {
+                     const std::vector<GateModifier>& gateModifiers) override {
     const auto gate = gates_->find(name);
     if (gate == gates_->end()) {
       throw std::runtime_error("Qiskit custom Gate '" + std::string(name) +
@@ -2521,23 +2521,11 @@ public:
                         parameterMap.attr("values")());
       operation.attr("definition") = std::move(bound);
     }
-    // Qiskit dispatches controls by name, also inside inverted definitions.
-    // Each inversion can strip a trailing "_dg" from a custom gate name.
-    if (forQPY) {
-      const auto originalName = nb::cast<std::string>(operation.attr("name"));
-      llvm::StringRef base = originalName;
-      while (base.ends_with("_dg")) {
-        base = base.drop_back(3);
-      }
-      if (versionGate(base) != nullptr) {
-        operation = operation.attr("copy")(nb::arg("name") = "_mqt_custom_" +
-                                                             std::string(name));
-      }
-    }
     // QPY 17 loses the parameter table of annotated operations. Materialize
     // symbolic controls and inverses until Qiskit restores their parameters.
     // Powers stay deferred until the enclosing definition is bound.
-    if (forQPY && !gateModifiers.empty() && !hasPowerModifier(gateModifiers) &&
+    if (gate->second.materializeModifiers && !gateModifiers.empty() &&
+        !hasPowerModifier(gateModifiers) &&
         nb::cast<bool>(operation.attr("is_parameterized")())) {
       for (const auto& modifier : gateModifiers) {
         if (modifier.kind == GateModifierKind::Inverse) {
@@ -3116,10 +3104,24 @@ public:
 
   void registerCustomGate(std::string_view symbol, std::string_view name,
                           const std::vector<std::string>& formalParameters,
-                          std::unique_ptr<CircuitWriter> definition) override {
+                          std::unique_ptr<CircuitWriter> definition,
+                          bool forQPY) override {
     if (gates_->contains(symbol)) {
       throw std::runtime_error("Qiskit custom Gate '" + std::string(symbol) +
                                "' is already registered");
+    }
+    // Qiskit dispatches controls by name, also inside inverted definitions.
+    // Each inversion can strip a trailing "_dg" from a custom gate name.
+    std::string distinctName;
+    if (forQPY) {
+      auto base = name;
+      while (base.ends_with("_dg")) {
+        base.remove_suffix(3);
+      }
+      if (versionGate(base) != nullptr) {
+        distinctName = "_mqt_custom_" + std::string(symbol);
+        name = distinctName;
+      }
     }
     auto circuit = definition->finish();
     circuit.attr("name") = nb::str(name.data(), name.size());
@@ -3137,8 +3139,9 @@ public:
     auto gate = python_->gate(nb::str(name.data(), name.size()),
                               circuit.attr("num_qubits"), parameters);
     gate.attr("definition") = circuit;
-    gates_->try_emplace(
-        symbol, OutputGate{.operation = std::move(gate), .nativeName = {}});
+    gates_->try_emplace(symbol, OutputGate{.operation = std::move(gate),
+                                           .nativeName = {},
+                                           .materializeModifiers = forQPY});
   }
 
   [[nodiscard]] bool matchesDefinition(nb::handle operation,
