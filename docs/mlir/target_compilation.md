@@ -1258,3 +1258,7 @@ For example, a device supporting only unnested register comparisons can report:
 they require comparisons of a classical register or bit with a constant and
 exclude measurements, resets, and classical writes inside branches. These
 constraints apply to compilation and native serialization, including QPY.
+
+For targets requiring register equality, the compiler simplifies a comparison of
+one bit with a constant to a direct test of the bit, swapping the two branches
+when needed.
