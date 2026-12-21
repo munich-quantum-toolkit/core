@@ -40,10 +40,13 @@ using namespace mlir;
 static TargetEnvironment makeIQMEnvironment() {
   using Capability = CompilerTarget::OperationCapability;
   using Site = CompilerTarget::Site;
+  const auto site = llvm::cantFail(CompilerTarget::SiteTuple::create({5}));
   const SmallVector capabilities{
       llvm::cantFail(Capability::create("r", 1, 2)),
       llvm::cantFail(Capability::create("cz", 2, 0)),
       llvm::cantFail(Capability::create("measure", 1, 0)),
+      llvm::cantFail(Capability::create("reset", 1, 0, {site})),
+      llvm::cantFail(Capability::create("delay", 1, 1, {site})),
   };
   auto target = llvm::cantFail(CompilerTarget::create(
       {
@@ -455,9 +458,11 @@ TEST(IQMJSONPipelineTest, PreservesFeedbackWhenTheOutputIsOverwritten) {
   EXPECT_EQ(llvm::cantFail(program->resultLayout()->decodeBits("01")), "0");
 }
 
-TEST(IQMJSONPipelineTest, RejectsUnknownTimingAndUnsupportedPredicates) {
+TEST(IQMJSONPipelineTest, RejectsUnsupportedTimingSitesAndPredicates) {
   for (const auto* operation : {
-           "delay[42dt] $17;",
+           "delay[42dt] $5;",
+           "delay[40ns] $17;",
+           "reset $17;",
            "if (b) { r(1,0) $17; r(2,0) $42; }",
            "if (!b) { r(1,0) $17; }",
            "if (b) { r(1,0) $17; } else { r(2,0) $17; }",

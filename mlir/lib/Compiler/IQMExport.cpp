@@ -302,11 +302,24 @@ static LogicalResult emitInstruction(Operation* op,
       (!angle || !phase || !std::isfinite(*angle) || !std::isfinite(*phase))) {
     return op->emitError("IQM PRX requires finite constant angles");
   }
-  // The station checks delay granularity, reset and feedback routes.
-  if ((rotation &&
-       !target.supportsOperation("r", 1, 2, sites, {angle, phase})) ||
-      ((name == "cz" || name == "move" || name == "measure") &&
-       !target.supportsOperation(name, sites.size(), 0, sites))) {
+  const auto supported = [&] {
+    if (rotation) {
+      return target.supportsOperation("r", 1, 2, sites, {angle, phase});
+    }
+    // Older IQM devices leave delay and reset availability to the station.
+    if ((name == "delay" || name == "reset") &&
+        llvm::none_of(target.operations(), [&](const auto& gate) {
+          return gate.canonicalName() == name;
+        })) {
+      return true;
+    }
+    if (duration) {
+      return target.supportsOperation("delay", 1, 1, sites, {duration});
+    }
+    return name == "barrier" ||
+           target.supportsOperation(name, sites.size(), 0, sites);
+  };
+  if (!supported()) {
     return op->emitError(isa<func::CallOp>(op)
                              ? "external gate is not native for the target: "
                              : "target does not support ")

@@ -32,12 +32,10 @@ void scheduleTerminalReadout(ModuleOp moduleOp);
 /// Replace terminal measurements and classical stores with dense raw readout.
 ///
 /// Requires static qubits and straight-line terminal CBit register outputs. Raw
-/// slots follow ascending site IDs. Unmeasured output bits must initialize to
-/// zero. Independent native calls precede readout after normalization. Native
-/// calls reusing measured qubits or lacking a terminal-readout schedule return
-/// an error. Other unsupported programs return no layout without diagnostics
-/// or mutation.
+/// slots follow ascending site IDs. When no such schedule exists, leave the
+/// program unchanged. Report an error for native calls after measurements
+/// only if the exporter requires terminal readout for those calls.
 [[nodiscard]] llvm::Expected<std::optional<ResultLayout>>
-normalizeTerminalReadout(func::FuncOp entry);
+normalizeTerminalReadout(func::FuncOp entry, bool requireTerminalNativeCalls);
 
 } // namespace mlir

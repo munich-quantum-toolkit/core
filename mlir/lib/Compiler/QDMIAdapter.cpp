@@ -1118,24 +1118,19 @@ CompiledProgram::serializeAttached(QCProgram program,
       break;
     }
   }
-  std::optional<ResultLayout> layout;
-  auto normalized = normalizeTerminalReadout(entry);
+  auto normalized = normalizeTerminalReadout(
+      entry, /*requireTerminalNativeCalls=*/output != ProgramFormat::IQMJSON);
   if (!normalized) {
     return normalized.takeError();
   }
-  if (*normalized && !(*normalized)->isIdentity()) {
-    layout = std::move(**normalized);
-  }
+  auto layout = std::move(*normalized);
   Expected<std::string> payload = [&]() -> Expected<std::string> {
     if (output == ProgramFormat::IQMJSON) {
       auto json = exportIQMJSON(program.module(), environment.target(),
-                                *normalized ? nullptr : &layout.emplace());
+                                layout ? nullptr : &layout.emplace());
       if (failed(json)) {
         return diagnostics.takeError(
             std::make_error_code(std::errc::invalid_argument));
-      }
-      if (layout && layout->isIdentity()) {
-        layout.reset();
       }
       return std::move(json->source);
     }
@@ -1152,7 +1147,7 @@ CompiledProgram::serializeAttached(QCProgram program,
     size_t extraBits = 0;
     auto exported =
         finishQCExport(std::move(program), *output, environment, options,
-                       resultWidth && !*normalized ? &extraBits : nullptr);
+                       resultWidth && !layout ? &extraBits : nullptr);
     if (failed(exported)) {
       return diagnostics.takeError(
           std::make_error_code(std::errc::invalid_argument));
@@ -1171,6 +1166,9 @@ CompiledProgram::serializeAttached(QCProgram program,
   }();
   if (!payload) {
     return payload.takeError();
+  }
+  if (layout && layout->isIdentity()) {
+    layout.reset();
   }
   return CompiledProgram(environment, std::move(*payload), *format,
                          std::move(layout), resultWidth);

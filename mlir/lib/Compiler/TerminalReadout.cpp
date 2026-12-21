@@ -23,7 +23,6 @@
 #include "mlir/IR/SymbolTable.h"
 
 #include "llvm/ADT/DenseMap.h"
-#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/Error.h"
@@ -165,43 +164,32 @@ void scheduleTerminalReadout(ModuleOp moduleOp) {
   }
 }
 
-llvm::Expected<std::optional<ResultLayout>>
-normalizeTerminalReadout(func::FuncOp entry) {
-  llvm::DenseSet<Value> measuredQubits;
-  llvm::DenseSet<uint64_t> measuredIndices;
-  bool nativeAfterMeasurement = false;
+static bool hasNativeCallAfterMeasurement(func::FuncOp entry) {
+  bool measured = false;
   SymbolTableCollection symbols;
-  const auto nativeReuse = entry.walk([&](Operation* operation) {
-    if (auto measurement = dyn_cast<qc::MeasureOp>(operation)) {
-      measuredQubits.insert(measurement.getQubit());
-      if (auto site = measurement.getQubit().getDefiningOp<qc::StaticOp>()) {
-        measuredIndices.insert(site.getIndex());
-      }
-    } else if (auto call = dyn_cast<func::CallOp>(operation)) {
+  const auto result = entry.walk([&](Operation* op) {
+    if (isa<qc::MeasureOp>(op)) {
+      measured = true;
+    } else if (auto call = dyn_cast<func::CallOp>(op); measured && call) {
       auto callee = symbols.lookupNearestSymbolFrom<func::FuncOp>(
           call, call.getCalleeAttr());
       if (callee && callee.isExternal()) {
-        nativeAfterMeasurement |= !measuredQubits.empty();
-        for (auto operand : call.getOperands()) {
-          auto site = operand.getDefiningOp<qc::StaticOp>();
-          if (measuredQubits.contains(operand) ||
-              (site && measuredIndices.contains(site.getIndex()))) {
-            return WalkResult::interrupt();
-          }
-        }
+        return WalkResult::interrupt();
       }
     }
     return WalkResult::advance();
   });
-  if (nativeReuse.wasInterrupted()) {
-    return llvm::createStringError(
-        "native calls cannot reuse a measured qubit");
-  }
+  return result.wasInterrupted();
+}
+
+llvm::Expected<std::optional<ResultLayout>>
+normalizeTerminalReadout(func::FuncOp entry, bool requireTerminalNativeCalls) {
   auto plan = analyzeTerminalReadout(entry);
   if (failed(plan)) {
-    if (nativeAfterMeasurement) {
+    if (requireTerminalNativeCalls && hasNativeCallAfterMeasurement(entry)) {
       return llvm::createStringError(
-          "native calls after measurements require static terminal readout");
+          "native calls after measurements require static terminal readout "
+          "and cannot reuse a measured qubit");
     }
     return std::nullopt;
   }

@@ -597,6 +597,21 @@ def test_native_cz_order(garnet_target: CompilerTarget, cz: Gate) -> None:
 
 
 @requires_qiskit_translation
+def test_iqm_native_call_after_measurement(garnet_target: CompilerTarget) -> None:
+    """An opaque PRX can use a measured qubit just like a native R gate."""
+    circuit = QuantumCircuit(1, 2)
+    circuit.measure(0, 0)
+    circuit.append(Gate("prx", 1, [0.5, 0.0]), [0])
+    circuit.measure(0, 1)
+    iqm = TargetEnvironment(garnet_target, PayloadSpecification.from_program_format(ProgramFormat.IQM_JSON))
+    program = serialize_program(circuit, target=iqm)
+    instructions = json.loads(program.payload)["instructions"]
+    assert [op["name"] for op in instructions] == ["measure", "prx", "measure"]
+    assert instructions[0]["args"]["key"] != instructions[2]["args"]["key"]
+    assert program.result_layout is None
+
+
+@requires_qiskit_translation
 def test_iqm_feedback(garnet_target: CompilerTarget) -> None:
     """Each Qiskit condition reads the latest measurement of the reused bit."""
     circuit = QuantumCircuit(3, 1)

@@ -144,13 +144,14 @@ repeat a measurement, or leave output positions at zero. MQT Core records how to
 reconstruct those requested outputs from the device's measurement order.
 
 Operations on unmeasured qubits can move before the final measurements. A
-barrier on a measured qubit preserves the order of its measurement. A native
-gate call cannot use a qubit after it has been measured. Calls to functions with
-defined bodies are rejected by this readout conversion because they may access
-physical sites that are not visible in the call's arguments. Programs with
-dynamically allocated qubits retain their classical outputs, subject to the
-selected exporter's restrictions. Provider libraries handle service requirements
-such as simulator qubit declarations and measurement of every qubit.
+barrier on a measured qubit preserves the order of its measurement. IQM JSON can
+reuse a measured qubit in a native gate call. Other formats require native calls
+to precede terminal readout. Calls to functions with defined bodies are rejected
+by this readout conversion because they may access physical sites that are not
+visible in the call's arguments. Programs with dynamically allocated qubits
+retain their classical outputs, subject to the selected exporter's restrictions.
+Provider libraries handle service requirements such as simulator qubit
+declarations and measurement of every qubit.
 
 OpenQASM 3 uses plain classical declarations as implicit outputs unless a
 non-output classical variable is emitted at global scope. In that case, output
@@ -1067,7 +1068,8 @@ IQM server checks MOVE pairing.
 For a circuit already placed on physical sites, `serialize_program` also accepts
 measurements before later operations, reset and delays in SI units. A delay of
 40 ns requests a minimum duration of 0.00000004 seconds. A delay in device ticks
-requires a sample period and fails export.
+requires a sample period and fails export. If the target lists reset or delay,
+its placement restrictions apply even to preplaced circuits.
 
 For real-time feedback, use a single PRX conditioned on a preceding measurement
 being one. The exporter uses the measurement key and source qubit to identify
