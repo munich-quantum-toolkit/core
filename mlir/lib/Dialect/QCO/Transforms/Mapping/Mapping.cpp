@@ -1127,6 +1127,7 @@ private:
       constexpr auto stride = Direction == WireDirection::Forward ? 1 : -1;
       const auto& layout = state.layout;
 
+      size_t count = 0;
       const auto release = [&](QubitIndex q) {
         if constexpr (Mode == RoutingMode::Hot) {
           // A replay can target a clone. Follow the live value in that copy.
@@ -1136,10 +1137,16 @@ private:
         }
         positions[q] += stride;
         if (positions[q]->op) {
-          next.push_back(q);
+          if constexpr (Mode == RoutingMode::Lookahead) {
+            assert(count < active.size());
+            active[count++] = q;
+          } else {
+            next.push_back(q);
+          }
         }
       };
       while (!active.empty()) {
+        count = 0;
         next.clear();
         for (const auto q : active) {
           const auto& [op, other, operand, terminal, single] = *positions[q];
@@ -1216,15 +1223,43 @@ private:
           }
         }
         if constexpr (Mode == RoutingMode::Lookahead) {
-          // Release a layer only after draining all single-qubit gates.
-          if (next.empty()) {
-            for (const auto q : deferred) {
-              release(q);
-            }
+          // A single can only advance its own wire. Release all deferred
+          // wires in arrival order once the single-qubit runs drain.
+          if (count == 0) {
+            active.swap(deferred);
             deferred.clear();
+            if (active.size() == 2) {
+              // Round-robin traversal visits the shorter run first. Ties
+              // keep the incoming order, including after a barrier.
+              const auto drain = [&](QubitIndex q) {
+                auto& position = positions[q];
+                const auto* start = position;
+                do {
+                  position += stride;
+                } while (position->other == q);
+                return (position - start) * stride;
+              };
+              auto a = active[0];
+              auto b = active[1];
+              const auto first = drain(a);
+              if (first > drain(b)) {
+                std::swap(a, b);
+              }
+              for (const auto q : {a, b}) {
+                if (positions[q]->op) {
+                  active[count++] = q;
+                }
+              }
+            } else {
+              for (const auto q : active) {
+                release(q);
+              }
+            }
           }
+          active.resize(count);
+        } else {
+          active.swap(next);
         }
-        active.swap(next);
       }
     }
   };
