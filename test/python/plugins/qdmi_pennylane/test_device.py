@@ -62,6 +62,14 @@ def test_rejects_incompatible_catalyst_abi(monkeypatch: pytest.MonkeyPatch, inst
         QDMIDevice.get_c_interface()
 
 
+def test_plugin_device_id() -> None:
+    """Open a registered device by the same keyword as a live session."""
+    from .sdk import qp
+
+    device = qp.device("mqt.qdmi", device="mqt.ddsim.default", wires=2)
+    assert device.device_id == "mqt.ddsim.default"
+
+
 def test_validates_configuration_and_width() -> None:
     """Reject invalid configuration before executing a circuit."""
     from mqt.core.plugins.pennylane import PennyLaneConfigurationError, QDMIDevice
@@ -74,10 +82,8 @@ def test_validates_configuration_and_width() -> None:
         )
     with pytest.raises(PennyLaneConfigurationError, match="wires were requested"):
         QDMIDevice(device=provider, wires=provider.qubits_num() + 1)
-    with pytest.raises(PennyLaneConfigurationError, match="exactly one"):
-        QDMIDevice()
-    with pytest.raises(PennyLaneConfigurationError, match="exactly one"):
-        QDMIDevice("mqt.ddsim.default", device=provider)
+    with pytest.raises(PennyLaneConfigurationError, match="registered device ID"):
+        QDMIDevice(None)  # ty: ignore[invalid-argument-type] Invalid device supplied at runtime.
     with pytest.raises(PennyLaneConfigurationError, match="session_parameters"):
         QDMIDevice(device=provider, session_parameters={"token": "unused"})
     with pytest.raises(PennyLaneConfigurationError, match="incompatible"):

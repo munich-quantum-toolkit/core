@@ -126,7 +126,7 @@ ID. In the Bell example, replace the DDSIM device before defining the QNode. The
 decorator binds the QNode to the device when you define it.
 
 ```python
-device = qp.device("mqt.qdmi", device_id=device_id, wires=2)
+device = qp.device("mqt.qdmi", device=device_id, wires=2)
 ```
 
 The `mqt.qdmi` plugin creates a
@@ -144,7 +144,7 @@ device. For example, allow up to 30 seconds for each request to the provider.
 
 ```python
 settings = {"request_timeout_ms": 30_000}
-device = qp.device("mqt.qdmi", device_id=device_id, wires=2, session_parameters=settings)
+device = qp.device("mqt.qdmi", device=device_id, wires=2, session_parameters=settings)
 ```
 
 Use `job_parameters` for

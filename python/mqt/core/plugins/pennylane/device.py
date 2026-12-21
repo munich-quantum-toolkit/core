@@ -16,8 +16,8 @@ __lazy_modules__ = {
     "mqt.core.mlir._pennylane",
     "mqt.core.plugins.pennylane.exceptions",
     "mqt.core.plugins.pennylane.job",
+    "mqt.core.qdmi",
     "mqt.core.qdmi.builtin_driver",
-    "mqt.core.typing",
     "numbers",
     "operator",
     "packaging.specifiers",
@@ -50,8 +50,8 @@ from mqt.core.plugins.pennylane.exceptions import PennyLaneConfigurationError as
 from mqt.core.plugins.pennylane.exceptions import PennyLaneTranslationError as TranslationError
 from mqt.core.plugins.pennylane.exceptions import PennyLaneValidationError as ValidationError
 from mqt.core.plugins.pennylane.job import PennyLaneJob
+from mqt.core.qdmi import Device as QDMIDeviceHandle
 from mqt.core.qdmi.builtin_driver import open_device
-from mqt.core.typing import QDMISessionParameters
 
 if TYPE_CHECKING or _USE_PENNYLANE2:
     import pennylane2 as qp
@@ -76,9 +76,8 @@ if TYPE_CHECKING:
     from pennylane2.typing import PostprocessingFn, Result, ResultBatch
 
     from mqt.core.mlir import CompilationOptions, CompiledProgram
-    from mqt.core.qdmi import Device as QDMIDeviceHandle
     from mqt.core.qdmi import ProgramFormat
-    from mqt.core.typing import QDMIJobParameters
+    from mqt.core.typing import QDMIJobParameters, QDMISessionParameters
 
 __all__ = ["DDSIMDevice", "QDMIDevice"]
 
@@ -127,11 +126,9 @@ class QDMIDevice(Device):
     """Execute PennyLane programs on a gate-based QDMI device.
 
     Args:
-        device_id: Stable ID reported by the QDMI driver. Use either this
-            argument or ``device``.
+        device: Stable ID reported by the QDMI driver or an open QDMI device.
         wires: PennyLane wire labels or number of wires. By default all QDMI
             qubits are exposed as consecutive integer wires.
-        device: An already-open QDMI device.
         session_parameters: Device-session parameters for the MQT Core QDMI driver.
         job_parameters: Provider-specific QDMI job parameter values.
         reservation_id: Existing provider reservation for all jobs on this device.
@@ -170,10 +167,9 @@ class QDMIDevice(Device):
 
     def __init__(
         self,
-        device_id: str | None = None,
+        device: str | QDMIDeviceHandle,
         wires: int | Sequence[Hashable] | None = None,
         *,
-        device: QDMIDeviceHandle | None = None,
         session_parameters: QDMISessionParameters | None = None,
         job_parameters: QDMIJobParameters | None = None,
         reservation_id: str | None = None,
@@ -192,27 +188,20 @@ class QDMIDevice(Device):
             raise ConfigurationError(msg)
         self._max_retries = int(max_retries)
         self.last_job: PennyLaneJob | None = None
-        session_parameters = session_parameters or {}
-        if unknown := session_parameters.keys() - QDMISessionParameters.__optional_keys__:
-            msg = f"Unknown QDMI session parameter(s): {', '.join(sorted(unknown))}."
-            raise ConfigurationError(msg)
-
-        if (device_id is None) == (device is None):
-            msg = "Specify exactly one of device_id and device."
-            raise ConfigurationError(msg)
-        if device is not None:
-            if session_parameters:
+        if isinstance(device, str):
+            try:
+                self._qdmi_device = open_device(device, **(session_parameters or {}))
+            except (IndexError, RuntimeError, TypeError, ValueError) as exc:
+                msg = f"Failed to open QDMI device '{device}': {exc}"
+                raise ConfigurationError(msg) from exc
+        elif isinstance(device, QDMIDeviceHandle):
+            if bool(session_parameters):
                 msg = "session_parameters cannot be used with an already-open QDMI device."
                 raise ConfigurationError(msg)
             self._qdmi_device = device
         else:
-            assert device_id is not None
-            try:
-                self._qdmi_device = open_device(device_id, **session_parameters)
-            except (IndexError, RuntimeError, ValueError) as exc:
-                msg = f"Failed to open QDMI device '{device_id}': {exc}"
-                raise ConfigurationError(msg) from exc
-        device_name = device_id or self._qdmi_device.name()
+            msg = "Expected a QDMI device or registered device ID."
+            raise ConfigurationError(msg)
 
         num_qubits = self._qdmi_device.qubits_num()
         resolved_wires: int | Sequence[Hashable] = num_qubits if wires is None else wires
@@ -222,7 +211,8 @@ class QDMIDevice(Device):
             raise ConfigurationError(msg)
         if requested_wires > num_qubits:
             msg = (
-                f"QDMI device '{device_name}' exposes {num_qubits} qubits, but {requested_wires} wires were requested."
+                f"QDMI device '{self.device_id}' exposes {num_qubits} qubits, "
+                f"but {requested_wires} wires were requested."
             )
             raise ConfigurationError(msg)
 
