@@ -197,6 +197,26 @@ def test_standard_gates_round_trip(gate: Gate) -> None:
     assert np.allclose(Operator(restored).data, Operator(circuit).data)
 
 
+@pytest.mark.parametrize(
+    ("operation", "name"),
+    [
+        pytest.param(AnnotatedOperation(library.RXGate(0.3), PowerModifier(2)), "rx", id="pow_rx"),
+        pytest.param(
+            AnnotatedOperation(library.XXPlusYYGate(0.4, 0.2), InverseModifier()), "xx_plus_yy", id="inv_xx_plus_yy"
+        ),
+    ],
+)
+def test_modifiers_fold_into_named_gates_on_export(operation: AnnotatedOperation, name: str) -> None:
+    """Fold powers and inverses of standard gates instead of exporting dense unitaries."""
+    circuit = QuantumCircuit(operation.num_qubits)
+    circuit.append(operation, range(operation.num_qubits))
+
+    restored = QCProgram.from_qiskit(circuit).to_qiskit()
+
+    assert dict(restored.count_ops()) == {name: 1}
+    np.testing.assert_allclose(Operator(restored).data, Operator(circuit).data, atol=1e-12)
+
+
 def test_controlled_cu_keeps_its_relative_phase() -> None:
     """An extra control wraps the whole CU, including its phase."""
     circuit = QuantumCircuit(3)
