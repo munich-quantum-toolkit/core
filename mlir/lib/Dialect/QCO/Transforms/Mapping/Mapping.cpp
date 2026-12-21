@@ -751,10 +751,8 @@ private:
   struct Node {
     static constexpr QubitIndex SPARE = std::numeric_limits<QubitIndex>::max();
 
-    // Keep the inline window capacity and search budget stable.
-    static constexpr unsigned WINDOW_SLOTS =
-        2 * llvm::CalculateSmallVectorDefaultInlinedElements<QubitIndex>::value;
-    SmallVector<QubitIndex, WINDOW_SLOTS> programToHardware;
+    /// Offset of the projected spectator positions after expansion.
+    size_t offset = 0;
     /// One position difference per active qubit, shared by the frontier.
     MutableArrayRef<QubitIndex> deltas;
     QubitIndexPair swap; // From the leading site to its destination.
@@ -816,9 +814,14 @@ private:
   /// A deduplicated priority queue for A* search nodes.
   class SearchFrontier {
   public:
-    // Charge for both layout vectors even though the inverse is shared.
-    static constexpr size_t NODE_BYTES = sizeof(Node) - sizeof(Node::deltas) +
-                                         sizeof(SmallVector<QubitIndex, 0>);
+    // Charge for both layout vectors even when nodes share their storage.
+    // The node budget affects which routes the search can reach.
+    static constexpr unsigned WINDOW_SLOTS =
+        2 * llvm::CalculateSmallVectorDefaultInlinedElements<QubitIndex>::value;
+    static constexpr size_t NODE_BYTES =
+        sizeof(Node) - sizeof(Node::offset) - sizeof(Node::deltas) +
+        sizeof(SmallVector<QubitIndex, WINDOW_SLOTS>) +
+        sizeof(SmallVector<QubitIndex, 0>);
 
     SearchFrontier(size_t sites, size_t bytes)
         : budget(std::max<size_t>(
@@ -844,10 +847,10 @@ private:
       auto* root = candidate();
       ++used;
       root->gap = static_cast<QubitIndex>(distance);
-      auto& positions = root->programToHardware;
+      root->offset = 0;
       auto sites = layout.getProgramToHardware();
-      // Keep direct indices when the layout fits inline in every node.
-      if (sites.size() <= Node::WINDOW_SLOTS) {
+      // Small layouts can use program indices directly.
+      if (sites.size() <= WINDOW_SLOTS) {
         positions.assign(sites.begin(), sites.end());
         if (windowIndex.empty()) {
           windowIndex.resize_for_overwrite(sites.size());
@@ -872,6 +875,7 @@ private:
         interaction.decay = decay;
         decay *= lambda;
       }
+      width = positions.size();
       while (weights.size() < active) {
         weights.push_back(llvm::hash_value(weights.size()));
       }
@@ -884,6 +888,23 @@ private:
       }
       best.insert(LayoutKey(root));
       return root;
+    }
+
+    /// Store spectator positions only for nodes that generate children.
+    void expand(Node* node) {
+      if (node->parent == nullptr) {
+        return;
+      }
+      const auto label = windowIndex[node->displaced];
+      if (label == Node::SPARE) {
+        node->offset = node->parent->offset;
+        return;
+      }
+      node->offset = positions.size();
+      positions.resize_for_overwrite(node->offset + width);
+      auto* row = positions.data() + node->offset;
+      std::copy_n(positions.data() + node->parent->offset, width, row);
+      row[label] = node->swap.first;
     }
 
     /// Retain a candidate only if it improves the cost of its layout.
@@ -936,16 +957,23 @@ private:
       }
       ++used;
 
-      auto& positions = node->programToHardware;
-      positions = parent->programToHardware;
-      positions[projected.front().wires[moving]] = to;
-      if (const auto label = windowIndex[displaced]; label != Node::SPARE) {
-        positions[label] = from;
+      // Score each child in the parent's row. The front sites always
+      // come from the child, so only the displaced spectator needs restoring.
+      auto* row = positions.data() + parent->offset;
+      const auto& front = projected.front().wires;
+      row[front[0]] = node->front[0];
+      row[front[1]] = node->front[1];
+      const auto label = windowIndex[displaced];
+      if (label != Node::SPARE) {
+        row[label] = from;
       }
       float remaining = 0;
       for (const auto& [wires, decay] : projected) {
-        remaining += decay * distances.estimatedSwaps(positions[wires[0]],
-                                                      positions[wires[1]]);
+        remaining +=
+            decay * distances.estimatedSwaps(row[wires[0]], row[wires[1]]);
+      }
+      if (label != Node::SPARE) {
+        row[label] = to;
       }
       const auto priority = searchPriority(cost, alpha, standalone, remaining);
       queue.push({.node = node, .priority = priority});
@@ -1044,6 +1072,8 @@ private:
     std::array<SmallVector<QubitIndex>, 2> predecessor;
     SmallVector<QubitIndex> deltas;
     SmallVector<QubitIndex> windowIndex;
+    SmallVector<QubitIndex> positions;
+    size_t width = 0;
     std::array<size_t, 2> frontWeights{};
   };
 
@@ -2817,6 +2847,7 @@ private:
         continue;
       }
       expandedTwoHops |= separation == 2;
+      frontier.expand(curr);
 
       // The nonadjacent front sites have disjoint sets of incident edges.
       for (const auto [moving, hw0] : llvm::enumerate(curr->front)) {
