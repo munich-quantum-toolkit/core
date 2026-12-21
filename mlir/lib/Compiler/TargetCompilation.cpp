@@ -802,7 +802,8 @@ protected:
 
 // Only compilation can skip memory promotion for scalar angles and
 // returned registers. Direct device export needs a closed circuit.
-static CircuitFeatures inspectCircuit(ModuleOp moduleOp, bool allowClassical) {
+static CircuitFeatures inspectCircuit(ModuleOp moduleOp, bool allowClassical,
+                                      bool allowSites = false) {
   auto entry = mqt::getEntryPoint(moduleOp);
   if (!entry || !entry.getBody().hasOneBlock() ||
       (!allowClassical &&
@@ -850,6 +851,7 @@ static CircuitFeatures inspectCircuit(ModuleOp moduleOp, bool allowClassical) {
             })
             .Default([&](Operation* other) {
               return (allowClassical && mqt::isScalarArithmetic(other)) ||
+                     (allowSites && isa<qco::StaticOp>(other)) ||
                      isa<func::FuncOp, func::ReturnOp, arith::ConstantOp,
                          memref::LoadOp, memref::DeallocOp, qc::YieldOp,
                          qco::YieldOp, qc::AllocOp, qc::DeallocOp, qco::AllocOp,
@@ -865,7 +867,9 @@ static CircuitFeatures inspectCircuit(ModuleOp moduleOp, bool allowClassical) {
 bool isFlatDeviceCircuit(ModuleOp moduleOp, const CompilerTarget& target) {
   return target.hasDeviceConstraints() &&
          canCompareNativeCircuits(target, target) &&
-         inspectCircuit(moduleOp, /*allowClassical=*/false).simple;
+         inspectCircuit(moduleOp, /*allowClassical=*/false,
+                        /*allowSites=*/true)
+             .simple;
 }
 
 LogicalResult CompileForTargetPass::runCandidate(ModuleOp input,
