@@ -443,9 +443,7 @@ private:
       }
       auto args = call.getArgOperands();
       auto name = callee.getValue();
-      if (!metadata.useDynamicQubit && name == QIR_BARRIER) {
-        qubits.insert(args.begin(), args.end());
-      } else if (!metadata.useDynamicQubit) {
+      if (!metadata.useDynamicQubit) {
         auto [it, inserted] = qubitOperands.try_emplace(std::make_pair(
             call->getParentOfType<ModuleOp>().getOperation(), callee));
         if (inserted) {

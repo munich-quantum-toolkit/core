@@ -24,6 +24,7 @@ class ThreadPoolTaskGroup;
 
 namespace mlir {
 class OpPassManager;
+struct ResultLayout;
 
 // A reusable pipeline has no input yet and must handle every operation.
 template <typename... Ops> bool mayContain(ModuleOp input) {
@@ -55,9 +56,10 @@ void populateExportPreparationPipeline(OpPassManager& pm, ProgramFormat output,
                                        bool dropEntryPhase,
                                        MLIRContext& context);
 
-/// Translate canonical QIR to IQM JSON using the target's native operations.
+/// Emit placed QC in acquisition order. Standalone JSON has no layout sidecar.
 [[nodiscard]] FailureOr<IQMJSONProgram>
-exportIQMJSON(ModuleOp moduleOp, const CompilerTarget& target);
+exportIQMJSON(ModuleOp moduleOp, const CompilerTarget& target,
+              ResultLayout* layout = nullptr);
 
 /// Lower prepared native QC and wrap or emit it in the selected format.
 /// Binary sampling may use an implicit readout with extra temporary bits.

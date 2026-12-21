@@ -1093,7 +1093,9 @@ CompiledProgram::serializeAttached(QCProgram program,
     } else {
       populateQCCleanupPipeline(pm);
     }
-    if (mayContain<BranchOpInterface, RegionBranchOpInterface>(
+    // IQM validates measurement-controlled rotations during emission.
+    if (output != ProgramFormat::IQMJSON &&
+        mayContain<BranchOpInterface, RegionBranchOpInterface>(
             program.module())) {
       pm.addPass(mqt::createLegalizeControlFlow());
     }
@@ -1125,6 +1127,18 @@ CompiledProgram::serializeAttached(QCProgram program,
     layout = std::move(**normalized);
   }
   Expected<std::string> payload = [&]() -> Expected<std::string> {
+    if (output == ProgramFormat::IQMJSON) {
+      auto json = exportIQMJSON(program.module(), environment.target(),
+                                *normalized ? nullptr : &layout.emplace());
+      if (failed(json)) {
+        return diagnostics.takeError(
+            std::make_error_code(std::errc::invalid_argument));
+      }
+      if (layout && layout->isIdentity()) {
+        layout.reset();
+      }
+      return std::move(json->source);
+    }
     if (*format == QDMI_PROGRAM_FORMAT_QPY) {
       const auto exporter = getQPYExporter();
       if (exporter == nullptr) {
@@ -1151,9 +1165,6 @@ CompiledProgram::serializeAttached(QCProgram program,
         std::iota(layout->bits.begin(), layout->bits.end(), size_t{0});
       }
       return std::move(qasm->source);
-    }
-    if (auto* json = std::get_if<IQMJSONProgram>(&*exported)) {
-      return std::move(json->source);
     }
     return serializeQIR(std::move(std::get<QIRProgram>(*exported)),
                         environment.payloadSpecification().format().encoding);
