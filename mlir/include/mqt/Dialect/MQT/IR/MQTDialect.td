@@ -42,11 +42,12 @@ def MQTDialect : Dialect {
     transformations that may change qubit identity. Raw IR editors must preserve,
     update, or discard the layout when changing qubit identity or order.
 
-    `mqt.source_qubit_count` records the input count during target preparation.
+    `mqt.source_qubit_count` tracks circuit wires, including clean
+    ancillas. The layout retains the original input count.
     Placement consumes it when publishing the completed layout. A layout
     without `sites` on a prepared module uses source indices as its circuit
     wires; placement composes it into the published layout.
-    `mqt.source_qubit_indices` tracks native input slots: a dense i64 array of
+    `mqt.source_qubit_indices` tracks circuit slots: a dense i64 array of
     distinct nonnegative indices, one per `qco.alloc` or fixed-size
     `qtensor.alloc` slot. With a source count, indices are smaller than the
     count. Tensor shrinking retains surviving entries; placement consumes them

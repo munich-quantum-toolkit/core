@@ -1101,10 +1101,11 @@ def DecomposeMultiControlled
     The pass can borrow qubits defined before the gate and consumed after it
     in the same block, including provably occupied tensor slots. It uses them
     as ancilla qubits when this reduces estimated CX equivalents before routing.
-    It allocates no qubits and restores each ancilla qubit's state and
-    correlations. Allocations and resets can prove a clean zero. For target
-    compilation, declared allocations must fit the target. On explicit
-    topologies, the pass borrows only before physical sites are assigned.
+    It restores each ancilla's state and correlations. Allocations and
+    resets can establish that an ancilla starts in zero. The standalone pass
+    only borrows existing qubits. Before routing on an explicit topology,
+    target compilation can also use spare sites for clean ancillas. Declared
+    allocations must fit the target. Borrowing stops after placement.
   }];
   let options =
       targetOptions#[Option<"minQubits", "min-qubits", "uint64_t", "3",

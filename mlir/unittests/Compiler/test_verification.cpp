@@ -247,12 +247,13 @@ TEST(CompilerVerification, ChecksCleanWorkspaceInLogicalOrder) {
   auto wrong = routed("rz(-a) q[1];");
   auto dirty = routed("cx q[1], q[0];");
   auto half = routed("h q[0];");
+  auto leak = routed("ry(1e-10) q[0];");
   const mlir::mqt::QubitLayout layout{
       .initial = {1, 0},
       .routing = {{1, 0}},
       .inputCount = 1,
   };
-  for (auto* circuit : {&clean, &phase, &wrong, &dirty, &half}) {
+  for (auto* circuit : {&clean, &phase, &wrong, &dirty, &half, &leak}) {
     ASSERT_TRUE(succeeded(*circuit));
     auto moduleOp = (*circuit)->module();
     moduleOp->setAttr(mlir::mqt::kLayoutAttr,
@@ -272,6 +273,8 @@ TEST(CompilerVerification, ChecksCleanWorkspaceInLogicalOrder) {
   // Matching dirty outputs and a smaller projected norm both violate cleanup.
   EXPECT_EQ(check(*dirty, *dirty), Verdict::Unsupported);
   EXPECT_EQ(check(*clean, *half), Verdict::Unsupported);
+  // A residual above the numerical guard violates ancilla restoration.
+  EXPECT_EQ(check(*leak, *leak), Verdict::Unsupported);
   clean->module()->removeAttr(mlir::mqt::kLayoutAttr);
   EXPECT_EQ(check(*direct, *clean), Verdict::Unsupported);
 }
