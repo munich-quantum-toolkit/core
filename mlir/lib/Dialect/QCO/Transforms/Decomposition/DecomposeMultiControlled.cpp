@@ -1786,73 +1786,123 @@ static void reshapePhaseLadders(Block& block, const CompilerTarget& target,
   }
 }
 
-// A common pair of controls toggles every target by the same product.
-// With a common target and control, a*b XOR a*c = a*(b XOR c).
+// A phase on a shared control commutes with the flip. Leave it on the
+// wire and look through it only when matching the preceding flip.
+static OpResult controlSource(Value wire) {
+  while (auto* gate = wire.getDefiningOp()) {
+    if (!isDiagonalSingleQubitGate(gate) ||
+        !gate->getDiscardableAttrs().empty()) {
+      break;
+    }
+    wire = cast<UnitaryOpInterface>(gate).getInputQubit(0);
+  }
+  return dyn_cast<OpResult>(wire);
+}
+
+// All but one wire must come from the same flip. Two of the first
+// two controls and the target therefore identify its defining operation.
+static OpResult precedingFlip(CtrlOp gate, CtrlOp last, size_t& varying) {
+  const auto k = gate.getNumControls();
+  auto first = controlSource(gate.getInputControl(0));
+  auto second = controlSource(gate.getInputControl(1));
+  auto* prior = first && second && first.getOwner() == second.getOwner()
+                    ? first.getOwner()
+                    : gate.getInputTarget(0).getDefiningOp();
+  auto flip = dyn_cast_if_present<CtrlOp>(prior);
+  if (!isPlainControlledX(flip, k) || prior->getBlock() != last->getBlock()) {
+    return {};
+  }
+
+  // Controls may be permuted. A target must never become a control.
+  const auto width = k + 1;
+  size_t different = width;
+  for (auto [i, wire] : llvm::enumerate(gate.getInputQubits())) {
+    auto output = i == k ? dyn_cast<OpResult>(wire) : controlSource(wire);
+    if (!output || output.getOwner() != prior) {
+      if (different != width || (varying != width && varying != i)) {
+        return {};
+      }
+      different = i;
+    } else if ((i == k) != (output.getResultNumber() == k)) {
+      return {};
+    }
+  }
+  if (different == width) {
+    return {};
+  }
+  // Linearity leaves one unmatched output. Only delay the flip if that
+  // wire stays idle through the end of the run.
+  for (auto output : prior->getResults()) {
+    auto* user = *output.user_begin();
+    if (user->getBlock() == last->getBlock() && last->isBeforeInBlock(user)) {
+      varying = different;
+      return output;
+    }
+  }
+  return {};
+}
+
+// Equal controls toggle every target by the same product. With one
+// varying control and a shared target, P*b XOR P*c = P*(b XOR c).
 static bool factorFlips(CtrlOp last, PatternRewriter& rewriter) {
-  if (!isPlainControlledX(last, 2) || !isa<func::FuncOp>(last->getParentOp())) {
+  const auto k = last.getNumControls();
+  if (!isPlainControlledX(last, k) || !isa<func::FuncOp>(last->getParentOp())) {
     return false;
   }
+  const auto width = k + 1;
+  size_t pivot = width;
+  size_t varying = width;
   SmallVector<OpResult, 4> others;
-  for (unsigned pivot : {2U, 1U, 0U}) {
-    auto gate = last;
-    auto varying = pivot;
-    while (true) {
-      auto a = dyn_cast<OpResult>(gate->getOperand(varying == 0 ? 1 : 0));
-      auto b = dyn_cast<OpResult>(gate->getOperand(varying == 2 ? 1 : 2));
-      if (!a || !b || a.getOwner() != b.getOwner() ||
-          a.getResultNumber() == 2 ||
-          (b.getResultNumber() == 2) != (pivot != 2)) {
-        break;
-      }
-      gate = dyn_cast<CtrlOp>(a.getOwner());
-      if (!isPlainControlledX(gate, 2) ||
-          gate->getBlock() != last->getBlock()) {
-        break;
-      }
-      varying = pivot == 2 ? 2 : 1 - a.getResultNumber();
-      auto output = gate->getResult(varying);
-      // Delay this flip only if its other wire is idle until after the run.
-      auto* user = *output.user_begin();
-      if (user->getBlock() != last->getBlock() ||
-          !last->isBeforeInBlock(user)) {
-        break;
-      }
-      others.push_back(output);
-    }
+  auto gate = last;
+  while (auto output = precedingFlip(gate, last, varying)) {
     if (others.empty()) {
-      continue;
+      pivot = varying;
     }
-    SmallVector<Value> wires(last.getInputQubits());
-    for (auto output : others) {
-      wires.push_back(output.getOwner()->getOperand(output.getResultNumber()));
-    }
-    GateEmitter emit(rewriter, last.getLoc(), wires);
-    // Number the varying wires as a binary tree rooted at the last flip.
-    // The other two wires stay in the original CCX operand order.
-    const auto link = [&](size_t i) {
-      const auto parent = (i - 1) / 2;
-      const auto from = parent == 0 ? pivot : parent + 2;
-      if (pivot == 2) {
-        emit.cx(from, i + 2);
-      } else {
-        emit.cx(i + 2, from);
-      }
-    };
-    auto children = llvm::seq<size_t>(1, others.size() + 1);
-    llvm::for_each(llvm::reverse(children), link);
-    emit.emitTwoControlledXSequence(0, 1, 2);
-    llvm::for_each(children, link);
-    for (auto [output, wire] :
-         llvm::zip_equal(others, ArrayRef(wires).drop_front(3))) {
-      auto* op = output.getOwner();
-      SmallVector<Value, 3> results(op->getOperands());
-      results[output.getResultNumber()] = wire;
-      rewriter.replaceOp(op, results);
-    }
-    rewriter.replaceOp(last, ArrayRef(wires).take_front(3));
-    return true;
+    others.push_back(output);
+    gate = cast<CtrlOp>(output.getOwner());
+    varying = output.getResultNumber();
   }
-  return false;
+  if (others.empty()) {
+    return false;
+  }
+
+  SmallVector<Value> wires;
+  wires.reserve(width + others.size());
+  llvm::append_range(wires, last.getInputQubits());
+  auto inputs = llvm::map_range(others, [](OpResult output) {
+    return output.getOwner()->getOperand(output.getResultNumber());
+  });
+  llvm::append_range(wires, inputs);
+  GateEmitter emit(rewriter, last.getLoc(), wires);
+  // Number the varying wires as a binary tree rooted at the last flip.
+  const auto link = [&](size_t i) {
+    const auto parent = (i - 1) / 2;
+    const auto from = parent == 0 ? pivot : parent + k;
+    if (pivot == k) {
+      emit.cx(from, i + k);
+    } else {
+      emit.cx(i + k, from);
+    }
+  };
+  auto children = llvm::seq_inclusive<size_t>(1, others.size());
+  llvm::for_each(llvm::reverse(children), link);
+  if (k == 2) {
+    emit.emitTwoControlledXSequence(0, 1, 2);
+  } else {
+    // Let the existing planner choose the decomposition and workspace.
+    emit.x(llvm::to_vector(llvm::seq(width)));
+  }
+  llvm::for_each(children, link);
+  SmallVector<Value> results;
+  for (auto [output, wire] :
+       llvm::zip_equal(others, ArrayRef(wires).drop_front(width))) {
+    auto* op = output.getOwner();
+    results.assign(op->operand_begin(), op->operand_end());
+    results[output.getResultNumber()] = wire;
+    rewriter.replaceOp(op, results);
+  }
+  rewriter.replaceOp(last, ArrayRef(wires).take_front(width));
+  return true;
 }
 
 namespace {
@@ -2387,6 +2437,7 @@ protected:
 
     bool planControls = false;
     bool seenControl = false;
+    bool wideFlips = false;
     bool hasStatic = false;
     // Keep unused slots removable when allocations exceed device capacity.
     const bool constrained =
@@ -2407,6 +2458,7 @@ protected:
       if (auto ctrl = dyn_cast<CtrlOp>(op); ctrl && selection.includes(ctrl)) {
         planControls |= seenControl || ctrl.getNumQubits() > 3;
         seenControl = true;
+        wideFlips |= ctrl.getNumControls() > 2 && isControlledX(ctrl);
       }
     });
     const bool routed =
@@ -2422,6 +2474,11 @@ protected:
                  capability.arity().value() >= minQubits;
         });
     auto* sites = traceStaticSites ? &staticSites : nullptr;
+    // A CX tree may require new edges between the varying wires.
+    const bool factor =
+        planControls && (target == nullptr ||
+                         (!hasStatic && target->hasUniformOperationSupport() &&
+                          !target->synthesisEntanglers().empty()));
     // Borrowing on fixed sites could add edges that cannot be routed.
     if (planControls && fits && !(routed && hasStatic)) {
       PatternRewriter rewriter(&getContext());
@@ -2433,6 +2490,22 @@ protected:
           for (auto func : getOperation().getOps<func::FuncOp>()) {
             for (auto& block : func.getBody()) {
               reshapePhaseLadders(block, *target, sweep, rewriter);
+            }
+          }
+        }
+      }
+      // Factor wide flips before collecting operations for ancilla planning.
+      // Keep the iterator on the successor, which survives the rewrite.
+      if (factor && wideFlips) {
+        for (auto func : getOperation().getOps<func::FuncOp>()) {
+          for (auto& block : func.getBody()) {
+            for (auto& next : llvm::reverse(block)) {
+              auto op = dyn_cast_if_present<CtrlOp>(next.getPrevNode());
+              if (op && op.getNumControls() > 2 && selection.includes(op) &&
+                  (target == nullptr || !target->supports(op.getOperation()))) {
+                rewriter.setInsertionPoint(op);
+                factorFlips(op, rewriter);
+              }
             }
           }
         }
@@ -2483,13 +2556,9 @@ protected:
       }
     }
     RewritePatternSet patterns(&getContext());
-    // Do not introduce edges on fixed placements or decompose native CCX.
-    selection.factor =
-        planControls && (target == nullptr ||
-                         (!hasStatic && target->hasUniformOperationSupport() &&
-                          !target->synthesisEntanglers().empty() &&
-                          !target->supportsOperation("ccx", 3, 0) &&
-                          !target->supportsOperation("x", 3, 0)));
+    selection.factor = factor && (target == nullptr ||
+                                  (!target->supportsOperation("ccx", 3, 0) &&
+                                   !target->supportsOperation("x", 3, 0)));
     patterns
         .add<DecomposeControlledGatePattern, UnrollControlledModifier<InvOp>,
              UnrollControlledModifier<PowOp>>(&getContext(), selection,
