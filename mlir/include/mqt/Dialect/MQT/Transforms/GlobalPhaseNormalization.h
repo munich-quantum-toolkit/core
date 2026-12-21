@@ -10,8 +10,6 @@
 
 #pragma once
 
-#include "mlir/Support/LogicalResult.h"
-
 namespace mlir {
 class ModuleOp;
 class RewriterBase;
@@ -19,23 +17,14 @@ class RewriterBase;
 
 namespace mlir::mqt {
 
-/// Normalize QC and QCO global phases in @p moduleOp.
-[[nodiscard]] LogicalResult normalizeGlobalPhases(ModuleOp moduleOp);
-
-/// Normalize QC and QCO global phases in @p moduleOp.
+/// Normalize QC and QCO global phases in place.
 ///
-/// Use the caller's rewriter so its listener observes new wires and erasures.
-[[nodiscard]] LogicalResult normalizeGlobalPhases(ModuleOp moduleOp,
-                                                  RewriterBase& rewriter);
-
-/// Normalize global phases and discard the program entry point's global phase.
+/// If @p dropEntryPhase is set, discard the entry point's global phase.
 /// Controlled operations retain their relative phase.
-[[nodiscard]] LogicalResult normalizeAndDropEntryPhase(ModuleOp moduleOp);
+void normalizeGlobalPhases(ModuleOp moduleOp, bool dropEntryPhase = false);
 
-/// Normalize global phases and discard the program entry point's global phase.
-///
-/// Use the caller's rewriter so its listener observes new wires and erasures.
-[[nodiscard]] LogicalResult normalizeAndDropEntryPhase(ModuleOp moduleOp,
-                                                       RewriterBase& rewriter);
+/// Normalize with the caller's rewriter so its listener observes all changes.
+void normalizeGlobalPhases(ModuleOp moduleOp, RewriterBase& rewriter,
+                           bool dropEntryPhase = false);
 
 } // namespace mlir::mqt

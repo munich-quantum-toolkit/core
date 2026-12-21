@@ -326,7 +326,7 @@ public:
   [[nodiscard]] LogicalResult cleanup();
 
   /// Normalize scoped global phases in place.
-  [[nodiscard]] LogicalResult normalizeGlobalPhases();
+  void normalizeGlobalPhases();
 
   /// Emit OpenQASM 3, preserving program qubits and reusable gate definitions.
   ///

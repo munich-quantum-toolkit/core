@@ -770,11 +770,13 @@ std::optional<SingleQubitBasis> parseSingleQubitBasis(StringRef basis) {
       .Default(std::nullopt);
 }
 
-std::optional<SynthesizedUnitary1Q> synthesizeUnitary1QEuler(
-    OpBuilder& builder, Location loc, Value qubit, const Matrix2x2& composed,
-    size_t runSize, bool hasNonBasisGate,
-    const CompilerTarget::SynthesisBasis& basis,
-    std::optional<size_t> maxNonZSteps, function_ref<Value(double)> constant) {
+Value synthesizeUnitary1QEuler(OpBuilder& builder, Location loc, Value qubit,
+                               const Matrix2x2& composed,
+                               const CompilerTarget::SynthesisBasis& basis,
+                               double* accumulatedPhase,
+                               function_ref<Value(double)> constant,
+                               std::optional<size_t> runSize,
+                               std::optional<size_t> maxNonZSteps) {
   Unitary1QEulerPlan plan;
   if (basis.xRotationViaHadamard &&
       composed.isApprox(HOp::getUnitaryMatrix())) {
@@ -804,23 +806,26 @@ std::optional<SynthesizedUnitary1Q> synthesizeUnitary1QEuler(
       }
     }
   }
-  if (!hasNonBasisGate && runSize <= plan.steps.size()) {
-    return std::nullopt;
+  if (runSize && *runSize <= plan.steps.size()) {
+    return {};
   }
   if (maxNonZSteps) {
     const auto nonZSteps = llvm::count_if(plan.steps, [](const auto& step) {
       return step.kind != SynthesisStep::Kind::RZ;
     });
     if (std::cmp_greater(nonZSteps, *maxNonZSteps)) {
-      return std::nullopt;
+      return {};
     }
   }
   auto [output, phase] =
       emitEulerPlan(builder, loc, qubit, plan, basis, constant);
-  return SynthesizedUnitary1Q{
-      .qubit = output,
-      .globalPhase = std::get<double>(phase),
-  };
+  const auto correction = std::get<double>(phase);
+  if (accumulatedPhase != nullptr) {
+    *accumulatedPhase += correction;
+  } else {
+    emitGPhaseIfNeeded(builder, loc, correction);
+  }
+  return output;
 }
 
 Value emitParameterizedEulerAngles(
@@ -843,10 +848,7 @@ Value synthesizePauliRotation1Q(OpBuilder& builder, Location loc, Value qubit,
     const auto frame = pauliFrame(axis);
     const auto matrix =
         frame * RZOp::unitaryMatrix(*constant) * frame.adjoint();
-    const auto result =
-        synthesizeUnitary1QEuler(builder, loc, qubit, matrix, 0, true, basis);
-    emitGPhaseIfNeeded(builder, loc, result->globalPhase);
-    return result->qubit;
+    return synthesizeUnitary1QEuler(builder, loc, qubit, matrix, basis);
   }
   Value rotationAngle = std::get<Value>(angle);
   if (basis.xRotationViaHadamard && axis != PauliAxis::Z) {
@@ -908,15 +910,10 @@ Value synthesizePauliRotation1Q(OpBuilder& builder, Location loc, Value qubit,
                           : supportsX ? PauliAxis::X
                                       : PauliAxis::Z;
   const auto frame = pauliFrame(axis, nativeAxis);
-  const auto before = synthesizeUnitary1QEuler(builder, loc, qubit,
-                                               frame.adjoint(), 0, true, basis);
-  emitGPhaseIfNeeded(builder, loc, before->globalPhase);
-  qubit = synthesizePauliRotation1Q(builder, loc, before->qubit, nativeAxis,
+  qubit = synthesizeUnitary1QEuler(builder, loc, qubit, frame.adjoint(), basis);
+  qubit = synthesizePauliRotation1Q(builder, loc, qubit, nativeAxis,
                                     rotationAngle, basis);
-  const auto after =
-      synthesizeUnitary1QEuler(builder, loc, qubit, frame, 0, true, basis);
-  emitGPhaseIfNeeded(builder, loc, after->globalPhase);
-  return after->qubit;
+  return synthesizeUnitary1QEuler(builder, loc, qubit, frame, basis);
 }
 
 /// Known ZYZ parameters need only affine arithmetic after angle normalization.

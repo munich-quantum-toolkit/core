@@ -945,11 +945,9 @@ private:
       environment = &attached.environment();
     }
     IRRewriter rewriter(ctx);
-    if (failed(environment != nullptr && environment->dropsGlobalPhases()
-                   ? mqt::normalizeAndDropEntryPhase(moduleOp, rewriter)
-                   : mqt::normalizeGlobalPhases(moduleOp, rewriter))) {
-      return failure();
-    }
+    mqt::normalizeGlobalPhases(moduleOp, rewriter,
+                               environment != nullptr &&
+                                   environment->dropsGlobalPhases());
     const auto run = [&](OpPassManager& pm) {
       return runPipeline(pm, moduleOp);
     };

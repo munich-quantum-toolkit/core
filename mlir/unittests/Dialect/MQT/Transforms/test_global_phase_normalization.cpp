@@ -102,7 +102,7 @@ protected:
                                       const std::size_t numQubits) {
     auto cloned = cast<ModuleOp>((*moduleOp)->clone());
     OwningOpRef<ModuleOp> expected(cloned);
-    ASSERT_TRUE(mlir::mqt::normalizeGlobalPhases(*moduleOp).succeeded());
+    mlir::mqt::normalizeGlobalPhases(*moduleOp);
     ASSERT_TRUE(verify(*moduleOp).succeeded());
     ::mqt::test::expectFullUnitaryEqual(*expected, *moduleOp, numQubits);
   }
@@ -111,7 +111,7 @@ protected:
                                         const std::size_t numQubits) {
     auto cloned = cast<ModuleOp>((*moduleOp)->clone());
     OwningOpRef<ModuleOp> expected(cloned);
-    ASSERT_TRUE(mlir::mqt::normalizeGlobalPhases(*moduleOp).succeeded());
+    mlir::mqt::normalizeGlobalPhases(*moduleOp);
 
     for (ModuleOp candidate : {expected.get(), moduleOp.get()}) {
       PassManager pm(candidate.getContext());
@@ -235,8 +235,7 @@ TEST_F(GlobalPhaseNormalizationTest,
     } moves;
     IRRewriter rewriter(context.get());
     rewriter.setListener(&moves);
-    ASSERT_TRUE(
-        succeeded(mlir::mqt::normalizeGlobalPhases(*moduleOp, rewriter)));
+    mlir::mqt::normalizeGlobalPhases(*moduleOp, rewriter);
     ASSERT_TRUE(succeeded(verify(*moduleOp)));
     // Each producer moves once, in source order, regardless of modifier depth.
     EXPECT_EQ(moves.operations, producers);
@@ -328,7 +327,7 @@ TEST_F(GlobalPhaseNormalizationTest, CombinesQCOConstantsAtBlockExit) {
     }
   )mlir");
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(mlir::mqt::normalizeGlobalPhases(*moduleOp).succeeded());
+  mlir::mqt::normalizeGlobalPhases(*moduleOp);
 
   auto func = cast<func::FuncOp>(moduleOp->getBody()->front());
   auto phases = llvm::to_vector(func.getBody().getOps<qco::GPhaseOp>());
@@ -361,7 +360,7 @@ TEST_F(GlobalPhaseNormalizationTest,
     }
   )mlir");
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(mlir::mqt::normalizeGlobalPhases(*moduleOp)));
+  mlir::mqt::normalizeGlobalPhases(*moduleOp);
   ASSERT_TRUE(succeeded(verify(*moduleOp)));
   EXPECT_TRUE(moduleOp->getOps<arith::AddFOp>().empty());
   auto phases = moduleOp->getOps<qc::GPhaseOp>();
@@ -408,7 +407,7 @@ TEST_F(GlobalPhaseNormalizationTest, RemovesQCControlEmptiedByPhaseExtraction) {
   ASSERT_EQ(llvm::range_size(function.getBody().getOps<mlir::qc::CtrlOp>()),
             1U);
 
-  ASSERT_TRUE(mlir::mqt::normalizeGlobalPhases(*moduleOp).succeeded());
+  mlir::mqt::normalizeGlobalPhases(*moduleOp);
   ASSERT_TRUE(verify(*moduleOp).succeeded());
   EXPECT_TRUE(function.getBody().getOps<mlir::qc::CtrlOp>().empty());
   EXPECT_EQ(llvm::range_size(function.getBody().getOps<mlir::qc::POp>()), 1U);
@@ -462,7 +461,7 @@ TEST_F(GlobalPhaseNormalizationTest, KeepsSCFStyleRegionsIndependent) {
     }
   )mlir");
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(mlir::mqt::normalizeGlobalPhases(*moduleOp).succeeded());
+  mlir::mqt::normalizeGlobalPhases(*moduleOp);
 
   auto func = *moduleOp->getOps<func::FuncOp>().begin();
   auto ifOp = *func.getBody().getOps<qco::IfOp>().begin();
@@ -498,7 +497,7 @@ TEST_F(GlobalPhaseNormalizationTest, PowersRemainUnchanged) {
       ASSERT_TRUE(succeeded(pm.run(*moduleOp)));
     }
     OwningOpRef<ModuleOp> original = moduleOp->clone();
-    ASSERT_TRUE(succeeded(mlir::mqt::normalizeGlobalPhases(*moduleOp)));
+    mlir::mqt::normalizeGlobalPhases(*moduleOp);
     ASSERT_TRUE(succeeded(verify(*moduleOp)));
     EXPECT_TRUE(OperationEquivalence::isEquivalentTo(
         moduleOp->getOperation(), original->getOperation(),
@@ -523,7 +522,7 @@ TEST_F(GlobalPhaseNormalizationTest, FactorsControlledPhaseOntoControl) {
     }
   )mlir");
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(mlir::mqt::normalizeGlobalPhases(*moduleOp).succeeded());
+  mlir::mqt::normalizeGlobalPhases(*moduleOp);
 
   auto func = *moduleOp->getOps<func::FuncOp>().begin();
   auto ctrl = *func.getBody().getOps<qco::CtrlOp>().begin();
@@ -561,7 +560,7 @@ TEST_F(GlobalPhaseNormalizationTest,
   auto function = *moduleOp->getOps<func::FuncOp>().begin();
   ASSERT_EQ(llvm::range_size(function.getBody().getOps<qco::CtrlOp>()), 1U);
 
-  ASSERT_TRUE(mlir::mqt::normalizeGlobalPhases(*moduleOp).succeeded());
+  mlir::mqt::normalizeGlobalPhases(*moduleOp);
   ASSERT_TRUE(verify(*moduleOp).succeeded());
   EXPECT_TRUE(function.getBody().getOps<qco::CtrlOp>().empty());
   EXPECT_EQ(llvm::range_size(function.getBody().getOps<qco::POp>()), 1U);
@@ -652,7 +651,7 @@ TEST_F(GlobalPhaseNormalizationTest, ReorderedQCOControlsThreadCorrectResults) {
   ASSERT_TRUE(moduleOp);
   auto cloned = cast<ModuleOp>((*moduleOp)->clone());
   OwningOpRef<ModuleOp> expected(cloned);
-  ASSERT_TRUE(mlir::mqt::normalizeGlobalPhases(*moduleOp).succeeded());
+  mlir::mqt::normalizeGlobalPhases(*moduleOp);
   ASSERT_TRUE(verify(*moduleOp).succeeded());
 
   auto func = *moduleOp->getOps<func::FuncOp>().begin();
@@ -765,7 +764,7 @@ TEST_F(GlobalPhaseNormalizationTest,
     }
   )mlir");
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(mlir::mqt::normalizeGlobalPhases(*moduleOp).succeeded());
+  mlir::mqt::normalizeGlobalPhases(*moduleOp);
   ASSERT_TRUE(verify(*moduleOp).succeeded());
 
   auto func = *moduleOp->getOps<func::FuncOp>().begin();
@@ -795,7 +794,7 @@ TEST_F(GlobalPhaseNormalizationTest, CFGBlocksRemainIndependentScopes) {
     }
   )mlir");
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(mlir::mqt::normalizeGlobalPhases(*moduleOp).succeeded());
+  mlir::mqt::normalizeGlobalPhases(*moduleOp);
   ASSERT_TRUE(verify(*moduleOp).succeeded());
 
   auto func = *moduleOp->getOps<func::FuncOp>().begin();
@@ -830,7 +829,7 @@ TEST_F(GlobalPhaseNormalizationTest, FunctionsRemainIndependentScopes) {
     }
   )mlir");
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(mlir::mqt::normalizeGlobalPhases(*moduleOp).succeeded());
+  mlir::mqt::normalizeGlobalPhases(*moduleOp);
 
   for (auto func : moduleOp->getOps<func::FuncOp>()) {
     EXPECT_EQ(llvm::range_size(func.getBody().getOps<qco::GPhaseOp>()), 1);
@@ -861,7 +860,7 @@ TEST_F(GlobalPhaseNormalizationTest,
     }
   )mlir");
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(mlir::mqt::normalizeGlobalPhases(*moduleOp).succeeded());
+  mlir::mqt::normalizeGlobalPhases(*moduleOp);
   ASSERT_TRUE(verify(*moduleOp).succeeded());
 
   auto func = *moduleOp->getOps<func::FuncOp>().begin();
@@ -890,7 +889,7 @@ TEST_F(GlobalPhaseNormalizationTest, SCFLoopRegionRemainsAnIndependentScope) {
     }
   )mlir");
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(mlir::mqt::normalizeGlobalPhases(*moduleOp).succeeded());
+  mlir::mqt::normalizeGlobalPhases(*moduleOp);
   ASSERT_TRUE(verify(*moduleOp).succeeded());
 
   auto func = *moduleOp->getOps<func::FuncOp>().begin();
@@ -922,7 +921,7 @@ TEST_F(GlobalPhaseNormalizationTest,
   }
   func::ReturnOp::create(builder, loc);
 
-  ASSERT_TRUE(mlir::mqt::normalizeGlobalPhases(*moduleOp).succeeded());
+  mlir::mqt::normalizeGlobalPhases(*moduleOp);
   EXPECT_TRUE(function.getBody().getOps<qco::GPhaseOp>().empty());
 
   builder.setInsertionPoint(entry->getTerminator());
@@ -931,7 +930,7 @@ TEST_F(GlobalPhaseNormalizationTest,
   qco::GPhaseOp::create(
       builder, loc,
       mlir::mqt::constantFromScalar(builder, loc, 2.0 * std::numbers::pi));
-  ASSERT_TRUE(succeeded(mlir::mqt::normalizeGlobalPhases(*moduleOp)));
+  mlir::mqt::normalizeGlobalPhases(*moduleOp);
   auto phases = function.getBody().getOps<qco::GPhaseOp>();
   ASSERT_TRUE(llvm::hasSingleElement(phases));
   EXPECT_EQ((*phases.begin()).getTheta(), entry->getArgument(0));
@@ -941,7 +940,7 @@ TEST_F(GlobalPhaseNormalizationTest,
   builder.setInsertionPoint(entry->getTerminator());
   qco::GPhaseOp::create(builder, loc,
                         mlir::mqt::constantFromScalar(builder, loc, offset));
-  ASSERT_TRUE(succeeded(mlir::mqt::normalizeGlobalPhases(*moduleOp)));
+  mlir::mqt::normalizeGlobalPhases(*moduleOp);
   phases = function.getBody().getOps<qco::GPhaseOp>();
   ASSERT_TRUE(llvm::hasSingleElement(phases));
   constexpr double boundAngle = mlir::mqt::MAX_GLOBAL_PHASE_ANGLE;
@@ -1037,10 +1036,10 @@ TEST_F(GlobalPhaseNormalizationTest,
         qc::GPhaseOp::create(builder, function.getLoc(), theta);
       }
     }
-    ASSERT_TRUE(succeeded(mlir::mqt::normalizeGlobalPhases(*moduleOp)));
+    mlir::mqt::normalizeGlobalPhases(*moduleOp);
     ASSERT_TRUE(succeeded(verify(*moduleOp)));
     const auto operationCount = llvm::range_size(function.getBody().front());
-    ASSERT_TRUE(succeeded(mlir::mqt::normalizeGlobalPhases(*moduleOp)));
+    mlir::mqt::normalizeGlobalPhases(*moduleOp);
     EXPECT_EQ(llvm::range_size(function.getBody().front()), operationCount);
     llvm::DenseMap<Value, size_t> depths;
     size_t maxDepth = 0;
@@ -1105,7 +1104,7 @@ TEST_F(GlobalPhaseNormalizationTest, KeepsLastContributionBeforeMeasurements) {
       ASSERT_TRUE(succeeded(pm.run(*moduleOp)));
     }
     for (int i = 0; i < 2; ++i) {
-      ASSERT_TRUE(succeeded(mlir::mqt::normalizeGlobalPhases(*moduleOp)));
+      mlir::mqt::normalizeGlobalPhases(*moduleOp);
       ASSERT_TRUE(succeeded(verify(*moduleOp)));
       auto function = moduleOp->lookupSymbol<func::FuncOp>("main");
       auto phases = llvm::make_filter_range(
@@ -1190,8 +1189,8 @@ TEST_F(GlobalPhaseNormalizationTest, DropPreservesObservableControlledPhase) {
   pm.addPass(createQCToQCO());
   ASSERT_TRUE(succeeded(pm.run(*moduleOp)));
   IRRewriter rewriter(context.get());
-  ASSERT_TRUE(
-      succeeded(mlir::mqt::normalizeAndDropEntryPhase(*moduleOp, rewriter)));
+  mlir::mqt::normalizeGlobalPhases(*moduleOp, rewriter,
+                                   /*dropEntryPhase=*/true);
   ASSERT_TRUE(succeeded(verify(*moduleOp)));
   EXPECT_TRUE(
       moduleOp->lookupSymbol<func::FuncOp>("main").getArgument(0).use_empty());

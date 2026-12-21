@@ -2263,9 +2263,13 @@ Args:
 
 Preserve supplied unitary gates. Use explicit quantum optimization passes to
 cancel, fuse, or specialize gates.)pb")
-      .def("normalize_global_phases",
-           bindAction(&mlir::QCProgram::normalizeGlobalPhases),
-           "Normalize scoped global phases in place.")
+      .def(
+          "normalize_global_phases",
+          [](mlir::QCProgram& program) {
+            requireValid(program);
+            program.normalizeGlobalPhases();
+          },
+          "Normalize scoped global phases in place.")
       .def("to_openqasm2",
            bindConversion(&mlir::QCProgram::intoOpenQASM2,
                           "cannot export QC program to OpenQASM 2"),

@@ -120,15 +120,17 @@ fuseRun(RewriterBase& rewriter, UnitaryOpInterface head, FusableRunScan& run,
         function_ref<Value(double)> constant = nullptr,
         std::optional<size_t> maxNonZSteps = std::nullopt) {
   rewriter.setInsertionPoint(head);
-  const auto synthesized = decomposition::synthesizeUnitary1QEuler(
-      rewriter, head.getLoc(), head.getInputQubit(0), run.composed,
-      run.gateCount, run.hasNonBasisGate, basis, maxNonZSteps, constant);
-  if (!synthesized) {
+  double phase = 0.;
+  auto output = decomposition::synthesizeUnitary1QEuler(
+      rewriter, head.getLoc(), head.getInputQubit(0), run.composed, basis,
+      &phase, constant,
+      run.hasNonBasisGate ? std::nullopt : std::optional{run.gateCount},
+      maxNonZSteps);
+  if (!output) {
     return failure();
   }
-  decomposition::emitGPhaseIfNeeded(rewriter, head.getLoc(),
-                                    synthesized->globalPhase, phases);
-  rewriter.replaceAllUsesWith(run.tail.getOutputQubit(0), synthesized->qubit);
+  decomposition::emitGPhaseIfNeeded(rewriter, head.getLoc(), phase, phases);
+  rewriter.replaceAllUsesWith(run.tail.getOutputQubit(0), output);
   eraseFusableRun(rewriter, head, run.tail);
   return success();
 }
@@ -264,11 +266,12 @@ protected:
           return failed(fusion.apply(operation)) ? WalkResult::interrupt()
                                                  : WalkResult::advance();
         });
-    if (result.wasInterrupted() ||
-        failed(mlir::mqt::normalizeGlobalPhases(moduleOp))) {
+    if (result.wasInterrupted()) {
       moduleOp.emitError("fusion pipeline failed"); // LCOV_EXCL_LINE
       signalPassFailure();
+      return;
     }
+    mqt::normalizeGlobalPhases(moduleOp);
   }
 };
 

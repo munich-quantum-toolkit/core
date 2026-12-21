@@ -164,14 +164,13 @@ static bool foldPair(IRRewriter& rewriter, PauliGate* start, PauliGate* end,
       rewriter.setInsertionPointAfter(op);
     }
     auto& use = *qubit.use_begin();
-    const auto result = decomposition::synthesizeUnitary1QEuler(
+    auto result = decomposition::synthesizeUnitary1QEuler(
         rewriter, end->op.getLoc(), qubit,
         side == 0 || end->target == mqt::PauliAxis::Z
             ? matrix
             : frame * matrix * frame.adjoint(),
-        0, true, *basis);
-    phase += result->globalPhase;
-    rewriter.modifyOpInPlace(use.getOwner(), [&] { use.set(result->qubit); });
+        *basis, &phase);
+    rewriter.modifyOpInPlace(use.getOwner(), [&] { use.set(result); });
   };
   if (other) {
     emit(start->op, input, !reverse, ZOp::getUnitaryMatrix());

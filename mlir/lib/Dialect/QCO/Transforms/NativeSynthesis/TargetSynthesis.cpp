@@ -514,18 +514,6 @@ static FailureOr<SiteMap> collectStaticSites(Operation* root, bool indexed,
                                  : std::move(sites);
 }
 
-/// Normalize relative phase effects and discard only the unobservable global
-/// phase of an entry point when the target cannot represent it.
-static LogicalResult prepareGlobalPhases(ModuleOp moduleOp,
-                                         const bool dropEntryPhase,
-                                         RewriterBase* rewriter = nullptr) {
-  IRRewriter defaultRewriter(moduleOp.getContext());
-  auto& activeRewriter = rewriter != nullptr ? *rewriter : defaultRewriter;
-  return dropEntryPhase
-             ? mqt::normalizeAndDropEntryPhase(moduleOp, activeRewriter)
-             : mqt::normalizeGlobalPhases(moduleOp, activeRewriter);
-}
-
 static bool isOperandSwapInvariant(UnitaryOpInterface unitary) {
   Operation* operation = unitary.getOperation();
   if (isa<SWAPOp, iSWAPOp, RXXOp, RYYOp, RZZOp, XXMinusYYOp>(operation)) {
@@ -1402,12 +1390,9 @@ lowerNative(UnitaryOpInterface op, const CompilerTarget& target,
       return apply(0, [&](IRRewriter& rewriter) {
         double phase = local->phase;
         const auto emitLocal = [&](Value qubit, const Matrix2x2& matrix) {
-          const auto result = decomposition::synthesizeUnitary1QEuler(
-              rewriter, op.getLoc(), qubit, matrix, /*runSize=*/0,
-              /*hasNonBasisGate=*/true, *basis, std::nullopt,
+          return decomposition::synthesizeUnitary1QEuler(
+              rewriter, op.getLoc(), qubit, matrix, *basis, &phase,
               emit->constant(op.getLoc()));
-          phase += result->globalPhase;
-          return result->qubit;
         };
         auto first = emitLocal(op.getInputQubit(0), local->first);
         auto second = emitLocal(op.getInputQubit(1), local->second);
@@ -1455,18 +1440,13 @@ lowerNative(UnitaryOpInterface op, const CompilerTarget& target,
       });
     }
     return apply(0, [&](IRRewriter& rewriter) {
-      const auto synthesized = decomposition::synthesizeUnitary1QEuler(
-          rewriter, operation->getLoc(), op.getInputQubit(0), matrix,
-          /*runSize=*/1, /*hasNonBasisGate=*/true, *basis, std::nullopt,
+      double phase = 0.;
+      auto output = decomposition::synthesizeUnitary1QEuler(
+          rewriter, op.getLoc(), op.getInputQubit(0), matrix, *basis, &phase,
           emit->constant(op.getLoc()));
-      if (!synthesized) {
-        llvm::reportFatalInternalError(
-            "target single-qubit basis failed to synthesize a unitary matrix");
-      }
-      decomposition::emitGPhaseIfNeeded(rewriter, operation->getLoc(),
-                                        synthesized->globalPhase,
+      decomposition::emitGPhaseIfNeeded(rewriter, op.getLoc(), phase,
                                         &emit->phases);
-      rewriter.replaceOp(operation, synthesized->qubit);
+      rewriter.replaceOp(operation, output);
     });
   }
 
@@ -2289,9 +2269,10 @@ protected:
     NativeCostAnalysis analysis(compilationSeed(moduleOp, 2023));
     const auto changed = fuseGateRuns(rewriter, moduleOp, *basis, analysis,
                                       target, nullptr, Stage::BeforeRouting);
-    if (failed(changed) ||
-        (*changed && failed(mlir::mqt::normalizeGlobalPhases(moduleOp)))) {
+    if (failed(changed)) {
       signalPassFailure();
+    } else if (*changed) {
+      mqt::normalizeGlobalPhases(moduleOp, rewriter);
     }
   }
 };
@@ -2398,10 +2379,7 @@ protected:
                                        .setUseTopDownTraversal()
                                        .enableFolding(false)
                                        .enableConstantCSE(false);
-    if (failed(prepareGlobalPhases(moduleOp, dropGlobalPhases))) {
-      signalPassFailure();
-      return;
-    }
+    mqt::normalizeGlobalPhases(moduleOp, dropGlobalPhases);
     const bool indexed = environment.environment().supportsIndexedQubits();
     const auto& payload = environment.environment().payloadSpecification();
     const auto& format = payload.format();
@@ -2491,10 +2469,8 @@ protected:
         return;
       }
     }
-    if (targetBasis &&
-        failed(prepareGlobalPhases(moduleOp, dropGlobalPhases, &rewriter))) {
-      signalPassFailure();
-      return;
+    if (targetBasis) {
+      mqt::normalizeGlobalPhases(moduleOp, rewriter, dropGlobalPhases);
     }
     decomposition::SynthesisPhases phases(
         dropGlobalPhases ? mqt::getEntryPoint(moduleOp) : nullptr);
@@ -2599,10 +2575,7 @@ protected:
         signalPassFailure();
         return;
       }
-      if (failed(prepareGlobalPhases(moduleOp, dropGlobalPhases, &rewriter))) {
-        signalPassFailure();
-        return;
-      }
+      mqt::normalizeGlobalPhases(moduleOp, rewriter, dropGlobalPhases);
     }
     // Leave an already-native standalone input untouched.
     if (!cleanup_ && !listener.emittedLiteral) {

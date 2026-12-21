@@ -438,7 +438,7 @@ TEST_F(CompilerPipelineTest, TypedProgramsNormalizeGlobalPhases) {
   auto qco = QCOProgram::fromMLIRString(qcoSource);
   MQT_ASSERT_SUCCESS(qc);
   MQT_ASSERT_SUCCESS(qco);
-  ASSERT_TRUE(mlir::succeeded(qc->normalizeGlobalPhases()));
+  qc->normalizeGlobalPhases();
   ASSERT_TRUE(mlir::succeeded(qco->normalizeGlobalPhases()));
   EXPECT_EQ(StringRef(qc->str()).count("qc.gphase"), 1);
   EXPECT_EQ(StringRef(qco->str()).count("qco.gphase"), 1);
