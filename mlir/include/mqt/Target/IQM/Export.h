@@ -25,7 +25,8 @@ namespace qir {
 
 /// Export placed QIR Base Profile to an IQM circuit JSON object.
 ///
-/// Supports constant PRX and CZ gates followed by terminal measurements.
+/// Supports constant native gates and explicit barriers followed by terminal
+/// measurements.
 /// Each measurement must be recorded exactly once, in the desired output
 /// order. Output array labels and positions define IQM Qiskit measurement keys.
 /// Target sites supply the physical names; the module is not modified.

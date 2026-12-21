@@ -62,6 +62,7 @@ protected:
       declare void @__quantum__rt__initialize(ptr)
       declare void @__quantum__qis__prx__body(double, double, ptr)
       declare void @__quantum__qis__cz__body(ptr, ptr)
+      declare void @__quantum__qis__barrier__body(...)
       declare void @__quantum__qis__mz__body(ptr, ptr)
       declare void @__quantum__rt__array_record_output(i64, ptr)
       declare void @__quantum__rt__result_record_output(ptr, ptr)
@@ -139,6 +140,11 @@ TEST_F(IQMExportTest, PreservesNativeParametersAndRecordedOutputOrder) {
 TEST_F(IQMExportTest, RejectsUnsupportedCallsParametersAndControlFlow) {
   for (const auto* prefix : {
            "call void @unknown()\n",
+           "call void (...) @__quantum__qis__barrier__body(ptr null, ptr "
+           "null)\n",
+           "call void (...) @__quantum__qis__barrier__body(ptr inttoptr "
+           "(i64 4 to ptr))\n",
+           "call void (...) @__quantum__qis__barrier__body()\n",
            "call void @__quantum__qis__prx__body(double 0x7FF0000000000000, "
            "double 0.0, ptr null)\n",
            "call void @__quantum__qis__prx__body(double 0.5, double 0.0, ptr "

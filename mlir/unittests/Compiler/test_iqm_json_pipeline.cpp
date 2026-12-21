@@ -9,15 +9,18 @@
  */
 
 #include "mqt/Compiler/Programs.h"
+#include "mqt/Compiler/QDMIAdapter.h"
 #include "mqt/Compiler/Target.h"
 #include "mqt/Compiler/TargetEnvironment.h"
 #include "mqt/Dialect/QC/Builder/QCProgramBuilder.h"
+#include "mqt/Dialect/QIR/Utils/QIRNames.h"
 
 #include "gtest/gtest.h"
 
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/Support/LLVM.h"
 
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/Error.h"
@@ -256,7 +259,7 @@ TEST(IQMJSONPipelineTest, DelaysIndependentReadoutUntilRoutedGatesFinish) {
 }
 
 TEST(IQMJSONPipelineTest,
-     NativeExportPreparesClassicalControlAndOmitsBarriers) {
+     NativeExportPreparesClassicalControlAndPreservesBarrierLoci) {
   auto qc = QCProgram::fromOpenQASMString(R"qasm(
     OPENQASM 3.0;
     output bit[2] result;
@@ -264,6 +267,7 @@ TEST(IQMJSONPipelineTest,
     if (scratch == 1) { r(0.25, 0.5) $5; }
     barrier $5, $17;
     r(0.75, 1.0) $17;
+    barrier $17;
     result[0] = measure $5;
     result[1] = measure $17;
   )qasm");
@@ -272,16 +276,85 @@ TEST(IQMJSONPipelineTest,
   auto output = std::move(*qc).intoIQMJSON(environment.target());
   ASSERT_TRUE(succeeded(output));
   const auto circuit = llvm::cantFail(llvm::json::parse(output->source()));
+  EXPECT_EQ(*circuit.getAsObject()->get("instructions"),
+            llvm::cantFail(llvm::json::parse(R"json([
+    {"name":"prx","locus":["readout-b"],"args":{"angle":0.25,"phase":0.5}},
+    {"name":"barrier","locus":["readout-b","readout-a"],"args":{}},
+    {"name":"prx","locus":["readout-a"],"args":{"angle":0.75,"phase":1.0}},
+    {"name":"barrier","locus":["readout-a"],"args":{}},
+    {"name":"measure","locus":["readout-b"],"args":{"key":"result_2_0_0"}},
+    {"name":"measure","locus":["readout-a"],"args":{"key":"result_2_0_1"}}
+  ])json")));
+}
+
+TEST(IQMJSONPipelineTest, CompiledPayloadRetainsBarrierBetweenPlacedRotations) {
+  constexpr auto source = R"qasm(
+    OPENQASM 3.0;
+    qubit[2] q;
+    bit[2] result;
+    r(0.25, 0.5) q[0];
+    barrier q;
+    r(0.75, 1.0) q[1];
+    result = measure q;
+  )qasm";
+  auto qc = llvm::cantFail(QCProgram::fromOpenQASMString(source));
+  auto output = CompiledProgram::compile(qc.copy(), makeIQMEnvironment());
+  ASSERT_TRUE(static_cast<bool>(output)) << llvm::toString(output.takeError());
+  const auto circuit = llvm::cantFail(llvm::json::parse(output->payload()));
   const auto& instructions = *circuit.getAsObject()->getArray("instructions");
-  ASSERT_EQ(instructions.size(), 4U);
+  ASSERT_EQ(instructions.size(), 5U);
   EXPECT_EQ(instructions[0].getAsObject()->getString("name"), "prx");
-  EXPECT_EQ(instructions[1].getAsObject()->getString("name"), "prx");
-  EXPECT_EQ(instructions[2].getAsObject()->getString("name"), "measure");
-  EXPECT_EQ(instructions[3].getAsObject()->getString("name"), "measure");
-  EXPECT_EQ(
-      instructions[0].getAsObject()->getObject("args")->getNumber("angle"),
-      0.25);
-  EXPECT_EQ(
-      instructions[1].getAsObject()->getObject("args")->getNumber("angle"),
-      0.75);
+  EXPECT_EQ(instructions[1].getAsObject()->getString("name"), "barrier");
+  EXPECT_EQ(instructions[2].getAsObject()->getString("name"), "prx");
+  const auto& locus = *instructions[1].getAsObject()->getArray("locus");
+  ASSERT_EQ(locus.size(), 2U);
+  EXPECT_TRUE(llvm::is_contained(
+      locus, instructions[0].getAsObject()->getArray("locus")->front()));
+  EXPECT_TRUE(llvm::is_contained(
+      locus, instructions[2].getAsObject()->getArray("locus")->front()));
+  EXPECT_NE(instructions[0].getAsObject()->getArray("locus")->front(),
+            instructions[2].getAsObject()->getArray("locus")->front());
+
+  // Ordinary QIR export retains its existing barrier-free contract.
+  auto qirProgram = std::move(qc).intoQIR(QIRProfile::Base);
+  ASSERT_TRUE(succeeded(qirProgram));
+  auto llvmIR = std::move(*qirProgram).intoLLVMIR(PayloadEncoding::Text);
+  ASSERT_TRUE(succeeded(llvmIR));
+  EXPECT_FALSE(StringRef(*llvmIR).contains(mlir::qir::QIR_BARRIER));
+}
+
+TEST(IQMJSONPipelineTest, RejectsBarriersThatWouldRescheduleReadout) {
+  const auto environment = makeIQMEnvironment();
+  auto physical = llvm::cantFail(QCProgram::fromOpenQASMString(R"qasm(
+    OPENQASM 3.0;
+    bit[2] result;
+    r(0.25, 0.5) $5;
+    result[0] = measure $5;
+    barrier $5, $17;
+    r(0.75, 1.0) $17;
+    result[1] = measure $17;
+  )qasm"));
+  auto program = CompiledProgram::serialize(physical.copy(), environment);
+  ASSERT_FALSE(static_cast<bool>(program));
+  const auto nativeError = llvm::toString(program.takeError());
+  EXPECT_TRUE(StringRef(nativeError)
+                  .contains("forbids using a qubit after measurement"))
+      << nativeError;
+
+  auto qc = llvm::cantFail(QCProgram::fromOpenQASMString(R"qasm(
+    OPENQASM 3.0;
+    qubit[2] q;
+    bit[2] result;
+    r(0.25, 0.5) q[0];
+    result[0] = measure q[0];
+    barrier q;
+    r(0.75, 1.0) q[1];
+    result[1] = measure q[1];
+  )qasm"));
+  auto compiled = CompiledProgram::compile(std::move(qc), environment);
+  ASSERT_FALSE(static_cast<bool>(compiled));
+  const auto compiledError = llvm::toString(compiled.takeError());
+  EXPECT_TRUE(StringRef(compiledError)
+                  .contains("forbids using a qubit after measurement"))
+      << compiledError;
 }
