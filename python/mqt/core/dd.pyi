@@ -9,8 +9,7 @@
 """MQT Core decision diagram module."""
 
 import enum
-from collections.abc import Sequence
-from collections.abc import Set as AbstractSet
+from collections.abc import Iterable, Sequence
 from typing import Annotated
 
 import numpy as np
@@ -434,7 +433,7 @@ class DDPackage:
         matrix: Annotated[NDArray[np.complex128], {"shape": (None, None)}],
         targets: Sequence[int],
         *,
-        controls: AbstractSet[Control | int] = ...,
+        controls: Iterable[Control | int] = ...,
     ) -> MatrixDD:
         """Embed a local gate on ordered target qubits.
 
@@ -442,8 +441,10 @@ class DDPackage:
             matrix: A square matrix with one row per target basis state.
             targets: Distinct qubit indices, most significant first. An empty
                 sequence takes a one-by-one matrix.
-            controls: Control qubits disjoint from the targets. Integers denote
-                positive controls. A controlled gate needs one to three targets.
+            controls: Distinct control qubits disjoint from the targets.
+                Integers denote positive controls. A controlled gate needs one
+                to three targets. Use a list or generator to detect duplicates
+                before a set removes them.
 
         Returns:
             The matrix DD, with identity on the remaining qubits.

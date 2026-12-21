@@ -16,12 +16,13 @@
 #include "llvm/Support/raw_ostream.h"
 
 #include <array>
+#include <compare>
 #include <complex>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <numbers>
-#include <set>
 #include <string>
 #include <type_traits>
 #include <vector>
@@ -64,34 +65,12 @@ struct Control {
         << (type == Type::Pos ? "Pos" : "Neg") << "\")";
     return result;
   }
+
+  auto operator<=>(const Control&) const = default;
 };
 
-inline bool operator<(const Control& lhs, const Control& rhs) {
-  return lhs.qubit < rhs.qubit ||
-         (lhs.qubit == rhs.qubit && lhs.type < rhs.type);
-}
-
-inline bool operator==(const Control& lhs, const Control& rhs) {
-  return lhs.qubit == rhs.qubit && lhs.type == rhs.type;
-}
-
-/// Compare controls by qubit index.
-struct CompareControl {
-  using is_transparent [[maybe_unused]] = void;
-
-  bool operator()(const Control& lhs, const Control& rhs) const {
-    return lhs < rhs;
-  }
-  bool operator()(const Qubit lhs, const Control& rhs) const {
-    return lhs < rhs.qubit;
-  }
-  bool operator()(const Control& lhs, const Qubit rhs) const {
-    return lhs.qubit < rhs;
-  }
-};
-
-/// Controls sorted by qubit index and polarity.
-using Controls = std::set<Control, CompareControl>;
+/// Control qubits and their polarities, in any order.
+using Controls = std::vector<Control>;
 
 /// Floating point type to use for computations
 ///
@@ -176,7 +155,10 @@ concept IsMatrix = std::is_same_v<T, mNode>;
 
 template <> struct std::hash<dd::Control> {
   std::size_t operator()(const dd::Control& control) const noexcept {
-    return std::hash<dd::Qubit>{}(control.qubit) ^
-           std::hash<dd::Control::Type>{}(control.type);
+    // A positive control compares equal to its integer index in Python.
+    constexpr auto offset =
+        std::size_t{1} + std::numeric_limits<dd::Qubit>::max();
+    return control.qubit +
+           (control.type == dd::Control::Type::Neg ? offset : 0);
   }
 };
