@@ -900,29 +900,23 @@ Expected<std::optional<bool>> Device::isFullyConnected() const {
 }
 Expected<std::optional<std::vector<std::pair<Site, Site>>>>
 Device::getCouplingMap() const {
-  auto qdmiCouplingMapResult = queryProperty<
-      std::optional<std::vector<std::pair<QDMI_Site, QDMI_Site>>>>(
+  using Edge = std::array<QDMI_Site, 2>;
+  static_assert(sizeof(Edge) == 2 * sizeof(QDMI_Site));
+  auto edges = queryProperty<std::optional<llvm::SmallVector<Edge, 0>>>(
       QDMI_DEVICE_PROPERTY_COUPLINGMAP);
-  if (!qdmiCouplingMapResult) {
-    return qdmiCouplingMapResult.takeError();
+  if (!edges) {
+    return edges.takeError();
   }
-  auto& qdmiCouplingMap = (*qdmiCouplingMapResult);
-  if (!qdmiCouplingMap.has_value()) {
-    return std::optional<std::vector<std::pair<Site, Site>>>{};
+  if (!*edges) {
+    return std::nullopt;
   }
-
-  std::vector<std::pair<Site, Site>> couplingMap;
-  couplingMap.reserve(qdmiCouplingMap->size());
-  std::ranges::transform(*qdmiCouplingMap, std::back_inserter(couplingMap),
-                         [this](const std::pair<QDMI_Site, QDMI_Site>& pair)
-                             -> std::pair<Site, Site> {
-                           return {
-                               Site{device_, session_, pair.first},
-                               Site{device_, session_, pair.second},
-                           };
-                         });
-  return std::optional<std::vector<std::pair<Site, Site>>>{
-      std::move(couplingMap)};
+  std::vector<std::pair<Site, Site>> pairs;
+  pairs.reserve((*edges)->size());
+  for (const auto& [first, second] : **edges) {
+    pairs.emplace_back(Site{device_, session_, first},
+                       Site{device_, session_, second});
+  }
+  return std::optional{std::move(pairs)};
 }
 
 Expected<std::optional<size_t>> Device::getQueueLength() const {

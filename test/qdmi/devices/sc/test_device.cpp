@@ -281,6 +281,14 @@ TEST(ScRuntimeConfiguration, PreservesUnsortedTuplesAndPartialOverrides) {
       sites[1], sites[2], sites[0], sites[1], sites[2], sites[0],
   };
   std::array<MQT_SC_QDMI_Site, 6> flattened{};
+  size_t bytes = 0;
+  EXPECT_EQ(MQT_SC_QDMI_device_session_query_device_property(
+                session, QDMI_DEVICE_PROPERTY_COUPLINGMAP, sizeof(flattened),
+                static_cast<void*>(flattened.data()), &bytes),
+            QDMI_SUCCESS);
+  EXPECT_EQ(bytes, expected.size() * sizeof(MQT_SC_QDMI_Site));
+  EXPECT_EQ(flattened, expected);
+  flattened.fill(nullptr);
   EXPECT_EQ(MQT_SC_QDMI_device_session_query_operation_property(
                 session, operation, 0, nullptr, 0, nullptr,
                 QDMI_OPERATION_PROPERTY_SITES, sizeof(flattened),

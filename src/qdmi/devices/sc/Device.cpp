@@ -21,9 +21,10 @@
 #include "qdmi/common/Diagnostics.hpp"
 #include "qdmi/devices/sc/Configuration.hpp"
 
+#include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/Error.h"
 
-#include <algorithm>
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
@@ -32,30 +33,24 @@
 #include <span>
 #include <string>
 #include <string_view>
-#include <utility>
-#include <vector>
 
-namespace {
-[[nodiscard]] bool
-siteTupleLess(const std::span<const MQT_SC_QDMI_Site> first,
-              const std::span<const MQT_SC_QDMI_Site> second) {
-  return std::ranges::lexicographical_compare(first, second, {},
-                                              &MQT_SC_QDMI_Site_impl_d::id,
-                                              &MQT_SC_QDMI_Site_impl_d::id);
-}
-
-[[nodiscard]] MQT_SC_QDMI_Operation_impl_d::SiteTuple
-materializeTuple(const std::vector<uint64_t>& indices,
-                 const std::vector<MQT_SC_QDMI_Site>& sites) {
-  MQT_SC_QDMI_Operation_impl_d::SiteTuple tuple;
-  tuple.reserve(indices.size());
-  for (const auto index : indices) {
-    assert(index < sites.size());
-    tuple.emplace_back(sites[index]);
+void MQT_SC_QDMI_Operation_impl_d::Placements::index(const size_t arity) {
+  assert(arity != 0 && handles.size() % arity == 0);
+  tuples.reserve(handles.size() / arity);
+  llvm::ArrayRef<MQT_SC_QDMI_Site> remaining(handles);
+  while (!remaining.empty()) {
+    tuples.insert(remaining.take_front(arity));
+    remaining = remaining.drop_front(arity);
   }
-  return tuple;
 }
-} // namespace
+
+const MQT_SC_QDMI_Operation_impl_d::Placements&
+MQT_SC_QDMI_Operation_impl_d::placements() const {
+  if (explicitSites) {
+    return *explicitSites;
+  }
+  return numQubits == 1 ? owner->sites : owner->couplingMap;
+}
 
 int MQT_SC_QDMI_Device_Session_impl_d::init() {
   if (status != Status::ALLOCATED) {
@@ -79,14 +74,14 @@ int MQT_SC_QDMI_Device_Session_impl_d::init() {
 
   // Resize once before publishing pointers to the session-owned objects.
   siteStorage.resize(configuration.numQubits);
-  sites.reserve(configuration.numQubits);
+  sites.handles.reserve(configuration.numQubits);
   for (uint64_t id = 0; id < configuration.numQubits; ++id) {
     auto* site = &siteStorage[id];
     site->owner = this;
     site->id = id;
     site->t1 = configuration.qubitProperties.defaults.t1;
     site->t2 = configuration.qubitProperties.defaults.t2;
-    sites.emplace_back(site);
+    sites.handles.emplace_back(site);
   }
   for (const auto& qubitOverride : configuration.qubitProperties.overrides) {
     auto* site = &siteStorage[qubitOverride.qubit];
@@ -101,10 +96,13 @@ int MQT_SC_QDMI_Device_Session_impl_d::init() {
     }
   }
 
-  couplingMap.reserve(configuration.couplings.size());
+  sites.index(1);
+  couplingMap.handles.reserve(2 * configuration.couplings.size());
   for (const auto& [first, second] : configuration.couplings) {
-    couplingMap.emplace_back(sites[first], sites[second]);
+    couplingMap.handles.push_back(sites.handles[first]);
+    couplingMap.handles.push_back(sites.handles[second]);
   }
+  couplingMap.index(2);
 
   operationStorage.resize(configuration.operations.size());
   operations.reserve(configuration.operations.size());
@@ -120,43 +118,38 @@ int MQT_SC_QDMI_Device_Session_impl_d::init() {
         .fidelity = operationConfiguration.fidelity,
     };
     if (operationConfiguration.sites) {
+      auto& custom = operation->explicitSites.emplace();
+      custom.handles.reserve(operationConfiguration.sites->size() *
+                             operation->numQubits);
       for (const auto& tuple : *operationConfiguration.sites) {
-        operation->supportedSites.emplace_back(materializeTuple(tuple, sites));
+        for (const auto index : tuple) {
+          custom.handles.push_back(sites.handles[index]);
+        }
       }
-    } else if (operation->numQubits == 1) {
-      for (auto* const site : sites) {
-        operation->supportedSites.push_back({site});
-      }
-    } else if (operation->numQubits == 2) {
-      for (const auto& [first, second] : couplingMap) {
-        operation->supportedSites.push_back({first, second});
-      }
+      custom.index(operation->numQubits);
     }
-    for (const auto& tuple : operation->supportedSites) {
-      operation->flattenedSites.insert(operation->flattenedSites.end(),
-                                       tuple.begin(), tuple.end());
-    }
-    // Keep the public flattened site list in its configured order.
-    std::ranges::sort(operation->supportedSites, siteTupleLess);
+    const auto& tuples = operation->placements().tuples;
     for (const auto& siteOverride : operationConfiguration.siteOverrides) {
-      auto tuple = materializeTuple(siteOverride.sites, sites);
-      operation->overrides.emplace_back(
-          std::move(tuple), MQT_SC_QDMI_Operation_impl_d::Calibration{
-                                .duration = siteOverride.duration,
-                                .fidelity = siteOverride.fidelity,
-                            });
+      llvm::SmallVector<MQT_SC_QDMI_Site, 2> tuple;
+      for (const auto index : siteOverride.sites) {
+        tuple.push_back(sites.handles[index]);
+      }
+      const auto found = tuples.find(tuple);
+      assert(found != tuples.end() && "configuration validates override sites");
+      auto& calibration = operation->overrides[*found];
+      calibration.duration = siteOverride.duration
+                                 ? siteOverride.duration
+                                 : operation->defaults.duration;
+      calibration.fidelity = siteOverride.fidelity
+                                 ? siteOverride.fidelity
+                                 : operation->defaults.fidelity;
     }
-    std::ranges::sort(
-        operation->overrides, siteTupleLess,
-        &std::pair<MQT_SC_QDMI_Operation_impl_d::SiteTuple,
-                   MQT_SC_QDMI_Operation_impl_d::Calibration>::first);
     operations.emplace_back(operation);
   }
 
   name = configuration.name;
   durationUnit = configuration.durationUnit.unit;
   durationScaleFactor = configuration.durationUnit.scaleFactor;
-  qubitsNum = static_cast<size_t>(configuration.numQubits);
   status = Status::INITIALIZED;
   return QDMI_SUCCESS;
 }
@@ -199,19 +192,20 @@ int MQT_SC_QDMI_Device_Session_impl_d::queryDeviceProperty(
   case QDMI_DEVICE_PROPERTY_STATUS:
     return qdmi::writeValue(QDMI_DEVICE_STATUS_IDLE, size, value, sizeRet);
   case QDMI_DEVICE_PROPERTY_QUBITSNUM:
-    return qdmi::writeValue(qubitsNum, size, value, sizeRet);
+    return qdmi::writeValue(siteStorage.size(), size, value, sizeRet);
   case QDMI_DEVICE_PROPERTY_DURATIONUNIT:
     return qdmi::writeString(durationUnit, size, value, sizeRet);
   case QDMI_DEVICE_PROPERTY_DURATIONSCALEFACTOR:
     return qdmi::writeValue(durationScaleFactor, size, value, sizeRet);
   case QDMI_DEVICE_PROPERTY_SITES:
-    return qdmi::writeList(sites, size, value, sizeRet);
+    return qdmi::writeList(sites.handles, size, value, sizeRet);
   case QDMI_DEVICE_PROPERTY_ISFULLYCONNECTED:
     return qdmi::writeValue(
-        qdmi::detail::coversAllPlacements(sites.size(), 2, couplingMap.size()),
+        qdmi::detail::coversAllPlacements(siteStorage.size(), 2,
+                                          couplingMap.tuples.size()),
         size, value, sizeRet);
   case QDMI_DEVICE_PROPERTY_COUPLINGMAP:
-    return qdmi::writeList(couplingMap, size, value, sizeRet);
+    return qdmi::writeList(couplingMap.handles, size, value, sizeRet);
   case QDMI_DEVICE_PROPERTY_OPERATIONS:
     return qdmi::writeList(operations, size, value, sizeRet);
   case QDMI_DEVICE_PROPERTY_SUPPORTEDPROGRAMFORMATS:
@@ -291,12 +285,13 @@ int MQT_SC_QDMI_Operation_impl_d::queryProperty(
       QDMI_IS_INVALID_ENUM_VALUE(property, QDMI_OPERATION_PROPERTY)) {
     return QDMI_ERROR_INVALIDARGUMENT;
   }
-  const std::span tuple{sites, numSites};
+  const llvm::ArrayRef<MQT_SC_QDMI_Site> tuple(sites, numSites);
+  const auto& supported = placements();
   if (sites != nullptr) {
     if (numSites != numQubits) {
       return QDMI_ERROR_INVALIDARGUMENT;
     }
-    if (!std::ranges::binary_search(supportedSites, tuple, siteTupleLess)) {
+    if (!supported.tuples.contains(tuple)) {
       return QDMI_ERROR_NOTSUPPORTED;
     }
   }
@@ -312,34 +307,19 @@ int MQT_SC_QDMI_Operation_impl_d::queryProperty(
     return qdmi::writeValue(numQubits, size, value, sizeRet);
   case QDMI_OPERATION_PROPERTY_ISAPPLICABLEEVERYWHERE:
     return qdmi::writeValue(
-        qdmi::detail::coversAllPlacements(owner->sites.size(), numQubits,
-                                          supportedSites.size()),
+        qdmi::detail::coversAllPlacements(owner->siteStorage.size(), numQubits,
+                                          supported.tuples.size()),
         size, value, sizeRet);
   case QDMI_OPERATION_PROPERTY_SITES:
-    return qdmi::writeList(flattenedSites, size, value, sizeRet);
+    return qdmi::writeList(supported.handles, size, value, sizeRet);
   case QDMI_OPERATION_PROPERTY_DURATION:
   case QDMI_OPERATION_PROPERTY_FIDELITY:
     break;
   default:
     return QDMI_ERROR_NOTSUPPORTED;
   }
-  const auto calibration = [&]() -> Calibration {
-    if (!tuple.empty()) {
-      if (const auto found = std::ranges::lower_bound(
-              overrides, tuple, siteTupleLess,
-              &std::pair<MQT_SC_QDMI_Operation_impl_d::SiteTuple,
-                         Calibration>::first);
-          found != overrides.end() && std::ranges::equal(found->first, tuple)) {
-        return {
-            .duration = found->second.duration ? found->second.duration
-                                               : defaults.duration,
-            .fidelity = found->second.fidelity ? found->second.fidelity
-                                               : defaults.fidelity,
-        };
-      }
-    }
-    return defaults;
-  }();
+  const auto found = overrides.find(tuple);
+  const auto& calibration = found == overrides.end() ? defaults : found->second;
   if (property == QDMI_OPERATION_PROPERTY_DURATION) {
     return calibration.duration
                ? qdmi::writeValue(*calibration.duration, size, value, sizeRet)
