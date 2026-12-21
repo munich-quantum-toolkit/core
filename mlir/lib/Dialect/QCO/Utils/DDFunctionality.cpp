@@ -523,8 +523,7 @@ static LogicalResult applyUnitary(UnitaryOpInterface unitary, WalkState& walk,
                << "power requires a constant body and a finite exponent";
       }
       local = std::move(*matrix);
-    } else if (!unitary.hasCompileTimeKnownUnitaryMatrix() ||
-               !unitary.getUnitaryMatrixDynamic(local)) {
+    } else if (!unitary.getUnitaryMatrixDynamic(local)) {
       return unitary.emitError()
              << "unitary must have a compile-time constant matrix";
     }

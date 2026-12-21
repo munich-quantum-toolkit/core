@@ -615,7 +615,7 @@ TEST_F(QCOMatrixTest, ComposeNTargetRejectsExcessiveTargets) {
   auto moduleOp = QCOProgramBuilder::build(context.get(), inverseTwoRxRy);
   ASSERT_TRUE(moduleOp);
   EXPECT_FALSE(composeBodyMatrix(*firstInvOp(*moduleOp).getBody(),
-                                 kMaxModifierTargetQubits + 1)
+                                 kMaxDenseMatrixQubits + 1)
                    .has_value());
 }
 
@@ -721,8 +721,6 @@ TEST_F(QCOMatrixTest, PowMatrixAvailabilityContract) {
   auto staticModule = QCOProgramBuilder::build(context.get(), powHalfX);
   ASSERT_TRUE(staticModule);
   auto staticPow = firstPowOp(*staticModule);
-  EXPECT_TRUE(staticPow.hasCompileTimeKnownUnitaryMatrix());
-  EXPECT_TRUE(staticPow.getUnitaryMatrix().has_value());
   // A subsequent integral power can make the fractional part observable.
   for (const double exponent : {5.e-16, 1. - 0x1p-50}) {
     const auto matrix = staticPow.getUnitaryMatrix(exponent);
@@ -741,19 +739,16 @@ TEST_F(QCOMatrixTest, PowMatrixAvailabilityContract) {
                                            builder.getF64FloatAttr(0.25));
   staticPow->setOperand(
       0, arith::AddFOp::create(builder, staticPow.getLoc(), quarter, quarter));
-  EXPECT_TRUE(staticPow.hasCompileTimeKnownUnitaryMatrix());
   const auto computed = staticPow.getUnitaryMatrix();
   ASSERT_TRUE(computed);
   EXPECT_TRUE(computed->isApprox(*literal));
 
   makePowExponentDynamic(*staticModule);
-  EXPECT_FALSE(staticPow.hasCompileTimeKnownUnitaryMatrix());
   EXPECT_FALSE(staticPow.getUnitaryMatrix().has_value());
 
   auto emptyModule = QCOProgramBuilder::build(context.get(), emptyPow);
   ASSERT_TRUE(emptyModule);
   auto empty = firstPowOp(*emptyModule);
-  EXPECT_TRUE(empty.hasCompileTimeKnownUnitaryMatrix());
   ASSERT_TRUE(empty.getUnitaryMatrix());
   EXPECT_TRUE(empty.getUnitaryMatrix()->isApprox(DynamicMatrix::identity(4)));
 
@@ -761,7 +756,6 @@ TEST_F(QCOMatrixTest, PowMatrixAvailabilityContract) {
       QCOProgramBuilder::build(context.get(), powThreeQubitBody);
   ASSERT_TRUE(threeQubitModule);
   auto threeQubit = firstPowOp(*threeQubitModule);
-  EXPECT_TRUE(threeQubit.hasCompileTimeKnownUnitaryMatrix());
   ASSERT_TRUE(threeQubit.getUnitaryMatrix());
   EXPECT_TRUE(
       threeQubit.getUnitaryMatrix()->isApprox(DynamicMatrix::identity(8)));
@@ -770,7 +764,6 @@ TEST_F(QCOMatrixTest, PowMatrixAvailabilityContract) {
   ASSERT_TRUE(dynamicBodyModule);
   auto dynamicBody = firstPowOp(*dynamicBodyModule);
   makePowBodyParameterDynamic(*dynamicBodyModule);
-  EXPECT_FALSE(dynamicBody.hasCompileTimeKnownUnitaryMatrix());
   EXPECT_FALSE(dynamicBody.getUnitaryMatrix().has_value());
 }
 
@@ -1742,10 +1735,20 @@ TEST_F(QCOMatrixTest, ModifierMatrixRejectsReorderedYield) {
   EXPECT_FALSE(firstInvOp(*moduleOp).getUnitaryMatrix());
 }
 
+TEST_F(QCOMatrixTest, WideBarrierHasNoDenseOrTruncatedIdentity) {
+  QCOProgramBuilder builder(context.get());
+  auto q = builder.allocQubitRegister(65);
+  auto wires = builder.barrier(q.qubits);
+  auto op = wires.front().getDefiningOp<UnitaryOpInterface>();
+  ASSERT_TRUE(op);
+  EXPECT_FALSE(op.getUnitaryMatrix<Matrix2x2>());
+  EXPECT_FALSE(op.getUnitaryMatrix<DynamicMatrix>());
+}
+
 TEST_F(QCOMatrixTest, ModifierMatricesRespectTotalWidthLimit) {
   auto moduleOp =
       QCOProgramBuilder::build(context.get(), [](QCOProgramBuilder& b) {
-        auto q = b.allocQubitRegister(kMaxModifierTargetQubits + 1);
+        auto q = b.allocQubitRegister(kMaxDenseMatrixQubits + 1);
         auto out = b.inv(q.qubits, [](ValueRange args) { return args; });
         auto powered = b.pow(0.0, out, [](ValueRange args) { return args; });
         auto [controls, targets] =

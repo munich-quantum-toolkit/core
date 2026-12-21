@@ -9,20 +9,16 @@
  */
 
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
+#include "mqt/Dialect/QCO/QCOUtils.h"
 #include "mqt/Dialect/QCO/Utils/Matrix.h"
 
-#include "mlir/IR/Builders.h"
-#include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/MLIRContext.h"
-#include "mlir/IR/OperationSupport.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/Value.h"
 #include "mlir/Support/LLVM.h"
 
-#include "llvm/ADT/SmallVector.h"
-
-#include <cstddef>
 #include <cstdint>
+#include <optional>
 
 using namespace mlir;
 using namespace mlir::qco;
@@ -49,23 +45,16 @@ struct MergeSubsequentBarrier final : OpRewritePattern<BarrierOp> {
 
 } // namespace
 
-void BarrierOp::build(OpBuilder& odsBuilder, OperationState& odsState,
-                      ValueRange qubits, StringAttr label) {
-  SmallVector<Type> resultTypes;
-  resultTypes.reserve(qubits.size());
-  for (auto qubit : qubits) {
-    resultTypes.push_back(qubit.getType());
-  }
-  build(odsBuilder, odsState, resultTypes, qubits, label);
-}
-
 void BarrierOp::getCanonicalizationPatterns(RewritePatternSet& results,
                                             MLIRContext* context) {
   results.add<MergeSubsequentBarrier>(context);
 }
 
-DynamicMatrix BarrierOp::getUnitaryMatrix() {
-  const auto numQubits = getQubitsIn().size();
+std::optional<DynamicMatrix> BarrierOp::getUnitaryMatrix() {
+  const auto numQubits = getNumQubits();
+  if (numQubits > kMaxDenseMatrixQubits) {
+    return std::nullopt;
+  }
   return DynamicMatrix::identity(
       static_cast<int64_t>(uint64_t{1} << numQubits));
 }

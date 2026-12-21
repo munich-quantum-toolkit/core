@@ -19,6 +19,7 @@
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
 #include "mqt/Dialect/QCO/Utils/FunctionUtils.h"
 #include "mqt/Dialect/QCO/Utils/Layout.h"
+#include "mqt/Dialect/QCO/Utils/Matrix.h"
 #include "mqt/Dialect/QTensor/IR/QTensorOps.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -879,8 +880,7 @@ static Operation* skipLocalGates(Operation* op, bool seenGate,
     if (auto gate = dyn_cast<UnitaryOpInterface>(op);
         gate && gate.isSingleQubit() && op->getNumRegions() == 0) {
       if (checkSites &&
-          !(target->synthesisBasis() &&
-            gate.hasCompileTimeKnownUnitaryMatrix()) &&
+          !(target->synthesisBasis() && gate.getUnitaryMatrix<Matrix2x2>()) &&
           !target->supports(op)) {
         return nullptr;
       }

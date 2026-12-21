@@ -195,17 +195,13 @@ void CtrlOp::getLoweringPatterns(RewritePatternSet& results,
   getCanonicalizationPatterns(results, context);
 }
 
-bool CtrlOp::hasCompileTimeKnownUnitaryMatrix() {
-  return all_of(getBody()->getOps<UnitaryOpInterface>(),
-                [](UnitaryOpInterface op) {
-                  return op.hasCompileTimeKnownUnitaryMatrix();
-                });
-}
-
 bool CtrlOp::getUnitaryMatrix4x4(Matrix4x4& out) {
+  if (getNumQubits() != 2) {
+    return false;
+  }
   auto gate =
       dyn_cast_if_present<UnitaryOpInterface>(getSingleTargetGate(*this));
-  if (!gate || getNumOperands() != 2 || !gate.isSingleQubit()) {
+  if (!gate || !gate.isSingleQubit()) {
     const auto matrix = getUnitaryMatrix();
     return matrix && out.assignFrom(*matrix);
   }
@@ -223,7 +219,7 @@ bool CtrlOp::getUnitaryMatrix4x4(Matrix4x4& out) {
 }
 
 std::optional<DynamicMatrix> CtrlOp::getUnitaryMatrix() {
-  if (getNumQubits() > kMaxModifierTargetQubits) {
+  if (getNumQubits() > kMaxDenseMatrixQubits) {
     return std::nullopt;
   }
   const auto body = composeBodyMatrix(*getBody(), getNumTargets());

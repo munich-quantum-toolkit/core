@@ -100,6 +100,12 @@ def UnitaryOpInterface : MQT_UnitaryOpInterface<[WireOpInterface]> {
 
   defvar unitaryMatrixMethodBody = [{
       using OutputT = std::remove_cvref_t<decltype(out)>;
+      if constexpr (FixedMatrix<OutputT>) {
+        constexpr size_t width = std::is_same_v<OutputT, Matrix2x2> ? 1 : 2;
+        if ($_op.getNumQubits() != width) {
+          return false;
+        }
+      }
       auto assign = [&out](auto&& matrix) {
         using InputT = std::remove_cvref_t<decltype(matrix)>;
         if constexpr (std::is_same_v<OutputT, InputT>) {
@@ -119,10 +125,8 @@ def UnitaryOpInterface : MQT_UnitaryOpInterface<[WireOpInterface]> {
           return assign(std::move(*matrix));
         }
         return false;
-      } else if constexpr (requires { $_op.getUnitaryMatrix(); }) {
-        return assign($_op.getUnitaryMatrix());
       } else {
-        llvm::reportFatalUsageError("Operation '" + $_op.getBaseSymbol() + "' has no unitary matrix definition!");
+        return assign($_op.getUnitaryMatrix());
       }
     }];
 
@@ -150,10 +154,7 @@ def UnitaryOpInterface : MQT_UnitaryOpInterface<[WireOpInterface]> {
   ];
 
   let matrixMethods =
-      [InterfaceMethod<"Returns true if the operation has a compile-time known "
-                       "unitary matrix representation, false otherwise.",
-                       "bool", "hasCompileTimeKnownUnitaryMatrix", (ins)>,
-       InterfaceMethod<"Populates the given 2x2 unitary matrix if possible.",
+      [InterfaceMethod<"Populates the given 2x2 unitary matrix if possible.",
                        "bool", "getUnitaryMatrix2x2", (ins "Matrix2x2&":$out),
                        unitaryMatrixMethodBody>,
        InterfaceMethod<"Populates the given 4x4 unitary matrix if possible.",
@@ -165,6 +166,8 @@ def UnitaryOpInterface : MQT_UnitaryOpInterface<[WireOpInterface]> {
                        unitaryMatrixMethodBody>];
 
   let extraClassDeclaration = [{
+        /// Return the requested matrix when its shape, parameters and
+        /// numerical decomposition permit it, or std::nullopt.
         template<SupportedMatrix MatrixType>
         std::optional<MatrixType> getUnitaryMatrix() {
           MatrixType out;

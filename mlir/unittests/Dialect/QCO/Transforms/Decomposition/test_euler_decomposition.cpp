@@ -1078,7 +1078,7 @@ TEST(FuseSingleQubitUnitaryRunsTest, IgnoresDynamicPowerExponent) {
   auto powOp = *funcOp.getBody().getOps<PowOp>().begin();
   powOp->setOperand(0, funcOp.getArgument(0));
   ASSERT_TRUE(succeeded(verify(*owned)));
-  ASSERT_FALSE(powOp.hasCompileTimeKnownUnitaryMatrix());
+  ASSERT_FALSE(powOp.getUnitaryMatrix());
 
   EXPECT_TRUE(succeeded(runFuse(*owned, "zyz")));
   EXPECT_EQ(countOps<PowOp>(funcOp), 1U);

@@ -82,18 +82,6 @@ void PowOp::getLoweringPatterns(RewritePatternSet& results,
   getCanonicalizationPatterns(results, context);
 }
 
-// This structural query deliberately avoids constructing the body matrix or
-// running the eigensolver. A true result means all inputs needed to attempt the
-// computation are known; getUnitaryMatrix() can still fail for unsupported
-// bodies or numerical reasons.
-bool PowOp::hasCompileTimeKnownUnitaryMatrix() {
-  return mqt::valueToConstantDouble(getExponent()).has_value() &&
-         all_of(getBody()->getOps<UnitaryOpInterface>(),
-                [](UnitaryOpInterface op) {
-                  return op.hasCompileTimeKnownUnitaryMatrix();
-                });
-}
-
 std::optional<DynamicMatrix> PowOp::getUnitaryMatrix() {
   // Matrix queries evaluate computed exponents like gate parameters.
   const auto exponent = mqt::valueToConstantDouble(getExponent());
