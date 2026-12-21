@@ -202,7 +202,7 @@ struct SyntaxGateCall {
   std::vector<Operand> operands;
 };
 
-enum class IOQualifier : uint8_t { None, Input, Output };
+enum class IOQualifier : uint8_t { None, Input, Output, Scratch };
 
 struct SyntaxScalarDeclaration {
   ScalarType kind = ScalarType::Int;
@@ -247,7 +247,7 @@ struct SyntaxBitDeclaration {
   StringRef identifier;
   std::optional<SyntaxExpressionId> size;
   std::optional<SyntaxExpressionId> initializer;
-  bool output = false;
+  IOQualifier io = IOQualifier::None;
 };
 
 struct SyntaxMeasurement {

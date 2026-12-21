@@ -33,6 +33,7 @@
 #include "mqt/Support/IntegerExpressions.h"
 #include "mqt/Target/OpenQASM/Detail/Frontend.h"
 #include "mqt/Target/OpenQASM/Detail/GateCatalog.h"
+#include "mqt/Target/OpenQASM/Detail/OpenQASMLexer.h"
 #include "mqt/Target/OpenQASM/Detail/OpenQASMSemantics.h"
 #include "mqt/Target/OpenQASM/Detail/OpenQASMSyntax.h"
 
@@ -979,8 +980,7 @@ public:
     raw_indented_ostream bodyOutput(bodyStream);
     output = &bodyOutput;
 
-    size_t globalEnd = 0;
-    if (failed(emitDeclarations(&globalEnd)) ||
+    if (failed(emitDeclarations()) ||
         failed(emitBlock(function.getBody().front()))) {
       return failure();
     }
@@ -1032,18 +1032,7 @@ public:
         sourceStream << result.kind << ' ' << result.name << ";\n";
       }
     }
-    // Without an explicit result, every global bit or scalar becomes an
-    // implicit output. OpenQASM has no standalone block. A constant condition
-    // gives scratch variables local scope and folds away on import.
-    if (!version2_ && !controlSupport_ && outputs.empty() &&
-        needsExplicitOutputs_) {
-      sourceStream << StringRef(body).take_front(globalEnd);
-      raw_indented_ostream scoped(sourceStream);
-      auto scope = scoped.scope("if (true) {\n", "}\n");
-      scoped.printReindented(StringRef(body).drop_front(globalEnd));
-    } else {
-      sourceStream << body;
-    }
+    sourceStream << body;
     return source;
   }
 
@@ -1841,7 +1830,20 @@ private:
     return emitDimension(emitDimension, 0);
   }
 
-  [[nodiscard]] LogicalResult emitDeclarations(size_t* globalEnd = nullptr) {
+  // Only top-level declarations can become implicit results. An annotation
+  // lets other readers keep the same circuit even if they ignore this hint.
+  void beginTemporary(size_t bitWidth = 0) {
+    if (controlDepth_ != 0 || subroutineNames_.contains(function)) {
+      return;
+    }
+    scratchBits_ += bitWidth;
+    needsExplicitOutputs_ |= bitWidth == 0;
+    if (outputs.empty() && !controlSupport_ && !version2_) {
+      *output << openqasm::frontend::detail::SCRATCH_ANNOTATION << '\n';
+    }
+  }
+
+  [[nodiscard]] LogicalResult emitDeclarations(bool entryPoint = true) {
     if (version2_) {
       for (auto value : resourceOrder) {
         const auto& resource = resources.at(value);
@@ -1853,7 +1855,7 @@ private:
       }
       return success();
     }
-    if (globalEnd != nullptr) {
+    if (entryPoint) {
       for (auto argument : function.getArguments()) {
         *output << "input float[64] " << valueNames.at(argument) << ";\n";
       }
@@ -1864,7 +1866,7 @@ private:
         if (resource.output) {
           continue;
         }
-        needsExplicitOutputs_ |= !outputs.empty();
+        needsExplicitOutputs_ = true;
         *output << arrayKind(cast<MemRefType>(value.getType())) << ' '
                 << resource.name;
         if (auto init = arrayInitializers_.find(value);
@@ -1886,16 +1888,13 @@ private:
       }
       *output << ' ' << resource.name << ";\n";
     }
-    if (globalEnd != nullptr) {
-      *globalEnd = output->tell();
-    }
     for (auto value : resourceOrder) {
       const auto& resource = resources.at(value);
       if (resource.kind != ResourceKind::Bit) {
         continue;
       }
       if (!resource.output) {
-        scratchBits_ += static_cast<size_t>(resource.width);
+        beginTemporary(static_cast<size_t>(resource.width));
         *output << "bit[" << resource.width << "] " << resource.name << ";\n";
       }
       if (resource.initialization == cbit::Initialization::Zero) {
@@ -2001,7 +2000,7 @@ private:
     if (failed(collectProgramShape(false))) {
       return failure();
     }
-    if (failed(emitDeclarations()) ||
+    if (failed(emitDeclarations(false)) ||
         failed(emitBlock(helper.getBody().front()))) {
       return failure();
     }
@@ -3225,9 +3224,7 @@ private:
     if (!valueNames.contains(measurement.getResult())) {
       const auto name = uniqueName("b", nextBit);
       valueNames.try_emplace(measurement.getResult(), name);
-      if (controlDepth_ == 0) {
-        ++scratchBits_;
-      }
+      beginTemporary(1);
       *output << "bit " << name << ";\n";
     }
     *output << valueNames.at(measurement.getResult()) << " = measure " << *qubit
@@ -3267,7 +3264,7 @@ private:
       }
       auto name = uniqueName("v", nextScalar);
       valueNames[value] = name;
-      needsExplicitOutputs_ |= controlDepth_ == 0;
+      beginTemporary();
       *output << *type << ' ' << name << ";\n";
     }
     return success();
@@ -3333,7 +3330,7 @@ private:
       *expression = *type + "(" + *expression + ")";
     }
     auto name = uniqueName("v", nextScalar);
-    needsExplicitOutputs_ |= controlDepth_ == 0;
+    beginTemporary();
     *output << *type << ' ' << name << " = " << *expression << ";\n";
     valueNames[value] = std::move(name);
     return success();
@@ -3357,7 +3354,7 @@ private:
         return success();
       }
       auto name = uniqueName("tmp", nextScalar);
-      needsExplicitOutputs_ |= controlDepth_ == 0;
+      beginTemporary();
       *output << *type << ' ' << name << " = " << *expression << ";\n";
       temporaries.push_back(std::move(name));
     }
@@ -3618,9 +3615,10 @@ private:
       first = uniqueName("lower", nextScalar);
       const auto end = uniqueName("upper", nextScalar);
       // Snapshot bounds before the body can change their source storage.
-      needsExplicitOutputs_ |= controlDepth_ == 0;
+      beginTemporary();
       *output << "int[64] " << first << " = " << boundType << '('
               << *lowerExpression << ");\n";
+      beginTemporary();
       *output << "int[64] " << end << " = " << boundType << '('
               << *upperExpression << ");\n";
       // A nonempty signed range has an upper bound greater than INT64_MIN.

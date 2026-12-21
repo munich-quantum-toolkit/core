@@ -23,6 +23,9 @@
 
 namespace mlir::openqasm::frontend::detail {
 
+/// A global temporary excluded from implicit OpenQASM 3 outputs.
+inline constexpr llvm::StringLiteral SCRATCH_ANNOTATION = "@mqt.scratch";
+
 /// The kind of a lexical token.
 enum class TokenKind : uint8_t {
   Eof,
@@ -99,6 +102,7 @@ enum class TokenKind : uint8_t {
   Colon,
   Arrow,
   At,
+  ScratchAnnotation,
 
   // Operators
   Equals,

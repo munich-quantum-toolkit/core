@@ -3635,6 +3635,11 @@ private:
   [[nodiscard]] LogicalResult analyzeScalarDeclaration(
       SMLoc location, const SyntaxScalarDeclaration& declaration,
       std::vector<StatementId>& destination, const bool global) {
+    if (declaration.io == IOQualifier::Scratch &&
+        (!global || program.openQASM2)) {
+      return fail(location,
+                  "@mqt.scratch requires a global OpenQASM 3 declaration");
+    }
     const bool isInput = declaration.io == IOQualifier::Input;
     const bool isOutput = declaration.io == IOQualifier::Output;
     if ((isInput || isOutput) && !global) {
@@ -3718,7 +3723,7 @@ private:
       program.inputs.push_back(id);
       return success();
     }
-    if (global) {
+    if (global && declaration.io != IOQualifier::Scratch) {
       const ProgramOutput output{.kind = OutputKind::Scalar, .symbol = id};
       implicitOutputs.push_back(output);
       if (isOutput) {
@@ -4656,13 +4661,17 @@ private:
   [[nodiscard]] LogicalResult analyzeRegisterDeclaration(
       SMLoc location, StringRef identifier,
       const std::optional<SyntaxExpressionId> size,
-      const std::optional<SyntaxExpressionId> initializer, const bool output,
+      const std::optional<SyntaxExpressionId> initializer, const IOQualifier io,
       const bool isQubit, std::vector<StatementId>& destination,
       const bool global) {
+    if (io == IOQualifier::Scratch && (!global || program.openQASM2)) {
+      return fail(location,
+                  "@mqt.scratch requires a global OpenQASM 3 declaration");
+    }
     if (isQubit && !global) {
       return fail(location, "qubits must be declared at global scope");
     }
-    if (!isQubit && output && !global) {
+    if (io == IOQualifier::Output && !global) {
       return fail(location, "outputs must be declared at global scope");
     }
     // Quantum register shapes use signed i64. Bit-register expressions and
@@ -4676,13 +4685,13 @@ private:
                               : IntegerType::kMaxWidth));
     MQT_OQ3_TRY_ASSIGN(id, bindRegister(location, identifier, width, !size,
                                         isQubit, /*initialized=*/false));
-    if (!isQubit && global) {
+    if (!isQubit && global && io != IOQualifier::Scratch) {
       const ProgramOutput programOutput{
           .kind = OutputKind::BitRegister,
           .symbol = id,
       };
       implicitOutputs.push_back(programOutput);
-      if (output || program.openQASM2) {
+      if (io == IOQualifier::Output || program.openQASM2) {
         explicitOutputs.push_back(programOutput);
       }
     }
@@ -4708,18 +4717,17 @@ private:
   [[nodiscard]] LogicalResult analyzeRegisterDeclaration(
       SMLoc location, const SyntaxQubitDeclaration& declaration,
       std::vector<StatementId>& destination, const bool global) {
-    return analyzeRegisterDeclaration(location, declaration.identifier,
-                                      declaration.size, std::nullopt, false,
-                                      true, destination, global);
+    return analyzeRegisterDeclaration(
+        location, declaration.identifier, declaration.size, std::nullopt,
+        IOQualifier::None, true, destination, global);
   }
 
   [[nodiscard]] LogicalResult analyzeRegisterDeclaration(
       SMLoc location, const SyntaxBitDeclaration& declaration,
       std::vector<StatementId>& destination, const bool global) {
-    return analyzeRegisterDeclaration(location, declaration.identifier,
-                                      declaration.size, declaration.initializer,
-                                      declaration.output, false, destination,
-                                      global);
+    return analyzeRegisterDeclaration(
+        location, declaration.identifier, declaration.size,
+        declaration.initializer, declaration.io, false, destination, global);
   }
 
   [[nodiscard]] LogicalResult

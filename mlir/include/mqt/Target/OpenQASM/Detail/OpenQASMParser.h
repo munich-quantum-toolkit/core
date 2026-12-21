@@ -200,11 +200,12 @@ private:
     case TokenKind::Qreg:
       return parseQuantumDecl(/*legacy=*/true);
     case TokenKind::Bit:
-      return parseClassicalDecl(/*isOutput=*/false);
+      return parseClassicalDecl(IOQualifier::None);
     case TokenKind::CReg:
-      return parseClassicalDecl(/*isOutput=*/false, /*legacy=*/true);
+      return parseClassicalDecl(IOQualifier::None, /*legacy=*/true);
     case TokenKind::Output:
-      return parseOutputDecl();
+    case TokenKind::ScratchAnnotation:
+      return parseQualifiedDecl();
     case TokenKind::Input:
       return parseInputDecl();
     case TokenKind::Gate:
@@ -625,7 +626,8 @@ private:
     advance();
 
     const bool hasInitializer = current().kind == TokenKind::Equals;
-    if (io != IOQualifier::None && hasInitializer) {
+    if ((io == IOQualifier::Input || io == IOQualifier::Output) &&
+        hasInitializer) {
       return sink.error(current().loc,
                         io == IOQualifier::Input
                             ? "input declarations cannot have an initializer"
@@ -771,22 +773,29 @@ private:
     return parseScalarDeclaration(IOQualifier::Input);
   }
 
-  /// Parse `output <classical-type> <id>;`.
-  [[nodiscard]] LogicalResult parseOutputDecl() {
-    advance(); // output
-    if (current().kind == TokenKind::Array) {
+  /// Parse an explicit output or an annotated temporary.
+  [[nodiscard]] LogicalResult parseQualifiedDecl() {
+    const auto io = current().kind == TokenKind::Output ? IOQualifier::Output
+                                                        : IOQualifier::Scratch;
+    advance();
+    if (io == IOQualifier::Output && current().kind == TokenKind::Array) {
       return parseArrayDeclaration(/*output=*/true);
     }
     if (current().kind == TokenKind::UnsupportedKeyword) {
       return unsupportedKeyword();
     }
     if (current().kind == TokenKind::Bit) {
-      return parseClassicalDecl(/*isOutput=*/true);
+      return parseClassicalDecl(io);
     }
     if (current().kind == TokenKind::Bool || current().kind == TokenKind::Int ||
         current().kind == TokenKind::Uint ||
         current().kind == TokenKind::Float) {
-      return parseScalarDeclaration(IOQualifier::Output);
+      return parseScalarDeclaration(io);
+    }
+    if (io == IOQualifier::Scratch) {
+      return sink.error(
+          current().loc,
+          "expected a bit or scalar declaration after @mqt.scratch");
     }
     if (current().kind == TokenKind::Angle ||
         current().kind == TokenKind::Duration) {
@@ -797,7 +806,7 @@ private:
   }
 
   /// Parse `bit[<n>] <id> (= <measurement>);` or the legacy `creg <id>[<n>];`.
-  [[nodiscard]] LogicalResult parseClassicalDecl(bool isOutput,
+  [[nodiscard]] LogicalResult parseClassicalDecl(IOQualifier io,
                                                  bool legacy = false) {
     const auto loc = current().loc;
     advance(); // bit or creg
@@ -807,7 +816,7 @@ private:
       return failure();
     }
 
-    if (isOutput && current().kind == TokenKind::Equals) {
+    if (io == IOQualifier::Output && current().kind == TokenKind::Equals) {
       return sink.error(
           current().loc,
           "output declarations cannot have an initializer; assign the output "
@@ -829,7 +838,7 @@ private:
                                .identifier = id,
                                .size = size,
                                .initializer = initializer.value,
-                               .output = isOutput,
+                               .io = io,
                            });
     return measureInto(loc, id, initializer.measureSource);
   }

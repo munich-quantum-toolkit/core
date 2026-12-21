@@ -800,10 +800,12 @@ array results and constant-zero integers. Returning the same register more than
 once is diagnosed because OpenQASM outputs cannot preserve that aliasing. An
 array result or a global classical temporary requires explicit `output`
 qualifiers on all results. For programs without results, the exporter inlines
-short floating-point expressions. If temporaries remain, portable OpenQASM 3
-uses an `if (true)` block to keep them local. MQT Core folds this block during
-import. Device payloads with control-flow constraints can still expose scratch
-variables as implicit outputs. Unused measurement results need no temporary.
+short floating-point expressions. Portable OpenQASM 3 marks remaining global
+bit and scalar temporaries with `@mqt.scratch`. MQT Core excludes those
+declarations from implicit outputs on import. Readers that ignore the
+annotation can still execute the program and may expose those temporaries as
+outputs. Device payloads omit this annotation. Unused measurement results
+need no temporary.
 
 Measurements write directly to a named register when their result has one store
 and that store can occur at the measurement without crossing a conflicting

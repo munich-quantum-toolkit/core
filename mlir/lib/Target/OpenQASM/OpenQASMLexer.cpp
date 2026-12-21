@@ -516,8 +516,17 @@ Token Lexer::next() {
     return single(TokenKind::Semicolon);
   case ':':
     return single(TokenKind::Colon);
-  case '@':
+  case '@': {
+    auto line = StringRef(cur, remaining);
+    if (line.consume_front(SCRATCH_ANNOTATION) &&
+        line.ltrim(" \t").find_first_of("\r\n") == 0) {
+      cur += SCRATCH_ANNOTATION.size();
+      token.kind = TokenKind::ScratchAnnotation;
+      token.spelling = SCRATCH_ANNOTATION;
+      return token;
+    }
     return single(TokenKind::At);
+  }
   case '~':
     return peek() == '=' ? twoChar(TokenKind::CompoundAssign)
                          : single(TokenKind::Tilde);

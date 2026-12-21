@@ -4353,6 +4353,7 @@ TEST(OpenQASM3EmissionTest, KeepsGateParametersAndScratchBitsOutOfResults) {
     ASSERT_TRUE(original);
     auto emitted = qc::emitOpenQASM(*original, ProgramFormat::OpenQASM3);
     ASSERT_TRUE(succeeded(emitted));
+    EXPECT_EQ(emitted->find("if (true)"), std::string::npos) << *emitted;
     auto restored = qc::translateOpenQASMToQC(*emitted, &context);
     ASSERT_TRUE(restored) << *emitted;
     auto entry = mlir::mqt::getEntryPoint(*restored);
@@ -4363,6 +4364,25 @@ TEST(OpenQASM3EmissionTest, KeepsGateParametersAndScratchBitsOutOfResults) {
     entry.walk([&](qc::RXOp) { ++rotations; });
     EXPECT_EQ(rotations, 1U);
   }
+}
+
+TEST(OpenQASM3EmissionTest, OnlyAnnotatedTemporariesAreHidden) {
+  MLIRContext context;
+  auto original = qc::translateOpenQASMToQC(R"qasm(OPENQASM 3;
+include "stdgates.inc";
+qubit q;
+@mqt.scratch
+bit tmp = measure q;
+@mqt.scratch
+float angle_value = 0.25;
+if (tmp) rx(angle_value) q;
+bit _mqt_b0 = measure q;
+)qasm",
+                                            &context);
+  ASSERT_TRUE(original);
+  auto entry = mlir::mqt::getEntryPoint(*original);
+  ASSERT_EQ(entry.getNumResults(), 1U);
+  EXPECT_TRUE(isa<cbit::RegisterType>(entry.getResultTypes().front()));
 }
 
 TEST(OpenQASM3EmissionTest, DoesNotIntroduceOutputsForUnusedMeasurements) {
