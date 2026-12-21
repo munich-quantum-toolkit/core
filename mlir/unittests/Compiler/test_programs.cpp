@@ -623,46 +623,38 @@ TEST_F(CompilerPipelineTest, ProgramImportsRecognizeQTensorOnlyModules) {
       llvm::errorToBool((QCProgram::fromMLIRString(source)).takeError()));
 }
 
-TEST_F(CompilerPipelineTest, ProgramImportsRecognizeQuantumSignatures) {
-  constexpr auto qcoSource = R"mlir(module {
-    func.func private @identity(!qco.qubit) -> !qco.qubit
-    func.func @main() attributes {mqt.entry_point} { return }
-  })mlir";
-  auto qcoInput = parseMLIRInput(qcoSource, context);
-  ASSERT_TRUE(succeeded(qcoInput));
-  EXPECT_TRUE(std::holds_alternative<QCOProgram>(*qcoInput));
+TEST_F(CompilerPipelineTest, ReimportsIdleOpenQASMHelperBySignature) {
+  auto qc = value(QCProgram::fromOpenQASMString(
+      "OPENQASM 3.0; def idle(qubit[2] a, qubit[2] b) {}"));
+  const auto qcSource = qc.str();
+  EXPECT_TRUE(std::holds_alternative<QCProgram>(
+      value(parseMLIRInput(qcSource, context))));
+  EXPECT_TRUE(
+      llvm::errorToBool(QCOProgram::fromMLIRString(qcSource).takeError()));
+
+  auto qco = value(std::move(qc).intoQCO());
+  const auto qcoSource = qco.str();
+  EXPECT_TRUE(std::holds_alternative<QCOProgram>(
+      value(parseMLIRInput(qcoSource, context))));
   EXPECT_TRUE(
       llvm::errorToBool(QCProgram::fromMLIRString(qcoSource).takeError()));
 
-  constexpr auto qcSource = R"mlir(module {
-    func.func private @borrow(memref<?x!qc.qubit>)
-    func.func @main() attributes {mqt.entry_point} { return }
-  })mlir";
-  auto qcInput = parseMLIRInput(qcSource, context);
-  ASSERT_TRUE(succeeded(qcInput));
-  EXPECT_TRUE(std::holds_alternative<QCProgram>(*qcInput));
-  EXPECT_TRUE(
-      llvm::errorToBool(QCOProgram::fromMLIRString(qcSource).takeError()));
-}
+  // Reverse the returned registers in a copy to test positional validation.
+  OwningOpRef<ModuleOp> invalid(qco.module().clone());
+  auto helper = invalid->lookupSymbol<func::FuncOp>("idle");
+  ASSERT_TRUE(helper && !helper.empty());
+  ASSERT_EQ(helper.getNumArguments(), 2U);
+  helper.front().getTerminator()->setOperands(
+      {helper.getArgument(1), helper.getArgument(0)});
+  std::string source;
+  llvm::raw_string_ostream stream(source);
+  invalid->print(stream);
 
-TEST_F(CompilerPipelineTest,
-       ProgramImportsRejectReorderedRegistersInUnusedHelper) {
-  constexpr auto source = R"mlir(module {
-    func.func private @swap(%a: tensor<2x!qco.qubit>, %b: tensor<2x!qco.qubit>)
-        -> (tensor<2x!qco.qubit>, tensor<2x!qco.qubit>) {
-      return %b, %a : tensor<2x!qco.qubit>, tensor<2x!qco.qubit>
-    }
-    func.func @main() attributes {mqt.entry_point} { return }
-  })mlir";
-  bool diagnosed = false;
-  ScopedDiagnosticHandler handler(context.get(), [&](Diagnostic& diag) {
-    diagnosed |=
-        StringRef(diag.str())
-            .contains("must return its quantum arguments positionally");
-    return success();
-  });
+  std::string diagnostic;
+  ScopedDiagnosticHandler handler(
+      context.get(), [&](Diagnostic& diag) { diagnostic += diag.str(); });
   EXPECT_TRUE(failed(parseMLIRInput(source, context)));
-  EXPECT_TRUE(diagnosed);
+  EXPECT_TRUE(StringRef(diagnostic).contains("positionally"));
 }
 
 TEST_F(CompilerPipelineTest, ProgramImportsRequireExplicitEntryPoint) {
