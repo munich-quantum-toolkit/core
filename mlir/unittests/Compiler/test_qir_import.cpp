@@ -157,6 +157,16 @@ c[1] = measure q[1];
                R"qasm(OPENQASM 3.0;
 include "stdgates.inc";
 qubit q;
+bit[3] out;
+x q;
+out[0] = measure q;
+)qasm",
+               "100",
+           },
+           {
+               R"qasm(OPENQASM 3.0;
+include "stdgates.inc";
+qubit q;
 x q;
 bit result = measure q;
 while (result) {
