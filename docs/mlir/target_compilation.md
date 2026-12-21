@@ -183,8 +183,23 @@ These helpers ignore ASCII register-separator spaces, validate binary digits,
 width, and the requested shot total, and reconstruct logical output order.
 `decode_counts` merges equal outcomes; `decode_shots` preserves shot
 correlations. Qiskit's job adapter applies this decoding and register formatting
-automatically. Retain the compiled program when persisting a job: its ID alone
-cannot recover the frontend mapping.
+automatically.
+
+To decode raw results after restarting Python, save the result width and layout
+for each program alongside its job ID and program index. The device cannot
+recover the frontend mapping from the job ID alone.
+
+```python
+from mqt.core.mlir import ResultLayout
+
+result_width = compiled.result_width
+layout = compiled.result_layout
+saved = None if layout is None else {"raw_width": layout.raw_width, "bits": layout.bits}
+
+# After retrieving the job and loading result_width and saved for its first program
+restored = None if saved is None else ResultLayout(**saved)
+counts = decode_counts(job.get_counts(0), result_width, 64, restored)
+```
 
 ### Compilation options
 
