@@ -211,15 +211,15 @@ static void expectTranslatedMatrix(const llvm::StringRef source,
   manager.addPass(createQCToQCO());
   ASSERT_TRUE(succeeded(manager.run(*module)));
 
-  constexpr auto numQubits = std::bit_width(Matrix::K_ROWS) - 1;
+  constexpr auto numQubits = std::bit_width(Matrix::DIM) - 1;
   auto package = llvm::cantFail(dd::Package::create(numQubits));
   const auto matrix =
       qco::buildFunctionality(mlir::mqt::getEntryPoint(*module), *package);
   ASSERT_TRUE(succeeded(matrix));
   const auto actual = llvm::cantFail(dd::getMatrixEntries(*matrix, numQubits));
-  for (size_t row = 0; row < Matrix::K_ROWS; ++row) {
-    for (size_t column = 0; column < Matrix::K_COLS; ++column) {
-      EXPECT_NEAR(std::abs(actual[(row * Matrix::K_COLS) + column] -
+  for (size_t row = 0; row < Matrix::DIM; ++row) {
+    for (size_t column = 0; column < Matrix::DIM; ++column) {
+      EXPECT_NEAR(std::abs(actual[(row * Matrix::DIM) + column] -
                            expected(row, column)),
                   0., 1e-10)
           << "at (" << row << ", " << column << ")";

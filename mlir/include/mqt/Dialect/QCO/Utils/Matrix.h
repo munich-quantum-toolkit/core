@@ -10,18 +10,14 @@
 
 #pragma once
 
-#include "mlir/Support/LLVM.h"
-
-#include "llvm/ADT/ArrayRef.h"
-
 #include <array>
+#include <cassert>
 #include <complex>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <span>
-#include <type_traits>
 #include <vector>
 
 namespace mlir::qco {
@@ -33,371 +29,132 @@ using Complex = std::complex<double>;
 inline constexpr double MATRIX_TOLERANCE = 1e-14;
 
 class DynamicMatrix;
-struct Matrix4x4;
+template <size_t N> struct SmallMatrix;
+using Matrix2x2 = SmallMatrix<2>;
+using Matrix4x4 = SmallMatrix<4>;
 
-/// Fixed-size 2x2 matrix in row-major layout.
-///
-/// Used to represent single-qubit unitaries. Elements are stored in a flat
-/// array with index `(row * K_COLS) + col`.
-struct Matrix2x2 {
-  /// Number of rows.
-  static constexpr size_t K_ROWS = 2;
-  /// Number of columns.
-  static constexpr size_t K_COLS = 2;
-  /// Total number of stored elements.
-  static constexpr size_t K_SIZE_AT_COMPILE_TIME = 4;
+/// Row-major matrix for a one- or two-qubit gate. Wire zero labels the high
+/// bit.
+template <size_t N> struct SmallMatrix {
+  static_assert(N == 2 || N == 4);
+  static constexpr size_t DIM = N;
+  std::array<Complex, N * N> data{};
 
-  /// Flat row-major storage of all matrix entries.
-  std::array<Complex, K_SIZE_AT_COMPILE_TIME> data{};
-
-  /// Constructs a matrix from its four row-major entries.
-  ///
-  /// @param m00 Element at row 0, column 0.
-  /// @param m01 Element at row 0, column 1.
-  /// @param m10 Element at row 1, column 0.
-  /// @param m11 Element at row 1, column 1.
-  /// @return A new `Matrix2x2` with the given elements.
-  [[nodiscard]] static constexpr Matrix2x2 fromElements(const Complex& m00,
-                                                        const Complex& m01,
-                                                        const Complex& m10,
-                                                        const Complex& m11) {
+  /// Row-major coefficients. Accept complex brace initializers in every
+  /// position.
+  [[nodiscard]] static constexpr SmallMatrix
+  fromElements(const Complex& m00, const Complex& m01, const Complex& m10,
+               const Complex& m11)
+    requires(N == 2)
+  {
     return {{m00, m01, m10, m11}};
   }
 
-  /// Returns the 2x2 identity matrix.
-  ///
-  /// @return Identity matrix `[[1, 0], [0, 1]]`.
-  [[nodiscard]] static constexpr Matrix2x2 identity() { return {{1, 0, 0, 1}}; }
-
-  /// Mutable element access.
-  ///
-  /// @param row Row index in `[0, K_ROWS)`.
-  /// @param col Column index in `[0, K_COLS)`.
-  /// @return Reference to the element at `(row, col)`.
-  [[nodiscard]] Complex& operator()(size_t row, size_t col);
-
-  /// Const element access.
-  ///
-  /// @param row Row index in `[0, K_ROWS)`.
-  /// @param col Column index in `[0, K_COLS)`.
-  /// @return Copy of the element at `(row, col)`.
-  [[nodiscard]] Complex operator()(size_t row, size_t col) const;
-
-  /// Return the matrix entries in row-major order.
-  [[nodiscard]] std::span<const Complex, K_SIZE_AT_COMPILE_TIME>
-  entries() const noexcept {
-    return data;
-  }
-
-  /// Matrix product `*this * rhs`.
-  ///
-  /// @param rhs Right-hand factor.
-  /// @return Product of the two matrices.
-  [[nodiscard]] Matrix2x2 operator*(const Matrix2x2& rhs) const;
-
-  /// Premultiplies by a matrix: `*this = lhs * *this`.
-  ///
-  /// @param lhs Left-hand factor.
-  void premultiplyBy(const Matrix2x2& lhs);
-
-  /// Element-wise scaling by a complex scalar.
-  ///
-  /// @param scalar Factor applied to every matrix entry.
-  /// @return Scaled copy of this matrix.
-  [[nodiscard]] Matrix2x2 operator*(const Complex& scalar) const;
-
-  /// Element-wise in-place scaling by a complex scalar.
-  ///
-  /// @param scalar Factor applied to every matrix entry.
-  /// @return Reference to this matrix.
-  Matrix2x2& operator*=(const Complex& scalar);
-
-  /// Returns the conjugate transpose (adjoint) of this matrix.
-  ///
-  /// @return Adjoint matrix `A†`.
-  [[nodiscard]] Matrix2x2 adjoint() const;
-
-  /// Returns the (non-conjugate) transpose of this matrix.
-  ///
-  /// @return Transposed matrix `A^T`.
-  [[nodiscard]] Matrix2x2 transpose() const;
-
-  /// Returns the trace of this matrix.
-  ///
-  /// @return Sum of diagonal entries.
-  [[nodiscard]] Complex trace() const;
-
-  /// Returns the determinant of this matrix.
-  ///
-  /// @return Complex determinant `ad - bc`.
-  [[nodiscard]] Complex determinant() const;
-
-  /// Checks whether this matrix is approximately the identity.
-  ///
-  /// @param tol Maximum allowed complex modulus of each entry difference.
-  /// @return True if every entry is within @p tol of the identity.
-  [[nodiscard]] bool isIdentity(double tol = MATRIX_TOLERANCE) const;
-
-  /// Checks approximate equality using an absolute entry-wise tolerance.
-  ///
-  /// For each entry `i`, the comparison uses `|a_i - b_i| <= tol`, where the
-  /// absolute value is the complex modulus.
-  ///
-  /// @param other Matrix to compare against.
-  /// @param tol Maximum allowed complex modulus of each entry difference.
-  /// @return True if every entry differs by at most @p tol.
-  [[nodiscard]] bool isApprox(const Matrix2x2& other,
-                              double tol = MATRIX_TOLERANCE) const;
-
-  /// Replaces this matrix with a copy of a 2x2 dynamic matrix.
-  ///
-  /// @param src Source matrix.
-  /// @return `true` when @p src is 2x2.
-  [[nodiscard]] bool assignFrom(const DynamicMatrix& src);
-
-  /// Embed this single-qubit matrix into an @p numQubits-qubit Hilbert
-  /// space.
-  ///
-  /// Wire @p qubitIndex uses the same MSB-first convention as @ref
-  /// Matrix4x4::kron (high bit first operand, low bit second). For each basis
-  /// pair whose untouched wires match, copies this matrix at the target qubit's
-  /// row/column bits.
-  ///
-  /// @param numQubits Number of qubits in the target Hilbert space.
-  /// @param qubitIndex Wire index to act on.
-  /// @return Embedded unitary as a dynamic matrix.
-  [[nodiscard]] DynamicMatrix embedInNqubit(size_t numQubits,
-                                            size_t qubitIndex) const;
-
-  /// Embed this single-qubit matrix into a two-qubit Hilbert space.
-  ///
-  /// @param qubitIndex Wire index (`0` = high bit / MSB, `1` = low bit).
-  /// @return The `4x4` embedded unitary.
-  [[nodiscard]] Matrix4x4 embedInTwoQubit(size_t qubitIndex) const;
-};
-
-/// Fixed-size 4x4 matrix in row-major layout.
-///
-/// Used to represent two-qubit gate unitaries. Elements are stored in a flat
-/// array with index `(row * K_COLS) + col`.
-struct Matrix4x4 {
-  /// Number of rows.
-  static constexpr size_t K_ROWS = 4;
-  /// Number of columns.
-  static constexpr size_t K_COLS = 4;
-  /// Total number of stored elements.
-  static constexpr size_t K_SIZE_AT_COMPILE_TIME = 16;
-
-  /// Flat row-major storage of all matrix entries.
-  std::array<Complex, K_SIZE_AT_COMPILE_TIME> data{};
-
-  /// Constructs a matrix from its sixteen row-major entries.
-  ///
-  /// @param m00 Element at row 0, column 0.
-  /// @param m01 Element at row 0, column 1.
-  /// @param m02 Element at row 0, column 2.
-  /// @param m03 Element at row 0, column 3.
-  /// @param m10 Element at row 1, column 0.
-  /// @param m11 Element at row 1, column 1.
-  /// @param m12 Element at row 1, column 2.
-  /// @param m13 Element at row 1, column 3.
-  /// @param m20 Element at row 2, column 0.
-  /// @param m21 Element at row 2, column 1.
-  /// @param m22 Element at row 2, column 2.
-  /// @param m23 Element at row 2, column 3.
-  /// @param m30 Element at row 3, column 0.
-  /// @param m31 Element at row 3, column 1.
-  /// @param m32 Element at row 3, column 2.
-  /// @param m33 Element at row 3, column 3.
-  /// @return A new `Matrix4x4` with the given elements.
-  [[nodiscard]] static constexpr Matrix4x4
+  [[nodiscard]] static constexpr SmallMatrix
   fromElements(const Complex& m00, const Complex& m01, const Complex& m02,
                const Complex& m03, const Complex& m10, const Complex& m11,
                const Complex& m12, const Complex& m13, const Complex& m20,
                const Complex& m21, const Complex& m22, const Complex& m23,
                const Complex& m30, const Complex& m31, const Complex& m32,
-               const Complex& m33) {
-    return {
-        m00, m01, m02, m03, // row 0
-        m10, m11, m12, m13, // row 1
-        m20, m21, m22, m23, // row 2
-        m30, m31, m32, m33, // row 3
-    };
+               const Complex& m33)
+    requires(N == 4)
+  {
+    return {{m00, m01, m02, m03, m10, m11, m12, m13, m20, m21, m22, m23, m30,
+             m31, m32, m33}};
   }
 
-  /// Returns the 4x4 identity matrix.
-  ///
-  /// @return Identity matrix with ones on the diagonal.
-  [[nodiscard]] static constexpr Matrix4x4 identity() {
-    return {
-        1, 0, 0, 0, // row 0
-        0, 1, 0, 0, // row 1
-        0, 0, 1, 0, // row 2
-        0, 0, 0, 1, // row 3
-    };
+  [[nodiscard]] static constexpr SmallMatrix identity() {
+    SmallMatrix result;
+    for (size_t i = 0; i < N; ++i) {
+      result(i, i) = Complex{1., 0.};
+    }
+    return result;
   }
 
-  /// Mutable element access.
-  ///
-  /// @param row Row index in `[0, K_ROWS)`.
-  /// @param col Column index in `[0, K_COLS)`.
-  /// @return Reference to the element at `(row, col)`.
-  [[nodiscard]] Complex& operator()(size_t row, size_t col);
+  [[nodiscard]] constexpr Complex& operator()(size_t row, size_t col) {
+    assert(row < N && col < N && "matrix index out of bounds");
+    return data[(row * N) + col];
+  }
 
-  /// Const element access.
-  ///
-  /// @param row Row index in `[0, K_ROWS)`.
-  /// @param col Column index in `[0, K_COLS)`.
-  /// @return Copy of the element at `(row, col)`.
-  [[nodiscard]] Complex operator()(size_t row, size_t col) const;
+  [[nodiscard]] constexpr Complex operator()(size_t row, size_t col) const {
+    assert(row < N && col < N && "matrix index out of bounds");
+    return data[(row * N) + col];
+  }
 
-  /// Return the matrix entries in row-major order.
-  [[nodiscard]] std::span<const Complex, K_SIZE_AT_COMPILE_TIME>
-  entries() const noexcept {
+  [[nodiscard]] std::span<const Complex, N * N> entries() const noexcept {
     return data;
   }
 
-  /// Matrix product `*this * rhs`.
-  ///
-  /// @param rhs Right-hand factor.
-  /// @return Product of the two matrices.
-  [[nodiscard]] Matrix4x4 operator*(const Matrix4x4& rhs) const;
+  [[nodiscard]] SmallMatrix operator*(const SmallMatrix& rhs) const;
+  void premultiplyBy(const SmallMatrix& lhs) { *this = lhs * *this; }
 
-  /// Premultiplies by a matrix: `*this = lhs * *this`.
-  ///
-  /// @param lhs Left-hand factor.
-  void premultiplyBy(const Matrix4x4& lhs);
+  [[nodiscard]] SmallMatrix operator*(const Complex& scalar) const {
+    SmallMatrix result = *this;
+    result *= scalar;
+    return result;
+  }
 
-  /// Premultiply by a single-qubit gate without forming its Kronecker product.
-  ///
-  /// @param gate Single-qubit unitary.
-  /// @param qubitIndex Target wire, with the most significant bit first.
-  void premultiplyByEmbedded1Q(const Matrix2x2& gate, size_t qubitIndex);
+  SmallMatrix& operator*=(const Complex& scalar) {
+    for (auto& entry : data) {
+      entry *= scalar;
+    }
+    return *this;
+  }
 
-  /// Element-wise scaling by a complex scalar.
-  ///
-  /// @param scalar Factor applied to every matrix entry.
-  /// @return Scaled copy of this matrix.
-  [[nodiscard]] Matrix4x4 operator*(const Complex& scalar) const;
-
-  /// Element-wise in-place scaling by a complex scalar.
-  ///
-  /// @param scalar Factor applied to every matrix entry.
-  /// @return Reference to this matrix.
-  Matrix4x4& operator*=(const Complex& scalar);
-
-  /// Returns the conjugate transpose (adjoint) of this matrix.
-  ///
-  /// @return Adjoint matrix `A†`.
-  [[nodiscard]] Matrix4x4 adjoint() const;
-
-  /// Returns the (non-conjugate) transpose of this matrix.
-  ///
-  /// @return Transposed matrix `A^T`.
-  [[nodiscard]] Matrix4x4 transpose() const;
-
-  /// Returns the trace of this matrix.
-  ///
-  /// @return Sum of diagonal entries.
+  [[nodiscard]] SmallMatrix adjoint() const;
+  [[nodiscard]] SmallMatrix transpose() const;
   [[nodiscard]] Complex trace() const;
-
-  /// Returns the determinant of this matrix.
-  ///
-  /// @return Complex determinant computed via Laplace expansion.
   [[nodiscard]] Complex determinant() const;
 
-  /// Checks whether this matrix is approximately the identity.
-  ///
-  /// @param tol Maximum allowed complex modulus of each entry difference.
-  /// @return True if every entry is within @p tol of the identity.
+  /// Use an absolute tolerance on the complex modulus of each difference.
   [[nodiscard]] bool isIdentity(double tol = MATRIX_TOLERANCE) const;
-
-  /// Returns the four diagonal entries `(m00, m11, m22, m33)`.
-  ///
-  /// @return Array of diagonal entries.
-  [[nodiscard]] std::array<Complex, K_ROWS> diagonal() const;
-
-  /// Builds a diagonal matrix from four diagonal entries.
-  ///
-  /// @param m00 Diagonal entry at `(0, 0)`.
-  /// @param m11 Diagonal entry at `(1, 1)`.
-  /// @param m22 Diagonal entry at `(2, 2)`.
-  /// @param m33 Diagonal entry at `(3, 3)`.
-  /// @return Diagonal matrix with the given entries.
-  [[nodiscard]] static constexpr Matrix4x4 fromDiagonal(const Complex& m00,
-                                                        const Complex& m11,
-                                                        const Complex& m22,
-                                                        const Complex& m33) {
-    return {
-        m00, 0,   0,   0,   // row 0
-        0,   m11, 0,   0,   // row 1
-        0,   0,   m22, 0,   // row 2
-        0,   0,   0,   m33, // row 3
-    };
-  }
-
-  /// Builds a diagonal matrix from an array of four diagonal entries.
-  ///
-  /// @param diagonalEntries Array of diagonal entries in order `(m00, m11, m22,
-  /// m33)`.
-  /// @return Diagonal matrix with the given entries.
-  [[nodiscard]] static Matrix4x4
-  fromDiagonal(ArrayRef<Complex> diagonalEntries) {
-    assert(diagonalEntries.size() == K_ROWS);
-    return fromDiagonal(diagonalEntries[0], diagonalEntries[1],
-                        diagonalEntries[2], diagonalEntries[3]);
-  }
-
-  /// Kronecker product `lhs (x) rhs` of two single-qubit matrices.
-  ///
-  /// Uses the computational-basis bit order where the first operand labels the
-  /// high bit, matching `UnitaryOpInterface::getUnitaryMatrix4x4`.
-  ///
-  /// @param lhs Left factor (acts on the high bit / qubit 0).
-  /// @param rhs Right factor (acts on the low bit / qubit 1).
-  /// @return The `4x4` Kronecker product.
-  [[nodiscard]] static Matrix4x4 kron(const Matrix2x2& lhs,
-                                      const Matrix2x2& rhs);
-
-  /// Checks approximate equality using an absolute entry-wise tolerance.
-  ///
-  /// For each entry `i`, the comparison uses `|a_i - b_i| <= tol`, where the
-  /// absolute value is the complex modulus.
-  ///
-  /// @param other Matrix to compare against.
-  /// @param tol Maximum allowed complex modulus of each entry difference.
-  /// @return True if every entry differs by at most @p tol.
-  [[nodiscard]] bool isApprox(const Matrix4x4& other,
+  [[nodiscard]] bool isApprox(const SmallMatrix& other,
                               double tol = MATRIX_TOLERANCE) const;
 
-  /// Replaces this matrix with a copy of a 4x4 dynamic matrix.
-  ///
-  /// @param src Source matrix.
-  /// @return `true` when @p src is 4x4.
+  /// Copy the entries of @p src, leaving this matrix unchanged on a size
+  /// mismatch.
   [[nodiscard]] bool assignFrom(const DynamicMatrix& src);
 
-  /// Embed this two-qubit matrix into an @p numQubits-qubit Hilbert
-  /// space.
-  ///
-  /// Operand 0 labels the high bit of the pair and acts on @p q0Index; operand
-  /// 1 labels the low bit and acts on @p q1Index. For each basis pair whose
-  /// other wires match, copies this matrix at the packed two-qubit row/column
-  /// indices.
-  ///
-  /// @param numQubits Number of qubits in the target Hilbert space.
-  /// @param q0Index Wire index of operand 0.
-  /// @param q1Index Wire index of operand 1.
-  /// @return Embedded unitary as a dynamic matrix.
-  [[nodiscard]] DynamicMatrix embedInNqubit(size_t numQubits, size_t q0Index,
-                                            size_t q1Index) const;
+  [[nodiscard]] std::array<Complex, N> diagonal() const {
+    std::array<Complex, N> result;
+    for (size_t i = 0; i < N; ++i) {
+      result[i] = (*this)(i, i);
+    }
+    return result;
+  }
 
-  /// Reorder this matrix to act on qubits `{0, 1}`.
-  ///
-  /// @param q0Index Wire index of operand 0; @p q1Index wire index of
-  /// operand 1.
-  /// @return Reordered copy of this matrix.
-  [[nodiscard]] Matrix4x4 reorderForQubits(size_t q0Index,
-                                           size_t q1Index) const;
+  [[nodiscard]] static constexpr SmallMatrix
+  fromDiagonal(const std::array<Complex, N>& entries) {
+    SmallMatrix result;
+    for (size_t i = 0; i < N; ++i) {
+      result(i, i) = entries[i];
+    }
+    return result;
+  }
+
+  /// Act on the given wire and as identity on the remaining wires.
+  [[nodiscard]] DynamicMatrix embedInNqubit(size_t numQubits,
+                                            size_t qubitIndex) const
+    requires(N == 2);
+  [[nodiscard]] Matrix4x4 embedInTwoQubit(size_t qubitIndex) const
+    requires(N == 2);
+
+  /// The high bit of the pair acts on @p q0Index and the low bit on @p q1Index.
+  [[nodiscard]] DynamicMatrix embedInNqubit(size_t numQubits, size_t q0Index,
+                                            size_t q1Index) const
+    requires(N == 4);
+  [[nodiscard]] SmallMatrix reorderForQubits(size_t q0Index,
+                                             size_t q1Index) const
+    requires(N == 4);
+
+  /// Apply @p gate to one wire without materializing its tensor product.
+  void premultiplyByEmbedded1Q(const Matrix2x2& gate, size_t qubitIndex)
+    requires(N == 4);
+
+  /// Kronecker product with @p lhs acting on the high bit.
+  [[nodiscard]] static SmallMatrix kron(const Matrix2x2& lhs,
+                                        const Matrix2x2& rhs)
+    requires(N == 4);
 };
 
 /// Fixed-size matrices supported by the unitary operation interface.
@@ -481,7 +238,7 @@ public:
   template <FixedMatrix Matrix> void assignFrom(const Matrix& src) {
     const auto values = src.entries();
     data_.assign(values.begin(), values.end());
-    dim_ = Matrix::K_ROWS;
+    dim_ = Matrix::DIM;
   }
 
   /// Check that dimensions match and each entry differs by at most @p tol.
@@ -556,18 +313,11 @@ private:
   int64_t dim_ = 0;
 };
 
-/// Scalar-on-the-left multiply `scalar * matrix` (commutes with the member
-/// `matrix * scalar`).
-///
-/// Provided so generic code can scale a matrix from either side.
-[[nodiscard]] Matrix2x2 operator*(const Complex& scalar,
-                                  const Matrix2x2& matrix);
-/// @copydoc operator*(const Complex&, const Matrix2x2&)
-[[nodiscard]] Matrix4x4 operator*(const Complex& scalar,
-                                  const Matrix4x4& matrix);
-/// @copydoc operator*(const Complex&, const Matrix2x2&)
-[[nodiscard]] DynamicMatrix operator*(const Complex& scalar,
-                                      const DynamicMatrix& matrix);
+/// Scale fixed and dynamic matrices from either side.
+template <SupportedMatrix Matrix>
+[[nodiscard]] Matrix operator*(const Complex& scalar, const Matrix& matrix) {
+  return matrix * scalar;
+}
 
 /// Eigenvalues and eigenvectors of a real symmetric `4x4` matrix.
 ///

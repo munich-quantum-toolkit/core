@@ -27,6 +27,7 @@
 #include <complex>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <optional>
 #include <span>
@@ -38,7 +39,11 @@ namespace mlir::qco {
 /// modulus).
 [[nodiscard]] static bool entryIsApprox(const Complex& lhs, const Complex& rhs,
                                         const double tol) {
-  return std::abs(lhs - rhs) <= tol;
+  // Bound the modulus between the real component and the one-norm.
+  const auto delta = lhs - rhs;
+  const auto x = std::abs(delta.real());
+  return x <= tol &&
+         (x + std::abs(delta.imag()) <= tol || std::abs(delta) <= tol);
 }
 
 /// Returns true if every entry pair differs by at most @p tol (complex
@@ -61,52 +66,33 @@ static void adjointInto(ArrayRef<Complex> in, MutableArrayRef<Complex> out,
   }
 }
 
-static bool assignFixed(const DynamicMatrix& src, std::span<Complex> dst) {
-  const auto entries = src.entries();
-  if (entries.size() != dst.size()) {
-    return false;
-  }
-  llvm::copy(entries, dst.begin());
-  return true;
-}
-
-/// Writes the row-major product `lhs * rhs` into @p out (2x2, fully unrolled).
-static void multiply2x2(const ArrayRef<Complex> lhs,
-                        const ArrayRef<Complex> rhs,
-                        const MutableArrayRef<Complex> out) {
-  assert(lhs.size() == Matrix2x2::K_SIZE_AT_COMPILE_TIME &&
-         rhs.size() == Matrix2x2::K_SIZE_AT_COMPILE_TIME &&
-         out.size() == Matrix2x2::K_SIZE_AT_COMPILE_TIME);
-  out[0] = lhs[0] * rhs[0] + lhs[1] * rhs[2];
-  out[1] = lhs[0] * rhs[1] + lhs[1] * rhs[3];
-  out[2] = lhs[2] * rhs[0] + lhs[3] * rhs[2];
-  out[3] = lhs[2] * rhs[1] + lhs[3] * rhs[3];
-}
-
-/// Writes the row-major product `lhs * rhs` into @p out (4x4, unrolled rows).
-static void multiply4x4(const ArrayRef<Complex> lhs,
-                        const ArrayRef<Complex> rhs,
-                        const MutableArrayRef<Complex> out) {
-  assert(lhs.size() == Matrix4x4::K_SIZE_AT_COMPILE_TIME &&
-         rhs.size() == Matrix4x4::K_SIZE_AT_COMPILE_TIME &&
-         out.size() == Matrix4x4::K_SIZE_AT_COMPILE_TIME);
-  for (size_t row = 0; row < Matrix4x4::K_ROWS; ++row) {
-    const size_t rowBase = row * Matrix4x4::K_COLS;
-    const Complex& a0 = lhs[rowBase + 0];
-    const Complex& a1 = lhs[rowBase + 1];
-    const Complex& a2 = lhs[rowBase + 2];
-    const Complex& a3 = lhs[rowBase + 3];
-    out[rowBase + 0] = a0 * rhs[0] + a1 * rhs[4] + a2 * rhs[8] + a3 * rhs[12];
-    out[rowBase + 1] = a0 * rhs[1] + a1 * rhs[5] + a2 * rhs[9] + a3 * rhs[13];
-    out[rowBase + 2] = a0 * rhs[2] + a1 * rhs[6] + a2 * rhs[10] + a3 * rhs[14];
-    out[rowBase + 3] = a0 * rhs[3] + a1 * rhs[7] + a2 * rhs[11] + a3 * rhs[15];
+/// Unroll columns explicitly to keep the four dot products independent.
+template <size_t N>
+static void multiplyFixed(ArrayRef<Complex> lhs, ArrayRef<Complex> rhs,
+                          MutableArrayRef<Complex> out) {
+  assert(lhs.size() == N * N && rhs.size() == N * N && out.size() == N * N);
+  for (size_t row = 0; row < N; ++row) {
+    const auto offset = row * N;
+    const auto& a = lhs[offset];
+    const auto& b = lhs[offset + 1];
+    if constexpr (N == 2) {
+      out[offset + 0] = a * rhs[0] + b * rhs[2];
+      out[offset + 1] = a * rhs[1] + b * rhs[3];
+    } else {
+      const auto& c = lhs[offset + 2];
+      const auto& d = lhs[offset + 3];
+      out[offset + 0] = a * rhs[0] + b * rhs[4] + c * rhs[8] + d * rhs[12];
+      out[offset + 1] = a * rhs[1] + b * rhs[5] + c * rhs[9] + d * rhs[13];
+      out[offset + 2] = a * rhs[2] + b * rhs[6] + c * rhs[10] + d * rhs[14];
+      out[offset + 3] = a * rhs[3] + b * rhs[7] + c * rhs[11] + d * rhs[15];
+    }
   }
 }
 
 /// Left-applies a 2x2 gate to a row pair (`out = gate * [a; b]`).
 static void apply2x2LeftToRowPair(const ArrayRef<Complex> gate, Complex& a,
                                   Complex& b) {
-  assert(gate.size() == Matrix2x2::K_SIZE_AT_COMPILE_TIME);
+  assert(gate.size() == 4);
   const Complex newA = gate[0] * a + gate[1] * b;
   const Complex newB = gate[2] * a + gate[3] * b;
   a = newA;
@@ -120,7 +106,7 @@ static void apply2x2LeftToRowPair(const ArrayRef<Complex> gate, Complex& a,
   return size_t{1} << (numQubits - 1 - qubitIndex);
 }
 
-[[nodiscard]] static std::array<size_t, Matrix4x4::K_ROWS>
+[[nodiscard]] static std::array<size_t, Matrix4x4::DIM>
 twoQubitOffsets(size_t numQubits, size_t q0Index, size_t q1Index) {
   assert(q0Index != q1Index);
   const auto high = qubitMask(numQubits, q0Index);
@@ -151,7 +137,7 @@ static void applyEmbedded1Q(MutableArrayRef<Complex> data, size_t dim,
 /// [a; b; c; d]`).
 static void apply4x4LeftToColumn(const ArrayRef<Complex> gate, Complex& a,
                                  Complex& b, Complex& c, Complex& d) {
-  assert(gate.size() == Matrix4x4::K_SIZE_AT_COMPILE_TIME);
+  assert(gate.size() == 16);
   const Complex newA = gate[0] * a + gate[1] * b + gate[2] * c + gate[3] * d;
   const Complex newB = gate[4] * a + gate[5] * b + gate[6] * c + gate[7] * d;
   const Complex newC = gate[8] * a + gate[9] * b + gate[10] * c + gate[11] * d;
@@ -171,11 +157,7 @@ isIdentityEntries(ArrayRef<Complex> data, const size_t dim, const double tol) {
   for (size_t row = 0; row < dim; ++row) {
     for (size_t col = 0; col < dim; ++col) {
       const Complex& entry = data[(row * dim) + col];
-      if (row == col) {
-        if (!entryIsApprox(entry, Complex{1.0, 0.0}, tol)) {
-          return false;
-        }
-      } else if (std::abs(entry) > tol) {
+      if (!entryIsApprox(entry, row == col ? 1. : 0., tol)) {
         return false;
       }
     }
@@ -193,12 +175,6 @@ isIdentityEntries(ArrayRef<Complex> data, const size_t dim, const double tol) {
 }
 
 /// Returns the flat row-major index for `(row, col)` after bounds checking.
-[[nodiscard]] static size_t checkedFlatIndex(const size_t row, const size_t col,
-                                             const size_t dim) {
-  assert(row < dim && col < dim && "matrix index out of bounds");
-  return (row * dim) + col;
-}
-
 [[nodiscard]] static int64_t
 checkedFlatIndex(const int64_t row, const int64_t col, const int64_t dim) {
   assert(row >= 0 && col >= 0 && row < dim && col < dim &&
@@ -223,7 +199,7 @@ checkedFlatIndex(const int64_t row, const int64_t col, const int64_t dim) {
 template <typename Matrix>
 [[nodiscard]] static DynamicMatrix
 embedGate(const Matrix& gate, const size_t numQubits,
-          const std::array<size_t, Matrix::K_ROWS>& offsets) {
+          const std::array<size_t, Matrix::DIM>& offsets) {
   const auto dim = checkedHilbertDim(numQubits);
   DynamicMatrix out(dim);
   for (size_t base = 0; base < checkedDim(dim); ++base) {
@@ -240,71 +216,90 @@ embedGate(const Matrix& gate, const size_t numQubits,
   return out;
 }
 
-Complex& Matrix2x2::operator()(const size_t row, const size_t col) {
-  return data[checkedFlatIndex(row, col, K_COLS)];
-}
-
-Complex Matrix2x2::operator()(const size_t row, const size_t col) const {
-  return data[checkedFlatIndex(row, col, K_COLS)];
-}
-
-Matrix2x2 Matrix2x2::operator*(const Matrix2x2& rhs) const {
-  Matrix2x2 out{};
-  multiply2x2(data, rhs.data, out.data);
+template <size_t N>
+SmallMatrix<N> SmallMatrix<N>::operator*(const SmallMatrix& rhs) const {
+  SmallMatrix out;
+  multiplyFixed<N>(data, rhs.data, out.data);
   return out;
 }
 
-void Matrix2x2::premultiplyBy(const Matrix2x2& lhs) { *this = lhs * *this; }
-
-Matrix2x2 Matrix2x2::operator*(const Complex& scalar) const {
-  Matrix2x2 out = *this;
-  out *= scalar;
+template <size_t N> SmallMatrix<N> SmallMatrix<N>::adjoint() const {
+  SmallMatrix out;
+  adjointInto(data, out.data, N);
   return out;
 }
 
-Matrix2x2& Matrix2x2::operator*=(const Complex& scalar) {
-  for (Complex& entry : data) {
-    entry *= scalar;
+template <size_t N> SmallMatrix<N> SmallMatrix<N>::transpose() const {
+  SmallMatrix out;
+  for (size_t i = 0; i < N; ++i) {
+    for (size_t j = 0; j < N; ++j) {
+      out(i, j) = (*this)(j, i);
+    }
   }
-  return *this;
+  return out;
 }
 
-Matrix2x2 Matrix2x2::adjoint() const {
-  return fromElements(std::conj(data[0]), std::conj(data[2]),
-                      std::conj(data[1]), std::conj(data[3]));
+template <size_t N> Complex SmallMatrix<N>::trace() const {
+  auto sum = data.front();
+  for (size_t i = 1; i < N; ++i) {
+    sum += (*this)(i, i);
+  }
+  return sum;
 }
 
-Matrix2x2 Matrix2x2::transpose() const {
-  return fromElements(data[0], data[2], data[1], data[3]);
+template <size_t N> Complex SmallMatrix<N>::determinant() const {
+  if constexpr (N == 2) {
+    return data[0] * data[3] - data[1] * data[2];
+  } else {
+    auto det3 = [](const Complex& m00, const Complex& m01, const Complex& m02,
+                   const Complex& m10, const Complex& m11, const Complex& m12,
+                   const Complex& m20, const Complex& m21, const Complex& m22) {
+      return m00 * (m11 * m22 - m12 * m21) - m01 * (m10 * m22 - m12 * m20) +
+             m02 * (m10 * m21 - m11 * m20);
+    };
+    return data[0] * det3(data[5], data[6], data[7], data[9], data[10],
+                          data[11], data[13], data[14], data[15]) -
+           data[1] * det3(data[4], data[6], data[7], data[8], data[10],
+                          data[11], data[12], data[14], data[15]) +
+           data[2] * det3(data[4], data[5], data[7], data[8], data[9], data[11],
+                          data[12], data[13], data[15]) -
+           data[3] * det3(data[4], data[5], data[6], data[8], data[9], data[10],
+                          data[12], data[13], data[14]);
+  }
 }
 
-Complex Matrix2x2::trace() const { return data[0] + data[3]; }
-
-Complex Matrix2x2::determinant() const {
-  return data[0] * data[3] - data[1] * data[2];
+template <size_t N> bool SmallMatrix<N>::isIdentity(double tol) const {
+  return isIdentityEntries(data, N, tol);
 }
 
-bool Matrix2x2::isIdentity(const double tol) const {
-  return isIdentityEntries(data, K_ROWS, tol);
-}
-
-bool Matrix2x2::isApprox(const Matrix2x2& other, const double tol) const {
+template <size_t N>
+bool SmallMatrix<N>::isApprox(const SmallMatrix& other, double tol) const {
   return entriesAreApprox(data, other.data, tol);
 }
 
-bool Matrix2x2::assignFrom(const DynamicMatrix& src) {
-  return assignFixed(src, data);
+template <size_t N> bool SmallMatrix<N>::assignFrom(const DynamicMatrix& src) {
+  if (!std::cmp_equal(src.rows(), N)) {
+    return false;
+  }
+  llvm::copy(src.entries(), data.begin());
+  return true;
 }
 
-DynamicMatrix Matrix2x2::embedInNqubit(const size_t numQubits,
-                                       const size_t qubitIndex) const {
+template <size_t N>
+DynamicMatrix SmallMatrix<N>::embedInNqubit(const size_t numQubits,
+                                            const size_t qubitIndex) const
+  requires(N == 2)
+{
   if (numQubits == 2) {
     return DynamicMatrix(embedInTwoQubit(qubitIndex));
   }
   return embedGate(*this, numQubits, {0, qubitMask(numQubits, qubitIndex)});
 }
 
-Matrix4x4 Matrix2x2::embedInTwoQubit(const size_t qubitIndex) const {
+template <size_t N>
+Matrix4x4 SmallMatrix<N>::embedInTwoQubit(const size_t qubitIndex) const
+  requires(N == 2)
+{
   if (qubitIndex == 0) {
     return Matrix4x4::kron(*this, Matrix2x2::identity());
   }
@@ -314,86 +309,22 @@ Matrix4x4 Matrix2x2::embedInTwoQubit(const size_t qubitIndex) const {
   llvm::reportFatalInternalError("Invalid qubit index for single-qubit embed");
 }
 
-Complex& Matrix4x4::operator()(const size_t row, const size_t col) {
-  return data[checkedFlatIndex(row, col, K_COLS)];
-}
-
-Complex Matrix4x4::operator()(const size_t row, const size_t col) const {
-  return data[checkedFlatIndex(row, col, K_COLS)];
-}
-
-Matrix4x4 Matrix4x4::operator*(const Matrix4x4& rhs) const {
-  Matrix4x4 out{};
-  multiply4x4(data, rhs.data, out.data);
-  return out;
-}
-
-void Matrix4x4::premultiplyBy(const Matrix4x4& lhs) { *this = lhs * *this; }
-
-void Matrix4x4::premultiplyByEmbedded1Q(const Matrix2x2& gate,
-                                        const size_t qubitIndex) {
+template <size_t N>
+void SmallMatrix<N>::premultiplyByEmbedded1Q(const Matrix2x2& gate,
+                                             const size_t qubitIndex)
+  requires(N == 4)
+{
   if (qubitIndex >= 2) {
     llvm::reportFatalInternalError(
         "Invalid qubit index for single-qubit embed");
   }
-  applyEmbedded1Q(data, K_ROWS, gate, 2, qubitIndex);
+  applyEmbedded1Q(data, N, gate, 2, qubitIndex);
 }
 
-Matrix4x4 Matrix4x4::operator*(const Complex& scalar) const {
-  Matrix4x4 out = *this;
-  out *= scalar;
-  return out;
-}
-
-Matrix4x4& Matrix4x4::operator*=(const Complex& scalar) {
-  for (Complex& entry : data) {
-    entry *= scalar;
-  }
-  return *this;
-}
-
-Matrix4x4 Matrix4x4::adjoint() const {
-  Matrix4x4 out{};
-  adjointInto(data, out.data, K_ROWS);
-  return out;
-}
-
-Matrix4x4 Matrix4x4::transpose() const {
-  return fromElements(data[0], data[4], data[8], data[12], data[1], data[5],
-                      data[9], data[13], data[2], data[6], data[10], data[14],
-                      data[3], data[7], data[11], data[15]);
-}
-
-Complex Matrix4x4::trace() const {
-  return data[0] + data[5] + data[10] + data[15];
-}
-
-Complex Matrix4x4::determinant() const {
-  auto det3 = [](const Complex& m00, const Complex& m01, const Complex& m02,
-                 const Complex& m10, const Complex& m11, const Complex& m12,
-                 const Complex& m20, const Complex& m21, const Complex& m22) {
-    return m00 * (m11 * m22 - m12 * m21) - m01 * (m10 * m22 - m12 * m20) +
-           m02 * (m10 * m21 - m11 * m20);
-  };
-  return data[0] * det3(data[5], data[6], data[7], data[9], data[10], data[11],
-                        data[13], data[14], data[15]) -
-         data[1] * det3(data[4], data[6], data[7], data[8], data[10], data[11],
-                        data[12], data[14], data[15]) +
-         data[2] * det3(data[4], data[5], data[7], data[8], data[9], data[11],
-                        data[12], data[13], data[15]) -
-         data[3] * det3(data[4], data[5], data[6], data[8], data[9], data[10],
-                        data[12], data[13], data[14]);
-}
-
-bool Matrix4x4::isIdentity(const double tol) const {
-  return isIdentityEntries(data, K_ROWS, tol);
-}
-
-std::array<Complex, Matrix4x4::K_ROWS> Matrix4x4::diagonal() const {
-  return {data[0], data[5], data[10], data[15]};
-}
-
-Matrix4x4 Matrix4x4::kron(const Matrix2x2& lhs, const Matrix2x2& rhs) {
+template <size_t N>
+SmallMatrix<N> SmallMatrix<N>::kron(const Matrix2x2& lhs, const Matrix2x2& rhs)
+  requires(N == 4)
+{
   const auto& a = lhs.data;
   const auto& b = rhs.data;
   return fromElements(a[0] * b[0], a[0] * b[1], a[1] * b[0], a[1] * b[1],
@@ -402,17 +333,12 @@ Matrix4x4 Matrix4x4::kron(const Matrix2x2& lhs, const Matrix2x2& rhs) {
                       a[2] * b[2], a[2] * b[3], a[3] * b[2], a[3] * b[3]);
 }
 
-bool Matrix4x4::isApprox(const Matrix4x4& other, const double tol) const {
-  return entriesAreApprox(data, other.data, tol);
-}
-
-bool Matrix4x4::assignFrom(const DynamicMatrix& src) {
-  return assignFixed(src, data);
-}
-
-DynamicMatrix Matrix4x4::embedInNqubit(const size_t numQubits,
-                                       const size_t q0Index,
-                                       const size_t q1Index) const {
+template <size_t N>
+DynamicMatrix SmallMatrix<N>::embedInNqubit(const size_t numQubits,
+                                            const size_t q0Index,
+                                            const size_t q1Index) const
+  requires(N == 4)
+{
   if (numQubits == 2) {
     return DynamicMatrix(reorderForQubits(q0Index, q1Index));
   }
@@ -420,8 +346,11 @@ DynamicMatrix Matrix4x4::embedInNqubit(const size_t numQubits,
                    twoQubitOffsets(numQubits, q0Index, q1Index));
 }
 
-Matrix4x4 Matrix4x4::reorderForQubits(const size_t q0Index,
-                                      const size_t q1Index) const {
+template <size_t N>
+SmallMatrix<N> SmallMatrix<N>::reorderForQubits(const size_t q0Index,
+                                                const size_t q1Index) const
+  requires(N == 4)
+{
   if (q0Index == 0 && q1Index == 1) {
     return *this;
   }
@@ -434,6 +363,9 @@ Matrix4x4 Matrix4x4::reorderForQubits(const size_t q0Index,
   }
   llvm::reportFatalInternalError("Invalid qubit indices for two-qubit reorder");
 }
+
+template struct SmallMatrix<2>;
+template struct SmallMatrix<4>;
 
 // Eigensolver implementations (EISPACK-derived).
 // Adapted from John Burkardt's MIT-licensed EISPACK C port (`tred2` / `tql2`):
@@ -776,12 +708,12 @@ DynamicMatrix DynamicMatrix::operator*(const DynamicMatrix& rhs) const {
   assert(rows() == rhs.rows() &&
          "DynamicMatrix multiply requires matching dimensions");
   DynamicMatrix out(rows());
-  if (std::cmp_equal(rows(), Matrix2x2::K_ROWS)) {
-    multiply2x2(data_, rhs.data_, out.data_);
+  if (std::cmp_equal(rows(), Matrix2x2::DIM)) {
+    multiplyFixed<2>(data_, rhs.data_, out.data_);
     return out;
   }
-  if (std::cmp_equal(rows(), Matrix4x4::K_ROWS)) {
-    multiply4x4(data_, rhs.data_, out.data_);
+  if (std::cmp_equal(rows(), Matrix4x4::DIM)) {
+    multiplyFixed<4>(data_, rhs.data_, out.data_);
     return out;
   }
 
@@ -848,18 +780,6 @@ DynamicMatrix& DynamicMatrix::operator*=(const Complex& scalar) {
 
 bool DynamicMatrix::isIdentity(const double tol) const {
   return isIdentityEntries(data_, checkedDim(rows()), tol);
-}
-
-Matrix2x2 operator*(const Complex& scalar, const Matrix2x2& matrix) {
-  return matrix * scalar;
-}
-
-Matrix4x4 operator*(const Complex& scalar, const Matrix4x4& matrix) {
-  return matrix * scalar;
-}
-
-DynamicMatrix operator*(const Complex& scalar, const DynamicMatrix& matrix) {
-  return matrix * scalar;
 }
 
 /// Choose the eigenvalue of the trailing 2x2 block closest to its last entry.
@@ -976,8 +896,17 @@ std::optional<DynamicMatrix> powerUnitary(DynamicMatrix matrix,
     return matrix * matrix;
   }
 
-  constexpr auto eps = std::numeric_limits<double>::epsilon();
   const bool fractional = !mqt::isIntegerExponent(exponent);
+  // Match U folding. Negative powers can expose deviations from unitarity
+  // if we substitute the adjoint for the inverse.
+  if (!fractional && exponent > 0. &&
+      exponent <= mqt::MAX_SAFE_U_POWER_EXPONENT) {
+    return mqt::detail::powerBySquaring(std::move(matrix),
+                                        static_cast<uint64_t>(exponent),
+                                        std::multiplies<>{});
+  }
+
+  constexpr auto eps = std::numeric_limits<double>::epsilon();
   const auto original = fractional ? matrix : DynamicMatrix{};
   // A phase on an uncoupled basis state must not set the scale of a rotation.
   SmallVector<int64_t> isolated;

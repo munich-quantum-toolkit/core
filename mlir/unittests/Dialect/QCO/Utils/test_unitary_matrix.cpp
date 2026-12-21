@@ -75,6 +75,13 @@ TEST(UnitaryMatrix2x2, IdentityAndAccess) {
   EXPECT_EQ(mutableMatrix(1, 1), 2.0);
 }
 
+TEST(UnitaryMatrix2x2, RejectsOffDiagonalNaN) {
+  auto matrix = Matrix2x2::identity();
+  matrix(0, 1) = {0., std::numeric_limits<double>::quiet_NaN()};
+  EXPECT_FALSE(matrix.isIdentity());
+  EXPECT_FALSE(DynamicMatrix(matrix).isIdentity());
+}
+
 TEST(UnitaryMatrix2x2, MultiplyAdjointTraceDeterminant) {
   const Matrix2x2 x = pauliX();
   const Matrix2x2 identity = Matrix2x2::identity();
@@ -109,6 +116,9 @@ TEST(UnitaryMatrix2x2, IsApprox) {
   b(0, 0) += 1e-15;
   EXPECT_TRUE(a.isApprox(b));
   EXPECT_FALSE(a.isApprox(pauliX()));
+  b(0, 1) = {3., 4.};
+  EXPECT_TRUE(a.isApprox(b, 5.));
+  EXPECT_FALSE(a.isApprox(b, 4.5));
 }
 
 TEST(UnitaryMatrix4x4, IdentityAndAccess) {
@@ -595,6 +605,14 @@ TEST(UnitaryPower, RejectsInvalidInputs) {
   EXPECT_FALSE(powerUnitary({}, .5));
   EXPECT_FALSE(powerUnitary(DynamicMatrix::identity(2),
                             std::numeric_limits<double>::infinity()));
+}
+
+TEST(UnitaryPower, PositiveIntegralPowersPreservePermutationsAndPhase) {
+  const auto cycle = cyclicPermutation(8) * 1i;
+  // 1017 = 1 mod 8. No rounding is necessary for this matrix.
+  const auto power = powerUnitary(cycle, 1017.);
+  ASSERT_TRUE(power);
+  EXPECT_TRUE(power->isApprox(cycle, 0.));
 }
 
 TEST(UnitaryPower, PrincipalRoots) {
