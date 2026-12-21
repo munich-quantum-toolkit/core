@@ -28,6 +28,7 @@
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
+#include "mlir/IR/Block.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/BuiltinTypes.h"
@@ -48,7 +49,6 @@
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
-#include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/FormatVariadic.h"
 
 #include <array>
@@ -319,15 +319,10 @@ synthesizeMatrix(MLIRContext* ctx, const Matrix2x2& matrix,
 
   builder.setInsertionPointToStart(entry);
   Value q = entry->getArgument(0);
-  const auto synthesized = synthesizeUnitary1QEuler(
-      builder, loc, q, matrix, 0, true,
+  auto output = synthesizeUnitary1QEuler(
+      builder, loc, q, matrix,
       CompilerTarget::SynthesisBasis{.singleQubit = basis});
-  if (!synthesized) {
-    llvm::report_fatal_error(
-        "synthesizeUnitary1QEuler failed during test synthesis");
-  }
-  emitGPhaseIfNeeded(builder, loc, synthesized->globalPhase);
-  func::ReturnOp::create(builder, loc, synthesized->qubit);
+  func::ReturnOp::create(builder, loc, output);
   return SynthesizedCircuit{.mlirModule = std::move(mlirModule), .func = func};
 }
 
@@ -458,6 +453,29 @@ TEST(EulerSynthesisTest, RandomReconstructionAllBases) {
       expectMatrixPreserved(circuit.func, original, basisStr);
     });
   }
+}
+
+TEST(EulerSynthesisTest, RejectedPlanLeavesBlockAndPhaseUntouched) {
+  TestFixture fx;
+  fx.setUp();
+  Block block;
+  OpBuilder builder(fx.ctx());
+  builder.setInsertionPointToStart(&block);
+  auto loc = builder.getUnknownLoc();
+  auto input = block.addArgument(QubitType::get(fx.ctx()), loc);
+  const auto matrix = RZOp::unitaryMatrix(0.7);
+  const CompilerTarget::SynthesisBasis basis{.singleQubit = U};
+  double phase = 1.;
+  EXPECT_FALSE(synthesizeUnitary1QEuler(builder, loc, input, matrix, basis,
+                                        &phase, nullptr, 1));
+  EXPECT_FALSE(synthesizeUnitary1QEuler(builder, loc, input, matrix, basis,
+                                        &phase, nullptr, 2, 0));
+  EXPECT_TRUE(block.empty());
+  EXPECT_EQ(phase, 1.);
+  EXPECT_TRUE(synthesizeUnitary1QEuler(builder, loc, input, matrix, basis,
+                                       &phase, nullptr, 2, 1));
+  EXPECT_TRUE(block.getOps<GPhaseOp>().empty());
+  EXPECT_NEAR(phase, 0.65, MATRIX_TOLERANCE);
 }
 
 TEST(EulerAnglesCoverageTest, UBasisZeroThetaEmitsSingleUGate) {

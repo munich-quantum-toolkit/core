@@ -326,9 +326,8 @@ protected:
           changed = true;
         }
       }
-      if (changed && failed(normalizeGlobalPhases(getOperation()))) {
-        signalPassFailure();
-        return;
+      if (changed) {
+        normalizeGlobalPhases(getOperation());
       }
     }
 

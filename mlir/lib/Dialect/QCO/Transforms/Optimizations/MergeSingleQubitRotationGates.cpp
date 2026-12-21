@@ -859,12 +859,10 @@ struct MergeSingleQubitRotationGatesPattern final
       matrix.premultiplyBy(*factor);
     }
     auto head = chain.front();
-    const auto result = decomposition::synthesizeUnitary1QEuler(
-        rewriter, head->getLoc(), head.getInputQubit(0), matrix, chain.size(),
-        true, {.singleQubit = decomposition::SingleQubitBasis::U});
-    decomposition::emitGPhaseIfNeeded(rewriter, chain.front()->getLoc(),
-                                      result->globalPhase);
-    return replaceChain(chain, rewriter, result->qubit);
+    auto result = decomposition::synthesizeUnitary1QEuler(
+        rewriter, head->getLoc(), head.getInputQubit(0), matrix,
+        {.singleQubit = decomposition::SingleQubitBasis::U});
+    return replaceChain(chain, rewriter, result);
   }
 
   static bool isHadamardConjugation(ArrayRef<UnitaryOpInterface> chain) {
@@ -1191,10 +1189,11 @@ protected:
     patterns.add(mergeParameterizedRotations<POp, false>, /*benefit=*/0);
     patterns.add(mergeParameterizedRotations<ROp, false>, /*benefit=*/0);
 
-    if (failed(mergeGates(op, std::move(patterns), needsFolding)) ||
-        failed(mlir::mqt::normalizeGlobalPhases(op))) {
+    if (failed(mergeGates(op, std::move(patterns), needsFolding))) {
       signalPassFailure();
+      return;
     }
+    mqt::normalizeGlobalPhases(op);
   }
 };
 

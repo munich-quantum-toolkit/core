@@ -116,9 +116,7 @@ static void populateQCOToJeffPipeline(OpPassManager& pm) {
 
 LogicalResult QCProgram::cleanup() { return runQCCleanupPipeline(mod()); }
 
-LogicalResult QCProgram::normalizeGlobalPhases() {
-  return mqt::normalizeGlobalPhases(mod());
-}
+void QCProgram::normalizeGlobalPhases() { mqt::normalizeGlobalPhases(mod()); }
 
 /// Export native QC as the program type of the selected output format.
 template <typename T>
@@ -167,9 +165,7 @@ FailureOr<QIRProgram> QCProgram::intoQIR(QIRProfile profile) && {
 LogicalResult QCOProgram::cleanup() { return runQCOCleanupPipeline(mod()); }
 
 LogicalResult QCOProgram::normalizeGlobalPhases() {
-  if (failed(mqt::normalizeGlobalPhases(mod()))) {
-    return failure();
-  }
+  mqt::normalizeGlobalPhases(mod());
   return qco::verifyLinearity(mod());
 }
 

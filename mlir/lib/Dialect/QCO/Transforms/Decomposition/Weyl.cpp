@@ -1027,11 +1027,8 @@ emitUnitary2QWeyl(OpBuilder& builder, Location loc, Value qubit0, Value qubit1,
   Value wire0 = qubit0;
   Value wire1 = qubit1;
   const auto emitFactor = [&](Value& wire, const Matrix2x2& factor) {
-    const auto synthesized = synthesizeUnitary1QEuler(
-        builder, loc, wire, factor, /*runSize=*/0,
-        /*hasNonBasisGate=*/true, basis, std::nullopt, constant);
-    wire = synthesized->qubit;
-    globalPhase += synthesized->globalPhase;
+    wire = synthesizeUnitary1QEuler(builder, loc, wire, factor, basis,
+                                    &globalPhase, constant);
   };
   const auto parameter = [&](double angle) {
     return constant ? constant(angle)

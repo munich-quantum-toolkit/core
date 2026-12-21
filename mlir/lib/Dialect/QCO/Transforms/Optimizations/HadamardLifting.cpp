@@ -221,10 +221,11 @@ protected:
     // Apply patterns in an iterative and greedy manner. Structured regions
     // keep one block; region DCE would only walk the IR.
     if (failed(applyPatternsGreedily(op, std::move(patterns),
-                                     mqt::localRewriteConfig())) ||
-        failed(mlir::mqt::normalizeGlobalPhases(op))) {
+                                     mqt::localRewriteConfig()))) {
       signalPassFailure();
+      return;
     }
+    mqt::normalizeGlobalPhases(op);
   }
 };
 

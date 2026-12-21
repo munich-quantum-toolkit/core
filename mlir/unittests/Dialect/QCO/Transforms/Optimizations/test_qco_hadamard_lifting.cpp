@@ -75,7 +75,8 @@ protected:
     if (failed(pm.run(moduleOp))) {
       return failure();
     }
-    return mlir::mqt::normalizeGlobalPhases(moduleOp);
+    mlir::mqt::normalizeGlobalPhases(moduleOp);
+    return success();
   }
 };
 

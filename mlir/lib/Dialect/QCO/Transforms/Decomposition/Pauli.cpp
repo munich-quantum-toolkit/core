@@ -376,10 +376,8 @@ emitSqrtISwapPair(RewriterBase& rewriter, Location loc, Value wire0,
   const auto psi = scalar(2.) * (split / (sinSum + identity)).atan();
   double globalPhase = 0.;
   const auto factor = [&](Value& wire, const Matrix2x2& matrix) {
-    const auto result =
-        synthesizeUnitary1QEuler(rewriter, loc, wire, matrix, 0, true, basis);
-    wire = result->qubit;
-    globalPhase += result->globalPhase;
+    wire = synthesizeUnitary1QEuler(rewriter, loc, wire, matrix, basis,
+                                    &globalPhase);
   };
   const auto rotate = [&](Value& wire, PauliAxis axis, Expression angle) {
     wire = synthesizePauliRotation1Q(rewriter, loc, wire, axis,
@@ -492,10 +490,8 @@ emitPauliSequence(RewriterBase& rewriter, Location loc, ValueRange inputs,
         mqt::scaleParameter(rewriter, loc, sequence.angle, scale));
   };
   const auto emitFactor = [&](Value& wire, const Matrix2x2& matrix) {
-    const auto synthesized =
-        synthesizeUnitary1QEuler(rewriter, loc, wire, matrix, 0, true, basis);
-    wire = synthesized->qubit;
-    globalPhase += synthesized->globalPhase;
+    wire = synthesizeUnitary1QEuler(rewriter, loc, wire, matrix, basis,
+                                    &globalPhase);
   };
   SmallVector<const PauliRotation*, 2> entangling;
   std::array<double, 2> local{};

@@ -1557,9 +1557,8 @@ protected:
       signalPassFailure();
       return;
     }
-    if (hasPhase && failed(mqt::normalizeGlobalPhases(moduleOp))) {
-      signalPassFailure();
-      return;
+    if (hasPhase) {
+      mqt::normalizeGlobalPhases(moduleOp);
     }
     if (mayNeedControlDecomposition) {
       OpPassManager decomposition(ModuleOp::getOperationName());
