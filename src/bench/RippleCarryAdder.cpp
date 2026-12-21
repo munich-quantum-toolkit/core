@@ -63,14 +63,13 @@ const std::string& RippleCarryAdder::expectedResult() const noexcept {
 }
 
 double RippleCarryAdder::probability(const std::string_view outcome) const {
-  assert(outcome.size() == output_.width &&
-         outcome.find_first_not_of("01") == std::string_view::npos);
+  assert(!validateOutcome(outcome, output_.width));
   return outcome == expectedResult_ ? 1. : 0.;
 }
 
 llvm::Expected<Evaluation>
 RippleCarryAdder::evaluate(const Counts& counts) const {
-  return detail::evaluate(*this, counts, expectedResult_);
+  return detail::evaluateDeterministic(counts, expectedResult_);
 }
 
 } // namespace mqt::bench

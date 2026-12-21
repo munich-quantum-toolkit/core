@@ -11,6 +11,7 @@
 #pragma once
 
 #include "bench/BenchmarkBase.hpp"
+#include "bench/Evaluation.hpp"
 #include "bench/Fields.hpp"
 #include "bench/JSON.hpp" // IWYU pragma: keep
 
@@ -70,12 +71,8 @@ auto benchmarkMethod(llvm::Expected<T> (Owner::*method)(Args...) const) {
 template <class Benchmark, class T>
 auto benchmarkOutcome(T (Benchmark::*method)(std::string_view) const) {
   return [method](const Benchmark& self, const std::string_view outcome) {
-    if (outcome.size() != self.output().width) {
-      throw nanobind::value_error(
-          "outcome width does not match the benchmark output");
-    }
-    if (outcome.find_first_not_of("01") != std::string_view::npos) {
-      throw nanobind::value_error("outcome must contain only '0' and '1'");
+    if (auto error = bench::validateOutcome(outcome, self.output().width)) {
+      throw nanobind::value_error(llvm::toString(std::move(error)).c_str());
     }
     return (self.*method)(outcome);
   };

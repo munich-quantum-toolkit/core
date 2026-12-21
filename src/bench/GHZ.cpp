@@ -42,8 +42,7 @@ llvm::Expected<GHZ> GHZ::create(GHZOptions options) {
 }
 
 double GHZ::probability(const std::string_view outcome) const {
-  assert(outcome.size() == output_.width &&
-         outcome.find_first_not_of("01") == std::string_view::npos);
+  assert(!validateOutcome(outcome, output_.width));
 
   if (options_.basis == GHZBasis::Z) {
     const auto allZero = outcome.find('1') == std::string_view::npos;

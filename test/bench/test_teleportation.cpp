@@ -18,6 +18,9 @@
 
 #include "llvm/Support/Error.h"
 
+#include <cstddef>
+#include <cstdint>
+#include <limits>
 #include <string>
 #include <system_error>
 
@@ -44,6 +47,16 @@ TEST(Teleportation, ChecksTheTeleportedState) {
   EXPECT_DOUBLE_EQ(noisy.totalVariationDistance, 0.25);
   EXPECT_DOUBLE_EQ(noisy.squaredHellingerFidelity, 0.75);
   EXPECT_EQ(noisy.successProbability, 0.75);
+
+  // The numerator rounds if it is converted to double before division.
+  constexpr auto digits =
+      static_cast<unsigned>(std::numeric_limits<double>::digits);
+  constexpr auto shots = static_cast<size_t>((uint64_t{1} << digits) + 2);
+  const auto rare =
+      llvm::cantFail(benchmark.evaluate({{"0", shots - 1}, {"1", 1}}));
+  EXPECT_EQ(rare.successProbability, rare.squaredHellingerFidelity);
+  EXPECT_DOUBLE_EQ(rare.totalVariationDistance,
+                   1. / static_cast<double>(shots));
 }
 
 TEST(Teleportation, RoundTripsJSON) {
