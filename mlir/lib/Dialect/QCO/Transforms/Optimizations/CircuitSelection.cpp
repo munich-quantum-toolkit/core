@@ -158,9 +158,9 @@ static std::optional<CircuitCost> circuitCost(ModuleOp moduleOp) {
   return dependencies.cost;
 }
 
-bool preferCliffordRewrite(ModuleOp original, ModuleOp rewritten,
-                           ArrayRef<OwningOpRef<ModuleOp>> variants,
-                           size_t width) {
+bool preferShorterNetwork(ModuleOp original, ModuleOp rewritten,
+                          ArrayRef<OwningOpRef<ModuleOp>> variants,
+                          size_t width) {
   const auto best = circuitCost(rewritten);
   const auto beats = [&](ModuleOp other) {
     const auto cost = circuitCost(other);
