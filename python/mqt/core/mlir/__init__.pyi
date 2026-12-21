@@ -75,7 +75,7 @@ _TargetResultT_co = TypeVar("_TargetResultT_co", bound=_TargetResult, default=_T
 class _CompileOptions(TypedDict, total=False, closed=True):
     session_parameters: QDMISessionParameters | None
     copy: bool
-    qco_pipeline: str
+    qco_pipeline: str | None
     options: CompilationOptions | None
     ignore_input_layout: bool
     include_output_layout: bool
@@ -2112,7 +2112,7 @@ def compile_program(
         output: The returned representation. QC_IMPORT and raw QCO are checkpoints
             before target compilation and cannot be combined with a target.
         copy: Preserve typed inputs by compiling copies. Defaults to False.
-        qco_pipeline: The QCO pipeline, defaulting to "mqt-qco-default".
+        qco_pipeline: An optional custom pipeline. Omit for default optimization and layout tracking.
             Custom pipelines require no target.
         options: Shared compilation controls. Set ``verify=True`` on
             :class:`CompilationOptions` to require equivalence after optimization

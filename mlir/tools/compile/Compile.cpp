@@ -37,7 +37,6 @@
 #include "mlir/IR/OwningOpRef.h"
 #include "mlir/Parser/Parser.h"
 #include "mlir/Pass/PassManager.h"
-#include "mlir/Pass/PassRegistry.h"
 #include "mlir/Support/FileUtilities.h"
 #include "mlir/Support/LLVM.h"
 #include "mlir/Support/Timing.h"
@@ -340,25 +339,6 @@ int mqtCoreRunCompiler(int argc, char** argv) {
       llvm::cl::desc("Override the accepted normalized distance for --verify."),
       llvm::cl::cat(category));
 
-  llvm::cl::opt<bool> enableDecomposeMultiControlled(
-      "decompose-multi-controlled",
-      llvm::cl::desc(
-          "Decompose controlled X/Y/Z/rotation/phase/SWAP gates and qco.rccx "
-          "that act on at "
-          "least --decompose-multi-controlled-min-qubits qubits (default 3)."),
-      llvm::cl::init(false), llvm::cl::cat(category));
-
-  llvm::cl::opt<unsigned> decomposeMultiControlledMinQubits(
-      "decompose-multi-controlled-min-qubits",
-      llvm::cl::desc(
-          "Minimum qubit count for --decompose-multi-controlled: decompose "
-          "controlled X/Y/Z/rotation/phase/SWAP gates and qco.rccx that act on "
-          "at least "
-          "this many qubits (default 3; must be at least 3). Higher values "
-          "leave "
-          "narrower gates undecomposed."),
-      llvm::cl::init(3), llvm::cl::cat(category));
-
   llvm::cl::opt<std::string> qdmiConfig(
       "qdmi-config",
       llvm::cl::desc("Use an explicit QDMI registry configuration file"),
@@ -435,22 +415,23 @@ int mqtCoreRunCompiler(int argc, char** argv) {
     };
 
     const bool isolated = runIsolatedPipeline || runReproducer;
-    if (verifyCompilation &&
-        (isolated || enableDecomposeMultiControlled || qdmiListDevices)) {
-      return llvm::createStringError(
-          "--verify requires default compilation or a custom QCO optimization "
-          "pipeline and cannot be combined with --decompose-multi-controlled.");
+    if (verifyCompilation && (isolated || qdmiListDevices)) {
+      return llvm::createStringError("--verify requires default compilation or "
+                                     "a custom QCO optimization pipeline.");
+    }
+    std::optional<std::string_view> customPipeline;
+    if (passPipeline.getNumOccurrences() != 0) {
+      customPipeline = passPipeline.getValue();
     }
     if (isolated &&
         ((runIsolatedPipeline && runReproducer) ||
-         (runIsolatedPipeline && passPipeline.getNumOccurrences() == 0) ||
-         (runReproducer && passPipeline.getNumOccurrences() != 0) ||
-         !inferOutput || !qdmiDevice.empty() || hasExplicitTarget ||
-         qdmiListDevices || enableDecomposeMultiControlled)) {
+         (runIsolatedPipeline && !customPipeline) ||
+         (runReproducer && customPipeline) || !inferOutput ||
+         !qdmiDevice.empty() || hasExplicitTarget || qdmiListDevices)) {
       return llvm::createStringError(
           "Use either --run-pipeline with --pass-pipeline or "
-          "--run-reproducer, without --emit, target compilation, "
-          "or --decompose-multi-controlled.");
+          "--run-reproducer, without --emit, target compilation, or device "
+          "listing.");
     }
 
     if (!qdmiConfig.empty()) {
@@ -526,15 +507,9 @@ int mqtCoreRunCompiler(int argc, char** argv) {
                                      "'.");
     }
 
-    if (hasTarget && passPipeline.getNumOccurrences() != 0) {
+    if (hasTarget && customPipeline) {
       return llvm::createStringError(
           "Target compilation cannot be combined with --pass-pipeline.");
-    }
-    if (hasTarget && enableDecomposeMultiControlled) {
-      return llvm::createStringError(
-          "Target compilation cannot be combined with "
-          "--decompose-multi-controlled; target compilation already "
-          "performs the required decomposition.");
     }
     llvm::SourceMgr sourceMgr;
     auto context = createCompilerContext();
@@ -650,16 +625,6 @@ int mqtCoreRunCompiler(int argc, char** argv) {
     if (auto error = loadSourceFile(inputFilename, sourceMgr)) {
       return error;
     }
-    const auto parseCustomPipeline = [&](OpPassManager& pm) -> llvm::Error {
-      auto [anchor, pipeline] = StringRef(passPipeline).trim().split('(');
-      if (anchor.rtrim() != ModuleOp::getOperationName() ||
-          !pipeline.consume_back(")")) {
-        return llvm::createStringError(
-            "--pass-pipeline must be anchored on builtin.module.");
-      }
-      return failed(parsePassPipeline(pipeline, pm)) ? reportedError()
-                                                     : llvm::Error::success();
-    };
 
     if (isolated) {
       auto mod = parseSourceFile<ModuleOp>(sourceMgr, parserConfig);
@@ -678,7 +643,7 @@ int mqtCoreRunCompiler(int argc, char** argv) {
               "builtin.module pipeline.");
         }
       } else {
-        if (auto error = parseCustomPipeline(pm)) {
+        if (auto error = parseModulePassPipeline(*customPipeline, pm)) {
           return error;
         }
         if (failed(qco::verifyLinearity(*mod))) {
@@ -692,44 +657,16 @@ int mqtCoreRunCompiler(int argc, char** argv) {
       return writeOutput(*mod, outputFilename);
     }
 
-    if (passPipeline.getNumOccurrences() != 0) {
-      PassManager validation(context.get());
-      if (auto error = parseCustomPipeline(validation)) {
-        return error;
-      }
-    }
-
     auto input = parseCompilerInput(sourceMgr, context, *parsedInputFormat);
     if (failed(input)) {
       return reportedError();
-    }
-    if (enableDecomposeMultiControlled &&
-        *parsedOutputFormat != ProgramFormat::QCImport &&
-        *parsedOutputFormat != ProgramFormat::QCO &&
-        passPipeline.getNumOccurrences() == 0) {
-      if (!std::holds_alternative<QCOProgram>(*input)) {
-        auto qco = std::holds_alternative<QCProgram>(*input)
-                       ? std::move(std::get<QCProgram>(*input)).intoQCO()
-                       : std::move(std::get<JeffProgram>(*input)).intoQCO();
-        if (failed(qco)) {
-          return reportedError();
-        }
-        *input = std::move(*qco);
-      }
-      if (failed(std::get<QCOProgram>(*input).decomposeMultiControlled(
-              decomposeMultiControlledMinQubits))) {
-        return reportedError();
-      }
     }
     auto compiled =
         targetEnvironment
             ? runDefaultPipeline(std::move(*input), *parsedOutputFormat,
                                  *targetEnvironment, options)
             : runDefaultPipeline(std::move(*input), *parsedOutputFormat,
-                                 passPipeline.getNumOccurrences() != 0
-                                     ? std::string_view(passPipeline.getValue())
-                                     : "mqt-qco-default",
-                                 options);
+                                 customPipeline, options);
     if (!compiled) {
       return compiled.takeError();
     }

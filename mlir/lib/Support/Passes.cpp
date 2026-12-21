@@ -185,42 +185,10 @@ void registerMQTCompilerPasses() {
     PassRegistration<PropagateCallConstants>();
     PassRegistration<InlinerForAdaptiveQIR>();
     registerConvertCBitToMemRef();
-    qco::registerCombineControlledGates();
-    qco::registerDecomposeMultiControlled();
-    qco::registerElidePermutations();
-    qco::registerFuseSingleQubitUnitaryRuns();
-    qco::registerFuseTwoQubitGates();
-    qco::registerHadamardLifting();
-    qco::registerLegalizeControlFlow();
-    qco::registerMeasurementLifting();
-    qco::registerMergeSingleQubitRotationGates();
-    qco::registerResynthesizeClifford();
-    qco::registerResynthesizeCNOTPhase();
-    qco::registerPauliTwirl2QGates();
-    qco::registerMappingPass();
-    qco::registerPlacementPass();
-    qco::registerQuantumLoopUnroll();
-    qco::registerRemoveDeadGates();
-    qco::registerVerifyQCOProgram();
-    qco::registerReplaceClassicalControls();
-    qco::registerReuseQubits();
-    qco::registerContextSensitiveSpecialization();
-    qco::registerQuantumArgumentPromotion();
-    qco::registerAuxiliaryQubitHoisting();
-    qco::registerQuantumFunctionBoundaryCommutation();
-    qco::registerTargetNativeSynthesis();
-    qco::registerUnrollLoopsForPayload();
-    qco::registerVerifyTargetConformance();
-    mqt::registerRemoveUnusedQubits();
-    mqt::registerSimplifyQuantum();
-    mqt::registerLowerQuantumModifiers();
-    mqt::registerNormalizeGlobalPhases();
-    mqt::registerLegalizeControlFlow();
-    mqt::registerPromoteClassicalMemory();
-    mqt::registerSimplifyClassicalControl();
-    mqt::registerUnrollModifiers();
-    qc::registerShrinkQubitRegistersPass();
-    qtensor::registerShrinkQTensorToFitPass();
+    qco::registerQCOPasses();
+    mqt::registerMQTPasses();
+    qc::registerQCPasses();
+    qtensor::registerQTensorPasses();
     qir::registerQIRPasses();
     PassPipelineRegistration<>("mqt-qco-default",
                                "Run the default MQT QCO optimization pipeline.",
@@ -294,13 +262,6 @@ void populateQubitReusePipeline(OpPassManager& pm) {
   pm.addPass(qco::createReplaceClassicalControls());
   pm.addPass(qco::createRemoveDeadGates());
   pm.addPass(qco::createReuseQubits());
-}
-
-void populateDecomposeMultiControlledPipeline(OpPassManager& pm,
-                                              const uint64_t minQubits) {
-  qco::DecomposeMultiControlledOptions options;
-  options.minQubits = minQubits;
-  pm.addPass(qco::createDecomposeMultiControlled(options));
 }
 
 llvm::Error parseModulePassPipeline(StringRef pipeline, OpPassManager& pm) {

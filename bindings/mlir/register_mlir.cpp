@@ -85,6 +85,9 @@
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/StringExtras.h"
+#include "llvm/ADT/StringRef.h"
+#include "llvm/ADT/StringSwitch.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/FormatVariadic.h"
 #include "llvm/Support/LogicalResult.h"
@@ -95,7 +98,6 @@
 #include <array>
 #include <atomic>
 #include <cassert>
-#include <cctype>
 #include <complex>
 #include <cstddef>
 #include <cstdint>
@@ -315,18 +317,40 @@ using PythonSource = std::variant<std::string_view, nb::bytes>;
   return std::get<std::string_view>(source);
 }
 
-/// Check whether @p input unambiguously looks like source text.
-[[nodiscard]] static bool isSourceString(const std::string_view input) {
-  auto source = input;
-  while (!source.empty() &&
-         std::isspace(static_cast<unsigned char>(source.front())) != 0) {
-    source.remove_prefix(1);
+/// Distinguish source text from paths before inspecting format-specific tokens.
+[[nodiscard]] static std::optional<mlir::InputFormat>
+sourceFormat(llvm::StringRef input) {
+  using mlir::InputFormat;
+  // A single line can name a file. Ignore suffixes in trailing comments.
+  if (input.find_first_of("\r\n") == llvm::StringRef::npos &&
+      (input.find_first_of(";{") == llvm::StringRef::npos ||
+       mlir::inputFormatForPath(input.split("//").first))) {
+    return std::nullopt;
   }
-  return input.find('\n') != std::string_view::npos ||
-         source.starts_with("define ") ||
-         input.find("OPENQASM") != std::string_view::npos ||
-         (source.starts_with("module") && source.size() > 6U &&
-          std::isspace(static_cast<unsigned char>(source[6])) != 0);
+  auto source = input.ltrim();
+  while (source.starts_with("//") || source.starts_with("/*")) {
+    source = source.starts_with("//")
+                 ? llvm::getToken(source, "\r\n").second.ltrim()
+                 : source.split("*/").second.ltrim();
+  }
+  // Only inspect the opening declaration. LLVM IR can put a definition
+  // after other declarations on the same line. MLIR can quote QIR symbols.
+  const auto [first, rest] = llvm::getToken(source, " \t\r\n=/\"");
+  if ((first == "module" && rest.ltrim().starts_with("asm")) ||
+      (first.starts_with('!') && source.contains("!{"))) {
+    return InputFormat::QIR;
+  }
+  return llvm::StringSwitch<InputFormat>(first)
+      .Cases({"OPENQASM", "include"}, InputFormat::OpenQASM)
+      .Cases({"define", "declare", "source_filename", "target", "attributes"},
+             InputFormat::QIR)
+      .StartsWith(";", InputFormat::QIR)
+      .StartsWith("@", InputFormat::QIR)
+      .StartsWith("%", InputFormat::QIR)
+      .StartsWith("$", InputFormat::QIR)
+      .Default(!source.contains('{') && source.contains(';')
+                   ? InputFormat::OpenQASM
+                   : InputFormat::MLIR);
 }
 
 namespace {
@@ -434,97 +458,57 @@ readQIRFile(const std::filesystem::path& path) {
   return std::move(*file);
 }
 
+/// Preserve the source format family for both paths and in-memory input.
 [[nodiscard]] static ImportedProgram
-importQIR(std::unique_ptr<llvm::MemoryBuffer> buffer) {
+importedProgram(mlir::CompilerInput program, mlir::InputFormat format,
+                mlir::QIRProfile profile) {
+  using mlir::InputFormat;
+  const auto output = format == InputFormat::OpenQASM ? OutputFormat::OpenQASM3
+                      : format == InputFormat::Jeff   ? OutputFormat::Jeff
+                      : format == InputFormat::QIR    ? qirOutputFormat(profile)
+                      : std::holds_alternative<mlir::QCOProgram>(program)
+                          ? OutputFormat::QCOOptimized
+                          : OutputFormat::QC;
+  return {.program = std::move(program), .format = output};
+}
+
+[[nodiscard]] static ImportedProgram
+programFromSource(llvm::StringRef input, mlir::InputFormat format) {
   llvm::SourceMgr source;
-  source.AddNewSourceBuffer(std::move(buffer), llvm::SMLoc());
+  source.AddNewSourceBuffer(llvm::MemoryBuffer::getMemBuffer(input, "<input>"),
+                            llvm::SMLoc());
   auto context = mlir::createCompilerContext();
   mlir::QIRProfile profile{};
   auto program = withDiagnostics<nb::exception_type::runtime_error>(
-      context.get(), "cannot import QIR", [&] {
-        return mlir::parseCompilerInput(source, context, mlir::InputFormat::QIR,
-                                        &profile);
+      context.get(), "cannot import program", [&] {
+        return mlir::parseCompilerInput(source, context, format, &profile);
       });
-  return {.program = std::move(program), .format = qirOutputFormat(profile)};
+  return importedProgram(std::move(program), format, profile);
 }
 
-/// Construct a frontend program from a file path.
 [[nodiscard]] static ImportedProgram
 programFromPath(const std::filesystem::path& path) {
   if (path.empty()) {
-    throw nb::builtin_exception(nb::exception_type::runtime_error,
-                                "Input path must not be empty.");
+    throw std::runtime_error("Input path must not be empty.");
   }
-
-  std::error_code error;
-  const auto exists = std::filesystem::exists(path, error);
-  if (error) {
-    throw nb::builtin_exception(
-        nb::exception_type::runtime_error,
-        llvm::formatv("Failed to inspect path '{0}': {1}", path.string(),
-                      error.message())
-            .str()
-            .c_str());
+  const auto status = std::filesystem::status(path);
+  if (!std::filesystem::exists(status)) {
+    throw std::runtime_error("Input file '" + path.string() +
+                             "' does not exist.");
   }
-  if (!exists) {
-    throw nb::builtin_exception(
-        nb::exception_type::runtime_error,
-        llvm::formatv("Input file '{0}' does not exist.", path.string())
-            .str()
-            .c_str());
+  if (!std::filesystem::is_regular_file(status)) {
+    throw std::runtime_error("Input path '" + path.string() +
+                             "' is not a file.");
   }
-  if (!std::filesystem::is_regular_file(path, error) || error) {
-    throw nb::builtin_exception(
-        nb::exception_type::runtime_error,
-        llvm::formatv("Input path '{0}' is not a file.", path.string())
-            .str()
-            .c_str());
-  }
-
   const auto format = mlir::inputFormatForPath(path.string());
   if (!format) {
-    throw nb::builtin_exception(
-        nb::exception_type::runtime_error,
-        llvm::formatv("Input file '{0}' has unsupported extension '{1}'.",
-                      path.string(), path.extension().string())
-            .str()
-            .c_str());
+    throw std::runtime_error("Input file '" + path.string() +
+                             "' has unsupported extension '" +
+                             path.extension().string() + "'.");
   }
-  if (*format == mlir::InputFormat::QIR) {
-    return importQIR(readQIRFile(path));
-  }
-  auto program = unwrap(mlir::loadCompilerInput(path, format));
-  // Default to the input representation; QCO input continues optimized.
-  const auto defaultFormat =
-      *format == mlir::InputFormat::OpenQASM ? OutputFormat::OpenQASM3
-      : *format == mlir::InputFormat::Jeff   ? OutputFormat::Jeff
-      : std::holds_alternative<mlir::QCOProgram>(program)
-          ? OutputFormat::QCOOptimized
-          : OutputFormat::QC;
-  return {.program = std::move(program), .format = defaultFormat};
-}
-
-/// Construct a frontend program from a string containing source or path.
-[[nodiscard]] static ImportedProgram
-programFromString(const std::string_view input) {
-  if (isSourceString(input)) {
-    if (input.find("OPENQASM") != std::string_view::npos) {
-      return {
-          .program = unwrap(mlir::QCProgram::fromOpenQASMString(input)),
-          .format = OutputFormat::OpenQASM3,
-      };
-    }
-    // An entry point without quantum operations has no QIS calls.
-    if (input.find("__quantum__") != std::string_view::npos ||
-        input.find("\"entry_point\"") != std::string_view::npos) {
-      return importQIR(llvm::MemoryBuffer::getMemBuffer(input));
-    }
-    return {
-        .program = unwrap(mlir::QCProgram::fromMLIRString(input)),
-        .format = OutputFormat::QC,
-    };
-  }
-  return programFromPath(std::filesystem::path(input));
+  mlir::QIRProfile profile{};
+  auto program = unwrap(mlir::loadCompilerInput(path, format, &profile));
+  return importedProgram(std::move(program), *format, profile);
 }
 
 /// Convert a Python object to a compiler program.
@@ -538,12 +522,15 @@ programFromInput(PythonInputTypes& types, const nb::handle program,
   if (nb::isinstance<nb::str>(program)) {
     const auto input = nb::cast<std::string_view>(program);
     const nb::gil_scoped_release release;
-    return programFromString(input);
+    if (const auto format = sourceFormat(input)) {
+      return programFromSource(input, *format);
+    }
+    return programFromPath(std::filesystem::path(input));
   }
   if (nb::isinstance<nb::bytes>(program)) {
     const auto data = sourceView(nb::borrow<nb::bytes>(program));
     const nb::gil_scoped_release release;
-    return importQIR(llvm::MemoryBuffer::getMemBuffer(data));
+    return programFromSource(data, mlir::InputFormat::QIR);
   }
   if (nb::isinstance<mlir::QIRProgram>(program)) {
     auto value = copiedOrConsumed(nb::cast<mlir::QIRProgram&>(program), copy);
@@ -681,8 +668,9 @@ payloadForOutput(OutputFormat output) {
     PythonInputTypes& types, const nb::handle program, const nb::handle target,
     const std::optional<mlir::TargetEnvironment>& targetEnvironment,
     std::optional<OutputFormat> output, bool copy,
-    const std::string& qcoPipeline, mlir::CompilationOptions options,
-    const bool ignoreInputLayout, const bool includeOutputLayout) {
+    std::optional<std::string_view> qcoPipeline,
+    mlir::CompilationOptions options, const bool ignoreInputLayout,
+    const bool includeOutputLayout) {
   const bool compiledOutput =
       !output && targetEnvironment &&
       targetEnvironment->target().hasDeviceConstraints();
@@ -822,12 +810,12 @@ payloadForOutput(OutputFormat output) {
 [[nodiscard]] static nb::object compilePythonProgram(
     PythonInputTypes& types, const nb::handle program, const nb::handle target,
     std::optional<OutputFormat> output, bool copy,
-    const std::string& qcoPipeline,
+    const std::optional<std::string>& qcoPipeline,
     const std::optional<mlir::CompilationOptions>& suppliedOptions,
     const bool ignoreInputLayout, const bool includeOutputLayout,
     const std::optional<nb::dict>& session) {
   const auto options = suppliedOptions.value_or(mlir::CompilationOptions{});
-  if (!target.is_none() && qcoPipeline != "mqt-qco-default") {
+  if (!target.is_none() && qcoPipeline) {
     throw nb::value_error(
         "A custom QCO pipeline cannot be combined with a target");
   }
@@ -1146,13 +1134,16 @@ executeQIRInput(nb::handle program, size_t shots,
                              seed);
   }
   const bool text = nb::isinstance<nb::str>(program);
+  const auto input =
+      text ? nb::cast<std::string_view>(program) : std::string_view{};
   std::unique_ptr<llvm::MemoryBuffer> file;
   std::string_view payload;
   if (nb::isinstance<nb::bytes>(program)) {
     payload = sourceView(nb::borrow<nb::bytes>(program));
-  } else if (const auto input = text ? nb::cast<std::string_view>(program)
-                                     : std::string_view{};
-             isSourceString(input)) {
+  } else if (const auto format = sourceFormat(input)) {
+    if (*format != mlir::InputFormat::QIR) {
+      return std::nullopt;
+    }
     payload = input;
   } else if (text || nb::hasattr(program, "__fspath__")) {
     const auto path = nb::cast<std::filesystem::path>(program);
@@ -1167,16 +1158,13 @@ executeQIRInput(nb::handle program, size_t shots,
   }
   const auto format = [&] {
     const nb::gil_scoped_release release;
-    return unwrap(mlir::detectQIRFormat(payload, text && !file));
+    return unwrap(mlir::detectQIRFormat(payload));
   }();
-  if (!format) {
-    return std::nullopt;
-  }
   // Python and LLVM buffers have a trailing null. Only text needs it for QDMI.
-  const auto terminator = qdmi::isBinaryProgramFormat(*format) ? 0U : 1U;
+  const auto terminator = qdmi::isBinaryProgramFormat(format) ? 0U : 1U;
   return executeQIR(
       std::as_bytes(std::span(payload.data(), payload.size() + terminator)),
-      *format, shots, seed);
+      format, shots, seed);
 }
 
 [[nodiscard]] static DenseVector qirState(const qdmi::Job& job) {
@@ -3022,10 +3010,9 @@ device samples.)pb")
   m.def(
       "compile_program", PythonInputAdapter<&compilePythonProgram>{inputTypes},
       "program"_a, nb::kw_only(), "target"_a = nb::none(),
-      "output"_a = nb::none(), "copy"_a = false,
-      "qco_pipeline"_a = "mqt-qco-default", "options"_a = nb::none(),
-      "ignore_input_layout"_a = false, "include_output_layout"_a = true,
-      "session_parameters"_a = nb::none(),
+      "output"_a = nb::none(), "copy"_a = false, "qco_pipeline"_a = nb::none(),
+      "options"_a = nb::none(), "ignore_input_layout"_a = false,
+      "include_output_layout"_a = true, "session_parameters"_a = nb::none(),
       R"pb(Compile a program or a homogeneous sequence for a gate set or hardware target.
 
 Pass one program to compile it, or a list or tuple of programs of the same
@@ -3066,7 +3053,7 @@ Args:
     output: The returned representation. QC_IMPORT and raw QCO are checkpoints
         before target compilation and cannot be combined with a target.
     copy: Preserve typed inputs by compiling copies. Defaults to False.
-    qco_pipeline: The QCO pipeline, defaulting to "mqt-qco-default".
+    qco_pipeline: An optional custom pipeline. Omit for default optimization and layout tracking.
         Custom pipelines require no target.
     options: Shared compilation controls. Set ``verify=True`` on
         :class:`CompilationOptions` to require equivalence after optimization

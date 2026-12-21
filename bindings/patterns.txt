@@ -161,7 +161,7 @@ mqt\.core\.mlir\.__prefix__$:
     class _CompileOptions(TypedDict, total=False, closed=True):
         session_parameters: QDMISessionParameters | None
         copy: bool
-        qco_pipeline: str
+        qco_pipeline: str | None
         options: CompilationOptions | None
         ignore_input_layout: bool
         include_output_layout: bool

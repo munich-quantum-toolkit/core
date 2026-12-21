@@ -89,10 +89,10 @@ submit(const qdmi::Device& device, const std::string& path,
   if (!format) {
     return format.takeError();
   }
-  if (qdmi::isBinaryProgramFormat(**format)) {
-    return device.submitJob(binary, **format, parameters);
+  if (qdmi::isBinaryProgramFormat(*format)) {
+    return device.submitJob(binary, *format, parameters);
   }
-  return device.submitJob(bytes.str(), **format, parameters);
+  return device.submitJob(bytes.str(), *format, parameters);
 }
 
 int mqtCoreRunProgram(int argc, char** argv) {

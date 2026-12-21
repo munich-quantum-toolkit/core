@@ -693,12 +693,13 @@ pipeline preserves the input. Use `--mlir-print-ir-before=hadamard-lifting` to
 select one pass's dump in a longer pipeline. Non-stdout MLIR output selected
 with `-o` is bytecode; redirect stdout to save textual IR.
 
-Isolated execution requires MLIR input and a `builtin.module(...)` pipeline. It
-skips frontend conversion, compiler preparation, default optimizations, and
-output lowering. Parsing verifies the input, and QCO linearity is checked before
-and after the pipeline. Pass-manager verification remains enabled. Do not
-combine this mode with `--emit`, target compilation, or the decomposition
-convenience flag. Supply already reduced input for the pass's supported subset.
+Isolated execution requires MLIR input. You may omit the outer
+`builtin.module(...)` in both pipeline modes. Isolated execution skips frontend
+conversion, compiler preparation, default optimizations, and output lowering.
+Parsing verifies the input, and QCO linearity is checked before and after the
+pipeline. Pass-manager verification remains enabled. Do not combine this mode
+with `--emit`, target compilation, or device listing. Supply already reduced
+input for the pass's supported subset.
 
 Ordinary compilation with `--pass-pipeline` retains its required preparation and
 cleanup stages around the supplied QCO pipeline. Individual pass flags are not

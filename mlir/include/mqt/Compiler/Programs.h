@@ -600,17 +600,23 @@ parseCompilerInput(llvm::SourceMgr& sourceMgr,
 /// Load a compiler input from a file in a new compiler context.
 ///
 /// Without @p format, select it with inputFormatForPath().
+/// For QIR, set @p profile to the default profile for re-export if requested.
 [[nodiscard]] llvm::Expected<CompilerInput>
 loadCompilerInput(const std::filesystem::path& path,
-                  std::optional<InputFormat> format = std::nullopt);
+                  std::optional<InputFormat> format = std::nullopt,
+                  QIRProfile* profile = nullptr);
 
-/// Run the default compiler pipeline.
+/// Run the compiler pipeline with optional replacement QCO optimizations.
+///
+/// Omit @p qcoPipeline for the built-in pipeline and layout tracking. Every
+/// supplied string is a custom pipeline, with an optional builtin.module
+/// anchor.
 ///
 /// The supplied program is consumed. Call `copy()` before this function
 /// when the source program must remain available for another pipeline branch.
 [[nodiscard]] llvm::Expected<CompilerProgram>
 runDefaultPipeline(CompilerInput program, ProgramFormat output,
-                   std::string_view qcoPipeline = "mqt-qco-default",
+                   std::optional<std::string_view> qcoPipeline = std::nullopt,
                    const CompilationOptions& options = {});
 
 /// Compile for a target and return the requested representation.

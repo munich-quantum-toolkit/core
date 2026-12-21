@@ -128,14 +128,16 @@ def test_quake_import(tmp_path: Path) -> None:
     assert sample(path, shots=1) == {"1": 1}
 
 
-def test_qir_import() -> None:
+def test_qir_import(tmp_path: Path) -> None:
     """Import QIR assembly and bitcode and compile QIR text and files."""
     directory = Path(__file__).parent / "qir"
-    program = QCProgram.from_qir((directory / "asymmetric.ll").read_text(encoding="utf-8"))
+    assembly = (directory / "asymmetric.ll").read_text(encoding="utf-8")
+    program = QCProgram.from_qir(assembly)
     bitcode = (directory / "asymmetric.bc").read_bytes()
     assert QCProgram.from_qir(bitcode).ir == program.ir
     assert program.inspect().gate_counts == {"x": 2, "measure": 3}
-    for source in (directory / "asymmetric.bc", (directory / "asymmetric.ll").read_text(encoding="utf-8")):
+    single_line = " ".join(line.partition(";")[0] for line in assembly.splitlines())
+    for source in (directory / "asymmetric.bc", assembly, single_line):
         compiled = compile_program(source)
         assert isinstance(compiled, QIRProgram)
         assert sample(compiled, shots=1) == {"011": 1}
@@ -167,8 +169,12 @@ def test_qir_import() -> None:
         'OPENQASM 3; include "stdgates.inc"; qubit q; x q; reset q; bit c = measure q;',
         output=OutputFormat.QIR_ADAPTIVE,
     )
-    for source in (reset.to_bitcode(copy=True), reset):
-        assert compile_program(source).profile is QIRProfile.ADAPTIVE
+    path = tmp_path / "reset.ll"
+    path.write_text(reset.to_llvm_ir(copy=True), encoding="utf-8")
+    for source in (reset.to_bitcode(copy=True), path, reset):
+        recompiled = compile_program(source)
+        assert isinstance(recompiled, QIRProgram)
+        assert recompiled.profile is QIRProfile.ADAPTIVE
     with pytest.raises(RuntimeError, match="QIR requires static Results"):
         QCProgram.from_qir((directory / "feedback.ll").read_text(encoding="utf-8"))
 
@@ -219,27 +225,35 @@ def test_compile_program_jeff_file() -> None:
     np.testing.assert_allclose(simulate(result), np.array([1, 0, 0, 1]) / np.sqrt(2), rtol=0, atol=1e-12)
 
 
-@pytest.mark.parametrize("form", ["source", "path", "named_module"])
+@pytest.mark.parametrize("form", ["source", "path", "path_string"])
 def test_compile_program_mlir_input(form: str, tmp_path: Path) -> None:
     """Compile MLIR source and files while preserving Bell-state measurements."""
     source: str | Path = MLIR_STRING
     if form != "source":
-        source = tmp_path / ("module.mlir" if form == "named_module" else "program.mlir")
-        source.write_text(MLIR_STRING, encoding="utf-8")
+        path = tmp_path / "module{2}.mlir"
+        path.write_text(MLIR_STRING, encoding="utf-8")
+        source = str(path) if form == "path_string" else path
 
     result = compile_program(source)
     assert isinstance(result, QCProgram)
     assert set(sample(result, shots=32, seed=1)) == {"00", "11"}
 
 
-def test_compile_program_qco_mlir_file(tmp_path: Path) -> None:
-    """Compile a QCO ``.mlir`` file as optimized QCO."""
-    source = tmp_path / "program.mlir"
-    source.write_text(compile_program(MLIR_STRING, output=OutputFormat.QCO).ir, encoding="utf-8")
-
-    result = compile_program(source)
-    assert isinstance(result, QCOProgram)
-    assert set(sample(result, shots=32, seed=1)) == {"00", "11"}
+def test_compile_program_qco_mlir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Infer the dialect of files and text, even with embedded frontend tokens."""
+    monkeypatch.chdir(tmp_path)
+    source = Path("OPENQASM input.mlir")
+    ir = compile_program(MLIR_STRING, output=OutputFormat.QCO).ir
+    ir = '#loc = loc("define __quantum__":1:1)\n' + ir.replace(
+        "module {", 'module attributes {test.tag = "OPENQASM"} {', 1
+    )
+    source.write_text(ir, encoding="utf-8")
+    for form in (source, str(source), ir):
+        result = compile_program(form)
+        assert isinstance(result, QCOProgram)
+        assert set(sample(result, shots=32, seed=1)) == {"00", "11"}
+    with pytest.raises(RuntimeError, match="QC programs must not contain QCO"):
+        QCProgram.from_mlir_str(ir)
 
 
 def test_compile_program_mlir_string_with_leading_whitespace() -> None:
@@ -277,12 +291,14 @@ def test_compile_program_rejects_unsupported_file(tmp_path: Path) -> None:
         compile_program(path)
 
 
-@pytest.mark.parametrize("form", ["source", "single_line", "path", "path_string"])
+@pytest.mark.parametrize("form", ["source", "single_line", "headerless", "path", "path_string"])
 def test_compile_program_qasm_input(form: str, tmp_path: Path) -> None:
     """Keep OpenQASM output for source strings and files."""
     source: str | Path = QASM_STRING
     if form == "single_line":
         source = QASM_STRING.replace("\n", " ")
+    elif form == "headerless":
+        source = QASM_STRING.replace("OPENQASM 3.0;", "/* Bell */").replace("include ", "include\t")
     elif form in {"path", "path_string"}:
         path = tmp_path / "program.qasm"
         path.write_text(QASM_STRING, encoding="utf-8")
@@ -2657,6 +2673,14 @@ def test_compilation_seed_overrides_custom_pass_seed(seed: int) -> None:
     )
     expected.cleanup()
     assert compiled.ir == expected.ir
+
+
+def test_explicit_pipeline_requires_optimization() -> None:
+    """Only an omitted or None pipeline selects the compiler default."""
+    assert compile_program(QASM_STRING, output=OutputFormat.QCO, qco_pipeline=None).is_valid
+    for pipeline in ("mqt-qco-default", "builtin.module(mqt-qco-default)"):
+        with pytest.raises(RuntimeError, match="before QCO optimization"):
+            compile_program(QASM_STRING, output=OutputFormat.QCO, qco_pipeline=pipeline)
 
 
 def test_compilation_seed_reaches_nested_modules() -> None:

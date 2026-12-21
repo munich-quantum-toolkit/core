@@ -88,6 +88,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -110,7 +111,7 @@ struct CompilerPipelineTestCase {
   QCProgramBuilderFn qcProgramBuilder;
   QCProgramBuilderFn qcReferenceBuilder;
   bool convertToQIR = true;
-  std::string qcoPipeline = "mqt-qco-default";
+  std::optional<std::string_view> qcoPipeline = std::nullopt;
   /// The number of qubits that the compiled QIR uses.
   size_t qirQubits = 0;
 };
@@ -442,7 +443,7 @@ TEST_P(NativeQCProgramPipelineTest, EndToEndPipeline) {
                     GetParam().name,
                     displayName(GetParam().qcProgramBuilder.name),
                     displayName(GetParam().qcReferenceBuilder.name),
-                    GetParam().qcoPipeline)
+                    GetParam().qcoPipeline.value_or("default"))
           .str());
   const auto& testCase = GetParam();
   const auto name = " (" + testCase.name + ")";
@@ -910,14 +911,13 @@ h q;
   ASSERT_FALSE(llvm::sys::fs::createTemporaryFile("mqt-action-profile", "json",
                                                   profilePath));
   const llvm::FileRemover cleanup(profilePath);
-  auto profiled =
-      runDefaultPipeline(CompilerInput{std::move(*profiledInput)},
-                         ProgramFormat::QCOOptimized, "mqt-qco-default",
-                         {
-                             .enableTiming = true,
-                             .enableStatistics = true,
-                             .traceFile = profilePath.str().str(),
-                         });
+  auto profiled = runDefaultPipeline(CompilerInput{std::move(*profiledInput)},
+                                     ProgramFormat::QCOOptimized, std::nullopt,
+                                     {
+                                         .enableTiming = true,
+                                         .enableStatistics = true,
+                                         .traceFile = profilePath.str().str(),
+                                     });
   MQT_ASSERT_SUCCESS(profiled);
   ASSERT_TRUE(std::holds_alternative<QCOProgram>(*profiled));
   EXPECT_FALSE(std::get<QCOProgram>(*profiled).context()->hasActionHandler());
@@ -1008,27 +1008,27 @@ INSTANTIATE_TEST_SUITE_P(
     testing::Values(
         CompilerPipelineTestCase{"StaticQubits",
                                  MQT_NAMED_BUILDER(mlir::qc::staticQubits),
-                                 nullptr, true, "mqt-qco-default", 2},
+                                 nullptr, true, std::nullopt, 2},
         CompilerPipelineTestCase{
             "StaticQubitsWithOps",
             MQT_NAMED_BUILDER(mlir::qc::staticQubitsWithOps), nullptr, true,
-            "mqt-qco-default", 2},
+            std::nullopt, 2},
         CompilerPipelineTestCase{
             "StaticQubitsWithParametricOps",
             MQT_NAMED_BUILDER(mlir::qc::staticQubitsWithParametricOps), nullptr,
-            true, "mqt-qco-default", 2},
+            true, std::nullopt, 2},
         CompilerPipelineTestCase{
             "StaticQubitsWithTwoTargetOps",
             MQT_NAMED_BUILDER(mlir::qc::staticQubitsWithTwoTargetOps), nullptr,
-            true, "mqt-qco-default", 2},
+            true, std::nullopt, 2},
         CompilerPipelineTestCase{
             "StaticQubitsWithCtrl",
             MQT_NAMED_BUILDER(mlir::qc::staticQubitsWithCtrl), nullptr, true,
-            "mqt-qco-default", 2},
+            std::nullopt, 2},
         CompilerPipelineTestCase{
             "StaticQubitsWithInv",
             MQT_NAMED_BUILDER(mlir::qc::staticQubitsWithInv), nullptr, true,
-            "mqt-qco-default", 1},
+            std::nullopt, 1},
         CompilerPipelineTestCase{
             "PartialMeasurementToRegister",
             MQT_NAMED_BUILDER(mlir::qc::partialMeasurementToRegister),
@@ -1040,10 +1040,10 @@ INSTANTIATE_TEST_SUITE_P(
         CompilerPipelineTestCase{
             "MeasurementWithoutRegisters",
             MQT_NAMED_BUILDER(mlir::qc::measurementWithoutRegisters), nullptr,
-            true, "mqt-qco-default", 1},
+            true, std::nullopt, 1},
         CompilerPipelineTestCase{"HWithoutRegister",
                                  MQT_NAMED_BUILDER(mlir::qc::hWithoutRegister),
-                                 nullptr, true, "mqt-qco-default", 1},
+                                 nullptr, true, std::nullopt, 1},
         CompilerPipelineTestCase{
             "ReusableUnitaryFunction",
             MQT_NAMED_BUILDER(mlir::qc::reusableUnitaryFunction),
