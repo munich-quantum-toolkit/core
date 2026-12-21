@@ -163,7 +163,7 @@ struct BenchmarkDocument {
 
 [[nodiscard]] llvm::Expected<BenchmarkDocument>
 envelope(const std::string_view text, const std::string_view source,
-         const bool manifest, const std::string_view expected = {}) {
+         const bool manifest) {
   auto root = llvm::json::parse(text);
   if (!root) {
     return llvm::createStringError(llvm::StringRef(source) + ": " +
@@ -221,10 +221,6 @@ envelope(const std::string_view text, const std::string_view source,
     if (root->getAsObject()->getObject("reference") == nullptr) {
       return fail(source, "$/reference", "is required and must be an object");
     }
-  }
-  if (!expected.empty() && entry->id != expected) {
-    return fail(source, "$/benchmark",
-                "must be '" + std::string(expected) + "'");
   }
   return BenchmarkDocument{std::move(*root), entry, source, manifest};
 }
@@ -684,12 +680,10 @@ llvm::Expected<BenchmarkInstance> BenchmarkDocument::resolve() const {
   return parsed;
 }
 
-template <class Benchmark>
-[[nodiscard]] llvm::Expected<Benchmark>
-parseBenchmark(const std::string_view text, const std::string_view source,
-               const bool manifest) {
-  auto document =
-      envelope(text, source, manifest, BenchmarkMetadata<Benchmark>::id);
+[[nodiscard]] llvm::Expected<ParsedBenchmark>
+parseDocument(const std::string_view text, const std::string_view source,
+              const bool manifest) {
+  auto document = envelope(text, source, manifest);
   if (!document) {
     return document.takeError();
   }
@@ -697,7 +691,13 @@ parseBenchmark(const std::string_view text, const std::string_view source,
   if (!parsed) {
     return parsed.takeError();
   }
-  return std::get<Benchmark>(std::move(*parsed));
+  const auto manifestValue = manifestJSON(*parsed);
+  return ParsedBenchmark{
+      .instance = std::move(*parsed),
+      .benchmarkId = std::string(document->family->id),
+      .caseId = manifestValue.getAsObject()->getString("case_id")->str(),
+      .manifestJSON = llvm::formatv("{0}", manifestValue).str(),
+  };
 }
 
 template <class Benchmark>
@@ -1055,21 +1055,30 @@ referenceEvaluationToJSON(std::string_view caseIdValue,
 llvm::Expected<ParsedBenchmark>
 parseInstanceSpecificationJSON(const std::string_view json,
                                const std::string_view source) {
-  auto document = envelope(json, source, false);
-  if (!document) {
-    return document.takeError();
-  }
-  auto parsed = document->resolve();
-  if (!parsed) {
-    return parsed.takeError();
-  }
-  const auto manifest = manifestJSON(*parsed);
-  return ParsedBenchmark{
-      .instance = std::move(*parsed),
-      .benchmarkId = std::string(document->family->id),
-      .caseId = manifest.getAsObject()->getString("case_id")->str(),
-      .manifestJSON = llvm::formatv("{0}", manifest).str(),
-  };
+  return parseDocument(json, source, false);
+}
+
+llvm::Expected<ParsedBenchmark>
+parseManifestJSON(const std::string_view json, const std::string_view source) {
+  return parseDocument(json, source, true);
+}
+
+std::string toInstanceSpecificationJSON(const BenchmarkInstance& benchmark) {
+  return std::visit(
+      [](const auto& value) {
+        return llvm::formatv("{0}", instanceSpecificationJSON(value)).str();
+      },
+      benchmark);
+}
+
+std::string toManifestJSON(const BenchmarkInstance& benchmark) {
+  return llvm::formatv("{0}", manifestJSON(benchmark)).str();
+}
+
+std::string caseId(const BenchmarkInstance& benchmark) {
+  return std::visit(
+      [](const auto& value) { return semanticCaseId(semanticJSON(value)); },
+      benchmark);
 }
 
 std::string listBenchmarksJSON() {
@@ -1095,26 +1104,6 @@ describeBenchmarkJSON(const std::string_view benchmark) {
   return llvm::createStringError("unsupported benchmark '" +
                                  llvm::StringRef(benchmark) + "'");
 }
-
-#define MQT_BENCHMARK_FAMILY(TYPE, STEM, ID, DEFINITION_VERSION)               \
-  llvm::Expected<TYPE> STEM##FromInstanceSpecificationJSON(                    \
-      std::string_view json, std::string_view source) {                        \
-    return parseBenchmark<TYPE>(json, source, false);                          \
-  }                                                                            \
-  std::string toInstanceSpecificationJSON(const TYPE& benchmark) {             \
-    return llvm::formatv("{0}", instanceSpecificationJSON(benchmark)).str();   \
-  }                                                                            \
-  llvm::Expected<TYPE> STEM##FromManifestJSON(std::string_view json,           \
-                                              std::string_view source) {       \
-    return parseBenchmark<TYPE>(json, source, true);                           \
-  }                                                                            \
-  std::string toManifestJSON(const TYPE& benchmark) {                          \
-    return llvm::formatv("{0}", manifestJSON(benchmark)).str();                \
-  }                                                                            \
-  std::string caseId(const TYPE& benchmark) {                                  \
-    return semanticCaseId(semanticJSON(benchmark));                            \
-  }
-#include "bench/BenchmarkFamilies.inc"
 
 llvm::Expected<Counts> countsFromJSON(const std::string_view text,
                                       const std::string_view source) {

@@ -70,12 +70,6 @@ TEST(BenchmarkJSON, RejectsInvalidInstanceEnvelopes) {
             R"({"schema_version":1,"benchmark":"new","parameters":{}})");
       },
       "unsupported benchmark 'new'");
-  expectInvalidJSON(
-      [] {
-        return ghzFromInstanceSpecificationJSON(
-            R"({"schema_version":1,"benchmark":"qpe","parameters":{"precision":2,"phase":{"numerator":1,"denominator":4}}})");
-      },
-      "must be 'ghz'");
 }
 
 TEST(BenchmarkJSON, RejectsInvalidSizeParameters) {
@@ -83,7 +77,7 @@ TEST(BenchmarkJSON, RejectsInvalidSizeParameters) {
     SCOPED_TRACE(value);
     expectInvalidJSON(
         [&] {
-          return groverFromInstanceSpecificationJSON(
+          return parseInstanceSpecificationJSON(
               std::string(
                   R"({"schema_version":1,"benchmark":"grover","parameters":{"marked_bitstring":"01","iterations":)") +
               value + "}}");
@@ -97,12 +91,10 @@ TEST(BenchmarkJSON, RejectsAlteredOrUnresolvedManifests) {
   const auto manifest = toManifestJSON(ghz);
   EXPECT_NE(manifest.find("\"case_id\":\"" + caseId(ghz) + "\""),
             std::string::npos);
-  expectInvalidJSON([&] { return wStateFromManifestJSON(manifest); },
-                    "must be 'w-state'");
   const auto reject = [](const std::string& invalid,
                          const std::string_view diagnostic) {
     expectInvalidJSON(
-        [&] { return ghzFromManifestJSON(invalid, "manifest.json"); },
+        [&] { return parseManifestJSON(invalid, "manifest.json"); },
         diagnostic);
     expectInvalidJSON(
         [&] {
@@ -163,9 +155,9 @@ TEST(BenchmarkJSON, ComparesReferenceVersionByValue) {
   ASSERT_NE(position, std::string::npos);
   equivalent.replace(position, std::string(R"("version":1)").size(),
                      R"("version":1.0)");
-  auto parsed = ghzFromManifestJSON(equivalent);
+  auto parsed = parseManifestJSON(equivalent);
   ASSERT_TRUE(static_cast<bool>(parsed)) << llvm::toString(parsed.takeError());
-  EXPECT_EQ(parsed->output(), ghz.output());
+  EXPECT_EQ(parsed->caseId, caseId(ghz));
   constexpr std::string_view counts =
       R"({"schema_version":1,"counts":{"000":1}})";
   EXPECT_EQ(llvm::cantFail(evaluateJSON(equivalent, counts)),
@@ -174,7 +166,7 @@ TEST(BenchmarkJSON, ComparesReferenceVersionByValue) {
   for (const auto invalid : {1.5, 0x1p63}) {
     version = invalid;
     const auto changed = llvm::formatv("{0}", manifest).str();
-    expectInvalidJSON([&] { return ghzFromManifestJSON(changed); },
+    expectInvalidJSON([&] { return parseManifestJSON(changed); },
                       "does not match");
     expectInvalidJSON([&] { return evaluateJSON(changed, counts); },
                       "does not match");
@@ -191,10 +183,10 @@ TEST(BenchmarkJSON, AcceptsEquivalentOutputWidths) {
     ASSERT_NE(position, std::string::npos);
     manifest.replace(position, field.size(),
                      std::string(R"("width":)") + spelling);
-    auto parsed = ghzFromManifestJSON(manifest);
+    auto parsed = parseManifestJSON(manifest);
     ASSERT_TRUE(static_cast<bool>(parsed))
         << llvm::toString(parsed.takeError());
-    EXPECT_EQ(toManifestJSON(*parsed), toManifestJSON(benchmark));
+    EXPECT_EQ(parsed->manifestJSON, toManifestJSON(benchmark));
     constexpr std::string_view counts =
         R"({"schema_version":1,"counts":{"000":1}})";
     EXPECT_EQ(llvm::cantFail(evaluateJSON(manifest, counts)),

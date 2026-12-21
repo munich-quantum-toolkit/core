@@ -15,6 +15,7 @@ import json
 import numpy as np
 import pytest
 
+from mqt.core import bench
 from mqt.core.bench import qaoa
 from mqt.core.mlir import sample
 
@@ -33,9 +34,10 @@ def test_qaoa_reference_and_json() -> None:
     assert evaluation.approximation_ratio == pytest.approx(0.75)
     assert json.loads(benchmark.manifest_json)["reference"]["kind"] == "verification"
     for restored in (
-        qaoa.QAOA.from_instance_specification_json(benchmark.instance_specification_json),
-        qaoa.QAOA.from_manifest_json(benchmark.manifest_json),
+        bench.from_instance_specification_json(benchmark.instance_specification_json),
+        bench.from_manifest_json(benchmark.manifest_json),
     ):
+        assert isinstance(restored, qaoa.QAOA)
         assert restored.case_id == benchmark.case_id
 
 

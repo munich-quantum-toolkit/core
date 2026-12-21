@@ -97,9 +97,8 @@ TEST(GroverWeakMeasurement, EvaluatesTheMarkedOutcomeAsSuccess) {
 }
 
 TEST(GroverWeakMeasurement, RoundTripsJSON) {
-  const auto defaults =
-      llvm::cantFail(groverWeakMeasurementFromInstanceSpecificationJSON(
-          R"({"schema_version":1,"benchmark":"grover-weak-measurement","parameters":{"marked_bitstring":"10"}})"));
+  const auto defaults = test::fromInstanceSpecification<GroverWeakMeasurement>(
+      R"({"schema_version":1,"benchmark":"grover-weak-measurement","parameters":{"marked_bitstring":"10"}})");
   ASSERT_TRUE(defaults.options().measurementStrength);
   EXPECT_DOUBLE_EQ(*defaults.options().measurementStrength, 0.5);
   EXPECT_EQ(
@@ -108,8 +107,7 @@ TEST(GroverWeakMeasurement, RoundTripsJSON) {
   const auto weaker = llvm::cantFail(GroverWeakMeasurement::create(
       {.markedBitstring = "10", .measurementStrength = 0.25}));
   const auto manifest = toManifestJSON(weaker);
-  EXPECT_EQ(toManifestJSON(llvm::cantFail(
-                groverWeakMeasurementFromManifestJSON(manifest))),
+  EXPECT_EQ(toManifestJSON(test::fromManifest<GroverWeakMeasurement>(manifest)),
             manifest);
   test::expectManifestBenchmark(manifest, "grover-weak-measurement");
   EXPECT_NE(manifest.find(R"("model":"grover_weak_measurement")"),
@@ -118,9 +116,8 @@ TEST(GroverWeakMeasurement, RoundTripsJSON) {
 }
 
 TEST(GroverWeakMeasurement, UsesSemanticCaseIds) {
-  const auto defaults =
-      llvm::cantFail(groverWeakMeasurementFromInstanceSpecificationJSON(
-          R"({"schema_version":1,"benchmark":"grover-weak-measurement","parameters":{"marked_bitstring":"10"}})"));
+  const auto defaults = test::fromInstanceSpecification<GroverWeakMeasurement>(
+      R"({"schema_version":1,"benchmark":"grover-weak-measurement","parameters":{"marked_bitstring":"10"}})");
   EXPECT_EQ(caseId(defaults),
             caseId(llvm::cantFail(GroverWeakMeasurement::create(
                 {.markedBitstring = "10", .measurementStrength = 0.5}))));
@@ -144,10 +141,7 @@ TEST(GroverWeakMeasurement, RejectsInvalidJSONParameters) {
             R"({"schema_version":1,"benchmark":"grover-weak-measurement","parameters":{"marked_bitstring":"0000","measurement_strength":)"} +
         strength + "}}";
     test::expectInvalidJSON(
-        [&] {
-          return groverWeakMeasurementFromInstanceSpecificationJSON(instance);
-        },
-        "");
+        [&] { return parseInstanceSpecificationJSON(instance); }, "");
   }
 }
 

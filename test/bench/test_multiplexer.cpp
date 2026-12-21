@@ -99,24 +99,23 @@ TEST(Multiplexer, PreservesSmallProbabilitiesNearBothEndpoints) {
 }
 
 TEST(Multiplexer, RoundTripsJSON) {
-  const auto parsed = llvm::cantFail(multiplexerFromInstanceSpecificationJSON(
-      R"({"schema_version":1,"benchmark":"multiplexer","parameters":{"qubits":7}})"));
+  const auto parsed = test::fromInstanceSpecification<Multiplexer>(
+      R"({"schema_version":1,"benchmark":"multiplexer","parameters":{"qubits":7}})");
   EXPECT_EQ(parsed.options().qubits, 7);
   EXPECT_EQ(
       toInstanceSpecificationJSON(parsed),
       R"({"benchmark":"multiplexer","parameters":{"qubits":7},"schema_version":1})");
 
   const auto manifest = toManifestJSON(parsed);
-  EXPECT_EQ(
-      toManifestJSON(llvm::cantFail(multiplexerFromManifestJSON(manifest))),
-      manifest);
+  EXPECT_EQ(toManifestJSON(test::fromManifest<Multiplexer>(manifest)),
+            manifest);
   test::expectManifestBenchmark(manifest, "multiplexer");
   EXPECT_NE(manifest.find("\"model\":\"multiplexer\""), std::string::npos);
 }
 
 TEST(Multiplexer, UsesSemanticCaseIds) {
-  const auto parsed = llvm::cantFail(multiplexerFromInstanceSpecificationJSON(
-      R"({"schema_version":1,"benchmark":"multiplexer","parameters":{"qubits":7}})"));
+  const auto parsed = test::fromInstanceSpecification<Multiplexer>(
+      R"({"schema_version":1,"benchmark":"multiplexer","parameters":{"qubits":7}})");
   EXPECT_EQ(caseId(parsed),
             caseId(llvm::cantFail(Multiplexer::create({.qubits = 7}))));
   EXPECT_NE(caseId(parsed),
@@ -132,13 +131,13 @@ TEST(Multiplexer, DescribesJSONSchema) {
 TEST(Multiplexer, RejectsInvalidJSONParameters) {
   expectInvalidJSON(
       [] {
-        return multiplexerFromInstanceSpecificationJSON(
+        return parseInstanceSpecificationJSON(
             R"({"schema_version":1,"benchmark":"multiplexer","parameters":{"qubits":1}})");
       },
       "between 2 and 1024");
   expectInvalidJSON(
       [] {
-        return multiplexerFromInstanceSpecificationJSON(
+        return parseInstanceSpecificationJSON(
             R"({"schema_version":1,"benchmark":"multiplexer","parameters":{"qubits":7,"angles":[]}})");
       },
       "angles");

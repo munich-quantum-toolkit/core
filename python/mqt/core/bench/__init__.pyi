@@ -59,3 +59,55 @@ class Evaluation:
     @property
     def success_probability(self) -> float | None:
         """The observed success probability, when defined."""
+
+def from_instance_specification_json(
+    json: str, *, source: str = "<instance-specification>"
+) -> (
+    bv.BV
+    | dj.DJ
+    | fan_out.FanOut
+    | ghz.GHZ
+    | grover.Grover
+    | grover_weak_measurement.Grover
+    | magic_state_distillation.MagicStateDistillation
+    | modular_multiplier.ModularMultiplier
+    | multiplexer.Multiplexer
+    | qae.QAE
+    | qaoa.QAOA
+    | qft.QFT
+    | qft_adder.QFTAdder
+    | qpe.QPE
+    | repeat_until_success.RepeatUntilSuccess
+    | ripple_carry_adder.RippleCarryAdder
+    | shor.Shor
+    | simon.Simon
+    | teleportation.Teleportation
+    | w_state.WState
+):
+    """Parse a strict benchmark instance specification."""
+
+def from_manifest_json(
+    json: str, *, source: str = "<manifest>"
+) -> (
+    bv.BV
+    | dj.DJ
+    | fan_out.FanOut
+    | ghz.GHZ
+    | grover.Grover
+    | grover_weak_measurement.Grover
+    | magic_state_distillation.MagicStateDistillation
+    | modular_multiplier.ModularMultiplier
+    | multiplexer.Multiplexer
+    | qae.QAE
+    | qaoa.QAOA
+    | qft.QFT
+    | qft_adder.QFTAdder
+    | qpe.QPE
+    | repeat_until_success.RepeatUntilSuccess
+    | ripple_carry_adder.RippleCarryAdder
+    | shor.Shor
+    | simon.Simon
+    | teleportation.Teleportation
+    | w_state.WState
+):
+    """Parse a strict benchmark manifest."""

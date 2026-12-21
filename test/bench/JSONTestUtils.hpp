@@ -24,6 +24,16 @@
 
 namespace mqt::bench::test {
 
+template <class Benchmark>
+Benchmark fromInstanceSpecification(const std::string_view json) {
+  return std::get<Benchmark>(
+      llvm::cantFail(parseInstanceSpecificationJSON(json)).instance);
+}
+
+template <class Benchmark> Benchmark fromManifest(const std::string_view json) {
+  return std::get<Benchmark>(llvm::cantFail(parseManifestJSON(json)).instance);
+}
+
 template <class T>
 void expectError(llvm::Expected<T> result, const std::errc code) {
   ASSERT_FALSE(static_cast<bool>(result)) << "Expected invalid benchmark input";

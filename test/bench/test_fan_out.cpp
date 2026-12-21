@@ -91,16 +91,15 @@ TEST(FanOut, KeepsTheSmallestNonzeroProbabilityRepresentable) {
 }
 
 TEST(FanOut, RoundTripsJSON) {
-  const auto parsed = llvm::cantFail(fanOutFromInstanceSpecificationJSON(
-      R"({"schema_version":1,"benchmark":"fan-out","parameters":{"controls":7}})"));
+  const auto parsed = test::fromInstanceSpecification<FanOut>(
+      R"({"schema_version":1,"benchmark":"fan-out","parameters":{"controls":7}})");
   EXPECT_EQ(parsed.options().controls, 7);
   EXPECT_EQ(
       toInstanceSpecificationJSON(parsed),
       R"({"benchmark":"fan-out","parameters":{"controls":7},"schema_version":1})");
 
   const auto manifest = toManifestJSON(parsed);
-  EXPECT_EQ(toManifestJSON(llvm::cantFail(fanOutFromManifestJSON(manifest))),
-            manifest);
+  EXPECT_EQ(toManifestJSON(test::fromManifest<FanOut>(manifest)), manifest);
   test::expectManifestBenchmark(manifest, "fan-out");
   EXPECT_NE(manifest.find(R"("model":"fan_out")"), std::string::npos);
   EXPECT_EQ(caseId(parsed),
@@ -119,13 +118,13 @@ TEST(FanOut, DescribesJSONSchema) {
 TEST(FanOut, RejectsInvalidJSONParameters) {
   expectInvalidJSON(
       [] {
-        return fanOutFromInstanceSpecificationJSON(
+        return parseInstanceSpecificationJSON(
             R"({"schema_version":1,"benchmark":"fan-out","parameters":{"controls":0}})");
       },
       "between 1 and 1073");
   expectInvalidJSON(
       [] {
-        return fanOutFromInstanceSpecificationJSON(
+        return parseInstanceSpecificationJSON(
             R"({"schema_version":1,"benchmark":"fan-out","parameters":{"controls":7,"angle":1}})");
       },
       "angle");
@@ -134,7 +133,7 @@ TEST(FanOut, RejectsInvalidJSONParameters) {
 TEST(FanOut, ReportsTheParameterLocationOnce) {
   expectInvalidJSON(
       [] {
-        return fanOutFromInstanceSpecificationJSON(
+        return parseInstanceSpecificationJSON(
             R"({"schema_version":1,"benchmark":"fan-out","parameters":{}})",
             "case.json");
       },
