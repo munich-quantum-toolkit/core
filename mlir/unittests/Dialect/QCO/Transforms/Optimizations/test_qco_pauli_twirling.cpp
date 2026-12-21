@@ -8,11 +8,11 @@
  * Licensed under the MIT License
  */
 
-#include "mqt/Dialect/QCO/Builder/QCOProgramBuilder.h"
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
 
+#include "QCOProgramBuilder.h"
 #include "VerificationTest.h"
 
 #include "gtest/gtest.h"

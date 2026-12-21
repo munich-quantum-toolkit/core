@@ -22,7 +22,6 @@
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/MQT/IR/QubitLayout.h"
 #include "mqt/Dialect/QC/Builder/QCProgramBuilder.h"
-#include "mqt/Dialect/QCO/Builder/QCOProgramBuilder.h"
 #include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
@@ -37,6 +36,7 @@
 #include "mqt/Support/RandomSeed.h"
 
 #include "CompilerPipelineTest.h"
+#include "QCOProgramBuilder.h"
 #include "Support/IRVerification.h"
 #include "VerificationTest.h"
 #include "qasm_programs.h"

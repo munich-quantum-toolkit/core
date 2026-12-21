@@ -8,7 +8,7 @@
  * Licensed under the MIT License
  */
 
-#include "mqt/Dialect/QCO/Builder/QCOProgramBuilder.h"
+#include "QCOProgramBuilder.h"
 
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/MQT/IR/ProgramBuilder.h"

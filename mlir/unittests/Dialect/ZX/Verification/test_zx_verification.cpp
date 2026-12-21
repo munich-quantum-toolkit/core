@@ -9,7 +9,6 @@
  */
 
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
-#include "mqt/Dialect/QCO/Builder/QCOProgramBuilder.h"
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/Utils/Verification.h"
@@ -18,6 +17,8 @@
 #include "mqt/Dialect/ZX/IR/ZXOps.h"
 #include "mqt/Dialect/ZX/Transforms/Simplify.h"
 #include "mqt/Dialect/ZX/Verification/Verification.h"
+
+#include "QCOProgramBuilder.h"
 
 #include "gtest/gtest.h"
 

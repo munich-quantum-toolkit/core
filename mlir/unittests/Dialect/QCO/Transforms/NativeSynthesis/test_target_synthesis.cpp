@@ -14,7 +14,6 @@
 #include "mqt/Dialect/MQT/Transforms/GlobalPhaseNormalization.h"
 #include "mqt/Dialect/MQT/Utils/ConstantFolding.h"
 #include "mqt/Dialect/MQT/Utils/Parameters.h"
-#include "mqt/Dialect/QCO/Builder/QCOProgramBuilder.h"
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/QCOUtils.h"
@@ -31,6 +30,7 @@
 #include "mqt/Dialect/QTensor/IR/QTensorDialect.h"
 
 #include "Dialect/QCO/Transforms/NativeDecomposition.h"
+#include "QCOProgramBuilder.h"
 #include "VerificationTest.h"
 
 #include "gtest/gtest.h"

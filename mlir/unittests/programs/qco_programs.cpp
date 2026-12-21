@@ -10,7 +10,7 @@
 
 #include "qco_programs.h"
 
-#include "mqt/Dialect/QCO/Builder/QCOProgramBuilder.h"
+#include "QCOProgramBuilder.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/IR/Value.h"
