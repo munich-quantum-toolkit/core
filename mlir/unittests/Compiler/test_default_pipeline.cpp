@@ -535,7 +535,7 @@ TEST(OpenQASMCompilerOutputTest, PreservesPowersOfUserDefinedGates) {
         value(runDefaultPipeline(value(QCProgram::fromOpenQASMString(source)),
                                  ProgramFormat::OpenQASM3));
     auto restored = value(QCProgram::fromOpenQASMString(
-        std::get<OpenQASMProgram>(emitted).source()));
+        std::get<OpenQASMProgram>(emitted).source));
     auto program = value(std::move(restored).intoQCO());
     ASSERT_TRUE(succeeded(program.runPassPipeline("unroll-modifiers")));
     auto counts =
@@ -554,8 +554,8 @@ TEST(OpenQASMCompilerOutputTest, PreservesDefinedValuesOnUnreachableLoopEdges) {
   auto emitted =
       runDefaultPipeline(std::move(*program), ProgramFormat::OpenQASM3);
   MQT_ASSERT_SUCCESS(emitted);
-  auto restored = QCProgram::fromOpenQASMString(
-      std::get<OpenQASMProgram>(*emitted).source());
+  auto restored =
+      QCProgram::fromOpenQASMString(std::get<OpenQASMProgram>(*emitted).source);
   MQT_ASSERT_SUCCESS(restored);
   auto qco = std::move(*restored).intoQCO();
   ASSERT_TRUE(mlir::succeeded(qco));
@@ -623,11 +623,11 @@ ratio = 2.0;
   ASSERT_TRUE(mlir::succeeded(restoredQC));
   auto emitted = std::move(*restoredQC).intoOpenQASM3();
   ASSERT_TRUE(mlir::succeeded(emitted));
-  EXPECT_NE(emitted->source().find("int _mqt_out0;"), std::string::npos);
-  EXPECT_NE(emitted->source().find("bit[2] bits;"), std::string::npos);
-  EXPECT_NE(emitted->source().find("float _mqt_out1;"), std::string::npos);
+  EXPECT_NE(emitted->source.find("int _mqt_out0;"), std::string::npos);
+  EXPECT_NE(emitted->source.find("bit[2] bits;"), std::string::npos);
+  EXPECT_NE(emitted->source.find("float _mqt_out1;"), std::string::npos);
   EXPECT_TRUE(
-      static_cast<bool>(QCProgram::fromOpenQASMString(emitted->source())));
+      static_cast<bool>(QCProgram::fromOpenQASMString(emitted->source)));
 }
 
 TEST(OpenQASMCompilerOutputTest, GlobalPhasesTraverseQCQCOJeffAndQIRScopes) {
@@ -751,7 +751,7 @@ TEST_F(CompilerPipelineTest, ConstantSubroutineConditionsSurviveDefaultExport) {
                                        ProgramFormat::OpenQASM3);
     MQT_ASSERT_SUCCESS(exported);
     auto reimported = QCProgram::fromOpenQASMString(
-        std::get<OpenQASMProgram>(*exported).source());
+        std::get<OpenQASMProgram>(*exported).source);
     MQT_ASSERT_SUCCESS(reimported);
     auto program = std::move(*reimported).intoQCO();
     ASSERT_TRUE(mlir::succeeded(program));

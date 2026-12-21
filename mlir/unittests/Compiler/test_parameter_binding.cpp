@@ -67,7 +67,7 @@ rz(alpha + 2 * beta) q;
   ASSERT_TRUE(mlir::succeeded(restoredQC));
   auto exported = std::move(*restoredQC).intoOpenQASM3();
   ASSERT_TRUE(mlir::succeeded(exported));
-  auto restored = mlir::QCProgram::fromOpenQASMString(exported->source());
+  auto restored = mlir::QCProgram::fromOpenQASMString(exported->source);
   ASSERT_TRUE(static_cast<bool>(restored))
       << llvm::toString(restored.takeError());
 
@@ -80,10 +80,8 @@ rz(alpha + 2 * beta) q;
   EXPECT_EQ(restored->parameters(), (std::vector<std::string>{"alpha"}));
   exported = restored->copy().intoOpenQASM3();
   ASSERT_TRUE(mlir::succeeded(exported));
-  EXPECT_EQ(exported->source().find("input float[64] beta;"),
-            std::string::npos);
-  EXPECT_NE(exported->source().find("input float[64] alpha;"),
-            std::string::npos);
+  EXPECT_EQ(exported->source.find("input float[64] beta;"), std::string::npos);
+  EXPECT_NE(exported->source.find("input float[64] alpha;"), std::string::npos);
   ASSERT_TRUE(mlir::succeeded(qco->cleanup()));
   EXPECT_EQ(qco->parameters(), (std::vector<std::string>{"alpha"}));
   ASSERT_TRUE(mlir::succeeded(qco->bindParameters({{"alpha", 0.75}})));

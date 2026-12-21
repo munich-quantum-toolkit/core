@@ -171,8 +171,8 @@ ctrl @ ry(phi) q[0], q[1];
       runDefaultPipeline(llvm::cantFail(QCProgram::fromOpenQASMString(source)),
                          ProgramFormat::OpenQASM3);
   MQT_ASSERT_SUCCESS(emitted);
-  auto reparsed = QCProgram::fromOpenQASMString(
-      std::get<OpenQASMProgram>(*emitted).source());
+  auto reparsed =
+      QCProgram::fromOpenQASMString(std::get<OpenQASMProgram>(*emitted).source);
   MQT_ASSERT_SUCCESS(reparsed);
   auto restored = std::move(*reparsed).intoQCO();
   ASSERT_TRUE(succeeded(restored));
@@ -266,7 +266,7 @@ cswap q[2], q[0], q[1];
   auto executable = runDefaultPipeline(original->copy(),
                                        ProgramFormat::OpenQASM3, environment);
   MQT_ASSERT_SUCCESS(executable);
-  const auto& source = std::get<OpenQASMProgram>(*executable).source();
+  const auto& source = std::get<OpenQASMProgram>(*executable).source;
   EXPECT_NE(source.find("ccx "), std::string::npos);
   EXPECT_NE(source.find("cswap "), std::string::npos);
 }
@@ -330,7 +330,7 @@ TEST_F(CompilerPipelineTest, NativePulseOpenQASMPreservesArityAndPhase) {
   auto executable = runDefaultPipeline(original->copy(),
                                        ProgramFormat::OpenQASM3, environment);
   MQT_ASSERT_SUCCESS(executable);
-  const auto& payload = std::get<OpenQASMProgram>(*executable).source();
+  const auto& payload = std::get<OpenQASMProgram>(*executable).source;
   EXPECT_NE(payload.find("gpi("), std::string::npos);
   EXPECT_EQ(payload.find("gphase("), std::string::npos);
   // A target that supports gphase keeps the alias phase corrections.
@@ -351,7 +351,7 @@ TEST_F(CompilerPipelineTest, NativePulseOpenQASMPreservesArityAndPhase) {
   ASSERT_TRUE(succeeded(lowered));
   auto emitted = std::move(*lowered).intoOpenQASM3();
   ASSERT_TRUE(succeeded(emitted));
-  const auto source = emitted->source();
+  const auto source = emitted->source;
   EXPECT_NE(source.find("gpi("), std::string::npos);
   EXPECT_NE(source.find("gpi2("), std::string::npos);
   // The original circuit is a phase-sensitive oracle for the imported pulses.
@@ -400,7 +400,7 @@ ctrl @ ry(phi) q[0], q[1];
     ASSERT_TRUE(succeeded(loweredQC));
     auto exported = std::move(*loweredQC).intoOpenQASM3();
     ASSERT_TRUE(succeeded(exported));
-    auto reparsed = QCProgram::fromOpenQASMString(exported->source());
+    auto reparsed = QCProgram::fromOpenQASMString(exported->source);
     MQT_ASSERT_SUCCESS(reparsed);
     auto restored = std::move(*reparsed).intoQCO();
     ASSERT_TRUE(succeeded(restored));
@@ -1878,7 +1878,7 @@ TEST_F(CompilerPipelineTest,
   attachTargetEnvironment(qc->module(), environment);
   auto output = std::move(*qc).intoOpenQASM3();
   MQT_ASSERT_SUCCESS(output);
-  EXPECT_EQ(StringRef(output->source()).count("sqrt_iswap "), count);
+  EXPECT_EQ(StringRef(output->source).count("sqrt_iswap "), count);
 }
 
 // Test: target compilation retains unobserved quantum operations.

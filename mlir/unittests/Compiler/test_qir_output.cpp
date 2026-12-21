@@ -1163,7 +1163,7 @@ TEST_F(CompilerPipelineTest, ClassicalArraysSurviveQCQCOAndQIR) {
     MQT_ASSERT_SUCCESS(qc);
     auto exported = qc->copy().intoOpenQASM3();
     ASSERT_TRUE(succeeded(exported));
-    auto reimported = QCProgram::fromOpenQASMString(exported->source());
+    auto reimported = QCProgram::fromOpenQASMString(exported->source);
     MQT_ASSERT_SUCCESS(reimported);
     auto roundTripped = std::move(*reimported).intoQCO();
     ASSERT_TRUE(succeeded(roundTripped));
@@ -1432,7 +1432,7 @@ TEST_F(CompilerPipelineTest, ConstantArrayInitializationPreservesValues) {
     ASSERT_TRUE(succeeded(restoredQC));
     auto exported = restoredQC->copy().intoOpenQASM3();
     ASSERT_TRUE(succeeded(exported));
-    auto reimported = QCProgram::fromOpenQASMString(exported->source());
+    auto reimported = QCProgram::fromOpenQASMString(exported->source);
     MQT_ASSERT_SUCCESS(reimported);
     auto roundTrip = std::move(*reimported).intoQCO();
     ASSERT_TRUE(succeeded(roundTrip));

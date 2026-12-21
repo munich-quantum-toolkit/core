@@ -575,7 +575,7 @@ programFromInput(PythonInputTypes& types, const nb::handle program,
     const auto& value = nb::cast<const mlir::OpenQASMProgram&>(program);
     const nb::gil_scoped_release release;
     return {
-        .program = unwrap(mlir::QCProgram::fromOpenQASMString(value.source())),
+        .program = unwrap(mlir::QCProgram::fromOpenQASMString(value.source)),
         .format = OutputFormat::OpenQASM3,
     };
   }
@@ -2594,35 +2594,21 @@ segment data is copied or flattened.)pb")
 
 The source is consumed even on failure. Set ``copy=True`` to preserve it.)pb");
 
-  nb::class_<mlir::IQMJSONProgram>(
-      m, "IQMJSONProgram", "An immutable output-only IQM circuit object.")
-      .def_prop_ro("source", &mlir::IQMJSONProgram::source,
-                   "The emitted IQM JSON source.")
-      .def(
-          "write",
-          [](const mlir::IQMJSONProgram& program,
-             const std::filesystem::path& path) {
-            unwrap(program.write(path));
-          },
-          "path"_a, "Write the IQM JSON source to a file.")
-      .def("__str__", &mlir::IQMJSONProgram::str,
-           "Return the emitted IQM JSON source.");
-
+  const auto bindTextProgram = []<class T>(nb::class_<T> program) {
+    const auto source = [](const T& self) -> const std::string& {
+      return self.source;
+    };
+    program.def_prop_ro("source", source, "The emitted source text.")
+        .def("write", bindResult(&T::write), "path"_a,
+             "Write the emitted source to a file.")
+        .def("__str__", source, "Return the emitted source text.");
+  };
+  bindTextProgram(nb::class_<mlir::IQMJSONProgram>(
+      m, "IQMJSONProgram", "An immutable output-only IQM circuit object."));
   auto openQASMProgram = nb::class_<mlir::OpenQASMProgram>(
       m, "OpenQASMProgram",
       "An immutable compiler program containing OpenQASM 2 or 3 source.");
-  openQASMProgram
-      .def_prop_ro("source", &mlir::OpenQASMProgram::source,
-                   "The emitted OpenQASM 2 or 3 source.")
-      .def(
-          "write",
-          [](const mlir::OpenQASMProgram& program,
-             const std::filesystem::path& path) {
-            unwrap(program.write(path));
-          },
-          "path"_a, "Write the emitted source to a file.")
-      .def("__str__", &mlir::OpenQASMProgram::str,
-           "Return the emitted OpenQASM 2 or 3 source.");
+  bindTextProgram(openQASMProgram);
 
   auto qirProgram = nb::class_<mlir::QIRProgram, mlir::Program>(
       m, "QIRProgram", R"pb(A compiler program lowered to QIR.

@@ -100,9 +100,8 @@ bit[2] c = measure q;
   auto direct = std::move(*directQC).intoOpenQASM3();
   ASSERT_TRUE(mlir::succeeded(direct));
   EXPECT_FALSE(directQC->isValid());
-  EXPECT_TRUE(direct->source().starts_with("OPENQASM 3;\n"));
-  EXPECT_EQ(direct->str(), direct->source());
-  EXPECT_NE(direct->source().find("bit[2] c;"), std::string::npos);
+  EXPECT_TRUE(direct->source.starts_with("OPENQASM 3;\n"));
+  EXPECT_NE(direct->source.find("bit[2] c;"), std::string::npos);
   EXPECT_TRUE(llvm::errorToBool(
       direct->write(std::filesystem::path(testing::TempDir()) / "missing" /
                     "typed_program_output.qasm")));
@@ -112,10 +111,10 @@ bit[2] c = measure q;
   llvm::cantFail(direct->write(path));
   auto input = llvm::MemoryBuffer::getFile(path.string());
   ASSERT_TRUE(input);
-  EXPECT_EQ((*input)->getBuffer(), direct->source());
+  EXPECT_EQ((*input)->getBuffer(), direct->source);
   EXPECT_TRUE(static_cast<bool>(QCProgram::fromOpenQASMFile(path)));
 
-  auto inputQC = QCProgram::fromOpenQASMString(direct->source());
+  auto inputQC = QCProgram::fromOpenQASMString(direct->source);
   MQT_ASSERT_SUCCESS(inputQC);
   auto imported =
       runDefaultPipeline(std::move(*inputQC), ProgramFormat::QCImport);
@@ -133,8 +132,8 @@ bit[2] c = measure q;
   MQT_ASSERT_SUCCESS(result);
   ASSERT_TRUE(std::holds_alternative<OpenQASMProgram>(*result));
   const auto& optimized = std::get<OpenQASMProgram>(*result);
-  EXPECT_TRUE(optimized.source().starts_with("OPENQASM 3;\n"));
-  auto reparsed = QCProgram::fromOpenQASMString(optimized.source());
+  EXPECT_TRUE(optimized.source.starts_with("OPENQASM 3;\n"));
+  auto reparsed = QCProgram::fromOpenQASMString(optimized.source);
   MQT_ASSERT_SUCCESS(reparsed);
   EXPECT_EQ(reparsed->inspect().numQubits, 2);
   auto adaptiveQIR = std::move(*reparsed).intoQIR(QIRProfile::Adaptive);
@@ -143,7 +142,7 @@ bit[2] c = measure q;
 
 static void expectSampleAfterReimport(const OpenQASMProgram& output,
                                       const char* expected = "1") {
-  auto restored = QCProgram::fromOpenQASMString(output.source());
+  auto restored = QCProgram::fromOpenQASMString(output.source);
   MQT_ASSERT_SUCCESS(restored);
   auto qco = std::move(*restored).intoQCO();
   MQT_ASSERT_SUCCESS(qco);
@@ -731,8 +730,8 @@ TEST_F(CompilerPipelineTest, OpenQASMDiscardsInlinedEntryPhase) {
                               ProgramFormat::OpenQASM3))});
   auto qasm = std::move(*program).intoOpenQASM3();
   ASSERT_TRUE(succeeded(qasm));
-  EXPECT_TRUE(StringRef(qasm->source()).contains("rx(theta) $0;"));
-  EXPECT_FALSE(StringRef(qasm->source()).contains("gphase"));
+  EXPECT_TRUE(StringRef(qasm->source).contains("rx(theta) $0;"));
+  EXPECT_FALSE(StringRef(qasm->source).contains("gphase"));
 }
 
 TEST_F(CompilerPipelineTest, OpenQASMReceiverVersionFloorAndFutureMinorInput) {
@@ -746,7 +745,7 @@ TEST_F(CompilerPipelineTest, OpenQASMReceiverVersionFloorAndFutureMinorInput) {
         input->module(), TargetEnvironment(makeUnrestrictedTarget(), payload));
     auto output = std::move(*input).intoOpenQASM3();
     MQT_ASSERT_SUCCESS(output);
-    EXPECT_TRUE(output->source().starts_with(
+    EXPECT_TRUE(output->source.starts_with(
         StringRef(version) == ">=3,<4" ? "OPENQASM 3;" : "OPENQASM 3.1;"));
   }
   auto qasm2 = QCProgram::fromOpenQASMString(
