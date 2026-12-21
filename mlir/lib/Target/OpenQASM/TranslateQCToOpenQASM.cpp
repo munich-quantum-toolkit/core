@@ -979,7 +979,8 @@ public:
     raw_indented_ostream bodyOutput(bodyStream);
     output = &bodyOutput;
 
-    if (failed(emitDeclarations()) ||
+    size_t globalEnd = 0;
+    if (failed(emitDeclarations(&globalEnd)) ||
         failed(emitBlock(function.getBody().front()))) {
       return failure();
     }
@@ -1031,7 +1032,18 @@ public:
         sourceStream << result.kind << ' ' << result.name << ";\n";
       }
     }
-    sourceStream << body;
+    // Without an explicit result, every global bit or scalar becomes an
+    // implicit output. OpenQASM has no standalone block. A constant condition
+    // gives scratch variables local scope and folds away on import.
+    if (!version2_ && !controlSupport_ && outputs.empty() &&
+        needsExplicitOutputs_) {
+      sourceStream << StringRef(body).take_front(globalEnd);
+      raw_indented_ostream scoped(sourceStream);
+      auto scope = scoped.scope("if (true) {\n", "}\n");
+      scoped.printReindented(StringRef(body).drop_front(globalEnd));
+    } else {
+      sourceStream << body;
+    }
     return source;
   }
 
@@ -1829,7 +1841,7 @@ private:
     return emitDimension(emitDimension, 0);
   }
 
-  [[nodiscard]] LogicalResult emitDeclarations(bool entryPoint = true) {
+  [[nodiscard]] LogicalResult emitDeclarations(size_t* globalEnd = nullptr) {
     if (version2_) {
       for (auto value : resourceOrder) {
         const auto& resource = resources.at(value);
@@ -1841,7 +1853,7 @@ private:
       }
       return success();
     }
-    if (entryPoint) {
+    if (globalEnd != nullptr) {
       for (auto argument : function.getArguments()) {
         *output << "input float[64] " << valueNames.at(argument) << ";\n";
       }
@@ -1852,7 +1864,7 @@ private:
         if (resource.output) {
           continue;
         }
-        needsExplicitOutputs_ = true;
+        needsExplicitOutputs_ |= !outputs.empty();
         *output << arrayKind(cast<MemRefType>(value.getType())) << ' '
                 << resource.name;
         if (auto init = arrayInitializers_.find(value);
@@ -1873,6 +1885,9 @@ private:
         *output << '[' << resource.width << ']';
       }
       *output << ' ' << resource.name << ";\n";
+    }
+    if (globalEnd != nullptr) {
+      *globalEnd = output->tell();
     }
     for (auto value : resourceOrder) {
       const auto& resource = resources.at(value);
@@ -1986,7 +2001,7 @@ private:
     if (failed(collectProgramShape(false))) {
       return failure();
     }
-    if (failed(emitDeclarations(false)) ||
+    if (failed(emitDeclarations()) ||
         failed(emitBlock(helper.getBody().front()))) {
       return failure();
     }
@@ -3299,6 +3314,18 @@ private:
                                                 : ExpressionContext::Scalar);
       if (failed(emitted)) {
         return failure();
+      }
+      // Keep short parameter expressions in the gates of result-free
+      // programs. Bound the text copied at each use of a shared expression.
+      constexpr size_t MAX_INLINE_ANGLE_LENGTH = 128;
+      auto* op = value.getDefiningOp();
+      if (outputs.empty() && controlDepth_ == 0 && value.getType().isF64() &&
+          emitted->size() <= MAX_INLINE_ANGLE_LENGTH &&
+          isMemoryEffectFree(op) &&
+          llvm::all_of(op->getOperandTypes(),
+                       [](Type t) { return t.isF64(); })) {
+        valueNames.try_emplace(value, std::move(*emitted));
+        return success();
       }
       expression = std::move(*emitted);
     }

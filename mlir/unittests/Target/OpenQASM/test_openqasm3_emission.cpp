@@ -4338,6 +4338,33 @@ TEST(OpenQASM3EmissionTest, UsesFrontendIdentifierRulesForOutputNames) {
   }
 }
 
+TEST(OpenQASM3EmissionTest, KeepsGateParametersAndScratchBitsOutOfResults) {
+  MLIRContext context;
+  for (const auto* body : {
+           "rx(2 * theta) q[0];",
+           "if (true) { bit tmp = measure q[0]; if (tmp) rx(theta) q[0]; }",
+       }) {
+    SCOPED_TRACE(body);
+    auto original = qc::translateOpenQASMToQC(
+        std::string("OPENQASM 3; include \"stdgates.inc\"; "
+                    "input float theta; qubit[1] q; ") +
+            body,
+        &context);
+    ASSERT_TRUE(original);
+    auto emitted = qc::emitOpenQASM(*original, ProgramFormat::OpenQASM3);
+    ASSERT_TRUE(succeeded(emitted));
+    auto restored = qc::translateOpenQASMToQC(*emitted, &context);
+    ASSERT_TRUE(restored) << *emitted;
+    auto entry = mlir::mqt::getEntryPoint(*restored);
+    EXPECT_EQ(entry.getFunctionType(),
+              mlir::mqt::getEntryPoint(*original).getFunctionType())
+        << *emitted;
+    size_t rotations = 0;
+    entry.walk([&](qc::RXOp) { ++rotations; });
+    EXPECT_EQ(rotations, 1U);
+  }
+}
+
 TEST(OpenQASM3EmissionTest, DoesNotIntroduceOutputsForUnusedMeasurements) {
   MLIRContext context;
   auto original =
