@@ -167,8 +167,7 @@ FailureOr<std::vector<dd::fp>> expectationValues(
 /// one simulation for all shots. Counts-only sampling groups outcomes directly
 /// in the DD. Adaptive programs share shot prefixes through for/while loops,
 /// conditionals, index switches, and non-recursive function calls.
-/// Seeded draws are reproducible for a fixed sampling
-/// strategy; requesting individual outcomes may select another strategy.
+/// Seeded draws are reproducible for a fixed sampling strategy.
 ///
 /// The containing module must pass MLIR verification and
 /// `qco::verifyLinearity`.
@@ -177,9 +176,6 @@ FailureOr<std::vector<dd::fp>> expectationValues(
 /// @param shots Number of samples.
 /// @param seed RNG seed. Omit for nondeterministic seeding.
 /// @param argumentBindings Scalar values and dynamic QTensor argument sizes.
-/// @param shotResults Optional individual outcomes in unspecified order,
-/// cleared then filled during sampling. On failure, it may contain an
-/// incomplete sequence.
 /// @param retainedState Optional output, cleared before sampling and populated
 /// only after successful terminal sampling. It owns the uncollapsed state.
 /// @param options Limits for DD execution.
@@ -194,18 +190,8 @@ FailureOr<std::map<std::string, size_t>>
 sample(func::FuncOp func, size_t shots,
        std::optional<uint32_t> seed = std::nullopt,
        const DDArgumentBindings& argumentBindings = DDArgumentBindings(),
-       std::vector<std::string>* shotResults = nullptr,
        DDSamplingState* retainedState = nullptr,
        const DDExecutionOptions& options = {}, size_t workers = 0,
        function_ref<size_t(size_t)> requestWorkers = nullptr);
 
-/// Sample individual outcomes without constructing a histogram.
-/// Uses the same program, seed, output and worker contracts as `sample`.
-LogicalResult
-sampleShots(func::FuncOp func, size_t shots, std::optional<uint32_t> seed,
-            std::vector<std::string>& shotResults,
-            const DDArgumentBindings& argumentBindings = DDArgumentBindings(),
-            DDSamplingState* retainedState = nullptr,
-            const DDExecutionOptions& options = {}, size_t workers = 0,
-            function_ref<size_t(size_t)> requestWorkers = nullptr);
 } // namespace mlir::qco
