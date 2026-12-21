@@ -2521,29 +2521,30 @@ public:
                         parameterMap.attr("values")());
       operation.attr("definition") = std::move(bound);
     }
-    // Qiskit constructs controls by gate name, even inside definitions.
-    // Keep custom calls distinct from standard gates during QPY export.
-    if (forQPY &&
-        versionGate(nb::cast<std::string>(operation.attr("name"))) != nullptr) {
-      operation = operation.attr("copy")(nb::arg("name") = "_mqt_custom_" +
-                                                           std::string(name));
+    // Qiskit dispatches controls by name, also inside inverted definitions.
+    // Each inversion can strip a trailing "_dg" from a custom gate name.
+    if (forQPY) {
+      const auto originalName = nb::cast<std::string>(operation.attr("name"));
+      llvm::StringRef base = originalName;
+      while (base.ends_with("_dg")) {
+        base = base.drop_back(3);
+      }
+      if (versionGate(base) != nullptr) {
+        operation = operation.attr("copy")(nb::arg("name") = "_mqt_custom_" +
+                                                             std::string(name));
+      }
     }
     // QPY 17 loses the parameter table of annotated operations. Materialize
-    // symbolic modifiers until Qiskit restores their parameters on load.
-    if (forQPY && !gateModifiers.empty() &&
+    // symbolic controls and inverses until Qiskit restores their parameters.
+    // Powers stay deferred until the enclosing definition is bound.
+    if (forQPY && !gateModifiers.empty() && !hasPowerModifier(gateModifiers) &&
         nb::cast<bool>(operation.attr("is_parameterized")())) {
       for (const auto& modifier : gateModifiers) {
-        switch (modifier.kind) {
-        case GateModifierKind::Inverse:
+        if (modifier.kind == GateModifierKind::Inverse) {
           operation = operation.attr("inverse")(nb::arg("annotated") = false);
-          break;
-        case GateModifierKind::Control:
+        } else {
           operation = operation.attr("control")(modifier.numControls,
                                                 nb::arg("annotated") = false);
-          break;
-        case GateModifierKind::Power:
-          throw std::runtime_error(
-              "Bind custom gate parameters before exporting a power to QPY");
         }
       }
     } else if (!gateModifiers.empty()) {

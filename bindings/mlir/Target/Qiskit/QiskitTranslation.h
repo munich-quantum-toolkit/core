@@ -22,6 +22,7 @@
 
 #include "llvm/ADT/APInt.h"
 #include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringRef.h"
@@ -234,6 +235,13 @@ struct GateModifier {
   uint32_t numControls = 0;
   double exponent = 0.;
 };
+
+[[nodiscard]] inline bool
+hasPowerModifier(llvm::ArrayRef<GateModifier> modifiers) {
+  return llvm::any_of(modifiers, [](const auto& modifier) {
+    return modifier.kind == GateModifierKind::Power;
+  });
+}
 
 struct StandardGateMapping {
   constexpr StandardGateMapping() = default;

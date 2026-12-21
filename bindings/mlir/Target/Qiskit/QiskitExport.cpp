@@ -69,6 +69,7 @@
 #include "llvm/ADT/Sequence.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/StringSet.h"
 #include "llvm/ADT/Twine.h"
 #include "llvm/ADT/TypeSwitch.h"
@@ -2784,6 +2785,49 @@ validateCircuit(const ExportedCircuit& circuit,
   }
 }
 
+/// Check deferred powers against actual arguments at the entry point.
+///
+/// Definitions are ordered before their callers. Propagate only the formal
+/// parameters that feed a power, without expanding the shared call graph.
+static void
+validateQPYGatePowers(llvm::ArrayRef<ExportedGateDefinition> definitions,
+                      const ExportedCircuit& circuit) {
+  llvm::DenseSet<std::pair<llvm::StringRef, size_t>> required;
+  const auto check = [&](auto&& self, const ExportedCircuit& body,
+                         const ExportedGateDefinition* caller) -> void {
+    for (const auto& instruction : body.instructions) {
+      if (instruction.controlFlow) {
+        for (const auto& block : instruction.controlFlow->blocks) {
+          self(self, block, caller);
+        }
+      }
+      if (instruction.kind != ExportedInstruction::Kind::CustomGate) {
+        continue;
+      }
+      const bool powered = hasPowerModifier(instruction.modifiers);
+      for (auto [index, argument] : llvm::enumerate(instruction.parameters)) {
+        if (argument.getNumber() ||
+            (!powered && !required.contains({instruction.customGate, index}))) {
+          continue;
+        }
+        if (caller == nullptr) {
+          throw std::runtime_error(
+              "Bind custom gate parameters before exporting a power to QPY");
+        }
+        for (auto [i, name] : llvm::enumerate(caller->formalParameters)) {
+          if (parameterUsesName(argument, name)) {
+            required.insert({caller->symbol, i});
+          }
+        }
+      }
+    }
+  };
+  for (const auto& definition : definitions) {
+    check(check, definition.circuit, &definition);
+  }
+  check(check, circuit, nullptr);
+}
+
 static void emitCircuit(ExportedCircuit& circuit, CircuitWriter& writer,
                         TargetUse use) {
   writer.setGlobalPhase(circuit.globalPhase);
@@ -3030,6 +3074,9 @@ exportCircuitImpl(mlir::QCProgram program, const mlir::CompilerTarget* target,
   indexWrites(function.getBody().front(), state);
   auto circuit = collectBlock(function.getBody().front(), state, 0U);
   validateExportParameters(circuit);
+  if (use == TargetUse::QPY) {
+    validateQPYGatePowers(gateDefinitions, circuit);
+  }
   auto translation = selectTranslation();
   const bool allowsAssignment =
       payload == nullptr || allowsClassicalAssignment(*payload);
