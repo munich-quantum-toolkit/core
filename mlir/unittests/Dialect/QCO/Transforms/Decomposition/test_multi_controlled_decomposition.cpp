@@ -166,7 +166,7 @@ static const char* ancillaFamilyName(AncillaFamily family) {
 [[nodiscard]] static dd::Controls makeControls(size_t numControls) {
   dd::Controls controls;
   for (size_t i = 0; i < numControls; ++i) {
-    controls.emplace(static_cast<dd::Qubit>(i));
+    controls.emplace_back(static_cast<dd::Qubit>(i));
   }
   return controls;
 }
@@ -189,7 +189,7 @@ makeControlledGateDD(dd::Package& package, size_t numControls,
   dd::Controls controls;
   for (size_t i = 0; i <= numControls; ++i) {
     if (i != target) {
-      controls.emplace(static_cast<dd::Qubit>(i));
+      controls.emplace_back(static_cast<dd::Qubit>(i));
     }
   }
   return llvm::cantFail(package.makeGateDD(
@@ -1083,7 +1083,7 @@ TEST_F(MultiControlledDecompositionTest, RuntimePhaseNeedsFullDirtyLadder) {
     ASSERT_TRUE(succeeded(actual));
     dd::Controls controls;
     for (size_t i = width - k; i < width; ++i) {
-      controls.emplace(static_cast<dd::Qubit>(i));
+      controls.emplace_back(static_cast<dd::Qubit>(i));
     }
     EXPECT_TRUE(actual->approximatelyEquals(llvm::cantFail(package->makeGateDD(
         phaseMatrix(-theta), std::array<dd::Qubit, 1>{0}, controls))));
@@ -2043,7 +2043,7 @@ TEST_F(MultiControlledDecompositionTest, AncillaFreeSwapReorderedWires) {
     ASSERT_TRUE(succeeded(actual));
     dd::Controls controls;
     for (size_t i = 1; i < k; ++i) {
-      controls.emplace(static_cast<dd::Qubit>(i));
+      controls.emplace_back(static_cast<dd::Qubit>(i));
     }
     auto expected = llvm::cantFail(package->makeGateDD(
         SWAPOp::getUnitaryMatrix().entries(),
@@ -2146,7 +2146,7 @@ TEST_F(MultiControlledDecompositionTest,
       auto package = llvm::cantFail(dd::Package::create(numControls + 2));
       dd::Controls controls;
       for (size_t i = 1; i <= numControls; ++i) {
-        controls.emplace(static_cast<dd::Qubit>(i));
+        controls.emplace_back(static_cast<dd::Qubit>(i));
       }
       for (const double theta : K_ANCILLA_ANGLES) {
         SCOPED_TRACE(theta);

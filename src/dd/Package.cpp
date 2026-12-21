@@ -326,7 +326,7 @@ buildGateDD(Package& dd, const std::span<const std::complex<fp>> matrix,
 Expected<mEdge>
 Package::makeGateDD(const std::span<const std::complex<fp>> matrix,
                     const std::span<const Qubit> targets,
-                    const Controls& controls) {
+                    const std::span<const Control> controls) {
   return buildGateDD(*this, matrix, targets, controls);
 }
 

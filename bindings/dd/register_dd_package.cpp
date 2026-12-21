@@ -20,10 +20,11 @@
 #include "nanobind/ndarray.h"
 #include "nanobind/stl/complex.h"    // NOLINT(misc-include-cleaner)
 #include "nanobind/stl/optional.h"   // NOLINT(misc-include-cleaner)
-#include "nanobind/stl/set.h"        // NOLINT(misc-include-cleaner)
 #include "nanobind/stl/string.h"     // NOLINT(misc-include-cleaner)
 #include "nanobind/stl/unique_ptr.h" // NOLINT(misc-include-cleaner)
 #include "nanobind/stl/vector.h"     // NOLINT(misc-include-cleaner)
+
+#include "llvm/ADT/SmallVector.h"
 
 #include <complex>
 #include <cstddef>
@@ -289,19 +290,30 @@ Returns:
   dd.def(
       "gate",
       [](dd::Package& p, const GateInput& mat,
-         const std::vector<dd::Qubit>& targets, const dd::Controls& controls) {
+         const std::vector<dd::Qubit>& targets, const nb::iterable& controls) {
         if (mat.shape(0) != mat.shape(1)) {
           throw nb::value_error("Matrix must be square.");
         }
+        llvm::SmallVector<dd::Control> values;
+        for (const auto control : controls) {
+          auto& value = values.emplace_back();
+          const bool valid = nb::isinstance<nb::int_>(control)
+                                 ? nb::try_cast(control, value.qubit)
+                                 : nb::try_cast(control, value, false);
+          if (!valid) {
+            throw nb::type_error(
+                "Expected a control qubit or an integer index.");
+          }
+        }
         return MatrixDDHandle::acquire(
-            p,
-            unwrap(p.makeGateDD({mat.data(), mat.size()}, targets, controls)));
+            p, unwrap(p.makeGateDD({mat.data(), mat.size()}, targets, values)));
       },
-      "matrix"_a, "targets"_a, nb::kw_only(), "controls"_a = dd::Controls{},
+      "matrix"_a, "targets"_a, nb::kw_only(), "controls"_a = nb::tuple(),
       nb::sig(
           "def gate(self, matrix: Annotated[NDArray[numpy.complex128], "
           "{\"shape\": (None, None)}], targets: collections.abc.Sequence[int], "
-          "*, controls: collections.abc.Set[mqt.core.dd.Control | int] = ...) "
+          "*, controls: collections.abc.Iterable[mqt.core.dd.Control | int] = "
+          "...) "
           "-> mqt.core.dd.MatrixDD"),
       R"pb(Embed a local gate on ordered target qubits.
 
@@ -309,8 +321,10 @@ Args:
     matrix: A square matrix with one row per target basis state.
     targets: Distinct qubit indices, most significant first. An empty
         sequence takes a one-by-one matrix.
-    controls: Control qubits disjoint from the targets. Integers denote
-        positive controls. A controlled gate needs one to three targets.
+    controls: Distinct control qubits disjoint from the targets.
+        Integers denote positive controls. A controlled gate needs one
+        to three targets. Use a list or generator to detect duplicates
+        before a set removes them.
 
 Returns:
     The matrix DD, with identity on the remaining qubits.)pb");

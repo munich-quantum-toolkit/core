@@ -958,6 +958,11 @@ TEST(DDPackageTest, UnorderedPositiveControls) {
   EXPECT_EQ(
       value(package->makeControlledGateDD(X_MAT, targets, controls)),
       value(package->makeGateDD(X_MAT, targets, Controls{{0}, {3}, {4}})));
+  EXPECT_EQ(errorCode([&] {
+              return package->makeGateDD(X_MAT, targets,
+                                         Controls{{4}, {0}, {4}});
+            }),
+            std::errc::state_not_recoverable);
   const std::array<Qubit, 3> repeated{4, 0, 4};
   EXPECT_EQ(errorCode([&] {
               return package->makeControlledGateDD(X_MAT, targets, repeated);
@@ -1580,7 +1585,7 @@ TEST(DDPackageTest, GroverRetainsCompactAccurateState) {
     package.incRef(h[q]);
     package.incRef(x[q]);
     if (q < qubits - 1) {
-      controls.emplace(q);
+      controls.emplace_back(q);
     }
     state = package.applyOperation(h[q], state);
   }
@@ -2047,7 +2052,7 @@ TEST(DDPackageTest, TwoQubitGateDDConstruction) {
                                  const Qubit target1) {
     const auto controlledX = [&](const Qubit control, const Qubit target) {
       auto controls = extra;
-      controls.emplace(control);
+      controls.emplace_back(control);
       return value(makeGate(*dd, X_MAT, {target}, controls));
     };
     const auto first = controlledX(target0, target1);
@@ -2086,8 +2091,8 @@ TEST(DDPackageTest, ThreeQubitGateDDConstruction) {
 
   const auto decomposition = [&](Controls controls, const Qubit control0,
                                  const Qubit control1, const Qubit target) {
-    controls.emplace(control0);
-    controls.emplace(control1);
+    controls.emplace_back(control0);
+    controls.emplace_back(control1);
     return value(makeGate(*dd, X_MAT, {target}, controls));
   };
 
@@ -2275,7 +2280,7 @@ TEST(DDPackageTest, AdditionCacheAdaptsToRepeatedOperands) {
     }
     Controls controls;
     for (Qubit q = 0; q + 1 < qubits; ++q) {
-      controls.emplace(q);
+      controls.emplace_back(q);
     }
     auto matrix = mEdge::one();
     package.incRef(matrix);

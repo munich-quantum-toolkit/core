@@ -81,8 +81,9 @@ def test_dd_owned_control_type() -> None:
     p = DDPackage(2)
     x_matrix = np.array([[0, 1], [1, 0]], dtype=np.complex128)
 
+    assert {Control(1), 1} == {1}
     positive = p.gate(x_matrix, [0], controls={1})
-    explicit_positive = p.gate(x_matrix, [0], controls={Control(1)})
+    explicit_positive = p.gate(x_matrix, [0], controls=iter([Control(1)]))
     assert np.allclose(positive.get_matrix(2), explicit_positive.get_matrix(2))
 
     control = Control(1, Control.Type.Neg)
@@ -98,13 +99,13 @@ def test_dd_owned_control_type() -> None:
     assert np.allclose(negative.get_matrix(2), expected)
 
 
-def test_rejects_conflicting_controls() -> None:
-    """Reject opposite polarities on the same physical control qubit."""
+def test_rejects_repeated_controls() -> None:
+    """Reject repeated control qubits regardless of polarity."""
     package = DDPackage(2)
     matrix = np.array([[0, 1], [1, 0]], dtype=np.complex128)
-    controls = {Control(0, Control.Type.Pos), Control(0, Control.Type.Neg)}
-    with pytest.raises(RuntimeError, match="duplicate"):
-        package.gate(matrix, [1], controls=controls)
+    for controls in ({Control(0), Control(0, Control.Type.Neg)}, [0, Control(0)]):
+        with pytest.raises(RuntimeError, match="duplicate"):
+            package.gate(matrix, [1], controls=controls)
 
 
 def test_from_strided_matrix() -> None:

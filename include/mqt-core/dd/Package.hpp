@@ -293,12 +293,12 @@ public:
   ///
   /// Returns an error if the matrix size does not match the target
   /// count or controls accompany zero or more than three targets.
-  /// Returns an error if qubits exceed package capacity, targets are
-  /// duplicated, controls have conflicting polarities, or controls overlap
-  /// targets.
+  /// All control and target indices must be distinct and within the
+  /// package capacity.
   [[nodiscard]] llvm::Expected<mEdge>
   makeGateDD(std::span<const std::complex<fp>> matrix,
-             std::span<const Qubit> targets, const Controls& controls = {});
+             std::span<const Qubit> targets,
+             std::span<const Control> controls = {});
 
   /// Like makeGateDD with positive controls in any order. All qubits
   /// must be distinct. An empty control list gives an unconditional gate.
