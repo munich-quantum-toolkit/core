@@ -11,7 +11,6 @@
 #include "mqt/Dialect/MQT/IR/MQTAttributes.h"
 
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
-#include "mqt/Dialect/MQT/IR/PayloadVersion.h"
 #include "mqt/Dialect/MQT/IR/QubitLayout.h"
 
 #include "mlir/IR/Attributes.h"
@@ -25,7 +24,6 @@
 
 #include "llvm/ADT/APFloat.h"
 #include "llvm/ADT/ArrayRef.h"
-#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SmallVector.h"
@@ -106,81 +104,4 @@ bool mlir::mqt::usesVirtualCZ(ModuleOp moduleOp) {
                op.getCanonicalName() ? op.getCanonicalName() : op.getName();
            return name.getValue().trim().equals_insensitive("move");
          });
-}
-
-LogicalResult
-PayloadFormatAttr::verify(const function_ref<InFlightDiagnostic()> emitError,
-                          const StringAttr id, const StringAttr version,
-                          const StringAttr profile,
-                          const PayloadEncoding /*encoding*/) {
-  if (id.getValue().empty()) {
-    return emitError() << "payload format requires an ID";
-  }
-  if (id.getValue().contains('\0') || version.getValue().contains('\0') ||
-      profile.getValue().contains('\0')) {
-    return emitError()
-           << "payload format fields must not contain null characters";
-  }
-  if (!version.getValue().empty() &&
-      !PayloadVersionRange::parse(version.getValue())) {
-    return emitError() << "payload version requires a numeric ceiling or >=, "
-                          "<, <= constraints";
-  }
-  return success();
-}
-
-LogicalResult ProgramConstraintAttr::verify(
-    const function_ref<InFlightDiagnostic()> emitError, const StringAttr id,
-    const uint64_t /*value*/) {
-  if (id.getValue().empty()) {
-    return emitError() << "program constraint ID must not be empty";
-  }
-  if (id.getValue().contains('\0')) {
-    return emitError() << "program constraint ID must not contain a null "
-                          "character";
-  }
-  return success();
-}
-
-LogicalResult ProgramCapabilityAttr::verify(
-    const function_ref<InFlightDiagnostic()> emitError, const StringAttr id,
-    const uint64_t /*value*/,
-    const ArrayRef<ProgramConstraintAttr> constraints) {
-  if (id.getValue().empty()) {
-    return emitError() << "program capability ID must not be empty";
-  }
-  if (id.getValue().contains('\0')) {
-    return emitError()
-           << "program capability ID must not contain a null character";
-  }
-
-  llvm::SmallDenseSet<StringRef> seen;
-  seen.reserve(constraints.size());
-  for (const ProgramConstraintAttr constraint : constraints) {
-    if (!seen.insert(constraint.getId().getValue()).second) {
-      return emitError() << "program capability contains duplicate constraint '"
-                         << constraint.getId().getValue() << "'";
-    }
-  }
-  return success();
-}
-
-LogicalResult
-PayloadSpecAttr::verify(const function_ref<InFlightDiagnostic()> emitError,
-                        const PayloadFormatAttr /*format*/,
-                        const ArrayRef<ProgramCapabilityAttr> capabilities,
-                        const bool /*optionalCapabilitiesKnown*/) {
-  llvm::SmallDenseSet<std::pair<StringRef, uint64_t>> seen;
-  seen.reserve(capabilities.size());
-  for (const ProgramCapabilityAttr capability : capabilities) {
-    const auto key =
-        std::pair(capability.getId().getValue(), capability.getValue());
-    if (!seen.insert(key).second) {
-      return emitError()
-             << "payload specification contains duplicate capability '"
-             << capability.getId().getValue() << "' with value "
-             << capability.getValue();
-    }
-  }
-  return success();
 }

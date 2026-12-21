@@ -345,7 +345,6 @@ def PayloadFormatAttr : MQTAttr<"PayloadFormat", "payload_format"> {
   let parameters = (ins "StringAttr":$id, "StringAttr":$version,
       "StringAttr":$profile, EnumParameter<PayloadEncoding>:$encoding);
   let assemblyFormat = "`<` struct(params) `>`";
-  let genVerifyDecl = 1;
 }
 
 def ProgramConstraintAttr : MQTAttr<"ProgramConstraint", "program_constraint"> {
@@ -355,7 +354,6 @@ def ProgramConstraintAttr : MQTAttr<"ProgramConstraint", "program_constraint"> {
   }];
   let parameters = (ins "StringAttr":$id, "uint64_t":$value);
   let assemblyFormat = "`<` struct(params) `>`";
-  let genVerifyDecl = 1;
 }
 
 def ProgramCapabilityAttr : MQTAttr<"ProgramCapability", "program_capability"> {
@@ -368,7 +366,6 @@ def ProgramCapabilityAttr : MQTAttr<"ProgramCapability", "program_capability"> {
   let parameters = (ins "StringAttr":$id, "uint64_t":$value,
       MQTArrayRefParameter<"ProgramConstraintAttr">:$constraints);
   let assemblyFormat = "`<` struct(params) `>`";
-  let genVerifyDecl = 1;
 }
 
 def PayloadSpecAttr : MQTAttr<"PayloadSpec", "payload_spec"> {
@@ -391,12 +388,15 @@ def PayloadSpecAttr : MQTAttr<"PayloadSpec", "payload_spec"> {
             constraints = [<id = "max-control-flow-nesting-depth", value = 4>]>],
         optional_capabilities_known = false>
     ```
+
+    Like the target attributes, payload attributes record facts without
+    checking them; `PayloadSpecification` checks every payload rule when it is
+    built from this attribute.
   }];
   let parameters = (ins "PayloadFormatAttr":$format,
       MQTArrayRefParameter<"ProgramCapabilityAttr">:$capabilities,
       "bool":$optional_capabilities_known);
   let assemblyFormat = "`<` struct(params) `>`";
-  let genVerifyDecl = 1;
 }
 
 def TargetEnvAttr : MQTAttr<"TargetEnv", "target_env"> {
