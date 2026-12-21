@@ -955,6 +955,7 @@ private:
   DenseSet<Value> qubitReferenceStorage_;
   SmallVector<Value> resourceOrder;
   DenseMap<Value, std::string> valueNames;
+  llvm::SmallDenseSet<Value, 4> integerInductions;
   DenseMap<FloatAttr, std::string> floatTexts_;
   DenseSet<Value> returnedRegisters;
   SmallVector<ProgramOutput> outputs;
@@ -2612,10 +2613,9 @@ private:
                                     "signed integers support at most 64 bits")
                    : text;
       }
-      auto loop = scf::getForInductionVarOwner(operand);
       if (width > 1 && valueNames.contains(operand) &&
           isSigned == (operand.getType().isIndex() ||
-                       (loop && loop.getInductionVar() == operand))) {
+                       integerInductions.contains(operand))) {
         return text;
       }
       if (auto constant = operand.getDefiningOp<arith::ConstantOp>();
@@ -3448,11 +3448,13 @@ private:
     }
 
     const auto induction = uniqueName("i", nextLoop);
-    valueNames.try_emplace(body.getArgument(0),
-                           increment != nullptr &&
-                                   lowerBound.getType().isInteger(64)
-                               ? "uint[64](" + induction + ")"
-                               : induction);
+    // OpenQASM declares a signed induction variable for both scf.for and
+    // counted scf.while loops. Cast only at unsigned uses.
+    auto iv = body.getArgument(0);
+    valueNames.try_emplace(iv, induction);
+    if (!iv.getType().isIndex()) {
+      integerInductions.insert(iv);
+    }
 
     if (increment == nullptr && controlSupport_ &&
         failed(checkLoop(

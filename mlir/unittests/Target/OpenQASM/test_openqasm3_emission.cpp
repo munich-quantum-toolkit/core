@@ -3463,6 +3463,13 @@ TEST(OpenQASM3EmissionTest, RoundTripsIntegerExpressions) {
   constexpr std::array sources{
       R"qasm(OPENQASM 3.1;
         output bit[2] result;
+        for int i in [-2:-1] {
+          result[i] = i < 0 && uint(i) > 2;
+          continue;
+        }
+      )qasm",
+      R"qasm(OPENQASM 3.1;
+        output bit[2] result;
         for int i in [-1:-1:-2] {
           for int j in [i:i+1] { result[i] = j > i; }
           continue;
