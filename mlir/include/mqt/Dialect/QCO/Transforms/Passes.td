@@ -540,21 +540,6 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     nonuniform SWAP costs retain distance costs for all searches.
     This is heuristic search, not a guarantee of optimal native cost.
 
-    The mapper can limit A* work for random starting layouts on a
-    straight-line circuit with native costs. The target must have a site
-    with at least three neighbors. The number of ordered pairs of distinct
-    sites must exceed the node capacity of one search. These pairs count
-    only the placements of the two qubits in the leading interaction.
-    Spectator positions can distinguish additional layouts.
-
-    Each traversal starts with A*. Once its searches have retained as many
-    nodes in total as one full search can hold, the mapper can take a
-    shortest path for subsequent pairs more than two hops apart. Each move
-    must save a hop. The mapper ranks moves by the weighted distances in the
-    remaining window and the first move's fusion cost. This requires nonzero
-    lookahead, a decay factor between zero and one and enough memory for the
-    path. Identity and graph-based starts and later strategies keep A*.
-
     Routing uses undirected target connectivity. Target-native synthesis realizes operations and inserted SWAPs in a supported operand direction.
 
     Each search limits retained nodes using `search-memory-limit`, an estimated
@@ -565,12 +550,6 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     Candidates are discarded when those positions already have an equal or
     lower search cost. They skip heuristic evaluation and do not consume
     retained-node capacity.
-    On a linear target, only the leading pair can pass other qubits during
-    a search. The remaining qubits keep their relative order, so the two
-    leading sites uniquely identify a state. The mapper can index these
-    states directly with one 32-bit entry per ordered pair of sites. It
-    uses the general layout map if the starting trials' combined tables
-    would exceed one search budget. The node limit stays the same.
     The pass stops allocating nodes at the limit, checks the remaining queue,
     and, if no solution is queued, completes the route with SWAPs that reduce
     the leading pair's distance. This always makes progress on a connected
@@ -641,10 +620,9 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     flow is `scf.for`, a forward traversal suffices. Each loop restores its
     incoming layout.
     After either traversal a trial can stop if an earlier trial reached
-    the same layout in the same direction with the same routing strategy
-    in its first round. Both would refine the same layout, and the earlier
-    trial wins ties. With zero rounds the starting layouts are compared
-    directly.
+    the same layout in the same direction in its first round. Both would
+    refine the same layout, and the earlier trial wins ties. With zero
+    rounds the starting layouts are compared directly.
 
     The last forward traversal can stop once its cost exceeds a score
     retained by the same trial or an earlier start. The mapper excludes

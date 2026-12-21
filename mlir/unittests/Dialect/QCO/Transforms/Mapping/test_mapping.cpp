@@ -3218,12 +3218,13 @@ TEST_F(MappingPassFixture, PreserveBasisStateAcrossWideRoutingLayers) {
   // The shortcut gives the leading qubits competing paths to the same site.
   edges.emplace_back(path[width / 4], path[3 * width / 4]);
   const auto chainWithShortcut = makeTarget();
+  // A 9x9 grid makes distinct sites share bits in the departure mask.
   for (const auto& topology :
-       {getSquareGridTarget(7), chain, chainWithShortcut}) {
+       {getSquareGridTarget(9), chain, chainWithShortcut}) {
     SCOPED_TRACE(topology.maxDegree());
     const auto target = withNativeBasis(topology, "cz");
     // Exercise both the fallback and bounded A* search with spare sites.
-    for (const size_t budget : {1U, 64U * 1024U}) {
+    for (const size_t budget : {1U, 4096U, 64U * 1024U}) {
       SCOPED_TRACE(budget);
       auto moduleOp = makeRoutingBasisProgram(context.get(), false, false,
                                               basis, interactions, width);
@@ -4566,35 +4567,21 @@ TEST_F(MappingPassFixture, PreserveBasisStatesAfterNativeScoredCompilation) {
       ASSERT_TRUE(succeeded(verifyLinearity(*input)));
       const auto expected = qco::sample(getEntryPoint(*input), 1, 42);
       ASSERT_TRUE(succeeded(expected));
-      for (const auto& [topology, bytes, starts] : {
-               std::tuple{lineTarget, 0U, 1U}, // Force fallback.
-               std::tuple{getSquareGridTarget(3), 1024U * 1024U, 1U},
-               // Let competing layouts exhaust the initial A* allowance.
-               std::tuple{getSquareGridTarget(3), 2048U, 7U},
+      for (const auto& [topology, bytes] : {
+               std::pair{lineTarget, 0U}, // Force fallback.
+               std::pair{getSquareGridTarget(3), 1024U * 1024U},
            }) {
-        SCOPED_TRACE(starts);
-        SCOPED_TRACE(bytes);
         for (const char* entangler : {"cx", "cz", "ecr", "sqrt_iswap"}) {
           SCOPED_TRACE(entangler);
           const auto target = withNativeBasis(topology, entangler);
           SCOPED_TRACE(target.numSites());
           OwningOpRef<ModuleOp> moduleOp = input->clone();
-          const MappingPassOptions options{
-              .nlookahead = starts > 1 ? 2U : 20U,
-              .ntrials = starts,
-              .searchMemoryLimit = bytes,
-          };
-          ASSERT_TRUE(succeeded(runMapping(*moduleOp, target, options)));
+          ASSERT_TRUE(succeeded(runMapping(
+              *moduleOp, target,
+              MappingPassOptions{.ntrials = 1, .searchMemoryLimit = bytes})));
           ASSERT_TRUE(succeeded(verify(*moduleOp)));
           EXPECT_TRUE(succeeded(verifyLinearity(*moduleOp)));
           EXPECT_TRUE(isExecutable(getEntryPoint(*moduleOp), target));
-          if (starts > 1 && !structured) {
-            context->enableMultithreading();
-            OwningOpRef<ModuleOp> parallel = input->clone();
-            ASSERT_TRUE(succeeded(runMapping(*parallel, target, options)));
-            EXPECT_EQ(printModule(*moduleOp), printModule(*parallel));
-            context->disableMultithreading();
-          }
           PassManager synthesis(context.get());
           populateTargetNativeSynthesisPipeline(synthesis);
           ASSERT_TRUE(succeeded(synthesis.run(*moduleOp)));
