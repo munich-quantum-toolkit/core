@@ -11,6 +11,7 @@
 #include "bench/QFT.hpp"
 
 #include "bench/Evaluation.hpp"
+#include "bench/Fields.hpp"
 
 #include "EvaluationUtils.hpp"
 
@@ -28,20 +29,13 @@ QFT::QFT(QFTOptions options)
     : options_(options), output_{.name = "result", .width = options_.qubits} {}
 
 llvm::Expected<QFT> QFT::create(QFTOptions options) {
-  if (options.qubits == 0 || options.qubits > QFTOptions::MAX_QUBITS) {
-    return llvm::createStringError(std::errc::invalid_argument,
-                                   "QFT qubits must be between 1 and 1000000");
+  if (auto error = validateFields(options, "QFT")) {
+    return error;
   }
-  if (options.periodExponent > options.qubits ||
-      options.periodExponent > QFTOptions::MAX_PERIOD_EXPONENT) {
+  if (options.periodExponent > options.qubits) {
     return llvm::createStringError(
         std::errc::invalid_argument,
-        "QFT period exponent must be at most the qubit count and 1074");
-  }
-  if (options.method != QFTMethod::Standard &&
-      options.method != QFTMethod::Semiclassical) {
-    return llvm::createStringError(std::errc::invalid_argument,
-                                   "unknown QFT method");
+        "QFT period exponent must be at most the qubit count");
   }
   return QFT(options);
 }

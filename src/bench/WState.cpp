@@ -11,6 +11,7 @@
 #include "bench/WState.hpp"
 
 #include "bench/Evaluation.hpp"
+#include "bench/Fields.hpp"
 
 #include "EvaluationUtils.hpp"
 
@@ -18,11 +19,7 @@
 
 #include <algorithm>
 #include <cassert>
-#include <cstddef>
-#include <cstdint>
-#include <limits>
 #include <string_view>
-#include <system_error>
 
 namespace mqt::bench {
 
@@ -30,12 +27,8 @@ WState::WState(const WStateOptions options)
     : options_(options), output_{.name = "result", .width = options.qubits} {}
 
 llvm::Expected<WState> WState::create(WStateOptions options) {
-  if (options.qubits == 0 ||
-      options.qubits >
-          static_cast<size_t>(std::numeric_limits<int64_t>::max())) {
-    return llvm::createStringError(std::errc::invalid_argument,
-                                   "W-state qubits must be positive and fit "
-                                   "circuit dimensions");
+  if (auto error = validateFields(options, "W-state")) {
+    return error;
   }
   return WState(options);
 }

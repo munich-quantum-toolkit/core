@@ -11,6 +11,7 @@
 #include "bench/GHZ.hpp"
 
 #include "bench/Evaluation.hpp"
+#include "bench/Fields.hpp"
 
 #include "EvaluationUtils.hpp"
 
@@ -28,19 +29,8 @@ GHZ::GHZ(GHZOptions options)
     : options_(options), output_{.name = "result", .width = options_.qubits} {}
 
 llvm::Expected<GHZ> GHZ::create(GHZOptions options) {
-  if (options.qubits == 0 || options.qubits > GHZOptions::MAX_QUBITS) {
-    return llvm::createStringError(std::errc::invalid_argument,
-                                   "GHZ qubits must be between 1 and 1000000");
-  }
-  if (options.topology != GHZTopology::Linear &&
-      options.topology != GHZTopology::Star &&
-      options.topology != GHZTopology::MeasurementBased) {
-    return llvm::createStringError(std::errc::invalid_argument,
-                                   "unknown GHZ topology");
-  }
-  if (options.basis != GHZBasis::Z && options.basis != GHZBasis::X) {
-    return llvm::createStringError(std::errc::invalid_argument,
-                                   "unknown GHZ measurement basis");
+  if (auto error = validateFields(options, "GHZ")) {
+    return error;
   }
   if (options.basis == GHZBasis::X &&
       options.qubits > GHZOptions::MAX_X_BASIS_QUBITS) {

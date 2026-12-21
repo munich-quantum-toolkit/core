@@ -11,11 +11,13 @@
 #pragma once
 
 #include "bench/Evaluation.hpp"
+#include "bench/Fields.hpp"
 #include "bench/mqt_core_bench_export.h"
 
 #include "llvm/ADT/APInt.h"
 #include "llvm/Support/Error.h"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <string_view>
@@ -50,6 +52,9 @@ enum class QPEMethod : uint8_t {
   /// Reuse one query qubit with feedback for the semiclassical inverse QFT.
   Iterative,
 };
+inline constexpr std::array QPE_METHODS{
+    Spelling{"standard", QPEMethod::Standard},
+    Spelling{"iterative", QPEMethod::Iterative}};
 
 /// Parameters for one QPE benchmark instance.
 struct QPEOptions {

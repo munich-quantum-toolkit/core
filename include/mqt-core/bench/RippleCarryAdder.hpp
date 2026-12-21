@@ -11,23 +11,33 @@
 #pragma once
 
 #include "bench/Evaluation.hpp"
+#include "bench/Fields.hpp"
 #include "bench/mqt_core_bench_export.h"
 
 #include "llvm/Support/Error.h"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <tuple>
 
 namespace mqt::bench {
 
 /// Carry propagation circuit for in-place addition.
 enum class RippleCarryAdderMethod : uint8_t { CDKM, VBE };
+inline constexpr std::array RIPPLE_CARRY_ADDER_METHODS{
+    Spelling{"cdkm", RippleCarryAdderMethod::CDKM},
+    Spelling{"vbe", RippleCarryAdderMethod::VBE}};
 
 /// Full addition allows a carry-in, half addition retains only carry-out,
 /// and fixed-width addition wraps at the operand width.
 enum class RippleCarryAdderKind : uint8_t { Full, Half, Fixed };
+inline constexpr std::array RIPPLE_CARRY_ADDER_KINDS{
+    Spelling{"full", RippleCarryAdderKind::Full},
+    Spelling{"half", RippleCarryAdderKind::Half},
+    Spelling{"fixed", RippleCarryAdderKind::Fixed}};
 
 /// Basis-state inputs and circuit selection for a ripple-carry adder.
 struct RippleCarryAdderOptions {
@@ -39,6 +49,16 @@ struct RippleCarryAdderOptions {
   RippleCarryAdderKind kind = RippleCarryAdderKind::Full;
   /// Initial carry bit, available for full addition.
   bool carryIn = false;
+
+  static constexpr std::tuple FIELDS{
+      bitstring("addend", &RippleCarryAdderOptions::addend, 1, MAX_BITS),
+      bitstring("accumulator", &RippleCarryAdderOptions::accumulator, 1,
+                MAX_BITS),
+      choice("method", &RippleCarryAdderOptions::method,
+             RIPPLE_CARRY_ADDER_METHODS),
+      choice("kind", &RippleCarryAdderOptions::kind, RIPPLE_CARRY_ADDER_KINDS),
+      flag("carry_in", &RippleCarryAdderOptions::carryIn),
+  };
 };
 
 /// In-place binary addition with a deterministic sum-only result.

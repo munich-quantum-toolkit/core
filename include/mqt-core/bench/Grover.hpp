@@ -11,25 +11,38 @@
 #pragma once
 
 #include "bench/Evaluation.hpp"
+#include "bench/Fields.hpp"
 #include "bench/mqt_core_bench_export.h"
 
 #include "llvm/Support/Error.h"
 
 #include <cstddef>
+#include <cstdint>
+#include <limits>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <tuple>
 
 namespace mqt::bench {
 
 /// Parameters for one single-solution Grover benchmark instance.
 struct GroverOptions {
+  static constexpr size_t MAX_QUBITS = 62;
+
   /// Big-endian marked outcome.
   ///
   /// Its width is the number of search qubits.
   std::string markedBitstring;
   /// Iteration count, or no value to select the optimal count.
   std::optional<size_t> iterations = std::nullopt;
+
+  static constexpr std::tuple FIELDS{
+      bitstring("marked_bitstring", &GroverOptions::markedBitstring, 2,
+                MAX_QUBITS),
+      integer("iterations", &GroverOptions::iterations, 0,
+              std::numeric_limits<int32_t>::max(), Presence::Optional),
+  };
 };
 
 /// A validated single-solution Grover benchmark.

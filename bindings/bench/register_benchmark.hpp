@@ -10,6 +10,7 @@
 
 #pragma once
 
+#include "bench/Fields.hpp"
 #include "bench/JSON.hpp" // IWYU pragma: keep
 
 #include "nanobind/nanobind.h"
@@ -17,11 +18,15 @@
 #include "nanobind/stl/string.h"      // NOLINT(misc-include-cleaner)
 #include "nanobind/stl/string_view.h" // NOLINT(misc-include-cleaner)
 
+#include "llvm/ADT/StringRef.h"
 #include "llvm/Support/Error.h"
 
+#include <array>
+#include <cstddef>
 #include <memory>
 #include <string_view>
 #include <system_error>
+#include <tuple>
 #include <utility>
 
 namespace mqt {
@@ -93,6 +98,49 @@ void registerBenchmarkAPI(
            "outcome"_a, "Return the ideal probability of an outcome.")
       .def("evaluate", benchmarkMethod(&Benchmark::evaluate), "counts"_a,
            "Compare sampled counts with the ideal distribution.");
+}
+
+/// Register an enum whose member names are the upper-case JSON spellings.
+template <class Enum, size_t N>
+void registerEnum(nanobind::handle scope, const char* name, const char* doc,
+                  const std::array<bench::Spelling<Enum>, N>& spellings) {
+  nanobind::enum_<Enum> result(scope, name, doc);
+  for (const auto& [spelling, value] : spellings) {
+    result.value(llvm::StringRef(spelling).upper().c_str(), value);
+  }
+}
+
+template <class Options, size_t I> auto optionArg() {
+  constexpr auto field = std::get<I>(Options::FIELDS);
+  if constexpr (field.presence == bench::Presence::Required) {
+    return nanobind::arg(field.name.data());
+  } else {
+    return nanobind::arg(field.name.data()) = Options{}.*field.member;
+  }
+}
+
+/// Register an `Options` class with keyword-only fields from its table.
+///
+/// `docs` describes the read-only attributes in field order.
+template <class Options,
+          size_t N = std::tuple_size_v<decltype(Options::FIELDS)>>
+void registerOptions(nanobind::handle scope, const char* doc,
+                     const std::array<const char*, N>& docs) {
+  [&]<size_t... I>(std::index_sequence<I...>) {
+    nanobind::class_<Options> options(scope, "Options", doc);
+    options.def(
+        "__init__",
+        [](Options* self,
+           std::tuple_element_t<I, decltype(Options::FIELDS)>::Type... values) {
+          new (self) Options{};
+          ((self->*std::get<I>(Options::FIELDS).member = std::move(values)),
+           ...);
+        },
+        nanobind::kw_only(), optionArg<Options, I>()...);
+    (options.def_ro(std::get<I>(Options::FIELDS).name.data(),
+                    std::get<I>(Options::FIELDS).member, docs[I]),
+     ...);
+  }(std::make_index_sequence<N>{});
 }
 
 #define MQT_BENCHMARK_FAMILY(TYPE, STEM, ID, DEFINITION_VERSION)               \

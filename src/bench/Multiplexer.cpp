@@ -11,6 +11,7 @@
 #include "bench/Multiplexer.hpp"
 
 #include "bench/Evaluation.hpp"
+#include "bench/Fields.hpp"
 
 #include "EvaluationUtils.hpp"
 
@@ -20,7 +21,6 @@
 #include <cmath>
 #include <numbers>
 #include <string_view>
-#include <system_error>
 
 namespace mqt::bench {
 
@@ -28,10 +28,8 @@ Multiplexer::Multiplexer(MultiplexerOptions options)
     : options_(options), output_{.name = "result", .width = options_.qubits} {}
 
 llvm::Expected<Multiplexer> Multiplexer::create(MultiplexerOptions options) {
-  if (options.qubits < 2 || options.qubits > MultiplexerOptions::MAX_QUBITS) {
-    return llvm::createStringError(
-        std::errc::invalid_argument,
-        "multiplexer qubits must be between 2 and 1024");
+  if (auto error = validateFields(options, "multiplexer")) {
+    return error;
   }
   return Multiplexer(options);
 }

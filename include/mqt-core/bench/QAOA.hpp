@@ -11,6 +11,7 @@
 #pragma once
 
 #include "bench/Evaluation.hpp"
+#include "bench/Fields.hpp"
 #include "bench/mqt_core_bench_export.h"
 
 #include "llvm/Support/Error.h"
@@ -19,6 +20,7 @@
 #include <cstdint>
 #include <limits>
 #include <string_view>
+#include <tuple>
 
 namespace mqt::bench {
 
@@ -33,6 +35,12 @@ struct QAOAOptions {
   size_t qubits;
   /// Number of cost-mixer layers.
   size_t depth = 1;
+
+  static constexpr std::tuple FIELDS{
+      integer("qubits", &QAOAOptions::qubits, 3,
+              std::numeric_limits<int64_t>::max()),
+      integer("depth", &QAOAOptions::depth, 1, MAX_DEPTH, Presence::Optional),
+  };
 };
 
 /// Classical scores of sampled QAOA cuts.

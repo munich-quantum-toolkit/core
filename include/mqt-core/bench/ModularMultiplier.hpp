@@ -11,15 +11,18 @@
 #pragma once
 
 #include "bench/Evaluation.hpp"
+#include "bench/Fields.hpp"
 #include "bench/mqt_core_bench_export.h"
 
 #include "llvm/Support/Error.h"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <tuple>
 
 namespace mqt::bench {
 
@@ -38,6 +41,18 @@ struct ModularMultiplierOptions {
   std::string multiplicand;
   /// Initial control bit: '0', '1', or '+' for \f$|+\rangle\f$.
   char control = '1';
+
+  static constexpr std::tuple FIELDS{
+      bitstring("multiplier", &ModularMultiplierOptions::multiplier, 2,
+                MAX_BITS),
+      bitstring("modulus", &ModularMultiplierOptions::modulus, 2, MAX_BITS,
+                "^1[01]+$"),
+      bitstring("multiplicand", &ModularMultiplierOptions::multiplicand, 2,
+                MAX_BITS, "^[01+]+$"),
+      choice("control", &ModularMultiplierOptions::control,
+             std::array{Spelling{"0", '0'}, Spelling{"1", '1'},
+                        Spelling{"+", '+'}}),
+  };
 };
 
 /// A validated modular multiplier benchmark.

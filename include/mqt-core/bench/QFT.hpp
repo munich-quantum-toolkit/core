@@ -11,13 +11,16 @@
 #pragma once
 
 #include "bench/Evaluation.hpp"
+#include "bench/Fields.hpp"
 #include "bench/mqt_core_bench_export.h"
 
 #include "llvm/Support/Error.h"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <string_view>
+#include <tuple>
 
 namespace mqt::bench {
 
@@ -28,6 +31,9 @@ enum class QFTMethod : uint8_t {
   /// Measure and reset one reused qubit, with feed-forward from prior results.
   Semiclassical,
 };
+inline constexpr std::array QFT_METHODS{
+    Spelling{"standard", QFTMethod::Standard},
+    Spelling{"semiclassical", QFTMethod::Semiclassical}};
 
 /// Parameters for one QFT benchmark instance.
 struct QFTOptions {
@@ -40,6 +46,13 @@ struct QFTOptions {
   size_t periodExponent;
   /// Full-register or semiclassical circuit method.
   QFTMethod method = QFTMethod::Standard;
+
+  static constexpr std::tuple FIELDS{
+      integer("qubits", &QFTOptions::qubits, 1, MAX_QUBITS),
+      integer("period_exponent", &QFTOptions::periodExponent, 0,
+              MAX_PERIOD_EXPONENT),
+      choice("method", &QFTOptions::method, QFT_METHODS),
+  };
 };
 
 /// A validated QFT benchmark.

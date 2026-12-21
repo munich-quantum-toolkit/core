@@ -11,6 +11,7 @@
 #include "bench/ModularMultiplier.hpp"
 
 #include "bench/Evaluation.hpp"
+#include "bench/Fields.hpp"
 
 #include "EvaluationUtils.hpp"
 
@@ -60,13 +61,10 @@ ModularMultiplier::ModularMultiplier(ModularMultiplierOptions options)
 
 llvm::Expected<ModularMultiplier>
 ModularMultiplier::create(ModularMultiplierOptions options) {
-  const auto width = options.multiplier.size();
-  if (width < 2U || width > ModularMultiplierOptions::MAX_BITS) {
-    return llvm::createStringError(
-        std::errc::invalid_argument,
-        "modular multiplier inputs must contain between 2 and "
-        "63 bits");
+  if (auto error = validateFields(options, "modular multiplier")) {
+    return error;
   }
+  const auto width = options.multiplier.size();
   if (options.modulus.size() != width) {
     return llvm::createStringError(
         std::errc::invalid_argument,
@@ -92,12 +90,11 @@ ModularMultiplier::create(ModularMultiplierOptions options) {
         "N");
   }
   if (options.multiplicand.size() != width ||
-      options.multiplicand.find_first_not_of("01+") != std::string::npos ||
-      std::string_view("01+").find(options.control) == std::string_view::npos) {
+      options.multiplicand.find_first_not_of("01+") != std::string::npos) {
     return llvm::createStringError(
         std::errc::invalid_argument,
         "modular multiplier multiplicand must match the input width and "
-        "multiplicand and control must contain only '0', '1', or '+'");
+        "contain only '0', '1', or '+'");
   }
   ModularMultiplier benchmark(std::move(options));
   if (benchmark.options_.control != '+' &&

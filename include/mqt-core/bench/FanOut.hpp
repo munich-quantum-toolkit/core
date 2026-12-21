@@ -11,12 +11,14 @@
 #pragma once
 
 #include "bench/Evaluation.hpp"
+#include "bench/Fields.hpp"
 #include "bench/mqt_core_bench_export.h"
 
 #include "llvm/Support/Error.h"
 
 #include <cstddef>
 #include <string_view>
+#include <tuple>
 
 namespace mqt::bench {
 
@@ -29,6 +31,10 @@ struct FanOutOptions {
   ///
   /// Must be in `[1, MAX_CONTROLS]`. The circuit uses twice as many qubits.
   size_t controls;
+
+  static constexpr std::tuple FIELDS{
+      integer("controls", &FanOutOptions::controls, 1, MAX_CONTROLS),
+  };
 };
 
 /// A validated quantum fan-out benchmark.

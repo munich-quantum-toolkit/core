@@ -11,6 +11,7 @@
 #include "bench/FanOut.hpp"
 
 #include "bench/Evaluation.hpp"
+#include "bench/Fields.hpp"
 
 #include "EvaluationUtils.hpp"
 
@@ -20,7 +21,6 @@
 #include <cassert>
 #include <cmath>
 #include <string_view>
-#include <system_error>
 
 namespace mqt::bench {
 
@@ -29,10 +29,8 @@ FanOut::FanOut(FanOutOptions options)
       output_{.name = "result", .width = options_.controls + 1} {}
 
 llvm::Expected<FanOut> FanOut::create(FanOutOptions options) {
-  if (options.controls == 0 || options.controls > FanOutOptions::MAX_CONTROLS) {
-    return llvm::createStringError(
-        std::errc::invalid_argument,
-        "fan-out controls must be between 1 and 1073");
+  if (auto error = validateFields(options, "fan-out")) {
+    return error;
   }
   return FanOut(options);
 }

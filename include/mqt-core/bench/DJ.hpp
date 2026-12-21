@@ -11,6 +11,7 @@
 #pragma once
 
 #include "bench/Evaluation.hpp"
+#include "bench/Fields.hpp"
 #include "bench/mqt_core_bench_export.h"
 
 #include "llvm/Support/Error.h"
@@ -18,6 +19,7 @@
 #include <cstddef>
 #include <string>
 #include <string_view>
+#include <tuple>
 
 namespace mqt::bench {
 
@@ -29,6 +31,11 @@ struct DJOptions {
   std::string mask;
   /// Constant term of the affine oracle.
   bool offset = false;
+
+  static constexpr std::tuple FIELDS{
+      bitstring("mask", &DJOptions::mask, 1, MAX_BITS),
+      flag("offset", &DJOptions::offset),
+  };
 };
 
 /// Benchmark for the Deutsch–Jozsa algorithm.

@@ -11,6 +11,7 @@
 #include "bench/DJ.hpp"
 
 #include "bench/Evaluation.hpp"
+#include "bench/Fields.hpp"
 
 #include "EvaluationUtils.hpp"
 
@@ -18,7 +19,6 @@
 
 #include <cassert>
 #include <string_view>
-#include <system_error>
 #include <utility>
 
 namespace mqt::bench {
@@ -28,13 +28,10 @@ DJ::DJ(DJOptions options)
       output_{.name = "result", .width = options_.mask.size()} {}
 
 llvm::Expected<DJ> DJ::create(DJOptions options) {
-  const auto width = options.mask.size();
-  if (width == 0 || width > DJOptions::MAX_BITS) {
-    return llvm::createStringError(
-        std::errc::invalid_argument,
-        "Deutsch-Jozsa requires a mask of width 1 through 1000000");
+  if (auto error = validateFields(options, "Deutsch-Jozsa")) {
+    return error;
   }
-  if (auto error = detail::validateOutcome(options.mask, width)) {
+  if (auto error = detail::validateOutcome(options.mask, options.mask.size())) {
     return error;
   }
   return DJ(std::move(options));

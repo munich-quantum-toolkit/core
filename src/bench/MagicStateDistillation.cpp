@@ -11,17 +11,14 @@
 #include "bench/MagicStateDistillation.hpp"
 
 #include "bench/Evaluation.hpp"
+#include "bench/Fields.hpp"
 
 #include "EvaluationUtils.hpp"
 
 #include "llvm/Support/Error.h"
 
 #include <cassert>
-#include <cstddef>
-#include <cstdint>
-#include <limits>
 #include <string_view>
-#include <system_error>
 
 namespace mqt::bench {
 
@@ -31,12 +28,8 @@ MagicStateDistillation::MagicStateDistillation(
 
 llvm::Expected<MagicStateDistillation>
 MagicStateDistillation::create(MagicStateDistillationOptions options) {
-  if (options.levels == 0 ||
-      options.levels >
-          static_cast<size_t>(std::numeric_limits<int64_t>::max()) / 5) {
-    return llvm::createStringError(std::errc::invalid_argument,
-                                   "magic-state-distillation levels must be "
-                                   "positive and fit circuit dimensions");
+  if (auto error = validateFields(options, "magic-state-distillation")) {
+    return error;
   }
   return MagicStateDistillation(options);
 }

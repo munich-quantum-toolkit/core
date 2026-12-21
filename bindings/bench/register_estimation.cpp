@@ -190,11 +190,10 @@ nb::class_<bench::QPE> registerQPE(nb::module_& parent) {
       .def_prop_ro("denominator", &bench::Phase::denominator,
                    R"pb(The reduced denominator :math:`q`.)pb");
 
-  nb::enum_<bench::QPEMethod>(
+  registerEnum(
       m, "Method",
-      "Full-register QPE or a reused query qubit with classical feedback.")
-      .value("STANDARD", bench::QPEMethod::Standard)
-      .value("ITERATIVE", bench::QPEMethod::Iterative);
+      "Full-register QPE or a reused query qubit with classical feedback.",
+      bench::QPE_METHODS);
 
   nb::class_<bench::QPEOptions>(m, "Options", "Parameters for a QPE benchmark.")
       .def(
@@ -227,15 +226,13 @@ nb::class_<bench::QPE> registerQPE(nb::module_& parent) {
 nb::class_<bench::QAOA> registerQAOA(nb::module_& parent) {
   const auto m =
       parent.def_submodule("qaoa", "QAOA benchmark instances and options.");
-  nb::class_<bench::QAOAOptions>(m, "Options",
-                                 "Parameters for a QAOA benchmark for MaxCut.")
-      .def(nb::init<size_t, size_t>(), nb::kw_only(), "qubits"_a, "depth"_a = 1)
-      .def_ro(
-          "qubits", &bench::QAOAOptions::qubits,
+  registerOptions<bench::QAOAOptions>(
+      m, "Parameters for a QAOA benchmark for MaxCut.",
+      {
           "The cycle's number of vertices, at least three and representable "
-          "as a signed 64-bit integer.")
-      .def_ro("depth", &bench::QAOAOptions::depth,
-              "The number of cost-mixer layers.");
+          "as a signed 64-bit integer.",
+          "The number of cost-mixer layers.",
+      });
 
   nb::class_<bench::QAOAEvaluation>(m, "Evaluation",
                                     "The sampled cut quality on a cycle graph.")

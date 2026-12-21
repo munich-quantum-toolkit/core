@@ -11,12 +11,16 @@
 #pragma once
 
 #include "bench/Evaluation.hpp"
+#include "bench/Fields.hpp"
 #include "bench/mqt_core_bench_export.h"
 
 #include "llvm/Support/Error.h"
 
 #include <cstddef>
+#include <cstdint>
+#include <limits>
 #include <string_view>
+#include <tuple>
 
 namespace mqt::bench {
 
@@ -25,6 +29,11 @@ struct WStateOptions {
   /// Positive number of qubits; circuit dimensions must fit signed 64-bit
   /// indices.
   size_t qubits;
+
+  static constexpr std::tuple FIELDS{
+      integer("qubits", &WStateOptions::qubits, 1,
+              std::numeric_limits<int64_t>::max()),
+  };
 };
 
 /// A validated W-state benchmark.

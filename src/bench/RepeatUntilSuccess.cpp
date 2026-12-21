@@ -11,6 +11,7 @@
 #include "bench/RepeatUntilSuccess.hpp"
 
 #include "bench/Evaluation.hpp"
+#include "bench/Fields.hpp"
 
 #include "EvaluationUtils.hpp"
 
@@ -19,7 +20,6 @@
 #include <cassert>
 #include <numbers>
 #include <string_view>
-#include <system_error>
 
 namespace mqt::bench {
 
@@ -28,11 +28,8 @@ RepeatUntilSuccess::RepeatUntilSuccess(RepeatUntilSuccessOptions options)
 
 llvm::Expected<RepeatUntilSuccess>
 RepeatUntilSuccess::create(RepeatUntilSuccessOptions options) {
-  if (options.dataQubits == 0 ||
-      options.dataQubits > RepeatUntilSuccessOptions::MAX_DATA_QUBITS) {
-    return llvm::createStringError(
-        std::errc::invalid_argument,
-        "repeat-until-success data qubits must be between 1 and 1000000");
+  if (auto error = validateFields(options, "repeat-until-success")) {
+    return error;
   }
   return RepeatUntilSuccess(options);
 }

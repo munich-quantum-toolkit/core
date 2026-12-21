@@ -11,6 +11,7 @@
 #include "bench/Simon.hpp"
 
 #include "bench/Evaluation.hpp"
+#include "bench/Fields.hpp"
 
 #include "EvaluationUtils.hpp"
 
@@ -31,13 +32,11 @@ Simon::Simon(SimonOptions options)
       output_{.name = "result", .width = options_.hiddenBitstring.size()} {}
 
 llvm::Expected<Simon> Simon::create(SimonOptions options) {
-  const auto width = options.hiddenBitstring.size();
-  if (width == 0 || width > SimonOptions::MAX_BITS) {
-    return llvm::createStringError(
-        std::errc::invalid_argument,
-        "Simon requires a hidden bitstring of width 1 through 1075");
+  if (auto error = validateFields(options, "Simon")) {
+    return error;
   }
-  if (auto error = detail::validateOutcome(options.hiddenBitstring, width)) {
+  if (auto error = detail::validateOutcome(options.hiddenBitstring,
+                                           options.hiddenBitstring.size())) {
     return error;
   }
   if (options.hiddenBitstring.find('1') == std::string::npos) {

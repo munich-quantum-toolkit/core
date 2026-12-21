@@ -11,6 +11,7 @@
 #include "bench/Shor.hpp"
 
 #include "bench/Evaluation.hpp"
+#include "bench/Fields.hpp"
 
 #include "EvaluationUtils.hpp"
 
@@ -129,13 +130,14 @@ Shor::Shor(ShorOptions options)
       } {}
 
 llvm::Expected<Shor> Shor::create(ShorOptions options) {
-  if (options.number < 3 || options.number > ShorOptions::MAX_NUMBER ||
-      options.number % 2 == 0) {
-    return llvm::createStringError(
-        std::errc::invalid_argument,
-        "Shor number must be odd and between 3 and 2^31 - 1");
+  if (auto error = validateFields(options, "Shor")) {
+    return error;
   }
-  if (options.base <= 1 || options.base >= options.number ||
+  if (options.number % 2 == 0) {
+    return llvm::createStringError(std::errc::invalid_argument,
+                                   "Shor number must be odd");
+  }
+  if (options.base >= options.number ||
       std::gcd(options.base, options.number) != 1) {
     return llvm::createStringError(
         std::errc::invalid_argument,

@@ -11,6 +11,7 @@
 #include "bench/Grover.hpp"
 
 #include "bench/Evaluation.hpp"
+#include "bench/Fields.hpp"
 
 #include "EvaluationUtils.hpp"
 
@@ -20,11 +21,8 @@
 #include <cassert>
 #include <cmath>
 #include <cstddef>
-#include <cstdint>
-#include <limits>
 #include <numbers>
 #include <string_view>
-#include <system_error>
 #include <utility>
 
 namespace mqt::bench {
@@ -56,23 +54,16 @@ Grover::Grover(GroverOptions options)
 
 llvm::Expected<Grover> Grover::create(GroverOptions options) {
   const auto width = options.markedBitstring.size();
-  if (width < 2 || width > 62) {
-    return llvm::createStringError(
-        std::errc::invalid_argument,
-        "Grover requires a marked bitstring of width 2 through 62");
+  if (auto error = validateFields(options, "Grover")) {
+    return error;
   }
   if (auto error = detail::validateOutcome(options.markedBitstring, width)) {
     return error;
   }
 
+  // The resolved count stays below 2^31 for at most 62 qubits.
   if (!options.iterations) {
     options.iterations = resolveIterations(width);
-  }
-  if (*options.iterations >
-      static_cast<size_t>(std::numeric_limits<int32_t>::max())) {
-    return llvm::createStringError(
-        std::errc::invalid_argument,
-        "Grover iterations must fit a signed 32-bit integer");
   }
 
   Grover benchmark(std::move(options));

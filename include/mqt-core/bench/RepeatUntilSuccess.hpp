@@ -11,12 +11,14 @@
 #pragma once
 
 #include "bench/Evaluation.hpp"
+#include "bench/Fields.hpp"
 #include "bench/mqt_core_bench_export.h"
 
 #include "llvm/Support/Error.h"
 
 #include <cstddef>
 #include <string_view>
+#include <tuple>
 
 namespace mqt::bench {
 
@@ -26,6 +28,11 @@ struct RepeatUntilSuccessOptions {
 
   /// Number of data qubits in `[1, MAX_DATA_QUBITS]`, excluding the ancilla.
   size_t dataQubits = 1;
+
+  static constexpr std::tuple FIELDS{
+      integer("data_qubits", &RepeatUntilSuccessOptions::dataQubits, 1,
+              MAX_DATA_QUBITS, Presence::Optional),
+  };
 };
 
 /// A validated Pauli-string repeat-until-success benchmark.

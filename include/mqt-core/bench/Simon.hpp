@@ -11,6 +11,7 @@
 #pragma once
 
 #include "bench/Evaluation.hpp"
+#include "bench/Fields.hpp"
 #include "bench/mqt_core_bench_export.h"
 
 #include "llvm/Support/Error.h"
@@ -18,6 +19,7 @@
 #include <cstddef>
 #include <string>
 #include <string_view>
+#include <tuple>
 
 namespace mqt::bench {
 
@@ -31,6 +33,11 @@ struct SimonOptions {
 
   /// Nonzero big-endian bitstring that gives the oracle's XOR period.
   std::string hiddenBitstring;
+
+  static constexpr std::tuple FIELDS{
+      bitstring("hidden_bitstring", &SimonOptions::hiddenBitstring, 1, MAX_BITS,
+                "^0*1[01]*$"),
+  };
 };
 
 /// Benchmark for Simon's algorithm.

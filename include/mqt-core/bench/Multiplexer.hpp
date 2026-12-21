@@ -11,12 +11,14 @@
 #pragma once
 
 #include "bench/Evaluation.hpp"
+#include "bench/Fields.hpp"
 #include "bench/mqt_core_bench_export.h"
 
 #include "llvm/Support/Error.h"
 
 #include <cstddef>
 #include <string_view>
+#include <tuple>
 
 namespace mqt::bench {
 
@@ -26,6 +28,10 @@ struct MultiplexerOptions {
 
   /// Total number of control and target qubits.
   size_t qubits;
+
+  static constexpr std::tuple FIELDS{
+      integer("qubits", &MultiplexerOptions::qubits, 2, MAX_QUBITS),
+  };
 };
 
 /// A validated quantum multiplexer benchmark.

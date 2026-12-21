@@ -14,6 +14,7 @@
 #include "bench/DJ.hpp"
 #include "bench/Evaluation.hpp"
 #include "bench/FanOut.hpp"
+#include "bench/Fields.hpp"
 #include "bench/GHZ.hpp"
 #include "bench/Grover.hpp"
 #include "bench/GroverWeakMeasurement.hpp"
@@ -49,6 +50,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <variant>
 
@@ -66,11 +68,23 @@ template <class Benchmark> struct BenchmarkMetadata;
   template <> struct BenchmarkMetadata<TYPE> {                                 \
     static constexpr std::string_view id = ID;                                 \
     static constexpr uint64_t definitionVersion = DEFINITION_VERSION;          \
-  };                                                                           \
-  [[nodiscard]] Json STEM##InstanceSpecificationSchema();
+  };
 #include "bench/BenchmarkFamilies.inc"
 
+template <class Benchmark> [[nodiscard]] Json instanceSpecificationSchema();
+template <> Json instanceSpecificationSchema<GroverWeakMeasurement>();
+template <> Json instanceSpecificationSchema<QAE>();
+template <> Json instanceSpecificationSchema<QPE>();
+template <> Json instanceSpecificationSchema<Teleportation>();
+
 struct ParameterReader;
+
+template <class T> constexpr bool IS_OPTIONAL = false;
+template <class T> constexpr bool IS_OPTIONAL<std::optional<T>> = true;
+
+template <class Benchmark>
+using OptionsOf =
+    std::remove_cvref_t<decltype(std::declval<const Benchmark&>().options())>;
 
 template <class Benchmark>
 [[nodiscard]] llvm::Expected<BenchmarkInstance>
@@ -88,7 +102,7 @@ constexpr std::array REGISTRY{
   RegistryEntry{.id = (ID),                                                    \
                 .definitionVersion = (DEFINITION_VERSION),                     \
                 .instanceSpecificationSchema =                                 \
-                    STEM##InstanceSpecificationSchema,                         \
+                    instanceSpecificationSchema<TYPE>,                         \
                 .parse = parseInstance<TYPE>},
 #include "bench/BenchmarkFamilies.inc"
 };
@@ -239,17 +253,16 @@ struct ParameterReader {
     return result;
   }
 
-  template <class Enum>
-  bool enumValue(
-      llvm::StringRef key, Enum& out,
-      std::initializer_list<std::pair<llvm::StringRef, Enum>> values) const {
+  template <class T, size_t N>
+  bool enumValue(llvm::StringRef key, T& out,
+                 const std::array<Spelling<T>, N>& values) const {
     const auto* field = parameters.getAsObject()->get(key);
     if (!field) {
       return true;
     }
     if (const auto name = field->getAsString()) {
       for (const auto& [spelling, value] : values) {
-        if (*name == spelling) {
+        if (*name == llvm::StringRef(spelling)) {
           out = value;
           return true;
         }
@@ -260,85 +273,49 @@ struct ParameterReader {
   }
 
   // LLVM's integer mappers do not cover size_t on every supported platform.
-  bool sizeValue(llvm::StringRef key, size_t& out,
-                 bool optional = false) const {
+  template <class T>
+  bool integerValue(llvm::StringRef key, T& out, bool optional = false) const {
     const auto* field = parameters.getAsObject()->get(key);
     if (field == nullptr) {
-      if (optional) {
-        return true;
+      if (!optional) {
+        path.field(key).report("missing value");
       }
-      path.field(key).report("missing value");
-      return false;
+      return optional;
     }
     const auto value = field->getAsUINT64();
-    if (!value || !std::in_range<size_t>(*value)) {
+    if (!value) {
+      path.field(key).report("expected uint64_t");
+      return false;
+    }
+    if (!std::in_range<size_t>(*value)) {
       path.field(key).report("expected uint64_t fitting size_t");
       return false;
     }
     out = static_cast<size_t>(*value);
     return true;
   }
+
+  template <class Options, class T, size_t N>
+  bool field(const Field<Options, T, N>& field, Options& options) const {
+    auto& out = options.*field.member;
+    if constexpr (N != 0) {
+      return enumValue(field.name, out, field.spellings);
+    } else if constexpr (std::is_same_v<T, std::string> ||
+                         std::is_same_v<T, bool>) {
+      const auto* value = parameters.getAsObject()->get(field.name);
+      if (value == nullptr) {
+        if (field.presence == Presence::Required) {
+          path.field(field.name).report("missing value");
+        }
+        return field.presence == Presence::Optional;
+      }
+      return fromJSON(*value, out, path.field(field.name));
+    } else {
+      return integerValue(field.name, out,
+                          field.presence == Presence::Optional);
+    }
+  }
 };
-
-template <> llvm::Expected<BV> ParameterReader::read<BV>() {
-  BVOptions options{};
-  if (!checkKeys({"hidden_bitstring", "method"}) ||
-      !object.map("hidden_bitstring", options.hiddenBitstring) ||
-      !enumValue(
-          "method", options.method,
-          {{"static", BVMethod::Static}, {"dynamic", BVMethod::Dynamic}})) {
-    return diagnostic.getError();
-  }
-  return withSource(BV::create(std::move(options)));
-}
-
-template <> llvm::Expected<DJ> ParameterReader::read<DJ>() {
-  DJOptions options{};
-  if (!checkKeys({"mask", "offset"}) || !object.map("mask", options.mask) ||
-      !object.mapOptional("offset", options.offset)) {
-    return diagnostic.getError();
-  }
-  return withSource(DJ::create(std::move(options)));
-}
-
-template <> llvm::Expected<FanOut> ParameterReader::read<FanOut>() {
-  FanOutOptions options{};
-  if (!checkKeys({"controls"}) || !sizeValue("controls", options.controls)) {
-    return diagnostic.getError();
-  }
-  return withSource(FanOut::create(options));
-}
-
-template <> llvm::Expected<GHZ> ParameterReader::read<GHZ>() {
-  GHZOptions options{};
-  if (!checkKeys({"qubits", "topology", "basis"}) ||
-      !sizeValue("qubits", options.qubits) ||
-      !enumValue("topology", options.topology,
-                 {
-                     {"linear", GHZTopology::Linear},
-                     {"star", GHZTopology::Star},
-                     {"measurement_based", GHZTopology::MeasurementBased},
-                 }) ||
-      !enumValue("basis", options.basis,
-                 {{"z", GHZBasis::Z}, {"x", GHZBasis::X}})) {
-    return diagnostic.getError();
-  }
-  return withSource(GHZ::create(options));
-}
-
-template <> llvm::Expected<Grover> ParameterReader::read<Grover>() {
-  GroverOptions options{};
-  size_t iterations = 0;
-  if (!checkKeys({"marked_bitstring", "iterations"}) ||
-      !object.map("marked_bitstring", options.markedBitstring) ||
-      !sizeValue("iterations", iterations, true)) {
-    return diagnostic.getError();
-  }
-  if (parameters.getAsObject()->get("iterations") != nullptr) {
-    options.iterations = iterations;
-  }
-  return withSource(Grover::create(std::move(options)));
-}
 
 template <>
 llvm::Expected<GroverWeakMeasurement>
@@ -356,42 +333,6 @@ ParameterReader::read<GroverWeakMeasurement>() {
   return withSource(GroverWeakMeasurement::create(std::move(options)));
 }
 
-template <>
-llvm::Expected<MagicStateDistillation>
-ParameterReader::read<MagicStateDistillation>() {
-  MagicStateDistillationOptions options{};
-  if (!checkKeys({"levels"}) || !sizeValue("levels", options.levels, true)) {
-    return diagnostic.getError();
-  }
-  return withSource(MagicStateDistillation::create(options));
-}
-
-template <>
-llvm::Expected<ModularMultiplier> ParameterReader::read<ModularMultiplier>() {
-  ModularMultiplierOptions options{};
-  std::string control = "1";
-  if (!checkKeys({"multiplier", "modulus", "multiplicand", "control"}) ||
-      !object.map("multiplier", options.multiplier) ||
-      !object.map("modulus", options.modulus) ||
-      !object.map("multiplicand", options.multiplicand) ||
-      !object.mapOptional("control", control)) {
-    return diagnostic.getError();
-  }
-  if (control.size() != 1) {
-    return fail(source, "$/parameters/control", "must be 0, 1, or +");
-  }
-  options.control = control.front();
-  return withSource(ModularMultiplier::create(std::move(options)));
-}
-
-template <> llvm::Expected<Multiplexer> ParameterReader::read<Multiplexer>() {
-  MultiplexerOptions options{};
-  if (!checkKeys({"qubits"}) || !sizeValue("qubits", options.qubits)) {
-    return diagnostic.getError();
-  }
-  return withSource(Multiplexer::create(options));
-}
-
 template <> llvm::Expected<QAE> ParameterReader::read<QAE>() {
   QAEProblem problem{};
   if (!object || !object.map("good_states", problem.goodStates) ||
@@ -402,7 +343,7 @@ template <> llvm::Expected<QAE> ParameterReader::read<QAE>() {
                               auto method) -> llvm::Expected<QAE> {
     auto& [value] = method;
     if (!checkKeys({"good_states", "amplitude", key}) ||
-        !sizeValue(key, value)) {
+        !integerValue(key, value)) {
       return diagnostic.getError();
     }
     return withSource(QAE::create({std::move(problem), method}));
@@ -421,109 +362,6 @@ template <> llvm::Expected<QAE> ParameterReader::read<QAE>() {
   return diagnostic.getError();
 }
 
-template <> llvm::Expected<QAOA> ParameterReader::read<QAOA>() {
-  QAOAOptions options{};
-  if (!checkKeys({"qubits", "depth"}) || !sizeValue("qubits", options.qubits) ||
-      !sizeValue("depth", options.depth, true)) {
-    return diagnostic.getError();
-  }
-  return withSource(QAOA::create(options));
-}
-
-template <> llvm::Expected<QFT> ParameterReader::read<QFT>() {
-  QFTOptions options{};
-  if (!checkKeys({"qubits", "period_exponent", "method"}) ||
-      !sizeValue("qubits", options.qubits) ||
-      !sizeValue("period_exponent", options.periodExponent) ||
-      !enumValue("method", options.method,
-                 {
-                     {"standard", QFTMethod::Standard},
-                     {"semiclassical", QFTMethod::Semiclassical},
-                 })) {
-    return diagnostic.getError();
-  }
-  return withSource(QFT::create(options));
-}
-
-template <> llvm::Expected<QFTAdder> ParameterReader::read<QFTAdder>() {
-  QFTAdderOptions options{};
-  if (!checkKeys({"addend", "accumulator", "method", "overflow"}) ||
-      !object.map("addend", options.addend) ||
-      !object.map("accumulator", options.accumulator) ||
-      !enumValue("method", options.method,
-                 {
-                     {"register", QFTAdderMethod::Register},
-                     {"constant", QFTAdderMethod::Constant},
-                 }) ||
-      !enumValue("overflow", options.overflow,
-                 {
-                     {"wrap", QFTAdderOverflow::Wrap},
-                     {"carry", QFTAdderOverflow::Carry},
-                 })) {
-    return diagnostic.getError();
-  }
-  return withSource(QFTAdder::create(std::move(options)));
-}
-
-template <>
-llvm::Expected<RippleCarryAdder> ParameterReader::read<RippleCarryAdder>() {
-  RippleCarryAdderOptions options{};
-  if (!checkKeys({"addend", "accumulator", "method", "kind", "carry_in"}) ||
-      !object.map("addend", options.addend) ||
-      !object.map("accumulator", options.accumulator) ||
-      !object.mapOptional("carry_in", options.carryIn) ||
-      !enumValue("method", options.method,
-                 {
-                     {"cdkm", RippleCarryAdderMethod::CDKM},
-                     {"vbe", RippleCarryAdderMethod::VBE},
-                 }) ||
-      !enumValue("kind", options.kind,
-                 {
-                     {"full", RippleCarryAdderKind::Full},
-                     {"half", RippleCarryAdderKind::Half},
-                     {"fixed", RippleCarryAdderKind::Fixed},
-                 })) {
-    return diagnostic.getError();
-  }
-  return withSource(RippleCarryAdder::create(std::move(options)));
-}
-
-template <>
-llvm::Expected<RepeatUntilSuccess> ParameterReader::read<RepeatUntilSuccess>() {
-  RepeatUntilSuccessOptions options{};
-  if (!checkKeys({"data_qubits"}) ||
-      !sizeValue("data_qubits", options.dataQubits, true)) {
-    return diagnostic.getError();
-  }
-  return withSource(RepeatUntilSuccess::create(options));
-}
-
-template <> llvm::Expected<Shor> ParameterReader::read<Shor>() {
-  ShorOptions options{};
-  if (!checkKeys({"number", "base"}) || !object.map("number", options.number) ||
-      !object.mapOptional("base", options.base)) {
-    return diagnostic.getError();
-  }
-  return withSource(Shor::create(options));
-}
-
-template <> llvm::Expected<Simon> ParameterReader::read<Simon>() {
-  SimonOptions options{};
-  if (!checkKeys({"hidden_bitstring"}) ||
-      !object.map("hidden_bitstring", options.hiddenBitstring)) {
-    return diagnostic.getError();
-  }
-  return withSource(Simon::create(std::move(options)));
-}
-
-template <> llvm::Expected<WState> ParameterReader::read<WState>() {
-  WStateOptions options{};
-  if (!checkKeys({"qubits"}) || !sizeValue("qubits", options.qubits)) {
-    return diagnostic.getError();
-  }
-  return withSource(WState::create(options));
-}
-
 template <>
 llvm::Expected<Teleportation> ParameterReader::read<Teleportation>() {
   if (!checkKeys({})) {
@@ -536,12 +374,8 @@ template <> llvm::Expected<QPE> ParameterReader::read<QPE>() {
   size_t precision = 0;
   auto method = QPEMethod::Standard;
   if (!checkKeys({"precision", "phase", "method"}) ||
-      !sizeValue("precision", precision) ||
-      !enumValue("method", method,
-                 {
-                     {"standard", QPEMethod::Standard},
-                     {"iterative", QPEMethod::Iterative},
-                 })) {
+      !integerValue("precision", precision) ||
+      !enumValue("method", method, QPE_METHODS)) {
     return diagnostic.getError();
   }
   const auto* phase = parameters.getAsObject()->get("phase");
@@ -569,98 +403,54 @@ template <> llvm::Expected<QPE> ParameterReader::read<QPE>() {
   }));
 }
 
+template <class Benchmark> llvm::Expected<Benchmark> ParameterReader::read() {
+  OptionsOf<Benchmark> options{};
+  const auto valid = std::apply(
+      [&](const auto&... fields) {
+        return checkKeys({fields.name...}) && (field(fields, options) && ...);
+      },
+      OptionsOf<Benchmark>::FIELDS);
+  if (!valid) {
+    return diagnostic.getError();
+  }
+  return withSource(Benchmark::create(std::move(options)));
+}
+
 template <class Benchmark>
 llvm::Expected<BenchmarkInstance> parseInstance(ParameterReader& reader) {
   return reader.read<Benchmark>();
 }
 
-[[nodiscard]] llvm::StringRef topologyName(const GHZTopology topology) {
-  if (topology == GHZTopology::MeasurementBased) {
-    return "measurement_based";
+template <class T, size_t N>
+[[nodiscard]] llvm::StringRef spelling(const std::array<Spelling<T>, N>& values,
+                                       const T& value) {
+  return std::ranges::find(values, value, &Spelling<T>::value)->name;
+}
+
+template <class Options, class T, size_t N>
+[[nodiscard]] Json fieldJSON(const Field<Options, T, N>& field,
+                             const Options& options) {
+  const auto& value = options.*field.member;
+  if constexpr (N != 0) {
+    return spelling(field.spellings, value);
+  } else if constexpr (IS_OPTIONAL<T>) {
+    return *value;
+  } else {
+    return value;
   }
-  return topology == GHZTopology::Linear ? "linear" : "star";
 }
 
-[[nodiscard]] llvm::StringRef basisName(const GHZBasis basis) {
-  return basis == GHZBasis::Z ? "z" : "x";
-}
-
-[[nodiscard]] std::string methodName(const BVMethod method) {
-  return method == BVMethod::Static ? "static" : "dynamic";
-}
-
-[[nodiscard]] std::string methodName(const QFTMethod method) {
-  return method == QFTMethod::Standard ? "standard" : "semiclassical";
-}
-
-[[nodiscard]] std::string methodName(const QPEMethod method) {
-  return method == QPEMethod::Standard ? "standard" : "iterative";
-}
-
-[[nodiscard]] Json parametersJSON(const RippleCarryAdder& benchmark) {
-  const auto& options = benchmark.options();
-  llvm::json::Object parameters{
-      {"addend", options.addend},
-      {"accumulator", options.accumulator},
-      {
-          "method",
-          options.method == RippleCarryAdderMethod::CDKM ? "cdkm" : "vbe",
+template <class Benchmark>
+[[nodiscard]] Json parametersJSON(const Benchmark& benchmark) {
+  llvm::json::Object parameters;
+  std::apply(
+      [&](const auto&... fields) {
+        ((parameters[llvm::StringRef(fields.name)] =
+              fieldJSON(fields, benchmark.options())),
+         ...);
       },
-      {"carry_in", options.carryIn},
-  };
-  switch (options.kind) {
-  case RippleCarryAdderKind::Full:
-    parameters["kind"] = "full";
-    break;
-  case RippleCarryAdderKind::Half:
-    parameters["kind"] = "half";
-    break;
-  case RippleCarryAdderKind::Fixed:
-    parameters["kind"] = "fixed";
-    break;
-  }
+      OptionsOf<Benchmark>::FIELDS);
   return parameters;
-}
-
-[[nodiscard]] Json parametersJSON(const Shor& benchmark) {
-  const auto& options = benchmark.options();
-  return llvm::json::Object{{"number", options.number}, {"base", options.base}};
-}
-
-[[nodiscard]] Json parametersJSON(const BV& benchmark) {
-  const auto& options = benchmark.options();
-  return llvm::json::Object{
-      {"hidden_bitstring", options.hiddenBitstring},
-      {"method", methodName(options.method)},
-  };
-}
-
-[[nodiscard]] Json parametersJSON(const DJ& benchmark) {
-  return llvm::json::Object{
-      {"mask", benchmark.options().mask},
-      {"offset", benchmark.options().offset},
-  };
-}
-
-[[nodiscard]] Json parametersJSON(const FanOut& benchmark) {
-  return llvm::json::Object{{"controls", benchmark.options().controls}};
-}
-
-[[nodiscard]] Json parametersJSON(const GHZ& benchmark) {
-  const auto& options = benchmark.options();
-  return llvm::json::Object{
-      {"basis", basisName(options.basis)},
-      {"qubits", options.qubits},
-      {"topology", topologyName(options.topology)},
-  };
-}
-
-[[nodiscard]] Json parametersJSON(const Grover& benchmark) {
-  const auto& options = benchmark.options();
-  return llvm::json::Object{
-      {"iterations", *options.iterations},
-      {"marked_bitstring", options.markedBitstring},
-  };
 }
 
 [[nodiscard]] Json parametersJSON(const GroverWeakMeasurement& benchmark) {
@@ -669,24 +459,6 @@ llvm::Expected<BenchmarkInstance> parseInstance(ParameterReader& reader) {
       {"marked_bitstring", options.markedBitstring},
       {"measurement_strength", *options.measurementStrength},
   };
-}
-
-[[nodiscard]] Json parametersJSON(const MagicStateDistillation& benchmark) {
-  return llvm::json::Object{{"levels", benchmark.options().levels}};
-}
-
-[[nodiscard]] Json parametersJSON(const ModularMultiplier& benchmark) {
-  const auto& options = benchmark.options();
-  return llvm::json::Object{
-      {"control", std::string(1, options.control)},
-      {"multiplicand", options.multiplicand},
-      {"modulus", options.modulus},
-      {"multiplier", options.multiplier},
-  };
-}
-
-[[nodiscard]] Json parametersJSON(const Multiplexer& benchmark) {
-  return llvm::json::Object{{"qubits", benchmark.options().qubits}};
 }
 
 [[nodiscard]] Json parametersJSON(const QAE& benchmark) {
@@ -707,43 +479,10 @@ llvm::Expected<BenchmarkInstance> parseInstance(ParameterReader& reader) {
   return parameters;
 }
 
-[[nodiscard]] Json parametersJSON(const QAOA& benchmark) {
-  const auto& options = benchmark.options();
-  return llvm::json::Object{
-      {"depth", options.depth},
-      {"qubits", options.qubits},
-  };
-}
-
-[[nodiscard]] Json parametersJSON(const QFT& benchmark) {
-  const auto& options = benchmark.options();
-  return llvm::json::Object{
-      {"method", methodName(options.method)},
-      {"period_exponent", options.periodExponent},
-      {"qubits", options.qubits},
-  };
-}
-
-[[nodiscard]] Json parametersJSON(const QFTAdder& benchmark) {
-  const auto& options = benchmark.options();
-  return llvm::json::Object{
-      {"addend", options.addend},
-      {"accumulator", options.accumulator},
-      {
-          "method",
-          options.method == QFTAdderMethod::Register ? "register" : "constant",
-      },
-      {
-          "overflow",
-          options.overflow == QFTAdderOverflow::Wrap ? "wrap" : "carry",
-      },
-  };
-}
-
 [[nodiscard]] Json parametersJSON(const QPE& benchmark) {
   const auto& options = benchmark.options();
   return llvm::json::Object{
-      {"method", methodName(options.method)},
+      {"method", spelling(QPE_METHODS, options.method)},
       {
           "phase",
           llvm::json::Object{
@@ -755,22 +494,8 @@ llvm::Expected<BenchmarkInstance> parseInstance(ParameterReader& reader) {
   };
 }
 
-[[nodiscard]] Json parametersJSON(const RepeatUntilSuccess& benchmark) {
-  return llvm::json::Object{{"data_qubits", benchmark.options().dataQubits}};
-}
-
-[[nodiscard]] Json parametersJSON(const Simon& benchmark) {
-  return llvm::json::Object{
-      {"hidden_bitstring", benchmark.options().hiddenBitstring},
-  };
-}
-
 [[nodiscard]] Json parametersJSON(const Teleportation& /*unused*/) {
   return llvm::json::Object{};
-}
-
-[[nodiscard]] Json parametersJSON(const WState& benchmark) {
-  return llvm::json::Object{{"qubits", benchmark.options().qubits}};
 }
 
 [[nodiscard]] Json analyticReferenceJSON(
@@ -1060,72 +785,109 @@ conditionalProperties(llvm::StringRef key, Json value,
   };
 }
 
-[[nodiscard]] Json bvInstanceSpecificationSchema() {
-  return baseInstanceSpecificationSchema<BV>(
-      llvm::json::Object{
-          {"hidden_bitstring", bitstringSchema(1, BVOptions::MAX_BITS)},
-          {
-              "method",
-              enumSchema(llvm::json::Array{"static", "dynamic"}, "static"),
-          },
-      },
-      llvm::json::Array{"hidden_bitstring"});
+template <class Options, class T, size_t N>
+[[nodiscard]] Json fieldSchema(const Field<Options, T, N>& field) {
+  const Options defaults{};
+  const auto& fallback = defaults.*field.member;
+  if constexpr (N != 0) {
+    llvm::json::Array values;
+    for (const auto& value : field.spellings) {
+      values.emplace_back(llvm::StringRef(value.name));
+    }
+    return enumSchema(std::move(values), spelling(field.spellings, fallback));
+  } else if constexpr (std::is_same_v<T, std::string>) {
+    return bitstringSchema(field.minimum, field.maximum, field.pattern);
+  } else if constexpr (std::is_same_v<T, bool>) {
+    return llvm::json::Object{{"default", fallback}, {"type", "boolean"}};
+  } else {
+    std::optional<uint64_t> defaultValue;
+    if (field.presence == Presence::Optional && !IS_OPTIONAL<T>) {
+      defaultValue = fallback;
+    }
+    return integerSchema(field.minimum, field.maximum, defaultValue);
+  }
 }
 
-[[nodiscard]] Json djInstanceSpecificationSchema() {
-  return baseInstanceSpecificationSchema<DJ>(
-      llvm::json::Object{
-          {"mask", bitstringSchema(1, DJOptions::MAX_BITS)},
-          {
-              "offset",
-              llvm::json::Object{{"default", false}, {"type", "boolean"}},
-          },
-      },
-      llvm::json::Array{"mask"});
+/// Add cross-field constraints to a generated schema.
+template <class Benchmark>
+void extendSchema(llvm::json::Object& /*properties*/,
+                  llvm::json::Object& /*parameters*/) {}
+
+template <class Benchmark> Json instanceSpecificationSchema() {
+  llvm::json::Object properties;
+  llvm::json::Array required;
+  const auto add = [&](const auto& field) {
+    properties[llvm::StringRef(field.name)] = fieldSchema(field);
+    if (field.presence == Presence::Required) {
+      required.emplace_back(llvm::StringRef(field.name));
+    }
+  };
+  std::apply([&](const auto&... fields) { (add(fields), ...); },
+             OptionsOf<Benchmark>::FIELDS);
+  llvm::json::Object parameters;
+  extendSchema<Benchmark>(properties, parameters);
+  return baseInstanceSpecificationSchema<Benchmark>(
+      std::move(properties), std::move(required), std::move(parameters));
 }
 
-[[nodiscard]] Json fanOutInstanceSpecificationSchema() {
-  return baseInstanceSpecificationSchema<FanOut>(
-      llvm::json::Object{
-          {"controls", integerSchema(1, FanOutOptions::MAX_CONTROLS)},
-      },
-      llvm::json::Array{"controls"});
+template <>
+void extendSchema<GHZ>(llvm::json::Object& /*properties*/,
+                       llvm::json::Object& parameters) {
+  parameters["allOf"] = llvm::json::Array{
+      conditionalProperties(
+          "basis", "x",
+          llvm::json::Object{
+              {
+                  "qubits",
+                  llvm::json::Object{
+                      {"maximum", GHZOptions::MAX_X_BASIS_QUBITS},
+                  },
+              },
+          }),
+  };
 }
 
-[[nodiscard]] Json ghzInstanceSpecificationSchema() {
-  auto xBasis = conditionalProperties(
-      "basis", "x",
-      llvm::json::Object{
-          {
-              "qubits",
-              llvm::json::Object{{"maximum", GHZOptions::MAX_X_BASIS_QUBITS}},
-          },
-      });
-  return baseInstanceSpecificationSchema<GHZ>(
-      llvm::json::Object{
-          {"basis", enumSchema(llvm::json::Array{"z", "x"}, "z")},
-          {"qubits", integerSchema(1, GHZOptions::MAX_QUBITS)},
-          {
-              "topology",
-              enumSchema(
-                  llvm::json::Array{"linear", "star", "measurement_based"},
-                  "linear"),
-          },
-      },
-      llvm::json::Array{"qubits"},
-      llvm::json::Object{{"allOf", llvm::json::Array{std::move(xBasis)}}});
+template <>
+void extendSchema<QFTAdder>(llvm::json::Object& properties,
+                            llvm::json::Object& parameters) {
+  constexpr auto maxQubits = QFTAdderOptions::MAX_QUBITS;
+  for (const auto* key : {"method", "overflow"}) {
+    (*properties.getObject(key))["type"] = "string";
+  }
+  parameters["allOf"] = llvm::json::Array{
+      conditionalProperties(
+          "method", "constant",
+          llvm::json::Object{
+              {"addend", llvm::json::Object{{"pattern", "^[01]+$"}}},
+          }),
+      conditionalProperties(
+          "overflow", "carry",
+          llvm::json::Object{
+              {"addend", llvm::json::Object{{"maxLength", maxQubits - 1U}}},
+              {
+                  "accumulator",
+                  llvm::json::Object{{"maxLength", maxQubits - 1U}},
+              },
+          }),
+  };
 }
 
-[[nodiscard]] Json groverInstanceSpecificationSchema() {
-  return baseInstanceSpecificationSchema<Grover>(
-      llvm::json::Object{
-          {"iterations", integerSchema(0, std::numeric_limits<int32_t>::max())},
-          {"marked_bitstring", bitstringSchema(2, 62)},
-      },
-      llvm::json::Array{"marked_bitstring"});
+template <>
+void extendSchema<RippleCarryAdder>(llvm::json::Object& /*properties*/,
+                                    llvm::json::Object& parameters) {
+  parameters = conditionalProperties(
+      "carry_in", true,
+      llvm::json::Object{{"kind", llvm::json::Object{{"const", "full"}}}});
 }
 
-[[nodiscard]] Json groverWeakMeasurementInstanceSpecificationSchema() {
+template <>
+void extendSchema<Shor>(llvm::json::Object& properties,
+                        llvm::json::Object& /*parameters*/) {
+  (*properties.getObject("number"))["not"] =
+      llvm::json::Object{{"multipleOf", 2}};
+}
+
+template <> Json instanceSpecificationSchema<GroverWeakMeasurement>() {
   return baseInstanceSpecificationSchema<GroverWeakMeasurement>(
       llvm::json::Object{
           {
@@ -1144,37 +906,7 @@ conditionalProperties(llvm::StringRef key, Json value,
       llvm::json::Array{"marked_bitstring"});
 }
 
-[[nodiscard]] Json magicStateDistillationInstanceSpecificationSchema() {
-  return baseInstanceSpecificationSchema<MagicStateDistillation>(
-      llvm::json::Object{
-          {
-              "levels",
-              integerSchema(1, std::numeric_limits<int64_t>::max() / 5, 1),
-          },
-      });
-}
-
-[[nodiscard]] Json modularMultiplierInstanceSpecificationSchema() {
-  constexpr auto maxBits = ModularMultiplierOptions::MAX_BITS;
-  return baseInstanceSpecificationSchema<ModularMultiplier>(
-      llvm::json::Object{
-          {"control", enumSchema(llvm::json::Array{"0", "1", "+"}, "1")},
-          {"multiplicand", bitstringSchema(2, maxBits, "^[01+]+$")},
-          {"modulus", bitstringSchema(2, maxBits, "^1[01]+$")},
-          {"multiplier", bitstringSchema(2, maxBits)},
-      },
-      llvm::json::Array{"multiplier", "modulus", "multiplicand"});
-}
-
-[[nodiscard]] Json multiplexerInstanceSpecificationSchema() {
-  return baseInstanceSpecificationSchema<Multiplexer>(
-      llvm::json::Object{
-          {"qubits", integerSchema(2, MultiplexerOptions::MAX_QUBITS)},
-      },
-      llvm::json::Array{"qubits"});
-}
-
-[[nodiscard]] Json qaeInstanceSpecificationSchema() {
+template <> Json instanceSpecificationSchema<QAE>() {
   llvm::json::Object properties{
       {
           "good_states",
@@ -1214,77 +946,7 @@ conditionalProperties(llvm::StringRef key, Json value,
       llvm::json::Object{{"oneOf", std::move(alternatives)}});
 }
 
-[[nodiscard]] Json qaoaInstanceSpecificationSchema() {
-  const QAOAOptions defaults{.qubits = 3};
-  return baseInstanceSpecificationSchema<QAOA>(
-      llvm::json::Object{
-          {"depth", integerSchema(1, QAOAOptions::MAX_DEPTH, defaults.depth)},
-          {"qubits", integerSchema(3, std::numeric_limits<int64_t>::max())},
-      },
-      llvm::json::Array{"qubits"});
-}
-
-[[nodiscard]] Json qftInstanceSpecificationSchema() {
-  return baseInstanceSpecificationSchema<QFT>(
-      llvm::json::Object{
-          {
-              "method",
-              enumSchema(llvm::json::Array{"standard", "semiclassical"},
-                         "standard"),
-          },
-          {
-              "period_exponent",
-              integerSchema(0, QFTOptions::MAX_PERIOD_EXPONENT),
-          },
-          {"qubits", integerSchema(1, QFTOptions::MAX_QUBITS)},
-      },
-      llvm::json::Array{"qubits", "period_exponent"});
-}
-
-[[nodiscard]] Json qftAdderInstanceSpecificationSchema() {
-  constexpr auto maxQubits = QFTAdderOptions::MAX_QUBITS;
-  llvm::json::Array constraints{
-      conditionalProperties(
-          "method", "constant",
-          llvm::json::Object{
-              {"addend", llvm::json::Object{{"pattern", "^[01]+$"}}},
-          }),
-      conditionalProperties(
-          "overflow", "carry",
-          llvm::json::Object{
-              {"addend", llvm::json::Object{{"maxLength", maxQubits - 1U}}},
-              {
-                  "accumulator",
-                  llvm::json::Object{{"maxLength", maxQubits - 1U}},
-              },
-          }),
-  };
-  return baseInstanceSpecificationSchema<QFTAdder>(
-      llvm::json::Object{
-          {"addend", bitstringSchema(1, maxQubits, "^[01+]+$")},
-          {"accumulator", bitstringSchema(1, maxQubits)},
-          {
-              "method",
-              llvm::json::Object{
-                  {"type", "string"},
-                  {"enum", llvm::json::Array{"register", "constant"}},
-                  {"default", "register"},
-              },
-          },
-          {
-              "overflow",
-              llvm::json::Object{
-                  {"type", "string"},
-                  {"enum", llvm::json::Array{"wrap", "carry"}},
-                  {"default", "wrap"},
-              },
-          },
-      },
-      llvm::json::Array{"addend", "accumulator"},
-      llvm::json::Object{{"allOf", std::move(constraints)}});
-}
-
-[[nodiscard]] Json qpeInstanceSpecificationSchema() {
+template <> Json instanceSpecificationSchema<QPE>() {
   constexpr auto max = std::numeric_limits<uint64_t>::max();
   llvm::json::Object phaseProperties{
       {"denominator", integerSchema(1, max)},
@@ -1309,72 +971,8 @@ conditionalProperties(llvm::StringRef key, Json value,
       llvm::json::Array{"precision", "phase"});
 }
 
-[[nodiscard]] Json repeatUntilSuccessInstanceSpecificationSchema() {
-  return baseInstanceSpecificationSchema<RepeatUntilSuccess>(llvm::json::Object{
-      {
-          "data_qubits",
-          integerSchema(1, RepeatUntilSuccessOptions::MAX_DATA_QUBITS, 1),
-      },
-  });
-}
-
-[[nodiscard]] Json rippleCarryAdderInstanceSpecificationSchema() {
-  return baseInstanceSpecificationSchema<RippleCarryAdder>(
-      llvm::json::Object{
-          {"addend", bitstringSchema(1, RippleCarryAdderOptions::MAX_BITS)},
-          {
-              "accumulator",
-              bitstringSchema(1, RippleCarryAdderOptions::MAX_BITS),
-          },
-          {"method", enumSchema(llvm::json::Array{"cdkm", "vbe"}, "cdkm")},
-          {
-              "kind",
-              enumSchema(llvm::json::Array{"full", "half", "fixed"}, "full"),
-          },
-          {
-              "carry_in",
-              llvm::json::Object{{"type", "boolean"}, {"default", false}},
-          },
-      },
-      llvm::json::Array{"addend", "accumulator"},
-      conditionalProperties("carry_in", true,
-                            llvm::json::Object{
-                                {"kind", llvm::json::Object{{"const", "full"}}},
-                            }));
-}
-
-[[nodiscard]] Json shorInstanceSpecificationSchema() {
-  auto number = integerSchema(3, ShorOptions::MAX_NUMBER);
-  number["not"] = llvm::json::Object{{"multipleOf", 2}};
-  return baseInstanceSpecificationSchema<Shor>(
-      llvm::json::Object{
-          {"number", std::move(number)},
-          {"base", integerSchema(2, ShorOptions::MAX_NUMBER - 1, 2)},
-      },
-      llvm::json::Array{"number"});
-}
-
-[[nodiscard]] Json simonInstanceSpecificationSchema() {
-  return baseInstanceSpecificationSchema<Simon>(
-      llvm::json::Object{
-          {
-              "hidden_bitstring",
-              bitstringSchema(1, SimonOptions::MAX_BITS, "^0*1[01]*$"),
-          },
-      },
-      llvm::json::Array{"hidden_bitstring"});
-}
-
-[[nodiscard]] Json teleportationInstanceSpecificationSchema() {
+template <> Json instanceSpecificationSchema<Teleportation>() {
   return baseInstanceSpecificationSchema<Teleportation>(llvm::json::Object{});
-}
-
-[[nodiscard]] Json wStateInstanceSpecificationSchema() {
-  return baseInstanceSpecificationSchema<WState>(
-      llvm::json::Object{
-          {"qubits", integerSchema(1, std::numeric_limits<int64_t>::max())},
-      },
-      llvm::json::Array{"qubits"});
 }
 
 [[nodiscard]] std::string

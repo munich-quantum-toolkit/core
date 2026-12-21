@@ -11,6 +11,7 @@
 #pragma once
 
 #include "bench/Evaluation.hpp"
+#include "bench/Fields.hpp"
 #include "bench/mqt_core_bench_export.h"
 
 #include "llvm/ADT/STLFunctionalExtras.h"
@@ -19,6 +20,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <tuple>
 #include <utility>
 
 namespace mqt::bench {
@@ -32,6 +34,12 @@ struct ShorOptions {
   static constexpr uint64_t MAX_NUMBER = (uint64_t{1} << 31U) - 1U;
   uint64_t number;
   uint64_t base = 2;
+
+  static constexpr std::tuple FIELDS{
+      integer("number", &ShorOptions::number, 3, MAX_NUMBER),
+      integer("base", &ShorOptions::base, 2, MAX_NUMBER - 1,
+              Presence::Optional),
+  };
 };
 
 /// A nontrivial factor pair, sorted in ascending order.

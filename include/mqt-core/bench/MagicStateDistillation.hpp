@@ -11,12 +11,16 @@
 #pragma once
 
 #include "bench/Evaluation.hpp"
+#include "bench/Fields.hpp"
 #include "bench/mqt_core_bench_export.h"
 
 #include "llvm/Support/Error.h"
 
 #include <cstddef>
+#include <cstdint>
+#include <limits>
 #include <string_view>
+#include <tuple>
 
 namespace mqt::bench {
 
@@ -27,6 +31,11 @@ struct MagicStateDistillationOptions {
   /// The qubit count (five per level) must fit signed 64-bit circuit
   /// dimensions.
   size_t levels = 1;
+
+  static constexpr std::tuple FIELDS{
+      integer("levels", &MagicStateDistillationOptions::levels, 1,
+              std::numeric_limits<int64_t>::max() / 5, Presence::Optional),
+  };
 };
 
 /// A concatenated 15-to-1 magic-state distillation benchmark.
