@@ -425,9 +425,9 @@ which exclude the allocation and stores used by generic controlled calls. Use
 Adaptive QIR to retain these native calls, or compile for a target with
 dedicated controlled instructions or a gate set that requires decomposition.
 
-For targets that advertise `measure`, MQT Core emits
-`__quantum__qis__mz__body` in both profiles. A target that specifies a
-different native name for `measure` keeps that name in the QIS call.
+For targets that advertise `measure`, MQT Core emits `__quantum__qis__mz__body`
+in both profiles. A target that specifies a different native name for `measure`
+keeps that name in the QIS call.
 
 MQT's two-angle phased-X rotation gate uses the `prx` QIS stem. The incompatible
 QIR-Runner Pauli-axis operation named `r` is not part of MQT's QIS.
