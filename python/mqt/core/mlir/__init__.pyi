@@ -20,7 +20,6 @@ import pennylane2.core.qscript
 import qiskit.circuit
 import qiskit.providers
 import qiskit.transpiler
-from numpy.typing import NDArray
 from typing_extensions import TypeVar
 
 import mqt.core.dd
@@ -688,10 +687,6 @@ class CompilerTarget:
     @property
     def operations(self) -> list[CompilerTarget.OperationCapability]:
         """Operation capabilities in reported order."""
-
-    @property
-    def supported_gates(self) -> list[CompilerTarget.GateKind]:
-        """Recognized native gates supported by the target."""
 
     @property
     def synthesis_basis(self) -> CompilerTarget.SynthesisBasis | None:
@@ -1380,47 +1375,6 @@ class QCOProgram(Program):
                 has too few qubits, or the program is unsupported for simulation.
         """
 
-    def expectation_values(self, observables: Sequence[Mapping[str, float]]) -> list[float]:
-        """Evaluate Pauli observables on the state prepared by this program.
-
-        The calculation starts with all qubits in zero and evaluates every observable on
-        the resulting state before measurement. It uses decision diagrams, so it does not
-        need dense state or observable arrays. The program remains available after the
-        call. Terminal measurements are deferred under the same conditions as
-        :func:`mqt.core.mlir.simulate`; resets and measurement-dependent evolution are
-        unsupported.
-
-        Args:
-            observables: Sequence of mappings from Pauli strings to finite real
-                coefficients. Each string spans every program wire and contains only
-                ``I``, ``X``, ``Y`` and ``Z``, with the rightmost character acting on
-                wire zero. An empty mapping represents the zero observable.
-
-        Returns:
-            Numerical expectation values in observable order.
-
-        Raises:
-            ValueError: When an observable is invalid or the program cannot prepare an
-                uncollapsed state, or an expectation is not finite.
-        """
-
-    def sample(self, shots: int = 1024, seed: int | None = None) -> dict[str, int]:
-        """Sample the declared outputs of a QCO program.
-
-        Args:
-            shots: Number of shots (default 1024).
-            seed: Optional unsigned 32-bit seed. An explicit value produces reproducible results.
-
-        Returns:
-            Histogram keys use conventional count-string order. The last returned
-            CBit register or Boolean value comes first, and each register is MSB-first.
-            Other classical output types are rejected. Without classical results,
-            final ``measureAll`` bitstrings are used instead.
-
-        Raises:
-            ValueError: When the program is unsupported for sampling.
-        """
-
     def verify(self, after: _CompilerInput, **kwargs: Unpack[_VerifyOptions]) -> VerificationResult:
         """Compare this program with another compiler input using :func:`verify`."""
 
@@ -1508,20 +1462,6 @@ class QIRProgram(Program):
     QIR programs retain their target profile and can be emitted as LLVM IR or
     LLVM bitcode.
     """
-
-    def simulate(self) -> Annotated[NDArray[np.complex128], {"shape": (None,), "order": "C", "device": "cpu"}]:
-        """Return the uncollapsed statevector in QIR runtime qubit order; reset and measurement-dependent feedback are unsupported."""
-
-    def sample(self, shots: int = 1024, seed: int | None = None) -> dict[str, int]:
-        """Sample the recorded outputs of a QIR program.
-
-        Args:
-            shots: Number of shots. Zero returns an empty histogram.
-            seed: Optional unsigned 32-bit seed. An explicit value produces reproducible results.
-
-        Returns:
-            Counts keyed by the recorded output bitstrings.
-        """
 
     def copy(self) -> QIRProgram:
         """Return an independent copy of this program."""
@@ -1746,11 +1686,14 @@ def sample(
     and ``seed`` for sampling. Zero shots return empty counts without opening a
     device. For asynchronous execution, use :func:`submit_program`.
 
-    Without a target, sampling uses :meth:`QCOProgram.sample` for compiler inputs
-    and the bundled DDSIM worker for QIR. An existing QCO program is used without
-    copying. The worker executes QIR programs, text, bitcode and .ll or .bc files
-    directly. Execute only trusted QIR. Its profile declaration does not validate arbitrary
-    LLVM code.
+    Without a target, compiler inputs are sampled from their QCO representation and
+    QIR runs on the bundled DDSIM worker. An existing QCO program is used without
+    copying. Histogram keys use conventional count-string order: the last returned
+    CBit register or Boolean value comes first, and each register is MSB-first.
+    Other classical output types are rejected. Without classical results, final
+    ``measureAll`` bitstrings are used instead. The worker executes QIR programs,
+    text, bitcode and .ll or .bc files directly. Execute only trusted QIR. Its
+    profile declaration does not validate arbitrary LLVM code.
     """
 
 def expectation_values(
@@ -1765,11 +1708,29 @@ def expectation_values(
     | bytes,
     observables: Sequence[Mapping[str, float]],
 ) -> list[float]:
-    """Evaluate Pauli observables after translating or converting an input to QCO.
+    """Evaluate Pauli observables on the state prepared by a program.
 
-    An existing QCO program is used without copying. See
-    :meth:`QCOProgram.expectation_values` for supported observables, state
-    preparation, and errors.
+    Inputs other than QCO are translated or converted to QCO first; an existing QCO
+    program is used without copying and remains available. The calculation starts
+    with all qubits in zero and evaluates every observable on the resulting state
+    before measurement. It uses decision diagrams, so it does not need dense state
+    or observable arrays. Terminal measurements are deferred under the same
+    conditions as :func:`simulate`; resets and measurement-dependent evolution are
+    unsupported.
+
+    Args:
+        program: A compiler input.
+        observables: Sequence of mappings from Pauli strings to finite real
+            coefficients. Each string spans every program wire and contains only
+            ``I``, ``X``, ``Y`` and ``Z``, with the rightmost character acting on
+            wire zero. An empty mapping represents the zero observable.
+
+    Returns:
+        Numerical expectation values in observable order.
+
+    Raises:
+        ValueError: When an observable is invalid or the program cannot prepare an
+            uncollapsed state, or an expectation is not finite.
     """
 
 class ResultLayout:

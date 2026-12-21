@@ -138,7 +138,7 @@ def test_qir_import() -> None:
     for source in (directory / "asymmetric.bc", (directory / "asymmetric.ll").read_text(encoding="utf-8")):
         compiled = compile_program(source)
         assert isinstance(compiled, QIRProgram)
-        assert compiled.sample(shots=1) == {"011": 1}
+        assert sample(compiled, shots=1) == {"011": 1}
     (qir,) = compile_program([bitcode])
     assert_type(qir, QIRProgram)
     device = open_ddsim_device(3)
@@ -158,7 +158,7 @@ def test_qir_import() -> None:
     imported = compile_program(feedback.to_llvm_ir())
     assert isinstance(imported, QIRProgram)
     assert imported.profile is QIRProfile.ADAPTIVE
-    assert imported.sample(shots=1) == {"11": 1}
+    assert sample(imported, shots=1) == {"11": 1}
     assert compile_program(imported).profile is QIRProfile.ADAPTIVE
     assert not imported.is_valid
 
@@ -948,7 +948,7 @@ def test_qco_sampling_preserves_worker_diagnostics(shots: int, capfd: pytest.Cap
       }
     }""")
     with pytest.raises(ValueError, match="division by zero"):
-        program.sample(shots=shots, seed=1)
+        sample(program, shots=shots, seed=1)
     assert not capfd.readouterr().err
 
 
