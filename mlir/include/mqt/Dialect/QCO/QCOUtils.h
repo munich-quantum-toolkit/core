@@ -190,11 +190,11 @@ getQubitValues(ValueRange values, bool includeTensors = false) {
   llvm_unreachable("expected corresponding quantum value");
 }
 
-/// Maximum dense modifier matrix width.
+/// Maximum width for materializing a dense modifier or barrier matrix.
 ///
 /// Controlled matrices include controls in this bound; @ref composeBodyMatrix
 /// applies it to the target body.
-inline constexpr size_t kMaxModifierTargetQubits = 10;
+inline constexpr size_t kMaxDenseMatrixQubits = 10;
 
 /// Composes compile-time unitaries in a modifier body on @p numTargets
 /// wires.
@@ -205,7 +205,7 @@ inline constexpr size_t kMaxModifierTargetQubits = 10;
 /// embeddings and full-width operations whose input order matches the
 /// modifier's wires. Returns `std::nullopt` for reordered yields, unsupported
 /// embeddings, unknown parameters, or widths above @ref
-/// kMaxModifierTargetQubits.
+/// kMaxDenseMatrixQubits.
 [[nodiscard]] std::optional<DynamicMatrix> composeBodyMatrix(Block& block,
                                                              size_t numTargets);
 

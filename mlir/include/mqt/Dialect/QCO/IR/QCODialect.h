@@ -120,10 +120,6 @@ public:
       return this->getOperation()->getOperands().slice(T, P);
     }
 
-    [[nodiscard]] bool hasCompileTimeKnownUnitaryMatrix() {
-      return P == 0 || getConstantParameters().has_value();
-    }
-
     /// Compute the standard gate matrix when its parameters fold to finite
     /// values.
     [[nodiscard]] auto getUnitaryMatrix()

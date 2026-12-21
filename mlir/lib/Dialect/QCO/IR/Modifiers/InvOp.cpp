@@ -63,13 +63,6 @@ void InvOp::getLoweringPatterns(RewritePatternSet& results,
   getCanonicalizationPatterns(results, context);
 }
 
-bool InvOp::hasCompileTimeKnownUnitaryMatrix() {
-  return all_of(getBody()->getOps<UnitaryOpInterface>(),
-                [](UnitaryOpInterface op) {
-                  return op.hasCompileTimeKnownUnitaryMatrix();
-                });
-}
-
 std::optional<DynamicMatrix> InvOp::getUnitaryMatrix() {
   if (const auto composed = composeBodyMatrix(*getBody(), getNumTargets())) {
     return composed->adjoint();

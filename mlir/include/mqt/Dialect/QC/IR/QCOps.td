@@ -156,28 +156,18 @@ def ResetOp : QCOp<"reset"> {
 // Traits
 //===----------------------------------------------------------------------===//
 
-class TargetAndParameterArityTrait<int T, int P>
+class GateArity<int T, int P>
     : ParamNativeOpTrait<"TargetAndParameterArityTrait",
                          !strconcat(!cast<string>(T), ",", !cast<string>(P))> {
   let cppNamespace = "::mlir::qc";
 }
-
-def ZeroTargetOneParameter : TargetAndParameterArityTrait<0, 1>;
-def OneTargetZeroParameter : TargetAndParameterArityTrait<1, 0>;
-def OneTargetOneParameter : TargetAndParameterArityTrait<1, 1>;
-def OneTargetTwoParameter : TargetAndParameterArityTrait<1, 2>;
-def OneTargetThreeParameter : TargetAndParameterArityTrait<1, 3>;
-def TwoTargetZeroParameter : TargetAndParameterArityTrait<2, 0>;
-def TwoTargetOneParameter : TargetAndParameterArityTrait<2, 1>;
-def TwoTargetTwoParameter : TargetAndParameterArityTrait<2, 2>;
-def ThreeTargetZeroParameter : TargetAndParameterArityTrait<3, 0>;
 
 //===----------------------------------------------------------------------===//
 // Unitary Operations
 //===----------------------------------------------------------------------===//
 
 def GPhaseOp
-    : QCOp<"gphase", traits = [UnitaryOpInterface, ZeroTargetOneParameter,
+    : QCOp<"gphase", traits = [UnitaryOpInterface, GateArity<0, 1>,
                                MemoryEffects<[MemWrite<QubitResource>]>]> {
   let summary = "Apply a global phase to the state";
   let description = [{
@@ -200,10 +190,12 @@ def GPhaseOp
   let hasVerifier = 1;
 }
 
-class OneQubitGate<string mnemonic, string gate, Trait arity, string parameters>
-    : QCOp<mnemonic, [UnitaryOpInterface, arity]> {
+class OneQubitGate<string mnemonic, string gate, MQT_GateSignature signature>
+    : QCOp<mnemonic, [UnitaryOpInterface,
+                      GateArity<1, !size(signature.angles)>]> {
   let summary = "Apply "#gate#" gate to a qubit";
-  let description = !subst("$gate", gate, !subst("$op", mnemonic#parameters, [{
+  let description =
+      !subst("$gate", gate, !subst("$op", mnemonic#signature.example, [{
         Applies $gate gate to a qubit, modifying it in place.
 
         Example:
@@ -211,105 +203,19 @@ class OneQubitGate<string mnemonic, string gate, Trait arity, string parameters>
         qc.$op %q : !qc.qubit
         ```
     }]));
-}
-
-class FixedOneQubitGate<string mnemonic, string gate>
-    : OneQubitGate<mnemonic, gate, OneTargetZeroParameter, ""> {
-  let arguments = (ins QubitArg<QubitType, "the target qubit">:$qubit_in);
-  let assemblyFormat = "$qubit_in attr-dict `:` type($qubit_in)";
-}
-
-def IdOp : FixedOneQubitGate<"id", "an Id">;
-def XOp : FixedOneQubitGate<"x", "an X">;
-def YOp : FixedOneQubitGate<"y", "a Y">;
-def ZOp : FixedOneQubitGate<"z", "a Z">;
-def HOp : FixedOneQubitGate<"h", "an H">;
-def SOp : FixedOneQubitGate<"s", "an S">;
-def SdgOp : FixedOneQubitGate<"sdg", "an Sdg">;
-def TOp : FixedOneQubitGate<"t", "a T">;
-def TdgOp : FixedOneQubitGate<"tdg", "a Tdg">;
-def SXOp : FixedOneQubitGate<"sx", "an SX">;
-def SXdgOp : FixedOneQubitGate<"sxdg", "an SXdg">;
-
-class OneQubitRotation<string mnemonic, string gate>
-    : OneQubitGate<mnemonic, gate, OneTargetOneParameter, "(%theta)"> {
-  let arguments = (ins QubitArg<QubitType, "the target qubit">:$qubit_in,
-      Arg<F64, "the rotation angle theta in radians">:$theta);
-  let assemblyFormat = "`(` $theta `)` $qubit_in attr-dict `:` type($qubit_in)";
-
-  let builders = [MQT_OneQubitOneParameterBuilder];
-}
-
-def RXOp : OneQubitRotation<"rx", "an RX">;
-def RYOp : OneQubitRotation<"ry", "an RY">;
-def RZOp : OneQubitRotation<"rz", "an RZ">;
-def POp : OneQubitRotation<"p", "a P">;
-
-def ROp : QCOp<"r", traits = [UnitaryOpInterface, OneTargetTwoParameter]> {
-  let summary = "Apply an R gate to a qubit";
-  let description = [{
-        Applies an R gate to a qubit, modifying it in place.
-
-        Example:
-        ```mlir
-        qc.r(%theta, %phi) %q : !qc.qubit
-        ```
-    }];
-
-  let arguments = (ins QubitArg<QubitType, "the target qubit">:$qubit_in,
-      Arg<F64, "the rotation angle theta in radians">:$theta,
-      Arg<F64, "the rotation angle phi in radians">:$phi);
+  let arguments = !con((ins QubitArg<QubitType, "the target qubit">:$qubit_in),
+                       signature.angles);
   let assemblyFormat =
-      "`(` $theta `,` $phi `)` $qubit_in attr-dict `:` type($qubit_in)";
-
-  let builders = [MQT_OneQubitTwoParameterBuilder];
+      signature.syntax#"$qubit_in attr-dict `:` type($qubit_in)";
+  let builders = signature.builders;
 }
 
-def U2Op : QCOp<"u2", traits = [UnitaryOpInterface, OneTargetTwoParameter]> {
-  let summary = "Apply a U2 gate to a qubit";
-  let description = [{
-        Applies a U2 gate to a qubit, modifying it in place.
-
-        Example:
-        ```mlir
-        qc.u2(%phi, %lambda) %q : !qc.qubit
-        ```
-    }];
-
-  let arguments = (ins QubitArg<QubitType, "the target qubit">:$qubit_in,
-      Arg<F64, "the rotation angle phi in radians">:$phi,
-      Arg<F64, "the rotation angle lambda in radians">:$lambda);
-  let assemblyFormat =
-      "`(` $phi `,` $lambda `)` $qubit_in attr-dict `:` type($qubit_in)";
-
-  let builders = [MQT_OneQubitTwoParameterBuilder];
-}
-
-def UOp : QCOp<"u", traits = [UnitaryOpInterface, OneTargetThreeParameter]> {
-  let summary = "Apply a U gate to a qubit";
-  let description = [{
-        Applies a U gate to a qubit, modifying it in place.
-
-        Example:
-        ```mlir
-        qc.u(%theta, %phi, %lambda) %q : !qc.qubit
-        ```
-    }];
-
-  let arguments = (ins QubitArg<QubitType, "the target qubit">:$qubit_in,
-      Arg<F64, "the rotation angle theta in radians">:$theta,
-      Arg<F64, "the rotation angle phi in radians">:$phi,
-      Arg<F64, "the rotation angle lambda in radians">:$lambda);
-  let assemblyFormat = "`(` $theta `,` $phi `,` $lambda `)` $qubit_in "
-                       "attr-dict `:` type($qubit_in)";
-
-  let builders = [MQT_OneQubitThreeParameterBuilder];
-}
-
-class TwoQubitGate<string mnemonic, string gate, Trait arity, string parameters>
-    : QCOp<mnemonic, [UnitaryOpInterface, arity]> {
+class TwoQubitGate<string mnemonic, string gate, MQT_GateSignature signature>
+    : QCOp<mnemonic, [UnitaryOpInterface,
+                      GateArity<2, !size(signature.angles)>]> {
   let summary = "Apply "#gate#" gate to two qubits";
-  let description = !subst("$gate", gate, !subst("$op", mnemonic#parameters, [{
+  let description =
+      !subst("$gate", gate, !subst("$op", mnemonic#signature.example, [{
         Applies $gate gate to two qubits, modifying them in place.
 
         Example:
@@ -317,54 +223,19 @@ class TwoQubitGate<string mnemonic, string gate, Trait arity, string parameters>
         qc.$op %q0, %q1 : !qc.qubit, !qc.qubit
         ```
     }]));
-}
-
-class FixedTwoQubitGate<string mnemonic, string gate>
-    : TwoQubitGate<mnemonic, gate, TwoTargetZeroParameter, ""> {
-  let arguments = (ins QubitArg<QubitType, "the first target qubit">:$qubit0_in,
-      QubitArg<QubitType, "the second target qubit">:$qubit1_in);
-  let assemblyFormat = "$qubit0_in `,` $qubit1_in attr-dict `:` "
+  let arguments =
+      !con((ins QubitArg<QubitType, "the first target qubit">:$qubit0_in,
+               QubitArg<QubitType, "the second target qubit">:$qubit1_in),
+           signature.angles);
+  let assemblyFormat =
+      signature.syntax#"$qubit0_in `,` $qubit1_in attr-dict `:` "
                        "type($qubit0_in) `,` type($qubit1_in)";
+  let builders = signature.builders;
 }
 
-def SWAPOp : FixedTwoQubitGate<"swap", "a SWAP">;
-def iSWAPOp : FixedTwoQubitGate<"iswap", "a iSWAP">;
-def DCXOp : FixedTwoQubitGate<"dcx", "a DCX">;
-def ECROp : FixedTwoQubitGate<"ecr", "an ECR">;
+include "mqt/Dialect/MQT/Utils/StandardGates.td"
 
-class TwoQubitRotation<string mnemonic, string gate>
-    : TwoQubitGate<mnemonic, gate, TwoTargetOneParameter, "(%theta)"> {
-  let arguments = (ins QubitArg<QubitType, "the first target qubit">:$qubit0_in,
-      QubitArg<QubitType, "the second target qubit">:$qubit1_in,
-      Arg<F64, "the rotation angle theta in radians">:$theta);
-  let assemblyFormat = "`(` $theta `)` $qubit0_in `,` $qubit1_in attr-dict `:` "
-                       "type($qubit0_in) `,` type($qubit1_in)";
-
-  let builders = [MQT_TwoQubitOneParameterBuilder];
-}
-
-def RXXOp : TwoQubitRotation<"rxx", "an RXX">;
-def RYYOp : TwoQubitRotation<"ryy", "an RYY">;
-def RZXOp : TwoQubitRotation<"rzx", "an RZX">;
-def RZZOp : TwoQubitRotation<"rzz", "an RZZ">;
-
-class TwoQubitInteraction<string mnemonic, string gate>
-    : TwoQubitGate<mnemonic, gate, TwoTargetTwoParameter, "(%theta, %beta)"> {
-  let arguments = (ins QubitArg<QubitType, "the first target qubit">:$qubit0_in,
-      QubitArg<QubitType, "the second target qubit">:$qubit1_in,
-      Arg<F64, "the rotation angle theta in radians">:$theta,
-      Arg<F64, "the rotation angle beta in radians">:$beta);
-  let assemblyFormat = "`(` $theta `,` $beta `)` $qubit0_in `,` $qubit1_in "
-                       "attr-dict `:` type($qubit0_in) `,` type($qubit1_in)";
-
-  let builders = [MQT_TwoQubitTwoParameterBuilder];
-}
-
-def XXPlusYYOp : TwoQubitInteraction<"xx_plus_yy", "an XX+YY">;
-def XXMinusYYOp : TwoQubitInteraction<"xx_minus_yy", "an XX-YY">;
-
-def RCCXOp
-    : QCOp<"rccx", traits = [UnitaryOpInterface, ThreeTargetZeroParameter]> {
+def RCCXOp : QCOp<"rccx", traits = [UnitaryOpInterface, GateArity<3, 0>]> {
   let summary = "Apply a relative-phase CCX gate to three qubits";
   let description = [{
         Applies a relative-phase CCX (`RCCX`) gate to three qubits, modifying

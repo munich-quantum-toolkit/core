@@ -145,7 +145,7 @@ premultiplyUnitaryInBody(UnitaryOpInterface unitary, size_t numTargets,
 
 std::optional<DynamicMatrix> composeBodyMatrix(Block& block,
                                                size_t numTargets) {
-  if (numTargets > kMaxModifierTargetQubits ||
+  if (numTargets > kMaxDenseMatrixQubits ||
       block.getNumArguments() != numTargets) {
     return std::nullopt;
   }

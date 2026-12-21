@@ -11,6 +11,21 @@
 
 include "mlir/IR/OpBase.td"
 
+// Shared by the QC and QCO gate definitions. The dialects supply the qubit
+// operands, effects and results. Only QCO needs matrix declarations.
+class MQT_GateSignature {
+  dag angles = (ins);
+  string example = "";
+  string syntax = "";
+  list<OpBuilder> builders = [];
+  code qcoMethods;
+}
+
+defvar MQT_OptimizationPatterns = [{
+    /// Populate explicit quantum simplification patterns.
+    static void getOptimizationPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
+}];
+
 // Materialize numeric parameters in source order before calling the SSA
 // builder.
 defvar MQT_GateParameter = "const std::variant<double, Value>&";
