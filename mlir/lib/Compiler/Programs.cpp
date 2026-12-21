@@ -54,6 +54,8 @@
 #include "mlir/IR/DialectRegistry.h"
 #include "mlir/IR/Location.h"
 #include "mlir/IR/OwningOpRef.h"
+#include "mlir/IR/TypeUtilities.h"
+#include "mlir/IR/Types.h"
 #include "mlir/IR/Verifier.h"
 #include "mlir/IR/Visitors.h"
 #include "mlir/Parser/Parser.h"
@@ -63,6 +65,7 @@
 #include "mlir/Target/LLVMIR/Dialect/Builtin/BuiltinToLLVMIRTranslation.h"
 #include "mlir/Target/LLVMIR/Dialect/LLVMIR/LLVMToLLVMIRTranslation.h"
 
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/StringSwitch.h"
 #include "llvm/Support/FileSystem.h"
@@ -134,8 +137,8 @@ namespace {
 enum class ProgramDialect : uint8_t { QC, QCO, Infer };
 } // namespace
 
-/// Validate a typed import or infer its dialect from all operations.
-/// Untyped inputs without quantum operations default to QC.
+/// Validate or infer the dialect from operations and function signatures.
+/// Purely classical inputs default to QC.
 [[nodiscard]] static FailureOr<ProgramDialect>
 verifyProgramModule(const std::shared_ptr<MLIRContext>& context,
                     ModuleOp moduleOp, const ProgramDialect dialect) {
@@ -169,14 +172,25 @@ verifyProgramModule(const std::shared_ptr<MLIRContext>& context,
     needsQC |= ns == qc::QCDialect::getDialectNamespace();
     needsQCO |= ns == qco::QCODialect::getDialectNamespace() ||
                 ns == qtensor::QTensorDialect::getDialectNamespace();
+    // A helper can forward qubits without any quantum operations.
+    if (auto function = dyn_cast<func::FuncOp>(operation)) {
+      for (auto type : llvm::concat<const Type>(function.getArgumentTypes(),
+                                                function.getResultTypes())) {
+        auto element = getElementTypeOrSelf(type);
+        needsQC |= isa<qc::QubitType>(element);
+        needsQCO |= isa<qco::QubitType>(element);
+      }
+    }
     return needsQC && needsQCO ? WalkResult::interrupt()
                                : WalkResult::advance();
   });
   if (needsQC && needsQCO) {
     return moduleOp.emitError(
         dialect == ProgramDialect::QC
-            ? "QC programs must not contain QCO or QTensor operations"
-            : "QCO programs must not contain QC operations");
+            ? "QC programs must not contain QCO or QTensor operations or "
+              "!qco.qubit in function signatures"
+            : "QCO programs must not contain QC operations or !qc.qubit in "
+              "function signatures");
   }
   if (failed(needsQCO ? qco::verifyLinearity(moduleOp)
                       : qc::verifyQuantumReleaseOrder(moduleOp))) {

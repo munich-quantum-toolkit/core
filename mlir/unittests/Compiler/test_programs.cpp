@@ -594,6 +594,14 @@ TEST_F(CompilerPipelineTest, ProgramImportsRejectMixedQuantumDialects) {
                   .contains("QCO programs must not contain QC operations"));
 }
 
+[[nodiscard]] static FailureOr<CompilerInput>
+parseMLIRInput(StringRef source, const std::shared_ptr<MLIRContext>& context) {
+  llvm::SourceMgr buffer;
+  buffer.AddNewSourceBuffer(llvm::MemoryBuffer::getMemBufferCopy(source),
+                            llvm::SMLoc());
+  return parseCompilerInput(buffer, context, InputFormat::MLIR);
+}
+
 TEST_F(CompilerPipelineTest, ProgramImportsRecognizeQTensorOnlyModules) {
   const std::string source = R"mlir(module {
     func.func @main() attributes {mqt.entry_point} {
@@ -607,15 +615,46 @@ TEST_F(CompilerPipelineTest, ProgramImportsRecognizeQTensorOnlyModules) {
   ASSERT_TRUE(moduleOp);
   ASSERT_TRUE(succeeded(verify(*moduleOp)));
 
-  llvm::SourceMgr buffer;
-  buffer.AddNewSourceBuffer(llvm::MemoryBuffer::getMemBufferCopy(source),
-                            llvm::SMLoc());
-  auto inferred = parseCompilerInput(buffer, context, InputFormat::MLIR);
+  auto inferred = parseMLIRInput(source, context);
   ASSERT_TRUE(succeeded(inferred));
   EXPECT_TRUE(std::holds_alternative<QCOProgram>(*inferred));
   EXPECT_TRUE(static_cast<bool>(QCOProgram::fromMLIRString(source)));
   EXPECT_TRUE(
       llvm::errorToBool((QCProgram::fromMLIRString(source)).takeError()));
+}
+
+TEST_F(CompilerPipelineTest, ReimportsIdleOpenQASMHelperBySignature) {
+  auto qc = value(QCProgram::fromOpenQASMString(
+      "OPENQASM 3.0; def idle(qubit[2] a, qubit[2] b) {}"));
+  const auto qcSource = qc.str();
+  EXPECT_TRUE(std::holds_alternative<QCProgram>(
+      value(parseMLIRInput(qcSource, context))));
+  EXPECT_TRUE(
+      llvm::errorToBool(QCOProgram::fromMLIRString(qcSource).takeError()));
+
+  auto qco = value(std::move(qc).intoQCO());
+  const auto qcoSource = qco.str();
+  EXPECT_TRUE(std::holds_alternative<QCOProgram>(
+      value(parseMLIRInput(qcoSource, context))));
+  EXPECT_TRUE(
+      llvm::errorToBool(QCProgram::fromMLIRString(qcoSource).takeError()));
+
+  // Reverse the returned registers in a copy to test positional validation.
+  OwningOpRef<ModuleOp> invalid(qco.module().clone());
+  auto helper = invalid->lookupSymbol<func::FuncOp>("idle");
+  ASSERT_TRUE(helper && !helper.empty());
+  ASSERT_EQ(helper.getNumArguments(), 2U);
+  helper.front().getTerminator()->setOperands(
+      {helper.getArgument(1), helper.getArgument(0)});
+  std::string source;
+  llvm::raw_string_ostream stream(source);
+  invalid->print(stream);
+
+  std::string diagnostic;
+  ScopedDiagnosticHandler handler(
+      context.get(), [&](Diagnostic& diag) { diagnostic += diag.str(); });
+  EXPECT_TRUE(failed(parseMLIRInput(source, context)));
+  EXPECT_TRUE(StringRef(diagnostic).contains("positionally"));
 }
 
 TEST_F(CompilerPipelineTest, ProgramImportsRequireExplicitEntryPoint) {
