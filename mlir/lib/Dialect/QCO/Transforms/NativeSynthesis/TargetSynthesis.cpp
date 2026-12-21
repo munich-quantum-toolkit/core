@@ -64,7 +64,6 @@
 #include "mlir/Transforms/Passes.h"
 
 #include "llvm/ADT/DenseMap.h"
-#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
@@ -2302,12 +2301,12 @@ protected:
   }
 };
 
-/// Track generated wire sites during fusion. Standalone synthesis interns its
-/// newly emitted constants while preserving untouched input operations.
+/// Track generated wire sites and whether synthesis emitted any literals.
 class SynthesisListener final : public RewriterBase::Listener {
 public:
-  SynthesisListener(SiteMap& sites, bool standalone)
-      : sites_(sites), standalone_(standalone) {}
+  explicit SynthesisListener(SiteMap& sites) : sites_(sites) {}
+
+  bool emittedLiteral = false;
 
   void notifyOperationInserted(Operation* operation,
                                OpBuilder::InsertPoint previous) override {
@@ -2325,33 +2324,11 @@ public:
         }
       }
     }
-    if (standalone_ && isa<arith::ConstantOp>(operation)) {
-      generated_.insert(operation);
-    }
-  }
-
-  void notifyOperationErased(Operation* operation) override {
-    if (standalone_) {
-      generated_.erase(operation);
-    }
-  }
-
-  void foldLiterals(ModuleOp moduleOp) const {
-    if (generated_.empty()) {
-      return;
-    }
-    OperationFolder folder(moduleOp.getContext());
-    moduleOp.walk([&](arith::ConstantOp literal) {
-      if (generated_.contains(literal)) {
-        folder.insertKnownConstant(literal, literal.getProperties().value);
-      }
-    });
+    emittedLiteral |= isa<arith::ConstantOp>(operation);
   }
 
 private:
   SiteMap& sites_;
-  bool standalone_;
-  DenseSet<Operation*> generated_;
 };
 
 struct ComposePauliRotations final
@@ -2481,7 +2458,7 @@ protected:
     if (!needsSites) {
       *sites = SiteMap{};
     }
-    SynthesisListener listener(*sites, !cleanup_);
+    SynthesisListener listener(*sites);
     auto* fusionListener = cleanup_ && sites->empty() ? nullptr : &listener;
     IRRewriter rewriter(&getContext(), fusionListener);
     NativeCostAnalysis analysis(compilationSeed(moduleOp, seed));
@@ -2632,9 +2609,11 @@ protected:
         return;
       }
     }
-    if (!cleanup_) {
-      listener.foldLiterals(moduleOp);
-    } else if (!cleanupWires(moduleOp)) {
+    // Leave an already-native standalone input untouched.
+    if (!cleanup_ && !listener.emittedLiteral) {
+      return;
+    }
+    if (!cleanupWires(moduleOp) && cleanup_) {
       DominanceInfo dominance;
       eliminateCommonSubExpressions(rewriter, dominance, moduleOp);
     }
