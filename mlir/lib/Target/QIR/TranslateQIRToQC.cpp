@@ -19,6 +19,7 @@
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
+#include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/Block.h"
 #include "mlir/IR/Builders.h"
@@ -43,6 +44,7 @@
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/StringSet.h"
+#include "llvm/ADT/StringSwitch.h"
 #include "llvm/ADT/Twine.h"
 #include "llvm/IR/BasicBlock.h"
 #include "llvm/IR/CFG.h"
@@ -73,6 +75,68 @@
 #include <utility>
 
 namespace mlir {
+
+namespace {
+struct ImportedGate {
+  std::optional<qir::QISGate> gate;
+  bool adjoint = false;
+};
+} // namespace
+
+/// Map a QIS symbol to its gate.
+///
+/// Accept the names that QIR export emits and common names of other
+/// toolchains.
+// NOLINTNEXTLINE(misc-no-recursion)
+static ImportedGate lookupGate(StringRef name) {
+  const auto exported = llvm::StringSwitch<StringRef>(name)
+                            .Case("__quantum__qis__id__body", qir::QIR_I)
+                            .Case("__quantum__qis__sdg__body", qir::QIR_SDG)
+                            .Case("__quantum__qis__tdg__body", qir::QIR_TDG)
+                            .Case("__quantum__qis__r1__body", qir::QIR_P)
+                            .Case("__quantum__qis__phased_rx__body", qir::QIR_R)
+                            .Case("__quantum__qis__u__body", qir::QIR_U)
+                            .Case("__quantum__qis__ccnot__body", qir::QIR_CCX)
+                            .Case("__quantum__qis__toffoli__body", qir::QIR_CCX)
+                            .Default(name);
+  if (const auto gate = qir::lookupQISGate(exported)) {
+    return {.gate = gate};
+  }
+  // Any other adjoint inverts the body or the controlled specialization.
+  for (const auto& [adjoint, base] :
+       {std::pair{"__adj", "__body"}, std::pair{"__ctladj", "__ctl"}}) {
+    if (auto stem = name; stem.consume_back(adjoint)) {
+      return {.gate = lookupGate((stem + base).str()).gate, .adjoint = true};
+    }
+  }
+  return {};
+}
+
+/// Return the `math` or `arith` operation of an LLVM intrinsic or the C
+/// library function of the same name, or an empty name.
+static StringRef mathOperation(StringRef function) {
+  function.consume_front("llvm.");
+  return llvm::StringSwitch<StringRef>(function.split('.').first)
+      .Case("fabs", "math.absf")
+      .Case("sqrt", "math.sqrt")
+      .Case("exp", "math.exp")
+      .Case("log", "math.log")
+      .Case("pow", "math.powf")
+      .Case("sin", "math.sin")
+      .Case("cos", "math.cos")
+      .Case("tan", "math.tan")
+      .Case("asin", "math.asin")
+      .Case("acos", "math.acos")
+      .Case("atan", "math.atan")
+      .Case("atan2", "math.atan2")
+      .Case("floor", "math.floor")
+      .Case("ceil", "math.ceil")
+      .Case("smin", "arith.minsi")
+      .Case("smax", "arith.maxsi")
+      .Case("umin", "arith.minui")
+      .Case("umax", "arith.maxui")
+      .Default({});
+}
 
 /// Return the ID of a static qubit or result: `null` or `inttoptr (i64 N)`
 /// with N below 2^63.
@@ -152,6 +216,8 @@ static StringRef arithOperation(unsigned opcode) {
     return "arith.mulf";
   case Op::FDiv:
     return "arith.divf";
+  case Op::FRem:
+    return "arith.remf";
   case Op::FNeg:
     return "arith.negf";
   case Op::Trunc:
@@ -179,16 +245,17 @@ namespace {
 class QIRImporter {
 public:
   explicit QIRImporter(MLIRContext* context)
-      : context_(context), builder_(context) {}
+      : context_(context), builder_(context) {
+    context->loadDialect<math::MathDialect>();
+  }
 
   FailureOr<OwningOpRef<ModuleOp>> run(const llvm::Function& entry,
                                        QIRProfile* profile) {
-    if (entry.getFnAttribute("required_num_qubits")
-            .getValueAsString()
-            .getAsInteger(10, numQubits_) ||
-        numQubits_ > std::numeric_limits<int32_t>::max()) {
-      return error("QIR entry point requires a 'required_num_qubits' count "
-                   "below 2^31");
+    // Without a declared count, the static qubits in use determine it.
+    const auto count = entry.getFnAttribute("required_num_qubits");
+    const bool counted = count.isValid();
+    if (counted && count.getValueAsString().getAsInteger(10, numQubits_)) {
+      return error("QIR attribute 'required_num_qubits' requires a count");
     }
     if (profile != nullptr) {
       const auto attr = entry.getFnAttribute(::qir::QIR_PROFILES_ATTR);
@@ -240,11 +307,19 @@ public:
     // Allocate them in the entry block, where they dominate all control flow.
     for (const auto* block : order) {
       for (const auto& instruction : *block) {
+        current_ = &instruction;
+        if (!counted) {
+          countQubits(instruction);
+        }
         if (const auto* call = qir::nativeCall(instruction);
             call != nullptr && failed(recordOutput(*call))) {
           return failure();
         }
       }
+    }
+    current_ = nullptr;
+    if (numQubits_ > std::numeric_limits<int32_t>::max()) {
+      return error("QIR requires fewer than 2^31 qubits");
     }
     if (pendingElements_ != 0) {
       return error("QIR output array has fewer Result records than elements");
@@ -270,6 +345,7 @@ public:
     for (const auto* block : order) {
       builder_.setInsertionPointToEnd(blocks_.lookup(block));
       for (const auto& instruction : *block) {
+        current_ = &instruction;
         if (failed(translate(instruction))) {
           return failure();
         }
@@ -308,14 +384,50 @@ private:
     uint64_t index = 0;
   };
 
+  /// Report an error and quote the instruction that caused it.
   InFlightDiagnostic error(const Twine& message) {
-    return emitError(UnknownLoc::get(context_), message);
+    auto diagnostic = emitError(UnknownLoc::get(context_), message);
+    if (current_ != nullptr) {
+      std::string text;
+      llvm::raw_string_ostream(text) << *current_;
+      diagnostic << " in '" << StringRef(text).trim() << "'";
+    }
+    return diagnostic;
   }
 
   static bool isCall(const llvm::CallInst& call, StringRef name,
                      unsigned numArgs) {
     return call.getCalledFunction()->getName() == name &&
            call.arg_size() == numArgs;
+  }
+
+  /// Return whether a call measures its first argument into its second.
+  static bool isMeasurement(const llvm::CallInst& call) {
+    return isCall(call, qir::QIR_MEASURE, 2) ||
+           isCall(call, "__quantum__qis__m__body", 2) ||
+           isCall(call, qir::QIR_MEASURE_RESET, 2);
+  }
+
+  /// Grow the qubit count to cover the static qubits of @p instruction.
+  void countQubits(const llvm::Instruction& instruction) {
+    SmallVector<const llvm::Value*> operands;
+    if (const auto* call = qir::nativeCall(instruction)) {
+      if (call->getCalledFunction()->getName().starts_with(
+              qir::QIR_QIS_PREFIX) &&
+          !isResultRead(*call)) {
+        // A measurement writes its last argument, a Result.
+        operands.assign(call->arg_begin(),
+                        call->arg_end() - (isMeasurement(*call) ? 1 : 0));
+      }
+    } else if (const auto* store = dyn_cast<llvm::StoreInst>(&instruction)) {
+      // A store packs an operand of a controlled gate.
+      operands.push_back(store->getValueOperand());
+    }
+    for (const auto* operand : operands) {
+      if (const auto id = staticID(operand)) {
+        numQubits_ = std::max(numQubits_, *id + 1);
+      }
+    }
   }
 
   static bool isResultRead(const llvm::CallInst& call) {
@@ -361,8 +473,7 @@ private:
 
   LogicalResult recordOutput(const llvm::CallInst& call) {
     const bool read = isResultRead(call);
-    if (read || isCall(call, qir::QIR_MEASURE, 2) ||
-        isCall(call, qir::QIR_MEASURE_RESET, 2)) {
+    if (read || isMeasurement(call)) {
       const auto result = staticID(call.getArgOperand(read ? 0 : 1));
       if (!result) {
         return error("QIR requires static Results");
@@ -403,6 +514,11 @@ private:
           (name == qir::QIR_BOOL_RECORD_OUTPUT && type->isIntegerTy(1)) ||
           (name == qir::QIR_INT_RECORD_OUTPUT && type->isIntegerTy(64)) ||
           (name == qir::QIR_DOUBLE_RECORD_OUTPUT && type->isDoubleTy());
+      // A Boolean in an array is a register bit that the program computes.
+      if (pendingElements_ != 0 && valid && type->isIntegerTy(1)) {
+        records_[&call] = {outputs_.back(), registerSize_ - pendingElements_--};
+        return success();
+      }
       if (pendingElements_ != 0 || !valid) {
         return error("unsupported QIR output record '" + name + "'");
       }
@@ -610,6 +726,11 @@ private:
         };
         return success();
       }
+    } else if (isa<llvm::FreezeInst>(instruction)) {
+      if (auto frozen = value(instruction.getOperand(0))) {
+        values_[&instruction] = frozen;
+        return success();
+      }
     } else if (const auto name = arithOperation(instruction.getOpcode());
                !name.empty() && resultType) {
       OperationState state(loc, name);
@@ -632,16 +753,24 @@ private:
     // Compare the name with the gate table once per declaration.
     const auto [cached, isNew] = gates_.try_emplace(call.getCalledFunction());
     if (isNew) {
-      cached->second = qir::lookupQISGate(name);
+      cached->second = lookupGate(name);
     }
-    if (const auto gate = cached->second) {
-      return translateGate(call, *gate)
+    if (const auto& gate = cached->second; gate.gate) {
+      return translateGate(call, *gate.gate, gate.adjoint)
                  ? success()
                  : error("'" + name +
                          "' requires double parameters and distinct static "
                          "qubits");
     }
     if (const auto output = records_.lookup(&call); output.reg) {
+      if (name == qir::QIR_BOOL_RECORD_OUTPUT) {
+        auto computed = value(call.getArgOperand(0));
+        if (!computed) {
+          return error("unsupported QIR output record '" + name + "'");
+        }
+        builder_.storeClassicalBit(computed, output.reg, output.index);
+        return success();
+      }
       const auto bit = bits_.lookup(*staticID(call.getArgOperand(0)));
       if (bit.reg != output.reg || bit.index != output.index) {
         builder_.storeClassicalBit(
@@ -654,11 +783,11 @@ private:
         name == qir::QIR_TUPLE_RELEASE || qir::isOutputRecord(name)) {
       return success();
     }
-    if (isCall(call, qir::QIR_MEASURE, 2)) {
-      return measure(call);
-    }
-    if (isCall(call, qir::QIR_MEASURE_RESET, 2)) {
-      return failed(measure(call)) ? failure() : reset(call);
+    if (isMeasurement(call)) {
+      if (failed(measure(call))) {
+        return failure();
+      }
+      return name == qir::QIR_MEASURE_RESET ? reset(call) : success();
     }
     if (isCall(call, qir::QIR_RESET, 1)) {
       return reset(call);
@@ -709,6 +838,18 @@ private:
         return success();
       }
     }
+    if (const auto operation = mathOperation(name);
+        !operation.empty() && convertType(call.getType())) {
+      OperationState state(builder_.getLoc(), operation);
+      state.addTypes(convertType(call.getType()));
+      for (const auto& argument : call.args()) {
+        state.addOperands(value(argument.get()));
+      }
+      if (!llvm::is_contained(state.operands, Value())) {
+        values_[&call] = builder_.create(state)->getResult(0);
+        return success();
+      }
+    }
     return error("unsupported QIR function or arguments: '" + name + "'");
   }
 
@@ -735,7 +876,8 @@ private:
   }
 
   /// Emit a gate, or return false if its arguments are unsupported.
-  bool translateGate(const llvm::CallInst& call, qir::QISGate gate) {
+  bool translateGate(const llvm::CallInst& call, qir::QISGate gate,
+                     bool adjoint) {
     // Order the operands as parameters, controls, and targets.
     SmallVector<const llvm::Value*> operands(call.args());
     const size_t numParameters = gate.parameters;
@@ -774,7 +916,7 @@ private:
     const auto loaded = ArrayRef(qubits);
     builder_.withGateModifiers(
         loaded.take_front(numControls), loaded.drop_front(numControls), {},
-        false, [&](ValueRange targets) {
+        adjoint, [&](ValueRange targets) {
           std::ignore = qc::emitStandardGate(builder_, builder_.getLoc(),
                                              gate.gate, parameters, targets);
         });
@@ -795,12 +937,14 @@ private:
   DenseMap<const llvm::CallInst*, Bit> records_;
   int64_t registerSize_ = 0;
   int64_t pendingElements_ = 0;
-  DenseMap<const llvm::Function*, std::optional<qir::QISGate>> gates_;
+  DenseMap<const llvm::Function*, ImportedGate> gates_;
   DenseMap<const llvm::Value*, Aggregate> aggregates_;
   DenseMap<const llvm::Value*, Field> fields_;
   /// Holds the blocks of the entry point until their branches are lifted.
   scf::ExecuteRegionOp region_;
   Block* exit_ = nullptr;
+  /// The instruction that diagnostics quote.
+  const llvm::Instruction* current_ = nullptr;
   DenseMap<const llvm::BasicBlock*, Block*> blocks_;
   DenseMap<const llvm::Value*, Value> values_;
 };
