@@ -714,8 +714,8 @@ angles in radians: `gammas` and `betas`. The manifest and case ID identify this
 circuit template. Record the bound angles separately to reproduce a run. The
 benchmark does not run an optimizer. QC and binary `jeff` both preserve the
 named inputs, so either can store a reusable template. Bind the angles before
-execution. For Qiskit export, first call
-{py:meth}`~mqt.core.mlir.QCOProgram.unroll_quantum_loops` to resolve
+execution. For Qiskit export, first run the `func.func(quantum-loop-unroll)`
+pipeline with {py:meth}`~mqt.core.mlir.QCOProgram.run_pass_pipeline` to resolve
 loop-indexed qubits.
 
 The verification reference reports the shot-weighted mean cut and its ratio to

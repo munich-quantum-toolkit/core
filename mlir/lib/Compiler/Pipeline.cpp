@@ -195,55 +195,6 @@ LogicalResult QCOProgram::runPassPipeline(std::string_view pipeline,
   return qco::verifyLinearity(mod());
 }
 
-LogicalResult QCOProgram::mergeSingleQubitRotationGates() {
-  return runQCOTransformPasses(
-      mod(),
-      [](OpPassManager& pm) {
-        pm.addPass(qco::createMergeSingleQubitRotationGates());
-      },
-      "failed to merge single-qubit rotation gates");
-}
-
-LogicalResult QCOProgram::fuseSingleQubitUnitaryRuns(std::string_view basis) {
-  qco::FuseSingleQubitUnitaryRunsOptions options;
-  options.basis = basis;
-  return runQCOTransformPasses(
-      mod(),
-      [&options](OpPassManager& pm) {
-        pm.addPass(qco::createFuseSingleQubitUnitaryRuns(options));
-      },
-      "failed to fuse single-qubit unitary runs");
-}
-
-LogicalResult QCOProgram::unrollQuantumLoops(int64_t factor) {
-  qco::QuantumLoopUnrollOptions options;
-  options.unrollFactor = factor;
-  return runQCOTransformPasses(
-      mod(),
-      [&options](OpPassManager& pm) {
-        pm.addNestedPass<func::FuncOp>(qco::createQuantumLoopUnroll(options));
-      },
-      "failed to unroll quantum loops");
-}
-
-LogicalResult QCOProgram::liftHadamards() {
-  return runQCOTransformPasses(
-      mod(),
-      [](OpPassManager& pm) { pm.addPass(qco::createHadamardLifting()); },
-      "failed to lift Hadamard gates");
-}
-
-LogicalResult QCOProgram::reuseQubits() {
-  return runQCOTransformPasses(
-      mod(), [](OpPassManager& pm) { pm.addPass(qco::createReuseQubits()); },
-      "failed to reuse qubits");
-}
-
-LogicalResult QCOProgram::runQubitReusePipeline() {
-  return runQCOTransformPasses(mod(), populateQubitReusePipeline,
-                               "failed to run the qubit reuse pipeline");
-}
-
 LogicalResult QCOProgram::decomposeMultiControlled(uint64_t minQubits) {
   return runQCOTransformPasses(
       mod(),

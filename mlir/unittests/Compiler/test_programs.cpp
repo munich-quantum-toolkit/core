@@ -402,7 +402,8 @@ h q;
   EXPECT_FALSE(qc->isValid());
 
   EXPECT_TRUE(mlir::succeeded(qco->cleanup()));
-  EXPECT_TRUE(mlir::succeeded(qco->mergeSingleQubitRotationGates()));
+  EXPECT_TRUE(mlir::succeeded(
+      qco->runPassPipeline("merge-single-qubit-rotation-gates")));
   auto roundTrip = std::move(*qco).intoQC();
   ASSERT_TRUE(mlir::succeeded(roundTrip));
   EXPECT_FALSE(qco->isValid());
@@ -1031,7 +1032,8 @@ h q;
   MQT_ASSERT_SUCCESS(qcoFromFile);
   EXPECT_EQ(qcoFromString->str(), qcoFromFile->str());
   EXPECT_EQ(qcoFromString->str(), qcoFromString->copy().str());
-  EXPECT_TRUE(mlir::succeeded(qcoFromString->liftHadamards()));
+  EXPECT_TRUE(
+      mlir::succeeded(qcoFromString->runPassPipeline("hadamard-lifting")));
   EXPECT_TRUE(mlir::succeeded(
       qcoFromString->runPassPipeline("merge-single-qubit-rotation-gates")));
   EXPECT_TRUE(
@@ -1186,7 +1188,8 @@ cx q[0], q[2];
   auto qco = std::move(*qcoResult);
   const auto beforeFusion = qco.str();
 
-  EXPECT_TRUE(mlir::succeeded(qco.fuseSingleQubitUnitaryRuns("zyz")));
+  EXPECT_TRUE(mlir::succeeded(
+      qco.runPassPipeline("fuse-single-qubit-unitary-runs{basis=zyz}")));
   EXPECT_NE(qco.str(), beforeFusion);
   EXPECT_TRUE(mlir::succeeded(qco.runPassPipeline(
       "mqt-qco-default", {.enableTiming = true, .enableStatistics = true})));
@@ -1200,7 +1203,8 @@ cx q[0], q[2];
   auto loopProgram = QCOProgram::fromMLIRString(loopIR);
   MQT_ASSERT_SUCCESS(loopProgram);
   EXPECT_NE(loopProgram->str().find("scf.for"), std::string::npos);
-  EXPECT_TRUE(mlir::succeeded(loopProgram->unrollQuantumLoops()));
+  EXPECT_TRUE(mlir::succeeded(
+      loopProgram->runPassPipeline("func.func(quantum-loop-unroll)")));
   EXPECT_EQ(loopProgram->str().find("scf.for"), std::string::npos);
 }
 
@@ -1299,14 +1303,15 @@ TEST_F(CompilerPipelineTest, QCOProgramQubitReuseAPIs) {
   auto rawQCO = buildQCO(MQT_NAMED_BUILDER(mlir::qc::hGateOnMultipleQubits));
   ASSERT_TRUE(succeeded(rawQCO));
   ASSERT_EQ(countAllocations(*rawQCO), 2U);
-  ASSERT_TRUE(mlir::succeeded(rawQCO->reuseQubits()));
+  ASSERT_TRUE(mlir::succeeded(rawQCO->runPassPipeline("reuse-qubits")));
   EXPECT_EQ(countAllocations(*rawQCO), 1U);
   EXPECT_NE(rawQCO->str().find("qco.reset"), std::string::npos);
 
   auto compositeQCO = buildQCO(MQT_NAMED_BUILDER(mlir::qc::measuredBellPair));
   ASSERT_TRUE(succeeded(compositeQCO));
   ASSERT_EQ(countAllocations(*compositeQCO), 2U);
-  ASSERT_TRUE(mlir::succeeded(compositeQCO->runQubitReusePipeline()));
+  ASSERT_TRUE(
+      mlir::succeeded(compositeQCO->runPassPipeline("mqt-qubit-reuse")));
   EXPECT_EQ(countAllocations(*compositeQCO), 1U);
   EXPECT_NE(compositeQCO->str().find("qco.reset"), std::string::npos);
 }
@@ -1330,7 +1335,7 @@ TEST_F(CompilerPipelineTest, ReusesWholeRegistersInOpenQASM) {
   };
   const auto expected = sampleProgram();
   ASSERT_EQ(program.inspect().numQubits, 4U);
-  ASSERT_TRUE(succeeded(program.reuseQubits()));
+  ASSERT_TRUE(succeeded(program.runPassPipeline("reuse-qubits")));
   EXPECT_EQ(program.inspect().numQubits, 2U);
   auto entry = mlir::mqt::getEntryPoint(program.module());
   EXPECT_EQ(llvm::range_size(entry.getOps<qtensor::AllocOp>()), 1U)
@@ -1366,7 +1371,7 @@ TEST_F(CompilerPipelineTest, ReusesOnlyReleasedRegisterSlots) {
   )qasm"));
   auto program = value(std::move(qc).intoQCO());
   ASSERT_EQ(program.inspect().numQubits, 4U);
-  ASSERT_TRUE(succeeded(program.reuseQubits()));
+  ASSERT_TRUE(succeeded(program.runPassPipeline("reuse-qubits")));
   EXPECT_EQ(program.inspect().numQubits, 3U);
   auto entry = mlir::mqt::getEntryPoint(program.module());
   EXPECT_TRUE(entry.getOps<qco::AllocOp>().empty());
@@ -1411,7 +1416,7 @@ TEST_F(CompilerPipelineTest, ReusesSmallerRegisterForWiderComputation) {
     second = measure b;
   )qasm"));
   auto program = value(std::move(qc).intoQCO());
-  ASSERT_TRUE(succeeded(program.reuseQubits()));
+  ASSERT_TRUE(succeeded(program.runPassPipeline("reuse-qubits")));
   auto entry = mlir::mqt::getEntryPoint(program.module());
   // Scheduling the measurements earlier frees two slots for b.
   ASSERT_TRUE(llvm::hasSingleElement(entry.getOps<qtensor::AllocOp>()));
@@ -1435,7 +1440,7 @@ TEST_F(CompilerPipelineTest, ReusesOneSlotWithinAndAcrossRegisters) {
     second = measure b;
   )qasm"));
   auto program = value(std::move(qc).intoQCO());
-  ASSERT_TRUE(succeeded(program.reuseQubits()));
+  ASSERT_TRUE(succeeded(program.runPassPipeline("reuse-qubits")));
   EXPECT_EQ(program.inspect().numQubits, 1U);
   auto entry = mlir::mqt::getEntryPoint(program.module());
   EXPECT_TRUE(llvm::hasSingleElement(entry.getOps<qtensor::AllocOp>()));
@@ -1453,7 +1458,7 @@ TEST_F(CompilerPipelineTest, ReusesOnlyAccessedSlotsOfSparseRegister) {
     b[1] = measure a[1];
   )qasm"));
   auto program = value(std::move(qc).intoQCO());
-  ASSERT_TRUE(succeeded(program.reuseQubits()));
+  ASSERT_TRUE(succeeded(program.runPassPipeline("reuse-qubits")));
   EXPECT_EQ(program.inspect().numQubits, 1U);
   auto entry = mlir::mqt::getEntryPoint(program.module());
   EXPECT_TRUE(entry.getOps<qtensor::AllocOp>().empty());
@@ -1475,7 +1480,7 @@ TEST_F(CompilerPipelineTest, KeepsOverlappingRegistersIndependent) {
     second = measure b;
   )qasm"));
   auto program = value(std::move(qc).intoQCO());
-  ASSERT_TRUE(succeeded(program.reuseQubits()));
+  ASSERT_TRUE(succeeded(program.runPassPipeline("reuse-qubits")));
   auto entry = mlir::mqt::getEntryPoint(program.module());
   EXPECT_EQ(program.inspect().numQubits, 4U);
   EXPECT_EQ(llvm::range_size(entry.getOps<qtensor::AllocOp>()), 2U);
@@ -1496,7 +1501,7 @@ TEST_F(CompilerPipelineTest, ReusesRegisterAfterLiftingMeasuredControls) {
     out = measure q;
   )qasm"));
   auto program = value(std::move(qc).intoQCO());
-  ASSERT_TRUE(succeeded(program.runQubitReusePipeline()));
+  ASSERT_TRUE(succeeded(program.runPassPipeline("mqt-qubit-reuse")));
   EXPECT_EQ(program.inspect().numQubits, 1U);
 
   // The target records the AND of the controls before the first bit flips.
@@ -1578,7 +1583,8 @@ TEST(MergeSingleQubitRotations, CrossesControlsAndSameAxisTargets) {
   )"));
   auto program = value(std::move(qc).intoQCO());
   auto reference = program.copy();
-  ASSERT_TRUE(succeeded(program.mergeSingleQubitRotationGates()));
+  ASSERT_TRUE(
+      succeeded(program.runPassPipeline("merge-single-qubit-rotation-gates")));
   EXPECT_LE(program.inspect().numSingleQubitGates, 3U);
   // A full RZ turn must retain its minus sign.
   for (auto* circuit : {&reference, &program}) {
@@ -1618,7 +1624,8 @@ TEST(MergeSingleQubitRotations, SharesRepeatedAngleSums) {
   auto qc = value(QCProgram::fromOpenQASMString(source));
   auto program = value(std::move(qc).intoQCO());
   auto reference = program.copy();
-  ASSERT_TRUE(succeeded(program.mergeSingleQubitRotationGates()));
+  ASSERT_TRUE(
+      succeeded(program.runPassPipeline("merge-single-qubit-rotation-gates")));
   // Before CSE, normalize each distinct angle once per sum and share
   // repeated pairs at every level of the balanced tree.
   auto counts = program.operationCounts();
@@ -1669,7 +1676,8 @@ TEST(MergeSingleQubitRotations, PreservesPhaseOnAnyControl) {
   // Only the T/S† pair across the composite control leaves a gate.
   // P(a) and RZ(-a) cancel up to a phase that the matrix must retain.
   ASSERT_TRUE(succeeded(program.runPassPipeline("combine-controlled-gates")));
-  ASSERT_TRUE(succeeded(program.mergeSingleQubitRotationGates()));
+  ASSERT_TRUE(
+      succeeded(program.runPassPipeline("merge-single-qubit-rotation-gates")));
   EXPECT_LE(program.inspect().numSingleQubitGates, 1U);
   for (auto* circuit : {&reference, &program}) {
     ASSERT_TRUE(succeeded(circuit->bindParameters({{"a", 0.73}})));
@@ -1691,7 +1699,8 @@ TEST(MergeSingleQubitRotations, RespectsWiresBarriersAndControlBodies) {
   auto reference = program.copy();
   ASSERT_TRUE(succeeded(program.runPassPipeline("combine-controlled-gates")));
   const auto singles = program.inspect().numSingleQubitGates;
-  ASSERT_TRUE(succeeded(program.mergeSingleQubitRotationGates()));
+  ASSERT_TRUE(
+      succeeded(program.runPassPipeline("merge-single-qubit-rotation-gates")));
   EXPECT_EQ(program.inspect().numSingleQubitGates, singles);
   expectFullUnitaryEqual(reference.module(), program.module(), 3);
 }

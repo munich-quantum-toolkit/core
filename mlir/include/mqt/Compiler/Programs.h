@@ -429,30 +429,6 @@ public:
                   const TargetEnvironment* environment = nullptr,
                   bool preservesLayout = false);
 
-  /// Merge adjacent single-qubit gates and commuting rotations.
-  ///
-  /// Isolated rotations can merge across controlled gates on the same wire.
-  /// Any control admits Z-axis rotations and phase gates. A target admits
-  /// rotations about the axis of its single controlled gate. Only adjacent
-  /// gates merge inside powers and their transitive callees.
-  [[nodiscard]] LogicalResult mergeSingleQubitRotationGates();
-
-  /// Fuse single-qubit unitary runs into the selected Euler basis.
-  [[nodiscard]] LogicalResult
-  fuseSingleQubitUnitaryRuns(std::string_view basis = "zyz");
-
-  /// Unroll loops containing quantum operations.
-  [[nodiscard]] LogicalResult unrollQuantumLoops(int64_t factor = -1);
-
-  /// Lift Hadamard gates away from measurements.
-  [[nodiscard]] LogicalResult liftHadamards();
-
-  /// Reuse independent single-qubit allocations.
-  [[nodiscard]] LogicalResult reuseQubits();
-
-  /// Prepare the program for qubit reuse and reuse eligible qubits.
-  [[nodiscard]] LogicalResult runQubitReusePipeline();
-
   /// Clean up the program and decompose gates that act on at least
   /// @p minQubits qubits.
   ///

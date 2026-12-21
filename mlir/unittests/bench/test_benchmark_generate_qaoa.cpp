@@ -116,7 +116,8 @@ TEST(GenerateProgramTest, QAOAMatchesCostAndMixerEvolution) {
       package.decRef(expected);
       package.decRef(*state);
       if (angles.gammas.size() == 1) {
-        ASSERT_TRUE(mlir::succeeded(program->unrollQuantumLoops()));
+        ASSERT_TRUE(mlir::succeeded(
+            program->runPassPipeline("func.func(quantum-loop-unroll)")));
         ASSERT_TRUE(mlir::succeeded(program->cleanup()));
         llvm::DenseMap<mlir::Value, size_t> depths;
         size_t depth = 0;

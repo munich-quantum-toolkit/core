@@ -1252,24 +1252,6 @@ class QCOProgram(Program):
         partial changes; use ``copy()`` to preserve the input.
         """
 
-    def merge_single_qubit_rotation_gates(self) -> None:
-        """Merge adjacent single-qubit gates and commuting rotations across controlled gates."""
-
-    def fuse_single_qubit_unitary_runs(self, *, basis: str = "zyz") -> None:
-        """Fuse single-qubit unitary runs into the chosen decomposition basis."""
-
-    def unroll_quantum_loops(self, *, unroll_factor: int = -1) -> None:
-        """Unroll quantum loops, optionally using a maximum unroll factor."""
-
-    def lift_hadamards(self) -> None:
-        """Move Hadamard gates through compatible operations."""
-
-    def reuse_qubits(self) -> None:
-        """Reuse independent single-qubit allocations."""
-
-    def run_qubit_reuse_pipeline(self) -> None:
-        """Prepare the program for qubit reuse and reuse eligible qubits."""
-
     def decompose_multi_controlled(self, *, min_qubits: int = 3) -> None:
         """Clean up and decompose gates on at least min_qubits qubits.
 
