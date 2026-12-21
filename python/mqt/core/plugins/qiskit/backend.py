@@ -85,7 +85,6 @@ class QDMIBackend(BackendV2):
     Args:
         device: QDMI device wrapper.
         provider: The provider instance that created this backend.
-        device_id: If supplied, must match the open device's ID.
 
     Examples:
         Open a backend by stable device ID:
@@ -97,27 +96,16 @@ class QDMIBackend(BackendV2):
     _job_options: ClassVar[Mapping[str, object]] = {"job_parameters": None}
     _job_parameters: ClassVar[Callable[..., QDMIJobParameters] | None] = None
 
-    def __init__(
-        self,
-        device: QDMIDevice,
-        provider: QDMIProvider | None = None,
-        *,
-        device_id: str | None = None,
-    ) -> None:
+    def __init__(self, device: QDMIDevice, provider: QDMIProvider | None = None) -> None:
         """Initialize the backend with a QDMI device wrapper.
 
         Args:
             device: QDMI device wrapper.
             provider: Provider instance that created this backend.
-            device_id: If supplied, must match the open device's ID.
 
         Raises:
-            ValueError: If the supplied ID differs from the open device's ID.
             UnsupportedDeviceError: If the device cannot be represented in Qiskit's Target model.
         """
-        if device_id is not None and device_id != device.id:
-            msg = "The device ID must match the open QDMI device."
-            raise ValueError(msg)
         super().__init__(name=device.name(), provider=provider, backend_version=device.version())
         self._device = device
         try:

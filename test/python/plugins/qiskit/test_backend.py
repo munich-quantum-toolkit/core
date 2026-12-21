@@ -125,11 +125,10 @@ def test_backend_instantiation(ddsim_backend: QDMIBackend) -> None:
 def test_direct_backend_device_id() -> None:
     """An open device keeps its identity when passed to a backend."""
     device = open_ddsim_device(1)
-    assert QDMIBackend(device).device_id == device.id
-    assert QDMIBackend(device, device_id=device.id).device is device
+    backend = QDMIBackend(device)
+    assert backend.device_id == device.id
+    assert backend.device is device
     assert DDSIMBackend(device=device).device is device
-    with pytest.raises(ValueError, match="must match"):
-        QDMIBackend(device, device_id="other.device")
     with pytest.raises(ValueError, match="num_qubits"):
         DDSIMBackend(device=device, num_qubits=1)
 
