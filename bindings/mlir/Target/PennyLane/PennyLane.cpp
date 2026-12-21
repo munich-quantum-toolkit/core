@@ -16,6 +16,7 @@
 #include "qdmi/Parameters.hpp"
 #include "qdmi/QDMI.hpp"
 
+#include "Array.hpp"
 #include "CircuitRecorder.h"
 #include "QDMIContext.h"
 #include "QDMIDevice.h"
@@ -276,17 +277,13 @@ Returns:
       "samples",
       [](const qdmi::Job& job, size_t numWires, size_t shots,
          size_t programIndex, const std::optional<mlir::ResultLayout>& layout) {
-        std::unique_ptr<std::vector<int8_t>> data;
-        {
+        auto samples = [&] {
           const nb::gil_scoped_release release;
-          data = std::make_unique<std::vector<int8_t>>(runtime::decodeSamples(
-              job, numWires, shots, programIndex, layout));
-        }
-        const nb::capsule owner(data.get(), [](void* pointer) noexcept {
-          delete static_cast<std::vector<int8_t>*>(pointer);
-        });
-        auto* const samples = data.release();
-        return Samples(samples->data(), {shots, numWires}, owner);
+          return runtime::decodeSamples(job, numWires, shots, programIndex,
+                                        layout);
+        }();
+        auto* const data = samples.data();
+        return ownedArray<Samples>(std::move(samples), data, {shots, numWires});
       },
       "job"_a, "num_wires"_a, "shots"_a, "program_index"_a = 0,
       "result_layout"_a = nb::none(),
