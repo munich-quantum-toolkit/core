@@ -83,7 +83,7 @@ TEST(GenerateProgramTest, SerializesTheLargestFanOutWithCompactLoops) {
   ASSERT_TRUE(mlir::succeeded(program));
   // Generation must not expand a gate list with one operation per qubit.
   EXPECT_LT(test::countOperations(program->module()), 150U);
-  test::expectStableJeffSerialization(std::move(*program));
+  test::expectJeffRoundTrip(std::move(*program));
 }
 
 } // namespace mqt::bench

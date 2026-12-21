@@ -30,29 +30,25 @@ using namespace mlir;
 
 SmallVector<Value> vqeAnsatz(qc::QCProgramBuilder& builder,
                              const VQEAnsatz& benchmark) {
-  const auto& options = benchmark.options();
-  const auto size = static_cast<int64_t>(options.qubits);
-  const auto layers = static_cast<int64_t>(options.depth);
-  auto thetas = detail::angleInput(
-      builder, "thetas", static_cast<int64_t>(benchmark.numParameters()));
+  const auto size = static_cast<int64_t>(benchmark.options().qubits);
+  const auto count = static_cast<int64_t>(benchmark.numParameters());
+  auto thetas = detail::angleInput(builder, "thetas", count);
   auto qubits = builder.allocQubitRegisterStorage(size, "qubits");
   auto result =
       builder.allocClassicalBitRegister(size, benchmark.output().name);
-  auto width = builder.indexConstant(size);
-  const auto rotate = [&](Value layer) {
-    auto offset = arith::MulIOp::create(builder, layer, width);
+  auto zero = builder.indexConstant(0);
+  builder.scfFor(0, count, size, [&](Value offset) {
+    auto entangle =
+        arith::CmpIOp::create(builder, arith::CmpIPredicate::ne, offset, zero);
+    builder.scfIf(entangle,
+                  [&] { detail::applyCNOTChain(builder, qubits, size); });
     builder.scfFor(0, size, 1, [&](Value iv) {
       auto index = arith::AddIOp::create(builder, offset, iv);
       auto theta =
           tensor::ExtractOp::create(builder, thetas, ValueRange{index});
       builder.ry(theta, builder.loadQubit(qubits, iv));
     });
-  };
-  builder.scfFor(0, layers, 1, [&](Value layer) {
-    rotate(layer);
-    detail::applyCNOTChain(builder, qubits, size);
   });
-  rotate(builder.indexConstant(layers));
   builder.measureQubitRegister(qubits, result, size);
   return {result};
 }

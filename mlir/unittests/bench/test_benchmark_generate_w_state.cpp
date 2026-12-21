@@ -65,7 +65,7 @@ TEST(GenerateProgramTest, WStatePreservesCoherenceAndStructuredLoops) {
                   1e-10);
       EXPECT_NEAR(amplitude.imag(), 0., 1e-10);
     }
-    test::expectStableJeffSerialization(std::move(*qc));
+    test::expectJeffRoundTrip(std::move(*qc));
     test::expectSamplingMatchesReference(benchmark);
   }
 }
@@ -78,7 +78,7 @@ TEST(GenerateProgramTest, Simulates1024QubitWStateWithoutDenseExtraction) {
   EXPECT_LT(test::countOperations(qc->module()), 100U);
   auto program = std::move(*qc).intoQCO();
   ASSERT_TRUE(mlir::succeeded(program));
-  auto qco = test::roundTripThroughJeff(std::move(*program));
+  auto qco = test::roundTripQCOThroughJeff(std::move(*program));
   auto packageOwner = llvm::cantFail(dd::Package::create(0));
   auto& package = *packageOwner;
   const auto root = mlir::qco::simulateStatevector(

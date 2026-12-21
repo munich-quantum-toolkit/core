@@ -161,7 +161,7 @@ TEST(GenerateProgramTest, PreservesQAOAInputsThroughJeff) {
   ASSERT_TRUE(mlir::succeeded(program));
   EXPECT_EQ(program->parameters(),
             (std::vector<std::string>{"gammas", "betas"}));
-  auto qco = test::roundTripThroughJeff(std::move(*program));
+  auto qco = test::roundTripQCOThroughJeff(std::move(*program));
   auto entry = mlir::mqt::getEntryPoint(qco.module());
   EXPECT_EQ(entry.getNumArguments(), 2);
   for (const auto type : entry.getArgumentTypes()) {
@@ -184,7 +184,7 @@ TEST(GenerateProgramTest, SerializesWideQAOAWithCompactLoops) {
     EXPECT_EQ(program->parameters().size(), 2);
     // Generation must not expand a gate list per vertex or layer.
     EXPECT_LT(test::countOperations(program->module()), 150U);
-    test::expectStableJeffSerialization(std::move(*program));
+    test::expectJeffRoundTrip(std::move(*program));
   }
 }
 

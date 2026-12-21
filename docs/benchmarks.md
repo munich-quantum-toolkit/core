@@ -165,6 +165,11 @@ angles before execution. Pass `copy=True` to
 other angles. The manifest and case ID identify the template. Record the bound
 angles separately to reproduce a run.
 
+For Qiskit export, convert the bound program to QCO and run
+`func.func(quantum-loop-unroll)` with
+{py:meth}`~mqt.core.mlir.QCOProgram.run_pass_pipeline` to resolve loop-indexed
+qubits before calling {py:meth}`~mqt.core.mlir.QCOProgram.to_qiskit`.
+
 ### Arithmetic during execution
 
 Some generated programs compute rotation angles while they run. This keeps large
@@ -720,9 +725,7 @@ C=\sum_{j=0}^{n-1}\frac{1-Z_jZ_{(j+1)\bmod n}}{2},\qquad B=\sum_{j=0}^{n-1} X_j.
 Set `qubits` to at least three and `depth` to the number of layers, which
 defaults to one. For depth $d$, the generated program takes two arrays of $d$
 angles in radians: `gammas` and `betas`. The benchmark does not run an
-optimizer. For Qiskit export, first run the `func.func(quantum-loop-unroll)`
-pipeline with {py:meth}`~mqt.core.mlir.QCOProgram.run_pass_pipeline` to resolve
-loop-indexed qubits.
+optimizer.
 
 The verification reference reports the shot-weighted mean cut and its ratio to
 the cycle's maximum cut, $n-(n\bmod 2)$. These scores measure solution quality,

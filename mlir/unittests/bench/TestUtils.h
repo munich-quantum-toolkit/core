@@ -125,14 +125,14 @@ void expectStructuredCircuit(const Benchmark& benchmark) {
 }
 
 [[nodiscard]] inline mlir::QCOProgram
-roundTripThroughJeff(mlir::QCOProgram&& program) {
+roundTripQCOThroughJeff(mlir::QCOProgram&& program) {
   using ::mqt::test::value;
   auto jeff = value(std::move(program).intoJeff());
   auto restored = value(mlir::JeffProgram::fromBytes(jeff.toBytes()));
   return value(std::move(restored).intoQCO());
 }
 
-inline void expectStableJeffSerialization(mlir::QCProgram&& program) {
+inline void expectJeffRoundTrip(mlir::QCProgram&& program) {
   auto compiled = mlir::runDefaultPipeline(
       mlir::CompilerInput{std::move(program)}, mlir::ProgramFormat::Jeff);
   ASSERT_TRUE(static_cast<bool>(compiled))

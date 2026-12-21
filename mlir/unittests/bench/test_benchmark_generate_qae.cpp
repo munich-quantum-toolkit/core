@@ -90,7 +90,7 @@ TEST(GenerateProgramTest, PreservesQAEGroverPowersInJeff) {
   auto program = generate(benchmark);
   ASSERT_TRUE(mlir::succeeded(program));
   EXPECT_LT(test::countOperations(program->module()), 200U);
-  test::expectStableJeffSerialization(std::move(*program));
+  test::expectJeffRoundTrip(std::move(*program));
 }
 
 } // namespace mqt::bench

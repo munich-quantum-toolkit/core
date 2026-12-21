@@ -60,8 +60,7 @@ TEST(GenerateProgramTest, VQEAnsatzPreservesRelativePhasesAndWireOrder) {
 
 TEST(GenerateProgramTest, EvaluatesVQEAnsatzTrialEnergies) {
   const auto benchmark = value(VQEAnsatz::create({.qubits = 2}));
-  auto program = value(test::generateQCO(benchmark));
-  auto qco = test::roundTripThroughJeff(std::move(program));
+  auto qco = test::roundTripQCOThroughJeff(value(test::generateQCO(benchmark)));
   const std::vector<dd::PauliObservable> observables{
       {
           {.paulis = "XX", .coefficient = -1.},
@@ -95,7 +94,7 @@ TEST(GenerateProgramTest, SamplesBoundVQEAnsatzAfterJeffRoundTrip) {
                             ? std::vector{pi / 4., pi / 4., pi / 2.}
                             : std::vector(benchmark.numParameters(), pi);
     ASSERT_TRUE(mlir::succeeded(program.bindParameters({{"thetas", thetas}})));
-    auto qco = test::roundTripThroughJeff(std::move(program));
+    auto qco = test::roundTripQCOThroughJeff(std::move(program));
     const auto counts =
         value(mlir::qco::sample(mlir::mqt::getEntryPoint(qco.module()), 1, 17));
     EXPECT_EQ(counts, (Counts{{qubits == 1 ? "1" : "001", 1}}));
@@ -105,9 +104,14 @@ TEST(GenerateProgramTest, SamplesBoundVQEAnsatzAfterJeffRoundTrip) {
 TEST(GenerateProgramTest, SerializesWideVQEAnsatzWithCompactLoops) {
   test::expectStructuredCircuit(
       value(VQEAnsatz::create({.qubits = 1'024, .depth = 1'000'000'000})));
-  // Keep the flattened angle index within the signed 32-bit jeff range.
-  test::expectStableJeffSerialization(value(generate(
-      value(VQEAnsatz::create({.qubits = 1'024, .depth = 1'000'000})))));
+  // Even at depth one, the last angle index can overflow in jeff.
+  auto oversized = value(
+      test::generateQCO(value(VQEAnsatz::create({.qubits = 1'073'741'825}))));
+  EXPECT_TRUE(mlir::failed(std::move(oversized).intoJeff()));
+
+  const auto wide =
+      value(VQEAnsatz::create({.qubits = 1'024, .depth = 1'000'000}));
+  test::expectJeffRoundTrip(value(generate(wide)));
 }
 
 } // namespace mqt::bench

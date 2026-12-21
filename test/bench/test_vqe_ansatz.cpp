@@ -17,6 +17,7 @@
 #include "gtest/gtest.h"
 
 #include "llvm/Support/Error.h"
+#include "llvm/Support/JSON.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -66,55 +67,53 @@ TEST(VQEAnsatz, RoundTripsJSON) {
   EXPECT_EQ(toManifestJSON(test::fromManifest<VQEAnsatz>(manifest)), manifest);
   test::expectManifestBenchmark(manifest, "vqe-ansatz");
   EXPECT_NE(manifest.find(R"("reference":{"kind":"none"})"), std::string::npos);
-  EXPECT_NE(caseId(parsed),
-            caseId(llvm::cantFail(VQEAnsatz::create({.qubits = 5}))));
-  auto changed = parsed.options();
-  changed.qubits = 7;
-  EXPECT_NE(caseId(parsed), caseId(llvm::cantFail(VQEAnsatz::create(changed))));
-}
-
-TEST(VQEAnsatz, ResolvesDefaultDepth) {
-  const auto parsed = test::fromInstanceSpecification<VQEAnsatz>(
-      R"({"schema_version":1,"benchmark":"vqe-ansatz","parameters":{"qubits":3}})");
-  const auto defaults = llvm::cantFail(VQEAnsatz::create({.qubits = 3}));
-  EXPECT_EQ(toInstanceSpecificationJSON(parsed),
-            toInstanceSpecificationJSON(defaults));
-  EXPECT_EQ(caseId(parsed), caseId(defaults));
+  const auto omitted = test::fromInstanceSpecification<VQEAnsatz>(
+      R"({"schema_version":1,"benchmark":"vqe-ansatz","parameters":{"qubits":5}})");
+  EXPECT_EQ(omitted.options().depth, 1);
+  EXPECT_EQ(
+      caseId(omitted),
+      caseId(llvm::cantFail(VQEAnsatz::create({.qubits = 5, .depth = 1}))));
+  EXPECT_NE(caseId(parsed), caseId(omitted));
+  EXPECT_NE(caseId(parsed), caseId(llvm::cantFail(
+                                VQEAnsatz::create({.qubits = 7, .depth = 2}))));
 }
 
 TEST(VQEAnsatz, DescribesJSONSchema) {
-  const auto schema = llvm::cantFail(describeBenchmarkJSON("vqe-ansatz"));
-  EXPECT_NE(schema.find(R"("qubits":{"maximum":)" +
-                        std::to_string(VQEAnsatzOptions::MAX_PARAMETERS / 2) +
-                        R"(,"minimum":1,"type":"integer"})"),
-            std::string::npos);
-  EXPECT_NE(schema.find(R"("depth":{"default":1,"maximum":)" +
-                        std::to_string(VQEAnsatzOptions::MAX_PARAMETERS - 1) +
-                        R"(,"minimum":1,"type":"integer"})"),
-            std::string::npos);
-  EXPECT_NE(schema.find(R"("required":["qubits"])"), std::string::npos);
+  const auto schema = llvm::cantFail(
+      llvm::json::parse(llvm::cantFail(describeBenchmarkJSON("vqe-ansatz"))));
+  const auto& parameters =
+      *schema.getAsObject()->getObject("properties")->getObject("parameters");
+  const auto& fields = *parameters.getObject("properties");
+  constexpr auto maximum = VQEAnsatzOptions::MAX_PARAMETERS;
+  EXPECT_EQ(fields,
+            (llvm::json::Object{
+                {"qubits", llvm::json::Object{{"type", "integer"},
+                                              {"minimum", 1},
+                                              {"maximum", maximum / 2}}},
+                {"depth", llvm::json::Object{{"type", "integer"},
+                                             {"minimum", 1},
+                                             {"maximum", maximum - 1},
+                                             {"default", 1}}},
+            }));
+  EXPECT_EQ(*parameters.getArray("required"), llvm::json::Array{"qubits"});
 }
 
 TEST(VQEAnsatz, RejectsInvalidJSONParameters) {
-  for (const auto* parameters : {
-           R"({})",
-           R"({"qubits":0})",
-           R"({"qubits":3,"depth":0})",
-           R"({"qubits":3,"depth":4611686018427387903})",
-       }) {
-    const auto specification =
-        std::string(
-            R"({"schema_version":1,"benchmark":"vqe-ansatz","parameters":)") +
-        parameters + "}";
-    test::expectInvalidJSON(
-        [&] { return parseInstanceSpecificationJSON(specification); }, "");
-  }
-  expectInvalidJSON(
-      [] {
-        return parseInstanceSpecificationJSON(
-            R"({"schema_version":1,"benchmark":"vqe-ansatz","parameters":{"qubits":3,"thetas":[1]}})");
-      },
-      "thetas");
+  const auto reject = [](const std::string& parameters,
+                         const char* diagnostic) {
+    expectInvalidJSON(
+        [&] {
+          return parseInstanceSpecificationJSON(
+              R"({"schema_version":1,"benchmark":"vqe-ansatz","parameters":)" +
+              parameters + "}");
+        },
+        diagnostic);
+  };
+  reject("{}", "qubits");
+  reject(R"({"qubits":0})", "qubits");
+  reject(R"({"qubits":3,"depth":0})", "depth");
+  reject(R"({"qubits":3,"depth":4611686018427387903})", "parameter count");
+  reject(R"({"qubits":3,"thetas":[1]})", "thetas");
 }
 
 TEST(VQEAnsatz, DoesNotDefineAnEvaluation) {
