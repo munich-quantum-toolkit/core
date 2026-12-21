@@ -26,7 +26,7 @@ if find_spec("catalyst") is None:
     pytest.skip("Install Catalyst to run compiled device tests.", allow_module_level=True)
 
 
-def test_captured_workspace_reuses_one_spare_qubit() -> None:
+def test_captured_ancillas_reuse_one_spare_qubit() -> None:
     """Capture allocates two persistent wires and one temporary wire at a time."""
     from .sdk import qp
 

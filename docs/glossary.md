@@ -35,10 +35,10 @@ program qubit
 
 ancilla qubit
 ancilla
-  A helper qubit used as temporary workspace. A
-  clean ancilla starts and ends in the zero state. A dirty ancilla may have an
-  unknown or entangled state. A compilation step that borrows a dirty ancilla
-  must restore its state and correlations before returning it.
+  A qubit that helps perform a computation, for example by storing a partial
+  result. A clean ancilla starts and ends in the zero state. A dirty ancilla
+  can start in an unknown state, possibly entangled with other qubits. A
+  circuit that borrows it must restore its state and correlations.
 
 device qubit
 physical qubit

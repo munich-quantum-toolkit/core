@@ -988,7 +988,7 @@ TEST_F(TargetSynthesisTest, NativeSynthesisFusesSwapWithCx) {
   }
 }
 
-TEST_F(TargetSynthesisTest, OnlyTransferIntoKnownZeroWorkspace) {
+TEST_F(TargetSynthesisTest, OnlyTransferIntoCleanAncillas) {
   const auto target =
       makeUCxTarget(3, Connectivity::fromCouplings({{0, 1}, {0, 2}, {1, 2}}));
   const auto nativeSwap = valid(

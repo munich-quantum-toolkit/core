@@ -2307,13 +2307,13 @@ static void pairBlocks(ModuleOp moduleOp, const CompilerTarget& target,
   }
 }
 
-/// Follow zero-initialized workspace through the SWAPs left by pair fusion.
+/// Follow clean ancillas through the SWAPs left by pair fusion.
 ///
 /// An idle program input can hold an arbitrary state, even on a spare site
 /// that placement assigned after removing unused gates.
-static LogicalResult transferIntoWorkspace(ModuleOp moduleOp,
-                                           const CompilerTarget& target,
-                                           IRRewriter& rewriter) {
+static LogicalResult transferIntoCleanAncillas(ModuleOp moduleOp,
+                                               const CompilerTarget& target,
+                                               IRRewriter& rewriter) {
   auto attr = moduleOp->getAttr(mqt::kLayoutAttr);
   if (!attr) {
     return success();
@@ -2327,18 +2327,18 @@ static LogicalResult transferIntoWorkspace(ModuleOp moduleOp,
   if (!layout->sites || !entry || !entry.getBody().hasOneBlock()) {
     return success();
   }
-  llvm::SmallDenseSet<int64_t, 8> workspace;
+  llvm::SmallDenseSet<int64_t, 8> ancillaSites;
   for (auto position :
        ArrayRef(layout->initial)
            .drop_front(static_cast<size_t>(layout->inputCount))) {
-    workspace.insert((*layout->sites)[static_cast<size_t>(position)]);
+    ancillaSites.insert((*layout->sites)[static_cast<size_t>(position)]);
   }
-  if (workspace.empty()) {
+  if (ancillaSites.empty()) {
     return success();
   }
 
   for (auto root : entry.front().getOps<StaticOp>()) {
-    if (!workspace.erase(static_cast<int64_t>(root.getIndex()))) {
+    if (!ancillaSites.erase(static_cast<int64_t>(root.getIndex()))) {
       continue;
     }
     Value zero = root.getQubit();
@@ -2364,7 +2364,7 @@ static LogicalResult transferIntoWorkspace(ModuleOp moduleOp,
       rewriter.setInsertionPoint(swap);
       zero = emitSwapCX(rewriter, swap, zero);
     }
-    if (workspace.empty()) {
+    if (ancillaSites.empty()) {
       break;
     }
   }
@@ -2606,7 +2606,7 @@ protected:
         (targetBasis->entangler->gate == CompilerTarget::GateKind::CX ||
          targetBasis->entangler->gate == CompilerTarget::GateKind::CZ) &&
         !mqt::usesVirtualCZ(moduleOp) &&
-        failed(transferIntoWorkspace(moduleOp, target, rewriter))) {
+        failed(transferIntoCleanAncillas(moduleOp, target, rewriter))) {
       return signalPassFailure();
     }
     if (targetBasis) {

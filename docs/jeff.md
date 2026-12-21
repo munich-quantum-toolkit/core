@@ -192,9 +192,9 @@ possible extension. The conversion currently supports:
   `{"initial":[1,0],"input_count":1,"routing":[1,0],"sites":[3,9]}` places input
   qubit 0 initially at site 9 and finally at site 3. `initial` and optional
   `routing` are permutations of device positions. Optional `sites` lists site
-  IDs in position order. `input_count` excludes workspace qubits. All integers
-  are nonnegative signed 64-bit values. Untargeted optimization can invalidate
-  an input layout.
+  IDs in position order. `input_count` excludes ancillas. All integers are
+  nonnegative signed 64-bit values. Untargeted optimization can invalidate an
+  input layout.
 
 `qureg.create` groups existing qubits in operand order. `qureg.length` reads the
 extent without consuming the register, including inside borrowing helpers.

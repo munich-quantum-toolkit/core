@@ -684,7 +684,7 @@ static VerificationVerdict compareEffects(DiagramOp left, DiagramOp right,
 // Only constrain the other pairs and copy the graph if needed.
 static OwningOpRef<DiagramOp> maskReadout(DiagramOp map, size_t width,
                                           const detail::Readout& readout,
-                                          bool workspace) {
+                                          bool hasAncillas) {
   auto& body = map.getBody();
   SmallVector<Value> inputs(width), outputs(width);
   for (auto in : body.getOps<InputOp>()) {
@@ -708,14 +708,14 @@ static OwningOpRef<DiagramOp> maskReadout(DiagramOp map, size_t width,
     auto out = attach(builder, outputs[a]);
     EdgeOp::create(builder, out, attach(builder, inputs[b]), false);
   }
-  if (!original && workspace) {
+  if (!original && hasAncillas) {
     original = map.clone();
   }
   return original;
 }
 
 VerificationVerdict detail::verifyOverlap(DiagramOp left, DiagramOp right,
-                                          size_t width, bool workspace,
+                                          size_t width, bool hasAncillas,
                                           int64_t& remaining,
                                           const Readout* readout,
                                           const std::stop_token& stop) {
@@ -728,7 +728,7 @@ VerificationVerdict detail::verifyOverlap(DiagramOp left, DiagramOp right,
     if (readout->mismatch) {
       return NotEquivalent;
     }
-    if (readout->wires.empty() && (!workspace || readout->fixed)) {
+    if (readout->wires.empty() && (!hasAncillas || readout->fixed)) {
       return Equivalent;
     }
   }
@@ -736,9 +736,9 @@ VerificationVerdict detail::verifyOverlap(DiagramOp left, DiagramOp right,
       readout == nullptr || llvm::all_of(readout->wires, [](const auto& pair) {
         return pair.first == pair.second;
       });
-  // An identical projection could still leak workspace.
-  if (!workspace && aligned && left.getSqrt2Power() == right.getSqrt2Power() &&
-      sameGraph(left, right)) {
+  // Even identical maps can fail to return an ancilla to zero.
+  if (!hasAncillas && aligned &&
+      left.getSqrt2Power() == right.getSqrt2Power() && sameGraph(left, right)) {
     if (readout != nullptr ||
         (llvm::mod(left.getScalarPiEighths(), PHASE_PERIOD) ==
              llvm::mod(right.getScalarPiEighths(), PHASE_PERIOD) &&
@@ -762,7 +762,7 @@ VerificationVerdict detail::verifyOverlap(DiagramOp left, DiagramOp right,
     // M = (R L†)^T. The overlap with its mask is the squared Frobenius
     // norm inside equal-outcome blocks. It reaches 2^width exactly when
     // both maps are clean and all joint effects agree.
-    original = maskReadout(right, width, *readout, workspace);
+    original = maskReadout(right, width, *readout, hasAncillas);
     if (!original) {
       return Equivalent;
     }

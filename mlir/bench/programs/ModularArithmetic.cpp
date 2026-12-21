@@ -96,7 +96,7 @@ void multiplyAccumulate(qc::QCProgramBuilder& builder, Value control,
         control,
         builder.loadQubit(multiplicand, loop.getInductionVar()),
     };
-    // Controlled modular translations commute on the clean-workspace domain,
+    // Controlled modular translations commute when the ancilla starts in zero,
     // so their inverses can consume the residues in the same forward order.
     modularAdd(builder, accumulator, width, residue, modulus, controls, work,
                inverse);

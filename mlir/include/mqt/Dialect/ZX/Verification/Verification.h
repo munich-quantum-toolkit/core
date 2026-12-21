@@ -45,12 +45,13 @@ struct Readout {
 /// Test whether the normalized trace of L†R has unit magnitude.
 ///
 /// Both maps must be contractions with the same free inputs and `width`
-/// program outputs. Set workspace for projected ancillas, where the maps
-/// might not be isometries. Transpose the maps only for readout on unrestricted
-/// inputs. With fixed inputs, compare joint effects on the free inputs.
+/// program outputs. Set hasAncillas if either map projects ancillas
+/// onto zero. Such a map need not be an isometry. Transpose the maps only
+/// for readout on unrestricted inputs. With fixed inputs, compare joint
+/// effects on the free inputs.
 /// Consumes the right graph and charges the shared rewrite budget.
 [[nodiscard]] qco::VerificationVerdict
-verifyOverlap(DiagramOp left, DiagramOp right, size_t width, bool workspace,
+verifyOverlap(DiagramOp left, DiagramOp right, size_t width, bool hasAncillas,
               int64_t& remaining, const Readout* readout = nullptr,
               const std::stop_token& stop = {});
 } // namespace detail

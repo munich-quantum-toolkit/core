@@ -233,12 +233,12 @@ TEST(CompilerVerification, RequiresTheFullPeriodAtEachUse) {
   check("gphase(a); rz(4.*arctan(a/4.)) q;", Verdict::Unsupported);
 }
 
-TEST(CompilerVerification, ChecksCleanWorkspaceInLogicalOrder) {
+TEST(CompilerVerification, ChecksCleanAncillasInLogicalOrder) {
   const std::string decl = "input float[64] a; ";
   auto direct = fromQASM(decl + "qubit q; rz(a) q;");
   ASSERT_TRUE(succeeded(direct));
   // Data starts on wire 1 and leaves on wire 0. Copying its bit into a
-  // zero ancilla, rotating the copy and uncomputing implements RZ(a).
+  // clean ancilla, rotating the copy and uncomputing implements RZ(a).
   const auto routed = [&](const std::string& gates) {
     return fromQASM(decl + "qubit[2] q; " + gates + " swap q[0], q[1];");
   };
@@ -266,7 +266,7 @@ TEST(CompilerVerification, ChecksCleanWorkspaceInLogicalOrder) {
   EXPECT_EQ(check(*phase, *direct), Verdict::EquivalentUpToGlobalPhase);
   EXPECT_EQ(check(*clean, *wrong), Verdict::NotEquivalent);
   // The copy only leaks on the excluded input |1>. On |0>, RZ(a)
-  // contributes a global phase and the workspace stays clean.
+  // contributes a global phase and the ancilla stays in zero.
   auto fixed = verify(*direct, *dirty, {.zeroInputs = {0}});
   ASSERT_TRUE(succeeded(fixed));
   EXPECT_EQ(fixed->verdict, Verdict::EquivalentUpToGlobalPhase);
@@ -452,7 +452,7 @@ TEST(CompilerVerification, SimulationBoundsLocalizedPhaseErrors) {
   EXPECT_EQ(result->verdict, Verdict::Inconclusive);
 }
 
-TEST(CompilerVerification, RequiresCleanWorkspaceForEveryAllowedInput) {
+TEST(CompilerVerification, RequiresCleanAncillasForEveryAllowedInput) {
   auto program = QCOProgram::fromMLIRString(R"(
     module attributes {mqt.layout = {initial = array<i64: 0, 1>, input_count = 1 : i64}} {
       func.func @main(%n: index) attributes {mqt.entry_point} {
@@ -487,7 +487,7 @@ TEST(CompilerVerification, RequiresCleanWorkspaceForEveryAllowedInput) {
   ASSERT_TRUE(succeeded(result));
   EXPECT_EQ(result->verdict, Verdict::Equivalent);
 
-  // Neither an identity miter nor samples certify clean workspace.
+  // Neither an identity miter nor samples certify clean ancillas.
   for (auto method : {Method::Alternating, Method::Simulation}) {
     result = qco::verify(entry, entry, {.method = method}, bindings, bindings);
     ASSERT_TRUE(succeeded(result));
@@ -498,7 +498,7 @@ TEST(CompilerVerification, RequiresCleanWorkspaceForEveryAllowedInput) {
   result = qco::verify(entry, entry, {}, bindings, bindings);
   ASSERT_TRUE(succeeded(result));
   EXPECT_EQ(result->verdict, Verdict::Unsupported);
-  // A single allowed input is exhaustive, including workspace.
+  // A single allowed input is exhaustive, including ancillas.
   for (auto method : {Method::Construction, Method::Simulation}) {
     result = qco::verify(entry, identity, {.zeroInputs = {0}, .method = method},
                          bindings);
@@ -734,9 +734,9 @@ TEST(CompilerVerification, ChecksSymbolicReadoutOnFixedInputs) {
   }
 }
 
-TEST(CompilerVerification, ChecksReadoutWithRoutedWorkspace) {
+TEST(CompilerVerification, ChecksReadoutWithRoutedAncilla) {
   // The unwritten bit starts at zero. The routed program measures its
-  // workspace into that bit instead.
+  // ancilla into that bit instead.
   auto direct = fromQASM("qubit q; bit[2] c; c[0] = measure q;");
   ASSERT_TRUE(succeeded(direct));
   const mlir::mqt::QubitLayout layout{
@@ -957,7 +957,7 @@ TEST(CompilerVerification, PreservesPhasesBeforeABasisChange) {
             Verdict::NotEquivalent);
 }
 
-TEST(CompilerVerification, TracesTerminalCopiesAndDiscardsWorkspace) {
+TEST(CompilerVerification, TracesTerminalCopiesAndDiscardsAncillas) {
   auto program = QCOProgram::fromMLIRString(R"(
     module attributes {mqt.layout = {initial = array<i64: 0, 1>, input_count = 1 : i64}} {
       func.func @main() -> (i1, i1) attributes {mqt.entry_point} {

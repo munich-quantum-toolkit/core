@@ -2564,7 +2564,7 @@ FailureOr<DDWireLayout> resolveDDWireLayout(func::FuncOp func,
         layout && layout->routing
             ? static_cast<size_t>((*layout->routing)[initial])
             : initial;
-    // Only absent workspace fixed by routing is an unused identity factor.
+    // Only absent ancillas that routing leaves in place act as identities.
     if (slot >= result.numInputs && initial == finalPosition &&
         !wires[initial]) {
       continue;

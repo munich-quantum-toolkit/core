@@ -75,8 +75,9 @@ struct DDWireRoot {
 /// Program qubits in a concrete DD gate visit.
 ///
 /// Both maps are permutations from program positions to compact wire indices.
-/// The first `numInputs` positions are data. Remaining positions are workspace
-/// that a coherent comparison must initialize to zero and prove clean on exit.
+/// The first `numInputs` positions hold program qubits. The rest hold ancillas.
+/// A coherent comparison initializes each ancilla to zero and verifies that
+/// it returns to zero.
 /// Indices at or above the root count denote identity wires with no gates.
 /// For program qubit `i`, use `inputWires[i]` before the gates and
 /// `outputWires[i]` afterward.
