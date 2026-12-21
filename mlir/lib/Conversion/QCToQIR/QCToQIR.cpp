@@ -327,8 +327,6 @@ static LogicalResult reserveRegisterResults(ModuleOp moduleOp,
   return success();
 }
 
-namespace {
-
 /// A write-only output needs no memory if each bit has one unconditional
 /// definition at most. Unwritten bits keep their initial zero.
 static bool canRecordBooleanValues(cbit::AllocOp alloc) {
@@ -345,6 +343,8 @@ static bool canRecordBooleanValues(cbit::AllocOp alloc) {
     return index && written.insert(*index).second;
   });
 }
+
+namespace {
 
 /// Converts `cbit.alloc` to static result pointers or register storage.
 ///
