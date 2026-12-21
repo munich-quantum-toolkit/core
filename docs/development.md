@@ -701,10 +701,10 @@ combine this mode with `--emit`, target compilation, or the decomposition
 convenience flag. Supply already reduced input for the pass's supported subset.
 
 Ordinary compilation with `--pass-pipeline` retains its required preparation and
-cleanup stages around the supplied QCO pipeline. `--passes` is an alias for the
-same textual syntax; individual pass flags are not supported. The CLI and
-library share QCO pass and upstream transform registration. The driver also
-registers its conversion passes so they can be selected for debugging.
+cleanup stages around the supplied QCO pipeline. Individual pass flags are not
+supported. The CLI and library share QCO pass and upstream transform
+registration. The driver also registers its conversion passes so they can be
+selected for debugging.
 
 (compiler-profiling)=
 

@@ -109,13 +109,11 @@ if(NOT gate_count EQUAL 2)
   message(FATAL_ERROR "Isolated pipeline changed the input: ${output}")
 endif()
 
-foreach(option IN ITEMS pass-pipeline passes)
-  run_compiler(0 "${reduced}" --run-pipeline
-               "--${option}=builtin.module(func.func(simplify-quantum,canonicalize,cse))")
-  if(output MATCHES "qco.h")
-    message(FATAL_ERROR "${option} did not run the registered optimization passes: ${output}")
-  endif()
-endforeach()
+run_compiler(0 "${reduced}" --run-pipeline
+             "--pass-pipeline=builtin.module(func.func(simplify-quantum,canonicalize,cse))")
+if(output MATCHES "qco.h")
+  message(FATAL_ERROR "pass-pipeline did not run the registered optimization passes: ${output}")
+endif()
 
 # Both pipeline routes require registered passes and a module anchor.
 foreach(mode IN ITEMS --run-pipeline --emit=qco-optimized)
