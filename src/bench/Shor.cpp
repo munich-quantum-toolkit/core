@@ -10,7 +10,9 @@
 
 #include "bench/Shor.hpp"
 
+#include "bench/BenchmarkBase.hpp"
 #include "bench/Evaluation.hpp"
+#include "bench/Fields.hpp"
 
 #include "EvaluationUtils.hpp"
 
@@ -122,20 +124,18 @@ recoverFactors(const ShorOptions& options, uint64_t numerator,
 } // namespace
 
 Shor::Shor(ShorOptions options)
-    : options_(options),
-      output_{
-          .name = "result",
-          .width = 2 * static_cast<size_t>(std::bit_width(options_.number)),
-      } {}
+    : BenchmarkBase(options,
+                    2 * static_cast<size_t>(std::bit_width(options.number))) {}
 
 llvm::Expected<Shor> Shor::create(ShorOptions options) {
-  if (options.number < 3 || options.number > ShorOptions::MAX_NUMBER ||
-      options.number % 2 == 0) {
-    return llvm::createStringError(
-        std::errc::invalid_argument,
-        "Shor number must be odd and between 3 and 2^31 - 1");
+  if (auto error = validateFields(options, "Shor")) {
+    return error;
   }
-  if (options.base <= 1 || options.base >= options.number ||
+  if (options.number % 2 == 0) {
+    return llvm::createStringError(std::errc::invalid_argument,
+                                   "Shor number must be odd");
+  }
+  if (options.base >= options.number ||
       std::gcd(options.base, options.number) != 1) {
     return llvm::createStringError(
         std::errc::invalid_argument,
@@ -143,9 +143,6 @@ llvm::Expected<Shor> Shor::create(ShorOptions options) {
   }
   return Shor(options);
 }
-
-const ShorOptions& Shor::options() const noexcept { return options_; }
-const Output& Shor::output() const noexcept { return output_; }
 
 llvm::Expected<ShorEvaluation> Shor::evaluate(const Counts& counts) const {
   auto total = detail::validateCounts(counts, output_.width);

@@ -10,7 +10,9 @@
 
 #include "bench/BV.hpp"
 
+#include "bench/BenchmarkBase.hpp"
 #include "bench/Evaluation.hpp"
+#include "bench/Fields.hpp"
 
 #include "EvaluationUtils.hpp"
 
@@ -18,37 +20,24 @@
 
 #include <cassert>
 #include <string_view>
-#include <system_error>
 #include <utility>
 
 namespace mqt::bench {
 
-BV::BV(BVOptions options)
-    : options_(std::move(options)),
-      output_{.name = "result", .width = options_.hiddenBitstring.size()} {}
+BV::BV(BVOptions options) : BenchmarkBase(std::move(options)) {
+  output_.width = options_.hiddenBitstring.size();
+}
 
 llvm::Expected<BV> BV::create(BVOptions options) {
-  const auto width = options.hiddenBitstring.size();
-  if (width == 0 || width > BVOptions::MAX_BITS) {
-    return llvm::createStringError(
-        std::errc::invalid_argument,
-        "Bernstein--Vazirani requires a hidden bitstring of width 1 through "
-        "1000000");
-  }
-  if (auto error = detail::validateOutcome(options.hiddenBitstring, width)) {
+  if (auto error = validateFields(options, "Bernstein--Vazirani")) {
     return error;
   }
-  if (options.method != BVMethod::Static &&
-      options.method != BVMethod::Dynamic) {
-    return llvm::createStringError(std::errc::invalid_argument,
-                                   "unknown Bernstein--Vazirani method");
+  if (auto error = detail::validateOutcome(options.hiddenBitstring,
+                                           options.hiddenBitstring.size())) {
+    return error;
   }
   return BV(std::move(options));
 }
-
-const BVOptions& BV::options() const noexcept { return options_; }
-
-const Output& BV::output() const noexcept { return output_; }
 
 double BV::probability(const std::string_view outcome) const {
   assert(outcome.size() == output_.width &&

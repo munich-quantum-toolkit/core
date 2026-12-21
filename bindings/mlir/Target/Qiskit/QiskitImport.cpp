@@ -824,35 +824,10 @@ packRegister(mlir::qc::QCProgramBuilder& builder,
   if (auto storage = registerStorage(classicalBits, rootClbitMap, reg)) {
     return mlir::cbit::ReadOp::create(builder, type, storage).getResult();
   }
-  llvm::SmallVector<mlir::Value> terms;
-  terms.reserve(reg.bits.size());
-  for (size_t index = 0; index < reg.bits.size(); ++index) {
-    auto bit = castInteger(
-        builder,
-        loadClassicalBit(builder, classicalBits, rootClbitMap, reg.bits[index]),
-        type);
-    if (index != 0U) {
-      bit = mlir::arith::ShLIOp::create(builder, bit,
-                                        integerConstant(builder, width, index))
-                .getResult();
-    }
-    terms.push_back(bit);
-  }
-  while (terms.size() > 1U) {
-    const auto reducedSize = (terms.size() + 1U) / 2U;
-    for (size_t index = 0U; index < reducedSize; ++index) {
-      const auto left = 2U * index;
-      if (left + 1U < terms.size()) {
-        terms[index] =
-            mlir::arith::OrIOp::create(builder, terms[left], terms[left + 1U])
-                .getResult();
-      } else {
-        terms[index] = terms[left];
-      }
-    }
-    terms.resize(reducedSize);
-  }
-  return terms.front();
+  auto bits = llvm::map_to_vector(reg.bits, [&](uint32_t bit) {
+    return loadClassicalBit(builder, classicalBits, rootClbitMap, bit);
+  });
+  return mlir::mqt::buildPackedBits(builder, builder.getLoc(), bits);
 }
 
 namespace {
@@ -2342,13 +2317,10 @@ static void emitStore(mlir::qc::QCProgramBuilder& builder,
       mlir::cbit::WriteOp::create(builder, value, storage);
       return;
     }
-    for (auto [position, bit] : llvm::enumerate(reg.bits)) {
-      auto element = value;
-      if (position != 0U) {
-        element = mlir::arith::ShRUIOp::create(
-            builder, value, integerConstant(builder, source.width, position));
-      }
-      store(bit, castInteger(builder, element, builder.getI1Type()));
+    llvm::SmallVector<mlir::Value> bits;
+    mlir::mqt::buildSplitBits(builder, builder.getLoc(), value, bits);
+    for (auto [bit, element] : llvm::zip_equal(reg.bits, bits)) {
+      store(bit, element);
     }
     return;
   }

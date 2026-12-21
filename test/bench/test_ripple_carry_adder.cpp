@@ -44,19 +44,19 @@ TEST(RippleCarryAdder, EvaluatesCarryBeyondMachineWidth) {
   }));
   EXPECT_EQ(fixed.expectedResult(), zeros);
   const auto restored =
-      llvm::cantFail(rippleCarryAdderFromManifestJSON(toManifestJSON(fixed)));
+      test::fromManifest<RippleCarryAdder>(toManifestJSON(fixed));
   EXPECT_EQ(restored.options().kind, RippleCarryAdderKind::Fixed);
 }
 
 TEST(RippleCarryAdder, ResolvesDefaultsAndExplicitParameters) {
-  const auto defaults = llvm::cantFail(rippleCarryAdderFromInstanceSpecificationJSON(
-      R"({"schema_version":1,"benchmark":"ripple-carry-adder","parameters":{"addend":"00","accumulator":"01"}})"));
+  const auto defaults = test::fromInstanceSpecification<RippleCarryAdder>(
+      R"({"schema_version":1,"benchmark":"ripple-carry-adder","parameters":{"addend":"00","accumulator":"01"}})");
   EXPECT_EQ(defaults.expectedResult(), "001");
   EXPECT_EQ(defaults.options().kind, RippleCarryAdderKind::Full);
   EXPECT_EQ(defaults.options().method, RippleCarryAdderMethod::CDKM);
   EXPECT_FALSE(defaults.options().carryIn);
-  const auto selected = llvm::cantFail(rippleCarryAdderFromInstanceSpecificationJSON(
-      R"({"schema_version":1,"benchmark":"ripple-carry-adder","parameters":{"method":"vbe","kind":"half","addend":"00","accumulator":"01"}})"));
+  const auto selected = test::fromInstanceSpecification<RippleCarryAdder>(
+      R"({"schema_version":1,"benchmark":"ripple-carry-adder","parameters":{"method":"vbe","kind":"half","addend":"00","accumulator":"01"}})");
   EXPECT_NE(caseId(defaults), caseId(selected));
   EXPECT_EQ(selected.options().method, RippleCarryAdderMethod::VBE);
   EXPECT_EQ(selected.options().kind, RippleCarryAdderKind::Half);
@@ -104,8 +104,7 @@ TEST(RippleCarryAdder, RejectsInvalidParameters) {
             R"({"schema_version":1,"benchmark":"ripple-carry-adder","parameters":)"} +
         parameters + "}";
     test::expectInvalidJSON(
-        [&] { return rippleCarryAdderFromInstanceSpecificationJSON(instance); },
-        "");
+        [&] { return parseInstanceSpecificationJSON(instance); }, "");
   }
   // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
   constexpr auto invalidMethod = static_cast<RippleCarryAdderMethod>(2);

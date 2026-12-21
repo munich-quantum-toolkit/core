@@ -70,29 +70,27 @@ TEST(RepeatUntilSuccess, EvaluatesTheReferenceWithoutASuccessOutcome) {
 }
 
 TEST(RepeatUntilSuccess, RoundTripsJSON) {
-  const auto defaults = llvm::cantFail(repeatUntilSuccessFromInstanceSpecificationJSON(
-      R"({"schema_version":1,"benchmark":"repeat-until-success","parameters":{}})"));
+  const auto defaults = test::fromInstanceSpecification<RepeatUntilSuccess>(
+      R"({"schema_version":1,"benchmark":"repeat-until-success","parameters":{}})");
   EXPECT_EQ(
       toInstanceSpecificationJSON(defaults),
       R"({"benchmark":"repeat-until-success","parameters":{"data_qubits":1},"schema_version":1})");
 
   const auto benchmark = llvm::cantFail(RepeatUntilSuccess::create());
   const auto manifest = toManifestJSON(benchmark);
-  EXPECT_EQ(toManifestJSON(
-                llvm::cantFail(repeatUntilSuccessFromManifestJSON(manifest))),
+  EXPECT_EQ(toManifestJSON(test::fromManifest<RepeatUntilSuccess>(manifest)),
             manifest);
   test::expectManifestBenchmark(manifest, "repeat-until-success");
   EXPECT_NE(manifest.find("\"model\":\"repeat_until_success\""),
             std::string::npos);
   EXPECT_NE(manifest.find("\"parameters\":{\"data_qubits\":1}"),
             std::string::npos);
-  EXPECT_EQ(
-      llvm::cantFail(
-          repeatUntilSuccessFromManifestJSON(toManifestJSON(
-              llvm::cantFail(RepeatUntilSuccess::create({.dataQubits = 32})))))
-          .options()
-          .dataQubits,
-      32U);
+  EXPECT_EQ(test::fromManifest<RepeatUntilSuccess>(
+                toManifestJSON(llvm::cantFail(
+                    RepeatUntilSuccess::create({.dataQubits = 32}))))
+                .options()
+                .dataQubits,
+            32U);
 }
 
 TEST(RepeatUntilSuccess, UsesSemanticCaseIds) {
@@ -116,7 +114,7 @@ TEST(RepeatUntilSuccess, RejectsInvalidJSONParameters) {
   for (const auto* width : {"0", "1000001", "-1", "1.5", "true", "\"5\""}) {
     test::expectInvalidJSON(
         [&] {
-          return repeatUntilSuccessFromInstanceSpecificationJSON(
+          return parseInstanceSpecificationJSON(
               std::string(
                   R"({"schema_version":1,"benchmark":"repeat-until-success","parameters":{"data_qubits":)") +
               width + "}}");
@@ -125,7 +123,7 @@ TEST(RepeatUntilSuccess, RejectsInvalidJSONParameters) {
   }
   expectInvalidJSON(
       [] {
-        return repeatUntilSuccessFromInstanceSpecificationJSON(
+        return parseInstanceSpecificationJSON(
             R"({"schema_version":1,"benchmark":"repeat-until-success","parameters":{"attempts":1}})");
       },
       "attempts");

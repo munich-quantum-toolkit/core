@@ -100,8 +100,7 @@ enum class AllocationMode : uint8_t {
 verifyTensorSlot(qtensor::InsertOp insert,
                  const DenseMap<Value, Value>& origins) {
   const auto origin = [&](Value value) {
-    auto known = origins.lookup(value);
-    return known ? known : value;
+    return origins.lookup_or(value, value);
   };
   auto extract = origin(insert.getScalar()).getDefiningOp<qtensor::ExtractOp>();
   if (!extract || origin(extract.getTensor()) != origin(insert.getDest())) {
@@ -205,10 +204,7 @@ verifyConversionInput(ModuleOp moduleOp, AllocationMode& mode, bool& hasJoin) {
   qco::TensorLifetimeAnalysis lifetimes;
   SmallVector<Value> registers;
   DenseMap<Value, SmallVector<std::pair<qco::SinkOp, Value>>> discarded;
-  const auto origin = [&](Value v) {
-    auto root = origins.lookup(v);
-    return root ? root : v;
-  };
+  const auto origin = [&](Value v) { return origins.lookup_or(v, v); };
   auto result = moduleOp.walk([&](Operation* op) -> WalkResult {
     if (isa<qco::StaticOp, qco::AllocOp, qtensor::AllocOp>(op)) {
       const auto requested = isa<qco::StaticOp>(op) ? AllocationMode::Static
@@ -1427,8 +1423,8 @@ static LogicalResult resolveGroup(ArrayRef<Operation*> ops, size_t capacity,
       original.replaceAllUsesWith(wire);
       extract.getOutTensor().replaceAllUsesWith(extract.getTensor());
     } else if (auto insert = dyn_cast<qtensor::InsertOp>(op)) {
-      auto key = origins.lookup(insert.getScalar());
-      auto it = opened.find(key ? key : insert.getScalar());
+      auto it = opened.find(
+          origins.lookup_or(insert.getScalar(), insert.getScalar()));
       if (it == opened.end()) {
         return op->emitError("no matching register extraction");
       }

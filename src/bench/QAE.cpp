@@ -10,6 +10,7 @@
 
 #include "bench/QAE.hpp"
 
+#include "bench/BenchmarkBase.hpp"
 #include "bench/Evaluation.hpp"
 
 #include "EvaluationUtils.hpp"
@@ -48,12 +49,8 @@ double phasePeak(double peak, double bin, double bins) {
 
 } // namespace
 
-QAE::QAE(QAEOptions options)
-    : options_(std::move(options)),
-      output_{
-          .name = "result",
-          .width = options_.problem.goodStates.front().size(),
-      } {
+QAE::QAE(QAEOptions options) : BenchmarkBase(std::move(options)) {
+  output_.width = options_.problem.goodStates.front().size();
   if (const auto* canonical = std::get_if<QAECanonical>(&options_.method)) {
     output_.width = canonical->precision;
   }
@@ -87,10 +84,6 @@ llvm::Expected<QAE> QAE::create(QAEOptions options) {
   }
   return QAE(std::move(options));
 }
-
-const QAEOptions& QAE::options() const noexcept { return options_; }
-
-const Output& QAE::output() const noexcept { return output_; }
 
 std::optional<size_t> QAE::groverIterations() const noexcept {
   if (const auto* likelihood =

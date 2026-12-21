@@ -10,7 +10,9 @@
 
 #pragma once
 
+#include "bench/BenchmarkBase.hpp"
 #include "bench/Evaluation.hpp"
+#include "bench/Fields.hpp"
 #include "bench/mqt_core_bench_export.h"
 
 #include "llvm/Support/Error.h"
@@ -18,6 +20,7 @@
 #include <cstddef>
 #include <string>
 #include <string_view>
+#include <tuple>
 
 namespace mqt::bench {
 
@@ -29,18 +32,21 @@ struct DJOptions {
   std::string mask;
   /// Constant term of the affine oracle.
   bool offset = false;
+
+  static constexpr std::tuple FIELDS{
+      bitstring("mask", &DJOptions::mask, 1, MAX_BITS),
+      flag("offset", &DJOptions::offset),
+  };
 };
 
 /// Benchmark for the Deutsch–Jozsa algorithm.
 ///
 /// The oracle is constant for an all-zero mask and balanced otherwise.
 /// The ideal result is the mask for either value of the offset.
-class MQT_CORE_BENCH_EXPORT DJ final {
+class MQT_CORE_BENCH_EXPORT DJ final : public BenchmarkBase<DJ, DJOptions> {
 public:
   [[nodiscard]] static llvm::Expected<DJ> create(DJOptions options);
 
-  [[nodiscard]] const DJOptions& options() const noexcept;
-  [[nodiscard]] const Output& output() const noexcept;
   /// Return the ideal probability of a big-endian logical outcome.
   ///
   /// Requires a binary outcome of output().width bits.
@@ -50,9 +56,6 @@ public:
 
 private:
   explicit DJ(DJOptions options);
-
-  DJOptions options_;
-  Output output_;
 };
 
 } // namespace mqt::bench

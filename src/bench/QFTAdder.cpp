@@ -10,7 +10,9 @@
 
 #include "bench/QFTAdder.hpp"
 
+#include "bench/BenchmarkBase.hpp"
 #include "bench/Evaluation.hpp"
+#include "bench/Fields.hpp"
 
 #include "AdderUtils.hpp"
 #include "EvaluationUtils.hpp"
@@ -30,19 +32,11 @@
 namespace mqt::bench {
 
 QFTAdder::QFTAdder(QFTAdderOptions options)
-    : options_(std::move(options)), output_{.name = "result", .width = 0} {}
+    : BenchmarkBase(std::move(options)) {}
 
 llvm::Expected<QFTAdder> QFTAdder::create(QFTAdderOptions options) {
-  if (options.method != QFTAdderMethod::Register &&
-      options.method != QFTAdderMethod::Constant) {
-    return llvm::createStringError(
-        std::errc::invalid_argument,
-        "QFT adder method must be register or constant");
-  }
-  if (options.overflow != QFTAdderOverflow::Wrap &&
-      options.overflow != QFTAdderOverflow::Carry) {
-    return llvm::createStringError(std::errc::invalid_argument,
-                                   "QFT adder overflow must be wrap or carry");
+  if (auto error = validateFields(options, "QFT adder")) {
+    return error;
   }
   const auto width = options.addend.size();
   const auto carry = options.overflow == QFTAdderOverflow::Carry;
@@ -72,10 +66,6 @@ llvm::Expected<QFTAdder> QFTAdder::create(QFTAdderOptions options) {
   }
   return benchmark;
 }
-
-const QFTAdderOptions& QFTAdder::options() const noexcept { return options_; }
-
-const Output& QFTAdder::output() const noexcept { return output_; }
 
 const std::optional<std::string>& QFTAdder::expectedResult() const noexcept {
   return expectedResult_;

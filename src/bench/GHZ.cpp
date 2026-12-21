@@ -10,9 +10,11 @@
 
 #include "bench/GHZ.hpp"
 
+#include "bench/BenchmarkBase.hpp"
 #include "bench/Evaluation.hpp"
+#include "bench/Fields.hpp"
 
-#include "EvaluationUtils.hpp"
+#include "EvaluationUtils.hpp" // IWYU pragma: keep
 
 #include "llvm/Support/Error.h"
 
@@ -24,23 +26,11 @@
 
 namespace mqt::bench {
 
-GHZ::GHZ(GHZOptions options)
-    : options_(options), output_{.name = "result", .width = options_.qubits} {}
+GHZ::GHZ(GHZOptions options) : BenchmarkBase(options, options.qubits) {}
 
 llvm::Expected<GHZ> GHZ::create(GHZOptions options) {
-  if (options.qubits == 0 || options.qubits > GHZOptions::MAX_QUBITS) {
-    return llvm::createStringError(std::errc::invalid_argument,
-                                   "GHZ qubits must be between 1 and 1000000");
-  }
-  if (options.topology != GHZTopology::Linear &&
-      options.topology != GHZTopology::Star &&
-      options.topology != GHZTopology::MeasurementBased) {
-    return llvm::createStringError(std::errc::invalid_argument,
-                                   "unknown GHZ topology");
-  }
-  if (options.basis != GHZBasis::Z && options.basis != GHZBasis::X) {
-    return llvm::createStringError(std::errc::invalid_argument,
-                                   "unknown GHZ measurement basis");
+  if (auto error = validateFields(options, "GHZ")) {
+    return error;
   }
   if (options.basis == GHZBasis::X &&
       options.qubits > GHZOptions::MAX_X_BASIS_QUBITS) {
@@ -50,10 +40,6 @@ llvm::Expected<GHZ> GHZ::create(GHZOptions options) {
   }
   return GHZ(options);
 }
-
-const GHZOptions& GHZ::options() const noexcept { return options_; }
-
-const Output& GHZ::output() const noexcept { return output_; }
 
 double GHZ::probability(const std::string_view outcome) const {
   assert(outcome.size() == output_.width &&
@@ -75,8 +61,6 @@ double GHZ::probability(const std::string_view outcome) const {
   return std::ldexp(1., 1 - static_cast<int>(options_.qubits));
 }
 
-llvm::Expected<Evaluation> GHZ::evaluate(const Counts& counts) const {
-  return detail::evaluate(*this, counts);
-}
+template class BenchmarkBase<GHZ, GHZOptions>;
 
 } // namespace mqt::bench

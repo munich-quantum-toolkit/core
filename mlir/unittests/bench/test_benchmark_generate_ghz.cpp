@@ -19,20 +19,12 @@
 
 #include "llvm/Support/Error.h"
 
-#include <array>
-
 namespace mqt::bench {
 
-constexpr std::array GHZ_TOPOLOGIES{
-    GHZTopology::Linear,
-    GHZTopology::Star,
-    GHZTopology::MeasurementBased,
-};
-
 TEST(GenerateProgramTest, SamplesEveryGHZVariantAgainstReference) {
-  for (const auto topology : GHZ_TOPOLOGIES) {
+  for (const auto& [name, topology] : GHZ_TOPOLOGIES) {
     for (const auto basis : {GHZBasis::Z, GHZBasis::X}) {
-      SCOPED_TRACE(static_cast<int>(topology));
+      SCOPED_TRACE(name);
       SCOPED_TRACE(static_cast<int>(basis));
       test::expectSamplingMatchesReference(llvm::cantFail(
           GHZ::create({.qubits = 3, .topology = topology, .basis = basis})));
@@ -41,7 +33,7 @@ TEST(GenerateProgramTest, SamplesEveryGHZVariantAgainstReference) {
 }
 
 TEST(GenerateProgramTest, KeepsLargestGHZStructured) {
-  for (const auto topology : GHZ_TOPOLOGIES) {
+  for (const auto& [name, topology] : GHZ_TOPOLOGIES) {
     auto program = generate(llvm::cantFail(GHZ::create({
         .qubits = GHZOptions::MAX_QUBITS,
         .topology = topology,

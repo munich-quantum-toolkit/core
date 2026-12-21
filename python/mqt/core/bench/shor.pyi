@@ -75,14 +75,6 @@ class Shor:
     def case_id(self) -> str:
         """The stable semantic case ID."""
 
-    @staticmethod
-    def from_instance_specification_json(json: str, *, source: str = "<instance-specification>") -> Shor:
-        """Parse a strict benchmark instance specification."""
-
-    @staticmethod
-    def from_manifest_json(json: str, *, source: str = "<manifest>") -> Shor:
-        """Parse a strict benchmark manifest."""
-
 class FactorStatus(enum.Enum):
     """Outcome of a factoring workflow."""
 

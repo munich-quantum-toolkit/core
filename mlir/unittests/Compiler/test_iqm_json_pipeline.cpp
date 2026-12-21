@@ -40,14 +40,14 @@ static TargetEnvironment makeIQMEnvironment() {
       llvm::cantFail(Capability::create("measure", 1, 0)),
   };
   auto target = llvm::cantFail(CompilerTarget::create(
-      "sparse-iqm",
       {
           llvm::cantFail(Site::create(5, "readout-b")),
           llvm::cantFail(Site::create(17, "readout-a")),
           llvm::cantFail(Site::create(42, "spare")),
       },
       CompilerTarget::Connectivity::allToAll(),
-      CompilerTarget::NativeOperations::fromOperations(capabilities)));
+      CompilerTarget::NativeOperations::fromOperations(capabilities),
+      std::nullopt, "sparse-iqm"));
   auto payload = llvm::cantFail(
       PayloadSpecification::create({.id = "iqm-json"}, {}, true));
   return {target, std::move(payload)};

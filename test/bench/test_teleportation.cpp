@@ -47,17 +47,16 @@ TEST(Teleportation, ChecksTheTeleportedState) {
 }
 
 TEST(Teleportation, RoundTripsJSON) {
-  const auto parsed = llvm::cantFail(teleportationFromInstanceSpecificationJSON(
-      R"({"schema_version":1,"benchmark":"teleportation","parameters":{}})"));
+  const auto parsed = test::fromInstanceSpecification<Teleportation>(
+      R"({"schema_version":1,"benchmark":"teleportation","parameters":{}})");
   EXPECT_EQ(
       toInstanceSpecificationJSON(parsed),
       R"({"benchmark":"teleportation","parameters":{},"schema_version":1})");
 
   const Teleportation benchmark;
   const auto manifest = toManifestJSON(benchmark);
-  EXPECT_EQ(
-      toManifestJSON(llvm::cantFail(teleportationFromManifestJSON(manifest))),
-      manifest);
+  EXPECT_EQ(toManifestJSON(test::fromManifest<Teleportation>(manifest)),
+            manifest);
   test::expectManifestBenchmark(manifest, "teleportation");
   EXPECT_NE(manifest.find("\"model\":\"teleportation\""), std::string::npos);
   EXPECT_NE(manifest.find("\"parameters\":{}"), std::string::npos);
@@ -80,7 +79,7 @@ TEST(Teleportation, DescribesJSONSchema) {
 TEST(Teleportation, RejectsInvalidJSONParameters) {
   expectInvalidJSON(
       [] {
-        return teleportationFromInstanceSpecificationJSON(
+        return parseInstanceSpecificationJSON(
             R"({"schema_version":1,"benchmark":"teleportation","parameters":{"qubits":3}})");
       },
       "qubits");

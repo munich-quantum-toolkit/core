@@ -1266,17 +1266,6 @@ sample(PythonInputTypes& types, const nb::handle program, size_t shots,
   });
 }
 
-template <class Benchmark>
-[[nodiscard]] static mlir::QCProgram
-generateBenchmark(const Benchmark& benchmark) {
-  auto generated = bench::generate(benchmark);
-  if (mlir::failed(generated)) {
-    throw nb::builtin_exception(nb::exception_type::runtime_error,
-                                "failed to generate benchmark");
-  }
-  return std::move(*generated);
-}
-
 [[nodiscard]] static llvm::Expected<std::string>
 exportQPY(mlir::QCProgram program) {
   const nb::gil_scoped_acquire acquire;
@@ -1332,11 +1321,6 @@ void registerMLIR(nb::module_& m) {
   nb::module_::import_("typing");
   const auto inputTypes = std::make_shared<PythonInputTypes>();
   [[maybe_unused]] const auto initialQiskitType = inputTypes->quantumCircuit();
-
-#define MQT_BENCHMARK_FAMILY(TYPE, STEM, ID, DEFINITION_VERSION)               \
-  m.def("_generate_benchmark", &generateBenchmark<bench::TYPE>, "benchmark"_a, \
-        "Generate the QC program for a benchmark instance.");
-#include "bench/BenchmarkFamilies.inc"
 
   nb::enum_<mlir::QIRProfile>(m, "QIRProfile", "QIR target profiles.")
       .value("BASE", mlir::QIRProfile::Base, "The QIR Base Profile.")
@@ -1812,62 +1796,27 @@ Returns:
           "Whether compilation assigns program qubits to device sites.")
       .def(
           "__init__",
-          [](mlir::CompilerTarget& self, const size_t numSites,
-             mlir::CompilerTarget::Connectivity connectivity,
-             mlir::CompilerTarget::NativeOperations nativeOperations,
-             std::optional<mlir::CompilerTarget::DurationUnit> durationUnit) {
-            constructFromExpected(self, mlir::CompilerTarget::create(
-                                            numSites, std::move(connectivity),
-                                            std::move(nativeOperations),
-                                            std::move(durationUnit)));
-          },
-          "num_sites"_a, nb::kw_only(), "connectivity"_a, "native_operations"_a,
-          "duration_unit"_a = nb::none())
-      .def(
-          "__init__",
-          [](mlir::CompilerTarget& self, std::string name,
-             const size_t numSites,
-             mlir::CompilerTarget::Connectivity connectivity,
-             mlir::CompilerTarget::NativeOperations nativeOperations,
-             std::optional<mlir::CompilerTarget::DurationUnit> durationUnit) {
-            constructFromExpected(
-                self, mlir::CompilerTarget::create(std::move(name), numSites,
-                                                   std::move(connectivity),
-                                                   std::move(nativeOperations),
-                                                   std::move(durationUnit)));
-          },
-          "name"_a, "num_sites"_a, nb::kw_only(), "connectivity"_a,
-          "native_operations"_a, "duration_unit"_a = nb::none())
-      .def(
-          "__init__",
           [](mlir::CompilerTarget& self,
-             std::vector<mlir::CompilerTarget::Site> sites,
+             std::variant<size_t, std::vector<mlir::CompilerTarget::Site>>
+                 sites,
              mlir::CompilerTarget::Connectivity connectivity,
              mlir::CompilerTarget::NativeOperations nativeOperations,
-             std::optional<mlir::CompilerTarget::DurationUnit> durationUnit) {
+             std::optional<mlir::CompilerTarget::DurationUnit> durationUnit,
+             std::optional<std::string> name) {
             constructFromExpected(
-                self, mlir::CompilerTarget::create(std::move(sites),
-                                                   std::move(connectivity),
-                                                   std::move(nativeOperations),
-                                                   std::move(durationUnit)));
+                self, std::visit(
+                          [&](auto&& value) {
+                            return mlir::CompilerTarget::create(
+                                std::forward<decltype(value)>(value),
+                                std::move(connectivity),
+                                std::move(nativeOperations),
+                                std::move(durationUnit), std::move(name));
+                          },
+                          std::move(sites)));
           },
           "sites"_a, nb::kw_only(), "connectivity"_a, "native_operations"_a,
-          "duration_unit"_a = nb::none())
-      .def(
-          "__init__",
-          [](mlir::CompilerTarget& self, std::string name,
-             std::vector<mlir::CompilerTarget::Site> sites,
-             mlir::CompilerTarget::Connectivity connectivity,
-             mlir::CompilerTarget::NativeOperations nativeOperations,
-             std::optional<mlir::CompilerTarget::DurationUnit> durationUnit) {
-            constructFromExpected(self, mlir::CompilerTarget::create(
-                                            std::move(name), std::move(sites),
-                                            std::move(connectivity),
-                                            std::move(nativeOperations),
-                                            std::move(durationUnit)));
-          },
-          "name"_a, "sites"_a, nb::kw_only(), "connectivity"_a,
-          "native_operations"_a, "duration_unit"_a = nb::none())
+          "duration_unit"_a = nb::none(), "name"_a = nb::none(),
+          "Create a target with dense site IDs 0..sites-1 or detailed sites.")
       .def(
           "__str__",
           [](const mlir::CompilerTarget& target) {

@@ -55,7 +55,6 @@
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/ErrorHandling.h"
-#include "llvm/Support/MathExtras.h"
 #include "llvm/Support/SaveAndRestore.h"
 
 #include <algorithm>
@@ -296,8 +295,7 @@ private:
     return llvm::all_of(statements, [&](const auto id) {
       const auto& data = program.statements.at(id).data;
       if (const auto* loop = std::get_if<frontend::ForStatement>(&data)) {
-        return constantRangeTripCount(*loop).has_value() &&
-               statementsAreUnitary(loop->body);
+        return loop->tripCount.has_value() && statementsAreUnitary(loop->body);
       }
       const auto* application = std::get_if<frontend::GateApplication>(&data);
       if (application == nullptr) {
@@ -458,18 +456,6 @@ private:
       if (expression.selection.empty()) {
         return cbit::ReadOp::create(builder, type, reg).getResult();
       }
-      if (type.getWidth() <= 64) {
-        Value packed = arith::ConstantIntOp::create(builder, type, 0);
-        for (const auto& [ordinal, reference] :
-             llvm::enumerate(expression.selection)) {
-          auto bit = readBit(reference);
-          if (!bit) {
-            return {};
-          }
-          packed = insertBit(packed, bit, ordinal);
-        }
-        return packed;
-      }
       SmallVector<Value> bits;
       bits.reserve(expression.selection.size());
       for (const auto& reference : expression.selection) {
@@ -479,7 +465,7 @@ private:
         }
         bits.push_back(bit);
       }
-      return packBits(bits);
+      return mqt::buildPackedBits(builder, builder.getLoc(), bits);
     }
     case frontend::BitVectorExpressionKind::Not: {
       auto operand = emitBitVectorExpression(expression.operand);
@@ -1407,19 +1393,13 @@ private:
       return arith::ConstantIndexOp::create(
           builder, static_cast<int64_t>(reference.index));
     }
-    const auto width =
-        static_cast<int64_t>(program.registers.at(reference.reg).width);
-    using IndexSign = frontend::BitReference::IndexSign;
-    if (reference.sign != IndexSign::Unknown) {
-      auto index = emitProvenIndexExpression(*reference.dynamicIndex,
-                                             builder.getIndexType());
-      if (reference.sign == IndexSign::Negative) {
-        return arith::AddIOp::create(builder, index,
-                                     builder.indexConstant(width));
-      }
-      return index;
+    if (reference.provenInBounds) {
+      return emitProvenIndexExpression(*reference.dynamicIndex,
+                                       builder.getIndexType());
     }
-    auto index = emitClassicalIndex(*reference.dynamicIndex, width);
+    auto index = emitClassicalIndex(
+        *reference.dynamicIndex,
+        static_cast<int64_t>(program.registers.at(reference.reg).width));
     return index ? arith::IndexCastOp::create(builder, builder.getIndexType(),
                                               index)
                        .getResult()
@@ -2176,93 +2156,16 @@ private:
     }
     // Read the complete RHS before storing any bit, including overlapping
     // slices.
-    if (cast<IntegerType>(value.getType()).getWidth() <= 64) {
-      for (const auto& [ordinal, target] :
-           llvm::enumerate(assignment.selection)) {
-        // A dynamic index can call a subroutine that fails.
-        if (emissionFailed) {
-          return;
-        }
-        assignBit(target, extractBit(value, ordinal));
-      }
-      return;
-    }
     SmallVector<Value> bits;
-    splitBits(value, bits);
+    mqt::buildSplitBits(builder, builder.getLoc(), value, bits);
     for (const auto [bit, target] :
          llvm::zip_equal(bits, assignment.selection)) {
+      // A dynamic index can call a subroutine that fails.
       if (emissionFailed) {
         return;
       }
       assignBit(target, bit);
     }
-  }
-
-  [[nodiscard]] Value insertBit(Value packed, Value bit, size_t ordinal) {
-    auto type = cast<IntegerType>(packed.getType());
-    auto extended = emitScalarCast(bit, frontend::ScalarType::Bool,
-                                   frontend::ScalarType::Uint, type.getWidth());
-    auto shift = arith::ConstantIntOp::create(builder, type,
-                                              static_cast<int64_t>(ordinal));
-    auto shifted = arith::ShLIOp::create(builder, extended, shift);
-    return arith::OrIOp::create(builder, packed, shifted);
-  }
-
-  /// Pack `bits`, least significant first, into one integer.
-  ///
-  /// Inserting each bit into the full width needs one constant of that width
-  /// per bit, which is quadratic in the width. Packing the halves first keeps
-  /// the constants at most 64 bits wide below the top levels.
-  [[nodiscard]] Value packBits(ArrayRef<Value> bits) {
-    const auto width = static_cast<unsigned>(bits.size());
-    auto type = builder.getIntegerType(width);
-    if (width <= 64) {
-      Value packed = arith::ConstantIntOp::create(builder, type, 0);
-      for (const auto [ordinal, bit] : llvm::enumerate(bits)) {
-        packed = insertBit(packed, bit, ordinal);
-      }
-      return packed;
-    }
-    const auto low = width / 2;
-    auto lowPart =
-        arith::ExtUIOp::create(builder, type, packBits(bits.take_front(low)));
-    auto highPart =
-        arith::ExtUIOp::create(builder, type, packBits(bits.drop_front(low)));
-    auto shift = arith::ConstantIntOp::create(builder, type, low);
-    auto shifted = arith::ShLIOp::create(builder, highPart, shift);
-    return arith::OrIOp::create(builder, lowPart, shifted);
-  }
-
-  [[nodiscard]] Value extractBit(Value value, size_t ordinal) {
-    auto shift = arith::ConstantIntOp::create(builder, value.getType(),
-                                              static_cast<int64_t>(ordinal));
-    auto shifted = arith::ShRUIOp::create(builder, value, shift);
-    return emitScalarCast(shifted, frontend::ScalarType::Uint,
-                          frontend::ScalarType::Uint, 1);
-  }
-
-  /// Append the bits of `value`, least significant first.
-  ///
-  /// Extracting each bit of a wide value directly needs one constant of the
-  /// full width per bit, which is quadratic in the width. Halving keeps the
-  /// constants at most 64 bits wide below the top levels.
-  void splitBits(Value value, SmallVectorImpl<Value>& bits) {
-    const auto width = cast<IntegerType>(value.getType()).getWidth();
-    if (width <= 64) {
-      for (unsigned ordinal = 0; ordinal < width; ++ordinal) {
-        bits.push_back(extractBit(value, ordinal));
-      }
-      return;
-    }
-    const auto low = width / 2;
-    splitBits(
-        arith::TruncIOp::create(builder, builder.getIntegerType(low), value),
-        bits);
-    auto shift = arith::ConstantIntOp::create(builder, value.getType(), low);
-    auto high = arith::ShRUIOp::create(builder, value, shift);
-    splitBits(arith::TruncIOp::create(
-                  builder, builder.getIntegerType(width - low), high),
-              bits);
   }
 
   void emitMeasurement(const frontend::MeasurementStatement& measurement) {
@@ -2375,40 +2278,6 @@ private:
     }
     restoreScalars(scalarCheckpoint);
     assignState(slots, ifOp.getResults());
-  }
-
-  [[nodiscard]] std::optional<int64_t>
-  constantRangeTripCount(const frontend::ForStatement& loop) const {
-    const auto& first = program.expressions.at(loop.start);
-    const auto& stride = program.expressions.at(loop.step);
-    const auto& last = program.expressions.at(loop.stop);
-    using frontend::ExpressionKind;
-    using frontend::ScalarType;
-    if (first.kind != ExpressionKind::Constant ||
-        last.kind != ExpressionKind::Constant ||
-        stride.kind != ExpressionKind::Constant) {
-      return std::nullopt;
-    }
-    auto start = integerBits(first);
-    auto stop = integerBits(last);
-    auto step = integerBits(stride);
-    if (step.isZero()) {
-      return std::nullopt;
-    }
-    if (stride.type == ScalarType::Int && step.isNegative()) {
-      std::swap(start, stop);
-      step = -step;
-    }
-    const bool isUnsigned =
-        first.type == ScalarType::Uint || last.type == ScalarType::Uint;
-    if (isUnsigned ? start.ugt(stop) : start.sgt(stop)) {
-      return 0;
-    }
-    const auto quotient = (stop - start).udiv(step);
-    if (quotient.uge(APInt::getSignedMaxValue(64))) {
-      return std::nullopt;
-    }
-    return static_cast<int64_t>(quotient.getZExtValue()) + 1;
   }
 
   /// Use unsigned distance even across zero. A wrapping final increment
@@ -2534,45 +2403,36 @@ private:
       return arith::ConstantOp::create(builder,
                                        builder.getIntegerAttr(type, value));
     };
-    const auto bindInduction = [&](Value iv) {
-      provenInductionValues[loop.inductionVariable] = iv;
-      setScalarValue(loop.inductionVariable,
-                     getValueOrCreateCastToIndexLike(builder, builder.getLoc(),
-                                                     builder.getI64Type(), iv));
+    const auto asInteger = [&](Value iv) {
+      return integer ? iv
+                     : builder.createOrFold<arith::IndexCastOp>(
+                           builder.getI64Type(), iv);
     };
-    if (loop.provenPositiveRange) {
+    if (loop.provenRange) {
       auto start = emitProvenIndexExpression(loop.start, type);
-      auto step = emitProvenIndexExpression(loop.step, type);
-      auto stop = emitProvenIndexExpression(loop.stop, type);
-      auto upper = builder.createOrFold<arith::AddIOp>(
-          stop, constant(1), arith::IntegerOverflowFlags::nsw);
-      emitLoop(start, upper, step, bindInduction);
-      provenInductionValues.erase(loop.inductionVariable);
-      return;
-    }
-
-    if (const auto tripCount = constantRangeTripCount(loop)) {
-      const auto start =
-          integerBits(program.expressions[loop.start]).getSExtValue();
       const auto step =
           integerBits(program.expressions[loop.step]).getSExtValue();
-      // Preserve signed index arithmetic through export when the offset and
-      // the last iteration fit. Wider ranges still use wrapping arithmetic.
-      int64_t offset = 0;
-      int64_t last = 0;
-      const bool bounded =
-          llvm::MulOverflow(*tripCount - 1, step, offset) == 0 &&
-          llvm::AddOverflow(start, offset, last) == 0;
-      emitLoop(
-          constant(0), constant(*tripCount), constant(1), [&](Value counter) {
-            using Flags = arith::IntegerOverflowFlags;
-            ArithBuilder math(builder, builder.getLoc(),
-                              bounded ? Flags::nsw : Flags::none);
-            auto index = getValueOrCreateCastToIndexLike(
-                builder, builder.getLoc(), builder.getIndexType(), counter);
-            auto delta = math.mul(index, builder.indexConstant(step));
-            bindInduction(math.add(builder.indexConstant(start), delta));
-          });
+      const auto bind = [&](Value iv) {
+        provenInductionValues[loop.inductionVariable] = iv;
+        setScalarValue(loop.inductionVariable, asInteger(iv));
+      };
+      if (step < 0) {
+        ArithIndexingBuilder math(builder, builder.getLoc());
+        emitLoop(constant(0), constant(*loop.tripCount), constant(1),
+                 [&](Value counter) {
+                   if (step == -1) {
+                     bind(math.sub(start, counter));
+                     return;
+                   }
+                   auto offset = math.mul(counter, constant(step));
+                   bind(math.add(start, offset));
+                 });
+      } else {
+        auto stop = emitProvenIndexExpression(loop.stop, type);
+        auto upper = builder.createOrFold<arith::AddIOp>(
+            stop, constant(1), arith::IntegerOverflowFlags::nsw);
+        emitLoop(start, upper, constant(step), bind);
+      }
       provenInductionValues.erase(loop.inductionVariable);
       return;
     }
@@ -2581,6 +2441,16 @@ private:
     auto stepValue = emitExpression(loop.step);
     auto stopValue = emitExpression(loop.stop);
     if (!startValue || !stepValue || !stopValue) {
+      return;
+    }
+    if (const auto tripCount = loop.tripCount) {
+      auto zero = constant(0);
+      auto count = constant(*tripCount);
+      emitLoop(zero, count, constant(1), [&](Value counter) {
+        ArithBuilder math(builder, builder.getLoc());
+        auto offset = math.mul(asInteger(counter), stepValue);
+        setScalarValue(loop.inductionVariable, math.add(startValue, offset));
+      });
       return;
     }
 
