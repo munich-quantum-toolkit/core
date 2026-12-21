@@ -1842,6 +1842,31 @@ static OpResult precedingFlip(CtrlOp gate, CtrlOp last, size_t& varying) {
   return {};
 }
 
+// Factoring across intervening gates reschedules interactions. A longer
+// run also introduces several new edges between the varying wires.
+static bool changesFlipNetwork(ModuleOp moduleOp) {
+  return moduleOp
+      .walk([](CtrlOp last) {
+        if (!isPlainControlledX(last, 2) ||
+            !isa<func::FuncOp>(last->getParentOp())) {
+          return WalkResult::advance();
+        }
+        size_t varying = 3;
+        auto output = precedingFlip(last, last, varying);
+        if (!output) {
+          return WalkResult::advance();
+        }
+        auto prior = cast<CtrlOp>(output.getOwner());
+        varying = output.getResultNumber();
+        if (last->getPrevNode() != prior.getOperation() ||
+            precedingFlip(prior, last, varying)) {
+          return WalkResult::interrupt();
+        }
+        return WalkResult::advance();
+      })
+      .wasInterrupted();
+}
+
 // Equal controls toggle every target by the same product. With one
 // varying control and a shared target, P*b XOR P*c = P*(b XOR c).
 static bool factorFlips(CtrlOp last, PatternRewriter& rewriter) {
@@ -2559,6 +2584,13 @@ protected:
     selection.factor = factor && (target == nullptr ||
                                   (!target->supportsOperation("ccx", 3, 0) &&
                                    !target->supportsOperation("x", 3, 0)));
+    if (selection.factor && flips != nullptr && !*flips && routed &&
+        changesFlipNetwork(getOperation())) {
+      // Preserve the original pairing through the full routing search.
+      // Route the factored version separately and compare native costs.
+      *flips = getOperation().clone();
+      selection.factor = false;
+    }
     patterns
         .add<DecomposeControlledGatePattern, UnrollControlledModifier<InvOp>,
              UnrollControlledModifier<PowOp>>(&getContext(), selection,
@@ -2589,15 +2621,23 @@ protected:
 
 public:
   OwningOpRef<ModuleOp>* alternative = nullptr;
+  OwningOpRef<ModuleOp>* flips = nullptr;
 };
 
 } // namespace
 
 std::unique_ptr<Pass>
 createDecomposeMultiControlledForRouting(OwningOpRef<ModuleOp>& alternative) {
+  return createDecomposeMultiControlledForRouting(&alternative, nullptr);
+}
+
+std::unique_ptr<Pass>
+createDecomposeMultiControlledForRouting(OwningOpRef<ModuleOp>* pairing,
+                                         OwningOpRef<ModuleOp>* flips) {
   auto pass = std::make_unique<DecomposeMultiControlled>(
       DecomposeMultiControlledOptions{.useTarget = true});
-  pass->alternative = &alternative;
+  pass->alternative = pairing;
+  pass->flips = flips;
   return pass;
 }
 

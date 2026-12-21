@@ -1741,9 +1741,12 @@ TEST_F(MultiControlledDecompositionTest, FactorControlledFlipRuns) {
               common.push_back(b.h(b.allocQubit()));
             }
             auto shared = b.h(b.allocQubit());
+            SmallVector<Value> varying;
             for (size_t i = 0; i < 7 - k; ++i) {
-              auto other = b.h(b.allocQubit());
-              if (i == 1 && k == 3) {
+              varying.push_back(b.h(b.allocQubit()));
+            }
+            for (auto [i, other] : llvm::enumerate(varying)) {
+              if ((k == 2 && !fanout && i != 0) || (i == 1 && k == 3)) {
                 common.front() = b.rz(0.17, common.front());
               }
               common.push_back(fanout ? shared : other);
@@ -1763,12 +1766,22 @@ TEST_F(MultiControlledDecompositionTest, FactorControlledFlipRuns) {
       ASSERT_TRUE(moduleOp);
       auto original = OwningOpRef<ModuleOp>(moduleOp->clone());
       attachTestEnvironment(*moduleOp, target);
-      OwningOpRef<ModuleOp> alternative;
+      OwningOpRef<ModuleOp> alternative, flips;
       PassManager pm(moduleOp->getContext());
-      pm.addPass(createDecomposeMultiControlledForRouting(alternative));
+      pm.addPass(createDecomposeMultiControlledForRouting(
+          fanout ? &alternative : nullptr, &flips));
       ASSERT_TRUE(succeeded(pm.run(*moduleOp)));
       EXPECT_FALSE(alternative);
       expectFullyLowered(*moduleOp);
+      if (k == 2) {
+        ASSERT_TRUE(flips);
+        (*moduleOp)->removeAttr(mlir::mqt::TargetEnvAttr::name);
+        ::mqt::test::expectFullUnitaryEqual(*original, *moduleOp, 7);
+        moduleOp = std::move(flips);
+        ASSERT_TRUE(succeeded(
+            runDecomposeMultiControlled(*moduleOp, {.useTarget = true})));
+        expectFullyLowered(*moduleOp);
+      }
       // The four-control flip can borrow the other two varying wires.
       const size_t central = k == 2 ? 6 : k == 3 ? 14 : 26;
       EXPECT_LE(countEffectiveCxOps(*moduleOp), central + 2 * (6 - k));

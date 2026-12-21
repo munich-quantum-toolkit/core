@@ -677,6 +677,7 @@ private:
     TargetPipeline pipeline;
     CircuitFeatures features;
     qco::RoutingCandidates circuits;
+    bool reordered = false;
 
     void populateOptimizations(OpPassManager& pm,
                                OwningOpRef<ModuleOp>* grouping,
@@ -685,8 +686,7 @@ private:
   LogicalResult runCandidate(ModuleOp input, auto populate);
   // Returns whether the Clifford rewrite merits priority during routing.
   bool extendCandidates(Search& search);
-  LogicalResult lowerCandidates(Search& search, bool compare,
-                                bool reordered = false);
+  LogicalResult lowerCandidates(Search& search, bool compare);
 
   TargetPipeline pipeline_;
   llvm::ThreadPoolTaskGroup* cleanup_;
@@ -1017,7 +1017,7 @@ void CompileForTargetPass::optimize(const CompilerTarget& target,
   auto* context = moduleOp.getContext();
 
   // Each grouping can expose different Clifford and phase rewrites.
-  Search other{alternative.get(), target, pipeline, features, {}};
+  Search other{alternative.get(), target, pipeline, features, {}, reordered};
   auto primary = failure();
   auto secondary = failure();
   parallelFor(context, 0, alternative ? 2 : 1, [&](size_t i) {
@@ -1026,7 +1026,7 @@ void CompileForTargetPass::optimize(const CompilerTarget& target,
       return;
     }
     if (succeeded(optimizeBranch(other))) {
-      secondary = lowerCandidates(other, compare, reordered);
+      secondary = lowerCandidates(other, compare);
     }
   });
   if (failed(primary)) {
@@ -1073,6 +1073,10 @@ void CompileForTargetPass::optimize(const CompilerTarget& target,
   }
 }
 
+static constexpr auto ROUTING_EQUIVALENCE =
+    OperationEquivalence::IgnoreLocations |
+    OperationEquivalence::IgnoreCommutativity;
+
 bool CompileForTargetPass::extendCandidates(Search& search) {
   auto moduleOp = search.input;
   auto& circuits = search.circuits;
@@ -1112,10 +1116,8 @@ bool CompileForTargetPass::extendCandidates(Search& search) {
     for (auto& variant : group) {
       // Different rewrites can yield the same input to routing.
       if (llvm::none_of(candidates, [&](const auto& prior) {
-            return OperationEquivalence::isEquivalentTo(
-                *prior, *variant,
-                OperationEquivalence::IgnoreLocations |
-                    OperationEquivalence::IgnoreCommutativity);
+            return OperationEquivalence::isEquivalentTo(*prior, *variant,
+                                                        ROUTING_EQUIVALENCE);
           })) {
         candidates.push_back(std::move(variant));
       }
@@ -1153,8 +1155,10 @@ void CompileForTargetPass::Search::populateOptimizations(
   // Borrow before placement while allocations still prove clean states.
   if ((!features.simple || features.multiControlledX) &&
       !needsSitesForDecomposition(target)) {
-    pm.addPass(collectRoutes && grouping != nullptr
-                   ? qco::createDecomposeMultiControlledForRouting(*grouping)
+    // Reversed controls receive only one routing attempt.
+    pm.addPass(collectRoutes && !reordered
+                   ? qco::createDecomposeMultiControlledForRouting(
+                         grouping, &circuits.flips)
                    : qco::createDecomposeMultiControlled({.useTarget = true}));
   }
   if (target.hasDeviceConstraints()) {
@@ -1233,9 +1237,8 @@ void CompileForTargetPass::getDependentDialects(
 }
 
 LogicalResult CompileForTargetPass::lowerCandidates(Search& search,
-                                                    bool compare,
-                                                    bool reordered) {
-  auto& [moduleOp, target, pipeline, features, circuits] = search;
+                                                    bool compare) {
+  auto& [moduleOp, target, pipeline, features, circuits, reordered] = search;
   compare = compare && !circuits.direct;
   const bool routed =
       compare &&
@@ -1261,7 +1264,15 @@ LogicalResult CompileForTargetPass::lowerCandidates(Search& search,
       }
     }
   }
-  enum class Plan : uint8_t { Input, Logical, Elide, Pauli, Diagonal, Drop };
+  enum class Plan : uint8_t {
+    Input,
+    Logical,
+    Elide,
+    Pauli,
+    Flips,
+    Diagonal,
+    Drop,
+  };
   struct Route {
     Plan plan = Plan::Input;
     OwningOpRef<ModuleOp> candidate;
@@ -1292,6 +1303,9 @@ LogicalResult CompileForTargetPass::lowerCandidates(Search& search,
     if (circuits.pauli) {
       routes.emplace_back(Plan::Pauli, std::move(circuits.pauli));
     }
+    if (circuits.flips) {
+      routes.emplace_back(Plan::Flips, std::move(circuits.flips));
+    }
     enqueue(Plan::Diagonal, circuits.diagonal);
     if (circuits.connected) {
       routes.emplace_back(Plan::Logical, std::move(circuits.connected));
@@ -1315,7 +1329,8 @@ LogicalResult CompileForTargetPass::lowerCandidates(Search& search,
   auto* grouping = circuits.controls ? &circuits.controls : nullptr;
   const auto map = [&](OpPassManager& pm, Route& route) {
     const bool diagonal = route.plan == Plan::Diagonal;
-    const bool optimize = diagonal || route.plan == Plan::Pauli;
+    const bool optimize =
+        diagonal || route.plan == Plan::Pauli || route.plan == Plan::Flips;
     if (optimize) {
       search.populateOptimizations(pm, grouping);
     }
@@ -1345,6 +1360,7 @@ LogicalResult CompileForTargetPass::lowerCandidates(Search& search,
   if (failed(lower(map))) {
     return failure();
   }
+  SmallVector<OwningOpRef<ModuleOp>, 1> flips;
   if (routed) {
     // The prioritized Clifford rewrite is the first logical alternative.
     if (prioritizeRewrite && routes[1].dominates(routes.front())) {
@@ -1357,14 +1373,20 @@ LogicalResult CompileForTargetPass::lowerCandidates(Search& search,
       }
       if (route.plan != Plan::Input &&
           llvm::any_of(routes, [&](const Route& other) {
-            return other.dominates(route);
+            return other.plan != Plan::Flips && other.dominates(route);
           })) {
         route.plan = Plan::Drop;
         continue;
       }
-      llvm::move(route.estimate->alternatives, std::back_inserter(candidates));
+      if (route.plan == Plan::Flips) {
+        llvm::move(route.estimate->alternatives, std::back_inserter(flips));
+      } else {
+        llvm::move(route.estimate->alternatives,
+                   std::back_inserter(candidates));
+      }
     }
     enqueue(Plan::Logical, candidates);
+    enqueue(Plan::Flips, flips);
     if (failed(lower([this](OpPassManager& pm, Route&) {
           qco::populateTargetNativeSynthesisPipeline(pm, preserveUnitary);
         }))) {
@@ -1372,10 +1394,14 @@ LogicalResult CompileForTargetPass::lowerCandidates(Search& search,
     }
   }
   for (auto& route : routes) {
-    if (route.candidate) {
+    if (route.plan == Plan::Flips) {
+      flips.push_back(std::move(route.candidate));
+    } else if (route.candidate) {
       candidates.push_back(std::move(route.candidate));
     }
   }
+  // An extra flip tree must not deepen the route it replaces.
+  qco::selectCircuit(moduleOp, flips, /*preserveDepth=*/true);
   return success();
 }
 
