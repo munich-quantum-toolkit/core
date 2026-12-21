@@ -10,6 +10,7 @@
 
 #pragma once
 
+#include "bench/BenchmarkBase.hpp"
 #include "bench/Evaluation.hpp"
 #include "bench/Fields.hpp"
 #include "bench/mqt_core_bench_export.h"
@@ -61,13 +62,12 @@ struct ModularMultiplierOptions {
 /// \f$c \cdot a \cdot x \bmod N\f$, where \f$c\f$ is the control, \f$a\f$ is
 /// the classical multiplier, \f$x\f$ is the multiplicand, and \f$N\f$ is the
 /// modulus.
-class MQT_CORE_BENCH_EXPORT ModularMultiplier final {
+class MQT_CORE_BENCH_EXPORT ModularMultiplier final
+    : public BenchmarkBase<ModularMultiplier, ModularMultiplierOptions> {
 public:
   [[nodiscard]] static llvm::Expected<ModularMultiplier>
   create(ModularMultiplierOptions options);
 
-  [[nodiscard]] const ModularMultiplierOptions& options() const noexcept;
-  [[nodiscard]] const Output& output() const noexcept;
   /// Return the unique outcome, or no value for superposed inputs.
   [[nodiscard]] const std::optional<std::string>&
   expectedResult() const noexcept;
@@ -81,8 +81,6 @@ public:
 private:
   explicit ModularMultiplier(ModularMultiplierOptions options);
 
-  ModularMultiplierOptions options_;
-  Output output_;
   std::optional<std::string> expectedResult_;
   uint64_t multiplierValue_ = 0;
   uint64_t modulusValue_ = 0;

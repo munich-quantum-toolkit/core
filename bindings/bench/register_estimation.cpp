@@ -269,7 +269,8 @@ not agreement with an ideal output distribution.)pb");
                    "The logical output register.")
       .def("cut_size", benchmarkOutcome(&bench::QAOA::cutSize), "outcome"_a,
            "Count cycle edges whose measured endpoint bits differ.")
-      .def("evaluate", benchmarkMethod(&bench::QAOA::evaluate), "counts"_a,
+      .def("evaluate", benchmarkMethod<bench::QAOA>(&bench::QAOA::evaluate),
+           "counts"_a,
            "Compute the mean cut and its ratio to the maximum cut size.");
   return qaoa;
 }

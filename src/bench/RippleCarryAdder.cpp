@@ -10,6 +10,7 @@
 
 #include "bench/RippleCarryAdder.hpp"
 
+#include "bench/BenchmarkBase.hpp"
 #include "bench/Evaluation.hpp"
 #include "bench/Fields.hpp"
 
@@ -27,11 +28,12 @@
 namespace mqt::bench {
 
 RippleCarryAdder::RippleCarryAdder(RippleCarryAdderOptions options)
-    : options_(std::move(options)),
+    : BenchmarkBase(std::move(options)),
       expectedResult_(detail::sumBits(
           options_.addend, options_.accumulator,
-          options_.kind != RippleCarryAdderKind::Fixed, options_.carryIn)),
-      output_{.name = "result", .width = expectedResult_.size()} {}
+          options_.kind != RippleCarryAdderKind::Fixed, options_.carryIn)) {
+  output_.width = expectedResult_.size();
+}
 
 llvm::Expected<RippleCarryAdder>
 RippleCarryAdder::create(RippleCarryAdderOptions options) {
@@ -55,12 +57,6 @@ RippleCarryAdder::create(RippleCarryAdderOptions options) {
   }
   return RippleCarryAdder(std::move(options));
 }
-
-const RippleCarryAdderOptions& RippleCarryAdder::options() const noexcept {
-  return options_;
-}
-
-const Output& RippleCarryAdder::output() const noexcept { return output_; }
 
 const std::string& RippleCarryAdder::expectedResult() const noexcept {
   return expectedResult_;

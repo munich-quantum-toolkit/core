@@ -10,6 +10,7 @@
 
 #include "bench/QAOA.hpp"
 
+#include "bench/BenchmarkBase.hpp"
 #include "bench/Evaluation.hpp"
 #include "bench/Fields.hpp"
 
@@ -24,8 +25,7 @@
 
 namespace mqt::bench {
 
-QAOA::QAOA(const QAOAOptions options)
-    : options_(options), output_{.name = "result", .width = options_.qubits} {}
+QAOA::QAOA(QAOAOptions options) : BenchmarkBase(options, options.qubits) {}
 
 llvm::Expected<QAOA> QAOA::create(QAOAOptions options) {
   if (auto error = validateFields(options, "QAOA")) {
@@ -33,10 +33,6 @@ llvm::Expected<QAOA> QAOA::create(QAOAOptions options) {
   }
   return QAOA(options);
 }
-
-const QAOAOptions& QAOA::options() const noexcept { return options_; }
-
-const Output& QAOA::output() const noexcept { return output_; }
 
 size_t QAOA::cutSize(const std::string_view outcome) const {
   assert(outcome.size() == output_.width &&

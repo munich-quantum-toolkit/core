@@ -10,10 +10,11 @@
 
 #include "bench/QFT.hpp"
 
+#include "bench/BenchmarkBase.hpp"
 #include "bench/Evaluation.hpp"
 #include "bench/Fields.hpp"
 
-#include "EvaluationUtils.hpp"
+#include "EvaluationUtils.hpp" // IWYU pragma: keep
 
 #include "llvm/Support/Error.h"
 
@@ -25,8 +26,7 @@
 
 namespace mqt::bench {
 
-QFT::QFT(QFTOptions options)
-    : options_(options), output_{.name = "result", .width = options_.qubits} {}
+QFT::QFT(QFTOptions options) : BenchmarkBase(options, options.qubits) {}
 
 llvm::Expected<QFT> QFT::create(QFTOptions options) {
   if (auto error = validateFields(options, "QFT")) {
@@ -40,10 +40,6 @@ llvm::Expected<QFT> QFT::create(QFTOptions options) {
   return QFT(options);
 }
 
-const QFTOptions& QFT::options() const noexcept { return options_; }
-
-const Output& QFT::output() const noexcept { return output_; }
-
 double QFT::probability(const std::string_view outcome) const {
   assert(outcome.size() == output_.width &&
          outcome.find_first_not_of("01") == std::string_view::npos);
@@ -54,8 +50,6 @@ double QFT::probability(const std::string_view outcome) const {
   return std::ldexp(1., -static_cast<int>(options_.periodExponent));
 }
 
-llvm::Expected<Evaluation> QFT::evaluate(const Counts& counts) const {
-  return detail::evaluate(*this, counts);
-}
+template class BenchmarkBase<QFT, QFTOptions>;
 
 } // namespace mqt::bench

@@ -10,6 +10,7 @@
 
 #pragma once
 
+#include "bench/BenchmarkBase.hpp"
 #include "bench/Evaluation.hpp"
 #include "bench/Fields.hpp"
 #include "bench/mqt_core_bench_export.h"
@@ -46,14 +47,13 @@ struct GroverOptions {
 };
 
 /// A validated single-solution Grover benchmark.
-class MQT_CORE_BENCH_EXPORT Grover final {
+class MQT_CORE_BENCH_EXPORT Grover final
+    : public BenchmarkBase<Grover, GroverOptions> {
 public:
   [[nodiscard]] static llvm::Expected<Grover> create(GroverOptions options);
 
-  [[nodiscard]] const GroverOptions& options() const noexcept;
   /// Return the number of search qubits.
   [[nodiscard]] size_t qubits() const noexcept;
-  [[nodiscard]] const Output& output() const noexcept;
   /// Return the ideal probability of a big-endian logical outcome.
   ///
   /// Requires a binary outcome of output().width bits.
@@ -64,8 +64,6 @@ public:
 private:
   explicit Grover(GroverOptions options);
 
-  GroverOptions options_;
-  Output output_;
   double markedProbability_ = 0.;
   double otherProbability_ = 0.;
 };

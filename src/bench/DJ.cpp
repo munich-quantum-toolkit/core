@@ -10,6 +10,7 @@
 
 #include "bench/DJ.hpp"
 
+#include "bench/BenchmarkBase.hpp"
 #include "bench/Evaluation.hpp"
 #include "bench/Fields.hpp"
 
@@ -23,9 +24,9 @@
 
 namespace mqt::bench {
 
-DJ::DJ(DJOptions options)
-    : options_(std::move(options)),
-      output_{.name = "result", .width = options_.mask.size()} {}
+DJ::DJ(DJOptions options) : BenchmarkBase(std::move(options)) {
+  output_.width = options_.mask.size();
+}
 
 llvm::Expected<DJ> DJ::create(DJOptions options) {
   if (auto error = validateFields(options, "Deutsch-Jozsa")) {
@@ -36,10 +37,6 @@ llvm::Expected<DJ> DJ::create(DJOptions options) {
   }
   return DJ(std::move(options));
 }
-
-const DJOptions& DJ::options() const noexcept { return options_; }
-
-const Output& DJ::output() const noexcept { return output_; }
 
 double DJ::probability(std::string_view outcome) const {
   assert(outcome.size() == output_.width &&

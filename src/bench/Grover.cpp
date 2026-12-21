@@ -10,6 +10,7 @@
 
 #include "bench/Grover.hpp"
 
+#include "bench/BenchmarkBase.hpp"
 #include "bench/Evaluation.hpp"
 #include "bench/Fields.hpp"
 
@@ -48,9 +49,9 @@ namespace {
 
 } // namespace
 
-Grover::Grover(GroverOptions options)
-    : options_(std::move(options)),
-      output_{.name = "result", .width = options_.markedBitstring.size()} {}
+Grover::Grover(GroverOptions options) : BenchmarkBase(std::move(options)) {
+  output_.width = options_.markedBitstring.size();
+}
 
 llvm::Expected<Grover> Grover::create(GroverOptions options) {
   const auto width = options.markedBitstring.size();
@@ -79,11 +80,7 @@ llvm::Expected<Grover> Grover::create(GroverOptions options) {
   return benchmark;
 }
 
-const GroverOptions& Grover::options() const noexcept { return options_; }
-
 size_t Grover::qubits() const noexcept { return output_.width; }
-
-const Output& Grover::output() const noexcept { return output_; }
 
 double Grover::probability(const std::string_view outcome) const {
   assert(outcome.size() == output_.width &&

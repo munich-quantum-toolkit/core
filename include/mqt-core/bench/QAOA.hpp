@@ -10,6 +10,7 @@
 
 #pragma once
 
+#include "bench/BenchmarkBase.hpp"
 #include "bench/Evaluation.hpp"
 #include "bench/Fields.hpp"
 #include "bench/mqt_core_bench_export.h"
@@ -54,12 +55,11 @@ struct QAOAEvaluation {
 };
 
 /// A validated QAOA benchmark for MaxCut.
-class MQT_CORE_BENCH_EXPORT QAOA final {
+class MQT_CORE_BENCH_EXPORT QAOA final
+    : public BenchmarkBase<QAOA, QAOAOptions> {
 public:
   [[nodiscard]] static llvm::Expected<QAOA> create(QAOAOptions options);
 
-  [[nodiscard]] const QAOAOptions& options() const noexcept;
-  [[nodiscard]] const Output& output() const noexcept;
   /// Return the cut size of a big-endian logical outcome on the cycle.
   ///
   /// Requires a binary outcome of output().width bits.
@@ -70,9 +70,6 @@ public:
 
 private:
   explicit QAOA(QAOAOptions options);
-
-  QAOAOptions options_;
-  Output output_;
 };
 
 } // namespace mqt::bench

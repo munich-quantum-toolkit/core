@@ -10,6 +10,7 @@
 
 #include "bench/BV.hpp"
 
+#include "bench/BenchmarkBase.hpp"
 #include "bench/Evaluation.hpp"
 #include "bench/Fields.hpp"
 
@@ -23,9 +24,9 @@
 
 namespace mqt::bench {
 
-BV::BV(BVOptions options)
-    : options_(std::move(options)),
-      output_{.name = "result", .width = options_.hiddenBitstring.size()} {}
+BV::BV(BVOptions options) : BenchmarkBase(std::move(options)) {
+  output_.width = options_.hiddenBitstring.size();
+}
 
 llvm::Expected<BV> BV::create(BVOptions options) {
   if (auto error = validateFields(options, "Bernstein--Vazirani")) {
@@ -37,10 +38,6 @@ llvm::Expected<BV> BV::create(BVOptions options) {
   }
   return BV(std::move(options));
 }
-
-const BVOptions& BV::options() const noexcept { return options_; }
-
-const Output& BV::output() const noexcept { return output_; }
 
 double BV::probability(const std::string_view outcome) const {
   assert(outcome.size() == output_.width &&

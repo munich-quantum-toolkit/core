@@ -10,6 +10,7 @@
 
 #include "bench/MagicStateDistillation.hpp"
 
+#include "bench/BenchmarkBase.hpp"
 #include "bench/Evaluation.hpp"
 #include "bench/Fields.hpp"
 
@@ -24,7 +25,7 @@ namespace mqt::bench {
 
 MagicStateDistillation::MagicStateDistillation(
     MagicStateDistillationOptions options)
-    : options_(options), output_{.name = "result", .width = 2} {}
+    : BenchmarkBase(options, 2) {}
 
 llvm::Expected<MagicStateDistillation>
 MagicStateDistillation::create(MagicStateDistillationOptions options) {
@@ -32,15 +33,6 @@ MagicStateDistillation::create(MagicStateDistillationOptions options) {
     return error;
   }
   return MagicStateDistillation(options);
-}
-
-const MagicStateDistillationOptions&
-MagicStateDistillation::options() const noexcept {
-  return options_;
-}
-
-const Output& MagicStateDistillation::output() const noexcept {
-  return output_;
 }
 
 double

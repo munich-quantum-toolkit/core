@@ -10,6 +10,7 @@
 
 #pragma once
 
+#include "bench/BenchmarkBase.hpp"
 #include "bench/Evaluation.hpp"
 #include "bench/Fields.hpp"
 #include "bench/mqt_core_bench_export.h"
@@ -51,12 +52,10 @@ struct BVOptions {
 };
 
 /// A validated Bernstein--Vazirani benchmark.
-class MQT_CORE_BENCH_EXPORT BV final {
+class MQT_CORE_BENCH_EXPORT BV final : public BenchmarkBase<BV, BVOptions> {
 public:
   [[nodiscard]] static llvm::Expected<BV> create(BVOptions options);
 
-  [[nodiscard]] const BVOptions& options() const noexcept;
-  [[nodiscard]] const Output& output() const noexcept;
   /// Return the ideal probability of a big-endian logical outcome.
   ///
   /// Requires a binary outcome of output().width bits.
@@ -66,9 +65,6 @@ public:
 
 private:
   explicit BV(BVOptions options);
-
-  BVOptions options_;
-  Output output_;
 };
 
 } // namespace mqt::bench

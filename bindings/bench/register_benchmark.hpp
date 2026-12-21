@@ -59,8 +59,8 @@ auto benchmarkInit(llvm::Expected<Benchmark> (*create)(Args...)) {
   };
 }
 
-template <class Benchmark, class T, class... Args>
-auto benchmarkMethod(llvm::Expected<T> (Benchmark::*method)(Args...) const) {
+template <class Benchmark, class Owner, class T, class... Args>
+auto benchmarkMethod(llvm::Expected<T> (Owner::*method)(Args...) const) {
   return [method](const Benchmark& self, Args... args) {
     return unwrapBenchmark((self.*method)(args...));
   };
@@ -96,8 +96,8 @@ void registerBenchmarkAPI(
                    "The logical output register.")
       .def("probability", benchmarkOutcome(&Benchmark::probability),
            "outcome"_a, "Return the ideal probability of an outcome.")
-      .def("evaluate", benchmarkMethod(&Benchmark::evaluate), "counts"_a,
-           "Compare sampled counts with the ideal distribution.");
+      .def("evaluate", benchmarkMethod<Benchmark>(&Benchmark::evaluate),
+           "counts"_a, "Compare sampled counts with the ideal distribution.");
 }
 
 /// Register an enum whose member names are the upper-case JSON spellings.

@@ -232,7 +232,8 @@ its phase measurements. Modular-arithmetic registers remain allocated.)pb");
       .def_prop_ro(
           "output", &bench::Shor::output, nb::rv_policy::reference_internal,
           "The big-endian phase register with twice the modulus bit width.")
-      .def("evaluate", benchmarkMethod(&bench::Shor::evaluate), "counts"_a,
+      .def("evaluate", benchmarkMethod<bench::Shor>(&bench::Shor::evaluate),
+           "counts"_a,
            "Recover factors using exact continued fractions and verify them by "
            "division.");
   nb::enum_<bench::FactorStatus>(m, "FactorStatus",

@@ -10,6 +10,7 @@
 
 #pragma once
 
+#include "bench/BenchmarkBase.hpp"
 #include "bench/Evaluation.hpp"
 #include "bench/Fields.hpp"
 #include "bench/mqt_core_bench_export.h"
@@ -35,25 +36,19 @@ struct MultiplexerOptions {
 };
 
 /// A validated quantum multiplexer benchmark.
-class MQT_CORE_BENCH_EXPORT Multiplexer final {
+class MQT_CORE_BENCH_EXPORT Multiplexer final
+    : public BenchmarkBase<Multiplexer, MultiplexerOptions> {
 public:
   [[nodiscard]] static llvm::Expected<Multiplexer>
   create(MultiplexerOptions options);
 
-  [[nodiscard]] const MultiplexerOptions& options() const noexcept;
-  [[nodiscard]] const Output& output() const noexcept;
   /// Return the ideal probability of a big-endian logical outcome.
   ///
   /// Requires a binary outcome of output().width bits.
   [[nodiscard]] double probability(std::string_view outcome) const;
-  /// Compare sampled logical outcomes with the ideal distribution.
-  [[nodiscard]] llvm::Expected<Evaluation> evaluate(const Counts& counts) const;
 
 private:
   explicit Multiplexer(MultiplexerOptions options);
-
-  MultiplexerOptions options_;
-  Output output_;
 };
 
 } // namespace mqt::bench

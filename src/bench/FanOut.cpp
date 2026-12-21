@@ -10,10 +10,11 @@
 
 #include "bench/FanOut.hpp"
 
+#include "bench/BenchmarkBase.hpp"
 #include "bench/Evaluation.hpp"
 #include "bench/Fields.hpp"
 
-#include "EvaluationUtils.hpp"
+#include "EvaluationUtils.hpp" // IWYU pragma: keep
 
 #include "llvm/Support/Error.h"
 
@@ -25,8 +26,7 @@
 namespace mqt::bench {
 
 FanOut::FanOut(FanOutOptions options)
-    : options_(options),
-      output_{.name = "result", .width = options_.controls + 1} {}
+    : BenchmarkBase(options, options.controls + 1) {}
 
 llvm::Expected<FanOut> FanOut::create(FanOutOptions options) {
   if (auto error = validateFields(options, "fan-out")) {
@@ -34,10 +34,6 @@ llvm::Expected<FanOut> FanOut::create(FanOutOptions options) {
   }
   return FanOut(options);
 }
-
-const FanOutOptions& FanOut::options() const noexcept { return options_; }
-
-const Output& FanOut::output() const noexcept { return output_; }
 
 double FanOut::probability(const std::string_view outcome) const {
   assert(outcome.size() == output_.width &&
@@ -53,8 +49,6 @@ double FanOut::probability(const std::string_view outcome) const {
   return outcome.back() == expectedTarget ? std::ldexp(1., exponent) : 0.;
 }
 
-llvm::Expected<Evaluation> FanOut::evaluate(const Counts& counts) const {
-  return detail::evaluate(*this, counts);
-}
+template class BenchmarkBase<FanOut, FanOutOptions>;
 
 } // namespace mqt::bench

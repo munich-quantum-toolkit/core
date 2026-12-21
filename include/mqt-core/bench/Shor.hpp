@@ -10,6 +10,7 @@
 
 #pragma once
 
+#include "bench/BenchmarkBase.hpp"
 #include "bench/Evaluation.hpp"
 #include "bench/Fields.hpp"
 #include "bench/mqt_core_bench_export.h"
@@ -61,19 +62,15 @@ struct ShorEvaluation {
 /// allocated. Evaluation uses exact continued fractions and verifies factors by
 /// division. It does not compute an ideal phase distribution or the order
 /// classically.
-class MQT_CORE_BENCH_EXPORT Shor final {
+class MQT_CORE_BENCH_EXPORT Shor final
+    : public BenchmarkBase<Shor, ShorOptions> {
 public:
   [[nodiscard]] static llvm::Expected<Shor> create(ShorOptions options);
-  [[nodiscard]] const ShorOptions& options() const noexcept;
-  [[nodiscard]] const Output& output() const noexcept;
   [[nodiscard]] llvm::Expected<ShorEvaluation>
   evaluate(const Counts& counts) const;
 
 private:
   explicit Shor(ShorOptions options);
-
-  ShorOptions options_;
-  Output output_;
 };
 
 /// Outcome of a bounded factoring workflow.

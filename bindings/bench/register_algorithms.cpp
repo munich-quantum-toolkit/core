@@ -235,7 +235,9 @@ measurements stay internal.)pb");
                    "The logical output register.")
       .def("probability", benchmarkOutcome(&bench::Teleportation::probability),
            "outcome"_a, "Return the ideal probability of an outcome.")
-      .def("evaluate", benchmarkMethod(&bench::Teleportation::evaluate),
+      .def("evaluate",
+           benchmarkMethod<bench::Teleportation>(
+               &bench::Teleportation::evaluate),
            "counts"_a, "Compare sampled counts with the ideal distribution.");
   return teleportation;
 }

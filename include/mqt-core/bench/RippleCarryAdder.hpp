@@ -10,6 +10,7 @@
 
 #pragma once
 
+#include "bench/BenchmarkBase.hpp"
 #include "bench/Evaluation.hpp"
 #include "bench/Fields.hpp"
 #include "bench/mqt_core_bench_export.h"
@@ -62,12 +63,11 @@ struct RippleCarryAdderOptions {
 };
 
 /// In-place binary addition with a deterministic sum-only result.
-class MQT_CORE_BENCH_EXPORT RippleCarryAdder final {
+class MQT_CORE_BENCH_EXPORT RippleCarryAdder final
+    : public BenchmarkBase<RippleCarryAdder, RippleCarryAdderOptions> {
 public:
   [[nodiscard]] static llvm::Expected<RippleCarryAdder>
   create(RippleCarryAdderOptions options);
-  [[nodiscard]] const RippleCarryAdderOptions& options() const noexcept;
-  [[nodiscard]] const Output& output() const noexcept;
   /// Big-endian sum, including the high carry bit for full and half addition.
   [[nodiscard]] const std::string& expectedResult() const noexcept;
   /// Return the ideal probability of a binary outcome of the logical width.
@@ -77,9 +77,7 @@ public:
 
 private:
   explicit RippleCarryAdder(RippleCarryAdderOptions options);
-  RippleCarryAdderOptions options_;
   std::string expectedResult_;
-  Output output_;
 };
 
 } // namespace mqt::bench

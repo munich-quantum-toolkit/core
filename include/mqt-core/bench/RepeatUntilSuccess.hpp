@@ -10,6 +10,7 @@
 
 #pragma once
 
+#include "bench/BenchmarkBase.hpp"
 #include "bench/Evaluation.hpp"
 #include "bench/Fields.hpp"
 #include "bench/mqt_core_bench_export.h"
@@ -39,26 +40,19 @@ struct RepeatUntilSuccessOptions {
 ///
 /// The circuit applies
 /// \f$(I+i\sqrt{2}X^{\otimes n})/\sqrt{3}\f$.
-class MQT_CORE_BENCH_EXPORT RepeatUntilSuccess final {
+class MQT_CORE_BENCH_EXPORT RepeatUntilSuccess final
+    : public BenchmarkBase<RepeatUntilSuccess, RepeatUntilSuccessOptions> {
 public:
   [[nodiscard]] static llvm::Expected<RepeatUntilSuccess>
   create(RepeatUntilSuccessOptions options = {});
 
-  [[nodiscard]] const RepeatUntilSuccessOptions& options() const noexcept;
-
-  [[nodiscard]] const Output& output() const noexcept;
   /// Return the ideal probability of a big-endian logical outcome.
   ///
   /// Requires a binary outcome of output().width bits.
   [[nodiscard]] double probability(std::string_view outcome) const;
-  /// Compare sampled logical outcomes with the ideal distribution.
-  [[nodiscard]] llvm::Expected<Evaluation> evaluate(const Counts& counts) const;
 
 private:
   explicit RepeatUntilSuccess(RepeatUntilSuccessOptions options);
-
-  RepeatUntilSuccessOptions options_;
-  Output output_;
 };
 
 } // namespace mqt::bench

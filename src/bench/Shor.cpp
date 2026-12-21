@@ -10,6 +10,7 @@
 
 #include "bench/Shor.hpp"
 
+#include "bench/BenchmarkBase.hpp"
 #include "bench/Evaluation.hpp"
 #include "bench/Fields.hpp"
 
@@ -123,11 +124,8 @@ recoverFactors(const ShorOptions& options, uint64_t numerator,
 } // namespace
 
 Shor::Shor(ShorOptions options)
-    : options_(options),
-      output_{
-          .name = "result",
-          .width = 2 * static_cast<size_t>(std::bit_width(options_.number)),
-      } {}
+    : BenchmarkBase(options,
+                    2 * static_cast<size_t>(std::bit_width(options.number))) {}
 
 llvm::Expected<Shor> Shor::create(ShorOptions options) {
   if (auto error = validateFields(options, "Shor")) {
@@ -145,9 +143,6 @@ llvm::Expected<Shor> Shor::create(ShorOptions options) {
   }
   return Shor(options);
 }
-
-const ShorOptions& Shor::options() const noexcept { return options_; }
-const Output& Shor::output() const noexcept { return output_; }
 
 llvm::Expected<ShorEvaluation> Shor::evaluate(const Counts& counts) const {
   auto total = detail::validateCounts(counts, output_.width);

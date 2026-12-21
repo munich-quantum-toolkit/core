@@ -10,6 +10,7 @@
 
 #pragma once
 
+#include "bench/BenchmarkBase.hpp"
 #include "bench/Evaluation.hpp"
 #include "bench/Fields.hpp"
 #include "bench/mqt_core_bench_export.h"
@@ -76,12 +77,11 @@ struct QFTAdderOptions {
 /// only the sum. Wrap mode computes \f$(a+b) \bmod 2^n\f$; carry mode extends
 /// the sum by one bit. All strings are big-endian; leading zeros determine the
 /// operand width.
-class MQT_CORE_BENCH_EXPORT QFTAdder final {
+class MQT_CORE_BENCH_EXPORT QFTAdder final
+    : public BenchmarkBase<QFTAdder, QFTAdderOptions> {
 public:
   [[nodiscard]] static llvm::Expected<QFTAdder> create(QFTAdderOptions options);
 
-  [[nodiscard]] const QFTAdderOptions& options() const noexcept;
-  [[nodiscard]] const Output& output() const noexcept;
   /// Return the unique logical outcome, or no value for a superposed addend.
   [[nodiscard]] const std::optional<std::string>&
   expectedResult() const noexcept;
@@ -95,8 +95,6 @@ public:
 private:
   explicit QFTAdder(QFTAdderOptions options);
 
-  QFTAdderOptions options_;
-  Output output_;
   std::optional<std::string> expectedResult_;
 };
 

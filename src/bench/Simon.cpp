@@ -10,6 +10,7 @@
 
 #include "bench/Simon.hpp"
 
+#include "bench/BenchmarkBase.hpp"
 #include "bench/Evaluation.hpp"
 #include "bench/Fields.hpp"
 
@@ -27,9 +28,9 @@
 
 namespace mqt::bench {
 
-Simon::Simon(SimonOptions options)
-    : options_(std::move(options)),
-      output_{.name = "result", .width = options_.hiddenBitstring.size()} {}
+Simon::Simon(SimonOptions options) : BenchmarkBase(std::move(options)) {
+  output_.width = options_.hiddenBitstring.size();
+}
 
 llvm::Expected<Simon> Simon::create(SimonOptions options) {
   if (auto error = validateFields(options, "Simon")) {
@@ -46,10 +47,6 @@ llvm::Expected<Simon> Simon::create(SimonOptions options) {
   return Simon(std::move(options));
 }
 
-const SimonOptions& Simon::options() const noexcept { return options_; }
-
-const Output& Simon::output() const noexcept { return output_; }
-
 double Simon::probability(std::string_view outcome) const {
   assert(outcome.size() == output_.width &&
          outcome.find_first_not_of("01") == std::string_view::npos);
@@ -62,8 +59,6 @@ double Simon::probability(std::string_view outcome) const {
   return odd ? 0. : std::ldexp(1., 1 - static_cast<int>(outcome.size()));
 }
 
-llvm::Expected<Evaluation> Simon::evaluate(const Counts& counts) const {
-  return detail::evaluate(*this, counts);
-}
+template class BenchmarkBase<Simon, SimonOptions>;
 
 } // namespace mqt::bench

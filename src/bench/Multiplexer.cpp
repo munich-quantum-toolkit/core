@@ -10,10 +10,11 @@
 
 #include "bench/Multiplexer.hpp"
 
+#include "bench/BenchmarkBase.hpp"
 #include "bench/Evaluation.hpp"
 #include "bench/Fields.hpp"
 
-#include "EvaluationUtils.hpp"
+#include "EvaluationUtils.hpp" // IWYU pragma: keep
 
 #include "llvm/Support/Error.h"
 
@@ -25,7 +26,7 @@
 namespace mqt::bench {
 
 Multiplexer::Multiplexer(MultiplexerOptions options)
-    : options_(options), output_{.name = "result", .width = options_.qubits} {}
+    : BenchmarkBase(options, options.qubits) {}
 
 llvm::Expected<Multiplexer> Multiplexer::create(MultiplexerOptions options) {
   if (auto error = validateFields(options, "multiplexer")) {
@@ -33,12 +34,6 @@ llvm::Expected<Multiplexer> Multiplexer::create(MultiplexerOptions options) {
   }
   return Multiplexer(options);
 }
-
-const MultiplexerOptions& Multiplexer::options() const noexcept {
-  return options_;
-}
-
-const Output& Multiplexer::output() const noexcept { return output_; }
 
 double Multiplexer::probability(const std::string_view outcome) const {
   assert(outcome.size() == output_.width &&
@@ -60,8 +55,6 @@ double Multiplexer::probability(const std::string_view outcome) const {
                     1 - static_cast<int>(options_.qubits));
 }
 
-llvm::Expected<Evaluation> Multiplexer::evaluate(const Counts& counts) const {
-  return detail::evaluate(*this, counts);
-}
+template class BenchmarkBase<Multiplexer, MultiplexerOptions>;
 
 } // namespace mqt::bench

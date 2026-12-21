@@ -10,6 +10,7 @@
 
 #pragma once
 
+#include "bench/BenchmarkBase.hpp"
 #include "bench/Evaluation.hpp"
 #include "bench/Fields.hpp"
 #include "bench/mqt_core_bench_export.h"
@@ -37,21 +38,16 @@ struct WStateOptions {
 };
 
 /// A validated W-state benchmark.
-class MQT_CORE_BENCH_EXPORT WState final {
+class MQT_CORE_BENCH_EXPORT WState final
+    : public BenchmarkBase<WState, WStateOptions> {
 public:
   [[nodiscard]] static llvm::Expected<WState> create(WStateOptions options);
-  [[nodiscard]] const WStateOptions& options() const noexcept;
-  [[nodiscard]] const Output& output() const noexcept;
   ///
   /// Requires a binary outcome of output().width bits.
   [[nodiscard]] double probability(std::string_view outcome) const;
-  [[nodiscard]] llvm::Expected<Evaluation> evaluate(const Counts& counts) const;
 
 private:
   explicit WState(WStateOptions options);
-
-  WStateOptions options_;
-  Output output_;
 };
 
 } // namespace mqt::bench

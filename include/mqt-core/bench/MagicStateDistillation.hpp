@@ -10,6 +10,7 @@
 
 #pragma once
 
+#include "bench/BenchmarkBase.hpp"
 #include "bench/Evaluation.hpp"
 #include "bench/Fields.hpp"
 #include "bench/mqt_core_bench_export.h"
@@ -44,12 +45,12 @@ struct MagicStateDistillationOptions {
 /// preceding level's retained quantum states. Bit 1 flags any rejected block;
 /// bit 0 checks the root output against T†|+⟩.
 /// Each shot executes 15^levels leaf rotations with five qubits per level.
-class MQT_CORE_BENCH_EXPORT MagicStateDistillation final {
+class MQT_CORE_BENCH_EXPORT MagicStateDistillation final
+    : public BenchmarkBase<MagicStateDistillation,
+                           MagicStateDistillationOptions> {
 public:
   [[nodiscard]] static llvm::Expected<MagicStateDistillation>
   create(MagicStateDistillationOptions options = {});
-  [[nodiscard]] const MagicStateDistillationOptions& options() const noexcept;
-  [[nodiscard]] const Output& output() const noexcept;
   /// Return the ideal probability of a big-endian logical outcome.
   ///
   /// Requires a binary outcome of output().width bits.
@@ -59,9 +60,6 @@ public:
 
 private:
   explicit MagicStateDistillation(MagicStateDistillationOptions options);
-
-  MagicStateDistillationOptions options_;
-  Output output_;
 };
 
 } // namespace mqt::bench

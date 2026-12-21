@@ -10,6 +10,7 @@
 
 #include "bench/QFTAdder.hpp"
 
+#include "bench/BenchmarkBase.hpp"
 #include "bench/Evaluation.hpp"
 #include "bench/Fields.hpp"
 
@@ -31,7 +32,7 @@
 namespace mqt::bench {
 
 QFTAdder::QFTAdder(QFTAdderOptions options)
-    : options_(std::move(options)), output_{.name = "result", .width = 0} {}
+    : BenchmarkBase(std::move(options)) {}
 
 llvm::Expected<QFTAdder> QFTAdder::create(QFTAdderOptions options) {
   if (auto error = validateFields(options, "QFT adder")) {
@@ -65,10 +66,6 @@ llvm::Expected<QFTAdder> QFTAdder::create(QFTAdderOptions options) {
   }
   return benchmark;
 }
-
-const QFTAdderOptions& QFTAdder::options() const noexcept { return options_; }
-
-const Output& QFTAdder::output() const noexcept { return output_; }
 
 const std::optional<std::string>& QFTAdder::expectedResult() const noexcept {
   return expectedResult_;

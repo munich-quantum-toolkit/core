@@ -10,10 +10,11 @@
 
 #include "bench/WState.hpp"
 
+#include "bench/BenchmarkBase.hpp"
 #include "bench/Evaluation.hpp"
 #include "bench/Fields.hpp"
 
-#include "EvaluationUtils.hpp"
+#include "EvaluationUtils.hpp" // IWYU pragma: keep
 
 #include "llvm/Support/Error.h"
 
@@ -23,8 +24,8 @@
 
 namespace mqt::bench {
 
-WState::WState(const WStateOptions options)
-    : options_(options), output_{.name = "result", .width = options.qubits} {}
+WState::WState(WStateOptions options)
+    : BenchmarkBase(options, options.qubits) {}
 
 llvm::Expected<WState> WState::create(WStateOptions options) {
   if (auto error = validateFields(options, "W-state")) {
@@ -32,8 +33,6 @@ llvm::Expected<WState> WState::create(WStateOptions options) {
   }
   return WState(options);
 }
-const WStateOptions& WState::options() const noexcept { return options_; }
-const Output& WState::output() const noexcept { return output_; }
 double WState::probability(const std::string_view outcome) const {
   assert(outcome.size() == output_.width &&
          outcome.find_first_not_of("01") == std::string_view::npos);
@@ -41,8 +40,7 @@ double WState::probability(const std::string_view outcome) const {
              ? 1. / static_cast<double>(options_.qubits)
              : 0.;
 }
-llvm::Expected<Evaluation> WState::evaluate(const Counts& counts) const {
-  return detail::evaluate(*this, counts);
-}
+
+template class BenchmarkBase<WState, WStateOptions>;
 
 } // namespace mqt::bench
