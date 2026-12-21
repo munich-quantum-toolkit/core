@@ -32,6 +32,7 @@
 #include "mlir/IR/Matchers.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/Visitors.h"
+#include "mlir/Interfaces/FunctionInterfaces.h"
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
@@ -51,85 +52,103 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <utility>
 
 namespace mlir::qco {
 
 #define GEN_PASS_DEF_LEGALIZECONTROLFLOW
+#define GEN_PASS_DEF_QUANTUMLOOPUNROLL
 #define GEN_PASS_DEF_UNROLLLOOPSFORPAYLOAD
 #include "mqt/Dialect/QCO/Transforms/Passes.h.inc"
 
-/// Check the integer arithmetic used by MLIR's full-loop unroller.
-static bool canUseFullUnroll(scf::ForOp loop, uint64_t iterations) {
-  const auto constant = [&](Value value) -> std::optional<int64_t> {
-    const auto result = getConstantAPIntValue(getAsOpFoldResult(value));
-    if (!result) {
-      return std::nullopt;
-    }
-    if (loop.getUnsignedCmp()) {
-      if (result->first.getActiveBits() > 63) {
-        return std::nullopt;
-      }
-      return static_cast<int64_t>(result->first.getZExtValue());
-    }
-    return result->first.trySExtValue();
-  };
-  const auto lowerBound = constant(loop.getLowerBound());
-  const auto upperBound = constant(loop.getUpperBound());
-  const auto step = constant(loop.getStep());
-  if (!lowerBound || !upperBound || !step || *step <= 0) {
-    return false;
-  }
-  int64_t scaledStep = 0;
-  int64_t unrolledUpperBound = 0;
-  if (llvm::MulOverflow(*step, static_cast<int64_t>(iterations), scaledStep) !=
-          0 ||
-      llvm::AddOverflow(*lowerBound, scaledStep, unrolledUpperBound) != 0) {
-    return false;
-  }
-  auto type = dyn_cast<IntegerType>(loop.getInductionVar().getType());
-  return !type || (loop.getUnsignedCmp()
-                       ? llvm::isUIntN(type.getWidth(),
-                                       static_cast<uint64_t>(scaledStep))
-                       : llvm::isIntN(type.getWidth(), scaledStep));
-}
-
-/// Expand a constant counted loop within a cumulative cloning budget.
-///
-/// Requires literal bounds and an exact trip count greater than one. Diagnose
-/// unsupported arithmetic or excessive expansion before changing the loop.
-static LogicalResult unrollStaticLoop(scf::ForOp loop,
+/// Expand a statically bounded loop within the cumulative cloning budget.
+static LogicalResult unrollStaticLoop(IRRewriter& rewriter, scf::ForOp loop,
                                       const llvm::APInt& tripCount,
                                       uint64_t maxOperations,
-                                      uint64_t& clonedOperations) {
-  IRRewriter rewriter(loop.getContext());
+                                      uint64_t& clonedOperations,
+                                      int64_t factor = -1) {
+  if (tripCount.ule(1)) {
+    if (failed(loop.promoteIfSingleIteration(rewriter))) {
+      return loop.emitError(
+          "failed to simplify a zero- or single-iteration loop");
+    }
+    return success();
+  }
+
+  auto* body = loop.getBody();
+  auto* terminator = body->getTerminator();
+  const bool emptyBody = llvm::hasSingleElement(*body);
+  if (emptyBody) {
+    auto yielded = loop.getYieldedValues();
+    if (llvm::equal(yielded, loop.getRegionIterArgs())) {
+      rewriter.replaceOp(loop, loop.getInitArgs());
+      return success();
+    }
+    if (llvm::all_of(yielded, [&](Value value) {
+          return loop.isDefinedOutsideOfLoop(value);
+        })) {
+      rewriter.replaceOp(loop, yielded);
+      return success();
+    }
+  }
+
   uint64_t bodyOperations = 0;
-  Operation* terminator = loop.getBody()->getTerminator();
   loop.getRegion().walk(
       [&](Operation* operation) { bodyOperations += operation != terminator; });
-  const bool emptyBody = bodyOperations == 0;
   bodyOperations = std::max(bodyOperations, uint64_t{1});
-  if ((tripCount - 1)
-          .ugt((maxOperations - clonedOperations) / bodyOperations)) {
-    return loop.emitError() << "full unrolling would clone more than "
+  const bool partial =
+      factor > 1 && tripCount.ugt(static_cast<uint64_t>(factor));
+  auto copies = tripCount - 1;
+  if (partial) {
+    // The epilogue needs one extra copy for a nonzero remainder.
+    copies = tripCount.urem(factor) == 0 ? factor - 1 : factor;
+  }
+  if (copies.ugt((maxOperations - clonedOperations) / bodyOperations)) {
+    return loop.emitError() << "unrolling would clone more than "
                             << maxOperations << " loop-body operations";
   }
-  if (tripCount.getActiveBits() > 64 ||
-      !canUseFullUnroll(loop, tripCount.getZExtValue())) {
-    return loop.emitError(
-        "cannot safely apply MLIR full unrolling to these loop bounds");
+  clonedOperations += bodyOperations * copies.getZExtValue();
+  // A static trip count above one requires a constant step.
+  const auto step = getConstantAPIntValue(loop.getStep())->first;
+  if (partial) {
+    // MLIR computes the split point and compares bounds as signed int64_t.
+    if (step.getBitWidth() > (loop.getUnsignedCmp() ? 63U : 64U) ||
+        (!loop.getUnsignedCmp() && (step * factor).isNegative()) ||
+        failed(loopUnrollByFactor(loop, factor))) {
+      return loop.emitError() << "cannot unroll with factor " << factor;
+    }
+    return success();
   }
-  clonedOperations += bodyOperations * (tripCount.getZExtValue() - 1);
+
+  // MLIR numbers the cloned iterations with an unsigned index.
+  if (tripCount.ugt(std::numeric_limits<unsigned>::max())) {
+    return loop.emitError("too many iterations for MLIR loop unrolling");
+  }
   if (emptyBody) {
-    // LLVM skips terminator-only bodies; remove this constant when it supports
-    // unrolling them. Caller cleanup removes it after remapping carried values.
-    rewriter.setInsertionPointToStart(loop.getBody());
+    // generateUnrolledLoop expects an operation before the terminator.
+    rewriter.setInsertionPointToStart(body);
     arith::ConstantIndexOp::create(rewriter, loop.getLoc(), 0);
   }
-  if (failed(loopUnrollFull(loop))) {
-    return loop.emitError("failed to fully unroll a static counted loop");
-  }
+
+  // Materialize the original induction values without narrowing the bounds
+  // to int64_t or requiring a representable step for the entire loop.
+  generateUnrolledLoop(
+      body, loop.getInductionVar(), tripCount.getZExtValue(),
+      [&](unsigned i, Value iv, OpBuilder builder) {
+        auto offset = arith::ConstantOp::create(
+            builder, loop.getLoc(),
+            builder.getIntegerAttr(iv.getType(), step * i));
+        return builder.createOrFold<arith::AddIOp>(
+            loop.getLoc(), loop.getLowerBound(), offset);
+      },
+      nullptr, loop.getRegionIterArgs(), loop.getYieldedValues());
+  SmallVector<Value> args{loop.getLowerBound()};
+  llvm::append_range(args, loop.getInitArgs());
+  rewriter.inlineBlockBefore(body, loop, args);
+  rewriter.replaceOp(loop, terminator->getOperands());
+  rewriter.eraseOp(terminator);
   return success();
 }
 
@@ -377,6 +396,67 @@ static LogicalResult guardIndexedLoop(scf::WhileOp loop,
 
 namespace {
 
+struct QuantumLoopUnroll final
+    : impl::QuantumLoopUnrollBase<QuantumLoopUnroll> {
+  using Base::Base;
+
+protected:
+  void runOnOperation() override {
+    if (unrollFactor < -1) {
+      getOperation()->emitError() << "invalid unroll factor " << unrollFactor;
+      return signalPassFailure();
+    }
+    if (unrollFactor == 0 || unrollFactor == 1) {
+      return markAllAnalysesPreserved();
+    }
+
+    IRRewriter rewriter(&getContext());
+    const auto budget = UnrollLoopsForPayloadOptions{}.maxOperations;
+    uint64_t cloned = 0;
+    do {
+      SmallVector<scf::ForOp> loops;
+      getOperation().walk([&](scf::ForOp loop) {
+        if (llvm::any_of(loop.getInitArgs().getTypes(), isQubitOrTensor)) {
+          loops.push_back(loop);
+        }
+      });
+      if (loops.empty()) {
+        return;
+      }
+
+      bool changed = false;
+      for (auto loop : loops) {
+        const auto trips = unrollFactor == -1 ? loop.getStaticTripCount()
+                                              : getExactConstantTripCount(loop);
+        if (!trips) {
+          if (unrollFactor == -1) {
+            continue;
+          }
+          loop.emitError(
+              "partial unrolling requires literal loop bounds and step");
+          return signalPassFailure();
+        }
+        if (failed(unrollStaticLoop(rewriter, loop, *trips, budget, cloned,
+                                    unrollFactor))) {
+          return signalPassFailure();
+        }
+        changed = true;
+      }
+      if (!changed) {
+        loops.front().emitError("failed to fully unroll");
+        return signalPassFailure();
+      }
+      // Folding the outer induction values can expose more literal bounds.
+      if (unrollFactor == -1 &&
+          failed(applyPatternsGreedily(getOperation(),
+                                       RewritePatternSet(&getContext()),
+                                       mqt::localRewriteConfig()))) {
+        return signalPassFailure();
+      }
+    } while (unrollFactor == -1);
+  }
+};
+
 class UpliftStaticWhile final : public OpRewritePattern<scf::WhileOp> {
 public:
   UpliftStaticWhile(MLIRContext* context, const PayloadControlSupport& support)
@@ -545,47 +625,26 @@ protected:
 
       for (size_t index = 0; index < loops.size(); ++index) {
         auto [loop, tripCount] = loops[index];
-        if (tripCount.ule(1)) {
-          SmallVector<scf::ForOp> nestedLoops;
-          if (tripCount == 1) {
-            loop.getRegion().walk<WalkOrder::PreOrder>([&](scf::ForOp nested) {
-              nestedLoops.push_back(nested);
-              return WalkResult::skip();
-            });
-          }
-          if (failed(loop.promoteIfSingleIteration(rewriter))) {
-            loop.emitError(
-                "failed to simplify a zero- or single-iteration loop");
-            signalPassFailure();
-            return;
-          }
-          // Promotion preserves child operations and can make their bounds
-          // literal. Defer larger loops until static branches have folded.
-          for (auto nested : nestedLoops) {
-            const auto nestedTripCount = getExactConstantTripCount(nested);
-            if (nestedTripCount && *nestedTripCount == 1 &&
-                !support->coversIteration(
-                    PayloadControlFeature::CountedIteration, nested,
-                    nestedTripCount)) {
-              loops.emplace_back(nested, *nestedTripCount);
-            }
-          }
-          continue;
+        SmallVector<scf::ForOp> nestedLoops;
+        if (tripCount == 1) {
+          loop.getRegion().walk<WalkOrder::PreOrder>([&](scf::ForOp nested) {
+            nestedLoops.push_back(nested);
+            return WalkResult::skip();
+          });
         }
-        if (llvm::hasSingleElement(loop.getBody()->getOperations())) {
-          ValueRange yielded = loop.getYieldedValues();
-          if (llvm::all_of(yielded, [&](Value value) {
-                return loop.isDefinedOutsideOfLoop(value);
-              })) {
-            rewriter.replaceOp(loop, yielded);
-            continue;
-          }
-        }
-
-        if (failed(unrollStaticLoop(loop, tripCount, maxOperations,
+        if (failed(unrollStaticLoop(rewriter, loop, tripCount, maxOperations,
                                     clonedOperations))) {
-          signalPassFailure();
-          return;
+          return signalPassFailure();
+        }
+        // Promotion preserves child operations and can make their bounds
+        // literal. Defer larger loops until static branches have folded.
+        for (auto nested : nestedLoops) {
+          const auto nestedTripCount = getExactConstantTripCount(nested);
+          if (nestedTripCount && *nestedTripCount == 1 &&
+              !support->coversIteration(PayloadControlFeature::CountedIteration,
+                                        nested, nestedTripCount)) {
+            loops.emplace_back(nested, *nestedTripCount);
+          }
         }
       }
 

@@ -298,18 +298,21 @@ def FuseTwoQubitGates : TargetAwareQCOOptimization<"fuse-two-qubit-gates"> {
 
 def QuantumLoopUnroll
     : InterfacePass<"quantum-loop-unroll", "FunctionOpInterface"> {
-  let dependentDialects = ["mlir::qco::QCODialect", "mlir::scf::SCFDialect"];
-  let summary = "Unroll bounded loops containing quantum operations";
+  let dependentDialects = ["mlir::arith::ArithDialect", "mlir::qco::QCODialect",
+                           "mlir::scf::SCFDialect"];
+  let summary = "Unroll bounded loops carrying quantum state";
   let description = [{
-    This pass unrolls `scf.for` operations which contain quantum operations. Classical loops are not unrolled.
-
-    Because the pass uses the `mlir::loopUnrollByFactor` utility internally, the same assumptions and restrictions hold for both.
-    See the [MLIR documentation](https://mlir.llvm.org/doxygen/include_2mlir_2Dialect_2SCF_2Utils_2Utils_8h.html) for more information.
+    Unroll `scf.for` loops that carry qubits or qubit tensors. Full unrolling
+    folds between rounds to expose nested literal bounds and limits cloning
+    to one billion body operations per function. Partial unrolling requires
+    literal bounds and step. If a loop remains, the scaled step must fit its
+    induction type, which can have up to 64 bits for signed comparisons or
+    63 bits for unsigned comparisons.
   }];
-  let options = [Option<"unrollFactor", "unroll-factor", "int64_t",
-                        /*default=*/"-1",
-                        "Use this unroll factor for all loops being unrolled, "
-                        "set it to -1, and it will fully unroll.">];
+  let options = [Option<
+      "unrollFactor", "unroll-factor", "int64_t", "-1",
+      "Use -1 for full unrolling, 0 or 1 to leave loops "
+      "unchanged, or a larger factor for partial unrolling.">];
 }
 
 //===----------------------------------------------------------------------===//
