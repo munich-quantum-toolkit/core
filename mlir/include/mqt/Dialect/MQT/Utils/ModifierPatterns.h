@@ -102,37 +102,52 @@ struct MoveCtrlOutside final : OpRewritePattern<ModifierOp> {
                      rewriter)
               ->getResults();
         });
-    Ops::replacePermutedModifier(op, replacement, rewriter);
+    Ops::replacePermutedGate(op, replacement, rewriter);
     return success();
   }
 };
 
-/// Drop untouched targets. QCO threads them through its yield and results.
+/// Drop untouched targets. For a single QCO gate, put the remaining targets
+/// in gate order so that exporters can consume the whole modifier chain.
 template <typename Ops, typename ModifierOp>
-struct DropUnusedTargets final : OpRewritePattern<ModifierOp> {
+struct NormalizeModifierTargets final : OpRewritePattern<ModifierOp> {
   using OpRewritePattern<ModifierOp>::OpRewritePattern;
 
   LogicalResult matchAndRewrite(ModifierOp op,
                                 PatternRewriter& rewriter) const override {
     auto& body = *op.getBody();
     auto yields = body.getTerminator()->getOperands();
+    using UnitaryOpInterface = typename Ops::UnitaryOpInterface;
+    auto gate = yields.size() > 1 ? getSoleBodyUnitary<UnitaryOpInterface>(body)
+                                  : UnitaryOpInterface{};
     SmallVector<size_t> used;
-    for (auto [index, arg] : llvm::enumerate(body.getArguments())) {
-      if (yields.empty() ? !arg.use_empty() : yields[index] != arg) {
-        used.push_back(index);
+    if (gate) {
+      auto qubits = Ops::getQubits(gate);
+      if (llvm::equal(qubits, body.getArguments())) {
+        return failure();
       }
-    }
-    if (used.size() == op.getNumTargets()) {
-      return failure();
+      // A sole QCO gate consumes its active block arguments in gate order.
+      for (auto qubit : qubits) {
+        used.push_back(cast<BlockArgument>(qubit).getArgNumber());
+      }
+    } else {
+      for (auto [index, arg] : llvm::enumerate(body.getArguments())) {
+        if (yields.empty() ? !arg.use_empty() : yields[index] != arg) {
+          used.push_back(index);
+        }
+      }
+      if (used.size() == op.getNumTargets()) {
+        return failure();
+      }
     }
 
     auto inputs = Ops::getQubits(op);
     const auto numControls = op.getNumControls();
     auto targets = inputs.drop_front(numControls);
-    const auto narrowed =
+    const auto ordered =
         llvm::map_to_vector(used, [&](size_t i) { return targets[i]; });
     auto replacement = rebuildModifier<Ops>(
-        op, narrowed,
+        op, ordered,
         [&](ValueRange args) -> SmallVector<Value> {
           SmallVector<Value> replacements(targets);
           for (auto [index, arg] : llvm::zip_equal(used, args)) {
@@ -177,31 +192,9 @@ struct FoldPowIntoGate final : OpRewritePattern<typename Ops::PowOp> {
   using PowOp = typename Ops::PowOp;
   using UnitaryOpInterface = typename Ops::UnitaryOpInterface;
   using GPhaseOp = typename Ops::GPhaseOp;
-  using IdOp = typename Ops::IdOp;
   using BarrierOp = typename Ops::BarrierOp;
-  using XOp = typename Ops::XOp;
-  using YOp = typename Ops::YOp;
-  using ZOp = typename Ops::ZOp;
-  using HOp = typename Ops::HOp;
-  using SOp = typename Ops::SOp;
-  using SdgOp = typename Ops::SdgOp;
-  using TOp = typename Ops::TOp;
-  using TdgOp = typename Ops::TdgOp;
-  using SXOp = typename Ops::SXOp;
-  using SXdgOp = typename Ops::SXdgOp;
-  using RXOp = typename Ops::RXOp;
-  using RYOp = typename Ops::RYOp;
-  using RZOp = typename Ops::RZOp;
-  using POp = typename Ops::POp;
-  using ROp = typename Ops::ROp;
-  using UOp = typename Ops::UOp;
-  using RXXOp = typename Ops::RXXOp;
-  using RYYOp = typename Ops::RYYOp;
-  using RZXOp = typename Ops::RZXOp;
-  using RZZOp = typename Ops::RZZOp;
-  using XXPlusYYOp = typename Ops::XXPlusYYOp;
-  using XXMinusYYOp = typename Ops::XXMinusYYOp;
-  using iSWAPOp = typename Ops::iSWAPOp;
+#define MQT_PROGRAM_GATE(TARGETS, PARAMS, OP, ...) using OP = typename Ops::OP;
+#include "mqt/Conversion/GateTable.def"
 
   using OpRewritePattern<PowOp>::OpRewritePattern;
 
@@ -553,31 +546,13 @@ struct InlineSelfAdjoint final : OpRewritePattern<typename Ops::InvOp> {
 
 /// Replace an inverse modifier around a gate whose inverse is a known gate.
 ///
-/// For example, inv(T) = Tdg holds. `Ops::DCXOp` is optional: if it exists,
-/// inv(dcx(a, b)) becomes dcx(b, a).
+/// For example, inv(T) becomes Tdg and inv(dcx(a, b)) becomes dcx(b, a).
 template <typename Ops>
 struct ReplaceWithKnownGates final : OpRewritePattern<typename Ops::InvOp> {
   using InvOp = typename Ops::InvOp;
   using GPhaseOp = typename Ops::GPhaseOp;
-  using SOp = typename Ops::SOp;
-  using SdgOp = typename Ops::SdgOp;
-  using TOp = typename Ops::TOp;
-  using TdgOp = typename Ops::TdgOp;
-  using SXOp = typename Ops::SXOp;
-  using SXdgOp = typename Ops::SXdgOp;
-  using RXOp = typename Ops::RXOp;
-  using RYOp = typename Ops::RYOp;
-  using RZOp = typename Ops::RZOp;
-  using POp = typename Ops::POp;
-  using ROp = typename Ops::ROp;
-  using UOp = typename Ops::UOp;
-  using U2Op = typename Ops::U2Op;
-  using RXXOp = typename Ops::RXXOp;
-  using RYYOp = typename Ops::RYYOp;
-  using RZXOp = typename Ops::RZXOp;
-  using RZZOp = typename Ops::RZZOp;
-  using XXPlusYYOp = typename Ops::XXPlusYYOp;
-  using XXMinusYYOp = typename Ops::XXMinusYYOp;
+#define MQT_PROGRAM_GATE(TARGETS, PARAMS, OP, ...) using OP = typename Ops::OP;
+#include "mqt/Conversion/GateTable.def"
 
   using OpRewritePattern<InvOp>::OpRewritePattern;
 
@@ -631,16 +606,13 @@ struct ReplaceWithKnownGates final : OpRewritePattern<typename Ops::InvOp> {
                                                phi, lambda);
               return success();
             })
-            .Default([&](Operation* gate) {
-              if constexpr (requires { typename Ops::DCXOp; }) {
-                if (auto dcx = dyn_cast<typename Ops::DCXOp>(gate)) {
-                  rewriter.replaceOpWithNewOp<typename Ops::DCXOp>(
-                      dcx, Ops::getTarget(dcx, 1), Ops::getTarget(dcx, 0));
-                  return success();
-                }
-              }
-              return failure();
-            });
+            .Case([&](DCXOp g) {
+              auto reversed = DCXOp::create(rewriter, loc, Ops::getTarget(g, 1),
+                                            Ops::getTarget(g, 0));
+              Ops::replacePermutedGate(g, reversed, rewriter);
+              return success();
+            })
+            .Default(failure());
     if (failed(replaced)) {
       return failure();
     }

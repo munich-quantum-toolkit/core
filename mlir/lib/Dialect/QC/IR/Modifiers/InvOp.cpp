@@ -58,5 +58,6 @@ void InvOp::getLoweringPatterns(RewritePatternSet& results,
 void InvOp::getCanonicalizationPatterns(RewritePatternSet& results,
                                         MLIRContext* context) {
   results.add(mqt::eraseEmptyModifier<UnitaryOpInterface, InvOp>);
-  results.add<mqt::DropUnusedTargets<detail::PatternOps, InvOp>>(context);
+  results.add<mqt::NormalizeModifierTargets<detail::PatternOps, InvOp>>(
+      context);
 }

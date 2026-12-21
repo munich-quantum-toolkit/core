@@ -162,7 +162,7 @@ private:
 
     // Every qubit output of the original control follows its input qubit to the
     // corresponding output of the merged control.
-    qco::detail::PatternOps::replacePermutedModifier(op, merged, rewriter);
+    qco::detail::PatternOps::replacePermutedGate(op, merged, rewriter);
   }
 };
 
@@ -239,7 +239,8 @@ std::optional<DynamicMatrix> CtrlOp::getUnitaryMatrix() {
 void CtrlOp::getCanonicalizationPatterns(RewritePatternSet& results,
                                          MLIRContext* context) {
   results.add(mqt::eraseEmptyModifier<UnitaryOpInterface, CtrlOp>);
-  results.add<mqt::DropUnusedTargets<detail::PatternOps, CtrlOp>>(context);
+  results.add<mqt::NormalizeModifierTargets<detail::PatternOps, CtrlOp>>(
+      context);
 }
 
 void CtrlOp::getOptimizationPatterns(RewritePatternSet& results,

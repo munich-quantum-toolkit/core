@@ -3015,6 +3015,11 @@ INSTANTIATE_TEST_SUITE_P(
                     QCOTestCase{"TrivialControlledDCX",
                                 MQT_NAMED_BUILDER(trivialControlledDcx),
                                 MQT_NAMED_BUILDER(dcx)},
+                    QCOTestCase{"InverseDCX", MQT_NAMED_BUILDER(inverseDcx),
+                                MQT_NAMED_BUILDER(dcx)},
+                    QCOTestCase{"InverseMultipleControlledDCX",
+                                MQT_NAMED_BUILDER(inverseMultipleControlledDcx),
+                                MQT_NAMED_BUILDER(multipleControlledDcx)},
                     QCOTestCase{"TwoDCXSwappedTargets",
                                 MQT_NAMED_BUILDER(twoDcxSwappedTargets),
                                 MQT_NAMED_BUILDER(alloc2QubitRegister)}));
