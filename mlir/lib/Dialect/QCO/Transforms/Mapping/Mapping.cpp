@@ -617,13 +617,19 @@ private:
     QubitIndex numProgramQubits;
     std::unique_ptr<const NativeCostTable> nativeCosts;
     std::optional<size_t> nativeSwapCost;
-    // A* scores each trial against the same distance estimates.
+    // Borrow the target's hop counts once placement or scoring needs them.
+    ArrayRef<uint32_t> hops;
     SmallVector<float, 0> swapEstimates;
     SmallVector<ArrayRef<size_t>, 0> neighbors;
     unsigned frontStride = 0;
     Streams streams;
     BlockPlan plan;
     std::deque<Matrix2x2> singles;
+
+    [[nodiscard]] bool areAdjacent(size_t a, size_t b) const {
+      return hops.empty() ? llvm::is_contained(neighbors[a], b)
+                          : hops[a * neighbors.size() + b] == 1;
+    }
 
     // One SWAP can fuse differently on each side of the comparison.
     static constexpr size_t SWAP_MARGIN = 2;
@@ -685,10 +691,11 @@ private:
   /// initialization.
   class DistanceMatrix {
   public:
-    explicit DistanceMatrix(const CompilerTarget& target,
-                            ArrayRef<float> estimates = {})
-        : distances_(target.distanceMatrix()), size_(target.numSites()),
-          estimates_(estimates) {}
+    explicit DistanceMatrix(const CompilerTarget& target)
+        : distances_(target.distanceMatrix()), size_(target.numSites()) {}
+    explicit DistanceMatrix(const Environment& env)
+        : distances_(env.hops.empty() ? env.target.distanceMatrix() : env.hops),
+          size_(env.neighbors.size()), estimates_(env.swapEstimates) {}
 
     [[nodiscard]] size_t operator()(size_t source, size_t target) const {
       return distances_[source * size_ + target];
@@ -1245,7 +1252,7 @@ private:
               deferred.push_back(q);
             } else {
               const size_t partner = layout.getHardwareIndex(other);
-              if (!llvm::is_contained(env.neighbors[site], partner)) {
+              if (!env.areAdjacent(site, partner)) {
                 // A fresh lookahead encounters the later site second.
                 const auto a = site < partner ? q : other;
                 const auto b = site < partner ? other : q;
@@ -1958,7 +1965,7 @@ private:
 
   /// Generate at most two structured starts for the routing trials.
   [[nodiscard]] InitialLayouts
-  generateInitialLayouts(const Environment& env, const Recorder& recorder) {
+  generateInitialLayouts(Environment& env, const Recorder& recorder) {
     const auto& weights = recorder.weights;
     bool rankAdjacent = env.canScoreNative() && !recorder.canSkipRanking;
 
@@ -1968,7 +1975,7 @@ private:
                           env.target.couplings().size();
     if (allLinks && llvm::all_of(weights, [&](const auto& interaction) {
           const auto [a, b] = interaction.first;
-          return env.target.areAdjacent(a, b);
+          return env.areAdjacent(a, b);
         })) {
       return {
           Trial{Layout<QubitIndex>::identity(env.target.numSites()), true},
@@ -2022,7 +2029,8 @@ private:
       return {std::move(alternative), std::nullopt, rankAdjacent, {}};
     }
 
-    const DistanceMatrix distances(env.target);
+    env.hops = env.target.distanceMatrix();
+    const DistanceMatrix distances(env);
     SmallVector<std::pair<size_t, size_t>> siteRank;
     siteRank.reserve(nhardware);
     for (size_t hw = 0; hw < nhardware; ++hw) {
@@ -2208,10 +2216,12 @@ private:
     if (sites * sites <= searchMemoryLimit / sizeof(Node*) / trials.size()) {
       env.frontStride = static_cast<unsigned>(sites);
     }
-    // The distance estimates are shared by all trials.
     if (sites * sites <= searchMemoryLimit / sizeof(float)) {
-      env.swapEstimates = llvm::map_to_vector<0>(env.target.distanceMatrix(),
-                                                 DistanceMatrix::swapEstimate);
+      if (env.hops.empty()) {
+        env.hops = env.target.distanceMatrix();
+      }
+      env.swapEstimates =
+          llvm::map_to_vector<0>(env.hops, DistanceMatrix::swapEstimate);
     }
 
     std::mutex trialsMutex;
@@ -2641,7 +2651,7 @@ private:
           {.wire = pair.first, .ready = i < frontSize});
     }
 
-    const DistanceMatrix distance(env.target);
+    const DistanceMatrix distance(env);
     auto front = pairs.take_front(frontSize);
     const auto gain = [&](QubitIndex a, QubitIndex b) {
       int ready = 0;
@@ -2713,7 +2723,7 @@ private:
   search(ArrayRef<QubitIndexPair> interactions, RoutingState& state,
          Arena& arena, const Environment& env) const {
     auto& frontier = arena.frontier;
-    const DistanceMatrix distances(env.target, env.swapEstimates);
+    const DistanceMatrix distances(env);
     const auto [first, second] = state.layout.getHardwareIndices(
         interactions.front().first, interactions.front().second);
     const auto distance = distances(first, second);
@@ -3175,6 +3185,7 @@ private:
       } else {
         auto& ahead = arena.ahead;
         const size_t extra = live.deferred.size() - 1;
+        const DistanceMatrix distances(env);
         size_t limit = nlookahead;
         // A SWAP can save at most one hop for any blocked pair.
         const bool attemptLayer =
@@ -3183,7 +3194,7 @@ private:
               const auto a = state.layout.getHardwareIndex(wire);
               const auto b =
                   state.layout.getHardwareIndex(live.positions[wire]->other);
-              return env.target.distanceBetween(a, b) - 1 <= limit;
+              return distances(a, b) - 1 <= limit;
             });
         if (attemptLayer && state.focus == Focus::Layer) {
           limit = extra + std::min<size_t>(limit, env.numProgramQubits - extra);
