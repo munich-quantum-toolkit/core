@@ -37,6 +37,7 @@
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/Support/Allocator.h"
 
 #include <algorithm>
 #include <array>
@@ -66,7 +67,7 @@ struct PauliInterval {
   bool valid = false;
   bool flip = false;
   bool split = false;
-  std::unique_ptr<PauliTurn> turn;
+  PauliTurn* turn = nullptr;
 };
 
 struct PauliSegment {
@@ -195,7 +196,8 @@ static bool foldPair(IRRewriter& rewriter, PauliGate* start, PauliGate* end,
 }
 
 static void scanInterval(PauliInterval& edge, CtrlOp gate, unsigned i,
-                         mqt::PauliAxis axis, bool numeric) {
+                         mqt::PauliAxis axis, bool numeric,
+                         llvm::SpecificBumpPtrAllocator<PauliTurn>& turns) {
   using enum mqt::PauliAxis;
   edge = {};
   edge.valid = true;
@@ -233,7 +235,7 @@ static void scanInterval(PauliInterval& edge, CtrlOp gate, unsigned i,
       if (std::abs(std::norm(turn.matrix(0, 0)) - 0.5) <= MATRIX_TOLERANCE) {
         turn.before = gate;
         turn.after = cast<CtrlOp>(user);
-        edge.turn = std::make_unique<PauliTurn>(turn);
+        edge.turn = std::construct_at(turns.Allocate(), turn);
       }
       edge.split = true;
     }
@@ -243,8 +245,9 @@ static void scanInterval(PauliInterval& edge, CtrlOp gate, unsigned i,
 
 /// Give each stretch of wire preserving the same Pauli a distinct ID.
 /// Two controlled Paulis on the same segments cancel exactly.
-static bool reducePairs(MutableArrayRef<PauliGate> gates, IRRewriter& rewriter,
-                        const CompilerTarget* target,
+static bool reducePairs(MutableArrayRef<PauliGate> gates,
+                        llvm::SpecificBumpPtrAllocator<PauliTurn>& turns,
+                        IRRewriter& rewriter, const CompilerTarget* target,
                         const CompilerTarget::SynthesisBasis* basis) {
   using enum mqt::PauliAxis;
   using Key = SmallVector<size_t, 2>;
@@ -256,7 +259,9 @@ static bool reducePairs(MutableArrayRef<PauliGate> gates, IRRewriter& rewriter,
   };
   SmallVector<Fold> folds;
   DenseMap<OpOperand*, PauliSegment> active;
-  DenseMap<Key, PauliGate*> pending;
+  // Pending keys live for one sweep.
+  llvm::BumpPtrAllocator keys;
+  DenseMap<ArrayRef<size_t>, PauliGate*> pending(gates.size());
   // Preserve fanout for placement. Removing a pair across another edge
   // on a control can break a cheaper joint decomposition.
   const bool routing =
@@ -311,7 +316,7 @@ static bool reducePairs(MutableArrayRef<PauliGate> gates, IRRewriter& rewriter,
       PauliInterval scratch;
       auto& edge = numeric ? endpoint.edges[i] : scratch;
       if (!edge.valid) {
-        scanInterval(edge, gate, i, axis, numeric);
+        scanInterval(edge, gate, i, axis, numeric, turns);
       }
       if (edge.next == nullptr) {
         continues = false;
@@ -320,7 +325,7 @@ static bool reducePairs(MutableArrayRef<PauliGate> gates, IRRewriter& rewriter,
       segment.edge = numeric ? &edge : nullptr;
       segment.negative = segment.negative != edge.flip;
       if (edge.split) {
-        segment.turn = edge.turn.get();
+        segment.turn = edge.turn;
         if (crossesTurn || segment.turn == nullptr) {
           continues = false;
         }
@@ -364,7 +369,7 @@ static bool reducePairs(MutableArrayRef<PauliGate> gates, IRRewriter& rewriter,
       }
     }
     if (continues) {
-      pending.try_emplace(std::move(key), &endpoint);
+      pending.try_emplace(ArrayRef(key).copy(keys), &endpoint);
     }
   }
   // Prefer exact cancellations. A turn shared by two matches can only be
@@ -408,7 +413,10 @@ static bool simplifyPairs(Block& block, IRRewriter& rewriter, bool multi,
   // Corrections and cancellations can join previously separate local runs.
   // Each successful sweep strictly reduces the number of controlled gates.
   bool changed = false;
-  while (gates.size() > 1 && reducePairs(gates, rewriter, target, basis)) {
+  // Unchanged intervals keep their turns across sweeps.
+  llvm::SpecificBumpPtrAllocator<PauliTurn> turns;
+  while (gates.size() > 1 &&
+         reducePairs(gates, turns, rewriter, target, basis)) {
     changed = true;
     if (basis == nullptr) {
       break;
