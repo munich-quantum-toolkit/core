@@ -1119,7 +1119,7 @@ TEST(DeviceRegistrationTest, SynthesizesManifestForMetadataOnlyTarget) {
 
 TEST(DeviceRegistrationTest, TypedConfigurationUsesExactlyOneAdapterSlot) {
   const auto inlineDevice =
-      value(qdmi::Session::openDevice("test.typed-configuration"));
+      value(qdmi::builtin_driver::openDevice("test.typed-configuration"));
   EXPECT_THAT(
       value(inlineDevice.getName()),
       testing::HasSubstr(R"(custom1={"name":"inline"};custom2=<unset>)"));
@@ -1139,10 +1139,10 @@ TEST(ConfiguredDriverTest, RejectsConflictingSessionSettingsAfterMerging) {
 
 TEST(DeviceRegistrationTest,
      RuntimeConfigurationSeparatesModelsUsingOneScProviderLibrary) {
+  auto session = value(qdmi::Session::create());
   const auto defaultDevice =
-      value(qdmi::Session::openDevice("test.sc.runtime-default"));
-  const auto customDevice =
-      value(qdmi::Session::openDevice("test.sc.runtime-custom"));
+      value(session.getDevice("test.sc.runtime-default"));
+  const auto customDevice = value(session.getDevice("test.sc.runtime-custom"));
   EXPECT_EQ(value(defaultDevice.getName()), "MQT SC Default QDMI Device");
   EXPECT_EQ(value(customDevice.getName()), "Custom SC Driver Device");
   ASSERT_FALSE(value(defaultDevice.getOperations()).empty());
@@ -1153,15 +1153,20 @@ TEST(DeviceRegistrationTest,
             77);
 
   EXPECT_TRUE(errorStatus([&] {
-                return qdmi::Session::openDevice("test.sc.runtime-invalid");
+                return session.getDevice("test.sc.runtime-invalid");
               }).has_value());
-  EXPECT_EQ(value(value(qdmi::Session::openDevice("test.sc.runtime-default"))
-                      .getName()),
-            "MQT SC Default QDMI Device");
+  EXPECT_EQ(
+      value(value(session.getDevice("test.sc.runtime-default")).getName()),
+      "MQT SC Default QDMI Device");
+}
+
+qdmi::Device sessionTestDevice() {
+  return value(
+      value(qdmi::Session::create()).getDevice("test.session-overrides"));
 }
 
 TEST(DeviceRegistrationTest, FreshOpenCreatesDistinctSessions) {
-  const auto first = value(qdmi::Session::openDevice("test.session-overrides"));
+  const auto first = sessionTestDevice();
   const auto second = value(qdmi::builtin_driver::openDevice(
       "test.session-overrides",
       R"({"request-timeout-ms":60000,"project-id":"experiment","backend":"override-backend"})"));
@@ -1182,8 +1187,7 @@ TEST(DeviceRegistrationTest, FreshOpenCreatesDistinctSessions) {
 }
 
 TEST(DeviceRegistrationTest, ReservationAppliesToAllPrograms) {
-  const auto device =
-      value(qdmi::Session::openDevice("test.session-overrides"));
+  const auto device = sessionTestDevice();
   const auto support = value(device.getJobParameterSupport());
   EXPECT_FALSE(support.seed);
   EXPECT_TRUE(support.reservationId);
@@ -1210,8 +1214,7 @@ TEST(DeviceRegistrationTest, ReservationAppliesToAllPrograms) {
 }
 
 TEST(DeviceRegistrationTest, CustomJobParametersPreserveNativeRepresentations) {
-  const auto device =
-      value(qdmi::Session::openDevice("test.session-overrides"));
+  const auto device = sessionTestDevice();
   const auto bytesOf = [](const auto& value) {
     std::vector<std::byte> bytes(sizeof(value));
     std::memcpy(bytes.data(), &value, sizeof(value));
@@ -1268,8 +1271,7 @@ TEST(DeviceRegistrationTest, CustomJobParametersPreserveNativeRepresentations) {
 }
 
 TEST(DeviceRegistrationTest, CustomOperationListSupportsRawAndQDMIQueries) {
-  const auto device =
-      value(qdmi::Session::openDevice("test.session-overrides"));
+  const auto device = sessionTestDevice();
 
   size_t size = 0;
   ASSERT_EQ(QDMI_device_query_device_property(
@@ -1305,8 +1307,7 @@ TEST(DeviceRegistrationTest, CustomOperationListSupportsRawAndQDMIQueries) {
 
 TEST(DeviceRegistrationTest,
      CustomOperationListDistinguishesUnsupportedEmptyAndMalformed) {
-  const auto device =
-      value(qdmi::Session::openDevice("test.session-overrides"));
+  const auto device = sessionTestDevice();
 
   EXPECT_EQ(value(device.queryCustomOperations(qdmi::CustomProperty::Custom4)),
             std::nullopt);
@@ -1323,9 +1324,8 @@ TEST(DeviceRegistrationTest,
 
 TEST(DeviceRegistrationTest, CustomOperationRetainsOwningDeviceSession) {
   const auto operation = [] {
-    const auto operations =
-        value(value(qdmi::Session::openDevice("test.session-overrides"))
-                  .queryCustomOperations(qdmi::CustomProperty::Custom1));
+    const auto operations = value(sessionTestDevice().queryCustomOperations(
+        qdmi::CustomProperty::Custom1));
     if (!operations.has_value() || operations->empty()) {
       throw std::runtime_error("Test provider returned no custom operations");
     }
@@ -1338,8 +1338,10 @@ TEST(DeviceRegistrationTest, CustomOperationRetainsOwningDeviceSession) {
 
 TEST(DeviceRegistrationTest,
      ScRuntimeConfigurationSeparatesModelsUsingOneProviderLibrary) {
-  const auto first = value(qdmi::Session::openDevice("test.sc.runtime-one"));
-  const auto second = value(qdmi::Session::openDevice("test.sc.runtime-two"));
+  const auto first =
+      value(qdmi::builtin_driver::openDevice("test.sc.runtime-one"));
+  const auto second =
+      value(qdmi::builtin_driver::openDevice("test.sc.runtime-two"));
   EXPECT_EQ(value(first.getName()), "SC runtime one");
   EXPECT_EQ(value(first.getQubitsNum()), 1);
   const auto firstSites = value(first.getSites());
@@ -1362,8 +1364,7 @@ TEST(DeviceRegistrationTest, FreshJobRetainsItsDeviceSession) {
   std::optional<qdmi::Job> job;
   std::string baseline;
   {
-    auto const device =
-        value(qdmi::Session::openDevice("test.session-overrides"));
+    auto const device = sessionTestDevice();
     baseline = value(device.getName());
     job.emplace(value(device.submitJob(
         "OPENQASM 2.0;", QDMI_PROGRAM_FORMAT_QASM2, {.shots = 1})));
@@ -1373,7 +1374,7 @@ TEST(DeviceRegistrationTest, FreshJobRetainsItsDeviceSession) {
   EXPECT_EQ(value(job->getId()), "session-job");
   job.reset();
 
-  const auto probe = value(qdmi::Session::openDevice("test.session-overrides"));
+  const auto probe = sessionTestDevice();
   EXPECT_EQ(queryName(probe), baseline);
 }
 
@@ -1403,8 +1404,7 @@ TEST(DeviceRegistrationTest, ValidatesHistogramKeys) {
 }
 
 TEST(DeviceRegistrationTest, CustomBinaryJobDoesNotRequireShots) {
-  const auto device =
-      value(qdmi::Session::openDevice("test.session-overrides"));
+  const auto device = sessionTestDevice();
   constexpr std::array payload{std::byte{0}, std::byte{1}};
 
   EXPECT_NO_THROW(std::ignore = value(
@@ -1416,8 +1416,7 @@ TEST(DeviceRegistrationTest, CustomBinaryJobDoesNotRequireShots) {
 }
 
 TEST(DeviceRegistrationTest, TextJobDoesNotRequireShots) {
-  const auto device =
-      value(qdmi::Session::openDevice("test.session-overrides"));
+  const auto device = sessionTestDevice();
 
   EXPECT_NO_THROW(std::ignore = value(device.submitJob(
                       "OPENQASM 2.0;", QDMI_PROGRAM_FORMAT_QASM2)));
@@ -1431,8 +1430,7 @@ TEST(DeviceRegistrationTest, TextJobDoesNotRequireShots) {
 TEST(DeviceRegistrationTest, ConcurrentlyFreesDistinctJobs) {
   constexpr size_t threadCount = 8;
   constexpr size_t jobCount = 64;
-  const auto device =
-      value(qdmi::Session::openDevice("test.session-overrides"));
+  const auto device = sessionTestDevice();
   size_t freedBefore = 0;
   ASSERT_EQ(QDMI_device_query_device_property(
                 device, QDMI_DEVICE_PROPERTY_CUSTOM5, sizeof(freedBefore),
@@ -1466,8 +1464,7 @@ TEST(DeviceRegistrationTest, ConcurrentlyFreesDistinctJobs) {
 }
 
 TEST(DeviceRegistrationTest, RetrievesExistingJobs) {
-  const auto device =
-      value(qdmi::Session::openDevice("test.session-overrides"));
+  const auto device = sessionTestDevice();
 
   using namespace std::string_view_literals;
   for (const auto id : {""sv, "session-job\0different-job"sv}) {
@@ -1514,8 +1511,7 @@ TEST(DeviceRegistrationTest, RetrievesExistingJobs) {
 }
 
 TEST(DeviceRegistrationTest, SubmitsOrderedBinaryProgramsAtomically) {
-  const auto device =
-      value(qdmi::Session::openDevice("test.session-overrides"));
+  const auto device = sessionTestDevice();
   const std::array programs{
       std::vector<std::byte>{
           std::byte{'a'},
@@ -1541,8 +1537,7 @@ TEST(DeviceRegistrationTest, SubmitsOrderedBinaryProgramsAtomically) {
 }
 
 TEST(DeviceRegistrationTest, PreparesOrderedTextProgramsForExplicitSubmission) {
-  const auto device =
-      value(qdmi::Session::openDevice("test.session-overrides"));
+  const auto device = sessionTestDevice();
   const std::array<std::string, 2> programs{
       "OPENQASM 3.0; qubit first;",
       "OPENQASM 3.0; qubit second;",
@@ -1562,8 +1557,7 @@ TEST(DeviceRegistrationTest, PreparesOrderedTextProgramsForExplicitSubmission) {
 }
 
 TEST(DeviceRegistrationTest, JudgesProgramListsWithRequestedShots) {
-  const auto device =
-      value(qdmi::Session::openDevice("test.session-overrides"));
+  const auto device = sessionTestDevice();
   // The test device accepts at most eight shots in total.
   constexpr auto format = QDMI_PROGRAM_FORMAT_QASM3;
   EXPECT_TRUE(value(device.supportsJob(format, 3U)));
@@ -1588,8 +1582,7 @@ TEST(DeviceRegistrationTest, JudgesProgramListsWithRequestedShots) {
 }
 
 TEST(DeviceRegistrationTest, RejectedProgramListPreservesPreviousPayload) {
-  const auto device =
-      value(qdmi::Session::openDevice("test.session-overrides"));
+  const auto device = sessionTestDevice();
   QDMI_Job handle = nullptr;
   ASSERT_EQ(QDMI_device_create_job(device, &handle), QDMI_SUCCESS);
   const std::unique_ptr<QDMI_Job_impl_d, decltype(&QDMI_job_free)> job{
@@ -1617,8 +1610,7 @@ TEST(DeviceRegistrationTest, RejectedProgramListPreservesPreviousPayload) {
 }
 
 TEST(DeviceRegistrationTest, RetrievesIndexedHistograms) {
-  const auto device =
-      value(qdmi::Session::openDevice("test.session-overrides"));
+  const auto device = sessionTestDevice();
   const auto job = value(device.retrieveJobById("session-job"));
 
   EXPECT_EQ(value(job.getCounts(0U)),

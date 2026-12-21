@@ -99,7 +99,7 @@ findOperation(const CompilerTarget& target, const llvm::StringRef name) {
 TEST(CompilerQDMIAdapterTest, SnapshotsIQMCalibrationAndLifetime) {
   const auto target = llvm::cantFail([] {
     const auto device =
-        llvm::cantFail(qdmi::Session::openDevice("mqt.sc.iqm.garnet"));
+        llvm::cantFail(qdmi::builtin_driver::openDevice("mqt.sc.iqm.garnet"));
     return mlir::compilerTargetFromDevice(device);
   }());
 
@@ -148,7 +148,7 @@ TEST(CompilerQDMIAdapterTest, SnapshotsIQMCalibrationAndLifetime) {
 
 TEST(CompilerQDMIAdapterTest, QueriesNamesAndSiteIndicesOncePerSnapshot) {
   const auto device =
-      llvm::cantFail(qdmi::Session::openDevice("mqt.sc.default"));
+      llvm::cantFail(qdmi::builtin_driver::openDevice("mqt.sc.default"));
   auto* api =
       &const_cast<qdmi::DeviceAPI&>(static_cast<QDMI_Device>(device)->api());
   static thread_local decltype(QDMI_device_session_query_site_property)*
@@ -804,7 +804,7 @@ TEST(CompilerQDMIAdapterTest, CompatibilityPreservesFixedParameters) {
 TEST(CompilerQDMIAdapterTest,
      IQMSubmissionRejectsRenamedSitesBeforeJobCreation) {
   const auto device =
-      llvm::cantFail(qdmi::Session::openDevice("mqt.sc.iqm.garnet"));
+      llvm::cantFail(qdmi::builtin_driver::openDevice("mqt.sc.iqm.garnet"));
   auto* api =
       &const_cast<qdmi::DeviceAPI&>(static_cast<QDMI_Device>(device)->api());
   static thread_local decltype(QDMI_device_session_query_device_property)*
@@ -2349,7 +2349,7 @@ TEST(CompilerQDMIAdapterTest, DecodesCountsAndOrderedShots) {
 
 TEST(CompilerQDMIAdapterTest, ExcludesUnsupportedIQMDynamicPrimitives) {
   const auto device =
-      llvm::cantFail(qdmi::Session::openDevice("mqt.sc.default"));
+      llvm::cantFail(qdmi::builtin_driver::openDevice("mqt.sc.default"));
   const auto operations = llvm::cantFail(device.getOperations());
   static thread_local QDMI_Operation renamed;
   renamed = *llvm::find_if(operations, [](const auto& operation) {

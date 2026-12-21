@@ -1471,15 +1471,6 @@ Job::getSparseProbabilities(const size_t programIndex) const {
       "Sparse probabilities key/value count mismatch");
 }
 
-Expected<Device> Session::openDevice(const std::string_view id,
-                                     const SessionConfig& config) {
-  auto session = Session::create(config);
-  if (!session) {
-    return session.takeError();
-  }
-  return session->getDevice(id);
-}
-
 Expected<std::vector<std::string>> Session::getDeviceIds() {
   std::vector<std::string> ids;
   auto devices = getDevices();
