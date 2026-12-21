@@ -1207,34 +1207,26 @@ namespace mlir::qco::decomposition {
 static void populateRotationCompositionPatterns(RewritePatternSet& patterns,
                                                 const CompilerTarget* target,
                                                 bool mergeHalfTurns) {
-  const auto unrestricted = [&](StringRef name, size_t parameters) {
-    if (target == nullptr) {
-      return true;
-    }
-    if (!target->hasDeviceConstraints() ||
-        target->hasUniformOperationSupport()) {
-      return target->supportsOperation(name, 1, parameters);
-    }
-    return llvm::all_of(target->siteIds(), [&](auto site) {
-      return target->supportsOperation(name, 1, parameters, ArrayRef(&site, 1));
-    });
+  using Gate = CompilerTarget::GateKind;
+  const auto unrestricted = [&](Gate gate) {
+    return target == nullptr || target->supportsUnrestricted(gate);
   };
-  if (target != nullptr && unrestricted("u", 3)) {
+  if (target != nullptr && unrestricted(Gate::U)) {
     patterns.add(mergeNativePhaseFactor);
   }
-  if (unrestricted("rx", 1)) {
+  if (unrestricted(Gate::RX)) {
     patterns.add(mergeParameterizedRotations<RXOp>);
   }
-  if (unrestricted("ry", 1)) {
+  if (unrestricted(Gate::RY)) {
     patterns.add(mergeParameterizedRotations<RYOp>);
   }
-  if (unrestricted("rz", 1)) {
+  if (unrestricted(Gate::RZ)) {
     patterns.add(mergeParameterizedRotations<RZOp>);
     if (mergeHalfTurns) {
       patterns.add(mergeEquatorialHalfTurns);
     }
   }
-  if (unrestricted("r", 2)) {
+  if (unrestricted(Gate::R)) {
     patterns.add(mergeParameterizedRotations<ROp>);
   }
 }
