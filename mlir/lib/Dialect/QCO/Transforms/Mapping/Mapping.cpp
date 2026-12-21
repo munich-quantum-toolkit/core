@@ -63,6 +63,7 @@
 #include "llvm/ADT/Hashing.h"
 #include "llvm/ADT/IntEqClasses.h"
 #include "llvm/ADT/PagedVector.h"
+#include "llvm/ADT/PointerUnion.h"
 #include "llvm/ADT/PriorityQueue.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/Sequence.h"
@@ -562,7 +563,8 @@ private:
     QubitIndex other = NO_PARTNER;
     QubitIndex operand = 0;
     bool terminal = false;
-    const Matrix2x2* single = nullptr;
+    PointerUnion<const Matrix2x2*, NativeCostTable::RecordedPair> cost =
+        nullptr;
   };
   using Streams = SmallVector<std::vector<Step>>;
 
@@ -640,17 +642,17 @@ private:
       nativeCosts =
           NativeCostTable::precompute(root, seed, repeated ? &target : nullptr);
 
-      // Only a matrix is needed to fuse a numeric single-qubit gate.
-      // Keep its address stable as subsequent wires append their matrices.
+      // Resolve cost data once before the cold trials borrow the streams.
       if (repeated) {
         for (auto [q, stream] : enumerate(streams)) {
           for (auto& step : stream) {
-            if (step.other != q) {
-              continue;
-            }
-            if (auto matrix = oneQubitRunMemberMatrix(
-                    dyn_cast<UnitaryOpInterface>(step.op))) {
-              step.single = &singles.emplace_back(*matrix);
+            if (step.other == q) {
+              if (auto matrix = oneQubitRunMemberMatrix(
+                      dyn_cast<UnitaryOpInterface>(step.op))) {
+                step.cost = &singles.emplace_back(*matrix);
+              }
+            } else if (step.other != Step::NO_PARTNER) {
+              step.cost = nativeCosts->recordedPair(step.op);
             }
           }
         }
@@ -1149,7 +1151,7 @@ private:
         count = 0;
         next.clear();
         for (const auto q : active) {
-          const auto& [op, other, operand, terminal, single] = *positions[q];
+          const auto& [op, other, operand, terminal, cost] = *positions[q];
           const size_t site = layout.getHardwareIndex(q);
           if (other == q) {
             if constexpr (Mode != RoutingMode::Lookahead) {
@@ -1157,7 +1159,8 @@ private:
                 continue;
               }
               if (state.costs) {
-                if (single) {
+                if (const auto* single =
+                        dyn_cast_if_present<const Matrix2x2*>(cost)) {
                   state.costs->appendSingle(*single, site);
                 } else {
                   state.costs->append(op, {site});
@@ -1210,8 +1213,9 @@ private:
               if (state.costs) {
                 const auto a = operand == 0 ? site : partner;
                 const auto b = operand == 0 ? partner : site;
-                if constexpr (Mode == RoutingMode::Cold) {
-                  state.costs->appendRecordedPair(op, a, b);
+                if (Mode == RoutingMode::Cold && cost) {
+                  state.costs->appendRecordedPair(
+                      cast<NativeCostTable::RecordedPair>(cost), a, b);
                 } else {
                   state.costs->append(op, std::array{a, b});
                 }

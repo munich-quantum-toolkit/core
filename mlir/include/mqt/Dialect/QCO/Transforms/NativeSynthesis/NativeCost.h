@@ -24,6 +24,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -48,7 +49,22 @@ oneQubitRunMemberMatrix(UnitaryOpInterface unitary);
 /// two-qubit gate data for repeated traversal. Only that mode borrows
 /// the target and the original gates. Keep their parameters unchanged.
 class NativeCostTable {
+  struct Gate {
+    const Matrix4x4* matrix = nullptr;
+    std::optional<size_t> cost;
+    std::optional<uint8_t> weylVertex;
+    bool isolated = false;
+  };
+
 public:
+  /// A uniform-cost gate with no adjacent inverse candidate.
+  ///
+  /// The handle borrows this table and the original wire connections.
+  using RecordedPair = const Gate*;
+
+  /// Return null for gates that still require live cost or inverse checks.
+  [[nodiscard]] RecordedPair recordedPair(Operation* op) const;
+
   static std::unique_ptr<const NativeCostTable>
   precompute(Operation* root, uint64_t seed,
              const CompilerTarget* target = nullptr);
@@ -56,12 +72,6 @@ public:
 private:
   friend class NativeCostAnalysis;
   friend class NativeCostTracker;
-  struct Gate {
-    std::optional<size_t> index;
-    std::optional<size_t> cost;
-    std::optional<uint8_t> weylVertex;
-    bool isolated = false;
-  };
   const CompilerTarget* target_ = nullptr;
   DenseMap<Operation*, Gate> gates_;
   // Native costs of the four Weyl vertices on a uniform routing graph.
@@ -77,7 +87,8 @@ private:
     std::unique_ptr<Entry> entry;
   };
   uint64_t seed_ = 0;
-  std::vector<Matrix4x4> matrices_;
+  // Stable addresses even when the next gate needs a new matrix.
+  std::deque<Matrix4x4> matrices_;
   mutable std::vector<Slot> slots_;
 };
 
@@ -200,8 +211,9 @@ public:
   ///
   /// Matrices always represent forward circuit execution.
   void append(Operation* operation, ArrayRef<size_t> vertices);
-  /// Score a recorded pair before rewriting any of its wire connections.
-  void appendRecordedPair(Operation* operation, size_t a, size_t b);
+  /// Score a non-null pair from this tracker's table before rewiring.
+  void appendRecordedPair(NativeCostTable::RecordedPair pair, size_t a,
+                          size_t b);
   /// Observe a numeric single-qubit gate with zero entangler cost.
   void appendSingle(const Matrix2x2& matrix, size_t vertex);
   /// Observe a routing SWAP before updating the logical-to-physical layout.
