@@ -49,6 +49,7 @@
 #include "mlir/Support/LLVM.h"
 
 #include "llvm/ADT/APFloat.h"
+#include "llvm/ADT/APInt.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SmallVector.h"
@@ -869,6 +870,13 @@ TEST_F(CompilerPipelineTest, PayloadControlBoundsFullUnrolling) {
   )mlir";
   auto unsafe = QCOProgram::fromMLIRString(nonconstantBounds.str());
   MQT_ASSERT_SUCCESS(unsafe);
+  auto standalone = unsafe->copy();
+  EXPECT_TRUE(failed(standalone.runPassPipeline(
+      "func.func(quantum-loop-unroll{unroll-factor=2})")));
+  EXPECT_EQ(standalone.str(), unsafe->str());
+  ASSERT_TRUE(
+      succeeded(standalone.runPassPipeline("func.func(quantum-loop-unroll)")));
+  EXPECT_EQ(standalone.str().find("scf.for"), std::string::npos);
   EXPECT_FALSE(compileForTargetWithDiagnostics(
       *unsafe, makeControlPayloadSpecification({}, true), diagnostics));
   EXPECT_TRUE(StringRef(diagnostics).contains("scf.for")) << diagnostics;
@@ -907,57 +915,21 @@ TEST_F(CompilerPipelineTest, PayloadControlBoundsFullUnrolling) {
   EXPECT_EQ(largeLoops, 1U);
 }
 
-TEST_F(CompilerPipelineTest, PayloadControlChecksUnrolledStepWidth) {
+TEST_F(CompilerPipelineTest, UnrollingPreservesInductionValues) {
   struct LoopCase {
     int64_t lower;
     int64_t upper;
     int64_t step;
-    bool unsignedComparison;
-    bool safe;
+    bool unsignedComparison = false;
+    bool rejectsFactorTwo = false;
   };
   for (const auto& test : {
-           LoopCase{
-               .lower = -120,
-               .upper = 110,
-               .step = 80,
-               .unsignedComparison = false,
-               .safe = false,
-           },
-           LoopCase{
-               .lower = -120,
-               .upper = -10,
-               .step = 40,
-               .unsignedComparison = false,
-               .safe = true,
-           },
-           LoopCase{
-               .lower = -120,
-               .upper = -120,
-               .step = 40,
-               .unsignedComparison = false,
-               .safe = true,
-           },
-           LoopCase{
-               .lower = -120,
-               .upper = -119,
-               .step = 40,
-               .unsignedComparison = false,
-               .safe = true,
-           },
-           LoopCase{
-               .lower = 128,
-               .upper = 160,
-               .step = 10,
-               .unsignedComparison = true,
-               .safe = true,
-           },
-           LoopCase{
-               .lower = 0,
-               .upper = 110,
-               .step = 80,
-               .unsignedComparison = true,
-               .safe = true,
-           },
+           LoopCase{-120, 110, 80, false, true},
+           {-120, -10, 40},
+           {-120, -120, 40},
+           {-120, -119, 40},
+           {128, 160, 10, true},
+           {0, 110, 80, true},
        }) {
     std::string source;
     llvm::raw_string_ostream stream(source);
@@ -984,21 +956,14 @@ TEST_F(CompilerPipelineTest, PayloadControlChecksUnrolledStepWidth) {
         program->module(),
         TargetEnvironment(makeUnrestrictedTarget(),
                           makeControlPayloadSpecification({})));
-    const auto before = program->str();
-    std::string diagnostics;
-    ScopedDiagnosticHandler handler(program->module()->getContext(),
-                                    [&](Diagnostic& diagnostic) {
-                                      diagnostics += diagnostic.str();
-                                      return success();
-                                    });
-    const bool transformed =
-        succeeded(program->runPassPipeline("unroll-loops-for-payload"));
-    ASSERT_EQ(transformed, test.safe) << diagnostics;
-    if (!test.safe) {
-      EXPECT_TRUE(StringRef(diagnostics).contains("cannot safely apply MLIR"));
+    if (test.rejectsFactorTwo) {
+      const auto before = program->str();
+      EXPECT_TRUE(failed(program->runPassPipeline(
+          "func.func(quantum-loop-unroll{unroll-factor=2})")));
       EXPECT_EQ(program->str(), before);
-      continue;
     }
+    ASSERT_TRUE(
+        succeeded(program->runPassPipeline("unroll-loops-for-payload")));
     EXPECT_TRUE(succeeded(verify(program->module())));
     std::vector<int64_t> observed;
     program->module().walk([&](func::CallOp call) {
@@ -1016,6 +981,37 @@ TEST_F(CompilerPipelineTest, PayloadControlChecksUnrolledStepWidth) {
     EXPECT_EQ(observed, expected);
     EXPECT_FALSE(StringRef(program->str()).contains("scf.for"));
   }
+}
+
+TEST_F(CompilerPipelineTest, UnrollsWideInductionValues) {
+  auto program = QCOProgram::fromMLIRString(R"mlir(module {
+    func.func private @observe(i128)
+    func.func @main() attributes {mqt.entry_point} {
+      %q = qco.alloc : !qco.qubit
+      %lo = arith.constant 0 : i128
+      %hi = arith.constant 36893488147419103232 : i128
+      %step = arith.constant 18446744073709551616 : i128
+      %out = scf.for %i = %lo to %hi step %step
+          iter_args(%state = %q) -> !qco.qubit : i128 {
+        func.call @observe(%i) : (i128) -> ()
+        %next = qco.x %state : !qco.qubit
+        scf.yield %next : !qco.qubit
+      }
+      qco.sink %out : !qco.qubit
+      return
+    }
+  })mlir");
+  MQT_ASSERT_SUCCESS(program);
+  ASSERT_TRUE(
+      succeeded(program->runPassPipeline("func.func(quantum-loop-unroll)")));
+  unsigned calls = 0;
+  program->module().walk([&](func::CallOp call) {
+    IntegerAttr value;
+    ASSERT_TRUE(matchPattern(call.getOperand(0), m_Constant(&value)));
+    EXPECT_EQ(value.getValue(), llvm::APInt(128, calls).shl(64));
+    ++calls;
+  });
+  EXPECT_EQ(calls, 2U);
 }
 
 TEST_F(CompilerPipelineTest, PayloadControlBoundsTotalLoopCloning) {
@@ -1103,7 +1099,7 @@ TEST_F(CompilerPipelineTest, PayloadControlRejectsUnrepresentableTripCount) {
                                   });
   EXPECT_TRUE(mlir::failed(program->runPassPipeline(
       "unroll-loops-for-payload{max-operations=18446744073709551615}")));
-  EXPECT_TRUE(StringRef(diagnostics).contains("cannot safely apply MLIR"));
+  EXPECT_TRUE(StringRef(diagnostics).contains("too many iterations"));
 }
 
 TEST_F(CompilerPipelineTest,
