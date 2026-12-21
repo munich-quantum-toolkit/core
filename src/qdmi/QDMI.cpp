@@ -540,12 +540,7 @@ Expected<Device> builtin_driver::openDevice(
         QDMI_ERROR_FATAL,
         "A targeted QDMI session must expose exactly one device");
   }
-  auto* const device = devices->front();
-  if (device == nullptr) {
-    return qdmi::makeError(QDMI_ERROR_FATAL,
-                           "A targeted QDMI session returned a null device");
-  }
-  return Device{device, std::move(*owner)};
+  return Device{devices->front(), std::move(*owner)};
 }
 
 Expected<Device> openDDSIMDevice(std::optional<int64_t> numQubits) {
@@ -825,13 +820,12 @@ Expected<std::vector<Site>> Device::getZones() const {
 }
 
 Expected<std::vector<Operation>> Device::getOperations() const {
-  auto qdmiOperationsResult = queryProperty<std::vector<QDMI_Operation>>(
+  auto handles = queryProperty<llvm::SmallVector<QDMI_Operation, 0>>(
       QDMI_DEVICE_PROPERTY_OPERATIONS);
-  if (!qdmiOperationsResult) {
-    return qdmiOperationsResult.takeError();
+  if (!handles) {
+    return handles.takeError();
   }
-  auto& qdmiOperations = (*qdmiOperationsResult);
-  return wrapOperations(qdmiOperations);
+  return wrapOperations(*handles);
 }
 
 Expected<std::optional<std::vector<Operation>>>
@@ -841,24 +835,16 @@ Device::queryCustomOperations(const CustomProperty property) const {
   if (!propertyResult) {
     return propertyResult.takeError();
   }
-  const auto qdmiProperty = (*propertyResult);
-  const auto description =
-      ("custom operation list " + llvm::Twine(static_cast<unsigned>(property)))
-          .str();
-  auto handlesResult = qdmi::queryBuffer<llvm::SmallVector<QDMI_Operation, 0>>(
-      [this, qdmiProperty](const size_t size, void* value, size_t* sizeRet) {
-        return api().device_query_device_property(device_, qdmiProperty, size,
-                                                  value, sizeRet);
-      },
-      "Querying " + description + " size", "Querying " + description);
-  if (!handlesResult) {
-    return handlesResult.takeError();
+  auto handles =
+      queryProperty<std::optional<llvm::SmallVector<QDMI_Operation, 0>>>(
+          *propertyResult);
+  if (!handles) {
+    return handles.takeError();
   }
-  auto& handles = (*handlesResult);
-  if (!handles.has_value()) {
+  if (!*handles) {
     return std::optional<std::vector<Operation>>{};
   }
-  return std::optional<std::vector<Operation>>{wrapOperations(*handles)};
+  return std::optional{wrapOperations(**handles)};
 }
 
 std::vector<Operation>
@@ -938,25 +924,23 @@ Device::getSupportedProgramFormats() const {
 }
 
 Expected<std::vector<Device>> Device::getChildDevices() const {
-  auto queried = qdmi::queryBuffer<llvm::SmallVector<QDMI_Device, 0>>(
-      [this](const size_t size, void* value, size_t* sizeRet) {
-        return api().device_query_device_property(
-            device_, QDMI_DEVICE_PROPERTY_CHILDDEVICES, size, value, sizeRet);
-      },
-      "Querying child devices size", "Querying child devices");
-  if (!queried) {
-    return queried.takeError();
+  auto handles =
+      queryProperty<std::optional<llvm::SmallVector<QDMI_Device, 0>>>(
+          QDMI_DEVICE_PROPERTY_CHILDDEVICES);
+  if (!handles) {
+    return handles.takeError();
   }
-  if (!*queried) {
-    return std::vector<Device>{};
-  }
-  const auto& handles = **queried;
+  return *handles ? wrapDevices(**handles, session_) : std::vector<Device>{};
+}
+
+std::vector<Device>
+Device::wrapDevices(std::span<const QDMI_Device> handles,
+                    const std::shared_ptr<detail::DriverSession>& session) {
   std::vector<Device> devices;
   devices.reserve(handles.size());
-  std::ranges::transform(handles, std::back_inserter(devices),
-                         [this](QDMI_Device_impl_d* const handle) {
-                           return Device(handle, session_);
-                         });
+  for (auto* handle : handles) {
+    devices.push_back(Device{handle, session});
+  }
   return devices;
 }
 
@@ -1568,11 +1552,6 @@ Expected<std::vector<Device>> Session::getDevices() {
   if (!handles) {
     return handles.takeError();
   }
-  std::vector<Device> devices;
-  devices.reserve(handles->size());
-  for (auto* handle : *handles) {
-    devices.push_back(Device{handle, session_});
-  }
-  return devices;
+  return Device::wrapDevices(*handles, session_);
 }
 } // namespace qdmi

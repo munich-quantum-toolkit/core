@@ -23,6 +23,7 @@
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/Twine.h"
 
+#include <algorithm>
 #include <array>
 #include <complex>
 #include <concepts>
@@ -182,6 +183,12 @@ template <typename T, typename Query>
                                  msg + ": missing string terminator");
         }
         text.pop_back();
+      }
+    } else if constexpr (std::same_as<std::ranges::range_value_t<Value>,
+                                      QDMI_Device>) {
+      if (value && *value &&
+          std::ranges::find(**value, nullptr) != (*value)->end()) {
+        return qdmi::makeError(QDMI_ERROR_FATAL, msg + ": null device handle");
       }
     }
     if constexpr (optional) {
@@ -612,6 +619,11 @@ private:
   /// Filter by zone status only when requested.
   [[nodiscard]] llvm::Expected<std::vector<Site>>
   querySites(std::optional<bool> zones) const;
+
+  /// Keep the parent session alive for enumerated and child devices.
+  [[nodiscard]] static std::vector<Device>
+  wrapDevices(std::span<const QDMI_Device> handles,
+              const std::shared_ptr<detail::DriverSession>& session);
 
   /// Wrap operation handles while retaining their owning device session.
   [[nodiscard]] std::vector<Operation>
