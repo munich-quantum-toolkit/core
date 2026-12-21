@@ -5230,7 +5230,7 @@ def test_transform_clears_layout() -> None:
 
 
 def test_transpiler_added_ancillas_and_routing_round_trip() -> None:
-    """Keep actual transpiler output, including added workspace and routing."""
+    """Keep actual transpiler output, including added ancillas and routing."""
     original = QuantumCircuit(3)
     original.h(0)
     original.cx(0, 2)

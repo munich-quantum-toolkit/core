@@ -28,16 +28,16 @@ SmallVector<Value> fanOut(qc::QCProgramBuilder& builder,
                           const FanOut& benchmark) {
   const auto size = static_cast<int64_t>(benchmark.options().controls);
   auto controls = builder.allocQubitRegisterStorage(size, "controls");
-  auto workspace = builder.allocQubitRegisterStorage(size, "workspace");
+  auto targets = builder.allocQubitRegisterStorage(size, "targets");
   auto result =
       builder.allocClassicalBitRegister(size + 1, benchmark.output().name);
-  auto target = builder.loadQubit(workspace, builder.indexConstant(0));
+  auto target = builder.loadQubit(targets, builder.indexConstant(0));
 
   builder.h(target);
 
   const auto fanOutTarget = [&] {
     builder.scfFor(1, size, 1, [&](Value iv) {
-      builder.cx(target, builder.loadQubit(workspace, iv));
+      builder.cx(target, builder.loadQubit(targets, iv));
     });
   };
   fanOutTarget();
@@ -45,7 +45,7 @@ SmallVector<Value> fanOut(qc::QCProgramBuilder& builder,
   builder.scfFor(0, size, 1, [&](Value iv) {
     auto control = builder.loadQubit(controls, iv);
     builder.h(control);
-    builder.cs(control, builder.loadQubit(workspace, iv));
+    builder.cs(control, builder.loadQubit(targets, iv));
   });
   fanOutTarget();
 

@@ -535,8 +535,7 @@ static CircuitPlan planRelativeBorrowedIncrementer(size_t n,
   plan.reserve(3 * increment.size() + 2 * toggle.size() + 2 * (n - k) + 2);
 
   // Sub-incrementer over the low half: wire order [ancilla, high half, low
-  // half, (ancilla2)]; the trailing ancillas become the borrowed workspace of
-  // `U_{+1}`.
+  // half, (ancilla2)]. `U_{+1}` borrows the trailing wires as ancillas.
   SmallVector<size_t> lowIncrementWires;
   lowIncrementWires.push_back(ancilla);
   for (size_t q = k; q < n; ++q) {
@@ -809,7 +808,7 @@ static CircuitPlan mczCoreForWidth(OpBuilder& builder, Location loc,
   return planHp24Core(numControls);
 }
 
-/// Compress controls into zero ancillas, apply the residual gate, then restore.
+/// Apply the residual gate and uncompute its clean ancillas.
 ///
 /// The residual gate preserves the controls and ancilla wires, so the relative
 /// phases of the RCCX compute ladder cancel with its inverse. Leave at least
@@ -1168,7 +1167,7 @@ findAncillas(CtrlOp op, size_t limit, const DenseSet<Value>& restoredZeros,
 }
 
 /// Exact balanced MCX, with one external ancilla. Each half restores its
-/// internally borrowed opposite controls. A B A suffices for a zero ancilla;
+/// internally borrowed opposite controls. A B A suffices for a clean ancilla.
 /// A B A B cancels its unknown initial value for an arbitrary dirty ancilla.
 static CircuitPlan planOneAncillaMcx(size_t k, bool clean) {
   const size_t split = (k + 1) / 2;
@@ -1542,7 +1541,7 @@ struct InteractionOrder {
   }
 };
 
-/// Match a conjunction on clean scratch wires, a Z and its uncomputation.
+/// Match a conjunction on clean ancillas, a Z and its uncomputation.
 ///
 /// Only the sign of the all-ones input changes. This leaves us free to
 /// reorder and regroup the controls.
@@ -1552,7 +1551,7 @@ struct PhaseLadder {
     Value output;
   };
 
-  SmallVector<Wire> leaves, scratch;
+  SmallVector<Wire> leaves, ancillas;
   SmallVector<std::pair<CtrlOp, CtrlOp>> steps;
 
   bool read(ZOp phase) {
@@ -1578,7 +1577,7 @@ struct PhaseLadder {
         break;
       }
       steps.emplace_back(compute, undo);
-      scratch.push_back({compute.getInputTarget(0), undo.getOutputTarget(0)});
+      ancillas.push_back({compute.getInputTarget(0), undo.getOutputTarget(0)});
       before = before->getPrevNode();
       after = after->getNextNode();
       // Either control can be the preceding carry. Each other control
@@ -1606,7 +1605,7 @@ struct PhaseLadder {
         return order->key(a.input) < order->key(b.input);
       });
     }
-    std::ranges::reverse(scratch);
+    std::ranges::reverse(ancillas);
     const auto n = leaves.size();
     if (sweep) {
       std::ranges::reverse(MutableArrayRef<Wire>(leaves).drop_front(n / 2));
@@ -1615,7 +1614,7 @@ struct PhaseLadder {
     for (auto w : leaves) {
       wires.push_back(w.input);
     }
-    for (auto w : scratch) {
+    for (auto w : ancillas) {
       wires.push_back(w.input);
     }
     rewriter.setInsertionPoint(phase);
@@ -1657,7 +1656,7 @@ struct PhaseLadder {
     for (auto [index, wire] : llvm::enumerate(leaves)) {
       rewriter.replaceAllUsesWith(wire.output, wires[index]);
     }
-    for (auto [index, wire] : llvm::enumerate(scratch)) {
+    for (auto [index, wire] : llvm::enumerate(ancillas)) {
       rewriter.replaceAllUsesWith(wire.output, wires[n + index]);
     }
     for (auto step : llvm::reverse(steps)) {
@@ -1915,7 +1914,7 @@ static bool factorFlips(CtrlOp last, PatternRewriter& rewriter) {
   if (k == 2) {
     emit.emitTwoControlledXSequence(0, 1, 2);
   } else {
-    // Let the existing planner choose the decomposition and workspace.
+    // Let the existing planner choose the decomposition and ancillas.
     emit.x(llvm::to_vector(llvm::seq(width)));
   }
   llvm::for_each(children, link);

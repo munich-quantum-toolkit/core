@@ -2658,7 +2658,7 @@ x q;
   EXPECT_NE(qco->str().find("qco.static"), std::string::npos);
 }
 
-TEST_F(CompilerPipelineTest, DDWiresRetainMovedAndOccupiedWorkspace) {
+TEST_F(CompilerPipelineTest, DDWiresRetainMovedAndOccupiedAncillas) {
   auto program = QCOProgram::fromMLIRString(R"mlir(
     module attributes {mqt.layout = {
       initial = array<i64: 0, 3, 2, 1, 4>, input_count = 1 : i64,

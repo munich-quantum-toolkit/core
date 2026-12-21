@@ -1562,7 +1562,7 @@ def verify(before: _CompilerInput, after: _CompilerInput, **kwargs: Unpack[_Veri
         workers: Maximum concurrent checkers including the caller.
         max_steps: Execution steps per program.
         max_call_depth: Call depth per program.
-        max_qubits: Qubits per program including workspace.
+        max_qubits: Qubits per program, including ancillas.
         max_zx_rewrites: Budget for rewrites and residual summation across the ZX proof.
 
     Returns:

@@ -58,10 +58,10 @@ struct CircuitWires {
   const DenseMap<Value, Value>& origins;
   DenseMap<Value, unsigned> positions{};
   // Inputs map program indices to physical wires. Outputs map physical
-  // wires back to logical indices, with workspace last.
+  // wires back to logical indices, with ancillas last.
   SmallVector<unsigned> inputs{};
   SmallVector<unsigned> outputs{};
-  bool hasWorkspace() const { return inputs.size() != outputs.size(); }
+  bool hasAncillas() const { return inputs.size() != outputs.size(); }
 
   Value origin(Value value) const { return origins.lookup_or(value, value); }
 };

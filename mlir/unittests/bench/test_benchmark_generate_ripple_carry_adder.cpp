@@ -52,7 +52,7 @@ TEST(GenerateProgramTest, KeepsRippleCarryPropagationInStructuredLoops) {
   }
 }
 
-TEST(GenerateProgramTest, RippleCarryAdderRestoresInputsAndWorkspace) {
+TEST(GenerateProgramTest, RippleCarryAdderRestoresInputsAndAncillas) {
   for (const auto method :
        {RippleCarryAdderMethod::CDKM, RippleCarryAdderMethod::VBE}) {
     for (const auto kind : {

@@ -277,7 +277,7 @@ struct Circuit {
   }
 
   // A degree-one Z spider is |0> + |1>. Apply H and divide by √2
-  // at each workspace boundary to prepare |0> or project onto <0|.
+  // at each ancilla boundary to prepare |0> or project onto <0|.
   Value zero() {
     --sqrt2Power;
     return ZSpiderOp::create(builder, NodeType::get(builder.getContext()),
@@ -286,7 +286,7 @@ struct Circuit {
         .getNode();
   }
 
-  // Materialize a zero input only when used. Idle workspace costs no nodes.
+  // Materialize a zero input only when used. Idle ancillas need no nodes.
   Wire& wire(unsigned index) {
     auto& w = wires[index];
     if (!w.node) {

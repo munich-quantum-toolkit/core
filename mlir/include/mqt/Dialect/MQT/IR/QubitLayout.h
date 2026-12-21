@@ -38,12 +38,11 @@ inline constexpr llvm::StringLiteral kSourceQubitIndicesAttr =
 
 /// Layout metadata; see the MQT dialect reference for the schema.
 ///
-/// initial maps program qubits to device positions. routing maps those
-/// positions to final device positions. Thus routing[initial[i]] is the final
-/// position of program qubit i when routing is present; otherwise use
-/// initial[i]. sites maps a device position to a target site ID when present.
-/// inputCount excludes workspace qubits. These maps do not describe classical
-/// result order.
+/// initial maps program qubits followed by ancillas to device positions.
+/// routing maps these positions to final device positions. Program qubit i
+/// ends at routing[initial[i]] if routing is present and at initial[i]
+/// otherwise. sites maps a device position to a target site ID when present.
+/// inputCount excludes ancillas. These maps do not specify classical bit order.
 struct QubitLayout {
   std::vector<int64_t> initial;
   std::optional<std::vector<int64_t>> routing;

@@ -34,10 +34,11 @@ namespace mlir::qco {
 /// assignment. Explicit ZX also accepts concrete circuits. ZX requires no
 /// parameter bindings and the default tolerance or zero.
 ///
-/// For numerical comparisons, Auto uses construction for workspace and
-/// small input domains. For larger coherent checks it prefers alternating. A
-/// second worker may search for counterexamples. When some inputs are fixed,
-/// it tries up to three uniform product inputs before constructing both maps.
+/// For numerical comparisons, Auto uses construction for circuits with
+/// ancillas or small input domains. For larger coherent checks it prefers
+/// alternating. A second worker may search for counterexamples. When some
+/// inputs are fixed, it tries up to three uniform product inputs before
+/// constructing both maps.
 /// Terminal readout chooses its own algorithm. Auto may return Inconclusive
 /// without trying every method.
 ///
@@ -46,9 +47,9 @@ namespace mlir::qco {
 /// to be a program qubit.
 ///
 /// Simulation searches for a counterexample on coherent inputs without
-/// workspace. A finite search can refute equivalence or stay inconclusive.
+/// ancillas. A finite search can refute equivalence or stay inconclusive.
 /// If all inputs are fixed, it uses exhaustive single-column construction,
-/// including the workspace check.
+/// including the check that each ancilla returns to zero.
 ///
 /// Terminal readout uses a single alternating DD when all inputs are free
 /// and the measured sources match up to a permutation. Otherwise Alternating
@@ -73,7 +74,7 @@ enum class VerificationRelation : uint8_t { Coherent, TerminalProbabilities };
 ///
 /// The zero input positions must be distinct and in range. The tolerance
 /// applies to the normalized Frobenius distance in numerical checks.
-/// Visit limits apply per side and include workspace and restored idle wires.
+/// Visit limits apply per side and include ancillas and restored idle wires.
 /// Cancellation is cooperative between DD operations. A single DD operation
 /// can take exponential time and memory.
 struct VerificationOptions {
@@ -157,16 +158,16 @@ struct VerificationResult {
 /// Without metadata, allocation order or static indices define the wires.
 ///
 /// ZX accepts scalar qubit functions and marked entries with static wires
-/// or fixed-size allocations. Workspace follows the layout. Direct
+/// or fixed-size allocations. The layout identifies the ancillas. Direct
 /// nonrecursive calls and constant-bound scf.for loops use the gate and
 /// angle subset of convertToZX. A register index can be a constant or a
 /// loop induction variable. Cancellation is checked during expansion,
 /// between proof stages and while simplifying diagrams.
 ///
-/// Each side can have its own workspace initialized to zero. All coherent
-/// checks and ZX readout require it to return to zero for every allowed
+/// Each side can have its own ancillas initialized to zero. Coherent checks
+/// and ZX readout require each ancilla to return to zero for every allowed
 /// input and parameter assignment. Proven leakage gives Unsupported.
-/// Numerical terminal readout can discard dirty workspace.
+/// Numerical terminal readout can discard ancillas in any final state.
 ///
 /// Terminal readout accepts only fully defined Boolean or CBit register
 /// results. Their identities include

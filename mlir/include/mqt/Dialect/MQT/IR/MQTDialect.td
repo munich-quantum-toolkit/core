@@ -25,11 +25,11 @@ def MQTDialect : Dialect {
 
     `mqt.layout` is a dictionary on the program module.
     The dictionary records layout metadata:
-    - `initial`: a complete dense i64 permutation from program qubits to device
-      positions, including workspace qubits.
+    - `initial`: a complete dense i64 permutation from circuit wires to device
+      positions. Program qubits come first, followed by ancillas.
     - `routing` (optional): a complete dense i64 permutation from placed device
       positions to final positions. Without it, positions do not change.
-    - `input_count`: number of program qubits before workspace qubits.
+    - `input_count`: number of program qubits, excluding ancillas.
     - `sites` (optional): distinct nonnegative target site IDs in device-position
       order, one per position. Target compilation sets this field. Without it,
       positions refer to circuit wires, as for imported Qiskit layouts.

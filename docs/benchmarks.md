@@ -578,11 +578,11 @@ $T|+\rangle$.
 
 Set `levels` to a positive integer (default 1). The first level uses ideal
 rotations; higher levels consume lower-level output states through Clifford
-gates and measurement feedback. Resetting and reusing workspace requires
-`5 * levels` qubits, while each shot executes `15**levels` leaf rotations. The
-qubit count must fit signed 64-bit circuit dimensions. Generation, compilation,
-and execution remain subject to available resources and backend limits; backends
-that inline function calls can expand the circuit exponentially.
+gates and measurement feedback. Each level resets and reuses five qubits. The
+circuit uses `5 * levels` qubits. Each shot executes `15**levels` leaf
+rotations. The qubit count must fit signed 64-bit circuit dimensions.
+Generation, compilation and execution remain subject to available resources and
+backend limits. Inlining function calls can expand the circuit exponentially.
 
 The two-bit `result` reports any rejected block in bit 1 and a failed root-state
 check in bit 0. The root check applies $T$ then $H$ before measurement. Ideal
@@ -970,7 +970,7 @@ $1 < \mathtt{base} < \mathtt{number}$ (default 2) define an instance. Prime
 moduli are valid. For an $n$-bit modulus, the circuit uses $2n+3$ qubits and
 returns $2n$ phase bits. One query qubit is measured, reset, and reused across
 those bits; the remaining qubits hold the modular-arithmetic registers and
-workspace. A round whose modular multiplier is one still measures and resets the
+ancillas. A round whose modular multiplier is one still measures and resets the
 query qubit. It can skip the modular arithmetic for that round.
 
 ```{code-cell} ipython3

@@ -96,8 +96,7 @@ static QCOProgram inPlaceMultiplier(uint64_t number, uint64_t multiplier) {
   return value(std::move(qcProgram).intoQCO());
 }
 
-TEST(GenerateProgramTest,
-     PreservesSmallInPlaceMultiplierCoherenceAndWorkspace) {
+TEST(GenerateProgramTest, PreservesSmallInPlaceMultiplierCoherenceAndAncillas) {
   // Odd moduli span bit-width boundaries; powers include identity and both
   // self-inverse and distinct-inverse multipliers.
   for (const auto [number, multiplier] : {
@@ -123,7 +122,7 @@ TEST(GenerateProgramTest,
     dd::CVec input(size_t{1} << qubits);
     dd::CVec expectedOutput(input.size());
     // A common unit-modulus amplitude for every valid basis column proves
-    // the permutation, clean workspace, and coherence of any superposition.
+    // the permutation, clean ancillas, and coherence of any superposition.
     for (uint64_t value = 0; value < number; ++value) {
       for (size_t control = 0; control < 2; ++control) {
         SCOPED_TRACE(testing::PrintToString(

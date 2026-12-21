@@ -27,7 +27,7 @@ namespace mqt::test {
 ///
 /// @param expected Reference module.
 /// @param actual Module under test.
-/// @param numQubits Upper bound on the number of wires, including workspace.
+/// @param numQubits Upper bound on the number of wires, including ancillas.
 void expectFullUnitaryEqual(mlir::ModuleOp expected, mlir::ModuleOp actual,
                             size_t numQubits);
 

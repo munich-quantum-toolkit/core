@@ -1324,7 +1324,7 @@ private:
     bool ready;
   };
 
-  /// Workspace shared by all searches and regions in one routing trial.
+  /// Search storage shared across regions in one routing trial.
   struct Arena {
     Traversal live;
     Traversal ahead;
@@ -2095,7 +2095,7 @@ private:
       place(prog, best);
     }
 
-    // Complete the permutation with unused sites for routing workspace.
+    // Assign the remaining positions to ancillas.
     size_t prog = nprogram;
     for (size_t hw = 0; hw < nhardware; ++hw) {
       if (!used[hw]) {

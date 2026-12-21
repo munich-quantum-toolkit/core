@@ -652,7 +652,7 @@ TEST_F(MappingPassFixture, StandalonePassesUseSharedAllocationVerifier) {
   }
 }
 
-TEST_F(MappingPassFixture, EmptyProgramNeedsNoPlacementWorkspace) {
+TEST_F(MappingPassFixture, EmptyProgramNeedsNoAncillas) {
   const auto target = llvm::cantFail(CompilerTarget::create(
       4, Connectivity::fromCouplings({{0, 1}, {1, 2}, {2, 3}}),
       NativeOperations::unrestricted()));
@@ -1489,7 +1489,7 @@ TEST_F(MappingPassFixture, RejectIndexCapacityBeforeMutation) {
   }
 }
 
-TEST_F(MappingPassFixture, KeepWorkspaceSparseOnLargeTarget) {
+TEST_F(MappingPassFixture, OmitUnusedAncillasOnLargeTarget) {
   constexpr size_t numTargetQubits = 64;
   std::vector<CompilerTarget::Coupling> couplings;
   couplings.reserve(numTargetQubits - 1);

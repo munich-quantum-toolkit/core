@@ -282,7 +282,7 @@ struct Comparison {
     const bool automatic = options.method == Method::Auto && !readout;
     bool sampling = false;
     const auto permute = [&]() -> LogicalResult {
-      // Fix one destination per swap, including any workspace moved by routing.
+      // Fix one destination per swap, including ancillas moved by routing.
       for (size_t i = 0; i < destination.size(); ++i) {
         while (destination[i] != i) {
           const auto j = destination[i];
@@ -326,7 +326,7 @@ struct Comparison {
       if (alignOutputs || readout) {
         if (alignOutputs && width != *inputs) {
           return func.emitError(
-              "this verification method cannot check clean workspace");
+              "this verification method cannot check ancilla restoration");
         }
         circuit.pending.resize(width);
       }
@@ -417,7 +417,7 @@ struct Comparison {
     if (failed(permute())) {
       return failure();
     }
-    // Each high workspace level must have only its 00 block. A skipped
+    // Each ancilla level must have only its 00 block. A skipped
     // level is an identity, not a projection onto zero.
     auto edge = circuit.root;
     if (!std::isnormal(std::abs(weight(edge)))) {
@@ -426,7 +426,7 @@ struct Comparison {
     for (size_t i = destination.size(); i > *inputs; --i) {
       if (edge.minWidth() != i || !edge.p->e[1].isZeroTerminal() ||
           !edge.p->e[2].isZeroTerminal() || !edge.p->e[3].isZeroTerminal()) {
-        return func.emitError("workspace does not return to zero");
+        return func.emitError("an ancilla does not return to zero");
       }
       circuit.scale *= weight(edge);
       edge = edge.p->e[0];
@@ -1032,7 +1032,7 @@ static VerificationResult compareReadout(Circuit& a, Circuit& b,
   const bool alternating = options.method == Method::Alternating;
   const auto width = a.package.qubits();
   auto fixed = comparison.zero;
-  fixed.resize(width, true); // Workspace also starts in zero.
+  fixed.resize(width, true); // Ancillas also start in zero.
   const bool unrestricted = fixed.none();
   if (alternating && !unrestricted) {
     return {Verdict::Unsupported};
@@ -1269,7 +1269,7 @@ static VerificationResult run(Checker& checker, Method method,
       return {Verdict::Inconclusive};
     }
   } else {
-    // Replay recorded gates when the other side needs workspace, the
+    // Replay recorded gates when the other side uses ancillas, the
     // unitarity guard rules out the miter or construction runs alongside it.
     for (auto* circuit : {&a, &b}) {
       if (circuit->pending.empty()) {
@@ -1403,7 +1403,7 @@ verifyZX(func::FuncOp left, func::FuncOp right,
     if (failed(resolveReadout(func, bits, options.observedOutputs, walk))) {
       return OwningOpRef<zx::DiagramOp>{};
     }
-    // A measured workspace output is zero whenever the projection is clean.
+    // A restored ancilla always measures zero.
     for (auto& bit : bits) {
       if (const auto* wire = bit.wire(); wire && *wire >= wires.inputs.size()) {
         bit.source = false;
@@ -1448,20 +1448,20 @@ verifyZX(func::FuncOp left, func::FuncOp right,
       }
     }
   }
-  const bool workspace = a.hasWorkspace() || b.hasWorkspace();
+  const bool hasAncillas = a.hasAncillas() || b.hasAncillas();
   auto remaining = options.maxZXRewrites;
   const auto overlap = [&](zx::DiagramOp x, zx::DiagramOp y,
                            const zx::detail::Readout* labels = nullptr) {
-    auto result = zx::detail::verifyOverlap(x, y, a.inputs.size(), workspace,
+    auto result = zx::detail::verifyOverlap(x, y, a.inputs.size(), hasAncillas,
                                             remaining, labels, limits.stop);
     return limits.stop.stop_requested() ? Verdict::Inconclusive : result;
   };
-  // Consume a graph without workspace when possible. Only two projected
+  // Consume a graph without ancillas when possible. Only two projected
   // maps require a copy to retain both for a possible cleanliness check.
   OwningOpRef<zx::DiagramOp> saved;
-  if (a.hasWorkspace() && b.hasWorkspace()) {
+  if (a.hasAncillas() && b.hasAncillas()) {
     saved = rhs->clone();
-  } else if (b.hasWorkspace()) {
+  } else if (b.hasAncillas()) {
     std::swap(lhs, rhs);
     for (auto& [l, r] : mask.wires) {
       std::swap(l, r);
@@ -1470,10 +1470,10 @@ verifyZX(func::FuncOp left, func::FuncOp right,
 
   auto verdict = overlap(*lhs, *rhs, readout ? &mask : nullptr);
   // A unit overlap proves cleanup. Equality of restricted effects alone
-  // does not, so check the workspace even on a positive result.
+  // does not, so check the ancillas even on a positive result.
   const bool checkCleanup = verdict == Verdict::NotEquivalent ||
                             (mask.fixed && verdict != Verdict::Unsupported);
-  if (checkCleanup && workspace && !limits.stop.stop_requested()) {
+  if (checkCleanup && hasAncillas && !limits.stop.stop_requested()) {
     for (auto map : {*lhs, saved.get()}) {
       if (!map) {
         break;
@@ -1481,7 +1481,7 @@ verifyZX(func::FuncOp left, func::FuncOp right,
       OwningOpRef<zx::DiagramOp> copy(map.clone());
       auto clean = overlap(map, *copy);
       if (clean == Verdict::NotEquivalent) {
-        map.emitError("workspace does not return to zero");
+        map.emitError("an ancilla does not return to zero");
         return VerificationResult{Verdict::Unsupported};
       }
       if (clean != Verdict::Equivalent) {
