@@ -11,6 +11,7 @@
 #include "mqt/Compiler/Target.h"
 #include "mqt/Compiler/TargetEnvironment.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
+#include "mqt/Dialect/MQT/IR/QubitLayout.h"
 #include "mqt/Dialect/MQT/Transforms/Passes.h"
 #include "mqt/Dialect/MQT/Transforms/UnrollModifiers.h"
 #include "mqt/Dialect/MQT/Utils/ConstantFolding.h"
@@ -19,6 +20,7 @@
 #include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/QCOUtils.h"
+#include "mqt/Dialect/QCO/Transforms/Mapping/Mapping.h"
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
 #include "mqt/Dialect/QCO/Utils/FunctionUtils.h"
 #include "mqt/Dialect/QCO/Utils/WireIterator.h"
@@ -31,6 +33,7 @@
 #include "mlir/Dialect/Utils/StaticValueUtils.h"
 #include "mlir/IR/Block.h"
 #include "mlir/IR/Builders.h"
+#include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/IRMapping.h"
@@ -69,6 +72,7 @@
 #include <tuple>
 #include <utility>
 #include <variant>
+#include <vector>
 
 namespace mlir::qco {
 
@@ -1232,8 +1236,12 @@ static LogicalResult synthesizeWithAncillas(CtrlOp op, UnitaryOpInterface inner,
   if (ancillas.empty()) {
     return failure();
   }
-  const size_t cleanCount = llvm::count_if(
-      ancillas, [](const BorrowedAncilla& ancilla) { return ancilla.clean; });
+  // Removing the third control saves four CX gates but costs six to restore.
+  const size_t cleanCount =
+      std::min<size_t>(k - (rotation ? 3 : 2),
+                       llvm::count_if(ancillas, [](const BorrowedAncilla& a) {
+                         return a.clean;
+                       }));
   if (angle && cleanCount == 0 && k < 5) {
     return failure();
   }
@@ -2437,6 +2445,107 @@ private:
   StaticSites* staticSites_;
 };
 
+} // namespace
+
+/// Reuse clean ancillas across gates and loop iterations.
+static LogicalResult supplyAncillas(ModuleOp moduleOp, ArrayRef<CtrlOp> gates,
+                                    size_t capacity, size_t available,
+                                    PatternRewriter& rewriter,
+                                    DenseSet<Value>& restoredZeros) {
+  auto width = moduleOp->getAttrOfType<IntegerAttr>(mqt::kSourceQubitCountAttr);
+  if (!width || width.getInt() < 0 ||
+      std::cmp_greater_equal(width.getInt(), capacity)) {
+    return success();
+  }
+  available = std::min(available, capacity - width.getInt());
+  auto entry = mqt::getEntryPoint(moduleOp);
+  if (!entry || !entry.getBody().hasOneBlock()) {
+    return success();
+  }
+  DenseSet<Operation*> carriers;
+  size_t count = 0;
+  AncillaSearch search;
+  for (auto gate : gates) {
+    auto* parent = gate->getParentOp();
+    while (isa<scf::ForOp, scf::WhileOp, IfOp, IndexSwitchOp>(parent)) {
+      parent = parent->getParentOp();
+    }
+    if (parent != entry) {
+      continue;
+    }
+    const auto angle = controlledAngle(
+        mqt::getSoleBodyUnitary<UnitaryOpInterface>(*gate.getBody()));
+    const size_t limit =
+        gate.getNumQubits() - (angle && angle->rotation ? 4 : 3);
+    if (limit == 0) {
+      continue;
+    }
+    size_t clean = 0;
+    if (std::cmp_less(gate.getNumQubits(), width.getInt())) {
+      clean = llvm::count_if(findAncillas(gate, limit, restoredZeros, search),
+                             [](const BorrowedAncilla& a) { return a.clean; });
+    }
+    // A partial ladder helps rotations. A balanced MCX needs only one zero.
+    size_t needed = limit - clean;
+    if (needed > available) {
+      needed = angle ? available : static_cast<size_t>(clean == 0);
+    }
+    if (needed == 0) {
+      continue;
+    }
+    count = std::max(count, needed);
+    for (auto* op = gate->getParentOp(); op != entry; op = op->getParentOp()) {
+      if (!carriers.insert(op).second) {
+        break;
+      }
+    }
+  }
+  if (count == 0) {
+    return success();
+  }
+  // Extend the circuit permutation without adding logical inputs.
+  auto layout = mqt::getCircuitLayout(moduleOp, width.getInt());
+  int64_t next = width.getInt();
+  if (failed(layout) ||
+      failed(layout->place(std::vector<int64_t>(next + count, -1)))) {
+    return failure();
+  }
+  moduleOp->setAttr(mqt::kLayoutAttr, layout->toAttr(moduleOp.getContext()));
+  SmallVector<Value> wires;
+  rewriter.setInsertionPointToStart(&entry.front());
+  for (size_t i = 0; i < count; ++i) {
+    auto alloc = AllocOp::create(rewriter, entry.getLoc());
+    alloc->setAttr(mqt::kSourceQubitIndicesAttr,
+                   rewriter.getDenseI64ArrayAttr({next++}));
+    wires.push_back(alloc);
+  }
+  moduleOp->setAttr(mqt::kSourceQubitCountAttr,
+                    rewriter.getI64IntegerAttr(next));
+  rewriter.setInsertionPoint(entry.front().getTerminator());
+  for (auto wire : wires) {
+    SinkOp::create(rewriter, entry.getLoc(), wire);
+  }
+  const auto thread = [&](auto&& self, Block& block,
+                          ValueRange inputs) -> void {
+    for (auto& op : llvm::make_early_inc_range(block)) {
+      if (!carriers.contains(&op)) {
+        continue;
+      }
+      auto* replacement = extendControlFlow(&op, inputs, rewriter);
+      inputs = replacement->getResults().take_back(count);
+      restoredZeros.insert_range(inputs);
+      for (auto& region : replacement->getRegions()) {
+        auto args = region.front().getArguments().take_back(count);
+        restoredZeros.insert_range(args);
+        self(self, region.front(), args);
+      }
+    }
+  };
+  thread(thread, entry.front(), wires);
+  return success();
+}
+
+namespace {
 struct DecomposeMultiControlled final
     : impl::DecomposeMultiControlledBase<DecomposeMultiControlled> {
   using DecomposeMultiControlledBase::DecomposeMultiControlledBase;
@@ -2573,6 +2682,11 @@ protected:
       // These proofs remain valid only during this input-gate sweep. Discard
       // them before greedy rewriting can erase or recycle the SSA values.
       DenseSet<Value> restoredZeros;
+      if (available != 0 && routed && !candidates.empty() &&
+          failed(supplyAncillas(getOperation(), candidates, target->numSites(),
+                                available, rewriter, restoredZeros))) {
+        return signalPassFailure();
+      }
       AncillaSearch search;
       for (auto op : candidates) {
         rewriter.setInsertionPoint(op);

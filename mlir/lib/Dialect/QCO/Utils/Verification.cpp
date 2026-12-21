@@ -260,6 +260,9 @@ struct Checker {
 };
 
 struct Comparison {
+  dd::MatrixDD compress(dd::Package& package, dd::MatrixDD root,
+                        double amplification);
+
   const VerificationOptions& options;
   std::optional<size_t> inputs;
   llvm::SmallBitVector zero;
@@ -359,6 +362,15 @@ struct Comparison {
       return alignOutputs ? permute() : success();
     };
 
+    // Ancilla inputs fix the high bits. Undo their contribution to the
+    // normalized Frobenius error when compressing the projected operator.
+    const auto compressAncillas = [&] {
+      if (destination.size() > *inputs) {
+        const auto fixed = destination.size() - *inputs + zero.count();
+        circuit.replace(compress(package, circuit.root,
+                                 std::exp2(.5 * static_cast<double>(fixed))));
+      }
+    };
     const auto visit = [&](DDGate gate) -> LogicalResult {
       // A power can amplify the rounding error of a valid dense operand.
       if (!gate.matrix.empty()) {
@@ -385,6 +397,12 @@ struct Comparison {
       gate.controls = controls;
       if (failed(circuit.apply(gate, func))) {
         return interrupt();
+      }
+      // Collapse roundoff when an ancilla is disentangled.
+      const auto isAncilla = [&](dd::Qubit q) { return q >= *inputs; };
+      if (destination.size() > *inputs && (llvm::any_of(targets, isAncilla) ||
+                                           llvm::any_of(controls, isAncilla))) {
+        compressAncillas();
       }
       return success();
     };
@@ -419,6 +437,7 @@ struct Comparison {
     }
     // Each high workspace level must have only its 00 block. A skipped
     // level is an identity, not a projection onto zero.
+    compressAncillas();
     auto edge = circuit.root;
     if (!std::isnormal(std::abs(weight(edge)))) {
       return interrupt();
@@ -448,16 +467,15 @@ struct CompressedBlock {
 // Round only normalized internal weights. Bound the change to each child
 // wN by |w-v| ||N|| + |v| ||N-Q|| for its replacement vQ. The children
 // occupy disjoint blocks, so their squared Frobenius errors add.
-static dd::MatrixDD compress(dd::Package& package, dd::MatrixDD root,
-                             Comparison& comparison, double amplification) {
+dd::MatrixDD Comparison::compress(dd::Package& package, dd::MatrixDD root,
+                                  double amplification) {
   DenseMap<dd::mNode*, CompressedBlock> cache;
   const auto scale = [&](dd::MatrixDD edge, Complex factor) {
     return package.cn.lookup(dd::mCachedEdge{
         edge.p, dd::ComplexValue{static_cast<Complex>(edge.w) * factor}});
   };
   const auto visit = [&](const auto& self, dd::mNode* node) -> CompressedBlock {
-    if (dd::mNode::isTerminal(node) ||
-        comparison.options.limits.stop.stop_requested()) {
+    if (dd::mNode::isTerminal(node) || options.limits.stop.stop_requested()) {
       return {};
     }
     if (auto it = cache.find(node); it != cache.end()) {
@@ -496,10 +514,9 @@ static dd::MatrixDD compress(dd::Package& package, dd::MatrixDD root,
   };
   const auto block = visit(visit, root.p);
   const auto w = static_cast<Complex>(root.w);
-  const auto error =
-      comparison.uncertainty + amplification * std::abs(w) * block.error;
+  const auto error = uncertainty + amplification * std::abs(w) * block.error;
   if (block.error != 0. && error <= NUMERICAL_GUARD / 2.) {
-    comparison.uncertainty = error;
+    uncertainty = error;
     return scale(block.matrix, w);
   }
   return root;
@@ -510,7 +527,7 @@ static void applyBlock(Circuit& circuit, dd::MatrixDD block, bool compressible,
   auto next = circuit.package.multiply(block, circuit.root);
   // Single-wire layers rarely repay a traversal of the whole DD.
   if (compressible && !next.isTerminal() && std::isfinite(amplification)) {
-    next = compress(circuit.package, next, comparison, amplification);
+    next = comparison.compress(circuit.package, next, amplification);
   }
   circuit.replace(next);
   circuit.package.garbageCollect();
@@ -616,7 +633,7 @@ static LogicalResult alternate(Circuit& a, Circuit& b, Comparison& comparison) {
                      : package.multiply(adjoint, next);
       if ((a.remaining != 0 || b.remaining != 0) && !next.isTerminal() &&
           std::isfinite(amplification)) {
-        next = compress(package, next, comparison, amplification);
+        next = comparison.compress(package, next, amplification);
       }
       relative.replace(next);
     }
@@ -1606,8 +1623,11 @@ FailureOr<VerificationResult> verify(func::FuncOp left, func::FuncOp right,
     return run(checker, options.method, comparison);
   }
   if (!useMiter) {
-    // Full construction uses neither adjoints nor prefix/suffix cancellation.
-    comparison.uncertainty = 0.;
+    // Replaying both sides needs no adjoints. A projected side has
+    // already spent part of the guard on compression.
+    if (!a.pending.empty() && !b.pending.empty()) {
+      comparison.uncertainty = 0.;
+    }
     return run(checker, Method::Construction, comparison);
   }
   // Reserve a second worker only if enough gates survive cancellation.

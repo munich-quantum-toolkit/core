@@ -28,11 +28,12 @@ namespace mlir::mqt {
 /// Module attribute that holds the QubitLayout.
 inline constexpr llvm::StringLiteral kLayoutAttr = "mqt.layout";
 
-/// Number of input slots being tracked until placement publishes the layout.
+/// Number of circuit slots being tracked until placement publishes the layout.
 inline constexpr llvm::StringLiteral kSourceQubitCountAttr =
     "mqt.source_qubit_count";
 
-/// Input slot IDs retained through tensor shrinking and consumed by placement.
+/// Circuit slot IDs retained through tensor shrinking and consumed by
+/// placement.
 inline constexpr llvm::StringLiteral kSourceQubitIndicesAttr =
     "mqt.source_qubit_indices";
 
