@@ -11,7 +11,6 @@
 #include "mqt/Dialect/MQT/Transforms/Passes.h"
 #include "mqt/Dialect/MQT/Utils/GatePowering.h"
 #include "mqt/Dialect/MQT/Utils/Modifiers.h"
-#include "mqt/Dialect/QCO/Builder/QCOProgramBuilder.h"
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
@@ -20,6 +19,7 @@
 #include "mqt/Dialect/QCO/Utils/Matrix.h"
 #include "mqt/Support/Passes.h"
 
+#include "QCOProgramBuilder.h"
 #include "TestCaseUtils.h"
 #include "VerificationTest.h"
 #include "qco_programs.h"

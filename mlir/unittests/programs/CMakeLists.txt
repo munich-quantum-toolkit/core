@@ -25,6 +25,26 @@ target_sources(
     FILES qc_programs.h)
 mqt_mlir_target_use_project_options(MLIRQCPrograms)
 
+# Builds QCO test programs directly in value semantics.
+add_library(MLIRQCOProgramBuilder QCOProgramBuilder.cpp)
+target_link_libraries(
+  MLIRQCOProgramBuilder
+  PUBLIC MLIRArithDialect
+         MLIRCBitDialect
+         MLIRFuncDialect
+         MLIRMQTDialect
+         MLIRSCFDialect
+         MLIRQCODialect
+         MLIRQTensorDialect
+  PRIVATE MLIRMQTUtils MLIRQCOUtils)
+target_sources(
+  MLIRQCOProgramBuilder
+  PUBLIC
+  FILE_SET HEADERS
+    BASE_DIRS ${CMAKE_CURRENT_SOURCE_DIR}
+    FILES QCOProgramBuilder.h)
+mqt_mlir_target_use_project_options(MLIRQCOProgramBuilder)
+
 add_library(MLIRQCOPrograms qco_programs.cpp)
 target_link_libraries(MLIRQCOPrograms PUBLIC MLIRQCOProgramBuilder)
 target_sources(

@@ -10,7 +10,6 @@
 
 #include "mqt/Compiler/Target.h"
 #include "mqt/Dialect/MQT/Utils/Parameters.h"
-#include "mqt/Dialect/QCO/Builder/QCOProgramBuilder.h"
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
@@ -20,6 +19,8 @@
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
 #include "mqt/Dialect/QCO/Utils/LinearityUtils.h"
 #include "mqt/Dialect/QCO/Utils/Matrix.h"
+
+#include "QCOProgramBuilder.h"
 
 #include "gtest/gtest.h"
 

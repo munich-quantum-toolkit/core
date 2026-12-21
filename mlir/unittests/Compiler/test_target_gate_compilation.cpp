@@ -20,7 +20,6 @@
 #include "mqt/Dialect/MQT/IR/QubitLayout.h"
 #include "mqt/Dialect/MQT/Utils/Modifiers.h"
 #include "mqt/Dialect/QC/Builder/QCProgramBuilder.h"
-#include "mqt/Dialect/QCO/Builder/QCOProgramBuilder.h"
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
@@ -33,6 +32,7 @@
 #include "qdmi/QDMI.hpp"
 
 #include "CompilerPipelineTest.h"
+#include "QCOProgramBuilder.h"
 #include "Support/IRVerification.h"
 #include "VerificationTest.h"
 #include "qco_programs.h"
