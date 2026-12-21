@@ -20,7 +20,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
-#include <string_view>
 #include <tuple>
 
 namespace mqt::bench {
@@ -57,25 +56,17 @@ struct VQEAnsatzOptions {
   size_t qubits;
   /// Number of rotation-entanglement layers.
   size_t depth = 1;
-
   /// Rotation sequence on each qubit.
   VQERotation rotation = VQERotation::RY;
   /// CNOT pattern between rotation layers.
   VQEEntanglement entanglement = VQEEntanglement::Linear;
 
-  /// Rotation axes in the order of the angle blocks in each layer.
-  [[nodiscard]] constexpr std::string_view rotationAxes() const noexcept {
-    switch (rotation) {
-    case VQERotation::RY:
-      return "y";
-    case VQERotation::RX:
-      return "x";
-    case VQERotation::RYRZ:
-      return "yz";
-    case VQERotation::RZRYRZ:
-      return "zyz";
+  /// Number of angles per qubit in one rotation layer.
+  [[nodiscard]] constexpr size_t rotationsPerQubit() const noexcept {
+    if (rotation == VQERotation::RZRYRZ) {
+      return 3;
     }
-    return {};
+    return rotation == VQERotation::RYRZ ? 2 : 1;
   }
 
   static constexpr std::tuple FIELDS{

@@ -16,6 +16,7 @@
 #include "Programs.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "mlir/IR/Value.h"
 #include "mlir/Support/LLVM.h"
 
@@ -31,8 +32,11 @@ SmallVector<Value> qaoa(qc::QCProgramBuilder& builder, const QAOA& benchmark) {
   const auto& options = benchmark.options();
   const auto size = static_cast<int64_t>(options.qubits);
   const auto layers = static_cast<int64_t>(options.depth);
-  const detail::AngleInput gammas(builder, "gammas", layers);
-  const detail::AngleInput betas(builder, "betas", layers);
+  auto gammas = detail::addAngleInput(builder, "gammas", layers);
+  auto betas = detail::addAngleInput(builder, "betas", layers);
+  if (!gammas || !betas) {
+    return {};
+  }
   auto qubits = builder.allocQubitRegisterStorage(size, "vertices");
   auto result =
       builder.allocClassicalBitRegister(size, benchmark.output().name);
@@ -44,8 +48,8 @@ SmallVector<Value> qaoa(qc::QCProgramBuilder& builder, const QAOA& benchmark) {
   builder.scfFor(0, size, 1,
                  [&](Value iv) { builder.h(builder.loadQubit(qubits, iv)); });
   builder.scfFor(0, layers, 1, [&](Value layer) {
-    auto gamma = gammas[layer];
-    auto beta = betas[layer];
+    auto gamma = tensor::ExtractOp::create(builder, gammas, layer);
+    auto beta = tensor::ExtractOp::create(builder, betas, layer);
     // For C_jk = (1 - Z_j Z_k)/2, RZZ(-gamma) differs only by a global phase.
     auto costAngle = arith::NegFOp::create(builder, gamma);
     auto mixerAngle = arith::MulFOp::create(builder, two, beta);

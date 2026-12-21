@@ -9,7 +9,6 @@
 add_library(
   MQTBenchmarkPrograms
   STATIC
-    AngleInput.cpp
     BV.cpp
     Bitstring.cpp
     DJ.cpp

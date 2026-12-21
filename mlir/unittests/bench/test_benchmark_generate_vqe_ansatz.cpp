@@ -146,20 +146,21 @@ TEST(GenerateProgramTest, SamplesBoundVQEAnsatzAfterJeffRoundTrip) {
 }
 
 TEST(GenerateProgramTest, SerializesWideVQEAnsatzWithCompactLoops) {
-  test::expectStructuredCircuit(value(VQEAnsatz::create({
+  VQEAnsatzOptions options{
       .qubits = 1'024,
       .depth = 1'000'000'000,
       .rotation = VQERotation::RZRYRZ,
       .entanglement = VQEEntanglement::Full,
-  })));
+  };
+  test::expectStructuredCircuit(value(VQEAnsatz::create(options)));
+  options.depth = 500'000;
+  const auto wide = value(VQEAnsatz::create(options));
+  test::expectJeffRoundTrip(value(generate(wide)));
+
   // Even at depth one, the last angle index can overflow in jeff.
   auto oversized = value(
       test::generateQCO(value(VQEAnsatz::create({.qubits = 1'073'741'825}))));
   EXPECT_TRUE(mlir::failed(std::move(oversized).intoJeff()));
-
-  const auto wide =
-      value(VQEAnsatz::create({.qubits = 1'024, .depth = 1'000'000}));
-  test::expectJeffRoundTrip(value(generate(wide)));
 }
 
 } // namespace mqt::bench

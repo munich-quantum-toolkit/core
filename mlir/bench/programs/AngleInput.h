@@ -10,29 +10,40 @@
 
 #pragma once
 
+#include "mqt/Dialect/MQT/IR/MQTDialect.h"
+#include "mqt/Dialect/QC/Builder/QCProgramBuilder.h"
+
+#include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/IR/Block.h"
+#include "mlir/IR/BuiltinAttributes.h"
+#include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/Value.h"
 
 #include "llvm/ADT/StringRef.h"
+#include "llvm/Support/Casting.h"
+#include "llvm/Support/LogicalResult.h"
 
 #include <cstdint>
 
-namespace mlir::qc {
-class QCProgramBuilder;
-} // namespace mlir::qc
-
 namespace mqt::bench::detail {
 
-/// A named array of rotation angles on the benchmark entry point.
-class AngleInput {
-public:
-  AngleInput(mlir::qc::QCProgramBuilder& builder, llvm::StringRef name,
-             int64_t size);
-
-  [[nodiscard]] mlir::Value operator[](mlir::Value index) const;
-
-private:
-  mlir::qc::QCProgramBuilder& builder_;
-  mlir::Value angles_;
-};
+/// Append a named angle array to the benchmark entry point.
+[[nodiscard]] inline mlir::Value
+addAngleInput(mlir::qc::QCProgramBuilder& builder, llvm::StringRef name,
+              int64_t size) {
+  auto entry = llvm::cast<mlir::func::FuncOp>(
+      builder.getInsertionBlock()->getParentOp());
+  auto type = mlir::RankedTensorType::get({size}, builder.getF64Type());
+  auto attr = builder.getNamedAttr(
+      mlir::mqt::MQTDialect::InputNameAttrHelper::getNameStr(),
+      builder.getStringAttr(name));
+  const auto index = entry.getNumArguments();
+  if (llvm::failed(entry.insertArgument(
+          index, type, builder.getDictionaryAttr({attr}), builder.getLoc()))) {
+    entry.emitError("cannot add angle input ") << name;
+    return {};
+  }
+  return entry.getArgument(index);
+}
 
 } // namespace mqt::bench::detail

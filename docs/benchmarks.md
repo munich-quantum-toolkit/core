@@ -1046,9 +1046,9 @@ qubit zero to qubit one.
 | `pairwise`         | Apply the linear chain's even controls first, then its odd controls.    |
 | `full`             | Apply every $q \to r$ with $q < r$, ordered by control and then target. |
 
-Use `full` and `reverse_linear` to compare two circuits with the same unitary
-but different routing costs. They use $n(n-1)/2$ and $n-1$ CNOTs per layer,
-respectively.
+The `full` and `reverse_linear` patterns implement the same unitary with
+$n(n-1)/2$ and $n-1$ CNOTs per layer, respectively. Use them to compare how a
+compiler handles dense and nearest-neighbor circuits.
 
 For $k$ rotations per qubit, bind $n k (d+1)$ angles in radians to `thetas`.
 Order them by layer, then by rotation in the sequence, then by qubit. For

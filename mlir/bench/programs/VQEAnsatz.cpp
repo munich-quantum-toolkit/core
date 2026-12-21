@@ -16,11 +16,11 @@
 #include "Programs.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "mlir/IR/Value.h"
 #include "mlir/Support/LLVM.h"
 
 #include "llvm/ADT/SmallVector.h"
-#include "llvm/Support/ErrorHandling.h"
 
 #include <cstdint>
 
@@ -74,40 +74,50 @@ SmallVector<Value> vqeAnsatz(qc::QCProgramBuilder& builder,
                              const VQEAnsatz& benchmark) {
   const auto& options = benchmark.options();
   const auto size = static_cast<int64_t>(options.qubits);
-  const auto axes = options.rotationAxes();
-  const auto stride = size * static_cast<int64_t>(axes.size());
+  const auto stride = size * static_cast<int64_t>(options.rotationsPerQubit());
   const auto count = static_cast<int64_t>(benchmark.numParameters());
-  const detail::AngleInput thetas(builder, "thetas", count);
+  auto thetas = detail::addAngleInput(builder, "thetas", count);
+  if (!thetas) {
+    return {};
+  }
   auto qubits = builder.allocQubitRegisterStorage(size, "qubits");
   auto result =
       builder.allocClassicalBitRegister(size, benchmark.output().name);
   auto zero = builder.indexConstant(0);
   auto width = builder.indexConstant(size);
-  builder.scfFor(0, count, stride, [&](Value offset) {
+  builder.scfFor(zero, count, stride, [&](Value offset) {
     auto afterFirst =
         arith::CmpIOp::create(builder, arith::CmpIPredicate::ne, offset, zero);
     builder.scfIf(afterFirst, [&] {
       entangle(builder, qubits, size, options.entanglement);
     });
-    builder.scfFor(0, size, 1, [&](Value iv) {
+    builder.scfFor(zero, width, 1, [&](Value iv) {
       auto qubit = builder.loadQubit(qubits, iv);
-      auto index = arith::AddIOp::create(builder, offset, iv);
-      for (const char axis : axes) {
-        auto angle = thetas[index];
-        switch (axis) {
-        case 'x':
-          builder.rx(angle, qubit);
-          break;
-        case 'y':
-          builder.ry(angle, qubit);
-          break;
-        case 'z':
-          builder.rz(angle, qubit);
-          break;
-        default:
-          llvm_unreachable("unknown VQE rotation axis");
+      auto first = arith::AddIOp::create(builder, offset, iv);
+      const auto angle = [&](int64_t block) {
+        Value index = first;
+        if (block != 0) {
+          index = arith::AddIOp::create(builder, first,
+                                        builder.indexConstant(block * size));
         }
-        index = arith::AddIOp::create(builder, index, width);
+        return tensor::ExtractOp::create(builder, thetas, index);
+      };
+      switch (options.rotation) {
+      case VQERotation::RY:
+        builder.ry(angle(0), qubit);
+        break;
+      case VQERotation::RX:
+        builder.rx(angle(0), qubit);
+        break;
+      case VQERotation::RYRZ:
+        builder.ry(angle(0), qubit);
+        builder.rz(angle(1), qubit);
+        break;
+      case VQERotation::RZRYRZ:
+        builder.rz(angle(0), qubit);
+        builder.ry(angle(1), qubit);
+        builder.rz(angle(2), qubit);
+        break;
       }
     });
   });
