@@ -1431,6 +1431,15 @@ for int j in [2:3] { c[j] = c[j-2]; }
         << range;
   }
   const std::string output = "OPENQASM 3.1; output bit[3] c; ";
+  const auto switchLoop = output +
+                          "for int i in [0:2] { switch (i) { "
+                          "case 0 { bit t = true; c[i] = t; continue; } ";
+  EXPECT_TRUE(openqasm::frontend::analyzeOpenQASM(
+      switchLoop + "default { c[i] = false; continue; } } }", strict));
+  EXPECT_FALSE(openqasm::frontend::analyzeOpenQASM(
+      switchLoop + "default { continue; } } }", strict));
+  EXPECT_FALSE(openqasm::frontend::analyzeOpenQASM(
+      switchLoop + "default { c[i] = false; break; } } }", strict));
   EXPECT_TRUE(openqasm::frontend::analyzeOpenQASM(
       output +
           "for int i in [2:-1:0] { for int j in [i:i+1] { c[i] = true; } }",

@@ -470,40 +470,79 @@ private:
   // Track c[scale * i + offset]. A write to c[i] does not establish
   // c[n-1-i] in the same iteration, even if both span the same range.
   using IndexedWrite = std::tuple<RegisterId, ScalarId, int64_t, int64_t>;
-  // Two buckets keep a single write inline and FlowState below 256 bytes.
+  // Two buckets keep a single write inline.
   using IndexedWrites = llvm::SmallDenseSet<IndexedWrite, 2>;
-  // The path-sensitive analysis state that control flow saves and joins.
-  struct FlowState {
+  struct Initialization {
     std::vector<std::shared_ptr<BitInitialization>> bits;
     IndexedWrites indexedWrites;
-    std::vector<bool> scalars;
+    BitVector scalars;
+
+    [[nodiscard]] BitInitialization& writable(size_t reg) {
+      auto& mask = bits[reg];
+      if (mask.use_count() != 1) {
+        mask = std::make_shared<BitInitialization>(*mask);
+      }
+      return *mask;
+    }
+
+    void intersect(const Initialization& other) {
+      llvm::set_intersect(indexedWrites, other.indexedWrites);
+      scalars &= other.scalars;
+      for (auto [reg, mask] : llvm::enumerate(bits)) {
+        if (mask != other.bits[reg]) {
+          writable(reg) &= *other.bits[reg];
+        }
+      }
+    }
+  };
+
+  struct FlowState {
+    Initialization init;
     std::vector<uint64_t> scalarGenerations;
     std::vector<std::optional<ExpressionId>> affineScalarValues;
-    bool continuing = false;
   };
-  SmallVector<SmallVector<FlowState>> loopExits;
+  struct LoopExits {
+    size_t scope;
+    bool isWhile;
+    bool hasBreak = false;
+    std::optional<Initialization> common;
+    std::vector<uint64_t> generations;
+  };
+  SmallVector<LoopExits, 1> loopExits;
   bool reachable = true;
   bool activePath = true;
 
+  // Retain only facts visible outside the loop, regardless of branch locals.
+  void recordExit(bool continuing) {
+    auto& exits = loopExits.back();
+    const auto& scope = scopes[exits.scope];
+    exits.generations.resize(scope.scalars);
+    for (auto [saved, current] :
+         llvm::zip(exits.generations, scalarGenerations)) {
+      saved = std::max(saved, current);
+    }
+    if (continuing && exits.isWhile) {
+      return;
+    }
+    exits.hasBreak |= !continuing;
+    if (exits.common) {
+      exits.common->intersect(init);
+    } else {
+      exits.common = init;
+      exits.common->bits.resize(scope.registers);
+      exits.common->scalars.resize(scope.scalars);
+    }
+  }
+
   [[nodiscard]] FlowState snapshot() const {
-    return {
-        .bits = initializedBits,
-        .indexedWrites = indexedWrites_,
-        .scalars = initializedScalars,
-        .scalarGenerations = scalarGenerations,
-        .affineScalarValues = affineScalarValues,
-    };
+    return {init, scalarGenerations, affineScalarValues};
   }
 
   void restore(const FlowState& state) {
-    // Callers restore only after leaving every scope opened since the
-    // snapshot, so no slot was added or removed in between.
-    assert(state.bits.size() == initializedBits.size() &&
-           state.scalars.size() == initializedScalars.size() &&
+    assert(state.init.bits.size() == init.bits.size() &&
+           state.init.scalars.size() == init.scalars.size() &&
            "flow state restored across a scope boundary");
-    initializedBits = state.bits;
-    indexedWrites_ = state.indexedWrites;
-    initializedScalars = state.scalars;
+    init = state.init;
     scalarGenerations = state.scalarGenerations;
     affineScalarValues = state.affineScalarValues;
   }
@@ -513,7 +552,7 @@ private:
   /// A scalar keeps its affine value only if neither path reassigned it since
   /// `entryGenerations` or both paths assigned the same affine value.
   void joinFlow(const FlowState& other, ArrayRef<uint64_t> entryGenerations) {
-    intersectInitialization(other);
+    init.intersect(other.init);
     for (size_t scalar = 0; scalar < scalarGenerations.size(); ++scalar) {
       const auto otherGeneration = other.scalarGenerations[scalar];
       if (scalarGenerations[scalar] == entryGenerations[scalar] &&
@@ -530,32 +569,13 @@ private:
     }
   }
 
-  // Loop exits are taken inside the body, so they may hold more slots than
-  // the current path; only the shared prefix is joined.
-  void mergeExitGenerations(ArrayRef<FlowState> exits) {
-    for (const auto& exit : exits) {
-      for (size_t scalar = 0; scalar < scalarGenerations.size(); ++scalar) {
-        scalarGenerations[scalar] =
-            std::max(scalarGenerations[scalar], exit.scalarGenerations[scalar]);
-      }
-    }
-  }
-
-  void intersectInitialization(const FlowState& state) {
-    llvm::set_intersect(indexedWrites_, state.indexedWrites);
-    for (size_t reg = 0; reg < initializedBits.size(); ++reg) {
-      if (initializedBits[reg] != state.bits[reg]) {
-        mutableBitInitialization(reg) &= *state.bits[reg];
-      }
-    }
-    for (size_t scalar = 0; scalar < initializedScalars.size(); ++scalar) {
-      initializedScalars[scalar] =
-          initializedScalars[scalar] && state.scalars[scalar];
-    }
-  }
-
   // A scalar reassigned on any iteration has no known value after the loop.
-  void forgetLoopAssignments(ArrayRef<uint64_t> entryGenerations) {
+  void forgetLoopAssignments(ArrayRef<uint64_t> entryGenerations,
+                             const LoopExits& exits) {
+    for (auto [current, saved] :
+         llvm::zip(scalarGenerations, exits.generations)) {
+      current = std::max(current, saved);
+    }
     for (auto [entry, current, value] : llvm::zip_equal(
              entryGenerations, scalarGenerations, affineScalarValues)) {
       if (current != entry) {
@@ -572,15 +592,13 @@ private:
   struct Scope {
     llvm::StringMap<Symbol> symbols;
     size_t registers;
-    size_t scalars;
+    unsigned scalars;
   };
   SmallVector<Scope> scopes;
   llvm::StringMap<GateId> customGates;
   llvm::StringMap<uint32_t> subroutines_;
   StringRef activeSubroutine_;
-  std::vector<std::shared_ptr<BitInitialization>> initializedBits;
-  IndexedWrites indexedWrites_;
-  std::vector<bool> initializedScalars;
+  Initialization init;
   std::vector<uint64_t> scalarGenerations;
   std::vector<std::optional<ExpressionId>> affineScalarValues;
   /// Typed IDs remain stable; analysis slots are reused after lexical scope
@@ -616,8 +634,8 @@ private:
   void enterScope() {
     scopes.push_back({
         .symbols = {},
-        .registers = initializedBits.size(),
-        .scalars = initializedScalars.size(),
+        .registers = init.bits.size(),
+        .scalars = init.scalars.size(),
     });
   }
 
@@ -634,8 +652,8 @@ private:
         scalarStateSlots_[symbol.id] = std::numeric_limits<size_t>::max();
       }
     }
-    initializedBits.resize(scope.registers);
-    initializedScalars.resize(scope.scalars);
+    init.bits.resize(scope.registers);
+    init.scalars.resize(scope.scalars);
     scalarGenerations.resize(scope.scalars);
     affineScalarValues.resize(scope.scalars);
     scopes.pop_back();
@@ -1078,17 +1096,9 @@ private:
     return success();
   }
 
-  [[nodiscard]] BitInitialization& mutableBitInitialization(size_t reg) {
-    if (initializedBits[reg].use_count() != 1) {
-      initializedBits[reg] =
-          std::make_shared<BitInitialization>(*initializedBits[reg]);
-    }
-    return *initializedBits[reg];
-  }
-
   void markElementInitialized(size_t slot, size_t index) {
-    if (!(*initializedBits[slot])[index]) {
-      mutableBitInitialization(slot).set(index);
+    if (!(*init.bits[slot])[index]) {
+      init.writable(slot).set(index);
     }
   }
 
@@ -2569,8 +2579,7 @@ private:
                                              expression.identifier +
                                              "' is not a scalar value");
       }
-      if (!typeCheckOnly_ &&
-          !initializedScalars.at(scalarStateSlots_[symbol->id])) {
+      if (!typeCheckOnly_ && !init.scalars[scalarStateSlots_[symbol->id]]) {
         return fail(expression.location,
                     "scalar '" + expression.identifier + "' is uninitialized");
       }
@@ -3580,8 +3589,7 @@ private:
                       : "break requires an enclosing for or while loop");
             }
             if (activePath) {
-              loopExits.back().push_back(snapshot());
-              loopExits.back().back().continuing = continuing;
+              recordExit(continuing);
             }
             reachable = false;
             using Jump = std::conditional_t<continuing, ContinueStatement,
@@ -3644,8 +3652,8 @@ private:
         .name = identifier.str(),
         .location = getSourceLocation(location),
     });
-    scalarStateSlots_.push_back(initializedScalars.size());
-    initializedScalars.push_back(initialized);
+    scalarStateSlots_.push_back(init.scalars.size());
+    init.scalars.push_back(initialized);
     scalarGenerations.push_back(0);
     affineScalarValues.emplace_back();
     if (failed(declare(location, identifier,
@@ -3769,7 +3777,7 @@ private:
 
   void recordScalarWrite(ScalarId id, ExpressionId value) {
     const auto slot = scalarStateSlots_[id];
-    initializedScalars[slot] = true;
+    init.scalars[slot] = true;
     if (isInteger(program.scalars[id].type)) {
       affineScalarValues[slot] = buildAffineForm(value)
                                      ? expandAffineScalarValues(value)
@@ -4114,7 +4122,7 @@ private:
 
   [[nodiscard]] bool
   isArraySelectionInitialized(const ArrayCopySource& source) const {
-    const auto& initialized = *initializedBits[arrayStateSlots_[source.array]];
+    const auto& initialized = *init.bits[arrayStateSlots_[source.array]];
     return initialized.all() ||
            visitArraySelectionRuns(source.array, source.indices,
                                    [&](unsigned first, unsigned last) {
@@ -4174,12 +4182,12 @@ private:
         extent != targetShape.front()) {
       return mismatch();
     }
-    if (!initializedBits[arrayStateSlots_[target]]->all()) {
+    if (!init.bits[arrayStateSlots_[target]]->all()) {
       BitInitialization* initialized = nullptr;
       std::ignore = visitArraySelectionRuns(
           target, targetIndices, [&](unsigned first, unsigned last) {
             if (initialized == nullptr) {
-              initialized = &mutableBitInitialization(arrayStateSlots_[target]);
+              initialized = &init.writable(arrayStateSlots_[target]);
             }
             if (last == first + 1) {
               initialized->set(first);
@@ -4255,9 +4263,8 @@ private:
         .name = declaration.identifier.str(),
         .location = getSourceLocation(location),
     });
-    arrayStateSlots_.push_back(initializedBits.size());
-    initializedBits.push_back(
-        std::make_shared<BitInitialization>(length, false));
+    arrayStateSlots_.push_back(init.bits.size());
+    init.bits.push_back(std::make_shared<BitInitialization>(length, false));
     if (failed(declare(location, declaration.identifier,
                        {
                            .kind = SymbolKind::Array,
@@ -4295,7 +4302,7 @@ private:
       }
     }
     if (declaration.initializer) {
-      mutableBitInitialization(arrayStateSlots_[id]).clear();
+      init.writable(arrayStateSlots_[id]).clear();
     }
     return success();
   }
@@ -4347,7 +4354,7 @@ private:
 
   [[nodiscard]] std::optional<size_t>
   trackedArrayOffset(ArrayId array, ArrayRef<ExpressionId> indices) const {
-    if (initializedBits[arrayStateSlots_[array]]->empty()) {
+    if (init.bits[arrayStateSlots_[array]]->empty()) {
       return std::nullopt;
     }
     size_t offset = 0;
@@ -4372,7 +4379,7 @@ private:
     MQT_OQ3_TRY_ASSIGN(indices, analyzeArrayIndices(array, expression.lhs,
                                                     expression.operands,
                                                     expression.location));
-    const auto& initialized = *initializedBits[arrayStateSlots_[array]];
+    const auto& initialized = *init.bits[arrayStateSlots_[array]];
     if (!typeCheckOnly_) {
       if (const auto offset = trackedArrayOffset(array, indices)) {
         if (!initialized[*offset]) {
@@ -4516,20 +4523,19 @@ private:
     if (!write) {
       return false;
     }
-    if (indexedWrites_.contains(*write)) {
+    if (init.indexedWrites.contains(*write)) {
       return true;
     }
     const auto& [reg, scalar, scale, offset] = *write;
     const auto range = indexRange(*write, activeInductions.lookup(scalar));
-    return range &&
-           range->initialized(*initializedBits[registerStateSlots_[reg]]);
+    return range && range->initialized(*init.bits[registerStateSlots_[reg]]);
   }
 
   void markBitInitialized(const frontend::BitReference& target) {
     if (!target.dynamicIndex) {
       markElementInitialized(registerStateSlots_[target.reg], target.index);
     } else if (const auto write = indexedBit(target)) {
-      indexedWrites_.insert(*write);
+      init.indexedWrites.insert(*write);
     }
   }
 
@@ -4619,7 +4625,7 @@ private:
       MQT_OQ3_TRY_ASSIGN(bitVector,
                          analyzeBitVectorExpression(assignment.value, width));
       if (selection.empty()) {
-        mutableBitInitialization(registerStateSlots_[targetReg]).set();
+        init.writable(registerStateSlots_[targetReg]).set();
       } else {
         for (const auto& target : selection) {
           markBitInitialized(target);
@@ -4667,8 +4673,8 @@ private:
         .location = getSourceLocation(location),
         .zeroInitialize = zeroInitialize,
     });
-    registerStateSlots_.push_back(initializedBits.size());
-    initializedBits.push_back(std::make_shared<BitInitialization>(
+    registerStateSlots_.push_back(init.bits.size());
+    init.bits.push_back(std::make_shared<BitInitialization>(
         isQubit ? 0 : width, initialized || zeroInitialize));
     if (failed(declare(location, identifier,
                        {
@@ -4818,8 +4824,8 @@ private:
             .location = getSourceLocation(location),
             .readonly = type.array->readonly,
         });
-        arrayStateSlots_.push_back(initializedBits.size());
-        initializedBits.push_back(std::make_shared<BitInitialization>());
+        arrayStateSlots_.push_back(init.bits.size());
+        init.bits.push_back(std::make_shared<BitInitialization>());
         if (failed(declare(location, parameter.identifier,
                            {
                                .kind = SymbolKind::Array,
@@ -5545,12 +5551,12 @@ private:
     activeInductions.try_emplace(scalar, induction);
     const auto indicesBefore = dynamicQubitIndices_;
     const bool entryReachable = reachable;
-    loopExits.emplace_back();
+    loopExits.push_back({.scope = scopes.size() - 1, .isWhile = false});
     const auto bodyResult =
         analyzeBody(loop.body, result.body, /*global=*/false);
     result.indexesQubits = dynamicQubitIndices_ != indicesBefore;
-    auto exits = std::move(loopExits.back());
-    loopExits.pop_back();
+    const bool fallsThrough = reachable;
+    auto exits = loopExits.pop_back_val();
     reachable = entryReachable;
     activeInductions.erase(scalar);
     dependentBounds.truncate(outerBounds);
@@ -5563,29 +5569,30 @@ private:
       restore(before);
       return addStatement(location, std::move(result));
     }
-    mergeExitGenerations(exits);
-    forgetLoopAssignments(before.scalarGenerations);
+    forgetLoopAssignments(before.scalarGenerations, exits);
     if (!nonempty) {
-      intersectInitialization(before);
+      init.intersect(before.init);
     } else {
-      // A break can skip later iterations even if it follows a write.
-      bool complete = true;
-      for (const auto& state : exits) {
-        intersectInitialization(state);
-        complete &= state.continuing;
+      if (exits.common) {
+        if (fallsThrough) {
+          init.intersect(*exits.common);
+        } else {
+          init = std::move(*exits.common);
+        }
       }
-      indexedWrites_.remove_if([&](const IndexedWrite& write) {
+      init.indexedWrites.remove_if([&](const IndexedWrite& write) {
         const auto& [reg, index, scale, offset] = write;
         const auto slot = registerStateSlots_[reg];
-        if (slot >= initializedBits.size()) {
+        if (slot >= init.bits.size()) {
           return true; // Local to the loop.
         }
         if (index != scalar) {
           return false;
         }
-        if (complete) {
+        // A break can skip later iterations even if it follows a write.
+        if (!exits.hasBreak) {
           if (const auto range = indexRange(write, induction)) {
-            range->mark(mutableBitInitialization(slot));
+            range->mark(init.writable(slot));
           }
         }
         return true;
@@ -5607,32 +5614,21 @@ private:
     llvm::DenseSet<StringRef> blockLocalScalars;
     collectLoopMutations(loop.body, loopVariantScalars, blockLocalScalars);
     const bool entryReachable = reachable;
-    loopExits.emplace_back();
+    loopExits.push_back({.scope = scopes.size() - 1, .isWhile = true});
     const auto bodyResult =
         analyzeBody(loop.body, result.body, /*global=*/false);
-    auto exits = std::move(loopExits.back());
-    loopExits.pop_back();
+    auto exits = loopExits.pop_back_val();
     reachable = entryReachable;
     loopVariantScalars = outerLoopVariantScalars;
     leaveScope();
     if (failed(bodyResult)) {
       return failure();
     }
-    mergeExitGenerations(exits);
-    forgetLoopAssignments(before.scalarGenerations);
-    llvm::erase_if(exits, [](const auto& state) { return state.continuing; });
-    if (constantCondition(condition) == true && !exits.empty()) {
-      const auto& first = exits.front();
-      std::copy_n(first.bits.begin(), initializedBits.size(),
-                  initializedBits.begin());
-      indexedWrites_ = first.indexedWrites;
-      std::copy_n(first.scalars.begin(), initializedScalars.size(),
-                  initializedScalars.begin());
-      for (const auto& state : exits) {
-        intersectInitialization(state);
-      }
+    forgetLoopAssignments(before.scalarGenerations, exits);
+    if (constantCondition(condition) == true && exits.common) {
+      init = std::move(*exits.common);
     } else {
-      intersectInitialization(before);
+      init.intersect(before.init);
     }
     return addStatement(location, std::move(result));
   }
@@ -5646,14 +5642,13 @@ private:
         .defaultStatements = {},
     };
     const bool entryReachable = reachable;
-    bool anyFallthrough = false;
     if (!isInteger(program.expressions[result.control].type)) {
       return fail(location, "switch control expression must have integer type");
     }
 
-    std::set<int64_t> labels;
+    llvm::SmallDenseSet<int64_t> labels;
     const auto before = snapshot();
-    auto merged = before;
+    std::optional<FlowState> merged;
     const auto analyzeBranch =
         [&](const ArrayRef<SyntaxStatementId> syntaxStatements,
             std::vector<StatementId>& statements) -> LogicalResult {
@@ -5669,10 +5664,9 @@ private:
       if (!reachable) {
         return success();
       }
-      if (anyFallthrough) {
-        joinFlow(merged, before.scalarGenerations);
+      if (merged) {
+        joinFlow(*merged, before.scalarGenerations);
       }
-      anyFallthrough = true;
       merged = snapshot();
       return success();
     };
@@ -5715,15 +5709,10 @@ private:
       return failure();
     }
 
-    restore(merged);
-    if (!anyFallthrough) {
-      // An absent fallthrough path must not constrain loop-exit initialization.
-      for (size_t reg = 0; reg < initializedBits.size(); ++reg) {
-        mutableBitInitialization(reg).set();
-      }
-      llvm::fill(initializedScalars, true);
+    reachable = merged.has_value();
+    if (merged) {
+      restore(*merged);
     }
-    reachable = anyFallthrough;
     return addStatement(location, std::move(result));
   }
 
@@ -5823,8 +5812,7 @@ private:
         }
         if (symbol->kind == SymbolKind::Scalar &&
             symbol->type == ScalarType::Bool) {
-          if (!typeCheckOnly_ &&
-              !initializedScalars.at(scalarStateSlots_[symbol->id])) {
+          if (!typeCheckOnly_ && !init.scalars[scalarStateSlots_[symbol->id]]) {
             return fail(condition.location, "scalar '" + condition.identifier +
                                                 "' is uninitialized");
           }
@@ -6540,7 +6528,7 @@ private:
   ensureBitsInitialized(RegisterId reg,
                         std::optional<uint64_t> index = std::nullopt) {
     auto& declaration = program.registers[reg];
-    const auto& written = *initializedBits[registerStateSlots_[reg]];
+    const auto& written = *init.bits[registerStateSlots_[reg]];
     if (typeCheckOnly_ || declaration.zeroInitialize ||
         (index ? written[*index] : written.all())) {
       return true;
@@ -6572,14 +6560,14 @@ private:
     for (const auto output : program.outputs) {
       if (output.kind == OutputKind::Array) {
         const auto& array = program.arrays[output.symbol];
-        if (!initializedBits[arrayStateSlots_[output.symbol]]->all()) {
+        if (!init.bits[arrayStateSlots_[output.symbol]]->all()) {
           return fail(array.location, "Output array '" + array.name +
                                           "' is not fully initialized.");
         }
         continue;
       }
       if (output.kind == OutputKind::Scalar) {
-        if (!initializedScalars[scalarStateSlots_[output.symbol]]) {
+        if (!init.scalars[scalarStateSlots_[output.symbol]]) {
           return fail(program.scalars[output.symbol].location,
                       "Output scalar '" + program.scalars[output.symbol].name +
                           "' is not initialized.");
