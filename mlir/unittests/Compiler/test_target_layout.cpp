@@ -807,6 +807,29 @@ rzz(0.19) q[1], q[0]; rzz(0.71) q[2], q[0];
   check(dense, nullptr, 9 + 5);
   check(dense, &line, 12 + 5);
 
+  // A parity sweep must preserve annotations inside either CX.
+  for (const bool undo : {false, true}) {
+    auto qc = QCProgram::fromOpenQASMString(dense);
+    MQT_ASSERT_SUCCESS(qc);
+    auto program = std::move(*qc).intoQCO();
+    MQT_ASSERT_SUCCESS(program);
+    unsigned index = 0;
+    program->module().walk([&](CtrlOp cx) {
+      if (index++ == (undo ? 1U : 0U)) {
+        auto& body = *cx.getBody();
+        (undo ? body.back() : body.front())
+            .setAttr("test.tag", UnitAttr::get(cx.getContext()));
+      }
+    });
+    auto plans = qco::prepareRotations(program->module()).diagonal;
+    ASSERT_FALSE(plans.empty());
+    for (auto& plan : plans) {
+      unsigned tags = 0;
+      plan->walk([&](Operation* op) { tags += op->hasAttr("test.tag"); });
+      EXPECT_EQ(tags, 1U);
+    }
+  }
+
   // The second block shares controls after the first sweeps a triangle.
   check(R"(OPENQASM 3.1; include "stdgates.inc"; qubit[5] q;
 rzz(0.17) q[0], q[1]; rzz(-0.25) q[0], q[2]; rzz(0.36) q[1], q[2];

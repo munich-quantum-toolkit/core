@@ -138,6 +138,15 @@ getLiteralRotationAngle(Operation* op) {
          op->getNumOperands() > 1;
 }
 
+/// A controlled X rewrite also erases the target and the terminator.
+[[nodiscard]] inline bool isPlainControlledX(CtrlOp op, size_t controls) {
+  return isControlledX(op) && op.getNumControls() == controls &&
+         op->getDiscardableAttrs().empty() &&
+         llvm::all_of(*op.getBody(), [](Operation& nested) {
+           return nested.getDiscardableAttrs().empty();
+         });
+}
+
 /// Remove zero rotations and merge consecutive literal P, RX, RY and RZ gates.
 void populateSingleQubitRotationPatterns(RewritePatternSet& patterns,
                                          bool rzOnly = false);
