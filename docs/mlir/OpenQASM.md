@@ -570,7 +570,7 @@ order, and arrays use `DenseElementsAttr` with the original shape and element
 type. The immutable results survive later shots and destruction of the program.
 Keep the owning `MLIRContext` alive while reading them.
 
-Binary sampling with `sample` or `sampleShots` rejects array outputs. See
+Binary sampling with `sample` rejects array outputs. See
 [QIR output recording](../qir/index.md#runtime-and-qis-compatibility) for the
 array types supported by Adaptive QIR.
 

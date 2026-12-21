@@ -110,7 +110,7 @@ bool qasmProgram(const WorkerRequest& request, const WorkerStream& stream,
     const size_t workers = request.automaticWorkers ? 0 : request.maxWorkers;
     auto counts = mlir::qco::sample(
         entryPoint, request.shots, request.seed,
-        mlir::qco::DDArgumentBindings{}, nullptr, &retainedState,
+        mlir::qco::DDArgumentBindings{}, &retainedState,
         {.maxQubits = request.maxQubits}, workers, [&](size_t desired) {
           const auto limit = std::min<size_t>(desired, request.maxWorkers);
           return limit == 1 ? limit : requestWorkers(stream, limit);

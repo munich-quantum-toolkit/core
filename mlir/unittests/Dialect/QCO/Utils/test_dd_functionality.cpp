@@ -1368,22 +1368,18 @@ TEST_F(QCODDFunctionalityTest, SamplePreservesDeclaredStaticWidth) {
     });
     ASSERT_TRUE(mod);
 
-    std::vector<std::string> orderedShots;
-    const auto histogram =
-        sample(mainFunc(*mod), 8, 1, DDArgumentBindings{}, &orderedShots);
-    ASSERT_TRUE(succeeded(histogram));
     auto outcome = std::string(static_cast<size_t>(index + 1), '0');
     outcome.front() = outcome.back() = '1';
-    EXPECT_EQ(*histogram, (std::map<std::string, size_t>{{outcome, 8}}));
-    EXPECT_EQ(orderedShots, std::vector<std::string>(8, outcome));
     DDSamplingState retained;
-    ASSERT_TRUE(succeeded(sampleShots(
-        mainFunc(*mod), 8, 1, orderedShots, DDArgumentBindings{}, &retained, {},
-        4, [&](size_t) {
-          ADD_FAILURE() << "Terminal and structured-branch sampling are serial";
-          return size_t{1};
-        })));
-    EXPECT_EQ(orderedShots, std::vector<std::string>(8, outcome));
+    const auto histogram =
+        sample(mainFunc(*mod), 8, 1, DDArgumentBindings{}, &retained, {}, 4,
+               [&](size_t) {
+                 ADD_FAILURE()
+                     << "Terminal and structured-branch sampling are serial";
+                 return size_t{1};
+               });
+    ASSERT_TRUE(succeeded(histogram));
+    EXPECT_EQ(*histogram, (std::map<std::string, size_t>{{outcome, 8}}));
     EXPECT_EQ(retained.dd != nullptr, !dynamic);
   }
 }
@@ -1449,20 +1445,10 @@ TEST_F(QCODDFunctionalityTest, SampleTopLevelBranches) {
   });
   ASSERT_TRUE(mod);
 
-  std::vector<std::string> shots;
-  std::vector<std::string> samples;
   auto func = mainFunc(*mod);
-  const auto histogram = sample(func, 512, 19, DDArgumentBindings{}, &shots);
+  const auto histogram = sample(func, 512, 19);
   ASSERT_TRUE(succeeded(histogram));
-  ASSERT_TRUE(succeeded(sampleShots(func, 512, 19, samples)));
-  for (const auto* outcomes : {&shots, &samples}) {
-    EXPECT_EQ(outcomes->size(), 512U);
-    std::map<std::string, size_t> counts;
-    for (const auto& shot : *outcomes) {
-      ++counts[shot];
-    }
-    EXPECT_EQ(*histogram, counts);
-  }
+  EXPECT_EQ(histogram->at("0") + histogram->at("1"), 512U);
   EXPECT_NEAR(static_cast<double>(histogram->at("1")), 128., 50.);
 
   const auto countsOnly = sample(func, 512, 19);
@@ -1486,8 +1472,8 @@ TEST_F(QCODDFunctionalityTest, TopLevelResetBranchesPreserveCorrelations) {
       return SmallVector<Value>{};
     });
     ASSERT_TRUE(mod);
-    const auto hist = sample(mainFunc(*mod), 2000, 31, DDArgumentBindings{},
-                             nullptr, nullptr, {}, 2);
+    const auto hist =
+        sample(mainFunc(*mod), 2000, 31, DDArgumentBindings{}, nullptr, {}, 2);
     ASSERT_TRUE(succeeded(hist));
     if (entangled) {
       EXPECT_NEAR(static_cast<double>(hist->at("10")), 1000., 120.);
@@ -1509,8 +1495,8 @@ TEST_F(QCODDFunctionalityTest, BranchesCopyClassicalRegisterStorage) {
     return reg;
   });
   ASSERT_TRUE(mod);
-  const auto hist = sample(mainFunc(*mod), 1024, 23, DDArgumentBindings{},
-                           nullptr, nullptr, {}, 2);
+  const auto hist =
+      sample(mainFunc(*mod), 1024, 23, DDArgumentBindings{}, nullptr, {}, 2);
   ASSERT_TRUE(succeeded(hist));
   EXPECT_NEAR(static_cast<double>(hist->at("0")), 512., 90.);
   EXPECT_NEAR(static_cast<double>(hist->at("1")), 512., 90.);
@@ -1650,26 +1636,13 @@ TEST_F(QCODDFunctionalityTest, BranchesThroughCountedMeasurementsAndResets) {
   ASSERT_TRUE(mod);
 
   for (const size_t workers : {1U, 4U}) {
-    std::vector<std::string> first;
-    std::vector<std::string> second;
     const auto a = sample(mainFunc(*mod), 2048, 41, DDArgumentBindings{},
-                          &first, nullptr, {}, workers);
+                          nullptr, {}, workers);
     const auto b = sample(mainFunc(*mod), 2048, 41, DDArgumentBindings{},
-                          &second, nullptr, {}, workers);
-    const auto countsOnly =
-        sample(mainFunc(*mod), 2048, 41, DDArgumentBindings{}, nullptr, nullptr,
-               {}, workers);
+                          nullptr, {}, workers);
     ASSERT_TRUE(succeeded(a));
     ASSERT_TRUE(succeeded(b));
-    ASSERT_TRUE(succeeded(countsOnly));
-    EXPECT_EQ(first, second);
     EXPECT_EQ(*a, *b);
-    EXPECT_EQ(*a, *countsOnly);
-    std::map<std::string, size_t> fromShots;
-    for (const auto& shot : first) {
-      ++fromShots[shot];
-    }
-    EXPECT_EQ(*a, fromShots);
     EXPECT_EQ(a->size(), 8U);
     for (const auto& [outcome, count] : *a) {
       EXPECT_EQ(outcome.size(), 3U);
@@ -1738,7 +1711,7 @@ TEST_F(QCODDFunctionalityTest,
   ASSERT_TRUE(mod);
 
   const auto counts = sample(mainFunc(*mod), 8192, 43, DDArgumentBindings{},
-                             nullptr, nullptr, {.maxWhileIterations = 6}, 4);
+                             nullptr, {.maxWhileIterations = 6}, 4);
   ASSERT_TRUE(succeeded(counts));
   EXPECT_EQ(counts->size(), 16U);
   for (const auto& [outcome, count] : *counts) {
@@ -1756,7 +1729,7 @@ TEST_F(QCODDFunctionalityTest,
     return success();
   });
   EXPECT_TRUE(failed(sample(mainFunc(*mod), 8192, 43, DDArgumentBindings{},
-                            nullptr, nullptr, {.maxWhileIterations = 5}, 4)));
+                            nullptr, {.maxWhileIterations = 5}, 4)));
   EXPECT_TRUE(diagnosed);
 }
 
@@ -1789,7 +1762,7 @@ TEST_F(QCODDFunctionalityTest, WhileConditionProducesZeroTripResults) {
                                          context.get());
   ASSERT_TRUE(mod);
   const auto counts = sample(mainFunc(*mod), 1024, 17, DDArgumentBindings{},
-                             nullptr, nullptr, {.maxWhileIterations = 0});
+                             nullptr, {.maxWhileIterations = 0});
   ASSERT_TRUE(succeeded(counts));
   EXPECT_EQ(counts->at("0") + counts->at("1"), 1024U);
   EXPECT_NEAR(static_cast<double>(counts->at("1")), 512., 90.);
@@ -1851,8 +1824,8 @@ TEST_F(QCODDFunctionalityTest, ConcurrentSamplingSharesReadOnlyContext) {
   });
   ASSERT_TRUE(mod);
   const auto run = [&] {
-    return sample(mainFunc(*mod), 128, 29, DDArgumentBindings{}, nullptr,
-                  nullptr, {}, 4);
+    return sample(mainFunc(*mod), 128, 29, DDArgumentBindings{}, nullptr, {},
+                  4);
   };
   auto first = std::async(std::launch::async, run);
   auto second = std::async(std::launch::async, run);
@@ -1888,22 +1861,17 @@ func.func @main() -> i1 attributes {mqt.entry_point} {
                                          context.get());
   ASSERT_TRUE(mod);
   std::map<std::string, size_t> expected;
-  std::vector<std::string> expectedSamples;
   for (const size_t grant : {1U, 2U, 4U}) {
     SCOPED_TRACE(grant);
-    std::vector<std::string> samples;
     auto counts = sample(
-        mainFunc(*mod), 1024, 17, DDArgumentBindings{}, &samples, nullptr, {},
-        4, [grant](size_t requested) { return std::min(grant, requested); });
+        mainFunc(*mod), 1024, 17, DDArgumentBindings{}, nullptr, {}, 4,
+        [grant](size_t requested) { return std::min(grant, requested); });
     ASSERT_TRUE(succeeded(counts));
-    ASSERT_EQ(samples.size(), 1024);
     ASSERT_EQ(counts->size(), 2);
     if (grant == 1) {
       expected = *counts;
-      expectedSamples = samples;
     } else {
       EXPECT_EQ(*counts, expected);
-      EXPECT_EQ(samples, expectedSamples);
     }
   }
 }
@@ -1961,7 +1929,7 @@ module {
   bindings[func.getArgument(1)] =
       IntegerAttr::get(IndexType::get(context.get()), 2);
   const auto run = [&] {
-    return sample(func, 64, 42, bindings, nullptr, nullptr, {}, 4, [](size_t) {
+    return sample(func, 64, 42, bindings, nullptr, {}, 4, [](size_t) {
       ADD_FAILURE() << "Called measurements should share shots";
       return size_t{1};
     });
@@ -1994,13 +1962,13 @@ TEST_F(QCODDFunctionalityTest, DisabledContextUsesOneSamplingWorker) {
   });
   ASSERT_TRUE(mod);
   context->disableMultithreading();
-  std::vector<std::string> serial;
-  std::vector<std::string> capped;
-  ASSERT_TRUE(succeeded(sample(mainFunc(*mod), 512, 29, DDArgumentBindings{},
-                               &serial, nullptr, {}, 1)));
-  ASSERT_TRUE(succeeded(sample(mainFunc(*mod), 512, 29, DDArgumentBindings{},
-                               &capped, nullptr, {}, 4)));
-  EXPECT_EQ(capped, serial);
+  const auto serial =
+      sample(mainFunc(*mod), 512, 29, DDArgumentBindings{}, nullptr, {}, 1);
+  const auto capped =
+      sample(mainFunc(*mod), 512, 29, DDArgumentBindings{}, nullptr, {}, 4);
+  ASSERT_TRUE(succeeded(serial));
+  ASSERT_TRUE(succeeded(capped));
+  EXPECT_EQ(*capped, *serial);
 }
 
 TEST_F(QCODDFunctionalityTest, SampleHandlesZeroShotsAndSimulationFailure) {
@@ -2014,8 +1982,8 @@ TEST_F(QCODDFunctionalityTest, SampleHandlesZeroShotsAndSimulationFailure) {
   const auto empty = sample(mainFunc(*unitary), 0, 1);
   ASSERT_TRUE(succeeded(empty));
   EXPECT_TRUE(empty->empty());
-  const auto emptyParallel = sample(
-      mainFunc(*unitary), 0, 1, DDArgumentBindings{}, nullptr, nullptr, {}, 8);
+  const auto emptyParallel =
+      sample(mainFunc(*unitary), 0, 1, DDArgumentBindings{}, nullptr, {}, 8);
   ASSERT_TRUE(succeeded(emptyParallel));
   EXPECT_TRUE(emptyParallel->empty());
 
@@ -3163,9 +3131,6 @@ TEST_F(QCODDFunctionalityTest,
   const auto histogram = sample(mainFunc(*mod), 8, 3);
   ASSERT_TRUE(succeeded(histogram));
   EXPECT_EQ(*histogram, (std::map<std::string, size_t>{{"111011", 8}}));
-  std::vector<std::string> shots;
-  ASSERT_TRUE(succeeded(sampleShots(mainFunc(*mod), 8, 3, shots)));
-  EXPECT_EQ(shots, std::vector<std::string>(8, "111011"));
 }
 
 TEST_F(QCODDFunctionalityTest, SampleRejectsUndefinedAndMixedResults) {
@@ -3207,16 +3172,9 @@ TEST_F(QCODDFunctionalityTest,
   const auto histogram = sample(mainFunc(*mod), 64, 11);
   ASSERT_TRUE(succeeded(histogram));
   EXPECT_EQ(*histogram, (std::map<std::string, size_t>{{"1", 64}}));
-
-  std::vector<std::string> shots{"stale output"};
-  const auto withShots =
-      sample(mainFunc(*mod), 64, 11, DDArgumentBindings{}, &shots);
-  ASSERT_TRUE(succeeded(withShots));
-  EXPECT_EQ(*withShots, *histogram);
-  EXPECT_EQ(shots, std::vector<std::string>(64, "1"));
-  EXPECT_TRUE(
-      succeeded(sample(mainFunc(*mod), 0, 11, DDArgumentBindings{}, &shots)));
-  EXPECT_TRUE(shots.empty());
+  const auto empty = sample(mainFunc(*mod), 0, 11);
+  ASSERT_TRUE(succeeded(empty));
+  EXPECT_TRUE(empty->empty());
 }
 
 TEST_F(QCODDFunctionalityTest, SampleDefersAllocatedQubitMeasurement) {
@@ -3550,47 +3508,31 @@ TEST_F(QCODDFunctionalityTest, SampleFallbackHonorsExternalWorkerGrant) {
 
   for (const size_t workers : {1U, 4U}) {
     const auto histogram = sample(mainFunc(*mod), 128, 9, DDArgumentBindings{},
-                                  nullptr, nullptr, {}, workers);
+                                  nullptr, {}, workers);
     ASSERT_TRUE(succeeded(histogram));
     ASSERT_EQ(histogram->size(), 2U);
     EXPECT_EQ(histogram->at("0") + histogram->at("1"), 128U);
-
-    std::vector<std::string> shots;
-    const auto withShots = sample(mainFunc(*mod), 128, 9, DDArgumentBindings{},
-                                  &shots, nullptr, {}, workers);
-    ASSERT_TRUE(succeeded(withShots));
-    EXPECT_EQ(*withShots, *histogram);
-    std::map<std::string, size_t> counts;
-    for (const auto& shot : shots) {
-      ++counts[shot];
-    }
-    EXPECT_EQ(counts, *histogram);
-    std::vector<std::string> samples;
-    ASSERT_TRUE(succeeded(sampleShots(
-        mainFunc(*mod), 128, 9, samples, DDArgumentBindings{}, nullptr, {},
-        workers, [](size_t desired) { return desired; })));
-    std::map<std::string, size_t> sampleCounts;
-    for (const auto& shot : samples) {
-      ++sampleCounts[shot];
-    }
-    EXPECT_EQ(sampleCounts, *histogram);
+    const auto granted =
+        sample(mainFunc(*mod), 128, 9, DDArgumentBindings{}, nullptr, {},
+               workers, [](size_t desired) { return desired; });
+    ASSERT_TRUE(succeeded(granted));
+    EXPECT_EQ(*granted, *histogram);
   }
-  std::vector<std::string> fullGrant;
-  std::vector<std::string> capped;
   if (dd::WorkerBudget{}.limit() < 2) {
     GTEST_SKIP() << "External worker grants require two worker slots";
   }
   size_t requestedWorkers = 0;
-  ASSERT_TRUE(succeeded(sampleShots(mainFunc(*mod), 1024, 9, fullGrant,
-                                    DDArgumentBindings{}, nullptr, {}, 0)));
-  ASSERT_TRUE(succeeded(sampleShots(mainFunc(*mod), 1024, 9, capped,
-                                    DDArgumentBindings{}, nullptr, {}, 0,
-                                    [&](size_t requested) {
-                                      requestedWorkers = requested;
-                                      return size_t{1};
-                                    })));
+  const auto fullGrant =
+      sample(mainFunc(*mod), 1024, 9, DDArgumentBindings{}, nullptr, {}, 0);
+  const auto capped = sample(mainFunc(*mod), 1024, 9, DDArgumentBindings{},
+                             nullptr, {}, 0, [&](size_t requested) {
+                               requestedWorkers = requested;
+                               return size_t{1};
+                             });
+  ASSERT_TRUE(succeeded(fullGrant));
+  ASSERT_TRUE(succeeded(capped));
   EXPECT_GT(requestedWorkers, 1U);
-  EXPECT_EQ(capped, fullGrant);
+  EXPECT_EQ(*capped, *fullGrant);
   // Workers must leave the shared constant's use list intact.
   auto products = mainFunc(*mod).getBody().getOps<arith::MulFOp>();
   ASSERT_FALSE(products.empty());
