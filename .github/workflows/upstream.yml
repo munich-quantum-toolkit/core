@@ -56,7 +56,7 @@ jobs:
 
   catalyst-upstream-tests:
     name: 🐍⚛️ PennyLane 2 and Catalyst
-    uses: munich-quantum-toolkit/workflows/.github/workflows/reusable-upstream-tests.yml@2e4d97630cc3499f7532fba756e8f13b6d2dae6d # v3.1.0
+    uses: munich-quantum-toolkit/workflows/.github/workflows/reusable-upstream-tests.yml@ac7371f1c6a866d7be7a3d5b39cefa01c86e08b6 # PR #588
     with:
       runs-on: ubuntu-26.04
       session: catalyst-dev
@@ -69,7 +69,7 @@ jobs:
       fail-fast: false
       matrix:
         runs-on: [ubuntu-26.04, macos-26, windows-2025]
-    uses: munich-quantum-toolkit/workflows/.github/workflows/reusable-upstream-tests.yml@2e4d97630cc3499f7532fba756e8f13b6d2dae6d # v3.1.0
+    uses: munich-quantum-toolkit/workflows/.github/workflows/reusable-upstream-tests.yml@ac7371f1c6a866d7be7a3d5b39cefa01c86e08b6 # PR #588
     with:
       runs-on: ${{ matrix.runs-on }}
       session: qiskit
