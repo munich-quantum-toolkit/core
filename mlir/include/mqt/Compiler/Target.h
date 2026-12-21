@@ -502,7 +502,7 @@ public:
   /// distance; use vertexForSite() to convert site IDs.
   /// All-to-all targets return an empty view without allocating a matrix.
   /// The view remains valid while this target or a copy of it exists.
-  [[nodiscard]] llvm::ArrayRef<size_t> distanceMatrix() const;
+  [[nodiscard]] llvm::ArrayRef<uint32_t> distanceMatrix() const;
 
   /// Return a shortest path of dense vertices, including both endpoints.
   ///

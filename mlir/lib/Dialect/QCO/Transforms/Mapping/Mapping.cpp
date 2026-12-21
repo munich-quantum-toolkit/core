@@ -699,7 +699,7 @@ private:
     }
 
   private:
-    ArrayRef<size_t> distances_;
+    ArrayRef<uint32_t> distances_;
     size_t size_;
     ArrayRef<float> estimates_;
   };
