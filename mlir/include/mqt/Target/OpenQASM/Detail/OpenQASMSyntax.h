@@ -54,6 +54,7 @@ struct Expr {
     FloatCast,
     Bool,
     Identifier,
+    HardwareQubit,
     Call,
     IntCast,
     BoolCast,
@@ -170,7 +171,7 @@ using SyntaxIncludeContextId = uint32_t;
 
 struct SyntaxExpression {
   SMLoc location;
-  /// The value of an `Int` literal, or 0 or 1 for a `Bool` literal.
+  /// An `Int` literal, a hardware qubit index, or 0 or 1 for a `Bool` literal.
   uint64_t integer = 0;
   double floatingPoint = 0.0;
   /// The name or literal text of the expression.
@@ -294,6 +295,7 @@ struct SyntaxGateDefinition {
 };
 
 struct SyntaxSubroutineType {
+  bool qubit = false;
   bool bitVector = false;
   ScalarType scalar = ScalarType::Int;
   std::optional<SyntaxExpressionId> width;
@@ -312,6 +314,13 @@ struct SyntaxSubroutineDefinition {
   std::vector<SyntaxSubroutineParameter> parameters;
   std::optional<SyntaxSubroutineType> result;
   std::vector<SyntaxStatementId> body;
+  /// Body expressions to check for calls that flow analysis may skip.
+  SyntaxExpressionId firstExpression = 0;
+  uint32_t expressionCount = 0;
+
+  [[nodiscard]] bool isQuantum() const {
+    return !parameters.empty() && parameters.front().type.qubit;
+  }
 };
 
 struct SyntaxReturn {

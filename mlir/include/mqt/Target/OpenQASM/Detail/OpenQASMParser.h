@@ -1152,7 +1152,9 @@ private:
         return failure();
       }
     }
-    if (current().kind == TokenKind::Bit) {
+    if (current().kind == TokenKind::Qubit && !type.readonly) {
+      type.qubit = true;
+    } else if (current().kind == TokenKind::Bit) {
       type.bitVector = true;
     } else if (const auto scalar = scalarType(current().kind)) {
       if (*scalar == ScalarType::Angle && !type.readonly) {
@@ -1163,11 +1165,15 @@ private:
     } else {
       return sink.error(
           current().loc,
-          "expected a scalar type or readonly/mutable array reference");
+          "expected qubit, a scalar type or readonly/mutable array reference");
     }
     advance();
     if (current().kind == TokenKind::LBracket) {
       advance();
+      if (type.qubit && current().kind == TokenKind::RBracket) {
+        return sink.error(current().loc,
+                          "qubit parameters require a fixed positive width");
+      }
       auto width = parseExpression();
       if (failed(width) || failed(expect(TokenKind::RBracket))) {
         return failure();
@@ -1235,6 +1241,11 @@ private:
       if (current().kind != TokenKind::Identifier) {
         return expectedIdentifier("expected subroutine parameter name");
       }
+      if (!definition.parameters.empty() &&
+          type->qubit != definition.isQuantum()) {
+        return sink.error(current().loc,
+                          "quantum subroutines require only qubit parameters");
+      }
       definition.parameters.push_back(
           {.type = std::move(*type), .identifier = current().identifier});
       advance();
@@ -1245,10 +1256,17 @@ private:
     }
     advance();
     if (current().kind == TokenKind::Arrow) {
+      if (definition.isQuantum()) {
+        return sink.error(current().loc,
+                          "quantum subroutines must return void");
+      }
       advance();
       auto type = parseSubroutineType();
       if (failed(type)) {
         return failure();
+      }
+      if (type->qubit) {
+        return sink.error(location, "subroutines cannot return qubits");
       }
       if (type->readonly) {
         return sink.error(current().loc,
@@ -1266,11 +1284,20 @@ private:
   [[nodiscard]] LogicalResult parseCallArguments(auto& parameters) {
     advance();
     while (current().kind != TokenKind::RParen) {
-      auto parameter = parseExpression();
-      if (failed(parameter)) {
-        return failure();
+      if (current().kind == TokenKind::HardwareQubit) {
+        parameters.push_back(sink.addExpression({
+            .location = current().loc,
+            .integer = static_cast<uint64_t>(current().intValue),
+            .kind = Expr::Kind::HardwareQubit,
+        }));
+        advance();
+      } else {
+        auto parameter = parseExpression();
+        if (failed(parameter)) {
+          return failure();
+        }
+        parameters.push_back(*parameter);
       }
-      parameters.push_back(*parameter);
       if (current().kind != TokenKind::RParen &&
           failed(expect(TokenKind::Comma))) {
         return failure();

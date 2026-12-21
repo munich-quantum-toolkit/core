@@ -355,8 +355,10 @@ use the coupling graph to avoid routing a dense block.
 ### CNOT-phase resynthesis
 
 The default QCO pipeline shares CNOT-phase computations when this saves CNOTs
-without increasing wire depth. The explicit `resynthesize-cnot-phase` pass also
-optimizes nested blocks and can increase depth. Target compilation compares
+without increasing wire depth. For OpenQASM 3 programs with helpers, an
+additional pass after inlining lets fusion merge rotations across call
+boundaries. The explicit `resynthesize-cnot-phase` pass also optimizes nested
+blocks and can increase depth. Target compilation compares
 [native circuits](target_compilation.md#cnot-phase-resynthesis) after lowering.
 
 ## Verify compilation

@@ -52,6 +52,7 @@
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/MemRef/IR/ValueBoundsOpInterfaceImpl.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
+#include "mlir/Dialect/SCF/IR/ValueBoundsOpInterfaceImpl.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "mlir/Dialect/UB/IR/UBOps.h"
 #include "mlir/Dialect/Utils/StaticValueUtils.h"
@@ -272,6 +273,15 @@ constexpr size_t MAX_CLASSICAL_BITS = 1U << 20U;
   return type.isF64() ? "float[64]" : "";
 }
 
+// Some dialects promise bounds models without registering them. Querying
+// their interfaces would abort. Treat these values as opaque instead.
+[[nodiscard]] static bool hasBoundsModel(Value value) {
+  auto* owner = isa<BlockArgument>(value)
+                    ? value.getParentBlock()->getParentOp()
+                    : value.getDefiningOp();
+  return owner->getName().hasInterface<ValueBoundsOpInterface>();
+}
+
 namespace {
 
 struct ArrayAssignments {
@@ -339,13 +349,7 @@ struct ArrayAssignments {
                      {Variable(offset), Variable(size), Variable(limit)}),
             [&](Value value, std::optional<int64_t>,
                 ValueBoundsConstraintSet&) {
-              // A dialect may promise bounds models that no one registered,
-              // and querying those aborts; keep such values opaque.
-              auto* owner = isa<BlockArgument>(value)
-                                ? value.getParentBlock()->getParentOp()
-                                : value.getDefiningOp();
-              return value == dyn_cast<Value>(offset) ||
-                     !owner->getName().hasInterface<ValueBoundsOpInterface>();
+              return value == dyn_cast<Value>(offset) || !hasBoundsModel(value);
             });
         return succeeded(difference) && *difference == 0;
       };
@@ -481,9 +485,25 @@ struct ArrayAssignments {
   }
 };
 
+/// Test equality over integer loop iterations. Two distinct indices can
+/// change order during a loop, as with i and 3 - i.
+struct QubitIndexBounds final : ValueBoundsConstraintSet {
+  explicit QubitIndexBounds(MLIRContext* context)
+      : ValueBoundsConstraintSet(
+            context,
+            [](Value value, std::optional<int64_t>, ValueBoundsConstraintSet&) {
+              return !hasBoundsModel(value);
+            }) {}
+
+  [[nodiscard]] bool areDistinct(Value lhs, Value rhs) {
+    populateConstraints(lhs, std::nullopt);
+    bound(lhs) == getExpr(rhs);
+    processWorklist();
+    return cstr.isIntegerEmpty();
+  }
+};
+
 /// Shared by the preparation pass and direct emission on the prepared IR.
-/// A definition is retained only if its callees can be emitted in the same
-/// form.
 struct ExportFunctions {
   enum class Kind : uint8_t { Gate, Subroutine };
   llvm::MapVector<func::FuncOp, Kind> definitions;
@@ -576,6 +596,106 @@ struct ExportFunctions {
                 .wasInterrupted();
   }
 
+  [[nodiscard]] static bool isQubitRegister(Type type) {
+    auto reg = dyn_cast<BaseMemRefType>(type);
+    return reg && isa<QubitType>(reg.getElementType());
+  }
+
+  [[nodiscard]] static bool isQuantumArgument(Type type) {
+    return isa<QubitType>(type) || isQubitRegister(type);
+  }
+
+  /// Quantum subroutines borrow whole registers. Check before inlining can
+  /// hide an invalid call, including calls supplied directly as QC.
+  [[nodiscard]] static LogicalResult checkQuantumCall(func::CallOp call) {
+    if (failed(verifyDistinctQubitOperands(call, call.getOperands()))) {
+      return failure();
+    }
+    llvm::SmallDenseSet<Value> registers;
+    for (auto operand : call.getOperands()) {
+      if (!isQubitRegister(operand.getType())) {
+        continue;
+      }
+      auto type = dyn_cast<MemRefType>(operand.getType());
+      if (!type || type.getRank() != 1 || type.getDimSize(0) <= 0 ||
+          !type.getLayout().isIdentity() || type.getMemorySpace() ||
+          !(isa<BlockArgument>(operand) ||
+            operand.getDefiningOp<memref::AllocOp>())) {
+        return fail(call,
+                    "expected a whole fixed-size qubit register argument");
+      }
+      if (!registers.insert(operand).second) {
+        return fail(call, "duplicate qubit register argument");
+      }
+    }
+    llvm::SmallDenseMap<Value, SmallVector<Value, 2>, 2> indices;
+    for (auto operand : call.getOperands()) {
+      auto load = operand.getDefiningOp<memref::LoadOp>();
+      if (!load || !isa<QubitType>(operand.getType())) {
+        continue;
+      }
+      if (registers.contains(load.getMemRef()) ||
+          load.getIndices().size() != 1 ||
+          load.getMemRef().getDefiningOp<ViewLikeOpInterface>()) {
+        return fail(call, "quantum arguments must be provably disjoint");
+      }
+      indices[load.getMemRef()].push_back(load.getIndices().front());
+    }
+    for (auto& [reg, values] : indices) {
+      if (llvm::hasSingleElement(values)) {
+        continue;
+      }
+      // Constants and shifts of the same induction variable only need
+      // distinct offsets. Solve integer constraints across different bases.
+      llvm::SmallDenseSet<std::pair<Value, int64_t>> offsets;
+      llvm::SmallDenseMap<Value, SmallVector<Value, 2>, 2> groups;
+      for (Value index : values) {
+        Value base = index;
+        int64_t offset = 0;
+        if (auto constant = getConstantIntValue(index)) {
+          base = {};
+          offset = *constant;
+        } else if (auto add = index.getDefiningOp<arith::AddIOp>()) {
+          if (auto shift = getConstantIntValue(add.getRhs())) {
+            base = add.getLhs();
+            offset = *shift;
+          }
+        }
+        if (!offsets.insert({base, offset}).second) {
+          return fail(call, "duplicate qubit argument");
+        }
+        for (auto& [otherBase, others] : groups) {
+          if (base != otherBase && llvm::any_of(others, [&](Value other) {
+                return !QubitIndexBounds(call.getContext())
+                            .areDistinct(index, other);
+              })) {
+            return fail(call, "quantum arguments must be provably disjoint");
+          }
+        }
+        groups[base].push_back(index);
+      }
+    }
+    return success();
+  }
+
+  [[nodiscard]] static bool isQuantumSubroutine(func::FuncOp helper) {
+    if (!helper.isPrivate() || helper.getNumResults() != 0 ||
+        helper.getNumArguments() == 0 ||
+        !llvm::all_of(helper.getArgumentTypes(), isQuantumArgument)) {
+      return false;
+    }
+    bool needsDef = llvm::any_of(helper.getArgumentTypes(), isQubitRegister);
+    auto result = helper.walk([&](Operation* op) {
+      needsDef |= isa<qc::MeasureOp, qc::ResetOp, qc::BarrierOp, qc::DelayOp,
+                      func::CallOp>(op);
+      return isa<qc::AllocOp, qc::StaticOp, memref::AllocOp, memref::AllocaOp>(
+                 op)
+                 ? WalkResult::interrupt()
+                 : WalkResult::advance();
+    });
+    return needsDef && !result.wasInterrupted();
+  }
+
   [[nodiscard]] static bool hasSubroutineSignature(func::FuncOp function) {
     return function.getNumResults() <= 1 &&
            llvm::all_of(function.getArgumentTypes(),
@@ -627,6 +747,16 @@ struct ExportFunctions {
       if (component.hasCycle()) {
         return fail(current, "recursive function calls are not supported");
       }
+      const auto checkCall = [](func::CallOp call) {
+        if (llvm::any_of(call.getOperandTypes(), isQuantumArgument) &&
+            failed(checkQuantumCall(call))) {
+          return WalkResult::interrupt();
+        }
+        return WalkResult::advance();
+      };
+      if (!version2 && current->walk(checkCall).wasInterrupted()) {
+        return failure();
+      }
       if (current == entry) {
         continue;
       }
@@ -638,15 +768,21 @@ struct ExportFunctions {
         needsInlining = true;
         continue;
       }
-      const auto allCalleesAre = [&](Kind kind) {
+      const auto allCalleesAre = [&](std::optional<Kind> kind) {
         return llvm::all_of(*node, [&](const CallGraphNode::Edge& edge) {
+          // External gates have no body to inline into a quantum subroutine.
+          if (!kind && edge.getTarget()->isExternal()) {
+            return true;
+          }
           const auto* it = definitions.find(functionOf(edge.getTarget()));
-          return it != definitions.end() && it->second == kind;
+          return it != definitions.end() && (!kind || it->second == kind);
         });
       };
       if (hasGateSignature(helper) && allCalleesAre(Kind::Gate) &&
           hasGateBody(helper)) {
         definitions.insert({helper, Kind::Gate});
+      } else if (isQuantumSubroutine(helper) && allCalleesAre(std::nullopt)) {
+        definitions.insert({helper, Kind::Subroutine});
       } else if (hasSubroutineSignature(helper) &&
                  allCalleesAre(Kind::Subroutine) && hasClassicalBody(helper)) {
         for (Value argument : helper.getArguments()) {
@@ -673,7 +809,8 @@ struct ExportFunctions {
     SmallVector<std::pair<Value, bool>> arrays;
     for (auto [argument, parameter] :
          llvm::zip_equal(call.getOperands(), callee.getArguments())) {
-      if (!isa<MemRefType>(argument.getType())) {
+      if (!isa<MemRefType>(argument.getType()) ||
+          isQubitRegister(argument.getType())) {
         continue;
       }
       while (auto castOp = argument.getDefiningOp<memref::CastOp>()) {
@@ -966,7 +1103,7 @@ private:
   llvm::StringSet<> externalGateNames_;
   llvm::StringMap<std::pair<size_t, size_t>> opaqueSignatures_;
   llvm::StringSet<> declaredRegisterNames;
-  llvm::StringSet<> fixedHelpers;
+  llvm::StringMap<std::string> fixedHelpers;
   std::string uHelperName_;
   SmallVector<std::string> gateDefinitions_;
   std::optional<DataFlowSolver> ranges;
@@ -1178,6 +1315,12 @@ private:
   }
 
   [[nodiscard]] std::string outputName(const StringRef requested) {
+    // Readout labels are observable. Generated gates can use another name.
+    if (!version2_ && isValidIdentifier(requested) &&
+        includedGate(requested) == nullptr &&
+        usedNames.insert(requested).second) {
+      return requested.str();
+    }
     return declarationName(requested, "out", nextScalar);
   }
 
@@ -1803,7 +1946,22 @@ private:
     for (Value argument : helper.getArguments()) {
       auto name = uniqueName("arg", nextScalar);
       definitionOutput << separator;
+      if (isa<QubitType>(argument.getType())) {
+        definitionOutput << "qubit " << name;
+        valueNames[argument] = std::move(name);
+        continue;
+      }
       if (auto array = dyn_cast<MemRefType>(argument.getType())) {
+        if (isa<QubitType>(array.getElementType())) {
+          const auto width = array.getDimSize(0);
+          definitionOutput << "qubit[" << width << "] " << name;
+          resources.try_emplace(argument, Resource{
+                                              .kind = ResourceKind::Qubit,
+                                              .name = std::move(name),
+                                              .width = width,
+                                          });
+          continue;
+        }
         definitionOutput << (functions_.readonlyArguments.contains(argument)
                                  ? "readonly "
                                  : "mutable ")
@@ -2166,7 +2324,17 @@ private:
       if (auto callee = resolveSubroutineCallee(call)) {
         SmallVector<std::string> arguments;
         for (Value argument : call.getOperands()) {
-          auto expression = isa<MemRefType>(argument.getType())
+          if (ExportFunctions::isQubitRegister(argument.getType())) {
+            auto resource = resources.find(argument);
+            if (resource == resources.end()) {
+              return fail(call, "expected a named qubit register argument");
+            }
+            arguments.push_back(resource->second.name);
+            continue;
+          }
+          auto expression = isa<QubitType>(argument.getType())
+                                ? emitQubit(argument)
+                            : isa<MemRefType>(argument.getType())
                                 ? emitArraySelection(argument)
                                 : emitSubroutineValue(argument);
           if (failed(expression)) {
@@ -4251,8 +4419,12 @@ private:
           << "' conflicts with a generated gate definition";
       return failure();
     }
-    fixedHelpers.insert(symbol);
-    return symbol;
+    auto [it, inserted] = fixedHelpers.try_emplace(symbol);
+    if (inserted) {
+      it->second = usedNames.contains(symbol) ? uniqueName("gate", nextHelper)
+                                              : symbol.str();
+    }
+    return StringRef(it->second);
   }
 
   void emitFixedHelpers(llvm::raw_ostream& stream) const {
@@ -4280,12 +4452,12 @@ private:
     }
     using HelperDefinition = std::pair<StringLiteral, StringLiteral>;
     constexpr std::array helpers{
-        HelperDefinition{"r", "gate r(p0, p1) q {\n"
+        HelperDefinition{"r", "(p0, p1) q {\n"
                               "  rz(-p1) q;\n"
                               "  rx(p0) q;\n"
                               "  rz(p1) q;\n"
                               "}\n"},
-        HelperDefinition{"iswap", "gate iswap q0, q1 {\n"
+        HelperDefinition{"iswap", " q0, q1 {\n"
                                   "  s q0;\n"
                                   "  s q1;\n"
                                   "  h q0;\n"
@@ -4293,11 +4465,11 @@ private:
                                   "  cx q1, q0;\n"
                                   "  h q1;\n"
                                   "}\n"},
-        HelperDefinition{"dcx", "gate dcx q0, q1 {\n"
+        HelperDefinition{"dcx", " q0, q1 {\n"
                                 "  cx q0, q1;\n"
                                 "  cx q1, q0;\n"
                                 "}\n"},
-        HelperDefinition{"rxx", "gate rxx(p0) q0, q1 {\n"
+        HelperDefinition{"rxx", "(p0) q0, q1 {\n"
                                 "  h q0;\n"
                                 "  h q1;\n"
                                 "  cx q0, q1;\n"
@@ -4306,7 +4478,7 @@ private:
                                 "  h q0;\n"
                                 "  h q1;\n"
                                 "}\n"},
-        HelperDefinition{"ryy", "gate ryy(p0) q0, q1 {\n"
+        HelperDefinition{"ryy", "(p0) q0, q1 {\n"
                                 "  rx(pi / 2) q0;\n"
                                 "  rx(pi / 2) q1;\n"
                                 "  cx q0, q1;\n"
@@ -4315,26 +4487,26 @@ private:
                                 "  rx(-pi / 2) q0;\n"
                                 "  rx(-pi / 2) q1;\n"
                                 "}\n"},
-        HelperDefinition{"rzz", "gate rzz(p0) q0, q1 {\n"
+        HelperDefinition{"rzz", "(p0) q0, q1 {\n"
                                 "  cx q0, q1;\n"
                                 "  rz(p0) q1;\n"
                                 "  cx q0, q1;\n"
                                 "}\n"},
-        HelperDefinition{"rzx", "gate rzx(p0) q0, q1 {\n"
+        HelperDefinition{"rzx", "(p0) q0, q1 {\n"
                                 "  h q1;\n"
                                 "  cx q0, q1;\n"
                                 "  rz(p0) q1;\n"
                                 "  cx q0, q1;\n"
                                 "  h q1;\n"
                                 "}\n"},
-        HelperDefinition{"ecr", "gate ecr q0, q1 {\n"
+        HelperDefinition{"ecr", " q0, q1 {\n"
                                 "  gphase(-pi / 4);\n"
                                 "  s q0;\n"
                                 "  sx q1;\n"
                                 "  cx q0, q1;\n"
                                 "  x q0;\n"
                                 "}\n"},
-        HelperDefinition{"rccx", "gate rccx q0, q1, q2 {\n"
+        HelperDefinition{"rccx", " q0, q1, q2 {\n"
                                  "  h q2;\n"
                                  "  t q2;\n"
                                  "  cx q1, q2;\n"
@@ -4345,7 +4517,7 @@ private:
                                  "  tdg q2;\n"
                                  "  h q2;\n"
                                  "}\n"},
-        HelperDefinition{"xx_plus_yy", "gate xx_plus_yy(p0, p1) q0, q1 {\n"
+        HelperDefinition{"xx_plus_yy", "(p0, p1) q0, q1 {\n"
                                        "  rz(p1) q0;\n"
                                        "  sdg q1;\n"
                                        "  s q0;\n"
@@ -4361,7 +4533,7 @@ private:
                                        "  inv @ sx q1;\n"
                                        "  s q1;\n"
                                        "}\n"},
-        HelperDefinition{"xx_minus_yy", "gate xx_minus_yy(p0, p1) q0, q1 {\n"
+        HelperDefinition{"xx_minus_yy", "(p0, p1) q0, q1 {\n"
                                         "  sdg q0;\n"
                                         "  rz(-p1) q1;\n"
                                         "  sx q0;\n"
@@ -4378,9 +4550,9 @@ private:
                                         "  s q0;\n"
                                         "}\n"},
     };
-    for (const auto& helper : helpers) {
-      if (fixedHelpers.contains(helper.first)) {
-        stream << helper.second << '\n';
+    for (const auto& [symbol, body] : helpers) {
+      if (auto it = fixedHelpers.find(symbol); it != fixedHelpers.end()) {
+        stream << "gate " << it->second << body << '\n';
       }
     }
   }
@@ -4394,6 +4566,7 @@ struct PrepareOpenQASMExport final
     PrepareOpenQASMExportBase::getDependentDialects(registry);
     arith::registerValueBoundsOpInterfaceExternalModels(registry);
     memref::registerValueBoundsOpInterfaceExternalModels(registry);
+    scf::registerValueBoundsOpInterfaceExternalModels(registry);
     func::registerInlinerExtension(registry);
     LLVM::registerInlinerInterface(registry);
     // Promotion runs nested after inlining.

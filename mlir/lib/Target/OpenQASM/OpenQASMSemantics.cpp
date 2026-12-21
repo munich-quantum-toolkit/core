@@ -599,6 +599,7 @@ private:
   llvm::StringMap<uint32_t> subroutines_;
   StringRef activeSubroutine_;
   Initialization init;
+  SmallVector<RegisterId> qubitRegisters_;
   std::vector<uint64_t> scalarGenerations;
   std::vector<std::optional<ExpressionId>> affineScalarValues;
   /// Typed IDs remain stable; analysis slots are reused after lexical scope
@@ -1028,49 +1029,6 @@ private:
         collectNested(switchStatement->defaultStatements, blockLocalScalars);
       }
     }
-  }
-
-  [[nodiscard]] bool proveDistinct(const QubitReference& lhs,
-                                   const QubitReference& rhs,
-                                   size_t& affineComparisons) const {
-    if (lhs.kind != rhs.kind) {
-      return true;
-    }
-    if (lhs.kind == QubitReferenceKind::GateArgument) {
-      return lhs.symbol != rhs.symbol;
-    }
-    if (lhs.kind == QubitReferenceKind::Hardware) {
-      return lhs.index != rhs.index;
-    }
-    if (lhs.symbol != rhs.symbol) {
-      return true;
-    }
-    if (!lhs.provenIndex && !rhs.provenIndex) {
-      return lhs.index != rhs.index;
-    }
-    const auto indexForm =
-        [&](const QubitReference& reference) -> std::optional<AffineForm> {
-      if (reference.provenIndex) {
-        return buildAffineForm(*reference.provenIndex);
-      }
-      return constantAffineForm(static_cast<int64_t>(reference.index));
-    };
-    auto left = indexForm(lhs);
-    auto right = indexForm(rhs);
-    if (!left || !right) {
-      return false;
-    }
-    const auto difference = addAffineForms(*left, negateAffineForm(*right));
-    if (isAffineConstant(difference)) {
-      return difference.constant != 0;
-    }
-    if (affineComparisons >= AFFINE_DISTINCTNESS_COMPARISON_LIMIT) {
-      return false;
-    }
-    ++affineComparisons;
-    auto candidate = indexDomain();
-    candidate.addEquality(affineConstraint(difference));
-    return candidate.isIntegerEmpty();
   }
 
   [[nodiscard]] LogicalResult validateExpressionDepth() const {
@@ -1573,6 +1531,7 @@ private:
     case Expr::Kind::Greater:
     case Expr::Kind::GreaterEqual:
       return foldCondition(expression);
+    case Expr::Kind::HardwareQubit:
     case Expr::Kind::Index:
     case Expr::Kind::Call:
     case Expr::Kind::Slice:
@@ -2439,6 +2398,9 @@ private:
       return assignmentLhs_->second;
     }
     const auto& expression = syntax.expressions[syntaxId];
+    if (expression.kind == Expr::Kind::HardwareQubit) {
+      return fail(expression.location, "expected a classical expression");
+    }
     if (expression.kind == Expr::Kind::Range) {
       return fail(expression.location,
                   "array range is not a scalar expression");
@@ -4672,7 +4634,11 @@ private:
         .isScalar = isScalar,
         .location = getSourceLocation(location),
         .zeroInitialize = zeroInitialize,
+        .isQubitParameter = isQubit && !activeSubroutine_.empty(),
     });
+    if (isQubit) {
+      qubitRegisters_.push_back(id);
+    }
     registerStateSlots_.push_back(init.bits.size());
     init.bits.push_back(std::make_shared<BitInitialization>(
         isQubit ? 0 : width, initialized || zeroInitialize));
@@ -4803,6 +4769,7 @@ private:
     const bool entryReachable = reachable;
     const bool entryActive = activePath;
     enterScope();
+    llvm::SaveAndRestore registers(qubitRegisters_, SmallVector<RegisterId>{});
     activeSubroutine_ = declaration.identifier;
     auto scopeGuard = llvm::scope_exit([&] {
       activeSubroutine_ = {};
@@ -4812,6 +4779,17 @@ private:
     });
     definition.parameters.reserve(declaration.parameters.size());
     for (const auto& parameter : declaration.parameters) {
+      if (parameter.type.qubit) {
+        MQT_OQ3_TRY_ASSIGN(width, constantWidth(parameter.type.width, location,
+                                                "qubit parameter width"));
+        MQT_OQ3_TRY_ASSIGN(id, bindRegister(location, parameter.identifier,
+                                            width, !parameter.type.width,
+                                            /*isQubit=*/true,
+                                            /*initialized=*/true));
+        definition.parameters.push_back(
+            {.type = {.qubit = true}, .symbol = id});
+        continue;
+      }
       MQT_OQ3_TRY_ASSIGN(type, analyzeSubroutineType(parameter.type, location));
       uint32_t symbol = 0;
       if (type.array) {
@@ -4860,6 +4838,15 @@ private:
           value,
           analyzeSubroutineValue(*finalReturn->value, definition.result->type));
       definition.result->value = value;
+    }
+    // A break or continue can hide a call even in a nested block.
+    for (const auto& expression :
+         ArrayRef(syntax.expressions)
+             .slice(declaration.firstExpression, declaration.expressionCount)) {
+      if (expression.kind == Expr::Kind::Call &&
+          failed(resolveSubroutine(expression))) {
+        return failure();
+      }
     }
     subroutines_.try_emplace(declaration.identifier,
                              static_cast<uint32_t>(program.subroutines.size()));
@@ -5016,12 +5003,75 @@ private:
     return false;
   }
 
-  [[nodiscard]] FailureOr<SubroutineCallId>
-  analyzeSubroutineCall(const SyntaxExpression& expression) {
-    if (lookup(expression.identifier) != nullptr) {
-      return fail(expression.location, "identifier '" + expression.identifier +
-                                           "' is not a subroutine");
+  /// Check register identity without expanding registers into qubits.
+  [[nodiscard]] LogicalResult
+  analyzeQuantumArguments(const SyntaxExpression& expression,
+                          const SubroutineDefinition& definition,
+                          SubroutineCall& call) {
+    llvm::SmallDenseSet<RegisterId> registers;
+    SmallVector<QubitReference> scalars;
+    for (const auto [argument, parameter] :
+         llvm::zip_equal(expression.operands, definition.parameters)) {
+      const auto& actual = syntax.expressions[argument];
+      const auto& expected = program.registers[parameter.symbol];
+      const auto* symbol = lookup(actual.identifier);
+      const bool namedRegister =
+          symbol != nullptr && symbol->kind == SymbolKind::Register &&
+          program.registers[symbol->id].kind == RegisterKind::Qubit &&
+          !program.registers[symbol->id].isScalar;
+      if (!expected.isScalar) {
+        if (actual.kind == Expr::Kind::Identifier && symbol == nullptr) {
+          return fail(actual.location,
+                      "unknown qubit register '" + actual.identifier + "'");
+        }
+        if (actual.kind != Expr::Kind::Identifier || !namedRegister) {
+          return fail(actual.location,
+                      "expected a whole qubit register argument");
+        }
+        if (program.registers[symbol->id].width != expected.width) {
+          return fail(actual.location,
+                      "qubit register argument has the wrong width");
+        }
+        if (!registers.insert(symbol->id).second) {
+          return fail(actual.location, "duplicate qubit register argument");
+        }
+        call.arguments.emplace_back(QubitReference{.symbol = symbol->id});
+        continue;
+      }
+      Operand operand{
+          .location = actual.location,
+          .identifier = actual.identifier,
+      };
+      if (actual.kind == Expr::Kind::HardwareQubit) {
+        operand.hardwareQubit = actual.integer;
+      } else if (actual.kind == Expr::Kind::Index && actual.operands.empty()) {
+        operand.index = actual.lhs;
+      } else if (actual.kind != Expr::Kind::Identifier || namedRegister) {
+        return fail(actual.location, "expected a scalar qubit argument");
+      }
+      const auto first = scalars.size();
+      if (failed(resolveQubitOperand(operand, scalars))) {
+        return failure();
+      }
+      if (scalars.size() != first + 1) {
+        return fail(actual.location, "expected a scalar qubit argument");
+      }
+      call.arguments.emplace_back(scalars.back());
     }
+    size_t comparisons = 0;
+    if (!operandsAreDistinct(scalars, comparisons) ||
+        llvm::any_of(scalars, [&](const QubitReference& qubit) {
+          return qubit.kind == QubitReferenceKind::Register &&
+                 registers.contains(qubit.symbol);
+        })) {
+      return fail(expression.location,
+                  "quantum arguments must be provably disjoint");
+    }
+    return success();
+  }
+
+  [[nodiscard]] FailureOr<uint32_t>
+  resolveSubroutine(const SyntaxExpression& expression) {
     if (expression.identifier == activeSubroutine_) {
       return fail(expression.location,
                   "recursive subroutine calls are not supported");
@@ -5032,38 +5082,55 @@ private:
                                            expression.identifier +
                                            "'; definitions must precede calls");
     }
-    const auto& definition = program.subroutines[found->second];
+    return found->second;
+  }
+
+  [[nodiscard]] FailureOr<SubroutineCallId>
+  analyzeSubroutineCall(const SyntaxExpression& expression) {
+    if (lookup(expression.identifier) != nullptr) {
+      return fail(expression.location, "identifier '" + expression.identifier +
+                                           "' is not a subroutine");
+    }
+    MQT_OQ3_TRY_ASSIGN(callee, resolveSubroutine(expression));
+    const auto& definition = program.subroutines[callee];
     if (expression.operands.size() != definition.parameters.size()) {
       return fail(expression.location,
                   "subroutine argument count does not match its definition");
     }
     SubroutineCall call{
-        .callee = found->second,
+        .callee = callee,
         .location = getSourceLocation(expression.location),
     };
     call.arguments.reserve(expression.operands.size());
-    for (const auto [argument, parameter] :
-         llvm::zip_equal(expression.operands, definition.parameters)) {
-      if (!parameter.type.array) {
-        MQT_OQ3_TRY_ASSIGN(value,
-                           analyzeSubroutineValue(argument, parameter.type));
-        call.arguments.emplace_back(value);
-        continue;
+    if (!definition.parameters.empty() &&
+        definition.parameters.front().type.qubit) {
+      if (failed(analyzeQuantumArguments(expression, definition, call))) {
+        return failure();
       }
-      MQT_OQ3_TRY_ASSIGN(source,
-                         analyzeArrayArgument(argument, parameter.type));
-      for (const auto [index, previous] : llvm::enumerate(call.arguments)) {
-        if (const auto* other = std::get_if<ArrayCopySource>(&previous);
-            other != nullptr &&
-            (!parameter.type.array->readonly ||
-             !definition.parameters[index].type.array->readonly) &&
-            !arrayArgumentsDisjoint(source, *other)) {
-          return fail(expression.location,
-                      "mutable array arguments must be provably disjoint "
-                      "from other array arguments");
+    } else {
+      for (const auto [argument, parameter] :
+           llvm::zip_equal(expression.operands, definition.parameters)) {
+        if (!parameter.type.array) {
+          MQT_OQ3_TRY_ASSIGN(value,
+                             analyzeSubroutineValue(argument, parameter.type));
+          call.arguments.emplace_back(value);
+          continue;
         }
+        MQT_OQ3_TRY_ASSIGN(source,
+                           analyzeArrayArgument(argument, parameter.type));
+        for (const auto [index, previous] : llvm::enumerate(call.arguments)) {
+          if (const auto* other = std::get_if<ArrayCopySource>(&previous);
+              other != nullptr &&
+              (!parameter.type.array->readonly ||
+               !definition.parameters[index].type.array->readonly) &&
+              !arrayArgumentsDisjoint(source, *other)) {
+            return fail(expression.location,
+                        "mutable array arguments must be provably disjoint "
+                        "from other array arguments");
+          }
+        }
+        call.arguments.emplace_back(std::move(source));
       }
-      call.arguments.emplace_back(std::move(source));
     }
     const auto id = static_cast<SubroutineCallId>(program.calls.size());
     program.calls.push_back(std::move(call));
@@ -5214,11 +5281,8 @@ private:
   analyzeBarrier(SMLoc location, const SyntaxBarrier& barrier) {
     std::vector<QubitReference> qubits;
     if (barrier.operands.empty()) {
-      for (const auto [registerId, declaration] :
-           llvm::enumerate(program.registers)) {
-        if (declaration.kind != RegisterKind::Qubit) {
-          continue;
-        }
+      for (const auto registerId : qubitRegisters_) {
+        const auto& declaration = program.registers[registerId];
         if (failed(checkRegisterExpansion(qubits.size() + declaration.width,
                                           location))) {
           return failure();
@@ -5226,22 +5290,24 @@ private:
         for (uint64_t index = 0; index < declaration.width; ++index) {
           qubits.push_back({
               .kind = QubitReferenceKind::Register,
-              .symbol = static_cast<RegisterId>(registerId),
+              .symbol = registerId,
               .index = index,
               .provenIndex = std::nullopt,
           });
         }
       }
-      if (failed(checkRegisterExpansion(qubits.size() + hardwareQubits.size(),
-                                        location))) {
-        return failure();
-      }
-      for (const auto index : hardwareQubits) {
-        qubits.push_back({
-            .kind = QubitReferenceKind::Hardware,
-            .index = index,
-            .provenIndex = std::nullopt,
-        });
+      if (activeSubroutine_.empty()) {
+        if (failed(checkRegisterExpansion(qubits.size() + hardwareQubits.size(),
+                                          location))) {
+          return failure();
+        }
+        for (const auto index : hardwareQubits) {
+          qubits.push_back({
+              .kind = QubitReferenceKind::Hardware,
+              .index = index,
+              .provenIndex = std::nullopt,
+          });
+        }
       }
     }
     for (const auto& operand : barrier.operands) {
@@ -5256,62 +5322,15 @@ private:
       qubits.insert(qubits.end(), selection.begin(), selection.end());
     }
 
-    if (barrier.operands.size() > 1) {
-      llvm::DenseSet<std::pair<RegisterId, uint64_t>> staticRegisterQubits;
-      llvm::DenseSet<std::pair<RegisterId, ExpressionId>> provenRegisterQubits;
-      llvm::DenseSet<uint32_t> gateArguments;
-      llvm::DenseSet<uint64_t> hardwareQubitOperands;
-      llvm::DenseMap<RegisterId, size_t> staticRegisterQubitCounts;
-
-      for (const auto& qubit : qubits) {
-        bool inserted = false;
-        switch (qubit.kind) {
-        case QubitReferenceKind::Register:
-          if (qubit.provenIndex) {
-            inserted =
-                provenRegisterQubits.insert({qubit.symbol, *qubit.provenIndex})
-                    .second;
-          } else {
-            inserted =
-                staticRegisterQubits.insert({qubit.symbol, qubit.index}).second;
-            if (inserted) {
-              ++staticRegisterQubitCounts[qubit.symbol];
-            }
-          }
-          break;
-        case QubitReferenceKind::GateArgument:
-          inserted = gateArguments.insert(qubit.symbol).second;
-          break;
-        case QubitReferenceKind::Hardware:
-          inserted = hardwareQubitOperands.insert(qubit.index).second;
-          break;
-        }
-        if (!inserted) {
-          return fail(
-              location,
-              "barrier operands must not reference the same qubit more than "
-              "once");
-        }
-      }
-
-      for (const auto& provenRegisterQubit : provenRegisterQubits) {
-        const auto reg = provenRegisterQubit.first;
-        if (staticRegisterQubitCounts.lookup(reg) ==
-            program.registers.at(reg).width) {
-          return fail(
-              location,
-              "barrier operands must not reference the same qubit more than "
-              "once");
-        }
-      }
-
-      if (!provenRegisterQubits.empty()) {
-        size_t affineComparisons = 0;
-        if (!affineOperandsAreDistinct(qubits, affineComparisons)) {
-          return fail(location, "cannot prove that barrier operands "
-                                "reference distinct qubits");
-        }
-      }
+    size_t comparisons = 0;
+    if (barrier.operands.size() > 1 &&
+        !operandsAreDistinct(qubits, comparisons)) {
+      return fail(
+          location,
+          comparisons == 0
+              ? "barrier operands must not reference the same qubit more than "
+                "once"
+              : "cannot prove that barrier operands reference distinct qubits");
     }
 
     return addStatement(location,
@@ -6038,6 +6057,12 @@ private:
   analyzeGateApplication(const SyntaxGateCall& call,
                          std::vector<StatementId>& destination) {
     auto callee = call.identifier;
+    if (subroutines_.contains(callee)) {
+      return fail(call.location,
+                  call.modifiers.empty()
+                      ? "subroutine arguments must be enclosed in parentheses"
+                      : "gate modifiers cannot be applied to subroutines");
+    }
     const GateCatalogEntry* standard = lookupGate(callee);
     auto custom = customGates.find(callee);
     uint64_t compatibilityControls = 0;
@@ -6249,7 +6274,7 @@ private:
            ArrayRef(selections).take_front(emittedOperandCount)) {
         qubits.push_back(selection[selection.size() == 1 ? 0 : index]);
       }
-      if (!gateOperandsAreDistinct(qubits, affineComparisons)) {
+      if (!operandsAreDistinct(qubits, affineComparisons)) {
         return fail(
             call.location,
             "cannot prove that gate operands reference distinct qubits");
@@ -6266,46 +6291,65 @@ private:
     return success();
   }
 
-  [[nodiscard]] bool gateOperandsAreDistinct(ArrayRef<QubitReference> qubits,
-                                             size_t& affineComparisons) const {
+  [[nodiscard]] bool operandsAreDistinct(ArrayRef<QubitReference> qubits,
+                                         size_t& affineComparisons) const {
     if (qubits.size() < 2) {
       return true;
     }
     if (qubits.size() == 2) {
-      return proveDistinct(qubits.front(), qubits.back(), affineComparisons);
+      const auto& lhs = qubits.front();
+      const auto& rhs = qubits.back();
+      if (lhs.kind != rhs.kind || lhs.symbol != rhs.symbol) {
+        return true;
+      }
+      if (!lhs.provenIndex && !rhs.provenIndex) {
+        return lhs.index != rhs.index;
+      }
     }
     llvm::SmallDenseSet<std::tuple<QubitReferenceKind, uint32_t, uint64_t>, 8>
         seen;
-    bool hasAffineOperand = false;
-    for (const auto& qubit : qubits) {
-      if (qubit.provenIndex) {
-        hasAffineOperand = true;
-      } else if (!seen.insert({qubit.kind, qubit.symbol, qubit.index}).second) {
-        return false;
+    llvm::SmallDenseMap<RegisterId, SmallVector<AffineForm, 1>, 2> dynamic;
+    const auto overlaps = [&](const AffineForm& lhs, const AffineForm& rhs) {
+      if (lhs.coefficients == rhs.coefficients) {
+        return lhs.constant == rhs.constant;
       }
-    }
-    return !hasAffineOperand ||
-           affineOperandsAreDistinct(qubits, affineComparisons);
-  }
-
-  [[nodiscard]] bool
-  affineOperandsAreDistinct(ArrayRef<QubitReference> qubits,
-                            size_t& affineComparisons) const {
-    llvm::DenseMap<RegisterId, SmallVector<const QubitReference*>> byRegister;
-    for (const auto& qubit : qubits) {
-      if (qubit.kind == QubitReferenceKind::Register) {
-        byRegister[qubit.symbol].push_back(&qubit);
+      if (affineComparisons >= AFFINE_DISTINCTNESS_COMPARISON_LIMIT) {
+        return true;
       }
-    }
+      ++affineComparisons;
+      auto candidate = indexDomain();
+      const auto difference = addAffineForms(lhs, negateAffineForm(rhs));
+      candidate.addEquality(affineConstraint(difference));
+      return !candidate.isIntegerEmpty();
+    };
     for (const auto& qubit : qubits) {
       if (!qubit.provenIndex) {
+        if (!seen.insert({qubit.kind, qubit.symbol, qubit.index}).second) {
+          return false;
+        }
         continue;
       }
-      for (const auto* other : byRegister[qubit.symbol]) {
-        if (other == &qubit || (other->provenIndex && other < &qubit)) {
-          continue;
-        }
-        if (!proveDistinct(*other, qubit, affineComparisons)) {
+      auto form = buildAffineForm(*qubit.provenIndex);
+      auto& previous = dynamic[qubit.symbol];
+      if (!form || llvm::any_of(previous, [&](const auto& other) {
+            return overlaps(*form, other);
+          })) {
+        return false;
+      }
+      previous.push_back(std::move(*form));
+    }
+    if (dynamic.empty()) {
+      return true;
+    }
+    for (const auto& [kind, reg, index] : seen) {
+      if (kind != QubitReferenceKind::Register) {
+        continue;
+      }
+      if (auto it = dynamic.find(reg); it != dynamic.end()) {
+        const auto fixed = constantAffineForm(static_cast<int64_t>(index));
+        if (llvm::any_of(it->second, [&](const auto& other) {
+              return overlaps(fixed, other);
+            })) {
           return false;
         }
       }
@@ -6318,6 +6362,10 @@ private:
   resolveQubitOperand(const Operand& operand,
                       SmallVectorImpl<QubitReference>& selection) {
     if (operand.hardwareQubit) {
+      if (!activeSubroutine_.empty()) {
+        return fail(operand.location,
+                    "pass physical qubits as subroutine arguments");
+      }
       if (!activeGate_.empty()) {
         return fail(operand.location,
                     "hardware qubits are not allowed in gate definitions");

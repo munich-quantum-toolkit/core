@@ -73,7 +73,30 @@ includes switches generated from indexed tables.
 | Structured control         | `if`, `switch`, supported range-based `for`, and `while`. `break` exits the innermost enclosing loop; `continue` advances to its next iteration. Both may appear inside conditional and switch bodies.                                                             |
 | Dynamic indexing           | Classical bit and array indices can be dynamic and must remain in bounds. A nonconstant qubit index must be a proven affine expression as described below.                                                                                                         |
 | Classical arrays           | Global, fixed-size arrays of `bool`, `int`, `uint`, `float`, and `angle`, with up to seven dimensions and the scalar widths above.                                                                                                                                 |
-| Unsupported language areas | Quantum subroutines, `extern`, calibrations, duration arithmetic, and other array forms are diagnosed.                                                                                                                                                             |
+| Unsupported language areas | `extern`, calibrations, duration arithmetic, and other array forms are diagnosed.                                                                                                                                                                                  |
+
+Quantum `def` subroutines borrow one or more qubits or registers from the
+caller. Use `qubit` for a single qubit and `qubit[N]` for a register of fixed
+positive width, including `qubit[1]`. Pass a whole register by name and a single
+qubit by name or index. MQT Core must be able to prove that no two arguments
+share a qubit. Register slices and concatenations are unsupported.
+
+```openqasm3
+OPENQASM 3;
+include "stdgates.inc";
+def entangle(qubit control, qubit[2] pair) {
+  h control;
+  cx control, pair[1];
+}
+qubit[3] source;
+qubit[2] target;
+entangle(source[0], target);
+```
+
+Define each subroutine at global scope before calling it. Quantum subroutines
+can call earlier gates and subroutines, use local classical variables, and
+measure or reset their arguments. They cannot declare local qubits, capture
+mutable globals, take classical parameters, return values, or recurse.
 
 Classical `def` subroutines support by-value `bool`, `int[N]`, `uint[N]`,
 `float[64]`, and `bit[N]` parameters and one optional result. For example,
@@ -433,7 +456,9 @@ explicit outputs and implicit global outputs. Internal CBit allocations stay
 local. Other scalar outputs use builtin MLIR scalar types. Programs without
 classical outputs have a void entry function; a returned integer zero is
 ordinary output data. A scalar `qubit` lowers to `qc.alloc`, while `qubit[1]`
-remains a one-element qubit register.
+remains a one-element qubit register. A quantum subroutine lowers to a private
+`func.func` with `!qc.qubit` and `memref<Nx!qc.qubit>` arguments. Each
+`func.call` borrows the caller's qubits in parameter order.
 
 ## Export OpenQASM
 
@@ -597,17 +622,28 @@ not limit output register widths.
 
 #### Helper functions and control flow
 
-OpenQASM 3 emits reachable gates and supported classical subroutines before
-their callers. Subroutine parameters can borrow arrays. Scalar values use
-canonical `bool`, `uint[N]`, `bit[N]` (above 64 bits), or `float[64]`
-signatures; casts preserve signed operations and bit patterns. Other defined
-helpers are inlined using MLIR's inliner. Their control flow remains structured.
-Recursive calls, unsupported helpers marked `no_inline`, and constructs outside
-the export subset still produce diagnostics. Retained gates forward their `f64`
-parameters directly to gates or other retained helpers. Helpers that compute
-with these parameters, including `pow` exponents, are inlined because OpenQASM
-gate parameters are angles. Constant expressions and calculations using loop
-indices remain supported in retained gates.
+OpenQASM 3 emits reachable gates and supported subroutines before their callers.
+A private quantum helper that returns no value can borrow scalar qubits, whole
+fixed-size registers, or both. The exporter preserves parameter order and
+register widths and rejects overlapping arguments. It emits eligible scalar
+unitary helpers as gates. Helpers that borrow registers or perform operations
+such as measurement and reset can become `def` subroutines. The default pipeline
+inlines single-use scalar helpers and simple wrappers so adjacent gates can
+cancel. It also inlines repeated scalar helpers made of one- and two-qubit gates
+when the estimated number of cloned gates does not exceed the total number of
+arguments and results across direct calls. MLIR can move the body into the last
+call without copying it.
+
+Classical subroutine parameters can borrow arrays. Scalar values use canonical
+`bool`, `uint[N]`, `bit[N]` (above 64 bits), or `float[64]` signatures; casts
+preserve signed operations and bit patterns. Other defined helpers are inlined
+using MLIR's inliner. Their control flow remains structured. Recursive calls,
+unsupported helpers marked `no_inline`, and constructs outside the export subset
+still produce diagnostics. Retained gates forward their `f64` parameters
+directly to gates or other retained helpers. Helpers that compute with these
+parameters, including `pow` exponents, are inlined because OpenQASM gate
+parameters are angles. Constant expressions and calculations using loop indices
+remain supported in retained gates.
 
 Array parameters use fixed dimensions or `#dim`, with canonical element types.
 The exporter infers `readonly` from how a parameter is used, including in nested
@@ -706,12 +742,14 @@ modifiers otherwise. Adjacent controls combine, so `ctrl @ ctrl @ x` becomes
 last control, with any remaining controls applied to that gate.
 
 Gates in MQT Core's compatibility catalog, such as `r`, `rzz`, and `ecr`,
-receive definitions under their catalog names. Strict consumers use those
-definitions. MQT Core's default compatibility mode recognizes a definition with
-the catalog name and signature and imports calls directly as the corresponding
-native QC operation; the definition body is deliberately ignored. A same-name
-definition with a mismatched signature is rejected. Strict mode always analyzes
-the custom definition normally.
+normally receive definitions under their catalog names. If an OpenQASM 3 output
+uses that name, the exporter generates a fresh gate name and the importer uses
+the custom definition. Strict consumers always use the emitted definitions. MQT
+Core's default compatibility mode recognizes a definition with the catalog name
+and signature and imports calls directly as the corresponding native QC
+operation; the definition body is deliberately ignored. A same-name definition
+with a mismatched signature is rejected. Strict mode always analyzes the custom
+definition normally.
 
 The compatibility spelling `u(theta, phi, lambda)` has the exact QC and Qiskit
 U-gate matrix. OpenQASM 3's `stdgates.inc` defines the four-parameter
@@ -729,8 +767,9 @@ the legacy OpenQASM 2 U matrix.
 
 OpenQASM 3 export uses the `_mqt_` prefix for generated names and avoids
 collisions with custom gates. Input parameters cannot use this prefix. The
-exporter reuses valid classical register names that do not conflict with catalog
-gates. It generates scalar output names deterministically.
+exporter preserves valid output labels unless an included gate or an earlier
+declaration already uses the name. It generates fallback names
+deterministically.
 
 Scalar qubits and scoped classical storage reuse valid, nonconflicting
 source-name hints from MLIR `NameLoc` locations. Explicit parameter and register
@@ -780,15 +819,14 @@ expressions emitted by the exporter, including Boolean/integer conversions.
 #### Export limitations
 
 Export requires one defined entry function whose arguments are named `f64`
-inputs. Functions that remain after helper inlining must be private classical
-subroutines or gate functions. Classical subroutines must be defined. Gate
-functions take leading `f64` parameters followed by scalar qubit arguments and
-have no results. Defined gate functions may contain supported scalar
-expressions, quantum operations, calls, and loops. Measurement, reset, barrier,
-allocation, classical storage, conditionals, switches, and `arith.select` are
-rejected in gate functions. For-loop bounds in gate functions must remain
-constant. Gate while loops require a pure condition region and no loop-carried
-values.
+inputs. Functions that remain after helper inlining must be private, defined
+subroutines or private gate functions. Gate functions take leading `f64`
+parameters followed by scalar qubit arguments and have no results. Defined gate
+functions may contain supported scalar expressions, quantum operations, calls,
+and loops. Measurement, reset, barrier, allocation, classical storage,
+conditionals, switches, and `arith.select` are rejected in gate functions.
+For-loop bounds in gate functions must remain constant. Gate while loops require
+a pure condition region and no loop-carried values.
 
 The exporter rejects arbitrary CFGs, multi-block SCF regions, recursive or
 undeclared calls, dynamic for-loop steps, unsigned `scf.for` comparisons,

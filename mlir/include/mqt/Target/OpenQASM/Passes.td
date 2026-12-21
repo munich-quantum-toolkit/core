@@ -15,7 +15,9 @@ def PrepareOpenQASMExport
     : Pass<"mqt-prepare-openqasm-export", "mlir::ModuleOp"> {
   let summary = "Inline helper functions and fold array views for OpenQASM";
   let description = [{
-    OpenQASM 3 keeps supported gate and classical subroutine definitions.
+    OpenQASM 3 keeps supported gates and classical and quantum subroutines.
+    Quantum subroutines borrow whole, fixed-size registers and scalar qubits.
+    The pass rejects calls with overlapping quantum arguments.
     It inlines calls when it cannot prove that array arguments are initialized
     and that each mutable argument is disjoint from the other arguments.
     OpenQASM 2 inlines every defined function. Both versions fold array views

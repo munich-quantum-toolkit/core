@@ -20,8 +20,11 @@
 #include "mqt/Dialect/MQT/Transforms/Passes.h"
 #include "mqt/Dialect/QC/IR/QCDialect.h"
 #include "mqt/Dialect/QC/Transforms/Passes.h"
+#include "mqt/Dialect/QCO/IR/QCODialect.h"
+#include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
 #include "mqt/Dialect/QCO/QCOUtils.h"
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
+#include "mqt/Dialect/QCO/Utils/DirectCallUtils.h"
 #include "mqt/Dialect/QCO/Utils/LinearityUtils.h"
 #include "mqt/Dialect/QIR/Transforms/Passes.h"
 #include "mqt/Dialect/QTensor/Transforms/Passes.h"
@@ -104,6 +107,68 @@ runWithPassManager(ModuleOp mod,
 }
 
 namespace {
+/// Leave reusable quantum bodies for the OpenQASM 3 exporter.
+struct InlinerForOpenQASM3 final
+    : PassWrapper<InlinerForOpenQASM3, OperationPass<ModuleOp>> {
+  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(InlinerForOpenQASM3)
+  [[nodiscard]] StringRef getArgument() const override {
+    return "inline-openqasm3-calls";
+  }
+
+protected:
+  void runOnOperation() override {
+    const auto needsInlining = [&](func::FuncOp f) {
+      if (!f.isPrivate()) {
+        return false;
+      }
+      // A void quantum subroutine returns exactly its borrowed wires in QCO.
+      if (f.getNumArguments() == 0 ||
+          f.getArgumentTypes() != f.getResultTypes()) {
+        return true;
+      }
+      bool hasRegister = false;
+      for (Type type : f.getArgumentTypes()) {
+        if (isa<qco::QubitType>(type)) {
+          continue;
+        }
+        if (!qco::isQubitTensor(type, 1) ||
+            cast<RankedTensorType>(type).getDimSize(0) <= 0) {
+          return true;
+        }
+        hasRegister = true;
+      }
+      if (hasRegister || !f.getBody().hasOneBlock()) {
+        return false;
+      }
+      const auto calls =
+          getAnalysis<qco::DirectCallInventory>().getCalls(f).size();
+      if (calls <= 1) {
+        return true;
+      }
+      auto gates = llvm::make_filter_range(
+          f.front().without_terminator(),
+          [](Operation& op) { return !op.hasTrait<OpTrait::ConstantLike>(); });
+      if (llvm::hasSingleElement(gates)) {
+        // A loop can hide an arbitrarily large body behind one operation.
+        return gates.begin()->getNumRegions() == 0;
+      }
+      // MLIR moves the last use in place. Compare cloned gates with the
+      // total number of SSA inputs and outputs removed at the call sites.
+      const auto callSize = f.getNumArguments() + f.getNumResults();
+      const auto limit = static_cast<unsigned>(callSize * calls / (calls - 1));
+      return llvm::hasNItemsOrLess(gates, limit) &&
+             llvm::all_of(gates, [](Operation& op) {
+               auto gate = dyn_cast<qco::UnitaryOpInterface>(op);
+               return gate && gate.getNumQubits() <= 2;
+             });
+    };
+    if (failed(inlineHelpers(getOperation(), *this, getAnalysisManager(),
+                             needsInlining))) {
+      signalPassFailure();
+    }
+  }
+};
+
 struct InlinerForAdaptiveQIR final
     : PassWrapper<InlinerForAdaptiveQIR, OperationPass<ModuleOp>> {
   MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(InlinerForAdaptiveQIR)
@@ -184,6 +249,7 @@ void registerMQTCompilerPasses() {
     registerTransformsPasses();
     PassRegistration<PropagateCallConstants>();
     PassRegistration<InlinerForAdaptiveQIR>();
+    PassRegistration<InlinerForOpenQASM3>();
     registerConvertCBitToMemRef();
     qco::registerQCOPasses();
     mqt::registerMQTPasses();
@@ -233,6 +299,10 @@ void populateDefaultQCOOptimizationPipeline(OpPassManager& pm) {
   pm.addPass(mqt::createStructuredCanonicalizer(/*cseBetweenIterations=*/true));
   pm.addPass(qco::createResynthesizeCNOTPhase({.preserveDepth = true}));
   pm.addPass(mqt::createRemoveUnusedQubits());
+}
+
+void addOpenQASM3Inliner(OpPassManager& pm) {
+  pm.addPass(std::make_unique<InlinerForOpenQASM3>());
 }
 
 void addAdaptiveQIRInliner(OpPassManager& pm) {

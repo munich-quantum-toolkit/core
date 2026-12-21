@@ -160,6 +160,7 @@ public:
     for (const auto [index, subroutine] :
          llvm::enumerate(program.subroutines)) {
       emitSubroutineDefinition(index, subroutine);
+      registerIndices.clear();
       if (emissionFailed) {
         return nullptr;
       }
@@ -372,12 +373,13 @@ private:
   [[nodiscard]] bool preflight() {
     const bool hasDeclaredQubits =
         llvm::any_of(program.registers, [](const auto& declaration) {
-          return declaration.kind == frontend::RegisterKind::Qubit;
+          return declaration.kind == frontend::RegisterKind::Qubit &&
+                 !declaration.isQubitParameter;
         });
     if (hasDeclaredQubits) {
       for (const auto& statement : program.statements) {
         const auto containsHardwareQubit = std::visit(
-            [](const auto& data) {
+            [&](const auto& data) {
               using T = std::decay_t<decltype(data)>;
               if constexpr (std::is_same_v<T, frontend::GateApplication> ||
                             std::is_same_v<T, frontend::MeasurementStatement> ||
@@ -386,6 +388,17 @@ private:
                 return llvm::any_of(data.qubits, [](const auto& qubit) {
                   return qubit.kind == frontend::QubitReferenceKind::Hardware;
                 });
+              }
+              if constexpr (std::is_same_v<T,
+                                           frontend::SubroutineCallStatement>) {
+                return llvm::any_of(
+                    program.calls[data.call].arguments,
+                    [](const auto& argument) {
+                      const auto* ref =
+                          std::get_if<frontend::QubitReference>(&argument);
+                      return ref && ref->kind ==
+                                        frontend::QubitReferenceKind::Hardware;
+                    });
               }
               if constexpr (std::is_same_v<T, frontend::DelayStatement>) {
                 return data.qubit.kind ==
@@ -896,13 +909,14 @@ private:
     return indices;
   }
 
-  /// Qubit register accesses only occur in the main function, so one constant
-  /// per literal index at its entry dominates every access.
-  [[nodiscard]] Value registerIndex(const uint64_t index) {
+  /// One constant per literal index in the current function dominates all uses.
+  [[nodiscard]] Value registerIndex(const frontend::QubitReference& reference) {
+    const auto index = reference.index;
     auto& constant = registerIndices[index];
     if (!constant) {
       const OpBuilder::InsertionGuard guard(builder);
-      builder.setInsertionPointToStart(mainEntry);
+      builder.setInsertionPointToStart(
+          qubitValues.at(reference.symbol).getParentBlock());
       constant =
           arith::ConstantIndexOp::create(builder, static_cast<int64_t>(index));
     }
@@ -937,7 +951,7 @@ private:
         continue;
       }
       if (!reference.provenIndex) {
-        indices[position] = registerIndex(reference.index);
+        indices[position] = registerIndex(reference);
         continue;
       }
       indices[position] = emitProvenIndexExpression(*reference.provenIndex,
@@ -1001,6 +1015,17 @@ private:
     operands.reserve(call.arguments.size());
     const auto& parameters = program.subroutines[call.callee].parameters;
     for (const auto [index, argument] : llvm::enumerate(call.arguments)) {
+      if (const auto* qubit =
+              std::get_if<frontend::QubitReference>(&argument)) {
+        const auto& formal = program.registers[parameters[index].symbol];
+        if (formal.isScalar) {
+          auto indices = emitQubitIndices({*qubit});
+          operands.push_back(resolveQubit(*qubit, indices.front()));
+        } else {
+          operands.push_back(qubitValues.at(qubit->symbol));
+        }
+        continue;
+      }
       const auto* array = std::get_if<frontend::ArrayCopySource>(&argument);
       auto value = array != nullptr
                        ? emitArrayView(array->array, array->indices)
@@ -1034,6 +1059,15 @@ private:
                            const frontend::SubroutineDefinition& subroutine) {
     SmallVector<Type> argumentTypes;
     for (const auto& parameter : subroutine.parameters) {
+      if (parameter.type.qubit) {
+        const auto& reg = program.registers[parameter.symbol];
+        Type type = qc::QubitType::get(&context);
+        if (!reg.isScalar) {
+          type = MemRefType::get({static_cast<int64_t>(reg.width)}, type);
+        }
+        argumentTypes.push_back(type);
+        continue;
+      }
       if (parameter.type.array) {
         auto shape = llvm::map_to_vector(
             parameter.type.array->shape, [](int64_t extent) {
@@ -1057,7 +1091,9 @@ private:
         subroutine.name, argumentTypes, [&](ValueRange arguments) {
           for (auto [parameter, value] :
                llvm::zip_equal(subroutine.parameters, arguments)) {
-            if (parameter.type.array) {
+            if (parameter.type.qubit) {
+              qubitValues.at(parameter.symbol) = value;
+            } else if (parameter.type.array) {
               arrayValues_.at(parameter.symbol) = value;
             } else if (parameter.type.bitVector) {
               emitDeclaration({.reg = parameter.symbol});

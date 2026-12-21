@@ -19,6 +19,7 @@
 #include "llvm/ADT/Twine.h"
 #include "llvm/Support/SMLoc.h"
 
+#include <cstdint>
 #include <optional>
 #include <utility>
 #include <variant>
@@ -93,6 +94,8 @@ LogicalResult SyntaxBuilder::subroutineDefinition(
     SMLoc location, SyntaxSubroutineDefinition definition,
     function_ref<LogicalResult()> continuation) {
   const auto first = program.statements.size();
+  const auto firstExpression =
+      static_cast<SyntaxExpressionId>(program.expressions.size());
   auto body = parseNestedBody(continuation);
   if (failed(body)) {
     return failure();
@@ -101,24 +104,34 @@ LogicalResult SyntaxBuilder::subroutineDefinition(
   // unreachable statements here, before control-flow analysis skips them.
   for (const auto& statement : ArrayRef(program.statements).drop_front(first)) {
     const auto& data = statement.data;
+    if (std::holds_alternative<SyntaxBreak>(data) ||
+        std::holds_alternative<SyntaxContinue>(data)) {
+      definition.firstExpression = firstExpression;
+      definition.expressionCount =
+          static_cast<uint32_t>(program.expressions.size() - firstExpression);
+    }
     if (std::holds_alternative<SyntaxReturn>(data) &&
         &statement != &program.statements[body->back()]) {
       return error(statement.location,
                    "only a final top-level subroutine return is supported");
     }
-    if (std::holds_alternative<SyntaxGateCall>(data) ||
-        std::holds_alternative<SyntaxMeasurement>(data) ||
-        std::holds_alternative<SyntaxReset>(data) ||
-        std::holds_alternative<SyntaxDelay>(data) ||
-        std::holds_alternative<SyntaxBarrier>(data) ||
-        std::holds_alternative<SyntaxQubitDeclaration>(data)) {
+    if (std::holds_alternative<SyntaxQubitDeclaration>(data)) {
+      return error(statement.location,
+                   "qubits must be declared at global scope");
+    }
+    if (!definition.isQuantum() &&
+        (std::holds_alternative<SyntaxGateCall>(data) ||
+         std::holds_alternative<SyntaxMeasurement>(data) ||
+         std::holds_alternative<SyntaxReset>(data) ||
+         std::holds_alternative<SyntaxDelay>(data) ||
+         std::holds_alternative<SyntaxBarrier>(data))) {
       return error(
           statement.location,
           "quantum statements are not supported in classical subroutines");
     }
     if (std::holds_alternative<SyntaxArrayDeclaration>(data)) {
       return error(statement.location,
-                   "local arrays are not supported in classical subroutines");
+                   "local arrays are not supported in subroutines");
     }
     if (std::holds_alternative<SyntaxSubroutineDefinition>(data) ||
         std::holds_alternative<SyntaxGateDefinition>(data)) {

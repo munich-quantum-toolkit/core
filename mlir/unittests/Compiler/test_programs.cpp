@@ -48,6 +48,7 @@
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/BuiltinOps.h"
+#include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/Diagnostics.h"
 #include "mlir/IR/DialectRegistry.h"
 #include "mlir/IR/MLIRContext.h"
@@ -1314,6 +1315,102 @@ TEST_F(CompilerPipelineTest, QCOProgramQubitReuseAPIs) {
       mlir::succeeded(compositeQCO->runPassPipeline("mqt-qubit-reuse")));
   EXPECT_EQ(countAllocations(*compositeQCO), 1U);
   EXPECT_NE(compositeQCO->str().find("qco.reset"), std::string::npos);
+}
+
+TEST_F(CompilerPipelineTest, RoundTripsQuantumSubroutinesInOpenQASM3) {
+  auto original = value(QCProgram::fromOpenQASMString(R"qasm(OPENQASM 3.0;
+    include "stdgates.inc";
+    gate mark w { x w; }
+    def set_one(qubit q) { for int i in [0:2] { reset q; mark q; } }
+    def prepare(qubit[2] left) { set_one(left[0]); set_one(left[1]); }
+    def combine(qubit[2] left, qubit control, qubit[3] right) {
+      prepare(left);
+      cx left[1], control;
+      cx control, right[2];
+    }
+    qubit[2] a;
+    qubit[3] b;
+    qubit[2] aux;
+    combine(a, aux[0], b);
+    bit result = measure b[2];
+  )qasm"));
+  auto direct = value(original.copy().intoOpenQASM3());
+  EXPECT_NE(direct.source.find("gate mark "), std::string::npos);
+  auto compiled =
+      value(runDefaultPipeline(std::move(original), ProgramFormat::OpenQASM3));
+  for (const auto* output : {&direct, &std::get<OpenQASMProgram>(compiled)}) {
+    SCOPED_TRACE(output->source);
+    auto restored = value(QCProgram::fromOpenQASMString(output->source));
+    EXPECT_TRUE(restored.module().lookupSymbol<func::FuncOp>("set_one"));
+    auto helper = restored.module().lookupSymbol<func::FuncOp>("combine");
+    ASSERT_TRUE(helper && helper.isPrivate());
+    ASSERT_EQ(helper.getNumArguments(), 3U);
+    auto qubit = qc::QubitType::get(helper.getContext());
+    EXPECT_EQ(helper.getArgumentTypes()[0], MemRefType::get({2}, qubit));
+    EXPECT_EQ(helper.getArgumentTypes()[1], qubit);
+    EXPECT_EQ(helper.getArgumentTypes()[2], MemRefType::get({3}, qubit));
+    auto calls = helper.getOps<func::CallOp>();
+    ASSERT_TRUE(llvm::hasSingleElement(calls));
+    EXPECT_EQ((*calls.begin()).getCallee(), "prepare");
+    auto qcoProgram = value(std::move(restored).intoQCO());
+    auto samples = value(
+        qco::sample(mlir::mqt::getEntryPoint(qcoProgram.module()), 4, 42));
+    EXPECT_EQ(samples.at("1"), 4U);
+  }
+}
+
+TEST_F(CompilerPipelineTest, VerifiesCompactedIdleWiresAfterCancellation) {
+  auto input = value(QCProgram::fromOpenQASMString(R"qasm(OPENQASM 3;
+    include "stdgates.inc";
+    qubit[4] q;
+    x q[1];
+    cx q[2], q[0];
+    cx q[2], q[0];
+    cx q[0], q[3];
+    cx q[0], q[2];
+    cx q[3], q[2];
+    cx q[0], q[3];
+    cx q[0], q[3];
+    cx q[0], q[2];
+    x q[1];
+  )qasm"));
+  for (auto format : {ProgramFormat::OpenQASM2, ProgramFormat::OpenQASM3}) {
+    auto compiled = value(runDefaultPipeline(input.copy(), format, std::nullopt,
+                                             {.verify = true}));
+    auto output = value(QCProgram::fromOpenQASMString(
+        std::get<OpenQASMProgram>(compiled).source));
+    const auto stats = output.inspect();
+    EXPECT_EQ(stats.numQubits, 3U);
+    EXPECT_EQ(stats.numTwoQubitGates, 2U);
+  }
+}
+
+TEST_F(CompilerPipelineTest, OptimizesAcrossGateCallsAndPreservesReadout) {
+  auto input = value(QCProgram::fromOpenQASMString(R"qasm(OPENQASM 3;
+    include "stdgates.inc";
+    gate shift a,b { p(-pi/8) b; cx a,b; p(pi/8) b; cx a,b; }
+    gate echo a,b { h a; cx a,b; z b; cx a,b; h a; }
+    qubit[3] q;
+    h q;
+    shift q[0], q[1];
+    shift q[0], q[1];
+    shift q[0], q[1];
+    echo q[1], q[2];
+    echo q[1], q[2];
+    h q;
+    bit[3] r = measure q;
+  )qasm"));
+  auto compiled =
+      value(runDefaultPipeline(std::move(input), ProgramFormat::OpenQASM3,
+                               std::nullopt, {.verify = true}));
+  auto output = value(QCProgram::fromOpenQASMString(
+      std::get<OpenQASMProgram>(compiled).source));
+  auto expanded = value(std::move(output).intoQCO());
+  ASSERT_TRUE(succeeded(expanded.runPassPipeline("inline")));
+  const auto stats = expanded.inspect();
+  EXPECT_LE(stats.numTwoQubitGates, 2U);
+  // Fusion leaves at most five single-qubit gates plus three measurements.
+  EXPECT_LE(stats.numSingleQubitGates, 8U);
 }
 
 TEST_F(CompilerPipelineTest, ReusesWholeRegistersInOpenQASM) {
