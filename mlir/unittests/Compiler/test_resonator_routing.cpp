@@ -222,7 +222,6 @@ static CompilerTarget starTarget(const Scenario& scenario,
     couplings.emplace_back(5, 17);
   }
   return llvm::cantFail(CompilerTarget::create(
-      "star",
       {
           llvm::cantFail(CompilerTarget::Site::create(2, "CR")),
           llvm::cantFail(CompilerTarget::Site::create(3, "CR2")),
@@ -243,7 +242,8 @@ static CompilerTarget starTarget(const Scenario& scenario,
               Capability::create("move", 2, 0, tuples(scenario.moves))),
           llvm::cantFail(
               Capability::create("barrier", Capability::Arity::variadic(1), 0)),
-      })));
+      }),
+      std::nullopt, "star"));
 }
 
 namespace {

@@ -205,13 +205,13 @@ projectPlacementTarget(const CompilerTarget& target,
           ? CompilerTarget::Connectivity::allToAll()
           : CompilerTarget::Connectivity::fromCouplings(edges);
   auto native = CompilerTarget::NativeOperations::fromOperations(operations);
-  if (const auto name = target.name()) {
-    return CompilerTarget::create(name->str(), std::move(sites),
-                                  std::move(connectivity), std::move(native),
-                                  target.durationUnit());
+  std::optional<std::string> name;
+  if (const auto targetName = target.name()) {
+    name = targetName->str();
   }
   return CompilerTarget::create(std::move(sites), std::move(connectivity),
-                                std::move(native), target.durationUnit());
+                                std::move(native), target.durationUnit(),
+                                std::move(name));
 }
 
 static llvm::Expected<CompilerTarget>

@@ -1263,44 +1263,22 @@ bool CompilerTarget::hasDeviceConstraints() const noexcept {
 llvm::Expected<CompilerTarget>
 CompilerTarget::create(size_t numSites, Connectivity connectivity,
                        NativeOperations nativeOperations,
-                       std::optional<DurationUnit> durationUnit) {
+                       std::optional<DurationUnit> durationUnit,
+                       std::optional<std::string> name) {
   auto sites = makeDenseSites(numSites);
   if (!sites) {
     return sites.takeError();
   }
-  return createImpl(std::nullopt, std::move(*sites), std::move(connectivity),
-                    std::move(nativeOperations), std::move(durationUnit));
-}
-
-llvm::Expected<CompilerTarget>
-CompilerTarget::create(std::string name, size_t numSites,
-                       Connectivity connectivity,
-                       NativeOperations nativeOperations,
-                       std::optional<DurationUnit> durationUnit) {
-  auto sites = makeDenseSites(numSites);
-  if (!sites) {
-    return sites.takeError();
-  }
-  return createImpl(std::optional<std::string>(std::move(name)),
-                    std::move(*sites), std::move(connectivity),
+  return createImpl(std::move(name), std::move(*sites), std::move(connectivity),
                     std::move(nativeOperations), std::move(durationUnit));
 }
 
 llvm::Expected<CompilerTarget>
 CompilerTarget::create(std::vector<Site> sites, Connectivity connectivity,
                        NativeOperations nativeOperations,
-                       std::optional<DurationUnit> durationUnit) {
-  return createImpl(std::nullopt, std::move(sites), std::move(connectivity),
-                    std::move(nativeOperations), std::move(durationUnit));
-}
-
-llvm::Expected<CompilerTarget>
-CompilerTarget::create(std::string name, std::vector<Site> sites,
-                       Connectivity connectivity,
-                       NativeOperations nativeOperations,
-                       std::optional<DurationUnit> durationUnit) {
-  return createImpl(std::optional<std::string>(std::move(name)),
-                    std::move(sites), std::move(connectivity),
+                       std::optional<DurationUnit> durationUnit,
+                       std::optional<std::string> name) {
+  return createImpl(std::move(name), std::move(sites), std::move(connectivity),
                     std::move(nativeOperations), std::move(durationUnit));
 }
 

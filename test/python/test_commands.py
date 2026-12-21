@@ -140,8 +140,8 @@ def test_qpy_target_export(tmp_path: Path, gate_name: str, input_format: str, pa
     from qiskit.quantum_info import Statevector
 
     target = CompilerTarget(
-        "sparse device",
         [CompilerTarget.Site(2), CompilerTarget.Site(5)],
+        name="sparse device",
         connectivity=CompilerTarget.Connectivity.all_to_all(),
         native_operations=CompilerTarget.NativeOperations([
             CompilerTarget.OperationCapability(gate_name, 1, 3, canonical_name="u"),

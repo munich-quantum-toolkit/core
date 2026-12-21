@@ -1083,8 +1083,8 @@ def test_compile_program_rejects_early_target_output_without_consuming_input(out
 def test_qco_program_compiles_for_direct_sparse_target() -> None:
     """Expose direct target construction and typed QCO compilation."""
     target = CompilerTarget(
-        "sparse target",
         [CompilerTarget.Site(10), CompilerTarget.Site(20)],
+        name="sparse target",
         connectivity=CompilerTarget.Connectivity([(10, 20)]),
         native_operations=CompilerTarget.NativeOperations([
             CompilerTarget.OperationCapability("u", 1, 3),
@@ -2057,7 +2057,7 @@ def test_compiler_target_constructors_preserve_python_api() -> None:
     targets = [
         CompilerTarget(2, connectivity=connectivity, native_operations=unrestricted, duration_unit=duration_unit),
         CompilerTarget(
-            "dense", 2, connectivity=connectivity, native_operations=unrestricted, duration_unit=duration_unit
+            2, name="dense", connectivity=connectivity, native_operations=unrestricted, duration_unit=duration_unit
         ),
         CompilerTarget(
             sites,
@@ -2066,8 +2066,8 @@ def test_compiler_target_constructors_preserve_python_api() -> None:
             duration_unit=duration_unit,
         ),
         CompilerTarget(
-            "sparse",
             sites,
+            name="sparse",
             connectivity=connectivity,
             native_operations=CompilerTarget.NativeOperations([operation]),
             duration_unit=duration_unit,
@@ -2187,7 +2187,7 @@ def test_target_compilation_accepts_version_constraints(
 def test_compiler_target_construction_preserves_validation_errors() -> None:
     """Translate explicit C++ construction errors to Python ``ValueError``."""
     with pytest.raises(TypeError):
-        CompilerTarget(1)  # ty: ignore[no-matching-overload]
+        CompilerTarget(1)  # ty: ignore[missing-argument]
     for _ in range(2):
         with pytest.raises(ValueError, match="must contain at least one site"):
             CompilerTarget(

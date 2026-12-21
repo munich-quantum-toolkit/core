@@ -258,44 +258,16 @@ class CompilerTarget:
     these hardware facts with the format and program features accepted for execution.
     """
 
-    @overload
     def __init__(
         self,
-        num_sites: int,
+        sites: int | Sequence[CompilerTarget.Site],
         *,
         connectivity: CompilerTarget.Connectivity,
         native_operations: CompilerTarget.NativeOperations,
         duration_unit: CompilerTarget.DurationUnit | None = None,
-    ) -> None: ...
-    @overload
-    def __init__(
-        self,
-        name: str,
-        num_sites: int,
-        *,
-        connectivity: CompilerTarget.Connectivity,
-        native_operations: CompilerTarget.NativeOperations,
-        duration_unit: CompilerTarget.DurationUnit | None = None,
-    ) -> None: ...
-    @overload
-    def __init__(
-        self,
-        sites: Sequence[CompilerTarget.Site],
-        *,
-        connectivity: CompilerTarget.Connectivity,
-        native_operations: CompilerTarget.NativeOperations,
-        duration_unit: CompilerTarget.DurationUnit | None = None,
-    ) -> None: ...
-    @overload
-    def __init__(
-        self,
-        name: str,
-        sites: Sequence[CompilerTarget.Site],
-        *,
-        connectivity: CompilerTarget.Connectivity,
-        native_operations: CompilerTarget.NativeOperations,
-        duration_unit: CompilerTarget.DurationUnit | None = None,
-    ) -> None: ...
+        name: str | None = None,
+    ) -> None:
+        """Create a target with dense site IDs 0..sites-1 or detailed sites."""
 
     class DurationUnit:
         """Unit for raw target timing metadata."""

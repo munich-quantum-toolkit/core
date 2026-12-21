@@ -539,9 +539,9 @@ TEST(TargetEnvironmentTest, InvalidatesCachedAnalysisAfterAttributeChange) {
 TEST(CompilerTargetTest, ConstructsDenseUnnamedAllToAllTarget) {
   const auto target = valid(Target::create(3, Connectivity::allToAll(),
                                            NativeOperations::unrestricted()));
-  const auto named =
-      valid(Target::create("simulator", 2, Connectivity::allToAll(),
-                           NativeOperations::unrestricted()));
+  const auto named = valid(Target::create(2, Connectivity::allToAll(),
+                                          NativeOperations::unrestricted(),
+                                          std::nullopt, "simulator"));
 
   EXPECT_FALSE(target.name());
   ASSERT_TRUE(named.name());
@@ -772,11 +772,13 @@ TEST(CompilerTargetTest, RejectsInvalidMetadata) {
   expectInvalid(Target::create(std::vector<Site>{}, Connectivity::allToAll(),
                                NativeOperations::unrestricted()),
                 "Compiler target must contain at least one site");
-  expectInvalid(Target::create("", 1, Connectivity::allToAll(),
-                               NativeOperations::unrestricted()),
+  expectInvalid(Target::create(1, Connectivity::allToAll(),
+                               NativeOperations::unrestricted(), std::nullopt,
+                               ""),
                 "Compiler target name must not be empty when present");
-  expectInvalid(Target::create("invalid", 0, Connectivity::allToAll(),
-                               NativeOperations::unrestricted()),
+  expectInvalid(Target::create(0, Connectivity::allToAll(),
+                               NativeOperations::unrestricted(), std::nullopt,
+                               "invalid"),
                 "Compiler target must contain at least one site");
   expectInvalid(Target::create(
                     std::vector{valid(Site::create(1)), valid(Site::create(1))},
@@ -965,11 +967,10 @@ TEST(CompilerTargetTest, RoundTripsTypedCompilationTargetAttribute) {
       valid(OperationCapability::create("h", Arity::variadic(1), 0)),
       valid(OperationCapability::create("u1", 1, 1)),
   };
-  const auto target =
-      valid(Target::create("device", std::move(sites),
-                           Connectivity::fromCouplings({{7, 2}, {2, 11}}),
-                           NativeOperations::fromOperations(operations),
-                           valid(DurationUnit::create("ns", 0.5))));
+  const auto target = valid(Target::create(
+      std::move(sites), Connectivity::fromCouplings({{7, 2}, {2, 11}}),
+      NativeOperations::fromOperations(operations),
+      valid(DurationUnit::create("ns", 0.5)), "device"));
 
   const auto attribute = target.materialize(context);
   auto reconstructed = valid(Target::create(attribute));
