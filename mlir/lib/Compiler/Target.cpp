@@ -609,7 +609,8 @@ struct CompilerTarget::Storage {
   }
   [[nodiscard]] bool permitsPlacement(ArrayRef<SiteId> placement) const;
   /// Fill shortest distances and return whether every vertex was reached.
-  bool computeDistances(size_t source, MutableArrayRef<size_t> row) const;
+  bool computeDistances(size_t source, MutableArrayRef<uint32_t> row,
+                        MutableArrayRef<size_t> worklist) const;
 
   [[nodiscard]] bool supportsOperation(
       StringRef name, size_t arity, std::optional<size_t> numParameters,
@@ -644,7 +645,9 @@ struct CompilerTarget::Storage {
   SmallVector<Coupling, 0> interactionCouplings;
   // Keep per-site storage compact.
   SmallVector<SmallVector<size_t, 4>> adjacency;
-  mutable SmallVector<size_t> distances;
+  // The checked square site count bounds all finite distances below UINT32_MAX.
+  static constexpr auto UNREACHABLE = std::numeric_limits<uint32_t>::max();
+  mutable std::vector<uint32_t> distances;
   mutable std::once_flag distancesOnce;
   size_t maximumDegree = 0;
   NativeOperations::Kind nativeOperationsKind;
@@ -677,24 +680,21 @@ CompilerTarget::Storage::Storage(
       operations(std::move(targetOperations)) {}
 
 bool CompilerTarget::Storage::computeDistances(
-    size_t source, MutableArrayRef<size_t> row) const {
+    size_t source, MutableArrayRef<uint32_t> row,
+    MutableArrayRef<size_t> worklist) const {
   row[source] = 0;
-  SmallVector<size_t> worklist{source};
-  worklist.reserve(row.size());
-  for (size_t cursor = 0; cursor < worklist.size(); ++cursor) {
-    if (worklist.size() == row.size()) {
-      return true;
-    }
+  worklist[0] = source;
+  size_t end = 1;
+  for (size_t cursor = 0; cursor < end && end < row.size(); ++cursor) {
     const auto vertex = worklist[cursor];
     for (const auto neighbour : adjacency[vertex]) {
-      if (row[neighbour] != std::numeric_limits<size_t>::max()) {
-        continue;
+      if (row[neighbour] == UNREACHABLE) {
+        row[neighbour] = row[vertex] + 1;
+        worklist[end++] = neighbour;
       }
-      row[neighbour] = row[vertex] + 1;
-      worklist.emplace_back(neighbour);
     }
   }
-  return false;
+  return end == row.size();
 }
 
 bool CompilerTarget::Storage::permitsPlacement(
@@ -775,9 +775,9 @@ llvm::Error CompilerTarget::Storage::initialize(bool deviceConstraints) {
       return invalidTarget(
           "Compiler target topology distance matrix is too large");
     }
-    constexpr auto unreachable = std::numeric_limits<size_t>::max();
-    SmallVector<size_t> row(sites.size(), unreachable);
-    if (!computeDistances(0, row)) {
+    SmallVector<uint32_t> row(sites.size(), UNREACHABLE);
+    SmallVector<size_t> worklist(sites.size());
+    if (!computeDistances(0, row, worklist)) {
       return invalidTarget("Compiler target topology must be connected");
     }
   } else {
@@ -1625,17 +1625,18 @@ size_t CompilerTarget::distanceBetween(size_t source, size_t target) const {
   return distanceMatrix()[(source * numSites()) + target];
 }
 
-ArrayRef<size_t> CompilerTarget::distanceMatrix() const {
+ArrayRef<uint32_t> CompilerTarget::distanceMatrix() const {
   if (connectivityKind() == Connectivity::Kind::AllToAll) {
     return {};
   }
   std::call_once(storage_->distancesOnce, [&] {
-    storage_->distances.assign(numSites() * numSites(),
-                               std::numeric_limits<size_t>::max());
-    for (size_t vertex = 0; vertex < numSites(); ++vertex) {
-      storage_->computeDistances(vertex,
-                                 MutableArrayRef<size_t>(storage_->distances)
-                                     .slice(vertex * numSites(), numSites()));
+    const auto n = numSites();
+    storage_->distances.assign(n * n, Storage::UNREACHABLE);
+    SmallVector<size_t> worklist(n);
+    MutableArrayRef<uint32_t> distances(storage_->distances);
+    for (size_t vertex = 0; vertex < n; ++vertex) {
+      storage_->computeDistances(vertex, distances.slice(vertex * n, n),
+                                 worklist);
     }
   });
   return storage_->distances;

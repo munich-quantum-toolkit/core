@@ -647,7 +647,7 @@ TEST(CompilerTargetTest, CanonicalizesConnectedTopologyAndCachesDistances) {
   EXPECT_EQ(target.distanceBetween(0, 2), 2);
   EXPECT_EQ(target.distanceBetween(2, 0), 2);
   EXPECT_EQ(target.distanceMatrix(),
-            (llvm::ArrayRef<size_t>{0, 1, 2, 1, 0, 1, 2, 1, 0}));
+            (llvm::ArrayRef<uint32_t>{0, 1, 2, 1, 0, 1, 2, 1, 0}));
   // Exercise shared ownership through the copy constructor.
   // NOLINTNEXTLINE(performance-unnecessary-copy-initialization)
   const auto copy = target;
