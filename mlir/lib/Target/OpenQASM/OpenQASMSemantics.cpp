@@ -463,7 +463,7 @@ private:
   struct Induction {
     std::optional<unsigned> dimension;
     int64_t start = 0;
-    int64_t stop = 0;
+    int64_t last = 0;
     // Zero denotes an unknown or empty range.
     int64_t step = 0;
   };
@@ -782,7 +782,7 @@ private:
       }
       const auto& coefficient = form.coefficients[*iv.dimension];
       extreme +=
-          coefficient * ((coefficient > 0) == upper ? iv.stop : iv.start);
+          coefficient * ((coefficient > 0) == upper ? iv.last : iv.start);
     }
     return upper ? extreme <= bound : extreme >= bound;
   }
@@ -4377,7 +4377,7 @@ private:
         !loopVariantScalars.contains(expr.variable)) {
       return IndexedWrite{bit.reg, expr.variable, 1, 0};
     }
-    if (!bit.provenInBounds) {
+    if (bit.sign == frontend::BitReference::IndexSign::Unknown) {
       return std::nullopt;
     }
     const auto form = buildAffineForm(*bit.dynamicIndex);
@@ -4464,12 +4464,9 @@ private:
     }
     const auto& [reg, scalar, scale, offset] = write;
     const auto width = static_cast<int64_t>(program.registers[reg].width);
-    auto first = llvm::DynamicAPInt(iv.start) * scale + offset;
-    auto last = llvm::DynamicAPInt(iv.stop) * scale + offset;
-    const auto stride = abs(llvm::DynamicAPInt(iv.step) * scale);
-    // Only visited indices must be in bounds. The inclusive stop can be
-    // outside.
-    last -= (last - first) % stride;
+    auto first = DynamicAPInt(iv.start) * scale + offset;
+    auto last = DynamicAPInt(iv.last) * scale + offset;
+    const auto stride = abs(DynamicAPInt(iv.step) * scale);
     if (first < 0 && last < 0) {
       first += width;
       last += width;
@@ -5435,11 +5432,15 @@ private:
       if (affineEndpoints && delta && isAffineConstant(*startForm) &&
           isAffineConstant(*stopForm)) {
         induction.start = static_cast<int64_t>(startForm->constant);
-        induction.stop = static_cast<int64_t>(stopForm->constant);
-        nonempty = *delta > 0 ? induction.start <= induction.stop
-                              : induction.start >= induction.stop;
-        if (*nonempty && (type == ScalarType::Int ||
-                          std::min(induction.start, induction.stop) >= 0)) {
+        const auto stop = static_cast<int64_t>(stopForm->constant);
+        nonempty =
+            *delta > 0 ? induction.start <= stop : induction.start >= stop;
+        if (*nonempty &&
+            (type == ScalarType::Int || std::min(induction.start, stop) >= 0)) {
+          // A stride can skip the inclusive stop. The distance may exceed i64.
+          const auto distance = stopForm->constant - startForm->constant;
+          induction.last = static_cast<int64_t>(
+              stopForm->constant - distance % abs(DynamicAPInt(*delta)));
           induction.step = *delta;
         }
       } else if (first.kind == ExpressionKind::Constant &&
@@ -5456,7 +5457,17 @@ private:
       result.provenPositiveRange =
           affineEndpoints && delta && *delta > 0 &&
           provesBound(*stopForm, Bound::UB, AFFINE_MAX - *delta);
-      if (result.provenPositiveRange) {
+      if (induction.step != 0 && !result.provenPositiveRange) {
+        // Keep a known descending range countable even through scalar aliases.
+        const auto fold = [&](ExpressionId& id, int64_t value) {
+          if (program.expressions[id].kind != ExpressionKind::Constant) {
+            id = addConstant({.type = ScalarType::Int, .value = value});
+          }
+        };
+        fold(result.start, induction.start);
+        fold(result.step, induction.step);
+        fold(result.stop, static_cast<int64_t>(stopForm->constant));
+      } else if (result.provenPositiveRange) {
         const auto expandedStart = expandAffineScalarValues(result.start);
         const auto expandedStop = expandAffineScalarValues(result.stop);
         assert(expandedStart && expandedStop &&
@@ -5498,6 +5509,9 @@ private:
       // Append the induction coefficient to the two inclusive bounds.
       auto lower = negateAffineForm(*startForm);
       lower.coefficients.emplace_back(1);
+      if (induction.step != 0) {
+        stopForm->constant = DynamicAPInt(induction.last);
+      }
       stopForm->coefficients.emplace_back(-1);
       affineDomain.addInequality(affineConstraint(lower));
       affineDomain.addInequality(affineConstraint(*stopForm));
@@ -6441,6 +6455,7 @@ private:
     if (reference.slice && program.registers[reg].isScalar) {
       return fail(reference.location, "cannot slice a scalar bit");
     }
+    using IndexSign = frontend::BitReference::IndexSign;
     const auto makeReference = [&](ExpressionId index) {
       frontend::BitReference result{.reg = reg};
       const auto& expression = program.expressions[index];
@@ -6449,7 +6464,7 @@ private:
             static_cast<uint64_t>(std::get<int64_t>(expression.constant));
       } else {
         result.dynamicIndex = index;
-        result.provenInBounds = true;
+        result.sign = IndexSign::NonNegative;
       }
       return result;
     };
@@ -6493,7 +6508,17 @@ private:
       bits.push_back(makeReference(*normalized));
       return success();
     }
-    bits.push_back({.reg = reg, .dynamicIndex = dynamic});
+    // A descending loop has no affine dimension, but its induction variable
+    // can still have a known sign throughout the loop.
+    frontend::BitReference bit{.reg = reg, .dynamicIndex = dynamic};
+    if (const auto write = indexedBit(bit)) {
+      const auto& [regId, scalar, scale, offset] = *write;
+      const auto iv = activeInductions.lookup(scalar);
+      if (indexRange(*write, iv)) {
+        bit.sign = iv.start < 0 ? IndexSign::Negative : IndexSign::NonNegative;
+      }
+    }
+    bits.push_back(bit);
     return success();
   }
 

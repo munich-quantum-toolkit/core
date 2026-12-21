@@ -158,8 +158,9 @@ struct BitReference {
   RegisterId reg = 0;
   uint64_t index = 0;
   std::optional<ExpressionId> dynamicIndex;
-  /// Semantic analysis proved bounds for this nonconstant index.
-  bool provenInBounds = false;
+  /// Proven indices need no runtime check for negative indexing.
+  enum class IndexSign : uint8_t { Unknown, NonNegative, Negative };
+  IndexSign sign = IndexSign::Unknown;
 };
 
 struct BitVectorExpression {

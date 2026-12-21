@@ -342,8 +342,9 @@ positive constant-step `for` induction variables, known scalar values, negation,
 addition, subtraction, multiplication by an integer constant, and
 value-preserving `int`/`uint` casts. Assignments and control-flow joins preserve
 a scalar value only while its affine form remains known. A nested loop bound can
-use proven induction variables from enclosing loops. The proof treats an
-inclusive range as its full interval and does not use the step's congruence.
+use proven induction variables from enclosing loops. For constant ranges, the
+proof considers the interval from the first to the last index visited, including
+any skipped indices between them.
 
 The frontend normalizes negative indices relative to the register width when it
 can prove their sign. It rejects measurement-derived values, indices whose sign
