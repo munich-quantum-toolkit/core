@@ -138,8 +138,8 @@ optimized = qco.copy()
 optimized.run_pass_pipeline("simplify-quantum")
 final_qc = optimized.to_qc(copy=True)
 
-before = qc.num_gates()
-after = final_qc.num_gates()
+before = qc.inspect().num_gates
+after = final_qc.inspect().num_gates
 assert (before, after) == (4, 2)
 print(f"Gate count: {before} → {after}")
 final_qc.to_qiskit().draw("mpl")
@@ -201,8 +201,8 @@ compiled = compile_program(source, output=OutputFormat.QC)
 np.testing.assert_allclose(
     build_functionality(automatic), original_matrix, rtol=0, atol=1e-12
 )
-print(f"Imported QC gates: {imported.num_gates()}")
-print(f"Final QC gates: {compiled.num_gates()}")
+print(f"Imported QC gates: {imported.inspect().num_gates}")
+print(f"Final QC gates: {compiled.inspect().num_gates}")
 ```
 
 Inspect the optimized QCO and final QC below. The conversion back to reference
@@ -262,7 +262,7 @@ for hadamards in range(5):
         rtol=0,
         atol=1e-12,
     )
-    gates = simplified.num_gates()
+    gates = simplified.inspect().num_gates
     assert gates == 1 + hadamards % 2
     print(f"{hadamards} Hadamards → {gates} total gates")
 ```

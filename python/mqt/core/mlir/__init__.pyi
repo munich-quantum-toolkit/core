@@ -927,37 +927,48 @@ class QuantumProgramInfo:
 
     @property
     def num_gates(self) -> int:
-        """MQT Core's static entry-point gate count.
+        """MQT Core's static gate count of the entry-point IR.
 
-        See :meth:`QCProgram.num_gates`.
+        Unitary operations, measurements, and resets each count once. Barriers are
+        excluded. Each modifier or call counts once without expanding its body. Gates
+        in every control-flow region count once, regardless of runtime paths or loop
+        iterations.
         """
 
     @property
     def num_single_qubit_gates(self) -> int:
-        """Static single-qubit gate count.
+        """Gates acting on exactly one qubit.
 
-        See :meth:`QCProgram.num_single_qubit_gates`.
+        Uses the counting rules of :attr:`num_gates`, including measurements and
+        resets.
         """
 
     @property
     def num_two_qubit_gates(self) -> int:
-        """Static two-qubit gate count.
+        """Gates acting on exactly two qubits.
 
-        See :meth:`QCProgram.num_two_qubit_gates`.
+        Uses the counting rules of :attr:`num_gates`.
         """
 
     @property
     def gate_counts(self) -> dict[str, int]:
-        """Entry-point gate histogram.
+        """Entry-point gate histogram by name.
 
-        See :meth:`QCProgram.gate_counts`.
+        Uses the counting rules of :attr:`num_gates`. Controls on a single primitive
+        gate add a ``c`` per control: ``cx``, ``ccx``.
+        Other single-gate modifiers use ``inv(h)``, ``pow(rx)``, or ``ctrl(inv(x))``;
+        multiple controls use ``ctrl(2,inv(x))``. Parameters do not split buckets.
+        Composite bodies or unused modifier targets retain ``ctrl``, ``inv``, or
+        ``pow``. Calls use the callee name; explicit phases use ``gphase``.
         """
 
     @property
     def control_flow_counts(self) -> dict[str, int]:
         """Entry-point control-flow histogram.
 
-        See :meth:`QCProgram.control_flow_counts`.
+        Keys are full MLIR names such as ``scf.for`` and ``qco.if``. Every region is
+        visited once, without expanding calls. Region terminators such as
+        ``scf.yield`` are excluded.
         """
 
     @property
@@ -1159,46 +1170,6 @@ class QCProgram(Program):
         full operation counts.
         """
 
-    def num_gates(self) -> int:
-        """Return MQT Core's static gate count of the entry-point IR.
-
-        Unitary operations, measurements, and resets each count once. Barriers are
-        excluded. Each modifier or call counts once without expanding its body. Gates
-        in every control-flow region count once, regardless of runtime paths or loop
-        iterations.
-        """
-
-    def num_single_qubit_gates(self) -> int:
-        """Count gates acting on exactly one qubit.
-
-        Uses the counting rules of :meth:`num_gates`, including measurements and resets.
-        """
-
-    def num_two_qubit_gates(self) -> int:
-        """Count gates acting on exactly two qubits.
-
-        Uses the counting rules of :meth:`num_gates`.
-        """
-
-    def gate_counts(self) -> dict[str, int]:
-        """Count entry-point gates by name.
-
-        Uses the counting rules of :meth:`num_gates`. Controls on a single primitive
-        gate add a ``c`` per control: ``cx``, ``ccx``.
-        Other single-gate modifiers use ``inv(h)``, ``pow(rx)``, or ``ctrl(inv(x))``;
-        multiple controls use ``ctrl(2,inv(x))``. Parameters do not split buckets.
-        Composite bodies or unused modifier targets retain ``ctrl``, ``inv``, or
-        ``pow``. Calls use the callee name; explicit phases use ``gphase``.
-        """
-
-    def control_flow_counts(self) -> dict[str, int]:
-        """Count entry-point control-flow operations.
-
-        Keys are full MLIR names such as ``scf.for`` and ``qco.if``. Every region is
-        visited once, without expanding calls. Region terminators
-        such as ``scf.yield`` are excluded.
-        """
-
     @property
     def parameters(self) -> list[str]:
         """Bindable input names in argument order. If no input is named, use current argument positions (arg0, arg1, etc.)."""
@@ -1360,46 +1331,6 @@ class QCOProgram(Program):
 
         Returns a :class:`QuantumProgramInfo` snapshot with gate, control-flow, and
         full operation counts.
-        """
-
-    def num_gates(self) -> int:
-        """Return MQT Core's static gate count of the entry-point IR.
-
-        Unitary operations, measurements, and resets each count once. Barriers are
-        excluded. Each modifier or call counts once without expanding its body. Gates
-        in every control-flow region count once, regardless of runtime paths or loop
-        iterations.
-        """
-
-    def num_single_qubit_gates(self) -> int:
-        """Count gates acting on exactly one qubit.
-
-        Uses the counting rules of :meth:`num_gates`, including measurements and resets.
-        """
-
-    def num_two_qubit_gates(self) -> int:
-        """Count gates acting on exactly two qubits.
-
-        Uses the counting rules of :meth:`num_gates`.
-        """
-
-    def gate_counts(self) -> dict[str, int]:
-        """Count entry-point gates by name.
-
-        Uses the counting rules of :meth:`num_gates`. Controls on a single primitive
-        gate add a ``c`` per control: ``cx``, ``ccx``.
-        Other single-gate modifiers use ``inv(h)``, ``pow(rx)``, or ``ctrl(inv(x))``;
-        multiple controls use ``ctrl(2,inv(x))``. Parameters do not split buckets.
-        Composite bodies or unused modifier targets retain ``ctrl``, ``inv``, or
-        ``pow``. Calls use the callee name; explicit phases use ``gphase``.
-        """
-
-    def control_flow_counts(self) -> dict[str, int]:
-        """Count entry-point control-flow operations.
-
-        Keys are full MLIR names such as ``scf.for`` and ``qco.if``. Every region is
-        visited once, without expanding calls. Region terminators
-        such as ``scf.yield`` are excluded.
         """
 
     @property

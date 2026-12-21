@@ -80,7 +80,7 @@ TEST(GenerateProgramTest, RoutingRespectsSiteIdsAndSeed) {
   EXPECT_EQ(routing.program.str(), replay.program.str());
   std::ranges::sort(routing.initialLayout);
   EXPECT_EQ(routing.initialLayout, (std::vector<int64_t>{3, 7, 21}));
-  const auto counts = routing.program.gateCounts();
+  const auto counts = routing.program.inspect().gateCounts;
   EXPECT_EQ(counts.at("rxx"), 3U);
   EXPECT_EQ(counts.at("r"), 9U);
   EXPECT_TRUE(succeeded(std::move(routing.program).intoQCO()));
@@ -97,7 +97,7 @@ TEST(GenerateProgramTest, RoutingUsesVariadicControls) {
       })));
   ASSERT_TRUE(target.supports(Target::GateKind::CX));
   const auto routing = value(generateRoutingBenchmark(target, 1));
-  EXPECT_EQ(routing.program.gateCounts().at("cx"), 1U);
+  EXPECT_EQ(routing.program.inspect().gateCounts.at("cx"), 1U);
   EXPECT_TRUE(routing.swaps.empty());
   auto impossible = generateRoutingBenchmark(target, 6, 42, 1);
   EXPECT_FALSE(impossible);
@@ -116,7 +116,7 @@ TEST(GenerateProgramTest, RoutesWideFullyConnectedTarget) {
                      })));
   const auto routing = value(generateRoutingBenchmark(target, 2));
   EXPECT_EQ(routing.initialLayout.size(), width);
-  EXPECT_EQ(routing.program.gateCounts().at("cx"), width / 2);
+  EXPECT_EQ(routing.program.inspect().gateCounts.at("cx"), width / 2);
 }
 
 TEST(GenerateProgramTest, RoutingRejectsUnsupportedGateSignaturesAndAngles) {

@@ -70,14 +70,29 @@ struct QuantumProgramInfo {
   std::vector<uint64_t> staticQubits;
   /// Whether the module contains branching or region-based control flow.
   bool hasControlFlow = false;
-  /// Entry-point gate counts with the same semantics as
-  /// QuantumProgram::numGates().
+  /// MQT Core's static gate count of the entry-point IR.
+  ///
+  /// Unitary operations, measurements, and resets each count once. Barriers
+  /// are excluded. Each modifier or call counts once without expanding its
+  /// body. Gates in every control-flow region count once, regardless of runtime
+  /// paths or loop iterations.
   size_t numGates = 0;
+  /// Gates acting on exactly one qubit, including measurements and resets.
   size_t numSingleQubitGates = 0;
+  /// Gates acting on exactly two qubits.
   size_t numTwoQubitGates = 0;
-  /// Entry-point gate histogram, as in QuantumProgram::gateCounts().
+  /// Entry-point gate histogram by name.
+  ///
+  /// Controls on a single primitive gate add a `c` per control: `cx`, `ccx`.
+  /// Other single-gate modifiers use `inv(h)`, `pow(rx)`, or `ctrl(inv(x))`;
+  /// multiple controls use `ctrl(2,inv(x))`. Parameters do not split buckets.
+  /// Composite bodies or unused modifier targets retain `ctrl`, `inv`, or
+  /// `pow`. Unitary calls use the callee name; explicit phases use `gphase`.
   std::map<std::string, size_t> gateCounts;
-  /// Entry-point branches and region-based control flow by MLIR operation name.
+  /// Entry-point control-flow operations by full MLIR name.
+  ///
+  /// Keys are names such as `scf.for` and `qco.if`. Every region is visited
+  /// once, without expanding calls. Region terminators are excluded.
   std::map<std::string, size_t> controlFlowCounts;
   /// All operations in the module, as in Program::operationCounts().
   std::map<std::string, size_t> operationCounts;
@@ -215,41 +230,6 @@ public:
   /// Return bindable input names in argument order. If no input is named,
   /// use current argument positions (arg0, arg1, etc.).
   [[nodiscard]] std::vector<std::string> parameters() const;
-
-  /// Return MQT Core's static gate count of the entry-point IR.
-  ///
-  /// Unitary operations, measurements, and resets each count once. Barriers
-  /// are excluded. Each modifier or call counts once without expanding its
-  /// body. Gates in every control-flow region count once, regardless of runtime
-  /// paths or loop iterations.
-  [[nodiscard]] size_t numGates() const;
-
-  /// Count gates acting on exactly one qubit.
-  ///
-  /// Uses the rules of numGates(), including measurements and resets.
-  [[nodiscard]] size_t numSingleQubitGates() const;
-
-  /// Count gates acting on exactly two qubits.
-  ///
-  /// Uses the rules of numGates().
-  [[nodiscard]] size_t numTwoQubitGates() const;
-
-  /// Count entry-point gates by name.
-  ///
-  /// Uses the rules of numGates(). Controls on a single primitive gate add a
-  /// `c` per control: `cx`, `ccx`.
-  /// Other single-gate modifiers use `inv(h)`, `pow(rx)`, or `ctrl(inv(x))`;
-  /// multiple controls use `ctrl(2,inv(x))`. Parameters do not split buckets.
-  /// Composite bodies or unused modifier targets retain `ctrl`, `inv`, or
-  /// `pow`. Unitary calls use the callee name; explicit phases use `gphase`.
-  [[nodiscard]] std::map<std::string, size_t> gateCounts() const;
-
-  /// Count entry-point control-flow operations.
-  ///
-  /// Keys are full MLIR names such as `scf.for` and `qco.if`.
-  /// Visit every region once, without expanding calls.
-  /// Region terminators such as `scf.yield` are excluded.
-  [[nodiscard]] std::map<std::string, size_t> controlFlowCounts() const;
 
 protected:
   using Program::Program;

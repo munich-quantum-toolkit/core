@@ -785,14 +785,14 @@ TEST(CompilerVerification, RemovesPhasesOnlyOnFullyMeasuredSupports) {
     ASSERT_TRUE(succeeded(program));
     ASSERT_TRUE(
         succeeded(program->compileForTarget(environment, {.verify = true})));
-    EXPECT_EQ(program->numTwoQubitGates(), expected);
+    EXPECT_EQ(program->inspect().numTwoQubitGates, expected);
   }
 
   auto partial =
       fromQASM("qubit[3] q; bit c; h q; cz q[0], q[1]; c = measure q[0];");
   ASSERT_TRUE(succeeded(partial));
   ASSERT_TRUE(succeeded(partial->compileForTarget(environment)));
-  EXPECT_NE(partial->numTwoQubitGates(), 0U);
+  EXPECT_NE(partial->inspect().numTwoQubitGates, 0U);
 }
 
 TEST(CompilerVerification, DropsFinalRotationIntroducedBySynthesis) {
@@ -803,7 +803,7 @@ TEST(CompilerVerification, DropsFinalRotationIntroducedBySynthesis) {
   ASSERT_TRUE(
       succeeded(program->compileForTarget(environment, {.verify = true})));
   // Count the initial Z rotation, the quarter turn and the measurement.
-  EXPECT_LE(program->numGates(), 3U);
+  EXPECT_LE(program->inspect().numGates, 3U);
 }
 
 TEST(CompilerVerification, ChecksRoutedReadoutByDestination) {

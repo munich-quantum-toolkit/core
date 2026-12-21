@@ -269,72 +269,16 @@ leave the program modified. Use ``copy=True`` to preserve the input.)pb");
 
 template <class T>
 static void registerInspection(nb::class_<T, mlir::Program>& binding) {
-  binding
-      .def(
-          "inspect",
-          [](const T& program) {
-            requireValid(program);
-            return program.inspect();
-          },
-          R"pb(Inspect quantum resources and static IR statistics.
+  binding.def(
+      "inspect",
+      [](const T& program) {
+        requireValid(program);
+        return program.inspect();
+      },
+      R"pb(Inspect quantum resources and static IR statistics.
 
 Returns a :class:`QuantumProgramInfo` snapshot with gate, control-flow, and
-full operation counts.)pb")
-      .def(
-          "num_gates",
-          [](const T& program) {
-            requireValid(program);
-            return program.numGates();
-          },
-          R"pb(Return MQT Core's static gate count of the entry-point IR.
-
-Unitary operations, measurements, and resets each count once. Barriers are
-excluded. Each modifier or call counts once without expanding its body. Gates
-in every control-flow region count once, regardless of runtime paths or loop
-iterations.)pb")
-      .def(
-          "num_single_qubit_gates",
-          [](const T& program) {
-            requireValid(program);
-            return program.numSingleQubitGates();
-          },
-          R"pb(Count gates acting on exactly one qubit.
-
-Uses the counting rules of :meth:`num_gates`, including measurements and resets.)pb")
-      .def(
-          "num_two_qubit_gates",
-          [](const T& program) {
-            requireValid(program);
-            return program.numTwoQubitGates();
-          },
-          R"pb(Count gates acting on exactly two qubits.
-
-Uses the counting rules of :meth:`num_gates`.)pb")
-      .def(
-          "gate_counts",
-          [](const T& program) {
-            requireValid(program);
-            return program.gateCounts();
-          },
-          R"pb(Count entry-point gates by name.
-
-Uses the counting rules of :meth:`num_gates`. Controls on a single primitive
-gate add a ``c`` per control: ``cx``, ``ccx``.
-Other single-gate modifiers use ``inv(h)``, ``pow(rx)``, or ``ctrl(inv(x))``;
-multiple controls use ``ctrl(2,inv(x))``. Parameters do not split buckets.
-Composite bodies or unused modifier targets retain ``ctrl``, ``inv``, or
-``pow``. Calls use the callee name; explicit phases use ``gphase``.)pb")
-      .def(
-          "control_flow_counts",
-          [](const T& program) {
-            requireValid(program);
-            return program.controlFlowCounts();
-          },
-          R"pb(Count entry-point control-flow operations.
-
-Keys are full MLIR names such as ``scf.for`` and ``qco.if``. Every region is
-visited once, without expanding calls. Region terminators
-such as ``scf.yield`` are excluded.)pb");
+full operation counts.)pb");
 }
 
 template <class ProgramType>
@@ -2227,23 +2171,39 @@ Includes declarations in helper functions and excludes nested modules.)pb")
 Includes branches and region-control operations in helper functions, but
 excludes nested modules.)pb")
       .def_ro("num_gates", &mlir::QuantumProgramInfo::numGates,
-              "MQT Core's static entry-point gate count.\n\nSee "
-              ":meth:`QCProgram.num_gates`.")
+              R"pb(MQT Core's static gate count of the entry-point IR.
+
+Unitary operations, measurements, and resets each count once. Barriers are
+excluded. Each modifier or call counts once without expanding its body. Gates
+in every control-flow region count once, regardless of runtime paths or loop
+iterations.)pb")
       .def_ro("num_single_qubit_gates",
               &mlir::QuantumProgramInfo::numSingleQubitGates,
-              "Static single-qubit gate count.\n\n"
-              "See :meth:`QCProgram.num_single_qubit_gates`.")
+              R"pb(Gates acting on exactly one qubit.
+
+Uses the counting rules of :attr:`num_gates`, including measurements and
+resets.)pb")
       .def_ro("num_two_qubit_gates",
               &mlir::QuantumProgramInfo::numTwoQubitGates,
-              "Static two-qubit gate count.\n\n"
-              "See :meth:`QCProgram.num_two_qubit_gates`.")
-      .def_ro(
-          "gate_counts", &mlir::QuantumProgramInfo::gateCounts,
-          "Entry-point gate histogram.\n\nSee :meth:`QCProgram.gate_counts`.")
+              R"pb(Gates acting on exactly two qubits.
+
+Uses the counting rules of :attr:`num_gates`.)pb")
+      .def_ro("gate_counts", &mlir::QuantumProgramInfo::gateCounts,
+              R"pb(Entry-point gate histogram by name.
+
+Uses the counting rules of :attr:`num_gates`. Controls on a single primitive
+gate add a ``c`` per control: ``cx``, ``ccx``.
+Other single-gate modifiers use ``inv(h)``, ``pow(rx)``, or ``ctrl(inv(x))``;
+multiple controls use ``ctrl(2,inv(x))``. Parameters do not split buckets.
+Composite bodies or unused modifier targets retain ``ctrl``, ``inv``, or
+``pow``. Calls use the callee name; explicit phases use ``gphase``.)pb")
       .def_ro("control_flow_counts",
               &mlir::QuantumProgramInfo::controlFlowCounts,
-              "Entry-point control-flow histogram.\n\n"
-              "See :meth:`QCProgram.control_flow_counts`.")
+              R"pb(Entry-point control-flow histogram.
+
+Keys are full MLIR names such as ``scf.for`` and ``qco.if``. Every region is
+visited once, without expanding calls. Region terminators such as
+``scf.yield`` are excluded.)pb")
       .def_ro("operation_counts", &mlir::QuantumProgramInfo::operationCounts,
               "Full module operation histogram.\n\n"
               "See :meth:`Program.operation_counts`.");

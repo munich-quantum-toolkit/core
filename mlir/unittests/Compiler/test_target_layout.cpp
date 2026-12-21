@@ -258,7 +258,7 @@ TEST_F(CompilerPipelineTest, ElidesTensorBackedSwapsBeforeFusionAndRouting) {
     ASSERT_TRUE(mlir::succeeded(program));
     ASSERT_TRUE(mlir::succeeded(program->compileForTarget(TargetEnvironment(
         makeSparseUCZTarget(true), makePayloadSpecification()))));
-    EXPECT_EQ(program->numTwoQubitGates(), expectedTwoQubitGates);
+    EXPECT_EQ(program->inspect().numTwoQubitGates, expectedTwoQubitGates);
     const auto counts =
         qco::sample(mlir::mqt::getEntryPoint(program->module()), 1, 42);
     ASSERT_TRUE(succeeded(counts));
@@ -286,7 +286,7 @@ TEST_F(CompilerPipelineTest, FoldsRepeatedTensorAccessBeforePlacement) {
   MQT_ASSERT_SUCCESS(program);
   ASSERT_TRUE(succeeded(program->compileForTarget(TargetEnvironment(
       makeSparseUCZTarget(false), makePayloadSpecification()))));
-  EXPECT_EQ(program->numGates(), 0U);
+  EXPECT_EQ(program->inspect().numGates, 0U);
 }
 
 TEST_F(CompilerPipelineTest, ElidesDecomposedSwapsAroundAnInteraction) {
@@ -315,11 +315,11 @@ TEST_F(CompilerPipelineTest, ElidesDecomposedSwapsAroundAnInteraction) {
         "mqt-target-prepare,elide-permutations{terminal-only=true}", {}, &line,
         true)));
     ASSERT_TRUE(succeeded(qco::verifyLinearity(sparse.module())));
-    EXPECT_EQ(sparse.numTwoQubitGates(), 4U);
+    EXPECT_EQ(sparse.inspect().numTwoQubitGates, 4U);
 
     ASSERT_TRUE(succeeded(program->compileForTarget(
         TargetEnvironment(target, makePayloadSpecification()))));
-    EXPECT_EQ(program->numTwoQubitGates(), 1U);
+    EXPECT_EQ(program->inspect().numTwoQubitGates, 1U);
     const auto counts =
         qco::sample(mlir::mqt::getEntryPoint(program->module()), 1, 42);
     ASSERT_TRUE(succeeded(counts));
@@ -355,7 +355,7 @@ TEST_F(CompilerPipelineTest, ElidesSwapsOnCalibratedPairs) {
   ASSERT_TRUE(succeeded(program));
   ASSERT_TRUE(succeeded(program->compileForTarget(
       TargetEnvironment(target, makePayloadSpecification()))));
-  EXPECT_EQ(program->numTwoQubitGates(), 2U);
+  EXPECT_EQ(program->inspect().numTwoQubitGates, 2U);
   const auto counts =
       qco::sample(mlir::mqt::getEntryPoint(program->module()), 64, 42);
   ASSERT_TRUE(succeeded(counts));
@@ -389,7 +389,7 @@ TEST_F(CompilerPipelineTest, KeepsDecomposedSwapBeforeSiteSpecificReset) {
   auto prepared = program->copy();
   ASSERT_TRUE(succeeded(prepared.runPassPipeline(
       "mqt-target-prepare,elide-permutations", {}, &environment, true)));
-  EXPECT_EQ(prepared.numTwoQubitGates(), 3U);
+  EXPECT_EQ(prepared.inspect().numTwoQubitGates, 3U);
 
   ASSERT_TRUE(succeeded(program->compileForTarget(environment)));
   const auto counts =
@@ -449,7 +449,8 @@ TEST_F(CompilerPipelineTest, ChoosesCNOTPhaseNetworkAfterNativeLowering) {
     auto ordinary = input->copy();
     auto candidate = input->copy();
     ASSERT_TRUE(succeeded(candidate.runPassPipeline("mqt-qco-default")));
-    ASSERT_LT(candidate.numTwoQubitGates(), ordinary.numTwoQubitGates());
+    ASSERT_LT(candidate.inspect().numTwoQubitGates,
+              ordinary.inspect().numTwoQubitGates);
     if (takeCandidate) {
       auto unplaced = input->copy();
       const TargetEnvironment gateSet(
@@ -458,7 +459,8 @@ TEST_F(CompilerPipelineTest, ChoosesCNOTPhaseNetworkAfterNativeLowering) {
                   environment.target().operations()))),
           makePayloadSpecification());
       ASSERT_TRUE(succeeded(unplaced.compileForTarget(gateSet, options)));
-      EXPECT_EQ(unplaced.numTwoQubitGates(), candidate.numTwoQubitGates());
+      EXPECT_EQ(unplaced.inspect().numTwoQubitGates,
+                candidate.inspect().numTwoQubitGates);
       EXPECT_FALSE(unplaced.module()->hasAttr("mqt.layout"));
     }
     // Force both alternatives through the single-path lowering recipe.
@@ -471,10 +473,12 @@ TEST_F(CompilerPipelineTest, ChoosesCNOTPhaseNetworkAfterNativeLowering) {
     }
     const auto& better = takeCandidate ? candidate : ordinary;
     const auto& worse = takeCandidate ? ordinary : candidate;
-    ASSERT_LT(better.numTwoQubitGates(), worse.numTwoQubitGates());
+    ASSERT_LT(better.inspect().numTwoQubitGates,
+              worse.inspect().numTwoQubitGates);
     auto compiled = input->copy();
     ASSERT_TRUE(succeeded(compiled.compileForTarget(environment, options)));
-    EXPECT_LE(compiled.numTwoQubitGates(), better.numTwoQubitGates());
+    EXPECT_LE(compiled.inspect().numTwoQubitGates,
+              better.inspect().numTwoQubitGates);
     auto layout = mlir::mqt::QubitLayout::fromAttr(
         compiled.module()->getAttr("mqt.layout"),
         [&] { return compiled.module().emitError(); });
@@ -527,7 +531,7 @@ TEST_F(CompilerPipelineTest, FuseControlPhaseBeforeReadout) {
   MQT_ASSERT_SUCCESS(program);
   ASSERT_TRUE(
       succeeded(program->compileForTarget(environment, {.verify = true})));
-  EXPECT_LE(program->numTwoQubitGates(), 1U);
+  EXPECT_LE(program->inspect().numTwoQubitGates, 1U);
   EXPECT_LE(nativeDepth(program->module(), /*twoQubitOnly=*/false), 6U);
 }
 
@@ -542,7 +546,7 @@ static void checkNativeCircuit(StringRef source,
   MQT_ASSERT_SUCCESS(program);
   auto expected = program->copy();
   ASSERT_TRUE(succeeded(program->compileForTarget(environment, options)));
-  EXPECT_LE(program->numTwoQubitGates(), maxGates);
+  EXPECT_LE(program->inspect().numTwoQubitGates, maxGates);
   EXPECT_LE(nativeDepth(program->module(), twoQubitOnly), maxDepth);
   auto layout = mlir::mqt::QubitLayout::fromAttr(
       program->module()->getAttr("mqt.layout"),
@@ -673,7 +677,7 @@ TEST_F(CompilerPipelineTest, BalanceCleanPhaseLadders) {
           succeeded(program->compileForTarget(environment, {.seed = 42})));
       if (!line && !dirty && !mismatch) {
         // Two independent pairs of relative-phase Toffolis around one CZ.
-        EXPECT_LE(program->numTwoQubitGates(), 13U);
+        EXPECT_LE(program->inspect().numTwoQubitGates, 13U);
         EXPECT_LE(nativeDepth(program->module(), true), 7U);
       }
       auto result = verify(expected, *program,
@@ -773,7 +777,7 @@ TEST_F(CompilerPipelineTest, SharePauliRotationsInsideLoopAndBranch) {
   const auto line = makeSparseUCZTarget(true);
   auto candidate = qco::prepareRotations(program->module(), &line).pauli;
   ASSERT_TRUE(candidate);
-  EXPECT_EQ(program->numTwoQubitGates(), 26U);
+  EXPECT_EQ(program->inspect().numTwoQubitGates, 26U);
   EXPECT_TRUE(succeeded(qco::verifyLinearity(*candidate)));
   size_t controls = 0;
   candidate->walk([&](CtrlOp) { ++controls; });
@@ -964,7 +968,7 @@ h q[1]; cp(pi/2) q[2], q[1]; h q[2];)qasm";
       ASSERT_TRUE(succeeded(program->compileForTarget(
           TargetEnvironment(target, makePayloadSpecification()),
           {.seed = 42, .mapping = {.trials = 4, .iterations = 1}})));
-      count = program->numTwoQubitGates();
+      count = program->inspect().numTwoQubitGates;
     };
     // Normalizing global phases before SWAP elision exposes the same
     // cancellations as the gate-only circuit.
@@ -1275,7 +1279,7 @@ TEST_F(CompilerPipelineTest, CompareRoutesAcrossFeedback) {
   ASSERT_TRUE(succeeded(program->compileForTarget(
       cliffordEnvironment(4, {{0, 1}, {1, 2}, {2, 3}}),
       {.seed = 42, .mapping = {.trials = 8}})));
-  EXPECT_LE(program->numTwoQubitGates(), 19U);
+  EXPECT_LE(program->inspect().numTwoQubitGates, 19U);
   auto counts =
       qco::sample(mlir::mqt::getEntryPoint(program->module()), 64, 42);
   ASSERT_TRUE(succeeded(counts));
@@ -1665,9 +1669,9 @@ TEST_F(CompilerPipelineTest, CliffordRegionPreservesCoherentPhase) {
     ASSERT_TRUE(succeeded(program->compileForTarget(
         TargetEnvironment(target, makePayloadSpecification()))));
     // Three entanglers suffice for the triangle and four for parity.
-    EXPECT_LE(program->numTwoQubitGates(), mixed                  ? 7U
-                                           : mode == "all-to-all" ? 3U
-                                                                  : 9U);
+    EXPECT_LE(program->inspect().numTwoQubitGates, mixed                  ? 7U
+                                                   : mode == "all-to-all" ? 3U
+                                                                          : 9U);
     auto layout = mlir::mqt::QubitLayout::fromAttr(
         program->module()->getAttr("mqt.layout"),
         [&] { return program->module().emitError(); });
@@ -1696,7 +1700,7 @@ TEST_F(CompilerPipelineTest, CliffordPermutationPreservesPhaseAndLayout) {
     auto expected = program->copy();
     ASSERT_TRUE(succeeded(program->compileForTarget(TargetEnvironment(
         cliffordTarget("all-to-all"), makePayloadSpecification()))));
-    EXPECT_EQ(program->numTwoQubitGates() != 0, perturbed);
+    EXPECT_EQ(program->inspect().numTwoQubitGates != 0, perturbed);
     auto layout = mlir::mqt::QubitLayout::fromAttr(
         program->module()->getAttr("mqt.layout"),
         [&] { return program->module()->emitError(); });
@@ -1726,7 +1730,7 @@ TEST_F(CompilerPipelineTest, CliffordSynthesisRespectsTerminalReadout) {
     pm.addPass(createLowerForTargetPass(options.mapping));
     ASSERT_TRUE(succeeded(runWithCompilationOptions(pm, moduleOp, options)));
     if (!restricted) {
-      EXPECT_LE(program->numTwoQubitGates(), 3U);
+      EXPECT_LE(program->inspect().numTwoQubitGates, 3U);
       continue;
     }
     auto layout = mlir::mqt::QubitLayout::fromAttr(

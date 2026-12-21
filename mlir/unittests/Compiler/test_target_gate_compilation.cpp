@@ -714,9 +714,9 @@ TEST_F(CompilerPipelineTest, SharePauliRotationsAcrossAxisChanges) {
     expectStaticUnitaryEqual(reference.module(), program->module(), 4);
     if (scenario == Case::Share) {
       // Starting at the root shares all three CNOT pairs.
-      EXPECT_LE(program->numTwoQubitGates(), 6U);
+      EXPECT_LE(program->inspect().numTwoQubitGates, 6U);
     } else if (scenario == Case::Uncompute) {
-      EXPECT_EQ(program->numTwoQubitGates(), 0U);
+      EXPECT_EQ(program->inspect().numTwoQubitGates, 0U);
     }
   }
 }
@@ -745,7 +745,7 @@ TEST_F(CompilerPipelineTest, CancelCommutingControlledPaulis) {
       ASSERT_TRUE(succeeded(synthesisOnly ? program.synthesizeForTarget(env)
                                           : program.compileForTarget(env)));
       expectFullUnitaryEqual(input->module(), program.module(), 4);
-      EXPECT_EQ(program.numTwoQubitGates(), expected);
+      EXPECT_EQ(program.inspect().numTwoQubitGates, expected);
     }
   };
   // Both wires change SSA values. Only CZ can reverse their roles.
@@ -919,7 +919,7 @@ TEST_F(CompilerPipelineTest, ChecksEachNativeRotationAtItsOwnAxis) {
   auto expected = program->copy();
   ASSERT_TRUE(succeeded(program->compileForTarget(
       TargetEnvironment(target, makePayloadSpecification()))));
-  EXPECT_EQ(program->numTwoQubitGates(), 2U);
+  EXPECT_EQ(program->inspect().numTwoQubitGates, 2U);
   expectStaticUnitaryEqual(expected.module(), program->module(), 2);
 }
 
@@ -1076,8 +1076,8 @@ if (b) { h q[0]; cy q[0],q[1]; ry(0) q[1]; cy q[0],q[1]; ch q[0],q[1]; }
   ASSERT_TRUE(succeeded(program->compileForTarget(TargetEnvironment(
       makeCZTarget({{"u", 3}, {"gphase", 1}}), makePayloadSpecification()))));
   // H and measurement outside the branch, then at most four gates inside.
-  EXPECT_EQ(program->numTwoQubitGates(), 1U);
-  EXPECT_LE(program->numGates(), 6U);
+  EXPECT_EQ(program->inspect().numTwoQubitGates, 1U);
+  EXPECT_LE(program->inspect().numGates, 6U);
 }
 
 TEST_F(CompilerPipelineTest,
@@ -1106,7 +1106,7 @@ TEST_F(CompilerPipelineTest,
     ASSERT_TRUE(succeeded(verify(program->module())));
     ASSERT_TRUE(succeeded(qco::verifyLinearity(program->module())));
     expectStaticUnitaryEqual(reference.module(), program->module(), 5);
-    EXPECT_LE(program->numTwoQubitGates(), maxEntanglers);
+    EXPECT_LE(program->inspect().numTwoQubitGates, maxEntanglers);
   };
 
   // Rotating the control preserves the input parity. Routing should
@@ -1157,9 +1157,9 @@ TEST_F(CompilerPipelineTest, MinimizeNativeTwoQubitCount) {
         })));
     ASSERT_TRUE(succeeded(program->compileForTarget(
         TargetEnvironment(target, makePayloadSpecification()))));
-    EXPECT_LE(program->numTwoQubitGates(), maxCZs);
+    EXPECT_LE(program->inspect().numTwoQubitGates, maxCZs);
     if (maxGates) {
-      EXPECT_LE(program->numGates(), *maxGates);
+      EXPECT_LE(program->inspect().numGates, *maxGates);
     }
     expectFullUnitaryEqual(reference.module(), program->module(), width);
   };
