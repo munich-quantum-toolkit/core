@@ -35,9 +35,6 @@ void UnitaryOp::build(OpBuilder& /*builder*/, OperationState& state,
 }
 
 LogicalResult UnitaryOp::verify() {
-  if (getQubitsOut().size() != getQubitsIn().size()) {
-    return emitOpError("must return one qubit for every input qubit");
-  }
   return mqt::verifyDenseUnitaryMatrix(getOperation(), getMatrix(),
                                        getQubitsIn());
 }
