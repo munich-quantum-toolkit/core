@@ -98,8 +98,7 @@ std::optional<size_t> QAE::groverIterations() const noexcept {
 }
 
 double QAE::probability(std::string_view outcome) const {
-  assert(outcome.size() == output_.width &&
-         outcome.find_first_not_of("01") == std::string_view::npos);
+  assert(!validateOutcome(outcome, output_.width));
   if (const auto iterations = groverIterations()) {
     return detail::amplifiedOutcomeProbability(options_.problem, *iterations,
                                                outcome);

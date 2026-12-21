@@ -48,7 +48,7 @@ GroverWeakMeasurement::create(GroverWeakMeasurementOptions options) {
         "weak-measurement Grover requires a marked bitstring of width 2 "
         "through 2044");
   }
-  if (auto error = detail::validateOutcome(options.markedBitstring, width)) {
+  if (auto error = validateOutcome(options.markedBitstring, width)) {
     return error;
   }
 
@@ -71,14 +71,13 @@ size_t GroverWeakMeasurement::qubits() const noexcept { return output_.width; }
 
 double
 GroverWeakMeasurement::probability(const std::string_view outcome) const {
-  assert(outcome.size() == output_.width &&
-         outcome.find_first_not_of("01") == std::string_view::npos);
+  assert(!validateOutcome(outcome, output_.width));
   return outcome == options_.markedBitstring ? 1. : 0.;
 }
 
 llvm::Expected<Evaluation>
 GroverWeakMeasurement::evaluate(const Counts& counts) const {
-  return detail::evaluate(*this, counts, options_.markedBitstring);
+  return detail::evaluateDeterministic(counts, options_.markedBitstring);
 }
 
 } // namespace mqt::bench

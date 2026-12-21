@@ -36,8 +36,7 @@ llvm::Expected<FanOut> FanOut::create(FanOutOptions options) {
 }
 
 double FanOut::probability(const std::string_view outcome) const {
-  assert(outcome.size() == output_.width &&
-         outcome.find_first_not_of("01") == std::string_view::npos);
+  assert(!validateOutcome(outcome, output_.width));
 
   const auto weight =
       std::ranges::count(outcome.substr(0, options_.controls), '1') % 4;

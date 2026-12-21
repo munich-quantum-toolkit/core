@@ -121,8 +121,7 @@ ModularMultiplier::expectedResult() const noexcept {
 }
 
 double ModularMultiplier::probability(const std::string_view outcome) const {
-  assert(outcome.size() == output_.width &&
-         outcome.find_first_not_of("01") == std::string_view::npos);
+  assert(!validateOutcome(outcome, output_.width));
   const auto width = options_.multiplier.size();
   const auto control = outcome.front();
   const auto multiplicand = outcome.substr(1U, width);
@@ -152,22 +151,11 @@ double ModularMultiplier::probability(const std::string_view outcome) const {
 
 llvm::Expected<Evaluation>
 ModularMultiplier::evaluate(const Counts& counts) const {
-  size_t successShots = 0;
-  auto result =
-      detail::evaluate(counts, output_.width,
-                       [&](const std::string_view outcome, const size_t count) {
-                         const auto ideal = probability(outcome);
-                         if (ideal > 0.) {
-                           successShots += count;
-                         }
-                         return ideal;
-                       });
-  if (!result) {
-    return result.takeError();
+  if (expectedResult_) {
+    return detail::evaluateDeterministic(counts, *expectedResult_);
   }
-  result->successProbability =
-      static_cast<double>(successShots) / static_cast<double>(result->shots);
-  return result;
+  return detail::evaluate(
+      *this, counts, [](std::string_view, double ideal) { return ideal > 0.; });
 }
 
 } // namespace mqt::bench

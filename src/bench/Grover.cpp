@@ -58,7 +58,7 @@ llvm::Expected<Grover> Grover::create(GroverOptions options) {
   if (auto error = validateFields(options, "Grover")) {
     return error;
   }
-  if (auto error = detail::validateOutcome(options.markedBitstring, width)) {
+  if (auto error = validateOutcome(options.markedBitstring, width)) {
     return error;
   }
 
@@ -83,14 +83,16 @@ llvm::Expected<Grover> Grover::create(GroverOptions options) {
 size_t Grover::qubits() const noexcept { return output_.width; }
 
 double Grover::probability(const std::string_view outcome) const {
-  assert(outcome.size() == output_.width &&
-         outcome.find_first_not_of("01") == std::string_view::npos);
+  assert(!validateOutcome(outcome, output_.width));
   return outcome == options_.markedBitstring ? markedProbability_
                                              : otherProbability_;
 }
 
 llvm::Expected<Evaluation> Grover::evaluate(const Counts& counts) const {
-  return detail::evaluate(*this, counts, options_.markedBitstring);
+  return detail::evaluate(*this, counts,
+                          [this](std::string_view outcome, double) {
+                            return outcome == options_.markedBitstring;
+                          });
 }
 
 } // namespace mqt::bench

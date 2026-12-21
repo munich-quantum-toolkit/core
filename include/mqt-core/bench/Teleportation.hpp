@@ -28,7 +28,7 @@ class MQT_CORE_BENCH_EXPORT Teleportation final {
 public:
   Teleportation();
 
-  [[nodiscard]] const Output& output() const noexcept;
+  [[nodiscard]] const Output& output() const noexcept { return output_; }
   /// Return the ideal probability of a big-endian logical outcome.
   ///
   /// Requires a binary outcome of output().width bits.

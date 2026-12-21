@@ -36,8 +36,7 @@ llvm::Expected<Multiplexer> Multiplexer::create(MultiplexerOptions options) {
 }
 
 double Multiplexer::probability(const std::string_view outcome) const {
-  assert(outcome.size() == output_.width &&
-         outcome.find_first_not_of("01") == std::string_view::npos);
+  assert(!validateOutcome(outcome, output_.width));
 
   // Compute target-zero amplitudes from 1-x to avoid cancellation.
   const auto target = outcome.back();

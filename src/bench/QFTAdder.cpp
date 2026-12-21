@@ -72,8 +72,7 @@ const std::optional<std::string>& QFTAdder::expectedResult() const noexcept {
 }
 
 double QFTAdder::probability(const std::string_view outcome) const {
-  assert(outcome.size() == output_.width &&
-         outcome.find_first_not_of("01") == std::string_view::npos);
+  assert(!validateOutcome(outcome, output_.width));
   if (expectedResult_) {
     return outcome == *expectedResult_ ? 1. : 0.;
   }
@@ -93,7 +92,9 @@ double QFTAdder::probability(const std::string_view outcome) const {
 }
 
 llvm::Expected<Evaluation> QFTAdder::evaluate(const Counts& counts) const {
-  return detail::evaluate(*this, counts, expectedResult_);
+  return expectedResult_
+             ? detail::evaluateDeterministic(counts, *expectedResult_)
+             : detail::evaluate(*this, counts);
 }
 
 } // namespace mqt::bench

@@ -34,8 +34,7 @@ llvm::Expected<WState> WState::create(WStateOptions options) {
   return WState(options);
 }
 double WState::probability(const std::string_view outcome) const {
-  assert(outcome.size() == output_.width &&
-         outcome.find_first_not_of("01") == std::string_view::npos);
+  assert(!validateOutcome(outcome, output_.width));
   return std::ranges::count(outcome, '1') == 1
              ? 1. / static_cast<double>(options_.qubits)
              : 0.;

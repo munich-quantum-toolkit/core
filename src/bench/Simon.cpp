@@ -14,7 +14,7 @@
 #include "bench/Evaluation.hpp"
 #include "bench/Fields.hpp"
 
-#include "EvaluationUtils.hpp"
+#include "EvaluationUtils.hpp" // IWYU pragma: keep
 
 #include "llvm/Support/Error.h"
 
@@ -36,8 +36,8 @@ llvm::Expected<Simon> Simon::create(SimonOptions options) {
   if (auto error = validateFields(options, "Simon")) {
     return error;
   }
-  if (auto error = detail::validateOutcome(options.hiddenBitstring,
-                                           options.hiddenBitstring.size())) {
+  if (auto error = validateOutcome(options.hiddenBitstring,
+                                   options.hiddenBitstring.size())) {
     return error;
   }
   if (options.hiddenBitstring.find('1') == std::string::npos) {
@@ -48,8 +48,7 @@ llvm::Expected<Simon> Simon::create(SimonOptions options) {
 }
 
 double Simon::probability(std::string_view outcome) const {
-  assert(outcome.size() == output_.width &&
-         outcome.find_first_not_of("01") == std::string_view::npos);
+  assert(!validateOutcome(outcome, output_.width));
   bool odd = false;
   for (size_t i = 0; i < outcome.size(); ++i) {
     if (outcome[i] == '1' && options_.hiddenBitstring[i] == '1') {
