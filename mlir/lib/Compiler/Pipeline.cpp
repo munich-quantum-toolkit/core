@@ -25,6 +25,7 @@
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
 #include "mqt/Dialect/QCO/Utils/LinearityUtils.h"
 #include "mqt/Dialect/QCO/Utils/Verification.h"
+#include "mqt/Dialect/QTensor/IR/QTensorOps.h"
 #include "mqt/Dialect/QTensor/Transforms/Passes.h"
 #include "mqt/Support/Passes.h"
 #include "mqt/Target/OpenQASM/TranslateQCToOpenQASM.h"
@@ -36,6 +37,7 @@
 #include "ResonatorRouting.h"
 #include "TerminalReadout.h"
 
+#include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/Diagnostics.h"
 #include "mlir/IR/Location.h"
@@ -447,12 +449,22 @@ static void populateImport(OpPassManager& pm, const CompilerInput& program,
 
 /// Parse custom passes into the pipeline that will run, before opening a trace.
 static llvm::Error
-populateOptimizations(OpPassManager& pm, ProgramFormat output,
+populateOptimizations(OpPassManager& pm, ModuleOp moduleOp,
+                      ProgramFormat output,
                       std::optional<std::string_view> custom) {
   if (output == ProgramFormat::QIRAdaptive) {
     addAdaptiveQIRInliner(pm);
   } else if (output == ProgramFormat::OpenQASM3) {
+    const bool optimizeCalls =
+        !custom && llvm::hasNItemsOrMore(moduleOp.getOps<func::FuncOp>(), 2);
+    if (optimizeCalls) {
+      pm.addPass(qco::createQuantumFunctionBoundaryCommutation());
+    }
     addOpenQASM3Inliner(pm);
+    if (optimizeCalls) {
+      // Let fusion combine rotations exposed across call boundaries.
+      pm.addPass(qco::createResynthesizeCNOTPhase({.preserveDepth = true}));
+    }
   } else if (output == ProgramFormat::QIRBase ||
              output == ProgramFormat::OpenQASM2) {
     pm.addPass(createInlinerPass({}, [](OpPassManager&) {}));
@@ -476,8 +488,8 @@ populateOptimizations(OpPassManager& pm, ProgramFormat output,
 }
 
 // A positional export can replace the QCO checkpoint only if no source
-// wire was dropped or reordered during optimization.
-static bool preservesSourceOrder(ModuleOp moduleOp) {
+// wire is dropped or reordered during optimization or export.
+static bool preservesSourceOrder(ModuleOp moduleOp, bool openQASMOutput) {
   auto count = moduleOp->getAttrOfType<IntegerAttr>(mqt::kSourceQubitCountAttr);
   auto entry = mqt::getEntryPoint(moduleOp);
   if (!count || !entry || !entry.getBody().hasOneBlock()) {
@@ -485,6 +497,14 @@ static bool preservesSourceOrder(ModuleOp moduleOp) {
   }
   int64_t next = 0;
   for (auto& op : entry.front()) {
+    // OpenQASM cleanup can shrink a register after lowering an untouched
+    // extract/insert pair to an unused load. Only QCO still knows its slot.
+    if (openQASMOutput) {
+      if (auto insert = dyn_cast<qtensor::InsertOp>(op);
+          insert && insert.getScalar().getDefiningOp<qtensor::ExtractOp>()) {
+        return false;
+      }
+    }
     if (auto slots =
             op.getAttrOfType<DenseI64ArrayAttr>(mqt::kSourceQubitIndicesAttr)) {
       for (const auto slot : slots.asArrayRef()) {
@@ -618,7 +638,7 @@ runDefaultPipelineImpl(CompilerInput program, ProgramFormat output,
   if (reference) {
     const bool checkExport = tagged &&
                              (output == ProgramFormat::QC || openQASMOutput) &&
-                             preservesSourceOrder(moduleOp);
+                             preservesSourceOrder(moduleOp, openQASMOutput);
     if (!checkExport) {
       if (failed(verifyCompilation(*reference, moduleOp,
                                    options.verificationTolerance))) {
@@ -699,7 +719,8 @@ runNativePipeline(CompilerInput program, ProgramFormat output,
     populateImport(pipeline, program, /*discardLayout=*/untargeted);
   }
   if (untargeted) {
-    if (auto error = populateOptimizations(pipeline, output, custom)) {
+    if (auto error = populateOptimizations(
+            pipeline, std::visit(&Program::module, program), output, custom)) {
       return std::move(error);
     }
   }

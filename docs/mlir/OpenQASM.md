@@ -623,10 +623,16 @@ not limit output register widths.
 #### Helper functions and control flow
 
 OpenQASM 3 emits reachable gates and supported subroutines before their callers.
-A private, void quantum helper with at least one fixed-size qubit register and
-only qubit or qubit register parameters becomes a `def`. The exporter preserves
-parameter order and register widths. It rejects calls with overlapping quantum
-arguments. Helpers with only scalar qubits can become gates or be inlined.
+A private quantum helper that returns no value can borrow scalar qubits, whole
+fixed-size registers, or both. The exporter preserves parameter order and
+register widths and rejects overlapping arguments. It emits eligible scalar
+unitary helpers as gates. Helpers that borrow registers or perform operations
+such as measurement and reset can become `def` subroutines. The default pipeline
+inlines single-use scalar helpers and simple wrappers so adjacent gates can
+cancel. It also inlines repeated scalar helpers made of one- and two-qubit gates
+when the estimated number of cloned gates does not exceed the total number of
+arguments and results across direct calls. MLIR can move the body into the last
+call without copying it.
 
 Classical subroutine parameters can borrow arrays. Scalar values use canonical
 `bool`, `uint[N]`, `bit[N]` (above 64 bits), or `float[64]` signatures; casts
@@ -736,12 +742,14 @@ modifiers otherwise. Adjacent controls combine, so `ctrl @ ctrl @ x` becomes
 last control, with any remaining controls applied to that gate.
 
 Gates in MQT Core's compatibility catalog, such as `r`, `rzz`, and `ecr`,
-receive definitions under their catalog names. Strict consumers use those
-definitions. MQT Core's default compatibility mode recognizes a definition with
-the catalog name and signature and imports calls directly as the corresponding
-native QC operation; the definition body is deliberately ignored. A same-name
-definition with a mismatched signature is rejected. Strict mode always analyzes
-the custom definition normally.
+normally receive definitions under their catalog names. If an OpenQASM 3 output
+uses that name, the exporter generates a fresh gate name and the importer uses
+the custom definition. Strict consumers always use the emitted definitions. MQT
+Core's default compatibility mode recognizes a definition with the catalog name
+and signature and imports calls directly as the corresponding native QC
+operation; the definition body is deliberately ignored. A same-name definition
+with a mismatched signature is rejected. Strict mode always analyzes the custom
+definition normally.
 
 The compatibility spelling `u(theta, phi, lambda)` has the exact QC and Qiskit
 U-gate matrix. OpenQASM 3's `stdgates.inc` defines the four-parameter
@@ -759,8 +767,9 @@ the legacy OpenQASM 2 U matrix.
 
 OpenQASM 3 export uses the `_mqt_` prefix for generated names and avoids
 collisions with custom gates. Input parameters cannot use this prefix. The
-exporter reuses valid classical register names that do not conflict with catalog
-gates. It generates scalar output names deterministically.
+exporter preserves valid output labels unless an included gate or an earlier
+declaration already uses the name. It generates fallback names
+deterministically.
 
 Scalar qubits and scoped classical storage reuse valid, nonconflicting
 source-name hints from MLIR `NameLoc` locations. Explicit parameter and register

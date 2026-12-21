@@ -487,7 +487,7 @@ TEST(OpenQASM3EmissionTest, BorrowsDisjointIndexedQubitsInALoop) {
       cx b, flag[0];
     }
     def advance(qubit[4] chain, qubit[1] flag) {
-      for int i in [0:3] { step(flag, chain[i], chain[3-i]); }
+      for int i in [1:-1:-2] { step(flag, chain[i+2], chain[1-i]); }
       barrier;
     }
     qubit[4] chain;
@@ -579,11 +579,16 @@ TEST(OpenQASM3EmissionTest, PreservesScalarHelpersOnlyInVersionThree) {
 TEST(OpenQASM3EmissionTest, RenamesSubroutinesThatCollideWithOpaqueGates) {
   constexpr llvm::StringLiteral source = R"mlir(module {
     func.func private @external(!qc.qubit) attributes {mqt.source_name = "helper"}
-    func.func private @helper() { return }
-    func.func @main() attributes {mqt.entry_point} {
-      %q = qc.static 0 : !qc.qubit
-      func.call @helper() : () -> ()
+    func.func private @helper(%reg: memref<1x!qc.qubit>) {
+      %zero = arith.constant 0 : index
+      %q = memref.load %reg[%zero] : memref<1x!qc.qubit>
       func.call @external(%q) : (!qc.qubit) -> ()
+      return
+    }
+    func.func @main() attributes {mqt.entry_point} {
+      %reg = memref.alloc() : memref<1x!qc.qubit>
+      func.call @helper(%reg) : (memref<1x!qc.qubit>) -> ()
+      memref.dealloc %reg : memref<1x!qc.qubit>
       return
     }
   })mlir";
@@ -1758,7 +1763,8 @@ real = 3.0;
   EXPECT_TRUE(qc::translateOpenQASMToQC(*emitted, &context)) << *emitted;
 }
 
-TEST(OpenQASM3EmissionTest, RenamesOutputsThatCollideWithCompatibilityHelpers) {
+TEST(OpenQASM3EmissionTest,
+     PreservesOutputsThatCollideWithCompatibilityHelpers) {
   constexpr llvm::StringLiteral source = R"qasm(OPENQASM 3.1;
 include "stdgates.inc";
 output bit r;
@@ -1773,8 +1779,8 @@ r = measure q;
   auto emitted = qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3);
 
   ASSERT_TRUE(succeeded(emitted));
-  EXPECT_NE(emitted->find("gate r("), std::string::npos);
-  EXPECT_NE(emitted->find("bit[1] _mqt_out0;"), std::string::npos);
+  EXPECT_EQ(emitted->find("gate r("), std::string::npos);
+  EXPECT_NE(emitted->find("bit[1] r;"), std::string::npos);
   EXPECT_TRUE(openqasm::frontend::analyzeOpenQASM(
       *emitted, openqasm::frontend::GatePolicy::Strict))
       << *emitted;
@@ -2668,6 +2674,28 @@ TEST(OpenQASM3EmissionTest, DropsUnreachableGateFunctions) {
 
 TEST(OpenQASM3EmissionTest, InlinesNonGateBodies) {
   constexpr std::array sources{
+      // Inlining the child also moves its allocation into the parent.
+      llvm::StringLiteral{R"mlir(module {
+        func.func private @child(%q: !qc.qubit) {
+          %anc = qc.alloc : !qc.qubit
+          qc.x %anc : !qc.qubit
+          qc.swap %anc, %q : !qc.qubit, !qc.qubit
+          qc.dealloc %anc : !qc.qubit
+          return
+        }
+        func.func private @parent(%reg: memref<1x!qc.qubit>) {
+          %zero = arith.constant 0 : index
+          %q = memref.load %reg[%zero] : memref<1x!qc.qubit>
+          func.call @child(%q) : (!qc.qubit) -> ()
+          return
+        }
+        func.func @main() attributes {mqt.entry_point} {
+          %reg = memref.alloc() : memref<1x!qc.qubit>
+          func.call @parent(%reg) : (memref<1x!qc.qubit>) -> ()
+          memref.dealloc %reg : memref<1x!qc.qubit>
+          return
+        }
+      })mlir"},
       llvm::StringLiteral{R"mlir(module {
         func.func private @partly_dynamic(%values: memref<?x1xi1>) -> i1 {
           %zero = arith.constant 0 : index
@@ -2773,7 +2801,7 @@ TEST(OpenQASM3EmissionTest, InlinesNonGateBodies) {
         }
       })mlir"},
   };
-  constexpr std::array expected{"1", "1", "0", "1", "1", "1"};
+  constexpr std::array expected{"01", "1", "1", "0", "1", "1", "1"};
   for (size_t index = 0; index < sources.size(); ++index) {
     SCOPED_TRACE(index);
     MLIRContext context(emissionDialects());

@@ -21,8 +21,10 @@
 #include "mqt/Dialect/QC/IR/QCDialect.h"
 #include "mqt/Dialect/QC/Transforms/Passes.h"
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
+#include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
 #include "mqt/Dialect/QCO/QCOUtils.h"
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
+#include "mqt/Dialect/QCO/Utils/DirectCallUtils.h"
 #include "mqt/Dialect/QCO/Utils/LinearityUtils.h"
 #include "mqt/Dialect/QIR/Transforms/Passes.h"
 #include "mqt/Dialect/QTensor/Transforms/Passes.h"
@@ -105,7 +107,7 @@ runWithPassManager(ModuleOp mod,
 }
 
 namespace {
-/// Keep register boundaries until the OpenQASM 3 exporter can check the body.
+/// Leave reusable quantum bodies for the OpenQASM 3 exporter.
 struct InlinerForOpenQASM3 final
     : PassWrapper<InlinerForOpenQASM3, OperationPass<ModuleOp>> {
   MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(InlinerForOpenQASM3)
@@ -115,12 +117,13 @@ struct InlinerForOpenQASM3 final
 
 protected:
   void runOnOperation() override {
-    const auto needsInlining = [](func::FuncOp f) {
+    const auto needsInlining = [&](func::FuncOp f) {
       if (!f.isPrivate()) {
         return false;
       }
       // A void quantum subroutine returns exactly its borrowed wires in QCO.
-      if (f.getArgumentTypes() != f.getResultTypes()) {
+      if (f.getNumArguments() == 0 ||
+          f.getArgumentTypes() != f.getResultTypes()) {
         return true;
       }
       bool hasRegister = false;
@@ -134,7 +137,30 @@ protected:
         }
         hasRegister = true;
       }
-      return !hasRegister;
+      if (hasRegister || !f.getBody().hasOneBlock()) {
+        return false;
+      }
+      const auto calls =
+          getAnalysis<qco::DirectCallInventory>().getCalls(f).size();
+      if (calls <= 1) {
+        return true;
+      }
+      auto gates = llvm::make_filter_range(
+          f.front().without_terminator(),
+          [](Operation& op) { return !op.hasTrait<OpTrait::ConstantLike>(); });
+      if (llvm::hasSingleElement(gates)) {
+        // A loop can hide an arbitrarily large body behind one operation.
+        return gates.begin()->getNumRegions() == 0;
+      }
+      // MLIR moves the last use in place. Compare cloned gates with the
+      // total number of SSA inputs and outputs removed at the call sites.
+      const auto callSize = f.getNumArguments() + f.getNumResults();
+      const auto limit = static_cast<unsigned>(callSize * calls / (calls - 1));
+      return llvm::hasNItemsOrLess(gates, limit) &&
+             llvm::all_of(gates, [](Operation& op) {
+               auto gate = dyn_cast<qco::UnitaryOpInterface>(op);
+               return gate && gate.getNumQubits() <= 2;
+             });
     };
     if (failed(inlineHelpers(getOperation(), *this, getAnalysisManager(),
                              needsInlining))) {
