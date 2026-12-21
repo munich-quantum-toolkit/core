@@ -76,7 +76,20 @@ Matrix2x2 pauliFrame(PauliAxis axis, PauliAxis from) {
   llvm_unreachable("unknown Pauli axis");
 }
 
-FoldedPauliAngle foldPauliAngle(double angle) {
+namespace {
+/// A reduced Pauli rotation angle with global phase and Clifford corrections.
+///
+/// R_P(theta) = exp(i*phase) P^product C R_P(angle) C, where C anticommutes
+/// with P when negate is true. The reduced angle lies in [0, π/2].
+struct FoldedPauliAngle {
+  double angle;
+  double phase;
+  bool product;
+  bool negate;
+};
+} // namespace
+
+static FoldedPauliAngle foldPauliAngle(double angle) {
   // Reduce accurately before subtracting pi, including large angles.
   const double principal = mqt::reduceAngle(angle, 4. * std::numbers::pi);
   const double folded = mqt::reduceAngle(principal, std::numbers::pi);

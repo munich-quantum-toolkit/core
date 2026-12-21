@@ -63,19 +63,6 @@ void mergeDiagonalRotations(RewriterBase& rewriter, ModuleOp moduleOp);
                                              CompilerTarget::GateKind gate,
                                              std::variant<double, Value> angle);
 
-/// A reduced Pauli rotation angle with global phase and Clifford corrections.
-///
-/// R_P(theta) = exp(i*phase) P^product C R_P(angle) C, where C anticommutes
-/// with P when negate is true. The reduced angle lies in [0, π/2].
-struct FoldedPauliAngle {
-  double angle;
-  double phase;
-  bool product;
-  bool negate;
-};
-
-[[nodiscard]] FoldedPauliAngle foldPauliAngle(double angle);
-
 struct PauliRotation {
   std::array<PauliAxis, 2> axes;
   double angleScale = 1.;

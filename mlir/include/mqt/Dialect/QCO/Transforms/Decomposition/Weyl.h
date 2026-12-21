@@ -21,7 +21,6 @@
 
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SmallVector.h"
-#include "llvm/Support/ErrorHandling.h"
 
 #include <array>
 #include <cmath>
@@ -58,15 +57,6 @@ inline constexpr double WEYL_DEFAULT_FIDELITY = 1.0 - WEYL_TOLERANCE;
 [[nodiscard]] inline double traceToFidelity(const Complex& trace) {
   const auto dimension = 4.0;
   return (dimension + std::norm(trace)) / (dimension * (dimension + 1));
-}
-
-/// Euclidean remainder mapping `a` into `[0, |b|)` for `b != 0`.
-[[nodiscard]] inline double remEuclid(double a, double b) {
-  if (b == 0.0) {
-    llvm::reportFatalInternalError("remEuclid expects non-zero divisor");
-  }
-  const auto r = std::fmod(a, b);
-  return (r < 0.0) ? r + std::abs(b) : r;
 }
 
 /// Weyl decomposition of a 2-qubit unitary.
