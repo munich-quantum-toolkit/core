@@ -945,23 +945,27 @@ c[2:] = measure q[2:];
 
 TEST(OpenQASM3EmissionTest, RoundTripsAffineAndOverlappingClassicalSlices) {
   constexpr llvm::StringLiteral source = R"qasm(OPENQASM 3.1;
+include "stdgates.inc";
 qubit[4] q;
 for int i in [0:2] { x q[i:i+1]; }
 bit[4] c;
-for int i in [0:3] { c[i] = measure q[i]; }
+for int i in [0:2:3] { c[i+1] = measure q[i+1]; }
+int top = 2;
+for int i in [top:-2:-1] { c[2-i] = measure q[2-i]; }
 for int i in [0:1] { c[i+1:i+2] = c[i:i+1]; }
 bit[2] reversed = c[3:-1:2];
 output bit result;
 result = (c == "0111") && (reversed == "10");
 )qasm";
   MLIRContext context;
-  auto moduleOp = qc::translateOpenQASMToQC(source, &context);
+  constexpr qc::OpenQASMImportOptions strict{
+      .gatePolicy = openqasm::frontend::GatePolicy::Strict,
+  };
+  auto moduleOp = qc::translateOpenQASMToQC(source, &context, strict);
   ASSERT_TRUE(moduleOp);
   auto emitted = qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3);
   ASSERT_TRUE(succeeded(emitted));
-  auto restored = qc::translateOpenQASMToQC(
-      *emitted, &context,
-      {.gatePolicy = openqasm::frontend::GatePolicy::Strict});
+  auto restored = qc::translateOpenQASMToQC(*emitted, &context, strict);
   ASSERT_TRUE(restored) << *emitted;
   expectOneSample(*moduleOp);
   expectOneSample(*restored);
@@ -3193,7 +3197,8 @@ TEST(OpenQASM3EmissionTest, PreservesIndexedLogicalQubitLoops) {
     include "stdgates.inc";
     qubit[8] q;
     output bit[8] c;
-    for int i in [0:7] { x q[i]; }
+    x q[7];
+    for int i in [-1:-1:-7] { cx q[i], q[i-1]; }
     c = measure q;
   )qasm";
   MLIRContext context;

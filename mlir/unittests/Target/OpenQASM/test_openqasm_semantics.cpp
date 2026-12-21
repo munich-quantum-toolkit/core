@@ -858,6 +858,9 @@ for int i in [0:6] {
   }
 }
 for int i in [0:2:6] { x q[i]; }
+for int i in [-1:-2:-8] {
+  for int j in [0:7+i] { cx q[j], q[i]; }
+}
 for int i in [0:3] {
   uint even = 2 * i;
   h q[even];
@@ -1011,7 +1014,7 @@ TEST(OpenQASMFrontendTest, RejectsUnprovedQuantumIndices) {
               "explicitly sized uint",
           },
           {
-              "OPENQASM 3.1; qubit[4] q; for int i in [3:-1:0] { x q[i]; }",
+              "OPENQASM 3.1; qubit[4] q; for int i in [4:-1:0] { x q[i]; }",
               "cannot prove that qubit index is in bounds",
           },
           {
@@ -1428,7 +1431,12 @@ for int j in [2:3] { c[j] = c[j-2]; }
         << range;
   }
   const std::string output = "OPENQASM 3.1; output bit[3] c; ";
+  EXPECT_TRUE(openqasm::frontend::analyzeOpenQASM(
+      output +
+          "for int i in [2:-1:0] { for int j in [i:i+1] { c[i] = true; } }",
+      strict));
   for (const auto* loop : {
+           "for int i in [0:2] { for int j in [i:1] { c[i] = true; } }",
            "for int i in [1:2] { c[i] = true; }",
            "for int i in [0:1] { c[i] = true; } c[2] = !c[2];",
            "for int i in [0:2] { if (i == 1) { continue; } c[i] = true; }",
