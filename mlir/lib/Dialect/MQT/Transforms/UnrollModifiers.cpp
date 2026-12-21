@@ -151,6 +151,8 @@ void unrollModifiersForExport(ModuleOp moduleOp,
                      power.getBody()->getOps<qc::UnitaryOpInterface>(), 2)) {
         inlineModifierBody(power, *power.getBody(), power.getQubits(),
                            rewriter);
+      } else {
+        static_cast<void>(unrollModifier(power, rewriter));
       }
     }
   });

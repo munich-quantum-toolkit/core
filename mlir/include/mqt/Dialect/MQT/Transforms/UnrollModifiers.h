@@ -33,7 +33,8 @@ namespace mlir::mqt {
 /// Split composite QC modifiers for export without inlining calls.
 ///
 /// Keep controls accepted by @p keepControl. Expand powers of 1 and -1
-/// as the body and its inverse. Leave other powers to the exporter.
+/// as the body and its inverse. Distribute other integer powers only over
+/// operations on disjoint qubits.
 void unrollModifiersForExport(ModuleOp moduleOp,
                               function_ref<bool(qc::CtrlOp)> keepControl);
 
