@@ -14,6 +14,7 @@ from fractions import Fraction
 
 import pytest
 
+from mqt.core import bench
 from mqt.core.bench import (
     bv,
     dj,
@@ -107,8 +108,9 @@ ReferenceBenchmark = (
 def test_benchmark_workflow(benchmark: ReferenceBenchmark) -> None:
     """Execute a restored instance and score real outcomes through the binding."""
     benchmark_type = type(benchmark)
-    instance = benchmark_type.from_instance_specification_json(benchmark.instance_specification_json)
-    restored = benchmark_type.from_manifest_json(instance.manifest_json)
+    instance = bench.from_instance_specification_json(benchmark.instance_specification_json)
+    restored = bench.from_manifest_json(instance.manifest_json)
+    assert isinstance(restored, benchmark_type)
     assert restored.case_id == benchmark.case_id
     assert restored.manifest_json == benchmark.manifest_json
     program = restored.generate().to_qco().to_jeff()

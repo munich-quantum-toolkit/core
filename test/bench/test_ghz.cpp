@@ -116,8 +116,8 @@ TEST(GHZ, ValidatesOutcomesAndShotCounts) {
 }
 
 TEST(GHZ, RoundTripsJSON) {
-  const auto defaults = llvm::cantFail(ghzFromInstanceSpecificationJSON(
-      R"({"parameters":{"qubits":3},"benchmark":"ghz","schema_version":1})"));
+  const auto defaults = test::fromInstanceSpecification<GHZ>(
+      R"({"parameters":{"qubits":3},"benchmark":"ghz","schema_version":1})");
   EXPECT_EQ(defaults.options().topology, GHZTopology::Linear);
   EXPECT_EQ(defaults.options().basis, GHZBasis::Z);
   EXPECT_EQ(
@@ -129,7 +129,7 @@ TEST(GHZ, RoundTripsJSON) {
     const auto configured = llvm::cantFail(
         GHZ::create({.qubits = 4, .topology = topology, .basis = GHZBasis::X}));
     const auto manifest = toManifestJSON(configured);
-    const auto restored = llvm::cantFail(ghzFromManifestJSON(manifest));
+    const auto restored = test::fromManifest<GHZ>(manifest);
     EXPECT_EQ(restored.options().topology, topology);
     EXPECT_EQ(toManifestJSON(restored), manifest);
     test::expectManifestBenchmark(manifest, "ghz");
@@ -137,8 +137,8 @@ TEST(GHZ, RoundTripsJSON) {
 }
 
 TEST(GHZ, UsesSemanticCaseIds) {
-  const auto defaults = llvm::cantFail(ghzFromInstanceSpecificationJSON(
-      R"({"parameters":{"qubits":3},"benchmark":"ghz","schema_version":1})"));
+  const auto defaults = test::fromInstanceSpecification<GHZ>(
+      R"({"parameters":{"qubits":3},"benchmark":"ghz","schema_version":1})");
   EXPECT_EQ(caseId(defaults),
             caseId(llvm::cantFail(GHZ::create({.qubits = 3}))));
   EXPECT_NE(caseId(defaults),
@@ -159,19 +159,19 @@ TEST(GHZ, DescribesJSONSchema) {
 TEST(GHZ, RejectsInvalidJSONParameters) {
   expectInvalidJSON(
       [] {
-        return ghzFromInstanceSpecificationJSON(
+        return parseInstanceSpecificationJSON(
             R"({"schema_version":1,"benchmark":"ghz","parameters":{"qubits":2,"extra":true}})");
       },
       "extra");
   expectInvalidJSON(
       [] {
-        return ghzFromInstanceSpecificationJSON(
+        return parseInstanceSpecificationJSON(
             R"({"schema_version":1,"benchmark":"ghz","parameters":{"qubits":2.5}})");
       },
       "expected uint64_t");
   expectInvalidJSON(
       [] {
-        return ghzFromInstanceSpecificationJSON(
+        return parseInstanceSpecificationJSON(
             R"({"schema_version":1,"benchmark":"ghz","parameters":{"basis":"x","qubits":1076}})");
       },
       "between 1 and 1075");

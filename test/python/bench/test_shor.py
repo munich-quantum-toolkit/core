@@ -14,6 +14,7 @@ import json
 
 import pytest
 
+from mqt.core import bench
 from mqt.core.bench import shor
 from mqt.core.mlir import QCOProgram
 
@@ -27,9 +28,10 @@ def test_shor_instance() -> None:
     assert json.loads(benchmark.instance_specification_json)["parameters"] == {"number": 21, "base": 2}
     assert json.loads(benchmark.manifest_json)["reference"]["kind"] == "verification"
     for restored in (
-        shor.Shor.from_instance_specification_json(benchmark.instance_specification_json),
-        shor.Shor.from_manifest_json(benchmark.manifest_json),
+        bench.from_instance_specification_json(benchmark.instance_specification_json),
+        bench.from_manifest_json(benchmark.manifest_json),
     ):
+        assert isinstance(restored, shor.Shor)
         assert restored.case_id == benchmark.case_id
     evaluation = benchmark.evaluate({"0010101011": 3, "0000000000": 1})
     assert evaluation.shots == 4

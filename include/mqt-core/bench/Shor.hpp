@@ -10,7 +10,9 @@
 
 #pragma once
 
+#include "bench/BenchmarkBase.hpp"
 #include "bench/Evaluation.hpp"
+#include "bench/Fields.hpp"
 #include "bench/mqt_core_bench_export.h"
 
 #include "llvm/ADT/STLFunctionalExtras.h"
@@ -19,6 +21,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <tuple>
 #include <utility>
 
 namespace mqt::bench {
@@ -32,6 +35,12 @@ struct ShorOptions {
   static constexpr uint64_t MAX_NUMBER = (uint64_t{1} << 31U) - 1U;
   uint64_t number;
   uint64_t base = 2;
+
+  static constexpr std::tuple FIELDS{
+      integer("number", &ShorOptions::number, 3, MAX_NUMBER),
+      integer("base", &ShorOptions::base, 2, MAX_NUMBER - 1,
+              Presence::Optional),
+  };
 };
 
 /// A nontrivial factor pair, sorted in ascending order.
@@ -53,19 +62,15 @@ struct ShorEvaluation {
 /// allocated. Evaluation uses exact continued fractions and verifies factors by
 /// division. It does not compute an ideal phase distribution or the order
 /// classically.
-class MQT_CORE_BENCH_EXPORT Shor final {
+class MQT_CORE_BENCH_EXPORT Shor final
+    : public BenchmarkBase<Shor, ShorOptions> {
 public:
   [[nodiscard]] static llvm::Expected<Shor> create(ShorOptions options);
-  [[nodiscard]] const ShorOptions& options() const noexcept;
-  [[nodiscard]] const Output& output() const noexcept;
   [[nodiscard]] llvm::Expected<ShorEvaluation>
   evaluate(const Counts& counts) const;
 
 private:
   explicit Shor(ShorOptions options);
-
-  ShorOptions options_;
-  Output output_;
 };
 
 /// Outcome of a bounded factoring workflow.

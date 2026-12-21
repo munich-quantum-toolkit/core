@@ -72,21 +72,22 @@ parseInstanceSpecificationJSON(
 [[nodiscard]] MQT_CORE_BENCH_EXPORT llvm::Expected<std::string>
 describeBenchmarkJSON(std::string_view benchmark);
 
-/// Family-specific JSON conversions and stable semantic case IDs.
-#define MQT_BENCHMARK_FAMILY(TYPE, STEM, ID, DEFINITION_VERSION)               \
-  [[nodiscard]] MQT_CORE_BENCH_EXPORT llvm::Expected<TYPE>                     \
-  STEM##FromInstanceSpecificationJSON(std::string_view json,                   \
-                                      std::string_view source =                \
-                                          "<instance-specification>");         \
-  [[nodiscard]] MQT_CORE_BENCH_EXPORT std::string toInstanceSpecificationJSON( \
-      const TYPE& benchmark);                                                  \
-  [[nodiscard]] MQT_CORE_BENCH_EXPORT llvm::Expected<TYPE>                     \
-  STEM##FromManifestJSON(std::string_view json,                                \
-                         std::string_view source = "<manifest>");              \
-  [[nodiscard]] MQT_CORE_BENCH_EXPORT std::string toManifestJSON(              \
-      const TYPE& benchmark);                                                  \
-  [[nodiscard]] MQT_CORE_BENCH_EXPORT std::string caseId(const TYPE& benchmark);
-#include "bench/BenchmarkFamilies.inc"
+/// Parse a manifest and check it against its resolved benchmark instance.
+[[nodiscard]] MQT_CORE_BENCH_EXPORT llvm::Expected<ParsedBenchmark>
+parseManifestJSON(std::string_view json,
+                  std::string_view source = "<manifest>");
+
+/// Return the canonical instance specification JSON of a benchmark.
+[[nodiscard]] MQT_CORE_BENCH_EXPORT std::string
+toInstanceSpecificationJSON(const BenchmarkInstance& benchmark);
+
+/// Return the canonical manifest JSON of a benchmark.
+[[nodiscard]] MQT_CORE_BENCH_EXPORT std::string
+toManifestJSON(const BenchmarkInstance& benchmark);
+
+/// Return the stable semantic case ID of a benchmark.
+[[nodiscard]] MQT_CORE_BENCH_EXPORT std::string
+caseId(const BenchmarkInstance& benchmark);
 
 /// Parse sampled outcomes from a counts document.
 [[nodiscard]] MQT_CORE_BENCH_EXPORT llvm::Expected<Counts>

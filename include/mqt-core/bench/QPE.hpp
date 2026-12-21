@@ -10,12 +10,15 @@
 
 #pragma once
 
+#include "bench/BenchmarkBase.hpp"
 #include "bench/Evaluation.hpp"
+#include "bench/Fields.hpp"
 #include "bench/mqt_core_bench_export.h"
 
 #include "llvm/ADT/APInt.h"
 #include "llvm/Support/Error.h"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <string_view>
@@ -50,6 +53,9 @@ enum class QPEMethod : uint8_t {
   /// Reuse one query qubit with feedback for the semiclassical inverse QFT.
   Iterative,
 };
+inline constexpr std::array QPE_METHODS{
+    Spelling{"standard", QPEMethod::Standard},
+    Spelling{"iterative", QPEMethod::Iterative}};
 
 /// Parameters for one QPE benchmark instance.
 struct QPEOptions {
@@ -66,24 +72,18 @@ struct QPEOptions {
 };
 
 /// A validated QPE benchmark.
-class MQT_CORE_BENCH_EXPORT QPE final {
+class MQT_CORE_BENCH_EXPORT QPE final : public BenchmarkBase<QPE, QPEOptions> {
 public:
   [[nodiscard]] static llvm::Expected<QPE> create(QPEOptions options);
 
-  [[nodiscard]] const QPEOptions& options() const noexcept;
-  [[nodiscard]] const Output& output() const noexcept;
   /// Return the ideal probability of a big-endian logical outcome.
   ///
   /// Requires a binary outcome of output().width bits.
   [[nodiscard]] double probability(std::string_view outcome) const;
-  /// Compare sampled logical outcomes with the ideal distribution.
-  [[nodiscard]] llvm::Expected<Evaluation> evaluate(const Counts& counts) const;
 
 private:
   explicit QPE(QPEOptions options);
 
-  QPEOptions options_;
-  Output output_;
   llvm::APInt lowerOutcome_;
   uint64_t scaledRemainder_ = 0;
 };

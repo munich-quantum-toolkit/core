@@ -195,17 +195,16 @@ TEST(Shor, PropagatesCallbackFailuresAndRejectsInvalidDriverInputs) {
 }
 
 TEST(Shor, RoundTripsJSON) {
-  const auto benchmark = llvm::cantFail(shorFromInstanceSpecificationJSON(
-      R"({"schema_version":1,"benchmark":"shor","parameters":{"number":21}})"));
+  const auto benchmark = test::fromInstanceSpecification<Shor>(
+      R"({"schema_version":1,"benchmark":"shor","parameters":{"number":21}})");
   const auto manifest = toManifestJSON(benchmark);
-  EXPECT_EQ(toManifestJSON(llvm::cantFail(shorFromManifestJSON(manifest))),
-            manifest);
+  EXPECT_EQ(toManifestJSON(test::fromManifest<Shor>(manifest)), manifest);
   EXPECT_NE(manifest.find("\"kind\":\"verification\""), std::string::npos);
 }
 
 TEST(Shor, UsesSemanticCaseIds) {
-  const auto benchmark = llvm::cantFail(shorFromInstanceSpecificationJSON(
-      R"({"schema_version":1,"benchmark":"shor","parameters":{"number":21}})"));
+  const auto benchmark = test::fromInstanceSpecification<Shor>(
+      R"({"schema_version":1,"benchmark":"shor","parameters":{"number":21}})");
   EXPECT_EQ(caseId(benchmark),
             caseId(llvm::cantFail(Shor::create({.number = 21, .base = 2}))));
   EXPECT_NE(caseId(benchmark),
@@ -230,7 +229,7 @@ TEST(Shor, RejectsInvalidJSONParameters) {
        }) {
     test::expectInvalidJSON(
         [&] {
-          return shorFromInstanceSpecificationJSON(
+          return parseInstanceSpecificationJSON(
               std::string(
                   R"({"schema_version":1,"benchmark":"shor","parameters":)") +
               parameters + "}");

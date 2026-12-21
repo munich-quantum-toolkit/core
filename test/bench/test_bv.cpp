@@ -63,8 +63,8 @@ TEST(BV, GivesTheHiddenBitstringAsASelectedOutcome) {
 }
 
 TEST(BV, RoundTripsJSON) {
-  const auto defaults = llvm::cantFail(bvFromInstanceSpecificationJSON(
-      R"({"schema_version":1,"benchmark":"bv","parameters":{"hidden_bitstring":"101"}})"));
+  const auto defaults = test::fromInstanceSpecification<BV>(
+      R"({"schema_version":1,"benchmark":"bv","parameters":{"hidden_bitstring":"101"}})");
   EXPECT_EQ(defaults.options().method, BVMethod::Static);
   EXPECT_EQ(
       toInstanceSpecificationJSON(defaults),
@@ -73,8 +73,7 @@ TEST(BV, RoundTripsJSON) {
   const auto dynamic = llvm::cantFail(
       BV::create({.hiddenBitstring = "101", .method = BVMethod::Dynamic}));
   const auto manifest = toManifestJSON(dynamic);
-  EXPECT_EQ(toManifestJSON(llvm::cantFail(bvFromManifestJSON(manifest))),
-            manifest);
+  EXPECT_EQ(toManifestJSON(test::fromManifest<BV>(manifest)), manifest);
   test::expectManifestBenchmark(manifest, "bv");
 }
 

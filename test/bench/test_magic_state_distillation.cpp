@@ -70,9 +70,8 @@ TEST(MagicStateDistillation, EvaluatesAcceptanceAndRootStateTogether) {
 }
 
 TEST(MagicStateDistillation, RoundTripsJSON) {
-  const auto defaults =
-      llvm::cantFail(magicStateDistillationFromInstanceSpecificationJSON(
-          R"({"schema_version":1,"benchmark":"magic-state-distillation","parameters":{}})"));
+  const auto defaults = test::fromInstanceSpecification<MagicStateDistillation>(
+      R"({"schema_version":1,"benchmark":"magic-state-distillation","parameters":{}})");
   EXPECT_EQ(
       toInstanceSpecificationJSON(defaults),
       R"({"benchmark":"magic-state-distillation","parameters":{"levels":1},"schema_version":1})");
@@ -81,13 +80,13 @@ TEST(MagicStateDistillation, RoundTripsJSON) {
         llvm::cantFail(MagicStateDistillation::create({.levels = levels}));
     const auto instance = toInstanceSpecificationJSON(benchmark);
     EXPECT_EQ(
-        toInstanceSpecificationJSON(llvm::cantFail(
-            magicStateDistillationFromInstanceSpecificationJSON(instance))),
+        toInstanceSpecificationJSON(
+            test::fromInstanceSpecification<MagicStateDistillation>(instance)),
         instance);
     const auto manifest = toManifestJSON(benchmark);
-    EXPECT_EQ(toManifestJSON(llvm::cantFail(
-                  magicStateDistillationFromManifestJSON(manifest))),
-              manifest);
+    EXPECT_EQ(
+        toManifestJSON(test::fromManifest<MagicStateDistillation>(manifest)),
+        manifest);
     EXPECT_NE(caseId(benchmark), caseId(defaults));
   }
   EXPECT_EQ(
@@ -113,7 +112,7 @@ TEST(MagicStateDistillation, RejectsInvalidJSONParameters) {
        }) {
     test::expectInvalidJSON(
         [&] {
-          return magicStateDistillationFromInstanceSpecificationJSON(
+          return parseInstanceSpecificationJSON(
               std::string(
                   R"({"schema_version":1,"benchmark":"magic-state-distillation","parameters":)") +
               parameters + "}");

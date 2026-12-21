@@ -10,7 +10,9 @@
 
 #include "bench/Simon.hpp"
 
+#include "bench/BenchmarkBase.hpp"
 #include "bench/Evaluation.hpp"
+#include "bench/Fields.hpp"
 
 #include "EvaluationUtils.hpp"
 
@@ -26,18 +28,16 @@
 
 namespace mqt::bench {
 
-Simon::Simon(SimonOptions options)
-    : options_(std::move(options)),
-      output_{.name = "result", .width = options_.hiddenBitstring.size()} {}
+Simon::Simon(SimonOptions options) : BenchmarkBase(std::move(options)) {
+  output_.width = options_.hiddenBitstring.size();
+}
 
 llvm::Expected<Simon> Simon::create(SimonOptions options) {
-  const auto width = options.hiddenBitstring.size();
-  if (width == 0 || width > SimonOptions::MAX_BITS) {
-    return llvm::createStringError(
-        std::errc::invalid_argument,
-        "Simon requires a hidden bitstring of width 1 through 1075");
+  if (auto error = validateFields(options, "Simon")) {
+    return error;
   }
-  if (auto error = detail::validateOutcome(options.hiddenBitstring, width)) {
+  if (auto error = detail::validateOutcome(options.hiddenBitstring,
+                                           options.hiddenBitstring.size())) {
     return error;
   }
   if (options.hiddenBitstring.find('1') == std::string::npos) {
@@ -46,10 +46,6 @@ llvm::Expected<Simon> Simon::create(SimonOptions options) {
   }
   return Simon(std::move(options));
 }
-
-const SimonOptions& Simon::options() const noexcept { return options_; }
-
-const Output& Simon::output() const noexcept { return output_; }
 
 double Simon::probability(std::string_view outcome) const {
   assert(outcome.size() == output_.width &&
@@ -63,8 +59,6 @@ double Simon::probability(std::string_view outcome) const {
   return odd ? 0. : std::ldexp(1., 1 - static_cast<int>(outcome.size()));
 }
 
-llvm::Expected<Evaluation> Simon::evaluate(const Counts& counts) const {
-  return detail::evaluate(*this, counts);
-}
+template class BenchmarkBase<Simon, SimonOptions>;
 
 } // namespace mqt::bench

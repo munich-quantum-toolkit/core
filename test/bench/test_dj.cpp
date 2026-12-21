@@ -55,17 +55,17 @@ TEST(DJ, DescribesInputAndReference) {
 }
 
 TEST(DJ, ResolvesTheOffset) {
-  const auto benchmark = llvm::cantFail(djFromInstanceSpecificationJSON(
-      R"({"schema_version":1,"benchmark":"dj","parameters":{"mask":"011"}})"));
+  const auto benchmark = test::fromInstanceSpecification<DJ>(
+      R"({"schema_version":1,"benchmark":"dj","parameters":{"mask":"011"}})");
   EXPECT_EQ(
       toInstanceSpecificationJSON(benchmark),
       R"({"benchmark":"dj","parameters":{"mask":"011","offset":false},"schema_version":1})");
-  const auto inverted = llvm::cantFail(djFromInstanceSpecificationJSON(
-      R"({"schema_version":1,"benchmark":"dj","parameters":{"mask":"011","offset":true}})"));
+  const auto inverted = test::fromInstanceSpecification<DJ>(
+      R"({"schema_version":1,"benchmark":"dj","parameters":{"mask":"011","offset":true}})");
   EXPECT_NE(caseId(benchmark), caseId(inverted));
   test::expectInvalidJSON(
       [] {
-        return djFromInstanceSpecificationJSON(
+        return parseInstanceSpecificationJSON(
             R"({"schema_version":1,"benchmark":"dj","parameters":{"mask":"011","offset":1}})");
       },
       "offset");
