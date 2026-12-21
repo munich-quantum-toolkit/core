@@ -136,9 +136,11 @@ public:
   [[nodiscard]] Matrix4x4 unitaryMatrix() const;
 
 private:
-  /// Applies a specialization and its phase, returning false if it misses the
-  /// requested fidelity.
-  [[nodiscard]] bool applySpecialization(double requestedFidelity);
+  [[nodiscard]] bool decompose(const Matrix4x4& unitary,
+                               std::optional<double> fidelity, uint64_t seed,
+                               bool withFactors);
+  [[nodiscard]] bool applySpecialization(double requestedFidelity,
+                                         bool withFactors);
 
   double a_{};
   double b_{};
