@@ -90,7 +90,7 @@ static constexpr Matrix4x4 CANONICAL_CONTROLLED_X =
                             0.0, 1.0, 0.0, 0.0, 1.0, 0.0);
 
 static constexpr Matrix4x4 CANONICAL_CONTROLLED_Z =
-    Matrix4x4::fromDiagonal(1., 1., 1., -1.);
+    Matrix4x4::fromDiagonal({1., 1., 1., -1.});
 
 const TwoQubitBasisDecomposer&
 cachedNativeBasisDecomposer(const CompilerTarget::GateKind entangler) {
@@ -388,13 +388,13 @@ computeOrderedWeylCoordinates(const Matrix4x4& u, uint64_t seed) {
   dReal = {dReal[order[0]], dReal[order[1]], dReal[order[2]], dReal[3]};
 
   const Matrix4x4 pOrig = p;
-  for (std::size_t row = 0; row < Matrix4x4::K_ROWS; ++row) {
+  for (std::size_t row = 0; row < Matrix4x4::DIM; ++row) {
     for (std::size_t col = 0; col < order.size(); ++col) {
       p(row, col) = pOrig(row, order[col]);
     }
   }
   if (p.determinant().real() < 0.0) {
-    for (std::size_t row = 0; row < Matrix4x4::K_ROWS; ++row) {
+    for (std::size_t row = 0; row < Matrix4x4::DIM; ++row) {
       auto& entry = p(row, 3);
       entry = -entry;
     }
@@ -412,9 +412,12 @@ buildChamberState(const Matrix4x4& uP, const Matrix4x4& p,
       std::tuple{Matrix2x2::identity(), Matrix2x2::identity(), 0.}};
   auto factors2 = factors1;
   if (withFactors) {
-    const Matrix4x4 temp = Matrix4x4::fromDiagonal(
-        std::exp(1i * dReal[0]), std::exp(1i * dReal[1]),
-        std::exp(1i * dReal[2]), std::exp(1i * dReal[3]));
+    const Matrix4x4 temp = Matrix4x4::fromDiagonal({
+        std::exp(1i * dReal[0]),
+        std::exp(1i * dReal[1]),
+        std::exp(1i * dReal[2]),
+        std::exp(1i * dReal[3]),
+    });
     const auto k1 =
         magicBasisTransform(uP * p * temp, /*outOfMagicBasis=*/false);
     const auto k2 = magicBasisTransform(p.adjoint(), /*outOfMagicBasis=*/false);

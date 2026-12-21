@@ -863,7 +863,8 @@ def PowOp
         [[nodiscard]] bool hasCompileTimeKnownUnitaryMatrix();
         /// Computes the unitary matrix of `pow(p) { U }`, i.e. `U^p`.
         ///
-        /// Computes identity, first power, adjoint and square directly.
+        /// Computes zero and first powers, the adjoint, and the square directly.
+        /// Positive integral exponents through 1024 use repeated squaring.
         /// Other exponents use `U^p = V D^p V†` with the principal power of
         /// each eigenvalue. Unitary QR steps keep the eigenvectors orthonormal
         /// even in degenerate eigenspaces.
