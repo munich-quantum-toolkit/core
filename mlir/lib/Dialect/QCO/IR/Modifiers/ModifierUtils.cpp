@@ -86,10 +86,10 @@ LogicalResult verifyModifierBody(Operation* modifierOp, Block& body) {
   return success();
 }
 
-void PatternOps::replacePermutedModifier(UnitaryOpInterface original,
-                                         UnitaryOpInterface replacement,
-                                         RewriterBase& rewriter) {
-  DenseMap<Value, Value> outputs;
+void PatternOps::replacePermutedGate(UnitaryOpInterface original,
+                                     UnitaryOpInterface replacement,
+                                     RewriterBase& rewriter) {
+  llvm::SmallDenseMap<Value, Value, 4> outputs;
   for (auto [input, output] : llvm::zip_equal(replacement.getInputQubits(),
                                               replacement.getOutputQubits())) {
     outputs.try_emplace(input, output);

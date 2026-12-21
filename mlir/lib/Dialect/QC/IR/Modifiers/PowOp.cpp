@@ -85,5 +85,6 @@ void PowOp::getLoweringPatterns(RewritePatternSet& results,
 void PowOp::getCanonicalizationPatterns(RewritePatternSet& results,
                                         MLIRContext* context) {
   results.add(mqt::eraseEmptyModifier<UnitaryOpInterface, PowOp>);
-  results.add<mqt::DropUnusedTargets<detail::PatternOps, PowOp>>(context);
+  results.add<mqt::NormalizeModifierTargets<detail::PatternOps, PowOp>>(
+      context);
 }

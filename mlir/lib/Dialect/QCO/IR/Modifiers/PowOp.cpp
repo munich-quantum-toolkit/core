@@ -118,5 +118,6 @@ std::optional<DynamicMatrix> PowOp::getUnitaryMatrix(double p) {
 void PowOp::getCanonicalizationPatterns(RewritePatternSet& results,
                                         MLIRContext* context) {
   results.add(mqt::eraseEmptyModifier<UnitaryOpInterface, PowOp>);
-  results.add<mqt::DropUnusedTargets<detail::PatternOps, PowOp>>(context);
+  results.add<mqt::NormalizeModifierTargets<detail::PatternOps, PowOp>>(
+      context);
 }

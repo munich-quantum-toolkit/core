@@ -19,8 +19,9 @@ def QCOToJeff : Pass<"qco-to-jeff", "mlir::ModuleOp"> {
     classical-register arguments in helpers are not supported. Unitary calls
     inside quantum modifiers must be expanded with `unroll-modifiers` first.
     Each remaining modifier must contain one unitary using all body arguments
-    in order. Canonicalize or unroll modifiers outside this normal form before
-    conversion.
+    in order. Use `canonicalize` to drop idle targets and put the others
+    in gate order. Use `lower-quantum-modifiers` to also move controls
+    outside inverses and powers.
 
     The pass decomposes gates with more than 255 controls for binary export.
     It reports an error if an oversized control count remains or the

@@ -150,5 +150,6 @@ void CtrlOp::getLoweringPatterns(RewritePatternSet& results,
 void CtrlOp::getCanonicalizationPatterns(RewritePatternSet& results,
                                          MLIRContext* context) {
   results.add(mqt::eraseEmptyModifier<UnitaryOpInterface, CtrlOp>);
-  results.add<mqt::DropUnusedTargets<detail::PatternOps, CtrlOp>>(context);
+  results.add<mqt::NormalizeModifierTargets<detail::PatternOps, CtrlOp>>(
+      context);
 }

@@ -40,35 +40,9 @@ struct PatternOps {
   using InvOp = qco::InvOp;
   using UnitaryOpInterface = qco::UnitaryOpInterface;
   using GPhaseOp = qco::GPhaseOp;
-  using IdOp = qco::IdOp;
   using BarrierOp = qco::BarrierOp;
-  using XOp = qco::XOp;
-  using YOp = qco::YOp;
-  using ZOp = qco::ZOp;
-  using HOp = qco::HOp;
-  using SOp = qco::SOp;
-  using SdgOp = qco::SdgOp;
-  using TOp = qco::TOp;
-  using TdgOp = qco::TdgOp;
-  using SXOp = qco::SXOp;
-  using SXdgOp = qco::SXdgOp;
-  using RXOp = qco::RXOp;
-  using RYOp = qco::RYOp;
-  using RZOp = qco::RZOp;
-  using POp = qco::POp;
-  using ROp = qco::ROp;
-  using UOp = qco::UOp;
-  using U2Op = qco::U2Op;
-  using ECROp = qco::ECROp;
-  using RCCXOp = qco::RCCXOp;
-  using SWAPOp = qco::SWAPOp;
-  using iSWAPOp = qco::iSWAPOp;
-  using RXXOp = qco::RXXOp;
-  using RYYOp = qco::RYYOp;
-  using RZXOp = qco::RZXOp;
-  using RZZOp = qco::RZZOp;
-  using XXPlusYYOp = qco::XXPlusYYOp;
-  using XXMinusYYOp = qco::XXMinusYYOp;
+#define MQT_PROGRAM_GATE(TARGETS, PARAMS, OP, ...) using OP = qco::OP;
+#include "mqt/Conversion/GateTable.def"
 
   /// Return the i-th target qubit operand of @p gate.
   static Value getTarget(UnitaryOpInterface gate, const size_t i) {
@@ -87,10 +61,10 @@ struct PatternOps {
     return CtrlOp::create(builder, loc, controls, targets, bodyBuilder);
   }
 
-  /// Replace a modifier while retaining the correspondence of its input wires.
-  static void replacePermutedModifier(UnitaryOpInterface original,
-                                      UnitaryOpInterface replacement,
-                                      RewriterBase& rewriter);
+  /// Keep each output on its original wire after reordering the inputs.
+  static void replacePermutedGate(UnitaryOpInterface original,
+                                  UnitaryOpInterface replacement,
+                                  RewriterBase& rewriter);
 
   /// Create a power modifier with the body that @p bodyBuilder builds.
   static PowOp
