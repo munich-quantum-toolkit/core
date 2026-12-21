@@ -10,10 +10,11 @@
 
 from __future__ import annotations
 
-__lazy_modules__ = {"operator"}
+__lazy_modules__ = {"contextlib", "operator"}
 
 import operator
 from abc import ABC, abstractmethod
+from contextlib import suppress
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import TYPE_CHECKING, Generic, Self, SupportsIndex, TypeVar
@@ -418,8 +419,9 @@ class Batch(ABC, Generic[_Result]):
             self._collect(retry)
         missing = [index for index, entry in enumerate(self._entries) if entry.result is None]
         if missing:
-            details = ", ".join(f"{i} ({len(self._entries[i].attempts)} attempts)" for i in missing[:10])
-            if len(missing) > 10:
+            shown = missing[:10]
+            details = ", ".join(f"{i} ({len(self._entries[i].attempts)} attempts)" for i in shown)
+            if len(missing) > len(shown):
                 details += ", ..."
             first = next(
                 (
@@ -430,9 +432,37 @@ class Batch(ABC, Generic[_Result]):
                 None,
             )
             msg = f"{len(missing)} batch entries have no result: {details}."
+            msg += "".join(self._unknown_outcomes(shown))
             if first is not None:
                 msg += f" First failure: {first}"
             raise self._execution_error(msg) from first
+
+    def _unknown_outcomes(self, indices: Sequence[int]) -> Iterator[str]:
+        """Report shared job failures without attributing them to individual programs.
+
+        Yields:
+            One diagnostic per shared job with unreported program outcomes.
+        """
+        groups: dict[int, list[JobAttempt[_Result]]] = {}
+        for index in indices:
+            attempts = self._entries[index].attempts
+            if not attempts:
+                continue
+            attempt = attempts[-1]
+            if attempt.status is None and attempt.job_status in {Job.Status.FAILED, Job.Status.CANCELED}:
+                groups.setdefault(id(attempt.handle), []).append(attempt)
+
+        for group in groups.values():
+            attempt = group[0]
+            assert attempt.handle is not None
+            assert attempt.job_status is not None
+            label = "job"
+            # A provider may fail to supply the ID of an unsuccessful job.
+            with suppress(Exception):
+                if job_id := attempt.handle.id:
+                    label = f"job {job_id!r}"
+            programs = [item.program_index for item in group]
+            yield f" QDMI {label} {attempt.job_status.name} with unknown outcomes for programs {programs}."
 
     def resubmit(self, indices: Sequence[int], *, allow_unknown: bool = False) -> Self:
         """Replace failed or cancelled entries, retaining earlier attempts.

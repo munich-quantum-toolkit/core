@@ -641,6 +641,8 @@ def test_unreported_programs_require_explicit_replacement(
     """A terminal shared job gives no individual outcome when indexed status is unavailable."""
     backend, singles, _ = recording_backend
     shared = MagicMock()
+    job_id = PropertyMock(return_value="native-id")
+    type(shared).id = job_id
     shared.check.return_value = aggregate
     shared.get_program_status.return_value = None
     submit = MagicMock(return_value=shared)
@@ -650,13 +652,21 @@ def test_unreported_programs_require_explicit_replacement(
     with pytest.raises(ValueError, match="allow_unknown"):
         job.resubmit([0])
     assert job.status().name == expected
-    with pytest.raises(JobExecutionError, match="2 batch entries have no result"):
+    with pytest.raises(JobExecutionError, match="2 batch entries have no result") as error:
         job.result()
+    assert f"job 'native-id' {aggregate.name}" in str(error.value)
+    assert "unknown outcomes for programs [0, 1]" in str(error.value)
+    job_id.assert_called_once()
     assert all(e.attempts[-1].status is None and e.result is None for e in job.entries)
     shared.get_counts.assert_not_called()
     shared.get_shots.assert_not_called()
     submit.assert_called_once()
     assert not singles
+
+    job_id.side_effect = RuntimeError("ID unavailable")
+    with pytest.raises(JobExecutionError, match=f"job {aggregate.name}.*unknown outcomes"):
+        job.result()
+    submit.assert_called_once()
 
     job.resubmit([1], allow_unknown=True)
     unknown, replaced = job.collect()

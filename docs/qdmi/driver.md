@@ -256,10 +256,13 @@ methods to retrieve results in input order. Use `job.get_program(index)` for
 text or `job.get_program(bytes, index)` for exact bytes; a retrieved historical
 job may not expose it. `job.get_program_status(index)` reports one outcome when
 supported, or `None` otherwise. If a shared job fails or is cancelled, the
-Qiskit and PennyLane adapters collect programs reported as successful. Only a
-confirmed program failure is eligible for automatic retry. Replacing an entry
-with an unknown outcome requires `resubmit([index], allow_unknown=True)` and can
-repeat an execution. Cancellation applies to the shared native job.
+Qiskit and PennyLane adapters collect programs reported as successful. When
+individual outcomes are unavailable, the error from `result()` identifies the
+shared job's status, its ID when available, and the affected program indices
+within that job. Only a confirmed program failure is eligible for automatic
+retry. Replacing an entry with an unknown outcome requires
+`resubmit([index], allow_unknown=True)` and can repeat an execution.
+Cancellation applies to the shared native job.
 
 ```{code-cell} ipython3
 job = device.submit_job([program, program], ProgramFormat.QASM3, num_shots=32)
