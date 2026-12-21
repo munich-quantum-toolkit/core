@@ -14,6 +14,7 @@
 #include "mqt/Dialect/MQT/IR/MQTAttributes.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/MQT/IR/PayloadVersion.h"
+#include "mqt/Dialect/MQT/IR/QubitLayout.h"
 #include "mqt/Dialect/MQT/Transforms/GlobalPhaseNormalization.h"
 #include "mqt/Dialect/MQT/Transforms/Passes.h"
 #include "mqt/Dialect/MQT/Utils/Angles.h"
@@ -63,7 +64,9 @@
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 #include "mlir/Transforms/Passes.h"
 
+#include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
@@ -2294,6 +2297,72 @@ static void pairBlocks(ModuleOp moduleOp, const CompilerTarget& target,
   }
 }
 
+/// Follow zero-initialized workspace through the SWAPs left by pair fusion.
+///
+/// An idle program input can hold an arbitrary state, even on a spare site
+/// that placement assigned after removing unused gates.
+static LogicalResult transferIntoWorkspace(ModuleOp moduleOp,
+                                           const CompilerTarget& target,
+                                           IRRewriter& rewriter) {
+  auto attr = moduleOp->getAttr(mqt::kLayoutAttr);
+  if (!attr) {
+    return success();
+  }
+  auto layout =
+      mqt::QubitLayout::fromAttr(attr, [&] { return moduleOp.emitError(); });
+  if (failed(layout)) {
+    return failure();
+  }
+  auto entry = mqt::getEntryPoint(moduleOp);
+  if (!layout->sites || !entry || !entry.getBody().hasOneBlock()) {
+    return success();
+  }
+  DenseSet<int64_t> workspace;
+  for (auto position :
+       ArrayRef(layout->initial)
+           .drop_front(static_cast<size_t>(layout->inputCount))) {
+    workspace.insert((*layout->sites)[static_cast<size_t>(position)]);
+  }
+  if (workspace.empty()) {
+    return success();
+  }
+
+  for (auto root : entry.front().getOps<StaticOp>()) {
+    if (!workspace.erase(static_cast<int64_t>(root.getIndex()))) {
+      continue;
+    }
+    Value zero = root.getQubit();
+    while (zero.hasOneUse()) {
+      auto swap = dyn_cast<SWAPOp>(*zero.user_begin());
+      if (!swap || swap->getBlock() != &entry.front() ||
+          !swap->getDiscardableAttrs().empty() ||
+          target.supports(swap.getOperation())) {
+        break;
+      }
+      // |x,0> -> |x,x> -> |0,x>. The source is now the next clean site.
+      rewriter.setInsertionPoint(swap);
+      auto loc = swap.getLoc();
+      const auto cx = [&](Value a, Value b) {
+        return CtrlOp::create(rewriter, loc, a, b, [&](Value wire) {
+          return XOp::create(rewriter, loc, wire).getQubitOut();
+        });
+      };
+      const unsigned to = swap->getOperand(0) == zero ? 0 : 1;
+      auto copy = cx(swap->getOperand(1 - to), zero);
+      auto move = cx(copy.getOutputTarget(0), copy.getOutputControl(0));
+      zero = move.getOutputTarget(0);
+      std::array<Value, 2> outputs;
+      outputs[to] = move.getOutputControl(0);
+      outputs[1 - to] = zero;
+      rewriter.replaceOp(swap, outputs);
+    }
+    if (workspace.empty()) {
+      break;
+    }
+  }
+  return success();
+}
+
 namespace {
 
 struct FuseTwoQubitGatesPass final
@@ -2523,6 +2592,14 @@ protected:
         signalPassFailure();
         return;
       }
+    }
+    if (hasSwaps && numeric && !preserveUnitary_ && !needsSites &&
+        targetBasis && targetBasis->entangler &&
+        (targetBasis->entangler->gate == CompilerTarget::GateKind::CX ||
+         targetBasis->entangler->gate == CompilerTarget::GateKind::CZ) &&
+        !mqt::usesVirtualCZ(moduleOp) &&
+        failed(transferIntoWorkspace(moduleOp, target, rewriter))) {
+      return signalPassFailure();
     }
     if (targetBasis) {
       mqt::normalizeGlobalPhases(moduleOp, rewriter, dropGlobalPhases);
