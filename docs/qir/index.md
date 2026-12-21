@@ -58,16 +58,17 @@ base_llvm = base.to_llvm_ir(copy=True)
 print(base_llvm)
 ```
 
-For synchronous simulation, the program provides `sample(shots=1024, seed=None)`
-and `simulate()` without consuming it. These use the bundled DDSIM worker;
-`simulate()` returns an uncollapsed NumPy statevector in QIR runtime qubit
+For synchronous simulation, pass the program to `mqt.core.mlir.sample` or
+`mqt.core.mlir.simulate`; neither consumes it. Both use the bundled DDSIM
+worker. `simulate` returns an uncollapsed NumPy statevector in QIR runtime qubit
 order, which can differ from source-circuit order after compilation. It rejects
-reset or measurement-dependent feedback. The top-level `mqt.core.mlir.sample`
-and `simulate` functions also accept compiled QIR programs.
+reset or measurement-dependent feedback.
 
 ```{code-cell} ipython3
-print(base.sample(shots=32, seed=71))
-print(base.simulate())
+from mqt.core.mlir import sample, simulate
+
+print(sample(base, shots=32, seed=71))
+print(simulate(base))
 ```
 
 The returned {py:class}`~mqt.core.mlir.QIRProgram` owns the compiled program.

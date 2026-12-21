@@ -33,14 +33,12 @@ def test_compiled_qir_preserves_phase_and_program(output: OutputFormat) -> None:
     program = compile_program(circuit, output=output)
     assert isinstance(program, QIRProgram)
     before = str(program)
-    np.testing.assert_allclose(program.simulate(), expected, atol=1e-12)
     np.testing.assert_allclose(simulate(program), expected, atol=1e-12)
     # nanobind accepts NumPy integer scalars through the integer protocol.
-    counts = program.sample(shots=1024, seed=np.uint32(2**32 - 1))  # ty: ignore[invalid-argument-type]
+    counts = sample(program, shots=1024, seed=np.uint32(2**32 - 1))  # ty: ignore[invalid-argument-type]
     assert set(counts) == {"10", "11"}
     assert abs(counts["11"] - 512) < 6 * np.sqrt(1024 / 4)
-    assert sample(program, shots=1024, seed=2**32 - 1) == counts
-    assert program.sample(shots=0) == {}
+    assert sample(program, shots=0) == {}
     assert str(program) == before
 
 
@@ -99,10 +97,3 @@ def test_invalid_bitcode() -> None:
     """Invalid binary input fails before job submission."""
     with pytest.raises(ValueError, match="bitcode"):
         sample(b"invalid bitcode")
-
-
-def test_program_method_receiver() -> None:
-    """Unbound methods reject non-program receivers at the Python boundary."""
-    for name in ("sample", "simulate"):
-        with pytest.raises(TypeError):
-            getattr(QIRProgram, name)(object())

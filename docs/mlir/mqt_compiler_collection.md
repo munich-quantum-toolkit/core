@@ -46,7 +46,7 @@ Circuit and OpenQASM importers set the attribute and visibility for you.
 Install {doc}`MQT Core <../installation>` and import the compiler interface:
 
 ```{code-cell} ipython3
-from mqt.core.mlir import OutputFormat, QCProgram, QIRProfile, compile_program
+from mqt.core.mlir import OutputFormat, QCProgram, QIRProfile, compile_program, sample
 ```
 
 To compile for a configured QDMI device, see
@@ -599,7 +599,7 @@ composite_reuse.run_qubit_reuse_pipeline()
 
 assert raw_reuse.inspect().num_qubits == 2
 assert composite_reuse.inspect().num_qubits == 1
-counts = composite_reuse.sample(shots=128, seed=7)
+counts = sample(composite_reuse, shots=128, seed=7)
 assert set(counts) == {"00", "11"}
 print(counts)
 ```

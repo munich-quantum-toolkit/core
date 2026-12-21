@@ -126,7 +126,7 @@ def test_unitary_x_build_simulate_and_sample() -> None:
     expected = package.computational_basis_state(1, [True])
     assert np.allclose(out.get_vector(), expected.get_vector())
 
-    assert program.sample(shots=32) == {"1": 32}
+    assert sample(program, shots=32) == {"1": 32}
 
 
 def test_simulate_measure_uses_default_or_explicit_seed() -> None:
@@ -306,8 +306,8 @@ def test_compiler_to_sampler_outputs(source: str, expected: set[str]) -> None:
     program = compile_program(source, output=OutputFormat.QCO_OPTIMIZED)
     shots = 256
 
-    counts = program.sample(shots=shots, seed=17)
+    counts = sample(program, shots=shots, seed=17)
 
     assert set(counts) == expected
     assert sum(counts.values()) == shots
-    assert program.sample(shots=shots, seed=17) == counts
+    assert sample(program, shots=shots, seed=17) == counts
