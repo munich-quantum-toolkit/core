@@ -250,10 +250,7 @@ static LogicalResult borrowStorage(func::FuncOp function,
       return failure();
     }
   }
-  const auto root = [&](Value v) {
-    auto origin = origins.lookup(v);
-    return origin ? origin : v;
-  };
+  const auto root = [&](Value v) { return origins.lookup_or(v, v); };
   // Allocation sizes can be rematerialized only from pure classical values.
   const auto pure = [](Operation* op) {
     return op->getNumRegions() == 0 && isPure(op) &&
