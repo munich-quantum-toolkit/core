@@ -497,8 +497,10 @@ importQIR(std::unique_ptr<llvm::MemoryBuffer> buffer) {
   auto context = mlir::createCompilerContext();
   mlir::QIRProfile profile{};
   auto program = withDiagnostics<nb::exception_type::runtime_error>(
-      context.get(), "cannot import QIR",
-      [&] { return mlir::QCProgram::fromQIR(source, context, &profile); });
+      context.get(), "cannot import QIR", [&] {
+        return mlir::parseCompilerInput(source, context, mlir::InputFormat::QIR,
+                                        &profile);
+      });
   return {.program = std::move(program), .format = qirOutputFormat(profile)};
 }
 

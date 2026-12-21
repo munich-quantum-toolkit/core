@@ -313,9 +313,9 @@ Expected<QCProgram> QCProgram::fromMLIRFile(const std::filesystem::path& path) {
   return parseTypedProgram<QCProgram>(path);
 }
 
-Expected<QCProgram>
-QCProgram::fromQuakeString(std::string_view source,
-                           std::shared_ptr<MLIRContext> context) {
+static Expected<QCProgram>
+importQCSource(std::string_view source, InputFormat format,
+               std::shared_ptr<MLIRContext> context) {
   if (!context) {
     context = createCompilerContext();
   }
@@ -323,50 +323,21 @@ QCProgram::fromQuakeString(std::string_view source,
   llvm::SourceMgr sourceMgr;
   sourceMgr.AddNewSourceBuffer(llvm::MemoryBuffer::getMemBufferCopy(source),
                                SMLoc());
-  auto program = fromQuake(sourceMgr, context);
-  if (failed(program)) {
+  auto input = parseCompilerInput(sourceMgr, context, format);
+  if (failed(input)) {
     return diagnostics.takeError();
   }
-  return std::move(*program);
+  return std::get<QCProgram>(std::move(*input));
 }
 
-FailureOr<QCProgram>
-QCProgram::fromQuake(llvm::SourceMgr& sourceMgr,
-                     std::shared_ptr<MLIRContext> context) {
-  if (!context) {
-    return failure();
-  }
-  auto converted = qc::translateQuakeToQC(sourceMgr, context.get());
-  if (!converted) {
-    return failure();
-  }
-  return fromModule(std::move(context), std::move(converted));
+Expected<QCProgram>
+QCProgram::fromQuakeString(std::string_view source,
+                           std::shared_ptr<MLIRContext> context) {
+  return importQCSource(source, InputFormat::Quake, std::move(context));
 }
 
 Expected<QCProgram> QCProgram::fromQIRString(const std::string_view source) {
-  auto context = createCompilerContext();
-  CompilerDiagnostics diagnostics(context.get());
-  llvm::SourceMgr sourceMgr;
-  sourceMgr.AddNewSourceBuffer(llvm::MemoryBuffer::getMemBufferCopy(source),
-                               SMLoc());
-  auto program = fromQIR(sourceMgr, context);
-  if (failed(program)) {
-    return diagnostics.takeError();
-  }
-  return std::move(*program);
-}
-
-FailureOr<QCProgram> QCProgram::fromQIR(llvm::SourceMgr& sourceMgr,
-                                        std::shared_ptr<MLIRContext> context,
-                                        QIRProfile* profile) {
-  if (!context) {
-    return failure();
-  }
-  auto converted = qc::translateQIRToQC(sourceMgr, context.get(), profile);
-  if (!converted) {
-    return failure();
-  }
-  return fromModule(std::move(context), std::move(converted));
+  return importQCSource(source, InputFormat::QIR, {});
 }
 
 Expected<QCProgram>
@@ -389,19 +360,6 @@ QCProgram::fromOpenQASMFile(const std::filesystem::path& path) {
     return input.takeError();
   }
   return std::get<QCProgram>(std::move(*input));
-}
-
-FailureOr<QCProgram>
-QCProgram::fromOpenQASM(llvm::SourceMgr& sourceMgr,
-                        std::shared_ptr<MLIRContext> context) {
-  if (!context) {
-    return failure();
-  }
-  auto mod = qc::translateOpenQASMToQC(sourceMgr, context.get());
-  if (!mod) {
-    return failure();
-  }
-  return QCProgram({.context = std::move(context), .mod = std::move(mod)});
 }
 
 FailureOr<QCProgram> QCProgram::fromModule(std::shared_ptr<MLIRContext> context,
@@ -551,7 +509,7 @@ std::optional<InputFormat> inputFormatForPath(const StringRef path) {
 FailureOr<CompilerInput>
 parseCompilerInput(llvm::SourceMgr& sourceMgr,
                    std::shared_ptr<MLIRContext> context,
-                   const InputFormat format) {
+                   const InputFormat format, QIRProfile* profile) {
   if (!context) {
     return failure();
   }
@@ -560,14 +518,23 @@ parseCompilerInput(llvm::SourceMgr& sourceMgr,
                      "compiler input has no source buffer");
   }
   switch (format) {
-  case InputFormat::OpenQASM:
+  case InputFormat::OpenQASM: {
+    auto mod = qc::translateOpenQASMToQC(sourceMgr, context.get());
+    if (!mod) {
+      return failure();
+    }
+    return CompilerInput(
+        QCProgram({.context = std::move(context), .mod = std::move(mod)}));
+  }
   case InputFormat::Quake:
   case InputFormat::QIR: {
-    auto program = format == InputFormat::Quake
-                       ? QCProgram::fromQuake(sourceMgr, std::move(context))
-                   : format == InputFormat::QIR
-                       ? QCProgram::fromQIR(sourceMgr, std::move(context))
-                       : QCProgram::fromOpenQASM(sourceMgr, std::move(context));
+    auto mod = format == InputFormat::Quake
+                   ? qc::translateQuakeToQC(sourceMgr, context.get())
+                   : qc::translateQIRToQC(sourceMgr, context.get(), profile);
+    if (!mod) {
+      return failure();
+    }
+    auto program = QCProgram::fromModule(std::move(context), std::move(mod));
     if (failed(program)) {
       return failure();
     }
