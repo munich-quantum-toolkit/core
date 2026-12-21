@@ -615,7 +615,7 @@ def test_qir_serializer_profile_controls_feedback(
 
 
 def test_iqm_serializer_uses_device_site_names() -> None:
-    """The fallback resolves device names and preserves the native PRX angles."""
+    """Serialize a native PRX, barrier and measurement on the same physical site."""
     device = Session().get_device("mqt.sc.iqm.garnet")
     circuit = QuantumCircuit(1, 1, global_phase=0.7)
     circuit.r(0.731, -0.419, 0)
@@ -632,6 +632,7 @@ def test_iqm_serializer_uses_device_site_names() -> None:
     site = device.sites()[0].name()
     assert instructions == [
         {"name": "prx", "locus": [site], "args": {"angle": 0.731, "phase": -0.419}},
+        {"name": "barrier", "locus": [site], "args": {}},
         {"name": "measure", "locus": [site], "args": {"key": "c_1_0_0"}},
     ]
 
