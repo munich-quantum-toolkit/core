@@ -46,6 +46,7 @@ from mqt.core.mlir import (
     QCProgram,
     QIRProfile,
     QIRProgram,
+    ResultLayout,
     TargetEnvironment,
     VerificationRelation,
     VerificationVerdict,
@@ -2840,4 +2841,12 @@ def test_source_submission_requires_explicit_result_layout() -> None:
         sample("OPENQASM 3; qubit q; x q;", target=device)
     job = submit_program(compiled, target=device, num_shots=4)
     assert job.wait()
-    assert {compiled.result_layout.decode_bits(bits): count for bits, count in job.get_counts().items()} == {"10": 4}
+    layout = ResultLayout(raw_width=compiled.result_layout.raw_width, bits=compiled.result_layout.bits)
+    assert {layout.decode_bits(bits): count for bits, count in job.get_counts().items()} == {"10": 4}
+
+
+def test_restore_sparse_result_layout() -> None:
+    """Saved layouts can reuse one raw bit and fill unmeasured outputs with zeros."""
+    assert ResultLayout(2, [1, None, 1, 0]).decode_bits("10") == "0101"
+    with pytest.raises(ValueError, match="invalid raw bit"):
+        ResultLayout(2, [None, 2])

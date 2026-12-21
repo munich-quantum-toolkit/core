@@ -39,6 +39,7 @@
 #include "mqt/Compiler/ProgramFormat.h"
 #include "mqt/Compiler/Programs.h"
 #include "mqt/Compiler/QDMIAdapter.h"
+#include "mqt/Compiler/ResultLayout.h"
 #include "mqt/Compiler/Target.h"
 #include "mqt/Compiler/TargetEnvironment.h"
 #include "mqt/Compiler/Verification.h"
@@ -2937,7 +2938,22 @@ Raises:
 This map describes classical output order, not qubit placement. Entry i in
 :attr:`bits` gives the raw sample bit used for program output bit i, or None
 when that output is always zero. Both indices count from the least significant
-bit; displayed bitstrings put the most significant bit first.)pb")
+bit. Displayed bitstrings put the most significant bit first.)pb")
+      .def(
+          "__init__",
+          [](mlir::ResultLayout& self, size_t rawWidth,
+             std::vector<std::optional<size_t>> bits) {
+            for (const auto bit : bits) {
+              if (bit && *bit >= rawWidth) {
+                throw nb::value_error(
+                    "result layout selects an invalid raw bit");
+              }
+            }
+            new (&self) mlir::ResultLayout{rawWidth, std::move(bits)};
+          },
+          "raw_width"_a, "bits"_a,
+          "Reconstruct a layout from its saved raw width and output bit "
+          "indices.")
       .def_ro("raw_width", &mlir::ResultLayout::rawWidth,
               "The number of bits in each raw receiver sample.")
       .def_ro("bits", &mlir::ResultLayout::bits,

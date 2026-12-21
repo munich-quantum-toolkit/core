@@ -1711,8 +1711,11 @@ class ResultLayout:
     This map describes classical output order, not qubit placement. Entry i in
     :attr:`bits` gives the raw sample bit used for program output bit i, or None
     when that output is always zero. Both indices count from the least significant
-    bit; displayed bitstrings put the most significant bit first.
+    bit. Displayed bitstrings put the most significant bit first.
     """
+
+    def __init__(self, raw_width: int, bits: Sequence[int | None]) -> None:
+        """Reconstruct a layout from its saved raw width and output bit indices."""
 
     @property
     def raw_width(self) -> int:
