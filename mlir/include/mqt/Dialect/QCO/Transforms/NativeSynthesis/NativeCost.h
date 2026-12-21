@@ -211,6 +211,10 @@ public:
   void flush();
   /// Include a finished nested block once, without execution-frequency weights.
   void merge(NativeCostTracker& child);
+  /// Count and depth already charged, excluding runs that can still fuse.
+  [[nodiscard]] std::pair<size_t, size_t> committedScore() const {
+    return {count_, depth_};
+  }
   /// Return count and depth if lowering is available and totals are enabled.
   std::optional<std::pair<size_t, size_t>> score();
   /// Signed first-SWAP adjustment: extended run minus current and standalone

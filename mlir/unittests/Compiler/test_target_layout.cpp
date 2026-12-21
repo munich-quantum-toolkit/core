@@ -610,6 +610,21 @@ TEST_F(CompilerPipelineTest, RouteRepeatedToffoliFans) {
   checkNativeCircuit(prefix + fan +
                          "h q[2]; ccx q[0],q[1],q[2]; ccx q[0],q[3],q[2];",
                      environment, options, 32, 28);
+
+  // Reversing a longer group changes the order seen by the next group.
+  const std::string group = "ccx q[0],q[1],q[4]; ccx q[2],q[0],q[5]; "
+                            "ccx q[0],q[3],q[6];";
+  auto qc = QCProgram::fromOpenQASMString(
+      "OPENQASM 3.0; include \"stdgates.inc\"; qubit[7] q;" + group + group +
+      "h q[4];" + group + group);
+  MQT_ASSERT_SUCCESS(qc);
+  auto program = std::move(*qc).intoQCO();
+  MQT_ASSERT_SUCCESS(program);
+  auto candidate = reverseControls(program->module());
+  ASSERT_TRUE(candidate);
+  ASSERT_TRUE(succeeded(verify(*candidate)));
+  ASSERT_TRUE(succeeded(verifyLinearity(*candidate)));
+  expectFullUnitaryEqual(program->module(), *candidate, 7);
 }
 
 TEST_F(CompilerPipelineTest, BalanceCleanPhaseLadders) {

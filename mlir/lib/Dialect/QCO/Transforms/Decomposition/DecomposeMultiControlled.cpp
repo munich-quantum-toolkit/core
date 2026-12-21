@@ -1676,71 +1676,93 @@ struct PhaseLadder {
 // shared wire through commuting gates, even when its operand index changes.
 OwningOpRef<ModuleOp> reverseControls(ModuleOp moduleOp) {
   OwningOpRef<ModuleOp> candidate;
-  SmallVector<OpOperand*> fan;
   auto& block = mqt::getEntryPoint(moduleOp).front();
+  // Moving gates invalidates MLIR's order for the whole block. Once we
+  // start reversing fans, update only the interval that changed.
+  DenseMap<Operation*, size_t> order;
+  const auto before = [&](Operation* lhs, Operation* rhs) {
+    return order.empty() ? lhs->isBeforeInBlock(rhs)
+                         : order.lookup(lhs) < order.lookup(rhs);
+  };
   for (auto prior : block.getOps<CtrlOp>()) {
     if (!isPlainControlledX(prior, 2)) {
       continue;
     }
-    auto a = prior.getOutputControl(0);
-    auto b = prior.getOutputControl(1);
-    auto* first = *a.user_begin();
-    auto* last = *b.user_begin();
+    auto a = prior.getOutputControl(0).use_begin();
+    auto b = prior.getOutputControl(1).use_begin();
+    auto* first = a->getOwner();
+    auto* last = b->getOwner();
     if (first == last || first->getBlock() != &block ||
-        last->getBlock() != &block || a.use_begin()->getOperandNumber() >= 2 ||
-        b.use_begin()->getOperandNumber() >= 2 ||
+        last->getBlock() != &block || a->getOperandNumber() >= 2 ||
+        b->getOperandNumber() >= 2 ||
         !isPlainControlledX(dyn_cast<CtrlOp>(first), 2) ||
         !isPlainControlledX(dyn_cast<CtrlOp>(last), 2)) {
       continue;
     }
-    if (last->isBeforeInBlock(first)) {
+    if (before(last, first)) {
       std::swap(a, b);
       std::swap(first, last);
     }
     // A return starts when both controls come from earlier Toffolis.
-    auto other = first->getOperand(1 - a.use_begin()->getOperandNumber());
+    auto other = first->getOperand(1 - a->getOperandNumber());
     if (!isPlainControlledX(other.getDefiningOp<CtrlOp>(), 2)) {
       continue;
     }
-    fan.clear();
-    Value wire = a;
-    while (true) {
-      auto& use = *wire.use_begin();
-      auto gate = dyn_cast<CtrlOp>(use.getOwner());
-      const auto i = use.getOperandNumber();
-      if (i >= 2 || !isPlainControlledX(gate, 2) ||
-          gate->getBlock() != &block || last->isBeforeInBlock(gate)) {
+    const auto available = [&](Value input) {
+      auto* op = input.getDefiningOp();
+      return !op || op->getBlock() != &block || before(op, first);
+    };
+    auto start = first->getResult(a->getOperandNumber());
+    auto end = last->getResult(1 - b->getOperandNumber());
+    // Meet in the middle. Unrelated wires and late dependencies can
+    // otherwise make us retrace a long chain from either end.
+    auto left = start;
+    Value right = end;
+    for (bool backward = true; left != right; backward = !backward) {
+      auto gate = backward ? right.getDefiningOp<CtrlOp>()
+                           : dyn_cast<CtrlOp>(*left.user_begin());
+      if (!isPlainControlledX(gate, 2) || gate->getBlock() != &block ||
+          !before(left.getOwner(), gate)) {
         break;
       }
-      // Only the shared control can depend on another gate in the run.
-      const auto available = [&](Value input) {
-        auto* op = input.getDefiningOp();
-        return !op || op->getBlock() != &block || op->isBeforeInBlock(first);
-      };
-      if (!available(gate.getInputControl(1 - i)) ||
+      const auto i = backward ? cast<OpResult>(right).getResultNumber()
+                              : left.use_begin()->getOperandNumber();
+      if (i >= 2 || !available(gate.getInputControl(1 - i)) ||
           !available(gate.getInputTarget(0))) {
         break;
       }
-      fan.push_back(&use);
-      wire = gate.getOutputControl(i);
-      if (gate == last) {
-        break;
+      if (backward) {
+        right = gate.getInputControl(i);
+      } else {
+        left = gate->getResult(i);
       }
     }
-    if (fan.empty() || fan.back()->getOwner() != last) {
+    if (left != right) {
       continue;
     }
     if (!candidate) {
       candidate = forkCircuit(moduleOp);
-    }
-    wire.replaceAllUsesWith(first->getResult(fan.front()->getOperandNumber()));
-    for (auto* operand : llvm::reverse(fan)) {
-      auto* op = operand->getOwner();
-      if (op != first) {
-        op->moveBefore(first);
+      for (auto [index, op] : llvm::enumerate(block)) {
+        order.try_emplace(&op, index);
       }
-      operand->set(a);
-      a = op->getResult(operand->getOperandNumber());
+    }
+    auto index = order.lookup(first);
+    auto* after = last->getNextNode();
+    end.replaceAllUsesWith(start);
+    Value wire = a->get();
+    while (end != start) {
+      auto* op = end.getOwner();
+      auto& input = op->getOpOperand(end.getResultNumber());
+      auto previous = cast<OpResult>(input.get());
+      op->moveBefore(first);
+      input.set(wire);
+      wire = end;
+      end = previous;
+    }
+    a->set(wire);
+    // The old last gate is now first. Include any intervening operations.
+    for (auto* op = last; op != after; op = op->getNextNode()) {
+      order[op] = index++;
     }
   }
   return candidate;
