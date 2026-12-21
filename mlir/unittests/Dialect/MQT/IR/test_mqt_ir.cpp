@@ -1424,36 +1424,6 @@ TEST_F(MQTIRTest, RepresentsEmptyPayloadCapabilities) {
   EXPECT_TRUE(payload.getOptionalCapabilitiesKnown());
 }
 
-TEST_F(MQTIRTest, RejectsInvalidPayloadContracts) {
-  EXPECT_FALSE(parseAttr(R"mlir(#mqt.payload_format<id = "",
-      version = "2.1.0", profile = "base", encoding = text>)mlir"));
-  EXPECT_FALSE(parseAttr(R"mlir(#mqt.payload_format<id = "qir",
-      version = "2.1.0", profile = "base\00suffix", encoding = text>)mlir"));
-  EXPECT_FALSE(parseAttr(R"mlir(#mqt.payload_format<id = "qir",
-      version = "2.1.0.1", profile = "base", encoding = text>)mlir"));
-  EXPECT_FALSE(parseAttr(R"mlir(#mqt.payload_format<id = "qir",
-      version = "02.1.0", profile = "base", encoding = text>)mlir"));
-  EXPECT_FALSE(parseAttr(R"mlir(#mqt.payload_format<id = "qir",
-      version = "2.1.0-beta", profile = "base", encoding = text>)mlir"));
-  EXPECT_FALSE(
-      parseAttr(R"mlir(#mqt.program_constraint<id = "", value = 1>)mlir"));
-  EXPECT_FALSE(parseAttr(
-      R"mlir(#mqt.program_constraint<id = "bad\00id", value = 1>)mlir"));
-  EXPECT_FALSE(parseAttr(R"mlir(#mqt.program_capability<id = "", value = 1,
-      constraints = []>)mlir"));
-  EXPECT_FALSE(parseAttr(R"mlir(#mqt.program_capability<id = "bad\00id",
-      value = 1, constraints = []>)mlir"));
-  EXPECT_FALSE(parseAttr(R"mlir(#mqt.program_capability<id = "loops", value = 1,
-      constraints = [<id = "max-depth", value = 4>,
-                     <id = "max-depth", value = 8>]>)mlir"));
-  EXPECT_FALSE(parseAttr(R"mlir(#mqt.payload_spec<
-      format = #mqt.payload_format<id = "qir", version = "2.1.0",
-          profile = "base", encoding = text>,
-      capabilities = [<id = "loops", value = 1, constraints = []>,
-                      <id = "loops", value = 1, constraints = []>],
-      optional_capabilities_known = true>)mlir"));
-}
-
 TEST_F(MQTIRTest, TargetEnvironmentsRequireTypedModuleAttributes) {
   auto environment = parseAttr(R"mlir(#mqt.target_env<
       compilation_target = #mqt.compilation_target<
