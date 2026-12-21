@@ -5739,6 +5739,18 @@ def test_qiskit_opaque_gate_rejects_conflicting_signatures() -> None:
         QCProgram.from_qiskit(circuit, native=True)
 
 
+def test_qiskit_opaque_gate_inside_while_loop() -> None:
+    """Opaque gates in loop bodies declare their callee in the enclosing module."""
+    circuit = QuantumCircuit(2, 1)
+    circuit.measure(0, 0)
+    with circuit.while_loop((circuit.clbits[0], 1)):
+        circuit.append(Gate("hop", 1, []), [1])
+        circuit.measure(0, 0)
+    text = str(QCProgram.from_qiskit(circuit, native=True))
+    assert "func.func private @opaque(!qc.qubit)" in text
+    assert "scf.while" in text
+
+
 @pytest.mark.parametrize("width", [0, 1])
 def test_native_import_never_reads_gate_definitions(width: int) -> None:
     """Opaque gates use their signature; unsupported zero-qubit calls fail first."""
