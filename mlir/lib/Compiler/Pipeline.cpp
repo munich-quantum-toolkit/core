@@ -553,9 +553,11 @@ runDefaultPipelineImpl(CompilerInput program, ProgramFormat output,
   // invalidates them.
   const bool preservesLayout =
       environment != nullptr || output == ProgramFormat::QCO;
-  const bool flatDeviceExport =
-      output == ProgramFormat::OpenQASM3 && environment != nullptr &&
-      isFlatDeviceCircuit(moduleOp, environment->target());
+  // Target compilation inlines and flattens many structured inputs, so decide
+  // the device export after it.
+  const bool deferExport =
+      output == ProgramFormat::OpenQASM3 && environment != nullptr;
+  bool flatDeviceExport = false;
   OwningOpRef<ModuleOp> reference;
   bool tagged = false;
   if (options.verify) {
@@ -617,7 +619,7 @@ runDefaultPipelineImpl(CompilerInput program, ProgramFormat output,
       }
       addExportCompilation(pm, options, cleanup ? &*cleanup : nullptr);
     }
-    if (!options.verify) {
+    if (!options.verify && !deferExport) {
       populateExport(pm);
     }
   };
@@ -627,6 +629,14 @@ runDefaultPipelineImpl(CompilerInput program, ProgramFormat output,
     return failure();
   }
   cleanup.reset();
+  flatDeviceExport =
+      deferExport && isFlatDeviceCircuit(moduleOp, environment->target());
+  if (deferExport && !reference &&
+      failed(runWithPassManager(moduleOp, populateExport,
+                                "failed to export the program", options,
+                                /*preservesLayout=*/true))) {
+    return failure();
+  }
   if (reference) {
     const bool checkExport = tagged &&
                              (output == ProgramFormat::QC || openQASMOutput) &&
