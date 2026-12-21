@@ -151,8 +151,8 @@ class MockQDMIDevice:
         """Build the target from physical addresses and explicit gate signatures."""
         self.id = "mock.device"
         self.target = CompilerTarget(
-            self.name(),
             [CompilerTarget.Site(site) for site in sites],
+            name=self.name(),
             connectivity=CompilerTarget.Connectivity.all_to_all(),
             native_operations=CompilerTarget.NativeOperations(operations),
         )

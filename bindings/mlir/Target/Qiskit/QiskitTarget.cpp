@@ -421,10 +421,8 @@ readTarget(VersionedTranslation& translation, nb::handle target,
       reportsTiming
           ? std::optional(unwrap(Target::DurationUnit::create("ps", 1.)))
           : std::nullopt;
-  return unwrap(name ? Target::create(*name, sites, connectivity,
-                                      nativeOperations, durationUnit)
-                     : Target::create(sites, connectivity, nativeOperations,
-                                      durationUnit));
+  return unwrap(Target::create(sites, connectivity, nativeOperations,
+                               durationUnit, name));
 }
 
 static nb::object resolveTarget(nb::handle source,

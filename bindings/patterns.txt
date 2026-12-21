@@ -122,48 +122,6 @@ mqt\.core\.qdmi\.Device\.Operation\.query_custom_property$:
     ) -> str | bool | int | float | bytes | None:
         \doc
 
-mqt\.core\.mlir\.CompilerTarget\.__init__$:
-    \from collections.abc import Sequence
-    \from typing import overload
-    @overload
-    def __init__(
-        self,
-        num_sites: int,
-        *,
-        connectivity: CompilerTarget.Connectivity,
-        native_operations: CompilerTarget.NativeOperations,
-        duration_unit: CompilerTarget.DurationUnit | None = None,
-    ) -> None: ...
-    @overload
-    def __init__(
-        self,
-        name: str,
-        num_sites: int,
-        *,
-        connectivity: CompilerTarget.Connectivity,
-        native_operations: CompilerTarget.NativeOperations,
-        duration_unit: CompilerTarget.DurationUnit | None = None,
-    ) -> None: ...
-    @overload
-    def __init__(
-        self,
-        sites: Sequence[CompilerTarget.Site],
-        *,
-        connectivity: CompilerTarget.Connectivity,
-        native_operations: CompilerTarget.NativeOperations,
-        duration_unit: CompilerTarget.DurationUnit | None = None,
-    ) -> None: ...
-    @overload
-    def __init__(
-        self,
-        name: str,
-        sites: Sequence[CompilerTarget.Site],
-        *,
-        connectivity: CompilerTarget.Connectivity,
-        native_operations: CompilerTarget.NativeOperations,
-        duration_unit: CompilerTarget.DurationUnit | None = None,
-    ) -> None: ...
-
 mqt\.core\.mlir\.CompilerTarget\.OperationCapability\.__init__$:
     \from collections.abc import Sequence
     def __init__(

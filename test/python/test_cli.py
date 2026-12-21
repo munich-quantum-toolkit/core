@@ -143,8 +143,8 @@ def test_compiler_cli_mcx_borrow_ancillas(script_runner: ScriptRunner, tmp_path:
 def test_compiler_cli_serialized_target(script_runner: ScriptRunner, tmp_path: Path) -> None:
     """Compile with a Python target serialized into a CLI argument."""
     target = CompilerTarget(
-        'saved "target"',
         2,
+        name='saved "target"',
         connectivity=CompilerTarget.Connectivity.all_to_all(),
         native_operations=CompilerTarget.NativeOperations.unrestricted(),
     )

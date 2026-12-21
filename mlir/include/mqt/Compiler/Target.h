@@ -412,29 +412,19 @@ public:
   /// Whether this target constrains placement on device sites.
   [[nodiscard]] bool hasDeviceConstraints() const noexcept;
 
-  /// Create an unnamed target with dense site IDs `0..numSites-1`.
+  /// Create a target with dense site IDs `0..numSites-1`.
   [[nodiscard]] static llvm::Expected<CompilerTarget>
   create(size_t numSites, Connectivity connectivity,
          NativeOperations nativeOperations,
-         std::optional<DurationUnit> durationUnit = std::nullopt);
+         std::optional<DurationUnit> durationUnit = std::nullopt,
+         std::optional<std::string> name = std::nullopt);
 
-  /// Create a named target with dense site IDs `0..numSites-1`.
-  [[nodiscard]] static llvm::Expected<CompilerTarget>
-  create(std::string name, size_t numSites, Connectivity connectivity,
-         NativeOperations nativeOperations,
-         std::optional<DurationUnit> durationUnit = std::nullopt);
-
-  /// Create an unnamed target from detailed sites.
+  /// Create a target from detailed sites.
   [[nodiscard]] static llvm::Expected<CompilerTarget>
   create(std::vector<Site> sites, Connectivity connectivity,
          NativeOperations nativeOperations,
-         std::optional<DurationUnit> durationUnit = std::nullopt);
-
-  /// Create a named target from detailed sites.
-  [[nodiscard]] static llvm::Expected<CompilerTarget>
-  create(std::string name, std::vector<Site> sites, Connectivity connectivity,
-         NativeOperations nativeOperations,
-         std::optional<DurationUnit> durationUnit = std::nullopt);
+         std::optional<DurationUnit> durationUnit = std::nullopt,
+         std::optional<std::string> name = std::nullopt);
 
   /// Reconstruct a validated compiler target from its MLIR attribute.
   [[nodiscard]] static llvm::Expected<CompilerTarget>
