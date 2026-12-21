@@ -618,9 +618,64 @@ private:
     std::optional<size_t> nativeSwapCost;
     // A* scores each trial against the same distance estimates.
     SmallVector<float, 0> swapEstimates;
+    // Borrow connectivity once for all trials. A single traversal can
+    // also use the target directly without preparing these views.
+    SmallVector<ArrayRef<size_t>, 0> neighbors;
+    ArrayRef<size_t> hops;
+    ArrayRef<size_t> lineRanks;
+    SmallVector<QubitIndex, 0> lineSites;
     Streams streams;
     BlockPlan plan;
     std::deque<Matrix2x2> singles;
+
+    [[nodiscard]] ArrayRef<size_t> explicitNeighbours(size_t site) const {
+      return neighbors.empty() ? target.explicitNeighbours(site)
+                               : neighbors[site];
+    }
+
+    [[nodiscard]] size_t distance(size_t i, size_t j) const {
+      return hops.empty() ? target.distanceBetween(i, j)
+                          : hops[i * neighbors.size() + j];
+    }
+
+    [[nodiscard]] bool areAdjacent(size_t i, size_t j) const {
+      return hops.empty() ? target.areAdjacent(i, j) : distance(i, j) == 1;
+    }
+
+    void prepareConnectivity(size_t trials, size_t memoryLimit) {
+      hops = target.distanceMatrix();
+      if (hops.empty()) {
+        return;
+      }
+      const auto sites = target.numSites();
+      neighbors.reserve(sites);
+      for (size_t i = 0; i < sites; ++i) {
+        neighbors.push_back(target.explicitNeighbours(i));
+      }
+      if (sites * sites <= memoryLimit / sizeof(float)) {
+        swapEstimates =
+            llvm::map_to_vector<0>(hops, DistanceMatrix::swapEstimate);
+      }
+
+      // Bound the starting trials' combined index storage by one search
+      // budget. Other targets continue to use full layout keys.
+      if (target.maxDegree() != 2 ||
+          sites * sites > memoryLimit / sizeof(uint32_t) / trials) {
+        return;
+      }
+      // A connected target of maximum degree two with an endpoint is a
+      // path. Distances from that endpoint give the sites in path order.
+      for (auto [site, adjacent] : llvm::enumerate(neighbors)) {
+        if (adjacent.size() == 1) {
+          lineRanks = hops.slice(site * sites, sites);
+          lineSites.resize(sites);
+          for (auto [index, rank] : llvm::enumerate(lineRanks)) {
+            lineSites[rank] = static_cast<QubitIndex>(index);
+          }
+          break;
+        }
+      }
+    }
 
     // One SWAP can fuse differently on each side of the comparison.
     static constexpr size_t SWAP_MARGIN = 2;
@@ -682,10 +737,14 @@ private:
   /// initialization.
   class DistanceMatrix {
   public:
-    explicit DistanceMatrix(const CompilerTarget& target,
-                            ArrayRef<float> estimates = {})
-        : distances_(target.distanceMatrix()), size_(target.numSites()),
-          estimates_(estimates) {}
+    explicit DistanceMatrix(const Environment& env)
+        : distances_(env.hops.empty() ? env.target.distanceMatrix() : env.hops),
+          size_(env.hops.empty() ? env.target.numSites()
+                                 : env.neighbors.size()),
+          estimates_(env.swapEstimates) {}
+
+    explicit DistanceMatrix(const CompilerTarget& target)
+        : distances_(target.distanceMatrix()), size_(target.numSites()) {}
 
     [[nodiscard]] size_t operator()(size_t source, size_t target) const {
       return distances_[source * size_ + target];
@@ -835,17 +894,27 @@ private:
     [[nodiscard]] size_t capacity() const { return budget; }
 
     // A direct move can bypass start(). Charge each retained node once.
-    [[nodiscard]] size_t takeWork() { return std::exchange(used, 0); }
+    [[nodiscard]] size_t takeWork() {
+      // Only branching targets use shortcuts. On paths, start() needs
+      // the previous node count to invalidate the visited entries.
+      assert(lineRanks.empty());
+      return std::exchange(used, 0);
+    }
 
     /// Prepare the root layout and the weighted lookahead window.
     Node* start(const Layout<QubitIndex>& layout,
                 ArrayRef<QubitIndexPair> window, QubitIndex active,
-                float lambda, size_t distance) {
+                float lambda, size_t distance, const Environment& env) {
       // Reaching adjacency takes at least distance - 1 SWAPs plus the root.
       if (distance > budget) {
         return nullptr;
       }
+      epoch += static_cast<uint32_t>(used);
       queue.clear();
+      lineRanks = budget < std::numeric_limits<uint32_t>::max()
+                      ? env.lineRanks
+                      : ArrayRef<size_t>{};
+      lineSites = env.lineSites;
       best.clear();
       deltas.resize(active);
       used = 0;
@@ -881,6 +950,22 @@ private:
         decay *= lambda;
       }
       width = positions.size();
+      if (!lineRanks.empty()) {
+        const auto& front = projected.front().wires;
+        root->front = {positions[front[0]], positions[front[1]]};
+        low = std::min(lineRanks[root->front[0]], lineRanks[root->front[1]]);
+        high = low + distance;
+        // Each search gets a fresh range of node indices. An older
+        // entry is below epoch, so no per-search table clearing is needed.
+        const auto count = lineRanks.size() * lineRanks.size();
+        if (count != lineBest.size() ||
+            budget >= std::numeric_limits<uint32_t>::max() - epoch) {
+          lineBest.assign(count, 0);
+          epoch = 0;
+        }
+        lineBest[lineKey(root)] = ++epoch;
+        return root;
+      }
       while (weights.size() < active) {
         weights.push_back(llvm::hash_value(weights.size()));
       }
@@ -924,42 +1009,66 @@ private:
       node->front = parent->front;
       node->front[moving] = to;
 
-      // Each leading qubit follows its own tree of first arrivals. Paths
-      // whose combined length is below the initial separation cannot
-      // intersect. Their endpoints then determine every spectator position.
-      auto& pred = predecessor[moving];
-      auto& displaced = node->displaced;
-      if (parent->gap > 1 && (pred[to] == Node::SPARE || pred[to] == from)) {
-        pred[to] = from;
-        node->gap = parent->gap - 1;
-        displaced = layout.getProgramIndex(to);
-      } else if (parent->gap != 0 && pred[from] == to) {
-        // Retracing an edge restores the original occupant of its child.
-        node->gap = parent->gap + 1;
-        displaced = layout.getProgramIndex(from);
-      } else {
-        node->gap = 0;
-        displaced = parent->occupant(to, layout);
-      }
-
-      // Hash the sum of each program weight times its physical site.
-      // A transposition changes exactly two terms. Unsigned arithmetic
-      // wraps, and a hash match still requires exact layout equality.
-      const auto weight =
-          displaced < deltas.size() ? weights[displaced] : size_t{0};
-      node->layoutHash =
-          parent->layoutHash +
-          (frontWeights[moving] - weight) * (static_cast<size_t>(to) - from);
-      auto [it, inserted] = best.insert(LayoutKey(node));
-      if (!inserted) {
-        if (node->cost >= it->node->cost) {
-          return;
+      if (!lineRanks.empty()) {
+        // Only a front qubit can pass a spectator, so removing both
+        // front qubits leaves the initial spectator order unchanged.
+        auto& slot = lineBest[lineKey(node)];
+        if (slot >= epoch) {
+          auto& prev = nodes[slot - epoch];
+          if (prev.cost <= cost) {
+            return;
+          }
+          prev.superseded = true;
         }
-        it->node->superseded = true;
-        // The layout is identical, so replacing its representative keeps
-        // both the hash and the equality relation unchanged.
-        it->node = node;
+        slot = epoch + static_cast<uint32_t>(used);
+        const auto rank = lineRanks[to];
+        const auto spectator =
+            rank - static_cast<size_t>(lineRanks[parent->front[0]] < rank) -
+            static_cast<size_t>(lineRanks[parent->front[1]] < rank);
+        // Reinsert the two initial front sites. Removing the lower
+        // one shifted the higher one's insertion rank down by one.
+        const auto source = spectator + static_cast<size_t>(spectator >= low) +
+                            static_cast<size_t>(spectator >= high - 1);
+        node->displaced = layout.getProgramIndex(lineSites[source]);
+      } else {
+        // Each leading qubit follows its own tree of first arrivals. Paths
+        // whose combined length is below the initial separation cannot
+        // intersect. Their endpoints then determine every spectator position.
+        auto& pred = predecessor[moving];
+        auto& displaced = node->displaced;
+        if (parent->gap > 1 && (pred[to] == Node::SPARE || pred[to] == from)) {
+          pred[to] = from;
+          node->gap = parent->gap - 1;
+          displaced = layout.getProgramIndex(to);
+        } else if (parent->gap != 0 && pred[from] == to) {
+          // Retracing an edge restores the original occupant of its child.
+          node->gap = parent->gap + 1;
+          displaced = layout.getProgramIndex(from);
+        } else {
+          node->gap = 0;
+          displaced = parent->occupant(to, layout);
+        }
+
+        // Hash the sum of each program weight times its physical site.
+        // A transposition changes exactly two terms. Unsigned arithmetic
+        // wraps, and a hash match still requires exact layout equality.
+        const auto weight =
+            displaced < deltas.size() ? weights[displaced] : size_t{0};
+        node->layoutHash =
+            parent->layoutHash +
+            (frontWeights[moving] - weight) * (static_cast<size_t>(to) - from);
+        auto [it, inserted] = best.insert(LayoutKey(node));
+        if (!inserted) {
+          if (node->cost >= it->node->cost) {
+            return;
+          }
+          it->node->superseded = true;
+          // The layout is identical, so replacing its representative keeps
+          // both the hash and the equality relation unchanged.
+          it->node = node;
+        }
       }
+      const auto displaced = node->displaced;
       ++used;
 
       // Score each child in the parent's row. The front sites always
@@ -991,7 +1100,10 @@ private:
         queue.pop();
 
         // Descendants can still refer to the replaced path.
-        assert(node->superseded == (best.find(LayoutKey(node))->node != node));
+        assert(node->superseded ==
+               (lineRanks.empty()
+                    ? best.find(LayoutKey(node))->node != node
+                    : &nodes[lineBest[lineKey(node)] - epoch] != node));
         if (!node->superseded) {
           return node;
         }
@@ -1068,6 +1180,17 @@ private:
     };
 
     DenseSet<LayoutKey, LayoutKeyInfo> best;
+    ArrayRef<size_t> lineRanks;
+    ArrayRef<QubitIndex> lineSites;
+    SmallVector<uint32_t, 0> lineBest;
+    size_t low = 0;
+    size_t high = 0;
+    uint32_t epoch = 0;
+
+    [[nodiscard]] size_t lineKey(const Node* n) const {
+      return n->front[0] * lineRanks.size() + n->front[1];
+    }
+
     struct Interaction {
       std::array<QubitIndex, 2> wires;
       float decay;
@@ -1237,7 +1360,7 @@ private:
               deferred.push_back(q);
             } else {
               const size_t partner = layout.getHardwareIndex(other);
-              if (!env.target.areAdjacent(site, partner)) {
+              if (!env.areAdjacent(site, partner)) {
                 // A fresh lookahead encounters the later site second.
                 const auto a = site < partner ? q : other;
                 const auto b = site < partner ? other : q;
@@ -2203,13 +2326,8 @@ private:
       return std::move(trials.front());
     }
 
-    // Even a single interaction can visit many layouts in each trial.
-    // Share the table when it fits the budget of one search.
     const auto sites = env.target.numSites();
-    if (sites * sites <= searchMemoryLimit / sizeof(float)) {
-      env.swapEstimates = llvm::map_to_vector<0>(env.target.distanceMatrix(),
-                                                 DistanceMatrix::swapEstimate);
-    }
+    env.prepareConnectivity(trials.size(), searchMemoryLimit);
 
     std::mutex trialsMutex;
     const Trial* bestCompleted = nullptr;
@@ -2635,8 +2753,8 @@ private:
   [[nodiscard]] static Window routeLayer(ArrayRef<QubitIndexPair> pairs,
                                          size_t frontSize,
                                          Layout<QubitIndex>& layout,
-                                         const CompilerTarget& target,
-                                         size_t limit, Arena& arena) {
+                                         const Environment& env, size_t limit,
+                                         Arena& arena) {
     // Each candidate moves just two program qubits. Visit only the
     // interactions incident to those qubits, including any repeated pairs.
     auto& partners = arena.partners;
@@ -2648,7 +2766,7 @@ private:
           {.wire = pair.first, .ready = i < frontSize});
     }
 
-    const DistanceMatrix distance(target);
+    const DistanceMatrix distance(env);
     auto front = pairs.take_front(frontSize);
     const auto gain = [&](QubitIndex a, QubitIndex b) {
       int ready = 0;
@@ -2678,7 +2796,7 @@ private:
       for (const auto& [a, b] : front) {
         for (const auto wire : {a, b}) {
           const auto from = layout.getHardwareIndex(wire);
-          for (const QubitIndex to : target.explicitNeighbours(from)) {
+          for (const QubitIndex to : env.explicitNeighbours(from)) {
             if (const auto score = gain(from, to); score > bestGain) {
               best = std::minmax(from, to);
               bestGain = score;
@@ -2716,7 +2834,7 @@ private:
   /// Move either endpoint along a shortest path. All eligible moves save
   /// one hop. Prefer the one that leaves cheaper interactions in the window.
   [[nodiscard]] static Window
-  descend(Layout<QubitIndex>& layout, const CompilerTarget& target,
+  descend(Layout<QubitIndex>& layout, const Environment& env,
           const DistanceMatrix& distances, ArrayRef<QubitIndexPair> window,
           size_t distance, float reduction, float alpha, size_t standalone,
           const auto& adjustment) {
@@ -2729,7 +2847,7 @@ private:
       float priority = 0;
       for (const auto from : {first, second}) {
         const auto other = from == first ? second : first;
-        for (const QubitIndex to : target.explicitNeighbours(from)) {
+        for (const QubitIndex to : env.explicitNeighbours(from)) {
           if (distances(other, to) != distance - 1) {
             continue;
           }
@@ -2770,7 +2888,7 @@ private:
   search(ArrayRef<QubitIndexPair> interactions, RoutingState& state,
          Arena& arena, const Environment& env, bool shortest) const {
     auto& frontier = arena.frontier;
-    const DistanceMatrix distances(env.target, env.swapEstimates);
+    const DistanceMatrix distances(env);
     const auto [first, second] = state.layout.getHardwareIndices(
         interactions.front().first, interactions.front().second);
     const auto distance = distances(first, second);
@@ -2790,20 +2908,20 @@ private:
     };
     if (shortest && distance > 2 && reduction >= 0.F && reduction <= 1.F &&
         frontier.fitsFirstMoves(distance - 1)) {
-      return descend(state.layout, env.target, distances, interactions,
-                     distance, reduction, alpha, standalone, adjustment);
+      return descend(state.layout, env, distances, interactions, distance,
+                     reduction, alpha, standalone, adjustment);
     }
     // Two hops apart, the first move popped can already solve the search.
     // Every move changes a different leading site or destination. Rank
     // them in insertion order without projecting or hashing their layouts.
     if (distance == 2 && reduction >= 0.F && reduction <= 1.F &&
-        frontier.fitsFirstMoves(env.target.explicitNeighbours(first).size() +
-                                env.target.explicitNeighbours(second).size())) {
+        frontier.fitsFirstMoves(env.explicitNeighbours(first).size() +
+                                env.explicitNeighbours(second).size())) {
       float best = std::numeric_limits<float>::infinity();
       std::optional<QubitIndexPair> move;
       const auto rest = interactions.drop_front();
       for (auto from : {first, second}) {
-        for (const QubitIndex to : env.target.explicitNeighbours(from)) {
+        for (const QubitIndex to : env.explicitNeighbours(from)) {
           const QubitIndexPair sites(std::minmax(from, to));
           const auto cost =
               static_cast<int64_t>(standalone) + adjustment(sites);
@@ -2840,7 +2958,7 @@ private:
       }
     }
     auto* root = frontier.start(state.layout, interactions,
-                                env.numProgramQubits, reduction, distance);
+                                env.numProgramQubits, reduction, distance, env);
     bool expandedTwoHops = false;
     for (auto* curr = root; curr != nullptr; curr = frontier.pop()) {
       const auto separation = distances(curr->front[0], curr->front[1]);
@@ -2860,7 +2978,7 @@ private:
 
       // The nonadjacent front sites have disjoint sets of incident edges.
       for (const auto [moving, hw0] : llvm::enumerate(curr->front)) {
-        for (const QubitIndex hw1 : env.target.explicitNeighbours(hw0)) {
+        for (const QubitIndex hw1 : env.explicitNeighbours(hw0)) {
           const QubitIndexPair indices(std::minmax(hw0, hw1));
           // An immediate reversal returns to a known layout. Check its
           // cost because the first SWAP can have a negative marginal cost.
@@ -3248,7 +3366,7 @@ private:
               const auto a = state.layout.getHardwareIndex(wire);
               const auto b =
                   state.layout.getHardwareIndex(live.positions[wire]->other);
-              return env.target.distanceBetween(a, b) - 1 <= limit;
+              return env.distance(a, b) - 1 <= limit;
             });
         if (attemptLayer && state.focus == Focus::Layer) {
           limit = extra + std::min<size_t>(limit, env.numProgramQubits - extra);
@@ -3261,8 +3379,8 @@ private:
         Window swaps;
         if (attemptLayer) {
           const auto ready = std::min(window.size(), live.deferred.size());
-          swaps = routeLayer(window, ready, state.layout, env.target,
-                             nlookahead, arena);
+          swaps =
+              routeLayer(window, ready, state.layout, env, nlookahead, arena);
         }
         if (swaps.empty()) {
           const auto size = 1 + std::min<size_t>(window.size() - 1, nlookahead);

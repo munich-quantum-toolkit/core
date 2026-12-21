@@ -3201,8 +3201,7 @@ TEST_F(MappingPassFixture, PreserveBasisStateAcrossWideRoutingLayers) {
     }
     std::rotate(order.begin() + 1, order.begin() + 2, order.end());
   }
-  // The shortcut gives the leading qubits competing paths to the same
-  // site. Shuffle the chain so adjacent sites need not have adjacent indices.
+  // Shuffle the chain so adjacent sites need not have adjacent indices.
   constexpr size_t sites = width + 2;
   auto path = llvm::to_vector(llvm::seq(sites));
   llvm::shuffle(path.begin(), path.end(), std::mt19937_64{42});
@@ -3210,12 +3209,18 @@ TEST_F(MappingPassFixture, PreserveBasisStateAcrossWideRoutingLayers) {
   for (size_t i = 1; i < sites; ++i) {
     edges.emplace_back(path[i - 1], path[i]);
   }
+  const auto makeTarget = [&] {
+    return llvm::cantFail(
+        CompilerTarget::create(sites, Connectivity::fromCouplings(edges),
+                               NativeOperations::unrestricted()));
+  };
+  const auto chain = makeTarget();
+  // The shortcut gives the leading qubits competing paths to the same site.
   edges.emplace_back(path[width / 4], path[3 * width / 4]);
-  const auto chain = llvm::cantFail(
-      CompilerTarget::create(sites, Connectivity::fromCouplings(edges),
-                             NativeOperations::unrestricted()));
-  for (const auto& topology : {getSquareGridTarget(7), chain}) {
-    SCOPED_TRACE(topology.numSites());
+  const auto chainWithShortcut = makeTarget();
+  for (const auto& topology :
+       {getSquareGridTarget(7), chain, chainWithShortcut}) {
+    SCOPED_TRACE(topology.maxDegree());
     const auto target = withNativeBasis(topology, "cz");
     // Exercise both the fallback and bounded A* search with spare sites.
     for (const size_t budget : {1U, 64U * 1024U}) {

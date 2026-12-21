@@ -565,6 +565,12 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     Candidates are discarded when those positions already have an equal or
     lower search cost. They skip heuristic evaluation and do not consume
     retained-node capacity.
+    On a linear target, only the leading pair can pass other qubits during
+    a search. The remaining qubits keep their relative order, so the two
+    leading sites uniquely identify a state. The mapper can index these
+    states directly with one 32-bit entry per ordered pair of sites. It
+    uses the general layout map if the starting trials' combined tables
+    would exceed one search budget. The node limit stays the same.
     The pass stops allocating nodes at the limit, checks the remaining queue,
     and, if no solution is queued, completes the route with SWAPs that reduce
     the leading pair's distance. This always makes progress on a connected
