@@ -623,8 +623,8 @@ iteration order as an observable ordering rule.
 ### Tests
 
 MQT Core uses GoogleTest and CTest for MLIR code. Do not add `lit` or FileCheck
-infrastructure. Adapt the useful principles from the [MLIR Testing Guide]
-[mlir-testing] as follows:
+infrastructure. Adapt the useful principles from the
+[MLIR Testing Guide][mlir-testing] as follows:
 
 - Parse and transform IR in-process. Use a subprocess only for irreducible
   command-line behavior or necessary process isolation, such as fatal native

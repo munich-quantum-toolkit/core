@@ -159,7 +159,7 @@ mqt-core = "mqt.core.__main__:main"
 dev = [
   { include-group = "build" },
   { include-group = "test" },
-  "mqt-nox~=1.0.2",
+  "mqt-nox~=1.1.0",
   "nox>=2026.10.20",
 ]
 test = [
@@ -189,7 +189,7 @@ build = [
   "scikit-build-core>=1.2",
 ]
 cpp-lint = [
-  "cpp-linter==1.16.2",
+  "cpp-linter==2",
   "nanobind~=3.1.0",
 ]
 pennylane2 = [
