@@ -2116,15 +2116,17 @@ private:
     // Avoid embedding a layout in the vector object.
     SmallVector<Trial, 0> trials;
     trials.reserve(ntrials);
-    size_t randomBegin = 0;
-    size_t randomEnd = 0;
+    size_t randomBegin = ntrials;
+    size_t alternativeIndex = ntrials;
 
     {
       // The reserved trial slots keep these borrowed permutations stable.
-      DenseSet<ArrayRef<QubitIndex>> starts;
+      DenseMap<ArrayRef<QubitIndex>, size_t> starts;
       const auto addStart = [&](Trial start) {
+        const auto index = trials.size();
         auto& trial = trials.emplace_back(std::move(start));
-        if (!starts.insert(trial.layout.getProgramToHardware()).second) {
+        const auto mapping = trial.layout.getProgramToHardware();
+        if (!starts.try_emplace(mapping, index).second) {
           trials.pop_back();
         }
       };
@@ -2141,14 +2143,18 @@ private:
               Layout<QubitIndex>::random(env.target.numSites(), rng());
           addStart({std::move(random)});
         }
-        randomEnd = trials.size();
-        if (alternative && randomEnd > randomBegin &&
-            !starts.contains(alternative->layout.getProgramToHardware())) {
-          // Replace the last distinct random start, preserving the trial budget
-          // and the precedence of the other layouts on ties.
-          starts.clear();
-          trials.back() = std::move(*alternative);
-          --randomEnd;
+        if (alternative && trials.size() > randomBegin) {
+          // A random draw can already contain the graph-based layout.
+          // Keep its tie order and use the full search for it in either case.
+          if (const auto it =
+                  starts.find(alternative->layout.getProgramToHardware());
+              it != starts.end()) {
+            alternativeIndex = it->second;
+          } else {
+            alternativeIndex = trials.size() - 1;
+            starts.clear();
+            trials.back() = std::move(*alternative);
+          }
         }
       }
     }
@@ -2262,7 +2268,7 @@ private:
     parallelFor(&getContext(), 0, trials.size(), [&](size_t i) {
       auto& t = trials[i];
       refine(t, Focus::Pair, niterations, /*extended=*/false,
-             /*sampled=*/i >= randomBegin && i < randomEnd);
+             /*sampled=*/i >= randomBegin && i != alternativeIndex);
       std::scoped_lock lock(trialsMutex);
       if (!bestCompleted || t.score < bestCompleted->score) {
         bestCompleted = &t;

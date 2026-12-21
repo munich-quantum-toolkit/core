@@ -4561,21 +4561,33 @@ TEST_F(MappingPassFixture, PreserveBasisStatesAfterNativeScoredCompilation) {
       ASSERT_TRUE(succeeded(verifyLinearity(*input)));
       const auto expected = qco::sample(getEntryPoint(*input), 1, 42);
       ASSERT_TRUE(succeeded(expected));
-      for (const auto& [topology, bytes] : {
-               std::pair{lineTarget, 0U}, // Force fallback.
-               std::pair{getSquareGridTarget(3), 1024U * 1024U},
+      for (const auto& [topology, bytes, starts] : {
+               std::tuple{lineTarget, 0U, 1U}, // Force fallback.
+               std::tuple{getSquareGridTarget(3), 1024U * 1024U, 1U},
+               // Competing placements can advance both ends of a long path.
+               std::tuple{lineTarget, 1024U * 1024U, 7U},
            }) {
+        SCOPED_TRACE(starts);
         for (const char* entangler : {"cx", "cz", "ecr", "sqrt_iswap"}) {
           SCOPED_TRACE(entangler);
           const auto target = withNativeBasis(topology, entangler);
           SCOPED_TRACE(target.numSites());
           OwningOpRef<ModuleOp> moduleOp = input->clone();
-          ASSERT_TRUE(succeeded(runMapping(
-              *moduleOp, target,
-              MappingPassOptions{.ntrials = 1, .searchMemoryLimit = bytes})));
+          const MappingPassOptions options{
+              .ntrials = starts,
+              .searchMemoryLimit = bytes,
+          };
+          ASSERT_TRUE(succeeded(runMapping(*moduleOp, target, options)));
           ASSERT_TRUE(succeeded(verify(*moduleOp)));
           EXPECT_TRUE(succeeded(verifyLinearity(*moduleOp)));
           EXPECT_TRUE(isExecutable(getEntryPoint(*moduleOp), target));
+          if (starts > 1 && !structured) {
+            context->enableMultithreading();
+            OwningOpRef<ModuleOp> parallel = input->clone();
+            ASSERT_TRUE(succeeded(runMapping(*parallel, target, options)));
+            EXPECT_EQ(printModule(*moduleOp), printModule(*parallel));
+            context->disableMultithreading();
+          }
           PassManager synthesis(context.get());
           populateTargetNativeSynthesisPipeline(synthesis);
           ASSERT_TRUE(succeeded(synthesis.run(*moduleOp)));

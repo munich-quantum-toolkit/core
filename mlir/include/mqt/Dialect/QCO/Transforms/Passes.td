@@ -630,9 +630,9 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     incoming layout.
     After either traversal a trial can stop if an earlier trial reached
     the same layout in the same direction with the same routing strategy
-    in its first round. Both would
-    refine the same layout, and the earlier trial wins ties. With zero
-    rounds the starting layouts are compared directly.
+    in its first round. Both would refine the same layout, and the earlier
+    trial wins ties. With zero rounds the starting layouts are compared
+    directly.
 
     The last forward traversal can stop once its cost exceeds a score
     retained by the same trial or an earlier start. The mapper excludes
