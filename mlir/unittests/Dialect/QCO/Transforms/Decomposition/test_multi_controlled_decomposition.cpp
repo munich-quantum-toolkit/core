@@ -15,6 +15,7 @@
 #include "dd/StateGeneration.hpp"
 #include "mqt/Compiler/Target.h"
 #include "mqt/Compiler/TargetEnvironment.h"
+#include "mqt/Dialect/MQT/IR/MQTAttributes.h"
 #include "mqt/Dialect/MQT/Utils/Modifiers.h"
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
@@ -1718,68 +1719,44 @@ TEST_F(MultiControlledDecompositionTest, FactorAdjacentControlledFlips) {
   }
 }
 
-TEST_F(MultiControlledDecompositionTest, RouteOverlappingFlipsBothWays) {
+TEST_F(MultiControlledDecompositionTest, FactorControlledFlipRuns) {
   using Capability = CompilerTarget::OperationCapability;
   const auto target = llvm::cantFail(CompilerTarget::create(
-      6,
+      7,
       CompilerTarget::Connectivity::fromCouplings(
-          {{0, 1}, {1, 2}, {2, 3}, {3, 4}, {4, 5}}),
+          {{0, 1}, {1, 2}, {2, 3}, {3, 4}, {4, 5}, {5, 6}}),
       CompilerTarget::NativeOperations::fromOperations({
           llvm::cantFail(Capability::create("u", 1, 3)),
           llvm::cantFail(Capability::create("cz", 2, 0)),
           llvm::cantFail(Capability::create("gphase", 0, 1)),
       })));
-  for (const size_t count : {2U, 3U, 4U}) {
-    SCOPED_TRACE(count);
+  for (bool fanout : {false, true}) {
+    SCOPED_TRACE(fanout);
     auto moduleOp =
         QCOProgramBuilder::build(context(), [&](QCOProgramBuilder& b) {
           auto a = b.h(b.allocQubit());
-          auto c = b.h(b.allocQubit());
-          SmallVector<Value> targets;
-          for (size_t i = 0; i < count; ++i) {
-            targets.push_back(b.allocQubit());
-          }
-          for (auto wire : targets) {
-            auto bits = b.mcx({a, c}, wire).first;
-            a = bits[1];
-            c = bits[0];
+          auto shared = b.h(b.allocQubit());
+          for (unsigned i = 0; i < 5; ++i) {
+            auto other = b.h(b.allocQubit());
+            auto control = fanout ? shared : other;
+            auto [bits, t] = b.mcx({i % 2 ? control : a, i % 2 ? a : control},
+                                   fanout ? other : shared);
+            a = bits[i % 2];
+            shared = fanout ? bits[1 - i % 2] : t;
           }
           return SmallVector<Value>{};
         });
     ASSERT_TRUE(moduleOp);
+    auto original = OwningOpRef<ModuleOp>(moduleOp->clone());
     attachTestEnvironment(*moduleOp, target);
-    auto package = llvm::cantFail(dd::Package::create(6));
-    const auto matrix = [&](ModuleOp circuit) {
-      return buildFunctionality(*circuit.getOps<func::FuncOp>().begin(),
-                                *package);
-    };
-    auto expected = matrix(*moduleOp);
-    ASSERT_TRUE(succeeded(expected));
-    const auto check = [&](ModuleOp circuit) {
-      auto actual = matrix(circuit);
-      ASSERT_TRUE(succeeded(actual));
-      expectOperatorColumnsNear(*package, *actual, *expected, count + 2,
-                                count + 2);
-      package->decRef(*actual);
-    };
     OwningOpRef<ModuleOp> alternative;
     PassManager pm(moduleOp->getContext());
     pm.addPass(createDecomposeMultiControlledForRouting(alternative));
     ASSERT_TRUE(succeeded(pm.run(*moduleOp)));
-    ASSERT_TRUE(succeeded(verifyLinearity(*moduleOp)));
-    check(*moduleOp);
-    if (count == 2) {
-      EXPECT_FALSE(alternative);
-      EXPECT_EQ(countEffectiveCxOps(*moduleOp), 8U);
-    } else {
-      ASSERT_TRUE(alternative);
-      ASSERT_TRUE(succeeded(
-          runDecomposeMultiControlled(*alternative, {.useTarget = true})));
-      EXPECT_LT(countEffectiveCxOps(*alternative),
-                countEffectiveCxOps(*moduleOp));
-      check(*alternative);
-    }
-    package->decRef(*expected);
+    EXPECT_FALSE(alternative);
+    EXPECT_LE(countEffectiveCxOps(*moduleOp), 14U);
+    (*moduleOp)->removeAttr(mlir::mqt::TargetEnvAttr::name);
+    ::mqt::test::expectFullUnitaryEqual(*original, *moduleOp, 7);
   }
 }
 

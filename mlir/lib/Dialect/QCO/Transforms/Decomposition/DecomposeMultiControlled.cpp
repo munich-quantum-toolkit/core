@@ -1786,99 +1786,73 @@ static void reshapePhaseLadders(Block& block, const CompilerTarget& target,
   }
 }
 
-namespace {
-
-struct FlipPair {
-  CtrlOp first;
-  CtrlOp last;
-  size_t different;
-  bool reversed;
-};
-
-} // namespace
-
-// Align the controls and require exactly one different input.
-static std::optional<FlipPair> matchAdjacentFlips(CtrlOp last) {
-  if (last.getNumControls() != 2) {
-    return std::nullopt;
+// A common pair of controls toggles every target by the same product.
+// With a common target and control, a*b XOR a*c = a*(b XOR c).
+static bool factorFlips(CtrlOp last, PatternRewriter& rewriter) {
+  if (!isPlainControlledX(last, 2) || !isa<func::FuncOp>(last->getParentOp())) {
+    return false;
   }
-  auto first = dyn_cast_or_null<CtrlOp>(last->getPrevNode());
-  if (!isPlainControlledX(first, 2) || !isPlainControlledX(last, 2)) {
-    return std::nullopt;
-  }
-  SmallVector<Value, 3> next(last.getInputQubits());
-  const bool reversed = next[0] == first.getOutputControl(1) ||
-                        next[1] == first.getOutputControl(0);
-  if (reversed) {
-    std::swap(next[0], next[1]);
-  }
-  std::optional<size_t> different;
-  for (auto [i, wire] : llvm::enumerate(next)) {
-    if (wire != first.getOutputQubits()[i]) {
-      if (different) {
-        return std::nullopt;
+  SmallVector<OpResult, 4> others;
+  for (unsigned pivot : {2U, 1U, 0U}) {
+    auto gate = last;
+    auto varying = pivot;
+    while (true) {
+      auto a = dyn_cast<OpResult>(gate->getOperand(varying == 0 ? 1 : 0));
+      auto b = dyn_cast<OpResult>(gate->getOperand(varying == 2 ? 1 : 2));
+      if (!a || !b || a.getOwner() != b.getOwner() ||
+          a.getResultNumber() == 2 ||
+          (b.getResultNumber() == 2) != (pivot != 2)) {
+        break;
       }
-      different = i;
-    }
-  }
-  if (!different) {
-    return std::nullopt;
-  }
-  return FlipPair{first, last, *different, reversed};
-}
-
-// With a common target, ab XOR ac = a(b XOR c). With common controls,
-// toggling the first target between two copies into the second adds ab to both.
-static void factorAdjacentFlips(FlipPair pair, PatternRewriter& rewriter) {
-  auto [first, last, different, reversed] = pair;
-  // Read live inputs because an earlier pair can feed this one.
-  const auto index = reversed && different < 2 ? 1 - different : different;
-  SmallVector<Value, 4> wires(first.getInputQubits());
-  wires.push_back(last.getInputQubits()[index]);
-  rewriter.setInsertionPoint(first);
-  GateEmitter emit(rewriter, first.getLoc(), wires);
-  const size_t control = different == 2 ? 2 : 3;
-  const size_t target = different == 2 ? 3 : different;
-  emit.cx(control, target);
-  emit.emitTwoControlledXSequence(0, 1, 2);
-  emit.cx(control, target);
-  SmallVector<Value, 3> next(wires.begin(), wires.begin() + 3);
-  next[different] = wires.back();
-  if (reversed) {
-    std::swap(next[0], next[1]);
-  }
-  rewriter.replaceOp(last, next);
-  rewriter.replaceOp(first, ArrayRef(wires).drop_back());
-}
-
-static void planAdjacentFlips(ModuleOp moduleOp, PatternRewriter& rewriter,
-                              OwningOpRef<ModuleOp>* alternative) {
-  SmallVector<FlipPair> pairs;
-  for (auto function : moduleOp.getOps<func::FuncOp>()) {
-    for (auto& block : function.getBody()) {
-      for (auto gate : block.getOps<CtrlOp>()) {
-        auto pair = matchAdjacentFlips(gate);
-        if (!pair) {
-          continue;
-        }
-        if (!pairs.empty() && pairs.back().last == pair->first) {
-          if (alternative != nullptr) {
-            // Overlapping pairs compete for a gate and can introduce
-            // different edges. Keep the ordinary decomposition here. The
-            // second routing branch runs this pass without an alternative,
-            // so it factors the disjoint pairs in program order.
-            *alternative = moduleOp.clone();
-            return;
-          }
-          continue;
-        }
-        pairs.push_back(*pair);
+      gate = dyn_cast<CtrlOp>(a.getOwner());
+      if (!isPlainControlledX(gate, 2) ||
+          gate->getBlock() != last->getBlock()) {
+        break;
       }
+      varying = pivot == 2 ? 2 : 1 - a.getResultNumber();
+      auto output = gate->getResult(varying);
+      // Delay this flip only if its other wire is idle until after the run.
+      auto* user = *output.user_begin();
+      if (user->getBlock() != last->getBlock() ||
+          !last->isBeforeInBlock(user)) {
+        break;
+      }
+      others.push_back(output);
     }
+    if (others.empty()) {
+      continue;
+    }
+    SmallVector<Value> wires(last.getInputQubits());
+    for (auto output : others) {
+      wires.push_back(output.getOwner()->getOperand(output.getResultNumber()));
+    }
+    GateEmitter emit(rewriter, last.getLoc(), wires);
+    // Number the varying wires as a binary tree rooted at the last flip.
+    // The other two wires stay in the original CCX operand order.
+    const auto link = [&](size_t i) {
+      const auto parent = (i - 1) / 2;
+      const auto from = parent == 0 ? pivot : parent + 2;
+      if (pivot == 2) {
+        emit.cx(from, i + 2);
+      } else {
+        emit.cx(i + 2, from);
+      }
+    };
+    auto children = llvm::seq<size_t>(1, others.size() + 1);
+    llvm::for_each(llvm::reverse(children), link);
+    emit.emitTwoControlledXSequence(0, 1, 2);
+    llvm::for_each(children, link);
+    for (auto [output, wire] :
+         llvm::zip_equal(others, ArrayRef(wires).drop_front(3))) {
+      auto* op = output.getOwner();
+      SmallVector<Value, 3> results(op->getOperands());
+      results[output.getResultNumber()] = wire;
+      rewriter.replaceOp(op, results);
+    }
+    rewriter.replaceOp(last, ArrayRef(wires).take_front(3));
+    return true;
   }
-  for (auto pair : pairs) {
-    factorAdjacentFlips(pair, rewriter);
-  }
+  return false;
 }
 
 namespace {
@@ -2197,6 +2171,7 @@ public:
 struct ControlSelection {
   uint64_t minQubits;
   uint64_t minControls;
+  bool factor = false;
 
   [[nodiscard]] bool includes(CtrlOp op) const {
     return op.getNumQubits() >= minQubits && op.getNumControls() >= minControls;
@@ -2244,6 +2219,10 @@ struct DecomposeControlledGatePattern final : OpRewritePattern<CtrlOp> {
       return failure();
     }
 
+    if (selection_.factor && op.getNumControls() == 2 &&
+        factorFlips(op, rewriter)) {
+      return success();
+    }
     const auto numControls = op.getNumControls();
     auto inner = mqt::getSoleBodyUnitary<UnitaryOpInterface>(*op.getBody());
     if (!inner) {
@@ -2395,7 +2374,7 @@ protected:
       return;
     }
 
-    const ControlSelection selection{
+    ControlSelection selection{
         .minQubits = minQubits,
         .minControls = minControls,
     };
@@ -2492,18 +2471,6 @@ protected:
         *alternative = products.lowerCopy(getOperation(), rewriter);
       }
       pairs.lower(rewriter);
-      // Give cancellation and relative-phase pairs priority. The two
-      // extra CXs can introduce an edge, so skip fixed device placements.
-      if (minQubits == 3 && minControls <= 2 &&
-          (target == nullptr ||
-           (!hasStatic && target->hasUniformOperationSupport() &&
-            !target->synthesisEntanglers().empty() &&
-            !target->supportsOperation("ccx", 3, 0) &&
-            !target->supportsOperation("x", 3, 0)))) {
-        planAdjacentFlips(getOperation(), rewriter,
-                          routed && compare && !*alternative ? alternative
-                                                             : nullptr);
-      }
       // These proofs remain valid only during this input-gate sweep. Discard
       // them before greedy rewriting can erase or recycle the SSA values.
       DenseSet<Value> restoredZeros;
@@ -2516,6 +2483,13 @@ protected:
       }
     }
     RewritePatternSet patterns(&getContext());
+    // Do not introduce edges on fixed placements or decompose native CCX.
+    selection.factor =
+        planControls && (target == nullptr ||
+                         (!hasStatic && target->hasUniformOperationSupport() &&
+                          !target->synthesisEntanglers().empty() &&
+                          !target->supportsOperation("ccx", 3, 0) &&
+                          !target->supportsOperation("x", 3, 0)));
     patterns
         .add<DecomposeControlledGatePattern, UnrollControlledModifier<InvOp>,
              UnrollControlledModifier<PowOp>>(&getContext(), selection,

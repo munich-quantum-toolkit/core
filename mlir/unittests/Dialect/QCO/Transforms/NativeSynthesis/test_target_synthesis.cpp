@@ -990,7 +990,7 @@ TEST_F(TargetSynthesisTest, NativeSynthesisFusesSwapWithCx) {
 
 TEST_F(TargetSynthesisTest, OnlyTransferIntoKnownZeroWorkspace) {
   const auto target =
-      makeUCxTarget(3, Connectivity::fromCouplings({{0, 1}, {0, 2}}));
+      makeUCxTarget(3, Connectivity::fromCouplings({{0, 1}, {0, 2}, {1, 2}}));
   const auto nativeSwap = valid(
       Target::create(3, Connectivity::fromCouplings({{0, 1}, {0, 2}}),
                      NativeOperations::fromOperations({
@@ -999,9 +999,15 @@ TEST_F(TargetSynthesisTest, OnlyTransferIntoKnownZeroWorkspace) {
                          valid(OperationCapability::create("swap", 2, 0)),
                          valid(OperationCapability::create("gphase", 0, 1)),
                      })));
-  enum class Case : uint8_t { Clean, Input, Dirty, Preserve, Native };
-  for (auto test :
-       {Case::Clean, Case::Input, Case::Dirty, Case::Preserve, Case::Native}) {
+  enum class Case : uint8_t { Clean, Control, Input, Dirty, Preserve, Native };
+  for (auto test : {
+           Case::Clean,
+           Case::Control,
+           Case::Input,
+           Case::Dirty,
+           Case::Preserve,
+           Case::Native,
+       }) {
     SCOPED_TRACE(static_cast<int>(test));
     auto expected = build([&](QCOProgramBuilder& builder) {
       auto a = builder.staticQubit(0);
@@ -1009,6 +1015,9 @@ TEST_F(TargetSynthesisTest, OnlyTransferIntoKnownZeroWorkspace) {
       auto c = builder.staticQubit(2);
       if (test == Case::Dirty) {
         b = builder.x(b);
+      }
+      if (test == Case::Control) {
+        std::tie(b, c) = builder.cx(b, c);
       }
       std::tie(a, b) = builder.swap(a, b);
       std::tie(c, a) = builder.swap(c, a);
@@ -1035,12 +1044,14 @@ TEST_F(TargetSynthesisTest, OnlyTransferIntoKnownZeroWorkspace) {
     if (test == Case::Native) {
       EXPECT_EQ(countOps<SWAPOp>(*compiled), 2U);
       EXPECT_EQ(countOps<CtrlOp>(*compiled), 0U);
+    } else if (test == Case::Clean || test == Case::Control) {
+      EXPECT_EQ(countOps<CtrlOp>(*compiled), 4U);
     } else {
-      EXPECT_EQ(countOps<CtrlOp>(*compiled), test == Case::Clean ? 4U : 6U);
+      EXPECT_EQ(countOps<CtrlOp>(*compiled), 6U);
     }
     ASSERT_EQ((*expected)->getAttr(mlir::mqt::kLayoutAttr),
               (*compiled)->getAttr(mlir::mqt::kLayoutAttr));
-    if (test == Case::Clean) {
+    if (test == Case::Clean || test == Case::Control) {
       ::mqt::test::expectFullUnitaryEqual(*expected, *compiled, 3);
     } else {
       // Check every physical input, including a nonzero third wire.
