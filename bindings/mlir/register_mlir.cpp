@@ -1266,17 +1266,6 @@ sample(PythonInputTypes& types, const nb::handle program, size_t shots,
   });
 }
 
-template <class Benchmark>
-[[nodiscard]] static mlir::QCProgram
-generateBenchmark(const Benchmark& benchmark) {
-  auto generated = bench::generate(benchmark);
-  if (mlir::failed(generated)) {
-    throw nb::builtin_exception(nb::exception_type::runtime_error,
-                                "failed to generate benchmark");
-  }
-  return std::move(*generated);
-}
-
 [[nodiscard]] static llvm::Expected<std::string>
 exportQPY(mlir::QCProgram program) {
   const nb::gil_scoped_acquire acquire;
@@ -1332,11 +1321,6 @@ void registerMLIR(nb::module_& m) {
   nb::module_::import_("typing");
   const auto inputTypes = std::make_shared<PythonInputTypes>();
   [[maybe_unused]] const auto initialQiskitType = inputTypes->quantumCircuit();
-
-#define MQT_BENCHMARK_FAMILY(TYPE, STEM, ID, DEFINITION_VERSION)               \
-  m.def("_generate_benchmark", &generateBenchmark<bench::TYPE>, "benchmark"_a, \
-        "Generate the QC program for a benchmark instance.");
-#include "bench/BenchmarkFamilies.inc"
 
   nb::enum_<mlir::QIRProfile>(m, "QIRProfile", "QIR target profiles.")
       .value("BASE", mlir::QIRProfile::Base, "The QIR Base Profile.")

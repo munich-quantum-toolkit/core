@@ -10,12 +10,15 @@
 
 #include "bench/Evaluation.hpp"
 #include "bench/JSON.hpp"
+#include "mqt/bench/Generate.h"
 
 #include "register_benchmark.hpp"
 
 #include "nanobind/nanobind.h"
 #include "nanobind/stl/optional.h" // NOLINT(misc-include-cleaner)
 #include "nanobind/stl/string.h"   // NOLINT(misc-include-cleaner)
+
+#include "mlir/Support/LogicalResult.h"
 
 #include "llvm/Support/Error.h"
 
@@ -42,8 +45,12 @@ void registerBenchmarkIO(
       .def(
           "generate",
           [](const Benchmark& value) {
-            return nb::module_::import_("mqt.core.mlir")
-                .attr("_generate_benchmark")(nb::find(value));
+            auto generated = bench::generate(value);
+            if (mlir::failed(generated)) {
+              throw nb::builtin_exception(nb::exception_type::runtime_error,
+                                          "failed to generate benchmark");
+            }
+            return std::move(*generated);
           },
           nb::sig("def generate(self) -> mqt.core.mlir.QCProgram"),
           "Generate the benchmark as a QC program.")
