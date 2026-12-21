@@ -10,14 +10,18 @@
 
 #pragma once
 
+#include "bench/BenchmarkBase.hpp"
 #include "bench/Evaluation.hpp"
+#include "bench/Fields.hpp"
 #include "bench/mqt_core_bench_export.h"
 
 #include "llvm/Support/Error.h"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <string_view>
+#include <tuple>
 
 namespace mqt::bench {
 
@@ -30,6 +34,10 @@ enum class GHZTopology : uint8_t {
   /// Entangle a line using intermediate parity measurements and feed-forward.
   MeasurementBased,
 };
+inline constexpr std::array GHZ_TOPOLOGIES{
+    Spelling{"linear", GHZTopology::Linear},
+    Spelling{"star", GHZTopology::Star},
+    Spelling{"measurement_based", GHZTopology::MeasurementBased}};
 
 /// Measurement basis used to verify the prepared GHZ state.
 enum class GHZBasis : uint8_t {
@@ -39,6 +47,8 @@ enum class GHZBasis : uint8_t {
   /// \f$X\f$ basis.
   X,
 };
+inline constexpr std::array GHZ_BASES{Spelling{"z", GHZBasis::Z},
+                                      Spelling{"x", GHZBasis::X}};
 
 /// Parameters for one GHZ benchmark instance.
 struct GHZOptions {
@@ -53,27 +63,26 @@ struct GHZOptions {
   GHZTopology topology = GHZTopology::Linear;
   /// Measurement basis used by the program and reference.
   GHZBasis basis = GHZBasis::Z;
+
+  static constexpr std::tuple FIELDS{
+      integer("qubits", &GHZOptions::qubits, 1, MAX_QUBITS),
+      choice("topology", &GHZOptions::topology, GHZ_TOPOLOGIES),
+      choice("basis", &GHZOptions::basis, GHZ_BASES),
+  };
 };
 
 /// A validated GHZ benchmark.
-class MQT_CORE_BENCH_EXPORT GHZ final {
+class MQT_CORE_BENCH_EXPORT GHZ final : public BenchmarkBase<GHZ, GHZOptions> {
 public:
   [[nodiscard]] static llvm::Expected<GHZ> create(GHZOptions options);
 
-  [[nodiscard]] const GHZOptions& options() const noexcept;
-  [[nodiscard]] const Output& output() const noexcept;
   /// Return the ideal probability of a big-endian logical outcome.
   ///
   /// Requires a binary outcome of output().width bits.
   [[nodiscard]] double probability(std::string_view outcome) const;
-  /// Compare sampled logical outcomes with the ideal distribution.
-  [[nodiscard]] llvm::Expected<Evaluation> evaluate(const Counts& counts) const;
 
 private:
   explicit GHZ(GHZOptions options);
-
-  GHZOptions options_;
-  Output output_;
 };
 
 } // namespace mqt::bench

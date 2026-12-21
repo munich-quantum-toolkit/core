@@ -10,6 +10,7 @@
 
 #pragma once
 
+#include "bench/BenchmarkBase.hpp"
 #include "bench/Evaluation.hpp"
 
 #include "llvm/Support/Error.h"
@@ -142,3 +143,13 @@ evaluate(const Benchmark& benchmark, const Counts& counts,
 }
 
 } // namespace mqt::bench::detail
+
+namespace mqt::bench {
+
+template <class Derived, class Options>
+llvm::Expected<Evaluation>
+BenchmarkBase<Derived, Options>::evaluate(const Counts& counts) const {
+  return detail::evaluate(static_cast<const Derived&>(*this), counts);
+}
+
+} // namespace mqt::bench

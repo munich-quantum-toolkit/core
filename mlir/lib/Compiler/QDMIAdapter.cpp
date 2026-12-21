@@ -572,8 +572,8 @@ snapshotCompilerTarget(const qdmi::Device& device,
     return durationUnit.takeError();
   }
   return CompilerTarget::create(
-      std::move(deviceName), std::move(sites), std::move(*connectivity),
-      std::move(*operations), std::move(*durationUnit));
+      std::move(sites), std::move(*connectivity), std::move(*operations),
+      std::move(*durationUnit), std::move(deviceName));
 }
 
 Expected<CompilerTarget> compilerTargetFromDevice(const qdmi::Device& device) {

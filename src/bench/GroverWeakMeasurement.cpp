@@ -10,6 +10,7 @@
 
 #include "bench/GroverWeakMeasurement.hpp"
 
+#include "bench/BenchmarkBase.hpp"
 #include "bench/Evaluation.hpp"
 
 #include "EvaluationUtils.hpp"
@@ -34,8 +35,9 @@ namespace {
 
 GroverWeakMeasurement::GroverWeakMeasurement(
     GroverWeakMeasurementOptions options)
-    : options_(std::move(options)),
-      output_{.name = "result", .width = options_.markedBitstring.size()} {}
+    : BenchmarkBase(std::move(options)) {
+  output_.width = options_.markedBitstring.size();
+}
 
 llvm::Expected<GroverWeakMeasurement>
 GroverWeakMeasurement::create(GroverWeakMeasurementOptions options) {
@@ -65,14 +67,7 @@ GroverWeakMeasurement::create(GroverWeakMeasurementOptions options) {
   return GroverWeakMeasurement(std::move(options));
 }
 
-const GroverWeakMeasurementOptions&
-GroverWeakMeasurement::options() const noexcept {
-  return options_;
-}
-
 size_t GroverWeakMeasurement::qubits() const noexcept { return output_.width; }
-
-const Output& GroverWeakMeasurement::output() const noexcept { return output_; }
 
 double
 GroverWeakMeasurement::probability(const std::string_view outcome) const {

@@ -286,19 +286,18 @@ TEST(ModularMultiplier, KeepsTheLargestReferenceWeightRepresentable) {
 }
 
 TEST(ModularMultiplier, RoundTripsJSON) {
-  const auto benchmark = llvm::cantFail(modularMultiplierFromInstanceSpecificationJSON(
-      R"({"schema_version":1,"benchmark":"modular-multiplier","parameters":{"multiplier":"011","modulus":"101","multiplicand":"111"}})"));
+  const auto benchmark = test::fromInstanceSpecification<ModularMultiplier>(
+      R"({"schema_version":1,"benchmark":"modular-multiplier","parameters":{"multiplier":"011","modulus":"101","multiplicand":"111"}})");
   EXPECT_EQ(benchmark.options().control, '1');
   EXPECT_EQ(benchmark.expectedResult(), "11110001");
   const auto manifest = toManifestJSON(benchmark);
   EXPECT_NE(manifest.find("\"success_outcome\":\"11110001\""),
             std::string::npos);
-  EXPECT_EQ(llvm::cantFail(modularMultiplierFromManifestJSON(manifest))
-                .expectedResult(),
+  EXPECT_EQ(test::fromManifest<ModularMultiplier>(manifest).expectedResult(),
             benchmark.expectedResult());
 
-  const auto superposed = llvm::cantFail(modularMultiplierFromInstanceSpecificationJSON(
-      R"({"benchmark":"modular-multiplier","parameters":{"control":"+","modulus":"101","multiplicand":"+++","multiplier":"011"},"schema_version":1})"));
+  const auto superposed = test::fromInstanceSpecification<ModularMultiplier>(
+      R"({"benchmark":"modular-multiplier","parameters":{"control":"+","modulus":"101","multiplicand":"+++","multiplier":"011"},"schema_version":1})");
   EXPECT_EQ(superposed.options().multiplier, "011");
   EXPECT_EQ(superposed.options().modulus, "101");
   EXPECT_EQ(
@@ -306,9 +305,9 @@ TEST(ModularMultiplier, RoundTripsJSON) {
       R"({"benchmark":"modular-multiplier","parameters":{"control":"+","modulus":"101","multiplicand":"+++","multiplier":"011"},"schema_version":1})");
 
   const auto superposedManifest = toManifestJSON(superposed);
-  EXPECT_EQ(toManifestJSON(llvm::cantFail(
-                modularMultiplierFromManifestJSON(superposedManifest))),
-            superposedManifest);
+  EXPECT_EQ(
+      toManifestJSON(test::fromManifest<ModularMultiplier>(superposedManifest)),
+      superposedManifest);
   test::expectManifestBenchmark(superposedManifest, "modular-multiplier");
   EXPECT_NE(superposedManifest.find("\"model\":\"modular_multiplier\""),
             std::string::npos);
@@ -316,8 +315,8 @@ TEST(ModularMultiplier, RoundTripsJSON) {
 }
 
 TEST(ModularMultiplier, UsesSemanticCaseIds) {
-  const auto benchmark = llvm::cantFail(modularMultiplierFromInstanceSpecificationJSON(
-      R"({"schema_version":1,"benchmark":"modular-multiplier","parameters":{"multiplier":"011","modulus":"101","multiplicand":"111"}})"));
+  const auto benchmark = test::fromInstanceSpecification<ModularMultiplier>(
+      R"({"schema_version":1,"benchmark":"modular-multiplier","parameters":{"multiplier":"011","modulus":"101","multiplicand":"111"}})");
   EXPECT_EQ(
       caseId(benchmark),
       caseId(llvm::cantFail(ModularMultiplier::create({.multiplier = "011",
@@ -335,8 +334,8 @@ TEST(ModularMultiplier, UsesSemanticCaseIds) {
                                                        .multiplicand = "111",
                                                        .control = '0'}))));
 
-  const auto superposed = llvm::cantFail(modularMultiplierFromInstanceSpecificationJSON(
-      R"({"benchmark":"modular-multiplier","parameters":{"control":"+","modulus":"101","multiplicand":"+++","multiplier":"011"},"schema_version":1})"));
+  const auto superposed = test::fromInstanceSpecification<ModularMultiplier>(
+      R"({"benchmark":"modular-multiplier","parameters":{"control":"+","modulus":"101","multiplicand":"+++","multiplier":"011"},"schema_version":1})");
   EXPECT_EQ(
       caseId(superposed),
       caseId(llvm::cantFail(ModularMultiplier::create({.multiplier = "011",
@@ -365,38 +364,35 @@ TEST(ModularMultiplier, RejectsInvalidJSONParameters) {
             R"({"schema_version":1,"benchmark":"modular-multiplier","parameters":{"multiplier":"011","modulus":"101","multiplicand":"111","control":)") +
         control + "}}";
     test::expectInvalidJSON(
-        [&] {
-          return modularMultiplierFromInstanceSpecificationJSON(instance);
-        },
-        "");
+        [&] { return parseInstanceSpecificationJSON(instance); }, "");
   }
   test::expectInvalidJSON(
       [&] {
-        return modularMultiplierFromInstanceSpecificationJSON(
+        return parseInstanceSpecificationJSON(
             R"({"schema_version":1,"benchmark":"modular-multiplier","parameters":{"multiplier":"011","modulus":"101"}})");
       },
       "");
   expectInvalidJSON(
       [] {
-        return modularMultiplierFromInstanceSpecificationJSON(
+        return parseInstanceSpecificationJSON(
             R"({"benchmark":"modular-multiplier","parameters":{"control":"+","modulus":"101","multiplicand":"+++","multiplier":"011","extra":true},"schema_version":1})");
       },
       "extra");
   expectInvalidJSON(
       [] {
-        return modularMultiplierFromInstanceSpecificationJSON(
+        return parseInstanceSpecificationJSON(
             R"({"benchmark":"modular-multiplier","parameters":{"control":"+","modulus":"1001","multiplicand":"+++","multiplier":"011"},"schema_version":1})");
       },
       "equal widths");
   expectInvalidJSON(
       [] {
-        return modularMultiplierFromInstanceSpecificationJSON(
+        return parseInstanceSpecificationJSON(
             R"({"benchmark":"modular-multiplier","parameters":{"control":"+","modulus":"010","multiplicand":"+++","multiplier":"011"},"schema_version":1})");
       },
       "canonical");
   expectInvalidJSON(
       [] {
-        return modularMultiplierFromInstanceSpecificationJSON(
+        return parseInstanceSpecificationJSON(
             R"({"benchmark":"modular-multiplier","parameters":{"control":"+","modulus":"101","multiplicand":"+++","multiplier":"101"},"schema_version":1})");
       },
       "0 < a < N");

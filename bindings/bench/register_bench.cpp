@@ -10,14 +10,16 @@
 
 #include "bench/Evaluation.hpp"
 #include "bench/JSON.hpp"
+#include "mqt/bench/Generate.h"
 
 #include "register_benchmark.hpp"
 
 #include "nanobind/nanobind.h"
 #include "nanobind/stl/optional.h" // NOLINT(misc-include-cleaner)
 #include "nanobind/stl/string.h"   // NOLINT(misc-include-cleaner)
+#include "nanobind/stl/variant.h"  // NOLINT(misc-include-cleaner)
 
-#include "llvm/Support/Error.h"
+#include "mlir/Support/LogicalResult.h"
 
 #include <string_view>
 
@@ -30,54 +32,41 @@ void registerRouting(const nb::module_& m);
 namespace {
 
 template <class Benchmark>
-void registerBenchmarkIO(
-    nb::class_<Benchmark> benchmark,
-    llvm::Expected<Benchmark> (*fromInstanceSpecification)(std::string_view,
-                                                           std::string_view),
-    llvm::Expected<Benchmark> (*fromManifest)(std::string_view,
-                                              std::string_view)) {
-  using namespace nb::literals;
-
+void registerBenchmarkIO(nb::class_<Benchmark> benchmark) {
   benchmark
       .def(
           "generate",
           [](const Benchmark& value) {
-            return nb::module_::import_("mqt.core.mlir")
-                .attr("_generate_benchmark")(nb::find(value));
+            auto generated = bench::generate(value);
+            if (mlir::failed(generated)) {
+              throw nb::builtin_exception(nb::exception_type::runtime_error,
+                                          "failed to generate benchmark");
+            }
+            return std::move(*generated);
           },
           nb::sig("def generate(self) -> mqt.core.mlir.QCProgram"),
           "Generate the benchmark as a QC program.")
-      .def_prop_ro("instance_specification_json",
-                   nb::overload_cast<const Benchmark&>(
-                       &bench::toInstanceSpecificationJSON),
-                   "The canonical instance specification JSON.")
-      .def_prop_ro("manifest_json",
-                   nb::overload_cast<const Benchmark&>(&bench::toManifestJSON),
-                   "The canonical manifest JSON.")
-      .def_prop_ro("case_id",
-                   nb::overload_cast<const Benchmark&>(&bench::caseId),
-                   "The stable semantic case ID.")
-      .def_static(
-          "from_instance_specification_json",
-          [fromInstanceSpecification](std::string_view json,
-                                      std::string_view source) {
-            return unwrapBenchmark(fromInstanceSpecification(json, source));
+      .def_prop_ro(
+          "instance_specification_json",
+          [](const Benchmark& value) {
+            return bench::toInstanceSpecificationJSON(value);
           },
-          "json"_a, nb::kw_only(), "source"_a = "<instance-specification>",
-          "Parse a strict benchmark instance specification.")
-      .def_static(
-          "from_manifest_json",
-          [fromManifest](std::string_view json, std::string_view source) {
-            return unwrapBenchmark(fromManifest(json, source));
-          },
-          "json"_a, nb::kw_only(), "source"_a = "<manifest>",
-          "Parse a strict benchmark manifest.");
+          "The canonical instance specification JSON.")
+      .def_prop_ro(
+          "manifest_json",
+          [](const Benchmark& value) { return bench::toManifestJSON(value); },
+          "The canonical manifest JSON.")
+      .def_prop_ro(
+          "case_id",
+          [](const Benchmark& value) { return bench::caseId(value); },
+          "The stable semantic case ID.");
 }
 
 } // namespace
 
 // NOLINTNEXTLINE(misc-use-internal-linkage): module entry point.
 void registerBench(nb::module_& m) {
+  using namespace nb::literals;
   m.doc() = "Typed benchmark instances and references.";
 
   nb::class_<bench::Output>(m, "Output",
@@ -100,10 +89,25 @@ void registerBench(nb::module_& m) {
               "The observed success probability, when defined.");
 
 #define MQT_BENCHMARK_FAMILY(TYPE, STEM, ID, DEFINITION_VERSION)               \
-  registerBenchmarkIO(register##TYPE(m),                                       \
-                      &bench::STEM##FromInstanceSpecificationJSON,             \
-                      &bench::STEM##FromManifestJSON);
+  registerBenchmarkIO(register##TYPE(m));
 #include "bench/BenchmarkFamilies.inc"
+
+  m.def(
+      "from_instance_specification_json",
+      [](std::string_view json, std::string_view source) {
+        return unwrapBenchmark(
+                   bench::parseInstanceSpecificationJSON(json, source))
+            .instance;
+      },
+      "json"_a, nb::kw_only(), "source"_a = "<instance-specification>",
+      "Parse a strict benchmark instance specification.");
+  m.def(
+      "from_manifest_json",
+      [](std::string_view json, std::string_view source) {
+        return unwrapBenchmark(bench::parseManifestJSON(json, source)).instance;
+      },
+      "json"_a, nb::kw_only(), "source"_a = "<manifest>",
+      "Parse a strict benchmark manifest.");
 
   registerRouting(
       m.def_submodule("routing", "Routing benchmarks and reference routes."));

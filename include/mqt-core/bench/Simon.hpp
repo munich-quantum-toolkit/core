@@ -10,7 +10,9 @@
 
 #pragma once
 
+#include "bench/BenchmarkBase.hpp"
 #include "bench/Evaluation.hpp"
+#include "bench/Fields.hpp"
 #include "bench/mqt_core_bench_export.h"
 
 #include "llvm/Support/Error.h"
@@ -18,6 +20,7 @@
 #include <cstddef>
 #include <string>
 #include <string_view>
+#include <tuple>
 
 namespace mqt::bench {
 
@@ -31,30 +34,29 @@ struct SimonOptions {
 
   /// Nonzero big-endian bitstring that gives the oracle's XOR period.
   std::string hiddenBitstring;
+
+  static constexpr std::tuple FIELDS{
+      bitstring("hidden_bitstring", &SimonOptions::hiddenBitstring, 1, MAX_BITS,
+                "^0*1[01]*$"),
+  };
 };
 
 /// Benchmark for Simon's algorithm.
 ///
 /// The result is uniform over bitstrings whose binary dot product with the
 /// hidden bitstring is zero.
-class MQT_CORE_BENCH_EXPORT Simon final {
+class MQT_CORE_BENCH_EXPORT Simon final
+    : public BenchmarkBase<Simon, SimonOptions> {
 public:
   [[nodiscard]] static llvm::Expected<Simon> create(SimonOptions options);
 
-  [[nodiscard]] const SimonOptions& options() const noexcept;
-  [[nodiscard]] const Output& output() const noexcept;
   /// Return the ideal probability of a big-endian logical outcome.
   ///
   /// Requires a binary outcome of output().width bits.
   [[nodiscard]] double probability(std::string_view outcome) const;
-  /// Compare sampled logical outcomes with the ideal distribution.
-  [[nodiscard]] llvm::Expected<Evaluation> evaluate(const Counts& counts) const;
 
 private:
   explicit Simon(SimonOptions options);
-
-  SimonOptions options_;
-  Output output_;
 };
 
 } // namespace mqt::bench

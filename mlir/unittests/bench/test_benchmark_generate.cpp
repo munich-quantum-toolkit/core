@@ -143,9 +143,8 @@ TEST(GenerateProgramTest, ResolvesInstanceMetadata) {
   EXPECT_EQ(generated->benchmarkId, "ghz");
   EXPECT_EQ(generated->caseId, caseId(benchmark));
   EXPECT_EQ(generated->manifestJSON, toManifestJSON(benchmark));
-  EXPECT_EQ(
-      llvm::cantFail(ghzFromManifestJSON(generated->manifestJSON)).output(),
-      benchmark.output());
+  EXPECT_EQ(llvm::cantFail(parseManifestJSON(generated->manifestJSON)).caseId,
+            caseId(benchmark));
 }
 
 TEST(GenerateProgramTest, RejectsInvalidInstanceSpecifications) {

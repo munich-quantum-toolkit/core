@@ -28,6 +28,14 @@ namespace mqt {
 /// them.
 void populateIntegerExpansionPatterns(RewritePatternSet& patterns);
 
+/// Pack `i1` bits, least significant first, into one integer of that width.
+Value buildPackedBits(OpBuilder& builder, Location location,
+                      ArrayRef<Value> bits);
+
+/// Append the bits of an integer value, least significant first, as `i1`.
+void buildSplitBits(OpBuilder& builder, Location location, Value value,
+                    SmallVectorImpl<Value>& bits);
+
 /// Maps signed ordering to the corresponding unsigned predicate.
 inline arith::CmpIPredicate unsignedPredicate(arith::CmpIPredicate predicate) {
   switch (predicate) {

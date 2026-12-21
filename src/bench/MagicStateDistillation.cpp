@@ -10,44 +10,29 @@
 
 #include "bench/MagicStateDistillation.hpp"
 
+#include "bench/BenchmarkBase.hpp"
 #include "bench/Evaluation.hpp"
+#include "bench/Fields.hpp"
 
 #include "EvaluationUtils.hpp"
 
 #include "llvm/Support/Error.h"
 
 #include <cassert>
-#include <cstddef>
-#include <cstdint>
-#include <limits>
 #include <string_view>
-#include <system_error>
 
 namespace mqt::bench {
 
 MagicStateDistillation::MagicStateDistillation(
     MagicStateDistillationOptions options)
-    : options_(options), output_{.name = "result", .width = 2} {}
+    : BenchmarkBase(options, 2) {}
 
 llvm::Expected<MagicStateDistillation>
 MagicStateDistillation::create(MagicStateDistillationOptions options) {
-  if (options.levels == 0 ||
-      options.levels >
-          static_cast<size_t>(std::numeric_limits<int64_t>::max()) / 5) {
-    return llvm::createStringError(std::errc::invalid_argument,
-                                   "magic-state-distillation levels must be "
-                                   "positive and fit circuit dimensions");
+  if (auto error = validateFields(options, "magic-state-distillation")) {
+    return error;
   }
   return MagicStateDistillation(options);
-}
-
-const MagicStateDistillationOptions&
-MagicStateDistillation::options() const noexcept {
-  return options_;
-}
-
-const Output& MagicStateDistillation::output() const noexcept {
-  return output_;
 }
 
 double

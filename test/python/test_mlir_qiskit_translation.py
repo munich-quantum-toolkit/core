@@ -4838,8 +4838,8 @@ def test_named_non_f64_runtime_input_is_rejected_on_export() -> None:
 def test_target_aware_qiskit_export_rejects_unrepresentable_site_ids(site_id: int, quantity: str) -> None:
     """Both the site index and the number of wires must fit Qiskit's register."""
     target = CompilerTarget(
-        "sparse target",
         [CompilerTarget.Site(10), CompilerTarget.Site(site_id)],
+        name="sparse target",
         connectivity=CompilerTarget.Connectivity.all_to_all(),
         native_operations=CompilerTarget.NativeOperations.unrestricted(),
     )
@@ -4875,8 +4875,8 @@ def test_device_register_respects_declared_names() -> None:
 def test_target_aware_qiskit_export_rejects_unknown_site() -> None:
     """Reject a static site that is absent from the compiler target."""
     target = CompilerTarget(
-        "sparse target",
         [CompilerTarget.Site(10), CompilerTarget.Site(20)],
+        name="sparse target",
         connectivity=CompilerTarget.Connectivity.all_to_all(),
         native_operations=CompilerTarget.NativeOperations.unrestricted(),
     )
@@ -5304,8 +5304,8 @@ def test_native_mapping_exports_full_qiskit_layout(*, routed: bool, basis: str, 
         ]
     )
     target = CompilerTarget(
-        "sparse line",
         [CompilerTarget.Site(site) for site in ([0, 2, 1, 4, 3] if disabled_site else [0, 2, 1, 4])],
+        name="sparse line",
         connectivity=(
             CompilerTarget.Connectivity([(0, 2), (2, 1), (1, 4), *([(4, 3)] if disabled_site else [])])
             if routed
@@ -5362,8 +5362,8 @@ def test_native_mapping_exports_full_qiskit_layout(*, routed: bool, basis: str, 
 def test_native_layout_uses_recorded_physical_sites(sites: list[int]) -> None:
     """Physical layouts survive target reordering and omitted non-placeable sites."""
     target = CompilerTarget(
-        "site order",
         [CompilerTarget.Site(site) for site in sites],
+        name="site order",
         connectivity=CompilerTarget.Connectivity.all_to_all(),
         native_operations=CompilerTarget.NativeOperations.unrestricted(),
     )
@@ -5381,8 +5381,8 @@ def test_native_layout_uses_recorded_physical_sites(sites: list[int]) -> None:
     np.testing.assert_allclose(Operator.from_circuit(attached).data, Operator(expected).data, atol=1e-12)
 
     reversed_target = CompilerTarget(
-        "reversed site order",
         list(reversed(target.sites)),
+        name="reversed site order",
         connectivity=CompilerTarget.Connectivity.all_to_all(),
         native_operations=CompilerTarget.NativeOperations.unrestricted(),
     )
@@ -5908,8 +5908,8 @@ def test_qiskit_target_retains_disabled_site_holes_and_source_header() -> None:
 def test_compiler_target_qiskit_output_preserves_physical_sites(rotation: str) -> None:
     """Explicit compiler targets retain native addresses for later serialization."""
     target = CompilerTarget(
-        "sparse native target",
         [CompilerTarget.Site(site) for site in (1, 2, 5)],
+        name="sparse native target",
         connectivity=CompilerTarget.Connectivity.all_to_all(),
         native_operations=CompilerTarget.NativeOperations([
             CompilerTarget.OperationCapability(rotation, 1, 1 if rotation == "rx" else 2),
@@ -6099,8 +6099,8 @@ def test_measurement_free_source_submission() -> None:
 def test_serialize_native_delays(program_format: ProgramFormat) -> None:
     """Retain the duration, placement, and order of scheduled native instructions."""
     target = CompilerTarget(
-        "timed",
         [CompilerTarget.Site(0), CompilerTarget.Site(1)],
+        name="timed",
         connectivity=CompilerTarget.Connectivity.all_to_all(),
         native_operations=CompilerTarget.NativeOperations([
             CompilerTarget.OperationCapability("delay", 1, 1, site_tuples=[[1]]),
@@ -6148,8 +6148,8 @@ def test_serialize_native_delays(program_format: ProgramFormat) -> None:
 def test_serialization_rejects_unsupported_native_placement(program_format: ProgramFormat) -> None:
     """Native exporters enforce the ordered sites of a controlled gate."""
     target = CompilerTarget(
-        "directed",
         [CompilerTarget.Site(0), CompilerTarget.Site(1)],
+        name="directed",
         connectivity=CompilerTarget.Connectivity.all_to_all(),
         native_operations=CompilerTarget.NativeOperations([
             CompilerTarget.OperationCapability("cx", 2, 0, site_tuples=[[0, 1]])
@@ -6168,8 +6168,8 @@ def test_serialization_rejects_unsupported_native_placement(program_format: Prog
 def test_qpy_serialization_requires_physical_site_ids() -> None:
     """Require placement on the target and write the placed wire to QPY."""
     target = CompilerTarget(
-        "sparse",
         [CompilerTarget.Site(5, "q5")],
+        name="sparse",
         connectivity=CompilerTarget.Connectivity.all_to_all(),
         native_operations=CompilerTarget.NativeOperations.unrestricted(),
     )

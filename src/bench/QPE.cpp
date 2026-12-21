@@ -10,9 +10,10 @@
 
 #include "bench/QPE.hpp"
 
+#include "bench/BenchmarkBase.hpp"
 #include "bench/Evaluation.hpp"
 
-#include "EvaluationUtils.hpp"
+#include "EvaluationUtils.hpp" // IWYU pragma: keep
 
 #include "llvm/ADT/APInt.h"
 #include "llvm/Support/Error.h"
@@ -61,9 +62,7 @@ uint64_t Phase::numerator() const noexcept { return numerator_; }
 
 uint64_t Phase::denominator() const noexcept { return denominator_; }
 
-QPE::QPE(QPEOptions options)
-    : options_(options),
-      output_{.name = "result", .width = options_.precision} {
+QPE::QPE(QPEOptions options) : BenchmarkBase(options, options.precision) {
   const auto bits = static_cast<unsigned>(options_.precision);
   // Keep the entire numerator when scaling the phase by 2^precision.
   llvm::APInt scaled(bits + 64, options_.phase.numerator());
@@ -87,10 +86,6 @@ llvm::Expected<QPE> QPE::create(QPEOptions options) {
 
   return QPE(options);
 }
-
-const QPEOptions& QPE::options() const noexcept { return options_; }
-
-const Output& QPE::output() const noexcept { return output_; }
 
 double QPE::probability(const std::string_view outcome) const {
   assert(outcome.size() == output_.width &&
@@ -148,8 +143,6 @@ double QPE::probability(const std::string_view outcome) const {
   return probability;
 }
 
-llvm::Expected<Evaluation> QPE::evaluate(const Counts& counts) const {
-  return detail::evaluate(*this, counts);
-}
+template class BenchmarkBase<QPE, QPEOptions>;
 
 } // namespace mqt::bench

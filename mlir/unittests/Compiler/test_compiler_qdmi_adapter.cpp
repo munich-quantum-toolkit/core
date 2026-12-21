@@ -658,10 +658,10 @@ TEST(CompilerQDMIAdapterTest,
             operationName, 2, 0, {tuple}, calibrated ? 50 : 10,
             calibrated ? 0.99 : 0.9));
     return llvm::cantFail(CompilerTarget::create(
-        calibrated ? "updated device" : "original device", std::move(sites),
-        CompilerTarget::Connectivity::allToAll(),
+        std::move(sites), CompilerTarget::Connectivity::allToAll(),
         CompilerTarget::NativeOperations::fromOperations({operation}),
-        llvm::cantFail(CompilerTarget::DurationUnit::create("ns", timeScale))));
+        llvm::cantFail(CompilerTarget::DurationUnit::create("ns", timeScale)),
+        calibrated ? "updated device" : "original device"));
   };
   const auto payload = llvm::cantFail(
       mlir::payloadSpecificationForProgramFormat(QDMI_PROGRAM_FORMAT_QASM3));
@@ -1881,9 +1881,10 @@ TEST(CompilerQDMIAdapterTest, SerializesNativeProgramsInExecutableFormats) {
   }
   const mlir::TargetEnvironment iqmEnvironment(
       llvm::cantFail(CompilerTarget::create(
-          "IQM", {llvm::cantFail(CompilerTarget::Site::create(0, "QB1"))},
+          {llvm::cantFail(CompilerTarget::Site::create(0, "QB1"))},
           CompilerTarget::Connectivity::allToAll(),
-          CompilerTarget::NativeOperations::unrestricted())),
+          CompilerTarget::NativeOperations::unrestricted(), std::nullopt,
+          "IQM")),
       llvm::cantFail(mlir::payloadSpecificationForProgramFormat(
           QDMI_PROGRAM_FORMAT_IQMJSON)));
   auto nativeIqm = parseQC(
@@ -2489,7 +2490,6 @@ TEST(CompilerQDMIAdapterTest, SerializesNativeIQMMoveWithReadoutLayout) {
   using Site = CompilerTarget::Site;
   using Capability = CompilerTarget::OperationCapability;
   const auto target = llvm::cantFail(CompilerTarget::create(
-      "resonator",
       {
           llvm::cantFail(Site::create(0, "QB1")),
           llvm::cantFail(Site::create(1, "QB2")),
@@ -2503,7 +2503,8 @@ TEST(CompilerQDMIAdapterTest, SerializesNativeIQMMoveWithReadoutLayout) {
           llvm::cantFail(Capability::create(
               "move", 2, 0,
               {llvm::cantFail(CompilerTarget::SiteTuple::create({0, 2}))})),
-      })));
+      }),
+      std::nullopt, "resonator"));
   const mlir::TargetEnvironment environment(
       target, llvm::cantFail(mlir::payloadSpecificationForProgramFormat(
                   QDMI_PROGRAM_FORMAT_IQMJSON)));

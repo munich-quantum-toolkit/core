@@ -61,9 +61,10 @@ makeSparseUCZTarget(const bool includeMeasure) {
       llvm::cantFail(Site::create(17)),
   };
   return llvm::cantFail(CompilerTarget::create(
-      "sparse-line", std::move(sites),
+      std::move(sites),
       CompilerTarget::Connectivity::fromCouplings({{5, 9}, {9, 17}}),
-      CompilerTarget::NativeOperations::fromOperations(operations)));
+      CompilerTarget::NativeOperations::fromOperations(operations),
+      std::nullopt, "sparse-line"));
 }
 
 using NameAndCount = std::pair<llvm::StringRef, size_t>;

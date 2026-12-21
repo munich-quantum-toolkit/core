@@ -10,7 +10,9 @@
 
 #include "bench/RippleCarryAdder.hpp"
 
+#include "bench/BenchmarkBase.hpp"
 #include "bench/Evaluation.hpp"
+#include "bench/Fields.hpp"
 
 #include "AdderUtils.hpp"
 #include "EvaluationUtils.hpp"
@@ -26,37 +28,26 @@
 namespace mqt::bench {
 
 RippleCarryAdder::RippleCarryAdder(RippleCarryAdderOptions options)
-    : options_(std::move(options)),
+    : BenchmarkBase(std::move(options)),
       expectedResult_(detail::sumBits(
           options_.addend, options_.accumulator,
-          options_.kind != RippleCarryAdderKind::Fixed, options_.carryIn)),
-      output_{.name = "result", .width = expectedResult_.size()} {}
+          options_.kind != RippleCarryAdderKind::Fixed, options_.carryIn)) {
+  output_.width = expectedResult_.size();
+}
 
 llvm::Expected<RippleCarryAdder>
 RippleCarryAdder::create(RippleCarryAdderOptions options) {
-  if (options.method != RippleCarryAdderMethod::CDKM &&
-      options.method != RippleCarryAdderMethod::VBE) {
-    return llvm::createStringError(
-        std::errc::invalid_argument,
-        "ripple-carry adder method must be cdkm or vbe");
-  }
-  if (options.kind != RippleCarryAdderKind::Full &&
-      options.kind != RippleCarryAdderKind::Half &&
-      options.kind != RippleCarryAdderKind::Fixed) {
-    return llvm::createStringError(
-        std::errc::invalid_argument,
-        "ripple-carry adder kind must be full, half or fixed");
+  if (auto error = validateFields(options, "ripple-carry adder")) {
+    return error;
   }
   if (options.carryIn && options.kind != RippleCarryAdderKind::Full) {
     return llvm::createStringError(std::errc::invalid_argument,
                                    "carry_in requires full addition");
   }
-  if (options.addend.empty() ||
-      options.addend.size() > RippleCarryAdderOptions::MAX_BITS ||
-      options.accumulator.size() != options.addend.size()) {
-    return llvm::createStringError(std::errc::invalid_argument,
-                                   "addend and accumulator must have equal "
-                                   "width between 1 and 1000000 bits");
+  if (options.accumulator.size() != options.addend.size()) {
+    return llvm::createStringError(
+        std::errc::invalid_argument,
+        "addend and accumulator must have equal width");
   }
   if (options.addend.find_first_not_of("01") != std::string::npos ||
       options.accumulator.find_first_not_of("01") != std::string::npos) {
@@ -66,12 +57,6 @@ RippleCarryAdder::create(RippleCarryAdderOptions options) {
   }
   return RippleCarryAdder(std::move(options));
 }
-
-const RippleCarryAdderOptions& RippleCarryAdder::options() const noexcept {
-  return options_;
-}
-
-const Output& RippleCarryAdder::output() const noexcept { return output_; }
 
 const std::string& RippleCarryAdder::expectedResult() const noexcept {
   return expectedResult_;
