@@ -3476,8 +3476,10 @@ TEST_F(QCODDFunctionalityTest, RejectsUnsupportedClassicalMemRefs) {
   }
 }
 TEST_F(QCODDFunctionalityTest, SamplingAnalysisHandlesSharedCallees) {
+  constexpr auto* multiBlock = "cf.br ^next ^next:";
   for (StringRef leafBody : {
            "",
+           multiBlock,
            "func.call @decl() : () -> ()",
            "func.call @f0() : () -> ()",
            R"mlir(%q = qco.static 0 : !qco.qubit
@@ -3511,7 +3513,7 @@ TEST_F(QCODDFunctionalityTest, SamplingAnalysisHandlesSharedCallees) {
 
     auto dd = llvm::cantFail(dd::Package::create(0));
     auto state = simulateStatevector(func, *dd);
-    EXPECT_EQ(failed(state), !leafBody.empty());
+    EXPECT_EQ(failed(state), !leafBody.empty() && leafBody != multiBlock);
     if (succeeded(state)) {
       EXPECT_TRUE(state->isOneTerminal());
       dd->decRef(*state);
