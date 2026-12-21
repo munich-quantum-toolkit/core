@@ -36,9 +36,6 @@
 #include "ResonatorRouting.h"
 #include "TerminalReadout.h"
 
-#include "jeff/Translation/Serialize.hpp"
-#include "kj/array.h"
-
 #include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/Diagnostics.h"
 #include "mlir/IR/Location.h"
@@ -59,15 +56,12 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
-#include <filesystem>
 #include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <variant>
-#include <vector>
 
 using llvm::createStringError;
 using llvm::Expected;
@@ -259,26 +253,6 @@ FailureOr<JeffProgram> QCOProgram::intoJeff() && {
 JeffProgram JeffProgram::copy() const { return JeffProgram(cloneStorage()); }
 
 LogicalResult JeffProgram::cleanup() { return runJeffCleanupPipeline(mod()); }
-
-LogicalResult JeffProgram::toMessage(capnp::MessageBuilder& message) const {
-  return serialize(mod(), message);
-}
-
-std::vector<std::byte> JeffProgram::toBytes() const {
-  const auto serialized = serialize(mod());
-  const auto bytes = serialized.asBytes();
-  std::vector<std::byte> result(bytes.size());
-  std::memcpy(result.data(), bytes.begin(), bytes.size());
-  return result;
-}
-
-LogicalResult JeffProgram::write(const std::filesystem::path& path) const {
-  if (failed(serializeToFile(mod(), path.string()))) {
-    mod().emitError() << "failed to write jeff file '" << path.string() << "'";
-    return failure();
-  }
-  return success();
-}
 
 FailureOr<QCOProgram> JeffProgram::intoQCO() && {
   auto storage = std::move(*this).releaseStorage();

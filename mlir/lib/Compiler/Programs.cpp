@@ -30,10 +30,12 @@
 #include "ProgramAccess.h"
 
 #include "capnp/common.h"
+#include "capnp/message.h"
 #include "capnp/serialize.h"
 #include "jeff.capnp.h"
 #include "jeff/IR/JeffDialect.h"
 #include "jeff/Translation/Deserialize.hpp"
+#include "jeff/Translation/Serialize.hpp"
 #include "kj/array.h"
 #include "kj/exception.h"
 
@@ -67,6 +69,7 @@
 #include "llvm/Support/LogicalResult.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/Path.h"
+#include "llvm/Support/Program.h"
 #include "llvm/Support/SourceMgr.h"
 #include "llvm/Support/ThreadPool.h"
 #include "llvm/Support/raw_ostream.h"
@@ -85,6 +88,7 @@
 #include <type_traits>
 #include <utility>
 #include <variant>
+#include <vector>
 
 using llvm::Error;
 using llvm::Expected;
@@ -461,6 +465,45 @@ deserializeJeff(MLIRContext* context, std::span<const std::byte> bytes) {
                                         << error->getDescription().cStr();
   }
   return mod;
+}
+
+LogicalResult JeffProgram::toMessage(capnp::MessageBuilder& message) const {
+  return serialize(mod(), message);
+}
+
+std::vector<std::byte> JeffProgram::toBytes() const {
+  const auto serialized = serialize(mod());
+  const auto bytes = serialized.asBytes();
+  std::vector<std::byte> result(bytes.size());
+  if (!result.empty()) {
+    std::memcpy(result.data(), bytes.begin(), bytes.size());
+  }
+  return result;
+}
+
+LogicalResult JeffProgram::write(const std::filesystem::path& path) const {
+  if (path == "-") {
+    // serializeToFile treats "-" as a literal filename.
+    capnp::MallocMessageBuilder message;
+    if (failed(toMessage(message))) {
+      return failure();
+    }
+    if (const auto error = llvm::sys::ChangeStdoutToBinary()) {
+      return emitError(mod().getLoc(), error.message());
+    }
+    auto exception = kj::runCatchingExceptions(
+        [&] { capnp::writeMessageToFd(/*fd=*/1, message); });
+    KJ_IF_MAYBE (error, exception) {
+      return emitError(mod().getLoc(), "failed to write jeff to stdout: ")
+             << error->getDescription().cStr();
+    }
+    return success();
+  }
+  if (failed(serializeToFile(mod(), path.string()))) {
+    return emitError(mod().getLoc())
+           << "failed to write jeff file '" << path.string() << "'";
+  }
+  return success();
 }
 
 Expected<JeffProgram> JeffProgram::fromMessage(::jeff::Module::Reader module) {

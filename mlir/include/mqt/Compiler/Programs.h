@@ -513,7 +513,7 @@ public:
   /// Return an empty vector and emit a diagnostic if serialization fails.
   [[nodiscard]] std::vector<std::byte> toBytes() const;
 
-  /// Serialize this program to a binary `jeff` file.
+  /// Serialize this program to a binary `jeff` file or to stdout for `-`.
   [[nodiscard]] LogicalResult write(const std::filesystem::path& path) const;
 
   /// Consume this program and convert it to QCO.

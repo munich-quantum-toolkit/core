@@ -28,8 +28,6 @@
 
 #include "NativeCommands.h"
 
-#include "jeff/Translation/Serialize.hpp"
-
 #include "mlir/AsmParser/AsmParser.h"
 #include "mlir/Bytecode/BytecodeWriter.h"
 #include "mlir/Debug/CLOptionsSetup.h"
@@ -57,6 +55,7 @@
 #include "llvm/Support/ToolOutputFile.h"
 #include "llvm/Support/raw_ostream.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <optional>
@@ -164,22 +163,22 @@ static llvm::Error loadSourceFile(const StringRef filename,
   return llvm::Error::success();
 }
 
-/// Write serialized `jeff` bytes to an output file.
-static llvm::Error writeJeffOutput(ModuleOp mod, const StringRef filename) {
-  if (failed(serializeToFile(mod, filename))) {
-    return llvm::createStringError(Twine("Failed to write jeff file '") +
-                                   filename + "'.");
-  }
-  return llvm::Error::success();
-}
-
-/// Flush and keep a written output file.
+/// Keep the output only if the writer and the stream both succeeded.
 static llvm::Error keepOutput(llvm::ToolOutputFile& output,
-                              const StringRef filename) {
-  output.os().flush();
-  if (output.os().has_error()) {
-    return llvm::createStringError(
-        Twine("I/O error while writing output file: ") + filename);
+                              LogicalResult result = success()) {
+  auto& stream = output.os();
+  if (output.getFilename() == "-") {
+    stream.flush();
+  } else {
+    stream.close();
+  }
+  if (const auto error = stream.error()) {
+    // An unhandled stream error would be fatal on destruction.
+    stream.clear_error();
+    return llvm::createFileError(output.getFilename(), error);
+  }
+  if (failed(result)) {
+    return reportedError();
   }
   output.keep();
   return llvm::Error::success();
@@ -192,12 +191,13 @@ static llvm::Error writeOutput(ModuleOp mod, StringRef filename) {
   if (!output) {
     return llvm::createStringError(errorMessage);
   }
+  auto result = success();
   if (filename == "-") {
     mod.print(output->os());
-  } else if (failed(writeBytecodeToFile(mod, output->os()))) {
-    return reportedError();
+  } else {
+    result = writeBytecodeToFile(mod, output->os());
   }
-  return keepOutput(*output, filename);
+  return keepOutput(*output, result);
 }
 
 /// Write a completed payload without truncating the destination on export
@@ -215,7 +215,7 @@ static llvm::Error writePayload(StringRef payload, StringRef filename,
     return llvm::createStringError(errorMessage);
   }
   output->os() << payload;
-  return keepOutput(*output, filename);
+  return keepOutput(*output);
 }
 
 int mqtCoreRunCompiler(int argc, char** argv) {
@@ -743,7 +743,9 @@ int mqtCoreRunCompiler(int argc, char** argv) {
       return writePayload(*payload, outputFilename, true);
     }
     if (auto* jeff = std::get_if<JeffProgram>(&*compiled)) {
-      return writeJeffOutput(jeff->module(), outputFilename);
+      return failed(jeff->write(outputFilename.getValue()))
+                 ? reportedError()
+                 : llvm::Error::success();
     }
     if (auto* qasm = std::get_if<OpenQASMProgram>(&*compiled)) {
       return writePayload(qasm->source(), outputFilename);

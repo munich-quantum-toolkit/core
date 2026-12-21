@@ -20,7 +20,6 @@ target_link_libraries(
     MLIRParser
     MLIRSupport
     MLIRQCOpenQASMTranslation
-    MLIRJeffTranslation
     MLIRJeffToQCO
     MLIRBytecodeWriter
     MQTCompilerPrograms)
@@ -42,7 +41,6 @@ target_link_libraries(
     MLIRParser
     MLIRSupport
     MLIRQCOpenQASMTranslation
-    MLIRJeffTranslation
     MLIRJeffToQCO
     MLIRBytecodeWriter
     MQT::CoreDD
