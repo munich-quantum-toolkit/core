@@ -371,18 +371,17 @@ struct AllocationWires {
     }
     if (auto insert = dyn_cast<qtensor::InsertOp>(user);
         insert && value == insert.getScalar()) {
-      auto tensor = wires.origins.lookup(insert.getDest());
-      return owningTensor &&
-                     (tensor ? tensor : insert.getDest()) == owningTensor
+      auto dest = insert.getDest();
+      return owningTensor && wires.origins.lookup_or(dest, dest) == owningTensor
                  ? user
                  : nullptr;
     }
     // Extraction splits ownership. Its scalar must be released separately or
     // restored to this tensor. Scalar paths cannot extract again.
     if (auto extract = dyn_cast<qtensor::ExtractOp>(user)) {
-      auto origin = wires.origins.lookup(value);
       if (findReleaseInBlock(extract.getResult(), wires,
-                             origin ? origin : value) == nullptr) {
+                             wires.origins.lookup_or(value, value)) ==
+          nullptr) {
         return nullptr;
       }
     }
@@ -454,7 +453,7 @@ LogicalResult mlir::qco::collectScopedQubitReleases(
 }
 
 [[nodiscard]] static LogicalResult verifyLinearValue(Value value) {
-  if (!isLinearQubitType(value.getType()) || value.hasOneUse()) {
+  if (value.hasOneUse() || !isLinearQubitType(value.getType())) {
     return success();
   }
   return emitError(value.getLoc())
@@ -472,6 +471,7 @@ LogicalResult mlir::qco::verifyLinearity(Operation* root,
   origins.clear();
   const bool verifyPlacement = isa<ModuleOp>(root);
   llvm::SmallDenseMap<Block*, DenseSet<uint64_t>, 1> staticIndices;
+  unsigned qubitResults = 0;
   bool needsWireChecks = false;
   const auto walkResult = root->walk([&](Operation* op) {
     if (!needsWireChecks) {
@@ -505,6 +505,10 @@ LogicalResult mlir::qco::verifyLinearity(Operation* root,
       }
     }
     for (auto result : op->getResults()) {
+      if (needsWireChecks && isa<QubitType>(result.getType()) &&
+          isa_and_nonnull<func::FuncOp>(op->getParentOp())) {
+        ++qubitResults;
+      }
       if (failed(verifyLinearValue(result))) {
         return WalkResult::interrupt();
       }
@@ -527,5 +531,8 @@ LogicalResult mlir::qco::verifyLinearity(Operation* root,
   if (!needsWireChecks) {
     return success();
   }
+  // Estimate the wire count from function-level qubits. Modifier bodies
+  // are not traversed again and classical results need no entries.
+  origins.reserve(qubitResults);
   return collectWireOrigins(root, origins);
 }

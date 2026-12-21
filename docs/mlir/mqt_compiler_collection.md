@@ -238,11 +238,11 @@ declared capacity rather than peak live width or the original layout width.
 
 ### C++ API
 
-In C++ module passes, use `getAnalysis<mlir::QuantumProgramAnalysis>().info()`
-from `mqt/Compiler/Programs.h` to share inspection results. MLIR manages the
-cache between passes. Read-only passes can preserve this cache; passes that
-change the reported information must not preserve it. Direct IR edits require
-explicit invalidation. Calling `inspect()` always computes fresh results.
+In C++ module passes, include `mqt/Compiler/Programs.h` and bind
+`getAnalysis<mlir::QuantumProgramInfo>()` to a const reference. MLIR caches the
+snapshot between passes. Preserve it only when the pass leaves all reported
+information unchanged. Direct IR edits require explicit invalidation. Calling
+`inspect()` always computes fresh results.
 
 For gate dependencies, MLIR provides `getForwardSlice` and `getBackwardSlice` in
 `mlir/Analysis/SliceAnalysis.h`.
