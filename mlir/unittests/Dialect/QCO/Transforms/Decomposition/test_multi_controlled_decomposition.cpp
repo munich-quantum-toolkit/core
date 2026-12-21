@@ -1718,6 +1718,71 @@ TEST_F(MultiControlledDecompositionTest, FactorAdjacentControlledFlips) {
   }
 }
 
+TEST_F(MultiControlledDecompositionTest, RouteOverlappingFlipsBothWays) {
+  using Capability = CompilerTarget::OperationCapability;
+  const auto target = llvm::cantFail(CompilerTarget::create(
+      6,
+      CompilerTarget::Connectivity::fromCouplings(
+          {{0, 1}, {1, 2}, {2, 3}, {3, 4}, {4, 5}}),
+      CompilerTarget::NativeOperations::fromOperations({
+          llvm::cantFail(Capability::create("u", 1, 3)),
+          llvm::cantFail(Capability::create("cz", 2, 0)),
+          llvm::cantFail(Capability::create("gphase", 0, 1)),
+      })));
+  for (const size_t count : {2U, 3U, 4U}) {
+    SCOPED_TRACE(count);
+    auto moduleOp =
+        QCOProgramBuilder::build(context(), [&](QCOProgramBuilder& b) {
+          auto a = b.h(b.allocQubit());
+          auto c = b.h(b.allocQubit());
+          SmallVector<Value> targets;
+          for (size_t i = 0; i < count; ++i) {
+            targets.push_back(b.allocQubit());
+          }
+          for (auto wire : targets) {
+            auto bits = b.mcx({a, c}, wire).first;
+            a = bits[1];
+            c = bits[0];
+          }
+          return SmallVector<Value>{};
+        });
+    ASSERT_TRUE(moduleOp);
+    attachTestEnvironment(*moduleOp, target);
+    auto package = llvm::cantFail(dd::Package::create(6));
+    const auto matrix = [&](ModuleOp circuit) {
+      return buildFunctionality(*circuit.getOps<func::FuncOp>().begin(),
+                                *package);
+    };
+    auto expected = matrix(*moduleOp);
+    ASSERT_TRUE(succeeded(expected));
+    const auto check = [&](ModuleOp circuit) {
+      auto actual = matrix(circuit);
+      ASSERT_TRUE(succeeded(actual));
+      expectOperatorColumnsNear(*package, *actual, *expected, count + 2,
+                                count + 2);
+      package->decRef(*actual);
+    };
+    OwningOpRef<ModuleOp> alternative;
+    PassManager pm(moduleOp->getContext());
+    pm.addPass(createDecomposeMultiControlledForRouting(alternative));
+    ASSERT_TRUE(succeeded(pm.run(*moduleOp)));
+    ASSERT_TRUE(succeeded(verifyLinearity(*moduleOp)));
+    check(*moduleOp);
+    if (count == 2) {
+      EXPECT_FALSE(alternative);
+      EXPECT_EQ(countEffectiveCxOps(*moduleOp), 8U);
+    } else {
+      ASSERT_TRUE(alternative);
+      ASSERT_TRUE(succeeded(
+          runDecomposeMultiControlled(*alternative, {.useTarget = true})));
+      EXPECT_LT(countEffectiveCxOps(*alternative),
+                countEffectiveCxOps(*moduleOp));
+      check(*alternative);
+    }
+    package->decRef(*expected);
+  }
+}
+
 TEST_F(MultiControlledDecompositionTest, ToffoliPairsPreserveAllInputPhases) {
   for (const StringRef middle : {
            "control",

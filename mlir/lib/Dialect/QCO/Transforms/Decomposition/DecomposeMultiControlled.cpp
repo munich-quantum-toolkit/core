@@ -1786,16 +1786,25 @@ static void reshapePhaseLadders(Block& block, const CompilerTarget& target,
   }
 }
 
-// Align the controls and require exactly one different input. With a
-// common target, ab XOR ac = a(b XOR c). With common controls, toggling
-// the first target between two copies into the second adds ab to both.
-static void factorAdjacentFlips(CtrlOp last, PatternRewriter& rewriter) {
+namespace {
+
+struct FlipPair {
+  CtrlOp first;
+  CtrlOp last;
+  size_t different;
+  bool reversed;
+};
+
+} // namespace
+
+// Align the controls and require exactly one different input.
+static std::optional<FlipPair> matchAdjacentFlips(CtrlOp last) {
   if (last.getNumControls() != 2) {
-    return;
+    return std::nullopt;
   }
   auto first = dyn_cast_or_null<CtrlOp>(last->getPrevNode());
   if (!isPlainControlledX(first, 2) || !isPlainControlledX(last, 2)) {
-    return;
+    return std::nullopt;
   }
   SmallVector<Value, 3> next(last.getInputQubits());
   const bool reversed = next[0] == first.getOutputControl(1) ||
@@ -1807,32 +1816,69 @@ static void factorAdjacentFlips(CtrlOp last, PatternRewriter& rewriter) {
   for (auto [i, wire] : llvm::enumerate(next)) {
     if (wire != first.getOutputQubits()[i]) {
       if (different) {
-        return;
+        return std::nullopt;
       }
       different = i;
     }
   }
   if (!different) {
-    return;
+    return std::nullopt;
   }
-  // The gates are adjacent, so the fourth input is already available
-  // at the first gate and the unused output has no earlier consumer.
+  return FlipPair{first, last, *different, reversed};
+}
+
+// With a common target, ab XOR ac = a(b XOR c). With common controls,
+// toggling the first target between two copies into the second adds ab to both.
+static void factorAdjacentFlips(FlipPair pair, PatternRewriter& rewriter) {
+  auto [first, last, different, reversed] = pair;
+  // Read live inputs because an earlier pair can feed this one.
+  const auto index = reversed && different < 2 ? 1 - different : different;
   SmallVector<Value, 4> wires(first.getInputQubits());
-  wires.push_back(next[*different]);
+  wires.push_back(last.getInputQubits()[index]);
   rewriter.setInsertionPoint(first);
   GateEmitter emit(rewriter, first.getLoc(), wires);
-  const size_t control = *different == 2 ? 2 : 3;
-  const size_t target = *different == 2 ? 3 : *different;
+  const size_t control = different == 2 ? 2 : 3;
+  const size_t target = different == 2 ? 3 : different;
   emit.cx(control, target);
   emit.emitTwoControlledXSequence(0, 1, 2);
   emit.cx(control, target);
-  next.assign(wires.begin(), wires.begin() + 3);
-  next[*different] = wires.back();
+  SmallVector<Value, 3> next(wires.begin(), wires.begin() + 3);
+  next[different] = wires.back();
   if (reversed) {
     std::swap(next[0], next[1]);
   }
   rewriter.replaceOp(last, next);
   rewriter.replaceOp(first, ArrayRef(wires).drop_back());
+}
+
+static void planAdjacentFlips(ModuleOp moduleOp, PatternRewriter& rewriter,
+                              OwningOpRef<ModuleOp>* alternative) {
+  SmallVector<FlipPair> pairs;
+  for (auto function : moduleOp.getOps<func::FuncOp>()) {
+    for (auto& block : function.getBody()) {
+      for (auto gate : block.getOps<CtrlOp>()) {
+        auto pair = matchAdjacentFlips(gate);
+        if (!pair) {
+          continue;
+        }
+        if (!pairs.empty() && pairs.back().last == pair->first) {
+          if (alternative != nullptr) {
+            // Overlapping pairs compete for a gate and can introduce
+            // different edges. Keep the ordinary decomposition here. The
+            // second routing branch runs this pass without an alternative,
+            // so it factors the disjoint pairs in program order.
+            *alternative = moduleOp.clone();
+            return;
+          }
+          continue;
+        }
+        pairs.push_back(*pair);
+      }
+    }
+  }
+  for (auto pair : pairs) {
+    factorAdjacentFlips(pair, rewriter);
+  }
 }
 
 namespace {
@@ -2454,14 +2500,9 @@ protected:
             !target->synthesisEntanglers().empty() &&
             !target->supportsOperation("ccx", 3, 0) &&
             !target->supportsOperation("x", 3, 0)))) {
-        for (auto function : getOperation().getOps<func::FuncOp>()) {
-          for (auto& block : function.getBody()) {
-            for (auto gate :
-                 llvm::make_early_inc_range(block.getOps<CtrlOp>())) {
-              factorAdjacentFlips(gate, rewriter);
-            }
-          }
-        }
+        planAdjacentFlips(getOperation(), rewriter,
+                          routed && compare && !*alternative ? alternative
+                                                             : nullptr);
       }
       // These proofs remain valid only during this input-gate sweep. Discard
       // them before greedy rewriting can erase or recycle the SSA values.
