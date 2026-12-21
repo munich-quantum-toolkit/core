@@ -17,7 +17,7 @@ permissions: {}
 jobs:
   change-detection:
     name: 🔍 macOS changes
-    uses: munich-quantum-toolkit/workflows/.github/workflows/reusable-change-detection.yml@2e4d97630cc3499f7532fba756e8f13b6d2dae6d # v3.1.0
+    uses: munich-quantum-toolkit/workflows/.github/workflows/reusable-change-detection.yml@e83939ee416074b48eccb2022767de812c701465 # v3.1.1
     with:
       extend-default-filters: |
         {
@@ -72,7 +72,7 @@ jobs:
           - runs-on: macos-26
             preset: release
             run-on-draft: false
-    uses: munich-quantum-toolkit/workflows/.github/workflows/reusable-cpp-tests-macos.yml@2e4d97630cc3499f7532fba756e8f13b6d2dae6d # v3.1.0
+    uses: munich-quantum-toolkit/workflows/.github/workflows/reusable-cpp-tests-macos.yml@e83939ee416074b48eccb2022767de812c701465 # v3.1.1
     with:
       runs-on: ${{ matrix.runs-on }}
       preset-name: ${{ matrix.preset }}
@@ -84,7 +84,7 @@ jobs:
     name: 🐍 Test 🍎 (advisory)
     needs: change-detection
     if: fromJSON(needs.change-detection.outputs.run-python-tests)
-    uses: munich-quantum-toolkit/workflows/.github/workflows/reusable-python-tests.yml@2e4d97630cc3499f7532fba756e8f13b6d2dae6d # v3.1.0
+    uses: munich-quantum-toolkit/workflows/.github/workflows/reusable-python-tests.yml@e83939ee416074b48eccb2022767de812c701465 # v3.1.1
     with:
       runs-on: macos-26
       sessions: '["minimums", "tests"]'
@@ -95,7 +95,7 @@ jobs:
     name: 🐍 Packaging 🍎 (advisory)
     needs: change-detection
     if: fromJSON(needs.change-detection.outputs.run-cd)
-    uses: munich-quantum-toolkit/workflows/.github/workflows/reusable-python-packaging-cibuildwheel.yml@2e4d97630cc3499f7532fba756e8f13b6d2dae6d # v3.1.0
+    uses: munich-quantum-toolkit/workflows/.github/workflows/reusable-python-packaging-cibuildwheel.yml@e83939ee416074b48eccb2022767de812c701465 # v3.1.1
     with:
       runners: '["macos-26"]'
       use-sccache-gha: true

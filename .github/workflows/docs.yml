@@ -7,7 +7,7 @@ permissions: {}
 
 jobs:
   docs:
-    uses: munich-quantum-toolkit/workflows/.github/workflows/reusable-docs.yml@2e4d97630cc3499f7532fba756e8f13b6d2dae6d # v3.1.0
+    uses: munich-quantum-toolkit/workflows/.github/workflows/reusable-docs.yml@e83939ee416074b48eccb2022767de812c701465 # v3.1.1
     with:
       apt-packages: doxygen
     permissions:
