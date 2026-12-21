@@ -45,6 +45,12 @@
 
 namespace mlir::qco::decomposition {
 
+/// Euclidean remainder mapping `a` into `[0, |b|)` for a nonzero constant `b`.
+static double remEuclid(double a, double b) {
+  const auto r = std::fmod(a, b);
+  return (r < 0.0) ? r + std::abs(b) : r;
+}
+
 using namespace std::complex_literals;
 
 namespace {
