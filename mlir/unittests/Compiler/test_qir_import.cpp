@@ -212,10 +212,11 @@ continue:
   call void @__quantum__qis__mz__body(ptr inttoptr (i64 2 to ptr), ptr inttoptr (i64 2 to ptr))
   br label %output
 output:
+  %forwarded = phi i1 [ %large, %continue ]
   call void @__quantum__rt__result_record_output(ptr inttoptr (i64 1 to ptr), ptr null)
   call void @__quantum__rt__result_record_output(ptr inttoptr (i64 2 to ptr), ptr null)
   call void @__quantum__rt__int_record_output(i64 %count, ptr null)
-  call void @__quantum__rt__bool_record_output(i1 %large, ptr null)
+  call void @__quantum__rt__bool_record_output(i1 %forwarded, ptr null)
   ret i64 0
 }
 
@@ -245,6 +246,27 @@ TEST(QIRImport, ImportsSwitchesPhisAndScalarOutputs) {
   // The row holds both Results and the Boolean output.
   EXPECT_EQ(sampleQIR(exported), std::vector<std::string>(4, "111"));
   EXPECT_NE(exported.find("int_record_output"), std::string::npos);
+}
+
+TEST(QIRImport, PreservesOutputsWhenAResultIsReused) {
+  constexpr auto source = R"llvm(
+define i64 @main() #0 {
+  call void @__quantum__qis__x__body(ptr null)
+  call void @__quantum__qis__mz__body(ptr null, ptr null)
+  call void @__quantum__rt__result_record_output(ptr null, ptr null)
+  call void @__quantum__qis__mz__body(ptr inttoptr (i64 1 to ptr), ptr null)
+  call void @__quantum__rt__result_record_output(ptr null, ptr null)
+  call void @__quantum__qis__mz__body(ptr null, ptr null)
+  ret i64 0
+}
+declare void @__quantum__qis__x__body(ptr)
+declare void @__quantum__qis__mz__body(ptr, ptr)
+declare void @__quantum__rt__result_record_output(ptr, ptr)
+attributes #0 = { "entry_point" "qir_profiles"="adaptive_profile" "required_num_qubits"="2" "required_num_results"="1" }
+)llvm";
+  EXPECT_EQ(sampleQIR(roundTrip(source, mlir::PayloadEncoding::Text,
+                                mlir::QIRProfile::Adaptive)),
+            sampleQIR(source));
 }
 
 // A program in the style of other toolchains: no profile name, a `void` entry
@@ -380,11 +402,37 @@ TEST(QIRImport, RejectsUnsupportedPrograms) {
   expectImportError(replace("i64 2 to %Qubit*", "i64 3 to %Qubit*"),
                     "below 'required_num_qubits'");
   expectImportError(
+      replace("declare void @__quantum__qis__t__adj(%Qubit*)",
+              "define void @__quantum__qis__t__adj(%Qubit*) { ret void }"),
+      "unsupported 'call' instruction");
+  expectImportError(
+      replace("call void @__quantum__rt__initialize(i8* null)",
+              R"(call void @__quantum__rt__initialize(i8* null) [ "tag"() ])"),
+      "unsupported 'call' instruction");
+  expectImportError(
       replace("t__adj", "tdg__body"),
       "unsupported QIR function or arguments: '__quantum__qis__tdg__body'");
   expectImportError(
       replace("\"qir_major_version\", i32 1", "\"qir_major_version\", i32 3"),
       "unsupported QIR major version 3");
+  expectImportError(replace("\"qir_major_version\", i32 1",
+                            "\"qir_major_version\", i128 18446744073709551616"),
+                    "unsupported QIR major version 18446744073709551616");
+  expectImportError(
+      replace("\"qir_major_version\", i32 1", R"("qir_major_version", !"1")"),
+      "nonnegative numeric version flags");
+  expectImportError(
+      replace("\"qir_minor_version\", i32 0", "\"qir_minor_version\", i32 -1"),
+      "nonnegative numeric version flags");
+  expectImportError(
+      replace("body:\n", "body:\n  %bad = phi i64 [ 0, %output ]\n"),
+      "Invalid QIR module");
+  expectImportError(replace("tuple_record_output", "custom_record_output"),
+                    "unsupported QIR function or arguments");
+  expectImportError(replace("tuple_record_output", "bool_record_output"),
+                    "unsupported QIR output record");
+  expectImportError(replace("rt__initialize", "rt__bool_record_output"),
+                    "unsupported QIR output record");
   expectImportError(
       replace("cnot__body(%Qubit* inttoptr (i64 2 to %Qubit*), %Qubit* null)",
               "cnot__body(%Qubit* null, %Qubit* null)"),

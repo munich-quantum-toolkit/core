@@ -284,7 +284,7 @@ def test_qasm_preserves_float_parameters(angle: float, program_format: ProgramFo
     backend = QDMIBackend(device)  # ty: ignore[invalid-argument-type]
     circuit = QuantumCircuit(1)
     circuit.rx(angle, 0)
-    program = serialize_program(circuit, target=backend._environment)  # ruff:ignore[private-member-access] Test the chosen snapshot.
+    program = serialize_program(circuit, target=backend.target_environment)
     assert isinstance(program, CompiledProgram)
     assert isinstance(program.payload, str)
     match = re.search(r"rx\(([^)]+)\)", program.payload)

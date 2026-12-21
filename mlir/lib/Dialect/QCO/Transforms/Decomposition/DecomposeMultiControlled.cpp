@@ -1507,14 +1507,6 @@ static bool isWithinTargetNativeUnitary(UnitaryOpInterface op,
   return false;
 }
 
-static bool isPlainCCX(CtrlOp op) {
-  return isControlledX(op) && op.getNumControls() == 2 &&
-         op->getDiscardableAttrs().empty() &&
-         llvm::all_of(*op.getBody(), [](Operation& bodyOp) {
-           return bodyOp.getDiscardableAttrs().empty();
-         });
-}
-
 namespace {
 
 /// Group data wires connected by surrounding CX gates.
@@ -1574,7 +1566,7 @@ struct PhaseLadder {
     while (before != nullptr && after != nullptr) {
       auto compute = dyn_cast<CtrlOp>(before);
       auto undo = dyn_cast<CtrlOp>(after);
-      if (!isPlainCCX(compute) || !isPlainCCX(undo) ||
+      if (!isPlainControlledX(compute, 2) || !isPlainControlledX(undo, 2) ||
           !carry.output.hasOneUse() ||
           !llvm::all_of(compute.getResults(),
                         [](Value v) { return v.hasOneUse(); }) ||
@@ -1693,7 +1685,7 @@ OwningOpRef<ModuleOp> reverseControls(ModuleOp moduleOp) {
                          : order.lookup(lhs) < order.lookup(rhs);
   };
   for (auto prior : block.getOps<CtrlOp>()) {
-    if (!isPlainCCX(prior)) {
+    if (!isPlainControlledX(prior, 2)) {
       continue;
     }
     auto a = prior.getOutputControl(0).use_begin();
@@ -1702,8 +1694,9 @@ OwningOpRef<ModuleOp> reverseControls(ModuleOp moduleOp) {
     auto* last = b->getOwner();
     if (first == last || first->getBlock() != &block ||
         last->getBlock() != &block || a->getOperandNumber() >= 2 ||
-        b->getOperandNumber() >= 2 || !isPlainCCX(dyn_cast<CtrlOp>(first)) ||
-        !isPlainCCX(dyn_cast<CtrlOp>(last))) {
+        b->getOperandNumber() >= 2 ||
+        !isPlainControlledX(dyn_cast<CtrlOp>(first), 2) ||
+        !isPlainControlledX(dyn_cast<CtrlOp>(last), 2)) {
       continue;
     }
     if (before(last, first)) {
@@ -1712,7 +1705,7 @@ OwningOpRef<ModuleOp> reverseControls(ModuleOp moduleOp) {
     }
     // A return starts when both controls come from earlier Toffolis.
     auto other = first->getOperand(1 - a->getOperandNumber());
-    if (!isPlainCCX(other.getDefiningOp<CtrlOp>())) {
+    if (!isPlainControlledX(other.getDefiningOp<CtrlOp>(), 2)) {
       continue;
     }
     const auto available = [&](Value input) {
@@ -1728,7 +1721,7 @@ OwningOpRef<ModuleOp> reverseControls(ModuleOp moduleOp) {
     for (bool backward = true; left != right; backward = !backward) {
       auto gate = backward ? right.getDefiningOp<CtrlOp>()
                            : dyn_cast<CtrlOp>(*left.user_begin());
-      if (!isPlainCCX(gate) || gate->getBlock() != &block ||
+      if (!isPlainControlledX(gate, 2) || gate->getBlock() != &block ||
           !before(left.getOwner(), gate)) {
         break;
       }
@@ -1907,7 +1900,7 @@ class ToffoliPairs {
   bool factorParity(CtrlOp first, CtrlOp last, PatternRewriter& rewriter) {
     auto undo = last.getInputControl(0).getDefiningOp<CtrlOp>();
     auto parity = dyn_cast<CtrlOp>(*first.getOutputControl(0).user_begin());
-    if (!isCX(parity) || !isCX(undo) ||
+    if (!isPlainControlledX(parity, 1) || !isPlainControlledX(undo, 1) ||
         *first.getOutputControl(1).user_begin() != parity ||
         parity.getOutputControl(0) != undo.getInputControl(0) ||
         last.getInputControl(1).getDefiningOp() != undo) {

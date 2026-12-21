@@ -141,10 +141,12 @@ assignment follow the capabilities of the selected payload format. Query an
 instruction with `backend.target.instruction_supported(...)`.
 
 To check an already-placed circuit and prepare its payload and readout layout,
-use {py:func}`~mqt.core.mlir.serialize_program` with `target=backend.device`.
-Pass the resulting program to `backend.run` to submit it. Native circuits can
-use device operations that Qiskit's transpiler cannot represent, including
-device-specific gates with a variable number of operands.
+use {py:func}`~mqt.core.mlir.serialize_program` with
+`target=backend.target_environment`. This reuses the backend's compiler target
+and payload specification. Pass `target=backend.device` for a fresh snapshot.
+Submit the resulting program with `backend.run`. Native circuits can use device
+operations that Qiskit's transpiler cannot represent, including device-specific
+gates with a variable number of operands.
 
 Devices with computational resonators expose single-qubit gates and measurement
 in the Qiskit target. Use `backend.run(backend.compile(qc))` for circuits with

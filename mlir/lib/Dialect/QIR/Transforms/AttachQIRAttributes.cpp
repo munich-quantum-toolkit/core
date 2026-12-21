@@ -325,23 +325,15 @@ private:
     if (callee == QIR_MEASURE || callee == QIR_RESET) {
       return {0, 1};
     }
-    if (callee == QIR_CNOT) {
-      return {0, 2};
+    if (const auto gate = lookupQISGate(callee)) {
+      if (!gate->packed) {
+        const size_t first = gate->parameters;
+        return {first, first + gate->targets + gate->controls};
+      }
+      if (!gate->usesTuple()) {
+        return {1, 2};
+      }
     }
-#define MQT_GATE(KEY, NAME, GETTER, TARGETS, PARAMS, SUFFIX, CTL_SUFFIX)       \
-  if (callee == QIR_##GETTER) {                                                \
-    return {PARAMS, (PARAMS) + (TARGETS)};                                     \
-  }                                                                            \
-  if (callee == QIR_C##GETTER) {                                               \
-    return {PARAMS, (PARAMS) + (TARGETS) + 1};                                 \
-  }                                                                            \
-  if (callee == QIR_CC##GETTER) {                                              \
-    return {PARAMS, (PARAMS) + (TARGETS) + 2};                                 \
-  }                                                                            \
-  if (callee == QIR_##GETTER##_CTL && (PARAMS) == 0 && (TARGETS) == 1) {       \
-    return {1, 2};                                                             \
-  }
-#include "mqt/Conversion/GateTable.def"
     return {};
   }
 
@@ -645,8 +637,8 @@ private:
               llvm::all_of(gep.getResult().getUses(), [](OpOperand& use) {
                 auto call = dyn_cast<LLVM::CallOp>(use.getOwner());
                 return call && call.getCallee() &&
-                       call.getCallee()->starts_with("__quantum__rt__") &&
-                       call.getCallee()->ends_with("_record_output") &&
+                       (isOutputRecord(*call.getCallee()) ||
+                        *call.getCallee() == QIR_RESULT_ARRAY_RECORD_OUTPUT) &&
                        use.getOperandNumber() + 1 == call.getNumOperands();
               });
           metadata.useArrays |= !label;

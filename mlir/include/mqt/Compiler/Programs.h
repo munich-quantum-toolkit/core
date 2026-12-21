@@ -278,10 +278,6 @@ public:
   fromQuakeString(std::string_view source,
                   std::shared_ptr<MLIRContext> context = {});
 
-  /// Import generic Quake MLIR from the main buffer of @p sourceMgr.
-  [[nodiscard]] static FailureOr<QCProgram>
-  fromQuake(llvm::SourceMgr& sourceMgr, std::shared_ptr<MLIRContext> context);
-
   /// Import a QIR program from LLVM assembly or bitcode.
   ///
   /// Accepts QIR 1.0, 2.0, and 2.1 in the Base Profile and the Adaptive
@@ -296,13 +292,6 @@ public:
   [[nodiscard]] static llvm::Expected<QCProgram>
   fromQIRString(std::string_view source);
 
-  /// Import QIR from the main buffer of @p sourceMgr.
-  ///
-  /// If requested, set @p profile to the default profile for re-export.
-  [[nodiscard]] static FailureOr<QCProgram>
-  fromQIR(llvm::SourceMgr& sourceMgr, std::shared_ptr<MLIRContext> context,
-          QIRProfile* profile = nullptr);
-
   /// Translate supported OpenQASM source to QC.
   ///
   /// Accepts versionless input and versions 2.0, 3.0, and 3.1.
@@ -314,11 +303,6 @@ public:
   /// Accepts versionless input and versions 2.0, 3.0, and 3.1.
   [[nodiscard]] static llvm::Expected<QCProgram>
   fromOpenQASMFile(const std::filesystem::path& path);
-
-  /// Translate OpenQASM source buffers in a caller-owned compiler context.
-  [[nodiscard]] static FailureOr<QCProgram>
-  fromOpenQASM(llvm::SourceMgr& sourceMgr,
-               std::shared_ptr<MLIRContext> context);
 
   /// Take ownership of an MLIR module that contains a QC program.
   ///
@@ -650,11 +634,12 @@ enum class InputFormat : uint8_t {
 ///
 /// MLIR input becomes a QCO program if it contains QCO or QTensor operations,
 /// and a QC program otherwise. OpenQASM, Quake, and QIR become QC programs.
-/// Report
-/// failures as diagnostics in @p context.
+/// For QIR, set @p profile to the default profile for re-export if requested.
+/// Report failures as diagnostics in @p context.
 [[nodiscard]] FailureOr<CompilerInput>
 parseCompilerInput(llvm::SourceMgr& sourceMgr,
-                   std::shared_ptr<MLIRContext> context, InputFormat format);
+                   std::shared_ptr<MLIRContext> context, InputFormat format,
+                   QIRProfile* profile = nullptr);
 
 /// Load a compiler input from a file in a new compiler context.
 ///

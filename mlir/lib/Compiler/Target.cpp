@@ -1868,6 +1868,11 @@ bool CompilerTarget::supports(GateKind gate) const {
   return llvm::is_contained(storage_->supportedGates, gate);
 }
 
+bool CompilerTarget::supportsUnrestricted(GateKind gate) const {
+  return storage_->supportsGate(gate, std::nullopt, AngleSupport::Unrestricted,
+                                /*requireAllSites=*/true);
+}
+
 bool CompilerTarget::supports(GateKind gate, ArrayRef<SiteId> sites) const {
   return storage_->supportsGate(gate, sites);
 }

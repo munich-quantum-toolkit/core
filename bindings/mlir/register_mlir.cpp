@@ -497,8 +497,10 @@ importQIR(std::unique_ptr<llvm::MemoryBuffer> buffer) {
   auto context = mlir::createCompilerContext();
   mlir::QIRProfile profile{};
   auto program = withDiagnostics<nb::exception_type::runtime_error>(
-      context.get(), "cannot import QIR",
-      [&] { return mlir::QCProgram::fromQIR(source, context, &profile); });
+      context.get(), "cannot import QIR", [&] {
+        return mlir::parseCompilerInput(source, context, mlir::InputFormat::QIR,
+                                        &profile);
+      });
   return {.program = std::move(program), .format = qirOutputFormat(profile)};
 }
 
@@ -942,14 +944,15 @@ payloadForOutput(OutputFormat output) {
     targetEnvironment = unwrap(mlir::targetEnvironmentFromDevice(device));
   } else if (environmentTarget) {
     targetEnvironment = nb::cast<const mlir::TargetEnvironment&>(target);
-  } else if (!target.is_none() && nb::hasattr(target, "_environment") &&
-             nb::isinstance<mlir::TargetEnvironment>(
-                 target.attr("_environment"))) {
-    targetEnvironment =
-        nb::cast<const mlir::TargetEnvironment&>(target.attr("_environment"));
   } else if (!target.is_none() && !compilerTarget) {
-    targetEnvironment.emplace(
-        bindings::qiskit::importTargetEnvironment(target, std::nullopt, false));
+    const auto environment =
+        nb::getattr(target, "target_environment", nb::none());
+    if (nb::isinstance<mlir::TargetEnvironment>(environment)) {
+      targetEnvironment = nb::cast<const mlir::TargetEnvironment&>(environment);
+    } else {
+      targetEnvironment.emplace(bindings::qiskit::importTargetEnvironment(
+          target, std::nullopt, false));
+    }
   }
   if (targetEnvironment &&
       targetEnvironment->payloadSpecification().format().id == "qiskit") {
@@ -3159,18 +3162,6 @@ Its result layout reconstructs the program's classical output order from
 device samples.)pb")
       .def_prop_ro("result_width", &mlir::CompiledProgram::resultWidth,
                    "Logical bit width, or None for non-bit outputs.")
-      .def(
-          "_validate_environment",
-          [](const mlir::CompiledProgram& self,
-             const mlir::TargetEnvironment& environment) {
-            if (auto error = mlir::validateTargetCompatibility(
-                    self.environment(), environment)) {
-              throw nb::value_error(llvm::toString(std::move(error)).c_str());
-            }
-          },
-          "environment"_a,
-          "Check every program before submitting any format group in a "
-          "batch.")
       .def_prop_ro(
           "result_layout", &mlir::CompiledProgram::resultLayout,
           "Logical output reconstruction, or None for an identity layout.")

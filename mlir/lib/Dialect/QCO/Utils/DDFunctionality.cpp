@@ -185,11 +185,13 @@ struct TensorMap {
   }
 };
 
+struct DeferredReadout {
+  DenseSet<dd::Qubit> wires;
+  Operation* use = nullptr;
+};
+
 struct ClassicalEnv {
-  struct RegisterBit {
-    std::optional<bool> value;
-    std::optional<dd::Qubit> deferredWire;
-  };
+  using RegisterBit = std::optional<dd::SamplingOutput>;
   struct RegisterState {
     std::vector<RegisterBit> bits;
     StringRef name;
@@ -228,7 +230,7 @@ struct ClassicalEnv {
   // Consecutive single-use tensor inserts can share one construction buffer.
   DenseMap<Value, SmallVector<Attribute>> pendingInserts;
   DenseMap<Value, dd::Qubit> deferredMeasurements;
-  Operation** deferredMeasurementUse = nullptr;
+  DeferredReadout* deferred = nullptr;
   /// Shared storage preserves CBit register identity across `func.call`.
   DenseMap<Value, std::shared_ptr<RegisterState>> registers;
   /// Shared storage preserves caller-visible writes through `func.call`.
@@ -270,9 +272,8 @@ struct ClassicalEnv {
       return it->second;
     }
     if (consumer != nullptr) {
-      if (deferredMeasurementUse != nullptr &&
-          deferredMeasurements.contains(value)) {
-        *deferredMeasurementUse = consumer;
+      if (deferred != nullptr && deferredMeasurements.contains(value)) {
+        deferred->use = consumer;
       } else {
         consumer->emitError(
             "classical SSA value is not mapped for QCO DD simulation");
@@ -285,10 +286,10 @@ struct ClassicalEnv {
     assert(value.getType().isInteger(1));
     if (const auto wire = deferredMeasurements.find(value);
         wire != deferredMeasurements.end()) {
-      return {.deferredWire = wire->second};
+      return wire->second;
     }
     if (const auto bit = dyn_cast_if_present<IntegerAttr>(lookup(value))) {
-      return {.value = !bit.getValue().isZero()};
+      return !bit.getValue().isZero();
     }
     return {};
   }
@@ -322,6 +323,33 @@ struct GateCache {
 
   explicit GateCache(dd::Package& package) : dd(package) {}
 
+  llvm::Expected<dd::MatrixDD> getDD(Operation* op, const DDGate& gate,
+                                     SmallVector<dd::Qubit>& wires,
+                                     size_t numQubits) {
+    if (gate.build == nullptr || op->getBlock() == uncachedBlock) {
+      return gate.getDD(dd);
+    }
+    auto& variants = entries[op];
+    for (const auto& entry : variants) {
+      if (entry.numQubits == numQubits && entry.wires == wires &&
+          llvm::equal(entry.parameters, gate.parameters)) {
+        return entry.matrix;
+      }
+    }
+    auto matrix = gate.getDD(dd);
+    // Bound gate-cache storage to eight matrices per operation.
+    if (matrix && variants.size() < 8) {
+      dd.incRef(*matrix);
+      variants.push_back(Entry{
+          numQubits,
+          std::move(wires),
+          llvm::to_vector(gate.parameters),
+          *matrix,
+      });
+    }
+    return matrix;
+  }
+
   /// Each cached matrix is a registered root; a failed release is an invariant
   /// violation and cannot be recovered while unwinding.
   // NOLINTNEXTLINE(bugprone-exception-escape)
@@ -342,8 +370,6 @@ struct WalkState {
   GateWalk* visitor = nullptr;
   GateCache* gates = nullptr;
   std::mt19937_64* rng = nullptr;
-  const DenseSet<Operation*>* deferredMeasurements = nullptr;
-  DenseSet<dd::Qubit>* deferredMeasuredWires = nullptr;
   size_t remainingWhileIterations;
   size_t maxQubits;
   llvm::SmallPtrSet<Operation*, 4> activeCalls;
@@ -371,9 +397,9 @@ struct RegionFrame {
 };
 struct SamplingPlan {
   bool dynamic = false;
+  std::optional<DenseSet<Operation*>> branchingOps;
   SmallVector<Value> outputs;
   size_t outputWidth = 0;
-  DenseSet<Operation*> deferredMeasurements;
 };
 } // namespace
 
@@ -413,9 +439,15 @@ static DDGate::Builder standardGateBuilder(Operation* op) {
   return typeSwitch.Default(nullptr);
 }
 
+llvm::Expected<dd::MatrixDD> DDGate::getDD(dd::Package& package) const {
+  return build != nullptr
+             ? build(package, parameters, targets, controls)
+             : package.makeControlledGateDD(matrix, targets, controls);
+}
+
 template <typename StateDD>
-static LogicalResult applyUnitaryMatrix(UnitaryOpInterface unitary,
-                                        WalkState& walk, StateDD& state) {
+static LogicalResult applyUnitary(UnitaryOpInterface unitary, WalkState& walk,
+                                  StateDD& state) {
   Operation* op = unitary.getOperation();
   if (auto gphase = dyn_cast<GPhaseOp>(op)) {
     auto theta = resolveDouble(gphase.getTheta(), *walk.classical, op);
@@ -438,64 +470,6 @@ static LogicalResult applyUnitaryMatrix(UnitaryOpInterface unitary,
   if (isa<BarrierOp>(op)) {
     return walk.qubits->remapWires(unitary);
   }
-  DynamicMatrix local;
-  if (auto power = dyn_cast<PowOp>(op)) {
-    auto exponent = resolveDouble(power.getExponent(), *walk.classical, op);
-    if (failed(exponent)) {
-      return failure();
-    }
-    auto matrix = power.getUnitaryMatrix(*exponent);
-    if (!matrix) {
-      return power.emitError()
-             << "power requires a constant body and a finite exponent";
-    }
-    local = std::move(*matrix);
-  } else if (!unitary.hasCompileTimeKnownUnitaryMatrix() ||
-             !unitary.getUnitaryMatrixDynamic(local)) {
-    return unitary.emitError()
-           << "unitary must have a compile-time constant matrix";
-  }
-
-  auto wiresOr = walk.qubits->lookupRange(unitary.getInputQubits(), op);
-  if (failed(wiresOr)) {
-    return failure();
-  }
-  ArrayRef<dd::Qubit> wires = *wiresOr;
-  if (wires.size() >= 63 ||
-      std::cmp_not_equal(local.rows(), uint64_t{1} << wires.size())) {
-    return unitary.emitError()
-           << "unitary matrix dimension does not match its target count";
-  }
-
-  if (walk.visitor != nullptr) {
-    if (llvm::any_of(local.entries(), [](auto z) {
-          return !std::isfinite(z.real()) || !std::isfinite(z.imag());
-        })) {
-      return op->emitError("resolved matrix must be finite");
-    }
-    if (failed(
-            walk.visitor->visit({nullptr, {}, local.entries(), wires, {}}))) {
-      return failure();
-    }
-  } else {
-    auto matrix = walk.dd->makeGateDD(local.entries(), wires);
-    if (!matrix) {
-      return op->emitError(llvm::toString(matrix.takeError()));
-    }
-    state = walk.dd->applyOperation(*matrix, state);
-  }
-  return walk.qubits->remapWires(unitary);
-}
-
-llvm::Expected<dd::MatrixDD> DDGate::getDD(dd::Package& package) const {
-  return build != nullptr
-             ? build(package, parameters, targets, controls)
-             : package.makeControlledGateDD(matrix, targets, controls);
-}
-
-template <typename StateDD>
-static LogicalResult applyUnitary(UnitaryOpInterface unitary, WalkState& walk,
-                                  StateDD& state) {
   auto ctrl = dyn_cast<CtrlOp>(unitary.getOperation());
   auto base = ctrl
                   ? mqt::getSoleBodyUnitary<UnitaryOpInterface>(*ctrl.getBody())
@@ -507,40 +481,75 @@ static LogicalResult applyUnitary(UnitaryOpInterface unitary, WalkState& walk,
     --count;
     build = &buildStandardGateDD<POp, 1>;
   }
-  if (build == nullptr) {
-    return applyUnitaryMatrix(unitary, walk, state);
-  }
   SmallVector<double, 3> parameters;
-  for (Value param : base.getParameters()) {
-    auto concrete = resolveDouble(param, *walk.classical, base.getOperation());
-    if (failed(concrete)) {
-      return failure();
-    }
-    if (!std::isfinite(*concrete)) {
-      return base.emitError(
-          "gate parameters must be finite for QCO DD simulation");
-    }
-    parameters.push_back(*concrete);
-  }
   SmallVector<Value> operands;
-  if (ctrl) {
-    llvm::append_range(operands, ctrl.getControlsIn());
-    // A modifier can have idle targets or use them in a different order.
-    for (Value input : base.getInputTargets()) {
-      operands.push_back(
-          mqt::getValueFromBlockArgument(input, ctrl.getTargetsIn()));
+  DynamicMatrix local;
+  ValueRange inputs;
+  if (build != nullptr) {
+    for (Value param : base.getParameters()) {
+      auto concrete =
+          resolveDouble(param, *walk.classical, base.getOperation());
+      if (failed(concrete)) {
+        return failure();
+      }
+      if (!std::isfinite(*concrete)) {
+        return base.emitError(
+            "gate parameters must be finite for QCO DD simulation");
+      }
+      parameters.push_back(*concrete);
+    }
+    if (ctrl) {
+      llvm::append_range(operands, ctrl.getControlsIn());
+      // A modifier can have idle targets or use them in a different order.
+      for (Value input : base.getInputTargets()) {
+        operands.push_back(
+            mqt::getValueFromBlockArgument(input, ctrl.getTargetsIn()));
+      }
+    }
+    inputs =
+        ctrl ? ValueRange(operands) : ValueRange(unitary.getInputTargets());
+  } else {
+    inputs = unitary.getInputQubits();
+    // A dense matrix already includes all controls.
+    count = 0;
+    if (auto power = dyn_cast<PowOp>(op)) {
+      auto exponent = resolveDouble(power.getExponent(), *walk.classical, op);
+      if (failed(exponent)) {
+        return failure();
+      }
+      auto matrix = power.getUnitaryMatrix(*exponent);
+      if (!matrix) {
+        return power.emitError()
+               << "power requires a constant body and a finite exponent";
+      }
+      local = std::move(*matrix);
+    } else if (!unitary.hasCompileTimeKnownUnitaryMatrix() ||
+               !unitary.getUnitaryMatrixDynamic(local)) {
+      return unitary.emitError()
+             << "unitary must have a compile-time constant matrix";
     }
   }
-  auto wires = walk.qubits->lookupRange(
-      ctrl ? ValueRange(operands) : ValueRange(unitary.getInputTargets()),
-      unitary.getOperation());
+  auto wires = walk.qubits->lookupRange(inputs, op);
   if (failed(wires)) {
     return failure();
+  }
+  if (build == nullptr) {
+    if (wires->size() >= 63 ||
+        std::cmp_not_equal(local.rows(), uint64_t{1} << wires->size())) {
+      return unitary.emitError()
+             << "unitary matrix dimension does not match its target count";
+    }
+
+    if (walk.visitor != nullptr && llvm::any_of(local.entries(), [](auto z) {
+          return !std::isfinite(z.real()) || !std::isfinite(z.imag());
+        })) {
+      return op->emitError("resolved matrix must be finite");
+    }
   }
   DDGate gate{
       build,
       parameters,
-      {},
+      local.entries(),
       ArrayRef(*wires).drop_front(count),
       ArrayRef(*wires).take_front(count),
   };
@@ -550,41 +559,10 @@ static LogicalResult applyUnitary(UnitaryOpInterface unitary, WalkState& walk,
     }
     return walk.qubits->remapWires(unitary);
   }
-  if constexpr (std::is_same_v<StateDD, dd::VectorDD>) {
-    if (walk.gates != nullptr &&
-        unitary->getBlock() != walk.gates->uncachedBlock) {
-      dd::MatrixDD matrix;
-      auto& variants = walk.gates->entries[unitary.getOperation()];
-      auto found = llvm::find_if(variants, [&](const GateCache::Entry& entry) {
-        return entry.numQubits == walk.qubits->numQubits &&
-               entry.wires == *wires &&
-               llvm::equal(entry.parameters, parameters);
-      });
-      if (found != variants.end()) {
-        matrix = found->matrix;
-      } else {
-        auto result = gate.getDD(*walk.dd);
-        if (!result) {
-          return unitary.emitError(llvm::toString(result.takeError()));
-        }
-        matrix = *result;
-        // Bound gate-cache storage to eight matrices per operation.
-        if (variants.size() < 8) {
-          walk.dd->incRef(matrix);
-          variants.push_back(GateCache::Entry{
-              .numQubits = walk.qubits->numQubits,
-              .wires = std::move(*wires),
-              .parameters =
-                  SmallVector<double>(parameters.begin(), parameters.end()),
-              .matrix = matrix,
-          });
-        }
-      }
-      state = walk.dd->applyOperation(matrix, state);
-      return walk.qubits->remapWires(unitary);
-    }
-  }
-  auto result = gate.getDD(*walk.dd);
+  auto result =
+      walk.gates != nullptr
+          ? walk.gates->getDD(op, gate, *wires, walk.qubits->numQubits)
+          : gate.getDD(*walk.dd);
   if (!result) {
     return unitary.emitError(llvm::toString(result.takeError()));
   }
@@ -750,7 +728,7 @@ static void allocateRegister(cbit::AllocOp alloc, ClassicalEnv& classical,
       static_cast<size_t>(alloc.getResult().getType().getWidth());
   ClassicalEnv::RegisterBit initialValue;
   if (alloc.getInitialization() == cbit::Initialization::Zero) {
-    initialValue.value = false;
+    initialValue = false;
   }
   StringRef name;
   if (captureName) {
@@ -790,7 +768,7 @@ static LogicalResult accessRegister(Op op, ClassicalEnv& classical,
 
   if constexpr (std::is_same_v<Op, cbit::StoreOp>) {
     const auto bit = classical.lookupBit(op.getValue());
-    if (!bit.value && !bit.deferredWire) {
+    if (!bit) {
       return op.emitError(
           "classical SSA value is not mapped for QCO DD simulation");
     }
@@ -801,12 +779,12 @@ static LogicalResult accessRegister(Op op, ClassicalEnv& classical,
       return failure();
     }
     for (auto [index, bit] : llvm::enumerate(bits)) {
-      bit.value.emplace((*value)[static_cast<unsigned>(index)]);
-      bit.deferredWire.reset();
+      bit = (*value)[static_cast<unsigned>(index)];
     }
   } else {
     if (preserveDeferred && std::is_same_v<Op, cbit::LoadOp>) {
-      if (auto wire = bits.front().deferredWire) {
+      const auto& cell = bits.front();
+      if (const auto* wire = std::get_if<dd::Qubit>(cell ? &*cell : nullptr)) {
         classical.values.erase(op.getResult());
         classical.deferredMeasurements[op.getResult()] = *wire;
         return success();
@@ -815,14 +793,15 @@ static LogicalResult accessRegister(Op op, ClassicalEnv& classical,
     }
     llvm::APInt value(op.getResult().getType().getWidth(), 0);
     for (const auto [index, cell] : llvm::enumerate(bits)) {
-      if (cell.deferredWire && classical.deferredMeasurementUse != nullptr) {
-        *classical.deferredMeasurementUse = op.getOperation();
+      if (cell && std::holds_alternative<dd::Qubit>(*cell) &&
+          classical.deferred != nullptr) {
+        classical.deferred->use = op.getOperation();
         return failure();
       }
-      if (!cell.value) {
+      if (!cell || !std::holds_alternative<bool>(*cell)) {
         return op.emitError("read from an undefined CBit register element");
       }
-      value.setBitVal(static_cast<unsigned>(index), *cell.value);
+      value.setBitVal(static_cast<unsigned>(index), std::get<bool>(*cell));
     }
     bindInteger(op.getResult(), value, classical);
   }
@@ -1706,7 +1685,7 @@ FailureOr<Block*> RegionFrame::next(WalkState& walk, Operation* terminator) {
     return finish(terminator->getOperands());
   }
   if (auto call = dyn_cast<func::CallOp>(op)) {
-    // collectBranchingOps already checked the callee and its body.
+    // The sampling plan already checked the callee and its body.
     auto callee = walk.symbols.lookupNearestSymbolFrom<func::FuncOp>(
         call, call.getCalleeAttr());
     return enter(callee.getBody().front(), call.getArgOperands());
@@ -1749,8 +1728,8 @@ static FailureOr<TensorSlots> allocateZeroQubits(size_t count, WalkState& walk,
 
 static LogicalResult checkDeferredMeasurementUse(UnitaryOpInterface unitary,
                                                  WalkState& walk) {
-  if (walk.deferredMeasuredWires == nullptr ||
-      walk.deferredMeasuredWires->empty() ||
+  auto* deferred = walk.classical->deferred;
+  if (deferred == nullptr || deferred->wires.empty() ||
       isa<BarrierOp>(unitary.getOperation())) {
     return success();
   }
@@ -1760,11 +1739,11 @@ static LogicalResult checkDeferredMeasurementUse(UnitaryOpInterface unitary,
     return failure();
   }
   if (llvm::none_of(*wires, [&](dd::Qubit wire) {
-        return walk.deferredMeasuredWires->contains(wire);
+        return deferred->wires.contains(wire);
       })) {
     return success();
   }
-  *walk.classical->deferredMeasurementUse = unitary.getOperation();
+  deferred->use = unitary.getOperation();
   return failure();
 }
 
@@ -2069,14 +2048,10 @@ static LogicalResult applyOp(Operation& op, WalkState& walk, StateDD& state) {
           return measureOp.emitError()
                  << "qubit SSA value is not mapped for QCO DD construction";
         }
-        const bool deferred =
-            walk.collectsReadout() ||
-            (walk.deferredMeasurements != nullptr &&
-             walk.deferredMeasurements->contains(measureOp.getOperation()));
-        if (deferred) {
+        if (auto* deferred = walk.classical->deferred) {
           walk.classical->values.erase(measureOp.getResult());
           walk.classical->deferredMeasurements[measureOp.getResult()] = *q;
-          walk.deferredMeasuredWires->insert(*q);
+          deferred->wires.insert(*q);
           walk.qubits->bind(measureOp.getQubitOut(), *q);
           return success();
         }
@@ -2378,10 +2353,9 @@ static FailureOr<dd::MatrixDD> walkUnitary(func::FuncOp func, dd::Package* dd,
   }
   SymbolTableCollection symbols;
   const bool terminalReadout = visit != nullptr && visit->readout != nullptr;
-  DenseSet<dd::Qubit> measuredWires;
-  Operation* deferredUse = nullptr;
+  DeferredReadout deferred;
   if (terminalReadout) {
-    prepared->classical.deferredMeasurementUse = &deferredUse;
+    prepared->classical.deferred = &deferred;
   }
   WalkState walkState{
       .qubits = &prepared->qubits,
@@ -2389,7 +2363,6 @@ static FailureOr<dd::MatrixDD> walkUnitary(func::FuncOp func, dd::Package* dd,
       .classical = &prepared->classical,
       .dd = dd,
       .visitor = visit,
-      .deferredMeasuredWires = terminalReadout ? &measuredWires : nullptr,
       .remainingWhileIterations = options.maxWhileIterations,
       .maxQubits =
           std::min(options.maxQubits, dd::Package::MAX_POSSIBLE_QUBITS),
@@ -2404,8 +2377,8 @@ static FailureOr<dd::MatrixDD> walkUnitary(func::FuncOp func, dd::Package* dd,
     if (dd != nullptr) {
       dd->decRef(state);
     }
-    if (deferredUse != nullptr) {
-      return deferredUse->emitError(
+    if (deferred.use != nullptr) {
+      return deferred.use->emitError(
           "terminal readout cannot use a measurement result or measured wire");
     }
     return failure();
@@ -2603,16 +2576,12 @@ FailureOr<DDWireLayout> resolveDDWireLayout(func::FuncOp func,
   return result;
 }
 
-static FailureOr<dd::VectorDD>
-simulateImpl(func::FuncOp func, const dd::VectorDD& in, dd::Package& dd,
-             const PreparedState& prepared, std::mt19937_64* rng,
-             const DDExecutionOptions& options, SymbolTableCollection& symbols,
-             const DenseSet<Operation*>* deferredMeasurements = nullptr,
-             ClassicalEnv* finalClassical = nullptr,
-             DenseSet<dd::Qubit>* deferredMeasuredWires = nullptr,
-             Operation** deferredMeasurementUse = nullptr,
-             bool validateQuantumReturn = true,
-             GateCache* gateCache = nullptr) {
+static FailureOr<dd::VectorDD> simulateImpl(
+    func::FuncOp func, const dd::VectorDD& in, dd::Package& dd,
+    const PreparedState& prepared, std::mt19937_64* rng,
+    const DDExecutionOptions& options, SymbolTableCollection& symbols,
+    ClassicalEnv* finalClassical = nullptr, DeferredReadout* deferred = nullptr,
+    bool validateQuantumReturn = true, GateCache* gateCache = nullptr) {
   const size_t inputQubits =
       in.isTerminal() ? 0U : static_cast<size_t>(in.p->v) + 1U;
   if (inputQubits > options.maxQubits) {
@@ -2629,7 +2598,7 @@ simulateImpl(func::FuncOp func, const dd::VectorDD& in, dd::Package& dd,
   qubits.numQubits = inputQubits;
   TensorMap tensors = prepared.tensors.clone();
   ClassicalEnv classical = prepared.classical;
-  classical.deferredMeasurementUse = deferredMeasurementUse;
+  classical.deferred = deferred;
   WalkState walkState{
       .qubits = &qubits,
       .tensors = &tensors,
@@ -2637,8 +2606,6 @@ simulateImpl(func::FuncOp func, const dd::VectorDD& in, dd::Package& dd,
       .dd = &dd,
       .gates = gateCache,
       .rng = rng,
-      .deferredMeasurements = deferredMeasurements,
-      .deferredMeasuredWires = deferredMeasuredWires,
       .remainingWhileIterations = options.maxWhileIterations,
       .maxQubits =
           std::min(options.maxQubits, dd::Package::MAX_POSSIBLE_QUBITS),
@@ -2693,7 +2660,7 @@ simulateOutputs(func::FuncOp func, std::mt19937_64& rng,
   SymbolTableCollection symbols;
   ClassicalEnv classical;
   auto state = simulateImpl(func, *initial, package, *prepared, &rng, options,
-                            symbols, nullptr, &classical);
+                            symbols, &classical);
   if (failed(state)) {
     return failure();
   }
@@ -2706,11 +2673,11 @@ simulateOutputs(func::FuncOp func, std::mt19937_64& rng,
       SmallVector<bool> bits;
       bits.reserve(reg->bits.size());
       for (const auto& cell : reg->bits) {
-        if (!cell.value) {
+        if (!cell || !std::holds_alternative<bool>(*cell)) {
           return terminator->emitError(
               "returned bit register contains an undefined element");
         }
-        bits.push_back(*cell.value);
+        bits.push_back(std::get<bool>(*cell));
       }
       results.push_back(DenseBoolArrayAttr::get(func.getContext(), bits));
       continue;
@@ -2724,59 +2691,64 @@ simulateOutputs(func::FuncOp func, std::mt19937_64& rng,
   return results;
 }
 
-static bool mayMeasureOrReset(func::FuncOp func, DenseSet<Operation*>& active,
-                              DenseMap<Operation*, bool>& cachedResults,
-                              SymbolTableCollection& symbols) {
-  if (const auto it = cachedResults.find(func); it != cachedResults.end()) {
-    return it->second;
-  }
-  if (!active.insert(func).second) {
-    return true;
-  }
-  const auto guard = llvm::scope_exit([&] { active.erase(func); });
-  const auto result = func.getBody().walk([&](Operation* op) -> WalkResult {
-    if (isa<MeasureOp, ResetOp>(op)) {
-      return WalkResult::interrupt();
-    }
-    if (auto call = dyn_cast<func::CallOp>(op)) {
-      auto callee = symbols.lookupNearestSymbolFrom<func::FuncOp>(
-          call, call.getCalleeAttr());
-      if (!callee || callee.isDeclaration() ||
-          mayMeasureOrReset(callee, active, cachedResults, symbols)) {
-        return WalkResult::interrupt();
-      }
-    }
-    return WalkResult::advance();
-  });
-  const bool found = result.wasInterrupted();
-  cachedResults[func] = found;
-  return found;
-}
-
 static void analyzeSampling(func::FuncOp func, SamplingPlan& plan) {
-  DenseMap<Operation*, bool> cachedResults;
+  DenseMap<Operation*, std::optional<bool>> cached;
   SymbolTableCollection symbols;
-  func.getBody().walk([&](Operation* op) {
-    if (isa<ResetOp>(op)) {
-      plan.dynamic = true;
-      return;
+  DenseSet<Operation*> regions;
+  bool canGroup = true;
+  const auto visit = [&](const auto& self, func::FuncOp current) -> bool {
+    if (!current || current.isDeclaration()) {
+      canGroup = false;
+      return true;
     }
-    if (isa<MeasureOp>(op)) {
-      plan.deferredMeasurements.insert(op);
-      return;
+    const auto [it, inserted] = cached.try_emplace(current, std::nullopt);
+    if (!inserted) {
+      // An unfinished entry is a recursive call.
+      if (!it->second) {
+        canGroup = false;
+      }
+      return it->second.value_or(true);
     }
-    auto call = dyn_cast<func::CallOp>(op);
-    if (!call) {
-      return;
-    }
-    auto callee = symbols.lookupNearestSymbolFrom<func::FuncOp>(
-        call, call.getCalleeAttr());
-    DenseSet<Operation*> active;
-    if (!callee || callee.isDeclaration() ||
-        mayMeasureOrReset(callee, active, cachedResults, symbols)) {
-      plan.dynamic = true;
-    }
-  });
+    canGroup &= current.getBody().hasOneBlock();
+    bool branches = false;
+    current.getBody().walk([&](Operation* op) {
+      if (auto call = dyn_cast<func::CallOp>(op)) {
+        auto callee = symbols.lookupNearestSymbolFrom<func::FuncOp>(
+            call, call.getCalleeAttr());
+        if (!self(self, callee)) {
+          return;
+        }
+        regions.insert(op);
+      } else if (!isa<MeasureOp, ResetOp>(op)) {
+        return;
+      }
+
+      branches = true;
+      // Only measurements in the entry function can be deferred.
+      if (current != func || !isa<MeasureOp>(op)) {
+        plan.dynamic = true;
+      }
+      if (!canGroup) {
+        return;
+      }
+      for (Operation* parent = op->getParentOp();
+           parent != current.getOperation(); parent = parent->getParentOp()) {
+        if (!isa<scf::ForOp, scf::WhileOp, IfOp, IndexSwitchOp, scf::IfOp,
+                 scf::IndexSwitchOp>(parent)) {
+          canGroup = false;
+          return;
+        }
+        if (!regions.insert(parent).second) {
+          break;
+        }
+      }
+    });
+    cached[current] = branches;
+    return branches;
+  };
+  if (visit(visit, func) && canGroup) {
+    plan.branchingOps = std::move(regions);
+  }
 }
 
 static FailureOr<SamplingPlan>
@@ -2827,8 +2799,7 @@ simulateStatevector(func::FuncOp func, dd::Package& dd,
               "whose results are unused, returned directly, or stored in "
               "returned CBit registers";
   }
-  DenseSet<dd::Qubit> measuredWires;
-  Operation* deferredMeasurementUse = nullptr;
+  DeferredReadout deferred;
   auto initial = dd::makeZeroState(prepared->qubits.numQubits, dd);
   if (!initial) {
     return func.emitError(llvm::toString(initial.takeError()));
@@ -2836,10 +2807,9 @@ simulateStatevector(func::FuncOp func, dd::Package& dd,
   SymbolTableCollection symbols;
   auto state =
       simulateImpl(func, *initial, dd, *prepared, nullptr, options, symbols,
-                   &plan->deferredMeasurements, nullptr, &measuredWires,
-                   &deferredMeasurementUse, /*validateQuantumReturn=*/false);
-  if (failed(state) && deferredMeasurementUse != nullptr) {
-    return deferredMeasurementUse->emitError()
+                   nullptr, &deferred, /*validateQuantumReturn=*/false);
+  if (failed(state) && deferred.use != nullptr) {
+    return deferred.use->emitError()
            << "statevector extraction cannot use a measurement result or "
               "measured qubit before program end";
   }
@@ -2905,7 +2875,7 @@ visitOutputBits(ValueRange outputs, const ClassicalEnv& classical,
         continue;
       }
       const auto& cell = bits[index];
-      if (!cell.value && !cell.deferredWire) {
+      if (!cell) {
         if (isScalar) {
           return emitError(value.getLoc()) << "returned Boolean value is not "
                                               "mapped for QCO DD simulation";
@@ -2913,9 +2883,7 @@ visitOutputBits(ValueRange outputs, const ClassicalEnv& classical,
         return emitError(value.getLoc())
                << "returned CBit register element " << index << " is undefined";
       }
-      if (failed(
-              visit({resultIndex, index, name, cell.deferredWire, cell.value},
-                    value))) {
+      if (failed(visit({resultIndex, index, name, *cell}, value))) {
         return failure();
       }
     }
@@ -2975,13 +2943,11 @@ static LogicalResult sampleReadout(func::FuncOp func, const dd::VectorDD& state,
     outputs.reserve(plan.outputWidth);
     const auto collect = [&](const DDReadoutBit& bit,
                              Value value) -> LogicalResult {
-      if (bit.constant) {
-        outputs.emplace_back(*bit.constant);
-      } else if (individual && (!draw || *bit.wire >= width)) {
+      if (const auto* wire = bit.wire();
+          individual && wire != nullptr && (!draw || *wire >= width)) {
         return emitError(value.getLoc()) << "output qubit is outside the state";
-      } else {
-        outputs.emplace_back(*bit.wire);
       }
+      outputs.push_back(bit.source);
       return success();
     };
     if (failed(visitOutputBits(plan.outputs, classical, collect))) {
@@ -3028,71 +2994,10 @@ static LogicalResult sampleReadout(func::FuncOp func, const dd::VectorDD& state,
   return success();
 }
 
-static std::optional<DenseSet<Operation*>>
-collectBranchingOps(func::FuncOp func) {
-  DenseSet<Operation*> regions;
-  DenseSet<Operation*> active;
-  DenseMap<Operation*, bool> cached;
-  SymbolTableCollection symbols;
-  const auto collect = [&](const auto& self,
-                           func::FuncOp current) -> FailureOr<bool> {
-    if (!current || current.isDeclaration() ||
-        !current.getBody().hasOneBlock()) {
-      return failure();
-    }
-    if (const auto it = cached.find(current); it != cached.end()) {
-      return it->second;
-    }
-    if (!active.insert(current).second) {
-      return failure();
-    }
-    const auto guard = llvm::scope_exit([&] { active.erase(current); });
-    bool found = false;
-    const auto result = current.getBody().walk([&](Operation* op) {
-      bool branches = isa<MeasureOp, ResetOp>(op);
-      if (auto call = dyn_cast<func::CallOp>(op)) {
-        auto callee = symbols.lookupNearestSymbolFrom<func::FuncOp>(
-            call, call.getCalleeAttr());
-        auto nested = self(self, callee);
-        if (failed(nested)) {
-          return WalkResult::interrupt();
-        }
-        branches = *nested;
-        if (branches) {
-          regions.insert(op);
-        }
-      }
-      if (branches) {
-        found = true;
-        for (Operation* parent = op->getParentOp();
-             parent != current.getOperation(); parent = parent->getParentOp()) {
-          if (!isa<scf::ForOp, scf::WhileOp, IfOp, IndexSwitchOp, scf::IfOp,
-                   scf::IndexSwitchOp>(parent)) {
-            return WalkResult::interrupt();
-          }
-          regions.insert(parent);
-        }
-      }
-      return WalkResult::advance();
-    });
-    if (result.wasInterrupted()) {
-      return failure();
-    }
-    cached.try_emplace(current, found);
-    return found;
-  };
-  auto found = collect(collect, func);
-  if (failed(found) || !*found) {
-    return std::nullopt;
-  }
-  return regions;
-}
-
 static LogicalResult sampleBranches(func::FuncOp func, dd::Package& dd,
                                     size_t shots, std::mt19937_64& rng,
                                     const PreparedState& prepared,
                                     const SamplingPlan& plan,
-                                    const DenseSet<Operation*>& branchingOps,
                                     SampleOutput output,
                                     const DDExecutionOptions& options) {
   struct Group {
@@ -3152,7 +3057,7 @@ static LogicalResult sampleBranches(func::FuncOp func, dd::Package& dd,
         continue;
       }
       Operation& op = *current;
-      if (branchingOps.contains(&op)) {
+      if (plan.branchingOps->contains(&op)) {
         RegionFrame frame{&op};
         auto block = frame.next(walk);
         if (failed(block)) {
@@ -3275,13 +3180,10 @@ sampleImpl(func::FuncOp func, dd::Package& dd, size_t shots,
     // Entry-block gates execute only once during a terminal trial.
     gateCache.uncachedBlock = &func.getBody().front();
     ClassicalEnv classical;
-    DenseSet<dd::Qubit> measuredWires;
-    Operation* deferredMeasurementUse = nullptr;
+    DeferredReadout deferred;
     dd.incRef(in);
-    auto state =
-        simulateImpl(func, in, dd, prepared, nullptr, options, symbols,
-                     &plan.deferredMeasurements, &classical, &measuredWires,
-                     &deferredMeasurementUse, true, &gateCache);
+    auto state = simulateImpl(func, in, dd, prepared, nullptr, options, symbols,
+                              &classical, &deferred, true, &gateCache);
     if (succeeded(state)) {
       const auto guard = llvm::scope_exit([&] { dd.decRef(*state); });
       if (failed(sampleReadout(func, *state, plan, classical, shots, rng,
@@ -3294,7 +3196,7 @@ sampleImpl(func::FuncOp func, dd::Package& dd, size_t shots,
       }
       return success();
     }
-    if (deferredMeasurementUse == nullptr) {
+    if (deferred.use == nullptr) {
       return failure();
     }
     *adaptiveFallback = true;
@@ -3304,9 +3206,8 @@ sampleImpl(func::FuncOp func, dd::Package& dd, size_t shots,
   for (size_t i = 0; i < shots; ++i) {
     ClassicalEnv classical;
     dd.incRef(in);
-    auto state =
-        simulateImpl(func, in, dd, prepared, &rng, options, symbols, nullptr,
-                     &classical, nullptr, nullptr, true, &gateCache);
+    auto state = simulateImpl(func, in, dd, prepared, &rng, options, symbols,
+                              &classical, nullptr, true, &gateCache);
     if (failed(state)) {
       return failure();
     }
@@ -3370,11 +3271,11 @@ sampleProgram(func::FuncOp func, size_t shots, std::optional<uint32_t> seed,
       return success();
     }
   }
-  if (auto regions = collectBranchingOps(func)) {
+  if (plan->branchingOps) {
     // shortcut: Shared structured-branch evaluation corrupts concurrent
     // shot groups; isolate its IR before enabling multiple workers.
-    return sampleBranches(func, *dd, shots, rng, *prepared, *plan, *regions,
-                          output, options);
+    return sampleBranches(func, *dd, shots, rng, *prepared, *plan, output,
+                          options);
   }
   if (requestedWorkers == 0) {
     // Keep small jobs serial and bound repeated prefix work per package.

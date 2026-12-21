@@ -37,7 +37,6 @@
 #include "llvm/Support/raw_ostream.h"
 
 #include <algorithm>
-#include <array>
 #include <atomic>
 #include <cassert>
 #include <charconv>
@@ -89,15 +88,6 @@ constexpr dd::DDPackageConfig RESULT_PACKAGE_CONFIG{
 
 constexpr uintptr_t OFFSET = 0x10000U;
 constexpr auto MAX_QUBITS = std::numeric_limits<dd::Qubit>::max();
-
-constexpr std::array SUPPORTED_PROGRAM_FORMATS = {
-    QDMI_PROGRAM_FORMAT_QASM2,
-    QDMI_PROGRAM_FORMAT_QASM3,
-    QDMI_PROGRAM_FORMAT_QIRBASESTRING,
-    QDMI_PROGRAM_FORMAT_QIRBASEMODULE,
-    QDMI_PROGRAM_FORMAT_QIRADAPTIVESTRING,
-    QDMI_PROGRAM_FORMAT_QIRADAPTIVEMODULE,
-};
 
 [[nodiscard]] auto reportEmptyResult(size_t* sizeRet) -> QDMI_STATUS {
   if (sizeRet != nullptr) {
@@ -351,7 +341,7 @@ auto MQT_DDSIM_QDMI_Device_Session_impl_d::queryDeviceProperty(
         R"({"schema":"mqt.payload-capabilities.v1","capabilities":[{"id":"forward-branching"},{"id":"counted-iteration"},{"id":"conditional-loop"},{"id":"multiway-branching"},{"id":"classical-assignment"},{"id":"qir.dynamic-qubit-management"},{"id":"qir.dynamic-result-management"},{"id":"qir.writable-results"},{"id":"qir.arrays"},{"id":"qir.ir-functions"},{"id":"qir.multiple-return-points"},{"id":"qir.int-computations"},{"id":"qir.float-computations"}]})",
         size, value, sizeRet);
   case QDMI_DEVICE_PROPERTY_SUPPORTEDPROGRAMFORMATS:
-    return qdmi::writeList(SUPPORTED_PROGRAM_FORMATS, size, value, sizeRet);
+    return qdmi::writeList(qdmi::dd::PROGRAM_FORMATS, size, value, sizeRet);
   default:
     return QDMI_ERROR_NOTSUPPORTED;
   }
@@ -507,8 +497,8 @@ auto MQT_DDSIM_QDMI_Device_Job_impl_d::setPrograms(
   if (execution_->status != QDMI_JOB_STATUS_CREATED) {
     return QDMI_ERROR_BADSTATE;
   }
-  if (std::ranges::find(SUPPORTED_PROGRAM_FORMATS, format) ==
-      SUPPORTED_PROGRAM_FORMATS.end()) {
+  if (std::ranges::find(qdmi::dd::PROGRAM_FORMATS, format) ==
+      qdmi::dd::PROGRAM_FORMATS.end()) {
     return QDMI_ERROR_NOTSUPPORTED;
   }
   if (programs == nullptr) {
@@ -517,8 +507,7 @@ auto MQT_DDSIM_QDMI_Device_Job_impl_d::setPrograms(
   if (sizes == nullptr) {
     return QDMI_ERROR_INVALIDARGUMENT;
   }
-  const bool text = format != QDMI_PROGRAM_FORMAT_QIRBASEMODULE &&
-                    format != QDMI_PROGRAM_FORMAT_QIRADAPTIVEMODULE;
+  const bool text = !qdmi::isBinaryProgramFormat(format);
   const std::span programSizes{sizes, count};
   const std::span programPointers{programs, count};
   std::vector<qdmi::dd::Execution::Program> copied;
@@ -557,15 +546,9 @@ auto MQT_DDSIM_QDMI_Device_Job_impl_d::getProgram(const size_t programIndex,
     return QDMI_ERROR_OUTOFRANGE;
   }
   const auto& program = execution_->programs[programIndex].code;
-  const bool text = format_ != QDMI_PROGRAM_FORMAT_QIRBASEMODULE &&
-                    format_ != QDMI_PROGRAM_FORMAT_QIRADAPTIVEMODULE;
-  return qdmi::writeResult<char>(program.size() + (text ? 1U : 0U), size, data,
-                                 sizeRet, [&](std::span<char> output) {
-                                   std::ranges::copy(program, output.begin());
-                                   if (text) {
-                                     output.back() = '\0';
-                                   }
-                                 });
+  return qdmi::isBinaryProgramFormat(format_)
+             ? qdmi::writeList(program, size, data, sizeRet)
+             : qdmi::writeString(program, size, data, sizeRet);
 }
 auto MQT_DDSIM_QDMI_Device_Job_impl_d::getProgramStatus(
     const size_t programIndex, QDMI_Job_Status* status) const -> QDMI_STATUS {

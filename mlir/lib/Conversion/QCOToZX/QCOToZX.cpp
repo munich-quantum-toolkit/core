@@ -21,6 +21,7 @@
 #include "mqt/Dialect/ZX/IR/Phase.h"
 #include "mqt/Dialect/ZX/IR/ZXDialect.h"
 #include "mqt/Dialect/ZX/IR/ZXOps.h"
+#include "mqt/Support/Pauli.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
@@ -241,6 +242,11 @@ struct Primitive {
   Angle angle{};
   int64_t factor = 2;
   bool unconditional = false;
+
+  void invert() {
+    pi = -pi;
+    factor = -factor;
+  }
 };
 
 struct Circuit {
@@ -442,8 +448,7 @@ struct Circuit {
                               Operation& owner) {
     using enum PrimitiveKind;
     if (inverse) {
-      gate.pi = -gate.pi;
-      gate.factor = -gate.factor;
+      gate.invert();
     }
     switch (gate.kind) {
     case H: {
@@ -474,13 +479,7 @@ struct Circuit {
         return control->append(builder, gate.pi, gate.angle, gate.factor);
       }
       eighths = (eighths + gate.pi) % PHASE_PERIOD;
-      for (int64_t n = 0; n < std::abs(gate.factor); ++n) {
-        if (gate.angle.terms &&
-            failed(scalar.add(gate.angle, gate.factor < 0 ? -1 : 1))) {
-          return failure();
-        }
-      }
-      return success();
+      return gate.angle.terms ? scalar.add(gate.angle, gate.factor) : success();
     case Swap:
       if (control == nullptr) {
         std::swap(*gate.first, *gate.second);
@@ -548,6 +547,15 @@ struct Circuit {
       p.unconditional = true;
       primitives.push_back(p);
     };
+    const auto undoBasis = [&] {
+      for (size_t i = primitives.size(); i > 0; --i) {
+        auto p = primitives[i - 1];
+        if (p.unconditional) {
+          p.invert();
+          primitives.push_back(p);
+        }
+      }
+    };
     if (isa<qco::GPhaseOp>(op)) {
       primitives.push_back({
           Global,
@@ -592,14 +600,11 @@ struct Circuit {
           z(-4, params[2]);
           x(0, params[0]);
           z(4, params[1]);
-        } else if (isa<qco::ROp>(op)) {
-          basis({Z, w, nullptr, 0, params[1], -2});
+        } else if (isa<qco::ROp, qco::RYOp>(op)) {
+          basis(isa<qco::ROp>(op) ? Primitive{Z, w, nullptr, 0, params[1], -2}
+                                  : Primitive{Z, w, nullptr, -4});
           x(0, params[0]);
-          basis({Z, w, nullptr, 0, params[1]});
-        } else if (isa<qco::RYOp>(op)) {
-          basis({Z, w, nullptr, -4});
-          x(0, params[0]);
-          basis({Z, w, nullptr, 4});
+          undoBasis();
         } else if (isa<qco::RXOp>(op)) {
           x(0, params[0]);
         } else {
@@ -618,20 +623,19 @@ struct Circuit {
             {{Swap, a, b}, {Z, a, nullptr, 4}, {Z, b, nullptr, 4}, {CZ, a, b}});
       } else if (isa<qco::DCXOp>(op)) {
         primitives.append({{CX, a, b}, {CX, b, a}});
-      } else if (isa<qco::RXXOp, qco::RYYOp, qco::RZXOp, qco::RZZOp,
-                     qco::ECROp>(op)) {
-        const bool yy = isa<qco::RYYOp>(op);
-        const bool xx = isa<qco::RXXOp>(op);
-        const bool zz = isa<qco::RZZOp>(op);
+      } else if (qco::isSingleAngleRotation(&op) || isa<qco::ECROp>(op)) {
+        using mqt::PauliAxis;
         const bool ecr = isa<qco::ECROp>(op);
-        if (yy) {
+        const auto [left, right] = ecr ? std::array{PauliAxis::Z, PauliAxis::X}
+                                       : qco::getPauliAxes(&op);
+        if (left == PauliAxis::Y) {
           basis({Z, a, nullptr, -4});
           basis({Z, b, nullptr, -4});
         }
-        if (yy || xx) {
+        if (left != PauliAxis::Z) {
           basis({H, a});
         }
-        if (!zz) {
+        if (right != PauliAxis::Z) {
           basis({H, b});
         }
         basis({CX, a, b});
@@ -644,17 +648,7 @@ struct Circuit {
               {Z, b, nullptr, 0, params[0]},
           });
         }
-        basis({CX, a, b});
-        if (!zz) {
-          basis({H, b});
-        }
-        if (yy || xx) {
-          basis({H, a});
-        }
-        if (yy) {
-          basis({Z, b, nullptr, 4});
-          basis({Z, a, nullptr, 4});
-        }
+        undoBasis();
         if (ecr) {
           primitives.push_back({X, a, nullptr, PI_PHASE});
         }
@@ -666,11 +660,7 @@ struct Circuit {
           basis({X, b, nullptr, PI_PHASE});
         }
         primitives.push_back({CRX, b, a, 0, params[0]});
-        if (minus) {
-          basis({X, b, nullptr, PI_PHASE});
-        }
-        basis({CX, a, b});
-        basis({Z, a, nullptr, 0, params[1], minus ? 2 : -2});
+        undoBasis();
       } else {
         return op.emitError("unsupported QCO gate");
       }

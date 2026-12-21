@@ -64,7 +64,6 @@
 #include "mlir/Transforms/Passes.h"
 
 #include "llvm/ADT/DenseMap.h"
-#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
@@ -540,8 +539,10 @@ static bool isOperandSwapInvariant(UnitaryOpInterface unitary) {
       singleControlledGate(operation));
 }
 
-std::optional<bool> NativeCostAnalysis::nativeOrientation(
-    UnitaryOpInterface operation, const CompilerTarget& target, Sites sites) {
+/// Only operand-swap-invariant operations may use reversed native support.
+static std::optional<bool> nativeOrientation(UnitaryOpInterface operation,
+                                             const CompilerTarget& target,
+                                             NativeCostAnalysis::Sites sites) {
   if (sites ? target.supports(operation.getOperation(), *sites)
             : target.supports(operation.getOperation())) {
     return false;
@@ -550,23 +551,6 @@ std::optional<bool> NativeCostAnalysis::nativeOrientation(
       target.supports(operation.getOperation(),
                       std::array{(*sites)[1], (*sites)[0]})) {
     return true;
-  }
-  return std::nullopt;
-}
-
-std::optional<bool>
-NativeCostAnalysis::entanglerOrientation(const CompilerTarget& target,
-                                         CompilerTarget::Entangler entangler,
-                                         Sites sites) {
-  if (sites ? target.supports(entangler, *sites) : target.supports(entangler)) {
-    return false;
-  }
-  if (sites &&
-      target.supports(entangler, std::array{(*sites)[1], (*sites)[0]})) {
-    // Symmetric recipes retain program order; legalization orders native gates.
-    return entangler.gate == CompilerTarget::GateKind::CX ||
-           entangler.gate == CompilerTarget::GateKind::ECR ||
-           entangler.gate == CompilerTarget::GateKind::RZX;
   }
   return std::nullopt;
 }
@@ -753,10 +737,20 @@ static auto recipeCost(const Selection& recipe) {
 static std::optional<bool> recipeOrder(const CompilerTarget& target,
                                        CompilerTarget::Entangler entangler,
                                        NativeCostAnalysis::Sites sites) {
-  return !sites && target.hasUniformOperationSupport()
-             ? false
-             : NativeCostAnalysis::entanglerOrientation(target, entangler,
-                                                        sites);
+  if (!sites && target.hasUniformOperationSupport()) {
+    return false;
+  }
+  if (sites ? target.supports(entangler, *sites) : target.supports(entangler)) {
+    return false;
+  }
+  if (sites &&
+      target.supports(entangler, std::array{(*sites)[1], (*sites)[0]})) {
+    // Symmetric recipes retain program order; legalization orders native gates.
+    return entangler.gate == CompilerTarget::GateKind::CX ||
+           entangler.gate == CompilerTarget::GateKind::ECR ||
+           entangler.gate == CompilerTarget::GateKind::RZX;
+  }
+  return std::nullopt;
 }
 
 static std::optional<Selection> selectEntangler(const CompilerTarget& target,
@@ -1423,7 +1417,7 @@ lowerNative(UnitaryOpInterface op, const CompilerTarget& target,
       });
     }
   }
-  if (const auto reverse = analysis.nativeOrientation(op, target, sites)) {
+  if (const auto reverse = nativeOrientation(op, target, sites)) {
     if (emit != nullptr && *reverse) {
       reorderTwoQubitOperation(emit->rewriter, op);
     }
@@ -2302,12 +2296,12 @@ protected:
   }
 };
 
-/// Track generated wire sites during fusion. Standalone synthesis interns its
-/// newly emitted constants while preserving untouched input operations.
+/// Track generated wire sites and whether synthesis emitted any literals.
 class SynthesisListener final : public RewriterBase::Listener {
 public:
-  SynthesisListener(SiteMap& sites, bool standalone)
-      : sites_(sites), standalone_(standalone) {}
+  explicit SynthesisListener(SiteMap& sites) : sites_(sites) {}
+
+  bool emittedLiteral = false;
 
   void notifyOperationInserted(Operation* operation,
                                OpBuilder::InsertPoint previous) override {
@@ -2325,33 +2319,11 @@ public:
         }
       }
     }
-    if (standalone_ && isa<arith::ConstantOp>(operation)) {
-      generated_.insert(operation);
-    }
-  }
-
-  void notifyOperationErased(Operation* operation) override {
-    if (standalone_) {
-      generated_.erase(operation);
-    }
-  }
-
-  void foldLiterals(ModuleOp moduleOp) const {
-    if (generated_.empty()) {
-      return;
-    }
-    OperationFolder folder(moduleOp.getContext());
-    moduleOp.walk([&](arith::ConstantOp literal) {
-      if (generated_.contains(literal)) {
-        folder.insertKnownConstant(literal, literal.getProperties().value);
-      }
-    });
+    emittedLiteral |= isa<arith::ConstantOp>(operation);
   }
 
 private:
   SiteMap& sites_;
-  bool standalone_;
-  DenseSet<Operation*> generated_;
 };
 
 struct ComposePauliRotations final
@@ -2481,7 +2453,7 @@ protected:
     if (!needsSites) {
       *sites = SiteMap{};
     }
-    SynthesisListener listener(*sites, !cleanup_);
+    SynthesisListener listener(*sites);
     auto* fusionListener = cleanup_ && sites->empty() ? nullptr : &listener;
     IRRewriter rewriter(&getContext(), fusionListener);
     NativeCostAnalysis analysis(compilationSeed(moduleOp, seed));
@@ -2580,8 +2552,8 @@ protected:
           return success();
         }
         auto gate = cast<UnitaryOpInterface>(operation);
-        const auto reverse = NativeCostAnalysis::nativeOrientation(
-            gate, target, knownSites(placement));
+        const auto reverse =
+            nativeOrientation(gate, target, knownSites(placement));
         if (!reverse) {
           return gate.emitError(
               "generated operation has no supported native locus");
@@ -2632,9 +2604,11 @@ protected:
         return;
       }
     }
-    if (!cleanup_) {
-      listener.foldLiterals(moduleOp);
-    } else if (!cleanupWires(moduleOp)) {
+    // Leave an already-native standalone input untouched.
+    if (!cleanup_ && !listener.emittedLiteral) {
+      return;
+    }
+    if (!cleanupWires(moduleOp) && cleanup_) {
       DominanceInfo dominance;
       eliminateCommonSubExpressions(rewriter, dominance, moduleOp);
     }

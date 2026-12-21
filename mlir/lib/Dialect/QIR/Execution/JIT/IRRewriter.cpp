@@ -11,6 +11,7 @@
 #include "mqt/Dialect/QIR/Execution/JIT/IRRewriter.h"
 
 #include "mqt/Dialect/QIR/QIRDefinitions.h"
+#include "mqt/Dialect/QIR/Utils/QIRModule.h"
 #include "mqt/Dialect/QIR/Utils/QIRNames.h"
 
 #include "llvm/ADT/DenseSet.h"
@@ -18,7 +19,6 @@
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
-#include "llvm/ADT/StringSwitch.h"
 #include "llvm/Analysis/ValueTracking.h"
 #include "llvm/IR/Attributes.h"
 #include "llvm/IR/BasicBlock.h"
@@ -134,12 +134,7 @@ static Error validateAdaptiveStateExtraction(llvm::Function& entryPoint) {
         const bool readsForComputation =
             name == QIR_READ_RESULT &&
             !std::ranges::all_of(call->users(), [](const auto* user) {
-              const auto* output = llvm::dyn_cast<llvm::CallInst>(user);
-              return output != nullptr &&
-                     output->getCalledFunction() != nullptr &&
-                     output->getCalledFunction()->isDeclaration() &&
-                     output->getCalledFunction()->getName() ==
-                         QIR_BOOL_RECORD_OUTPUT;
+              return nativeCallName(*user) == QIR_BOOL_RECORD_OUTPUT;
             });
         if (readsForComputation || name == QIR_RESET ||
             (isIrreversible(*call) && name != QIR_MEASURE)) {
@@ -258,18 +253,13 @@ static std::optional<uintptr_t> staticResourceId(const llvm::Value* value) {
   return static_cast<uintptr_t>(id->getZExtValue());
 }
 
-static bool isQISGateName(llvm::StringRef name) {
-  return llvm::StringSwitch<bool>(name)
-#define MQT_GATE(KEY, NAME, GETTER, TARGETS, PARAMS, SUFFIX, CTL_SUFFIX)       \
-  .Cases({QIR_##GETTER, QIR_C##GETTER, QIR_CC##GETTER}, true)
-#include "mqt/Conversion/GateTable.def"
-      .Case(QIR_GPHASE, true)
-      .Case(QIR_CNOT, true)
-      .Default(false);
+static bool isDirectGate(llvm::StringRef name) {
+  const auto gate = lookupQISGate(name);
+  return gate && !gate->packed;
 }
 
 static bool isStaticGate(const llvm::CallInst& call, llvm::StringRef name) {
-  return isQISGateName(name) &&
+  return isDirectGate(name) &&
          std::ranges::all_of(call.args(), [](const llvm::Value* arg) {
            if (const auto* fp = llvm::dyn_cast<llvm::ConstantFP>(arg)) {
              return fp->getValueAPF().isFinite();
@@ -300,13 +290,11 @@ bool hasStaticReadout(const llvm::Function& entryPoint) {
       if (llvm::isa<llvm::UncondBrInst>(instruction)) {
         break;
       }
-      const auto* call = llvm::dyn_cast<llvm::CallInst>(&instruction);
-      const auto* callee =
-          call == nullptr ? nullptr : call->getCalledFunction();
-      if (callee == nullptr || !callee->isDeclaration()) {
+      const auto* call = nativeCall(instruction);
+      if (call == nullptr) {
         return false;
       }
-      const auto name = callee->getName();
+      const auto name = call->getCalledFunction()->getName();
       if (name == QIR_INITIALIZE && !started && call->arg_size() == 1 &&
           llvm::isa<llvm::ConstantPointerNull>(call->getArgOperand(0))) {
         started = true;
@@ -392,7 +380,7 @@ static bool isReplayCall(const llvm::CallInst& call) {
            llvm::isSafeToSpeculativelyExecute(&call);
   }
   const auto name = callee->getName();
-  if (isQISGateName(name)) {
+  if (isDirectGate(name)) {
     return true;
   }
   if (name == QIR_INITIALIZE) {
@@ -413,47 +401,12 @@ static bool isReplayCall(const llvm::CallInst& call) {
       name == QIR_RESULT_ARRAY_RECORD_OUTPUT) {
     return isReplayMemory(call.getArgOperand(1));
   }
-  return llvm::StringSwitch<bool>(name)
-      .Cases(
-          {
-              QIR_MEASURE,
-              QIR_RESET,
-              QIR_QUBIT_RELEASE,
-              QIR_RESULT_RELEASE,
-              QIR_READ_RESULT,
-              QIR_WRITE_RESULT,
-              QIR_RECORD_OUTPUT,
-              QIR_BOOL_RECORD_OUTPUT,
-              QIR_INT_RECORD_OUTPUT,
-              QIR_DOUBLE_RECORD_OUTPUT,
-              QIR_TUPLE_RECORD_OUTPUT,
-              QIR_ARRAY_RECORD_OUTPUT,
-          },
-          true)
-      .Default(false);
+  return isOutputRecord(name) || name == QIR_MEASURE || name == QIR_RESET ||
+         name == QIR_QUBIT_RELEASE || name == QIR_RESULT_RELEASE ||
+         name == QIR_READ_RESULT || name == QIR_WRITE_RESULT;
 }
 
 using ReplayInstructions = llvm::SmallPtrSetImpl<const llvm::Instruction*>;
-
-static llvm::StringRef nativeCallName(const llvm::Value& value) {
-  const auto* call = llvm::dyn_cast<llvm::CallInst>(&value);
-  const auto* callee = call == nullptr ? nullptr : call->getCalledFunction();
-  return callee != nullptr && callee->isDeclaration() &&
-                 !call->hasOperandBundles()
-             ? callee->getName()
-             : llvm::StringRef{};
-}
-
-static std::optional<unsigned> controlledParameters(llvm::StringRef name,
-                                                    bool tuple) {
-  return llvm::StringSwitch<std::optional<unsigned>>(name)
-#define MQT_GATE(KEY, NAME, GETTER, TARGETS, PARAMS, SUFFIX, CTL_SUFFIX)       \
-  .Case(QIR_##GETTER##_CTL, tuple == ((TARGETS) != 1 || (PARAMS) != 0)         \
-                                ? std::optional<unsigned>(PARAMS)              \
-                                : std::nullopt)
-#include "mqt/Conversion/GateTable.def"
-      .Default(std::nullopt);
-}
 
 // Offsets of the two address forms accepted by the control-buffer proof.
 static std::optional<uint64_t> controlField(const llvm::Instruction& address,
@@ -569,15 +522,16 @@ static bool recordLocalControl(const llvm::CallInst& allocation,
     const auto* controls = gate->getArgOperand(0);
     const auto* target = gate->getArgOperand(1);
     const bool tuple = nativeCallName(*target) == QIR_TUPLE_CREATE;
-    const auto parameters = controlledParameters(nativeCallName(*gate), tuple);
-    if (!parameters || (array ? controls : target) != &allocation ||
+    const auto qis = lookupQISGate(nativeCallName(*gate));
+    if (!qis || !qis->packed || qis->usesTuple() != tuple ||
+        (array ? controls : target) != &allocation ||
         nativeCallName(*controls) != QIR_ARRAY_CREATE) {
       continue;
     }
     if (!recordControlBuffer(llvm::cast<llvm::CallInst>(*controls), *gate, true,
                              0, local) ||
         (tuple && !recordControlBuffer(llvm::cast<llvm::CallInst>(*target),
-                                       *gate, false, *parameters, local))) {
+                                       *gate, false, qis->parameters, local))) {
       return false;
     }
     local.insert(gate);

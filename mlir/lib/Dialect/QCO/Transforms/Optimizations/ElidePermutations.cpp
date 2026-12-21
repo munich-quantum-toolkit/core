@@ -860,12 +860,7 @@ static LogicalResult recordOutputPermutation(ModuleOp moduleOp,
   if (failed(layout)) {
     return failure();
   }
-  std::vector<int64_t> routing(permutation.size());
-  for (auto [wire, destination] : llvm::enumerate(routing)) {
-    destination =
-        permutation[layout->routing ? (*layout->routing)[wire] : wire];
-  }
-  layout->routing = std::move(routing);
+  layout->composeRouting(permutation);
   moduleOp->setAttr(mqt::kLayoutAttr, layout->toAttr(moduleOp.getContext()));
   return success();
 }

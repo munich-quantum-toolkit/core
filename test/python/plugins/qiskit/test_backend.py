@@ -35,6 +35,7 @@ from mqt.core.mlir import (
     CompilerTarget,
     PayloadSpecification,
     TargetEnvironment,
+    compile_program,
     sample,
     serialize_program,
 )
@@ -45,6 +46,7 @@ from mqt.core.plugins.qiskit import (
     QDMIProvider,
     UnsupportedOperationError,
 )
+from mqt.core.plugins.qiskit import backend as backend_module
 from mqt.core.qdmi import CustomSessionParameter, Job, ProgramFormat, Session, open_ddsim_device
 from mqt.core.qdmi.builtin_driver import open_device as open_builtin_device
 from mqt.core.typing import QDMISessionParameters
@@ -581,9 +583,7 @@ def test_qir_payloads_execute_register_order(
     ddsim_backend: QDMIBackend, monkeypatch: pytest.MonkeyPatch, fmt: ProgramFormat
 ) -> None:
     """Both QIR encodings retain asymmetric output registers and bound angles."""
-    monkeypatch.setattr(
-        ddsim_backend, "_environment", TargetEnvironment.from_device(ddsim_backend.device, program_format=fmt)
-    )
+    monkeypatch.setattr(ddsim_backend, "_context", backend_module.Context(ddsim_backend.device, program_format=fmt))
     circuit = QuantumCircuit(QuantumRegister(3, "q"), ClassicalRegister(1, "a"), ClassicalRegister(2, "b"))
     angle = Parameter("theta")
     circuit.rx(angle, 2)
@@ -598,12 +598,11 @@ def test_qir_serializer_profile_controls_feedback(
     ddsim_backend: QDMIBackend, monkeypatch: pytest.MonkeyPatch, fmt: ProgramFormat
 ) -> None:
     """Adaptive executes feedback; Base reports its restricted profile."""
-    monkeypatch.setattr(
-        ddsim_backend, "_environment", TargetEnvironment.from_device(ddsim_backend.device, program_format=fmt)
-    )
+    monkeypatch.setattr(ddsim_backend, "_context", backend_module.Context(ddsim_backend.device, program_format=fmt))
     circuit = QuantumCircuit(1, 2)
     circuit.x(0)
     circuit.measure(0, 0)
+    assert compile_program(circuit, target=ddsim_backend).program_format == fmt
     with circuit.if_test((circuit.clbits[0], True)):
         circuit.x(0)
         circuit.barrier(0)
@@ -651,9 +650,7 @@ def test_native_submission_preserves_folded_unitary_sequence(
         payloads.append(program.payload)
         return program
 
-    monkeypatch.setattr(
-        ddsim_backend, "_environment", TargetEnvironment.from_device(ddsim_backend.device, program_format=fmt)
-    )
+    monkeypatch.setattr(ddsim_backend, "_context", backend_module.Context(ddsim_backend.device, program_format=fmt))
     monkeypatch.setattr("mqt.core.plugins.qiskit.backend.serialize_program", capture)
     circuit = QuantumCircuit(2, 2)
     circuit.h(0)

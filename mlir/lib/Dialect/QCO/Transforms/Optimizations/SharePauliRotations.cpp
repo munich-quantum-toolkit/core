@@ -113,13 +113,6 @@ static std::optional<double> basisAngle(Operation* op) {
   return std::nullopt;
 }
 
-// A CNOT rewrite also erases its target gate and terminator.
-static bool isPlainCX(CtrlOp op) {
-  return isCX(op) && llvm::all_of(*op.getBody(), [](Operation& nested) {
-           return nested.getDiscardableAttrs().empty();
-         });
-}
-
 namespace {
 
 struct Rotation {
@@ -149,9 +142,11 @@ struct Rotation {
         ++i;
         continue;
       }
-      if (auto cx = dyn_cast<CtrlOp>(a); f.axis == Axis::Z && isPlainCX(cx)) {
+      if (auto cx = dyn_cast<CtrlOp>(a);
+          f.axis == Axis::Z && isPlainControlledX(cx, 1)) {
         auto undo = dyn_cast<CtrlOp>(b);
-        if (!isPlainCX(undo) || cx.getOutputTarget(0) != f.input->get() ||
+        if (!isPlainControlledX(undo, 1) ||
+            cx.getOutputTarget(0) != f.input->get() ||
             undo.getInputTarget(0) != f.output ||
             cx.getOutputControl(0) != undo.getInputControl(0)) {
           ++i;
@@ -526,7 +521,7 @@ struct Diagonal {
       return true;
     }
     auto* phase = op;
-    if (auto cx = dyn_cast<CtrlOp>(op); isCX(cx)) {
+    if (auto cx = dyn_cast<CtrlOp>(op); isPlainControlledX(cx, 1)) {
       // Runtime angle arithmetic can sit between either CX and the phase.
       const auto next = [](Operation* gate) {
         do {
@@ -544,9 +539,9 @@ struct Diagonal {
         return false;
       }
       auto undo = dyn_cast_or_null<CtrlOp>(next(phase));
-      if (!isCX(undo) || undo.getInputControl(0) != cx.getOutputControl(0) ||
-          undo.getInputTarget(0) != phase->getResult(0) ||
-          !undo->getDiscardableAttrs().empty()) {
+      if (!isPlainControlledX(undo, 1) ||
+          undo.getInputControl(0) != cx.getOutputControl(0) ||
+          undo.getInputTarget(0) != phase->getResult(0)) {
         return false;
       }
       gates.append({op, phase});

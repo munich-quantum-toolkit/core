@@ -10,12 +10,23 @@
 
 #pragma once
 
+#include "qdmi/constants.h"
+
 #include <algorithm>
 #include <array>
 #include <cstddef>
 #include <string_view>
 
 namespace qdmi::dd {
+inline constexpr std::array PROGRAM_FORMATS = {
+    QDMI_PROGRAM_FORMAT_QASM2,
+    QDMI_PROGRAM_FORMAT_QASM3,
+    QDMI_PROGRAM_FORMAT_QIRBASESTRING,
+    QDMI_PROGRAM_FORMAT_QIRBASEMODULE,
+    QDMI_PROGRAM_FORMAT_QIRADAPTIVESTRING,
+    QDMI_PROGRAM_FORMAT_QIRADAPTIVEMODULE,
+};
+
 struct OperationInfo {
   const char* name{};
   std::size_t numSites{};
@@ -24,129 +35,100 @@ struct OperationInfo {
   bool supportsArbitraryPositiveControls = false;
 };
 
-constexpr auto controllableOperation(const char* name, const size_t numSites,
-                                     const size_t numParams) -> OperationInfo {
-  return OperationInfo{
+namespace gate {
+// DDSIM uses the builder names except for the identity.
+#define MQT_PROGRAM_GATE(TARGETS, PARAMS, OP, METHOD, ...)                     \
+  inline constexpr OperationInfo METHOD{                                       \
+      .name = std::string_view(#METHOD) == "id" ? "i" : #METHOD,               \
+      .numSites = TARGETS,                                                     \
+      .numParams = PARAMS,                                                     \
+      .supportsArbitraryPositiveControls = true,                               \
+  };
+#include "mqt/Conversion/GateTable.def"
+} // namespace gate
+
+constexpr OperationInfo fixedAlias(const char* name, OperationInfo base,
+                                   size_t controls) {
+  return {
       .name = name,
-      .numSites = numSites,
-      .numParams = numParams,
-      .supportsArbitraryPositiveControls = true,
+      .numSites = base.numSites + controls,
+      .numParams = base.numParams,
   };
 }
 
+// Keep the device's enumeration order and explicit aliases.
 inline constexpr std::array OPERATIONS{
-    controllableOperation("gphase", 0, 1),
-    controllableOperation("i", 1, 0),
-    controllableOperation("x", 1, 0),
-    OperationInfo{.name = "cx", .numSites = 2, .numParams = 0},
-    OperationInfo{.name = "ccx", .numSites = 3, .numParams = 0},
     OperationInfo{
-        .name = "mcx",
-        .numSites = 0,
-        .numParams = 0,
-        .isVariadic = true,
+        .name = "gphase",
+        .numParams = 1,
+        .supportsArbitraryPositiveControls = true,
     },
-    controllableOperation("y", 1, 0),
-    OperationInfo{.name = "cy", .numSites = 2, .numParams = 0},
-    controllableOperation("z", 1, 0),
-    OperationInfo{.name = "cz", .numSites = 2, .numParams = 0},
-    OperationInfo{.name = "ccz", .numSites = 3, .numParams = 0},
-    controllableOperation("h", 1, 0),
-    OperationInfo{.name = "ch", .numSites = 2, .numParams = 0},
-    controllableOperation("s", 1, 0),
-    OperationInfo{.name = "cs", .numSites = 2, .numParams = 0},
-    controllableOperation("sdg", 1, 0),
-    OperationInfo{.name = "csdg", .numSites = 2, .numParams = 0},
-    controllableOperation("t", 1, 0),
-    controllableOperation("tdg", 1, 0),
-    controllableOperation("sx", 1, 0),
-    OperationInfo{.name = "csx", .numSites = 2, .numParams = 0},
-    controllableOperation("sxdg", 1, 0),
+    gate::id,
+    gate::x,
+    fixedAlias("cx", gate::x, 1),
+    fixedAlias("ccx", gate::x, 2),
+    OperationInfo{.name = "mcx", .isVariadic = true},
+    gate::y,
+    fixedAlias("cy", gate::y, 1),
+    gate::z,
+    fixedAlias("cz", gate::z, 1),
+    fixedAlias("ccz", gate::z, 2),
+    gate::h,
+    fixedAlias("ch", gate::h, 1),
+    gate::s,
+    fixedAlias("cs", gate::s, 1),
+    gate::sdg,
+    fixedAlias("csdg", gate::sdg, 1),
+    gate::t,
+    gate::tdg,
+    gate::sx,
+    fixedAlias("csx", gate::sx, 1),
+    gate::sxdg,
     OperationInfo{.name = "gpi", .numSites = 1, .numParams = 1},
     OperationInfo{.name = "gpi2", .numSites = 1, .numParams = 1},
-    controllableOperation("r", 1, 2),
-    controllableOperation("rx", 1, 1),
-    OperationInfo{.name = "crx", .numSites = 2, .numParams = 1},
-    controllableOperation("ry", 1, 1),
-    OperationInfo{.name = "cry", .numSites = 2, .numParams = 1},
-    controllableOperation("rz", 1, 1),
-    OperationInfo{.name = "crz", .numSites = 2, .numParams = 1},
-    controllableOperation("p", 1, 1),
-    OperationInfo{.name = "cp", .numSites = 2, .numParams = 1},
+    gate::r,
+    gate::rx,
+    fixedAlias("crx", gate::rx, 1),
+    gate::ry,
+    fixedAlias("cry", gate::ry, 1),
+    gate::rz,
+    fixedAlias("crz", gate::rz, 1),
+    gate::p,
+    fixedAlias("cp", gate::p, 1),
     OperationInfo{
         .name = "mcp",
-        .numSites = 0,
-        .numParams = 1,
+        .numParams = gate::p.numParams,
         .isVariadic = true,
     },
-    OperationInfo{.name = "u1", .numSites = 1, .numParams = 1},
-    OperationInfo{.name = "cu1", .numSites = 2, .numParams = 1},
-    controllableOperation("u2", 1, 2),
-    controllableOperation("u", 1, 3),
-    OperationInfo{.name = "u3", .numSites = 1, .numParams = 3},
-    OperationInfo{.name = "cu3", .numSites = 2, .numParams = 3},
-    controllableOperation("swap", 2, 0),
-    OperationInfo{.name = "cswap", .numSites = 3, .numParams = 0},
-    controllableOperation("iswap", 2, 0),
-    OperationInfo{.name = "sqrt_iswap", .numSites = 2, .numParams = 0},
-    controllableOperation("dcx", 2, 0),
-    controllableOperation("ecr", 2, 0),
-    controllableOperation("rxx", 2, 1),
-    controllableOperation("ryy", 2, 1),
-    controllableOperation("rzz", 2, 1),
-    controllableOperation("rzx", 2, 1),
-    controllableOperation("xx_minus_yy", 2, 2),
-    controllableOperation("xx_plus_yy", 2, 2),
-    controllableOperation("rccx", 3, 0),
-    OperationInfo{.name = "measure", .numSites = 1, .numParams = 0},
-    OperationInfo{.name = "reset", .numSites = 1, .numParams = 0},
-    OperationInfo{
-        .name = "barrier",
-        .numSites = 0,
-        .numParams = 0,
-        .isVariadic = true,
-    },
-    OperationInfo{
-        .name = "if_else",
-        .numSites = 0,
-        .numParams = 0,
-        .isVariadic = true,
-    },
-    OperationInfo{
-        .name = "for_loop",
-        .numSites = 0,
-        .numParams = 0,
-        .isVariadic = true,
-    },
-    OperationInfo{
-        .name = "while_loop",
-        .numSites = 0,
-        .numParams = 0,
-        .isVariadic = true,
-    },
-    OperationInfo{
-        .name = "switch_case",
-        .numSites = 0,
-        .numParams = 0,
-        .isVariadic = true,
-    },
-    OperationInfo{
-        .name = "break_loop",
-        .numSites = 0,
-        .numParams = 0,
-        .isVariadic = true,
-    },
-    OperationInfo{
-        .name = "store",
-        .numSites = 0,
-        .numParams = 0,
-    },
-    OperationInfo{
-        .name = "continue_loop",
-        .numSites = 0,
-        .numParams = 0,
-        .isVariadic = true,
-    },
+    fixedAlias("u1", gate::p, 0),
+    fixedAlias("cu1", gate::p, 1),
+    gate::u2,
+    gate::u,
+    fixedAlias("u3", gate::u, 0),
+    fixedAlias("cu3", gate::u, 1),
+    gate::swap,
+    fixedAlias("cswap", gate::swap, 1),
+    gate::iswap,
+    OperationInfo{.name = "sqrt_iswap", .numSites = 2},
+    gate::dcx,
+    gate::ecr,
+    gate::rxx,
+    gate::ryy,
+    gate::rzz,
+    gate::rzx,
+    gate::xx_minus_yy,
+    gate::xx_plus_yy,
+    gate::rccx,
+    OperationInfo{.name = "measure", .numSites = 1},
+    OperationInfo{.name = "reset", .numSites = 1},
+    OperationInfo{.name = "barrier", .isVariadic = true},
+    OperationInfo{.name = "if_else", .isVariadic = true},
+    OperationInfo{.name = "for_loop", .isVariadic = true},
+    OperationInfo{.name = "while_loop", .isVariadic = true},
+    OperationInfo{.name = "switch_case", .isVariadic = true},
+    OperationInfo{.name = "break_loop", .isVariadic = true},
+    OperationInfo{.name = "store"},
+    OperationInfo{.name = "continue_loop", .isVariadic = true},
 };
 
 [[nodiscard]] inline bool supportsFixedOperation(std::string_view name,

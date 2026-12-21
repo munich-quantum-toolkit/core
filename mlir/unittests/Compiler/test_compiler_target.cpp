@@ -927,6 +927,8 @@ TEST(CompilerTargetTest, PreservesCalibrationAndResolvesHomogeneousBasis) {
   EXPECT_EQ(target.operations()[1].fidelity(), 0.98);
   EXPECT_TRUE(target.supports(GateKind::CZ, {1, 2}));
   EXPECT_FALSE(target.supports(GateKind::CZ, {2, 1}));
+  EXPECT_TRUE(target.supportsUnrestricted(GateKind::U));
+  EXPECT_FALSE(target.supportsUnrestricted(GateKind::CZ));
   EXPECT_FALSE(target.hasUniformOperationSupport());
   EXPECT_TRUE(target.hasUniformRoutingCosts());
   const auto localRZZ = valid(OperationCapability::create(

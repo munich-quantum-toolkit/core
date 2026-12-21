@@ -10,11 +10,13 @@
 
 #include "mqt/Dialect/MQT/IR/QubitLayout.h"
 
+#include "mlir/Dialect/Utils/IndexingUtils.h"
 #include "mlir/IR/Builders.h"
 
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SmallBitVector.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/Casting.h"
 
@@ -25,6 +27,47 @@
 
 using namespace mlir;
 using namespace mlir::mqt;
+
+LogicalResult QubitLayout::place(std::vector<int64_t> positions) {
+  if (positions.size() < initial.size()) {
+    return failure();
+  }
+  llvm::SmallBitVector used(positions.size());
+  for (const auto site : positions) {
+    if (site == -1) {
+      continue;
+    }
+    if (site < 0 || std::cmp_greater_equal(site, positions.size()) ||
+        used[site]) {
+      return failure();
+    }
+    used.set(site);
+  }
+  size_t next = 0;
+  for (auto& site : positions) {
+    if (site == -1) {
+      while (used[next]) {
+        ++next;
+      }
+      site = static_cast<int64_t>(next++);
+    }
+  }
+
+  for (auto& site : initial) {
+    site = positions[site];
+  }
+  llvm::append_range(initial, ArrayRef(positions).drop_front(initial.size()));
+  if (routing) {
+    auto previous = std::move(*routing);
+    routing->resize(positions.size());
+    std::iota(routing->begin(), routing->end(), int64_t{0});
+    for (auto [wire, destination] : llvm::enumerate(previous)) {
+      (*routing)[positions[wire]] = positions[destination];
+    }
+  }
+  sites.reset();
+  return success();
+}
 
 DictionaryAttr QubitLayout::toAttr(MLIRContext* context) const {
   Builder builder(context);
@@ -65,14 +108,7 @@ QubitLayout::fromAttr(Attribute attribute,
     return failure();
   }
   const auto size = initialAttr.size();
-  const auto validPermutation = [size](ArrayRef<int64_t> values) {
-    llvm::SmallDenseSet<int64_t> seen;
-    return std::cmp_equal(values.size(), size) &&
-           llvm::all_of(values, [&](int64_t value) {
-             return value >= 0 && value < size && seen.insert(value).second;
-           });
-  };
-  if (!validPermutation(initialAttr.asArrayRef())) {
+  if (!isPermutationVector(initialAttr.asArrayRef())) {
     emitError() << "qubit layout initial must be a complete permutation";
     return failure();
   }
@@ -83,7 +119,8 @@ QubitLayout::fromAttr(Attribute attribute,
   };
   if (const auto raw = dict.get("routing")) {
     const auto routingAttr = dyn_cast<DenseI64ArrayAttr>(raw);
-    if (!routingAttr || !validPermutation(routingAttr.asArrayRef())) {
+    if (!routingAttr || routingAttr.size() != size ||
+        !isPermutationVector(routingAttr.asArrayRef())) {
       emitError() << "qubit layout routing must be a complete permutation";
       return failure();
     }

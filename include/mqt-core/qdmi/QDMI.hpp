@@ -23,6 +23,7 @@
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/Twine.h"
 
+#include <algorithm>
 #include <array>
 #include <complex>
 #include <concepts>
@@ -183,6 +184,12 @@ template <typename T, typename Query>
         }
         text.pop_back();
       }
+    } else if constexpr (std::same_as<std::ranges::range_value_t<Value>,
+                                      QDMI_Device>) {
+      if (value && *value &&
+          std::ranges::find(**value, nullptr) != (*value)->end()) {
+        return qdmi::makeError(QDMI_ERROR_FATAL, msg + ": null device handle");
+      }
     }
     if constexpr (optional) {
       return value;
@@ -250,22 +257,6 @@ customProperty(const CustomProperty property, const Property first) {
   return static_cast<Property>(first + static_cast<unsigned>(property) - 1);
 }
 } // namespace detail
-
-/// Returns whether a program format carries a binary payload.
-///
-/// `QDMI_PROGRAM_FORMAT_QIRBASEMODULE`,
-/// `QDMI_PROGRAM_FORMAT_QIRADAPTIVEMODULE`, and `QDMI_PROGRAM_FORMAT_QPY` hold
-/// bitcode or another serialized object. Such a payload can contain a null byte
-/// and is not text, so it must be submitted as exact bytes. The string overload
-/// of `Device::submitJob` rejects these formats.
-/// @param format The program format to classify.
-/// @return True if the format requires exact-byte submission.
-[[nodiscard]] constexpr bool
-isBinaryProgramFormat(const QDMI_Program_Format format) noexcept {
-  return format == QDMI_PROGRAM_FORMAT_QIRBASEMODULE ||
-         format == QDMI_PROGRAM_FORMAT_QIRADAPTIVEMODULE ||
-         format == QDMI_PROGRAM_FORMAT_QPY;
-}
 
 namespace detail {
 /// Borrow the exact bytes of an owned payload, including the text terminator.
@@ -353,14 +344,6 @@ openDDSIMDevice(std::optional<int64_t> numQubits = std::nullopt);
 /// @see QDMI_Session
 class Session {
 public:
-  /// Opens a client-visible QDMI device in a fresh session.
-  ///
-  /// @param id Stable device ID.
-  /// @param config QDMI driver and authentication configuration.
-  /// @return A device wrapper that retains the fresh session.
-  [[nodiscard]] static llvm::Expected<Device>
-  openDevice(std::string_view id, const SessionConfig& config = {});
-
   /// Constructs a new QDMI Session with optional authentication.
   ///
   /// @param config Optional session configuration containing authentication
@@ -388,18 +371,6 @@ public:
 private:
   Session() = default;
   [[nodiscard]] const detail::DriverAPI& api() const { return *session_->api; }
-
-  /// Query a session property.
-  template <typename T>
-  [[nodiscard]] llvm::Expected<T>
-  queryProperty(const QDMI_Session_Property prop) const {
-    return detail::queryProperty<T>(
-        [&](const size_t size, void* value, size_t* sizeRet) {
-          return session_->api->session_query_session_property(
-              session_->handle.get(), prop, size, value, sizeRet);
-        },
-        llvm::Twine("Querying ") + qdmi::toString(prop));
-  }
 
   std::shared_ptr<detail::DriverSession> session_;
 };
@@ -648,6 +619,11 @@ private:
   /// Filter by zone status only when requested.
   [[nodiscard]] llvm::Expected<std::vector<Site>>
   querySites(std::optional<bool> zones) const;
+
+  /// Keep the parent session alive for enumerated and child devices.
+  [[nodiscard]] static std::vector<Device>
+  wrapDevices(std::span<const QDMI_Device> handles,
+              const std::shared_ptr<detail::DriverSession>& session);
 
   /// Wrap operation handles while retaining their owning device session.
   [[nodiscard]] std::vector<Operation>

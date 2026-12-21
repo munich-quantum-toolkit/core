@@ -61,7 +61,6 @@
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 
 #include "llvm/ADT/APInt.h"
-#include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/MapVector.h"
@@ -3132,32 +3131,11 @@ exportCircuitImpl(mlir::QCProgram program, const mlir::CompilerTarget* target,
       llvm::all_of(*layout->sites, [&](auto site) {
         return target->vertexForSite(site).has_value();
       })) {
-    const auto& sites = *layout->sites;
-    for (auto& site : layout->initial) {
-      site = sites[static_cast<size_t>(site)];
+    layout->sites->resize(state.numQubits, -1);
+    if (failed(layout->place(std::move(*layout->sites)))) {
+      throw std::runtime_error(
+          "invalid physical site placement for Qiskit export");
     }
-    if (sites.size() < state.numQubits) {
-      llvm::BitVector occupied(state.numQubits);
-      for (const auto site : sites) {
-        occupied.set(static_cast<uint32_t>(site));
-      }
-      layout->initial.reserve(state.numQubits);
-      for (uint32_t site = 0; site < state.numQubits; ++site) {
-        if (!occupied.test(site)) {
-          layout->initial.push_back(site);
-        }
-      }
-    }
-    if (layout->routing) {
-      auto positions = std::move(*layout->routing);
-      layout->routing->resize(state.numQubits);
-      std::iota(layout->routing->begin(), layout->routing->end(), int64_t{0});
-      for (auto [index, site] : llvm::enumerate(sites)) {
-        (*layout->routing)[static_cast<size_t>(site)] =
-            sites[static_cast<size_t>(positions[index])];
-      }
-    }
-    layout->sites.reset();
     writer->setLayout(*layout);
   } else if (layout && !layout->sites &&
              (layout->initial.size() == state.numQubits ||

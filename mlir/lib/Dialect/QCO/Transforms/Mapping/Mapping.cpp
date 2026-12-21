@@ -67,7 +67,6 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/Sequence.h"
 #include "llvm/ADT/SetVector.h"
-#include "llvm/ADT/SmallBitVector.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/iterator_range.h"
 
@@ -82,7 +81,6 @@
 #include <limits>
 #include <memory>
 #include <mutex>
-#include <numeric>
 #include <optional>
 #include <random>
 #include <ranges>
@@ -166,44 +164,16 @@ public:
     if (!layout_) {
       return success();
     }
-    llvm::SmallBitVector used(layout_->initial.size());
-    for (const auto vertex : layout_->initial) {
-      if (vertex >= 0) {
-        if (used[vertex]) {
-          return module_.emitError("input qubits share a physical site");
-        }
-        used[vertex] = true;
-      }
-    }
-    size_t next = 0;
-    for (auto& vertex : layout_->initial) {
-      if (vertex < 0) {
-        while (used[next]) {
-          ++next;
-        }
-        vertex = static_cast<int64_t>(next);
-        used[next] = true;
-      }
-    }
-    // Source wires now have sites. Compose the circuit-wire layout, whose
-    // positions are those wires, including permutations of elided SWAPs.
+    // Compose the circuit-wire layout, including permutations of elided SWAPs.
     auto circuit = mqt::getCircuitLayout(module_, layout_->inputCount);
     if (failed(circuit)) {
       return failure();
     }
-    const auto sites = layout_->initial;
-    for (auto [program, wire] : llvm::enumerate(circuit->initial)) {
-      layout_->initial[program] = sites[wire];
+    if (failed(circuit->place(std::move(layout_->initial)))) {
+      return module_.emitError("input qubits share a physical site");
     }
-    layout_->inputCount = circuit->inputCount;
-    if (circuit->routing) {
-      auto& routing = layout_->routing.emplace(sites.size());
-      std::iota(routing.begin(), routing.end(), int64_t{0});
-      for (auto [wire, destination] : llvm::enumerate(*circuit->routing)) {
-        routing[sites[wire]] = sites[destination];
-      }
-    }
-    module_->setAttr(mqt::kLayoutAttr, layout_->toAttr(module_.getContext()));
+    circuit->sites = std::move(layout_->sites);
+    module_->setAttr(mqt::kLayoutAttr, circuit->toAttr(module_.getContext()));
     return success();
   }
 
@@ -1501,15 +1471,7 @@ private:
         circuit.emitError("routing layout width does not match the target");
         return failure();
       }
-      // Compose this routing after any routing an earlier pass recorded.
-      std::vector<int64_t> routing(permutation.size());
-      for (auto [site, output] : llvm::enumerate(routing)) {
-        output = static_cast<int64_t>(
-            permutation[parsed->routing
-                            ? static_cast<size_t>((*parsed->routing)[site])
-                            : site]);
-      }
-      parsed->routing = std::move(routing);
+      parsed->composeRouting(ArrayRef(permutation));
       circuit->setAttr(mqt::kLayoutAttr, parsed->toAttr(&getContext()));
     }
     return success();

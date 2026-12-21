@@ -65,9 +65,8 @@ auto queryBytes(const std::vector<std::byte>& bytes) {
 }
 
 template <typename T> auto bytesOf(const T& value) {
-  std::vector<std::byte> bytes(sizeof(T));
-  std::memcpy(bytes.data(), &value, sizeof(T));
-  return bytes;
+  const auto bytes = std::as_bytes(std::span{&value, 1});
+  return std::vector(bytes.begin(), bytes.end());
 }
 
 class DDSimulatorDeviceTest : public testing::Test {
@@ -218,7 +217,7 @@ TEST(StandardPropertyTest, PreservesValuesAndOptionalSupport) {
   EXPECT_EQ(errorMessage(required), "value: Not supported.");
 }
 
-TEST(StandardPropertyTest, ReportsStringReadErrors) {
+TEST(StandardPropertyTest, ReportsPropertyReadErrors) {
   const auto badState = [](size_t, void* output, size_t* sizeRet) {
     if (sizeRet != nullptr) {
       *sizeRet = 4;
@@ -235,6 +234,12 @@ TEST(StandardPropertyTest, ReportsStringReadErrors) {
                   queryBytes(unterminated), "value");
             }),
             "value: missing string terminator");
+  const auto nullDevice = bytesOf(QDMI_Device{});
+  EXPECT_EQ(errorStatus([&] {
+              return detail::queryProperty<std::vector<QDMI_Device>>(
+                  queryBytes(nullDevice), "devices");
+            }),
+            QDMI_ERROR_FATAL);
 }
 
 TEST(StandardPropertyTest, RejectsMalformedSizesBeforeReading) {
@@ -602,7 +607,8 @@ TEST(QDMITest, BinaryProgramFormatClassification) {
 TEST(DeviceMetadataTest, QueriesLocalCalibrationAndTopology) {
   // Expected calibration and topology come from
   // json/sc/mqt-core-qdmi-sc-device.json.
-  const auto device = value(Session::openDevice("mqt.sc.default"));
+  const auto device =
+      value(value(Session::create()).getDevice("mqt.sc.default"));
   EXPECT_EQ(value(device.getName()), "MQT SC Default QDMI Device");
   EXPECT_FALSE(value(device.getVersion()).empty());
   EXPECT_FALSE(value(device.getLibraryVersion()).empty());
@@ -611,6 +617,9 @@ TEST(DeviceMetadataTest, QueriesLocalCalibrationAndTopology) {
   EXPECT_EQ(value(device.getDurationUnit()), "ns");
   EXPECT_EQ(value(device.getDurationScaleFactor()), 1.0);
   EXPECT_TRUE(value(device.getSupportedProgramFormats()).empty());
+  const auto support = value(device.getJobParameterSupport());
+  EXPECT_FALSE(support.seed);
+  EXPECT_FALSE(support.reservationId);
   EXPECT_TRUE(value(device.getChildDevices()).empty());
   EXPECT_EQ(value(device.getLengthUnit()), std::nullopt);
   EXPECT_EQ(value(device.getLengthScaleFactor()), std::nullopt);
@@ -964,7 +973,8 @@ TEST(AuthenticationTest, ReportsSkippedUnsupportedParameter) {
 
 TEST(DeviceOwnershipTest, SiteKeepsFreshSessionAlive) {
   const auto site = [] {
-    auto const device = value(Session::openDevice("mqt.sc.default"));
+    auto const device =
+        value(value(Session::create()).getDevice("mqt.sc.default"));
     return value(device.getSites()).front();
   }();
 
@@ -973,7 +983,8 @@ TEST(DeviceOwnershipTest, SiteKeepsFreshSessionAlive) {
 
 TEST(DeviceOwnershipTest, OperationKeepsFreshSessionAlive) {
   const auto operation = [] {
-    auto const device = value(Session::openDevice("mqt.sc.default"));
+    auto const device =
+        value(value(Session::create()).getDevice("mqt.sc.default"));
     return value(device.getOperations()).front();
   }();
 
@@ -982,7 +993,8 @@ TEST(DeviceOwnershipTest, OperationKeepsFreshSessionAlive) {
 
 TEST(DeviceOwnershipTest, SiteFromOperationKeepsFreshSessionAlive) {
   const auto site = [] {
-    auto const device = value(Session::openDevice("mqt.sc.default"));
+    auto const device =
+        value(value(Session::create()).getDevice("mqt.sc.default"));
     const auto operation = value(device.getOperations()).front();
     return value(operation.getSites()).value().front();
   }();

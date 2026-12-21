@@ -272,10 +272,11 @@ driver session. The returned {py:class}`~mqt.core.qdmi.Device` and any
 wrapper derived from it keeps that driver session alive. The session is released
 after the last such wrapper is destroyed.
 
-The equivalent C++ API is {cpp-api:class}`qdmi::Session`. `getDevices()`
-enumerates the devices of one authenticated session.
-{cpp-api:func}`qdmi::Session::openDevice` creates a fresh session and opens one
-enumerated ID.
+In C++, use {cpp-api:func}`qdmi::Session::create` to start a driver session.
+Call {cpp-api:func}`qdmi::Session::getDevices` to enumerate its devices or
+{cpp-api:func}`qdmi::Session::getDevice` to select one by ID. To open just one
+configured device through the builtin driver, use
+{cpp-api:func}`qdmi::builtin_driver::openDevice`.
 
 Multiple definitions may refer to the same library and prefix. MQT Core reuses
 the initialized library while creating a fresh QDMI device session, with its own

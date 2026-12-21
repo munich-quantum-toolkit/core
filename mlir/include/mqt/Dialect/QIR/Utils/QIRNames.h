@@ -10,11 +10,16 @@
 
 #pragma once
 
+#include "mqt/Dialect/QC/Translation/StandardGate.h"
+
 #include "llvm/ADT/StringRef.h"
+#include "llvm/ADT/StringSwitch.h"
 
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <cstdint>
+#include <optional>
 
 namespace mlir::qir {
 
@@ -90,5 +95,42 @@ inline constexpr char QIR_TUPLE_RELEASE[] =
     return NAMES[std::min(numControls, NAMES.size() - 1)];                     \
   }
 #include "mqt/Conversion/GateTable.def"
+
+/// Runtime output calls that take a value or container size and a label.
+/// The three-argument Result array call also accesses a buffer.
+[[nodiscard]] inline bool isOutputRecord(llvm::StringRef name) {
+  return name == QIR_RECORD_OUTPUT || name == QIR_BOOL_RECORD_OUTPUT ||
+         name == QIR_INT_RECORD_OUTPUT || name == QIR_DOUBLE_RECORD_OUTPUT ||
+         name == QIR_TUPLE_RECORD_OUTPUT || name == QIR_ARRAY_RECORD_OUTPUT;
+}
+
+/// A standard QIS gate and the layout of its operands.
+struct QISGate {
+  qc::StandardGate gate;
+  uint8_t parameters;
+  uint8_t targets;
+  uint8_t controls = 0;
+  bool packed = false;
+
+  /// A generic controlled call passes one unparameterized target directly.
+  [[nodiscard]] bool usesTuple() const {
+    return packed && (parameters != 0 || targets != 1);
+  }
+};
+
+[[nodiscard]] inline std::optional<QISGate>
+lookupQISGate(llvm::StringRef name) {
+  using Gate = qc::StandardGate;
+  return llvm::StringSwitch<std::optional<QISGate>>(name)
+#define MQT_GATE(KEY, NAME, GETTER, TARGETS, PARAMS, ...)                      \
+  .Case(QIR_##GETTER, QISGate{Gate::KEY, PARAMS, TARGETS})                     \
+      .Case(QIR_C##GETTER, QISGate{Gate::KEY, PARAMS, TARGETS, 1})             \
+      .Case(QIR_CC##GETTER, QISGate{Gate::KEY, PARAMS, TARGETS, 2})            \
+      .Case(QIR_##GETTER##_CTL, QISGate{Gate::KEY, PARAMS, TARGETS, 0, true})
+#include "mqt/Conversion/GateTable.def"
+      .Case(QIR_CNOT, QISGate{Gate::X, 0, 1, 1})
+      .Case(QIR_GPHASE, QISGate{Gate::GPhase, 1, 0})
+      .Default(std::nullopt);
+}
 
 } // namespace mlir::qir
