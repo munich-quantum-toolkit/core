@@ -739,6 +739,11 @@ MQT Core 4.2.
   [#3764]) ([**@burgholzer**], [**@simon1hofmann**])
 - 🐛 Preserve the normalization of shared subdiagrams when reading binary
   decision diagrams. ([#3405], [#3406]) ([**@burgholzer**])
+- 🐛 Reject invalid widths and trace masks in the Python decision diagram
+  operations `matrix_kronecker`, `trace`, and `partial_trace` with `ValueError`.
+  In C++, check the returned `llvm::Expected`.
+  ([e93a47a](https://github.com/munich-quantum-toolkit/core/commit/e93a47aa320b3d086f6a9e1e3f1dd8bdf9bd5f07))
+  ([**@burgholzer**])
 - 🐛 Report a generation error when the compiler cannot represent a distillation
   workspace. ([#3377]) ([**@burgholzer**])
 
@@ -793,15 +798,6 @@ MQT Core 4.2.
   `std::format("{:0{}b}", value, width)` sets a minimum width. Mask the value
   first to keep only the low bits. Return an empty string for width zero.
   ([#3717]) ([**@burgholzer**])
-
-### Security
-
-- 🔒 Reject invalid widths and trace masks in the Python decision diagram
-  operations `matrix_kronecker`, `trace`, and `partial_trace` with `ValueError`.
-  In C++, check the returned `llvm::Expected`.
-  ([GHSA-9945-prhj-jmg5](https://github.com/munich-quantum-toolkit/core/security/advisories/GHSA-9945-prhj-jmg5),
-  [e93a47a](https://github.com/munich-quantum-toolkit/core/commit/e93a47aa320b3d086f6a9e1e3f1dd8bdf9bd5f07))
-  ([**@burgholzer**])
 
 ## [4.2.1] - 2026-11-14
 
