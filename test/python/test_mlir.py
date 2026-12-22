@@ -597,6 +597,21 @@ def test_native_cz_order(garnet_target: CompilerTarget, cz: Gate) -> None:
 
 
 @requires_qiskit_translation
+@pytest.mark.parametrize("operation", ["reset", "delay"])
+def test_iqm_missing_operation(garnet_target: CompilerTarget, operation: str) -> None:
+    """Preplaced instructions must be available on the target."""
+    iqm = TargetEnvironment(garnet_target, PayloadSpecification.from_program_format(ProgramFormat.IQM_JSON))
+    circuit = QuantumCircuit(1, 1)
+    if operation == "reset":
+        circuit.reset(0)
+    else:
+        circuit.delay(40, 0, unit="ns")
+    circuit.measure(0, 0)
+    with pytest.raises(ValueError, match=f"target does not support {operation}"):
+        serialize_program(circuit, target=iqm)
+
+
+@requires_qiskit_translation
 def test_iqm_delay_units(garnet_target: CompilerTarget) -> None:
     """A calibration time unit does not specify the duration of a device tick."""
     assert garnet_target.duration_unit is not None

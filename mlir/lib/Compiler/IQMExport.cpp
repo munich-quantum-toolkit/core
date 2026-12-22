@@ -307,13 +307,6 @@ static LogicalResult emitInstruction(Operation* op,
     if (rotation) {
       return target.supportsOperation("r", 1, 2, sites, {angle, phase});
     }
-    // Older IQM devices leave delay and reset availability to the station.
-    if ((name == "delay" || name == "reset") &&
-        llvm::none_of(target.operations(), [&](const auto& gate) {
-          return gate.canonicalName() == name;
-        })) {
-      return true;
-    }
     if (duration) {
       return target.supportsOperation("delay", 1, 1, sites, {duration});
     }
