@@ -378,9 +378,10 @@ private:
 
   /// Return whether a call measures its first argument into its second.
   static bool isMeasurement(const llvm::CallInst& call) {
-    return isCall(call, qir::QIR_MEASURE, 2) ||
-           isCall(call, "__quantum__qis__m__body", 2) ||
-           isCall(call, qir::QIR_MEASURE_RESET, 2);
+    return call.getType()->isVoidTy() &&
+           (isCall(call, qir::QIR_MEASURE, 2) ||
+            isCall(call, "__quantum__qis__m__body", 2) ||
+            isCall(call, qir::QIR_MEASURE_RESET, 2));
   }
 
   /// Grow the qubit count to cover the static qubits of @p instruction.

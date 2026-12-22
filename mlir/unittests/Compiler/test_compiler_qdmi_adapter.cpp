@@ -1377,9 +1377,10 @@ TEST(CompilerQDMIAdapterTest, EmitsOnlyAdvertisedNativeNames) {
         EXPECT_NE(payload.find(std::string("__quantum__qis__") + entangler +
                                "__body"),
                   std::string::npos);
-        EXPECT_NE(payload.find("__quantum__qis__measure__body"),
+        EXPECT_NE(payload.find("call void @__quantum__qis__mz__body"),
                   std::string::npos);
-        EXPECT_EQ(payload.find("__quantum__qis__mz__body"), std::string::npos);
+        EXPECT_EQ(payload.find("__quantum__qis__measure__body"),
+                  std::string::npos);
       }
     }
   }

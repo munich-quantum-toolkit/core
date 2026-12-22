@@ -421,8 +421,7 @@ TEST(ResonatorRouting, RawAdaptiveQIRSchedulesReadoutAfterMoves) {
   auto ir = std::move(std::get<QIRProgram>(*output)).intoLLVMIR();
   ASSERT_TRUE(succeeded(ir));
   const auto lastMove = ir->rfind("call void @__quantum__qis__move__body");
-  const auto firstMeasure =
-      ir->find("call void @__quantum__qis__measure__body");
+  const auto firstMeasure = ir->find("call void @__quantum__qis__mz__body");
   ASSERT_NE(lastMove, std::string::npos);
   ASSERT_NE(firstMeasure, std::string::npos) << *ir;
   EXPECT_LT(lastMove, firstMeasure);
