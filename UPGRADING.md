@@ -11,7 +11,7 @@ flow used **60.8% fewer CZ gates in total**.
 
 You can now
 [verify a rewrite for every angle](#check-a-rewrite-for-every-angle),
-[check a compilation and sample the result](#compile-once-and-sample-in-program-order)
+[compile, verify and sample a circuit](#compile-verify-and-sample-a-circuit)
 or
 [recompile QIR with measurement feedback](#recompile-qir-with-measurement-feedback).
 For API changes, see [upgrading from 4.2](#upgrading-from-42).
@@ -59,11 +59,11 @@ compares joint outcome probabilities. If you plan to remove the final
 measurements and reuse the circuit, set
 `CompilationOptions(preserve_unitary=True)` to retain relative phases.
 
-### Compile once and sample in program order
+### Compile, verify and sample a circuit
 
-The Bernstein–Vazirani algorithm recovers a hidden bit string. Compile the
-benchmark once and verify the compilation. Even if the device returns bits in a
-different order, `sample` uses the compiled layout to recover `1011`.
+Compile a Bernstein–Vazirani circuit for DDSIM. With `verify=True`, MQT Core
+checks that optimization and routing preserve the measurement probabilities. All
+32 shots should recover the hidden bit string `1011`.
 
 ```python
 from mqt.core import ddsim
@@ -77,8 +77,8 @@ compiled = compile_program(problem.generate(), target=device, options=options)
 assert sample(compiled, target=device, shots=32, seed=0) == {"1011": 32}
 ```
 
-For a single run, pass `problem.generate()` directly to `sample`. You can also
-reuse an open device with
+Pass `compiled` to `sample` again to run more shots without recompiling. You can
+also reuse an open device with
 [Qiskit](https://mqt.readthedocs.io/projects/core/latest/qdmi/qdmi_backend.html),
 [PennyLane 2](https://mqt.readthedocs.io/projects/core/latest/qdmi/pennylane_device.html)
 or the
@@ -157,6 +157,8 @@ now manages diagram lifetimes automatically.
 | ---------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
 | `qc.num_gates()` and other counters            | Read `qc.inspect().num_gates` and reuse the snapshot.                                                                                    |
 | `qco.sample(...)` or `qir.sample(...)`         | Import `sample` from `mqt.core.mlir`. Use `seed=None` for fresh randomness. Zero is reproducible.                                        |
+| `qir.simulate()`                               | Call `mqt.core.mlir.simulate(qir)` for a statevector. Keep `qco.simulate(...)` for decision diagrams.                                    |
+| `qco.expectation_values(obs)`                  | Call `mqt.core.mlir.expectation_values(qco, obs)`.                                                                                       |
 | `qdmi.device_ids()` or `qdmi.open_device(id)`  | Create `session = qdmi.Session()`. Read `session.device_ids` and open a device with `session.get_device(id)`.                            |
 | `CompilerTarget.from_device_id(id)`            | Pass the open device to `CompilerTarget.from_device(device)`.                                                                            |
 | `QDMIBackend(device, device_id=...)`           | Use `QDMIBackend(device)`. To authenticate by ID, use `QDMIBackend.from_device_id(id, session_parameters={"token": token})`.             |
@@ -166,7 +168,11 @@ now manages diagram lifetimes automatically.
 | Fixed-arity `DDPackage` gate builders          | Call `package.gate(matrix, targets, controls=...)` on your `DDPackage`, with the most significant target first.                          |
 | `mqt.core.__version__`                         | Read `importlib.metadata.version("mqt.core")`.                                                                                           |
 
-**Native clients** need CMake 3.29 or newer and a rebuild for the 4.3 ABI.
+**Native clients** need CMake 3.29 or newer and a rebuild for the 4.3 ABI. In
+C++, `dd::Edge::operator==` now compares node and weight identity. Use
+`a.approximatelyEquals(b)` to compare weights within tolerance on the same node,
+as in 4.2.
+
 Recompile stored QIR that passes two angles to `gpi` or `gpi2`. Both gates now
 take only the axis angle and the qubit pointer. If you used the standalone
 LLVM-to-IQM converter, call `QCProgram::intoIQMJSON` on a placed circuit
