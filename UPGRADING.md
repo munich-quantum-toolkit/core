@@ -12,8 +12,7 @@ setting `verify=True`. If you are developing an optimization yourself, you can
 [check a rewrite for every value of a parameter](#check-a-rewrite-for-every-angle).
 
 On [QASMBench Medium](#gate-counts-and-compilation-time), compilation with MQT
-Core 4.3 took about **one fifth as long** as with MQT Core 4.2.1. The circuits
-without control flow used **61% fewer CZ gates in total**.
+Core 4.3 took about **one fifth as long** as with MQT Core 4.2.1 and used **61% fewer CZ gates in total**.
 
 You can now
 [optimize across subroutine calls](#optimize-across-subroutine-calls),
@@ -22,15 +21,7 @@ run [PennyLane 2 QNodes](#run-a-pennylane-2-qnode) and
 [CUDA-Q kernels](#sample-a-cuda-q-kernel) on
 [QDMI devices](#choose-a-qdmi-device).
 
-**Before upgrading**, convert any decision diagrams you saved as text to binary
-with MQT Core 4.2. See [API changes and migration](#api-changes-and-migration)
-for the changes you may need to make to your code.
-
 ### Gate counts and compilation time
-
-Take the 18-qubit ripple-carry adder as an example. On a heavy-hex target, it
-took **3.82 ms** to compile, down from **19.1 ms**, and used **114 CZ gates**
-instead of **227**.
 
 We used Benchpress to compile all 23 circuits in QASMBench Medium for four
 topologies with
@@ -47,23 +38,12 @@ Every circuit compiled faster on every topology.
 | Linear      |                    81% |                         60% |
 | **Overall** |                **81%** |                     **61%** |
 
-For each circuit and topology, we divided the median compilation time in 4.3 by
-that in 4.2.1. We report the time saved based on the geometric mean of these
-ratios, rounded to the nearest percent. The timings exclude parsing, target
-setup, Qiskit export, and execution on the device.
-
-We counted CZ gates for the 22 circuits without control flow. Of the 88 cases,
-58 used fewer CZ gates and 30 used the same number. Two circuits, `bwt_n21` and
-`factor247_n15`, account for almost all of the gates saved. Even without these
-two, the total CZ count fell by **36%**.
-
 ### Compile, verify, and sample a circuit
 
 To check that optimization and routing preserve your program's behavior, pass
 [`verify=True`](https://mqt.readthedocs.io/projects/core/latest/mlir/mqt_compiler_collection.html#verify-compilation)
 in Python or use `mqt-core compile --verify`. Compilation fails if MQT Core
-cannot establish equivalence. The check currently supports terminal
-measurements, but not resets or measurement-dependent control flow.
+cannot establish equivalence.
 
 For this Bernstein–Vazirani circuit, MQT Core compares the joint probabilities
 of the output bits. All 32 shots on the local DDSIM simulator should recover the
@@ -105,11 +85,9 @@ after = header + "rx(theta) q;"
 print(verify(before, after).verdict.name)  # EQUIVALENT
 ```
 
-For circuits with concrete angles, `verify` uses decision diagrams by default.
-
 ### Choose a QDMI device
 
-The Quantum Device Management Interface (QDMI) lets you discover devices and
+QDMI lets you discover devices and
 submit jobs from different SDKs. MQT Core now supports **QDMI 1.4.1**. You can
 ask a device which sites support a gate, which parameter values it accepts, and
 whether every pair of sites is connected. For example, list the devices visible
@@ -131,22 +109,11 @@ and return samples or counts. You can also
 [reuse an open device](https://mqt.readthedocs.io/projects/core/latest/qdmi/driver.html#reuse-a-device-across-sdks)
 across Qiskit, PennyLane, and the CUDA-Q Python plugin.
 
-### Run PennyLane 2 and CUDA-Q on DDSIM
-
-You can try both SDKs locally without a provider account. Install
-[`mqt-core[pennylane2]`](https://mqt.readthedocs.io/projects/core/latest/qdmi/pennylane_device.html#install)
-or
-[`mqt-core[cudaq]`](https://mqt.readthedocs.io/projects/core/latest/qdmi/cudaq.html#install)
-for the SDK you use. Both examples prepare a Bell state. On DDSIM, expect
-roughly 500 shots each for `00` and `11`.
-
 ### Run a PennyLane 2 QNode
 
 The
 [`mqt.qdmi` plugin](https://mqt.readthedocs.io/projects/core/latest/qdmi/pennylane_device.html#choose-another-device)
-compiles your circuit for the device's gates and connectivity. Choose the device
-before defining the QNode because `@qp.qnode` binds it at definition time. Set
-the shot count on the QNode.
+compiles your circuit for the device's gates and connectivity.
 
 ```python
 import pennylane2 as qp
@@ -193,8 +160,8 @@ print(dict(cudaq.sample(bell, shots_count=1000).items()))
 
 ### Import QIR with measurement feedback
 
-If another tool emits Quantum Intermediate Representation (QIR), you can
-optimize its output and translate it to OpenQASM 3. For example, compile an
+If another tool emits QIR, you can
+optimize its output and translate it to OpenQASM 3 or any other format supported by MQT Core. For example, compile an
 existing `.ll` file from the command line.
 
 ```console
@@ -216,34 +183,6 @@ search = grover.Grover(grover.Options(marked_bitstring="101"))
 qir = compile_program(search.generate(), output=OutputFormat.QIR_ADAPTIVE)
 restored = compile_program(qir.to_bitcode(), output=OutputFormat.QC)
 print(sample(restored, shots=100, seed=7))  # {'101': 100}
-```
-
-QIR import requires static qubit and result references. Only execute trusted
-QIR.
-
-### Round-trip an OpenQASM 3 subroutine
-
-The loop skips qubit 1 and stops before qubit 3. After export and reimport, only
-qubits 0 and 2 have flipped.
-
-```python
-from mqt.core.mlir import QCProgram, sample
-
-source = """OPENQASM 3;
-include "stdgates.inc";
-def mark(qubit[4] wires) {
-  for int i in [0:3] {
-    if (i == 1) { continue; }
-    if (i == 3) { break; }
-    x wires[i];
-  }
-}
-qubit[4] q;
-mark(q);
-bit[4] result = measure q;
-"""
-exported = QCProgram.from_openqasm_str(source).to_openqasm3()
-print(sample(exported, shots=8))  # {'0101': 8}
 ```
 
 ### Optimize across subroutine calls
@@ -270,25 +209,6 @@ print(qco)
 Both Hadamard gates are gone. The call to `prepare` is still there, and its body
 now consists of a single X gate. The pipeline can also specialize a subroutine
 for a known input state or a constant angle.
-
-### Score a circuit against a known answer
-
-The new ripple-carry benchmark computes its reference sum without simulating a
-second circuit. Adding 3, 4, and an incoming carry gives 8. Eight correct shots
-out of ten give an 80% success rate.
-
-```python
-from mqt.core.bench import ripple_carry_adder as rca
-
-adder = rca.RippleCarryAdder(rca.Options(addend="011", accumulator="100", carry_in=True))
-print(adder.expected_result)  # 1000
-print(adder.evaluate({"1000": 8, "0000": 2}).success_probability)  # 0.8
-```
-
-The
-[benchmark catalog](https://mqt.readthedocs.io/projects/core/latest/benchmarks.html)
-also includes amplitude estimation, Deutsch–Jozsa, Simon, VQE ansätze, and GHZ
-preparation with feedback.
 
 ### API changes and migration
 
