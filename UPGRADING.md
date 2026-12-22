@@ -1,8 +1,963 @@
 # Upgrade Guide
 
-This document describes breaking changes and how to upgrade. For a complete list
-of changes including minor and patch releases, please refer to the
-[changelog](CHANGELOG.md).
+Choose your version to find new features and migration steps. See the
+[changelog](CHANGELOG.md) for the full list of changes and the
+[migration from MQT Core 3](#migrating-from-mqt-core-3-to-4) if you still use
+the circuit APIs from version 3.
+
+## [4.3.0]
+
+**Check a circuit before you bind its parameters.** With MQT Core 4.3, you can
+prove that two circuits agree for every angle, check a compilation as it runs
+and read device results in the order your program requested.
+
+| Try it in Python                                                                                                                                             | What to look for                                                             |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------- |
+| [Verify a rewrite](#check-a-rewrite-for-every-angle) · [Preserve phase](#keep-a-circuit-for-coherent-reuse)                                                  | Prove a rotation identity and see when a CZ can disappear.                   |
+| [Sample on a device](#compile-once-and-sample-in-program-order) · [Recover counts](#recover-logical-results-after-a-restart)                                 | Decode the same bits at submission time or after a restart.                  |
+| [OpenQASM 3](#round-trip-an-openqasm-3-subroutine) · [QIR](#recompile-qir-with-measurement-feedback) · [`jeff`](#keep-the-physical-qubit-assignment-in-jeff) | Follow a loop exit, a feedback bit or a physical qubit through a round trip. |
+| [Qiskit](#read-overlapping-registers-in-qiskit) · [PennyLane 2](#run-pennylane-2-qnodes-on-ddsim) · [CUDA-Q](#exchange-a-cuda-q-kernel-through-quake)        | See how each SDK orders two measured bits.                                   |
+| [Adder](#score-a-ripple-carry-adder) · [Amplitude estimation](#estimate-an-amplitude-from-counts) · [Routing](#benchmark-a-route-with-a-known-optimum)       | Compare a result with an exact sum or a route with a known SWAP count.       |
+| [Decision diagrams](#build-a-controlled-gate-from-its-matrix) · [Parameter binding](#bind-boolean-and-integer-inputs)                                        | Construct a Bell state or bind classical inputs by position.                 |
+
+**Upgrading from 4.2?** Start with [Python calls](#update-python-program-calls),
+[device sessions](#open-a-device-and-reuse-the-session),
+[compiler pipelines](#update-compiler-targets-and-custom-pipelines),
+[decision diagrams](#migrate-decision-diagrams) or
+[native builds](#rebuild-native-clients).
+If you saved decision diagrams as text, convert them to binary in 4.2
+**before upgrading**.
+
+Each example stands on its own. Run the two CUDA-Q steps in separate Python
+processes. The device examples use the local DDSIM simulator. Install the
+matching extra for each optional SDK.
+
+### Check a rewrite for every angle
+
+Does surrounding a Z rotation with Hadamards turn it into an X rotation? Leave
+the angle unbound to prove the identity for every real value in one call.
+
+```python
+from mqt.core.mlir import VerificationVerdict, verify
+
+header = 'OPENQASM 3; include "stdgates.inc"; input float[64] theta; qubit q;'
+before = header + "h q; rz(theta) q; h q;"
+after = header + "rx(theta) q;"
+result = verify(before, after)
+assert result.verdict == VerificationVerdict.EQUIVALENT
+```
+
+With matching unbound parameters, `verify` selects the exact ZX checker. For
+concrete circuits it uses numerical decision diagrams by default. Require
+`EQUIVALENT` if you intend to control the circuit later. A global phase can
+become observable under control. Inspect `result.diagnostic` when the verdict is
+`UNSUPPORTED` or `INCONCLUSIVE`.
+
+To check an optimization as part of compilation, pass
+`CompilationOptions(verify=True)` or use `mqt-core compile --verify`.
+Compilation fails if the check fails or cannot reach a conclusion. For terminal
+measurements the compiler compares joint output probabilities. For coherent
+programs it allows a global phase. Resets and measurement-dependent control flow
+are unsupported. Choose an output after QCO optimization, such as
+`OutputFormat.QC`. The
+[compilation guide](https://mqt.readthedocs.io/projects/core/latest/mlir/mqt_compiler_collection.html#verify-compilation)
+identifies the verification point for each output format.
+
+### Keep a circuit for coherent reuse
+
+A CZ immediately before measuring both qubits can disappear without changing a
+single outcome probability. If you reuse the circuit before measurement, that
+same phase can change the result of the next computation.
+
+```python
+from mqt.core.mlir import CompilationOptions, CompilerTarget, OutputFormat, compile_program
+
+gate = CompilerTarget.OperationCapability
+target = CompilerTarget(
+    sites=2,
+    name="pair",
+    connectivity=CompilerTarget.Connectivity([(0, 1)]),
+    native_operations=CompilerTarget.NativeOperations([gate("r", 1, 2), gate("cz", 2, 0), gate("measure", 1, 0)]),
+)
+source = """OPENQASM 3;
+include "stdgates.inc";
+qubit[2] q;
+bit[2] c;
+h q[0]; h q[1]; cz q[0], q[1];
+c = measure q;
+"""
+for keep_phase in (False, True):
+    result = compile_program(
+        source,
+        target=target,
+        output=OutputFormat.QC,
+        options=CompilationOptions(preserve_unitary=keep_phase, verify=True),
+    )
+    print(keep_phase, result.inspect().num_two_qubit_gates)
+```
+
+The two runs print `False 0` and `True 1`. Both pass the joint readout check.
+Full target compilation optimizes for readout by default. Choose
+`preserve_unitary=True` or `--preserve-unitary` to retain relative phases before
+measurement and reset. Standalone `synthesize_for_target` now always preserves
+them. The target's global phase policy still applies.
+
+### Compile once and sample in program order
+
+Flip the first qubit and write it into the second bit. The count string should
+be `10`, even when the device returns measurements in physical site order.
+`sample` now handles that conversion for you.
+
+```python
+from mqt.core import ddsim
+from mqt.core.mlir import compile_program, sample
+
+device = ddsim.open_device(num_qubits=2)
+source = """OPENQASM 3;
+qubit[2] q;
+bit[2] c;
+x q[0];
+c[1] = measure q[0];
+c[0] = measure q[1];
+"""
+compiled = compile_program(source, target=device)
+assert sample(compiled, target=device, shots=32, seed=0) == {"10": 32}
+```
+
+For one run, use `sample(source, target=device, shots=32)`. To run on a
+configured provider, pass its device ID as `target`. To submit asynchronously,
+keep the compiled program and use `submit_program`. Its raw job results still
+need the compiled result layout. See the
+[execution tutorial](https://mqt.readthedocs.io/projects/core/latest/tutorials/qdmi_execution.html).
+
+### Recover logical results after a restart
+
+A device can return one bit for a program that writes to the third bit of a
+three-bit register. Save `compiled.result_width` and, when present,
+`compiled.result_layout.raw_width` and `compiled.result_layout.bits` alongside
+the job ID and program index. The job ID alone cannot reconstruct the mapping.
+
+```python
+from mqt.core.mlir import ResultLayout, decode_counts
+
+# Saved metadata for a program that measures into bit 2.
+layout = ResultLayout(raw_width=1, bits=[None, None, 0])
+counts = decode_counts({"0": 3, "1": 5}, width=3, shots=8, layout=layout)
+assert counts == {"000": 3, "100": 5}
+```
+
+Indices start at the least significant bit. Each `None` supplies a zero. Use
+`decode_shots` with the same layout for individual shots. If the compiled
+program has no layout, save and pass `None`.
+
+### Round-trip an OpenQASM 3 subroutine
+
+The loop skips qubit 1 and stops before qubit 3. Exporting and reading the
+program back preserves both decisions, so only qubits 0 and 2 flip.
+
+```python
+from mqt.core.mlir import QCProgram, sample
+
+source = """OPENQASM 3;
+include "stdgates.inc";
+def mark(qubit[4] wires) {
+  for int i in [0:3] {
+    if (i == 1) { continue; }
+    if (i == 3) { break; }
+    x wires[i];
+  }
+}
+qubit[4] q;
+mark(q);
+bit[4] result = measure q;
+"""
+exported = QCProgram.from_openqasm_str(source).to_openqasm3()
+assert sample(exported, shots=8) == {"0101": 8}
+```
+
+Use a `let` alias to choose the order of the wires. For example,
+`let ends = q[2] ++ q[0];` puts qubit 2 first. Quantum subroutines take
+individual qubits or fixed-size registers. Classical subroutines can return a
+scalar and borrow `readonly` or `mutable` array slices. Define each subroutine
+before calling it and keep quantum and classical parameters in separate
+definitions. The
+[OpenQASM guide](https://mqt.readthedocs.io/projects/core/latest/mlir/OpenQASM.html)
+also covers named delays and ordered slices.
+
+### Recompile QIR with measurement feedback
+
+A QIR file can now be the starting point for another compilation. Here the first
+measurement decides whether to flip the second qubit. Both bits should agree
+after a round trip through LLVM bitcode.
+
+```python
+from mqt.core.mlir import OutputFormat, QIRProfile, compile_program, sample
+
+source = """OPENQASM 3;
+include "stdgates.inc";
+qubit[2] q;
+h q[0];
+bit first = measure q[0];
+if (first) { x q[1]; }
+bit second = measure q[1];
+"""
+bitcode = compile_program(source, output=OutputFormat.QIR_ADAPTIVE).to_bitcode()
+program = compile_program(bitcode)
+assert program.profile is QIRProfile.ADAPTIVE
+counts = sample(program, shots=100, seed=7)
+assert sum(counts.values()) == 100
+assert set(counts) == {"00", "11"}
+```
+
+Only execute trusted QIR. Pass LLVM assembly, bitcode, a `.ll` or `.bc` path, or
+a `QIRProgram` to `compile_program`. Use `QCProgram.from_qir` with text or bytes
+to inspect the program before optimization. MQT Core reads QIR 1.0, 2.0, and
+2.1, including Adaptive programs with static qubit and result references. See
+the
+[QIR input requirements](https://mqt.readthedocs.io/projects/core/latest/mlir/mqt_compiler_collection.html#compile-a-qir-program)
+for supported calls and control flow.
+
+### Keep the physical qubit assignment in `jeff`
+
+A program placed on hardware qubit 5 still uses that site after you save and
+restore it. MQT Core stores the site identifier and any placement and routing
+layouts in
+[`jeff` metadata](https://mqt.readthedocs.io/projects/core/latest/jeff.html).
+
+```python
+from mqt.core.mlir import JeffProgram, QCProgram
+
+program = QCProgram.from_openqasm_str('OPENQASM 3; include "stdgates.inc"; x $5;')
+data = program.to_qco().to_jeff().to_bytes()
+restored = JeffProgram.from_bytes(data).to_qco()
+assert "qco.static 5" in restored.ir
+```
+
+The `jeff` importer also understands register splits and joins at runtime,
+qubits transferred between slots, and helpers that return new qubits or register
+views. To pipe a binary program into another tool, omit `-o` or use `-o -` with
+`mqt-core compile --emit=jeff`. To write a file named `-`, pass `-o ./-`
+explicitly.
+
+### Read overlapping registers in Qiskit
+
+With `mqt-core[qiskit]`, you can read the same classical bit in two registers.
+Here the measured bit is the high bit of `left` and the low bit of `right`.
+
+```python
+from qiskit import QuantumCircuit
+from qiskit.circuit import ClassicalRegister, Clbit
+
+from mqt.core import ddsim
+from mqt.core.plugins.qiskit import DDSIMBackend
+
+backend = DDSIMBackend(device=ddsim.open_device(2))
+circuit = QuantumCircuit(1)
+circuit.add_bits([Clbit() for _ in range(3)])
+circuit.add_register(ClassicalRegister(bits=circuit.clbits[:2], name="left"))
+circuit.add_register(ClassicalRegister(bits=circuit.clbits[1:], name="right"))
+circuit.x(0)
+circuit.measure(0, 1)
+
+sampler = backend.sampler(default_shots=4)
+data = sampler.run([circuit]).result()[0].data
+assert data.left.get_counts() == {"10": 4}
+assert data.right.get_counts() == {"01": 4}
+```
+
+Use `backend.sampler()` for overlapping, reordered or partial registers.
+Qiskit's generic `BackendSamplerV2` assumes contiguous slices. Raw counts and
+memory use flat bitstrings in circuit order for these circuits. To compile for a
+primitive, request `backend.compile(circuit, output=OutputFormat.QISKIT)`. The
+default `backend.compile(circuit)` produces a payload for `backend.run`. If you
+check concrete types, `backend.sampler()` and `backend.estimator()` now return
+`QDMISampler` and `QDMIEstimator`.
+
+When exporting a placed program, Qiskit wire indices follow the physical site
+IDs. Sites 1, 2 and 5 give a six-wire circuit even though `target.num_sites` is
+three.
+
+### Run PennyLane 2 QNodes on DDSIM
+
+Install `mqt-core[pennylane2]` for the PennyLane 2 beta on CPython 3.12–3.14
+without free threading. Keep `mqt-core[pennylane]` for PennyLane Classic. This
+QNode flips wire 0 and reads it first, so every shot gives `10`.
+
+```python
+import pennylane2 as qp
+
+device = qp.device("mqt.ddsim.default", wires=2, seed=0)
+
+
+@qp.qnode(device, shots=32)
+def flip_first_wire():
+    qp.X(0)
+    return qp.counts(wires=[0, 1])
+
+
+print(flip_first_wire())
+```
+
+Reverse the wire list in `qp.counts` to get `01`. To compile a tape directly,
+pass it to `QCProgram.from_pennylane`. The
+[PennyLane guide](https://mqt.readthedocs.io/projects/core/latest/qdmi/pennylane_device.html)
+also covers temporary wires and Catalyst.
+
+### Exchange a CUDA-Q kernel through Quake
+
+A CUDA-Q kernel can run through the
+[QDMI endpoint](https://mqt.readthedocs.io/projects/core/latest/qdmi/cudaq.html)
+or travel as Quake bytecode to another Python process. The file route also keeps
+the two MLIR runtimes separate when their builds are incompatible.
+
+Install `mqt-core[cudaq]` on a supported platform. In an empty directory, run
+this script to save the specialized kernel.
+
+```python
+import cudaq
+
+
+@cudaq.kernel
+def flip_first_qubit():
+    q = cudaq.qvector(2)
+    x(q[0])
+    mz(q)
+
+
+module = cudaq.synthesize(flip_first_qubit).qkeModule
+with open("flip.qke", "wb") as stream:
+    module.operation.write_bytecode(stream, desired_version=4)
+```
+
+In a **new Python process** in the same directory, load and sample the kernel.
+
+```python
+from pathlib import Path
+
+from mqt.core import ddsim
+from mqt.core.mlir import QCProgram, sample
+
+kernel = QCProgram.from_quake(Path("flip.qke").read_bytes())
+counts = sample(kernel, target=ddsim.open_device(2), shots=32)
+assert counts == {"01": 32}
+```
+
+The first qubit is the one that flipped. MQT Core places bit zero on the right,
+so the count string is `01`. The same kernel sampled with `cudaq.sample` reports
+`10` in allocation order.
+
+### Score a ripple-carry adder
+
+Use the built-in reference sum to check the observed success probability without
+simulating a second circuit. Here the incoming carry turns 3 + 4 into 8.
+
+```python
+from mqt.core.bench import from_manifest_json, ripple_carry_adder
+
+adder = ripple_carry_adder.RippleCarryAdder(ripple_carry_adder.Options(addend="011", accumulator="100", carry_in=True))
+restored = from_manifest_json(adder.manifest_json)
+assert restored.case_id == adder.case_id
+assert adder.expected_result == "1000"
+print(f"{adder.evaluate({'1000': 8, '0000': 2}).success_probability:.0%}")
+```
+
+Eight correct results out of ten give `80%`. The new module-level
+`from_manifest_json` and `from_instance_specification_json` readers replace the
+class methods. They choose the benchmark family from the JSON. A manifest also
+checks the case ID.
+
+### Estimate an amplitude from counts
+
+Prepare a state with probability 0.6 of measuring one of two marked outcomes.
+Canonical quantum amplitude estimation uses four phase bits here, so its answer
+lies on a discrete grid.
+
+```python
+from mqt.core.bench import qae
+from mqt.core.mlir import sample
+
+problem = qae.Problem(good_states=["01", "10"], amplitude=0.6)
+case = qae.QAE(qae.Options(problem=problem, method=qae.Canonical(precision=4)))
+counts = sample(case.generate(), shots=512, seed=17)
+print(round(case.evaluate(counts).estimate, 3))
+```
+
+With this seed the estimate rounds to `0.5`. Increase `precision` for a finer
+grid. The
+[benchmark catalog](https://mqt.readthedocs.io/projects/core/latest/benchmarks.html)
+also shows how to combine independent rounds for maximum-likelihood estimation
+or choose the next round from the previous counts. Other new examples include
+Deutsch–Jozsa, Simon, a configurable VQE ansatz and GHZ preparation with
+measurement feedback.
+
+### Benchmark a route with a known optimum
+
+How many SWAPs are needed to run a circuit on a given device? Generate a circuit
+and its reference route together. Give only the circuit and target to the
+router.
+
+```python
+from mqt.core.bench.routing import Routing
+from mqt.core.mlir import CompilerTarget
+
+gate = CompilerTarget.OperationCapability
+target = CompilerTarget(
+    sites=6,
+    connectivity=CompilerTarget.Connectivity([(0, 1), (1, 2), (2, 3), (3, 4), (4, 5), (0, 5), (1, 4)]),
+    native_operations=CompilerTarget.NativeOperations([gate("u", 1, 3), gate("cx", 2, 0), gate("gphase", 0, 1)]),
+)
+case = Routing(target, depth=16, seed=6, swaps=2)
+program = case.generate()
+print(case.initial_layout, case.swaps)
+```
+
+This circuit needs exactly two adjacent SWAPs when the router preserves the
+gates and their order on each wire. Initial and final layouts are free. The
+bound no longer applies once synthesis can rewrite gates. See the
+[routing benchmark](https://mqt.readthedocs.io/projects/core/latest/benchmarks.html#benchmark-qubit-routing)
+for the construction.
+
+Target compilation now compares candidate circuits after native synthesis. It
+minimizes the two-qubit gate count first, then two-qubit depth, total wire depth
+and total gate count. You may see a deeper circuit with fewer entangling gates.
+Revisit tests that assume a particular route or compare total depth alone.
+
+### Build a controlled gate from its matrix
+
+Use one `DDPackage.gate` call for a local gate or its controlled version. This
+example prepares a Bell state and reads a single amplitude directly from its
+decision diagram.
+
+```python
+import numpy as np
+
+from mqt.core.dd import DDPackage
+
+dd = DDPackage(2)
+h = np.array([[1, 1], [1, -1]], dtype=np.complex128) / np.sqrt(2)
+x = np.array([[0, 1], [1, 0]], dtype=np.complex128)
+state = dd.matrix_vector_multiply(dd.gate(h, [0]), dd.zero_state(2))
+cx = dd.gate(x, [1], controls=[0])
+bell = dd.matrix_vector_multiply(cx, state)
+assert np.isclose(bell[3], 1 / np.sqrt(2))
+```
+
+### Bind Boolean and integer inputs
+
+Use `bind_parameters` for Boolean and integer inputs as well as floating-point
+inputs. If a QC or QCO program has no named inputs, `arg0` refers to the first
+remaining argument. Read `parameters` again after a partial binding.
+
+```python
+from mqt.core.mlir import QCProgram
+
+program = QCProgram.from_mlir_str("""
+module {
+  func.func @main(%flag: i1, %n: i64) -> (i1, i64) attributes {mqt.entry_point} {
+    return %flag, %n : i1, i64
+  }
+}
+""")
+assert program.parameters == ["arg0", "arg1"]
+program.bind_parameters({"arg0": True})
+assert program.parameters == ["arg0"]
+program.bind_parameters({"arg0": 42})
+assert program.parameters == []
+```
+
+### Update Python program calls
+
+If you pin NumPy 1.x, update that pin before installing the Qiskit or PennyLane
+Classic extra. Both require NumPy 2 or newer. The minimum depends on your Python
+version.
+
+| In 4.2                                                 | In 4.3                                                                                           |
+| ------------------------------------------------------ | ------------------------------------------------------------------------------------------------ |
+| `mqt.core.__version__` or `mqt.core.version_info`      | `importlib.metadata.version("mqt.core")` returns the installed version as a string.              |
+| `qc.num_gates()` or `qco.gate_counts()`                | `qc.inspect().num_gates` or `qco.inspect().gate_counts`                                          |
+| `program.control_flow_counts()`                        | `program.inspect().control_flow_counts`                                                          |
+| `qco.sample(shots, seed)` or `qir.sample(shots, seed)` | `sample(program, shots, seed)`                                                                   |
+| `qir.simulate()`                                       | `simulate(qir)`                                                                                  |
+| `qco.expectation_values(observables)`                  | `expectation_values(qco, observables)`                                                           |
+| `target.supported_gates`                               | `target.operations` lists capabilities. Query one with `target.supports_operation(name, arity)`. |
+| `backend.validate_circuit(circuit)`                    | `serialize_program(circuit, target=backend.target_environment)` for a placed native circuit.     |
+
+Import `importlib.metadata` for the version check and the program functions from
+`mqt.core.mlir`. For several counts, call `inspect()` once and reuse its
+snapshot. The single- and two-qubit gate counts are also properties of that
+snapshot. Keep `qco.simulate(initial_state, dd_package)` when you want a
+decision diagram. When writing OpenQASM or IQM JSON files, catch `OSError` for
+operating system I/O errors. Direct QIR execution accepts LLVM text, bitcode and
+files. Only execute trusted QIR.
+
+Pass `seed=None` for fresh randomness and an integer from 0 through `2**32 - 1`
+to replay a simulator run. Zero is now a reproducible seed. Keep the worker
+setting and shot count fixed for replay. Use `seed_simulator` on Qiskit
+backends. Set the compilation seed separately in `CompilationOptions`.
+
+### Open a device and reuse the session
+
+Replace `qdmi.device_ids()` and `qdmi.open_device(identifier)` with a session.
+For a third-party driver, pass `driver_path` and credentials to `Session`. Build
+a target from the open device in place of `CompilerTarget.from_device_id`.
+
+```python
+from mqt.core import qdmi
+from mqt.core.mlir import CompilerTarget
+
+session = qdmi.Session()
+print(session.device_ids)
+device = session.get_device("mqt.ddsim.default")
+target = CompilerTarget.from_device(device)
+print(target.num_sites)
+```
+
+With the builtin driver, `qdmi.builtin_driver.registered_device_ids()` lists
+configured IDs offline.
+`qdmi.builtin_driver.open_device(identifier, **settings)` opens just the
+selected device. To see which installed Python packages supply manifests, call
+`mqt.core.qdmi_discovery.installed_manifests()`. Register manifests before
+opening or listing devices. For compilation-only devices, use
+`target.to_qiskit()` to export a Qiskit target. Check
+`device.supported_program_formats()` before creating a job. Superconducting
+device models now reject job creation immediately.
+
+| Caller                 | Opening by ID                                                         | Reusing an open device               |
+| ---------------------- | --------------------------------------------------------------------- | ------------------------------------ |
+| Qiskit                 | `QDMIBackend.from_device_id(identifier, session_parameters=settings)` | `QDMIBackend(device=device)`         |
+| PennyLane              | `QDMIDevice(device=identifier, wires=2, session_parameters=settings)` | `QDMIDevice(device=device, wires=2)` |
+| CUDA-Q Python endpoint | `set_target(identifier, session_parameters=settings)`                 | `set_target(device)`                 |
+
+In Qiskit, wrap former `**settings` in `session_parameters` on both
+`from_device_id` and `provider.get_backend_by_device_id`. Drop `device_id` from
+the constructor when passing a handle. In PennyLane, replace `device_id=` with
+`device=`. Pass session overrides only when opening by ID. With the native
+CUDA-Q target, choose a device by ID and configure its manifest.
+
+### Move session and job options to the right call
+
+Replace `custom1` through `custom5` with typed slot mappings. For example, the
+low-level replacement for `custom1="2"` on a DDSIM session is
+`custom_parameters={CustomSessionParameter.CUSTOM1: "2"}`. Prefer
+`ddsim.open_device(2)` for that case. Import `CustomSessionParameter` and
+`CustomJobParameter` from `mqt.core.qdmi`.
+
+- Pass `custom_parameters` to `Session`, the builtin driver's `open_device`,
+  `device.submit_job`, `device.try_submit_job` and `submit_program`. Session
+  keys come from `CustomSessionParameter` and job keys from
+  `CustomJobParameter`. Omit unused keys. The JSON manifest still uses `custom1`
+  through `custom5`.
+- Pass provider job mappings as `job_parameters` to generic Qiskit backends,
+  PennyLane devices and the CUDA-Q Python endpoint. For DDSIM,
+  `ddsim.job_parameters(max_workers=1)` creates a serial execution mapping. Set
+  `seed` separately. PennyLane's `DDSIMDevice` takes `num_qubits`, `max_workers`
+  and `seed` directly in place of session and job mappings.
+- For Qiskit provider subclasses, declare named defaults in `_job_options`.
+  Change `_job_parameters(options)` to accept the effective values as keyword
+  arguments and return a mapping keyed by `CustomJobParameter`.
+- For remote devices, check `device.job_parameter_support().reservation_id`
+  before passing `reservation_id`. Set `request_timeout_ms` in session settings
+  to limit each request to the provider. The builtin driver accepts `project_id`
+  and `backend` as session overrides. The corresponding manifest fields are
+  `request-timeout-ms`, `project-id` and `backend`.
+- To resume declined entries in Qiskit or PennyLane, call `job.submit()`. Only
+  confirmed execution failures trigger automatic retries. If you built
+  `mqt.core.plugins.qdmi_batch.Batch` directly, subclass it and implement
+  submission, support checks, decoding and error handling. `JobFailure.stage` is
+  a `FailureStage`. String comparisons still work. Call `collect()` without
+  indices to read all current attempts.
+- Replace PennyLane's `QDMIDevice.execution_time` with a timer around the
+  execution call.
+
+### Update compiler targets and custom pipelines
+
+Pass the site count or sequence first, or use `sites=` in place of `num_sites=`.
+Move a leading target name to `name=`. For example,
+`CompilerTarget("pair", 2, **settings)` becomes
+`CompilerTarget(2, name="pair", **settings)`. The `target.num_sites` property
+stays available. Inspect `target.operations` for the capabilities of an explicit
+gate set and `target.native_operations_kind` for the support model.
+
+Omit `qco_pipeline` or pass `None` to `compile_program` for the default
+optimizer and layout tracking. Every string, even `"mqt-qco-default"`, selects a
+custom pipeline. Custom pipelines require an untargeted compilation and an
+output after QCO optimization.
+
+For `mqt-core run` and `mqt-core simulate`, return at least one measured bit or
+Boolean from source programs. To sample the final qubits of an OpenQASM program
+without explicit measurements, use `mqt.core.mlir.sample(source)` without a
+target. Both commands still submit `.ll` and `.bc` files unchanged.
+
+Move compile-only options to `mqt-core compile`. Use `--pass-pipeline` in place
+of `--passes`. Replace
+`--decompose-multi-controlled --decompose-multi-controlled-min-qubits=4` with
+`--pass-pipeline='decompose-multi-controlled{min-qubits=4},mqt-qco-default'`.
+Omit `{min-qubits=4}` for the default threshold of three.
+
+Use `qco.run_pass_pipeline(...)` in Python or `qco.runPassPipeline(...)` in C++
+with the same pipeline strings. Read gate counts from `qco.inspect()`.
+
+```python
+from mqt.core.mlir import QCProgram, VerificationVerdict, verify
+
+source = 'OPENQASM 3; include "stdgates.inc"; qubit q; rx(0.1) q; rx(0.2) q;'
+qco = QCProgram.from_openqasm_str(source).to_qco()
+qco.run_pass_pipeline("merge-single-qubit-rotation-gates")
+assert qco.inspect().num_gates == 1
+assert verify(source, qco).verdict == VerificationVerdict.EQUIVALENT
+```
+
+| Previous Python call                            | Pipeline string                             |
+| ----------------------------------------------- | ------------------------------------------- |
+| `qco.merge_single_qubit_rotation_gates()`       | `"merge-single-qubit-rotation-gates"`       |
+| `qco.fuse_single_qubit_unitary_runs(basis="u")` | `"fuse-single-qubit-unitary-runs{basis=u}"` |
+| `qco.unroll_quantum_loops()`                    | `"func.func(quantum-loop-unroll)"`          |
+| `qco.lift_hadamards()`                          | `"hadamard-lifting"`                        |
+| `qco.reuse_qubits()`                            | `"reuse-qubits"`                            |
+| `qco.run_qubit_reuse_pipeline()`                | `"mqt-qubit-reuse"`                         |
+
+To partially unroll loops, use
+`"func.func(quantum-loop-unroll{unroll-factor=2})"`. For programs with helpers,
+try `"quantum-ipo,reuse-qubits"` to specialize calls and share workspace across
+them. Release local scratch qubits in their allocating block. Mapping and Base
+QIR require allocations in the entry block. Use
+`"quantum-ipo,inline,symbol-dce"` to inline helpers that still own scratch.
+
+Replace `elide-terminal-swaps` with `elide-permutations{terminal-only=true}`
+after `mqt-target-prepare`. Replace `qco::createElideTerminalSwapsPass()` with
+`qco::createElidePermutations({.terminalOnly = true})` in C++.
+
+### Check hand-written OpenQASM and MLIR
+
+- Unwritten OpenQASM 3 bits now read as zero in the default compatibility mode.
+  Initialize each bit on every reachable path before reading or returning it for
+  strict import. This rule includes bits in output registers.
+- Make the types of both operands of `&&` and `||` valid even when the left
+  operand determines the result. The importer skips evaluation of the unused
+  operand but checks its type. Match the widths when both bitwise operands are
+  explicitly sized unsigned integers. Shifting an unsigned integer retains its
+  width. Explicit integer casts of constant floating-point values truncate
+  toward zero.
+- In hand-written QC and QCO MLIR, mark one public, top-level function
+  definition with `mqt.entry_point` and make all helpers private. The circuit
+  and OpenQASM importers set these attributes for you.
+
+### Migrate decision diagrams
+
+Replace `single_qubit_gate`, `two_qubit_gate` and their `controlled_` and
+`multi_controlled_` variants with `gate(matrix, targets, controls=...)`. Order
+targets from most to least significant in the local matrix. Integers denote
+positive controls. Use `Control` for negative controls. Controlled gates take
+one to three targets. Keep qubit indices distinct across both lists.
+
+Drop `inc_ref_vec`, `inc_ref_mat`, `dec_ref_vec` and `dec_ref_mat`. Python
+objects keep their diagrams alive. Use one package per calculation. Mixing
+package-owned diagrams raises `ValueError`. Match nonzero vector widths for
+addition, inner products and fidelity. A matrix must act within the vector's
+width. Violating these conditions raises `ValueError` in Python and triggers a
+fatal error in C++. To copy a vector into another package on the same platform,
+use `VectorDD.from_bytes(other, state.to_bytes())`. Use `MatrixDD.from_bytes`
+for matrices. Serialization is binary only. Remove the `binary` argument and
+convert any text files to binary in 4.2 before upgrading.
+
+The width for `trace` and the mask for `partial_trace` must cover all
+represented qubits. For `matrix_kronecker`, the shifted matrix must fit the
+package. Invalid widths now raise `ValueError`.
+
+### Rebuild native clients
+
+Use CMake 3.29 or newer and rebuild against the 4.3 headers. The shared library
+ABI version (`SOVERSION`) changes from `4.2` to `4.3`. Update explicit library
+filenames and wheel repair exclusions that contain the old suffix. Libraries
+inside wheels still use unversioned filenames.
+
+The default SDK uses LLVM and MLIR 23.1.8. Source builds of the Python package
+require scikit-build-core 1.2 or newer. When embedding MQT Core, select a
+consistent SDK through `LLVM_DIR`. The Development component checks the library
+and ABI headers.
+
+For C++ benchmarks, replace the ID-only and family-specific readers with
+`mqt::bench::parseInstanceSpecificationJSON` or `mqt::bench::parseManifestJSON`.
+Check the returned `llvm::Expected<ParsedBenchmark>` before reading
+`benchmarkId`, `caseId` or `instance`.
+
+Rebuild code using `mqt::bench::QPE` because its layout changed. Include
+`mqt/Dialect/QCO/Utils/Matrix.h` in place of forward declarations of `Matrix2x2`
+and `Matrix4x4`. These now alias `SmallMatrix<2>` and `SmallMatrix<4>`. Use
+`DIM` for the dimension and pass a fixed array to `fromDiagonal`, for example
+`Matrix4x4::fromDiagonal({1., 1., 1., -1.})`. Include
+`mqt/Dialect/MQT/Utils/GatePowering.h` for `isIntegerExponent`. Builds with
+`DEPLOY=ON` require the release LLVM and MLIR SDK.
+
+### Update C++ compiler integrations
+
+QC and QCO programs share a `QuantumProgram` base class. Read
+`program.inspect().numGates` in place of `program.numGates()` and use the same
+snapshot for other counts. In MLIR module passes, replace
+`getAnalysis<QuantumProgramAnalysis>().info()` with
+`getAnalysis<QuantumProgramInfo>()`.
+
+#### Program construction and traversal
+
+- For `QCProgram::bindParameters` and `QCOProgram::bindParameters`, replace
+  named `std::map<std::string, double>` arguments with
+  `std::map<std::string, mlir::ParameterValue>`. Inline initializer lists such
+  as `{{"theta", 0.5}}` still work.
+- In the target-free `runDefaultPipeline`, omit the third argument or pass
+  `std::nullopt` to select the default. Replace
+  `populateDecomposeMultiControlledPipeline(pm, n)` with
+  `pm.addPass(mlir::qco::createDecomposeMultiControlled({.minQubits = n}))`.
+  Check that `n >= 3` or let the pass diagnose invalid values.
+- In place of `mlir::moveRegion`, check the signature conversion before calling
+  `inlineRegionBefore` and `applySignatureConversion`. Replace
+  `mqt/Support/PrettyPrinting.h` and the `printBox` helpers with
+  `moduleOp.print(stream)` and write headings to the stream.
+- Remove `QCProgramBuilder::initialize()`. Construction initializes the builder.
+  Keep `finalize()`. The installed libraries no longer include
+  `QCOProgramBuilder`. Build QC and call `std::move(program).intoQCO()` or
+  create QCO operations directly with an MLIR `OpBuilder`.
+- Pass controls as a `ValueRange` when a single control would need an extra
+  conversion. For `mlir::mqt::buildModifierBody`, supply the dialect's
+  `QubitType` and `YieldOp` template arguments. The callback receives a
+  `ValueRange` and returns QCO results or `void` for QC. The helper emits the
+  yield.
+- Replace `qtensor::TensorIterator` and `MLIRQTensorUtils` with
+  `qco::WireIterator` and `MLIRQCOUtils`. Replace `qubit()` and `tensor()` with
+  `value()`. Access controls, qubits and parameters through operation instances.
+  Wire lookups return a null value for unrelated or classical values. The QCO
+  function `walkProgramGraph`, callbacks and `WireTraversalTraits` have no
+  direct replacement.
+- Mapping handles additional idle wires automatically. In custom rewrites,
+  replace `IfOp::replaceWithAdditionalQubits` and
+  `IndexSwitchOp::replaceWithAdditionalTargets` by building a replacement with
+  the extra wires and moving the regions with
+  `RewriterBase::inlineRegionBefore`.
+
+#### Targets and passes
+
+- Check target attributes with `CompilerTarget::create(attribute)` before using
+  them. The attribute verifier no longer checks target semantics.
+- Pass the optional name last in
+  `CompilerTarget::create(sites, connectivity, native, std::nullopt, "pair")`.
+  `distanceMatrix()` returns `llvm::ArrayRef<uint32_t>`. Replace
+  `mlir::nativeRAlias(name)` with `mlir::nativeGateAlias(name)` from
+  `mqt/Compiler/NativeGates.h`. Check the optional result and its
+  `canonicalName` before reading the fixed R angle at `*alias->parameters[0]`.
+- Call `attachTargetEnvironment(moduleOp, environment)` before running the pass
+  manager. Replace `populateTargetCompilationPipeline` with
+  `pm.addPass(createLowerForTargetPass(mapping, preserveUnitary))` to route and
+  synthesize once. Replace `populateTargetSynthesisPipeline` with
+  `pm.addPass(createSynthesizeForTargetPass(mapping))` for synthesis alone. Use
+  `createCompileForTargetPass` for automatic site selection and comparison of
+  candidate routes.
+- Set `.useTarget = true` in the options for `createCombineControlledGates`,
+  `createDecomposeMultiControlled`, `createFuseSingleQubitUnitaryRuns` and
+  `createFuseTwoQubitGates` in place of passing a target to the factory.
+- Register simplifications with `qco::populateFixedGatePatterns(patterns)` and
+  `qco::populateSingleQubitRotationPatterns(patterns)` in place of per-gate
+  `getOptimizationPatterns` hooks.
+- Use `mqt::normalizeGlobalPhases(moduleOp, dropEntryPhase)` to control the
+  entry phase. This function and `QCProgram::normalizeGlobalPhases()` return
+  `void`. Keep checking the result of `QCOProgram::normalizeGlobalPhases()` for
+  wire linearity. `synthesizeUnitary1QEuler` emits phase corrections and returns
+  an MLIR wire in place of `SynthesizedUnitary1Q`.
+- Build a complete permutation including idle slots with
+  `Layout<T>::fromMapping(mapping)` or shuffle it with `random(width, seed)`.
+  Replace `nProgramQubits()` and `nHardwareQubits()` with `size()` and remove
+  calls to `add` and `hasProgramAt`. `qco::Graph` is an adjacency map. Insert
+  edges with `graph[u].push_back(v)` and use `qco::findCycle(graph)`, which
+  returns an empty vector when no cycle exists.
+
+#### Gate matrices and native synthesis
+
+- In `mlir::qc::StandardGate`, replace `U3` with `U` and `ISWAP` with `iSWAP`.
+  Use `R` with the fixed angle and phase from `mlir::nativeGateAlias("gpi")` or
+  `mlir::nativeGateAlias("gpi2")` for GPi and GPi2.
+- Replace `hasCompileTimeKnownUnitaryMatrix()` and the subsequent lookup with
+  one optional query such as `gate.getUnitaryMatrix<Matrix2x2>()`.
+  `GPhaseOp::unitaryMatrix` returns a complex scalar in place of `Matrix1x1`.
+  For generic gates, replace `getUnitaryMatrix1x1` with
+  `getUnitaryMatrix<DynamicMatrix>()` and check the dimension. For RCCX, replace
+  `getUnitaryMatrix8x8(out)` with `getUnitaryMatrix<DynamicMatrix>()` and copy
+  the cached matrix before modifying it.
+- Use ordinary assignment for dynamic matrices, construct them from adjoints
+  directly and supply dynamic blocks to `setBottomRightCorner`. Pass the
+  original gate and its wire indices to `premultiplyByEmbedded2Q`, even for two
+  wires. Remove preliminary reordering if you also pass reversed indices.
+- Use `qco::powerUnitary` for principal powers of unitary matrices. Handle an
+  empty result when rounding obscures the side of the negative real axis.
+  General complex eigenpair APIs are gone. For finite exponents, replace
+  `mlir::mqt::isEvenExponent(p)` with
+  `mlir::mqt::reduceGateExponent(p, 2) == 0`.
+- Check the optional result of `TwoQubitBasisDecomposer::create(basis)`. It
+  supports exact synthesis with super-controlled bases. Pass the target Weyl
+  decomposition to `twoQubitDecompose`. Read
+  `TwoQubitNativeDecomposition::initial` and `steps` in circuit order in place
+  of `singleQubitFactors`, `entanglerParameters` and `numBasisUses`. The free
+  matrix reconstruction helper is gone.
+- Use `CompilerTarget::supports` for ordered placements in place of
+  `NativeCostAnalysis::nativeOrientation` and `entanglerOrientation`. Pass a
+  rotation count to the runtime `NativeCostAnalysis::select` overload.
+- The QCO helpers `checkDeadGate`, `tryEliminateDeadGateValue`, `remEuclid`,
+  `foldPauliAngle` and `FoldedPauliAngle` are now private.
+- Pass 16 real entries in row-major order to `symmetricEigenDecomposition4x4`.
+  It reads the lower triangle. Replace row, column and component helpers on
+  `Matrix4x4` with `entries()` or direct element access.
+
+### Update C++ import and export code
+
+Parse OpenQASM before passing it to a compiler pipeline. `CompilerInput` accepts
+`QCProgram`, `QCOProgram`, and `JeffProgram`. For text, call
+`QCProgram::fromOpenQASMString(source)` and handle the `llvm::Expected`. For a
+path, use `loadCompilerInput`. `OpenQASMProgram` remains an output type. Read
+the emitted OpenQASM or IQM JSON string from the `.source` field. Keep its owner
+alive when borrowing the string. Use `module()` to borrow the MLIR module. Pass
+only QIR to `detectQIRFormat(payload)` and handle the returned
+`llvm::Expected<QDMI_Program_Format>`.
+
+Compile for your target or call
+`mlir::attachTargetEnvironment(program.module(), env)` before export. Direct
+calls to `intoOpenQASM2()`, `intoOpenQASM3()`, and `intoQIR(profile)` read the
+target from the module. Handle incompatible versions, profiles, or encodings
+when creating a `PayloadSpecification`. Its `compilerOutput()` returns
+`std::optional<ProgramFormat>` and is empty for external formats such as QPY.
+
+Use `QCProgram::intoQIR` in place of `QIRProgramBuilder`. Replace both
+`intoBitcode` overloads with `intoLLVMIR` for in-memory output. The result is a
+binary string that can contain null bytes, so pass its exact size to the
+consumer.
+
+```cpp
+auto bitcode = std::move(program).intoLLVMIR(mlir::PayloadEncoding::Binary);
+if (mlir::succeeded(bitcode)) {
+  output.write(bitcode->data(), bitcode->size());
+}
+```
+
+For file output, keep using `writeBitcode(path)`. The Python methods
+`to_bitcode()` and `write_bitcode(path)` are unchanged.
+
+### Update custom compiler passes
+
+| 4.2                                                                 | 4.3                                                                                                                                                                 |
+| ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `qc-to-qir-base` or `qc-to-qir-adaptive`                            | `qc-to-qir{profile=base}` or `qc-to-qir{profile=adaptive}`. Adaptive is the default.                                                                                |
+| `set-qir-attributes-and-metadata{use-adaptive=false}`               | `set-qir-attributes-and-metadata{profile=base}`. Use `profile=adaptive` for the Adaptive Profile.                                                                   |
+| `createQCToQIRBase()`                                               | `mlir::createQCToQIR({.profile = mlir::QIRProfile::Base})` from `mqt/Conversion/QCToQIR/QCToQIR.h`. Link `MLIRQCToQIR` and register with `mlir::registerQCToQIR()`. |
+| `drop-global-phases`                                                | `normalize-global-phases{drop-entry-phase=true}` to preserve relative phases in controlled operations.                                                              |
+| `translateQCToOpenQASM2` or `translateQCToOpenQASM3`                | Use the consuming `QCProgram` methods or [prepare a verified module for `qc::emitOpenQASM`](https://mqt.readthedocs.io/projects/core/latest/mlir/OpenQASM.html).    |
+| `populateQCExportPipeline` and `mqt::legalizePayloadControlFlow`    | Use `populateQCCleanupPipeline` and add `mqt::createLegalizeControlFlow()` to the pass manager.                                                                     |
+| `getNumBodyUnitaries()` and `getBodyUnitary(i)`                     | Iterate over `op.getBody()->getOps<UnitaryOpInterface>()` using the QC or QCO interface.                                                                            |
+| `getTiedResult`, `getTiedQubit`, or `getTiedTarget` on QCO branches | Pass values to `getOutputForInput` or `getInputForOutput`. Use the branch block for a particular arm.                                                               |
+
+The OpenQASM frontend implementation headers `Frontend.h` and `GateCatalog.h`
+are private. Include `mqt/Target/OpenQASM/TranslateOpenQASMToQC.h` for
+`translateOpenQASMToQC` and the gate policy. Apply any application-specific
+input limits before import. `OpenQASMImportOptions::maxOperations` was removed.
+
+Use `QCProgram::intoOpenQASM2` in place of
+`populateOpenQASM2PreparationPipeline`. For a custom pipeline, add
+`mlir::mqt::createPromoteClassicalMemory()` and
+`mlir::qc::createPrepareOpenQASMExport({.openqasm2 = true})` before emission.
+
+### Update low-level QIR integrations
+
+Recompile saved native QIR if it calls `gpi` or `gpi2` with both angles of an
+`R` gate. The new signatures take only the axis angle in radians and the qubit
+pointer, as in `__quantum__qis__gpi__body(double, ptr)`.
+`__quantum__qis__sqrt_iswap__body(ptr, ptr)` takes just the two qubits.
+
+- Remove dependencies on `MLIRQIRProgramBuilder`, `MLIRQIRTranslation`, and
+  `mqt/Target/QIR/Export.h`. Include `mqt/Conversion/QCToQIR/Capabilities.h` for
+  the capabilities API and use `qir::MODULE_FLAGS` for the former
+  `OPTIONAL_CAPABILITIES` table.
+- Pass `mlir::QIRProfile` in place of a Boolean to `populateQIRCleanupPipeline`
+  and `runQIRCleanupPipeline`.
+- Set `LoweringState::profile` before calling
+  `prepareClassicalResults(moduleOp, state)`. Use gate-specific symbol getters
+  such as `mlir::qir::getFnNameX(controls)` in place of `selectQISFunctionName`.
+  Use `mlir::qir::emitOutputRecording` to emit labels and recording calls
+  together.
+- Check sampling eligibility with `qir::hasStaticReadout`. The runtime
+  determines the readout order during execution. Drop `emitHeader` from JIT
+  sampling calls and call `runtime().outputProgramHeader()` if you need a
+  header. Measure one qubit per `Runtime::measure` call.
+- When reading captured results, accept a QIR 2.0 `ARRAY` header followed by one
+  `RESULT` per bit alongside the QIR 2.1 `RESULT_ARRAY` form.
+
+### Update native device and decision diagram code
+
+Rebuild native clients against the new headers. The layouts of `dd::Package`,
+`dd::UniqueTable` and DD edges changed.
+
+#### QDMI and simulation
+
+- Replace `qdmi::Session::openDevice(id, config)` with
+  `qdmi::Session::create(config)`. Check its `llvm::Expected` before calling
+  `session->getDevice(id)`. For the builtin driver, use
+  `qdmi::builtin_driver::registeredDeviceIds()` in place of
+  `registeredQDMIDeviceIds()` and `qdmi::builtin_driver::openDevice(id)` to open
+  a single definition. Replace `compilerTargetFromDeviceId` with
+  `compilerTargetFromDevice(device)`.
+- Pass `qdmi::JobParameters{.shots = shots, .custom = {c1, c2}}` in place of
+  positional shot and custom arguments to `submitJob`, `trySubmitJob`,
+  `supportsJob`, `submitProgram` and `trySubmitPrograms`. For source input,
+  place the parameters before `format` and `options`. For staged submission, use
+  `tryPrepareJob` and then submit the prepared job.
+- Pass arrays or vectors to QDMI operation queries that take spans of sites or
+  doubles. Replace the removed property traits with standard facilities such as
+  `std::ranges::contiguous_range` and `std::optional<T>::value_type`. Use the
+  standard operation parameter domain property in place of `CUSTOM2`.
+- Use `qdmi::openDDSIMDevice(2)` for a two-qubit session. The implementation
+  class `qdmi::dd::Device` and `qdmi::Singleton` are gone. Treat job IDs as
+  opaque strings and use the reported buffer size. Set
+  `QDMI_DEVICE_JOB_PARAMETER_SEED` to a `uint32_t` for replay.
+- `mlir::qco::sample` now returns counts only. Drop `shotResults` and migrate
+  calls to `sampleShots` that only need counts. There is no replacement for
+  individual QCO shot output. Update function pointers for the optional
+  `uint32_t` seed and final worker callback.
+
+#### Decision diagrams
+
+- Replace the fixed-arity builders, `DDAdapter.h` and the QCO gate wrappers with
+  `dd::Package::makeGateDD(matrix, targets, controls)`. Use flat row-major
+  entries, `dd::CVec` and `dd::getMatrixEntries`. `makeDDFromMatrix` takes a
+  flat span or a dimension and an entry callback. For positive control indices
+  use `makeControlledGateDD`. Check the returned `llvm::Expected`.
+- `dd::Controls` is a vector. Use `emplace_back`, sort explicitly if needed and
+  replace `dd::CompareControl` lookups with
+  `std::ranges::find(controls, q, &dd::Control::qubit)`.
+- Use `a.approximatelyEquals(b)` for the former edge comparison. Equality now
+  checks node and weight identity. `dd::ComplexTable` replaces the real-number
+  table. Read components with `real()` and `imag()`.
+- Include `dd/Package.hpp` and call `package.applyGlobalPhase(state, angle)` to
+  update a state in place. Check the result of `measurementProbabilities` in
+  place of `determineMeasurementProbabilities`. Replace
+  `performCollapsingMeasurement(state, i, p, measureZero)` with
+  `collapse(state, i, !measureZero, p)`. Use `resetQubit` for a reset.
+- Drop the final `true` argument from `applyOperation`. For a right product
+  (formerly `false`), use `multiply(input, operation)`. Retain the result with
+  `incRef` before releasing the old input with `decRef`.
+- Replace `getRootSet` with `holdsReference` or `numReferencedDDs`. Remove
+  compute-table sizes from `DDPackageConfig`. Use `UniqueTable::getStats(level)`
+  and check the returned `llvm::Expected<dd::TableStatistics>`. Use `clear()` to
+  reset IDs along with the table.
+- Include `dd/ComputeTable.hpp` for both arities. Use
+  `ComputeTable<Result(L, R)>` in place of `ComputeTable<L, R, Result>` and
+  `ComputeTable<Result(T)>` in place of `UnaryComputeTable<T, Result>`.
+- Pass `edge, width, callback, threshold` to `dd::traverseMatrix` and handle the
+  returned `llvm::Error`. Apply index offsets in the callback and include any
+  initial scale in the root weight. Replace `dd::intToBinaryString` with
+  `std::format("{:0{}b}", value, width)` for positive widths.
+- Replace `Package::transfer` by writing `dd::serialize(edge, stream)` to an
+  `llvm::raw_ostream` and reading the bytes in the destination package with
+  `deserialize<dd::vNode>(bytes)` or `deserialize<dd::mNode>(bytes)`. Pass an
+  `llvm::StringRef` and check the returned `llvm::Expected`. Drop filename
+  overloads and format flags.
+- Ancilla and garbage reduction, magnitude addition, matrix comparison helpers
+  and the package statistics report have no direct replacements.
+- Check the `llvm::Expected` returned by `kronecker`, `trace` and `partialTrace`
+  before using the result.
 
 ## [4.2.1]
 
@@ -1590,6 +2545,7 @@ It also requires the `uv` library version 0.5.20 or higher.
 
 <!-- Version links -->
 
+[4.3.0]: https://github.com/munich-quantum-toolkit/core/compare/v4.2.1...v4.3.0
 [4.2.1]: https://github.com/munich-quantum-toolkit/core/compare/v4.2.0...v4.2.1
 [4.2.0]: https://github.com/munich-quantum-toolkit/core/compare/v4.1.1...v4.2.0
 [4.1.0]: https://github.com/munich-quantum-toolkit/core/compare/v4.0.0...v4.1.0
