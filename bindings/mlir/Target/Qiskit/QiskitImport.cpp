@@ -15,13 +15,10 @@
 #include "mqt/Dialect/MQT/IR/MQTAttributes.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/MQT/IR/QubitLayout.h"
-#include "mqt/Dialect/MQT/Utils/Angles.h"
-#include "mqt/Dialect/MQT/Utils/ConstantFolding.h"
 #include "mqt/Dialect/MQT/Utils/DenseUnitary.h"
 #include "mqt/Dialect/MQT/Utils/Parameters.h"
 #include "mqt/Dialect/QC/Builder/QCProgramBuilder.h"
 #include "mqt/Dialect/QC/IR/QCDialect.h"
-#include "mqt/Dialect/QC/IR/QCInterfaces.h"
 #include "mqt/Dialect/QC/IR/QCOps.h"
 #include "mqt/Dialect/QC/Translation/StandardGate.h"
 #include "mqt/Support/IntegerExpressions.h"
@@ -42,7 +39,6 @@
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/UB/IR/UBOps.h"
 #include "mlir/IR/Attributes.h"
-#include "mlir/IR/Block.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/BuiltinTypes.h"
@@ -494,7 +490,7 @@ void ExpansionBudget::definition(Summary& parent, const CircuitReader& body,
       std::max(parent.definitionDepth, summary.definitionDepth + 1U);
   parent.controlFlowDepth =
       std::max(parent.controlFlowDepth, summary.controlFlowDepth);
-  if (!gate || body.numQubits() == 0U) {
+  if (!gate) {
     duplicatesBody = true;
     parent.add(summary.operations);
   } else if (!std::exchange(entry->second.materialized, true)) {
@@ -700,34 +696,6 @@ emitModifiedOperation(mlir::qc::QCProgramBuilder& builder,
         emitModifiers(emitModifiers, instruction.modifiers.size(),
                       targetArguments);
       });
-}
-
-/// A fractional power acts on the combined scalar phase. Distributing it
-/// over individual phases can change the principal branch.
-static void foldScalarModifierBody(mlir::qc::QCProgramBuilder& builder) {
-  auto* body = builder.getInsertionBlock();
-  auto gates = body->getOps<mlir::qc::UnitaryOpInterface>();
-  if (llvm::hasSingleElement(gates)) {
-    return;
-  }
-  mlir::mqt::ConstantPhase sum;
-  for (auto gate : gates) {
-    auto phase = llvm::dyn_cast<mlir::qc::GPhaseOp>(gate.getOperation());
-    if (!phase) {
-      return;
-    }
-    const auto angle = mlir::mqt::valueToDouble(phase.getTheta());
-    if (!angle || !mlir::mqt::isValidGlobalPhaseAngle(*angle)) {
-      return;
-    }
-    sum.add({*angle});
-  }
-  for (auto phase :
-       llvm::make_early_inc_range(body->getOps<mlir::qc::GPhaseOp>())) {
-    phase.erase();
-  }
-  // An empty definition is the identity, even under a control.
-  builder.gphase(sum.reduced());
 }
 
 /// Return a root qubit; native imports create static qubits on first use.
@@ -1822,35 +1790,14 @@ void translateCircuit(mlir::qc::QCProgramBuilder& builder,
   const auto translateGate = [&](size_t index, const Instruction& instruction) {
     const auto& definition =
         checkedDefinition(circuit, index, instruction, definitionDepth);
-    if (definition.numClbits() != 0U) {
-      throw std::runtime_error(
-          "Qiskit Gate definitions must not contain classical bits");
-    }
-    const auto qubits = llvm::map_to_vector(instruction.qubits, getQubit);
-    // A unitary function requires a qubit argument. Emit a scalar gate's
-    // phases inside its modifiers so controls retain the relative phase.
-    if (definition.numQubits() == 0U) {
-      if (checkExpansion) {
-        checkSuffix(index);
-      }
-      emitModifiedOperation(
-          builder, instruction, qubits, [&](mlir::ValueRange) {
-            ImportedVariables gateVariables;
-            translateCircuit(builder, definition, {}, {}, {}, {}, {}, {},
-                             localParameters, globalParameters, gateState,
-                             definitionDepth + 1U, controlFlowDepth,
-                             gateVariables,
-                             /*gateDefinition=*/true);
-            if (!instruction.modifiers.empty()) {
-              foldScalarModifierBody(builder);
-            }
-          });
-      return;
-    }
     auto known = gateState.gates.find(&definition);
     if (known == gateState.gates.end()) {
       if (checkExpansion) {
         budget.definition(budget.root, definition, true, 0, 0);
+      }
+      if (definition.numClbits() != 0U) {
+        throw std::runtime_error(
+            "Qiskit Gate definitions must not contain classical bits");
       }
       auto definitionParameters = definition.parameters();
       llvm::SmallVector<mlir::Type> argumentTypes(definitionParameters.size(),
@@ -1898,6 +1845,7 @@ void translateCircuit(mlir::qc::QCProgramBuilder& builder,
     }
 
     auto& [function, definitionParameters] = known->second;
+    const auto qubits = llvm::map_to_vector(instruction.qubits, getQubit);
     auto operands = llvm::map_to_vector(definitionParameters, getParameter);
     emitModifiedOperation(builder, instruction, qubits,
                           [&](mlir::ValueRange targetArguments) {
@@ -1932,9 +1880,6 @@ void translateCircuit(mlir::qc::QCProgramBuilder& builder,
                                    operands);
       } else if (instruction.permutation) {
         const auto& pattern = *instruction.permutation;
-        if (pattern.empty()) {
-          break;
-        }
         auto cached = gateState.permutations.find_as(llvm::ArrayRef(pattern));
         if (cached == gateState.permutations.end()) {
           cached = gateState.permutations
