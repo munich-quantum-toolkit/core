@@ -13,6 +13,8 @@
 #include "mqt/Compiler/CompilationOptions.h"
 #include "mqt/Compiler/QDMIAdapter.h"
 #include "mqt/Compiler/ResultLayout.h"
+#include "mqt/Dialect/QC/Builder/QCProgramBuilder.h"
+#include "mqt/Support/IntegerExpressions.h"
 #include "qdmi/Parameters.hpp"
 #include "qdmi/QDMI.hpp"
 
@@ -27,14 +29,21 @@
 #include "nanobind/ndarray.h"
 #include "nanobind/stl/map.h"
 #include "nanobind/stl/optional.h"
+#include "nanobind/stl/pair.h"
 #include "nanobind/stl/shared_ptr.h"
 #include "nanobind/stl/string.h"
+#include "nanobind/stl/tuple.h"
 #include "nanobind/stl/variant.h"
 #include "nanobind/stl/vector.h"
 #include "qdmi/client.h"
 
+#include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/IR/Value.h"
+#include "mlir/Target/ClassicalExpression.h"
+
 #include "llvm/ADT/ScopeExit.h"
-#include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/StringMap.h"
+#include "llvm/ADT/StringRef.h"
 
 #include <complex>
 #include <cstddef>
@@ -42,7 +51,9 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace mqt::bindings::pennylane {
@@ -51,6 +62,101 @@ using namespace nb::literals;
 
 using Samples =
     nb::ndarray<nb::numpy, int8_t, nb::ndim<2>, nb::c_contig, nb::device::cpu>;
+
+using Expression = std::tuple<std::string, size_t, size_t>;
+using Instruction = std::variant<std::string, int64_t, Expression>;
+
+static mlir::Value predicate(mlir::qc::QCProgramBuilder& builder,
+                             mlir::Value value) {
+  if (value.getType().isInteger(1)) {
+    return value;
+  }
+  return builder.createOrFold<mlir::arith::CmpIOp>(
+      mlir::arith::CmpIPredicate::ne, value, builder.intConstant(0));
+}
+
+static mlir::Value evaluate(mlir::qc::QCProgramBuilder& builder,
+                            llvm::StringRef op, mlir::Value lhs,
+                            mlir::Value rhs) {
+  using namespace mlir::arith;
+  if (op == "logical_not") {
+    return builder.createOrFold<XOrIOp>(predicate(builder, lhs),
+                                        builder.boolConstant(true));
+  }
+  // Logical operators test truthiness. Arithmetic widens a measured bit
+  // as 0 or 1, even for signed comparisons.
+  if (op == "logical_and" || op == "logical_or" || op == "logical_xor") {
+    lhs = predicate(builder, lhs);
+    rhs = predicate(builder, rhs);
+    op = op == "logical_and"  ? "bit_and"
+         : op == "logical_or" ? "bit_or"
+                              : "bit_xor";
+  } else if (op != "bit_xor" || lhs.getType() != rhs.getType()) {
+    const auto integer = [&](mlir::Value value) {
+      return value.getType().isInteger(1)
+                 ? builder.createOrFold<ExtUIOp>(builder.getI64Type(), value)
+                 : value;
+    };
+    lhs = integer(lhs);
+    rhs = integer(rhs);
+  }
+  for (const auto& [kind, name] : BINARY_FUNCTIONS) {
+    if (name != op) {
+      continue;
+    }
+    if (auto result = mlir::mqt::buildScalarBinary(
+            builder, builder.getLoc(), kind, lhs, rhs, /*isUnsigned=*/false)) {
+      return result;
+    }
+    if (auto result = mlir::mqt::buildComparison(
+            builder, builder.getLoc(), kind, lhs, rhs, /*isUnsigned=*/false)) {
+      return result;
+    }
+    break;
+  }
+  throw nb::value_error(
+      ("Unsupported measurement operation " + op).str().c_str());
+}
+
+static std::pair<mlir::Value, bool>
+condition(mlir::qc::QCProgramBuilder& builder, const nb::object& value,
+          const llvm::StringMap<mlir::Value>& measured) {
+  const auto lookup = [&](llvm::StringRef id) {
+    auto bit = measured.lookup(id);
+    if (!bit) {
+      throw nb::value_error(
+          "A conditional gate requires a preceding measurement");
+    }
+    return bit;
+  };
+  if (!nb::cast<bool>(value.attr("has_processing"))) {
+    const nb::object inputs = value.attr("measurements");
+    if (nb::len(inputs) != 1) {
+      throw nb::value_error("Expected one unprocessed measurement");
+    }
+    return {lookup(nb::cast<std::string>(inputs[0].attr("meas_uid"))), true};
+  }
+  const auto trace =
+      nb::module_::import_("mqt.core._pennylane_condition").attr("trace");
+  const auto [ops, onOne] = nb::cast<std::pair<std::vector<Instruction>, bool>>(
+      trace(value, MAX_EXPRESSION_NODES));
+  std::vector<mlir::Value> values;
+  values.reserve(ops.size());
+  for (const auto& instruction : ops) {
+    if (const auto* id = std::get_if<std::string>(&instruction)) {
+      values.push_back(lookup(*id));
+    } else if (const auto* literal = std::get_if<int64_t>(&instruction)) {
+      values.push_back(builder.intConstant(*literal));
+    } else {
+      const auto& [op, lhs, rhs] = std::get<Expression>(instruction);
+      values.push_back(evaluate(builder, op, values.at(lhs), values.at(rhs)));
+    }
+  }
+  if (values.empty()) {
+    throw nb::value_error("Missing measurement predicate");
+  }
+  return {predicate(builder, values.back()), onOne};
+}
 
 /// Record the tape's gates on freshly allocated recorder wires.
 static void recordCircuit(mqt::pennylane::CircuitRecorder& recorder,
@@ -82,10 +188,41 @@ static void recordCircuit(mqt::pennylane::CircuitRecorder& recorder,
     return result;
   };
   const auto modifiers = sdk.attr("ops").attr("op_math");
+  const auto midMeasure = sdk.attr("ops").attr("MidMeasure");
+  const auto conditional = modifiers.attr("Conditional");
+  llvm::StringMap<mlir::Value> measured;
+  nb::object previous;
+  mlir::Value bit;
+  bool onOne = true;
   const auto adjoint = modifiers.attr("Adjoint");
   const auto controlled = modifiers.attr("Controlled");
   for (const auto handle : nb::borrow<nb::iterable>(tape.attr("operations"))) {
     auto operation = nb::borrow<nb::object>(handle);
+    // PennyLane gives every gate in a conditional block the same predicate.
+    if (nb::isinstance(operation, conditional)) {
+      nb::object value = operation.attr("meas_val");
+      if (!value.is(previous)) {
+        std::tie(bit, onOne) = condition(recorder.builder(), value, measured);
+        previous = std::move(value);
+      }
+      operation = operation.attr("base");
+    } else {
+      previous = {};
+      bit = {};
+    }
+    if (nb::isinstance(operation, midMeasure)) {
+      const auto sites = indices(operation.attr("wires"));
+      if (bit || sites.size() != 1 || !operation.attr("postselect").is_none() ||
+          nb::cast<bool>(operation.attr("reset"))) {
+        throw nb::value_error(
+            "Defer reset and postselected measurements before import");
+      }
+      const auto id = nb::cast<std::string>(operation.attr("meas_uid"));
+      if (!measured.try_emplace(id, recorder.measure(sites.front())).second) {
+        throw nb::value_error("Duplicate PennyLane measurement ID");
+      }
+      continue;
+    }
     bool inverse = false;
     std::vector<QubitIdType> controls;
     std::vector<bool> controlValues;
@@ -112,7 +249,7 @@ static void recordCircuit(mqt::pennylane::CircuitRecorder& recorder,
     if (name == "Allocate" || name == "Deallocate") {
       const nb::object labels = operation.attr("wires");
       const bool allocate = name == "Allocate";
-      if (inverse || !controls.empty()) {
+      if (bit || inverse || !controls.empty()) {
         throw nb::value_error("Cannot control or invert a wire lifetime");
       }
       for (auto wire : nb::borrow<nb::iterable>(labels)) {
@@ -137,7 +274,7 @@ static void recordCircuit(mqt::pennylane::CircuitRecorder& recorder,
     }
     auto operands = indices(operation.attr("wires"));
     if (name == "BasisState") {
-      if (inverse || !controls.empty()) {
+      if (bit || inverse || !controls.empty()) {
         throw nb::value_error("BasisState cannot be controlled or inverted");
       }
       llvm::SmallVector<int8_t> bits;
@@ -155,6 +292,13 @@ static void recordCircuit(mqt::pennylane::CircuitRecorder& recorder,
       recorder.setBasisState(bits, operands);
       continue;
     }
+    const auto emit = [&](auto gate) {
+      if (!bit) {
+        gate();
+      } else {
+        recorder.conditional(bit, onOne, gate);
+      }
+    };
     if (name == "QubitUnitary") {
       // JAX cannot cast to complex128 when 64-bit mode is disabled.
       const auto values = nb::module_::import_("numpy").attr(
@@ -165,8 +309,10 @@ static void recordCircuit(mqt::pennylane::CircuitRecorder& recorder,
       if (matrix.shape(0) != matrix.shape(1)) {
         throw nb::value_error("QubitUnitary matrix must be square");
       }
-      recorder.matrixOperation({matrix.data(), matrix.data() + matrix.size()},
-                               operands, inverse, controls, controlValues);
+      emit([&] {
+        recorder.matrixOperation({matrix.data(), matrix.data() + matrix.size()},
+                                 operands, inverse, controls, controlValues);
+      });
       continue;
     }
     std::vector<double> parameters;
@@ -178,8 +324,10 @@ static void recordCircuit(mqt::pennylane::CircuitRecorder& recorder,
       }
       parameters.push_back(value);
     }
-    recorder.namedOperation(name, parameters, operands, inverse, controls,
-                            controlValues);
+    emit([&] {
+      recorder.namedOperation(name, parameters, operands, inverse, controls,
+                              controlValues);
+    });
   }
   if (recorder.wires().size() != width) {
     throw nb::value_error("Dynamic wires must be released before readout");
@@ -202,6 +350,9 @@ compileCircuit(const catalyst::Context& context, const nb::object& tape,
   // never leaves this thread, so its recorder can reuse one. The recorder is
   // not re-entrant; operator attributes must not compile another tape.
   thread_local mqt::pennylane::CircuitRecorder recorder;
+  if (!recorder.wires().empty()) {
+    throw nb::value_error("Cannot record a nested PennyLane tape");
+  }
   // Release the wires after every tape, including a rejected one.
   const auto release = llvm::scope_exit([] {
     if (!recorder.wires().empty()) {
@@ -261,7 +412,7 @@ Byte parameters are copied so later submissions do not borrow Python storage.
            R"doc(Compile a preprocessed tape for this context's target.
 
 Args:
-    tape: Tape with supported native gates and terminal measurements.
+    tape: Tape with supported gates and measurement conditions.
     wires: Program wires in output order; touched wires are measured.
 
 Returns:

@@ -19,6 +19,7 @@
 #include "nanobind/nanobind.h"
 
 #include "mlir/IR/Value.h"
+#include "mlir/Target/ClassicalExpression.h"
 
 #include "llvm/ADT/APInt.h"
 #include "llvm/ADT/ArrayRef.h"
@@ -76,7 +77,6 @@ struct RegisterReference {
 void validateRegisterName(llvm::StringRef name, llvm::StringSet<>& names,
                           std::string_view kind);
 
-inline constexpr size_t MAX_EXPRESSION_NODES = 16384U;
 inline constexpr size_t MAX_PARAMETER_EXPRESSION_DEPTH = 64U;
 /// Allow expanded synthesis expressions while bounding import and export work.
 inline constexpr size_t MAX_PARAMETER_EXPRESSION_NODES = 32768U;
@@ -282,25 +282,6 @@ enum class ExpressionKind : uint8_t {
   ClassicalBit,
   ClassicalRegister,
   Variable,
-};
-enum class BinaryOperation : uint8_t {
-  BitAnd,
-  BitOr,
-  BitXor,
-  LogicAnd,
-  LogicOr,
-  Equal,
-  NotEqual,
-  Less,
-  LessEqual,
-  Greater,
-  GreaterEqual,
-  ShiftLeft,
-  ShiftRight,
-  Add,
-  Subtract,
-  Multiply,
-  Divide,
 };
 enum class UnaryOperation : uint8_t {
   BitNot,

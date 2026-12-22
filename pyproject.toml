@@ -112,6 +112,7 @@ cudaq = [
   """,
 ]
 pennylane = [
+  "autoray",
   "numpy>=2",
   "numpy>=2.1; python_version>='3.13'",
   "numpy>=2.3.2; python_version>='3.14'",
@@ -120,6 +121,7 @@ pennylane = [
   "pennylane>=0.45.1,<1",
 ]
 pennylane2 = [
+  "autoray; python_version>='3.12' and python_version<'3.15'",
   "numpy>=2.1; python_version>='3.13'",
   "numpy>=2.3.2; python_version>='3.14'",
   "packaging>=23.2",

@@ -1034,7 +1034,8 @@ class QCProgram(Program):
         """Translate a preprocessed PennyLane {py:class}`~pennylane2.core.qscript.QuantumScript` to QC MLIR.
 
         The tape must contain supported native gates after decomposition, measurement
-        basis rotations, and mid-circuit measurement deferral. Touched wires are measured;
+        basis rotations, and deferral of unsupported mid-circuit measurements. Conditions
+        can combine measurements using logical and integer operations. Touched wires are measured;
         untouched wires contribute known zeros. Results follow the supplied wire order
         (the tape's wire order by default).
         PennyLane's terminal measurements are evaluated from these samples by the device.
