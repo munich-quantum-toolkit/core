@@ -15,9 +15,7 @@ for all values of a parameter, and optimize across subroutine calls. You can now
 import QIR, write OpenQASM 3 subroutines, and run PennyLane 2 QNodes and CUDA-Q
 kernels on QDMI devices.
 
-See the [upgrade guide](UPGRADING.md) for compilation times, gate counts,
-examples, and migration steps. **Before upgrading**, convert any decision
-diagrams saved as text to binary with MQT Core 4.2.
+_If you are upgrading: please see [`UPGRADING.md`](UPGRADING.md#430)._
 
 ### Added
 
