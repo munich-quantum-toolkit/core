@@ -16,6 +16,7 @@ add_mlir_conversion_library(
   QCOToJeffIncGen
   LINK_LIBS
   MLIRDialect
+  MQTCompilerTarget
   MLIRAffineDialect
   MLIRBufferizationDialect
   MLIRMemRefDialect

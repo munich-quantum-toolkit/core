@@ -24,6 +24,10 @@ def QCOToJeff : Pass<"qco-to-jeff", "mlir::ModuleOp"> {
     in gate order. Use `lower-quantum-modifiers` to also move controls
     outside inverses and powers.
 
+    The pass lowers SCF and QCO index switches to nested Boolean branches
+    for round trips through the jeff importer. Switch expansion is limited
+    to a total control-flow nesting depth of 256.
+
     The pass decomposes gates with more than 255 controls for binary export.
     It reports an error if an oversized control count remains or the
     decomposition is incompatible with the attached target.
@@ -49,7 +53,7 @@ def QCOToJeff : Pass<"qco-to-jeff", "mlir::ModuleOp"> {
   }];
 
   let dependentDialects = ["mlir::func::FuncDialect", "mlir::jeff::JeffDialect",
-                           "mlir::arith::ArithDialect",
+                           "mlir::arith::ArithDialect", "mlir::mqt::MQTDialect",
                            "mlir::affine::AffineDialect",
                            "mlir::memref::MemRefDialect",
                            "mlir::scf::SCFDialect", "mlir::qco::QCODialect",

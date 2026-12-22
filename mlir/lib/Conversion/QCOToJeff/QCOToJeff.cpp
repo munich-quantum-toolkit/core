@@ -10,9 +10,11 @@
 
 #include "mqt/Conversion/QCOToJeff/QCOToJeff.h"
 
+#include "mqt/Compiler/TargetEnvironment.h"
 #include "mqt/Conversion/ConversionUtils.h"
 #include "mqt/Dialect/CBit/IR/CBitDialect.h"
 #include "mqt/Dialect/CBit/IR/CBitOps.h"
+#include "mqt/Dialect/MQT/IR/MQTAttributes.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/MQT/IR/QubitLayout.h"
 #include "mqt/Dialect/MQT/Transforms/GlobalPhaseNormalization.h"
@@ -73,6 +75,7 @@
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/StringSwitch.h"
+#include "llvm/Support/Error.h"
 #include "llvm/Support/JSON.h"
 #include "llvm/Support/raw_ostream.h"
 
@@ -1532,11 +1535,13 @@ protected:
     auto moduleOp = getOperation();
     bool hasRegisters = false;
     bool hasPhase = false;
+    bool hasSwitches = false;
     bool hasArrays = false;
     bool needsFolding = false;
     bool mayNeedControlDecomposition = false;
     const auto preflight = moduleOp.walk([&](Operation* op) {
       hasPhase |= isa<GPhaseOp>(op);
+      hasSwitches |= isa<IndexSwitchOp, scf::IndexSwitchOp>(op);
       hasRegisters |= isa<qtensor::AllocOp>(op);
       hasArrays |=
           isa<memref::AllocaOp, bufferization::MaterializeInDestinationOp>(op);
@@ -1568,6 +1573,23 @@ protected:
     if (preflight.wasInterrupted()) {
       signalPassFailure();
       return;
+    }
+    if (hasSwitches) {
+      // Only Boolean jeff switches round-trip. Lower before converting qubits.
+      auto capabilities = controlFlowCapabilities();
+      llvm::erase_if(capabilities, [](const ProgramCapability& capability) {
+        return capability.id == ProgramCapability::MULTIWAY_BRANCHING;
+      });
+      auto payload = llvm::cantFail(PayloadSpecification::create(
+          {.id = "jeff"}, std::move(capabilities)));
+      qco::LegalizeControlFlowOptions options;
+      llvm::raw_string_ostream(options.payloadSpec)
+          << payload.materialize(*context);
+      OpPassManager preparation(ModuleOp::getOperationName());
+      preparation.addPass(qco::createLegalizeControlFlow(options));
+      if (failed(runPipeline(preparation, moduleOp))) {
+        return signalPassFailure();
+      }
     }
     if (hasPhase) {
       mqt::normalizeGlobalPhases(moduleOp);
