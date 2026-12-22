@@ -650,8 +650,10 @@ MQT Core 4.2.
 - 🐛 Preserve qubit order when exporting a register to `jeff`, even if the
   circuit uses a higher index first. Export gates with nested controls, inverses
   and integer powers. ([#3996], [#4007]) ([**@simon1hofmann**])
-- 🐛 Import `jeff` loops whose bit arrays share an initializer but change
-  independently. ([#3998]) ([**@simon1hofmann**])
+- 🐛 Preserve writes to shared classical registers across branches and nested
+  loops in `jeff` round trips. Import loops whose bit arrays share an
+  initializer but change independently. ([#3997], [#3998])
+  ([**@simon1hofmann**])
 - 🐛 Decompose supported gates with more than 255 controls for binary `jeff`
   export. Reject incompatible schema versions and loop results that disagree
   with the loop signature. ([#3154], [#3248], [#3623]) ([**@denialhaag**],
@@ -2406,6 +2408,7 @@ for previous changelogs._
 [#4000]: https://github.com/munich-quantum-toolkit/core/pull/4000
 [#3999]: https://github.com/munich-quantum-toolkit/core/pull/3999
 [#3998]: https://github.com/munich-quantum-toolkit/core/pull/3998
+[#3997]: https://github.com/munich-quantum-toolkit/core/pull/3997
 [#3996]: https://github.com/munich-quantum-toolkit/core/pull/3996
 [#3995]: https://github.com/munich-quantum-toolkit/core/pull/3995
 [#3994]: https://github.com/munich-quantum-toolkit/core/pull/3994
