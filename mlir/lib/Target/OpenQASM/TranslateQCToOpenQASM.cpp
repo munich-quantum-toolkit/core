@@ -1133,6 +1133,7 @@ private:
   size_t nextHelper = 0;
   size_t expressionNesting = 0;
   size_t expressionWork = 0;
+  DenseMap<Value, size_t> inlineWork_;
   size_t numClassicalBits = 0;
   bool supportsDispatch = true;
   std::optional<mqt::PayloadVersionRange> acceptedVersions_;
@@ -2712,7 +2713,8 @@ private:
       expressionWork = 0;
     }
     llvm::SaveAndRestore depthGuard(expressionNesting, expressionNesting + 1);
-    ++expressionWork;
+    // A cached expression still expands its entire tree at each use.
+    expressionWork += 1 + inlineWork_.lookup(value);
     if (expressionNesting > MAX_EXPRESSION_NESTING) {
       return failExpression(value, "expression nesting exceeds the supported "
                                    "maximum of " +
@@ -3375,11 +3377,11 @@ private:
       }
       // Reuse short, pure floating-point expressions as gate arguments.
       // Shared subexpressions can otherwise introduce global variables and
-      // force explicit outputs. Bound the text copied at each use.
-      constexpr size_t maxInlineLength = 128;
+      // force explicit outputs. Bound expansion independently of names.
+      constexpr size_t maxInlineValues = 32;
       auto* op = value.getDefiningOp();
       if (controlDepth_ == 0 && value.getType().isF64() &&
-          emitted->size() <= maxInlineLength && isMemoryEffectFree(op) &&
+          expressionWork <= maxInlineValues && isMemoryEffectFree(op) &&
           llvm::all_of(op->getOperandTypes(),
                        [](Type t) { return t.isF64(); }) &&
           llvm::all_of(value.getUsers(), [](Operation* user) {
@@ -3387,6 +3389,7 @@ private:
                    (isInlineExpressionOperation(*user) &&
                     user->getResult(0).getType().isF64());
           })) {
+        inlineWork_.try_emplace(value, expressionWork - 1);
         valueNames.try_emplace(value, std::move(*emitted));
         return success();
       }

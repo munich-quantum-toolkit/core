@@ -4358,13 +4358,13 @@ TEST(OpenQASM3EmissionTest, KeepsShortGateExpressionsOutOfResults) {
   MLIRContext context;
   for (const bool measured : {false, true}) {
     SCOPED_TRACE(measured);
-    std::string source = R"qasm(OPENQASM 3;
-      include "stdgates.inc";
-      input float theta;
-      qubit[2] q;
-      rx(2 * theta + 0.125) q[0];
-      rz(2 * theta + 0.25) q[1];
-    )qasm";
+    // A long parameter name must not turn a shared angle into a result.
+    const std::string theta = measured ? "theta" : std::string(140, 't');
+    std::string source;
+    llvm::raw_string_ostream(source)
+        << "OPENQASM 3; include \"stdgates.inc\"; input float " << theta
+        << "; qubit[2] q; rx(2 * " << theta << " + 0.125) q[0]; rz(2 * "
+        << theta << " + 0.25) q[1];";
     if (measured) {
       source += "bit result = measure q[0];";
     }
