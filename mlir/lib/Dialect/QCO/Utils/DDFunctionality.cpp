@@ -321,36 +321,10 @@ struct GateCache {
   };
   dd::Package& dd;
   Block* uncachedBlock = nullptr;
-  DenseMap<Operation*, SmallVector<Entry, 1>> entries;
+  using Variants = SmallVector<Entry, 1>;
+  DenseMap<Operation*, Variants> entries;
 
   explicit GateCache(dd::Package& package) : dd(package) {}
-
-  llvm::Expected<dd::MatrixDD> getDD(Operation* op, const DDGate& gate,
-                                     SmallVector<dd::Qubit>& wires,
-                                     size_t numQubits) {
-    if (gate.build == nullptr || op->getBlock() == uncachedBlock) {
-      return gate.getDD(dd);
-    }
-    auto& variants = entries[op];
-    for (const auto& entry : variants) {
-      if (entry.numQubits == numQubits && entry.wires == wires &&
-          llvm::equal(entry.parameters, gate.parameters)) {
-        return entry.matrix;
-      }
-    }
-    auto matrix = gate.getDD(dd);
-    // Bound gate-cache storage to eight matrices per operation.
-    if (matrix && variants.size() < 8) {
-      dd.incRef(*matrix);
-      variants.push_back(Entry{
-          numQubits,
-          std::move(wires),
-          llvm::to_vector(gate.parameters),
-          *matrix,
-      });
-    }
-    return matrix;
-  }
 
   /// Each cached matrix is a registered root; a failed release is an invariant
   /// violation and cannot be recovered while unwinding.
@@ -440,21 +414,14 @@ static ArrayRef<Complex> buildStandardGate(ArrayRef<double> parameters,
   }
 }
 
-static DDGate::Builder standardGateBuilder(Operation* op) {
-  TypeSwitch<Operation*, DDGate::Builder> typeSwitch(op);
+static auto standardGateBuilder(Operation* op) {
+  using Builder =
+      ArrayRef<Complex> (*)(ArrayRef<double>, SmallVectorImpl<Complex>&);
+  TypeSwitch<Operation*, Builder> typeSwitch(op);
 #define MQT_GATE(KEY, NAME, GETTER, TARGETS, PARAMS, SUFFIX, CTL_SUFFIX)       \
   typeSwitch.Case<KEY##Op>([](auto) { return &buildStandardGate<KEY##Op>; });
 #include "mqt/Conversion/GateTable.def"
   return typeSwitch.Default(nullptr);
-}
-
-llvm::Expected<dd::MatrixDD> DDGate::getDD(dd::Package& package) const {
-  SmallVector<Complex, 16> storage;
-  auto entries = getMatrix(storage);
-  if (entries.empty()) {
-    return llvm::createStringError("wrong number of gate parameters");
-  }
-  return package.makeControlledGateDD(entries, targets, controls);
 }
 
 template <typename StateDD>
@@ -506,7 +473,7 @@ static LogicalResult applyUnitary(UnitaryOpInterface unitary, WalkState& walk,
     if constexpr (std::is_same_v<StateDD, DynamicMatrix>) {
       state *= phase;
     } else if (walk.visitor != nullptr) {
-      return walk.visitor->visit({nullptr, {}, ArrayRef{phase}, {}, {}});
+      return walk.visitor->visit({ArrayRef{phase}, {}, {}});
     } else {
       auto id = dd::Package::makeIdent();
       id.w = walk.dd->cn.lookupRoot({phase.real(), phase.imag()});
@@ -610,27 +577,50 @@ static LogicalResult applyUnitary(UnitaryOpInterface unitary, WalkState& walk,
   if (failed(wires)) {
     return failure();
   }
+  // Check the sampling cache before evaluating parameterized gate matrices.
+  GateCache::Variants* variants = nullptr;
+  if constexpr (std::is_same_v<StateDD, dd::VectorDD>) {
+    if (build != nullptr && walk.gates != nullptr &&
+        op->getBlock() != walk.gates->uncachedBlock) {
+      variants = &walk.gates->entries[op];
+      for (const auto& entry : *variants) {
+        if (entry.numQubits == walk.qubits->numQubits &&
+            entry.wires == *wires &&
+            llvm::equal(entry.parameters, parameters)) {
+          state = walk.dd->applyOperation(entry.matrix, state);
+          return walk.qubits->remapWires(unitary);
+        }
+      }
+    }
+  }
+
+  SmallVector<Complex, 16> storage;
+  const auto matrix = build != nullptr ? build(parameters, storage)
+                                       : ArrayRef<Complex>(local.entries());
+  if (matrix.empty()) {
+    return unitary.emitError("wrong number of gate parameters");
+  }
   const auto targets = ArrayRef(*wires).drop_front(count);
   const auto controls = ArrayRef(*wires).take_front(count);
-  const DDGate gate{build, parameters, local.entries(), targets, controls};
   if constexpr (std::is_same_v<StateDD, DynamicMatrix>) {
-    SmallVector<Complex, 16> storage;
-    auto entries = gate.getMatrix(storage);
-    if (entries.empty()) {
-      return unitary.emitError("wrong number of gate parameters");
-    }
-    state.premultiplyByEmbedded(entries, targets, controls);
+    state.premultiplyByEmbedded(matrix, targets, controls);
   } else if (walk.visitor != nullptr) {
-    if (failed(walk.visitor->visit(gate))) {
+    if (failed(walk.visitor->visit({matrix, targets, controls}))) {
       return failure();
     }
   } else {
-    auto result =
-        walk.gates != nullptr
-            ? walk.gates->getDD(op, gate, *wires, walk.qubits->numQubits)
-            : gate.getDD(*walk.dd);
+    auto result = walk.dd->makeControlledGateDD(matrix, targets, controls);
     if (!result) {
       return unitary.emitError(llvm::toString(result.takeError()));
+    }
+    if (variants != nullptr && variants->size() < 8) {
+      walk.dd->incRef(*result);
+      variants->push_back({
+          walk.qubits->numQubits,
+          std::move(*wires),
+          llvm::to_vector(parameters),
+          *result,
+      });
     }
     state = walk.dd->applyOperation(*result, state);
   }

@@ -174,7 +174,8 @@ struct Circuit {
   }
 
   LogicalResult apply(DDGate op, func::FuncOp func) {
-    auto gate = op.getDD(package);
+    auto gate =
+        package.makeControlledGateDD(op.matrix, op.targets, op.controls);
     if (!gate) {
       return func.emitError(llvm::toString(gate.takeError()));
     }
