@@ -24,15 +24,11 @@ diagrams, QIR execution, QDMI device access, SDK and HPC integrations, and
 structured benchmarks. It forms the backbone of the
 [_Munich Quantum Toolkit (MQT)_](https://mqt.readthedocs.io).
 
-**New in MQT Core 4.3** ·
-[Verify a rewrite for every angle](UPGRADING.md#check-a-rewrite-for-every-angle),
-[recompile QIR with measurement feedback](UPGRADING.md#recompile-qir-with-measurement-feedback)
-or [sample on a device](UPGRADING.md#compile-once-and-sample-in-program-order).
-See the [4.3 upgrade guide](UPGRADING.md#430) and [changelog](CHANGELOG.md).
-
-Coming from MQT Core 3? Start with the
-[v3-to-v4 migration guide](UPGRADING.md#migrating-from-mqt-core-3-to-4)
-for the transition from circuit APIs to structured compiler representations.
+**MQT Core 4 is a major architectural release.** Structured compiler
+representations replace the classic circuit APIs and connect quantum-classical
+programs to optimization, hardware mapping, and execution. For the release
+highlights, see the [v4 overview](CHANGELOG.md#400---2026-09-11). Existing users
+should start with the [v3-to-v4 migration guide](UPGRADING.md#400).
 
 <p align="center">
   <a href="https://mqt.readthedocs.io/projects/core">
