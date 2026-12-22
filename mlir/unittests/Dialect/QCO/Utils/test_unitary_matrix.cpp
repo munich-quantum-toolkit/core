@@ -639,6 +639,16 @@ TEST(UnitaryPower, PrincipalRoots) {
   EXPECT_NEAR(std::abs(sum - 1i), 0., MATRIX_TOLERANCE);
 }
 
+TEST(UnitaryPower, AdjointOnNegativeRealAxis) {
+  DynamicMatrix matrix(2);
+  matrix(0, 0) = -1.;
+  matrix(1, 1) = Complex(-1., 1.e-16);
+  const auto root = powerUnitary(matrix.adjoint(), .5);
+  ASSERT_TRUE(root);
+  EXPECT_NEAR(std::abs((*root)(0, 0) - 1i), 0., MATRIX_TOLERANCE);
+  EXPECT_NEAR(std::abs((*root)(1, 1) + 1i), 0., MATRIX_TOLERANCE);
+}
+
 TEST(UnitaryPower, OppositeSidesOfNegativeRealAxis) {
   for (const double gap : {1.e-6, 1.e-12, 1.e-15}) {
     const auto angle = std::numbers::pi - gap;
