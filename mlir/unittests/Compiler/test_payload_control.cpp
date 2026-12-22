@@ -1294,6 +1294,46 @@ word[0] = measure q[0];
   EXPECT_EQ(StringRef(source->str()).count("qco.if"), 2U);
 }
 
+TEST_F(CompilerPipelineTest, PreserveWideSwitchComparisonsInJeff) {
+  const auto payload = llvm::cantFail(PayloadSpecification::create(
+      {.id = "jeff", .version = "0.3.0"},
+      {{.id = "forward-branching"}, {.id = "classical-assignment"}}));
+  const TargetEnvironment environment(makeUnrestrictedTarget(), payload);
+  // Only bit 32 is set. Truncating the selector would also match zero.
+  for (const auto& [label, expected] :
+       {std::pair{"0", "1"}, {"4294967296", "0"}}) {
+    SCOPED_TRACE(label);
+    auto input = QCProgram::fromOpenQASMString(llvm::formatv(R"qasm(
+OPENQASM 3.1;
+include "stdgates.inc";
+qubit q;
+bit b;
+output bit result;
+x q;
+b = measure q;
+switch (uint[33](b) << 32) {{
+  case {0} {{ x q; }
+}
+result = measure q;
+)qasm",
+                                                             label)
+                                                   .str());
+    MQT_ASSERT_SUCCESS(input);
+    auto output =
+        runDefaultPipeline(std::move(*input), ProgramFormat::Jeff, environment);
+    MQT_ASSERT_SUCCESS(output);
+    auto received =
+        JeffProgram::fromBytes(std::get<JeffProgram>(*output).toBytes());
+    MQT_ASSERT_SUCCESS(received);
+    auto restored = std::move(*received).intoQCO();
+    ASSERT_TRUE(succeeded(restored));
+    auto counts =
+        qco::sample(mlir::mqt::getEntryPoint(restored->module()), 1, 42);
+    ASSERT_TRUE(succeeded(counts));
+    EXPECT_EQ(counts->begin()->first, expected);
+  }
+}
+
 TEST_F(CompilerPipelineTest, OpenQASMPayloadVersionControlsSwitchEmission) {
   constexpr llvm::StringLiteral source = R"qasm(
 OPENQASM 3.1;

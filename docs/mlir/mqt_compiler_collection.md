@@ -140,8 +140,14 @@ static qubits and Results:
 - Gates are calls to the `__quantum__qis__` functions that MQT Core emits, such
   as `h__body`, `rz__body`, `t__adj`, `cx__body`, `cnot__body`, and `ccx__body`.
   The import also accepts `id`, `sdg`, `tdg`, `r1`, `u`, `phased_rx`, `ccnot`,
-  and `toffoli`, and the `__adj` or `__ctladj` form of every gate. Parameters
-  are `double` constants or computed values.
+  and `toffoli`, and the `__adj` or `__ctladj` form of every gate. Angles are
+  `double` constants or computed values.
+- For `__quantum__qis__r__body` and `__quantum__qis__r__adj`, the first argument
+  distinguishes two conventions. `void(double, double, ptr)` takes the rotation
+  angle and phase of a phased-X gate. QIR Runner's `void(i2, double, ptr)` takes
+  a Pauli axis followed by the rotation angle. The unsigned axis codes 0, 1, 2,
+  and 3 select I, X, Z, and Y, respectively. The axis can be computed at
+  runtime.
 - A controlled gate such as `x__ctl` or `rz__ctl` takes its controls from an
   array that the entry point creates with `__quantum__rt__array_create_1d` and
   fills with static qubits in the same block. Its second argument is the target
