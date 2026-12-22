@@ -329,10 +329,12 @@ supports the condition, gates and placement. A measured wire also supplies its
 final sample if no later operation touches it.
 
 Use `mcm_method="deferred"` to request PennyLane's measurement deferral
-explicitly. The device also uses deferral for targets without reported
-branching, unsupported conditional gates, measurement resets, dynamic
-allocations and returned measurement values. Deferral may require extra wires.
-Postselection, `one-shot` and `tree-traversal` execution are unsupported.
+explicitly. The device also uses deferral for targets without reported branching
+and for conditions that combine multiple measurements on targets that require
+register equality. It also defers unsupported conditional gates, measurement
+resets, dynamic allocations and returned measurement values. Deferral may
+require extra wires. Postselection, `one-shot` and `tree-traversal` execution
+are unsupported.
 
 Catalyst reads a measurement result immediately to decide which host code to
 run. The QDMI runtime is still recording the circuit at that point. For native

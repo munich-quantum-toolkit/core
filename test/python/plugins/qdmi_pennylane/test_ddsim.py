@@ -18,6 +18,9 @@ import numpy as np
 import pytest
 
 from mqt.core.mlir import (
+    PayloadSpecification,
+    ProgramCapability,
+    ProgramConstraint,
     QCProgram,
     compile_program,
     submit_program,
@@ -407,6 +410,27 @@ def test_single_bit_feedback_without_spare_wires() -> None:
     deferred = qp.qnode(device, shots=4, mcm_method="deferred")(circuit)
     with pytest.raises(PennyLaneValidationError, match="more wires"):
         deferred(invert=False)
+
+
+def test_register_equality_feedback(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Defer joint predicates on targets that only compare a register with a constant."""
+    from .sdk import qp
+
+    branch = ProgramCapability(
+        ProgramCapability.FORWARD_BRANCHING, constraints=[ProgramConstraint("requires-register-equality", 1)]
+    )
+    monkeypatch.setattr(PayloadSpecification, "capabilities", [branch])
+    device = qp.device("mqt.ddsim.default", wires=3)
+
+    def circuit(*, joint: bool) -> CountsMP:
+        bit = qp.measure(0)
+        qp.cond(bit + qp.measure(1) == 1 if joint else bit, qp.X)(2)
+        return qp.counts(wires=[2])
+
+    for joint in (False, True):
+        tape = qp.tape.make_qscript(circuit)(joint=joint).copy(shots=4)
+        (prepared,), _ = device.preprocess_transforms()((tape,))
+        assert any(isinstance(op, qp.ops.MidMeasure) for op in prepared.operations) is not joint
 
 
 def test_measurement_expressions() -> None:
