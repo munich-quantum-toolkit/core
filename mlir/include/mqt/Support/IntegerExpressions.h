@@ -29,6 +29,7 @@ namespace mqt {
 void populateIntegerExpansionPatterns(RewritePatternSet& patterns);
 
 /// Pack `i1` bits, least significant first, into one integer of that width.
+/// Return a null value when the input has no bits.
 Value buildPackedBits(OpBuilder& builder, Location location,
                       ArrayRef<Value> bits);
 

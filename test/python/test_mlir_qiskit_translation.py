@@ -919,6 +919,23 @@ def test_wide_qiskit_reordered_register_capture() -> None:
     assert sample(program.to_qiskit(), shots=1, seed=1) == expected
 
 
+def test_wide_qiskit_register_view_in_compound_condition() -> None:
+    """Keep the packed view within the expression depth limit on export."""
+    circuit = QuantumCircuit(1, 64)
+    view = ClassicalRegister(bits=list(reversed(circuit.clbits)), name="view")
+    index = ClassicalRegister(1, "idx")
+    circuit.add_register(view)
+    circuit.add_register(index)
+    circuit.x(0)
+    circuit.measure(0, 63)
+    circuit.reset(0)
+    with circuit.if_test(expr.logic_or(expr.index(view, index), expr.less(view, 1))):
+        circuit.x(0)
+    circuit.measure(0, 0)
+    restored = QCProgram.from_qiskit(circuit).to_qiskit()
+    assert sample(restored, shots=1, seed=1) == {f"01{'0' * 62}1": 1}
+
+
 def test_wide_cbit_register_comparison_ignores_decimal_digit_limit() -> None:
     """Exchange wide integers without Python's decimal string conversion."""
     previous_limit = sys.get_int_max_str_digits()
