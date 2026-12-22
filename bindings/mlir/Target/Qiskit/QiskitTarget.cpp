@@ -421,8 +421,9 @@ readTarget(VersionedTranslation& translation, nb::handle target,
       reportsTiming
           ? std::optional(unwrap(Target::DurationUnit::create("ps", 1.)))
           : std::nullopt;
-  return unwrap(Target::create(sites, connectivity, nativeOperations,
-                               durationUnit, name));
+  return unwrap(
+      Target::create(sites, connectivity, nativeOperations, durationUnit, name,
+                     nb::cast<std::optional<double>>(target.attr("dt"))));
 }
 
 static nb::object resolveTarget(nb::handle source,
@@ -834,9 +835,9 @@ static nb::object projectTarget(
   const nb::object targetType =
       hasVariants ? projectedTargetType() : transpiler.attr("Target");
   nb::set variantKeys;
-  auto result = targetType(nb::arg("description") = description,
-                           nb::arg("num_qubits") = width,
-                           nb::arg("qubit_properties") = coherence);
+  auto result = targetType(
+      nb::arg("description") = description, nb::arg("num_qubits") = width,
+      nb::arg("dt") = target.dt(), nb::arg("qubit_properties") = coherence);
 
   // Signature variants of one name get suffixes; the unrestricted one first.
   for (const auto& [baseName, variants] : instructions) {

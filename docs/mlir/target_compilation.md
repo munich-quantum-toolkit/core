@@ -1078,10 +1078,12 @@ IQM server checks MOVE pairing.
 For a circuit already placed on physical sites, `serialize_program` also accepts
 measurements before later operations, reset and delays in SI units. A delay of
 40 ns requests a minimum duration of 0.00000004 seconds. Use `delay[40ns]` in
-OpenQASM or `circuit.delay(40, 0, unit="ns")` in Qiskit. IQM requires seconds,
-and the device does not report how long a hardware tick (`dt`) lasts. The unit
-used for calibration data cannot supply that information. Reset and delay must
-be available on the selected sites, including in preplaced circuits.
+OpenQASM or `circuit.delay(40, 0, unit="ns")` in Qiskit. IQM requires seconds.
+For delays in device ticks, MQT Core converts ticks to seconds using the
+target's `dt`. It reads this value from Qiskit's `Target.dt` or the QDMI
+device's optional `dt` field. If neither supplies a sample period, use SI units.
+Calibration durations have a separate unit. Reset and delay must be available on
+the selected sites, including in preplaced circuits.
 
 For real-time feedback, use a single PRX conditioned on a preceding measurement
 being one. The exporter uses the measurement key and source qubit to identify

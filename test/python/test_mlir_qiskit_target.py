@@ -478,12 +478,14 @@ def test_compile_explicit_delay() -> None:
 
 def test_global_delay_on_sparse_target() -> None:
     """Global timing support preserves the physical address space of the gates."""
-    target = Target(num_qubits=3)
+    target = Target(num_qubits=3, dt=2e-9)
     target.add_instruction(CXGate(), {(0, 2): None, (2, 0): None})
     target.add_instruction(Delay(Parameter("t")))
     snapshot = CompilerTarget.from_qiskit(target)
     assert [site.id for site in snapshot.sites] == [0, 2]
     assert snapshot.supports_operation("delay", 1, 1, sites=[2])
+    assert snapshot.duration_unit is None
+    assert snapshot.dt == snapshot.to_qiskit().dt == target.dt
 
 
 def test_fixed_parameter_constraints() -> None:

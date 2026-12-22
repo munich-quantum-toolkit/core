@@ -266,6 +266,7 @@ class CompilerTarget:
         native_operations: CompilerTarget.NativeOperations,
         duration_unit: CompilerTarget.DurationUnit | None = None,
         name: str | None = None,
+        dt: float | None = None,
     ) -> None:
         """Create a target with dense site IDs 0..sites-1 or detailed sites."""
 
@@ -624,6 +625,10 @@ class CompilerTarget:
     @property
     def duration_unit(self) -> CompilerTarget.DurationUnit | None:
         """The target timing unit, if available."""
+
+    @property
+    def dt(self) -> float | None:
+        """Seconds per device tick (dt), if known."""
 
     @property
     def placeable_sites(self) -> list[int]:
