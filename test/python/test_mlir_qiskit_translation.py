@@ -1693,6 +1693,33 @@ def test_modified_custom_definitions_round_trip(
     assert np.allclose(Operator(restored).data, Operator(circuit).data)
 
 
+@pytest.mark.parametrize("subclass", [False, True])
+def test_import_rebound_controlled_custom_gate(*, subclass: bool) -> None:
+    """Preserve a change of angle even when the free parameter stays the same."""
+    theta = Parameter("theta")
+
+    class Turn(Gate):
+        def __init__(self, angle: Parameter) -> None:
+            super().__init__("turn", 1, [angle])
+            definition = QuantumCircuit(1)
+            definition.ry(angle, 0)
+            self.definition = definition
+
+    circuit = QuantumCircuit(2)
+    turn = QuantumCircuit(1, name="turn")
+    turn.ry(theta, 0)
+    gate = Turn(theta) if subclass else turn.to_gate()
+    circuit.append(gate.control(annotated=False), [0, 1])
+
+    rebound = circuit.assign_parameters({theta: 2 * theta})
+    restored = QCProgram.from_qiskit(rebound).to_qiskit()
+    expected = QuantumCircuit(2)
+    expected.cry(0.46, 0, 1)
+    np.testing.assert_allclose(
+        Operator(restored.assign_parameters({theta: 0.23})).data, Operator(expected).data, atol=1e-12, rtol=0
+    )
+
+
 def test_qpy_binds_modified_custom_gate_parameters() -> None:
     """Bind the original parameter after reloading a controlled inverse with a relative phase."""
     theta = Parameter("theta")
@@ -1791,9 +1818,10 @@ def test_qpy_controls_a_gate_with_nested_modifiers(inner: str, angle: float) -> 
     expected = QuantumCircuit(2)
     expected.crx(angle, 0, 1)
     expected.cry(0.43, 0, 1)
-    np.testing.assert_allclose(
-        Operator(restored.assign_parameters({"theta": 0.43})).data, Operator(expected).data, atol=1e-12, rtol=0
-    )
+    for candidate in (restored, QCProgram.from_qiskit(restored).to_qiskit()):
+        np.testing.assert_allclose(
+            Operator(candidate.assign_parameters({"theta": 0.43})).data, Operator(expected).data, atol=1e-12, rtol=0
+        )
 
 
 def test_mixed_custom_gate_modifiers_are_canonicalized() -> None:

@@ -675,15 +675,19 @@ static void normalizePythonGate(const PythonTypes& types,
       canUnwrapControl(operation)) {
     const auto name = pythonStringAttribute(
         operation, "name", "Qiskit controlled gate has an invalid name");
-    if (name == "cu") {
-      // CU's fourth parameter is a phase on its controlled U decomposition;
-      // flattening it to U plus a generic control would lose that parameter.
+    const auto base = pythonAttribute(operation, "base_gate",
+                                      "Qiskit controlled gate has no base");
+    // CU carries a relative phase. For custom gates, assign_parameters updates
+    // the controlled definition but can leave the base definition unbound.
+    if (name == "cu" || (pythonStandardGateIdentity(base).is_none() &&
+                         !nb::isinstance(base, types.unitaryGate) &&
+                         !nb::isinstance(base, types.permutationGate) &&
+                         nb::len(nb::object(base.attr("params"))) != 0U &&
+                         !operation.attr("definition").is_none())) {
       result.name = name;
       result.terminal = nb::borrow<nb::object>(operation);
       return;
     }
-    const auto base = pythonAttribute(operation, "base_gate",
-                                      "Qiskit controlled gate has no base");
     normalizePythonGate(types, base, result, depth + 1U);
     appendControlModifier(operation, result.modifiers);
     return;
