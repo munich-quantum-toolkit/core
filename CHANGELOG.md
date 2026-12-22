@@ -592,8 +592,11 @@ MQT Core 4.2.
 #### OpenQASM and QIR
 
 - 🐛 Preserve qubit indices and early exits when round-tripping OpenQASM 3 loops
-  with `break` or `continue`. ([#3658]) ([**@simon1hofmann**],
+  with `break` or `continue`. Simulate and export loops even when an early exit
+  leaves an unused scalar undefined. ([#3658], [#4001]) ([**@simon1hofmann**],
   [**@burgholzer**])
+- 🐛 Keep integer arithmetic for OpenQASM `pow` when the base is an integer and
+  the exponent is a narrow unsigned integer. ([#3995]) ([**@simon1hofmann**])
 - 🐛 Recognize bits initialized on every reachable path through OpenQASM 3
   loops, including nested loops and loops with negative or non-unit steps.
   ([#3602], [#3619], [#3865], [#3930], [#3931], [#3936]) ([**@denialhaag**],
@@ -618,6 +621,9 @@ MQT Core 4.2.
   the device signatures and reject malformed calls in QIR and OpenQASM. Replace
   `mlir::nativeRAlias(name)` with `mlir::nativeGateAlias(name)` from
   `mqt/Compiler/NativeGates.h`. ([#3153], [#3209], [#3375]) ([**@burgholzer**])
+- 🐛 Distinguish QIR Runner’s Pauli rotations from native two-angle `r` gates by
+  their argument types. Recompile QIR Runner programs that use these rotations
+  before running them with the MQT Core JIT. ([#4021]) ([**@simon1hofmann**])
 - 🐛 Emit `mz` for standard QIR measurements and keep explicitly configured
   native names. ([#3976]) ([**@simon1hofmann**])
 - 🐛 Preserve repeated measurements, readout order, and unwritten zero bits in
@@ -642,7 +648,10 @@ MQT Core 4.2.
   export. ([#3524], [#3610], [#3989], [#3999]) ([**@burgholzer**],
   [**@simon1hofmann**])
 - 🐛 Preserve qubit order when exporting a register to `jeff`, even if the
-  circuit uses a higher index first. ([#3996]) ([**@simon1hofmann**])
+  circuit uses a higher index first. Export gates with nested controls, inverses
+  and integer powers. ([#3996], [#4007]) ([**@simon1hofmann**])
+- 🐛 Import `jeff` loops whose bit arrays share an initializer but change
+  independently. ([#3998]) ([**@simon1hofmann**])
 - 🐛 Decompose supported gates with more than 255 controls for binary `jeff`
   export. Reject incompatible schema versions and loop results that disagree
   with the loop signature. ([#3154], [#3248], [#3623]) ([**@denialhaag**],
@@ -2387,13 +2396,18 @@ for previous changelogs._
 
 <!-- PR links (sorted by PR number in descending order) -->
 
+[#4021]: https://github.com/munich-quantum-toolkit/core/pull/4021
 [#4020]: https://github.com/munich-quantum-toolkit/core/pull/4020
 [#4009]: https://github.com/munich-quantum-toolkit/core/pull/4009
 [#4008]: https://github.com/munich-quantum-toolkit/core/pull/4008
+[#4007]: https://github.com/munich-quantum-toolkit/core/pull/4007
 [#4004]: https://github.com/munich-quantum-toolkit/core/pull/4004
+[#4001]: https://github.com/munich-quantum-toolkit/core/pull/4001
 [#4000]: https://github.com/munich-quantum-toolkit/core/pull/4000
 [#3999]: https://github.com/munich-quantum-toolkit/core/pull/3999
+[#3998]: https://github.com/munich-quantum-toolkit/core/pull/3998
 [#3996]: https://github.com/munich-quantum-toolkit/core/pull/3996
+[#3995]: https://github.com/munich-quantum-toolkit/core/pull/3995
 [#3994]: https://github.com/munich-quantum-toolkit/core/pull/3994
 [#3993]: https://github.com/munich-quantum-toolkit/core/pull/3993
 [#3990]: https://github.com/munich-quantum-toolkit/core/pull/3990
