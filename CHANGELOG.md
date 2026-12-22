@@ -643,6 +643,9 @@ MQT Core 4.2.
   Adaptive QIR when registers share storage or only some bits are measured.
   ([#3358], [#3603], [#3843], [#3977]) ([**@burgholzer**], [**@denialhaag**],
   [**@simon1hofmann**])
+- 🐛 Prevent Adaptive QIR simulation from aborting when a program rotates a
+  register wider than 64 bits by a distance computed at runtime. ([#3991])
+  ([**@simon1hofmann**], [**@burgholzer**])
 - 🐛 Keep QIR output labels distinct from existing global symbols. ([#3758])
   ([**@burgholzer**])
 - 🐛 Check native gate signatures and computed loop bounds against QIR target
@@ -2435,6 +2438,7 @@ for previous changelogs._
 [#3995]: https://github.com/munich-quantum-toolkit/core/pull/3995
 [#3994]: https://github.com/munich-quantum-toolkit/core/pull/3994
 [#3993]: https://github.com/munich-quantum-toolkit/core/pull/3993
+[#3991]: https://github.com/munich-quantum-toolkit/core/pull/3991
 [#3990]: https://github.com/munich-quantum-toolkit/core/pull/3990
 [#3989]: https://github.com/munich-quantum-toolkit/core/pull/3989
 [#3988]: https://github.com/munich-quantum-toolkit/core/pull/3988
