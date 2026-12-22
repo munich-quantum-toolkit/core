@@ -2062,6 +2062,41 @@ private:
     return true;
   }
 
+  // Wide zero extensions used as rotation counts are stripped when the
+  // rotation is emitted. Other uses need a zero-padded bit register.
+  [[nodiscard]] static bool needsPadding(Operation* op) {
+    auto extension = dyn_cast<arith::ExtUIOp>(op);
+    if (!extension) {
+      return false;
+    }
+    const auto type = dyn_cast<IntegerType>(extension.getType());
+    return type && type.getWidth() > 64 &&
+           llvm::any_of(extension.getResult().getUses(), [](OpOperand& use) {
+             const auto name = use.getOwner()->getName().getStringRef();
+             return use.getOperandNumber() != 2 ||
+                    (name != "llvm.intr.fshl" && name != "llvm.intr.fshr");
+           });
+  }
+
+  // A constant shift followed by truncations selects contiguous bits.
+  [[nodiscard]] static bool selectsBits(Operation* op) {
+    auto shift = dyn_cast<arith::ShRUIOp>(op);
+    return shift && shift.getRhs().getDefiningOp<arith::ConstantOp>() &&
+           llvm::all_of(shift.getResult().getUsers(),
+                        llvm::IsaPred<arith::TruncIOp>);
+  }
+
+  // Register unpacking splits a wide value into chunks and extracts each
+  // bit with a constant shift and a truncation. The shift can fold away.
+  [[nodiscard]] static bool extractsBit(Operation* op) {
+    const auto toBit = [](Operation* user) {
+      auto trunc = dyn_cast<arith::TruncIOp>(user);
+      return trunc && trunc.getType().isInteger(1);
+    };
+    return toBit(op) ||
+           (selectsBits(op) && llvm::all_of(op->getUsers(), toBit));
+  }
+
   // A single-use expression may move into its adjacent statement. Following
   // the entire chain prevents an inline read from crossing a later write, and
   // excluding loop consumers preserves bounds and conditions evaluated again.
@@ -2080,7 +2115,11 @@ private:
       while (next != nullptr && isa<arith::ConstantOp>(next)) {
         next = next->getNextNode();
       }
-      if (next != user || user->getBlock() != operation.getBlock()) {
+      const auto type = dyn_cast<IntegerType>(current->getResult(0).getType());
+      if (next != user || user->getBlock() != operation.getBlock() ||
+          needsPadding(user) ||
+          (type && type.getWidth() > 64 &&
+           isa<arith::TruncIOp, arith::ShRUIOp>(user))) {
         return nullptr;
       }
       if (isa<scf::IfOp, cbit::StoreOp, qc::UnitaryOpInterface, func::CallOp>(
@@ -2152,10 +2191,14 @@ private:
       }
       auto result = operation.getResult(0);
       auto type = dyn_cast<IntegerType>(result.getType());
+      if (needsPadding(&operation)) {
+        return materialize(result);
+      }
       const bool wideBridge =
           type && type.getWidth() > 64 &&
           (isa<arith::ExtUIOp>(&operation) ||
-           operation.getName().getStringRef() == "math.ctpop");
+           operation.getName().getStringRef() == "math.ctpop" ||
+           selectsBits(&operation));
       return wideBridge || inlineConsumer(operation) != nullptr
                  ? success()
                  : materialize(result);
@@ -2690,6 +2733,46 @@ private:
   }
 
   [[nodiscard]] FailureOr<std::string>
+  emitBitSlice(Value value, Value input, unsigned inputWidth, unsigned width) {
+    uint64_t first = 0;
+    if (auto shift = input.getDefiningOp<arith::ShRUIOp>()) {
+      auto distance = shift.getRhs().getDefiningOp<arith::ConstantOp>();
+      if (!distance) {
+        return failExpression(value,
+                              "a wide bit slice requires a constant offset");
+      }
+      first =
+          cast<IntegerAttr>(distance.getValue()).getValue().getLimitedValue();
+      if (first > inputWidth - width) {
+        return failExpression(value, "bit slice exceeds the source width");
+      }
+      input = shift.getLhs();
+    }
+    if (auto literal = input.getDefiningOp<arith::ConstantOp>()) {
+      const auto bits = cast<IntegerAttr>(literal.getValue())
+                            .getValue()
+                            .extractBits(width, static_cast<unsigned>(first));
+      return emitConstant(IntegerAttr::get(value.getType(), bits),
+                          value.getLoc(), width != 1);
+    }
+    const auto source = valueNames.find(input);
+    if (source == valueNames.end()) {
+      return failExpression(value, "a wide bit slice requires a register");
+    }
+    if (width == 1) {
+      return (Twine("bool(") + source->second + "[" + Twine(first) + "])")
+          .str();
+    }
+    auto slice = (Twine(source->second) + "[" + Twine(first) + ":" +
+                  Twine(first + width - 1) + "]")
+                     .str();
+    if (width > 64) {
+      return slice;
+    }
+    return (Twine("uint[") + Twine(width) + "](" + slice + ")").str();
+  }
+
+  [[nodiscard]] FailureOr<std::string>
   emitExpression(Value value,
                  const ExpressionContext context = ExpressionContext::Scalar) {
     if (expressionNesting == 0) {
@@ -2857,10 +2940,17 @@ private:
       const auto outputType = dyn_cast<IntegerType>(type);
       const auto inputWidth = inputType ? inputType.getWidth() : 64U;
       const auto width = outputType ? outputType.getWidth() : 64U;
-      if (width > 64 ||
-          (inputWidth > 64 &&
-           (input.getDefiningOp() == nullptr ||
-            input.getDefiningOp()->getName().getStringRef() != "math.ctpop"))) {
+      const bool popcount =
+          input.getDefiningOp() != nullptr &&
+          input.getDefiningOp()->getName().getStringRef() == "math.ctpop";
+      // Only a truncation's own uses can identify an unpacked chunk.
+      // Other reads of the register must not enable a wide scalar cast.
+      if (inputWidth > 64 && !popcount && isa<arith::TruncIOp>(operation) &&
+          (width == 1 || width > 64 ||
+           llvm::all_of(value.getUsers(), extractsBit))) {
+        return emitBitSlice(value, input, inputWidth, width);
+      }
+      if (width > 64 || (inputWidth > 64 && !popcount)) {
         return failExpression(value, "integer casts support at most 64 bits");
       }
       auto operand =
@@ -2894,6 +2984,25 @@ private:
         (isa<IntegerType>(type) || type.isIndex())) {
       const auto width =
           type.isIndex() ? 64U : cast<IntegerType>(type).getWidth();
+      // Packing a selection shifts zero-extended bits into position.
+      // Rotation is equivalent when only padding wraps around.
+      if (auto shift = dyn_cast<arith::ShLIOp>(operation);
+          shift && width > 64) {
+        auto extension = shift.getLhs().getDefiningOp<arith::ExtUIOp>();
+        auto distance = shift.getRhs().getDefiningOp<arith::ConstantOp>();
+        if (extension && distance) {
+          const auto amount = cast<IntegerAttr>(distance.getValue()).getValue();
+          const auto bits = extension.getIn().getType().getIntOrFloatBitWidth();
+          if (amount.ule(width - bits)) {
+            auto operand = integer(shift.getLhs());
+            if (failed(operand)) {
+              return failure();
+            }
+            return "rotl(" + *operand + ", " +
+                   std::to_string(amount.getZExtValue()) + ")";
+          }
+        }
+      }
       if (width > 64 &&
           !isa<arith::AndIOp, arith::OrIOp, arith::XOrIOp>(operation)) {
         return failExpression(value,
@@ -3294,7 +3403,11 @@ private:
     if (failed(type)) {
       return failure();
     }
-    if (!expression) {
+    auto extension = value.getDefiningOp<arith::ExtUIOp>();
+    if (wide && extension) {
+      // Initialize the high bits before assigning the low slice.
+      expression = "0";
+    } else if (!expression) {
       auto emitted = emitExpression(value, wide ? ExpressionContext::BitVector
                                                 : ExpressionContext::Scalar);
       if (failed(emitted)) {
@@ -3309,6 +3422,29 @@ private:
     auto name = uniqueName("v", nextScalar);
     needsExplicitOutputs_ |= controlDepth_ == 0;
     *output << *type << ' ' << name << " = " << *expression << ";\n";
+    if (wide && extension) {
+      auto input = extension.getIn();
+      const auto width = input.getType().getIntOrFloatBitWidth();
+      auto text =
+          emitExpression(input, width == 1 ? ExpressionContext::Scalar
+                                           : ExpressionContext::BitVector);
+      if (failed(text)) {
+        return failure();
+      }
+      *output << name;
+      if (width == 1) {
+        *output << "[0] = " << *text;
+      } else {
+        *output << "[0:" << width - 1 << "] = ";
+        if (width <= 64) {
+          *output << "bit[" << width << "](uint[" << width << "](" << *text
+                  << "))";
+        } else {
+          *output << *text;
+        }
+      }
+      *output << ";\n";
+    }
     valueNames[value] = std::move(name);
     return success();
   }

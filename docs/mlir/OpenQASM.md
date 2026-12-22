@@ -841,7 +841,8 @@ inside a generated composite gate requires a constant exponent. A runtime
 exponent applied to the whole composite remains at its call site.
 
 OpenQASM export supports arbitrary bit-register widths for bitwise operations,
-unsigned comparisons, `popcount`, `rotl`, and `rotr`. Scalar arithmetic, integer
+unsigned comparisons, `popcount`, `rotl`, and `rotr`. The exporter uses static
+slices to unpack individual bits from wide registers. Scalar arithmetic, integer
 casts, signed comparisons, and logical shifts require widths of at most 64 bits.
 Rotation counts must be constant or represented by at most 64 bits, optionally
 zero-extended to the register width. Qiskit interoperability uses the common

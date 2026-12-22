@@ -1048,8 +1048,12 @@ bit[65] part = word[65:-1:1];
 word[0:64] = part;
 bool copied = popcount(word) == 1 && word[64];
 word[1:65] = ~(word[0:64] & part);
+bool packed = popcount(word) == 64 && !word[65] &&
+              popcount(word[0:64]) == 64 && word[0:64] > word[1:65] &&
+              rotr(word[0:64], 1) == word[1:65];
+word[1:65] = rotl(word[0:64], 1);
 output bit ok;
-ok = copied && popcount(word) == 64 && !word[65];
+ok = copied && packed && word[1] && !word[2] && word[65] && popcount(word) == 64;
 )qasm";
   MLIRContext context;
   auto moduleOp = qc::translateOpenQASMToQC(source, &context);
@@ -2152,9 +2156,6 @@ TEST(OpenQASM3EmissionTest, RejectsWideScalarIntegerExpressions) {
       R"mlir(%sum = arith.addi %value, %zero : i80
              %condition = arith.cmpi eq, %sum, %zero : i80)mlir",
       R"mlir(%condition = arith.cmpi slt, %value, %zero : i80)mlir",
-      R"mlir(%narrow = arith.trunci %value : i80 to i64
-             %zero64 = arith.constant 0 : i64
-             %condition = arith.cmpi eq, %narrow, %zero64 : i64)mlir",
   });
   DialectRegistry registry = emissionDialects();
   MLIRContext context(registry);
@@ -2172,6 +2173,41 @@ TEST(OpenQASM3EmissionTest, RejectsWideScalarIntegerExpressions) {
     })mlir";
     auto moduleOp = parseSourceString<ModuleOp>(source, &context);
     ASSERT_TRUE(moduleOp);
+    EXPECT_TRUE(failed(qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3)));
+  }
+}
+
+TEST(OpenQASM3EmissionTest, RejectsWideScalarCastWithOrWithoutBitExtraction) {
+  constexpr llvm::StringLiteral source = R"mlir(module {
+    func.func @main() -> i1 attributes {mqt.entry_point} {
+      %bits = cbit.alloc(#cbit.init<zero>) : !cbit.reg<80>
+      %q = qc.alloc : !qc.qubit
+      %b = qc.measure %q : !qc.qubit -> i1
+      %idx = arith.constant 0 : index
+      cbit.store %b, %bits[%idx] : !cbit.reg<80>
+      qc.dealloc %q : !qc.qubit
+      %value = cbit.read %bits : !cbit.reg<80> -> i80
+      %narrow = arith.trunci %value : i80 to i64
+      %zero = arith.constant 0 : i64
+      %condition = arith.cmpi eq, %narrow, %zero : i64
+  )mlir";
+  MLIRContext context(emissionDialects());
+  for (const auto* result : {
+           "return %condition : i1",
+           R"mlir(%distance = arith.constant 79 : i80
+             %shift = arith.shrui %value, %distance : i80
+             %top = arith.trunci %shift : i80 to i1
+             %both = arith.andi %condition, %top : i1
+             return %both : i1)mlir",
+       }) {
+    SCOPED_TRACE(result);
+    auto moduleOp =
+        parseSourceString<ModuleOp>(source.str() + result + " } }", &context);
+    ASSERT_TRUE(moduleOp);
+    EXPECT_TRUE(failed(qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3)));
+    PassManager manager(&context);
+    manager.addPass(createCanonicalizerPass());
+    ASSERT_TRUE(succeeded(manager.run(*moduleOp)));
     EXPECT_TRUE(failed(qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3)));
   }
 }
