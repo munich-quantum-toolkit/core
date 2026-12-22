@@ -576,12 +576,19 @@ static bool addArraySources(Value value, ArrayWorklist& pending) {
   auto dest =
       arg ? RegionSuccessor(arg.getParentRegion()) : RegionSuccessor(owner);
   auto inputs = branch.getSuccessorInputs(dest);
-  auto it = llvm::find(inputs, value);
-  if (it == inputs.end()) {
-    return false;
+  // Carried arguments can follow a prefix such as an induction variable.
+  auto index =
+      arg ? arg.getArgNumber() : cast<OpResult>(value).getResultNumber();
+  if (arg && !inputs.empty()) {
+    index -= cast<BlockArgument>(inputs.front()).getArgNumber();
   }
-  // Keep the operand identity so duplicate uses of one SSA value stay distinct.
-  const auto index = static_cast<size_t>(it - inputs.begin());
+  if (index >= inputs.size() || inputs[index] != value) {
+    auto it = llvm::find(inputs, value);
+    if (it == inputs.end()) {
+      return false;
+    }
+    index = static_cast<unsigned>(it - inputs.begin());
+  }
   SmallVector<RegionBranchPoint> predecessors;
   branch.getPredecessors(dest, predecessors);
   for (auto point : predecessors) {
