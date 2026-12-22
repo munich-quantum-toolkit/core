@@ -1497,6 +1497,7 @@ protected:
                  llvm::any_of(function.getResultTypes(), isArrayValue);
         });
     JeffToQCOTypeConverter typeConverter(context, preserveArrayValues);
+    DenseSet<Operation*> sharedArrayResults;
     DenseSet<Operation*> sharedArrayUpdates;
     DenseSet<int64_t> claimedSites;
     size_t quantumAllocations = 0;
@@ -1566,11 +1567,14 @@ protected:
           return WalkResult::interrupt();
         }
       }
+      const auto needsCopy = [&](Value value) {
+        return getClassicalStorageType(value.getType(), &typeConverter) &&
+               (sharedArrayResults.contains(value.getDefiningOp()) ||
+                needsArrayCopy(value, operation));
+      };
       if (isa<jeff::IntArraySetIndexOp, jeff::FloatArraySetIndexOp>(
               operation) &&
-          getClassicalStorageType(operation->getOperand(0).getType(),
-                                  &typeConverter) &&
-          needsArrayCopy(operation->getOperand(0), operation)) {
+          needsCopy(operation->getOperand(0))) {
         if (rematerializeArrayLiteral(operation->getOpOperand(0))) {
           return WalkResult::advance();
         }
@@ -1586,13 +1590,14 @@ protected:
         }
         sharedArrayUpdates.insert(operation);
       }
-      // shortcut: computed arrays cannot remain live across mutating
-      // regions until region arguments track distinct array values.
+      // Two results can also share storage when a body yields an array
+      // twice or forwards an alias from a nested region.
+      if (isa<jeff::YieldOp>(operation) &&
+          llvm::any_of(operation->getOperands(), needsCopy)) {
+        sharedArrayResults.insert(operation->getParentOp());
+      }
       if (isa<jeff::SwitchOp, jeff::ForOp, jeff::WhileOp>(operation) &&
-          llvm::any_of(operation->getOperands(), [&](Value value) {
-            return getClassicalStorageType(value.getType(), &typeConverter) &&
-                   needsArrayCopy(value, operation);
-          })) {
+          llvm::any_of(operation->getOperands(), needsCopy)) {
         bool updatesArray = false;
         operation->walk([&](Operation* update) {
           updatesArray |=
@@ -1601,17 +1606,17 @@ protected:
               static_cast<bool>(getClassicalStorageType(
                   update->getOperand(0).getType(), &typeConverter));
         });
-        if (updatesArray) {
+        if (!updatesArray) {
+          // A read-only region can forward the same storage through several
+          // results. Defer the snapshot until a later update needs it.
+          sharedArrayResults.insert(operation);
+        } else {
           for (auto& operand : operation->getOpOperands()) {
-            if (needsArrayCopy(operand.get(), operation)) {
+            if (needsCopy(operand.get())) {
               static_cast<void>(rematerializeArrayLiteral(operand));
             }
           }
-          if (llvm::any_of(operation->getOperands(), [&](Value value) {
-                return getClassicalStorageType(value.getType(),
-                                               &typeConverter) &&
-                       needsArrayCopy(value, operation);
-              })) {
+          if (llvm::any_of(operation->getOperands(), needsCopy)) {
             operation->emitError("live old array values across jeff control "
                                  "flow are not supported");
             return WalkResult::interrupt();
