@@ -41,6 +41,7 @@
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/PostOrderIterator.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringRef.h"
@@ -65,6 +66,7 @@
 #include "llvm/Support/raw_ostream.h"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -79,6 +81,7 @@ namespace {
 struct ImportedGate {
   std::optional<qir::QISGate> gate;
   bool adjoint = false;
+  bool pauliRotation = false;
 };
 } // namespace
 
@@ -87,7 +90,24 @@ struct ImportedGate {
 /// Accept the names that QIR export emits and common names of other
 /// toolchains.
 // NOLINTNEXTLINE(misc-no-recursion)
-static ImportedGate lookupGate(StringRef name) {
+static ImportedGate lookupGate(StringRef name, const llvm::FunctionType* type) {
+  // The native phased-X gate and QIR Runner's Pauli rotation share a name.
+  if (name == "__quantum__qis__r__body") {
+    auto& context = type->getContext();
+    auto* f64 = llvm::Type::getDoubleTy(context);
+    auto* ptr = llvm::PointerType::getUnqual(context);
+    const auto signature = [&](llvm::Type* first) {
+      return llvm::FunctionType::get(llvm::Type::getVoidTy(context),
+                                     {first, f64, ptr}, false);
+    };
+    if (type == signature(f64)) {
+      return {.gate = qir::lookupQISGate(qir::QIR_R)};
+    }
+    return {
+        .gate = std::nullopt,
+        .pauliRotation = type == signature(llvm::Type::getIntNTy(context, 2)),
+    };
+  }
   const auto exported = llvm::StringSwitch<StringRef>(name)
                             .Case("__quantum__qis__id__body", qir::QIR_I)
                             .Case("__quantum__qis__sdg__body", qir::QIR_SDG)
@@ -105,7 +125,9 @@ static ImportedGate lookupGate(StringRef name) {
   for (const auto& [adjoint, base] :
        {std::pair{"__adj", "__body"}, std::pair{"__ctladj", "__ctl"}}) {
     if (auto stem = name; stem.consume_back(adjoint)) {
-      return {.gate = lookupGate((stem + base).str()).gate, .adjoint = true};
+      auto gate = lookupGate((stem + base).str(), type);
+      gate.adjoint = true;
+      return gate;
     }
   }
   return {};
@@ -232,14 +254,6 @@ public:
     if (counted && count.getValueAsString().getAsInteger(10, numQubits_)) {
       return error("QIR attribute 'required_num_qubits' requires a count");
     }
-    if (profile != nullptr) {
-      const auto attr = entry.getFnAttribute(::qir::QIR_PROFILES_ATTR);
-      *profile =
-          attr.isStringAttribute() &&
-                  attr.getValueAsString() == StringRef(::qir::ADAPTIVE_PROFILE)
-              ? QIRProfile::Adaptive
-              : QIRProfile::Base;
-    }
     // Visit the reachable blocks so that values precede their uses.
     const llvm::ReversePostOrderTraversal<const llvm::Function*> order(&entry);
     Region body;
@@ -260,8 +274,8 @@ public:
         }
       }
       const auto* terminator = block->getTerminator();
-      if (profile != nullptr && terminator->getNumSuccessors() > 1) {
-        *profile = QIRProfile::Adaptive;
+      if (terminator->getNumSuccessors() > 1) {
+        requiresAdaptive_ = true;
       }
       const auto* ret = dyn_cast<llvm::ReturnInst>(terminator);
       if (ret == nullptr) {
@@ -336,6 +350,14 @@ public:
       if (!output) {
         output = *scalar++;
       }
+    }
+    if (profile != nullptr) {
+      const auto attr = entry.getFnAttribute(::qir::QIR_PROFILES_ATTR);
+      const bool adaptive =
+          attr.isStringAttribute() &&
+          attr.getValueAsString() == StringRef(::qir::ADAPTIVE_PROFILE);
+      *profile = requiresAdaptive_ || adaptive ? QIRProfile::Adaptive
+                                               : QIRProfile::Base;
     }
     return builder_.finalize(outputs_);
   }
@@ -735,14 +757,18 @@ private:
     // Compare the name with the gate table once per declaration.
     const auto [cached, isNew] = gates_.try_emplace(call.getCalledFunction());
     if (isNew) {
-      cached->second = lookupGate(name);
+      cached->second = lookupGate(name, call.getFunctionType());
     }
-    if (const auto& gate = cached->second; gate.gate) {
+    const auto& gate = cached->second;
+    if (gate.gate) {
       return translateGate(call, *gate.gate, gate.adjoint)
                  ? success()
                  : error("'" + name +
                          "' requires double parameters and distinct static "
                          "qubits");
+    }
+    if (gate.pauliRotation) {
+      return translatePauliRotation(call, gate.adjoint);
     }
     if (const auto output = records_.lookup(&call); output.reg) {
       if (name == qir::QIR_BOOL_RECORD_OUTPUT) {
@@ -775,6 +801,8 @@ private:
       return reset(call);
     }
     if (isResultRead(call)) {
+      // A measurement may determine a gate argument without an LLVM branch.
+      requiresAdaptive_ = true;
       const auto bit = bits_.lookup(*staticID(call.getArgOperand(0)));
       values_[&call] = builder_.loadClassicalBit(bit.reg, bit.index);
       return success();
@@ -833,6 +861,47 @@ private:
       }
     }
     return error("unsupported QIR function or arguments: '" + name + "'");
+  }
+
+  LogicalResult translatePauliRotation(const llvm::CallInst& call,
+                                       bool adjoint) {
+    auto angle = value(call.getArgOperand(1));
+    if (!angle || !angle.getType().isF64()) {
+      return error("unsupported QIR rotation angle");
+    }
+    auto target = qubit(call.getArgOperand(2));
+    if (failed(target)) {
+      return failure();
+    }
+    if (adjoint) {
+      angle = arith::NegFOp::create(builder_, angle);
+    }
+
+    // QIR Runner encodes I, X, Z, Y as unsigned two-bit values in that order.
+    const auto identity = [] {};
+    const auto rx = [&] { builder_.rx(angle, *target); };
+    const auto rz = [&] { builder_.rz(angle, *target); };
+    const auto ry = [&] { builder_.ry(angle, *target); };
+    const std::array<llvm::function_ref<void()>, 4> rotations{
+        identity,
+        rx,
+        rz,
+        ry,
+    };
+    if (const auto* code = dyn_cast<llvm::ConstantInt>(call.getArgOperand(0))) {
+      rotations[code->getZExtValue()]();
+    } else {
+      auto axis = value(call.getArgOperand(0));
+      if (!axis || !axis.getType().isInteger(2)) {
+        return error("unsupported QIR rotation axis");
+      }
+      requiresAdaptive_ = true;
+      Value index =
+          arith::IndexCastUIOp::create(builder_, builder_.getIndexType(), axis);
+      builder_.scfIndexSwitch(index, {1, 2, 3},
+                              ArrayRef(rotations).drop_front(), identity);
+    }
+    return success();
   }
 
   LogicalResult reset(const llvm::CallInst& call) {
@@ -907,6 +976,7 @@ private:
 
   MLIRContext* context_;
   qc::QCProgramBuilder builder_;
+  bool requiresAdaptive_ = false;
   uint64_t numQubits_ = 0;
   Value qubits_;
   DenseMap<uint64_t, Value> loaded_;
