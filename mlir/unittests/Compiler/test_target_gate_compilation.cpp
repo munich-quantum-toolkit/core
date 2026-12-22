@@ -503,6 +503,50 @@ TEST_F(CompilerPipelineTest, TargetSynthesisEliminatesLocalRotations) {
   }
 }
 
+TEST_F(CompilerPipelineTest, PropagateZFramesThroughPauliRotations) {
+  using Capability = CompilerTarget::OperationCapability;
+  const auto check = [](const Capability& entangler, const char* gates,
+                        size_t maxRotations) {
+    SCOPED_TRACE(gates);
+    const auto target = llvm::cantFail(CompilerTarget::create(
+        2, CompilerTarget::Connectivity::allToAll(),
+        CompilerTarget::NativeOperations::fromOperations({
+            llvm::cantFail(Capability::create("r", 1, 2)),
+            entangler,
+            llvm::cantFail(Capability::create("gphase", 0, 1)),
+        })));
+    const TargetEnvironment environment(target, makePayloadSpecification());
+    auto input = QCProgram::fromOpenQASMString(
+        std::string{R"(OPENQASM 3; include "stdgates.inc"; qubit[2] q; )"} +
+        gates);
+    MQT_ASSERT_SUCCESS(input);
+    auto program = std::move(*input).intoQCO();
+    ASSERT_TRUE(succeeded(program));
+    auto reference = program->copy();
+    ASSERT_TRUE(succeeded(program->compileForTarget(environment)));
+    const auto stats = program->inspect();
+    EXPECT_LE(stats.numSingleQubitGates, maxRotations);
+    EXPECT_EQ(stats.numTwoQubitGates, 1U);
+    program->module().walk([&](qco::UnitaryOpInterface unitary) {
+      EXPECT_TRUE(target.supports(unitary.getOperation()));
+    });
+    expectFullUnitaryEqual(reference.module(), program->module(), 2);
+  };
+  const auto rxx = llvm::cantFail(Capability::create("rxx", 2, 1));
+  check(rxx, "cx q[0], q[1];", 4);
+  // One Z reverses the angle. A second Z on the other wire restores it.
+  check(llvm::cantFail(Capability::create("ryy", 2, 1)),
+        "z q[1]; ryy(0.3) q[0], q[1]; z q[1];", 0);
+  check(rxx, "z q; rxx(0.3) q[0], q[1]; z q;", 0);
+  // Only the X wire of RZX reverses the angle.
+  check(llvm::cantFail(Capability::create("rzx", 2, 1)),
+        "s q[0]; z q[1]; rzx(0.3) q[0], q[1]; z q[1]; sdg q[0];", 0);
+  // A fixed positive angle cannot be negated.
+  const auto fixed = llvm::cantFail(Capability::create(
+      "rxx", 2, 1, {}, std::nullopt, std::nullopt, {std::numbers::pi / 2.}));
+  check(fixed, "z q[1]; rxx(pi/2) q[0], q[1]; z q[1];", 4);
+}
+
 TEST_F(CompilerPipelineTest, TargetSynthesisResynthesizesTwoQubitBlocks) {
   auto ownedContext = createCompilerContext();
   auto moduleOp = QCOProgramBuilder::build(
