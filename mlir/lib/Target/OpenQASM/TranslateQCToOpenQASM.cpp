@@ -2013,7 +2013,7 @@ private:
     return success();
   }
 
-  bool isFusedStore(cbit::StoreOp store) const {
+  [[nodiscard]] bool isFusedStore(cbit::StoreOp store) const {
     return measurementStores.lookup(store.getValue().getDefiningOp()) == store;
   }
 
