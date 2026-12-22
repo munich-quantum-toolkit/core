@@ -695,9 +695,10 @@ MQT Core 4.2.
   supported control flow. ([#3091], [#3265], [#3317], [#3570], [#3573], [#3583])
   ([**@burgholzer**], [**@simon1hofmann**])
 - 🐛 Preserve loop trip counts, captured variables, and qubit references when
-  translating Qiskit circuits and handle opaque gates inside loops without
-  crashing. ([#3058], [#3061], [#3133], [#3134], [#3699], [#3815], [#3923],
-  [#3990]) ([**@burgholzer**], [**@simon1hofmann**])
+  translating Qiskit circuits. Keep loop parameters in descending ranges and
+  loops with early exits. Handle opaque gates inside loops without crashing.
+  ([#3058], [#3061], [#3133], [#3134], [#3699], [#3815], [#3923], [#3990],
+  [#4011]) ([**@burgholzer**], [**@simon1hofmann**])
 - 🐛 Import Qiskit gates such as `DiagonalGate` that wrap unitary operations in
   a nested `Instruction`. ([#4008]) ([**@simon1hofmann**])
 - 🐛 Fold powers and inverses of standard gates during Qiskit export and
@@ -2434,6 +2435,7 @@ for previous changelogs._
 [#4025]: https://github.com/munich-quantum-toolkit/core/pull/4025
 [#4021]: https://github.com/munich-quantum-toolkit/core/pull/4021
 [#4020]: https://github.com/munich-quantum-toolkit/core/pull/4020
+[#4011]: https://github.com/munich-quantum-toolkit/core/pull/4011
 [#4009]: https://github.com/munich-quantum-toolkit/core/pull/4009
 [#4008]: https://github.com/munich-quantum-toolkit/core/pull/4008
 [#4007]: https://github.com/munich-quantum-toolkit/core/pull/4007
