@@ -550,6 +550,8 @@ MQT Core 4.2.
 - 🐛 Preserve high bits when lowering an integer `switch` to branches. A value
   of `4294967296` no longer matches `case 0` on targets with 32-bit indices.
   ([#3994]) ([**@simon1hofmann**])
+- 🐛 Preserve single-bit conditions across unrelated gates on targets that
+  require register comparisons. ([#3984]) ([**@burgholzer**])
 - 🐛 Preserve unsigned bounds during conversion and induction values during QCO
   loop unrolling. Diagnose overflowing loop steps and exits during unrolling,
   simulation, and verification. ([#3042], [#3766], [#3934]) ([**@burgholzer**])
@@ -611,9 +613,15 @@ MQT Core 4.2.
 - 🐛 Use the device’s declared CZ operand order in QIR and IQM JSON and preserve
   scheduling barriers in IQM JSON. ([#3574], [#3941]) ([**@simon1hofmann**],
   [**@burgholzer**])
+- 🐛 Export multiple PRX rotations controlled by one measurement to IQM JSON.
+  Keep the same feedback key on each rotation. ([#3983]) ([**@burgholzer**])
 
 #### OpenQASM and QIR
 
+- 🐛 Preserve measurement results used by conditional gates and syndrome
+  comparisons when exporting OpenQASM 3. Reject OpenQASM 2 exports when a
+  condition would read an overwritten result. ([#3992]) ([**@simon1hofmann**],
+  [**@burgholzer**])
 - 🐛 Preserve qubit indices and early exits when round-tripping OpenQASM 3 loops
   with `break` or `continue`. Simulate and export loops even when an early exit
   leaves an unused scalar undefined. ([#3658], [#4001]) ([**@simon1hofmann**],
@@ -704,6 +712,8 @@ MQT Core 4.2.
 - 🐛 Fold powers and inverses of standard gates during Qiskit export and
   preserve relative phases in modified controlled gates and nested powers.
   ([#3490], [#3924], [#3979]) ([**@burgholzer**], [**@simon1hofmann**])
+- 🐛 Apply a power to the entire gate sequence when exporting composite gates to
+  Qiskit and QPY. ([#4010]) ([**@simon1hofmann**], [**@burgholzer**])
 - 🐛 Preserve input layouts and symbolic parameters of controlled and inverted
   gates through QPY and identify the target required by opaque operations.
   ([#3030], [#3639], [#3981], [#3982]) ([**@burgholzer**], [**@simon1hofmann**])
@@ -745,6 +755,11 @@ MQT Core 4.2.
   [#3346]) ([**@burgholzer**])
 - 🐛 Preserve feedback on measured OpenQASM 3 registers and keep temporary bits
   out of decoded QDMI results. ([#3516]) ([**@burgholzer**])
+- 🐛 Exclude temporary QPY measurement bits when decoding device counts and
+  shots. In C++, return `llvm::Expected<mlir::QPYExport>` from
+  `mlir::QPYExporter` callbacks. Set `payload` to the serialized circuit and
+  `rawWidth` to its classical bit count, including temporary bits. ([#4006])
+  ([**@simon1hofmann**], [**@burgholzer**])
 - 🐛 Simulate custom gate calls inside controls, inverses, and powers, including
   calls with runtime parameters. ([#3980]) ([**@simon1hofmann**],
   [**@burgholzer**])
@@ -2439,9 +2454,11 @@ for previous changelogs._
 [#4021]: https://github.com/munich-quantum-toolkit/core/pull/4021
 [#4020]: https://github.com/munich-quantum-toolkit/core/pull/4020
 [#4011]: https://github.com/munich-quantum-toolkit/core/pull/4011
+[#4010]: https://github.com/munich-quantum-toolkit/core/pull/4010
 [#4009]: https://github.com/munich-quantum-toolkit/core/pull/4009
 [#4008]: https://github.com/munich-quantum-toolkit/core/pull/4008
 [#4007]: https://github.com/munich-quantum-toolkit/core/pull/4007
+[#4006]: https://github.com/munich-quantum-toolkit/core/pull/4006
 [#4004]: https://github.com/munich-quantum-toolkit/core/pull/4004
 [#4003]: https://github.com/munich-quantum-toolkit/core/pull/4003
 [#4001]: https://github.com/munich-quantum-toolkit/core/pull/4001
@@ -2453,11 +2470,14 @@ for previous changelogs._
 [#3995]: https://github.com/munich-quantum-toolkit/core/pull/3995
 [#3994]: https://github.com/munich-quantum-toolkit/core/pull/3994
 [#3993]: https://github.com/munich-quantum-toolkit/core/pull/3993
+[#3992]: https://github.com/munich-quantum-toolkit/core/pull/3992
 [#3991]: https://github.com/munich-quantum-toolkit/core/pull/3991
 [#3990]: https://github.com/munich-quantum-toolkit/core/pull/3990
 [#3989]: https://github.com/munich-quantum-toolkit/core/pull/3989
 [#3988]: https://github.com/munich-quantum-toolkit/core/pull/3988
 [#3986]: https://github.com/munich-quantum-toolkit/core/pull/3986
+[#3984]: https://github.com/munich-quantum-toolkit/core/pull/3984
+[#3983]: https://github.com/munich-quantum-toolkit/core/pull/3983
 [#3982]: https://github.com/munich-quantum-toolkit/core/pull/3982
 [#3981]: https://github.com/munich-quantum-toolkit/core/pull/3981
 [#3980]: https://github.com/munich-quantum-toolkit/core/pull/3980
