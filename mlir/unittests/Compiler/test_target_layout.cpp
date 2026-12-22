@@ -1259,6 +1259,38 @@ static std::string cliffordCycle() {
   return source;
 }
 
+TEST_F(CompilerPipelineTest, FoldConditionalChangeOfBasis) {
+  for (bool both : {false, true}) {
+    const std::string source = R"(
+    OPENQASM 3; include "stdgates.inc";
+    qubit a; qubit b; bit flag; bit out;
+    h b; flag = measure b;
+    h a; if (flag) { rz(pi) a; } else { )" +
+                               std::string(both ? "x a;" : "") + R"( } h a;
+    out = measure a;
+  )";
+    auto input = QCProgram::fromOpenQASMString(source);
+    MQT_ASSERT_SUCCESS(input);
+    auto program = std::move(*input).intoQCO();
+    MQT_ASSERT_SUCCESS(program);
+    ASSERT_TRUE(succeeded(program->cleanup()));
+    EXPECT_EQ(program->inspect().numGates, both ? 7U : 6U);
+    const TargetEnvironment environment(
+        makeSparseUCZTarget(true),
+        llvm::cantFail(PayloadSpecification::forProgramFormat(
+            ProgramFormat::QIRAdaptive)));
+    ASSERT_TRUE(succeeded(program->compileForTarget(environment)));
+    // One preparation, at most one gate per active arm and two measurements.
+    EXPECT_LE(program->inspect().numGates, both ? 5U : 4U);
+    auto counts =
+        qco::sample(mlir::mqt::getEntryPoint(program->module()), 64, 42);
+    ASSERT_TRUE(succeeded(counts));
+    EXPECT_EQ(counts->size(), 2U);
+    EXPECT_TRUE(counts->contains("00"));
+    EXPECT_TRUE(counts->contains("11"));
+  }
+}
+
 TEST_F(CompilerPipelineTest, CliffordSynthesisInsideLoopAndBranch) {
   // Fusing H and S into U2 first would hide these Clifford blocks.
   std::string block;

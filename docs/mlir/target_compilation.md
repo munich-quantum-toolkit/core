@@ -734,6 +734,10 @@ Barriers, measurements and resets stop the search on the affected wires. MQT
 Core skips this step when routing on a subset of a target with MOVE operations.
 Removing a virtual CZ can force the resonator scheduler to insert extra MOVEs.
 
+MQT Core can move inverse gates around a branch into each arm that acts on a
+qubit. Single-qubit fusion then combines the gates in each arm. For example,
+Hadamards around a conditional Z rotation turn it into a conditional X rotation.
+
 ### Routing trials
 
 On an explicit coupling graph, the mapper looks for a placement that puts

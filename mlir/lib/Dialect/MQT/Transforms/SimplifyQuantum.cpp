@@ -27,6 +27,7 @@
 #include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/IR/Block.h"
 #include "mlir/IR/BuiltinOps.h"
+#include "mlir/IR/IRMapping.h"
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/IR/Operation.h"
 #include "mlir/IR/PatternMatch.h"
@@ -38,6 +39,7 @@
 #include "mlir/Transforms/Passes.h"
 
 #include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
@@ -468,6 +470,84 @@ static LogicalResult mergeCommutingRotations(Gate rotation,
   return pullRotation(rotation, rewriter);
 }
 
+// Sink inverse gates into the arms that can fuse them. Wires forwarded
+// by every arm can bypass the branch entirely.
+template <typename Branch>
+static LogicalResult simplifyBranch(Branch op, PatternRewriter& rewriter) {
+  auto inputs = op.getInputQubits();
+  llvm::BitVector forwarded(inputs.size());
+  for (auto [i, input, result] :
+       llvm::enumerate(inputs, op.getLinearResults())) {
+    const auto slot = op.getClassicalResults().size() + i;
+    SmallVector<Block*, 2> active;
+    if (!llvm::all_of(op->getRegions(), [&](Region& region) {
+          auto& arm = region.front();
+          auto arg = arm.getArgument(i);
+          Value output = arm.getTerminator()->getOperand(slot);
+          if (arg == output) {
+            return true;
+          }
+          active.push_back(&arm);
+          auto gate = output.getDefiningOp<qco::UnitaryOpInterface>();
+          return gate && gate.isSingleQubit() && !isa<qco::BarrierOp>(gate) &&
+                 gate.getInputQubit(0) == arg;
+        })) {
+      continue;
+    }
+    if (active.empty()) {
+      forwarded.set(i);
+      continue;
+    }
+    auto* before = input.getDefiningOp();
+    auto* after = *result.user_begin();
+    if (before == nullptr || before->getNumOperands() != 1 ||
+        qco::getFixedGateInverseType(before) != after->getName().getTypeID() ||
+        !before->getDiscardableAttrs().empty() ||
+        !after->getDiscardableAttrs().empty()) {
+      continue;
+    }
+    const auto insert = [&](Operation* gate, OpOperand& use) {
+      rewriter.setInsertionPoint(use.getOwner());
+      IRMapping mapping;
+      mapping.map(gate->getOperand(0), use.get());
+      auto* copy = rewriter.clone(*gate, mapping);
+      rewriter.modifyOpInPlace(use.getOwner(),
+                               [&] { use.set(copy->getResult(0)); });
+    };
+    for (auto* arm : active) {
+      insert(before, *arm->getArgument(i).use_begin());
+      insert(after, arm->getTerminator()->getOpOperand(slot));
+    }
+    rewriter.replaceOp(after, result);
+    rewriter.replaceOp(before, before->getOperand(0));
+    return success();
+  }
+  if (forwarded.none()) {
+    return failure();
+  }
+  for (auto i : forwarded.set_bits()) {
+    rewriter.replaceAllUsesWith(op.getLinearResults()[i], inputs[i]);
+  }
+  auto dead = forwarded;
+  dead.resize(op.getNumResults());
+  dead <<= op.getClassicalResults().size();
+  for (auto& region : op->getRegions()) {
+    auto& arm = region.front();
+    auto* yield = arm.getTerminator();
+    rewriter.modifyOpInPlace(yield, [&] { yield->eraseOperands(dead); });
+    arm.eraseArguments(forwarded);
+  }
+  forwarded.resize(op->getNumOperands());
+  forwarded <<= inputs.getBeginOperandIndex();
+  rewriter.modifyOpInPlace(op, [&] { op->eraseOperands(forwarded); });
+  auto replacement = cast<Branch>(rewriter.eraseOpResults(op, dead));
+  rewriter.modifyOpInPlace(replacement, [&] {
+    replacement.getProperties().resultSegmentSizes[1] =
+        static_cast<int32_t>(replacement.getInputQubits().size());
+  });
+  return success();
+}
+
 namespace {
 
 struct SimplifyQuantum final : impl::SimplifyQuantumBase<SimplifyQuantum> {
@@ -492,6 +572,8 @@ protected:
       });
       qco::CtrlOp::getOptimizationPatterns(patterns, &getContext());
       qco::InvOp::getLoweringPatterns(patterns, &getContext());
+      patterns.add(simplifyBranch<qco::IfOp>);
+      patterns.add(simplifyBranch<qco::IndexSwitchOp>);
       qco::populateFixedGatePatterns(patterns);
       qco::GPhaseOp::getOptimizationPatterns(patterns, &getContext());
       qco::ROp::getOptimizationPatterns(patterns, &getContext());
