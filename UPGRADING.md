@@ -25,13 +25,13 @@ with the
 on QASMBench Medium. On a heavy-hex target, the 18-qubit ripple-carry adder
 compiled in **80% less time** and used **114 CZ gates instead of 227**.
 
-| Topology    | Compilation time saved | Total CZ reduction | Cases with fewer CZ gates |
-| ----------- | ---------------------: | -----------------: | ------------------------: |
-| All-to-all  |                  82.3% |              64.9% |                  11 of 22 |
-| Square      |                  80.7% |              60.5% |                  16 of 22 |
-| Heavy-hex   |                  80.3% |              59.7% |                  17 of 22 |
-| Linear      |                  80.9% |              60.2% |                  14 of 22 |
-| **Overall** |              **81.1%** |          **60.8%** |              **58 of 88** |
+| Topology    | Compilation time saved | Total CZ reduction |
+| ----------- | ---------------------: | -----------------: |
+| All-to-all  |                  82.3% |              64.9% |
+| Square      |                  80.7% |              60.5% |
+| Heavy-hex   |                  80.3% |              59.7% |
+| Linear      |                  80.9% |              60.2% |
+| **Overall** |              **81.1%** |          **60.8%** |
 
 Each case pairs one circuit with one topology. We compared median compilation
 times for all 92 cases and used the geometric mean of the time ratios. Timings
