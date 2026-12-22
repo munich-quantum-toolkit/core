@@ -64,6 +64,7 @@
 #include "mlir/Transforms/DialectConversion.h"
 #include "mlir/Transforms/FoldUtils.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
+#include "mlir/Transforms/Passes.h"
 #include "mlir/Transforms/RegionUtils.h"
 
 #include "llvm/ADT/ArrayRef.h"
@@ -1582,6 +1583,18 @@ protected:
     if (failed(inlineHelpers(moduleOp, *this, getAnalysisManager(),
                              borrowsArray))) {
       return signalPassFailure();
+    }
+
+    // Removing an unused caller can leave its private callees behind.
+    // Drop those symbols before checking the remaining helper signatures.
+    if (llvm::any_of(moduleOp.getOps<func::FuncOp>(), [&](func::FuncOp f) {
+          return f.isPrivate() && borrowsArray(f);
+        })) {
+      OpPassManager cleanup(ModuleOp::getOperationName());
+      cleanup.addPass(createSymbolDCEPass());
+      if (failed(runPipeline(cleanup, moduleOp))) {
+        return signalPassFailure();
+      }
     }
 
     if (hasArrays) {
