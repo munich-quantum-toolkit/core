@@ -3187,9 +3187,10 @@ private:
     return success();
   }
 
-  // A register written once and never read can hold feedback until readout.
+  // A bit written once and never read can hold feedback until readout.
   // Work backwards to keep every branch before the next write to the bit.
   void reuseReadoutForFeedback() {
+    llvm::SmallDenseSet<Value> checked;
     cbit::StoreOp readout;
     Operation* nextWrite = nullptr;
     for (auto& op : llvm::reverse(function.getBody().front())) {
@@ -3199,10 +3200,22 @@ private:
       }
       if (!readout) {
         auto store = measurementStores.lookup(measure);
-        if (store && returnedRegisters.contains(store.getReg()) &&
-            getConstantIntValue(store.getIndex()) &&
+        if (!store || !returnedRegisters.contains(store.getReg()) ||
+            !checked.insert(store.getReg()).second) {
+          continue;
+        }
+        // Check the last readout of each register once. A dynamic index or
+        // whole-register access may observe or overwrite the feedback bit.
+        const auto index = getConstantIntValue(store.getIndex());
+        if (index &&
             llvm::all_of(store.getReg().getUsers(), [&](Operation* user) {
-              return user == store || isa<func::ReturnOp>(user);
+              if (user == store || isa<func::ReturnOp>(user)) {
+                return true;
+              }
+              auto other = dyn_cast<cbit::StoreOp>(user);
+              return other &&
+                     getConstantIntValue(other.getIndex()).value_or(*index) !=
+                         *index;
             })) {
           readout = store;
           nextWrite = &op;

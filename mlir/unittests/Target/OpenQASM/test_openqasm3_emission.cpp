@@ -4410,6 +4410,30 @@ TEST(OpenQASM3EmissionTest, ReusesReadoutOnlyAfterFeedbackIsConsumed) {
   }
 }
 
+TEST(OpenQASM3EmissionTest, ReusesOneBitOfMultiBitReadout) {
+  MLIRContext context;
+  auto original = qc::translateOpenQASMToQC(R"qasm(OPENQASM 3;
+    include "stdgates.inc";
+    qubit[2] q;
+    output bit[2] c;
+    x q[0];
+    bit tmp = measure q[0];
+    if (tmp) x q[1];
+    reset q[0];
+    c[0] = measure q[0];
+    c[1] = measure q[1];
+  )qasm",
+                                            &context);
+  ASSERT_TRUE(original);
+  prepareForOpenQASM(*original);
+  auto emitted = qc::emitOpenQASM(*original, ProgramFormat::OpenQASM3);
+  ASSERT_TRUE(succeeded(emitted));
+  EXPECT_EQ(emitted->find("output "), std::string::npos) << *emitted;
+  auto restored = qc::translateOpenQASMToQC(*emitted, &context);
+  ASSERT_TRUE(restored);
+  expectOneSample(*restored, "10");
+}
+
 TEST(OpenQASM3EmissionTest, DoesNotIntroduceOutputsForUnusedMeasurements) {
   MLIRContext context;
   auto original =
