@@ -20,6 +20,7 @@
 
 #include "mlir/AsmParser/AsmParser.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/Arith/Utils/Utils.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/Utils/StaticValueUtils.h"
 #include "mlir/IR/Builders.h"
@@ -431,13 +432,23 @@ public:
     }
 
     const auto loc = op.getLoc();
+    // Compare integer selectors at the width of the case labels. A payload
+    // can use narrower indices for addressing, as jeff does with i32.
+    Value selector = adaptor.getArg();
+    if (auto* producer = selector.getDefiningOp();
+        isa_and_nonnull<arith::IndexCastOp, arith::IndexCastUIOp>(producer)) {
+      selector = convertScalarToDtype(rewriter, loc, producer->getOperand(0),
+                                      rewriter.getI64Type(),
+                                      isa<arith::IndexCastUIOp>(producer));
+    }
     IfOp replacement;
     for (auto [index, region] : llvm::enumerate(cases)) {
-      auto constant =
-          arith::ConstantIndexOp::create(rewriter, loc, op.getCases()[index]);
+      auto constant = arith::ConstantOp::create(
+          rewriter, loc,
+          rewriter.getIntegerAttr(selector.getType(), op.getCases()[index]));
       auto condition =
           arith::CmpIOp::create(rewriter, loc, arith::CmpIPredicate::eq,
-                                adaptor.getArg(), constant.getResult());
+                                selector, constant.getResult());
       IfOp branch;
       if constexpr (std::same_as<SwitchOp, qco::IndexSwitchOp>) {
         branch =
