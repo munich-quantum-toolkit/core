@@ -81,7 +81,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
-#include <iterator>
 #include <limits>
 #include <memory>
 #include <numeric>
@@ -128,6 +127,12 @@ struct ExportedInstruction {
   ClassicalTarget target;
   std::unique_ptr<Expression> value;
   std::unique_ptr<ExportedControlFlow> controlFlow;
+
+  [[nodiscard]] bool
+  hasModifiers(const llvm::StringSet<>& modifiedGates) const {
+    return kind == Kind::CustomGate &&
+           (!modifiers.empty() || modifiedGates.contains(customGate));
+  }
 };
 
 using ExportedParameters = llvm::DenseMap<mlir::Value, Parameter>;
@@ -624,14 +629,6 @@ modifierQubitMap(const llvm::DenseMap<mlir::Value, uint32_t>& outer,
   return result;
 }
 
-// A phase followed by U under one control is a single Qiskit CU instruction.
-[[nodiscard]] static bool isControlledU(mlir::qc::CtrlOp control) {
-  auto body = control.getBody()->getOps<mlir::qc::UnitaryOpInterface>();
-  return control.getNumControls() == 1 && llvm::hasNItems(body, 2) &&
-         llvm::isa<mlir::qc::GPhaseOp>(*body.begin()) &&
-         llvm::isa<mlir::qc::UOp>(*std::next(body.begin()));
-}
-
 // Export preparation folds every other inverse into a standard gate.
 static void invertGate(ExportedInstruction& instruction) {
   if (instruction.kind != ExportedInstruction::Kind::Unitary) {
@@ -703,7 +700,7 @@ collectUnitaryInstruction(mlir::Operation& operation,
     const auto controls = mapQubits(control.getControls(), qubits);
     auto nestedMap = modifierQubitMap(qubits, control.getRegion().front(),
                                       control.getTargets());
-    if (bodyOperations.size() == 2U && isControlledU(control)) {
+    if (bodyOperations.size() == 2U && mlir::mqt::isControlledU(control)) {
       auto phase = llvm::cast<mlir::qc::GPhaseOp>(*bodyOperations[0]);
       auto unitary = llvm::cast<mlir::qc::UOp>(*bodyOperations[1]);
       auto targets = mapQubits(unitary.getTargets(), nestedMap);
@@ -2107,6 +2104,15 @@ static void declareLocals(mlir::ValueRange values, ExportedCircuit& circuit,
   }
 }
 
+static void bindLoopLocals(mlir::ValueRange arguments, mlir::ValueRange results,
+                           ExportState& state) {
+  for (auto [argument, result] : llvm::zip_equal(arguments, results)) {
+    // Inserting a block argument can invalidate references into the map.
+    auto local = state.locals.at(result);
+    state.locals[argument] = std::move(local);
+  }
+}
+
 static void assignEdge(mlir::ValueRange destinations, mlir::ValueRange sources,
                        ExportedCircuit& circuit, ExportState& state,
                        mlir::Operation& terminator) {
@@ -2224,10 +2230,7 @@ collectFor(mlir::scf::ForOp loop, ExportedCircuit& containing,
   declareLocals(loop.getResults(), containing, state);
   assignEdge(loop.getResults(), loop.getInitArgs(), containing, state,
              *loop.getOperation());
-  for (auto [argument, result] :
-       llvm::zip_equal(loop.getRegionIterArgs(), loop.getResults())) {
-    state.locals[argument] = state.locals.at(result);
-  }
+  bindLoopLocals(loop.getRegionIterArgs(), loop.getResults(), state);
   validateControlFlowDepth(controlFlowDepth);
   const auto step = mlir::getConstantIntValue(loop.getStep());
   const auto trips = step && *step > 0
@@ -2340,10 +2343,7 @@ collectWhile(mlir::scf::WhileOp loop, ExportedCircuit& containing,
   declareLocals(loop.getResults(), containing, state);
   assignEdge(before.getArguments(), loop.getInits(), containing, state,
              *loop.getOperation());
-  for (auto [argument, output] :
-       llvm::zip_equal(after.getArguments(), loop.getResults())) {
-    state.locals[argument] = state.locals.at(output);
-  }
+  bindLoopLocals(after.getArguments(), loop.getResults(), state);
   auto body = collectBlock(before, state, controlFlowDepth + 1);
   auto exit = std::make_unique<ExportedControlFlow>();
   exit->kind = ControlFlowKind::IfElse;
@@ -2784,7 +2784,29 @@ validateCircuit(const ExportedCircuit& circuit,
   }
 }
 
-static void emitCircuit(ExportedCircuit& circuit, CircuitWriter& writer) {
+// QPY 17 loses symbolic parameters on annotated operations. Let Qiskit
+// synthesize just the affected call after binding its actual arguments.
+// A nested power may depend on a constant supplied by the outermost caller.
+nb::object materializeQPYGate(nb::handle operation) {
+  auto circuit = nb::module_::import_("qiskit").attr("QuantumCircuit")(
+      operation.attr("num_qubits"));
+  circuit.attr("append")(operation, circuit.attr("qubits"),
+                         nb::arg("copy") = false);
+  auto synthesize = nb::module_::import_("qiskit.transpiler.passes")
+                        .attr("HighLevelSynthesis")(
+                            nb::arg("basis_gates") = nb::make_tuple("u", "cx"));
+  try {
+    return synthesize(circuit).attr("to_gate")();
+  } catch (const nb::python_error& error) {
+    throw std::runtime_error(
+        std::string("QPY synthesis failed. Bind custom gate parameters before "
+                    "exporting a power. ") +
+        error.what());
+  }
+}
+
+static void emitCircuit(ExportedCircuit& circuit, CircuitWriter& writer,
+                        const llvm::StringSet<>* qpyGates = nullptr) {
   writer.setGlobalPhase(circuit.globalPhase);
   for (const auto& variable : circuit.variables) {
     writer.declareVariable(variable);
@@ -2797,7 +2819,9 @@ static void emitCircuit(ExportedCircuit& circuit, CircuitWriter& writer) {
       break;
     case ExportedInstruction::Kind::CustomGate:
       writer.addCustomGate(instruction.customGate, instruction.qubits,
-                           instruction.parameters, instruction.modifiers);
+                           instruction.parameters, instruction.modifiers,
+                           qpyGates != nullptr &&
+                               instruction.hasModifiers(*qpyGates));
       break;
     case ExportedInstruction::Kind::Measure:
       writer.addMeasure(instruction.qubits.front(), instruction.clbit);
@@ -2825,7 +2849,7 @@ static void emitCircuit(ExportedCircuit& circuit, CircuitWriter& writer) {
       blocks.reserve(control.blocks.size());
       for (auto& block : control.blocks) {
         auto blockWriter = writer.createBlock();
-        emitCircuit(block, *blockWriter);
+        emitCircuit(block, *blockWriter, qpyGates);
         blocks.push_back(std::move(blockWriter));
       }
       writer.addControlFlow(control.kind, std::move(control.target),
@@ -2980,28 +3004,9 @@ exportCircuitImpl(mlir::QCProgram program, const mlir::CompilerTarget* target,
                                                  std::move(patterns)))) {
     throw std::runtime_error("failed to normalize arithmetic for Qiskit");
   }
-  if (hasModifier) {
-    // Fold inverses and integer powers into the standard gates they wrap.
-    // Moving a control outside an inverse can leave a composite body, which
-    // the second unrolling splits.
-    mlir::RewritePatternSet folding(moduleOp.getContext());
-    mlir::qc::populateGateModifierFoldingPatterns(folding);
-    const mlir::FrozenRewritePatternSet frozen(std::move(folding));
-    mlir::GreedyRewriteConfig config;
-    config.setStrictness(mlir::GreedyRewriteStrictness::ExistingAndNewOps);
-    for (int round = 0; round < 2; ++round) {
-      mlir::mqt::unrollModifiersForExport(moduleOp, isControlledU);
-      llvm::SmallVector<mlir::Operation*> modifiers;
-      moduleOp.walk([&](mlir::Operation* operation) {
-        if (llvm::isa<mlir::qc::InvOp, mlir::qc::PowOp>(operation)) {
-          modifiers.push_back(operation);
-        }
-      });
-      if (mlir::failed(
-              mlir::applyOpPatternsGreedily(modifiers, frozen, config))) {
-        throw std::runtime_error("failed to fold modifiers for Qiskit");
-      }
-    }
+  if (hasModifier &&
+      mlir::failed(mlir::mqt::unrollModifiersForExport(moduleOp))) {
+    throw std::runtime_error("failed to fold modifiers for Qiskit");
   }
   if (function.getBody().empty() ||
       !llvm::hasSingleElement(function.getBody())) {
@@ -3070,12 +3075,21 @@ exportCircuitImpl(mlir::QCProgram program, const mlir::CompilerTarget* target,
                                     sourceName ? sourceName.str()
                                                : external.getName().str());
   }
+  // Definitions are in dependency order. A modifier in a nested definition
+  // also needs synthesis when the enclosing gate is called.
+  llvm::StringSet<> qpyGates;
   for (auto& definition : gateDefinitions) {
+    if (use == TargetUse::QPY &&
+        llvm::any_of(definition.circuit.instructions, [&](const auto& inst) {
+          return inst.hasModifiers(qpyGates);
+        })) {
+      qpyGates.insert(definition.symbol);
+    }
     auto definitionWriter = translation->createCircuit(definition.numQubits);
     emitCircuit(definition.circuit, *definitionWriter);
-    translation->registerCustomGate(definition.symbol, definition.name,
-                                    definition.formalParameters,
-                                    std::move(definitionWriter));
+    translation->registerCustomGate(
+        definition.symbol, definition.name, definition.formalParameters,
+        std::move(definitionWriter), use == TargetUse::QPY);
   }
   auto writer =
       translation->createCircuit(state.looseQubits, state.looseClbits, target);
@@ -3085,7 +3099,7 @@ exportCircuitImpl(mlir::QCProgram program, const mlir::CompilerTarget* target,
                           list == &state.classical);
     }
   }
-  emitCircuit(circuit, *writer);
+  emitCircuit(circuit, *writer, use == TargetUse::QPY ? &qpyGates : nullptr);
   if (layout && layout->sites && target != nullptr &&
       llvm::all_of(*layout->sites, [&](auto site) {
         return target->vertexForSite(site).has_value();

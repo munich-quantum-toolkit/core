@@ -134,7 +134,10 @@ public:
       rewriter.getContext()->getOrLoadDialect<math::MathDialect>();
       const FloatExpression angle(rewriter, loc, result);
       const auto two = FloatExpression::constant(rewriter, loc, 2.0);
-      result = (two * (angle / two).tan().atan()).getValue();
+      // Qiskit can spend seconds simplifying division of a nested sum.
+      // Multiplying by 0.5 gives the same rounded half angle.
+      const auto half = FloatExpression::constant(rewriter, loc, 0.5);
+      result = (two * (half * angle).tan().atan()).getValue();
     }
     if (offset != 0.) {
       result = rewriter.createOrFold<arith::AddFOp>(

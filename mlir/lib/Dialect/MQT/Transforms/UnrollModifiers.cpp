@@ -32,17 +32,18 @@
 #include "mlir/IR/ValueRange.h"
 #include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
+#include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 #include "mlir/Transforms/Inliner.h"
 
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
-#include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/SmallVectorExtras.h"
 #include "llvm/ADT/TypeSwitch.h"
 #include "llvm/Support/Debug.h"
 
 #include <cstddef>
+#include <iterator>
 #include <type_traits>
 #include <utility>
 
@@ -87,15 +88,15 @@ static bool hasDisjointBodyQubits(Block& body) {
   return true;
 }
 
-/// Export also splits a power of -1 into inverses in reverse order.
-template <typename Op, typename Wrapper = Op>
+/// Distribute a QC modifier over multiple body unitaries.
+template <typename Op>
 static LogicalResult unrollModifier(Op op, RewriterBase& rewriter) {
   Block& body = *op.getBody();
   auto gates = body.getOps<qc::UnitaryOpInterface>();
   if (!llvm::hasNItemsOrMore(gates, 2)) {
-    return success();
+    return failure();
   }
-  if constexpr (std::is_same_v<Wrapper, qc::PowOp>) {
+  if constexpr (std::is_same_v<Op, qc::PowOp>) {
     if (!hasIntegerExponent(op) || !hasDisjointBodyQubits(body)) {
       return failure();
     }
@@ -112,16 +113,16 @@ static LogicalResult unrollModifier(Op op, RewriterBase& rewriter) {
       mapping.map(gate.getQubits(), args);
       rewriter.clone(*gate.getOperation(), mapping);
     };
-    if constexpr (std::is_same_v<Wrapper, qc::CtrlOp>) {
+    if constexpr (std::is_same_v<Op, qc::CtrlOp>) {
       qc::CtrlOp::create(rewriter, op.getLoc(), op.getControls(), qubits,
                          clone);
-    } else if constexpr (std::is_same_v<Wrapper, qc::PowOp>) {
+    } else if constexpr (std::is_same_v<Op, qc::PowOp>) {
       qc::PowOp::create(rewriter, op.getLoc(), op.getExponent(), qubits, clone);
     } else {
       qc::InvOp::create(rewriter, op.getLoc(), qubits, clone);
     }
   };
-  if constexpr (std::is_same_v<Wrapper, qc::InvOp>) {
+  if constexpr (std::is_same_v<Op, qc::InvOp>) {
     llvm::for_each(llvm::reverse(gates), emit);
   } else {
     llvm::for_each(gates, emit);
@@ -130,30 +131,38 @@ static LogicalResult unrollModifier(Op op, RewriterBase& rewriter) {
   return success();
 }
 
-void unrollModifiersForExport(ModuleOp moduleOp,
-                              function_ref<bool(qc::CtrlOp)> keepControl) {
-  IRRewriter rewriter(moduleOp.getContext());
-  // Splitting an inner modifier can make its parent composite.
-  moduleOp.walk([&](Operation* modifier) {
-    if (auto control = dyn_cast<qc::CtrlOp>(modifier)) {
-      if (!keepControl(control)) {
-        static_cast<void>(unrollModifier(control, rewriter));
-      }
-    } else if (auto inverse = dyn_cast<qc::InvOp>(modifier)) {
-      static_cast<void>(unrollModifier(inverse, rewriter));
-    } else if (auto power = dyn_cast<qc::PowOp>(modifier)) {
-      const auto exponent = power.getExponentValue();
-      if (exponent == -1.) {
-        static_cast<void>(
-            unrollModifier<qc::PowOp, qc::InvOp>(power, rewriter));
-      } else if (exponent == 1. &&
-                 llvm::hasNItemsOrMore(
-                     power.getBody()->getOps<qc::UnitaryOpInterface>(), 2)) {
-        inlineModifierBody(power, *power.getBody(), power.getQubits(),
-                           rewriter);
-      }
+bool isControlledU(qc::CtrlOp control) {
+  auto body = control.getBody()->getOps<qc::UnitaryOpInterface>();
+  return control.getNumControls() == 1 && llvm::hasNItems(body, 2) &&
+         isa<qc::GPhaseOp>(*body.begin()) &&
+         isa<qc::UOp>(*std::next(body.begin()));
+}
+
+template <typename Op>
+static LogicalResult unrollForExport(Op op, PatternRewriter& rewriter) {
+  if constexpr (std::is_same_v<Op, qc::CtrlOp>) {
+    // Lift controls out of powers before splitting gates that share them.
+    if (isControlledU(op) || op->template getParentOfType<qc::PowOp>()) {
+      return failure();
     }
-  });
+  }
+  return unrollModifier(op, rewriter);
+}
+
+LogicalResult unrollModifiersForExport(ModuleOp moduleOp) {
+  RewritePatternSet patterns(moduleOp.getContext());
+  qc::populateGateModifierFoldingPatterns(patterns);
+  patterns.add(unrollForExport<qc::CtrlOp>);
+  patterns.add(unrollForExport<qc::InvOp>);
+  patterns.add(unrollForExport<qc::PowOp>);
+
+  // Each control moved outside a power can expose a new nested region on
+  // the next iteration. Let the input nesting depth determine the number of
+  // iterations, without canonicalizing unrelated arithmetic or control flow.
+  auto config = localRewriteConfig();
+  config.enableFolding(false).enableConstantCSE(false).setMaxIterations(
+      GreedyRewriteConfig::kNoLimit);
+  return applyPatternsGreedily(moduleOp, std::move(patterns), config);
 }
 
 //===----------------------------------------------------------------------===//

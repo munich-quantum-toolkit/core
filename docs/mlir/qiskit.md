@@ -32,6 +32,18 @@ Pass `copy=True` to keep it. See
 features that survive conversion.
 
 QPY version 17 works with Qiskit 2.5 and 2.6 and enables their native writer.
+Use `compile_program(circuit, output=OutputFormat.QPY)` for parameterized custom
+gates with controls or inverses. Qiskit loses parameter bindings when loading
+annotated operations. MQT Core therefore uses Qiskit to synthesize affected
+symbolic calls in terms of U and CX gates before serialization. Direct Qiskit
+export keeps the annotations.
+
+If a custom gate or its inverse shares a name with a standard gate, MQT Core
+gives the custom gate a distinct name in QPY so Qiskit controls the correct
+definition. Bind the arguments of a powered custom gate before QPY export. A
+nested call can supply these values through its enclosing gate while unrelated
+parameters remain symbolic.
+
 Load only trusted files. To preserve an existing destination on serialization
 failure, serialize to `io.BytesIO` before opening the destination.
 

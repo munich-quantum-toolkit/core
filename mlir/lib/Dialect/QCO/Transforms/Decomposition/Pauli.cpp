@@ -675,11 +675,17 @@ emitPauliSequence(RewriterBase& rewriter, Location loc, ValueRange inputs,
       GPhaseOp::create(rewriter, loc, (turns * half).getValue());
       continue;
     }
-    const auto axes = conjugatedPaulis(basis.entangler->gate);
+    const auto axes = conjugatedPaulis(gate);
+    // Either local rotation generates a Pauli product. Prefer fewer frames.
+    const auto changes = [&](const auto& pair) {
+      return (axis0 != pair[0]) + (axis1 != pair[1]);
+    };
+    const bool first = changes(axes.first) < changes(axes.second);
+    const auto& pair = first ? axes.first : axes.second;
     const auto outputs = emitCliffordSandwich(
         rewriter, loc, wire0, wire1,
-        {pauliFrame(axis0, axes.second[0]), pauliFrame(axis1, axes.second[1])},
-        {Value{}, angle}, basis);
+        {pauliFrame(axis0, pair[0]), pauliFrame(axis1, pair[1])},
+        first ? std::array{angle, Value{}} : std::array{Value{}, angle}, basis);
     wire0 = outputs[0];
     wire1 = outputs[1];
   }
@@ -876,6 +882,50 @@ emitPauliRotations(RewriterBase& rewriter, Operation* operation,
   auto inputs = cast<UnitaryOpInterface>(operation).getInputQubits();
   if (allowRuntimeApproximation &&
       !mqt::valueToConstantDouble(sequence.angle)) {
+    // A single product has an identity arm. Factor a shared Clifford
+    // frame out of both arms so adjacent single-qubit runs can absorb it.
+    if (sequence.rotations.size() == 1 &&
+        isEntangling(sequence.rotations.front().axes) && basis.entangler &&
+        !basis.entangler->parameterized() &&
+        basis.entangler->gate != CompilerTarget::GateKind::SQRTISWAP) {
+      const auto native = conjugatedPaulis(basis.entangler->gate);
+      for (auto [i, input] : llvm::enumerate(inputs)) {
+        auto axes = sequence.rotations.front().axes;
+        auto* prev = input.getDefiningOp();
+        auto next =
+            dyn_cast<UnitaryOpInterface>(*operation->getResult(i).user_begin());
+        if ((prev == nullptr || getCommutingAxis(prev) != axes[i]) &&
+            (!next || !next.isSingleQubit() || isa<BarrierOp>(next))) {
+          continue;
+        }
+        const auto j = reverse ? 1 - i : i;
+        const auto cost = [&](const auto& pair) {
+          return std::pair{
+              (axes[i] != pair[j]) + (axes[1 - i] != pair[1 - j]),
+              pair[j] !=
+                  (axes[i] == PauliAxis::Z ? PauliAxis::X : PauliAxis::Z),
+          };
+        };
+        const auto axis = cost(native.first) < cost(native.second)
+                              ? native.first[j]
+                              : native.second[j];
+        if (axis == axes[i]) {
+          continue;
+        }
+        auto loc = operation->getLoc();
+        auto frame = pauliFrame(axes[i], axis);
+        auto product = sequence;
+        product.rotations.front().axes[i] = axis;
+        std::array<Value, 2> wires{inputs[0], inputs[1]};
+        wires[i] = synthesizeUnitary1QEuler(rewriter, loc, input,
+                                            frame.adjoint(), basis);
+        auto result = emitRuntimePauliSequence(rewriter, loc, wires, product,
+                                               basis, reverse);
+        result[i] =
+            synthesizeUnitary1QEuler(rewriter, loc, result[i], frame, basis);
+        return result;
+      }
+    }
     return emitRuntimePauliSequence(rewriter, operation->getLoc(), inputs,
                                     sequence, basis, reverse);
   }

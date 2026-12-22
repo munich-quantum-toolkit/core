@@ -69,6 +69,7 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/Twine.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/LogicalResult.h"
@@ -2500,6 +2501,58 @@ TEST_F(CompilerPipelineTest,
   auto llvmIR = std::move(*qir).intoLLVMIR();
   MQT_ASSERT_SUCCESS(llvmIR);
   EXPECT_TRUE(StringRef(*llvmIR).contains("fcmp"));
+}
+
+TEST_F(CompilerPipelineTest, ShareBasisAlongRuntimePauliRun) {
+  using Capability = CompilerTarget::OperationCapability;
+  for (StringRef name : {"cz", "cx", "ecr"}) {
+    SCOPED_TRACE(name.str());
+    const auto target = llvm::cantFail(CompilerTarget::create(
+        4, CompilerTarget::Connectivity::allToAll(),
+        CompilerTarget::NativeOperations::fromOperations({
+            llvm::cantFail(Capability::create("prx", 1, 2)),
+            llvm::cantFail(Capability::create(name.str(), 2, 0)),
+        })));
+    constexpr llvm::StringLiteral source(R"mlir(module {
+    func.func @main(%theta: f64 {mqt.input_name = "theta"},
+                    %phi: f64 {mqt.input_name = "phi"}) attributes {mqt.entry_point} {
+      %a = qco.static 0 : !qco.qubit
+      %b = qco.static 1 : !qco.qubit
+      %c = qco.static 2 : !qco.qubit
+      %d = qco.static 3 : !qco.qubit
+      %x, %b1 = qco.rzz(%theta) %a, %b : !qco.qubit, !qco.qubit
+      %c1, %y = qco.rzz(%phi) %c, %x : !qco.qubit, !qco.qubit
+      %z, %d1 = qco.rzz(%theta) %y, %d : !qco.qubit, !qco.qubit
+      qco.sink %z : !qco.qubit
+      qco.sink %b1 : !qco.qubit
+      qco.sink %c1 : !qco.qubit
+      qco.sink %d1 : !qco.qubit
+      return
+    }
+  })mlir");
+    for (StringRef gate : {"rzz", "rxx", "ryy"}) {
+      SCOPED_TRACE(gate.str());
+      auto program = QCOProgram::fromMLIRString(
+          llvm::join(llvm::split(source, "rzz"), gate));
+      MQT_ASSERT_SUCCESS(program);
+      auto expected = program->copy();
+      ASSERT_TRUE(succeeded(program->compileForTarget(TargetEnvironment(
+          target, llvm::cantFail(PayloadSpecification::forProgramFormat(
+                      ProgramFormat::QIRAdaptive))))));
+      EXPECT_TRUE(succeeded(qco::verifyLinearity(program->module())));
+      size_t rotations = 0;
+      program->module().walk([&](qco::ROp) { ++rotations; });
+      // CZ needs one local rotation per product and two changes of basis.
+      if (name == "cz") {
+        EXPECT_LE(rotations, 5U);
+      } else if (gate == "rxx") {
+        // Both CX and ECR can generate XX directly.
+        EXPECT_LE(rotations, 3U);
+      }
+      expectStaticUnitaryEqual(expected.module(), program->module(), 4, 1e-12,
+                               {{0., 0.3}, {-0.41, 0.}, {1.8, -0.14}});
+    }
+  }
 }
 
 TEST_F(CompilerPipelineTest, RuntimePauliApproximationExportsOpenQASM3) {
