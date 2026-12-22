@@ -1421,6 +1421,41 @@ TEST(JeffRoundTripRegressionTest, PreservesLiveOldArrayValues) {
   EXPECT_EQ(histogram->at("10"), 1);
 }
 
+TEST_F(JeffRoundTripTest, PreservesArrayAfterUpdatingForwardedSwitchResult) {
+  auto program = parseSourceString<ModuleOp>(R"mlir(
+    module attributes {jeff.entrypoint = 0 : ui16, jeff.strings = ["main"]} {
+      func.func @main() -> (tensor<2xi1>, tensor<2xi1>) {
+        %initial = jeff.int_array_const1([true, false]) : tensor<2xi1>
+        %false = jeff.int_const1(false) : i1
+        %selected = jeff.switch (%false, %initial) : (i1, tensor<2xi1>) -> (tensor<2xi1>)
+        case 0 args(%input) {
+          %zero = jeff.int_const32(0) : i32
+          %one = jeff.int_const32(1) : i32
+          %out = jeff.for %i = %zero to %one step %one args(%array = %input)
+              -> (tensor<2xi1>) : i32 {
+            jeff.yield %array : tensor<2xi1>
+          }
+          jeff.yield %out : tensor<2xi1>
+        }
+        default args(%input) {
+          jeff.yield %input : tensor<2xi1>
+        }
+        %index = jeff.int_const32(0) : i32
+        %updated = jeff.int_array_set_index(%index) %selected %false
+            : i32, tensor<2xi1>, i1 -> tensor<2xi1>
+        return %updated, %initial : tensor<2xi1>, tensor<2xi1>
+      }
+    })mlir",
+                                             context.get());
+  ASSERT_TRUE(program);
+  ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
+  ASSERT_TRUE(succeeded(verify(*program)));
+  auto counts = qco::sample(mlir::mqt::getEntryPoint(*program), 1, 1);
+  ASSERT_TRUE(succeeded(counts));
+  ASSERT_EQ(counts->size(), 1U);
+  EXPECT_EQ(counts->begin()->first, "0100");
+}
+
 TEST(JeffRoundTripRegressionTest,
      ReadsAndWritesRegistersInsideConvertedRegions) {
   MLIRContext context;
