@@ -25,16 +25,17 @@ target_compile_features(${TARGET_NAME} PRIVATE cxx_std_20)
 target_include_directories(${TARGET_NAME} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(${TARGET_NAME} PRIVATE MQT::ProjectOptions MQT::ProjectWarnings)
 
-# Hide archive symbols without hiding C++ exception type information on Mach-O.
-if(UNIX AND NOT APPLE)
-  target_link_options(${TARGET_NAME} PRIVATE "LINKER:--exclude-libs,ALL")
-endif()
-
-# LLVM's HandleLLVMOptions adds -flat_namespace to all module links. Flat lookups across this
-# module's many exported symbols make each dlopen take about one second; upstream MLIR Python
-# modules restore the two-level namespace in the same way.
+# CUDA-Q and MQT Core can load different LLVM and MLIR versions in one process.
+# On macOS, dyld coalesces weak definitions even with a two-level namespace.
+# Export only the Python module initializer and the Catalyst device factory.
 if(APPLE)
-  target_link_options(${TARGET_NAME} PRIVATE "LINKER:-twolevel_namespace")
+  target_link_options(
+    ${TARGET_NAME}
+    PRIVATE
+      "LINKER:-twolevel_namespace" "LINKER:-exported_symbol,_PyInit__core"
+      "LINKER:-exported_symbol,_MQTQDMIFactory")
+elseif(UNIX)
+  target_link_options(${TARGET_NAME} PRIVATE "LINKER:--exclude-libs,ALL")
 endif()
 
 if(MQT_CORE_INSTALL)

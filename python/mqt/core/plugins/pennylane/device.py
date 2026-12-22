@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 __lazy_modules__ = {
+    "dataclasses",
     "importlib.metadata",
     "mqt.core",
     "mqt.core.mlir._pennylane",
@@ -23,10 +24,12 @@ __lazy_modules__ = {
     "packaging.specifiers",
     "packaging.version",
     "pennylane",
+    "pennylane.devices.capabilities",
     "pennylane.devices.preprocess",
     "pennylane.tape",
     "pennylane.wires",
     "pennylane2",
+    "pennylane2.devices.capabilities",
     "pennylane2.devices.preprocess",
     "pennylane2.wires",
     "warnings",
@@ -34,6 +37,7 @@ __lazy_modules__ = {
 
 import operator
 import warnings
+from dataclasses import replace
 from importlib.metadata import version
 from numbers import Integral
 from pathlib import Path
@@ -57,11 +61,13 @@ if TYPE_CHECKING or _USE_PENNYLANE2:
     import pennylane2 as qp
     from pennylane2.core import QuantumScript, Transform
     from pennylane2.devices import Device
+    from pennylane2.devices.capabilities import OperatorProperties
     from pennylane2.devices.preprocess import device_resolve_dynamic_wires
     from pennylane2.wires import Wires
 else:
     import pennylane as qp
     from pennylane.devices import Device
+    from pennylane.devices.capabilities import OperatorProperties
     from pennylane.devices.preprocess import device_resolve_dynamic_wires
     from pennylane.tape import QuantumScript
     from pennylane.transforms.core import Transform
@@ -94,8 +100,10 @@ def _require_finite_shots(shots: Shots) -> None:
 
 
 @Transform
-def _preprocess_tape(tape: QuantumScript, wires: Wires) -> tuple[tuple[QuantumScript], PostprocessingFn]:
-    """Validate shots and defer measurements using unused device wires.
+def _preprocess_tape(
+    tape: QuantumScript, wires: Wires, *, native: frozenset[str], register_equality: bool
+) -> tuple[tuple[QuantumScript], PostprocessingFn]:
+    """Defer measurements that cannot be recorded on this device.
 
     Returns:
         The transformed tape and PennyLane's result postprocessor.
@@ -107,6 +115,18 @@ def _preprocess_tape(tape: QuantumScript, wires: Wires) -> tuple[tuple[QuantumSc
     mid_measurements = sum(isinstance(op, qp.ops.MidMeasure) for op in tape.operations)
     if not mid_measurements:
         return (tape,), operator.itemgetter(0)
+    if native and not any(mp.mv is not None for mp in tape.measurements):
+        for op in tape.operations:
+            if isinstance(op, qp.ops.MidMeasure) and (op.reset or op.postselect is not None):
+                break
+            if isinstance(op, qp.ops.Conditional) and (
+                op.name not in native or (register_equality and len(op.meas_val.measurements) > 1)
+            ):
+                break
+            if op.name in {"Allocate", "Deallocate"}:
+                break
+        else:
+            return (tape,), operator.itemgetter(0)
     # Deferral appends at most one integer wire per measurement.
     width = len(tape.wires) + mid_measurements
     labels = tape.wires + wires[:width]
@@ -228,6 +248,21 @@ class QDMIDevice(Device):
             )
         except (RuntimeError, TypeError, ValueError) as exc:
             raise ConfigurationError(str(exc)) from exc
+        payload = self._context.environment.payload_specification
+        branching = next(
+            (cap for cap in payload.capabilities if cap.capability_id == mlir.ProgramCapability.FORWARD_BRANCHING), None
+        )
+        self._register_equality = branching is not None and any(
+            limit.constraint_id == "requires-register-equality" for limit in branching.constraints
+        )
+        if self.capabilities and payload.optional_capabilities_known and branching is not None:
+            # PennyLane chooses the device method by default. Keep the class
+            # capabilities unchanged for other devices and Catalyst.
+            gates = dict(self.capabilities.operations)
+            for name in self.capabilities.operations:
+                gates[f"Conditional({name})"] = OperatorProperties()
+            gates["MidMeasure" if _USE_PENNYLANE2 else "MidMeasureMP"] = OperatorProperties()
+            self.capabilities = replace(self.capabilities, operations=gates, supported_mcm_methods=["device"])
         self.device_kwargs = {"context": self._context.id}
         self._submitted_jobs = 0
 
@@ -248,10 +283,15 @@ class QDMIDevice(Device):
 
     @override
     def preprocess_transforms(self, execution_config: ExecutionConfig | None = None) -> qp.CompilePipeline:
-        """Return transforms for finite-shot execution and deferred measurements."""
+        """Return transforms for finite shots and the selected measurement method."""
+        execution_config = execution_config or self.setup_execution_config()
         pipeline = super().preprocess_transforms(execution_config)
         pipeline.remove(qp.defer_measurements)
-        pipeline.insert(0, _preprocess_tape(wires=self.wires))
+        mcm = execution_config.mcm_config
+        native: frozenset[str] = frozenset()
+        if self.capabilities and not isinstance(mcm, dict) and mcm.mcm_method == "device":
+            native = frozenset(self.capabilities.operations)
+        pipeline.insert(0, _preprocess_tape(wires=self.wires, native=native, register_equality=self._register_equality))
         pipeline.insert(0, device_resolve_dynamic_wires(wires=self.wires))
         return pipeline
 

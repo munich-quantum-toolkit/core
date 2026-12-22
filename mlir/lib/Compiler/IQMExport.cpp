@@ -128,12 +128,19 @@ LogicalResult Readout::collect(func::FuncOp entry, ResultLayout* layout) {
     } else if (auto branch = dyn_cast<scf::IfOp>(op)) {
       if (!slots.contains(branch.getCondition()) ||
           !branch.getElseRegion().empty() || branch.getNumResults() != 0 ||
-          !llvm::hasSingleElement(branch.thenBlock()->without_terminator()) ||
-          !isa<qc::ROp>(branch.thenBlock()->front())) {
-        return op.emitError("IQM feedback requires a single PRX controlled by "
-                            "a positive measurement bit");
+          branch.thenBlock()->without_terminator().empty()) {
+        return op.emitError("IQM feedback requires a positive measurement bit "
+                            "and no else branch");
+      }
+      // Canonicalization may combine adjacent gates with the same condition.
+      for (auto& gate : branch.thenBlock()->without_terminator()) {
+        if (!isa<qc::ROp>(gate)) {
+          return gate.emitError("only PRX supports IQM feedback");
+        }
+        instructions.push_back(&gate);
       }
       lookup(branch.getCondition()).feedback = true;
+      continue;
     }
     instructions.push_back(&op);
   }
@@ -221,9 +228,8 @@ static LogicalResult emitInstruction(Operation* op,
                                      const SiteNames& names, Readout& readout,
                                      llvm::json::OStream& os) {
   Acquisition* feedback = nullptr;
-  if (auto branch = dyn_cast<scf::IfOp>(op)) {
+  if (auto branch = dyn_cast<scf::IfOp>(op->getParentOp())) {
     feedback = &readout.lookup(branch.getCondition());
-    op = &branch.thenBlock()->front();
   }
   auto qubits = op->getOperands();
   StringRef name;
@@ -260,19 +266,28 @@ static LogicalResult emitInstruction(Operation* op,
       return op->emitError("unsupported IQM gate declaration");
     }
   } else if (auto delay = dyn_cast<qc::DelayOp>(op)) {
-    auto value = dyn_cast<FloatAttr>(delay.getDuration());
-    if (!value) {
-      return op->emitError("IQM delay in dt requires a known sample period. "
-                           "Use SI units such as ns");
+    if (auto ticks = dyn_cast<IntegerAttr>(delay.getDuration())) {
+      const auto period = target.dt();
+      if (!period) {
+        return op->emitError("IQM delay in dt requires a known sample period. "
+                             "Use SI units such as ns");
+      }
+      duration = ticks.getValue().roundToDouble() * *period;
+    } else {
+      const auto unit =
+          llvm::cantFail(
+              CompilerTarget::DurationUnit::create(
+                  mqt::stringifyDelayUnit(delay.getUnit()).str(), 1.))
+              .seconds();
+      if (!unit) {
+        return op->emitError("IQM delay requires SI time");
+      }
+      duration =
+          cast<FloatAttr>(delay.getDuration()).getValueAsDouble() * *unit;
     }
-    const auto unit =
-        llvm::cantFail(CompilerTarget::DurationUnit::create(
-                           mqt::stringifyDelayUnit(delay.getUnit()).str(), 1.))
-            .seconds();
-    if (!unit) {
-      return op->emitError("IQM delay requires SI time");
+    if (!std::isfinite(*duration)) {
+      return op->emitError("IQM delay must be finite in seconds");
     }
-    duration = value.getValueAsDouble() * *unit;
     name = "delay";
   } else if (isa<qc::BarrierOp, qc::ResetOp, qc::MeasureOp>(op)) {
     name = op->getName().stripDialect();

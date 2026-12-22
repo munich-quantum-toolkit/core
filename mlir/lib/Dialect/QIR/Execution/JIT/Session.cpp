@@ -41,11 +41,13 @@
 #include "llvm/IR/CallingConv.h"
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/DataLayout.h"
+#include "llvm/IR/DerivedTypes.h"
 #include "llvm/IR/Function.h"
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/InstrTypes.h"
 #include "llvm/IR/Instructions.h"
+#include "llvm/IR/Intrinsics.h"
 #include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/Metadata.h"
 #include "llvm/IR/Module.h"
@@ -67,6 +69,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -856,6 +859,52 @@ static Error normalizeNativeQISNames(llvm::Module& module) {
   return Error::success();
 }
 
+// SelectionDAG can introduce an unsupported wide remainder when promoting
+// non-power-of-two funnel shifts. Expose it before LLVM expands wide division.
+static void lowerWideFunnelShifts(llvm::Module& module) {
+  for (auto& function : module) {
+    const auto id = function.getIntrinsicID();
+    const bool left = id == llvm::Intrinsic::fshl;
+    if (!left && id != llvm::Intrinsic::fshr) {
+      continue;
+    }
+    auto* type = llvm::dyn_cast<llvm::IntegerType>(function.getReturnType());
+    if (type == nullptr || type->getBitWidth() <= 64 ||
+        std::has_single_bit(type->getBitWidth())) {
+      continue;
+    }
+    for (auto* user : llvm::make_early_inc_range(function.users())) {
+      auto* call = llvm::dyn_cast<llvm::CallInst>(user);
+      if (call == nullptr || call->getCalledOperand() != &function ||
+          llvm::isa<llvm::ConstantInt>(call->getArgOperand(2))) {
+        continue;
+      }
+      llvm::IRBuilder<> builder(call);
+      const auto width = type->getBitWidth();
+      auto* count = call->getArgOperand(2);
+      // Avoid multiword division for zero-extended counts.
+      if (auto* ext = llvm::dyn_cast<llvm::ZExtInst>(count);
+          ext != nullptr && ext->getSrcTy()->getIntegerBitWidth() <= 64) {
+        count = builder.CreateZExt(ext->getOperand(0), builder.getInt64Ty());
+      }
+      auto* remainder = builder.CreateURem(
+          count, llvm::ConstantInt::get(count->getType(), width));
+      auto* amount = builder.CreateZExt(remainder, type);
+      auto* inverse =
+          builder.CreateSub(llvm::ConstantInt::get(type, width), amount);
+      auto* high = call->getArgOperand(0);
+      auto* low = call->getArgOperand(1);
+      auto* combined =
+          builder.CreateOr(builder.CreateShl(high, left ? amount : inverse),
+                           builder.CreateLShr(low, left ? inverse : amount));
+      // At zero the opposite shift is poison.
+      call->replaceAllUsesWith(builder.CreateSelect(
+          builder.CreateIsNull(amount), left ? high : low, combined));
+      call->eraseFromParent();
+    }
+  }
+}
+
 Error JitSession::initialize(llvm::orc::ThreadSafeModule loadedModule,
                              llvm::StringRef expectedProfile) {
   const auto execution = execution_;
@@ -1095,6 +1144,8 @@ Error JitSession::initialize(llvm::orc::ThreadSafeModule loadedModule,
     });
   }
 
+  // Run after optimization so the shifts cannot fold back into intrinsics.
+  loadedModule.withModuleDo(lowerWideFunnelShifts);
   if (auto err = jit_->addIRModule(std::move(loadedModule))) {
     return err;
   }

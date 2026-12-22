@@ -1015,7 +1015,9 @@ def DecomposeMultiControlled
     `qco.rccx`. Rotation and phase angles may be constants or runtime SSA values,
     including classical expressions inside the control region.
     Controls over composite bodies are distributed across their operations
-    before decomposition, subject to the same width threshold. Nested inverse
+    before decomposition, subject to the same width and control thresholds.
+    For multi-target bodies, the pass distributes controls before planning
+    shared flips and borrowed ancillas. Nested inverse
     bodies are unrolled in reverse order; power bodies require a constant integer
     exponent and operations on disjoint wires.
 

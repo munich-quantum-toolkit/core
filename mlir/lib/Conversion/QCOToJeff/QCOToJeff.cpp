@@ -1539,12 +1539,20 @@ protected:
     auto moduleOp = getOperation();
     bool hasRegisters = false;
     bool hasPhase = false;
+    bool hasSwitches = false;
     bool hasArrays = false;
+    bool carriesRegisters = false;
     bool needsFolding = false;
     bool mayNeedControlDecomposition = false;
     const auto preflight = moduleOp.walk([&](Operation* op) {
       hasPhase |= isa<GPhaseOp>(op);
+      hasSwitches |= isa<IndexSwitchOp, scf::IndexSwitchOp>(op);
       hasRegisters |= isa<qtensor::AllocOp>(op);
+      carriesRegisters |= op->getNumRegions() != 0 &&
+                          (llvm::any_of(op->getResultTypes(),
+                                        llvm::IsaPred<cbit::RegisterType>) ||
+                           llvm::any_of(op->getOperandTypes(),
+                                        llvm::IsaPred<cbit::RegisterType>));
       hasArrays |=
           isa<memref::AllocaOp, bufferization::MaterializeInDestinationOp>(op);
       // A circuit with only literal parameters needs constant uniquing,
@@ -1575,6 +1583,10 @@ protected:
     if (preflight.wasInterrupted()) {
       signalPassFailure();
       return;
+    }
+    // Only Boolean jeff switches round-trip. Lower before converting qubits.
+    if (hasSwitches && failed(qco::lowerIndexSwitches(moduleOp))) {
+      return signalPassFailure();
     }
     if (hasPhase) {
       mqt::normalizeGlobalPhases(moduleOp);
@@ -1641,6 +1653,10 @@ protected:
         signalPassFailure();
         return;
       }
+    }
+    // A forwarded register and the original allocation refer to the same
+    // storage. Fold invariant arguments and results before collecting captures.
+    if (hasArrays || carriesRegisters) {
       OpPassManager normalization(ModuleOp::getOperationName());
       normalization.addPass(mqt::createStructuredCanonicalizer());
       if (failed(runPipeline(normalization, moduleOp))) {

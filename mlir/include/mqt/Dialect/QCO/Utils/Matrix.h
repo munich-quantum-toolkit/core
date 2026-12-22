@@ -264,6 +264,13 @@ public:
   /// @param lhs Left-hand factor.
   void premultiplyBy(const DynamicMatrix& lhs);
 
+  /// Premultiply by a row-major gate on distinct MSB-first wires.
+  ///
+  /// The last target varies fastest. All controls must be set.
+  void premultiplyByEmbedded(std::span<const Complex> gate,
+                             std::span<const uint16_t> targets,
+                             std::span<const uint16_t> controls);
+
   /// Premultiplies by a single-qubit gate embedded on @p qubitIndex.
   ///
   /// Uses the same MSB-first wire convention as @ref Matrix2x2::embedInNqubit.

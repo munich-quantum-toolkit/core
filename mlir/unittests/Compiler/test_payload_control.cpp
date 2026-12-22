@@ -1195,6 +1195,35 @@ measure q[0] -> c[0];
   EXPECT_EQ(counts->begin()->first, "0");
 }
 
+TEST_F(CompilerPipelineTest, NormalizeBitTestForRegisterEquality) {
+  auto input = QCProgram::fromOpenQASMString(R"qasm(
+    OPENQASM 3.1;
+    include "stdgates.inc";
+    qubit[2] q;
+    bit b;
+    b = measure q[0];
+    if (!b) { x q[1]; }
+  )qasm");
+  MQT_ASSERT_SUCCESS(input);
+  auto program = std::move(*input).intoQCO();
+  ASSERT_TRUE(succeeded(program));
+  const auto payload = makeControlPayloadSpecification({
+      {
+          .id = "forward-branching",
+          .constraints = {{.id = "requires-register-equality", .value = 1}},
+      },
+  });
+  attachTargetEnvironment(program->module(),
+                          TargetEnvironment(makeUnrestrictedTarget(), payload));
+  ASSERT_TRUE(succeeded(program->runPassPipeline("legalize-qco-control-flow")));
+  auto branches =
+      mlir::mqt::getEntryPoint(program->module()).getOps<qco::IfOp>();
+  ASSERT_TRUE(llvm::hasSingleElement(branches));
+  auto branch = *branches.begin();
+  EXPECT_TRUE(branch.thenBlock()->without_terminator().empty());
+  EXPECT_TRUE(isa<qco::XOp>(branch.elseBlock()->front()));
+}
+
 TEST_F(CompilerPipelineTest, RouteSwitchWithDisjointTensorAccesses) {
   const auto target = makeSparseUCZTarget(/*includeMeasure=*/true);
   constexpr std::array expected{"100", "000", "011", "001"};
@@ -1299,6 +1328,7 @@ TEST_F(CompilerPipelineTest, PreserveWideSwitchComparisonsInJeff) {
       {.id = "jeff", .version = "0.3.0"},
       {{.id = "forward-branching"}, {.id = "classical-assignment"}}));
   const TargetEnvironment environment(makeUnrestrictedTarget(), payload);
+  // Shared labels exercise the classical dispatch table and the quantum switch.
   // Only bit 32 is set. Truncating the selector would also match zero.
   for (const auto& [label, expected] :
        {std::pair{"0", "1"}, {"4294967296", "0"}}) {
@@ -1312,25 +1342,35 @@ output bit result;
 x q;
 b = measure q;
 switch (uint[33](b) << 32) {{
-  case {0} {{ x q; }
+  case {0}, 7 {{ x q; }
 }
 result = measure q;
 )qasm",
                                                              label)
                                                    .str());
     MQT_ASSERT_SUCCESS(input);
-    auto output =
+    const auto check = [&](const JeffProgram& program) {
+      auto received = JeffProgram::fromBytes(program.toBytes());
+      MQT_ASSERT_SUCCESS(received);
+      auto restored = std::move(*received).intoQCO();
+      ASSERT_TRUE(succeeded(restored));
+      auto counts =
+          qco::sample(mlir::mqt::getEntryPoint(restored->module()), 1, 42);
+      ASSERT_TRUE(succeeded(counts));
+      EXPECT_EQ(counts->begin()->first, expected);
+    };
+    auto qco = input->copy().intoQCO();
+    MQT_ASSERT_SUCCESS(qco);
+    auto direct = std::move(*qco).intoJeff();
+    MQT_ASSERT_SUCCESS(direct);
+    check(*direct);
+    auto untargeted = runDefaultPipeline(input->copy(), ProgramFormat::Jeff);
+    MQT_ASSERT_SUCCESS(untargeted);
+    check(std::get<JeffProgram>(*untargeted));
+    auto targeted =
         runDefaultPipeline(std::move(*input), ProgramFormat::Jeff, environment);
-    MQT_ASSERT_SUCCESS(output);
-    auto received =
-        JeffProgram::fromBytes(std::get<JeffProgram>(*output).toBytes());
-    MQT_ASSERT_SUCCESS(received);
-    auto restored = std::move(*received).intoQCO();
-    ASSERT_TRUE(succeeded(restored));
-    auto counts =
-        qco::sample(mlir::mqt::getEntryPoint(restored->module()), 1, 42);
-    ASSERT_TRUE(succeeded(counts));
-    EXPECT_EQ(counts->begin()->first, expected);
+    MQT_ASSERT_SUCCESS(targeted);
+    check(std::get<JeffProgram>(*targeted));
   }
 }
 

@@ -151,6 +151,102 @@ static void expectSampleAfterReimport(const OpenQASMProgram& output,
   EXPECT_EQ(*counts, (std::map<std::string, size_t>{{expected, 1}}));
 }
 
+TEST_F(CompilerPipelineTest, OpenQASMFeedbackAfterMeasurementLifting) {
+  auto program = QCProgram::fromOpenQASMString(R"qasm(
+    OPENQASM 2.0;
+    include "qelib1.inc";
+    qreg q[3];
+    creg c[1];
+    creg d[1];
+    x q[1];
+    barrier q;
+    cx q[0], q[2];
+    cx q[1], q[2];
+    measure q[0] -> c;
+    if (c == 1) x q[2];
+    measure q[1] -> c;
+    measure q[2] -> d;
+  )qasm");
+  MQT_ASSERT_SUCCESS(program);
+  auto direct = program->copy().intoOpenQASM2();
+  MQT_ASSERT_SUCCESS(direct);
+  expectSampleAfterReimport(*direct, "11");
+
+  // Lifting moves the measurement of q[1] before the condition but leaves
+  // its store to c after it. The condition must still read 0 from q[0].
+  auto qco = std::move(*program).intoQCO();
+  MQT_ASSERT_SUCCESS(qco);
+  ASSERT_TRUE(succeeded(qco->runPassPipeline("measurement-lifting")));
+  auto counts = qco::sample(mlir::mqt::getEntryPoint(qco->module()), 1, 42);
+  MQT_ASSERT_SUCCESS(counts);
+  EXPECT_EQ(*counts, (std::map<std::string, size_t>{{"11", 1}}));
+
+  auto lifted = std::move(*qco).intoQC();
+  MQT_ASSERT_SUCCESS(lifted);
+  auto output = lifted->copy().intoOpenQASM3();
+  MQT_ASSERT_SUCCESS(output);
+  expectSampleAfterReimport(*output, "11");
+  // Only one measurement needs a temporary while both results are live.
+  EXPECT_EQ(StringRef(output->source).count("\nbit "), 1) << output->source;
+
+  bool stale = false;
+  ScopedDiagnosticHandler handler(
+      lifted->module().getContext(), [&](Diagnostic& diagnostic) {
+        stale |=
+            diagnostic.str().find("stale register value") != std::string::npos;
+        return success();
+      });
+  EXPECT_TRUE(failed(lifted->copy().intoOpenQASM2()));
+  EXPECT_TRUE(stale);
+}
+
+TEST_F(CompilerPipelineTest, OpenQASM2FeedbackOnLatestLiftedMeasurement) {
+  auto program = QCProgram::fromOpenQASMString(R"qasm(
+    OPENQASM 2.0;
+    include "qelib1.inc";
+    qreg q[3];
+    creg c[1];
+    creg d[1];
+    x q[1];
+    barrier q;
+    cx q[0], q[2];
+    cx q[1], q[2];
+    measure q[0] -> c;
+    measure q[1] -> c;
+    if (c == 1) x q[2];
+    measure q[2] -> d;
+  )qasm");
+  MQT_ASSERT_SUCCESS(program);
+  auto qco = std::move(*program).intoQCO();
+  MQT_ASSERT_SUCCESS(qco);
+  ASSERT_TRUE(succeeded(qco->runPassPipeline("measurement-lifting")));
+  auto lifted = std::move(*qco).intoQC();
+  MQT_ASSERT_SUCCESS(lifted);
+  auto output = std::move(*lifted).intoOpenQASM2();
+  MQT_ASSERT_SUCCESS(output);
+  expectSampleAfterReimport(*output, "01");
+}
+
+TEST_F(CompilerPipelineTest, OpenQASM3PreservesSyndromeChange) {
+  auto program = QCProgram::fromOpenQASMString(R"qasm(
+    OPENQASM 3;
+    include "stdgates.inc";
+    qubit q;
+    output bit syndrome;
+    output bit changed;
+    syndrome = measure q;
+    bit previous = syndrome;
+    x q;
+    bit current = measure q;
+    changed = previous ^ current;
+    syndrome = current;
+  )qasm");
+  MQT_ASSERT_SUCCESS(program);
+  auto output = std::move(*program).intoOpenQASM3();
+  MQT_ASSERT_SUCCESS(output);
+  expectSampleAfterReimport(*output, "11");
+}
+
 TEST_F(CompilerPipelineTest, OpenQASM3PreservesIndexedLoopControl) {
   constexpr auto nested = R"qasm(
     int count = 0;

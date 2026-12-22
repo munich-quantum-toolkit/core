@@ -266,6 +266,7 @@ class CompilerTarget:
         native_operations: CompilerTarget.NativeOperations,
         duration_unit: CompilerTarget.DurationUnit | None = None,
         name: str | None = None,
+        dt: float | None = None,
     ) -> None:
         """Create a target with dense site IDs 0..sites-1 or detailed sites."""
 
@@ -624,6 +625,10 @@ class CompilerTarget:
     @property
     def duration_unit(self) -> CompilerTarget.DurationUnit | None:
         """The target timing unit, if available."""
+
+    @property
+    def dt(self) -> float | None:
+        """Seconds per device tick (dt), if known."""
 
     @property
     def placeable_sites(self) -> list[int]:
@@ -1034,7 +1039,8 @@ class QCProgram(Program):
         """Translate a preprocessed PennyLane {py:class}`~pennylane2.core.qscript.QuantumScript` to QC MLIR.
 
         The tape must contain supported native gates after decomposition, measurement
-        basis rotations, and mid-circuit measurement deferral. Touched wires are measured;
+        basis rotations, and deferral of unsupported mid-circuit measurements. Conditions
+        can combine measurements using logical and integer operations. Touched wires are measured;
         untouched wires contribute known zeros. Results follow the supplied wire order
         (the tape's wire order by default).
         PennyLane's terminal measurements are evaluated from these samples by the device.
@@ -1746,6 +1752,12 @@ class CompiledProgram:
     Its result layout reconstructs the program's classical output order from
     device samples.
     """
+
+    def decode_counts(self, counts: Mapping[str, int], shots: int) -> dict[str, int]:
+        """Validate the shot total and merge device counts by logical outcome."""
+
+    def decode_shots(self, samples: Sequence[str], shots: int) -> list[str]:
+        """Validate the shot total and decode device samples in shot order."""
 
     @property
     def result_width(self) -> int | None:

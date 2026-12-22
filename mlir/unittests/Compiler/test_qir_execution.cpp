@@ -271,6 +271,25 @@ result[2] = result[2] && (b[0:2] == "101");
                          "111");
 }
 
+TEST(OpenQASMExecutionTest, RotatesWideRegistersByMeasuredDistances) {
+  expectOpenQASMSampling(R"qasm(OPENQASM 3.1;
+include "stdgates.inc";
+qubit q;
+x q;
+bit[129] word;
+word[0] = measure q;
+int distance = int(word[0]) + 1;
+output bit[3] result;
+word = rotr(word, distance);
+result[0] = word[127] && !word[0];
+word = rotl(word, distance - 129);
+result[1] = word[0] && !word[127];
+word = rotr(word, distance - 2);
+result[2] = word[0];
+)qasm",
+                         "111");
+}
+
 TEST(OpenQASMExecutionTest, ExecutesInclusiveRangeBoundaries) {
   const auto cases =
       std::to_array<std::tuple<std::string_view, std::string_view, int>>({

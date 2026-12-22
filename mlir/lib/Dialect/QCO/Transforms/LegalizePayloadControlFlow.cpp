@@ -394,6 +394,67 @@ static LogicalResult guardIndexedLoop(scf::WhileOp loop,
   return success();
 }
 
+// A comparison on a single bit needs no classical computation. Keep the
+// register as the branch operand so placement sees the original measurement.
+static void normalizeBitTest(IfOp branch) {
+  auto* test = branch.getCondition().getDefiningOp();
+  bool equality = false;
+  if (auto cmp = dyn_cast_if_present<arith::CmpIOp>(test)) {
+    equality = cmp.getPredicate() == arith::CmpIPredicate::eq;
+    if (!equality && cmp.getPredicate() != arith::CmpIPredicate::ne) {
+      return;
+    }
+  } else if (!isa_and_present<arith::XOrIOp>(test)) {
+    return;
+  }
+  if (!test->getOperand(0).getType().isInteger(1)) {
+    return;
+  }
+  for (const unsigned i : {0U, 1U}) {
+    const auto literal = getConstantIntValue(test->getOperand(1 - i));
+    if (!literal) {
+      continue;
+    }
+    // XOR with one and equality with zero both invert the bit.
+    if (equality ? *literal == 0 : *literal != 0) {
+      Region tmp;
+      tmp.takeBody(branch.getThenRegion());
+      branch.getThenRegion().takeBody(branch.getElseRegion());
+      branch.getElseRegion().takeBody(tmp);
+    }
+    branch.getConditionMutable().set(test->getOperand(i));
+    if (test->use_empty()) {
+      test->erase();
+    }
+    break;
+  }
+}
+
+static LogicalResult legalizeControlFlow(ModuleOp moduleOp,
+                                         const PayloadControlSupport& support,
+                                         uint64_t maxOperations) {
+  if (moduleOp.walk(verifyControlFlowState).wasInterrupted()) {
+    return failure();
+  }
+  if (support.requiresRegisterEquality()) {
+    moduleOp.walk(normalizeBitTest);
+    moduleOp.walk([&](IndexSwitchOp op) {
+      lowerRegisterSwitch(op, support, maxOperations);
+    });
+  }
+  ConversionTarget target(*moduleOp.getContext());
+  RewritePatternSet patterns(moduleOp.getContext());
+  mqt::populatePayloadControlFlowPatternsAndLegality(target, patterns, support,
+                                                     /*includeQCO=*/true);
+  return applyPartialConversion(moduleOp, target, std::move(patterns));
+}
+
+LogicalResult lowerIndexSwitches(ModuleOp moduleOp) {
+  return legalizeControlFlow(moduleOp,
+                             PayloadControlSupport::branchesAndLoops(),
+                             /*maxOperations=*/0);
+}
+
 namespace {
 
 struct QuantumLoopUnroll final
@@ -688,23 +749,7 @@ protected:
     const auto support = PayloadControlSupport::read(
         getOperation(), getAnalysis<TargetEnvironmentAnalysis>(), payloadSpec);
     if (!support ||
-        getOperation().walk(verifyControlFlowState).wasInterrupted()) {
-      signalPassFailure();
-      return;
-    }
-
-    if (support->requiresRegisterEquality()) {
-      uint64_t remaining = maxOperations;
-      getOperation().walk([&](IndexSwitchOp op) {
-        lowerRegisterSwitch(op, *support, remaining);
-      });
-    }
-    ConversionTarget target(getContext());
-    RewritePatternSet patterns(&getContext());
-    mqt::populatePayloadControlFlowPatternsAndLegality(
-        target, patterns, *support, /*includeQCO=*/true);
-    if (failed(applyPartialConversion(getOperation(), target,
-                                      std::move(patterns)))) {
+        failed(legalizeControlFlow(getOperation(), *support, maxOperations))) {
       signalPassFailure();
     }
   }

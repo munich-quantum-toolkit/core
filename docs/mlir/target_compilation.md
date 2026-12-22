@@ -44,7 +44,7 @@ To inspect the program or track the job, separate compilation from submission.
 Open the device once to share the same session across calls.
 
 ```{code-cell} ipython3
-from mqt.core.mlir import compile_program, decode_counts, submit_program
+from mqt.core.mlir import compile_program, submit_program
 from mqt.core.qdmi import Job, builtin_driver
 
 device = builtin_driver.open_device(device_id)
@@ -52,7 +52,7 @@ compiled = compile_program(bell_qasm, target=device)
 job = submit_program(compiled, target=device, num_shots=64)
 if not job.wait() or job.check() != Job.Status.DONE:
     raise RuntimeError("The job did not complete successfully.")
-print(decode_counts(job.get_counts(), compiled.result_width, 64, compiled.result_layout))
+print(compiled.decode_counts(job.get_counts(), 64))
 ```
 
 You can reuse the compiled program with `sample(compiled, target=device)`. When
@@ -164,6 +164,10 @@ before temporary bits. The result layout discards the temporary bits when
 decoding samples. Ordinary OpenQASM exports retain explicit outputs when the
 program uses temporary storage.
 
+A QPY circuit may need temporary classical bits for intermediate measurements.
+These bits precede the program outputs in Qiskit bit order. The compiled
+program's result layout omits them when decoding samples.
+
 When device measurement order differs from the program's output order, the
 compiled program stores a {py:class}`~mqt.core.mlir.ResultLayout` describing the
 mapping. `sample` applies it for you. QDMI jobs return raw device results. Keep
@@ -174,10 +178,8 @@ To decode counts or individual shots yourself, use the compiled program's result
 layout.
 
 ```python
-from mqt.core.mlir import decode_counts, decode_shots
-
-counts = decode_counts(job.get_counts(), compiled.result_width, 64, compiled.result_layout)
-samples = decode_shots(job.get_shots(), compiled.result_width, 64, compiled.result_layout)
+counts = compiled.decode_counts(job.get_counts(), 64)
+samples = compiled.decode_shots(job.get_shots(), 64)
 ```
 
 These helpers ignore ASCII register-separator spaces, validate binary digits,
@@ -191,7 +193,7 @@ for each program alongside its job ID and program index. The device cannot
 recover the frontend mapping from the job ID alone.
 
 ```python
-from mqt.core.mlir import ResultLayout
+from mqt.core.mlir import ResultLayout, decode_counts
 
 result_width = compiled.result_width
 layout = compiled.result_layout
@@ -1078,17 +1080,20 @@ IQM server checks MOVE pairing.
 For a circuit already placed on physical sites, `serialize_program` also accepts
 measurements before later operations, reset and delays in SI units. A delay of
 40 ns requests a minimum duration of 0.00000004 seconds. Use `delay[40ns]` in
-OpenQASM or `circuit.delay(40, 0, unit="ns")` in Qiskit. IQM requires seconds,
-and the device does not report how long a hardware tick (`dt`) lasts. The unit
-used for calibration data cannot supply that information. Reset and delay must
-be available on the selected sites, including in preplaced circuits.
+OpenQASM or `circuit.delay(40, 0, unit="ns")` in Qiskit. IQM requires seconds.
+For delays in device ticks, MQT Core converts ticks to seconds using the
+target's `dt`. It reads this value from Qiskit's `Target.dt` or the QDMI
+device's optional `dt` field. If neither supplies a sample period, use SI units.
+Calibration durations have a separate unit. Reset and delay must be available on
+the selected sites, including in preplaced circuits.
 
-For real-time feedback, use a single PRX conditioned on a preceding measurement
-being one. The exporter uses the measurement key and source qubit to identify
-the feedback signal. An else branch, a condition on zero or a combination of
-bits fails export. The IQM compiler checks feedback routes, timing and reset
-availability. Automatic placement requires target support for these operations.
-A CZ coupling does not establish a feedback route.
+For real-time feedback, a single measurement can control several PRX rotations.
+Each rotation runs when the measured bit is one. The exporter uses the
+measurement key and source qubit to identify the feedback signal. An else
+branch, a condition on zero or a combination of bits fails export. The IQM
+compiler checks feedback routes, timing and reset availability. Automatic
+placement requires target support for these operations. A CZ coupling does not
+establish a feedback route.
 
 QDMI-on-IQM returns one bit per measurement in circuit order. For example, if a
 circuit measures twice into the same bit, only the second result belongs in the
@@ -1255,3 +1260,7 @@ For example, a device supporting only unnested register comparisons can report:
 they require comparisons of a classical register or bit with a constant and
 exclude measurements, resets, and classical writes inside branches. These
 constraints apply to compilation and native serialization, including QPY.
+
+For targets requiring register equality, the compiler simplifies a comparison of
+one bit with a constant to a direct test of the bit, swapping the two branches
+when needed.

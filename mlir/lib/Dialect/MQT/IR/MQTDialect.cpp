@@ -623,10 +623,10 @@ MQTDialect::verifyOperationAttribute(Operation* operation,
     return verifyName(operation, attribute);
   }
   if (attribute.getName() == ParameterGroupAttrHelper::getNameStr()) {
-    if (!isa<scf::ForOp>(operation)) {
+    if (!isa<scf::ForOp, scf::WhileOp>(operation)) {
       return operation->emitError()
              << "attribute '" << attribute.getName().getValue()
-             << "' is only valid on scf.for";
+             << "' is only valid on scf.for or scf.while";
     }
     return verifyParameterGroup(operation, attribute.getValue());
   }

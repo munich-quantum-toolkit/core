@@ -290,7 +290,7 @@ program = QCProgram.from_pennylane(tape, wires=["a", "b"])
 print(program.to_openqasm3())
 ```
 
-The importer expects supported gates and terminal measurements. It appends
+The importer accepts supported gates and measurement expressions. It appends
 computational-basis outputs in the supplied wire order, filling untouched wires
 with zeros. Use PennyLane's device preprocessing for decomposition, basis
 changes, and deferred measurements. The resulting
@@ -312,18 +312,54 @@ and variances. PennyLane splits incompatible observables into separate circuits
 and applies the required measurement-basis changes. Pulse programming, arbitrary
 Hermitian observables, and analytic execution are unsupported.
 
-Ordinary QNodes use PennyLane's deferred-measurement transform for mid-circuit
-measurements by default; `mcm_method="deferred"` also selects it explicitly.
-Reset and feedback may require unused device wires; custom labels are supported.
-Programs that need more wires than the device exposes, postselection, and
-`one-shot` or `tree-traversal` execution are unsupported. Deferred measurements
-do not require a native method in `supported_mcm_methods`.
+When a device reports forward branching for its selected program format,
+ordinary QNodes can use measurement expressions to control gates. For example,
+`qp.cond(qp.measure(0) + qp.measure(1) == 1, qp.CNOT)(wires=[2, 3])` applies a
+CNOT if exactly one measurement returns one. MQT Core calls PennyLane's
+processing function with symbolic measurement results. Consecutive gates that
+share one predicate reuse its result. A direct measurement needs no tracing. Use
+logical operators (`~`, `&`, `|`, `^`), integer arithmetic (`+`, `-`, `*`) and
+comparisons. Intermediate integers must fit in signed 64 bits. Python control
+flow, division and floating-point predicates are unsupported.
 
-Catalyst's measurement callback requires an immediate result for host control
-flow, whereas this backend submits a complete program to QDMI. MQT Core's
-support for measurement and feedback within a compiled program does not
-implement those callbacks. Catalyst mid-circuit measurements and
-`mcm_method="deferred"` are therefore unsupported.
+Tracing a 32-bit parity condition takes 31 XORs. Reusing an expression can
+duplicate work inside PennyLane's processing function, so the importer bounds
+the expanded expression at 16,384 nodes. The compiler checks whether the target
+supports the condition, gates and placement. A measured wire also supplies its
+final sample if no later operation touches it.
+
+Use `mcm_method="deferred"` to request PennyLane's measurement deferral
+explicitly. The device also uses deferral for targets without reported branching
+and for conditions that combine multiple measurements on targets that require
+register equality. It also defers unsupported conditional gates, measurement
+resets, dynamic allocations and returned measurement values. Deferral may
+require extra wires. Postselection, `one-shot` and `tree-traversal` execution
+are unsupported.
+
+Catalyst reads a measurement result immediately to decide which host code to
+run. The QDMI runtime is still recording the circuit at that point. For native
+feedback, use an ordinary QNode. Catalyst also rejects `mcm_method="deferred"`.
+For a fixed circuit you can defer its measurements **before** tracing with
+Catalyst. This uses coherent controls and may need spare wires. For example, to
+sample the original two wires:
+
+```python
+def circuit():
+    qp.H(0)
+    qp.cond(qp.measure(0), qp.X)(1)
+    return qp.sample(wires=[0, 1])
+
+
+(deferred,), _ = qp.defer_measurements(qp.tape.make_qscript(circuit)())
+
+
+@qp.qjit
+@qp.qnode(qp.device("mqt.ddsim.default", wires=3), shots=32)
+def sample():
+    for op in deferred.operations:
+        qp.apply(op)
+    return qp.sample(wires=[0, 1])
+```
 
 Use `qp.allocate` as a context manager for temporary PennyLane wires. Release
 them before terminal readout. Direct tape import and the Catalyst device reuse

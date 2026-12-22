@@ -44,6 +44,7 @@ from qiskit.circuit import (
 from qiskit.circuit.classical import expr, types
 from qiskit.circuit.controlflow import CASE_DEFAULT, IfElseOp
 from qiskit.circuit.parametervector import ParameterVectorElement
+from qiskit.converters import circuit_to_dag
 from qiskit.quantum_info import Operator, Statevector
 from qiskit.transpiler import Layout, Target, TranspileLayout
 from qiskit_support import supports_qiskit_translation
@@ -63,6 +64,8 @@ from mqt.core.mlir import (
     TargetEnvironment,
     VerificationVerdict,
     compile_program,
+    decode_counts,
+    decode_shots,
     sample,
     serialize_program,
     simulate,
@@ -215,6 +218,52 @@ def test_modifiers_fold_into_named_gates_on_export(operation: AnnotatedOperation
 
     assert dict(restored.count_ops()) == {name: 1}
     np.testing.assert_allclose(Operator(restored).data, Operator(circuit).data, atol=1e-12)
+
+
+def test_export_powered_call_after_boundary_cancellation() -> None:
+    """Keep the powered call exportable when another call cancels an input gate."""
+    source = """
+        OPENQASM 3; include "stdgates.inc";
+        gate pair a { s a; h a; }
+        qubit[2] q;
+        h q;
+        sdg q[0]; pair q[0];
+        pow(2) @ pair q[1];
+    """
+    circuit = compile_program(source, output=OutputFormat.QISKIT, qco_pipeline="quantum-ipo")
+    (restored,) = qpy.load(BytesIO(compile_program(source, output=OutputFormat.QPY, qco_pipeline="quantum-ipo")))
+    for result in (circuit, restored):
+        actual = Statevector.from_instruction(result)
+        np.testing.assert_allclose(actual.data, [np.exp(1j * np.pi / 4), 0, 0, 0], atol=1e-12, rtol=0)
+
+
+def test_export_nested_power_bodies() -> None:
+    """Keep the inner exponent constant and the rotation angle bindable."""
+    program = QCProgram.from_mlir_str("""module {
+      func.func @main(%x: f64 {mqt.input_name = "x"}) attributes {mqt.entry_point} {
+        %two = arith.constant 2.0 : f64
+        %q = qc.alloc : !qc.qubit
+        qc.pow(%two) (%a = %q) {
+          qc.s %a : !qc.qubit
+          qc.pow(%two) (%b = %a) {
+            qc.h %b : !qc.qubit
+            qc.rx(%x) %b : !qc.qubit
+            qc.yield
+          } : !qc.qubit
+          qc.yield
+        } : !qc.qubit
+        qc.dealloc %q : !qc.qubit
+        return
+      }
+    }""")
+    actual = program.to_qiskit().assign_parameters({"x": 0.34})
+    expected = QuantumCircuit(1)
+    for _ in range(2):
+        expected.s(0)
+        for _ in range(2):
+            expected.h(0)
+            expected.rx(0.34, 0)
+    np.testing.assert_allclose(Operator(actual).data, Operator(expected).data, atol=1e-12, rtol=0)
 
 
 def test_export_negative_power_of_controlled_u() -> None:
@@ -2930,6 +2979,46 @@ def test_for_loop_range_edges_round_trip(values: range, expected: list[int]) -> 
     assert loop.blocks[0].data[0].operation.params[0].uuid == loop.params[1].uuid
 
 
+@pytest.mark.parametrize("use_index", [False, True])
+def test_range_loop_with_conditional_break(*, use_index: bool) -> None:
+    """Keep lexical gate angles and stop at the first successful measurement."""
+    circuit = QuantumCircuit(1, 1)
+    index = Parameter("i")
+    with circuit.for_loop(range(5), index, None, None, None, label=None):
+        if use_index:
+            circuit.rx(np.pi * index, 0)
+        else:
+            circuit.x(0)
+        circuit.measure(0, 0)
+        with circuit.if_test((circuit.clbits[0], True)):
+            circuit.break_loop()
+
+    exported = QCProgram.from_qiskit(circuit).to_qiskit()
+    payload = compile_program(circuit, output=OutputFormat.QPY)
+    restored = qpy.load(BytesIO(payload))[0]
+    for result in (exported, restored):
+        # Guarding every remaining iteration gives the same samples.
+        assert circuit_to_dag(result).count_ops(recurse=True)["break_loop"] == 1
+        assert sample(result, shots=2, seed=1) == {"1": 2}
+
+
+@pytest.mark.parametrize("skip_tail", [False, True])
+def test_compiled_descending_loop_parameter(*, skip_tail: bool) -> None:
+    """Preserve the induction values after simplifying a negative unit stride."""
+    circuit = QuantumCircuit(1, 1)
+    with circuit.for_loop(range(4, 1, -1), None, None, None, None, label=None) as index:
+        circuit.rx(np.pi * index, 0)
+        if skip_tail:
+            circuit.continue_loop()
+            circuit.x(0)
+    circuit.measure(0, 0)
+
+    payload = compile_program(circuit, output=OutputFormat.QPY)
+    restored = qpy.load(BytesIO(payload))[0]
+    assert list(restored.data[0].operation.params[0]) == [4, 3, 2]
+    assert sample(restored, shots=2, seed=1) == {"1": 2}
+
+
 @pytest.mark.parametrize(("lower", "upper", "count"), [(-2, 1, 0), (1, -2, 253)])
 def test_unsigned_for_loop_trip_count(lower: int, upper: int, count: int) -> None:
     """Compare i8 bounds as unsigned integers when exporting a counted loop."""
@@ -4604,13 +4693,17 @@ def test_standalone_bracket_parameter_names_remain_standalone() -> None:
     assert Operator(restored.assign_parameters(values)).equiv(Operator(circuit.assign_parameters(values)))
 
 
-def test_parameter_vector_element_is_valid_loop_parameter() -> None:
+@pytest.mark.parametrize("early_exit", [False, True])
+def test_parameter_vector_element_is_valid_loop_parameter(*, early_exit: bool) -> None:
     """Preserve a vector-element loop symbol as a lexical parameter."""
     iteration = ParameterVector("iteration", 4)[2]
-    body = QuantumCircuit(1)
-    body.rx(iteration, 0)
-    circuit = QuantumCircuit(1)
-    circuit.for_loop(range(3), iteration, body, [0], [], label=None)
+    circuit = QuantumCircuit(1, 1)
+    with circuit.for_loop(range(3), iteration, None, None, None, label=None):
+        circuit.rx(iteration, 0)
+        if early_exit:
+            circuit.measure(0, 0)
+            with circuit.if_test((circuit.clbits[0], True)):
+                circuit.break_loop()
 
     program = QCProgram.from_qiskit(circuit)
     assert program.ir.count("mqt.parameter_group") == 1
@@ -4619,12 +4712,12 @@ def test_parameter_vector_element_is_valid_loop_parameter() -> None:
         program.to_qco().to_qiskit(),
     )
     for restored in restored_circuits:
-        restored_loop = restored.data[0].operation
+        restored_loop = next(item.operation for item in restored.data if item.operation.name == "for_loop")
         restored_parameter = restored_loop.params[1]
         assert restored_parameter.vector.name == "iteration"
         assert restored_parameter.index == 2
         assert len(restored_parameter.vector) == 4
-        assert restored_loop.blocks[0].data[0].operation.params[0] == restored_parameter
+        assert set(restored_loop.blocks[0].parameters) == {restored_parameter}
         assert not restored.parameters
 
 
@@ -6296,6 +6389,29 @@ def test_qpy_compilation_and_native_readout() -> None:
     assert isinstance(program.payload, bytes)
     restored = qpy.load(BytesIO(program.payload))[0]
     assert restored.count_ops() == {"x": 1, "measure": 2}
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ("x $0; measure $0; reset $0;", ""),
+        ("bit c; x $0; measure $0; reset $0; c = measure $0;", "0"),
+        ("bit[2] c; x $0; measure $0; reset $0; c[0] = measure $0; x $0; c[1] = measure $0;", "10"),
+    ],
+)
+def test_qpy_readout_omits_temporary_measurements(body: str, expected: str) -> None:
+    """Decode only the declared output when an earlier measurement needs storage."""
+    target = CompilerTarget.from_device(open_ddsim_device(1))
+    environment = TargetEnvironment(target, PayloadSpecification.from_program_format(ProgramFormat.QPY))
+    source = QCProgram.from_openqasm_str(f'OPENQASM 3; include "stdgates.inc"; {body}')
+    program = serialize_program(source, target=environment)
+    assert isinstance(program.payload, bytes)
+    restored = qpy.load(BytesIO(program.payload))[0]
+    counts = sample(restored, shots=1)
+    assert counts == {expected + "1": 1}
+    assert program.result_width == len(expected)
+    assert decode_counts(counts, program.result_width, 1, program.result_layout) == {expected: 1}
+    assert decode_shots(list(counts), program.result_width, 1, program.result_layout) == [expected]
 
 
 @pytest.mark.parametrize("program_format", [ProgramFormat.QASM3, ProgramFormat.QPY])

@@ -87,7 +87,7 @@ jobs:
     uses: munich-quantum-toolkit/workflows/.github/workflows/reusable-python-tests.yml@e83939ee416074b48eccb2022767de812c701465 # v3.1.1
     with:
       runs-on: macos-26
-      sessions: '["minimums", "tests"]'
+      sessions: '["minimums", "tests", "cudaq-compat"]'
     permissions:
       contents: read
 

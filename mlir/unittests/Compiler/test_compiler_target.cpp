@@ -1138,15 +1138,21 @@ TEST(CompilerTargetTest, RoundTripsSupportedTargetStates) {
       valid(Target::create(2, Connectivity::allToAll(),
                            NativeOperations::unrestricted())),
       valid(Target::create(2, Connectivity::fromCouplings({{0, 1}}),
-                           NativeOperations::fromOperations({}))),
+                           NativeOperations::fromOperations({}), std::nullopt,
+                           std::nullopt, 2e-9)),
   };
 
   for (const auto& target : targets) {
     const auto attribute = target.materialize(context);
     const auto reconstructed = valid(Target::create(attribute));
+    EXPECT_EQ(reconstructed.dt(), target.dt());
     EXPECT_EQ(reconstructed.materialize(context), attribute);
   }
 
+  expectInvalid(Target::create(1, Connectivity::allToAll(),
+                               NativeOperations::unrestricted(), std::nullopt,
+                               std::nullopt, 0.),
+                "Compiler target sample period must be positive and finite");
   expectInvalid(Target::create(mlir::mqt::CompilationTargetAttr{}),
                 "Compiler target attribute must not be null");
 
@@ -1157,7 +1163,7 @@ TEST(CompilerTargetTest, RoundTripsSupportedTargetStates) {
   expectInvalid(Target::create(mlir::mqt::CompilationTargetAttr::get(
                     &context, {}, {site, secondSite}, {},
                     mlir::mqt::ConnectivityKind::Explicit, {},
-                    mlir::mqt::NativeOperationsKind::Unrestricted, {}, {})),
+                    mlir::mqt::NativeOperationsKind::Unrestricted, {}, {}, {})),
                 "Compiler target topology must be connected");
 }
 

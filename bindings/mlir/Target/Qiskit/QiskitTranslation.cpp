@@ -29,28 +29,6 @@
 
 namespace mqt::bindings::qiskit {
 
-// Qiskit names each operator enum after the uppercase expression function.
-static constexpr auto BINARY_FUNCTIONS =
-    std::to_array<std::pair<BinaryOperation, llvm::StringLiteral>>({
-        {BinaryOperation::BitAnd, "bit_and"},
-        {BinaryOperation::BitOr, "bit_or"},
-        {BinaryOperation::BitXor, "bit_xor"},
-        {BinaryOperation::LogicAnd, "logic_and"},
-        {BinaryOperation::LogicOr, "logic_or"},
-        {BinaryOperation::Equal, "equal"},
-        {BinaryOperation::NotEqual, "not_equal"},
-        {BinaryOperation::Less, "less"},
-        {BinaryOperation::LessEqual, "less_equal"},
-        {BinaryOperation::Greater, "greater"},
-        {BinaryOperation::GreaterEqual, "greater_equal"},
-        {BinaryOperation::ShiftLeft, "shift_left"},
-        {BinaryOperation::ShiftRight, "shift_right"},
-        {BinaryOperation::Add, "add"},
-        {BinaryOperation::Subtract, "sub"},
-        {BinaryOperation::Multiply, "mul"},
-        {BinaryOperation::Divide, "div"},
-    });
-
 static constexpr auto UNARY_FUNCTIONS =
     std::to_array<std::pair<UnaryOperation, llvm::StringLiteral>>({
         {UnaryOperation::BitNot, "bit_not"},

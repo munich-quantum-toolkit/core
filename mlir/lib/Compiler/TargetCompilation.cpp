@@ -211,7 +211,7 @@ projectPlacementTarget(const CompilerTarget& target,
   }
   return CompilerTarget::create(std::move(sites), std::move(connectivity),
                                 std::move(native), target.durationUnit(),
-                                std::move(name));
+                                std::move(name), target.dt());
 }
 
 static llvm::Expected<CompilerTarget>

@@ -43,9 +43,9 @@ namespace qc {
 /// and quantum subroutines with borrowed registers. Diagnostics report
 /// failures.
 ///
-/// For binary sampling, pass extraBits to allow implicit outputs on
-/// register-only hardware. It receives the number of temporary bits
-/// following the program's output declarations.
+/// For binary sampling, pass extraBits to store discarded measurements in
+/// named registers. It receives the number of temporary bits following the
+/// logical outputs in each raw sample.
 [[nodiscard]] FailureOr<std::string> emitOpenQASM(ModuleOp moduleOp,
                                                   ProgramFormat format,
                                                   size_t* extraBits = nullptr);

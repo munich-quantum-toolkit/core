@@ -2880,6 +2880,28 @@ def test_imported_u_phase_folds_without_gate_optimization(gate: str, phase: floa
     np.testing.assert_allclose(build_functionality(program.to_openqasm3()), expected, rtol=0, atol=1e-12)
 
 
+def test_simulate_modified_gate_call() -> None:
+    """Resolve nested calls inside modifiers while preserving the original program."""
+    program = QCProgram.from_openqasm_str("""OPENQASM 3;
+        include "stdgates.inc";
+        gate rot(a) q { ry(a / 2) q; }
+        gate wrap(a) t, c { ctrl @ rot(a) c, t; }
+        qubit[3] q;
+        x q[1];
+        x q[2];
+        ctrl @ pow(2) @ wrap(pi) q[2], q[0], q[1];
+    """).to_qco()
+    original = program.ir
+    expected = QuantumCircuit(3)
+    expected.x([1, 2])
+    expected.mcry(np.pi, [2, 1], 0)
+    matrix = Operator(expected).data
+    np.testing.assert_allclose(simulate(program), matrix[:, 0], atol=1e-12)
+    np.testing.assert_allclose(build_functionality(program), matrix, atol=1e-12)
+    assert sample(program, shots=4, seed=71) == {"111": 4}
+    assert program.ir == original
+
+
 def test_sample_imported_native_cu3() -> None:
     """A native controlled-U circuit executes without a cleanup pass."""
     source = 'OPENQASM 3; include "stdgates.inc"; const uint[8] zero=0; x $1; cu3(pi,0,zero) $1,$0; bit[2] c;'

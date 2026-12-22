@@ -417,14 +417,16 @@ public:
   create(size_t numSites, Connectivity connectivity,
          NativeOperations nativeOperations,
          std::optional<DurationUnit> durationUnit = std::nullopt,
-         std::optional<std::string> name = std::nullopt);
+         std::optional<std::string> name = std::nullopt,
+         std::optional<double> dt = std::nullopt);
 
   /// Create a target from detailed sites.
   [[nodiscard]] static llvm::Expected<CompilerTarget>
   create(std::vector<Site> sites, Connectivity connectivity,
          NativeOperations nativeOperations,
          std::optional<DurationUnit> durationUnit = std::nullopt,
-         std::optional<std::string> name = std::nullopt);
+         std::optional<std::string> name = std::nullopt,
+         std::optional<double> dt = std::nullopt);
 
   /// Reconstruct a validated compiler target from its MLIR attribute.
   [[nodiscard]] static llvm::Expected<CompilerTarget>
@@ -441,6 +443,9 @@ public:
   /// Return the unit shared by all raw timing metadata, if provided.
   [[nodiscard]] const std::optional<DurationUnit>&
   durationUnit() const noexcept;
+
+  /// Seconds per device tick (dt), independent of calibration units.
+  [[nodiscard]] std::optional<double> dt() const noexcept;
 
   /// Return the number of compiler vertices and hardware sites.
   [[nodiscard]] size_t numSites() const noexcept;
@@ -674,7 +679,7 @@ private:
   [[nodiscard]] static llvm::Expected<CompilerTarget>
   createImpl(std::optional<std::string> name, std::vector<Site> sites,
              Connectivity connectivity, NativeOperations nativeOperations,
-             std::optional<DurationUnit> durationUnit,
+             std::optional<DurationUnit> durationUnit, std::optional<double> dt,
              bool deviceConstraints = true);
 
   [[nodiscard]] bool

@@ -146,11 +146,7 @@ void mlir::cbit::validateStaticRegisterIndex(
   }
 }
 
-bool mlir::cbit::mayObserveInitialZero(
-    AllocOp alloc, llvm::SmallDenseSet<int64_t>* overwritten) {
-  if (alloc.getInitialization() != Initialization::Zero) {
-    return false;
-  }
+static SmallVector<Operation*> orderedUses(AllocOp alloc) {
   auto* block = alloc->getBlock();
   SmallVector<Operation*> users;
   for (auto* user : alloc.getResult().getUsers()) {
@@ -164,8 +160,17 @@ bool mlir::cbit::mayObserveInitialZero(
   llvm::sort(users, [](Operation* lhs, Operation* rhs) {
     return lhs->isBeforeInBlock(rhs);
   });
+  return users;
+}
+
+bool mlir::cbit::mayObserveInitialZero(
+    AllocOp alloc, llvm::SmallDenseSet<int64_t>* overwritten) {
+  if (alloc.getInitialization() != Initialization::Zero) {
+    return false;
+  }
   const auto width = alloc.getType().getWidth();
   llvm::SmallDenseSet<int64_t> written;
+  const auto users = orderedUses(alloc);
   for (auto* user : users) {
     if (isa<WriteOp>(user)) {
       return false;
@@ -338,37 +343,47 @@ static void writeBits(OpBuilder& builder, WriteOp write,
 }
 
 namespace {
-struct FoldInitialReads final : OpRewritePattern<AllocOp> {
+struct FoldLocalReads final : OpRewritePattern<AllocOp> {
   using OpRewritePattern::OpRewritePattern;
 
   LogicalResult matchAndRewrite(AllocOp alloc,
                                 PatternRewriter& rewriter) const override {
-    if (alloc.getInitialization() != Initialization::Zero) {
+    if (llvm::none_of(alloc.getResult().getUsers(),
+                      [](Operation* op) { return isa<LoadOp, ReadOp>(op); })) {
       return failure();
     }
-    auto* block = alloc->getBlock();
-    Operation* firstMutation = nullptr;
-    for (Operation* user : alloc.getResult().getUsers()) {
-      if (isa<LoadOp, ReadOp>(user)) {
+    // A fresh register cannot alias other storage until it escapes. Visit its
+    // uses in order, independent of the number of intervening quantum gates.
+    DenseMap<int64_t, Value> bits;
+    bool initial = alloc.getInitialization() == Initialization::Zero;
+    bool changed = false;
+    for (auto* user : orderedUses(alloc)) {
+      if (auto store = dyn_cast<StoreOp>(user)) {
+        const auto index = getConstantIntValue(store.getIndex());
+        if (!index) {
+          break;
+        }
+        bits[*index] = store.getValue();
+        initial = false;
         continue;
       }
-      auto* ancestor = block->findAncestorOpInBlock(*user);
-      if (ancestor == nullptr) {
-        return failure();
+      if (!isa<LoadOp, ReadOp>(user)) {
+        break;
       }
-      if (firstMutation == nullptr ||
-          ancestor->isBeforeInBlock(firstMutation)) {
-        firstMutation = ancestor;
-      }
-    }
-    bool changed = false;
-    for (Operation* user :
-         llvm::make_early_inc_range(alloc.getResult().getUsers())) {
-      if (isa<LoadOp, ReadOp>(user) && user->getBlock() == block &&
-          (firstMutation == nullptr || user->isBeforeInBlock(firstMutation))) {
+      if (initial) {
         rewriter.replaceOpWithNewOp<arith::ConstantOp>(
             user, rewriter.getIntegerAttr(user->getResult(0).getType(), 0));
         changed = true;
+        continue;
+      }
+      auto load = dyn_cast<LoadOp>(user);
+      const auto index = load ? getConstantIntValue(load.getIndex())
+                              : std::optional<int64_t>{0};
+      if (index && (load || alloc.getType().getWidth() == 1)) {
+        if (auto stored = bits.lookup(*index)) {
+          rewriter.replaceOp(user, stored);
+          changed = true;
+        }
       }
     }
     return success(changed);
@@ -815,7 +830,7 @@ void mlir::cbit::populateCBitDecompositionPatterns(
 
 void AllocOp::getCanonicalizationPatterns(RewritePatternSet& results,
                                           MLIRContext* context) {
-  results.add<EraseWriteOnlyRegister, FoldInitialReads>(context);
+  results.add<EraseWriteOnlyRegister, FoldLocalReads>(context);
 }
 
 LogicalResult LoadOp::canonicalize(LoadOp op, PatternRewriter& rewriter) {

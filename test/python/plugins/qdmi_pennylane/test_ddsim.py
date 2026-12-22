@@ -18,6 +18,9 @@ import numpy as np
 import pytest
 
 from mqt.core.mlir import (
+    PayloadSpecification,
+    ProgramCapability,
+    ProgramConstraint,
     QCProgram,
     compile_program,
     submit_program,
@@ -374,6 +377,170 @@ def test_qaoa_application() -> None:
     assert samples.shape == (200, 4)
     assert np.isin(samples, [0, 1]).all()
     assert device.submitted_jobs > 1
+
+
+def test_single_bit_feedback_without_spare_wires() -> None:
+    """Reuse the acquisition unless the measured wire changes after feedback."""
+    from mqt.core.plugins.pennylane import PennyLaneValidationError
+
+    from .sdk import qp
+
+    device = qp.device("mqt.ddsim.default", wires=["a", "b"])
+
+    def circuit(*, invert: bool) -> CountsMP:
+        qp.X("a")
+        bit = qp.measure("a")
+        qp.cond(~bit if invert else bit, qp.X)("b")
+        if not invert:
+            qp.X("a")
+        return qp.counts(wires=["b", "a"])
+
+    run = qp.qnode(device, shots=4)(circuit)
+    assert run(invert=False) == {"10": 4}
+    assert run(invert=True) == {"01": 4}
+
+    @qp.qnode(device, shots=4)
+    def both() -> CountsMP:
+        bit = qp.measure("a")
+        qp.cond(bit, qp.X, qp.Hadamard)("b")
+        qp.cond(~bit, qp.Hadamard)("b")
+        return qp.counts(wires=["b"])
+
+    assert both() == {"0": 4}
+    deferred = qp.qnode(device, shots=4, mcm_method="deferred")(circuit)
+    with pytest.raises(PennyLaneValidationError, match="more wires"):
+        deferred(invert=False)
+
+
+def test_register_equality_feedback(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Defer joint predicates on targets that only compare a register with a constant."""
+    from .sdk import qp
+
+    branch = ProgramCapability(
+        ProgramCapability.FORWARD_BRANCHING, constraints=[ProgramConstraint("requires-register-equality", 1)]
+    )
+    monkeypatch.setattr(PayloadSpecification, "capabilities", [branch])
+    device = qp.device("mqt.ddsim.default", wires=3)
+
+    def circuit(*, joint: bool) -> CountsMP:
+        bit = qp.measure(0)
+        qp.cond(bit + qp.measure(1) == 1 if joint else bit, qp.X)(2)
+        return qp.counts(wires=[2])
+
+    for joint in (False, True):
+        tape = qp.tape.make_qscript(circuit)(joint=joint).copy(shots=4)
+        (prepared,), _ = device.preprocess_transforms()((tape,))
+        assert any(isinstance(op, qp.ops.MidMeasure) for op in prepared.operations) is not joint
+
+
+def test_measurement_expressions() -> None:
+    """Preserve operand order and conditions on multi-wire gates."""
+    from .sdk import qp
+
+    @qp.qnode(qp.device("mqt.ddsim.default", wires=4), shots=4)
+    def circuit(a: int, b: int) -> CountsMP:
+        if a:
+            qp.X(0)
+        if b:
+            qp.X(1)
+        qp.X(2)
+        left = qp.measure(0)
+        right = qp.measure(1)
+        qp.cond(left > right, qp.CNOT)(wires=[2, 3])
+        qp.cond(left + right == 1, qp.X)(2)
+        qp.X(0)
+        qp.X(1)
+        return qp.counts(wires=[2, 3])
+
+    for a in range(2):
+        for b in range(2):
+            assert circuit(a, b) == {f"{int(a == b)}{int(a > b)}": 4}
+
+
+def test_complementary_measurement_conditions_share_a_branch() -> None:
+    """An inverted condition with an else arm should still use just one branch."""
+    from .sdk import qp
+
+    def circuit() -> None:
+        bit = qp.measure(0)
+        qp.cond(~bit, qp.X, qp.Hadamard)(1)
+        qp.cond(bit == 0, qp.X)(1)
+        qp.cond(bit == 1, qp.Hadamard)(1)
+
+    program = QCProgram.from_pennylane(qp.tape.make_qscript(circuit)())
+    assert program.operation_counts()["scf.if"] == 1
+
+
+def test_measurement_scalar_promotion() -> None:
+    """PennyLane uses Python for comparisons and NumPy for logical operations."""
+    from .sdk import qp
+
+    @qp.qnode(qp.device("mqt.ddsim.default", wires=5), shots=4)
+    def circuit() -> CountsMP:
+        a, b = qp.measure(0), qp.measure(1)
+        qp.cond((~a) + (~b) == 1, qp.X)(2)
+        qp.cond((a == 0) + (b == 0) == 1, qp.X)(3)
+        qp.cond(((2 * (1 - a)) ^ b) == 1, qp.X)(4)
+        return qp.counts(wires=[2, 3, 4])
+
+    assert circuit() == {"101": 4}
+
+
+def test_conditional_block_reuses_predicate() -> None:
+    """Import a shared parity once, even before compiler cleanup."""
+    from .sdk import qp
+
+    def body() -> None:
+        qp.X(2)
+        qp.Y(3)
+
+    def circuit() -> None:
+        qp.cond(qp.measure(0) ^ qp.measure(1), body)()
+
+    counts = QCProgram.from_pennylane(qp.tape.make_qscript(circuit)()).operation_counts()
+    assert counts["arith.xori"] == 1
+    assert counts["scf.if"] == 1
+    assert counts["qc.x"] == counts["qc.y"] == 1
+
+
+def test_wide_measurement_expression() -> None:
+    """Trace one XOR per additional measurement, even on a fully occupied device."""
+    from .sdk import qp
+
+    @qp.qnode(qp.device("mqt.ddsim.default", wires=33), shots=4)
+    def circuit() -> CountsMP:
+        qp.X(13)
+        parity = qp.measure(0)
+        for wire in range(1, 32):
+            parity ^= qp.measure(wire)
+        qp.cond(parity, qp.X)(32)
+        return qp.counts(wires=[32])
+
+    assert circuit() == {"1": 4}
+
+
+def test_reject_python_branch_on_measurement() -> None:
+    """A traced bit has no concrete truth value at import time."""
+    from .sdk import qp
+
+    def circuit() -> None:
+        bit = qp.measure(0)
+        condition = qp.ops.MeasurementValue(bit.measurements, lambda x: 1 if x else 0)
+        qp.cond(condition, qp.X)(1)
+
+    with pytest.raises(TypeError, match="Python control flow"):
+        QCProgram.from_pennylane(qp.tape.make_qscript(circuit)())
+
+
+def test_reject_overflowing_measurement_arithmetic() -> None:
+    """Integer promotion must not turn a positive result into a negative one."""
+    from .sdk import qp
+
+    def circuit() -> None:
+        qp.cond(qp.measure(0) * (1 << 62) * 2 > 0, qp.X)(1)
+
+    with pytest.raises(ValueError, match="64-bit"):
+        QCProgram.from_pennylane(qp.tape.make_qscript(circuit)())
 
 
 @pytest.mark.parametrize("wires", [["control", "spare", "target"], [7, 3, 9], [0, 1, 2]])

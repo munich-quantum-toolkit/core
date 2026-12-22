@@ -2755,6 +2755,95 @@ TEST_F(QCODDFunctionalityTest, ParameterizedUnitaryCallsUseClassicalBindings) {
   EXPECT_EQ(*counts, (std::map<std::string, size_t>{{"1", 8}}));
 }
 
+TEST_F(QCODDFunctionalityTest, ModifiedCallsUseLoopBindings) {
+  auto moduleOp = parseSourceString<ModuleOp>(R"mlir(
+    module {
+      func.func private @step(%theta: f64, %q: !qco.qubit) -> !qco.qubit
+          attributes {mqt.unitary} {
+        qco.gphase(%theta)
+        %x = qco.x %q : !qco.qubit
+        %p = qco.p(%theta) %x : !qco.qubit
+        return %p : !qco.qubit
+      }
+      func.func private @pair(%theta: f64, %q: !qco.qubit) -> !qco.qubit
+          attributes {mqt.unitary} {
+        %two = arith.constant 2.0 : f64
+        %sq = qco.pow(%two) (%a = %q) {
+          %b = qco.call @step(%theta, %a) : (f64, !qco.qubit) -> !qco.qubit
+          qco.yield %b : !qco.qubit
+        } : {!qco.qubit} -> {!qco.qubit}
+        %out = qco.p(%theta) %sq : !qco.qubit
+        return %out : !qco.qubit
+      }
+      func.func @main() {
+        %q0 = qco.static 0 : !qco.qubit
+        %q1 = qco.static 1 : !qco.qubit
+        %h = qco.h %q1 : !qco.qubit
+        %lo = arith.constant 0 : index
+        %hi = arith.constant 2 : index
+        %one = arith.constant 1 : index
+        %zero = arith.constant 0.0 : f64
+        %halfpi = arith.constant 1.5707963267948966 : f64
+        %control, %target, %angle = scf.for %i = %lo to %hi step %one
+            iter_args(%c = %h, %t = %q0, %theta = %zero)
+            -> (!qco.qubit, !qco.qubit, f64) {
+          %co, %to = qco.ctrl(%c) targets(%a = %t) {
+            %inv = qco.inv (%b = %a) {
+              %x = qco.call @pair(%theta, %b) : (f64, !qco.qubit) -> !qco.qubit
+              qco.yield %x : !qco.qubit
+            } : {!qco.qubit} -> {!qco.qubit}
+            qco.yield %inv : !qco.qubit
+          } : ({!qco.qubit}, {!qco.qubit})
+          %next = arith.addf %theta, %halfpi : f64
+          scf.yield %co, %to, %next : !qco.qubit, !qco.qubit, f64
+        }
+        qco.sink %control : !qco.qubit
+        qco.sink %target : !qco.qubit
+        return
+      }
+    }
+  )mlir",
+                                              context.get());
+  ASSERT_TRUE(moduleOp);
+  ASSERT_TRUE(succeeded(verify(*moduleOp)));
+  // (P(theta) X)^2 = exp(i theta) I. Including both global phases,
+  // the inverse of @pair is I at zero and i S† at pi/2.
+  expectEqualToReference(mainFunc(*moduleOp), 2,
+                         {
+                             referenceGate<HOp>({1}),
+                             referenceGate<SOp>({1}),
+                             referenceGate<SdgOp>({0}, {}, {{1}}),
+                         });
+}
+
+TEST_F(QCODDFunctionalityTest, PoweredCallPreservesPhaseNearBranchCut) {
+  auto moduleOp = parseSourceString<ModuleOp>(R"mlir(
+    module {
+      func.func private @ph(%a: f64, %q: !qco.qubit) -> !qco.qubit
+          attributes {mqt.unitary} {
+        %p = qco.p(%a) %q : !qco.qubit
+        return %p : !qco.qubit
+      }
+      func.func @main() {
+        %q = qco.static 0 : !qco.qubit
+        %theta = arith.constant -3.141592653589783 : f64
+        %half = arith.constant 0.5 : f64
+        %out = qco.pow(%half) (%a = %q) {
+          %b = qco.call @ph(%theta, %a) : (f64, !qco.qubit) -> !qco.qubit
+          qco.yield %b : !qco.qubit
+        } : {!qco.qubit} -> {!qco.qubit}
+        qco.sink %out : !qco.qubit
+        return
+      }
+    }
+  )mlir",
+                                              context.get());
+  ASSERT_TRUE(moduleOp);
+  // For theta just above -pi, the principal square root of exp(i theta) is near
+  // -i.
+  expectEqualToReference(mainFunc(*moduleOp), 1, {referenceGate<SdgOp>({0})});
+}
+
 TEST_F(QCODDFunctionalityTest, RejectsUnsupportedFuncCalls) {
   auto selfRecursive = parseSourceString<ModuleOp>(R"mlir(
     module {

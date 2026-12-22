@@ -225,8 +225,9 @@ separates two computations, each can stay in a shared helper.
 
 The following limits affect interchange:
 
-- Import rejects live old array values across mutating control flow and shared
-  array updates inside switch or while regions.
+- A loop or switch can forward a shared array while updating an independent one.
+  Import still rejects updates that require preserving an old array value across
+  control flow or inside a switch or while region.
 - Quantum allocations and deallocations inside conditional regions, and mutable
   classical-register arguments in helpers, are unsupported.
 - Native `scf.index_switch` and `qco.index_switch` require lowering before

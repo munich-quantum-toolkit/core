@@ -1255,13 +1255,16 @@ sample(PythonInputTypes& types, const nb::handle program, size_t shots,
   });
 }
 
-[[nodiscard]] static llvm::Expected<std::string>
+[[nodiscard]] static llvm::Expected<mlir::QPYExport>
 exportQPY(mlir::QCProgram program) {
   const nb::gil_scoped_acquire acquire;
   try {
     auto circuit = bindings::qiskit::exportCircuitForQPY(std::move(program));
     auto data = nb::cast<nb::bytes>(writeQPY(circuit));
-    return std::string(data.c_str(), data.size());
+    return mlir::QPYExport{
+        .payload = std::string(data.c_str(), data.size()),
+        .rawWidth = nb::cast<size_t>(circuit.attr("num_clbits")),
+    };
   } catch (const nb::python_error& error) {
     // A Python failure does not mean that the target rejects the program.
     return llvm::createStringError(error.what());
@@ -1791,7 +1794,7 @@ Returns:
              mlir::CompilerTarget::Connectivity connectivity,
              mlir::CompilerTarget::NativeOperations nativeOperations,
              std::optional<mlir::CompilerTarget::DurationUnit> durationUnit,
-             std::optional<std::string> name) {
+             std::optional<std::string> name, std::optional<double> dt) {
             constructFromExpected(
                 self, std::visit(
                           [&](auto&& value) {
@@ -1799,12 +1802,13 @@ Returns:
                                 std::forward<decltype(value)>(value),
                                 std::move(connectivity),
                                 std::move(nativeOperations),
-                                std::move(durationUnit), std::move(name));
+                                std::move(durationUnit), std::move(name), dt);
                           },
                           std::move(sites)));
           },
           "sites"_a, nb::kw_only(), "connectivity"_a, "native_operations"_a,
           "duration_unit"_a = nb::none(), "name"_a = nb::none(),
+          "dt"_a = nb::none(),
           "Create a target with dense site IDs 0..sites-1 or detailed sites.")
       .def(
           "__str__",
@@ -1877,6 +1881,8 @@ Raises:
           "The target name, if available.")
       .def_prop_ro("duration_unit", &mlir::CompilerTarget::durationUnit,
                    "The target timing unit, if available.")
+      .def_prop_ro("dt", &mlir::CompilerTarget::dt,
+                   "Seconds per device tick (dt), if known.")
       .def_prop_ro(
           "placeable_sites", &mlir::CompilerTarget::placeableSites,
           "Sites supporting a compiler-targetable single-qubit gate.\n\n"
@@ -2236,7 +2242,8 @@ Args:
           R"pb(Translate a preprocessed PennyLane {py:class}`~pennylane2.core.qscript.QuantumScript` to QC MLIR.
 
 The tape must contain supported native gates after decomposition, measurement
-basis rotations, and mid-circuit measurement deferral. Touched wires are measured;
+basis rotations, and deferral of unsupported mid-circuit measurements. Conditions
+can combine measurements using logical and integer operations. Touched wires are measured;
 untouched wires contribute known zeros. Results follow the supplied wire order
 (the tape's wire order by default).
 PennyLane's terminal measurements are evaluated from these samples by the device.
@@ -2982,6 +2989,26 @@ The object retains the target and format specification used for compilation.
 Submission checks that the destination supports them before creating a job.
 Its result layout reconstructs the program's classical output order from
 device samples.)pb")
+      .def(
+          "decode_counts",
+          [](const mlir::CompiledProgram& self,
+             std::map<std::string, size_t> counts, size_t shots) {
+            return unwrap(mlir::decodeCounts(std::move(counts),
+                                             self.resultWidth(), shots,
+                                             self.resultLayout()));
+          },
+          "counts"_a, "shots"_a,
+          "Validate the shot total and merge device counts by logical outcome.")
+      .def(
+          "decode_shots",
+          [](const mlir::CompiledProgram& self,
+             std::vector<std::string> samples, size_t shots) {
+            return unwrap(mlir::decodeShots(std::move(samples),
+                                            self.resultWidth(), shots,
+                                            self.resultLayout()));
+          },
+          "samples"_a, "shots"_a,
+          "Validate the shot total and decode device samples in shot order.")
       .def_prop_ro("result_width", &mlir::CompiledProgram::resultWidth,
                    "Logical bit width, or None for non-bit outputs.")
       .def_prop_ro(
