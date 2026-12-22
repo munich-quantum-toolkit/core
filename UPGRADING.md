@@ -5,37 +5,44 @@ Choose your version for highlights and migration steps. The
 
 ## [4.3.0]
 
-MQT Core 4.3 can
+On 50 QASMBench circuits, MQT Core 4.3 delivered a **5.4× compilation speedup**
+over 4.2.1. Median compilation time fell for all 200 combinations of circuit and
+target topology.
+
+You can now
 [verify a rewrite for every angle](#check-a-rewrite-for-every-angle),
-[run a program on a device](#compile-once-and-sample-in-program-order) and
-[recompile QIR](#recompile-qir-with-measurement-feedback) from another tool. For
-API changes, jump to [upgrading from 4.2](#upgrading-from-42).
+[check a compilation and sample the result](#compile-once-and-sample-in-program-order)
+or
+[recompile QIR with measurement feedback](#recompile-qir-with-measurement-feedback).
+For API changes, see [upgrading from 4.2](#upgrading-from-42).
 
 ### Gate counts and compilation time
 
-MQT Core now compares routes after decomposing gates for the target device. It
-can also reuse work across layout trials. The two Benchpress comparisons below
-ran on an Apple M1 Pro.
+On a heavy-hex target, the 29-qubit quantum Fourier transform compiled
+**5.6× faster** and used **454 fewer CZ gates**. Even when the CZ count stayed
+the same, as for the 76-qubit W state, compilation took less time.
 
-| Measurement                                                                                              |    Before |     After | Reduction |
-| -------------------------------------------------------------------------------------------------------- | --------: | --------: | --------: |
-| CZ gates across 240 static QASMBench cases                                                               | 3,274,208 | 1,272,892 | **61.1%** |
-| CZ gates excluding `bwt_n21` and `factor247_n15`                                                         |    51,095 |    24,940 | **51.2%** |
-| Compilation time across 1,032 cases in [#3506](https://github.com/munich-quantum-toolkit/core/pull/3506) |  481.24 s |  359.44 s | **25.3%** |
+| Circuit on heavy-hex                 | CZ gates, 4.2.1 → 4.3 | Compile time, 4.2.1 → 4.3 |
+| ------------------------------------ | --------------------: | ------------------------: |
+| VQE (UCCSD), 8 qubits                |         5,490 → 1,589 |               583 → 90 ms |
+| Quantum Fourier transform, 29 qubits |         1,901 → 1,447 |               194 → 35 ms |
+| W state, 76 qubits                   |             150 → 150 |             19.7 → 3.1 ms |
+| GHZ state, 255 qubits                |             367 → 366 |               143 → 71 ms |
 
-**Gate counts** compare the
-[4.2 development build](https://github.com/munich-quantum-toolkit/core/commit/0f7f5dd537f35b9b3151ca85c76776bfc5aa3190)
-and the
-[4.3 development build](https://github.com/munich-quantum-toolkit/core/commit/825b4a5074dc6527ee562fcf25cd0c8d8bb05288)
-on the same small and medium circuits across four topologies. The runs used
-different mapping seeds. Of 240 cases, 130 used fewer CZ gates, 109 tied and one
-used three more. `bwt_n21` and `factor247_n15` accounted for 98.7% of the gates
-saved.
+Across the 184 cases without control flow, MQT Core used
+**49.8% fewer CZ gates in total** (39,211 → 19,701). Of these cases, 78 used
+fewer CZ gates and 106 used the same number. Two UCCSD circuits accounted for
+90% of the savings. Excluding them, the total fell by 13.1%.
 
-**Compilation time** comes from a separate comparison before and after MQT Core
-started reusing routing work during 4.3 development. With the same seed and
-search budget, 1,010 of 1,032 cases compiled faster. The table sums the mean
-compilation time for each case.
+We used Benchpress to compile 42 Small, five Medium and three Large QASMBench
+circuits on all-to-all, linear, square and heavy-hex targets on an Apple M1 Pro.
+We compared
+[4.2.1](https://github.com/munich-quantum-toolkit/core/releases/tag/v4.2.1) with
+the
+[4.3 development build](https://github.com/munich-quantum-toolkit/core/commit/25b4e0a32b18f8ce4551075b6c86912cb929c7fd)
+using the same settings. The speedup is the geometric mean of the 200 per-case
+speedups. Times are medians of four run medians and exclude parsing, target
+setup and circuit execution.
 
 ### Check a rewrite for every angle
 
@@ -55,8 +62,9 @@ assert verify(before, after).verdict == VerificationVerdict.EQUIVALENT
 For circuits with concrete angles, `verify` uses decision diagrams by default.
 [Verification during compilation](https://mqt.readthedocs.io/projects/core/latest/mlir/mqt_compiler_collection.html#verify-compilation)
 checks the optimized circuit and its routing. For terminal measurements it
-compares joint outcome probabilities. Use `preserve_unitary=True` to retain
-relative phases if you plan to reuse the circuit before measurement.
+compares joint outcome probabilities. If you plan to remove the final
+measurements and reuse the circuit, set
+`CompilationOptions(preserve_unitary=True)` to retain relative phases.
 
 ### Compile once and sample in program order
 
@@ -70,6 +78,7 @@ from mqt.core.mlir import CompilationOptions, compile_program, sample
 
 device = ddsim.open_device(num_qubits=2)
 source = """OPENQASM 3;
+include "stdgates.inc";
 qubit[2] q;
 bit[2] c;
 x q[0];
@@ -86,6 +95,8 @@ open device with
 [PennyLane 2](https://mqt.readthedocs.io/projects/core/latest/qdmi/pennylane_device.html)
 or the
 [CUDA-Q Python endpoint](https://mqt.readthedocs.io/projects/core/latest/qdmi/cudaq.html).
+On Apple silicon, loading CUDA-Q 0.17.0 and MQT Core in the same Python 3.14
+process can crash during MLIR initialization or verification.
 
 ### Round-trip an OpenQASM 3 subroutine
 
@@ -121,6 +132,7 @@ still agree after a round trip through LLVM bitcode.
 from mqt.core.mlir import OutputFormat, compile_program, sample
 
 source = """OPENQASM 3;
+include "stdgates.inc";
 qubit[2] q;
 h q[0];
 bit first = measure q[0];
@@ -152,23 +164,26 @@ assert adder.evaluate({"1000": 8, "0000": 2}).success_probability == 0.8
 
 The
 [benchmark catalog](https://mqt.readthedocs.io/projects/core/latest/benchmarks.html)
-also includes amplitude estimation, Deutsch–Jozsa, Simon, VQE ansätze, GHZ
-preparation with feedback and routing cases with a known minimum SWAP count.
+also includes amplitude estimation, Deutsch–Jozsa, Simon, VQE ansätze and GHZ
+preparation with feedback.
 
 ### Upgrading from 4.2
 
 **Before upgrading**, convert any decision diagrams saved as text to binary with
-MQT Core 4.2. Python now manages diagram lifetimes automatically.
+MQT Core 4.2. In 4.3, omit `binary=` from `to_bytes` and `from_bytes`. Python
+now manages diagram lifetimes automatically.
 
-| If you used                             | In 4.3                                                                                                        |
-| --------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| `qc.num_gates()` and other counters     | Read `qc.inspect().num_gates` and reuse the snapshot.                                                         |
-| `qco.sample(...)` or `qir.sample(...)`  | Import `sample` from `mqt.core.mlir`. Use `seed=None` for fresh randomness. Zero is reproducible.             |
-| `qdmi.open_device(id)`                  | Use `session = qdmi.Session()` and `session.get_device(id)`. Pass the device to `CompilerTarget.from_device`. |
-| `CompilerTarget("pair", 2, **settings)` | Use `CompilerTarget(sites=2, name="pair", **settings)`.                                                       |
-| `--passes` or a named default pipeline  | Use `--pass-pipeline` for custom passes. Omit `qco_pipeline` for default optimization.                        |
-| Fixed-arity Python gate builders        | Use `dd.gate(matrix, targets, controls=...)` with the most significant target first.                          |
-| `mqt.core.__version__`                  | Read `importlib.metadata.version("mqt.core")`.                                                                |
+| If you used                             | In 4.3                                                                                                                         |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `qc.num_gates()` and other counters     | Read `qc.inspect().num_gates` and reuse the snapshot.                                                                          |
+| `qco.sample(...)` or `qir.sample(...)`  | Import `sample` from `mqt.core.mlir`. Use `seed=None` for fresh randomness. Zero is reproducible.                              |
+| `qdmi.open_device(id)`                  | Use `session = qdmi.Session()` and `session.get_device(id)`. Pass the device to `CompilerTarget.from_device`.                  |
+| `QDMIBackend(device, device_id=...)`    | Use `QDMIBackend(device)` or `QDMIBackend.from_device_id(identifier)`.                                                         |
+| PennyLane `QDMIDevice(device_id=...)`   | Pass the ID or an open device as `device=`.                                                                                    |
+| `CompilerTarget("pair", 2, **settings)` | Use `CompilerTarget(sites=2, name="pair", **settings)`.                                                                        |
+| `--passes` or a named default pipeline  | Use `--pass-pipeline` for custom passes. With a target, omit `qco_pipeline` even if you previously passed `"mqt-qco-default"`. |
+| Fixed-arity `DDPackage` gate builders   | Call `package.gate(matrix, targets, controls=...)` on your `DDPackage`, with the most significant target first.                |
+| `mqt.core.__version__`                  | Read `importlib.metadata.version("mqt.core")`.                                                                                 |
 
 **Native clients** need CMake 3.29 or newer and a rebuild for the 4.3 ABI.
 Recompile stored QIR that passes two angles to `gpi` or `gpi2`. Both gates now
