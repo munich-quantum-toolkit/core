@@ -1537,6 +1537,16 @@ def test_permutation_lowering_patterns(pattern: tuple[int, ...]) -> None:
     assert np.allclose(Operator(QCProgram.from_qiskit(circuit).to_qiskit()).data, Operator(circuit).data)
 
 
+def test_empty_permutation_round_trip() -> None:
+    """An empty permutation acts as the identity on the enclosing circuit."""
+    circuit = QuantumCircuit(1)
+    circuit.x(0)
+    circuit.append(library.PermutationGate([]), [])
+    program = QCProgram.from_qiskit(circuit)
+    restored = QCProgram.from_mlir_str(program.ir).to_qco().to_qiskit()
+    assert np.allclose(Operator(restored).data, Operator(library.XGate()).data)
+
+
 @pytest.mark.parametrize("pattern", [[0, 0, 2], [0, 1, 3], [-1, 1, 2]])
 def test_invalid_permutation_is_rejected(pattern: list[int]) -> None:
     """Validate mutated input patterns before indexing the permutation."""
@@ -1621,6 +1631,32 @@ def test_custom_gate_export_drops_unreferenced_functions() -> None:
     assert program.ir == source_ir
 
 
+def test_diagonal_gate_with_nested_instructions() -> None:
+    """Preserve phases when Qiskit wraps multiplexed rotations in an Instruction."""
+    phases = [1 + 0j, 1j, -1 + 0j, -1j]
+    circuit = QuantumCircuit(2)
+    circuit.append(library.DiagonalGate(phases), [0, 1])
+
+    restored = QCProgram.from_qiskit(circuit).to_qiskit()
+
+    np.testing.assert_allclose(Operator(restored).data, np.diag(phases), atol=1e-12, rtol=0)
+
+
+def test_gate_rejects_reset_inside_instruction() -> None:
+    """Enforce unitarity through nested Instruction definitions."""
+    inner = QuantumCircuit(1)
+    inner.reset(0)
+    definition = QuantumCircuit(1)
+    definition.append(inner.to_instruction(), [0])
+    gate = Gate("invalid", 1, [])
+    gate.definition = definition
+    circuit = QuantumCircuit(1)
+    circuit.append(gate, [0])
+
+    with pytest.raises(RuntimeError, match="Gate definitions"):
+        QCProgram.from_qiskit(circuit)
+
+
 def test_generic_instruction_with_clbits_remains_flattened() -> None:
     """Keep classical Instruction definitions outside the unitary call ABI."""
     definition = QuantumCircuit(1, 1)
@@ -1691,6 +1727,21 @@ def test_modified_custom_definitions_round_trip(
     assert isinstance(restored.data[0].operation, AnnotatedOperation)
     assert restored.data[0].operation.modifiers == [modifier]
     assert np.allclose(Operator(restored).data, Operator(circuit).data)
+
+
+def test_scalar_gate_definition_with_controlled_phase() -> None:
+    """Preserve both the unconditional phase and the phase seen by the control."""
+    theta = Parameter("theta")
+    phase = QuantumCircuit(0, name="phase_only", global_phase=theta / 2)
+    scalar = phase.to_gate()
+    circuit = QuantumCircuit(1)
+    circuit.append(scalar, [])
+    circuit.append(AnnotatedOperation(scalar, ControlModifier(1)), [0])
+
+    program = QCProgram.from_qiskit(circuit)
+    restored = QCProgram.from_mlir_str(program.ir).to_qco().to_qiskit()
+    bound = restored.assign_parameters({theta: 0.6})
+    assert np.allclose(Operator(bound).data, np.diag(np.exp(1j * np.array([0.3, 0.6]))))
 
 
 def test_mixed_custom_gate_modifiers_are_canonicalized() -> None:

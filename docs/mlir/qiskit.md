@@ -252,11 +252,13 @@ parameters bind by position and receive local names on export. Public program
 inputs require explicit names. You can also export OpenQASM gate definitions
 with `QCProgram.from_openqasm_str(source).to_qiskit()`.
 
-Import expands general `Instruction` definitions at each use. It rejects missing
-definitions, cycles, operand count mismatches, nesting beyond 64 levels, and
-more than 10 million expanded operations. Each separately supplied gate
-definition counts once per gate name and ordered set of free arguments, even
-when it shares a function with another copy.
+Import expands general `Instruction` definitions at each use. Inside a `Gate`,
+the expanded operations must be unitary. This allows Qiskit's `DiagonalGate` to
+wrap rotations in an `Instruction` while excluding operations such as reset.
+Import rejects missing definitions, cycles, operand count mismatches, nesting
+beyond 64 levels, and more than 10 million expanded operations. Each separately
+supplied gate definition counts once per gate name and ordered set of free
+arguments, even when it shares a function with another copy.
 
 Permutation patterns lower directly to SWAPs, including inside nested
 definitions and gate modifiers. The circuit definition captures the effect of

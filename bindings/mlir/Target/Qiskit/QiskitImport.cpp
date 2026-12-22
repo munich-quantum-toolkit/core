@@ -490,7 +490,7 @@ void ExpansionBudget::definition(Summary& parent, const CircuitReader& body,
       std::max(parent.definitionDepth, summary.definitionDepth + 1U);
   parent.controlFlowDepth =
       std::max(parent.controlFlowDepth, summary.controlFlowDepth);
-  if (!gate) {
+  if (!gate || body.numQubits() == 0U) {
     duplicatesBody = true;
     parent.add(summary.operations);
   } else if (!std::exchange(entry->second.materialized, true)) {
@@ -1785,19 +1785,37 @@ void translateCircuit(mlir::qc::QCProgramBuilder& builder,
                      definitionQubits, definitionClbits, allQubits,
                      classicalBits, localParameters, globalParameters,
                      gateState, definitionDepth + 1U, controlFlowDepth,
-                     variables);
+                     variables, gateDefinition);
   };
   const auto translateGate = [&](size_t index, const Instruction& instruction) {
     const auto& definition =
         checkedDefinition(circuit, index, instruction, definitionDepth);
+    if (definition.numClbits() != 0U) {
+      throw std::runtime_error(
+          "Qiskit Gate definitions must not contain classical bits");
+    }
+    const auto qubits = llvm::map_to_vector(instruction.qubits, getQubit);
+    // A unitary function requires a qubit argument. Emit a scalar gate's
+    // phases inside its modifiers so controls retain the relative phase.
+    if (definition.numQubits() == 0U) {
+      if (checkExpansion) {
+        checkSuffix(index);
+      }
+      emitModifiedOperation(
+          builder, instruction, qubits, [&](mlir::ValueRange) {
+            ImportedVariables gateVariables;
+            translateCircuit(builder, definition, {}, {}, {}, {}, {}, {},
+                             localParameters, globalParameters, gateState,
+                             definitionDepth + 1U, controlFlowDepth,
+                             gateVariables,
+                             /*gateDefinition=*/true);
+          });
+      return;
+    }
     auto known = gateState.gates.find(&definition);
     if (known == gateState.gates.end()) {
       if (checkExpansion) {
         budget.definition(budget.root, definition, true, 0, 0);
-      }
-      if (definition.numClbits() != 0U) {
-        throw std::runtime_error(
-            "Qiskit Gate definitions must not contain classical bits");
       }
       auto definitionParameters = definition.parameters();
       llvm::SmallVector<mlir::Type> argumentTypes(definitionParameters.size(),
@@ -1845,7 +1863,6 @@ void translateCircuit(mlir::qc::QCProgramBuilder& builder,
     }
 
     auto& [function, definitionParameters] = known->second;
-    const auto qubits = llvm::map_to_vector(instruction.qubits, getQubit);
     auto operands = llvm::map_to_vector(definitionParameters, getParameter);
     emitModifiedOperation(builder, instruction, qubits,
                           [&](mlir::ValueRange targetArguments) {
@@ -1880,6 +1897,9 @@ void translateCircuit(mlir::qc::QCProgramBuilder& builder,
                                    operands);
       } else if (instruction.permutation) {
         const auto& pattern = *instruction.permutation;
+        if (pattern.empty()) {
+          break;
+        }
         auto cached = gateState.permutations.find_as(llvm::ArrayRef(pattern));
         if (cached == gateState.permutations.end()) {
           cached = gateState.permutations
@@ -2403,11 +2423,12 @@ static void validateInstruction(const Instruction& instruction,
           "Qiskit instruction references an invalid classical bit");
     }
   }
+  // Generic instructions expand recursively under the same gate constraints.
   if (gateDefinition && instruction.kind != OperationKind::Gate &&
-      instruction.kind != OperationKind::Unitary) {
+      instruction.kind != OperationKind::Unitary &&
+      instruction.kind != OperationKind::Unknown) {
     throw std::runtime_error(
-        "Qiskit Gate definitions may contain only Gate and "
-        "unitary operations");
+        "Qiskit Gate definitions may contain only unitary operations");
   }
   if (native &&
       (instruction.kind == OperationKind::Unknown ||
