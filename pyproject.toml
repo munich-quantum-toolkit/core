@@ -16,7 +16,7 @@ requires = [
 
 [project]
 name = "mqt-core"
-version = "4.3.0"
+version = "4.3.1.dev0"
 import-names = [ "mqt.core" ]
 import-namespaces = [ "mqt" ]
 description = "The Backbone of the Munich Quantum Toolkit"
