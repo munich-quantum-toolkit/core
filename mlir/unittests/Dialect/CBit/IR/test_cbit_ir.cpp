@@ -317,6 +317,7 @@ TEST_F(CBitIRTest, ForwardsStoresAndZeroInitialization) {
         cbit.store %value, %reg[%c0] : !cbit.reg<65>
         cbit.store %other, %reg[%c1] : !cbit.reg<65>
         %extra = arith.xori %value, %other : i1
+        func.call @work() : () -> ()
         %stored = cbit.load %reg[%c0] : !cbit.reg<65>
         return %zero, %bit, %stored, %extra : i65, i1, i1, i1
       }
@@ -332,6 +333,33 @@ TEST_F(CBitIRTest, ForwardsStoresAndZeroInitialization) {
   EXPECT_TRUE(matchPattern(returned.getOperand(0), m_Zero()));
   EXPECT_TRUE(matchPattern(returned.getOperand(1), m_Zero()));
   EXPECT_EQ(returned.getOperand(2), funcOp.getArgument(0));
+}
+
+TEST_F(CBitIRTest, ForwardsReturnedBitUntilTheRegisterEscapes) {
+  auto moduleOp = parse(R"mlir(
+    module {
+      func.func private @work()
+      func.func private @mutate(!cbit.reg<1>)
+      func.func @main(%bit: i1) -> (!cbit.reg<1>, i1, i1) {
+        %c0 = arith.constant 0 : index
+        %reg = cbit.alloc(#cbit.init<undefined>) : !cbit.reg<1>
+        cbit.store %bit, %reg[%c0] : !cbit.reg<1>
+        func.call @work() : () -> ()
+        %before = cbit.read %reg : !cbit.reg<1> -> i1
+        func.call @mutate(%reg) : (!cbit.reg<1>) -> ()
+        %after = cbit.read %reg : !cbit.reg<1> -> i1
+        return %reg, %before, %after : !cbit.reg<1>, i1, i1
+      }
+    }
+  )mlir");
+  ASSERT_TRUE(moduleOp);
+  PassManager canonicalizer(context.get());
+  canonicalizer.addPass(createCanonicalizerPass());
+  ASSERT_TRUE(succeeded(canonicalizer.run(*moduleOp)));
+  auto funcOp = moduleOp->lookupSymbol<func::FuncOp>("main");
+  auto returned = cast<func::ReturnOp>(funcOp.front().getTerminator());
+  EXPECT_EQ(returned.getOperand(1), funcOp.getArgument(0));
+  EXPECT_TRUE(returned.getOperand(2).getDefiningOp<cbit::ReadOp>());
 }
 
 TEST_F(CBitIRTest, DoesNotForwardAcrossAnAmbiguousStore) {

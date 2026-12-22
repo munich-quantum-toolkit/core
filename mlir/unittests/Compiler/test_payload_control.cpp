@@ -1195,6 +1195,35 @@ measure q[0] -> c[0];
   EXPECT_EQ(counts->begin()->first, "0");
 }
 
+TEST_F(CompilerPipelineTest, NormalizeBitTestForRegisterEquality) {
+  auto input = QCProgram::fromOpenQASMString(R"qasm(
+    OPENQASM 3.1;
+    include "stdgates.inc";
+    qubit[2] q;
+    bit b;
+    b = measure q[0];
+    if (!b) { x q[1]; }
+  )qasm");
+  MQT_ASSERT_SUCCESS(input);
+  auto program = std::move(*input).intoQCO();
+  ASSERT_TRUE(succeeded(program));
+  const auto payload = makeControlPayloadSpecification({
+      {
+          .id = "forward-branching",
+          .constraints = {{.id = "requires-register-equality", .value = 1}},
+      },
+  });
+  attachTargetEnvironment(program->module(),
+                          TargetEnvironment(makeUnrestrictedTarget(), payload));
+  ASSERT_TRUE(succeeded(program->runPassPipeline("legalize-qco-control-flow")));
+  auto branches =
+      mlir::mqt::getEntryPoint(program->module()).getOps<qco::IfOp>();
+  ASSERT_TRUE(llvm::hasSingleElement(branches));
+  auto branch = *branches.begin();
+  EXPECT_TRUE(branch.thenBlock()->without_terminator().empty());
+  EXPECT_TRUE(isa<qco::XOp>(branch.elseBlock()->front()));
+}
+
 TEST_F(CompilerPipelineTest, RouteSwitchWithDisjointTensorAccesses) {
   const auto target = makeSparseUCZTarget(/*includeMeasure=*/true);
   constexpr std::array expected{"100", "000", "011", "001"};
