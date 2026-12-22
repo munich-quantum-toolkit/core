@@ -1642,6 +1642,21 @@ def test_diagonal_gate_with_nested_instructions() -> None:
     np.testing.assert_allclose(Operator(restored).data, np.diag(phases), atol=1e-12, rtol=0)
 
 
+def test_scalar_gate_definition_with_controlled_phase() -> None:
+    """Preserve both the unconditional phase and the phase seen by the control."""
+    theta = Parameter("theta")
+    phase = QuantumCircuit(0, name="phase_only", global_phase=theta / 2)
+    scalar = phase.to_gate()
+    circuit = QuantumCircuit(1)
+    circuit.append(scalar, [])
+    circuit.append(AnnotatedOperation(scalar, ControlModifier(1)), [0])
+
+    program = QCProgram.from_qiskit(circuit)
+    restored = QCProgram.from_mlir_str(program.ir).to_qco().to_qiskit()
+    bound = restored.assign_parameters({theta: 0.6})
+    assert np.allclose(Operator(bound).data, np.diag(np.exp(1j * np.array([0.3, 0.6]))))
+
+
 def test_gate_rejects_reset_inside_instruction() -> None:
     """Enforce unitarity through nested Instruction definitions."""
     inner = QuantumCircuit(1)
@@ -1727,21 +1742,6 @@ def test_modified_custom_definitions_round_trip(
     assert isinstance(restored.data[0].operation, AnnotatedOperation)
     assert restored.data[0].operation.modifiers == [modifier]
     assert np.allclose(Operator(restored).data, Operator(circuit).data)
-
-
-def test_scalar_gate_definition_with_controlled_phase() -> None:
-    """Preserve both the unconditional phase and the phase seen by the control."""
-    theta = Parameter("theta")
-    phase = QuantumCircuit(0, name="phase_only", global_phase=theta / 2)
-    scalar = phase.to_gate()
-    circuit = QuantumCircuit(1)
-    circuit.append(scalar, [])
-    circuit.append(AnnotatedOperation(scalar, ControlModifier(1)), [0])
-
-    program = QCProgram.from_qiskit(circuit)
-    restored = QCProgram.from_mlir_str(program.ir).to_qco().to_qiskit()
-    bound = restored.assign_parameters({theta: 0.6})
-    assert np.allclose(Operator(bound).data, np.diag(np.exp(1j * np.array([0.3, 0.6]))))
 
 
 def test_mixed_custom_gate_modifiers_are_canonicalized() -> None:
