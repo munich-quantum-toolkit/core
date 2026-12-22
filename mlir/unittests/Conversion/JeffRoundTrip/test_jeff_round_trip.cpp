@@ -598,6 +598,39 @@ TEST(JeffRoundTripRegressionTest, RejectsLossyArrayOutputs) {
   }
 }
 
+TEST_F(JeffRoundTripTest, GivesSharedBitLiteralsIndependentLoopStorage) {
+  auto program = parseSourceString<ModuleOp>(
+      R"mlir(module attributes {jeff.entrypoint = 0 : ui16, jeff.strings = ["main"],
+      jeff.tool = "test", jeff.toolVersion = "1", jeff.version = 0 : ui16,
+      jeff.versionMinor = 3 : ui16, jeff.versionPatch = 0 : ui16} {
+    func.func @main() -> (tensor<2xi1>, tensor<2xi1>) {
+      %zero = jeff.int_const32(0) : i32
+      %one = jeff.int_const32(1) : i32
+      %two = jeff.int_const32(2) : i32
+      %bits = jeff.int_array_const1([true, false]) : tensor<2xi1>
+      %out:2 = jeff.for %i = %zero to %two step %one args(%a = %bits, %b = %bits)
+          -> (tensor<2xi1>, tensor<2xi1>) : i32 {
+        %false = jeff.int_const1(false) : i1
+        %true = jeff.int_const1(true) : i1
+        %left = jeff.int_array_set_index(%i) %a %false
+            : i32, tensor<2xi1>, i1 -> tensor<2xi1>
+        %right = jeff.int_array_set_index(%i) %b %true
+            : i32, tensor<2xi1>, i1 -> tensor<2xi1>
+        jeff.yield %left, %right : tensor<2xi1>, tensor<2xi1>
+      }
+      return %out#0, %out#1 : tensor<2xi1>, tensor<2xi1>
+    }
+  })mlir",
+      context.get());
+  ASSERT_TRUE(program);
+  program = deserialize(context.get(), serialize(*program));
+  ASSERT_TRUE(program);
+  ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
+  auto counts = qco::sample(mlir::mqt::getEntryPoint(*program), 1, 1);
+  ASSERT_TRUE(succeeded(counts));
+  EXPECT_EQ(counts->at("1100"), 1);
+}
+
 TEST(JeffRoundTripRegressionTest, PreservesLiteralArraySnapshots) {
   MLIRContext context;
   context.loadDialect<func::FuncDialect, mlir::jeff::JeffDialect>();
