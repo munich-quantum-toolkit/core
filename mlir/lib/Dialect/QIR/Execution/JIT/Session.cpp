@@ -69,6 +69,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -858,9 +859,8 @@ static Error normalizeNativeQISNames(llvm::Module& module) {
   return Error::success();
 }
 
-// Expanding a dynamic funnel shift during instruction selection introduces
-// a remainder after LLVM has already legalized wide division. Expose that
-// remainder in IR so it cannot require an unavailable runtime helper.
+// SelectionDAG can introduce an unsupported wide remainder when promoting
+// non-power-of-two funnel shifts. Expose it before LLVM expands wide division.
 static void lowerWideFunnelShifts(llvm::Module& module) {
   for (auto& function : module) {
     const auto id = function.getIntrinsicID();
@@ -869,37 +869,35 @@ static void lowerWideFunnelShifts(llvm::Module& module) {
       continue;
     }
     auto* type = llvm::dyn_cast<llvm::IntegerType>(function.getReturnType());
-    if (type == nullptr || type->getBitWidth() <= 64) {
+    if (type == nullptr || type->getBitWidth() <= 64 ||
+        std::has_single_bit(type->getBitWidth())) {
       continue;
     }
-    const auto width = type->getBitWidth();
     for (auto* user : llvm::make_early_inc_range(function.users())) {
       auto* call = llvm::dyn_cast<llvm::CallInst>(user);
-      if (call == nullptr || call->getCalledOperand() != &function) {
-        continue;
-      }
-      auto* count = call->getArgOperand(2);
-      if (llvm::isa<llvm::ConstantInt>(count)) {
+      if (call == nullptr || call->getCalledOperand() != &function ||
+          llvm::isa<llvm::ConstantInt>(call->getArgOperand(2))) {
         continue;
       }
       llvm::IRBuilder<> builder(call);
-      // OpenQASM extends an unsigned rotation count to the register width.
+      const auto width = type->getBitWidth();
+      auto* count = call->getArgOperand(2);
+      // Avoid multiword division for zero-extended counts.
       if (auto* ext = llvm::dyn_cast<llvm::ZExtInst>(count);
           ext != nullptr && ext->getSrcTy()->getIntegerBitWidth() <= 64) {
-        count =
-            builder.CreateZExtOrTrunc(ext->getOperand(0), builder.getInt64Ty());
+        count = builder.CreateZExt(ext->getOperand(0), builder.getInt64Ty());
       }
-      auto* amount = builder.CreateURem(
+      auto* remainder = builder.CreateURem(
           count, llvm::ConstantInt::get(count->getType(), width));
-      auto* shift = builder.CreateZExtOrTrunc(amount, type);
-      auto* other =
-          builder.CreateSub(llvm::ConstantInt::get(type, width), shift);
+      auto* amount = builder.CreateZExt(remainder, type);
+      auto* inverse =
+          builder.CreateSub(llvm::ConstantInt::get(type, width), amount);
       auto* high = call->getArgOperand(0);
       auto* low = call->getArgOperand(1);
       auto* combined =
-          builder.CreateOr(builder.CreateShl(high, left ? shift : other),
-                           builder.CreateLShr(low, left ? other : shift));
-      // At zero the opposite shift is poison. Select the unshifted input.
+          builder.CreateOr(builder.CreateShl(high, left ? amount : inverse),
+                           builder.CreateLShr(low, left ? inverse : amount));
+      // At zero the opposite shift is poison.
       call->replaceAllUsesWith(builder.CreateSelect(
           builder.CreateIsNull(amount), left ? high : low, combined));
       call->eraseFromParent();

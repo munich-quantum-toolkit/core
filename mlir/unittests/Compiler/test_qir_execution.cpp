@@ -276,18 +276,16 @@ TEST(OpenQASMExecutionTest, RotatesWideRegistersByMeasuredDistances) {
 include "stdgates.inc";
 qubit q;
 x q;
-bit mark = measure q;
 bit[129] word;
 word[0] = measure q;
-word[10] = measure q;
-int distance = int(mark) + 1;
-word = rotr(word, distance);
+int distance = int(word[0]) + 1;
 output bit[3] result;
-result[0] = word[127] && word[8];
+word = rotr(word, distance);
+result[0] = word[127] && !word[0];
 word = rotl(word, distance - 129);
-result[1] = word[0] && word[10];
-word = rotr(word, int(mark) - 1);
-result[2] = word[0] && word[10];
+result[1] = word[0] && !word[127];
+word = rotr(word, distance - 2);
+result[2] = word[0];
 )qasm",
                          "111");
 }
