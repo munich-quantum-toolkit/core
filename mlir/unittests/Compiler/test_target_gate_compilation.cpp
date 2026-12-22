@@ -157,6 +157,29 @@ ctrl(2) @ pair q[0], q[1], q[2], q[3], q[4];
 ctrl(4) @ x q[0], q[1], q[2], q[3], q[4];
 ctrl(4) @ x q[0], q[1], q[3], q[4], q[2];
 )");
+  // The global phase becomes a relative phase on the controls. Invert the
+  // body before decomposing the Toffoli so its auxiliary gates stay local.
+  const std::string flip =
+      "gate flip a, b, c { x a; ccx b, c, a; gphase(0.13); }";
+  check(flip + R"(
+qubit[4] q;
+inv @ ctrl @ flip q[0], q[1], q[2], q[3];
+)",
+        R"(qubit[4] q;
+p(-0.13) q[0];
+ctrl(3) @ x q[0], q[2], q[3], q[1];
+cx q[0], q[1];
+)",
+        14);
+  check(flip + R"(
+qubit[5] q;
+inv @ ctrl(2) @ flip q[0], q[1], q[2], q[3], q[4];
+)",
+        R"(qubit[5] q;
+cp(-0.13) q[0], q[1];
+ctrl(4) @ x q[0], q[1], q[3], q[4], q[2];
+ccx q[0], q[1], q[2];
+)");
   // The gates on a cancel before the outer controls are distributed.
   // Prepare a so the three-control X cannot borrow it as a clean ancilla.
   for (const std::string gate : {

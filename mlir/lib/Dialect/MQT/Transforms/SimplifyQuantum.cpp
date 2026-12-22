@@ -476,14 +476,13 @@ static bool hasNestedControl(qco::CtrlOp op) {
 // Distribute controls only after the body has simplified. Otherwise gates
 // that cancel can become unsupported multi-controlled operations.
 static LogicalResult unrollForSynthesis(Region& region, bool& changed) {
-  SmallVector<Operation*> modifiers;
-  region.walk([&](Operation* op) {
+  const auto found = region.walk([](Operation* op) {
     auto ctrl = dyn_cast<qco::CtrlOp>(op);
-    if (isa<qco::InvOp>(op) || (ctrl && hasNestedControl(ctrl))) {
-      modifiers.push_back(op);
-    }
+    return isa<qco::InvOp>(op) || (ctrl && hasNestedControl(ctrl))
+               ? WalkResult::interrupt()
+               : WalkResult::advance();
   });
-  if (modifiers.empty()) {
+  if (!found.wasInterrupted()) {
     return success();
   }
 
@@ -497,11 +496,11 @@ static LogicalResult unrollForSynthesis(Region& region, bool& changed) {
   });
   qco::CtrlOp::getOptimizationPatterns(patterns, context);
   qco::InvOp::getLoweringPatterns(patterns, context);
-  // Lowering an inverse can expose controls in its enclosing modifier.
+  // Unrolling can clone whole modifier bodies. Revisit the region so the
+  // new inverses and controls also simplify before decomposition.
   bool unrolled = false;
-  const auto result = applyOpPatternsGreedily(
-      modifiers, std::move(patterns), localRewriteConfig().setScope(&region),
-      &unrolled);
+  const auto result = applyPatternsGreedily(region, std::move(patterns),
+                                            localRewriteConfig(), &unrolled);
   changed |= unrolled;
   return result;
 }
