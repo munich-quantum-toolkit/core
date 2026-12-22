@@ -29,9 +29,7 @@ less time.
 | Ising model, 26 qubits               |               50 → 50 |                    80% |
 
 Of the 88 cases without control flow, 58 used fewer CZ gates and 30 used the
-same number. The total fell by **60.8%** (3,244,720 → 1,273,012). Two circuits,
-`bwt_n21` and `factor247_n15`, accounted for 99.6% of the savings. Without them,
-the total still fell by **35.8%**.
+same number. The total fell by **60.8%** (3,244,720 → 1,273,012).
 
 Benchpress compared
 [4.2.1](https://github.com/munich-quantum-toolkit/core/releases/tag/v4.2.1) and
