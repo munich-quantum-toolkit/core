@@ -30,13 +30,14 @@ class PowOp;
 
 namespace mlir::mqt {
 
-/// Split composite QC modifiers for export without inlining calls.
+/// Fold and split QC modifiers for export without inlining calls.
 ///
 /// Keep controls accepted by @p keepControl. Expand powers of 1 and -1
 /// as the body and its inverse. Distribute other integer powers only over
-/// operations on disjoint qubits.
-void unrollModifiersForExport(ModuleOp moduleOp,
-                              function_ref<bool(qc::CtrlOp)> keepControl);
+/// operations on disjoint qubits. Fail if rewriting does not converge.
+[[nodiscard]] LogicalResult
+unrollModifiersForExport(ModuleOp moduleOp,
+                         function_ref<bool(qc::CtrlOp)> keepControl);
 
 /// Distribute a composite control in verified linear QCO IR; fail without
 /// changing IR if the body has fewer than two unitaries.

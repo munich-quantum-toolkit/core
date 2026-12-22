@@ -2980,32 +2980,9 @@ exportCircuitImpl(mlir::QCProgram program, const mlir::CompilerTarget* target,
                                                  std::move(patterns)))) {
     throw std::runtime_error("failed to normalize arithmetic for Qiskit");
   }
-  if (hasModifier) {
-    // Folding nested modifiers can expose another composite body each time
-    // a control moves outside a power or inverse.
-    mlir::RewritePatternSet folding(moduleOp.getContext());
-    mlir::qc::populateGateModifierFoldingPatterns(folding);
-    const mlir::FrozenRewritePatternSet frozen(std::move(folding));
-    mlir::GreedyRewriteConfig config;
-    config.setStrictness(mlir::GreedyRewriteStrictness::ExistingAndNewOps);
-    bool changed = false;
-    do {
-      mlir::mqt::unrollModifiersForExport(moduleOp, isControlledU);
-      llvm::SmallVector<mlir::Operation*> modifiers;
-      moduleOp.walk([&](mlir::Operation* operation) {
-        if (llvm::isa<mlir::qc::CtrlOp, mlir::qc::InvOp, mlir::qc::PowOp>(
-                operation)) {
-          modifiers.push_back(operation);
-        }
-      });
-      if (modifiers.empty()) {
-        break;
-      }
-      if (mlir::failed(mlir::applyOpPatternsGreedily(modifiers, frozen, config,
-                                                     &changed))) {
-        throw std::runtime_error("failed to fold modifiers for Qiskit");
-      }
-    } while (changed);
+  if (hasModifier && mlir::failed(mlir::mqt::unrollModifiersForExport(
+                         moduleOp, isControlledU))) {
+    throw std::runtime_error("failed to fold modifiers for Qiskit");
   }
   if (function.getBody().empty() ||
       !llvm::hasSingleElement(function.getBody())) {
