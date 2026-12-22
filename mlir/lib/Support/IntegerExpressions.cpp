@@ -15,7 +15,6 @@
 #include "mlir/IR/PatternMatch.h"
 
 #include "llvm/ADT/APInt.h"
-#include "llvm/ADT/STLExtras.h"
 
 #include <cstdint>
 
@@ -128,20 +127,16 @@ static Value resize(OpBuilder& builder, Location location, Value value,
 
 Value mlir::mqt::buildPackedBits(OpBuilder& builder, Location location,
                                  ArrayRef<Value> bits) {
+  if (bits.empty()) {
+    return {};
+  }
   const auto width = static_cast<unsigned>(bits.size());
   auto type = builder.getIntegerType(width);
-  if (width <= 64) {
-    Value packed = arith::ConstantIntOp::create(builder, location, type, 0);
-    for (const auto [ordinal, bit] : llvm::enumerate(bits)) {
-      auto shift = arith::ConstantIntOp::create(builder, location, type,
-                                                static_cast<int64_t>(ordinal));
-      auto shifted = arith::ShLIOp::create(
-          builder, location, resize(builder, location, bit, width), shift);
-      packed = arith::OrIOp::create(builder, location, packed, shifted);
-    }
-    return packed;
+  if (width == 1) {
+    return bits.front();
   }
-  // Packing the halves keeps constants at most 64 bits wide below the top.
+  // Balance the OR tree so that packing a register adds only logarithmic
+  // depth to the enclosing classical expression.
   const auto low = width / 2;
   auto lowPart =
       resize(builder, location,

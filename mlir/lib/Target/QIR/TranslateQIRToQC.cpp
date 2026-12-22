@@ -10,6 +10,7 @@
 
 #include "mqt/Target/QIR/TranslateQIRToQC.h"
 
+#include "mqt/Compiler/NativeGates.h"
 #include "mqt/Dialect/QC/Builder/QCProgramBuilder.h"
 #include "mqt/Dialect/QC/Translation/StandardGate.h"
 #include "mqt/Dialect/QIR/QIRDefinitions.h"
@@ -80,6 +81,7 @@ namespace mlir {
 namespace {
 struct ImportedGate {
   std::optional<qir::QISGate> gate;
+  std::optional<NativeGateAlias> alias = std::nullopt;
   bool adjoint = false;
   bool pauliRotation = false;
 };
@@ -91,23 +93,6 @@ struct ImportedGate {
 /// toolchains.
 // NOLINTNEXTLINE(misc-no-recursion)
 static ImportedGate lookupGate(StringRef name, const llvm::FunctionType* type) {
-  // The native phased-X gate and QIR Runner's Pauli rotation share a name.
-  if (name == "__quantum__qis__r__body") {
-    auto& context = type->getContext();
-    auto* f64 = llvm::Type::getDoubleTy(context);
-    auto* ptr = llvm::PointerType::getUnqual(context);
-    const auto signature = [&](llvm::Type* first) {
-      return llvm::FunctionType::get(llvm::Type::getVoidTy(context),
-                                     {first, f64, ptr}, false);
-    };
-    if (type == signature(f64)) {
-      return {.gate = qir::lookupQISGate(qir::QIR_R)};
-    }
-    return {
-        .gate = std::nullopt,
-        .pauliRotation = type == signature(llvm::Type::getIntNTy(context, 2)),
-    };
-  }
   const auto exported = llvm::StringSwitch<StringRef>(name)
                             .Case("__quantum__qis__id__body", qir::QIR_I)
                             .Case("__quantum__qis__sdg__body", qir::QIR_SDG)
@@ -130,7 +115,59 @@ static ImportedGate lookupGate(StringRef name, const llvm::FunctionType* type) {
       return gate;
     }
   }
-  return {};
+  // A target can use its own spelling and omit fixed parameters.
+  if (!name.consume_front(qir::QIR_QIS_PREFIX)) {
+    return {};
+  }
+  const auto [symbol, suffix] = name.split("__");
+  if (suffix != "body" && suffix != "ctl") {
+    return {};
+  }
+  // Only the literal name r overlaps with QIR Runner's Pauli rotation.
+  // The two-angle form follows the usual native gate lookup below.
+  if (symbol == "r" && suffix == "body") {
+    auto& context = type->getContext();
+    auto* f64 = llvm::Type::getDoubleTy(context);
+    auto* ptr = llvm::PointerType::getUnqual(context);
+    const auto signature = [&](llvm::Type* first) {
+      return llvm::FunctionType::get(llvm::Type::getVoidTy(context),
+                                     {first, f64, ptr}, false);
+    };
+    if (type != signature(f64)) {
+      return {
+          .gate = std::nullopt,
+          .pauliRotation = type == signature(llvm::Type::getIntNTy(context, 2)),
+      };
+    }
+  }
+  const auto canonical = canonicalOperationName(symbol);
+  const auto alias = nativeGateAlias(canonical);
+  // Named controls take their qubits directly. A packed specialization
+  // instead carries its full control list in the first argument.
+  StringRef base =
+      alias ? StringRef(alias->canonicalName) : StringRef(canonical);
+  uint8_t controls = 0;
+  const auto* descriptor = qc::lookupStandardGateByOperationSymbol(base);
+  if (descriptor == nullptr && suffix == "body" && base.consume_front("c")) {
+    controls = base.consume_front("c") ? 2 : 1;
+    descriptor = qc::lookupStandardGateByOperationSymbol(base);
+  }
+  if (descriptor == nullptr || descriptor->operationName.empty()) {
+    return {};
+  }
+  const auto parameters =
+      alias ? alias->numNativeParameters() : descriptor->parameterCount;
+  return {
+      .gate =
+          qir::QISGate{
+              .gate = descriptor->gate,
+              .parameters = static_cast<uint8_t>(parameters),
+              .targets = static_cast<uint8_t>(descriptor->targetCount),
+              .controls = controls,
+              .packed = suffix == "ctl",
+          },
+      .alias = alias,
+  };
 }
 
 /// Return the `math` or `arith` operation of an LLVM intrinsic or the C
@@ -761,7 +798,7 @@ private:
     }
     const auto& gate = cached->second;
     if (gate.gate) {
-      return translateGate(call, *gate.gate, gate.adjoint)
+      return translateGate(call, gate)
                  ? success()
                  : error("'" + name +
                          "' requires double parameters and distinct static "
@@ -927,8 +964,8 @@ private:
   }
 
   /// Emit a gate, or return false if its arguments are unsupported.
-  bool translateGate(const llvm::CallInst& call, qir::QISGate gate,
-                     bool adjoint) {
+  bool translateGate(const llvm::CallInst& call, const ImportedGate& imported) {
+    const auto& gate = *imported.gate;
     // Order the operands as parameters, controls, and targets.
     SmallVector<const llvm::Value*> operands(call.args());
     const size_t numParameters = gate.parameters;
@@ -967,7 +1004,18 @@ private:
     const auto loaded = ArrayRef(qubits);
     builder_.withGateModifiers(
         loaded.take_front(numControls), loaded.drop_front(numControls), {},
-        adjoint, [&](ValueRange targets) {
+        imported.adjoint, [&](ValueRange targets) {
+          if (const auto& alias = imported.alias) {
+            // The phase becomes relative under control and reverses under
+            // adjoint.
+            if (alias->globalPhase != 0.) {
+              builder_.gphase(alias->globalPhase);
+            }
+            parameters =
+                alias->expandParameters<Value>(parameters, [&](double fixed) {
+                  return builder_.floatConstant(fixed);
+                });
+          }
           std::ignore = qc::emitStandardGate(builder_, builder_.getLoc(),
                                              gate.gate, parameters, targets);
         });

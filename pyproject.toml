@@ -361,7 +361,7 @@ select = "*-manylinux_*"
 config-settings = { "cmake.define.MQT_CORE_USE_SDK_MOLD" = "ON" }
 environment = { CC = "clang", CXX = "clang++", PATH = "/opt/clang/bin:$PATH:/root/.local/bin" }
 before-all = [
-  "manylinux-install-clang -v 23.1.7.0 -c 6b24acdb2ce67fc4fc6aa18d1533c6c6398572bb5f3df6aaee9e894252396cd2",
+  "manylinux-install-clang -v 23.1.8.0 -c 0cc3ef87df0328b1d842c72b46a093b99258eff6e7ff90fedbd1998260d7806b",
   "uv tool install ninja",
   "uv tool install 'sccache>=0.10.0'",
 ]

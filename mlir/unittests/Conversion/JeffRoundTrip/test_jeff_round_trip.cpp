@@ -1119,6 +1119,33 @@ TEST(JeffRoundTripRegressionTest, RestoresEntryPointWithObservableResults) {
   EXPECT_EQ(returnOp.getOperand(0).getType(), cregType);
 }
 
+TEST_F(JeffRoundTripTest, CapturesMeasurementBeforeItsWireIsReleased) {
+  auto program = parseSourceString<ModuleOp>(R"mlir(
+    func.func @main() -> !cbit.reg<1> attributes {mqt.entry_point} {
+      %q = qco.alloc : !qco.qubit
+      %one = qco.x %q : !qco.qubit
+      %wire, %bit = qco.measure %one : !qco.qubit
+      %out = cbit.alloc(#cbit.init<zero>) : !cbit.reg<1>
+      %idx = arith.constant 0 : index
+      scf.if %bit {
+        cbit.store %bit, %out[%idx] : !cbit.reg<1>
+      }
+      qco.sink %wire : !qco.qubit
+      return %out : !cbit.reg<1>
+    }
+  )mlir",
+                                             context.get());
+  ASSERT_TRUE(program);
+  ASSERT_TRUE(succeeded(convertQCOToJeff(*program)));
+  program = deserialize(context.get(), serialize(*program));
+  ASSERT_TRUE(program);
+  ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
+  ASSERT_TRUE(succeeded(qco::verifyLinearity(*program)));
+  auto counts = qco::sample(mlir::mqt::getEntryPoint(*program), 1, 1);
+  ASSERT_TRUE(succeeded(counts));
+  EXPECT_EQ(counts->at("1"), 1);
+}
+
 TEST_F(JeffRoundTripTest, CompactsReadoutInResultOrder) {
   auto program = qco::QCOProgramBuilder::build(
       context.get(), [](qco::QCOProgramBuilder& b) {

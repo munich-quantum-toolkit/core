@@ -530,6 +530,10 @@ runtime parameter. Matching rotations with opposite constant angles cancel. The
 remaining rotations stay in order. The compiler considers both directions along
 the factors of each parity tree and emits the plan that saves more CNOT pairs.
 
+With a fixed Clifford entangler, MQT Core can choose which qubit carries the
+local rotation. Successive Pauli products can share basis changes on their
+common qubit. Each runtime angle keeps its own approximation check.
+
 On all-to-all targets, the compiler shares parities before inlining so repeated
 calls copy the smaller circuit. For an isolated group of commuting products, the
 compiler can combine common Z factors in a balanced tree. Independent CNOTs then

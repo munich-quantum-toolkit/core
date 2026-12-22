@@ -375,6 +375,7 @@ static LogicalResult exportQubits(ModuleOp moduleOp, ExportState& state) {
   IRRewriter rewriter(moduleOp.getContext());
   auto sourceQubit = QubitType::get(moduleOp.getContext());
   auto qubit = jeff::QubitType::get(moduleOp.getContext());
+  SmallVector<Operation*> structuredOps;
   auto result = moduleOp->walk<WalkOrder::PreOrder>([&](Operation* op)
                                                         -> WalkResult {
     rewriter.setInsertionPoint(op);
@@ -419,12 +420,8 @@ static LogicalResult exportQubits(ModuleOp moduleOp, ExportState& state) {
       rewriter.replaceOpWithNewOp<jeff::QubitResetOp>(op, op->getOperand(0));
     } else if (isa<func::FuncOp, func::CallOp, qco::CallOp, qtensor::ExtractOp,
                    IfOp, scf::IfOp, scf::ForOp, scf::WhileOp>(op)) {
-      if (isa<IfOp, scf::IfOp>(op)) {
-        state.capture(op, {&op->getRegion(1), &op->getRegion(0)});
-      } else if (isa<scf::ForOp>(op)) {
-        state.capture(op, {&op->getRegion(0)});
-      } else if (isa<scf::WhileOp>(op)) {
-        state.capture(op, {&op->getRegion(0), &op->getRegion(1)});
+      if (isa<IfOp, scf::IfOp, scf::ForOp, scf::WhileOp>(op)) {
+        structuredOps.push_back(op);
       }
       convertBoundaryTypes(op, sourceQubit, qubit);
       return WalkResult::advance();
@@ -433,7 +430,21 @@ static LogicalResult exportQubits(ModuleOp moduleOp, ExportState& state) {
     }
     return WalkResult::skip();
   });
-  return failure(result.wasInterrupted());
+  if (result.wasInterrupted()) {
+    return failure();
+  }
+  // A later sink can replace a measurement whose bit is used in a region.
+  // Collect captures in preorder once all such replacements are complete.
+  for (auto* op : structuredOps) {
+    if (isa<IfOp, scf::IfOp>(op)) {
+      state.capture(op, {&op->getRegion(1), &op->getRegion(0)});
+    } else if (isa<scf::ForOp>(op)) {
+      state.capture(op, {&op->getRegion(0)});
+    } else {
+      state.capture(op, {&op->getRegion(0), &op->getRegion(1)});
+    }
+  }
+  return success();
 }
 
 /// Collect the final writes to a bit array if no intermediate value escapes.

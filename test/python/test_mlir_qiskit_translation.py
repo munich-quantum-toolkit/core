@@ -217,6 +217,48 @@ def test_modifiers_fold_into_named_gates_on_export(operation: AnnotatedOperation
     np.testing.assert_allclose(Operator(restored).data, Operator(circuit).data, atol=1e-12)
 
 
+def test_export_negative_power_of_controlled_u() -> None:
+    """Keep the phase inside the control when splitting the powered body."""
+    source = 'OPENQASM 3; include "stdgates.inc"; qubit a; qubit b; pow(-2) @ cu(0.7, 0.2, -0.5, -0.3) a, b;'
+    gate = library.CUGate(0.7, 0.2, -0.5, -0.3)
+    expected = np.linalg.matrix_power(Operator(gate).data, -2)
+    direct = QCProgram.from_openqasm_str(source).to_qiskit()
+    compiled = compile_program(source, output=OutputFormat.QISKIT)
+    for circuit in (direct, compiled):
+        np.testing.assert_allclose(Operator(circuit).data, expected, atol=1e-12, rtol=0)
+
+
+@pytest.mark.parametrize("outer", [2, -2])
+def test_export_power_of_controlled_power_preserves_phase(outer: int) -> None:
+    """Move the control outside both powers before splitting the phase from U."""
+    source = (
+        f'OPENQASM 3; include "stdgates.inc"; qubit[2] q; pow({outer}) @ ctrl @ pow(2) @ U(0.7, 0.2, -0.5) q[0], q[1];'
+    )
+    # OpenQASM 3 U adds a phase of θ/2 relative to Qiskit's U.
+    gate = library.CUGate(0.7, 0.2, -0.5, 0.7 / 2)
+    expected = np.linalg.matrix_power(Operator(gate).data, 2 * outer)
+    actual = QCProgram.from_openqasm_str(source).to_qiskit()
+    np.testing.assert_allclose(Operator(actual).data, expected, atol=1e-12, rtol=0)
+
+
+def test_export_power_cancels_nested_control() -> None:
+    """Remove controls whose bodies become empty after power folding."""
+    source = 'OPENQASM 3; include "stdgates.inc"; qubit[3] q; pow(2) @ ctrl @ cx q[2], q[1], q[0];'
+    circuit = QCProgram.from_openqasm_str(source).to_qiskit()
+    np.testing.assert_allclose(Operator(circuit).data, np.eye(8), atol=1e-12, rtol=0)
+
+
+def test_export_power_cancels_deeply_nested_controls() -> None:
+    """Remove a controlled identity even beyond the default greedy iteration limit."""
+    controls = 12
+    operands = ", ".join(f"q[{i}]" for i in range(controls + 1))
+    header = f'OPENQASM 3; include "stdgates.inc"; qubit[{controls + 1}] q; '
+    source = header + "pow(2) @ " + "ctrl @ " * controls + f"x {operands};"
+    circuit = QCProgram.from_openqasm_str(source).to_qiskit()
+    assert circuit.num_qubits == controls + 1
+    assert not circuit.data
+
+
 def test_controlled_cu_keeps_its_relative_phase() -> None:
     """An extra control wraps the whole CU, including its phase."""
     circuit = QuantumCircuit(3)
@@ -917,6 +959,23 @@ def test_wide_qiskit_reordered_register_capture() -> None:
     program = QCProgram.from_qiskit(circuit)
     assert sample(program, shots=1, seed=1) == expected
     assert sample(program.to_qiskit(), shots=1, seed=1) == expected
+
+
+def test_wide_qiskit_register_view_in_compound_condition() -> None:
+    """Keep the packed view within the expression depth limit on export."""
+    circuit = QuantumCircuit(1, 64)
+    view = ClassicalRegister(bits=list(reversed(circuit.clbits)), name="view")
+    index = ClassicalRegister(1, "idx")
+    circuit.add_register(view)
+    circuit.add_register(index)
+    circuit.x(0)
+    circuit.measure(0, 63)
+    circuit.reset(0)
+    with circuit.if_test(expr.logic_or(expr.index(view, index), expr.less(view, 1))):
+        circuit.x(0)
+    circuit.measure(0, 0)
+    restored = QCProgram.from_qiskit(circuit).to_qiskit()
+    assert sample(restored, shots=1, seed=1) == {f"01{'0' * 62}1": 1}
 
 
 def test_wide_cbit_register_comparison_ignores_decimal_digit_limit() -> None:
@@ -1693,6 +1752,154 @@ def test_modified_custom_definitions_round_trip(
     assert np.allclose(Operator(restored).data, Operator(circuit).data)
 
 
+@pytest.mark.parametrize("subclass", [False, True])
+def test_import_rebound_controlled_custom_gate(*, subclass: bool) -> None:
+    """Preserve a change of angle even when the free parameter stays the same."""
+    theta = Parameter("theta")
+
+    class Turn(Gate):
+        def __init__(self, angle: Parameter) -> None:
+            super().__init__("turn", 1, [angle])
+            definition = QuantumCircuit(1)
+            definition.ry(angle, 0)
+            self.definition = definition
+
+    circuit = QuantumCircuit(2)
+    turn = QuantumCircuit(1, name="turn")
+    turn.ry(theta, 0)
+    gate = Turn(theta) if subclass else turn.to_gate()
+    circuit.append(gate.control(annotated=False), [0, 1])
+
+    rebound = circuit.assign_parameters({theta: 2 * theta})
+    restored = QCProgram.from_qiskit(rebound).to_qiskit()
+    expected = QuantumCircuit(2)
+    expected.cry(0.46, 0, 1)
+    np.testing.assert_allclose(
+        Operator(restored.assign_parameters({theta: 0.23})).data, Operator(expected).data, atol=1e-12, rtol=0
+    )
+
+
+def test_qpy_binds_modified_custom_gate_parameters() -> None:
+    """Bind the original parameter after reloading a controlled inverse with a relative phase."""
+    theta = Parameter("theta")
+    definition = QuantumCircuit(1, name="rx_dg")
+    definition.ry(theta, 0)
+    definition.global_phase = theta / 3
+    circuit = QuantumCircuit(2)
+    circuit.append(AnnotatedOperation(definition.to_gate(), [InverseModifier(), ControlModifier(1)]), [1, 0])
+
+    (restored,) = qpy.load(BytesIO(compile_program(circuit, output=OutputFormat.QPY)))
+    values = {theta: 0.37}
+    np.testing.assert_allclose(
+        Operator(restored.assign_parameters(values)).data,
+        Operator(circuit.assign_parameters(values)).data,
+        atol=1e-12,
+        rtol=0,
+    )
+
+
+@pytest.mark.parametrize("name", ["rx", "rx_dg"])
+def test_qpy_controls_custom_definition_with_standard_name(name: str) -> None:
+    """A nested custom gate must keep its definition when inversion exposes a standard name."""
+    theta = Parameter("theta")
+    inner = QuantumCircuit(1, name=name)
+    inner.ry(theta, 0)
+    outer = QuantumCircuit(1, name="turn")
+    outer.append(inner.to_gate(), [0])
+    circuit = QuantumCircuit(2)
+    modifiers: list[Modifier] = [ControlModifier(1)]
+    if name == "rx_dg":
+        modifiers.insert(0, InverseModifier())
+    circuit.append(AnnotatedOperation(outer.to_gate(), modifiers), [0, 1])
+
+    (restored,) = qpy.load(BytesIO(compile_program(circuit, output=OutputFormat.QPY)))
+    expected = QuantumCircuit(2)
+    expected.cry(-0.43 if name == "rx_dg" else 0.43, 0, 1)
+    np.testing.assert_allclose(
+        Operator(restored.assign_parameters({theta: 0.43})).data, Operator(expected).data, atol=1e-12, rtol=0
+    )
+
+
+def test_qpy_binds_modified_gate_in_branch() -> None:
+    """Preserve parameters on a controlled custom gate inside a conditional."""
+    theta = Parameter("theta")
+    turn = QuantumCircuit(1, name="turn")
+    turn.ry(theta, 0)
+    circuit = QuantumCircuit(2, 1)
+    circuit.measure(0, 0)
+    with circuit.if_test((circuit.clbits[0], True)):
+        circuit.append(AnnotatedOperation(turn.to_gate(), ControlModifier(1)), [0, 1])
+
+    (restored,) = qpy.load(BytesIO(compile_program(circuit, output=OutputFormat.QPY)))
+    branch = restored.assign_parameters({theta: 0.43}).data[-1].operation.blocks[0]
+    expected = QuantumCircuit(2)
+    expected.cry(0.43, 0, 1)
+    np.testing.assert_allclose(Operator(branch).data, Operator(expected).data, atol=1e-12, rtol=0)
+
+
+def test_qpy_rejects_unbindable_custom_gate_power() -> None:
+    """Require binding before writing a deferred custom gate power to QPY."""
+    theta = Parameter("theta")
+    definition = QuantumCircuit(1, name="turn")
+    definition.rx(theta, 0)
+    circuit = QuantumCircuit(1)
+    circuit.append(AnnotatedOperation(definition.to_gate(), PowerModifier(0.5)), [0])
+
+    with pytest.raises(RuntimeError, match="Bind custom gate parameters"):
+        compile_program(circuit, output=OutputFormat.QPY)
+
+    bound = circuit.assign_parameters({theta: 0.43})
+    (restored,) = qpy.load(BytesIO(compile_program(bound, output=OutputFormat.QPY)))
+    np.testing.assert_allclose(Operator(restored).data, Operator(bound).data, atol=1e-12, rtol=0)
+
+
+def test_qpy_binds_nested_gate_power_at_call_site() -> None:
+    """Only parameters used by the powered call need numeric values."""
+    source = """OPENQASM 3;
+        include "stdgates.inc";
+        input float theta;
+        gate turn(a) q { rx(a) q; }
+        gate half(a) q { pow(0.5) @ turn(2 * a) q; }
+        gate outer(a, b) q { half(a / 2) q; ry(b) q; }
+        qubit q;
+        outer(0.3, theta) q;
+    """
+    (restored,) = qpy.load(BytesIO(compile_program(source, output=OutputFormat.QPY)))
+    expected = QuantumCircuit(1)
+    expected.rx(0.15, 0)
+    expected.ry(0.5, 0)
+    np.testing.assert_allclose(
+        Operator(restored.assign_parameters({"theta": 0.5})).data, Operator(expected).data, atol=1e-12, rtol=0
+    )
+    with pytest.raises(RuntimeError, match="Bind custom gate parameters"):
+        compile_program(source.replace("0.3, theta", "theta, 0.3"), output=OutputFormat.QPY)
+
+
+@pytest.mark.parametrize(
+    ("inner", "angle"),
+    [("inv @ turn(0.3)", -0.3), ("pow(0.5) @ turn(0.3)", 0.15), ("pow(0.5) @ turn(a)", 0.15)],
+)
+def test_qpy_controls_a_gate_with_nested_modifiers(inner: str, angle: float) -> None:
+    """Resolve nested annotations when a caller supplies the last powered argument."""
+    source = f"""OPENQASM 3;
+        include "stdgates.inc";
+        input float theta;
+        gate turn(a) q {{ rx(a) q; }}
+        gate outer(a, b) q {{ {inner} q; ry(b) q; }}
+        gate wrap(a, b) c, q {{ ctrl @ outer(a, b) c, q; }}
+        qubit[2] q;
+        wrap(0.3, theta) q[0], q[1];
+    """
+    (restored,) = qpy.load(BytesIO(compile_program(source, output=OutputFormat.QPY)))
+    expected = QuantumCircuit(2)
+    expected.crx(angle, 0, 1)
+    expected.cry(0.43, 0, 1)
+    for candidate in (restored, QCProgram.from_qiskit(restored).to_qiskit()):
+        np.testing.assert_allclose(
+            Operator(candidate.assign_parameters({"theta": 0.43})).data, Operator(expected).data, atol=1e-12, rtol=0
+        )
+
+
 def test_mixed_custom_gate_modifiers_are_canonicalized() -> None:
     """Preserve semantics while combining commuting closed controls."""
     definition = QuantumCircuit(1, name="custom")
@@ -2153,6 +2360,27 @@ def test_long_parameter_sum_round_trips() -> None:
     reference = QuantumCircuit(1, global_phase=(total / 3).bind_all(values))
     reference.rz(total.cos().bind_all(values), 0)
     assert np.allclose(Operator(result.assign_parameters(values)).data, Operator(reference).data)
+
+
+def test_nested_phase_sum_binds_after_normalization() -> None:
+    """Export a long phase sum containing a nonlinear function of earlier terms."""
+    angle = Parameter("angle")
+    phases = [(k * angle).sin() for k in range(1, 17)]
+    phases[6] = sum(phases[1:5], start=phases[0]).sin() - 0.7
+    circuit = QuantumCircuit(1, global_phase=0.27)
+    for phase in phases:
+        circuit.append(library.GlobalPhaseGate(phase), [])
+
+    program = QCProgram.from_qiskit(circuit)
+    program.normalize_global_phases()
+    restored = program.to_qiskit()
+    for value in (0.03, -1.25):
+        np.testing.assert_allclose(
+            Operator(restored.assign_parameters({angle: value})).data,
+            Operator(circuit.assign_parameters({angle: value})).data,
+            atol=1e-12,
+            rtol=0,
+        )
 
 
 def test_excessively_nested_parameter_expression_fails_closed_without_mutation() -> None:
@@ -5042,6 +5270,30 @@ def test_qiskit_null_names_raise_without_aborting(kind: str) -> None:
             circuit.rx(index, 0)
     with pytest.raises(RuntimeError, match="null characters"):
         QCProgram.from_qiskit(circuit)
+
+
+@pytest.mark.parametrize(("loop_kind", "width"), [("for", 24), ("while", 16)])
+def test_qiskit_loop_carries_many_local_variables(loop_kind: str, width: int) -> None:
+    """Preserve each captured value when a loop has many scalar arguments."""
+    circuit = QuantumCircuit(1, width)
+    flags = [circuit.add_var(f"flag{i}", expr.lift(bool(i % 2))) for i in range(width)]
+    loop = (
+        circuit.for_loop(range(3), None, None, None, None, label=None)
+        if loop_kind == "for"
+        else circuit.while_loop((circuit.clbits[0], False), None, None, None, label=None)
+    )
+    with loop:
+        for flag in flags:
+            circuit.store(flag, expr.logic_not(flag))
+        if loop_kind == "while":
+            circuit.x(0)
+            circuit.measure(0, 0)
+    for bit, flag in zip(circuit.clbits, flags, strict=True):
+        circuit.store(bit, flag)
+
+    restored = QCProgram.from_qiskit(circuit).to_qiskit()
+
+    assert sample(restored, shots=1, seed=1) == {"01" * (width // 2): 1}
 
 
 def test_snapshot_export_survives_cleanup() -> None:

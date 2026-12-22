@@ -913,7 +913,9 @@ std::optional<DynamicMatrix> powerUnitary(DynamicMatrix matrix,
   const auto restorePhases =
       [&](DynamicMatrix result) -> std::optional<DynamicMatrix> {
     for (const auto i : isolated) {
-      const auto phase = std::pow(original(i, i) + 0., exponent);
+      // An adjoint can leave a negative imaginary zero. Use +π on the
+      // negative real axis without rounding nearby phases onto the cut.
+      const auto phase = std::pow(original(i, i) + Complex{}, exponent);
       if (!std::isfinite(phase.real()) || !std::isfinite(phase.imag())) {
         return std::nullopt;
       }
