@@ -407,29 +407,33 @@ struct SamplingPlan {
 
 static FailureOr<double>
 resolveDouble(Value value, const ClassicalEnv& classical, Operation* op) {
-  if (const auto floating =
-          dyn_cast_if_present<FloatAttr>(classical.lookup(value))) {
-    return floating.getValue().convertToDouble();
+  const auto floating = dyn_cast_if_present<FloatAttr>(classical.lookup(value));
+  const auto result = floating ? std::optional{floating.getValueAsDouble()}
+                               : mqt::valueToDouble(value);
+  if (!result) {
+    return op->emitError(
+        "floating-point SSA value has no concrete QCO DD binding");
   }
-  if (const auto constant = mqt::valueToDouble(value)) {
-    return *constant;
+  if (!std::isfinite(*result)) {
+    return op->emitError(
+        "gate parameters must be finite for QCO DD simulation");
   }
-  return op->emitError()
-         << "floating-point SSA value has no concrete QCO DD binding";
+  return *result;
 }
 
-template <typename GateOp, size_t NumParams>
+template <typename GateOp>
 static ArrayRef<Complex> buildStandardGate(ArrayRef<double> parameters,
                                            SmallVectorImpl<Complex>& storage) {
-  if (parameters.size() != NumParams) {
+  constexpr size_t numParams = GateOp::getNumParams();
+  if (parameters.size() != numParams) {
     return {};
   }
-  if constexpr (NumParams == 0) {
+  if constexpr (numParams == 0) {
     static const auto& matrix = GateOp::getUnitaryMatrix();
     return ArrayRef<Complex>(matrix.entries());
   } else {
-    std::array<double, NumParams> values{};
-    std::copy_n(parameters.begin(), NumParams, values.begin());
+    std::array<double, numParams> values{};
+    std::copy_n(parameters.begin(), numParams, values.begin());
     const auto matrix = getStandardGateMatrix<GateOp>(values);
     storage.assign(matrix.data.begin(), matrix.data.end());
     return storage;
@@ -439,8 +443,7 @@ static ArrayRef<Complex> buildStandardGate(ArrayRef<double> parameters,
 static DDGate::Builder standardGateBuilder(Operation* op) {
   TypeSwitch<Operation*, DDGate::Builder> typeSwitch(op);
 #define MQT_GATE(KEY, NAME, GETTER, TARGETS, PARAMS, SUFFIX, CTL_SUFFIX)       \
-  typeSwitch.Case<KEY##Op>(                                                    \
-      [](auto) { return &buildStandardGate<KEY##Op, PARAMS>; });
+  typeSwitch.Case<KEY##Op>([](auto) { return &buildStandardGate<KEY##Op>; });
 #include "mqt/Conversion/GateTable.def"
   return typeSwitch.Default(nullptr);
 }
@@ -499,10 +502,6 @@ static LogicalResult applyUnitary(UnitaryOpInterface unitary, WalkState& walk,
     if (failed(theta)) {
       return failure();
     }
-    if (!std::isfinite(*theta)) {
-      return gphase.emitError()
-             << "global phase must be finite for QCO DD simulation";
-    }
     const auto phase = GPhaseOp::unitaryMatrix(*theta);
     if constexpr (std::is_same_v<StateDD, DynamicMatrix>) {
       state *= phase;
@@ -518,7 +517,7 @@ static LogicalResult applyUnitary(UnitaryOpInterface unitary, WalkState& walk,
   if (isa<BarrierOp>(op)) {
     return walk.qubits->remapWires(unitary);
   }
-  auto ctrl = dyn_cast<CtrlOp>(unitary.getOperation());
+  auto ctrl = dyn_cast<CtrlOp>(op);
   auto base = ctrl
                   ? mqt::getSoleBodyUnitary<UnitaryOpInterface>(*ctrl.getBody())
                   : unitary;
@@ -527,7 +526,7 @@ static LogicalResult applyUnitary(UnitaryOpInterface unitary, WalkState& walk,
   if (count != 0 && base && isa<GPhaseOp>(base)) {
     // The last control becomes the phase target. Idle targets stay untouched.
     --count;
-    build = &buildStandardGate<POp, 1>;
+    build = &buildStandardGate<POp>;
   }
   SmallVector<double, 3> parameters;
   if (build != nullptr) {
@@ -542,10 +541,6 @@ static LogicalResult applyUnitary(UnitaryOpInterface unitary, WalkState& walk,
           resolveDouble(param, *walk.classical, base.getOperation());
       if (failed(concrete)) {
         return failure();
-      }
-      if (!std::isfinite(*concrete)) {
-        return base.emitError(
-            "gate parameters must be finite for QCO DD simulation");
       }
       parameters.push_back(*concrete);
     }
