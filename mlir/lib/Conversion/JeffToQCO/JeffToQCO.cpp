@@ -571,12 +571,30 @@ static SmallVector<Region*, 2> booleanBranches(jeff::SwitchOp op) {
 /// Resolve the reference represented by a forwarded or updated classical array.
 static Value forwardedRegister(Value value, Block& block, ValueRange inputs,
                                ConversionPatternRewriter& rewriter) {
-  while (auto* update = value.getDefiningOp()) {
-    // For conversion requires stack-array results to retain their input
-    // storage.
-    if (auto loop = dyn_cast<jeff::ForOp>(update);
-        loop && isa<MemRefType>(getClassicalStorageType(value.getType()))) {
-      value = loop.getInValues()[cast<OpResult>(value).getResultNumber()];
+  while (auto result = dyn_cast<OpResult>(value)) {
+    auto* update = result.getOwner();
+    const auto index = result.getResultNumber();
+    if (auto loop = dyn_cast<jeff::WhileOp>(update)) {
+      // The condition yields the exit tuple after its predicate. The loop
+      // conversion checks the backedge against the same storage.
+      auto& before = loop.getBefore().front();
+      value = forwardedRegister(before.getTerminator()->getOperand(index + 1),
+                                before, loop.getInValues(), rewriter);
+      if (!value) {
+        return {};
+      }
+      continue;
+    }
+    if (auto loop = dyn_cast<jeff::ForOp>(update)) {
+      // The zero-trip result is the input. Each iteration must return the
+      // same storage, with the induction variable first in the body.
+      auto& body = loop.getBody().front();
+      if (forwardedRegister(body.getTerminator()->getOperand(index), body,
+                            body.getArguments(),
+                            rewriter) != body.getArgument(index + 1)) {
+        return {};
+      }
+      value = loop.getInValues()[index];
       continue;
     }
     if (!isa<jeff::IntArraySetIndexOp, jeff::FloatArraySetIndexOp>(update)) {
