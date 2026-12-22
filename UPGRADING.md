@@ -5,9 +5,8 @@ Choose your version for highlights and migration steps. The
 
 ## [4.3.0]
 
-On 50 QASMBench circuits, MQT Core 4.3 delivered a **5.4× compilation speedup**
-over 4.2.1. Median compilation time fell for all 200 combinations of circuit and
-target topology.
+MQT Core 4.3 cut **compilation time by 81.1%** on QASMBench Medium compared with
+4.2.1. All 23 circuits compiled faster on every topology we tested.
 
 You can now
 [verify a rewrite for every angle](#check-a-rewrite-for-every-angle),
@@ -18,31 +17,29 @@ For API changes, see [upgrading from 4.2](#upgrading-from-42).
 
 ### Gate counts and compilation time
 
-On a heavy-hex target, the 29-qubit quantum Fourier transform compiled
-**5.6× faster** and used **454 fewer CZ gates**. Even when the CZ count stayed
-the same, as for the 76-qubit W state, compilation took less time.
+On a heavy-hex target, the 18-qubit ripple-carry adder needed about half as many
+CZ gates. The 26-qubit Ising circuit kept the same CZ count and compiled in 80%
+less time.
 
-| Circuit on heavy-hex                 | CZ gates, 4.2.1 → 4.3 | Compile time, 4.2.1 → 4.3 |
-| ------------------------------------ | --------------------: | ------------------------: |
-| VQE (UCCSD), 8 qubits                |         5,490 → 1,589 |               583 → 90 ms |
-| Quantum Fourier transform, 29 qubits |         1,901 → 1,447 |               194 → 35 ms |
-| W state, 76 qubits                   |             150 → 150 |             19.7 → 3.1 ms |
-| GHZ state, 255 qubits                |             367 → 366 |               143 → 71 ms |
+| Circuit on heavy-hex                 | CZ gates, 4.2.1 → 4.3 | Compilation time saved |
+| ------------------------------------ | --------------------: | ---------------------: |
+| Square root, 18 qubits               |           2,129 → 843 |                    89% |
+| Ripple-carry adder, 18 qubits        |             227 → 114 |                    80% |
+| Quantum Fourier transform, 18 qubits |             596 → 551 |                    81% |
+| Ising model, 26 qubits               |               50 → 50 |                    80% |
 
-Across the 184 cases without control flow, MQT Core used
-**49.8% fewer CZ gates in total** (39,211 → 19,701). Of these cases, 78 used
-fewer CZ gates and 106 used the same number. Two UCCSD circuits accounted for
-90% of the savings. Excluding them, the total fell by 13.1%.
+Of the 88 cases without control flow, 58 used fewer CZ gates and 30 used the
+same number. The total fell by **60.8%** (3,244,720 → 1,273,012). Two circuits,
+`bwt_n21` and `factor247_n15`, accounted for 99.6% of the savings. Without them,
+the total still fell by **35.8%**.
 
-We used Benchpress to compile 42 Small, five Medium and three Large QASMBench
-circuits on all-to-all, linear, square and heavy-hex targets on an Apple M1 Pro.
-We compared
-[4.2.1](https://github.com/munich-quantum-toolkit/core/releases/tag/v4.2.1) with
+Benchpress compared
+[4.2.1](https://github.com/munich-quantum-toolkit/core/releases/tag/v4.2.1) and
 the
-[4.3 development build](https://github.com/munich-quantum-toolkit/core/commit/25b4e0a32b18f8ce4551075b6c86912cb929c7fd)
-using the same settings. The speedup is the geometric mean of the 200 per-case
-speedups. Times are medians of four run medians and exclude parsing, target
-setup and circuit execution.
+[4.3 development build](https://github.com/munich-quantum-toolkit/core/commit/03c23e502be957097ba02df45f6f0b657a39352d)
+on all-to-all, square, heavy-hex and linear targets. The 81.1% reduction uses
+the geometric mean of the 92 ratios of median compilation times. Timings exclude
+parsing, target setup and execution on a device.
 
 ### Check a rewrite for every angle
 
@@ -95,8 +92,6 @@ open device with
 [PennyLane 2](https://mqt.readthedocs.io/projects/core/latest/qdmi/pennylane_device.html)
 or the
 [CUDA-Q Python endpoint](https://mqt.readthedocs.io/projects/core/latest/qdmi/cudaq.html).
-On Apple silicon, loading CUDA-Q 0.17.0 and MQT Core in the same Python 3.14
-process can crash during MLIR initialization or verification.
 
 ### Round-trip an OpenQASM 3 subroutine
 
