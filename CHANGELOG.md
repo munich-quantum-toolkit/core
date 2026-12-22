@@ -745,6 +745,9 @@ MQT Core 4.2.
   [#3346]) ([**@burgholzer**])
 - 🐛 Preserve feedback on measured OpenQASM 3 registers and keep temporary bits
   out of decoded QDMI results. ([#3516]) ([**@burgholzer**])
+- 🐛 Simulate custom gate calls inside controls, inverses, and powers, including
+  calls with runtime parameters. ([#3980]) ([**@simon1hofmann**],
+  [**@burgholzer**])
 - 🐛 Reject incompatible nonzero vector widths, distinguish global phases from
   scaled identities, and correct scalar expectations, sparse matrices, cached
   sums, and parallel DD sampling. ([#3298], [#3299], [#3301], [#3561], [#3653],
@@ -2457,6 +2460,7 @@ for previous changelogs._
 [#3986]: https://github.com/munich-quantum-toolkit/core/pull/3986
 [#3982]: https://github.com/munich-quantum-toolkit/core/pull/3982
 [#3981]: https://github.com/munich-quantum-toolkit/core/pull/3981
+[#3980]: https://github.com/munich-quantum-toolkit/core/pull/3980
 [#3979]: https://github.com/munich-quantum-toolkit/core/pull/3979
 [#3977]: https://github.com/munich-quantum-toolkit/core/pull/3977
 [#3976]: https://github.com/munich-quantum-toolkit/core/pull/3976
