@@ -2303,6 +2303,27 @@ def test_long_parameter_sum_round_trips() -> None:
     assert np.allclose(Operator(result.assign_parameters(values)).data, Operator(reference).data)
 
 
+def test_nested_phase_sum_binds_after_normalization() -> None:
+    """Export a long phase sum containing a nonlinear function of earlier terms."""
+    angle = Parameter("angle")
+    phases = [(k * angle).sin() for k in range(1, 17)]
+    phases[6] = sum(phases[1:5], start=phases[0]).sin() - 0.7
+    circuit = QuantumCircuit(1, global_phase=0.27)
+    for phase in phases:
+        circuit.append(library.GlobalPhaseGate(phase), [])
+
+    program = QCProgram.from_qiskit(circuit)
+    program.normalize_global_phases()
+    restored = program.to_qiskit()
+    for value in (0.03, -1.25):
+        np.testing.assert_allclose(
+            Operator(restored.assign_parameters({angle: value})).data,
+            Operator(circuit.assign_parameters({angle: value})).data,
+            atol=1e-12,
+            rtol=0,
+        )
+
+
 def test_excessively_nested_parameter_expression_fails_closed_without_mutation() -> None:
     """Bound parameter-expression traversal before changing the source circuit."""
     theta = Parameter("theta")
