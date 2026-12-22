@@ -232,6 +232,29 @@ module {
   EXPECT_NE(diagnostics.find("stale register value"), std::string::npos);
 }
 
+TEST_F(OpenQASM2EmissionTest, RejectsConditionOverwrittenByFusedMeasurement) {
+  auto program = mlir::parseSourceString<mlir::ModuleOp>(R"(
+module {
+  func.func @main() -> !cbit.reg<1> attributes {mqt.entry_point} {
+    %q = qc.static 0 : !qc.qubit
+    %c = cbit.alloc(#cbit.init<zero>) : !cbit.reg<1>
+    %zero = arith.constant 0 : index
+    %first = qc.measure %q : !qc.qubit -> i1
+    qc.x %q : !qc.qubit
+    %second = qc.measure %q : !qc.qubit -> i1
+    cbit.store %first, %c[%zero] : !cbit.reg<1>
+    scf.if %first { qc.reset %q : !qc.qubit }
+    cbit.store %second, %c[%zero] : !cbit.reg<1>
+    return %c : !cbit.reg<1>
+  }
+}
+)",
+                                                         &context);
+  ASSERT_TRUE(program);
+  EXPECT_TRUE(mlir::failed(
+      mlir::qc::emitOpenQASM(*program, mlir::ProgramFormat::OpenQASM2)));
+}
+
 TEST_F(OpenQASM2EmissionTest, RejectsMeasurementCopies) {
   auto program = mlir::parseSourceString<mlir::ModuleOp>(R"(
 module {

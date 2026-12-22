@@ -2015,12 +2015,22 @@ private:
 
   // A register snapshot may be reused by disjoint conditions. Inline the
   // reads only if the register is unchanged through the last comparison.
-  static bool unchanged(Value reg, Operation* read, Operation* last) {
+  bool unchanged(Value reg, Operation* read, Operation* last) const {
     if (read->getBlock() != last->getBlock() || !read->isBeforeInBlock(last)) {
       return false;
     }
+    // A fused measurement writes its destination at the measurement,
+    // even if the original store follows the condition.
+    Operation* sourceStore = measurementStores.lookup(read);
     for (auto* operation = read->getNextNode(); operation != last;
          operation = operation->getNextNode()) {
+      if (operation == sourceStore) {
+        continue;
+      }
+      if (auto store = measurementStores.lookup(operation);
+          store && store.getReg() == reg) {
+        return false;
+      }
       auto effects = getEffectsRecursively(operation);
       if (!effects || llvm::any_of(*effects, [&](const auto& effect) {
             return isa<MemoryEffects::Write>(effect.getEffect()) &&
@@ -3440,7 +3450,6 @@ private:
       if (store.getReg().getType().getWidth() == 1 &&
           getConstantIntValue(store.getIndex()) == 0) {
         reg = store.getReg();
-        read = store;
       }
     } else if (auto read = selector.getDefiningOp<cbit::ReadOp>()) {
       reg = read.getReg();

@@ -1479,6 +1479,33 @@ TEST(OpenQASM3EmissionTest, KeepsTemporariesForConflictingMeasurementStores) {
   expectOneSample(*restored, "01");
 }
 
+TEST(OpenQASM3EmissionTest, KeepsSnapshotAcrossDelayedMeasurementStores) {
+  constexpr llvm::StringLiteral source = R"mlir(module {
+    func.func @main() -> !cbit.reg<2> attributes {mqt.entry_point} {
+      %zero = arith.constant 0 : index
+      %one = arith.constant 1 : index
+      %q = qc.alloc : !qc.qubit
+      %bits = cbit.alloc(#cbit.init<zero>) : !cbit.reg<2>
+      %first = qc.measure %q : !qc.qubit -> i1
+      qc.x %q : !qc.qubit
+      %second = qc.measure %q : !qc.qubit -> i1
+      cbit.store %first, %bits[%zero] : !cbit.reg<2>
+      cbit.store %first, %bits[%one] : !cbit.reg<2>
+      cbit.store %second, %bits[%zero] : !cbit.reg<2>
+      qc.dealloc %q : !qc.qubit
+      return %bits : !cbit.reg<2>
+    }
+  })mlir";
+  MLIRContext context(emissionDialects());
+  auto moduleOp = parseSourceString<ModuleOp>(source, &context);
+  ASSERT_TRUE(moduleOp);
+  auto emitted = qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3);
+  ASSERT_TRUE(succeeded(emitted));
+  auto restored = qc::translateOpenQASMToQC(*emitted, &context);
+  ASSERT_TRUE(restored) << *emitted;
+  expectOneSample(*restored, "01");
+}
+
 TEST(OpenQASM3EmissionTest, ReusesMeasurementBitForControlFlow) {
   constexpr llvm::StringLiteral source = R"mlir(module {
     func.func @main() -> !cbit.reg<2> attributes {mqt.entry_point} {

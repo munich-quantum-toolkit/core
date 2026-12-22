@@ -36,6 +36,20 @@
 
 namespace mlir::qc {
 
+static cbit::StoreOp firstMeasurementStore(MeasureOp measure,
+                                           bool requireStaticIndex) {
+  cbit::StoreOp destination;
+  for (auto* user : measure.getResult().getUsers()) {
+    if (auto store = dyn_cast<cbit::StoreOp>(user);
+        store && store->getBlock() == measure->getBlock() &&
+        (!requireStaticIndex || getConstantIntValue(store.getIndex())) &&
+        (!destination || store->isBeforeInBlock(destination))) {
+      destination = store;
+    }
+  }
+  return destination;
+}
+
 // Inline expressions can defer an SSA use until a later statement. Reusing a
 // register bit is safe only while it retains the measured value. Conservatively
 // keep a snapshot if a derived value escapes the block or the bit is
@@ -84,6 +98,16 @@ canReuseMeasurementBit(MeasureOp measure, cbit::StoreOp destination,
       if (candidate == destination || isa<qc::UnitaryOpInterface>(candidate)) {
         return WalkResult::skip();
       }
+      // Another measurement can bring a later store forward into this
+      // value's live range, even if its original store follows the last use.
+      if (auto other = dyn_cast<MeasureOp>(candidate);
+          other && other->getBlock() == measure->getBlock()) {
+        auto store = firstMeasurementStore(other, /*requireStaticIndex=*/false);
+        if (store && store.getReg() == destination.getReg() &&
+            getConstantIntValue(store.getIndex()) == index) {
+          return WalkResult::interrupt();
+        }
+      }
       // A call without classical references cannot access an unescaped
       // register.
       if (auto call = dyn_cast<func::CallOp>(candidate);
@@ -124,15 +148,7 @@ canReuseMeasurementBit(MeasureOp measure, cbit::StoreOp destination,
 static cbit::StoreOp
 measurementDestination(MeasureOp measure, bool allowOtherUses,
                        DenseMap<Value, bool>& nonEscapingRegisters) {
-  cbit::StoreOp destination;
-  for (auto* user : measure.getResult().getUsers()) {
-    if (auto store = dyn_cast<cbit::StoreOp>(user);
-        store && store->getBlock() == measure->getBlock() &&
-        (!allowOtherUses || getConstantIntValue(store.getIndex())) &&
-        (!destination || store->isBeforeInBlock(destination))) {
-      destination = store;
-    }
-  }
+  auto destination = firstMeasurementStore(measure, allowOtherUses);
   if (destination && !allowOtherUses && !measure.getResult().hasOneUse() &&
       !canReuseMeasurementBit(measure, destination, nonEscapingRegisters)) {
     return {};
