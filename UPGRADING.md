@@ -5,8 +5,9 @@ Choose your version for highlights and migration steps. The
 
 ## [4.3.0]
 
-MQT Core 4.3 cut **compilation time by 81.1%** on QASMBench Medium compared with
-4.2.1. All 23 circuits compiled faster on every topology we tested.
+MQT Core 4.3 cut [compilation time](#gate-counts-and-compilation-time) by
+**81.1%** on QASMBench Medium compared with 4.2.1. All 23 circuits compiled
+faster on every topology we tested.
 
 You can now
 [verify a rewrite for every angle](#check-a-rewrite-for-every-angle),
@@ -17,27 +18,27 @@ For API changes, see [upgrading from 4.2](#upgrading-from-42).
 
 ### Gate counts and compilation time
 
-On a heavy-hex target, the 18-qubit ripple-carry adder needed about half as many
-CZ gates. The 26-qubit Ising circuit kept the same CZ count and compiled in 80%
-less time.
-
-| Circuit on heavy-hex                 | CZ gates, 4.2.1 → 4.3 | Compilation time saved |
-| ------------------------------------ | --------------------: | ---------------------: |
-| Square root, 18 qubits               |           2,129 → 843 |                    89% |
-| Ripple-carry adder, 18 qubits        |             227 → 114 |                    80% |
-| Quantum Fourier transform, 18 qubits |             596 → 551 |                    81% |
-| Ising model, 26 qubits               |               50 → 50 |                    80% |
-
-Of the 88 cases without control flow, 58 used fewer CZ gates and 30 used the
-same number. The total fell by **60.8%** (3,244,720 → 1,273,012).
-
 Benchpress compared
-[4.2.1](https://github.com/munich-quantum-toolkit/core/releases/tag/v4.2.1) and
-the
+[MQT Core 4.2.1](https://github.com/munich-quantum-toolkit/core/releases/tag/v4.2.1)
+with the
 [4.3 development build](https://github.com/munich-quantum-toolkit/core/commit/03c23e502be957097ba02df45f6f0b657a39352d)
-on all-to-all, square, heavy-hex and linear targets. The 81.1% reduction uses
-the geometric mean of the 92 ratios of median compilation times. Timings exclude
-parsing, target setup and execution on a device.
+on QASMBench Medium. On a heavy-hex target, the 18-qubit ripple-carry adder
+compiled in **80% less time** and used **114 CZ gates instead of 227**.
+
+| Topology    | Compilation time saved | Total CZ reduction | Cases with fewer CZ gates |
+| ----------- | ---------------------: | -----------------: | ------------------------: |
+| All-to-all  |                  82.3% |              64.9% |                  11 of 22 |
+| Square      |                  80.7% |              60.5% |                  16 of 22 |
+| Heavy-hex   |                  80.3% |              59.7% |                  17 of 22 |
+| Linear      |                  80.9% |              60.2% |                  14 of 22 |
+| **Overall** |              **81.1%** |          **60.8%** |              **58 of 88** |
+
+Each case pairs one circuit with one topology. We compared median compilation
+times for all 92 cases and used the geometric mean of the time ratios. Timings
+exclude parsing, target setup and device execution.
+
+CZ counts cover the 22 circuits without control flow. None needed more CZ gates
+on any target.
 
 ### Check a rewrite for every angle
 
