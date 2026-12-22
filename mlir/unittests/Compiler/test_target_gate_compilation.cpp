@@ -93,9 +93,21 @@ using namespace mlir::qco;
 
 TEST_F(CompilerPipelineTest, TargetPipelinesCompileCompositeGates) {
   using Capability = CompilerTarget::OperationCapability;
-  const auto check = [](const std::string& source, size_t width = 4) {
+  const auto check = [](const std::string& source,
+                        const std::string& expected = {},
+                        std::optional<size_t> maxCZs = std::nullopt) {
+    SCOPED_TRACE(source);
+    const auto parse = [](const std::string& gates) {
+      auto qc = QCProgram::fromOpenQASMString(
+          R"(OPENQASM 3.1; include "stdgates.inc"; )" + gates);
+      return llvm::cantFail(std::move(qc)).intoQCO();
+    };
+    auto input = parse(source);
+    ASSERT_TRUE(succeeded(input));
+    const auto width = input->inspect().numQubits;
+    ASSERT_TRUE(width.has_value());
     const auto target = llvm::cantFail(CompilerTarget::create(
-        width, CompilerTarget::Connectivity::allToAll(),
+        *width, CompilerTarget::Connectivity::allToAll(),
         CompilerTarget::NativeOperations::fromOperations({
             llvm::cantFail(
                 CompilerTarget::OperationCapability::create("measure", 1, 0)),
@@ -104,16 +116,9 @@ TEST_F(CompilerPipelineTest, TargetPipelinesCompileCompositeGates) {
             llvm::cantFail(Capability::create("gphase", 0, 1)),
         })));
     const TargetEnvironment environment(target, makePayloadSpecification());
-    SCOPED_TRACE(source);
-    auto qc = QCProgram::fromOpenQASMString(source);
-    MQT_ASSERT_SUCCESS(qc);
-    auto input = std::move(*qc).intoQCO();
-    ASSERT_TRUE(mlir::succeeded(input));
-    auto reference = input->copy();
-    // The verifier can handle separate controls without materializing a
-    // dense matrix for the entire controlled composite.
-    ASSERT_TRUE(mlir::succeeded(
-        reference.runPassPipeline("inline,symbol-dce,unroll-modifiers")));
+    auto reference = expected.empty() ? input->copy() : parse(expected);
+    ASSERT_TRUE(succeeded(reference));
+    ASSERT_TRUE(succeeded(reference->runPassPipeline("inline,symbol-dce")));
     for (const bool synthesisOnly : {false, true}) {
       SCOPED_TRACE(synthesisOnly);
       auto program = input->copy();
@@ -122,38 +127,60 @@ TEST_F(CompilerPipelineTest, TargetPipelinesCompileCompositeGates) {
                                       : program.compileForTarget(environment)));
       EXPECT_TRUE(succeeded(verify(program.module())));
       EXPECT_TRUE(succeeded(qco::verifyLinearity(program.module())));
-      expectFullUnitaryEqual(reference.module(), program.module(), width);
+      expectFullUnitaryEqual(reference->module(), program.module(), *width);
+      if (maxCZs) {
+        EXPECT_LE(program.inspect().numTwoQubitGates, *maxCZs);
+      }
     }
   };
-  check(R"(OPENQASM 3.0;
-include "stdgates.inc";
-gate rotated(t) a { gphase(t); h a; rz(t) a; }
+  check(R"(gate rotated(t) a { gphase(t); h a; rz(t) a; }
 qubit[4] q;
 pow(2) @ rotated(0.13) q;
 )");
-  check(R"(OPENQASM 3.1;
-include "stdgates.inc";
-gate turn a, b { cx b, a; ry(1.2) b; rz(0.7) b; gphase(0.5); }
+  // Spell out the effective controls so the reference never has to unroll
+  // a composite or construct its five-qubit matrix.
+  check(R"(gate turn a, b { cx b, a; ry(1.2) b; rz(0.7) b; gphase(0.5); }
 qubit[5] q;
 ctrl @ inv @ ctrl @ ctrl @ inv @ turn q[0], q[1], q[2], q[3], q[4];
 )",
-        5);
-  check(R"(OPENQASM 3;
-include "stdgates.inc";
-gate pair a, b, c { ccx a, b, c; ccx b, c, a; }
+        R"(qubit[5] q;
+ctrl(4) @ x q[0], q[1], q[2], q[4], q[3];
+ctrl(3) @ ry(1.2) q[0], q[1], q[2], q[4];
+ctrl(3) @ rz(0.7) q[0], q[1], q[2], q[4];
+ctrl(2) @ p(0.5) q[0], q[1], q[2];
+)");
+  check(R"(gate pair a, b, c { ccx a, b, c; ccx b, c, a; }
 qubit[5] q;
 ctrl(2) @ pair q[0], q[1], q[2], q[3], q[4];
 )",
-        5);
+        R"(qubit[5] q;
+ctrl(4) @ x q[0], q[1], q[2], q[3], q[4];
+ctrl(4) @ x q[0], q[1], q[3], q[4], q[2];
+)");
+  // The gates on a cancel before the outer controls are distributed.
+  // Prepare a so the three-control X cannot borrow it as a clean ancilla.
+  for (const std::string gate : {
+           "gate pair a, b, c { h a; cx c, b; h a; }",
+           "gate pair a, b, c { y a; cx c, b; y a; }",
+       }) {
+    check(gate + R"(
+qubit[5] q;
+h q[2];
+ctrl(2) @ pair q[0], q[1], q[2], q[3], q[4];
+)",
+          R"(qubit[5] q;
+h q[2];
+ctrl(3) @ x q[0], q[1], q[4], q[3];
+)",
+          14);
+  }
   for (const auto [modifier, entangler] : {
            std::pair{"", "cx c, a;"},
            {"inv @ ", "cx c, a;"},
            {"pow(2) @ ", ""},
            {"pow(-2) @ ", ""},
        }) {
-    check(std::string(R"(OPENQASM 3.0;
-include "stdgates.inc";
-gate composite a, b, c { gphase(0.17); rx(0.37) c;
+    check(std::string(R"(gate composite a, b, c { gphase(0.17); rx(0.37) c;
 )") + entangler +
           R"(
 ry(0.61) b; rz(-0.29) a; }

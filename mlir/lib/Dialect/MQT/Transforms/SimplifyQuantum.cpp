@@ -30,6 +30,7 @@
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/IR/Operation.h"
 #include "mlir/IR/PatternMatch.h"
+#include "mlir/IR/Region.h"
 #include "mlir/IR/Value.h"
 #include "mlir/IR/Visitors.h"
 #include "mlir/Support/LLVM.h"
@@ -468,6 +469,43 @@ static LogicalResult mergeCommutingRotations(Gate rotation,
   return pullRotation(rotation, rewriter);
 }
 
+static bool hasNestedControl(qco::CtrlOp op) {
+  return !op.getBody()->getOps<qco::CtrlOp>().empty();
+}
+
+// Distribute controls only after the body has simplified. Otherwise gates
+// that cancel can become unsupported multi-controlled operations.
+static LogicalResult unrollForSynthesis(Region& region, bool& changed) {
+  SmallVector<Operation*> modifiers;
+  region.walk([&](Operation* op) {
+    auto ctrl = dyn_cast<qco::CtrlOp>(op);
+    if (isa<qco::InvOp>(op) || (ctrl && hasNestedControl(ctrl))) {
+      modifiers.push_back(op);
+    }
+  });
+  if (modifiers.empty()) {
+    return success();
+  }
+
+  auto* context = region.getContext();
+  RewritePatternSet patterns(context);
+  patterns.add(+[](qco::InvOp op, PatternRewriter& rewriter) {
+    return unrollModifier(op, rewriter);
+  });
+  patterns.add(+[](qco::CtrlOp op, PatternRewriter& rewriter) {
+    return hasNestedControl(op) ? unrollModifier(op, rewriter) : failure();
+  });
+  qco::CtrlOp::getOptimizationPatterns(patterns, context);
+  qco::InvOp::getLoweringPatterns(patterns, context);
+  // Lowering an inverse can expose controls in its enclosing modifier.
+  bool unrolled = false;
+  const auto result = applyOpPatternsGreedily(
+      modifiers, std::move(patterns), localRewriteConfig().setScope(&region),
+      &unrolled);
+  changed |= unrolled;
+  return result;
+}
+
 namespace {
 
 struct SimplifyQuantum final : impl::SimplifyQuantumBase<SimplifyQuantum> {
@@ -490,19 +528,6 @@ protected:
       patterns.add(+[](qco::PowOp op, PatternRewriter& rewriter) {
         return unrollModifier(op, rewriter);
       });
-      // Expose adjoints and combine nested controls before synthesis can
-      // introduce auxiliary gates inside an enclosing control.
-      if (target) {
-        patterns.add(+[](qco::InvOp op, PatternRewriter& rewriter) {
-          return unrollModifier(op, rewriter);
-        });
-        patterns.add(+[](qco::CtrlOp op, PatternRewriter& rewriter) {
-          if (op.getBody()->getOps<qco::CtrlOp>().empty()) {
-            return failure();
-          }
-          return unrollModifier(op, rewriter);
-        });
-      }
       qco::CtrlOp::getOptimizationPatterns(patterns, &getContext());
       qco::InvOp::getLoweringPatterns(patterns, &getContext());
       qco::populateFixedGatePatterns(patterns);
@@ -537,7 +562,17 @@ protected:
     if (failed(applyPatternsGreedily(getOperation(), std::move(patterns),
                                      localRewriteConfig(), &changed))) {
       signalPassFailure();
-    } else if (!changed) {
+      return;
+    }
+    if (target) {
+      for (Region& region : getOperation()->getRegions()) {
+        if (failed(unrollForSynthesis(region, changed))) {
+          signalPassFailure();
+          return;
+        }
+      }
+    }
+    if (!changed) {
       markAllAnalysesPreserved();
     }
   }
