@@ -4692,8 +4692,9 @@ private:
         explicitOutputs.push_back(programOutput);
       }
     }
-    MQT_OQ3_TRY_ASSIGN(statement,
-                       addStatement(location, DeclarationStatement{.reg = id}));
+    MQT_OQ3_TRY_ASSIGN(
+        statement, addStatement(location, DeclarationStatement{
+                                              .reg = id, .isGlobal = global}));
     destination.push_back(statement);
     if (!isQubit && initializer) {
       return analyzeAssignment(location,

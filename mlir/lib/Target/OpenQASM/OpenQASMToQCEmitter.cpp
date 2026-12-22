@@ -109,7 +109,6 @@ public:
     for (const auto& alias : program.aliases) {
       collectRegisterView(alias);
     }
-    mainEntry = builder.getInsertionBlock();
     const auto isMain = [](const auto& definition) {
       return definition.name == "main";
     };
@@ -209,7 +208,6 @@ private:
   MLIRContext& context;
   StringAttr filename;
   const frontend::SourceFile* filenameSource = nullptr;
-  Block* mainEntry = nullptr;
   DenseMap<uint64_t, Value> registerIndices;
   qc::QCProgramBuilder builder;
   std::vector<Value> qubitValues;
@@ -2103,10 +2101,11 @@ private:
       return;
     }
 
+    // Local scopes can be flattened into the entry block. Keep their names
+    // as location hints only, since they may shadow a global register.
     classicalRegisters[statement.reg] = builder.allocClassicalBitRegister(
         static_cast<int64_t>(declaration.width),
-        builder.getInsertionBlock() == mainEntry ? StringRef(declaration.name)
-                                                 : StringRef{},
+        statement.isGlobal ? StringRef(declaration.name) : StringRef{},
         declaration.zeroInitialize ? cbit::Initialization::Zero
                                    : cbit::Initialization::Undefined);
     classicalRegisters[statement.reg].getDefiningOp()->setLoc(NameLoc::get(

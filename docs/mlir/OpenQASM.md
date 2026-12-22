@@ -462,6 +462,22 @@ remains a one-element qubit register. A quantum subroutine lowers to a private
 
 ## Export OpenQASM
 
+Use OpenQASM for file exchange. For other tasks you can avoid a text round trip.
+
+- To build a [Qiskit circuit](qiskit.md), call `qc.to_qiskit(copy=True)`.
+  Qiskit's OpenQASM importer rejects explicit `output` declarations and
+  measurements without a destination.
+- To get counts from a [device](target_compilation.md), call
+  `sample(qc, target=device)`. To run the same program again, keep
+  `compiled = compile_program(qc, target=device)` and pass it to
+  `sample(compiled, target=device)`.
+- To track a job, use
+  `submit_program(compiled, target=device, num_shots=shots)`. Once it finishes,
+  call `compiled.decode_counts(job.get_counts(), shots)` or
+  `compiled.decode_shots(job.get_shots(), shots)`. The
+  [result layout](target_compilation.md#terminal-readout-and-results) belongs to
+  the compiled program. A standalone file cannot carry it.
+
 Export a QC program directly to preserve its declared qubits and output
 registers. To optimize the circuit or compile it for a target before export,
 select an OpenQASM output format in the compiler. Compilation and QDMI
@@ -799,15 +815,26 @@ snapshots its final contents. OpenQASM 2 cannot express array outputs.
 
 Outputs preserve function-result order, including mixed scalar, register, and
 array results and constant-zero integers. Returning the same register more than
-once is diagnosed because OpenQASM outputs cannot preserve that aliasing. An
-array result or a global classical temporary requires explicit `output`
-qualifiers on all results. Programs without results may expose global
-temporaries as implicit outputs. Unused measurement results need no temporary.
+once is diagnosed because OpenQASM outputs cannot preserve that aliasing.
+
+OpenQASM 3 treats global variables as results when there are no explicit
+outputs. The exporter keeps short gate expressions inline to avoid declaring
+extra variables. When a global temporary or an array result requires explicit
+outputs, the exporter marks every result with `output`. If the program returns
+nothing, there is no result to mark. A warning in the source tells you when
+reimporting the file will expose global temporaries as results.
 
 Measurements write directly to a named register when their result has one store
 and that store can occur at the measurement without crossing a conflicting
-classical access. This also preserves registers for grouped measurements after
-routing. Measurement order is unchanged; other cases retain temporary bits.
+classical access. For standalone OpenQASM 3, a branch can use a bit that a
+later, unconditional measurement will overwrite. All branches must finish
+reading the old value before that write. Other writes to distinct, statically
+known bits of the same register are safe.
+
+A standalone program can discard a measurement without storing its value. For
+binary sampling, MQT Core can store discarded measurements and feedback in a
+separate register. For example, a device can return `10` when the feedback bit
+is one and the requested result is zero. Decoding gives `0`.
 
 Import and export do not preserve `uint`, fixed-angle spelling or width,
 scalar-versus-one-element bit spelling, or scalar output names. Integer

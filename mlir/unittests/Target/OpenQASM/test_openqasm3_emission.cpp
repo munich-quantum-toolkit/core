@@ -4338,6 +4338,102 @@ TEST(OpenQASM3EmissionTest, UsesFrontendIdentifierRulesForOutputNames) {
   }
 }
 
+TEST(OpenQASM3EmissionTest, FlattenedBranchesCanReuseBitNames) {
+  MLIRContext context;
+  auto original = qc::translateOpenQASMToQC(R"qasm(OPENQASM 3;
+    include "stdgates.inc";
+    const bool check = true;
+    qubit q;
+    if (check) { bit mark = measure q; if (!mark) x q; }
+    bit mark = measure q;
+    if (check) { reset q; bit mark = measure q; if (mark) x q; }
+  )qasm",
+                                            &context);
+  ASSERT_TRUE(original);
+  ASSERT_TRUE(succeeded(verify(*original)));
+  expectOneSample(*original);
+}
+
+TEST(OpenQASM3EmissionTest, KeepsShortGateExpressionsOutOfResults) {
+  MLIRContext context;
+  for (const bool measured : {false, true}) {
+    SCOPED_TRACE(measured);
+    // A long parameter name must not turn a shared angle into a result.
+    const std::string theta = measured ? "theta" : std::string(140, 't');
+    std::string source;
+    llvm::raw_string_ostream(source)
+        << "OPENQASM 3; include \"stdgates.inc\"; input float " << theta
+        << "; qubit[2] q; rx(2 * " << theta << " + 0.125) q[0]; rz(2 * "
+        << theta << " + 0.25) q[1];";
+    if (measured) {
+      source += "bit result = measure q[0];";
+    }
+    auto original = qc::translateOpenQASMToQC(source, &context);
+    ASSERT_TRUE(original);
+    prepareForOpenQASM(*original);
+    auto emitted = qc::emitOpenQASM(*original, ProgramFormat::OpenQASM3);
+    ASSERT_TRUE(succeeded(emitted));
+    EXPECT_EQ(emitted->find("\nfloat "), std::string::npos) << *emitted;
+    EXPECT_EQ(emitted->find("output "), std::string::npos) << *emitted;
+    auto restored = qc::translateOpenQASMToQC(*emitted, &context);
+    ASSERT_TRUE(restored) << *emitted;
+    EXPECT_EQ(mlir::mqt::getEntryPoint(*restored).getFunctionType(),
+              mlir::mqt::getEntryPoint(*original).getFunctionType());
+  }
+}
+
+TEST(OpenQASM3EmissionTest, ReusesReadoutOnlyAfterFeedbackIsConsumed) {
+  MLIRContext context;
+  for (const bool readoutFirst : {false, true}) {
+    SCOPED_TRACE(readoutFirst);
+    std::string source = R"qasm(OPENQASM 3;
+      include "stdgates.inc";
+      qubit[2] q;
+      output bit[1] c;
+      x q[0];
+      bit tmp = measure q[0];
+      x q[1];
+    )qasm";
+    source += readoutFirst ? "c[0] = measure q[1]; if (tmp) x q[1];"
+                           : "if (tmp) x q[1]; c[0] = measure q[1];";
+    auto original = qc::translateOpenQASMToQC(source, &context);
+    ASSERT_TRUE(original);
+    prepareForOpenQASM(*original);
+    auto emitted = qc::emitOpenQASM(*original, ProgramFormat::OpenQASM3);
+    ASSERT_TRUE(succeeded(emitted));
+    EXPECT_EQ(emitted->find("output ") != std::string::npos, readoutFirst)
+        << *emitted;
+    auto restored = qc::translateOpenQASMToQC(*emitted, &context);
+    ASSERT_TRUE(restored) << *emitted;
+    EXPECT_EQ(mlir::mqt::getEntryPoint(*restored).getNumResults(), 1U);
+    expectOneSample(*restored, readoutFirst ? "1" : "0");
+  }
+}
+
+TEST(OpenQASM3EmissionTest, ReusesOneBitOfMultiBitReadout) {
+  MLIRContext context;
+  auto original = qc::translateOpenQASMToQC(R"qasm(OPENQASM 3;
+    include "stdgates.inc";
+    qubit[2] q;
+    output bit[2] c;
+    x q[0];
+    bit tmp = measure q[0];
+    if (tmp) x q[1];
+    reset q[0];
+    c[0] = measure q[0];
+    c[1] = measure q[1];
+  )qasm",
+                                            &context);
+  ASSERT_TRUE(original);
+  prepareForOpenQASM(*original);
+  auto emitted = qc::emitOpenQASM(*original, ProgramFormat::OpenQASM3);
+  ASSERT_TRUE(succeeded(emitted));
+  EXPECT_EQ(emitted->find("output "), std::string::npos) << *emitted;
+  auto restored = qc::translateOpenQASMToQC(*emitted, &context);
+  ASSERT_TRUE(restored);
+  expectOneSample(*restored, "10");
+}
+
 TEST(OpenQASM3EmissionTest, DoesNotIntroduceOutputsForUnusedMeasurements) {
   MLIRContext context;
   auto original =
@@ -4353,6 +4449,33 @@ TEST(OpenQASM3EmissionTest, DoesNotIntroduceOutputsForUnusedMeasurements) {
   size_t measurements = 0;
   restored->walk([&](qc::MeasureOp) { ++measurements; });
   EXPECT_EQ(measurements, 1);
+}
+
+TEST(OpenQASM3EmissionTest, WarnsWhenFeedbackBecomesAnImplicitOutput) {
+  MLIRContext context;
+  auto original = qc::translateOpenQASMToQC(R"qasm(OPENQASM 3;
+    include "stdgates.inc";
+    qubit q;
+    if (true) { bit tmp = measure q; if (tmp) x q; }
+  )qasm",
+                                            &context);
+  ASSERT_TRUE(original);
+  prepareForOpenQASM(*original);
+  ASSERT_EQ(mlir::mqt::getEntryPoint(*original).getNumResults(), 0U);
+  std::string warning;
+  ScopedDiagnosticHandler handler(&context, [&](Diagnostic& diagnostic) {
+    if (diagnostic.getSeverity() == DiagnosticSeverity::Warning) {
+      warning = diagnostic.str();
+    }
+    return success();
+  });
+  auto emitted = qc::emitOpenQASM(*original, ProgramFormat::OpenQASM3);
+  ASSERT_TRUE(succeeded(emitted));
+  ASSERT_NE(warning.find("implicit outputs"), std::string::npos);
+  EXPECT_NE(emitted->find(warning), std::string::npos);
+  auto restored = qc::translateOpenQASMToQC(*emitted, &context);
+  ASSERT_TRUE(restored);
+  EXPECT_EQ(mlir::mqt::getEntryPoint(*restored).getNumResults(), 1U);
 }
 
 TEST(OpenQASM3EmissionTest,

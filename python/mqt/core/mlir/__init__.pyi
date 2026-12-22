@@ -1753,6 +1753,12 @@ class CompiledProgram:
     device samples.
     """
 
+    def decode_counts(self, counts: Mapping[str, int], shots: int) -> dict[str, int]:
+        """Validate the shot total and merge device counts by logical outcome."""
+
+    def decode_shots(self, samples: Sequence[str], shots: int) -> list[str]:
+        """Validate the shot total and decode device samples in shot order."""
+
     @property
     def result_width(self) -> int | None:
         """Logical bit width, or None for non-bit outputs."""

@@ -961,6 +961,9 @@ public:
       return failure();
     }
     measurementStores = findMeasurementStores(function, version2_);
+    if (!version2_ && !controlSupport_ && !returnedRegisters.empty()) {
+      reuseReadoutForFeedback();
+    }
     if (version2_ && failed(prepareVersion2())) {
       return failure();
     }
@@ -973,6 +976,7 @@ public:
       }
     }
 
+    sampleBits_ = !version2_ && extraBits != nullptr;
     scratchBits_ = 0;
     std::string body;
     llvm::raw_string_ostream bodyStream(body);
@@ -1014,22 +1018,31 @@ public:
     for (const auto& definition : gateDefinitions_) {
       sourceStream << definition << "\n";
     }
-    // Hardware samplers return every top-level bit declaration. Emit
-    // outputs first so the caller can discard trailing scratch bits.
-    const bool sample = !version2_ && extraBits != nullptr && controlSupport_ &&
-                        controlSupport_->requiresRegisterEquality() &&
-                        !needsExplicitOutputs_;
+    // Put logical outputs first so the sampler layout can drop scratch bits.
+    scratchBits_ += sampleWidth_;
+    const bool sample = sampleBits_ && !needsExplicitOutputs_;
     if (extraBits != nullptr) {
       *extraBits = sample ? scratchBits_ : 0;
     }
     needsExplicitOutputs_ |= !sample && scratchBits_ != 0;
     if (!version2_) {
+      if (outputs.empty() && needsExplicitOutputs_ && !sampleBits_) {
+        constexpr StringLiteral warning =
+            "This program returns no values. OpenQASM 3 exposes global "
+            "temporaries as implicit outputs. Ignore them on reimport.";
+        function.emitWarning(warning);
+        sourceStream << "// Warning: " << warning << "\n";
+      }
       for (const auto& result : outputs) {
         if (needsExplicitOutputs_) {
           sourceStream << "output ";
         }
         sourceStream << result.kind << ' ' << result.name << ";\n";
       }
+    }
+    if (sampleWidth_ != 0) {
+      sourceStream << "bit[" << sampleWidth_ << "] " << sampleRegister_
+                   << ";\n";
     }
     sourceStream << body;
     return source;
@@ -1080,6 +1093,9 @@ private:
   bool dropGlobalPhases_ = false;
 
   bool needsExplicitOutputs_ = false;
+  bool sampleBits_ = false;
+  size_t sampleWidth_ = 0;
+  std::string sampleRegister_;
   size_t scratchBits_ = 0;
   std::string deviceRegister_;
   uint64_t deviceWidth_ = 0;
@@ -1117,6 +1133,7 @@ private:
   size_t nextHelper = 0;
   size_t expressionNesting = 0;
   size_t expressionWork = 0;
+  DenseMap<Value, size_t> inlineWork_;
   size_t numClassicalBits = 0;
   bool supportsDispatch = true;
   std::optional<mqt::PayloadVersionRange> acceptedVersions_;
@@ -2710,7 +2727,8 @@ private:
       expressionWork = 0;
     }
     llvm::SaveAndRestore depthGuard(expressionNesting, expressionNesting + 1);
-    ++expressionWork;
+    // A cached expression still expands its entire tree at each use.
+    expressionWork += 1 + inlineWork_.lookup(value);
     if (expressionNesting > MAX_EXPRESSION_NESTING) {
       return failExpression(value, "expression nesting exceeds the supported "
                                    "maximum of " +
@@ -3188,6 +3206,51 @@ private:
     return success();
   }
 
+  // A bit written once and never read can hold feedback until readout.
+  // Work backwards to keep every branch before the next write to the bit.
+  void reuseReadoutForFeedback() {
+    llvm::SmallDenseSet<Value> checked;
+    cbit::StoreOp readout;
+    Operation* nextWrite = nullptr;
+    for (auto& op : llvm::reverse(function.getBody().front())) {
+      auto measure = dyn_cast<qc::MeasureOp>(&op);
+      if (!measure) {
+        continue;
+      }
+      if (!readout) {
+        auto store = measurementStores.lookup(measure);
+        if (!store || !returnedRegisters.contains(store.getReg()) ||
+            !checked.insert(store.getReg()).second) {
+          continue;
+        }
+        // Check the last readout of each register once. A dynamic index or
+        // whole-register access may observe or overwrite the feedback bit.
+        const auto index = getConstantIntValue(store.getIndex());
+        if (index &&
+            llvm::all_of(store.getReg().getUsers(), [&](Operation* user) {
+              if (user == store || isa<func::ReturnOp>(user)) {
+                return true;
+              }
+              auto other = dyn_cast<cbit::StoreOp>(user);
+              return other &&
+                     getConstantIntValue(other.getIndex()).value_or(*index) !=
+                         *index;
+            })) {
+          readout = store;
+          nextWrite = &op;
+        }
+        continue;
+      }
+      if (llvm::all_of(measure.getResult().getUsers(), [&](Operation* user) {
+            return isa<scf::IfOp>(user) && user->getBlock() == op.getBlock() &&
+                   user->isBeforeInBlock(nextWrite);
+          })) {
+        measurementStores.try_emplace(measure, readout);
+        nextWrite = &op;
+      }
+    }
+  }
+
   [[nodiscard]] LogicalResult emitMeasurement(qc::MeasureOp measurement) {
     if (failed(checkNativeNonUnitary(measurement, "measure",
                                      measurement.getQubit()))) {
@@ -3216,20 +3279,32 @@ private:
       return fail(measurement,
                   "OpenQASM 2 measurements require a register destination");
     }
-    if (measurement.getResult().use_empty()) {
+    auto result = measurement.getResult();
+    if (result.use_empty() && !sampleBits_) {
       *output << "measure " << *qubit << ";\n";
       return success();
     }
-    if (!valueNames.contains(measurement.getResult())) {
-      const auto name = uniqueName("b", nextBit);
-      valueNames.try_emplace(measurement.getResult(), name);
+    auto [slot, inserted] = valueNames.try_emplace(result);
+    auto& name = slot->second;
+    if (inserted && sampleBits_ && (controlDepth_ == 0 || result.use_empty())) {
+      // Loose bits can disappear when a receiver formats counts by register.
+      if (numClassicalBits == MAX_CLASSICAL_BITS) {
+        return fail(measurement,
+                    "measurement storage exceeds the supported bit limit");
+      }
+      ++numClassicalBits;
+      if (sampleWidth_ == 0) {
+        sampleRegister_ = uniqueName("b", nextBit);
+      }
+      name = (Twine(sampleRegister_) + "[" + Twine(sampleWidth_++) + "]").str();
+    } else if (inserted) {
+      name = uniqueName("b", nextBit);
       if (controlDepth_ == 0) {
         ++scratchBits_;
       }
       *output << "bit " << name << ";\n";
     }
-    *output << valueNames.at(measurement.getResult()) << " = measure " << *qubit
-            << ";\n";
+    *output << name << " = measure " << *qubit << ";\n";
     return success();
   }
 
@@ -3312,6 +3387,24 @@ private:
                                                 : ExpressionContext::Scalar);
       if (failed(emitted)) {
         return failure();
+      }
+      // Reuse short, pure floating-point expressions as gate arguments.
+      // Shared subexpressions can otherwise introduce global variables and
+      // force explicit outputs. Bound expansion independently of names.
+      constexpr size_t maxInlineValues = 32;
+      auto* op = value.getDefiningOp();
+      if (controlDepth_ == 0 && value.getType().isF64() &&
+          expressionWork <= maxInlineValues && isMemoryEffectFree(op) &&
+          llvm::all_of(op->getOperandTypes(),
+                       [](Type t) { return t.isF64(); }) &&
+          llvm::all_of(value.getUsers(), [](Operation* user) {
+            return isa<UnitaryOpInterface>(user) ||
+                   (isInlineExpressionOperation(*user) &&
+                    user->getResult(0).getType().isF64());
+          })) {
+        inlineWork_.try_emplace(value, expressionWork - 1);
+        valueNames.try_emplace(value, std::move(*emitted));
+        return success();
       }
       expression = std::move(*emitted);
     }

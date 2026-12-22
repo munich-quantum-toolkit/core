@@ -28,7 +28,6 @@ from mqt.core.mlir import (
     QIRProfile,
     TargetEnvironment,
     compile_program,
-    decode_counts,
     sample,
     submit_program,
 )
@@ -244,9 +243,7 @@ def test_entry_point_local_bits(width: int, program_format: ProgramFormat) -> No
     compiled = compile_program(source, target=environment)
     job = submit_program(compiled, target=device, num_shots=1)
     assert job.wait()
-    counts = job.get_counts()
-    if (layout := compiled.result_layout) is not None:
-        counts = {layout.decode_bits(value): count for value, count in counts.items()}
+    counts = compiled.decode_counts(job.get_counts(), 1)
     assert counts == {"".join(map(str, reversed(bits))): 1}
 
 
@@ -352,7 +349,7 @@ def test_ripple_carry_adder_device_execution() -> None:
     compiled = compile_program(program, target=environment)
     job = submit_program(compiled, target=device, num_shots=1)
     assert job.wait()
-    counts = decode_counts(job.get_counts(), compiled.result_width, 1, compiled.result_layout)
+    counts = compiled.decode_counts(job.get_counts(), 1)
     assert counts == {"10001001000100100010010": 1}
 
 
@@ -365,7 +362,7 @@ def test_qae_device_execution(ddsim_device: Device) -> None:
     shots = 32
     job = submit_program(compiled, target=ddsim_device, num_shots=shots, seed=17)
     job.wait()
-    counts = decode_counts(job.get_counts(), compiled.result_width, shots, compiled.result_layout)
+    counts = compiled.decode_counts(job.get_counts(), shots)
     assert benchmark.evaluate(counts).estimate == pytest.approx(0.5)
 
 
@@ -407,11 +404,8 @@ def test_result_bit_order(ddsim_device: Device, program_format: ProgramFormat) -
     assert isinstance(compiled, CompiledProgram)
     job = submit_program(compiled, target=ddsim_device, num_shots=4)
     job.wait()
-    shots = job.get_shots()
-    counts = job.get_counts()
-    if (layout := compiled.result_layout) is not None:
-        shots = [layout.decode_bits(bits) for bits in shots]
-        counts = {layout.decode_bits(bits): count for bits, count in counts.items()}
+    shots = compiled.decode_shots(job.get_shots(), 4)
+    counts = compiled.decode_counts(job.get_counts(), 4)
     assert shots == ["01001"] * 4
     assert counts == {"01001": 4}
 
