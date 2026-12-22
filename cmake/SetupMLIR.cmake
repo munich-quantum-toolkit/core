@@ -90,7 +90,7 @@ if(NOT MLIR_FOUND)
         FATAL_ERROR "No compatible LLVM/MLIR SDK found and downloading is disabled. Set MLIR_DIR.")
     endif()
     include(FetchContent)
-    # Pin setup-mlir together with its 2026.12.21 version manifest.
+    # Pin setup-mlir together with its version manifest.
     fetchcontent_declare(
       setup_mlir
       URL

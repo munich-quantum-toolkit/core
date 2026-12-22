@@ -16,7 +16,7 @@ RUN uv tool install cmake && \
     uv tool install ninja && \
     uv tool install prek
 
-# Install the prebuilt LLVM/MLIR toolchain with setup-mlir's 2026.12.21 manifest
+# Install the prebuilt LLVM/MLIR toolchain with setup-mlir
 RUN mkdir -p /tmp/setup-mlir && \
     curl -LsSf https://github.com/munich-quantum-software/setup-mlir/archive/5b120b8f6731c52c56f4aec985ff1aee99f4ee3c.tar.gz | tar -xz -C /tmp/setup-mlir --strip-components=1
 RUN bash /tmp/setup-mlir/installation/setup-mlir.sh -v 23.1.8 -p /opt/llvm && rm -rf /tmp/setup-mlir
