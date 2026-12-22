@@ -1256,10 +1256,11 @@ sample(PythonInputTypes& types, const nb::handle program, size_t shots,
 }
 
 [[nodiscard]] static llvm::Expected<std::string>
-exportQPY(mlir::QCProgram program) {
+exportQPY(mlir::QCProgram program, size_t& rawWidth) {
   const nb::gil_scoped_acquire acquire;
   try {
     auto circuit = bindings::qiskit::exportCircuitForQPY(std::move(program));
+    rawWidth = nb::cast<size_t>(circuit.attr("num_clbits"));
     auto data = nb::cast<nb::bytes>(writeQPY(circuit));
     return std::string(data.c_str(), data.size());
   } catch (const nb::python_error& error) {
@@ -1305,7 +1306,12 @@ exportQPY(mlir::QCProgram program) {
 // NOLINTNEXTLINE(misc-use-internal-linkage): module entry point.
 void registerMLIR(nb::module_& m) {
   m.doc() = "MQT Core MLIR compiler bindings.";
-  mlir::setQPYExporter(&exportQPY, &qpyAvailable);
+  mlir::setQPYExporters(
+      [](mlir::QCProgram program) {
+        size_t rawWidth = 0;
+        return exportQPY(std::move(program), rawWidth);
+      },
+      &qpyAvailable, &exportQPY);
 
   nb::module_::import_("typing");
   const auto inputTypes = std::make_shared<PythonInputTypes>();

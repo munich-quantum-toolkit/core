@@ -580,22 +580,40 @@ Expected<CompilerTarget> compilerTargetFromDevice(const qdmi::Device& device) {
   return snapshotCompilerTarget(device);
 }
 
+namespace {
+struct QPYExporters {
+  QPYExporter writer = nullptr;
+  bool (*available)() = nullptr;
+  QPYReadoutExporter readoutWriter = nullptr;
+};
+} // namespace
+
 static std::mutex qpyMutex;
-static std::pair<QPYExporter, bool (*)()> qpyExporter;
+static QPYExporters qpyExporters;
 
 void setQPYExporter(QPYExporter exporter, bool (*available)()) {
-  const std::scoped_lock lock(qpyMutex);
-  qpyExporter = {exporter, available};
+  setQPYExporters(exporter, available, nullptr);
 }
 
-QPYExporter getQPYExporter() {
+void setQPYExporters(QPYExporter exporter, bool (*available)(),
+                     QPYReadoutExporter readoutExporter) {
+  const std::scoped_lock lock(qpyMutex);
+  qpyExporters = {exporter, available, readoutExporter};
+}
+
+static QPYExporters availableQPYExporters() {
   // A Python callback can acquire the GIL. Release the lock before calling it.
   std::unique_lock lock(qpyMutex);
-  const auto [exporter, available] = qpyExporter;
+  const auto exporters = qpyExporters;
   lock.unlock();
-  return exporter != nullptr && (available == nullptr || available()) ? exporter
-                                                                      : nullptr;
+  if (exporters.writer != nullptr && exporters.available != nullptr &&
+      !exporters.available()) {
+    return {};
+  }
+  return exporters;
 }
+
+QPYExporter getQPYExporter() { return availableQPYExporters().writer; }
 
 namespace {
 struct ExecutableFormat {
@@ -1126,13 +1144,32 @@ CompiledProgram::serializeAttached(QCProgram program,
   }
   Expected<std::string> payload = [&]() -> Expected<std::string> {
     if (*format == QDMI_PROGRAM_FORMAT_QPY) {
-      const auto exporter = getQPYExporter();
-      if (exporter == nullptr) {
+      const auto exporters = availableQPYExporters();
+      if (exporters.writer == nullptr) {
         return createStringError(
             std::make_error_code(std::errc::not_supported),
             "QPY output requires the Python Qiskit bindings");
       }
-      return exporter(std::move(program));
+      if (exporters.readoutWriter == nullptr || !resultWidth || *normalized) {
+        return exporters.writer(std::move(program));
+      }
+      size_t rawWidth = 0;
+      auto bytes = exporters.readoutWriter(std::move(program), rawWidth);
+      if (!bytes) {
+        return bytes.takeError();
+      }
+      if (rawWidth < *resultWidth) {
+        return createStringError(std::errc::invalid_argument,
+                                 "QPY circuit has fewer bits than its outputs");
+      }
+      if (rawWidth > *resultWidth) {
+        layout.emplace();
+        layout->rawWidth = rawWidth;
+        layout->bits.resize(*resultWidth);
+        std::iota(layout->bits.begin(), layout->bits.end(),
+                  rawWidth - *resultWidth);
+      }
+      return bytes;
     }
     // qdmiFormatForPayload accepted the format, so the compiler emits it.
     size_t extraBits = 0;
