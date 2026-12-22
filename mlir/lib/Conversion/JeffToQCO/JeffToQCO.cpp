@@ -500,11 +500,17 @@ static bool needsArrayCopy(Value value, Operation* update) {
 /// Recreate an immutable initializer instead of copying its mutable storage.
 static bool rematerializeArrayLiteral(OpOperand& operand) {
   auto* literal = operand.get().getDefiningOp();
-  if (!isa_and_nonnull<jeff::IntArrayZeroOp, jeff::FloatArrayZeroOp,
-                       jeff::IntArrayConst1Op, jeff::IntArrayConst8Op,
-                       jeff::IntArrayConst16Op, jeff::IntArrayConst32Op,
-                       jeff::IntArrayConst64Op, jeff::FloatArrayConst32Op,
-                       jeff::FloatArrayConst64Op>(literal)) {
+  if (isa_and_nonnull<jeff::IntArrayConst1Op>(literal)) {
+    // A standalone update can copy the entire register with a read and
+    // write. Rebuilding the literal would emit a store for every set bit.
+    if (isa<jeff::IntArraySetIndexOp>(operand.getOwner())) {
+      return false;
+    }
+  } else if (!isa_and_nonnull<jeff::IntArrayZeroOp, jeff::FloatArrayZeroOp,
+                              jeff::IntArrayConst8Op, jeff::IntArrayConst16Op,
+                              jeff::IntArrayConst32Op, jeff::IntArrayConst64Op,
+                              jeff::FloatArrayConst32Op,
+                              jeff::FloatArrayConst64Op>(literal)) {
     return false;
   }
   OpBuilder builder(literal);
