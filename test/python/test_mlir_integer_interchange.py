@@ -398,3 +398,13 @@ def test_wide_qiskit_signed_values(initial: int) -> None:
     assert _observe(program.to_qiskit(copy=True), 1) == expected
     program.cleanup()
     assert _observe(program.to_qiskit(), 1) == expected
+
+
+@pytest.mark.parametrize(
+    ("scalar", "division"),
+    [("uint[8]", "divsi"), ("uint[64]", "divui"), ("int[64]", "divsi"), ("float[64]", "divf")],
+)
+def test_openqasm_division_after_promotion(scalar: str, division: str) -> None:
+    """Narrow unsigned operands promote to signed integers before division."""
+    program = QCProgram.from_openqasm_str(f"OPENQASM 3.0; {scalar} a = 7; {scalar} b = 2; {scalar} r = a / b;")
+    assert program.operation_counts()[f"arith.{division}"] == 1

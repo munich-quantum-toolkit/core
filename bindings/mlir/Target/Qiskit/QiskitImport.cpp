@@ -1099,44 +1099,10 @@ struct ImportedVariables {
             /*isUnsigned=*/true)) {
       return comparison;
     }
-    if (left.getType().isF64()) {
-      switch (expression.binaryOperation) {
-      case BinaryOperation::Add:
-        return mlir::arith::AddFOp::create(builder, left, right).getResult();
-      case BinaryOperation::Subtract:
-        return mlir::arith::SubFOp::create(builder, left, right).getResult();
-      case BinaryOperation::Multiply:
-        return mlir::arith::MulFOp::create(builder, left, right).getResult();
-      case BinaryOperation::Divide:
-        return mlir::arith::DivFOp::create(builder, left, right).getResult();
-      default:
-        throw std::runtime_error(
-            "unsupported floating-point Qiskit classical operation");
-      }
-    }
-    if (expression.binaryOperation == BinaryOperation::ShiftLeft ||
-        expression.binaryOperation == BinaryOperation::ShiftRight) {
-      return mlir::mqt::buildZeroFillingShift(
-          builder, builder.getUnknownLoc(), left, right,
-          expression.binaryOperation == BinaryOperation::ShiftLeft);
-    }
-    switch (expression.binaryOperation) {
-    case BinaryOperation::BitAnd:
-      return mlir::arith::AndIOp::create(builder, left, right).getResult();
-    case BinaryOperation::BitOr:
-      return mlir::arith::OrIOp::create(builder, left, right).getResult();
-    case BinaryOperation::BitXor:
-      return mlir::arith::XOrIOp::create(builder, left, right).getResult();
-    case BinaryOperation::Add:
-      return mlir::arith::AddIOp::create(builder, left, right).getResult();
-    case BinaryOperation::Subtract:
-      return mlir::arith::SubIOp::create(builder, left, right).getResult();
-    case BinaryOperation::Multiply:
-      return mlir::arith::MulIOp::create(builder, left, right).getResult();
-    case BinaryOperation::Divide:
-      return mlir::arith::DivUIOp::create(builder, left, right).getResult();
-    default:
-      break;
+    if (auto result = mlir::mqt::buildScalarBinary(
+            builder, builder.getLoc(), expression.binaryOperation, left, right,
+            /*isUnsigned=*/true)) {
+      return result;
     }
     throw std::runtime_error("unsupported Qiskit classical binary operation");
   }
