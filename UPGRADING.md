@@ -40,9 +40,10 @@ exclude parsing, target setup, and device execution.
 
 ### Compile, verify, and sample a circuit
 
-Compile a Bernstein–Vazirani circuit for DDSIM. With `verify=True`, MQT Core
-checks that optimization and routing preserve the measurement probabilities. All
-32 shots should recover the hidden bit string `1011`.
+Compile a Bernstein–Vazirani circuit for DDSIM. With
+[`verify=True`](https://mqt.readthedocs.io/projects/core/latest/mlir/mqt_compiler_collection.html#verify-compilation),
+MQT Core checks that optimization and routing preserve the measurement
+probabilities. All 32 shots should recover the hidden bit string `1011`.
 
 ```python
 from mqt.core import ddsim
@@ -58,7 +59,7 @@ print(sample(compiled, target=device, shots=32, seed=0))  # {'1011': 32}
 
 Pass `compiled` to `sample` again to run more shots without recompiling. If you
 plan to remove the final measurements and reuse the circuit, set
-[`preserve_unitary=True`](https://mqt.readthedocs.io/projects/core/latest/mlir/mqt_compiler_collection.html#verify-compilation)
+[`preserve_unitary=True`](https://mqt.readthedocs.io/projects/core/latest/api/mqt/core/mlir/index.html#mqt.core.mlir.CompilationOptions.preserve_unitary)
 in `CompilationOptions` to retain relative phases.
 
 ### Run PennyLane 2 and CUDA-Q on DDSIM
@@ -162,7 +163,8 @@ preparation with feedback.
 
 Convert any decision diagrams saved as text to binary with MQT Core 4.2. In 4.3,
 omit `binary=` from `to_bytes` and `from_bytes`. Python now manages diagram
-lifetimes automatically.
+lifetimes automatically. Remove calls to `inc_ref_vec`, `dec_ref_vec`,
+`inc_ref_mat`, and `dec_ref_mat` on `DDPackage`.
 
 Recompile saved QIR that passes two angles to `gpi` or `gpi2`. Both gates now
 take only the axis angle and the qubit pointer.
