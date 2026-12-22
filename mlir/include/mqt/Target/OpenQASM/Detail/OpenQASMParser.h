@@ -53,7 +53,7 @@ public:
   [[nodiscard]] LogicalResult parseProgram() {
     bool hadError = false;
     while (!atEnd()) {
-      if (failed(parseStatement())) {
+      if (failed(parseStatement(/*topLevel=*/true))) {
         hadError = true;
         synchronizeAfterError();
       }
@@ -151,13 +151,25 @@ private:
 
   //===--- Program and statements ---------------------------------------===//
 
-  [[nodiscard]] LogicalResult parseStatement() {
+  [[nodiscard]] LogicalResult parseStatement(bool topLevel = false) {
     switch (current().kind) {
     case TokenKind::OpenQASM:
+      if (!topLevel) {
+        return sink.error(
+            current().loc,
+            "version declaration must be the first source construct");
+      }
       return parseVersion();
     case TokenKind::LBrace:
-      return sink.scope(current().loc, [this] { return parseBlock(); });
+      // A file-level scope can surround a program already at the block limit.
+      return sink.scope(current().loc, [this, topLevel] {
+        return topLevel ? parseBlockInScope() : parseBlock();
+      });
     case TokenKind::Include:
+      if (!topLevel) {
+        return sink.error(current().loc,
+                          "include directives are only allowed globally");
+      }
       return parseInclude();
     case TokenKind::Array:
       return parseArrayDeclaration();
@@ -463,9 +475,6 @@ private:
 
   [[nodiscard]] LogicalResult parseInclude() {
     const auto loc = current().loc;
-    if (blockDepth != 0) {
-      return sink.error(loc, "include directives are only allowed globally");
-    }
     advance(); // include
     if (current().kind != TokenKind::StringLiteral) {
       return sink.error(current().loc, "expected a string literal");

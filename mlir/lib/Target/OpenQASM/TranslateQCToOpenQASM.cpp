@@ -3325,6 +3325,9 @@ private:
       auto* op = value.getDefiningOp();
       if (outputs.empty() && controlDepth_ == 0 && value.getType().isF64() &&
           emitted->size() <= maxInlineAngleLength && isMemoryEffectFree(op) &&
+          llvm::all_of(
+              value.getUsers(),
+              [](Operation* user) { return isa<UnitaryOpInterface>(user); }) &&
           llvm::all_of(op->getOperandTypes(),
                        [](Type t) { return t.isF64(); })) {
         valueNames.try_emplace(value, std::move(*emitted));

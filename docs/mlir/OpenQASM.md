@@ -58,8 +58,8 @@ QCO, and `jeff` dialects, so each output checkpoint names its dialect.
 The frontend accepts OpenQASM 2 and 3 minor versions optimistically, assuming
 that later minor releases preserve existing constructs. Unsupported syntax still
 fails. Export supports OpenQASM 2.0, 3.0, and 3.1. The OpenQASM 3 header is
-`OPENQASM 3;` unless the program uses `switch` or the target requires 3.1. This
-includes switches generated from indexed tables.
+`OPENQASM 3;` unless the program uses `switch` or a standalone scope, or the
+target requires 3.1. This includes switches generated from indexed tables.
 
 | OpenQASM concept           | Support and restrictions                                                                                                                                                                                                                                           |
 | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -797,15 +797,16 @@ snapshots its final contents. OpenQASM 2 cannot express array outputs.
 
 Outputs preserve function-result order, including mixed scalar, register, and
 array results and constant-zero integers. Returning the same register more than
-once is diagnosed because OpenQASM outputs cannot preserve that aliasing. When all global variables are results, ordinary declarations suffice. If the
-program also needs global temporaries or returns an array, MQT Core marks the
-results with `output`.
+once is diagnosed because OpenQASM outputs cannot preserve that aliasing. When
+all global variables are results, ordinary declarations suffice. If the program
+also needs global temporaries or returns an array, MQT Core marks the results
+with `output`.
 
 Programs with no results have no variables to mark as `output`. The exporter
 keeps short floating-point expressions in gate arguments. If a temporary is
-still needed, portable export places it in a standalone OpenQASM 3.1 scope.
-The braces limit the lifetime of the variable without adding a branch.
-Unused measurements need no temporary.
+still needed, portable export places it in a standalone OpenQASM 3.1 scope. The
+braces limit the lifetime of the variable without adding a branch. Unused
+measurements need no temporary.
 
 Some readers, including Qiskit 2.6.3, reject explicit outputs and standalone
 scopes. Use direct Qiskit export for those circuits. For device execution,

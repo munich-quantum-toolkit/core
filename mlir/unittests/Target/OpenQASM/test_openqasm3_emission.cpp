@@ -4359,8 +4359,35 @@ TEST(OpenQASM3EmissionTest, KeepsGateParametersAndScratchBitsOutOfResults) {
   }
 }
 
+TEST(OpenQASM3EmissionTest, PreservesNestingLimitsWithScopedTemporaries) {
+  MLIRContext context;
+  std::string source = R"qasm(OPENQASM 3; include "stdgates.inc";
+input float theta; qubit q;
+if (true) { float a = theta;
+)qasm";
+  for (size_t i = 0; i < 256; ++i) {
+    source += "a += theta; ";
+  }
+  source += "rx(a) q; } ";
+  for (size_t i = 0; i < 64; ++i) {
+    source += "if (theta > " + std::to_string(i) + ".0) { ";
+  }
+  source += "x q; ";
+  source.append(64, '}');
+  auto original = qc::translateOpenQASMToQC(source, &context);
+  ASSERT_TRUE(original);
+  auto emitted = qc::emitOpenQASM(*original, ProgramFormat::OpenQASM3);
+  ASSERT_TRUE(succeeded(emitted));
+  auto restored = qc::translateOpenQASMToQC(*emitted, &context);
+  ASSERT_TRUE(restored) << *emitted;
+  EXPECT_EQ(mlir::mqt::getEntryPoint(*restored).getNumResults(), 0U);
+}
+
 TEST(OpenQASM3EmissionTest, StandaloneScopesKeepLocalsOutOfResults) {
   MLIRContext context;
+  EXPECT_FALSE(qc::translateOpenQASMToQC("{ OPENQASM 3.1; }", &context));
+  EXPECT_FALSE(
+      qc::translateOpenQASMToQC(R"({ include "stdgates.inc"; })", &context));
   auto original = qc::translateOpenQASMToQC(R"qasm(OPENQASM 3.1;
 include "stdgates.inc";
 qubit q;
@@ -4383,7 +4410,7 @@ bit _mqt_b0;
 TEST(OpenQASM3EmissionTest, QualifiesOnlyResultsSharingGlobalStorage) {
   MLIRContext context;
   for (const bool scratch : {false, true}) {
-    const auto body = scratch ? "bit tmp = measure q; if (tmp) x q;" : "";
+    const auto* body = scratch ? "bit tmp = measure q; if (tmp) x q;" : "";
     auto original = qc::translateOpenQASMToQC(
         std::string("OPENQASM 3; include \"stdgates.inc\"; qubit q; "
                     "output bit[1] c; x q; ") +
