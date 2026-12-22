@@ -186,6 +186,8 @@ TEST_F(CompilerPipelineTest, OpenQASMFeedbackAfterMeasurementLifting) {
   auto output = lifted->copy().intoOpenQASM3();
   MQT_ASSERT_SUCCESS(output);
   expectSampleAfterReimport(*output, "11");
+  // Only one measurement needs a temporary while both results are live.
+  EXPECT_EQ(StringRef(output->source).count("\nbit "), 1) << output->source;
 
   bool stale = false;
   ScopedDiagnosticHandler handler(
