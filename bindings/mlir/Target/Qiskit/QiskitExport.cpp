@@ -51,14 +51,17 @@
 #include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/BuiltinTypes.h"
+#include "mlir/IR/IRMapping.h"
 #include "mlir/IR/Location.h"
 #include "mlir/IR/Matchers.h"
 #include "mlir/IR/Operation.h"
 #include "mlir/IR/Region.h"
+#include "mlir/IR/SymbolTable.h"
 #include "mlir/IR/Value.h"
 #include "mlir/IR/ValueRange.h"
 #include "mlir/Support/WalkResult.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
+#include "mlir/Transforms/RegionUtils.h"
 
 #include "llvm/ADT/APInt.h"
 #include "llvm/ADT/DenseMap.h"
@@ -67,6 +70,7 @@
 #include "llvm/ADT/SCCIterator.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/Sequence.h"
+#include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringSet.h"
@@ -2965,6 +2969,66 @@ collectGateDefinition(mlir::func::FuncOp function, const ExportState& entry,
   };
 }
 
+// Qiskit applies a power to one instruction. Keep the remaining products
+// intact by exporting each as a custom gate, innermost powers first.
+static void outlinePowerBodies(mlir::ModuleOp moduleOp) {
+  llvm::SmallVector<mlir::qc::PowOp> powers;
+  moduleOp.walk([&](mlir::qc::PowOp power) {
+    if (llvm::hasNItemsOrMore(
+            power.getBody()->getOps<mlir::qc::UnitaryOpInterface>(), 2)) {
+      powers.push_back(power);
+    }
+  });
+  if (powers.empty()) {
+    return;
+  }
+  mlir::SymbolTable symbols(moduleOp);
+  for (auto power : powers) {
+    auto loc = power.getLoc();
+    auto& body = *power.getBody();
+    llvm::SetVector<mlir::Value> captures;
+    mlir::getUsedValuesDefinedAbove(power->getRegions(), captures);
+    llvm::SmallVector<mlir::Value> arguments;
+    for (auto value : captures) {
+      if (value.getDefiningOp<mlir::arith::ConstantOp>()) {
+        continue;
+      }
+      if (!value.getType().isF64()) {
+        throw std::runtime_error("Qiskit power bodies require f64 captures");
+      }
+      arguments.push_back(value);
+    }
+    llvm::append_range(arguments, body.getArguments());
+    mlir::OpBuilder builder(power);
+    auto type =
+        builder.getFunctionType(mlir::ValueRange(arguments).getTypes(), {});
+    auto gate = mlir::func::FuncOp::create(loc, "power_body", type);
+    gate.setPrivate();
+    mlir::mqt::setUnitaryFunction(gate);
+    auto name = symbols.insert(gate);
+    auto* entry = gate.addEntryBlock();
+    builder.setInsertionPointToStart(entry);
+    mlir::IRMapping mapping;
+    mapping.map(arguments, entry->getArguments());
+    // Nested power exponents must remain constants in the definition.
+    for (auto value : captures) {
+      if (auto constant = value.getDefiningOp<mlir::arith::ConstantOp>()) {
+        builder.clone(*constant, mapping);
+      }
+    }
+    for (auto& op : body.without_terminator()) {
+      builder.clone(op, mapping);
+    }
+    mlir::func::ReturnOp::create(builder, loc);
+
+    body.clear();
+    builder.setInsertionPointToStart(&body);
+    mlir::qc::CallOp::create(builder, loc, mlir::FlatSymbolRefAttr::get(name),
+                             arguments);
+    mlir::qc::YieldOp::create(builder, loc);
+  }
+}
+
 [[nodiscard]] static nb::object
 exportCircuitImpl(mlir::QCProgram program, const mlir::CompilerTarget* target,
                   const mlir::PayloadSpecification* const payload,
@@ -3004,9 +3068,11 @@ exportCircuitImpl(mlir::QCProgram program, const mlir::CompilerTarget* target,
                                                  std::move(patterns)))) {
     throw std::runtime_error("failed to normalize arithmetic for Qiskit");
   }
-  if (hasModifier &&
-      mlir::failed(mlir::mqt::unrollModifiersForExport(moduleOp))) {
-    throw std::runtime_error("failed to fold modifiers for Qiskit");
+  if (hasModifier) {
+    if (mlir::failed(mlir::mqt::unrollModifiersForExport(moduleOp))) {
+      throw std::runtime_error("failed to fold modifiers for Qiskit");
+    }
+    outlinePowerBodies(moduleOp);
   }
   if (function.getBody().empty() ||
       !llvm::hasSingleElement(function.getBody())) {

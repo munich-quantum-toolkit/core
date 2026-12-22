@@ -219,19 +219,48 @@ def test_modifiers_fold_into_named_gates_on_export(operation: AnnotatedOperation
 
 def test_export_powered_call_after_boundary_cancellation() -> None:
     """Keep the powered call exportable when another call cancels an input gate."""
-    program = QCProgram.from_openqasm_str(
-        """
+    source = """
         OPENQASM 3; include "stdgates.inc";
         gate pair a { s a; h a; }
         qubit[2] q;
         h q;
         sdg q[0]; pair q[0];
         pow(2) @ pair q[1];
-        """
-    ).to_qco()
-    program.run_pass_pipeline("quantum-ipo")
-    actual = Statevector.from_instruction(program.to_qiskit())
-    np.testing.assert_allclose(actual.data, [np.exp(1j * np.pi / 4), 0, 0, 0], atol=1e-12, rtol=0)
+    """
+    circuit = compile_program(source, output=OutputFormat.QISKIT, qco_pipeline="quantum-ipo")
+    (restored,) = qpy.load(BytesIO(compile_program(source, output=OutputFormat.QPY, qco_pipeline="quantum-ipo")))
+    for result in (circuit, restored):
+        actual = Statevector.from_instruction(result)
+        np.testing.assert_allclose(actual.data, [np.exp(1j * np.pi / 4), 0, 0, 0], atol=1e-12, rtol=0)
+
+
+def test_export_nested_power_bodies() -> None:
+    """Keep the inner exponent constant and the rotation angle bindable."""
+    program = QCProgram.from_mlir_str("""module {
+      func.func @main(%x: f64 {mqt.input_name = "x"}) attributes {mqt.entry_point} {
+        %two = arith.constant 2.0 : f64
+        %q = qc.alloc : !qc.qubit
+        qc.pow(%two) (%a = %q) {
+          qc.s %a : !qc.qubit
+          qc.pow(%two) (%b = %a) {
+            qc.h %b : !qc.qubit
+            qc.rx(%x) %b : !qc.qubit
+            qc.yield
+          } : !qc.qubit
+          qc.yield
+        } : !qc.qubit
+        qc.dealloc %q : !qc.qubit
+        return
+      }
+    }""")
+    actual = program.to_qiskit().assign_parameters({"x": 0.34})
+    expected = QuantumCircuit(1)
+    for _ in range(2):
+        expected.s(0)
+        for _ in range(2):
+            expected.h(0)
+            expected.rx(0.34, 0)
+    np.testing.assert_allclose(Operator(actual).data, Operator(expected).data, atol=1e-12, rtol=0)
 
 
 def test_export_negative_power_of_controlled_u() -> None:

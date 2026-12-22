@@ -215,10 +215,7 @@ private:
       for (auto call : calls) {
         auto* outer =
             findInverse(inner, *type, angle, ports, entry, call, atReturn);
-        // Moving an unmatched gate into a power turns a single powered
-        // call into a product that cannot be powered gate by gate.
-        if (outer == nullptr &&
-            (++misses > maxMisses || call->getParentOfType<PowOp>())) {
+        if (outer == nullptr && ++misses > maxMisses) {
           break;
         }
         matches.push_back(outer);
