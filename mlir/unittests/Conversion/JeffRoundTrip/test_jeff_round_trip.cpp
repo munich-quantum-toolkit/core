@@ -789,17 +789,28 @@ TEST_F(JeffRoundTripTest, CombinesPowersAcrossInvertedControls) {
                   auto [control, target] =
                       b.ctrl(args[0], args[1], [&](Value q) {
                         return b.pow(17.0, q, [&](Value t) {
-                          return b.rx(std::numbers::pi / 255., t);
+                          return b.rx(std::numbers::pi / 510., t);
                         });
                       });
                   return SmallVector{control, target};
                 }));
               });
-          return measureToRegister(b, result);
+          auto target = b.rx(std::numbers::pi / 2., result[1]);
+          return measureToRegister(b, {result[0], target});
         });
     ASSERT_TRUE(program);
+    ASSERT_TRUE(succeeded(verify(*program)));
+    ASSERT_TRUE(succeeded(qco::verifyLinearity(*program)));
     if (outer == 16.0) {
+      bool diagnosed = false;
+      ScopedDiagnosticHandler handler(
+          context.get(), [&](Diagnostic& diagnostic) {
+            diagnosed |= diagnostic.str().find("combined power exceeds") !=
+                         std::string::npos;
+            return success();
+          });
       EXPECT_TRUE(failed(convertQCOToJeff(*program)));
+      EXPECT_TRUE(diagnosed);
       continue;
     }
     ASSERT_TRUE(succeeded(convertQCOToJeff(*program)));
@@ -807,17 +818,49 @@ TEST_F(JeffRoundTripTest, CombinesPowersAcrossInvertedControls) {
     ASSERT_TRUE(program);
     auto gates =
         program->lookupSymbol<func::FuncOp>("main").getOps<mlir::jeff::RxOp>();
-    ASSERT_TRUE(llvm::hasSingleElement(gates));
-    auto rotation = *gates.begin();
-    EXPECT_EQ(rotation.getNumCtrls(), 1U);
-    EXPECT_EQ(rotation.getPower(), 255U);
-    EXPECT_EQ(rotation.getIsAdjoint(), outer > 0);
+    auto controlled = llvm::find_if(
+        gates, [](mlir::jeff::RxOp op) { return op.getNumCtrls() == 1; });
+    ASSERT_NE(controlled, gates.end());
+    EXPECT_EQ((*controlled).getPower(), 255U);
+    EXPECT_EQ((*controlled).getIsAdjoint(), outer > 0);
     ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
     ASSERT_TRUE(succeeded(qco::verifyLinearity(*program)));
-    // The active control applies a rotation of plus or minus pi.
+    // The final RX(pi/2) either cancels or doubles the controlled rotation.
     auto counts = qco::sample(mlir::mqt::getEntryPoint(*program), 1, 17);
     ASSERT_TRUE(succeeded(counts));
-    EXPECT_EQ((*counts)["11"], 1U);
+    EXPECT_EQ((*counts)[outer > 0 ? "01" : "11"], 1U);
+  }
+}
+
+TEST_F(JeffRoundTripTest, ZeroPowerCancelsOverflowInEitherOrder) {
+  for (const bool zeroFirst : {true, false}) {
+    SCOPED_TRACE(zeroFirst);
+    auto program = qco::QCOProgramBuilder::build(
+        context.get(), [&](qco::QCOProgramBuilder& b) {
+          auto result =
+              b.pow(zeroFirst ? 0.0 : 16.0, b.allocQubit(), [&](Value q) {
+                return b.pow(16.0, q, [&](Value t) {
+                  return b.pow(zeroFirst ? 16.0 : 0.0, t,
+                               [&](Value u) { return b.x(u); });
+                });
+              });
+          return b.measure(result).second;
+        });
+    ASSERT_TRUE(program);
+    ASSERT_TRUE(succeeded(verify(*program)));
+    ASSERT_TRUE(succeeded(qco::verifyLinearity(*program)));
+    ASSERT_TRUE(succeeded(convertQCOToJeff(*program)));
+    program = deserialize(context.get(), serialize(*program));
+    ASSERT_TRUE(program);
+    auto gates =
+        program->lookupSymbol<func::FuncOp>("main").getOps<mlir::jeff::XOp>();
+    ASSERT_TRUE(llvm::hasSingleElement(gates));
+    EXPECT_EQ((*gates.begin()).getPower(), 0U);
+    ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
+    ASSERT_TRUE(succeeded(qco::verifyLinearity(*program)));
+    auto counts = qco::sample(mlir::mqt::getEntryPoint(*program), 1, 17);
+    ASSERT_TRUE(succeeded(counts));
+    EXPECT_EQ((*counts)["0"], 1U);
   }
 }
 

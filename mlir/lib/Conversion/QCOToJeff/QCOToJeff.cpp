@@ -75,6 +75,7 @@
 #include "llvm/Support/JSON.h"
 #include "llvm/Support/raw_ostream.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -268,7 +269,8 @@ static LogicalResult exportGate(IRRewriter& rewriter, UnitaryOpInterface root) {
   auto gate = root;
   size_t numControls = 0;
   bool inverse = false;
-  uint8_t power = 1;
+  constexpr double powerOverflow = std::numeric_limits<uint8_t>::max() + 1.;
+  double magnitude = 1.;
   // Each nested unitary takes every body argument in order. Controls
   // therefore form a prefix even when an inverse or power encloses them.
   while (isa<CtrlOp, InvOp, PowOp>(gate.getOperation())) {
@@ -278,15 +280,13 @@ static LogicalResult exportGate(IRRewriter& rewriter, UnitaryOpInterface root) {
       if (!exponent || !mqt::isIntegerExponent(*exponent)) {
         return pow.emitOpError("jeff requires an integer exponent");
       }
-      const auto combined = power * *exponent;
-      if (std::abs(combined) > std::numeric_limits<uint8_t>::max()) {
-        return pow.emitOpError(
-            "combined power exceeds the binary jeff gate limit of 255");
-      }
-      if (combined < 0) {
+      // A later zero exponent can still make the whole chain an identity.
+      // Bound both factors before multiplying even for very large exponents.
+      const auto factor = std::min(std::abs(*exponent), powerOverflow);
+      magnitude = std::min(magnitude * factor, powerOverflow);
+      if (*exponent < 0) {
         inverse = !inverse;
       }
-      power = static_cast<uint8_t>(std::abs(combined));
     } else if (isa<InvOp>(gate)) {
       inverse = !inverse;
     }
@@ -297,6 +297,11 @@ static LogicalResult exportGate(IRRewriter& rewriter, UnitaryOpInterface root) {
     }
     mqt::hoistSupportingOpsBefore(body, gate, root, rewriter);
   }
+  if (magnitude == powerOverflow) {
+    return root.emitOpError(
+        "combined power exceeds the binary jeff gate limit of 255");
+  }
+  const auto power = static_cast<uint8_t>(magnitude);
   if (numControls > MAX_JEFF_CONTROLS) {
     return root.emitOpError(
         "control count exceeds the binary jeff gate limit of 255");
