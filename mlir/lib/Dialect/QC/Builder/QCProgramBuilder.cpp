@@ -151,7 +151,20 @@ QCProgramBuilder::liftControlFlow(OpBuilder& builder,
   if (!regionOp.getRegion().hasOneBlock()) {
     std::ignore = eraseUnreachableBlocks(rewriter, regionOp->getRegions());
     DominanceInfo dominance;
-    ControlFlowToSCFTransformation transformation;
+    struct QCControlFlow final : ControlFlowToSCFTransformation {
+      Value getUndefValue(Location loc, OpBuilder& builder,
+                          Type type) override {
+        // A lifted branch may need a placeholder for a value used only on
+        // another path. Give it a concrete value that exporters can represent.
+        if (type.isIntOrIndexOrFloat()) {
+          return arith::ConstantOp::create(builder, loc,
+                                           builder.getZeroAttr(type));
+        }
+        return ControlFlowToSCFTransformation::getUndefValue(loc, builder,
+                                                             type);
+      }
+    };
+    QCControlFlow transformation;
     if (failed(transformCFGToSCF(regionOp.getRegion(), transformation,
                                  dominance))) {
       return regionOp.emitError("cannot structure control flow");

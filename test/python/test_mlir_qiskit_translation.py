@@ -5061,6 +5061,20 @@ def test_snapshot_export_survives_cleanup() -> None:
     assert sample(restored, shots=1, seed=1) == {"1": 1}
 
 
+def test_list_loop_with_conditional_break() -> None:
+    """Stop after the first odd iteration instead of flipping the qubit twice."""
+    circuit = QuantumCircuit(1, 1)
+    with circuit.for_loop([0, 1, 3], None, None, None, None, label=None) as index:
+        circuit.rx(np.pi * index, 0)
+        circuit.measure(0, 0)
+        with circuit.if_test((circuit.clbits[0], True)):
+            circuit.break_loop()
+
+    program = QCProgram.from_qiskit(circuit)
+    assert sample(program.copy(), shots=2, seed=1) == {"1": 2}
+    assert sample(program.to_qiskit(), shots=2, seed=1) == {"1": 2}
+
+
 @pytest.mark.parametrize("values", [list(range(70)), [i * i for i in range(70)]])
 def test_shallow_list_loop_with_jump_exports(values: list[int]) -> None:
     """Generated dispatch has bounded depth for both regular and irregular lists."""
