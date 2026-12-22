@@ -1785,7 +1785,7 @@ void translateCircuit(mlir::qc::QCProgramBuilder& builder,
                      definitionQubits, definitionClbits, allQubits,
                      classicalBits, localParameters, globalParameters,
                      gateState, definitionDepth + 1U, controlFlowDepth,
-                     variables);
+                     variables, gateDefinition);
   };
   const auto translateGate = [&](size_t index, const Instruction& instruction) {
     const auto& definition =
@@ -2403,11 +2403,12 @@ static void validateInstruction(const Instruction& instruction,
           "Qiskit instruction references an invalid classical bit");
     }
   }
+  // Generic instructions expand recursively under the same gate constraints.
   if (gateDefinition && instruction.kind != OperationKind::Gate &&
-      instruction.kind != OperationKind::Unitary) {
+      instruction.kind != OperationKind::Unitary &&
+      instruction.kind != OperationKind::Unknown) {
     throw std::runtime_error(
-        "Qiskit Gate definitions may contain only Gate and "
-        "unitary operations");
+        "Qiskit Gate definitions may contain only unitary operations");
   }
   if (native &&
       (instruction.kind == OperationKind::Unknown ||
