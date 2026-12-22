@@ -140,8 +140,9 @@ MQT Core 4.2.
 #### Devices and SDKs
 
 - ✨ Sample source or compiled programs with `sample(..., target=device)` and
-  get counts in program order. Run trusted QIR directly on DDSIM with `sample`
-  or `simulate`. ([#3862]) ([**@burgholzer**])
+  get counts in program order. Pass paths to trusted QIR files (`.ll` or `.bc`)
+  directly to `sample` or `simulate` for execution on DDSIM. ([#3862])
+  ([**@burgholzer**])
 - ✨ Set the size of an independent simulator session with
   `ddsim.open_device(num_qubits=...)` or `qdmi::openDDSIMDevice` and allocate
   sites on demand. ([#3031], [#3193]) ([**@burgholzer**])
@@ -487,11 +488,16 @@ MQT Core 4.2.
   entry-phase policy to `normalizeGlobalPhases`. ([#3945]) ([**@burgholzer**])
 - 💥 Use `dd::Package::makeGateDD(matrix, targets, controls)` with flat
   row-major entries in place of fixed-arity C++ gate builders and the QCO DD
-  adapter. ([#3477], [#3697]) ([**@burgholzer**])
+  adapter. `dd::Controls` changed from `std::set` to `std::vector`. Pass
+  controls in any order and keep all control and target indices distinct.
+  ([#3477], [#3697], [#3935]) ([**@burgholzer**])
 - 💥 Replace `dd::CMat` and `dd::getMatrix` with a flat row-major `dd::CVec` and
   `dd::getMatrixEntries`. Pass a flat span or a dimension and entry callback to
   `makeDDFromMatrix`. Python matrices stay two-dimensional. ([#3820])
   ([**@burgholzer**])
+- 💥 Replace `dd::getSparseVector` and `dd::getSparseMatrix` with callbacks
+  passed to `dd::traverseVector` and `dd::traverseMatrix` to visit nonzero
+  entries without building a dense array. ([#3477]) ([**@burgholzer**])
 - 💥 Replace `dd::RealNumberUniqueTable` with `dd::ComplexTable`. Read weight
   components with `dd::Complex::real()` and `dd::Complex::imag()`. ([#3491])
   ([**@burgholzer**])
@@ -643,6 +649,8 @@ MQT Core 4.2.
 
 #### `jeff` and SDK interoperability
 
+- 🐛 Export classical and quantum switches to `jeff` without a compilation
+  target. ([#4025]) ([**@burgholzer**])
 - 🐛 Preserve `jeff` branch and loop inputs, narrow integer arithmetic, signed
   comparisons and calls with mixed results. Skip unreachable helpers before
   export. ([#3524], [#3610], [#3989], [#3999]) ([**@burgholzer**],
@@ -683,6 +691,8 @@ MQT Core 4.2.
   [**@simon1hofmann**])
 - 🐛 Propagate malformed provider results as errors during Catalyst execution.
   ([#3047]) ([**@burgholzer**])
+- 🐛 Prevent crashes when loading CUDA-Q and MQT Core in either order on Apple
+  silicon. ([#4026]) ([**@simon1hofmann**])
 
 #### Jobs and simulation
 
@@ -741,6 +751,9 @@ MQT Core 4.2.
   and `from_bytes`. ([#3477]) ([**@burgholzer**])
 - 🔥 Remove `dd::Package::reduceAncillae` and `dd::Package::reduceGarbage`.
   ([#3477]) ([**@burgholzer**])
+- 🔥 Remove `dd/MatrixComparison.hpp`, including `dd::compareToIdentity` and
+  `dd::isCloseToDiagonal`. These Frobenius distance checks have no direct
+  replacement. ([#3477]) ([**@burgholzer**])
 - 🔥 Remove `mqt.core.__version__` and `mqt.core.version_info`. Query the
   installed distribution with `importlib.metadata.version("mqt.core")`.
   ([#3245]) ([**@denialhaag**])
@@ -2398,6 +2411,8 @@ for previous changelogs._
 
 <!-- PR links (sorted by PR number in descending order) -->
 
+[#4026]: https://github.com/munich-quantum-toolkit/core/pull/4026
+[#4025]: https://github.com/munich-quantum-toolkit/core/pull/4025
 [#4021]: https://github.com/munich-quantum-toolkit/core/pull/4021
 [#4020]: https://github.com/munich-quantum-toolkit/core/pull/4020
 [#4009]: https://github.com/munich-quantum-toolkit/core/pull/4009
