@@ -1226,6 +1226,25 @@ TEST_F(JeffRoundTripTest, RotatesRegisterAtRuntimeSplitPosition) {
   }
 }
 
+TEST_F(JeffRoundTripTest, PreservesRegisterOrderWhenExtractingInReverse) {
+  auto program = qco::QCOProgramBuilder::build(
+      context.get(), [](qco::QCOProgramBuilder& b) {
+        auto [rest, high] = b.qtensorExtract(b.qtensorAlloc(2), 1);
+        auto [empty, low] = b.qtensorExtract(rest, 0);
+        auto reg = b.qtensorInsert(b.x(high), empty, 1);
+        b.qtensorDealloc(b.qtensorInsert(b.z(low), reg, 0));
+        return SmallVector<Value>{};
+      });
+  ASSERT_TRUE(program);
+  ASSERT_TRUE(succeeded(convertQCOToJeff(*program)));
+  program = deserialize(context.get(), serialize(*program));
+  ASSERT_TRUE(program);
+  ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
+  auto counts = qco::sample(mlir::mqt::getEntryPoint(*program), 1, 1);
+  ASSERT_TRUE(succeeded(counts));
+  EXPECT_EQ(counts->at("10"), 1);
+}
+
 TEST_F(JeffRoundTripTest, ReleasesUnknownStatesWithoutAssumingZero) {
   auto program = qco::QCOProgramBuilder::build(
       context.get(), [](qco::QCOProgramBuilder& b) {
