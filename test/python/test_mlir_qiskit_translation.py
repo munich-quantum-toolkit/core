@@ -1657,6 +1657,29 @@ def test_scalar_gate_definition_with_controlled_phase() -> None:
     assert np.allclose(Operator(bound).data, np.diag(np.exp(1j * np.array([0.3, 0.6]))))
 
 
+def test_controlled_empty_scalar_gate() -> None:
+    """An empty scalar definition remains the identity under a control."""
+    circuit = QuantumCircuit(1)
+    circuit.append(AnnotatedOperation(QuantumCircuit(0).to_gate(), ControlModifier(1)), [0])
+    restored = QCProgram.from_qiskit(circuit).to_qiskit()
+    np.testing.assert_allclose(Operator(restored).data, np.eye(2), atol=1e-12, rtol=0)
+
+
+def test_controlled_power_of_nested_scalar_gate() -> None:
+    """Take the principal root of the total phase, including nested definitions."""
+    inner = QuantumCircuit(0, global_phase=2.0)
+    outer = QuantumCircuit(0, global_phase=2.0)
+    outer.append(inner.to_gate(), [])
+    circuit = QuantumCircuit(1)
+    circuit.append(AnnotatedOperation(outer.to_gate(), [PowerModifier(0.5), ControlModifier(1)]), [0])
+
+    direct = QCProgram.from_qiskit(circuit).to_qiskit()
+    (restored,) = qpy.load(BytesIO(compile_program(circuit, output=OutputFormat.QPY)))
+    expected = np.diag([1, np.exp(1j * (2.0 - np.pi))])
+    for result in (direct, restored):
+        np.testing.assert_allclose(Operator(result).data, expected, atol=1e-12, rtol=0)
+
+
 def test_gate_rejects_reset_inside_instruction() -> None:
     """Enforce unitarity through nested Instruction definitions."""
     inner = QuantumCircuit(1)
