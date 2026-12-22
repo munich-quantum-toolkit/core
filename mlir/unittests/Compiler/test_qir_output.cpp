@@ -738,6 +738,22 @@ result = temporary;
   }
 }
 
+TEST_F(CompilerPipelineTest, BaseProfilePreservesSparseRegisterOrder) {
+  auto qc = value(QCProgram::fromOpenQASMString(R"qasm(OPENQASM 3.0;
+    include "stdgates.inc";
+    qubit[65536] q;
+    x q[65535];
+    z q[1];
+  )qasm"));
+  auto qir = value(std::move(qc).intoQIR(QIRProfile::Base));
+  auto bitcode = value(std::move(qir).intoLLVMIR(PayloadEncoding::Binary));
+  auto restored = value(QCProgram::fromQIRString(bitcode));
+  auto program = value(std::move(restored).intoQCO());
+  const auto counts =
+      value(qco::sample(mlir::mqt::getEntryPoint(program.module()), 1, 42));
+  EXPECT_EQ(counts, (std::map<std::string, size_t>{{"10", 1}}));
+}
+
 TEST_F(CompilerPipelineTest, BaseProfileLowersCompleteTensorLifetime) {
   auto program = QCOProgram::fromMLIRString(R"mlir(module {
     func.func @main() -> i1 attributes {mqt.entry_point} {

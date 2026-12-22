@@ -444,11 +444,11 @@ struct ConvertMemRefAllocOp final
     }
     auto& state = getState();
     auto loc = op.getLoc();
-    if (state.profile == QIRProfile::Base) {
-      // Base assigns qubits on first use.
-      state.registerQubits.try_emplace(op.getResult());
-      rewriter.eraseOp(op);
-      return success();
+    if (state.profile == QIRProfile::Base &&
+        (!type.hasStaticShape() ||
+         !collectStaticElements(op, state.registerQubits[op.getResult()]))) {
+      return op.emitError("QIR Base Profile requires constant indices into "
+                          "statically allocated qubit registers");
     }
     const auto constant = [&](int64_t n) {
       return LLVM::ConstantOp::create(rewriter, loc, rewriter.getI64Type(), n)
@@ -513,22 +513,16 @@ struct ConvertMemRefLoadOp final : StatefulOpConversionPattern<memref::LoadOp> {
     auto& state = getState();
     auto it = state.registerQubits.find(op.getMemref());
     const auto index = getConstantIntValue(op.getIndices().front());
-    if (state.profile == QIRProfile::Base &&
-        (it == state.registerQubits.end() || !index ||
-         ShapedType::isDynamic(shape.front()))) {
-      return op.emitError("QIR Base Profile requires constant indices into "
-                          "statically allocated qubit registers");
-    }
     if (it != state.registerQubits.end()) {
       if (*index < 0 || *index >= shape.front()) {
         return op.emitError("qubit-register index is out of bounds");
       }
-      auto& qubit = it->second[*index];
-      if (!qubit) {
-        qubit = allocateStaticQubit(state, op.getLoc(), rewriter);
-      }
-      rewriter.replaceOp(op, qubit);
+      rewriter.replaceOp(op, it->second.at(*index));
       return success();
+    }
+    if (state.profile == QIRProfile::Base) {
+      return op.emitError("QIR Base Profile requires a statically allocated "
+                          "qubit register");
     }
     rewriter.replaceOp(op, loadPointer(op, adaptor.getMemref(),
                                        adaptor.getIndices().front(), rewriter));
