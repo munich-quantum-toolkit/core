@@ -66,9 +66,12 @@
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 #include "mlir/Transforms/RegionUtils.h"
 
+#include "llvm/ADT/APInt.h"
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SmallBitVector.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/StringSwitch.h"
@@ -206,7 +209,118 @@ namespace {
 /// Region exits return the final array for each mutable capture.
 struct ExportState {
   DenseMap<Value, Value> arrays;
+  DenseMap<Value, Value> loopStorage;
   DenseMap<Operation*, SmallVector<Value>> captures;
+
+  static bool isStorage(Value value) {
+    return isa<cbit::RegisterType, MemRefType>(value.getType());
+  }
+
+  static bool readsStorage(Operation* user) {
+    return isa<cbit::ReadOp, cbit::LoadOp, memref::LoadOp, func::ReturnOp>(
+        user);
+  }
+
+  // A dynamic exchange can keep both references live if the loop and all
+  // subsequent uses only observe their contents. An unknown use can write
+  // through either alias, which value-based arrays cannot represent.
+  static bool readOnlyExchange(Operation* op) {
+    for (auto& region : op->getRegions()) {
+      auto& body = region.front();
+      auto* terminator = body.getTerminator();
+      // A reference from outside the carried tuple could have other writers.
+      if (llvm::any_of(terminator->getOperands(), [&](Value value) {
+            auto arg = dyn_cast<BlockArgument>(value);
+            return isStorage(value) && (!arg || arg.getOwner() != &body);
+          })) {
+        return false;
+      }
+      if (llvm::any_of(body.getArguments(), [&](Value arg) {
+            return isStorage(arg) &&
+                   llvm::any_of(arg.getUsers(), [&](Operation* user) {
+                     return user != terminator && !readsStorage(user);
+                   });
+          })) {
+        return false;
+      }
+    }
+    return llvm::all_of(op->getResults(), [](Value result) {
+      return !isStorage(result) ||
+             llvm::all_of(result.getUsers(), readsStorage);
+    });
+  }
+
+  /// A loop can exchange mutable references. Track which result contains
+  /// each original allocation so all subsequent uses see its last update.
+  LogicalResult trackStorage(Operation* op, ValueRange inputs,
+                             const std::optional<APInt>& trips,
+                             IRRewriter& rewriter) {
+    llvm::SmallDenseSet<Value> storage;
+    bool liveAfter = false;
+    bool readOnlyAfter = true;
+    for (auto input : inputs) {
+      if (!isStorage(input)) {
+        continue;
+      }
+      if (!storage.insert(input).second) {
+        return op->emitError("jeff cannot carry the same storage twice");
+      }
+      for (auto* user : input.getUsers()) {
+        if (op->isProperAncestor(user)) {
+          return op->emitError("jeff cannot capture loop-carried storage");
+        }
+        auto* owner = op->getBlock()->findAncestorOpInBlock(*user);
+        if (owner != nullptr && owner != op && op->isBeforeInBlock(owner)) {
+          liveAfter = true;
+          readOnlyAfter = readOnlyAfter && readsStorage(user);
+        }
+      }
+    }
+    if (storage.empty()) {
+      return success();
+    }
+    if (!trips) {
+      if (liveAfter && (!readOnlyAfter || !readOnlyExchange(op))) {
+        return op->emitError("jeff cannot resolve storage aliases after a "
+                             "dynamic loop");
+      }
+      return success();
+    }
+
+    // Follow each cycle once, independent of the number of iterations.
+    auto loop = cast<scf::ForOp>(op);
+    llvm::SmallBitVector seen(loop.getNumResults());
+    SmallVector<unsigned> cycle;
+    auto yielded = loop.getBody()->getTerminator()->getOperands();
+    for (auto result : loop.getResults()) {
+      auto index = result.getResultNumber();
+      if (seen.test(index) || !storage.contains(inputs[index])) {
+        continue;
+      }
+      cycle.clear();
+      do {
+        if (seen.test(index)) {
+          return loop.emitError("jeff requires distinct loop-carried storage");
+        }
+        seen.set(index);
+        cycle.push_back(index);
+        auto arg = dyn_cast<BlockArgument>(yielded[index]);
+        if (!arg || arg.getOwner() != loop.getBody()) {
+          return loop.emitError("jeff requires a permutation of loop-carried "
+                                "storage");
+        }
+        index = arg.getArgNumber() - 1;
+      } while (index != result.getResultNumber());
+      const auto shift = trips->urem(cycle.size());
+      for (auto [i, position] : llvm::enumerate(cycle)) {
+        auto output = loop.getResult(position);
+        auto input = inputs[cycle[(i + shift) % cycle.size()]];
+        loopStorage[output] = input;
+        rewriter.replaceAllUsesWith(output, input);
+      }
+    }
+    return success();
+  }
 
   /// Make the implicit captures into trailing arguments shared by all
   /// branches. Do this before dialect conversion can detach source blocks.
@@ -375,7 +489,7 @@ static LogicalResult exportQubits(ModuleOp moduleOp, ExportState& state) {
   IRRewriter rewriter(moduleOp.getContext());
   auto sourceQubit = QubitType::get(moduleOp.getContext());
   auto qubit = jeff::QubitType::get(moduleOp.getContext());
-  SmallVector<Operation*> structuredOps;
+  SmallVector<std::pair<Operation*, std::optional<APInt>>> structuredOps;
   auto result = moduleOp->walk<WalkOrder::PreOrder>([&](Operation* op)
                                                         -> WalkResult {
     rewriter.setInsertionPoint(op);
@@ -421,7 +535,13 @@ static LogicalResult exportQubits(ModuleOp moduleOp, ExportState& state) {
     } else if (isa<func::FuncOp, func::CallOp, qco::CallOp, qtensor::ExtractOp,
                    IfOp, scf::IfOp, scf::ForOp, scf::WhileOp>(op)) {
       if (isa<IfOp, scf::IfOp, scf::ForOp, scf::WhileOp>(op)) {
-        structuredOps.push_back(op);
+        // An enclosing capture will replace constant bounds with block
+        // arguments. Record the trip count while they are still visible.
+        auto loop = dyn_cast<scf::ForOp>(op);
+        structuredOps.emplace_back(
+            op, loop && llvm::any_of(loop.getInitArgs(), ExportState::isStorage)
+                    ? loop.getStaticTripCount()
+                    : std::nullopt);
       }
       convertBoundaryTypes(op, sourceQubit, qubit);
       return WalkResult::advance();
@@ -435,12 +555,19 @@ static LogicalResult exportQubits(ModuleOp moduleOp, ExportState& state) {
   }
   // A later sink can replace a measurement whose bit is used in a region.
   // Collect captures in preorder once all such replacements are complete.
-  for (auto* op : structuredOps) {
+  for (auto& [op, trips] : structuredOps) {
     if (isa<IfOp, scf::IfOp>(op)) {
       state.capture(op, {&op->getRegion(1), &op->getRegion(0)});
-    } else if (isa<scf::ForOp>(op)) {
+    } else if (auto loop = dyn_cast<scf::ForOp>(op)) {
+      if (failed(state.trackStorage(op, loop.getInitArgs(), trips, rewriter))) {
+        return failure();
+      }
       state.capture(op, {&op->getRegion(0)});
     } else {
+      if (failed(state.trackStorage(op, cast<scf::WhileOp>(op).getInits(),
+                                    trips, rewriter))) {
+        return failure();
+      }
       state.capture(op, {&op->getRegion(0), &op->getRegion(1)});
     }
   }
@@ -622,7 +749,14 @@ struct RegionValues {
         found->second = result;
       }
     }
-    rewriter.replaceOp(op, results.take_front(op->getNumResults()));
+    auto explicitResults = results.take_front(op->getNumResults());
+    for (auto [value, result] :
+         llvm::zip_equal(op->getResults(), explicitResults)) {
+      if (auto storage = state.loopStorage.lookup(value)) {
+        state.arrays[storage] = result;
+      }
+    }
+    rewriter.replaceOp(op, explicitResults);
   }
 };
 
