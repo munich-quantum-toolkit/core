@@ -574,7 +574,7 @@ TEST(CompilerQDMIAdapterTest,
     const auto resetExporter =
         llvm::scope_exit([] { mlir::setQPYExporter(nullptr); });
     mlir::setQPYExporter(
-        +[](mlir::QCProgram program) -> llvm::Expected<std::string> {
+        +[](mlir::QCProgram program) -> llvm::Expected<mlir::QPYExport> {
           const auto expectedLayout =
               mlir::mqt::QubitLayout{
                   .initial = {0},
@@ -582,7 +582,7 @@ TEST(CompilerQDMIAdapterTest,
               }
                   .toAttr(program.module().getContext());
           EXPECT_EQ(program.module()->getAttr("mqt.layout"), expectedLayout);
-          return std::string("fake QPY payload");
+          return mlir::QPYExport{.payload = "fake QPY payload", .rawWidth = 0};
         });
     formats = {QDMI_PROGRAM_FORMAT_QASM3, QDMI_PROGRAM_FORMAT_QPY};
     auto program = parseQC("OPENQASM 3; include \"stdgates.inc\"; x $0;");

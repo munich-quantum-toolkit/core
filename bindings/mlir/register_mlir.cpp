@@ -1255,13 +1255,16 @@ sample(PythonInputTypes& types, const nb::handle program, size_t shots,
   });
 }
 
-[[nodiscard]] static llvm::Expected<std::string>
+[[nodiscard]] static llvm::Expected<mlir::QPYExport>
 exportQPY(mlir::QCProgram program) {
   const nb::gil_scoped_acquire acquire;
   try {
     auto circuit = bindings::qiskit::exportCircuitForQPY(std::move(program));
     auto data = nb::cast<nb::bytes>(writeQPY(circuit));
-    return std::string(data.c_str(), data.size());
+    return mlir::QPYExport{
+        .payload = std::string(data.c_str(), data.size()),
+        .rawWidth = nb::cast<size_t>(circuit.attr("num_clbits")),
+    };
   } catch (const nb::python_error& error) {
     // A Python failure does not mean that the target rejects the program.
     return llvm::createStringError(error.what());

@@ -164,6 +164,10 @@ before temporary bits. The result layout discards the temporary bits when
 decoding samples. Ordinary OpenQASM exports retain explicit outputs when the
 program uses temporary storage.
 
+A QPY circuit may need temporary classical bits for intermediate measurements.
+These bits precede the program outputs in Qiskit bit order. The compiled
+program's result layout omits them when decoding samples.
+
 When device measurement order differs from the program's output order, the
 compiled program stores a {py:class}`~mqt.core.mlir.ResultLayout` describing the
 mapping. `sample` applies it for you. QDMI jobs return raw device results. Keep

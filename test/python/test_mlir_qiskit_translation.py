@@ -64,6 +64,8 @@ from mqt.core.mlir import (
     TargetEnvironment,
     VerificationVerdict,
     compile_program,
+    decode_counts,
+    decode_shots,
     sample,
     serialize_program,
     simulate,
@@ -6341,6 +6343,29 @@ def test_qpy_compilation_and_native_readout() -> None:
     assert isinstance(program.payload, bytes)
     restored = qpy.load(BytesIO(program.payload))[0]
     assert restored.count_ops() == {"x": 1, "measure": 2}
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ("x $0; measure $0; reset $0;", ""),
+        ("bit c; x $0; measure $0; reset $0; c = measure $0;", "0"),
+        ("bit[2] c; x $0; measure $0; reset $0; c[0] = measure $0; x $0; c[1] = measure $0;", "10"),
+    ],
+)
+def test_qpy_readout_omits_temporary_measurements(body: str, expected: str) -> None:
+    """Decode only the declared output when an earlier measurement needs storage."""
+    target = CompilerTarget.from_device(open_ddsim_device(1))
+    environment = TargetEnvironment(target, PayloadSpecification.from_program_format(ProgramFormat.QPY))
+    source = QCProgram.from_openqasm_str(f'OPENQASM 3; include "stdgates.inc"; {body}')
+    program = serialize_program(source, target=environment)
+    assert isinstance(program.payload, bytes)
+    restored = qpy.load(BytesIO(program.payload))[0]
+    counts = sample(restored, shots=1)
+    assert counts == {expected + "1": 1}
+    assert program.result_width == len(expected)
+    assert decode_counts(counts, program.result_width, 1, program.result_layout) == {expected: 1}
+    assert decode_shots(list(counts), program.result_width, 1, program.result_layout) == [expected]
 
 
 @pytest.mark.parametrize("program_format", [ProgramFormat.QASM3, ProgramFormat.QPY])
