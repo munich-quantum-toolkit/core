@@ -2259,13 +2259,6 @@ struct ControlSelection {
   [[nodiscard]] bool includes(CtrlOp op) const {
     return op.getNumQubits() >= minQubits && op.getNumControls() >= minControls;
   }
-
-  // Distribute outer controls first. Otherwise they also control auxiliary
-  // gates introduced by synthesis, such as the Hadamards in a Toffoli.
-  [[nodiscard]] bool hasEnclosingControl(CtrlOp op) const {
-    auto outer = op->getParentOfType<CtrlOp>();
-    return outer && includes(outer);
-  }
 };
 
 template <typename ModifierOp>
@@ -2302,7 +2295,7 @@ struct DecomposeControlledGatePattern final : OpRewritePattern<CtrlOp> {
 
   LogicalResult matchAndRewrite(CtrlOp op,
                                 PatternRewriter& rewriter) const override {
-    if (!selection_.includes(op) || selection_.hasEnclosingControl(op)) {
+    if (!selection_.includes(op)) {
       return failure();
     }
     if (isWithinTargetNativeUnitary(op, target_, staticSites_)) {
@@ -2656,9 +2649,6 @@ protected:
       const bool compare = alternative != nullptr && !*alternative;
       ToffoliPairs pairs(alternative == nullptr), products(true);
       getOperation().walk([&](CtrlOp op) {
-        if (selection.hasEnclosingControl(op)) {
-          return;
-        }
         if (op.getNumQubits() <= 3) {
           if (minQubits == 3 && minControls <= 2) {
             pairs.visit(op, nativeTarget, sites);

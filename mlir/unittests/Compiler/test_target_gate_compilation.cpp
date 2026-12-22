@@ -110,8 +110,10 @@ TEST_F(CompilerPipelineTest, TargetPipelinesCompileCompositeGates) {
     auto input = std::move(*qc).intoQCO();
     ASSERT_TRUE(mlir::succeeded(input));
     auto reference = input->copy();
-    ASSERT_TRUE(
-        mlir::succeeded(reference.runPassPipeline("inline,symbol-dce")));
+    // The verifier can handle separate controls without materializing a
+    // dense matrix for the entire controlled composite.
+    ASSERT_TRUE(mlir::succeeded(
+        reference.runPassPipeline("inline,symbol-dce,unroll-modifiers")));
     for (const bool synthesisOnly : {false, true}) {
       SCOPED_TRACE(synthesisOnly);
       auto program = input->copy();
@@ -134,6 +136,13 @@ include "stdgates.inc";
 gate turn a, b { cx b, a; ry(1.2) b; rz(0.7) b; gphase(0.5); }
 qubit[5] q;
 ctrl @ inv @ ctrl @ ctrl @ inv @ turn q[0], q[1], q[2], q[3], q[4];
+)",
+        5);
+  check(R"(OPENQASM 3;
+include "stdgates.inc";
+gate pair a, b, c { ccx a, b, c; ccx b, c, a; }
+qubit[5] q;
+ctrl(2) @ pair q[0], q[1], q[2], q[3], q[4];
 )",
         5);
   for (const auto [modifier, entangler] : {

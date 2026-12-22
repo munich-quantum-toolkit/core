@@ -490,6 +490,19 @@ protected:
       patterns.add(+[](qco::PowOp op, PatternRewriter& rewriter) {
         return unrollModifier(op, rewriter);
       });
+      // Expose adjoints and combine nested controls before synthesis can
+      // introduce auxiliary gates inside an enclosing control.
+      if (target) {
+        patterns.add(+[](qco::InvOp op, PatternRewriter& rewriter) {
+          return unrollModifier(op, rewriter);
+        });
+        patterns.add(+[](qco::CtrlOp op, PatternRewriter& rewriter) {
+          if (op.getBody()->getOps<qco::CtrlOp>().empty()) {
+            return failure();
+          }
+          return unrollModifier(op, rewriter);
+        });
+      }
       qco::CtrlOp::getOptimizationPatterns(patterns, &getContext());
       qco::InvOp::getLoweringPatterns(patterns, &getContext());
       qco::populateFixedGatePatterns(patterns);

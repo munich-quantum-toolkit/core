@@ -1236,9 +1236,6 @@ populateTargetMapping(OpPassManager& pm, const CompilerTarget& target,
   // Keep native controlled U bodies; distribute other composites for lowering.
   if (unroll) {
     pm.addPass(mqt::createUnrollModifiers());
-    // Splitting an inverse can leave adjoints on individual symbolic gates.
-    // Lower them before mapping and synthesis need their native forms.
-    pm.addPass(mqt::createLowerQuantumModifiers());
   }
   if (pipeline == TargetPipeline::Compile &&
       target.connectivityKind() ==
