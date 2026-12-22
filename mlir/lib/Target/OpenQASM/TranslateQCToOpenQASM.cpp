@@ -2013,18 +2013,22 @@ private:
     return success();
   }
 
+  bool isFusedStore(cbit::StoreOp store) const {
+    return measurementStores.lookup(store.getValue().getDefiningOp()) == store;
+  }
+
   // A register snapshot may be reused by disjoint conditions. Inline the
   // reads only if the register is unchanged through the last comparison.
   bool unchanged(Value reg, Operation* read, Operation* last) const {
     if (read->getBlock() != last->getBlock() || !read->isBeforeInBlock(last)) {
       return false;
     }
-    // A fused measurement writes its destination at the measurement,
-    // even if the original store follows the condition.
-    Operation* sourceStore = measurementStores.lookup(read);
+    // Count each fused write at its measurement, even when another
+    // measurement has moved ahead of the original store.
     for (auto* operation = read->getNextNode(); operation != last;
          operation = operation->getNextNode()) {
-      if (operation == sourceStore) {
+      if (auto store = dyn_cast<cbit::StoreOp>(operation);
+          store && isFusedStore(store)) {
         continue;
       }
       if (auto store = measurementStores.lookup(operation);
@@ -3170,8 +3174,7 @@ private:
     if (failed(target)) {
       return failure();
     }
-    if (auto measurement = store.getValue().getDefiningOp<qc::MeasureOp>();
-        measurement && measurementStores.lookup(measurement) == store) {
+    if (isFusedStore(store)) {
       return success();
     }
     if (version2_) {
@@ -3481,8 +3484,7 @@ private:
         continue;
       }
       auto store = dyn_cast<cbit::StoreOp>(operation);
-      if (!store ||
-          measurementStores.lookup(store.getValue().getDefiningOp()) != store) {
+      if (!store || !isFusedStore(store)) {
         return fail(&operation,
                     "operation is not permitted in an OpenQASM 2 if");
       }

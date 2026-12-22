@@ -198,6 +198,33 @@ TEST_F(CompilerPipelineTest, OpenQASMFeedbackAfterMeasurementLifting) {
   EXPECT_TRUE(stale);
 }
 
+TEST_F(CompilerPipelineTest, OpenQASM2FeedbackOnLatestLiftedMeasurement) {
+  auto program = QCProgram::fromOpenQASMString(R"qasm(
+    OPENQASM 2.0;
+    include "qelib1.inc";
+    qreg q[3];
+    creg c[1];
+    creg d[1];
+    x q[1];
+    barrier q;
+    cx q[0], q[2];
+    cx q[1], q[2];
+    measure q[0] -> c;
+    measure q[1] -> c;
+    if (c == 1) x q[2];
+    measure q[2] -> d;
+  )qasm");
+  MQT_ASSERT_SUCCESS(program);
+  auto qco = std::move(*program).intoQCO();
+  MQT_ASSERT_SUCCESS(qco);
+  ASSERT_TRUE(succeeded(qco->runPassPipeline("measurement-lifting")));
+  auto lifted = std::move(*qco).intoQC();
+  MQT_ASSERT_SUCCESS(lifted);
+  auto output = std::move(*lifted).intoOpenQASM2();
+  MQT_ASSERT_SUCCESS(output);
+  expectSampleAfterReimport(*output, "01");
+}
+
 TEST_F(CompilerPipelineTest, OpenQASM3PreservesSyndromeChange) {
   auto program = QCProgram::fromOpenQASMString(R"qasm(
     OPENQASM 3;
