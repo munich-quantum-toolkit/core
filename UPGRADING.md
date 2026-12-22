@@ -6,8 +6,8 @@ Choose your version for highlights and migration steps. The
 ## [4.3.0]
 
 MQT Core 4.3 cut [compilation time](#gate-counts-and-compilation-time) by
-**81.1%** on QASMBench Medium compared with 4.2.1. All 23 circuits compiled
-faster on every topology we tested.
+**81.1%** on QASMBench Medium compared with 4.2.1. The circuits without control
+flow used **60.8% fewer CZ gates in total**.
 
 You can now
 [verify a rewrite for every angle](#check-a-rewrite-for-every-angle),
@@ -36,9 +36,6 @@ compiled in **80% less time** and used **114 CZ gates instead of 227**.
 Each case pairs one circuit with one topology. We compared median compilation
 times for all 92 cases and used the geometric mean of the time ratios. Timings
 exclude parsing, target setup and device execution.
-
-CZ counts cover the 22 circuits without control flow. None needed more CZ gates
-on any target.
 
 ### Check a rewrite for every angle
 
