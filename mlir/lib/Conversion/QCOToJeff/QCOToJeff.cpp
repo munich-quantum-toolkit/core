@@ -280,7 +280,15 @@ struct ExportState {
       return success();
     }
     if (!trips) {
-      if (liveAfter && (!readOnlyAfter || !readOnlyExchange(op))) {
+      if (readOnlyAfter && readOnlyExchange(op)) {
+        // Reads can use the returned array directly even when its original
+        // allocation depends on the number of iterations.
+        for (auto result : op->getResults()) {
+          if (isStorage(result)) {
+            loopStorage[result] = result;
+          }
+        }
+      } else if (liveAfter) {
         return op->emitError("jeff cannot resolve storage aliases after a "
                              "dynamic loop");
       }

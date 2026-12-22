@@ -1626,7 +1626,7 @@ TEST_F(JeffRoundTripTest, FollowsExchangedRegistersAcrossIterations) {
 TEST_F(JeffRoundTripTest, ExchangesReadOnlyRegistersAcrossDynamicIterations) {
   const auto exchange = [&](bool flip, StringRef write, StringRef after) {
     auto source = llvm::formatv(R"mlir(
-    func.func @main() -> (!cbit.reg<2>, !cbit.reg<2>) attributes {{mqt.entry_point} {{
+    func.func @main() -> (!cbit.reg<2>, !cbit.reg<2>, !cbit.reg<2>) attributes {{mqt.entry_point} {{
       %reg = cbit.alloc(#cbit.init<zero>) : !cbit.reg<2>
       %other = cbit.alloc(#cbit.init<zero>) : !cbit.reg<2>
       %zero = arith.constant 0 : index
@@ -1646,7 +1646,12 @@ TEST_F(JeffRoundTripTest, ExchangesReadOnlyRegistersAcrossDynamicIterations) {
         scf.yield %s, %r : !cbit.reg<2>, !cbit.reg<2>
       }
       {2}
-      return %out#0, %reg : !cbit.reg<2>, !cbit.reg<2>
+      %copy = cbit.alloc(#cbit.init<zero>) : !cbit.reg<2>
+      %word = cbit.read %out#1 : !cbit.reg<2> -> i2
+      cbit.write %word, %copy : i2, !cbit.reg<2>
+      %low = cbit.load %out#0[%zero] : !cbit.reg<2>
+      cbit.store %low, %copy[%one] : !cbit.reg<2>
+      return %out#0, %reg, %copy : !cbit.reg<2>, !cbit.reg<2>, !cbit.reg<2>
     }
   )mlir",
                                 flip ? "%input = qco.x %q : !qco.qubit"
@@ -1664,7 +1669,7 @@ TEST_F(JeffRoundTripTest, ExchangesReadOnlyRegistersAcrossDynamicIterations) {
     ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
     auto counts = qco::sample(mlir::mqt::getEntryPoint(*program), 1, 1);
     ASSERT_TRUE(succeeded(counts));
-    EXPECT_EQ(counts->at(flip ? "0100" : "0101"), 1);
+    EXPECT_EQ(counts->at(flip ? "010100" : "100101"), 1);
   }
 
   const auto rejects = [&](StringRef write, StringRef after) {
