@@ -99,7 +99,7 @@ development libraries and headers require a source installation.
 
 The wheels use portable CPU settings and the pinned LLVM/MLIR SDK with
 assertions and ABI-breaking checks disabled. Linux builds target manylinux_2_28
-using Clang 23.1.7, mold from the SDK, and ThinLTO. macOS builds use Apple Clang
+using Clang 23.1.8, mold from the SDK, and ThinLTO. macOS builds use Apple Clang
 and ThinLTO with a macOS 13.3 deployment target. Windows wheels use Visual
 Studio’s clang-cl and lld-link with ThinLTO. Select the same tools with
 `cmake --preset windows-clang` in an x64 or ARM64 Visual Studio 2026 developer
@@ -263,7 +263,7 @@ downloads a compatible LLVM/MLIR SDK when none is available. See
 
 Local Release source builds default to `DEPLOY=OFF`, which enables native CPU
 tuning and LTO when the compiler supports them. To use mold from the SDK with
-matching Clang 23.1.7 on Linux, pass the same setting as the release wheels.
+matching Clang 23.1.8 on Linux, pass the same setting as the release wheels.
 
 ```console
 CC=clang-23 CXX=clang++-23 uv pip install mqt.core --no-binary mqt.core \
@@ -588,6 +588,10 @@ SDK from [`portable-mlir-toolchain`] using a pinned [`setup-mlir`] installer and
 version manifest. The wheel's
 [Runtime component](cpp_api.md#use-the-wheels-native-runtime) needs no SDK.
 
+For QIR simulation with DDSIM, use LLVM/MLIR 23.1.8 or a later 23.1 release.
+Earlier versions can [optimize floating-point division incorrectly][llvm-fdiv]
+and return zero for `0.0 / 0.0` when the program expects NaN.
+
 ### Automatic installation
 
 The first configure downloads the SDK into `_deps/llvm-<version>-<assertions>`
@@ -597,8 +601,11 @@ CMake settings control the fallback:
 | Setting                      | Default         | Effect                                               |
 | ---------------------------- | --------------- | ---------------------------------------------------- |
 | `MQT_CORE_AUTO_INSTALL_MLIR` | `ON`            | Download an SDK when none is available.              |
-| `MQT_CORE_MLIR_VERSION`      | `23.1.7`        | Select a version from the pinned installer manifest. |
+| `MQT_CORE_MLIR_VERSION`      | `23.1.8`        | Select a version from the pinned installer manifest. |
 | `MQT_CORE_MLIR_ASSERTIONS`   | Build-dependent | Select an SDK with LLVM assertions enabled.          |
+
+To use the current default SDK in a build directory that cached an older
+download version, rerun CMake with `-UMQT_CORE_MLIR_VERSION`.
 
 All automatic downloads use Release SDKs. Assertions default to `ON` for
 single-config `Debug` and `RelWithDebInfo` builds, and `OFF` otherwise,
@@ -666,6 +673,7 @@ $env:MLIR_DIR = "C:\path\to\installation\lib\cmake\mlir"
 
 [`setup-mlir`]: https://github.com/munich-quantum-software/setup-mlir/
 [`portable-mlir-toolchain`]: https://github.com/munich-quantum-software/portable-mlir-toolchain/
+[llvm-fdiv]: https://github.com/llvm/llvm-project/commit/b43ef1791e1df24e6f5a25f2c453f2ceded91202
 
 <!-- Links -->
 [FetchContent]: https://cmake.org/cmake/help/latest/module/FetchContent.html
