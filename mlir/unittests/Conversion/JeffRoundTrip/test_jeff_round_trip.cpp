@@ -1618,6 +1618,108 @@ TEST_F(JeffRoundTripTest, ForwardsRegisterThroughWhileAndBranch) {
   EXPECT_EQ(counts->at("11"), 1);
 }
 
+TEST_F(JeffRoundTripTest, FollowsExchangedRegistersAcrossIterations) {
+  for (const bool nested : {false, true}) {
+    SCOPED_TRACE(nested);
+    auto source =
+        llvm::formatv(R"mlir(
+    func.func @main() -> (!cbit.reg<3>, !cbit.reg<3>) attributes {{mqt.entry_point} {{
+      %reg = cbit.alloc(#cbit.init<zero>) : !cbit.reg<3>
+      %other = cbit.alloc(#cbit.init<zero>) : !cbit.reg<3>
+      %zero = arith.constant 0 : index
+      %one = arith.constant 1 : index
+      %three = arith.constant 3 : index
+      %true = arith.constant true
+      {0}
+      %out:2 = scf.for %i = %zero to %three step %one
+          iter_args(%r = %reg, %s = %other)
+          -> (!cbit.reg<3>, !cbit.reg<3>) {{
+        cbit.store %true, %r[%i] : !cbit.reg<3>
+        scf.yield %s, %r : !cbit.reg<3>, !cbit.reg<3>
+      }
+      %bit = cbit.load %out#1[%zero] : !cbit.reg<3>
+      cbit.store %bit, %out#0[%zero] : !cbit.reg<3>
+      {1}
+      return %reg, %other : !cbit.reg<3>, !cbit.reg<3>
+    }
+  )mlir",
+                      nested ? "scf.for %j = %zero to %three step %one {" : "",
+                      nested ? "}" : "")
+            .str();
+    auto program = parseSourceString<ModuleOp>(source, context.get());
+    ASSERT_TRUE(program);
+    ASSERT_TRUE(succeeded(convertQCOToJeff(*program)));
+    program = deserialize(context.get(), serialize(*program));
+    ASSERT_TRUE(program);
+    ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
+    auto counts = qco::sample(mlir::mqt::getEntryPoint(*program), 1, 1);
+    ASSERT_TRUE(succeeded(counts));
+    EXPECT_EQ(counts->at("011101"), 1);
+  }
+}
+
+TEST_F(JeffRoundTripTest, ExchangesReadOnlyRegistersAcrossDynamicIterations) {
+  const auto exchange = [&](bool flip, StringRef write, StringRef after) {
+    auto source = llvm::formatv(R"mlir(
+    func.func @main() -> (!cbit.reg<2>, !cbit.reg<2>) attributes {{mqt.entry_point} {{
+      %reg = cbit.alloc(#cbit.init<zero>) : !cbit.reg<2>
+      %other = cbit.alloc(#cbit.init<zero>) : !cbit.reg<2>
+      %zero = arith.constant 0 : index
+      %one = arith.constant 1 : index
+      %two = arith.constant 2 : index
+      %true = arith.constant true
+      cbit.store %true, %reg[%zero] : !cbit.reg<2>
+      %q = qco.alloc : !qco.qubit
+      {0}
+      %rest, %bit = qco.measure %input : !qco.qubit
+      qco.sink %rest : !qco.qubit
+      %stop = arith.select %bit, %one, %two : index
+      %out:2 = scf.for %i = %zero to %stop step %one
+          iter_args(%r = %reg, %s = %other)
+          -> (!cbit.reg<2>, !cbit.reg<2>) {{
+        {1}
+        scf.yield %s, %r : !cbit.reg<2>, !cbit.reg<2>
+      }
+      {2}
+      return %out#0, %reg : !cbit.reg<2>, !cbit.reg<2>
+    }
+  )mlir",
+                                flip ? "%input = qco.x %q : !qco.qubit"
+                                     : "%input = qco.reset %q : !qco.qubit",
+                                write, after)
+                      .str();
+    return parseSourceString<ModuleOp>(source, context.get());
+  };
+  for (const bool flip : {false, true}) {
+    auto program = exchange(flip, {}, {});
+    ASSERT_TRUE(program);
+    ASSERT_TRUE(succeeded(convertQCOToJeff(*program)));
+    program = deserialize(context.get(), serialize(*program));
+    ASSERT_TRUE(program);
+    ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
+    auto counts = qco::sample(mlir::mqt::getEntryPoint(*program), 1, 1);
+    ASSERT_TRUE(succeeded(counts));
+    EXPECT_EQ(counts->at(flip ? "0100" : "0101"), 1);
+  }
+
+  const auto rejects = [&](StringRef write, StringRef after) {
+    auto program = exchange(false, write, after);
+    ASSERT_TRUE(program);
+    std::string diagnostics;
+    ScopedDiagnosticHandler handler(context.get(), [&](Diagnostic& diagnostic) {
+      diagnostics += diagnostic.str();
+      return success();
+    });
+    EXPECT_TRUE(failed(convertQCOToJeff(*program)));
+    EXPECT_NE(diagnostics.find("cannot resolve storage aliases"),
+              std::string::npos)
+        << diagnostics;
+  };
+  rejects("cbit.store %true, %r[%i] : !cbit.reg<2>", {});
+  rejects({}, "cbit.store %true, %reg[%one] : !cbit.reg<2>");
+  rejects({}, "cbit.store %true, %out#0[%one] : !cbit.reg<2>");
+}
+
 TEST_F(JeffRoundTripTest, MovesLoopBodyWithoutCarriedValues) {
   auto program = parseSourceString<ModuleOp>(R"mlir(
     func.func @main() attributes {mqt.entry_point} {
