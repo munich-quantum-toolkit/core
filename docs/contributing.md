@@ -645,78 +645,29 @@ details, and apply the relevant labels.
 
 ## Releasing a New Version
 
-When it is time to release a new version of MQT Core, create a PR that prepares
-the release. This PR should:
+Open a release PR and run `uv version X.Y.Z --no-sync` to set the stable version
+in `pyproject.toml` and `uv.lock`. Set the same version in `CMakeLists.txt` and
+clear the prerelease suffix with `set(PROJECT_VERSION_PRERELEASE "")`. Check the
+version with `uv version --short` and the lockfile with `uv lock --check`.
 
-- prepare the changelog and upgrade guide from the Git history, merged PR
-  descriptions, any existing release draft and Unreleased notes. Use the commits
-  included in the release, accounting for backports and changes already
-  published on maintenance branches,
-- add new version titles in both the changelog and the upgrade guide,
-- add the release date to the changelog entry for the new version,
-- update the version links at the bottom of both files,
-- review and streamline all changelog and upgrade guide entries for clarity and
-  consistency,
-- ensure that all links (to PRs, authors, etc.) are defined and correct,
-- double-check that the changelog comprehensively covers all changes since the
-  last release and that nothing is missing,
-- review the upgrade guide to ensure it covers all major or breaking changes and
-  provides helpful context, and
-- if the upgrade guide contains a section relevant to the release, add a
-  reference to it in the changelog.
+Update the changelog and upgrade guide following the
+[release documentation policy](development.md#release-documentation).
 
-The changelog format is based on a mixture of [Keep a Changelog] and
-[Common Changelog]. There are the following categories:
+- Add a section for the new version to each file. Date the changelog entry and
+  link to the upgrade guide below the release heading.
+- Group noteworthy changes by workflow using the categories from
+  [Keep a Changelog] and the entry format from [Common Changelog]. Check the
+  entries against the release diff and merged PRs, including backports.
+- Verify that the upgrade guide explains how to migrate and that its examples
+  work. Check the version, PR, and contributor links in both files.
 
-- {code}`Added` for new features.
-- {code}`Changed` for changes in existing functionality.
-- {code}`Deprecated` for soon-to-be removed features.
-- {code}`Removed` for now removed features.
-- {code}`Fixed` for any bug fixes.
-- {code}`Security` in case of vulnerabilities.
-
-During release preparation, follow these guidelines:
-
-- Cover the user-facing changes included in the release.
-- Start each entry with an appropriate gitmoji and use the imperative mood
-  (e.g., "✨ Add support for X" or "🐛 Fix bug in Y").
-- A single PR may result in multiple changelog entries.
-- Group related changes so users can find the workflows and subsystems they use.
-- Each entry links to the PR and all contributing authors. The links are defined
-  in the PR and contributor link sections at the bottom of the file.
-
-AI tools may help draft release documentation from the release diff and merged
-PRs. A maintainer must verify the draft against those sources, including its
-claims, PR links, and contributor attribution, before accepting it.
-
-Collect migration instructions from PR descriptions in the upgrade guide.
-Explain how users must adapt their usage of MQT Core, including replacements for
-changed or removed APIs and any changes in semantics. Add context for
-significant new workflows where it helps users. Verify migration examples
-against the released and proposed APIs.
-
-### Set the release version
-
-In the release PR, run `uv version X.Y.Z --no-sync` with the stable version
-number. Commit the changes to `pyproject.toml` and `uv.lock`. In
-`CMakeLists.txt`, set the project `VERSION` to the same number and keep
-`set(PROJECT_VERSION_PRERELEASE "")` with an empty suffix. Check the result with
-`uv version --short` and `uv lock --check`.
-
-### Publish from main
-
-1. Check the [releases](https://github.com/munich-quantum-toolkit/core/releases)
-   and [tags](https://github.com/munich-quantum-toolkit/core/tags) for `vX.Y.Z`.
-   A tag, release or draft with that name blocks publication. Reconcile any
-   existing draft before starting the workflow.
-2. After merging the release PR, confirm that `main` contains the intended
-   changes and version. Run the
-   [CD workflow](https://github.com/munich-quantum-toolkit/core/actions/workflows/cd.yml)
-   on `main` with `X.Y.Z` as the input, without the `v` prefix.
-3. Review the packaging results before approving publication. The workflow
-   publishes the GitHub release and then the Python packages on PyPI.
-4. Check the published artifacts and review the follow-up PR for the next
-   development version.
+After merging the PR, check that no tag, release, or draft already uses
+`vX.Y.Z`. Open the
+[CD workflow](https://github.com/munich-quantum-toolkit/core/actions/workflows/cd.yml),
+select **Run workflow** on `main`, and enter `X.Y.Z` without the `v` prefix.
+Review the packages before approving publication. The workflow creates the tag,
+publishes the GitHub release, uploads the packages to PyPI, and opens a PR for
+the next development version.
 
 <!--- Links --->
 [clion]: https://www.jetbrains.com/clion/
