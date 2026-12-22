@@ -44,7 +44,7 @@ To inspect the program or track the job, separate compilation from submission.
 Open the device once to share the same session across calls.
 
 ```{code-cell} ipython3
-from mqt.core.mlir import compile_program, decode_counts, submit_program
+from mqt.core.mlir import compile_program, submit_program
 from mqt.core.qdmi import Job, builtin_driver
 
 device = builtin_driver.open_device(device_id)
@@ -52,7 +52,7 @@ compiled = compile_program(bell_qasm, target=device)
 job = submit_program(compiled, target=device, num_shots=64)
 if not job.wait() or job.check() != Job.Status.DONE:
     raise RuntimeError("The job did not complete successfully.")
-print(decode_counts(job.get_counts(), compiled.result_width, 64, compiled.result_layout))
+print(compiled.decode_counts(job.get_counts(), 64))
 ```
 
 You can reuse the compiled program with `sample(compiled, target=device)`. When
@@ -173,10 +173,8 @@ To decode counts or individual shots yourself, use the compiled program's result
 layout.
 
 ```python
-from mqt.core.mlir import decode_counts, decode_shots
-
-counts = decode_counts(job.get_counts(), compiled.result_width, 64, compiled.result_layout)
-samples = decode_shots(job.get_shots(), compiled.result_width, 64, compiled.result_layout)
+counts = compiled.decode_counts(job.get_counts(), 64)
+samples = compiled.decode_shots(job.get_shots(), 64)
 ```
 
 These helpers ignore ASCII register-separator spaces, validate binary digits,
@@ -190,7 +188,7 @@ for each program alongside its job ID and program index. The device cannot
 recover the frontend mapping from the job ID alone.
 
 ```python
-from mqt.core.mlir import ResultLayout
+from mqt.core.mlir import ResultLayout, decode_counts
 
 result_width = compiled.result_width
 layout = compiled.result_layout

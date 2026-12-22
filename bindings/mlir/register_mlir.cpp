@@ -2982,6 +2982,26 @@ The object retains the target and format specification used for compilation.
 Submission checks that the destination supports them before creating a job.
 Its result layout reconstructs the program's classical output order from
 device samples.)pb")
+      .def(
+          "decode_counts",
+          [](const mlir::CompiledProgram& self,
+             std::map<std::string, size_t> counts, size_t shots) {
+            return unwrap(mlir::decodeCounts(std::move(counts),
+                                             self.resultWidth(), shots,
+                                             self.resultLayout()));
+          },
+          "counts"_a, "shots"_a,
+          "Validate the shot total and merge device counts by logical outcome.")
+      .def(
+          "decode_shots",
+          [](const mlir::CompiledProgram& self,
+             std::vector<std::string> samples, size_t shots) {
+            return unwrap(mlir::decodeShots(std::move(samples),
+                                            self.resultWidth(), shots,
+                                            self.resultLayout()));
+          },
+          "samples"_a, "shots"_a,
+          "Validate the shot total and decode device samples in shot order.")
       .def_prop_ro("result_width", &mlir::CompiledProgram::resultWidth,
                    "Logical bit width, or None for non-bit outputs.")
       .def_prop_ro(
