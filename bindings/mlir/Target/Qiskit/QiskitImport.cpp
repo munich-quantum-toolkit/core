@@ -842,7 +842,7 @@ struct ImportedVariables {
   mlir::qc::QCProgramBuilder::LoopBuilder* loop = nullptr;
   std::vector<std::string> loopSlots;
   std::vector<Environment> exits;
-  std::vector<Environment> continues;
+  bool countedLoop = false;
   bool reachable = true;
 
   [[nodiscard]] std::vector<std::string> slots() const {
@@ -874,7 +874,10 @@ struct ImportedVariables {
               : "Qiskit BreakLoopOp must be inside a for or while loop");
     }
     loop->branch(continuing, values(loopSlots));
-    (continuing ? continues : exits).push_back(variables);
+    // A continue on the last iteration also exits a counted loop.
+    if (!continuing || countedLoop) {
+      exits.push_back(variables);
+    }
     reachable = false;
   }
   void conditional(mlir::qc::QCProgramBuilder& builder, mlir::Value condition,
@@ -1299,98 +1302,38 @@ static void translateControlFlow(mlir::qc::QCProgramBuilder& builder,
                      controlFlowDepth + 1U, variables);
   };
 
-  const auto translateLoopWithJumps =
-      [&](mlir::Value initialCounter,
-          llvm::function_ref<mlir::Value(mlir::Value)> condition,
-          llvm::function_ref<void(mlir::Value)> body, bool guaranteedFirst,
-          mlir::DictionaryAttr group = {}) {
-        const auto keys = variables.slots();
-        const auto saved = variables.variables;
-        using LoopBuilder = mlir::qc::QCProgramBuilder::LoopBuilder;
+  using LoopBuilder = mlir::qc::QCProgramBuilder::LoopBuilder;
+  const auto emitJumpBody =
+      [&](LoopBuilder& cfg, const std::vector<std::string>& keys,
+          bool guaranteedFirst, llvm::function_ref<void()> body) {
+        auto saved = variables.variables;
+        llvm::SaveAndRestore loopScope(variables.loop, &cfg);
         llvm::SaveAndRestore slotsScope(variables.loopSlots,
                                         std::vector<std::string>(keys));
         llvm::SaveAndRestore exitsScope(
             variables.exits, std::vector<ImportedVariables::Environment>{});
-        llvm::SaveAndRestore continuesScope(
-            variables.continues, std::vector<ImportedVariables::Environment>{});
-        const auto emitBody = [&](LoopBuilder& cfg, mlir::Value counter) {
-          llvm::SaveAndRestore loopScope(variables.loop, &cfg);
-          body(counter);
-          if (variables.reachable) {
-            cfg.branch(true, variables.values(keys));
-          }
-          auto state = cfg.finish();
-          if (mlir::failed(state)) {
-            throw std::runtime_error(
-                "Qiskit loop CFG could not be normalized to SCF");
-          }
-          return std::move(*state);
-        };
-        auto initial = variables.values(keys);
-        llvm::SmallVector<mlir::Value> results;
-        if (initialCounter) {
-          // Structure only a single iteration. Keeping the induction and
-          // continuation test separate preserves a lexical gate parameter
-          // even when a break makes the trip count data dependent.
-          initial.insert(initial.begin(), initialCounter);
-          initial.push_back(builder.boolConstant(true));
-          auto step = builder.intConstant(1);
-          mlir::ValueRange inputs(initial);
-          auto types = inputs.drop_back().getTypes();
-          auto loop = mlir::scf::WhileOp::create(builder, types, inputs);
-          if (group) {
-            loop->setAttr(
-                mlir::mqt::MQTDialect::ParameterGroupAttrHelper::getNameStr(),
-                group);
-          }
-          mlir::OpBuilder::InsertionGuard guard(builder);
-          llvm::SmallVector<mlir::Location> locations(initial.size(),
-                                                      builder.getLoc());
-          auto* before = builder.createBlock(&loop.getBefore(), {},
-                                             inputs.getTypes(), locations);
-          auto args = before->getArguments();
-          auto active = mlir::arith::AndIOp::create(
-              builder, condition(args.front()), args.back());
-          mlir::scf::ConditionOp::create(builder, active, args.drop_back());
-          locations.pop_back();
-          auto* after =
-              builder.createBlock(&loop.getAfter(), {}, types, locations);
-          auto counter = after->getArgument(0);
-          auto carried = after->getArguments().drop_front();
-          variables.assign(keys, carried);
-          auto cfg = LoopBuilder::forBody(builder,
-                                          mlir::ValueRange(carried).getTypes());
-          auto state = emitBody(cfg, counter);
-          auto continuing = state.front();
-          state.front() = mlir::arith::AddIOp::create(
-              builder, counter, step, mlir::arith::IntegerOverflowFlags::nsw);
-          state.push_back(continuing);
-          mlir::scf::YieldOp::create(builder, state);
-          llvm::append_range(results, loop.getResults().drop_front());
-        } else {
-          LoopBuilder cfg(builder, initial);
-          variables.assign(keys, cfg.arguments());
-          cfg.enterBody(condition({}), cfg.arguments());
-          results = emitBody(cfg, {});
+        llvm::SaveAndRestore countedScope(
+            variables.countedLoop, controlFlow.kind() == ControlFlowKind::For);
+        body();
+        if (variables.reachable) {
+          variables.jumpLoop(true);
         }
-        auto finalVariables = std::move(variables.variables);
-        auto exits = std::move(variables.exits);
-        if (initialCounter) {
-          llvm::append_range(exits, variables.continues);
+        auto state = cfg.finish();
+        if (mlir::failed(state)) {
+          throw std::runtime_error(
+              "Qiskit loop CFG could not be normalized to SCF");
         }
-        variables.variables = saved;
-        variables.assign(keys, results);
-        if (guaranteedFirst && (!exits.empty() || initialCounter)) {
+        variables.variables = std::move(saved);
+        variables.reachable = true;
+        if (guaranteedFirst && !variables.exits.empty()) {
           for (auto& [key, entry] : variables.variables) {
             entry.initialized =
-                (!initialCounter || !variables.reachable ||
-                 finalVariables.find(key)->second.initialized) &&
-                llvm::all_of(exits, [&](const auto& exit) {
+                llvm::all_of(variables.exits, [&](const auto& exit) {
                   return exit.find(key)->second.initialized;
                 });
           }
         }
-        variables.reachable = true;
+        return std::move(*state);
       };
 
   switch (controlFlow.kind()) {
@@ -1434,17 +1377,18 @@ static void translateControlFlow(mlir::qc::QCProgramBuilder& builder,
     if (containsLoopJump(*body)) {
       const bool always =
           condition.kind == ExpressionKind::Value && condition.boolValue;
-      translateLoopWithJumps(
-          {},
-          [&](mlir::Value) {
-            return emitExpression(builder, condition, classicalBits,
-                                  rootClbitMap, variables);
-          },
-          [&](mlir::Value) { translateBlock(*body, localParameters); }, always);
+      const auto keys = variables.slots();
+      LoopBuilder cfg(builder, variables.values(keys));
+      variables.assign(keys, cfg.arguments());
+      cfg.enterBody(emitExpression(builder, condition, classicalBits,
+                                   rootClbitMap, variables),
+                    cfg.arguments());
+      auto results = emitJumpBody(
+          cfg, keys, always, [&] { translateBlock(*body, localParameters); });
+      variables.assign(keys, results);
       return;
     }
-    llvm::SaveAndRestore<mlir::qc::QCProgramBuilder::LoopBuilder*> loopScope(
-        variables.loop, nullptr);
+    llvm::SaveAndRestore<LoopBuilder*> loopScope(variables.loop, nullptr);
     const auto keys = variables.slots();
     const auto saved = variables.variables;
     auto initial = variables.values(keys);
@@ -1485,10 +1429,13 @@ static void translateControlFlow(mlir::qc::QCProgramBuilder& builder,
     normalizeLoopRange(loop, jumps);
     const auto count = validateLoop(loop, gateState);
     const auto* symbol = loop.parameter ? loop.parameter->getSymbol() : nullptr;
-    mlir::DictionaryAttr group;
-    if (loop.isRange && symbol != nullptr && symbol->group) {
-      group = parameterGroupAttribute(builder, *symbol->group);
-    }
+    const auto setGroup = [&](mlir::Operation* op) {
+      if (loop.isRange && symbol != nullptr && symbol->group) {
+        op->setAttr(
+            mlir::mqt::MQTDialect::ParameterGroupAttrHelper::getNameStr(),
+            parameterGroupAttribute(builder, *symbol->group));
+      }
+    };
     const auto translateIteration =
         [&](std::variant<mlir::Value, int64_t> iteration) {
           if (symbol == nullptr) {
@@ -1507,52 +1454,75 @@ static void translateControlFlow(mlir::qc::QCProgramBuilder& builder,
                                       ScopedParameter{value, *symbol});
           translateBlock(*body, parameters);
         };
+    const auto keys = variables.slots();
     if (jumps) {
-      auto limit = mlir::arith::ConstantIntOp::create(builder, count, 64);
-      translateLoopWithJumps(
-          mlir::arith::ConstantIntOp::create(builder, 0, 64),
-          [&](mlir::Value counter) {
-            return mlir::arith::CmpIOp::create(
-                       builder, mlir::arith::CmpIPredicate::slt, counter, limit)
-                .getResult();
-          },
-          [&](mlir::Value counter) {
-            if (loop.isRange || !loop.parameter) {
-              translateIteration(counter);
-            } else {
-              const auto emitElements = [&](auto&& self, size_t begin,
-                                            size_t end) -> void {
-                if (begin == end) {
-                  return;
-                }
-                if (end - begin == 1U) {
-                  translateIteration(loop.values[begin]);
-                  return;
-                }
-                const auto middle = begin + (end - begin) / 2U;
-                auto lower = mlir::arith::CmpIOp::create(
-                    builder, mlir::arith::CmpIPredicate::slt, counter,
-                    mlir::arith::ConstantIntOp::create(
-                        builder, static_cast<int64_t>(middle), 64));
-                variables.conditional(
-                    builder, lower, [&] { self(self, begin, middle); },
-                    [&] { self(self, middle, end); });
-              };
-              emitElements(emitElements, 0U, loop.values.size());
+      const auto emitIteration = [&](mlir::Value counter) {
+        if (loop.isRange || !loop.parameter) {
+          translateIteration(counter);
+        } else {
+          const auto emitElements = [&](auto&& self, size_t begin,
+                                        size_t end) -> void {
+            if (begin == end) {
+              return;
             }
+            if (end - begin == 1U) {
+              translateIteration(loop.values[begin]);
+              return;
+            }
+            const auto middle = begin + (end - begin) / 2U;
+            auto lower = mlir::arith::CmpIOp::create(
+                builder, mlir::arith::CmpIPredicate::slt, counter,
+                builder.intConstant(static_cast<int64_t>(middle)));
+            variables.conditional(
+                builder, lower, [&] { self(self, begin, middle); },
+                [&] { self(self, middle, end); });
+          };
+          emitElements(emitElements, 0U, loop.values.size());
+        }
+      };
+      // Only the body needs CFG lifting. Keep the range visible to exporters.
+      const auto constant = [&](int64_t value) {
+        return loop.isRange && symbol ? builder.indexConstant(value)
+                                      : builder.intConstant(value);
+      };
+      auto limit = constant(count);
+      auto step = constant(1);
+      llvm::SmallVector<mlir::Value> initial{constant(0)};
+      llvm::append_range(initial, variables.values(keys));
+      initial.push_back(builder.boolConstant(true));
+      mlir::ValueRange inputs(initial);
+      auto counted = mlir::scf::WhileOp::create(
+          builder, inputs.drop_back().getTypes(), inputs,
+          [&](mlir::OpBuilder&, mlir::Location, mlir::ValueRange args) {
+            auto inRange = mlir::arith::CmpIOp::create(
+                builder, mlir::arith::CmpIPredicate::slt, args.front(), limit);
+            auto active =
+                mlir::arith::AndIOp::create(builder, inRange, args.back());
+            mlir::scf::ConditionOp::create(builder, active, args.drop_back());
           },
-          count > 0, group);
+          [&](mlir::OpBuilder&, mlir::Location, mlir::ValueRange args) {
+            auto counter = args.front();
+            variables.assign(keys, args.drop_front());
+            auto cfg =
+                LoopBuilder::forBody(builder, args.drop_front().getTypes());
+            auto state = emitJumpBody(cfg, keys, count > 0,
+                                      [&] { emitIteration(counter); });
+            state.push_back(state.front());
+            state.front() = mlir::arith::AddIOp::create(
+                builder, counter, step, mlir::arith::IntegerOverflowFlags::nsw);
+            mlir::scf::YieldOp::create(builder, state);
+          });
+      setGroup(counted);
+      variables.assign(keys, counted.getResults().drop_front());
       return;
     }
-    llvm::SaveAndRestore<mlir::qc::QCProgramBuilder::LoopBuilder*> loopScope(
-        variables.loop, nullptr);
+    llvm::SaveAndRestore<LoopBuilder*> loopScope(variables.loop, nullptr);
     if (!loop.isRange) {
       for (const auto value : loop.values) {
         translateIteration(value);
       }
       return;
     }
-    const auto keys = variables.slots();
     const auto saved = variables.variables;
     auto initial = variables.values(keys);
     auto forOp = mlir::scf::ForOp::create(
@@ -1574,10 +1544,7 @@ static void translateControlFlow(mlir::qc::QCProgramBuilder& builder,
       variables.variables = saved;
     }
     variables.assign(keys, forOp.getResults());
-    if (group) {
-      forOp->setAttr(
-          mlir::mqt::MQTDialect::ParameterGroupAttrHelper::getNameStr(), group);
-    }
+    setGroup(forOp);
     return;
   }
   case ControlFlowKind::Switch: {

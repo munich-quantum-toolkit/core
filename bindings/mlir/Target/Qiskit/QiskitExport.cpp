@@ -57,6 +57,7 @@
 #include "mlir/IR/Region.h"
 #include "mlir/IR/Value.h"
 #include "mlir/IR/ValueRange.h"
+#include "mlir/Interfaces/LoopLikeInterface.h"
 #include "mlir/Support/WalkResult.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 
@@ -1937,30 +1938,25 @@ struct LoopParameterProjection {
 };
 } // namespace
 
+[[nodiscard]] static mlir::Operation* uniqueUser(mlir::Value value) {
+  return value.hasOneUse() ? *value.getUsers().begin() : nullptr;
+}
+
 [[nodiscard]] static std::optional<LoopParameterProjection>
-matchLoopParameterProjection(mlir::Value current,
-                             mlir::Operation* increment = nullptr) {
-  // A counted while also uses its induction value for the back edge.
-  const auto uniqueUser = [increment](mlir::Value value) -> mlir::Operation* {
-    auto users =
-        llvm::make_filter_range(value.getUsers(), [increment](auto* user) {
-          return user != increment;
-        });
-    return llvm::hasSingleElement(users) ? *users.begin() : nullptr;
-  };
-  LoopParameterProjection projection;
-  if (current.getType().isIndex()) {
-    auto cast = llvm::dyn_cast_if_present<mlir::arith::IndexCastOp>(
-        uniqueUser(current));
-    if (!cast) {
-      return std::nullopt;
-    }
-    projection.operations.insert(cast);
-    current = cast.getOut();
-  }
-  if (!current.getType().isInteger(64)) {
+matchLoopParameterProjection(mlir::Value induction,
+                             mlir::Operation* increment) {
+  auto users = llvm::make_filter_range(
+      induction.getUsers(), [increment](auto* op) { return op != increment; });
+  auto* castOperation =
+      llvm::hasSingleElement(users) ? *users.begin() : nullptr;
+  auto cast =
+      llvm::dyn_cast_if_present<mlir::arith::IndexCastOp>(castOperation);
+  if (!cast || !cast.getOut().getType().isInteger(64)) {
     return std::nullopt;
   }
+  LoopParameterProjection projection;
+  projection.operations.insert(castOperation);
+  auto current = cast.getOut();
 
   if (auto* user = uniqueUser(current)) {
     if (auto multiply = llvm::dyn_cast<mlir::arith::MulIOp>(user)) {
@@ -2271,50 +2267,84 @@ conditionalBreak(mlir::Value condition, mlir::Operation& terminator,
   return exit;
 }
 
-namespace {
-struct CountedLoop {
-  mlir::Operation* op;
-  mlir::Block& body;
-  mlir::ValueRange initial;
-  mlir::ValueRange results;
-  mlir::ValueRange yielded;
-  mlir::Value lower;
-  int64_t step;
-  llvm::APInt trips;
-  std::optional<LoopParameterProjection> projection;
-  mlir::Value continuing;
-};
-} // namespace
-
 [[nodiscard]] static std::unique_ptr<ExportedControlFlow>
-collectCountedLoop(const CountedLoop& loop, ExportedCircuit& containing,
-                   ExportState& state, const size_t controlFlowDepth) {
-  declareLocals(loop.results, containing, state);
-  assignEdge(loop.results, loop.initial, containing, state, *loop.op);
-  bindLoopLocals(loop.body.getArguments().drop_front(), loop.results, state);
+collectFor(mlir::LoopLikeOpInterface loop, ExportedCircuit& containing,
+           ExportState& state, const size_t controlFlowDepth) {
+  auto counted = llvm::dyn_cast<mlir::scf::ForOp>(loop.getOperation());
+  auto wh = llvm::dyn_cast<mlir::scf::WhileOp>(loop.getOperation());
+  auto range = wh ? mlir::mqt::matchCountedWhile(wh) : std::nullopt;
+  if (wh &&
+      (!range || !range->canElideInduction ||
+       (range->active && range->active != wh.getBeforeArguments().back()) ||
+       !wh.getYieldOp().getOperand(0).hasOneUse())) {
+    return {};
+  }
+  auto lower = counted ? counted.getLowerBound() : wh.getInits().front();
+  const auto step =
+      mlir::getConstantIntValue(counted ? counted.getStep() : range->step);
+  std::optional<llvm::APInt> trips;
+  if (range) {
+    trips =
+        mlir::constantTripCount(lower, range->upper, range->step,
+                                /*isSigned=*/true, mlir::scf::computeUbMinusLb);
+    if (!trips || !step || !mlir::getConstantIntValue(lower)) {
+      return {};
+    }
+  } else if (step && *step > 0) {
+    trips = mlir::mqt::getExactConstantTripCount(counted);
+  }
+  if (!trips) {
+    throw std::runtime_error(
+        "Qiskit for-loop export requires constant bounds and a positive step");
+  }
+
+  auto& block = *(counted ? counted.getBody() : wh.getAfterBody());
+  auto& yield = *block.getTerminator();
+  auto induction = block.getArgument(0);
+  auto* increment = wh ? yield.getOperand(0).getDefiningOp() : nullptr;
+  auto projection = matchLoopParameterProjection(induction, increment);
+  if (wh) {
+    // Folding the last parameter use leaves only the counter increment.
+    if (!induction.getType().isIndex() ||
+        (!projection && !induction.hasOneUse())) {
+      return {};
+    }
+    state.expressionOperations.insert(increment);
+  } else if (!projection && !induction.use_empty()) {
+    throw std::runtime_error(
+        "Qiskit for-loop export supports only a loop induction value used "
+        "as an f64 gate parameter");
+  }
+
+  // A counted while carries its induction variable before the user state.
+  const unsigned offset = wh ? 1U : 0U;
+  auto results = loop->getResults().drop_front(offset);
+  declareLocals(results, containing, state);
+  assignEdge(results, loop.getInits().slice(offset, results.size()), containing,
+             state, *loop.getOperation());
+  bindLoopLocals(block.getArguments().drop_front(), results, state);
   validateControlFlowDepth(controlFlowDepth);
   if (state.controlSupport != nullptr &&
       !state.controlSupport->coversIteration(
           PayloadControlFeature::CountedIteration, controlFlowDepth + 1U,
-          loop.trips)) {
+          trips)) {
     throwControlFlowCapabilityError(ControlFlowKind::For);
   }
-  if (loop.trips.getActiveBits() > 63U) {
+  if (trips->getActiveBits() > 63U) {
     throw std::runtime_error("scf.for iteration count is too large for Qiskit");
   }
-  const auto count = static_cast<int64_t>(loop.trips.getZExtValue());
+  const auto count = static_cast<int64_t>(trips->getZExtValue());
   auto result = std::make_unique<ExportedControlFlow>();
   result->kind = ControlFlowKind::For;
   // Only a live parameter observes the induction values. Otherwise use the
   // trip count directly, including for unsigned comparisons.
   result->loop.stop = count;
   std::optional<ParameterGroup> sourceGroup;
-  if (const auto attribute = loop.op->getAttr(
+  if (const auto attribute = loop->getAttr(
           mlir::mqt::MQTDialect::ParameterGroupAttrHelper::getNameStr())) {
     sourceGroup = parameterGroup(attribute);
     state.parameterGroups.add(*sourceGroup);
   }
-  const auto& projection = loop.projection;
   std::optional<Parameter> loopParameter;
   std::string loopParameterName;
   if (projection) {
@@ -2330,14 +2360,15 @@ collectCountedLoop(const CountedLoop& loop, ExportedCircuit& containing,
       state.parameters[projection->value] = *loopParameter;
     }
   }
-  auto body = collectBlock(loop.body, state, controlFlowDepth + 1U);
-  auto& yield = *loop.body.getTerminator();
+  auto body = collectBlock(block, state, controlFlowDepth + 1U);
+  auto yielded = yield.getOperands();
+  auto continuing = range && range->active ? yielded.back() : mlir::Value{};
   std::unique_ptr<ExportedControlFlow> exit;
-  if (loop.continuing && !mlir::matchPattern(loop.continuing, mlir::m_One())) {
-    exit =
-        conditionalBreak(loop.continuing, yield, body, state, controlFlowDepth);
+  if (continuing && !mlir::matchPattern(continuing, mlir::m_One())) {
+    exit = conditionalBreak(continuing, yield, body, state, controlFlowDepth);
   }
-  assignEdge(loop.results, loop.yielded, body, state, yield);
+  assignEdge(results, yielded.slice(offset, results.size()), body, state,
+             yield);
   if (exit) {
     validateBranch(state.controlSupport, {}, controlFlowDepth + 2U, *exit);
     body.instructions.push_back({
@@ -2350,9 +2381,9 @@ collectCountedLoop(const CountedLoop& loop, ExportedCircuit& containing,
     result->loop.parameter = *loopParameter;
     if (count != 0) {
       result->loop.start = checkedAffine(
-          projection->multiplier, *mlir::getConstantIntValue(loop.lower),
+          projection->multiplier, *mlir::getConstantIntValue(lower),
           projection->offset, "scf.for induction start");
-      result->loop.step = checkedAffine(projection->multiplier, loop.step, 0,
+      result->loop.step = checkedAffine(projection->multiplier, *step, 0,
                                         "scf.for induction step");
       if (result->loop.step == 0) {
         throw std::runtime_error(
@@ -2369,88 +2400,9 @@ collectCountedLoop(const CountedLoop& loop, ExportedCircuit& containing,
 }
 
 [[nodiscard]] static std::unique_ptr<ExportedControlFlow>
-collectFor(mlir::scf::ForOp loop, ExportedCircuit& containing,
-           ExportState& state, const size_t controlFlowDepth) {
-  const auto step = mlir::getConstantIntValue(loop.getStep());
-  const auto trips = step && *step > 0
-                         ? mlir::mqt::getExactConstantTripCount(loop)
-                         : std::nullopt;
-  if (!trips) {
-    throw std::runtime_error(
-        "Qiskit for-loop export requires constant bounds and a positive step");
-  }
-  std::optional<LoopParameterProjection> projection;
-  if (!loop.getInductionVar().use_empty()) {
-    projection = matchLoopParameterProjection(loop.getInductionVar());
-    if (!projection) {
-      throw std::runtime_error(
-          "Qiskit for-loop export supports only a loop induction value used "
-          "as an f64 gate parameter");
-    }
-  }
-  return collectCountedLoop(
-      {
-          .op = loop,
-          .body = *loop.getBody(),
-          .initial = loop.getInitArgs(),
-          .results = loop.getResults(),
-          .yielded = loop.getBody()->getTerminator()->getOperands(),
-          .lower = loop.getLowerBound(),
-          .step = *step,
-          .trips = *trips,
-          .projection = std::move(projection),
-          .continuing = {},
-      },
-      containing, state, controlFlowDepth);
-}
-
-/// A gate angle can be a lexical Qiskit parameter only for a static range.
-/// Keep arbitrary while loops on the classical-expression path.
-[[nodiscard]] static std::unique_ptr<ExportedControlFlow>
-tryCollectRange(mlir::scf::WhileOp loop, ExportedCircuit& containing,
-                ExportState& state, const size_t controlFlowDepth) {
-  auto range = mlir::mqt::matchCountedWhile(loop);
-  if (!range || !range->canElideInduction ||
-      (range->active && range->active != loop.getBeforeArguments().back())) {
-    return {};
-  }
-  auto lower = loop.getInits().front();
-  auto trips =
-      mlir::constantTripCount(lower, range->upper, range->step,
-                              /*isSigned=*/true, mlir::scf::computeUbMinusLb);
-  auto yielded = loop.getYieldOp().getOperands();
-  auto next = yielded.front();
-  if (!trips || !mlir::getConstantIntValue(lower) || !next.hasOneUse()) {
-    return {};
-  }
-  auto projection = matchLoopParameterProjection(
-      loop.getAfterArguments().front(), next.getDefiningOp());
-  if (!projection) {
-    return {};
-  }
-  state.expressionOperations.insert(next.getDefiningOp());
-  auto results = loop.getResults().drop_front();
-  return collectCountedLoop(
-      {
-          .op = loop,
-          .body = *loop.getAfterBody(),
-          .initial = loop.getInits().slice(1, results.size()),
-          .results = results,
-          .yielded = yielded.slice(1, results.size()),
-          .lower = lower,
-          .step = *mlir::getConstantIntValue(range->step),
-          .trips = *trips,
-          .projection = std::move(projection),
-          .continuing = range->active ? yielded.back() : mlir::Value{},
-      },
-      containing, state, controlFlowDepth);
-}
-
-[[nodiscard]] static std::unique_ptr<ExportedControlFlow>
 collectWhile(mlir::scf::WhileOp loop, ExportedCircuit& containing,
              ExportState& state, const size_t controlFlowDepth) {
-  if (auto counted =
-          tryCollectRange(loop, containing, state, controlFlowDepth)) {
+  if (auto counted = collectFor(loop, containing, state, controlFlowDepth)) {
     return counted;
   }
   validateControlFlowDepth(controlFlowDepth);
