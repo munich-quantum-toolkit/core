@@ -797,14 +797,20 @@ snapshots its final contents. OpenQASM 2 cannot express array outputs.
 
 Outputs preserve function-result order, including mixed scalar, register, and
 array results and constant-zero integers. Returning the same register more than
-once is diagnosed because OpenQASM outputs cannot preserve that aliasing. An
-array result or a global classical temporary requires explicit `output`
-qualifiers on all results. For programs without results, the exporter inlines
-short floating-point expressions. Portable OpenQASM 3 marks remaining global bit
-and scalar temporaries with `@mqt.scratch`. MQT Core excludes those declarations
-from implicit outputs on import. Readers that ignore the annotation can still
-execute the program and may expose those temporaries as outputs. Device payloads
-omit this annotation. Unused measurement results need no temporary.
+once is diagnosed because OpenQASM outputs cannot preserve that aliasing. When all global variables are results, ordinary declarations suffice. If the
+program also needs global temporaries or returns an array, MQT Core marks the
+results with `output`.
+
+Programs with no results have no variables to mark as `output`. The exporter
+keeps short floating-point expressions in gate arguments. If a temporary is
+still needed, portable export places it in a standalone OpenQASM 3.1 scope.
+The braces limit the lifetime of the variable without adding a branch.
+Unused measurements need no temporary.
+
+Some readers, including Qiskit 2.6.3, reject explicit outputs and standalone
+scopes. Use direct Qiskit export for those circuits. For device execution,
+compile for the QDMI device so the compiler can apply its payload and readout
+constraints.
 
 Measurements write directly to a named register when their result has one store
 and that store can occur at the measurement without crossing a conflicting

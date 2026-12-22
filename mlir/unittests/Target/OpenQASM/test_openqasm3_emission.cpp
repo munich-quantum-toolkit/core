@@ -91,17 +91,7 @@ static void prepareForOpenQASM(ModuleOp moduleOp, bool version2 = false) {
   ASSERT_TRUE(succeeded(manager.run(moduleOp)));
 }
 
-static void expectOneSample(ModuleOp moduleOp, StringRef expected = "1",
-                            bool sampleQubits = false) {
-  if (sampleQubits) {
-    // Output-free sources may acquire unused implicit classical outputs.
-    auto entry = moduleOp.lookupSymbol<func::FuncOp>("main");
-    cast<func::ReturnOp>(entry.getBody().front().getTerminator())
-        .getOperandsMutable()
-        .clear();
-    entry.removeResAttrsAttr();
-    entry.setFunctionType(FunctionType::get(moduleOp.getContext(), {}, {}));
-  }
+static void expectOneSample(ModuleOp moduleOp, StringRef expected = "1") {
   PassManager manager(moduleOp.getContext());
   manager.addPass(createQCToQCO());
   ASSERT_TRUE(succeeded(manager.run(moduleOp)));
@@ -803,7 +793,7 @@ TEST(OpenQASM3EmissionTest, PreservesOverflowingIndexArithmetic) {
     ASSERT_TRUE(succeeded(emitted));
     auto restored = qc::translateOpenQASMToQC(*emitted, &context);
     ASSERT_TRUE(restored) << *emitted;
-    expectOneSample(*restored, "1", true);
+    expectOneSample(*restored);
   }
 }
 
@@ -2813,7 +2803,7 @@ TEST(OpenQASM3EmissionTest, InlinesNonGateBodies) {
     ASSERT_TRUE(succeeded(emitted));
     auto restored = qc::translateOpenQASMToQC(*emitted, &context);
     ASSERT_TRUE(restored) << *emitted;
-    expectOneSample(*restored, expected[index], true);
+    expectOneSample(*restored, expected[index]);
     for (auto function : original->getOps<func::FuncOp>()) {
       if (function.getName() != "main") {
         function.setNoInline(true);
@@ -3086,7 +3076,7 @@ TEST(OpenQASM3EmissionTest, RoundTripsNestedDynamicBoundsAndCarriedScalars) {
   ASSERT_TRUE(restored) << *emitted;
   ASSERT_TRUE(succeeded(verify(*restored)));
   EXPECT_TRUE(succeeded(qc::emitOpenQASM(*restored, ProgramFormat::OpenQASM3)));
-  expectOneSample(*restored, "1", true);
+  expectOneSample(*restored);
 }
 
 TEST(OpenQASM3EmissionTest, PreservesDynamicRangeBoundaries) {
@@ -3149,7 +3139,7 @@ TEST(OpenQASM3EmissionTest, PreservesDynamicRangeBoundaries) {
     ASSERT_TRUE(succeeded(emitted));
     auto restored = qc::translateOpenQASMToQC(*emitted, &context);
     ASSERT_TRUE(restored) << *emitted;
-    expectOneSample(*restored, "1", true);
+    expectOneSample(*restored);
   }
 }
 
@@ -4354,6 +4344,9 @@ TEST(OpenQASM3EmissionTest, KeepsGateParametersAndScratchBitsOutOfResults) {
     auto emitted = qc::emitOpenQASM(*original, ProgramFormat::OpenQASM3);
     ASSERT_TRUE(succeeded(emitted));
     EXPECT_EQ(emitted->find("if (true)"), std::string::npos) << *emitted;
+    EXPECT_EQ(emitted->starts_with("OPENQASM 3.1;"),
+              StringRef(body).starts_with("if"))
+        << *emitted;
     auto restored = qc::translateOpenQASMToQC(*emitted, &context);
     ASSERT_TRUE(restored) << *emitted;
     auto entry = mlir::mqt::getEntryPoint(*restored);
@@ -4366,23 +4359,46 @@ TEST(OpenQASM3EmissionTest, KeepsGateParametersAndScratchBitsOutOfResults) {
   }
 }
 
-TEST(OpenQASM3EmissionTest, OnlyAnnotatedTemporariesAreHidden) {
+TEST(OpenQASM3EmissionTest, StandaloneScopesKeepLocalsOutOfResults) {
   MLIRContext context;
-  auto original = qc::translateOpenQASMToQC(R"qasm(OPENQASM 3;
+  auto original = qc::translateOpenQASMToQC(R"qasm(OPENQASM 3.1;
 include "stdgates.inc";
 qubit q;
-@mqt.scratch
-bit tmp = measure q;
-@mqt.scratch
-float angle_value = 0.25;
-if (tmp) rx(angle_value) q;
-bit _mqt_b0 = measure q;
+x q;
+bit _mqt_b0;
+{
+  bit tmp = measure q;
+  { float angle_value = pi; if (tmp) rx(angle_value) q; }
+  _mqt_b0 = measure q;
+}
 )qasm",
                                             &context);
   ASSERT_TRUE(original);
   auto entry = mlir::mqt::getEntryPoint(*original);
   ASSERT_EQ(entry.getNumResults(), 1U);
   EXPECT_TRUE(isa<cbit::RegisterType>(entry.getResultTypes().front()));
+  expectOneSample(*original, "0");
+}
+
+TEST(OpenQASM3EmissionTest, QualifiesOnlyResultsSharingGlobalStorage) {
+  MLIRContext context;
+  for (const bool scratch : {false, true}) {
+    const auto body = scratch ? "bit tmp = measure q; if (tmp) x q;" : "";
+    auto original = qc::translateOpenQASMToQC(
+        std::string("OPENQASM 3; include \"stdgates.inc\"; qubit q; "
+                    "output bit[1] c; x q; ") +
+            body + " c[0] = measure q;",
+        &context);
+    ASSERT_TRUE(original);
+    auto emitted = qc::emitOpenQASM(*original, ProgramFormat::OpenQASM3);
+    ASSERT_TRUE(succeeded(emitted));
+    EXPECT_EQ(emitted->find("output bit[1] c;") != std::string::npos, scratch)
+        << *emitted;
+    auto restored = qc::translateOpenQASMToQC(*emitted, &context);
+    ASSERT_TRUE(restored) << *emitted;
+    EXPECT_EQ(mlir::mqt::getEntryPoint(*restored).getNumResults(), 1U);
+    expectOneSample(*restored, scratch ? "0" : "1");
+  }
 }
 
 TEST(OpenQASM3EmissionTest, DoesNotIntroduceOutputsForUnusedMeasurements) {

@@ -1007,6 +1007,10 @@ private:
         }
         continue;
       }
+      if (const auto* scope = std::get_if<SyntaxScope>(&data)) {
+        collectNested(scope->body, blockLocalScalars);
+        continue;
+      }
       if (const auto* conditional = std::get_if<SyntaxIf>(&data)) {
         collectNested(conditional->thenStatements, blockLocalScalars);
         collectNested(conditional->elseStatements, blockLocalScalars);
@@ -3532,6 +3536,18 @@ private:
             return fail(
                 statement.location,
                 "only a final top-level subroutine return is supported");
+          } else if constexpr (std::is_same_v<T, SyntaxScope>) {
+            if (program.openQASM2) {
+              return fail(statement.location,
+                          "standalone scopes require OpenQASM 3");
+            }
+            // A standalone block changes name visibility without adding control
+            // flow.
+            enterScope();
+            const auto result =
+                analyzeBody(data.body, destination, /*global=*/false);
+            leaveScope();
+            return result;
           } else if constexpr (std::is_same_v<T, SyntaxIf>) {
             MQT_OQ3_TRY_ASSIGN(analyzed, analyzeIf(statement.location, data));
             destination.push_back(analyzed);
@@ -3635,11 +3651,6 @@ private:
   [[nodiscard]] LogicalResult analyzeScalarDeclaration(
       SMLoc location, const SyntaxScalarDeclaration& declaration,
       std::vector<StatementId>& destination, const bool global) {
-    if (declaration.io == IOQualifier::Scratch &&
-        (!global || program.openQASM2)) {
-      return fail(location,
-                  "@mqt.scratch requires a global OpenQASM 3 declaration");
-    }
     const bool isInput = declaration.io == IOQualifier::Input;
     const bool isOutput = declaration.io == IOQualifier::Output;
     if ((isInput || isOutput) && !global) {
@@ -3723,7 +3734,7 @@ private:
       program.inputs.push_back(id);
       return success();
     }
-    if (global && declaration.io != IOQualifier::Scratch) {
+    if (global) {
       const ProgramOutput output{.kind = OutputKind::Scalar, .symbol = id};
       implicitOutputs.push_back(output);
       if (isOutput) {
@@ -4661,17 +4672,13 @@ private:
   [[nodiscard]] LogicalResult analyzeRegisterDeclaration(
       SMLoc location, StringRef identifier,
       const std::optional<SyntaxExpressionId> size,
-      const std::optional<SyntaxExpressionId> initializer, const IOQualifier io,
+      const std::optional<SyntaxExpressionId> initializer, const bool output,
       const bool isQubit, std::vector<StatementId>& destination,
       const bool global) {
-    if (io == IOQualifier::Scratch && (!global || program.openQASM2)) {
-      return fail(location,
-                  "@mqt.scratch requires a global OpenQASM 3 declaration");
-    }
     if (isQubit && !global) {
       return fail(location, "qubits must be declared at global scope");
     }
-    if (io == IOQualifier::Output && !global) {
+    if (!isQubit && output && !global) {
       return fail(location, "outputs must be declared at global scope");
     }
     // Quantum register shapes use signed i64. Bit-register expressions and
@@ -4685,13 +4692,13 @@ private:
                               : IntegerType::kMaxWidth));
     MQT_OQ3_TRY_ASSIGN(id, bindRegister(location, identifier, width, !size,
                                         isQubit, /*initialized=*/false));
-    if (!isQubit && global && io != IOQualifier::Scratch) {
+    if (!isQubit && global) {
       const ProgramOutput programOutput{
           .kind = OutputKind::BitRegister,
           .symbol = id,
       };
       implicitOutputs.push_back(programOutput);
-      if (io == IOQualifier::Output || program.openQASM2) {
+      if (output || program.openQASM2) {
         explicitOutputs.push_back(programOutput);
       }
     }
@@ -4717,17 +4724,18 @@ private:
   [[nodiscard]] LogicalResult analyzeRegisterDeclaration(
       SMLoc location, const SyntaxQubitDeclaration& declaration,
       std::vector<StatementId>& destination, const bool global) {
-    return analyzeRegisterDeclaration(
-        location, declaration.identifier, declaration.size, std::nullopt,
-        IOQualifier::None, true, destination, global);
+    return analyzeRegisterDeclaration(location, declaration.identifier,
+                                      declaration.size, std::nullopt, false,
+                                      true, destination, global);
   }
 
   [[nodiscard]] LogicalResult analyzeRegisterDeclaration(
       SMLoc location, const SyntaxBitDeclaration& declaration,
       std::vector<StatementId>& destination, const bool global) {
-    return analyzeRegisterDeclaration(
-        location, declaration.identifier, declaration.size,
-        declaration.initializer, declaration.io, false, destination, global);
+    return analyzeRegisterDeclaration(location, declaration.identifier,
+                                      declaration.size, declaration.initializer,
+                                      declaration.output, false, destination,
+                                      global);
   }
 
   [[nodiscard]] LogicalResult

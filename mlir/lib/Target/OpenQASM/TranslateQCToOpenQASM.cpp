@@ -33,7 +33,6 @@
 #include "mqt/Support/IntegerExpressions.h"
 #include "mqt/Target/OpenQASM/Detail/Frontend.h"
 #include "mqt/Target/OpenQASM/Detail/GateCatalog.h"
-#include "mqt/Target/OpenQASM/Detail/OpenQASMLexer.h"
 #include "mqt/Target/OpenQASM/Detail/OpenQASMSemantics.h"
 #include "mqt/Target/OpenQASM/Detail/OpenQASMSyntax.h"
 
@@ -984,6 +983,10 @@ public:
         failed(emitBlock(function.getBody().front()))) {
       return failure();
     }
+    if (temporaryScope_) {
+      bodyOutput.unindent();
+      bodyOutput << "}\n";
+    }
     bodyOutput.flush();
     if (acceptedVersions_) {
       const auto selected = acceptedVersions_->select(
@@ -1081,6 +1084,7 @@ private:
   bool dropGlobalPhases_ = false;
 
   bool needsExplicitOutputs_ = false;
+  bool temporaryScope_ = false;
   size_t scratchBits_ = 0;
   std::string deviceRegister_;
   uint64_t deviceWidth_ = 0;
@@ -1830,16 +1834,19 @@ private:
     return emitDimension(emitDimension, 0);
   }
 
-  // Only top-level declarations can become implicit results. An annotation
-  // lets other readers keep the same circuit even if they ignore this hint.
+  // With no results there is nothing to mark as an explicit output.
+  // Keep the remaining local declarations in a single OpenQASM 3.1 scope.
   void beginTemporary(size_t bitWidth = 0) {
     if (controlDepth_ != 0 || subroutineNames_.contains(function)) {
       return;
     }
     scratchBits_ += bitWidth;
     needsExplicitOutputs_ |= bitWidth == 0;
-    if (outputs.empty() && !controlSupport_ && !version2_) {
-      *output << openqasm::frontend::detail::SCRATCH_ANNOTATION << '\n';
+    if (outputs.empty() && !controlSupport_ && !version2_ && !temporaryScope_) {
+      requiredMinorVersion = std::max(requiredMinorVersion, 1U);
+      temporaryScope_ = true;
+      *output << "{\n";
+      output->indent();
     }
   }
 
