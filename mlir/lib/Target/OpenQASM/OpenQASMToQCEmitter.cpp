@@ -448,6 +448,39 @@ private:
     return power.getResult(0);
   }
 
+  static frontend::BitReference
+  selectedBit(frontend::RegisterId reg,
+              ArrayRef<frontend::BitReference> selection, size_t index) {
+    return selection.empty()
+               ? frontend::BitReference{.reg = reg, .index = index}
+               : selection[index];
+  }
+
+  [[nodiscard]] SmallVector<Value>
+  readSelection(const frontend::BitVectorExpression& source) {
+    SmallVector<Value> bits;
+    bits.reserve(source.width);
+    for (size_t i = 0; i < source.width; ++i) {
+      auto bit = readBit(selectedBit(source.reg, source.selection, i));
+      if (!bit) {
+        return {};
+      }
+      bits.push_back(bit);
+    }
+    return bits;
+  }
+
+  [[nodiscard]] Value emitBitwise(frontend::BitVectorExpressionKind kind,
+                                  Value lhs, Value rhs) {
+    if (kind == frontend::BitVectorExpressionKind::And) {
+      return arith::AndIOp::create(builder, lhs, rhs);
+    }
+    if (kind == frontend::BitVectorExpressionKind::Or) {
+      return arith::OrIOp::create(builder, lhs, rhs);
+    }
+    return arith::XOrIOp::create(builder, lhs, rhs);
+  }
+
   [[nodiscard]] Value
   emitBitVectorExpression(frontend::BitVectorExpressionId id) {
     const auto& expression = program.bitVectorExpressions.at(id);
@@ -469,16 +502,10 @@ private:
       if (expression.selection.empty()) {
         return cbit::ReadOp::create(builder, type, reg).getResult();
       }
-      SmallVector<Value> bits;
-      bits.reserve(expression.selection.size());
-      for (const auto& reference : expression.selection) {
-        auto bit = readBit(reference);
-        if (!bit) {
-          return {};
-        }
-        bits.push_back(bit);
-      }
-      return mqt::buildPackedBits(builder, builder.getLoc(), bits);
+      auto bits = readSelection(expression);
+      return bits.empty()
+                 ? Value{}
+                 : mqt::buildPackedBits(builder, builder.getLoc(), bits);
     }
     case frontend::BitVectorExpressionKind::Not: {
       auto operand = emitBitVectorExpression(expression.operand);
@@ -500,13 +527,7 @@ private:
       if (!rhs) {
         return {};
       }
-      if (expression.kind == frontend::BitVectorExpressionKind::And) {
-        return arith::AndIOp::create(builder, lhs, rhs);
-      }
-      if (expression.kind == frontend::BitVectorExpressionKind::Or) {
-        return arith::OrIOp::create(builder, lhs, rhs);
-      }
-      return arith::XOrIOp::create(builder, lhs, rhs);
+      return emitBitwise(expression.kind, lhs, rhs);
     }
     case frontend::BitVectorExpressionKind::ShiftLeft:
     case frontend::BitVectorExpressionKind::ShiftRight: {
@@ -2178,29 +2199,95 @@ private:
     assignBit(assignment.target, value);
   }
 
+  [[nodiscard]] bool needsScalarCopy(frontend::BitVectorExpressionId id) const {
+    using enum frontend::BitVectorExpressionKind;
+    const auto& source = program.bitVectorExpressions.at(id);
+    if (source.kind == Register) {
+      return !source.selection.empty();
+    }
+    if (source.width <= 64) {
+      return false;
+    }
+    switch (source.kind) {
+    case Not:
+      return needsScalarCopy(source.operand);
+    case And:
+    case Or:
+    case Xor:
+      return needsScalarCopy(source.operand) || needsScalarCopy(source.rhs);
+    default:
+      return false;
+    }
+  }
+
+  /// Keep wide bitwise operations on slices scalar. Packing the operands
+  /// would introduce integer shifts wider than OpenQASM supports.
+  [[nodiscard]] SmallVector<Value>
+  emitSelectedBits(frontend::BitVectorExpressionId id) {
+    using enum frontend::BitVectorExpressionKind;
+    const auto& source = program.bitVectorExpressions.at(id);
+    if (source.kind == Register) {
+      return readSelection(source);
+    }
+    SmallVector<Value> bits;
+    if (source.width > 64) {
+      if (source.kind == Constant) {
+        auto zero = arith::ConstantIntOp::create(builder, 0, 1);
+        auto one = arith::ConstantIntOp::create(builder, 1, 1);
+        bits.reserve(source.width);
+        for (unsigned i = 0; i < source.constant.getBitWidth(); ++i) {
+          bits.push_back(source.constant[i] ? one : zero);
+        }
+        return bits;
+      }
+      if (source.kind == Not) {
+        bits = emitSelectedBits(source.operand);
+        auto one = arith::ConstantIntOp::create(builder, 1, 1);
+        for (auto& bit : bits) {
+          bit = arith::XOrIOp::create(builder, bit, one);
+        }
+        return bits;
+      }
+      if (source.kind == And || source.kind == Or || source.kind == Xor) {
+        bits = emitSelectedBits(source.operand);
+        if (bits.empty()) {
+          return {};
+        }
+        auto rhs = emitSelectedBits(source.rhs);
+        if (rhs.empty()) {
+          return {};
+        }
+        for (auto [left, right] : llvm::zip_equal(bits, rhs)) {
+          left = emitBitwise(source.kind, left, right);
+        }
+        return bits;
+      }
+    }
+    if (auto value = emitBitVectorExpression(id)) {
+      mqt::buildSplitBits(builder, builder.getLoc(), value, bits);
+    }
+    return bits;
+  }
+
   void emitBitVectorAssignment(
       const frontend::BitVectorAssignmentStatement& assignment) {
-    auto value = emitBitVectorExpression(assignment.value);
-    if (!value) {
+    if (assignment.selection.empty() && !needsScalarCopy(assignment.value)) {
+      if (auto value = emitBitVectorExpression(assignment.value)) {
+        auto reg = classicalRegisters[assignment.target];
+        assert(reg &&
+               "semantic analysis must declare bit registers before use");
+        cbit::WriteOp::create(builder, value, reg);
+      }
       return;
     }
-    if (assignment.selection.empty()) {
-      auto reg = classicalRegisters[assignment.target];
-      assert(reg && "semantic analysis must declare bit registers before use");
-      cbit::WriteOp::create(builder, value, reg);
-      return;
-    }
-    // Read the complete RHS before storing any bit, including overlapping
-    // slices.
-    SmallVector<Value> bits;
-    mqt::buildSplitBits(builder, builder.getLoc(), value, bits);
-    for (const auto [bit, target] :
-         llvm::zip_equal(bits, assignment.selection)) {
+    // Snapshot all operands before writing overlapping slices.
+    auto bits = emitSelectedBits(assignment.value);
+    for (auto [i, bit] : llvm::enumerate(bits)) {
       // A dynamic index can call a subroutine that fails.
       if (emissionFailed) {
         return;
       }
-      assignBit(target, bit);
+      assignBit(selectedBit(assignment.target, assignment.selection, i), bit);
     }
   }
 

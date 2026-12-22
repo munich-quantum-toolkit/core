@@ -1040,6 +1040,27 @@ result = (c == "0111") && (reversed == "10");
   expectOneSample(*restored);
 }
 
+TEST(OpenQASM3EmissionTest, RoundTripsOverlappingSlicesWiderThanAWord) {
+  constexpr llvm::StringLiteral source = R"qasm(OPENQASM 3.1;
+bit[66] word = 1;
+word[1:65] = word[0:64];
+bit[65] part = word[65:-1:1];
+word[0:64] = part;
+bool copied = popcount(word) == 1 && word[64];
+word[1:65] = ~(word[0:64] & part);
+output bit ok;
+ok = copied && popcount(word) == 64 && !word[65];
+)qasm";
+  MLIRContext context;
+  auto moduleOp = qc::translateOpenQASMToQC(source, &context);
+  ASSERT_TRUE(moduleOp);
+  auto emitted = qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3);
+  ASSERT_TRUE(succeeded(emitted));
+  auto restored = qc::translateOpenQASMToQC(*emitted, &context);
+  ASSERT_TRUE(restored) << *emitted;
+  expectOneSample(*restored);
+}
+
 TEST(OpenQASM3EmissionTest, RoundTripsClassicalArrayStorageAndCopies) {
   for (const auto* body : {
            R"qasm(array[int, 1] a = {1};
