@@ -6,25 +6,31 @@ of changes including minor and patch releases, please refer to the
 
 ## [4.3.0]
 
-MQT Core 4.3 cut [compilation time](#gate-counts-and-compilation-time) by
-**81.1%** on QASMBench Medium compared with 4.2.1. The circuits without control
-flow used **60.8% fewer CZ gates in total**.
+With MQT Core 4.3, you can run a [PennyLane 2 QNode](#run-a-pennylane-2-qnode)
+or [CUDA-Q kernel](#sample-a-cuda-q-kernel) on a local simulator, then switch to
+[a QDMI device](#choose-a-qdmi-device) at your provider by changing the device
+ID. If you already have [QIR](#import-qir-with-measurement-feedback) from
+another compiler, you can now optimize it with MQT Core.
 
-[Compile, verify, and sample a circuit](#compile-verify-and-sample-a-circuit),
-[run PennyLane 2 and CUDA-Q on DDSIM](#run-pennylane-2-and-cuda-q-on-ddsim),
-or
-[import QIR with measurement feedback](#import-qir-with-measurement-feedback).
-For changes to existing code, see
+On QASMBench Medium, MQT Core cut
+[compilation time](#gate-counts-and-compilation-time) by **81.1%** compared with
+4.2.1. The circuits without control flow used **60.8% fewer CZ gates in total**.
+You can [verify the compiled circuit](#compile-verify-and-sample-a-circuit)
+before running it or
+[check a rewrite for every angle](#check-a-rewrite-for-every-angle).
+
+For changes to existing projects, start with
 [API changes and migration](#api-changes-and-migration).
 
 ### Gate counts and compilation time
 
 For the
 [MQT Core 4.3.0](https://github.com/munich-quantum-toolkit/core/releases/tag/v4.3.0)
-release, we ran Benchpress on QASMBench Medium with
+release, we ran Benchpress on all 23 QASMBench Medium circuits with
 [MQT Core 4.2.1](https://github.com/munich-quantum-toolkit/core/releases/tag/v4.2.1)
-as the baseline. On a heavy-hex target, the 18-qubit ripple-carry adder compiled
-in **80% less time** and used **114 CZ gates instead of 227**.
+as the baseline. Every circuit compiled faster on all four topologies. On a
+heavy-hex target, compilation time for the 18-qubit ripple-carry adder fell from
+**19.1 ms to 3.82 ms** and its CZ count fell from **227 to 114**.
 
 | Topology    | Compilation time saved | Total CZ reduction |
 | ----------- | ---------------------: | -----------------: |
@@ -34,16 +40,24 @@ in **80% less time** and used **114 CZ gates instead of 227**.
 | Linear      |                  80.9% |              60.2% |
 | **Overall** |              **81.1%** |          **60.8%** |
 
-Each case pairs one circuit with one topology. We compared median compilation
-times for all 92 cases and used the geometric mean of the time ratios. Timings
-exclude parsing, target setup, and device execution.
+For each of the 92 cases, we divided the median compilation time in 4.3 by the
+median in 4.2.1. The table reports the time saved using the geometric mean of
+these ratios. Timings exclude parsing, target setup, Qiskit export, and device
+execution.
+
+Of the 88 cases without control flow, 58 used fewer CZ gates and 30 used the
+same number. The CZ column compares totals across those cases.
 
 ### Compile, verify, and sample a circuit
 
-Compile a Bernstein–Vazirani circuit for DDSIM. With
-[`verify=True`](https://mqt.readthedocs.io/projects/core/latest/mlir/mqt_compiler_collection.html#verify-compilation),
-MQT Core checks that optimization and routing preserve the measurement
-probabilities. All 32 shots should recover the hidden bit string `1011`.
+To check that optimization and routing preserve your program's behavior, pass
+[`verify=True`](https://mqt.readthedocs.io/projects/core/latest/mlir/mqt_compiler_collection.html#verify-compilation)
+in Python or use `mqt-core compile --verify`. Compilation fails if MQT Core
+cannot establish equivalence.
+
+For this Bernstein–Vazirani circuit, MQT Core compares the joint probabilities
+of the output bits. All 32 shots on the local DDSIM simulator should recover the
+hidden string `1011`.
 
 ```python
 from mqt.core import ddsim
@@ -62,42 +76,6 @@ plan to remove the final measurements and reuse the circuit, set
 [`preserve_unitary=True`](https://mqt.readthedocs.io/projects/core/latest/api/mqt/core/mlir/index.html#mqt.core.mlir.CompilationOptions.preserve_unitary)
 in `CompilationOptions` to retain relative phases.
 
-### Run PennyLane 2 and CUDA-Q on DDSIM
-
-Try the same Bell state in either framework. Both examples use the local DDSIM
-simulator and return roughly equal counts for `00` and `11`.
-
-- **[PennyLane 2](https://mqt.readthedocs.io/projects/core/latest/qdmi/pennylane_device.html#sample-a-bell-state)**
-  — With `import pennylane2 as qp`, pass
-  `qp.device("mqt.ddsim.default", wires=2)` to `@qp.qnode`.
-- **[CUDA-Q](https://mqt.readthedocs.io/projects/core/latest/qdmi/cudaq.html#sample-a-bell-state)**
-  — Import `set_target` from `mqt.core.plugins.cudaq` and call
-  `set_target("mqt.ddsim.default")` before `cudaq.sample`.
-
-You can also
-[reuse an open device across SDKs](https://mqt.readthedocs.io/projects/core/latest/qdmi/driver.html#reuse-a-device-across-sdks),
-including Qiskit.
-
-### Import QIR with measurement feedback
-
-[`compile_program`](https://mqt.readthedocs.io/projects/core/latest/mlir/mqt_compiler_collection.html#compile-a-qir-program)
-now accepts LLVM assembly, bitcode, and paths to `.ll` or `.bc` files. In this
-Grover search, a weak measurement tells the loop when to stop. Export the search
-as Adaptive QIR, then import the bitcode and sample the result.
-
-```python
-from mqt.core.bench import grover_weak_measurement as grover
-from mqt.core.mlir import OutputFormat, compile_program, sample
-
-search = grover.Grover(grover.Options(marked_bitstring="101"))
-qir = compile_program(search.generate(), output=OutputFormat.QIR_ADAPTIVE)
-restored = compile_program(qir.to_bitcode(), output=OutputFormat.QC)
-print(sample(restored, shots=100, seed=7))  # {'101': 100}
-```
-
-QIR import requires static qubit and result references. Only execute trusted
-QIR.
-
 ### Check a rewrite for every angle
 
 Does a Z rotation between two Hadamards equal an X rotation? Leave the angle
@@ -114,6 +92,120 @@ print(verify(before, after).verdict.name)  # EQUIVALENT
 ```
 
 For circuits with concrete angles, `verify` uses decision diagrams by default.
+
+### Choose a QDMI device
+
+The Quantum Device Management Interface (QDMI) lets you discover devices and
+submit jobs from different SDKs. MQT Core now supports **QDMI 1.4.1**. You can
+ask a device which sites support a gate, which parameter values it accepts, and
+whether every pair of sites is connected. For example, list the devices visible
+to your session and check the connectivity of DDSIM.
+
+```python
+from mqt.core import qdmi
+
+session = qdmi.Session()
+print(session.device_ids)
+device = session.get_device("mqt.ddsim.default")
+print(device.is_fully_connected())  # True
+```
+
+To run either example below on hardware,
+[configure your provider](https://mqt.readthedocs.io/projects/core/latest/qdmi/index.html#connect-to-a-provider)
+and replace `device_id` with the ID of a device that can run gate-based circuits
+and return samples or counts. You can also
+[reuse an open device](https://mqt.readthedocs.io/projects/core/latest/qdmi/driver.html#reuse-a-device-across-sdks)
+across Qiskit, PennyLane, and the CUDA-Q Python plugin.
+
+#### Run PennyLane 2 and CUDA-Q on DDSIM
+
+You can try both SDKs locally without a provider account. Install
+[`mqt-core[pennylane2]`](https://mqt.readthedocs.io/projects/core/latest/qdmi/pennylane_device.html#install)
+or
+[`mqt-core[cudaq]`](https://mqt.readthedocs.io/projects/core/latest/qdmi/cudaq.html#install)
+for the SDK you use. Both examples prepare a Bell state. On DDSIM, expect
+roughly 500 shots each for `00` and `11`.
+
+### Run a PennyLane 2 QNode
+
+The
+[`mqt.qdmi` plugin](https://mqt.readthedocs.io/projects/core/latest/qdmi/pennylane_device.html#choose-another-device)
+compiles your circuit for the device's gates and connectivity. Choose the device
+before defining the QNode because `@qp.qnode` binds it at definition time. Set
+the shot count on the QNode.
+
+```python
+import pennylane2 as qp
+
+device_id = "mqt.ddsim.default"
+device = qp.device("mqt.qdmi", device=device_id, wires=2)
+
+
+@qp.qnode(device, shots=1000)
+def bell():
+    qp.Hadamard(0)
+    qp.CNOT(wires=[0, 1])
+    return qp.counts(wires=[0, 1])
+
+
+print(bell())
+```
+
+### Sample a CUDA-Q kernel
+
+Select the
+[QDMI target](https://mqt.readthedocs.io/projects/core/latest/qdmi/cudaq.html#choose-another-device)
+before calling `cudaq.sample`. MQT Core compiles the kernel for that device and
+submits the job. To run the same kernel on another device, call `set_target`
+again with its ID.
+
+```python
+import cudaq
+from mqt.core.plugins.cudaq import set_target
+
+
+@cudaq.kernel
+def bell():
+    q = cudaq.qvector(2)
+    h(q[0])
+    x.ctrl(q[0], q[1])
+    mz(q)
+
+
+device_id = "mqt.ddsim.default"
+set_target(device_id)
+print(dict(cudaq.sample(bell, shots_count=1000).items()))
+```
+
+### Import QIR with measurement feedback
+
+If another tool emits Quantum Intermediate Representation (QIR), you can
+optimize its output and translate it to OpenQASM 3. For example, compile an
+existing `.ll` file from the command line.
+
+```console
+mqt-core compile bell.ll --emit=openqasm3 -o bell.qasm
+```
+
+In Python,
+[`compile_program`](https://mqt.readthedocs.io/projects/core/latest/mlir/mqt_compiler_collection.html#compile-a-qir-program)
+accepts LLVM assembly, bitcode, and paths to `.ll` or `.bc` files. To try the
+import without an input file, generate Adaptive QIR for a Grover search. A weak
+measurement tells the loop when to stop. Import the bitcode and sample the
+result to recover the marked string `101`.
+
+```python
+from mqt.core.bench import grover_weak_measurement as grover
+from mqt.core.mlir import OutputFormat, compile_program, sample
+
+search = grover.Grover(grover.Options(marked_bitstring="101"))
+qir = compile_program(search.generate(), output=OutputFormat.QIR_ADAPTIVE)
+restored = compile_program(qir.to_bitcode(), output=OutputFormat.QC)
+print(sample(restored, shots=100, seed=7))  # {'101': 100}
+```
+
+QIR import requires static qubit and result references. Only execute trusted
+QIR.
 
 ### Round-trip an OpenQASM 3 subroutine
 
