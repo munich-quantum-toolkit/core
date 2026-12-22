@@ -295,11 +295,19 @@ CircuitKind classifyCircuit(func::FuncOp function,
   return kind;
 }
 
-// Every register here is local and accessed at constant indices. Keep only
-// slots that are actually touched, including those borrowed more than once.
-static void scalarizeRegister(qtensor::AllocOp alloc) {
+// Every register here is local and accessed at constant indices.
+static void scalarizeRegister(qtensor::AllocOp alloc, bool preserveOrder) {
   llvm::SmallMapVector<int64_t, Value, 4> slots;
   auto tensor = alloc.getResult();
+  // For exchange, allocation order defines the program wires. Only fully
+  // accessed registers take this path. Reuse allocates sparse slots on demand.
+  if (preserveOrder) {
+    OpBuilder builder(alloc);
+    const auto size = tensor.getType().getDimSize(0);
+    for (int64_t index = 0; index < size; ++index) {
+      slots[index] = AllocOp::create(builder, alloc.getLoc());
+    }
+  }
   while (true) {
     auto* user = *tensor.user_begin();
     OpBuilder builder(user);
@@ -373,7 +381,7 @@ void scalarizeLocalRegisters(ModuleOp moduleOp) {
     }
   });
   for (auto alloc : registers) {
-    scalarizeRegister(alloc);
+    scalarizeRegister(alloc, /*preserveOrder=*/true);
   }
 }
 
@@ -601,7 +609,7 @@ static bool prepareRegisters(Block& block,
     if (!std::cmp_equal(reg.slots.size(), reg.alloc.getType().getDimSize(0)) ||
         llvm::any_of(llvm::make_second_range(reg.slots),
                      [](Slot slot) { return !slot.last; })) {
-      scalarizeRegister(reg.alloc);
+      scalarizeRegister(reg.alloc, /*preserveOrder=*/false);
       return true;
     }
     return false;
