@@ -3187,11 +3187,11 @@ private:
     return success();
   }
 
-  // A feedback bit used only by the next branch dies before any later
-  // measurement. A returned register with a single write and no reads can
-  // hold it until that write, avoiding a second register and explicit outputs.
+  // A register written once and never read can hold feedback until readout.
+  // Work backwards to keep every branch before the next write to the bit.
   void reuseReadoutForFeedback() {
     cbit::StoreOp readout;
+    Operation* nextWrite = nullptr;
     for (auto& op : llvm::reverse(function.getBody().front())) {
       auto measure = dyn_cast<qc::MeasureOp>(&op);
       if (!measure) {
@@ -3205,14 +3205,16 @@ private:
               return user == store || isa<func::ReturnOp>(user);
             })) {
           readout = store;
+          nextWrite = &op;
         }
         continue;
       }
-      auto bit = measure.getResult();
-      if (bit.use_empty() ||
-          (bit.hasOneUse() && *bit.getUsers().begin() == op.getNextNode() &&
-           isa<scf::IfOp>(op.getNextNode()))) {
+      if (llvm::all_of(measure.getResult().getUsers(), [&](Operation* user) {
+            return isa<scf::IfOp>(user) && user->getBlock() == op.getBlock() &&
+                   user->isBeforeInBlock(nextWrite);
+          })) {
         measurementStores.try_emplace(measure, readout);
+        nextWrite = &op;
       }
     }
   }

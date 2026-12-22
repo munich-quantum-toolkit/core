@@ -4392,6 +4392,7 @@ TEST(OpenQASM3EmissionTest, ReusesReadoutOnlyAfterFeedbackIsConsumed) {
       output bit[1] c;
       x q[0];
       bit tmp = measure q[0];
+      x q[1];
     )qasm";
     source += readoutFirst ? "c[0] = measure q[1]; if (tmp) x q[1];"
                            : "if (tmp) x q[1]; c[0] = measure q[1];";
@@ -4405,7 +4406,7 @@ TEST(OpenQASM3EmissionTest, ReusesReadoutOnlyAfterFeedbackIsConsumed) {
     auto restored = qc::translateOpenQASMToQC(*emitted, &context);
     ASSERT_TRUE(restored) << *emitted;
     EXPECT_EQ(mlir::mqt::getEntryPoint(*restored).getNumResults(), 1U);
-    expectOneSample(*restored, readoutFirst ? "0" : "1");
+    expectOneSample(*restored, readoutFirst ? "1" : "0");
   }
 }
 
