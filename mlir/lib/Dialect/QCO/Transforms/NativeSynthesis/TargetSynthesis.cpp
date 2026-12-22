@@ -1557,26 +1557,6 @@ lowerNative(UnitaryOpInterface op, const CompilerTarget& target,
     using Gate = CompilerTarget::GateKind;
     basis->entangler = choice->entangler;
     const auto gate = choice->entangler.gate;
-    // The generic decomposition can spend two R gates on a target basis
-    // change. Keep it when a preceding gate can absorb that change.
-    if (gate == Gate::RXX && isa_and_present<XOp>(inner) &&
-        choice->entangler.angles ==
-            CompilerTarget::AngleSupport::Unrestricted &&
-        !op.getInputQubit(1).getDefiningOp<UnitaryOpInterface>() &&
-        target.synthesisBasis()->singleQubit ==
-            CompilerTarget::SingleQubitBasis::R) {
-      // In the X basis the control selects opposite quarter turns on the
-      // target. RX cancels one and completes the other to a flip.
-      const auto y = RYOp::unitaryMatrix(std::numbers::pi / 2.);
-      const auto x = RXOp::unitaryMatrix(-std::numbers::pi / 2.);
-      return replace(
-          {
-              .initial = {y, Matrix2x2::identity()},
-              .steps = {{.after = {y.adjoint() * x, x}}},
-              .globalPhase = -QUARTER_PI,
-          },
-          false);
-    }
     const bool cz = gate == Gate::CZ || gate == Gate::CP;
     const bool cx = gate == Gate::CX && !choice->reverse;
     // A U gate absorbs an arbitrary frame in one instruction. Keep the

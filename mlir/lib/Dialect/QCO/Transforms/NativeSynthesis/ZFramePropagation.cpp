@@ -8,11 +8,13 @@
  * Licensed under the MIT License
  */
 
+#include "mqt/Compiler/Target.h"
 #include "mqt/Dialect/MQT/Utils/Angles.h"
 #include "mqt/Dialect/MQT/Utils/Modifiers.h"
 #include "mqt/Dialect/MQT/Utils/Parameters.h"
 #include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
+#include "mqt/Dialect/QCO/QCOUtils.h"
 #include "mqt/Dialect/QCO/Transforms/Decomposition/Euler.h"
 #include "mqt/Dialect/QCO/Transforms/NativeSynthesis/SingleQubitFusion.h"
 #include "mqt/Dialect/QCO/Utils/Matrix.h"
@@ -188,7 +190,21 @@ bool commutesWithZFrames(UnitaryOpInterface gate) {
 /// A controlled unitary leaves the computational basis of each control intact.
 static bool commutesWithZFrameOn(UnitaryOpInterface gate, Value input) {
   return llvm::is_contained(gate.getInputControls(), input) ||
-         commutesWithZFrames(gate);
+         commutesWithZFrames(gate) ||
+         (isa<RZXOp>(gate) && gate.getInputQubit(0) == input);
+}
+
+// A Z half turn anticommutes with X and Y. Moving it through a Pauli
+// rotation reverses the angle, which must be legal at every placement.
+static bool canNegateAngle(Operation* op, std::optional<double> frameAngle,
+                           const CompilerTarget& target) {
+  if (!frameAngle || mqt::classifyPhaseGate(*frameAngle) != mqt::PhaseGate::Z) {
+    return false;
+  }
+  using Gate = CompilerTarget::GateKind;
+  return (isa<RXXOp>(op) && target.supportsUnrestricted(Gate::RXX)) ||
+         (isa<RYYOp>(op) && target.supportsUnrestricted(Gate::RYY)) ||
+         (isa<RZXOp>(op) && target.supportsUnrestricted(Gate::RZX));
 }
 
 LogicalResult propagateZFrames(RewriterBase& rewriter, ModuleOp moduleOp,
@@ -299,17 +315,34 @@ LogicalResult propagateZFrames(RewriterBase& rewriter, ModuleOp moduleOp,
           auto gate = dyn_cast<UnitaryOpInterface>(operation);
           const bool exchange = !equatorial && isa<SWAPOp, iSWAPOp>(operation);
           if (gate &&
-              (exchange || gate.isControlled() || commutesWithZFrames(gate))) {
+              (exchange || gate.isControlled() ||
+               (gate.isTwoQubit() && isSingleAngleRotation(&operation)))) {
+            bool negate = false;
             for (auto [i, input] : llvm::enumerate(gate.getInputQubits())) {
-              if (!frames.contains(input)) {
+              const auto found = frames.find(input);
+              if (found == frames.end()) {
                 continue;
               }
-              if (exchange || commutesWithZFrameOn(gate, input)) {
-                auto output = gate.getOutputQubit(exchange ? 1 - i : i);
-                frames.try_emplace(output, take(input));
-              } else {
-                flush(input, loc);
+              if (!exchange && !commutesWithZFrameOn(gate, input)) {
+                // Keep a frame with its preceding pulse when they can fuse.
+                const auto& frame = found->second;
+                if (frame.last || !frame.sums.empty() ||
+                    !canNegateAngle(&operation, frame.offset, target)) {
+                  flush(input, loc);
+                  continue;
+                }
+                negate = !negate;
               }
+              auto output = gate.getOutputQubit(exchange ? 1 - i : i);
+              frames.try_emplace(output, take(input));
+            }
+            if (negate) {
+              auto angle = rewriter.createOrFold<arith::NegFOp>(
+                  loc, gate.getParameter(0));
+              rewriter.modifyOpInPlace(&operation, [&] {
+                operation.setOperand(
+                    gate.getParameters().getBeginOperandIndex(), angle);
+              });
             }
             continue;
           }
@@ -322,7 +355,10 @@ LogicalResult propagateZFrames(RewriterBase& rewriter, ModuleOp moduleOp,
               // Leave isolated native rotations and their angles intact.
               if (!next ||
                   (!isa<SWAPOp, iSWAPOp>(next.getOperation()) &&
-                   !commutesWithZFrameOn(next, gate.getOutputQubit(0)))) {
+                   !commutesWithZFrameOn(next, gate.getOutputQubit(0)) &&
+                   !canNegateAngle(next.getOperation(),
+                                   getLiteralRotationAngle(&operation),
+                                   target))) {
                 continue;
               }
             }

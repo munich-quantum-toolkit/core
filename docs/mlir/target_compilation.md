@@ -474,6 +474,12 @@ followed by a CX on the same pair is equivalent to that CX followed by an RZ on
 the target. The compiler checks the Pauli product through the whole run of fixed
 gates and reverses the angle if its sign changes.
 
+During native synthesis, a pending Z half turn can pass through an RXX, RYY or
+RZX gate when the target accepts unrestricted angles at every placement. Each
+half turn on an X or Y operand reverses the angle. For example, two Z gates on
+the same wire surrounding an RXX(θ) cancel, leaving just RXX(−θ). Any Z rotation
+can pass through the Z operand of RZX without changing its angle.
+
 When two decompositions use the same number of entanglers, final synthesis
 prefers one without angle bounds. For example, choosing CZ over a bounded RZZ
 can save the pulses needed to reverse the rotation's sign. An arbitrary ZZ
