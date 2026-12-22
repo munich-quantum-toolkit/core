@@ -64,29 +64,24 @@ measurements and reuse the circuit, set
 
 ### Compile once and sample in program order
 
-Flip qubit 0 and measure it into bit 1. The device may return bits in a
-different order. `sample` uses the compiled layout to recover `10` on every
-shot.
+The Bernstein–Vazirani algorithm recovers a hidden bit string. Compile the
+benchmark once and verify the compilation. Even if the device returns bits in a
+different order, `sample` uses the compiled layout to recover `1011`.
 
 ```python
 from mqt.core import ddsim
+from mqt.core.bench import bv
 from mqt.core.mlir import CompilationOptions, compile_program, sample
 
-device = ddsim.open_device(num_qubits=2)
-source = """OPENQASM 3;
-include "stdgates.inc";
-qubit[2] q;
-bit[2] c;
-x q[0];
-c[1] = measure q[0];
-c[0] = measure q[1];
-"""
-compiled = compile_program(source, target=device, options=CompilationOptions(verify=True))
-assert sample(compiled, target=device, shots=32, seed=0) == {"10": 32}
+problem = bv.BV(bv.Options(hidden_bitstring="1011"))
+device = ddsim.open_device(num_qubits=5)
+options = CompilationOptions(verify=True)
+compiled = compile_program(problem.generate(), target=device, options=options)
+assert sample(compiled, target=device, shots=32, seed=0) == {"1011": 32}
 ```
 
-For a single run, pass the source directly to `sample`. You can also reuse an
-open device with
+For a single run, pass `problem.generate()` directly to `sample`. You can also
+reuse an open device with
 [Qiskit](https://mqt.readthedocs.io/projects/core/latest/qdmi/qdmi_backend.html),
 [PennyLane 2](https://mqt.readthedocs.io/projects/core/latest/qdmi/pennylane_device.html)
 or the
@@ -119,23 +114,17 @@ assert sample(exported, shots=8) == {"0101": 8}
 
 ### Recompile QIR with measurement feedback
 
-The first measurement decides whether to flip the second qubit. Both bits must
-still agree after a round trip through LLVM bitcode.
+A weak measurement tells Grover’s search when to stop. After a round trip
+through LLVM bitcode, every shot still returns the marked bit string.
 
 ```python
+from mqt.core.bench import grover_weak_measurement as grover
 from mqt.core.mlir import OutputFormat, compile_program, sample
 
-source = """OPENQASM 3;
-include "stdgates.inc";
-qubit[2] q;
-h q[0];
-bit first = measure q[0];
-if (first) { x q[1]; }
-bit second = measure q[1];
-"""
-qir = compile_program(source, output=OutputFormat.QIR_ADAPTIVE)
-restored = compile_program(qir.to_bitcode())
-assert set(sample(restored, shots=100, seed=7)) == {"00", "11"}
+search = grover.Grover(grover.Options(marked_bitstring="101"))
+qir = compile_program(search.generate(), output=OutputFormat.QIR_ADAPTIVE)
+restored = compile_program(qir.to_bitcode(), output=OutputFormat.QC)
+assert sample(restored, shots=100, seed=7) == {"101": 100}
 ```
 
 You can also pass LLVM text or a `.ll` or `.bc` path to `compile_program`.
@@ -167,17 +156,18 @@ preparation with feedback.
 MQT Core 4.2. In 4.3, omit `binary=` from `to_bytes` and `from_bytes`. Python
 now manages diagram lifetimes automatically.
 
-| If you used                             | In 4.3                                                                                                                         |
-| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| `qc.num_gates()` and other counters     | Read `qc.inspect().num_gates` and reuse the snapshot.                                                                          |
-| `qco.sample(...)` or `qir.sample(...)`  | Import `sample` from `mqt.core.mlir`. Use `seed=None` for fresh randomness. Zero is reproducible.                              |
-| `qdmi.open_device(id)`                  | Use `session = qdmi.Session()` and `session.get_device(id)`. Pass the device to `CompilerTarget.from_device`.                  |
-| `QDMIBackend(device, device_id=...)`    | Use `QDMIBackend(device)` or `QDMIBackend.from_device_id(identifier)`.                                                         |
-| PennyLane `QDMIDevice(device_id=...)`   | Pass the ID or an open device as `device=`.                                                                                    |
-| `CompilerTarget("pair", 2, **settings)` | Use `CompilerTarget(sites=2, name="pair", **settings)`.                                                                        |
-| `--passes` or a named default pipeline  | Use `--pass-pipeline` for custom passes. With a target, omit `qco_pipeline` even if you previously passed `"mqt-qco-default"`. |
-| Fixed-arity `DDPackage` gate builders   | Call `package.gate(matrix, targets, controls=...)` on your `DDPackage`, with the most significant target first.                |
-| `mqt.core.__version__`                  | Read `importlib.metadata.version("mqt.core")`.                                                                                 |
+| If you used                                    | In 4.3                                                                                                                                   |
+| ---------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `qc.num_gates()` and other counters            | Read `qc.inspect().num_gates` and reuse the snapshot.                                                                                    |
+| `qco.sample(...)` or `qir.sample(...)`         | Import `sample` from `mqt.core.mlir`. Use `seed=None` for fresh randomness. Zero is reproducible.                                        |
+| `qdmi.device_ids()` or `qdmi.open_device(id)`  | Create `session = qdmi.Session()`. Read `session.device_ids` and open a device with `session.get_device(id)`.                            |
+| `CompilerTarget.from_device_id(id)`            | Pass the open device to `CompilerTarget.from_device(device)`.                                                                            |
+| `QDMIBackend(device, device_id=...)`           | Use `QDMIBackend(device)`. To authenticate by ID, use `QDMIBackend.from_device_id(id, session_parameters={"token": token})`.             |
+| PennyLane `QDMIDevice(device_id=...)`          | Pass the ID or an open device as `device=`.                                                                                              |
+| `CompilerTarget("pair", 2, **settings)`        | Use `CompilerTarget(sites=2, name="pair", **settings)`.                                                                                  |
+| `--passes` or `qco_pipeline="mqt-qco-default"` | Omit `qco_pipeline` or pass `None` for the default. Every string selects a custom pipeline. Use `--pass-pipeline` for custom CLI passes. |
+| Fixed-arity `DDPackage` gate builders          | Call `package.gate(matrix, targets, controls=...)` on your `DDPackage`, with the most significant target first.                          |
+| `mqt.core.__version__`                         | Read `importlib.metadata.version("mqt.core")`.                                                                                           |
 
 **Native clients** need CMake 3.29 or newer and a rebuild for the 4.3 ABI.
 Recompile stored QIR that passes two angles to `gpi` or `gpi2`. Both gates now
