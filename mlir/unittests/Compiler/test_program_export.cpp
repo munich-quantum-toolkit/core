@@ -172,11 +172,15 @@ TEST_F(CompilerPipelineTest, OpenQASMFeedbackAfterMeasurementLifting) {
   MQT_ASSERT_SUCCESS(direct);
   expectSampleAfterReimport(*direct, "11");
 
-  // Lifting moves both measurements ahead of the condition. Testing the
-  // second result (1) instead of the first (0) would flip q[2] back to zero.
+  // Lifting moves the measurement of q[1] before the condition but leaves
+  // its store to c after it. The condition must still read 0 from q[0].
   auto qco = std::move(*program).intoQCO();
   MQT_ASSERT_SUCCESS(qco);
   ASSERT_TRUE(succeeded(qco->runPassPipeline("measurement-lifting")));
+  auto counts = qco::sample(mlir::mqt::getEntryPoint(qco->module()), 1, 42);
+  MQT_ASSERT_SUCCESS(counts);
+  EXPECT_EQ(*counts, (std::map<std::string, size_t>{{"11", 1}}));
+
   auto lifted = std::move(*qco).intoQC();
   MQT_ASSERT_SUCCESS(lifted);
   auto output = lifted->copy().intoOpenQASM3();
