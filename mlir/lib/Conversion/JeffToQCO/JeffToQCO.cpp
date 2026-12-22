@@ -580,6 +580,9 @@ using ArrayWorklist = llvm::SmallSetVector<OpOperand*, 8>;
 
 /// Trace a single array through the incoming edges of jeff control flow.
 static bool addArraySources(Value value, ArrayWorklist& pending) {
+  const auto addYield = [&](Region& region, unsigned slot) {
+    pending.insert(&region.front().getTerminator()->getOpOperand(slot));
+  };
   auto arg = dyn_cast<BlockArgument>(value);
   auto* owner = arg ? arg.getOwner()->getParentOp() : value.getDefiningOp();
   const auto index =
@@ -589,18 +592,16 @@ static bool addArraySources(Value value, ArrayWorklist& pending) {
     // initial value and backedge can reach a result or a body argument.
     const auto slot = arg ? index - 1 : index;
     pending.insert(&loop.getInValuesMutable()[slot]);
-    pending.insert(&loop.getBody().front().getTerminator()->getOpOperand(slot));
+    addYield(loop.getBody(), slot);
     return true;
   }
   if (auto loop = dyn_cast<jeff::WhileOp>(owner)) {
-    if (arg && arg.getOwner()->getParent() == &loop.getBefore()) {
+    if (arg && arg.getParentRegion() == &loop.getBefore()) {
       pending.insert(&loop.getInValuesMutable()[index]);
-      pending.insert(
-          &loop.getAfter().front().getTerminator()->getOpOperand(index));
+      addYield(loop.getAfter(), index);
     } else {
       // The condition forwards the exit tuple after its predicate.
-      pending.insert(
-          &loop.getBefore().front().getTerminator()->getOpOperand(index + 1));
+      addYield(loop.getBefore(), index + 1);
     }
     return true;
   }
@@ -609,7 +610,7 @@ static bool addArraySources(Value value, ArrayWorklist& pending) {
       pending.insert(&selection.getInValuesMutable()[index]);
     } else {
       for (auto* region : booleanBranches(selection)) {
-        pending.insert(&region->front().getTerminator()->getOpOperand(index));
+        addYield(*region, index);
       }
     }
     return true;
@@ -636,12 +637,11 @@ static OpOperand* findSharedArrayUse(OpOperand& update) {
 }
 
 /// Resolve the reference represented by a forwarded or updated classical array.
-static Value forwardedRegister(OpOperand& operand, Block& block,
-                               ValueRange inputs,
+static Value forwardedRegister(Block& block, unsigned index, ValueRange inputs,
                                ConversionPatternRewriter& rewriter) {
   // Every path must reach the same storage.
   ArrayWorklist pending;
-  pending.insert(&operand);
+  pending.insert(&block.getTerminator()->getOpOperand(index));
   Value storage;
   for (size_t i = 0; i < pending.size(); ++i) {
     auto current = pending[i]->get();
@@ -1295,9 +1295,8 @@ struct ConvertJeffSwitchOpToQCO final : OpConversionPattern<jeff::SwitchOp> {
         linearIndices.push_back(index);
       } else if (getClassicalStorageType(type, typeConverter)) {
         for (auto* region : branches) {
-          auto reference = forwardedRegister(
-              region->front().getTerminator()->getOpOperand(index),
-              region->front(), inValues, rewriter);
+          auto reference =
+              forwardedRegister(region->front(), index, inValues, rewriter);
           if (!reference || (results[index] && results[index] != reference)) {
             return rewriter.notifyMatchFailure(
                 op,
@@ -1347,8 +1346,7 @@ struct ConvertJeffForOpToQCO final : OpConversionPattern<jeff::ForOp> {
     llvm::append_range(inputs, adaptor.getInValues());
     for (auto [index, input] : llvm::enumerate(adaptor.getInValues())) {
       if (isa<MemRefType>(input.getType()) &&
-          forwardedRegister(body.getTerminator()->getOpOperand(index), body,
-                            inputs, rewriter) != input) {
+          forwardedRegister(body, index, inputs, rewriter) != input) {
         return rewriter.notifyMatchFailure(
             op, "for array results must update the same enclosing storage");
       }
@@ -1421,8 +1419,7 @@ struct ConvertJeffWhileOpToQCO final : OpConversionPattern<jeff::WhileOp> {
     for (auto [index, type] : llvm::enumerate(op.getResultTypes())) {
       if (getClassicalStorageType(type, typeConverter)) {
         results[index] =
-            forwardedRegister(before.getTerminator()->getOpOperand(index + 1),
-                              before, inValues, rewriter);
+            forwardedRegister(before, index + 1, inValues, rewriter);
         if (!results[index]) {
           return rewriter.notifyMatchFailure(
               op, "while array exit value must refer to enclosing storage");
@@ -1434,8 +1431,8 @@ struct ConvertJeffWhileOpToQCO final : OpConversionPattern<jeff::WhileOp> {
     }
     for (auto [index, input] : llvm::enumerate(before.getArguments())) {
       if (getClassicalStorageType(input.getType(), typeConverter) &&
-          forwardedRegister(after.getTerminator()->getOpOperand(index), after,
-                            results, rewriter) != inValues[index]) {
+          forwardedRegister(after, index, results, rewriter) !=
+              inValues[index]) {
         return rewriter.notifyMatchFailure(
             op, "while array backedge must update the same enclosing storage");
       }
@@ -1603,31 +1600,28 @@ protected:
           return WalkResult::interrupt();
         }
       }
-      if (isa<jeff::IntArraySetIndexOp, jeff::FloatArraySetIndexOp>(
-              operation) &&
-          getClassicalStorageType(operation->getOperand(0).getType(),
-                                  &typeConverter)) {
-        auto* shared = findSharedArrayUse(operation->getOpOperand(0));
-        if (!shared) {
-          return WalkResult::advance();
-        }
-        auto loop = operation->getParentOfType<jeff::ForOp>();
-        if (loop && !loop->isProperAncestor(shared->getOwner())) {
-          operation->emitError("live old array values across jeff control "
-                               "flow are not supported");
-          return WalkResult::interrupt();
-        }
-        if (operation->getParentOfType<jeff::SwitchOp>() ||
-            operation->getParentOfType<jeff::WhileOp>() ||
-            (loop && isa<MemRefType>(typeConverter.convertType(
-                         operation->getOperand(0).getType())))) {
-          operation->emitError(
-              "live old array values inside this jeff control-flow "
-              "region are not supported");
-          return WalkResult::interrupt();
-        }
-        sharedArrayUpdates.insert(operation);
+      if (!isa<jeff::IntArraySetIndexOp, jeff::FloatArraySetIndexOp>(
+              operation)) {
+        return WalkResult::advance();
       }
+      auto& array = operation->getOpOperand(0);
+      auto storage =
+          getClassicalStorageType(array.get().getType(), &typeConverter);
+      auto* shared = storage ? findSharedArrayUse(array) : nullptr;
+      if (!shared) {
+        return WalkResult::advance();
+      }
+      auto loop = operation->getParentOfType<jeff::ForOp>();
+      if (loop && !loop->isProperAncestor(shared->getOwner())) {
+        return operation->emitError(
+            "live old array values across jeff control flow are not supported");
+      }
+      if (operation->getParentOfType<jeff::SwitchOp, jeff::WhileOp>() ||
+          (loop && isa<MemRefType>(storage))) {
+        return operation->emitError("live old array values inside this jeff "
+                                    "control-flow region are not supported");
+      }
+      sharedArrayUpdates.insert(operation);
       return WalkResult::advance();
     };
     if (moduleOp->walk<WalkOrder::PreOrder>(convert).wasInterrupted() ||
