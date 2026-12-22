@@ -149,6 +149,9 @@ MQT Core 4.2.
 - ✨ Set the size of an independent simulator session with
   `ddsim.open_device(num_qubits=...)` or `qdmi::openDDSIMDevice` and allocate
   sites on demand. ([#3031], [#3193]) ([**@burgholzer**])
+- ✨ Decode device results with `CompiledProgram.decode_counts` to combine
+  counts by logical outcome or `CompiledProgram.decode_shots` to preserve shot
+  order. ([#3978]) ([**@simon1hofmann**], [**@burgholzer**])
 - ✨ Reconstruct a `ResultLayout` from its saved raw width and output bit
   indices to decode counts from a retrieved QDMI job. ([#3942])
   ([**@burgholzer**])
@@ -181,9 +184,10 @@ MQT Core 4.2.
   `QCProgram.from_pennylane`, and reuse temporary wires after reset in PennyLane
   and Catalyst. ([#3242], [#3556]) ([**@burgholzer**])
 - ✨ Control gates in PennyLane QNodes with arithmetic, comparisons, and logical
-  expressions on mid-circuit measurements. Direct feedback requires forward
-  branching. On other targets, PennyLane can defer measurements, which may
-  require extra wires. ([#3970]) ([**@burgholzer**])
+  expressions on mid-circuit measurements. PennyLane defers measurements on
+  devices without forward branching. On devices that can only compare a register
+  with a constant, it defers conditions that combine measurements. Deferral may
+  require extra wires. ([#3970], [#4030]) ([**@burgholzer**])
 - ✨ Sample specialized CUDA-Q kernels on QDMI devices and import Quake MLIR
   with `QCProgram.from_quake`, including negated controls, register slices, and
   shared gate parameters. ([#3233], [#3236], [#3307], [#3308], [#3309], [#3310],
@@ -618,6 +622,10 @@ MQT Core 4.2.
 
 #### OpenQASM and QIR
 
+- 🐛 Avoid extra OpenQASM 3 outputs by keeping short gate expressions inline and
+  reusing a readout bit after its last use for feedback. Exclude temporary
+  measurement bits from decoded sampler results. ([#3978])
+  ([**@simon1hofmann**], [**@burgholzer**])
 - 🐛 Preserve measurement results used by conditional gates and syndrome
   comparisons when exporting OpenQASM 3. Reject OpenQASM 2 exports when a
   condition would read an overwritten result. ([#3992]) ([**@simon1hofmann**],
@@ -2448,6 +2456,7 @@ for previous changelogs._
 
 <!-- PR links (sorted by PR number in descending order) -->
 
+[#4030]: https://github.com/munich-quantum-toolkit/core/pull/4030
 [#4027]: https://github.com/munich-quantum-toolkit/core/pull/4027
 [#4026]: https://github.com/munich-quantum-toolkit/core/pull/4026
 [#4025]: https://github.com/munich-quantum-toolkit/core/pull/4025
@@ -2482,6 +2491,7 @@ for previous changelogs._
 [#3981]: https://github.com/munich-quantum-toolkit/core/pull/3981
 [#3980]: https://github.com/munich-quantum-toolkit/core/pull/3980
 [#3979]: https://github.com/munich-quantum-toolkit/core/pull/3979
+[#3978]: https://github.com/munich-quantum-toolkit/core/pull/3978
 [#3977]: https://github.com/munich-quantum-toolkit/core/pull/3977
 [#3976]: https://github.com/munich-quantum-toolkit/core/pull/3976
 [#3974]: https://github.com/munich-quantum-toolkit/core/pull/3974
