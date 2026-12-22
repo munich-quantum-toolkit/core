@@ -231,6 +231,17 @@ result = bit[8](count);
     check_paths(program, 4)
 
 
+def test_list_loop_with_conditional_break() -> None:
+    """Stop after the first odd iteration instead of flipping the qubit twice."""
+    circuit = QuantumCircuit(1, 1)
+    with circuit.for_loop([0, 1, 3], None, None, None, None, label=None) as index:
+        circuit.rx(math.pi * index, 0)
+        circuit.measure(0, 0)
+        with circuit.if_test((circuit.clbits[0], True)):
+            circuit.break_loop()
+    check_paths(QCProgram.from_qiskit(circuit), 1)
+
+
 def test_nested_breaks_and_switches() -> None:
     """An inner break cannot escape an outer iteration or run its tail."""
     program = QCProgram.from_openqasm_str("""

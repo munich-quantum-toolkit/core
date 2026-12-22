@@ -117,8 +117,10 @@ void QCProgramBuilder::LoopBuilder::enterBody(Value condition,
 }
 
 void QCProgramBuilder::LoopBuilder::branch(bool continuing, ValueRange state) {
+  // Keep forwarding blocks free of constants so cf can bypass them.
+  auto entry = OpBuilder::atBlockBegin(&regionOp_.getRegion().front());
   SmallVector<Value> values{
-      arith::ConstantIntOp::create(builder_, location_, continuing ? 1 : 0, 1),
+      arith::ConstantIntOp::create(entry, location_, continuing ? 1 : 0, 1),
   };
   llvm::append_range(values, state);
   cf::BranchOp::create(builder_, location_, decision_, values);
@@ -140,6 +142,18 @@ FailureOr<SmallVector<Value>> QCProgramBuilder::LoopBuilder::finish() {
   }
   builder_.setInsertionPointToEnd(exit_);
   scf::YieldOp::create(builder_, location_, exit_->getArguments());
+
+  // Bypass empty branches before lifting turns their joins into switches.
+  auto* context = builder_.getContext();
+  RewritePatternSet patterns(context);
+  cf::BranchOp::getCanonicalizationPatterns(patterns, context);
+  cf::CondBranchOp::getCanonicalizationPatterns(patterns, context);
+  auto terminators =
+      llvm::map_to_vector(regionOp_.getRegion(),
+                          [](Block& block) { return block.getTerminator(); });
+  if (failed(applyOpPatternsGreedily(terminators, std::move(patterns)))) {
+    return regionOp_.emitError("cannot canonicalize loop branches");
+  }
   return liftControlFlow(builder_, regionOp_);
 }
 
