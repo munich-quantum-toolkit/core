@@ -1772,6 +1772,30 @@ def test_qpy_binds_nested_gate_power_at_call_site() -> None:
         compile_program(source.replace("0.3, theta", "theta, 0.3"), output=OutputFormat.QPY)
 
 
+@pytest.mark.parametrize(
+    ("inner", "angle"),
+    [("inv @ turn(0.3)", -0.3), ("pow(0.5) @ turn(0.3)", 0.15), ("pow(0.5) @ turn(a)", 0.15)],
+)
+def test_qpy_controls_a_gate_with_nested_modifiers(inner: str, angle: float) -> None:
+    """Resolve nested annotations when a caller supplies the last powered argument."""
+    source = f"""OPENQASM 3;
+        include "stdgates.inc";
+        input float theta;
+        gate turn(a) q {{ rx(a) q; }}
+        gate outer(a, b) q {{ {inner} q; ry(b) q; }}
+        gate wrap(a, b) c, q {{ ctrl @ outer(a, b) c, q; }}
+        qubit[2] q;
+        wrap(0.3, theta) q[0], q[1];
+    """
+    (restored,) = qpy.load(BytesIO(compile_program(source, output=OutputFormat.QPY)))
+    expected = QuantumCircuit(2)
+    expected.crx(angle, 0, 1)
+    expected.cry(0.43, 0, 1)
+    np.testing.assert_allclose(
+        Operator(restored.assign_parameters({"theta": 0.43})).data, Operator(expected).data, atol=1e-12, rtol=0
+    )
+
+
 def test_mixed_custom_gate_modifiers_are_canonicalized() -> None:
     """Preserve semantics while combining commuting closed controls."""
     definition = QuantumCircuit(1, name="custom")

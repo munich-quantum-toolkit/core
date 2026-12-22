@@ -2510,6 +2510,7 @@ public:
         qpy && llvm::any_of(gateModifiers, [](const auto& modifier) {
           return modifier.kind == GateModifierKind::Power;
         });
+    bool deferModifiers = powered;
     nb::object operation = gate->second.operation;
     if (!parameters.empty()) {
       nb::dict parameterMap;
@@ -2520,6 +2521,7 @@ public:
         if (qpy && (powered || qpy->contains(formal)) &&
             nb::isinstance(actual, python_->parameterExpression)) {
           powerArguments_.attr("update")(actual.attr("parameters"));
+          deferModifiers = true;
         }
         parameterMap[formal] = actual;
       }
@@ -2535,8 +2537,15 @@ public:
     }
     // QPY 17 loses the parameter table of annotated operations. Materialize
     // symbolic controls and inverses until Qiskit restores their parameters.
-    if (qpy && !powered && !gateModifiers.empty() &&
+    if (qpy && !deferModifiers && (!gateModifiers.empty() || !qpy->empty()) &&
         nb::cast<bool>(operation.attr("is_parameterized")())) {
+      // Gate.control cannot unroll nested annotations. A basis makes synthesis
+      // descend into definitions once all powered calls have numeric arguments.
+      auto synthesize =
+          nb::module_::import_("qiskit.transpiler.passes")
+              .attr("HighLevelSynthesis")(nb::arg("basis_gates") =
+                                              nb::make_tuple("u", "cx"));
+      operation.attr("definition") = synthesize(operation.attr("definition"));
       for (const auto& modifier : gateModifiers) {
         if (modifier.kind == GateModifierKind::Inverse) {
           operation = operation.attr("inverse")(nb::arg("annotated") = false);
