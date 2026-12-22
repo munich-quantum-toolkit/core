@@ -242,6 +242,31 @@ def test_list_loop_with_conditional_break() -> None:
     check_paths(QCProgram.from_qiskit(circuit), 1)
 
 
+def test_conditional_jumps_preserve_updates() -> None:
+    """Only fallthrough paths apply the final increment."""
+    program = QCProgram.from_openqasm_str("""
+OPENQASM 3.1;
+output bit[8] result;
+uint[8] value = 0;
+uint[8] i = 0;
+while (i < 5) {
+  i += 1;
+  if (i < 3) {
+    if (i == 2) { value += 2; continue; }
+    value += 3;
+  } else {
+    if (i == 4) { value += 4; break; }
+    value += 5;
+  }
+  value += 1;
+}
+result = bit[8](value);
+""")
+    assert observe(program) == 16
+    assert observe(program.to_openqasm3(copy=True).source) == 16
+    assert observe(program.to_qiskit()) == 16
+
+
 def test_nested_breaks_and_switches() -> None:
     """An inner break cannot escape an outer iteration or run its tail."""
     program = QCProgram.from_openqasm_str("""

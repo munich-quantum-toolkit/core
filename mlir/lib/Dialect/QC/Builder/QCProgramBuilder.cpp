@@ -166,19 +166,20 @@ QCProgramBuilder::liftControlFlow(OpBuilder& builder,
     std::ignore = eraseUnreachableBlocks(rewriter, regionOp->getRegions());
     DominanceInfo dominance;
     struct QCControlFlow final : ControlFlowToSCFTransformation {
-      Value getUndefValue(Location loc, OpBuilder& builder,
-                          Type type) override {
-        // A lifted branch may need a placeholder for a value used only on
-        // another path. Give it a concrete value that exporters can represent.
-        if (type.isSignlessIntOrIndexOrFloat()) {
-          return arith::ConstantOp::create(builder, loc,
-                                           builder.getZeroAttr(type));
-        }
-        return ControlFlowToSCFTransformation::getUndefValue(loc, builder,
-                                                             type);
+      explicit QCControlFlow(Operation* op) : before(op) {}
+
+      Value getUndefValue(Location loc, OpBuilder&, Type type) override {
+        // Keep generated placeholders outside the region being rewritten.
+        auto value =
+            ControlFlowToSCFTransformation::getUndefValue(loc, before, type);
+        placeholders.push_back(value);
+        return value;
       }
+
+      OpBuilder before;
+      SmallVector<Value> placeholders;
     };
-    QCControlFlow transformation;
+    QCControlFlow transformation(regionOp);
     if (failed(transformCFGToSCF(regionOp.getRegion(), transformation,
                                  dominance))) {
       return regionOp.emitError("cannot structure control flow");
@@ -198,6 +199,17 @@ QCProgramBuilder::liftControlFlow(OpBuilder& builder,
       return regionOp.emitError("cannot canonicalize control flow");
     }
     std::ignore = runRegionDCE(rewriter, regionOp->getRegions());
+    // Let SCF fold redundant loop state before filling inactive slots.
+    for (Value value : transformation.placeholders) {
+      auto* op = value.getDefiningOp();
+      if (value.use_empty()) {
+        rewriter.eraseOp(op);
+      } else if (value.getType().isSignlessIntOrIndexOrFloat()) {
+        rewriter.setInsertionPoint(op);
+        rewriter.replaceOpWithNewOp<arith::ConstantOp>(
+            op, builder.getZeroAttr(value.getType()));
+      }
+    }
   }
   auto& block = regionOp.getRegion().front();
   auto terminator = cast<scf::YieldOp>(block.getTerminator());
