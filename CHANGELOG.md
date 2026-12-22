@@ -38,7 +38,7 @@ MQT Core 4.2.
   ([**@burgholzer**])
 - ✨ Compare joint terminal measurement probabilities, set selected inputs to
   zero and account for clean ancillas in symbolic verification. ([#3648],
-  [#3649], [#3662], [#3663], [#3664], [#3708]) ([**@burgholzer**])
+  [#3649], [#3662], [#3663], [#3664], [#3708], [#3777]) ([**@burgholzer**])
 - ✨ Resolve more symbolic comparisons involving controlled gates and
   overlapping parity rotations, and explain unsupported angles or exhausted
   proof limits. ([#3660], [#3687], [#3729], [#3763], [#3773], [#3810])
@@ -62,6 +62,11 @@ MQT Core 4.2.
 - ✨ Preserve relative phases before measurement and reset in standalone target
   synthesis and opt in during compilation with
   `CompilationOptions(preserve_unitary=True)`. ([#3761]) ([**@burgholzer**])
+- ✨ Place a circuit on device sites with `mlir::mqt::QubitLayout::place` and
+  apply a further routing permutation with `composeRouting`. ([#3878], [#3879])
+  ([**@burgholzer**])
+- ✨ Check whether a gate accepts arbitrary parameters at every legal placement
+  with `CompilerTarget::supportsUnrestricted`. ([#3894]) ([**@burgholzer**])
 - ✨ Specialize helpers for known input states, pass individual register slots,
   hoist scratch qubits and cancel inverse gates across calls with the opt-in
   `quantum-ipo` pipeline. ([#2197], [#2198], [#2199], [#2200], [#2201])
@@ -274,10 +279,11 @@ MQT Core 4.2.
 - 💥 Validate device payload formats when constructing `PayloadSpecification`
   and expose the compiler output format as an optional value in C++. ([#3200],
   [#3918]) ([**@burgholzer**])
-- ⚡ Speed up OpenQASM import and export for gate broadcasts, large input lists,
-  and circuits with many branches or symbolic angles. ([#3083], [#3086],
-  [#3104], [#3105], [#3162], [#3171], [#3175], [#3367], [#3369], [#3371],
-  [#3372], [#3635], [#3921]) ([**@burgholzer**])
+- ⚡ Speed up OpenQASM import and export for wide barriers, gate broadcasts,
+  large input lists and programs with many branches or symbolic phases.
+  ([#3067], [#3083], [#3086], [#3104], [#3105], [#3106], [#3162], [#3171],
+  [#3175], [#3367], [#3369], [#3371], [#3372], [#3486], [#3635], [#3921])
+  ([**@burgholzer**])
 - ⚡ Reduce the size of Adaptive QIR for runtime-indexed measurements on targets
   with dynamic result arrays. ([#3600]) ([**@denialhaag**])
 - ⚡ Speed up QIR export for programs with many branches and Qiskit export for
@@ -291,8 +297,11 @@ MQT Core 4.2.
   ([**@burgholzer**])
 - ⚡ Speed up Qiskit import, export and backend startup for large targets, wide
   registers and circuits with repeated custom gates or nested symbolic phases.
-  ([#3029], [#3060], [#3090], [#3161], [#3179], [#3314], [#3316], [#3321],
-  [#3322], [#4004]) ([**@burgholzer**], [**@simon1hofmann**])
+  ([#3029], [#3060], [#3090], [#3161], [#3179], [#3314], [#3316], [#3320],
+  [#3321], [#3322], [#4004]) ([**@burgholzer**], [**@simon1hofmann**])
+- ♻️ Read a Qiskit backend’s target once during import so that operations and
+  payload capabilities come from the same snapshot. ([#3057])
+  ([**@burgholzer**])
 - ⚡ Speed up PennyLane tape preparation and counts and reduce memory use for
   deferred measurements on large devices. ([#3033], [#3235], [#3294], [#3489])
   ([**@burgholzer**])
@@ -303,6 +312,12 @@ MQT Core 4.2.
   dialect on demand and skip redundant cleanup and liveness analysis. ([#3149],
   [#3173], [#3189], [#3198], [#3468], [#3493]) ([**@burgholzer**],
   [**@simon1hofmann**])
+- ⚡ Speed up verification of MLIR programs with many named registers or long
+  chains of unitary calls. Verify the enclosing function after renaming a
+  register and the module after changing the call graph. ([#3103], [#3131])
+  ([**@burgholzer**])
+- ⚡ Skip the dependency graph for routing when all measurements follow the last
+  quantum operation. ([#3331]) ([**@burgholzer**])
 - ⚡ Speed up conversion between QC and QCO by tracking qubits directly through
   gates, calls and control flow. ([#3077], [#3078], [#3381], [#3426], [#3434],
   [#3440]) ([**@burgholzer**], [**@simon1hofmann**])
@@ -416,13 +431,21 @@ MQT Core 4.2.
   the map’s value type. ([#3678]) ([**@burgholzer**])
 - 💥 Read C++ OpenQASM and IQM JSON from the owning `source` field and borrow
   MLIR modules through `module()`. ([#3961]) ([**@burgholzer**])
+- 💥 Replace `translateQCToOpenQASM2` and `translateQCToOpenQASM3` with the
+  `mqt-prepare-openqasm-export` pass followed by
+  `mlir::qc::emitOpenQASM(module, format)`. The emitter borrows the module and
+  returns `FailureOr<std::string>`. ([#3217], [#3486]) ([**@burgholzer**])
+- ♻️ Pack and split classical registers least significant bit first with
+  `mlir::mqt::buildPackedBits` and `buildSplitBits`, the helpers used by the
+  OpenQASM and Qiskit importers. ([#3925]) ([**@burgholzer**])
 - 💥 Start using `QCProgramBuilder` immediately after construction. Replace the
   removed `QCOProgramBuilder` with QC construction followed by conversion or
   build QCO operations directly. ([#3710], [#3711], [#3712], [#3721], [#3922])
   ([**@burgholzer**])
-- 💥 Use `qco::WireIterator` for scalar and tensor wires and access controls and
-  validated operands through operation instances. ([#3672], [#3674], [#3744])
-  ([**@burgholzer**])
+- 💥 Replace `qtensor::TensorIterator` and `MLIRQTensorUtils` with
+  `qco::WireIterator` and `MLIRQCOUtils`. Use `value()` for scalars and tensors.
+  Access controls and validated operands through operation instances. ([#3672],
+  [#3674], [#3744]) ([**@burgholzer**])
 - 💥 Replace `elide-terminal-swaps` with
   `elide-permutations{terminal-only=true}` in textual pipelines. ([#3169],
   [#3812]) ([**@burgholzer**])
@@ -438,6 +461,9 @@ MQT Core 4.2.
 - 💥 Use gate-specific QIR symbol getters and set the profile on `LoweringState`
   before preparing classical results in C++. ([#3816], [#3859])
   ([**@burgholzer**])
+- 💥 Replace `MLIRQIRTranslation` with `MLIRQCToQIR` for capability checks.
+  Include `mqt/Conversion/QCToQIR/Capabilities.h` for
+  `mlir::qir::validateCapabilities`. ([#3502]) ([**@burgholzer**])
 - 💥 Construct `Layout` from a full permutation including idle sites and use
   `size()` for the width. ([#3854], [#3864]) ([**@burgholzer**],
   [**@simon1hofmann**])
@@ -479,9 +505,11 @@ MQT Core 4.2.
   enforce release SDK requirements for wheels and other builds with `DEPLOY=ON`.
   ([#3024], [#3140], [#3164], [#3270], [#3986]) ([**@burgholzer**],
   [**@denialhaag**])
-- 📦 Require scikit-build-core 1.2 or newer for Python builds, reuse CMake
-  dependencies across wheel builds and use clang-cl in Visual Studio developer
-  shells. ([#3203], [#3295], [#3438]) ([**@burgholzer**], [**@simon1hofmann**])
+- 📦 Require scikit-build-core 1.2 or newer for Python builds and reuse CMake
+  dependencies across wheel builds. Build Windows wheels with clang-cl and
+  ThinLTO. Select the same tools with `cmake --preset windows-clang` in a Visual
+  Studio developer shell. ([#3148], [#3203], [#3295], [#3438])
+  ([**@burgholzer**], [**@simon1hofmann**])
 - ⚡ Reuse ThinLTO link results and fold identical code when building with
   CMake’s mold linker type. ([#3204]) ([**@burgholzer**])
 - ⚡ Skip a redundant DLL directory lookup when importing MQT Core on Windows.
@@ -499,6 +527,9 @@ MQT Core 4.2.
   `mqt-core compile`. ([#3915], [#3944]) ([**@burgholzer**])
 - 🐛 Build custom pass pipelines once and diagnose construction errors before
   opening trace files. ([#3779]) ([**@burgholzer**])
+- 🐛 Preserve high bits when lowering an integer `switch` to branches. A value
+  of `4294967296` no longer matches `case 0` on targets with 32-bit indices.
+  ([#3994]) ([**@simon1hofmann**])
 - 🐛 Preserve unsigned bounds during conversion and induction values during QCO
   loop unrolling. Diagnose overflowing loop steps and exits during unrolling,
   simulation and verification. ([#3042], [#3766], [#3934]) ([**@burgholzer**])
@@ -567,6 +598,10 @@ MQT Core 4.2.
   loops, including nested loops and loops with negative or non-unit steps.
   ([#3602], [#3619], [#3865], [#3930], [#3931], [#3936]) ([**@denialhaag**],
   [**@burgholzer**])
+- 🐛 Avoid crashes when an OpenQASM loop first uses a hardware qubit, a gate
+  parameter appears in a loop bound or an array copy depends on the loop index.
+  Keep memory use linear for wide bit-slice assignments. ([#3486])
+  ([**@burgholzer**])
 - 🐛 Resolve `sizeof` in each OpenQASM include using the local bindings and keep
   gate calls bound to the declaration in scope. ([#3059], [#3132])
   ([**@burgholzer**])
@@ -707,7 +742,11 @@ MQT Core 4.2.
   library. Use `QCProgram::intoIQMJSON` for placed circuits. ([#3950])
   ([**@burgholzer**])
 - 🔥 Remove raw `OpenQASMProgram` input from the C++ `CompilerInput` variant.
-  ([#3681]) ([**@burgholzer**])
+  Parse the source with `QCProgram::fromOpenQASMString` and check for failure
+  before compilation. ([#3681]) ([**@burgholzer**])
+- 🔥 Stop installing the OpenQASM frontend headers `Frontend.h` and
+  `GateCatalog.h` and remove `OpenQASMImportOptions::maxOperations`. Use
+  `translateOpenQASMToQC` for direct import. ([#3486]) ([**@burgholzer**])
 - 🔥 Remove indexed modifier-body queries in QC and QCO and the redundant
   `getTied…` methods on QCO branches. ([#3670], [#3676]) ([**@burgholzer**])
 - 🔥 Remove the QCO program graph walker, its callback types,
@@ -2355,6 +2394,7 @@ for previous changelogs._
 [#4000]: https://github.com/munich-quantum-toolkit/core/pull/4000
 [#3999]: https://github.com/munich-quantum-toolkit/core/pull/3999
 [#3996]: https://github.com/munich-quantum-toolkit/core/pull/3996
+[#3994]: https://github.com/munich-quantum-toolkit/core/pull/3994
 [#3993]: https://github.com/munich-quantum-toolkit/core/pull/3993
 [#3990]: https://github.com/munich-quantum-toolkit/core/pull/3990
 [#3989]: https://github.com/munich-quantum-toolkit/core/pull/3989
@@ -2401,6 +2441,7 @@ for previous changelogs._
 [#3929]: https://github.com/munich-quantum-toolkit/core/pull/3929
 [#3928]: https://github.com/munich-quantum-toolkit/core/pull/3928
 [#3927]: https://github.com/munich-quantum-toolkit/core/pull/3927
+[#3925]: https://github.com/munich-quantum-toolkit/core/pull/3925
 [#3924]: https://github.com/munich-quantum-toolkit/core/pull/3924
 [#3923]: https://github.com/munich-quantum-toolkit/core/pull/3923
 [#3922]: https://github.com/munich-quantum-toolkit/core/pull/3922
@@ -2418,11 +2459,14 @@ for previous changelogs._
 [#3900]: https://github.com/munich-quantum-toolkit/core/pull/3900
 [#3898]: https://github.com/munich-quantum-toolkit/core/pull/3898
 [#3896]: https://github.com/munich-quantum-toolkit/core/pull/3896
+[#3894]: https://github.com/munich-quantum-toolkit/core/pull/3894
 [#3889]: https://github.com/munich-quantum-toolkit/core/pull/3889
 [#3888]: https://github.com/munich-quantum-toolkit/core/pull/3888
 [#3887]: https://github.com/munich-quantum-toolkit/core/pull/3887
 [#3885]: https://github.com/munich-quantum-toolkit/core/pull/3885
 [#3881]: https://github.com/munich-quantum-toolkit/core/pull/3881
+[#3879]: https://github.com/munich-quantum-toolkit/core/pull/3879
+[#3878]: https://github.com/munich-quantum-toolkit/core/pull/3878
 [#3877]: https://github.com/munich-quantum-toolkit/core/pull/3877
 [#3874]: https://github.com/munich-quantum-toolkit/core/pull/3874
 [#3872]: https://github.com/munich-quantum-toolkit/core/pull/3872
@@ -2477,6 +2521,7 @@ for previous changelogs._
 [#3780]: https://github.com/munich-quantum-toolkit/core/pull/3780
 [#3779]: https://github.com/munich-quantum-toolkit/core/pull/3779
 [#3778]: https://github.com/munich-quantum-toolkit/core/pull/3778
+[#3777]: https://github.com/munich-quantum-toolkit/core/pull/3777
 [#3776]: https://github.com/munich-quantum-toolkit/core/pull/3776
 [#3774]: https://github.com/munich-quantum-toolkit/core/pull/3774
 [#3773]: https://github.com/munich-quantum-toolkit/core/pull/3773
@@ -2806,10 +2851,12 @@ for previous changelogs._
 [#3336]: https://github.com/munich-quantum-toolkit/core/pull/3336
 [#3334]: https://github.com/munich-quantum-toolkit/core/pull/3334
 [#3332]: https://github.com/munich-quantum-toolkit/core/pull/3332
+[#3331]: https://github.com/munich-quantum-toolkit/core/pull/3331
 [#3326]: https://github.com/munich-quantum-toolkit/core/pull/3326
 [#3324]: https://github.com/munich-quantum-toolkit/core/pull/3324
 [#3322]: https://github.com/munich-quantum-toolkit/core/pull/3322
 [#3321]: https://github.com/munich-quantum-toolkit/core/pull/3321
+[#3320]: https://github.com/munich-quantum-toolkit/core/pull/3320
 [#3317]: https://github.com/munich-quantum-toolkit/core/pull/3317
 [#3316]: https://github.com/munich-quantum-toolkit/core/pull/3316
 [#3314]: https://github.com/munich-quantum-toolkit/core/pull/3314
@@ -2917,6 +2964,7 @@ for previous changelogs._
 [#3153]: https://github.com/munich-quantum-toolkit/core/pull/3153
 [#3151]: https://github.com/munich-quantum-toolkit/core/pull/3151
 [#3149]: https://github.com/munich-quantum-toolkit/core/pull/3149
+[#3148]: https://github.com/munich-quantum-toolkit/core/pull/3148
 [#3147]: https://github.com/munich-quantum-toolkit/core/pull/3147
 [#3146]: https://github.com/munich-quantum-toolkit/core/pull/3146
 [#3144]: https://github.com/munich-quantum-toolkit/core/pull/3144
@@ -2927,6 +2975,7 @@ for previous changelogs._
 [#3134]: https://github.com/munich-quantum-toolkit/core/pull/3134
 [#3133]: https://github.com/munich-quantum-toolkit/core/pull/3133
 [#3132]: https://github.com/munich-quantum-toolkit/core/pull/3132
+[#3131]: https://github.com/munich-quantum-toolkit/core/pull/3131
 [#3130]: https://github.com/munich-quantum-toolkit/core/pull/3130
 [#3125]: https://github.com/munich-quantum-toolkit/core/pull/3125
 [#3118]: https://github.com/munich-quantum-toolkit/core/pull/3118
@@ -2938,8 +2987,10 @@ for previous changelogs._
 [#3110]: https://github.com/munich-quantum-toolkit/core/pull/3110
 [#3108]: https://github.com/munich-quantum-toolkit/core/pull/3108
 [#3107]: https://github.com/munich-quantum-toolkit/core/pull/3107
+[#3106]: https://github.com/munich-quantum-toolkit/core/pull/3106
 [#3105]: https://github.com/munich-quantum-toolkit/core/pull/3105
 [#3104]: https://github.com/munich-quantum-toolkit/core/pull/3104
+[#3103]: https://github.com/munich-quantum-toolkit/core/pull/3103
 [#3102]: https://github.com/munich-quantum-toolkit/core/pull/3102
 [#3101]: https://github.com/munich-quantum-toolkit/core/pull/3101
 [#3098]: https://github.com/munich-quantum-toolkit/core/pull/3098
@@ -2965,6 +3016,7 @@ for previous changelogs._
 [#3070]: https://github.com/munich-quantum-toolkit/core/pull/3070
 [#3069]: https://github.com/munich-quantum-toolkit/core/pull/3069
 [#3068]: https://github.com/munich-quantum-toolkit/core/pull/3068
+[#3067]: https://github.com/munich-quantum-toolkit/core/pull/3067
 [#3066]: https://github.com/munich-quantum-toolkit/core/pull/3066
 [#3065]: https://github.com/munich-quantum-toolkit/core/pull/3065
 [#3064]: https://github.com/munich-quantum-toolkit/core/pull/3064
@@ -2973,6 +3025,7 @@ for previous changelogs._
 [#3060]: https://github.com/munich-quantum-toolkit/core/pull/3060
 [#3059]: https://github.com/munich-quantum-toolkit/core/pull/3059
 [#3058]: https://github.com/munich-quantum-toolkit/core/pull/3058
+[#3057]: https://github.com/munich-quantum-toolkit/core/pull/3057
 [#3056]: https://github.com/munich-quantum-toolkit/core/pull/3056
 [#3055]: https://github.com/munich-quantum-toolkit/core/pull/3055
 [#3054]: https://github.com/munich-quantum-toolkit/core/pull/3054
