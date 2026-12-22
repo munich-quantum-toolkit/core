@@ -373,9 +373,14 @@ LogicalResult LoweringState::nameNativeCall(LLVM::CallOp call, StringRef name,
   if (capability == nullptr) {
     return call.emitError("target does not support emitted QIR operation");
   }
-  call->setAttr(
-      qir::QIR_NATIVE_NAME_ATTR,
-      StringAttr::get(call.getContext(), nativeQISName(capability->name())));
+  // Keep the QIS spelling (measure lowers to mz) unless the target
+  // specifies a different native name for this operation.
+  auto native = call.getCalleeAttr().getAttr();
+  if (capability->name() != name) {
+    native =
+        StringAttr::get(call.getContext(), nativeQISName(capability->name()));
+  }
+  call->setAttr(qir::QIR_NATIVE_NAME_ATTR, native);
   return success();
 }
 

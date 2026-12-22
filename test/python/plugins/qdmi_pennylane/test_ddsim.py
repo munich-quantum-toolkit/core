@@ -152,7 +152,7 @@ def test_public_tape_import_returns_all_declared_wires(wires: list[str] | None, 
 
 
 def test_dynamic_wire_lifetimes() -> None:
-    """A later allocation starts clean even when the previous workspace was dirty."""
+    """A new ancilla starts in zero even if the previous one ended in one."""
     from mqt.core.plugins.pennylane import DDSIMDevice
 
     from .sdk import qp

@@ -502,6 +502,68 @@ static bool needsPlacement(func::FuncOp func) {
          !func.getOps<qtensor::AllocOp>().empty();
 }
 
+/// Build a branch or while loop with space for the extra wires.
+static Operation* createExtendedControlFlow(Operation* op, ValueRange addons,
+                                            RewriterBase& rewriter) {
+  const auto loc = op->getLoc();
+  if (auto loop = dyn_cast<scf::WhileOp>(op)) {
+    SmallVector<Value> inputs(loop.getInits());
+    llvm::append_range(inputs, addons);
+    // A while loop can return different classical types than it takes.
+    SmallVector<Type> types(loop.getResultTypes());
+    llvm::append_range(types, addons.getTypes());
+    return scf::WhileOp::create(rewriter, loc, types, inputs);
+  }
+
+  SmallVector<Value> inputs(cast<WireOpInterface>(op).getInputQubits());
+  llvm::append_range(inputs, addons);
+  auto types = ValueRange(inputs).getTypes();
+  if (auto branch = dyn_cast<IfOp>(op)) {
+    return IfOp::create(rewriter, loc, branch.getClassicalResults().getTypes(),
+                        types, branch.getCondition(), inputs);
+  }
+  auto branch = cast<IndexSwitchOp>(op);
+  return IndexSwitchOp::create(
+      rewriter, loc, branch.getClassicalResults().getTypes(), types,
+      branch.getArg(), branch.getCases(), inputs, branch.getNumCases());
+}
+
+Operation* extendControlFlow(Operation* op, ValueRange addons,
+                             RewriterBase& rewriter) {
+  OpBuilder::InsertionGuard guard(rewriter);
+  rewriter.setInsertionPoint(op);
+
+  Operation* replacement = nullptr;
+  if (auto forOp = dyn_cast<scf::ForOp>(op)) {
+    auto loop = forOp.replaceWithAdditionalIterOperands(rewriter, addons, true);
+    assert(succeeded(loop));
+    replacement = loop->getOperation();
+  } else {
+    replacement = createExtendedControlFlow(op, addons, rewriter);
+    replacement->setDiscardableAttrs(op->getDiscardableAttrDictionary());
+    const SmallVector locations(addons.size(), op->getLoc());
+    for (auto [region, dest] :
+         llvm::zip_equal(op->getRegions(), replacement->getRegions())) {
+      auto& block = region.front();
+      block.addArguments(addons.getTypes(), locations);
+      auto* terminator = block.getTerminator();
+      rewriter.modifyOpInPlace(terminator, [&] {
+        terminator->insertOperands(
+            terminator->getNumOperands(),
+            block.getArguments().take_back(addons.size()));
+      });
+      rewriter.inlineRegionBefore(region, dest, dest.end());
+    }
+    rewriter.replaceOp(
+        op, replacement->getResults().take_front(op->getNumResults()));
+  }
+  for (auto [before, after] : llvm::zip_equal(
+           addons, replacement->getResults().take_back(addons.size()))) {
+    rewriter.replaceAllUsesExcept(before, after, replacement);
+  }
+  return replacement;
+}
+
 namespace {
 
 struct PlacementPass final : impl::PlacementPassBase<PlacementPass> {
@@ -1324,7 +1386,7 @@ private:
     bool ready;
   };
 
-  /// Workspace shared by all searches and regions in one routing trial.
+  /// Search storage shared across regions in one routing trial.
   struct Arena {
     Traversal live;
     Traversal ahead;
@@ -1568,71 +1630,6 @@ private:
       circuit->setAttr(mqt::kLayoutAttr, parsed->toAttr(&getContext()));
     }
     return success();
-  }
-
-  /// Build a branch or while loop with space for the extra wires.
-  static Operation* createExtendedControlFlow(Operation* op, ValueRange addons,
-                                              IRRewriter& rewriter) {
-    const auto loc = op->getLoc();
-    if (auto loop = dyn_cast<scf::WhileOp>(op)) {
-      SmallVector<Value> inputs(loop.getInits());
-      llvm::append_range(inputs, addons);
-      // A while loop can return different classical types than it takes.
-      SmallVector<Type> types(loop.getResultTypes());
-      llvm::append_range(types, addons.getTypes());
-      return scf::WhileOp::create(rewriter, loc, types, inputs);
-    }
-
-    SmallVector<Value> inputs(cast<WireOpInterface>(op).getInputQubits());
-    llvm::append_range(inputs, addons);
-    auto types = ValueRange(inputs).getTypes();
-    if (auto branch = dyn_cast<IfOp>(op)) {
-      return IfOp::create(rewriter, loc,
-                          branch.getClassicalResults().getTypes(), types,
-                          branch.getCondition(), inputs);
-    }
-    auto branch = cast<IndexSwitchOp>(op);
-    return IndexSwitchOp::create(
-        rewriter, loc, branch.getClassicalResults().getTypes(), types,
-        branch.getArg(), branch.getCases(), inputs, branch.getNumCases());
-  }
-
-  /// Carry idle wires through all paths of a branch or loop.
-  static Operation* extend(Operation* op, ValueRange addons,
-                           IRRewriter& rewriter) {
-    OpBuilder::InsertionGuard guard(rewriter);
-    rewriter.setInsertionPoint(op);
-
-    Operation* replacement = nullptr;
-    if (auto forOp = dyn_cast<scf::ForOp>(op)) {
-      auto loop =
-          forOp.replaceWithAdditionalIterOperands(rewriter, addons, true);
-      assert(succeeded(loop));
-      replacement = loop->getOperation();
-    } else {
-      replacement = createExtendedControlFlow(op, addons, rewriter);
-      replacement->setDiscardableAttrs(op->getDiscardableAttrDictionary());
-      const SmallVector locations(addons.size(), op->getLoc());
-      for (auto [region, dest] :
-           llvm::zip_equal(op->getRegions(), replacement->getRegions())) {
-        auto& block = region.front();
-        block.addArguments(addons.getTypes(), locations);
-        auto* terminator = block.getTerminator();
-        rewriter.modifyOpInPlace(terminator, [&] {
-          terminator->insertOperands(
-              terminator->getNumOperands(),
-              block.getArguments().take_back(addons.size()));
-        });
-        rewriter.inlineRegionBefore(region, dest, dest.end());
-      }
-      rewriter.replaceOp(
-          op, replacement->getResults().take_front(op->getNumResults()));
-    }
-    for (auto [before, after] : llvm::zip_equal(
-             addons, replacement->getResults().take_back(addons.size()))) {
-      rewriter.replaceAllUsesExcept(before, after, replacement);
-    }
-    return replacement;
   }
 
   /// Record the circuit in block order and count interactions for placement.
@@ -2095,7 +2092,7 @@ private:
       place(prog, best);
     }
 
-    // Complete the permutation with unused sites for routing workspace.
+    // Assign the remaining positions to ancillas.
     size_t prog = nprogram;
     for (size_t hw = 0; hw < nhardware; ++hw) {
       if (!used[hw]) {
@@ -2986,7 +2983,7 @@ private:
     }
     llvm::erase(sites, Step::NO_PARTNER);
     if (!addons.empty()) {
-      op = extend(op, addons, rewriter);
+      op = extendControlFlow(op, addons, rewriter);
     }
     for (auto [site, result] :
          zip_equal(sites, getQubitValues(op->getResults()))) {

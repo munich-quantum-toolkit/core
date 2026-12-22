@@ -927,8 +927,8 @@ public:
       throw std::runtime_error("Qiskit initial layout must cover every qubit");
     }
     const auto count = metadata.attr("_input_qubit_count");
-    // Physical OpenQASM imports leave the count unset: every mapped qubit is
-    // an input, with no separately identified transpiler workspace.
+    // Physical OpenQASM imports leave the count unset. Every mapped qubit
+    // counts as an input because the layout identifies no ancillas.
     result.inputCount = count.is_none()
                             ? static_cast<int64_t>(result.initial.size())
                             : nb::cast<int64_t>(count);

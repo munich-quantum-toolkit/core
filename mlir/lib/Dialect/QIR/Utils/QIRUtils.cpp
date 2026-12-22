@@ -454,8 +454,7 @@ LogicalResult emitOutputRecording(OpBuilder& builder, LLVM::LLVMFuncOp main,
       continue;
     }
 
-    if (!reg.booleanStorage &&
-        reg.results.size() != static_cast<size_t>(reg.size)) {
+    if (!reg.array && reg.results.size() != static_cast<size_t>(reg.size)) {
       return main.emitError("QIR result count does not match register size");
     }
     // Record the array header, then each Result or Boolean element.
@@ -464,7 +463,7 @@ LogicalResult emitOutputRecording(OpBuilder& builder, LLVM::LLVMFuncOp main,
     }
     for (int64_t index = 0; index < reg.size; ++index) {
       Value bit;
-      if (reg.booleanStorage) {
+      if (reg.array) {
         // QIR requires output recording to follow all computation.
         OpBuilder::InsertionGuard guard(builder);
         builder.setInsertionPoint(firstRecord);

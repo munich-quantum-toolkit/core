@@ -5230,7 +5230,7 @@ def test_transform_clears_layout() -> None:
 
 
 def test_transpiler_added_ancillas_and_routing_round_trip() -> None:
-    """Keep actual transpiler output, including added workspace and routing."""
+    """Keep actual transpiler output, including added ancillas and routing."""
     original = QuantumCircuit(3)
     original.h(0)
     original.cx(0, 2)
@@ -5641,6 +5641,25 @@ def test_native_openqasm_preserves_physical_sites_and_phase() -> None:
     assert "cx $2, $0;" in source
     assert "inv @ sx $3;" in source
     np.testing.assert_allclose(simulate(source), Statevector(circuit).data, atol=1e-12)
+
+
+def test_opaque_qpy_requires_target() -> None:
+    """An opaque OpenQASM gate needs a target to resolve its QPY representation."""
+    source = "OPENQASM 2.0; opaque hop a,b; qreg q[2]; hop q[1], q[0];"
+    with pytest.raises(RuntimeError, match="requires a target that defines the gate"):
+        compile_program(source, output=OutputFormat.QPY)
+
+    target = CompilerTarget.for_gate_set(
+        CompilerTarget.NativeOperations([
+            CompilerTarget.OperationCapability("u", 1, 3),
+            CompilerTarget.OperationCapability("cx", 2, 0),
+            CompilerTarget.OperationCapability("hop", 2, 0),
+        ])
+    )
+    (restored,) = qpy.load(BytesIO(compile_program(source, target=target, output=OutputFormat.QPY)))
+    (call,) = restored.data
+    assert call.operation.name == "hop"
+    assert [restored.find_bit(q).index for q in call.qubits] == [1, 0]
 
 
 def test_qiskit_native_opaque_gate_has_no_invented_definition() -> None:

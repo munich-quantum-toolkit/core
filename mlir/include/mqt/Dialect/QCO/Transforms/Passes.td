@@ -482,13 +482,13 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     are needed by subsequent quantum work. This dependency analysis includes
     nested captures and ordered classical memory effects. Other measurements
     remain terminal. Placement preserves the logical classification while
-    inserting SWAPs and threading physical workspace through regions.
+    inserting SWAPs and threading ancillas through regions.
 
     First, the pass assigns each allocated program qubit to a device site.
     This initial assignment is called the initial layout. The layout covers the
-    complete target. The pass materializes all target sites as routing workspace
-    and carries them through structured control flow. Cleanup after mapping
-    removes unused sites. The pass traverses the circuit
+    complete target. The pass adds ancillas for spare sites and carries them
+    through structured control flow. Cleanup after mapping removes unused
+    wires. The pass traverses the circuit
     and inserts `qco.swap` operations to ensure that all two-qubit operations
     are executable on the target architecture, a process known as routing.
 
@@ -555,8 +555,8 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     the leading pair's distance. This always makes progress on a connected
     target. Changing the budget can change the selected initial layout and
     final gate count or depth; more memory does not guarantee fewer gates.
-    Queue, visited-map, allocator, and linear fallback workspace overhead are
-    additional. Each concurrent trial reuses this bounded storage across its
+    The queue, visited map, allocator and linear fallback need extra memory.
+    Each concurrent trial reuses this bounded storage across its
     searches and releases it when the trial finishes. Final SWAP insertion uses
     separate storage after the trials finish. Target distance caches, wire
     layouts, and native-cost tracking use additional memory. Concurrent trials
@@ -1025,7 +1025,7 @@ def DecomposeMultiControlled
     ignores attached target metadata.
 
     For targets with a two-qubit synthesis basis, the pass also recognizes
-    Toffoli ladders that compute a conjunction on clean scratch qubits, apply
+    Toffoli ladders that compute a conjunction on clean ancillas, apply
     Z and undo the computation. It groups controls connected by CNOT gates and
     computes two partial conjunctions in parallel around a single CZ. The
     two halves use balanced trees or sweep inward on a line.
@@ -1058,7 +1058,7 @@ def DecomposeMultiControlled
     one flip across several targets. With a common target and all but
     one control in common, the pass computes and uncomputes the parity
     of the varying controls instead. Both forms use a balanced CX tree
-    and need no extra workspace. The remaining flip can use the usual
+    and need no extra ancillas. The remaining flip can use the usual
     ancilla optimizations. Diagonal single-qubit gates can intervene
     on the shared controls. A shared target must stay idle between flips.
 
@@ -1101,10 +1101,11 @@ def DecomposeMultiControlled
     The pass can borrow qubits defined before the gate and consumed after it
     in the same block, including provably occupied tensor slots. It uses them
     as ancilla qubits when this reduces estimated CX equivalents before routing.
-    It allocates no qubits and restores each ancilla qubit's state and
-    correlations. Allocations and resets can prove a clean zero. For target
-    compilation, declared allocations must fit the target. On explicit
-    topologies, the pass borrows only before physical sites are assigned.
+    It restores each ancilla's state and correlations. Allocations and
+    resets can establish that an ancilla starts in zero. The standalone pass
+    only borrows existing qubits. Before routing on an explicit topology,
+    target compilation can also use spare sites for clean ancillas. Declared
+    allocations must fit the target. Borrowing stops after placement.
   }];
   let options =
       targetOptions#[Option<"minQubits", "min-qubits", "uint64_t", "3",

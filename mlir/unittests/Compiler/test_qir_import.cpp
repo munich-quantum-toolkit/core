@@ -10,6 +10,8 @@
 
 #include "mqt/Compiler/ProgramFormat.h"
 #include "mqt/Compiler/Programs.h"
+#include "mqt/Compiler/Target.h"
+#include "mqt/Compiler/TargetEnvironment.h"
 #include "mqt/Dialect/QIR/Execution/JIT/Session.h"
 #include "mqt/Dialect/QIR/Utils/QIRProfile.h"
 
@@ -20,9 +22,12 @@
 #include "llvm/Support/Error.h"
 #include "llvm/Support/LogicalResult.h"
 
+#include <initializer_list>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace mqt::test::compiler {
@@ -104,6 +109,35 @@ b[0] = measure q[0];
   EXPECT_EQ(roundTrip(roundTrip(*assembly)), roundTrip(*assembly));
 }
 
+TEST(QIRImport, RoundTripsTargetMeasurementNames) {
+  using Target = mlir::CompilerTarget;
+  using Capability = Target::OperationCapability;
+  const auto format = mlir::ProgramFormat::QIRBase;
+  const auto payload =
+      value(mlir::PayloadSpecification::forProgramFormat(format));
+  auto input = value(mlir::QCProgram::fromOpenQASMString(
+      "OPENQASM 3; include \"stdgates.inc\"; "
+      "qubit q; x q; bit c = measure q;"));
+  for (const auto& [name, expected] : {
+           std::pair{"measure", "call void @__quantum__qis__mz__body"},
+           std::pair{"m", "call void @__quantum__qis__m__body"},
+       }) {
+    SCOPED_TRACE(name);
+    const auto target =
+        value(Target::forGateSet(Target::NativeOperations::fromOperations({
+            value(Capability::create("u", 1, 3)),
+            value(Capability::create(name, 1, 0, {}, std::nullopt, std::nullopt,
+                                     {}, "measure")),
+        })));
+    auto output = value(
+        mlir::runDefaultPipeline(input.copy(), format, {target, payload}));
+    const auto ir =
+        value(std::move(std::get<mlir::QIRProgram>(output)).intoLLVMIR());
+    EXPECT_NE(ir.find(expected), std::string::npos);
+    EXPECT_EQ(sampleQIR(roundTrip(ir)), std::vector<std::string>(4, "1"));
+  }
+}
+
 TEST(QIRImport, RoundTripsControlArraysAndPayloadTuples) {
   auto qc = mlir::QCProgram::fromOpenQASMString(R"qasm(OPENQASM 3.0;
 include "stdgates.inc";
@@ -152,6 +186,16 @@ for int i in [0:2] {
 c[1] = measure q[1];
 )qasm",
                "11",
+           },
+           {
+               R"qasm(OPENQASM 3.0;
+include "stdgates.inc";
+qubit q;
+bit[3] out;
+x q;
+out[0] = measure q;
+)qasm",
+               "100",
            },
            {
                R"qasm(OPENQASM 3.0;
@@ -508,6 +552,9 @@ TEST(QIRImport, RejectsUnsupportedPrograms) {
   expectImportError(
       replace("body:\n", "body:\n  %bad = phi i64 [ 0, %output ]\n"),
       "Invalid QIR module");
+  expectImportError(
+      replace("void @__quantum__qis__mz__body", "i1 @__quantum__qis__mz__body"),
+      "unsupported QIR function or arguments");
   expectImportError(replace("tuple_record_output", "custom_record_output"),
                     "unsupported QIR function or arguments");
   expectImportError(replace("tuple_record_output", "bool_record_output"),

@@ -260,6 +260,9 @@ struct Checker {
 };
 
 struct Comparison {
+  dd::MatrixDD compress(dd::Package& package, dd::MatrixDD root,
+                        double amplification);
+
   const VerificationOptions& options;
   std::optional<size_t> inputs;
   llvm::SmallBitVector zero;
@@ -282,7 +285,7 @@ struct Comparison {
     const bool automatic = options.method == Method::Auto && !readout;
     bool sampling = false;
     const auto permute = [&]() -> LogicalResult {
-      // Fix one destination per swap, including any workspace moved by routing.
+      // Fix one destination per swap, including ancillas moved by routing.
       for (size_t i = 0; i < destination.size(); ++i) {
         while (destination[i] != i) {
           const auto j = destination[i];
@@ -326,7 +329,7 @@ struct Comparison {
       if (alignOutputs || readout) {
         if (alignOutputs && width != *inputs) {
           return func.emitError(
-              "this verification method cannot check clean workspace");
+              "this verification method cannot check ancilla restoration");
         }
         circuit.pending.resize(width);
       }
@@ -359,6 +362,15 @@ struct Comparison {
       return alignOutputs ? permute() : success();
     };
 
+    // Ancilla inputs fix the high bits. Undo their contribution to the
+    // normalized Frobenius error when compressing the projected operator.
+    const auto compressAncillas = [&] {
+      if (destination.size() > *inputs) {
+        const auto fixed = destination.size() - *inputs + zero.count();
+        circuit.replace(compress(package, circuit.root,
+                                 std::exp2(.5 * static_cast<double>(fixed))));
+      }
+    };
     const auto visit = [&](DDGate gate) -> LogicalResult {
       // A power can amplify the rounding error of a valid dense operand.
       if (!gate.matrix.empty()) {
@@ -385,6 +397,12 @@ struct Comparison {
       gate.controls = controls;
       if (failed(circuit.apply(gate, func))) {
         return interrupt();
+      }
+      // Collapse roundoff when an ancilla is disentangled.
+      const auto isAncilla = [&](dd::Qubit q) { return q >= *inputs; };
+      if (destination.size() > *inputs && (llvm::any_of(targets, isAncilla) ||
+                                           llvm::any_of(controls, isAncilla))) {
+        compressAncillas();
       }
       return success();
     };
@@ -417,8 +435,9 @@ struct Comparison {
     if (failed(permute())) {
       return failure();
     }
-    // Each high workspace level must have only its 00 block. A skipped
+    // Each ancilla level must have only its 00 block. A skipped
     // level is an identity, not a projection onto zero.
+    compressAncillas();
     auto edge = circuit.root;
     if (!std::isnormal(std::abs(weight(edge)))) {
       return interrupt();
@@ -426,7 +445,7 @@ struct Comparison {
     for (size_t i = destination.size(); i > *inputs; --i) {
       if (edge.minWidth() != i || !edge.p->e[1].isZeroTerminal() ||
           !edge.p->e[2].isZeroTerminal() || !edge.p->e[3].isZeroTerminal()) {
-        return func.emitError("workspace does not return to zero");
+        return func.emitError("an ancilla does not return to zero");
       }
       circuit.scale *= weight(edge);
       edge = edge.p->e[0];
@@ -448,16 +467,15 @@ struct CompressedBlock {
 // Round only normalized internal weights. Bound the change to each child
 // wN by |w-v| ||N|| + |v| ||N-Q|| for its replacement vQ. The children
 // occupy disjoint blocks, so their squared Frobenius errors add.
-static dd::MatrixDD compress(dd::Package& package, dd::MatrixDD root,
-                             Comparison& comparison, double amplification) {
+dd::MatrixDD Comparison::compress(dd::Package& package, dd::MatrixDD root,
+                                  double amplification) {
   DenseMap<dd::mNode*, CompressedBlock> cache;
   const auto scale = [&](dd::MatrixDD edge, Complex factor) {
     return package.cn.lookup(dd::mCachedEdge{
         edge.p, dd::ComplexValue{static_cast<Complex>(edge.w) * factor}});
   };
   const auto visit = [&](const auto& self, dd::mNode* node) -> CompressedBlock {
-    if (dd::mNode::isTerminal(node) ||
-        comparison.options.limits.stop.stop_requested()) {
+    if (dd::mNode::isTerminal(node) || options.limits.stop.stop_requested()) {
       return {};
     }
     if (auto it = cache.find(node); it != cache.end()) {
@@ -496,10 +514,9 @@ static dd::MatrixDD compress(dd::Package& package, dd::MatrixDD root,
   };
   const auto block = visit(visit, root.p);
   const auto w = static_cast<Complex>(root.w);
-  const auto error =
-      comparison.uncertainty + amplification * std::abs(w) * block.error;
+  const auto error = uncertainty + amplification * std::abs(w) * block.error;
   if (block.error != 0. && error <= NUMERICAL_GUARD / 2.) {
-    comparison.uncertainty = error;
+    uncertainty = error;
     return scale(block.matrix, w);
   }
   return root;
@@ -510,7 +527,7 @@ static void applyBlock(Circuit& circuit, dd::MatrixDD block, bool compressible,
   auto next = circuit.package.multiply(block, circuit.root);
   // Single-wire layers rarely repay a traversal of the whole DD.
   if (compressible && !next.isTerminal() && std::isfinite(amplification)) {
-    next = compress(circuit.package, next, comparison, amplification);
+    next = comparison.compress(circuit.package, next, amplification);
   }
   circuit.replace(next);
   circuit.package.garbageCollect();
@@ -616,7 +633,7 @@ static LogicalResult alternate(Circuit& a, Circuit& b, Comparison& comparison) {
                      : package.multiply(adjoint, next);
       if ((a.remaining != 0 || b.remaining != 0) && !next.isTerminal() &&
           std::isfinite(amplification)) {
-        next = compress(package, next, comparison, amplification);
+        next = comparison.compress(package, next, amplification);
       }
       relative.replace(next);
     }
@@ -1032,7 +1049,7 @@ static VerificationResult compareReadout(Circuit& a, Circuit& b,
   const bool alternating = options.method == Method::Alternating;
   const auto width = a.package.qubits();
   auto fixed = comparison.zero;
-  fixed.resize(width, true); // Workspace also starts in zero.
+  fixed.resize(width, true); // Ancillas also start in zero.
   const bool unrestricted = fixed.none();
   if (alternating && !unrestricted) {
     return {Verdict::Unsupported};
@@ -1269,7 +1286,7 @@ static VerificationResult run(Checker& checker, Method method,
       return {Verdict::Inconclusive};
     }
   } else {
-    // Replay recorded gates when the other side needs workspace, the
+    // Replay recorded gates when the other side uses ancillas, the
     // unitarity guard rules out the miter or construction runs alongside it.
     for (auto* circuit : {&a, &b}) {
       if (circuit->pending.empty()) {
@@ -1403,7 +1420,7 @@ verifyZX(func::FuncOp left, func::FuncOp right,
     if (failed(resolveReadout(func, bits, options.observedOutputs, walk))) {
       return OwningOpRef<zx::DiagramOp>{};
     }
-    // A measured workspace output is zero whenever the projection is clean.
+    // A restored ancilla always measures zero.
     for (auto& bit : bits) {
       if (const auto* wire = bit.wire(); wire && *wire >= wires.inputs.size()) {
         bit.source = false;
@@ -1448,20 +1465,20 @@ verifyZX(func::FuncOp left, func::FuncOp right,
       }
     }
   }
-  const bool workspace = a.hasWorkspace() || b.hasWorkspace();
+  const bool hasAncillas = a.hasAncillas() || b.hasAncillas();
   auto remaining = options.maxZXRewrites;
   const auto overlap = [&](zx::DiagramOp x, zx::DiagramOp y,
                            const zx::detail::Readout* labels = nullptr) {
-    auto result = zx::detail::verifyOverlap(x, y, a.inputs.size(), workspace,
+    auto result = zx::detail::verifyOverlap(x, y, a.inputs.size(), hasAncillas,
                                             remaining, labels, limits.stop);
     return limits.stop.stop_requested() ? Verdict::Inconclusive : result;
   };
-  // Consume a graph without workspace when possible. Only two projected
+  // Consume a graph without ancillas when possible. Only two projected
   // maps require a copy to retain both for a possible cleanliness check.
   OwningOpRef<zx::DiagramOp> saved;
-  if (a.hasWorkspace() && b.hasWorkspace()) {
+  if (a.hasAncillas() && b.hasAncillas()) {
     saved = rhs->clone();
-  } else if (b.hasWorkspace()) {
+  } else if (b.hasAncillas()) {
     std::swap(lhs, rhs);
     for (auto& [l, r] : mask.wires) {
       std::swap(l, r);
@@ -1470,10 +1487,10 @@ verifyZX(func::FuncOp left, func::FuncOp right,
 
   auto verdict = overlap(*lhs, *rhs, readout ? &mask : nullptr);
   // A unit overlap proves cleanup. Equality of restricted effects alone
-  // does not, so check the workspace even on a positive result.
+  // does not, so check the ancillas even on a positive result.
   const bool checkCleanup = verdict == Verdict::NotEquivalent ||
                             (mask.fixed && verdict != Verdict::Unsupported);
-  if (checkCleanup && workspace && !limits.stop.stop_requested()) {
+  if (checkCleanup && hasAncillas && !limits.stop.stop_requested()) {
     for (auto map : {*lhs, saved.get()}) {
       if (!map) {
         break;
@@ -1481,7 +1498,7 @@ verifyZX(func::FuncOp left, func::FuncOp right,
       OwningOpRef<zx::DiagramOp> copy(map.clone());
       auto clean = overlap(map, *copy);
       if (clean == Verdict::NotEquivalent) {
-        map.emitError("workspace does not return to zero");
+        map.emitError("an ancilla does not return to zero");
         return VerificationResult{Verdict::Unsupported};
       }
       if (clean != Verdict::Equivalent) {
@@ -1606,8 +1623,11 @@ FailureOr<VerificationResult> verify(func::FuncOp left, func::FuncOp right,
     return run(checker, options.method, comparison);
   }
   if (!useMiter) {
-    // Full construction uses neither adjoints nor prefix/suffix cancellation.
-    comparison.uncertainty = 0.;
+    // Replaying both sides needs no adjoints. A projected side has
+    // already spent part of the guard on compression.
+    if (!a.pending.empty() && !b.pending.empty()) {
+      comparison.uncertainty = 0.;
+    }
     return run(checker, Method::Construction, comparison);
   }
   // Reserve a second worker only if enough gates survive cancellation.

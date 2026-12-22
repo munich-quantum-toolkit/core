@@ -693,7 +693,8 @@ TEST_P(AncillaFamilyTest, FullAncillaLadderPreservesOperator) {
     package->decRef(*actual);
 
     if (ancillaRotationAxis(family)) {
-      const size_t ladderCost = clean ? 6 * k - 8 : 8 * k - 6;
+      // Stop at three controls. Each clean step costs six CX gates.
+      const size_t ladderCost = clean ? 6 * (k - 3) + 8 : 8 * k - 6;
       EXPECT_EQ(countEffectiveCxOps(*module),
                 std::min(ladderCost, expectedMcrCxBudget(k)));
     } else if (family == AncillaFamily::Phase ||

@@ -14,6 +14,7 @@
 
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/OwningOpRef.h"
+#include "mlir/IR/ValueRange.h"
 
 #include "llvm/ADT/SmallVector.h"
 
@@ -21,7 +22,15 @@
 #include <memory>
 #include <optional>
 
+namespace mlir {
+class RewriterBase;
+} // namespace mlir
+
 namespace mlir::qco {
+
+/// Carry extra wires through all paths of a QCO branch or SCF loop.
+Operation* extendControlFlow(Operation* op, ValueRange addons,
+                             RewriterBase& rewriter);
 
 /// Costs of a complete route before native synthesis, including layout
 /// reconciliation at branches and loops.

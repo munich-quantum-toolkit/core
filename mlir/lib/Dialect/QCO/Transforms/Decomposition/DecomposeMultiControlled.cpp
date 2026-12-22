@@ -11,6 +11,7 @@
 #include "mqt/Compiler/Target.h"
 #include "mqt/Compiler/TargetEnvironment.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
+#include "mqt/Dialect/MQT/IR/QubitLayout.h"
 #include "mqt/Dialect/MQT/Transforms/Passes.h"
 #include "mqt/Dialect/MQT/Transforms/UnrollModifiers.h"
 #include "mqt/Dialect/MQT/Utils/ConstantFolding.h"
@@ -19,6 +20,7 @@
 #include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/QCOUtils.h"
+#include "mqt/Dialect/QCO/Transforms/Mapping/Mapping.h"
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
 #include "mqt/Dialect/QCO/Utils/FunctionUtils.h"
 #include "mqt/Dialect/QCO/Utils/WireIterator.h"
@@ -31,6 +33,7 @@
 #include "mlir/Dialect/Utils/StaticValueUtils.h"
 #include "mlir/IR/Block.h"
 #include "mlir/IR/Builders.h"
+#include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/IRMapping.h"
@@ -69,6 +72,7 @@
 #include <tuple>
 #include <utility>
 #include <variant>
+#include <vector>
 
 namespace mlir::qco {
 
@@ -535,8 +539,7 @@ static CircuitPlan planRelativeBorrowedIncrementer(size_t n,
   plan.reserve(3 * increment.size() + 2 * toggle.size() + 2 * (n - k) + 2);
 
   // Sub-incrementer over the low half: wire order [ancilla, high half, low
-  // half, (ancilla2)]; the trailing ancillas become the borrowed workspace of
-  // `U_{+1}`.
+  // half, (ancilla2)]. `U_{+1}` borrows the trailing wires as ancillas.
   SmallVector<size_t> lowIncrementWires;
   lowIncrementWires.push_back(ancilla);
   for (size_t q = k; q < n; ++q) {
@@ -809,7 +812,7 @@ static CircuitPlan mczCoreForWidth(OpBuilder& builder, Location loc,
   return planHp24Core(numControls);
 }
 
-/// Compress controls into zero ancillas, apply the residual gate, then restore.
+/// Apply the residual gate and uncompute its clean ancillas.
 ///
 /// The residual gate preserves the controls and ancilla wires, so the relative
 /// phases of the RCCX compute ladder cancel with its inverse. Leave at least
@@ -1168,7 +1171,7 @@ findAncillas(CtrlOp op, size_t limit, const DenseSet<Value>& restoredZeros,
 }
 
 /// Exact balanced MCX, with one external ancilla. Each half restores its
-/// internally borrowed opposite controls. A B A suffices for a zero ancilla;
+/// internally borrowed opposite controls. A B A suffices for a clean ancilla.
 /// A B A B cancels its unknown initial value for an arbitrary dirty ancilla.
 static CircuitPlan planOneAncillaMcx(size_t k, bool clean) {
   const size_t split = (k + 1) / 2;
@@ -1232,8 +1235,12 @@ static LogicalResult synthesizeWithAncillas(CtrlOp op, UnitaryOpInterface inner,
   if (ancillas.empty()) {
     return failure();
   }
-  const size_t cleanCount = llvm::count_if(
-      ancillas, [](const BorrowedAncilla& ancilla) { return ancilla.clean; });
+  // Removing the third control saves four CX gates but costs six to restore.
+  const size_t cleanCount =
+      std::min<size_t>(k - (rotation ? 3 : 2),
+                       llvm::count_if(ancillas, [](const BorrowedAncilla& a) {
+                         return a.clean;
+                       }));
   if (angle && cleanCount == 0 && k < 5) {
     return failure();
   }
@@ -1542,7 +1549,7 @@ struct InteractionOrder {
   }
 };
 
-/// Match a conjunction on clean scratch wires, a Z and its uncomputation.
+/// Match a conjunction on clean ancillas, a Z and its uncomputation.
 ///
 /// Only the sign of the all-ones input changes. This leaves us free to
 /// reorder and regroup the controls.
@@ -1552,7 +1559,7 @@ struct PhaseLadder {
     Value output;
   };
 
-  SmallVector<Wire> leaves, scratch;
+  SmallVector<Wire> leaves, ancillas;
   SmallVector<std::pair<CtrlOp, CtrlOp>> steps;
 
   bool read(ZOp phase) {
@@ -1578,7 +1585,7 @@ struct PhaseLadder {
         break;
       }
       steps.emplace_back(compute, undo);
-      scratch.push_back({compute.getInputTarget(0), undo.getOutputTarget(0)});
+      ancillas.push_back({compute.getInputTarget(0), undo.getOutputTarget(0)});
       before = before->getPrevNode();
       after = after->getNextNode();
       // Either control can be the preceding carry. Each other control
@@ -1606,7 +1613,7 @@ struct PhaseLadder {
         return order->key(a.input) < order->key(b.input);
       });
     }
-    std::ranges::reverse(scratch);
+    std::ranges::reverse(ancillas);
     const auto n = leaves.size();
     if (sweep) {
       std::ranges::reverse(MutableArrayRef<Wire>(leaves).drop_front(n / 2));
@@ -1615,7 +1622,7 @@ struct PhaseLadder {
     for (auto w : leaves) {
       wires.push_back(w.input);
     }
-    for (auto w : scratch) {
+    for (auto w : ancillas) {
       wires.push_back(w.input);
     }
     rewriter.setInsertionPoint(phase);
@@ -1657,7 +1664,7 @@ struct PhaseLadder {
     for (auto [index, wire] : llvm::enumerate(leaves)) {
       rewriter.replaceAllUsesWith(wire.output, wires[index]);
     }
-    for (auto [index, wire] : llvm::enumerate(scratch)) {
+    for (auto [index, wire] : llvm::enumerate(ancillas)) {
       rewriter.replaceAllUsesWith(wire.output, wires[n + index]);
     }
     for (auto step : llvm::reverse(steps)) {
@@ -1915,7 +1922,7 @@ static bool factorFlips(CtrlOp last, PatternRewriter& rewriter) {
   if (k == 2) {
     emit.emitTwoControlledXSequence(0, 1, 2);
   } else {
-    // Let the existing planner choose the decomposition and workspace.
+    // Let the existing planner choose the decomposition and ancillas.
     emit.x(llvm::to_vector(llvm::seq(width)));
   }
   llvm::for_each(children, link);
@@ -2437,6 +2444,108 @@ private:
   StaticSites* staticSites_;
 };
 
+} // namespace
+
+/// Reuse clean ancillas across gates and loop iterations.
+static LogicalResult supplyAncillas(ModuleOp moduleOp, ArrayRef<CtrlOp> gates,
+                                    size_t capacity, size_t available,
+                                    PatternRewriter& rewriter,
+                                    DenseSet<Value>& restoredZeros) {
+  auto width = moduleOp->getAttrOfType<IntegerAttr>(mqt::kSourceQubitCountAttr);
+  if (!width || width.getInt() < 0 ||
+      std::cmp_greater_equal(width.getInt(), capacity)) {
+    return success();
+  }
+  available =
+      std::min(available, capacity - static_cast<size_t>(width.getInt()));
+  auto entry = mqt::getEntryPoint(moduleOp);
+  if (!entry || !entry.getBody().hasOneBlock()) {
+    return success();
+  }
+  DenseSet<Operation*> carriers;
+  size_t count = 0;
+  AncillaSearch search;
+  for (auto gate : gates) {
+    auto* parent = gate->getParentOp();
+    while (isa<scf::ForOp, scf::WhileOp, IfOp, IndexSwitchOp>(parent)) {
+      parent = parent->getParentOp();
+    }
+    if (parent != entry) {
+      continue;
+    }
+    const auto angle = controlledAngle(
+        mqt::getSoleBodyUnitary<UnitaryOpInterface>(*gate.getBody()));
+    const size_t limit =
+        gate.getNumQubits() - (angle && angle->rotation ? 4 : 3);
+    if (limit == 0) {
+      continue;
+    }
+    size_t clean = 0;
+    if (std::cmp_less(gate.getNumQubits(), width.getInt())) {
+      clean = llvm::count_if(findAncillas(gate, limit, restoredZeros, search),
+                             [](const BorrowedAncilla& a) { return a.clean; });
+    }
+    // A partial ladder helps rotations. A balanced MCX needs only one zero.
+    size_t needed = limit - clean;
+    if (needed > available) {
+      needed = angle ? available : static_cast<size_t>(clean == 0);
+    }
+    if (needed == 0) {
+      continue;
+    }
+    count = std::max(count, needed);
+    for (auto* op = gate->getParentOp(); op != entry; op = op->getParentOp()) {
+      if (!carriers.insert(op).second) {
+        break;
+      }
+    }
+  }
+  if (count == 0) {
+    return success();
+  }
+  // Extend the circuit permutation without adding logical inputs.
+  auto layout = mqt::getCircuitLayout(moduleOp, width.getInt());
+  int64_t next = width.getInt();
+  if (failed(layout) ||
+      failed(layout->place(std::vector<int64_t>(next + count, -1)))) {
+    return failure();
+  }
+  moduleOp->setAttr(mqt::kLayoutAttr, layout->toAttr(moduleOp.getContext()));
+  SmallVector<Value> wires;
+  rewriter.setInsertionPointToStart(&entry.front());
+  for (size_t i = 0; i < count; ++i) {
+    auto alloc = AllocOp::create(rewriter, entry.getLoc());
+    alloc->setAttr(mqt::kSourceQubitIndicesAttr,
+                   rewriter.getDenseI64ArrayAttr({next++}));
+    wires.push_back(alloc);
+  }
+  moduleOp->setAttr(mqt::kSourceQubitCountAttr,
+                    rewriter.getI64IntegerAttr(next));
+  rewriter.setInsertionPoint(entry.front().getTerminator());
+  for (auto wire : wires) {
+    SinkOp::create(rewriter, entry.getLoc(), wire);
+  }
+  const auto thread = [&](auto&& self, Block& block,
+                          ValueRange inputs) -> void {
+    for (auto& op : llvm::make_early_inc_range(block)) {
+      if (!carriers.contains(&op)) {
+        continue;
+      }
+      auto* replacement = extendControlFlow(&op, inputs, rewriter);
+      inputs = replacement->getResults().take_back(count);
+      restoredZeros.insert_range(inputs);
+      for (auto& region : replacement->getRegions()) {
+        auto args = region.front().getArguments().take_back(count);
+        restoredZeros.insert_range(args);
+        self(self, region.front(), args);
+      }
+    }
+  };
+  thread(thread, entry.front(), wires);
+  return success();
+}
+
+namespace {
 struct DecomposeMultiControlled final
     : impl::DecomposeMultiControlledBase<DecomposeMultiControlled> {
   using DecomposeMultiControlledBase::DecomposeMultiControlledBase;
@@ -2573,6 +2682,11 @@ protected:
       // These proofs remain valid only during this input-gate sweep. Discard
       // them before greedy rewriting can erase or recycle the SSA values.
       DenseSet<Value> restoredZeros;
+      if (available != 0 && routed && !candidates.empty() &&
+          failed(supplyAncillas(getOperation(), candidates, target->numSites(),
+                                available, rewriter, restoredZeros))) {
+        return signalPassFailure();
+      }
       AncillaSearch search;
       for (auto op : candidates) {
         rewriter.setInsertionPoint(op);

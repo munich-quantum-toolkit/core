@@ -238,9 +238,16 @@ reversal with the same winner of the original search. It accepts a reversal only
 if it improves at least one of the one-qubit count, two-qubit count, two-qubit
 depth and total depth without increasing any of them.
 
-Controlled-gate decomposition can borrow other allocated qubits as ancilla
-qubits when this reduces estimated entangling cost. It restores their states and
-correlations and allocates no additional qubits. See
+Controlled-gate decomposition can borrow allocated qubits as ancillas when this
+reduces the estimated cost of entangling gates. It restores their states and
+correlations. Before routing on an explicit topology, the compiler can also use
+spare sites for clean {term}`ancillas <ancilla>`. These qubits start and end in
+the zero state, so successive loops and branches can reuse them. The layout
+counts borrowed program qubits as inputs and excludes the extra ancillas.
+
+For controlled rotations, the compiler stops at three controls because another
+step would cost more CX gates than it saves. A controlled X can use a balanced
+decomposition with one clean ancilla if the full ladder does not fit. See
 `decompose-multi-controlled` in {doc}`QCO` for eligibility and target
 restrictions.
 

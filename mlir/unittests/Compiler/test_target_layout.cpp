@@ -560,6 +560,62 @@ static void checkNativeCircuit(StringRef source,
   checkPlacedUnitary(expected.module(), program->module(), *layout);
 }
 
+TEST_F(CompilerPipelineTest, RestoresCleanAncillasAcrossIterations) {
+  using Capability = CompilerTarget::OperationCapability;
+  const auto environment = [](size_t count) {
+    SmallVector<CompilerTarget::Coupling> edges;
+    for (size_t i = 1; i < count; ++i) {
+      edges.push_back({i - 1, i});
+    }
+    return TargetEnvironment(
+        llvm::cantFail(CompilerTarget::create(
+            count, CompilerTarget::Connectivity::fromCouplings(edges),
+            CompilerTarget::NativeOperations::fromOperations({
+                llvm::cantFail(Capability::create("u", 1, 3)),
+                llvm::cantFail(Capability::create("cz", 2, 0)),
+                llvm::cantFail(Capability::create("gphase", 0, 1)),
+            }))),
+        llvm::cantFail(PayloadSpecification::forProgramFormat(
+            ProgramFormat::QIRAdaptive)));
+  };
+  auto input = QCProgram::fromOpenQASMString(R"(
+    OPENQASM 3; include "stdgates.inc";
+    qubit[5] q;
+    for int i in [0:2] {
+      ctrl(4) @ x q[0], q[1], q[2], q[3], q[4];
+      ry(0.13) q[0];
+    }
+    h q[1];
+    for int i in [0:2] {
+      ctrl(4) @ x q[0], q[1], q[2], q[3], q[4];
+      ry(0.13) q[0];
+    }
+  )");
+  MQT_ASSERT_SUCCESS(input);
+  auto source = std::move(*input).intoQCO();
+  MQT_ASSERT_SUCCESS(source);
+  for (size_t width : {5U, 6U, 7U}) {
+    SCOPED_TRACE(width);
+    auto program = source->copy();
+    auto moduleOp = program.module();
+    ASSERT_TRUE(succeeded(program.compileForTarget(
+        environment(width),
+        {.seed = 17, .mapping = {.trials = 4}, .verify = true})));
+    EXPECT_TRUE(succeeded(qco::verifyLinearity(moduleOp)));
+    auto layout = mlir::mqt::QubitLayout::fromAttr(
+        moduleOp->getAttr("mqt.layout"), [&] { return moduleOp.emitError(); });
+    ASSERT_TRUE(succeeded(layout));
+    EXPECT_EQ(layout->inputCount, 5);
+    EXPECT_EQ(layout->initial.size(), width);
+    checkPlacedUnitary(source->module(), moduleOp, *layout);
+    if (width > 5) {
+      // Both loops can reuse the same clean qubit.
+      EXPECT_LE(program.inspect().numTwoQubitGates, 96U);
+    }
+    EXPECT_TRUE(StringRef(program.str()).contains("scf.for"));
+  }
+}
+
 TEST_F(CompilerPipelineTest, RouteRepeatedToffoliFans) {
   using Capability = CompilerTarget::OperationCapability;
   const auto device = [](ArrayRef<CompilerTarget::Coupling> edges) {
@@ -1181,8 +1237,10 @@ static void checkPlacedUnitary(ModuleOp before, ModuleOp after,
     }
   }
   const size_t dim = size_t{1} << width;
+  // Ancillas start in zero. Include every output row to catch leakage.
+  const size_t inputs = size_t{1} << static_cast<size_t>(layout.inputCount);
   for (size_t row = 0; row < dim; ++row) {
-    for (size_t column = 0; column < dim; ++column) {
+    for (size_t column = 0; column < inputs; ++column) {
       const auto index = (physicalIndex(row, final) * dim) +
                          physicalIndex(column, layout.initial);
       EXPECT_LE(std::abs(actual[index] - expected[(row * dim) + column]),
@@ -2658,7 +2716,7 @@ x q;
   EXPECT_NE(qco->str().find("qco.static"), std::string::npos);
 }
 
-TEST_F(CompilerPipelineTest, DDWiresRetainMovedAndOccupiedWorkspace) {
+TEST_F(CompilerPipelineTest, DDWiresRetainMovedAndOccupiedAncillas) {
   auto program = QCOProgram::fromMLIRString(R"mlir(
     module attributes {mqt.layout = {
       initial = array<i64: 0, 3, 2, 1, 4>, input_count = 1 : i64,

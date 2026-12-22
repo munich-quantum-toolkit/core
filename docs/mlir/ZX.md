@@ -66,13 +66,13 @@ for int i in [1:2:3] { g(theta) q[i]; }
 
 ZX uses the same input and output layouts as DD verification to preserve source
 slots and routing permutations. The programs can use different numbers of
-ancillas. For example, a compiler can copy a data bit into a zero ancilla with a
-CNOT, apply $R_Z(\theta)$ to the ancilla and undo the CNOT. This implements
+ancillas. For example, a compiler can copy a data bit into a clean ancilla with
+a CNOT, apply $R_Z(\theta)$ to the ancilla and undo the CNOT. This implements
 $R_Z(\theta)$ on the data qubit and returns the ancilla to zero, even on a
 superposition.
 
-The layout identifies workspace separately from program qubits. Without a
-layout, an extra circuit wire counts as a program input. When recompiling a
+The layout distinguishes ancillas from program qubits. Without a layout, an
+extra circuit wire counts as a program input. When recompiling a
 [mapped Qiskit circuit](qiskit.md#transpiler-layouts), supply a target so the
 compiler can preserve the input and output mapping.
 
@@ -99,7 +99,7 @@ substitution to every use of $\theta$, including global phases.
 
 Each side has its own step and call-depth limits. Each executed block entry and
 non-terminator operation costs one step, including calls and loop iterations.
-The miter, trace, parameter assignments and workspace checks share a limit of
+The miter, trace, parameter assignments and ancilla checks share a limit of
 100,000 units. Each rewrite, residual assignment and parameter coefficient added
 while summing a residual costs one unit. Set `max_zx_rewrites` in Python or
 `VerificationOptions::maxZXRewrites` in C++ to adjust it.
@@ -124,10 +124,10 @@ uses exact phases, so even a small synthesis error can change the verdict.
 | `Unsupported`                    | Conversion failed, the interfaces differ or an ancilla does not return to zero.                       |
 | `Inconclusive`                   | The proof is incomplete, the rewrite budget ran out or the miter exceeded the scalar or phase bounds. |
 
-When neither circuit uses workspace, the checker first compares the lowered
+When neither circuit uses ancillas, the checker first compares the lowered
 graphs in order. Matching graphs with aligned outputs need no rewrites. A
 difference in the scalar phase alone gives `EquivalentUpToGlobalPhase` for a
-coherent comparison. Projected workspace still requires a cleanup proof.
+coherent comparison. Projecting out ancillas requires a cleanup proof.
 
 Otherwise, the checker joins corresponding outputs to form the **miter**
 $L^\dagger R$ and simplifies it. Straight wires with matching indices give the
@@ -163,9 +163,9 @@ for which an identity product alone cannot establish equality.
 
 ### Clean ancillas
 
-For each program, the checker prepares workspace in $|0\rangle$ and projects its
-routed outputs onto $|0\rangle$. The resulting maps $A$ and $B$ on the program
-qubits cannot increase norms. For $d = 2^n$ allowed input basis states,
+For each program, the checker prepares each ancilla in $|0\rangle$ and projects
+its routed output onto $|0\rangle$. The resulting maps $A$ and $B$ on the
+program qubits cannot increase norms. For $d = 2^n$ allowed input basis states,
 
 $$
 |\operatorname{tr}(A^\dagger B)| \le \|A\|_F \|B\|_F \le d.
@@ -173,7 +173,7 @@ $$
 
 Reaching $d$ proves equality up to phase and rules out leakage from either
 program. A smaller overlap can also mean that an ancilla did not return to zero.
-Before reporting a mismatch, ZX checks that each map with workspace satisfies
+Before reporting a mismatch, ZX checks that each map with ancillas satisfies
 $\operatorname{tr}(A^\dagger A)=d$ for every parameter assignment. Proven
 leakage gives `Unsupported`, even for identical programs. An unfinished proof
 gives `Inconclusive`.
@@ -189,7 +189,8 @@ The checker matches returned bits by result position, register name and bit
 index. It follows measurements on physical wires through register stores and
 loads. Every returned bit must be defined, even when selecting a subset. A
 measured wire cannot feed a later gate. As for coherent ZX verification,
-ancillas must return to zero. Use numerical verification for dirty workspace.
+ancillas must return to zero. Use numerical verification if a program discards
+ancillas without restoring them.
 
 With fixed inputs, two programs can agree on each bit separately and disagree on
 the joint distribution. For example, a Bell pair yields only 00 or 11, whereas
@@ -210,7 +211,7 @@ $$
 These inner products are real and nonnegative. Their common value may depend on
 the parameters. A direct match of the simplified graphs up to a scalar also
 suffices because each collection of effects sums to the identity. Both proofs
-require a separate [cleanup check](#clean-ancillas) for any workspace.
+require a separate [cleanup check](#clean-ancillas) for any ancillas.
 
 With all inputs free, ZX uses a single comparison. For maps $L$ and $R$, form
 $M = (R L^\dagger)^T$ by joining the input wires. Each entry connects a right
@@ -225,8 +226,8 @@ $$
 with the input dimension $d$. Equality means that $R L^\dagger$ maps each joint
 outcome subspace to the corresponding one. This proves equality of the joint
 probabilities without enumerating outcomes. The same bound holds for projected
-maps, so equality also proves that the workspace is clean. A smaller overlap
-requires the [cleanup checks](#clean-ancillas) above.
+maps, so equality also proves that all ancillas return to zero. A smaller
+overlap requires the [cleanup checks](#clean-ancillas) above.
 
 If this comparison is inconclusive and each selected bit measures the same
 logical wire on both sides, the checker can reuse $M$. Proving that $M$ is the
