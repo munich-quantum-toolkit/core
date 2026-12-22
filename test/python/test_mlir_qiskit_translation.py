@@ -1680,6 +1680,32 @@ def test_custom_gate_export_drops_unreferenced_functions() -> None:
     assert program.ir == source_ir
 
 
+def test_diagonal_gate_with_nested_instructions() -> None:
+    """Preserve phases when Qiskit wraps multiplexed rotations in an Instruction."""
+    phases = [1 + 0j, 1j, -1 + 0j, -1j]
+    circuit = QuantumCircuit(2)
+    circuit.append(library.DiagonalGate(phases), [0, 1])
+
+    restored = QCProgram.from_qiskit(circuit).to_qiskit()
+
+    np.testing.assert_allclose(Operator(restored).data, np.diag(phases), atol=1e-12, rtol=0)
+
+
+def test_gate_rejects_reset_inside_instruction() -> None:
+    """Enforce unitarity through nested Instruction definitions."""
+    inner = QuantumCircuit(1)
+    inner.reset(0)
+    definition = QuantumCircuit(1)
+    definition.append(inner.to_instruction(), [0])
+    gate = Gate("invalid", 1, [])
+    gate.definition = definition
+    circuit = QuantumCircuit(1)
+    circuit.append(gate, [0])
+
+    with pytest.raises(RuntimeError, match="Gate definitions"):
+        QCProgram.from_qiskit(circuit)
+
+
 def test_generic_instruction_with_clbits_remains_flattened() -> None:
     """Keep classical Instruction definitions outside the unitary call ABI."""
     definition = QuantumCircuit(1, 1)

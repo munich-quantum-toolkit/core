@@ -596,6 +596,67 @@ def test_native_cz_order(garnet_target: CompilerTarget, cz: Gate) -> None:
         serialize_program(unsupported, target=iqm)
 
 
+@requires_qiskit_translation
+@pytest.mark.parametrize("operation", ["reset", "delay"])
+def test_iqm_missing_operation(garnet_target: CompilerTarget, operation: str) -> None:
+    """Preplaced instructions must be available on the target."""
+    iqm = TargetEnvironment(garnet_target, PayloadSpecification.from_program_format(ProgramFormat.IQM_JSON))
+    circuit = QuantumCircuit(1, 1)
+    if operation == "reset":
+        circuit.reset(0)
+    else:
+        circuit.delay(40, 0, unit="ns")
+    circuit.measure(0, 0)
+    with pytest.raises(ValueError, match=f"target does not support {operation}"):
+        serialize_program(circuit, target=iqm)
+
+
+@requires_qiskit_translation
+def test_iqm_delay_units(garnet_target: CompilerTarget) -> None:
+    """A calibration time unit does not specify the duration of a device tick."""
+    assert garnet_target.duration_unit is not None
+    iqm = TargetEnvironment(garnet_target, PayloadSpecification.from_program_format(ProgramFormat.IQM_JSON))
+    circuit = QuantumCircuit(1, 1)
+    circuit.delay(40, 0, unit="dt")
+    circuit.measure(0, 0)
+    with pytest.raises(ValueError, match=r"sample period.*SI units"):
+        serialize_program(circuit, target=iqm)
+
+
+@requires_qiskit_translation
+def test_iqm_native_call_after_measurement(garnet_target: CompilerTarget) -> None:
+    """An opaque PRX can use a measured qubit just like a native R gate."""
+    circuit = QuantumCircuit(1, 2)
+    circuit.measure(0, 0)
+    circuit.append(Gate("prx", 1, [0.5, 0.0]), [0])
+    circuit.measure(0, 1)
+    iqm = TargetEnvironment(garnet_target, PayloadSpecification.from_program_format(ProgramFormat.IQM_JSON))
+    program = serialize_program(circuit, target=iqm)
+    instructions = json.loads(program.payload)["instructions"]
+    assert [op["name"] for op in instructions] == ["measure", "prx", "measure"]
+    assert instructions[0]["args"]["key"] != instructions[2]["args"]["key"]
+    assert program.result_layout is None
+
+
+@requires_qiskit_translation
+def test_iqm_feedback(garnet_target: CompilerTarget) -> None:
+    """Each Qiskit condition reads the latest measurement of the reused bit."""
+    circuit = QuantumCircuit(3, 1)
+    for angle in (1.0, 2.0):
+        circuit.measure(0, 0)
+        with circuit.if_test((circuit.clbits[0], True)):
+            circuit.r(angle, 0.0, 2)
+    iqm = TargetEnvironment(garnet_target, PayloadSpecification.from_program_format(ProgramFormat.IQM_JSON))
+    program = serialize_program(circuit, target=iqm)
+    first, drive, second, repeat = json.loads(program.payload)["instructions"]
+    assert drive["name"] == repeat["name"] == "cc_prx"
+    assert drive["args"]["feedback_key"] == first["args"]["feedback_key"]
+    assert repeat["args"]["feedback_key"] == second["args"]["feedback_key"]
+    assert first["args"]["feedback_key"] != second["args"]["feedback_key"]
+    assert program.result_layout is not None
+    assert program.result_layout.bits == [1]
+
+
 @pytest.mark.parametrize("frontend", ["openqasm", "qiskit", "native"])
 def test_iqm_json_program(frontend: str, tmp_path: Path) -> None:
     """Preserve the PRX/CZ unitary and permuted readout across both frontends."""

@@ -29,6 +29,7 @@
 #include "TerminalReadout.h"
 
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
+#include "mlir/IR/SymbolTable.h"
 #include "mlir/Interfaces/ControlFlowInterfaces.h"
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Support/LLVM.h"
@@ -1066,6 +1067,24 @@ CompiledProgram::serialize(QCProgram program,
   return serializeAttached(std::move(program), environment, options);
 }
 
+static bool hasNativeCallAfterMeasurement(func::FuncOp entry) {
+  bool measured = false;
+  SymbolTableCollection symbols;
+  const auto result = entry.walk([&](Operation* op) {
+    if (isa<qc::MeasureOp>(op)) {
+      measured = true;
+    } else if (auto call = dyn_cast<func::CallOp>(op); measured && call) {
+      auto callee = symbols.lookupNearestSymbolFrom<func::FuncOp>(
+          call, call.getCalleeAttr());
+      if (callee && callee.isExternal()) {
+        return WalkResult::interrupt();
+      }
+    }
+    return WalkResult::advance();
+  });
+  return result.wasInterrupted();
+}
+
 Expected<CompiledProgram>
 CompiledProgram::serializeAttached(QCProgram program,
                                    const TargetEnvironment& environment,
@@ -1093,7 +1112,9 @@ CompiledProgram::serializeAttached(QCProgram program,
     } else {
       populateQCCleanupPipeline(pm);
     }
-    if (mayContain<BranchOpInterface, RegionBranchOpInterface>(
+    // IQM validates measurement-controlled rotations during emission.
+    if (output != ProgramFormat::IQMJSON &&
+        mayContain<BranchOpInterface, RegionBranchOpInterface>(
             program.module())) {
       pm.addPass(mqt::createLegalizeControlFlow());
     }
@@ -1116,15 +1137,23 @@ CompiledProgram::serializeAttached(QCProgram program,
       break;
     }
   }
-  std::optional<ResultLayout> layout;
-  auto normalized = normalizeTerminalReadout(entry);
-  if (!normalized) {
-    return normalized.takeError();
-  }
-  if (*normalized && !(*normalized)->isIdentity()) {
-    layout = std::move(**normalized);
+  auto layout = normalizeTerminalReadout(entry);
+  if (!layout && output != ProgramFormat::IQMJSON &&
+      hasNativeCallAfterMeasurement(entry)) {
+    return createStringError(
+        "native calls after measurements require static terminal readout "
+        "and cannot reuse a measured qubit");
   }
   Expected<std::string> payload = [&]() -> Expected<std::string> {
+    if (output == ProgramFormat::IQMJSON) {
+      auto json = exportIQMJSON(program.module(), environment.target(),
+                                layout ? nullptr : &layout.emplace());
+      if (failed(json)) {
+        return diagnostics.takeError(
+            std::make_error_code(std::errc::invalid_argument));
+      }
+      return std::move(json->source);
+    }
     if (*format == QDMI_PROGRAM_FORMAT_QPY) {
       const auto exporter = getQPYExporter();
       if (exporter == nullptr) {
@@ -1138,7 +1167,7 @@ CompiledProgram::serializeAttached(QCProgram program,
     size_t extraBits = 0;
     auto exported =
         finishQCExport(std::move(program), *output, environment, options,
-                       resultWidth && !*normalized ? &extraBits : nullptr);
+                       resultWidth && !layout ? &extraBits : nullptr);
     if (failed(exported)) {
       return diagnostics.takeError(
           std::make_error_code(std::errc::invalid_argument));
@@ -1152,14 +1181,14 @@ CompiledProgram::serializeAttached(QCProgram program,
       }
       return std::move(qasm->source);
     }
-    if (auto* json = std::get_if<IQMJSONProgram>(&*exported)) {
-      return std::move(json->source);
-    }
     return serializeQIR(std::move(std::get<QIRProgram>(*exported)),
                         environment.payloadSpecification().format().encoding);
   }();
   if (!payload) {
     return payload.takeError();
+  }
+  if (layout && layout->isIdentity()) {
+    layout.reset();
   }
   return CompiledProgram(environment, std::move(*payload), *format,
                          std::move(layout), resultWidth);
