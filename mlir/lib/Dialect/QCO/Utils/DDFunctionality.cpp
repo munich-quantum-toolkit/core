@@ -13,7 +13,6 @@
 #include "dd/CachedEdge.hpp"
 #include "dd/ComplexValue.hpp"
 #include "dd/DDDefinitions.hpp"
-#include "dd/Edge.hpp"
 #include "dd/Package.hpp"
 #include "dd/ShotStreams.hpp"
 #include "dd/StateGeneration.hpp"
@@ -88,6 +87,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <numeric>
 #include <optional>
 #include <random>
 #include <span>
@@ -377,7 +377,6 @@ struct WalkState {
   size_t maxQubits;
   llvm::SmallPtrSet<Operation*, 4> activeCalls;
   SymbolTableCollection& symbols;
-  std::unique_ptr<dd::Package> modifierDD;
 
   [[nodiscard]] bool collectsReadout() const {
     return visitor != nullptr && visitor->readout != nullptr;
@@ -420,25 +419,75 @@ resolveDouble(Value value, const ClassicalEnv& classical, Operation* op) {
          << "floating-point SSA value has no concrete QCO DD binding";
 }
 
-template <typename GateOp, size_t NumParams>
-static auto
-buildStandardGateDD(dd::Package& package, ArrayRef<double> parameters,
-                    ArrayRef<dd::Qubit> targets, ArrayRef<dd::Qubit> controls)
-    -> llvm::Expected<dd::MatrixDD> {
+/// Apply a gate to the rows selected by its controls and target wires.
+///
+/// Each column is a state vector in the modifier's local basis.
+static void applyToRows(DynamicMatrix& state, std::span<const Complex> gate,
+                        ArrayRef<dd::Qubit> targets,
+                        ArrayRef<dd::Qubit> controls) {
+  size_t active = 0;
+  for (const auto wire : controls) {
+    active |= size_t{1} << wire;
+  }
+  // The last target varies fastest. The last offset sets every target bit.
+  SmallVector<size_t> offsets{0};
+  for (const auto wire : llvm::reverse(targets)) {
+    const auto size = offsets.size();
+    for (size_t i = 0; i < size; ++i) {
+      offsets.push_back(offsets[i] | (size_t{1} << wire));
+    }
+  }
+  assert(gate.size() == offsets.size() * offsets.size());
+  SmallVector<Complex> column(offsets.size());
+  const auto dim = static_cast<size_t>(state.rows());
+  for (size_t base = 0; base < dim; ++base) {
+    if ((base & (active | offsets.back())) != active) {
+      continue;
+    }
+    for (int64_t col = 0; col < state.cols(); ++col) {
+      for (auto [i, offset] : llvm::enumerate(offsets)) {
+        column[i] = state(static_cast<int64_t>(base | offset), col);
+      }
+      for (auto [row, offset] : llvm::enumerate(offsets)) {
+        const auto weights = gate.subspan(row * offsets.size(), offsets.size());
+        state(static_cast<int64_t>(base | offset), col) = std::inner_product(
+            weights.begin(), weights.end(), column.begin(), Complex{});
+      }
+    }
+  }
+}
+
+template <typename Destination>
+using GateResult =
+    std::conditional_t<std::is_same_v<Destination, DynamicMatrix>, llvm::Error,
+                       llvm::Expected<dd::MatrixDD>>;
+
+template <typename GateOp, size_t NumParams, typename Destination>
+static GateResult<Destination>
+buildStandardGate(Destination& destination, ArrayRef<double> parameters,
+                  ArrayRef<dd::Qubit> targets, ArrayRef<dd::Qubit> controls) {
   if (parameters.size() != NumParams) {
     return llvm::createStringError("wrong number of gate parameters");
   }
   std::array<double, NumParams> values{};
   std::copy_n(parameters.begin(), NumParams, values.begin());
-  return package.makeControlledGateDD(
-      getStandardGateMatrix<GateOp>(values).entries(), targets, controls);
+  const auto& matrix = getStandardGateMatrix<GateOp>(values);
+  if constexpr (std::is_same_v<Destination, DynamicMatrix>) {
+    applyToRows(destination, matrix.entries(), targets, controls);
+    return llvm::Error::success();
+  } else {
+    return destination.makeControlledGateDD(matrix.entries(), targets,
+                                            controls);
+  }
 }
 
-static DDGate::Builder standardGateBuilder(Operation* op) {
-  TypeSwitch<Operation*, DDGate::Builder> typeSwitch(op);
+template <typename Destination> static auto standardGateBuilder(Operation* op) {
+  using Builder = GateResult<Destination> (*)(
+      Destination&, ArrayRef<double>, ArrayRef<dd::Qubit>, ArrayRef<dd::Qubit>);
+  TypeSwitch<Operation*, Builder> typeSwitch(op);
 #define MQT_GATE(KEY, NAME, GETTER, TARGETS, PARAMS, SUFFIX, CTL_SUFFIX)       \
-  typeSwitch.Case<KEY##Op>(                                                    \
-      [](auto) { return &buildStandardGateDD<KEY##Op, PARAMS>; });
+  typeSwitch.template Case<KEY##Op>(                                           \
+      [](auto) { return &buildStandardGate<KEY##Op, PARAMS, Destination>; });
 #include "mqt/Conversion/GateTable.def"
   return typeSwitch.Default(nullptr);
 }
@@ -463,8 +512,7 @@ static FailureOr<DynamicMatrix> evaluateBody(Block& body, WalkState& walk) {
         "modifier body exceeds the dense matrix limit");
   }
 
-  // DD wire zero is the least significant bit. The first target of a gate
-  // matrix is the most significant bit.
+  // The first target is the most significant bit of the local basis.
   QubitMap targets;
   targets.numQubits = width;
   for (auto [i, arg] : llvm::enumerate(body.getArguments())) {
@@ -475,30 +523,10 @@ static FailureOr<DynamicMatrix> evaluateBody(Block& body, WalkState& walk) {
   const llvm::SaveAndRestore<DeferredReadout*> readout(walk.classical->deferred,
                                                        nullptr);
 
-  // Rounding a phase near -pi to +pi changes its principal square root.
-  // Keep the exact local weights separate from the caller's gate cache.
-  if (!walk.modifierDD) {
-    auto created = dd::Package::create(kMaxDenseMatrixQubits,
-                                       {.exactMatrixWeights = true});
-    if (!created) {
-      return body.getParentOp()->emitError(llvm::toString(created.takeError()));
-    }
-    walk.modifierDD = std::move(*created);
-  }
-  const llvm::SaveAndRestore package(walk.dd, walk.modifierDD.get());
-  const llvm::SaveAndRestore<GateCache*> cache(walk.gates, nullptr);
-  auto state = dd::MatrixDD::one();
-  const auto release = llvm::scope_exit([&] { walk.dd->decRef(state); });
-  if (failed(walkBlock(body, walk, state))) {
+  // Keep the sign of a phase near -pi until its fractional power is taken.
+  auto matrix = DynamicMatrix::identity(static_cast<int64_t>(1ULL << width));
+  if (failed(walkBlock(body, walk, matrix))) {
     return failure();
-  }
-  DynamicMatrix matrix(static_cast<int64_t>(1ULL << width));
-  if (auto error = dd::traverseMatrix(
-          state, width, [&](size_t row, size_t col, const Complex& value) {
-            matrix(static_cast<int64_t>(row), static_cast<int64_t>(col)) =
-                value;
-          })) {
-    return body.getParentOp()->emitError(llvm::toString(std::move(error)));
   }
   return matrix;
 }
@@ -506,6 +534,8 @@ static FailureOr<DynamicMatrix> evaluateBody(Block& body, WalkState& walk) {
 template <typename StateDD>
 static LogicalResult applyUnitary(UnitaryOpInterface unitary, WalkState& walk,
                                   StateDD& state) {
+  using Destination = std::conditional_t<std::is_same_v<StateDD, DynamicMatrix>,
+                                         DynamicMatrix, dd::Package>;
   Operation* op = unitary.getOperation();
   if (auto gphase = dyn_cast<GPhaseOp>(op)) {
     auto theta = resolveDouble(gphase.getTheta(), *walk.classical, op);
@@ -517,12 +547,15 @@ static LogicalResult applyUnitary(UnitaryOpInterface unitary, WalkState& walk,
              << "global phase must be finite for QCO DD simulation";
     }
     const auto phase = GPhaseOp::unitaryMatrix(*theta);
-    if (walk.dd == nullptr) {
+    if constexpr (std::is_same_v<StateDD, DynamicMatrix>) {
+      state *= phase;
+    } else if (walk.visitor != nullptr) {
       return walk.visitor->visit({nullptr, {}, ArrayRef{phase}, {}, {}});
+    } else {
+      auto id = dd::Package::makeIdent();
+      id.w = walk.dd->cn.lookupRoot({phase.real(), phase.imag()});
+      state = walk.dd->applyOperation(id, state);
     }
-    auto id = dd::Package::makeIdent();
-    id.w = walk.dd->cn.lookupRoot({phase.real(), phase.imag()});
-    state = walk.dd->applyOperation(id, state);
     return success();
   }
   if (isa<BarrierOp>(op)) {
@@ -539,12 +572,13 @@ static LogicalResult applyUnitary(UnitaryOpInterface unitary, WalkState& walk,
       })) {
     base = {};
   }
-  auto build = base ? standardGateBuilder(base.getOperation()) : nullptr;
+  auto build =
+      base ? standardGateBuilder<Destination>(base.getOperation()) : nullptr;
   auto count = ctrl ? ctrl.getControlsIn().size() : 0;
   if (count != 0 && base && isa<GPhaseOp>(base)) {
     // The last control becomes the phase target. Idle targets stay untouched.
     --count;
-    build = &buildStandardGateDD<POp, 1>;
+    build = &buildStandardGate<POp, 1, Destination>;
   }
   SmallVector<double, 3> parameters;
   SmallVector<Value> operands;
@@ -642,27 +676,33 @@ static LogicalResult applyUnitary(UnitaryOpInterface unitary, WalkState& walk,
       return op->emitError("resolved matrix must be finite");
     }
   }
-  DDGate gate{
-      build,
-      parameters,
-      local.entries(),
-      ArrayRef(*wires).drop_front(count),
-      ArrayRef(*wires).take_front(count),
-  };
-  if (walk.dd == nullptr) {
-    if (failed(walk.visitor->visit(gate))) {
-      return failure();
+  const auto targets = ArrayRef(*wires).drop_front(count);
+  const auto controls = ArrayRef(*wires).take_front(count);
+  if constexpr (std::is_same_v<StateDD, DynamicMatrix>) {
+    if (build != nullptr) {
+      if (auto error = build(state, parameters, targets, controls)) {
+        return unitary.emitError(llvm::toString(std::move(error)));
+      }
+    } else {
+      applyToRows(state, local.entries(), targets, controls);
     }
-    return walk.qubits->remapWires(unitary);
+  } else {
+    const DDGate gate{build, parameters, local.entries(), targets, controls};
+    if (walk.visitor != nullptr) {
+      if (failed(walk.visitor->visit(gate))) {
+        return failure();
+      }
+    } else {
+      auto result =
+          walk.gates != nullptr
+              ? walk.gates->getDD(op, gate, *wires, walk.qubits->numQubits)
+              : gate.getDD(*walk.dd);
+      if (!result) {
+        return unitary.emitError(llvm::toString(result.takeError()));
+      }
+      state = walk.dd->applyOperation(*result, state);
+    }
   }
-  auto result =
-      walk.gates != nullptr
-          ? walk.gates->getDD(op, gate, *wires, walk.qubits->numQubits)
-          : gate.getDD(*walk.dd);
-  if (!result) {
-    return unitary.emitError(llvm::toString(result.takeError()));
-  }
-  state = walk.dd->applyOperation(*result, state);
   return walk.qubits->remapWires(unitary);
 }
 
