@@ -117,8 +117,10 @@ void QCProgramBuilder::LoopBuilder::enterBody(Value condition,
 }
 
 void QCProgramBuilder::LoopBuilder::branch(bool continuing, ValueRange state) {
+  // Keep forwarding blocks free of constants so cf can bypass them.
+  auto entry = OpBuilder::atBlockBegin(&regionOp_.getRegion().front());
   SmallVector<Value> values{
-      arith::ConstantIntOp::create(builder_, location_, continuing ? 1 : 0, 1),
+      arith::ConstantIntOp::create(entry, location_, continuing ? 1 : 0, 1),
   };
   llvm::append_range(values, state);
   cf::BranchOp::create(builder_, location_, decision_, values);
@@ -140,6 +142,18 @@ FailureOr<SmallVector<Value>> QCProgramBuilder::LoopBuilder::finish() {
   }
   builder_.setInsertionPointToEnd(exit_);
   scf::YieldOp::create(builder_, location_, exit_->getArguments());
+
+  // Bypass empty branches before lifting turns their joins into switches.
+  auto* context = builder_.getContext();
+  RewritePatternSet patterns(context);
+  cf::BranchOp::getCanonicalizationPatterns(patterns, context);
+  cf::CondBranchOp::getCanonicalizationPatterns(patterns, context);
+  auto terminators =
+      llvm::map_to_vector(regionOp_.getRegion(),
+                          [](Block& block) { return block.getTerminator(); });
+  if (failed(applyOpPatternsGreedily(terminators, std::move(patterns)))) {
+    return regionOp_.emitError("cannot canonicalize loop branches");
+  }
   return liftControlFlow(builder_, regionOp_);
 }
 
@@ -151,7 +165,21 @@ QCProgramBuilder::liftControlFlow(OpBuilder& builder,
   if (!regionOp.getRegion().hasOneBlock()) {
     std::ignore = eraseUnreachableBlocks(rewriter, regionOp->getRegions());
     DominanceInfo dominance;
-    ControlFlowToSCFTransformation transformation;
+    struct QCControlFlow final : ControlFlowToSCFTransformation {
+      explicit QCControlFlow(Operation* op) : before(op) {}
+
+      Value getUndefValue(Location loc, OpBuilder&, Type type) override {
+        // Keep generated placeholders outside the region being rewritten.
+        auto value =
+            ControlFlowToSCFTransformation::getUndefValue(loc, before, type);
+        placeholders.push_back(value);
+        return value;
+      }
+
+      OpBuilder before;
+      SmallVector<Value> placeholders;
+    };
+    QCControlFlow transformation(regionOp);
     if (failed(transformCFGToSCF(regionOp.getRegion(), transformation,
                                  dominance))) {
       return regionOp.emitError("cannot structure control flow");
@@ -171,6 +199,17 @@ QCProgramBuilder::liftControlFlow(OpBuilder& builder,
       return regionOp.emitError("cannot canonicalize control flow");
     }
     std::ignore = runRegionDCE(rewriter, regionOp->getRegions());
+    // Let SCF fold redundant loop state before filling inactive slots.
+    for (Value value : transformation.placeholders) {
+      auto* op = value.getDefiningOp();
+      if (value.use_empty()) {
+        rewriter.eraseOp(op);
+      } else if (value.getType().isSignlessIntOrIndexOrFloat()) {
+        rewriter.setInsertionPoint(op);
+        rewriter.replaceOpWithNewOp<arith::ConstantOp>(
+            op, builder.getZeroAttr(value.getType()));
+      }
+    }
   }
   auto& block = regionOp.getRegion().front();
   auto terminator = cast<scf::YieldOp>(block.getTerminator());

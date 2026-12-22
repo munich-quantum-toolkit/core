@@ -2652,8 +2652,14 @@ private:
     lhs = promotedLhs;
     lhsType = program.expressions[lhs].type;
     if (rhs) {
-      MQT_OQ3_TRY_ASSIGN(promotedRhs,
-                         promoteIntegerExpression(*rhs, expression.location));
+      // A narrow uint exponent selects integer pow. Promoting it to int
+      // would select floating-point pow and round large integer bases.
+      MQT_OQ3_TRY_ASSIGN(
+          promotedRhs,
+          expression.kind == Expr::Kind::BuiltinPow && isInteger(lhsType) &&
+                  rhsType == ScalarType::Uint
+              ? castExpression(*rhs, ScalarType::Uint, expression.location)
+              : promoteIntegerExpression(*rhs, expression.location));
       *rhs = promotedRhs;
       rhsType = program.expressions[*rhs].type;
     }

@@ -516,6 +516,24 @@ ok = measure q;
   EXPECT_EQ(counts->begin()->first, "1");
 }
 
+TEST(OpenQASMCompilerOutputTest, PreservesNarrowUnsignedPowerExponents) {
+  // The exponent is one. Converting the base to double loses its low bit.
+  auto qc = value(QCProgram::fromOpenQASMString(R"qasm(OPENQASM 3.1;
+    include "stdgates.inc";
+    qubit q; x q;
+    bit b = measure q;
+    uint[8] exponent = uint[8](b);
+    int base = -9007199254740993;
+    int result = pow(base, exponent);
+    output bit valid;
+    valid = result == base;
+  )qasm"));
+  auto program = value(std::move(qc).intoQCO());
+  const auto counts =
+      value(qco::sample(mlir::mqt::getEntryPoint(program.module()), 1, 42));
+  EXPECT_EQ(counts.at("1"), 1);
+}
+
 TEST(OpenQASMCompilerOutputTest, PreservesPowersOfUserDefinedGates) {
   // Without stdgates.inc, x can be a custom gate. Here x² = RY(π).
   constexpr auto square = "OPENQASM 3; gate x q { U(pi/2, 0, 0) q; } "

@@ -19,10 +19,15 @@ def QCOToJeff : Pass<"qco-to-jeff", "mlir::ModuleOp"> {
     signatures. It preserves calls to defined single-block functions. Helpers
     cannot take mutable classical registers as arguments. Unitary calls
     inside quantum modifiers must be expanded with `unroll-modifiers` first.
-    Each remaining modifier must contain one unitary using all body arguments
+    Controls, inverses and constant integer powers can nest in any order.
+    Each modifier must contain one unitary that consumes all body arguments
     in order. Use `canonicalize` to drop idle targets and put the others
-    in gate order. Use `lower-quantum-modifiers` to also move controls
-    outside inverses and powers.
+    in gate order.
+
+    The pass multiplies the exponents and stores the magnitude of the final
+    product as the gate power, which must fit in eight bits. Each inverse
+    and each negative exponent toggles the adjoint flag. A zero exponent
+    makes the combined power zero regardless of its position in the chain.
 
     The pass decomposes gates with more than 255 controls for binary export.
     It reports an error if an oversized control count remains or the
