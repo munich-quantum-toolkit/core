@@ -13,8 +13,10 @@
 from __future__ import annotations
 
 import math
+import subprocess
 import sys
 from base64 import b64decode
+from importlib.util import find_spec
 from pathlib import Path
 from typing import TYPE_CHECKING
 from unittest.mock import Mock, patch
@@ -38,6 +40,13 @@ pytestmark = [
         "ignore:The CUDA-Q `sample` and `observe` algorithmic primitives will change:FutureWarning"
     ),
 ]
+
+
+@pytest.mark.skipif(sys.platform != "darwin" or find_spec("cudaq") is None, reason="Requires CUDA-Q on macOS")
+def test_import_cudaq_after_mqt_core() -> None:
+    """Initialize CUDA-Q with MQT Core's MLIR already loaded in a fresh process."""
+    script = "import mqt.core.mlir; import cudaq"
+    subprocess.run([sys.executable, "-c", script], check=True)  # ruff: ignore[subprocess-without-shell-equals-true]
 
 
 def test_cudaq_samples_specialized_quake(monkeypatch: pytest.MonkeyPatch) -> None:
