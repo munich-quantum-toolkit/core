@@ -59,6 +59,7 @@
 #include "mlir/Transforms/WalkPatternRewriteDriver.h"
 
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/Support/VersionTuple.h"
 
@@ -326,6 +327,23 @@ static LogicalResult reserveRegisterResults(ModuleOp moduleOp,
   return success();
 }
 
+/// A write-only output needs no memory if each bit has one unconditional
+/// definition at most. Unwritten bits keep their initial zero.
+static bool canRecordBooleanValues(cbit::AllocOp alloc) {
+  if (alloc.getInitialization() != cbit::Initialization::Zero) {
+    return false;
+  }
+  llvm::SmallDenseSet<int64_t> written;
+  return llvm::all_of(alloc->getUsers(), [&](Operation* user) {
+    auto store = dyn_cast<cbit::StoreOp>(user);
+    if (!store || store->getBlock() != alloc->getBlock()) {
+      return false;
+    }
+    const auto index = getConstantIntValue(store.getIndex());
+    return index && written.insert(*index).second;
+  });
+}
+
 namespace {
 
 /// Converts `cbit.alloc` to static result pointers or register storage.
@@ -357,6 +375,13 @@ struct ConvertCBitAllocOp final : StatefulOpConversionPattern<cbit::AllocOp> {
         reg.results.push_back(
             createPointerFromIndex(rewriter, loc, reg.resultOffset + index));
       }
+      rewriter.eraseOp(op);
+      return success();
+    }
+
+    if (reg.record && reg.booleanStorage && canRecordBooleanValues(op)) {
+      auto zero = LLVM::ZeroOp::create(rewriter, loc, rewriter.getI1Type());
+      reg.results.assign(static_cast<size_t>(reg.size), zero);
       rewriter.eraseOp(op);
       return success();
     }
@@ -699,6 +724,15 @@ struct ConvertCBitStoreOp final : StatefulOpConversionPattern<cbit::StoreOp> {
   LogicalResult
   matchAndRewrite(cbit::StoreOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter& rewriter) const override {
+    if (auto alloc = op.getReg().getDefiningOp<cbit::AllocOp>()) {
+      auto& reg = getState().lookupRegister(alloc);
+      if (reg.booleanStorage && !reg.results.empty()) {
+        const auto index = *getConstantIntValue(op.getIndex());
+        reg.results[static_cast<size_t>(index)] = adaptor.getValue();
+        rewriter.eraseOp(op);
+        return success();
+      }
+    }
     if (getState().returnedCBitAccesses.contains(op.getOperation())) {
       auto result =
           loadPointer(op, adaptor.getReg(), adaptor.getIndex(), rewriter);
