@@ -76,6 +76,8 @@
 #include "llvm/Support/JSON.h"
 #include "llvm/Support/raw_ostream.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
@@ -263,45 +265,50 @@ private:
 
 } // namespace
 
-/// Encode the whole normalized ctrl/pow/inv chain in one jeff gate.
-/// The modifier verifier guarantees positional yields and regionless,
-/// memory-effect-free classical support operations.
+/// Encode a chain of controls, integer powers and inverses in one jeff gate.
 static LogicalResult exportGate(IRRewriter& rewriter, UnitaryOpInterface root) {
-  auto controls = root.getInputControls();
-  auto targets = root.getInputTargets();
-  if (controls.size() > MAX_JEFF_CONTROLS) {
-    return root.emitOpError(
-        "control count exceeds the binary jeff gate limit of 255");
-  }
   auto gate = root;
-  auto unwrap = [&] {
+  size_t numControls = 0;
+  bool inverse = false;
+  constexpr double powerOverflow = std::numeric_limits<uint8_t>::max() + 1.;
+  double magnitude = 1.;
+  // Each nested unitary takes every body argument in order. Controls
+  // therefore form a prefix even when an inverse or power encloses them.
+  while (isa<CtrlOp, InvOp, PowOp>(gate.getOperation())) {
+    numControls += gate.getNumControls();
+    if (auto pow = dyn_cast<PowOp>(gate.getOperation())) {
+      const auto exponent = pow.getExponentValue();
+      if (!exponent || !mqt::isIntegerExponent(*exponent)) {
+        return pow.emitOpError("jeff requires an integer exponent");
+      }
+      // A later zero exponent can still make the whole chain an identity.
+      // Bound both factors before multiplying even for very large exponents.
+      const auto factor = std::min(std::abs(*exponent), powerOverflow);
+      magnitude = std::min(magnitude * factor, powerOverflow);
+      if (*exponent < 0) {
+        inverse = !inverse;
+      }
+    } else if (isa<InvOp>(gate)) {
+      inverse = !inverse;
+    }
     auto& body = gate->getRegion(0).front();
     gate = mqt::getSoleBodyUnitary<UnitaryOpInterface>(body);
     if (!gate) {
-      return failure();
+      return root.emitOpError("expected one operation per modifier");
     }
     mqt::hoistSupportingOpsBefore(body, gate, root, rewriter);
-    return success();
-  };
-  if (isa<CtrlOp>(gate) && failed(unwrap())) {
-    return root.emitOpError("expected one controlled operation");
   }
-  uint8_t power = 1;
-  if (auto pow = dyn_cast<PowOp>(gate.getOperation())) {
-    const auto exponent = pow.getExponentValue();
-    if (!exponent || !mqt::isIntegerExponent(*exponent) || *exponent < 0 ||
-        *exponent > std::numeric_limits<uint8_t>::max()) {
-      return pow.emitOpError("jeff requires an integer exponent from 0 to 255");
-    }
-    power = static_cast<uint8_t>(*exponent);
-    if (failed(unwrap())) {
-      return root.emitOpError("expected one powered operation");
-    }
+  if (magnitude == powerOverflow) {
+    return root.emitOpError(
+        "combined power exceeds the binary jeff gate limit of 255");
   }
-  const bool inverse = isa<InvOp>(gate);
-  if (inverse && failed(unwrap())) {
-    return root.emitOpError("expected one inverted operation");
+  const auto power = static_cast<uint8_t>(magnitude);
+  if (numControls > MAX_JEFF_CONTROLS) {
+    return root.emitOpError(
+        "control count exceeds the binary jeff gate limit of 255");
   }
+  auto controls = root.getInputQubits().take_front(numControls);
+  auto targets = root.getInputQubits().drop_front(numControls);
   auto loc = gate.getLoc();
   auto params = gate.getParameters();
   const auto count = static_cast<uint8_t>(controls.size());
