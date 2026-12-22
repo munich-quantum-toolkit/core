@@ -4451,6 +4451,33 @@ TEST(OpenQASM3EmissionTest, DoesNotIntroduceOutputsForUnusedMeasurements) {
   EXPECT_EQ(measurements, 1);
 }
 
+TEST(OpenQASM3EmissionTest, WarnsWhenFeedbackBecomesAnImplicitOutput) {
+  MLIRContext context;
+  auto original = qc::translateOpenQASMToQC(R"qasm(OPENQASM 3;
+    include "stdgates.inc";
+    qubit q;
+    if (true) { bit tmp = measure q; if (tmp) x q; }
+  )qasm",
+                                            &context);
+  ASSERT_TRUE(original);
+  prepareForOpenQASM(*original);
+  ASSERT_EQ(mlir::mqt::getEntryPoint(*original).getNumResults(), 0U);
+  std::string warning;
+  ScopedDiagnosticHandler handler(&context, [&](Diagnostic& diagnostic) {
+    if (diagnostic.getSeverity() == DiagnosticSeverity::Warning) {
+      warning = diagnostic.str();
+    }
+    return success();
+  });
+  auto emitted = qc::emitOpenQASM(*original, ProgramFormat::OpenQASM3);
+  ASSERT_TRUE(succeeded(emitted));
+  ASSERT_NE(warning.find("implicit outputs"), std::string::npos);
+  EXPECT_NE(emitted->find(warning), std::string::npos);
+  auto restored = qc::translateOpenQASMToQC(*emitted, &context);
+  ASSERT_TRUE(restored);
+  EXPECT_EQ(mlir::mqt::getEntryPoint(*restored).getNumResults(), 1U);
+}
+
 TEST(OpenQASM3EmissionTest,
      RoundTripsFloatingInequalityAndRejectsOrderedNotEqual) {
   MLIRContext context;

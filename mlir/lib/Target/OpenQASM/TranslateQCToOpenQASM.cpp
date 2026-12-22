@@ -1026,6 +1026,13 @@ public:
     }
     needsExplicitOutputs_ |= !sample && scratchBits_ != 0;
     if (!version2_) {
+      if (outputs.empty() && needsExplicitOutputs_ && !sampleBits_) {
+        constexpr StringLiteral warning =
+            "This program returns no values. OpenQASM 3 exposes global "
+            "temporaries as implicit outputs. Ignore them on reimport.";
+        function.emitWarning(warning);
+        sourceStream << "// Warning: " << warning << "\n";
+      }
       for (const auto& result : outputs) {
         if (needsExplicitOutputs_) {
           sourceStream << "output ";
