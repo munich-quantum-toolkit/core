@@ -166,6 +166,9 @@ MQT Core 4.2.
 - ✨ Export placed QC programs directly to IQM JSON with mid-circuit
   measurements, reset, delays in SI units, and PRX gates conditioned on a single
   measurement being one. ([#3950]) ([**@burgholzer**])
+- ✨ Read the device sample period in seconds from `CompilerTarget.dt`. When
+  Qiskit or QDMI provides the period, IQM JSON export converts delays from
+  device ticks to seconds. ([#3957]) ([**@burgholzer**])
 - ✨ Round-trip overlapping and reordered Qiskit registers and read shared
   classical bits correctly with `backend.sampler()` and `backend.estimator()`.
   ([#3313], [#3555], [#3581], [#3582]) ([**@burgholzer**], [**@simon1hofmann**])
@@ -177,6 +180,9 @@ MQT Core 4.2.
 - ✨ Run PennyLane 2 QNodes on QDMI devices, import tapes with
   `QCProgram.from_pennylane`, and reuse temporary wires after reset in PennyLane
   and Catalyst. ([#3242], [#3556]) ([**@burgholzer**])
+- ✨ Control gates in PennyLane QNodes with arithmetic, comparisons, and logical
+  expressions on mid-circuit measurements. The target must support forward
+  branching. ([#3970]) ([**@burgholzer**])
 - ✨ Sample specialized CUDA-Q kernels on QDMI devices and import Quake MLIR
   with `QCProgram.from_quake`, including negated controls, register slices, and
   shared gate parameters. ([#3233], [#3236], [#3307], [#3308], [#3309], [#3310],
@@ -595,6 +601,9 @@ MQT Core 4.2.
 - 🐛 Synthesize multi-controlled S, T, and SX gates and their adjoints without
   native support and handle two-target modifiers with no controls. ([#3275],
   [#3508]) ([**@simon1hofmann**], [**@burgholzer**])
+- 🐛 Compile composite gates with nested controls and symbolic inverses. Share
+  controlled flips across targets to avoid unnecessary entangling gates.
+  ([#4003]) ([**@simon1hofmann**], [**@burgholzer**])
 - 🐛 Improve numerical accuracy near the boundaries of square-root iSWAP
   synthesis and after projecting two-qubit gates into the Weyl chamber.
   ([#3528], [#3562]) ([**@burgholzer**])
@@ -2425,6 +2434,7 @@ for previous changelogs._
 [#4008]: https://github.com/munich-quantum-toolkit/core/pull/4008
 [#4007]: https://github.com/munich-quantum-toolkit/core/pull/4007
 [#4004]: https://github.com/munich-quantum-toolkit/core/pull/4004
+[#4003]: https://github.com/munich-quantum-toolkit/core/pull/4003
 [#4001]: https://github.com/munich-quantum-toolkit/core/pull/4001
 [#4000]: https://github.com/munich-quantum-toolkit/core/pull/4000
 [#3999]: https://github.com/munich-quantum-toolkit/core/pull/3999
@@ -2445,6 +2455,7 @@ for previous changelogs._
 [#3977]: https://github.com/munich-quantum-toolkit/core/pull/3977
 [#3976]: https://github.com/munich-quantum-toolkit/core/pull/3976
 [#3974]: https://github.com/munich-quantum-toolkit/core/pull/3974
+[#3970]: https://github.com/munich-quantum-toolkit/core/pull/3970
 [#3968]: https://github.com/munich-quantum-toolkit/core/pull/3968
 [#3967]: https://github.com/munich-quantum-toolkit/core/pull/3967
 [#3965]: https://github.com/munich-quantum-toolkit/core/pull/3965
@@ -2453,6 +2464,7 @@ for previous changelogs._
 [#3961]: https://github.com/munich-quantum-toolkit/core/pull/3961
 [#3959]: https://github.com/munich-quantum-toolkit/core/pull/3959
 [#3958]: https://github.com/munich-quantum-toolkit/core/pull/3958
+[#3957]: https://github.com/munich-quantum-toolkit/core/pull/3957
 [#3955]: https://github.com/munich-quantum-toolkit/core/pull/3955
 [#3954]: https://github.com/munich-quantum-toolkit/core/pull/3954
 [#3953]: https://github.com/munich-quantum-toolkit/core/pull/3953
