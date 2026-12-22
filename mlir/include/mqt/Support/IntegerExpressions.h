@@ -53,7 +53,7 @@ inline arith::CmpIPredicate unsignedPredicate(arith::CmpIPredicate predicate) {
   }
 }
 
-/// The comparison operators shared by Qiskit and OpenQASM.
+/// Comparisons shared by classical expression importers.
 template <typename Kind> struct Comparison {
   Kind kind;
   llvm::StringLiteral symbol;
@@ -165,6 +165,53 @@ inline Value buildZeroFillingShift(OpBuilder& builder, Location location,
 /// callers.
 Value buildRotation(OpBuilder& builder, Location location, Value value,
                     Value distance, bool left);
+
+/// Lower eager scalar operations after the importer has promoted the operands.
+/// Signedness controls integer division. Shifts always fill with zeros.
+/// Return null for operations with language-specific semantics.
+template <typename Kind>
+Value buildScalarBinary(OpBuilder& builder, Location location, Kind kind,
+                        Value lhs, Value rhs, bool isUnsigned) {
+  if (isa<FloatType>(lhs.getType())) {
+    switch (kind) {
+    case Kind::Add:
+      return arith::AddFOp::create(builder, location, lhs, rhs);
+    case Kind::Subtract:
+      return arith::SubFOp::create(builder, location, lhs, rhs);
+    case Kind::Multiply:
+      return arith::MulFOp::create(builder, location, lhs, rhs);
+    case Kind::Divide:
+      return arith::DivFOp::create(builder, location, lhs, rhs);
+    default:
+      return {};
+    }
+  }
+  switch (kind) {
+  case Kind::BitAnd:
+    return arith::AndIOp::create(builder, location, lhs, rhs);
+  case Kind::BitOr:
+    return arith::OrIOp::create(builder, location, lhs, rhs);
+  case Kind::BitXor:
+    return arith::XOrIOp::create(builder, location, lhs, rhs);
+  case Kind::ShiftLeft:
+  case Kind::ShiftRight:
+    return buildZeroFillingShift(builder, location, lhs, rhs,
+                                 kind == Kind::ShiftLeft);
+  case Kind::Add:
+    return arith::AddIOp::create(builder, location, lhs, rhs);
+  case Kind::Subtract:
+    return arith::SubIOp::create(builder, location, lhs, rhs);
+  case Kind::Multiply:
+    return arith::MulIOp::create(builder, location, lhs, rhs);
+  case Kind::Divide:
+    if (isUnsigned) {
+      return arith::DivUIOp::create(builder, location, lhs, rhs);
+    }
+    return arith::DivSIOp::create(builder, location, lhs, rhs);
+  default:
+    return {};
+  }
+}
 
 } // namespace mqt
 } // namespace mlir
