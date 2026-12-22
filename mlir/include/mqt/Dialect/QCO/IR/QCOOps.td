@@ -680,6 +680,8 @@ def PowOp
         [[nodiscard]] std::optional<DynamicMatrix> getUnitaryMatrix();
         /// Evaluate the constant body with a concrete runtime exponent.
         [[nodiscard]] std::optional<DynamicMatrix> getUnitaryMatrix(double exponent);
+        /// Raise a resolved body matrix to a power using the gate's known period.
+        [[nodiscard]] std::optional<DynamicMatrix> powerBody(DynamicMatrix matrix, double exponent);
     }];
 
   let builders = [OpBuilder<(ins "ValueRange":$qubits,

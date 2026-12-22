@@ -92,6 +92,11 @@ std::optional<DynamicMatrix> PowOp::getUnitaryMatrix(double p) {
   if (!std::isfinite(p)) {
     return std::nullopt;
   }
+  auto matrix = composeBodyMatrix(*getBody(), getNumTargets());
+  return matrix ? powerBody(std::move(*matrix), p) : std::nullopt;
+}
+
+std::optional<DynamicMatrix> PowOp::powerBody(DynamicMatrix matrix, double p) {
   // Controls and inverses preserve a gate's period.
   if (auto* gate = stripControlsAndInverses(
           mqt::getSoleBodyUnitary<UnitaryOpInterface>(*getBody()))) {
@@ -99,8 +104,7 @@ std::optional<DynamicMatrix> PowOp::getUnitaryMatrix(double p) {
         p, getFixedGatePowerPeriod(gate->getName().stripDialect()));
   }
 
-  auto matrix = composeBodyMatrix(*getBody(), getNumTargets());
-  return matrix ? powerUnitary(std::move(*matrix), p) : std::nullopt;
+  return powerUnitary(std::move(matrix), p);
 }
 
 void PowOp::getCanonicalizationPatterns(RewritePatternSet& results,

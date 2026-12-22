@@ -12,8 +12,8 @@
 
 #include "dd/DDDefinitions.hpp"
 #include "dd/Package.hpp"
-#include "dd/Package_fwd.hpp"
 #include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
+#include "mqt/Dialect/QCO/Utils/Matrix.h"
 #include "mqt/Dialect/QCO/Utils/VerificationTypes.h"
 
 #include "mlir/Dialect/Func/IR/FuncOps.h"
@@ -26,9 +26,7 @@
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
-#include "llvm/Support/Error.h"
 
-#include <complex>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -45,25 +43,13 @@ namespace mlir::qco {
 /// Shared worker slots for DD sampling and verification.
 dd::WorkerBudget& workerBudget();
 
-/// A gate with concrete parameters and compact wire indices.
+/// A row-major gate matrix and its compact wires, borrowed during the visit.
 ///
-/// A standard gate carries its builder and resolved parameters. Other gates
-/// carry a row-major matrix in operand order. A scalar denotes global phase.
-/// Control indices refer to positive controls. All ranges are borrowed until
-/// the callback returns.
+/// A scalar denotes global phase. Control indices refer to positive controls.
 struct DDGate {
-  using Builder = llvm::Expected<dd::MatrixDD> (*)(dd::Package&,
-                                                   ArrayRef<double>,
-                                                   ArrayRef<dd::Qubit>,
-                                                   ArrayRef<dd::Qubit>);
-  Builder build = nullptr;
-  ArrayRef<double> parameters;
-  ArrayRef<std::complex<double>> matrix;
+  ArrayRef<Complex> matrix;
   ArrayRef<dd::Qubit> targets;
   ArrayRef<dd::Qubit> controls;
-
-  /// Build the gate on its current wires, without registering a root.
-  [[nodiscard]] llvm::Expected<dd::MatrixDD> getDD(dd::Package& package) const;
 };
 
 /// MLIR origin of a compact wire, including its position in a QTensor.
