@@ -10,10 +10,7 @@
 
 #pragma once
 
-#include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
-
-#include "llvm/ADT/STLFunctionalExtras.h"
 
 namespace mlir {
 class ModuleOp;
@@ -30,12 +27,14 @@ class PowOp;
 
 namespace mlir::mqt {
 
-/// Split composite QC modifiers for export without inlining calls.
+/// A phase followed by U under one control represents a single CU gate.
+[[nodiscard]] bool isControlledU(qc::CtrlOp control);
+
+/// Fold and split QC modifiers for export without inlining calls.
 ///
-/// Keep controls accepted by @p keepControl. Expand powers of 1 and -1
-/// as the body and its inverse. Leave other powers to the exporter.
-void unrollModifiersForExport(ModuleOp moduleOp,
-                              function_ref<bool(qc::CtrlOp)> keepControl);
+/// Preserve CU gates. Distribute integer powers other than 0 and ±1 only
+/// over operations on disjoint qubits.
+[[nodiscard]] LogicalResult unrollModifiersForExport(ModuleOp moduleOp);
 
 /// Distribute a composite control in verified linear QCO IR; fail without
 /// changing IR if the body has fewer than two unitaries.

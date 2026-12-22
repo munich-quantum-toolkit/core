@@ -217,6 +217,48 @@ def test_modifiers_fold_into_named_gates_on_export(operation: AnnotatedOperation
     np.testing.assert_allclose(Operator(restored).data, Operator(circuit).data, atol=1e-12)
 
 
+def test_export_negative_power_of_controlled_u() -> None:
+    """Keep the phase inside the control when splitting the powered body."""
+    source = 'OPENQASM 3; include "stdgates.inc"; qubit a; qubit b; pow(-2) @ cu(0.7, 0.2, -0.5, -0.3) a, b;'
+    gate = library.CUGate(0.7, 0.2, -0.5, -0.3)
+    expected = np.linalg.matrix_power(Operator(gate).data, -2)
+    direct = QCProgram.from_openqasm_str(source).to_qiskit()
+    compiled = compile_program(source, output=OutputFormat.QISKIT)
+    for circuit in (direct, compiled):
+        np.testing.assert_allclose(Operator(circuit).data, expected, atol=1e-12, rtol=0)
+
+
+@pytest.mark.parametrize("outer", [2, -2])
+def test_export_power_of_controlled_power_preserves_phase(outer: int) -> None:
+    """Move the control outside both powers before splitting the phase from U."""
+    source = (
+        f'OPENQASM 3; include "stdgates.inc"; qubit[2] q; pow({outer}) @ ctrl @ pow(2) @ U(0.7, 0.2, -0.5) q[0], q[1];'
+    )
+    # OpenQASM 3 U adds a phase of θ/2 relative to Qiskit's U.
+    gate = library.CUGate(0.7, 0.2, -0.5, 0.7 / 2)
+    expected = np.linalg.matrix_power(Operator(gate).data, 2 * outer)
+    actual = QCProgram.from_openqasm_str(source).to_qiskit()
+    np.testing.assert_allclose(Operator(actual).data, expected, atol=1e-12, rtol=0)
+
+
+def test_export_power_cancels_nested_control() -> None:
+    """Remove controls whose bodies become empty after power folding."""
+    source = 'OPENQASM 3; include "stdgates.inc"; qubit[3] q; pow(2) @ ctrl @ cx q[2], q[1], q[0];'
+    circuit = QCProgram.from_openqasm_str(source).to_qiskit()
+    np.testing.assert_allclose(Operator(circuit).data, np.eye(8), atol=1e-12, rtol=0)
+
+
+def test_export_power_cancels_deeply_nested_controls() -> None:
+    """Remove a controlled identity even beyond the default greedy iteration limit."""
+    controls = 12
+    operands = ", ".join(f"q[{i}]" for i in range(controls + 1))
+    header = f'OPENQASM 3; include "stdgates.inc"; qubit[{controls + 1}] q; '
+    source = header + "pow(2) @ " + "ctrl @ " * controls + f"x {operands};"
+    circuit = QCProgram.from_openqasm_str(source).to_qiskit()
+    assert circuit.num_qubits == controls + 1
+    assert not circuit.data
+
+
 def test_controlled_cu_keeps_its_relative_phase() -> None:
     """An extra control wraps the whole CU, including its phase."""
     circuit = QuantumCircuit(3)
