@@ -2318,11 +2318,11 @@ Args:
 The source is consumed even on failure. Set ``copy=True`` to preserve it.)pb")
       .def("to_iqm_json", bindConversion(&mlir::QCProgram::intoIQMJSON),
            "target"_a, nb::kw_only(), "copy"_a = false,
-           R"pb(Serialize PRX/CZ gates and terminal readout as IQM JSON.
+           R"pb(Serialize placed native operations as IQM JSON.
 
-Qubits must be static target sites. Each output bit must have one terminal
-measurement. Entry-point global phases are normalized and discarded.
-This performs no routing, gate synthesis, or optimization.
+Use static target sites and one acquisition per output bit. Use
+``serialize_program`` for outputs that require a result layout. This discards
+the entry-point global phase and performs no routing or gate synthesis.
 The source is consumed even on failure. Set ``copy=True`` to preserve it.)pb")
       .def("to_qir", bindConversion(&mlir::QCProgram::intoQIR), "profile"_a,
            nb::kw_only(), "copy"_a = false,

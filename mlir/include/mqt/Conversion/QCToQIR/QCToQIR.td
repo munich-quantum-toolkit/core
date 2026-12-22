@@ -117,17 +117,14 @@ def QCToQIR : Pass<"qc-to-qir", "mlir::ModuleOp"> {
     - Classical array indices must be in bounds. No runtime checks are inserted.
   }];
 
-  let options =
-      [Option<"profile", "profile", "::mlir::QIRProfile",
-              /*default=*/"::mlir::QIRProfile::Adaptive",
-              "QIR profile of the emitted program", [{
+  let options = [Option<"profile", "profile", "::mlir::QIRProfile",
+                        /*default=*/"::mlir::QIRProfile::Adaptive",
+                        "QIR profile of the emitted program", [{
     ::llvm::cl::values(
         clEnumValN(::mlir::QIRProfile::Base, "base", "QIR Base Profile"),
         clEnumValN(::mlir::QIRProfile::Adaptive, "adaptive",
                    "QIR Adaptive Profile"))
-  }]>,
-       Option<"preserveBarriers", "preserve-barriers", "bool", "false",
-              "Retain explicit barrier calls for internal IQM JSON export">];
+  }]>];
 
   let dependentDialects = ["mlir::mqt::MQTDialect", "mlir::LLVM::LLVMDialect",
                            "mlir::cf::ControlFlowDialect",

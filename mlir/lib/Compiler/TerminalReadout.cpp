@@ -23,10 +23,8 @@
 #include "mlir/IR/SymbolTable.h"
 
 #include "llvm/ADT/DenseMap.h"
-#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
-#include "llvm/Support/Error.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -165,50 +163,12 @@ void scheduleTerminalReadout(ModuleOp moduleOp) {
   }
 }
 
-llvm::Expected<std::optional<ResultLayout>>
-normalizeTerminalReadout(func::FuncOp entry) {
-  llvm::DenseSet<Value> measuredQubits;
-  llvm::DenseSet<uint64_t> measuredIndices;
-  bool nativeAfterMeasurement = false;
-  SymbolTableCollection symbols;
-  const auto nativeReuse = entry.walk([&](Operation* operation) {
-    if (auto measurement = dyn_cast<qc::MeasureOp>(operation)) {
-      measuredQubits.insert(measurement.getQubit());
-      if (auto site = measurement.getQubit().getDefiningOp<qc::StaticOp>()) {
-        measuredIndices.insert(site.getIndex());
-      }
-    } else if (auto call = dyn_cast<func::CallOp>(operation)) {
-      auto callee = symbols.lookupNearestSymbolFrom<func::FuncOp>(
-          call, call.getCalleeAttr());
-      if (callee && callee.isExternal()) {
-        nativeAfterMeasurement |= !measuredQubits.empty();
-        for (auto operand : call.getOperands()) {
-          auto site = operand.getDefiningOp<qc::StaticOp>();
-          if (measuredQubits.contains(operand) ||
-              (site && measuredIndices.contains(site.getIndex()))) {
-            return WalkResult::interrupt();
-          }
-        }
-      }
-    }
-    return WalkResult::advance();
-  });
-  if (nativeReuse.wasInterrupted()) {
-    return llvm::createStringError(
-        "native calls cannot reuse a measured qubit");
-  }
+std::optional<ResultLayout> normalizeTerminalReadout(func::FuncOp entry) {
   auto plan = analyzeTerminalReadout(entry);
-  if (failed(plan)) {
-    if (nativeAfterMeasurement) {
-      return llvm::createStringError(
-          "native calls after measurements require static terminal readout");
-    }
+  if (failed(plan) || plan->measuredSites.empty()) {
     return std::nullopt;
   }
   auto& [returnOp, measuredSites, oldReadout, layout] = *plan;
-  if (measuredSites.empty()) {
-    return std::nullopt;
-  }
   OpBuilder builder(returnOp);
   auto raw = cbit::AllocOp::create(
       builder, returnOp.getLoc(),

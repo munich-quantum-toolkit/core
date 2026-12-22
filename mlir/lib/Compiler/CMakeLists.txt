@@ -134,6 +134,7 @@ add_mlir_library(
   EXCLUDE_FROM_LIBMLIR
   PARTIAL_SOURCES_INTENDED
   Pipeline.cpp
+  IQMExport.cpp
   QIRExport.cpp
   ResonatorRouting.cpp
   ResonatorScheduler.cpp
@@ -146,7 +147,6 @@ add_mlir_library(
   MLIRPass
   MQTResultReadout
   MLIRTransforms
-  MLIRIQMTarget
   MLIRTransformUtils
   MLIRMQTTransforms
   MLIRQCOToQC
