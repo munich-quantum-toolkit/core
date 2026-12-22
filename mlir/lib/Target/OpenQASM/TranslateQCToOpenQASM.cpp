@@ -976,9 +976,7 @@ public:
       }
     }
 
-    sampleBits_ =
-        !version2_ && extraBits != nullptr && controlSupport_ &&
-        (outputs.empty() || controlSupport_->requiresRegisterEquality());
+    sampleBits_ = !version2_ && extraBits != nullptr;
     scratchBits_ = 0;
     std::string body;
     llvm::raw_string_ostream bodyStream(body);
@@ -1020,9 +1018,8 @@ public:
     for (const auto& definition : gateDefinitions_) {
       sourceStream << definition << "\n";
     }
-    // Hardware samplers return every top-level bit declaration. Emit
-    // outputs first so the caller can discard trailing scratch bits.
-    scratchBits_ += discardedBits_;
+    // Put logical outputs first so the sampler layout can drop scratch bits.
+    scratchBits_ += sampleWidth_;
     const bool sample = sampleBits_ && !needsExplicitOutputs_;
     if (extraBits != nullptr) {
       *extraBits = sample ? scratchBits_ : 0;
@@ -1036,8 +1033,8 @@ public:
         sourceStream << result.kind << ' ' << result.name << ";\n";
       }
     }
-    if (discardedBits_ != 0) {
-      sourceStream << "bit[" << discardedBits_ << "] " << discardedRegister_
+    if (sampleWidth_ != 0) {
+      sourceStream << "bit[" << sampleWidth_ << "] " << sampleRegister_
                    << ";\n";
     }
     sourceStream << body;
@@ -1090,8 +1087,8 @@ private:
 
   bool needsExplicitOutputs_ = false;
   bool sampleBits_ = false;
-  size_t discardedBits_ = 0;
-  std::string discardedRegister_;
+  size_t sampleWidth_ = 0;
+  std::string sampleRegister_;
   size_t scratchBits_ = 0;
   std::string deviceRegister_;
   uint64_t deviceWidth_ = 0;
@@ -3260,28 +3257,32 @@ private:
       return fail(measurement,
                   "OpenQASM 2 measurements require a register destination");
     }
-    if (measurement.getResult().use_empty()) {
-      // Samplers can require a destination even for discarded measurements.
-      // Keep these slots global so the result layout can remove them.
-      if (sampleBits_) {
-        if (discardedBits_ == 0) {
-          discardedRegister_ = uniqueName("b", nextBit);
-        }
-        *output << discardedRegister_ << '[' << discardedBits_++ << "] = ";
-      }
+    auto result = measurement.getResult();
+    if (result.use_empty() && !sampleBits_) {
       *output << "measure " << *qubit << ";\n";
       return success();
     }
-    if (!valueNames.contains(measurement.getResult())) {
-      const auto name = uniqueName("b", nextBit);
-      valueNames.try_emplace(measurement.getResult(), name);
+    auto [slot, inserted] = valueNames.try_emplace(result);
+    auto& name = slot->second;
+    if (inserted && sampleBits_ && (controlDepth_ == 0 || result.use_empty())) {
+      // Loose bits can disappear when a receiver formats counts by register.
+      if (numClassicalBits == MAX_CLASSICAL_BITS) {
+        return fail(measurement,
+                    "measurement storage exceeds the supported bit limit");
+      }
+      ++numClassicalBits;
+      if (sampleWidth_ == 0) {
+        sampleRegister_ = uniqueName("b", nextBit);
+      }
+      name = (Twine(sampleRegister_) + "[" + Twine(sampleWidth_++) + "]").str();
+    } else if (inserted) {
+      name = uniqueName("b", nextBit);
       if (controlDepth_ == 0) {
         ++scratchBits_;
       }
       *output << "bit " << name << ";\n";
     }
-    *output << valueNames.at(measurement.getResult()) << " = measure " << *qubit
-            << ";\n";
+    *output << name << " = measure " << *qubit << ";\n";
     return success();
   }
 

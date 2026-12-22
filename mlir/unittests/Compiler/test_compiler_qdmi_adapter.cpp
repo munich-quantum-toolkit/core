@@ -1939,6 +1939,34 @@ TEST(CompilerQDMIAdapterTest, ProjectsDiscardedOpenQASMMeasurements) {
   EXPECT_EQ(llvm::cantFail(layout.decodeBits("01")), "");
 }
 
+TEST(CompilerQDMIAdapterTest, SamplesFeedbackAndDiscardedBitsInOneRegister) {
+  const auto device = openTwoQubitDdsimDevice();
+  auto program = parseQC(R"qasm(OPENQASM 3;
+    include "stdgates.inc";
+    output bit[1] c;
+    x $0;
+    bit tmp = measure $0;
+    if (tmp) x $1;
+    measure $1;
+    reset $1;
+    c[0] = measure $1;
+  )qasm");
+  auto compiled = mlir::CompiledProgram::serialize(std::move(program), device,
+                                                   QDMI_PROGRAM_FORMAT_QASM3);
+  MQT_ASSERT_SUCCESS(compiled);
+  const llvm::StringRef text = compiled->payload();
+  EXPECT_FALSE(text.contains("output ")) << text.str();
+  EXPECT_TRUE(text.contains("bit[2] ")) << text.str();
+  ASSERT_TRUE(compiled->resultLayout());
+  auto job = llvm::cantFail(device.submitJob(
+      compiled->payload(), QDMI_PROGRAM_FORMAT_QASM3, {.shots = 1}));
+  ASSERT_TRUE(llvm::cantFail(job.wait()));
+  const auto shots = llvm::cantFail(job.getShots());
+  ASSERT_EQ(shots, std::vector<std::string>{"110"});
+  EXPECT_EQ(llvm::cantFail(compiled->resultLayout()->decodeBits(shots.front())),
+            "0");
+}
+
 TEST(CompilerQDMIAdapterTest, ReconstructsTerminalReceiverReadout) {
   const auto target = llvm::cantFail(CompilerTarget::create(
       3, CompilerTarget::Connectivity::allToAll(),
