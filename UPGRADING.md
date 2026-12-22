@@ -12,7 +12,8 @@ setting `verify=True`. If you are developing an optimization yourself, you can
 [check a rewrite for every value of a parameter](#check-a-rewrite-for-every-angle).
 
 On [QASMBench Medium](#gate-counts-and-compilation-time), compilation with MQT
-Core 4.3 took about **one fifth as long** as with MQT Core 4.2.1 and used **61% fewer CZ gates in total**.
+Core 4.3 took about **one fifth as long** as with MQT Core 4.2.1 and used
+**61% fewer CZ gates in total**.
 
 You can now
 [optimize across subroutine calls](#optimize-across-subroutine-calls),
@@ -87,11 +88,11 @@ print(verify(before, after).verdict.name)  # EQUIVALENT
 
 ### Choose a QDMI device
 
-QDMI lets you discover devices and
-submit jobs from different SDKs. MQT Core now supports **QDMI 1.4.1**. You can
-ask a device which sites support a gate, which parameter values it accepts, and
-whether every pair of sites is connected. For example, list the devices visible
-to your session and check the connectivity of DDSIM.
+QDMI lets you discover devices and submit jobs from different SDKs. MQT Core now
+supports **QDMI 1.4.1**. You can ask a device which sites support a gate, which
+parameter values it accepts, and whether every pair of sites is connected. For
+example, list the devices visible to your session and check the connectivity of
+DDSIM.
 
 ```python
 from mqt.core import qdmi
@@ -160,8 +161,8 @@ print(dict(cudaq.sample(bell, shots_count=1000).items()))
 
 ### Import QIR with measurement feedback
 
-If another tool emits QIR, you can
-optimize its output and translate it to OpenQASM 3 or any other format supported by MQT Core. For example, compile an
+If another tool emits QIR, you can optimize its output and translate it to
+OpenQASM 3 or any other format supported by MQT Core. For example, compile an
 existing `.ll` file from the command line.
 
 ```console
