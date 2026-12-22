@@ -139,10 +139,10 @@ MQT Core 4.2.
 
 #### Devices and SDKs
 
-- ✨ Sample source or compiled programs with `sample(..., target=device)` and
-  get counts in program order. Pass paths to trusted QIR files (`.ll` or `.bc`)
-  directly to `sample` or `simulate` for execution on DDSIM. ([#3862])
-  ([**@burgholzer**])
+- ✨ Compile and sample a program on a QDMI device with
+  `sample(..., target=device)`. Pass a compiled program to skip recompilation.
+  Run trusted QIR files on DDSIM by passing `.ll` or `.bc` paths to `sample` or
+  `simulate`. ([#3862]) ([**@burgholzer**])
 - ✨ Set the size of an independent simulator session with
   `ddsim.open_device(num_qubits=...)` or `qdmi::openDDSIMDevice` and allocate
   sites on demand. ([#3031], [#3193]) ([**@burgholzer**])
@@ -501,9 +501,13 @@ MQT Core 4.2.
 - 💥 Replace `dd::RealNumberUniqueTable` with `dd::ComplexTable`. Read weight
   components with `dd::Complex::real()` and `dd::Complex::imag()`. ([#3491])
   ([**@burgholzer**])
-- 💥 Compare C++ DD edges by node and weight identity, apply global phase in
-  place through the package and simplify matrix traversal and per-level
-  statistics queries. ([#3742], [#3759], [#3844], [#3860]) ([**@burgholzer**])
+- 💥 Compare C++ DD edges by node and weight identity with `a == b`. Use
+  `a.approximatelyEquals(b)` to retain the 4.2 tolerance check for weights on
+  the same node. ([#3742]) ([**@burgholzer**])
+- 💥 Apply global phase in place with `package.applyGlobalPhase(state, angle)`,
+  traverse matrices with `dd::traverseMatrix(edge, width, callback, threshold)`
+  and read per-level statistics with `dd::UniqueTable::getStats(level)`.
+  ([#3759], [#3844], [#3860]) ([**@burgholzer**])
 
 #### Builds and packaging
 
