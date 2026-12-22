@@ -1791,7 +1791,9 @@ Returns:
              mlir::CompilerTarget::Connectivity connectivity,
              mlir::CompilerTarget::NativeOperations nativeOperations,
              std::optional<mlir::CompilerTarget::DurationUnit> durationUnit,
-             std::optional<std::string> name, std::optional<double> dt) {
+             std::optional<std::string> name, std::optional<double> dt,
+             std::optional<std::vector<mlir::CompilerTarget::Coupling>>
+                 feedbackRoutes) {
             constructFromExpected(
                 self, std::visit(
                           [&](auto&& value) {
@@ -1799,13 +1801,14 @@ Returns:
                                 std::forward<decltype(value)>(value),
                                 std::move(connectivity),
                                 std::move(nativeOperations),
-                                std::move(durationUnit), std::move(name), dt);
+                                std::move(durationUnit), std::move(name), dt,
+                                std::move(feedbackRoutes));
                           },
                           std::move(sites)));
           },
           "sites"_a, nb::kw_only(), "connectivity"_a, "native_operations"_a,
           "duration_unit"_a = nb::none(), "name"_a = nb::none(),
-          "dt"_a = nb::none(),
+          "dt"_a = nb::none(), "feedback_routes"_a = nb::none(),
           "Create a target with dense site IDs 0..sites-1 or detailed sites.")
       .def(
           "__str__",
@@ -1907,6 +1910,10 @@ Raises:
       .def_prop_ro("native_operations_kind",
                    &mlir::CompilerTarget::nativeOperationsKind,
                    "The target native-operation support model.")
+      .def_prop_ro(
+          "feedback_routes", &mlir::CompilerTarget::feedbackRoutes,
+          "Directed measurement-source to driven-target site pairs, or None "
+          "if the routes are unknown.")
       .def_prop_ro(
           "operations",
           [](const mlir::CompilerTarget& target) {

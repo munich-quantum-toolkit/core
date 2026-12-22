@@ -292,6 +292,9 @@ def CompilationTargetAttr : MQTAttr<"CompilationTarget", "compilation_target"> {
     `dt` gives seconds per device tick, independently of `duration_unit`.
     Gate-set synthesis preserves the program qubit interface, including idle
     inputs and terminal permutations.
+    Optional feedback_routes contains flattened ordered measurement-source and
+    driven-target site pairs. An absent value means unknown routes, and an empty
+    array means no routes. These pairs do not describe quantum connectivity.
     The target attributes record facts without checking them; `CompilerTarget`
     checks every target rule when it is built from this attribute.
 
@@ -316,7 +319,8 @@ def CompilationTargetAttr : MQTAttr<"CompilationTarget", "compilation_target"> {
       EnumParameter<NativeOperationsKind>:$native_operations,
       MQTArrayRefParameter<"NativeOperationAttr">:$operations,
       OptionalParameter<"UnitAttr">:$gate_set,
-      OptionalParameter<"FloatAttr">:$dt);
+      OptionalParameter<"FloatAttr">:$dt,
+      OptionalParameter<"DenseI64ArrayAttr">:$feedback_routes);
   let assemblyFormat = "`<` struct(params) `>`";
 }
 

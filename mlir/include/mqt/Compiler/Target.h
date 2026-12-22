@@ -418,7 +418,8 @@ public:
          NativeOperations nativeOperations,
          std::optional<DurationUnit> durationUnit = std::nullopt,
          std::optional<std::string> name = std::nullopt,
-         std::optional<double> dt = std::nullopt);
+         std::optional<double> dt = std::nullopt,
+         std::optional<std::vector<Coupling>> feedbackRoutes = std::nullopt);
 
   /// Create a target from detailed sites.
   [[nodiscard]] static llvm::Expected<CompilerTarget>
@@ -426,7 +427,8 @@ public:
          NativeOperations nativeOperations,
          std::optional<DurationUnit> durationUnit = std::nullopt,
          std::optional<std::string> name = std::nullopt,
-         std::optional<double> dt = std::nullopt);
+         std::optional<double> dt = std::nullopt,
+         std::optional<std::vector<Coupling>> feedbackRoutes = std::nullopt);
 
   /// Reconstruct a validated compiler target from its MLIR attribute.
   [[nodiscard]] static llvm::Expected<CompilerTarget>
@@ -446,6 +448,16 @@ public:
 
   /// Seconds per device tick (dt), independent of calibration units.
   [[nodiscard]] std::optional<double> dt() const noexcept;
+
+  /// Directed measurement-source to driven-target feedback routes.
+  ///
+  /// A missing value leaves routing constraints unknown.
+  [[nodiscard]] const std::optional<std::vector<Coupling>>&
+  feedbackRoutes() const noexcept;
+
+  /// Whether this directed pair of physical sites is a known feedback route.
+  [[nodiscard]] bool hasFeedbackRoute(SiteId source,
+                                      SiteId drive) const noexcept;
 
   /// Return the number of compiler vertices and hardware sites.
   [[nodiscard]] size_t numSites() const noexcept;
@@ -676,11 +688,12 @@ private:
   [[nodiscard]] mqt::CompilationTargetAttr
   buildAttribute(MLIRContext& context) const;
 
-  [[nodiscard]] static llvm::Expected<CompilerTarget>
-  createImpl(std::optional<std::string> name, std::vector<Site> sites,
-             Connectivity connectivity, NativeOperations nativeOperations,
-             std::optional<DurationUnit> durationUnit, std::optional<double> dt,
-             bool deviceConstraints = true);
+  [[nodiscard]] static llvm::Expected<CompilerTarget> createImpl(
+      std::optional<std::string> name, std::vector<Site> sites,
+      Connectivity connectivity, NativeOperations nativeOperations,
+      std::optional<DurationUnit> durationUnit, std::optional<double> dt,
+      bool deviceConstraints = true,
+      std::optional<std::vector<Coupling>> feedbackRoutes = std::nullopt);
 
   [[nodiscard]] bool
   supportsImpl(::mlir::Operation* operation,

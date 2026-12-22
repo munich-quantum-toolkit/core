@@ -12,6 +12,7 @@
 
 #include "mqt/Compiler/TargetEnvironment.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
+#include "mqt/Dialect/MQT/IR/PayloadVersion.h"
 #include "mqt/Dialect/MQT/Transforms/Passes.h"
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
@@ -746,8 +747,20 @@ struct LegalizeControlFlow final
 
 protected:
   void runOnOperation() override {
-    const auto support = PayloadControlSupport::read(
-        getOperation(), getAnalysis<TargetEnvironmentAnalysis>(), payloadSpec);
+    const auto& analysis = getAnalysis<TargetEnvironmentAnalysis>();
+    const auto support =
+        PayloadControlSupport::read(getOperation(), analysis, payloadSpec);
+    if (analysis &&
+        analysis.environment().payloadSpecification().format().id ==
+            mqt::IQM_JSON_FORMAT_ID &&
+        !analysis.environment().target().feedbackRoutes()) {
+      if (auto entry = mqt::getEntryPoint(getOperation());
+          entry && !entry.getOps<IfOp>().empty() &&
+          entry.getOps<StaticOp>().empty()) {
+        entry.emitError("automatic placement requires known feedback routes");
+        return signalPassFailure();
+      }
+    }
     if (!support ||
         failed(legalizeControlFlow(getOperation(), *support, maxOperations))) {
       signalPassFailure();

@@ -209,9 +209,19 @@ projectPlacementTarget(const CompilerTarget& target,
   if (const auto targetName = target.name()) {
     name = targetName->str();
   }
+  std::optional<std::vector<CompilerTarget::Coupling>> feedbackRoutes;
+  if (const auto& routes = target.feedbackRoutes()) {
+    feedbackRoutes.emplace();
+    llvm::copy_if(*routes, std::back_inserter(*feedbackRoutes),
+                  [&](const auto& pair) {
+                    return selected.contains(pair.first) &&
+                           selected.contains(pair.second);
+                  });
+  }
   return CompilerTarget::create(std::move(sites), std::move(connectivity),
                                 std::move(native), target.durationUnit(),
-                                std::move(name), target.dt());
+                                std::move(name), target.dt(),
+                                std::move(feedbackRoutes));
 }
 
 static llvm::Expected<CompilerTarget>
