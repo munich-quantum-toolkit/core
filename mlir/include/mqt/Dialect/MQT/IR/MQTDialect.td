@@ -65,7 +65,7 @@ def MQTDialect : Dialect {
     must be uniquified, preserving the original gate name on Qiskit export.
     `mqt.parameter_group` optionally preserves the source-level vector
     identity, name, element index, and size of a function input or a lexically
-    bound `scf.for` parameter.
+    bound parameter of a counted `scf.for` or `scf.while` loop.
     `mqt.register_name` records the source-level name of a quantum or classical
     register declaration, including local reference buffers created during
     conversion. Exporters use it for register names and QIR result labels.

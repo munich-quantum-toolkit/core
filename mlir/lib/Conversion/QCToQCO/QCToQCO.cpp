@@ -1069,6 +1069,7 @@ struct Scope {
       SmallVector<Type> results(wh.getResultTypes());
       llvm::append_range(results, types);
       out = scf::WhileOp::create(rewriter, loc, results, init);
+      out->setDiscardableAttrs(op->getDiscardableAttrDictionary());
     }
     bind(captures, out->getResults().drop_front(n));
     SmallVector locs(inputs.size(), loc);

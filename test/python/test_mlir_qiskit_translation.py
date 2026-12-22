@@ -44,6 +44,7 @@ from qiskit.circuit import (
 from qiskit.circuit.classical import expr, types
 from qiskit.circuit.controlflow import CASE_DEFAULT, IfElseOp
 from qiskit.circuit.parametervector import ParameterVectorElement
+from qiskit.converters import circuit_to_dag
 from qiskit.quantum_info import Operator, Statevector
 from qiskit.transpiler import Layout, Target, TranspileLayout
 from qiskit_support import supports_qiskit_translation
@@ -2930,6 +2931,46 @@ def test_for_loop_range_edges_round_trip(values: range, expected: list[int]) -> 
     assert loop.blocks[0].data[0].operation.params[0].uuid == loop.params[1].uuid
 
 
+@pytest.mark.parametrize("use_index", [False, True])
+def test_range_loop_with_conditional_break(*, use_index: bool) -> None:
+    """Keep lexical gate angles and stop at the first successful measurement."""
+    circuit = QuantumCircuit(1, 1)
+    index = Parameter("i")
+    with circuit.for_loop(range(5), index, None, None, None, label=None):
+        if use_index:
+            circuit.rx(np.pi * index, 0)
+        else:
+            circuit.x(0)
+        circuit.measure(0, 0)
+        with circuit.if_test((circuit.clbits[0], True)):
+            circuit.break_loop()
+
+    exported = QCProgram.from_qiskit(circuit).to_qiskit()
+    payload = compile_program(circuit, output=OutputFormat.QPY)
+    restored = qpy.load(BytesIO(payload))[0]
+    for result in (exported, restored):
+        # Guarding every remaining iteration gives the same samples.
+        assert circuit_to_dag(result).count_ops(recurse=True)["break_loop"] == 1
+        assert sample(result, shots=2, seed=1) == {"1": 2}
+
+
+@pytest.mark.parametrize("skip_tail", [False, True])
+def test_compiled_descending_loop_parameter(*, skip_tail: bool) -> None:
+    """Preserve the induction values after simplifying a negative unit stride."""
+    circuit = QuantumCircuit(1, 1)
+    with circuit.for_loop(range(4, 1, -1), None, None, None, None, label=None) as index:
+        circuit.rx(np.pi * index, 0)
+        if skip_tail:
+            circuit.continue_loop()
+            circuit.x(0)
+    circuit.measure(0, 0)
+
+    payload = compile_program(circuit, output=OutputFormat.QPY)
+    restored = qpy.load(BytesIO(payload))[0]
+    assert list(restored.data[0].operation.params[0]) == [4, 3, 2]
+    assert sample(restored, shots=2, seed=1) == {"1": 2}
+
+
 @pytest.mark.parametrize(("lower", "upper", "count"), [(-2, 1, 0), (1, -2, 253)])
 def test_unsigned_for_loop_trip_count(lower: int, upper: int, count: int) -> None:
     """Compare i8 bounds as unsigned integers when exporting a counted loop."""
@@ -4604,13 +4645,17 @@ def test_standalone_bracket_parameter_names_remain_standalone() -> None:
     assert Operator(restored.assign_parameters(values)).equiv(Operator(circuit.assign_parameters(values)))
 
 
-def test_parameter_vector_element_is_valid_loop_parameter() -> None:
+@pytest.mark.parametrize("early_exit", [False, True])
+def test_parameter_vector_element_is_valid_loop_parameter(*, early_exit: bool) -> None:
     """Preserve a vector-element loop symbol as a lexical parameter."""
     iteration = ParameterVector("iteration", 4)[2]
-    body = QuantumCircuit(1)
-    body.rx(iteration, 0)
-    circuit = QuantumCircuit(1)
-    circuit.for_loop(range(3), iteration, body, [0], [], label=None)
+    circuit = QuantumCircuit(1, 1)
+    with circuit.for_loop(range(3), iteration, None, None, None, label=None):
+        circuit.rx(iteration, 0)
+        if early_exit:
+            circuit.measure(0, 0)
+            with circuit.if_test((circuit.clbits[0], True)):
+                circuit.break_loop()
 
     program = QCProgram.from_qiskit(circuit)
     assert program.ir.count("mqt.parameter_group") == 1
@@ -4619,12 +4664,12 @@ def test_parameter_vector_element_is_valid_loop_parameter() -> None:
         program.to_qco().to_qiskit(),
     )
     for restored in restored_circuits:
-        restored_loop = restored.data[0].operation
+        restored_loop = next(item.operation for item in restored.data if item.operation.name == "for_loop")
         restored_parameter = restored_loop.params[1]
         assert restored_parameter.vector.name == "iteration"
         assert restored_parameter.index == 2
         assert len(restored_parameter.vector) == 4
-        assert restored_loop.blocks[0].data[0].operation.params[0] == restored_parameter
+        assert set(restored_loop.blocks[0].parameters) == {restored_parameter}
         assert not restored.parameters
 
 
