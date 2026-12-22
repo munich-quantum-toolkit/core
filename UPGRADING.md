@@ -1,7 +1,8 @@
 # Upgrade Guide
 
-Choose your version for highlights and migration steps. The
-[changelog](CHANGELOG.md) lists all notable changes.
+This document describes breaking changes and how to upgrade. For a complete list
+of changes including minor and patch releases, please refer to the
+[changelog](CHANGELOG.md).
 
 ## [4.3.0]
 
@@ -9,12 +10,12 @@ MQT Core 4.3 cut [compilation time](#gate-counts-and-compilation-time) by
 **81.1%** on QASMBench Medium compared with 4.2.1. The circuits without control
 flow used **60.8% fewer CZ gates in total**.
 
-You can now
-[verify a rewrite for every angle](#check-a-rewrite-for-every-angle),
-[compile, verify and sample a circuit](#compile-verify-and-sample-a-circuit)
+[Compile, verify, and sample a circuit](#compile-verify-and-sample-a-circuit),
+[run PennyLane 2 and CUDA-Q on DDSIM](#run-pennylane-2-and-cuda-q-on-ddsim),
 or
-[recompile QIR with measurement feedback](#recompile-qir-with-measurement-feedback).
-For API changes, see [upgrading from 4.2](#upgrading-from-42).
+[import QIR with measurement feedback](#import-qir-with-measurement-feedback).
+For changes to existing code, see
+[API changes and migration](#api-changes-and-migration).
 
 ### Gate counts and compilation time
 
@@ -35,31 +36,9 @@ in **80% less time** and used **114 CZ gates instead of 227**.
 
 Each case pairs one circuit with one topology. We compared median compilation
 times for all 92 cases and used the geometric mean of the time ratios. Timings
-exclude parsing, target setup and device execution.
+exclude parsing, target setup, and device execution.
 
-### Check a rewrite for every angle
-
-Does a Z rotation between two Hadamards equal an X rotation? Leave the angle
-unbound. The exact ZX checker can prove the identity for every real value in one
-call.
-
-```python
-from mqt.core.mlir import VerificationVerdict, verify
-
-header = 'OPENQASM 3; include "stdgates.inc"; input float[64] theta; qubit q;'
-before = header + "h q; rz(theta) q; h q;"
-after = header + "rx(theta) q;"
-assert verify(before, after).verdict == VerificationVerdict.EQUIVALENT
-```
-
-For circuits with concrete angles, `verify` uses decision diagrams by default.
-[Verification during compilation](https://mqt.readthedocs.io/projects/core/latest/mlir/mqt_compiler_collection.html#verify-compilation)
-checks the optimized circuit and its routing. For terminal measurements it
-compares joint outcome probabilities. If you plan to remove the final
-measurements and reuse the circuit, set
-`CompilationOptions(preserve_unitary=True)` to retain relative phases.
-
-### Compile, verify and sample a circuit
+### Compile, verify, and sample a circuit
 
 Compile a Bernstein–Vazirani circuit for DDSIM. With `verify=True`, MQT Core
 checks that optimization and routing preserve the measurement probabilities. All
@@ -74,15 +53,66 @@ problem = bv.BV(bv.Options(hidden_bitstring="1011"))
 device = ddsim.open_device(num_qubits=5)
 options = CompilationOptions(verify=True)
 compiled = compile_program(problem.generate(), target=device, options=options)
-assert sample(compiled, target=device, shots=32, seed=0) == {"1011": 32}
+print(sample(compiled, target=device, shots=32, seed=0))  # {'1011': 32}
 ```
 
-Pass `compiled` to `sample` again to run more shots without recompiling. You can
-also reuse an open device with
-[Qiskit](https://mqt.readthedocs.io/projects/core/latest/qdmi/qdmi_backend.html),
-[PennyLane 2](https://mqt.readthedocs.io/projects/core/latest/qdmi/pennylane_device.html)
-or the
-[CUDA-Q Python endpoint](https://mqt.readthedocs.io/projects/core/latest/qdmi/cudaq.html).
+Pass `compiled` to `sample` again to run more shots without recompiling. If you
+plan to remove the final measurements and reuse the circuit, set
+[`preserve_unitary=True`](https://mqt.readthedocs.io/projects/core/latest/mlir/mqt_compiler_collection.html#verify-compilation)
+in `CompilationOptions` to retain relative phases.
+
+### Run PennyLane 2 and CUDA-Q on DDSIM
+
+Try the same Bell state in either framework. Both examples use the local DDSIM
+simulator and return roughly equal counts for `00` and `11`.
+
+- **[PennyLane 2](https://mqt.readthedocs.io/projects/core/latest/qdmi/pennylane_device.html#sample-a-bell-state)**
+  — With `import pennylane2 as qp`, pass
+  `qp.device("mqt.ddsim.default", wires=2)` to `@qp.qnode`.
+- **[CUDA-Q](https://mqt.readthedocs.io/projects/core/latest/qdmi/cudaq.html#sample-a-bell-state)**
+  — Import `set_target` from `mqt.core.plugins.cudaq` and call
+  `set_target("mqt.ddsim.default")` before `cudaq.sample`.
+
+You can also
+[reuse an open device across SDKs](https://mqt.readthedocs.io/projects/core/latest/qdmi/driver.html#reuse-a-device-across-sdks),
+including Qiskit.
+
+### Import QIR with measurement feedback
+
+[`compile_program`](https://mqt.readthedocs.io/projects/core/latest/mlir/mqt_compiler_collection.html#compile-a-qir-program)
+now accepts LLVM assembly, bitcode, and paths to `.ll` or `.bc` files. In this
+Grover search, a weak measurement tells the loop when to stop. Export the search
+as Adaptive QIR, then import the bitcode and sample the result.
+
+```python
+from mqt.core.bench import grover_weak_measurement as grover
+from mqt.core.mlir import OutputFormat, compile_program, sample
+
+search = grover.Grover(grover.Options(marked_bitstring="101"))
+qir = compile_program(search.generate(), output=OutputFormat.QIR_ADAPTIVE)
+restored = compile_program(qir.to_bitcode(), output=OutputFormat.QC)
+print(sample(restored, shots=100, seed=7))  # {'101': 100}
+```
+
+QIR import requires static qubit and result references. Only execute trusted
+QIR.
+
+### Check a rewrite for every angle
+
+Does a Z rotation between two Hadamards equal an X rotation? Leave the angle
+unbound. The exact ZX checker can prove the identity for every real value in one
+call.
+
+```python
+from mqt.core.mlir import verify
+
+header = 'OPENQASM 3; include "stdgates.inc"; input float[64] theta; qubit q;'
+before = header + "h q; rz(theta) q; h q;"
+after = header + "rx(theta) q;"
+print(verify(before, after).verdict.name)  # EQUIVALENT
+```
+
+For circuits with concrete angles, `verify` uses decision diagrams by default.
 
 ### Round-trip an OpenQASM 3 subroutine
 
@@ -106,52 +136,39 @@ mark(q);
 bit[4] result = measure q;
 """
 exported = QCProgram.from_openqasm_str(source).to_openqasm3()
-assert sample(exported, shots=8) == {"0101": 8}
+print(sample(exported, shots=8))  # {'0101': 8}
 ```
-
-### Recompile QIR with measurement feedback
-
-A weak measurement tells Grover’s search when to stop. After a round trip
-through LLVM bitcode, every shot still returns the marked bit string.
-
-```python
-from mqt.core.bench import grover_weak_measurement as grover
-from mqt.core.mlir import OutputFormat, compile_program, sample
-
-search = grover.Grover(grover.Options(marked_bitstring="101"))
-qir = compile_program(search.generate(), output=OutputFormat.QIR_ADAPTIVE)
-restored = compile_program(qir.to_bitcode(), output=OutputFormat.QC)
-assert sample(restored, shots=100, seed=7) == {"101": 100}
-```
-
-You can also pass LLVM text or a `.ll` or `.bc` path to `compile_program`.
-[QIR import](https://mqt.readthedocs.io/projects/core/latest/mlir/mqt_compiler_collection.html#compile-a-qir-program)
-requires static qubit and result references. Only execute trusted QIR.
 
 ### Score a circuit against a known answer
 
 The new ripple-carry benchmark computes its reference sum without simulating a
-second circuit. Adding 3, 4 and an incoming carry gives 8. Eight correct shots
+second circuit. Adding 3, 4, and an incoming carry gives 8. Eight correct shots
 out of ten give an 80% success rate.
 
 ```python
 from mqt.core.bench import ripple_carry_adder as rca
 
 adder = rca.RippleCarryAdder(rca.Options(addend="011", accumulator="100", carry_in=True))
-assert adder.expected_result == "1000"
-assert adder.evaluate({"1000": 8, "0000": 2}).success_probability == 0.8
+print(adder.expected_result)  # 1000
+print(adder.evaluate({"1000": 8, "0000": 2}).success_probability)  # 0.8
 ```
 
 The
 [benchmark catalog](https://mqt.readthedocs.io/projects/core/latest/benchmarks.html)
-also includes amplitude estimation, Deutsch–Jozsa, Simon, VQE ansätze and GHZ
+also includes amplitude estimation, Deutsch–Jozsa, Simon, VQE ansätze, and GHZ
 preparation with feedback.
 
-### Upgrading from 4.2
+### API changes and migration
 
-**Before upgrading**, convert any decision diagrams saved as text to binary with
-MQT Core 4.2. In 4.3, omit `binary=` from `to_bytes` and `from_bytes`. Python
-now manages diagram lifetimes automatically.
+Convert any decision diagrams saved as text to binary with MQT Core 4.2. In 4.3,
+omit `binary=` from `to_bytes` and `from_bytes`. Python now manages diagram
+lifetimes automatically.
+
+Recompile saved QIR that passes two angles to `gpi` or `gpi2`. Both gates now
+take only the axis angle and the qubit pointer.
+
+If your C++ project links to MQT Core, rebuild it with CMake 3.29 or newer. See
+the [changelog](CHANGELOG.md) for individual C++ API replacements.
 
 | If you used                                    | In 4.3                                                                                                                                   |
 | ---------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
@@ -167,16 +184,6 @@ now manages diagram lifetimes automatically.
 | `--passes` or `qco_pipeline="mqt-qco-default"` | Omit `qco_pipeline` or pass `None` for the default. Every string selects a custom pipeline. Use `--pass-pipeline` for custom CLI passes. |
 | Fixed-arity `DDPackage` gate builders          | Call `package.gate(matrix, targets, controls=...)` on your `DDPackage`, with the most significant target first.                          |
 | `mqt.core.__version__`                         | Read `importlib.metadata.version("mqt.core")`.                                                                                           |
-
-**Native clients** need CMake 3.29 or newer and a rebuild for the 4.3 ABI. In
-C++, `dd::Edge::operator==` now compares node and weight identity. Use
-`a.approximatelyEquals(b)` to compare weights within tolerance on the same node,
-as in 4.2.
-
-Recompile stored QIR that passes two angles to `gpi` or `gpi2`. Both gates now
-take only the axis angle and the qubit pointer. If you used the standalone
-LLVM-to-IQM converter, call `QCProgram::intoIQMJSON` on a placed circuit
-instead.
 
 ## [4.2.1]
 
