@@ -487,9 +487,7 @@ TEST_F(CompilerPipelineTest, QCOProgramInlinesNestedUnitaryCallsIntoJeff) {
   ASSERT_TRUE(mlir::succeeded(jeffProgram));
   EXPECT_EQ(jeffProgram->str().find("qco.call"), std::string::npos);
   EXPECT_TRUE(succeeded(verify(jeffProgram->module())));
-  auto helper = jeffProgram->module().lookupSymbol<func::FuncOp>("flip");
-  ASSERT_TRUE(helper);
-  EXPECT_FALSE(mlir::mqt::isUnitaryFunction(helper));
+  EXPECT_FALSE(jeffProgram->module().lookupSymbol<func::FuncOp>("flip"));
   auto main = jeffProgram->module().lookupSymbol<func::FuncOp>("main");
   ASSERT_TRUE(main);
   EXPECT_TRUE(main.getOps<func::CallOp>().empty());
@@ -500,6 +498,9 @@ TEST_F(CompilerPipelineTest, QCOProgramInlinesNestedUnitaryCallsIntoJeff) {
 
 TEST_F(CompilerPipelineTest, JeffBinaryRoundTripPreservesReusableFunctions) {
   constexpr llvm::StringLiteral source = R"mlir(module {
+    func.func private @unused(%bits: !cbit.reg<1>) {
+      return
+    }
     func.func @main() -> i1 attributes {mqt.entry_point} {
       %angle = arith.constant 0.25 : f64
       %q = qco.alloc : !qco.qubit
@@ -536,6 +537,7 @@ TEST_F(CompilerPipelineTest, JeffBinaryRoundTripPreservesReusableFunctions) {
             3);
   auto helper = jeffProgram->module().lookupSymbol<func::FuncOp>("rotate");
   ASSERT_TRUE(helper);
+  EXPECT_FALSE(mlir::mqt::isUnitaryFunction(helper));
   EXPECT_EQ(std::distance(helper.getOps<jeff::RyOp>().begin(),
                           helper.getOps<jeff::RyOp>().end()),
             1);
@@ -583,6 +585,8 @@ TEST_F(CompilerPipelineTest, JeffRejectsMutableClassicalHelperArguments) {
       return
     }
     func.func @main() attributes {mqt.entry_point} {
+      %bits = cbit.alloc(#cbit.init<zero>) : !cbit.reg<1>
+      func.call @helper(%bits) : (!cbit.reg<1>) -> ()
       %q = qco.alloc : !qco.qubit
       qco.sink %q : !qco.qubit
       return

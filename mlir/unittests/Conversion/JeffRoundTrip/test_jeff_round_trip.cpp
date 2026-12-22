@@ -467,6 +467,14 @@ TEST_F(JeffRoundTripTest, ReadsExternalLayoutMetadata) {
 
 TEST(JeffRoundTripRegressionTest, PreservesOpenQASMArrayStorage) {
   for (const auto* body : {
+           R"qasm(def first(readonly array[int, #dim = 1] a) -> int {
+               return a[0];
+             }
+             def unused(readonly array[int, #dim = 1] a) -> int {
+               return first(a);
+             }
+             array[int, 1] a = {1};
+             if (first(a) == 1) { x q; })qasm",
            R"qasm(array[int, 4] a = {1, 2, 3, 4};
              x q; bit choice = measure q; reset q;
              int i = int(choice);

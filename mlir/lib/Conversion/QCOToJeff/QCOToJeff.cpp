@@ -64,6 +64,7 @@
 #include "mlir/Transforms/DialectConversion.h"
 #include "mlir/Transforms/FoldUtils.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
+#include "mlir/Transforms/Passes.h"
 #include "mlir/Transforms/RegionUtils.h"
 
 #include "llvm/ADT/ArrayRef.h"
@@ -1593,6 +1594,16 @@ protected:
     if (failed(inlineHelpers(moduleOp, *this, getAnalysisManager(),
                              borrowsArray))) {
       return signalPassFailure();
+    }
+
+    // Inlining can leave private helpers with no remaining callers.
+    if (llvm::any_of(moduleOp.getOps<func::FuncOp>(),
+                     [](func::FuncOp f) { return f.isPrivate(); })) {
+      OpPassManager cleanup(ModuleOp::getOperationName());
+      cleanup.addPass(createSymbolDCEPass());
+      if (failed(runPipeline(cleanup, moduleOp))) {
+        return signalPassFailure();
+      }
     }
 
     if (hasArrays) {
