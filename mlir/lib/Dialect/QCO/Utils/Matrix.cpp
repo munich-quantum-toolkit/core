@@ -22,6 +22,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cassert>
 #include <cmath>
 #include <complex>
@@ -29,6 +30,7 @@
 #include <cstdint>
 #include <functional>
 #include <limits>
+#include <numeric>
 #include <optional>
 #include <span>
 #include <utility>
@@ -116,7 +118,7 @@ twoQubitOffsets(size_t numQubits, size_t q0Index, size_t q1Index) {
 
 /// Apply a single-qubit gate to the row pairs that differ in its target bit.
 static void applyEmbedded1Q(MutableArrayRef<Complex> data, size_t dim,
-                            const Matrix2x2& gate, size_t numQubits,
+                            ArrayRef<Complex> gate, size_t numQubits,
                             size_t qubitIndex) {
   const size_t mask = qubitMask(numQubits, qubitIndex);
   const size_t step = mask << 1U;
@@ -127,7 +129,7 @@ static void applyEmbedded1Q(MutableArrayRef<Complex> data, size_t dim,
       for (size_t col = 0; col < dim; ++col) {
         const size_t idx0 = (base * dim) + col;
         const size_t idx1 = (row1 * dim) + col;
-        apply2x2LeftToRowPair(gate.data, data[idx0], data[idx1]);
+        apply2x2LeftToRowPair(gate, data[idx0], data[idx1]);
       }
     }
   }
@@ -318,7 +320,7 @@ void SmallMatrix<N>::premultiplyByEmbedded1Q(const Matrix2x2& gate,
     llvm::reportFatalInternalError(
         "Invalid qubit index for single-qubit embed");
   }
-  applyEmbedded1Q(data, N, gate, 2, qubitIndex);
+  applyEmbedded1Q(data, N, gate.data, 2, qubitIndex);
 }
 
 template <size_t N>
@@ -734,12 +736,53 @@ void DynamicMatrix::premultiplyBy(const DynamicMatrix& lhs) {
   *this = lhs * *this;
 }
 
+void DynamicMatrix::premultiplyByEmbedded(std::span<const Complex> gate,
+                                          std::span<const uint16_t> targets,
+                                          std::span<const uint16_t> controls) {
+  const size_t dim = checkedDim(rows());
+  const auto width = static_cast<size_t>(std::countr_zero(dim));
+  if (targets.size() == 1 && controls.empty()) {
+    applyEmbedded1Q(data_, dim, gate, width, targets.front());
+    return;
+  }
+  size_t active = 0;
+  for (const auto wire : controls) {
+    active |= qubitMask(width, wire);
+  }
+  // The last target varies fastest. The last offset sets every target bit.
+  SmallVector<size_t> offsets{0};
+  for (const auto wire : llvm::reverse(targets)) {
+    const auto mask = qubitMask(width, wire);
+    const auto size = offsets.size();
+    for (size_t i = 0; i < size; ++i) {
+      offsets.push_back(offsets[i] | mask);
+    }
+  }
+  assert(gate.size() == offsets.size() * offsets.size());
+  SmallVector<Complex> column(offsets.size());
+  for (size_t base = 0; base < dim; ++base) {
+    if ((base & (active | offsets.back())) != active) {
+      continue;
+    }
+    for (size_t col = 0; col < dim; ++col) {
+      for (auto [i, offset] : llvm::enumerate(offsets)) {
+        column[i] = data_[(base | offset) * dim + col];
+      }
+      for (auto [row, offset] : llvm::enumerate(offsets)) {
+        const auto weights = gate.subspan(row * offsets.size(), offsets.size());
+        data_[(base | offset) * dim + col] = std::inner_product(
+            weights.begin(), weights.end(), column.begin(), Complex{});
+      }
+    }
+  }
+}
+
 void DynamicMatrix::premultiplyByEmbedded1Q(const Matrix2x2& gate,
                                             const size_t numQubits,
                                             const size_t qubitIndex) {
   assert(rows() == checkedHilbertDim(numQubits) &&
          "Matrix dimension must match numQubits");
-  applyEmbedded1Q(data_, checkedDim(rows()), gate, numQubits, qubitIndex);
+  applyEmbedded1Q(data_, checkedDim(rows()), gate.data, numQubits, qubitIndex);
 }
 
 void DynamicMatrix::premultiplyByEmbedded2Q(const Matrix4x4& gate,

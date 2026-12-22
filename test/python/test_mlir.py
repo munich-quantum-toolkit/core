@@ -2824,19 +2824,20 @@ def test_simulate_modified_gate_call() -> None:
     program = QCProgram.from_openqasm_str("""OPENQASM 3;
         include "stdgates.inc";
         gate rot(a) q { ry(a / 2) q; }
-        gate wrap(a) q { rot(a) q; }
-        qubit[2] q;
+        gate wrap(a) t, c { ctrl @ rot(a) c, t; }
+        qubit[3] q;
         x q[1];
-        ctrl @ pow(2) @ wrap(pi) q[1], q[0];
+        x q[2];
+        ctrl @ pow(2) @ wrap(pi) q[2], q[0], q[1];
     """).to_qco()
     original = program.ir
-    expected = QuantumCircuit(2)
-    expected.x(1)
-    expected.cry(np.pi, 1, 0)
+    expected = QuantumCircuit(3)
+    expected.x([1, 2])
+    expected.mcry(np.pi, [2, 1], 0)
     matrix = Operator(expected).data
     np.testing.assert_allclose(simulate(program), matrix[:, 0], atol=1e-12)
     np.testing.assert_allclose(build_functionality(program), matrix, atol=1e-12)
-    assert sample(program, shots=4, seed=71) == {"11": 4}
+    assert sample(program, shots=4, seed=71) == {"111": 4}
     assert program.ir == original
 
 

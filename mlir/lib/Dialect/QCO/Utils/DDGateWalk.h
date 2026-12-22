@@ -14,6 +14,7 @@
 #include "dd/Package.hpp"
 #include "dd/Package_fwd.hpp"
 #include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
+#include "mqt/Dialect/QCO/Utils/Matrix.h"
 #include "mqt/Dialect/QCO/Utils/VerificationTypes.h"
 
 #include "mlir/Dialect/Func/IR/FuncOps.h"
@@ -28,7 +29,6 @@
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/Error.h"
 
-#include <complex>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -52,15 +52,19 @@ dd::WorkerBudget& workerBudget();
 /// Control indices refer to positive controls. All ranges are borrowed until
 /// the callback returns.
 struct DDGate {
-  using Builder = llvm::Expected<dd::MatrixDD> (*)(dd::Package&,
-                                                   ArrayRef<double>,
-                                                   ArrayRef<dd::Qubit>,
-                                                   ArrayRef<dd::Qubit>);
+  using Builder = ArrayRef<Complex> (*)(ArrayRef<double>,
+                                        SmallVectorImpl<Complex>&);
   Builder build = nullptr;
   ArrayRef<double> parameters;
-  ArrayRef<std::complex<double>> matrix;
+  ArrayRef<Complex> matrix;
   ArrayRef<dd::Qubit> targets;
   ArrayRef<dd::Qubit> controls;
+
+  /// Borrow fixed matrices and materialize parameterized gates in storage.
+  [[nodiscard]] ArrayRef<Complex>
+  getMatrix(SmallVectorImpl<Complex>& storage) const {
+    return build != nullptr ? build(parameters, storage) : matrix;
+  }
 
   /// Build the gate on its current wires, without registering a root.
   [[nodiscard]] llvm::Expected<dd::MatrixDD> getDD(dd::Package& package) const;
