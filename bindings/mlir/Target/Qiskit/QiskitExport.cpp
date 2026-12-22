@@ -3046,6 +3046,11 @@ exportCircuitImpl(mlir::QCProgram program, const mlir::CompilerTarget* target,
     if (!external.isExternal() || !calledGates.contains(external.getName())) {
       continue;
     }
+    if (use == TargetUse::QPY && target == nullptr) {
+      throw std::runtime_error(
+          "QPY export of opaque native calls requires a target that defines "
+          "the gate");
+    }
     if (payload == nullptr ||
         payload->format().id != mlir::mqt::QPY_FORMAT_ID) {
       throw std::runtime_error("Opaque native calls require QPY serialization");
