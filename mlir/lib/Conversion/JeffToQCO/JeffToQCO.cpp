@@ -58,6 +58,7 @@
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/JSON.h"
@@ -577,47 +578,75 @@ static SmallVector<Region*, 2> booleanBranches(jeff::SwitchOp op) {
 /// Resolve the reference represented by a forwarded or updated classical array.
 static Value forwardedRegister(Value value, Block& block, ValueRange inputs,
                                ConversionPatternRewriter& rewriter) {
-  while (auto* update = value.getDefiningOp()) {
-    // For conversion requires stack-array results to retain their input
-    // storage.
-    if (auto loop = dyn_cast<jeff::ForOp>(update);
-        loop && isa<MemRefType>(getClassicalStorageType(value.getType()))) {
-      value = loop.getInValues()[cast<OpResult>(value).getResultNumber()];
-      continue;
+  // Every path must reach the same storage. Visit each value once, even
+  // when both branches of a sequence of switches forward the same input.
+  llvm::SmallSetVector<Value, 8> pending;
+  pending.insert(value);
+  Value storage;
+  for (size_t i = 0; i < pending.size(); ++i) {
+    auto current = pending[i];
+    if (auto result = dyn_cast<OpResult>(current)) {
+      auto* owner = result.getOwner();
+      const auto index = result.getResultNumber();
+      if (isa<jeff::IntArraySetIndexOp, jeff::FloatArraySetIndexOp>(owner)) {
+        pending.insert(owner->getOperand(0));
+        continue;
+      }
+      if (auto loop = dyn_cast<jeff::ForOp>(owner)) {
+        // Check the zero-trip path as well as the loop body.
+        pending.insert(loop.getInValues()[index]);
+        pending.insert(
+            loop.getBody().front().getTerminator()->getOperand(index));
+        continue;
+      }
+      if (auto loop = dyn_cast<jeff::WhileOp>(owner)) {
+        // The condition yields the exit tuple after its predicate. The
+        // while conversion checks the backedge separately.
+        pending.insert(
+            loop.getBefore().front().getTerminator()->getOperand(index + 1));
+        continue;
+      }
+      if (auto selection = dyn_cast<jeff::SwitchOp>(owner)) {
+        auto branches = booleanBranches(selection);
+        if (branches.empty()) {
+          return {};
+        }
+        for (auto* region : branches) {
+          pending.insert(region->front().getTerminator()->getOperand(index));
+        }
+        continue;
+      }
     }
-    if (!isa<jeff::IntArraySetIndexOp, jeff::FloatArraySetIndexOp>(update)) {
-      break;
+
+    Value reference;
+    if (auto argument = dyn_cast<BlockArgument>(current)) {
+      auto* body = argument.getOwner();
+      const auto index = argument.getArgNumber();
+      if (body == &block) {
+        reference = inputs[index];
+      } else if (auto loop = dyn_cast<jeff::ForOp>(body->getParentOp())) {
+        // The induction variable precedes the carried arrays.
+        pending.insert(loop.getInValues()[index - 1]);
+        continue;
+      } else if (auto loop = dyn_cast<jeff::WhileOp>(body->getParentOp())) {
+        pending.insert(loop.getInValues()[index]);
+        continue;
+      } else if (auto selection =
+                     dyn_cast<jeff::SwitchOp>(body->getParentOp())) {
+        pending.insert(selection.getInValues()[index]);
+        continue;
+      }
+    } else {
+      reference = rewriter.getRemappedValue(current);
     }
-    value = update->getOperand(0);
-  }
-  if (auto argument = dyn_cast<BlockArgument>(value);
-      argument && argument.getOwner() == &block) {
-    return inputs[argument.getArgNumber()];
-  }
-  if (auto selection = value.getDefiningOp<jeff::SwitchOp>()) {
-    auto branches = booleanBranches(selection);
-    if (branches.empty()) {
+    if (!reference ||
+        !isa<cbit::RegisterType, MemRefType>(reference.getType()) ||
+        (storage && storage != reference)) {
       return {};
     }
-    // Boolean cases are exhaustive. Resolve their common input before
-    // following it into the enclosing region.
-    Value input;
-    const auto resultIndex = cast<OpResult>(value).getResultNumber();
-    for (auto* region : branches) {
-      auto reference = forwardedRegister(
-          region->front().getTerminator()->getOperand(resultIndex),
-          region->front(), selection.getInValues(), rewriter);
-      if (!reference || (input && input != reference)) {
-        return {};
-      }
-      input = reference;
-    }
-    return forwardedRegister(input, block, inputs, rewriter);
+    storage = reference;
   }
-  auto mapped = rewriter.getRemappedValue(value);
-  return mapped && isa<cbit::RegisterType, MemRefType>(mapped.getType())
-             ? mapped
-             : Value{};
+  return storage;
 }
 
 /// Keep the entire initializer so export can recover a literal or zero array.

@@ -1626,6 +1626,41 @@ TEST(JeffRoundTripRegressionTest, PreservesLiveOldArrayValues) {
   EXPECT_EQ(histogram->at("10"), 1);
 }
 
+TEST_F(JeffRoundTripTest, PreservesArrayAfterUpdatingForwardedSwitchResult) {
+  auto program = parseSourceString<ModuleOp>(R"mlir(
+    module attributes {jeff.entrypoint = 0 : ui16, jeff.strings = ["main"]} {
+      func.func @main() -> (tensor<2xi1>, tensor<2xi1>) {
+        %initial = jeff.int_array_const1([true, false]) : tensor<2xi1>
+        %false = jeff.int_const1(false) : i1
+        %selected = jeff.switch (%false, %initial) : (i1, tensor<2xi1>) -> (tensor<2xi1>)
+        case 0 args(%input) {
+          %zero = jeff.int_const32(0) : i32
+          %one = jeff.int_const32(1) : i32
+          %out = jeff.for %i = %zero to %one step %one args(%array = %input)
+              -> (tensor<2xi1>) : i32 {
+            jeff.yield %array : tensor<2xi1>
+          }
+          jeff.yield %out : tensor<2xi1>
+        }
+        default args(%input) {
+          jeff.yield %input : tensor<2xi1>
+        }
+        %index = jeff.int_const32(0) : i32
+        %updated = jeff.int_array_set_index(%index) %selected %false
+            : i32, tensor<2xi1>, i1 -> tensor<2xi1>
+        return %updated, %initial : tensor<2xi1>, tensor<2xi1>
+      }
+    })mlir",
+                                             context.get());
+  ASSERT_TRUE(program);
+  ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
+  ASSERT_TRUE(succeeded(verify(*program)));
+  auto counts = qco::sample(mlir::mqt::getEntryPoint(*program), 1, 1);
+  ASSERT_TRUE(succeeded(counts));
+  ASSERT_EQ(counts->size(), 1U);
+  EXPECT_EQ(counts->begin()->first, "0100");
+}
+
 TEST(JeffRoundTripRegressionTest,
      ReadsAndWritesRegistersInsideConvertedRegions) {
   MLIRContext context;
@@ -1677,6 +1712,115 @@ TEST(JeffRoundTripRegressionTest,
   auto counts = qco::sample(program->lookupSymbol<func::FuncOp>("main"), 1, 1);
   ASSERT_TRUE(succeeded(counts));
   EXPECT_EQ(counts->at("110"), 1);
+}
+
+TEST_F(JeffRoundTripTest, UpdatesCapturedRegisterAcrossNestedLoops) {
+  auto program = parseSourceString<ModuleOp>(R"mlir(
+    func.func @main() -> !cbit.reg<2> attributes {mqt.entry_point} {
+      %out = cbit.alloc(#cbit.init<zero>) : !cbit.reg<2>
+      %zero = arith.constant 0 : index
+      %one = arith.constant 1 : index
+      %two = arith.constant 2 : index
+      %true = arith.constant true
+      %false = arith.constant false
+      %outer = scf.while (%again = %true) : (i1) -> i1 {
+        scf.condition(%again) %again : i1
+      } do {
+      ^bb0(%start: i1):
+        %inner = scf.while (%next = %start, %bit = %true) : (i1, i1) -> i1 {
+          scf.condition(%next) %bit : i1
+        } do {
+        ^bb0(%value: i1):
+          scf.for %i = %zero to %two step %one {
+            cbit.store %value, %out[%i] : !cbit.reg<2>
+          }
+          scf.yield %false, %false : i1, i1
+        }
+        scf.yield %false : i1
+      }
+      return %out : !cbit.reg<2>
+    }
+  )mlir",
+                                             context.get());
+  ASSERT_TRUE(program);
+  ASSERT_TRUE(succeeded(convertQCOToJeff(*program)));
+  program = deserialize(context.get(), serialize(*program));
+  ASSERT_TRUE(program);
+  ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
+  ASSERT_TRUE(succeeded(verify(*program)));
+  auto counts = qco::sample(mlir::mqt::getEntryPoint(*program), 1, 1);
+  ASSERT_TRUE(succeeded(counts));
+  EXPECT_EQ(counts->at("11"), 1);
+}
+
+TEST_F(JeffRoundTripTest, SharesForwardedRegisterWithOriginalAllocation) {
+  auto program = parseSourceString<ModuleOp>(R"mlir(
+    func.func @main() -> !cbit.reg<3> attributes {mqt.entry_point} {
+      %out = cbit.alloc(#cbit.init<zero>) : !cbit.reg<3>
+      %zero = arith.constant 0 : index
+      %one = arith.constant 1 : index
+      %two = arith.constant 2 : index
+      %true = arith.constant true
+      %result = scf.for %i = %zero to %two step %one
+          iter_args(%reg = %out) -> (!cbit.reg<3>) {
+        cbit.store %true, %reg[%i] : !cbit.reg<3>
+        scf.yield %reg : !cbit.reg<3>
+      }
+      %bit = cbit.load %out[%zero] : !cbit.reg<3>
+      cbit.store %bit, %result[%two] : !cbit.reg<3>
+      return %out : !cbit.reg<3>
+    }
+  )mlir",
+                                             context.get());
+  ASSERT_TRUE(program);
+  for (int round = 0; round < 2; ++round) {
+    ASSERT_TRUE(succeeded(convertQCOToJeff(*program)));
+    program = deserialize(context.get(), serialize(*program));
+    ASSERT_TRUE(program);
+    ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
+    auto counts = qco::sample(mlir::mqt::getEntryPoint(*program), 1, 1);
+    ASSERT_TRUE(succeeded(counts));
+    EXPECT_EQ(counts->at("111"), 1);
+  }
+}
+
+TEST_F(JeffRoundTripTest, ForwardsRegisterThroughWhileAndBranch) {
+  auto program = parseSourceString<ModuleOp>(R"mlir(
+    func.func @main() -> !cbit.reg<2> attributes {mqt.entry_point} {
+      %out = cbit.alloc(#cbit.init<zero>) : !cbit.reg<2>
+      %zero = arith.constant 0 : index
+      %one = arith.constant 1 : index
+      %true = arith.constant true
+      %false = arith.constant false
+      %result:2 = scf.while (%again = %true, %r = %out)
+          : (i1, !cbit.reg<2>) -> (i1, !cbit.reg<2>) {
+        scf.condition(%again) %again, %r : i1, !cbit.reg<2>
+      } do {
+      ^bb0(%start: i1, %reg: !cbit.reg<2>):
+        cbit.store %start, %reg[%zero] : !cbit.reg<2>
+        scf.yield %false, %reg : i1, !cbit.reg<2>
+      }
+      %bit = cbit.load %result#1[%zero] : !cbit.reg<2>
+      %selected = scf.if %bit -> (!cbit.reg<2>) {
+        cbit.store %bit, %out[%one] : !cbit.reg<2>
+        scf.yield %out : !cbit.reg<2>
+      } else {
+        scf.yield %out : !cbit.reg<2>
+      }
+      %second = cbit.load %selected[%one] : !cbit.reg<2>
+      cbit.store %second, %out[%zero] : !cbit.reg<2>
+      return %out : !cbit.reg<2>
+    }
+  )mlir",
+                                             context.get());
+  ASSERT_TRUE(program);
+  ASSERT_TRUE(succeeded(convertQCOToJeff(*program)));
+  program = deserialize(context.get(), serialize(*program));
+  ASSERT_TRUE(program);
+  ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
+  auto counts = qco::sample(mlir::mqt::getEntryPoint(*program), 1, 1);
+  ASSERT_TRUE(succeeded(counts));
+  EXPECT_EQ(counts->at("11"), 1);
 }
 
 TEST_F(JeffRoundTripTest, MovesLoopBodyWithoutCarriedValues) {
