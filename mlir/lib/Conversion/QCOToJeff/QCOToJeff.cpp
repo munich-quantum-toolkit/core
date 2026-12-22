@@ -64,6 +64,7 @@
 #include "mlir/Transforms/DialectConversion.h"
 #include "mlir/Transforms/FoldUtils.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
+#include "mlir/Transforms/Passes.h"
 #include "mlir/Transforms/RegionUtils.h"
 
 #include "llvm/ADT/ArrayRef.h"
@@ -75,6 +76,8 @@
 #include "llvm/Support/JSON.h"
 #include "llvm/Support/raw_ostream.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
@@ -262,45 +265,50 @@ private:
 
 } // namespace
 
-/// Encode the whole normalized ctrl/pow/inv chain in one jeff gate.
-/// The modifier verifier guarantees positional yields and regionless,
-/// memory-effect-free classical support operations.
+/// Encode a chain of controls, integer powers and inverses in one jeff gate.
 static LogicalResult exportGate(IRRewriter& rewriter, UnitaryOpInterface root) {
-  auto controls = root.getInputControls();
-  auto targets = root.getInputTargets();
-  if (controls.size() > MAX_JEFF_CONTROLS) {
-    return root.emitOpError(
-        "control count exceeds the binary jeff gate limit of 255");
-  }
   auto gate = root;
-  auto unwrap = [&] {
+  size_t numControls = 0;
+  bool inverse = false;
+  constexpr double powerOverflow = std::numeric_limits<uint8_t>::max() + 1.;
+  double magnitude = 1.;
+  // Each nested unitary takes every body argument in order. Controls
+  // therefore form a prefix even when an inverse or power encloses them.
+  while (isa<CtrlOp, InvOp, PowOp>(gate.getOperation())) {
+    numControls += gate.getNumControls();
+    if (auto pow = dyn_cast<PowOp>(gate.getOperation())) {
+      const auto exponent = pow.getExponentValue();
+      if (!exponent || !mqt::isIntegerExponent(*exponent)) {
+        return pow.emitOpError("jeff requires an integer exponent");
+      }
+      // A later zero exponent can still make the whole chain an identity.
+      // Bound both factors before multiplying even for very large exponents.
+      const auto factor = std::min(std::abs(*exponent), powerOverflow);
+      magnitude = std::min(magnitude * factor, powerOverflow);
+      if (*exponent < 0) {
+        inverse = !inverse;
+      }
+    } else if (isa<InvOp>(gate)) {
+      inverse = !inverse;
+    }
     auto& body = gate->getRegion(0).front();
     gate = mqt::getSoleBodyUnitary<UnitaryOpInterface>(body);
     if (!gate) {
-      return failure();
+      return root.emitOpError("expected one operation per modifier");
     }
     mqt::hoistSupportingOpsBefore(body, gate, root, rewriter);
-    return success();
-  };
-  if (isa<CtrlOp>(gate) && failed(unwrap())) {
-    return root.emitOpError("expected one controlled operation");
   }
-  uint8_t power = 1;
-  if (auto pow = dyn_cast<PowOp>(gate.getOperation())) {
-    const auto exponent = pow.getExponentValue();
-    if (!exponent || !mqt::isIntegerExponent(*exponent) || *exponent < 0 ||
-        *exponent > std::numeric_limits<uint8_t>::max()) {
-      return pow.emitOpError("jeff requires an integer exponent from 0 to 255");
-    }
-    power = static_cast<uint8_t>(*exponent);
-    if (failed(unwrap())) {
-      return root.emitOpError("expected one powered operation");
-    }
+  if (magnitude == powerOverflow) {
+    return root.emitOpError(
+        "combined power exceeds the binary jeff gate limit of 255");
   }
-  const bool inverse = isa<InvOp>(gate);
-  if (inverse && failed(unwrap())) {
-    return root.emitOpError("expected one inverted operation");
+  const auto power = static_cast<uint8_t>(magnitude);
+  if (numControls > MAX_JEFF_CONTROLS) {
+    return root.emitOpError(
+        "control count exceeds the binary jeff gate limit of 255");
   }
+  auto controls = root.getInputQubits().take_front(numControls);
+  auto targets = root.getInputQubits().drop_front(numControls);
   auto loc = gate.getLoc();
   auto params = gate.getParameters();
   const auto count = static_cast<uint8_t>(controls.size());
@@ -375,6 +383,7 @@ static LogicalResult exportQubits(ModuleOp moduleOp, ExportState& state) {
   IRRewriter rewriter(moduleOp.getContext());
   auto sourceQubit = QubitType::get(moduleOp.getContext());
   auto qubit = jeff::QubitType::get(moduleOp.getContext());
+  SmallVector<Operation*> structuredOps;
   auto result = moduleOp->walk<WalkOrder::PreOrder>([&](Operation* op)
                                                         -> WalkResult {
     rewriter.setInsertionPoint(op);
@@ -419,12 +428,8 @@ static LogicalResult exportQubits(ModuleOp moduleOp, ExportState& state) {
       rewriter.replaceOpWithNewOp<jeff::QubitResetOp>(op, op->getOperand(0));
     } else if (isa<func::FuncOp, func::CallOp, qco::CallOp, qtensor::ExtractOp,
                    IfOp, scf::IfOp, scf::ForOp, scf::WhileOp>(op)) {
-      if (isa<IfOp, scf::IfOp>(op)) {
-        state.capture(op, {&op->getRegion(1), &op->getRegion(0)});
-      } else if (isa<scf::ForOp>(op)) {
-        state.capture(op, {&op->getRegion(0)});
-      } else if (isa<scf::WhileOp>(op)) {
-        state.capture(op, {&op->getRegion(0), &op->getRegion(1)});
+      if (isa<IfOp, scf::IfOp, scf::ForOp, scf::WhileOp>(op)) {
+        structuredOps.push_back(op);
       }
       convertBoundaryTypes(op, sourceQubit, qubit);
       return WalkResult::advance();
@@ -433,7 +438,21 @@ static LogicalResult exportQubits(ModuleOp moduleOp, ExportState& state) {
     }
     return WalkResult::skip();
   });
-  return failure(result.wasInterrupted());
+  if (result.wasInterrupted()) {
+    return failure();
+  }
+  // A later sink can replace a measurement whose bit is used in a region.
+  // Collect captures in preorder once all such replacements are complete.
+  for (auto* op : structuredOps) {
+    if (isa<IfOp, scf::IfOp>(op)) {
+      state.capture(op, {&op->getRegion(1), &op->getRegion(0)});
+    } else if (isa<scf::ForOp>(op)) {
+      state.capture(op, {&op->getRegion(0)});
+    } else {
+      state.capture(op, {&op->getRegion(0), &op->getRegion(1)});
+    }
+  }
+  return success();
 }
 
 /// Collect the final writes to a bit array if no intermediate value escapes.
@@ -1520,12 +1539,20 @@ protected:
     auto moduleOp = getOperation();
     bool hasRegisters = false;
     bool hasPhase = false;
+    bool hasSwitches = false;
     bool hasArrays = false;
+    bool carriesRegisters = false;
     bool needsFolding = false;
     bool mayNeedControlDecomposition = false;
     const auto preflight = moduleOp.walk([&](Operation* op) {
       hasPhase |= isa<GPhaseOp>(op);
+      hasSwitches |= isa<IndexSwitchOp, scf::IndexSwitchOp>(op);
       hasRegisters |= isa<qtensor::AllocOp>(op);
+      carriesRegisters |= op->getNumRegions() != 0 &&
+                          (llvm::any_of(op->getResultTypes(),
+                                        llvm::IsaPred<cbit::RegisterType>) ||
+                           llvm::any_of(op->getOperandTypes(),
+                                        llvm::IsaPred<cbit::RegisterType>));
       hasArrays |=
           isa<memref::AllocaOp, bufferization::MaterializeInDestinationOp>(op);
       // A circuit with only literal parameters needs constant uniquing,
@@ -1557,6 +1584,10 @@ protected:
       signalPassFailure();
       return;
     }
+    // Only Boolean jeff switches round-trip. Lower before converting qubits.
+    if (hasSwitches && failed(qco::lowerIndexSwitches(moduleOp))) {
+      return signalPassFailure();
+    }
     if (hasPhase) {
       mqt::normalizeGlobalPhases(moduleOp);
     }
@@ -1582,6 +1613,16 @@ protected:
     if (failed(inlineHelpers(moduleOp, *this, getAnalysisManager(),
                              borrowsArray))) {
       return signalPassFailure();
+    }
+
+    // Inlining can leave private helpers with no remaining callers.
+    if (llvm::any_of(moduleOp.getOps<func::FuncOp>(),
+                     [](func::FuncOp f) { return f.isPrivate(); })) {
+      OpPassManager cleanup(ModuleOp::getOperationName());
+      cleanup.addPass(createSymbolDCEPass());
+      if (failed(runPipeline(cleanup, moduleOp))) {
+        return signalPassFailure();
+      }
     }
 
     if (hasArrays) {
@@ -1612,6 +1653,10 @@ protected:
         signalPassFailure();
         return;
       }
+    }
+    // A forwarded register and the original allocation refer to the same
+    // storage. Fold invariant arguments and results before collecting captures.
+    if (hasArrays || carriesRegisters) {
       OpPassManager normalization(ModuleOp::getOperationName());
       normalization.addPass(mqt::createStructuredCanonicalizer());
       if (failed(runPipeline(normalization, moduleOp))) {

@@ -30,6 +30,7 @@
 #include "TerminalReadout.h"
 
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
+#include "mlir/IR/SymbolTable.h"
 #include "mlir/Interfaces/ControlFlowInterfaces.h"
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Support/LLVM.h"
@@ -56,6 +57,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -486,8 +488,55 @@ snapshotConnectivity(const qdmi::Device& device, SiteIndices& indices,
   return CompilerTarget::Connectivity::fromCouplings(couplings);
 }
 
+namespace {
+// Read the device property once for both the target and its payload.
+struct CapabilityMetadata {
+  std::optional<llvm::json::Array> capabilities;
+  std::optional<double> dt;
+};
+} // namespace
+
+static Expected<CapabilityMetadata> capabilityMetadata(StringRef text) {
+  constexpr StringLiteral schema = "mqt.payload-capabilities.v1";
+  CapabilityMetadata result;
+  if (!text.contains(schema)) {
+    return result;
+  }
+  auto parsed = llvm::json::parse(metadataText(text));
+  if (!parsed) {
+    return parsed.takeError();
+  }
+  auto* object = parsed->getAsObject();
+  if (object != nullptr && object->getString("schema") != schema) {
+    return result;
+  }
+  auto* entries =
+      object != nullptr ? object->getArray("capabilities") : nullptr;
+  if (entries == nullptr) {
+    return createStringError("Invalid mqt.payload-capabilities.v1 metadata");
+  }
+  result.capabilities.emplace(std::move(*entries));
+  if (const auto* dt = object->get("dt")) {
+    result.dt = dt->getAsNumber();
+    if (!result.dt || !std::isfinite(*result.dt) || *result.dt <= 0.) {
+      return createStringError("Expected positive finite dt in seconds");
+    }
+  }
+  return result;
+}
+
+static Expected<CapabilityMetadata>
+capabilityMetadata(const qdmi::Device& device) {
+  auto metadata = device.queryCustomProperty<std::vector<std::byte>>(
+      qdmi::CustomProperty::Custom3);
+  if (!metadata) {
+    return metadata.takeError();
+  }
+  return capabilityMetadata(metadataText(*metadata));
+}
+
 [[nodiscard]] static Expected<CompilerTarget>
-snapshotCompilerTarget(const qdmi::Device& device,
+snapshotCompilerTarget(const qdmi::Device& device, std::optional<double> dt,
                        bool includeCalibration = true,
                        bool requireSiteNames = false) {
   auto deviceNameResult = device.getName();
@@ -574,11 +623,15 @@ snapshotCompilerTarget(const qdmi::Device& device,
   }
   return CompilerTarget::create(
       std::move(sites), std::move(*connectivity), std::move(*operations),
-      std::move(*durationUnit), std::move(deviceName));
+      std::move(*durationUnit), std::move(deviceName), dt);
 }
 
 Expected<CompilerTarget> compilerTargetFromDevice(const qdmi::Device& device) {
-  return snapshotCompilerTarget(device);
+  auto metadata = capabilityMetadata(device);
+  if (!metadata) {
+    return metadata.takeError();
+  }
+  return snapshotCompilerTarget(device, metadata->dt);
 }
 
 static std::mutex qpyMutex;
@@ -752,9 +805,10 @@ payloadSpecificationForProgramFormat(QDMI_Program_Format format) {
       "MQT compiler cannot emit the requested QDMI program format");
 }
 
-Expected<PayloadSpecification>
-parsePayloadCapabilities(StringRef text, const PayloadSpecification& baseline) {
-  const auto unreported = [&] {
+static Expected<PayloadSpecification>
+applyPayloadCapabilities(const CapabilityMetadata& metadata,
+                         const PayloadSpecification& baseline) {
+  if (!metadata.capabilities) {
     std::vector<ProgramCapability> capabilities;
     for (const auto& capability : baseline.capabilities()) {
       if (!isControlFlowCapability(capability.id) &&
@@ -764,32 +818,12 @@ parsePayloadCapabilities(StringRef text, const PayloadSpecification& baseline) {
     }
     return PayloadSpecification::create(baseline.format(),
                                         std::move(capabilities));
-  };
-  text = metadataText(text);
-  constexpr StringLiteral schema = "mqt.payload-capabilities.v1";
-  if (!text.contains(schema)) {
-    return unreported();
   }
   const auto invalid = [] {
     return createStringError("Invalid mqt.payload-capabilities.v1 metadata");
   };
-  auto parsed = llvm::json::parse(text);
-  if (!parsed) {
-    return parsed.takeError();
-  }
-  const auto* object = parsed->getAsObject();
-  if (object == nullptr) {
-    return invalid();
-  }
-  if (object->getString("schema") != schema) {
-    return unreported();
-  }
-  const auto* entries = object->getArray("capabilities");
-  if (entries == nullptr) {
-    return invalid();
-  }
   std::vector<ProgramCapability> capabilities;
-  for (const auto& entry : *entries) {
+  for (const auto& entry : *metadata.capabilities) {
     const auto* fields = entry.getAsObject();
     if (fields == nullptr) {
       return invalid();
@@ -834,6 +868,15 @@ parsePayloadCapabilities(StringRef text, const PayloadSpecification& baseline) {
   return baseline.restrictCapabilities(*reported);
 }
 
+Expected<PayloadSpecification>
+parsePayloadCapabilities(StringRef text, const PayloadSpecification& baseline) {
+  auto metadata = capabilityMetadata(text);
+  if (!metadata) {
+    return metadata.takeError();
+  }
+  return applyPayloadCapabilities(*metadata, baseline);
+}
+
 static Expected<TargetEnvironment>
 snapshotTargetEnvironment(const qdmi::Device& device,
                           std::optional<QDMI_Program_Format> format,
@@ -876,16 +919,15 @@ snapshotTargetEnvironment(const qdmi::Device& device,
   if (!payload) {
     return payload.takeError();
   }
-  auto metadata = device.queryCustomProperty<std::vector<std::byte>>(
-      qdmi::CustomProperty::Custom3);
+  auto metadata = capabilityMetadata(device);
   if (!metadata) {
     return metadata.takeError();
   }
-  payload = parsePayloadCapabilities(metadataText(*metadata), *payload);
+  payload = applyPayloadCapabilities(*metadata, *payload);
   if (!payload) {
     return payload.takeError();
   }
-  auto target = snapshotCompilerTarget(device, includeCalibration,
+  auto target = snapshotCompilerTarget(device, metadata->dt, includeCalibration,
                                        *format == QDMI_PROGRAM_FORMAT_IQMJSON);
   if (!target) {
     return target.takeError();
@@ -938,6 +980,9 @@ validateHardwareCompatibility(const TargetEnvironment& compiled,
                 2 * std::max(lhs.couplings().size(), rhs.couplings().size()));
   if (!sameConnectivity) {
     return incompatible("connectivity differs");
+  }
+  if (lhs.dt() != rhs.dt()) {
+    return incompatible("sample periods differ");
   }
   const auto& lhsUnit = lhs.durationUnit();
   const auto& rhsUnit = rhs.durationUnit();
@@ -1076,6 +1121,24 @@ CompiledProgram::serialize(QCProgram program,
   return serializeAttached(std::move(program), environment, options);
 }
 
+static bool hasNativeCallAfterMeasurement(func::FuncOp entry) {
+  bool measured = false;
+  SymbolTableCollection symbols;
+  const auto result = entry.walk([&](Operation* op) {
+    if (isa<qc::MeasureOp>(op)) {
+      measured = true;
+    } else if (auto call = dyn_cast<func::CallOp>(op); measured && call) {
+      auto callee = symbols.lookupNearestSymbolFrom<func::FuncOp>(
+          call, call.getCalleeAttr());
+      if (callee && callee.isExternal()) {
+        return WalkResult::interrupt();
+      }
+    }
+    return WalkResult::advance();
+  });
+  return result.wasInterrupted();
+}
+
 Expected<CompiledProgram>
 CompiledProgram::serializeAttached(QCProgram program,
                                    const TargetEnvironment& environment,
@@ -1103,7 +1166,9 @@ CompiledProgram::serializeAttached(QCProgram program,
     } else {
       populateQCCleanupPipeline(pm);
     }
-    if (mayContain<BranchOpInterface, RegionBranchOpInterface>(
+    // IQM validates measurement-controlled rotations during emission.
+    if (output != ProgramFormat::IQMJSON &&
+        mayContain<BranchOpInterface, RegionBranchOpInterface>(
             program.module())) {
       pm.addPass(mqt::createLegalizeControlFlow());
     }
@@ -1126,15 +1191,23 @@ CompiledProgram::serializeAttached(QCProgram program,
       break;
     }
   }
-  std::optional<ResultLayout> layout;
-  auto normalized = normalizeTerminalReadout(entry);
-  if (!normalized) {
-    return normalized.takeError();
-  }
-  if (*normalized && !(*normalized)->isIdentity()) {
-    layout = std::move(**normalized);
+  auto layout = normalizeTerminalReadout(entry);
+  if (!layout && output != ProgramFormat::IQMJSON &&
+      hasNativeCallAfterMeasurement(entry)) {
+    return createStringError(
+        "native calls after measurements require static terminal readout "
+        "and cannot reuse a measured qubit");
   }
   Expected<std::string> payload = [&]() -> Expected<std::string> {
+    if (output == ProgramFormat::IQMJSON) {
+      auto json = exportIQMJSON(program.module(), environment.target(),
+                                layout ? nullptr : &layout.emplace());
+      if (failed(json)) {
+        return diagnostics.takeError(
+            std::make_error_code(std::errc::invalid_argument));
+      }
+      return std::move(json->source);
+    }
     if (*format == QDMI_PROGRAM_FORMAT_QPY) {
       const auto exporters = availableQPYExporters();
       if (exporters.writer == nullptr) {
@@ -1167,7 +1240,7 @@ CompiledProgram::serializeAttached(QCProgram program,
     size_t extraBits = 0;
     auto exported =
         finishQCExport(std::move(program), *output, environment, options,
-                       resultWidth && !*normalized ? &extraBits : nullptr);
+                       resultWidth && !layout ? &extraBits : nullptr);
     if (failed(exported)) {
       return diagnostics.takeError(
           std::make_error_code(std::errc::invalid_argument));
@@ -1181,14 +1254,14 @@ CompiledProgram::serializeAttached(QCProgram program,
       }
       return std::move(qasm->source);
     }
-    if (auto* json = std::get_if<IQMJSONProgram>(&*exported)) {
-      return std::move(json->source);
-    }
     return serializeQIR(std::move(std::get<QIRProgram>(*exported)),
                         environment.payloadSpecification().format().encoding);
   }();
   if (!payload) {
     return payload.takeError();
+  }
+  if (layout && layout->isIdentity()) {
+    layout.reset();
   }
   return CompiledProgram(environment, std::move(*payload), *format,
                          std::move(layout), resultWidth);

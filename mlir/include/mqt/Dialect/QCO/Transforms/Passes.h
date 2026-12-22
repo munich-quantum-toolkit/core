@@ -37,6 +37,9 @@ class Operation;
 
 namespace mlir::qco {
 
+/// Lower SCF and QCO index switches to nested Boolean branches.
+[[nodiscard]] LogicalResult lowerIndexSwitches(ModuleOp moduleOp);
+
 /// Normalize private helpers to positional borrows by moving fresh storage
 /// and returned views to the caller.
 [[nodiscard]] LogicalResult normalizeQuantumReturns(ModuleOp moduleOp);

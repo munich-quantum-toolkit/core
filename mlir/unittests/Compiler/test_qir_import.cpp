@@ -21,6 +21,9 @@
 
 #include "llvm/Support/Error.h"
 #include "llvm/Support/LogicalResult.h"
+#include "llvm/Support/MemoryBuffer.h"
+#include "llvm/Support/SMLoc.h"
+#include "llvm/Support/SourceMgr.h"
 
 #include <initializer_list>
 #include <optional>
@@ -109,7 +112,7 @@ b[0] = measure q[0];
   EXPECT_EQ(roundTrip(roundTrip(*assembly)), roundTrip(*assembly));
 }
 
-TEST(QIRImport, RoundTripsTargetMeasurementNames) {
+TEST(QIRImport, RoundTripsTargetGateNames) {
   using Target = mlir::CompilerTarget;
   using Capability = Target::OperationCapability;
   const auto format = mlir::ProgramFormat::QIRBase;
@@ -125,7 +128,7 @@ TEST(QIRImport, RoundTripsTargetMeasurementNames) {
     SCOPED_TRACE(name);
     const auto target =
         value(Target::forGateSet(Target::NativeOperations::fromOperations({
-            value(Capability::create("u", 1, 3)),
+            value(Capability::create("r", 1, 2)),
             value(Capability::create(name, 1, 0, {}, std::nullopt, std::nullopt,
                                      {}, "measure")),
         })));
@@ -133,9 +136,189 @@ TEST(QIRImport, RoundTripsTargetMeasurementNames) {
         mlir::runDefaultPipeline(input.copy(), format, {target, payload}));
     const auto ir =
         value(std::move(std::get<mlir::QIRProgram>(output)).intoLLVMIR());
+    EXPECT_NE(ir.find("call void @__quantum__qis__r__body(double "),
+              std::string::npos);
     EXPECT_NE(ir.find(expected), std::string::npos);
     EXPECT_EQ(sampleQIR(roundTrip(ir)), std::vector<std::string>(4, "1"));
   }
+}
+
+TEST(QIRImport, ImportsPhasedRotationAdjoint) {
+  // The phase selects Y. Its inverse quarter turn maps |+> to |0>.
+  constexpr auto source = R"llvm(
+define void @main() #0 {
+  call void @__quantum__qis__h__body(ptr null)
+  call void @__quantum__qis__r__adj(double 0x3FF921FB54442D18, double 0x3FF921FB54442D18, ptr null)
+  call void @__quantum__qis__mz__body(ptr null, ptr null)
+  call void @__quantum__rt__result_record_output(ptr null, ptr null)
+  ret void
+}
+declare void @__quantum__qis__h__body(ptr)
+declare void @__quantum__qis__r__adj(double, double, ptr)
+declare void @__quantum__qis__mz__body(ptr, ptr)
+declare void @__quantum__rt__result_record_output(ptr, ptr)
+attributes #0 = { "entry_point" }
+)llvm";
+  EXPECT_EQ(sampleQIR(roundTrip(source)), std::vector<std::string>(4, "0"));
+}
+
+TEST(QIRImport, ImportsPauliRotations) {
+  // Quarter turns about X, Z and Y take the Bloch vector from +Z to -Y,
+  // then to +X and finally to -Z. The identity leaves it unchanged.
+  constexpr auto source = R"llvm(
+define void @main() #0 {
+  call void @__quantum__qis__r__body(i2 1, double 0x3FF921FB54442D18, ptr null)
+  call void @__quantum__qis__r__body(i2 0, double 0x400921FB54442D18, ptr null)
+  call void @__quantum__qis__r__adj(i2 2, double 0xBFF921FB54442D18, ptr null)
+  call void @__quantum__qis__r__body(i2 3, double 0x3FF921FB54442D18, ptr null)
+  call void @__quantum__qis__mz__body(ptr null, ptr null)
+  call void @__quantum__rt__result_record_output(ptr null, ptr null)
+  ret void
+}
+declare void @__quantum__qis__r__body(i2, double, ptr)
+declare void @__quantum__qis__r__adj(i2, double, ptr)
+declare void @__quantum__qis__mz__body(ptr, ptr)
+declare void @__quantum__rt__result_record_output(ptr, ptr)
+attributes #0 = { "entry_point" }
+)llvm";
+  const auto ir = roundTrip(source);
+  ASSERT_FALSE(ir.empty());
+  EXPECT_EQ(sampleQIR(ir), std::vector<std::string>(4, "1"));
+  expectImportError(replaceAll(source, "i2", "i8"), "__quantum__qis__r__body");
+  expectImportError(replaceAll(source, "__r__", "__prx__"),
+                    "requires double parameters");
+}
+
+TEST(QIRImport, InfersAdaptiveProfileForMeasurementDependentRotations) {
+  const auto check = [](const char* rotation) {
+    SCOPED_TRACE(rotation);
+    const auto source = std::string{R"llvm(
+define void @main() #0 {
+  call void @__quantum__qis__h__body(ptr null)
+  call void @__quantum__qis__mz__body(ptr null, ptr null)
+  %bit = call i1 @__quantum__qis__read_result__body(ptr null)
+)llvm"} + rotation + R"llvm(
+  call void @__quantum__qis__mz__body(ptr null, ptr null)
+  call void @__quantum__rt__result_record_output(ptr null, ptr null)
+  ret void
+}
+declare void @__quantum__qis__h__body(ptr)
+declare void @__quantum__qis__r__body(i2, double, ptr)
+declare void @__quantum__qis__mz__body(ptr, ptr)
+declare i1 @__quantum__qis__read_result__body(ptr)
+declare void @__quantum__rt__result_record_output(ptr, ptr)
+attributes #0 = { "entry_point" }
+)llvm";
+    llvm::SourceMgr buffer;
+    buffer.AddNewSourceBuffer(llvm::MemoryBuffer::getMemBuffer(source),
+                              llvm::SMLoc());
+    auto profile = mlir::QIRProfile::Base;
+    auto program =
+        mlir::parseCompilerInput(buffer, mlir::createCompilerContext(),
+                                 mlir::InputFormat::QIR, &profile);
+    ASSERT_TRUE(mlir::succeeded(program));
+    ASSERT_EQ(profile, mlir::QIRProfile::Adaptive);
+    auto qir = std::move(std::get<mlir::QCProgram>(*program)).intoQIR(profile);
+    ASSERT_TRUE(mlir::succeeded(qir));
+    auto ir = std::move(*qir).intoLLVMIR();
+    ASSERT_TRUE(mlir::succeeded(ir));
+    EXPECT_EQ(sampleQIR(*ir), std::vector<std::string>(4, "1"));
+  };
+  // Y flips a measured zero, Z preserves a measured one.
+  check(R"llvm(
+  %axis = select i1 %bit, i2 2, i2 3
+  call void @__quantum__qis__r__body(i2 %axis, double 0x400921FB54442D18, ptr null)
+)llvm");
+  // A computed axis selects X for a measured zero and I for a one.
+  check(R"llvm(
+  %low = zext i1 %bit to i2
+  %axis = xor i2 %low, 1
+  call void @__quantum__qis__r__body(i2 %axis, double 0x400921FB54442D18, ptr null)
+)llvm");
+  // Rotate by pi around X only for a measured zero.
+  check(R"llvm(
+  %angle = select i1 %bit, double 0.0, double 0x400921FB54442D18
+  call void @__quantum__qis__r__body(i2 1, double %angle, ptr null)
+)llvm");
+}
+
+TEST(QIRImport, ImportsTargetGateNamesAndControlledPulsePhases) {
+  // GPI(0) is exactly X. Its controlled adjoint leaves |++> unchanged.
+  // After the Hadamards, GPI2(0) and SXdg cancel up to a global phase.
+  // Two square roots of iSWAP move the final excitation to the second qubit.
+  constexpr std::string_view program = R"llvm(
+define void @main() #0 {
+  call void @__quantum__qis__h__body(ptr null)
+  call void @__quantum__qis__h__body(ptr inttoptr (i64 1 to ptr))
+  %controls = call ptr @__quantum__rt__array_create_1d(i32 8, i64 1)
+  %control = call ptr @__quantum__rt__array_get_element_ptr_1d(ptr %controls, i64 0)
+  store ptr null, ptr %control
+  %payload = call ptr @__quantum__rt__tuple_create(i64 16)
+  store double 0.0, ptr %payload
+  %target = getelementptr { double, ptr }, ptr %payload, i32 0, i32 1
+  store ptr inttoptr (i64 1 to ptr), ptr %target
+  call void @__quantum__qis__gpi__ctladj(ptr %controls, ptr %payload)
+  call void @__quantum__qis__h__body(ptr null)
+  call void @__quantum__qis__h__body(ptr inttoptr (i64 1 to ptr))
+  call void @__quantum__qis__gpi2__body(double 0.0, ptr null)
+  call void @__quantum__qis__sxdg__body(ptr null)
+  call void @__quantum__qis__gpi__body(double 0.0, ptr null)
+  call void @__quantum__qis__zz__body(double 0.5, ptr null, ptr inttoptr (i64 1 to ptr))
+  call void @__quantum__qis__sqrt_iswap__body(ptr null, ptr inttoptr (i64 1 to ptr))
+  call void @__quantum__qis__sqrt_iswap__body(ptr null, ptr inttoptr (i64 1 to ptr))
+  call void @__quantum__qis__mz__body(ptr null, ptr null)
+  call void @__quantum__qis__mz__body(ptr inttoptr (i64 1 to ptr), ptr inttoptr (i64 1 to ptr))
+  call void @__quantum__rt__result_record_output(ptr null, ptr null)
+  call void @__quantum__rt__result_record_output(ptr inttoptr (i64 1 to ptr), ptr null)
+  ret void
+}
+declare void @__quantum__qis__h__body(ptr)
+declare ptr @__quantum__rt__array_create_1d(i32, i64)
+declare ptr @__quantum__rt__array_get_element_ptr_1d(ptr, i64)
+declare ptr @__quantum__rt__tuple_create(i64)
+declare void @__quantum__qis__gpi__ctladj(ptr, ptr)
+declare void @__quantum__qis__gpi2__body(double, ptr)
+declare void @__quantum__qis__sxdg__body(ptr)
+declare void @__quantum__qis__gpi__body(double, ptr)
+declare void @__quantum__qis__zz__body(double, ptr, ptr)
+declare void @__quantum__qis__sqrt_iswap__body(ptr, ptr)
+declare void @__quantum__qis__mz__body(ptr, ptr)
+declare void @__quantum__rt__result_record_output(ptr, ptr)
+attributes #0 = { "entry_point" "required_num_qubits"="2" "required_num_results"="2" }
+)llvm";
+  const auto output = roundTrip(program, mlir::PayloadEncoding::Text,
+                                mlir::QIRProfile::Adaptive);
+  // The QIR records report the first qubit before the second.
+  EXPECT_EQ(sampleQIR(output), std::vector<std::string>(4, "01"));
+}
+
+TEST(QIRImport, PreservesDirectControlsOnTargetGateNames) {
+  // CV and the adjoint of CSXdg flip the second qubit. It then controls
+  // a phase of pi between Hadamards, which clears the first qubit.
+  constexpr std::string_view program = R"llvm(
+define void @main() #0 {
+  call void @__quantum__qis__x__body(ptr null)
+  call void @__quantum__qis__cv__body(ptr null, ptr inttoptr (i64 1 to ptr))
+  call void @__quantum__qis__csxdg__adj(ptr null, ptr inttoptr (i64 1 to ptr))
+  call void @__quantum__qis__h__body(ptr null)
+  call void @__quantum__qis__cphase__body(double 0x400921FB54442D18, ptr inttoptr (i64 1 to ptr), ptr null)
+  call void @__quantum__qis__h__body(ptr null)
+  call void @__quantum__qis__mz__body(ptr null, ptr null)
+  call void @__quantum__qis__mz__body(ptr inttoptr (i64 1 to ptr), ptr inttoptr (i64 1 to ptr))
+  call void @__quantum__rt__result_record_output(ptr null, ptr null)
+  call void @__quantum__rt__result_record_output(ptr inttoptr (i64 1 to ptr), ptr null)
+  ret void
+}
+declare void @__quantum__qis__x__body(ptr)
+declare void @__quantum__qis__cv__body(ptr, ptr)
+declare void @__quantum__qis__csxdg__adj(ptr, ptr)
+declare void @__quantum__qis__h__body(ptr)
+declare void @__quantum__qis__cphase__body(double, ptr, ptr)
+declare void @__quantum__qis__mz__body(ptr, ptr)
+declare void @__quantum__rt__result_record_output(ptr, ptr)
+attributes #0 = { "entry_point" "required_num_qubits"="2" "required_num_results"="2" }
+)llvm";
+  EXPECT_EQ(sampleQIR(roundTrip(program)), std::vector<std::string>(4, "01"));
 }
 
 TEST(QIRImport, RoundTripsControlArraysAndPayloadTuples) {

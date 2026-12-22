@@ -490,6 +490,12 @@ protected:
       patterns.add(+[](qco::PowOp op, PatternRewriter& rewriter) {
         return unrollModifier(op, rewriter);
       });
+      // Expose adjoints while the surrounding gates can still cancel.
+      if (target) {
+        patterns.add(+[](qco::InvOp op, PatternRewriter& rewriter) {
+          return unrollModifier(op, rewriter);
+        });
+      }
       qco::CtrlOp::getOptimizationPatterns(patterns, &getContext());
       qco::InvOp::getLoweringPatterns(patterns, &getContext());
       qco::populateFixedGatePatterns(patterns);

@@ -683,32 +683,6 @@ private:
       auto ones = arith::ConstantIntOp::create(builder, operand.getType(), -1);
       return arith::XOrIOp::create(builder, operand, ones);
     }
-    case frontend::ExpressionKind::BitAnd:
-    case frontend::ExpressionKind::BitOr:
-    case frontend::ExpressionKind::BitXor:
-    case frontend::ExpressionKind::ShiftLeft:
-    case frontend::ExpressionKind::ShiftRight: {
-      auto lhs = emitExpression(expression.lhs);
-      if (!lhs) {
-        return {};
-      }
-      auto rhs = emitExpression(expression.rhs);
-      if (!rhs) {
-        return {};
-      }
-      switch (expression.kind) {
-      case frontend::ExpressionKind::BitAnd:
-        return arith::AndIOp::create(builder, lhs, rhs);
-      case frontend::ExpressionKind::BitOr:
-        return arith::OrIOp::create(builder, lhs, rhs);
-      case frontend::ExpressionKind::BitXor:
-        return arith::XOrIOp::create(builder, lhs, rhs);
-      default:
-        return mqt::buildZeroFillingShift(
-            builder, builder.getLoc(), lhs, rhs,
-            expression.kind == frontend::ExpressionKind::ShiftLeft);
-      }
-    }
     case frontend::ExpressionKind::Negate: {
       auto operand = emitExpression(expression.lhs);
       if (!operand) {
@@ -780,6 +754,11 @@ private:
       }
       return count;
     }
+    case frontend::ExpressionKind::BitAnd:
+    case frontend::ExpressionKind::BitOr:
+    case frontend::ExpressionKind::BitXor:
+    case frontend::ExpressionKind::ShiftLeft:
+    case frontend::ExpressionKind::ShiftRight:
     case frontend::ExpressionKind::Add:
     case frontend::ExpressionKind::Subtract:
     case frontend::ExpressionKind::Multiply:
@@ -794,52 +773,24 @@ private:
       if (!rhs) {
         return {};
       }
-      if (expression.type != frontend::ScalarType::Float &&
-          expression.type != frontend::ScalarType::Angle) {
-        const bool isUnsigned = expression.type == frontend::ScalarType::Uint;
-        if (expression.kind == frontend::ExpressionKind::Divide ||
-            expression.kind == frontend::ExpressionKind::Modulo) {
-          if (expression.kind == frontend::ExpressionKind::Divide) {
-            return isUnsigned
-                       ? arith::DivUIOp::create(builder, lhs, rhs).getResult()
-                       : arith::DivSIOp::create(builder, lhs, rhs).getResult();
-          }
-          return isUnsigned
-                     ? arith::RemUIOp::create(builder, lhs, rhs).getResult()
-                     : arith::RemSIOp::create(builder, lhs, rhs).getResult();
+      const bool isUnsigned = expression.type == frontend::ScalarType::Uint;
+      if (expression.kind == frontend::ExpressionKind::Power) {
+        if (isa<FloatType>(lhs.getType())) {
+          return math::PowFOp::create(builder, lhs, rhs);
         }
-        if (expression.kind == frontend::ExpressionKind::Power) {
-          return emitIntegerPower(lhs, rhs);
-        }
-        // Like explicit integer casts, runtime integer arithmetic wraps at its
-        // width.
-        switch (expression.kind) {
-        case frontend::ExpressionKind::Add:
-          return arith::AddIOp::create(builder, lhs, rhs);
-        case frontend::ExpressionKind::Subtract:
-          return arith::SubIOp::create(builder, lhs, rhs);
-        case frontend::ExpressionKind::Multiply:
-          return arith::MulIOp::create(builder, lhs, rhs);
-        default:
-          llvm_unreachable("not an integer binary expression");
-        }
+        return emitIntegerPower(lhs, rhs);
       }
-      switch (expression.kind) {
-      case frontend::ExpressionKind::Add:
-        return arith::AddFOp::create(builder, lhs, rhs);
-      case frontend::ExpressionKind::Subtract:
-        return arith::SubFOp::create(builder, lhs, rhs);
-      case frontend::ExpressionKind::Multiply:
-        return arith::MulFOp::create(builder, lhs, rhs);
-      case frontend::ExpressionKind::Divide:
-        return arith::DivFOp::create(builder, lhs, rhs);
-      case frontend::ExpressionKind::Modulo:
-        return arith::RemFOp::create(builder, lhs, rhs);
-      case frontend::ExpressionKind::Power:
-        return math::PowFOp::create(builder, lhs, rhs);
-      default:
-        llvm_unreachable("not a floating-point binary expression");
+      if (expression.kind == frontend::ExpressionKind::Modulo) {
+        if (isa<FloatType>(lhs.getType())) {
+          return arith::RemFOp::create(builder, lhs, rhs);
+        }
+        if (isUnsigned) {
+          return arith::RemUIOp::create(builder, lhs, rhs);
+        }
+        return arith::RemSIOp::create(builder, lhs, rhs);
       }
+      return mqt::buildScalarBinary(builder, builder.getLoc(), expression.kind,
+                                    lhs, rhs, isUnsigned);
     }
     }
     llvm_unreachable("unknown scalar expression kind");

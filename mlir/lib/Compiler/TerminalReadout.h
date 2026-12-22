@@ -14,8 +14,6 @@
 
 #include "mlir/IR/BuiltinOps.h"
 
-#include "llvm/Support/Error.h"
-
 #include <optional>
 
 namespace mlir {
@@ -32,12 +30,9 @@ void scheduleTerminalReadout(ModuleOp moduleOp);
 /// Replace terminal measurements and classical stores with dense raw readout.
 ///
 /// Requires static qubits and straight-line terminal CBit register outputs. Raw
-/// slots follow ascending site IDs. Unmeasured output bits must initialize to
-/// zero. Independent native calls precede readout after normalization. Native
-/// calls reusing measured qubits or lacking a terminal-readout schedule return
-/// an error. Other unsupported programs return no layout without diagnostics
-/// or mutation.
-[[nodiscard]] llvm::Expected<std::optional<ResultLayout>>
+/// slots follow ascending site IDs. When no such schedule exists, leave the
+/// program unchanged and return no layout.
+[[nodiscard]] std::optional<ResultLayout>
 normalizeTerminalReadout(func::FuncOp entry);
 
 } // namespace mlir

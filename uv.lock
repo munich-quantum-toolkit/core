@@ -2160,12 +2160,14 @@ cudaq = [
     { name = "cudaq", marker = "python_full_version < '3.15' and ((platform_machine == 'arm64' and sys_platform == 'darwin') or (platform_machine == 'aarch64' and sys_platform == 'linux') or (platform_machine == 'x86_64' and sys_platform == 'linux'))" },
 ]
 pennylane = [
+    { name = "autoray" },
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "packaging" },
     { name = "pennylane" },
 ]
 pennylane2 = [
+    { name = "autoray", marker = "python_full_version >= '3.12' and python_full_version < '3.15'" },
     { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.13'" },
     { name = "packaging" },
     { name = "pennylane2", marker = "python_full_version >= '3.12' and python_full_version < '3.15'" },
@@ -2297,6 +2299,8 @@ typing = [
 
 [package.metadata]
 requires-dist = [
+    { name = "autoray", marker = "python_full_version >= '3.12' and python_full_version < '3.15' and extra == 'pennylane2'" },
+    { name = "autoray", marker = "extra == 'pennylane'" },
     { name = "cudaq", marker = "python_full_version < '3.15' and ((platform_machine == 'arm64' and sys_platform == 'darwin' and extra == 'cudaq') or (platform_machine == 'aarch64' and sys_platform == 'linux' and extra == 'cudaq') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'cudaq'))", specifier = ">=0.17,<1" },
     { name = "nanobind-backend", specifier = ">=1" },
     { name = "numpy", marker = "python_full_version >= '3.13' and extra == 'pennylane'", specifier = ">=2.1" },

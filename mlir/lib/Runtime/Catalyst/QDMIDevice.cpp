@@ -255,7 +255,8 @@ void QDMIDevice::SetBasisState(DataView<int8_t, 1>& state,
 
 Result QDMIDevice::Measure(QubitIdType, std::optional<int32_t>) {
   throw std::runtime_error(
-      "Interactive mid-circuit QDMI measurement is unsupported.");
+      "Catalyst requires an immediate measurement result while QDMI is still "
+      "recording the circuit. Use an ordinary PennyLane QNode for feedback.");
 }
 
 ObsIdType

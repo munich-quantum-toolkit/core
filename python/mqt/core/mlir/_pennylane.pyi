@@ -52,7 +52,7 @@ class Context(_ExecutionContext):
         """Compile a preprocessed tape for this context's target.
 
         Args:
-            tape: Tape with supported native gates and terminal measurements.
+            tape: Tape with supported gates and measurement conditions.
             wires: Program wires in output order; touched wires are measured.
 
         Returns:

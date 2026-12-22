@@ -19,6 +19,7 @@
 #include "nanobind/nanobind.h"
 
 #include "mlir/IR/Value.h"
+#include "mlir/Target/ClassicalExpression.h"
 
 #include "llvm/ADT/APInt.h"
 #include "llvm/ADT/ArrayRef.h"
@@ -76,7 +77,6 @@ struct RegisterReference {
 void validateRegisterName(llvm::StringRef name, llvm::StringSet<>& names,
                           std::string_view kind);
 
-inline constexpr size_t MAX_EXPRESSION_NODES = 16384U;
 inline constexpr size_t MAX_PARAMETER_EXPRESSION_DEPTH = 64U;
 /// Allow expanded synthesis expressions while bounding import and export work.
 inline constexpr size_t MAX_PARAMETER_EXPRESSION_NODES = 32768U;
@@ -283,25 +283,6 @@ enum class ExpressionKind : uint8_t {
   ClassicalRegister,
   Variable,
 };
-enum class BinaryOperation : uint8_t {
-  BitAnd,
-  BitOr,
-  BitXor,
-  LogicAnd,
-  LogicOr,
-  Equal,
-  NotEqual,
-  Less,
-  LessEqual,
-  Greater,
-  GreaterEqual,
-  ShiftLeft,
-  ShiftRight,
-  Add,
-  Subtract,
-  Multiply,
-  Divide,
-};
 enum class UnaryOperation : uint8_t {
   BitNot,
   LogicNot,
@@ -465,7 +446,8 @@ public:
   virtual void addCustomGate(std::string_view name,
                              llvm::ArrayRef<uint32_t> qubits,
                              const std::vector<Parameter>& parameters,
-                             const std::vector<GateModifier>& modifiers) = 0;
+                             const std::vector<GateModifier>& modifiers,
+                             bool materialize) = 0;
   virtual void addMeasure(uint32_t qubit, uint32_t clbit) = 0;
   virtual void addReset(uint32_t qubit) = 0;
   virtual void addDelay(uint32_t qubit, const DelayDuration& duration) = 0;
@@ -485,6 +467,9 @@ public:
   /// Return the completed, owned Python QuantumCircuit.
   [[nodiscard]] virtual nb::object finish() = 0;
 };
+
+/// Resolve an annotated symbolic call once its actual arguments are known.
+[[nodiscard]] nb::object materializeQPYGate(nb::handle operation);
 
 class VersionedTranslation {
 public:
@@ -514,7 +499,8 @@ public:
   virtual void
   registerCustomGate(std::string_view symbol, std::string_view name,
                      const std::vector<std::string>& formalParameters,
-                     std::unique_ptr<CircuitWriter> definition) = 0;
+                     std::unique_ptr<CircuitWriter> definition,
+                     bool forQPY) = 0;
 };
 
 #define MQT_QISKIT_VERSION(minor, minimumPatch, minimum, range)                \

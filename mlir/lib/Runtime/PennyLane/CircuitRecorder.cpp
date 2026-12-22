@@ -16,7 +16,9 @@
 
 #include "Checks.h"
 
+#include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/Block.h"
+#include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/Diagnostics.h"
@@ -104,6 +106,7 @@ CircuitRecorder::wireIndices(llvm::ArrayRef<intptr_t> first,
 }
 
 std::vector<intptr_t> CircuitRecorder::allocate(size_t count) {
+  require(!readout_, "Cannot allocate after a mid-circuit measurement.");
   require(ids_.empty() || builder_, "Cannot allocate after terminal readout.");
   require(count > 0 && count <= static_cast<size_t>(INTPTR_MAX) -
                                     static_cast<size_t>(nextQubit_),
@@ -145,8 +148,11 @@ void CircuitRecorder::release(llvm::ArrayRef<intptr_t> wires) {
     available_.clear();
     ids_.clear();
     touched_.clear();
+    readout_ = {};
     return;
   }
+  require(!readout_,
+          "Cannot release a subset after a mid-circuit measurement.");
   llvm::sort(indices, std::greater<>());
   for (auto index : indices) {
     available_.push_back(qubits_[index]);
@@ -290,15 +296,44 @@ void CircuitRecorder::setBasisState(std::span<const int8_t> state,
   initialState_ = false;
 }
 
+mlir::Value CircuitRecorder::readoutRegister() {
+  if (!readout_) {
+    readout_ = builder_->allocClassicalBitRegister(
+        static_cast<int64_t>(qubits_.size()), "c");
+  }
+  return readout_;
+}
+
+mlir::Value CircuitRecorder::measure(intptr_t wire) {
+  const auto index = wireIndices({wire}).front();
+  initialState_ = false;
+  // A later operation marks this wire for a fresh terminal acquisition.
+  touched_[index] = false;
+  return builder_->measure(qubits_[index], readoutRegister(),
+                           static_cast<int64_t>(index));
+}
+
+void CircuitRecorder::conditional(mlir::Value bit, bool onOne,
+                                  llvm::function_ref<void()> gate) {
+  // PennyLane guards each operation separately, even the two arms of one if.
+  auto branch =
+      mlir::dyn_cast<mlir::scf::IfOp>(builder_->getInsertionBlock()->back());
+  if (!branch || branch.getCondition() != bit) {
+    branch = mlir::scf::IfOp::create(*builder_, bit, true);
+  }
+  const mlir::OpBuilder::InsertionGuard guard(*builder_);
+  builder_->setInsertionPoint(onOne ? branch.thenYield() : branch.elseYield());
+  gate();
+}
+
 bool CircuitRecorder::hasTouchedWires() const {
-  return llvm::is_contained(touched_, true);
+  return readout_ || llvm::is_contained(touched_, true);
 }
 
 mlir::QCProgram CircuitRecorder::takeProgram() {
   require(builder_ != nullptr, "No circuit is available for preparation.");
   auto& builder = *builder_;
-  auto bits = builder.allocClassicalBitRegister(
-      static_cast<int64_t>(qubits_.size()), "c");
+  auto bits = readoutRegister();
   for (size_t i = 0; i < qubits_.size(); ++i) {
     if (touched_[i]) {
       builder.measure(qubits_[i], bits, static_cast<int64_t>(i));

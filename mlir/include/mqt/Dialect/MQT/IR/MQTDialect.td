@@ -65,7 +65,7 @@ def MQTDialect : Dialect {
     must be uniquified, preserving the original gate name on Qiskit export.
     `mqt.parameter_group` optionally preserves the source-level vector
     identity, name, element index, and size of a function input or a lexically
-    bound `scf.for` parameter.
+    bound parameter of a counted `scf.for` or `scf.while` loop.
     `mqt.register_name` records the source-level name of a quantum or classical
     register declaration, including local reference buffers created during
     conversion. Exporters use it for register names and QIR result labels.
@@ -289,6 +289,7 @@ def CompilationTargetAttr : MQTAttr<"CompilationTarget", "compilation_target"> {
     Ordered sites define dense compiler vertices. Connectivity and native
     operation support is unrestricted or explicit. The optional `gate_set`
     marker denotes a target without device sites or placement constraints.
+    `dt` gives seconds per device tick, independently of `duration_unit`.
     Gate-set synthesis preserves the program qubit interface, including idle
     inputs and terminal permutations.
     The target attributes record facts without checking them; `CompilerTarget`
@@ -314,7 +315,8 @@ def CompilationTargetAttr : MQTAttr<"CompilationTarget", "compilation_target"> {
       MQTArrayRefParameter<"CouplingAttr">:$couplings,
       EnumParameter<NativeOperationsKind>:$native_operations,
       MQTArrayRefParameter<"NativeOperationAttr">:$operations,
-      OptionalParameter<"UnitAttr">:$gate_set);
+      OptionalParameter<"UnitAttr">:$gate_set,
+      OptionalParameter<"FloatAttr">:$dt);
   let assemblyFormat = "`<` struct(params) `>`";
 }
 

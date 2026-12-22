@@ -750,34 +750,6 @@ LogicalResult addOutputRecording(LLVM::LLVMFuncOp& main, MLIRContext* ctx,
   return emitOutputRecording(builder, main, outputs);
 }
 
-namespace {
-
-/// Preserve the explicit locus of an IQM scheduling barrier.
-struct ConvertQCBarrierOp final : OpConversionPattern<BarrierOp> {
-  using OpConversionPattern::OpConversionPattern;
-  LogicalResult
-  matchAndRewrite(BarrierOp op, OpAdaptor adaptor,
-                  ConversionPatternRewriter& rewriter) const override {
-    if (!adaptor.getQubits().empty()) {
-      // The internal IQM export uses the barrier spelling also accepted by
-      // the QIR importer. A variable number of operands represents the locus.
-      auto type = LLVM::LLVMFunctionType::get(
-          LLVM::LLVMVoidType::get(getContext()), {}, /*isVarArg=*/true);
-      auto declaration =
-          qir::getOrCreateFunctionDeclaration(rewriter, op, QIR_BARRIER, type);
-      if (!declaration) {
-        return failure();
-      }
-      LLVM::CallOp::create(rewriter, op.getLoc(), declaration,
-                           adaptor.getQubits());
-    }
-    rewriter.eraseOp(op);
-    return success();
-  }
-};
-
-} // namespace
-
 void populateQCToQIRPatterns(RewritePatternSet& patterns,
                              QCToQIRTypeConverter& typeConverter,
                              MLIRContext* ctx, LoweringState& state) {
@@ -791,13 +763,8 @@ void populateQCToQIRPatterns(RewritePatternSet& patterns,
       typeConverter, ctx, state, GPhaseOp::getOperationName(),
       [](size_t) -> StringRef { return QIR_GPHASE; });
   patterns.add<ConvertQCCtrlOp, ConvertQCStaticOp>(typeConverter, ctx, &state);
-  if (state.preserveBarriers) {
-    patterns.add<ConvertQCBarrierOp>(typeConverter, ctx);
-  } else {
-    patterns.add<EraseOp<BarrierOp>>(typeConverter, ctx);
-  }
-  // Controlled bodies are inlined without yields.
-  patterns.add<EraseOp<YieldOp>>(typeConverter, ctx);
+  // Barriers have no QIR counterpart; ctrl bodies are inlined without yields.
+  patterns.add<EraseOp<BarrierOp>, EraseOp<YieldOp>>(typeConverter, ctx);
 }
 
 Value getResultPtr(LoweringState& state, Operation* op,

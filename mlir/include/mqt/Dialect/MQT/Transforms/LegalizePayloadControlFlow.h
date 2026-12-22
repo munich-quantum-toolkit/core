@@ -59,6 +59,15 @@ public:
   [[nodiscard]] static PayloadControlSupport
   forPayload(const PayloadSpecification& payload);
 
+  /// Keep branches and loops but expand switches into Boolean branches.
+  [[nodiscard]] static PayloadControlSupport branchesAndLoops() {
+    PayloadControlSupport support;
+    support.get(PayloadControlFeature::ForwardBranching).usable = true;
+    support.get(PayloadControlFeature::CountedIteration).usable = true;
+    support.get(PayloadControlFeature::ConditionalLoop).usable = true;
+    return support;
+  }
+
   [[nodiscard]] bool supportsIndexedQubits() const { return indexedQubits_; }
 
   /// Keep whole register reads available for constrained comparisons.

@@ -266,6 +266,7 @@ class CompilerTarget:
         native_operations: CompilerTarget.NativeOperations,
         duration_unit: CompilerTarget.DurationUnit | None = None,
         name: str | None = None,
+        dt: float | None = None,
     ) -> None:
         """Create a target with dense site IDs 0..sites-1 or detailed sites."""
 
@@ -624,6 +625,10 @@ class CompilerTarget:
     @property
     def duration_unit(self) -> CompilerTarget.DurationUnit | None:
         """The target timing unit, if available."""
+
+    @property
+    def dt(self) -> float | None:
+        """Seconds per device tick (dt), if known."""
 
     @property
     def placeable_sites(self) -> list[int]:
@@ -1034,7 +1039,8 @@ class QCProgram(Program):
         """Translate a preprocessed PennyLane {py:class}`~pennylane2.core.qscript.QuantumScript` to QC MLIR.
 
         The tape must contain supported native gates after decomposition, measurement
-        basis rotations, and mid-circuit measurement deferral. Touched wires are measured;
+        basis rotations, and deferral of unsupported mid-circuit measurements. Conditions
+        can combine measurements using logical and integer operations. Touched wires are measured;
         untouched wires contribute known zeros. Results follow the supplied wire order
         (the tape's wire order by default).
         PennyLane's terminal measurements are evaluated from these samples by the device.
@@ -1107,11 +1113,11 @@ class QCProgram(Program):
         """
 
     def to_iqm_json(self, target: CompilerTarget, *, copy: bool = False) -> IQMJSONProgram:
-        """Serialize PRX/CZ gates and terminal readout as IQM JSON.
+        """Serialize placed native operations as IQM JSON.
 
-        Qubits must be static target sites. Each output bit must have one terminal
-        measurement. Entry-point global phases are normalized and discarded.
-        This performs no routing, gate synthesis, or optimization.
+        Use static target sites and one acquisition per output bit. Use
+        ``serialize_program`` for outputs that require a result layout. This discards
+        the entry-point global phase and performs no routing or gate synthesis.
         The source is consumed even on failure. Set ``copy=True`` to preserve it.
         """
 

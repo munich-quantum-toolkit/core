@@ -65,9 +65,8 @@ inline constexpr char QIR_ARRAY_RECORD_OUTPUT[] =
 inline constexpr char QIR_DOUBLE_RECORD_OUTPUT[] =
     "__quantum__rt__double_record_output";
 inline constexpr char QIR_RESET[] = "__quantum__qis__reset__body";
-// Accepted on import only.
+// Accepted on import only; QIR export emits neither.
 inline constexpr char QIR_MEASURE_RESET[] = "__quantum__qis__mresetz__body";
-// Accepted on import and retained during internal IQM JSON lowering.
 inline constexpr char QIR_BARRIER[] = "__quantum__qis__barrier__body";
 
 inline constexpr char QIR_GPHASE[] = "__quantum__qis__gphase__body";

@@ -322,11 +322,11 @@ public:
   /// Use runDefaultPipeline for compilation before export.
   [[nodiscard]] FailureOr<QIRProgram> intoQIR(QIRProfile profile) &&;
 
-  /// Consume this program and serialize PRX/CZ gates and readout as IQM JSON.
+  /// Consume this program and serialize placed native operations as IQM JSON.
   ///
-  /// Qubits must be static target sites and every output bit must have one
-  /// terminal measurement. Normalize and discard entry-point global phases.
-  /// No routing, gate synthesis, or optimization is performed.
+  /// Use static target sites and one acquisition per output bit. Use
+  /// CompiledProgram for outputs that require a result layout. Discard the
+  /// entry-point global phase. This performs no routing or gate synthesis.
   [[nodiscard]] FailureOr<IQMJSONProgram>
   intoIQMJSON(const CompilerTarget& target) &&;
 };

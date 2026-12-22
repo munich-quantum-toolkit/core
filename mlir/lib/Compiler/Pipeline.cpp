@@ -85,17 +85,13 @@ namespace mlir {
 }
 
 /// Lower quantum modifiers and convert QC to QIR.
-static void populateQCToQIRPipeline(OpPassManager& pm, QIRProfile profile,
-                                    bool preserveBarriers = false) {
+static void populateQCToQIRPipeline(OpPassManager& pm, QIRProfile profile) {
   pm.addPass(mqt::createUnrollModifiers());
   pm.addPass(mqt::createLowerQuantumModifiers());
   if (profile == QIRProfile::Adaptive) {
     pm.addPass(mqt::createPromoteClassicalMemory());
   }
-  pm.addPass(createQCToQIR(QCToQIROptions{
-      .profile = profile,
-      .preserveBarriers = preserveBarriers,
-  }));
+  pm.addPass(createQCToQIR(QCToQIROptions{.profile = profile}));
 }
 
 /// Convert QCO to QC and expand virtual resonator couplings.
@@ -309,10 +305,14 @@ void populateExportPreparationPipeline(OpPassManager& pm, ProgramFormat output,
     pm.addPass(mqt::createPromoteClassicalMemory());
     pm.addPass(qc::createPrepareOpenQASMExport());
     break;
+  case ProgramFormat::IQMJSON:
   case ProgramFormat::OpenQASM2: {
-    // Constant call arguments can supply loop bounds. OpenQASM 2 has no loops
-    // or modifiers.
-    pm.addPass(qc::createPrepareOpenQASMExport({.openqasm2 = true}));
+    // Inline constant call arguments before unrolling loops.
+    if (output == ProgramFormat::IQMJSON) {
+      pm.addPass(createInlinerPass({}, [](OpPassManager&) {}));
+    } else {
+      pm.addPass(qc::createPrepareOpenQASMExport({.openqasm2 = true}));
+    }
     qco::UnrollLoopsForPayloadOptions options;
     llvm::raw_string_ostream(options.payloadSpec)
         << llvm::cantFail(PayloadSpecification::forProgramFormat(output))
@@ -324,12 +324,8 @@ void populateExportPreparationPipeline(OpPassManager& pm, ProgramFormat output,
   }
   case ProgramFormat::QIRBase:
   case ProgramFormat::QIRAdaptive:
-  case ProgramFormat::IQMJSON:
     populateQIRPreparationPipeline(
-        pm, llvm::cantFail(PayloadSpecification::forProgramFormat(
-                               output == ProgramFormat::QIRAdaptive
-                                   ? ProgramFormat::QIRAdaptive
-                                   : ProgramFormat::QIRBase))
+        pm, llvm::cantFail(PayloadSpecification::forProgramFormat(output))
                 .materialize(context));
     break;
   default:
@@ -344,8 +340,7 @@ void populateExportPreparationPipeline(OpPassManager& pm, ProgramFormat output,
 /// Return whether prepared QC lowers to QIR for the output format.
 static bool lowersToQIR(ProgramFormat output) {
   return output == ProgramFormat::QIRBase ||
-         output == ProgramFormat::QIRAdaptive ||
-         output == ProgramFormat::IQMJSON;
+         output == ProgramFormat::QIRAdaptive;
 }
 
 /// Prepare QC for direct export. QIR lowering handles target phase policy.
@@ -357,8 +352,7 @@ static void populateExportPipeline(OpPassManager& pm, ProgramFormat output,
                               environment->dropsGlobalPhases();
   populateExportPreparationPipeline(pm, output, dropEntryPhase, context);
   if (lowersToQIR(output)) {
-    populateQCToQIRPipeline(pm, qirProfile(output),
-                            output == ProgramFormat::IQMJSON);
+    populateQCToQIRPipeline(pm, qirProfile(output));
   }
 }
 
@@ -383,21 +377,20 @@ finishExport(ProgramAccess::Storage storage, ProgramFormat output,
     }
     return CompilerProgram(OpenQASMProgram{.source = std::move(*source)});
   }
+  case ProgramFormat::IQMJSON: {
+    if (environment == nullptr) {
+      return storage.mod->emitError("IQM JSON requires a target environment");
+    }
+    scheduleTerminalReadout(*storage.mod);
+    auto source = exportIQMJSON(*storage.mod, environment->target());
+    if (failed(source)) {
+      return failure();
+    }
+    return CompilerProgram(std::move(*source));
+  }
   default:
-    break;
+    return CompilerProgram(QIRProgram(std::move(storage), qirProfile(output)));
   }
-  QIRProgram qir(std::move(storage), qirProfile(output));
-  if (output != ProgramFormat::IQMJSON) {
-    return CompilerProgram(std::move(qir));
-  }
-  if (environment == nullptr) {
-    return qir.module().emitError("IQM JSON requires a target environment");
-  }
-  auto source = exportIQMJSON(qir.module(), environment->target());
-  if (failed(source)) {
-    return failure();
-  }
-  return CompilerProgram(std::move(*source));
 }
 
 FailureOr<CompilerProgram> finishQCExport(QCProgram qc, ProgramFormat output,
@@ -405,8 +398,7 @@ FailureOr<CompilerProgram> finishQCExport(QCProgram qc, ProgramFormat output,
                                           const CompilationOptions& options,
                                           size_t* extraBits) {
   const auto lower = [&](OpPassManager& pm) {
-    populateQCToQIRPipeline(pm, qirProfile(output),
-                            output == ProgramFormat::IQMJSON);
+    populateQCToQIRPipeline(pm, qirProfile(output));
   };
   if (lowersToQIR(output) &&
       failed(runWithPassManager(qc.module(), lower,

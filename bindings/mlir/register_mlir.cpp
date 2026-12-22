@@ -1804,7 +1804,7 @@ Returns:
              mlir::CompilerTarget::Connectivity connectivity,
              mlir::CompilerTarget::NativeOperations nativeOperations,
              std::optional<mlir::CompilerTarget::DurationUnit> durationUnit,
-             std::optional<std::string> name) {
+             std::optional<std::string> name, std::optional<double> dt) {
             constructFromExpected(
                 self, std::visit(
                           [&](auto&& value) {
@@ -1812,12 +1812,13 @@ Returns:
                                 std::forward<decltype(value)>(value),
                                 std::move(connectivity),
                                 std::move(nativeOperations),
-                                std::move(durationUnit), std::move(name));
+                                std::move(durationUnit), std::move(name), dt);
                           },
                           std::move(sites)));
           },
           "sites"_a, nb::kw_only(), "connectivity"_a, "native_operations"_a,
           "duration_unit"_a = nb::none(), "name"_a = nb::none(),
+          "dt"_a = nb::none(),
           "Create a target with dense site IDs 0..sites-1 or detailed sites.")
       .def(
           "__str__",
@@ -1890,6 +1891,8 @@ Raises:
           "The target name, if available.")
       .def_prop_ro("duration_unit", &mlir::CompilerTarget::durationUnit,
                    "The target timing unit, if available.")
+      .def_prop_ro("dt", &mlir::CompilerTarget::dt,
+                   "Seconds per device tick (dt), if known.")
       .def_prop_ro(
           "placeable_sites", &mlir::CompilerTarget::placeableSites,
           "Sites supporting a compiler-targetable single-qubit gate.\n\n"
@@ -2249,7 +2252,8 @@ Args:
           R"pb(Translate a preprocessed PennyLane {py:class}`~pennylane2.core.qscript.QuantumScript` to QC MLIR.
 
 The tape must contain supported native gates after decomposition, measurement
-basis rotations, and mid-circuit measurement deferral. Touched wires are measured;
+basis rotations, and deferral of unsupported mid-circuit measurements. Conditions
+can combine measurements using logical and integer operations. Touched wires are measured;
 untouched wires contribute known zeros. Results follow the supplied wire order
 (the tape's wire order by default).
 PennyLane's terminal measurements are evaluated from these samples by the device.
@@ -2331,11 +2335,11 @@ Args:
 The source is consumed even on failure. Set ``copy=True`` to preserve it.)pb")
       .def("to_iqm_json", bindConversion(&mlir::QCProgram::intoIQMJSON),
            "target"_a, nb::kw_only(), "copy"_a = false,
-           R"pb(Serialize PRX/CZ gates and terminal readout as IQM JSON.
+           R"pb(Serialize placed native operations as IQM JSON.
 
-Qubits must be static target sites. Each output bit must have one terminal
-measurement. Entry-point global phases are normalized and discarded.
-This performs no routing, gate synthesis, or optimization.
+Use static target sites and one acquisition per output bit. Use
+``serialize_program`` for outputs that require a result layout. This discards
+the entry-point global phase and performs no routing or gate synthesis.
 The source is consumed even on failure. Set ``copy=True`` to preserve it.)pb")
       .def("to_qir", bindConversion(&mlir::QCProgram::intoQIR), "profile"_a,
            nb::kw_only(), "copy"_a = false,

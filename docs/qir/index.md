@@ -429,8 +429,11 @@ For targets that advertise `measure`, MQT Core emits `__quantum__qis__mz__body`
 in both profiles. A target that specifies a different native name for `measure`
 keeps that name in the QIS call.
 
-MQT's two-angle phased-X rotation gate uses the `prx` QIS stem. The incompatible
-QIR-Runner Pauli-axis operation named `r` is not part of MQT's QIS.
+MQT Core exports the two-angle phased-X rotation as `prx` by default. A target
+can request `r` with the signature `void(double, double, ptr)`. The QIR importer
+also recognizes QIR Runner's `r` with the signature `void(i2, double, ptr)` and
+translates it to rotations about Pauli axes. Import and recompile programs using
+this signature before running them with the MQT Core JIT.
 
 ### Program data and result access
 

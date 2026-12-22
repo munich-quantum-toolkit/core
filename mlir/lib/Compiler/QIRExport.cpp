@@ -12,7 +12,6 @@
 #include "mqt/Compiler/Programs.h"
 #include "mqt/Dialect/MQT/IR/MQTAttributes.h"
 #include "mqt/Dialect/QIR/Utils/QIRUtils.h"
-#include "mqt/Target/IQM/Export.h"
 #include "mqt/Target/QIR/TranslateQIRToQC.h"
 
 #include "Export.h"
@@ -137,21 +136,6 @@ translateToLLVM(ModuleOp mod, llvm::LLVMContext& context) {
 } // namespace mlir::qir
 
 namespace mlir {
-
-FailureOr<IQMJSONProgram> exportIQMJSON(ModuleOp moduleOp,
-                                        const CompilerTarget& target) {
-  llvm::LLVMContext context;
-  auto llvmModule = qir::translateQIRToLLVM(moduleOp, context);
-  if (!llvmModule) {
-    return failure();
-  }
-  auto source = qir::exportIQMJSON(*llvmModule, target);
-  if (!source) {
-    moduleOp.emitError() << llvm::toString(source.takeError());
-    return failure();
-  }
-  return IQMJSONProgram{.source = std::move(*source)};
-}
 
 FailureOr<QCProgram> QIRProgram::intoQC() && {
   auto storage = std::move(*this).releaseStorage();

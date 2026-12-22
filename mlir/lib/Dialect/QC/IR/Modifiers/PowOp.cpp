@@ -62,6 +62,10 @@ LogicalResult PowOp::verify() {
 
 void mlir::qc::populateGateModifierFoldingPatterns(
     RewritePatternSet& patterns) {
+  // Folding a power to the identity can empty an enclosing modifier.
+  patterns.add(mqt::eraseEmptyModifier<UnitaryOpInterface, CtrlOp>);
+  patterns.add(mqt::eraseEmptyModifier<UnitaryOpInterface, InvOp>);
+  patterns.add(mqt::eraseEmptyModifier<UnitaryOpInterface, PowOp>);
   patterns.add<FoldPowIntoGate<detail::PatternOps>,
                mqt::MergeNestedPow<detail::PatternOps>,
                mqt::NegPowToInvPow<detail::PatternOps>,

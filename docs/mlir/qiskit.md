@@ -32,6 +32,18 @@ Pass `copy=True` to keep it. See
 features that survive conversion.
 
 QPY version 17 works with Qiskit 2.5 and 2.6 and enables their native writer.
+Use `compile_program(circuit, output=OutputFormat.QPY)` for parameterized custom
+gates with controls or inverses. Qiskit loses parameter bindings when loading
+annotated operations. MQT Core therefore uses Qiskit to synthesize affected
+symbolic calls in terms of U and CX gates before serialization. Direct Qiskit
+export keeps the annotations.
+
+If a custom gate or its inverse shares a name with a standard gate, MQT Core
+gives the custom gate a distinct name in QPY so Qiskit controls the correct
+definition. Bind the arguments of a powered custom gate before QPY export. A
+nested call can supply these values through its enclosing gate while unrelated
+parameters remain symbolic.
+
 Load only trusted files. To preserve an existing destination on serialization
 failure, serialize to `io.BytesIO` before opening the destination.
 
@@ -252,11 +264,13 @@ parameters bind by position and receive local names on export. Public program
 inputs require explicit names. You can also export OpenQASM gate definitions
 with `QCProgram.from_openqasm_str(source).to_qiskit()`.
 
-Import expands general `Instruction` definitions at each use. It rejects missing
-definitions, cycles, operand count mismatches, nesting beyond 64 levels, and
-more than 10 million expanded operations. Each separately supplied gate
-definition counts once per gate name and ordered set of free arguments, even
-when it shares a function with another copy.
+Import expands general `Instruction` definitions at each use. Inside a `Gate`,
+the expanded operations must be unitary. This allows Qiskit's `DiagonalGate` to
+wrap rotations in an `Instruction` while excluding operations such as reset.
+Import rejects missing definitions, cycles, operand count mismatches, nesting
+beyond 64 levels, and more than 10 million expanded operations. Each separately
+supplied gate definition counts once per gate name and ordered set of free
+arguments, even when it shares a function with another copy.
 
 Permutation patterns lower directly to SWAPs, including inside nested
 definitions and gate modifiers. The circuit definition captures the effect of

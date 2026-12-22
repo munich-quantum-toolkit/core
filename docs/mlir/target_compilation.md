@@ -144,13 +144,14 @@ repeat a measurement, or leave output positions at zero. MQT Core records how to
 reconstruct those requested outputs from the device's measurement order.
 
 Operations on unmeasured qubits can move before the final measurements. A
-barrier on a measured qubit preserves the order of its measurement. A native
-gate call cannot use a qubit after it has been measured. Calls to functions with
-defined bodies are rejected by this readout conversion because they may access
-physical sites that are not visible in the call's arguments. Programs with
-dynamically allocated qubits retain their classical outputs, subject to the
-selected exporter's restrictions. Provider libraries handle service requirements
-such as simulator qubit declarations and measurement of every qubit.
+barrier on a measured qubit preserves the order of its measurement. IQM JSON can
+reuse a measured qubit in a native gate call. Other formats require native calls
+to precede terminal readout. Calls to functions with defined bodies are rejected
+by this readout conversion because they may access physical sites that are not
+visible in the call's arguments. Programs with dynamically allocated qubits
+retain their classical outputs, subject to the selected exporter's restrictions.
+Provider libraries handle service requirements such as simulator qubit
+declarations and measurement of every qubit.
 
 OpenQASM 3 uses plain classical declarations as implicit outputs unless a
 non-output classical variable is emitted at global scope. In that case, output
@@ -338,8 +339,8 @@ A target describes supported angles. Check the mapped circuit against
 `target.instruction_supported()` when using a transpiler that can emit other
 angles for fixed or bounded rotations.
 
-QDMI target snapshots omit the unsupported IQM dynamic primitives `cc_prx` and
-`measure_ff`.
+QDMI target snapshots omit `cc_prx` and `measure_ff`. They do not describe which
+IQM drive channels can react to a given measurement.
 
 Use `CompilerTarget.SiteTuple` to attach duration or fidelity to a placement;
 plain tuples represent placements without calibration. A native operation on two
@@ -478,6 +479,12 @@ followed by a CX on the same pair is equivalent to that CX followed by an RZ on
 the target. The compiler checks the Pauli product through the whole run of fixed
 gates and reverses the angle if its sign changes.
 
+During native synthesis, a pending Z half turn can pass through an RXX, RYY or
+RZX gate when the target accepts unrestricted angles at every placement. Each
+half turn on an X or Y operand reverses the angle. For example, two Z gates on
+the same wire surrounding an RXX(θ) cancel, leaving just RXX(−θ). Any Z rotation
+can pass through the Z operand of RZX without changing its angle.
+
 When two decompositions use the same number of entanglers, final synthesis
 prefers one without angle bounds. For example, choosing CZ over a bounded RZZ
 can save the pulses needed to reverse the rotation's sign. An arbitrary ZZ
@@ -533,6 +540,10 @@ changes a Z factor to −Z, so the compiler negates the angle even when it is a
 runtime parameter. Matching rotations with opposite constant angles cancel. The
 remaining rotations stay in order. The compiler considers both directions along
 the factors of each parity tree and emits the plan that saves more CNOT pairs.
+
+With a fixed Clifford entangler, MQT Core can choose which qubit carries the
+local rotation. Successive Pauli products can share basis changes on their
+common qubit. Each runtime angle keeps its own approximation check.
 
 On all-to-all targets, the compiler shares parities before inlining so repeated
 calls copy the smaller circuit. For an isolated group of commuting products, the
@@ -1063,20 +1074,36 @@ to correct MOVE frames.
 
 Select `OutputFormat.IQM_JSON` for an inspectable circuit or
 `ProgramFormat.IQM_JSON` for a compiled submission. The target supplies physical
-site names. The exporter supports constant native PRX, CZ and MOVE calls,
-barriers on their physical loci, and terminal measurement records. It discards
-global phase and barrier labels. A barrier that requires an earlier measurement
-to retain its position fails export. MOVE operands preserve the advertised
-qubit/resonator order. Native serialization does not route or synthesize MOVE;
-the IQM server checks MOVE pairing rules. Unsupported reset, feedback or
-classical result computation fails before submission.
+site names. MQT Core emits IQM JSON from placed QC. It supports constant PRX,
+CZ, MOVE and barriers on their physical sites. It discards the global phase and
+barrier labels. MOVE operands keep the advertised qubit and resonator order. The
+IQM server checks MOVE pairing.
 
-Direct IQM JSON export requires one measurement per output position. Compiling
-through `CompiledProgram` also supports output positions that stay zero and
-measurements returned in a different order, using the result mapping described
-[above](#terminal-readout-and-results). QDMI-on-IQM handles authentication,
-communication with the service, calibration selection, and conversion of its
-measurement columns to QDMI bitstrings.
+For a circuit already placed on physical sites, `serialize_program` also accepts
+measurements before later operations, reset and delays in SI units. A delay of
+40 ns requests a minimum duration of 0.00000004 seconds. Use `delay[40ns]` in
+OpenQASM or `circuit.delay(40, 0, unit="ns")` in Qiskit. IQM requires seconds.
+For delays in device ticks, MQT Core converts ticks to seconds using the
+target's `dt`. It reads this value from Qiskit's `Target.dt` or the QDMI
+device's optional `dt` field. If neither supplies a sample period, use SI units.
+Calibration durations have a separate unit. Reset and delay must be available on
+the selected sites, including in preplaced circuits.
+
+For real-time feedback, use a single PRX conditioned on a preceding measurement
+being one. The exporter uses the measurement key and source qubit to identify
+the feedback signal. An else branch, a condition on zero or a combination of
+bits fails export. The IQM compiler checks feedback routes, timing and reset
+availability. Automatic placement requires target support for these operations.
+A CZ coupling does not establish a feedback route.
+
+QDMI-on-IQM returns one bit per measurement in circuit order. For example, if a
+circuit measures twice into the same bit, only the second result belongs in the
+output. Use `serialize_program` to keep the
+[result layout](#terminal-readout-and-results) that tells MQT Core which
+measurements to return and where to insert zeros. The JSON circuit alone can
+represent the output only when there is one measurement per output bit in the
+requested order. MQT Core can reorder independent final measurements to achieve
+this.
 
 ## Command line from a source build
 
