@@ -24,6 +24,7 @@ add_mlir_library(
   MLIRAffineToStandard
   MLIRAffineTransforms
   MLIRArithDialect
+  MLIRArithUtils
   MLIRAsmParser
   MLIRCBitDialect
   MLIRFuncInlinerExtension
