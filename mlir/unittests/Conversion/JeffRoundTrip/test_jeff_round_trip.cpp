@@ -607,6 +607,96 @@ TEST(JeffRoundTripRegressionTest, RejectsLossyArrayOutputs) {
   }
 }
 
+TEST_F(JeffRoundTripTest, GivesSharedBitLiteralsIndependentLoopStorage) {
+  auto program = parseSourceString<ModuleOp>(
+      R"mlir(module attributes {jeff.entrypoint = 0 : ui16, jeff.strings = ["main"],
+      jeff.tool = "test", jeff.toolVersion = "1", jeff.version = 0 : ui16,
+      jeff.versionMinor = 3 : ui16, jeff.versionPatch = 0 : ui16} {
+    func.func @main() -> (tensor<2xi1>, tensor<2xi1>) {
+      %one = jeff.int_const32(1) : i32
+      %two = jeff.int_const32(2) : i32
+      %bits = jeff.int_array_const1([true, false]) : tensor<2xi1>
+      %out:2 = jeff.for %i = %one to %two step %one args(%a = %bits, %b = %bits)
+          -> (tensor<2xi1>, tensor<2xi1>) : i32 {
+        %false = jeff.int_const1(false) : i1
+        %true = jeff.int_const1(true) : i1
+        %left = jeff.int_array_set_index(%i) %a %false
+            : i32, tensor<2xi1>, i1 -> tensor<2xi1>
+        %right = jeff.int_array_set_index(%i) %b %true
+            : i32, tensor<2xi1>, i1 -> tensor<2xi1>
+        jeff.yield %left, %right : tensor<2xi1>, tensor<2xi1>
+      }
+      return %out#0, %out#1 : tensor<2xi1>, tensor<2xi1>
+    }
+  })mlir",
+      context.get());
+  ASSERT_TRUE(program);
+  program = deserialize(context.get(), serialize(*program));
+  ASSERT_TRUE(program);
+  ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
+  auto counts = qco::sample(mlir::mqt::getEntryPoint(*program), 1, 1);
+  ASSERT_TRUE(succeeded(counts));
+  // Both registers retain bit zero and only the second sets bit one.
+  ASSERT_EQ(counts->size(), 1U);
+  EXPECT_EQ(counts->begin()->first, "1101");
+}
+
+TEST_F(JeffRoundTripTest, PreservesSharedBitsForwardedByLoop) {
+  auto program = parseSourceString<ModuleOp>(R"mlir(
+    module attributes {jeff.entrypoint = 0 : ui16, jeff.strings = ["main"]} {
+      func.func @main() -> (tensor<2xi1>, tensor<2xi1>) {
+        %zero = jeff.int_const32(0) : i32
+        %one = jeff.int_const32(1) : i32
+        %bits = jeff.int_array_const1([true, false]) : tensor<2xi1>
+        %out:2 = jeff.for %i = %zero to %one step %one args(%a = %bits, %b = %bits)
+            -> (tensor<2xi1>, tensor<2xi1>) : i32 {
+          jeff.yield %a, %b : tensor<2xi1>, tensor<2xi1>
+        }
+        %false = jeff.int_const1(false) : i1
+        %updated = jeff.int_array_set_index(%zero) %out#0 %false
+            : i32, tensor<2xi1>, i1 -> tensor<2xi1>
+        return %updated, %out#1 : tensor<2xi1>, tensor<2xi1>
+      }
+    })mlir",
+                                             context.get());
+  ASSERT_TRUE(program);
+  ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
+  ASSERT_TRUE(succeeded(verify(*program)));
+  auto counts = qco::sample(mlir::mqt::getEntryPoint(*program), 1, 1);
+  ASSERT_TRUE(succeeded(counts));
+  ASSERT_EQ(counts->size(), 1U);
+  EXPECT_EQ(counts->begin()->first, "0100");
+}
+
+TEST_F(JeffRoundTripTest, SharesDenseBitLiteralAcrossIndependentUpdates) {
+  auto program = parseSourceString<ModuleOp>(R"mlir(
+    module attributes {jeff.entrypoint = 0 : ui16, jeff.strings = ["main"]} {
+      func.func @main() -> (tensor<4xi1>, tensor<4xi1>, tensor<4xi1>) {
+        %zero = jeff.int_const32(0) : i32
+        %one = jeff.int_const32(1) : i32
+        %false = jeff.int_const1(false) : i1
+        %bits = jeff.int_array_const1([true, true, true, true]) : tensor<4xi1>
+        %a = jeff.int_array_set_index(%zero) %bits %false
+            : i32, tensor<4xi1>, i1 -> tensor<4xi1>
+        %b = jeff.int_array_set_index(%one) %bits %false
+            : i32, tensor<4xi1>, i1 -> tensor<4xi1>
+        return %bits, %a, %b : tensor<4xi1>, tensor<4xi1>, tensor<4xi1>
+      }
+    })mlir",
+                                             context.get());
+  ASSERT_TRUE(program);
+  ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
+  ASSERT_TRUE(succeeded(verify(*program)));
+  auto main = mlir::mqt::getEntryPoint(*program);
+  auto counts = qco::sample(main, 1, 1);
+  ASSERT_TRUE(succeeded(counts));
+  ASSERT_EQ(counts->size(), 1U);
+  EXPECT_EQ(counts->begin()->first, "110111101111");
+  // Allow one store per initial set bit and one per update.
+  auto stores = main.getOps<cbit::StoreOp>();
+  EXPECT_LE(std::distance(stores.begin(), stores.end()), 4 + 2);
+}
+
 TEST(JeffRoundTripRegressionTest, PreservesLiteralArraySnapshots) {
   MLIRContext context;
   context.loadDialect<func::FuncDialect, mlir::jeff::JeffDialect>();
