@@ -128,6 +128,12 @@ struct ExportedInstruction {
   ClassicalTarget target;
   std::unique_ptr<Expression> value;
   std::unique_ptr<ExportedControlFlow> controlFlow;
+
+  [[nodiscard]] bool
+  hasModifiers(const llvm::StringSet<>& modifiedGates) const {
+    return kind == Kind::CustomGate &&
+           (!modifiers.empty() || modifiedGates.contains(customGate));
+  }
 };
 
 using ExportedParameters = llvm::DenseMap<mlir::Value, Parameter>;
@@ -2784,7 +2790,29 @@ validateCircuit(const ExportedCircuit& circuit,
   }
 }
 
-static void emitCircuit(ExportedCircuit& circuit, CircuitWriter& writer) {
+// QPY 17 loses symbolic parameters on annotated operations. Let Qiskit
+// synthesize just the affected call after binding its actual arguments.
+// A nested power may depend on a constant supplied by the outermost caller.
+nb::object materializeQPYGate(nb::handle operation) {
+  auto circuit = nb::module_::import_("qiskit").attr("QuantumCircuit")(
+      operation.attr("num_qubits"));
+  circuit.attr("append")(operation, circuit.attr("qubits"),
+                         nb::arg("copy") = false);
+  auto synthesize = nb::module_::import_("qiskit.transpiler.passes")
+                        .attr("HighLevelSynthesis")(
+                            nb::arg("basis_gates") = nb::make_tuple("u", "cx"));
+  try {
+    return synthesize(circuit).attr("to_gate")();
+  } catch (const nb::python_error& error) {
+    throw std::runtime_error(
+        std::string("QPY synthesis failed. Bind custom gate parameters before "
+                    "exporting a power. ") +
+        error.what());
+  }
+}
+
+static void emitCircuit(ExportedCircuit& circuit, CircuitWriter& writer,
+                        const llvm::StringSet<>* qpyGates = nullptr) {
   writer.setGlobalPhase(circuit.globalPhase);
   for (const auto& variable : circuit.variables) {
     writer.declareVariable(variable);
@@ -2797,7 +2825,9 @@ static void emitCircuit(ExportedCircuit& circuit, CircuitWriter& writer) {
       break;
     case ExportedInstruction::Kind::CustomGate:
       writer.addCustomGate(instruction.customGate, instruction.qubits,
-                           instruction.parameters, instruction.modifiers);
+                           instruction.parameters, instruction.modifiers,
+                           qpyGates != nullptr &&
+                               instruction.hasModifiers(*qpyGates));
       break;
     case ExportedInstruction::Kind::Measure:
       writer.addMeasure(instruction.qubits.front(), instruction.clbit);
@@ -2825,7 +2855,7 @@ static void emitCircuit(ExportedCircuit& circuit, CircuitWriter& writer) {
       blocks.reserve(control.blocks.size());
       for (auto& block : control.blocks) {
         auto blockWriter = writer.createBlock();
-        emitCircuit(block, *blockWriter);
+        emitCircuit(block, *blockWriter, qpyGates);
         blocks.push_back(std::move(blockWriter));
       }
       writer.addControlFlow(control.kind, std::move(control.target),
@@ -3065,7 +3095,16 @@ exportCircuitImpl(mlir::QCProgram program, const mlir::CompilerTarget* target,
                                     sourceName ? sourceName.str()
                                                : external.getName().str());
   }
+  // Definitions are in dependency order. A modifier in a nested definition
+  // also needs synthesis when the enclosing gate is called.
+  llvm::StringSet<> qpyGates;
   for (auto& definition : gateDefinitions) {
+    if (use == TargetUse::QPY &&
+        llvm::any_of(definition.circuit.instructions, [&](const auto& inst) {
+          return inst.hasModifiers(qpyGates);
+        })) {
+      qpyGates.insert(definition.symbol);
+    }
     auto definitionWriter = translation->createCircuit(definition.numQubits);
     emitCircuit(definition.circuit, *definitionWriter);
     translation->registerCustomGate(
@@ -3080,7 +3119,7 @@ exportCircuitImpl(mlir::QCProgram program, const mlir::CompilerTarget* target,
                           list == &state.classical);
     }
   }
-  emitCircuit(circuit, *writer);
+  emitCircuit(circuit, *writer, use == TargetUse::QPY ? &qpyGates : nullptr);
   if (layout && layout->sites && target != nullptr &&
       llvm::all_of(*layout->sites, [&](auto site) {
         return target->vertexForSite(site).has_value();

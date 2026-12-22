@@ -465,7 +465,8 @@ public:
   virtual void addCustomGate(std::string_view name,
                              llvm::ArrayRef<uint32_t> qubits,
                              const std::vector<Parameter>& parameters,
-                             const std::vector<GateModifier>& modifiers) = 0;
+                             const std::vector<GateModifier>& modifiers,
+                             bool materialize) = 0;
   virtual void addMeasure(uint32_t qubit, uint32_t clbit) = 0;
   virtual void addReset(uint32_t qubit) = 0;
   virtual void addDelay(uint32_t qubit, const DelayDuration& duration) = 0;
@@ -483,11 +484,11 @@ public:
   /// Create a block sharing this circuit's resources and lexical scope.
   [[nodiscard]] virtual std::unique_ptr<CircuitWriter> createBlock() const = 0;
   /// Return the completed, owned Python QuantumCircuit.
-  ///
-  /// A QPY definition can defer power arguments to its caller.
-  [[nodiscard]] virtual nb::object
-  finish(nb::set* powerArguments = nullptr) = 0;
+  [[nodiscard]] virtual nb::object finish() = 0;
 };
+
+/// Resolve an annotated symbolic call once its actual arguments are known.
+[[nodiscard]] nb::object materializeQPYGate(nb::handle operation);
 
 class VersionedTranslation {
 public:

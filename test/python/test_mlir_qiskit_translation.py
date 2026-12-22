@@ -1761,6 +1761,23 @@ def test_qpy_controls_custom_definition_with_standard_name(name: str) -> None:
     )
 
 
+def test_qpy_binds_modified_gate_in_branch() -> None:
+    """Preserve parameters on a controlled custom gate inside a conditional."""
+    theta = Parameter("theta")
+    turn = QuantumCircuit(1, name="turn")
+    turn.ry(theta, 0)
+    circuit = QuantumCircuit(2, 1)
+    circuit.measure(0, 0)
+    with circuit.if_test((circuit.clbits[0], True)):
+        circuit.append(AnnotatedOperation(turn.to_gate(), ControlModifier(1)), [0, 1])
+
+    (restored,) = qpy.load(BytesIO(compile_program(circuit, output=OutputFormat.QPY)))
+    branch = restored.assign_parameters({theta: 0.43}).data[-1].operation.blocks[0]
+    expected = QuantumCircuit(2)
+    expected.cry(0.43, 0, 1)
+    np.testing.assert_allclose(Operator(branch).data, Operator(expected).data, atol=1e-12, rtol=0)
+
+
 def test_qpy_rejects_unbindable_custom_gate_power() -> None:
     """Require binding before writing a deferred custom gate power to QPY."""
     theta = Parameter("theta")
