@@ -536,7 +536,9 @@ that library must match its signatures.
 Classical registers must be outputs in allocation order. Measurements can write
 them more than once, including mid-circuit. A condition compares an entire
 register with an integer, as in `if (c == 1) x q[0];`. It can guard several
-statements while the register is unchanged. A measurement that overwrites the
+statements while the register is unchanged. If a second measurement would
+overwrite a result before its condition runs, use separate output registers or
+export as OpenQASM 3. Within a conditional, a measurement that overwrites the
 condition register must be the final statement and fit in one instruction. For a
 whole-register measurement, this requires a complete emitted `qreg`. Resets and
 barriers are supported. Export rejects other runtime control flow and classical

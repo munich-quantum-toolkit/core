@@ -36,6 +36,20 @@
 
 namespace mlir::qc {
 
+static cbit::StoreOp firstMeasurementStore(MeasureOp measure,
+                                           bool requireStaticIndex) {
+  cbit::StoreOp destination;
+  for (auto* user : measure.getResult().getUsers()) {
+    if (auto store = dyn_cast<cbit::StoreOp>(user);
+        store && store->getBlock() == measure->getBlock() &&
+        (!requireStaticIndex || getConstantIntValue(store.getIndex())) &&
+        (!destination || store->isBeforeInBlock(destination))) {
+      destination = store;
+    }
+  }
+  return destination;
+}
+
 // Inline expressions can defer an SSA use until a later statement. Reusing a
 // register bit is safe only while it retains the measured value. Conservatively
 // keep a snapshot if a derived value escapes the block or the bit is
@@ -84,6 +98,17 @@ canReuseMeasurementBit(MeasureOp measure, cbit::StoreOp destination,
       if (candidate == destination || isa<qc::UnitaryOpInterface>(candidate)) {
         return WalkResult::skip();
       }
+      // The original store blocks writes from measurements before it.
+      // Only a measurement after it can overwrite the bit before its last use.
+      if (auto other = dyn_cast<MeasureOp>(candidate);
+          other && other->getBlock() == measure->getBlock() &&
+          destination->isBeforeInBlock(other)) {
+        auto store = firstMeasurementStore(other, /*requireStaticIndex=*/false);
+        if (store && store.getReg() == destination.getReg() &&
+            getConstantIntValue(store.getIndex()) == index) {
+          return WalkResult::interrupt();
+        }
+      }
       // A call without classical references cannot access an unescaped
       // register.
       if (auto call = dyn_cast<func::CallOp>(candidate);
@@ -121,43 +146,35 @@ canReuseMeasurementBit(MeasureOp measure, cbit::StoreOp destination,
   return true;
 }
 
-static cbit::StoreOp
-measurementDestination(MeasureOp measure, bool allowOtherUses,
-                       DenseMap<Value, bool>& nonEscapingRegisters) {
-  cbit::StoreOp destination;
-  for (auto* user : measure.getResult().getUsers()) {
-    if (auto store = dyn_cast<cbit::StoreOp>(user);
-        store && store->getBlock() == measure->getBlock() &&
-        (!allowOtherUses || getConstantIntValue(store.getIndex())) &&
-        (!destination || store->isBeforeInBlock(destination))) {
-      destination = store;
-    }
-  }
-  if (destination && !allowOtherUses && !measure.getResult().hasOneUse() &&
-      !canReuseMeasurementBit(measure, destination, nonEscapingRegisters)) {
-    return {};
-  }
-  return destination;
-}
-
 DenseMap<Operation*, cbit::StoreOp> findMeasurementStores(func::FuncOp function,
                                                           bool allowOtherUses) {
   DenseMap<Operation*, cbit::StoreOp> destinations;
   DenseMap<Value, bool> nonEscapingRegisters;
   function.walk([&](Block* block) {
-    auto measurements = block->getOps<qc::MeasureOp>();
-    if (llvm::all_of(measurements, [&](MeasureOp measure) {
-          auto store = measurementDestination(measure, allowOtherUses,
-                                              nonEscapingRegisters);
-          return !store || store == measure->getNextNode();
-        })) {
-      for (auto measure : measurements) {
-        if (auto store = measurementDestination(measure, allowOtherUses,
-                                                nonEscapingRegisters);
-            store) {
-          destinations.try_emplace(measure, store);
-        }
+    struct DelayedStore {
+      MeasureOp measure;
+      cbit::StoreOp store;
+      int64_t index;
+      bool reused;
+    };
+    SmallVector<DelayedStore> delayed;
+    for (auto measure : block->getOps<MeasureOp>()) {
+      auto store = firstMeasurementStore(measure, allowOtherUses);
+      if (!store) {
+        continue;
       }
+      const bool reused = !allowOtherUses && !measure.getResult().hasOneUse();
+      if (reused &&
+          !canReuseMeasurementBit(measure, store, nonEscapingRegisters)) {
+        continue;
+      }
+      if (store == measure->getNextNode()) {
+        destinations.try_emplace(measure, store);
+      } else if (const auto index = getConstantIntValue(store.getIndex())) {
+        delayed.push_back({measure, store, *index, reused});
+      }
+    }
+    if (delayed.empty()) {
       return;
     }
     struct Accesses {
@@ -205,52 +222,36 @@ DenseMap<Operation*, cbit::StoreOp> findMeasurementStores(func::FuncOp function,
             });
       });
     }
-    llvm::SmallBitVector moved(positions.size());
+    llvm::SmallBitVector skippable(positions.size());
     const auto conflicts = [&](Accesses& accesses, size_t measurement,
                                size_t destination) {
-      // Queries follow block order. Relocated stores precede every later
-      // query.
+      // Queries follow measurement order, so each access expires once.
       while (accesses.next < accesses.positions.size() &&
              (accesses.positions[accesses.next] <= measurement ||
-              moved[accesses.positions[accesses.next]])) {
+              skippable[accesses.positions[accesses.next]])) {
         ++accesses.next;
       }
       return accesses.next < accesses.positions.size() &&
              accesses.positions[accesses.next] < destination;
     };
-    for (auto measure : measurements) {
-      auto destination =
-          measurementDestination(measure, allowOtherUses, nonEscapingRegisters);
-      if (!destination) {
-        continue;
-      }
-      if (destination == measure->getNextNode()) {
-        destinations.try_emplace(measure, destination);
-        moved.set(positions.at(destination));
-        continue;
-      }
-      const auto index = getConstantIntValue(destination.getIndex());
-      if (!index) {
-        continue;
-      }
-      if (destination->getBlock() != block ||
-          positions.at(destination) <= positions.at(measure)) {
-        continue;
-      }
+    for (auto [measure, destination, index, reused] : delayed) {
       const auto measurementPosition = positions.at(measure);
       const auto destinationPosition = positions.at(destination);
       const auto reg = registerAccesses.find(destination.getReg());
-      const auto bit = bitAccesses.find({destination.getReg(), *index});
+      auto& bit = bitAccesses.at({destination.getReg(), index});
       if (conflicts(unknownAccesses, measurementPosition,
                     destinationPosition) ||
           (reg != registerAccesses.end() &&
            conflicts(reg->second, measurementPosition, destinationPosition)) ||
-          (bit != bitAccesses.end() &&
-           conflicts(bit->second, measurementPosition, destinationPosition))) {
+          conflicts(bit, measurementPosition, destinationPosition)) {
         continue;
       }
       destinations.try_emplace(measure, destination);
-      moved.set(destinationPosition);
+      // A later measurement must not move its write across a store whose
+      // bit still represents the earlier measurement in other expressions.
+      if (!reused) {
+        skippable.set(destinationPosition);
+      }
     }
   });
   return destinations;
