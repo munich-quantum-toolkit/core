@@ -18,12 +18,12 @@ For API changes, see [upgrading from 4.2](#upgrading-from-42).
 
 ### Gate counts and compilation time
 
-Benchpress compared
+For the
+[MQT Core 4.3.0](https://github.com/munich-quantum-toolkit/core/releases/tag/v4.3.0)
+release, we ran Benchpress on QASMBench Medium with
 [MQT Core 4.2.1](https://github.com/munich-quantum-toolkit/core/releases/tag/v4.2.1)
-with the
-[4.3 development build](https://github.com/munich-quantum-toolkit/core/commit/03c23e502be957097ba02df45f6f0b657a39352d)
-on QASMBench Medium. On a heavy-hex target, the 18-qubit ripple-carry adder
-compiled in **80% less time** and used **114 CZ gates instead of 227**.
+as the baseline. On a heavy-hex target, the 18-qubit ripple-carry adder compiled
+in **80% less time** and used **114 CZ gates instead of 227**.
 
 | Topology    | Compilation time saved | Total CZ reduction |
 | ----------- | ---------------------: | -----------------: |
