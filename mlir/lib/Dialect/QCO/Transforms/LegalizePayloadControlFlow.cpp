@@ -394,6 +394,30 @@ static LogicalResult guardIndexedLoop(scf::WhileOp loop,
   return success();
 }
 
+static LogicalResult legalizeControlFlow(ModuleOp moduleOp,
+                                         const PayloadControlSupport& support,
+                                         uint64_t maxOperations) {
+  if (moduleOp.walk(verifyControlFlowState).wasInterrupted()) {
+    return failure();
+  }
+  if (support.requiresRegisterEquality()) {
+    moduleOp.walk([&](IndexSwitchOp op) {
+      lowerRegisterSwitch(op, support, maxOperations);
+    });
+  }
+  ConversionTarget target(*moduleOp.getContext());
+  RewritePatternSet patterns(moduleOp.getContext());
+  mqt::populatePayloadControlFlowPatternsAndLegality(target, patterns, support,
+                                                     /*includeQCO=*/true);
+  return applyPartialConversion(moduleOp, target, std::move(patterns));
+}
+
+LogicalResult lowerIndexSwitches(ModuleOp moduleOp) {
+  return legalizeControlFlow(moduleOp,
+                             PayloadControlSupport::branchesAndLoops(),
+                             /*maxOperations=*/0);
+}
+
 namespace {
 
 struct QuantumLoopUnroll final
@@ -688,23 +712,7 @@ protected:
     const auto support = PayloadControlSupport::read(
         getOperation(), getAnalysis<TargetEnvironmentAnalysis>(), payloadSpec);
     if (!support ||
-        getOperation().walk(verifyControlFlowState).wasInterrupted()) {
-      signalPassFailure();
-      return;
-    }
-
-    if (support->requiresRegisterEquality()) {
-      uint64_t remaining = maxOperations;
-      getOperation().walk([&](IndexSwitchOp op) {
-        lowerRegisterSwitch(op, *support, remaining);
-      });
-    }
-    ConversionTarget target(getContext());
-    RewritePatternSet patterns(&getContext());
-    mqt::populatePayloadControlFlowPatternsAndLegality(
-        target, patterns, *support, /*includeQCO=*/true);
-    if (failed(applyPartialConversion(getOperation(), target,
-                                      std::move(patterns)))) {
+        failed(legalizeControlFlow(getOperation(), *support, maxOperations))) {
       signalPassFailure();
     }
   }
