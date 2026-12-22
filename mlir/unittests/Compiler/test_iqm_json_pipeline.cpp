@@ -438,8 +438,7 @@ TEST(IQMJSONPipelineTest, PreservesFeedbackWhenTheOutputIsOverwritten) {
     OPENQASM 3.0;
     bit b;
     b = measure $5;
-    if (b) { r(1, 0) $17; }
-    if (b) { r(2, 0) $42; }
+    if (b) { r(1, 0) $17; r(2, 0) $42; }
     b = measure $17;
   )qasm"));
   const auto environment = makeIQMEnvironment();
@@ -479,7 +478,7 @@ TEST(IQMJSONPipelineTest, RejectsUnsupportedTimingSitesAndPredicates) {
            "delay[42dt] $5;",
            "delay[40ns] $17;",
            "reset $17;",
-           "if (b) { r(1,0) $17; r(2,0) $42; }",
+           "if (b) { r(1,0) $17; reset $42; }",
            "if (!b) { r(1,0) $17; }",
            "if (b) { r(1,0) $17; } else { r(2,0) $17; }",
        }) {
