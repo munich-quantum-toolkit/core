@@ -18,6 +18,7 @@ add_mlir_conversion_library(
   MLIRJeff
   MLIRJeffTranslation
   MLIRJeffToNative
+  MLIRControlFlowInterfaces
   MLIRFuncTransforms
   MLIRMemRefDialect
   MLIRBufferizationDialect

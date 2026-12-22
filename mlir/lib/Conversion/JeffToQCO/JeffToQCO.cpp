@@ -50,6 +50,7 @@
 #include "mlir/IR/Types.h"
 #include "mlir/IR/Value.h"
 #include "mlir/IR/ValueRange.h"
+#include "mlir/Interfaces/ControlFlowInterfaces.h"
 #include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
 #include "mlir/Transforms/DialectConversion.h"
@@ -483,12 +484,13 @@ static Type getClassicalStorageType(Type type, const TypeConverter* converter) {
 /// Earlier element reads and static length queries need no snapshot.
 ///
 /// Other users may keep old array contents live after the update.
-static bool needsArrayCopy(Value value, Operation* update) {
-  bool seenUpdate = false;
-  return llvm::any_of(value.getUsers(), [&](Operation* user) {
-    if (user == update) {
-      return std::exchange(seenUpdate, true);
+static bool needsArrayCopy(OpOperand& operand) {
+  auto* update = operand.getOwner();
+  return llvm::any_of(operand.get().getUses(), [&](OpOperand& use) {
+    if (&use == &operand) {
+      return false;
     }
+    auto* user = use.getOwner();
     if (isa<jeff::IntArrayLengthOp, jeff::FloatArrayLengthOp>(user)) {
       return false;
     }
@@ -561,82 +563,80 @@ static void moveRegion(Region& source, Region& dest,
   }
 }
 
-/// Case zero handles false. True dispatches to case one or the default.
-static SmallVector<Region*, 2> booleanBranches(jeff::SwitchOp op) {
-  auto cases = op.getBranches();
-  if (!op.getSelection().getType().isInteger(1) || cases.empty() ||
-      cases.size() > 2) {
-    return {};
+using ArrayWorklist = llvm::SmallSetVector<OpOperand*, 8>;
+
+/// Trace a single array through the incoming edges of jeff control flow.
+static bool addArraySources(Value value, ArrayWorklist& pending) {
+  auto arg = dyn_cast<BlockArgument>(value);
+  auto* owner = arg ? arg.getOwner()->getParentOp() : value.getDefiningOp();
+  auto branch = dyn_cast<RegionBranchOpInterface>(owner);
+  if (!branch) {
+    return false;
   }
-  auto& onTrue = cases.size() == 1 ? op.getDefault() : cases[1];
-  if (cases.front().empty() || onTrue.empty()) {
-    return {};
+  auto dest =
+      arg ? RegionSuccessor(arg.getParentRegion()) : RegionSuccessor(owner);
+  auto inputs = branch.getSuccessorInputs(dest);
+  // Carried arguments can follow a prefix such as an induction variable.
+  auto index =
+      arg ? arg.getArgNumber() : cast<OpResult>(value).getResultNumber();
+  if (arg && !inputs.empty()) {
+    index -= cast<BlockArgument>(inputs.front()).getArgNumber();
   }
-  return {&cases.front(), &onTrue};
+  if (index >= inputs.size() || inputs[index] != value) {
+    auto it = llvm::find(inputs, value);
+    if (it == inputs.end()) {
+      return false;
+    }
+    index = static_cast<unsigned>(it - inputs.begin());
+  }
+  SmallVector<RegionBranchPoint> predecessors;
+  branch.getPredecessors(dest, predecessors);
+  for (auto point : predecessors) {
+    auto operands = branch.getSuccessorOperands(point, dest);
+    pending.insert(operands.slice(index, 1).getBase());
+  }
+  return !predecessors.empty();
+}
+
+/// Stop at earlier writes, which already have their own copy if needed.
+static OpOperand* findSharedArrayUse(OpOperand& update) {
+  ArrayWorklist pending;
+  pending.insert(&update);
+  for (size_t i = 0; i < pending.size(); ++i) {
+    auto& use = *pending[i];
+    if (needsArrayCopy(use)) {
+      if (use.getOwner()->isAncestor(update.getOwner()) &&
+          rematerializeArrayLiteral(use)) {
+        continue;
+      }
+      return &use;
+    }
+    addArraySources(use.get(), pending);
+  }
+  return nullptr;
 }
 
 /// Resolve the reference represented by a forwarded or updated classical array.
-static Value forwardedRegister(Value value, Block& block, ValueRange inputs,
+static Value forwardedRegister(Block& block, unsigned index, ValueRange inputs,
                                ConversionPatternRewriter& rewriter) {
-  // Every path must reach the same storage. Visit each value once, even
-  // when both branches of a sequence of switches forward the same input.
-  llvm::SmallSetVector<Value, 8> pending;
-  pending.insert(value);
+  // Every path must reach the same storage.
+  ArrayWorklist pending;
+  pending.insert(&block.getTerminator()->getOpOperand(index));
   Value storage;
   for (size_t i = 0; i < pending.size(); ++i) {
-    auto current = pending[i];
-    if (auto result = dyn_cast<OpResult>(current)) {
-      auto* owner = result.getOwner();
-      const auto index = result.getResultNumber();
-      if (isa<jeff::IntArraySetIndexOp, jeff::FloatArraySetIndexOp>(owner)) {
-        pending.insert(owner->getOperand(0));
-        continue;
-      }
-      if (auto loop = dyn_cast<jeff::ForOp>(owner)) {
-        // Check the zero-trip path as well as the loop body.
-        pending.insert(loop.getInValues()[index]);
-        pending.insert(
-            loop.getBody().front().getTerminator()->getOperand(index));
-        continue;
-      }
-      if (auto loop = dyn_cast<jeff::WhileOp>(owner)) {
-        // The condition yields the exit tuple after its predicate. The
-        // while conversion checks the backedge separately.
-        pending.insert(
-            loop.getBefore().front().getTerminator()->getOperand(index + 1));
-        continue;
-      }
-      if (auto selection = dyn_cast<jeff::SwitchOp>(owner)) {
-        auto branches = booleanBranches(selection);
-        if (branches.empty()) {
-          return {};
-        }
-        for (auto* region : branches) {
-          pending.insert(region->front().getTerminator()->getOperand(index));
-        }
-        continue;
-      }
-    }
-
+    auto current = pending[i]->get();
+    auto arg = dyn_cast<BlockArgument>(current);
     Value reference;
-    if (auto argument = dyn_cast<BlockArgument>(current)) {
-      auto* body = argument.getOwner();
-      const auto index = argument.getArgNumber();
-      if (body == &block) {
-        reference = inputs[index];
-      } else if (auto loop = dyn_cast<jeff::ForOp>(body->getParentOp())) {
-        // The induction variable precedes the carried arrays.
-        pending.insert(loop.getInValues()[index - 1]);
-        continue;
-      } else if (auto loop = dyn_cast<jeff::WhileOp>(body->getParentOp())) {
-        pending.insert(loop.getInValues()[index]);
-        continue;
-      } else if (auto selection =
-                     dyn_cast<jeff::SwitchOp>(body->getParentOp())) {
-        pending.insert(selection.getInValues()[index]);
-        continue;
-      }
-    } else {
+    if (arg && arg.getOwner() == &block) {
+      reference = inputs[arg.getArgNumber()];
+    } else if (auto* update = current.getDefiningOp();
+               isa_and_nonnull<jeff::IntArraySetIndexOp,
+                               jeff::FloatArraySetIndexOp>(update)) {
+      pending.insert(&update->getOpOperand(0));
+      continue;
+    } else if (addArraySources(current, pending)) {
+      continue;
+    } else if (!arg) {
       reference = rewriter.getRemappedValue(current);
     }
     if (!reference ||
@@ -1252,8 +1252,14 @@ struct ConvertJeffSwitchOpToQCO final : OpConversionPattern<jeff::SwitchOp> {
   LogicalResult
   matchAndRewrite(jeff::SwitchOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter& rewriter) const override {
-    auto branches = booleanBranches(op);
-    if (branches.empty()) {
+    auto cases = op.getBranches();
+    if (!op.getSelection().getType().isInteger(1) || cases.empty() ||
+        cases.size() > 2) {
+      return rewriter.notifyMatchFailure(op, "expected a Boolean switch");
+    }
+    auto& onFalse = cases.front();
+    auto& onTrue = cases.size() == 1 ? op.getDefault() : cases[1];
+    if (onFalse.empty() || onTrue.empty()) {
       return rewriter.notifyMatchFailure(op,
                                          "expected a complete Boolean switch");
     }
@@ -1261,7 +1267,7 @@ struct ConvertJeffSwitchOpToQCO final : OpConversionPattern<jeff::SwitchOp> {
 
     SmallVector<Value> qubits;
     for (auto [argument, adapted] :
-         llvm::zip_equal(branches.front()->front().getArguments(), inValues)) {
+         llvm::zip_equal(onFalse.getArguments(), inValues)) {
       if (isLinearType(argument.getType())) {
         qubits.push_back(adapted);
       }
@@ -1274,10 +1280,9 @@ struct ConvertJeffSwitchOpToQCO final : OpConversionPattern<jeff::SwitchOp> {
         linearTypes.push_back(typeConverter->convertType(type));
         linearIndices.push_back(index);
       } else if (getClassicalStorageType(type, typeConverter)) {
-        for (auto* region : branches) {
-          auto reference = forwardedRegister(
-              region->front().getTerminator()->getOperand(index),
-              region->front(), inValues, rewriter);
+        for (auto* region : {&onFalse, &onTrue}) {
+          auto reference =
+              forwardedRegister(region->front(), index, inValues, rewriter);
           if (!reference || (results[index] && results[index] != reference)) {
             return rewriter.notifyMatchFailure(
                 op,
@@ -1300,10 +1305,10 @@ struct ConvertJeffSwitchOpToQCO final : OpConversionPattern<jeff::SwitchOp> {
                               linearTypes, adaptor.getSelection(), qubits);
     SmallVector<unsigned> yielded = classicalIndices;
     llvm::append_range(yielded, linearIndices);
-    moveRegion<YieldOp>(*branches[0], qcoIf.getElseRegion(), rewriter,
-                        typeConverter, inValues, yielded);
-    moveRegion<YieldOp>(*branches[1], qcoIf.getThenRegion(), rewriter,
-                        typeConverter, inValues, yielded);
+    moveRegion<YieldOp>(onFalse, qcoIf.getElseRegion(), rewriter, typeConverter,
+                        inValues, yielded);
+    moveRegion<YieldOp>(onTrue, qcoIf.getThenRegion(), rewriter, typeConverter,
+                        inValues, yielded);
     for (auto [index, result] : llvm::zip_equal(yielded, qcoIf.getResults())) {
       results[index] = result;
     }
@@ -1327,8 +1332,7 @@ struct ConvertJeffForOpToQCO final : OpConversionPattern<jeff::ForOp> {
     llvm::append_range(inputs, adaptor.getInValues());
     for (auto [index, input] : llvm::enumerate(adaptor.getInValues())) {
       if (isa<MemRefType>(input.getType()) &&
-          forwardedRegister(body.getTerminator()->getOperand(index), body,
-                            inputs, rewriter) != input) {
+          forwardedRegister(body, index, inputs, rewriter) != input) {
         return rewriter.notifyMatchFailure(
             op, "for array results must update the same enclosing storage");
       }
@@ -1401,8 +1405,7 @@ struct ConvertJeffWhileOpToQCO final : OpConversionPattern<jeff::WhileOp> {
     for (auto [index, type] : llvm::enumerate(op.getResultTypes())) {
       if (getClassicalStorageType(type, typeConverter)) {
         results[index] =
-            forwardedRegister(before.getTerminator()->getOperand(index + 1),
-                              before, inValues, rewriter);
+            forwardedRegister(before, index + 1, inValues, rewriter);
         if (!results[index]) {
           return rewriter.notifyMatchFailure(
               op, "while array exit value must refer to enclosing storage");
@@ -1414,8 +1417,8 @@ struct ConvertJeffWhileOpToQCO final : OpConversionPattern<jeff::WhileOp> {
     }
     for (auto [index, input] : llvm::enumerate(before.getArguments())) {
       if (getClassicalStorageType(input.getType(), typeConverter) &&
-          forwardedRegister(after.getTerminator()->getOperand(index), after,
-                            results, rewriter) != inValues[index]) {
+          forwardedRegister(after, index, results, rewriter) !=
+              inValues[index]) {
         return rewriter.notifyMatchFailure(
             op, "while array backedge must update the same enclosing storage");
       }
@@ -1514,7 +1517,6 @@ protected:
                  llvm::any_of(function.getResultTypes(), isArrayValue);
         });
     JeffToQCOTypeConverter typeConverter(context, preserveArrayValues);
-    DenseSet<Operation*> sharedArrayResults;
     DenseSet<Operation*> sharedArrayUpdates;
     DenseSet<int64_t> claimedSites;
     size_t quantumAllocations = 0;
@@ -1584,62 +1586,28 @@ protected:
           return WalkResult::interrupt();
         }
       }
-      const auto needsCopy = [&](Value value) {
-        return getClassicalStorageType(value.getType(), &typeConverter) &&
-               (sharedArrayResults.contains(value.getDefiningOp()) ||
-                needsArrayCopy(value, operation));
-      };
-      if (isa<jeff::IntArraySetIndexOp, jeff::FloatArraySetIndexOp>(
-              operation) &&
-          needsCopy(operation->getOperand(0))) {
-        if (rematerializeArrayLiteral(operation->getOpOperand(0))) {
-          return WalkResult::advance();
-        }
-        if (operation->getParentOfType<jeff::SwitchOp>() ||
-            operation->getParentOfType<jeff::WhileOp>() ||
-            (operation->getParentOfType<jeff::ForOp>() &&
-             isa<MemRefType>(typeConverter.convertType(
-                 operation->getOperand(0).getType())))) {
-          operation->emitError(
-              "live old array values inside this jeff control-flow "
-              "region are not supported");
-          return WalkResult::interrupt();
-        }
-        sharedArrayUpdates.insert(operation);
+      if (!isa<jeff::IntArraySetIndexOp, jeff::FloatArraySetIndexOp>(
+              operation)) {
+        return WalkResult::advance();
       }
-      // Two results can also share storage when a body yields an array
-      // twice or forwards an alias from a nested region.
-      if (isa<jeff::YieldOp>(operation) &&
-          llvm::any_of(operation->getOperands(), needsCopy)) {
-        sharedArrayResults.insert(operation->getParentOp());
+      auto& array = operation->getOpOperand(0);
+      auto storage =
+          getClassicalStorageType(array.get().getType(), &typeConverter);
+      auto* shared = storage ? findSharedArrayUse(array) : nullptr;
+      if (!shared) {
+        return WalkResult::advance();
       }
-      if (isa<jeff::SwitchOp, jeff::ForOp, jeff::WhileOp>(operation) &&
-          llvm::any_of(operation->getOperands(), needsCopy)) {
-        bool updatesArray = false;
-        operation->walk([&](Operation* update) {
-          updatesArray |=
-              isa<jeff::IntArraySetIndexOp, jeff::FloatArraySetIndexOp>(
-                  update) &&
-              static_cast<bool>(getClassicalStorageType(
-                  update->getOperand(0).getType(), &typeConverter));
-        });
-        if (!updatesArray) {
-          // A read-only region can forward the same storage through several
-          // results. Defer the snapshot until a later update needs it.
-          sharedArrayResults.insert(operation);
-        } else {
-          for (auto& operand : operation->getOpOperands()) {
-            if (needsCopy(operand.get())) {
-              static_cast<void>(rematerializeArrayLiteral(operand));
-            }
-          }
-          if (llvm::any_of(operation->getOperands(), needsCopy)) {
-            operation->emitError("live old array values across jeff control "
-                                 "flow are not supported");
-            return WalkResult::interrupt();
-          }
-        }
+      auto loop = operation->getParentOfType<jeff::ForOp>();
+      if (loop && !loop->isProperAncestor(shared->getOwner())) {
+        return operation->emitError(
+            "live old array values across jeff control flow are not supported");
       }
+      if (operation->getParentOfType<jeff::SwitchOp, jeff::WhileOp>() ||
+          (loop && isa<MemRefType>(storage))) {
+        return operation->emitError("live old array values inside this jeff "
+                                    "control-flow region are not supported");
+      }
+      sharedArrayUpdates.insert(operation);
       return WalkResult::advance();
     };
     if (moduleOp->walk<WalkOrder::PreOrder>(convert).wasInterrupted() ||
