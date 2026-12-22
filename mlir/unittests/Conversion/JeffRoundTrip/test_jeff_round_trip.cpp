@@ -70,6 +70,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
+#include <numbers>
 #include <random>
 #include <string>
 #include <utility>
@@ -773,6 +774,50 @@ TEST_F(JeffRoundTripTest, RejectsNonNormalizedModifiersBeforeMutation) {
     llvm::raw_string_ostream afterStream(after);
     module->print(afterStream);
     EXPECT_EQ(after, before);
+  }
+}
+
+TEST_F(JeffRoundTripTest, CombinesPowersAcrossInvertedControls) {
+  for (const double outer : {15.0, -15.0, 16.0}) {
+    SCOPED_TRACE(outer);
+    auto program = qco::QCOProgramBuilder::build(
+        context.get(), [&](qco::QCOProgramBuilder& b) {
+          auto wires = b.allocQubitRegister(2);
+          auto result =
+              b.pow(outer, {b.x(wires[0]), wires[1]}, [&](ValueRange inputs) {
+                return llvm::to_vector(b.inv(inputs, [&](ValueRange args) {
+                  auto [control, target] =
+                      b.ctrl(args[0], args[1], [&](Value q) {
+                        return b.pow(17.0, q, [&](Value t) {
+                          return b.rx(std::numbers::pi / 255., t);
+                        });
+                      });
+                  return SmallVector{control, target};
+                }));
+              });
+          return measureToRegister(b, result);
+        });
+    ASSERT_TRUE(program);
+    if (outer == 16.0) {
+      EXPECT_TRUE(failed(convertQCOToJeff(*program)));
+      continue;
+    }
+    ASSERT_TRUE(succeeded(convertQCOToJeff(*program)));
+    program = deserialize(context.get(), serialize(*program));
+    ASSERT_TRUE(program);
+    auto gates =
+        program->lookupSymbol<func::FuncOp>("main").getOps<mlir::jeff::RxOp>();
+    ASSERT_TRUE(llvm::hasSingleElement(gates));
+    auto rotation = *gates.begin();
+    EXPECT_EQ(rotation.getNumCtrls(), 1U);
+    EXPECT_EQ(rotation.getPower(), 255U);
+    EXPECT_EQ(rotation.getIsAdjoint(), outer > 0);
+    ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
+    ASSERT_TRUE(succeeded(qco::verifyLinearity(*program)));
+    // The active control applies a rotation of plus or minus pi.
+    auto counts = qco::sample(mlir::mqt::getEntryPoint(*program), 1, 17);
+    ASSERT_TRUE(succeeded(counts));
+    EXPECT_EQ((*counts)["11"], 1U);
   }
 }
 
