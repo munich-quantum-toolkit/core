@@ -93,17 +93,17 @@ using namespace mlir::qco;
 
 TEST_F(CompilerPipelineTest, TargetPipelinesCompileCompositeGates) {
   using Capability = CompilerTarget::OperationCapability;
-  const auto target = llvm::cantFail(CompilerTarget::create(
-      4, CompilerTarget::Connectivity::allToAll(),
-      CompilerTarget::NativeOperations::fromOperations({
-          llvm::cantFail(
-              CompilerTarget::OperationCapability::create("measure", 1, 0)),
-          llvm::cantFail(Capability::create("u", 1, 3)),
-          llvm::cantFail(Capability::create("cz", 2, 0)),
-          llvm::cantFail(Capability::create("gphase", 0, 1)),
-      })));
-  const TargetEnvironment environment(target, makePayloadSpecification());
-  const auto check = [&](const std::string& source) {
+  const auto check = [](const std::string& source, size_t width = 4) {
+    const auto target = llvm::cantFail(CompilerTarget::create(
+        width, CompilerTarget::Connectivity::allToAll(),
+        CompilerTarget::NativeOperations::fromOperations({
+            llvm::cantFail(
+                CompilerTarget::OperationCapability::create("measure", 1, 0)),
+            llvm::cantFail(Capability::create("u", 1, 3)),
+            llvm::cantFail(Capability::create("cz", 2, 0)),
+            llvm::cantFail(Capability::create("gphase", 0, 1)),
+        })));
+    const TargetEnvironment environment(target, makePayloadSpecification());
     SCOPED_TRACE(source);
     auto qc = QCProgram::fromOpenQASMString(source);
     MQT_ASSERT_SUCCESS(qc);
@@ -120,7 +120,7 @@ TEST_F(CompilerPipelineTest, TargetPipelinesCompileCompositeGates) {
                                       : program.compileForTarget(environment)));
       EXPECT_TRUE(succeeded(verify(program.module())));
       EXPECT_TRUE(succeeded(qco::verifyLinearity(program.module())));
-      expectFullUnitaryEqual(reference.module(), program.module(), 4);
+      expectFullUnitaryEqual(reference.module(), program.module(), width);
     }
   };
   check(R"(OPENQASM 3.0;
@@ -129,6 +129,13 @@ gate rotated(t) a { gphase(t); h a; rz(t) a; }
 qubit[4] q;
 pow(2) @ rotated(0.13) q;
 )");
+  check(R"(OPENQASM 3.1;
+include "stdgates.inc";
+gate turn a, b { cx b, a; ry(1.2) b; rz(0.7) b; gphase(0.5); }
+qubit[5] q;
+ctrl @ inv @ ctrl @ ctrl @ inv @ turn q[0], q[1], q[2], q[3], q[4];
+)",
+        5);
   for (const auto [modifier, entangler] : {
            std::pair{"", "cx c, a;"},
            {"inv @ ", "cx c, a;"},
@@ -212,6 +219,8 @@ TEST_F(CompilerPipelineTest, TargetPipelinesSimplifyCombinedControls) {
     const TargetEnvironment environment(target, makePayloadSpecification());
     for (const auto* gates : {
              "ctrl @ rx(theta) q[0], q[1]; ctrl @ ry(phi) q[0], q[1];",
+             "gate turn(a, b) t { rx(a) t; rz(b) t; } "
+             "ctrl @ inv @ turn(theta, phi) q[0], q[1];",
              "ctrl(2) @ rx(theta) q[0], q[1], q[2]; "
              "ctrl(2) @ ry(phi) q[0], q[1], q[2];",
          }) {
@@ -225,6 +234,7 @@ TEST_F(CompilerPipelineTest, TargetPipelinesSimplifyCombinedControls) {
       ASSERT_TRUE(succeeded(original));
       ASSERT_TRUE(succeeded(original->cleanup()));
       auto reference = original->copy();
+      ASSERT_TRUE(succeeded(reference.runPassPipeline("inline,symbol-dce")));
       ASSERT_TRUE(
           succeeded(reference.bindParameters({{"theta", 0.2}, {"phi", -0.3}})));
       for (const bool synthesisOnly : {false, true}) {
