@@ -644,18 +644,27 @@ TEST_F(JeffRoundTripTest, GivesSharedBitLiteralsIndependentLoopStorage) {
 TEST_F(JeffRoundTripTest, PreservesSharedBitsForwardedByLoop) {
   auto program = parseSourceString<ModuleOp>(R"mlir(
     module attributes {jeff.entrypoint = 0 : ui16, jeff.strings = ["main"]} {
-      func.func @main() -> (tensor<2xi1>, tensor<2xi1>) {
+      func.func @main() -> (tensor<2xi1>, tensor<2xi1>, tensor<2xi1>) {
         %zero = jeff.int_const32(0) : i32
         %one = jeff.int_const32(1) : i32
         %bits = jeff.int_array_const1([true, false]) : tensor<2xi1>
-        %out:2 = jeff.for %i = %zero to %one step %one args(%a = %bits, %b = %bits)
-            -> (tensor<2xi1>, tensor<2xi1>) : i32 {
-          jeff.yield %a, %b : tensor<2xi1>, tensor<2xi1>
+        %other = jeff.int_array_const1([false, false]) : tensor<2xi1>
+        %out:3 = jeff.for %i = %zero to %one step %one
+            args(%a = %bits, %b = %bits, %c = %other)
+            -> (tensor<2xi1>, tensor<2xi1>, tensor<2xi1>) : i32 {
+          jeff.yield %a, %b, %c : tensor<2xi1>, tensor<2xi1>, tensor<2xi1>
+        }
+        %independent = jeff.for %i = %zero to %one step %one args(%a = %out#2)
+            -> (tensor<2xi1>) : i32 {
+          %true = jeff.int_const1(true) : i1
+          %set = jeff.int_array_set_index(%i) %a %true
+              : i32, tensor<2xi1>, i1 -> tensor<2xi1>
+          jeff.yield %set : tensor<2xi1>
         }
         %false = jeff.int_const1(false) : i1
         %updated = jeff.int_array_set_index(%zero) %out#0 %false
             : i32, tensor<2xi1>, i1 -> tensor<2xi1>
-        return %updated, %out#1 : tensor<2xi1>, tensor<2xi1>
+        return %updated, %out#1, %independent : tensor<2xi1>, tensor<2xi1>, tensor<2xi1>
       }
     })mlir",
                                              context.get());
@@ -665,7 +674,7 @@ TEST_F(JeffRoundTripTest, PreservesSharedBitsForwardedByLoop) {
   auto counts = qco::sample(mlir::mqt::getEntryPoint(*program), 1, 1);
   ASSERT_TRUE(succeeded(counts));
   ASSERT_EQ(counts->size(), 1U);
-  EXPECT_EQ(counts->begin()->first, "0100");
+  EXPECT_EQ(counts->begin()->first, "010100");
 }
 
 TEST_F(JeffRoundTripTest, SharesDenseBitLiteralAcrossIndependentUpdates) {
