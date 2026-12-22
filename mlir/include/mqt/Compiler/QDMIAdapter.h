@@ -33,10 +33,18 @@ class Job;
 
 namespace mlir {
 
+/// A QPY circuit and its classical width, including any temporary bits
+/// that precede the program outputs in Qiskit bit order.
+struct QPYExport {
+  std::string payload;
+  size_t rawWidth = 0;
+};
+
 /// QPY exporter supplied by the Python bindings.
+///
 /// The callback reads the attached target environment, owns its output and
 /// must acquire the Python GIL itself.
-using QPYExporter = llvm::Expected<std::string> (*)(QCProgram);
+using QPYExporter = llvm::Expected<QPYExport> (*)(QCProgram);
 
 /// Install a QPY exporter or pass `nullptr` to remove it.
 ///

@@ -56,7 +56,6 @@
 
 #include "Array.hpp"
 #include "Compiler/Diagnostics.h"
-#include "Compiler/QPYExport.h"
 #include "NativeCommands.h"
 #include "QDMIRuntime.h"
 #include "Result.hpp"
@@ -1257,7 +1256,7 @@ sample(PythonInputTypes& types, const nb::handle program, size_t shots,
 }
 
 [[nodiscard]] static llvm::Expected<mlir::QPYExport>
-exportQPYWithReadout(mlir::QCProgram program) {
+exportQPY(mlir::QCProgram program) {
   const nb::gil_scoped_acquire acquire;
   try {
     auto circuit = bindings::qiskit::exportCircuitForQPY(std::move(program));
@@ -1273,15 +1272,6 @@ exportQPYWithReadout(mlir::QCProgram program) {
     return llvm::createStringError(
         std::make_error_code(std::errc::invalid_argument), error.what());
   }
-}
-
-[[nodiscard]] static llvm::Expected<std::string>
-exportQPY(mlir::QCProgram program) {
-  auto exported = exportQPYWithReadout(std::move(program));
-  if (!exported) {
-    return exported.takeError();
-  }
-  return std::move(exported->payload);
 }
 
 /// Check package metadata only when the compiler considers QPY output.
@@ -1318,7 +1308,7 @@ exportQPY(mlir::QCProgram program) {
 // NOLINTNEXTLINE(misc-use-internal-linkage): module entry point.
 void registerMLIR(nb::module_& m) {
   m.doc() = "MQT Core MLIR compiler bindings.";
-  mlir::setQPYExporters({&exportQPY, &qpyAvailable, &exportQPYWithReadout});
+  mlir::setQPYExporter(&exportQPY, &qpyAvailable);
 
   nb::module_::import_("typing");
   const auto inputTypes = std::make_shared<PythonInputTypes>();

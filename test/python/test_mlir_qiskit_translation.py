@@ -6355,22 +6355,17 @@ def test_qpy_compilation_and_native_readout() -> None:
 )
 def test_qpy_readout_omits_temporary_measurements(body: str, expected: str) -> None:
     """Decode only the declared output when an earlier measurement needs storage."""
-    target = CompilerTarget(
-        1,
-        connectivity=CompilerTarget.Connectivity.all_to_all(),
-        native_operations=CompilerTarget.NativeOperations([
-            CompilerTarget.OperationCapability(name, 1, 0) for name in ("x", "measure", "reset")
-        ]),
-    )
+    target = CompilerTarget.from_device(open_ddsim_device(1))
     environment = TargetEnvironment(target, PayloadSpecification.from_program_format(ProgramFormat.QPY))
     source = QCProgram.from_openqasm_str(f'OPENQASM 3; include "stdgates.inc"; {body}')
     program = serialize_program(source, target=environment)
     assert isinstance(program.payload, bytes)
     restored = qpy.load(BytesIO(program.payload))[0]
-    counts = sample(restored, shots=2, seed=1)
+    counts = sample(restored, shots=1)
+    assert counts == {expected + "1": 1}
     assert program.result_width == len(expected)
-    assert decode_counts(counts, program.result_width, 2, program.result_layout) == {expected: 2}
-    assert decode_shots(list(counts) * 2, program.result_width, 2, program.result_layout) == [expected] * 2
+    assert decode_counts(counts, program.result_width, 1, program.result_layout) == {expected: 1}
+    assert decode_shots(list(counts), program.result_width, 1, program.result_layout) == [expected]
 
 
 @pytest.mark.parametrize("program_format", [ProgramFormat.QASM3, ProgramFormat.QPY])

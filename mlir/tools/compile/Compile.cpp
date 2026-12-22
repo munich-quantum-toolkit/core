@@ -672,12 +672,12 @@ int mqtCoreRunCompiler(int argc, char** argv) {
     }
 
     if (emitQPY) {
-      auto payload = qpyWriter(std::move(std::get<QCProgram>(*compiled)));
-      if (!payload) {
+      auto qpy = qpyWriter(std::move(std::get<QCProgram>(*compiled)));
+      if (!qpy) {
         return llvm::createStringError("QPY export failed: " +
-                                       llvm::toString(payload.takeError()));
+                                       llvm::toString(qpy.takeError()));
       }
-      return writePayload(*payload, outputFilename, true);
+      return writePayload(qpy->payload, outputFilename, true);
     }
     if (auto* jeff = std::get_if<JeffProgram>(&*compiled)) {
       return failed(jeff->write(outputFilename.getValue()))

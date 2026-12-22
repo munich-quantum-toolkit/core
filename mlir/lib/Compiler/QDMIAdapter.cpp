@@ -26,7 +26,6 @@
 #include "ActionTrace.h"
 #include "Diagnostics.h"
 #include "Export.h"
-#include "QPYExport.h"
 #include "TerminalReadout.h"
 
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
@@ -635,30 +634,21 @@ Expected<CompilerTarget> compilerTargetFromDevice(const qdmi::Device& device) {
 }
 
 static std::mutex qpyMutex;
-static QPYExporters qpyExporters;
+static std::pair<QPYExporter, bool (*)()> qpyExporter;
 
 void setQPYExporter(QPYExporter exporter, bool (*available)()) {
-  setQPYExporters({exporter, available});
-}
-
-void setQPYExporters(QPYExporters exporters) {
   const std::scoped_lock lock(qpyMutex);
-  qpyExporters = exporters;
+  qpyExporter = {exporter, available};
 }
 
-static QPYExporters availableQPYExporters() {
+QPYExporter getQPYExporter() {
   // A Python callback can acquire the GIL. Release the lock before calling it.
   std::unique_lock lock(qpyMutex);
-  const auto exporters = qpyExporters;
+  const auto [exporter, available] = qpyExporter;
   lock.unlock();
-  if (exporters.writer != nullptr && exporters.available != nullptr &&
-      !exporters.available()) {
-    return {};
-  }
-  return exporters;
+  return exporter != nullptr && (available == nullptr || available()) ? exporter
+                                                                      : nullptr;
 }
-
-QPYExporter getQPYExporter() { return availableQPYExporters().writer; }
 
 namespace {
 struct ExecutableFormat {
@@ -1198,6 +1188,8 @@ CompiledProgram::serializeAttached(QCProgram program,
         "native calls after measurements require static terminal readout "
         "and cannot reuse a measured qubit");
   }
+  const bool trackWidth = resultWidth && !layout;
+  size_t extraBits = 0;
   Expected<std::string> payload = [&]() -> Expected<std::string> {
     if (output == ProgramFormat::IQMJSON) {
       auto json = exportIQMJSON(program.module(), environment.target(),
@@ -1209,49 +1201,34 @@ CompiledProgram::serializeAttached(QCProgram program,
       return std::move(json->source);
     }
     if (*format == QDMI_PROGRAM_FORMAT_QPY) {
-      const auto exporters = availableQPYExporters();
-      if (exporters.writer == nullptr) {
+      const auto exporter = getQPYExporter();
+      if (exporter == nullptr) {
         return createStringError(
             std::make_error_code(std::errc::not_supported),
             "QPY output requires the Python Qiskit bindings");
       }
-      if (exporters.withReadout == nullptr || !resultWidth || *normalized) {
-        return exporters.writer(std::move(program));
-      }
-      auto qpy = exporters.withReadout(std::move(program));
+      auto qpy = exporter(std::move(program));
       if (!qpy) {
         return qpy.takeError();
       }
-      const auto rawWidth = qpy->rawWidth;
-      if (rawWidth < *resultWidth) {
-        return createStringError(std::errc::invalid_argument,
-                                 "QPY circuit has fewer bits than its outputs");
-      }
-      if (rawWidth > *resultWidth) {
-        layout.emplace();
-        layout->rawWidth = rawWidth;
-        layout->bits.resize(*resultWidth);
-        std::iota(layout->bits.begin(), layout->bits.end(),
-                  rawWidth - *resultWidth);
+      if (trackWidth) {
+        if (qpy->rawWidth < *resultWidth) {
+          return createStringError(
+              std::errc::invalid_argument,
+              "QPY circuit has fewer bits than its outputs");
+        }
+        extraBits = qpy->rawWidth - *resultWidth;
       }
       return std::move(qpy->payload);
     }
     // qdmiFormatForPayload accepted the format, so the compiler emits it.
-    size_t extraBits = 0;
-    auto exported =
-        finishQCExport(std::move(program), *output, environment, options,
-                       resultWidth && !layout ? &extraBits : nullptr);
+    auto exported = finishQCExport(std::move(program), *output, environment,
+                                   options, trackWidth ? &extraBits : nullptr);
     if (failed(exported)) {
       return diagnostics.takeError(
           std::make_error_code(std::errc::invalid_argument));
     }
     if (auto* qasm = std::get_if<OpenQASMProgram>(&*exported)) {
-      if (extraBits != 0) {
-        layout.emplace();
-        layout->rawWidth = *resultWidth + extraBits;
-        layout->bits.resize(*resultWidth);
-        std::iota(layout->bits.begin(), layout->bits.end(), size_t{0});
-      }
       return std::move(qasm->source);
     }
     return serializeQIR(std::move(std::get<QIRProgram>(*exported)),
@@ -1259,6 +1236,14 @@ CompiledProgram::serializeAttached(QCProgram program,
   }();
   if (!payload) {
     return payload.takeError();
+  }
+  if (extraBits != 0) {
+    layout.emplace();
+    layout->rawWidth = *resultWidth + extraBits;
+    layout->bits.resize(*resultWidth);
+    // QPY places temporary bits first, OpenQASM places them last.
+    const auto offset = *format == QDMI_PROGRAM_FORMAT_QPY ? extraBits : 0;
+    std::iota(layout->bits.begin(), layout->bits.end(), offset);
   }
   if (layout && layout->isIdentity()) {
     layout.reset();
