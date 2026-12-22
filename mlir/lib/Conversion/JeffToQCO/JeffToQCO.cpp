@@ -50,6 +50,7 @@
 #include "mlir/IR/Types.h"
 #include "mlir/IR/Value.h"
 #include "mlir/IR/ValueRange.h"
+#include "mlir/Interfaces/ControlFlowInterfaces.h"
 #include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
 #include "mlir/Transforms/DialectConversion.h"
@@ -562,60 +563,32 @@ static void moveRegion(Region& source, Region& dest,
   }
 }
 
-/// Case zero handles false. True dispatches to case one or the default.
-static SmallVector<Region*, 2> booleanBranches(jeff::SwitchOp op) {
-  auto cases = op.getBranches();
-  if (!op.getSelection().getType().isInteger(1) || cases.empty() ||
-      cases.size() > 2) {
-    return {};
-  }
-  auto& onTrue = cases.size() == 1 ? op.getDefault() : cases[1];
-  if (cases.front().empty() || onTrue.empty()) {
-    return {};
-  }
-  return {&cases.front(), &onTrue};
-}
-
 using ArrayWorklist = llvm::SmallSetVector<OpOperand*, 8>;
 
 /// Trace a single array through the incoming edges of jeff control flow.
 static bool addArraySources(Value value, ArrayWorklist& pending) {
-  const auto addYield = [&](Region& region, unsigned slot) {
-    pending.insert(&region.front().getTerminator()->getOpOperand(slot));
-  };
   auto arg = dyn_cast<BlockArgument>(value);
   auto* owner = arg ? arg.getOwner()->getParentOp() : value.getDefiningOp();
-  const auto index =
-      arg ? arg.getArgNumber() : cast<OpResult>(value).getResultNumber();
-  if (auto loop = dyn_cast<jeff::ForOp>(owner)) {
-    // The induction variable precedes the carried arguments. Both the
-    // initial value and backedge can reach a result or a body argument.
-    const auto slot = arg ? index - 1 : index;
-    pending.insert(&loop.getInValuesMutable()[slot]);
-    addYield(loop.getBody(), slot);
-    return true;
+  auto branch = dyn_cast<RegionBranchOpInterface>(owner);
+  if (!branch) {
+    return false;
   }
-  if (auto loop = dyn_cast<jeff::WhileOp>(owner)) {
-    if (arg && arg.getParentRegion() == &loop.getBefore()) {
-      pending.insert(&loop.getInValuesMutable()[index]);
-      addYield(loop.getAfter(), index);
-    } else {
-      // The condition forwards the exit tuple after its predicate.
-      addYield(loop.getBefore(), index + 1);
-    }
-    return true;
+  auto dest =
+      arg ? RegionSuccessor(arg.getParentRegion()) : RegionSuccessor(owner);
+  auto inputs = branch.getSuccessorInputs(dest);
+  auto it = llvm::find(inputs, value);
+  if (it == inputs.end()) {
+    return false;
   }
-  if (auto selection = dyn_cast<jeff::SwitchOp>(owner)) {
-    if (arg) {
-      pending.insert(&selection.getInValuesMutable()[index]);
-    } else {
-      for (auto* region : booleanBranches(selection)) {
-        addYield(*region, index);
-      }
-    }
-    return true;
+  // Keep the operand identity so duplicate uses of one SSA value stay distinct.
+  const auto index = static_cast<size_t>(it - inputs.begin());
+  SmallVector<RegionBranchPoint> predecessors;
+  branch.getPredecessors(dest, predecessors);
+  for (auto point : predecessors) {
+    auto operands = branch.getSuccessorOperands(point, dest);
+    pending.insert(operands.slice(index, 1).getBase());
   }
-  return false;
+  return !predecessors.empty();
 }
 
 /// Stop at earlier writes, which already have their own copy if needed.
@@ -1272,8 +1245,14 @@ struct ConvertJeffSwitchOpToQCO final : OpConversionPattern<jeff::SwitchOp> {
   LogicalResult
   matchAndRewrite(jeff::SwitchOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter& rewriter) const override {
-    auto branches = booleanBranches(op);
-    if (branches.empty()) {
+    auto cases = op.getBranches();
+    if (!op.getSelection().getType().isInteger(1) || cases.empty() ||
+        cases.size() > 2) {
+      return rewriter.notifyMatchFailure(op, "expected a Boolean switch");
+    }
+    auto& onFalse = cases.front();
+    auto& onTrue = cases.size() == 1 ? op.getDefault() : cases[1];
+    if (onFalse.empty() || onTrue.empty()) {
       return rewriter.notifyMatchFailure(op,
                                          "expected a complete Boolean switch");
     }
@@ -1281,7 +1260,7 @@ struct ConvertJeffSwitchOpToQCO final : OpConversionPattern<jeff::SwitchOp> {
 
     SmallVector<Value> qubits;
     for (auto [argument, adapted] :
-         llvm::zip_equal(branches.front()->front().getArguments(), inValues)) {
+         llvm::zip_equal(onFalse.getArguments(), inValues)) {
       if (isLinearType(argument.getType())) {
         qubits.push_back(adapted);
       }
@@ -1294,7 +1273,7 @@ struct ConvertJeffSwitchOpToQCO final : OpConversionPattern<jeff::SwitchOp> {
         linearTypes.push_back(typeConverter->convertType(type));
         linearIndices.push_back(index);
       } else if (getClassicalStorageType(type, typeConverter)) {
-        for (auto* region : branches) {
+        for (auto* region : {&onFalse, &onTrue}) {
           auto reference =
               forwardedRegister(region->front(), index, inValues, rewriter);
           if (!reference || (results[index] && results[index] != reference)) {
@@ -1319,10 +1298,10 @@ struct ConvertJeffSwitchOpToQCO final : OpConversionPattern<jeff::SwitchOp> {
                               linearTypes, adaptor.getSelection(), qubits);
     SmallVector<unsigned> yielded = classicalIndices;
     llvm::append_range(yielded, linearIndices);
-    moveRegion<YieldOp>(*branches[0], qcoIf.getElseRegion(), rewriter,
-                        typeConverter, inValues, yielded);
-    moveRegion<YieldOp>(*branches[1], qcoIf.getThenRegion(), rewriter,
-                        typeConverter, inValues, yielded);
+    moveRegion<YieldOp>(onFalse, qcoIf.getElseRegion(), rewriter, typeConverter,
+                        inValues, yielded);
+    moveRegion<YieldOp>(onTrue, qcoIf.getThenRegion(), rewriter, typeConverter,
+                        inValues, yielded);
     for (auto [index, result] : llvm::zip_equal(yielded, qcoIf.getResults())) {
       results[index] = result;
     }
