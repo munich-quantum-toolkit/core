@@ -101,7 +101,7 @@ def _require_finite_shots(shots: Shots) -> None:
 
 @Transform
 def _preprocess_tape(
-    tape: QuantumScript, wires: Wires, *, native: frozenset[str]
+    tape: QuantumScript, wires: Wires, *, native: frozenset[str], register_equality: bool
 ) -> tuple[tuple[QuantumScript], PostprocessingFn]:
     """Defer measurements that cannot be recorded on this device.
 
@@ -119,7 +119,9 @@ def _preprocess_tape(
         for op in tape.operations:
             if isinstance(op, qp.ops.MidMeasure) and (op.reset or op.postselect is not None):
                 break
-            if isinstance(op, qp.ops.Conditional) and op.name not in native:
+            if isinstance(op, qp.ops.Conditional) and (
+                op.name not in native or (register_equality and len(op.meas_val.measurements) > 1)
+            ):
                 break
             if op.name in {"Allocate", "Deallocate"}:
                 break
@@ -247,11 +249,13 @@ class QDMIDevice(Device):
         except (RuntimeError, TypeError, ValueError) as exc:
             raise ConfigurationError(str(exc)) from exc
         payload = self._context.environment.payload_specification
-        if (
-            self.capabilities
-            and payload.optional_capabilities_known
-            and any(cap.capability_id == mlir.ProgramCapability.FORWARD_BRANCHING for cap in payload.capabilities)
-        ):
+        branching = next(
+            (cap for cap in payload.capabilities if cap.capability_id == mlir.ProgramCapability.FORWARD_BRANCHING), None
+        )
+        self._register_equality = branching is not None and any(
+            limit.constraint_id == "requires-register-equality" for limit in branching.constraints
+        )
+        if self.capabilities and payload.optional_capabilities_known and branching is not None:
             # PennyLane chooses the device method by default. Keep the class
             # capabilities unchanged for other devices and Catalyst.
             gates = dict(self.capabilities.operations)
@@ -287,7 +291,7 @@ class QDMIDevice(Device):
         native: frozenset[str] = frozenset()
         if self.capabilities and not isinstance(mcm, dict) and mcm.mcm_method == "device":
             native = frozenset(self.capabilities.operations)
-        pipeline.insert(0, _preprocess_tape(wires=self.wires, native=native))
+        pipeline.insert(0, _preprocess_tape(wires=self.wires, native=native, register_equality=self._register_equality))
         pipeline.insert(0, device_resolve_dynamic_wires(wires=self.wires))
         return pipeline
 
