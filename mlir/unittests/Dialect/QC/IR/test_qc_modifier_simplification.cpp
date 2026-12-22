@@ -450,8 +450,7 @@ TEST_F(QCModifierSimplificationTest, ExportFoldsNewPowersAndEmptyControls) {
   )mlir",
                                               &context_);
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(mlir::mqt::unrollModifiersForExport(
-      *moduleOp, [](CtrlOp) { return false; })));
+  ASSERT_TRUE(succeeded(mlir::mqt::unrollModifiersForExport(*moduleOp)));
   ASSERT_TRUE(succeeded(verify(*moduleOp)));
 
   // Squaring S gives Z. Both X gates square to the identity.
@@ -486,8 +485,7 @@ TEST_F(QCModifierSimplificationTest, ExportPreservesIndivisiblePowers) {
   )mlir",
                                               &context_);
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(mlir::mqt::unrollModifiersForExport(
-      *moduleOp, [](CtrlOp) { return false; })));
+  ASSERT_TRUE(succeeded(mlir::mqt::unrollModifiersForExport(*moduleOp)));
   ASSERT_TRUE(succeeded(verify(*moduleOp)));
   auto function = moduleOp->lookupSymbol<func::FuncOp>("test");
   auto powers = function.getBody().getOps<PowOp>();

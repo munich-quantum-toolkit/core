@@ -25,7 +25,6 @@
 #include "mlir/IR/Block.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/IRMapping.h"
-#include "mlir/IR/MLIRContext.h"
 #include "mlir/IR/Operation.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/SymbolTable.h"
@@ -38,13 +37,13 @@
 
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
-#include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/SmallVectorExtras.h"
 #include "llvm/ADT/TypeSwitch.h"
 #include "llvm/Support/Debug.h"
 
 #include <cstddef>
+#include <iterator>
 #include <type_traits>
 #include <utility>
 
@@ -132,41 +131,30 @@ static LogicalResult unrollModifier(Op op, RewriterBase& rewriter) {
   return success();
 }
 
-namespace {
+bool isControlledU(qc::CtrlOp control) {
+  auto body = control.getBody()->getOps<qc::UnitaryOpInterface>();
+  return control.getNumControls() == 1 && llvm::hasNItems(body, 2) &&
+         isa<qc::GPhaseOp>(*body.begin()) &&
+         isa<qc::UOp>(*std::next(body.begin()));
+}
 
-struct UnrollControlForExport final : OpRewritePattern<qc::CtrlOp> {
-  UnrollControlForExport(MLIRContext* context,
-                         function_ref<bool(qc::CtrlOp)> keepControl)
-      : OpRewritePattern(context), keepControl_(keepControl) {}
-
-  LogicalResult matchAndRewrite(qc::CtrlOp op,
-                                PatternRewriter& rewriter) const override {
-    // Let MoveCtrlOutside lift the control first. Splitting it under a power
-    // would leave several gates sharing the same control qubit.
-    if (keepControl_(op) || op->getParentOfType<qc::PowOp>()) {
+template <typename Op>
+static LogicalResult unrollForExport(Op op, PatternRewriter& rewriter) {
+  if constexpr (std::is_same_v<Op, qc::CtrlOp>) {
+    // Lift controls out of powers before splitting gates that share them.
+    if (isControlledU(op) || op->template getParentOfType<qc::PowOp>()) {
       return failure();
     }
-    return unrollModifier(op, rewriter);
   }
+  return unrollModifier(op, rewriter);
+}
 
-private:
-  function_ref<bool(qc::CtrlOp)> keepControl_;
-};
-
-} // namespace
-
-LogicalResult
-unrollModifiersForExport(ModuleOp moduleOp,
-                         function_ref<bool(qc::CtrlOp)> keepControl) {
+LogicalResult unrollModifiersForExport(ModuleOp moduleOp) {
   RewritePatternSet patterns(moduleOp.getContext());
   qc::populateGateModifierFoldingPatterns(patterns);
-  patterns.add<UnrollControlForExport>(patterns.getContext(), keepControl);
-  patterns.add(+[](qc::InvOp op, PatternRewriter& rewriter) {
-    return unrollModifier(op, rewriter);
-  });
-  patterns.add(+[](qc::PowOp op, PatternRewriter& rewriter) {
-    return unrollModifier(op, rewriter);
-  });
+  patterns.add(unrollForExport<qc::CtrlOp>);
+  patterns.add(unrollForExport<qc::InvOp>);
+  patterns.add(unrollForExport<qc::PowOp>);
 
   // Each control moved outside a power can expose a new nested region on
   // the next iteration. Let the input nesting depth determine the number of

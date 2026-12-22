@@ -81,7 +81,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
-#include <iterator>
 #include <limits>
 #include <memory>
 #include <numeric>
@@ -624,14 +623,6 @@ modifierQubitMap(const llvm::DenseMap<mlir::Value, uint32_t>& outer,
   return result;
 }
 
-// A phase followed by U under one control is a single Qiskit CU instruction.
-[[nodiscard]] static bool isControlledU(mlir::qc::CtrlOp control) {
-  auto body = control.getBody()->getOps<mlir::qc::UnitaryOpInterface>();
-  return control.getNumControls() == 1 && llvm::hasNItems(body, 2) &&
-         llvm::isa<mlir::qc::GPhaseOp>(*body.begin()) &&
-         llvm::isa<mlir::qc::UOp>(*std::next(body.begin()));
-}
-
 // Export preparation folds every other inverse into a standard gate.
 static void invertGate(ExportedInstruction& instruction) {
   if (instruction.kind != ExportedInstruction::Kind::Unitary) {
@@ -703,7 +694,7 @@ collectUnitaryInstruction(mlir::Operation& operation,
     const auto controls = mapQubits(control.getControls(), qubits);
     auto nestedMap = modifierQubitMap(qubits, control.getRegion().front(),
                                       control.getTargets());
-    if (bodyOperations.size() == 2U && isControlledU(control)) {
+    if (bodyOperations.size() == 2U && mlir::mqt::isControlledU(control)) {
       auto phase = llvm::cast<mlir::qc::GPhaseOp>(*bodyOperations[0]);
       auto unitary = llvm::cast<mlir::qc::UOp>(*bodyOperations[1]);
       auto targets = mapQubits(unitary.getTargets(), nestedMap);
@@ -2980,8 +2971,8 @@ exportCircuitImpl(mlir::QCProgram program, const mlir::CompilerTarget* target,
                                                  std::move(patterns)))) {
     throw std::runtime_error("failed to normalize arithmetic for Qiskit");
   }
-  if (hasModifier && mlir::failed(mlir::mqt::unrollModifiersForExport(
-                         moduleOp, isControlledU))) {
+  if (hasModifier &&
+      mlir::failed(mlir::mqt::unrollModifiersForExport(moduleOp))) {
     throw std::runtime_error("failed to fold modifiers for Qiskit");
   }
   if (function.getBody().empty() ||
