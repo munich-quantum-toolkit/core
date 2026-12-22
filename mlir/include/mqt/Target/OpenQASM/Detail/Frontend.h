@@ -378,6 +378,7 @@ struct SubroutineCallStatement {
 
 struct DeclarationStatement {
   RegisterId reg = 0;
+  bool isGlobal = false;
 };
 
 struct ScalarDeclarationStatement {

@@ -4407,6 +4407,27 @@ bit _mqt_b0;
   expectOneSample(*original, "0");
 }
 
+TEST(OpenQASM3EmissionTest, FlattenedScopesCanReuseBitNames) {
+  MLIRContext context;
+  auto original = qc::translateOpenQASMToQC(R"qasm(OPENQASM 3.1;
+include "stdgates.inc";
+qubit q;
+{ bit mark = measure q; if (!mark) x q; }
+bit mark = measure q;
+if (true) { reset q; bit mark = measure q; if (mark) x q; }
+)qasm",
+                                            &context);
+  ASSERT_TRUE(original);
+  ASSERT_TRUE(succeeded(verify(*original)));
+  auto emitted = qc::emitOpenQASM(*original, ProgramFormat::OpenQASM3);
+  ASSERT_TRUE(succeeded(emitted));
+  EXPECT_NE(emitted->find("output bit[1] mark;"), std::string::npos)
+      << *emitted;
+  auto restored = qc::translateOpenQASMToQC(*emitted, &context);
+  ASSERT_TRUE(restored) << *emitted;
+  expectOneSample(*restored, "1");
+}
+
 TEST(OpenQASM3EmissionTest, QualifiesOnlyResultsSharingGlobalStorage) {
   MLIRContext context;
   for (const bool scratch : {false, true}) {
