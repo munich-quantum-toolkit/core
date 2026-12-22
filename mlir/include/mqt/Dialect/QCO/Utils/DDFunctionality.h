@@ -72,10 +72,10 @@ struct DDSamplingState {
 /// instruction order. Measurements, resets, symbolic control, and other runtime
 /// allocation are not supported.
 ///
-/// Runtime-bound parameters are supported for standard gates, ordinary and
-/// gate-function calls, a sole standard gate inside `qco.ctrl`, and `qco.pow`
-/// with a compile-time-known body matrix. Other composite modifiers and custom
-/// matrices must have a compile-time-known matrix.
+/// Standard gates and gate calls accept runtime-bound parameters, including
+/// inside controls, inverses, and powers. Composite modifier bodies that need
+/// a dense matrix are limited to ten targets. Custom matrices must be known
+/// at compile time.
 ///
 /// The containing module must pass MLIR verification and
 /// `qco::verifyLinearity`.

@@ -13,6 +13,7 @@
 #include "dd/CachedEdge.hpp"
 #include "dd/ComplexValue.hpp"
 #include "dd/DDDefinitions.hpp"
+#include "dd/Edge.hpp"
 #include "dd/Package.hpp"
 #include "dd/ShotStreams.hpp"
 #include "dd/StateGeneration.hpp"
@@ -28,6 +29,7 @@
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
+#include "mqt/Dialect/QCO/QCOUtils.h"
 #include "mqt/Dialect/QCO/Utils/Matrix.h"
 #include "mqt/Dialect/QTensor/IR/QTensorOps.h"
 
@@ -70,6 +72,7 @@
 #include "llvm/ADT/TypeSwitch.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/MathExtras.h"
+#include "llvm/Support/SaveAndRestore.h"
 #include "llvm/Support/Threading.h"
 
 #include <algorithm>
@@ -374,6 +377,7 @@ struct WalkState {
   size_t maxQubits;
   llvm::SmallPtrSet<Operation*, 4> activeCalls;
   SymbolTableCollection& symbols;
+  std::unique_ptr<dd::Package> modifierDD;
 
   [[nodiscard]] bool collectsReadout() const {
     return visitor != nullptr && visitor->readout != nullptr;
@@ -446,6 +450,60 @@ llvm::Expected<dd::MatrixDD> DDGate::getDD(dd::Package& package) const {
 }
 
 template <typename StateDD>
+static LogicalResult walkBlock(Block& block, WalkState& walk, StateDD& state);
+
+/// Evaluate a modifier on its target wires using the current call bindings.
+///
+/// A gate visitor checks the same call and step limits in the body and
+/// receives only the resulting gate.
+static FailureOr<DynamicMatrix> evaluateBody(Block& body, WalkState& walk) {
+  const size_t width = body.getNumArguments();
+  if (width > kMaxDenseMatrixQubits) {
+    return body.getParentOp()->emitError(
+        "modifier body exceeds the dense matrix limit");
+  }
+
+  // DD wire zero is the least significant bit. The first target of a gate
+  // matrix is the most significant bit.
+  QubitMap targets;
+  targets.numQubits = width;
+  for (auto [i, arg] : llvm::enumerate(body.getArguments())) {
+    targets.bind(arg, static_cast<dd::Qubit>(width - 1 - i));
+  }
+  const llvm::SaveAndRestore wires(walk.qubits, &targets);
+  // The enclosing modifier has already checked its physical wires.
+  const llvm::SaveAndRestore<DeferredReadout*> readout(walk.classical->deferred,
+                                                       nullptr);
+
+  // Rounding a phase near -pi to +pi changes its principal square root.
+  // Keep the exact local weights separate from the caller's gate cache.
+  if (!walk.modifierDD) {
+    auto created = dd::Package::create(kMaxDenseMatrixQubits,
+                                       {.exactMatrixWeights = true});
+    if (!created) {
+      return body.getParentOp()->emitError(llvm::toString(created.takeError()));
+    }
+    walk.modifierDD = std::move(*created);
+  }
+  const llvm::SaveAndRestore package(walk.dd, walk.modifierDD.get());
+  const llvm::SaveAndRestore<GateCache*> cache(walk.gates, nullptr);
+  auto state = dd::MatrixDD::one();
+  const auto release = llvm::scope_exit([&] { walk.dd->decRef(state); });
+  if (failed(walkBlock(body, walk, state))) {
+    return failure();
+  }
+  DynamicMatrix matrix(static_cast<int64_t>(1ULL << width));
+  if (auto error = dd::traverseMatrix(
+          state, width, [&](size_t row, size_t col, const Complex& value) {
+            matrix(static_cast<int64_t>(row), static_cast<int64_t>(col)) =
+                value;
+          })) {
+    return body.getParentOp()->emitError(llvm::toString(std::move(error)));
+  }
+  return matrix;
+}
+
+template <typename StateDD>
 static LogicalResult applyUnitary(UnitaryOpInterface unitary, WalkState& walk,
                                   StateDD& state) {
   Operation* op = unitary.getOperation();
@@ -459,7 +517,7 @@ static LogicalResult applyUnitary(UnitaryOpInterface unitary, WalkState& walk,
              << "global phase must be finite for QCO DD simulation";
     }
     const auto phase = GPhaseOp::unitaryMatrix(*theta);
-    if (walk.visitor != nullptr) {
+    if (walk.dd == nullptr) {
       return walk.visitor->visit({nullptr, {}, ArrayRef{phase}, {}, {}});
     }
     auto id = dd::Package::makeIdent();
@@ -474,6 +532,13 @@ static LogicalResult applyUnitary(UnitaryOpInterface unitary, WalkState& walk,
   auto base = ctrl
                   ? mqt::getSoleBodyUnitary<UnitaryOpInterface>(*ctrl.getBody())
                   : unitary;
+  // A parameter computed inside the body needs the interpreter's bindings.
+  if (ctrl && base && llvm::any_of(base.getParameters(), [&](Value param) {
+        return param.getParentBlock() == ctrl.getBody() &&
+               !mqt::valueToDouble(param);
+      })) {
+    base = {};
+  }
   auto build = base ? standardGateBuilder(base.getOperation()) : nullptr;
   auto count = ctrl ? ctrl.getControlsIn().size() : 0;
   if (count != 0 && base && isa<GPhaseOp>(base)) {
@@ -510,7 +575,6 @@ static LogicalResult applyUnitary(UnitaryOpInterface unitary, WalkState& walk,
         ctrl ? ValueRange(operands) : ValueRange(unitary.getInputTargets());
   } else {
     inputs = unitary.getInputQubits();
-    // A dense matrix already includes all controls.
     count = 0;
     if (auto power = dyn_cast<PowOp>(op)) {
       auto exponent = resolveDouble(power.getExponent(), *walk.classical, op);
@@ -518,14 +582,46 @@ static LogicalResult applyUnitary(UnitaryOpInterface unitary, WalkState& walk,
         return failure();
       }
       auto matrix = power.getUnitaryMatrix(*exponent);
+      if (!matrix && std::isfinite(*exponent)) {
+        auto body = evaluateBody(*power.getBody(), walk);
+        if (failed(body)) {
+          return failure();
+        }
+        matrix = powerUnitary(std::move(*body), *exponent);
+      }
       if (!matrix) {
-        return power.emitError()
-               << "power requires a constant body and a finite exponent";
+        return power.emitError("could not evaluate unitary power");
       }
       local = std::move(*matrix);
     } else if (!unitary.getUnitaryMatrixDynamic(local)) {
-      return unitary.emitError()
-             << "unitary must have a compile-time constant matrix";
+      if (auto inverse = dyn_cast<InvOp>(op)) {
+        auto body = evaluateBody(*inverse.getBody(), walk);
+        if (failed(body)) {
+          return failure();
+        }
+        local = body->adjoint();
+      } else if (ctrl) {
+        auto body = evaluateBody(*ctrl.getBody(), walk);
+        if (failed(body)) {
+          return failure();
+        }
+        // DDs support sparse controls on one to three targets.
+        if (ctrl.getNumTargets() > 0 && ctrl.getNumTargets() <= 3) {
+          count = ctrl.getControlsIn().size();
+          local = std::move(*body);
+        } else {
+          if (ctrl.getNumQubits() > kMaxDenseMatrixQubits) {
+            return ctrl.emitError(
+                "controlled gate exceeds the dense matrix limit");
+          }
+          local = DynamicMatrix::identity(
+              static_cast<int64_t>(1ULL << ctrl.getNumQubits()));
+          local.setBottomRightCorner(*body);
+        }
+      } else {
+        return unitary.emitError()
+               << "unitary must have a compile-time constant matrix";
+      }
     }
   }
   auto wires = walk.qubits->lookupRange(inputs, op);
@@ -533,8 +629,9 @@ static LogicalResult applyUnitary(UnitaryOpInterface unitary, WalkState& walk,
     return failure();
   }
   if (build == nullptr) {
-    if (wires->size() >= 63 ||
-        std::cmp_not_equal(local.rows(), uint64_t{1} << wires->size())) {
+    const auto targets = wires->size() - count;
+    if (targets >= 63 ||
+        std::cmp_not_equal(local.rows(), uint64_t{1} << targets)) {
       return unitary.emitError()
              << "unitary matrix dimension does not match its target count";
     }
@@ -552,7 +649,7 @@ static LogicalResult applyUnitary(UnitaryOpInterface unitary, WalkState& walk,
       ArrayRef(*wires).drop_front(count),
       ArrayRef(*wires).take_front(count),
   };
-  if (walk.visitor != nullptr) {
+  if (walk.dd == nullptr) {
     if (failed(walk.visitor->visit(gate))) {
       return failure();
     }

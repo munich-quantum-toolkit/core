@@ -1659,10 +1659,9 @@ def sample(
     device. For asynchronous execution, use :func:`submit_program`.
 
     Without a target, compiler inputs are sampled from their QCO representation and
-    QIR runs on the bundled DDSIM worker. Gate calls inside modifiers are inlined
-    on a copy of the QCO program. Histogram keys use conventional count-string
-    order. The last returned CBit register or Boolean value comes first, and each
-    register is MSB-first.
+    QIR runs on the bundled DDSIM worker. An existing QCO program is used without
+    copying. Histogram keys use conventional count-string order: the last returned
+    CBit register or Boolean value comes first, and each register is MSB-first.
     Other classical output types are rejected. Without classical results, final
     ``measureAll`` bitstrings are used instead. The worker executes QIR programs,
     text, bitcode and .ll or .bc files directly. Execute only trusted QIR. Its
@@ -1683,9 +1682,9 @@ def expectation_values(
 ) -> list[float]:
     """Evaluate Pauli observables on the state prepared by a program.
 
-    MQT Core converts inputs to QCO as needed. Gate calls inside modifiers are
-    inlined on a copy, leaving the original QCO program available. The calculation
-    starts with all qubits in zero and evaluates each observable on the resulting state
+    Inputs other than QCO are translated or converted to QCO first; an existing QCO
+    program is used without copying and remains available. The calculation starts
+    with all qubits in zero and evaluates every observable on the resulting state
     before measurement. It uses decision diagrams, so it does not need dense state
     or observable arrays. Terminal measurements are deferred under the same
     conditions as :func:`simulate`; resets and measurement-dependent evolution are
