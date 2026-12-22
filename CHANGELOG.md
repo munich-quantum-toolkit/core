@@ -10,51 +10,42 @@ releases may include breaking changes.
 
 ## [4.3.0] - 2026-12-22
 
-MQT Core 4.3 brings faster compilation and new ways to verify and run quantum
-programs. In a few lines of Python, you can compile a circuit, verify the
-result, and sample it on a device. You can also prove a circuit identity for
-every value of a parameter.
+MQT Core 4.3 can verify the result of a compilation, prove circuit identities
+for all values of a parameter, and optimize across subroutine calls. You can now
+import QIR, write OpenQASM 3 subroutines, and run PennyLane 2 QNodes and CUDA-Q
+kernels on QDMI devices.
 
-This release adds QIR input, OpenQASM 3 subroutines, new benchmarks, and
-integrations with PennyLane 2 and CUDA-Q.
-
-See the [upgrade guide](UPGRADING.md) for examples and migration steps.
-**Before upgrading**, convert any decision diagrams saved as text to binary with
-MQT Core 4.2.
+See the [upgrade guide](UPGRADING.md) for compilation times, gate counts,
+examples, and migration steps. **Before upgrading**, convert any decision
+diagrams saved as text to binary with MQT Core 4.2.
 
 ### Added
 
 #### Program verification
 
-- ✨ Compare programs across input formats with `mqt.core.mlir.verify`. Inspect
-  the verdict, diagnostic, and any counterexample. In C++, compare QCO programs
-  directly. ([#3609], [#3730], [#3774]) ([**@burgholzer**])
-- ✨ Check optimization and routing with `CompilationOptions(verify=True)` or
-  `mqt-core compile --verify`. Compilation fails if the check cannot establish
-  equivalence. ([#3620]) ([**@burgholzer**])
-- ✨ Check whether two circuits agree for every real value of their shared
-  parameters with the exact ZX checker, including controlled gates, adjoints,
-  and integer powers. ([#3640], [#3642], [#3645], [#3659], [#3665], [#3701],
-  [#3740], [#3900]) ([**@burgholzer**])
-- ✨ Verify symbolic circuits with direct calls and statically bounded loops,
-  including register indexing, using ZX calculus. ([#3647], [#3741])
-  ([**@burgholzer**])
-- ✨ Compare joint terminal measurement probabilities, set selected inputs to
-  zero, and account for clean ancillas in symbolic verification. ([#3648],
-  [#3649], [#3662], [#3663], [#3664], [#3708], [#3777]) ([**@burgholzer**])
-- ✨ Resolve more symbolic comparisons involving controlled gates and
-  overlapping parity rotations, and explain unsupported angles or exhausted
-  proof limits. ([#3660], [#3687], [#3729], [#3763], [#3773], [#3810])
+- ✨ Compare programs across formats with `mqt.core.mlir.verify` or compare QCO
+  programs directly in C++. Inspect the verdict, diagnostic, and any
+  counterexample. Set `CompilationOptions(verify=True)` or use
+  `mqt-core compile --verify` to fail compilation if equivalence cannot be
+  established. ([#3609], [#3620], [#3730], [#3774]) ([**@burgholzer**])
+- ✨ Prove circuit identities for all real values of the parameters with the
+  exact ZX checker. It supports controlled gates, adjoints, integer powers,
+  direct calls, and statically bounded loops with register indexing. ([#3640],
+  [#3642], [#3645], [#3647], [#3659], [#3665], [#3701], [#3740], [#3741],
+  [#3900]) ([**@burgholzer**])
+- ✨ Compare joint measurement probabilities, initialize selected inputs to
+  zero, and account for clean ancillas in symbolic verification. Check
+  overlapping parity rotations and inspect diagnostics for unsupported angles or
+  exhausted proof limits. ([#3648], [#3649], [#3660], [#3662], [#3663], [#3664],
+  [#3687], [#3708], [#3729], [#3763], [#3773], [#3777], [#3810])
   ([**@burgholzer**])
 - ✨ Compare coherent circuits and joint measurement probabilities with decision
-  diagrams. Account for routing and initialized inputs and return
-  counterexamples when simulation finds a difference. ([#3567], [#3577],
-  [#3578], [#3604], [#3605], [#3607], [#3661], [#3703], [#3706], [#3728],
-  [#3738], [#3755], [#3756], [#3762], [#3769]) ([**@burgholzer**])
-- ✨ Choose complementary numerical checks within the worker budget. Skip gates
-  outside the requested readout and cancel common prefixes that preserve fixed
-  inputs. ([#3608], [#3727], [#3739], [#3765], [#3768], [#3770], [#3776],
-  [#3827], [#3828], [#3833], [#3874]) ([**@burgholzer**])
+  diagrams, accounting for routing and initialized inputs. Run complementary
+  checks within the worker budget and get a counterexample when simulation finds
+  a difference. ([#3567], [#3577], [#3578], [#3604], [#3605], [#3607], [#3608],
+  [#3661], [#3703], [#3706], [#3727], [#3728], [#3738], [#3739], [#3755],
+  [#3756], [#3762], [#3765], [#3768], [#3769], [#3770], [#3776], [#3827],
+  [#3828], [#3833], [#3874]) ([**@burgholzer**])
 - ✨ Represent and simplify ZX diagrams in MLIR and convert coherent QCO
   functions while preserving normalization, global phase, and symbolic angles.
   ([#3622], [#3628], [#3630], [#3702], [#3707], [#3723], [#3772])
@@ -75,10 +66,9 @@ MQT Core 4.2.
   `quantum-ipo` pipeline. ([#2197], [#2198], [#2199], [#2200], [#2201])
   ([**@DRovara**], [**@burgholzer**])
 - ✨ Allocate scratch qubits and registers inside MLIR helpers and structured
-  control flow, with checks for invalid lifetimes and result order. ([#2696],
-  [#3260]) ([**@DRovara**], [**@burgholzer**])
-- ✨ Split and join QTensor registers at runtime while preserving qubit order
-  and ownership. ([#3549]) ([**@burgholzer**])
+  control flow, with checks for invalid lifetimes and result order. Split and
+  join QTensor registers at runtime while preserving qubit order and ownership.
+  ([#2696], [#3260], [#3549]) ([**@DRovara**], [**@burgholzer**])
 - ✨ Compile switches on measured registers for devices that support register
   equality with a single level of branching. ([#3519]) ([**@burgholzer**])
 - ✨ Route runtime register accesses on fixed wires and simulate QCO and `jeff`
@@ -86,9 +76,9 @@ MQT Core 4.2.
   ([**@burgholzer**])
 - ✨ Replace terminal SWAPs across quantum registers with a change in readout
   order. ([#3232]) ([**@burgholzer**])
-- ✨ Reuse qubits across static QCO registers by resetting individual slots
-  after their last use, including after measurements. ([#3439], [#3547])
-  ([**@simon1hofmann**], [**@burgholzer**])
+- ✨ Reuse qubits across calls and static QCO registers by resetting individual
+  slots after their last use, including after measurements. ([#3425], [#3439],
+  [#3547]) ([**@simon1hofmann**], [**@burgholzer**])
 - ✨ Compile for Hadamard or inverse SX gates paired with tunable Z rotations
   and use a native controlled phase at π for two-qubit synthesis. ([#3277],
   [#3417], [#3418]) ([**@simon1hofmann**], [**@burgholzer**])
@@ -124,19 +114,16 @@ MQT Core 4.2.
   calls. ([#3606], [#3611], [#3612]) ([**@burgholzer**])
 - ✨ Declare array outputs in OpenQASM 3, retrieve typed arrays from QCO
   simulation, and record arrays, doubles, and integers up to 64 bits in Adaptive
-  QIR. ([#3271], [#3412], [#3413], [#3610], [#3625]) ([**@simon1hofmann**],
-  [**@burgholzer**])
-- ✨ Bind Boolean and integer inputs to QC and QCO programs and address unnamed
-  inputs by position. ([#3610]) ([**@burgholzer**])
+  QIR. Bind Boolean and integer inputs to QC and QCO programs and address
+  unnamed inputs by position. ([#3271], [#3412], [#3413], [#3610], [#3625])
+  ([**@simon1hofmann**], [**@burgholzer**])
 - ✨ Preserve physical qubit identifiers and placement and routing layouts when
   exchanging `jeff` programs. ([#3118], [#3221]) ([**@denialhaag**],
   [**@burgholzer**])
-- ✨ Build `jeff` registers from qubits, query their lengths, and split, join,
-  or slice them at runtime while preserving qubit order. ([#3550], [#3551],
-  [#3613], [#3626]) ([**@burgholzer**])
-- ✨ Import `jeff` helpers that return fresh qubits, registers, or register
-  views, and exchange or replace qubits in register slots. ([#3614], [#3615],
-  [#3629]) ([**@burgholzer**])
+- ✨ Build, split, join, and slice `jeff` registers at runtime, query their
+  lengths, and exchange or replace individual qubits. Import helpers that return
+  fresh qubits, registers, or register views. ([#3550], [#3551], [#3613],
+  [#3614], [#3615], [#3626], [#3629]) ([**@burgholzer**])
 - ✨ Import `jeff` rotations about XZ Pauli products, including controlled
   rotations. ([#3624]) ([**@burgholzer**])
 
@@ -149,12 +136,10 @@ MQT Core 4.2.
 - ✨ Set the size of an independent simulator session with
   `ddsim.open_device(num_qubits=...)` or `qdmi::openDDSIMDevice` and allocate
   sites on demand. ([#3031], [#3193]) ([**@burgholzer**])
-- ✨ Decode device results with `CompiledProgram.decode_counts` to combine
-  counts by logical outcome or `CompiledProgram.decode_shots` to preserve shot
-  order. ([#3978]) ([**@simon1hofmann**], [**@burgholzer**])
-- ✨ Reconstruct a `ResultLayout` from its saved raw width and output bit
-  indices to decode counts from a retrieved QDMI job. ([#3942])
-  ([**@burgholzer**])
+- ✨ Decode logical outcomes with `CompiledProgram.decode_counts` or preserve
+  shot order with `CompiledProgram.decode_shots`. For a retrieved job,
+  reconstruct the `ResultLayout` from the saved raw width and output bit
+  indices. ([#3942], [#3978]) ([**@simon1hofmann**], [**@burgholzer**])
 - ✨ Discover QDMI providers with `MQT_CORE_QDMI_MANIFEST_DIRS` and
   `mqt.core.qdmi_discovery.installed_manifests()`. Select a registry with
   `mqt-core run --qdmi-config` and use the builtin driver extension from the
@@ -166,12 +151,11 @@ MQT Core 4.2.
 - ✨ Set a request timeout, project, and backend when opening a QDMI device and
   submit jobs under an existing provider reservation. ([#3261], [#3264],
   [#3267], [#3442], [#3641]) ([**@burgholzer**], [**@marcelwa**])
-- ✨ Export placed QC programs directly to IQM JSON with mid-circuit
-  measurements, reset, delays in SI units, and PRX gates conditioned on a single
-  measurement being one. ([#3950]) ([**@burgholzer**])
-- ✨ Read the device sample period in seconds from `CompilerTarget.dt`. When
-  Qiskit or QDMI provides the period, IQM JSON export converts delays from
-  device ticks to seconds. ([#3957]) ([**@burgholzer**])
+- ✨ Export placed QC programs to IQM JSON with reset, mid-circuit measurements,
+  and multiple PRX gates conditioned on the same measurement being one. When
+  QDMI or Qiskit supplies the sample period, the exporter uses
+  `CompilerTarget.dt` to convert delays from device ticks to seconds. ([#3950],
+  [#3957], [#3983]) ([**@burgholzer**])
 - ✨ Round-trip overlapping and reordered Qiskit registers and read shared
   classical bits correctly with `backend.sampler()` and `backend.estimator()`.
   ([#3313], [#3555], [#3581], [#3582]) ([**@burgholzer**], [**@simon1hofmann**])
@@ -180,19 +164,23 @@ MQT Core 4.2.
   `backend.compile(circuit, output=OutputFormat.QISKIT)` to prepare a native
   circuit for a primitive. ([#3542], [#3545], [#3862]) ([**@simon1hofmann**],
   [**@burgholzer**])
-- ✨ Run PennyLane 2 QNodes on QDMI devices, import tapes with
-  `QCProgram.from_pennylane`, and reuse temporary wires after reset in PennyLane
-  and Catalyst. ([#3242], [#3556]) ([**@burgholzer**])
-- ✨ Control gates in PennyLane QNodes with arithmetic, comparisons, and logical
-  expressions on mid-circuit measurements. PennyLane defers measurements on
-  devices without forward branching. On devices that can only compare a register
-  with a constant, it defers conditions that combine measurements. Deferral may
-  require extra wires. ([#3970], [#4030]) ([**@burgholzer**])
+- ✨ Run PennyLane 2 QNodes on QDMI devices and import tapes with
+  `QCProgram.from_pennylane`. Use arithmetic, comparisons, and logic on
+  mid-circuit measurements to control gates. PennyLane defers measurements on
+  devices without forward branching. If a device can only compare a register
+  with a constant, PennyLane defers conditions that combine measurements.
+  Deferral may require extra wires. Reuse temporary wires after reset in
+  PennyLane and Catalyst. ([#3242], [#3556], [#3970], [#4030])
+  ([**@burgholzer**])
 - ✨ Sample specialized CUDA-Q kernels on QDMI devices and import Quake MLIR
   with `QCProgram.from_quake`, including negated controls, register slices, and
-  shared gate parameters. ([#3233], [#3236], [#3307], [#3308], [#3309], [#3310],
-  [#3311], [#3312], [#3487], [#3554], [#3643]) ([**@burgholzer**],
-  [**@flowerthrower**])
+  shared parameters. On Apple silicon, load CUDA-Q and MQT Core in either order.
+  ([#3233], [#3236], [#3307], [#3308], [#3309], [#3310], [#3311], [#3312],
+  [#3487], [#3554], [#3643], [#4026]) ([**@burgholzer**], [**@flowerthrower**],
+  [**@simon1hofmann**])
+
+#### Decision diagrams
+
 - ✨ Preserve small global phases in QCO matrix diagrams and keep distinct
   matrix weights with `dd::DDPackageConfig::exactMatrixWeights`. ([#3566],
   [#3601], [#3737]) ([**@burgholzer**])
@@ -223,9 +211,10 @@ MQT Core 4.2.
   keyword to `CompilerTarget`. Inspect `target.operations` or query
   `target.supports_operation` in place of `supported_gates`. ([#3913], [#3929])
   ([**@burgholzer**])
-- 💥 Omit `qco_pipeline` for the default optimizer and layout tracking. Use
-  `--pass-pipeline` for custom CLI pipelines, including multi-controlled gate
-  decomposition. ([#3944]) ([**@burgholzer**])
+- 💥 Omit `qco_pipeline` for the default optimizer and layout tracking. On
+  `mqt-core compile`, replace `--passes` with `--pass-pipeline` for custom
+  pipelines, including multi-controlled gate decomposition. ([#3915], [#3944])
+  ([**@burgholzer**])
 - 💥 Run individual QCO passes with `run_pass_pipeline` in Python or
   `runPassPipeline` in C++ in place of the six dedicated methods. ([#3911])
   ([**@burgholzer**])
@@ -280,9 +269,11 @@ MQT Core 4.2.
 
 #### Program formats and SDK integration
 
-- ♻️ Read unwritten OpenQASM 3 bits as zero in the default compatibility mode
-  and require definite initialization in strict mode. ([#3272], [#3598])
-  ([**@simon1hofmann**], [**@burgholzer**], [**@denialhaag**])
+- ♻️ Read unwritten OpenQASM 3 bits as zero in the default compatibility mode.
+  In strict mode, require initialization on every reachable path, including
+  through nested loops with negative or non-unit steps. ([#3272], [#3598],
+  [#3602], [#3619], [#3865], [#3930], [#3931], [#3936]) ([**@simon1hofmann**],
+  [**@burgholzer**], [**@denialhaag**])
 - 💥 Check the types of both operands of OpenQASM logical expressions and reject
   incompatible widths in constant bitwise expressions. ([#3486], [#3492])
   ([**@burgholzer**])
@@ -300,10 +291,10 @@ MQT Core 4.2.
   [#3175], [#3367], [#3369], [#3371], [#3372], [#3486], [#3635], [#3921])
   ([**@burgholzer**])
 - ⚡ Reduce the size of Adaptive QIR for runtime-indexed measurements on targets
-  with dynamic result arrays. ([#3600]) ([**@denialhaag**])
-- ⚡ Speed up QIR export for programs with many branches and Qiskit export for
-  circuits with many gates. ([#3167], [#3174], [#3212], [#3341], [#3366],
-  [#3368], [#3394]) ([**@burgholzer**])
+  with dynamic result arrays. Speed up QIR export for programs with many
+  branches and Qiskit export for circuits with many gates. ([#3167], [#3174],
+  [#3212], [#3341], [#3366], [#3368], [#3394], [#3600]) ([**@denialhaag**],
+  [**@burgholzer**])
 - ⚡ Speed up conversion between QCO and `jeff` and reduce file sizes for
   programs with many measurements or local registers. ([#3443], [#3452])
   ([**@burgholzer**])
@@ -323,39 +314,33 @@ MQT Core 4.2.
 
 #### Compiler performance
 
-- ⚡ Run the default compilation stages in one pass manager, load the LLVM
-  dialect on demand, and skip redundant cleanup and liveness analysis. ([#3149],
-  [#3173], [#3189], [#3198], [#3468], [#3493]) ([**@burgholzer**],
-  [**@simon1hofmann**])
+- ⚡ Reduce compilation overhead by running the default stages in one pass
+  manager, loading the LLVM dialect on demand, and reusing targets in the same
+  MLIR context. Skip redundant analyses, inlining, and loop unrolling. ([#3149],
+  [#3173], [#3189], [#3190], [#3198], [#3444], [#3468], [#3493], [#3650])
+  ([**@burgholzer**], [**@simon1hofmann**])
 - ⚡ Speed up verification of MLIR programs with many named registers or long
   chains of unitary calls. Verify the enclosing function after renaming a
   register and the module after changing the call graph. ([#3103], [#3131])
   ([**@burgholzer**])
-- ⚡ Skip the dependency graph for routing when all measurements follow the last
-  quantum operation. ([#3331]) ([**@burgholzer**])
-- ⚡ Speed up conversion between QC and QCO by tracking qubits directly through
-  gates, calls, and control flow. ([#3077], [#3078], [#3381], [#3426], [#3434],
-  [#3440]) ([**@burgholzer**], [**@simon1hofmann**])
 - ⚡ Speed up QC and QCO conversion and register compaction for wide calls,
-  sparse accesses, and shared index expressions. ([#3079], [#3168], [#3185],
-  [#3188], [#3382], [#3384], [#3386], [#3786]) ([**@burgholzer**])
-- ⚡ Reuse target descriptions across compilations in the same MLIR context and
-  skip unnecessary inlining and loop unrolling. ([#3190], [#3444], [#3650])
-  ([**@burgholzer**], [**@simon1hofmann**])
-- ⚡ Reuse qubits across retained calls and individual slots of local registers
-  with constant indices. ([#3425]) ([**@burgholzer**])
-- ⚡ Merge commuting rotations across controlled gates and speed up repeated
-  parameter binding. ([#3046], [#3073], [#3285], [#3429], [#3509], [#3594])
-  ([**@burgholzer**], [**@simon1hofmann**])
-- ⚡ Cancel controlled gates across commuting operations, changes of basis, and
-  reordered controls. ([#3432], [#3448], [#3495], [#3522], [#3588], [#3955])
-  ([**@simon1hofmann**], [**@burgholzer**])
+  sparse accesses, and shared indices by tracking qubits directly through gates,
+  calls, and control flow. ([#3077], [#3078], [#3079], [#3168], [#3185],
+  [#3188], [#3381], [#3382], [#3384], [#3386], [#3426], [#3434], [#3440],
+  [#3786]) ([**@burgholzer**], [**@simon1hofmann**])
+
+#### Circuit optimization
+
+- ⚡ Merge commuting rotations across controlled gates, cancel controlled gates
+  across basis changes and reordered controls, and speed up repeated parameter
+  binding. ([#3046], [#3073], [#3285], [#3429], [#3432], [#3448], [#3495],
+  [#3509], [#3522], [#3588], [#3594], [#3955]) ([**@burgholzer**],
+  [**@simon1hofmann**])
 - ⚡ Reduce CNOT counts by resynthesizing CNOT–phase blocks and merging
-  commuting rotations before routing. ([#2597], [#3445], [#3472], [#3593])
-  ([**@simon1hofmann**], [**@burgholzer**])
-- ⚡ Resynthesize Clifford blocks in the default QCO pipeline and use the
-  coupling graph to reduce entangling gates on compatible CX and CZ targets.
-  ([#3428], [#3500], [#3541]) ([**@burgholzer**], [**@simon1hofmann**])
+  commuting rotations before routing. Resynthesize Clifford blocks in the
+  default QCO pipeline and use the coupling graph to reduce entangling gates on
+  compatible CX and CZ targets. ([#2597], [#3428], [#3445], [#3472], [#3500],
+  [#3541], [#3593]) ([**@simon1hofmann**], [**@burgholzer**])
 - ⚡ Share parities across Pauli rotations, runtime angle calculations, and
   inverse quarter turns. Synthesize dense diagonal layers directly on lines and
   rings. ([#3473], [#3483], [#3497], [#3501], [#3512], [#3518], [#3535],
@@ -370,46 +355,37 @@ MQT Core 4.2.
 
 #### Placement, routing, and native gates
 
-- ⚡ Choose between circuit rewrites and routes after native synthesis to reduce
-  two-qubit gate counts on sparsely connected devices. ([#3423], [#3459],
-  [#3460], [#3461], [#3462], [#3463], [#3464], [#3465], [#3466], [#3467],
-  [#3468], [#3471], [#3506]) ([**@simon1hofmann**], [**@burgholzer**])
-- ⚡ Rank candidate layouts and rewrites by native two-qubit gate count, then
-  two-qubit depth, even when total depth increases. ([#3523], [#3527], [#3558],
-  [#3589]) ([**@burgholzer**])
-- ⚡ Place frequently interacting qubits on connected sites and refine layouts
-  with bounded exchanges that account for available two-qubit operations.
-  ([#3022], [#3068], [#3266], [#3433], [#3498], [#3521], [#3831])
-  ([**@simon1hofmann**], [**@burgholzer**])
+- ⚡ Compare rewrites, layouts, and routes after native synthesis. Prefer fewer
+  native two-qubit gates and then lower two-qubit depth, even when total depth
+  increases. ([#3423], [#3459], [#3460], [#3461], [#3462], [#3463], [#3464],
+  [#3465], [#3466], [#3467], [#3468], [#3471], [#3506], [#3523], [#3527],
+  [#3558], [#3589]) ([**@simon1hofmann**], [**@burgholzer**])
+- ⚡ Place frequently interacting qubits on connected sites, accounting for
+  available two-qubit operations and interactions inside branches and loops.
+  Share SWAPs between branches and reuse layouts across loop iterations.
+  ([#3022], [#3068], [#3266], [#3332], [#3433], [#3485], [#3498], [#3521],
+  [#3530], [#3532], [#3537], [#3548], [#3592], [#3831]) ([**@simon1hofmann**],
+  [**@burgholzer**])
 - ⚡ Avoid routing redundant SWAPs by tracking permutations in the layout,
   including permutations encoded in Clifford circuits. ([#2688], [#3436],
   [#3531]) ([**@simon1hofmann**], [**@MatthiasReumann**], [**@burgholzer**])
-- ⚡ Use interactions inside branches and loops to choose placements. Share
-  SWAPs between branches and reuse layouts across loop iterations. ([#3332],
-  [#3485], [#3530], [#3532], [#3537], [#3548], [#3592]) ([**@burgholzer**],
-  [**@simon1hofmann**])
-- ⚡ Speed up routing by reusing wire interactions across trials and skipping
-  layouts that cannot improve the result. ([#3066], [#3446], [#3474], [#3475],
-  [#3511], [#3539], [#3881], [#3949], [#3952]) ([**@burgholzer**],
-  [**@simon1hofmann**])
-- ⚡ Reduce peak memory in routing searches on wide devices and halve the size
-  of distance tables on 64-bit hosts. ([#3064], [#3334], [#3338], [#3447],
-  [#3503], [#3544], [#3939], [#3951], [#3967]) ([**@burgholzer**],
-  [**@simon1hofmann**])
+- ⚡ Speed up routing and reduce peak memory on wide devices. Reuse interactions
+  across trials, prune unpromising layouts, and skip the dependency graph when
+  all measurements follow the last quantum operation. ([#3064], [#3066],
+  [#3331], [#3334], [#3338], [#3446], [#3447], [#3474], [#3475], [#3503],
+  [#3511], [#3539], [#3544], [#3881], [#3939], [#3949], [#3951], [#3952],
+  [#3967]) ([**@burgholzer**], [**@simon1hofmann**])
 - ⚡ Reuse native gate costs and matrices across routing trials, including for
-  circuits with runtime parameters. ([#3336], [#3435], [#3451], [#3476],
-  [#3496], [#3529], [#3533], [#3953]) ([**@burgholzer**], [**@simon1hofmann**])
-- ⚡ Estimate entangler counts from Weyl coordinates without constructing
-  single-qubit corrections. ([#3360], [#3403], [#3526], [#3644], [#3946])
-  ([**@burgholzer**])
+  circuits with runtime parameters. Estimate entangler counts from Weyl
+  coordinates without constructing single-qubit corrections. ([#3336], [#3360],
+  [#3403], [#3435], [#3451], [#3476], [#3496], [#3526], [#3529], [#3533],
+  [#3644], [#3946], [#3953]) ([**@burgholzer**], [**@simon1hofmann**])
 - ⚡ Reduce MOVE counts on single-resonator targets by scheduling commuting
   virtual CZ gates together. ([#3241]) ([**@flowerthrower**], [**@burgholzer**])
-- ⚡ Reduce GPi and GPi2 pulse counts by carrying Z rotations through diagonal
-  gates and combining aligned pulses. ([#3230], [#3231], [#3276], [#3359],
-  [#3510], [#3517], [#3591], [#3633]) ([**@burgholzer**], [**@simon1hofmann**])
-- ⚡ Reduce single-qubit rotations around native RXX, RYY, and RZX gates by
-  propagating Z rotations through compatible interactions. ([#4020])
-  ([**@simon1hofmann**])
+- ⚡ Reduce GPi and GPi2 pulse counts by combining aligned pulses. Propagate Z
+  rotations through diagonal gates and compatible RXX, RYY, and RZX interactions
+  to save single-qubit rotations. ([#3230], [#3231], [#3276], [#3359], [#3510],
+  [#3517], [#3591], [#3633], [#4020]) ([**@burgholzer**], [**@simon1hofmann**])
 - ⚡ Lower SWAP directly to three CX gates on bidirectional CX-only targets and
   fold nearby rotations into CX and SWAP decompositions. ([#3283], [#3431],
   [#3513]) ([**@simon1hofmann**], [**@burgholzer**])
@@ -441,18 +417,15 @@ MQT Core 4.2.
 
 - 💥 Share inspection and parameter queries through the `QuantumProgram` base
   class. Request `QuantumProgramInfo` in place of `QuantumProgramAnalysis` in
-  MLIR module passes. ([#3679], [#3954]) ([**@burgholzer**])
-- 💥 Bind parameters in C++ with `mlir::ParameterValue` in place of `double` as
-  the map’s value type. ([#3678]) ([**@burgholzer**])
+  MLIR module passes. Bind parameters in C++ with `mlir::ParameterValue` in
+  place of `double` as the map’s value type. ([#3678], [#3679], [#3954])
+  ([**@burgholzer**])
 - 💥 Read C++ OpenQASM and IQM JSON from the owning `source` field and borrow
   MLIR modules through `module()`. ([#3961]) ([**@burgholzer**])
 - 💥 Replace `translateQCToOpenQASM2` and `translateQCToOpenQASM3` with the
   `mqt-prepare-openqasm-export` pass followed by
   `mlir::qc::emitOpenQASM(module, format)`. The emitter borrows the module and
   returns `FailureOr<std::string>`. ([#3217], [#3486]) ([**@burgholzer**])
-- ♻️ Pack and split classical registers least significant bit first with
-  `mlir::mqt::buildPackedBits` and `buildSplitBits`, the helpers used by the
-  OpenQASM and Qiskit importers. ([#3925]) ([**@burgholzer**])
 - 💥 Start using `QCProgramBuilder` immediately after construction. Replace the
   removed `QCOProgramBuilder` with QC construction followed by conversion or
   build QCO operations directly. ([#3710], [#3711], [#3712], [#3721], [#3922])
@@ -468,17 +441,18 @@ MQT Core 4.2.
   lowering, and synthesis pass factories in custom pipelines. ([#3163], [#3685],
   [#3858]) ([**@burgholzer**])
 - 💥 Replace the separate Base and Adaptive conversion passes with `qc-to-qir`
-  and select the profile with `profile=base` or `profile=adaptive`. ([#3144])
-  ([**@burgholzer**])
-- 💥 Replace `QIRProgramBuilder` with `QCProgram::intoQIR`. Select text or
-  binary output with `QIRProgram::intoLLVMIR` and keep `writeBitcode` for file
-  output. ([#3502], [#3817]) ([**@burgholzer**])
+  and select the profile with `profile=base` or `profile=adaptive`. Replace
+  `QIRProgramBuilder` with `QCProgram::intoQIR`. Select text or binary output
+  with `QIRProgram::intoLLVMIR` and keep `writeBitcode` for file output.
+  ([#3144], [#3502], [#3817]) ([**@burgholzer**])
 - 💥 Use gate-specific QIR symbol getters and set the profile on `LoweringState`
-  before preparing classical results in C++. ([#3816], [#3859])
-  ([**@burgholzer**])
-- 💥 Replace `MLIRQIRTranslation` with `MLIRQCToQIR` for capability checks.
-  Include `mqt/Conversion/QCToQIR/Capabilities.h` for
-  `mlir::qir::validateCapabilities`. ([#3502]) ([**@burgholzer**])
+  before preparing classical results in C++. Replace `MLIRQIRTranslation` with
+  `MLIRQCToQIR` for capability checks. Include
+  `mqt/Conversion/QCToQIR/Capabilities.h` for `mlir::qir::validateCapabilities`.
+  ([#3502], [#3816], [#3859]) ([**@burgholzer**])
+
+#### C++ layouts, gates, and matrices
+
 - 💥 Construct `Layout` from a full permutation including idle sites and use
   `size()` for the width. ([#3854], [#3864]) ([**@burgholzer**],
   [**@simon1hofmann**])
@@ -500,6 +474,9 @@ MQT Core 4.2.
   off-diagonal NaNs in identity checks. ([#3824], [#3948]) ([**@burgholzer**])
 - 💥 Emit phase corrections during single-qubit Euler synthesis and pass the
   entry-phase policy to `normalizeGlobalPhases`. ([#3945]) ([**@burgholzer**])
+
+#### C++ decision diagrams
+
 - 💥 Use `dd::Package::makeGateDD(matrix, targets, controls)` with flat
   row-major entries in place of fixed-arity C++ gate builders and the QCO DD
   adapter. `dd::Controls` changed from `std::set` to `std::vector`. Pass
@@ -547,8 +524,6 @@ MQT Core 4.2.
   the output separately for each batch input, and diagnose missing source
   buffers. ([#3043], [#3147], [#3365], [#3651], [#3944]) ([**@burgholzer**],
   [**@simon1hofmann**])
-- 🐛 Replace `--passes` with `--pass-pipeline` and keep compiler options on
-  `mqt-core compile`. ([#3915], [#3944]) ([**@burgholzer**])
 - 🐛 Build custom pass pipelines once and diagnose construction errors before
   opening trace files. ([#3779]) ([**@burgholzer**])
 - 🐛 Preserve high bits when lowering an integer `switch` to branches. A value
@@ -561,24 +536,20 @@ MQT Core 4.2.
   simulation, and verification. ([#3042], [#3766], [#3934]) ([**@burgholzer**])
 - 🐛 Evaluate constant expressions without changing the source program.
   ([#3074], [#3151]) ([**@burgholzer**])
-- 🐛 Reject invalid qubit uses and assignments during conversion and QCO
-  cleanup. Check register return order even in unused helpers. ([#3095],
-  [#3427], [#3771], [#3965]) ([**@burgholzer**], [**@simon1hofmann**])
-- 🐛 Preserve qubit and scratch-register lifetimes across calls, loops, and
-  returns, and reject reinsertion into the wrong register slot. ([#3096],
-  [#3387], [#3388], [#3596], [#3597]) ([**@burgholzer**], [**@denialhaag**])
+- 🐛 Check qubit uses, scratch lifetimes, and register return order across
+  calls, loops, and unused helpers. Reject reinsertion into the wrong register
+  slot. ([#3095], [#3096], [#3387], [#3388], [#3427], [#3596], [#3597], [#3771],
+  [#3965]) ([**@burgholzer**], [**@simon1hofmann**], [**@denialhaag**])
 - 🐛 Preserve control annotations and branch and loop metadata during parity
   rewrites and mapping. ([#3680], [#3898]) ([**@burgholzer**])
-- 🐛 Bound dense matrix construction for wide QCO barriers. ([#3947])
+- 🐛 Bound dense matrix construction for wide QCO barriers. Respect barriers
+  during terminal readout lowering and preserve qubit reuse when a controlled
+  phase leaves a measured target idle. ([#3048], [#3767], [#3947])
   ([**@burgholzer**])
-- 🐛 Respect barriers during terminal readout lowering and preserve qubit reuse
-  when a controlled phase leaves a measured target idle. ([#3048], [#3767])
-  ([**@burgholzer**])
-- 🐛 Preserve global phase placement and precision when folding powers of
-  composite gates. ([#3065], [#3110], [#3343], [#3478]) ([**@burgholzer**])
-- 🐛 Evaluate powered gates correctly with reversed targets, idle wires, and
-  computed angles, including powers of custom OpenQASM gates that share names
-  with built-ins. ([#3069], [#3107], [#3326], [#3778]) ([**@burgholzer**])
+- 🐛 Preserve global phase and precision when folding powers of composite gates.
+  Evaluate powers correctly with reversed targets, idle wires, computed angles,
+  and custom OpenQASM gates that share names with built-ins. ([#3065], [#3069],
+  [#3107], [#3110], [#3326], [#3343], [#3478], [#3778]) ([**@burgholzer**])
 - 🐛 Keep symbolic angles and custom gate arguments bindable through
   single-qubit fusion and Qiskit export. ([#3494]) ([**@simon1hofmann**],
   [**@burgholzer**])
@@ -617,39 +588,28 @@ MQT Core 4.2.
 - 🐛 Use the device’s declared CZ operand order in QIR and IQM JSON and preserve
   scheduling barriers in IQM JSON. ([#3574], [#3941]) ([**@simon1hofmann**],
   [**@burgholzer**])
-- 🐛 Export multiple PRX rotations controlled by one measurement to IQM JSON.
-  Keep the same feedback key on each rotation. ([#3983]) ([**@burgholzer**])
 
 #### OpenQASM and QIR
 
-- 🐛 Avoid extra OpenQASM 3 outputs by keeping short gate expressions inline and
-  reusing a readout bit after its last use for feedback. Exclude temporary
-  measurement bits from decoded sampler results. ([#3978])
-  ([**@simon1hofmann**], [**@burgholzer**])
-- 🐛 Preserve measurement results used by conditional gates and syndrome
-  comparisons when exporting OpenQASM 3. Reject OpenQASM 2 exports when a
-  condition would read an overwritten result. ([#3992]) ([**@simon1hofmann**],
-  [**@burgholzer**])
+- 🐛 Preserve measurement feedback and syndrome comparisons in OpenQASM 3
+  without exposing temporary bits in sampler or QDMI results. Reject OpenQASM 2
+  exports when a condition would read an overwritten result. ([#3516], [#3978],
+  [#3992]) ([**@simon1hofmann**], [**@burgholzer**])
 - 🐛 Preserve qubit indices and early exits when round-tripping OpenQASM 3 loops
   with `break` or `continue`. Simulate and export loops even when an early exit
   leaves an unused scalar undefined. ([#3658], [#4001]) ([**@simon1hofmann**],
   [**@burgholzer**])
 - 🐛 Keep integer arithmetic for OpenQASM `pow` when the base is an integer and
   the exponent is a narrow unsigned integer. ([#3995]) ([**@simon1hofmann**])
-- 🐛 Recognize bits initialized on every reachable path through OpenQASM 3
-  loops, including nested loops and loops with negative or non-unit steps.
-  ([#3602], [#3619], [#3865], [#3930], [#3931], [#3936]) ([**@denialhaag**],
-  [**@burgholzer**])
 - 🐛 Avoid crashes when an OpenQASM loop first uses a hardware qubit, a gate
   parameter appears in a loop bound, or an array copy depends on the loop index.
   Keep memory use linear for wide bit-slice assignments. ([#3486])
   ([**@burgholzer**])
 - 🐛 Resolve `sizeof` in each OpenQASM include using the local bindings and keep
-  gate calls bound to the declaration in scope. ([#3059], [#3132])
-  ([**@burgholzer**])
-- 🐛 Check the types of OpenQASM conditions, native gate names, and OpenQASM 2
-  identifiers. Emit `opaque` declarations only for gates in use. ([#3055],
-  [#3101], [#3409]) ([**@burgholzer**])
+  gate calls bound to the declaration in scope. Check the types of OpenQASM
+  conditions, native gate names, and OpenQASM 2 identifiers. Emit `opaque`
+  declarations only for gates in use. ([#3055], [#3059], [#3101], [#3132],
+  [#3409]) ([**@burgholzer**])
 - 🐛 Preserve relative phases in controlled operations, including OpenQASM 3
   `cu`, and import `cu3` as a controlled U gate. Export native square-root iSWAP
   to OpenQASM 3. ([#3071], [#3218], [#3652]) ([**@burgholzer**],
@@ -664,33 +624,29 @@ MQT Core 4.2.
   their argument types. Recompile QIR Runner programs that use these rotations
   before running them with the MQT Core JIT. ([#4021]) ([**@simon1hofmann**])
 - 🐛 Emit `mz` for standard QIR measurements and keep explicitly configured
-  native names. ([#3976]) ([**@simon1hofmann**])
-- 🐛 Preserve repeated measurements, readout order, and unwritten zero bits in
-  Adaptive QIR when registers share storage or only some bits are measured.
-  ([#3358], [#3603], [#3843], [#3977]) ([**@burgholzer**], [**@denialhaag**],
-  [**@simon1hofmann**])
+  native names. Preserve repeated measurements, readout order, and unwritten
+  zero bits in Adaptive QIR when registers share storage or only some bits are
+  measured. ([#3358], [#3603], [#3843], [#3976], [#3977]) ([**@simon1hofmann**],
+  [**@burgholzer**], [**@denialhaag**])
 - 🐛 Prevent Adaptive QIR simulation from aborting when a program rotates a
-  register wider than 64 bits by a distance computed at runtime. ([#3991])
+  register wider than 64 bits by a distance computed at runtime. Keep QIR output
+  labels distinct from existing global symbols. ([#3758], [#3991])
   ([**@simon1hofmann**], [**@burgholzer**])
-- 🐛 Keep QIR output labels distinct from existing global symbols. ([#3758])
-  ([**@burgholzer**])
 - 🐛 Check native gate signatures and computed loop bounds against QIR target
   limits and diagnose unsupported register forwarding during export. ([#3054],
   [#3094], [#3146], [#3246], [#3444]) ([**@burgholzer**], [**@simon1hofmann**])
 - 🐛 Propagate QIR allocation failures and nonzero exit codes. Reject imports
-  that would lose a runtime exit status. ([#3051], [#3062], [#3862])
+  that would lose a runtime exit status. Run QIR initialization and cleanup for
+  each parallel DDSIM stream. ([#3051], [#3062], [#3393], [#3862])
   ([**@burgholzer**])
-- 🐛 Run QIR initialization and cleanup for each parallel DDSIM stream.
-  ([#3393]) ([**@burgholzer**])
 
 #### `jeff` and SDK interoperability
 
 - 🐛 Export classical and quantum switches to `jeff` without a compilation
-  target. ([#4025]) ([**@burgholzer**])
-- 🐛 Preserve `jeff` branch and loop inputs, narrow integer arithmetic, signed
-  comparisons, and calls with mixed results. Skip unreachable helpers before
-  export. ([#3524], [#3610], [#3989], [#3999]) ([**@burgholzer**],
-  [**@simon1hofmann**])
+  target. Preserve `jeff` branch and loop inputs, narrow integer arithmetic,
+  signed comparisons, and calls with mixed results. Skip unreachable helpers
+  before export. ([#3524], [#3610], [#3989], [#3999], [#4025])
+  ([**@burgholzer**], [**@simon1hofmann**])
 - 🐛 Preserve qubit order when exporting a register to `jeff`, even if the
   circuit uses a higher index first. Export gates with nested controls,
   inverses, and integer powers. ([#3996], [#4007]) ([**@simon1hofmann**])
@@ -717,11 +673,10 @@ MQT Core 4.2.
   [#4011]) ([**@burgholzer**], [**@simon1hofmann**])
 - 🐛 Import Qiskit gates such as `DiagonalGate` that wrap unitary operations in
   a nested `Instruction`. ([#4008]) ([**@simon1hofmann**])
-- 🐛 Fold powers and inverses of standard gates during Qiskit export and
-  preserve relative phases in modified controlled gates and nested powers.
-  ([#3490], [#3924], [#3979]) ([**@burgholzer**], [**@simon1hofmann**])
-- 🐛 Apply a power to the entire gate sequence when exporting composite gates to
-  Qiskit and QPY. ([#4010]) ([**@simon1hofmann**], [**@burgholzer**])
+- 🐛 Preserve relative phases in controlled gates and nested powers during
+  Qiskit export. Apply powers to the entire sequence when exporting composite
+  gates to Qiskit and QPY. ([#3490], [#3924], [#3979], [#4010])
+  ([**@burgholzer**], [**@simon1hofmann**])
 - 🐛 Preserve input layouts and symbolic parameters of controlled and inverted
   gates through QPY and identify the target required by opaque operations.
   ([#3030], [#3639], [#3981], [#3982]) ([**@burgholzer**], [**@simon1hofmann**])
@@ -731,8 +686,6 @@ MQT Core 4.2.
   [**@simon1hofmann**])
 - 🐛 Propagate malformed provider results as errors during Catalyst execution.
   ([#3047]) ([**@burgholzer**])
-- 🐛 Prevent crashes when loading CUDA-Q and MQT Core in either order on Apple
-  silicon. ([#4026]) ([**@simon1hofmann**])
 
 #### Jobs and simulation
 
@@ -752,17 +705,14 @@ MQT Core 4.2.
   and report unsupported reserved job properties on builtin devices. ([#3441],
   [#3753], [#3906]) ([**@burgholzer**])
 - 🐛 Check QIR formats and profiles at DDSIM submission and execute advertised
-  native OpenQASM 2 gates, including `gpi`, `gpi2`, and `sqrt_iswap`. ([#3056],
-  [#3225]) ([**@burgholzer**])
-- 🐛 Return empty counts for zero shots and empty sampling results for DDSIM
-  jobs without a shot count. ([#3088], [#3170]) ([**@burgholzer**])
+  native OpenQASM 2 gates, including `gpi`, `gpi2`, and `sqrt_iswap`. Return
+  empty counts for zero shots and empty sampling results for DDSIM jobs without
+  a shot count. ([#3056], [#3088], [#3170], [#3225]) ([**@burgholzer**])
 - 🐛 Use named pipes for DDSIM worker communication on Windows. ([#3143])
   ([**@burgholzer**])
 - 🐛 Require a classical bit output for CLI source counts, forward `--seed` for
   QPY and IQM JSON, and report failed jobs before reading results. ([#3138],
   [#3346]) ([**@burgholzer**])
-- 🐛 Preserve feedback on measured OpenQASM 3 registers and keep temporary bits
-  out of decoded QDMI results. ([#3516]) ([**@burgholzer**])
 - 🐛 Exclude temporary QPY measurement bits when decoding device counts and
   shots. In C++, return `llvm::Expected<mlir::QPYExport>` from
   `mlir::QPYExporter` callbacks. Set `payload` to the serialized circuit and
@@ -788,9 +738,9 @@ MQT Core 4.2.
 
 #### Installation and builds
 
-- 🐛 Honor the LLVM and MLIR SDK selected by the embedding project, verify
-  public headers separately from TableGen fragments, and reject incompatible
-  LLVM libraries or ABI headers. ([#3290], [#3291], [#3292]) ([**@burgholzer**])
+- 🐛 Honor the LLVM and MLIR SDK selected by the embedding project and reject
+  incompatible LLVM libraries or ABI headers. ([#3291], [#3292])
+  ([**@burgholzer**])
 - 🐛 Require NumPy 2 or newer for the `qiskit` and `pennylane` extras. Declare
   Python binding dependencies and preserve compatibility with older supported
   interpreters in stable ABI wheels built with CPython 3.15. ([#3229], [#3253],
@@ -803,10 +753,9 @@ MQT Core 4.2.
 - 🔥 Remove text serialization for decision diagrams. Convert text to binary
   with MQT Core 4.2, then drop the `binary` argument from Python’s `to_bytes`
   and `from_bytes`. ([#3477]) ([**@burgholzer**])
-- 🔥 Remove `dd::Package::reduceAncillae` and `dd::Package::reduceGarbage`.
-  ([#3477]) ([**@burgholzer**])
-- 🔥 Remove `dd/MatrixComparison.hpp`, including `dd::compareToIdentity` and
-  `dd::isCloseToDiagonal`. These Frobenius distance checks have no direct
+- 🔥 Remove `dd::Package::reduceAncillae`, `dd::Package::reduceGarbage`, and
+  `dd/MatrixComparison.hpp`. The Frobenius distance checks
+  `dd::compareToIdentity` and `dd::isCloseToDiagonal` have no direct
   replacement. ([#3477]) ([**@burgholzer**])
 - 🔥 Remove `mqt.core.__version__` and `mqt.core.version_info`. Query the
   installed distribution with `importlib.metadata.version("mqt.core")`.
@@ -821,15 +770,15 @@ MQT Core 4.2.
   ([**@burgholzer**])
 - 🔥 Remove raw `OpenQASMProgram` input from the C++ `CompilerInput` variant.
   Parse the source with `QCProgram::fromOpenQASMString` and check for failure
-  before compilation. ([#3681]) ([**@burgholzer**])
-- 🔥 Stop installing the OpenQASM frontend headers `Frontend.h` and
-  `GateCatalog.h` and remove `OpenQASMImportOptions::maxOperations`. Use
-  `translateOpenQASMToQC` for direct import. ([#3486]) ([**@burgholzer**])
+  before compilation. Stop installing the OpenQASM frontend headers `Frontend.h`
+  and `GateCatalog.h` and remove `OpenQASMImportOptions::maxOperations`. Use
+  `translateOpenQASMToQC` for direct import. ([#3486], [#3681])
+  ([**@burgholzer**])
 - 🔥 Remove indexed modifier-body queries in QC and QCO and the redundant
-  `getTied…` methods on QCO branches. ([#3670], [#3676]) ([**@burgholzer**])
-- 🔥 Remove the QCO program graph walker, its callback types,
-  `WireTraversalTraits`, and the public helpers for dead gates, remainders, and
-  Pauli angles. ([#3667], [#3916]) ([**@burgholzer**])
+  `getTied…` methods on QCO branches. Remove the QCO program graph walker, its
+  callback types, `WireTraversalTraits`, and the public helpers for dead gates,
+  remainders, and Pauli angles. ([#3667], [#3670], [#3676], [#3916])
+  ([**@burgholzer**])
 - 🔥 Remove `mlir::moveRegion`, the MLIR box printer, and unused compiler
   helpers. Use MLIR’s region rewriting and printing APIs directly. ([#3220],
   [#3716], [#3754]) ([**@burgholzer**], [**@denialhaag**])
@@ -2532,7 +2481,6 @@ for previous changelogs._
 [#3929]: https://github.com/munich-quantum-toolkit/core/pull/3929
 [#3928]: https://github.com/munich-quantum-toolkit/core/pull/3928
 [#3927]: https://github.com/munich-quantum-toolkit/core/pull/3927
-[#3925]: https://github.com/munich-quantum-toolkit/core/pull/3925
 [#3924]: https://github.com/munich-quantum-toolkit/core/pull/3924
 [#3923]: https://github.com/munich-quantum-toolkit/core/pull/3923
 [#3922]: https://github.com/munich-quantum-toolkit/core/pull/3922
@@ -2967,7 +2915,6 @@ for previous changelogs._
 [#3294]: https://github.com/munich-quantum-toolkit/core/pull/3294
 [#3292]: https://github.com/munich-quantum-toolkit/core/pull/3292
 [#3291]: https://github.com/munich-quantum-toolkit/core/pull/3291
-[#3290]: https://github.com/munich-quantum-toolkit/core/pull/3290
 [#3285]: https://github.com/munich-quantum-toolkit/core/pull/3285
 [#3284]: https://github.com/munich-quantum-toolkit/core/pull/3284
 [#3283]: https://github.com/munich-quantum-toolkit/core/pull/3283
