@@ -229,6 +229,12 @@ attributes #0 = { "entry_point" }
   %axis = select i1 %bit, i2 2, i2 3
   call void @__quantum__qis__r__body(i2 %axis, double 0x400921FB54442D18, ptr null)
 )llvm");
+  // A computed axis selects X for a measured zero and I for a one.
+  check(R"llvm(
+  %low = zext i1 %bit to i2
+  %axis = xor i2 %low, 1
+  call void @__quantum__qis__r__body(i2 %axis, double 0x400921FB54442D18, ptr null)
+)llvm");
   // Rotate by pi around X only for a measured zero.
   check(R"llvm(
   %angle = select i1 %bit, double 0.0, double 0x400921FB54442D18

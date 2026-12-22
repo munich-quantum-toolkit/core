@@ -29,6 +29,7 @@
 #include "mlir/IR/Diagnostics.h"
 #include "mlir/IR/Location.h"
 #include "mlir/IR/MLIRContext.h"
+#include "mlir/IR/Matchers.h"
 #include "mlir/IR/OperationSupport.h"
 #include "mlir/IR/OwningOpRef.h"
 #include "mlir/IR/Region.h"
@@ -42,7 +43,6 @@
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/PostOrderIterator.h"
 #include "llvm/ADT/STLExtras.h"
-#include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringRef.h"
@@ -915,29 +915,41 @@ private:
     }
 
     // QIR Runner encodes I, X, Z, Y as unsigned two-bit values in that order.
-    const auto identity = [] {};
-    const auto rx = [&] { builder_.rx(angle, *target); };
-    const auto rz = [&] { builder_.rz(angle, *target); };
-    const auto ry = [&] { builder_.ry(angle, *target); };
-    const std::array<llvm::function_ref<void()>, 4> rotations{
-        identity,
-        rx,
-        rz,
-        ry,
+    using enum qc::StandardGate;
+    static constexpr std::array ROTATIONS{Id, RX, RZ, RY};
+    const auto rotate = [&](uint64_t code) {
+      if (const auto gate = ROTATIONS[code]; gate != Id) {
+        std::ignore = qc::emitStandardGate(builder_, builder_.getLoc(), gate,
+                                           angle, *target);
+      }
     };
     if (const auto* code = dyn_cast<llvm::ConstantInt>(call.getArgOperand(0))) {
-      rotations[code->getZExtValue()]();
-    } else {
-      auto axis = value(call.getArgOperand(0));
-      if (!axis || !axis.getType().isInteger(2)) {
-        return error("unsupported QIR rotation axis");
-      }
-      requiresAdaptive_ = true;
-      Value index =
-          arith::IndexCastUIOp::create(builder_, builder_.getIndexType(), axis);
-      builder_.scfIndexSwitch(index, {1, 2, 3},
-                              ArrayRef(rotations).drop_front(), identity);
+      rotate(code->getZExtValue());
+      return success();
     }
+    auto axis = value(call.getArgOperand(0));
+    if (!axis || !axis.getType().isInteger(2)) {
+      return error("unsupported QIR rotation axis");
+    }
+    requiresAdaptive_ = true;
+
+    // A bit choosing between two known axes needs only those two branches.
+    Value condition;
+    APInt onTrue;
+    APInt onFalse;
+    if (matchPattern(axis, m_Op<arith::SelectOp>(matchers::m_Any(&condition),
+                                                 m_ConstantInt(&onTrue),
+                                                 m_ConstantInt(&onFalse)))) {
+      builder_.scfIf(
+          condition, [&] { rotate(onTrue.getZExtValue()); },
+          [&] { rotate(onFalse.getZExtValue()); });
+      return success();
+    }
+    Value index =
+        arith::IndexCastUIOp::create(builder_, builder_.getIndexType(), axis);
+    builder_.scfIndexSwitch(
+        index, {1, 2, 3},
+        {[&] { rotate(1); }, [&] { rotate(2); }, [&] { rotate(3); }}, [] {});
     return success();
   }
 
