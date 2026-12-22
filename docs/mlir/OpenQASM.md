@@ -58,8 +58,8 @@ QCO, and `jeff` dialects, so each output checkpoint names its dialect.
 The frontend accepts OpenQASM 2 and 3 minor versions optimistically, assuming
 that later minor releases preserve existing constructs. Unsupported syntax still
 fails. Export supports OpenQASM 2.0, 3.0, and 3.1. The OpenQASM 3 header is
-`OPENQASM 3;` unless the program uses `switch` or a standalone scope, or the
-target requires 3.1. This includes switches generated from indexed tables.
+`OPENQASM 3;` unless the program uses `switch` or the target requires 3.1. This
+includes switches generated from indexed tables.
 
 | OpenQASM concept           | Support and restrictions                                                                                                                                                                                                                                           |
 | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -797,26 +797,26 @@ snapshots its final contents. OpenQASM 2 cannot express array outputs.
 
 Outputs preserve function-result order, including mixed scalar, register, and
 array results and constant-zero integers. Returning the same register more than
-once is diagnosed because OpenQASM outputs cannot preserve that aliasing. When
-all global variables are results, ordinary declarations suffice. If the program
-also needs global temporaries or returns an array, MQT Core marks the results
-with `output`.
+once is diagnosed because OpenQASM outputs cannot preserve that aliasing.
 
-Programs with no results have no variables to mark as `output`. The exporter
-keeps short floating-point expressions in gate arguments. If a temporary is
-still needed, portable export places it in a standalone OpenQASM 3.1 scope. The
-braces limit the lifetime of the variable without adding a branch. Unused
-measurements need no temporary.
-
-Some readers, including Qiskit 2.6.3, reject explicit outputs and standalone
-scopes. Use direct Qiskit export for those circuits. For device execution,
-compile for the QDMI device so the compiler can apply its payload and readout
-constraints.
+OpenQASM 3 treats global variables as results when there are no explicit
+outputs. The exporter keeps short gate expressions inline to avoid declaring
+extra variables. Array results and global temporaries require `output` on all
+results. Some readers, including Qiskit, reject explicit outputs. When there
+are no results to mark, a global variable needed for feedback can appear as an
+implicit output on reimport.
 
 Measurements write directly to a named register when their result has one store
 and that store can occur at the measurement without crossing a conflicting
-classical access. This also preserves registers for grouped measurements after
-routing. Measurement order is unchanged; other cases retain temporary bits.
+classical access. For standalone OpenQASM 3, a measurement used only by the
+next branch can share a bit with a later, unconditional readout. The readout
+must be the only write to its register and the program must never read that
+register before returning it.
+
+A standalone program can discard a measurement without storing its value.
+Some samplers require a destination for every measurement. When compiling
+for these devices, MQT Core can emit an additional bit register and use the
+result layout to discard the extra bits when decoding samples.
 
 Import and export do not preserve `uint`, fixed-angle spelling or width,
 scalar-versus-one-element bit spelling, or scalar output names. Integer

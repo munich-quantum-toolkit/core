@@ -176,16 +176,6 @@ SyntaxBuilder::parseNestedBody(function_ref<LogicalResult()> continuation) {
   return body;
 }
 
-LogicalResult SyntaxBuilder::scope(SMLoc location,
-                                   function_ref<LogicalResult()> continuation) {
-  auto body = parseNestedBody(continuation);
-  if (failed(body)) {
-    return failure();
-  }
-  addStatement(location, SyntaxScope{std::move(*body)});
-  return success();
-}
-
 LogicalResult
 SyntaxBuilder::ifStmt(SMLoc location, SyntaxExpressionId condition,
                       function_ref<LogicalResult()> thenContinuation,

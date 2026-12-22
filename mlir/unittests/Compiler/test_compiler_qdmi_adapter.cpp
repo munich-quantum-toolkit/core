@@ -1917,6 +1917,28 @@ TEST(CompilerQDMIAdapterTest, SerializesNativeProgramsInExecutableFormats) {
   EXPECT_NE(normalized->payload().find("$0"), std::string::npos);
 }
 
+TEST(CompilerQDMIAdapterTest, ProjectsDiscardedOpenQASMMeasurements) {
+  const auto device = openTwoQubitDdsimDevice();
+  auto program = parseQC(R"qasm(OPENQASM 3;
+    include "stdgates.inc";
+    x $0;
+    measure $0;
+    measure $1;
+  )qasm");
+  auto compiled = mlir::CompiledProgram::serialize(std::move(program), device,
+                                                   QDMI_PROGRAM_FORMAT_QASM3);
+  MQT_ASSERT_SUCCESS(compiled);
+  EXPECT_EQ(compiled->resultWidth(), 0);
+  ASSERT_TRUE(compiled->resultLayout());
+  const auto& layout = *compiled->resultLayout();
+  EXPECT_EQ(layout.rawWidth, 2);
+  EXPECT_TRUE(layout.bits.empty());
+  EXPECT_NE(compiled->payload().find("bit[2] "), std::string::npos);
+  EXPECT_NE(compiled->payload().find("[0] = measure $0;"), std::string::npos);
+  EXPECT_NE(compiled->payload().find("[1] = measure $1;"), std::string::npos);
+  EXPECT_EQ(llvm::cantFail(layout.decodeBits("01")), "");
+}
+
 TEST(CompilerQDMIAdapterTest, ReconstructsTerminalReceiverReadout) {
   const auto target = llvm::cantFail(CompilerTarget::create(
       3, CompilerTarget::Connectivity::allToAll(),

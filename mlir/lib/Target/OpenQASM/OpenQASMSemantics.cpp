@@ -1007,10 +1007,6 @@ private:
         }
         continue;
       }
-      if (const auto* scope = std::get_if<SyntaxScope>(&data)) {
-        collectNested(scope->body, blockLocalScalars);
-        continue;
-      }
       if (const auto* conditional = std::get_if<SyntaxIf>(&data)) {
         collectNested(conditional->thenStatements, blockLocalScalars);
         collectNested(conditional->elseStatements, blockLocalScalars);
@@ -3536,18 +3532,6 @@ private:
             return fail(
                 statement.location,
                 "only a final top-level subroutine return is supported");
-          } else if constexpr (std::is_same_v<T, SyntaxScope>) {
-            if (program.openQASM2) {
-              return fail(statement.location,
-                          "standalone scopes require OpenQASM 3");
-            }
-            // A standalone block changes name visibility without adding control
-            // flow.
-            enterScope();
-            const auto result =
-                analyzeBody(data.body, destination, /*global=*/false);
-            leaveScope();
-            return result;
           } else if constexpr (std::is_same_v<T, SyntaxIf>) {
             MQT_OQ3_TRY_ASSIGN(analyzed, analyzeIf(statement.location, data));
             destination.push_back(analyzed);

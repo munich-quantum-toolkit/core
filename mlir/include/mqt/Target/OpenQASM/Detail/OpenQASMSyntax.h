@@ -331,10 +331,6 @@ struct SyntaxSubroutineCallStatement {
   SyntaxExpressionId call = 0;
 };
 
-struct SyntaxScope {
-  std::vector<SyntaxStatementId> body;
-};
-
 struct SyntaxIf {
   SyntaxExpressionId condition = 0;
   std::vector<SyntaxStatementId> thenStatements;
@@ -385,9 +381,9 @@ using SyntaxStatementData = std::variant<
     SyntaxDurationDeclaration, SyntaxArrayDeclaration, SyntaxAssignment,
     SyntaxAlias, SyntaxQubitDeclaration, SyntaxBitDeclaration,
     SyntaxMeasurement, SyntaxReset, SyntaxDelay, SyntaxBarrier, SyntaxGateCall,
-    SyntaxGateDefinition, SyntaxScope, SyntaxIf, SyntaxFor, SyntaxWhile,
-    SyntaxSwitch, SyntaxBreak, SyntaxContinue, SyntaxSubroutineDefinition,
-    SyntaxReturn, SyntaxSubroutineCallStatement>;
+    SyntaxGateDefinition, SyntaxIf, SyntaxFor, SyntaxWhile, SyntaxSwitch,
+    SyntaxBreak, SyntaxContinue, SyntaxSubroutineDefinition, SyntaxReturn,
+    SyntaxSubroutineCallStatement>;
 
 struct SyntaxStatement {
   SMLoc location;
@@ -439,8 +435,6 @@ public:
                  ArrayRef<StringRef> parameters, ArrayRef<StringRef> qubits,
                  function_ref<LogicalResult()> continuation,
                  bool opaque = false);
-  [[nodiscard]] LogicalResult scope(SMLoc location,
-                                    function_ref<LogicalResult()> continuation);
   [[nodiscard]] LogicalResult
   ifStmt(SMLoc location, SyntaxExpressionId condition,
          function_ref<LogicalResult()> thenContinuation,

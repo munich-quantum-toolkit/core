@@ -961,6 +961,9 @@ public:
       return failure();
     }
     measurementStores = findMeasurementStores(function, version2_);
+    if (!version2_ && !controlSupport_ && !returnedRegisters.empty()) {
+      reuseReadoutForFeedback();
+    }
     if (version2_ && failed(prepareVersion2())) {
       return failure();
     }
@@ -973,6 +976,9 @@ public:
       }
     }
 
+    sampleBits_ =
+        !version2_ && extraBits != nullptr && controlSupport_ &&
+        (outputs.empty() || controlSupport_->requiresRegisterEquality());
     scratchBits_ = 0;
     std::string body;
     llvm::raw_string_ostream bodyStream(body);
@@ -982,10 +988,6 @@ public:
     if (failed(emitDeclarations()) ||
         failed(emitBlock(function.getBody().front()))) {
       return failure();
-    }
-    if (temporaryScope_) {
-      bodyOutput.unindent();
-      bodyOutput << "}\n";
     }
     bodyOutput.flush();
     if (acceptedVersions_) {
@@ -1020,9 +1022,8 @@ public:
     }
     // Hardware samplers return every top-level bit declaration. Emit
     // outputs first so the caller can discard trailing scratch bits.
-    const bool sample = !version2_ && extraBits != nullptr && controlSupport_ &&
-                        controlSupport_->requiresRegisterEquality() &&
-                        !needsExplicitOutputs_;
+    scratchBits_ += discardedBits_;
+    const bool sample = sampleBits_ && !needsExplicitOutputs_;
     if (extraBits != nullptr) {
       *extraBits = sample ? scratchBits_ : 0;
     }
@@ -1034,6 +1035,10 @@ public:
         }
         sourceStream << result.kind << ' ' << result.name << ";\n";
       }
+    }
+    if (discardedBits_ != 0) {
+      sourceStream << "bit[" << discardedBits_ << "] " << discardedRegister_
+                   << ";\n";
     }
     sourceStream << body;
     return source;
@@ -1084,7 +1089,9 @@ private:
   bool dropGlobalPhases_ = false;
 
   bool needsExplicitOutputs_ = false;
-  bool temporaryScope_ = false;
+  bool sampleBits_ = false;
+  size_t discardedBits_ = 0;
+  std::string discardedRegister_;
   size_t scratchBits_ = 0;
   std::string deviceRegister_;
   uint64_t deviceWidth_ = 0;
@@ -1834,22 +1841,6 @@ private:
     return emitDimension(emitDimension, 0);
   }
 
-  // With no results there is nothing to mark as an explicit output.
-  // Keep the remaining local declarations in a single OpenQASM 3.1 scope.
-  void beginTemporary(size_t bitWidth = 0) {
-    if (controlDepth_ != 0 || subroutineNames_.contains(function)) {
-      return;
-    }
-    scratchBits_ += bitWidth;
-    needsExplicitOutputs_ |= bitWidth == 0;
-    if (outputs.empty() && !controlSupport_ && !version2_ && !temporaryScope_) {
-      requiredMinorVersion = std::max(requiredMinorVersion, 1U);
-      temporaryScope_ = true;
-      *output << "{\n";
-      output->indent();
-    }
-  }
-
   [[nodiscard]] LogicalResult emitDeclarations(bool entryPoint = true) {
     if (version2_) {
       for (auto value : resourceOrder) {
@@ -1901,7 +1892,7 @@ private:
         continue;
       }
       if (!resource.output) {
-        beginTemporary(static_cast<size_t>(resource.width));
+        scratchBits_ += static_cast<size_t>(resource.width);
         *output << "bit[" << resource.width << "] " << resource.name << ";\n";
       }
       if (resource.initialization == cbit::Initialization::Zero) {
@@ -3196,6 +3187,36 @@ private:
     return success();
   }
 
+  // A feedback bit used only by the next branch dies before any later
+  // measurement. A returned register with a single write and no reads can
+  // hold it until that write, avoiding a second register and explicit outputs.
+  void reuseReadoutForFeedback() {
+    cbit::StoreOp readout;
+    for (auto& op : llvm::reverse(function.getBody().front())) {
+      auto measure = dyn_cast<qc::MeasureOp>(&op);
+      if (!measure) {
+        continue;
+      }
+      if (!readout) {
+        auto store = measurementStores.lookup(measure);
+        if (store && returnedRegisters.contains(store.getReg()) &&
+            getConstantIntValue(store.getIndex()) &&
+            llvm::all_of(store.getReg().getUsers(), [&](Operation* user) {
+              return user == store || isa<func::ReturnOp>(user);
+            })) {
+          readout = store;
+        }
+        continue;
+      }
+      auto bit = measure.getResult();
+      if (bit.use_empty() ||
+          (bit.hasOneUse() && *bit.getUsers().begin() == op.getNextNode() &&
+           isa<scf::IfOp>(op.getNextNode()))) {
+        measurementStores.try_emplace(measure, readout);
+      }
+    }
+  }
+
   [[nodiscard]] LogicalResult emitMeasurement(qc::MeasureOp measurement) {
     if (failed(checkNativeNonUnitary(measurement, "measure",
                                      measurement.getQubit()))) {
@@ -3225,13 +3246,23 @@ private:
                   "OpenQASM 2 measurements require a register destination");
     }
     if (measurement.getResult().use_empty()) {
+      // Samplers can require a destination even for discarded measurements.
+      // Keep these slots global so the result layout can remove them.
+      if (sampleBits_) {
+        if (discardedBits_ == 0) {
+          discardedRegister_ = uniqueName("b", nextBit);
+        }
+        *output << discardedRegister_ << '[' << discardedBits_++ << "] = ";
+      }
       *output << "measure " << *qubit << ";\n";
       return success();
     }
     if (!valueNames.contains(measurement.getResult())) {
       const auto name = uniqueName("b", nextBit);
       valueNames.try_emplace(measurement.getResult(), name);
-      beginTemporary(1);
+      if (controlDepth_ == 0) {
+        ++scratchBits_;
+      }
       *output << "bit " << name << ";\n";
     }
     *output << valueNames.at(measurement.getResult()) << " = measure " << *qubit
@@ -3271,7 +3302,7 @@ private:
       }
       auto name = uniqueName("v", nextScalar);
       valueNames[value] = name;
-      beginTemporary();
+      needsExplicitOutputs_ |= controlDepth_ == 0;
       *output << *type << ' ' << name << ";\n";
     }
     return success();
@@ -3319,17 +3350,20 @@ private:
       if (failed(emitted)) {
         return failure();
       }
-      // Keep short parameter expressions in the gates of result-free
-      // programs. Bound the text copied at each use of a shared expression.
-      constexpr size_t maxInlineAngleLength = 128;
+      // Reuse short, pure floating-point expressions as gate arguments.
+      // Shared subexpressions can otherwise introduce global variables and
+      // force explicit outputs. Bound the text copied at each use.
+      constexpr size_t maxInlineLength = 128;
       auto* op = value.getDefiningOp();
-      if (outputs.empty() && controlDepth_ == 0 && value.getType().isF64() &&
-          emitted->size() <= maxInlineAngleLength && isMemoryEffectFree(op) &&
-          llvm::all_of(
-              value.getUsers(),
-              [](Operation* user) { return isa<UnitaryOpInterface>(user); }) &&
+      if (controlDepth_ == 0 && value.getType().isF64() &&
+          emitted->size() <= maxInlineLength && isMemoryEffectFree(op) &&
           llvm::all_of(op->getOperandTypes(),
-                       [](Type t) { return t.isF64(); })) {
+                       [](Type t) { return t.isF64(); }) &&
+          llvm::all_of(value.getUsers(), [](Operation* user) {
+            return isa<UnitaryOpInterface>(user) ||
+                   (isInlineExpressionOperation(*user) &&
+                    user->getResult(0).getType().isF64());
+          })) {
         valueNames.try_emplace(value, std::move(*emitted));
         return success();
       }
@@ -3340,7 +3374,7 @@ private:
       *expression = *type + "(" + *expression + ")";
     }
     auto name = uniqueName("v", nextScalar);
-    beginTemporary();
+    needsExplicitOutputs_ |= controlDepth_ == 0;
     *output << *type << ' ' << name << " = " << *expression << ";\n";
     valueNames[value] = std::move(name);
     return success();
@@ -3364,7 +3398,7 @@ private:
         return success();
       }
       auto name = uniqueName("tmp", nextScalar);
-      beginTemporary();
+      needsExplicitOutputs_ |= controlDepth_ == 0;
       *output << *type << ' ' << name << " = " << *expression << ";\n";
       temporaries.push_back(std::move(name));
     }
@@ -3625,10 +3659,9 @@ private:
       first = uniqueName("lower", nextScalar);
       const auto end = uniqueName("upper", nextScalar);
       // Snapshot bounds before the body can change their source storage.
-      beginTemporary();
+      needsExplicitOutputs_ |= controlDepth_ == 0;
       *output << "int[64] " << first << " = " << boundType << '('
               << *lowerExpression << ");\n";
-      beginTemporary();
       *output << "int[64] " << end << " = " << boundType << '('
               << *upperExpression << ");\n";
       // A nonempty signed range has an upper bound greater than INT64_MIN.
