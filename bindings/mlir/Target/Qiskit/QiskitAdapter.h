@@ -2168,7 +2168,8 @@ using PythonSymbols = llvm::StringMap<nb::object>;
 struct OutputGate {
   nb::object operation;
   std::string nativeName;
-  bool materializeModifiers = false;
+  /// For QPY, the formal parameters that must be bound before serialization.
+  std::optional<nb::set> qpyPowerArguments = std::nullopt;
 };
 using NativeGateRegistry = llvm::StringMap<OutputGate>;
 
@@ -2504,12 +2505,23 @@ public:
       throw std::runtime_error("Qiskit custom Gate '" + std::string(name) +
                                "' has incompatible parameters");
     }
+    const auto& qpy = gate->second.qpyPowerArguments;
+    const bool powered =
+        qpy && llvm::any_of(gateModifiers, [](const auto& modifier) {
+          return modifier.kind == GateModifierKind::Power;
+        });
     nb::object operation = gate->second.operation;
     if (!parameters.empty()) {
       nb::dict parameterMap;
-      for (size_t index = 0U; index < parameters.size(); ++index) {
-        parameterMap[formalParameters[index]] =
-            pythonParameter(parameters[index]);
+      for (auto [index, parameter] : llvm::enumerate(parameters)) {
+        auto actual = pythonParameter(parameter);
+        nb::object formal = formalParameters[index];
+        // Propagate only the free symbols needed by a deferred power.
+        if (qpy && (powered || qpy->contains(formal)) &&
+            nb::isinstance(actual, python_->parameterExpression)) {
+          powerArguments_.attr("update")(actual.attr("parameters"));
+        }
+        parameterMap[formal] = actual;
       }
       // The gate keeps every argument, but its optimized body may use a subset.
       auto bound = operation.attr("definition")
@@ -2523,9 +2535,7 @@ public:
     }
     // QPY 17 loses the parameter table of annotated operations. Materialize
     // symbolic controls and inverses until Qiskit restores their parameters.
-    // Powers stay deferred until the enclosing definition is bound.
-    if (gate->second.materializeModifiers && !gateModifiers.empty() &&
-        !hasPowerModifier(gateModifiers) &&
+    if (qpy && !powered && !gateModifiers.empty() &&
         nb::cast<bool>(operation.attr("is_parameterized")())) {
       for (const auto& modifier : gateModifiers) {
         if (modifier.kind == GateModifierKind::Inverse) {
@@ -2712,7 +2722,13 @@ public:
                                   nb::arg("copy") = false);
   }
 
-  [[nodiscard]] nb::object finish() override {
+  [[nodiscard]] nb::object finish(nb::set* powerArguments) override {
+    if (powerArguments != nullptr) {
+      *powerArguments = std::move(powerArguments_);
+    } else if (!powerArguments_.empty()) {
+      throw std::runtime_error(
+          "Bind custom gate parameters before exporting a power to QPY");
+    }
     return std::move(pythonCircuit_);
   }
 
@@ -3036,6 +3052,7 @@ private:
   std::optional<PythonClassicalBuilder> classical_;
   std::unordered_map<std::shared_ptr<const Parameter>, nb::object> expressions_;
   SharedPythonTypes python_;
+  nb::set powerArguments_;
   std::shared_ptr<OutputParameters> parameters_;
   std::shared_ptr<NativeGateRegistry> gates_;
   const mlir::CompilerTarget* target_;
@@ -3112,19 +3129,20 @@ public:
     }
     // Qiskit dispatches controls by name, also inside inverted definitions.
     // Each inversion can strip a trailing "_dg" from a custom gate name.
-    std::string distinctName;
+    auto gateName = nb::str(name.data(), name.size());
+    OutputGate entry;
     if (forQPY) {
       auto base = name;
       while (base.ends_with("_dg")) {
         base.remove_suffix(3);
       }
       if (versionGate(base) != nullptr) {
-        distinctName = "_mqt_custom_" + std::string(symbol);
-        name = distinctName;
+        gateName = nb::str(("_mqt_custom_" + std::string(symbol)).c_str());
       }
     }
-    auto circuit = definition->finish();
-    circuit.attr("name") = nb::str(name.data(), name.size());
+    auto circuit = definition->finish(
+        forQPY ? &entry.qpyPowerArguments.emplace() : nullptr);
+    circuit.attr("name") = gateName;
     nb::list parameters;
     try {
       for (const auto& parameter : formalParameters) {
@@ -3136,14 +3154,10 @@ public:
       throwPythonError(
           "Qiskit custom definition cannot resolve a formal parameter", error);
     }
-    auto gate = python_->gate(nb::str(name.data(), name.size()),
-                              circuit.attr("num_qubits"), parameters);
-    gate.attr("definition") = circuit;
-    gates_->try_emplace(symbol, OutputGate{
-                                    .operation = std::move(gate),
-                                    .nativeName = {},
-                                    .materializeModifiers = forQPY,
-                                });
+    entry.operation =
+        python_->gate(gateName, circuit.attr("num_qubits"), parameters);
+    entry.operation.attr("definition") = circuit;
+    gates_->try_emplace(symbol, std::move(entry));
   }
 
   [[nodiscard]] bool matchesDefinition(nb::handle operation,

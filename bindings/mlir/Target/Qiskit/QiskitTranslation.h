@@ -22,7 +22,6 @@
 
 #include "llvm/ADT/APInt.h"
 #include "llvm/ADT/ArrayRef.h"
-#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringRef.h"
@@ -235,13 +234,6 @@ struct GateModifier {
   uint32_t numControls = 0;
   double exponent = 0.;
 };
-
-[[nodiscard]] inline bool
-hasPowerModifier(llvm::ArrayRef<GateModifier> modifiers) {
-  return llvm::any_of(modifiers, [](const auto& modifier) {
-    return modifier.kind == GateModifierKind::Power;
-  });
-}
 
 struct StandardGateMapping {
   constexpr StandardGateMapping() = default;
@@ -491,7 +483,10 @@ public:
   /// Create a block sharing this circuit's resources and lexical scope.
   [[nodiscard]] virtual std::unique_ptr<CircuitWriter> createBlock() const = 0;
   /// Return the completed, owned Python QuantumCircuit.
-  [[nodiscard]] virtual nb::object finish() = 0;
+  ///
+  /// A QPY definition can defer power arguments to its caller.
+  [[nodiscard]] virtual nb::object
+  finish(nb::set* powerArguments = nullptr) = 0;
 };
 
 class VersionedTranslation {

@@ -1756,7 +1756,8 @@ def test_qpy_binds_nested_gate_power_at_call_site() -> None:
         include "stdgates.inc";
         input float theta;
         gate turn(a) q { rx(a) q; }
-        gate outer(a, b) q { pow(0.5) @ turn(a) q; ry(b) q; }
+        gate half(a) q { pow(0.5) @ turn(2 * a) q; }
+        gate outer(a, b) q { half(a / 2) q; ry(b) q; }
         qubit q;
         outer(0.3, theta) q;
     """
