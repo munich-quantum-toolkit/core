@@ -26,6 +26,7 @@
 #include "ActionTrace.h"
 #include "Diagnostics.h"
 #include "Export.h"
+#include "QPYExport.h"
 #include "TerminalReadout.h"
 
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
@@ -580,25 +581,16 @@ Expected<CompilerTarget> compilerTargetFromDevice(const qdmi::Device& device) {
   return snapshotCompilerTarget(device);
 }
 
-namespace {
-struct QPYExporters {
-  QPYExporter writer = nullptr;
-  bool (*available)() = nullptr;
-  QPYReadoutExporter readoutWriter = nullptr;
-};
-} // namespace
-
 static std::mutex qpyMutex;
 static QPYExporters qpyExporters;
 
 void setQPYExporter(QPYExporter exporter, bool (*available)()) {
-  setQPYExporters(exporter, available, nullptr);
+  setQPYExporters({exporter, available});
 }
 
-void setQPYExporters(QPYExporter exporter, bool (*available)(),
-                     QPYReadoutExporter readoutExporter) {
+void setQPYExporters(QPYExporters exporters) {
   const std::scoped_lock lock(qpyMutex);
-  qpyExporters = {exporter, available, readoutExporter};
+  qpyExporters = exporters;
 }
 
 static QPYExporters availableQPYExporters() {
@@ -1150,14 +1142,14 @@ CompiledProgram::serializeAttached(QCProgram program,
             std::make_error_code(std::errc::not_supported),
             "QPY output requires the Python Qiskit bindings");
       }
-      if (exporters.readoutWriter == nullptr || !resultWidth || *normalized) {
+      if (exporters.withReadout == nullptr || !resultWidth || *normalized) {
         return exporters.writer(std::move(program));
       }
-      size_t rawWidth = 0;
-      auto bytes = exporters.readoutWriter(std::move(program), rawWidth);
-      if (!bytes) {
-        return bytes.takeError();
+      auto qpy = exporters.withReadout(std::move(program));
+      if (!qpy) {
+        return qpy.takeError();
       }
+      const auto rawWidth = qpy->rawWidth;
       if (rawWidth < *resultWidth) {
         return createStringError(std::errc::invalid_argument,
                                  "QPY circuit has fewer bits than its outputs");
@@ -1169,7 +1161,7 @@ CompiledProgram::serializeAttached(QCProgram program,
         std::iota(layout->bits.begin(), layout->bits.end(),
                   rawWidth - *resultWidth);
       }
-      return bytes;
+      return std::move(qpy->payload);
     }
     // qdmiFormatForPayload accepted the format, so the compiler emits it.
     size_t extraBits = 0;

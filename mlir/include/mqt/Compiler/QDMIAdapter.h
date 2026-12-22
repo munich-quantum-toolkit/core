@@ -44,14 +44,6 @@ using QPYExporter = llvm::Expected<std::string> (*)(QCProgram);
 /// output. Both callbacks must acquire the GIL themselves if they use Python.
 void setQPYExporter(QPYExporter exporter, bool (*available)() = nullptr);
 
-/// Export a circuit and report its total number of classical bits.
-/// Temporary bits precede the program outputs in Qiskit bit order.
-using QPYReadoutExporter = llvm::Expected<std::string> (*)(QCProgram, size_t&);
-
-/// Also report the raw sample width for QDMI result decoding.
-void setQPYExporters(QPYExporter exporter, bool (*available)(),
-                     QPYReadoutExporter readoutExporter);
-
 /// Return the installed exporter, or nullptr if QPY is unavailable.
 [[nodiscard]] QPYExporter getQPYExporter();
 

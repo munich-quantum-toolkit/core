@@ -56,6 +56,7 @@
 
 #include "Array.hpp"
 #include "Compiler/Diagnostics.h"
+#include "Compiler/QPYExport.h"
 #include "NativeCommands.h"
 #include "QDMIRuntime.h"
 #include "Result.hpp"
@@ -1255,14 +1256,16 @@ sample(PythonInputTypes& types, const nb::handle program, size_t shots,
   });
 }
 
-[[nodiscard]] static llvm::Expected<std::string>
-exportQPY(mlir::QCProgram program, size_t& rawWidth) {
+[[nodiscard]] static llvm::Expected<mlir::QPYExport>
+exportQPYWithReadout(mlir::QCProgram program) {
   const nb::gil_scoped_acquire acquire;
   try {
     auto circuit = bindings::qiskit::exportCircuitForQPY(std::move(program));
-    rawWidth = nb::cast<size_t>(circuit.attr("num_clbits"));
     auto data = nb::cast<nb::bytes>(writeQPY(circuit));
-    return std::string(data.c_str(), data.size());
+    return mlir::QPYExport{
+        .payload = std::string(data.c_str(), data.size()),
+        .rawWidth = nb::cast<size_t>(circuit.attr("num_clbits")),
+    };
   } catch (const nb::python_error& error) {
     // A Python failure does not mean that the target rejects the program.
     return llvm::createStringError(error.what());
@@ -1270,6 +1273,15 @@ exportQPY(mlir::QCProgram program, size_t& rawWidth) {
     return llvm::createStringError(
         std::make_error_code(std::errc::invalid_argument), error.what());
   }
+}
+
+[[nodiscard]] static llvm::Expected<std::string>
+exportQPY(mlir::QCProgram program) {
+  auto exported = exportQPYWithReadout(std::move(program));
+  if (!exported) {
+    return exported.takeError();
+  }
+  return std::move(exported->payload);
 }
 
 /// Check package metadata only when the compiler considers QPY output.
@@ -1306,12 +1318,7 @@ exportQPY(mlir::QCProgram program, size_t& rawWidth) {
 // NOLINTNEXTLINE(misc-use-internal-linkage): module entry point.
 void registerMLIR(nb::module_& m) {
   m.doc() = "MQT Core MLIR compiler bindings.";
-  mlir::setQPYExporters(
-      [](mlir::QCProgram program) {
-        size_t rawWidth = 0;
-        return exportQPY(std::move(program), rawWidth);
-      },
-      &qpyAvailable, &exportQPY);
+  mlir::setQPYExporters({&exportQPY, &qpyAvailable, &exportQPYWithReadout});
 
   nb::module_::import_("typing");
   const auto inputTypes = std::make_shared<PythonInputTypes>();
