@@ -228,12 +228,13 @@ def test_export_negative_power_of_controlled_u() -> None:
         np.testing.assert_allclose(Operator(circuit).data, expected, atol=1e-12, rtol=0)
 
 
-def test_export_power_of_controlled_power_preserves_phase() -> None:
+@pytest.mark.parametrize("outer", [2, -2])
+def test_export_power_of_controlled_power_preserves_phase(outer: int) -> None:
     """Move the control outside both powers before splitting the phase from U."""
-    source = 'OPENQASM 3; include "stdgates.inc"; qubit[2] q; pow(2) @ ctrl @ pow(2) @ U(0.7, 0.2, -0.5) q[0], q[1];'
+    source = f'OPENQASM 3; include "stdgates.inc"; qubit[2] q; pow({outer}) @ ctrl @ pow(2) @ U(0.7, 0.2, -0.5) q[0], q[1];'
     # OpenQASM 3 U adds a phase of θ/2 relative to Qiskit's U.
     gate = library.CUGate(0.7, 0.2, -0.5, 0.7 / 2)
-    expected = np.linalg.matrix_power(Operator(gate).data, 4)
+    expected = np.linalg.matrix_power(Operator(gate).data, 2 * outer)
     actual = QCProgram.from_openqasm_str(source).to_qiskit()
     np.testing.assert_allclose(Operator(actual).data, expected, atol=1e-12, rtol=0)
 
