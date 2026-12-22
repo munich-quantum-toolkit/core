@@ -260,19 +260,28 @@ static LogicalResult emitInstruction(Operation* op,
       return op->emitError("unsupported IQM gate declaration");
     }
   } else if (auto delay = dyn_cast<qc::DelayOp>(op)) {
-    auto value = dyn_cast<FloatAttr>(delay.getDuration());
-    if (!value) {
-      return op->emitError("IQM delay in dt requires a known sample period. "
-                           "Use SI units such as ns");
+    if (auto ticks = dyn_cast<IntegerAttr>(delay.getDuration())) {
+      const auto period = target.dt();
+      if (!period) {
+        return op->emitError("IQM delay in dt requires a known sample period. "
+                             "Use SI units such as ns");
+      }
+      duration = ticks.getValue().roundToDouble() * *period;
+    } else {
+      const auto unit =
+          llvm::cantFail(
+              CompilerTarget::DurationUnit::create(
+                  mqt::stringifyDelayUnit(delay.getUnit()).str(), 1.))
+              .seconds();
+      if (!unit) {
+        return op->emitError("IQM delay requires SI time");
+      }
+      duration =
+          cast<FloatAttr>(delay.getDuration()).getValueAsDouble() * *unit;
     }
-    const auto unit =
-        llvm::cantFail(CompilerTarget::DurationUnit::create(
-                           mqt::stringifyDelayUnit(delay.getUnit()).str(), 1.))
-            .seconds();
-    if (!unit) {
-      return op->emitError("IQM delay requires SI time");
+    if (!std::isfinite(*duration)) {
+      return op->emitError("IQM delay must be finite in seconds");
     }
-    duration = value.getValueAsDouble() * *unit;
     name = "delay";
   } else if (isa<qc::BarrierOp, qc::ResetOp, qc::MeasureOp>(op)) {
     name = op->getName().stripDialect();

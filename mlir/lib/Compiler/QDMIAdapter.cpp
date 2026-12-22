@@ -56,6 +56,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -486,8 +487,55 @@ snapshotConnectivity(const qdmi::Device& device, SiteIndices& indices,
   return CompilerTarget::Connectivity::fromCouplings(couplings);
 }
 
+namespace {
+// Read the device property once for both the target and its payload.
+struct CapabilityMetadata {
+  std::optional<llvm::json::Array> capabilities;
+  std::optional<double> dt;
+};
+} // namespace
+
+static Expected<CapabilityMetadata> capabilityMetadata(StringRef text) {
+  constexpr StringLiteral schema = "mqt.payload-capabilities.v1";
+  CapabilityMetadata result;
+  if (!text.contains(schema)) {
+    return result;
+  }
+  auto parsed = llvm::json::parse(metadataText(text));
+  if (!parsed) {
+    return parsed.takeError();
+  }
+  auto* object = parsed->getAsObject();
+  if (object != nullptr && object->getString("schema") != schema) {
+    return result;
+  }
+  auto* entries =
+      object != nullptr ? object->getArray("capabilities") : nullptr;
+  if (entries == nullptr) {
+    return createStringError("Invalid mqt.payload-capabilities.v1 metadata");
+  }
+  result.capabilities.emplace(std::move(*entries));
+  if (const auto* dt = object->get("dt")) {
+    result.dt = dt->getAsNumber();
+    if (!result.dt || !std::isfinite(*result.dt) || *result.dt <= 0.) {
+      return createStringError("Expected positive finite dt in seconds");
+    }
+  }
+  return result;
+}
+
+static Expected<CapabilityMetadata>
+capabilityMetadata(const qdmi::Device& device) {
+  auto metadata = device.queryCustomProperty<std::vector<std::byte>>(
+      qdmi::CustomProperty::Custom3);
+  if (!metadata) {
+    return metadata.takeError();
+  }
+  return capabilityMetadata(metadataText(*metadata));
+}
+
 [[nodiscard]] static Expected<CompilerTarget>
-snapshotCompilerTarget(const qdmi::Device& device,
+snapshotCompilerTarget(const qdmi::Device& device, std::optional<double> dt,
                        bool includeCalibration = true,
                        bool requireSiteNames = false) {
   auto deviceNameResult = device.getName();
@@ -574,11 +622,15 @@ snapshotCompilerTarget(const qdmi::Device& device,
   }
   return CompilerTarget::create(
       std::move(sites), std::move(*connectivity), std::move(*operations),
-      std::move(*durationUnit), std::move(deviceName));
+      std::move(*durationUnit), std::move(deviceName), dt);
 }
 
 Expected<CompilerTarget> compilerTargetFromDevice(const qdmi::Device& device) {
-  return snapshotCompilerTarget(device);
+  auto metadata = capabilityMetadata(device);
+  if (!metadata) {
+    return metadata.takeError();
+  }
+  return snapshotCompilerTarget(device, metadata->dt);
 }
 
 static std::mutex qpyMutex;
@@ -743,9 +795,10 @@ payloadSpecificationForProgramFormat(QDMI_Program_Format format) {
       "MQT compiler cannot emit the requested QDMI program format");
 }
 
-Expected<PayloadSpecification>
-parsePayloadCapabilities(StringRef text, const PayloadSpecification& baseline) {
-  const auto unreported = [&] {
+static Expected<PayloadSpecification>
+applyPayloadCapabilities(const CapabilityMetadata& metadata,
+                         const PayloadSpecification& baseline) {
+  if (!metadata.capabilities) {
     std::vector<ProgramCapability> capabilities;
     for (const auto& capability : baseline.capabilities()) {
       if (!isControlFlowCapability(capability.id) &&
@@ -755,32 +808,12 @@ parsePayloadCapabilities(StringRef text, const PayloadSpecification& baseline) {
     }
     return PayloadSpecification::create(baseline.format(),
                                         std::move(capabilities));
-  };
-  text = metadataText(text);
-  constexpr StringLiteral schema = "mqt.payload-capabilities.v1";
-  if (!text.contains(schema)) {
-    return unreported();
   }
   const auto invalid = [] {
     return createStringError("Invalid mqt.payload-capabilities.v1 metadata");
   };
-  auto parsed = llvm::json::parse(text);
-  if (!parsed) {
-    return parsed.takeError();
-  }
-  const auto* object = parsed->getAsObject();
-  if (object == nullptr) {
-    return invalid();
-  }
-  if (object->getString("schema") != schema) {
-    return unreported();
-  }
-  const auto* entries = object->getArray("capabilities");
-  if (entries == nullptr) {
-    return invalid();
-  }
   std::vector<ProgramCapability> capabilities;
-  for (const auto& entry : *entries) {
+  for (const auto& entry : *metadata.capabilities) {
     const auto* fields = entry.getAsObject();
     if (fields == nullptr) {
       return invalid();
@@ -825,6 +858,15 @@ parsePayloadCapabilities(StringRef text, const PayloadSpecification& baseline) {
   return baseline.restrictCapabilities(*reported);
 }
 
+Expected<PayloadSpecification>
+parsePayloadCapabilities(StringRef text, const PayloadSpecification& baseline) {
+  auto metadata = capabilityMetadata(text);
+  if (!metadata) {
+    return metadata.takeError();
+  }
+  return applyPayloadCapabilities(*metadata, baseline);
+}
+
 static Expected<TargetEnvironment>
 snapshotTargetEnvironment(const qdmi::Device& device,
                           std::optional<QDMI_Program_Format> format,
@@ -867,16 +909,15 @@ snapshotTargetEnvironment(const qdmi::Device& device,
   if (!payload) {
     return payload.takeError();
   }
-  auto metadata = device.queryCustomProperty<std::vector<std::byte>>(
-      qdmi::CustomProperty::Custom3);
+  auto metadata = capabilityMetadata(device);
   if (!metadata) {
     return metadata.takeError();
   }
-  payload = parsePayloadCapabilities(metadataText(*metadata), *payload);
+  payload = applyPayloadCapabilities(*metadata, *payload);
   if (!payload) {
     return payload.takeError();
   }
-  auto target = snapshotCompilerTarget(device, includeCalibration,
+  auto target = snapshotCompilerTarget(device, metadata->dt, includeCalibration,
                                        *format == QDMI_PROGRAM_FORMAT_IQMJSON);
   if (!target) {
     return target.takeError();
@@ -929,6 +970,9 @@ validateHardwareCompatibility(const TargetEnvironment& compiled,
                 2 * std::max(lhs.couplings().size(), rhs.couplings().size()));
   if (!sameConnectivity) {
     return incompatible("connectivity differs");
+  }
+  if (lhs.dt() != rhs.dt()) {
+    return incompatible("sample periods differ");
   }
   const auto& lhsUnit = lhs.durationUnit();
   const auto& rhsUnit = rhs.durationUnit();

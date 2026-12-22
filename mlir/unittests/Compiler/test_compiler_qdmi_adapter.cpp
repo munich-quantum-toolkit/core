@@ -2657,8 +2657,8 @@ TEST(CompilerQDMIAdapterTest, RejectsInvalidDevicePayloadMetadata) {
   static thread_local decltype(QDMI_device_session_query_device_property)*
       query;
   static thread_local bool queryFailure;
-  static thread_local bool absentMetadata;
-  absentMetadata = false;
+  static thread_local std::string_view metadata;
+  metadata = R"({"schema":"mqt.payload-capabilities.v1","capabilities":null})";
   query = api->device_session_query_device_property;
   const auto restore = llvm::scope_exit(
       [&] { api->device_session_query_device_property = query; });
@@ -2668,14 +2668,12 @@ TEST(CompilerQDMIAdapterTest, RejectsInvalidDevicePayloadMetadata) {
     if (property != QDMI_DEVICE_PROPERTY_CUSTOM3) {
       return query(session, property, size, value, sizeRet);
     }
-    if (absentMetadata) {
+    if (metadata.empty()) {
       return QDMI_ERROR_NOTSUPPORTED;
     }
     if (queryFailure) {
       return QDMI_ERROR_FATAL;
     }
-    constexpr std::string_view metadata =
-        R"({"schema":"mqt.payload-capabilities.v1","capabilities":null})";
     if (sizeRet != nullptr) {
       *sizeRet = metadata.size() + 1;
     }
@@ -2695,7 +2693,11 @@ TEST(CompilerQDMIAdapterTest, RejectsInvalidDevicePayloadMetadata) {
     EXPECT_FALSE(static_cast<bool>(environment));
     llvm::consumeError(environment.takeError());
   }
-  absentMetadata = true;
+  queryFailure = false;
+  metadata =
+      R"({"schema":"mqt.payload-capabilities.v1","capabilities":[],"dt":5e-10})";
+  EXPECT_EQ(llvm::cantFail(mlir::compilerTargetFromDevice(device)).dt(), 5e-10);
+  metadata = {};
   const auto environment = llvm::cantFail(
       mlir::targetEnvironmentFromDevice(device, QDMI_PROGRAM_FORMAT_QASM3));
   EXPECT_TRUE(environment.payloadSpecification().capabilities().empty());
@@ -2782,6 +2784,7 @@ TEST(CompilerQDMIAdapterTest, AppliesDevicePayloadConstraints) {
       const auto* const invalid : {
           R"({"schema":"mqt.payload-capabilities.v1")",
           R"(["mqt.payload-capabilities.v1"])",
+          R"({"schema":"mqt.payload-capabilities.v1","capabilities":[],"dt":0})",
           R"({"schema":"mqt.payload-capabilities.v1","capabilities":null})",
           R"({"schema":"mqt.payload-capabilities.v1","capabilities":[null]})",
           R"({"schema":"mqt.payload-capabilities.v1","capabilities":[{"id":"forward-branching","value":-1}]})",

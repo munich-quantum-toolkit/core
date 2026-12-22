@@ -601,7 +601,8 @@ struct CompilerTarget::Storage {
           SmallVector<Coupling> targetCouplings,
           NativeOperations::Kind targetNativeOperationsKind,
           SmallVector<OperationCapability> targetOperations,
-          std::optional<DurationUnit> targetDurationUnit);
+          std::optional<DurationUnit> targetDurationUnit,
+          std::optional<double> targetDt);
 
   [[nodiscard]] llvm::Error initialize(bool deviceConstraints);
   [[nodiscard]] bool containsCoupling(SiteId a, SiteId b) const {
@@ -637,6 +638,7 @@ struct CompilerTarget::Storage {
 
   std::optional<std::string> name;
   std::optional<DurationUnit> durationUnit;
+  std::optional<double> dt;
   std::vector<Site> sites;
   SmallVector<SiteId> siteIds;
   llvm::DenseMap<SiteId, size_t> siteToVertex;
@@ -672,9 +674,11 @@ CompilerTarget::Storage::Storage(
     SmallVector<Coupling> targetCouplings,
     NativeOperations::Kind targetNativeOperationsKind,
     SmallVector<OperationCapability> targetOperations,
-    std::optional<DurationUnit> targetDurationUnit)
+    std::optional<DurationUnit> targetDurationUnit,
+    std::optional<double> targetDt)
     : name(std::move(targetName)), durationUnit(std::move(targetDurationUnit)),
-      sites(std::move(targetSites)), connectivityKind(targetConnectivityKind),
+      dt(targetDt), sites(std::move(targetSites)),
+      connectivityKind(targetConnectivityKind),
       couplings(std::move(targetCouplings)),
       nativeOperationsKind(targetNativeOperationsKind),
       operations(std::move(targetOperations)) {}
@@ -721,12 +725,16 @@ llvm::Error CompilerTarget::Storage::initialize(bool deviceConstraints) {
   if (name && name->empty()) {
     return invalidTarget("Compiler target name must not be empty when present");
   }
+  if (dt && (!std::isfinite(*dt) || *dt <= 0.)) {
+    return invalidTarget(
+        "Compiler target sample period must be positive and finite");
+  }
   if (deviceConstraints && sites.empty()) {
     return invalidTarget("Compiler target must contain at least one site");
   }
   if (!deviceConstraints &&
       (!sites.empty() || connectivityKind != Connectivity::Kind::AllToAll ||
-       !couplings.empty() || durationUnit)) {
+       !couplings.empty() || durationUnit || dt)) {
     return invalidTarget("Gate-set target cannot contain device constraints");
   }
 
@@ -1253,33 +1261,32 @@ CompilerTarget::Storage::resolveSynthesisBasis() {
 llvm::Expected<CompilerTarget>
 CompilerTarget::forGateSet(NativeOperations nativeOperations) {
   return createImpl(std::nullopt, {}, Connectivity::allToAll(),
-                    std::move(nativeOperations), std::nullopt, false);
+                    std::move(nativeOperations), std::nullopt, std::nullopt,
+                    false);
 }
 
 bool CompilerTarget::hasDeviceConstraints() const noexcept {
   return !storage_->sites.empty();
 }
 
-llvm::Expected<CompilerTarget>
-CompilerTarget::create(size_t numSites, Connectivity connectivity,
-                       NativeOperations nativeOperations,
-                       std::optional<DurationUnit> durationUnit,
-                       std::optional<std::string> name) {
+llvm::Expected<CompilerTarget> CompilerTarget::create(
+    size_t numSites, Connectivity connectivity,
+    NativeOperations nativeOperations, std::optional<DurationUnit> durationUnit,
+    std::optional<std::string> name, std::optional<double> dt) {
   auto sites = makeDenseSites(numSites);
   if (!sites) {
     return sites.takeError();
   }
   return createImpl(std::move(name), std::move(*sites), std::move(connectivity),
-                    std::move(nativeOperations), std::move(durationUnit));
+                    std::move(nativeOperations), std::move(durationUnit), dt);
 }
 
-llvm::Expected<CompilerTarget>
-CompilerTarget::create(std::vector<Site> sites, Connectivity connectivity,
-                       NativeOperations nativeOperations,
-                       std::optional<DurationUnit> durationUnit,
-                       std::optional<std::string> name) {
+llvm::Expected<CompilerTarget> CompilerTarget::create(
+    std::vector<Site> sites, Connectivity connectivity,
+    NativeOperations nativeOperations, std::optional<DurationUnit> durationUnit,
+    std::optional<std::string> name, std::optional<double> dt) {
   return createImpl(std::move(name), std::move(sites), std::move(connectivity),
-                    std::move(nativeOperations), std::move(durationUnit));
+                    std::move(nativeOperations), std::move(durationUnit), dt);
 }
 
 llvm::Expected<CompilerTarget>
@@ -1421,19 +1428,24 @@ CompilerTarget::create(const mqt::CompilationTargetAttr attribute) {
     }
   }
 
+  const auto period = attribute.getDt();
   return createImpl(std::move(name), std::move(sites), std::move(connectivity),
                     std::move(nativeOperations), std::move(durationUnit),
+                    period ? std::optional(period.getValueAsDouble())
+                           : std::nullopt,
                     !attribute.getGateSet());
 }
 
-llvm::Expected<CompilerTarget> CompilerTarget::createImpl(
-    std::optional<std::string> name, std::vector<Site> sites,
-    Connectivity connectivity, NativeOperations nativeOperations,
-    std::optional<DurationUnit> durationUnit, bool deviceConstraints) {
+llvm::Expected<CompilerTarget>
+CompilerTarget::createImpl(std::optional<std::string> name,
+                           std::vector<Site> sites, Connectivity connectivity,
+                           NativeOperations nativeOperations,
+                           std::optional<DurationUnit> durationUnit,
+                           std::optional<double> dt, bool deviceConstraints) {
   auto storage = std::make_shared<Storage>(
       std::move(name), std::move(sites), connectivity.kind_,
       std::move(connectivity.couplings_), nativeOperations.kind_,
-      std::move(nativeOperations.operations_), std::move(durationUnit));
+      std::move(nativeOperations.operations_), std::move(durationUnit), dt);
   if (auto error = storage->initialize(deviceConstraints)) {
     return std::move(error);
   }
@@ -1453,6 +1465,10 @@ std::optional<StringRef> CompilerTarget::name() const noexcept {
 const std::optional<CompilerTarget::DurationUnit>&
 CompilerTarget::durationUnit() const noexcept {
   return storage_->durationUnit;
+}
+
+std::optional<double> CompilerTarget::dt() const noexcept {
+  return storage_->dt;
 }
 
 size_t CompilerTarget::numSites() const noexcept {
@@ -2009,7 +2025,8 @@ CompilerTarget::buildAttribute(MLIRContext& context) const {
   return mqt::CompilationTargetAttr::get(
       &context, stringAttr(name()), siteAttrs, durationUnitAttr, connectivity,
       couplingAttrs, nativeOperations, operationAttrs,
-      hasDeviceConstraints() ? UnitAttr{} : builder.getUnitAttr());
+      hasDeviceConstraints() ? UnitAttr{} : builder.getUnitAttr(),
+      floatAttr(dt()));
 }
 
 } // namespace mlir

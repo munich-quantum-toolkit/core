@@ -37,7 +37,8 @@
 
 using namespace mlir;
 
-static TargetEnvironment makeIQMEnvironment() {
+static TargetEnvironment
+makeIQMEnvironment(std::optional<double> period = std::nullopt) {
   using Capability = CompilerTarget::OperationCapability;
   using Site = CompilerTarget::Site;
   const auto site = llvm::cantFail(CompilerTarget::SiteTuple::create({5}));
@@ -56,7 +57,7 @@ static TargetEnvironment makeIQMEnvironment() {
       },
       CompilerTarget::Connectivity::allToAll(),
       CompilerTarget::NativeOperations::fromOperations(capabilities),
-      std::nullopt, "sparse-iqm"));
+      std::nullopt, "sparse-iqm", period));
   auto payload = llvm::cantFail(
       PayloadSpecification::create({.id = "iqm-json"}, {}, true));
   return {target, std::move(payload)};
@@ -456,6 +457,21 @@ TEST(IQMJSONPipelineTest, PreservesFeedbackWhenTheOutputIsOverwritten) {
   ])json")));
   ASSERT_TRUE(program->resultLayout());
   EXPECT_EQ(llvm::cantFail(program->resultLayout()->decodeBits("01")), "0");
+}
+
+TEST(IQMJSONPipelineTest, ConvertsDeviceTicksWithExplicitSamplePeriod) {
+  auto qc = llvm::cantFail(QCProgram::fromOpenQASMString(
+      "OPENQASM 3.0; bit b; delay[20dt] $5; b = measure $5;"));
+  auto program =
+      CompiledProgram::serialize(std::move(qc), makeIQMEnvironment(2e-9));
+  ASSERT_TRUE(static_cast<bool>(program))
+      << llvm::toString(program.takeError());
+  const auto json = llvm::cantFail(llvm::json::parse(program->payload()));
+  const auto& instructions = *json.getAsObject()->getArray("instructions");
+  ASSERT_EQ(instructions.size(), 2U);
+  EXPECT_EQ(instructions.front().getAsObject()->getObject("args")->getNumber(
+                "duration"),
+            4e-8);
 }
 
 TEST(IQMJSONPipelineTest, RejectsUnsupportedTimingSitesAndPredicates) {

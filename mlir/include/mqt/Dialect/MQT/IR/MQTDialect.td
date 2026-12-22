@@ -289,6 +289,7 @@ def CompilationTargetAttr : MQTAttr<"CompilationTarget", "compilation_target"> {
     Ordered sites define dense compiler vertices. Connectivity and native
     operation support is unrestricted or explicit. The optional `gate_set`
     marker denotes a target without device sites or placement constraints.
+    `dt` gives seconds per device tick, independently of `duration_unit`.
     Gate-set synthesis preserves the program qubit interface, including idle
     inputs and terminal permutations.
     The target attributes record facts without checking them; `CompilerTarget`
@@ -314,7 +315,8 @@ def CompilationTargetAttr : MQTAttr<"CompilationTarget", "compilation_target"> {
       MQTArrayRefParameter<"CouplingAttr">:$couplings,
       EnumParameter<NativeOperationsKind>:$native_operations,
       MQTArrayRefParameter<"NativeOperationAttr">:$operations,
-      OptionalParameter<"UnitAttr">:$gate_set);
+      OptionalParameter<"UnitAttr">:$gate_set,
+      OptionalParameter<"FloatAttr">:$dt);
   let assemblyFormat = "`<` struct(params) `>`";
 }
 
