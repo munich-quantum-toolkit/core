@@ -675,15 +675,20 @@ static void normalizePythonGate(const PythonTypes& types,
       canUnwrapControl(operation)) {
     const auto name = pythonStringAttribute(
         operation, "name", "Qiskit controlled gate has an invalid name");
-    if (name == "cu") {
-      // CU's fourth parameter is a phase on its controlled U decomposition;
-      // flattening it to U plus a generic control would lose that parameter.
+    const auto base = pythonAttribute(operation, "base_gate",
+                                      "Qiskit controlled gate has no base");
+    // CU carries a relative phase. For custom gates, assign_parameters updates
+    // the controlled definition but can leave the base definition unbound.
+    const bool useDefinition = pythonStandardGateIdentity(base).is_none() &&
+                               !nb::isinstance(base, types.unitaryGate) &&
+                               !nb::isinstance(base, types.permutationGate) &&
+                               nb::len(nb::object(base.attr("params"))) != 0U &&
+                               !operation.attr("definition").is_none();
+    if (name == "cu" || useDefinition) {
       result.name = name;
       result.terminal = nb::borrow<nb::object>(operation);
       return;
     }
-    const auto base = pythonAttribute(operation, "base_gate",
-                                      "Qiskit controlled gate has no base");
     normalizePythonGate(types, base, result, depth + 1U);
     appendControlModifier(operation, result.modifiers);
     return;
@@ -2453,7 +2458,8 @@ public:
 
   void addCustomGate(std::string_view name, llvm::ArrayRef<uint32_t> qubits,
                      const std::vector<Parameter>& parameters,
-                     const std::vector<GateModifier>& gateModifiers) override {
+                     const std::vector<GateModifier>& gateModifiers,
+                     bool materialize) override {
     const auto gate = gates_->find(name);
     if (gate == gates_->end()) {
       throw std::runtime_error("Qiskit custom Gate '" + std::string(name) +
@@ -2520,6 +2526,8 @@ public:
                         parameterMap.attr("values")());
       operation.attr("definition") = std::move(bound);
     }
+    const bool synthesize =
+        materialize && nb::cast<bool>(operation.attr("is_parameterized")());
     if (!gateModifiers.empty()) {
       nb::list modifiers;
       for (const auto& modifier : gateModifiers) {
@@ -2536,6 +2544,9 @@ public:
         }
       }
       operation = python_->annotatedOperation(operation, modifiers);
+    }
+    if (synthesize) {
+      operation = materializeQPYGate(operation);
     }
     // Symbolic parameters always get a fresh gate above, so nothing is shared.
     pythonCircuit_.attr("append")(operation, pythonQubits(qubits),
@@ -3089,13 +3100,26 @@ public:
 
   void registerCustomGate(std::string_view symbol, std::string_view name,
                           const std::vector<std::string>& formalParameters,
-                          std::unique_ptr<CircuitWriter> definition) override {
+                          std::unique_ptr<CircuitWriter> definition,
+                          bool forQPY) override {
     if (gates_->contains(symbol)) {
       throw std::runtime_error("Qiskit custom Gate '" + std::string(symbol) +
                                "' is already registered");
     }
+    // Qiskit dispatches controls by name, also inside inverted definitions.
+    // Each inversion can strip a trailing "_dg" from a custom gate name.
+    auto gateName = nb::str(name.data(), name.size());
+    if (forQPY) {
+      auto base = name;
+      while (base.ends_with("_dg")) {
+        base.remove_suffix(3);
+      }
+      if (versionGate(base) != nullptr) {
+        gateName = nb::str(("_mqt_custom_" + std::string(symbol)).c_str());
+      }
+    }
     auto circuit = definition->finish();
-    circuit.attr("name") = nb::str(name.data(), name.size());
+    circuit.attr("name") = gateName;
     nb::list parameters;
     try {
       for (const auto& parameter : formalParameters) {
@@ -3107,8 +3131,7 @@ public:
       throwPythonError(
           "Qiskit custom definition cannot resolve a formal parameter", error);
     }
-    auto gate = python_->gate(nb::str(name.data(), name.size()),
-                              circuit.attr("num_qubits"), parameters);
+    auto gate = python_->gate(gateName, circuit.attr("num_qubits"), parameters);
     gate.attr("definition") = circuit;
     gates_->try_emplace(
         symbol, OutputGate{.operation = std::move(gate), .nativeName = {}});

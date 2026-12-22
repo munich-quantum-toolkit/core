@@ -1693,6 +1693,154 @@ def test_modified_custom_definitions_round_trip(
     assert np.allclose(Operator(restored).data, Operator(circuit).data)
 
 
+@pytest.mark.parametrize("subclass", [False, True])
+def test_import_rebound_controlled_custom_gate(*, subclass: bool) -> None:
+    """Preserve a change of angle even when the free parameter stays the same."""
+    theta = Parameter("theta")
+
+    class Turn(Gate):
+        def __init__(self, angle: Parameter) -> None:
+            super().__init__("turn", 1, [angle])
+            definition = QuantumCircuit(1)
+            definition.ry(angle, 0)
+            self.definition = definition
+
+    circuit = QuantumCircuit(2)
+    turn = QuantumCircuit(1, name="turn")
+    turn.ry(theta, 0)
+    gate = Turn(theta) if subclass else turn.to_gate()
+    circuit.append(gate.control(annotated=False), [0, 1])
+
+    rebound = circuit.assign_parameters({theta: 2 * theta})
+    restored = QCProgram.from_qiskit(rebound).to_qiskit()
+    expected = QuantumCircuit(2)
+    expected.cry(0.46, 0, 1)
+    np.testing.assert_allclose(
+        Operator(restored.assign_parameters({theta: 0.23})).data, Operator(expected).data, atol=1e-12, rtol=0
+    )
+
+
+def test_qpy_binds_modified_custom_gate_parameters() -> None:
+    """Bind the original parameter after reloading a controlled inverse with a relative phase."""
+    theta = Parameter("theta")
+    definition = QuantumCircuit(1, name="rx_dg")
+    definition.ry(theta, 0)
+    definition.global_phase = theta / 3
+    circuit = QuantumCircuit(2)
+    circuit.append(AnnotatedOperation(definition.to_gate(), [InverseModifier(), ControlModifier(1)]), [1, 0])
+
+    (restored,) = qpy.load(BytesIO(compile_program(circuit, output=OutputFormat.QPY)))
+    values = {theta: 0.37}
+    np.testing.assert_allclose(
+        Operator(restored.assign_parameters(values)).data,
+        Operator(circuit.assign_parameters(values)).data,
+        atol=1e-12,
+        rtol=0,
+    )
+
+
+@pytest.mark.parametrize("name", ["rx", "rx_dg"])
+def test_qpy_controls_custom_definition_with_standard_name(name: str) -> None:
+    """A nested custom gate must keep its definition when inversion exposes a standard name."""
+    theta = Parameter("theta")
+    inner = QuantumCircuit(1, name=name)
+    inner.ry(theta, 0)
+    outer = QuantumCircuit(1, name="turn")
+    outer.append(inner.to_gate(), [0])
+    circuit = QuantumCircuit(2)
+    modifiers: list[Modifier] = [ControlModifier(1)]
+    if name == "rx_dg":
+        modifiers.insert(0, InverseModifier())
+    circuit.append(AnnotatedOperation(outer.to_gate(), modifiers), [0, 1])
+
+    (restored,) = qpy.load(BytesIO(compile_program(circuit, output=OutputFormat.QPY)))
+    expected = QuantumCircuit(2)
+    expected.cry(-0.43 if name == "rx_dg" else 0.43, 0, 1)
+    np.testing.assert_allclose(
+        Operator(restored.assign_parameters({theta: 0.43})).data, Operator(expected).data, atol=1e-12, rtol=0
+    )
+
+
+def test_qpy_binds_modified_gate_in_branch() -> None:
+    """Preserve parameters on a controlled custom gate inside a conditional."""
+    theta = Parameter("theta")
+    turn = QuantumCircuit(1, name="turn")
+    turn.ry(theta, 0)
+    circuit = QuantumCircuit(2, 1)
+    circuit.measure(0, 0)
+    with circuit.if_test((circuit.clbits[0], True)):
+        circuit.append(AnnotatedOperation(turn.to_gate(), ControlModifier(1)), [0, 1])
+
+    (restored,) = qpy.load(BytesIO(compile_program(circuit, output=OutputFormat.QPY)))
+    branch = restored.assign_parameters({theta: 0.43}).data[-1].operation.blocks[0]
+    expected = QuantumCircuit(2)
+    expected.cry(0.43, 0, 1)
+    np.testing.assert_allclose(Operator(branch).data, Operator(expected).data, atol=1e-12, rtol=0)
+
+
+def test_qpy_rejects_unbindable_custom_gate_power() -> None:
+    """Require binding before writing a deferred custom gate power to QPY."""
+    theta = Parameter("theta")
+    definition = QuantumCircuit(1, name="turn")
+    definition.rx(theta, 0)
+    circuit = QuantumCircuit(1)
+    circuit.append(AnnotatedOperation(definition.to_gate(), PowerModifier(0.5)), [0])
+
+    with pytest.raises(RuntimeError, match="Bind custom gate parameters"):
+        compile_program(circuit, output=OutputFormat.QPY)
+
+    bound = circuit.assign_parameters({theta: 0.43})
+    (restored,) = qpy.load(BytesIO(compile_program(bound, output=OutputFormat.QPY)))
+    np.testing.assert_allclose(Operator(restored).data, Operator(bound).data, atol=1e-12, rtol=0)
+
+
+def test_qpy_binds_nested_gate_power_at_call_site() -> None:
+    """Only parameters used by the powered call need numeric values."""
+    source = """OPENQASM 3;
+        include "stdgates.inc";
+        input float theta;
+        gate turn(a) q { rx(a) q; }
+        gate half(a) q { pow(0.5) @ turn(2 * a) q; }
+        gate outer(a, b) q { half(a / 2) q; ry(b) q; }
+        qubit q;
+        outer(0.3, theta) q;
+    """
+    (restored,) = qpy.load(BytesIO(compile_program(source, output=OutputFormat.QPY)))
+    expected = QuantumCircuit(1)
+    expected.rx(0.15, 0)
+    expected.ry(0.5, 0)
+    np.testing.assert_allclose(
+        Operator(restored.assign_parameters({"theta": 0.5})).data, Operator(expected).data, atol=1e-12, rtol=0
+    )
+    with pytest.raises(RuntimeError, match="Bind custom gate parameters"):
+        compile_program(source.replace("0.3, theta", "theta, 0.3"), output=OutputFormat.QPY)
+
+
+@pytest.mark.parametrize(
+    ("inner", "angle"),
+    [("inv @ turn(0.3)", -0.3), ("pow(0.5) @ turn(0.3)", 0.15), ("pow(0.5) @ turn(a)", 0.15)],
+)
+def test_qpy_controls_a_gate_with_nested_modifiers(inner: str, angle: float) -> None:
+    """Resolve nested annotations when a caller supplies the last powered argument."""
+    source = f"""OPENQASM 3;
+        include "stdgates.inc";
+        input float theta;
+        gate turn(a) q {{ rx(a) q; }}
+        gate outer(a, b) q {{ {inner} q; ry(b) q; }}
+        gate wrap(a, b) c, q {{ ctrl @ outer(a, b) c, q; }}
+        qubit[2] q;
+        wrap(0.3, theta) q[0], q[1];
+    """
+    (restored,) = qpy.load(BytesIO(compile_program(source, output=OutputFormat.QPY)))
+    expected = QuantumCircuit(2)
+    expected.crx(angle, 0, 1)
+    expected.cry(0.43, 0, 1)
+    for candidate in (restored, QCProgram.from_qiskit(restored).to_qiskit()):
+        np.testing.assert_allclose(
+            Operator(candidate.assign_parameters({"theta": 0.43})).data, Operator(expected).data, atol=1e-12, rtol=0
+        )
+
+
 def test_mixed_custom_gate_modifiers_are_canonicalized() -> None:
     """Preserve semantics while combining commuting closed controls."""
     definition = QuantumCircuit(1, name="custom")
