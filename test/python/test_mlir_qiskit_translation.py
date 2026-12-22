@@ -217,6 +217,23 @@ def test_modifiers_fold_into_named_gates_on_export(operation: AnnotatedOperation
     np.testing.assert_allclose(Operator(restored).data, Operator(circuit).data, atol=1e-12)
 
 
+def test_export_powered_call_after_boundary_cancellation() -> None:
+    """Keep the powered call exportable when another call cancels an input gate."""
+    program = QCProgram.from_openqasm_str(
+        """
+        OPENQASM 3; include "stdgates.inc";
+        gate pair a { s a; h a; }
+        qubit[2] q;
+        h q;
+        sdg q[0]; pair q[0];
+        pow(2) @ pair q[1];
+        """
+    ).to_qco()
+    program.run_pass_pipeline("quantum-ipo")
+    actual = Statevector.from_instruction(program.to_qiskit())
+    np.testing.assert_allclose(actual.data, [np.exp(1j * np.pi / 4), 0, 0, 0], atol=1e-12, rtol=0)
+
+
 def test_controlled_cu_keeps_its_relative_phase() -> None:
     """An extra control wraps the whole CU, including its phase."""
     circuit = QuantumCircuit(3)
