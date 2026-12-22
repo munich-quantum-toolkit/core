@@ -41,11 +41,13 @@
 #include "llvm/IR/CallingConv.h"
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/DataLayout.h"
+#include "llvm/IR/DerivedTypes.h"
 #include "llvm/IR/Function.h"
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/InstrTypes.h"
 #include "llvm/IR/Instructions.h"
+#include "llvm/IR/Intrinsics.h"
 #include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/Metadata.h"
 #include "llvm/IR/Module.h"
@@ -856,6 +858,55 @@ static Error normalizeNativeQISNames(llvm::Module& module) {
   return Error::success();
 }
 
+// Expanding a dynamic funnel shift during instruction selection introduces
+// a remainder after LLVM has already legalized wide division. Expose that
+// remainder in IR so it cannot require an unavailable runtime helper.
+static void lowerWideFunnelShifts(llvm::Module& module) {
+  for (auto& function : module) {
+    const auto id = function.getIntrinsicID();
+    const bool left = id == llvm::Intrinsic::fshl;
+    if (!left && id != llvm::Intrinsic::fshr) {
+      continue;
+    }
+    auto* type = llvm::dyn_cast<llvm::IntegerType>(function.getReturnType());
+    if (type == nullptr || type->getBitWidth() <= 64) {
+      continue;
+    }
+    const auto width = type->getBitWidth();
+    for (auto* user : llvm::make_early_inc_range(function.users())) {
+      auto* call = llvm::dyn_cast<llvm::CallInst>(user);
+      if (call == nullptr || call->getCalledOperand() != &function) {
+        continue;
+      }
+      auto* count = call->getArgOperand(2);
+      if (llvm::isa<llvm::ConstantInt>(count)) {
+        continue;
+      }
+      llvm::IRBuilder<> builder(call);
+      // OpenQASM extends an unsigned rotation count to the register width.
+      if (auto* ext = llvm::dyn_cast<llvm::ZExtInst>(count);
+          ext != nullptr && ext->getSrcTy()->getIntegerBitWidth() <= 64) {
+        count =
+            builder.CreateZExtOrTrunc(ext->getOperand(0), builder.getInt64Ty());
+      }
+      auto* amount = builder.CreateURem(
+          count, llvm::ConstantInt::get(count->getType(), width));
+      auto* shift = builder.CreateZExtOrTrunc(amount, type);
+      auto* other =
+          builder.CreateSub(llvm::ConstantInt::get(type, width), shift);
+      auto* high = call->getArgOperand(0);
+      auto* low = call->getArgOperand(1);
+      auto* combined =
+          builder.CreateOr(builder.CreateShl(high, left ? shift : other),
+                           builder.CreateLShr(low, left ? other : shift));
+      // At zero the opposite shift is poison. Select the unshifted input.
+      call->replaceAllUsesWith(builder.CreateSelect(
+          builder.CreateIsNull(amount), left ? high : low, combined));
+      call->eraseFromParent();
+    }
+  }
+}
+
 Error JitSession::initialize(llvm::orc::ThreadSafeModule loadedModule,
                              llvm::StringRef expectedProfile) {
   const auto execution = execution_;
@@ -1095,6 +1146,8 @@ Error JitSession::initialize(llvm::orc::ThreadSafeModule loadedModule,
     });
   }
 
+  // Run after optimization so the shifts cannot fold back into intrinsics.
+  loadedModule.withModuleDo(lowerWideFunnelShifts);
   if (auto err = jit_->addIRModule(std::move(loadedModule))) {
     return err;
   }
