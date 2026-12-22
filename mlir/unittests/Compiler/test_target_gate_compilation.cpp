@@ -180,11 +180,23 @@ cp(-0.13) q[0], q[1];
 ctrl(4) @ x q[0], q[1], q[3], q[4], q[2];
 ccx q[0], q[1], q[2];
 )");
+  // Both targets can share one three-control X and two CNOTs.
+  check(R"(gate pair a, b { x a; x b; }
+qubit[5] q;
+ctrl(3) @ pair q[0], q[1], q[2], q[3], q[4];
+)",
+        R"(qubit[5] q;
+ctrl(3) @ x q[0], q[1], q[2], q[3];
+ctrl(3) @ x q[0], q[1], q[2], q[4];
+)",
+        16);
   // The gates on a cancel before the outer controls are distributed.
   // Prepare a so the three-control X cannot borrow it as a clean ancilla.
   for (const std::string gate : {
            "gate pair a, b, c { h a; cx c, b; h a; }",
            "gate pair a, b, c { y a; cx c, b; y a; }",
+           "gate inner a, b, c { cx c, b; h a; } "
+           "gate pair a, b, c { inv @ inner a, b, c; h a; }",
        }) {
     check(gate + R"(
 qubit[5] q;

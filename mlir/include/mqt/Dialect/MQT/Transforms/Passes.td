@@ -72,9 +72,9 @@ def SimplifyQuantum : Pass<"simplify-quantum"> {
     1e-15, not a circuit error bound. With a target environment on the enclosing
     module, two-qubit rotations can cancel or combine into a native or
     synthesizable rotation. Native synthesis revisits sums that depend on the
-    assigned sites. For a restricted target gate set, the pass simplifies
-    QCO gate bodies before distributing composite inverses and nested
-    controls for synthesis.
+    assigned sites. For a restricted target gate set, the pass distributes
+    composite QCO inverses so the resulting adjoints can cancel or combine
+    with neighboring gates before control decomposition.
 
     Use this pass when the gate sequence may change. Use canonicalization for
     classical and structural cleanup. CFG simplification is separate.
