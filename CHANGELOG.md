@@ -181,8 +181,9 @@ MQT Core 4.2.
   `QCProgram.from_pennylane`, and reuse temporary wires after reset in PennyLane
   and Catalyst. ([#3242], [#3556]) ([**@burgholzer**])
 - ✨ Control gates in PennyLane QNodes with arithmetic, comparisons, and logical
-  expressions on mid-circuit measurements. The target must support forward
-  branching. ([#3970]) ([**@burgholzer**])
+  expressions on mid-circuit measurements. Direct feedback requires forward
+  branching. On other targets, PennyLane can defer measurements, which may
+  require extra wires. ([#3970]) ([**@burgholzer**])
 - ✨ Sample specialized CUDA-Q kernels on QDMI devices and import Quake MLIR
   with `QCProgram.from_quake`, including negated controls, register slices, and
   shared gate parameters. ([#3233], [#3236], [#3307], [#3308], [#3309], [#3310],
@@ -507,9 +508,9 @@ MQT Core 4.2.
 - 💥 Replace `dd::getSparseVector` and `dd::getSparseMatrix` with callbacks
   passed to `dd::traverseVector` and `dd::traverseMatrix` to visit nonzero
   entries without building a dense array. ([#3477]) ([**@burgholzer**])
-- 💥 Replace `dd::RealNumberUniqueTable` with `dd::ComplexTable`. Read weight
-  components with `dd::Complex::real()` and `dd::Complex::imag()`. ([#3491])
-  ([**@burgholzer**])
+- 💥 Replace `dd::RealNumberUniqueTable` with `dd::ComplexTable`. The
+  `dd::RealNumber` type has been removed. Read weight components with
+  `dd::Complex::real()` and `dd::Complex::imag()`. ([#3491]) ([**@burgholzer**])
 - 💥 Compare C++ DD edges by node and weight identity with `a == b`. Use
   `a.approximatelyEquals(b)` to retain the 4.2 tolerance check for weights on
   the same node. ([#3742]) ([**@burgholzer**])
@@ -678,9 +679,10 @@ MQT Core 4.2.
   circuit uses a higher index first. Export gates with nested controls,
   inverses, and integer powers. ([#3996], [#4007]) ([**@simon1hofmann**])
 - 🐛 Preserve writes to shared classical registers across branches and nested
-  loops in `jeff` round trips. Import loops whose bit arrays share an
-  initializer but change independently. ([#3997], [#3998])
-  ([**@simon1hofmann**])
+  loops in `jeff` round trips. Keep bit arrays distinct when they share an
+  initializer. Allow a later loop to update an independent array passed
+  alongside a shared one. ([#3997], [#3998], [#4027]) ([**@simon1hofmann**],
+  [**@burgholzer**])
 - 🐛 Decompose supported gates with more than 255 controls for binary `jeff`
   export. Reject incompatible schema versions and loop results that disagree
   with the loop signature. ([#3154], [#3248], [#3623]) ([**@denialhaag**],
@@ -749,8 +751,9 @@ MQT Core 4.2.
 - 🐛 Preserve the normalization of shared subdiagrams when reading binary
   decision diagrams. ([#3405], [#3406]) ([**@burgholzer**])
 - 🐛 Reject invalid widths and trace masks in the Python decision diagram
-  operations `matrix_kronecker`, `trace`, and `partial_trace` with `ValueError`.
-  In C++, check the returned `llvm::Expected`.
+  operations `matrix_kronecker`, `vector_kronecker`, `trace`, and
+  `partial_trace` with `ValueError`. In C++, check the returned
+  `llvm::Expected`.
   ([e93a47a](https://github.com/munich-quantum-toolkit/core/commit/e93a47aa320b3d086f6a9e1e3f1dd8bdf9bd5f07))
   ([**@burgholzer**])
 - 🐛 Report a generation error when the compiler cannot represent a distillation
@@ -2426,6 +2429,7 @@ for previous changelogs._
 
 <!-- PR links (sorted by PR number in descending order) -->
 
+[#4027]: https://github.com/munich-quantum-toolkit/core/pull/4027
 [#4026]: https://github.com/munich-quantum-toolkit/core/pull/4026
 [#4025]: https://github.com/munich-quantum-toolkit/core/pull/4025
 [#4021]: https://github.com/munich-quantum-toolkit/core/pull/4021
