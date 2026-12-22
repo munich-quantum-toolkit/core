@@ -2463,7 +2463,8 @@ static LogicalResult supplyAncillas(ModuleOp moduleOp, ArrayRef<CtrlOp> gates,
       std::cmp_greater_equal(width.getInt(), capacity)) {
     return success();
   }
-  available = std::min(available, capacity - width.getInt());
+  available =
+      std::min(available, capacity - static_cast<size_t>(width.getInt()));
   auto entry = mqt::getEntryPoint(moduleOp);
   if (!entry || !entry.getBody().hasOneBlock()) {
     return success();
