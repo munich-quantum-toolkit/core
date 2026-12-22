@@ -1539,12 +1539,14 @@ protected:
     auto moduleOp = getOperation();
     bool hasRegisters = false;
     bool hasPhase = false;
+    bool hasSwitches = false;
     bool hasArrays = false;
     bool carriesRegisters = false;
     bool needsFolding = false;
     bool mayNeedControlDecomposition = false;
     const auto preflight = moduleOp.walk([&](Operation* op) {
       hasPhase |= isa<GPhaseOp>(op);
+      hasSwitches |= isa<IndexSwitchOp, scf::IndexSwitchOp>(op);
       hasRegisters |= isa<qtensor::AllocOp>(op);
       carriesRegisters |= op->getNumRegions() != 0 &&
                           (llvm::any_of(op->getResultTypes(),
@@ -1581,6 +1583,10 @@ protected:
     if (preflight.wasInterrupted()) {
       signalPassFailure();
       return;
+    }
+    // Only Boolean jeff switches round-trip. Lower before converting qubits.
+    if (hasSwitches && failed(qco::lowerIndexSwitches(moduleOp))) {
+      return signalPassFailure();
     }
     if (hasPhase) {
       mqt::normalizeGlobalPhases(moduleOp);

@@ -29,6 +29,10 @@ def QCOToJeff : Pass<"qco-to-jeff", "mlir::ModuleOp"> {
     and each negative exponent toggles the adjoint flag. A zero exponent
     makes the combined power zero regardless of its position in the chain.
 
+    The pass lowers SCF and QCO index switches to nested Boolean branches
+    for round trips through the jeff importer. Switch expansion is limited
+    to a total control-flow nesting depth of 256.
+
     The pass decomposes gates with more than 255 controls for binary export.
     It reports an error if an oversized control count remains or the
     decomposition is incompatible with the attached target.

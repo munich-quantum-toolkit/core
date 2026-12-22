@@ -1299,6 +1299,7 @@ TEST_F(CompilerPipelineTest, PreserveWideSwitchComparisonsInJeff) {
       {.id = "jeff", .version = "0.3.0"},
       {{.id = "forward-branching"}, {.id = "classical-assignment"}}));
   const TargetEnvironment environment(makeUnrestrictedTarget(), payload);
+  // Shared labels exercise the classical dispatch table and the quantum switch.
   // Only bit 32 is set. Truncating the selector would also match zero.
   for (const auto& [label, expected] :
        {std::pair{"0", "1"}, {"4294967296", "0"}}) {
@@ -1312,25 +1313,35 @@ output bit result;
 x q;
 b = measure q;
 switch (uint[33](b) << 32) {{
-  case {0} {{ x q; }
+  case {0}, 7 {{ x q; }
 }
 result = measure q;
 )qasm",
                                                              label)
                                                    .str());
     MQT_ASSERT_SUCCESS(input);
-    auto output =
+    const auto check = [&](const JeffProgram& program) {
+      auto received = JeffProgram::fromBytes(program.toBytes());
+      MQT_ASSERT_SUCCESS(received);
+      auto restored = std::move(*received).intoQCO();
+      ASSERT_TRUE(succeeded(restored));
+      auto counts =
+          qco::sample(mlir::mqt::getEntryPoint(restored->module()), 1, 42);
+      ASSERT_TRUE(succeeded(counts));
+      EXPECT_EQ(counts->begin()->first, expected);
+    };
+    auto qco = input->copy().intoQCO();
+    MQT_ASSERT_SUCCESS(qco);
+    auto direct = std::move(*qco).intoJeff();
+    MQT_ASSERT_SUCCESS(direct);
+    check(*direct);
+    auto untargeted = runDefaultPipeline(input->copy(), ProgramFormat::Jeff);
+    MQT_ASSERT_SUCCESS(untargeted);
+    check(std::get<JeffProgram>(*untargeted));
+    auto targeted =
         runDefaultPipeline(std::move(*input), ProgramFormat::Jeff, environment);
-    MQT_ASSERT_SUCCESS(output);
-    auto received =
-        JeffProgram::fromBytes(std::get<JeffProgram>(*output).toBytes());
-    MQT_ASSERT_SUCCESS(received);
-    auto restored = std::move(*received).intoQCO();
-    ASSERT_TRUE(succeeded(restored));
-    auto counts =
-        qco::sample(mlir::mqt::getEntryPoint(restored->module()), 1, 42);
-    ASSERT_TRUE(succeeded(counts));
-    EXPECT_EQ(counts->begin()->first, expected);
+    MQT_ASSERT_SUCCESS(targeted);
+    check(std::get<JeffProgram>(*targeted));
   }
 }
 
