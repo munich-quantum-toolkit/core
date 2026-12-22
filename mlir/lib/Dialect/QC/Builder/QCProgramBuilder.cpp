@@ -156,7 +156,7 @@ QCProgramBuilder::liftControlFlow(OpBuilder& builder,
                           Type type) override {
         // A lifted branch may need a placeholder for a value used only on
         // another path. Give it a concrete value that exporters can represent.
-        if (type.isIntOrIndexOrFloat()) {
+        if (type.isSignlessIntOrIndexOrFloat()) {
           return arith::ConstantOp::create(builder, loc,
                                            builder.getZeroAttr(type));
         }
