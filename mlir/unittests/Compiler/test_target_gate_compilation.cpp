@@ -93,25 +93,32 @@ using namespace mlir::qco;
 
 TEST_F(CompilerPipelineTest, TargetPipelinesCompileCompositeGates) {
   using Capability = CompilerTarget::OperationCapability;
-  const auto target = llvm::cantFail(CompilerTarget::create(
-      4, CompilerTarget::Connectivity::allToAll(),
-      CompilerTarget::NativeOperations::fromOperations({
-          llvm::cantFail(
-              CompilerTarget::OperationCapability::create("measure", 1, 0)),
-          llvm::cantFail(Capability::create("u", 1, 3)),
-          llvm::cantFail(Capability::create("cz", 2, 0)),
-          llvm::cantFail(Capability::create("gphase", 0, 1)),
-      })));
-  const TargetEnvironment environment(target, makePayloadSpecification());
-  const auto check = [&](const std::string& source) {
+  const auto check = [](const std::string& source,
+                        const std::string& expected = {},
+                        std::optional<size_t> maxCZs = std::nullopt) {
     SCOPED_TRACE(source);
-    auto qc = QCProgram::fromOpenQASMString(source);
-    MQT_ASSERT_SUCCESS(qc);
-    auto input = std::move(*qc).intoQCO();
-    ASSERT_TRUE(mlir::succeeded(input));
-    auto reference = input->copy();
-    ASSERT_TRUE(
-        mlir::succeeded(reference.runPassPipeline("inline,symbol-dce")));
+    const auto parse = [](const std::string& gates) {
+      auto qc = QCProgram::fromOpenQASMString(
+          R"(OPENQASM 3.1; include "stdgates.inc"; )" + gates);
+      return llvm::cantFail(std::move(qc)).intoQCO();
+    };
+    auto input = parse(source);
+    ASSERT_TRUE(succeeded(input));
+    const auto width = input->inspect().numQubits;
+    ASSERT_TRUE(width.has_value());
+    const auto target = llvm::cantFail(CompilerTarget::create(
+        *width, CompilerTarget::Connectivity::allToAll(),
+        CompilerTarget::NativeOperations::fromOperations({
+            llvm::cantFail(
+                CompilerTarget::OperationCapability::create("measure", 1, 0)),
+            llvm::cantFail(Capability::create("u", 1, 3)),
+            llvm::cantFail(Capability::create("cz", 2, 0)),
+            llvm::cantFail(Capability::create("gphase", 0, 1)),
+        })));
+    const TargetEnvironment environment(target, makePayloadSpecification());
+    auto reference = expected.empty() ? input->copy() : parse(expected);
+    ASSERT_TRUE(succeeded(reference));
+    ASSERT_TRUE(succeeded(reference->runPassPipeline("inline,symbol-dce")));
     for (const bool synthesisOnly : {false, true}) {
       SCOPED_TRACE(synthesisOnly);
       auto program = input->copy();
@@ -120,24 +127,95 @@ TEST_F(CompilerPipelineTest, TargetPipelinesCompileCompositeGates) {
                                       : program.compileForTarget(environment)));
       EXPECT_TRUE(succeeded(verify(program.module())));
       EXPECT_TRUE(succeeded(qco::verifyLinearity(program.module())));
-      expectFullUnitaryEqual(reference.module(), program.module(), 4);
+      expectFullUnitaryEqual(reference->module(), program.module(), *width);
+      if (maxCZs) {
+        EXPECT_LE(program.inspect().numTwoQubitGates, *maxCZs);
+      }
     }
   };
-  check(R"(OPENQASM 3.0;
-include "stdgates.inc";
-gate rotated(t) a { gphase(t); h a; rz(t) a; }
+  check(R"(gate rotated(t) a { gphase(t); h a; rz(t) a; }
 qubit[4] q;
 pow(2) @ rotated(0.13) q;
 )");
+  // Spell out the effective controls so the reference never has to unroll
+  // a composite or construct its five-qubit matrix.
+  check(R"(gate turn a, b { cx b, a; ry(1.2) b; rz(0.7) b; gphase(0.5); }
+qubit[5] q;
+ctrl @ inv @ ctrl @ ctrl @ inv @ turn q[0], q[1], q[2], q[3], q[4];
+)",
+        R"(qubit[5] q;
+ctrl(4) @ x q[0], q[1], q[2], q[4], q[3];
+ctrl(3) @ ry(1.2) q[0], q[1], q[2], q[4];
+ctrl(3) @ rz(0.7) q[0], q[1], q[2], q[4];
+ctrl(2) @ p(0.5) q[0], q[1], q[2];
+)");
+  check(R"(gate pair a, b, c { ccx a, b, c; ccx b, c, a; }
+qubit[5] q;
+ctrl(2) @ pair q[0], q[1], q[2], q[3], q[4];
+)",
+        R"(qubit[5] q;
+ctrl(4) @ x q[0], q[1], q[2], q[3], q[4];
+ctrl(4) @ x q[0], q[1], q[3], q[4], q[2];
+)");
+  // The global phase becomes a relative phase on the controls. Invert the
+  // body before decomposing the Toffoli so its auxiliary gates stay local.
+  const std::string flip =
+      "gate flip a, b, c { x a; ccx b, c, a; gphase(0.13); }";
+  check(flip + R"(
+qubit[4] q;
+inv @ ctrl @ flip q[0], q[1], q[2], q[3];
+)",
+        R"(qubit[4] q;
+p(-0.13) q[0];
+ctrl(3) @ x q[0], q[2], q[3], q[1];
+cx q[0], q[1];
+)",
+        14);
+  check(flip + R"(
+qubit[5] q;
+inv @ ctrl(2) @ flip q[0], q[1], q[2], q[3], q[4];
+)",
+        R"(qubit[5] q;
+cp(-0.13) q[0], q[1];
+ctrl(4) @ x q[0], q[1], q[3], q[4], q[2];
+ccx q[0], q[1], q[2];
+)");
+  // Both targets can share one three-control X and two CNOTs.
+  check(R"(gate pair a, b { x a; x b; }
+qubit[5] q;
+ctrl(3) @ pair q[0], q[1], q[2], q[3], q[4];
+)",
+        R"(qubit[5] q;
+ctrl(3) @ x q[0], q[1], q[2], q[3];
+ctrl(3) @ x q[0], q[1], q[2], q[4];
+)",
+        16);
+  // The gates on a cancel before the outer controls are distributed.
+  // Prepare a so the three-control X cannot borrow it as a clean ancilla.
+  for (const std::string gate : {
+           "gate pair a, b, c { h a; cx c, b; h a; }",
+           "gate pair a, b, c { y a; cx c, b; y a; }",
+           "gate inner a, b, c { cx c, b; h a; } "
+           "gate pair a, b, c { inv @ inner a, b, c; h a; }",
+       }) {
+    check(gate + R"(
+qubit[5] q;
+h q[2];
+ctrl(2) @ pair q[0], q[1], q[2], q[3], q[4];
+)",
+          R"(qubit[5] q;
+h q[2];
+ctrl(3) @ x q[0], q[1], q[4], q[3];
+)",
+          14);
+  }
   for (const auto [modifier, entangler] : {
            std::pair{"", "cx c, a;"},
            {"inv @ ", "cx c, a;"},
            {"pow(2) @ ", ""},
            {"pow(-2) @ ", ""},
        }) {
-    check(std::string(R"(OPENQASM 3.0;
-include "stdgates.inc";
-gate composite a, b, c { gphase(0.17); rx(0.37) c;
+    check(std::string(R"(gate composite a, b, c { gphase(0.17); rx(0.37) c;
 )") + entangler +
           R"(
 ry(0.61) b; rz(-0.29) a; }
@@ -212,6 +290,8 @@ TEST_F(CompilerPipelineTest, TargetPipelinesSimplifyCombinedControls) {
     const TargetEnvironment environment(target, makePayloadSpecification());
     for (const auto* gates : {
              "ctrl @ rx(theta) q[0], q[1]; ctrl @ ry(phi) q[0], q[1];",
+             "gate turn(a, b) t { rx(a) t; rz(b) t; } "
+             "ctrl @ inv @ turn(theta, phi) q[0], q[1];",
              "ctrl(2) @ rx(theta) q[0], q[1], q[2]; "
              "ctrl(2) @ ry(phi) q[0], q[1], q[2];",
          }) {
@@ -225,6 +305,7 @@ TEST_F(CompilerPipelineTest, TargetPipelinesSimplifyCombinedControls) {
       ASSERT_TRUE(succeeded(original));
       ASSERT_TRUE(succeeded(original->cleanup()));
       auto reference = original->copy();
+      ASSERT_TRUE(succeeded(reference.runPassPipeline("inline,symbol-dce")));
       ASSERT_TRUE(
           succeeded(reference.bindParameters({{"theta", 0.2}, {"phi", -0.3}})));
       for (const bool synthesisOnly : {false, true}) {

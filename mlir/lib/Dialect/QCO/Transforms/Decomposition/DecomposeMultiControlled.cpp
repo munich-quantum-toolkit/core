@@ -2271,7 +2271,10 @@ struct UnrollControlledModifier final : OpRewritePattern<ModifierOp> {
 
   LogicalResult matchAndRewrite(ModifierOp op,
                                 PatternRewriter& rewriter) const override {
-    auto control = op->template getParentOfType<CtrlOp>();
+    auto control = dyn_cast<CtrlOp>(op.getOperation());
+    if (!control) {
+      control = op->template getParentOfType<CtrlOp>();
+    }
     if (!control || !selection_.includes(control) ||
         isWithinTargetNativeUnitary(op, target_, staticSites_)) {
       return failure();
@@ -2570,6 +2573,7 @@ protected:
       return signalPassFailure();
     }
 
+    SmallVector<Operation*> composites;
     bool planControls = false;
     bool seenControl = false;
     bool wideFlips = false;
@@ -2591,6 +2595,12 @@ protected:
       }
       // Three-qubit gates can only benefit from planning in pairs.
       if (auto ctrl = dyn_cast<CtrlOp>(op); ctrl && selection.includes(ctrl)) {
+        if (ctrl.getNumTargets() > 1 &&
+            !mqt::getSoleBodyUnitary<UnitaryOpInterface>(*ctrl.getBody())) {
+          composites.push_back(ctrl);
+          planControls = true;
+          wideFlips |= ctrl.getNumQubits() > 3;
+        }
         planControls |= seenControl || ctrl.getNumQubits() > 3;
         seenControl = true;
         wideFlips |= ctrl.getNumControls() > 2 && isControlledX(ctrl);
@@ -2609,6 +2619,21 @@ protected:
                  capability.arity().value() >= minQubits;
         });
     auto* sites = traceStaticSites ? &staticSites : nullptr;
+    // Plan with the effective controls before decomposition introduces
+    // auxiliary gates. Leave single-target runs intact for fusion.
+    if (!composites.empty()) {
+      RewritePatternSet patterns(&getContext());
+      patterns.add<UnrollControlledModifier<CtrlOp>>(&getContext(), selection,
+                                                     nativeTarget, sites);
+      CtrlOp::getOptimizationPatterns(patterns, &getContext());
+      auto config = mqt::localRewriteConfig();
+      config.setListener(sites);
+      config.setStrictness(GreedyRewriteStrictness::ExistingAndNewOps);
+      if (failed(applyOpPatternsGreedily(composites, std::move(patterns),
+                                         config))) {
+        return signalPassFailure();
+      }
+    }
     // A CX tree may require new edges between the varying wires.
     const bool factor =
         planControls && (target == nullptr ||
