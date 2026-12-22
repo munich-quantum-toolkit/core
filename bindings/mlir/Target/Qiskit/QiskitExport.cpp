@@ -2107,6 +2107,15 @@ static void declareLocals(mlir::ValueRange values, ExportedCircuit& circuit,
   }
 }
 
+static void bindLoopLocals(mlir::ValueRange arguments, mlir::ValueRange results,
+                           ExportState& state) {
+  for (auto [argument, result] : llvm::zip_equal(arguments, results)) {
+    // Inserting a block argument can invalidate references into the map.
+    auto local = state.locals.at(result);
+    state.locals[argument] = std::move(local);
+  }
+}
+
 static void assignEdge(mlir::ValueRange destinations, mlir::ValueRange sources,
                        ExportedCircuit& circuit, ExportState& state,
                        mlir::Operation& terminator) {
@@ -2224,10 +2233,7 @@ collectFor(mlir::scf::ForOp loop, ExportedCircuit& containing,
   declareLocals(loop.getResults(), containing, state);
   assignEdge(loop.getResults(), loop.getInitArgs(), containing, state,
              *loop.getOperation());
-  for (auto [argument, result] :
-       llvm::zip_equal(loop.getRegionIterArgs(), loop.getResults())) {
-    state.locals[argument] = state.locals.at(result);
-  }
+  bindLoopLocals(loop.getRegionIterArgs(), loop.getResults(), state);
   validateControlFlowDepth(controlFlowDepth);
   const auto step = mlir::getConstantIntValue(loop.getStep());
   const auto trips = step && *step > 0
@@ -2340,10 +2346,7 @@ collectWhile(mlir::scf::WhileOp loop, ExportedCircuit& containing,
   declareLocals(loop.getResults(), containing, state);
   assignEdge(before.getArguments(), loop.getInits(), containing, state,
              *loop.getOperation());
-  for (auto [argument, output] :
-       llvm::zip_equal(after.getArguments(), loop.getResults())) {
-    state.locals[argument] = state.locals.at(output);
-  }
+  bindLoopLocals(after.getArguments(), loop.getResults(), state);
   auto body = collectBlock(before, state, controlFlowDepth + 1);
   auto exit = std::make_unique<ExportedControlFlow>();
   exit->kind = ControlFlowKind::IfElse;

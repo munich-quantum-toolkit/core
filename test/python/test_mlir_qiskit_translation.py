@@ -5044,6 +5044,30 @@ def test_qiskit_null_names_raise_without_aborting(kind: str) -> None:
         QCProgram.from_qiskit(circuit)
 
 
+@pytest.mark.parametrize(("loop_kind", "width"), [("for", 24), ("while", 16)])
+def test_qiskit_loop_carries_many_local_variables(loop_kind: str, width: int) -> None:
+    """Preserve each captured value when a loop has many scalar arguments."""
+    circuit = QuantumCircuit(1, width)
+    flags = [circuit.add_var(f"flag{i}", expr.lift(bool(i % 2))) for i in range(width)]
+    loop = (
+        circuit.for_loop(range(3), None, None, None, None, label=None)
+        if loop_kind == "for"
+        else circuit.while_loop((circuit.clbits[0], False), None, None, None, label=None)
+    )
+    with loop:
+        for flag in flags:
+            circuit.store(flag, expr.logic_not(flag))
+        if loop_kind == "while":
+            circuit.x(0)
+            circuit.measure(0, 0)
+    for bit, flag in zip(circuit.clbits, flags, strict=True):
+        circuit.store(bit, flag)
+
+    restored = QCProgram.from_qiskit(circuit).to_qiskit()
+
+    assert sample(restored, shots=1, seed=1) == {"01" * (width // 2): 1}
+
+
 def test_snapshot_export_survives_cleanup() -> None:
     """Saving a classical value does not depend on unused SCF results."""
     circuit = QuantumCircuit(1, 1)
