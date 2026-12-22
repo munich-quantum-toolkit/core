@@ -1585,11 +1585,9 @@ protected:
       return signalPassFailure();
     }
 
-    // Removing an unused caller can leave its private callees behind.
-    // Drop those symbols before checking the remaining helper signatures.
-    if (llvm::any_of(moduleOp.getOps<func::FuncOp>(), [&](func::FuncOp f) {
-          return f.isPrivate() && borrowsArray(f);
-        })) {
+    // Inlining can leave private helpers with no remaining callers.
+    if (llvm::any_of(moduleOp.getOps<func::FuncOp>(),
+                     [](func::FuncOp f) { return f.isPrivate(); })) {
       OpPassManager cleanup(ModuleOp::getOperationName());
       cleanup.addPass(createSymbolDCEPass());
       if (failed(runPipeline(cleanup, moduleOp))) {
