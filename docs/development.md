@@ -344,8 +344,7 @@ requested.
 
 Do not change `CHANGELOG.md` or `UPGRADING.md` except in release-preparation PRs
 or when explicitly asked. Feature and fix PR descriptions must explain
-user-facing changes, limitations, and required migrations, with relevant labels
-for Release Drafter.
+user-facing changes, limitations, and required migrations, with relevant labels.
 
 In the PR description's "Proposed changelog entries" section, write one
 stand-alone Markdown list item per noteworthy change. Start each item with `-`,
@@ -375,21 +374,21 @@ migrations between intermediate unreleased APIs. Preserve published release
 sections except when correcting a verified error.
 
 Before a release, prepare the changelog and upgrade guide from the Git history,
-merged PR descriptions, the Release Drafter draft, and any existing Unreleased
-notes. Account for maintenance branches, backports, and frontports; merge dates
-alone do not define what ships for the first time. Include relevant feature and
-fix PRs, verify contributor attribution, and record why maintenance-only changes
-do not need public entries. AI tools may help draft entries, but a maintainer
-must verify their claims, PR links, and attribution against the release diff and
-merged PRs before accepting the draft. Check migration examples against the
-released and proposed APIs, build the executable documentation, and check its
-links.
+merged PR descriptions, and any Unreleased notes. Check maintenance branches,
+backports, and frontports to identify which changes ship for the first time.
+Include relevant feature and fix PRs, verify contributor attribution, and record
+why maintenance-only changes do not need public entries. AI tools may help draft
+entries, but a maintainer must verify their claims, PR links, and attribution
+against the release diff and merged PRs before accepting the draft. Check
+migration examples against the released and proposed APIs, build the executable
+documentation, and check its links.
 
 Between releases, `CHANGELOG.md` and `UPGRADING.md` contain only published
 releases. Create their next sections during release preparation and finalize the
-version and release date before publishing. Version tags drive package metadata;
-do not edit generated version files to stage a release. Release preparation does
-not itself publish a release.
+version and release date before publishing. Set the same stable version in
+`pyproject.toml`, `uv.lock`, and `CMakeLists.txt` as described in the
+[release instructions](contributing.md#releasing-a-new-version).
+Release preparation does not itself publish a release.
 
 ## Testing priorities
 
@@ -477,13 +476,13 @@ Ordinary code fences document configuration or interfaces without executing
 them. Give figures descriptive alternative text and preserve full contracts in
 linked references when they would interrupt a tutorial.
 
-CI builds PR previews with a shallow checkout. The installed package and docs
-show `0.0.0.dev<PR number>`. Main and release tags use the version derived from
-Git history. The shared change detector selects the docs job for the aggregate
-**🚦 Check**. After CI finishes, a separate workflow publishes the HTML and
-offline ZIP to [Read the Docs][rtd-direct-upload] if the PR, branch, or tag
-still points to the build commit. On Read the Docs, `latest` follows `main` and
-`stable` follows the highest `vMAJOR.MINOR.PATCH` tag.
+CI builds PR previews with a shallow checkout. Sphinx reads the installed MQT
+Core version, which the build takes from `pyproject.toml`. The shared change
+detector selects the docs job for the aggregate **🚦 Check**. After CI finishes,
+a separate workflow publishes the HTML and offline ZIP to
+[Read the Docs][rtd-direct-upload] if the PR, branch, or tag still points to the
+build commit. On Read the Docs, `latest` follows `main` and `stable` follows the
+highest `vMAJOR.MINOR.PATCH` tag.
 
 [rtd-direct-upload]: https://docs.readthedocs.com/platform/stable/guides/build/direct-upload.html
 
