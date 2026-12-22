@@ -128,12 +128,19 @@ LogicalResult Readout::collect(func::FuncOp entry, ResultLayout* layout) {
     } else if (auto branch = dyn_cast<scf::IfOp>(op)) {
       if (!slots.contains(branch.getCondition()) ||
           !branch.getElseRegion().empty() || branch.getNumResults() != 0 ||
-          !llvm::hasSingleElement(branch.thenBlock()->without_terminator()) ||
-          !isa<qc::ROp>(branch.thenBlock()->front())) {
-        return op.emitError("IQM feedback requires a single PRX controlled by "
-                            "a positive measurement bit");
+          branch.thenBlock()->without_terminator().empty()) {
+        return op.emitError("IQM feedback requires a positive measurement bit "
+                            "and no else branch");
+      }
+      // Canonicalization may combine adjacent gates with the same condition.
+      for (auto& gate : branch.thenBlock()->without_terminator()) {
+        if (!isa<qc::ROp>(gate)) {
+          return gate.emitError("only PRX supports IQM feedback");
+        }
+        instructions.push_back(&gate);
       }
       lookup(branch.getCondition()).feedback = true;
+      continue;
     }
     instructions.push_back(&op);
   }
@@ -221,9 +228,8 @@ static LogicalResult emitInstruction(Operation* op,
                                      const SiteNames& names, Readout& readout,
                                      llvm::json::OStream& os) {
   Acquisition* feedback = nullptr;
-  if (auto branch = dyn_cast<scf::IfOp>(op)) {
+  if (auto branch = dyn_cast<scf::IfOp>(op->getParentOp())) {
     feedback = &readout.lookup(branch.getCondition());
-    op = &branch.thenBlock()->front();
   }
   auto qubits = op->getOperands();
   StringRef name;

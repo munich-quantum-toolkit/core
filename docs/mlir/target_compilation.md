@@ -1085,12 +1085,13 @@ device's optional `dt` field. If neither supplies a sample period, use SI units.
 Calibration durations have a separate unit. Reset and delay must be available on
 the selected sites, including in preplaced circuits.
 
-For real-time feedback, use a single PRX conditioned on a preceding measurement
-being one. The exporter uses the measurement key and source qubit to identify
-the feedback signal. An else branch, a condition on zero or a combination of
-bits fails export. The IQM compiler checks feedback routes, timing and reset
-availability. Automatic placement requires target support for these operations.
-A CZ coupling does not establish a feedback route.
+For real-time feedback, a single measurement can control several PRX rotations.
+Each rotation runs when the measured bit is one. The exporter uses the
+measurement key and source qubit to identify the feedback signal. An else
+branch, a condition on zero or a combination of bits fails export. The IQM
+compiler checks feedback routes, timing and reset availability. Automatic
+placement requires target support for these operations. A CZ coupling does not
+establish a feedback route.
 
 QDMI-on-IQM returns one bit per measurement in circuit order. For example, if a
 circuit measures twice into the same bit, only the second result belongs in the
