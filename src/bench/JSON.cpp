@@ -74,7 +74,8 @@ template <class Benchmark> struct BenchmarkMetadata;
   };
 #include "bench/BenchmarkFamilies.inc"
 
-template <class Benchmark> [[nodiscard]] Json instanceSpecificationSchema();
+template <HasOptions Benchmark>
+[[nodiscard]] Json instanceSpecificationSchema();
 template <class Benchmark>
   requires(!HasOptions<Benchmark>)
 [[nodiscard]] Json instanceSpecificationSchema();
@@ -829,7 +830,7 @@ template <class Benchmark>
 void extendSchema(llvm::json::Object& /*properties*/,
                   llvm::json::Object& /*parameters*/) {}
 
-template <class Benchmark> Json instanceSpecificationSchema() {
+template <HasOptions Benchmark> Json instanceSpecificationSchema() {
   llvm::json::Object properties;
   llvm::json::Array required;
   const auto add = [&](const auto& field) {
