@@ -455,6 +455,12 @@ template <class Benchmark>
   return parameters;
 }
 
+template <class Benchmark>
+  requires(!HasOptions<Benchmark>)
+[[nodiscard]] Json parametersJSON(const Benchmark& /*unused*/) {
+  return llvm::json::Object{};
+}
+
 [[nodiscard]] Json parametersJSON(const GroverWeakMeasurement& benchmark) {
   const auto& options = benchmark.options();
   return llvm::json::Object{
@@ -494,12 +500,6 @@ template <class Benchmark>
       },
       {"precision", options.precision},
   };
-}
-
-template <class Benchmark>
-  requires(!HasOptions<Benchmark>)
-[[nodiscard]] Json parametersJSON(const Benchmark& /*unused*/) {
-  return llvm::json::Object{};
 }
 
 [[nodiscard]] Json analyticReferenceJSON(
@@ -846,6 +846,12 @@ template <class Benchmark> Json instanceSpecificationSchema() {
       std::move(properties), std::move(required), std::move(parameters));
 }
 
+template <class Benchmark>
+  requires(!HasOptions<Benchmark>)
+Json instanceSpecificationSchema() {
+  return baseInstanceSpecificationSchema<Benchmark>(llvm::json::Object{});
+}
+
 template <>
 void extendSchema<GHZ>(llvm::json::Object& /*properties*/,
                        llvm::json::Object& parameters) {
@@ -993,12 +999,6 @@ template <> Json instanceSpecificationSchema<QPE>() {
           {"precision", integerSchema(1, QPEOptions::MAX_PRECISION)},
       },
       llvm::json::Array{"precision", "phase"});
-}
-
-template <class Benchmark>
-  requires(!HasOptions<Benchmark>)
-Json instanceSpecificationSchema() {
-  return baseInstanceSpecificationSchema<Benchmark>(llvm::json::Object{});
 }
 
 [[nodiscard]] std::string
