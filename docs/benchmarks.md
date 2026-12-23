@@ -609,12 +609,12 @@ For device execution, see {doc}`qdmi/ddsim_device`.
 ### Measurement-based quantum computation
 
 The `mbqc` family rotates one logical qubit by measuring a linear cluster of $n$
-qubits. Set `qubits` to at least five (default 5). The first four measurements
-implement the rotation in
-[Raussendorf, Browne, and Briegel, Procedure 2](https://arxiv.org/html/quant-ph/0301052v2#Thmprocedure2).
+qubits. Set `qubits` to at least five. The first four measurements implement the
+rotation described by
+[Raussendorf, Browne, and Briegel](https://arxiv.org/abs/quant-ph/0301052).
 Each additional cluster qubit adds one adaptive measurement that implements
 $H R_Z(\pi/4)$, following the
-[quantum wire construction](https://arxiv.org/pdf/1605.08053#page=3).
+[quantum wire construction](https://arxiv.org/abs/1605.08053).
 The target rotation is
 
 ```{math}

@@ -47,8 +47,6 @@ SmallVector<Value> mbqc(qc::QCProgramBuilder& builder, const MBQC& benchmark) {
                builder.loadQubit(cluster, i));
   });
 
-  // Raussendorf, Browne, and Briegel, Procedure 2. Measuring in B(φ)
-  // requires Rz(-φ) before the X measurement.
   const auto measureAdaptively = [&](Value index, double angle, Value flip) {
     auto qubit = builder.loadQubit(cluster, index);
     auto rotation =
