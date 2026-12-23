@@ -23,6 +23,7 @@ from mqt.core.bench import (
     grover,
     grover_weak_measurement,
     magic_state_distillation,
+    mbqc,
     modular_multiplier,
     multiplexer,
     qae,
@@ -45,6 +46,7 @@ ReferenceBenchmark = (
     | grover.Grover
     | grover_weak_measurement.Grover
     | magic_state_distillation.MagicStateDistillation
+    | mbqc.MBQC
     | modular_multiplier.ModularMultiplier
     | multiplexer.Multiplexer
     | qae.QAE
@@ -74,6 +76,7 @@ ReferenceBenchmark = (
             id="weak-grover",
         ),
         pytest.param(magic_state_distillation.MagicStateDistillation(), id="distillation"),
+        pytest.param(mbqc.MBQC(), id="mbqc"),
         pytest.param(
             modular_multiplier.ModularMultiplier(
                 modular_multiplier.Options(multiplier="10", modulus="11", multiplicand="+0", control="+")
@@ -121,3 +124,14 @@ def test_benchmark_workflow(benchmark: ReferenceBenchmark) -> None:
     # Binding smoke checks; native sampling tests distinguish the reference distributions.
     assert evaluation.total_variation_distance < 0.2
     assert evaluation.squared_hellinger_fidelity > 0.9
+
+
+@pytest.mark.parametrize("benchmark", [mbqc.MBQC(), teleportation.Teleportation()])
+def test_fixed_benchmark_api(benchmark: mbqc.MBQC | teleportation.Teleportation) -> None:
+    """Expose the output and translate invalid outcomes for fixed benchmarks."""
+    assert benchmark.output.name == "result"
+    assert not hasattr(benchmark, "options")
+    with pytest.raises(ValueError, match="outcome"):
+        benchmark.probability("x")
+    with pytest.raises(ValueError, match="width"):
+        benchmark.evaluate({"00": 1})

@@ -16,6 +16,7 @@ add_executable(
   test_benchmark_generate_grover.cpp
   test_benchmark_generate_grover_weak_measurement.cpp
   test_benchmark_generate_magic_state_distillation.cpp
+  test_benchmark_generate_mbqc.cpp
   test_benchmark_generate_modular_multiplier.cpp
   test_benchmark_generate_multiplexer.cpp
   test_benchmark_generate_qae.cpp

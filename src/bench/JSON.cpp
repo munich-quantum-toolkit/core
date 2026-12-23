@@ -11,6 +11,7 @@
 #include "bench/JSON.hpp"
 
 #include "bench/BV.hpp"
+#include "bench/BenchmarkBase.hpp"
 #include "bench/DJ.hpp"
 #include "bench/Evaluation.hpp"
 #include "bench/FanOut.hpp"
@@ -18,6 +19,7 @@
 #include "bench/GHZ.hpp"
 #include "bench/Grover.hpp"
 #include "bench/GroverWeakMeasurement.hpp"
+#include "bench/MBQC.hpp"
 #include "bench/MagicStateDistillation.hpp"
 #include "bench/ModularMultiplier.hpp"
 #include "bench/Multiplexer.hpp"
@@ -73,10 +75,12 @@ template <class Benchmark> struct BenchmarkMetadata;
 #include "bench/BenchmarkFamilies.inc"
 
 template <class Benchmark> [[nodiscard]] Json instanceSpecificationSchema();
+template <class Benchmark>
+  requires(!HasOptions<Benchmark>)
+[[nodiscard]] Json instanceSpecificationSchema();
 template <> Json instanceSpecificationSchema<GroverWeakMeasurement>();
 template <> Json instanceSpecificationSchema<QAE>();
 template <> Json instanceSpecificationSchema<QPE>();
-template <> Json instanceSpecificationSchema<Teleportation>();
 
 struct ParameterReader;
 
@@ -236,6 +240,15 @@ struct ParameterReader {
 
   template <class Benchmark> [[nodiscard]] llvm::Expected<Benchmark> read();
 
+  template <class Benchmark>
+    requires(!HasOptions<Benchmark>)
+  [[nodiscard]] llvm::Expected<Benchmark> read() {
+    if (!checkKeys({})) {
+      return diagnostic.getError();
+    }
+    return Benchmark{};
+  }
+
   [[nodiscard]] bool
   checkKeys(std::initializer_list<llvm::StringRef> known) const {
     return object && keys(parameters, known, path);
@@ -357,14 +370,6 @@ template <> llvm::Expected<QAE> ParameterReader::read<QAE>() {
   }
   path.report("expected one of precision, round_index, or iterations");
   return diagnostic.getError();
-}
-
-template <>
-llvm::Expected<Teleportation> ParameterReader::read<Teleportation>() {
-  if (!checkKeys({})) {
-    return diagnostic.getError();
-  }
-  return Teleportation{};
 }
 
 template <> llvm::Expected<QPE> ParameterReader::read<QPE>() {
@@ -491,7 +496,9 @@ template <class Benchmark>
   };
 }
 
-[[nodiscard]] Json parametersJSON(const Teleportation& /*unused*/) {
+template <class Benchmark>
+  requires(!HasOptions<Benchmark>)
+[[nodiscard]] Json parametersJSON(const Benchmark& /*unused*/) {
   return llvm::json::Object{};
 }
 
@@ -570,6 +577,10 @@ template <class Benchmark>
 [[nodiscard]] Json referenceJSON(const MagicStateDistillation& benchmark) {
   return analyticReferenceJSON(benchmark.output(), "magic_state_distillation",
                                "00");
+}
+
+[[nodiscard]] Json referenceJSON(const MBQC& benchmark) {
+  return analyticReferenceJSON(benchmark.output(), "mbqc", "0");
 }
 
 [[nodiscard]] Json referenceJSON(const ModularMultiplier& benchmark) {
@@ -984,8 +995,10 @@ template <> Json instanceSpecificationSchema<QPE>() {
       llvm::json::Array{"precision", "phase"});
 }
 
-template <> Json instanceSpecificationSchema<Teleportation>() {
-  return baseInstanceSpecificationSchema<Teleportation>(llvm::json::Object{});
+template <class Benchmark>
+  requires(!HasOptions<Benchmark>)
+Json instanceSpecificationSchema() {
+  return baseInstanceSpecificationSchema<Benchmark>(llvm::json::Object{});
 }
 
 [[nodiscard]] std::string

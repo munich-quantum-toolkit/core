@@ -606,6 +606,47 @@ print(direct_counts)
 
 For device execution, see {doc}`qdmi/ddsim_device`.
 
+### Measurement-based quantum computation
+
+The `mbqc` family rotates a single qubit by measuring a five-qubit linear
+cluster, following
+[Raussendorf, Browne, and Briegel, Procedure 2](https://arxiv.org/html/quant-ph/0301052v2#Thmprocedure2).
+The first qubit starts in $|+i\rangle=(|0\rangle+i|1\rangle)/\sqrt{2}$ and the
+other four in $|+\rangle$. A CZ gate entangles each neighboring pair. The target
+rotation is
+
+```{math}
+U=R_X(\zeta)R_Z(\eta)R_X(\xi), \qquad
+(\xi,\eta,\zeta)=(\pi/4,\pi/3,\pi/6).
+```
+
+The circuit measures the first four qubits in order. Each measurement uses the
+basis $(|0\rangle\pm e^{i\varphi}|1\rangle)/\sqrt{2}$, where the plus sign gives
+outcome zero. For outcomes $s_1,\ldots,s_4$, the measurement angles are
+
+```{math}
+\varphi_1=0,\quad
+\varphi_2=-(-1)^{s_1}\xi,\quad
+\varphi_3=-(-1)^{s_2}\eta,\quad
+\varphi_4=-(-1)^{s_1\oplus s_3}\zeta.
+```
+
+On the fifth qubit, the circuit applies $X$ if $s_2\oplus s_4=1$ and then $Z$ if
+$s_1\oplus s_3=1$. To check the corrected state $U|+i\rangle$, it undoes the
+rotation and measures in the Y basis. Only this last measurement contributes to
+the one-bit `result`. Ideal execution returns `0` for all 16 combinations of the
+earlier outcomes.
+
+```{code-cell} ipython3
+from mqt.core.bench import mbqc
+from mqt.core.mlir import sample
+
+rotation = mbqc.MBQC()
+counts = sample(rotation.generate(), shots=128, seed=17)
+assert counts == {"0": 128}
+print(counts)
+```
+
 ### Modular multiplier
 
 The `modular-multiplier` family uses the controlled modular arithmetic circuit
