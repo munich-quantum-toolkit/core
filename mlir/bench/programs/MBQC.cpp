@@ -43,7 +43,7 @@ SmallVector<Value> mbqc(qc::QCProgramBuilder& builder, const MBQC& benchmark) {
 
   // Raussendorf, Browne, and Briegel, Procedure 2. Measuring in B(φ)
   // requires Rz(-φ) before the X measurement.
-  const auto measure = [&](Value qubit, double angle, Value flip) {
+  const auto measureAdaptively = [&](Value qubit, double angle, Value flip) {
     auto rotation =
         arith::SelectOp::create(builder, flip, builder.floatConstant(-angle),
                                 builder.floatConstant(angle));
@@ -51,19 +51,20 @@ SmallVector<Value> mbqc(qc::QCProgramBuilder& builder, const MBQC& benchmark) {
     builder.h(qubit);
     return builder.measure(qubit);
   };
+
   builder.h(cluster[0]);
   auto s1 = builder.measure(cluster[0]);
-  auto s2 = measure(cluster[1], std::numbers::pi / 4., s1);
-  auto s3 = measure(cluster[2], std::numbers::pi / 3., s2);
+  auto s2 = measureAdaptively(cluster[1], std::numbers::pi / 4., s1);
+  auto s3 = measureAdaptively(cluster[2], std::numbers::pi / 3., s2);
   auto zCorrection = arith::XOrIOp::create(builder, s1, s3);
-  auto s4 = measure(cluster[3], std::numbers::pi / 6., zCorrection);
+  auto s4 = measureAdaptively(cluster[3], std::numbers::pi / 6., zCorrection);
   auto xCorrection = arith::XOrIOp::create(builder, s2, s4);
 
   auto output = cluster[4];
   builder.scfIf(xCorrection, [&] { builder.x(output); });
   builder.scfIf(zCorrection, [&] { builder.z(output); });
 
-  // Undo the target rotation and the preparation of |+i⟩.
+  // Undo the target rotation and the preparation.
   builder.rx(-std::numbers::pi / 6., output);
   builder.rz(-std::numbers::pi / 3., output);
   builder.rx(-std::numbers::pi / 4., output);
