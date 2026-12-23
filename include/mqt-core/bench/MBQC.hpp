@@ -10,27 +10,46 @@
 
 #pragma once
 
+#include "bench/BenchmarkBase.hpp"
 #include "bench/Evaluation.hpp"
+#include "bench/Fields.hpp"
 #include "bench/mqt_core_bench_export.h"
 
 #include "llvm/Support/Error.h"
 
+#include <cstddef>
+#include <cstdint>
+#include <limits>
 #include <string_view>
+#include <tuple>
 
 namespace mqt::bench {
 
+/// Parameters for one measurement-based quantum computation benchmark instance.
+struct MBQCOptions {
+  /// Number of qubits in the linear cluster.
+  ///
+  /// Must be at least five and fit a signed 64-bit circuit dimension.
+  size_t qubits = 5;
+
+  static constexpr std::tuple FIELDS{
+      integer("qubits", &MBQCOptions::qubits, 5,
+              std::numeric_limits<int64_t>::max(), Presence::Optional),
+  };
+};
+
 /// A validated measurement-based quantum computation benchmark.
 ///
-/// The circuit rotates \f$|+i\rangle\f$ on a five-qubit linear cluster.
-/// It uses earlier outcomes to choose later measurement bases and checks
-/// the corrected output against
-/// \f$R_X(\pi/6)R_Z(\pi/3)R_X(\pi/4)|+i\rangle\f$.
+/// The first four measurements implement
+/// \f$R_X(\pi/6)R_Z(\pi/3)R_X(\pi/4)\f$ on \f$|+i\rangle\f$.
+/// Each additional cluster qubit adds one \f$H R_Z(\pi/4)\f$ step.
+/// The circuit corrects the final qubit and checks it against the target state.
 /// The one-bit result is zero on success. Earlier outcomes stay internal.
-class MQT_CORE_BENCH_EXPORT MBQC final {
+class MQT_CORE_BENCH_EXPORT MBQC final
+    : public BenchmarkBase<MBQC, MBQCOptions> {
 public:
-  MBQC();
+  [[nodiscard]] static llvm::Expected<MBQC> create(MBQCOptions options = {});
 
-  [[nodiscard]] const Output& output() const noexcept { return output_; }
   /// Return the ideal probability of a big-endian logical outcome.
   ///
   /// Requires a binary outcome of output().width bits.
@@ -39,7 +58,7 @@ public:
   [[nodiscard]] llvm::Expected<Evaluation> evaluate(const Counts& counts) const;
 
 private:
-  Output output_;
+  explicit MBQC(MBQCOptions options);
 };
 
 } // namespace mqt::bench

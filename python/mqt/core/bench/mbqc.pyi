@@ -6,24 +6,39 @@
 #
 # Licensed under the MIT License
 
-"""Measurement-based quantum computation benchmark instance."""
+"""Measurement-based quantum computation benchmark instances and options."""
 
 from collections.abc import Mapping
 
 import mqt.core.bench
 import mqt.core.mlir
 
+class Options:
+    """Parameters for one measurement-based quantum computation benchmark instance."""
+
+    def __init__(self, *, qubits: int = 5) -> None: ...
+    @property
+    def qubits(self) -> int:
+        """Number of qubits in the linear cluster.
+
+        Must be at least five and fit a signed 64-bit circuit dimension.
+        """
+
 class MBQC:
     """A validated measurement-based quantum computation benchmark.
 
-    The circuit rotates :math:`|+i\\rangle` on a five-qubit linear cluster.
-    It uses earlier outcomes to choose later measurement bases and checks
-    the corrected output against
-    :math:`R_X(\\pi/6)R_Z(\\pi/3)R_X(\\pi/4)|+i\\rangle`.
+    The first four measurements implement
+    :math:`R_X(\\pi/6)R_Z(\\pi/3)R_X(\\pi/4)` on :math:`|+i\\rangle`.
+    Each additional cluster qubit adds one :math:`H R_Z(\\pi/4)` step.
+    The circuit corrects the final qubit and checks it against the target state.
     The one-bit result is zero on success. Earlier outcomes stay internal.
     """
 
-    def __init__(self) -> None: ...
+    def __init__(self, options: Options = ...) -> None: ...
+    @property
+    def options(self) -> Options:
+        """The resolved benchmark parameters."""
+
     @property
     def output(self) -> mqt.core.bench.Output:
         """The logical output register."""

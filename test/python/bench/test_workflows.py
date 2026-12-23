@@ -76,7 +76,7 @@ ReferenceBenchmark = (
             id="weak-grover",
         ),
         pytest.param(magic_state_distillation.MagicStateDistillation(), id="distillation"),
-        pytest.param(mbqc.MBQC(), id="mbqc"),
+        pytest.param(mbqc.MBQC(mbqc.Options(qubits=8)), id="mbqc"),
         pytest.param(
             modular_multiplier.ModularMultiplier(
                 modular_multiplier.Options(multiplier="10", modulus="11", multiplicand="+0", control="+")
@@ -126,9 +126,16 @@ def test_benchmark_workflow(benchmark: ReferenceBenchmark) -> None:
     assert evaluation.squared_hellinger_fidelity > 0.9
 
 
-@pytest.mark.parametrize("benchmark", [mbqc.MBQC(), teleportation.Teleportation()])
-def test_fixed_benchmark_api(benchmark: mbqc.MBQC | teleportation.Teleportation) -> None:
-    """Expose the output and translate invalid outcomes for fixed benchmarks."""
+def test_mbqc_options() -> None:
+    """Expose the default cluster size and translate invalid qubit counts."""
+    assert mbqc.MBQC().options.qubits == 5
+    with pytest.raises(ValueError, match="qubits"):
+        mbqc.MBQC(mbqc.Options(qubits=4))
+
+
+def test_teleportation_api() -> None:
+    """Expose the output and translate invalid outcomes without options."""
+    benchmark = teleportation.Teleportation()
     assert benchmark.output.name == "result"
     assert not hasattr(benchmark, "options")
     with pytest.raises(ValueError, match="outcome"):

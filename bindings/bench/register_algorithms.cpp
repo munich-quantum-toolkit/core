@@ -182,17 +182,27 @@ input noise, physical error correction, or retries.)pb");
 
 nb::class_<bench::MBQC> registerMBQC(nb::module_& parent) {
   const auto m = parent.def_submodule(
-      "mbqc", "Measurement-based quantum computation benchmark instance.");
+      "mbqc",
+      "Measurement-based quantum computation benchmark instances and options.");
+  registerOptions<bench::MBQCOptions>(
+      m,
+      "Parameters for one measurement-based quantum computation benchmark "
+      "instance.",
+      {
+          R"pb(Number of qubits in the linear cluster.
+
+Must be at least five and fit a signed 64-bit circuit dimension.)pb",
+      });
   auto mbqc = nb::class_<bench::MBQC>(
       m, "MBQC",
       R"pb(A validated measurement-based quantum computation benchmark.
 
-The circuit rotates :math:`|+i\rangle` on a five-qubit linear cluster.
-It uses earlier outcomes to choose later measurement bases and checks
-the corrected output against
-:math:`R_X(\pi/6)R_Z(\pi/3)R_X(\pi/4)|+i\rangle`.
+The first four measurements implement
+:math:`R_X(\pi/6)R_Z(\pi/3)R_X(\pi/4)` on :math:`|+i\rangle`.
+Each additional cluster qubit adds one :math:`H R_Z(\pi/4)` step.
+The circuit corrects the final qubit and checks it against the target state.
 The one-bit result is zero on success. Earlier outcomes stay internal.)pb");
-  registerBenchmarkAPI(mbqc);
+  registerBenchmarkAPI(mbqc, "options"_a = bench::MBQCOptions{});
   return mbqc;
 }
 

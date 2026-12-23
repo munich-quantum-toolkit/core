@@ -15,12 +15,14 @@
 #include "Programs.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/SCF/IR/SCF.h"
+#include "mlir/IR/Builders.h"
 #include "mlir/IR/Value.h"
+#include "mlir/IR/ValueRange.h"
 #include "mlir/Support/LLVM.h"
 
 #include "llvm/ADT/SmallVector.h"
 
-#include <cstddef>
 #include <cstdint>
 #include <numbers>
 
@@ -29,21 +31,26 @@ namespace mqt::bench {
 using namespace mlir;
 
 SmallVector<Value> mbqc(qc::QCProgramBuilder& builder, const MBQC& benchmark) {
-  auto cluster = builder.allocQubitRegister(5, "cluster");
+  const auto size = static_cast<int64_t>(benchmark.options().qubits);
+  auto cluster = builder.allocQubitRegisterStorage(size, "cluster");
   auto result = builder.allocClassicalBitRegister(
       static_cast<int64_t>(benchmark.output().width), benchmark.output().name);
+  auto one = builder.indexConstant(1);
+  auto input = builder.loadQubit(cluster, builder.indexConstant(0));
 
-  for (auto qubit : cluster.qubits) {
-    builder.h(qubit);
-  }
-  builder.s(cluster[0]);
-  for (size_t i = 1; i < cluster.qubits.size(); ++i) {
-    builder.cz(cluster[i - 1], cluster[i]);
-  }
+  builder.scfFor(0, size, 1,
+                 [&](Value i) { builder.h(builder.loadQubit(cluster, i)); });
+  builder.s(input);
+  builder.scfFor(one, size, one, [&](Value i) {
+    auto previous = arith::SubIOp::create(builder, i, one);
+    builder.cz(builder.loadQubit(cluster, previous),
+               builder.loadQubit(cluster, i));
+  });
 
   // Raussendorf, Browne, and Briegel, Procedure 2. Measuring in B(φ)
   // requires Rz(-φ) before the X measurement.
-  const auto measureAdaptively = [&](Value qubit, double angle, Value flip) {
+  const auto measureAdaptively = [&](Value index, double angle, Value flip) {
+    auto qubit = builder.loadQubit(cluster, index);
     auto rotation =
         arith::SelectOp::create(builder, flip, builder.floatConstant(-angle),
                                 builder.floatConstant(angle));
@@ -52,19 +59,36 @@ SmallVector<Value> mbqc(qc::QCProgramBuilder& builder, const MBQC& benchmark) {
     return builder.measure(qubit);
   };
 
-  builder.h(cluster[0]);
-  auto s1 = builder.measure(cluster[0]);
-  auto s2 = measureAdaptively(cluster[1], std::numbers::pi / 4., s1);
-  auto s3 = measureAdaptively(cluster[2], std::numbers::pi / 3., s2);
+  builder.h(input);
+  auto s1 = builder.measure(input);
+  auto s2 = measureAdaptively(one, std::numbers::pi / 4., s1);
+  auto s3 =
+      measureAdaptively(builder.indexConstant(2), std::numbers::pi / 3., s2);
   auto zCorrection = arith::XOrIOp::create(builder, s1, s3);
-  auto s4 = measureAdaptively(cluster[3], std::numbers::pi / 6., zCorrection);
+  auto s4 = measureAdaptively(builder.indexConstant(3), std::numbers::pi / 6.,
+                              zCorrection);
   auto xCorrection = arith::XOrIOp::create(builder, s2, s4);
 
-  auto output = cluster[4];
-  builder.scfIf(xCorrection, [&] { builder.x(output); });
-  builder.scfIf(zCorrection, [&] { builder.z(output); });
+  // Each additional measurement implements H Rz(π/4). The incoming X
+  // correction flips the angle. H exchanges the X and Z corrections.
+  auto first = builder.indexConstant(4);
+  auto last = builder.indexConstant(size - 1);
+  auto corrections = scf::ForOp::create(
+      builder, first, last, one, ValueRange{xCorrection, zCorrection},
+      [&](OpBuilder& b, Location loc, Value i, ValueRange args) {
+        auto bit = measureAdaptively(i, std::numbers::pi / 4., args[0]);
+        auto x = arith::XOrIOp::create(builder, args[1], bit);
+        scf::YieldOp::create(b, loc, ValueRange{x, args[0]});
+      });
+  auto output = builder.loadQubit(cluster, last);
+  builder.scfIf(corrections.getResult(0), [&] { builder.x(output); });
+  builder.scfIf(corrections.getResult(1), [&] { builder.z(output); });
 
   // Undo the target rotation and the preparation.
+  builder.scfFor(first, last, one, [&](Value) {
+    builder.h(output);
+    builder.rz(-std::numbers::pi / 4., output);
+  });
   builder.rx(-std::numbers::pi / 6., output);
   builder.rz(-std::numbers::pi / 3., output);
   builder.rx(-std::numbers::pi / 4., output);

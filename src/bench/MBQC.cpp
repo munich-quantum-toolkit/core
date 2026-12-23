@@ -10,7 +10,9 @@
 
 #include "bench/MBQC.hpp"
 
+#include "bench/BenchmarkBase.hpp"
 #include "bench/Evaluation.hpp"
+#include "bench/Fields.hpp"
 
 #include "EvaluationUtils.hpp"
 
@@ -22,7 +24,14 @@
 
 namespace mqt::bench {
 
-MBQC::MBQC() : output_{.name = "result", .width = 1} {}
+MBQC::MBQC(MBQCOptions options) : BenchmarkBase(options, 1) {}
+
+llvm::Expected<MBQC> MBQC::create(MBQCOptions options) {
+  if (auto error = validateFields(options, "MBQC")) {
+    return error;
+  }
+  return MBQC(options);
+}
 
 double MBQC::probability(const std::string_view outcome) const {
   assert(!validateOutcome(outcome, output_.width));
