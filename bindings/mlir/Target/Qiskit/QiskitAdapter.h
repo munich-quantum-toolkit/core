@@ -1604,8 +1604,11 @@ public:
                           nb::object instruction,
                           nb::object containingPythonCircuit,
                           DefinitionRegistry& definitions)
-      : circuit_(circuit), index_(index), parent_(parent),
-        instruction_(std::move(instruction)),
+      : circuit_(circuit),
+#if QISKIT_VERSION_MINOR >= 6
+        index_(index),
+#endif
+        parent_(parent), instruction_(std::move(instruction)),
         operation_(pythonAttribute(
             instruction_, "operation",
             "Qiskit circuit instruction has no control-flow operation")),
@@ -1891,7 +1894,9 @@ private:
   }
 
   const QkCircuit* circuit_ = nullptr;
+#if QISKIT_VERSION_MINOR >= 6
   size_t index_ = 0U;
+#endif
   const QkControlFlowInstruction* parent_ = nullptr;
   nb::object instruction_;
   nb::object operation_;
