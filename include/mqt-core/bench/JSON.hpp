@@ -29,6 +29,7 @@
 #include "bench/RippleCarryAdder.hpp"
 #include "bench/Shor.hpp"
 #include "bench/Simon.hpp"
+#include "bench/SyndromeMeasurementAndCorrection.hpp"
 #include "bench/Teleportation.hpp"
 #include "bench/VQEAnsatz.hpp"
 #include "bench/WState.hpp"
@@ -47,7 +48,8 @@ using BenchmarkInstance =
     std::variant<BV, DJ, FanOut, GHZ, Grover, GroverWeakMeasurement,
                  MagicStateDistillation, ModularMultiplier, Multiplexer, QAE,
                  QAOA, QFT, QFTAdder, QPE, RepeatUntilSuccess, RippleCarryAdder,
-                 Shor, Simon, Teleportation, VQEAnsatz, WState>;
+                 Shor, Simon, SyndromeMeasurementAndCorrection, Teleportation,
+                 VQEAnsatz, WState>;
 
 /// Owns a validated benchmark and its canonical manifest metadata.
 struct ParsedBenchmark {

@@ -32,6 +32,7 @@ from mqt.core.bench import (
     repeat_until_success,
     ripple_carry_adder,
     simon,
+    syndrome_measurement_and_correction,
     teleportation,
     w_state,
 )
@@ -54,6 +55,7 @@ ReferenceBenchmark = (
     | repeat_until_success.RepeatUntilSuccess
     | ripple_carry_adder.RippleCarryAdder
     | simon.Simon
+    | syndrome_measurement_and_correction.SyndromeMeasurementAndCorrection
     | teleportation.Teleportation
     | w_state.WState
 )
@@ -101,6 +103,10 @@ ReferenceBenchmark = (
             id="ripple-carry-adder",
         ),
         pytest.param(simon.Simon(simon.Options(hidden_bitstring="011")), id="simon"),
+        pytest.param(
+            syndrome_measurement_and_correction.SyndromeMeasurementAndCorrection(),
+            id="syndrome-measurement-and-correction",
+        ),
         pytest.param(teleportation.Teleportation(), id="teleportation"),
         pytest.param(w_state.WState(w_state.Options(qubits=3)), id="w-state"),
     ],

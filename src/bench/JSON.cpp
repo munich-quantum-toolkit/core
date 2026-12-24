@@ -30,6 +30,7 @@
 #include "bench/RippleCarryAdder.hpp"
 #include "bench/Shor.hpp"
 #include "bench/Simon.hpp"
+#include "bench/SyndromeMeasurementAndCorrection.hpp"
 #include "bench/Teleportation.hpp"
 #include "bench/VQEAnsatz.hpp"
 #include "bench/WState.hpp"
@@ -602,6 +603,12 @@ template <class Benchmark>
   return analyticReferenceJSON(benchmark.output(), "simon");
 }
 
+[[nodiscard]] Json
+referenceJSON(const SyndromeMeasurementAndCorrection& benchmark) {
+  return analyticReferenceJSON(benchmark.output(),
+                               "syndrome_measurement_and_correction", "0");
+}
+
 [[nodiscard]] Json referenceJSON(const Teleportation& benchmark) {
   return analyticReferenceJSON(benchmark.output(), "teleportation", "0");
 }
@@ -889,6 +896,13 @@ template <>
 void extendSchema<Shor>(llvm::json::Object& properties,
                         llvm::json::Object& /*parameters*/) {
   (*properties.getObject("number"))["not"] =
+      llvm::json::Object{{"multipleOf", 2}};
+}
+
+template <>
+void extendSchema<SyndromeMeasurementAndCorrection>(
+    llvm::json::Object& properties, llvm::json::Object& /*parameters*/) {
+  (*properties.getObject("data_qubits"))["not"] =
       llvm::json::Object{{"multipleOf", 2}};
 }
 
