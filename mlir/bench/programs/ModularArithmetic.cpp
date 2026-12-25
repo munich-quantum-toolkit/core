@@ -15,8 +15,6 @@
 #include "QFTUtils.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
-#include "mlir/Dialect/SCF/IR/SCF.h"
-#include "mlir/IR/Builders.h"
 #include "mlir/IR/ValueRange.h"
 
 #include "llvm/ADT/SmallVector.h"
@@ -84,17 +82,11 @@ void multiplyAccumulate(qc::QCProgramBuilder& builder, Value control,
                         bool inverse) {
   const auto width = bits + 1;
   qft(builder, accumulator, width);
-  auto loop =
-      scf::ForOp::create(builder, builder.getLoc(), builder.indexConstant(0),
-                         builder.indexConstant(bits), builder.indexConstant(1),
-                         ValueRange{multiplier});
-  {
-    OpBuilder::InsertionGuard guard(builder);
-    builder.setInsertionPointToStart(loop.getBody());
-    auto residue = loop.getRegionIterArgs().front();
+  builder.scfFor(0, bits, 1, multiplier, [&](Value i, ValueRange args) {
+    auto residue = args.front();
     SmallVector<Value, 2> controls{
         control,
-        builder.loadQubit(multiplicand, loop.getInductionVar()),
+        builder.loadQubit(multiplicand, i),
     };
     // Controlled modular translations commute when the ancilla starts in zero,
     // so their inverses can consume the residues in the same forward order.
@@ -104,8 +96,8 @@ void multiplyAccumulate(qc::QCProgramBuilder& builder, Value control,
     auto doubled =
         arith::ShLIOp::create(builder, residue, builder.intConstant(1));
     auto next = arith::RemUIOp::create(builder, doubled, modulus);
-    scf::YieldOp::create(builder, builder.getLoc(), ValueRange{next});
-  }
+    return SmallVector<Value>{next};
+  });
   qft(builder, accumulator, width, true);
 }
 

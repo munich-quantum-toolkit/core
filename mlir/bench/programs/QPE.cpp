@@ -17,13 +17,12 @@
 #include "QPEUtils.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
-#include "mlir/Dialect/SCF/IR/SCF.h"
-#include "mlir/IR/Builders.h"
 #include "mlir/IR/Value.h"
 #include "mlir/IR/ValueRange.h"
 #include "mlir/Support/LLVM.h"
 
 #include "llvm/ADT/APInt.h"
+#include "llvm/ADT/SmallVector.h"
 
 #include <bit>
 #include <cstdint>
@@ -64,9 +63,6 @@ iterativeQPE(qc::QCProgramBuilder& builder, const QPE& benchmark) {
       builder.allocClassicalBitRegister(precision, benchmark.output().name);
   builder.x(ancilla);
 
-  auto lower = builder.indexConstant(0);
-  auto upper = builder.indexConstant(precision);
-  auto one = builder.indexConstant(1);
   auto last = builder.indexConstant(precision - 1);
   const auto& phase = benchmark.options().phase;
   const auto denominator = phase.denominator();
@@ -109,49 +105,49 @@ iterativeQPE(qc::QCProgramBuilder& builder, const QPE& benchmark) {
   auto half = builder.floatConstant(0.5);
   auto initialCorrection = builder.floatConstant(0.);
 
-  auto loop = scf::ForOp::create(builder, lower, upper, one,
-                                 ValueRange{initialResidue, initialCorrection});
-  {
-    OpBuilder::InsertionGuard guard(builder);
-    builder.setInsertionPointToStart(loop.getBody());
-    auto index = loop.getInductionVar();
-    auto current = loop.getRegionIterArg(0);
-    auto angle = controlledPhaseAngle(builder, current, denominator);
-    builder.h(query);
-    builder.cp(angle, query, ancilla);
+  builder.scfFor(
+      0, precision, 1, {initialResidue, initialCorrection},
+      [&](Value index, ValueRange args) {
+        auto current = args[0];
+        auto angle = controlledPhaseAngle(builder, current, denominator);
+        builder.h(query);
+        builder.cp(angle, query, ancilla);
 
-    auto phaseCorrection = loop.getRegionIterArg(1);
-    builder.p(phaseCorrection, query);
+        auto phaseCorrection = args[1];
+        builder.p(phaseCorrection, query);
 
-    builder.h(query);
-    auto measured = builder.measure(query, result, index);
-    builder.reset(query);
+        builder.h(query);
+        auto measured = builder.measure(query, result, index);
+        builder.reset(query);
 
-    Value wrap = current;
-    if (shift != 0) {
-      auto wrapBits = builder.intConstant(static_cast<int64_t>(wraps));
-      auto shiftValue = builder.intConstant(shift);
-      auto power = arith::SubIOp::create(builder, last, index);
-      auto powerValue =
-          arith::IndexCastOp::create(builder, builder.getI64Type(), power);
-      // Keep the unused shift operand below 64 for large precisions.
-      auto isLowPower = arith::CmpIOp::create(
-          builder, arith::CmpIPredicate::ule, powerValue, shiftValue);
-      auto boundedPower =
-          arith::AndIOp::create(builder, powerValue, builder.intConstant(63));
-      auto lowWrap = arith::ShRUIOp::create(builder, wrapBits, boundedPower);
-      auto highWrap = arith::ShRUIOp::create(builder, current, shiftValue);
-      wrap = arith::SelectOp::create(builder, isLowPower, lowWrap, highWrap);
-    }
-    auto carried = arith::TruncIOp::create(builder, builder.getI1Type(), wrap);
-    auto correction =
-        arith::SelectOp::create(builder, carried, halfDenominator, integerZero);
-    auto halved = arith::ShRUIOp::create(builder, current, integerOne);
-    auto next = arith::AddIOp::create(builder, halved, correction);
-    auto nextCorrection = detail::advancePhaseCorrection(
-        builder, phaseCorrection, measured, half, firstCorrection);
-    scf::YieldOp::create(builder, ValueRange{next, nextCorrection});
-  }
+        Value wrap = current;
+        if (shift != 0) {
+          auto wrapBits = builder.intConstant(static_cast<int64_t>(wraps));
+          auto shiftValue = builder.intConstant(shift);
+          auto power = arith::SubIOp::create(builder, last, index);
+          auto powerValue =
+              arith::IndexCastOp::create(builder, builder.getI64Type(), power);
+          // Keep the unused shift operand below 64 for large precisions.
+          auto isLowPower = arith::CmpIOp::create(
+              builder, arith::CmpIPredicate::ule, powerValue, shiftValue);
+          auto boundedPower = arith::AndIOp::create(builder, powerValue,
+                                                    builder.intConstant(63));
+          auto lowWrap =
+              arith::ShRUIOp::create(builder, wrapBits, boundedPower);
+          auto highWrap = arith::ShRUIOp::create(builder, current, shiftValue);
+          wrap =
+              arith::SelectOp::create(builder, isLowPower, lowWrap, highWrap);
+        }
+        auto carried =
+            arith::TruncIOp::create(builder, builder.getI1Type(), wrap);
+        auto correction = arith::SelectOp::create(builder, carried,
+                                                  halfDenominator, integerZero);
+        auto halved = arith::ShRUIOp::create(builder, current, integerOne);
+        auto next = arith::AddIOp::create(builder, halved, correction);
+        auto nextCorrection = detail::advancePhaseCorrection(
+            builder, phaseCorrection, measured, half, firstCorrection);
+        return SmallVector<Value>{next, nextCorrection};
+      });
   return {result};
 }
 
