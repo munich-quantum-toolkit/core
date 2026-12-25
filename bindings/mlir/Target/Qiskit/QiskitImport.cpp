@@ -8,7 +8,6 @@
  * Licensed under the MIT License
  */
 
-// Keep the public declaration visible so this definition is type-checked.
 #include "mqt/Compiler/Programs.h"
 #include "mqt/Dialect/CBit/IR/CBitDialect.h"
 #include "mqt/Dialect/CBit/IR/CBitOps.h"

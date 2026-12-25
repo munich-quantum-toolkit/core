@@ -31,7 +31,6 @@ enum class GatePolicy : uint8_t {
 };
 } // namespace openqasm::frontend
 
-// Forward declarations
 class MLIRContext;
 class ModuleOp;
 

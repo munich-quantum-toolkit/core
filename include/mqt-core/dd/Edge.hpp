@@ -54,34 +54,22 @@ template <class Node> struct Edge {
   }
 
   /// Get the static zero terminal
-  ///
-  /// @return the zero terminal
   static constexpr Edge zero() { return terminal(Complex::zero()); }
 
   /// Get the static one terminal
-  ///
-  /// @return the one terminal
   static constexpr Edge one() { return terminal(Complex::one()); }
 
   /// Get a terminal DD with a given edge weight
-  ///
-  /// @param w the edge weight
-  /// @return the terminal DD representing (w)
   [[nodiscard]] static constexpr Edge terminal(const Complex& w) {
     return Edge{Node::getTerminal(), w};
   }
 
   /// Check whether an edge requires tracking.
-  ///
-  /// @param e The edge to check.
-  /// @return Whether the edge requires tracking.
   [[nodiscard]] static constexpr bool trackingRequired(const Edge& e) {
     return !e.isTerminal() || !e.w.isStatic();
   }
 
   /// Check whether this is a terminal
-  ///
-  /// @return whether this is a terminal
   [[nodiscard]] constexpr bool isTerminal() const {
     return Node::isTerminal(p);
   }
@@ -95,15 +83,11 @@ template <class Node> struct Edge {
   [[nodiscard]] llvm::Error checkWidth(size_t width) const;
 
   /// Check whether this is a zero terminal
-  ///
-  /// @return whether this is a zero terminal
   [[nodiscard]] constexpr bool isZeroTerminal() const {
     return isTerminal() && w.exactlyZero();
   }
 
   /// Check whether this is a one terminal
-  ///
-  /// @return whether this is a one terminal
   [[nodiscard]] constexpr bool isOneTerminal() const {
     return isTerminal() && w.exactlyOne();
   }

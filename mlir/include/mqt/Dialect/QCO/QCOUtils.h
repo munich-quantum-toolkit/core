@@ -214,10 +214,6 @@ inline constexpr size_t kMaxDenseMatrixQubits = 10;
 ///
 /// Identical SSA values always match. Otherwise, if both are constants, they
 /// are compared with @ref mqt::PARAMETER_COMPARISON_TOLERANCE.
-///
-/// @param lhs The first parameter value.
-/// @param rhs The second parameter value.
-/// @return true if the values match.
 static bool valuesMatchWithinTolerance(Value lhs, Value rhs) {
   if (lhs == rhs) {
     return true;
@@ -236,14 +232,8 @@ void populateFixedGatePatterns(RewritePatternSet& patterns);
 /// Merge constant angles only when their sum satisfies the arithmetic error
 /// bound in @ref mqt::addConstantAngles. Dynamic parameters have no known
 /// bound.
-///
-/// @tparam OpType The type of the operation to be merged.
-/// @param op The operation instance.
-/// @param rewriter The pattern rewriter.
-/// @return LogicalResult Success or failure of the merge.
 template <typename OpType>
 LogicalResult mergeOneTargetOneParameter(OpType op, PatternRewriter& rewriter) {
-  // Check if the successor is the same operation
   auto nextOp = dyn_cast<OpType>(*op.getOutputQubit(0).user_begin());
   if (!nextOp || op->getBlock() != nextOp->getBlock()) {
     return failure();
@@ -261,7 +251,6 @@ LogicalResult mergeOneTargetOneParameter(OpType op, PatternRewriter& rewriter) {
   auto newParameter = mqt::constantFromScalar(rewriter, op.getLoc(), *sum);
   rewriter.modifyOpInPlace(op, [&] { op->setOperand(1, newParameter); });
 
-  // Replace the second operation with the result of the first operation
   rewriter.replaceOp(nextOp, op.getResult());
   return success();
 }

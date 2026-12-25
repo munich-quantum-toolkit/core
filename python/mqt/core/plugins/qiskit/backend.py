@@ -99,10 +99,6 @@ class QDMIBackend(BackendV2):
     def __init__(self, device: QDMIDevice, provider: QDMIProvider | None = None) -> None:
         """Initialize the backend with a QDMI device wrapper.
 
-        Args:
-            device: QDMI device wrapper.
-            provider: Provider instance that created this backend.
-
         Raises:
             UnsupportedDeviceError: If the device cannot be represented in Qiskit's Target model.
         """
@@ -419,7 +415,6 @@ class QDMIBackend(BackendV2):
                     msg = f"Failed to bind parameters for circuit {idx}: expected a mapping or sequence."
                     raise CircuitValidationError(msg)
 
-            # Validate circuit has no unbound parameters
             if bound_circuit.parameters:
                 params = ", ".join(sorted(p.name for p in bound_circuit.parameters))
                 msg = (

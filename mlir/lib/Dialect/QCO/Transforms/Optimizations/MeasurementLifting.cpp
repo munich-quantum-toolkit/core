@@ -36,11 +36,6 @@ namespace mlir::qco {
 /// @return True if the operation is an inverting gate, false otherwise.
 static bool isInverting(Operation* op) { return isa<XOp, YOp>(op); }
 
-/// This method swaps a gate with a measurement.
-///
-/// @param gate The gate to swap.
-/// @param measurement The measurement to swap.
-/// @param rewriter The used rewriter.
 static void swapGateWithMeasurement(UnitaryOpInterface gate,
                                     MeasureOp measurement,
                                     mlir::PatternRewriter& rewriter) {
@@ -179,7 +174,6 @@ protected:
     auto op = getOperation();
     auto* ctx = &getContext();
 
-    // Define the set of patterns to use.
     RewritePatternSet patterns(ctx);
     patterns.add<LiftMeasurementsAboveControlsPattern,
                  LiftMeasurementsAboveInvertingGatesPattern,

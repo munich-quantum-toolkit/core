@@ -148,17 +148,11 @@ public:
   operator==(const Complex& other) const noexcept = default;
 
   /// Check whether the complex number is exactly equal to zero.
-  ///
-  /// @returns True if the complex number is exactly equal to zero, false
-  /// otherwise.
   [[nodiscard]] constexpr bool exactlyZero() const noexcept {
     return *this == zero();
   }
 
   /// Check whether the complex number is exactly equal to one.
-  ///
-  /// @returns True if the complex number is exactly equal to one, false
-  /// otherwise.
   [[nodiscard]] constexpr bool exactlyOne() const noexcept {
     return *this == one();
   }
@@ -174,9 +168,6 @@ public:
   /// Check whether the complex number is approximately equal to the given
   /// complex number.
   ///
-  /// @param c The complex number to compare to.
-  /// @returns True if the complex number is approximately equal to the given
-  /// complex number, false otherwise.
   /// @see ComplexValue::approximatelyEquals
   [[nodiscard]] bool approximatelyEquals(const Complex& c) const noexcept {
     return *this == c || static_cast<ComplexValue>(*this).approximatelyEquals(
@@ -185,8 +176,6 @@ public:
 
   /// Check whether the complex number is approximately equal to zero.
   ///
-  /// @returns True if the complex number is approximately equal to zero, false
-  /// otherwise.
   /// @see ComplexValue::approximatelyZero
   [[nodiscard]] bool approximatelyZero() const noexcept {
     return exactlyZero() || magnitudes().approximatelyZero();
@@ -217,15 +206,11 @@ public:
                                      int precision = -1) const;
 
   /// Convert the Complex number to an std::complex<fp>.
-  ///
-  /// @returns The std::complex<fp> representation of the Complex number.
   [[nodiscard]] explicit operator std::complex<fp>() const noexcept {
     return {real(), imag()};
   }
 
   /// Convert the Complex number to a ComplexValue.
-  ///
-  /// @returns The ComplexValue representation of the Complex number.
   [[nodiscard]] explicit operator ComplexValue() const noexcept {
     return ComplexValue{real(), imag()};
   }
@@ -273,10 +258,6 @@ private:
 static_assert(sizeof(Complex) == sizeof(void*));
 
 /// Print a complex number to a stream.
-///
-/// @param os The output stream to write to.
-/// @param c The complex number to print.
-/// @returns The output stream.
 llvm::raw_ostream& operator<<(llvm::raw_ostream& os, const Complex& c);
 
 inline ComplexValue operator*(const Complex& c1, const ComplexValue& c2) {

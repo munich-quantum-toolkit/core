@@ -730,7 +730,6 @@ QCProgramBuilder& QCProgramBuilder::dealloc(Value qubit) {
   allocations.qubits[allocation->second] = {};
   allocations.liveQubits.erase(allocation);
 
-  // Create the DeallocOp
   DeallocOp::create(*this, qubit);
 
   return *this;
