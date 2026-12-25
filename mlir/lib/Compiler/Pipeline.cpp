@@ -55,7 +55,6 @@
 #include "llvm/Support/ThreadPool.h"
 #include "llvm/Support/raw_ostream.h"
 
-#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
