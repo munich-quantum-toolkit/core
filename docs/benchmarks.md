@@ -1024,9 +1024,9 @@ flipped $t$ qubits or visited all $n$.
 One round of ideal $ZZ$ measurements on
 [adjacent pairs](https://arxiv.org/abs/2308.08909) gives the syndrome. Starting
 with zero, the cumulative parities of the syndrome bits form either the error
-pattern or its complement. The decoder counts zeros and ones until either occurs
-$t+1$ times. It applies $X$ wherever the parity differs from the majority,
-correcting exactly the qubits that flipped.
+pattern or its complement. The decoder counts ones as it computes each parity.
+If more than $t$ parities are one, it uses the complement. It applies $X$ to
+each qubit in the resulting error pattern.
 
 The circuit undoes the encoding and Bell preparation. The one-bit `result` is
 `0` if the reference and all data qubits measure zero, as they do in ideal
