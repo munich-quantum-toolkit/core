@@ -34,19 +34,14 @@ SmallVector<Value> dj(qc::QCProgramBuilder& builder, const DJ& benchmark) {
 
   builder.x(flag);
   builder.h(flag);
-  builder.scfFor(0, width, 1, [&](Value index) {
-    builder.h(builder.loadQubit(query, index));
-  });
   if (benchmark.options().offset) {
     builder.x(flag);
   }
-  // Index the mask in the loop so the IR operation count stays constant.
   builder.scfFor(0, width, 1, [&](Value index) {
-    builder.scfIf(mask[index],
-                  [&] { builder.cx(builder.loadQubit(query, index), flag); });
-  });
-  builder.scfFor(0, width, 1, [&](Value index) {
-    builder.h(builder.loadQubit(query, index));
+    auto qubit = builder.loadQubit(query, index);
+    builder.h(qubit);
+    builder.scfIf(mask[index], [&] { builder.cx(qubit, flag); });
+    builder.h(qubit);
   });
   builder.measureQubitRegister(query, result, width);
   return {result};

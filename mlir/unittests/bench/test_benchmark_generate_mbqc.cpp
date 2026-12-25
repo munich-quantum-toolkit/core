@@ -36,7 +36,7 @@ namespace mqt::bench {
 using ::mqt::test::value;
 
 TEST(GenerateProgramTest, CorrectsEveryMBQCMeasurementBranch) {
-  for (const size_t qubits : {5U, 7U}) {
+  for (const size_t qubits : {5U, 6U, 7U}) {
     SCOPED_TRACE(qubits);
     auto program =
         value(test::generateQCO(value(MBQC::create({.qubits = qubits}))));

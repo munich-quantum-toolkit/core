@@ -38,13 +38,13 @@ SmallVector<Value> mbqc(qc::QCProgramBuilder& builder, const MBQC& benchmark) {
   auto one = builder.indexConstant(1);
   auto input = builder.loadQubit(cluster, builder.indexConstant(0));
 
-  builder.scfFor(0, size, 1,
-                 [&](Value i) { builder.h(builder.loadQubit(cluster, i)); });
+  builder.h(input);
   builder.s(input);
   builder.scfFor(one, size, one, [&](Value i) {
+    auto current = builder.loadQubit(cluster, i);
+    builder.h(current);
     auto previous = arith::SubIOp::create(builder, i, one);
-    builder.cz(builder.loadQubit(cluster, previous),
-               builder.loadQubit(cluster, i));
+    builder.cz(current, builder.loadQubit(cluster, previous));
   });
 
   const auto measureAdaptively = [&](Value index, double angle, Value flip) {
@@ -67,26 +67,32 @@ SmallVector<Value> mbqc(qc::QCProgramBuilder& builder, const MBQC& benchmark) {
                               zCorrection);
   auto xCorrection = arith::XOrIOp::create(builder, s2, s4);
 
-  // Each additional measurement implements H Rz(π/4). The incoming X
-  // correction flips the angle. H exchanges the X and Z corrections.
-  auto first = builder.indexConstant(4);
   auto last = builder.indexConstant(size - 1);
-  auto corrections = scf::ForOp::create(
-      builder, first, last, one, ValueRange{xCorrection, zCorrection},
-      [&](OpBuilder& b, Location loc, Value i, ValueRange args) {
-        auto bit = measureAdaptively(i, std::numbers::pi / 4., args[0]);
-        auto x = arith::XOrIOp::create(builder, args[1], bit);
-        scf::YieldOp::create(b, loc, ValueRange{x, args[0]});
-      });
   auto output = builder.loadQubit(cluster, last);
-  builder.scfIf(corrections.getResult(0), [&] { builder.x(output); });
-  builder.scfIf(corrections.getResult(1), [&] { builder.z(output); });
+  const auto correct = [&](Value x, Value z) {
+    builder.scfIf(x, [&] { builder.x(output); });
+    builder.scfIf(z, [&] { builder.z(output); });
+  };
+  if (size == 5) {
+    correct(xCorrection, zCorrection);
+  } else {
+    // Each H Rz(π/4) step flips the angle for X and swaps the corrections.
+    auto first = builder.indexConstant(4);
+    auto corrections = scf::ForOp::create(
+        builder, first, last, one, ValueRange{xCorrection, zCorrection},
+        [&](OpBuilder& b, Location loc, Value i, ValueRange args) {
+          auto bit = measureAdaptively(i, std::numbers::pi / 4., args[0]);
+          auto x = arith::XOrIOp::create(builder, args[1], bit);
+          scf::YieldOp::create(b, loc, ValueRange{x, args[0]});
+        });
+    correct(corrections.getResult(0), corrections.getResult(1));
 
-  // Undo the target rotation and the preparation.
-  builder.scfFor(first, last, one, [&](Value) {
-    builder.h(output);
-    builder.rz(-std::numbers::pi / 4., output);
-  });
+    // Undo the additional rotations.
+    builder.scfFor(first, last, one, [&](Value) {
+      builder.h(output);
+      builder.rz(-std::numbers::pi / 4., output);
+    });
+  }
   builder.rx(-std::numbers::pi / 6., output);
   builder.rz(-std::numbers::pi / 3., output);
   builder.rx(-std::numbers::pi / 4., output);
