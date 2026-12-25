@@ -1570,6 +1570,12 @@ qubit[2] q;
 qubit[3] r;
 cx q, r;
 )qasm";
+  constexpr llvm::StringLiteral mismatchedAliasBroadcast = R"qasm(
+OPENQASM 3.1;
+qubit[3] r;
+let pair = $0 ++ $1;
+cx r, pair;
+)qasm";
   constexpr llvm::StringLiteral overflowingControlCount = R"qasm(
 OPENQASM 3.1;
 qubit q;
@@ -1592,13 +1598,13 @@ mcx q[a], q[b], q[c], q[d];
       zeroControlResult.diagnostics.front().message.find("must be positive"),
       std::string::npos);
 
-  auto mismatchedBroadcastResult =
-      openqasm::frontend::analyzeOpenQASM(mismatchedBroadcast);
-  ASSERT_FALSE(mismatchedBroadcastResult);
-  ASSERT_FALSE(mismatchedBroadcastResult.diagnostics.empty());
-  EXPECT_NE(
-      mismatchedBroadcastResult.diagnostics.front().message.find("same width"),
-      std::string::npos);
+  for (const auto source : {mismatchedBroadcast, mismatchedAliasBroadcast}) {
+    auto result = openqasm::frontend::analyzeOpenQASM(source);
+    ASSERT_FALSE(result);
+    ASSERT_FALSE(result.diagnostics.empty());
+    EXPECT_NE(result.diagnostics.front().message.find("same width"),
+              std::string::npos);
+  }
 
   auto overflowingControlCountResult =
       openqasm::frontend::analyzeOpenQASM(overflowingControlCount);

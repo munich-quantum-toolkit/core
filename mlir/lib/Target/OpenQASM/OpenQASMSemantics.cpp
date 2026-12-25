@@ -6247,10 +6247,12 @@ private:
         return failure();
       }
       // Registers and slices are nonempty, even when they have only one lane.
+      // An alias can start with a scalar or hardware qubit.
       const auto& first = selection.front();
-      const bool registerOperand = !operand.index &&
-                                   first.kind == QubitReferenceKind::Register &&
-                                   !program.registers[first.symbol].isScalar;
+      const bool registerOperand =
+          !operand.index && (operand.slice || selection.size() > 1 ||
+                             (first.kind == QubitReferenceKind::Register &&
+                              !program.registers[first.symbol].isScalar));
       if (registerOperand) {
         if (registerWidth && *registerWidth != selection.size()) {
           return fail(call.location,

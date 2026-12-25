@@ -201,6 +201,17 @@ output bit[5] out;
 out = measure chunks;
 )qasm",
                          "10111");
+  expectOpenQASMSampling(R"qasm(OPENQASM 3.1;
+qubit first;
+qubit[2] rest;
+qubit[3] targets;
+let mixed = first ++ rest;
+x mixed;
+cx mixed, targets;
+output bit[3] out;
+out = measure targets;
+)qasm",
+                         "111");
 }
 
 TEST(OpenQASMExecutionTest, ExecutesMeasurementDependentArithmetic) {
