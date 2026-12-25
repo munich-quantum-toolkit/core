@@ -12,6 +12,7 @@
 #include "mqt/Compiler/QDMIAdapter.h"
 #include "mqt/Compiler/Target.h"
 #include "mqt/Compiler/TargetEnvironment.h"
+#include "mqt/Dialect/MQT/IR/QubitLayout.h"
 #include "mqt/Dialect/QC/Builder/QCProgramBuilder.h"
 #include "mqt/Dialect/QIR/Utils/QIRNames.h"
 
@@ -34,6 +35,7 @@
 #include <string>
 #include <utility>
 #include <variant>
+#include <vector>
 
 using namespace mlir;
 
@@ -489,4 +491,185 @@ TEST(IQMJSONPipelineTest, RejectsUnsupportedTimingSitesAndPredicates) {
         CompiledProgram::serialize(std::move(qc), makeIQMEnvironment());
     EXPECT_TRUE(llvm::errorToBool(program.takeError()));
   }
+}
+
+static TargetEnvironment
+garnetSubset(std::optional<std::vector<CompilerTarget::Coupling>> routes) {
+  using Site = CompilerTarget::Site;
+  using Capability = CompilerTarget::OperationCapability;
+  std::vector<Site> sites;
+  for (const int q : {3, 8, 13, 9, 4, 5}) {
+    sites.push_back(
+        llvm::cantFail(Site::create(q - 1, "QB" + std::to_string(q))));
+  }
+  const auto target = llvm::cantFail(CompilerTarget::create(
+      std::move(sites),
+      CompilerTarget::Connectivity::fromCouplings(
+          {{2, 3}, {2, 7}, {3, 4}, {3, 8}, {7, 8}, {7, 12}}),
+      CompilerTarget::NativeOperations::fromOperations({
+          llvm::cantFail(Capability::create("r", 1, 2)),
+          llvm::cantFail(Capability::create("cz", 2, 0)),
+          llvm::cantFail(Capability::create("measure", 1, 0)),
+      }),
+      std::nullopt, "IQM Garnet subset", std::nullopt, std::move(routes)));
+  return {target, llvm::cantFail(PayloadSpecification::forProgramFormat(
+                      ProgramFormat::IQMJSON))};
+}
+
+static std::vector<CompilerTarget::Coupling> garnetRoutes() {
+  std::vector<CompilerTarget::Coupling> routes;
+  for (const auto& group : {std::vector{3, 4, 5, 9}, std::vector{8, 13}}) {
+    for (const int src : group) {
+      for (const int dst : group) {
+        routes.emplace_back(src - 1, dst - 1);
+      }
+    }
+  }
+  return routes;
+}
+
+TEST(IQMJSONPipelineTest, ChecksEveryDriveInAFeedbackBranch) {
+  const auto calibrated = garnetSubset(garnetRoutes());
+  for (const int drive : {8, 7}) {
+    // QB3 can reach QB4 and QB9, but not QB8.
+    auto circuit = llvm::cantFail(QCProgram::fromOpenQASMString(
+        std::string("OPENQASM 3.0; bit b; b = measure $2; "
+                    "if (b) { r(1,0) $3; r(2,0) $") +
+        std::to_string(drive) + "; }"));
+    auto result = CompiledProgram::serialize(std::move(circuit), calibrated);
+    if (drive == 8) {
+      ASSERT_TRUE(static_cast<bool>(result))
+          << llvm::toString(result.takeError());
+      EXPECT_EQ(llvm::StringRef(result->payload()).count("\"cc_prx\""), 2U);
+    } else {
+      EXPECT_TRUE(llvm::errorToBool(result.takeError()));
+    }
+  }
+}
+
+TEST(IQMJSONPipelineTest, PlacesMultipleDrivesTogetherWithQuantumGates) {
+  // The first four sites span two signal groups. Only one can drive three
+  // other qubits. Exercise the deterministic start with a single trial.
+  const auto env = garnetSubset(garnetRoutes());
+  auto circuit = llvm::cantFail(QCProgram::fromOpenQASMString(R"qasm(
+    OPENQASM 3.0;
+    include "stdgates.inc";
+    qubit[4] q;
+    bit[4] b;
+    r(1,0) q[0]; r(1,0) q[1];
+    cz q[0], q[1];
+    b[0] = measure q[0];
+    if (!b[0]) { r(1,0) q[1]; r(1,0) q[2]; r(1,0) q[3]; }
+    b[1] = measure q[1]; b[2] = measure q[2]; b[3] = measure q[3];
+  )qasm"));
+  auto compiled = CompiledProgram::compile(std::move(circuit), env,
+                                           {.mapping = {.trials = 1}});
+  ASSERT_TRUE(static_cast<bool>(compiled))
+      << llvm::toString(compiled.takeError());
+  const llvm::StringRef json = compiled->payload();
+  EXPECT_EQ(json.count("\"cc_prx\""), 3U);
+  EXPECT_EQ(json.count("\"cz\""), 1U);
+  EXPECT_FALSE(json.contains("\"QB8\""));
+  EXPECT_FALSE(json.contains("\"QB13\""));
+}
+
+TEST(IQMJSONPipelineTest, CompilesFeedbackWithCalibratedRoutes) {
+  using Route = CompilerTarget::Coupling;
+  const auto routes = garnetRoutes();
+  const auto logical = llvm::cantFail(QCProgram::fromOpenQASMString(R"qasm(
+    OPENQASM 3.0;
+    qubit[2] q;
+    bit[2] b;
+    r(1, 0) q[0];
+    b[0] = measure q[0];
+    if (b[0]) { r(2, 0) q[1]; }
+    b[1] = measure q[1];
+  )qasm"));
+  const auto fixed = llvm::cantFail(QCProgram::fromOpenQASMString(R"qasm(
+    OPENQASM 3.0;
+    bit[2] b;
+    r(1, 0) $2;
+    b[0] = measure $2;
+    if (b[0]) { r(2, 0) $7; }
+    b[1] = measure $7;
+  )qasm"));
+  auto unknown = garnetSubset(std::nullopt);
+  auto absent = garnetSubset(std::vector<Route>{});
+  EXPECT_TRUE(llvm::errorToBool(
+      CompiledProgram::compile(logical.copy(), unknown).takeError()));
+  EXPECT_TRUE(llvm::errorToBool(
+      CompiledProgram::compile(logical.copy(), absent).takeError()));
+  const auto calibrated = garnetSubset(routes);
+  auto fanout = CompiledProgram::compile(
+      llvm::cantFail(QCProgram::fromOpenQASMString(R"qasm(
+        OPENQASM 3.0;
+        qubit[2] q;
+        bit[2] b;
+        b[0] = measure q[0];
+        if (b[0]) { r(1, 0) q[0]; }
+        if (b[0]) { r(2, 0) q[1]; } else { r(0.5, 0) q[1]; }
+        b[1] = measure q[1];
+      )qasm")),
+      calibrated);
+  ASSERT_TRUE(static_cast<bool>(fanout)) << llvm::toString(fanout.takeError());
+  const auto circuit = llvm::cantFail(llvm::json::parse(fanout->payload()));
+  const auto& ops = *circuit.getAsObject()->getArray("instructions");
+  ASSERT_EQ(ops.size(), 5U);
+  // The second drive needs one correction on top of the unconditional arm.
+  EXPECT_EQ(ops[2].getAsObject()->getString("name"), "prx");
+  EXPECT_EQ(ops[2].getAsObject()->getObject("args")->getNumber("angle"), 0.5);
+  const auto correction =
+      ops[3].getAsObject()->getObject("args")->getNumber("angle");
+  ASSERT_TRUE(correction);
+  EXPECT_DOUBLE_EQ(*correction, 1.5);
+  for (auto i : {1U, 3U}) {
+    EXPECT_EQ(ops[i].getAsObject()->getString("name"), "cc_prx");
+    EXPECT_EQ(
+        ops[i].getAsObject()->getObject("args")->getString("feedback_key"),
+        ops.front().getAsObject()->getObject("args")->getString("key"));
+  }
+  const auto negativeFeedback =
+      llvm::cantFail(QCProgram::fromOpenQASMString(R"qasm(
+    OPENQASM 3.0;
+    qubit[2] q;
+    bit[2] b;
+    r(1, 0) q[0];
+    b[0] = measure q[0];
+    if (!b[0]) { r(2, 0) q[1]; } else { r(1, 0.5) q[1]; }
+    b[1] = measure q[1];
+  )qasm"));
+  // Staged compilation must leave only positive controls for serialization.
+  auto staged = negativeFeedback.copy().intoQCO();
+  ASSERT_TRUE(succeeded(staged));
+  ASSERT_TRUE(succeeded(staged->runPassPipeline(
+      "mqt-target-prepare,legalize-qco-control-flow,place-and-route,"
+      "mqt-target-finalize",
+      {}, &calibrated, true)));
+  auto placedQC = std::move(*staged).intoQC();
+  ASSERT_TRUE(succeeded(placedQC));
+  auto serialized =
+      CompiledProgram::serialize(std::move(*placedQC), calibrated);
+  ASSERT_TRUE(static_cast<bool>(serialized))
+      << llvm::toString(serialized.takeError());
+  EXPECT_EQ(llvm::StringRef(serialized->payload()).count("\"cc_prx\""), 2U);
+
+  EXPECT_TRUE(llvm::errorToBool(
+      CompiledProgram::compile(fixed.copy(), calibrated).takeError()));
+  // The first adjacent pair (QB3, QB8) has no feedback route. The
+  // optimized QCO layout must resolve this before serialization.
+  auto optimized = runDefaultPipeline(logical.copy(),
+                                      ProgramFormat::QCOOptimized, calibrated);
+  ASSERT_TRUE(static_cast<bool>(optimized))
+      << llvm::toString(optimized.takeError());
+  auto placed = std::get<QCOProgram>(*optimized).module();
+  const auto layout =
+      mlir::mqt::QubitLayout::fromAttr(placed->getAttr(mlir::mqt::kLayoutAttr),
+                                       [&] { return placed.emitError(); });
+  ASSERT_TRUE(succeeded(layout));
+  ASSERT_TRUE(layout->sites);
+  ASSERT_GE(layout->initial.size(), 2);
+  const Route assigned{layout->sites->at(layout->initial[0]),
+                       layout->sites->at(layout->initial[1])};
+  EXPECT_TRUE(llvm::is_contained(routes, assigned));
+  EXPECT_NE(assigned.first, assigned.second);
 }

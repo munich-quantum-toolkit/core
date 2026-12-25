@@ -523,8 +523,14 @@ TEST(CompilerQDMIAdapterTest,
         mlir::payloadSpecificationForProgramFormat(formats.back()));
     EXPECT_TRUE(environment.payloadSpecification().optionalCapabilitiesKnown());
     EXPECT_EQ(environment.payloadSpecification().format(), baseline.format());
-    EXPECT_EQ(environment.payloadSpecification().capabilities(),
-              baseline.capabilities());
+    if (formats.back() == QDMI_PROGRAM_FORMAT_IQMJSON) {
+      // DDSIM supports general branches but reports no physical IQM routes.
+      EXPECT_FALSE(environment.target().feedbackRoutes());
+      EXPECT_TRUE(environment.payloadSpecification().capabilities().empty());
+    } else {
+      EXPECT_EQ(environment.payloadSpecification().capabilities(),
+                baseline.capabilities());
+    }
     formats.pop_back();
   }
   EXPECT_TRUE(
@@ -2700,7 +2706,7 @@ TEST(CompilerQDMIAdapterTest, SubmitsCompatibleProgramsTogether) {
   }
 }
 
-TEST(CompilerQDMIAdapterTest, RejectsInvalidDevicePayloadMetadata) {
+TEST(CompilerQDMIAdapterTest, ReadsDevicePayloadMetadata) {
   const auto device = openTwoQubitDdsimDevice();
   auto* api =
       &const_cast<qdmi::DeviceAPI&>(static_cast<QDMI_Device>(device)->api());
@@ -2747,10 +2753,37 @@ TEST(CompilerQDMIAdapterTest, RejectsInvalidDevicePayloadMetadata) {
   metadata =
       R"({"schema":"mqt.payload-capabilities.v1","capabilities":[],"dt":5e-10})";
   EXPECT_EQ(llvm::cantFail(mlir::compilerTargetFromDevice(device)).dt(), 5e-10);
+  for (
+      const auto* invalid : {
+          R"({"schema":"mqt.payload-capabilities.v1","capabilities":[],"feedback_routes":1})",
+          R"({"schema":"mqt.payload-capabilities.v1","capabilities":[],"feedback_routes":[[0]]})",
+          R"({"schema":"mqt.payload-capabilities.v1","capabilities":[],"feedback_routes":[[0,"1"]]})",
+          R"({"schema":"mqt.payload-capabilities.v1","capabilities":[],"feedback_routes":[[0,2]]})",
+      }) {
+    metadata = invalid;
+    EXPECT_TRUE(
+        llvm::errorToBool(mlir::compilerTargetFromDevice(device).takeError()));
+  }
+  metadata =
+      R"({"schema":"mqt.payload-capabilities.v1","capabilities":[],"feedback_routes":[]})";
+  auto empty = llvm::cantFail(mlir::compilerTargetFromDevice(device));
+  ASSERT_TRUE(empty.feedbackRoutes());
+  EXPECT_TRUE(empty.feedbackRoutes()->empty());
+  metadata =
+      R"({"schema":"mqt.payload-capabilities.v1","capabilities":[{"id":"forward-branching"}],"feedback_routes":[[1,0],[1,1]]})";
+  auto directed = llvm::cantFail(
+      mlir::targetEnvironmentFromDevice(device, QDMI_PROGRAM_FORMAT_QASM3));
+  auto routes = directed.target().feedbackRoutes();
+  ASSERT_TRUE(routes);
+  const std::vector<CompilerTarget::Coupling> expected{{1, 0}, {1, 1}};
+  EXPECT_TRUE(llvm::equal(*routes, expected));
+  EXPECT_TRUE(directed.target().hasFeedbackRoute(1, 0));
+  EXPECT_FALSE(directed.target().hasFeedbackRoute(0, 1));
   metadata = {};
   const auto environment = llvm::cantFail(
       mlir::targetEnvironmentFromDevice(device, QDMI_PROGRAM_FORMAT_QASM3));
   EXPECT_TRUE(environment.payloadSpecification().capabilities().empty());
+  EXPECT_FALSE(environment.target().feedbackRoutes());
   auto conditional = parseQC("OPENQASM 3; include \"stdgates.inc\"; bit[1] c; "
                              "c[0] = measure $0; if (c[0]) { x $1; }");
   auto rejected =
@@ -2810,6 +2843,25 @@ result = measure q[2];
 TEST(CompilerQDMIAdapterTest, AppliesDevicePayloadConstraints) {
   const auto baseline = llvm::cantFail(
       mlir::payloadSpecificationForProgramFormat(QDMI_PROGRAM_FORMAT_QASM3));
+  const auto iqm = llvm::cantFail(
+      mlir::payloadSpecificationForProgramFormat(QDMI_PROGRAM_FORMAT_IQMJSON));
+  for (
+      const auto& metadata : {
+          FEEDBACK_CAPABILITIES.str(),
+          std::string{
+              R"({"schema":"mqt.payload-capabilities.v1","capabilities":[{"id":"forward-branching"}],"feedback_routes":[]})"},
+          std::string{
+              R"({"schema":"mqt.payload-capabilities.v1","capabilities":[],"feedback_routes":[[0,1]]})"},
+      }) {
+    const auto spec =
+        llvm::cantFail(mlir::parsePayloadCapabilities(metadata, iqm));
+    EXPECT_TRUE(spec.capabilities().empty());
+  }
+  const auto native = llvm::cantFail(mlir::parsePayloadCapabilities(
+      R"({"schema":"mqt.payload-capabilities.v1","capabilities":[{"id":"forward-branching"}],"feedback_routes":[[0,1]]})",
+      iqm));
+  ASSERT_EQ(native.capabilities().size(), 1U);
+  EXPECT_EQ(native.capabilities().front().constraints.size(), 4U);
   auto restricted =
       mlir::parsePayloadCapabilities(FEEDBACK_CAPABILITIES, baseline);
   ASSERT_TRUE(static_cast<bool>(restricted));
@@ -2837,6 +2889,7 @@ TEST(CompilerQDMIAdapterTest, AppliesDevicePayloadConstraints) {
           R"({"schema":"mqt.payload-capabilities.v1","capabilities":[],"dt":0})",
           R"({"schema":"mqt.payload-capabilities.v1","capabilities":null})",
           R"({"schema":"mqt.payload-capabilities.v1","capabilities":[null]})",
+          R"({"schema":"mqt.payload-capabilities.v1","capabilities":[{"id":"forward-branching"}],"feedback_routes":[null]})",
           R"({"schema":"mqt.payload-capabilities.v1","capabilities":[{"id":"forward-branching","value":-1}]})",
           R"({"schema":"mqt.payload-capabilities.v1","capabilities":[{"id":"forward-branching","constraints":[]}]})",
           R"({"schema":"mqt.payload-capabilities.v1","capabilities":[{"id":"forward-branching","constraints":{"requires-register-equality":0}}]})",

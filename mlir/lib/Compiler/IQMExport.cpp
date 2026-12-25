@@ -334,6 +334,18 @@ static LogicalResult emitInstruction(Operation* op,
                              : "target does not support ")
            << name;
   }
+  StringRef feedbackQubit;
+  if (feedback != nullptr) {
+    auto source = feedback->measure.getQubit().getDefiningOp<qc::StaticOp>();
+    const CompilerTarget::Coupling route{
+        static_cast<CompilerTarget::SiteId>(source.getIndex()), sites.front()};
+    feedbackQubit = names.at(route.first);
+    if (target.feedbackRoutes() &&
+        !target.hasFeedbackRoute(route.first, route.second)) {
+      return op->emitError("target has no feedback route from ")
+             << feedbackQubit << " to " << names.at(route.second);
+    }
+  }
   os.object([&] {
     os.attribute("name", name);
     os.attributeArray("locus", [&] {
@@ -346,12 +358,8 @@ static LogicalResult emitInstruction(Operation* op,
         real(os, "angle", *angle);
         real(os, "phase", *phase);
         if (feedback != nullptr) {
-          auto source =
-              feedback->measure.getQubit().getDefiningOp<qc::StaticOp>();
           os.attribute("feedback_key", feedback->key);
-          os.attribute(
-              "feedback_qubit",
-              names.at(static_cast<CompilerTarget::SiteId>(source.getIndex())));
+          os.attribute("feedback_qubit", feedbackQubit);
         }
       } else if (duration) {
         real(os, "duration", *duration);

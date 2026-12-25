@@ -337,8 +337,11 @@ A target describes supported angles. Check the mapped circuit against
 `target.instruction_supported()` when using a transpiler that can emit other
 angles for fixed or bounded rotations.
 
-QDMI target snapshots omit `cc_prx` and `measure_ff`. They do not describe which
-IQM drive channels can react to a given measurement.
+QDMI target snapshots keep feedback separate from the gate list.
+`CompilerTarget.feedback_routes` lists ordered pairs of physical site IDs. The
+first site supplies a measurement and the second can react to it. `None` means
+the routes are unknown. An empty list means no routes are available. A CZ
+coupling does not establish a feedback route.
 
 Use `CompilerTarget.SiteTuple` to attach duration or fidelity to a placement;
 plain tuples represent placements without calibration. A native operation on two
@@ -1087,13 +1090,28 @@ device's optional `dt` field. If neither supplies a sample period, use SI units.
 Calibration durations have a separate unit. Reset and delay must be available on
 the selected sites, including in preplaced circuits.
 
-For real-time feedback, a single measurement can control several PRX rotations.
-Each rotation runs when the measured bit is one. The exporter uses the
-measurement key and source qubit to identify the feedback signal. An else
-branch, a condition on zero or a combination of bits fails export. The IQM
-compiler checks feedback routes, timing and reset availability. Automatic
-placement requires target support for these operations. A CZ coupling does not
-establish a feedback route.
+For real-time feedback, use `compile_program` with a target that reports
+feedback routes and supports single-bit branches. With Qiskit, use
+`backend.run(backend.compile(circuit))` for circuits containing `if_test`. The
+[CUDA-Q Python endpoint](../qdmi/cudaq.md) supports terminal sampling.
+
+IQM applies `cc_prx` when the measured bit is one. For each driven qubit, the
+compiler emits the rotation for zero followed by a conditional correction that
+produces the rotation for one. It combines the correction into the shortest
+sequence found by native synthesis. Two rotations about the same axis need only
+their angle difference as the correction. Both arms must synthesize to constant
+PRX rotations. Conditions combining bits are unsupported.
+
+One routing trial starts with the readout sites that can reach the most drives.
+Each candidate must satisfy the directed routes at the point of use. A SWAP
+moves the state while the signal stays at the measurement site. A limited trial
+budget can miss a feasible placement.
+
+For preplaced circuits, `serialize_program` requires native PRX rotations
+conditioned on a preceding measurement being one. Multiple rotations may share a
+branch. The exporter checks known feedback routes and identifies each signal by
+the measurement key and source qubit. IQM checks timing and simultaneous use of
+feedback signals.
 
 QDMI-on-IQM returns one bit per measurement in circuit order. For example, if a
 circuit measures twice into the same bit, only the second result belongs in the
@@ -1237,6 +1255,19 @@ format's capabilities; absent capabilities are unavailable. Without recognized
 metadata, control flow and classical assignment are disabled. Unknown schemas
 are ignored, and malformed recognized metadata is rejected. See the
 [temporary property slots](../qdmi/driver.md#temporary-compiler-metadata).
+
+The optional top-level `feedback_routes` array describes the physical routes for
+this session. Each entry is a pair of integer `QDMI_SITE_PROPERTY_INDEX` values
+in measurement-to-drive order. Both sites must exist in the snapshot. Order
+among pairs and duplicate entries have no effect. Report a self-route explicitly
+when the measured site can react to its own signal. The reverse route must
+appear separately if supported.
+
+An omitted table leaves the routes unknown. An empty table rules out all routes.
+For IQM JSON, automatic feedback requires a nonempty table and the
+`forward-branching` capability. Other formats can provide general branching
+without a route table. A route makes no guarantee about timing or how many
+signals can be active together.
 
 For example, a device supporting only unnested register comparisons can report:
 

@@ -1139,13 +1139,19 @@ TEST(CompilerTargetTest, RoundTripsSupportedTargetStates) {
                            NativeOperations::unrestricted())),
       valid(Target::create(2, Connectivity::fromCouplings({{0, 1}}),
                            NativeOperations::fromOperations({}), std::nullopt,
-                           std::nullopt, 2e-9)),
+                           std::nullopt, 2e-9,
+                           std::vector<Target::Coupling>{{1, 0}, {1, 1}})),
+      valid(Target::create(2, Connectivity::allToAll(),
+                           NativeOperations::unrestricted(), std::nullopt,
+                           std::nullopt, std::nullopt,
+                           std::vector<Target::Coupling>{})),
   };
 
   for (const auto& target : targets) {
     const auto attribute = target.materialize(context);
     const auto reconstructed = valid(Target::create(attribute));
     EXPECT_EQ(reconstructed.dt(), target.dt());
+    EXPECT_EQ(reconstructed.feedbackRoutes(), target.feedbackRoutes());
     EXPECT_EQ(reconstructed.materialize(context), attribute);
   }
 
@@ -1160,11 +1166,12 @@ TEST(CompilerTargetTest, RoundTripsSupportedTargetStates) {
       mlir::mqt::SiteAttr::get(&context, 0, {}, std::nullopt, std::nullopt);
   const auto secondSite =
       mlir::mqt::SiteAttr::get(&context, 1, {}, std::nullopt, std::nullopt);
-  expectInvalid(Target::create(mlir::mqt::CompilationTargetAttr::get(
-                    &context, {}, {site, secondSite}, {},
-                    mlir::mqt::ConnectivityKind::Explicit, {},
-                    mlir::mqt::NativeOperationsKind::Unrestricted, {}, {}, {})),
-                "Compiler target topology must be connected");
+  expectInvalid(
+      Target::create(mlir::mqt::CompilationTargetAttr::get(
+          &context, {}, {site, secondSite}, {},
+          mlir::mqt::ConnectivityKind::Explicit, {},
+          mlir::mqt::NativeOperationsKind::Unrestricted, {}, {}, {}, {})),
+      "Compiler target topology must be connected");
 }
 
 TEST(CompilerTargetTest, EnforcesExactOrderedOperationApplicability) {

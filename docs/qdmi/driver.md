@@ -398,3 +398,5 @@ The device property `CUSTOM3` carries the `mqt.payload-capabilities.v1` JSON
 object. Device execution capabilities are opt-in: a program format alone does
 not enable control flow or classical assignment. DDSIM advertises its supported
 capabilities; hardware-only SC models do not accept programs for execution.
+Devices can also supply directed measurement-to-drive pairs in the optional
+[`feedback_routes` field](../mlir/target_compilation.md#temporary-qdmi-execution-capabilities).

@@ -14,6 +14,7 @@
 #include "mqt/Compiler/TargetEnvironment.h"
 #include "mqt/Dialect/CBit/IR/CBitDialect.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
+#include "mqt/Dialect/MQT/IR/PayloadVersion.h"
 #include "mqt/Dialect/MQT/IR/QubitLayout.h"
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
@@ -400,6 +401,22 @@ static FailureOr<Wires> applyPlacement(Region& body,
   return staticQubits;
 }
 
+// Prefer readout sites that can reach many drives in one ordinary trial.
+// The route check still uses the directed pairs after every SWAP.
+static Layout<QubitIndex> feedbackStart(const CompilerTarget& target) {
+  SmallVector<size_t> fanout(target.numSites());
+  for (const auto& route : *target.feedbackRoutes()) {
+    ++fanout[*target.vertexForSite(route.first)];
+  }
+  auto order = llvm::to_vector(llvm::seq<QubitIndex>(target.numSites()));
+  llvm::sort(order, [&](auto a, auto b) {
+    return fanout[a] == fanout[b]
+               ? target.siteForVertex(a) < target.siteForVertex(b)
+               : fanout[a] > fanout[b];
+  });
+  return Layout<QubitIndex>::fromMapping(order);
+}
+
 LogicalResult placeOnSites(func::FuncOp entry, const CompilerTarget& target,
                            DenseMap<Value, size_t> sites) {
   if (!sites.empty() && (failed(mqt::verifyEntryBlockQuantumAllocations(
@@ -686,6 +703,7 @@ private:
     unsigned frontStride = 0;
     Streams streams;
     BlockPlan plan;
+    bool feedback = false;
     std::deque<Matrix2x2> singles;
 
     [[nodiscard]] bool areAdjacent(size_t a, size_t b) const {
@@ -798,7 +816,33 @@ private:
       return {std::numeric_limits<size_t>::max(), swaps};
     }
 
+    // A SWAP moves quantum state, but the signal stays at the readout site.
+    [[nodiscard]] bool canDrive(const Section& section,
+                                const CompilerTarget& target) const {
+      auto bit = cast<IfOp>(section.control).getCondition();
+      const auto source = measured.find(bit.getDefiningOp());
+      if (source == measured.end()) {
+        return false;
+      }
+      for (const auto& arm : section.regions) {
+        for (const auto& range : arm.sections.front().ranges) {
+          if (!target.hasFeedbackRoute(
+                  target.siteForVertex(source->second),
+                  target.siteForVertex(layout.getHardwareIndex(range.wire)))) {
+            return false;
+          }
+        }
+      }
+      return true;
+    }
+
+    static constexpr Score INVALID_ROUTE{std::numeric_limits<size_t>::max(),
+                                         std::numeric_limits<size_t>::max()};
+
     Score score(size_t swaps) {
+      if (!validFeedback) {
+        return INVALID_ROUTE;
+      }
       return (costs ? costs->score() : std::nullopt).value_or(swapScore(swaps));
     }
 
@@ -810,6 +854,8 @@ private:
 
     Wires wires;
     Layout<QubitIndex> layout;
+    DenseMap<Operation*, size_t> measured;
+    bool validFeedback = true;
     std::optional<NativeCostTracker> costs;
     std::optional<Score> limit;
     Focus focus = Focus::Pair;
@@ -1271,6 +1317,12 @@ private:
               if (Direction == WireDirection::Forward && terminal) {
                 continue;
               }
+              if constexpr (Direction == WireDirection::Forward &&
+                            Mode == RoutingMode::Cold) {
+                if (env.feedback && isa<MeasureOp>(op)) {
+                  state.measured[op] = site;
+                }
+              }
               if (state.costs) {
                 if (const auto* single =
                         dyn_cast_if_present<const Matrix2x2*>(cost)) {
@@ -1540,12 +1592,20 @@ protected:
             llvm::seq(target.numSites()),
             [&](size_t site) { return target.explicitNeighbours(site); }),
     };
+    env.feedback =
+        targetAnalysis.environment().payloadSpecification().format().id ==
+            mqt::IQM_JSON_FORMAT_ID &&
+        target.feedbackRoutes() && !func.getOps<IfOp>().empty();
     auto starts = prepareRouting(func, computation->wires, env);
     if (failed(starts)) {
       return signalPassFailure();
     }
     SmallVector<Trial, 0> runners;
     auto winner = generateLayout(std::move(*starts), func, env, runners);
+    if (env.feedback && winner.score == RoutingState::INVALID_ROUTE) {
+      func.emitError("no placement found for the required feedback routes");
+      return signalPassFailure();
+    }
     if (estimate_ != nullptr && winner.score &&
         winner.score->first != std::numeric_limits<size_t>::max()) {
       auto& result = estimate_->emplace(RouteEstimate{
@@ -2160,7 +2220,7 @@ private:
                        Environment& env, SmallVectorImpl<Trial>& runners) {
     auto [primary, alternative, rankAdjacent, graph] =
         std::move(initialLayouts);
-    if (primary && primary->adjacent && !rankAdjacent) {
+    if (primary && primary->adjacent && !rankAdjacent && !env.feedback) {
       return std::move(*primary);
     }
     // Avoid embedding a layout in the vector object.
@@ -2176,7 +2236,10 @@ private:
           trials.pop_back();
         }
       };
-      if (primary) {
+      if (env.feedback) {
+        addStart({feedbackStart(env.target)});
+      }
+      if (primary && trials.size() < ntrials) {
         addStart(std::move(*primary));
       }
       if (trials.size() < ntrials) {
@@ -2200,11 +2263,11 @@ private:
     }
 
     // A sole complete embedding needs neither ranking nor SWAP guidance.
-    if (trials.size() == 1 && trials.front().adjacent) {
+    if (!env.feedback && trials.size() == 1 && trials.front().adjacent) {
       return std::move(trials.front());
     }
     env.prepareNativeCosts(func, trials.size() > 1 || niterations != 0);
-    if (trials.size() == 1 && niterations == 0) {
+    if (!env.feedback && trials.size() == 1 && niterations == 0) {
       return std::move(trials.front());
     }
 
@@ -2252,6 +2315,8 @@ private:
           }
         }
         arena.swaps = 0;
+        state.measured.clear();
+        state.validFeedback = true;
         route<WireDirection::Forward>(env.plan, state, arena, env);
         if (state.exceedsLimit(arena.swaps)) {
           return;
@@ -3236,6 +3301,13 @@ private:
     };
     const auto visitControl = [&](const Section& section) {
       if (section.control) {
+        if constexpr (Direction == WireDirection::Forward &&
+                      Mode == RoutingMode::Cold) {
+          if (env.feedback && state.validFeedback &&
+              isa<IfOp>(section.control)) {
+            state.validFeedback = state.canDrive(section, env.target);
+          }
+        }
         routeComposite<Direction, Mode>(section, state, arena, env, rewriter);
       }
     };

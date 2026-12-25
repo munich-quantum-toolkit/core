@@ -602,7 +602,8 @@ struct CompilerTarget::Storage {
           NativeOperations::Kind targetNativeOperationsKind,
           SmallVector<OperationCapability> targetOperations,
           std::optional<DurationUnit> targetDurationUnit,
-          std::optional<double> targetDt);
+          std::optional<double> targetDt,
+          std::optional<std::vector<Coupling>> routes);
 
   [[nodiscard]] llvm::Error initialize(bool deviceConstraints);
   [[nodiscard]] bool containsCoupling(SiteId a, SiteId b) const {
@@ -639,6 +640,7 @@ struct CompilerTarget::Storage {
   std::optional<std::string> name;
   std::optional<DurationUnit> durationUnit;
   std::optional<double> dt;
+  std::optional<std::vector<Coupling>> feedbackRoutes;
   std::vector<Site> sites;
   SmallVector<SiteId> siteIds;
   llvm::DenseMap<SiteId, size_t> siteToVertex;
@@ -675,10 +677,10 @@ CompilerTarget::Storage::Storage(
     NativeOperations::Kind targetNativeOperationsKind,
     SmallVector<OperationCapability> targetOperations,
     std::optional<DurationUnit> targetDurationUnit,
-    std::optional<double> targetDt)
+    std::optional<double> targetDt, std::optional<std::vector<Coupling>> routes)
     : name(std::move(targetName)), durationUnit(std::move(targetDurationUnit)),
-      dt(targetDt), sites(std::move(targetSites)),
-      connectivityKind(targetConnectivityKind),
+      dt(targetDt), feedbackRoutes(std::move(routes)),
+      sites(std::move(targetSites)), connectivityKind(targetConnectivityKind),
       couplings(std::move(targetCouplings)),
       nativeOperationsKind(targetNativeOperationsKind),
       operations(std::move(targetOperations)) {}
@@ -714,7 +716,7 @@ bool CompilerTarget::Storage::permitsPlacement(
   });
 }
 
-static void sortCouplings(SmallVectorImpl<CompilerTarget::Coupling>& edges) {
+static void sortCouplings(auto& edges) {
   if (!llvm::is_sorted(edges)) {
     llvm::sort(edges);
   }
@@ -734,7 +736,7 @@ llvm::Error CompilerTarget::Storage::initialize(bool deviceConstraints) {
   }
   if (!deviceConstraints &&
       (!sites.empty() || connectivityKind != Connectivity::Kind::AllToAll ||
-       !couplings.empty() || durationUnit || dt)) {
+       !couplings.empty() || durationUnit || dt || feedbackRoutes)) {
     return invalidTarget("Gate-set target cannot contain device constraints");
   }
 
@@ -745,6 +747,15 @@ llvm::Error CompilerTarget::Storage::initialize(bool deviceConstraints) {
       return invalidTarget("Compiler target contains duplicate site IDs");
     }
     siteIds.emplace_back(site.id());
+  }
+  if (feedbackRoutes) {
+    for (const auto& [source, destination] : *feedbackRoutes) {
+      if (!siteToVertex.contains(source) ||
+          !siteToVertex.contains(destination)) {
+        return invalidTarget("Feedback route uses an unknown target site");
+      }
+    }
+    sortCouplings(*feedbackRoutes);
   }
 
   if (connectivityKind == Connectivity::Kind::Explicit) {
@@ -1272,21 +1283,25 @@ bool CompilerTarget::hasDeviceConstraints() const noexcept {
 llvm::Expected<CompilerTarget> CompilerTarget::create(
     size_t numSites, Connectivity connectivity,
     NativeOperations nativeOperations, std::optional<DurationUnit> durationUnit,
-    std::optional<std::string> name, std::optional<double> dt) {
+    std::optional<std::string> name, std::optional<double> dt,
+    std::optional<std::vector<Coupling>> feedbackRoutes) {
   auto sites = makeDenseSites(numSites);
   if (!sites) {
     return sites.takeError();
   }
   return createImpl(std::move(name), std::move(*sites), std::move(connectivity),
-                    std::move(nativeOperations), std::move(durationUnit), dt);
+                    std::move(nativeOperations), std::move(durationUnit), dt,
+                    true, std::move(feedbackRoutes));
 }
 
 llvm::Expected<CompilerTarget> CompilerTarget::create(
     std::vector<Site> sites, Connectivity connectivity,
     NativeOperations nativeOperations, std::optional<DurationUnit> durationUnit,
-    std::optional<std::string> name, std::optional<double> dt) {
+    std::optional<std::string> name, std::optional<double> dt,
+    std::optional<std::vector<Coupling>> feedbackRoutes) {
   return createImpl(std::move(name), std::move(sites), std::move(connectivity),
-                    std::move(nativeOperations), std::move(durationUnit), dt);
+                    std::move(nativeOperations), std::move(durationUnit), dt,
+                    true, std::move(feedbackRoutes));
 }
 
 llvm::Expected<CompilerTarget>
@@ -1428,24 +1443,36 @@ CompilerTarget::create(const mqt::CompilationTargetAttr attribute) {
     }
   }
 
+  std::optional<std::vector<Coupling>> feedbackRoutes;
+  if (auto routes = attribute.getFeedbackRoutes()) {
+    if (routes.size() % 2 != 0) {
+      return invalidTarget(
+          "Feedback routes require source and destination pairs");
+    }
+    feedbackRoutes.emplace();
+    for (int64_t i = 0; i < routes.size(); i += 2) {
+      feedbackRoutes->emplace_back(routes[i], routes[i + 1]);
+    }
+  }
   const auto period = attribute.getDt();
   return createImpl(std::move(name), std::move(sites), std::move(connectivity),
                     std::move(nativeOperations), std::move(durationUnit),
                     period ? std::optional(period.getValueAsDouble())
                            : std::nullopt,
-                    !attribute.getGateSet());
+                    !attribute.getGateSet(), std::move(feedbackRoutes));
 }
 
-llvm::Expected<CompilerTarget>
-CompilerTarget::createImpl(std::optional<std::string> name,
-                           std::vector<Site> sites, Connectivity connectivity,
-                           NativeOperations nativeOperations,
-                           std::optional<DurationUnit> durationUnit,
-                           std::optional<double> dt, bool deviceConstraints) {
+llvm::Expected<CompilerTarget> CompilerTarget::createImpl(
+    std::optional<std::string> name, std::vector<Site> sites,
+    Connectivity connectivity, NativeOperations nativeOperations,
+    std::optional<DurationUnit> durationUnit, std::optional<double> dt,
+    bool deviceConstraints,
+    std::optional<std::vector<Coupling>> feedbackRoutes) {
   auto storage = std::make_shared<Storage>(
       std::move(name), std::move(sites), connectivity.kind_,
       std::move(connectivity.couplings_), nativeOperations.kind_,
-      std::move(nativeOperations.operations_), std::move(durationUnit), dt);
+      std::move(nativeOperations.operations_), std::move(durationUnit), dt,
+      std::move(feedbackRoutes));
   if (auto error = storage->initialize(deviceConstraints)) {
     return std::move(error);
   }
@@ -1469,6 +1496,17 @@ CompilerTarget::durationUnit() const noexcept {
 
 std::optional<double> CompilerTarget::dt() const noexcept {
   return storage_->dt;
+}
+
+const std::optional<std::vector<CompilerTarget::Coupling>>&
+CompilerTarget::feedbackRoutes() const noexcept {
+  return storage_->feedbackRoutes;
+}
+
+bool CompilerTarget::hasFeedbackRoute(SiteId source,
+                                      SiteId drive) const noexcept {
+  const auto& routes = feedbackRoutes();
+  return routes && llvm::binary_search(*routes, Coupling{source, drive});
 }
 
 size_t CompilerTarget::numSites() const noexcept {
@@ -2022,11 +2060,19 @@ CompilerTarget::buildAttribute(MLIRContext& context) const {
       nativeOperationsKind() == NativeOperations::Kind::Unrestricted
           ? mqt::NativeOperationsKind::Unrestricted
           : mqt::NativeOperationsKind::Explicit;
+  DenseI64ArrayAttr feedbackRoutesAttr;
+  if (const auto& routes = feedbackRoutes()) {
+    SmallVector<int64_t> flattened;
+    for (auto [source, destination] : *routes) {
+      flattened.append({source, destination});
+    }
+    feedbackRoutesAttr = builder.getDenseI64ArrayAttr(flattened);
+  }
   return mqt::CompilationTargetAttr::get(
       &context, stringAttr(name()), siteAttrs, durationUnitAttr, connectivity,
       couplingAttrs, nativeOperations, operationAttrs,
       hasDeviceConstraints() ? UnitAttr{} : builder.getUnitAttr(),
-      floatAttr(dt()));
+      floatAttr(dt()), feedbackRoutesAttr);
 }
 
 } // namespace mlir

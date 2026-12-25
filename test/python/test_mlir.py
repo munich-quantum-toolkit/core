@@ -657,6 +657,76 @@ def test_iqm_feedback(garnet_target: CompilerTarget) -> None:
     assert program.result_layout.bits == [1]
 
 
+def test_iqm_feedback_correction(garnet_target: CompilerTarget) -> None:
+    """Fuse the relative rotation and check both measurement outcomes independently."""
+    iqm = TargetEnvironment(garnet_target, PayloadSpecification.from_program_format(ProgramFormat.IQM_JSON))
+    circuit = QCProgram.from_openqasm_str("""
+        OPENQASM 3.0;
+        bit[2] b;
+        b[0] = measure $0;
+        if (!b[0]) { r(1,0) $1; r(0.5,0.3) $1; }
+        else { r(0.2,0) $1; r(0.8,0.6) $1; }
+        b[1] = measure $1;
+    """)
+    program = compile_program(circuit, target=iqm)
+    assert isinstance(program, CompiledProgram)
+    gates = json.loads(program.payload)["instructions"][1:-1]
+    assert [op["name"] for op in gates] == ["prx", "prx", "cc_prx", "cc_prx"]
+    for bit, (first, second, phase) in enumerate([(1.0, 0.5, 0.3), (0.2, 0.8, 0.6)]):
+        expected = library.RGate(second, phase).to_matrix() @ library.RGate(first, 0).to_matrix()
+        actual = np.eye(2, dtype=complex)
+        for op in gates:
+            if bit or op["name"] == "prx":
+                actual = library.RGate(op["args"]["angle"], op["args"]["phase"]).to_matrix() @ actual
+        assert Operator(actual).equiv(Operator(expected), atol=1e-12, rtol=1e-12)
+
+
+@requires_qiskit_translation
+@pytest.mark.parametrize("route", [False, True])
+def test_iqm_feedback_after_routing(*, route: bool) -> None:
+    """Preserve the acquisition across a delay or a forced SWAP on Garnet's QB3--QB8--QB9 path."""
+    routes = [(2, 2), (2, 8), (7, 7), (8, 2), (8, 8)]
+    gate = CompilerTarget.OperationCapability
+    target = CompilerTarget(
+        [CompilerTarget.Site(i, f"QB{i + 1}") for i in (2, 7, 8)],
+        connectivity=CompilerTarget.Connectivity([(2, 7), (7, 8)]),
+        native_operations=CompilerTarget.NativeOperations([
+            gate("r", 1, 2),
+            gate("cz", 2, 0),
+            gate("measure", 1, 0),
+            gate("delay", 1, 1),
+        ]),
+        feedback_routes=routes,
+    )
+    assert target.feedback_routes == routes
+    iqm = TargetEnvironment(target, PayloadSpecification.from_program_format(ProgramFormat.IQM_JSON))
+    width = 3 if route else 2
+    circuit = QuantumCircuit(width, width + 1)
+    circuit.r(1.0, 0.2, 0)
+    circuit.measure(0, 0)
+    if route:
+        circuit.barrier()
+        for i, j in ((0, 1), (1, 2), (2, 0)):
+            circuit.r(1.3, 1.0, i)
+            circuit.r(0.63, 0.9, j)
+            circuit.cz(i, j)
+        circuit.barrier()
+    else:
+        circuit.delay(40, 1, unit="ns")
+    with circuit.if_test((circuit.clbits[0], True)):
+        circuit.r(1.0, 0.0, width - 1)
+    circuit.measure(range(width), range(1, width + 1))
+    options = CompilationOptions(seed=4, mapping=MappingOptions(trials=16))
+    program = compile_program(circuit, target=iqm, options=options)
+    assert isinstance(program, CompiledProgram)
+    instructions = json.loads(program.payload)["instructions"]
+    source = next(op for op in instructions if op["name"] == "measure")
+    (drive,) = (op for op in instructions if op["name"] == "cc_prx")
+    assert drive["args"]["feedback_key"] == source["args"]["feedback_key"]
+    assert drive["args"]["feedback_qubit"] == source["locus"][0]
+    assert (source["locus"][0], drive["locus"][0]) in {(f"QB{i + 1}", f"QB{j + 1}") for i, j in routes}
+
+
 @pytest.mark.parametrize("frontend", ["openqasm", "qiskit", "native"])
 def test_iqm_json_program(frontend: str, tmp_path: Path) -> None:
     """Preserve the PRX/CZ unitary and permuted readout across both frontends."""
