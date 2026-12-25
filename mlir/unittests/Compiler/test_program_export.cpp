@@ -83,7 +83,6 @@ using namespace mlir::qco;
 
 namespace jeff = mlir::jeff;
 
-// Test: typed programs emit OpenQASM directly and through the pipeline.
 TEST_F(CompilerPipelineTest, TypedProgramsEmitOpenQASM) {
   const std::string qasm = R"(OPENQASM 3.1;
 include "stdgates.inc";
@@ -502,7 +501,6 @@ TEST_F(CompilerPipelineTest, TypedOpenQASMExportReportsUnsupportedQC) {
   EXPECT_FALSE(program->isValid());
 }
 
-// Test: typed programs expose idempotent global-phase normalization.
 TEST_F(CompilerPipelineTest, TypedProgramsNormalizeGlobalPhases) {
   const std::string qcSource = R"mlir(module {
     func.func @test() attributes {mqt.entry_point} {
@@ -549,7 +547,6 @@ TEST_F(CompilerPipelineTest, TypedProgramsNormalizeGlobalPhases) {
   EXPECT_EQ(StringRef(textual->str()).count("qco.gphase"), 1);
 }
 
-// Test: typed QCO-to-jeff conversion expands reusable unitary functions.
 TEST_F(CompilerPipelineTest, QCOProgramInlinesNestedUnitaryCallsIntoJeff) {
   constexpr llvm::StringLiteral source = R"mlir(module {
     func.func private @flip(%q: !qco.qubit) -> !qco.qubit
@@ -723,7 +720,6 @@ TEST_F(CompilerPipelineTest, RejectsJeffModuleWithoutFunctions) {
                                     .takeError()));
 }
 
-// Test: jeff programs round-trip through their binary APIs.
 TEST_F(CompilerPipelineTest, JeffProgramsRoundTripThroughBytesAndFiles) {
   const std::string qasm = R"(OPENQASM 3.0;
 include "stdgates.inc";

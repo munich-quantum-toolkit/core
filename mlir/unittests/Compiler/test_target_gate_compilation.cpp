@@ -2006,7 +2006,6 @@ TEST_F(CompilerPipelineTest,
   EXPECT_EQ(StringRef(output->source).count("sqrt_iswap "), count);
 }
 
-// Test: target compilation retains unobserved quantum operations.
 TEST_F(CompilerPipelineTest, QCOProgramPreservesUnobservedQuantumOperations) {
   constexpr llvm::StringLiteral source = R"(OPENQASM 3.0;
 include "stdgates.inc";

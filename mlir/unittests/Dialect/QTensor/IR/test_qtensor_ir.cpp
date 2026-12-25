@@ -172,7 +172,6 @@ TEST_F(QTensorTest, AllocOpVerifiesConstantSize) {
   EXPECT_TRUE(succeeded(check(ShapedType::kDynamic, 3)));
 }
 
-// AllocOp with a static result type but a dynamic size fails verification.
 TEST_F(QTensorTest, AllocOpStaticTypeWithDynamicSizeOperandFailsVerification) {
   auto loc = UnknownLoc::get(context.get());
   OwningOpRef module = ModuleOp::create(loc);
@@ -200,7 +199,6 @@ TEST_F(QTensorTest, AllocOpStaticTypeWithDynamicSizeOperandFailsVerification) {
 // DeallocOp
 // ============================================================================
 
-// Explicit cleanup removes an unused allocation and its release.
 TEST_F(QTensorTest, DeallocOpAllocDeallocPairIsRemoved) {
   auto canonicalized = buildAndCleanup([](QCOProgramBuilder& b) {
     b.qtensorAlloc(3);
@@ -208,7 +206,6 @@ TEST_F(QTensorTest, DeallocOpAllocDeallocPairIsRemoved) {
   });
   ASSERT_TRUE(canonicalized);
   EXPECT_TRUE(verify(*canonicalized).succeeded());
-  // Both AllocOp and DeallocOp should have been erased.
   EXPECT_EQ(countOps<qtensor::AllocOp>(*canonicalized), 0U);
   EXPECT_EQ(countOps<qtensor::DeallocOp>(*canonicalized), 0U);
 }
@@ -217,7 +214,6 @@ TEST_F(QTensorTest, DeallocOpAllocDeallocPairIsRemoved) {
 // ExtractOp
 // ============================================================================
 
-// An extract at a negative constant index fails verification.
 TEST_F(QTensorTest, ExtractOpNegativeIndexFailsVerification) {
   QCOProgramBuilder builder(context.get());
   auto tensor = builder.qtensorAlloc(3);
@@ -229,7 +225,6 @@ TEST_F(QTensorTest, ExtractOpNegativeIndexFailsVerification) {
   EXPECT_TRUE(verify(*module).failed());
 }
 
-// An extract at an index equal to the tensor dimension fails verification.
 TEST_F(QTensorTest, ExtractOpIndexAtDimFailsVerification) {
   QCOProgramBuilder builder(context.get());
   auto tensor = builder.qtensorAlloc(3);
@@ -245,7 +240,6 @@ TEST_F(QTensorTest, ExtractOpIndexAtDimFailsVerification) {
 // InsertOp
 // ============================================================================
 
-// An insert at a negative constant index fails verification.
 TEST_F(QTensorTest, InsertOpNegativeIndexFailsVerification) {
   QCOProgramBuilder builder(context.get());
   auto tensor0 = builder.qtensorAlloc(3);
@@ -258,7 +252,6 @@ TEST_F(QTensorTest, InsertOpNegativeIndexFailsVerification) {
   EXPECT_TRUE(verify(*module).failed());
 }
 
-// An insert at an index equal to the destination dimension fails verification.
 TEST_F(QTensorTest, InsertOpIndexAtDimFailsVerification) {
   QCOProgramBuilder builder(context.get());
   auto tensor0 = builder.qtensorAlloc(3);
@@ -666,8 +659,7 @@ TEST_F(QTensorTest, ResetAfterExtractThroughSameIndexInsertIsNotEliminated) {
 //
 // A tensor arriving as a function argument has no equivalence group, and the
 // threaded tensor an extraction hands back is only covered once it is mapped
-// explicitly. Both used to abort inside the comparison instead of reporting a
-// result.
+// explicitly.
 //
 // The two equivalent programs are written differently and converge under the
 // cleanup pipeline, so the comparison is reached from distinct sources. Note
@@ -829,8 +821,6 @@ TEST_P(QTensorIntegrationTest, ProgramEquivalence) {
       areModulesEquivalentWithPermutations(program.get(), reference.get()));
 }
 
-/// @name QTensor/QTensor.cpp (relocated from QCO test suite)
-/// @{
 INSTANTIATE_TEST_SUITE_P(
     QTensorOpsTest, QTensorIntegrationTest,
     testing::Values(
@@ -848,6 +838,5 @@ INSTANTIATE_TEST_SUITE_P(
         QTensorIntegrationTestCase{"QTensorAlternativeInsertChain",
                                    MQT_NAMED_BUILDER(qtensorAlternativeChain),
                                    MQT_NAMED_BUILDER(qtensorChain)}));
-/// @}
 
 } // namespace

@@ -71,11 +71,9 @@ TEST(SessionParameters, SetParameterBehaviors) {
                 s.session, QDMI_DEVICE_SESSION_PARAMETER_BASEURL, 20,
                 "https://example.com"),
             QDMI_ERROR_BADSTATE);
-  // Invalid enum
   EXPECT_EQ(MQT_DDSIM_QDMI_device_session_set_parameter(
                 s.session, QDMI_DEVICE_SESSION_PARAMETER_MAX, 0, nullptr),
             QDMI_ERROR_INVALIDARGUMENT);
-  // Null session invalid
   EXPECT_EQ(MQT_DDSIM_QDMI_device_session_set_parameter(
                 nullptr, QDMI_DEVICE_SESSION_PARAMETER_MAX, 0, nullptr),
             QDMI_ERROR_INVALIDARGUMENT);

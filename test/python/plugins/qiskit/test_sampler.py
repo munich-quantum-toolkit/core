@@ -39,7 +39,6 @@ def test_sampler_run_parameterized_circuit(sampler: BaseSamplerV2) -> None:
     qc.ry(theta, 0)
     qc.measure_all()
 
-    # Run with two different parameter values
     params = {theta: [[0], [np.pi]]}
     job = sampler.run([(qc, params)], shots=100)
     result = job.result()
@@ -47,6 +46,7 @@ def test_sampler_run_parameterized_circuit(sampler: BaseSamplerV2) -> None:
     pub_result = result[0]
     assert pub_result.metadata["shots"] == 100
 
+    # Shape should be (2,) because we provided 2 parameter sets
     # Shape should be (2,) because we provided 2 parameter sets
     bit_array = pub_result.data["meas"]
     assert bit_array.shape == (2,)

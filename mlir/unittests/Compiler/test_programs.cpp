@@ -388,7 +388,6 @@ TEST_F(CompilerPipelineTest, MoveAssignmentKeepsModuleContextAlive) {
   EXPECT_TRUE(succeeded(verify(first->module())));
 }
 
-// Test: typed programs transfer ownership between compiler dialects
 TEST_F(CompilerPipelineTest, TypedProgramsComposeWithoutImplicitCopies) {
   const std::string qasm = R"(OPENQASM 3.0;
 include "stdgates.inc";
@@ -435,7 +434,6 @@ x $0;
   EXPECT_EQ(qcoStaticOps, 1U);
 }
 
-// Test: typed programs import MLIR and OpenQASM from their public APIs
 TEST_F(CompilerPipelineTest, TypedProgramImportsAndCopies) {
   const std::string mlir = R"(module {
   func.func @main() attributes {mqt.entry_point} {
@@ -944,7 +942,6 @@ TEST_F(CompilerPipelineTest, ChecksLifetimeThroughForwardedReferenceBuffers) {
                   .contains("cannot deallocate a borrowed quantum argument"));
 }
 
-// Test: QCO imports require each linear value to have one use.
 TEST_F(CompilerPipelineTest, QCOProgramImportsEnforceLinearity) {
   const std::string valid = R"mlir(module {
     func.func @main() attributes {mqt.entry_point} {
@@ -1046,7 +1043,6 @@ TEST_F(CompilerPipelineTest, InvalidPipelineIncludesParserDiagnostic) {
       << message;
 }
 
-// Test: QCO and QIR typed programs retain their respective semantics
 TEST_F(CompilerPipelineTest, QCOAndQIRProgramsImportCopyAndOptimize) {
   const std::string qasm = R"(OPENQASM 3.0;
 include "stdgates.inc";

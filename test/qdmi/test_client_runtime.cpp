@@ -14,8 +14,6 @@
 
 #include "support/TestSupport.hpp"
 
-/// Required for JSON construction inside GoogleTest macro expansions.
-
 #include "qdmi/constants.h"
 
 #include "llvm/ADT/ScopeExit.h"

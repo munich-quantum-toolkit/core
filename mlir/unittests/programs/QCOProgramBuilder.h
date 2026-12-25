@@ -134,30 +134,9 @@ public:
   /// Allocate a single qubit initialized to |0⟩.
   ///
   /// Requires the entry block of a function.
-  ///
-  /// @return The qubit SSA value
-  ///
-  /// @par Example:
-  /// ```c++
-  /// auto q = builder.allocQubit();
-  /// ```
-  /// ```mlir
-  /// %q = qco.alloc : !qco.qubit
-  /// ```
   Value allocQubit();
 
   /// Get a static qubit by index
-  ///
-  /// @param index The qubit index
-  /// @return The qubit SSA value
-  ///
-  /// @par Example:
-  /// ```c++
-  /// auto q0 = builder.staticQubit(0);
-  /// ```
-  /// ```mlir
-  /// %q0 = qco.static 0 : !qco.qubit
-  /// ```
   Value staticQubit(uint64_t index);
 
   /// Allocate a qubit tensor and eagerly extract every element.
@@ -194,15 +173,6 @@ public:
   /// Requires the entry block of a function.
   ///
   /// @param size Number of qubits (must be positive)
-  /// @return The allocated tensor
-  ///
-  /// @par Example:
-  /// ```c++
-  /// auto tensor = builder.qtensorAlloc(3);
-  /// ```
-  /// ```mlir
-  /// %tensor = qtensor.alloc(%c3) : tensor<3x!qco.qubit>
-  /// ```
   Value qtensorAlloc(const std::variant<int64_t, Value>& size);
 
   /// Consume a complete tensor and return its prefix and suffix.
@@ -218,17 +188,6 @@ public:
   /// !qco.qubit types. The resulting tensor has a static size given by the
   /// number of input values. The consumed qubits are removed from the qubit
   /// tracking and the resulting tensor is added to the tracking.
-  ///
-  /// @param elements Inserted Qubits (must be valid/unconsumed)
-  /// @return The allocated tensor
-  ///
-  /// @par Example:
-  /// ```c++
-  /// auto tensor = builder.qtensorFromElements({q0, q1, q2});
-  /// ```
-  /// ```mlir
-  /// %tensor = qtensor.from_elements %q0, %q1, %q2 : tensor<3x!qco.qubit>
-  /// ```
   Value qtensorFromElements(ValueRange elements);
 
   /// Extract a qubit from a tensor
@@ -240,18 +199,6 @@ public:
   ///
   /// The index must identify an unextracted slot; dynamic index equality is a
   /// program precondition.
-  ///
-  /// @param tensor Source tensor (must be valid/unconsumed)
-  /// @param index The index from where the qubit is extracted
-  /// @return Pair of (outTensor, extractedQubit)
-  ///
-  /// @par Example:
-  /// ```c++
-  /// auto [outTensor, q0] = builder.qtensorExtract(tensor, 0);
-  /// ```
-  /// ```mlir
-  /// %outTensor, %q0 = qtensor.extract %tensor[%c0]: tensor<3x!qco.qubit>
-  /// ```
   std::pair<Value, Value>
   qtensorExtract(Value tensor, const std::variant<int64_t, Value>& index);
 
@@ -263,20 +210,6 @@ public:
   ///
   /// The scalar must return to its original register and slot; equality of
   /// dynamic extraction and insertion indices is a program precondition.
-  ///
-  /// @param scalar The scalar qubit that is inserted (must be valid/unconsumed)
-  /// @param tensor The tensor where the qubit is inserted (must be
-  /// valid/unconsumed)
-  /// @param index The index into where the qubit is inserted
-  /// @return The output tensor
-  ///
-  /// @par Example:
-  /// ```c++
-  /// auto outTensor = builder.qtensorInsert(q0, tensor, 0);
-  /// ```
-  /// ```mlir
-  /// %outTensor = qtensor.insert %q0 into %tensor[%c0] : tensor<3x!qco.qubit>
-  /// ```
   Value qtensorInsert(Value scalar, Value tensor,
                       const std::variant<int64_t, Value>& index);
 
@@ -286,17 +219,6 @@ public:
   /// qubits that were extracted from the tensor but not inserted back again
   /// need to be deallocated separately. Optional; `finalize()` automatically
   /// deallocates all remaining tensors.
-  ///
-  /// @param tensor Tensor to deallocate (must be valid/unconsumed)
-  /// @return Reference to this builder for method chaining
-  ///
-  /// @par Example:
-  /// ```c++
-  /// builder.qtensorDealloc(tensor);
-  /// ```
-  /// ```mlir
-  /// qtensor.dealloc %tensor : tensor<3x!qco.qubit>
-  /// ```
   QCOProgramBuilder& qtensorDealloc(Value tensor);
 
   //===--------------------------------------------------------------------===//
@@ -309,16 +231,7 @@ public:
   /// along with the measurement result (i1). The input is validated and
   /// tracking is updated to reflect the new output value.
   ///
-  /// @param qubit Input qubit (must be valid/unconsumed)
   /// @return Pair of (output_qubit, measurement_result)
-  ///
-  /// @par Example:
-  /// ```c++
-  /// auto [q_out, result] = builder.measure(q);
-  /// ```
-  /// ```mlir
-  /// %q_out, %result = qco.measure %q : !qco.qubit
-  /// ```
   std::pair<Value, Value> measure(Value qubit);
 
   /// Measure a qubit and store the result in a classical bit register
@@ -326,19 +239,7 @@ public:
   /// Measures the qubit and stores the classical result in the given classical
   /// register at the given index, in addition to returning it.
   ///
-  /// @param qubit Input qubit (must be valid/unconsumed)
-  /// @param reg The CBit register
-  /// @param index The index within the classical register
   /// @return Pair of (output_qubit, measurement_result)
-  ///
-  /// @par Example:
-  /// ```c++
-  /// auto [q0_out, r0] = builder.measure(q0, c, 0);
-  /// ```
-  /// ```mlir
-  /// %q0_out, %r0 = qco.measure %q0 : !qco.qubit
-  /// cbit.store %r0, %c[%c0] : !cbit.reg<3>
-  /// ```
   std::pair<Value, Value> measure(Value qubit, Value reg,
                                   const std::variant<int64_t, Value>& index);
 
@@ -346,17 +247,6 @@ public:
   ///
   /// Consumes the input qubit and produces a new output qubit SSA value
   /// in the |0⟩ state. The input is validated and tracking is updated.
-  ///
-  /// @param qubit Input qubit (must be valid/unconsumed)
-  /// @return Output qubit value
-  ///
-  /// @par Example:
-  /// ```c++
-  /// q = builder.reset(q);
-  /// ```
-  /// ```mlir
-  /// %q_out = qco.reset %q : !qco.qubit
-  /// ```
   Value reset(Value qubit);
 
   //===--------------------------------------------------------------------===//
@@ -412,17 +302,6 @@ public:
   // BarrierOp
 
   /// Apply a BarrierOp
-  ///
-  /// @param qubits Input qubits (must be valid/unconsumed)
-  /// @return Output qubits
-  ///
-  /// @par Example:
-  /// ```c++
-  /// builder.barrier({q0, q1});
-  /// ```
-  /// ```mlir
-  /// qco.barrier %q0, %q1 : !qco.qubit, !qco.qubit
-  /// ```
   ValueRange barrier(ValueRange qubits);
 
   /// Apply an explicitly represented dense unitary matrix
@@ -463,117 +342,27 @@ public:
        function_ref<SmallVector<Value>(ValueRange)> body);
 
   /// Apply a control modifier with a single target and one-qubit body.
-  ///
-  /// @param controls Control qubits
-  /// @param target Target qubit
-  /// @param body Function that builds the body containing the target operation
-  /// @return Pair of (output_control_qubits, output_target_qubit)
-  ///
-  /// @par Example:
-  /// ```c++
-  /// auto [controls_out, target_out] =
-  ///   builder.ctrl({q0_in, q1_in}, q2_in, [&](Value target) {
-  ///     return builder.x(target);
-  ///   });
-  /// ```
   std::pair<ValueRange, Value> ctrl(ValueRange controls, Value target,
                                     function_ref<Value(Value)> body);
 
   /// Apply a control modifier with one control and one target.
   ///
-  /// @param control Control qubit
-  /// @param target Target qubit
-  /// @param body Function that builds the body containing the target operation
   /// @return Pair of (output_control_qubit, output_target_qubit)
-  ///
-  /// @par Example:
-  /// ```c++
-  /// auto [control_out, target_out] =
-  ///   builder.ctrl(q0_in, q1_in, [&](Value target) {
-  ///     return builder.x(target);
-  ///   });
-  /// ```
   std::pair<Value, Value> ctrl(Value control, Value target,
                                function_ref<Value(Value)> body);
 
   /// Apply an inverse (i.e., adjoint) modifier to a collection of gates
-  ///
-  /// @param qubits Input qubits
-  /// @param body Function that builds the body containing the gates to invert
-  /// @return Output qubits
-  ///
-  /// @par Example:
-  /// ```c++
-  /// auto qubits_out = builder.inv(q0_in,
-  ///   [&](ValueRange qubits) -> SmallVector<Value> {
-  ///     return {builder.s(qubits[0])};
-  ///   }
-  /// );
-  /// ```
-  /// ```mlir
-  /// %qubits_out = qco.inv (%q = %q0_in) {
-  ///   %q_res = qco.s %q : !qco.qubit
-  ///   qco.yield %q_res : !qco.qubit
-  /// } : {!qco.qubit} -> {!qco.qubit}
-  /// ```
   ValueRange inv(ValueRange qubits,
                  function_ref<SmallVector<Value>(ValueRange)> body);
 
   /// Apply an inverse modifier on a single qubit.
-  ///
-  /// @param qubit Qubit involved in the operation
-  /// @param body Function that builds the body containing the operation to
-  /// invert
-  /// @return Output qubit
-  ///
-  /// @par Example:
-  /// ```c++
-  /// auto qubit_out = builder.inv(q0_in, [&](Value qubit) {
-  ///   return builder.s(qubit);
-  /// });
-  /// ```
   Value inv(Value qubit, function_ref<Value(Value)> body);
 
   /// Apply a power modifier to a collection of gates
-  ///
-  /// @param exponent The exponent to raise the gates to
-  /// @param qubits Input qubits
-  /// @param body Function that builds the body containing the gates to
-  /// exponentiate
-  /// @return Output qubits
-  ///
-  /// @par Example:
-  /// ```c++
-  /// qubits_out = builder.pow(2.0, {q0_in, q1_in},
-  ///   [&](ValueRange qubits) -> SmallVector<Value> {
-  ///     auto [q0, q1] = builder.swap(qubits[0], qubits[1]);
-  ///     return {q0, q1};
-  ///   }
-  /// );
-  /// ```
-  /// ```mlir
-  /// %q_out = qco.pow(%exponent) (%q = %q_in) {
-  ///   %q_res = qco.s %q : !qco.qubit
-  ///   qco.yield %q_res
-  /// } : {!qco.qubit} -> {!qco.qubit}
-  /// ```
   ValueRange pow(const mqt::FloatParameter& exponent, ValueRange qubits,
                  function_ref<SmallVector<Value>(ValueRange)> body);
 
   /// Apply a power modifier on a single qubit.
-  ///
-  /// @param exponent The exponent to raise the operation to
-  /// @param qubit Input qubit
-  /// @param body Function that builds the body containing the operation to
-  /// exponentiate
-  /// @return Output qubit
-  ///
-  /// @par Example:
-  /// ```c++
-  /// auto qubit_out = builder.pow(2.0, q0_in, [&](Value qubit) {
-  ///   return builder.s(qubit);
-  /// });
-  /// ```
   Value pow(const mqt::FloatParameter& exponent, Value qubit,
             function_ref<Value(Value)> body);
 
@@ -585,17 +374,6 @@ public:
   ///
   /// Validates and removes the qubit from tracking. Optional; `finalize()`
   /// automatically sinks all remaining qubits.
-  ///
-  /// @param qubit Qubit to sink (must be valid/unconsumed)
-  /// @return Reference to this builder for method chaining
-  ///
-  /// @par Example:
-  /// ```c++
-  /// builder.sink(q);
-  /// ```
-  /// ```mlir
-  /// qco.sink %q : !qco.qubit
-  /// ```
   QCOProgramBuilder& sink(Value qubit);
 
   //===--------------------------------------------------------------------===//
@@ -650,13 +428,6 @@ public:
   ///
   /// Loads the classical bit from the given classical register at the
   /// given index and uses it as the condition of the if operation.
-  ///
-  /// @param reg The CBit register
-  /// @param index The index within the register to load the condition from
-  /// @param initArgs Initial arguments threaded through the if operation
-  /// @param thenBody Function that builds the then body of the if operation
-  /// @param elseBody Function that builds the else body of the if operation
-  /// @return ValueRange of the results
   ValueRange
   qcoIf(Value reg, const std::variant<int64_t, Value>& index,
         ValueRange initArgs,
@@ -671,33 +442,6 @@ public:
   /// The value is passed down as block arguments to each region. Qubits that
   /// were extracted from a tensor that is used as an argument for this
   /// operation are automatically inserted before the operation is constructed.
-  ///
-  /// @param condition Bool condition
-  /// @param initArg Initial argument for the if branches
-  /// @param thenBody Function that builds the then body of the if operation
-  /// @param elseBody Function that builds the else body of the if operation
-  /// @return Value as a result
-  ///
-  /// @par Example:
-  /// ```c++
-  /// result = builder.qcoIf(condition, initArg, [&](Value arg)
-  /// -> Value {
-  ///   auto q1 = builder.x(arg);
-  ///   return q1;
-  /// }, [&](Value arg) -> Value {
-  ///   auto q2 = builder.z(arg);
-  ///   return q2;
-  /// });
-  /// ```
-  /// ```mlir
-  /// %q3 = qco.if %condition args(%arg0 = %q0) -> (!qco.qubit) {
-  ///   %q1 = qco.x %arg0 : !qco.qubit
-  ///   qco.yield %q1 : !qco.qubit
-  /// } else args(%arg0 = %q0) {
-  ///   %q2 = qco.z %arg0 : !qco.qubit
-  ///   qco.yield %q2 : !qco.qubit
-  /// }
-  /// ```
   Value qcoIf(const std::variant<bool, Value>& condition, Value initArg,
               function_ref<Value(Value)> thenBody,
               function_ref<Value(Value)> elseBody = nullptr);
@@ -756,22 +500,6 @@ public:
   /// Constructs an index switch operation for one qubit or qtensor value.
   /// Each branch callback receives and returns a single value, avoiding
   /// one-element ranges and vectors.
-  ///
-  /// @param arg Index argument.
-  /// @param target Initial argument for every index switch branch.
-  /// @param cases The individual switch cases.
-  /// @param caseBodies Functions that build the case bodies.
-  /// @param defaultBody Function that builds the default body.
-  /// @return The single result value.
-  ///
-  /// @par Example:
-  /// ```c++
-  /// result = builder.qcoIndexSwitch(
-  ///     arg, target, SmallVector<int64_t>{0},
-  ///     SmallVector<function_ref<Value(Value)>>{
-  ///         [&](Value value) { return builder.x(value); }},
-  ///     [&](Value value) { return builder.z(value); });
-  /// ```
   Value qcoIndexSwitch(const std::variant<int64_t, Value>& arg, Value target,
                        ArrayRef<int64_t> cases,
                        ArrayRef<function_ref<Value(Value)>> caseBodies,
@@ -860,29 +588,12 @@ public:
                       function_ref<SmallVector<Value>(ValueRange)> afterBody);
 
   /// Construct an scf.condition with classical, qubit, or qtensor values
-  ///
-  /// @param condition Condition for the condition operation
-  /// @param yieldedValues ValueRange of the yieldedValues
-  /// @return Reference to this builder for method chaining
-  ///
-  /// @par Example:
-  /// ```c++
-  /// builder.scfCondition(condition, q0);
-  /// ```
-  /// ```mlir
-  /// scf.condition(%condition) %q0 : !qco.qubit
-  /// ```
   QCOProgramBuilder& scfCondition(Value condition, ValueRange yieldedValues);
 
   /// Construct an scf.condition operation conditioned on a classical bit
   ///
   /// Loads the classical bit from the given classical register at the
   /// given index and uses it as the condition of the condition operation.
-  ///
-  /// @param reg The CBit register
-  /// @param index The index within the register to load the condition from
-  /// @param yieldedValues ValueRange of the yielded values
-  /// @return Reference to this builder for method chaining
   QCOProgramBuilder& scfCondition(Value reg,
                                   const std::variant<int64_t, Value>& index,
                                   ValueRange yieldedValues);
