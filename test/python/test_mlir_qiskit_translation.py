@@ -1265,6 +1265,25 @@ def test_qiskit_indexed_access_preserves_snapshots(width: int, *, mutate_index: 
         assert sample(QCProgram.from_openqasm_str(qasm), shots=1, seed=1) == expected
 
 
+def test_width_one_uint_cast_truncates_after_qiskit_round_trip() -> None:
+    """Truncate a fraction in a Float to Uint(1) cast instead of testing for nonzero."""
+    program = QCProgram.from_openqasm_str(
+        """OPENQASM 3.1;
+qubit[2] q;
+bit c;
+output bit result;
+x q[0];
+c = measure q[0];
+uint[1] truncated = uint[1](float(c) * 0.5);
+if (truncated == 1) { x q[1]; }
+result = measure q[1];
+"""
+    )
+
+    # The circuit also returns `c`, which is 1.
+    assert sample(program.to_qiskit(), shots=1, seed=1) == {"01": 1}
+
+
 def test_qiskit_custom_gate_named_store_remains_a_gate() -> None:
     """Use the Store type, not its public name, to classify assignments."""
     definition = QuantumCircuit(1)
