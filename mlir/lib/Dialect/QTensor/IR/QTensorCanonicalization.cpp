@@ -433,7 +433,8 @@ struct ScalarizeForQTensorInputs final : OpRewritePattern<scf::ForOp> {
     }
     auto newInputs = expandInputs(op.getInitArgs(), inputs);
     auto loop = scf::ForOp::create(rewriter, op.getLoc(), op.getLowerBound(),
-                                   op.getUpperBound(), op.getStep(), newInputs);
+                                   op.getUpperBound(), op.getStep(), newInputs,
+                                   nullptr, op.getUnsignedCmp());
     loop->setDiscardableAttrs(op->getDiscardableAttrDictionary());
     if (!loop.getBody()->empty()) {
       rewriter.eraseOp(loop.getBody()->getTerminator());
