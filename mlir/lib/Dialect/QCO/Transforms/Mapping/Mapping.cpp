@@ -90,8 +90,6 @@
 #include <utility>
 #include <vector>
 
-#define DEBUG_TYPE "mapping-pass"
-
 namespace mlir::qco {
 
 using namespace mlir::qtensor;

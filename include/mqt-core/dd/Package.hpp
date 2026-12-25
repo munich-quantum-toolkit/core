@@ -189,14 +189,6 @@ private:
 
   /// Identify a referenced DD by its node and its canonical weight.
   template <class Node> struct RootInfo {
-    static Edge<Node> getEmptyKey() {
-      return {.p = llvm::DenseMapInfo<Node*>::getEmptyKey(),
-              .w = Complex::zero()};
-    }
-    static Edge<Node> getTombstoneKey() {
-      return {.p = llvm::DenseMapInfo<Node*>::getTombstoneKey(),
-              .w = Complex::zero()};
-    }
     static unsigned getHashValue(const Edge<Node>& e) {
       // A membership query must not dereference an unretained weight.
       using Key = std::pair<Node*, ComplexEntry*>;

@@ -474,10 +474,6 @@ void registerTargetAttributeCache(DialectRegistry& registry) {
 
 static llvm::Expected<TargetEnvironment>
 readEnvironment(mqt::TargetEnvAttr attribute, TargetAttributeCache* cache) {
-  if (!attribute) {
-    return llvm::createStringError(llvm::errc::invalid_argument,
-                                   "Target environment must not be null");
-  }
   auto effective = attribute.getRoutingTarget()
                        ? attribute.getRoutingTarget()
                        : attribute.getCompilationTarget();
@@ -492,11 +488,6 @@ readEnvironment(mqt::TargetEnvAttr attribute, TargetAttributeCache* cache) {
     return payload.takeError();
   }
   return TargetEnvironment(*target, std::move(*payload));
-}
-
-llvm::Expected<TargetEnvironment>
-TargetEnvironment::create(const mqt::TargetEnvAttr attribute) {
-  return readEnvironment(attribute, nullptr);
 }
 
 bool TargetEnvironment::supportsIndexedQubits() const noexcept {

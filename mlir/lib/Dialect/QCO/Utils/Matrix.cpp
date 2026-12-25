@@ -647,8 +647,6 @@ int64_t DynamicMatrix::rows() const {
   return data_.empty() ? 0 : dim_;
 }
 
-int64_t DynamicMatrix::cols() const { return rows(); }
-
 DynamicMatrix DynamicMatrix::identity(const int64_t dim) {
   DynamicMatrix matrix(dim);
   const auto udim = checkedDim(dim);
@@ -694,16 +692,6 @@ DynamicMatrix DynamicMatrix::adjoint() const {
 bool DynamicMatrix::isApproxEntries(std::span<const Complex> other,
                                     double tol) const {
   return entriesAreApprox(data_, other, tol);
-}
-
-Complex DynamicMatrix::trace() const {
-  Complex sum{0.0, 0.0};
-  const auto udim = checkedDim(rows());
-  const ArrayRef<Complex> storage = data_;
-  for (size_t i = 0; i < udim; ++i) {
-    sum += storage[(i * udim) + i];
-  }
-  return sum;
 }
 
 DynamicMatrix DynamicMatrix::operator*(const DynamicMatrix& rhs) const {

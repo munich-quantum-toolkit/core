@@ -1636,10 +1636,6 @@ ExpressionExporter::emit(mlir::Value value, mlir::Block& evaluationBlock,
     state.expressionOperations.insert(operation);
     return result;
   }
-  if (auto cast = llvm::dyn_cast<mlir::arith::IndexCastUIOp>(operation)) {
-    state.expressionOperations.insert(operation);
-    return emit(cast.getIn(), evaluationBlock, depth + 1U);
-  }
   if (auto op = llvm::dyn_cast<mlir::arith::CmpIOp>(operation)) {
     const auto type = llvm::dyn_cast<mlir::IntegerType>(op.getLhs().getType());
     if (!type) {

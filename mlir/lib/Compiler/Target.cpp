@@ -1882,10 +1882,6 @@ bool CompilerTarget::supports(Entangler entangler,
   return storage_->supportsGate(entangler.gate, sites, entangler.angles);
 }
 
-ArrayRef<GateKind> CompilerTarget::supportedGates() const noexcept {
-  return storage_->supportedGates;
-}
-
 const std::optional<CompilerTarget::SynthesisBasis>&
 CompilerTarget::synthesisBasis() const noexcept {
   return storage_->basis;
