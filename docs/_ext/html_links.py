@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 from html.parser import HTMLParser
+from posixpath import normpath
 from typing import TYPE_CHECKING
 from urllib.parse import unquote, urlsplit
 
@@ -71,7 +72,13 @@ def check_links(root: Path) -> list[str]:
             url = urlsplit(href)
             if url.scheme or url.netloc:
                 continue
-            target, exists = resolve_target(path.parent / unquote(url.path)) if url.path else (path, True)
+            decoded = unquote(url.path)
+            if decoded.startswith("/"):
+                target, exists = resolve_target(root / normpath(decoded).lstrip("/"))
+            elif url.path:
+                target, exists = resolve_target(path.parent / decoded)
+            else:
+                target, exists = path, True
             if not exists:
                 errors.append(f"{path.relative_to(root)}: missing file: {href}")
             elif url.fragment and target in pages and unquote(url.fragment) not in pages[target].anchors:
