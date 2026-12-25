@@ -39,7 +39,6 @@
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/Allocator.h"
 
-#include <algorithm>
 #include <array>
 #include <cmath>
 #include <complex>

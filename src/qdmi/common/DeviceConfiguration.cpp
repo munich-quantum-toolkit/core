@@ -20,7 +20,6 @@
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/Process.h"
 
-#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <optional>
@@ -31,7 +30,6 @@
 #include <utility>
 
 #ifdef _WIN32
-#include <memory>
 #include <windows.h>
 #else
 #include <dlfcn.h>

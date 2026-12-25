@@ -22,7 +22,6 @@
 
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
-#include "llvm/Support/LogicalResult.h"
 
 #include <array>
 #include <cstddef>

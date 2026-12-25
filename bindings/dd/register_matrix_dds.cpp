@@ -21,7 +21,6 @@
 #include "nanobind/nanobind.h"
 #include "nanobind/stl/complex.h" // NOLINT(misc-include-cleaner)
 #include "nanobind/stl/string.h"  // NOLINT(misc-include-cleaner)
-#include "nanobind/stl/vector.h"  // NOLINT(misc-include-cleaner)
 
 #include <cstddef>
 #include <string>

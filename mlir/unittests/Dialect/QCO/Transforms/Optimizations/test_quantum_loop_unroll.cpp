@@ -33,7 +33,6 @@
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/LogicalResult.h"
 
-#include <cassert>
 #include <cstdint>
 #include <memory>
 #include <tuple>
