@@ -341,9 +341,6 @@ Value singleControlledSxdg(QCProgramBuilder& b);
 /// Creates a circuit with a multi-controlled SXdg gate.
 Value multipleControlledSxdg(QCProgramBuilder& b);
 
-/// Creates the reference for powTwoSxdg: x (SXdg^2 = X exactly).
-Value powTwoSxdgRef(QCProgramBuilder& b);
-
 // --- RXOp ----------------------------------------------------------------- //
 
 /// Creates a circuit with just an RX gate.
@@ -664,10 +661,6 @@ Value invCtrlSandwich(QCProgramBuilder& b);
 
 /// Creates a circuit with an inverse modifier applied to two gates.
 Value invTwo(QCProgramBuilder& b);
-
-/// Creates a circuit with an inverse modifier applied to a control modifier
-/// applied to two gates.
-Value invCtrlTwo(QCProgramBuilder& b);
 
 // --- PowOp ---------------------------------------------------------------- //
 

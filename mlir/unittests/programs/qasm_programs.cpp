@@ -643,32 +643,6 @@ output bit[1] out;
 out = measure q;
 )qasm";
 
-const std::string ifEmptyThen = R"qasm(OPENQASM 3.0;
-include "stdgates.inc";
-qubit[1] q;
-h q[0];
-bit c = measure q[0];
-if (c) {
-} else {
-  x q[0];
-}
-output bit[1] out;
-out = measure q;
-)qasm";
-
-const std::string nestedIfOpForLoop = R"qasm(OPENQASM 3.0;
-include "stdgates.inc";
-qubit[3] reg;
-qubit q;
-h q;
-bit c = measure q;
-if (c) { h q; } else {
-  for uint i in [0:2] { h reg[i]; }
-}
-output bit out;
-out = measure q;
-)qasm";
-
 const std::string simpleWhileReset = R"qasm(OPENQASM 3.0;
 include "stdgates.inc";
 qubit q;
@@ -676,56 +650,6 @@ h q;
 bit repeat = measure q;
 while (repeat) { h q; repeat = measure q; }
 bit out = measure q;
-)qasm";
-
-const std::string simpleForLoop = R"qasm(OPENQASM 3.0;
-include "stdgates.inc";
-qubit[2] q;
-for uint i in [0:1] { h q[i]; }
-bit[2] out = measure q;
-)qasm";
-
-const std::string nestedForLoopIfOp = R"qasm(OPENQASM 3.0;
-include "stdgates.inc";
-qubit[2] reg;
-qubit q;
-bit enabled;
-for uint i in [0:1] {
-  h q;
-  enabled = measure q;
-  if (enabled) { h reg[i]; }
-}
-bit out = measure q;
-)qasm";
-
-const std::string nestedForLoopWhileOp = R"qasm(OPENQASM 3.0;
-include "stdgates.inc";
-qubit[2] q;
-for uint i in [0:1] { h q[i]; }
-bit repeat;
-for uint i in [0:1] {
-  repeat = measure q[i];
-  while (repeat) { h q[i]; repeat = measure q[i]; }
-}
-bit[2] out = measure q;
-)qasm";
-
-const std::string nestedForLoopCtrlOpWithSeparateQubit = R"qasm(OPENQASM 3.0;
-include "stdgates.inc";
-qubit[3] q;
-qubit control;
-h control;
-for uint i in [0:2] { h q[i]; cx control, q[i]; }
-bit out = measure control;
-)qasm";
-
-const std::string nestedForLoopCtrlOpWithExtractedQubit =
-    R"qasm(OPENQASM 3.0;
-include "stdgates.inc";
-qubit[4] q;
-h q[0];
-for uint i in [1:3] { h q[i]; cx q[0], q[i]; }
-bit out = measure q[0];
 )qasm";
 
 const std::string broadcastRegisterAndQubit = R"qasm(OPENQASM 3.0;
@@ -862,13 +786,6 @@ include "stdgates.inc";
 qubit[4] q;
 for uint i in [0:2] { int x = i + 1; h q[x]; }
 bit[4] c = measure q;
-)qasm";
-
-const std::string expressionModIndex = R"qasm(OPENQASM 3.0;
-include "stdgates.inc";
-qubit[2] q;
-for uint i in [0:3] { h q[mod(i, 2)]; }
-bit[2] c = measure q;
 )qasm";
 
 const std::string conditionLiteral = R"qasm(OPENQASM 3.0;

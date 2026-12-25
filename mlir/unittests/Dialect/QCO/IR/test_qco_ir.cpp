@@ -92,7 +92,6 @@ protected:
 } // namespace
 
 QCOTest::QCOTest() {
-  // Register all necessary dialects
   DialectRegistry registry;
   registry.insert<cbit::CBitDialect, mlir::mqt::MQTDialect, QCODialect,
                   arith::ArithDialect, func::FuncDialect, memref::MemRefDialect,
@@ -1920,7 +1919,6 @@ TEST_F(QCOTest, IndexSwitchBuildersRejectMismatchedCasesAndBodies) {
 }
 
 TEST_F(QCOTest, IfOpParser) {
-  // Test IfOp parser
   const char* mlirCode = R"(
       module {
         func.func @main() -> i1 attributes {mqt.entry_point} {
@@ -2162,7 +2160,6 @@ TEST_F(QCOTest, CanonicalizesRedundantClassicalIfResults) {
 }
 
 TEST_F(QCOTest, IndexSwitchParser) {
-  // Test IndexSwitch parser
   const char* mlirCode = R"(
       module {
         func.func @main() -> !cbit.reg<3> attributes {mqt.entry_point} {
@@ -3423,8 +3420,6 @@ INSTANTIATE_TEST_SUITE_P(
                                 MQT_NAMED_BUILDER(sdg)},
                     QCOTestCase{"PowThirdZToP", MQT_NAMED_BUILDER(powThirdZ),
                                 MQT_NAMED_BUILDER(powThirdZRef)}));
-
-// QCO/Operations/MeasureOp.cpp
 
 // QCO/Operations/ResetOp.cpp
 INSTANTIATE_TEST_SUITE_P(

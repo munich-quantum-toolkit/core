@@ -45,12 +45,6 @@ Value alloc2QubitRegister(QCOProgramBuilder& b);
 /// Allocates a qubit register of size `3`.
 Value alloc3QubitRegister(QCOProgramBuilder& b);
 
-/// Allocates two qubit registers of size `2` and `3`.
-Value allocMultipleQubitRegisters(QCOProgramBuilder& b);
-
-/// Allocates a large qubit register.
-Value allocLargeRegister(QCOProgramBuilder& b);
-
 /// Allocates two inline qubits.
 Value staticQubits(QCOProgramBuilder& b);
 
@@ -1282,12 +1276,6 @@ SmallVector<Value> qtensorAlloc(QCOProgramBuilder& b);
 
 /// Allocates and explicitly deallocates a tensor.
 SmallVector<Value> qtensorDealloc(QCOProgramBuilder& b);
-
-/// Constructs a tensor with from_elements.
-SmallVector<Value> qtensorFromElements(QCOProgramBuilder& b);
-
-/// Extracts a qubit from a tensor.
-Value qtensorExtract(QCOProgramBuilder& b);
 
 /// Inserts a qubit into a tensor.
 SmallVector<Value> qtensorInsert(QCOProgramBuilder& b);

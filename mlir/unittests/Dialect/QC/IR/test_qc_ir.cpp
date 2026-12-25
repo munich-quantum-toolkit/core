@@ -1721,10 +1721,6 @@ INSTANTIATE_TEST_SUITE_P(
                     QCTestCase{"InverseT", MQT_NAMED_BUILDER(inverseT),
                                MQT_NAMED_BUILDER(tdg)}));
 
-// QC/Operations/MeasureOp.cpp
-
-// QC/Operations/ResetOp.cpp
-
 // QC barrier
 INSTANTIATE_TEST_SUITE_P(
     QCBarrierOpTest, QCTest,

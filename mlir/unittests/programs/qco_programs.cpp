@@ -47,24 +47,6 @@ transformQTensorElement(QCOProgramBuilder& b, Value tensor,
   return b.qtensorInsert(transform(qubit), outTensor, index);
 }
 
-static std::pair<Value, Value>
-measureQTensorElement(QCOProgramBuilder& b, Value tensor,
-                      const std::variant<int64_t, Value>& index) {
-  auto [outTensor, qubit] = b.qtensorExtract(tensor, index);
-  auto [outQubit, bit] = b.measure(qubit);
-  return {b.qtensorInsert(outQubit, outTensor, index), bit};
-}
-
-static Value
-measureQTensorElement(QCOProgramBuilder& b, Value tensor,
-                      const std::variant<int64_t, Value>& tensorIndex,
-                      Value classicalRegister,
-                      const std::variant<int64_t, Value>& classicalIndex) {
-  auto [outTensor, qubit] = b.qtensorExtract(tensor, tensorIndex);
-  auto [outQubit, bit] = b.measure(qubit, classicalRegister, classicalIndex);
-  return b.qtensorInsert(outQubit, outTensor, tensorIndex);
-}
-
 static Value measureToRegister(QCOProgramBuilder& b, ValueRange qubits) {
   auto c = b.allocClassicalBitRegister(static_cast<int64_t>(qubits.size()));
   for (auto [i, q] : llvm::enumerate(qubits)) {
@@ -133,17 +115,6 @@ Value alloc2QubitRegister(QCOProgramBuilder& b) {
 Value alloc3QubitRegister(QCOProgramBuilder& b) {
   auto reg = b.allocQubitRegister(3);
   return measureAndReturn(b, reg.qubits);
-}
-
-Value allocMultipleQubitRegisters(QCOProgramBuilder& b) {
-  auto r1 = b.allocQubitRegister(2);
-  auto r2 = b.allocQubitRegister(3);
-  return measureAndReturn(b, {r1[0], r1[1], r2[0], r2[1], r2[2]});
-}
-
-Value allocLargeRegister(QCOProgramBuilder& b) {
-  auto r = b.allocQubitRegister(100);
-  return measureToRegister(b, {r[0], r[99]});
 }
 
 SmallVector<Value> staticQubitsNoMeasure(QCOProgramBuilder& b) {
@@ -3399,20 +3370,6 @@ SmallVector<Value> qtensorDealloc(QCOProgramBuilder& b) {
   auto qtensor = b.qtensorAlloc(3);
   b.qtensorDealloc(qtensor);
   return {};
-}
-
-SmallVector<Value> qtensorFromElements(QCOProgramBuilder& b) {
-  auto q0 = b.allocQubit();
-  auto q1 = b.allocQubit();
-  auto q2 = b.allocQubit();
-  (void)b.qtensorFromElements({q0, q1, q2});
-  return {};
-}
-
-Value qtensorExtract(QCOProgramBuilder& b) {
-  auto qtensor = b.qtensorAlloc(3);
-  auto [t, q] = b.qtensorExtract(qtensor, 0);
-  return measureToRegister(b, q);
 }
 
 SmallVector<Value> qtensorInsert(QCOProgramBuilder& b) {

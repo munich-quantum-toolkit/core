@@ -688,12 +688,6 @@ Value multipleControlledSxdg(QCProgramBuilder& b) {
   return measureAndReturn(b, q.qubits);
 }
 
-Value powTwoSxdgRef(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  b.x(q[0]);
-  return b.measure(q[0]);
-}
-
 Value rx(QCProgramBuilder& b) {
   auto q = b.allocQubitRegister(1);
   b.rx(0.123, q[0]);
@@ -1341,17 +1335,6 @@ Value invTwo(QCProgramBuilder& b) {
   b.inv({q[0], q[1]}, [&](ValueRange qubits) {
     b.x(qubits[0]);
     b.rxx(0.123, qubits[0], qubits[1]);
-  });
-  return measureAndReturn(b, q.qubits);
-}
-
-Value invCtrlTwo(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(3);
-  b.inv({q[0], q[1], q[2]}, [&](ValueRange qubits) {
-    b.ctrl(qubits[0], {qubits[1], qubits[2]}, [&](ValueRange targets) {
-      b.x(targets[0]);
-      b.rxx(0.123, targets[0], targets[1]);
-    });
   });
   return measureAndReturn(b, q.qubits);
 }

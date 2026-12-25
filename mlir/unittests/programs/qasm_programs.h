@@ -278,29 +278,8 @@ extern const std::string ifWithMeasurement;
 /// Creates a circuit with an if operation with a negated condition.
 extern const std::string ifNot;
 
-/// Creates a circuit with an if operation with an empty then branch.
-extern const std::string ifEmptyThen;
-
-/// Creates an if operation with a nested register loop.
-extern const std::string nestedIfOpForLoop;
-
 /// Creates a measurement-controlled while loop.
 extern const std::string simpleWhileReset;
-
-/// Applies a gate to every qubit selected by a source-level for loop.
-extern const std::string simpleForLoop;
-
-/// Creates a for loop containing a measurement-controlled branch.
-extern const std::string nestedForLoopIfOp;
-
-/// Creates two register loops, one containing a while loop.
-extern const std::string nestedForLoopWhileOp;
-
-/// Uses a separately allocated control in a register loop.
-extern const std::string nestedForLoopCtrlOpWithSeparateQubit;
-
-/// Uses one register element as a control for dynamically selected elements.
-extern const std::string nestedForLoopCtrlOpWithExtractedQubit;
 
 /// Broadcasts a controlled gate over a register and scalar qubit.
 extern const std::string broadcastRegisterAndQubit;
@@ -340,9 +319,6 @@ extern const std::string expressionConstIntArithmetic;
 
 /// Uses a mutable integer as a dynamic qubit index.
 extern const std::string expressionDynamicIntIndex;
-
-/// Uses the integer modulo operator to derive a dynamic qubit index.
-extern const std::string expressionModIndex;
 
 /// Creates a conditional from a Boolean literal.
 extern const std::string conditionLiteral;
