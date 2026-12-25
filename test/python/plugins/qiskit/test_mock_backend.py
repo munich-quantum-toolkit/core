@@ -205,20 +205,6 @@ class MockQDMIDevice:
         return self.MockJob(num_clbits=num_clbits, shots=num_shots)
 
 
-def _patch_client_devices(monkeypatch: pytest.MonkeyPatch, devices: list[MockQDMIDevice]) -> None:
-    """Make the driver functions expose the given mock devices."""
-    device_ids = [f"test.device.{index}" for index in range(len(devices))]
-    devices_by_id = dict(zip(device_ids, devices, strict=True))
-    monkeypatch.setattr(
-        "mqt.core.plugins.qiskit.provider.QDMIProvider.device_ids",
-        staticmethod(lambda: device_ids),
-    )
-    monkeypatch.setattr(
-        "mqt.core.plugins.qiskit.backend.open_device",
-        lambda device_id, **_kwargs: devices_by_id[device_id],
-    )
-
-
 def _record_submissions(device: MockQDMIDevice) -> list[tuple[str | bytes, ProgramFormat]]:
     """Make a mock device record every submission instead of parsing the program.
 
