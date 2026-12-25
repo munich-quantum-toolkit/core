@@ -591,6 +591,18 @@ QCProgramBuilder::scfFor(const std::variant<int64_t, Value>& lowerbound,
                          const std::variant<int64_t, Value>& upperbound,
                          const std::variant<int64_t, Value>& step,
                          const function_ref<void(Value)>& body) {
+  scfFor(lowerbound, upperbound, step, {}, [&](Value i, ValueRange) {
+    body(i);
+    return SmallVector<Value>{};
+  });
+  return *this;
+}
+
+ValueRange QCProgramBuilder::scfFor(
+    const std::variant<int64_t, Value>& lowerbound,
+    const std::variant<int64_t, Value>& upperbound,
+    const std::variant<int64_t, Value>& step, ValueRange initial,
+    function_ref<SmallVector<Value>(Value, ValueRange)> body) {
   checkFinalized();
 
   auto loc = getLoc();
@@ -598,12 +610,17 @@ QCProgramBuilder::scfFor(const std::variant<int64_t, Value>& lowerbound,
   auto ub = variantToValue(*this, loc, upperbound);
   auto stepSize = variantToValue(*this, loc, step);
 
-  scf::ForOp::create(*this, lb, ub, stepSize, ValueRange{},
-                     [&](OpBuilder& b, Location l, Value iv, ValueRange) {
-                       body(iv);
-                       scf::YieldOp::create(b, l);
-                     });
-  return *this;
+  auto loop = scf::ForOp::create(
+      *this, lb, ub, stepSize, initial,
+      [&](OpBuilder& b, Location l, Value iv, ValueRange args) {
+        auto results = body(iv, args);
+        if (!llvm::equal(args.getTypes(), ValueRange(results).getTypes())) {
+          llvm::reportFatalUsageError(
+              "scf.for results must match initial values");
+        }
+        scf::YieldOp::create(b, l, results);
+      });
+  return loop.getResults();
 }
 
 QCProgramBuilder&

@@ -549,6 +549,16 @@ public:
                            const std::variant<int64_t, Value>& step,
                            const function_ref<void(Value)>& body);
 
+  /// Build a counted loop and return its final loop-carried values.
+  ///
+  /// The body receives the index and current values and returns one value
+  /// of the same type for each initial value.
+  ValueRange scfFor(const std::variant<int64_t, Value>& lowerbound,
+                    const std::variant<int64_t, Value>& upperbound,
+                    const std::variant<int64_t, Value>& step,
+                    ValueRange initial,
+                    function_ref<SmallVector<Value>(Value, ValueRange)> body);
+
   /// Construct an scf.while operation
   ///
   /// @param beforeBody Function that builds the before body of the while

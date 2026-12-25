@@ -391,6 +391,17 @@ TEST_F(QCTest, CleanupDoesNotHoistStaticQubitsAcrossIsolationBoundaries) {
   EXPECT_TRUE(isa<ModuleOp>(staticOp->getParentOp()));
 }
 
+TEST_F(QCTest, BuilderRejectsChangedLoopStateType) {
+  EXPECT_DEATH(
+      {
+        QCProgramBuilder builder(context.get());
+        builder.scfFor(
+            0, 2, 1, builder.boolConstant(false),
+            [](Value i, ValueRange) { return SmallVector<Value>{i}; });
+      },
+      "scf.for results must match initial values");
+}
+
 TEST_F(QCTest, BuilderRejectsMixedStaticAndDynamicQubitAllocationModes) {
   EXPECT_DEATH(
       {
