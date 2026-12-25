@@ -1015,49 +1015,23 @@ for k in range(8):
 
 ### Syndrome measurement and correction
 
-The `syndrome-measurement-and-correction` family tests whether a circuit can
-recover a logical qubit from bit flips while preserving its entanglement with a
-reference qubit. Set `data_qubits` to an odd number $n=2t+1$ of at least three.
-The [bit-flip repetition code](https://arxiv.org/abs/1907.11157) corrects up to
-$t$ bit flips with one round of ideal syndrome measurements. It offers no
-protection against phase errors or faulty measurements.
+The `syndrome-measurement-and-correction` family encodes half of a Bell pair in
+a [bit-flip repetition code](https://arxiv.org/abs/1907.11157). Set
+`data_qubits` to an odd number $n=2t+1$ of at least three. Starting at qubit
+zero, the circuit flips each data qubit with probability $1/2$ until it has
+flipped $t$ qubits or visited all $n$.
 
-The circuit prepares a Bell pair on the reference and the first data qubit.
-CNOTs from the first data qubit to each remaining data qubit encode the state
+One round of ideal $ZZ$ measurements on
+[adjacent pairs](https://arxiv.org/abs/2308.08909) gives the syndrome. Starting
+with zero, the cumulative parities of the syndrome bits form either the error
+pattern or its complement. The decoder counts zeros and ones until either occurs
+$t+1$ times. It applies $X$ wherever the parity differs from the majority,
+correcting exactly the qubits that flipped.
 
-```{math}
-\frac{|0\rangle|0\rangle^{\otimes n} + |1\rangle|1\rangle^{\otimes n}}{\sqrt{2}}.
-```
-
-To inject errors, the circuit visits the data qubits in order, starting at qubit
-zero. At each step, it measures a fresh $|+\rangle$ qubit in the Z basis and
-applies $X$ to the current data qubit on outcome one. It stops drawing errors
-after $t$ flips. Every correctable pattern can occur, with earlier flips more
-likely. The decoder uses only the syndrome.
-
-The circuit checks each adjacent pair along a
-[linear chain](https://arxiv.org/abs/2308.08909). Two CNOTs copy the pair's
-parity to a separate ancilla initialized to $|0\rangle$. Measuring the ancilla
-in the Z basis measures $Z_i Z_{i+1}$ without revealing the logical value. If
-$e_i$ records whether qubit $i$ flipped, the syndrome bits $s_i$ and their
-cumulative parities $p_i$ satisfy
-
-```{math}
-s_i=e_i\oplus e_{i+1},\qquad p_0=0,\qquad
-p_{i+1}=p_i\oplus s_i=e_0\oplus e_{i+1}.
-```
-
-Only $p$ and its complement have this syndrome. The minimum-weight decoder
-selects the pattern with fewer flips. It counts zeros and ones in $p$ until
-either occurs $t+1$ times. For majority bit $m$, it applies $X$ wherever
-$p_i\oplus m=1$. Since at most $t$ qubits flipped, $m=e_0$ and the correction
-matches $e$.
-
-The circuit undoes the encoding and Bell preparation, then measures the
-reference and all data qubits in the Z basis. The one-bit `result` is zero only
-when every measurement in this final check gives zero. The
-[Bell pair check](https://arxiv.org/abs/quant-ph/9604034) detects a logical bit
-flip or phase flip. Ideal execution always returns `0`.
+The circuit undoes the encoding and Bell preparation. The one-bit `result` is
+`0` if the reference and all data qubits measure zero, as they do in ideal
+execution. The [Bell pair check](https://arxiv.org/abs/quant-ph/9604034) detects
+logical phase flips, but the code corrects only bit flips.
 
 The circuit uses $n$ data qubits, $n$ qubits for error injection, $n-1$ syndrome
 ancillas, and one reference qubit. The total of $3n$ qubits must fit an unsigned
