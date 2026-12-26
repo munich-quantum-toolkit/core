@@ -596,42 +596,46 @@ parseMLIRInput(StringRef source, const std::shared_ptr<MLIRContext>& context) {
   return parseCompilerInput(buffer, context, InputFormat::MLIR);
 }
 
-TEST_F(CompilerPipelineTest, ProgramImportsRecognizeQTensorOnlyModules) {
-  const std::string source = R"mlir(module {
-    func.func @main() attributes {mqt.entry_point} {
-      %c1 = arith.constant 1 : index
-      %register = qtensor.alloc(%c1) : tensor<1x!qco.qubit>
-      qtensor.dealloc %register : tensor<1x!qco.qubit>
-      return
-    }
-  })mlir";
-  auto moduleOp = parseSourceString<ModuleOp>(source, context.get());
-  ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
-
-  auto inferred = parseMLIRInput(source, context);
-  ASSERT_TRUE(succeeded(inferred));
-  EXPECT_TRUE(std::holds_alternative<QCOProgram>(*inferred));
-  EXPECT_TRUE(static_cast<bool>(QCOProgram::fromMLIRString(source)));
-  EXPECT_TRUE(
-      llvm::errorToBool((QCProgram::fromMLIRString(source)).takeError()));
+TEST_F(CompilerPipelineTest, ChecksLinearValuesWithoutQuantumOperations) {
+  for (StringRef body : {
+           "%q = builtin.unrealized_conversion_cast to !qco.qubit",
+           "return ^unused(%q: !qco.qubit):",
+       }) {
+    const auto source = ("func.func @main() attributes {mqt.entry_point} { " +
+                         body + " return }")
+                            .str();
+    SCOPED_TRACE(source);
+    std::string diagnostic;
+    ScopedDiagnosticHandler handler(
+        context.get(), [&](Diagnostic& diag) { diagnostic += diag.str(); });
+    EXPECT_TRUE(failed(parseMLIRInput(source, context)));
+    EXPECT_TRUE(StringRef(diagnostic).contains("exactly one use"));
+    EXPECT_TRUE(
+        llvm::errorToBool(QCProgram::fromMLIRString(source).takeError()));
+  }
 }
 
-TEST_F(CompilerPipelineTest, ReimportsIdleOpenQASMHelperBySignature) {
-  auto qc = value(QCProgram::fromOpenQASMString(
-      "OPENQASM 3.0; def idle(qubit[2] a, qubit[2] b) {}"));
-  const auto qcSource = qc.str();
-  EXPECT_TRUE(std::holds_alternative<QCProgram>(
-      value(parseMLIRInput(qcSource, context))));
-  EXPECT_TRUE(
-      llvm::errorToBool(QCOProgram::fromMLIRString(qcSource).takeError()));
+TEST_F(CompilerPipelineTest, ReimportsIdleOpenQASMRegisters) {
+  const auto roundTrip = [&](StringRef source) {
+    auto qc = value(QCProgram::fromOpenQASMString(source));
+    const auto qcSource = qc.str();
+    EXPECT_TRUE(std::holds_alternative<QCProgram>(
+        value(parseMLIRInput(qcSource, context))));
+    EXPECT_TRUE(
+        llvm::errorToBool(QCOProgram::fromMLIRString(qcSource).takeError()));
 
-  auto qco = value(std::move(qc).intoQCO());
-  const auto qcoSource = qco.str();
-  EXPECT_TRUE(std::holds_alternative<QCOProgram>(
-      value(parseMLIRInput(qcoSource, context))));
-  EXPECT_TRUE(
-      llvm::errorToBool(QCProgram::fromMLIRString(qcoSource).takeError()));
+    auto qco = value(std::move(qc).intoQCO());
+    const auto qcoSource = qco.str();
+    EXPECT_TRUE(std::holds_alternative<QCOProgram>(
+        value(parseMLIRInput(qcoSource, context))));
+    EXPECT_TRUE(static_cast<bool>(QCOProgram::fromMLIRString(qcoSource)));
+    EXPECT_TRUE(
+        llvm::errorToBool(QCProgram::fromMLIRString(qcoSource).takeError()));
+    return qco;
+  };
+
+  roundTrip("OPENQASM 3.0; qubit[2] q;");
+  auto qco = roundTrip("OPENQASM 3.0; def idle(qubit[2] a, qubit[2] b) {}");
 
   // Reverse the returned registers in a copy to test positional validation.
   OwningOpRef<ModuleOp> invalid(qco.module().clone());
