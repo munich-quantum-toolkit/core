@@ -862,21 +862,9 @@ static bool diagonalize(DynamicMatrix& a, DynamicMatrix& vectors,
   return true;
 }
 
-/// Recover the side of the branch cut for an isolated eigenvalue from the
-/// original unitary. Row i of the accumulated basis is the adjoint eigenvector.
-static double rayleighImaginaryPart(const DynamicMatrix& unitary,
-                                    const DynamicMatrix& vectors,
-                                    const int64_t i) {
-  double imaginary = 0.;
-  for (int64_t j = 0; j < unitary.rows(); ++j) {
-    Complex product{};
-    for (int64_t k = 0; k < unitary.rows(); ++k) {
-      product += unitary(j, k) * std::conj(vectors(i, k));
-    }
-    imaginary += std::imag(vectors(i, j) * product);
-  }
-  return imaginary;
-}
+/// Eigenvalues this close to −1 take the principal phase +π. Matrices are
+/// only verified to be unitary within the same bound.
+static constexpr double BRANCH_CUT_TOLERANCE = 1.e-10;
 
 std::optional<DynamicMatrix> powerUnitary(DynamicMatrix matrix,
                                           double exponent) {
@@ -907,109 +895,22 @@ std::optional<DynamicMatrix> powerUnitary(DynamicMatrix matrix,
                                         std::multiplies<>{});
   }
 
-  constexpr auto eps = std::numeric_limits<double>::epsilon();
-  const auto original = fractional ? matrix : DynamicMatrix{};
-  // A phase on an uncoupled basis state must not set the scale of a rotation.
-  SmallVector<int64_t> isolated;
-  const auto restorePhases =
-      [&](DynamicMatrix result) -> std::optional<DynamicMatrix> {
-    for (const auto i : isolated) {
-      // An adjoint can leave a negative imaginary zero. Use +π on the
-      // negative real axis without rounding nearby phases onto the cut.
-      const auto phase = std::pow(original(i, i) + Complex{}, exponent);
-      if (!std::isfinite(phase.real()) || !std::isfinite(phase.imag())) {
-        return std::nullopt;
-      }
-      result(i, i) = phase;
-    }
-    return result;
-  };
-  if (fractional) {
-    for (int64_t i = 0; i < n; ++i) {
-      if (llvm::all_of(llvm::seq<int64_t>(0, n), [&](int64_t j) {
-            return i == j || (matrix(i, j) == 0. && matrix(j, i) == 0.);
-          })) {
-        isolated.push_back(i);
-        matrix(i, i) = 1.;
-      }
-    }
-    if (isolated.size() == static_cast<size_t>(n)) {
-      return restorePhases(std::move(matrix));
-    }
-  }
-
-  // Shift -1 to zero so small phases on either side of the cut survive QR.
-  double skewNorm = 0.;
-  bool commonScale = true;
-  double magnitude = 0.;
-  bool real = true;
-  for (int64_t i = 0; i < n; ++i) {
-    matrix(i, i) += 1.;
-    for (int64_t j = 0; j < n; ++j) {
-      real &= matrix(i, j).imag() == 0.;
-      const auto skew = matrix(i, j) - std::conj(matrix(j, i));
-      skewNorm += std::norm(skew);
-      for (const auto part : {std::abs(skew.real()), std::abs(skew.imag())}) {
-        if (part != 0.) {
-          commonScale &= magnitude == 0. || magnitude == part;
-          magnitude = part;
-        }
-      }
-    }
-  }
-  skewNorm = .5 * std::sqrt(skewNorm);
-  const bool hermitian = skewNorm == 0.;
-  // A Pauli rotation has one signed scale in its skew-Hermitian part.
-  // Amplifying independently rounded components can change the rotation axis.
-  const auto scale =
-      commonScale && skewNorm > 2. * eps && skewNorm < 1. ? skewNorm : 1.;
-  if (scale < 1.) {
-    for (int64_t i = 0; i < n; ++i) {
-      for (int64_t j = i; j < n; ++j) {
-        const auto a = matrix(i, j);
-        const auto b = std::conj(matrix(j, i));
-        const auto h = .5 * (a + b);
-        const auto k = .5 * (a - b) / scale;
-        matrix(i, j) = h + k;
-        matrix(j, i) = std::conj(h - k);
-      }
-    }
-  }
-  constexpr double tolerance = 8. * eps;
+  constexpr double tolerance = 8. * std::numeric_limits<double>::epsilon();
   auto vectors = DynamicMatrix::identity(n);
   if (!diagonalize(matrix, vectors, tolerance)) {
     return std::nullopt;
   }
 
-  std::optional<double> nearCut;
   const auto adjoint = vectors.adjoint();
   for (int64_t i = 0; i < n; ++i) {
-    const auto x = matrix(i, i).real() - 1.;
-    auto y = matrix(i, i).imag();
-    if (x < 0.) {
-      // Opposite sides of the cut give different principal roots even
-      // when both roots square back to the original matrix.
-      if (fractional && !hermitian && std::abs(y) * 1.e-10 <= tolerance) {
-        if (skewNorm <= 2. * eps ||
-            (nearCut &&
-             (std::signbit(*nearCut) != std::signbit(y) ||
-              std::min(std::abs(*nearCut), std::abs(y)) <= tolerance))) {
-          return std::nullopt;
-        }
-        nearCut = y;
-        if (!real && std::abs(y) <= tolerance) {
-          y = rayleighImaginaryPart(original, vectors, i) / scale;
-          if (std::abs(y) <= 2. * eps) {
-            return std::nullopt;
-          }
-        }
-      }
-      if (hermitian || (real && std::abs(y) <= tolerance)) {
-        y = 0.;
-      }
+    auto eigenvalue = matrix(i, i);
+    // Rounding decides the side of an eigenvalue this close to the cut.
+    if (eigenvalue.real() < 0. &&
+        std::abs(eigenvalue.imag()) <= BRANCH_CUT_TOLERANCE) {
+      eigenvalue = eigenvalue.real();
     }
     // Verification observes small deviations from unitarity after powering.
-    const auto factor = std::pow(Complex(x, y * scale + 0.), exponent);
+    const auto factor = std::pow(eigenvalue, exponent);
     if (!std::isfinite(factor.real()) || !std::isfinite(factor.imag())) {
       return std::nullopt;
     }
@@ -1020,7 +921,7 @@ std::optional<DynamicMatrix> powerUnitary(DynamicMatrix matrix,
       vectors(i, j) *= factor;
     }
   }
-  return restorePhases(adjoint * vectors);
+  return adjoint * vectors;
 }
 
 } // namespace mlir::qco

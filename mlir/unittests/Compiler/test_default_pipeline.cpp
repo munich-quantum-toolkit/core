@@ -532,7 +532,15 @@ TEST(OpenQASMCompilerOutputTest, PreservesPowersOfUserDefinedGates) {
     h $0; pow(0.5) @ outer $0,$1; s $0; h $0;
     output bit c; c = measure $0;
   )";
-  for (const auto* source : {square, root}) {
+  // Merging the definition to P(-π) must not turn the root S into S†.
+  constexpr auto merged = R"(
+    OPENQASM 3; include "stdgates.inc";
+    gate inner a { sdg a; z a; s a; }
+    gate outer a { inner a; }
+    h $0; pow(0.5) @ inv @ outer $0; s $0; h $0;
+    output bit c; c = measure $0;
+  )";
+  for (const auto* source : {square, root, merged}) {
     SCOPED_TRACE(source);
     auto emitted =
         value(runDefaultPipeline(value(QCProgram::fromOpenQASMString(source)),

@@ -2335,7 +2335,7 @@ TEST_F(QCODDFunctionalityTest, ModifiedCallsUseLoopBindings) {
                          });
 }
 
-TEST_F(QCODDFunctionalityTest, PoweredCallPreservesPhaseNearBranchCut) {
+TEST_F(QCODDFunctionalityTest, PoweredCallTakesPrincipalRootNearBranchCut) {
   auto moduleOp = parseSourceString<ModuleOp>(R"mlir(
     module {
       func.func private @ph(%a: f64, %q: !qco.qubit) -> !qco.qubit
@@ -2358,9 +2358,9 @@ TEST_F(QCODDFunctionalityTest, PoweredCallPreservesPhaseNearBranchCut) {
   )mlir",
                                               context.get());
   ASSERT_TRUE(moduleOp);
-  // For theta just above -pi, the principal square root of exp(i theta) is near
-  // -i.
-  expectEqualToReference(mainFunc(*moduleOp), 1, {referenceGate<SdgOp>({0})});
+  // Rounding decides the side of the cut for theta this close to -pi, so
+  // exp(i theta) takes the phase +pi.
+  expectEqualToReference(mainFunc(*moduleOp), 1, {referenceGate<SOp>({0})});
 }
 
 TEST_F(QCODDFunctionalityTest, RejectsUnsupportedFuncCalls) {

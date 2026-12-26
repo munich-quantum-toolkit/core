@@ -570,75 +570,30 @@ TEST(UnitaryPower, PrincipalRoots) {
   EXPECT_NEAR(std::abs(sum - 1i), 0., MATRIX_TOLERANCE);
 }
 
-TEST(UnitaryPower, AdjointOnNegativeRealAxis) {
+TEST(UnitaryPower, NearNegativeRealAxis) {
+  // Within the tolerance, either side of the cut takes the phase +π.
   DynamicMatrix matrix(2);
-  matrix(0, 0) = -1.;
-  matrix(1, 1) = Complex(-1., 1.e-16);
-  const auto root = powerUnitary(matrix.adjoint(), .5);
+  matrix(0, 0) = Complex(-1., -1.e-16);
+  matrix(1, 1) = std::polar(1., -std::numbers::pi + 1.e-12);
+  const auto root = powerUnitary(matrix, .5);
   ASSERT_TRUE(root);
   EXPECT_NEAR(std::abs((*root)(0, 0) - 1i), 0., MATRIX_TOLERANCE);
-  EXPECT_NEAR(std::abs((*root)(1, 1) + 1i), 0., MATRIX_TOLERANCE);
+  EXPECT_NEAR(std::abs((*root)(1, 1) - 1i), 0., MATRIX_TOLERANCE);
 }
 
 TEST(UnitaryPower, OppositeSidesOfNegativeRealAxis) {
-  for (const double gap : {1.e-6, 1.e-12, 1.e-15}) {
-    const auto angle = std::numbers::pi - gap;
-    for (const int64_t n : {2, 4}) {
-      const auto rotation = [n](double theta) {
-        auto matrix = DynamicMatrix::identity(n);
-        matrix(0, 0) = matrix(n - 1, n - 1) = std::cos(theta);
-        matrix(0, n - 1) = matrix(n - 1, 0) = 1i * std::sin(theta);
-        return matrix;
-      };
-      const auto root = powerUnitary(rotation(angle), .5);
-      ASSERT_TRUE(root);
-      EXPECT_TRUE(root->isApprox(rotation(angle / 2.)));
-    }
+  const auto angle = std::numbers::pi - 1.e-6;
+  for (const int64_t n : {2, 4}) {
+    const auto rotation = [n](double theta) {
+      auto matrix = DynamicMatrix::identity(n);
+      matrix(0, 0) = matrix(n - 1, n - 1) = std::cos(theta);
+      matrix(0, n - 1) = matrix(n - 1, 0) = 1i * std::sin(theta);
+      return matrix;
+    };
+    const auto root = powerUnitary(rotation(angle), .5);
+    ASSERT_TRUE(root);
+    EXPECT_TRUE(root->isApprox(rotation(angle / 2.)));
   }
-}
-
-TEST(UnitaryPower, IsolatedPhaseBelowNegativeRealAxis) {
-  const auto mixed = [](double theta, double idle) {
-    const auto a = std::polar(.5, idle);
-    const auto b = std::polar(.5, theta);
-    return DynamicMatrix(Matrix2x2::fromElements(a + b, a - b, a - b, a + b));
-  };
-  const auto angle = -std::numbers::pi + 1.e-15;
-  const auto root = powerUnitary(mixed(angle, .9), .5);
-  ASSERT_TRUE(root);
-  EXPECT_TRUE(root->isApprox(mixed(angle / 2., .45)));
-  EXPECT_FALSE(powerUnitary(mixed(-std::numbers::pi, .9), .5));
-}
-
-TEST(UnitaryPower, UnresolvedRotationAxisAtBranchCut) {
-  const auto angle = std::numbers::pi - 1.e-12;
-  const auto c = std::cos(angle);
-  const auto s = std::sin(angle);
-  // Rounding the composed matrix can change the ratio of the two axes.
-  const auto rotation =
-      Matrix2x2::fromElements(c + .6i * s, .8i * s, .8i * s, c - .6i * s);
-  EXPECT_FALSE(powerUnitary(DynamicMatrix(rotation), .5));
-}
-
-TEST(UnitaryPower, ControlledRotationWithIdlePhase) {
-  const auto basis = Matrix2x2::fromElements(1, 1, 1, -1).embedInNqubit(2, 0);
-  const auto rotation = [&](double theta, double idlePhase = 0.,
-                            bool mix = true) {
-    DynamicMatrix body(4);
-    body(0, 0) = body(1, 1) = std::polar(1., idlePhase);
-    body(2, 2) = body(3, 3) = std::cos(theta);
-    body(2, 3) = body(3, 2) = 1i * std::sin(theta);
-    return mix ? .5 * (basis * body * basis) : body;
-  };
-  const auto theta = std::numbers::pi - 1.e-12;
-  const auto root = powerUnitary(rotation(theta), .5);
-  ASSERT_TRUE(root);
-  EXPECT_TRUE(root->isApprox(rotation(theta / 2.)));
-  EXPECT_FALSE(powerUnitary(rotation(theta, .9), .5));
-
-  const auto unmixed = powerUnitary(rotation(theta, .9, false), .5);
-  ASSERT_TRUE(unmixed);
-  EXPECT_TRUE(unmixed->isApprox(rotation(theta / 2., .45, false)));
 }
 
 } // namespace mlir::qco
