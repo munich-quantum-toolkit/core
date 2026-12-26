@@ -282,9 +282,11 @@ struct SymmetricEigenDecomposition4x4 {
 symmetricEigenDecomposition4x4(std::span<const double, 16> symmetric);
 
 /// Compute a unitary matrix's principal power, preserving the global phase.
+/// An eigenvalue within 1e-10 of −1 takes the phase +π, whichever side of the
+/// branch cut rounding put it on.
 /// @pre The matrix is unitary.
-/// @return No result for an empty matrix, non-finite exponent, failed
-/// diagonalization or an unresolved phase at the principal branch cut.
+/// @return No result for an empty matrix, non-finite exponent or failed
+/// diagonalization.
 [[nodiscard]] std::optional<DynamicMatrix> powerUnitary(DynamicMatrix matrix,
                                                         double exponent);
 

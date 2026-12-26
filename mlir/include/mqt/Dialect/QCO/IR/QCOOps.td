@@ -668,15 +668,15 @@ def PowOp
         /// Computes zero and first powers, the adjoint, and the square directly.
         /// Positive integral exponents through 1024 use repeated squaring.
         /// Other exponents use `U^p = V D^p V†` with the principal power of
-        /// each eigenvalue. Unitary QR steps keep the eigenvectors orthonormal
-        /// even in degenerate eigenspaces.
+        /// each eigenvalue. An eigenvalue within 1e-10 of −1 takes the phase +π.
+        /// Unitary QR steps keep the eigenvectors orthonormal even in
+        /// degenerate eigenspaces.
         ///
         /// The body matrix `U` comes from @ref composeBodyMatrix over all
         /// targets.
         ///
         /// @return `U^p`, or `std::nullopt` if the exponent is non-constant, the body
-        /// is not fully compile-time known, diagonalization fails, or the side
-        /// of the principal branch cut cannot be resolved.
+        /// is not fully compile-time known, or diagonalization fails.
         [[nodiscard]] std::optional<DynamicMatrix> getUnitaryMatrix();
         /// Evaluate the constant body with a concrete runtime exponent.
         [[nodiscard]] std::optional<DynamicMatrix> getUnitaryMatrix(double exponent);

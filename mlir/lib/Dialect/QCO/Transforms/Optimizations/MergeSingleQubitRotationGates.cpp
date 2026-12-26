@@ -36,7 +36,6 @@
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/IR/Operation.h"
 #include "mlir/IR/PatternMatch.h"
-#include "mlir/IR/SymbolTable.h"
 #include "mlir/IR/Value.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "mlir/Rewrite/FrozenRewritePatternSet.h"
@@ -48,7 +47,6 @@
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
-#include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/ErrorHandling.h"
 
@@ -605,13 +603,6 @@ struct MergeSingleQubitRotationGatesPattern final
     : OpInterfaceRewritePattern<UnitaryOpInterface> {
   explicit MergeSingleQubitRotationGatesPattern(ModuleOp moduleOp)
       : OpInterfaceRewritePattern(moduleOp.getContext()) {
-    // A power can reference a gate through one or more unitary calls.
-    SymbolTableCollection symbols;
-    const auto addCallee = [&](CallOp call) {
-      if (auto* callee = call.resolveCallableInTable(&symbols)) {
-        poweredCallees.insert(callee);
-      }
-    };
     moduleOp.walk([&](Operation* op) {
       // The builders fold constant terms during composition. Only reset and
       // operations outside the circuit dialects may need another fold.
@@ -622,10 +613,6 @@ struct MergeSingleQubitRotationGatesPattern final
                op))) {
         needsFolding = true;
       }
-      if (auto call = dyn_cast<CallOp>(op);
-          call && call->getParentOfType<PowOp>()) {
-        addCallee(call);
-      }
       // Each absorbed RZ can add a term to the block's global phase.
       if (auto rz = dyn_cast<RZOp>(op); rz &&
                                         !mqt::valueToDouble(rz.getTheta()) &&
@@ -633,10 +620,6 @@ struct MergeSingleQubitRotationGatesPattern final
         ++phaseTerms[op->getBlock()];
       }
     });
-    size_t next = 0;
-    while (next < poweredCallees.size()) {
-      poweredCallees[next++]->walk(addCallee);
-    }
   }
 
   MergeSingleQubitRotationGatesPattern(
@@ -646,7 +629,6 @@ struct MergeSingleQubitRotationGatesPattern final
   }
 
   bool needsFolding = false;
-  llvm::SmallSetVector<Operation*, 4> poweredCallees;
   llvm::SmallDenseMap<Block*, size_t> phaseTerms;
   std::optional<CompilerTarget::SynthesisBasis> fusionBasis;
   const CompilerTarget* target = nullptr;
@@ -723,10 +705,7 @@ struct MergeSingleQubitRotationGatesPattern final
       return failure();
     }
     auto next = acrossControls(last, axis, WireDirection::Forward);
-    // Roundoff near -1 can flip the principal square root.
-    if (!next || last->getParentOfType<PowOp>() ||
-        (!poweredCallees.empty() &&
-         poweredCallees.contains(last->getParentOfType<func::FuncOp>()))) {
+    if (!next) {
       return failure();
     }
 
