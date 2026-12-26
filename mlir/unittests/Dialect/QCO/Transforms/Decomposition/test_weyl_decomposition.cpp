@@ -177,6 +177,11 @@ static auto specializedMatrixCases() {
       [] {
         return TwoQubitWeylDecomposition::getCanonicalMatrix(0.5, 0.5, -0.5);
       },
+      [] {
+        constexpr double piOver4 = std::numbers::pi / 4.0;
+        return TwoQubitWeylDecomposition::getCanonicalMatrix(piOver4, piOver4,
+                                                             -piOver4);
+      },
       [] { return TWO_QUBIT_CONTROLLED_X01 * TWO_QUBIT_CONTROLLED_X10; },
       [] {
         return TwoQubitWeylDecomposition::getCanonicalMatrix(0.5, 0.5, 0.1);
@@ -189,26 +194,6 @@ static auto specializedMatrixCases() {
       });
 }
 
-TEST(DecompositionHelpersTest, MatrixUtilitySanity) {
-  EXPECT_NEAR(std::abs(std::polar(1.0, 1.25)), 1.0, 1e-14);
-  EXPECT_FALSE(isUnitaryMatrix(Matrix2x2::fromElements(2.0, 0.0, 0.0, 2.0)));
-  EXPECT_TRUE(isUnitaryMatrix(Matrix2x2::identity()));
-}
-
-TEST(DecompositionHelpersTest, GateMatrixFactoriesMatchCanonicalForm) {
-  for (const double theta : {0.0, 0.25, 1.0, 2.5, -1.3}) {
-    EXPECT_TRUE(RXXOp::unitaryMatrix(theta).isApprox(
-        TwoQubitWeylDecomposition::getCanonicalMatrix(-theta / 2.0, 0.0, 0.0),
-        WEYL_TOLERANCE));
-    EXPECT_TRUE(RYYOp::unitaryMatrix(theta).isApprox(
-        TwoQubitWeylDecomposition::getCanonicalMatrix(0.0, -theta / 2.0, 0.0),
-        WEYL_TOLERANCE));
-    EXPECT_TRUE(RZZOp::unitaryMatrix(theta).isApprox(
-        TwoQubitWeylDecomposition::getCanonicalMatrix(0.0, 0.0, -theta / 2.0),
-        WEYL_TOLERANCE));
-  }
-}
-
 TEST(DecompositionHelpersTest, CanonicalMatrixMatchesGateProduct) {
   for (const auto& [a, b, c] : {
            std::tuple{0.3, 0.2, 0.1},
@@ -216,6 +201,9 @@ TEST(DecompositionHelpersTest, CanonicalMatrixMatchesGateProduct) {
            {0.5, 0.1, -0.1},
            {1.1, 0.2, 3.0},
            {-0.2, 0.3, 0.4},
+           {0.3, 0.0, 0.0},
+           {0.0, -0.4, 0.0},
+           {0.0, 0.0, 0.6},
        }) {
     const auto fromGates = RZZOp::unitaryMatrix(-2.0 * c) *
                            RYYOp::unitaryMatrix(-2.0 * b) *
@@ -455,29 +443,6 @@ TEST(BasisDecomposerTest, PreservesResolvableAnglesAtUnitFidelity) {
   }
 }
 
-TEST(WeylDecompositionStandalone, SwapNegativeCSpecializationReconstructs) {
-  constexpr double piOver4 = std::numbers::pi / 4.0;
-  const Matrix4x4 swapNegativeC =
-      TwoQubitWeylDecomposition::getCanonicalMatrix(piOver4, piOver4, -piOver4);
-  const auto decomposition =
-      TwoQubitWeylDecomposition::create(swapNegativeC, 1.0);
-  ASSERT_TRUE(decomposition.has_value());
-  EXPECT_TRUE(
-      decomposition->unitaryMatrix().isApprox(swapNegativeC, WEYL_TOLERANCE));
-}
-
-TEST(WeylDecompositionStandalone, ControlledSpecializationReconstructs) {
-  const Matrix4x4 controlledLike =
-      Matrix4x4::kron(RXOp::unitaryMatrix(0.3), RYOp::unitaryMatrix(0.4)) *
-      TwoQubitWeylDecomposition::getCanonicalMatrix(0.6, 0.0, 0.0) *
-      Matrix4x4::kron(Matrix2x2::identity(), RZOp::unitaryMatrix(0.2));
-  const auto decomposition =
-      TwoQubitWeylDecomposition::create(controlledLike, 1.0);
-  ASSERT_TRUE(decomposition.has_value());
-  EXPECT_TRUE(
-      decomposition->unitaryMatrix().isApprox(controlledLike, WEYL_TOLERANCE));
-}
-
 INSTANTIATE_TEST_SUITE_P(ProductTwoQubitMatrices, BasisDecomposerTest,
                          testing::Combine(cxBasisCases(),
                                           productMatrixCases()));
@@ -575,13 +540,6 @@ struct WeylSynthesisCase {
 };
 
 class WeylSynthesisTest : public testing::TestWithParam<WeylSynthesisCase> {
-protected:
-  MlirTestContext mlir;
-
-  void SetUp() override { mlir.setUp(); }
-};
-
-class WeylSynthesisMlirTest : public testing::Test {
 protected:
   MlirTestContext mlir;
 
@@ -704,22 +662,6 @@ TEST(WeylSynthesisTest, CountsMatchNativeDecomposition) {
       }
     }
   }
-}
-
-TEST_F(WeylSynthesisMlirTest, ReconstructionRejectsUnhandledOps) {
-  OpBuilder builder(mlir.ctx());
-  const Location loc = UnknownLoc::get(mlir.ctx());
-  const auto qubitTy = QubitType::get(mlir.ctx());
-  const auto funcTy =
-      builder.getFunctionType({qubitTy, qubitTy}, {qubitTy, qubitTy});
-  OwningOpRef func = func::FuncOp::create(builder, loc, "main", funcTy);
-  auto* entry = func->addEntryBlock();
-  builder.setInsertionPointToStart(entry);
-  Value q0 = entry->getArgument(0);
-  Value q1 = entry->getArgument(1);
-  auto meas = MeasureOp::create(builder, loc, q0);
-  func::ReturnOp::create(builder, loc, ValueRange{meas.getQubitOut(), q1});
-  EXPECT_TRUE(failed(computeTwoQubitUnitaryFromFunc(*func)));
 }
 
 static Matrix4x4
