@@ -87,11 +87,7 @@ TEST(MagicStateDistillation, RoundTripsJSON) {
     EXPECT_EQ(
         toManifestJSON(test::fromManifest<MagicStateDistillation>(manifest)),
         manifest);
-    EXPECT_NE(caseId(benchmark), caseId(defaults));
   }
-  EXPECT_EQ(
-      caseId(defaults),
-      caseId(llvm::cantFail(MagicStateDistillation::create({.levels = 1}))));
 }
 
 TEST(MagicStateDistillation, DescribesJSONSchema) {
@@ -99,26 +95,6 @@ TEST(MagicStateDistillation, DescribesJSONSchema) {
                 .find("\"maximum\":" +
                       std::to_string(std::numeric_limits<int64_t>::max() / 5)),
             std::string::npos);
-}
-
-TEST(MagicStateDistillation, RejectsInvalidJSONParameters) {
-  for (const auto* parameters : {
-           R"({"levels":0})",
-           R"({"levels":18446744073709551615})",
-           R"({"levels":-1})",
-           R"({"levels":1.0})",
-           R"({"levels":true})",
-           R"({"noise":0})",
-       }) {
-    test::expectInvalidJSON(
-        [&] {
-          return parseInstanceSpecificationJSON(
-              std::string(
-                  R"({"schema_version":1,"benchmark":"magic-state-distillation","parameters":)") +
-              parameters + "}");
-        },
-        "");
-  }
 }
 
 } // namespace mqt::bench

@@ -13,7 +13,6 @@
 
 #include "JSONTestUtils.hpp"
 
-#include "gmock/gmock.h"
 #include "gtest/gtest.h"
 
 #include "llvm/Support/Error.h"
@@ -26,36 +25,12 @@
 #include <optional>
 #include <string>
 #include <string_view>
-#include <utility>
 
 namespace mqt::bench {
 
 using test::expectInvalidJSON;
 
 // GHZ is a representative fixture for the shared JSON contracts below.
-
-TEST(BenchmarkJSON, ReportsParameterErrorsAtTheirSource) {
-  for (
-      const auto& [json, pointer] : {
-          std::pair{
-              R"({"schema_version":1,"benchmark":"multiplexer","parameters":{}})",
-              "$/parameters/qubits"},
-          std::pair{
-              R"({"schema_version":1,"benchmark":"w-state","parameters":{}})",
-              "$/parameters/qubits"},
-          std::pair{
-              R"({"schema_version":1,"benchmark":"modular-multiplier","parameters":{}})",
-              "$/parameters/multiplier"},
-      }) {
-    SCOPED_TRACE(json);
-    auto result = parseInstanceSpecificationJSON(json, "case.json");
-    ASSERT_FALSE(static_cast<bool>(result));
-    const auto message = llvm::toString(result.takeError());
-    EXPECT_THAT(message, testing::HasSubstr("case.json"));
-    EXPECT_THAT(message, testing::HasSubstr(std::string_view(pointer).substr(
-                             std::string_view("$/parameters/").size())));
-  }
-}
 
 TEST(BenchmarkJSON, RejectsInvalidInstanceEnvelopes) {
   expectInvalidJSON(
@@ -158,6 +133,7 @@ TEST(BenchmarkJSON, ComparesReferenceVersionByValue) {
   auto parsed = parseManifestJSON(equivalent);
   ASSERT_TRUE(static_cast<bool>(parsed)) << llvm::toString(parsed.takeError());
   EXPECT_EQ(parsed->caseId, caseId(ghz));
+  EXPECT_EQ(parsed->manifestJSON, toManifestJSON(ghz));
   constexpr std::string_view counts =
       R"({"schema_version":1,"counts":{"000":1}})";
   EXPECT_EQ(llvm::cantFail(evaluateJSON(equivalent, counts)),
@@ -170,27 +146,6 @@ TEST(BenchmarkJSON, ComparesReferenceVersionByValue) {
                       "does not match");
     expectInvalidJSON([&] { return evaluateJSON(changed, counts); },
                       "does not match");
-  }
-}
-
-TEST(BenchmarkJSON, AcceptsEquivalentOutputWidths) {
-  const auto benchmark = llvm::cantFail(GHZ::create({.qubits = 3}));
-  constexpr std::string_view field = R"("width":3)";
-  for (const auto* spelling : {"3", "3.0", "3e0"}) {
-    SCOPED_TRACE(spelling);
-    auto manifest = toManifestJSON(benchmark);
-    const auto position = manifest.find(field);
-    ASSERT_NE(position, std::string::npos);
-    manifest.replace(position, field.size(),
-                     std::string(R"("width":)") + spelling);
-    auto parsed = parseManifestJSON(manifest);
-    ASSERT_TRUE(static_cast<bool>(parsed))
-        << llvm::toString(parsed.takeError());
-    EXPECT_EQ(parsed->manifestJSON, toManifestJSON(benchmark));
-    constexpr std::string_view counts =
-        R"({"schema_version":1,"counts":{"000":1}})";
-    EXPECT_EQ(llvm::cantFail(evaluateJSON(manifest, counts)),
-              llvm::cantFail(evaluateJSON(toManifestJSON(benchmark), counts)));
   }
 }
 

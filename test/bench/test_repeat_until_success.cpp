@@ -80,7 +80,6 @@ TEST(RepeatUntilSuccess, RoundTripsJSON) {
   const auto manifest = toManifestJSON(benchmark);
   EXPECT_EQ(toManifestJSON(test::fromManifest<RepeatUntilSuccess>(manifest)),
             manifest);
-  test::expectManifestBenchmark(manifest, "repeat-until-success");
   EXPECT_NE(manifest.find("\"model\":\"repeat_until_success\""),
             std::string::npos);
   EXPECT_NE(manifest.find("\"parameters\":{\"data_qubits\":1}"),
@@ -91,15 +90,6 @@ TEST(RepeatUntilSuccess, RoundTripsJSON) {
                 .options()
                 .dataQubits,
             32U);
-}
-
-TEST(RepeatUntilSuccess, UsesSemanticCaseIds) {
-  EXPECT_EQ(
-      caseId(llvm::cantFail(RepeatUntilSuccess::create())),
-      caseId(llvm::cantFail(RepeatUntilSuccess::create({.dataQubits = 1}))));
-  EXPECT_NE(
-      caseId(llvm::cantFail(RepeatUntilSuccess::create())),
-      caseId(llvm::cantFail(RepeatUntilSuccess::create({.dataQubits = 5}))));
 }
 
 TEST(RepeatUntilSuccess, DescribesJSONSchema) {

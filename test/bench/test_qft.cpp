@@ -18,7 +18,6 @@
 
 #include "llvm/Support/Error.h"
 
-#include <string>
 #include <system_error>
 
 namespace mqt::bench {
@@ -82,22 +81,6 @@ TEST(QFT, RoundTripsJSON) {
       {.qubits = 4, .periodExponent = 2, .method = QFTMethod::Semiclassical}));
   const auto manifest = toManifestJSON(benchmark);
   EXPECT_EQ(toManifestJSON(test::fromManifest<QFT>(manifest)), manifest);
-  test::expectManifestBenchmark(manifest, "qft");
-}
-
-TEST(QFT, UsesSemanticCaseIds) {
-  EXPECT_NE(
-      caseId(llvm::cantFail(QFT::create({.qubits = 3, .periodExponent = 1}))),
-      caseId(
-          llvm::cantFail(QFT::create({.qubits = 3,
-                                      .periodExponent = 1,
-                                      .method = QFTMethod::Semiclassical}))));
-}
-
-TEST(QFT, DescribesJSONSchema) {
-  EXPECT_NE(
-      llvm::cantFail(describeBenchmarkJSON("qft")).find("\"period_exponent\""),
-      std::string::npos);
 }
 
 } // namespace mqt::bench

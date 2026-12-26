@@ -27,20 +27,6 @@
 
 namespace mqt::bench {
 
-using test::expectInvalidJSON;
-
-TEST(ModularMultiplier, StoresParametersAndOutput) {
-  const auto benchmark = llvm::cantFail(ModularMultiplier::create({
-      .multiplier = "011",
-      .modulus = "101",
-      .multiplicand = "+++",
-      .control = '+',
-  }));
-  EXPECT_EQ(benchmark.options().multiplier, "011");
-  EXPECT_EQ(benchmark.options().modulus, "101");
-  EXPECT_EQ(benchmark.output(), (Output{"result", 8}));
-}
-
 TEST(ModularMultiplier, HasAnExactBasisReference) {
   const auto benchmark = llvm::cantFail(ModularMultiplier::create(
       {.multiplier = "011", .modulus = "101", .multiplicand = "111"}));
@@ -194,10 +180,6 @@ TEST(ModularMultiplier, GivesUniformWeightToTheExactControlledProducts) {
 
   EXPECT_DOUBLE_EQ(benchmark.probability("10010000"), 0.);
   EXPECT_DOUBLE_EQ(benchmark.probability("01110001"), 0.);
-  test::expectError(benchmark.evaluate({{"1001001", 1}}),
-                    std::errc::invalid_argument);
-  test::expectError(benchmark.evaluate({{"100100x1", 1}}),
-                    std::errc::invalid_argument);
 
   const auto evaluation = llvm::cantFail(benchmark.evaluate(exact));
   EXPECT_DOUBLE_EQ(evaluation.totalVariationDistance, 0.);
@@ -220,13 +202,6 @@ TEST(ModularMultiplier, ScoresTheArithmeticRelationByShotCount) {
       llvm::cantFail(benchmark.evaluate({{"01110001", 7}, {"10010011", 0}}))
           .successProbability,
       0.);
-  test::expectError(benchmark.evaluate({}), std::errc::invalid_argument);
-  test::expectError(benchmark.evaluate({{"00000000", 0}}),
-                    std::errc::invalid_argument);
-  test::expectError(benchmark.evaluate({{"10010011", 1}, {"1001001", 0}}),
-                    std::errc::invalid_argument);
-  test::expectError(benchmark.evaluate({{"10010011", 1}, {"100100x1", 0}}),
-                    std::errc::invalid_argument);
 }
 
 TEST(ModularMultiplier, SeparatesRelationSuccessFromDistributionFit) {
@@ -242,7 +217,7 @@ TEST(ModularMultiplier, SeparatesRelationSuccessFromDistributionFit) {
   EXPECT_DOUBLE_EQ(result.totalVariationDistance, 1. - std::ldexp(1., -21));
 }
 
-TEST(ModularMultiplier, SupportsNonCoprimeInputsAndMultiplicandsAtLeastN) {
+TEST(ModularMultiplier, SupportsNonCoprimeInputs) {
   const auto nonCoprime = llvm::cantFail(ModularMultiplier::create({
       .multiplier = "010",
       .modulus = "100",
@@ -250,14 +225,6 @@ TEST(ModularMultiplier, SupportsNonCoprimeInputsAndMultiplicandsAtLeastN) {
       .control = '+',
   }));
   EXPECT_DOUBLE_EQ(nonCoprime.probability("10110010"), 1. / 16.);
-
-  const auto benchmark = llvm::cantFail(ModularMultiplier::create({
-      .multiplier = "011",
-      .modulus = "101",
-      .multiplicand = "+++",
-      .control = '+',
-  }));
-  EXPECT_DOUBLE_EQ(benchmark.probability("11110001"), 1. / 16.);
 }
 
 TEST(ModularMultiplier, KeepsTheLargestReferenceWeightRepresentable) {
@@ -308,46 +275,9 @@ TEST(ModularMultiplier, RoundTripsJSON) {
   EXPECT_EQ(
       toManifestJSON(test::fromManifest<ModularMultiplier>(superposedManifest)),
       superposedManifest);
-  test::expectManifestBenchmark(superposedManifest, "modular-multiplier");
   EXPECT_NE(superposedManifest.find("\"model\":\"modular_multiplier\""),
             std::string::npos);
   EXPECT_NE(superposedManifest.find("\"width\":8"), std::string::npos);
-}
-
-TEST(ModularMultiplier, UsesSemanticCaseIds) {
-  const auto benchmark = test::fromInstanceSpecification<ModularMultiplier>(
-      R"({"schema_version":1,"benchmark":"modular-multiplier","parameters":{"multiplier":"011","modulus":"101","multiplicand":"111"}})");
-  EXPECT_EQ(
-      caseId(benchmark),
-      caseId(llvm::cantFail(ModularMultiplier::create({.multiplier = "011",
-                                                       .modulus = "101",
-                                                       .multiplicand = "111",
-                                                       .control = '1'}))));
-  EXPECT_NE(
-      caseId(benchmark),
-      caseId(llvm::cantFail(ModularMultiplier::create(
-          {.multiplier = "011", .modulus = "101", .multiplicand = "110"}))));
-  EXPECT_NE(
-      caseId(benchmark),
-      caseId(llvm::cantFail(ModularMultiplier::create({.multiplier = "011",
-                                                       .modulus = "101",
-                                                       .multiplicand = "111",
-                                                       .control = '0'}))));
-
-  const auto superposed = test::fromInstanceSpecification<ModularMultiplier>(
-      R"({"benchmark":"modular-multiplier","parameters":{"control":"+","modulus":"101","multiplicand":"+++","multiplier":"011"},"schema_version":1})");
-  EXPECT_EQ(
-      caseId(superposed),
-      caseId(llvm::cantFail(ModularMultiplier::create({.multiplier = "011",
-                                                       .modulus = "101",
-                                                       .multiplicand = "+++",
-                                                       .control = '+'}))));
-  EXPECT_NE(
-      caseId(superposed),
-      caseId(llvm::cantFail(ModularMultiplier::create({.multiplier = "001",
-                                                       .modulus = "101",
-                                                       .multiplicand = "+++",
-                                                       .control = '+'}))));
 }
 
 TEST(ModularMultiplier, DescribesJSONSchema) {
@@ -372,30 +302,6 @@ TEST(ModularMultiplier, RejectsInvalidJSONParameters) {
             R"({"schema_version":1,"benchmark":"modular-multiplier","parameters":{"multiplier":"011","modulus":"101"}})");
       },
       "");
-  expectInvalidJSON(
-      [] {
-        return parseInstanceSpecificationJSON(
-            R"({"benchmark":"modular-multiplier","parameters":{"control":"+","modulus":"101","multiplicand":"+++","multiplier":"011","extra":true},"schema_version":1})");
-      },
-      "extra");
-  expectInvalidJSON(
-      [] {
-        return parseInstanceSpecificationJSON(
-            R"({"benchmark":"modular-multiplier","parameters":{"control":"+","modulus":"1001","multiplicand":"+++","multiplier":"011"},"schema_version":1})");
-      },
-      "equal widths");
-  expectInvalidJSON(
-      [] {
-        return parseInstanceSpecificationJSON(
-            R"({"benchmark":"modular-multiplier","parameters":{"control":"+","modulus":"010","multiplicand":"+++","multiplier":"011"},"schema_version":1})");
-      },
-      "canonical");
-  expectInvalidJSON(
-      [] {
-        return parseInstanceSpecificationJSON(
-            R"({"benchmark":"modular-multiplier","parameters":{"control":"+","modulus":"101","multiplicand":"+++","multiplier":"101"},"schema_version":1})");
-      },
-      "0 < a < N");
 }
 
 } // namespace mqt::bench

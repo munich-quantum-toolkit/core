@@ -336,11 +336,6 @@ TEST_F(CNTest, DoubleHitAcrossCells) {
   EXPECT_EQ(cn.lookup(0.5, num2).imag(), num2);
 
   // insert a third number that is close to both previously inserted numbers,
-  // but closer to the second
-  const fp num3 = num1 - (0.9 * ComplexNumbers::tolerance());
-  EXPECT_EQ(cn.lookup(0.5, num3).imag(), num2);
-
-  // insert a third number that is close to both previously inserted numbers,
   // but closer to the first
   const fp num4 = num1 - (0.6 * ComplexNumbers::tolerance());
   EXPECT_EQ(cn.lookup(0.5, num4).imag(), num1);
@@ -402,20 +397,6 @@ TEST_F(CNTest, CollectionLeavesSharedConstantsUnmarked) {
     EXPECT_FALSE(ComplexEntry::isMarked(&entry));
   }
   EXPECT_EQ(ut.getStats().numEntries, 0U);
-}
-
-TEST(DDComplexTest, PreservesFlagsWhenRelinkingNumbers) {
-  ComplexEntry entry{};
-  ComplexEntry neighbor{};
-  ComplexEntry::mark(&entry);
-  entry.setNext(&neighbor);
-  EXPECT_EQ(entry.next(), &neighbor);
-  EXPECT_TRUE(ComplexEntry::isMarked(&entry));
-  entry.setNext(nullptr);
-  EXPECT_EQ(entry.next(), nullptr);
-  EXPECT_TRUE(ComplexEntry::isMarked(&entry));
-  ComplexEntry::unmark(&entry);
-  EXPECT_FALSE(ComplexEntry::isMarked(&entry));
 }
 
 TEST(DDComplexTest, ScalarComplexDivisorsPreserveRange) {

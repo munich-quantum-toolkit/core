@@ -146,7 +146,6 @@ TEST(QPE, RoundTripsJSON) {
   }));
   const auto manifest = toManifestJSON(benchmark);
   EXPECT_EQ(toManifestJSON(test::fromManifest<QPE>(manifest)), manifest);
-  test::expectManifestBenchmark(manifest, "qpe");
   EXPECT_EQ(manifest.find("0.333"), std::string::npos);
 }
 

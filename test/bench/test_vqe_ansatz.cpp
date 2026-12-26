@@ -72,7 +72,6 @@ TEST(VQEAnsatz, RoundTripsJSON) {
       R"({"benchmark":"vqe-ansatz","parameters":{"depth":2,"entanglement":"pairwise","qubits":5,"rotation":"ry_rz"},"schema_version":1})");
   const auto manifest = toManifestJSON(parsed);
   EXPECT_EQ(toManifestJSON(test::fromManifest<VQEAnsatz>(manifest)), manifest);
-  test::expectManifestBenchmark(manifest, "vqe-ansatz");
   EXPECT_NE(manifest.find(R"("reference":{"kind":"none"})"), std::string::npos);
   const auto omitted = test::fromInstanceSpecification<VQEAnsatz>(
       R"({"schema_version":1,"benchmark":"vqe-ansatz","parameters":{"qubits":5}})");

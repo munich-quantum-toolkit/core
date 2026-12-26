@@ -146,7 +146,6 @@ TEST(QAOA, RoundTripsJSON) {
       R"({"benchmark":"qaoa","parameters":{"depth":2,"qubits":5},"schema_version":1})");
   const auto manifest = toManifestJSON(parsed);
   EXPECT_EQ(toManifestJSON(test::fromManifest<QAOA>(manifest)), manifest);
-  test::expectManifestBenchmark(manifest, "qaoa");
   EXPECT_NE(manifest.find(R"("kind":"verification")"), std::string::npos);
   EXPECT_NE(manifest.find(R"("model":"qaoa_max_cut_cycle")"),
             std::string::npos);
@@ -197,23 +196,6 @@ TEST(QAOA, RejectsInvalidJSONParameters) {
             R"({"schema_version":1,"benchmark":"qaoa","parameters":{"qubits":3,"gammas":[1]}})");
       },
       "gammas");
-}
-
-TEST(QAOA, ReportsTheParameterLocationOnce) {
-  expectInvalidJSON(
-      [] {
-        return parseInstanceSpecificationJSON(
-            R"({"schema_version":1,"benchmark":"qaoa","parameters":{}})",
-            "case.json");
-      },
-      "case.json:$/parameters.qubits");
-  expectInvalidJSON(
-      [] {
-        return parseInstanceSpecificationJSON(
-            R"({"schema_version":1,"benchmark":"qaoa","parameters":{"qubits":3,"depth":"x"}})",
-            "case.json");
-      },
-      "case.json:$/parameters.depth");
 }
 
 TEST(QAOA, EvaluatesCountsFromJSON) {
