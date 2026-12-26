@@ -701,7 +701,6 @@ private:
     CircuitFeatures features;
     qco::RoutingCandidates circuits;
     bool speculative = false;
-    SmallVector<OwningOpRef<ModuleOp>> trees;
 
     void populateOptimizations(OpPassManager& pm,
                                OwningOpRef<ModuleOp>* grouping,
@@ -974,7 +973,7 @@ static void removeReadoutPhases(Block& block, bool beforeSynthesis) {
 void CompileForTargetPass::optimize(const CompilerTarget& target,
                                     TargetPipeline pipeline, bool compare) {
   auto moduleOp = getOperation();
-  Search search{moduleOp, target, pipeline, {}, {}, false, {}};
+  Search search{moduleOp, target, pipeline, {}, {}};
   auto& features = search.features;
   if (pipeline != TargetPipeline::PrepareOnly) {
     features = inspectCircuit(moduleOp, /*allowClassical=*/true);
@@ -1037,7 +1036,7 @@ void CompileForTargetPass::optimize(const CompilerTarget& target,
 
   // Each grouping can expose different Clifford and phase rewrites.
   Search other{
-      alternative.get(), target, pipeline, features, {}, reordered, {},
+      alternative.get(), target, pipeline, features, {}, reordered,
   };
   const auto lower = [&](Search& branch) {
     if (compare && !branch.circuits.direct) {
@@ -1063,7 +1062,6 @@ void CompileForTargetPass::optimize(const CompilerTarget& target,
   if (succeeded(secondary)) {
     candidates.push_back(std::move(alternative));
     llvm::move(other.circuits.logical, std::back_inserter(candidates));
-    llvm::move(other.trees, std::back_inserter(search.trees));
   }
   // Score each reversal against the same native winner. The cheapest one
   // may increase depth while another improves every metric.
@@ -1071,8 +1069,6 @@ void CompileForTargetPass::optimize(const CompilerTarget& target,
   const size_t count = reordered ? ordinary : choices.size();
   qco::selectCircuit(moduleOp, choices.take_front(count),
                      /*preserveDepth=*/false);
-  // Bound flip-tree depth by the best ordinary route across both groupings.
-  qco::selectCircuit(moduleOp, search.trees, /*preserveDepth=*/true);
   auto extra = choices.drop_front(count);
   if (readout) {
     const auto cleanup = [](ModuleOp circuit) {
@@ -1089,7 +1085,6 @@ void CompileForTargetPass::optimize(const CompilerTarget& target,
       !features.delay && !mqt::usesVirtualCZ(moduleOp)) {
     qco::improveFidelity(moduleOp, target);
   }
-  llvm::move(search.trees, std::back_inserter(candidates));
   if (reversed) {
     candidates.push_back(std::move(reversed));
   }
@@ -1180,8 +1175,7 @@ void CompileForTargetPass::Search::populateOptimizations(
       !needsSitesForDecomposition(target)) {
     // Reversed controls receive only one routing attempt.
     pm.addPass(collectRoutes && !speculative
-                   ? qco::createDecomposeMultiControlledForRouting(
-                         grouping, &circuits.flips)
+                   ? qco::createDecomposeMultiControlledForRouting(grouping)
                    : qco::createDecomposeMultiControlled({.useTarget = true}));
   }
   if (target.hasDeviceConstraints()) {
@@ -1244,7 +1238,7 @@ void CompileForTargetPass::getDependentDialects(
       CompilerTarget::NativeOperations::unrestricted()));
   const auto pipeline = TargetPipeline::Compile;
   Search search{
-      {}, target, pipeline, {.branches = true, .loops = true}, {}, false, {},
+      {}, target, pipeline, {.branches = true, .loops = true}, {},
   };
   search.populateOptimizations(pm, nullptr);
   if (pipeline_ != TargetPipeline::PrepareOnly) {
@@ -1256,8 +1250,7 @@ void CompileForTargetPass::getDependentDialects(
 
 LogicalResult CompileForTargetPass::lowerCandidates(Search& search,
                                                     bool compare) {
-  auto& [moduleOp, target, pipeline, features, circuits, speculative, flips] =
-      search;
+  auto& [moduleOp, target, pipeline, features, circuits, speculative] = search;
   compare = compare && !circuits.direct;
   const bool routed =
       compare &&
@@ -1286,7 +1279,6 @@ LogicalResult CompileForTargetPass::lowerCandidates(Search& search,
     Logical,
     Elide,
     Pauli,
-    Flips,
     Diagonal,
     Drop,
   };
@@ -1320,9 +1312,6 @@ LogicalResult CompileForTargetPass::lowerCandidates(Search& search,
     if (circuits.pauli) {
       routes.emplace_back(Plan::Pauli, std::move(circuits.pauli));
     }
-    if (circuits.flips) {
-      routes.emplace_back(Plan::Flips, std::move(circuits.flips));
-    }
     enqueue(Plan::Diagonal, circuits.diagonal);
     if (circuits.connected) {
       routes.emplace_back(Plan::Logical, std::move(circuits.connected));
@@ -1346,8 +1335,7 @@ LogicalResult CompileForTargetPass::lowerCandidates(Search& search,
   auto* grouping = circuits.controls ? &circuits.controls : nullptr;
   const auto map = [&](OpPassManager& pm, Route& route) {
     const bool diagonal = route.plan == Plan::Diagonal;
-    const bool optimize =
-        diagonal || route.plan == Plan::Pauli || route.plan == Plan::Flips;
+    const bool optimize = diagonal || route.plan == Plan::Pauli;
     if (optimize) {
       search.populateOptimizations(pm, grouping);
     }
@@ -1378,16 +1366,14 @@ LogicalResult CompileForTargetPass::lowerCandidates(Search& search,
       }
       if (route.plan != Plan::Input &&
           llvm::any_of(routes, [&](const Route& other) {
-            return other.plan != Plan::Flips && other.dominates(route);
+            return other.dominates(route);
           })) {
         route.plan = Plan::Drop;
         continue;
       }
-      auto& group = route.plan == Plan::Flips ? flips : candidates;
-      llvm::move(route.estimate->alternatives, std::back_inserter(group));
+      llvm::move(route.estimate->alternatives, std::back_inserter(candidates));
     }
     enqueue(Plan::Logical, candidates);
-    enqueue(Plan::Flips, flips);
     if (failed(lower([this](OpPassManager& pm, Route&) {
           qco::populateTargetNativeSynthesisPipeline(pm, preserveUnitary);
         }))) {
@@ -1396,8 +1382,7 @@ LogicalResult CompileForTargetPass::lowerCandidates(Search& search,
   }
   for (auto& route : routes) {
     if (route.candidate) {
-      auto& group = route.plan == Plan::Flips ? flips : candidates;
-      group.push_back(std::move(route.candidate));
+      candidates.push_back(std::move(route.candidate));
     }
   }
   return success();

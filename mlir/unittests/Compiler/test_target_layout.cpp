@@ -691,7 +691,7 @@ TEST_F(CompilerPipelineTest, RouteRepeatedToffoliFans) {
                               "ccx q[1],q[0],q[2]; z q[2]; ccx q[0],q[3],q[4];",
                      environment, options, 32, 28);
 
-  // The 25-CZ flip tree is two layers deeper than the best ordinary route.
+  // Factoring the flips would save CZs but add layers after routing.
   checkNativeCircuit(
       prefix + "cx q[0],q[4]; cx q[3],q[4]; cx q[2],q[1];"
                "ccx q[1],q[4],q[3]; ccx q[1],q[2],q[3]; ccx q[1],q[0],q[3];"

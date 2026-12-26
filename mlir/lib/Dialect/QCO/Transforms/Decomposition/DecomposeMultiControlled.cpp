@@ -2726,16 +2726,13 @@ protected:
       }
     }
     RewritePatternSet patterns(&getContext());
-    selection.factor = factor && (target == nullptr ||
-                                  (!target->supportsOperation("ccx", 3, 0) &&
-                                   !target->supportsOperation("x", 3, 0)));
-    if (selection.factor && flips != nullptr && !*flips && routed &&
-        changesFlipNetwork(getOperation())) {
-      // Preserve the original pairing through the full routing search.
-      // Route the factored version separately and compare native costs.
-      *flips = getOperation().clone();
-      selection.factor = false;
-    }
+    // New edges between the varying wires can cost more to route than the
+    // removed gates.
+    selection.factor =
+        factor &&
+        (target == nullptr || (!target->supportsOperation("ccx", 3, 0) &&
+                               !target->supportsOperation("x", 3, 0))) &&
+        !(keepFlipNetwork && routed && changesFlipNetwork(getOperation()));
     patterns
         .add<DecomposeControlledGatePattern, UnrollControlledModifier<InvOp>,
              UnrollControlledModifier<PowOp>>(&getContext(), selection,
@@ -2766,23 +2763,17 @@ protected:
 
 public:
   OwningOpRef<ModuleOp>* alternative = nullptr;
-  OwningOpRef<ModuleOp>* flips = nullptr;
+  bool keepFlipNetwork = false;
 };
 
 } // namespace
 
 std::unique_ptr<Pass>
-createDecomposeMultiControlledForRouting(OwningOpRef<ModuleOp>& alternative) {
-  return createDecomposeMultiControlledForRouting(&alternative, nullptr);
-}
-
-std::unique_ptr<Pass>
-createDecomposeMultiControlledForRouting(OwningOpRef<ModuleOp>* pairing,
-                                         OwningOpRef<ModuleOp>* flips) {
+createDecomposeMultiControlledForRouting(OwningOpRef<ModuleOp>* pairing) {
   auto pass = std::make_unique<DecomposeMultiControlled>(
       DecomposeMultiControlledOptions{.useTarget = true});
   pass->alternative = pairing;
-  pass->flips = flips;
+  pass->keepFlipNetwork = true;
   return pass;
 }
 
