@@ -34,8 +34,7 @@ using namespace mlir::qco;
 
 void IfOp::build(OpBuilder& odsBuilder, OperationState& odsState,
                  Value condition, ValueRange qubits,
-                 function_ref<SmallVector<Value>(ValueRange)> thenBuilder,
-                 function_ref<SmallVector<Value>(ValueRange)> elseBuilder) {
+                 function_ref<SmallVector<Value>(ValueRange)> thenBuilder) {
   build(odsBuilder, odsState, TypeRange{}, qubits.getTypes(), condition,
         qubits);
 
@@ -51,27 +50,7 @@ void IfOp::build(OpBuilder& odsBuilder, OperationState& odsState,
   elseBlock.addArguments(qubits.getTypes(),
                          SmallVector(qubits.size(), odsState.location));
   odsBuilder.setInsertionPointToStart(&elseBlock);
-  if (elseBuilder) {
-    YieldOp::create(odsBuilder, odsState.location,
-                    elseBuilder(elseBlock.getArguments()));
-  } else {
-    YieldOp::create(odsBuilder, odsState.location, elseBlock.getArguments());
-  }
-}
-
-void IfOp::build(OpBuilder& odsBuilder, OperationState& odsState,
-                 Value condition, Value input,
-                 function_ref<Value(Value)> thenBuilder,
-                 function_ref<Value(Value)> elseBuilder) {
-  build(
-      odsBuilder, odsState, condition, ValueRange{input},
-      [&](ValueRange args) {
-        return SmallVector<Value>{thenBuilder(args.front())};
-      },
-      [&](ValueRange args) {
-        Value value = args.front();
-        return SmallVector<Value>{elseBuilder ? elseBuilder(value) : value};
-      });
+  YieldOp::create(odsBuilder, odsState.location, elseBlock.getArguments());
 }
 
 namespace {

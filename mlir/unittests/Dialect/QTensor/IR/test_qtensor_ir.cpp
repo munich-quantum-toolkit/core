@@ -274,12 +274,12 @@ TEST_F(QTensorTest, NestedRegisterAccessInsideModifierFailsVerification) {
   auto inverse = qco::InvOp::create(builder, target, [&](Value argument) {
     return qco::IfOp::create(
                builder, condition, argument,
-               [&](Value nestedArgument) {
+               [&](ValueRange nestedArguments) -> SmallVector<Value> {
                  auto extract =
                      ExtractOp::create(builder, tensor, index.getResult());
                  InsertOp::create(builder, extract.getResult(),
                                   extract.getOutTensor(), index.getResult());
-                 return nestedArgument;
+                 return nestedArguments;
                })
         .getResult(0);
   });

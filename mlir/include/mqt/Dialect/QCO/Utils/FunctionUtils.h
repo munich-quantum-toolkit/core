@@ -10,8 +10,8 @@
 
 #pragma once
 
-#include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/IR/Block.h"
+#include "mlir/IR/Builders.h"
 #include "mlir/IR/TypeRange.h"
 #include "mlir/IR/Value.h"
 #include "mlir/IR/ValueRange.h"
@@ -57,14 +57,10 @@ struct BorrowedQubits {
 /// predicate.
 [[nodiscard]] OperandRange getYieldedValues(Block& block);
 
-/// Return the quantum argument continued by @p value.
+/// Return the quantum block argument continued by @p value.
 ///
 /// QCO functions return one trailing value for every scalar qubit or register
 /// argument, in argument order. Generic calls are followed only through that
 /// ABI.
-[[nodiscard]] FailureOr<unsigned> traceQubitArgument(func::FuncOp function,
-                                                     Value value);
-
-/// Return the quantum block argument continued by @p value.
 [[nodiscard]] FailureOr<unsigned> traceQubitArgument(Block& block, Value value);
 } // namespace mlir::qco

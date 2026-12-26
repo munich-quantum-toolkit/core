@@ -124,7 +124,7 @@ func::FuncOp QCOProgramBuilder::createFunction(
       getFunctionType(argumentTypes, ValueRange(results).getTypes()));
   const BorrowedQubits borrowed(argumentTypes, function.getResultTypes());
   if (!borrowed.complete() || !llvm::all_of(borrowed.pairs, [&](auto pair) {
-        auto origin = traceQubitArgument(function, results[pair.result]);
+        auto origin = traceQubitArgument(*block, results[pair.result]);
         return succeeded(origin) && *origin == pair.argument;
       })) {
     llvm::reportFatalUsageError(

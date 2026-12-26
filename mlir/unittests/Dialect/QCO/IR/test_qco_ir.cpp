@@ -946,7 +946,6 @@ TEST_F(QCOTest, CleanupPrunesUnreachableUnitaryFunctions) {
 TEST_F(QCOTest, TraceQubitArgumentRejectsUnsupportedSources) {
   ParserConfig config(context.get(), false);
   auto moduleOp = parseSourceString<ModuleOp>(R"mlir(module {
-    func.func private @declaration(!qco.qubit) -> !qco.qubit
     func.func private @callee(%q: !qco.qubit) -> (i1, !qco.qubit) {
       %flag = arith.constant true
       return %flag, %q : i1, !qco.qubit
@@ -961,19 +960,18 @@ TEST_F(QCOTest, TraceQubitArgumentRejectsUnsupportedSources) {
   })mlir",
                                               config);
   ASSERT_TRUE(moduleOp);
-  auto declaration = moduleOp->lookupSymbol<func::FuncOp>("declaration");
   auto callee = moduleOp->lookupSymbol<func::FuncOp>("callee");
   auto main = moduleOp->lookupSymbol<func::FuncOp>("main");
-  ASSERT_TRUE(declaration && callee && main);
+  ASSERT_TRUE(callee && main);
   auto calls = llvm::to_vector(main.getOps<func::CallOp>());
   ASSERT_EQ(calls.size(), 2U);
   auto constant = *main.getOps<arith::ConstantOp>().begin();
 
-  EXPECT_TRUE(failed(traceQubitArgument(declaration, {})));
-  EXPECT_TRUE(failed(traceQubitArgument(main, callee.getArgument(0))));
-  EXPECT_TRUE(failed(traceQubitArgument(main, calls[0].getResult(0))));
-  EXPECT_TRUE(failed(traceQubitArgument(main, calls[1].getResult(0))));
-  EXPECT_TRUE(failed(traceQubitArgument(main, constant.getResult())));
+  auto& block = main.getBody().front();
+  EXPECT_TRUE(failed(traceQubitArgument(block, callee.getArgument(0))));
+  EXPECT_TRUE(failed(traceQubitArgument(block, calls[0].getResult(0))));
+  EXPECT_TRUE(failed(traceQubitArgument(block, calls[1].getResult(0))));
+  EXPECT_TRUE(failed(traceQubitArgument(block, constant.getResult())));
 }
 
 TEST_F(QCOTest, DirectSingleQubitPowBuilder) {
@@ -1453,41 +1451,7 @@ TEST_F(QCOTest, DirectIfBuilder) {
   EXPECT_TRUE(areModulesEquivalentWithPermutations(direct.get(), ref.get()));
 }
 
-TEST_F(QCOTest, DirectSingleTargetIndexSwitchBuilder) {
-  QCOProgramBuilder builder(context.get());
-
-  auto index = arith::ConstantIndexOp::create(builder, 0);
-  const auto target = builder.allocQubit();
-  const auto identity = [](Value value) { return value; };
-  const SmallVector<function_ref<Value(Value)>> caseBuilders{identity};
-
-  auto switchOp =
-      IndexSwitchOp::create(builder, index.getResult(), target,
-                            ArrayRef<int64_t>{0}, caseBuilders, identity);
-
-  ASSERT_EQ(switchOp.getTargets().size(), 1);
-  ASSERT_EQ(switchOp.getResults().size(), 1);
-  ASSERT_EQ(switchOp.getNumCases(), 1);
-  EXPECT_EQ(switchOp.getCaseBlock(0)->getArgument(0).getType(),
-            target.getType());
-  EXPECT_EQ(switchOp.getDefaultBlock()->getArgument(0).getType(),
-            target.getType());
-  EXPECT_TRUE(switchOp.verify().succeeded());
-}
-
 TEST_F(QCOTest, IndexSwitchBuildersRejectMismatchedCasesAndBodies) {
-  EXPECT_DEATH(
-      {
-        QCOProgramBuilder builder(context.get());
-        auto index = arith::ConstantIndexOp::create(builder, 0);
-        const auto target = builder.allocQubit();
-        const auto identity = [](Value value) { return value; };
-        const SmallVector<function_ref<Value(Value)>> noCaseBuilders;
-        IndexSwitchOp::create(builder, index.getResult(), target,
-                              ArrayRef<int64_t>{0}, noCaseBuilders, identity);
-      },
-      "Each case must have a corresponding case body function");
-
   EXPECT_DEATH(
       {
         QCOProgramBuilder builder(context.get());
@@ -1904,8 +1868,10 @@ TEST_F(QCOTest, IndexSwitchWithClassicalResultRoundTripsAndPreservesTies) {
   }
 
   successors.clear();
-  switchOp.getSuccessorRegions(RegionBranchPoint(switchOp.getCaseYield(0)),
-                               successors);
+  switchOp.getSuccessorRegions(
+      RegionBranchPoint(
+          cast<YieldOp>(switchOp.getCaseRegions()[0].front().getTerminator())),
+      successors);
   ASSERT_EQ(successors.size(), 1);
   EXPECT_EQ(switchOp.getSuccessorInputs(successors.front()),
             switchOp.getResults());

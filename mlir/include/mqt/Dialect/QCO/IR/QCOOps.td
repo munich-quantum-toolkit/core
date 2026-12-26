@@ -815,13 +815,7 @@ def IfOp : QCOBranchOp<"if"> {
                  qubits);
         }]>,
        OpBuilder<(ins "Value":$condition, "ValueRange":$qubits,
-           "function_ref<SmallVector<Value>(ValueRange)"
-           ">":$thenBuilder,
-           CArg<"function_ref<SmallVector<Value>(ValueRange)>",
-                "nullptr">:$elseBuilder)>,
-       OpBuilder<(ins "Value":$condition, "Value":$input,
-           "function_ref<Value(Value)>":$thenBuilder,
-           CArg<"function_ref<Value(Value)>", "nullptr">:$elseBuilder)>];
+           "function_ref<SmallVector<Value>(ValueRange)>":$thenBuilder)>];
 
   let extraClassDeclaration = [{
         OperandRange getInputQubits() { return getQubits(); }
@@ -927,10 +921,7 @@ def IndexSwitchOp : QCOBranchOp<"index_switch"> {
                  [{
           build($_builder, $_state, TypeRange{}, linearResultTypes, arg, cases,
                 targets, numCaseRegions);
-        }]>,
-       OpBuilder<(ins "Value":$arg, "Value":$target, "ArrayRef<int64_t>":$cases,
-           "ArrayRef<function_ref<Value(Value)>>":$caseBuilders,
-           "function_ref<Value(Value)>":$defaultBuilder)>];
+        }]>];
 
   let extraClassDeclaration = [{
         OperandRange getInputQubits() { return getTargets(); }
@@ -938,39 +929,11 @@ def IndexSwitchOp : QCOBranchOp<"index_switch"> {
 
         /// Return the number of case regions
         size_t getNumCases();
-
-        /// Return the block for a specific case
-        Block* getCaseBlock(size_t index);
-
-        /// Return the yield operation for a specific case
-        YieldOp getCaseYield(size_t index);
-
-        /// Return the default block
-        Block* getDefaultBlock();
-
-        /// Return the default yield operation
-        YieldOp getDefaultYield();
     }];
 
   let extraClassDefinition = branchMethods#[{
         size_t $cppClass::getNumCases() {
           return getCaseRegions().size();
-        }
-
-        Block* $cppClass::getCaseBlock(size_t index) {
-          return &getCaseRegions()[index].front();
-        }
-
-        YieldOp $cppClass::getCaseYield(size_t index) {
-          return cast<YieldOp>(getCaseBlock(index)->getTerminator());
-        }
-
-        Block* $cppClass::getDefaultBlock() {
-          return &getDefaultRegion().front();
-        }
-
-        YieldOp $cppClass::getDefaultYield() {
-          return cast<YieldOp>(getDefaultBlock()->getTerminator());
         }
     }];
 }

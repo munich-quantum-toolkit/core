@@ -12,53 +12,16 @@
 
 #include "BranchUtils.h"
 
-#include "mlir/IR/Block.h"
-#include "mlir/IR/Builders.h"
 #include "mlir/IR/MLIRContext.h"
-#include "mlir/IR/OperationSupport.h"
 #include "mlir/IR/PatternMatch.h"
-#include "mlir/IR/Value.h"
-#include "mlir/IR/ValueRange.h"
 #include "mlir/Support/LLVM.h"
 
 #include "llvm/ADT/DenseSet.h"
-#include "llvm/ADT/STLExtras.h"
-#include "llvm/ADT/STLFunctionalExtras.h"
-#include "llvm/ADT/SmallVector.h"
-#include "llvm/Support/ErrorHandling.h"
 
 #include <cstdint>
 
 using namespace mlir;
 using namespace mlir::qco;
-
-void IndexSwitchOp::build(OpBuilder& odsBuilder, OperationState& odsState,
-                          Value arg, Value target, ArrayRef<int64_t> cases,
-                          ArrayRef<function_ref<Value(Value)>> caseBuilders,
-                          function_ref<Value(Value)> defaultBuilder) {
-  if (cases.size() != caseBuilders.size()) {
-    llvm::reportFatalUsageError(
-        "Each case must have a corresponding case body function");
-  }
-
-  const SmallVector<Type> linearResultTypes{target.getType()};
-  build(odsBuilder, odsState, linearResultTypes, arg, cases, target,
-        cases.size());
-
-  const OpBuilder::InsertionGuard guard(odsBuilder);
-  const auto buildRegion = [&](Region& region,
-                               function_ref<Value(Value)> bodyBuilder) {
-    auto& block = region.emplaceBlock();
-    auto blockArgument = block.addArgument(target.getType(), odsState.location);
-    odsBuilder.setInsertionPointToStart(&block);
-    YieldOp::create(odsBuilder, odsState.location, bodyBuilder(blockArgument));
-  };
-
-  for (const auto [index, caseBuilder] : llvm::enumerate(caseBuilders)) {
-    buildRegion(*odsState.regions[index + 1], caseBuilder);
-  }
-  buildRegion(*odsState.regions.front(), defaultBuilder);
-}
 
 void IndexSwitchOp::getCanonicalizationPatterns(RewritePatternSet& results,
                                                 MLIRContext* /*context*/) {
