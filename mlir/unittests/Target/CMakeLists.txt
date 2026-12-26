@@ -9,7 +9,6 @@
 set(target_name mqt-core-mlir-unittests-target)
 add_executable(
   ${target_name}
-  IQM/test_iqm_export.cpp
   OpenQASM/test_openqasm2_emission.cpp
   OpenQASM/test_openqasm3_emission.cpp
   OpenQASM/test_openqasm_emitter.cpp
@@ -25,7 +24,6 @@ target_link_libraries(
     MLIRAnalysis
     MLIRCBitDialect
     MLIRFuncInlinerExtension
-    MLIRIQMTarget
     MLIRLLVMIRTransforms
     MLIROpenQASMFrontend
     MLIRParser

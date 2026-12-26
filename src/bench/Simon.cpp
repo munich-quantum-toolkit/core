@@ -1,0 +1,64 @@
+/*
+ * Copyright (c) 2023 - 2026 Chair for Design Automation, TUM
+ * Copyright (c) 2025 - 2026 Munich Quantum Software Company GmbH
+ * All rights reserved.
+ *
+ * SPDX-License-Identifier: MIT
+ *
+ * Licensed under the MIT License
+ */
+
+#include "bench/Simon.hpp"
+
+#include "bench/BenchmarkBase.hpp"
+#include "bench/Evaluation.hpp"
+#include "bench/Fields.hpp"
+
+#include "EvaluationUtils.hpp" // IWYU pragma: keep
+
+#include "llvm/Support/Error.h"
+
+#include <cassert>
+#include <cmath>
+#include <cstddef>
+#include <string>
+#include <string_view>
+#include <system_error>
+#include <utility>
+
+namespace mqt::bench {
+
+Simon::Simon(SimonOptions options) : BenchmarkBase(std::move(options)) {
+  output_.width = options_.hiddenBitstring.size();
+}
+
+llvm::Expected<Simon> Simon::create(SimonOptions options) {
+  if (auto error = validateFields(options, "Simon")) {
+    return error;
+  }
+  if (auto error =
+          validateOutcome(options.hiddenBitstring,
+                          options.hiddenBitstring.size(), "hidden_bitstring")) {
+    return error;
+  }
+  if (options.hiddenBitstring.find('1') == std::string::npos) {
+    return llvm::createStringError(std::errc::invalid_argument,
+                                   "Simon's hidden bitstring must be nonzero");
+  }
+  return Simon(std::move(options));
+}
+
+double Simon::probability(std::string_view outcome) const {
+  assert(!validateOutcome(outcome, output_.width));
+  bool odd = false;
+  for (size_t i = 0; i < outcome.size(); ++i) {
+    if (outcome[i] == '1' && options_.hiddenBitstring[i] == '1') {
+      odd = !odd;
+    }
+  }
+  return odd ? 0. : std::ldexp(1., 1 - static_cast<int>(outcome.size()));
+}
+
+template class BenchmarkBase<Simon, SimonOptions>;
+
+} // namespace mqt::bench

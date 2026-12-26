@@ -10,8 +10,8 @@
 
 #pragma once
 
+#include "bench/BenchmarkBase.hpp"
 #include "bench/Evaluation.hpp"
-#include "bench/mqt_core_bench_export.h"
 
 #include "llvm/Support/Error.h"
 
@@ -34,15 +34,15 @@ struct GroverWeakMeasurementOptions {
 };
 
 /// A validated weak-measurement Grover benchmark.
-class MQT_CORE_BENCH_EXPORT GroverWeakMeasurement final {
+class GroverWeakMeasurement final
+    : public BenchmarkBase<GroverWeakMeasurement,
+                           GroverWeakMeasurementOptions> {
 public:
   [[nodiscard]] static llvm::Expected<GroverWeakMeasurement>
   create(GroverWeakMeasurementOptions options);
 
-  [[nodiscard]] const GroverWeakMeasurementOptions& options() const noexcept;
   /// Return the number of search qubits.
   [[nodiscard]] size_t qubits() const noexcept;
-  [[nodiscard]] const Output& output() const noexcept;
   /// Return the ideal probability of a big-endian logical outcome.
   ///
   /// Requires a binary outcome of output().width bits.
@@ -52,9 +52,6 @@ public:
 
 private:
   explicit GroverWeakMeasurement(GroverWeakMeasurementOptions options);
-
-  GroverWeakMeasurementOptions options_;
-  Output output_;
 };
 
 } // namespace mqt::bench

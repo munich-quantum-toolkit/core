@@ -13,7 +13,6 @@
 
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
-#include "mqt/Dialect/QCO/QCOUtils.h"
 #include "mqt/Dialect/QCO/Utils/LinearityUtils.h"
 
 #include "gtest/gtest.h"
@@ -145,7 +144,7 @@ TEST(QCOControlFlowCanonicalization, RemovesForwardedIdleLoopQubit) {
                       scf::SCFDialect>();
   auto moduleOp = parseSourceString<ModuleOp>(R"mlir(
     module {
-      func.func @test(%count: index) -> i1 {
+      func.func @test(%count: index) -> i1 attributes {mqt.entry_point} {
         %zero = arith.constant 0 : index
         %one = arith.constant 1 : index
         %active = qco.static 0 : !qco.qubit

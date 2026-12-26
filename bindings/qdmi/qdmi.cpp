@@ -34,13 +34,16 @@
 #include "llvm/Support/FormatVariadic.h"
 #include "llvm/Support/JSON.h"
 
+#include <algorithm>
 #include <complex>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <utility>
 #include <variant>
@@ -84,118 +87,28 @@ auto withProgramPayload(const PythonProgram& program, Submit submit) {
       program);
 }
 
-qdmi::SessionConfig makeDriverSessionConfig(
-    std::optional<std::filesystem::path> driverPath,
-    std::optional<std::string> token,
-    std::optional<std::filesystem::path> authFile,
-    std::optional<std::string> authUrl, std::optional<std::string> username,
-    std::optional<std::string> password, std::optional<std::string> projectId,
-    const std::optional<SessionParameterMap>& customParameters) {
-  qdmi::SessionConfig config{
-      .driverPath = std::move(driverPath),
-      .token = std::move(token),
-      .authFile = std::move(authFile),
-      .authUrl = std::move(authUrl),
-      .username = std::move(username),
-      .password = std::move(password),
-      .projectId = std::move(projectId),
-  };
-  if (customParameters) {
-    for (const auto& [slot, value] : *customParameters) {
-      config.custom.at(slot - QDMI_SESSION_PARAMETER_CUSTOM1) = value;
-    }
-  }
-  return config;
-}
-
-[[nodiscard]] auto makeDeviceSessionJson(
-    const std::optional<std::string>& baseUrl,
-    const std::optional<std::string>& token,
-    const std::optional<std::filesystem::path>& authFile,
-    const std::optional<std::string>& authUrl,
-    const std::optional<std::string>& username,
-    const std::optional<std::string>& password,
-    const std::optional<std::string>& projectId,
-    const std::optional<std::string>& deviceConfig,
-    const std::optional<std::filesystem::path>& deviceConfigFile,
-    std::optional<uint64_t> requestTimeoutMs,
-    const std::optional<SessionParameterMap>& customParameters) -> std::string {
-  if (deviceConfig && deviceConfigFile) {
-    throw nb::value_error(
-        "device_config and device_config_file are mutually exclusive");
-  }
-  llvm::json::Object session;
-  const auto setString = [&session](const char* key,
-                                    const std::optional<std::string>& value) {
-    if (value) {
-      if (!llvm::json::isUTF8(*value)) {
-        throw nb::value_error("session strings must be valid UTF-8");
-      }
-      session[key] = *value;
-    }
-  };
-  if (requestTimeoutMs) {
-    session["request-timeout-ms"] = *requestTimeoutMs;
-  }
-  setString("base-url", baseUrl);
-  setString("token", token);
-  if (authFile) {
-    auto path = qdmi::detail::pathToString(*authFile);
-    if (!path) {
-      throw nb::value_error(llvm::toString(path.takeError()).c_str());
-    }
-    setString("auth-file", *path);
-  }
-  setString("auth-url", authUrl);
-  setString("username", username);
-  setString("password", password);
-  setString("project-id", projectId);
-  if (customParameters) {
-    for (const auto& [slot, value] : *customParameters) {
-      session[llvm::StringRef(qdmi::toString(slot)).lower()] = value;
-    }
-  }
-  if (deviceConfig) {
-    auto parsed = llvm::json::parse(*deviceConfig);
-    if (!parsed) {
-      throw nb::value_error(llvm::toString(parsed.takeError()).c_str());
-    }
-    session["device-config"] =
-        llvm::json::Object{{"inline", std::move(*parsed)}};
-  } else if (deviceConfigFile) {
-    auto path = qdmi::detail::pathToString(*deviceConfigFile);
-    if (!path) {
-      throw nb::value_error(llvm::toString(path.takeError()).c_str());
-    }
-    if (!llvm::json::isUTF8(*path)) {
-      throw nb::value_error("device_config_file must be valid UTF-8");
-    }
-    session["device-config"] = llvm::json::Object{{"file", *path}};
-  }
-  return session.empty()
-             ? std::string{}
-             : llvm::formatv("{0}", llvm::json::Value(std::move(session)))
-                   .str();
-}
-
 template <typename Query>
 [[nodiscard]] nb::object queryCustomValue(Query query,
                                           const nb::handle valueType) {
+  const auto read = [&]<typename T> {
+    const nb::gil_scoped_release release;
+    return bindings::unwrap(query.template operator()<T>());
+  };
   const auto builtins = nb::builtins();
   if (valueType.is(builtins["str"])) {
-    return nb::cast(query.template operator()<std::string>());
+    return nb::cast(read.template operator()<std::string>());
   }
   if (valueType.is(builtins["bool"])) {
-    return nb::cast(query.template operator()<bool>());
+    return nb::cast(read.template operator()<bool>());
   }
   if (valueType.is(builtins["int"])) {
-    return nb::cast(query.template operator()<int>());
+    return nb::cast(read.template operator()<int>());
   }
   if (valueType.is(builtins["float"])) {
-    return nb::cast(query.template operator()<double>());
+    return nb::cast(read.template operator()<double>());
   }
   if (valueType.is(builtins["bytes"])) {
-    const auto value = query.template operator()<std::vector<std::byte>>();
+    const auto value = read.template operator()<std::vector<std::byte>>();
     if (!value.has_value()) {
       return nb::none();
     }
@@ -204,6 +117,31 @@ template <typename Query>
   }
   throw nb::type_error(
       "value_type must be exactly str, bool, int, float, or bytes");
+}
+
+void bindQuery(auto& cls, const char* name, auto getter, const char* doc) {
+  cls.def(name, bindResult(getter), nb::call_guard<nb::gil_scoped_release>(),
+          doc);
+}
+
+template <typename Class>
+void bindCustomProperty(nb::class_<Class>& cls, const char* doc) {
+  cls.def(
+      "query_custom_property",
+      [](const Class& self, const qdmi::CustomProperty customProperty,
+         const nb::handle valueType) {
+        return queryCustomValue(
+            [&]<qdmi::custom_property_value T> {
+              return self.template queryCustomProperty<T>(customProperty);
+            },
+            valueType);
+      },
+      "custom_property"_a, "value_type"_a,
+      nb::sig("def query_custom_property(self, custom_property: "
+              "CustomProperty, "
+              "value_type: type[str] | type[bool] | type[int] | type[float] | "
+              "type[bytes]) -> str | bool | int | float | bytes | None"),
+      doc);
 }
 
 /// Read a job result or program into a new, uninitialized bytes object.
@@ -227,7 +165,99 @@ template <class Size, class Read>
   return bytes;
 }
 
+template <class T = std::string>
+std::optional<T> sessionValue(const std::string& name, nb::handle value) {
+  std::optional<T> result;
+  if (!nb::try_cast(value, result, false)) {
+    throw nb::type_error(
+        llvm::formatv("Invalid session parameter '{0}'", name).str().c_str());
+  }
+  return result;
+}
+
 } // namespace
+
+qdmi::Device
+bindings::openBuiltinDevice(std::string_view deviceId,
+                            const std::optional<nb::dict>& session) {
+  if (!session || session->empty()) {
+    const nb::gil_scoped_release release;
+    return unwrap(qdmi::builtin_driver::openDevice(deviceId));
+  }
+
+  std::optional<std::filesystem::path> driverPath;
+  llvm::json::Object overrides;
+  const auto setConfig = [&](llvm::StringRef kind, llvm::json::Value config) {
+    if (overrides.get("device-config")) {
+      throw nb::value_error(
+          "device_config and device_config_file are mutually exclusive");
+    }
+    overrides["device-config"] = llvm::json::Object{{kind, std::move(config)}};
+  };
+  // A path conversion can call back into Python and change the caller's dict.
+  nb::dict snapshot;
+  snapshot.update(*session);
+  for (const auto [key, value] : snapshot) {
+    std::string name;
+    if (!nb::try_cast(key, name)) {
+      throw nb::type_error("Session parameter names must be strings");
+    }
+    if (name == "driver_path") {
+      driverPath = sessionValue<std::filesystem::path>(name, value);
+    } else if (name == "request_timeout_ms") {
+      if (const auto timeout = sessionValue<uint64_t>(name, value)) {
+        overrides["request-timeout-ms"] = *timeout;
+      }
+    } else if (name == "custom_parameters") {
+      if (const auto custom = sessionValue<SessionParameterMap>(name, value)) {
+        for (const auto& [slot, parameter] : *custom) {
+          overrides[llvm::StringRef(qdmi::toString(slot)).lower()] = parameter;
+        }
+      }
+    } else if (name == "auth_file" || name == "device_config_file") {
+      if (const auto path = sessionValue<std::filesystem::path>(name, value)) {
+        auto text = qdmi::detail::pathToString(*path);
+        if (!text) {
+          throw nb::value_error(llvm::toString(text.takeError()).c_str());
+        }
+        if (!llvm::json::isUTF8(*text)) {
+          throw nb::value_error("session paths must be valid UTF-8");
+        }
+        if (name == "auth_file") {
+          overrides["auth-file"] = std::move(*text);
+        } else {
+          setConfig("file", std::move(*text));
+        }
+      }
+    } else if (name == "device_config") {
+      if (const auto config = sessionValue(name, value)) {
+        auto parsed = llvm::json::parse(*config);
+        if (!parsed) {
+          throw nb::value_error(llvm::toString(parsed.takeError()).c_str());
+        }
+        setConfig("inline", std::move(*parsed));
+      }
+    } else if (name == "base_url" || name == "token" || name == "auth_url" ||
+               name == "username" || name == "password" ||
+               name == "project_id" || name == "backend") {
+      if (auto text = sessionValue(name, value)) {
+        std::ranges::replace(name, '_', '-');
+        overrides[std::move(name)] = std::move(*text);
+      }
+    } else {
+      throw nb::type_error(
+          llvm::formatv("Unknown QDMI session parameter '{0}'", name)
+              .str()
+              .c_str());
+    }
+  }
+  const auto config =
+      overrides.empty()
+          ? std::string{}
+          : llvm::formatv("{0}", llvm::json::Value(std::move(overrides))).str();
+  const nb::gil_scoped_release release;
+  return unwrap(qdmi::builtin_driver::openDevice(deviceId, config, driverPath));
+}
 
 // NOLINTNEXTLINE(misc-use-internal-linkage): module entry point.
 void registerQDMI(nb::module_& qdmiModule) {
@@ -262,10 +292,20 @@ void registerQDMI(nb::module_& qdmiModule) {
              std::optional<std::string> password,
              std::optional<std::string> projectId,
              const std::optional<SessionParameterMap>& customParameters) {
-            const auto config = makeDriverSessionConfig(
-                std::move(driverPath), std::move(token), std::move(authFile),
-                std::move(authUrl), std::move(username), std::move(password),
-                std::move(projectId), customParameters);
+            qdmi::SessionConfig config{
+                .driverPath = std::move(driverPath),
+                .token = std::move(token),
+                .authFile = std::move(authFile),
+                .authUrl = std::move(authUrl),
+                .username = std::move(username),
+                .password = std::move(password),
+                .projectId = std::move(projectId),
+            };
+            if (customParameters) {
+              for (const auto& [slot, value] : *customParameters) {
+                config.custom.at(slot - QDMI_SESSION_PARAMETER_CUSTOM1) = value;
+              }
+            }
             const nb::gil_scoped_release release;
             new (self) qdmi::Session(
                 invoke([&] { return qdmi::Session::create(config); }));
@@ -286,32 +326,6 @@ void registerQDMI(nb::module_& qdmiModule) {
            "Find a device by stable ID within this session.");
 
   qdmiModule.def(
-      "open_device",
-      [](const std::string& deviceId,
-         std::optional<std::filesystem::path> driverPath,
-         std::optional<std::string> token,
-         std::optional<std::filesystem::path> authFile,
-         std::optional<std::string> authUrl,
-         std::optional<std::string> username,
-         std::optional<std::string> password,
-         std::optional<std::string> projectId,
-         const std::optional<SessionParameterMap>& customParameters) {
-        const auto config = makeDriverSessionConfig(
-            std::move(driverPath), std::move(token), std::move(authFile),
-            std::move(authUrl), std::move(username), std::move(password),
-            std::move(projectId), customParameters);
-        const nb::gil_scoped_release release;
-        return invoke(
-            [&] { return qdmi::Session::openDevice(deviceId, config); });
-      },
-      "device_id"_a, nb::kw_only(), "driver_path"_a = std::nullopt,
-      "token"_a = std::nullopt, "auth_file"_a = std::nullopt,
-      "auth_url"_a = std::nullopt, "username"_a = std::nullopt,
-      "password"_a = std::nullopt, "project_id"_a = std::nullopt,
-      "custom_parameters"_a.noconvert() = nb::none(),
-      "Open a client-visible device by stable ID in a fresh session.");
-
-  qdmiModule.def(
       "open_ddsim_device", bindResult(&qdmi::openDDSIMDevice),
       "num_qubits"_a = std::nullopt, nb::call_guard<nb::gil_scoped_release>(),
       R"pb(Open an independent DDSIM session through the builtin QDMI driver.
@@ -322,20 +336,6 @@ Args:
 
 Returns:
     The opened DDSIM device.)pb");
-
-  qdmiModule.def(
-      "device_ids",
-      [] {
-        return invoke([]() -> llvm::Expected<std::vector<std::string>> {
-          auto session = qdmi::Session::create();
-          if (!session) {
-            return session.takeError();
-          }
-          return session->getDeviceIds();
-        });
-      },
-      nb::call_guard<nb::gil_scoped_release>(),
-      "Return the stable IDs visible to a fresh QDMI driver session.");
 
   // Job class
   auto job = nb::class_<qdmi::Job>(
@@ -399,24 +399,8 @@ Returns:
           "Returns the sparse probabilities from the job (typically only "
           "available from simulator devices).");
 
-  job.def(
-      "query_custom_property",
-      [](const qdmi::Job& self, const qdmi::CustomProperty customProperty,
-         const nb::handle valueType) {
-        return queryCustomValue(
-            [&self, customProperty]<qdmi::custom_property_value T> {
-              const nb::gil_scoped_release release;
-              return invoke(
-                  [&] { return self.queryCustomProperty<T>(customProperty); });
-            },
-            valueType);
-      },
-      "custom_property"_a, "value_type"_a,
-      nb::sig("def query_custom_property(self, custom_property: "
-              "CustomProperty, "
-              "value_type: type[str] | type[bool] | type[int] | type[float] | "
-              "type[bytes]) -> str | bool | int | float | bytes | None"),
-      R"pb(Query an implementation-defined custom job property.
+  bindCustomProperty(job,
+                     R"pb(Query an implementation-defined custom job property.
 
 The caller must provide the type documented by the device implementation.
 Use ``bytes`` to retrieve the value without interpretation. Returns ``None``
@@ -427,12 +411,8 @@ when the custom slot is unsupported.)pb");
       [](const qdmi::Job& self, const qdmi::CustomProperty customProperty,
          const nb::handle valueType, const size_t programIndex) {
         return queryCustomValue(
-            [&self, customProperty,
-             programIndex]<qdmi::custom_property_value T> {
-              const nb::gil_scoped_release release;
-              return invoke([&] {
-                return self.getCustomResult<T>(customProperty, programIndex);
-              });
+            [&]<qdmi::custom_property_value T> {
+              return self.getCustomResult<T>(customProperty, programIndex);
             },
             valueType);
       },
@@ -493,6 +473,10 @@ when the custom slot is unsupported.)pb");
       "result"_a, "program_index"_a = 0,
       "Returns an indexed result as exact bytes.");
 
+  job.def_prop_ro("reservation_id", bindResult(&qdmi::Job::getReservationId),
+                  nb::call_guard<nb::gil_scoped_release>(),
+                  "The effective provider reservation ID for the job.");
+
   job.def_prop_ro("seed", bindResult(&qdmi::Job::getSeed),
                   nb::call_guard<nb::gil_scoped_release>(),
                   "The explicit base seed of the job.");
@@ -511,6 +495,8 @@ when the custom slot is unsupported.)pb");
           nb::sig("def __eq__(self, arg: object, /) -> bool"));
   job.def(nb::self != nb::self,
           nb::sig("def __ne__(self, arg: object, /) -> bool"));
+  job.def("__hash__",
+          [](const qdmi::Job& self) { return std::hash<QDMI_Job>{}(self); });
 
   // JobStatus enum
   nb::enum_<QDMI_Job_Status>(job, "Status", "Enumeration of job status.")
@@ -533,6 +519,7 @@ when the custom slot is unsupported.)pb");
       .value("QIR_ADAPTIVE_MODULE", QDMI_PROGRAM_FORMAT_QIRADAPTIVEMODULE)
       .value("QPY", QDMI_PROGRAM_FORMAT_QPY)
       .value("IQM_JSON", QDMI_PROGRAM_FORMAT_IQMJSON)
+      .value("QUIL", QDMI_PROGRAM_FORMAT_QUIL)
       .value("CUSTOM1", QDMI_PROGRAM_FORMAT_CUSTOM1)
       .value("CUSTOM2", QDMI_PROGRAM_FORMAT_CUSTOM2)
       .value("CUSTOM3", QDMI_PROGRAM_FORMAT_CUSTOM3)
@@ -564,6 +551,14 @@ Returns:
       .value("CUSTOM5", qdmi::CustomProperty::Custom5);
 
   // Device class
+  nb::class_<qdmi::JobParameterSupport>(
+      qdmiModule, "JobParameterSupport",
+      "Optional job parameters accepted in this device session.")
+      .def_ro("seed", &qdmi::JobParameterSupport::seed,
+              "Whether jobs accept a simulator seed.")
+      .def_ro("reservation_id", &qdmi::JobParameterSupport::reservationId,
+              "Whether jobs accept a provider reservation ID.");
+
   auto device = nb::class_<qdmi::Device>(
       qdmiModule, "Device",
       "A device represents a quantum device with its properties and "
@@ -578,95 +573,75 @@ Returns:
       .value("MAINTENANCE", QDMI_DEVICE_STATUS_MAINTENANCE)
       .value("CALIBRATION", QDMI_DEVICE_STATUS_CALIBRATION);
 
-  device.def("name", bindResult(&qdmi::Device::getName),
-             nb::call_guard<nb::gil_scoped_release>(),
-             "Returns the name of the device.");
+  bindQuery(device, "name", &qdmi::Device::getName,
+            "Returns the name of the device.");
 
   device.def_prop_ro("id", bindResult(&qdmi::Device::getId),
                      "The stable client-visible device ID.");
 
-  device.def("version", bindResult(&qdmi::Device::getVersion),
-             nb::call_guard<nb::gil_scoped_release>(),
-             "Returns the version of the device.");
+  bindQuery(device, "version", &qdmi::Device::getVersion,
+            "Returns the version of the device.");
 
-  device.def("status", bindResult(&qdmi::Device::getStatus),
-             nb::call_guard<nb::gil_scoped_release>(),
-             "Returns the current status of the device.");
+  bindQuery(device, "status", &qdmi::Device::getStatus,
+            "Returns the current status of the device.");
 
-  device.def("library_version", bindResult(&qdmi::Device::getLibraryVersion),
-             nb::call_guard<nb::gil_scoped_release>(),
-             "Returns the version of the library used to define the device.");
+  bindQuery(device, "library_version", &qdmi::Device::getLibraryVersion,
+            "Returns the version of the library used to define the device.");
 
-  device.def("qubits_num", bindResult(&qdmi::Device::getQubitsNum),
-             nb::call_guard<nb::gil_scoped_release>(),
-             "Returns the number of qubits available on the device.");
+  bindQuery(device, "qubits_num", &qdmi::Device::getQubitsNum,
+            "Returns the number of qubits available on the device.");
 
-  device.def("sites", bindResult(&qdmi::Device::getSites),
-             nb::call_guard<nb::gil_scoped_release>(),
-             "Returns the list of all sites (zone and regular sites) available "
-             "on the device.");
+  bindQuery(device, "sites", &qdmi::Device::getSites,
+            "Returns the list of all sites (zone and regular sites) available "
+            "on the device.");
 
-  device.def("regular_sites", bindResult(&qdmi::Device::getRegularSites),
-             nb::call_guard<nb::gil_scoped_release>(),
-             "Returns the list of regular sites (without zone sites) available "
-             "on the device.");
+  bindQuery(device, "regular_sites", &qdmi::Device::getRegularSites,
+            "Returns the list of regular sites (without zone sites) available "
+            "on the device.");
 
-  device.def("zones", bindResult(&qdmi::Device::getZones),
-             nb::call_guard<nb::gil_scoped_release>(),
-             "Returns the list of zone sites (without regular sites) available "
-             "on the device.");
+  bindQuery(device, "zones", &qdmi::Device::getZones,
+            "Returns the list of zone sites (without regular sites) available "
+            "on the device.");
 
-  device.def("operations", bindResult(&qdmi::Device::getOperations),
-             nb::call_guard<nb::gil_scoped_release>(),
-             "Returns the list of operations supported by the device.");
+  bindQuery(device, "operations", &qdmi::Device::getOperations,
+            "Returns the list of operations supported by the device.");
 
-  device.def("is_fully_connected", bindResult(&qdmi::Device::isFullyConnected),
-             nb::call_guard<nb::gil_scoped_release>(),
-             "Returns whether every ordered pair of distinct regular sites is "
-             "coupled, or None if unavailable.");
+  bindQuery(device, "is_fully_connected", &qdmi::Device::isFullyConnected,
+            "Returns whether every ordered pair of distinct regular sites is "
+            "coupled, or None if unavailable.");
 
-  device.def("coupling_map", bindResult(&qdmi::Device::getCouplingMap),
-             nb::call_guard<nb::gil_scoped_release>(),
-             "Returns the coupling map of the device as a list of site pairs.");
+  bindQuery(device, "coupling_map", &qdmi::Device::getCouplingMap,
+            "Returns the coupling map of the device as a list of site pairs.");
 
-  device.def("queue_length", bindResult(&qdmi::Device::getQueueLength),
-             nb::call_guard<nb::gil_scoped_release>(),
-             "Returns the current queue length, or None if unavailable.");
+  bindQuery(device, "queue_length", &qdmi::Device::getQueueLength,
+            "Returns the current queue length, or None if unavailable.");
 
-  device.def("length_unit", bindResult(&qdmi::Device::getLengthUnit),
-             nb::call_guard<nb::gil_scoped_release>(),
-             "Returns the unit of length used by the device.");
+  bindQuery(device, "length_unit", &qdmi::Device::getLengthUnit,
+            "Returns the unit of length used by the device.");
 
-  device.def("length_scale_factor",
-             bindResult(&qdmi::Device::getLengthScaleFactor),
-             nb::call_guard<nb::gil_scoped_release>(),
-             "Returns the scale factor for length used by the device.");
+  bindQuery(device, "length_scale_factor", &qdmi::Device::getLengthScaleFactor,
+            "Returns the scale factor for length used by the device.");
 
-  device.def("duration_unit", bindResult(&qdmi::Device::getDurationUnit),
-             nb::call_guard<nb::gil_scoped_release>(),
-             "Returns the unit of duration used by the device.");
+  bindQuery(device, "duration_unit", &qdmi::Device::getDurationUnit,
+            "Returns the unit of duration used by the device.");
 
-  device.def("duration_scale_factor",
-             bindResult(&qdmi::Device::getDurationScaleFactor),
-             nb::call_guard<nb::gil_scoped_release>(),
-             "Returns the scale factor for duration used by the device.");
+  bindQuery(device, "duration_scale_factor",
+            &qdmi::Device::getDurationScaleFactor,
+            "Returns the scale factor for duration used by the device.");
 
-  device.def("min_atom_distance", bindResult(&qdmi::Device::getMinAtomDistance),
-             nb::call_guard<nb::gil_scoped_release>(),
-             "Returns the minimum atom distance on the device.");
+  bindQuery(device, "min_atom_distance", &qdmi::Device::getMinAtomDistance,
+            "Returns the minimum atom distance on the device.");
 
-  device.def("supported_program_formats",
-             bindResult(&qdmi::Device::getSupportedProgramFormats),
-             nb::call_guard<nb::gil_scoped_release>(),
-             "Returns the list of program formats supported by the device.");
+  bindQuery(device, "supported_program_formats",
+            &qdmi::Device::getSupportedProgramFormats,
+            "Returns the list of program formats supported by the device.");
 
-  device.def("supports_seed", bindResult(&qdmi::Device::supportsSeed),
-             nb::call_guard<nb::gil_scoped_release>(),
-             "Check whether jobs in this session accept a simulator seed.");
+  bindQuery(device, "job_parameter_support",
+            &qdmi::Device::getJobParameterSupport,
+            "Check optional job parameters without submitting a job.");
 
-  device.def("child_devices", bindResult(&qdmi::Device::getChildDevices),
-             nb::call_guard<nb::gil_scoped_release>(),
-             "Returns the direct child devices managed by this device.");
+  bindQuery(device, "child_devices", &qdmi::Device::getChildDevices,
+            "Returns the direct child devices managed by this device.");
 
   device.def(
       "query_custom_operations",
@@ -677,65 +652,44 @@ Returns:
 Returns normal :class:`Device.Operation` objects, or ``None`` when the custom
 slot is unsupported. A supported empty list is returned as an empty list.)pb");
 
-  device.def(
-      "query_custom_property",
-      [](const qdmi::Device& self, const qdmi::CustomProperty customProperty,
-         const nb::handle valueType) {
-        return queryCustomValue(
-            [&self, customProperty]<qdmi::custom_property_value T> {
-              const nb::gil_scoped_release release;
-              return invoke(
-                  [&] { return self.queryCustomProperty<T>(customProperty); });
-            },
-            valueType);
-      },
-      "custom_property"_a, "value_type"_a,
-      nb::sig("def query_custom_property(self, custom_property: "
-              "CustomProperty, "
-              "value_type: type[str] | type[bool] | type[int] | type[float] | "
-              "type[bytes]) -> str | bool | int | float | bytes | None"),
-      R"pb(Query an implementation-defined custom device property.
+  bindCustomProperty(
+      device, R"pb(Query an implementation-defined custom device property.
 
 The caller must provide the type documented by the device implementation.
 Use ``bytes`` to retrieve the value without interpretation. Returns ``None``
 when the custom slot is unsupported.)pb");
 
-  device.def(
+  const auto bindSubmission = [&](const char* name, auto submit,
+                                  const char* doc) {
+    device.def(
+        name,
+        [submit](const qdmi::Device& self, const PythonProgram& program,
+                 QDMI_Program_Format format, std::optional<size_t> numShots,
+                 std::optional<uint32_t> seed,
+                 std::optional<std::string> reservationId,
+                 const std::optional<JobParameterMap>& customParameters) {
+          const auto parameters = toJobParameters(
+              customParameters, std::move(reservationId), numShots, seed);
+          return withProgramPayload(program, [&](const auto& payload) {
+            const nb::gil_scoped_release release;
+            return bindings::invoke(submit, self, payload, format, parameters);
+          });
+        },
+        "program"_a, "program_format"_a, "num_shots"_a = nb::none(),
+        nb::kw_only(), "seed"_a = nb::none(), "reservation_id"_a = nb::none(),
+        "custom_parameters"_a.noconvert() = nb::none(), doc);
+  };
+  bindSubmission(
       "submit_job",
-      [](const qdmi::Device& self, const PythonProgram& program,
-         QDMI_Program_Format format, std::optional<size_t> numShots,
-         std::optional<uint32_t> seed,
-         const std::optional<JobParameterMap>& customParameters) {
-        const auto parameters =
-            toJobParameters(numShots, seed, customParameters);
-        return withProgramPayload(program, [&](const auto& payload) {
-          const nb::gil_scoped_release release;
-          return invoke(
-              [&] { return self.submitJob(payload, format, parameters); });
-        });
+      [](const qdmi::Device& self, const auto&... args) {
+        return self.submitJob(args...);
       },
-      "program"_a, "program_format"_a, "num_shots"_a = nb::none(),
-      nb::kw_only(), "seed"_a = nb::none(),
-      "custom_parameters"_a.noconvert() = nb::none(),
       "Submit one program or an ordered list with common parameters.");
-
-  device.def(
+  bindSubmission(
       "try_submit_job",
-      [](const qdmi::Device& self, const PythonProgram& program,
-         QDMI_Program_Format format, std::optional<size_t> numShots,
-         std::optional<uint32_t> seed,
-         const std::optional<JobParameterMap>& customParameters) {
-        const auto parameters =
-            toJobParameters(numShots, seed, customParameters);
-        return withProgramPayload(program, [&](const auto& payload) {
-          const nb::gil_scoped_release release;
-          return invoke(
-              [&] { return self.trySubmitJob(payload, format, parameters); });
-        });
+      [](const qdmi::Device& self, const auto&... args) {
+        return self.trySubmitJob(args...);
       },
-      "program"_a, "program_format"_a, "num_shots"_a = nb::none(),
-      nb::kw_only(), "seed"_a = nb::none(),
-      "custom_parameters"_a.noconvert() = nb::none(),
       "Return no job only when the device rejects the program before "
       "submission.");
 
@@ -753,82 +707,56 @@ when the custom slot is unsupported.)pb");
              nb::sig("def __eq__(self, arg: object, /) -> bool"));
   device.def(nb::self != nb::self,
              nb::sig("def __ne__(self, arg: object, /) -> bool"));
+  device.def("__hash__", [](const qdmi::Device& self) {
+    return std::hash<QDMI_Device>{}(self);
+  });
 
   // Site class
   auto site = nb::class_<qdmi::Site>(
       device, "Site",
       "A site represents a potential qubit location on a quantum device.");
 
-  site.def("index", bindResult(&qdmi::Site::getIndex),
-           nb::call_guard<nb::gil_scoped_release>(),
-           "Returns the index of the site.");
+  bindQuery(site, "index", &qdmi::Site::getIndex,
+            "Returns the index of the site.");
 
-  site.def("t1", bindResult(&qdmi::Site::getT1),
-           nb::call_guard<nb::gil_scoped_release>(),
-           "Returns the T1 coherence time of the site.");
+  bindQuery(site, "t1", &qdmi::Site::getT1,
+            "Returns the T1 coherence time of the site.");
 
-  site.def("t2", bindResult(&qdmi::Site::getT2),
-           nb::call_guard<nb::gil_scoped_release>(),
-           "Returns the T2 coherence time of the site.");
+  bindQuery(site, "t2", &qdmi::Site::getT2,
+            "Returns the T2 coherence time of the site.");
 
-  site.def("name", bindResult(&qdmi::Site::getName),
-           nb::call_guard<nb::gil_scoped_release>(),
-           "Returns the name of the site.");
+  bindQuery(site, "name", &qdmi::Site::getName,
+            "Returns the name of the site.");
 
-  site.def("x_coordinate", bindResult(&qdmi::Site::getXCoordinate),
-           nb::call_guard<nb::gil_scoped_release>(),
-           "Returns the x coordinate of the site.");
+  bindQuery(site, "x_coordinate", &qdmi::Site::getXCoordinate,
+            "Returns the x coordinate of the site.");
 
-  site.def("y_coordinate", bindResult(&qdmi::Site::getYCoordinate),
-           nb::call_guard<nb::gil_scoped_release>(),
-           "Returns the y coordinate of the site.");
+  bindQuery(site, "y_coordinate", &qdmi::Site::getYCoordinate,
+            "Returns the y coordinate of the site.");
 
-  site.def("z_coordinate", bindResult(&qdmi::Site::getZCoordinate),
-           nb::call_guard<nb::gil_scoped_release>(),
-           "Returns the z coordinate of the site.");
+  bindQuery(site, "z_coordinate", &qdmi::Site::getZCoordinate,
+            "Returns the z coordinate of the site.");
 
-  site.def("is_zone", bindResult(&qdmi::Site::isZone),
-           nb::call_guard<nb::gil_scoped_release>(),
-           "Returns whether the site is a zone.");
+  bindQuery(site, "is_zone", &qdmi::Site::isZone,
+            "Returns whether the site is a zone.");
 
-  site.def("x_extent", bindResult(&qdmi::Site::getXExtent),
-           nb::call_guard<nb::gil_scoped_release>(),
-           "Returns the x extent of the site.");
+  bindQuery(site, "x_extent", &qdmi::Site::getXExtent,
+            "Returns the x extent of the site.");
 
-  site.def("y_extent", bindResult(&qdmi::Site::getYExtent),
-           nb::call_guard<nb::gil_scoped_release>(),
-           "Returns the y extent of the site.");
+  bindQuery(site, "y_extent", &qdmi::Site::getYExtent,
+            "Returns the y extent of the site.");
 
-  site.def("z_extent", bindResult(&qdmi::Site::getZExtent),
-           nb::call_guard<nb::gil_scoped_release>(),
-           "Returns the z extent of the site.");
+  bindQuery(site, "z_extent", &qdmi::Site::getZExtent,
+            "Returns the z extent of the site.");
 
-  site.def("module_index", bindResult(&qdmi::Site::getModuleIndex),
-           nb::call_guard<nb::gil_scoped_release>(),
-           "Returns the index of the module the site belongs to.");
+  bindQuery(site, "module_index", &qdmi::Site::getModuleIndex,
+            "Returns the index of the module the site belongs to.");
 
-  site.def("submodule_index", bindResult(&qdmi::Site::getSubmoduleIndex),
-           nb::call_guard<nb::gil_scoped_release>(),
-           "Returns the index of the submodule the site belongs to.");
+  bindQuery(site, "submodule_index", &qdmi::Site::getSubmoduleIndex,
+            "Returns the index of the submodule the site belongs to.");
 
-  site.def(
-      "query_custom_property",
-      [](const qdmi::Site& self, const qdmi::CustomProperty customProperty,
-         const nb::handle valueType) {
-        return queryCustomValue(
-            [&self, customProperty]<qdmi::custom_property_value T> {
-              const nb::gil_scoped_release release;
-              return invoke(
-                  [&] { return self.queryCustomProperty<T>(customProperty); });
-            },
-            valueType);
-      },
-      "custom_property"_a, "value_type"_a,
-      nb::sig("def query_custom_property(self, custom_property: "
-              "CustomProperty, "
-              "value_type: type[str] | type[bool] | type[int] | type[float] | "
-              "type[bytes]) -> str | bool | int | float | bytes | None"),
-      R"pb(Query an implementation-defined custom site property.
+  bindCustomProperty(site,
+                     R"pb(Query an implementation-defined custom site property.
 
 The caller must provide the type documented by the device implementation.
 Use ``bytes`` to retrieve the value without interpretation. Returns ``None``
@@ -844,101 +772,79 @@ when the custom slot is unsupported.)pb");
            nb::sig("def __eq__(self, arg: object, /) -> bool"));
   site.def(nb::self != nb::self,
            nb::sig("def __ne__(self, arg: object, /) -> bool"));
+  site.def("__hash__",
+           [](const qdmi::Site& self) { return std::hash<QDMI_Site>{}(self); });
   // Operation class
   auto operation = nb::class_<qdmi::Operation>(
       device, "Operation", nb::pooled(),
       "An operation represents a quantum operation that can be performed on a "
       "quantum device.");
 
-  operation.def("name", bindResult(&qdmi::Operation::getName),
-                nb::call_guard<nb::gil_scoped_release>(),
-                "sites"_a.sig("...") = std::vector<qdmi::Site>{},
-                "params"_a.sig("...") = std::vector<double>{},
-                "Returns the name of the operation.");
+  const auto bindPlacementProperty = [&](const char* name, auto getter,
+                                         const char* doc) {
+    operation.def(
+        name,
+        [getter](const qdmi::Operation& self,
+                 const std::vector<qdmi::Site>& sites,
+                 const std::vector<double>& params) {
+          return bindings::invoke(getter, self, sites, params);
+        },
+        nb::call_guard<nb::gil_scoped_release>(),
+        "sites"_a.sig("...") = std::vector<qdmi::Site>{},
+        "params"_a.sig("...") = std::vector<double>{}, doc);
+  };
+  bindPlacementProperty("name", &qdmi::Operation::getName,
+                        "Returns the name of the operation.");
 
-  operation.def("qubits_num", bindResult(&qdmi::Operation::getQubitsNum),
-                nb::call_guard<nb::gil_scoped_release>(),
-                "sites"_a.sig("...") = std::vector<qdmi::Site>{},
-                "params"_a.sig("...") = std::vector<double>{},
-                "Returns the number of qubits the operation acts on.");
+  bindPlacementProperty("qubits_num", &qdmi::Operation::getQubitsNum,
+                        "Returns the number of qubits the operation acts on.");
 
-  operation.def("parameters_num",
-                bindResult(&qdmi::Operation::getParametersNum),
-                nb::call_guard<nb::gil_scoped_release>(),
-                "sites"_a.sig("...") = std::vector<qdmi::Site>{},
-                "params"_a.sig("...") = std::vector<double>{},
-                "Returns the number of parameters the operation has.");
+  bindPlacementProperty("parameters_num", &qdmi::Operation::getParametersNum,
+                        "Returns the number of parameters the operation has.");
 
-  operation.def("parameter_domain",
-                bindResult(&qdmi::Operation::getParameterDomain),
-                nb::call_guard<nb::gil_scoped_release>(),
-                "Return the operation's parameter domain. An empty list means "
-                "its numeric parameters are unrestricted.");
+  bindQuery(operation, "parameter_domain", &qdmi::Operation::getParameterDomain,
+            "Return the operation's parameter domain. An empty list means "
+            "its numeric parameters are unrestricted.");
 
-  operation.def("duration", bindResult(&qdmi::Operation::getDuration),
-                nb::call_guard<nb::gil_scoped_release>(),
-                "sites"_a.sig("...") = std::vector<qdmi::Site>{},
-                "params"_a.sig("...") = std::vector<double>{},
-                "Returns the duration of the operation.");
+  bindPlacementProperty("duration", &qdmi::Operation::getDuration,
+                        "Returns the duration of the operation.");
 
-  operation.def("fidelity", bindResult(&qdmi::Operation::getFidelity),
-                nb::call_guard<nb::gil_scoped_release>(),
-                "sites"_a.sig("...") = std::vector<qdmi::Site>{},
-                "params"_a.sig("...") = std::vector<double>{},
-                "Returns the fidelity of the operation.");
+  bindPlacementProperty("fidelity", &qdmi::Operation::getFidelity,
+                        "Returns the fidelity of the operation.");
 
-  operation.def("interaction_radius",
-                bindResult(&qdmi::Operation::getInteractionRadius),
-                nb::call_guard<nb::gil_scoped_release>(),
-                "sites"_a.sig("...") = std::vector<qdmi::Site>{},
-                "params"_a.sig("...") = std::vector<double>{},
-                "Returns the interaction radius of the operation.");
+  bindPlacementProperty("interaction_radius",
+                        &qdmi::Operation::getInteractionRadius,
+                        "Returns the interaction radius of the operation.");
 
-  operation.def("blocking_radius",
-                bindResult(&qdmi::Operation::getBlockingRadius),
-                nb::call_guard<nb::gil_scoped_release>(),
-                "sites"_a.sig("...") = std::vector<qdmi::Site>{},
-                "params"_a.sig("...") = std::vector<double>{},
-                "Returns the blocking radius of the operation.");
+  bindPlacementProperty("blocking_radius", &qdmi::Operation::getBlockingRadius,
+                        "Returns the blocking radius of the operation.");
 
-  operation.def("idling_fidelity",
-                bindResult(&qdmi::Operation::getIdlingFidelity),
-                nb::call_guard<nb::gil_scoped_release>(),
-                "sites"_a.sig("...") = std::vector<qdmi::Site>{},
-                "params"_a.sig("...") = std::vector<double>{},
-                "Returns the idling fidelity of the operation.");
+  bindPlacementProperty("idling_fidelity", &qdmi::Operation::getIdlingFidelity,
+                        "Returns the idling fidelity of the operation.");
 
-  operation.def("is_applicable_everywhere",
-                bindResult(&qdmi::Operation::isApplicableEverywhere),
-                nb::call_guard<nb::gil_scoped_release>(),
-                "Returns whether the operation supports every ordered "
-                "placement at each supported arity, or None if unavailable.");
+  bindQuery(operation, "is_applicable_everywhere",
+            &qdmi::Operation::isApplicableEverywhere,
+            "Returns whether the operation supports every ordered "
+            "placement at each supported arity, or None if unavailable.");
 
-  operation.def("supports_arbitrary_controls",
-                bindResult(&qdmi::Operation::supportsArbitraryControls),
-                nb::call_guard<nb::gil_scoped_release>(),
-                "Returns whether the gate accepts any number of additional "
-                "positive controls, or None if unavailable.");
+  bindQuery(operation, "supports_arbitrary_controls",
+            &qdmi::Operation::supportsArbitraryControls,
+            "Returns whether the gate accepts any number of additional "
+            "positive controls, or None if unavailable.");
 
-  operation.def("is_zoned", bindResult(&qdmi::Operation::isZoned),
-                nb::call_guard<nb::gil_scoped_release>(),
-                "Returns whether the operation is zoned.");
+  bindQuery(operation, "is_zoned", &qdmi::Operation::isZoned,
+            "Returns whether the operation is zoned.");
 
-  operation.def("sites", bindResult(&qdmi::Operation::getSites),
-                nb::call_guard<nb::gil_scoped_release>(),
-                "Returns the list of sites the operation can be performed on.");
+  bindQuery(operation, "sites", &qdmi::Operation::getSites,
+            "Returns the list of sites the operation can be performed on.");
 
-  operation.def("site_pairs", bindResult(&qdmi::Operation::getSitePairs),
-                nb::call_guard<nb::gil_scoped_release>(),
-                "Returns the list of site pairs the local 2-qubit operation "
-                "can be performed on.");
+  bindQuery(operation, "site_pairs", &qdmi::Operation::getSitePairs,
+            "Returns the list of site pairs the local 2-qubit operation "
+            "can be performed on.");
 
-  operation.def("mean_shuttling_speed",
-                bindResult(&qdmi::Operation::getMeanShuttlingSpeed),
-                nb::call_guard<nb::gil_scoped_release>(),
-                "sites"_a.sig("...") = std::vector<qdmi::Site>{},
-                "params"_a.sig("...") = std::vector<double>{},
-                "Returns the mean shuttling speed of the operation.");
+  bindPlacementProperty("mean_shuttling_speed",
+                        &qdmi::Operation::getMeanShuttlingSpeed,
+                        "Returns the mean shuttling speed of the operation.");
 
   operation.def(
       "query_custom_property",
@@ -946,13 +852,8 @@ when the custom slot is unsupported.)pb");
          const nb::handle valueType, const std::vector<qdmi::Site>& sites,
          const std::vector<double>& params) {
         return queryCustomValue(
-            [&self, customProperty, &sites,
-             &params]<qdmi::custom_property_value T> {
-              const nb::gil_scoped_release release;
-              return invoke([&] {
-                return self.queryCustomProperty<T>(customProperty, sites,
-                                                   params);
-              });
+            [&]<qdmi::custom_property_value T> {
+              return self.queryCustomProperty<T>(customProperty, sites, params);
             },
             valueType);
       },
@@ -980,6 +881,9 @@ when the custom slot is unsupported.)pb");
                 nb::sig("def __eq__(self, arg: object, /) -> bool"));
   operation.def(nb::self != nb::self,
                 nb::sig("def __ne__(self, arg: object, /) -> bool"));
+  operation.def("__hash__", [](const qdmi::Operation& self) {
+    return std::hash<QDMI_Operation>{}(self);
+  });
 
   builtinDriver.def("add_manifest",
                     bindResult(&qdmi::builtin_driver::addManifest),
@@ -997,36 +901,13 @@ The first call fixes the MQT Core QDMI driver configuration.)pb");
 
   builtinDriver.def(
       "open_device",
-      [](const std::string& deviceId,
-         const std::optional<std::filesystem::path>& driverPath,
-         const std::optional<std::string>& baseUrl,
-         const std::optional<std::string>& token,
-         const std::optional<std::filesystem::path>& authFile,
-         const std::optional<std::string>& authUrl,
-         const std::optional<std::string>& username,
-         const std::optional<std::string>& password,
-         const std::optional<std::string>& projectId,
-         const std::optional<std::string>& deviceConfig,
-         const std::optional<std::filesystem::path>& deviceConfigFile,
-         std::optional<uint64_t> requestTimeoutMs,
-         const std::optional<SessionParameterMap>& customParameters) {
-        const auto config = makeDeviceSessionJson(
-            baseUrl, token, authFile, authUrl, username, password, projectId,
-            deviceConfig, deviceConfigFile, requestTimeoutMs, customParameters);
-        const nb::gil_scoped_release release;
-        return invoke([&] {
-          return qdmi::builtin_driver::openDevice(deviceId, config, driverPath);
-        });
+      [](std::string_view deviceId, const nb::kwargs& session) {
+        return bindings::openBuiltinDevice(deviceId, session);
       },
-      "device_id"_a, nb::kw_only(), "driver_path"_a = std::nullopt,
-      "base_url"_a = std::nullopt, "token"_a = std::nullopt,
-      "auth_file"_a = std::nullopt, "auth_url"_a = std::nullopt,
-      "username"_a = std::nullopt, "password"_a = std::nullopt,
-      "project_id"_a = std::nullopt, "device_config"_a = std::nullopt,
-      "device_config_file"_a = std::nullopt,
-      "request_timeout_ms"_a.noconvert() = nb::none(),
-      "custom_parameters"_a.noconvert() = nb::none(),
-      "Open an independent device session with the MQT Core QDMI driver.");
+      "device_id"_a, "session_parameters"_a,
+      "Open an independent device session with the MQT Core QDMI driver.\n\n"
+      "For accepted settings, see "
+      ":class:`mqt.core.typing.QDMISessionParameters`.");
 }
 
 } // namespace mqt

@@ -15,7 +15,6 @@ add_mlir_conversion_library(
   DEPENDS
   QCToQCOIncGen
   LINK_LIBS
-  MLIRCBitDialect
   MLIRQCDialect
   MLIRQCODialect
   MLIRQTensorDialect
@@ -25,7 +24,6 @@ add_mlir_conversion_library(
   MLIRMemRefDialect
   MLIRMQTDialect
   MLIRMQTUtils
-  MLIRTransforms
-  MLIRFuncTransforms)
+  MLIRTransformUtils)
 
 mqt_mlir_target_use_project_options(MLIRQCToQCO)

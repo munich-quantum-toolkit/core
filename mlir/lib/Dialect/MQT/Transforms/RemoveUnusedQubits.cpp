@@ -12,17 +12,77 @@
 #include "mqt/Dialect/MQT/Transforms/Passes.h"
 #include "mqt/Dialect/QC/IR/QCOps.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
+#include "mqt/Dialect/QCO/QCOUtils.h"
 #include "mqt/Dialect/QTensor/IR/QTensorOps.h"
 
 #include "mlir/IR/BuiltinOps.h"
+#include "mlir/IR/Dialect.h"
+#include "mlir/IR/MLIRContext.h"
+#include "mlir/IR/OpDefinition.h"
+#include "mlir/IR/Operation.h"
+#include "mlir/IR/OperationSupport.h"
 #include "mlir/IR/PatternMatch.h"
+#include "mlir/IR/Region.h"
+#include "mlir/IR/RegionKindInterface.h"
+#include "mlir/IR/Value.h"
+#include "mlir/Interfaces/SideEffectInterfaces.h"
+#include "mlir/Support/LLVM.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
+
+#include "llvm/ADT/STLExtras.h"
 
 #include <utility>
 
 namespace mlir::mqt {
 #define GEN_PASS_DEF_REMOVEUNUSEDQUBITS
 #include "mqt/Dialect/MQT/Transforms/Passes.h.inc"
+
+static WalkResult findUnusedQubits(Operation* op) {
+  if (auto insert = dyn_cast<qtensor::InsertOp>(op);
+      insert && insert.maySimplifyAccess()) {
+    return WalkResult::interrupt();
+  }
+  if (isa<qc::DeallocOp, qco::SinkOp, qtensor::DeallocOp>(op)) {
+    auto value = op->getOperand(0);
+    if (value.hasOneUse() &&
+        isa_and_present<qc::AllocOp, qco::AllocOp, qtensor::AllocOp>(
+            value.getDefiningOp())) {
+      return WalkResult::interrupt();
+    }
+  }
+  return WalkResult::advance();
+}
+
+static void configureCleanup(ModuleOp moduleOp, RewritePatternSet& patterns,
+                             GreedyRewriteConfig& config) {
+  auto* context = patterns.getContext();
+  for (auto* dialect : context->getLoadedDialects()) {
+    dialect->getCanonicalizationPatterns(patterns);
+  }
+  for (auto op : context->getRegisteredOperations()) {
+    op.getCanonicalizationPatterns(patterns, context);
+  }
+  config.setUseTopDownTraversal();
+  moduleOp.getBody()->walk([&](Operation* op) {
+    // The driver already removes dead operations in single-block SSA regions.
+    // Module-level graph operations can also form dead cycles.
+    if ((op->getParentOp() == moduleOp && op->getNumResults() != 0) ||
+        llvm::any_of(op->getRegions(), [](Region& r) {
+          return !r.hasOneBlock() || mayBeGraphRegion(r);
+        })) {
+      config.setRegionSimplificationLevel(GreedySimplifyRegionLevel::Normal);
+    }
+    // The folder merges constants. Two operations cannot consume the
+    // same linear operand, and each allocation owns distinct storage.
+    if (!config.isCSEBetweenIterationsEnabled() &&
+        !llvm::all_of(op->getResultTypes(), qco::isLinearQubitType) &&
+        !op->hasTrait<OpTrait::ConstantLike>() &&
+        !llvm::any_of(op->getOperandTypes(), qco::isLinearQubitType) &&
+        !hasEffect<MemoryEffects::Allocate>(op)) {
+      config.enableCSEBetweenIterations();
+    }
+  });
+}
 
 namespace {
 template <typename ReleaseOp, typename AllocOp>
@@ -44,21 +104,34 @@ struct RemoveUnusedAllocation final : OpRewritePattern<ReleaseOp> {
 
 struct RemoveUnusedQubits final
     : impl::RemoveUnusedQubitsBase<RemoveUnusedQubits> {
+  using Base::Base;
+
 protected:
   void runOnOperation() override {
-    if (preservesProgramQubits(getOperation())) {
+    auto moduleOp = getOperation();
+    const bool preserve = preservesProgramQubits(moduleOp);
+    if (!canonicalize &&
+        (preserve || !moduleOp.walk(findUnusedQubits).wasInterrupted())) {
       markAllAnalysesPreserved();
       return;
     }
     RewritePatternSet patterns(&getContext());
-    patterns.add<RemoveUnusedAllocation<qc::DeallocOp, qc::AllocOp>,
-                 RemoveUnusedAllocation<qco::SinkOp, qco::AllocOp>,
-                 RemoveUnusedAllocation<qtensor::DeallocOp, qtensor::AllocOp>>(
-        &getContext());
-    GreedyRewriteConfig config;
-    config.setRegionSimplificationLevel(GreedySimplifyRegionLevel::Disabled);
-    if (failed(applyPatternsGreedily(getOperation(), std::move(patterns),
-                                     config))) {
+    auto config = localRewriteConfig();
+    if (canonicalize) {
+      configureCleanup(moduleOp, patterns, config);
+    } else {
+      qtensor::ExtractOp::getCanonicalizationPatterns(patterns, &getContext());
+      qtensor::InsertOp::getCanonicalizationPatterns(patterns, &getContext());
+    }
+    if (!preserve) {
+      patterns
+          .add<RemoveUnusedAllocation<qc::DeallocOp, qc::AllocOp>,
+               RemoveUnusedAllocation<qco::SinkOp, qco::AllocOp>,
+               RemoveUnusedAllocation<qtensor::DeallocOp, qtensor::AllocOp>>(
+              &getContext());
+    }
+    if (failed(applyPatternsGreedily(moduleOp, std::move(patterns), config)) &&
+        (!canonicalize || testConvergence)) {
       signalPassFailure();
     }
   }

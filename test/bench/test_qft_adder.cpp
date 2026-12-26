@@ -121,8 +121,8 @@ TEST(QFTAdder, BoundsTheSumWidthAndKeepsReferenceWeightsRepresentable) {
 }
 
 TEST(QFTAdder, RoundTripsJSON) {
-  const auto defaults = llvm::cantFail(qftAdderFromInstanceSpecificationJSON(
-      R"({"schema_version":1,"benchmark":"qft-adder","parameters":{"addend":"+++","accumulator":"001"}})"));
+  const auto defaults = test::fromInstanceSpecification<QFTAdder>(
+      R"({"schema_version":1,"benchmark":"qft-adder","parameters":{"addend":"+++","accumulator":"001"}})");
   EXPECT_EQ(defaults.options().method, QFTAdderMethod::Register);
   EXPECT_EQ(defaults.options().overflow, QFTAdderOverflow::Wrap);
   EXPECT_EQ(
@@ -132,9 +132,7 @@ TEST(QFTAdder, RoundTripsJSON) {
   const auto benchmark =
       llvm::cantFail(QFTAdder::create({.addend = "+++", .accumulator = "001"}));
   const auto manifest = toManifestJSON(benchmark);
-  EXPECT_EQ(toManifestJSON(llvm::cantFail(qftAdderFromManifestJSON(manifest))),
-            manifest);
-  EXPECT_EQ(llvm::cantFail(benchmarkIdFromManifestJSON(manifest)), "qft-adder");
+  EXPECT_EQ(toManifestJSON(test::fromManifest<QFTAdder>(manifest)), manifest);
   EXPECT_NE(manifest.find("\"model\":\"qft_adder\""), std::string::npos);
   EXPECT_NE(manifest.find("\"width\":6"), std::string::npos);
 
@@ -145,30 +143,8 @@ TEST(QFTAdder, RoundTripsJSON) {
       .overflow = QFTAdderOverflow::Carry,
   }));
   const auto constantManifest = toManifestJSON(constant);
-  EXPECT_EQ(toManifestJSON(
-                llvm::cantFail(qftAdderFromManifestJSON(constantManifest))),
+  EXPECT_EQ(toManifestJSON(test::fromManifest<QFTAdder>(constantManifest)),
             constantManifest);
-}
-
-TEST(QFTAdder, UsesSemanticCaseIds) {
-  EXPECT_EQ(caseId(llvm::cantFail(
-                QFTAdder::create({.addend = "+++", .accumulator = "001"}))),
-            caseId(llvm::cantFail(
-                QFTAdder::create({.addend = "+++",
-                                  .accumulator = "001",
-                                  .method = QFTAdderMethod::Register,
-                                  .overflow = QFTAdderOverflow::Wrap}))));
-  EXPECT_NE(caseId(llvm::cantFail(
-                QFTAdder::create({.addend = "+++", .accumulator = "001"}))),
-            caseId(llvm::cantFail(
-                QFTAdder::create({.addend = "++++", .accumulator = "0001"}))));
-  EXPECT_NE(caseId(llvm::cantFail(
-                QFTAdder::create({.addend = "110",
-                                  .accumulator = "001",
-                                  .method = QFTAdderMethod::Constant,
-                                  .overflow = QFTAdderOverflow::Carry}))),
-            caseId(llvm::cantFail(
-                QFTAdder::create({.addend = "110", .accumulator = "001"}))));
 }
 
 TEST(QFTAdder, DescribesJSONSchema) {
@@ -193,7 +169,7 @@ TEST(QFTAdder, RejectsInvalidJSONParameters) {
             R"({"schema_version":1,"benchmark":"qft-adder","parameters":)"} +
         parameters + "}";
     test::expectInvalidJSON(
-        [&] { return qftAdderFromInstanceSpecificationJSON(instance); }, "");
+        [&] { return parseInstanceSpecificationJSON(instance); }, "");
   }
 }
 

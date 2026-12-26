@@ -16,9 +16,12 @@
 #include "mlir/IR/Attributes.h"
 #include "mlir/IR/DialectImplementation.h"
 #include "mlir/IR/OpImplementation.h"
+#include "mlir/Support/LLVM.h"
 
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseMapInfo.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/raw_ostream.h"
@@ -60,9 +63,27 @@ void printArray(AsmPrinter& printer, const llvm::ArrayRef<Element> elements) {
 #include "mqt/Dialect/MQT/IR/MQTAttributes.h.inc" // IWYU pragma: export
 
 namespace mlir {
+class ModuleOp;
 class Operation;
 namespace mqt {
 /// Whether the enclosing target requires retaining the program qubit interface.
 [[nodiscard]] bool preservesProgramQubits(Operation* operation);
+
+/// Remap the views copied to a resized allocation.
+///
+/// Return -1 for a removed slot. Exporters omit incomplete views.
+void remapRegisterViews(Operation* allocation,
+                        function_ref<int64_t(int64_t)> newIndex);
+
+namespace detail {
+using RegisterSlots = llvm::SmallDenseMap<int64_t, int64_t>;
+
+/// Number the live slots in source order and transfer the register metadata.
+void compactRegister(Operation* source, Operation* allocation,
+                     RegisterSlots& slots);
+} // namespace detail
+
+/// Whether a routed CZ can require additional MOVEs on the physical target.
+[[nodiscard]] bool usesVirtualCZ(ModuleOp moduleOp);
 } // namespace mqt
 } // namespace mlir

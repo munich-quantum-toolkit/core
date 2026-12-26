@@ -10,16 +10,19 @@
 
 #pragma once
 
+#include "bench/BenchmarkBase.hpp"
 #include "bench/Evaluation.hpp"
-#include "bench/mqt_core_bench_export.h"
+#include "bench/Fields.hpp"
 
 #include "llvm/Support/Error.h"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <tuple>
 
 namespace mqt::bench {
 
@@ -30,6 +33,9 @@ enum class QFTAdderMethod : uint8_t {
   /// Compile the addend into constant phases.
   Constant,
 };
+inline constexpr std::array QFT_ADDER_METHODS{
+    Spelling{"register", QFTAdderMethod::Register},
+    Spelling{"constant", QFTAdderMethod::Constant}};
 /// Wrap the sum at the operand width or retain an extra carry bit.
 enum class QFTAdderOverflow : uint8_t {
   /// Compute the sum modulo \f$2^n\f$.
@@ -37,6 +43,9 @@ enum class QFTAdderOverflow : uint8_t {
   /// Retain the carry in an extra sum qubit.
   Carry,
 };
+inline constexpr std::array QFT_ADDER_OVERFLOWS{
+    Spelling{"wrap", QFTAdderOverflow::Wrap},
+    Spelling{"carry", QFTAdderOverflow::Carry}};
 
 /// Parameters for a QFT adder benchmark.
 struct QFTAdderOptions {
@@ -52,6 +61,13 @@ struct QFTAdderOptions {
   QFTAdderMethod method = QFTAdderMethod::Register;
   /// Wrap or carry behavior for the sum.
   QFTAdderOverflow overflow = QFTAdderOverflow::Wrap;
+
+  static constexpr std::tuple FIELDS{
+      bitstring("addend", &QFTAdderOptions::addend, 1, MAX_QUBITS, "^[01+]+$"),
+      bitstring("accumulator", &QFTAdderOptions::accumulator, 1, MAX_QUBITS),
+      choice("method", &QFTAdderOptions::method, QFT_ADDER_METHODS),
+      choice("overflow", &QFTAdderOptions::overflow, QFT_ADDER_OVERFLOWS),
+  };
 };
 
 /// A validated QFT adder benchmark.
@@ -60,12 +76,10 @@ struct QFTAdderOptions {
 /// only the sum. Wrap mode computes \f$(a+b) \bmod 2^n\f$; carry mode extends
 /// the sum by one bit. All strings are big-endian; leading zeros determine the
 /// operand width.
-class MQT_CORE_BENCH_EXPORT QFTAdder final {
+class QFTAdder final : public BenchmarkBase<QFTAdder, QFTAdderOptions> {
 public:
   [[nodiscard]] static llvm::Expected<QFTAdder> create(QFTAdderOptions options);
 
-  [[nodiscard]] const QFTAdderOptions& options() const noexcept;
-  [[nodiscard]] const Output& output() const noexcept;
   /// Return the unique logical outcome, or no value for a superposed addend.
   [[nodiscard]] const std::optional<std::string>&
   expectedResult() const noexcept;
@@ -79,8 +93,6 @@ public:
 private:
   explicit QFTAdder(QFTAdderOptions options);
 
-  QFTAdderOptions options_;
-  Output output_;
   std::optional<std::string> expectedResult_;
 };
 

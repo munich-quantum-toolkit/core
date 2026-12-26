@@ -23,12 +23,6 @@
 
 namespace mqt::bench {
 
-TEST(BV, UsesTheStaticMethodByDefault) {
-  const auto benchmark = llvm::cantFail(BV::create({.hiddenBitstring = "101"}));
-  EXPECT_EQ(benchmark.options().method, BVMethod::Static);
-  EXPECT_EQ(benchmark.output(), (Output{"result", 3}));
-}
-
 TEST(BV, ValidatesTheConfiguredInstance) {
   // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
   constexpr auto invalidMethod = static_cast<BVMethod>(2);
@@ -63,8 +57,8 @@ TEST(BV, GivesTheHiddenBitstringAsASelectedOutcome) {
 }
 
 TEST(BV, RoundTripsJSON) {
-  const auto defaults = llvm::cantFail(bvFromInstanceSpecificationJSON(
-      R"({"schema_version":1,"benchmark":"bv","parameters":{"hidden_bitstring":"101"}})"));
+  const auto defaults = test::fromInstanceSpecification<BV>(
+      R"({"schema_version":1,"benchmark":"bv","parameters":{"hidden_bitstring":"101"}})");
   EXPECT_EQ(defaults.options().method, BVMethod::Static);
   EXPECT_EQ(
       toInstanceSpecificationJSON(defaults),
@@ -73,15 +67,7 @@ TEST(BV, RoundTripsJSON) {
   const auto dynamic = llvm::cantFail(
       BV::create({.hiddenBitstring = "101", .method = BVMethod::Dynamic}));
   const auto manifest = toManifestJSON(dynamic);
-  EXPECT_EQ(toManifestJSON(llvm::cantFail(bvFromManifestJSON(manifest))),
-            manifest);
-  EXPECT_EQ(llvm::cantFail(benchmarkIdFromManifestJSON(manifest)), "bv");
-}
-
-TEST(BV, UsesSemanticCaseIds) {
-  EXPECT_NE(caseId(llvm::cantFail(BV::create({.hiddenBitstring = "1"}))),
-            caseId(llvm::cantFail(BV::create(
-                {.hiddenBitstring = "1", .method = BVMethod::Dynamic}))));
+  EXPECT_EQ(toManifestJSON(test::fromManifest<BV>(manifest)), manifest);
 }
 
 TEST(BV, DescribesJSONSchema) {

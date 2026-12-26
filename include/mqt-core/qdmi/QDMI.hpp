@@ -23,6 +23,7 @@
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/Twine.h"
 
+#include <algorithm>
 #include <array>
 #include <complex>
 #include <concepts>
@@ -110,17 +111,6 @@ struct JobDeleter {
   std::shared_ptr<DriverSession> session;
 };
 
-/// Remove the terminator that a QDMI provider must append to a string.
-[[nodiscard]] inline llvm::Error stripTerminator(std::string& value,
-                                                 const llvm::Twine& message) {
-  if (value.empty() || value.back() != '\0') {
-    return qdmi::makeError(QDMI_ERROR_FATAL,
-                           message + ": missing string terminator");
-  }
-  value.pop_back();
-  return llvm::Error::success();
-}
-
 [[nodiscard]] inline llvm::Expected<std::optional<size_t>>
 queuePositionFromResult(const int result, const size_t queuePosition) {
   if (result == QDMI_ERROR_NOTSUPPORTED || result == QDMI_ERROR_BADSTATE) {
@@ -169,22 +159,68 @@ struct PackedShots {
 [[nodiscard]] llvm::Expected<PackedShots> getPackedShots(const Job& job,
                                                          size_t programIndex);
 
+template <typename T> struct PropertyValue {
+  using type = T;
+};
+
+template <typename T> struct PropertyValue<std::optional<T>> {
+  using type = T;
+};
+
+/// Decode a standard property, distinguishing unsupported from empty values.
+template <typename T, typename Query>
+[[nodiscard]] llvm::Expected<T> queryProperty(Query query,
+                                              const llvm::Twine& msg) {
+  using Value = PropertyValue<T>::type;
+  constexpr bool optional = !std::same_as<T, Value>;
+  if constexpr (std::ranges::contiguous_range<Value>) {
+    auto value = queryBuffer<Value>(query, msg + " size", msg);
+    if constexpr (std::same_as<Value, std::string>) {
+      if (value && *value) {
+        auto& text = **value;
+        if (text.empty() || text.back() != '\0') {
+          return qdmi::makeError(QDMI_ERROR_FATAL,
+                                 msg + ": missing string terminator");
+        }
+        text.pop_back();
+      }
+    } else if constexpr (std::same_as<std::ranges::range_value_t<Value>,
+                                      QDMI_Device>) {
+      if (value && *value &&
+          std::ranges::find(**value, nullptr) != (*value)->end()) {
+        return qdmi::makeError(QDMI_ERROR_FATAL, msg + ": null device handle");
+      }
+    }
+    if constexpr (optional) {
+      return value;
+    } else {
+      return requireSupported(std::move(value), msg + " size");
+    }
+  } else {
+    static_assert(std::is_arithmetic_v<Value> ||
+                  std::same_as<Value, QDMI_Device_Status> ||
+                  std::same_as<Value, QDMI_Program_Format>);
+    Value value{};
+    const auto result = query(sizeof(value), &value, nullptr);
+    if constexpr (optional) {
+      if (result == QDMI_ERROR_NOTSUPPORTED) {
+        return T{};
+      }
+    }
+    if (auto error = checkError(result, msg)) {
+      return error;
+    }
+    return T{value};
+  }
+}
+
 template <custom_property_value T, typename Query>
 [[nodiscard]] llvm::Expected<std::optional<T>>
 queryCustomValue(Query query, const llvm::Twine& description) {
-  if constexpr (std::same_as<T, std::vector<std::byte>> ||
-                std::same_as<T, std::string>) {
-    auto value = queryBuffer<T>(query, "Querying " + description + " size",
-                                "Querying " + description);
-    if constexpr (std::same_as<T, std::string>) {
-      if (value && *value) {
-        if (auto error = stripTerminator(**value, "Querying " + description)) {
-          return error;
-        }
-      }
-    }
-    return value;
+  if constexpr (std::ranges::contiguous_range<T>) {
+    return queryProperty<std::optional<T>>(query, "Querying " + description);
   } else {
+    // The caller chooses the scalar type, so verify its size before reading.
     auto size = querySize(query, "Querying " + description + " size");
     if (!size) {
       return size.takeError();
@@ -209,112 +245,18 @@ queryCustomValue(Query query, const llvm::Twine& description) {
   }
 }
 
-[[nodiscard]] inline llvm::Expected<QDMI_Device_Property>
-toDeviceProperty(const CustomProperty property) {
-  switch (property) {
-  case CustomProperty::Custom1:
-    return QDMI_DEVICE_PROPERTY_CUSTOM1;
-  case CustomProperty::Custom2:
-    return QDMI_DEVICE_PROPERTY_CUSTOM2;
-  case CustomProperty::Custom3:
-    return QDMI_DEVICE_PROPERTY_CUSTOM3;
-  case CustomProperty::Custom4:
-    return QDMI_DEVICE_PROPERTY_CUSTOM4;
-  case CustomProperty::Custom5:
-    return QDMI_DEVICE_PROPERTY_CUSTOM5;
+/// QDMI numbers the five custom slots consecutively in each property family.
+template <typename Property>
+[[nodiscard]] llvm::Expected<Property>
+customProperty(const CustomProperty property, const Property first) {
+  if (property < CustomProperty::Custom1 ||
+      property > CustomProperty::Custom5) {
+    return qdmi::makeError(QDMI_ERROR_INVALIDARGUMENT,
+                           "Invalid custom property selector");
   }
-  return qdmi::makeError(QDMI_ERROR_INVALIDARGUMENT,
-                         "Invalid custom property selector");
-}
-
-[[nodiscard]] inline llvm::Expected<QDMI_Site_Property>
-toSiteProperty(const CustomProperty property) {
-  switch (property) {
-  case CustomProperty::Custom1:
-    return QDMI_SITE_PROPERTY_CUSTOM1;
-  case CustomProperty::Custom2:
-    return QDMI_SITE_PROPERTY_CUSTOM2;
-  case CustomProperty::Custom3:
-    return QDMI_SITE_PROPERTY_CUSTOM3;
-  case CustomProperty::Custom4:
-    return QDMI_SITE_PROPERTY_CUSTOM4;
-  case CustomProperty::Custom5:
-    return QDMI_SITE_PROPERTY_CUSTOM5;
-  }
-  return qdmi::makeError(QDMI_ERROR_INVALIDARGUMENT,
-                         "Invalid custom property selector");
-}
-
-[[nodiscard]] inline llvm::Expected<QDMI_Operation_Property>
-toOperationProperty(const CustomProperty property) {
-  switch (property) {
-  case CustomProperty::Custom1:
-    return QDMI_OPERATION_PROPERTY_CUSTOM1;
-  case CustomProperty::Custom2:
-    return QDMI_OPERATION_PROPERTY_CUSTOM2;
-  case CustomProperty::Custom3:
-    return QDMI_OPERATION_PROPERTY_CUSTOM3;
-  case CustomProperty::Custom4:
-    return QDMI_OPERATION_PROPERTY_CUSTOM4;
-  case CustomProperty::Custom5:
-    return QDMI_OPERATION_PROPERTY_CUSTOM5;
-  }
-  return qdmi::makeError(QDMI_ERROR_INVALIDARGUMENT,
-                         "Invalid custom property selector");
-}
-
-[[nodiscard]] inline llvm::Expected<QDMI_Job_Property>
-toJobProperty(const CustomProperty property) {
-  switch (property) {
-  case CustomProperty::Custom1:
-    return QDMI_JOB_PROPERTY_CUSTOM1;
-  case CustomProperty::Custom2:
-    return QDMI_JOB_PROPERTY_CUSTOM2;
-  case CustomProperty::Custom3:
-    return QDMI_JOB_PROPERTY_CUSTOM3;
-  case CustomProperty::Custom4:
-    return QDMI_JOB_PROPERTY_CUSTOM4;
-  case CustomProperty::Custom5:
-    return QDMI_JOB_PROPERTY_CUSTOM5;
-  }
-  return qdmi::makeError(QDMI_ERROR_INVALIDARGUMENT,
-                         "Invalid custom property selector");
-}
-
-[[nodiscard]] inline llvm::Expected<QDMI_Job_Result>
-toJobResult(const CustomProperty property) {
-  switch (property) {
-  case CustomProperty::Custom1:
-    return QDMI_JOB_RESULT_CUSTOM1;
-  case CustomProperty::Custom2:
-    return QDMI_JOB_RESULT_CUSTOM2;
-  case CustomProperty::Custom3:
-    return QDMI_JOB_RESULT_CUSTOM3;
-  case CustomProperty::Custom4:
-    return QDMI_JOB_RESULT_CUSTOM4;
-  case CustomProperty::Custom5:
-    return QDMI_JOB_RESULT_CUSTOM5;
-  }
-  return qdmi::makeError(QDMI_ERROR_INVALIDARGUMENT,
-                         "Invalid custom property selector");
+  return static_cast<Property>(first + static_cast<unsigned>(property) - 1);
 }
 } // namespace detail
-
-/// Returns whether a program format carries a binary payload.
-///
-/// `QDMI_PROGRAM_FORMAT_QIRBASEMODULE`,
-/// `QDMI_PROGRAM_FORMAT_QIRADAPTIVEMODULE`, and `QDMI_PROGRAM_FORMAT_QPY` hold
-/// bitcode or another serialized object. Such a payload can contain a null byte
-/// and is not text, so it must be submitted as exact bytes. The string overload
-/// of `Device::submitJob` rejects these formats.
-/// @param format The program format to classify.
-/// @return True if the format requires exact-byte submission.
-[[nodiscard]] constexpr bool
-isBinaryProgramFormat(const QDMI_Program_Format format) noexcept {
-  return format == QDMI_PROGRAM_FORMAT_QIRBASEMODULE ||
-         format == QDMI_PROGRAM_FORMAT_QIRADAPTIVEMODULE ||
-         format == QDMI_PROGRAM_FORMAT_QPY;
-}
 
 namespace detail {
 /// Borrow the exact bytes of an owned payload, including the text terminator.
@@ -332,153 +274,6 @@ programBytes(const std::string& payload, QDMI_Program_Format format) {
     }
   }
   return std::as_bytes(std::span(payload.c_str(), size));
-}
-} // namespace detail
-
-/// Concept for ranges that are contiguous in memory and can be
-/// constructed with a size.
-///
-/// This concept is used to constrain the template parameter of the
-/// `queryProperty` method.
-/// @tparam T The type to check.
-template <typename T>
-concept size_constructible_contiguous_range =
-    std::ranges::contiguous_range<T> && std::constructible_from<T, size_t> &&
-    requires { typename T::value_type; } && requires(T t) {
-      { t.data() } -> std::same_as<typename T::value_type*>;
-    };
-/// Concept for types that are either integral, floating point, bool,
-/// std::string, or QDMI_Device_Status.
-///
-/// This concept is used to constrain the template parameter of the
-/// `queryProperty` method.
-/// @tparam T The type to check.
-template <typename T>
-concept value_or_string =
-    std::integral<T> || std::floating_point<T> || std::same_as<T, bool> ||
-    std::same_as<T, std::string> || std::same_as<T, QDMI_Device_Status>;
-
-/// Concept for types that are either value_or_string or
-/// size_constructible_contiguous_range.
-///
-/// This concept is used to constrain the template parameter of the
-/// `queryProperty` method.
-/// @tparam T The type to check.
-template <typename T>
-concept value_or_string_or_vector =
-    value_or_string<T> || size_constructible_contiguous_range<T>;
-
-/// Concept for types that are std::optional of value_or_string.
-///
-/// This concept is used to constrain the template parameter of the
-/// `queryProperty` method.
-/// @tparam T The type to check.
-template <typename T>
-concept is_optional = requires { typename T::value_type; } &&
-                      std::same_as<T, std::optional<typename T::value_type>>;
-
-/// Concept for types that are either std::string or std::optional of
-/// std::string.
-///
-/// This concept is used to constrain the template parameter of the
-/// `queryProperty` method.
-/// @tparam T The type to check.
-template <typename T>
-concept string_or_optional_string =
-    std::same_as<T, std::string> ||
-    (is_optional<T> && std::same_as<typename T::value_type, std::string>);
-
-/// @see remove_optional_t
-/// The name follows the standard-library type-trait convention.
-// NOLINTNEXTLINE(readability-identifier-naming)
-template <typename T> struct remove_optional {
-  using type = T;
-};
-
-/// @see remove_optional_t
-template <typename U> struct remove_optional<std::optional<U>> {
-  using type = U;
-};
-
-/// Helper type to strip std::optional from a type if it is present.
-///
-/// This is useful for template metaprogramming when you want to work
-/// with the underlying type of optional without caring about its optionality.
-/// @tparam T The type to strip optional from.
-template <typename T> using remove_optional_t = remove_optional<T>::type;
-
-/// Concept for types that are either size_constructible_contiguous_range
-/// or std::optional of size_constructible_contiguous_range.
-///
-/// This concept is used to constrain the template parameter of the
-/// `queryProperty` method.
-/// @tparam T The type to check.
-/// @see Operation::queryProperty
-template <typename T>
-concept maybe_optional_size_constructible_contiguous_range =
-    size_constructible_contiguous_range<remove_optional_t<T>>;
-
-/// Concept for types that are either value_or_string or std::optional of
-/// value_or_string.
-///
-/// This concept is used to constrain the template parameter of the
-/// `queryProperty` method.
-/// @tparam T The type to check.
-/// @see Site::queryProperty
-template <typename T>
-concept maybe_optional_value_or_string = value_or_string<remove_optional_t<T>>;
-
-/// Concept for types that are either value_or_string_or_vector or
-/// std::optional of value_or_string_or_vector.
-///
-/// This concept is used to constrain the template parameter of the
-/// `queryProperty` method.
-/// @tparam T The type to check.
-/// @see Operation::queryProperty
-template <typename T>
-concept maybe_optional_value_or_string_or_vector =
-    value_or_string_or_vector<remove_optional_t<T>>;
-
-namespace detail {
-/// Decode a standard property while preserving optional support and
-/// diagnostics.
-template <maybe_optional_value_or_string_or_vector T, typename Query>
-[[nodiscard]] llvm::Expected<T>
-queryProperty(Query query, const llvm::Twine& msg, const llvm::Twine& sizeMsg) {
-  if constexpr (string_or_optional_string<T> ||
-                maybe_optional_size_constructible_contiguous_range<T>) {
-    auto value = queryBuffer<remove_optional_t<T>>(query, sizeMsg, msg);
-    if (!value) {
-      return value.takeError();
-    }
-    if (!*value) {
-      if constexpr (is_optional<T>) {
-        return T{};
-      } else {
-        return checkError(QDMI_ERROR_NOTSUPPORTED, sizeMsg);
-      }
-    }
-    if constexpr (string_or_optional_string<T>) {
-      if (auto error = stripTerminator(**value, msg)) {
-        return error;
-      }
-    }
-    return T{std::move(**value)};
-  } else {
-    remove_optional_t<T> value{};
-    const auto result = query(sizeof(remove_optional_t<T>), &value, nullptr);
-
-    if constexpr (is_optional<T>) {
-      if (result == QDMI_ERROR_NOTSUPPORTED) {
-        return T{};
-      }
-    }
-
-    if (auto error = checkError(result, msg)) {
-      return error;
-    }
-    return T{std::move(value)};
-  }
 }
 } // namespace detail
 
@@ -549,14 +344,6 @@ openDDSIMDevice(std::optional<int64_t> numQubits = std::nullopt);
 /// @see QDMI_Session
 class Session {
 public:
-  /// Opens a client-visible QDMI device in a fresh session.
-  ///
-  /// @param id Stable device ID.
-  /// @param config QDMI driver and authentication configuration.
-  /// @return A device wrapper that retains the fresh session.
-  [[nodiscard]] static llvm::Expected<Device>
-  openDevice(std::string_view id, const SessionConfig& config = {});
-
   /// Constructs a new QDMI Session with optional authentication.
   ///
   /// @param config Optional session configuration containing authentication
@@ -585,19 +372,6 @@ private:
   Session() = default;
   [[nodiscard]] const detail::DriverAPI& api() const { return *session_->api; }
 
-  /// Query a session property.
-  template <size_constructible_contiguous_range T>
-  [[nodiscard]] llvm::Expected<T>
-  queryProperty(const QDMI_Session_Property prop) const {
-    return detail::queryProperty<T>(
-        [&](const size_t size, void* value, size_t* sizeRet) {
-          return session_->api->session_query_session_property(
-              session_->handle.get(), prop, size, value, sizeRet);
-        },
-        llvm::Twine("Querying ") + qdmi::toString(prop),
-        llvm::Twine("Querying the size of ") + qdmi::toString(prop));
-  }
-
   std::shared_ptr<detail::DriverSession> session_;
 };
 
@@ -605,6 +379,12 @@ static_assert(!std::is_copy_constructible<Session>());
 static_assert(!std::is_copy_assignable<Session>());
 static_assert(std::is_move_constructible<Session>());
 static_assert(std::is_move_assignable<Session>());
+
+/// Optional job parameters accepted in the current device session.
+struct JobParameterSupport {
+  bool seed = false;
+  bool reservationId = false;
+};
 
 /// Class representing a quantum device.
 ///
@@ -640,24 +420,11 @@ public:
   /// @see QDMI_DEVICE_PROPERTY_SITES
   [[nodiscard]] llvm::Expected<std::vector<Site>> getSites() const;
 
-  /// Returns the list of regular sites (without zone sites) available
-  /// on the device.
-  ///
-  /// Filters all sites and only returns regular sites, i.e., where
-  /// `isZone()` yields `false`. These represent actual potential physical
-  /// qubit locations on the device lattice.
-  /// @returns vector of regular sites
-  /// @see QDMI_DEVICE_PROPERTY_SITES
+  /// Return sites for which `Site::isZone()` is false, in device order.
+  /// These can include non-qubit sites such as computational resonators.
   [[nodiscard]] llvm::Expected<std::vector<Site>> getRegularSites() const;
 
-  /// Returns the list of zone sites (without regular sites) available
-  /// on the device.
-  ///
-  /// Filters all sites and only returns zone sites, i.e., where
-  /// `isZone()` yields `true`. These represent a zone, i.e., an extent where
-  /// zoned operations can be performed, not individual qubit locations.
-  /// @returns a vector of zone sites
-  /// @see QDMI_DEVICE_PROPERTY_SITES
+  /// Return sites for which `Site::isZone()` is true, in device order.
   [[nodiscard]] llvm::Expected<std::vector<Site>> getZones() const;
 
   /// @see QDMI_DEVICE_PROPERTY_OPERATIONS
@@ -715,11 +482,12 @@ public:
   template <custom_property_value T>
   [[nodiscard]] llvm::Expected<std::optional<T>>
   queryCustomProperty(const CustomProperty property) const {
-    auto qdmiPropertyResult = detail::toDeviceProperty(property);
+    auto qdmiPropertyResult =
+        detail::customProperty(property, QDMI_DEVICE_PROPERTY_CUSTOM1);
     if (!qdmiPropertyResult) {
       return qdmiPropertyResult.takeError();
     }
-    const auto qdmiProperty = (*qdmiPropertyResult);
+    const auto qdmiProperty = *qdmiPropertyResult;
     return detail::queryCustomValue<T>(
         [this, qdmiProperty](const size_t size, void* value, size_t* sizeRet) {
           return session_->api->device_query_device_property(
@@ -816,13 +584,11 @@ public:
   supportsJob(QDMI_Program_Format format, size_t count,
               const JobParameters& parameters = {}) const;
 
-  /// Checks whether jobs in this session accept a simulator seed.
-  ///
-  /// Creates a temporary job to probe the parameter without submitting it.
-  /// @return false if seeding is unsupported or jobs cannot be configured in
-  /// this session.
+  /// Probe optional job parameters on one temporary, unsubmitted job.
+  /// A session that cannot configure jobs reports neither capability.
   /// @see QDMI_job_set_parameter
-  [[nodiscard]] llvm::Expected<bool> supportsSeed() const;
+  [[nodiscard]] llvm::Expected<JobParameterSupport>
+  getJobParameterSupport() const;
 
   /// Retrieves an existing job by its device-provided ID.
   ///
@@ -850,12 +616,21 @@ private:
   builtin_driver::openDevice(std::string_view, std::string_view,
                              const std::optional<std::filesystem::path>&);
 
+  /// Filter by zone status only when requested.
+  [[nodiscard]] llvm::Expected<std::vector<Site>>
+  querySites(std::optional<bool> zones) const;
+
+  /// Keep the parent session alive for enumerated and child devices.
+  [[nodiscard]] static std::vector<Device>
+  wrapDevices(std::span<const QDMI_Device> handles,
+              const std::shared_ptr<detail::DriverSession>& session);
+
   /// Wrap operation handles while retaining their owning device session.
   [[nodiscard]] std::vector<Operation>
   wrapOperations(std::span<const QDMI_Operation> operations) const;
 
   /// Query a device property.
-  template <maybe_optional_value_or_string_or_vector T>
+  template <typename T>
   [[nodiscard]] llvm::Expected<T>
   queryProperty(const QDMI_Device_Property prop) const {
     return detail::queryProperty<T>(
@@ -863,7 +638,6 @@ private:
           return api().device_query_device_property(device_, prop, size, value,
                                                     sizeRet);
         },
-        llvm::Twine("Querying ") + qdmi::toString(prop),
         llvm::Twine("Querying ") + qdmi::toString(prop));
   }
 
@@ -895,6 +669,12 @@ private:
 ///
 /// @see QDMI_Job
 class Job {
+  [[nodiscard]] auto propertyQuery(QDMI_Job_Property prop) const {
+    return [this, prop](size_t size, void* value, size_t* sizeRet) {
+      return api().job_query_property(job_.get(), prop, size, value, sizeRet);
+    };
+  }
+
 public:
   Job(Job&&) noexcept = default;
   Job& operator=(Job&&) noexcept = default;
@@ -951,6 +731,10 @@ public:
   /// Returns the explicit base seed of the job.
   [[nodiscard]] llvm::Expected<uint32_t> getSeed() const;
 
+  /// Returns the effective reservation ID, including any provider default.
+  /// @see QDMI_JOB_PROPERTY_RESERVATIONID
+  [[nodiscard]] llvm::Expected<std::string> getReservationId() const;
+
   /// Returns the number of programs in input order.
   [[nodiscard]] llvm::Expected<size_t> getNumPrograms() const;
 
@@ -993,16 +777,13 @@ public:
   template <custom_property_value T>
   [[nodiscard]] llvm::Expected<std::optional<T>>
   queryCustomProperty(const CustomProperty property) const {
-    auto qdmiPropertyResult = detail::toJobProperty(property);
+    auto qdmiPropertyResult =
+        detail::customProperty(property, QDMI_JOB_PROPERTY_CUSTOM1);
     if (!qdmiPropertyResult) {
       return qdmiPropertyResult.takeError();
     }
-    const auto qdmiProperty = (*qdmiPropertyResult);
     return detail::queryCustomValue<T>(
-        [this, qdmiProperty](const size_t size, void* value, size_t* sizeRet) {
-          return api().job_query_property(job_.get(), qdmiProperty, size, value,
-                                          sizeRet);
-        },
+        propertyQuery(*qdmiPropertyResult),
         "custom job property CUSTOM" +
             llvm::Twine(static_cast<unsigned>(property)));
   }
@@ -1019,7 +800,8 @@ public:
   [[nodiscard]] llvm::Expected<std::optional<T>>
   getCustomResult(const CustomProperty property,
                   const size_t programIndex = 0) const {
-    auto qdmiResultValue = detail::toJobResult(property);
+    auto qdmiResultValue =
+        detail::customProperty(property, QDMI_JOB_RESULT_CUSTOM1);
     if (!qdmiResultValue) {
       return qdmiResultValue.takeError();
     }
@@ -1161,11 +943,12 @@ public:
   template <custom_property_value T>
   [[nodiscard]] llvm::Expected<std::optional<T>>
   queryCustomProperty(const CustomProperty property) const {
-    auto qdmiPropertyResult = detail::toSiteProperty(property);
+    auto qdmiPropertyResult =
+        detail::customProperty(property, QDMI_SITE_PROPERTY_CUSTOM1);
     if (!qdmiPropertyResult) {
       return qdmiPropertyResult.takeError();
     }
-    const auto qdmiProperty = (*qdmiPropertyResult);
+    const auto qdmiProperty = *qdmiPropertyResult;
     return detail::queryCustomValue<T>(
         [this, qdmiProperty](const size_t size, void* value, size_t* sizeRet) {
           return session_->api->device_query_site_property(
@@ -1190,22 +973,15 @@ private:
       : device_(device), session_(std::move(session)), site_(site) {}
 
   /// Query a site property.
-  template <maybe_optional_value_or_string T>
+  template <typename T>
   [[nodiscard]] llvm::Expected<T>
   queryProperty(const QDMI_Site_Property prop) const {
     const auto query = [&](const size_t size, void* value, size_t* sizeRet) {
       return api().device_query_site_property(device_, site_, prop, size, value,
                                               sizeRet);
     };
-    if constexpr (string_or_optional_string<T>) {
-      return detail::queryProperty<T>(
-          query, llvm::Twine("Querying ") + qdmi::toString(prop),
-          llvm::Twine("Querying size") + qdmi::toString(prop));
-    } else {
-      return detail::queryProperty<T>(
-          query, llvm::Twine("Querying ") + qdmi::toString(prop),
-          llvm::Twine("Querying ") + qdmi::toString(prop));
-    }
+    return detail::queryProperty<T>(query, llvm::Twine("Querying ") +
+                                               qdmi::toString(prop));
   }
 
   /// The QDMI device handle that owns the site.
@@ -1250,18 +1026,18 @@ public:
 
   /// @see QDMI_OPERATION_PROPERTY_NAME
   [[nodiscard]] llvm::Expected<std::string>
-  getName(const std::vector<Site>& sites = {},
-          const std::vector<double>& params = {}) const;
+  getName(std::span<const Site> sites = {},
+          std::span<const double> params = {}) const;
 
   /// @see QDMI_OPERATION_PROPERTY_QUBITSNUM
   [[nodiscard]] llvm::Expected<std::optional<size_t>>
-  getQubitsNum(const std::vector<Site>& sites = {},
-               const std::vector<double>& params = {}) const;
+  getQubitsNum(std::span<const Site> sites = {},
+               std::span<const double> params = {}) const;
 
   /// @see QDMI_OPERATION_PROPERTY_PARAMETERSNUM
   [[nodiscard]] llvm::Expected<size_t>
-  getParametersNum(const std::vector<Site>& sites = {},
-                   const std::vector<double>& params = {}) const;
+  getParametersNum(std::span<const Site> sites = {},
+                   std::span<const double> params = {}) const;
 
   /// Each alternative gives one inclusive (lower, upper) range per parameter,
   /// in parameter order.
@@ -1274,28 +1050,28 @@ public:
 
   /// @see QDMI_OPERATION_PROPERTY_DURATION
   [[nodiscard]] llvm::Expected<std::optional<uint64_t>>
-  getDuration(const std::vector<Site>& sites = {},
-              const std::vector<double>& params = {}) const;
+  getDuration(std::span<const Site> sites = {},
+              std::span<const double> params = {}) const;
 
   /// @see QDMI_OPERATION_PROPERTY_FIDELITY
   [[nodiscard]] llvm::Expected<std::optional<double>>
-  getFidelity(const std::vector<Site>& sites = {},
-              const std::vector<double>& params = {}) const;
+  getFidelity(std::span<const Site> sites = {},
+              std::span<const double> params = {}) const;
 
   /// @see QDMI_OPERATION_PROPERTY_INTERACTIONRADIUS
   [[nodiscard]] llvm::Expected<std::optional<uint64_t>>
-  getInteractionRadius(const std::vector<Site>& sites = {},
-                       const std::vector<double>& params = {}) const;
+  getInteractionRadius(std::span<const Site> sites = {},
+                       std::span<const double> params = {}) const;
 
   /// @see QDMI_OPERATION_PROPERTY_BLOCKINGRADIUS
   [[nodiscard]] llvm::Expected<std::optional<uint64_t>>
-  getBlockingRadius(const std::vector<Site>& sites = {},
-                    const std::vector<double>& params = {}) const;
+  getBlockingRadius(std::span<const Site> sites = {},
+                    std::span<const double> params = {}) const;
 
   /// @see QDMI_OPERATION_PROPERTY_IDLINGFIDELITY
   [[nodiscard]] llvm::Expected<std::optional<double>>
-  getIdlingFidelity(const std::vector<Site>& sites = {},
-                    const std::vector<double>& params = {}) const;
+  getIdlingFidelity(std::span<const Site> sites = {},
+                    std::span<const double> params = {}) const;
 
   /// @see QDMI_OPERATION_PROPERTY_ISAPPLICABLEEVERYWHERE
   [[nodiscard]] llvm::Expected<std::optional<bool>>
@@ -1328,8 +1104,8 @@ public:
 
   /// @see QDMI_OPERATION_PROPERTY_MEANSHUTTLINGSPEED
   [[nodiscard]] llvm::Expected<std::optional<uint64_t>>
-  getMeanShuttlingSpeed(const std::vector<Site>& sites = {},
-                        const std::vector<double>& params = {}) const;
+  getMeanShuttlingSpeed(std::span<const Site> sites = {},
+                        std::span<const double> params = {}) const;
 
   /// Queries an implementation-defined custom operation property.
   ///
@@ -1343,9 +1119,10 @@ public:
   template <custom_property_value T>
   [[nodiscard]] llvm::Expected<std::optional<T>>
   queryCustomProperty(const CustomProperty property,
-                      const std::vector<Site>& sites = {},
-                      const std::vector<double>& params = {}) const {
-    auto qdmiPropertyResult = detail::toOperationProperty(property);
+                      std::span<const Site> sites = {},
+                      std::span<const double> params = {}) const {
+    auto qdmiPropertyResult =
+        detail::customProperty(property, QDMI_OPERATION_PROPERTY_CUSTOM1);
     if (!qdmiPropertyResult) {
       return qdmiPropertyResult.takeError();
     }
@@ -1370,15 +1147,13 @@ private:
       : device_(device), session_(std::move(session)), operation_(operation) {}
 
   /// Query an operation property.
-  template <maybe_optional_value_or_string_or_vector T>
+  template <typename T>
   [[nodiscard]] llvm::Expected<T>
-  queryProperty(const QDMI_Operation_Property prop,
-                const std::vector<Site>& sites,
-                const std::vector<double>& params) const {
-    return detail::queryProperty<T>(
-        propertyQuery(prop, sites, params),
-        llvm::Twine("Querying ") + qdmi::toString(prop),
-        llvm::Twine("Querying ") + qdmi::toString(prop));
+  queryProperty(const QDMI_Operation_Property prop, std::span<const Site> sites,
+                std::span<const double> params) const {
+    return detail::queryProperty<T>(propertyQuery(prop, sites, params),
+                                    llvm::Twine("Querying ") +
+                                        qdmi::toString(prop));
   }
 
   /// The QDMI device handle that owns the operation.

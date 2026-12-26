@@ -81,7 +81,10 @@ class Options:
         """The selected QAE method and its circuit parameter."""
 
 class QAE:
-    """A validated QAE benchmark."""
+    """A validated QAE benchmark.
+
+    For canonical QAE, :meth:`evaluate` also returns a probability estimate.
+    """
 
     def __init__(self, options: Options) -> None: ...
     @property
@@ -96,9 +99,18 @@ class QAE:
         """Return the ideal probability of an outcome."""
 
     def evaluate(self, counts: Mapping[str, int]) -> Evaluation:
-        """Compare sampled counts with the ideal distribution.
+        """Compare sampled counts with the ideal distribution."""
 
-        Canonical QAE also returns a probability estimate.
+    @staticmethod
+    def estimate_maximum_likelihood(batches: Sequence[tuple[QAE, Mapping[str, int]]]) -> float:
+        """Estimate the good-state probability from maximum-likelihood rounds.
+
+        All rounds must use :class:`MaximumLikelihood` and the same problem.
+        Pass ``(round, counts)`` pairs in any order. Include each round once,
+        starting at zero and leaving no gaps.
+
+        The fit returns one of the maximizing probabilities if several tie.
+        The search cost grows exponentially with the number of rounds.
         """
 
     def generate(self) -> mqt.core.mlir.QCProgram:
@@ -115,26 +127,6 @@ class QAE:
     @property
     def case_id(self) -> str:
         """The stable semantic case ID."""
-
-    @staticmethod
-    def from_instance_specification_json(json: str, *, source: str = "<instance-specification>") -> QAE:
-        """Parse a strict benchmark instance specification."""
-
-    @staticmethod
-    def from_manifest_json(json: str, *, source: str = "<manifest>") -> QAE:
-        """Parse a strict benchmark manifest."""
-
-    @staticmethod
-    def estimate_maximum_likelihood(batches: Sequence[tuple[QAE, Mapping[str, int]]]) -> float:
-        """Estimate the good-state probability from maximum-likelihood rounds.
-
-        All rounds must use :class:`MaximumLikelihood` and the same problem.
-        Pass ``(round, counts)`` pairs in any order. Include each round once,
-        starting at zero and leaving no gaps.
-
-        The fit returns one of the maximizing probabilities if several tie.
-        The search cost grows exponentially with the number of rounds.
-        """
 
 class IterativeEstimation:
     """Choose successive iQAE rounds from measured counts.

@@ -15,6 +15,11 @@
 #include <utility>
 
 namespace mlir {
+class DialectRegistry;
+
+/// Share validated targets between passes and program copies in a compiler
+/// context.
+void registerTargetAttributeCache(DialectRegistry& registry);
 
 /// Move module ownership between program types inside the compiler library.
 ///

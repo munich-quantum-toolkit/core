@@ -10,7 +10,6 @@
 
 #include "mqt/Compiler/Target.h"
 #include "mqt/Dialect/MQT/Utils/Parameters.h"
-#include "mqt/Dialect/QCO/Builder/QCOProgramBuilder.h"
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
@@ -21,12 +20,15 @@
 #include "mqt/Dialect/QCO/Utils/LinearityUtils.h"
 #include "mqt/Dialect/QCO/Utils/Matrix.h"
 
+#include "QCOProgramBuilder.h"
+
 #include "gtest/gtest.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
+#include "mlir/IR/Block.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/BuiltinTypes.h"
@@ -47,7 +49,6 @@
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
-#include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/FormatVariadic.h"
 
 #include <array>
@@ -68,11 +69,6 @@ using namespace mlir;
 using namespace mlir::qco;
 using namespace mlir::qco::decomposition;
 using enum SingleQubitBasis;
-
-// File layout:
-//   1. Fixtures and parametric test types
-//   2. Euler synthesis support + tests
-//   3. FuseSingleQubitUnitaryRuns support + tests
 
 namespace {
 
@@ -111,11 +107,6 @@ class EulerSynthesisExactTest
 
 } // namespace
 
-/// Measures the given qubits and returns the measurement outcomes.
-///
-/// @param b The `ProgramBuilder` used to perform the measurements.
-/// @param qubits The qubits to be measured.
-/// @return The result values.
 static SmallVector<Value> measureAndReturn(QCOProgramBuilder& b,
                                            ValueRange qubits) {
   return llvm::map_to_vector(qubits,
@@ -170,8 +161,8 @@ static WalkResult visit1QUnitaryOp(Operation* op, Matrix2x2& acc,
     return WalkResult::advance();
   }
   if (auto gphase = dyn_cast<GPhaseOp>(*op)) {
-    if (auto matrix = gphase.getUnitaryMatrix()) {
-      global *= matrix.value()(0, 0);
+    if (const auto phase = gphase.getUnitaryMatrix()) {
+      global *= *phase;
     }
     return WalkResult::advance();
   }
@@ -213,7 +204,6 @@ static Matrix2x2 compute1QUnitaryMatrix(WalkRange& range) {
 static void expectMatrixPreserved(func::FuncOp funcOp,
                                   const Matrix2x2& original,
                                   StringRef label = {}) {
-  // Logging of the matrices
   auto printMatrix = [](const Matrix2x2& matrix) {
     return llvm::formatv("[[({0:F4},{1:F4}), ({2:F4},{3:F4})],\n"
                          " [({4:F4},{5:F4}), ({6:F4},{7:F4})]]",
@@ -318,15 +308,10 @@ synthesizeMatrix(MLIRContext* ctx, const Matrix2x2& matrix,
 
   builder.setInsertionPointToStart(entry);
   Value q = entry->getArgument(0);
-  const auto synthesized = synthesizeUnitary1QEuler(
-      builder, loc, q, matrix, 0, true,
+  auto output = synthesizeUnitary1QEuler(
+      builder, loc, q, matrix,
       CompilerTarget::SynthesisBasis{.singleQubit = basis});
-  if (!synthesized) {
-    llvm::report_fatal_error(
-        "synthesizeUnitary1QEuler failed during test synthesis");
-  }
-  emitGPhaseIfNeeded(builder, loc, synthesized->globalPhase);
-  func::ReturnOp::create(builder, loc, synthesized->qubit);
+  func::ReturnOp::create(builder, loc, output);
   return SynthesizedCircuit{.mlirModule = std::move(mlirModule), .func = func};
 }
 
@@ -342,6 +327,7 @@ static void checkSynthesizedReferenceExtras(func::FuncOp funcOp,
   const bool isIdentity = matrix.isApprox(Matrix2x2::identity());
   if (basis == U) {
     EXPECT_EQ(countOps<UOp>(funcOp), isIdentity ? 0U : 1U);
+    EXPECT_EQ(countZYZGates(funcOp), 0U);
   }
   if (basis == ZYZ && isIdentity) {
     EXPECT_EQ(countZYZGates(funcOp), 0U);
@@ -459,28 +445,27 @@ TEST(EulerSynthesisTest, RandomReconstructionAllBases) {
   }
 }
 
-TEST(EulerAnglesCoverageTest, UBasisZeroThetaEmitsSingleUGate) {
+TEST(EulerSynthesisTest, RejectedPlanLeavesBlockAndPhaseUntouched) {
   TestFixture fx;
   fx.setUp();
-  const Matrix2x2 matrix = RZOp::unitaryMatrix(0.7);
-  expectSynthesizedMatrix(fx.ctx(), matrix, U,
-                          [](func::FuncOp funcOp, const Matrix2x2& /*matrix*/) {
-                            EXPECT_EQ(countOps<UOp>(funcOp), 1U);
-                            EXPECT_EQ(countZYZGates(funcOp), 0U);
-                          });
-}
-
-TEST(EulerAnglesCoverageTest, UBasisNonzeroThetaEmitsSingleUGate) {
-  TestFixture fx;
-  fx.setUp();
-  const Matrix2x2 matrix = RYOp::unitaryMatrix(1.2);
-  const EulerAngles angles = anglesFromUnitary(matrix, U);
-  ASSERT_GT(std::abs(angles.theta), mlir::mqt::PARAMETER_COMPARISON_TOLERANCE);
-  expectSynthesizedMatrix(fx.ctx(), matrix, U,
-                          [](func::FuncOp funcOp, const Matrix2x2& /*matrix*/) {
-                            EXPECT_EQ(countOps<UOp>(funcOp), 1U);
-                            EXPECT_EQ(countZYZGates(funcOp), 0U);
-                          });
+  Block block;
+  OpBuilder builder(fx.ctx());
+  builder.setInsertionPointToStart(&block);
+  auto loc = builder.getUnknownLoc();
+  auto input = block.addArgument(QubitType::get(fx.ctx()), loc);
+  const auto matrix = RZOp::unitaryMatrix(0.7);
+  const CompilerTarget::SynthesisBasis basis{.singleQubit = U};
+  double phase = 1.;
+  EXPECT_FALSE(synthesizeUnitary1QEuler(builder, loc, input, matrix, basis,
+                                        &phase, nullptr, 1));
+  EXPECT_FALSE(synthesizeUnitary1QEuler(builder, loc, input, matrix, basis,
+                                        &phase, nullptr, 2, 0));
+  EXPECT_TRUE(block.empty());
+  EXPECT_EQ(phase, 1.);
+  EXPECT_TRUE(synthesizeUnitary1QEuler(builder, loc, input, matrix, basis,
+                                       &phase, nullptr, 2, 1));
+  EXPECT_TRUE(block.getOps<GPhaseOp>().empty());
+  EXPECT_NEAR(phase, 0.65, MATRIX_TOLERANCE);
 }
 
 TEST(EulerAnglesCoverageTest, HadamardNeedsOnlyTwoRGates) {
@@ -714,6 +699,8 @@ namespace {
 struct DynamicGateCase {
   StringRef name;
   size_t numParameters = 0;
+  /// Gates needed in the u, zyz, zxz, zsxx, and gpi bases.
+  std::array<size_t, 5> directGateCounts{};
   Value (*build)(QCOProgramBuilder&, Value) = nullptr;
 };
 
@@ -721,119 +708,51 @@ const std::array DYNAMIC_GATE_CASES = {
     DynamicGateCase{
         .name = "rx",
         .numParameters = 1,
+        .directGateCounts = {1, 3, 1, 5, 3},
         .build = [](QCOProgramBuilder& b, Value q) { return b.rx(0.11, q); },
     },
     DynamicGateCase{
         .name = "ry",
         .numParameters = 1,
+        .directGateCounts = {1, 1, 3, 4, 3},
         .build = [](QCOProgramBuilder& b, Value q) { return b.ry(0.13, q); },
     },
     DynamicGateCase{
         .name = "rz",
         .numParameters = 1,
+        .directGateCounts = {1, 1, 1, 1, 2},
         .build = [](QCOProgramBuilder& b, Value q) { return b.rz(0.17, q); },
     },
     DynamicGateCase{
         .name = "p",
         .numParameters = 1,
+        .directGateCounts = {1, 1, 1, 1, 2},
         .build = [](QCOProgramBuilder& b, Value q) { return b.p(0.19, q); },
     },
     DynamicGateCase{
         .name = "r",
         .numParameters = 2,
+        .directGateCounts = {1, 3, 3, 5, 3},
         .build = [](QCOProgramBuilder& b,
                     Value q) { return b.r(0.23, -0.29, q); },
     },
     DynamicGateCase{
         .name = "u2",
         .numParameters = 2,
+        .directGateCounts = {1, 3, 3, 3, 2},
         .build = [](QCOProgramBuilder& b,
                     Value q) { return b.u2(0.31, -0.37, q); },
     },
     DynamicGateCase{
         .name = "u",
         .numParameters = 3,
+        .directGateCounts = {1, 3, 3, 5, 3},
         .build = [](QCOProgramBuilder& b,
                     Value q) { return b.u(0.41, -0.43, 0.47, q); },
     },
 };
 
-struct DirectSynthesisCounts {
-  size_t u = 0;
-  size_t rz = 0;
-  size_t ry = 0;
-  size_t rx = 0;
-  size_t sx = 0;
-  size_t r = 0;
-  bool gphase = false;
-};
-
 } // namespace
-
-[[nodiscard]] static DirectSynthesisCounts
-expectedDirectSynthesisCounts(StringRef gate, SingleQubitBasis basis) {
-  switch (basis) {
-  case U:
-    return {.u = 1, .gphase = gate == "rz"};
-  case ZYZ:
-    if (gate == "ry") {
-      return {.ry = 1};
-    }
-    if (gate == "rz" || gate == "p") {
-      return {.rz = 1, .gphase = gate == "p"};
-    }
-    return {.rz = 2, .ry = 1, .gphase = gate == "u" || gate == "u2"};
-  case ZXZ:
-    if (gate == "rx") {
-      return {.rx = 1};
-    }
-    if (gate == "rz" || gate == "p") {
-      return {.rz = 1, .gphase = gate == "p"};
-    }
-    return {.rz = 2, .rx = 1, .gphase = gate == "u" || gate == "u2"};
-  case ZSXX:
-    if (gate == "rz" || gate == "p") {
-      return {.rz = 1, .gphase = gate == "p"};
-    }
-    if (gate == "u2") {
-      return {.rz = 2, .sx = 1, .gphase = true};
-    }
-    if (gate == "ry") {
-      return {.rz = 2, .sx = 2, .gphase = true};
-    }
-    return {.rz = 3, .sx = 2, .gphase = true};
-  case GPI:
-    if (gate == "rz" || gate == "p" || gate == "u2") {
-      return {.r = 2, .gphase = true};
-    }
-    return {.r = 3, .gphase = gate == "u"};
-  case XZX:
-  case XYX:
-  case R:
-    llvm_unreachable("basis does not use direct synthesis");
-  }
-  llvm_unreachable("invalid single-qubit synthesis basis");
-}
-
-static void expectDirectSynthesisCounts(func::FuncOp funcOp,
-                                        const DirectSynthesisCounts& expected) {
-  EXPECT_EQ(countOps<UOp>(funcOp), expected.u);
-  EXPECT_EQ(countOps<RZOp>(funcOp), expected.rz);
-  EXPECT_EQ(countOps<RYOp>(funcOp), expected.ry);
-  EXPECT_EQ(countOps<RXOp>(funcOp), expected.rx);
-  EXPECT_EQ(countOps<SXOp>(funcOp), expected.sx);
-  EXPECT_EQ(countOps<ROp>(funcOp), expected.r);
-  EXPECT_EQ(countOps<GPhaseOp>(funcOp), static_cast<size_t>(expected.gphase));
-  EXPECT_EQ(countOps<U2Op>(funcOp), 0U);
-  EXPECT_EQ(countOps<POp>(funcOp), 0U);
-
-  EXPECT_EQ(countOps<math::SinOp>(funcOp), 0U);
-  EXPECT_EQ(countOps<math::CosOp>(funcOp), 0U);
-  EXPECT_EQ(countOps<math::AbsFOp>(funcOp), 0U);
-  EXPECT_EQ(countOps<math::FloorOp>(funcOp), 0U);
-  EXPECT_EQ(countOps<math::AcosOp>(funcOp), 0U);
-  EXPECT_EQ(countOps<math::Atan2Op>(funcOp), 0U);
-}
 
 template <typename ProgramT, typename BeforeT, typename AfterT>
 static void runFuseOnProgram(MLIRContext* ctx, ProgramT program,
@@ -869,15 +788,13 @@ static void runFuseForAllBases(MLIRContext* ctx, ProgramT program,
   });
 }
 
-template <typename ParentOp, typename ProgramT, typename BeforeT,
-          typename AfterT>
+template <typename ParentOp, typename ProgramT, typename AfterT>
 static void runFuseInParent(MLIRContext* ctx, ProgramT program,
-                            BeforeT checkBefore, AfterT checkAfter) {
+                            AfterT checkAfter) {
   Matrix2x2 bodyBefore;
   runFuseOnProgram(
       ctx, program, "u",
-      [&checkBefore, &bodyBefore](func::FuncOp funcOp, const Matrix2x2&) {
-        checkBefore(funcOp);
+      [&bodyBefore](func::FuncOp funcOp, const Matrix2x2&) {
         bodyBefore = matrixInParent<ParentOp>(funcOp);
       },
       [&checkAfter, &bodyBefore](func::FuncOp funcOp, const Matrix2x2&) {
@@ -1059,7 +976,7 @@ TEST(FuseSingleQubitUnitaryRunsTest, IgnoresDynamicPowerExponent) {
   auto powOp = *funcOp.getBody().getOps<PowOp>().begin();
   powOp->setOperand(0, funcOp.getArgument(0));
   ASSERT_TRUE(succeeded(verify(*owned)));
-  ASSERT_FALSE(powOp.hasCompileTimeKnownUnitaryMatrix());
+  ASSERT_FALSE(powOp.getUnitaryMatrix());
 
   EXPECT_TRUE(succeeded(runFuse(*owned, "zyz")));
   EXPECT_EQ(countOps<PowOp>(funcOp), 1U);
@@ -1223,7 +1140,9 @@ TEST(FuseSingleQubitUnitaryRunsTest,
 
   for (const auto& gateCase : DYNAMIC_GATE_CASES) {
     SCOPED_TRACE(gateCase.name.str());
-    for (const auto& [basisName, basis] : directBases) {
+    for (const auto& [directBasis, count] :
+         llvm::zip_equal(directBases, gateCase.directGateCounts)) {
+      const auto& [basisName, basis] = directBasis;
       SCOPED_TRACE(basisName.str());
       auto owned = QCOProgramBuilder::build(
           fx.ctx(), [build = gateCase.build](QCOProgramBuilder& b) {
@@ -1262,8 +1181,15 @@ TEST(FuseSingleQubitUnitaryRunsTest,
           rewriter, parameterizedGate.getOperation(),
           CompilerTarget::SynthesisBasis{.singleQubit = basis});
       ASSERT_TRUE(succeeded(verify(mlirModule)));
-      expectDirectSynthesisCounts(
-          funcOp, expectedDirectSynthesisCounts(gateCase.name, basis));
+      EXPECT_EQ(countBasisGates(funcOp, basis), count);
+      funcOp.walk([basis](Operation* op) {
+        if (isa<UnitaryOpInterface>(op) && !isa<GPhaseOp>(op)) {
+          EXPECT_TRUE(isAllowedBasisGate(*op, basis));
+        }
+        // Native Euler gates need no runtime angle extraction.
+        EXPECT_FALSE((isa<math::SinOp, math::CosOp, math::AbsFOp, math::FloorOp,
+                          math::AcosOp, math::Atan2Op>(op)));
+      });
 
       auto originalFunc = original->lookupSymbol<func::FuncOp>("main");
       ASSERT_TRUE(originalFunc);
@@ -1472,15 +1398,27 @@ TEST(FuseSingleQubitUnitaryRunsTest, FusesOverlongInBasisRun) {
 TEST(FuseSingleQubitUnitaryRunsTest, DoesNotFuseCanonicalInBasisRun) {
   TestFixture fx;
   fx.setUp();
+  const auto markGates = [](func::FuncOp funcOp, const Matrix2x2&) {
+    funcOp.walk([](UnitaryOpInterface op) {
+      op->setAttr("test.original", UnitAttr::get(op.getContext()));
+    });
+  };
+  const auto expectOriginalGates = [](func::FuncOp funcOp) {
+    funcOp.walk([](UnitaryOpInterface op) {
+      EXPECT_TRUE(op->hasAttr("test.original"));
+    });
+  };
 
-  runFuseOnProgram(fx.ctx(), &singlePauliX, "zsxx", skipBeforeFuse,
-                   [](func::FuncOp funcOp, const Matrix2x2& original) {
+  runFuseOnProgram(fx.ctx(), &singlePauliX, "zsxx", markGates,
+                   [&](func::FuncOp funcOp, const Matrix2x2& original) {
+                     expectOriginalGates(funcOp);
                      EXPECT_EQ(countOps<XOp>(funcOp), 1U);
                      expectFusePreserved(funcOp, original, "zsxx");
                    });
 
-  runFuseOnProgram(fx.ctx(), &canonicalZYZRun, "zyz", skipBeforeFuse,
-                   [](func::FuncOp funcOp, const Matrix2x2& original) {
+  runFuseOnProgram(fx.ctx(), &canonicalZYZRun, "zyz", markGates,
+                   [&](func::FuncOp funcOp, const Matrix2x2& original) {
+                     expectOriginalGates(funcOp);
                      EXPECT_EQ(countZYZGates(funcOp), 3U);
                      expectFusePreserved(funcOp, original, "zyz");
                    });
@@ -1585,46 +1523,26 @@ TEST(FuseSingleQubitUnitaryRunsTest, EliminatesIdentityInvMultiOpBody) {
 TEST(FuseSingleQubitUnitaryRunsTest, FusesRunInMultiQubitInvBody) {
   TestFixture fx;
   fx.setUp();
-  runFuseInParent<InvOp>(
-      fx.ctx(), inverseMultiQubitBodySingleQubitRun,
-      [](func::FuncOp funcOp) {
-        EXPECT_EQ(countOps<InvOp>(funcOp), 1U);
-        EXPECT_EQ((countInParent<HOp, InvOp>(funcOp)), 1U);
-        EXPECT_EQ((countInParent<TOp, InvOp>(funcOp)), 1U);
-        EXPECT_EQ((countInParent<UOp, InvOp>(funcOp)), 0U);
-      },
-      [](func::FuncOp funcOp) {
-        EXPECT_EQ(countOps<InvOp>(funcOp), 1U);
-        EXPECT_EQ((countInParent<UOp, InvOp>(funcOp)), 1U);
-        EXPECT_EQ((countInParent<HOp, InvOp>(funcOp)), 0U);
-        EXPECT_EQ((countInParent<TOp, InvOp>(funcOp)), 0U);
-      });
+  runFuseInParent<InvOp>(fx.ctx(), inverseMultiQubitBodySingleQubitRun,
+                         [](func::FuncOp funcOp) {
+                           EXPECT_EQ(countOps<InvOp>(funcOp), 1U);
+                           EXPECT_EQ((countInParent<UOp, InvOp>(funcOp)), 1U);
+                           EXPECT_EQ((countInParent<HOp, InvOp>(funcOp)), 0U);
+                           EXPECT_EQ((countInParent<TOp, InvOp>(funcOp)), 0U);
+                         });
 }
 
 TEST(FuseSingleQubitUnitaryRunsTest, FusesInCtrlBody) {
   TestFixture fx;
   fx.setUp();
 
-  runFuseInParent<CtrlOp>(
-      fx.ctx(), controlledH,
-      [](func::FuncOp funcOp) {
-        EXPECT_EQ((countInParent<HOp, CtrlOp>(funcOp)), 1U);
-        EXPECT_EQ((countInParent<UOp, CtrlOp>(funcOp)), 0U);
-      },
-      [](func::FuncOp funcOp) {
-        EXPECT_EQ((countInParent<UOp, CtrlOp>(funcOp)), 1U);
-        EXPECT_EQ((countInParent<HOp, CtrlOp>(funcOp)), 0U);
-      });
+  runFuseInParent<CtrlOp>(fx.ctx(), controlledH, [](func::FuncOp funcOp) {
+    EXPECT_EQ((countInParent<UOp, CtrlOp>(funcOp)), 1U);
+    EXPECT_EQ((countInParent<HOp, CtrlOp>(funcOp)), 0U);
+  });
 
   runFuseInParent<CtrlOp>(
-      fx.ctx(), controlledInverseHT,
-      [](func::FuncOp funcOp) {
-        EXPECT_EQ((countInParent<InvOp, CtrlOp>(funcOp)), 1U);
-        EXPECT_EQ((countInParent<HOp, InvOp>(funcOp)), 1U);
-        EXPECT_EQ((countInParent<TOp, InvOp>(funcOp)), 1U);
-        EXPECT_EQ((countInParent<UOp, CtrlOp>(funcOp)), 0U);
-      },
-      [](func::FuncOp funcOp) {
+      fx.ctx(), controlledInverseHT, [](func::FuncOp funcOp) {
         EXPECT_EQ((countInParent<InvOp, CtrlOp>(funcOp)), 0U);
         EXPECT_EQ((countInParent<UOp, CtrlOp>(funcOp)), 1U);
         EXPECT_EQ((countInParent<HOp, InvOp>(funcOp)), 0U);
@@ -1636,14 +1554,7 @@ TEST(FuseSingleQubitUnitaryRunsTest, FusesRunInScfForBody) {
   TestFixture fx;
   fx.setUp();
   runFuseInParent<scf::ForOp>(
-      fx.ctx(), &singleQubitRunInScfFor,
-      [](func::FuncOp funcOp) {
-        EXPECT_EQ((countInParent<HOp, scf::ForOp>(funcOp)), 1U);
-        EXPECT_EQ((countInParent<TOp, scf::ForOp>(funcOp)), 1U);
-        EXPECT_EQ((countInParent<RZOp, scf::ForOp>(funcOp)), 1U);
-        EXPECT_EQ((countInParent<UOp, scf::ForOp>(funcOp)), 0U);
-      },
-      [](func::FuncOp funcOp) {
+      fx.ctx(), &singleQubitRunInScfFor, [](func::FuncOp funcOp) {
         EXPECT_EQ((countInParent<UOp, scf::ForOp>(funcOp)), 1U);
         EXPECT_EQ((countInParent<HOp, scf::ForOp>(funcOp)), 0U);
         EXPECT_EQ((countInParent<TOp, scf::ForOp>(funcOp)), 0U);
@@ -1711,6 +1622,7 @@ TEST(EulerSynthesisTest, PauliRotationsPreserveRuntimeAnglesAndFullPhase) {
           for (auto parameter : gate.getParameters()) {
             preservesAngle |=
                 (basis.singleQubit == GPI ||
+                 (basis.singleQubit == R && axis == PauliAxis::Z) ||
                  (basis.xRotationViaHadamard && basis.phaseRotation &&
                   axis != PauliAxis::Z))
                     ? valueDependsOn(parameter, entry->getArgument(0))

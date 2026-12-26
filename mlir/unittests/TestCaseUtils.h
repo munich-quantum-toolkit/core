@@ -10,8 +10,6 @@
 
 #pragma once
 
-#include "mqt/Support/PrettyPrinting.h"
-
 #include "gtest/gtest.h"
 
 #include "mlir/IR/BuiltinOps.h"
@@ -20,7 +18,6 @@
 #include "mlir/IR/Value.h"
 #include "mlir/Support/LLVM.h"
 
-#include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/raw_ostream.h"
 
@@ -52,27 +49,6 @@ protected:
   static void TearDownTestSuite() { context.reset(); }
   // NOLINTEND(readability-identifier-naming)
 };
-
-template <typename BuilderT, typename RetT = void> struct NamedBuilder {
-  const char* name = nullptr;
-  RetT (*fn)(BuilderT&) = nullptr;
-
-  constexpr NamedBuilder(const char* nameIn, RetT (*fnIn)(BuilderT&)) noexcept
-      : name(nameIn), fn(fnIn) {}
-
-  // NOLINTNEXTLINE(*-explicit-constructor)
-  constexpr NamedBuilder(std::nullptr_t) noexcept : fn(nullptr) {}
-
-  [[nodiscard]] constexpr explicit operator bool() const noexcept {
-    return fn != nullptr;
-  }
-};
-
-template <typename BuilderT, typename RetT>
-[[nodiscard]] constexpr NamedBuilder<BuilderT, RetT>
-namedBuilder(const char* name, RetT (*fn)(BuilderT&)) noexcept {
-  return NamedBuilder<BuilderT, RetT>{name, fn};
-}
 
 template <typename BuilderT> struct NamedMLIRBuilder {
   using SingleFn = mlir::Value (*)(BuilderT&);
@@ -170,10 +146,9 @@ public:
   /// module do not affect already-captured snapshots). The output is deferred
   /// until the printer is destroyed.
   void record(mlir::ModuleOp module, llvm::StringRef header) {
-    llvm::SmallString<4096> irString;
-    llvm::raw_svector_ostream irStream(irString);
-    module.print(irStream);
-    entries_.emplace_back(header.str(), irString.str());
+    auto& entry = entries_.emplace_back(header.str(), std::string{});
+    llvm::raw_string_ostream stream(entry.second);
+    module.print(stream);
   }
 
   /// Flush all captured entries to @c llvm::errs() if needed.
@@ -184,11 +159,7 @@ public:
       return;
     }
     for (const auto& [header, ir] : entries_) {
-      mlir::printBoxTop();
-      mlir::printBoxLine(header);
-      mlir::printBoxMiddle();
-      mlir::printBoxText(ir);
-      mlir::printBoxBottom();
+      llvm::errs() << "// " << header << '\n' << ir << '\n';
       llvm::errs().flush();
     }
   }

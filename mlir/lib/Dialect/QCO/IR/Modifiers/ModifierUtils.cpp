@@ -18,7 +18,6 @@
 #include "mlir/IR/Operation.h"
 #include "mlir/IR/Value.h"
 #include "mlir/IR/ValueRange.h"
-#include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
 
@@ -26,8 +25,6 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVectorExtras.h"
-
-#include <cstddef>
 
 namespace mlir::qco::detail {
 
@@ -67,18 +64,9 @@ LogicalResult verifyModifierBody(Operation* modifierOp, Block& body) {
     return modifierOp->emitOpError("yield types must match body arguments");
   }
 
-  const auto hasNonUnitaryOperation =
-      llvm::any_of(body.without_terminator(), [](Operation& operation) {
-        if (isa<UnitaryOpInterface>(operation)) {
-          return false;
-        }
-        const auto isQubit = [](Type type) { return isa<QubitType>(type); };
-        return operation.getNumRegions() != 0 ||
-               !isMemoryEffectFree(&operation) ||
-               llvm::any_of(operation.getOperandTypes(), isQubit) ||
-               llvm::any_of(operation.getResultTypes(), isQubit);
-      });
-  if (hasNonUnitaryOperation) {
+  if (!llvm::all_of(
+          body.without_terminator(),
+          mqt::isUnitaryBodyOperation<UnitaryOpInterface, QubitType>)) {
     return modifierOp->emitOpError("body must contain only unitary operations "
                                    "and memory-effect-free classical "
                                    "operations without regions");
@@ -98,63 +86,10 @@ LogicalResult verifyModifierBody(Operation* modifierOp, Block& body) {
   return success();
 }
 
-SmallVector<size_t> getUsedQubitIndices(Block& body) {
-  SmallVector<size_t> used;
-  for (auto [index, arg, yielded] : llvm::enumerate(
-           body.getArguments(), body.getTerminator()->getOperands())) {
-    // A qubit that the body only yields back is not acted upon.
-    if (yielded != arg) {
-      used.push_back(index);
-    }
-  }
-  return used;
-}
-
-SmallVector<Value> restoreUnusedQubits(ValueRange inputs, ArrayRef<size_t> used,
-                                       ValueRange narrowedResults) {
-  SmallVector<Value> results(inputs);
-  for (auto [index, result] : llvm::zip_equal(used, narrowedResults)) {
-    results[index] = result;
-  }
-  return results;
-}
-
-LogicalResult
-dropUnusedQubits(Operation* modifierOp, Block& body, ValueRange qubits,
-                 function_ref<Operation*(ValueRange, ArrayRef<size_t>)> rebuild,
-                 RewriterBase& rewriter) {
-  const auto used = getUsedQubitIndices(body);
-  if (used.size() == qubits.size()) {
-    return failure();
-  }
-
-  const auto narrowedQubits = llvm::map_to_vector(
-      used, [&](const size_t index) { return qubits[index]; });
-  auto* narrowedModifier = rebuild(narrowedQubits, used);
-  rewriter.replaceOp(
-      modifierOp,
-      restoreUnusedQubits(qubits, used, narrowedModifier->getResults()));
-  return success();
-}
-
-SmallVector<Value> inlineNarrowedBody(Block& body, ValueRange qubits,
-                                      ArrayRef<size_t> used, ValueRange args,
-                                      RewriterBase& rewriter) {
-  SmallVector<Value> replacements(qubits);
-  for (auto [index, arg] : llvm::zip_equal(used, args)) {
-    replacements[index] = arg;
-  }
-
-  const auto yielded =
-      mqt::inlineBodyReturningYields(body, replacements, rewriter);
-  return llvm::map_to_vector(
-      used, [&](const size_t index) { return yielded[index]; });
-}
-
-void replacePermutedModifier(UnitaryOpInterface original,
-                             UnitaryOpInterface replacement,
-                             RewriterBase& rewriter) {
-  DenseMap<Value, Value> outputs;
+void PatternOps::replacePermutedGate(UnitaryOpInterface original,
+                                     UnitaryOpInterface replacement,
+                                     RewriterBase& rewriter) {
+  llvm::SmallDenseMap<Value, Value, 4> outputs;
   for (auto [input, output] : llvm::zip_equal(replacement.getInputQubits(),
                                               replacement.getOutputQubits())) {
     outputs.try_emplace(input, output);

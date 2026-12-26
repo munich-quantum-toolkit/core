@@ -14,6 +14,7 @@
 
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/BuiltinTypeInterfaces.h"
+#include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/OpDefinition.h"
 #include "mlir/Support/LLVM.h"
 
@@ -21,10 +22,10 @@
 
 #include <array>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <tuple>
-
-#define DIALECT_NAME_QCO "qco"
 
 //===----------------------------------------------------------------------===//
 // Dialect
@@ -45,6 +46,19 @@
 
 namespace mlir::qco {
 
+/// Match a ranked tensor of QCO qubits, optionally of a given rank.
+[[nodiscard]] inline bool
+isQubitTensor(Type type, std::optional<int64_t> rank = std::nullopt) {
+  auto tensor = dyn_cast<RankedTensorType>(type);
+  return tensor && (!rank || tensor.getRank() == *rank) &&
+         isa<QubitType>(tensor.getElementType());
+}
+
+/// Match the quantum arguments and results of a QCO function.
+[[nodiscard]] inline bool isQubitOrTensor(Type type) {
+  return isa<QubitType>(type) || isQubitTensor(type);
+}
+
 /// Check whether a region captures a qubit or one-dimensional qubit container.
 ///
 /// Includes uses in nested regions, but permits values defined in the scope.
@@ -64,13 +78,20 @@ public:
   }
 };
 
+/// Build a standard gate matrix from a statically sized parameter list.
+template <typename GateOp, size_t N>
+[[nodiscard]] decltype(auto)
+getStandardGateMatrix(const std::array<double, N>& parameters) {
+  if constexpr (N == 0) {
+    return GateOp::getUnitaryMatrix();
+  } else {
+    return std::apply(GateOp::unitaryMatrix, parameters);
+  }
+}
+
 /// Trait for operations with a fixed number of target qubits and
 /// parameters
 ///
-/// This trait indicates that an operation has a fixed number of target
-/// qubits and parameters, specified by the template parameters T and P. This is
-/// helpful for defining operations with known arities, allowing for static
-/// verification and code generation optimizations.
 /// @tparam T The target arity.
 /// @tparam P The parameter arity.
 template <size_t T, size_t P> class TargetAndParameterArityTrait {
@@ -79,81 +100,18 @@ public:
   class Impl : public OpTrait::TraitBase<ConcreteType, Impl> {
   public:
     static size_t getNumQubits() { return T; }
-    static size_t getNumTargets() { return T; }
+    static constexpr size_t getNumTargets() { return T; }
     static size_t getNumControls() { return 0; }
 
-    Value getInputQubit(size_t i) {
-      if constexpr (T == 0) {
-        llvm::reportFatalUsageError("Operation does not have qubits");
-      }
-      if (i >= T) {
-        llvm::reportFatalUsageError("Qubit index out of bounds");
-      }
-      return this->getOperation()->getOperand(i);
-    }
     OperandRange getInputQubits() {
       return this->getOperation()->getOperands().slice(0, T);
     }
-    Value getOutputQubit(size_t i) {
-      if constexpr (T == 0) {
-        llvm::reportFatalUsageError("Operation does not have qubits");
-      }
-      if (i >= T) {
-        llvm::reportFatalUsageError("Qubit index out of bounds");
-      }
-      return this->getOperation()->getResult(i);
-    }
     ResultRange getOutputQubits() { return this->getOperation()->getResults(); }
 
-    Value getInputTarget(const size_t i) { return getInputQubit(i); }
-    OperandRange getInputTargets() { return getInputQubits(); }
-    Value getOutputTarget(const size_t i) { return getOutputQubit(i); }
-    ResultRange getOutputTargets() { return getOutputQubits(); }
+    static constexpr size_t getNumParams() { return P; }
 
-    static Value getInputControl([[maybe_unused]] size_t i) {
-      llvm::reportFatalUsageError("Operation does not have controls");
-    }
-    static OperandRange getInputControls() { return {nullptr, 0}; }
-    static Value getOutputControl([[maybe_unused]] size_t i) {
-      llvm::reportFatalUsageError("Operation does not have controls");
-    }
-    static ResultRange getOutputControls() { return {nullptr, 0}; }
-
-    static size_t getNumParams() { return P; }
-
-    Value getParameter(const size_t i) {
-      if (i >= P) {
-        llvm::reportFatalUsageError("Parameter index out of bounds");
-      }
-      return this->getOperation()->getOperand(T + i);
-    }
     OperandRange getParameters() {
       return this->getOperation()->getOperands().slice(T, P);
-    }
-
-    Value getInputForOutput(Value output) {
-      const auto& op = this->getOperation();
-      for (size_t i = 0; i < T; ++i) {
-        if (output == op->getResult(i)) {
-          return op->getOperand(i);
-        }
-      }
-      llvm::reportFatalUsageError(
-          "Given qubit is not an output of the operation");
-    }
-    Value getOutputForInput(Value input) {
-      const auto& op = this->getOperation();
-      for (size_t i = 0; i < T; ++i) {
-        if (input == op->getOperand(i)) {
-          return op->getResult(i);
-        }
-      }
-      llvm::reportFatalUsageError(
-          "Given qubit is not an input of the operation");
-    }
-
-    [[nodiscard]] bool hasCompileTimeKnownUnitaryMatrix() {
-      return P == 0 || getConstantParameters().has_value();
     }
 
     /// Compute the standard gate matrix when its parameters fold to finite
@@ -162,8 +120,8 @@ public:
       requires(P > 0)
     {
       const auto parameters = getConstantParameters();
-      return parameters ? std::optional{std::apply(ConcreteType::unitaryMatrix,
-                                                   *parameters)}
+      return parameters ? std::optional{getStandardGateMatrix<ConcreteType>(
+                              *parameters)}
                         : std::nullopt;
     }
 

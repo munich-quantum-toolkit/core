@@ -9,8 +9,7 @@
 """MQT Core decision diagram module."""
 
 import enum
-from collections.abc import Sequence
-from collections.abc import Set as AbstractSet
+from collections.abc import Iterable, Sequence
 from typing import Annotated
 
 import numpy as np
@@ -91,35 +90,32 @@ class VectorDD:
             MemoryError: If the memory allocation fails.
         """
 
-    def to_bytes(self, binary: bool = True) -> bytes:
+    def to_bytes(self) -> bytes:
         """Serialize the DD to bytes.
-
-        Args:
-            binary: Whether to use the binary serialization format. Defaults to True.
-                If False, the textual serialization format is used.
 
         Returns:
             The serialized DD.
 
         Notes:
-            The binary format is not portable across different architectures or platforms.
+            The format is not portable across different architectures or platforms.
         """
 
     @staticmethod
-    def from_bytes(dd_package: DDPackage, data: bytes, binary: bool = True) -> VectorDD:
+    def from_bytes(dd_package: DDPackage, data: bytes) -> VectorDD:
         """Deserialize a DD from bytes.
 
         Args:
             dd_package: The DD package that owns the deserialized DD.
             data: The serialized DD.
-            binary: Whether the data uses the binary serialization format. Defaults to True.
-                If False, the textual serialization format is expected.
 
         Returns:
             The deserialized DD.
 
+        Raises:
+            RuntimeError: If the data is malformed or truncated.
+
         Notes:
-            The binary format is not portable across different architectures or platforms.
+            The format is not portable across different architectures or platforms.
         """
 
     def to_dot(
@@ -219,35 +215,32 @@ class MatrixDD:
             MemoryError: If the memory allocation fails.
         """
 
-    def to_bytes(self, binary: bool = True) -> bytes:
+    def to_bytes(self) -> bytes:
         """Serialize the DD to bytes.
-
-        Args:
-            binary: Whether to use the binary serialization format. Defaults to True.
-                If False, the textual serialization format is used.
 
         Returns:
             The serialized DD.
 
         Notes:
-            The binary format is not portable across different architectures or platforms.
+            The format is not portable across different architectures or platforms.
         """
 
     @staticmethod
-    def from_bytes(dd_package: DDPackage, data: bytes, binary: bool = True) -> MatrixDD:
+    def from_bytes(dd_package: DDPackage, data: bytes) -> MatrixDD:
         """Deserialize a DD from bytes.
 
         Args:
             dd_package: The DD package that owns the deserialized DD.
             data: The serialized DD.
-            binary: Whether the data uses the binary serialization format. Defaults to True.
-                If False, the textual serialization format is expected.
 
         Returns:
             The deserialized DD.
 
+        Raises:
+            RuntimeError: If the data is malformed or truncated.
+
         Notes:
-            The binary format is not portable across different architectures or platforms.
+            The format is not portable across different architectures or platforms.
         """
 
     def to_dot(
@@ -298,11 +291,13 @@ class DDPackage:
     """Create and manipulate decision diagrams.
 
     The package owns DD storage, unique tables, and cached computation results.
-    It provides reference counting and garbage collection.
+    Every VectorDD and MatrixDD that it returns holds a reference in the package and keeps the package alive, unless the DD needs no reference.
+    Garbage collection never frees a DD that Python can still reach; dropping the last Python reference to a DD lets the package collect it.
 
     Notes:
-        It is undefined behavior to pass VectorDD or MatrixDD objects that were created with a different DDPackage to the methods of the DDPackage.
-        The only exception is the identity DD returned by identity(), which represents the global one-terminal and can be used with any DDPackage instance.
+        Methods raise ValueError for a VectorDD or MatrixDD that was created with a different DDPackage.
+        DDs that need no reference are terminals with a constant weight, such as the identity returned by identity(); they work with any DDPackage.
+        A DDPackage and its DDs are not thread-safe. Use them, and drop the last reference to them, from one thread at a time.
 
     Args:
         num_qubits: The maximum number of qubits that the DDPackage can handle.
@@ -333,7 +328,6 @@ class DDPackage:
 
         Returns:
             The DD for the zero state.
-            The resulting state is guaranteed to have its reference count increased.
         """
 
     def computational_basis_state(self, num_qubits: int, state: Sequence[bool]) -> VectorDD:
@@ -347,7 +341,6 @@ class DDPackage:
 
         Returns:
             The DD for the computational basis state.
-            The resulting state is guaranteed to have its reference count increased.
         """
 
     def basis_state(self, num_qubits: int, state: Sequence[BasisStates]) -> VectorDD:
@@ -361,7 +354,6 @@ class DDPackage:
 
         Returns:
             The DD for the basis state.
-            The resulting state is guaranteed to have its reference count increased.
         """
 
     def ghz_state(self, num_qubits: int) -> VectorDD:
@@ -373,7 +365,6 @@ class DDPackage:
 
         Returns:
             The DD for the GHZ state.
-            The resulting state is guaranteed to have its reference count increased.
         """
 
     def w_state(self, num_qubits: int) -> VectorDD:
@@ -388,7 +379,6 @@ class DDPackage:
 
         Returns:
             The DD for the W state.
-            The resulting state is guaranteed to have its reference count increased.
         """
 
     def from_vector(self, state: Annotated[NDArray[np.complex128], {"shape": (None,), "writable": False}]) -> VectorDD:
@@ -401,18 +391,13 @@ class DDPackage:
 
         Returns:
             The DD for the vector.
-            The resulting state is guaranteed to have its reference count increased.
         """
 
     def measure_collapsing(self, vec: VectorDD, qubit: int, *, seed: int | None = None) -> str:
         """Measure a qubit and collapse the DD.
 
-        Notes:
-            Automatically manages the reference count of the input and output DDs.
-            The input DD must have a non-zero reference count.
-
         Args:
-            vec: The input DD.
+            vec: The input DD. A collapse updates it in place.
             qubit: The qubit to measure.
             seed: Optional seed for this measurement.
 
@@ -423,12 +408,8 @@ class DDPackage:
     def measure_all(self, vec: VectorDD, collapse: bool = False, *, seed: int | None = None) -> str:
         """Measure all qubits.
 
-        Notes:
-            Automatically manages the reference count of the input and output DDs.
-            The input DD must have a non-zero reference count.
-
         Args:
-            vec: The input DD.
+            vec: The input DD. A collapse updates it in place.
             collapse: Whether to collapse the DD.
             seed: Optional seed for this measurement.
 
@@ -447,98 +428,26 @@ class DDPackage:
             The DD for the identity matrix.
         """
 
-    def single_qubit_gate(self, matrix: Annotated[NDArray[np.complex128], {"shape": (2, 2)}], target: int) -> MatrixDD:
-        """Create the DD for a single-qubit gate.
-
-        Args:
-            matrix: The :math:`2 \\times 2` matrix representing the single-qubit gate.
-            target: The target qubit.
-
-        Returns:
-            The DD for the single-qubit gate.
-        """
-
-    def controlled_single_qubit_gate(
-        self, matrix: Annotated[NDArray[np.complex128], {"shape": (2, 2)}], control: Control | int, target: int
-    ) -> MatrixDD:
-        """Create the DD for a controlled single-qubit gate.
-
-        Args:
-            matrix: The :math:`2 \\times 2` matrix representing the single-qubit gate.
-            control: The control qubit.
-            target: The target qubit.
-
-        Returns:
-            The DD for the controlled single-qubit gate.
-        """
-
-    def multi_controlled_single_qubit_gate(
+    def gate(
         self,
-        matrix: Annotated[NDArray[np.complex128], {"shape": (2, 2)}],
-        controls: AbstractSet[Control | int],
-        target: int,
+        matrix: Annotated[NDArray[np.complex128], {"shape": (None, None)}],
+        targets: Sequence[int],
+        *,
+        controls: Iterable[Control | int] = ...,
     ) -> MatrixDD:
-        """Create the DD for a multi-controlled single-qubit gate.
+        """Embed a local gate on ordered target qubits.
 
         Args:
-            matrix: The :math:`2 \\times 2` matrix representing the single-qubit gate.
-            controls: The control qubits.
-            target: The target qubit.
+            matrix: A square matrix with one row per target basis state.
+            targets: Distinct qubit indices, most significant first. An empty
+                sequence takes a one-by-one matrix.
+            controls: Distinct control qubits disjoint from the targets.
+                Integers denote positive controls. A controlled gate needs one
+                to three targets. Use a list or generator to detect duplicates
+                before a set removes them.
 
         Returns:
-            The DD for the multi-controlled single-qubit gate.
-        """
-
-    def two_qubit_gate(
-        self, matrix: Annotated[NDArray[np.complex128], {"shape": (4, 4)}], target0: int, target1: int
-    ) -> MatrixDD:
-        """Create the DD for a two-qubit gate.
-
-        Args:
-            matrix: The :math:`4 \\times 4` matrix representing the two-qubit gate.
-            target0: The first target qubit.
-            target1: The second target qubit.
-
-        Returns:
-            The DD for the two-qubit gate.
-        """
-
-    def controlled_two_qubit_gate(
-        self,
-        matrix: Annotated[NDArray[np.complex128], {"shape": (4, 4)}],
-        control: Control | int,
-        target0: int,
-        target1: int,
-    ) -> MatrixDD:
-        """Create the DD for a controlled two-qubit gate.
-
-        Args:
-            matrix: The :math:`4 \\times 4` matrix representing the two-qubit gate.
-            control: The control qubit.
-            target0: The first target qubit.
-            target1: The second target qubit.
-
-        Returns:
-            The DD for the controlled two-qubit gate.
-        """
-
-    def multi_controlled_two_qubit_gate(
-        self,
-        matrix: Annotated[NDArray[np.complex128], {"shape": (4, 4)}],
-        controls: AbstractSet[Control | int],
-        target0: int,
-        target1: int,
-    ) -> MatrixDD:
-        """Create the DD for a multi-controlled two-qubit gate.
-
-        Args:
-            matrix: The :math:`4 \\times 4` matrix representing the two-qubit gate.
-            controls: The control qubits.
-            target0: The first target qubit.
-            target1: The second target qubit.
-
-        Returns:
-            The DD for the multi-controlled two-qubit gate.
+            The matrix DD, with identity on the remaining qubits.
         """
 
     def from_matrix(
@@ -554,20 +463,10 @@ class DDPackage:
             The DD for the matrix.
         """
 
-    def inc_ref_vec(self, vec: VectorDD) -> None:
-        """Increment the reference count of a vector."""
-
-    def inc_ref_mat(self, mat: MatrixDD) -> None:
-        """Increment the reference count of a matrix."""
-
-    def dec_ref_vec(self, vec: VectorDD) -> None:
-        """Decrement the reference count of a vector."""
-
-    def dec_ref_mat(self, mat: MatrixDD) -> None:
-        """Decrement the reference count of a matrix."""
-
     def garbage_collect(self, force: bool = False) -> bool:
         """Perform garbage collection on the DDPackage.
+
+        Collection keeps every DD that Python can still reach.
 
         Args:
             force: Whether to force garbage collection.
@@ -581,25 +480,21 @@ class DDPackage:
     def vector_add(self, lhs: VectorDD, rhs: VectorDD) -> VectorDD:
         """Add two vectors.
 
-        Notes:
-            It is the caller's responsibility to update the reference count of the input and output vectors after the operation.
-
-            Both vectors must have the same number of qubits.
-
         Args:
             lhs: The left vector.
             rhs: The right vector.
 
         Returns:
             The sum of the two vectors.
+
+        Raises:
+            ValueError: If two nonzero vectors have different numbers of qubits.
         """
 
     def matrix_add(self, lhs: MatrixDD, rhs: MatrixDD) -> MatrixDD:
         """Add two matrices.
 
         Notes:
-            It is the caller's responsibility to update the reference count of the input and output matrices after the operation.
-
             Both matrices must have the same number of qubits.
 
         Args:
@@ -613,9 +508,6 @@ class DDPackage:
     def conjugate(self, vec: VectorDD) -> VectorDD:
         """Conjugate a vector.
 
-        Notes:
-            It is the caller's responsibility to update the reference count of the input and output vectors after the operation.
-
         Args:
             vec: The vector.
 
@@ -625,9 +517,6 @@ class DDPackage:
 
     def conjugate_transpose(self, mat: MatrixDD) -> MatrixDD:
         """Conjugate transpose a matrix.
-
-        Notes:
-            It is the caller's responsibility to update the reference count of the input and output matrices after the operation.
 
         Args:
             mat: The matrix.
@@ -639,24 +528,19 @@ class DDPackage:
     def matrix_vector_multiply(self, mat: MatrixDD, vec: VectorDD) -> VectorDD:
         """Multiply a matrix with a vector.
 
-        Notes:
-            It is the caller's responsibility to update the reference count of the input and output matrices after the operation.
-
-            The vector must have at least as many qubits as the matrix non-trivially acts on.
-
         Args:
             mat: The matrix.
             vec: The vector.
 
         Returns:
             The product of the matrix and the vector.
+
+        Raises:
+            ValueError: If the matrix acts on a qubit outside a nonzero vector.
         """
 
     def matrix_multiply(self, lhs: MatrixDD, rhs: MatrixDD) -> MatrixDD:
         """Multiply two matrices.
-
-        Notes:
-            It is the caller's responsibility to update the reference count of the input and output matrices after the operation.
 
         Args:
             lhs: The left matrix.
@@ -669,22 +553,19 @@ class DDPackage:
     def inner_product(self, lhs: VectorDD, rhs: VectorDD) -> complex:
         """Compute the inner product of two vectors.
 
-        Notes:
-            Both vectors must have the same number of qubits.
-
         Args:
             lhs: The left vector.
             rhs: The right vector.
 
         Returns:
             The inner product of the two vectors.
+
+        Raises:
+            ValueError: If two nonzero vectors have different numbers of qubits.
         """
 
     def fidelity(self, lhs: VectorDD, rhs: VectorDD) -> float:
         """Compute the fidelity of two vectors.
-
-        Notes:
-            Both vectors must have the same number of qubits.
 
         Args:
             lhs: The left vector.
@@ -692,6 +573,9 @@ class DDPackage:
 
         Returns:
             The fidelity of the two vectors.
+
+        Raises:
+            ValueError: If two nonzero vectors have different numbers of qubits.
         """
 
     def expectation_value(self, observable: MatrixDD, state: VectorDD) -> float:
@@ -713,9 +597,6 @@ class DDPackage:
     ) -> VectorDD:
         """Compute the Kronecker product of two vectors.
 
-        Notes:
-            It is the caller's responsibility to update the reference count of the input and output vectors after the operation.
-
         Args:
             top: The top vector.
             bottom: The bottom vector.
@@ -730,9 +611,6 @@ class DDPackage:
         self, top: MatrixDD, bottom: MatrixDD, bottom_num_qubits: int, increment_index: bool = True
     ) -> MatrixDD:
         """Compute the Kronecker product of two matrices.
-
-        Notes:
-            It is the caller's responsibility to update the reference count of the input and output matrices after the operation.
 
         Args:
             top: The top matrix.
@@ -787,10 +665,10 @@ class BasisStates(enum.Enum):
 
     right = 4
     """
-    The superposition state :math:`|R\\rangle = \\frac{1}{\\sqrt{2}} (|0\\rangle - i |1\\rangle)`.
+    The superposition state :math:`|R\\rangle = \\frac{1}{\\sqrt{2}} (|0\\rangle + i |1\\rangle)`.
     """
 
     left = 5
     """
-    The superposition state :math:`|L\\rangle = \\frac{1}{\\sqrt{2}} (|0\\rangle + i |1\\rangle)`.
+    The superposition state :math:`|L\\rangle = \\frac{1}{\\sqrt{2}} (|0\\rangle - i |1\\rangle)`.
     """

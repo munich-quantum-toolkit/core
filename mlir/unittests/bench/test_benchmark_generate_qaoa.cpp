@@ -12,14 +12,12 @@
 #include "dd/DDDefinitions.hpp"
 #include "dd/Package.hpp"
 #include "dd/StateGeneration.hpp"
-#include "mqt/Compiler/Programs.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
 #include "mqt/bench/Generate.h"
 
 #include "TestUtils.h"
-#include "support/TestSupport.hpp"
 
 #include "gtest/gtest.h"
 
@@ -116,7 +114,8 @@ TEST(GenerateProgramTest, QAOAMatchesCostAndMixerEvolution) {
       package.decRef(expected);
       package.decRef(*state);
       if (angles.gammas.size() == 1) {
-        ASSERT_TRUE(mlir::succeeded(program->unrollQuantumLoops()));
+        ASSERT_TRUE(mlir::succeeded(
+            program->runPassPipeline("func.func(quantum-loop-unroll)")));
         ASSERT_TRUE(mlir::succeeded(program->cleanup()));
         llvm::DenseMap<mlir::Value, size_t> depths;
         size_t depth = 0;
@@ -162,13 +161,8 @@ TEST(GenerateProgramTest, PreservesQAOAInputsThroughJeff) {
   ASSERT_TRUE(mlir::succeeded(program));
   EXPECT_EQ(program->parameters(),
             (std::vector<std::string>{"gammas", "betas"}));
-  auto jeff = std::move(*program).intoJeff();
-  ASSERT_TRUE(mlir::succeeded(jeff));
-  auto restored = mlir::JeffProgram::fromBytes(jeff->toBytes());
-  MQT_ASSERT_SUCCESS(restored);
-  auto qco = std::move(*restored).intoQCO();
-  ASSERT_TRUE(mlir::succeeded(qco));
-  auto entry = mlir::mqt::getEntryPoint(qco->module());
+  auto qco = test::roundTripQCOThroughJeff(std::move(*program));
+  auto entry = mlir::mqt::getEntryPoint(qco.module());
   EXPECT_EQ(entry.getNumArguments(), 2);
   for (const auto type : entry.getArgumentTypes()) {
     const auto tensor = llvm::dyn_cast<mlir::RankedTensorType>(type);

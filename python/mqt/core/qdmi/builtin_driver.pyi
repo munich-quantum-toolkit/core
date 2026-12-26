@@ -9,9 +9,10 @@
 """Configure the MQT Core QDMI driver."""
 
 import os
-from collections.abc import Mapping
+from typing import Unpack
 
 import mqt.core.qdmi
+from mqt.core.typing import QDMISessionParameters
 
 def add_manifest(manifest_path: str | bytes | os.PathLike[str | bytes]) -> None:
     """Register an installed device manifest before listing or opening devices."""
@@ -22,20 +23,8 @@ def registered_device_ids() -> list[str]:
     The first call fixes the MQT Core QDMI driver configuration.
     """
 
-def open_device(
-    device_id: str,
-    *,
-    driver_path: str | bytes | os.PathLike[str | bytes] | None = None,
-    base_url: str | None = None,
-    token: str | None = None,
-    auth_file: str | bytes | os.PathLike[str | bytes] | None = None,
-    auth_url: str | None = None,
-    username: str | None = None,
-    password: str | None = None,
-    project_id: str | None = None,
-    device_config: str | None = None,
-    device_config_file: str | bytes | os.PathLike[str | bytes] | None = None,
-    request_timeout_ms: int | None = None,
-    custom_parameters: Mapping[mqt.core.qdmi.CustomSessionParameter, str] | None = None,
-) -> mqt.core.qdmi.Device:
-    """Open an independent device session with the MQT Core QDMI driver."""
+def open_device(device_id: str, **session_parameters: Unpack[QDMISessionParameters]) -> mqt.core.qdmi.Device:
+    """Open an independent device session with the MQT Core QDMI driver.
+
+    For accepted settings, see :class:`mqt.core.typing.QDMISessionParameters`.
+    """

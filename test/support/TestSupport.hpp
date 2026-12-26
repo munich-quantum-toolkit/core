@@ -14,6 +14,7 @@
 
 #include "llvm/ADT/SmallString.h"
 #include "llvm/Support/Error.h"
+#include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/LogicalResult.h"
 #include "llvm/Support/Process.h"
@@ -24,6 +25,7 @@
 #include "llvm/Support/ConvertUTF.h"
 #endif
 
+#include <exception>
 #include <filesystem>
 #include <functional>
 #include <optional>
@@ -106,6 +108,18 @@ template <class Function> std::optional<int> errorStatus(Function&& function) {
 /// Temporarily sets or unsets an environment variable and restores its value.
 class ScopedEnvironmentVariable {
 public:
+  /// Set an environment variable before the test process starts running tests.
+  ///
+  /// Setup failure is fatal during static initialization.
+  static ScopedEnvironmentVariable forTestProcess(const char* name,
+                                                  const char* value) noexcept {
+    try {
+      return {name, value};
+    } catch (const std::exception& error) {
+      llvm::report_fatal_error(error.what());
+    }
+  }
+
   ScopedEnvironmentVariable(std::string name,
                             const std::optional<std::string>& value)
       : name_(std::move(name)), previous_(llvm::sys::Process::GetEnv(name_)) {
@@ -142,6 +156,8 @@ private:
     return _wputenv_s(name.data(), contents.data()) == 0;
 #else
     const auto* const name = name_.c_str();
+    // Clang 23 on macOS misses both POSIX declarations in <stdlib.h>.
+    // NOLINTNEXTLINE(misc-include-cleaner)
     return (value ? setenv(name, value->c_str(), 1) : unsetenv(name)) == 0;
 #endif
   }

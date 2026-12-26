@@ -32,6 +32,18 @@ Pass `copy=True` to keep it. See
 features that survive conversion.
 
 QPY version 17 works with Qiskit 2.5 and 2.6 and enables their native writer.
+Use `compile_program(circuit, output=OutputFormat.QPY)` for parameterized custom
+gates with controls or inverses. Qiskit loses parameter bindings when loading
+annotated operations. MQT Core therefore uses Qiskit to synthesize affected
+symbolic calls in terms of U and CX gates before serialization. Direct Qiskit
+export keeps the annotations.
+
+If a custom gate or its inverse shares a name with a standard gate, MQT Core
+gives the custom gate a distinct name in QPY so Qiskit controls the correct
+definition. Bind the arguments of a powered custom gate before QPY export. A
+nested call can supply these values through its enclosing gate while unrelated
+parameters remain symbolic.
+
 Load only trusted files. To preserve an existing destination on serialization
 failure, serialize to `io.BytesIO` before opening the destination.
 
@@ -66,6 +78,14 @@ instructions of the same gate, such as `RXGate(pi / 2)` and `RXGate(pi)`, retain
 their distinct target names and placements. The compiler uses canonical gate
 names; `to_qiskit(target=target)` selects the target name by gate, parameters,
 and ordered sites. This also preserves legacy spellings such as `u1` and `u3`.
+
+When MQT Core exports `RXGate(pi)` and `RXGate(pi / 2)`, Qiskit needs a unique
+key for each angle. The exported target records the generated keys so that
+reimporting it keeps both angles and their placements under `rx`. To check the
+second angle with Qiskit's `instruction_supported`, use its key (for example,
+`rx_1`) or pass `operation_class=RXGate` with the parameters and qubits. If you
+add the same gate to a new target as `rx_1`, MQT Core preserves that name.
+
 The custom `gpi` and `gpi2` aliases are supported when their definitions match
 the corresponding fixed-angle R gates, including global phase.
 
@@ -149,8 +169,30 @@ must support the operations the circuit uses.
 | Free symbols and supported real parameter expressions                   | Supported            | Supported                          |
 | Parameter-vector elements                                               | Supported            | Supported                          |
 | Dense numeric unitaries up to eight qubits                              | Supported            | Supported                          |
-| Empty registers, root aliases, or interleaved root membership           | Rejected             | Rejected                           |
+| Aliased or interleaved quantum and classical registers                  | By circuit position  | Names and ordered views preserved  |
+| Empty registers                                                         | Rejected             | Rejected                           |
 | Complete transpiler layout metadata                                     | Preserved            | Reconstructed when still valid     |
+
+For overlapping, reordered or interleaved registers, import allocates each qubit
+or classical bit once in circuit order. `mqt.register_views` records the
+register names and their ordered membership. Multiple views can share a bit.
+Each view can contain a given bit only once and must use one kind of bit. QC and
+QCO programs can also describe a single view across several allocations. For
+example, these two registers contribute the qubits `a[1]`, `b[1]`, and `a[0]` to
+`cross`, in that order.
+
+```mlir
+%a = memref.alloc() {mqt.register_views = [
+  #mqt.register_view<"cross", [1, 0] at [0, 2] of 3>]} : memref<2x!qc.qubit>
+%b = memref.alloc() {mqt.register_views = [
+  #mqt.register_view<"cross", [1] at [1] of 3>]} : memref<2x!qc.qubit>
+```
+
+If compaction removes an unused qubit, the surviving views keep their names and
+membership order. For example, removing `b[0]` above changes `b[1]` to `b[0]` in
+`cross`. Removing `b[1]` drops its allocation's contribution. Export omits each
+view that lost a position, including when cleanup erases an unused register as a
+whole.
 
 MQT Core accepts Qiskit delays with literal durations in device ticks or SI
 units. For example, `circuit.delay(32, [0, 1], unit="dt")` inserts an
@@ -177,8 +219,22 @@ free parameters that are valid OpenQASM identifiers, but does not preserve
 Qiskit identities or vector grouping. QIR does not preserve those identities.
 Unused entry parameters are omitted from Qiskit output. When binding a
 dictionary that includes removed parameters, use
-`assign_parameters(values, strict=False)`. Custom gate definitions must use
-every formal parameter.
+`assign_parameters(values, strict=False)`. Export keeps the positional arguments
+of a custom gate call even if optimization removes all uses of a parameter from
+the gate body. On import, each distinct free symbol becomes one argument, even
+if it occurs in several expressions.
+
+Single-qubit fusion combines adjacent rotations about the same axis even in
+mixed runs. It cancels opposite angles and counts repeated terms before building
+small sums. This keeps repeated parameter binding inexpensive.
+
+For example, an isolated `RX(a) RX(b) RZ(c)` can become one U gate with a global
+phase correction. When many independent rotations would contribute to the same
+phase, the default optimizer keeps the symbolic RZ gates separate. To prioritize
+gate count, run
+`program.run_pass_pipeline("fuse-single-qubit-unitary-runs{basis=u}")` on a QCO
+program. You can also call `program.bind_parameters(values, copy=True)` and run
+fusion on the bound copy. Binding alone leaves the gate sequence unchanged.
 
 Free symbols become named {code}`f64` program inputs. Parameter-vector elements
 retain their grouping and index, preserving vector order and positional binding
@@ -208,11 +264,13 @@ parameters bind by position and receive local names on export. Public program
 inputs require explicit names. You can also export OpenQASM gate definitions
 with `QCProgram.from_openqasm_str(source).to_qiskit()`.
 
-Import expands general `Instruction` definitions at each use. It rejects missing
-definitions, cycles, operand count mismatches, nesting beyond 64 levels, and
-more than 10 million expanded operations. Each separately supplied gate
-definition counts once per gate name, even when it shares a function with
-another copy.
+Import expands general `Instruction` definitions at each use. Inside a `Gate`,
+the expanded operations must be unitary. This allows Qiskit's `DiagonalGate` to
+wrap rotations in an `Instruction` while excluding operations such as reset.
+Import rejects missing definitions, cycles, operand count mismatches, nesting
+beyond 64 levels, and more than 10 million expanded operations. Each separately
+supplied gate definition counts once per gate name and ordered set of free
+arguments, even when it shares a function with another copy.
 
 Permutation patterns lower directly to SWAPs, including inside nested
 definitions and gate modifiers. The circuit definition captures the effect of
@@ -291,10 +349,32 @@ execution backends may support a narrower set of integer widths.
 
 ### Registers and measurements
 
-Every public CBit output is exported as a Qiskit `ClassicalRegister`; an unnamed
-allocation receives a collision-free `_mqt_cN` name. This preserves the CBit
-register boundary and gives whole-register writes a valid Qiskit lvalue. Loose
-input Clbits therefore round trip semantically, but not as loose output bits.
+Classical views share the same Qiskit `Clbit` objects. For example, if
+`a = [c[0], c[1]]` and `b = [c[1], c[2]]`, a measurement into `a[1]` updates
+`b[0]`. Conditions read the bits in register order, with the first bit least
+significant. An assignment such as `circuit.store(b, a)` reads all source bits
+before updating the destination. Indexed assignments use the same rule for the
+index. Export can express one assignment as several bit stores.
+
+Registers that partition the classical bits in order keep their own allocations,
+including when loose bits precede them. Their names, conditions and
+whole-register assignments then also reach OpenQASM and QIR output. Views are
+only used for registers that share, skip or reorder bits.
+
+An unnamed CBit allocation with views exports only those views. Uncovered bits
+remain loose. Without views, an unnamed allocation receives a collision-free
+`_mqt_cN` register name. Loose bits therefore return as one generated register
+if the circuit has no registers or if ordered registers follow them.
+Whole-register and dynamically indexed operations on the backing allocation
+require a register that covers it in order.
+
+OpenQASM export declares the backing bits in circuit order. It preserves
+measurement destinations and the values of expressions, but drops view names and
+aliases.
+
+For overlapping or reordered registers and loose bits, the
+[Qiskit backend](../qdmi/qdmi_backend.md#track-jobs) returns counts and memory
+in circuit-bit order. Use `backend.sampler()` for per-register results.
 
 Qiskit circuit storage starts at zero. Reading an undefined CBit before its
 first write is undefined behavior. The exporter preserves scalar snapshots,

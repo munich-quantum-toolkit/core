@@ -11,6 +11,7 @@ add_mlir_dialect_library(
   EXCLUDE_FROM_LIBMLIR
   MQTAttributes.cpp
   PayloadVersion.cpp
+  ProgramBuilder.cpp
   MQTDialect.cpp
   QubitLayout.cpp
   ADDITIONAL_HEADER_DIRS
@@ -20,10 +21,13 @@ add_mlir_dialect_library(
   LINK_LIBS
   PRIVATE
   LLVMSupport
+  MLIRArithDialect
   MLIRCBitDialect
+  MLIRDialectUtils
   MLIRFuncDialect
   MLIRIR
   MLIRMemRefDialect
+  MLIRMQTUtils
   MLIRQCDialect
   MLIRQCODialect
   MLIRQCOUtils

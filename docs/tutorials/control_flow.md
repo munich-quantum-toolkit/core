@@ -123,8 +123,8 @@ The inspection methods count gate operations, including measurements, in the
 entry-point IR. A loop body is counted once, regardless of its trip count:
 
 ```{code-cell} ipython3
-static_gates = ghz_qc.num_gates()
-static_cx = ghz_qc.num_two_qubit_gates()
+static_gates = ghz_qc.inspect().num_gates
+static_cx = ghz_qc.inspect().num_two_qubit_gates
 assert static_gates == 2 + width and static_cx == 1
 print(f"Static IR: {static_gates} gates, including {static_cx} controlled-X")
 print(
@@ -134,17 +134,17 @@ print(
 
 Both totals include the `width` measurements after the loop. The runtime count
 here follows directly from a loop with constant bounds. It is not a general
-estimate provided by `num_gates()`. Branches and other loops can make runtime
-work depend on measurement outcomes or classical inputs.
+estimate provided by `num_gates`. Branches and other loops can make runtime work
+depend on measurement outcomes or classical inputs.
 
 Compare the same program after explicit loop unrolling:
 
 ```{code-cell} ipython3
 unrolled = ghz_qco.copy()
-unrolled.unroll_quantum_loops()
+unrolled.run_pass_pipeline("func.func(quantum-loop-unroll)")
 unrolled_qc = unrolled.to_qc()
-assert unrolled_qc.num_two_qubit_gates() == width - 1
-print(f"Controlled-X operations after unrolling: {unrolled_qc.num_two_qubit_gates()}")
+assert unrolled_qc.inspect().num_two_qubit_gates == width - 1
+print(f"Controlled-X operations after unrolling: {unrolled_qc.inspect().num_two_qubit_gates}")
 unrolled_qc.to_qiskit().draw("mpl")
 ```
 

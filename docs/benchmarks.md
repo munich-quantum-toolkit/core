@@ -8,17 +8,20 @@ mystnb:
 
 # Quantum benchmarks
 
-Use MQT Core's benchmarks to generate quantum programs and evaluate their
-results against a known reference. Each benchmark family describes an algorithm
-or circuit, such as quantum phase estimation or a QFT adder. Choosing its
-parameters creates an instance that you can compile, execute, and compare across
-backends.
+Use MQT Core's benchmarks to generate quantum programs and compare results
+across backends. Most families provide a reference for evaluating results. To
+evaluate a router, use a
+[circuit with a known minimum SWAP count](#benchmark-qubit-routing).
+
+Each benchmark family in the catalog describes an algorithm or circuit, such as
+quantum phase estimation or a QFT adder. Choosing its parameters creates an
+instance that you can compile and execute.
 
 An instance provides both the program and a benchmark manifest: a JSON record of
-the parameters, expected output, and reference used to evaluate results. Its
-stable case ID identifies that benchmark configuration independently of the
-output format. Generated programs return one classical register named `result`.
-Outcome strings put the highest-index result bit on the left (big-endian order).
+the parameters, expected output, and any evaluation reference. Its stable case
+ID identifies that benchmark configuration independently of the output format.
+Generated programs return one classical register named `result`. Outcome strings
+put the highest-index result bit on the left (big-endian order).
 
 For an end-to-end device example, start with {doc}`getting_started`, which
 factors 21 with Shor's algorithm. The
@@ -69,8 +72,7 @@ print("Width:", benchmark.output.width)
 
 Each family validates its instance when it creates one and resolves omitted
 options to their defaults. Fixed families need no options. The resulting object
-provides the output definition and evaluation reference as well as program
-generation.
+describes the output and generates the program.
 
 ## Inspect the canonical instance specification and manifest
 
@@ -137,6 +139,11 @@ Total variation distance zero and squared Hellinger fidelity one identify an
 exact distribution. Some benchmark families also report a success probability
 for a distinguished success outcome.
 
+The [VQE ansatz](#vqe-ansatz) leaves the choice of Hamiltonian to you. Its
+manifest records `{"kind": "none"}` as the reference. The instance has no
+`probability` or `evaluate` method, and `mqt-core bench evaluate` rejects the
+manifest.
+
 ## Generate structured IR
 
 Generation returns a {py:class}`~mqt.core.mlir.QCProgram`, the program type used
@@ -150,6 +157,18 @@ structured_ir = program.ir
 assert program.copy().to_qco().is_valid
 print(structured_ir)
 ```
+
+The [QAOA](#qaoa) and [VQE ansatz](#vqe-ansatz) benchmarks generate reusable
+circuit templates. QC and binary `jeff` both preserve the named inputs. Bind the
+angles before execution. Pass `copy=True` to
+{py:meth}`~mqt.core.mlir.QCProgram.bind_parameters` to reuse the template for
+other angles. The manifest and case ID identify the template. Record the bound
+angles separately to reproduce a run.
+
+For Qiskit export, convert the bound program to QCO and run
+`func.func(quantum-loop-unroll)` with
+{py:meth}`~mqt.core.mlir.QCOProgram.run_pass_pipeline` to resolve loop-indexed
+qubits before calling {py:meth}`~mqt.core.mlir.QCOProgram.to_qiskit`.
 
 ### Arithmetic during execution
 
@@ -287,25 +306,24 @@ builds.
 Adding a family requires five extension points:
 
 1. Add one `(TYPE, STEM, ID, DEFINITION_VERSION)` row to
-   `include/mqt-core/bench/BenchmarkFamilies.inc`. Its expansions provide the
-   public JSON declarations and the synchronized semantic and MLIR registry
-   glue.
-2. Add the typed instance, any options and validation, a reference, and
-   evaluation under `include/mqt-core/bench/` and `src/bench/`. Add the
-   family-specific parameter JSON, reference JSON, parser, and schema body to
-   `src/bench/JSON.cpp`.
+   `include/mqt-core/bench/BenchmarkFamilies.inc`. Include the family header and
+   add its type to `BenchmarkInstance` in `include/mqt-core/bench/JSON.hpp`.
+2. Define the instance and its options under `include/mqt-core/bench/` and
+   `src/bench/`. For flat options, list the parameters in `FIELDS`. This table
+   supplies the JSON parser, serializer, schema, and Python options. Call
+   `validateFields` in `create()` before checking constraints across fields.
+   Define the reference in `src/bench/JSON.cpp`. If the family provides
+   `probability()`, `BenchmarkBase` supplies the default evaluation.
 3. Implement the structured emitter under `mlir/bench/` and add its source to
-   the program library. The catalog supplies the emitter declaration, typed
-   `generate(...)` overload, generation wrapper, and JSON dispatch row.
-4. Add the explicit Python types in a family registration source under
-   `bindings/bench/`, use `registerBenchmarkIO` for generation and JSON methods,
-   register its direct submodule in `register_bench.cpp`, and add the source to
-   `bindings/bench/CMakeLists.txt`.
-5. Test the reference, instance specification validation, emitter structure,
-   `jeff` conversion, and Python generation.
-
-`BenchmarkFamilies.inc` supplies the shared catalog used by these interfaces, so
-a family needs only one catalog entry.
+   the program library. The catalog supplies the emitter declaration and the
+   typed `generate(...)` overload. JSON inputs use the same overload.
+4. Define the Python submodule and its types under `bindings/bench/`. Name the
+   registration function after the C++ type, as in `registerBV`, and return the
+   bound benchmark class. Use `registerOptions` for flat options and
+   `registerBenchmarkAPI` for construction, properties, and any analytical
+   distribution. The catalog attaches generation and JSON methods.
+5. Test validation, circuit behavior, any reference, `jeff` conversion, and the
+   Python bindings.
 
 ## Reproducibility
 
@@ -315,7 +333,140 @@ resolved parameters, logical output, reference, definition version, and case ID.
 JSON APIs use the C numeric locale (`LC_NUMERIC=C`). Normalize backend results
 to the manifest's big-endian `result` order before evaluation.
 
+## Benchmark qubit routing
+
+Use {py:class}`~mqt.core.bench.routing.Routing` to test placement and routing on
+a hardware-efficient ansatz. Each layer of single-qubit rotations alternates
+with disjoint native entanglers. A random permutation hides the initial layout.
+The instance has a reference route instead of a sampled output, so it lives
+outside the measured benchmark catalog.
+
+Choose a device with a common single-qubit synthesis basis and an entangler on
+every edge of its placement graph. MQT Core uses the same site selection as
+target compilation, including readout and calibration restrictions. Keep the
+reference separate and give the compiler only the program and target.
+
+```{code-cell} ipython3
+import numpy as np
+from qiskit.quantum_info import Operator
+
+from mqt.core.bench.routing import Routing
+from mqt.core.mlir import (
+    CompilationOptions, CompilerTarget, MappingOptions, PayloadFormat,
+    PayloadSpecification, TargetEnvironment,
+)
+
+graph = CompilerTarget.Connectivity(
+    [(0, 1), (1, 2), (2, 3), (3, 4), (4, 5), (0, 5), (1, 4)]
+)
+target = CompilerTarget(
+    6,
+    connectivity=graph,
+    native_operations=CompilerTarget.NativeOperations([
+        CompilerTarget.OperationCapability("u", 1, 3),
+        CompilerTarget.OperationCapability("cx", 2, 0),
+        CompilerTarget.OperationCapability("gphase", 0, 1),
+    ]),
+)
+case = Routing(target, depth=16, seed=6, swaps=2)
+print(case.initial_layout, case.swaps)
+```
+
+The reference minimizes **inserted adjacent SWAPs** with free initial and final
+layouts. It preserves all gates and their order on each wire. Entry
+`initial_layout[i]` gives the site ID of program qubit `i`. For each triple
+`(n, a, b)` in `swaps`, exchange the contents of sites `a` and `b` after `n`
+source gates. Other routes can attain the same minimum.
+
+- With `swaps=0` (the default), a dependency chain spans all layers, as in
+  [QUEKO](https://arxiv.org/abs/2002.09783). The reference also attains the
+  minimum depth when every gate takes one time step.
+- For a positive cost, the placement graph must have at least three sites and no
+  triangles. Following the idea of ordered sections in
+  [QUBIKOS](https://arxiv.org/abs/2502.08839), each six-layer section contains
+  interactions AB, BC, AC in that order. No fixed layout fits all three on the
+  graph. Placing A, B, C along a path and exchanging A and B before AC suffices.
+  Consecutive sections share a wire between the last and first interactions, so
+  one exchange cannot serve two sections. Only the SWAP count is certified.
+
+### Check the compiled circuit
+
+Compare mapping settings on identical inputs. Before native lowering, count
+insertions and the extra layers over the source depth. Use the same graph with
+unrestricted gates only to export the intermediate SWAPs. Independently compile
+a fresh copy for the device and measure the native two-qubit count, two-qubit
+depth and total depth. Here CX is the only native two-qubit gate.
+
+```{code-cell} ipython3
+payload = PayloadSpecification(PayloadFormat("openqasm", "3.1"))
+env = TargetEnvironment(target, payload)
+intermediate = CompilerTarget(
+    6, connectivity=graph,
+    native_operations=CompilerTarget.NativeOperations.unrestricted(),
+)
+reference = Operator(case.generate().to_qiskit()).data
+print("Minimum SWAP count", len(case.swaps))
+rows = ["Trials  SWAPs  Extra layers  CX  Two-qubit depth  Total depth"]
+for trials, iterations in [(1, 1), (8, 2)]:
+    mapping = MappingOptions(trials=trials, iterations=iterations)
+    options = CompilationOptions(seed=7, mapping=mapping)
+    routed = case.generate().to_qco()
+    routed.run_pass_pipeline(
+        "mqt-target-prepare", target_environment=env, options=options
+    )
+    routed.run_pass_pipeline(
+        f"place-and-route{{ntrials={trials} niterations={iterations}}}",
+        options=options, preserve_layout=True,
+    )
+    mapped = routed.to_qiskit(target=intermediate)
+    inserted = mapped.count_ops().get("swap", 0)
+    extra = mapped.depth() - case.depth
+
+    full = case.generate().to_qco()
+    full.compile_for_target(env, options=options)
+    circuit = full.to_qiskit(target=target)
+    for result in (mapped, circuit):
+        actual = Operator.from_circuit(result).data
+        np.testing.assert_allclose(actual, reference, rtol=0, atol=1e-10)
+    depth_2q = circuit.depth(filter_function=lambda gate: len(gate.qubits) == 2)
+    rows.append(
+        f"{trials:6} {inserted:6} {extra:13} {circuit.count_ops()['cx']:3}"
+        f" {depth_2q:16} {circuit.depth():12}"
+    )
+print(*rows, sep="\n")
+```
+
+Synthesis can absorb exchanges and change the interactions. Fewer inserted SWAPs
+can therefore coincide with more CX gates. Check the same settings on your
+application before choosing one. For a small case with a separate native bound,
+set `depth=2` and `swaps=0` on this target. Each disjoint CX can entangle its
+pair on a suitable product input. Any equivalent unitary must touch those qubits
+with at least one two-qubit gate per pair, even with a free output permutation.
+The source attains that count.
+
+For replay, save the target, depth, seed and requested SWAP count with the MQT
+Core version. Save the source program and reference route separately for
+comparisons across versions.
+
 ## Benchmark families
+
+### Deutsch–Jozsa
+
+The `dj` benchmark uses an affine Boolean oracle
+$f(x)=(a\cdot x)\bmod 2 \oplus b$. Set `mask` to a binary string $a$ of
+1–1,000,000 bits and `offset` to the Boolean $b$ (default `False`). An all-zero
+mask gives a constant oracle. Any other mask gives a balanced oracle that
+computes the parity of the selected input bits, optionally inverted. The circuit
+uses one extra qubit for the oracle. The measured input register always returns
+the mask in an ideal run.
+
+```{code-cell} ipython3
+from mqt.core.bench import dj
+
+balanced = dj.DJ(dj.Options(mask="110"))
+counts = {"110": 90, "000": 10}
+print(f"Fraction of shots returning the mask: {balanced.evaluate(counts).success_probability:.0%}")
+```
 
 ### Fan-out
 
@@ -353,6 +504,29 @@ assert benchmark.output.width == 4
 assert benchmark.probability("0000") == 0.125
 assert benchmark.probability("0011") == 0.0625
 assert benchmark.generate().is_valid
+```
+
+### GHZ state preparation
+
+The `ghz` family prepares an equal superposition of the all-zero and all-one
+states. Choose `linear` for a chain of CNOTs or `star` to connect the first
+qubit directly to all remaining qubits.
+
+The `measurement_based` option uses only nearest-neighbor gates on a line. Each
+interior odd qubit records whether its two even neighbors differ. The circuit
+measures these parities and uses their running XOR to align each even qubit with
+qubit zero. It then entangles each odd qubit with its left neighbor. Only the
+final measurements contribute to the score.
+
+In the Z basis, the all-zero and all-one strings each have probability one half.
+In the X basis, the outcomes are uniform over strings with even parity.
+
+```{code-cell} ipython3
+from mqt.core.bench import ghz
+from mqt.core.mlir import sample
+
+state = ghz.GHZ(ghz.Options(qubits=5, topology=ghz.Topology.MEASUREMENT_BASED))
+print(sample(state.generate(), shots=1024, seed=17))
 ```
 
 ### Grover search with weak measurement
@@ -404,11 +578,11 @@ $T|+\rangle$.
 
 Set `levels` to a positive integer (default 1). The first level uses ideal
 rotations; higher levels consume lower-level output states through Clifford
-gates and measurement feedback. Resetting and reusing workspace requires
-`5 * levels` qubits, while each shot executes `15**levels` leaf rotations. The
-qubit count must fit signed 64-bit circuit dimensions. Generation, compilation,
-and execution remain subject to available resources and backend limits; backends
-that inline function calls can expand the circuit exponentially.
+gates and measurement feedback. Each level resets and reuses five qubits. The
+circuit uses `5 * levels` qubits. Each shot executes `15**levels` leaf
+rotations. The qubit count must fit signed 64-bit circuit dimensions.
+Generation, compilation and execution remain subject to available resources and
+backend limits. Inlining function calls can expand the circuit exponentially.
 
 The two-bit `result` reports any rejected block in bit 1 and a failed root-state
 check in bit 0. The root check applies $T$ then $H$ before measurement. Ideal
@@ -431,6 +605,61 @@ print(direct_counts)
 ```
 
 For device execution, see {doc}`qdmi/ddsim_device`.
+
+### Measurement-based quantum computation
+
+The `mbqc` family rotates one logical qubit by measuring a linear cluster of $n$
+qubits. Set `qubits` to at least five. The first four measurements implement the
+rotation described by
+[Raussendorf, Browne, and Briegel](https://arxiv.org/abs/quant-ph/0301052).
+Each additional cluster qubit adds one adaptive measurement that implements
+$H R_Z(\pi/4)$, following the
+[quantum wire construction](https://arxiv.org/abs/1605.08053).
+The target rotation is
+
+```{math}
+U_n = \bigl(H R_Z(\pi/4)\bigr)^{n-5} R_X(\zeta) R_Z(\eta) R_X(\xi),
+\qquad (\xi,\eta,\zeta)=(\pi/4,\pi/3,\pi/6).
+```
+
+The first qubit starts in $|+i\rangle=(|0\rangle+i|1\rangle)/\sqrt{2}$ and the
+others in $|+\rangle$. A CZ gate entangles each neighboring pair. The circuit
+measures the first $n-1$ qubits in order in the basis
+$(|0\rangle\pm e^{i\varphi}|1\rangle)/\sqrt{2}$, where the plus sign gives
+outcome zero. For outcomes $s_1,\ldots,s_4$, the first four angles are
+
+```{math}
+\varphi_1=0,\quad
+\varphi_2=-(-1)^{s_1}\xi,\quad
+\varphi_3=-(-1)^{s_2}\eta,\quad
+\varphi_4=-(-1)^{s_1\oplus s_3}\zeta.
+```
+
+After these measurements, two bits track the pending Pauli corrections,
+$x=s_2\oplus s_4$ and $z=s_1\oplus s_3$. Each additional measurement uses the
+current $x$ to choose its angle and the outcome $s$ to update both bits.
+
+```{math}
+\varphi=-(-1)^x\pi/4,\qquad (x,z)\leftarrow(z\oplus s,x).
+```
+
+On the last qubit, the circuit applies $X$ if $x=1$ and then $Z$ if $z=1$. To
+check the corrected state $U_n|+i\rangle$, it undoes the rotation and measures
+in the Y basis. Only this last measurement contributes to the one-bit `result`.
+Ideal execution returns `0` for every combination of earlier outcomes.
+
+The qubit count must fit a signed 64-bit circuit dimension. For `jeff` export,
+it must fit a signed 32-bit loop bound.
+
+```{code-cell} ipython3
+from mqt.core.bench import mbqc
+from mqt.core.mlir import sample
+
+rotation = mbqc.MBQC(mbqc.Options(qubits=8))
+counts = sample(rotation.generate(), shots=128, seed=17)
+assert counts == {"0": 128}
+print(counts)
+```
 
 ### Modular multiplier
 
@@ -550,13 +779,8 @@ C=\sum_{j=0}^{n-1}\frac{1-Z_jZ_{(j+1)\bmod n}}{2},\qquad B=\sum_{j=0}^{n-1} X_j.
 
 Set `qubits` to at least three and `depth` to the number of layers, which
 defaults to one. For depth $d$, the generated program takes two arrays of $d$
-angles in radians: `gammas` and `betas`. The manifest and case ID identify this
-circuit template. Record the bound angles separately to reproduce a run. The
-benchmark does not run an optimizer. QC and binary `jeff` both preserve the
-named inputs, so either can store a reusable template. Bind the angles before
-execution. For Qiskit export, first call
-{py:meth}`~mqt.core.mlir.QCOProgram.unroll_quantum_loops` to resolve
-loop-indexed qubits.
+angles in radians: `gammas` and `betas`. The benchmark does not run an
+optimizer.
 
 The verification reference reports the shot-weighted mean cut and its ratio to
 the cycle's maximum cut, $n-(n\bmod 2)$. These scores measure solution quality,
@@ -575,8 +799,7 @@ from mqt.core.mlir import sample
 
 benchmark = qaoa.QAOA(qaoa.Options(qubits=4))
 template = benchmark.generate()
-program = template.copy()
-program.bind_parameters({"gammas": [np.pi / 4], "betas": [np.pi / 8]})
+program = template.bind_parameters({"gammas": [np.pi / 4], "betas": [np.pi / 8]}, copy=True)
 counts = sample(program, shots=1024, seed=17)
 evaluation = benchmark.evaluate(counts)
 print(f"Mean cut: {evaluation.mean_cut:.3f} of 4 edges")
@@ -637,23 +860,22 @@ following the
 [iterative phase-estimation construction](https://arxiv.org/abs/quant-ph/0610214).
 The controlled unitary powers extract information about the eigenphase, while
 the feedback implements a semiclassical inverse QFT. At eight-bit precision MQT
-Core's two methods use nine and two qubits, respectively.
+Core's two methods use nine and two qubits, respectively. `sample` returns the
+bits in program order even when the device measures them in a different order.
 
 ```{code-cell} ipython3
 from fractions import Fraction
 
 from mqt.core.bench import qpe
-from mqt.core.mlir import compile_program, submit_program
+from mqt.core.mlir import sample
 from mqt.core.qdmi import open_ddsim_device
 
 device = open_ddsim_device(9)
 for method in (qpe.Method.STANDARD, qpe.Method.ITERATIVE):
     phase_estimation = qpe.QPE(qpe.Options(precision=8, phase=Fraction(3, 8), method=method))
-    compiled = compile_program(phase_estimation.generate(), target=device)
-    job = submit_program(compiled, target=device, num_shots=64, seed=17)
-    job.wait()
-    assert job.get_counts() == {"01100000": 64}
-    assert phase_estimation.evaluate(job.get_counts()).total_variation_distance < 1e-12
+    counts = sample(phase_estimation.generate(), target=device, shots=64, seed=17)
+    assert counts == {"01100000": 64}
+    assert phase_estimation.evaluate(counts).total_variation_distance < 1e-12
 ```
 
 A phase such as $1/3$ lies between eight-bit estimates, giving a distribution
@@ -662,10 +884,8 @@ analytic reference; finite samples generally have nonzero distance.
 
 ```{code-cell} ipython3
 approximate = qpe.QPE(qpe.Options(precision=8, phase=Fraction(1, 3), method=qpe.Method.ITERATIVE))
-compiled = compile_program(approximate.generate(), target=device)
-job = submit_program(compiled, target=device, num_shots=4096, seed=17)
-job.wait()
-evaluation = approximate.evaluate(job.get_counts())
+counts = sample(approximate.generate(), target=device, shots=4096, seed=17)
+evaluation = approximate.evaluate(counts)
 assert evaluation.total_variation_distance < 0.08
 print(f"Total variation distance: {evaluation.total_variation_distance:.3f}")
 ```
@@ -759,6 +979,40 @@ many qubits. See {doc}`mlir/target_compilation` for device and control-flow
 limits. The benchmark models an ideal adaptive circuit without physical noise or
 error correction.
 
+### Ripple-carry addition
+
+The `ripple-carry-adder` family adds two big-endian binary operands in place.
+Give `addend` and `accumulator` the same width $n$, from 1 to 1,000,000 bits.
+Leading zeros count toward the width. For long alternating operands, the
+generator stores the input bits in a constant and uses a loop to apply the
+initial X gates. The measured result contains the sum, with any carry-out as its
+most significant bit. The analytical reference assigns probability one to that
+bitstring.
+
+| `kind`  | Carry behavior                               | CDKM qubits | VBE qubits |
+| ------- | -------------------------------------------- | ----------- | ---------- |
+| `full`  | Accepts `carry_in` and returns carry-out     | $2n+2$      | $3n+1$     |
+| `half`  | Starts with zero carry and returns carry-out | $2n+2$      | $3n$       |
+| `fixed` | Starts with zero carry and returns $n$ bits  | $2n+1$      | $3n-1$     |
+
+The default is a full Cuccaro–Draper–Kutin–Moulton (CDKM) adder. Set `method` to
+`vbe` in JSON to use the Vedral–Barenco–Ekert circuit instead.
+
+The example adds $3 + 4$ with an incoming carry of one. The fourth output bit
+holds the carry-out, so the expected sum is `1000`. The sample counts below
+contain eight correct results in ten shots.
+
+```{code-cell} ipython3
+from mqt.core.bench import ripple_carry_adder
+
+adder = ripple_carry_adder.RippleCarryAdder(
+    ripple_carry_adder.Options(addend="011", accumulator="100", carry_in=True)
+)
+print(f"Expected sum = {adder.expected_result}")
+score = adder.evaluate({"1000": 8, "0000": 2})
+print(f"Success probability = {score.success_probability:.0%}")
+```
+
 ### Shor order finding
 
 The `shor` family implements the semiclassical circuit in Sections 2.3–2.4 of
@@ -768,7 +1022,7 @@ $1 < \mathtt{base} < \mathtt{number}$ (default 2) define an instance. Prime
 moduli are valid. For an $n$-bit modulus, the circuit uses $2n+3$ qubits and
 returns $2n$ phase bits. One query qubit is measured, reset, and reused across
 those bits; the remaining qubits hold the modular-arithmetic registers and
-workspace. A round whose modular multiplier is one still measures and resets the
+ancillas. A round whose modular multiplier is one still measures and resets the
 query qubit. It can skip the modular arithmetic for that round.
 
 ```{code-cell} ipython3
@@ -786,6 +1040,132 @@ distribution, TVD, or Hellinger fidelity. An unsuccessful phase is valid data;
 invalid outcomes and empty counts are rejected. The input limit bounds classical
 recovery, not simulation cost. See {doc}`getting_started` for phase
 interpretation, execution, and the callback-based factoring workflow.
+
+### Simon's algorithm
+
+Set `hidden_bitstring` to a nonzero binary string $s$ of length $n$ (1–1075).
+The `simon` benchmark interleaves each input qubit with its corresponding output
+qubit. Its oracle maps $x$ and $x\oplus s$ to the same value. Measuring the
+input register gives each string $y$ with $y\cdot s=0\bmod 2$ probability
+$2^{1-n}$. All other outcomes have probability zero. At $n=1075$, the nonzero
+probability is $2^{-1074}$, the smallest positive value representable in double
+precision.
+
+Qubit zero corresponds to the rightmost bit of `hidden_bitstring`. The oracle
+uses the lowest-index qubit whose period bit is one as its control. For $s=011$,
+the two rightmost bits of each measured string must agree.
+
+```{code-cell} ipython3
+from mqt.core.bench import simon
+
+period = simon.Simon(simon.Options(hidden_bitstring="011"))
+for k in range(8):
+    outcome = f"{k:03b}"
+    if probability := period.probability(outcome):
+        print(outcome, probability)
+```
+
+### Syndrome measurement and correction
+
+The `syndrome-measurement-and-correction` family encodes half of a Bell pair in
+a [bit-flip repetition code](https://arxiv.org/abs/1907.11157). Set
+`data_qubits` to an odd number $n=2t+1$ of at least three. Starting at qubit
+zero, the circuit flips each data qubit with probability $1/2$ until it has
+flipped $t$ qubits or visited all $n$.
+
+One round of ideal $ZZ$ measurements on
+[adjacent pairs](https://arxiv.org/abs/2308.08909) gives the syndrome. Starting
+with zero, the cumulative parities of the syndrome bits form either the error
+pattern or its complement. The decoder counts ones as it computes each parity.
+If more than $t$ parities are one, it uses the complement. It applies $X$ to
+each qubit in the resulting error pattern.
+
+The circuit undoes the encoding and Bell preparation. The one-bit `result` is
+`0` if the reference and all data qubits measure zero, as they do in ideal
+execution. The [Bell pair check](https://arxiv.org/abs/quant-ph/9604034) detects
+logical phase flips, but the code corrects only bit flips.
+
+The circuit uses $n$ data qubits, $n$ qubits for error injection, $n-1$ syndrome
+ancillas, and one reference qubit. The total of $3n$ qubits must fit an unsigned
+64-bit integer. For `jeff` export, $n$ must fit a signed 32-bit loop bound.
+
+```{code-cell} ipython3
+from mqt.core.bench import syndrome_measurement_and_correction
+from mqt.core.mlir import sample
+
+recovery = syndrome_measurement_and_correction.SyndromeMeasurementAndCorrection(
+    syndrome_measurement_and_correction.Options(data_qubits=5)
+)
+counts = sample(recovery.generate(), shots=128, seed=17)
+assert counts == {"0": 128}
+print(counts)
+```
+
+### VQE ansatz
+
+The `vqe-ansatz` family prepares trial states for the
+{term}`variational quantum eigensolver <VQE>` introduced by
+[Peruzzo et al.](https://arxiv.org/html/1304.3061). You choose the Hamiltonian
+and optimizer.
+
+Set `qubits` to the number of qubits $n$ and `depth` to the number of CNOT
+layers $d$. Both must be positive. The default depth is one. Starting from
+$|0\rangle^{\otimes n}$, the circuit applies a rotation layer, then repeats a
+CNOT layer and a rotation layer $d$ times before measurement.
+
+Choose a `rotation` sequence for every qubit. The default `ry` keeps the
+amplitudes real. Use `rx` for X rotations or `ry_rz` to add a phase after each Y
+rotation, as in Qiskit's
+[EfficientSU2](https://quantum.cloud.ibm.com/docs/en/api/qiskit/qiskit.circuit.library.efficient_su2).
+The Euler sequence `rz_ry_rz` can express any single-qubit rotation, as in
+PennyLane's
+[Rot](https://docs.pennylane.ai/en/stable/code/api/pennylane.Rot.html).
+
+The `entanglement` patterns follow
+[Qiskit's gate order](https://quantum.cloud.ibm.com/docs/en/api/qiskit/qiskit.circuit.library.n_local).
+For one qubit all patterns omit CNOTs. For two qubits all apply one CNOT from
+qubit zero to qubit one.
+
+| Pattern            | CNOT order                                                              |
+| ------------------ | ----------------------------------------------------------------------- |
+| `linear` (default) | Apply $q \to q+1$ in ascending order of $q$.                            |
+| `reverse_linear`   | Apply the same gates in descending order of $q$.                        |
+| `circular`         | Apply $n-1 \to 0$ before the linear chain.                              |
+| `pairwise`         | Apply the linear chain's even controls first, then its odd controls.    |
+| `full`             | Apply every $q \to r$ with $q < r$, ordered by control and then target. |
+
+The `full` and `reverse_linear` patterns implement the same unitary with
+$n(n-1)/2$ and $n-1$ CNOTs per layer, respectively. Use them to compare how a
+compiler handles dense and nearest-neighbor circuits.
+
+For $k$ rotations per qubit, bind $n k (d+1)$ angles in radians to `thetas`.
+Order them by layer, then by rotation in the sequence, then by qubit. For
+example, the following circuit prepares $(|00\rangle + i|11\rangle)/\sqrt{2}$ up
+to a global phase. This is a ground state of $H = -X\otimes Y - Z\otimes Z$ with
+energy $-2$.
+
+```{code-cell} ipython3
+import numpy as np
+
+from mqt.core.bench import vqe_ansatz
+from mqt.core.mlir import expectation_values
+
+options = vqe_ansatz.Options(qubits=2, rotation=vqe_ansatz.Rotation.RY_RZ)
+ansatz = vqe_ansatz.VQEAnsatz(options)
+template = ansatz.generate()
+angles = np.zeros((options.depth + 1, 2, options.qubits))
+angles[0, 0, 0] = np.pi / 2  # First layer, Y rotation on qubit 0
+angles[1, 1, 1] = np.pi / 2  # Final layer, Z rotation on qubit 1
+program = template.bind_parameters({"thetas": angles.ravel()}, copy=True)
+hamiltonian = {"XY": -1.0, "ZZ": -1.0}
+energy, = expectation_values(program, [hamiltonian])
+print(f"Energy: {energy:.3f}")
+```
+
+Use the same template for each optimizer step. Record the Hamiltonian alongside
+the bound angles to reproduce the energy. The angle count must fit a signed
+64-bit circuit dimension. For `jeff` export, array lengths must fit signed
+32-bit integers.
 
 ### W-state preparation
 

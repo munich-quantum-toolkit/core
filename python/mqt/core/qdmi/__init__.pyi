@@ -71,20 +71,6 @@ class Session:
     def get_device(self, device_id: str) -> Device:
         """Find a device by stable ID within this session."""
 
-def open_device(
-    device_id: str,
-    *,
-    driver_path: str | bytes | os.PathLike[str | bytes] | None = None,
-    token: str | None = None,
-    auth_file: str | bytes | os.PathLike[str | bytes] | None = None,
-    auth_url: str | None = None,
-    username: str | None = None,
-    password: str | None = None,
-    project_id: str | None = None,
-    custom_parameters: Mapping[CustomSessionParameter, str] | None = None,
-) -> Device:
-    """Open a client-visible device by stable ID in a fresh session."""
-
 def open_ddsim_device(num_qubits: int | None = None) -> Device:
     """Open an independent DDSIM session through the builtin QDMI driver.
 
@@ -95,9 +81,6 @@ def open_ddsim_device(num_qubits: int | None = None) -> Device:
     Returns:
         The opened DDSIM device.
     """
-
-def device_ids() -> list[str]:
-    """Return the stable IDs visible to a fresh QDMI driver session."""
 
 class Job:
     """A job represents a submitted quantum program execution."""
@@ -209,6 +192,10 @@ class Job:
         """Returns an indexed result as exact bytes."""
 
     @property
+    def reservation_id(self) -> str:
+        """The effective provider reservation ID for the job."""
+
+    @property
     def seed(self) -> int:
         """The explicit base seed of the job."""
 
@@ -224,6 +211,8 @@ class Job:
     def __eq__(self, arg: object, /) -> bool: ...
     @override
     def __ne__(self, arg: object, /) -> bool: ...
+    @override
+    def __hash__(self) -> int: ...
 
     class Status(enum.Enum):
         """Enumeration of job status."""
@@ -260,6 +249,8 @@ class ProgramFormat(enum.Enum):
     QPY = 7
 
     IQM_JSON = 8
+
+    QUIL = 10
 
     CUSTOM1 = 999999995
 
@@ -298,6 +289,17 @@ class CustomProperty(enum.Enum):
     CUSTOM4 = 4
 
     CUSTOM5 = 5
+
+class JobParameterSupport:
+    """Optional job parameters accepted in this device session."""
+
+    @property
+    def seed(self) -> bool:
+        """Whether jobs accept a simulator seed."""
+
+    @property
+    def reservation_id(self) -> bool:
+        """Whether jobs accept a provider reservation ID."""
 
 class Device:
     """A device represents a quantum device with its properties and capabilities."""
@@ -375,8 +377,8 @@ class Device:
     def supported_program_formats(self) -> list[ProgramFormat]:
         """Returns the list of program formats supported by the device."""
 
-    def supports_seed(self) -> bool:
-        """Check whether jobs in this session accept a simulator seed."""
+    def job_parameter_support(self) -> JobParameterSupport:
+        """Check optional job parameters without submitting a job."""
 
     def child_devices(self) -> list[Device]:
         """Returns the direct child devices managed by this device."""
@@ -416,6 +418,7 @@ class Device:
         num_shots: int | None = None,
         *,
         seed: int | None = None,
+        reservation_id: str | None = None,
         custom_parameters: Mapping[CustomJobParameter, str | bool | int | float | bytes] | None = None,
     ) -> Job:
         """Submit one program or an ordered list with common parameters."""
@@ -427,6 +430,7 @@ class Device:
         num_shots: int | None = None,
         *,
         seed: int | None = None,
+        reservation_id: str | None = None,
         custom_parameters: Mapping[CustomJobParameter, str | bool | int | float | bytes] | None = None,
     ) -> Job | None:
         """Return no job only when the device rejects the program before submission."""
@@ -438,6 +442,8 @@ class Device:
     def __eq__(self, arg: object, /) -> bool: ...
     @override
     def __ne__(self, arg: object, /) -> bool: ...
+    @override
+    def __hash__(self) -> int: ...
 
     class Site:
         """A site represents a potential qubit location on a quantum device."""
@@ -506,6 +512,8 @@ class Device:
         def __eq__(self, arg: object, /) -> bool: ...
         @override
         def __ne__(self, arg: object, /) -> bool: ...
+        @override
+        def __hash__(self) -> int: ...
 
     class Operation:
         """An operation represents a quantum operation that can be performed on a quantum device."""
@@ -614,3 +622,5 @@ class Device:
         def __eq__(self, arg: object, /) -> bool: ...
         @override
         def __ne__(self, arg: object, /) -> bool: ...
+        @override
+        def __hash__(self) -> int: ...

@@ -15,7 +15,7 @@
 #include "qdmi/QDMI.hpp"
 #include "qdmi/common/Common.hpp"
 
-#include "QDMIContext.h"
+#include "Checks.h"
 #include "QDMIReadout.h"
 
 #include "qdmi/constants.h"
@@ -37,12 +37,7 @@
 #include <string>
 #include <utility>
 
-template <class T> static T unwrap(llvm::Expected<T> value) {
-  if (!value) {
-    throw std::runtime_error(llvm::toString(value.takeError()));
-  }
-  return std::move(*value);
-}
+using mqt::runtime::unwrap;
 
 static std::optional<QDMI_Program_Format> selectFormat(llvm::StringRef format) {
   if (format.empty() || format == "auto") {
@@ -82,9 +77,9 @@ void executeMQTCUDAQRequestV1(const MQT_CUDAQ_Request* input, void* context,
       files = rest;
     }
   });
-  auto device = unwrap(qdmi::builtin_driver::openDevice(request.device));
-  auto target = unwrap(mlir::targetEnvironmentFromDevice(device, selected));
-  const mqt::runtime::Context session(std::move(device), std::move(target));
+  const auto device = unwrap(qdmi::builtin_driver::openDevice(request.device));
+  const auto target =
+      unwrap(mlir::targetEnvironmentFromDevice(device, selected));
   llvm::SmallVector<mlir::CompiledProgram, 1> compiled;
   llvm::SmallVector<const mlir::CompiledProgram*, 1> programs;
   const auto count = request.programCount;
@@ -99,9 +94,8 @@ void executeMQTCUDAQRequestV1(const MQT_CUDAQ_Request* input, void* context,
     }
     auto quake = unwrap(
         mlir::QCProgram::fromQuakeString({source.data, source.size}, compiler));
-    const auto& program =
-        compiled.emplace_back(unwrap(mlir::CompiledProgram::compile(
-            std::move(quake), session.environment())));
+    const auto& program = compiled.emplace_back(
+        unwrap(mlir::CompiledProgram::compile(std::move(quake), target)));
     if (!program.resultWidth()) {
       throw std::runtime_error("CUDA-Q kernels require binary QDMI results.");
     }
@@ -128,21 +122,15 @@ void executeMQTCUDAQRequestV1(const MQT_CUDAQ_Request* input, void* context,
       }
     }
   });
-  if (auto batch = unwrap(session.trySubmit(programs, parameters))) {
+  // A provider can decline a batch and still accept its programs one by one.
+  if (auto batch = unwrap(
+          mlir::trySubmitPrograms(device, programs, parameters, &target))) {
     jobs.push_back(std::move(*batch));
   } else {
-    constexpr auto declined =
-        "Device declined the compiled program before submission";
-    if (count == 1) {
-      throw std::runtime_error(declined);
-    }
     jobs.reserve(count);
     for (const auto* program : programs) {
-      auto job = unwrap(session.trySubmit({program}, parameters));
-      if (!job) {
-        throw std::runtime_error(declined);
-      }
-      jobs.push_back(std::move(*job));
+      jobs.push_back(
+          unwrap(mlir::submitProgram(device, *program, parameters, &target)));
     }
   }
 

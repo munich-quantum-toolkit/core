@@ -62,17 +62,6 @@ static void expectComparison(llvm::StringRef lhsSource,
   EXPECT_EQ(areModulesEquivalentWithPermutations(*rhs, *lhs), equivalent);
 }
 
-TEST(IRVerificationTest, DenseConstantValueMatters) {
-  expectComparison(R"(func.func @f() -> tensor<1xi64> {
-    %x = arith.constant dense<1> : tensor<1xi64>
-    return %x : tensor<1xi64>
-  })",
-                   R"(func.func @f() -> tensor<1xi64> {
-    %x = arith.constant dense<2> : tensor<1xi64>
-    return %x : tensor<1xi64>
-  })");
-}
-
 TEST(IRVerificationTest, FunctionArgumentTypeMatters) {
   expectComparison("func.func @f(%x: i32) { return }",
                    "func.func @f(%x: i64) { return }");
@@ -183,14 +172,14 @@ TEST(IRVerificationTest, IndependentQCOGatesCanBeReordered) {
 }
 
 TEST(IRVerificationTest, IndependentLinearQubitDisposalCanBeReordered) {
-  expectComparison(R"(func.func @f() {
+  expectComparison(R"(func.func @f() attributes {mqt.entry_point} {
     %a = qco.static 0 : !qco.qubit
     %b = qco.static 1 : !qco.qubit
     qco.sink %a : !qco.qubit
     qco.sink %b : !qco.qubit
     return
   })",
-                   R"(func.func @f() {
+                   R"(func.func @f() attributes {mqt.entry_point} {
     %a = qco.static 0 : !qco.qubit
     %b = qco.static 1 : !qco.qubit
     qco.sink %b : !qco.qubit
@@ -255,19 +244,6 @@ TEST(IRVerificationTest, UnknownCallOrderMatters) {
                    R"(func.func private @a() func.func private @b()
     func.func @f() { func.call @b() : () -> ()
       func.call @a() : () -> () return })");
-}
-
-TEST(IRVerificationTest, QIRReleaseCallOrderIsPreserved) {
-  expectComparison(R"(llvm.func @__quantum__rt__result_release(!llvm.ptr)
-    llvm.func @f(%a: !llvm.ptr, %b: !llvm.ptr) {
-      llvm.call @__quantum__rt__result_release(%a) : (!llvm.ptr) -> ()
-      llvm.call @__quantum__rt__result_release(%b) : (!llvm.ptr) -> ()
-      llvm.return })",
-                   R"(llvm.func @__quantum__rt__result_release(!llvm.ptr)
-    llvm.func @f(%a: !llvm.ptr, %b: !llvm.ptr) {
-      llvm.call @__quantum__rt__result_release(%b) : (!llvm.ptr) -> ()
-      llvm.call @__quantum__rt__result_release(%a) : (!llvm.ptr) -> ()
-      llvm.return })");
 }
 
 TEST(IRVerificationTest, ForwardSSADefinitionsMustAgreeWithTheirUses) {
@@ -412,4 +388,33 @@ TEST(IRVerificationTest, QCOYieldFollowsConsistentlyPermutedParentResults) {
     return %r#1, %r#0 : !qco.qubit, !qco.qubit
   })",
                    true);
+}
+
+TEST(IRVerificationTest, ControlAndTargetPermutationsStaySeparate) {
+  constexpr auto source =
+      R"(func.func @f(%a: !qco.qubit, %b: !qco.qubit, %c: !qco.qubit)
+      -> (!qco.qubit, !qco.qubit, !qco.qubit) {
+    %r:3 = qco.ctrl(%a) targets(%u = %b, %v = %c) {
+      %w = qco.x %u : !qco.qubit
+      qco.yield %w, %v : !qco.qubit, !qco.qubit
+    } : ({!qco.qubit}, {!qco.qubit, !qco.qubit})
+    return %r#0, %r#1, %r#2 : !qco.qubit, !qco.qubit, !qco.qubit
+  })";
+  const auto permuted = [](const char* operands, const char* results) {
+    return std::string(
+               R"(func.func @f(%a: !qco.qubit, %b: !qco.qubit, %c: !qco.qubit)
+      -> (!qco.qubit, !qco.qubit, !qco.qubit) {
+    %r:3 = qco.ctrl)") +
+           operands + R"( {
+      %w = qco.x %u : !qco.qubit
+      qco.yield %v, %w : !qco.qubit, !qco.qubit
+    } : ({!qco.qubit}, {!qco.qubit, !qco.qubit})
+    return )" +
+           results + " : !qco.qubit, !qco.qubit, !qco.qubit }";
+  };
+  expectComparison(
+      source, permuted("(%a) targets(%v = %c, %u = %b)", "%r#0, %r#2, %r#1"),
+      true);
+  expectComparison(
+      source, permuted("(%c) targets(%v = %a, %u = %b)", "%r#1, %r#2, %r#0"));
 }

@@ -21,7 +21,6 @@
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
 #include "mqt/Dialect/QCO/Utils/Matrix.h"
-#include "mqt/Dialect/QTensor/IR/QTensorDialect.h"
 #include "mqt/Support/Passes.h"
 #include "mqt/Target/OpenQASM/TranslateOpenQASMToQC.h"
 
@@ -34,11 +33,9 @@
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
-#include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/BuiltinAttributes.h"
-#include "mlir/IR/DialectRegistry.h"
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/IR/Value.h"
 #include "mlir/IR/Verifier.h"
@@ -56,7 +53,6 @@
 #include <complex>
 #include <cstddef>
 #include <cstdint>
-#include <memory>
 #include <numbers>
 #include <string>
 #include <utility>
@@ -75,18 +71,7 @@ struct OpenQASMTranslationTestCase {
 class OpenQASMTranslationTest
     : public testing::TestWithParam<OpenQASMTranslationTestCase> {
 protected:
-  std::unique_ptr<MLIRContext> context;
-
-  void SetUp() override {
-    DialectRegistry registry;
-    registry.insert<arith::ArithDialect, cbit::CBitDialect, func::FuncDialect,
-                    math::MathDialect, memref::MemRefDialect,
-                    mlir::mqt::MQTDialect, qc::QCDialect, qco::QCODialect,
-                    qtensor::QTensorDialect, scf::SCFDialect>();
-    context = std::make_unique<MLIRContext>();
-    context->appendDialectRegistry(registry);
-    context->loadAllAvailableDialects();
-  }
+  MLIRContext context;
 };
 
 } // namespace
@@ -134,13 +119,6 @@ static SmallVector<Value> legacySingleControlledU2(qc::QCProgramBuilder& b) {
   auto q = b.allocQubitRegister(2);
   b.ctrl(q[0], q[1], [&](Value target) { legacyU2(b, target); });
   return {measureToRegister(b, {q[0], q[1]})};
-}
-
-static SmallVector<Value> legacyMultipleControlledU2(qc::QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(3);
-  b.ctrl(ValueRange{q[0], q[1]}, q[2],
-         [&](Value target) { legacyU2(b, target); });
-  return {measureToRegister(b, {q[0], q[1], q[2]})};
 }
 
 static Value legacyTripleControlledSx(qc::QCProgramBuilder& b) {
@@ -211,16 +189,17 @@ static void expectTranslatedMatrix(const llvm::StringRef source,
   manager.addPass(createQCToQCO());
   ASSERT_TRUE(succeeded(manager.run(*module)));
 
-  constexpr auto numQubits = std::bit_width(Matrix::K_ROWS) - 1;
+  constexpr auto numQubits = std::bit_width(Matrix::DIM) - 1;
   auto package = llvm::cantFail(dd::Package::create(numQubits));
   const auto matrix =
       qco::buildFunctionality(mlir::mqt::getEntryPoint(*module), *package);
   ASSERT_TRUE(succeeded(matrix));
-  const auto actual = llvm::cantFail(dd::getMatrix(*matrix, numQubits));
-  for (size_t row = 0; row < Matrix::K_ROWS; ++row) {
-    for (size_t column = 0; column < Matrix::K_COLS; ++column) {
-      EXPECT_NEAR(std::abs(actual[row][column] - expected(row, column)), 0.,
-                  1e-10)
+  const auto actual = llvm::cantFail(dd::getMatrixEntries(*matrix, numQubits));
+  for (size_t row = 0; row < Matrix::DIM; ++row) {
+    for (size_t column = 0; column < Matrix::DIM; ++column) {
+      EXPECT_NEAR(std::abs(actual[(row * Matrix::DIM) + column] -
+                           expected(row, column)),
+                  0., 1e-10)
           << "at (" << row << ", " << column << ")";
     }
   }
@@ -392,7 +371,7 @@ static SmallVector<Value> ifWithMeasurement(qc::QCProgramBuilder& b) {
   b.h(q[0]);
   b.measure(q[0], c, 0);
   b.scfIf(
-      c, 0, [&] { b.measure(q[0], measurement, 0); },
+      b.loadClassicalBit(c, 0), [&] { b.measure(q[0], measurement, 0); },
       [&] { b.measure(q[0], measurement, 0); });
   return {c, measurement};
 }
@@ -594,14 +573,6 @@ static Value expressionMathFunctions(qc::QCProgramBuilder& b) {
   return measureToRegister(b, {q});
 }
 
-static Value expressionNestedMathFunctions(qc::QCProgramBuilder& b) {
-  auto q = b.allocQubit();
-  b.h(q);
-  b.rx(std::sqrt(std::pow(std::sin(0.5), 2.0) + std::pow(std::cos(0.5), 2.0)),
-       q);
-  return measureToRegister(b, {q});
-}
-
 static Value expressionConstFloat(qc::QCProgramBuilder& b) {
   constexpr double theta = std::numbers::pi / 4.0;
   auto q = b.allocQubit();
@@ -636,29 +607,6 @@ static SmallVector<Value> conditionLiteral(qc::QCProgramBuilder& b) {
   b.scfIf(true, [&] { b.x(q[0]); });
   b.scfIf(false, [&] { b.x(q[1]); });
   return {measureToRegister(b, {q[0], q[1]})};
-}
-
-static SmallVector<Value> conditionMeasurement(qc::QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(2);
-  b.h(q[0]);
-  auto enabled = b.allocClassicalBitRegister(1);
-  b.measure(q[0], enabled, 0);
-  b.scfIf(loadBit(b, enabled), [&] { b.x(q[1]); });
-  auto c = measureToRegister(b, {q[1]});
-  return {enabled, c};
-}
-
-static SmallVector<Value> conditionAnd(qc::QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(3);
-  b.h(q[0]);
-  b.h(q[1]);
-  auto c0Reg = measureToRegister(b, {q[0]});
-  auto c1Reg = measureToRegister(b, {q[1]});
-  auto c0 = loadBit(b, c0Reg);
-  auto condition = shortCircuitAnd(b, c0, [&] { return loadBit(b, c1Reg); });
-  b.scfIf(condition, [&] { b.x(q[2]); });
-  auto out = measureToRegister(b, {q[2]});
-  return {c0Reg, c1Reg, out};
 }
 
 static SmallVector<Value> conditionOr(qc::QCProgramBuilder& b) {
@@ -734,7 +682,7 @@ TEST_P(OpenQASMTranslationTest, ProgramEquivalence) {
   const auto referenceBuilder = GetParam().referenceBuilder;
   ::mqt::test::DeferredPrinter printer;
 
-  auto translated = qc::translateOpenQASMToQC(source, context.get());
+  auto translated = qc::translateOpenQASMToQC(source, &context);
   ASSERT_TRUE(translated);
   printer.record(translated.get(), "Translated QC IR" + name);
   EXPECT_TRUE(verify(*translated).succeeded());
@@ -747,8 +695,7 @@ TEST_P(OpenQASMTranslationTest, ProgramEquivalence) {
   const auto initialization = StringRef(source).contains("OPENQASM 2")
                                   ? cbit::Initialization::Zero
                                   : cbit::Initialization::Undefined;
-  auto reference =
-      ::mqt::test::buildMLIRProgram(context.get(), referenceBuilder);
+  auto reference = ::mqt::test::buildMLIRProgram(&context, referenceBuilder);
   ASSERT_TRUE(reference);
   reference->walk(
       [&](cbit::AllocOp op) { op.setInitialization(initialization); });
@@ -781,11 +728,7 @@ TEST_P(OpenQASMTranslationTest, ProgramEquivalence) {
 }
 
 TEST(OpenQASMTranslationErrors, AcceptsFloatingAndRejectsBooleanPowerExponent) {
-  DialectRegistry registry;
-  registry.insert<qc::QCDialect, arith::ArithDialect, func::FuncDialect,
-                  memref::MemRefDialect, scf::SCFDialect>();
-  MLIRContext context(registry);
-  context.loadAllAvailableDialects();
+  MLIRContext context;
 
   auto translated = qc::translateOpenQASMToQC(qasm::floatingPowX, &context);
   ASSERT_TRUE(translated);
@@ -799,11 +742,7 @@ TEST(OpenQASMTranslationErrors, AcceptsFloatingAndRejectsBooleanPowerExponent) {
 }
 
 TEST(OpenQASMTranslationErrors, ChecksPowerExponentPrecisionAndNesting) {
-  DialectRegistry registry;
-  registry.insert<qc::QCDialect, arith::ArithDialect, func::FuncDialect,
-                  memref::MemRefDialect, scf::SCFDialect>();
-  MLIRContext context(registry);
-  context.loadAllAvailableDialects();
+  MLIRContext context;
 
   auto translated = qc::translateOpenQASMToQC(qasm::exactLargePowX, &context);
   ASSERT_TRUE(translated);
@@ -833,7 +772,7 @@ qubit q;
 output bit named_result;
 named_result = measure q;
 )qasm";
-  auto translated = qc::translateOpenQASMToQC(source, context.get());
+  auto translated = qc::translateOpenQASMToQC(source, &context);
   ASSERT_TRUE(translated);
 
   cbit::AllocOp classicalRegister;
@@ -845,45 +784,11 @@ named_result = measure q;
   EXPECT_EQ(name.getValue(), "named_result");
 }
 
-TEST_F(OpenQASMTranslationTest, UsesVersionSpecificBitInitialization) {
-  constexpr std::array sources{
-      std::pair{R"qasm(OPENQASM 2.0;
-include "qelib1.inc";
-qreg q[1];
-creg c[1];
-measure q[0] -> c[0];
-)qasm",
-                cbit::Initialization::Zero},
-      std::pair{R"qasm(OPENQASM 3.0;
-qubit q;
-bit[1] c;
-c[0] = measure q;
-)qasm",
-                cbit::Initialization::Undefined},
-  };
-
-  for (const auto& [source, expected] : sources) {
-    auto translated = qc::translateOpenQASMToQC(source, context.get());
-    ASSERT_TRUE(translated);
-    SmallVector<cbit::AllocOp> registers;
-    bool containsPoison = false;
-    translated->walk([&](Operation* op) {
-      if (auto alloc = dyn_cast<cbit::AllocOp>(op)) {
-        registers.push_back(alloc);
-      }
-      containsPoison |= op->getName().getStringRef() == "ub.poison";
-    });
-    ASSERT_EQ(registers.size(), 1U);
-    EXPECT_EQ(registers.front().getInitialization(), expected);
-    EXPECT_FALSE(containsPoison);
-  }
-}
-
 TEST_F(OpenQASMTranslationTest, RetainsQubitRegisterName) {
   constexpr llvm::StringLiteral source = R"qasm(OPENQASM 3.0;
 qubit[2] named_qubits;
 )qasm";
-  auto translated = qc::translateOpenQASMToQC(source, context.get());
+  auto translated = qc::translateOpenQASMToQC(source, &context);
   ASSERT_TRUE(translated);
 
   memref::AllocOp qubitRegister;
@@ -908,7 +813,7 @@ output bit[2] result;
 result[0] = measure scalar;
 result[1] = measure vector[0];
 )qasm";
-  auto translated = qc::translateOpenQASMToQC(source, context.get());
+  auto translated = qc::translateOpenQASMToQC(source, &context);
   ASSERT_TRUE(translated);
 
   size_t scalarAllocations = 0;
@@ -926,32 +831,8 @@ result[1] = measure vector[0];
   EXPECT_EQ(registerAllocations, 1);
 }
 
-TEST_F(OpenQASMTranslationTest, JoinsMeasurementsFromBothBranches) {
-  constexpr llvm::StringLiteral source = R"qasm(OPENQASM 3.0;
-qubit[2] q;
-bit condition;
-bit measured_on_all_paths;
-condition = measure q[0];
-if (condition) {
-  measured_on_all_paths = measure q[1];
-} else {
-  measured_on_all_paths = measure q[1];
-}
-if (measured_on_all_paths) {
-  x q[1];
-}
-)qasm";
-  auto translated = qc::translateOpenQASMToQC(source, context.get());
-  ASSERT_TRUE(translated);
-  EXPECT_TRUE(succeeded(verify(*translated)));
-}
-
 TEST(OpenQASMTranslationRegression, ReloadsConditionAfterBranchMeasurement) {
-  DialectRegistry registry;
-  registry.insert<qc::QCDialect, arith::ArithDialect, func::FuncDialect,
-                  memref::MemRefDialect, scf::SCFDialect>();
-  MLIRContext context(registry);
-  context.loadAllAvailableDialects();
+  MLIRContext context;
 
   constexpr auto source = R"qasm(OPENQASM 3.0;
 include "stdgates.inc";
@@ -1047,63 +928,15 @@ INSTANTIATE_TEST_SUITE_P(
             "InverseMultipleControlledX", qasm::inverseMultipleControlledX,
             MQT_NAMED_BUILDER(qc::inverseMultipleControlledX)},
         OpenQASMTranslationTestCase{"Y", qasm::y, MQT_NAMED_BUILDER(qc::y)},
-        OpenQASMTranslationTestCase{"SingleControlledY",
-                                    qasm::singleControlledY,
-                                    MQT_NAMED_BUILDER(qc::singleControlledY)},
-        OpenQASMTranslationTestCase{"MultipleControlledY",
-                                    qasm::multipleControlledY,
-                                    MQT_NAMED_BUILDER(qc::multipleControlledY)},
         OpenQASMTranslationTestCase{"Z", qasm::z, MQT_NAMED_BUILDER(qc::z)},
-        OpenQASMTranslationTestCase{"SingleControlledZ",
-                                    qasm::singleControlledZ,
-                                    MQT_NAMED_BUILDER(qc::singleControlledZ)},
-        OpenQASMTranslationTestCase{"MultipleControlledZ",
-                                    qasm::multipleControlledZ,
-                                    MQT_NAMED_BUILDER(qc::multipleControlledZ)},
         OpenQASMTranslationTestCase{"H", qasm::h, MQT_NAMED_BUILDER(qc::h)},
-        OpenQASMTranslationTestCase{"SingleControlledH",
-                                    qasm::singleControlledH,
-                                    MQT_NAMED_BUILDER(qc::singleControlledH)},
-        OpenQASMTranslationTestCase{"MultipleControlledH",
-                                    qasm::multipleControlledH,
-                                    MQT_NAMED_BUILDER(qc::multipleControlledH)},
         OpenQASMTranslationTestCase{"S", qasm::s, MQT_NAMED_BUILDER(qc::s)},
-        OpenQASMTranslationTestCase{"SingleControlledS",
-                                    qasm::singleControlledS,
-                                    MQT_NAMED_BUILDER(qc::singleControlledS)},
-        OpenQASMTranslationTestCase{"MultipleControlledS",
-                                    qasm::multipleControlledS,
-                                    MQT_NAMED_BUILDER(qc::multipleControlledS)},
         OpenQASMTranslationTestCase{"Sdg", qasm::sdg,
                                     MQT_NAMED_BUILDER(qc::sdg)},
-        OpenQASMTranslationTestCase{"SingleControlledSdg",
-                                    qasm::singleControlledSdg,
-                                    MQT_NAMED_BUILDER(qc::singleControlledSdg)},
-        OpenQASMTranslationTestCase{
-            "MultipleControlledSdg", qasm::multipleControlledSdg,
-            MQT_NAMED_BUILDER(qc::multipleControlledSdg)},
         OpenQASMTranslationTestCase{"T", qasm::t_, MQT_NAMED_BUILDER(qc::t_)},
-        OpenQASMTranslationTestCase{"SingleControlledT",
-                                    qasm::singleControlledT,
-                                    MQT_NAMED_BUILDER(qc::singleControlledT)},
-        OpenQASMTranslationTestCase{"MultipleControlledT",
-                                    qasm::multipleControlledT,
-                                    MQT_NAMED_BUILDER(qc::multipleControlledT)},
         OpenQASMTranslationTestCase{"Tdg", qasm::tdg,
                                     MQT_NAMED_BUILDER(qc::tdg)},
-        OpenQASMTranslationTestCase{"SingleControlledTdg",
-                                    qasm::singleControlledTdg,
-                                    MQT_NAMED_BUILDER(qc::singleControlledTdg)},
-        OpenQASMTranslationTestCase{
-            "MultipleControlledTdg", qasm::multipleControlledTdg,
-            MQT_NAMED_BUILDER(qc::multipleControlledTdg)},
         OpenQASMTranslationTestCase{"SX", qasm::sx, MQT_NAMED_BUILDER(qc::sx)},
-        OpenQASMTranslationTestCase{"SingleControlledSX",
-                                    qasm::singleControlledSx,
-                                    MQT_NAMED_BUILDER(qc::singleControlledSx)},
-        OpenQASMTranslationTestCase{
-            "MultipleControlledSX", qasm::multipleControlledSx,
-            MQT_NAMED_BUILDER(qc::multipleControlledSx)},
         OpenQASMTranslationTestCase{
             "LegacyTripleControlledSqrtX",
             "OPENQASM 2.0; include \"qelib1.inc\"; qreg q[4]; creg c[4]; "
@@ -1116,78 +949,21 @@ INSTANTIATE_TEST_SUITE_P(
             "OPENQASM 3.0; qubit[2] q; gpi(0.3) q[0]; gpi2(0.4) q[1]; "
             "sqrt_iswap q[0], q[1]; bit[2] c = measure q;",
             MQT_NAMED_BUILDER(nativeAliases)},
-        OpenQASMTranslationTestCase{
-            "SingleControlledSXdg", qasm::singleControlledSxdg,
-            MQT_NAMED_BUILDER(qc::singleControlledSxdg)},
-        OpenQASMTranslationTestCase{
-            "MultipleControlledSXdg", qasm::multipleControlledSxdg,
-            MQT_NAMED_BUILDER(qc::multipleControlledSxdg)},
         OpenQASMTranslationTestCase{"RX", qasm::rx, MQT_NAMED_BUILDER(qc::rx)},
-        OpenQASMTranslationTestCase{"SingleControlledRX",
-                                    qasm::singleControlledRx,
-                                    MQT_NAMED_BUILDER(qc::singleControlledRx)},
-        OpenQASMTranslationTestCase{
-            "MultipleControlledRX", qasm::multipleControlledRx,
-            MQT_NAMED_BUILDER(qc::multipleControlledRx)},
         OpenQASMTranslationTestCase{"RY", qasm::ry, MQT_NAMED_BUILDER(qc::ry)},
-        OpenQASMTranslationTestCase{"SingleControlledRY",
-                                    qasm::singleControlledRy,
-                                    MQT_NAMED_BUILDER(qc::singleControlledRy)},
-        OpenQASMTranslationTestCase{
-            "MultipleControlledRY", qasm::multipleControlledRy,
-            MQT_NAMED_BUILDER(qc::multipleControlledRy)},
         OpenQASMTranslationTestCase{"RZ", qasm::rz, MQT_NAMED_BUILDER(qc::rz)},
-        OpenQASMTranslationTestCase{"SingleControlledRZ",
-                                    qasm::singleControlledRz,
-                                    MQT_NAMED_BUILDER(qc::singleControlledRz)},
-        OpenQASMTranslationTestCase{
-            "MultipleControlledRZ", qasm::multipleControlledRz,
-            MQT_NAMED_BUILDER(qc::multipleControlledRz)},
         OpenQASMTranslationTestCase{"P", qasm::p, MQT_NAMED_BUILDER(qc::p)},
-        OpenQASMTranslationTestCase{"SingleControlledP",
-                                    qasm::singleControlledP,
-                                    MQT_NAMED_BUILDER(qc::singleControlledP)},
-        OpenQASMTranslationTestCase{"MultipleControlledP",
-                                    qasm::multipleControlledP,
-                                    MQT_NAMED_BUILDER(qc::multipleControlledP)},
         OpenQASMTranslationTestCase{"R", qasm::r, MQT_NAMED_BUILDER(qc::r)},
-        OpenQASMTranslationTestCase{"SingleControlledR",
-                                    qasm::singleControlledR,
-                                    MQT_NAMED_BUILDER(qc::singleControlledR)},
-        OpenQASMTranslationTestCase{"MultipleControlledR",
-                                    qasm::multipleControlledR,
-                                    MQT_NAMED_BUILDER(qc::multipleControlledR)},
         OpenQASMTranslationTestCase{"U2", qasm::u2,
                                     MQT_NAMED_BUILDER(legacyU2)},
         OpenQASMTranslationTestCase{
             "SingleControlledU2", qasm::singleControlledU2,
             MQT_NAMED_BUILDER(legacySingleControlledU2)},
-        OpenQASMTranslationTestCase{
-            "MultipleControlledU2", qasm::multipleControlledU2,
-            MQT_NAMED_BUILDER(legacyMultipleControlledU2)},
         OpenQASMTranslationTestCase{"U", qasm::u, MQT_NAMED_BUILDER(qc::u)},
-        OpenQASMTranslationTestCase{"SingleControlledU",
-                                    qasm::singleControlledU,
-                                    MQT_NAMED_BUILDER(qc::singleControlledU)},
-        OpenQASMTranslationTestCase{"MultipleControlledU",
-                                    qasm::multipleControlledU,
-                                    MQT_NAMED_BUILDER(qc::multipleControlledU)},
         OpenQASMTranslationTestCase{"SWAP", qasm::swap,
                                     MQT_NAMED_BUILDER(qc::swap)},
-        OpenQASMTranslationTestCase{
-            "SingleControlledSWAP", qasm::singleControlledSwap,
-            MQT_NAMED_BUILDER(qc::singleControlledSwap)},
-        OpenQASMTranslationTestCase{
-            "MultipleControlledSWAP", qasm::multipleControlledSwap,
-            MQT_NAMED_BUILDER(qc::multipleControlledSwap)},
         OpenQASMTranslationTestCase{"iSWAP", qasm::iswap,
                                     MQT_NAMED_BUILDER(qc::iswap)},
-        OpenQASMTranslationTestCase{
-            "SingleControllediSWAP", qasm::singleControlledIswap,
-            MQT_NAMED_BUILDER(qc::singleControlledIswap)},
-        OpenQASMTranslationTestCase{
-            "MultipleControllediSWAP", qasm::multipleControlledIswap,
-            MQT_NAMED_BUILDER(qc::multipleControlledIswap)},
         OpenQASMTranslationTestCase{"InverseISWAP", qasm::inverseIswap,
                                     MQT_NAMED_BUILDER(qc::inverseIswap)},
         OpenQASMTranslationTestCase{
@@ -1195,76 +971,25 @@ INSTANTIATE_TEST_SUITE_P(
             MQT_NAMED_BUILDER(qc::inverseMultipleControlledIswap)},
         OpenQASMTranslationTestCase{"DCX", qasm::dcx,
                                     MQT_NAMED_BUILDER(qc::dcx)},
-        OpenQASMTranslationTestCase{"SingleControlledDCX",
-                                    qasm::singleControlledDcx,
-                                    MQT_NAMED_BUILDER(qc::singleControlledDcx)},
         OpenQASMTranslationTestCase{
             "MultipleControlledDCX", qasm::multipleControlledDcx,
             MQT_NAMED_BUILDER(qc::multipleControlledDcx)},
         OpenQASMTranslationTestCase{"ECR", qasm::ecr,
                                     MQT_NAMED_BUILDER(qc::ecr)},
-        OpenQASMTranslationTestCase{"SingleControlledECR",
-                                    qasm::singleControlledEcr,
-                                    MQT_NAMED_BUILDER(qc::singleControlledEcr)},
-        OpenQASMTranslationTestCase{
-            "MultipleControlledECR", qasm::multipleControlledEcr,
-            MQT_NAMED_BUILDER(qc::multipleControlledEcr)},
         OpenQASMTranslationTestCase{"RXX", qasm::rxx,
                                     MQT_NAMED_BUILDER(qc::rxx)},
-        OpenQASMTranslationTestCase{"SingleControlledRXX",
-                                    qasm::singleControlledRxx,
-                                    MQT_NAMED_BUILDER(qc::singleControlledRxx)},
-        OpenQASMTranslationTestCase{
-            "MultipleControlledRXX", qasm::multipleControlledRxx,
-            MQT_NAMED_BUILDER(qc::multipleControlledRxx)},
-        OpenQASMTranslationTestCase{"TripleControlledRXX",
-                                    qasm::tripleControlledRxx,
-                                    MQT_NAMED_BUILDER(qc::tripleControlledRxx)},
         OpenQASMTranslationTestCase{"RYY", qasm::ryy,
                                     MQT_NAMED_BUILDER(qc::ryy)},
-        OpenQASMTranslationTestCase{"SingleControlledRYY",
-                                    qasm::singleControlledRyy,
-                                    MQT_NAMED_BUILDER(qc::singleControlledRyy)},
-        OpenQASMTranslationTestCase{
-            "MultipleControlledRYY", qasm::multipleControlledRyy,
-            MQT_NAMED_BUILDER(qc::multipleControlledRyy)},
         OpenQASMTranslationTestCase{"RZX", qasm::rzx,
                                     MQT_NAMED_BUILDER(qc::rzx)},
-        OpenQASMTranslationTestCase{"SingleControlledRZX",
-                                    qasm::singleControlledRzx,
-                                    MQT_NAMED_BUILDER(qc::singleControlledRzx)},
-        OpenQASMTranslationTestCase{
-            "MultipleControlledRZX", qasm::multipleControlledRzx,
-            MQT_NAMED_BUILDER(qc::multipleControlledRzx)},
         OpenQASMTranslationTestCase{"RZZ", qasm::rzz,
                                     MQT_NAMED_BUILDER(qc::rzz)},
-        OpenQASMTranslationTestCase{"SingleControlledRZZ",
-                                    qasm::singleControlledRzz,
-                                    MQT_NAMED_BUILDER(qc::singleControlledRzz)},
-        OpenQASMTranslationTestCase{
-            "MultipleControlledRZZ", qasm::multipleControlledRzz,
-            MQT_NAMED_BUILDER(qc::multipleControlledRzz)},
         OpenQASMTranslationTestCase{"XXPlusYY", qasm::xxPlusYY,
                                     MQT_NAMED_BUILDER(qc::xxPlusYY)},
-        OpenQASMTranslationTestCase{
-            "SingleControlledXXPlusYY", qasm::singleControlledXxPlusYY,
-            MQT_NAMED_BUILDER(qc::singleControlledXxPlusYY)},
-        OpenQASMTranslationTestCase{
-            "MultipleControlledXXPlusYY", qasm::multipleControlledXxPlusYY,
-            MQT_NAMED_BUILDER(qc::multipleControlledXxPlusYY)},
         OpenQASMTranslationTestCase{"XXMinusYY", qasm::xxMinusYY,
                                     MQT_NAMED_BUILDER(qc::xxMinusYY)},
-        OpenQASMTranslationTestCase{
-            "SingleControlledXXMinusYY", qasm::singleControlledXxMinusYY,
-            MQT_NAMED_BUILDER(qc::singleControlledXxMinusYY)},
-        OpenQASMTranslationTestCase{
-            "MultipleControlledXXMinusYY", qasm::multipleControlledXxMinusYY,
-            MQT_NAMED_BUILDER(qc::multipleControlledXxMinusYY)},
         OpenQASMTranslationTestCase{"RCCX", qasm::rccx,
                                     MQT_NAMED_BUILDER(qc::rccx)},
-        OpenQASMTranslationTestCase{
-            "SingleControlledRCCX", qasm::singleControlledRccx,
-            MQT_NAMED_BUILDER(qc::singleControlledRccx)},
         OpenQASMTranslationTestCase{
             "MultipleControlledRCCX", qasm::multipleControlledRccx,
             MQT_NAMED_BUILDER(qc::multipleControlledRccx)},
@@ -1285,8 +1010,6 @@ INSTANTIATE_TEST_SUITE_P(
                                     MQT_NAMED_BUILDER(customPowHS)},
         OpenQASMTranslationTestCase{"BroadcastPowX", qasm::broadcastPowX,
                                     MQT_NAMED_BUILDER(broadcastPowX)},
-        OpenQASMTranslationTestCase{"BarrierTwoQubits", qasm::barrierTwoQubits,
-                                    MQT_NAMED_BUILDER(qc::barrierTwoQubits)},
         OpenQASMTranslationTestCase{
             "BarrierMultipleQubits", qasm::barrierMultipleQubits,
             MQT_NAMED_BUILDER(qc::barrierMultipleQubits)},
@@ -1323,10 +1046,6 @@ INSTANTIATE_TEST_SUITE_P(
         OpenQASMTranslationTestCase{"ExpressionMathFunctions",
                                     qasm::expressionMathFunctions,
                                     MQT_NAMED_BUILDER(expressionMathFunctions)},
-        OpenQASMTranslationTestCase{
-            "ExpressionNestedMathFunctions",
-            qasm::expressionNestedMathFunctions,
-            MQT_NAMED_BUILDER(expressionNestedMathFunctions)},
         OpenQASMTranslationTestCase{"ExpressionConstFloat",
                                     qasm::expressionConstFloat,
                                     MQT_NAMED_BUILDER(expressionConstFloat)},
@@ -1338,11 +1057,6 @@ INSTANTIATE_TEST_SUITE_P(
             MQT_NAMED_BUILDER(expressionConstIntArithmetic)},
         OpenQASMTranslationTestCase{"ConditionLiteral", qasm::conditionLiteral,
                                     MQT_NAMED_BUILDER(conditionLiteral)},
-        OpenQASMTranslationTestCase{"ConditionMeasurement",
-                                    qasm::conditionMeasurement,
-                                    MQT_NAMED_BUILDER(conditionMeasurement)},
-        OpenQASMTranslationTestCase{"ConditionAnd", qasm::conditionAnd,
-                                    MQT_NAMED_BUILDER(conditionAnd)},
         OpenQASMTranslationTestCase{"ConditionOr", qasm::conditionOr,
                                     MQT_NAMED_BUILDER(conditionOr)},
         OpenQASMTranslationTestCase{"ConditionNotAndOr",

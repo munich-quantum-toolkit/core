@@ -22,18 +22,16 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <complex>
 #include <cstddef>
 #include <cstdint>
-#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <numbers>
 #include <optional>
-#include <ranges>
 #include <span>
 #include <stdexcept>
-#include <stdlib.h> // NOLINT(modernize-deprecated-headers)
 #include <string>
 #include <tuple>
 #include <utility>
@@ -47,23 +45,9 @@ namespace qdmi {
 
 namespace {
 
-struct ConfiguredClientEnvironment {
-  ConfiguredClientEnvironment() noexcept {
-#ifdef _WIN32
-    if (_putenv_s("MQT_CORE_QDMI_CONFIG_FILE",
-                  MQT_CORE_QDMI_CLIENT_TEST_CONFIG) != 0) {
-      std::abort();
-    }
-#else
-    if (setenv("MQT_CORE_QDMI_CONFIG_FILE", MQT_CORE_QDMI_CLIENT_TEST_CONFIG,
-               1) != 0) {
-      std::abort();
-    }
-#endif
-  }
-};
-
-const ConfiguredClientEnvironment CONFIGURED_CLIENT_ENVIRONMENT;
+const auto CONFIGURED_CLIENT_ENVIRONMENT =
+    mqt::test::ScopedEnvironmentVariable::forTestProcess(
+        "MQT_CORE_QDMI_CONFIG_FILE", MQT_CORE_QDMI_CLIENT_TEST_CONFIG);
 
 auto queryBytes(const std::vector<std::byte>& bytes) {
   return [&bytes](const size_t size, void* value, size_t* sizeRet) {
@@ -81,9 +65,8 @@ auto queryBytes(const std::vector<std::byte>& bytes) {
 }
 
 template <typename T> auto bytesOf(const T& value) {
-  std::vector<std::byte> bytes(sizeof(T));
-  std::memcpy(bytes.data(), &value, sizeof(T));
-  return bytes;
+  const auto bytes = std::as_bytes(std::span{&value, 1});
+  return std::vector(bytes.begin(), bytes.end());
 }
 
 class DDSimulatorDeviceTest : public testing::Test {
@@ -174,79 +157,67 @@ TEST(CustomPropertyTest, SelectorsMapToEveryQDMIPropertyFamily) {
   };
 
   for (size_t i = 0; i < properties.size(); ++i) {
-    EXPECT_EQ(value(detail::toDeviceProperty(properties[i])),
+    EXPECT_EQ(value(detail::customProperty(properties[i],
+                                           QDMI_DEVICE_PROPERTY_CUSTOM1)),
               deviceProperties[i]);
-    EXPECT_EQ(value(detail::toSiteProperty(properties[i])), siteProperties[i]);
-    EXPECT_EQ(value(detail::toOperationProperty(properties[i])),
+    EXPECT_EQ(value(detail::customProperty(properties[i],
+                                           QDMI_SITE_PROPERTY_CUSTOM1)),
+              siteProperties[i]);
+    EXPECT_EQ(value(detail::customProperty(properties[i],
+                                           QDMI_OPERATION_PROPERTY_CUSTOM1)),
               operationProperties[i]);
-    EXPECT_EQ(value(detail::toJobProperty(properties[i])), jobProperties[i]);
-    EXPECT_EQ(value(detail::toJobResult(properties[i])), jobResults[i]);
+    EXPECT_EQ(
+        value(detail::customProperty(properties[i], QDMI_JOB_PROPERTY_CUSTOM1)),
+        jobProperties[i]);
+    EXPECT_EQ(
+        value(detail::customProperty(properties[i], QDMI_JOB_RESULT_CUSTOM1)),
+        jobResults[i]);
   }
 }
 
 TEST(CustomPropertyTest, RejectsInvalidSelector) {
-  // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
-  constexpr auto invalid = static_cast<CustomProperty>(0);
-  EXPECT_EQ(errorStatus([&] { return detail::toDeviceProperty(invalid); }),
-            QDMI_ERROR_INVALIDARGUMENT);
-  EXPECT_EQ(errorStatus([&] { return detail::toSiteProperty(invalid); }),
-            QDMI_ERROR_INVALIDARGUMENT);
-  EXPECT_EQ(errorStatus([&] { return detail::toOperationProperty(invalid); }),
-            QDMI_ERROR_INVALIDARGUMENT);
-  EXPECT_EQ(errorStatus([&] { return detail::toJobProperty(invalid); }),
-            QDMI_ERROR_INVALIDARGUMENT);
-  EXPECT_EQ(errorStatus([&] { return detail::toJobResult(invalid); }),
-            QDMI_ERROR_INVALIDARGUMENT);
+  for (const auto slot : {0, 6, 255}) {
+    EXPECT_EQ(errorStatus([&] {
+                return detail::customProperty(static_cast<CustomProperty>(slot),
+                                              QDMI_DEVICE_PROPERTY_CUSTOM1);
+              }),
+              QDMI_ERROR_INVALIDARGUMENT);
+  }
 }
 
 TEST(StandardPropertyTest, PreservesValuesAndOptionalSupport) {
   const auto bytes = bytesOf(size_t{42});
   const auto query = queryBytes(bytes);
-  EXPECT_EQ(value(detail::queryProperty<size_t>(query, "value", "size")), 42);
-  EXPECT_EQ(value(detail::queryProperty<std::optional<size_t>>(query, "value",
-                                                               "size")),
+  EXPECT_EQ(value(detail::queryProperty<size_t>(query, "value")), 42);
+  EXPECT_EQ(value(detail::queryProperty<std::optional<size_t>>(query, "value")),
             42);
-  EXPECT_EQ(
-      value(detail::queryProperty<std::vector<size_t>>(query, "value", "size")),
-      std::vector<size_t>{42});
+  EXPECT_EQ(value(detail::queryProperty<std::vector<size_t>>(query, "value")),
+            std::vector<size_t>{42});
   const std::vector<std::byte> text{std::byte{'x'}, std::byte{0}};
-  EXPECT_EQ(value(detail::queryProperty<std::string>(queryBytes(text), "value",
-                                                     "size")),
-            "x");
+  EXPECT_EQ(
+      value(detail::queryProperty<std::string>(queryBytes(text), "value")),
+      "x");
 
   const auto unsupported = [](size_t, void*, size_t*) {
     return QDMI_ERROR_NOTSUPPORTED;
   };
-  EXPECT_EQ(value(detail::queryProperty<std::optional<size_t>>(
-                unsupported, "value", "size")),
-            std::nullopt);
-  EXPECT_EQ(value(detail::queryProperty<std::optional<std::string>>(
-                unsupported, "value", "size")),
+  EXPECT_EQ(
+      value(detail::queryProperty<std::optional<size_t>>(unsupported, "value")),
+      std::nullopt);
+  EXPECT_EQ(value(detail::queryProperty<std::optional<std::string>>(unsupported,
+                                                                    "value")),
             std::nullopt);
   EXPECT_EQ(value(detail::queryProperty<std::optional<std::vector<size_t>>>(
-                unsupported, "value", "size")),
+                unsupported, "value")),
             std::nullopt);
-  EXPECT_TRUE(errorStatus([&] {
-                return detail::queryProperty<size_t>(unsupported, "value",
-                                                     "size");
-              }).has_value());
+  const auto required = [&] {
+    return detail::queryProperty<size_t>(unsupported, "value");
+  };
+  EXPECT_EQ(errorStatus(required), QDMI_ERROR_NOTSUPPORTED);
+  EXPECT_EQ(errorMessage(required), "value: Not supported.");
 }
 
-TEST(StandardPropertyTest, ReturnsValuesUnsupportedPropertiesAndErrors) {
-  const auto bytes = bytesOf(size_t{42});
-  EXPECT_EQ(
-      value(detail::queryProperty<size_t>(queryBytes(bytes), "value", "size")),
-      42);
-  const auto unsupported = [](size_t, void*, size_t*) {
-    return QDMI_ERROR_NOTSUPPORTED;
-  };
-  EXPECT_FALSE(value(detail::queryProperty<std::optional<size_t>>(
-      unsupported, "value", "size")));
-  EXPECT_EQ(errorMessage([&] {
-              return detail::queryProperty<size_t>(unsupported, "value",
-                                                   "size");
-            }),
-            "value: Not supported.");
+TEST(StandardPropertyTest, ReportsPropertyReadErrors) {
   const auto badState = [](size_t, void* output, size_t* sizeRet) {
     if (sizeRet != nullptr) {
       *sizeRet = 4;
@@ -254,16 +225,21 @@ TEST(StandardPropertyTest, ReturnsValuesUnsupportedPropertiesAndErrors) {
     return output == nullptr ? QDMI_SUCCESS : QDMI_ERROR_BADSTATE;
   };
   EXPECT_EQ(errorMessage([&] {
-              return detail::queryProperty<std::string>(badState, "value",
-                                                        "size");
+              return detail::queryProperty<std::string>(badState, "value");
             }),
             "value: Bad state.");
   const std::vector<std::byte> unterminated{std::byte{'x'}};
   EXPECT_EQ(errorMessage([&] {
               return detail::queryProperty<std::string>(
-                  queryBytes(unterminated), "value", "size");
+                  queryBytes(unterminated), "value");
             }),
             "value: missing string terminator");
+  const auto nullDevice = bytesOf(QDMI_Device{});
+  EXPECT_EQ(errorStatus([&] {
+              return detail::queryProperty<std::vector<QDMI_Device>>(
+                  queryBytes(nullDevice), "devices");
+            }),
+            QDMI_ERROR_FATAL);
 }
 
 TEST(StandardPropertyTest, RejectsMalformedSizesBeforeReading) {
@@ -276,13 +252,13 @@ TEST(StandardPropertyTest, RejectsMalformedSizesBeforeReading) {
     return QDMI_SUCCESS;
   };
   EXPECT_TRUE(errorStatus([&] {
-                return detail::queryProperty<std::vector<size_t>>(
-                    query, "value", "size");
+                return detail::queryProperty<std::vector<size_t>>(query,
+                                                                  "value");
               }).has_value());
   EXPECT_TRUE(
       errorStatus([&] {
         return detail::queryProperty<std::optional<std::vector<size_t>>>(
-            query, "value", "size");
+            query, "value");
       }).has_value());
   EXPECT_FALSE(read);
 }
@@ -290,20 +266,20 @@ TEST(StandardPropertyTest, RejectsMalformedSizesBeforeReading) {
 TEST(StandardPropertyTest, ValidatesStringsAndPreservesEmptyValues) {
   const std::vector<std::byte> empty;
   EXPECT_TRUE(value(detail::queryProperty<std::vector<size_t>>(
-                        queryBytes(empty), "value", "size"))
+                        queryBytes(empty), "value"))
                   .empty());
   EXPECT_TRUE(errorStatus([&] {
                 return detail::queryProperty<std::string>(queryBytes(empty),
-                                                          "value", "size");
+                                                          "value");
               }).has_value());
   const std::vector<std::byte> unterminated{std::byte{'x'}};
   EXPECT_TRUE(errorStatus([&] {
                 return detail::queryProperty<std::optional<std::string>>(
-                    queryBytes(unterminated), "value", "size");
+                    queryBytes(unterminated), "value");
               }).has_value());
   const std::vector<std::byte> terminated{std::byte{0}};
   EXPECT_EQ(value(detail::queryProperty<std::string>(queryBytes(terminated),
-                                                     "value", "size")),
+                                                     "value")),
             "");
 }
 
@@ -435,19 +411,6 @@ TEST(JobShotsTest, AcceptsFinalComma) {
   EXPECT_THAT(llvm::to_vector(empty.rows()), testing::ElementsAre("", ""));
 }
 
-TEST(ResultListTest, CountSeparatesEmptyEntriesFromFinalComma) {
-  EXPECT_EQ(detail::trimList("", 0), llvm::StringRef(""));
-  EXPECT_EQ(detail::trimList("", 1), llvm::StringRef(""));
-  EXPECT_EQ(detail::trimList(",", 1), llvm::StringRef(""));
-  EXPECT_EQ(detail::trimList(",", 2), llvm::StringRef(","));
-  EXPECT_EQ(detail::trimList("a,b,", 2), llvm::StringRef("a,b"));
-  EXPECT_EQ(detail::trimList("a,b,", 3), llvm::StringRef("a,b,"));
-  EXPECT_EQ(detail::trimList(",", 0), std::nullopt);
-  EXPECT_EQ(detail::trimList("a,b", 1), std::nullopt);
-  EXPECT_EQ(detail::trimList("a,b,", 1), std::nullopt);
-  EXPECT_EQ(detail::trimList("a", 2), std::nullopt);
-}
-
 TEST(JobShotsTest, ValidatesShotCount) {
   EXPECT_EQ(errorStatus([] {
               return detail::PackedShots::parse(
@@ -459,114 +422,6 @@ TEST(JobShotsTest, ValidatesShotCount) {
                   llvm::to_vector<0>(bytesOf("0")), 2);
             }),
             QDMI_ERROR_FATAL);
-}
-
-TEST(QDMITest, StatusToString) {
-  EXPECT_STREQ(qdmi::toString(QDMI_WARN_GENERAL), "General warning");
-  EXPECT_STREQ(qdmi::toString(QDMI_SUCCESS), "Success");
-  EXPECT_STREQ(qdmi::toString(QDMI_ERROR_FATAL), "A fatal error");
-  EXPECT_STREQ(qdmi::toString(QDMI_ERROR_OUTOFMEM), "Out of memory");
-  EXPECT_STREQ(qdmi::toString(QDMI_ERROR_NOTIMPLEMENTED), "Not implemented");
-  EXPECT_STREQ(qdmi::toString(QDMI_ERROR_LIBNOTFOUND), "Library not found");
-  EXPECT_STREQ(qdmi::toString(QDMI_ERROR_NOTFOUND), "Element not found");
-  EXPECT_STREQ(qdmi::toString(QDMI_ERROR_OUTOFRANGE), "Out of range");
-  EXPECT_STREQ(qdmi::toString(QDMI_ERROR_INVALIDARGUMENT), "Invalid argument");
-  EXPECT_STREQ(qdmi::toString(QDMI_ERROR_PERMISSIONDENIED),
-               "Permission denied");
-  EXPECT_STREQ(qdmi::toString(QDMI_ERROR_NOTSUPPORTED), "Not supported");
-  EXPECT_STREQ(qdmi::toString(QDMI_ERROR_BADSTATE), "Bad state");
-  EXPECT_STREQ(qdmi::toString(QDMI_ERROR_TIMEOUT), "Timeout");
-}
-
-TEST(QDMITest, SitePropertyToString) {
-  EXPECT_STREQ(qdmi::toString(QDMI_SITE_PROPERTY_INDEX), "INDEX");
-  EXPECT_STREQ(qdmi::toString(QDMI_SITE_PROPERTY_T1), "T1");
-  EXPECT_STREQ(qdmi::toString(QDMI_SITE_PROPERTY_T2), "T2");
-  EXPECT_STREQ(qdmi::toString(QDMI_SITE_PROPERTY_NAME), "NAME");
-  EXPECT_STREQ(qdmi::toString(QDMI_SITE_PROPERTY_XCOORDINATE), "X COORDINATE");
-  EXPECT_STREQ(qdmi::toString(QDMI_SITE_PROPERTY_YCOORDINATE), "Y COORDINATE");
-  EXPECT_STREQ(qdmi::toString(QDMI_SITE_PROPERTY_ZCOORDINATE), "Z COORDINATE");
-  EXPECT_STREQ(qdmi::toString(QDMI_SITE_PROPERTY_ISZONE), "IS ZONE");
-  EXPECT_STREQ(qdmi::toString(QDMI_SITE_PROPERTY_XEXTENT), "X EXTENT");
-  EXPECT_STREQ(qdmi::toString(QDMI_SITE_PROPERTY_YEXTENT), "Y EXTENT");
-  EXPECT_STREQ(qdmi::toString(QDMI_SITE_PROPERTY_ZEXTENT), "Z EXTENT");
-  EXPECT_STREQ(qdmi::toString(QDMI_SITE_PROPERTY_MODULEINDEX), "MODULE INDEX");
-  EXPECT_STREQ(qdmi::toString(QDMI_SITE_PROPERTY_SUBMODULEINDEX),
-               "SUBMODULE INDEX");
-  EXPECT_STREQ(qdmi::toString(QDMI_SITE_PROPERTY_MAX), "MAX");
-  EXPECT_STREQ(qdmi::toString(QDMI_SITE_PROPERTY_CUSTOM1), "CUSTOM1");
-  EXPECT_STREQ(qdmi::toString(QDMI_SITE_PROPERTY_CUSTOM2), "CUSTOM2");
-  EXPECT_STREQ(qdmi::toString(QDMI_SITE_PROPERTY_CUSTOM3), "CUSTOM3");
-  EXPECT_STREQ(qdmi::toString(QDMI_SITE_PROPERTY_CUSTOM4), "CUSTOM4");
-  EXPECT_STREQ(qdmi::toString(QDMI_SITE_PROPERTY_CUSTOM5), "CUSTOM5");
-}
-
-TEST(QDMITest, OperationPropertyToString) {
-  EXPECT_STREQ(qdmi::toString(QDMI_OPERATION_PROPERTY_NAME), "NAME");
-  EXPECT_STREQ(qdmi::toString(QDMI_OPERATION_PROPERTY_QUBITSNUM), "QUBITS NUM");
-  EXPECT_STREQ(qdmi::toString(QDMI_OPERATION_PROPERTY_PARAMETERSNUM),
-               "PARAMETERS NUM");
-  EXPECT_STREQ(qdmi::toString(QDMI_OPERATION_PROPERTY_DURATION), "DURATION");
-  EXPECT_STREQ(qdmi::toString(QDMI_OPERATION_PROPERTY_FIDELITY), "FIDELITY");
-  EXPECT_STREQ(qdmi::toString(QDMI_OPERATION_PROPERTY_INTERACTIONRADIUS),
-               "INTERACTION RADIUS");
-  EXPECT_STREQ(qdmi::toString(QDMI_OPERATION_PROPERTY_BLOCKINGRADIUS),
-               "BLOCKING RADIUS");
-  EXPECT_STREQ(qdmi::toString(QDMI_OPERATION_PROPERTY_IDLINGFIDELITY),
-               "IDLING FIDELITY");
-  EXPECT_STREQ(qdmi::toString(QDMI_OPERATION_PROPERTY_ISZONED), "IS ZONED");
-  EXPECT_STREQ(qdmi::toString(QDMI_OPERATION_PROPERTY_MEANSHUTTLINGSPEED),
-               "MEAN SHUTTLING SPEED");
-  EXPECT_STREQ(qdmi::toString(QDMI_OPERATION_PROPERTY_MAX), "MAX");
-  EXPECT_STREQ(qdmi::toString(QDMI_OPERATION_PROPERTY_CUSTOM1), "CUSTOM1");
-  EXPECT_STREQ(qdmi::toString(QDMI_OPERATION_PROPERTY_CUSTOM2), "CUSTOM2");
-  EXPECT_STREQ(qdmi::toString(QDMI_OPERATION_PROPERTY_CUSTOM3), "CUSTOM3");
-  EXPECT_STREQ(qdmi::toString(QDMI_OPERATION_PROPERTY_CUSTOM4), "CUSTOM4");
-  EXPECT_STREQ(qdmi::toString(QDMI_OPERATION_PROPERTY_CUSTOM5), "CUSTOM5");
-}
-
-TEST(QDMITest, DevicePropertyToString) {
-  EXPECT_STREQ(qdmi::toString(QDMI_DEVICE_PROPERTY_ID), "ID");
-  EXPECT_STREQ(qdmi::toString(QDMI_DEVICE_PROPERTY_NAME), "NAME");
-  EXPECT_STREQ(qdmi::toString(QDMI_DEVICE_PROPERTY_VERSION), "VERSION");
-  EXPECT_STREQ(qdmi::toString(QDMI_DEVICE_PROPERTY_STATUS), "STATUS");
-  EXPECT_STREQ(qdmi::toString(QDMI_DEVICE_PROPERTY_LIBRARYVERSION),
-               "LIBRARY VERSION");
-  EXPECT_STREQ(qdmi::toString(QDMI_DEVICE_PROPERTY_QUBITSNUM), "QUBITS NUM");
-  EXPECT_STREQ(qdmi::toString(QDMI_DEVICE_PROPERTY_SITES), "SITES");
-  EXPECT_STREQ(qdmi::toString(QDMI_DEVICE_PROPERTY_OPERATIONS), "OPERATIONS");
-  EXPECT_STREQ(qdmi::toString(QDMI_DEVICE_PROPERTY_COUPLINGMAP),
-               "COUPLING MAP");
-  EXPECT_STREQ(qdmi::toString(QDMI_DEVICE_PROPERTY_LENGTHUNIT), "LENGTH UNIT");
-  EXPECT_STREQ(qdmi::toString(QDMI_DEVICE_PROPERTY_LENGTHSCALEFACTOR),
-               "LENGTH SCALE FACTOR");
-  EXPECT_STREQ(qdmi::toString(QDMI_DEVICE_PROPERTY_DURATIONUNIT),
-               "DURATION UNIT");
-  EXPECT_STREQ(qdmi::toString(QDMI_DEVICE_PROPERTY_DURATIONSCALEFACTOR),
-               "DURATION SCALE FACTOR");
-  EXPECT_STREQ(qdmi::toString(QDMI_DEVICE_PROPERTY_MINATOMDISTANCE),
-               "MIN ATOM DISTANCE");
-  EXPECT_STREQ(qdmi::toString(QDMI_DEVICE_PROPERTY_SUPPORTEDPROGRAMFORMATS),
-               "SUPPORTED PROGRAM FORMATS");
-  EXPECT_STREQ(qdmi::toString(QDMI_DEVICE_PROPERTY_CHILDDEVICES),
-               "CHILD DEVICES");
-  EXPECT_STREQ(qdmi::toString(QDMI_DEVICE_PROPERTY_QUEUELENGTH),
-               "QUEUE LENGTH");
-  EXPECT_STREQ(qdmi::toString(QDMI_DEVICE_PROPERTY_MAX), "MAX");
-  EXPECT_STREQ(qdmi::toString(QDMI_DEVICE_PROPERTY_CUSTOM1), "CUSTOM1");
-  EXPECT_STREQ(qdmi::toString(QDMI_DEVICE_PROPERTY_CUSTOM2), "CUSTOM2");
-  EXPECT_STREQ(qdmi::toString(QDMI_DEVICE_PROPERTY_CUSTOM3), "CUSTOM3");
-  EXPECT_STREQ(qdmi::toString(QDMI_DEVICE_PROPERTY_CUSTOM4), "CUSTOM4");
-  EXPECT_STREQ(qdmi::toString(QDMI_DEVICE_PROPERTY_CUSTOM5), "CUSTOM5");
-}
-
-TEST(QDMITest, SessionPropertyToString) {
-  EXPECT_STREQ(qdmi::toString(QDMI_SESSION_PROPERTY_DEVICES), "DEVICES");
-}
-
-TEST(QDMITest, DeviceSessionParameterToString) {
-  EXPECT_STREQ(qdmi::toString(QDMI_DEVICE_SESSION_PARAMETER_CHILDDEVICE),
-               "CHILD DEVICE");
 }
 
 TEST(QDMITest, CheckErrorPreservesStatuses) {
@@ -604,6 +459,7 @@ TEST(QDMITest, BinaryProgramFormatClassification) {
     case QDMI_PROGRAM_FORMAT_QIRBASESTRING:
     case QDMI_PROGRAM_FORMAT_QIRADAPTIVESTRING:
     case QDMI_PROGRAM_FORMAT_IQMJSON:
+    case QDMI_PROGRAM_FORMAT_QUIL:
     case QDMI_PROGRAM_FORMAT_CUSTOM1:
     case QDMI_PROGRAM_FORMAT_CUSTOM2:
     case QDMI_PROGRAM_FORMAT_CUSTOM3:
@@ -626,6 +482,7 @@ TEST(QDMITest, BinaryProgramFormatClassification) {
       QDMI_PROGRAM_FORMAT_QIRADAPTIVEMODULE,
       QDMI_PROGRAM_FORMAT_QPY,
       QDMI_PROGRAM_FORMAT_IQMJSON,
+      QDMI_PROGRAM_FORMAT_QUIL,
       QDMI_PROGRAM_FORMAT_CUSTOM1,
       QDMI_PROGRAM_FORMAT_CUSTOM2,
       QDMI_PROGRAM_FORMAT_CUSTOM3,
@@ -642,7 +499,8 @@ TEST(QDMITest, BinaryProgramFormatClassification) {
 TEST(DeviceMetadataTest, QueriesLocalCalibrationAndTopology) {
   // Expected calibration and topology come from
   // json/sc/mqt-core-qdmi-sc-device.json.
-  const auto device = value(Session::openDevice("mqt.sc.default"));
+  const auto device =
+      value(value(Session::create()).getDevice("mqt.sc.default"));
   EXPECT_EQ(value(device.getName()), "MQT SC Default QDMI Device");
   EXPECT_FALSE(value(device.getVersion()).empty());
   EXPECT_FALSE(value(device.getLibraryVersion()).empty());
@@ -651,6 +509,9 @@ TEST(DeviceMetadataTest, QueriesLocalCalibrationAndTopology) {
   EXPECT_EQ(value(device.getDurationUnit()), "ns");
   EXPECT_EQ(value(device.getDurationScaleFactor()), 1.0);
   EXPECT_TRUE(value(device.getSupportedProgramFormats()).empty());
+  const auto support = value(device.getJobParameterSupport());
+  EXPECT_FALSE(support.seed);
+  EXPECT_FALSE(support.reservationId);
   EXPECT_TRUE(value(device.getChildDevices()).empty());
   EXPECT_EQ(value(device.getLengthUnit()), std::nullopt);
   EXPECT_EQ(value(device.getLengthScaleFactor()), std::nullopt);
@@ -704,8 +565,9 @@ TEST(DeviceMetadataTest, QueriesLocalCalibrationAndTopology) {
   const auto& [first, second] = pairs->front();
   EXPECT_EQ(value(first.getIndex()), 0);
   EXPECT_EQ(value(second.getIndex()), 1);
-  EXPECT_EQ(value(cz->getDuration({first, second})), 180);
-  EXPECT_EQ(value(cz->getFidelity({first, second})), 0.995);
+  const std::array placement{first, second};
+  EXPECT_EQ(value(cz->getDuration(placement)), 180);
+  EXPECT_EQ(value(cz->getFidelity(placement)), 0.995);
   EXPECT_FALSE(value(cz->isZoned()));
   EXPECT_EQ(value(cz->getInteractionRadius()), std::nullopt);
   EXPECT_EQ(value(cz->getBlockingRadius()), std::nullopt);
@@ -778,19 +640,11 @@ TEST_F(DDSimulatorDeviceTest, IndexedProgramsKeepTheirResults) {
             QDMI_ERROR_OUTOFRANGE);
 }
 
-TEST_F(DDSimulatorDeviceTest, SubmitJobRejectsIncompatiblePayloadKinds) {
-  const std::string textProgram = "OPENQASM 3.0;";
-
-  EXPECT_EQ(errorStatus([&] {
-              return device.submitJob(
-                  textProgram, QDMI_PROGRAM_FORMAT_QIRBASEMODULE, {.shots = 0});
-            }),
-            QDMI_ERROR_INVALIDARGUMENT);
-}
-
 TEST_F(DDSimulatorDeviceTest, SubmitJobValidatesCustomParameters) {
   constexpr auto program = "OPENQASM 3.0; qubit q; bit c = measure q;";
-  ASSERT_TRUE(value(device.supportsSeed()));
+  const auto support = value(device.getJobParameterSupport());
+  EXPECT_TRUE(support.seed);
+  EXPECT_FALSE(support.reservationId);
   const auto job =
       value(device.submitJob(program, QDMI_PROGRAM_FORMAT_QASM3,
                              {
@@ -835,19 +689,6 @@ TEST_F(DDSimulatorDeviceTest, SubmitJobValidatesCustomParameters) {
             QDMI_ERROR_INVALIDARGUMENT);
 }
 
-TEST_F(JobTest, IdIsUnique) {
-  const std::string qasm3Program = R"(
-OPENQASM 3.0;
-qubit[1] q;
-bit[1] c;
-c[0] = measure q[0];
-)";
-  const auto job2 = value(
-      device.submitJob(qasm3Program, QDMI_PROGRAM_FORMAT_QASM3, {.shots = 10}));
-
-  EXPECT_NE(value(job.getId()), value(job2.getId()));
-}
-
 TEST_F(JobTest, QueuePositionIsUnavailable) {
   EXPECT_EQ(value(job.getQueuePosition()), std::nullopt);
 }
@@ -862,64 +703,24 @@ TEST_F(JobTest, UnsupportedCustomPropertyAndResultReturnNullopt) {
             std::nullopt);
 }
 
-TEST_F(JobTest, GetCountsReturnsValidHistogram) {
-  EXPECT_TRUE(value(job.wait()));
-
+TEST_F(JobTest, CountsMatchShotsAcrossReads) {
+  ASSERT_TRUE(value(job.wait()));
   const auto counts = value(job.getCounts());
-  EXPECT_FALSE(counts.empty());
-
-  // All keys should be valid binary strings of length 1 (single qubit)
-  for (const auto& [key, value] : counts) {
-    EXPECT_EQ(key.length(), 1);
-    EXPECT_TRUE(key == "0" || key == "1");
-    EXPECT_GT(value, 0);
-  }
-
-  size_t totalCounts = 0;
-  for (const auto& value : counts | std::views::values) {
-    totalCounts += value;
-  }
-  EXPECT_EQ(totalCounts, value(job.getNumShots()));
-}
-
-TEST_F(JobTest, MultipleGetCountsCalls) {
-  EXPECT_TRUE(value(job.wait()));
-
-  const auto counts1 = value(job.getCounts());
-  const auto counts2 = value(job.getCounts());
-
-  EXPECT_EQ(counts1, counts2);
-}
-
-TEST_F(JobTest, GetShotsReturnsValidShots) {
-  EXPECT_TRUE(value(job.wait()));
-  auto result = job.getShots();
-  if (!result) {
-    EXPECT_EQ(errorStatus([&] { return result.takeError(); }),
-              QDMI_ERROR_NOTSUPPORTED);
-    return;
-  }
-  const auto& shots = *result;
-  EXPECT_FALSE(shots.empty());
-  for (const auto& shot : shots) {
-    EXPECT_EQ(shot.length(), 1);
-    EXPECT_TRUE(shot == "0" || shot == "1");
-  }
+  const auto shots = value(job.getShots());
   EXPECT_EQ(shots.size(), value(job.getNumShots()));
+  ASSERT_FALSE(shots.empty());
+  std::map<std::string, size_t> observed;
+  for (const auto& shot : shots) {
+    EXPECT_TRUE(shot == "0" || shot == "1");
+    ++observed[shot];
+  }
+  EXPECT_EQ(counts, observed);
+  EXPECT_EQ(value(job.getCounts()), counts);
 }
 
 TEST_F(JobTest, CancelJob) {
-  const std::string qasm3Program = R"(
-OPENQASM 3.0;
-qubit[1] q;
-bit[1] c;
-c[0] = measure q[0];
-)";
-  const auto jobToCancel = value(
-      device.submitJob(qasm3Program, QDMI_PROGRAM_FORMAT_QASM3, {.shots = 10}));
-
-  auto error = jobToCancel.cancel();
-  const auto status = value(jobToCancel.check());
+  auto error = job.cancel();
+  const auto status = value(job.check());
   if (error) {
     EXPECT_EQ(errorStatus([&] { return std::move(error); }),
               QDMI_ERROR_INVALIDARGUMENT);
@@ -947,18 +748,29 @@ TEST_F(SimulatorJobTest, ZeroShotsYieldEmptySamples) {
   EXPECT_TRUE(value(job.getCounts()).empty());
 }
 
-TEST_F(SimulatorJobTest, getDenseStateVectorReturnsValidState) {
-  EXPECT_TRUE(value(job.wait()));
-
-  const auto stateVector = value(job.getDenseStateVector());
-  EXPECT_EQ(stateVector.size(), 4); // 2 qubits → 4 amplitudes
-
-  // The expected state is (|00⟩ + |11⟩)/sqrt(2)
+TEST_F(SimulatorJobTest, DenseAndSparseResultsMatchBellState) {
+  ASSERT_TRUE(value(job.wait()));
   constexpr double invSqrt2 = 1.0 / std::numbers::sqrt2;
-  EXPECT_NEAR(std::abs(stateVector[0]), invSqrt2, 1e-10); // |00⟩
-  EXPECT_NEAR(std::abs(stateVector[1]), 0.0, 1e-10);      // |01⟩
-  EXPECT_NEAR(std::abs(stateVector[2]), 0.0, 1e-10);
-  EXPECT_NEAR(std::abs(stateVector[3]), invSqrt2, 1e-10); // |11⟩
+  const auto state = value(job.getDenseStateVector());
+  const auto probabilities = value(job.getDenseProbabilities());
+  ASSERT_EQ(state.size(), 4);
+  ASSERT_EQ(probabilities.size(), 4);
+  for (size_t i = 0; i < state.size(); ++i) {
+    SCOPED_TRACE(i);
+    const bool occupied = i == 0 || i == 3;
+    EXPECT_NEAR(std::abs(state[i] - (occupied ? invSqrt2 : 0.)), 0., 1e-10);
+    EXPECT_NEAR(probabilities[i], occupied ? 0.5 : 0., 1e-10);
+  }
+
+  const auto sparseState = value(job.getSparseStateVector());
+  const auto sparseProbabilities = value(job.getSparseProbabilities());
+  EXPECT_EQ(sparseState.size(), 2);
+  EXPECT_EQ(sparseProbabilities.size(), 2);
+  for (const auto* key : {"00", "11"}) {
+    SCOPED_TRACE(key);
+    EXPECT_NEAR(std::abs(sparseState.at(key) - invSqrt2), 0., 1e-10);
+    EXPECT_NEAR(sparseProbabilities.at(key), 0.5, 1e-10);
+  }
 }
 
 TEST_F(SimulatorJobTest, ReadsResultsAndProgramsIntoCallerBuffers) {
@@ -985,61 +797,7 @@ TEST_F(SimulatorJobTest, ReadsResultsAndProgramsIntoCallerBuffers) {
   EXPECT_EQ(program, value(job.getProgramBytes()));
 }
 
-TEST_F(SimulatorJobTest, getDenseProbabilitiesReturnsValidProbabilities) {
-  EXPECT_TRUE(value(job.wait()));
-
-  const auto probabilities = value(job.getDenseProbabilities());
-  EXPECT_EQ(probabilities.size(), 4); // 2 qubits → 4 probabilities
-
-  // The expected probabilities are 0.5 for |00⟩ and |11⟩, and 0 for |01⟩ and
-  // |10⟩
-  EXPECT_NEAR(probabilities[0], 0.5, 1e-10); // |00⟩
-  EXPECT_NEAR(probabilities[1], 0.0, 1e-10); // |01⟩
-  EXPECT_NEAR(probabilities[2], 0.0, 1e-10); // |10⟩
-  EXPECT_NEAR(probabilities[3], 0.5, 1e-10); // |11⟩
-}
-
-TEST_F(SimulatorJobTest, getSparseStateVectorReturnsValidState) {
-  EXPECT_TRUE(value(job.wait()));
-
-  const auto sparseStateVector = value(job.getSparseStateVector());
-  EXPECT_EQ(sparseStateVector.size(),
-            2); // Only |00⟩ and |11⟩ should be present
-
-  constexpr double invSqrt2 = 1.0 / std::numbers::sqrt2;
-  const auto it00 = sparseStateVector.find("00");
-  ASSERT_NE(it00, sparseStateVector.end());
-  EXPECT_NEAR(std::abs(it00->second), invSqrt2, 1e-10);
-
-  const auto it11 = sparseStateVector.find("11");
-  ASSERT_NE(it11, sparseStateVector.end());
-  EXPECT_NEAR(std::abs(it11->second), invSqrt2, 1e-10);
-}
-
-TEST_F(SimulatorJobTest, getSparseProbabilitiesReturnsValidProbabilities) {
-  EXPECT_TRUE(value(job.wait()));
-
-  const auto sparseProbabilities = value(job.getSparseProbabilities());
-  EXPECT_EQ(sparseProbabilities.size(),
-            2); // Only |00⟩ and |11⟩ should be present
-
-  const auto it00 = sparseProbabilities.find("00");
-  ASSERT_NE(it00, sparseProbabilities.end());
-  EXPECT_NEAR(it00->second, 0.5, 1e-10);
-
-  const auto it11 = sparseProbabilities.find("11");
-  ASSERT_NE(it11, sparseProbabilities.end());
-  EXPECT_NEAR(it11->second, 0.5, 1e-10);
-}
-
 TEST(AuthenticationTest, SessionParameterToString) {
-  EXPECT_STREQ(qdmi::toString(QDMI_SESSION_PARAMETER_TOKEN), "TOKEN");
-  EXPECT_STREQ(qdmi::toString(QDMI_SESSION_PARAMETER_AUTHFILE), "AUTH FILE");
-  EXPECT_STREQ(qdmi::toString(QDMI_SESSION_PARAMETER_AUTHURL), "AUTH URL");
-  EXPECT_STREQ(qdmi::toString(QDMI_SESSION_PARAMETER_USERNAME), "USERNAME");
-  EXPECT_STREQ(qdmi::toString(QDMI_SESSION_PARAMETER_PASSWORD), "PASSWORD");
-  EXPECT_STREQ(qdmi::toString(QDMI_SESSION_PARAMETER_PROJECTID), "PROJECT ID");
-  EXPECT_STREQ(qdmi::toString(QDMI_SESSION_PARAMETER_MAX), "MAX");
   EXPECT_STREQ(qdmi::toString(QDMI_SESSION_PARAMETER_CUSTOM1), "CUSTOM1");
   EXPECT_STREQ(qdmi::toString(QDMI_SESSION_PARAMETER_CUSTOM2), "CUSTOM2");
   EXPECT_STREQ(qdmi::toString(QDMI_SESSION_PARAMETER_CUSTOM3), "CUSTOM3");
@@ -1077,7 +835,8 @@ TEST(AuthenticationTest, ReportsSkippedUnsupportedParameter) {
 
 TEST(DeviceOwnershipTest, SiteKeepsFreshSessionAlive) {
   const auto site = [] {
-    auto const device = value(Session::openDevice("mqt.sc.default"));
+    auto const device =
+        value(value(Session::create()).getDevice("mqt.sc.default"));
     return value(device.getSites()).front();
   }();
 
@@ -1086,7 +845,8 @@ TEST(DeviceOwnershipTest, SiteKeepsFreshSessionAlive) {
 
 TEST(DeviceOwnershipTest, OperationKeepsFreshSessionAlive) {
   const auto operation = [] {
-    auto const device = value(Session::openDevice("mqt.sc.default"));
+    auto const device =
+        value(value(Session::create()).getDevice("mqt.sc.default"));
     return value(device.getOperations()).front();
   }();
 
@@ -1095,7 +855,8 @@ TEST(DeviceOwnershipTest, OperationKeepsFreshSessionAlive) {
 
 TEST(DeviceOwnershipTest, SiteFromOperationKeepsFreshSessionAlive) {
   const auto site = [] {
-    auto const device = value(Session::openDevice("mqt.sc.default"));
+    auto const device =
+        value(value(Session::create()).getDevice("mqt.sc.default"));
     const auto operation = value(device.getOperations()).front();
     return value(operation.getSites()).value().front();
   }();

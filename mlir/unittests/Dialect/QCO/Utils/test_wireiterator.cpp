@@ -8,12 +8,13 @@
  * Licensed under the MIT License
  */
 
-#include "mqt/Dialect/QCO/Builder/QCOProgramBuilder.h"
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/Utils/LinearityUtils.h"
 #include "mqt/Dialect/QCO/Utils/WireIterator.h"
+
+#include "QCOProgramBuilder.h"
 
 #include "gtest/gtest.h"
 
@@ -59,16 +60,6 @@ protected:
   [[nodiscard]] OwningOpRef<ModuleOp> parseModule(StringRef source) const {
     return parseSourceString<ModuleOp>(source, context.get());
   }
-
-  template <typename OpT> [[nodiscard]] static OpT findOp(Operation* root) {
-    OpT found;
-    root->walk([&](OpT op) {
-      if (!found) {
-        found = op;
-      }
-    });
-    return found;
-  }
 };
 
 struct Chain {
@@ -80,7 +71,7 @@ struct Chain {
 static Chain getChain(Value q, std::ptrdiff_t n = 1) {
   Chain chain;
   for (WireIterator it(q); it != std::default_sentinel; std::advance(it, n)) {
-    chain.values.emplace_back(it.qubit());
+    chain.values.emplace_back(it.value());
     chain.ops.emplace_back(it.operation());
   }
   return chain;
@@ -88,7 +79,6 @@ static Chain getChain(Value q, std::ptrdiff_t n = 1) {
 
 TEST_F(WireIteratorFixture, TraversalRespectsStraightLineSemantics) {
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
 
   const auto q00 = builder.allocQubit();
   const auto q10 = builder.allocQubit();
@@ -128,28 +118,27 @@ TEST_F(WireIteratorFixture, TraversalRespectsStraightLineSemantics) {
 
 TEST_F(WireIteratorFixture, TraversalVisitsSourcesAndSinks) {
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
 
-  const auto q0 = builder.staticQubit(0);
+  auto q0 = builder.staticQubit(0);
   builder.sink(q0);
   [[maybe_unused]] auto moduleOp = builder.finalize();
 
   WireIterator it(q0);
-  ASSERT_EQ(it.qubit(), q0);
+  ASSERT_EQ(it.value(), q0);
   ASSERT_EQ(it.operation(), q0.getDefiningOp());
   ASSERT_TRUE(isa<StaticOp>(it.operation()));
   ++it;
-  ASSERT_EQ(it.qubit(), q0);
-  ASSERT_EQ(it.operation(), *(q0.value.user_begin()));
+  ASSERT_EQ(it.value(), q0);
+  ASSERT_EQ(it.operation(), *(q0.user_begin()));
   ASSERT_TRUE(isa<SinkOp>(it.operation()));
   ++it;
   ASSERT_EQ(it, std::default_sentinel);
   --it;
-  ASSERT_EQ(it.qubit(), q0);
-  ASSERT_EQ(it.operation(), *(q0.value.user_begin()));
+  ASSERT_EQ(it.value(), q0);
+  ASSERT_EQ(it.operation(), *(q0.user_begin()));
   ASSERT_TRUE(isa<SinkOp>(it.operation()));
   --it;
-  ASSERT_EQ(it.qubit(), q0);
+  ASSERT_EQ(it.value(), q0);
   ASSERT_EQ(it.operation(), q0.getDefiningOp());
   ASSERT_TRUE(isa<StaticOp>(it.operation()));
   --it;
@@ -158,7 +147,6 @@ TEST_F(WireIteratorFixture, TraversalVisitsSourcesAndSinks) {
 
 TEST_F(WireIteratorFixture, TraversalRespectsNestedBoundaries) {
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
 
   Value inLoop = nullptr;
 
@@ -172,23 +160,23 @@ TEST_F(WireIteratorFixture, TraversalRespectsNestedBoundaries) {
   [[maybe_unused]] auto moduleOp = builder.finalize();
 
   WireIterator it(inLoop);
-  ASSERT_EQ(it.qubit(), inLoop);
+  ASSERT_EQ(it.value(), inLoop);
   ASSERT_EQ(it.operation(), inLoop.getDefiningOp());
   ++it;
-  ASSERT_EQ(it.qubit(), inLoop);
+  ASSERT_EQ(it.value(), inLoop);
   ASSERT_EQ(it.operation(), *(inLoop.user_begin()));
   ASSERT_TRUE(isa<scf::YieldOp>(it.operation()));
   ++it;
   ASSERT_EQ(it, std::default_sentinel);
   --it;
-  ASSERT_EQ(it.qubit(), inLoop);
+  ASSERT_EQ(it.value(), inLoop);
   ASSERT_EQ(it.operation(), *(inLoop.user_begin()));
   ASSERT_TRUE(isa<scf::YieldOp>(it.operation()));
   --it;
-  ASSERT_EQ(it.qubit(), inLoop);
+  ASSERT_EQ(it.value(), inLoop);
   ASSERT_EQ(it.operation(), inLoop.getDefiningOp());
   --it;
-  ASSERT_TRUE(isa<BlockArgument>(it.qubit()));
+  ASSERT_TRUE(isa<BlockArgument>(it.value()));
   ASSERT_EQ(it.operation(), nullptr);
   --it;
   ASSERT_EQ(it, std::default_sentinel);
@@ -196,7 +184,6 @@ TEST_F(WireIteratorFixture, TraversalRespectsNestedBoundaries) {
 
 TEST_F(WireIteratorFixture, FailOnSentinelAccess) {
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
 
   const auto q0 = builder.staticQubit(0);
   builder.sink(q0);
@@ -205,14 +192,13 @@ TEST_F(WireIteratorFixture, FailOnSentinelAccess) {
   WireIterator it(q0);
   --it;
   ASSERT_EQ(it, std::default_sentinel);
-  ASSERT_DEATH(std::ignore = it.qubit(), "Trying to access qubit of sentinel!");
+  ASSERT_DEATH(std::ignore = it.value(), "Trying to access value of sentinel!");
   ASSERT_DEATH(std::ignore = it.operation(),
                "Trying to access operation of sentinel!");
 }
 
 TEST_F(WireIteratorFixture, TraversalRespectsStructuredSemantics) {
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
 
   constexpr auto identity = [](ValueRange args) {
     return SmallVector<Value>(args);
@@ -339,6 +325,16 @@ TEST_F(WireIteratorFixture, PreservesUnitaryAndNonunitaryWireCorrespondence) {
       EXPECT_EQ(wires.getOutputForInput(input), output);
       EXPECT_EQ(wires.getInputForOutput(output), input);
     }
+    for (auto value : operation.getOperands()) {
+      if (value.getType().isIntOrIndex()) {
+        EXPECT_FALSE(wires.getOutputForInput(value));
+      }
+    }
+    for (auto value : operation.getResults()) {
+      if (value.getType().isIntOrIndex()) {
+        EXPECT_FALSE(wires.getInputForOutput(value));
+      }
+    }
     EXPECT_EQ(isa<qco::UnitaryOpInterface>(&operation),
               isa<qco::SWAPOp>(&operation));
   }
@@ -374,50 +370,15 @@ TEST_F(WireIteratorFixture, PreservesUnitaryAndNonunitaryWireCorrespondence) {
               llvm::to_vector(llvm::reverse(chain)));
     chain.push_back(chain.back());
     EXPECT_EQ(getChain(chain.front()).values, chain);
+    EXPECT_TRUE(isa<func::ReturnOp>(getChain(chain.front()).ops.back()));
   }
-}
-
-TEST_F(WireIteratorFixture, TraversalTerminatesAtFunctionReturn) {
-  auto moduleOp = parseModule(R"mlir(module {
-    func.func @helper(%qubit: !qco.qubit) -> !qco.qubit {
-      %source = qco.x %qubit : !qco.qubit
-      %output = qco.h %source : !qco.qubit
-      return %output : !qco.qubit
-    }
-  })mlir");
-  ASSERT_TRUE(moduleOp);
-  auto source = findOp<XOp>(*moduleOp).getResult();
-  auto output = findOp<HOp>(*moduleOp).getResult();
-
-  qco::WireIterator it(source);
-  ASSERT_EQ(it.operation(), source.getDefiningOp());
-  ASSERT_EQ(it.qubit(), source);
-
-  ++it;
-  ASSERT_EQ(it.operation(), output.getDefiningOp());
-  ASSERT_EQ(it.qubit(), output);
-
-  ++it;
-  ASSERT_TRUE(isa<func::ReturnOp>(it.operation()));
-  ASSERT_EQ(it.qubit(), output);
-
-  ++it;
-  ASSERT_EQ(it, std::default_sentinel);
-
-  --it;
-  ASSERT_TRUE(isa<func::ReturnOp>(it.operation()));
-  ASSERT_EQ(it.qubit(), output);
-
-  --it;
-  ASSERT_EQ(it.operation(), output.getDefiningOp());
-  ASSERT_EQ(it.qubit(), output);
 }
 
 TEST_F(WireIteratorFixture, TraversalTerminatesAtUnknownCarrier) {
   OpBuilder builder(context.get());
   const auto location = builder.getUnknownLoc();
-  auto moduleOp = ModuleOp::create(location);
-  builder.setInsertionPointToStart(moduleOp.getBody());
+  OwningOpRef moduleOp = ModuleOp::create(location);
+  builder.setInsertionPointToStart(moduleOp->getBody());
   auto function = func::FuncOp::create(builder, location, "main",
                                        builder.getFunctionType({}, {}));
   Block* body = function.addEntryBlock();
@@ -443,7 +404,6 @@ TEST_F(WireIteratorFixture, TraversalTerminatesAtUnknownCarrier) {
 
 TEST_F(WireIteratorFixture, UnitaryCallContinuesWire) {
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
   auto flip = builder.createUnitaryFunction(
       "flip",
       TypeRange{
@@ -470,15 +430,14 @@ TEST_F(WireIteratorFixture, UnitaryCallContinuesWire) {
     WireIterator iterator(inputs[i]);
     ++iterator;
     EXPECT_TRUE(isa<CallOp>(iterator.operation()));
-    EXPECT_EQ(iterator.qubit(), outputs[i]);
+    EXPECT_EQ(iterator.value(), outputs[i]);
     --iterator;
-    EXPECT_EQ(iterator.qubit(), inputs[i]);
+    EXPECT_EQ(iterator.value(), inputs[i]);
   }
 }
 
 TEST_F(WireIteratorFixture, GenericCallIsWireBoundary) {
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
   auto reset = builder.createFunction(
       "reset", TypeRange{QubitType::get(context.get())},
       [&](ValueRange arguments) {

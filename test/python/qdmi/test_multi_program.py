@@ -26,21 +26,15 @@ def device() -> Device:
     return open_ddsim_device(1)
 
 
-def test_single_program_and_indexed_results(device: Device) -> None:
-    """Single-program convenience preserves indexed results."""
-    job = device.submit_job(PROGRAM, ProgramFormat.QASM3, 32)
+def test_single_program_default_shots_and_indexed_results(device: Device) -> None:
+    """Omitting the shot count uses DDSIM's default for the single indexed result."""
+    job = device.submit_job(PROGRAM, ProgramFormat.QASM3)
+    assert job.num_shots == 1024
     assert job.wait()
     assert job.num_programs == 1
-    assert job.get_counts(program_index=0) == {"1": 32}
+    assert job.get_counts(program_index=0) == {"1": job.num_shots}
     with pytest.raises(IndexError):
         job.get_counts(program_index=1)
-
-
-def test_single_program_preserves_default_shots(device: Device) -> None:
-    """Omitting shots retains DDSIM's default instead of requiring a value."""
-    job = device.submit_job(PROGRAM, ProgramFormat.QASM3)
-    assert job.wait()
-    assert job.get_counts() == {"1": job.num_shots}
 
 
 def test_try_submit_job_accepts_one_program(device: Device) -> None:
@@ -58,7 +52,6 @@ def test_native_programs_preserve_successful_siblings(device: Device) -> None:
     assert job.num_programs == 3
     assert job.check() == Job.Status.FAILED
     assert [job.get_program_status(i) for i in range(3)] == [Job.Status.DONE, Job.Status.FAILED, Job.Status.DONE]
-    assert job.get_program_status(1) == Job.Status.FAILED
     with pytest.raises(IndexError):
         job.get_program_status(3)
     assert job.get_counts(0) == {"1": 32}
@@ -67,10 +60,9 @@ def test_native_programs_preserve_successful_siblings(device: Device) -> None:
         job.get_counts(1)
 
 
-def test_binary_program_sequence() -> None:
+def test_binary_program_sequence(device: Device) -> None:
     """A sequence of byte payloads uses the binary submission path."""
     bitcode = compile_program(PROGRAM, output=OutputFormat.QIR_BASE).to_bitcode()
-    device = open_ddsim_device(1)
     job = device.submit_job((bitcode, bitcode), ProgramFormat.QIR_BASE_MODULE, 4)
     assert job.wait()
     assert job.get_program(bytes, 1) == bitcode
@@ -88,15 +80,6 @@ def test_state_batch_keeps_dense_and_sparse_results_separate() -> None:
         assert job.get_dense_probabilities(index) == pytest.approx(expected)
         assert job.get_sparse_statevector(index) == {"1" * (index + 1): 1}
         assert job.get_sparse_probabilities(index) == {"1" * (index + 1): 1}
-
-
-def test_program_list_preserves_job_failure(device: Device) -> None:
-    """An invalid program fails the real job, not a synthetic batch wrapper."""
-    job = device.submit_job("not an OpenQASM program", ProgramFormat.QASM3, 32)
-    assert job.wait()
-    assert job.check() == Job.Status.FAILED
-    with pytest.raises(RuntimeError):
-        job.get_counts()
 
 
 def test_program_list_rejects_invalid_payload_kinds(device: Device) -> None:

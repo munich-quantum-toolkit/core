@@ -13,13 +13,13 @@
 #include "dd/Node.hpp"
 
 #include "Array.hpp"
+#include "DDHandle.hpp"
 #include "Result.hpp"
 #include "register_dd_export.hpp"
 
 #include "nanobind/nanobind.h"
 #include "nanobind/stl/complex.h" // NOLINT(misc-include-cleaner)
 #include "nanobind/stl/string.h"  // NOLINT(misc-include-cleaner)
-#include "nanobind/stl/vector.h"  // NOLINT(misc-include-cleaner)
 
 #include <cstddef>
 #include <limits>
@@ -34,21 +34,27 @@ using bindings::unwrap;
 
 // NOLINTNEXTLINE(misc-use-internal-linkage)
 void registerVectorDDs(const nb::module_& m) {
-  auto vec = nb::class_<dd::vEdge>(
+  auto vec = nb::class_<VectorDDHandle>(
       m, "VectorDD", "A class representing a vector decision diagram (DD).");
 
-  vec.def("is_terminal", &dd::vEdge::isTerminal,
-          "Check if the DD is a terminal node.");
+  vec.def(
+      "is_terminal",
+      [](const VectorDDHandle& v) { return v.edge().isTerminal(); },
+      "Check if the DD is a terminal node.");
 
-  vec.def("is_zero_terminal", &dd::vEdge::isZeroTerminal,
-          "Check if the DD is a zero terminal node.");
+  vec.def(
+      "is_zero_terminal",
+      [](const VectorDDHandle& v) { return v.edge().isZeroTerminal(); },
+      "Check if the DD is a zero terminal node.");
 
-  vec.def("size", nb::overload_cast<>(&dd::vEdge::size, nb::const_),
-          "Get the size of the DD by traversing it once.");
+  vec.def(
+      "size", [](const VectorDDHandle& v) { return v.edge().size(); },
+      "Get the size of the DD by traversing it once.");
 
   vec.def(
       "__getitem__",
-      [](const dd::vEdge& v, nb::ssize_t idx) {
+      [](const VectorDDHandle& handle, nb::ssize_t idx) {
+        const auto& v = handle.edge();
         const auto numQubits =
             v.isTerminal() ? 0U : static_cast<size_t>(v.p->v) + 1U;
         auto index = static_cast<size_t>(idx);
@@ -78,9 +84,9 @@ void registerVectorDDs(const nb::module_& m) {
 
   vec.def(
       "get_amplitude",
-      [](const dd::vEdge& v, const size_t numQubits,
+      [](const VectorDDHandle& v, const size_t numQubits,
          const std::string& decisions) {
-        return unwrap(v.getValueByPath(numQubits, decisions));
+        return unwrap(v.edge().getValueByPath(numQubits, decisions));
       },
       "num_qubits"_a, "decisions"_a,
       R"pb(Get the amplitude of a basis state by decisions.
@@ -95,8 +101,8 @@ Returns:
 
   vec.def(
       "get_vector",
-      [](const dd::vEdge& v, dd::fp threshold) {
-        return bindings::ownedArray(unwrap(dd::getVector(v, threshold)));
+      [](const VectorDDHandle& v, dd::fp threshold) {
+        return bindings::ownedArray(unwrap(dd::getVector(v.edge(), threshold)));
       },
       "threshold"_a = 0.,
       R"pb(Get the state vector represented by the DD.

@@ -7,52 +7,99 @@ mystnb:
   output_stderr: remove
 ---
 
-# PennyLane interface for gate-based QDMI devices
+# PennyLane
 
-The {py:mod}`mqt.core.plugins.pennylane` module runs PennyLane QNodes and
-Catalyst-compiled functions on gate-based QDMI devices. MQT Core compiles the
-circuits for the selected device and reconstructs finite-shot measurement
-results.
-
-The QDMI device must provide gate and topology metadata usable by MQT Core's
-compiler, accept a
-[supported executable format](../mlir/target_compilation.md#choose-a-format),
-and return computational-basis samples or counts. The examples use the local
-[DD-based simulator device](ddsim_device.md) and require no credentials or
-remote resources.
+Run a QNode on a QDMI device by passing the device to `@qp.qnode`. MQT Core
+compiles the circuit for that device and returns the measurements in the wire
+order you requested. The examples use PennyLane 2 and the local
+{doc}`DDSIM simulator <ddsim_device>`.
 
 ## Install
 
-Install MQT Core with the optional PennyLane dependency:
+For the PennyLane 2 beta, use CPython 3.12–3.14 without free threading. On
+Python 3.11 or 3.15, the command below installs only MQT Core. See
+[supported platforms and PennyLane Classic](#supported-platforms-and-pennylane-classic)
+for other options.
 
-```bash
-uv pip install "mqt-core[pennylane]"
+```console
+uv pip install "mqt-core[pennylane2]"
 ```
 
-For compilation with `qp.qjit`, also install Catalyst:
+## Sample a Bell state
 
-```bash
-uv pip install "mqt-core[pennylane,catalyst]"
-```
-
-Catalyst is optional for ordinary QNodes. The extra installs a stable Catalyst
-release from 0.15 and below 1.0 on supported Python versions and platforms. MQT
-Core tests the 0.15.0 device interface and warns once when loading a newer minor
-version. Because Catalyst uses a native device interface, an incompatible ABI
-can crash the process. See the
-[Catalyst installation guide](https://docs.pennylane.ai/projects/catalyst/en/stable/dev/installation.html)
-for platform requirements.
-
-## Configure a device
-
-Select the local simulator by its stable device ID. The seed makes sampling
-reproducible.
+Select DDSIM by its device ID and give the QNode two wires. Set the number of
+shots on the QNode.
 
 ```{code-cell} ipython3
-import pennylane as qp
+import pennylane2 as qp
 
 device = qp.device("mqt.ddsim.default", wires=2, seed=7)
+
+
+@qp.qnode(device, shots=1000)
+def bell_state():
+    qp.Hadamard(0)
+    qp.CNOT(wires=[0, 1])
+    return qp.counts(wires=[0, 1])
+
+
+bell_counts = bell_state()
+print({str(key): int(value) for key, value in sorted(bell_counts.items())})
 ```
+
+You should see roughly 500 shots each for `00` and `11`. To check the wire
+order, replace the two gates with `qp.X(0)`. With `wires=[0, 1]`, every shot
+gives `10`. Reversing the wires in `qp.counts` gives `01`.
+
+## Compile a QNode with Catalyst
+
+Use `@qp.qjit` on the same device to compile a QNode with Catalyst:
+
+```{code-cell} ipython3
+@qp.qjit
+@qp.qnode(device, shots=1000)
+def compiled_expectation(angle):
+    qp.RY(angle, 0)
+    qp.CNOT(wires=[0, 1])
+    return qp.expval(qp.Z(0))
+
+
+value = compiled_expectation(0.4)
+print(f"Compiled expectation: {value}")
+```
+
+The example measures Z in the computational basis. For other bases, apply
+[measurement transforms](#supported-gate-level-scope) before compilation.
+
+## Supported platforms and PennyLane Classic
+
+The following platforms support the PennyLane 2 integration.
+
+| Platform                          | Ordinary QNodes | Catalyst (`@qp.qjit`) |
+| --------------------------------- | --------------- | --------------------- |
+| Linux (x86-64 or AArch64)         | Yes             | Yes                   |
+| macOS 15 or newer (Apple silicon) | Yes             | Yes                   |
+| Windows (x86-64)                  | Yes             | No                    |
+| Windows (ARM64)                   | No              | No                    |
+
+On Windows, use Windows Subsystem for Linux (WSL) to run compiled QNodes.
+PennyLane 2 installs Catalyst 0.16.0b3 or newer on supported Linux and macOS
+systems. MQT Core warns when loading a Catalyst minor version newer than 0.16.
+An incompatible native interface can crash the process.
+
+For PennyLane Classic on CPython 3.11.5–3.15, use `mqt-core[pennylane]` and
+`import pennylane as qp`. To compile PennyLane Classic QNodes, use CPython
+3.11.5–3.14 and install Catalyst 0.15 in a separate environment.
+
+```console
+uv pip install "mqt-core[pennylane,catalyst]" "pennylane-catalyst==0.15.*"
+```
+
+If both SDKs are installed, import the one you want before loading the MQT Core
+plugin. Direct plugin imports default to PennyLane Classic. Restart Python to
+switch SDKs.
+
+## Configure DDSIM
 
 The device gives every program its own random stream. Program `i` uses seed
 `7 + i`, where `i` counts programs across all earlier executions of this device
@@ -69,44 +116,87 @@ wires on a simulator with spare capacity, pass `wires=2, num_qubits=12`. Omit
 both to use the configured width. Set `max_workers=1` for serial sampling. See
 [session width](ddsim_device.md#session-width).
 
-## Run a QNode
+## Choose another device
 
-Prepare a Bell state and count the outcomes of 1,000 shots:
+[Configure your provider](index.md#connect-to-a-provider) and set `device_id` to
+the ID of a device that accepts gate-based circuits.
 
-```{code-cell} ipython3
-@qp.qnode(device, shots=1000)
-def bell_state():
-    qp.Hadamard(0)
-    qp.CNOT(wires=[0, 1])
-    return qp.counts(wires=[0, 1])
-
-
-bell_counts = bell_state()
-print({str(key): int(value) for key, value in sorted(bell_counts.items())})
-```
-
-Only the computational-basis states $00$ and $11$ have nonzero probability, up
-to finite-shot fluctuations in their relative frequencies.
-
-Use `@qp.qjit` on the same device to compile a QNode with Catalyst:
+With PennyLane Classic or PennyLane 2, use `mqt.qdmi` to select the device by
+ID. In the Bell example, replace the DDSIM device before defining the QNode. The
+decorator binds the QNode to the device when you define it.
 
 ```python
-@qp.qjit
-@qp.qnode(device, shots=1000)
-def compiled_expectation(angle):
-    qp.RY(angle, 0)
-    qp.CNOT(wires=[0, 1])
-    return qp.expval(qp.Z(0))
-
-
-value = compiled_expectation(0.4)
-print(f"Compiled expectation: {value}")
+device = qp.device("mqt.qdmi", device=device_id, wires=2)
 ```
 
-The default `qp.qjit` mode applies PennyLane preprocessing and supports
-parameter-shift gradients. Catalyst also offers experimental program capture;
-its current preprocessing and differentiation limits are described under
-[Supported gate-level scope](#supported-gate-level-scope).
+The `mqt.qdmi` plugin creates a
+{py:class}`~mqt.core.plugins.pennylane.device.QDMIDevice`. If your provider also
+offers a PennyLane plugin, you can use its name for provider-specific options.
+
+The device must describe its gates and topology, accept a
+[supported executable format](../mlir/target_compilation.md#choose-a-format),
+and return computational-basis samples or counts.
+
+### Set session and job parameters
+
+Pass [session settings](driver.md#set-session-parameters) when you create the
+device. For example, allow up to 30 seconds for each request to the provider.
+
+```python
+settings = {"request_timeout_ms": 30_000}
+device = qp.device("mqt.qdmi", device=device_id, wires=2, session_parameters=settings)
+```
+
+Use `job_parameters` for
+[provider options](driver.md#custom-job-parameter-types) that apply to each job
+submitted through this device.
+
+### Retry failed jobs
+
+Automatic retries are disabled (`max_retries=0`). To retry confirmed failed jobs
+up to three times, set the option when creating the device:
+
+```python
+device = qp.device("mqt.ddsim.default", wires=2, max_retries=3)
+```
+
+Retries create additional executions and can incur charges. Successful jobs are
+reused; errors that do not confirm job failure require
+[explicit recovery](#recovering-results-after-a-failure).
+
+### Reuse an open device
+
+Pass an open device to `qp.device("mqt.qdmi", device=device)` to keep its
+session settings. See
+[Reuse a device across SDKs](driver.md#reuse-a-device-across-sdks) for an
+example.
+
+## Run and track QNodes
+
+Ordinary QNodes accept arbitrary PennyLane wire labels. Compiled QNodes require
+contiguous integer labels starting at zero. Every execution requires finite
+shots: set them on the QNode or override them with `qp.set_shots`. Devices do
+not accept a `shots` argument or provide a default shot count.
+
+Ordinary QNode execution groups tapes and shot partitions with the same program
+format and shot count into native QDMI jobs. For devices that limit the size of
+a list, see [multi-program jobs](driver.md#multi-program-jobs). All jobs are
+submitted before waiting for results, which retain the input tape and
+shot-partition order. `submitted_jobs` counts QDMI jobs.
+
+Use `with qp.Tracker(device) as tracker:` to record accepted program executions
+(`executions`), requested shots, batches, and the number of tapes in each batch
+(`batch_len`). Shot-vector copies count as separate executions even when grouped
+in one native job. Tracking includes accepted jobs whose execution later fails.
+
+Keep the device alive while using compiled functions. They use its open QDMI
+session and job parameters; saved executables cannot restore that session in
+another process. Compiled calls are synchronous and do not use the Python
+tracker. Catalyst's `async_qnodes=True` schedules separate QNodes without
+combining them into one QDMI job. Concurrent calls require a provider that
+supports them on the shared session; see the
+[QDMI thread-safety requirements](driver.md#python-bindings). QDMI waits and
+result retrieval release the Python GIL.
 
 ## Program conversion
 
@@ -188,9 +278,11 @@ To inspect or transform a circuit without opening a device session, import a
 preprocessed tape with {py:meth}`~mqt.core.mlir.QCProgram.from_pennylane`:
 
 ```{code-cell} ipython3
+from pennylane2.core import QuantumScript
+
 from mqt.core.mlir import QCProgram
 
-tape = qp.tape.QuantumScript(
+tape = QuantumScript(
     [qp.Hadamard("a"), qp.CNOT(wires=["a", "b"])],
     [qp.sample(wires=["a", "b"])],
 )
@@ -198,89 +290,12 @@ program = QCProgram.from_pennylane(tape, wires=["a", "b"])
 print(program.to_openqasm3())
 ```
 
-The importer expects supported gates and terminal measurements. It appends
+The importer accepts supported gates and measurement expressions. It appends
 computational-basis outputs in the supplied wire order, filling untouched wires
 with zeros. Use PennyLane's device preprocessing for decomposition, basis
 changes, and deferred measurements. The resulting
 {py:class}`~mqt.core.mlir.QCProgram` supports compiler transformations and
 export; {py:func}`~mqt.core.mlir.compile_program` prepares it for a QDMI target.
-
-## Direct generic construction
-
-Stable entry points such as `mqt.ddsim.default` provide the simplest
-construction. A device integration package can register a
-{py:class}`~mqt.core.plugins.pennylane.device.QDMIDevice` subclass under the
-stable ID of another QDMI device. Applications may also construct the generic
-class directly:
-
-```python
-import pennylane as qp
-
-from mqt.core.plugins.pennylane import QDMIDevice
-from mqt.core.qdmi import CustomJobParameter
-
-device_id = "stable ID reported by the QDMI driver"
-device = QDMIDevice(
-    device_id=device_id,
-    wires=["a", "b", "c", "d"],
-    session_parameters={
-        "token": "...",
-        "base_url": "https://device.example",
-    },
-    job_parameters={
-        CustomJobParameter.CUSTOM1: "device-specific job value",
-    },
-)
-```
-
-Automatic retries are disabled (`max_retries=0`). To retry confirmed failed jobs
-up to three times, set the option when creating the device:
-
-```python
-device = qp.device("mqt.ddsim.default", wires=2, max_retries=3)
-```
-
-Retries create additional executions and can incur charges. Successful jobs are
-reused; errors that do not confirm job failure require
-[explicit recovery](#recovering-results-after-a-failure).
-
-An integration can return an already-open device. Pass that handle directly to
-the generic class. Do not repeat session parameters because the session already
-exists:
-
-```python
-from mqt.core.plugins.pennylane import QDMIDevice
-from mqt.core.qdmi import builtin_driver
-
-device = QDMIDevice(
-    device=builtin_driver.open_device("mqt.ddsim.default"),
-)
-```
-
-Ordinary QNodes accept arbitrary PennyLane wire labels. Compiled QNodes require
-contiguous integer labels starting at zero. Every execution requires finite
-shots: set them on the QNode or override them with `qp.set_shots`. Devices do
-not accept a `shots` argument or provide a default shot count.
-
-Ordinary QNode execution groups tapes and shot partitions with the same program
-format and shot count into native QDMI jobs. For devices that limit the size of
-a list, see [multi-program jobs](driver.md#multi-program-jobs). All jobs are
-submitted before waiting for results, which retain the input tape and
-shot-partition order. `submitted_jobs` counts QDMI jobs.
-
-Use `with qp.Tracker(device) as tracker:` to record accepted program executions
-(`executions`), requested shots, batches, and the number of tapes in each batch
-(`batch_len`). Shot-vector copies count as separate executions even when grouped
-in one native job. Tracking includes accepted jobs whose execution later fails.
-
-Keep the device alive while using compiled functions. They use its open QDMI
-session and job parameters; saved executables cannot restore that session in
-another process. Compiled calls are synchronous and do not use the Python
-tracker. Catalyst's `async_qnodes=True` schedules separate QNodes without
-combining them into one QDMI job. Concurrent calls require a provider that
-supports them on the shared session; see the
-[QDMI thread-safety requirements](driver.md#python-bindings). QDMI waits and
-result retrieval release the Python GIL.
 
 ## Supported gate-level scope
 
@@ -297,36 +312,84 @@ and variances. PennyLane splits incompatible observables into separate circuits
 and applies the required measurement-basis changes. Pulse programming, arbitrary
 Hermitian observables, and analytic execution are unsupported.
 
-Ordinary QNodes use PennyLane's deferred-measurement transform for mid-circuit
-measurements by default; `mcm_method="deferred"` also selects it explicitly.
-Reset and feedback may require unused device wires; custom labels are supported.
-Programs that need more wires than the device exposes, postselection, and
-`one-shot` or `tree-traversal` execution are unsupported. Deferred measurements
-do not require a native method in `supported_mcm_methods`.
+When a device reports forward branching for its selected program format,
+ordinary QNodes can use measurement expressions to control gates. For example,
+`qp.cond(qp.measure(0) + qp.measure(1) == 1, qp.CNOT)(wires=[2, 3])` applies a
+CNOT if exactly one measurement returns one. MQT Core calls PennyLane's
+processing function with symbolic measurement results. Consecutive gates that
+share one predicate reuse its result. A direct measurement needs no tracing. Use
+logical operators (`~`, `&`, `|`, `^`), integer arithmetic (`+`, `-`, `*`) and
+comparisons. Intermediate integers must fit in signed 64 bits. Python control
+flow, division and floating-point predicates are unsupported.
 
-Catalyst's measurement callback requires an immediate result for host control
-flow, whereas this backend submits a complete program to QDMI. MQT Core's
-support for measurement and feedback within a compiled program does not
-implement those callbacks. Catalyst mid-circuit measurements and
-`mcm_method="deferred"` are therefore unsupported.
+Tracing a 32-bit parity condition takes 31 XORs. Reusing an expression can
+duplicate work inside PennyLane's processing function, so the importer bounds
+the expanded expression at 16,384 nodes. The compiler checks whether the target
+supports the condition, gates and placement. A measured wire also supplies its
+final sample if no later operation touches it.
+
+Use `mcm_method="deferred"` to request PennyLane's measurement deferral
+explicitly. The device also uses deferral for targets without reported branching
+and for conditions that combine multiple measurements on targets that require
+register equality. It also defers unsupported conditional gates, measurement
+resets, dynamic allocations and returned measurement values. Deferral may
+require extra wires. Postselection, `one-shot` and `tree-traversal` execution
+are unsupported.
+
+Catalyst reads a measurement result immediately to decide which host code to
+run. The QDMI runtime is still recording the circuit at that point. For native
+feedback, use an ordinary QNode. Catalyst also rejects `mcm_method="deferred"`.
+For a fixed circuit you can defer its measurements **before** tracing with
+Catalyst. This uses coherent controls and may need spare wires. For example, to
+sample the original two wires:
+
+```python
+def circuit():
+    qp.H(0)
+    qp.cond(qp.measure(0), qp.X)(1)
+    return qp.sample(wires=[0, 1])
+
+
+(deferred,), _ = qp.defer_measurements(qp.tape.make_qscript(circuit)())
+
+
+@qp.qjit
+@qp.qnode(qp.device("mqt.ddsim.default", wires=3), shots=32)
+def sample():
+    for op in deferred.operations:
+        qp.apply(op)
+    return qp.sample(wires=[0, 1])
+```
+
+Use `qp.allocate` as a context manager for temporary PennyLane wires. Release
+them before terminal readout. Direct tape import and the Catalyst device reuse
+released slots after resetting them. Ordinary QNodes can need additional wires
+for deferred resets. Catalyst accepts single or batched allocations and partial
+releases. Released IDs become invalid. For a captured Catalyst circuit with two
+persistent wires and one temporary wire, use
+`qp.device("mqt.ddsim.default", wires=2, num_qubits=3)`.
 
 With Catalyst, `BasisState` accepts runtime bit arrays and reordered wire
 subsets. It must precede every other operation; repeated preparation and resets
 are unsupported. `QubitUnitary` accepts runtime matrices on at most two wires,
-including controls, and supports adjoints and negative controls. Both operations
-support `capture=True`. Larger matrices and general `StatePrep` require
-PennyLane decomposition.
+including controls, and supports adjoints and negative controls. Larger matrices
+and general `StatePrep` require decomposition.
 
-Both capture modes support computational-basis samples, counts, probabilities,
-and Z/product expectations and variances. Under `capture=True`, apply explicit
-basis changes and observable splitting for other measurements:
+Ordinary QNodes support ECR, SX, U1, U2, and U3 directly. With PennyLane 2,
+Catalyst captures the program and decomposes gates for the device by default.
+With PennyLane Classic, use the default tape frontend. If you enable capture,
+apply `qp.transforms.decompose` to the QNode with the operations from
+`qp.devices.DeviceCapabilities.from_toml_file(device.config_filepath, "qjit")`
+as the gate set.
 
-```python
-import catalyst
+Computational-basis samples, counts, probabilities, and expectations and
+variances of Z products work directly under capture. Catalyst can warn about
+missing measurement transforms even for these observables. To measure a sum in
+different bases, split the observable and diagonalize each term.
 
-
-@qp.qjit(capture=True, skip_preprocess=True)
-@catalyst.passes.diagonalize_measurements
+```{code-cell} ipython3
+@qp.qjit
+@qp.transform(pass_name="diagonalize-final-measurements")
 @qp.transform(pass_name="split-non-commuting")
 @qp.qnode(device, shots=1000)
 def captured_expectation(angle):
@@ -339,29 +402,23 @@ def captured_expectation(angle):
 value = captured_expectation(0.4)
 ```
 
-`skip_preprocess=True` selects the explicit transforms above instead of the tape
-preprocessing pipeline. The splitting pass supports expectations only; use
-diagonalization alone for a variance. For gate decomposition under capture, load
-Catalyst's capabilities with
-`qp.devices.DeviceCapabilities.from_toml_file(device.config_filepath, "qjit")`
-and pass `set(capabilities.operations)` as the `gate_set` of
-`qp.transforms.decompose` on the QNode.
+For a variance, apply diagonalization alone. The legacy tape frontend
+(`@qp.qjit(capture=False)`) applies measurement-basis changes automatically.
 
-ECR, SX, U1, U2, and U3 use native MQT Core gates in ordinary QNodes. Catalyst
-lowers them through decomposition; program capture currently requires the
-explicit transform. The default `qp.qjit` mode applies decomposition
-automatically.
+Both modes support parameter-shift gradients of expectations and probabilities.
+Do not differentiate `qp.var` under capture. Catalyst 0.16.0b3 can return an
+[incorrect gradient](https://github.com/PennyLaneAI/catalyst/issues/3598).
+For a Pauli observable, compute the variance as one minus the squared
+expectation and differentiate that expression instead.
 
-Catalyst counts return arrays rather than dictionaries. Non-capture shot vectors
-support samples only; capture does not support shot vectors or QNode
-differentiation. Native device gradients and variance gradients are unsupported.
-Parameter broadcasting requires an explicit supported transform. Compiled counts
-and probabilities allocate $2^{n}$ entries for $n$ measured wires; use samples
-for large registers. A `qp.qjit(seed=...)` invocation uses Catalyst's random
-stream and leaves the device's seed sequence available for other executions.
-Without a Catalyst seed, compiled QNodes draw from the device's seed sequence.
-See
-[Catalyst's limitations](https://docs.pennylane.ai/projects/catalyst/en/stable/dev/sharp_bits.html).
+Catalyst returns counts as arrays. For shot vectors, use `capture=False` and
+return samples. The device does not provide native gradients. Parameter
+broadcasting requires an explicit supported transform. Compiled counts and
+probabilities allocate $2^{n}$ entries for $n$ measured wires; use samples for
+large registers. A `qp.qjit(seed=...)` invocation uses Catalyst's random stream
+and leaves the device's seed sequence available for other executions. Without a
+Catalyst seed, compiled QNodes draw from the device's seed sequence. See
+[Catalyst's limitations](https://docs.pennylane.ai/projects/catalyst/en/latest/dev/sharp_bits.html).
 
 ## Recovering results after a failure
 
@@ -378,7 +435,7 @@ prepared. QNode preprocessing happens before `execute()` and does not update it.
 To recover a QNode's measurement values, save its executable tapes and
 postprocessor **before execution**. For the Bell-state QNode above, use
 PennyLane's
-[`construct_batch`](https://docs.pennylane.ai/en/stable/code/api/pennylane.workflow.construct_batch.html):
+[`construct_batch`](https://docs.pennylane.ai/en/latest/code/api/pennylane2.workflow.construct_batch.html):
 
 ```{code-cell} ipython3
 tapes, postprocess = qp.workflow.construct_batch(bell_state, level="device")()
@@ -419,3 +476,9 @@ submissions and explicit cancellation.
 This workflow recovers forward measurements, including broadcasts and shot
 vectors. It does not restore arbitrary QNode return containers or resume an
 interrupted gradient or optimizer.
+
+## API reference
+
+- {py:class}`~mqt.core.plugins.pennylane.device.DDSIMDevice`
+- {py:class}`~mqt.core.plugins.pennylane.device.QDMIDevice`
+- {py:class}`~mqt.core.plugins.pennylane.job.PennyLaneJob`

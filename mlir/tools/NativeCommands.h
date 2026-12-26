@@ -10,19 +10,15 @@
 
 #pragma once
 
-#include "llvm/Support/Error.h"
+namespace llvm {
+class Error;
+class StringRef;
+} // namespace llvm
 
-#include <string>
+/// Select the registry file before opening any QDMI device.
+[[nodiscard]] llvm::Error configureQDMIRegistry(llvm::StringRef path);
 
-namespace mlir {
-class QCProgram;
-} // namespace mlir
-
-/// Optional file serializer; receives compiled QC without execution
-/// preparation, with any target environment attached.
-using MQTQPYWriter = llvm::Expected<std::string> (*)(mlir::QCProgram);
-
-int mqtCoreRunCompiler(int argc, char** argv, MQTQPYWriter qpyWriter = nullptr);
+int mqtCoreRunCompiler(int argc, char** argv);
 int mqtCoreRunBench(int argc, char** argv);
 int mqtCoreRunProgram(int argc, char** argv);
 int mqtCoreRunWorker(const char* endpoint);

@@ -45,19 +45,19 @@ job handle fails. Internal registry and configuration allocations are not
 recoverable; applications must not rely on a status return for general memory
 exhaustion. The driver does not install a process-wide allocation handler.
 
-Any compatible driver can be selected through the standard opening API:
+Select a compatible driver when you open a {py:class}`~mqt.core.qdmi.Session`.
 
 ```python
-from mqt.core.qdmi import open_device
+from mqt.core.qdmi import Session
 
-device = open_device("example.device", driver_path="/path/to/libdriver.so", token="...")
+session = Session(driver_path="/path/to/libdriver.so", token="...")
+device = session.get_device("example.device")
 ```
 
 The driver defines how it uses the token and which devices it exposes. Only the
 builtin driver accepts per-device session overrides from manifests.
 
-Use {py:class}`~mqt.core.qdmi.Session` to reuse a driver session across device
-lookups:
+Omit `driver_path` to use the default driver. Reuse the session across lookups.
 
 ```{code-cell} ipython3
 from mqt.core.qdmi import Session
@@ -90,18 +90,36 @@ Use {py:func}`mqt.core.qdmi.builtin_driver.registered_device_ids` to list
 enabled configured IDs without loading device libraries or contacting devices.
 Register manifests before the first enumeration or device opening.
 
-The Python `mqt-core` command forwards installed providers' advertised manifests
-to the native executable without importing provider modules. Its
-`compile --qdmi-list-devices` command enumerates these IDs without contacting
-the devices. `run source.qasm --qdmi-device=<id>` opens only the selected device
-and shares its session between compilation and submission. See the
+The Python `mqt-core` command discovers installed providers' advertised
+manifests without importing provider modules. Use
+`mqt-core compile --qdmi-list-devices` to list their IDs without contacting the
+devices. If an [installed manifest](configuration.md#installed-device-manifests)
+fails to register, the command warns and skips it.
+`mqt-core run source.qasm --qdmi-device=<id>` opens only the selected device and
+shares its session between compilation and submission. See the
 [CLI guide](../installation.md#run-on-a-qdmi-device).
 
-The Qiskit `QDMIBackend.from_device_id` factory and PennyLane's
-`qp.device("mqt.ddsim.default", wires=4)` use this opening API. Python
-{py:class}`mqt.core.typing.QDMISessionParameters` describes the supported
-overrides for device session parameters. To use another driver with these SDKs,
-pass an already-open `Device` to the backend constructor.
+### Set session parameters
+
+The compiler and all three SDK adapters accept the same
+{py:class}`~mqt.core.typing.QDMISessionParameters`. For example, you can give
+each request to a [remote provider](index.md#connect-to-a-provider) up to 30
+seconds to complete. This timeout does not limit how long a job can run.
+
+```python
+settings = {"request_timeout_ms": 30_000}
+```
+
+You can keep this setting when you switch devices. DDSIM and the superconducting
+(SC) device models accept it but make no network requests.
+
+Pass `session_parameters=settings` when you select a device by ID in the
+[compiler](../mlir/target_compilation.md#python),
+[Qiskit](qdmi_backend.md#set-session-and-job-parameters),
+[PennyLane](pennylane_device.md#set-session-and-job-parameters), or
+[CUDA-Q](cudaq.md#set-session-and-job-parameters) with the standard wheel. The
+[native CUDA-Q target](cudaq.md#use-the-native-qdmi-target) reads session
+settings from the [device manifest](configuration.md#device-definitions).
 
 Use `custom_parameters` with {py:class}`mqt.core.qdmi.CustomSessionParameter`
 keys to select provider-defined session parameters. For example, open a
@@ -120,11 +138,99 @@ Providers can publish descriptive names as aliases of these enum members. Pass
 the aliases directly as mapping keys. Omit a key to use the provider default.
 
 Manifest registration, listing configured IDs without opening devices, and
-opening a single configured device use MQT Core driver extensions. Use the
-generic `Session` and `open_device` APIs with other drivers; these APIs require
-only the standard QDMI Client Interface. The builtin driver's shared library
-exports that interface and the three C extensions, while keeping its C++
-implementation internal.
+opening a single configured device use MQT Core driver extensions. Use `Session`
+with other drivers. It requires only the standard QDMI Client Interface. The
+builtin driver's shared library exports that interface and the three C
+extensions, while keeping its C++ implementation internal.
+
+### Reuse a device across SDKs
+
+You can pass an open device and the same
+[job parameters](#custom-job-parameter-types) to all three SDKs. For example,
+open a two-qubit DDSIM device and limit each job to one worker.
+
+```python
+from mqt.core import ddsim
+
+device = ddsim.open_device(2)
+parameters = ddsim.job_parameters(max_workers=1)
+```
+
+The device keeps its session settings, so omit `session_parameters`. To sample a
+circuit directly with the [compiler](../mlir/target_compilation.md#python), use
+`sample(circuit, target=device, custom_parameters=parameters)`.
+
+- **[Qiskit](qdmi_backend.md#choose-another-device)** — Create a generic backend
+  with `backend = QDMIBackend(device=device)`. Compile your circuit with
+  `native = backend.compile(qc)` and submit it with
+  `job = backend.run(native, shots=1000, job_parameters=parameters)`.
+  [Track the job](qdmi_backend.md#track-jobs) or call `job.result()` to wait.
+- **[PennyLane](pennylane_device.md#choose-another-device)** — Use
+  `qp.device("mqt.qdmi", device=device, job_parameters=parameters)` as the
+  device for your QNode. Calling the QNode compiles the circuit, submits it, and
+  returns the requested measurements. To retain job handles, see
+  [PennyLane job recovery](pennylane_device.md#recovering-results-after-a-failure).
+- **[CUDA-Q](cudaq.md#choose-another-device)** — With the standard wheel, call
+  `set_target(device, job_parameters=parameters)` before sampling.
+  [`cudaq.sample`](cudaq.md#what-happens-when-you-call-cudaqsample) compiles and
+  submits the kernel, then waits for counts. It returns no job handle.
+
+The [native CUDA-Q target](cudaq.md#use-the-native-qdmi-target) requires a
+device ID and accepts only string job parameters.
+
+## Run and recover a job
+
+Run this example on the local DDSIM simulator. It flips qubit 0 and measures
+both qubits. The rightmost bit is 1, so you should get `{"01": 32}`.
+
+```{code-cell} ipython3
+from mqt.core.qdmi import Job, ProgramFormat, builtin_driver
+
+device = builtin_driver.open_device("mqt.ddsim.default")
+program = 'OPENQASM 3; include "stdgates.inc"; qubit[2] q; x q[0]; bit[2] c = measure q;'
+job = device.submit_job(program, ProgramFormat.QASM3, num_shots=32)
+print(device.id, job.id, flush=True)
+```
+
+With a remote provider, save the device ID and job ID so you can find the job
+again. Keep any backend or region overrides you used to open the device. The
+provider determines when a job ID becomes available.
+
+```{code-cell} ipython3
+if not job.wait(timeout=60):
+    print("Still waiting for", job.id)
+else:
+    status = job.check()
+    print(job.get_counts() if status == Job.Status.DONE else status)
+```
+
+The `timeout` argument to `job.wait` is in seconds. The
+[request timeout](#set-session-parameters) limits individual requests in
+milliseconds. Neither cancels the job. A finished job can also have failed or
+been canceled. Check its status before reading results.
+
+### Resume a remote job
+
+If your provider supports retrieval, reopen the same backend with the same
+account and project. Use the saved IDs in a new Python session.
+
+```python
+from mqt.core.qdmi import Job, builtin_driver
+
+device = builtin_driver.open_device(device_id)
+job = device.retrieve_job_by_id(job_id)
+if job.wait(timeout=60) and job.check() == Job.Status.DONE:
+    print(job.get_counts())
+```
+
+Retrieval opens an existing job. DDSIM keeps jobs locally and cannot retrieve
+them by ID. For [remote devices](index.md#connect-to-a-provider), check the
+provider's capabilities for the identifiers and results it retains.
+
+If submission ended without an ID, check the provider's job history before
+submitting again. A lost response can hide an accepted job. To stop a job, call
+`job.cancel()` where supported and check its status again. The job may finish
+before cancellation takes effect.
 
 ## Multi-program jobs
 
@@ -150,15 +256,15 @@ methods to retrieve results in input order. Use `job.get_program(index)` for
 text or `job.get_program(bytes, index)` for exact bytes; a retrieved historical
 job may not expose it. `job.get_program_status(index)` reports one outcome when
 supported, or `None` otherwise. If a shared job fails or is cancelled, the
-Qiskit and PennyLane adapters collect programs reported as successful. Only a
-confirmed program failure is eligible for automatic retry. Replacing an entry
-with an unknown outcome requires `resubmit([index], allow_unknown=True)` and can
-repeat an execution. Cancellation applies to the shared native job.
+Qiskit and PennyLane adapters collect programs reported as successful. When
+individual outcomes are unavailable, the error from `result()` identifies the
+shared job's status, its ID when available, and the affected program indices
+within that job. Only a confirmed program failure is eligible for automatic
+retry. Replacing an entry with an unknown outcome requires
+`resubmit([index], allow_unknown=True)` and can repeat an execution.
+Cancellation applies to the shared native job.
 
 ```{code-cell} ipython3
-from mqt.core.qdmi import ProgramFormat
-
-program = "OPENQASM 3; qubit q; bit c; c = measure q;"
 job = device.submit_job([program, program], ProgramFormat.QASM3, num_shots=32)
 assert job.wait()
 for index in range(job.num_programs):
@@ -178,10 +284,10 @@ builds and disabled by default when MQT Core is embedded through
 {code}`FetchContent` or {code}`add_subdirectory`. C++ test builds require it to
 be enabled.
 
-The driver is a shared library. The C++ QDMI library follows the project’s
-static/shared build setting and is shared in Python wheels. Applications can use
-another QDMI driver through `driver_path` or `MQT_CORE_QDMI_DRIVER`. The builtin
-MQT Core QDMI driver can load external device libraries through
+The driver is a shared library, and the C++ QDMI library is a static library.
+Applications can use another QDMI driver through `driver_path` or
+`MQT_CORE_QDMI_DRIVER`. The builtin MQT Core QDMI driver can load external
+device libraries through
 [QDMI device configuration](configuration.md).
 
 ## Python Bindings
@@ -199,6 +305,21 @@ the GIL. Concurrent calls into a shared device or job must satisfy the device
 implementation's thread safety requirements; releasing the GIL does not
 serialize device access.
 
+### Provider reservations
+
+Use `support = device.job_parameter_support()` to check `seed` and
+`reservation_id` in one query. If `support.reservation_id` is true, pass
+`reservation_id` to `device.submit_job`, `device.try_submit_job` or
+`submit_program` to use an existing reservation. The provider defines the ID. It
+applies to every program in the job. Omitting it leaves the provider default in
+effect.
+
+Read the effective ID with `job.reservation_id`. For a job that creates a
+reservation, use this property to attach subsequent jobs. The retrieval ID
+`job.id` may differ. The query can fail if the job has no reservation or the
+provider cannot supply this metadata. If the provider rejects the reservation,
+submission or execution fails without falling back to another queue.
+
 ### Simulator seed
 
 On devices that support seeded execution, pass `seed` to set an unsigned 32-bit
@@ -209,6 +330,11 @@ the supplied base seed. Reading it on an unseeded job reports
 report `QDMI_ERROR_INVALIDARGUMENT` for the seed parameter or property.
 
 ### Custom job parameter types
+
+You can reuse the same {py:obj}`~mqt.core.typing.QDMIJobParameters` mapping
+[across SDKs](#reuse-a-device-across-sdks). If your provider offers a
+`job_parameters()` helper, use it to build the mapping from named options. The
+helper selects the slots and value types the device expects.
 
 Pass `custom_parameters` with {py:class}`mqt.core.qdmi.CustomJobParameter` keys
 to {py:meth}`mqt.core.qdmi.Device.submit_job` or
@@ -234,16 +360,11 @@ The bytes describe a local QDMI ABI value, not a network encoding.
 
 ## Usage
 
-Use `device_ids()` to list the stable IDs visible with default session
-parameters. `open_device` starts a fresh session and finds the requested ID in
-its device list. Use `Session` when authentication or other session parameters
-are needed.
+Use `session.device_ids` to list the stable IDs visible to a session. To inspect
+each device, iterate over `session.devices`.
 
 ```{code-cell} ipython3
-from mqt.core.qdmi import device_ids, open_device
-
-for device_id in device_ids():
-    device = open_device(device_id)
+for device in session.devices:
     print(device.name())
 ```
 

@@ -4,6 +4,255 @@ This document describes breaking changes and how to upgrade. For a complete list
 of changes including minor and patch releases, please refer to the
 [changelog](CHANGELOG.md).
 
+## [4.3.0]
+
+With MQT Core 4.3, you can now
+[verify the result of a compilation](#compile-verify-and-sample-a-circuit) by
+setting `verify=True`. If you are developing an optimization yourself, you can
+[check a rewrite for every value of a parameter](#check-a-rewrite-for-every-angle).
+
+On [QASMBench Medium](#gate-counts-and-compilation-time), compilation with MQT
+Core 4.3 took about **one fifth as long** as with MQT Core 4.2.1 and used
+**61% fewer CZ gates in total**.
+
+You can now
+[optimize across subroutine calls](#optimize-across-subroutine-calls),
+[import QIR](#import-qir-with-measurement-feedback) from another compiler, and
+run [PennyLane 2 QNodes](#run-a-pennylane-2-qnode) and
+[CUDA-Q kernels](#sample-a-cuda-q-kernel) on
+[QDMI devices](#choose-a-qdmi-device).
+
+### Gate counts and compilation time
+
+We used Benchpress to compile all 23 circuits in QASMBench Medium for four
+topologies with
+[MQT Core 4.2.1](https://github.com/munich-quantum-toolkit/core/releases/tag/v4.2.1)
+and the
+[4.3 development build](https://github.com/munich-quantum-toolkit/core/commit/03c23e502be957097ba02df45f6f0b657a39352d).
+Every circuit compiled faster on every topology.
+
+| Topology    | Compilation time saved | Reduction in total CZ gates |
+| ----------- | ---------------------: | --------------------------: |
+| All-to-all  |                    82% |                         65% |
+| Square      |                    81% |                         61% |
+| Heavy-hex   |                    80% |                         60% |
+| Linear      |                    81% |                         60% |
+| **Overall** |                **81%** |                     **61%** |
+
+### Compile, verify, and sample a circuit
+
+To check that optimization and routing preserve your program's behavior, pass
+[`verify=True`](https://mqt.readthedocs.io/projects/core/latest/mlir/mqt_compiler_collection.html#verify-compilation)
+in Python or use `mqt-core compile --verify`. Compilation fails if MQT Core
+cannot establish equivalence.
+
+For this Bernstein–Vazirani circuit, MQT Core compares the joint probabilities
+of the output bits. All 32 shots on the local DDSIM simulator should recover the
+hidden string `1011`.
+
+```python
+from mqt.core import ddsim
+from mqt.core.bench import bv
+from mqt.core.mlir import CompilationOptions, compile_program, sample
+
+problem = bv.BV(bv.Options(hidden_bitstring="1011"))
+device = ddsim.open_device(num_qubits=5)
+options = CompilationOptions(verify=True)
+compiled = compile_program(problem.generate(), target=device, options=options)
+print(sample(compiled, target=device, shots=32, seed=0))  # {'1011': 32}
+```
+
+Pass `compiled` to `sample` again to run more shots without recompiling. If you
+submit the payload yourself, use `compiled.decode_counts(counts, shots)` or
+`compiled.decode_shots(samples, shots)` to recover the program outputs in the
+original order and discard temporary measurement bits.
+
+If you plan to remove the final measurements and reuse the circuit, set
+[`preserve_unitary=True`](https://mqt.readthedocs.io/projects/core/latest/api/mqt/core/mlir/index.html#mqt.core.mlir.CompilationOptions.preserve_unitary)
+in `CompilationOptions` to retain relative phases.
+
+### Check a rewrite for every angle
+
+Does a Z rotation between two Hadamards equal an X rotation? Leave the angle
+unbound. The exact ZX checker can prove the identity for every real value in one
+call.
+
+```python
+from mqt.core.mlir import verify
+
+header = 'OPENQASM 3; include "stdgates.inc"; input float[64] theta; qubit q;'
+before = header + "h q; rz(theta) q; h q;"
+after = header + "rx(theta) q;"
+print(verify(before, after).verdict.name)  # EQUIVALENT
+```
+
+### Choose a QDMI device
+
+QDMI lets you discover devices and submit jobs from different SDKs. MQT Core now
+supports **QDMI 1.4.1**. You can ask a device which sites support a gate, which
+parameter values it accepts, and whether every pair of sites is connected. For
+example, list the devices visible to your session and check the connectivity of
+DDSIM.
+
+```python
+from mqt.core import qdmi
+
+session = qdmi.Session()
+print(session.device_ids)
+device = session.get_device("mqt.ddsim.default")
+print(device.is_fully_connected())  # True
+```
+
+To run either example below on hardware,
+[configure your provider](https://mqt.readthedocs.io/projects/core/latest/qdmi/index.html#connect-to-a-provider)
+and replace `device_id` with the ID of a device that can run gate-based circuits
+and return samples or counts. You can also
+[reuse an open device](https://mqt.readthedocs.io/projects/core/latest/qdmi/driver.html#reuse-a-device-across-sdks)
+across Qiskit, PennyLane, and the CUDA-Q Python plugin.
+
+### Run a PennyLane 2 QNode
+
+The
+[`mqt.qdmi` plugin](https://mqt.readthedocs.io/projects/core/latest/qdmi/pennylane_device.html#choose-another-device)
+compiles your circuit for the device's gates and connectivity.
+
+```python
+import pennylane2 as qp
+
+device_id = "mqt.ddsim.default"
+device = qp.device("mqt.qdmi", device=device_id, wires=2)
+
+
+@qp.qnode(device, shots=1000)
+def bell():
+    qp.Hadamard(0)
+    qp.CNOT(wires=[0, 1])
+    return qp.counts(wires=[0, 1])
+
+
+print(bell())
+```
+
+### Sample a CUDA-Q kernel
+
+Select the
+[QDMI target](https://mqt.readthedocs.io/projects/core/latest/qdmi/cudaq.html#choose-another-device)
+before calling `cudaq.sample`. MQT Core compiles the kernel for that device and
+submits the job. To run the same kernel on another device, call `set_target`
+again with its ID.
+
+```python
+import cudaq
+from mqt.core.plugins.cudaq import set_target
+
+
+@cudaq.kernel
+def bell():
+    q = cudaq.qvector(2)
+    h(q[0])
+    x.ctrl(q[0], q[1])
+    mz(q)
+
+
+device_id = "mqt.ddsim.default"
+set_target(device_id)
+print(dict(cudaq.sample(bell, shots_count=1000).items()))
+```
+
+### Import QIR with measurement feedback
+
+If another tool emits QIR, you can optimize its output and translate it to
+OpenQASM 3 or any other format supported by MQT Core. For example, compile an
+existing `.ll` file from the command line.
+
+```console
+mqt-core compile bell.ll --emit=openqasm3 -o bell.qasm
+```
+
+In Python,
+[`compile_program`](https://mqt.readthedocs.io/projects/core/latest/mlir/mqt_compiler_collection.html#compile-a-qir-program)
+accepts LLVM assembly, bitcode, and paths to `.ll` or `.bc` files. To try the
+import without an input file, generate Adaptive QIR for a Grover search. A weak
+measurement tells the loop when to stop. Import the bitcode and sample the
+result to recover the marked string `101`.
+
+```python
+from mqt.core.bench import grover_weak_measurement as grover
+from mqt.core.mlir import OutputFormat, compile_program, sample
+
+search = grover.Grover(grover.Options(marked_bitstring="101"))
+qir = compile_program(search.generate(), output=OutputFormat.QIR_ADAPTIVE)
+restored = compile_program(qir.to_bitcode(), output=OutputFormat.QC)
+print(sample(restored, shots=100, seed=7))  # {'101': 100}
+```
+
+### Optimize across subroutine calls
+
+What happens if the last gate before a call and the first gate in the subroutine
+cancel each other? You can now use the `quantum-ipo` pipeline to cancel the two
+gates without inlining the subroutine.
+
+```python
+from mqt.core.mlir import QCProgram
+
+source = """OPENQASM 3;
+include "stdgates.inc";
+def prepare(qubit q) { h q; x q; }
+qubit q;
+h q;
+prepare(q);
+"""
+qco = QCProgram.from_openqasm_str(source).to_qco()
+qco.run_pass_pipeline("quantum-ipo")
+print(qco)
+```
+
+Both Hadamard gates are gone. The call to `prepare` is still there, and its body
+now consists of a single X gate. The pipeline can also specialize a subroutine
+for a known input state or a constant angle.
+
+### API changes and migration
+
+Convert any decision diagrams saved as text to binary with MQT Core 4.2. In 4.3,
+omit `binary=` from `to_bytes` and `from_bytes`. Python now manages diagram
+lifetimes automatically. Remove calls to `inc_ref_vec`, `dec_ref_vec`,
+`inc_ref_mat`, and `dec_ref_mat` on `DDPackage`.
+
+Recompile saved QIR that passes two angles to `gpi` or `gpi2`. Both gates now
+take only the axis angle and the qubit pointer. If your QIR uses QIR Runner's
+Pauli rotations, recompile it before running it with the MQT Core JIT.
+
+If you use the `qiskit` or `pennylane` extra, make sure your environment allows
+NumPy 2 or newer. For handwritten QC and QCO modules, mark the public entry
+function with `mqt.entry_point` and make all helpers private.
+
+If you measured execution time with PennyLane's `QDMIDevice.execution_time`,
+time the execution call directly. If you used `QDMIBackend.validate_circuit` in
+Qiskit, call `mqt.core.mlir.serialize_program(circuit, target=device)` to check
+the placed circuit against the device and payload format.
+
+If your C++ project links to MQT Core, rebuild it with CMake 3.29 or newer. See
+the [changelog](CHANGELOG.md) for individual C++ API replacements.
+
+| If you used                                        | In 4.3                                                                                                                                   |
+| -------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `qc.num_gates()` and other counters                | Read `qc.inspect().num_gates` and reuse the snapshot.                                                                                    |
+| `qco.sample(...)` or `qir.sample(...)`             | Import `sample` from `mqt.core.mlir`. Use `seed=None` for fresh randomness. Zero is reproducible.                                        |
+| `qir.simulate()`                                   | Call `mqt.core.mlir.simulate(qir)` for a statevector. Keep `qco.simulate(...)` for decision diagrams.                                    |
+| `qco.expectation_values(obs)`                      | Call `mqt.core.mlir.expectation_values(qco, obs)`.                                                                                       |
+| `qco.reuse_qubits()`                               | Use `qco.run_pass_pipeline("reuse-qubits")`.                                                                                             |
+| `--passes` or `qco_pipeline="mqt-qco-default"`     | Omit `qco_pipeline` or pass `None` for the default. Every string selects a custom pipeline. Use `--pass-pipeline` for custom CLI passes. |
+| `CompilerTarget("pair", 2, **settings)`            | Use `CompilerTarget(sites=2, name="pair", **settings)`.                                                                                  |
+| `target.supported_gates`                           | Read `target.operations` or call `target.supports_operation(...)`.                                                                       |
+| `qdmi.device_ids()` or `qdmi.open_device(id)`      | Create `session = qdmi.Session()`. Read `session.device_ids` and open a device with `session.get_device(id)`.                            |
+| `CompilerTarget.from_device_id(id)`                | Pass the open device to `CompilerTarget.from_device(device)`.                                                                            |
+| `custom1` through `custom5`                        | Pass a `custom_parameters` mapping keyed by `CustomSessionParameter` or `CustomJobParameter`.                                            |
+| `QDMIBackend(device, device_id=...)`               | Use `QDMIBackend(device)`. To authenticate by ID, use `QDMIBackend.from_device_id(id, session_parameters={"token": token})`.             |
+| PennyLane `QDMIDevice(device_id=...)`              | Pass the ID or an open device as `device=`.                                                                                              |
+| Fixed-arity `DDPackage` gate builders              | Call `package.gate(matrix, targets, controls=...)` on your `DDPackage`, with the most significant target first.                          |
+| Benchmark readers on individual classes            | Use `mqt.core.bench.from_manifest_json` or `mqt.core.bench.from_instance_specification_json`.                                            |
+| `mqt.core.__version__` and `mqt.core.version_info` | Read `importlib.metadata.version("mqt.core")`.                                                                                           |
+
 ## [4.2.1]
 
 Python 3.11 users must upgrade to **3.11.5 or newer**. No migration is required
@@ -167,10 +416,9 @@ construction. Operations using a caller-owned MLIR context retain
 provides a checked construction example.
 
 Replace `std::ostream` sinks with `llvm::raw_ostream`, and pass bytes to
-`Package::deserialize` or filenames to `Package::deserializeFile`. Replace
-`dd::export2Dot` with `dd::exportToDot`. DD packages and unique tables can only
-grow; use `Package::reset()` for a full reset, which invalidates existing DDs.
-The partial-reset helpers are removed.
+`Package::deserialize`. Replace `dd::export2Dot` with `dd::exportToDot`. DD
+packages and unique tables can only grow; use `Package::reset()` for a full
+reset, which invalidates existing DDs. The partial-reset helpers are removed.
 
 Use LLVM JSON values in native benchmark, statistics, and configuration APIs.
 Replace `evaluationToJSON(caseId, shots, result)` with
@@ -714,9 +962,8 @@ MQT Core also removed `dd/GateMatrixDefinitions.hpp`,
 `dd::opToSingleQubitGateMatrix`, `dd::opToTwoQubitGateMatrix`,
 `dd::opToThreeQubitGateMatrix`, `dd::getStandardOperationDD`,
 `dd::MEAS_ZERO_MAT`, and `dd::MEAS_ONE_MAT`. Low-level consumers must pass raw
-matrices to `dd::Package::makeGateDD`, `makeTwoQubitGateDD`,
-`makeThreeQubitGateDD`, or `makeDDFromMatrix`. Circuit-facing DD functions
-continue to translate CoreIR operations internally.
+matrices to `dd::Package::makeGateDD` or `makeDDFromMatrix`. Circuit-facing DD
+functions continue to translate CoreIR operations internally.
 
 The zero, basis, GHZ, W, dense-vector, dense-matrix, raw gate-matrix, and
 sequential circuit constructors remain available.
@@ -791,21 +1038,16 @@ MQT Core uses `nlohmann_json` only inside its implementation. It no longer
 installs the library, exports it, or looks for it in its package configuration.
 Depend on `nlohmann_json` directly if your project uses it.
 
-No installed header includes a `nlohmann` header any more. The decision-diagram
-statistics report through strings and streams instead. MQT Core removed the
+No installed header includes a `nlohmann` header any more. MQT Core removed the
 following names:
 
 - `dd::Statistics::json`, `dd::MemoryManagerStatistics::json`,
-  `dd::TableStatistics::json`, and `dd::UniqueTableStatistics::json`. Use
-  `toString`, the stream operator, or the individual counters.
-- `dd::UniqueTable::getStatsJson`. Use `dd::getStatisticsString`.
-- `dd::getStatistics` and `dd::getDataStructureStatistics`. Use
-  `dd::getStatisticsString` and `dd::getDataStructureStatisticsString`, which
-  return the same report as a JSON-formatted string.
+  `dd::TableStatistics::json`, and `dd::UniqueTableStatistics::json`. Read the
+  individual counters instead.
+- `dd::UniqueTable::getStatsJson`, `dd::getStatistics`, and
+  `dd::getDataStructureStatistics`. Read the counters that the `getStats()`
+  functions of the tables and memory managers return.
 - The `MQT_CORE_JSON_INSTALL` CMake option.
-
-`dd::getStatisticsString` takes the `includeIndividualTables` flag that
-`dd::getStatistics` used to take.
 
 ### Removal of the neutral-atom stack
 
@@ -1597,6 +1839,7 @@ It also requires the `uv` library version 0.5.20 or higher.
 
 <!-- Version links -->
 
+[4.3.0]: https://github.com/munich-quantum-toolkit/core/compare/v4.2.1...v4.3.0
 [4.2.1]: https://github.com/munich-quantum-toolkit/core/compare/v4.2.0...v4.2.1
 [4.2.0]: https://github.com/munich-quantum-toolkit/core/compare/v4.1.1...v4.2.0
 [4.1.0]: https://github.com/munich-quantum-toolkit/core/compare/v4.0.0...v4.1.0

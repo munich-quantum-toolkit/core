@@ -10,10 +10,8 @@
 
 #include "mqt/Dialect/QC/Builder/QCProgramBuilder.h"
 
-#include "mqt/Dialect/CBit/IR/CBitAttributes.h"
-#include "mqt/Dialect/CBit/IR/CBitDialect.h"
-#include "mqt/Dialect/CBit/IR/CBitOps.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
+#include "mqt/Dialect/MQT/IR/ProgramBuilder.h"
 #include "mqt/Dialect/MQT/Utils/Parameters.h"
 #include "mqt/Dialect/QC/IR/QCDialect.h"
 #include "mqt/Dialect/QC/IR/QCOps.h"
@@ -33,7 +31,6 @@
 #include "mlir/IR/OwningOpRef.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/Region.h"
-#include "mlir/IR/SymbolTable.h"
 #include "mlir/IR/TypeUtilities.h"
 #include "mlir/IR/Value.h"
 #include "mlir/IR/ValueRange.h"
@@ -43,13 +40,13 @@
 #include "mlir/Transforms/RegionUtils.h"
 
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/ErrorHandling.h"
-#include "llvm/Support/FormatVariadic.h"
 #include "llvm/Support/SaveAndRestore.h"
 
 #include <cstddef>
 #include <cstdint>
-#include <string>
 #include <tuple>
 #include <utility>
 #include <variant>
@@ -58,9 +55,13 @@ using namespace mlir::mqt;
 
 namespace mlir::qc {
 
+QCProgramBuilder::LoopBuilder::LoopBuilder(QCProgramBuilder& builder)
+    : builder_(builder), location_(builder.getLoc()) {}
+
 QCProgramBuilder::LoopBuilder::LoopBuilder(QCProgramBuilder& builder,
                                            ValueRange initialState, Value step)
-    : builder_(builder), location_(builder.getLoc()), step_(step) {
+    : LoopBuilder(builder) {
+  step_ = step;
   regionOp_ = scf::ExecuteRegionOp::create(builder_, location_,
                                            initialState.getTypes());
   auto& region = regionOp_.getRegion();
@@ -77,6 +78,22 @@ QCProgramBuilder::LoopBuilder::LoopBuilder(QCProgramBuilder& builder,
   builder_.setInsertionPointToEnd(entry);
   cf::BranchOp::create(builder_, location_, header_, initialState);
   builder_.setInsertionPointToEnd(header_);
+}
+
+QCProgramBuilder::LoopBuilder
+QCProgramBuilder::LoopBuilder::forBody(QCProgramBuilder& builder,
+                                       TypeRange stateTypes) {
+  LoopBuilder body(builder);
+  SmallVector<Type> types{builder.getI1Type()};
+  llvm::append_range(types, stateTypes);
+  body.regionOp_ = scf::ExecuteRegionOp::create(builder, types);
+  auto& region = body.regionOp_.getRegion();
+  body.header_ = builder.createBlock(&region);
+  body.decision_ = builder.createBlock(
+      &region, {}, types, SmallVector<Location>(types.size(), body.location_));
+  body.exit_ = body.decision_;
+  builder.setInsertionPointToEnd(body.header_);
+  return body;
 }
 
 ValueRange QCProgramBuilder::LoopBuilder::arguments() {
@@ -102,103 +119,124 @@ void QCProgramBuilder::LoopBuilder::enterBody(Value condition,
 }
 
 void QCProgramBuilder::LoopBuilder::branch(bool continuing, ValueRange state) {
+  // Keep forwarding blocks free of constants so cf can bypass them.
+  auto entry = OpBuilder::atBlockBegin(&regionOp_.getRegion().front());
   SmallVector<Value> values{
-      arith::ConstantIntOp::create(builder_, location_, continuing ? 1 : 0, 1),
+      arith::ConstantIntOp::create(entry, location_, continuing ? 1 : 0, 1),
   };
   llvm::append_range(values, state);
   cf::BranchOp::create(builder_, location_, decision_, values);
 }
 
 FailureOr<SmallVector<Value>> QCProgramBuilder::LoopBuilder::finish() {
-  builder_.setInsertionPointToEnd(decision_);
-  auto continuing = decision_->getArgument(0);
-  SmallVector<Value> state(decision_->getArguments().drop_front());
-  if (step_) {
-    auto next =
-        arith::AddIOp::create(builder_, location_, state.front(), step_);
-    state.front() = arith::SelectOp::create(builder_, location_, continuing,
-                                            next, state.front());
+  if (decision_ != exit_) {
+    builder_.setInsertionPointToEnd(decision_);
+    auto continuing = decision_->getArgument(0);
+    SmallVector<Value> state(decision_->getArguments().drop_front());
+    if (step_) {
+      auto next =
+          arith::AddIOp::create(builder_, location_, state.front(), step_);
+      state.front() = arith::SelectOp::create(builder_, location_, continuing,
+                                              next, state.front());
+    }
+    cf::CondBranchOp::create(builder_, location_, continuing, header_, state,
+                             exit_, state);
   }
-  cf::CondBranchOp::create(builder_, location_, continuing, header_, state,
-                           exit_, state);
   builder_.setInsertionPointToEnd(exit_);
   scf::YieldOp::create(builder_, location_, exit_->getArguments());
-  IRRewriter rewriter(builder_.getContext());
-  std::ignore = eraseUnreachableBlocks(rewriter, regionOp_->getRegions());
-  DominanceInfo dominance;
-  ControlFlowToSCFTransformation transformation;
-  if (failed(transformCFGToSCF(regionOp_.getRegion(), transformation,
-                               dominance))) {
-    return regionOp_.emitError("cannot structure loop control flow");
+
+  // Bypass empty branches before lifting turns their joins into switches.
+  auto* context = builder_.getContext();
+  RewritePatternSet patterns(context);
+  cf::BranchOp::getCanonicalizationPatterns(patterns, context);
+  cf::CondBranchOp::getCanonicalizationPatterns(patterns, context);
+  auto terminators =
+      llvm::map_to_vector(regionOp_.getRegion(),
+                          [](Block& block) { return block.getTerminator(); });
+  if (failed(applyOpPatternsGreedily(terminators, std::move(patterns)))) {
+    return regionOp_.emitError("cannot canonicalize loop branches");
   }
-  RewritePatternSet patterns(builder_.getContext());
-  scf::WhileOp::getCanonicalizationPatterns(patterns, builder_.getContext());
-  scf::IfOp::getCanonicalizationPatterns(patterns, builder_.getContext());
-  arith::SelectOp::getCanonicalizationPatterns(patterns, builder_.getContext());
-  arith::TruncIOp::getCanonicalizationPatterns(patterns, builder_.getContext());
-  SmallVector<Operation*> operations;
-  // The greedy worklist is LIFO: simplify children before their parents.
-  regionOp_.getRegion().walk<WalkOrder::PreOrder>(
-      [&](Operation* op) { operations.push_back(op); });
-  if (failed(applyOpPatternsGreedily(operations, std::move(patterns)))) {
-    return regionOp_.emitError("cannot canonicalize loop control flow");
+  return liftControlFlow(builder_, regionOp_);
+}
+
+FailureOr<SmallVector<Value>>
+QCProgramBuilder::liftControlFlow(OpBuilder& builder,
+                                  scf::ExecuteRegionOp regionOp) {
+  IRRewriter rewriter(builder.getContext());
+  // Straight-line code needs no structuring.
+  if (!regionOp.getRegion().hasOneBlock()) {
+    std::ignore = eraseUnreachableBlocks(rewriter, regionOp->getRegions());
+    DominanceInfo dominance;
+    struct QCControlFlow final : ControlFlowToSCFTransformation {
+      explicit QCControlFlow(Operation* op) : before(op) {}
+
+      Value getUndefValue(Location loc, OpBuilder&, Type type) override {
+        // Keep generated placeholders outside the region being rewritten.
+        auto value =
+            ControlFlowToSCFTransformation::getUndefValue(loc, before, type);
+        placeholders.push_back(value);
+        return value;
+      }
+
+      OpBuilder before;
+      SmallVector<Value> placeholders;
+    };
+    QCControlFlow transformation(regionOp);
+    if (failed(transformCFGToSCF(regionOp.getRegion(), transformation,
+                                 dominance))) {
+      return regionOp.emitError("cannot structure control flow");
+    }
+    RewritePatternSet patterns(builder.getContext());
+    scf::WhileOp::getCanonicalizationPatterns(patterns, builder.getContext());
+    scf::IfOp::getCanonicalizationPatterns(patterns, builder.getContext());
+    arith::SelectOp::getCanonicalizationPatterns(patterns,
+                                                 builder.getContext());
+    arith::TruncIOp::getCanonicalizationPatterns(patterns,
+                                                 builder.getContext());
+    SmallVector<Operation*> operations;
+    // The greedy worklist is LIFO: simplify children before their parents.
+    regionOp.getRegion().walk<WalkOrder::PreOrder>(
+        [&](Operation* op) { operations.push_back(op); });
+    if (failed(applyOpPatternsGreedily(operations, std::move(patterns)))) {
+      return regionOp.emitError("cannot canonicalize control flow");
+    }
+    std::ignore = runRegionDCE(rewriter, regionOp->getRegions());
+    // Let SCF fold redundant loop state before filling inactive slots.
+    for (Value value : transformation.placeholders) {
+      auto* op = value.getDefiningOp();
+      if (value.use_empty()) {
+        rewriter.eraseOp(op);
+      } else if (value.getType().isSignlessIntOrIndexOrFloat()) {
+        rewriter.setInsertionPoint(op);
+        rewriter.replaceOpWithNewOp<arith::ConstantOp>(
+            op, builder.getZeroAttr(value.getType()));
+      }
+    }
   }
-  std::ignore = runRegionDCE(rewriter, regionOp_->getRegions());
-  auto& block = regionOp_.getRegion().front();
+  auto& block = regionOp.getRegion().front();
   auto terminator = cast<scf::YieldOp>(block.getTerminator());
   SmallVector<Value> results(terminator.getResults());
-  rewriter.inlineBlockBefore(&block, regionOp_);
+  rewriter.inlineBlockBefore(&block, regionOp);
   rewriter.eraseOp(terminator);
-  builder_.setInsertionPointAfter(regionOp_);
-  rewriter.eraseOp(regionOp_);
+  builder.setInsertionPointAfter(regionOp);
+  rewriter.eraseOp(regionOp);
   return results;
 }
 
 QCProgramBuilder::QCProgramBuilder(MLIRContext* context)
-    : ImplicitLocOpBuilder(
-          FileLineColLoc::get(context, "<qc-program-builder>", 1, 1), context),
-      moduleOp_(ModuleOp::create(*this)) {
-  getContext()->loadDialect<cbit::CBitDialect, mqt::MQTDialect, QCDialect>();
-}
-
-void QCProgramBuilder::initialize() {
-  checkFinalized();
-  // Set insertion point to the module body
-  setInsertionPointToStart(moduleOp_->getBody());
-
-  // Create main function as entry point
-  auto funcType = getFunctionType({}, {});
-  auto mainFunc = func::FuncOp::create(*this, "main", funcType);
-
-  mqt::setEntryPoint(mainFunc);
-
-  // Create entry block and set insertion point
-  auto& entryBlock = mainFunc.getBody().emplaceBlock();
-  setInsertionPointToStart(&entryBlock);
+    : ProgramBuilder(context, "<qc-program-builder>") {
+  context->loadDialect<QCDialect>();
+  allocations.entryBlock = getInsertionBlock();
 }
 
 func::FuncOp QCProgramBuilder::createFunction(
     const StringRef name, const TypeRange argumentTypes,
     const function_ref<SmallVector<Value>(ValueRange)> body) {
-  checkFinalized();
-  auto moduleOp = *moduleOp_;
-  auto mainFunc = mqt::getEntryPoint(moduleOp);
-  if (!mainFunc) {
-    llvm::reportFatalUsageError(
-        "QCProgramBuilder must be initialized before creating a function");
-  }
-  if (SymbolTable::lookupSymbolIn(moduleOp, name) != nullptr) {
-    llvm::reportFatalUsageError("Function name is already defined");
-  }
-
   const InsertionGuard insertionGuard(*this);
   const llvm::SaveAndRestore guard(allocations, FunctionAllocations{});
-  setInsertionPoint(mainFunc);
-  auto function = func::FuncOp::create(
-      *this, name, getFunctionType(argumentTypes, TypeRange{}));
-  function.setPrivate();
-  auto* block = function.addEntryBlock();
-  setInsertionPointToStart(block);
+  auto function = beginFunction(name, argumentTypes);
+  auto* block = getInsertionBlock();
+  allocations.entryBlock = block;
 
   SmallVector<Value> results = body(block->getArguments());
   if (block->mightHaveTerminator()) {
@@ -240,12 +278,7 @@ func::FuncOp QCProgramBuilder::createUnitaryFunction(
 
 SmallVector<Value> QCProgramBuilder::call(func::FuncOp callee,
                                           ValueRange operands) {
-  checkFinalized();
-  if (callee->getParentOp() != moduleOp_->getOperation() ||
-      callee.getArgumentTypes() != operands.getTypes()) {
-    llvm::reportFatalUsageError(
-        "Call operands must match a function in the current module");
-  }
+  checkCall(callee, operands);
   if (mqt::isUnitaryFunction(callee)) {
     CallOp::create(*this,
                    FlatSymbolRefAttr::get(getContext(), callee.getName()),
@@ -254,21 +287,6 @@ SmallVector<Value> QCProgramBuilder::call(func::FuncOp callee,
   }
   auto callOp = func::CallOp::create(*this, callee, operands);
   return SmallVector<Value>(callOp.getResults());
-}
-
-Value QCProgramBuilder::boolConstant(const bool value) {
-  checkFinalized();
-  return arith::ConstantOp::create(*this, getBoolAttr(value)).getResult();
-}
-
-Value QCProgramBuilder::intConstant(const int64_t value) {
-  checkFinalized();
-  return arith::ConstantOp::create(*this, getI64IntegerAttr(value)).getResult();
-}
-
-Value QCProgramBuilder::floatConstant(const double value) {
-  checkFinalized();
-  return arith::ConstantOp::create(*this, getF64FloatAttr(value)).getResult();
 }
 
 Value QCProgramBuilder::indexConstant(const int64_t value) {
@@ -302,16 +320,10 @@ Value QCProgramBuilder::staticQubit(const uint64_t index) {
     return it->second;
   }
 
+  // The insertion block can belong to a region that is still under
+  // construction and has no parent operation.
   OpBuilder::InsertionGuard guard(*this);
-  Operation* parent = getInsertionBlock()->getParentOp();
-  auto function = dyn_cast<func::FuncOp>(parent);
-  if (!function) {
-    function = parent->getParentOfType<func::FuncOp>();
-  }
-  if (!function) {
-    llvm::reportFatalInternalError("Static qubit has no enclosing function");
-  }
-  setInsertionPointToStart(&function.getBody().front());
+  setInsertionPointToStart(allocations.entryBlock);
   auto qubit = StaticOp::create(*this, index).getQubit();
   allocations.staticQubits.try_emplace(index, qubit);
   return qubit;
@@ -357,42 +369,6 @@ Value QCProgramBuilder::loadQubit(Value memref, Value index) {
   return memref::LoadOp::create(*this, memref, index).getResult();
 }
 
-Value QCProgramBuilder::allocClassicalBitRegister(
-    const int64_t size, const StringRef name,
-    const cbit::Initialization initialization) {
-  checkFinalized();
-
-  if (size <= 0) {
-    llvm::reportFatalUsageError("Size must be positive");
-  }
-
-  const auto type = cbit::RegisterType::get(getContext(), size);
-  auto alloc = cbit::AllocOp::create(*this, type, initialization);
-  if (!name.empty()) {
-    getContext()
-        ->getLoadedDialect<mqt::MQTDialect>()
-        ->getRegisterNameAttrHelper()
-        .setAttr(alloc, getStringAttr(name));
-  }
-  return alloc.getResult();
-}
-
-Value QCProgramBuilder::loadClassicalBit(
-    Value reg, const std::variant<int64_t, Value>& index) {
-  checkFinalized();
-  cbit::validateStaticRegisterIndex(reg, index);
-  auto indexValue = variantToValue(*this, getLoc(), index);
-  return cbit::LoadOp::create(*this, getI1Type(), reg, indexValue).getResult();
-}
-
-void QCProgramBuilder::storeClassicalBit(
-    Value value, Value reg, const std::variant<int64_t, Value>& index) {
-  checkFinalized();
-  cbit::validateStaticRegisterIndex(reg, index);
-  auto indexValue = variantToValue(*this, getLoc(), index);
-  cbit::StoreOp::create(*this, value, reg, indexValue);
-}
-
 //===----------------------------------------------------------------------===//
 // Measurement and Reset
 //===----------------------------------------------------------------------===//
@@ -430,269 +406,84 @@ QCProgramBuilder& QCProgramBuilder::reset(Value qubit) {
 // Unitary Operations
 //===----------------------------------------------------------------------===//
 
-// ZeroTargetOneParameter
+QCProgramBuilder& QCProgramBuilder::gphase(const mqt::FloatParameter& theta) {
+  checkFinalized();
+  GPhaseOp::create(*this, theta);
+  return *this;
+}
 
-#define DEFINE_ZERO_TARGET_ONE_PARAMETER(OP_CLASS, OP_NAME, PARAM)             \
-  QCProgramBuilder& QCProgramBuilder::OP_NAME(                                 \
-      const mqt::FloatParameter&(PARAM)) {                                     \
+QCProgramBuilder& QCProgramBuilder::cgphase(const mqt::FloatParameter& theta,
+                                            Value control) {
+  return mcgphase(theta, {control});
+}
+
+QCProgramBuilder& QCProgramBuilder::mcgphase(const mqt::FloatParameter& theta,
+                                             ValueRange controls) {
+  auto param = variantToValue(*this, getLoc(), theta);
+  ctrl(controls, ValueRange{},
+       [&](ValueRange /*targets*/) { GPhaseOp::create(*this, param); });
+  return *this;
+}
+
+#define MQT_BUILDER_GATE_1(OP, NAME, DECL, ARGS, OPERANDS, VALUES, EACH, ...)  \
+  QCProgramBuilder& QCProgramBuilder::NAME(DECL Value qubit) {                 \
     checkFinalized();                                                          \
-    OP_CLASS::create(*this, PARAM);                                            \
+    OP::create(*this, qubit OPERANDS);                                         \
     return *this;                                                              \
   }                                                                            \
-  QCProgramBuilder& QCProgramBuilder::c##OP_NAME(                              \
-      const mqt::FloatParameter&(PARAM), Value control) {                      \
-    return mc##OP_NAME(PARAM, {control});                                      \
+  QCProgramBuilder& QCProgramBuilder::c##NAME(DECL Value control,              \
+                                              Value target) {                  \
+    return mc##NAME(ARGS control, target);                                     \
   }                                                                            \
-  QCProgramBuilder& QCProgramBuilder::mc##OP_NAME(                             \
-      const mqt::FloatParameter&(PARAM), ValueRange controls) {                \
-    auto param = variantToValue(*this, getLoc(), PARAM);                       \
-    ctrl(controls, ValueRange{},                                               \
-         [&](ValueRange /*targets*/) { OP_CLASS::create(*this, param); });     \
-    return *this;                                                              \
+  QCProgramBuilder& QCProgramBuilder::mc##NAME(DECL ValueRange controls,       \
+                                               Value target) {                 \
+    checkFinalized();                                                          \
+    EACH(MQT_GATE_MATERIALIZE, __VA_ARGS__)                                    \
+    return ctrl(controls, target,                                              \
+                [&](Value targetArg) { NAME(VALUES targetArg); });             \
   }
 
-DEFINE_ZERO_TARGET_ONE_PARAMETER(GPhaseOp, gphase, theta)
-
-#undef DEFINE_ZERO_TARGET_ONE_PARAMETER
-
-// OneTargetZeroParameter
-
-#define DEFINE_ONE_TARGET_ZERO_PARAMETER(OP_CLASS, OP_NAME)                    \
-  QCProgramBuilder& QCProgramBuilder::OP_NAME(Value qubit) {                   \
+#define MQT_BUILDER_GATE_2(OP, NAME, DECL, ARGS, OPERANDS, VALUES, EACH, ...)  \
+  QCProgramBuilder& QCProgramBuilder::NAME(DECL Value qubit0, Value qubit1) {  \
     checkFinalized();                                                          \
-    OP_CLASS::create(*this, qubit);                                            \
+    OP::create(*this, qubit0, qubit1 OPERANDS);                                \
     return *this;                                                              \
   }                                                                            \
-  QCProgramBuilder& QCProgramBuilder::c##OP_NAME(Value control,                \
-                                                 Value target) {               \
-    return mc##OP_NAME({control}, target);                                     \
+  QCProgramBuilder& QCProgramBuilder::c##NAME(DECL Value control,              \
+                                              Value qubit0, Value qubit1) {    \
+    return mc##NAME(ARGS control, qubit0, qubit1);                             \
   }                                                                            \
-  QCProgramBuilder& QCProgramBuilder::mc##OP_NAME(ValueRange controls,         \
-                                                  Value target) {              \
-    ctrl(controls, target,                                                     \
-         [&](Value targetArg) { OP_CLASS::create(*this, targetArg); });        \
-    return *this;                                                              \
+  QCProgramBuilder& QCProgramBuilder::mc##NAME(DECL ValueRange controls,       \
+                                               Value qubit0, Value qubit1) {   \
+    checkFinalized();                                                          \
+    EACH(MQT_GATE_MATERIALIZE, __VA_ARGS__)                                    \
+    return ctrl(                                                               \
+        controls, ValueRange{qubit0, qubit1},                                  \
+        [&](ValueRange targets) { NAME(VALUES targets[0], targets[1]); });     \
   }
 
-DEFINE_ONE_TARGET_ZERO_PARAMETER(IdOp, id)
-DEFINE_ONE_TARGET_ZERO_PARAMETER(XOp, x)
-DEFINE_ONE_TARGET_ZERO_PARAMETER(YOp, y)
-DEFINE_ONE_TARGET_ZERO_PARAMETER(ZOp, z)
-DEFINE_ONE_TARGET_ZERO_PARAMETER(HOp, h)
-DEFINE_ONE_TARGET_ZERO_PARAMETER(SOp, s)
-DEFINE_ONE_TARGET_ZERO_PARAMETER(SdgOp, sdg)
-DEFINE_ONE_TARGET_ZERO_PARAMETER(TOp, t)
-DEFINE_ONE_TARGET_ZERO_PARAMETER(TdgOp, tdg)
-DEFINE_ONE_TARGET_ZERO_PARAMETER(SXOp, sx)
-DEFINE_ONE_TARGET_ZERO_PARAMETER(SXdgOp, sxdg)
-
-#undef DEFINE_ONE_TARGET_ZERO_PARAMETER
-
-// OneTargetOneParameter
-
-#define DEFINE_ONE_TARGET_ONE_PARAMETER(OP_CLASS, OP_NAME, PARAM)              \
-  QCProgramBuilder& QCProgramBuilder::OP_NAME(                                 \
-      const mqt::FloatParameter&(PARAM), Value qubit) {                        \
+#define MQT_BUILDER_GATE_3(OP, NAME, DECL, ARGS, OPERANDS, VALUES, EACH, ...)  \
+  QCProgramBuilder& QCProgramBuilder::NAME(DECL Value qubit0, Value qubit1,    \
+                                           Value qubit2) {                     \
     checkFinalized();                                                          \
-    OP_CLASS::create(*this, qubit, PARAM);                                     \
+    OP::create(*this, qubit0, qubit1, qubit2 OPERANDS);                        \
     return *this;                                                              \
   }                                                                            \
-  QCProgramBuilder& QCProgramBuilder::c##OP_NAME(                              \
-      const mqt::FloatParameter&(PARAM), Value control, Value target) {        \
-    return mc##OP_NAME(PARAM, {control}, target);                              \
+  QCProgramBuilder& QCProgramBuilder::c##NAME(                                 \
+      DECL Value control, Value qubit0, Value qubit1, Value qubit2) {          \
+    return mc##NAME(ARGS control, qubit0, qubit1, qubit2);                     \
   }                                                                            \
-  QCProgramBuilder& QCProgramBuilder::mc##OP_NAME(                             \
-      const mqt::FloatParameter&(PARAM), ValueRange controls, Value target) {  \
-    auto param = variantToValue(*this, getLoc(), PARAM);                       \
-    ctrl(controls, target,                                                     \
-         [&](Value targetArg) { OP_CLASS::create(*this, targetArg, param); }); \
-    return *this;                                                              \
+  QCProgramBuilder& QCProgramBuilder::mc##NAME(                                \
+      DECL ValueRange controls, Value qubit0, Value qubit1, Value qubit2) {    \
+    checkFinalized();                                                          \
+    EACH(MQT_GATE_MATERIALIZE, __VA_ARGS__)                                    \
+    return ctrl(controls, ValueRange{qubit0, qubit1, qubit2},                  \
+                [&](ValueRange targets) {                                      \
+                  NAME(VALUES targets[0], targets[1], targets[2]);             \
+                });                                                            \
   }
 
-DEFINE_ONE_TARGET_ONE_PARAMETER(RXOp, rx, theta)
-DEFINE_ONE_TARGET_ONE_PARAMETER(RYOp, ry, theta)
-DEFINE_ONE_TARGET_ONE_PARAMETER(RZOp, rz, theta)
-DEFINE_ONE_TARGET_ONE_PARAMETER(POp, p, theta)
-
-#undef DEFINE_ONE_TARGET_ONE_PARAMETER
-
-// OneTargetTwoParameter
-
-#define DEFINE_ONE_TARGET_TWO_PARAMETER(OP_CLASS, OP_NAME, PARAM1, PARAM2)     \
-  QCProgramBuilder& QCProgramBuilder::OP_NAME(                                 \
-      const mqt::FloatParameter&(PARAM1), const mqt::FloatParameter&(PARAM2),  \
-      Value qubit) {                                                           \
-    checkFinalized();                                                          \
-    OP_CLASS::create(*this, qubit, PARAM1, PARAM2);                            \
-    return *this;                                                              \
-  }                                                                            \
-  QCProgramBuilder& QCProgramBuilder::c##OP_NAME(                              \
-      const mqt::FloatParameter&(PARAM1), const mqt::FloatParameter&(PARAM2),  \
-      Value control, Value target) {                                           \
-    return mc##OP_NAME(PARAM1, PARAM2, {control}, target);                     \
-  }                                                                            \
-  QCProgramBuilder& QCProgramBuilder::mc##OP_NAME(                             \
-      const mqt::FloatParameter&(PARAM1), const mqt::FloatParameter&(PARAM2),  \
-      ValueRange controls, Value target) {                                     \
-    auto param1 = variantToValue(*this, getLoc(), PARAM1);                     \
-    auto param2 = variantToValue(*this, getLoc(), PARAM2);                     \
-    ctrl(controls, target, [&](Value targetArg) {                              \
-      OP_CLASS::create(*this, targetArg, param1, param2);                      \
-    });                                                                        \
-    return *this;                                                              \
-  }
-
-DEFINE_ONE_TARGET_TWO_PARAMETER(ROp, r, theta, phi)
-DEFINE_ONE_TARGET_TWO_PARAMETER(U2Op, u2, phi, lambda)
-
-#undef DEFINE_ONE_TARGET_TWO_PARAMETER
-
-// OneTargetThreeParameter
-
-#define DEFINE_ONE_TARGET_THREE_PARAMETER(OP_CLASS, OP_NAME, PARAM1, PARAM2,   \
-                                          PARAM3)                              \
-  QCProgramBuilder& QCProgramBuilder::OP_NAME(                                 \
-      const mqt::FloatParameter&(PARAM1), const mqt::FloatParameter&(PARAM2),  \
-      const mqt::FloatParameter&(PARAM3), Value qubit) {                       \
-    checkFinalized();                                                          \
-    OP_CLASS::create(*this, qubit, PARAM1, PARAM2, PARAM3);                    \
-    return *this;                                                              \
-  }                                                                            \
-  QCProgramBuilder& QCProgramBuilder::c##OP_NAME(                              \
-      const mqt::FloatParameter&(PARAM1), const mqt::FloatParameter&(PARAM2),  \
-      const mqt::FloatParameter&(PARAM3), Value control, Value target) {       \
-    return mc##OP_NAME(PARAM1, PARAM2, PARAM3, {control}, target);             \
-  }                                                                            \
-  QCProgramBuilder& QCProgramBuilder::mc##OP_NAME(                             \
-      const mqt::FloatParameter&(PARAM1), const mqt::FloatParameter&(PARAM2),  \
-      const mqt::FloatParameter&(PARAM3), ValueRange controls, Value target) { \
-    auto param1 = variantToValue(*this, getLoc(), PARAM1);                     \
-    auto param2 = variantToValue(*this, getLoc(), PARAM2);                     \
-    auto param3 = variantToValue(*this, getLoc(), PARAM3);                     \
-    ctrl(controls, target, [&](Value targetArg) {                              \
-      OP_CLASS::create(*this, targetArg, param1, param2, param3);              \
-    });                                                                        \
-    return *this;                                                              \
-  }
-
-DEFINE_ONE_TARGET_THREE_PARAMETER(UOp, u, theta, phi, lambda)
-
-#undef DEFINE_ONE_TARGET_THREE_PARAMETER
-
-// TwoTargetZeroParameter
-
-#define DEFINE_TWO_TARGET_ZERO_PARAMETER(OP_CLASS, OP_NAME)                    \
-  QCProgramBuilder& QCProgramBuilder::OP_NAME(Value qubit0, Value qubit1) {    \
-    checkFinalized();                                                          \
-    OP_CLASS::create(*this, qubit0, qubit1);                                   \
-    return *this;                                                              \
-  }                                                                            \
-  QCProgramBuilder& QCProgramBuilder::c##OP_NAME(Value control, Value qubit0,  \
-                                                 Value qubit1) {               \
-    return mc##OP_NAME({control}, qubit0, qubit1);                             \
-  }                                                                            \
-  QCProgramBuilder& QCProgramBuilder::mc##OP_NAME(                             \
-      ValueRange controls, Value qubit0, Value qubit1) {                       \
-    ctrl(controls, ValueRange{qubit0, qubit1}, [&](ValueRange targets) {       \
-      OP_CLASS::create(*this, targets[0], targets[1]);                         \
-    });                                                                        \
-    return *this;                                                              \
-  }
-
-DEFINE_TWO_TARGET_ZERO_PARAMETER(SWAPOp, swap)
-DEFINE_TWO_TARGET_ZERO_PARAMETER(iSWAPOp, iswap)
-DEFINE_TWO_TARGET_ZERO_PARAMETER(DCXOp, dcx)
-DEFINE_TWO_TARGET_ZERO_PARAMETER(ECROp, ecr)
-
-#undef DEFINE_TWO_TARGET_ZERO_PARAMETER
-
-// TwoTargetOneParameter
-
-#define DEFINE_TWO_TARGET_ONE_PARAMETER(OP_CLASS, OP_NAME, PARAM)              \
-  QCProgramBuilder& QCProgramBuilder::OP_NAME(                                 \
-      const mqt::FloatParameter&(PARAM), Value qubit0, Value qubit1) {         \
-    checkFinalized();                                                          \
-    OP_CLASS::create(*this, qubit0, qubit1, PARAM);                            \
-    return *this;                                                              \
-  }                                                                            \
-  QCProgramBuilder& QCProgramBuilder::c##OP_NAME(                              \
-      const mqt::FloatParameter&(PARAM), Value control, Value qubit0,          \
-      Value qubit1) {                                                          \
-    return mc##OP_NAME(PARAM, {control}, qubit0, qubit1);                      \
-  }                                                                            \
-  QCProgramBuilder& QCProgramBuilder::mc##OP_NAME(                             \
-      const mqt::FloatParameter&(PARAM), ValueRange controls, Value qubit0,    \
-      Value qubit1) {                                                          \
-    auto param = variantToValue(*this, getLoc(), PARAM);                       \
-    ctrl(controls, ValueRange{qubit0, qubit1}, [&](ValueRange targets) {       \
-      OP_CLASS::create(*this, targets[0], targets[1], param);                  \
-    });                                                                        \
-    return *this;                                                              \
-  }
-
-DEFINE_TWO_TARGET_ONE_PARAMETER(RXXOp, rxx, theta)
-DEFINE_TWO_TARGET_ONE_PARAMETER(RYYOp, ryy, theta)
-DEFINE_TWO_TARGET_ONE_PARAMETER(RZXOp, rzx, theta)
-DEFINE_TWO_TARGET_ONE_PARAMETER(RZZOp, rzz, theta)
-
-#undef DEFINE_TWO_TARGET_ONE_PARAMETER
-
-// TwoTargetTwoParameter
-
-#define DEFINE_TWO_TARGET_TWO_PARAMETER(OP_CLASS, OP_NAME, PARAM1, PARAM2)     \
-  QCProgramBuilder& QCProgramBuilder::OP_NAME(                                 \
-      const mqt::FloatParameter&(PARAM1), const mqt::FloatParameter&(PARAM2),  \
-      Value qubit0, Value qubit1) {                                            \
-    checkFinalized();                                                          \
-    OP_CLASS::create(*this, qubit0, qubit1, PARAM1, PARAM2);                   \
-    return *this;                                                              \
-  }                                                                            \
-  QCProgramBuilder& QCProgramBuilder::c##OP_NAME(                              \
-      const mqt::FloatParameter&(PARAM1), const mqt::FloatParameter&(PARAM2),  \
-      Value control, Value qubit0, Value qubit1) {                             \
-    return mc##OP_NAME(PARAM1, PARAM2, {control}, qubit0, qubit1);             \
-  }                                                                            \
-  QCProgramBuilder& QCProgramBuilder::mc##OP_NAME(                             \
-      const mqt::FloatParameter&(PARAM1), const mqt::FloatParameter&(PARAM2),  \
-      ValueRange controls, Value qubit0, Value qubit1) {                       \
-    auto param1 = variantToValue(*this, getLoc(), PARAM1);                     \
-    auto param2 = variantToValue(*this, getLoc(), PARAM2);                     \
-    ctrl(controls, ValueRange{qubit0, qubit1}, [&](ValueRange targets) {       \
-      OP_CLASS::create(*this, targets[0], targets[1], param1, param2);         \
-    });                                                                        \
-    return *this;                                                              \
-  }
-
-DEFINE_TWO_TARGET_TWO_PARAMETER(XXPlusYYOp, xx_plus_yy, theta, beta)
-DEFINE_TWO_TARGET_TWO_PARAMETER(XXMinusYYOp, xx_minus_yy, theta, beta)
-
-#undef DEFINE_TWO_TARGET_TWO_PARAMETER
-
-// ThreeTargetZeroParameter
-
-#define DEFINE_THREE_TARGET_ZERO_PARAMETER(OP_CLASS, OP_NAME)                  \
-  QCProgramBuilder& QCProgramBuilder::OP_NAME(Value qubit0, Value qubit1,      \
-                                              Value qubit2) {                  \
-    checkFinalized();                                                          \
-    OP_CLASS::create(*this, qubit0, qubit1, qubit2);                           \
-    return *this;                                                              \
-  }                                                                            \
-  QCProgramBuilder& QCProgramBuilder::c##OP_NAME(Value control, Value qubit0,  \
-                                                 Value qubit1, Value qubit2) { \
-    return mc##OP_NAME({control}, qubit0, qubit1, qubit2);                     \
-  }                                                                            \
-  QCProgramBuilder& QCProgramBuilder::mc##OP_NAME(                             \
-      ValueRange controls, Value qubit0, Value qubit1, Value qubit2) {         \
-    ctrl(controls, ValueRange{qubit0, qubit1, qubit2},                         \
-         [&](ValueRange targets) {                                             \
-           OP_CLASS::create(*this, targets[0], targets[1], targets[2]);        \
-         });                                                                   \
-    return *this;                                                              \
-  }
-
-DEFINE_THREE_TARGET_ZERO_PARAMETER(RCCXOp, rccx)
-
-#undef DEFINE_THREE_TARGET_ZERO_PARAMETER
+#include "mqt/Dialect/MQT/Utils/ProgramGates.def"
 
 // BarrierOp
 
@@ -763,14 +554,6 @@ QCProgramBuilder::ctrl(ValueRange controls, Value target,
 }
 
 QCProgramBuilder&
-QCProgramBuilder::ctrl(Value control, Value target,
-                       const function_ref<void(Value)>& body) {
-  checkFinalized();
-  CtrlOp::create(*this, control, target, body);
-  return *this;
-}
-
-QCProgramBuilder&
 QCProgramBuilder::inv(ValueRange qubits,
                       const function_ref<void(ValueRange)>& body) {
   checkFinalized();
@@ -810,6 +593,18 @@ QCProgramBuilder::scfFor(const std::variant<int64_t, Value>& lowerbound,
                          const std::variant<int64_t, Value>& upperbound,
                          const std::variant<int64_t, Value>& step,
                          const function_ref<void(Value)>& body) {
+  scfFor(lowerbound, upperbound, step, {}, [&](Value i, ValueRange) {
+    body(i);
+    return SmallVector<Value>{};
+  });
+  return *this;
+}
+
+ValueRange QCProgramBuilder::scfFor(
+    const std::variant<int64_t, Value>& lowerbound,
+    const std::variant<int64_t, Value>& upperbound,
+    const std::variant<int64_t, Value>& step, ValueRange initial,
+    function_ref<SmallVector<Value>(Value, ValueRange)> body) {
   checkFinalized();
 
   auto loc = getLoc();
@@ -817,12 +612,18 @@ QCProgramBuilder::scfFor(const std::variant<int64_t, Value>& lowerbound,
   auto ub = variantToValue(*this, loc, upperbound);
   auto stepSize = variantToValue(*this, loc, step);
 
-  scf::ForOp::create(*this, lb, ub, stepSize, ValueRange{},
-                     [&](OpBuilder& b, Location l, Value iv, ValueRange) {
-                       body(iv);
-                       scf::YieldOp::create(b, l);
-                     });
-  return *this;
+  auto loop = scf::ForOp::create(
+      *this, lb, ub, stepSize, initial,
+      [&](OpBuilder& b, Location l, Value iv, ValueRange args) {
+        auto results = body(iv, args);
+        if (!llvm::equal(args.getTypes(), ValueRange(results).getTypes())) {
+          llvm::reportFatalUsageError(
+              "scf.for body must preserve the number and types of loop-carried "
+              "values");
+        }
+        scf::YieldOp::create(b, l, results);
+      });
+  return loop.getResults();
 }
 
 QCProgramBuilder&
@@ -874,15 +675,6 @@ QCProgramBuilder::scfIf(const std::variant<bool, Value>& cond,
 }
 
 QCProgramBuilder&
-QCProgramBuilder::scfIf(Value reg, const std::variant<int64_t, Value>& index,
-                        const function_ref<void()>& thenBody,
-                        const function_ref<void()>& elseBody) {
-  checkFinalized();
-  auto condition = loadClassicalBit(reg, index);
-  return scfIf(condition, thenBody, elseBody);
-}
-
-QCProgramBuilder&
 QCProgramBuilder::scfIndexSwitch(const std::variant<int64_t, Value>& arg,
                                  ArrayRef<int64_t> cases,
                                  ArrayRef<function_ref<void()>> caseBodies,
@@ -922,14 +714,6 @@ QCProgramBuilder& QCProgramBuilder::scfCondition(Value condition) {
   return *this;
 }
 
-QCProgramBuilder&
-QCProgramBuilder::scfCondition(Value reg,
-                               const std::variant<int64_t, Value>& index) {
-  checkFinalized();
-  auto condition = loadClassicalBit(reg, index);
-  return scfCondition(condition);
-}
-
 //===----------------------------------------------------------------------===//
 // Deallocation
 //===----------------------------------------------------------------------===//
@@ -949,7 +733,6 @@ QCProgramBuilder& QCProgramBuilder::dealloc(Value qubit) {
   allocations.qubits[allocation->second] = {};
   allocations.liveQubits.erase(allocation);
 
-  // Create the DeallocOp
   DeallocOp::create(*this, qubit);
 
   return *this;
@@ -958,44 +741,6 @@ QCProgramBuilder& QCProgramBuilder::dealloc(Value qubit) {
 //===----------------------------------------------------------------------===//
 // Finalization
 //===----------------------------------------------------------------------===//
-
-void QCProgramBuilder::checkFinalized() const {
-  if (!moduleOp_) {
-    llvm::reportFatalUsageError("QCProgramBuilder instance has been finalized");
-  }
-}
-
-void QCProgramBuilder::ensureAllocationMode(
-    const AllocationMode requestedMode) {
-  if (requestedMode == AllocationMode::Dynamic) {
-    auto* block = getInsertionBlock();
-    auto function = dyn_cast_or_null<func::FuncOp>(
-        block != nullptr ? block->getParentOp() : nullptr);
-    if (!function || block != &function.getBody().front()) {
-      llvm::reportFatalUsageError(
-          "Dynamic qubit allocation requires the entry block of a function");
-    }
-  }
-  if (allocationMode == AllocationMode::Unset) {
-    allocationMode = requestedMode;
-    return;
-  }
-  if (allocationMode == requestedMode) {
-    return;
-  }
-
-  const char* const existingName =
-      allocationMode == AllocationMode::Static ? "static" : "dynamic";
-  const char* const requestedName =
-      requestedMode == AllocationMode::Static ? "static" : "dynamic";
-
-  const std::string message =
-      llvm::formatv("Cannot mix {0} and {1} qubit allocation modes in "
-                    "QCProgramBuilder",
-                    existingName, requestedName)
-          .str();
-  llvm::reportFatalUsageError(message.c_str());
-}
 
 void QCProgramBuilder::releaseFunctionAllocations() {
   for (auto qubit : allocations.qubits) {
@@ -1011,42 +756,13 @@ void QCProgramBuilder::releaseFunctionAllocations() {
 }
 
 OwningOpRef<ModuleOp> QCProgramBuilder::finalize(ValueRange returnValues) {
-  checkFinalized();
-
-  // Ensure that the entry-point function exists and the insertion point is
-  // valid.
-  auto* insertionBlock = getInsertionBlock();
-  auto mainFunc = mqt::getEntryPoint(*moduleOp_);
-  if (mainFunc == nullptr) {
-    llvm::reportFatalUsageError("Could not find entry-point function");
-  }
-  if ((insertionBlock == nullptr) ||
-      insertionBlock != &mainFunc.getBody().front()) {
-    llvm::reportFatalUsageError(
-        "Insertion point is not in entry block of main function");
-  }
-
-  mainFunc.setType(
-      getFunctionType(mainFunc.getArgumentTypes(), returnValues.getTypes()));
-  if (failed(mqt::verifyEntryPointResults(mainFunc))) {
-    llvm::reportFatalUsageError(
-        "Entry-point function cannot return quantum values");
-  }
-
-  releaseFunctionAllocations();
-
-  // Add return statement with the given return values to the main function
-  func::ReturnOp::create(*this, returnValues);
-
-  // Transfer ownership to the caller
-  return moduleOp_.release();
+  return finishProgram(returnValues, [this] { releaseFunctionAllocations(); });
 }
 
 OwningOpRef<ModuleOp> QCProgramBuilder::build(
     MLIRContext* context,
     const function_ref<SmallVector<Value>(QCProgramBuilder&)>& buildFunc) {
   QCProgramBuilder builder(context);
-  builder.initialize();
   auto result = buildFunc(builder);
   return builder.finalize(result);
 }
@@ -1055,7 +771,6 @@ OwningOpRef<ModuleOp> QCProgramBuilder::build(
     MLIRContext* context,
     const function_ref<Value(QCProgramBuilder&)>& buildFunc) {
   QCProgramBuilder builder(context);
-  builder.initialize();
   auto result = buildFunc(builder);
   return builder.finalize(result);
 }

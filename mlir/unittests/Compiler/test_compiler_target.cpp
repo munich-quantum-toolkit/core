@@ -14,10 +14,13 @@
 #include "mqt/Dialect/MQT/IR/MQTAttributes.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/MQT/IR/PayloadVersion.h"
-#include "mqt/Dialect/QCO/Builder/QCOProgramBuilder.h"
+#include "mqt/Dialect/MQT/Utils/Modifiers.h"
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
+#include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QTensor/IR/QTensorDialect.h"
+
+#include "QCOProgramBuilder.h"
 
 #include "gtest/gtest.h"
 
@@ -25,7 +28,6 @@
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/IR/BuiltinOps.h"
-#include "mlir/IR/Diagnostics.h"
 #include "mlir/IR/DialectRegistry.h"
 #include "mlir/IR/Location.h"
 #include "mlir/IR/MLIRContext.h"
@@ -35,7 +37,6 @@
 #include "mlir/Support/LLVM.h"
 
 #include "llvm/ADT/ArrayRef.h"
-#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/VersionTuple.h"
@@ -457,53 +458,55 @@ TEST(TargetEnvironmentTest, IndexedNativeOnlyOperationsCoverAllSites) {
 }
 
 TEST(TargetEnvironmentTest, ReusesPreparedTargetStorage) {
-  mlir::MLIRContext context;
-  context.loadDialect<mlir::mqt::MQTDialect>();
+  const auto context = mlir::createCompilerContext();
   mlir::OwningOpRef moduleOp =
-      mlir::ModuleOp::create(mlir::UnknownLoc::get(&context));
+      mlir::ModuleOp::create(mlir::UnknownLoc::get(context.get()));
   const auto target =
       valid(Target::create(3, Connectivity::fromCouplings({{0, 1}, {1, 2}}),
                            NativeOperations::unrestricted()));
   const mlir::TargetEnvironment environment(
       target, valid(mlir::PayloadSpecification::create(
                   {.id = "qir", .version = "2.1.0", .profile = "base"})));
+  mlir::attachTargetEnvironment(*moduleOp, environment);
   mlir::ModuleAnalysisManager moduleAnalysisManager(moduleOp.get(), nullptr);
   mlir::AnalysisManager analysisManager = moduleAnalysisManager;
   auto& analysis =
       analysisManager.getAnalysis<mlir::TargetEnvironmentAnalysis>();
-  analysis.initialize(environment);
   ASSERT_TRUE(analysis);
-  EXPECT_EQ(analysis.environment().target().sites().data(),
-            target.sites().data());
-  EXPECT_EQ(analysis.environment().target().couplings().data(),
-            target.couplings().data());
-  EXPECT_EQ((*moduleOp)->getAttr(mlir::mqt::TargetEnvAttr::name),
-            environment.materialize(context));
+  EXPECT_TRUE(analysis.environment().target().sharesSnapshot(target));
+  const auto attribute = environment.materialize(*context);
+  EXPECT_EQ((*moduleOp)->getAttr(mlir::mqt::TargetEnvAttr::name), attribute);
   mlir::AnalysisManager::PreservedAnalyses preserved;
   analysisManager.invalidate(preserved);
   ASSERT_TRUE(
       analysisManager.getCachedAnalysis<mlir::TargetEnvironmentAnalysis>());
-  EXPECT_EQ(analysisManager.getAnalysis<mlir::TargetEnvironmentAnalysis>()
-                .environment()
-                .target()
-                .sites()
-                .data(),
-            target.sites().data());
+  const auto routing = valid(Target::create(2, Connectivity::allToAll(),
+                                            NativeOperations::unrestricted()));
+  (*moduleOp)->setAttr(
+      mlir::mqt::TargetEnvAttr::name,
+      attribute.withRoutingTarget(routing.materialize(*context)));
+  const mlir::TargetEnvironmentAnalysis staged(*moduleOp);
+  ASSERT_TRUE(staged);
+  EXPECT_TRUE(staged.environment().target().sharesSnapshot(routing));
+
+  (*moduleOp)->setAttr(mlir::mqt::TargetEnvAttr::name, attribute);
+  const mlir::TargetEnvironmentAnalysis fresh(*moduleOp);
+  ASSERT_TRUE(fresh);
+  EXPECT_TRUE(fresh.environment().target().sharesSnapshot(target));
 }
 
 TEST(TargetEnvironmentTest, InvalidatesCachedAnalysisAfterAttributeChange) {
-  mlir::MLIRContext context;
-  context.loadDialect<mlir::mqt::MQTDialect>();
-  mlir::OwningOpRef module =
-      mlir::ModuleOp::create(mlir::UnknownLoc::get(&context));
+  const auto context = mlir::createCompilerContext();
+  mlir::OwningOpRef moduleOp =
+      mlir::ModuleOp::create(mlir::UnknownLoc::get(context.get()));
   const auto payload = valid(mlir::PayloadSpecification::create(
       {.id = "qir", .version = "2.1.0", .profile = "base"}));
   mlir::attachTargetEnvironment(
-      *module, mlir::TargetEnvironment(
-                   valid(Target::create(1, Connectivity::allToAll(),
-                                        NativeOperations::unrestricted())),
-                   payload));
-  mlir::ModuleAnalysisManager moduleAnalysisManager(module.get(), nullptr);
+      *moduleOp, mlir::TargetEnvironment(
+                     valid(Target::create(1, Connectivity::allToAll(),
+                                          NativeOperations::unrestricted())),
+                     payload));
+  mlir::ModuleAnalysisManager moduleAnalysisManager(moduleOp.get(), nullptr);
   mlir::AnalysisManager analysisManager = moduleAnalysisManager;
 
   const auto& initial =
@@ -512,10 +515,10 @@ TEST(TargetEnvironmentTest, InvalidatesCachedAnalysisAfterAttributeChange) {
   EXPECT_EQ(initial.environment().target().numSites(), 1);
 
   mlir::attachTargetEnvironment(
-      *module, mlir::TargetEnvironment(
-                   valid(Target::create(2, Connectivity::allToAll(),
-                                        NativeOperations::unrestricted())),
-                   payload));
+      *moduleOp, mlir::TargetEnvironment(
+                     valid(Target::create(2, Connectivity::allToAll(),
+                                          NativeOperations::unrestricted())),
+                     payload));
   mlir::AnalysisManager::PreservedAnalyses preserved;
   preserved.preserve<mlir::TargetEnvironmentAnalysis>();
   analysisManager.invalidate(preserved);
@@ -531,9 +534,9 @@ TEST(TargetEnvironmentTest, InvalidatesCachedAnalysisAfterAttributeChange) {
 TEST(CompilerTargetTest, ConstructsDenseUnnamedAllToAllTarget) {
   const auto target = valid(Target::create(3, Connectivity::allToAll(),
                                            NativeOperations::unrestricted()));
-  const auto named =
-      valid(Target::create("simulator", 2, Connectivity::allToAll(),
-                           NativeOperations::unrestricted()));
+  const auto named = valid(Target::create(2, Connectivity::allToAll(),
+                                          NativeOperations::unrestricted(),
+                                          std::nullopt, "simulator"));
 
   EXPECT_FALSE(target.name());
   ASSERT_TRUE(named.name());
@@ -561,26 +564,6 @@ TEST(CompilerTargetTest, ConstructsDenseUnnamedAllToAllTarget) {
   target.forEachNeighbour(
       1, [&](const auto neighbour) { neighbours.emplace_back(neighbour); });
   EXPECT_EQ(neighbours, (std::vector<size_t>{0, 2}));
-}
-
-TEST(CompilerTargetTest, ModelsFixedAndVariadicOperationArities) {
-  const auto zero = Arity::fixed(0);
-  EXPECT_EQ(zero.kind(), Arity::Kind::Fixed);
-  EXPECT_EQ(zero.value(), 0U);
-  EXPECT_TRUE(zero.accepts(0));
-  EXPECT_FALSE(zero.accepts(1));
-
-  const auto fixed = Arity::fixed(2);
-  EXPECT_FALSE(fixed.accepts(1));
-  EXPECT_TRUE(fixed.accepts(2));
-  EXPECT_FALSE(fixed.accepts(3));
-
-  const auto variadic = Arity::variadic(2);
-  EXPECT_EQ(variadic.kind(), Arity::Kind::Variadic);
-  EXPECT_EQ(variadic.value(), 2U);
-  EXPECT_FALSE(variadic.accepts(1));
-  EXPECT_TRUE(variadic.accepts(2));
-  EXPECT_TRUE(variadic.accepts(7));
 }
 
 TEST(CompilerTargetTest, PreservesFullNonnegativeSiteIdDomain) {
@@ -639,7 +622,7 @@ TEST(CompilerTargetTest, CanonicalizesConnectedTopologyAndCachesDistances) {
   EXPECT_EQ(target.distanceBetween(0, 2), 2);
   EXPECT_EQ(target.distanceBetween(2, 0), 2);
   EXPECT_EQ(target.distanceMatrix(),
-            (llvm::ArrayRef<size_t>{0, 1, 2, 1, 0, 1, 2, 1, 0}));
+            (llvm::ArrayRef<uint32_t>{0, 1, 2, 1, 0, 1, 2, 1, 0}));
   // Exercise shared ownership through the copy constructor.
   // NOLINTNEXTLINE(performance-unnecessary-copy-initialization)
   const auto copy = target;
@@ -764,11 +747,13 @@ TEST(CompilerTargetTest, RejectsInvalidMetadata) {
   expectInvalid(Target::create(std::vector<Site>{}, Connectivity::allToAll(),
                                NativeOperations::unrestricted()),
                 "Compiler target must contain at least one site");
-  expectInvalid(Target::create("", 1, Connectivity::allToAll(),
-                               NativeOperations::unrestricted()),
+  expectInvalid(Target::create(1, Connectivity::allToAll(),
+                               NativeOperations::unrestricted(), std::nullopt,
+                               ""),
                 "Compiler target name must not be empty when present");
-  expectInvalid(Target::create("invalid", 0, Connectivity::allToAll(),
-                               NativeOperations::unrestricted()),
+  expectInvalid(Target::create(0, Connectivity::allToAll(),
+                               NativeOperations::unrestricted(), std::nullopt,
+                               "invalid"),
                 "Compiler target must contain at least one site");
   expectInvalid(Target::create(
                     std::vector{valid(Site::create(1)), valid(Site::create(1))},
@@ -856,7 +841,6 @@ TEST(CompilerTargetTest, DistinguishesOperationSupport) {
   EXPECT_TRUE(closed.operations().empty());
   EXPECT_EQ(closed.supportsOperation("x", 1), false);
   EXPECT_EQ(closed.supports(GateKind::CX), false);
-  EXPECT_TRUE(closed.supportedGates().empty());
   EXPECT_FALSE(closed.synthesisBasis());
   EXPECT_TRUE(closed.synthesisEntanglers().empty());
 
@@ -907,7 +891,6 @@ TEST(CompilerTargetTest, PreservesCalibrationAndResolvesHomogeneousBasis) {
   EXPECT_EQ(target.supportsOperation("u", 1, 3), true);
   EXPECT_EQ(target.supportsOperation(" U3 ", 1, 3), true);
   EXPECT_EQ(target.supports(GateKind::CZ), true);
-  EXPECT_TRUE(llvm::is_contained(target.supportedGates(), GateKind::CZ));
   ASSERT_EQ(target.operations().size(), 2U);
   ASSERT_EQ(target.operations()[1].siteTuples().size(), 2U);
   EXPECT_EQ(target.operations()[1].siteTuples()[0].sites(),
@@ -920,6 +903,17 @@ TEST(CompilerTargetTest, PreservesCalibrationAndResolvesHomogeneousBasis) {
   EXPECT_EQ(target.operations()[1].fidelity(), 0.98);
   EXPECT_TRUE(target.supports(GateKind::CZ, {1, 2}));
   EXPECT_FALSE(target.supports(GateKind::CZ, {2, 1}));
+  EXPECT_TRUE(target.supportsUnrestricted(GateKind::U));
+  EXPECT_FALSE(target.supportsUnrestricted(GateKind::CZ));
+  EXPECT_FALSE(target.hasUniformOperationSupport());
+  EXPECT_TRUE(target.hasUniformRoutingCosts());
+  const auto localRZZ = valid(OperationCapability::create(
+      "rzz", 2, 1, {valid(SiteTuple::create({1, 2}))}));
+  const auto partial = valid(
+      Target::create(3, Connectivity::fromCouplings(chain),
+                     NativeOperations::fromOperations({globalU, cz, localRZZ}),
+                     valid(DurationUnit::create("ns", 1.))));
+  EXPECT_FALSE(partial.hasUniformRoutingCosts());
   ASSERT_TRUE(target.synthesisBasis());
   EXPECT_EQ(target.synthesisBasis()->singleQubit, Target::SingleQubitBasis::U);
   EXPECT_EQ(target.synthesisBasis()->entangler->gate, GateKind::CZ);
@@ -946,11 +940,10 @@ TEST(CompilerTargetTest, RoundTripsTypedCompilationTargetAttribute) {
       valid(OperationCapability::create("h", Arity::variadic(1), 0)),
       valid(OperationCapability::create("u1", 1, 1)),
   };
-  const auto target =
-      valid(Target::create("device", std::move(sites),
-                           Connectivity::fromCouplings({{7, 2}, {2, 11}}),
-                           NativeOperations::fromOperations(operations),
-                           valid(DurationUnit::create("ns", 0.5))));
+  const auto target = valid(Target::create(
+      std::move(sites), Connectivity::fromCouplings({{7, 2}, {2, 11}}),
+      NativeOperations::fromOperations(operations),
+      valid(DurationUnit::create("ns", 0.5)), "device"));
 
   const auto attribute = target.materialize(context);
   auto reconstructed = valid(Target::create(attribute));
@@ -1070,10 +1063,6 @@ TEST(CompilerTargetTest, RejectsInvalidTargetAttributes) {
                          const std::string_view message) {
     expectInvalidTarget(context, "#mqt.compilation_target<" + body, message);
   };
-  check("name = \"\", " + sites + allToAll + unrestricted,
-        "Compiler target name must not be empty when present");
-  check("sites = [<id = 0>, <id = 0>], " + allToAll + unrestricted,
-        "Compiler target contains duplicate site IDs");
   check(sites +
             "connectivity = all_to_all, couplings = [<source = 0, "
             "target = 1>], " +
@@ -1084,20 +1073,6 @@ TEST(CompilerTargetTest, RejectsInvalidTargetAttributes) {
             "arity = #mqt.operation_arity<kind = fixed, value = 1>, "
             "num_parameters = 0, site_tuples = []>]>",
         "Compiler target operations require explicit native operations");
-  check(sites +
-            "connectivity = explicit, couplings = [<source = 0, "
-            "target = 3>], " +
-            unrestricted,
-        "Compiler target topology references an unknown site");
-  check("sites = [<id = 0, t1 = 100>], " + allToAll + unrestricted,
-        "Compiler target timing metadata requires a duration unit");
-  check(sites +
-            "connectivity = explicit, couplings = [<source = 0, target = 1>, "
-            "<source = 1, target = 2>], " +
-            operation("name = \"cz\", arity = #mqt.operation_arity<kind = "
-                      "fixed, value = 2>, num_parameters = 0, site_tuples = "
-                      "[<[2, 0]>]"),
-        "native operation 'cz' on sites 2, 0 requires a coupling");
   check(sites + allToAll +
             operation("name = \"rx\", arity = #mqt.operation_arity<kind = "
                       "fixed, value = 1>, num_parameters = 1, "
@@ -1118,27 +1093,23 @@ TEST(CompilerTargetTest, RoundTripsSupportedTargetStates) {
       valid(Target::create(2, Connectivity::allToAll(),
                            NativeOperations::unrestricted())),
       valid(Target::create(2, Connectivity::fromCouplings({{0, 1}}),
-                           NativeOperations::fromOperations({}))),
+                           NativeOperations::fromOperations({}), std::nullopt,
+                           std::nullopt, 2e-9)),
   };
 
   for (const auto& target : targets) {
     const auto attribute = target.materialize(context);
     const auto reconstructed = valid(Target::create(attribute));
+    EXPECT_EQ(reconstructed.dt(), target.dt());
     EXPECT_EQ(reconstructed.materialize(context), attribute);
   }
 
+  expectInvalid(Target::create(1, Connectivity::allToAll(),
+                               NativeOperations::unrestricted(), std::nullopt,
+                               std::nullopt, 0.),
+                "Compiler target sample period must be positive and finite");
   expectInvalid(Target::create(mlir::mqt::CompilationTargetAttr{}),
                 "Compiler target attribute must not be null");
-
-  const auto site =
-      mlir::mqt::SiteAttr::get(&context, 0, {}, std::nullopt, std::nullopt);
-  const auto secondSite =
-      mlir::mqt::SiteAttr::get(&context, 1, {}, std::nullopt, std::nullopt);
-  expectInvalid(Target::create(mlir::mqt::CompilationTargetAttr::get(
-                    &context, {}, {site, secondSite}, {},
-                    mlir::mqt::ConnectivityKind::Explicit, {},
-                    mlir::mqt::NativeOperationsKind::Unrestricted, {}, {})),
-                "Compiler target topology must be connected");
 }
 
 TEST(CompilerTargetTest, EnforcesExactOrderedOperationApplicability) {
@@ -1190,6 +1161,47 @@ TEST(CompilerTargetTest, EnforcesExactOrderedOperationApplicability) {
       target.supportsOperation("device.operation", 3, 0, {30, 20, 10}));
 }
 
+TEST(CompilerTargetTest, OmitsPlacementsWithZeroFidelity) {
+  const auto tuple = [](llvm::ArrayRef<SiteId> sites,
+                        std::optional<double> fidelity = std::nullopt) {
+    return valid(SiteTuple::create(sites, std::nullopt, fidelity));
+  };
+  const auto operation = [](const std::string& name, size_t arity,
+                            std::vector<SiteTuple> placements,
+                            std::optional<double> fidelity = std::nullopt) {
+    return valid(OperationCapability::create(
+        name, arity, 0, std::move(placements), std::nullopt, fidelity));
+  };
+  const auto target = valid(Target::create(
+      3, Connectivity::fromCouplings({{0, 1}, {1, 2}, {0, 2}}),
+      NativeOperations::fromOperations({
+          // A placement overrides the default of its operation.
+          operation("cz", 2,
+                    {tuple({0, 1}, 0.), tuple({1, 2}, 0.5), tuple({0, 2})}),
+          operation("h", 1, {tuple({0}), tuple({1}, 0.9)}, 0.),
+          // Without a placement left, an operation is unsupported.
+          operation("x", 1, {tuple({0}, 0.)}),
+          operation("y", 1, {}, 0.),
+          operation("z", 1, {}),
+      })));
+
+  const auto supports = [&](const std::string& name,
+                            llvm::ArrayRef<SiteId> sites) {
+    return target.supportsOperation(name, sites.size(), 0, sites);
+  };
+  ASSERT_EQ(target.operations().size(), 3U);
+  EXPECT_FALSE(supports("cz", {0, 1}));
+  EXPECT_TRUE(supports("cz", {1, 2}));
+  EXPECT_TRUE(supports("cz", {0, 2}));
+  EXPECT_EQ(target.interactionCouplings(),
+            llvm::ArrayRef<Coupling>({{0, 2}, {1, 2}}));
+  EXPECT_FALSE(supports("h", {0}));
+  EXPECT_TRUE(supports("h", {1}));
+  EXPECT_FALSE(target.supportsOperation("x", 1, 0));
+  EXPECT_FALSE(target.supportsOperation("y", 1, 0));
+  EXPECT_TRUE(target.supportsOperation("z", 1, 0));
+}
+
 TEST(CompilerTargetTest, MatchesFixedParametersAndPreservesPlacements) {
   const auto rotation = valid(OperationCapability::create(
       "prx_90", 1, 2, {valid(SiteTuple::create({0}))}, std::nullopt,
@@ -1201,6 +1213,11 @@ TEST(CompilerTargetTest, MatchesFixedParametersAndPreservesPlacements) {
   EXPECT_FALSE(target.supportsOperation("r", 1, 2));
   EXPECT_FALSE(target.synthesisBasis());
   const std::array<SiteId, 1> site{0};
+  const auto parameter = [](size_t index) {
+    EXPECT_EQ(index, 0U) << "The second parameter is unrestricted";
+    return std::numbers::pi / 2.;
+  };
+  EXPECT_TRUE(target.findOperation("r", 1, 2, parameter, site, 0).capability);
   EXPECT_TRUE(target.supportsOperation("r", 1, 2, site,
                                        {std::numbers::pi / 2., std::nullopt}));
   EXPECT_FALSE(target.supportsOperation("r", 1, 2, std::array<SiteId, 1>{1},
@@ -1463,6 +1480,7 @@ TEST(CompilerTargetTest, ClassifiesEveryEntangler) {
   using Entangler = std::tuple<GateKind, std::string_view, size_t>;
   const std::array entanglers{
       Entangler{GateKind::CZ, "cz", 0},
+      Entangler{GateKind::CP, "cp", 1},
       Entangler{GateKind::RXX, "rxx", 1},
       Entangler{GateKind::RYY, "ryy", 1},
       Entangler{GateKind::RZZ, "rzz", 1},
@@ -1482,7 +1500,6 @@ TEST(CompilerTargetTest, ClassifiesEveryEntangler) {
     const auto target = valid(
         Target::create(3, Connectivity::fromCouplings(chain),
                        NativeOperations::fromOperations({globalU, operation})));
-    EXPECT_TRUE(llvm::is_contained(target.supportedGates(), gate));
     EXPECT_EQ(target.supports(gate), true);
     ASSERT_TRUE(target.synthesisBasis());
     EXPECT_EQ(target.synthesisBasis()->entangler->gate, gate);
@@ -1619,7 +1636,6 @@ TEST(CompilerTargetTest, DerivesControlledEntanglersFromVariadicBases) {
                        NativeOperations::fromOperations({globalU, variadic})));
 
     EXPECT_TRUE(target.supports(entangler));
-    EXPECT_TRUE(llvm::is_contained(target.supportedGates(), entangler));
     ASSERT_TRUE(target.synthesisBasis());
     EXPECT_EQ(target.synthesisBasis()->singleQubit,
               Target::SingleQubitBasis::U);
@@ -1680,10 +1696,12 @@ TEST(CompilerTargetTest, SupportsRealQCOOperationsAndStructuralOps) {
     if (mlir::isa<mlir::qco::XOp>(operation) && x == nullptr) {
       x = operation;
     } else if (auto controlled = mlir::dyn_cast<mlir::qco::CtrlOp>(operation)) {
-      auto* body = controlled.getBodyUnitary(0).getOperation();
-      if (mlir::isa<mlir::qco::XOp>(body)) {
+      auto* body = mlir::mqt::getSoleBodyUnitary<mlir::qco::UnitaryOpInterface>(
+                       *controlled.getBody())
+                       .getOperation();
+      if (mlir::isa_and_nonnull<mlir::qco::XOp>(body)) {
         cx = operation;
-      } else if (mlir::isa<mlir::qco::ZOp>(body)) {
+      } else if (mlir::isa_and_nonnull<mlir::qco::ZOp>(body)) {
         cz = operation;
       }
     } else if (mlir::isa<mlir::qco::MeasureOp>(operation)) {

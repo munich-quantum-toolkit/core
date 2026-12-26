@@ -18,6 +18,9 @@ import numpy as np
 import pytest
 
 from mqt.core.mlir import (
+    PayloadSpecification,
+    ProgramCapability,
+    ProgramConstraint,
     QCProgram,
     compile_program,
     submit_program,
@@ -28,11 +31,11 @@ if TYPE_CHECKING:
     from collections.abc import Callable
     from types import ModuleType
 
-    from pennylane.measurements import CountsMP, ExpectationMP, ProbabilityMP, SampleMP, VarianceMP
-    from pennylane.operation import Operator
+    from pennylane2.core.operator import Operator
+    from pennylane2.measurements import CountsMP, ExpectationMP, ProbabilityMP, SampleMP, VarianceMP
 
 
-GRAPH_EDGES = ((0, 1), (0, 2), (1, 2), (2, 3))
+pytestmark = pytest.mark.usefixtures("load_sdk")
 
 
 def test_ddsim_session_width() -> None:
@@ -46,12 +49,12 @@ def test_ddsim_session_width() -> None:
 @pytest.mark.parametrize("shots", [[64] * 5, [64, 32, 64, 32, 64]])
 def test_seed_streams_do_not_depend_on_batching(shots: list[int]) -> None:
     """Give each program of a seeded device its own stream across submissions."""
-    import pennylane as qp
-
     from mqt.core.plugins.pennylane import DDSIMDevice
 
+    from .sdk import QuantumScript, ops, qp
+
     tapes = [
-        qp.tape.QuantumScript([qp.Hadamard(wire) for wire in range(3)], [qp.sample(wires=range(3))], shots=count)
+        QuantumScript([ops.Hadamard(wire) for wire in range(3)], [qp.sample(wires=range(3))], shots=count)
         for count in shots
     ]
     batched = DDSIMDevice(wires=3, seed=2**32 - 1)
@@ -80,11 +83,11 @@ def test_seed_validation(seed: object) -> None:
 @pytest.mark.parametrize("max_retries", [0, 1])
 def test_seeded_shot_copies_retain_streams_on_retry(monkeypatch: pytest.MonkeyPatch, max_retries: int) -> None:
     """Retry nonconsecutive copies without changing their samples or later streams."""
-    import pennylane as qp
-
     from mqt.core.plugins.pennylane import DDSIMDevice
 
-    tape = qp.tape.QuantumScript([qp.Hadamard(0)], [qp.sample(wires=0)], shots=[(64, 3)])
+    from .sdk import QuantumScript, ops, qp
+
+    tape = QuantumScript([ops.Hadamard(0)], [qp.sample(wires=0)], shots=[(64, 3)])
     reference = DDSIMDevice(wires=1, seed=17)
     expected = reference.execute(tape)
     device = DDSIMDevice(wires=1, seed=17, max_retries=max_retries)
@@ -116,13 +119,13 @@ def test_seeded_shot_copies_retain_streams_on_retry(monkeypatch: pytest.MonkeyPa
 
 def test_multi_controlled_gate_uses_no_spare_device_wires() -> None:
     """Execute a gate occupying the entire session without extra target sites."""
-    import pennylane as qp
-
     from mqt.core.plugins.pennylane import DDSIMDevice
 
+    from .sdk import QuantumScript, ops, qp
+
     device = DDSIMDevice(wires=5, seed=42)
-    tape = qp.tape.QuantumScript(
-        [*(qp.Hadamard(wire) for wire in range(4)), qp.MultiControlledX(wires=range(5))],
+    tape = QuantumScript(
+        [*(ops.Hadamard(wire) for wire in range(4)), ops.MultiControlledX(wires=range(5))],
         [qp.sample(wires=range(5))],
         shots=512,
     )
@@ -135,10 +138,11 @@ def test_multi_controlled_gate_uses_no_spare_device_wires() -> None:
 @pytest.mark.parametrize(("wires", "expected"), [(None, "01"), (["idle", "spare", "active"], "100")])
 def test_public_tape_import_returns_all_declared_wires(wires: list[str] | None, expected: str) -> None:
     """Public import preserves default or explicit wire order and reads every wire."""
-    import pennylane as qp
+    from .sdk import QuantumScript, interface, ops, qp
 
-    tape = qp.tape.QuantumScript(
-        [qp.BasisState([1], "active"), qp.QubitUnitary(np.eye(2), "idle")], [qp.sample(wires=["active"])]
+    matrix = qp.math.array([[0, 1j], [1j, 0]], like=interface)
+    tape = QuantumScript(
+        [ops.BasisState([1, 1], ["active", "idle"]), ops.QubitUnitary(matrix, "idle")], [qp.sample(wires=["active"])]
     )
     device = open_ddsim_device(len(tape.wires if wires is None else wires))
     program = compile_program(QCProgram.from_pennylane(tape, wires=wires), target=device)
@@ -150,11 +154,44 @@ def test_public_tape_import_returns_all_declared_wires(wires: list[str] | None, 
     assert shots == [expected] * 3
 
 
+def test_dynamic_wire_lifetimes() -> None:
+    """A new ancilla starts in zero even if the previous one ended in one."""
+    from mqt.core.plugins.pennylane import DDSIMDevice
+
+    from .sdk import qp
+
+    def circuit() -> None:
+        qp.X("a")
+        with qp.allocate(1) as first:
+            qp.CNOT(["a", first[0]])
+            qp.CNOT([first[0], "b"])
+        with qp.allocate(1) as second:
+            qp.CNOT([second[0], "a"])
+
+    tape = qp.tape.make_qscript(circuit)()
+    device = open_ddsim_device(3)
+    program = compile_program(QCProgram.from_pennylane(tape), target=device)
+    job = submit_program(program, target=device, num_shots=3)
+    assert job.wait()
+    shots = job.get_shots()
+    if program.result_layout is not None:
+        shots = [program.result_layout.decode_bits(bits) for bits in shots]
+    assert shots == ["11"] * 3
+
+    # QNode preprocessing defers the reset onto a spare device wire.
+    @qp.qnode(DDSIMDevice(wires=["a", "b", "c", "d"]), shots=3)
+    def run() -> SampleMP:
+        circuit()
+        return qp.sample(wires=["a", "b"])
+
+    np.testing.assert_array_equal(run(), np.ones((3, 2)))
+
+
 def test_plugin_registration_and_wire_order() -> None:
     """Load the device plugin and preserve named-wire order."""
-    import pennylane as qp
-
     from mqt.core.plugins.pennylane import DDSIMDevice
+
+    from .sdk import qp
 
     device = qp.device("mqt.ddsim.default", wires=["first", "second"], max_workers=1)
     assert device.qdmi_device.qubits_num() == 2
@@ -171,12 +208,11 @@ def test_plugin_registration_and_wire_order() -> None:
 
 def test_terminal_readout_preserves_named_wire_order() -> None:
     """Explicit receiver serialization preserves an asymmetric QNode result."""
-    import pennylane as qp
-
-    from mqt.core.plugins.pennylane import QDMIDevice
+    from .sdk import qp
 
     wires = ["idle", "active", "spare"]
-    device = QDMIDevice(
+    device = qp.device(
+        "mqt.qdmi",
         device=open_ddsim_device(len(wires)),
         wires=wires,
         program_format=ProgramFormat.QASM3,
@@ -190,44 +226,24 @@ def test_terminal_readout_preserves_named_wire_order() -> None:
     np.testing.assert_array_equal(circuit(), np.tile([0, 0, 1], (4, 1)))
 
 
-def test_bell_results_and_shot_vector() -> None:
-    """Execute probabilities, samples, and shot-vector partitions end to end."""
-    import pennylane as qp
-
-    device = qp.device("mqt.ddsim.default", wires=2)
-
-    @qp.qnode(device, shots=[(1000, 2), 2000])
-    def circuit() -> ProbabilityMP:
-        qp.Hadamard(0)
-        qp.CNOT(wires=[0, 1])
-        return qp.probs(wires=[0, 1])
-
-    results = circuit()
-
-    assert len(results) == 3
-    for probabilities in results:
-        assert probabilities[0] == pytest.approx(0.5, abs=0.1)
-        assert probabilities[3] == pytest.approx(0.5, abs=0.1)
-        assert probabilities[1] + probabilities[2] == pytest.approx(0.0)
-
-
 def test_parameter_shift_gradient() -> None:
     """Compute a finite sampled parameter-shift gradient through QDMI."""
-    import pennylane as qp
+    from .sdk import interface, ops, qp
 
     device = qp.device("mqt.ddsim.default", wires=1)
 
     @qp.qnode(device, shots=10_000, diff_method="parameter-shift")
     def circuit(angle: float) -> ExpectationMP:
         qp.RY(angle, 0)
-        return qp.expval(qp.PauliZ(0))
+        return qp.expval(ops.PauliZ(0))
 
-    angle = qp.numpy.array(0.4, requires_grad=True)
-    gradient = qp.grad(circuit)(angle)
+    angle = qp.math.array(0.4, like=interface)
+    with qp.Tracker(device) as tracker:
+        gradient = qp.grad(circuit)(angle)
 
     assert np.isfinite(gradient)
     assert gradient == pytest.approx(-np.sin(0.4), abs=0.04)
-    assert device.submitted_jobs >= 2
+    assert tracker.totals["executions"] >= 2
 
 
 @pytest.mark.parametrize(
@@ -255,13 +271,13 @@ def test_parameter_shift_gradient() -> None:
 )
 def test_gate_semantics_against_pennylane_reference(make_operations: Callable[[ModuleType], list[Operator]]) -> None:
     """Match gate action using interference-sensitive sampled probabilities."""
-    import pennylane as qp
+    from .sdk import QuantumScript, ops, qp
 
     qdmi_device = qp.device("mqt.ddsim.default", wires=2)
     reference_device = qp.device("default.qubit", wires=2)
-    operations = [qp.RY(-0.3, 0), qp.RX(0.3, 1), *make_operations(qp), qp.RX(1.2, 0), qp.RY(-1.2, 1)]
-    sampled_tape = qp.tape.QuantumScript(operations, [qp.probs(wires=[0, 1])], shots=20_000)
-    analytic_tape = qp.tape.QuantumScript(operations, [qp.probs(wires=[0, 1])])
+    operations = [ops.RY(-0.3, 0), ops.RX(0.3, 1), *make_operations(qp), ops.RX(1.2, 0), ops.RY(-1.2, 1)]
+    sampled_tape = QuantumScript(operations, [qp.probs(wires=[0, 1])], shots=20_000)
+    analytic_tape = QuantumScript(operations, [qp.probs(wires=[0, 1])])
 
     (actual,) = qp.execute((sampled_tape,), qdmi_device, diff_method=None)
     (expected,) = qp.execute((analytic_tape,), reference_device, diff_method=None)
@@ -271,49 +287,36 @@ def test_gate_semantics_against_pennylane_reference(make_operations: Callable[[M
 
 def test_invalid_native_program_prevents_batch_submission() -> None:
     """Validate every compiled tape before accepting any job in the batch."""
-    import pennylane as qp
-
     from mqt.core.plugins.pennylane import DDSIMDevice, PennyLaneTranslationError
 
+    from .sdk import QuantumScript, ops, qp
+
     device = DDSIMDevice(wires=1)
-    tape = qp.tape.QuantumScript([qp.X(0)], [qp.sample(wires=[0])], shots=2)
+    tape = QuantumScript([ops.X(0)], [qp.sample(wires=[0])], shots=2)
     samples = device.execute(tape)
     previous = device.last_job
     assert previous is not None
-    invalid = qp.tape.QuantumScript([qp.RY(np.nan, 0)], [qp.sample(wires=[0])], shots=2)
+    invalid = QuantumScript([ops.RY(np.nan, 0)], [qp.sample(wires=[0])], shots=2)
     with pytest.raises(PennyLaneTranslationError, match="finite"):
         device.execute((tape, invalid))
     assert device.submitted_jobs == 1
     assert device.last_job is None
     np.testing.assert_array_equal(previous.result(), samples)
-
-
-@pytest.mark.parametrize("order", [None, [0, 1], [1, 0], [1]])
-def test_sample_wire_order(order: list[int] | None) -> None:
-    """Select requested wires from the compiler's logical classical readout."""
-    import pennylane as qp
-
-    from mqt.core.plugins.pennylane import DDSIMDevice
-
-    device = DDSIMDevice(wires=2)
-    tape = qp.tape.QuantumScript([qp.X(0)], [qp.sample(wires=order)], shots=3)
-    np.testing.assert_array_equal(
-        device.execute(tape), np.array([[1, 0]] * 3, dtype=np.int8)[:, range(2) if order is None else order]
-    )
+    # A rejected tape leaves the device able to compile the next one.
+    np.testing.assert_array_equal(device.execute(tape), samples)
 
 
 def test_qaoa_application() -> None:
     """Optimize one finite-shot MaxCut QAOA step through the real QDMI device."""
-    import networkx as nx
-    import pennylane as qp
+    from .sdk import interface, ops, qp
 
-    graph = nx.Graph(GRAPH_EDGES)
-    cost_hamiltonian = qp.sum(*(0.5 * (qp.Z(u) @ qp.Z(v) - qp.I(u)) for u, v in graph.edges))
-    mixer_hamiltonian = qp.sum(*(qp.X(wire) for wire in graph.nodes))
+    edges = [(0, 1), (0, 2), (1, 2), (2, 3)]
+    cost_hamiltonian = qp.sum(*(0.5 * (ops.Z(u) @ ops.Z(v) - ops.I(u)) for u, v in edges))
+    mixer_hamiltonian = qp.sum(*(qp.X(wire) for wire in range(4)))
     device = qp.device("mqt.ddsim.default", wires=4)
 
     def ansatz(parameters: np.ndarray) -> None:
-        for wire in graph.nodes:
+        for wire in range(4):
             qp.Hadamard(wire)
         qp.ApproxTimeEvolution(cost_hamiltonian, parameters[0], 1)
         qp.ApproxTimeEvolution(mixer_hamiltonian, parameters[1], 1)
@@ -323,28 +326,198 @@ def test_qaoa_application() -> None:
         ansatz(parameters)
         return qp.expval(cost_hamiltonian)
 
-    @qp.qnode(device, shots=200)
-    def sample(parameters: np.ndarray) -> SampleMP:
-        ansatz(parameters)
-        return qp.sample(wires=range(4))
+    parameters = qp.math.array([0.5, 0.5], like=interface)
+    initial_cost = cost(parameters)
+    reference = qp.QNode(cost.func, qp.device("default.qubit", wires=4))
+    optimized = parameters - 0.15 * qp.grad(cost)(parameters)
 
-    parameters = qp.numpy.array([0.5, 0.5], requires_grad=True)
-    optimized, initial_cost = qp.GradientDescentOptimizer(stepsize=0.15).step_and_cost(cost, parameters)
-    samples = np.asarray(sample(optimized), dtype=np.int8)
-    bitstrings = {"".join(str(int(bit)) for bit in row) for row in samples}
-
-    assert np.isfinite(initial_cost)
+    assert initial_cost == pytest.approx(float(reference(parameters)), abs=0.4)
     assert np.all(np.isfinite(optimized))
     assert not np.allclose(optimized, parameters)
-    assert samples.shape == (200, 4)
-    assert all(len(bitstring) == 4 and set(bitstring) <= {"0", "1"} for bitstring in bitstrings)
     assert device.submitted_jobs > 1
+
+
+def test_single_bit_feedback_without_spare_wires() -> None:
+    """Reuse the acquisition unless the measured wire changes after feedback."""
+    from mqt.core.plugins.pennylane import PennyLaneValidationError
+
+    from .sdk import qp
+
+    device = qp.device("mqt.ddsim.default", wires=["a", "b"])
+
+    def circuit(*, invert: bool) -> CountsMP:
+        qp.X("a")
+        bit = qp.measure("a")
+        qp.cond(~bit if invert else bit, qp.X)("b")
+        if not invert:
+            qp.X("a")
+        return qp.counts(wires=["b", "a"])
+
+    run = qp.qnode(device, shots=4)(circuit)
+    assert run(invert=False) == {"10": 4}
+    assert run(invert=True) == {"01": 4}
+
+    @qp.qnode(device, shots=4)
+    def both() -> CountsMP:
+        bit = qp.measure("a")
+        qp.cond(bit, qp.X, qp.Hadamard)("b")
+        qp.cond(~bit, qp.Hadamard)("b")
+        return qp.counts(wires=["b"])
+
+    assert both() == {"0": 4}
+    deferred = qp.qnode(device, shots=4, mcm_method="deferred")(circuit)
+    with pytest.raises(PennyLaneValidationError, match="more wires"):
+        deferred(invert=False)
+
+
+def test_register_equality_feedback(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Defer joint predicates on targets that only compare a register with a constant."""
+    from .sdk import qp
+
+    branch = ProgramCapability(
+        ProgramCapability.FORWARD_BRANCHING, constraints=[ProgramConstraint("requires-register-equality", 1)]
+    )
+    monkeypatch.setattr(PayloadSpecification, "capabilities", [branch])
+    device = qp.device("mqt.ddsim.default", wires=3)
+
+    def circuit(*, joint: bool) -> CountsMP:
+        bit = qp.measure(0)
+        qp.cond(bit + qp.measure(1) == 1 if joint else bit, qp.X)(2)
+        return qp.counts(wires=[2])
+
+    for joint in (False, True):
+        tape = qp.tape.make_qscript(circuit)(joint=joint).copy(shots=4)
+        (prepared,), _ = device.preprocess_transforms()((tape,))
+        assert any(isinstance(op, qp.ops.MidMeasure) for op in prepared.operations) is not joint
+
+
+def test_measurement_expressions() -> None:
+    """Preserve operand order and conditions on multi-wire gates."""
+    from .sdk import qp
+
+    @qp.qnode(qp.device("mqt.ddsim.default", wires=4), shots=4)
+    def circuit(a: int, b: int) -> CountsMP:
+        if a:
+            qp.X(0)
+        if b:
+            qp.X(1)
+        qp.X(2)
+        left = qp.measure(0)
+        right = qp.measure(1)
+        qp.cond(left > right, qp.CNOT)(wires=[2, 3])
+        qp.cond(left + right == 1, qp.X)(2)
+        qp.X(0)
+        qp.X(1)
+        return qp.counts(wires=[2, 3])
+
+    for a in range(2):
+        for b in range(2):
+            assert circuit(a, b) == {f"{int(a == b)}{int(a > b)}": 4}
+
+
+def test_complementary_measurement_conditions_share_a_branch() -> None:
+    """An inverted condition with an else arm should still use just one branch."""
+    from .sdk import qp
+
+    def circuit() -> None:
+        bit = qp.measure(0)
+        qp.cond(~bit, qp.X, qp.Hadamard)(1)
+        qp.cond(bit == 0, qp.X)(1)
+        qp.cond(bit == 1, qp.Hadamard)(1)
+
+    program = QCProgram.from_pennylane(qp.tape.make_qscript(circuit)())
+    assert program.operation_counts()["scf.if"] == 1
+
+
+def test_measurement_scalar_promotion() -> None:
+    """PennyLane uses Python for comparisons and NumPy for logical operations."""
+    from .sdk import qp
+
+    @qp.qnode(qp.device("mqt.ddsim.default", wires=5), shots=4)
+    def circuit() -> CountsMP:
+        a, b = qp.measure(0), qp.measure(1)
+        qp.cond((~a) + (~b) == 1, qp.X)(2)
+        qp.cond((a == 0) + (b == 0) == 1, qp.X)(3)
+        qp.cond(((2 * (1 - a)) ^ b) == 1, qp.X)(4)
+        return qp.counts(wires=[2, 3, 4])
+
+    assert circuit() == {"101": 4}
+
+
+def test_tapes_without_static_wires() -> None:
+    """Import a global phase and dynamic wires without any labeled wire."""
+    from .sdk import qp
+
+    def circuit() -> None:
+        qp.GlobalPhase(0.1)
+        with qp.allocate(1) as wire:
+            qp.X(wire[0])
+
+    counts = QCProgram.from_pennylane(qp.tape.make_qscript(circuit)()).operation_counts()
+    assert counts["qc.gphase"] == counts["qc.x"] == 1
+
+
+def test_conditional_block_reuses_predicate() -> None:
+    """Import a shared parity once, even before compiler cleanup."""
+    from .sdk import qp
+
+    def body() -> None:
+        qp.X(2)
+        qp.Y(3)
+
+    def circuit() -> None:
+        qp.cond(qp.measure(0) ^ qp.measure(1), body)()
+
+    counts = QCProgram.from_pennylane(qp.tape.make_qscript(circuit)()).operation_counts()
+    assert counts["arith.xori"] == 1
+    assert counts["scf.if"] == 1
+    assert counts["qc.x"] == counts["qc.y"] == 1
+
+
+def test_wide_measurement_expression() -> None:
+    """Trace one XOR per additional measurement, even on a fully occupied device."""
+    from .sdk import qp
+
+    @qp.qnode(qp.device("mqt.ddsim.default", wires=33), shots=4)
+    def circuit() -> CountsMP:
+        qp.X(13)
+        parity = qp.measure(0)
+        for wire in range(1, 32):
+            parity ^= qp.measure(wire)
+        qp.cond(parity, qp.X)(32)
+        return qp.counts(wires=[32])
+
+    assert circuit() == {"1": 4}
+
+
+def test_reject_python_branch_on_measurement() -> None:
+    """A traced bit has no concrete truth value at import time."""
+    from .sdk import qp
+
+    def circuit() -> None:
+        bit = qp.measure(0)
+        condition = qp.ops.MeasurementValue(bit.measurements, lambda x: 1 if x else 0)
+        qp.cond(condition, qp.X)(1)
+
+    with pytest.raises(TypeError, match="Python control flow"):
+        QCProgram.from_pennylane(qp.tape.make_qscript(circuit)())
+
+
+def test_reject_overflowing_measurement_arithmetic() -> None:
+    """Integer promotion must not turn a positive result into a negative one."""
+    from .sdk import qp
+
+    def circuit() -> None:
+        qp.cond(qp.measure(0) * (1 << 62) * 2 > 0, qp.X)(1)
+
+    with pytest.raises(ValueError, match="64-bit"):
+        QCProgram.from_pennylane(qp.tape.make_qscript(circuit)())
 
 
 @pytest.mark.parametrize("wires", [["control", "spare", "target"], [7, 3, 9], [0, 1, 2]])
 def test_deferred_measurements_reuse_spare_device_wires(wires: list[str] | list[int]) -> None:
     """Keep reset and feedback semantics when an unused wire is not last."""
-    import pennylane as qp
+    from .sdk import qp
 
     device = qp.device("mqt.ddsim.default", wires=wires)
     control, _, target = wires
@@ -361,7 +534,7 @@ def test_deferred_measurements_reuse_spare_device_wires(wires: list[str] | list[
 
 def test_deferred_measurements_preserve_work_wires() -> None:
     """Keep a nested gate's work wire distinct from temporary wire labels."""
-    import pennylane as qp
+    from .sdk import qp
 
     device = qp.device("mqt.ddsim.default", wires=[5, 6, 7, 8, 9, 0])
 
@@ -380,15 +553,15 @@ def test_deferred_measurements_preserve_work_wires() -> None:
 
 def test_device_requires_qnode_shots() -> None:
     """Do not submit a DDSIM job when a QNode omits its shot budget."""
-    import pennylane as qp
-
     from mqt.core.plugins.pennylane import PennyLaneValidationError
+
+    from .sdk import ops, qp
 
     device = qp.device("mqt.ddsim.default", wires=1)
 
     @qp.qnode(device)
     def circuit() -> ExpectationMP:
-        return qp.expval(qp.Z(0))
+        return qp.expval(ops.Z(0))
 
     with pytest.raises(PennyLaneValidationError, match="finite number of shots"):
         circuit()
@@ -396,32 +569,14 @@ def test_device_requires_qnode_shots() -> None:
     assert qp.set_shots(circuit, shots=5)() == pytest.approx(1.0)
 
 
-def test_retained_native_job_outlives_adapter() -> None:
-    """An exposed native attempt keeps its device session after the adapter is released."""
-    import pennylane as qp
-
-    from mqt.core.plugins.pennylane import DDSIMDevice
-
-    device = DDSIMDevice(wires=1)
-    tape = qp.tape.QuantumScript([qp.PauliX(0)], [qp.sample(wires=[0])], shots=4)
-    device.execute(tape)
-    batch = device.last_job
-    assert batch is not None
-    handle = batch.entries[0].attempts[0].handle
-    assert handle is not None
-    del batch, device
-    gc.collect()
-    assert handle.get_shots() == ["1"] * 4
-
-
 def test_replaced_job_is_released_without_cycle_collection() -> None:
     """Reference counting releases a completed batch and its native jobs once ``last_job`` moves on."""
-    import pennylane as qp
-
     from mqt.core.plugins.pennylane import DDSIMDevice
 
+    from .sdk import QuantumScript, ops, qp
+
     device = DDSIMDevice(wires=1)
-    tape = qp.tape.QuantumScript([qp.PauliX(0)], [qp.sample(wires=[0])], shots=4)
+    tape = QuantumScript([ops.PauliX(0)], [qp.sample(wires=[0])], shots=4)
     gc.disable()
     try:
         job = device.submit(tape)
@@ -437,9 +592,9 @@ def test_replaced_job_is_released_without_cycle_collection() -> None:
 @pytest.mark.parametrize("aggregate", [False, True])
 def test_postprocessor_recovers_forward_measurements(monkeypatch: pytest.MonkeyPatch, *, aggregate: bool) -> None:
     """Retained PennyLane postprocessing reconstructs broadcasts, shot vectors, and measurements."""
-    import pennylane as qp
-
     from mqt.core.plugins.pennylane import DDSIMDevice, PennyLaneJob
+
+    from .sdk import ops, qp
 
     device = DDSIMDevice(wires=1, max_retries=3)
 
@@ -448,7 +603,7 @@ def test_postprocessor_recovers_forward_measurements(monkeypatch: pytest.MonkeyP
         angles: np.ndarray,
     ) -> tuple[ExpectationMP, ProbabilityMP, VarianceMP] | tuple[ExpectationMP, ProbabilityMP, VarianceMP, SampleMP]:
         qp.RY(angles, 0)
-        measurements = (qp.expval(qp.Z(0)), qp.probs(wires=[0]), qp.var(2 * qp.Z(0)))
+        measurements = (qp.expval(ops.Z(0)), qp.probs(wires=[0]), qp.var(2 * qp.Z(0)))
         return measurements if aggregate else (*measurements, qp.sample(2 * qp.Z(0)))
 
     angles = np.array([0.0, np.pi])

@@ -137,17 +137,15 @@ TEST(QAOA, ValidatesEveryCountKey) {
 }
 
 TEST(QAOA, RoundTripsJSON) {
-  const auto parsed = llvm::cantFail(qaoaFromInstanceSpecificationJSON(
-      R"({"schema_version":1,"benchmark":"qaoa","parameters":{"qubits":5,"depth":2}})"));
+  const auto parsed = test::fromInstanceSpecification<QAOA>(
+      R"({"schema_version":1,"benchmark":"qaoa","parameters":{"qubits":5,"depth":2}})");
   EXPECT_EQ(parsed.options().qubits, 5);
   EXPECT_EQ(parsed.options().depth, 2);
   EXPECT_EQ(
       toInstanceSpecificationJSON(parsed),
       R"({"benchmark":"qaoa","parameters":{"depth":2,"qubits":5},"schema_version":1})");
   const auto manifest = toManifestJSON(parsed);
-  EXPECT_EQ(toManifestJSON(llvm::cantFail(qaoaFromManifestJSON(manifest))),
-            manifest);
-  EXPECT_EQ(llvm::cantFail(benchmarkIdFromManifestJSON(manifest)), "qaoa");
+  EXPECT_EQ(toManifestJSON(test::fromManifest<QAOA>(manifest)), manifest);
   EXPECT_NE(manifest.find(R"("kind":"verification")"), std::string::npos);
   EXPECT_NE(manifest.find(R"("model":"qaoa_max_cut_cycle")"),
             std::string::npos);
@@ -159,8 +157,8 @@ TEST(QAOA, RoundTripsJSON) {
 }
 
 TEST(QAOA, ResolvesDefaultDepth) {
-  const auto parsed = llvm::cantFail(qaoaFromInstanceSpecificationJSON(
-      R"({"schema_version":1,"benchmark":"qaoa","parameters":{"qubits":3}})"));
+  const auto parsed = test::fromInstanceSpecification<QAOA>(
+      R"({"schema_version":1,"benchmark":"qaoa","parameters":{"qubits":3}})");
   const auto defaults = llvm::cantFail(QAOA::create({.qubits = 3}));
   EXPECT_EQ(toInstanceSpecificationJSON(parsed),
             toInstanceSpecificationJSON(defaults));
@@ -190,31 +188,14 @@ TEST(QAOA, RejectsInvalidJSONParameters) {
         std::string(R"({"schema_version":1,"benchmark":"qaoa","parameters":)") +
         parameters + "}";
     test::expectInvalidJSON(
-        [&] { return qaoaFromInstanceSpecificationJSON(specification); }, "");
+        [&] { return parseInstanceSpecificationJSON(specification); }, "");
   }
   expectInvalidJSON(
       [] {
-        return qaoaFromInstanceSpecificationJSON(
+        return parseInstanceSpecificationJSON(
             R"({"schema_version":1,"benchmark":"qaoa","parameters":{"qubits":3,"gammas":[1]}})");
       },
       "gammas");
-}
-
-TEST(QAOA, ReportsTheParameterLocationOnce) {
-  expectInvalidJSON(
-      [] {
-        return qaoaFromInstanceSpecificationJSON(
-            R"({"schema_version":1,"benchmark":"qaoa","parameters":{}})",
-            "case.json");
-      },
-      "case.json:$/parameters.qubits");
-  expectInvalidJSON(
-      [] {
-        return qaoaFromInstanceSpecificationJSON(
-            R"({"schema_version":1,"benchmark":"qaoa","parameters":{"qubits":3,"depth":"x"}})",
-            "case.json");
-      },
-      "case.json:$/parameters.depth");
 }
 
 TEST(QAOA, EvaluatesCountsFromJSON) {

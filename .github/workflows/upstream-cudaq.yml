@@ -4,10 +4,8 @@ on:
   pull_request:
     paths:
       - ".github/workflows/upstream-cudaq.yml"
-      - ".github/workflows/upstream.yml"
       - "mlir/lib/Target/Quake/**"
       - "noxfile.py"
-      - "pyproject.toml"
       - "python/mqt/core/plugins/_cudaq_endpoint.py"
       - "python/mqt/core/plugins/cudaq.py"
       - "test/python/plugins/test_cudaq.py"

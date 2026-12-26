@@ -10,6 +10,7 @@
 #define MLIR_DIALECT_QCO_IR_QCOOPS_TD
 
 include "mqt/Dialect/MQT/Utils/DelayUnit.td"
+include "mqt/Dialect/MQT/Utils/GateBuilders.td"
 include "mqt/Dialect/QCO/IR/QCODialect.td"
 include "mqt/Dialect/QCO/IR/QCOInterfaces.td"
 include "mqt/Dialect/QCO/IR/QCOTypes.td"
@@ -83,7 +84,9 @@ def StaticOp : QCOOp<"static", [Pure]> {
   let description = [{
         The `qco.static` operation produces an SSA value representing a qubit
         identified by a static index. This is useful for referring to fixed
-        qubits in a quantum program or to hardware-mapped qubits.
+        qubits in a quantum program or to hardware-mapped qubits. Give each
+        index one definition in the entry block of the `mqt.entry_point`
+        function. Pass its resulting qubit to any helper that needs it.
 
         Example:
         ```mlir
@@ -103,16 +106,8 @@ def StaticOp : QCOOp<"static", [Pure]> {
 class SingleQubitWireOp<string mnemonic, list<Trait> traits = []>
     : QCOOp<mnemonic, !listconcat([WireOpInterface], traits)> {
   let extraClassDeclaration = [{
-    Value getInputQubit(size_t i) { return getInputQubits()[i]; }
     OperandRange getInputQubits() { return getOperation()->getOperands(); }
-    Value getOutputQubit(size_t i) { return getOutputQubits()[i]; }
     ResultRange getOutputQubits() { return getOperation()->getResults().take_front(1); }
-    Value getInputForOutput(Value output) {
-      return output == getQubitOut() ? getQubitIn() : Value{};
-    }
-    Value getOutputForInput(Value input) {
-      return input == getQubitIn() ? getQubitOut() : Value{};
-    }
   }];
 }
 
@@ -181,29 +176,18 @@ def QubitScope : NativeOpTrait<"QubitScope"> {
   let cppNamespace = "::mlir::qco";
 }
 
-class TargetAndParameterArityTrait<int T, int P>
+class GateArity<int T, int P>
     : ParamNativeOpTrait<"TargetAndParameterArityTrait",
                          !cast<string>(T)#", "#!cast<string>(P)> {
   let cppNamespace = "::mlir::qco";
 }
 
-def ZeroTargetOneParameter : TargetAndParameterArityTrait<0, 1>;
-def OneTargetZeroParameter : TargetAndParameterArityTrait<1, 0>;
-def OneTargetOneParameter : TargetAndParameterArityTrait<1, 1>;
-def OneTargetTwoParameter : TargetAndParameterArityTrait<1, 2>;
-def OneTargetThreeParameter : TargetAndParameterArityTrait<1, 3>;
-def TwoTargetZeroParameter : TargetAndParameterArityTrait<2, 0>;
-def TwoTargetOneParameter : TargetAndParameterArityTrait<2, 1>;
-def TwoTargetTwoParameter : TargetAndParameterArityTrait<2, 2>;
-def ThreeTargetZeroParameter : TargetAndParameterArityTrait<3, 0>;
-
 //===----------------------------------------------------------------------===//
 // Unitary Operations
 //===----------------------------------------------------------------------===//
 
-def GPhaseOp
-    : QCOOp<"gphase", traits = [UnitaryOpInterface, ZeroTargetOneParameter,
-                                MemoryEffects<[MemWrite]>]> {
+def GPhaseOp : QCOOp<"gphase", traits = [UnitaryOpInterface, GateArity<0, 1>,
+                                         MemoryEffects<[MemWrite]>]> {
   let summary = "Apply a global phase to the state";
   let description = [{
         Applies a global phase to the state.
@@ -220,782 +204,66 @@ def GPhaseOp
   let arguments = (ins Arg<F64, "the rotation angle theta in radians">:$theta);
   let assemblyFormat = "`(` $theta `)` attr-dict";
 
-  let extraClassDeclaration = [{
-    /// Populate explicit quantum simplification patterns.
-    static void getOptimizationPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
+  let extraClassDeclaration = MQT_OptimizationPatterns#[{
+    [[nodiscard]] static Complex unitaryMatrix(double theta);
+  }];
 
-        [[nodiscard]] static Matrix1x1 unitaryMatrix(double theta);
-    }];
-
-  let builders = [OpBuilder<(ins "const std::variant<double, Value>&":$theta)>];
+  let builders = [MQT_GlobalPhaseBuilder];
 
   let hasVerifier = 1;
 }
 
-def IdOp
-    : QCOOp<"id", traits = [UnitaryOpInterface, OneTargetZeroParameter, Pure]> {
-  let summary = "Apply an Id gate to a qubit";
-  let description = [{
-        Applies an Id gate to a qubit and returns the transformed qubit.
+class OneQubitGate<string mnemonic, string gate, MQT_GateSignature signature>
+    : QCOOp<mnemonic, [UnitaryOpInterface,
+                       GateArity<1, !size(signature.angles)>, Pure]> {
+  let summary = "Apply "#gate#" gate to a qubit";
+  let description =
+      !subst("$gate", gate, !subst("$op", mnemonic#signature.example, [{
+        Applies $gate gate to a qubit and returns the transformed qubit.
 
         Example:
         ```mlir
-        %q_out = qco.id %q_in : !qco.qubit
+        %q_out = qco.$op %q_in : !qco.qubit
         ```
-    }];
-
-  let arguments = (ins Arg<QubitType, "the target qubit">:$qubit_in);
+    }]));
+  let arguments = !con((ins Arg<QubitType, "the target qubit">:$qubit_in),
+                       signature.angles);
   let results = (outs QubitType:$qubit_out);
-  let assemblyFormat = "$qubit_in attr-dict `:` type($qubit_in)";
-
-  let extraClassDeclaration = [{
-        [[nodiscard]] static Matrix2x2 getUnitaryMatrix();
-    }];
-}
-
-def XOp
-    : QCOOp<"x", traits = [UnitaryOpInterface, OneTargetZeroParameter, Pure]> {
-  let summary = "Apply an X gate to a qubit";
-  let description = [{
-        Applies an X gate to a qubit and returns the transformed qubit.
-
-        Example:
-        ```mlir
-        %q_out = qco.x %q_in : !qco.qubit
-        ```
-    }];
-
-  let arguments = (ins Arg<QubitType, "the target qubit">:$qubit_in);
-  let results = (outs QubitType:$qubit_out);
-  let assemblyFormat = "$qubit_in attr-dict `:` type($qubit_in)";
-
-  let extraClassDeclaration = [{
-    /// Populate explicit quantum simplification patterns.
-    static void getOptimizationPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
-
-        [[nodiscard]] static Matrix2x2 getUnitaryMatrix();
-    }];
-}
-
-def YOp
-    : QCOOp<"y", traits = [UnitaryOpInterface, OneTargetZeroParameter, Pure]> {
-  let summary = "Apply a Y gate to a qubit";
-  let description = [{
-        Applies a Y gate to a qubit and returns the transformed qubit.
-
-        Example:
-        ```mlir
-        %q_out = qco.y %q_in : !qco.qubit
-        ```
-    }];
-
-  let arguments = (ins Arg<QubitType, "the target qubit">:$qubit_in);
-  let results = (outs QubitType:$qubit_out);
-  let assemblyFormat = "$qubit_in attr-dict `:` type($qubit_in)";
-
-  let extraClassDeclaration = [{
-    /// Populate explicit quantum simplification patterns.
-    static void getOptimizationPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
-
-        [[nodiscard]] static Matrix2x2 getUnitaryMatrix();
-    }];
-}
-
-def ZOp
-    : QCOOp<"z", traits = [UnitaryOpInterface, OneTargetZeroParameter, Pure]> {
-  let summary = "Apply a Z gate to a qubit";
-  let description = [{
-        Applies a Z gate to a qubit and returns the transformed qubit.
-
-        Example:
-        ```mlir
-        %q_out = qco.z %q_in : !qco.qubit
-        ```
-    }];
-
-  let arguments = (ins Arg<QubitType, "the target qubit">:$qubit_in);
-  let results = (outs QubitType:$qubit_out);
-  let assemblyFormat = "$qubit_in attr-dict `:` type($qubit_in)";
-
-  let extraClassDeclaration = [{
-    /// Populate explicit quantum simplification patterns.
-    static void getOptimizationPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
-
-        [[nodiscard]] static Matrix2x2 getUnitaryMatrix();
-    }];
-}
-
-def HOp
-    : QCOOp<"h", traits = [UnitaryOpInterface, OneTargetZeroParameter, Pure]> {
-  let summary = "Apply a H gate to a qubit";
-  let description = [{
-        Applies a H gate to a qubit and returns the transformed qubit.
-
-        Example:
-        ```mlir
-        %q_out = qco.h %q_in : !qco.qubit
-        ```
-    }];
-
-  let arguments = (ins Arg<QubitType, "the target qubit">:$qubit_in);
-  let results = (outs QubitType:$qubit_out);
-  let assemblyFormat = "$qubit_in attr-dict `:` type($qubit_in)";
-
-  let extraClassDeclaration = [{
-    /// Populate explicit quantum simplification patterns.
-    static void getOptimizationPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
-
-        [[nodiscard]] static Matrix2x2 getUnitaryMatrix();
-    }];
-}
-
-def SOp
-    : QCOOp<"s", traits = [UnitaryOpInterface, OneTargetZeroParameter, Pure]> {
-  let summary = "Apply an S gate to a qubit";
-  let description = [{
-        Applies an S gate to a qubit and returns the transformed qubit.
-
-        Example:
-        ```mlir
-        %q_out = qco.s %q_in : !qco.qubit
-        ```
-    }];
-
-  let arguments = (ins Arg<QubitType, "the target qubit">:$qubit_in);
-  let results = (outs QubitType:$qubit_out);
-  let assemblyFormat = "$qubit_in attr-dict `:` type($qubit_in)";
-
-  let extraClassDeclaration = [{
-    /// Populate explicit quantum simplification patterns.
-    static void getOptimizationPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
-
-        [[nodiscard]] static Matrix2x2 getUnitaryMatrix();
-    }];
-}
-
-def SdgOp : QCOOp<"sdg",
-                  traits = [UnitaryOpInterface, OneTargetZeroParameter, Pure]> {
-  let summary = "Apply an Sdg gate to a qubit";
-  let description = [{
-        Applies an Sdg gate to a qubit and returns the transformed qubit.
-
-        Example:
-        ```mlir
-        %q_out = qco.sdg %q_in : !qco.qubit
-        ```
-    }];
-
-  let arguments = (ins Arg<QubitType, "the target qubit">:$qubit_in);
-  let results = (outs QubitType:$qubit_out);
-  let assemblyFormat = "$qubit_in attr-dict `:` type($qubit_in)";
-
-  let extraClassDeclaration = [{
-    /// Populate explicit quantum simplification patterns.
-    static void getOptimizationPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
-
-        [[nodiscard]] static Matrix2x2 getUnitaryMatrix();
-    }];
-}
-
-def TOp
-    : QCOOp<"t", traits = [UnitaryOpInterface, OneTargetZeroParameter, Pure]> {
-  let summary = "Apply a T gate to a qubit";
-  let description = [{
-        Applies a T gate to a qubit and returns the transformed qubit.
-
-        Example:
-        ```mlir
-        %q_out = qco.t %q_in : !qco.qubit
-        ```
-    }];
-
-  let arguments = (ins Arg<QubitType, "the target qubit">:$qubit_in);
-  let results = (outs QubitType:$qubit_out);
-  let assemblyFormat = "$qubit_in attr-dict `:` type($qubit_in)";
-
-  let extraClassDeclaration = [{
-    /// Populate explicit quantum simplification patterns.
-    static void getOptimizationPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
-
-        [[nodiscard]] static Matrix2x2 getUnitaryMatrix();
-    }];
-}
-
-def TdgOp : QCOOp<"tdg",
-                  traits = [UnitaryOpInterface, OneTargetZeroParameter, Pure]> {
-  let summary = "Apply a Tdg gate to a qubit";
-  let description = [{
-        Applies a Tdg gate to a qubit and returns the transformed qubit.
-
-        Example:
-        ```mlir
-        %q_out = qco.tdg %q_in : !qco.qubit
-        ```
-    }];
-
-  let arguments = (ins Arg<QubitType, "the target qubit">:$qubit_in);
-  let results = (outs QubitType:$qubit_out);
-  let assemblyFormat = "$qubit_in attr-dict `:` type($qubit_in)";
-
-  let extraClassDeclaration = [{
-    /// Populate explicit quantum simplification patterns.
-    static void getOptimizationPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
-
-        [[nodiscard]] static Matrix2x2 getUnitaryMatrix();
-    }];
-}
-
-def SXOp
-    : QCOOp<"sx", traits = [UnitaryOpInterface, OneTargetZeroParameter, Pure]> {
-  let summary = "Apply an SX gate to a qubit";
-  let description = [{
-        Applies an SX gate to a qubit and returns the transformed qubit.
-
-        Example:
-        ```mlir
-        %q_out = qco.sx %q_in : !qco.qubit
-        ```
-    }];
-
-  let arguments = (ins Arg<QubitType, "the target qubit">:$qubit_in);
-  let results = (outs QubitType:$qubit_out);
-  let assemblyFormat = "$qubit_in attr-dict `:` type($qubit_in)";
-
-  let extraClassDeclaration = [{
-    /// Populate explicit quantum simplification patterns.
-    static void getOptimizationPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
-
-        [[nodiscard]] static Matrix2x2 getUnitaryMatrix();
-    }];
-}
-
-def SXdgOp : QCOOp<"sxdg", traits = [UnitaryOpInterface, OneTargetZeroParameter,
-                                     Pure]> {
-  let summary = "Apply an SXdg gate to a qubit";
-  let description = [{
-        Applies an SXdg gate to a qubit and returns the transformed qubit.
-
-        Example:
-        ```mlir
-        %q_out = qco.sxdg %q_in : !qco.qubit
-        ```
-    }];
-
-  let arguments = (ins Arg<QubitType, "the target qubit">:$qubit_in);
-  let results = (outs QubitType:$qubit_out);
-  let assemblyFormat = "$qubit_in attr-dict `:` type($qubit_in)";
-
-  let extraClassDeclaration = [{
-    /// Populate explicit quantum simplification patterns.
-    static void getOptimizationPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
-
-        [[nodiscard]] static Matrix2x2 getUnitaryMatrix();
-    }];
-}
-
-def RXOp
-    : QCOOp<"rx", traits = [UnitaryOpInterface, OneTargetOneParameter, Pure]> {
-  let summary = "Apply an RX gate to a qubit";
-  let description = [{
-        Applies an RX gate to a qubit and returns the transformed qubit.
-
-        Example:
-        ```mlir
-        %q_out = qco.rx(%theta) %q_in : !qco.qubit
-        ```
-    }];
-
-  let arguments = (ins Arg<QubitType, "the target qubit">:$qubit_in,
-      Arg<F64, "the rotation angle theta in radians">:$theta);
-  let results = (outs QubitType:$qubit_out);
-  let assemblyFormat = "`(` $theta `)` $qubit_in attr-dict `:` type($qubit_in)";
-
-  let extraClassDeclaration = [{
-    /// Populate explicit quantum simplification patterns.
-    static void getOptimizationPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
-
-        [[nodiscard]] static Matrix2x2 unitaryMatrix(double theta);
-    }];
-
-  let builders = [OpBuilder<(ins "Value":$qubit_in,
-      "const std::variant<double, Value>&":$theta)>];
-}
-
-def RYOp
-    : QCOOp<"ry", traits = [UnitaryOpInterface, OneTargetOneParameter, Pure]> {
-  let summary = "Apply an RY gate to a qubit";
-  let description = [{
-        Applies an RY gate to a qubit and returns the transformed qubit.
-
-        Example:
-        ```mlir
-        %q_out = qco.ry(%theta) %q_in : !qco.qubit
-        ```
-    }];
-
-  let arguments = (ins Arg<QubitType, "the target qubit">:$qubit_in,
-      Arg<F64, "the rotation angle theta in radians">:$theta);
-  let results = (outs QubitType:$qubit_out);
-  let assemblyFormat = "`(` $theta `)` $qubit_in attr-dict `:` type($qubit_in)";
-
-  let extraClassDeclaration = [{
-    /// Populate explicit quantum simplification patterns.
-    static void getOptimizationPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
-
-        [[nodiscard]] static Matrix2x2 unitaryMatrix(double theta);
-    }];
-
-  let builders = [OpBuilder<(ins "Value":$qubit_in,
-      "const std::variant<double, Value>&":$theta)>];
-}
-
-def RZOp
-    : QCOOp<"rz", traits = [UnitaryOpInterface, OneTargetOneParameter, Pure]> {
-  let summary = "Apply an RZ gate to a qubit";
-  let description = [{
-        Applies an RZ gate to a qubit and returns the transformed qubit.
-
-        Example:
-        ```mlir
-        %q_out = qco.rz(%theta) %q_in : !qco.qubit
-        ```
-    }];
-
-  let arguments = (ins Arg<QubitType, "the target qubit">:$qubit_in,
-      Arg<F64, "the rotation angle theta in radians">:$theta);
-  let results = (outs QubitType:$qubit_out);
-  let assemblyFormat = "`(` $theta `)` $qubit_in attr-dict `:` type($qubit_in)";
-
-  let extraClassDeclaration = [{
-    /// Populate explicit quantum simplification patterns.
-    static void getOptimizationPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
-
-        [[nodiscard]] static Matrix2x2 unitaryMatrix(double theta);
-    }];
-
-  let builders = [OpBuilder<(ins "Value":$qubit_in,
-      "const std::variant<double, Value>&":$theta)>];
-}
-
-def POp
-    : QCOOp<"p", traits = [UnitaryOpInterface, OneTargetOneParameter, Pure]> {
-  let summary = "Apply a P gate to a qubit";
-  let description = [{
-        Applies a P gate to a qubit and returns the transformed qubit.
-
-        Example:
-        ```mlir
-        %q_out = qco.p(%theta) %q_in : !qco.qubit
-        ```
-    }];
-
-  let arguments = (ins Arg<QubitType, "the target qubit">:$qubit_in,
-      Arg<F64, "the rotation angle theta in radians">:$theta);
-  let results = (outs QubitType:$qubit_out);
-  let assemblyFormat = "`(` $theta `)` $qubit_in attr-dict `:` type($qubit_in)";
-
-  let extraClassDeclaration = [{
-    /// Populate explicit quantum simplification patterns.
-    static void getOptimizationPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
-
-        [[nodiscard]] static Matrix2x2 unitaryMatrix(double theta);
-    }];
-
-  let builders = [OpBuilder<(ins "Value":$qubit_in,
-      "const std::variant<double, Value>&":$theta)>];
-}
-
-def ROp
-    : QCOOp<"r", traits = [UnitaryOpInterface, OneTargetTwoParameter, Pure]> {
-  let summary = "Apply an R gate to a qubit";
-  let description = [{
-        Applies an R gate to a qubit and returns the transformed qubit.
-
-        Example:
-        ```mlir
-        %q_out = qco.r(%theta, %phi) %q_in : !qco.qubit
-        ```
-    }];
-
-  let arguments = (ins Arg<QubitType, "the target qubit">:$qubit_in,
-      Arg<F64, "the rotation angle theta in radians">:$theta,
-      Arg<F64, "the rotation angle phi in radians">:$phi);
-  let results = (outs QubitType:$qubit_out);
-  let assemblyFormat = "`(` $theta `,` $phi `)` $qubit_in attr-dict `:` "
-                       "type($qubit_in)";
-
-  let extraClassDeclaration = [{
-    /// Populate explicit quantum simplification patterns.
-    static void getOptimizationPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
-
-        [[nodiscard]] static Matrix2x2 unitaryMatrix(double theta, double phi);
-    }];
-
-  let builders = [OpBuilder<(ins "Value":$qubit_in,
-      "const std::variant<double, Value>&":$theta,
-      "const std::variant<double, Value>&":$phi)>];
-}
-
-def U2Op
-    : QCOOp<"u2", traits = [UnitaryOpInterface, OneTargetTwoParameter, Pure]> {
-  let summary = "Apply a U2 gate to a qubit";
-  let description = [{
-        Applies a U2 gate to a qubit and returns the transformed qubit.
-
-        Example:
-        ```mlir
-        %q_out = qco.u2(%phi, %lambda) %q_in : !qco.qubit
-        ```
-    }];
-
-  let arguments = (ins Arg<QubitType, "the target qubit">:$qubit_in,
-      Arg<F64, "the rotation angle phi in radians">:$phi,
-      Arg<F64, "the rotation angle lambda in radians">:$lambda);
-  let results = (outs QubitType:$qubit_out);
-  let assemblyFormat = "`(` $phi `,` $lambda `)` $qubit_in attr-dict `:` "
-                       "type($qubit_in)";
-
-  let extraClassDeclaration = [{
-    /// Populate explicit quantum simplification patterns.
-    static void getOptimizationPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
-
-        [[nodiscard]] static Matrix2x2 unitaryMatrix(double phi, double lambda);
-    }];
-
-  let builders = [OpBuilder<(ins "Value":$qubit_in,
-      "const std::variant<double, Value>&":$phi,
-      "const std::variant<double, Value>&":$lambda)>];
-}
-
-def UOp
-    : QCOOp<"u", traits = [UnitaryOpInterface, OneTargetThreeParameter, Pure]> {
-  let summary = "Apply a U gate to a qubit";
-  let description = [{
-        Applies a U gate to a qubit and returns the transformed qubit.
-
-        Example:
-        ```mlir
-        %q_out = qco.u(%theta, %phi, %lambda) %q_in : !qco.qubit
-        ```
-    }];
-
-  let arguments = (ins Arg<QubitType, "the target qubit">:$qubit_in,
-      Arg<F64, "the rotation angle theta in radians">:$theta,
-      Arg<F64, "the rotation angle phi in radians">:$phi,
-      Arg<F64, "the rotation angle lambda in radians">:$lambda);
-  let results = (outs QubitType:$qubit_out);
-  let assemblyFormat = "`(` $theta `,` $phi `,` $lambda `)` $qubit_in "
-                       "attr-dict `:` type($qubit_in)";
-
-  let extraClassDeclaration = [{
-    /// Populate explicit quantum simplification patterns.
-    static void getOptimizationPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
-
-        [[nodiscard]] static Matrix2x2 unitaryMatrix(double theta, double phi,
-                                                     double lambda);
-    }];
-
-  let builders = [OpBuilder<(ins "Value":$qubit_in,
-      "const std::variant<double, Value>&":$theta,
-      "const std::variant<double, Value>&":$phi,
-      "const std::variant<double, Value>&":$lambda)>];
-}
-
-def SWAPOp : QCOOp<"swap", traits = [UnitaryOpInterface, TwoTargetZeroParameter,
-                                     Pure]> {
-  let summary = "Apply a SWAP gate to two qubits";
-  let description = [{
-        Applies a SWAP gate to two qubits and returns the transformed qubits.
-
-        Example:
-        ```mlir
-        %q0_out, %q1_out = qco.swap %q0_in, %q1_in : !qco.qubit, !qco.qubit
-        ```
-    }];
-
-  let arguments = (ins Arg<QubitType, "the first target qubit">:$qubit0_in,
-      Arg<QubitType, "the second target qubit">:$qubit1_in);
-  let results = (outs QubitType:$qubit0_out, QubitType:$qubit1_out);
   let assemblyFormat =
-      "$qubit0_in `,` $qubit1_in attr-dict `:` type($qubit0_in) `,` "
-      "type($qubit1_in)";
-
-  let extraClassDeclaration = [{
-    /// Populate explicit quantum simplification patterns.
-    static void getOptimizationPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
-
-        [[nodiscard]] static Matrix4x4 getUnitaryMatrix();
-    }];
+      signature.syntax#"$qubit_in attr-dict `:` type($qubit_in)";
+  let builders = signature.builders;
+  let extraClassDeclaration = signature.qcoMethods;
 }
 
-def iSWAPOp : QCOOp<"iswap", traits = [UnitaryOpInterface,
-                                       TwoTargetZeroParameter, Pure]> {
-  let summary = "Apply a iSWAP gate to two qubits";
-  let description = [{
-        Applies a iSWAP gate to two qubits and returns the transformed qubits.
+class TwoQubitGate<string mnemonic, string gate, MQT_GateSignature signature>
+    : QCOOp<mnemonic, [UnitaryOpInterface,
+                       GateArity<2, !size(signature.angles)>, Pure]> {
+  let summary = "Apply "#gate#" gate to two qubits";
+  let description =
+      !subst("$gate", gate, !subst("$op", mnemonic#signature.example, [{
+        Applies $gate gate to two qubits and returns the transformed qubits.
 
         Example:
         ```mlir
-        %q0_out, %q1_out = qco.iswap %q0_in, %q1_in : !qco.qubit, !qco.qubit
+        %q0_out, %q1_out = qco.$op %q0_in, %q1_in : !qco.qubit, !qco.qubit
         ```
-    }];
-
-  let arguments = (ins Arg<QubitType, "the first target qubit">:$qubit0_in,
-      Arg<QubitType, "the second target qubit">:$qubit1_in);
+    }]));
+  let arguments =
+      !con((ins Arg<QubitType, "the first target qubit">:$qubit0_in,
+               Arg<QubitType, "the second target qubit">:$qubit1_in),
+           signature.angles);
   let results = (outs QubitType:$qubit0_out, QubitType:$qubit1_out);
-  let assemblyFormat =
-      "$qubit0_in `,` $qubit1_in attr-dict `:` type($qubit0_in) `,` "
-      "type($qubit1_in)";
-
-  let extraClassDeclaration = [{
-        [[nodiscard]] static Matrix4x4 getUnitaryMatrix();
-    }];
+  let assemblyFormat = signature
+      .syntax#"$qubit0_in `,` $qubit1_in attr-dict `:` type($qubit0_in) `,` "
+              "type($qubit1_in)";
+  let builders = signature.builders;
+  let extraClassDeclaration = signature.qcoMethods;
 }
 
-def DCXOp : QCOOp<"dcx",
-                  traits = [UnitaryOpInterface, TwoTargetZeroParameter, Pure]> {
-  let summary = "Apply a DCX gate to two qubits";
-  let description = [{
-        Applies a DCX gate to two qubits and returns the transformed qubits.
+include "mqt/Dialect/MQT/Utils/StandardGates.td"
 
-        Example:
-        ```mlir
-        %q0_out, %q1_out = qco.dcx %q0_in, %q1_in : !qco.qubit, !qco.qubit
-        ```
-    }];
-
-  let arguments = (ins Arg<QubitType, "the first target qubit">:$qubit0_in,
-      Arg<QubitType, "the second target qubit">:$qubit1_in);
-  let results = (outs QubitType:$qubit0_out, QubitType:$qubit1_out);
-  let assemblyFormat =
-      "$qubit0_in `,` $qubit1_in attr-dict `:` type($qubit0_in) `,` "
-      "type($qubit1_in)";
-
-  let extraClassDeclaration = [{
-    /// Populate explicit quantum simplification patterns.
-    static void getOptimizationPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
-
-        [[nodiscard]] static Matrix4x4 getUnitaryMatrix();
-    }];
-}
-
-def ECROp : QCOOp<"ecr",
-                  traits = [UnitaryOpInterface, TwoTargetZeroParameter, Pure]> {
-  let summary = "Apply an ECR gate to two qubits";
-  let description = [{
-        Applies an ECR gate to two qubits and returns the transformed qubits.
-
-        Example:
-        ```mlir
-        %q0_out, %q1_out = qco.ecr %q0_in, %q1_in : !qco.qubit, !qco.qubit
-        ```
-    }];
-
-  let arguments = (ins Arg<QubitType, "the first target qubit">:$qubit0_in,
-      Arg<QubitType, "the second target qubit">:$qubit1_in);
-  let results = (outs QubitType:$qubit0_out, QubitType:$qubit1_out);
-  let assemblyFormat =
-      "$qubit0_in `,` $qubit1_in attr-dict `:` type($qubit0_in) `,` "
-      "type($qubit1_in)";
-
-  let extraClassDeclaration = [{
-    /// Populate explicit quantum simplification patterns.
-    static void getOptimizationPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
-
-        [[nodiscard]] static Matrix4x4 getUnitaryMatrix();
-    }];
-}
-
-def RXXOp
-    : QCOOp<"rxx", traits = [UnitaryOpInterface, TwoTargetOneParameter, Pure]> {
-  let summary = "Apply an RXX gate to two qubits";
-  let description = [{
-        Applies an RXX gate to two qubits and returns the transformed qubits.
-
-        Example:
-        ```mlir
-        %q0_out, %q1_out = qco.rxx(%theta) %q0_in, %q1_in : !qco.qubit, !qco.qubit
-        ```
-    }];
-
-  let arguments = (ins Arg<QubitType, "the first target qubit">:$qubit0_in,
-      Arg<QubitType, "the second target qubit">:$qubit1_in,
-      Arg<F64, "the rotation angle theta in radians">:$theta);
-  let results = (outs QubitType:$qubit0_out, QubitType:$qubit1_out);
-  let assemblyFormat =
-      "`(` $theta `)` $qubit0_in `,` $qubit1_in attr-dict `:` type($qubit0_in) "
-      "`,` type($qubit1_in)";
-
-  let extraClassDeclaration = [{
-    /// Populate explicit quantum simplification patterns.
-    static void getOptimizationPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
-
-        [[nodiscard]] static Matrix4x4 unitaryMatrix(double theta);
-    }];
-
-  let builders = [OpBuilder<(ins "Value":$qubit0_in, "Value":$qubit1_in,
-      "const std::variant<double, Value>&":$theta)>];
-}
-
-def RYYOp
-    : QCOOp<"ryy", traits = [UnitaryOpInterface, TwoTargetOneParameter, Pure]> {
-  let summary = "Apply an RYY gate to two qubits";
-  let description = [{
-        Applies an RYY gate to two qubits and returns the transformed qubits.
-
-        Example:
-        ```mlir
-        %q0_out, %q1_out = qco.ryy(%theta) %q0_in, %q1_in : !qco.qubit, !qco.qubit
-        ```
-    }];
-
-  let arguments = (ins Arg<QubitType, "the first target qubit">:$qubit0_in,
-      Arg<QubitType, "the second target qubit">:$qubit1_in,
-      Arg<F64, "the rotation angle theta in radians">:$theta);
-  let results = (outs QubitType:$qubit0_out, QubitType:$qubit1_out);
-  let assemblyFormat =
-      "`(` $theta `)` $qubit0_in `,` $qubit1_in attr-dict `:` type($qubit0_in) "
-      "`,` type($qubit1_in)";
-
-  let extraClassDeclaration = [{
-    /// Populate explicit quantum simplification patterns.
-    static void getOptimizationPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
-
-        [[nodiscard]] static Matrix4x4 unitaryMatrix(double theta);
-    }];
-
-  let builders = [OpBuilder<(ins "Value":$qubit0_in, "Value":$qubit1_in,
-      "const std::variant<double, Value>&":$theta)>];
-}
-
-def RZXOp
-    : QCOOp<"rzx", traits = [UnitaryOpInterface, TwoTargetOneParameter, Pure]> {
-  let summary = "Apply an RZX gate to two qubits";
-  let description = [{
-        Applies an RZX gate to two qubits and returns the transformed qubits.
-
-        Example:
-        ```mlir
-        %q0_out, %q1_out = qco.rzx(%theta) %q0_in, %q1_in : !qco.qubit, !qco.qubit
-        ```
-    }];
-
-  let arguments = (ins Arg<QubitType, "the first target qubit">:$qubit0_in,
-      Arg<QubitType, "the second target qubit">:$qubit1_in,
-      Arg<F64, "the rotation angle theta in radians">:$theta);
-  let results = (outs QubitType:$qubit0_out, QubitType:$qubit1_out);
-  let assemblyFormat =
-      "`(` $theta `)` $qubit0_in `,` $qubit1_in attr-dict `:` type($qubit0_in) "
-      "`,` type($qubit1_in)";
-
-  let extraClassDeclaration = [{
-    /// Populate explicit quantum simplification patterns.
-    static void getOptimizationPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
-
-        [[nodiscard]] static Matrix4x4 unitaryMatrix(double theta);
-    }];
-
-  let builders = [OpBuilder<(ins "Value":$qubit0_in, "Value":$qubit1_in,
-      "const std::variant<double, Value>&":$theta)>];
-}
-
-def RZZOp
-    : QCOOp<"rzz", traits = [UnitaryOpInterface, TwoTargetOneParameter, Pure]> {
-  let summary = "Apply an RZZ gate to two qubits";
-  let description = [{
-        Applies an RZZ gate to two qubits and returns the transformed qubits.
-
-        Example:
-        ```mlir
-        %q0_out, %q1_out = qco.rzz(%theta) %q0_in, %q1_in : !qco.qubit, !qco.qubit
-        ```
-    }];
-
-  let arguments = (ins Arg<QubitType, "the first target qubit">:$qubit0_in,
-      Arg<QubitType, "the second target qubit">:$qubit1_in,
-      Arg<F64, "the rotation angle theta in radians">:$theta);
-  let results = (outs QubitType:$qubit0_out, QubitType:$qubit1_out);
-  let assemblyFormat =
-      "`(` $theta `)` $qubit0_in `,` $qubit1_in attr-dict `:` type($qubit0_in) "
-      "`,` type($qubit1_in)";
-
-  let extraClassDeclaration = [{
-    /// Populate explicit quantum simplification patterns.
-    static void getOptimizationPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
-
-        [[nodiscard]] static Matrix4x4 unitaryMatrix(double theta);
-    }];
-
-  let builders = [OpBuilder<(ins "Value":$qubit0_in, "Value":$qubit1_in,
-      "const std::variant<double, Value>&":$theta)>];
-}
-
-def XXPlusYYOp : QCOOp<"xx_plus_yy", traits = [UnitaryOpInterface,
-                                               TwoTargetTwoParameter, Pure]> {
-  let summary = "Apply an XX+YY gate to two qubits";
-  let description = [{
-        Applies an XX+YY gate to two qubits and returns the transformed qubits.
-
-        Example:
-        ```mlir
-        %q0_out, %q1_out = qco.xx_plus_yy(%theta, %beta) %q0_in, %q1_in : !qco.qubit, !qco.qubit
-        ```
-    }];
-
-  let arguments = (ins Arg<QubitType, "the first target qubit">:$qubit0_in,
-      Arg<QubitType, "the second target qubit">:$qubit1_in,
-      Arg<F64, "the rotation angle theta in radians">:$theta,
-      Arg<F64, "the rotation angle beta in radians">:$beta);
-  let results = (outs QubitType:$qubit0_out, QubitType:$qubit1_out);
-  let assemblyFormat = "`(` $theta `,` $beta `)` $qubit0_in `,` $qubit1_in "
-                       "attr-dict `:` type($qubit0_in) `,` type($qubit1_in)";
-
-  let extraClassDeclaration = [{
-    /// Populate explicit quantum simplification patterns.
-    static void getOptimizationPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
-
-        [[nodiscard]] static Matrix4x4 unitaryMatrix(double theta, double beta);
-    }];
-
-  let builders = [OpBuilder<(ins "Value":$qubit0_in, "Value":$qubit1_in,
-      "const std::variant<double, Value>&":$theta,
-      "const std::variant<double, Value>&":$beta)>];
-}
-
-def XXMinusYYOp : QCOOp<"xx_minus_yy", traits = [UnitaryOpInterface,
-                                                 TwoTargetTwoParameter, Pure]> {
-  let summary = "Apply an XX-YY gate to two qubits";
-  let description = [{
-        Applies an XX-YY gate to two qubits and returns the transformed qubits.
-
-        Example:
-        ```mlir
-        %q0_out, %q1_out = qco.xx_minus_yy(%theta, %beta) %q0_in, %q1_in : !qco.qubit, !qco.qubit
-        ```
-    }];
-
-  let arguments = (ins Arg<QubitType, "the first target qubit">:$qubit0_in,
-      Arg<QubitType, "the second target qubit">:$qubit1_in,
-      Arg<F64, "the rotation angle theta in radians">:$theta,
-      Arg<F64, "the rotation angle beta in radians">:$beta);
-  let results = (outs QubitType:$qubit0_out, QubitType:$qubit1_out);
-  let assemblyFormat = "`(` $theta `,` $beta `)` $qubit0_in `,` $qubit1_in "
-                       "attr-dict `:` type($qubit0_in) `,` type($qubit1_in)";
-
-  let extraClassDeclaration = [{
-    /// Populate explicit quantum simplification patterns.
-    static void getOptimizationPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
-
-        [[nodiscard]] static Matrix4x4 unitaryMatrix(double theta, double beta);
-    }];
-
-  let builders = [OpBuilder<(ins "Value":$qubit0_in, "Value":$qubit1_in,
-      "const std::variant<double, Value>&":$theta,
-      "const std::variant<double, Value>&":$beta)>];
-}
-
-def RCCXOp : QCOOp<"rccx", traits = [UnitaryOpInterface,
-                                     ThreeTargetZeroParameter, Pure]> {
+def RCCXOp
+    : QCOOp<"rccx", traits = [UnitaryOpInterface, GateArity<3, 0>, Pure]> {
   let summary = "Apply a relative-phase CCX gate to three qubits";
   let description = [{
         Applies a relative-phase CCX (`RCCX`) gate to three qubits and returns the
@@ -1017,18 +285,29 @@ def RCCXOp : QCOOp<"rccx", traits = [UnitaryOpInterface,
       "`,` type($qubit1_in) `,` type($qubit2_in)";
 
   let extraClassDeclaration = [{
-    /// Populate explicit quantum simplification patterns.
-    static void getOptimizationPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
-
-        [[nodiscard]] static Matrix8x8 getUnitaryMatrix();
+        [[nodiscard]] static const DynamicMatrix& getUnitaryMatrix();
     }];
 }
 
-def UnitaryOp
-    : QCOOp<"unitary", traits = [UnitaryOpInterface, Pure,
-                                 RangedTypesMatchWith<
-                                     "input and output qubit types match",
-                                     "qubits_in", "qubits_out", "$_self">]> {
+class VariadicGate<string mnemonic, string matrixType>
+    : QCOOp<mnemonic, [UnitaryOpInterface, Pure,
+                       RangedTypesMatchWith<
+                           "input and output qubit types match", "qubits_in",
+                           "qubits_out", "$_self">]> {
+  let results = (outs Variadic<QubitType>:$qubits_out);
+  let extraClassDeclaration = !subst("$matrixType", matrixType, [{
+    size_t getNumQubits() { return getNumTargets(); }
+    size_t getNumTargets() { return getQubitsIn().size(); }
+    static size_t getNumControls() { return 0; }
+    OperandRange getInputQubits() { return getQubitsIn(); }
+    ResultRange getOutputQubits() { return getQubitsOut(); }
+    static size_t getNumParams() { return 0; }
+    static OperandRange getParameters() { return {nullptr, 0}; }
+    [[nodiscard]] $matrixType getUnitaryMatrix();
+  }]);
+}
+
+def UnitaryOp : VariadicGate<"unitary", "DynamicMatrix"> {
   let summary = "Apply an explicitly represented unitary matrix";
   let description = [{
         Applies a dense unitary matrix and returns the transformed qubits. The
@@ -1050,49 +329,22 @@ def UnitaryOp
 
   let arguments = (ins ElementsAttr:$matrix,
       Arg<Variadic<QubitType>, "the input qubits">:$qubits_in);
-  let results = (outs Variadic<QubitType>:$qubits_out);
   let assemblyFormat = "$matrix $qubits_in attr-dict `:` type($qubits_in)";
 
-  let extraClassDeclaration = [{
-        size_t getNumQubits() { return getNumTargets(); }
-        size_t getNumTargets() { return getQubitsIn().size(); }
-        static size_t getNumControls() { return 0; }
-        Value getInputQubit(size_t i) { return getInputTarget(i); }
-        OperandRange getInputQubits() { return getQubitsIn(); }
-        OperandRange getInputTargets() { return getInputQubits(); }
-        Value getOutputQubit(size_t i) { return getOutputTarget(i); }
-        ResultRange getOutputQubits() { return getQubitsOut(); }
-        Value getInputTarget(size_t i) { return getQubitsIn()[i]; }
-        Value getOutputTarget(size_t i) { return getQubitsOut()[i]; }
-        static Value getInputControl(size_t i) { llvm::reportFatalUsageError("UnitaryOp cannot be controlled directly"); }
-        static OperandRange getInputControls() { return {nullptr, 0}; }
-        static Value getOutputControl(size_t i) { llvm::reportFatalUsageError("UnitaryOp cannot be controlled directly"); }
-        static ResultRange getOutputControls() { return {nullptr, 0}; }
-        ResultRange getOutputTargets() { return getOutputQubits(); }
-        Value getInputForOutput(Value output);
-        Value getOutputForInput(Value input);
-        static size_t getNumParams() { return 0; }
-        static Value getParameter(size_t i) { llvm::reportFatalUsageError("UnitaryOp has no parameters"); }
-        static OperandRange getParameters() { return {nullptr, 0}; }
-        [[nodiscard]] static bool hasCompileTimeKnownUnitaryMatrix() { return true; }
-        [[nodiscard]] DynamicMatrix getUnitaryMatrix();
-    }];
-
-  let builders = [OpBuilder<(ins "ValueRange":$qubits,
-      "ElementsAttr":$matrix)>];
+  let builders = [OpBuilder<(ins "ValueRange":$qubits, "ElementsAttr":$matrix),
+                            [{
+    build($_builder, $_state, qubits.getTypes(), matrix, qubits);
+  }]>];
 
   let hasVerifier = 1;
 }
 
-def BarrierOp
-    : QCOOp<"barrier", traits = [UnitaryOpInterface, Pure,
-                                 RangedTypesMatchWith<
-                                     "input and output qubit types match",
-                                     "qubits_in", "qubits_out", "$_self">]> {
+def BarrierOp : VariadicGate<"barrier", "std::optional<DynamicMatrix>"> {
   let summary = "Apply a barrier operation to a set of qubits";
   let description = [{
         Marks a barrier and transfers ownership of the input qubits to the results
-        without changing their quantum state.
+        without changing their quantum state. The dense identity matrix is only
+        available within the same width limit as modifier matrices.
 
         Example:
         ```mlir
@@ -1102,39 +354,14 @@ def BarrierOp
 
   let arguments = (ins Arg<Variadic<QubitType>, "the target qubits">:$qubits_in,
       OptionalAttr<StrAttr>:$label);
-  let results = (outs Variadic<QubitType>:$qubits_out);
   let assemblyFormat = "$qubits_in attr-dict `:` type($qubits_in)";
 
-  let extraClassDeclaration = [{
-        size_t getNumQubits() { return getNumTargets(); }
-        size_t getNumTargets() { return getQubitsIn().size(); }
-        static size_t getNumControls() { return 0; }
-        Value getInputQubit(size_t i) { return getInputTarget(i); }
-        OperandRange getInputQubits() { return getQubitsIn(); }
-        OperandRange getInputTargets() { return getInputQubits(); }
-        Value getOutputQubit(size_t i) { return getOutputTarget(i); }
-        ResultRange getOutputQubits() { return getQubitsOut(); }
-        Value getInputTarget(size_t i) { return getQubitsIn()[i]; }
-        Value getOutputTarget(size_t i) { return getQubitsOut()[i]; }
-        static Value getInputControl(size_t i) { llvm::reportFatalUsageError("BarrierOp cannot be controlled"); }
-        static OperandRange getInputControls() { return {nullptr, 0}; }
-        static Value getOutputControl(size_t i) { llvm::reportFatalUsageError("BarrierOp cannot be controlled"); }
-        static ResultRange getOutputControls() { return {nullptr, 0}; }
-        ResultRange getOutputTargets() { return getOutputQubits(); }
-        Value getInputForOutput(Value output);
-        Value getOutputForInput(Value input);
-        static size_t getNumParams() { return 0; }
-        static Value getParameter(size_t i) { llvm::reportFatalUsageError("BarrierOp has no parameters"); }
-        static OperandRange getParameters() { return {nullptr, 0}; }
-        [[nodiscard]] bool hasCompileTimeKnownUnitaryMatrix() const { return true; }
-        [[nodiscard]] DynamicMatrix getUnitaryMatrix();
-    }];
-
-  let builders = [OpBuilder<(ins "ValueRange":$qubits,
-      CArg<"StringAttr", "{}">:$label)>];
+  let builders = [OpBuilder<
+      (ins "ValueRange":$qubits, CArg<"StringAttr", "{}">:$label), [{
+    build($_builder, $_state, qubits.getTypes(), qubits, label);
+  }]>];
 
   let hasCanonicalizer = 1;
-  let hasVerifier = 1;
 }
 
 def CallOp
@@ -1174,29 +401,11 @@ def CallOp
     size_t getNumQubits() { return getQubitsOut().size(); }
     size_t getNumTargets() { return getNumQubits(); }
     static size_t getNumControls() { return 0; }
-    Value getInputQubit(size_t i) { return getInputTarget(i); }
     OperandRange getInputQubits();
-    Value getOutputQubit(size_t i) { return getOutputTarget(i); }
     ResultRange getOutputQubits() { return getQubitsOut(); }
-    Value getInputTarget(size_t i) { return getInputQubits()[i]; }
-    OperandRange getInputTargets() { return getInputQubits(); }
-    Value getOutputTarget(size_t i) { return getQubitsOut()[i]; }
-    ResultRange getOutputTargets() { return getQubitsOut(); }
-    static Value getInputControl(size_t i) {
-      llvm::reportFatalUsageError("CallOp does not have controls");
-    }
-    static OperandRange getInputControls() { return {nullptr, 0}; }
-    static Value getOutputControl(size_t i) {
-      llvm::reportFatalUsageError("CallOp does not have controls");
-    }
-    static ResultRange getOutputControls() { return {nullptr, 0}; }
-    Value getInputForOutput(Value output);
-    Value getOutputForInput(Value input);
     size_t getNumParams();
-    Value getParameter(size_t i) { return getParameters()[i]; }
     OperandRange getParameters();
     StringRef getBaseSymbol() { return getCallee(); }
-    static bool hasCompileTimeKnownUnitaryMatrix() { return false; }
     static std::optional<DynamicMatrix> getUnitaryMatrix() {
       return std::nullopt;
     }
@@ -1254,7 +463,6 @@ def CtrlOp
                                       "controls_in", "controls_out", "$_self">,
                  RangedTypesMatchWith<"target qubit types match", "targets_in",
                                       "targets_out", "$_self">,
-                 SameOperandsAndResultShape,
                  SingleBlockImplicitTerminator<"YieldOp">,
                  RecursivelySpeculatable, RecursiveMemoryEffects]> {
   let summary = "Apply a control modifier to a collection of gates";
@@ -1304,29 +512,18 @@ def CtrlOp
     /// Adjacent control merging requires gate optimization patterns in the same driver.
     static void getOptimizationPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
 
-        size_t getNumBodyUnitaries();
-        [[nodiscard]] UnitaryOpInterface getBodyUnitary(size_t i);
         size_t getNumQubits() { return getNumControls() + getNumTargets(); }
         size_t getNumTargets() { return getTargetsIn().size(); }
         size_t getNumControls() { return getControlsIn().size(); }
         OperandRange getInputQubits() { return getOperands(); }
-        Value getInputQubit(size_t i) { return getInputQubits()[i]; }
         OperandRange getInputTargets() { return getTargetsIn(); }
         ResultRange getOutputQubits() { return getResults(); }
-        Value getOutputQubit(size_t i) { return getOutputQubits()[i]; }
-        Value getInputTarget(size_t i) { return getInputTargets()[i]; }
-        Value getOutputTarget(size_t i) { return getOutputTargets()[i]; }
-        Value getInputControl(size_t i) { return getInputControls()[i]; }
         OperandRange getInputControls() { return getControlsIn(); }
-        Value getOutputControl(size_t i) { return getOutputControls()[i]; }
         ResultRange getOutputTargets() { return getTargetsOut(); }
         ResultRange getOutputControls() { return getControlsOut(); }
-        Value getInputForOutput(Value output);
-        Value getOutputForInput(Value input);
         size_t getNumParams() { return 0; }
-        Value getParameter(size_t i) { llvm::reportFatalUsageError("CtrlOp does not have parameters"); }
         OperandRange getParameters() { return {nullptr, 0}; }
-        [[nodiscard]] bool hasCompileTimeKnownUnitaryMatrix();
+        [[nodiscard]] bool getUnitaryMatrix4x4(Matrix4x4& out);
         [[nodiscard]] std::optional<DynamicMatrix> getUnitaryMatrix();
     }];
 
@@ -1338,8 +535,6 @@ def CtrlOp
        OpBuilder<(ins "ValueRange":$controls, "ValueRange":$targets,
            "function_ref<SmallVector<Value>(ValueRange)>":$bodyBuilder)>,
        OpBuilder<(ins "ValueRange":$controls, "Value":$target,
-           "function_ref<Value(Value)>":$bodyBuilder)>,
-       OpBuilder<(ins "Value":$control, "Value":$target,
            "function_ref<Value(Value)>":$bodyBuilder)>];
 
   let hasCanonicalizer = 1;
@@ -1388,30 +583,13 @@ def InvOp
     /// Populate modifier lowering without combining adjacent gates.
     static void getLoweringPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
 
-
-        size_t getNumBodyUnitaries();
-        [[nodiscard]] UnitaryOpInterface getBodyUnitary(size_t i);
         size_t getNumQubits() { return getNumTargets(); }
         size_t getNumTargets() { return getQubitsIn().size(); }
         static size_t getNumControls() { return 0; }
         OperandRange getInputQubits() { return getQubitsIn(); }
-        Value getInputQubit(size_t i) { return getQubitsIn()[i]; }
-        OperandRange getInputTargets() { return getInputQubits(); }
         ResultRange getOutputQubits() { return getQubitsOut(); }
-        Value getOutputQubit(size_t i) { return getQubitsOut()[i]; }
-        Value getInputTarget(size_t i) { return getInputQubit(i); }
-        Value getOutputTarget(size_t i) { return getOutputQubit(i); }
-        static Value getInputControl(size_t i) { llvm::reportFatalUsageError("InvOp does not have controls"); }
-        static OperandRange getInputControls() { return {nullptr, 0}; }
-        static Value getOutputControl(size_t i) { llvm::reportFatalUsageError("InvOp does not have controls"); }
-        static ResultRange getOutputControls() { return {nullptr, 0}; }
-        ResultRange getOutputTargets() { return getOutputQubits(); }
-        Value getInputForOutput(Value output);
-        Value getOutputForInput(Value input);
         size_t getNumParams() { return 0; }
-        Value getParameter(size_t i) { llvm::reportFatalUsageError("InvOp does not have parameters"); }
         OperandRange getParameters() { return {nullptr, 0}; }
-        [[nodiscard]] bool hasCompileTimeKnownUnitaryMatrix();
         [[nodiscard]] std::optional<DynamicMatrix> getUnitaryMatrix();
     }];
 
@@ -1457,7 +635,7 @@ def PowOp
         ```mlir
         %q_out = qco.pow(%exponent) (%q = %q_in) {
             %q_1 = qco.s %q : !qco.qubit
-            qco.yield %q_1
+            qco.yield %q_1 : !qco.qubit
         } : {!qco.qubit} -> {!qco.qubit}
         ```
     }];
@@ -1477,51 +655,33 @@ def PowOp
     /// Populate modifier lowering without combining adjacent gates.
     static void getLoweringPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
 
-
-        size_t getNumBodyUnitaries();
-        [[nodiscard]] UnitaryOpInterface getBodyUnitary(size_t i);
         size_t getNumQubits() { return getNumTargets(); }
         size_t getNumTargets() { return getQubitsIn().size(); }
         static size_t getNumControls() { return 0; }
-        Value getInputQubit(size_t i);
         OperandRange getInputQubits() { return getQubitsIn(); }
-        Value getOutputQubit(size_t i);
         ResultRange getOutputQubits() { return getResults(); }
-        Value getInputTarget(size_t i) { return getInputQubit(i); }
-        OperandRange getInputTargets() { return getInputQubits(); }
-        Value getOutputTarget(size_t i) { return getOutputQubit(i); }
-        ResultRange getOutputTargets() { return getOutputQubits(); }
-        static Value getInputControl(size_t i) { llvm::reportFatalUsageError("Operation does not have controls"); }
-        static OperandRange getInputControls() { return {nullptr, 0}; }
-        static Value getOutputControl(size_t i) { llvm::reportFatalUsageError("Operation does not have controls"); }
-        static ResultRange getOutputControls() { return {nullptr, 0}; }
-        Value getInputForOutput(Value output);
-        Value getOutputForInput(Value input);
         static size_t getNumParams() { return 1; }
-        Value getParameter(size_t i) {
-          if (i != 0) {
-            llvm::reportFatalUsageError("Parameter index out of bounds");
-          }
-          return getExponent();
-        }
         OperandRange getParameters() { return getOperation()->getOperands().slice(0, 1); }
         std::optional<double> getExponentValue();
-        [[nodiscard]] bool hasCompileTimeKnownUnitaryMatrix();
         /// Computes the unitary matrix of `pow(p) { U }`, i.e. `U^p`.
         ///
-        /// Computes identity, first power, adjoint and square directly.
+        /// Computes zero and first powers, the adjoint, and the square directly.
+        /// Positive integral exponents through 1024 use repeated squaring.
         /// Other exponents use `U^p = V D^p V†` with the principal power of
-        /// each eigenvalue. The eigenvectors must be orthonormal, including
-        /// within degenerate eigenspaces.
+        /// each eigenvalue. An eigenvalue within 1e-10 of −1 takes the phase +π.
+        /// Unitary QR steps keep the eigenvectors orthonormal even in
+        /// degenerate eigenspaces.
         ///
         /// The body matrix `U` comes from @ref composeBodyMatrix over all
         /// targets.
         ///
         /// @return `U^p`, or `std::nullopt` if the exponent is non-constant, the body
-        /// is not fully compile-time known, or `V` is not unitary.
+        /// is not fully compile-time known, or diagonalization fails.
         [[nodiscard]] std::optional<DynamicMatrix> getUnitaryMatrix();
         /// Evaluate the constant body with a concrete runtime exponent.
         [[nodiscard]] std::optional<DynamicMatrix> getUnitaryMatrix(double exponent);
+        /// Raise a resolved body matrix to a power using the gate's known period.
+        [[nodiscard]] std::optional<DynamicMatrix> powerBody(DynamicMatrix matrix, double exponent);
     }];
 
   let builders = [OpBuilder<(ins "ValueRange":$qubits,
@@ -1542,20 +702,69 @@ def PowOp
 // SCF operations
 //===----------------------------------------------------------------------===//
 
-def IfOp
+class QCOBranchOp<string mnemonic>
     : QCOOp<
-          "if",
-          traits = [DeclareOpInterfaceMethods<
-                        RegionBranchOpInterface, ["getNumRegionInvocations",
-                                                  "getRegionInvocationBounds",
-                                                  "getEntrySuccessorRegions",
-                                                  "getEntrySuccessorOperands"]>,
-                    DeclareOpInterfaceMethods<PromotableRegionOpInterface>,
-                    QubitScope, SingleBlock,
-                    SingleBlockImplicitTerminator<"YieldOp">,
-                    RecursivelySpeculatable, RecursiveMemoryEffects,
-                    AttrSizedResultSegments, WireOpInterface]> {
+          mnemonic, [DeclareOpInterfaceMethods<
+                         RegionBranchOpInterface, ["getRegionInvocationBounds",
+                                                   "getEntrySuccessorRegions",
+                                                   "getEntrySuccessorOperands",
+                                                   "getSuccessorInputs"]>,
+                     DeclareOpInterfaceMethods<PromotableRegionOpInterface>,
+                     QubitScope, SingleBlockImplicitTerminator<"YieldOp">,
+                     RecursivelySpeculatable, RecursiveMemoryEffects,
+                     AttrSizedResultSegments, WireOpInterface]> {
+  let results = (outs Variadic<AnyType>:$classicalResults,
+      Variadic<LinearType>:$linearResults);
+  let hasCustomAssemblyFormat = 1;
+  let skipDefaultBuilders = 1;
+  let hasCanonicalizer = 1;
+  let hasVerifier = 1;
 
+  code branchMethods = [{
+    void $cppClass::getSuccessorRegions(
+        RegionBranchPoint point, SmallVectorImpl<RegionSuccessor>& regions) {
+      if (!point.isParent()) {
+        regions.emplace_back(getOperation());
+        return;
+      }
+      for (Region* region : getRegions()) {
+        regions.emplace_back(region);
+      }
+    }
+
+    void $cppClass::getRegionInvocationBounds(
+        ArrayRef<Attribute> operands, SmallVectorImpl<InvocationBounds>& bounds) {
+      auto selector = dyn_cast_or_null<IntegerAttr>(operands.front());
+      auto* live = selector ? &selectedRegion(*this, selector) : nullptr;
+      for (Region* region : getRegions()) {
+        bounds.emplace_back(0, !live || live == region ? 1 : 0);
+      }
+    }
+
+    void $cppClass::getEntrySuccessorRegions(
+        ArrayRef<Attribute> operands, SmallVectorImpl<RegionSuccessor>& regions) {
+      if (auto selector = dyn_cast_or_null<IntegerAttr>(operands.front())) {
+        regions.emplace_back(&selectedRegion(*this, selector));
+        return;
+      }
+      getSuccessorRegions(RegionBranchPoint::parent(), regions);
+    }
+
+    ValueRange $cppClass::getSuccessorInputs(RegionSuccessor successor) {
+      if (successor.isOperation()) {
+        return getResults();
+      }
+      return successor.getSuccessor()->getArguments();
+    }
+
+    OperandRange $cppClass::getEntrySuccessorOperands(
+        RegionSuccessor /*successor*/) {
+      return getInputQubits();
+    }
+  }];
+}
+
+def IfOp : QCOBranchOp<"if"> {
   let summary = "If-then-else operation with classical and linear results";
   let description = [{
         The `qco.if` operation is an if-then-else construct similar to the standard scf.if operation.
@@ -1581,11 +790,7 @@ def IfOp
     }];
 
   let arguments = (ins I1:$condition, Variadic<LinearType>:$qubits);
-  let results = (outs Variadic<AnyType>:$classicalResults,
-      Variadic<LinearType>:$linearResults);
   let regions = (region SizedRegion<1>:$thenRegion, SizedRegion<1>:$elseRegion);
-  let hasCustomAssemblyFormat = 1;
-  let skipDefaultBuilders = 1;
 
   let builders =
       [OpBuilder<(ins "TypeRange":$classicalResultTypes,
@@ -1610,28 +815,18 @@ def IfOp
                  qubits);
         }]>,
        OpBuilder<(ins "Value":$condition, "ValueRange":$qubits,
-           "function_ref<SmallVector<Value>(ValueRange)"
-           ">":$thenBuilder,
-           CArg<"function_ref<SmallVector<Value>(ValueRange)>",
-                "nullptr">:$elseBuilder)>,
-       OpBuilder<(ins "Value":$condition, "Value":$input,
-           "function_ref<Value(Value)>":$thenBuilder,
-           CArg<"function_ref<Value(Value)>", "nullptr">:$elseBuilder)>];
+           "function_ref<SmallVector<Value>(ValueRange)>":$thenBuilder)>];
 
   let extraClassDeclaration = [{
-        Value getInputQubit(size_t i) { return getQubits()[i]; }
         OperandRange getInputQubits() { return getQubits(); }
-        Value getOutputQubit(size_t i) { return getLinearResults()[i]; }
         ResultRange getOutputQubits() { return getLinearResults(); }
-        Value getInputForOutput(Value output);
-        Value getOutputForInput(Value input);
 
         /// Return the then-block.
         Block *thenBlock() {
           return &getThenRegion().back();
         }
 
-        /// Return the yield of the else-block.
+        /// Return the yield of the then-block.
         YieldOp thenYield();
 
         /// Return the else-block.
@@ -1641,44 +836,9 @@ def IfOp
 
         /// Return the yield of the else-block.
         YieldOp elseYield();
-
-        /// Return the result that corresponds to the given qubit operand,
-        /// or "empty" OpResult on failure.
-        OpResult getTiedResult(OpOperand* qubit);
-
-        /// Return the qubit operand that corresponds to the given result,
-        /// or `nullptr` on failure.
-        OpOperand* getTiedQubit(OpResult result);
-
-        /// Return the argument that corresponds to the given qubit operand
-        /// for the then-block, or "empty" BlockArgument on failure.
-        BlockArgument getTiedThenBlockArgument(OpOperand* qubit);
-
-        /// Return the argument that corresponds to the given qubit operand
-        /// for the else-block, or "empty" BlockArgument on failure.
-        BlockArgument getTiedElseBlockArgument(OpOperand* qubit);
-
-        /// Return the yielded value that corresponds to the given argument
-        /// for the then-block, or `nullptr` on failure.
-        OpOperand* getTiedThenYieldedValue(BlockArgument bbArg);
-
-        /// Return the yielded value that corresponds to the given argument
-        /// for the else-block, or `nullptr` on failure.
-        OpOperand* getTiedElseYieldedValue(BlockArgument bbArg);
-
-        /// Return the values populated when branching to the successor.
-        ValueRange getSuccessorInputs(RegionSuccessor successor);
-
-        /// Append the specified additional "qubit" operands: replace this if-op
-        /// with a new if-op that has the additional qubit operands.
-        ///
-        /// The operands can be of qubit or qtensor type. The branch bodies of
-        /// this if-op are moved over to the new if-op. The newly added qubits
-        /// are yielded from each branch.
-        IfOp replaceWithAdditionalQubits(RewriterBase& rewriter, ValueRange addons);
     }];
 
-  let extraClassDefinition = [{
+  let extraClassDefinition = branchMethods#[{
         YieldOp $cppClass::thenYield() {
            return cast<YieldOp>(&thenBlock()->back());
         }
@@ -1686,27 +846,13 @@ def IfOp
            return cast<YieldOp>(&elseBlock()->back());
         }
     }];
-
-  let hasCanonicalizer = 1;
-  let hasVerifier = 1;
 }
 
 //===----------------------------------------------------------------------===//
 // Index Switch Operation
 //===----------------------------------------------------------------------===//
 
-def IndexSwitchOp
-    : QCOOp<
-          "index_switch",
-          traits = [DeclareOpInterfaceMethods<
-                        RegionBranchOpInterface, ["getRegionInvocationBounds",
-                                                  "getEntrySuccessorRegions",
-                                                  "getEntrySuccessorOperands"]>,
-                    DeclareOpInterfaceMethods<PromotableRegionOpInterface>,
-                    QubitScope, SingleBlockImplicitTerminator<"YieldOp">,
-                    RecursivelySpeculatable, RecursiveMemoryEffects,
-                    AttrSizedResultSegments, WireOpInterface]> {
-
+def IndexSwitchOp : QCOBranchOp<"index_switch"> {
   let summary =
       "Index-based switch operation with classical and linear results";
   let description = [{
@@ -1743,12 +889,8 @@ def IndexSwitchOp
 
   let arguments = (ins Index:$arg, DenseI64ArrayAttr:$cases,
       Variadic<LinearType>:$targets);
-  let results = (outs Variadic<AnyType>:$classicalResults,
-      Variadic<LinearType>:$linearResults);
   let regions = (region SizedRegion<1>:$defaultRegion,
       VariadicRegion<SizedRegion<1>>:$caseRegions);
-  let hasCustomAssemblyFormat = 1;
-  let skipDefaultBuilders = 1;
 
   let builders =
       [OpBuilder<(ins "TypeRange":$classicalResultTypes,
@@ -1779,95 +921,21 @@ def IndexSwitchOp
                  [{
           build($_builder, $_state, TypeRange{}, linearResultTypes, arg, cases,
                 targets, numCaseRegions);
-        }]>,
-       OpBuilder<(ins "Value":$arg, "Value":$target, "ArrayRef<int64_t>":$cases,
-           "ArrayRef<function_ref<Value(Value)>>":$caseBuilders,
-           "function_ref<Value(Value)>":$defaultBuilder)>];
+        }]>];
 
   let extraClassDeclaration = [{
-        Value getInputQubit(size_t i) { return getTargets()[i]; }
         OperandRange getInputQubits() { return getTargets(); }
-        Value getOutputQubit(size_t i) { return getLinearResults()[i]; }
         ResultRange getOutputQubits() { return getLinearResults(); }
-        Value getInputForOutput(Value output);
-        Value getOutputForInput(Value input);
 
         /// Return the number of case regions
         size_t getNumCases();
-
-        /// Return the block for a specific case
-        Block* getCaseBlock(size_t index);
-
-        /// Return the yield operation for a specific case
-        YieldOp getCaseYield(size_t index);
-
-        /// Return the default block
-        Block* getDefaultBlock();
-
-        /// Return the default yield operation
-        YieldOp getDefaultYield();
-
-        /// Return the result that corresponds to the given target operand,
-        /// or "empty" OpResult on failure.
-        OpResult getTiedResult(OpOperand* target);
-
-        /// Return the target operand that corresponds to the given result,
-        /// or `nullptr` on failure.
-        OpOperand* getTiedTarget(OpResult result);
-
-        /// Return the argument that corresponds to the given target operand
-        /// for the i-th case, or "empty" BlockArgument on failure.
-        BlockArgument getTiedCaseBlockArgument(OpOperand* target, size_t i);
-
-        /// Return the yielded value that corresponds to the given argument
-        /// for the i-th case, or `nullptr` on failure.
-        OpOperand* getTiedCaseYieldedValue(BlockArgument bbArg, size_t i);
-
-        /// Return the argument that corresponds to the given target operand
-        /// for the default case, or "empty" BlockArgument on failure.
-        BlockArgument getTiedDefaultBlockArgument(OpOperand* target);
-
-        /// Return the yielded value that corresponds to the given argument
-        /// for the default case, or `nullptr` on failure.
-        OpOperand* getTiedDefaultYieldedValue(BlockArgument bbArg);
-
-        /// Return the values populated when branching to the successor.
-        ValueRange getSuccessorInputs(RegionSuccessor successor);
-
-        /// Append the specified additional linear operands: replace this
-        /// index_switch with a new index_switch that has the additional linear
-        /// operands.
-        ///
-        /// The operands can be of qubit or qtensor type. The branch bodies of
-        /// this index_switch are moved over to the new index_switch. The newly
-        /// added qubits are yielded from each branch.
-        IndexSwitchOp replaceWithAdditionalTargets(RewriterBase& rewriter, ValueRange addons);
     }];
 
-  let extraClassDefinition = [{
+  let extraClassDefinition = branchMethods#[{
         size_t $cppClass::getNumCases() {
           return getCaseRegions().size();
         }
-
-        Block* $cppClass::getCaseBlock(size_t index) {
-          return &getCaseRegions()[index].front();
-        }
-
-        YieldOp $cppClass::getCaseYield(size_t index) {
-          return cast<YieldOp>(getCaseBlock(index)->getTerminator());
-        }
-
-        Block* $cppClass::getDefaultBlock() {
-          return &getDefaultRegion().front();
-        }
-
-        YieldOp $cppClass::getDefaultYield() {
-          return cast<YieldOp>(getDefaultBlock()->getTerminator());
-        }
     }];
-
-  let hasCanonicalizer = 1;
-  let hasVerifier = 1;
 }
 
 #endif // MLIR_DIALECT_QCO_IR_QCOOPS_TD

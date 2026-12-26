@@ -16,20 +16,24 @@
 
 #include <cstddef>
 #include <filesystem>
+#include <map>
+#include <optional>
 #include <string>
-#include <string_view>
 #include <vector>
 
 namespace qdmi::detail {
 
-/// Rejects IDs that the QDMI string-property ABI cannot represent.
-llvm::Error validateDeviceId(std::string_view id);
+struct DefinitionPatch {
+  std::string id;
+  std::optional<std::filesystem::path> library;
+  std::optional<std::string> prefix;
+  std::optional<bool> enabled;
+  DeviceSessionConfig session;
+  std::string source;
+};
 
 /// Stages one low-precedence device manifest before the driver is frozen.
 int stageDeviceManifest(const std::filesystem::path& path);
-
-/// Reopens device-manifest staging after driver construction fails.
-void rollbackDeviceManifestFreeze();
 
 /// Parses one strict JSON object with the manifest session grammar.
 int parseDeviceSessionJson(const char* data, size_t size,
@@ -38,12 +42,18 @@ int parseDeviceSessionJson(const char* data, size_t size,
 /// Discovers configured QDMI devices without loading their libraries.
 class DeviceRegistry {
 public:
-  [[nodiscard]] static llvm::Expected<DeviceRegistry> discover();
+  /// Freeze the configured devices on first successful discovery.
+  [[nodiscard]] static llvm::Expected<const DeviceRegistry&> get();
 
+  [[nodiscard]] static llvm::Expected<DeviceRegistry>
+  discover(std::map<std::string, DefinitionPatch> merged = {});
+
+  /// Return enabled devices sorted by ID.
   [[nodiscard]] const std::vector<qdmi::DeviceDefinition>& definitions() const {
     return definitions_;
   }
 
+  /// Return disabled IDs in sorted order.
   [[nodiscard]] const std::vector<std::string>& disabledIds() const {
     return disabledIds_;
   }

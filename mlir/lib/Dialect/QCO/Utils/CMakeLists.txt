@@ -25,7 +25,7 @@ target_sources(
     FILES ${MQT_MLIR_SOURCE_INCLUDE_DIR}/mqt/Dialect/QCO/Utils/Matrix.h)
 
 file(GLOB_RECURSE UTILS_CPP "${CMAKE_CURRENT_SOURCE_DIR}/*.cpp")
-list(FILTER UTILS_CPP EXCLUDE REGEX "(DDAdapter|DDFunctionality|Matrix)\\.cpp$")
+list(FILTER UTILS_CPP EXCLUDE REGEX "(DDFunctionality|Verification|Matrix)\\.cpp$")
 
 add_mlir_dialect_library(
   MLIRQCOUtils
@@ -39,18 +39,19 @@ add_mlir_dialect_library(
   MLIRQCOInterfacesIncGen
   LINK_LIBS
   PUBLIC
+  MLIRArithDialect
   MLIRCBitDialect
   MLIRFuncDialect
   MLIRMemRefDialect
   MLIRMQTUtils
   MLIRQCODialect
-  MLIRQTensorUtils
+  MLIRQTensorDialect
   MLIRSCFDialect)
 
 mqt_mlir_target_use_project_options(MLIRQCOUtils)
 
 file(GLOB_RECURSE UTILS_HEADERS_SOURCE "${MQT_MLIR_SOURCE_INCLUDE_DIR}/mqt/Dialect/QCO/Utils/*.h")
-list(FILTER UTILS_HEADERS_SOURCE EXCLUDE REGEX "(DDAdapter|DDFunctionality|Matrix)\\.h$")
+list(FILTER UTILS_HEADERS_SOURCE EXCLUDE REGEX "(DDFunctionality|Verification|Matrix)\\.h$")
 
 target_sources(
   MLIRQCOUtils
@@ -58,29 +59,6 @@ target_sources(
   FILE_SET HEADERS
     BASE_DIRS ${MQT_MLIR_SOURCE_INCLUDE_DIR} ${MQT_MLIR_BUILD_INCLUDE_DIR}
     FILES ${UTILS_HEADERS_SOURCE})
-
-add_mlir_library(
-  MLIRQCODDAdapter
-  EXCLUDE_FROM_LIBMLIR
-  PARTIAL_SOURCES_INTENDED
-  DDAdapter.cpp
-  DEPENDS
-  MLIRQCOOpsIncGen
-  MLIRQCOInterfacesIncGen
-  LINK_LIBS
-  PUBLIC
-  MLIRQCODialect
-  MLIRQCOMatrix
-  MQT::CoreDD)
-
-mqt_mlir_target_use_project_options(MLIRQCODDAdapter)
-
-target_sources(
-  MLIRQCODDAdapter
-  PUBLIC
-  FILE_SET HEADERS
-    BASE_DIRS ${MQT_MLIR_SOURCE_INCLUDE_DIR}
-    FILES ${MQT_MLIR_SOURCE_INCLUDE_DIR}/mqt/Dialect/QCO/Utils/DDAdapter.h)
 
 add_mlir_library(
   MLIRQCODDFunctionality
@@ -92,7 +70,7 @@ add_mlir_library(
   MLIRQCOInterfacesIncGen
   LINK_LIBS
   PUBLIC
-  MLIRQCODDAdapter
+  MQT::CoreDD
   MLIRQCODialect
   MLIRQCOMatrix
   MLIRArithDialect
@@ -117,3 +95,27 @@ target_sources(
   FILE_SET HEADERS
     BASE_DIRS ${MQT_MLIR_SOURCE_INCLUDE_DIR}
     FILES ${MQT_MLIR_SOURCE_INCLUDE_DIR}/mqt/Dialect/QCO/Utils/DDFunctionality.h)
+
+add_mlir_library(
+  MLIRQCOVerification
+  EXCLUDE_FROM_LIBMLIR
+  PARTIAL_SOURCES_INTENDED
+  Verification.cpp
+  LINK_LIBS
+  PUBLIC
+  MLIRQCODDFunctionality
+  PRIVATE
+  MLIRQCOUtils
+  MLIRMQTUtils
+  MLIRZXVerification
+  MLIRQCOToZX
+  MLIRQTensorDialect)
+
+mqt_mlir_target_use_project_options(MLIRQCOVerification)
+
+target_sources(
+  MLIRQCOVerification
+  PUBLIC
+  FILE_SET HEADERS
+    BASE_DIRS ${MQT_MLIR_SOURCE_INCLUDE_DIR}
+    FILES ${MQT_MLIR_SOURCE_INCLUDE_DIR}/mqt/Dialect/QCO/Utils/Verification.h)

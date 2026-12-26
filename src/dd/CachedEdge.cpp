@@ -12,25 +12,23 @@
 
 #include "dd/Complex.hpp"
 #include "dd/ComplexNumbers.hpp"
+#include "dd/ComplexValue.hpp"
 #include "dd/DDDefinitions.hpp"
 #include "dd/Edge.hpp"
 #include "dd/MemoryManager.hpp"
 #include "dd/Node.hpp"
-#include "dd/RealNumber.hpp"
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cassert>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
-#include <optional>
+#include <type_traits>
 
 namespace dd {
-
-//-----------------------------------------------------------------------------
-//                      \n Methods for vector DDs \n
-//-----------------------------------------------------------------------------
 
 auto normalize(vNode* p, const std::array<CachedEdge<vNode>, RADIX>& e,
                MemoryManager& mm, ComplexNumbers& cn) -> CachedEdge<vNode> {
@@ -54,38 +52,55 @@ auto normalize(vNode* p, const std::array<CachedEdge<vNode>, RADIX>& e,
 
   // Project nearly equal or opposite coefficients before normalization can
   // amplify their difference. For unit-norm children, the local Euclidean
-  // error is at most eps before roundoff.
+  // error is at most the tolerance before roundoff.
   for (const fp sign : {1., -1.}) {
     const auto other = e[1].w * sign;
     if (e[0].w.approximatelyEquals(other)) {
-      p->e[0] = {.p = e[0].p, .w = cn.lookup(SQRT2_2)};
-      p->e[1] = {.p = e[1].p, .w = cn.lookup(sign * SQRT2_2)};
-      return {p, (e[0].w + other) * SQRT2_2};
+      const auto half = cn.lookup(SQRT2_2);
+      p->e[0] = {.p = e[0].p, .w = half};
+      p->e[1] = {
+          .p = e[1].p,
+          .w = sign > 0. ? half : ComplexNumbers::neg(half),
+      };
+      // Average first so the sum of two large finite weights cannot overflow.
+      const auto mean = e[0].w * 0.5 + other * 0.5;
+      return {p, mean * (2 * SQRT2_2)};
     }
   }
 
-  const auto mag2 = std::array{e[0].w.mag2(), e[1].w.mag2()};
+  auto weights = std::array{e[0].w, e[1].w};
+  fp scale = 1.;
+  auto mag2 = std::array{weights[0].mag2(), weights[1].mag2()};
+  // A finite norm can still lose the smaller ratio when complex division
+  // forms products at the requested tolerance. Scale only at the extremes.
+  const auto sum = mag2[0] + mag2[1];
+  if (!std::isnormal(sum * ComplexNumbers::tolerance())) [[unlikely]] {
+    const auto largest = std::max({
+        std::abs(weights[0].r),
+        std::abs(weights[0].i),
+        std::abs(weights[1].r),
+        std::abs(weights[1].i),
+    });
+    scale = std::scalbn(1., std::ilogb(largest));
+    for (size_t i = 0; i < RADIX; ++i) {
+      weights[i] = weights[i] / scale;
+      mag2[i] = weights[i].mag2();
+    }
+  }
 
   // Keep the dominant phase independent of the incoming scale.
-  const auto argMax =
-      mag2[1] - mag2[0] > RealNumber::eps * std::max(mag2[0], mag2[1]) ? 1U
-                                                                       : 0U;
-  const auto& maxMag2 = mag2[argMax];
-
+  const auto argMax = mag2[1] - mag2[0] > ComplexNumbers::tolerance() *
+                                              std::max(mag2[0], mag2[1])
+                          ? 1U
+                          : 0U;
   const auto argMin = 1U - argMax;
-  const auto& minMag2 = mag2[argMin];
-
-  const auto norm = std::sqrt(maxMag2 + minMag2);
-  const auto maxMag = std::sqrt(maxMag2);
-  const auto maxWeight = maxMag / norm;
-  p->e[argMax] = {.p = e[argMax].p, .w = cn.lookup(maxWeight)};
-  // Preserve the dominant coefficient after interning its normalized weight.
-  const auto topWeight = e[argMax].w / RealNumber::val(p->e[argMax].w.r);
-  const auto minWeight = e[argMin].w / topWeight;
-  assert(!p->e[argMax].w.exactlyZero() &&
-         "Max edge weight should not be zero.");
-
-  const auto minW = cn.lookup(minWeight);
+  const auto norm = std::sqrt(mag2[0] + mag2[1]);
+  const auto maxWeight = cn.lookup(std::sqrt(mag2[argMax]) / norm);
+  assert(!maxWeight.exactlyZero() && "Max edge weight should not be zero.");
+  p->e[argMax] = {.p = e[argMax].p, .w = maxWeight};
+  // Compensate for rounding of the interned dominant coefficient.
+  const auto topWeight = weights[argMax] / maxWeight.real();
+  const auto minW = cn.lookup(weights[argMin] / topWeight);
   if (minW.exactlyZero()) {
     assert(p->e[argMax].w.exactlyOne() &&
            "Edge weight should be one when minWeight is zero.");
@@ -94,41 +109,43 @@ auto normalize(vNode* p, const std::array<CachedEdge<vNode>, RADIX>& e,
     p->e[argMin] = {.p = e[argMin].p, .w = minW};
   }
 
-  return {p, topWeight};
+  return {p, topWeight * scale};
 }
 
-//-----------------------------------------------------------------------------
-//                      \n Methods for matrix DDs \n
-//-----------------------------------------------------------------------------
+vEdge normalize(vNode* p, const std::array<vEdge, RADIX>& edges,
+                MemoryManager& mm, ComplexNumbers& cn) {
+  return cn.lookup(normalize(p,
+                             {
+                                 vCachedEdge{edges[0].p, edges[0].w},
+                                 vCachedEdge{edges[1].p, edges[1].w},
+                             },
+                             mm, cn));
+}
 
-auto normalize(mNode* p, const std::array<CachedEdge<mNode>, NEDGE>& e,
-               MemoryManager& mm, ComplexNumbers& cn) -> CachedEdge<mNode> {
-  assert(p != nullptr && "Node pointer passed to normalize is null.");
-  const auto zero = std::array{
-      e[0].w.approximatelyZero(),
-      e[1].w.approximatelyZero(),
-      e[2].w.approximatelyZero(),
-      e[3].w.approximatelyZero(),
-  };
-
-  if (std::ranges::all_of(zero, [](auto b) { return b; })) {
+namespace {
+template <class E>
+E normalizeMatrix(mNode* p, const std::array<E, NEDGE>& edges,
+                  MemoryManager& mm, ComplexNumbers& cn) {
+  std::array<ComplexValue, NEDGE> weights{};
+  fp maxComponent = 0.;
+  for (size_t i = 0; i < NEDGE; ++i) {
+    const auto w = static_cast<ComplexValue>(edges[i].w);
+    if constexpr (std::is_same_v<E, mCachedEdge>) {
+      // Discard local roundoff before scaling. Interned roots have already
+      // been canonicalized and can carry an arbitrarily small common factor.
+      if (!cn.exactMatrixWeights() && w.approximatelyZero()) {
+        continue;
+      }
+    }
+    weights[i] = w;
+    maxComponent = std::max({maxComponent, std::abs(w.r), std::abs(w.i)});
+  }
+  if (maxComponent == 0.) {
     mm.returnEntry(*p);
-    return mCachedEdge::zero();
+    return E::zero();
   }
 
-  // The incoming scale does not affect normalized coefficients. Remove it
-  // before squared magnitudes and complex division can overflow or underflow.
-  const auto maxComponent = std::max({
-      std::abs(e[0].w.r),
-      std::abs(e[0].w.i),
-      std::abs(e[1].w.r),
-      std::abs(e[1].w.i),
-      std::abs(e[2].w.r),
-      std::abs(e[2].w.i),
-      std::abs(e[3].w.r),
-      std::abs(e[3].w.i),
-  });
-  auto weights = std::array{e[0].w, e[1].w, e[2].w, e[3].w};
+  // Remove a common binary scale before squaring or dividing.
   if (maxComponent < 1. || maxComponent >= 2.) {
     const auto scale = std::scalbn(1., std::ilogb(maxComponent));
     for (auto& w : weights) {
@@ -136,48 +153,39 @@ auto normalize(mNode* p, const std::array<CachedEdge<mNode>, NEDGE>& e,
     }
   }
 
-  std::optional<size_t> argMax = std::nullopt;
+  size_t dominant = 0;
   fp maxMag2 = 0.;
-  ComplexValue maxVal = 1.;
-  // determine max amplitude
-  for (auto i = 0U; i < NEDGE; ++i) {
-    if (zero[i]) {
-      continue;
-    }
-    const auto& w = weights[i];
-    if (!argMax.has_value()) {
-      argMax = i;
-      maxMag2 = w.mag2();
-      maxVal = e[i].w;
-    } else {
-      if (const auto mag2 = w.mag2();
-          mag2 - maxMag2 > RealNumber::eps * std::max(mag2, maxMag2)) {
-        argMax = i;
-        maxMag2 = mag2;
-        maxVal = e[i].w;
-      }
+  for (size_t i = 0; i < NEDGE; ++i) {
+    const auto mag2 = weights[i].mag2();
+    if (mag2 > maxMag2 &&
+        (maxMag2 == 0. ||
+         mag2 - maxMag2 > ComplexNumbers::tolerance() * mag2)) {
+      dominant = i;
+      maxMag2 = mag2;
     }
   }
-  assert(argMax.has_value() && "argMax should have been set by now");
+  for (size_t i = 0; i < NEDGE; ++i) {
+    if (weights[i].exactlyZero()) {
+      p->e[i] = mEdge::zero();
+      continue;
+    }
+    const auto w = i == dominant
+                       ? Complex::one()
+                       : cn.lookupMatrixWeight(weights[i] / weights[dominant]);
+    p->e[i] = w.exactlyZero() ? mEdge::zero() : mEdge{edges[i].p, w};
+  }
+  return {p, edges[dominant].w};
+}
+} // namespace
 
-  const auto argMaxValue = *argMax;
-  for (auto i = 0U; i < NEDGE; ++i) {
-    // Treat weights within tolerance as zero before normalization amplifies
-    // them.
-    if (zero[i]) {
-      p->e[i] = Edge<mNode>::zero();
-      continue;
-    }
-    if (i == argMaxValue) {
-      p->e[i] = {.p = e[i].p, .w = Complex::one()};
-      continue;
-    }
-    p->e[i] = {.p = e[i].p, .w = cn.lookup(weights[i] / weights[argMaxValue])};
-    if (p->e[i].w.exactlyZero()) {
-      p->e[i].p = mNode::getTerminal();
-    }
-  }
-  return mCachedEdge{p, maxVal};
+mCachedEdge normalize(mNode* p, const std::array<mCachedEdge, NEDGE>& edges,
+                      MemoryManager& mm, ComplexNumbers& cn) {
+  return normalizeMatrix(p, edges, mm, cn);
+}
+
+mEdge normalize(mNode* p, const std::array<mEdge, NEDGE>& edges,
+                MemoryManager& mm, ComplexNumbers& cn) {
+  return normalizeMatrix(p, edges, mm, cn);
 }
 
 } // namespace dd
@@ -186,7 +194,10 @@ template <class Node>
 auto std::hash<dd::CachedEdge<Node>>::operator()(
     const dd::CachedEdge<Node>& e) const noexcept -> std::size_t {
   const auto h1 = dd::murmur64(e.p == nullptr ? 0U : e.p->id);
-  const auto h2 = std::hash<dd::ComplexValue>{}(e.w);
+  const auto hashPart = [](dd::fp scalar) -> size_t {
+    return scalar == 0. ? 0U : dd::murmur64(std::bit_cast<uint64_t>(scalar));
+  };
+  const auto h2 = dd::combineHash(hashPart(e.w.r), hashPart(e.w.i));
   return dd::combineHash(h1, h2);
 }
 

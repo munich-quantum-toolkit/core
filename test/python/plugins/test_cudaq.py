@@ -13,8 +13,10 @@
 from __future__ import annotations
 
 import math
+import subprocess
 import sys
 from base64 import b64decode
+from importlib.util import find_spec
 from pathlib import Path
 from typing import TYPE_CHECKING
 from unittest.mock import Mock, patch
@@ -40,13 +42,20 @@ pytestmark = [
 ]
 
 
+@pytest.mark.skipif(sys.platform != "darwin" or find_spec("cudaq") is None, reason="Requires CUDA-Q on macOS")
+def test_import_cudaq_after_mqt_core() -> None:
+    """Initialize CUDA-Q with MQT Core's MLIR already loaded in a fresh process."""
+    script = "import mqt.core.mlir; import cudaq"
+    subprocess.run([sys.executable, "-c", script], check=True)  # ruff: ignore[subprocess-without-shell-equals-true]
+
+
 def test_cudaq_samples_specialized_quake(monkeypatch: pytest.MonkeyPatch) -> None:
     """Preserve rotation precision, implicit measurements, and sparse CUDA-Q columns."""
     cudaq = pytest.importorskip("cudaq")
 
-    from mqt.core import mlir
+    from mqt.core import ddsim, mlir
     from mqt.core.mlir._qdmi import Context  # ruff: ignore[import-private-name]
-    from mqt.core.qdmi import Job
+    from mqt.core.qdmi import CustomJobParameter, CustomSessionParameter, Job
 
     monkeypatch.setattr(cudaq, "has_target", lambda _: False)
 
@@ -65,6 +74,10 @@ def test_cudaq_samples_specialized_quake(monkeypatch: pytest.MonkeyPatch) -> Non
         mz(qubits[0])
 
     try:
+        with pytest.raises(ValueError, match="Invalid argument"):
+            set_target(
+                "mqt.ddsim.default", session_parameters={"custom_parameters": {CustomSessionParameter.CUSTOM1: "0"}}
+            )
         assert set_target("mqt.ddsim.default") is not None
         # Rounding this half turn to float32 leaves almost a whole number of turns.
         angle = math.tau * 14_592_000 + math.pi
@@ -82,13 +95,21 @@ def test_cudaq_samples_specialized_quake(monkeypatch: pytest.MonkeyPatch) -> Non
             assert dict(cudaq.sample(vector, angles, shots_count=1).items()) == {"01": 1}
             assert compile_program.call_count == 3
 
+        device = ddsim.open_device(3)
+        with pytest.raises(ValueError, match="already-open"):
+            set_target(device, session_parameters={"request_timeout_ms": 100})
+        with patch("mqt.core.qdmi.builtin_driver.open_device", side_effect=AssertionError):
+            assert set_target(device, job_parameters=ddsim.job_parameters(max_workers=1)) is not None
+        del device
+        assert dict(cudaq.sample(implicit, angle, shots_count=2).items()) == {"011": 2}
+        set_target("mqt.ddsim.default", job_parameters={CustomJobParameter.CUSTOM1: b"unsupported"})
+        with pytest.raises(RuntimeError, match="Setting custom parameter: Not supported"):
+            cudaq.sample(implicit, angle, shots_count=1)
+
         # A QDMI wait can succeed even when execution has failed.
         failed = Mock(spec=Job)
         failed.wait.return_value = True
         failed.check.return_value = Job.Status.FAILED
-        assert set_target("mqt.ddsim.default", job_custom1="provider-option") is not None
-        with pytest.raises(RuntimeError, match=r"Setting custom parameter: Not supported"):
-            cudaq.sample(implicit, angle, shots_count=16)
         monkeypatch.setattr(Context, "try_submit", Mock(return_value=failed))
         with pytest.raises(RuntimeError, match=r"QDMI job did not complete successfully .*FAILED"):
             cudaq.sample(implicit, angle, shots_count=16)
@@ -124,28 +145,43 @@ def test_cudaq_delegates_to_native_target() -> None:
         ),
         patch("mqt.core._qdmi_discovery.discover_qdmi_manifests", side_effect=lambda add: add(path)),
     ):
-        assert (
-            set_target("iqm.default", program_format="iqm-json", job_custom1="base64_value;2\0tail", job_custom2="")
-            is None
-        )
+        with pytest.raises(ValueError, match="native CUDA-Q"):
+            set_target("iqm.default", session_parameters={"request_timeout_ms": 100})
+        cudaq.set_target.assert_not_called()
+        assert set_target("iqm.default", program_format="iqm-json") is None
     (target,) = cudaq.set_target.call_args.args
     options = cudaq.set_target.call_args.kwargs
     assert (target, options["device"], options["program_format"]) == ("qdmi", "iqm.default", "iqm-json")
-    for key, value in (
-        ("__qdmi_manifests", bytes(path)),
-        ("job_custom1", b"base64_value;2\0tail"),
-        ("job_custom2", b""),
-    ):
-        assert options[key].startswith("base64_")
-        assert b64decode(options[key][7:], validate=True) == value
+    encoded = options["__qdmi_manifests"]
+    assert encoded.startswith("base64_")
+    assert b64decode(encoded[7:], validate=True) == bytes(path)
+
+
+def test_native_job_parameters() -> None:
+    """Forward strings using the native option encoding without coercing typed values."""
+    from mqt.core import ddsim
+    from mqt.core.qdmi import CustomJobParameter
+
+    cudaq = Mock()
+    cudaq.has_target.return_value = True
+    with patch.dict(sys.modules, {"cudaq": cudaq}):
+        with pytest.raises(ValueError, match="device ID"):
+            set_target(ddsim.open_device(1))
+        with pytest.raises(TypeError, match="string values"):
+            set_target("mqt.ddsim.default", job_parameters=ddsim.job_parameters(max_workers=1))
+        cudaq.set_target.assert_not_called()
+        value = "base64_value;2\0tail"
+        set_target("iqm.default", job_parameters={CustomJobParameter.CUSTOM1: value, CustomJobParameter.CUSTOM2: ""})
+    for key, expected in (("job_custom1", value), ("job_custom2", "")):
+        encoded = cudaq.set_target.call_args.kwargs[key]
+        assert encoded.startswith("base64_")
+        assert b64decode(encoded[7:], validate=True) == expected.encode()
 
 
 def test_cudaq_target_errors() -> None:
     """Report invalid formats and unavailable runtime features at target selection."""
     with pytest.raises(ValueError, match="Unknown QDMI program format"):
         set_target("mqt.ddsim.default", program_format="bad-format")
-    with pytest.raises(TypeError, match="Unknown QDMI target option"):
-        set_target("mqt.ddsim.default", shots="16")
     with patch.dict(sys.modules, {"cudaq": None}), pytest.raises(ImportError, match=r"mqt-core\[cudaq\]"):
         set_target("mqt.ddsim.default")
     cudaq = Mock()

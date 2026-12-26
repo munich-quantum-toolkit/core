@@ -34,9 +34,10 @@ interfaces and the program features they support.
 
 The serialized jeff format uses
 [Cap'n Proto](https://github.com/unitaryfoundation/jeff/blob/main/impl/capnp/jeff.capnp).
-MQT Core's `JeffProgram` holds the corresponding MLIR program in memory. Its
-`ir` property prints that MLIR representation; `to_bytes()` and `write()`
-produce the binary exchange format.
+MQT Core accepts jeff 0.3.x files and rejects other major or minor versions.
+`JeffProgram` holds the corresponding MLIR program in memory. Use `ir` to print
+the MLIR representation and `to_bytes()` or `write()` to produce the binary
+exchange format.
 
 ## Compile and serialize
 
@@ -135,9 +136,9 @@ in a supported format, then submit it:
 
 ```{code-cell} ipython3
 from mqt.core.mlir import submit_program
-from mqt.core.qdmi import open_device
+from mqt.core.qdmi import Session
 
-device = open_device("mqt.ddsim.default")
+device = Session().get_device("mqt.ddsim.default")
 compiled = compile_program(received, target=device)
 job = submit_program(compiled, target=device, num_shots=64, seed=17)
 assert job.wait()
@@ -158,6 +159,10 @@ mqt-core compile exchange.jeff --emit=openqasm3 -o output.qasm
 mqt-core compile exchange.jeff --emit=qir-adaptive -o output.bc
 ```
 
+Omit `-o` or pass `-o -` to send binary jeff to standard output. In Python and
+C++, pass `"-"` to `JeffProgram.write` for the same behavior. Use `"./-"` to
+write a file named `-`.
+
 ## Supported conversion boundary
 
 Exchange requires both compilers to support the program's operations and format
@@ -166,15 +171,18 @@ possible extension. The conversion currently supports:
 
 - Quantum gates, modifiers in the supported normal form, measurements, and
   classical computation and structured control flow used in the tutorial.
-- Integer expressions through 64 bits. Integer absolute value and power require
-  jeff's native widths: 1, 8, 16, 32, or 64.
+- Integer expressions through 64 bits. jeff uses 1, 8, 16, 32 or 64 bits. At
+  other widths the entry point uses the low bits of each input and sign-extends
+  each result. Integer absolute value and power require a native width.
 - Scalar branch results and loop state, including different loop input and
   result tuples. Straight-line array snapshots are preserved.
 - Defined single-block functions and calls. Imported helper functions become
   private, while the designated entry point remains public.
-- Source-level function input names. Restored programs can list and bind named
-  `f64` parameters. Binary interchange preserves names, but not Qiskit parameter
-  identities or parameter-vector grouping.
+- Source-level function input names. For positional inputs, use the keys from
+  `program.parameters` to
+  [bind arguments](mlir/mqt_compiler_collection.md#bind-program-parameters)
+  before compiling to QIR. Binary interchange preserves names, but not Qiskit
+  parameter identities or parameter-vector grouping.
 - Each static qubit uses a `jeff.qubit_alloc` with its site ID stored as decimal
   text in `mqt.static_site` metadata. Readers that ignore the tag allocate
   ordinary qubits.
@@ -184,14 +192,42 @@ possible extension. The conversion currently supports:
   `{"initial":[1,0],"input_count":1,"routing":[1,0],"sites":[3,9]}` places input
   qubit 0 initially at site 9 and finally at site 3. `initial` and optional
   `routing` are permutations of device positions. Optional `sites` lists site
-  IDs in position order. `input_count` excludes workspace qubits. All integers
-  are nonnegative signed 64-bit values. Untargeted optimization can invalidate
-  an input layout.
+  IDs in position order. `input_count` excludes ancillas. All integers are
+  nonnegative signed 64-bit values. Untargeted optimization can invalidate an
+  input layout.
+
+`qureg.create` groups existing qubits in operand order. `qureg.length` reads the
+extent without consuming the register, including inside borrowing helpers.
+`qureg.split` and `qureg.join` map to `qtensor.split` and `qtensor.join`. The
+split position can be a runtime integer. Joining independent registers or
+reversing the two slices preserves the requested wire order.
+
+Extracting a qubit or slice leaves a hole at the original position. An insertion
+can fill that hole with another qubit or slice of the same length. For example,
+you can exchange two qubits by extracting both and inserting them in reverse
+order, or discard an extracted qubit and insert a fresh one.
+
+A fresh qubit that replaces a discarded one becomes a reset of the discarded
+qubit, so the register keeps a single allocation. This requires the discarded
+qubit's last operation to precede the fresh allocation in the same block.
+
+MQT Core treats a moved qubit as a slice of length one. One open slice can use a
+runtime start and length. Reuse its start value for reinsertion. Multiple open
+slices require disjoint constant bounds. Fill the holes before other operations
+on the original register, or release its remaining qubits.
+
+Helpers can borrow qubits, registers and views of static or dynamic width. When
+a helper returns fresh storage, the caller allocates it. The size must be
+computable from constants and arguments without side effects. The caller also
+constructs returned views and releases discarded pieces. A helper can compute
+the split position and return it alongside the updated register. When a view
+separates two computations, each can stay in a shared helper.
 
 The following limits affect interchange:
 
-- Import rejects live old array values across mutating control flow and shared
-  array updates inside switch or while regions.
+- A loop or switch can forward a shared array while updating an independent one.
+  Import still rejects updates that require preserving an old array value across
+  control flow or inside a switch or while region.
 - Quantum allocations and deallocations inside conditional regions, and mutable
   classical-register arguments in helpers, are unsupported.
 - Native `scf.index_switch` and `qco.index_switch` require lowering before
@@ -199,7 +235,8 @@ The following limits affect interchange:
   format supports forward branching but not native multiway branching. `to_jeff`
   and target-independent `compile_program` with `OutputFormat.JEFF` do not
   perform this target legalization.
-- Only selected custom operations and Pauli-product rotations are supported.
+- Pauli-product rotations support XX, YY, ZZ, ZX and XZ, including controls.
+  Only selected custom operations are supported.
 - Unitary calls inside quantum modifiers need expansion before export. The
   default compiler pipeline performs modifier preparation. A direct pass
   requires each remaining modifier to contain one unitary using all body

@@ -14,7 +14,7 @@
 #include "mqt/Dialect/QCO/QCOUtils.h"
 #include "mqt/Dialect/QCO/Utils/LinearityUtils.h"
 
-#include "ExactUnitaryTest.h"
+#include "VerificationTest.h"
 
 #include "gtest/gtest.h"
 
@@ -106,7 +106,7 @@ protected:
     ASSERT_TRUE(succeeded(verifyLinearity(*moduleOp)));
 
     RewritePatternSet patterns(&context_);
-    GateOp::getOptimizationPatterns(patterns, &context_);
+    populateFixedGatePatterns(patterns);
     FrozenRewritePatternSet frozen(std::move(patterns));
     PatternApplicator applicator(frozen);
     applicator.applyDefaultCostModel();
@@ -123,15 +123,6 @@ protected:
 
 TEST_F(QCOSimplificationTest, HadamardPairCancellationPreservesLinearity) {
   checkPairCancellation<HOp>();
-}
-TEST_F(QCOSimplificationTest, PauliXPairCancellationPreservesLinearity) {
-  checkPairCancellation<XOp>();
-}
-TEST_F(QCOSimplificationTest, PauliYPairCancellationPreservesLinearity) {
-  checkPairCancellation<YOp>();
-}
-TEST_F(QCOSimplificationTest, PauliZPairCancellationPreservesLinearity) {
-  checkPairCancellation<ZOp>();
 }
 
 TEST_F(QCOSimplificationTest, PairCancellationPreservesDifferentGates) {

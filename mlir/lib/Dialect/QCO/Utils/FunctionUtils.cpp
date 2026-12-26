@@ -12,26 +12,78 @@
 
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/Utils/WireIterator.h"
-#include "mqt/Dialect/QTensor/Utils/TensorIterator.h"
+#include "mqt/Dialect/QTensor/IR/QTensorOps.h"
 
+#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/SymbolTable.h"
 
 #include "llvm/ADT/STLExtras.h"
 
+#include <algorithm>
 #include <iterator>
 
 using namespace mlir;
 using namespace mlir::qco;
 
+Value RegisterLengths::length(OpBuilder& rewriter, Value value, Location loc,
+                              function_ref<Value(BlockArgument)> borrowed) {
+  value = source(value);
+  if (auto size = lengths.lookup(value)) {
+    return size;
+  }
+  auto type = cast<ShapedType>(value.getType());
+  if (type.hasStaticShape()) {
+    return arith::ConstantIndexOp::create(rewriter, loc, type.getDimSize(0));
+  }
+  if (auto elements = value.getDefiningOp<qtensor::FromElementsOp>()) {
+    return arith::ConstantIndexOp::create(rewriter, loc,
+                                          elements.getNumOperands());
+  }
+  if (auto alloc = value.getDefiningOp<qtensor::AllocOp>()) {
+    return alloc.getSize();
+  }
+  if (auto alloc = value.getDefiningOp<memref::AllocOp>()) {
+    return alloc.getDynamicSizes().front();
+  }
+  // Materialize a view length at its definition so it dominates all accesses.
+  OpBuilder::InsertionGuard guard(rewriter);
+  if (auto split = value.getDefiningOp<qtensor::SplitOp>()) {
+    if (value == split.getLeft()) {
+      return split.getIndex();
+    }
+    rewriter.setInsertionPoint(split);
+    auto n = length(rewriter, split->getOperand(0), loc, borrowed);
+    if (!n) {
+      return {};
+    }
+    return lengths[value] =
+               rewriter.createOrFold<arith::SubIOp>(loc, n, split.getIndex());
+  }
+  if (auto join = value.getDefiningOp<qtensor::JoinOp>()) {
+    rewriter.setInsertionPoint(join);
+    auto left = length(rewriter, join->getOperand(0), loc, borrowed);
+    auto right = length(rewriter, join->getOperand(1), loc, borrowed);
+    if (!left || !right) {
+      return {};
+    }
+    return lengths[value] =
+               rewriter.createOrFold<arith::AddIOp>(loc, left, right);
+  }
+  auto arg = dyn_cast<BlockArgument>(value);
+  if (!arg || !borrowed) {
+    return {};
+  }
+  return lengths[value] = borrowed(arg);
+}
+
 SmallVector<unsigned> mlir::qco::getQuantumArgumentIndices(TypeRange types) {
   SmallVector<unsigned> arguments;
   for (auto [index, type] : llvm::enumerate(types)) {
-    auto tensor = dyn_cast<RankedTensorType>(type);
-    if (isa<QubitType>(type) ||
-        (tensor && isa<QubitType>(tensor.getElementType()))) {
+    if (isQubitOrTensor(type)) {
       arguments.emplace_back(index);
     }
   }
@@ -45,45 +97,54 @@ OperandRange mlir::qco::getYieldedValues(Block& block) {
   return block.getTerminator()->getOperands();
 }
 
-/// Find the quantum argument continued by a synthetic trailing call result.
-static FailureOr<unsigned> getCallArgumentForResult(func::CallOp call,
-                                                    unsigned result) {
-  if (!SymbolTable::lookupNearestSymbolFrom<func::FuncOp>(
-          call, call.getCalleeAttr())) {
-    return failure();
+BorrowedQubits::BorrowedQubits(TypeRange inputs, TypeRange outputs)
+    : count(llvm::count_if(inputs, isQubitOrTensor)) {
+  if (outputs.size() < count) {
+    return;
   }
-  auto arguments = getQuantumArgumentIndices(call.getOperandTypes());
-  if (call.getNumResults() < arguments.size()) {
-    return failure();
+  auto result = outputs.size() - count;
+  for (auto [argument, type] : llvm::enumerate(inputs)) {
+    if (isQubitOrTensor(type)) {
+      if (type == outputs[result]) {
+        pairs.emplace_back(argument, result);
+      }
+      ++result;
+    }
   }
-  const auto first = call.getNumResults() - arguments.size();
-  if (result < first || result >= call.getNumResults()) {
-    return failure();
-  }
-  const auto argument = arguments[result - first];
-  if (call.getResult(result).getType() != call.getOperand(argument).getType()) {
-    return failure();
-  }
-  return argument;
 }
 
 FailureOr<unsigned> mlir::qco::traceQubitArgument(Block& block, Value value) {
   while (true) {
     if (auto argument = dyn_cast<BlockArgument>(value)) {
       if (argument.getOwner() == &block &&
-          !getQuantumArgumentIndices(TypeRange{argument.getType()}).empty()) {
+          isQubitOrTensor(argument.getType())) {
         return argument.getArgNumber();
       }
       return failure();
     }
 
     if (auto call = value.getDefiningOp<func::CallOp>()) {
-      auto argument = getCallArgumentForResult(
-          call, cast<OpResult>(value).getResultNumber());
-      if (failed(argument)) {
+      if (!SymbolTable::lookupNearestSymbolFrom<func::FuncOp>(
+              call, call.getCalleeAttr())) {
         return failure();
       }
-      value = call.getOperand(*argument);
+      const BorrowedQubits borrowed(call.getOperandTypes(),
+                                    call.getResultTypes());
+      const auto* match = std::ranges::find(
+          borrowed.pairs, cast<OpResult>(value).getResultNumber(),
+          &BorrowedQubits::Pair::result);
+      if (match == borrowed.pairs.end()) {
+        return failure();
+      }
+      value = call.getOperand(match->argument);
+      continue;
+    }
+
+    if (auto join = value.getDefiningOp<qtensor::JoinOp>()) {
+      value = join.getRejoinedTensor();
+      if (!value) {
+        return failure();
+      }
       continue;
     }
 
@@ -98,28 +159,10 @@ FailureOr<unsigned> mlir::qco::traceQubitArgument(Block& block, Value value) {
       continue;
     }
 
-    if (auto tensor = dyn_cast<TypedValue<RankedTensorType>>(value)) {
-      qtensor::TensorIterator iterator(tensor);
-      --iterator;
-      if (iterator == std::default_sentinel || iterator.tensor() == value) {
-        return failure();
-      }
-      value = iterator.tensor();
-    } else {
-      WireIterator iterator(value);
-      --iterator;
-      if (iterator == std::default_sentinel) {
-        return failure();
-      }
-      value = iterator.qubit();
+    WireIterator iterator(value);
+    if (--iterator == std::default_sentinel) {
+      return failure();
     }
+    value = iterator.value();
   }
-}
-
-FailureOr<unsigned> mlir::qco::traceQubitArgument(func::FuncOp function,
-                                                  Value value) {
-  if (function.isDeclaration()) {
-    return failure();
-  }
-  return traceQubitArgument(function.getBody().front(), value);
 }

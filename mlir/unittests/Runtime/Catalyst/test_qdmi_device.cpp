@@ -125,10 +125,9 @@ TEST(CatalystQDMI, ValidatesProviderResultsAndRetainsBinaryParameters) {
   };
   auto context = [&] {
     auto input = expected;
-    mqt::runtime::CustomJobParameters parameters;
-    parameters[4] = std::span<const std::byte>(input);
-    auto context =
-        Context::create(device, std::move(parameters), std::nullopt, {}, 42);
+    qdmi::JobParameters parameters{.seed = 42};
+    parameters.custom[4] = std::span<const std::byte>(input);
+    auto context = Context::create(device, std::move(parameters));
     std::ranges::fill(input, std::byte{1});
     return context;
   }();
@@ -154,6 +153,7 @@ TEST(CatalystQDMI, ValidatesProviderResultsAndRetainsBinaryParameters) {
   returnedShots = "100,10 0";
   const auto counts = readout(job, 3, 2, 0, std::nullopt, false);
   EXPECT_TRUE(counts.order.empty());
+  EXPECT_EQ(counts.outcomes.size(), 1U);
   EXPECT_EQ(marginalCounts(counts, {2, 1, 0}),
             (std::map<std::string, size_t>{{"100", 2}}));
   returnedShots = "10 0,001";
@@ -263,7 +263,7 @@ TEST(CatalystQDMI, AggregateReadoutKeepsCountsAndSamplesFromOneJob) {
 TEST(CatalystQDMI, MatrixGatesShareCorrelatedTerminalReadouts) {
   constexpr size_t shots = 512;
   QDMIDevice runtime(
-      Context::create(openThreeQubitDdsimDevice(), {}, std::nullopt, {}, 42));
+      Context::create(openThreeQubitDdsimDevice(), {.seed = 42}));
   const auto wires = runtime.AllocateQubits(3);
   runtime.SetDeviceShots(shots);
   // H, S-dagger, and RX(pi/6) give P(q0 = 1) = 3/4.
@@ -353,7 +353,10 @@ TEST(CatalystQDMI, UntouchedWiresNeedNoSubmission) {
                std::runtime_error);
   runtime.Probs(view);
   EXPECT_EQ(probabilities.front(), 1);
-  runtime.ReleaseQubits(wires);
+  runtime.ReleaseQubits({wires[0]});
+  EXPECT_THROW(runtime.NamedOperation("PauliX", {}, {wires[1]}),
+               std::runtime_error);
+  runtime.ReleaseQubits({wires[1], wires[2]});
   runtime.NamedOperation("PauliX", {}, runtime.AllocateQubits(1));
 }
 
@@ -377,6 +380,27 @@ TEST(CatalystQDMI, InvalidBasisStateLeavesRecordingUsable) {
   EXPECT_EQ(probabilities, (std::vector<double>{0, 1, 0, 0, 0, 0, 0, 0}));
 }
 
+TEST(CatalystQDMI, ReusesReleasedSlotsWithFreshIds) {
+  QDMIDevice runtime(Context::create(openThreeQubitDdsimDevice()));
+  const auto pair = runtime.AllocateQubits(2);
+  const auto last = runtime.AllocateQubit();
+  EXPECT_THROW(runtime.AllocateQubit(), std::runtime_error);
+  runtime.SetDeviceShots(4);
+  runtime.NamedOperation("PauliX", {}, {pair[0]});
+  runtime.NamedOperation("CNOT", {}, {pair[0], last});
+  runtime.ReleaseQubit(pair[0]);
+  EXPECT_EQ(runtime.GetNumQubits(), 2U);
+  const auto fresh = runtime.AllocateQubit();
+  EXPECT_NE(fresh, pair[0]);
+  EXPECT_THROW(runtime.NamedOperation("PauliX", {}, {pair[0]}),
+               std::runtime_error);
+  std::vector<double> probabilities(8);
+  DataView<double, 1> view(probabilities);
+  runtime.Probs(view);
+  EXPECT_EQ(probabilities, (std::vector<double>{0, 0, 1, 0, 0, 0, 0, 0}));
+  runtime.ReleaseQubits({last, fresh, pair[1]});
+}
+
 TEST(CatalystQDMI, FactoryRetainsContextAndRejectsInvalidLifetimes) {
   auto context = Context::create(openThreeQubitDdsimDevice());
   const auto kwargs = "{'context': " + std::to_string(context->id()) + '}';
@@ -389,6 +413,9 @@ TEST(CatalystQDMI, FactoryRetainsContextAndRejectsInvalidLifetimes) {
   EXPECT_THROW(runtime->NamedOperation(
                    "RY", {std::numeric_limits<double>::quiet_NaN()}, wires),
                std::runtime_error);
+  EXPECT_THROW(
+      runtime->NamedOperation("PauliX", {}, wires, false, wires, {true}),
+      std::runtime_error);
   runtime->ReleaseQubits(wires);
   const auto replacement = runtime->AllocateQubits(1);
   EXPECT_THROW(runtime->NamedOperation("PauliX", {}, wires),

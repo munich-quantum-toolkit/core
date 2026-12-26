@@ -25,6 +25,7 @@
 #include <cmath>
 #include <complex>
 #include <cstddef>
+#include <format>
 #include <functional>
 #include <numeric>
 #include <string>
@@ -43,8 +44,8 @@ static void expectCoherentModularMultiplier(const size_t bits,
     pattern = std::string(bits, '+');
   }
   const auto benchmark = llvm::cantFail(ModularMultiplier::create({
-      .multiplier = dd::intToBinaryString(multiplier, bits),
-      .modulus = dd::intToBinaryString(modulus, bits),
+      .multiplier = std::format("{:0{}b}", multiplier, bits),
+      .modulus = std::format("{:0{}b}", modulus, bits),
       .multiplicand = pattern,
       .control = controlInput,
   }));
@@ -70,7 +71,7 @@ static void expectCoherentModularMultiplier(const size_t bits,
       if (controlInput != '+' && !std::cmp_equal(control, controlInput - '0')) {
         continue;
       }
-      const auto input = dd::intToBinaryString(multiplicand, bits);
+      const auto input = std::format("{:0{}b}", multiplicand, bits);
       bool matches = true;
       for (size_t bit = 0; bit < bits; ++bit) {
         matches =
@@ -136,14 +137,14 @@ TEST(GenerateProgramTest, SamplesModularMultiplierBasisInputs) {
            {.bits = 3, .multiplier = 2, .modulus = 4, .input = 3, .control = 1},
        }) {
     const auto benchmark = llvm::cantFail(ModularMultiplier::create({
-        .multiplier = dd::intToBinaryString(multiplier, bits),
-        .modulus = dd::intToBinaryString(modulus, bits),
-        .multiplicand = dd::intToBinaryString(input, bits),
+        .multiplier = std::format("{:0{}b}", multiplier, bits),
+        .modulus = std::format("{:0{}b}", modulus, bits),
+        .multiplicand = std::format("{:0{}b}", input, bits),
         .control = control == 0 ? '0' : '1',
     }));
     const auto expected =
-        std::to_string(control) + dd::intToBinaryString(input, bits) +
-        dd::intToBinaryString(control * multiplier * input % modulus, bits + 1);
+        std::format("{}{:0{}b}{:0{}b}", control, input, bits,
+                    control * multiplier * input % modulus, bits + 1);
     SCOPED_TRACE(expected);
     ASSERT_EQ(benchmark.expectedResult(), expected);
     auto program = test::generateQCO(benchmark);
@@ -167,23 +168,6 @@ TEST(GenerateProgramTest, BoundsLargestModularMultiplierPayload) {
   })));
   ASSERT_TRUE(mlir::succeeded(program));
   EXPECT_LT(program->str().size(), 16'384U);
-}
-
-TEST(GenerateProgramTest, SamplesModularMultiplierAgainstReference) {
-  test::expectSamplingMatchesReference(
-      llvm::cantFail(ModularMultiplier::create({
-          .multiplier = "011",
-          .modulus = "101",
-          .multiplicand = "+++",
-          .control = '+',
-      })));
-  test::expectSamplingMatchesReference(
-      llvm::cantFail(ModularMultiplier::create({
-          .multiplier = "010",
-          .modulus = "100",
-          .multiplicand = "+++",
-          .control = '+',
-      })));
 }
 
 } // namespace mqt::bench

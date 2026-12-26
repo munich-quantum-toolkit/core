@@ -18,7 +18,7 @@ from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterator
 
 _ENTRY_POINT_GROUP = "mqt.core.qdmi.manifests"
 
@@ -46,25 +46,40 @@ def _manifest_paths(entry: EntryPoint) -> list[Path]:
     return paths
 
 
-def discover_qdmi_manifests(add_manifest: Callable[[Path], None]) -> None:
-    """Stage each valid, explicitly advertised device manifest."""
+def manifest_entries() -> Iterator[tuple[EntryPoint, list[Path]]]:
+    """Yield the manifest paths advertised by each installed entry point."""
     try:
         entries = tuple(entry_points(group=_ENTRY_POINT_GROUP))
-    except Exception as error:  # ruff: ignore[blind-except]
+    except Exception as error:  # ruff: ignore[catch-exception-or-base-exception]
         warnings.warn(
             f"Skipping QDMI manifest discovery: {error}",
             RuntimeWarning,
-            stacklevel=2,
+            stacklevel=3,
         )
         return
 
     for entry in entries:
         try:
-            for path in _manifest_paths(entry):
-                add_manifest(path)
-        except Exception as error:  # ruff: ignore[blind-except]
+            paths = _manifest_paths(entry)
+        except Exception as error:  # ruff: ignore[catch-exception-or-base-exception]
             warnings.warn(
                 f"Skipping QDMI manifest entry point {entry.name!r}: {error}",
                 RuntimeWarning,
-                stacklevel=2,
+                stacklevel=3,
             )
+        else:
+            yield entry, paths
+
+
+def discover_qdmi_manifests(add_manifest: Callable[[Path], None]) -> None:
+    """Stage each valid, explicitly advertised device manifest."""
+    for entry, paths in manifest_entries():
+        for path in paths:
+            try:
+                add_manifest(path)
+            except Exception as error:  # ruff: ignore[catch-exception-or-base-exception] Keep other devices discoverable if registration fails.
+                warnings.warn(
+                    f"Skipping QDMI manifest {path.name!r} from entry point {entry.name!r}: {error}",
+                    RuntimeWarning,
+                    stacklevel=2,
+                )

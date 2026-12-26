@@ -31,7 +31,6 @@
 #include "mlir/IR/Region.h"
 #include "mlir/IR/Value.h"
 #include "mlir/Support/LLVM.h"
-#include "mlir/Support/LogicalResult.h"
 #include "mlir/Transforms/RegionUtils.h"
 
 #include "llvm/ADT/DenseMap.h"
@@ -135,7 +134,10 @@ public:
       rewriter.getContext()->getOrLoadDialect<math::MathDialect>();
       const FloatExpression angle(rewriter, loc, result);
       const auto two = FloatExpression::constant(rewriter, loc, 2.0);
-      result = (two * (angle / two).tan().atan()).getValue();
+      // Qiskit can spend seconds simplifying division of a nested sum.
+      // Multiplying by 0.5 gives the same rounded half angle.
+      const auto half = FloatExpression::constant(rewriter, loc, 0.5);
+      result = (two * (half * angle).tan().atan()).getValue();
     }
     if (offset != 0.) {
       result = rewriter.createOrFold<arith::AddFOp>(
@@ -168,10 +170,7 @@ public:
   GlobalPhaseNormalizer(RewriterBase& rewriter, Operation* entryToDrop)
       : rewriter(rewriter), entryToDrop_(entryToDrop) {}
 
-  LogicalResult run(ModuleOp moduleOp) {
-    normalizeRegion(moduleOp.getRegion());
-    return success();
-  }
+  void run(ModuleOp moduleOp) { normalizeRegion(moduleOp.getRegion()); }
 
 private:
   [[nodiscard]] std::optional<double> getConstantAngle(Value angle) {
@@ -383,34 +382,21 @@ struct NormalizeGlobalPhases final
 
 protected:
   void runOnOperation() override {
-    IRRewriter rewriter(&getContext());
-    auto moduleOp = getOperation();
-    auto entry = dropEntryPhase ? getEntryPoint(moduleOp) : nullptr;
-    if (failed(GlobalPhaseNormalizer(rewriter, entry).run(moduleOp))) {
-      signalPassFailure();
-    }
+    normalizeGlobalPhases(getOperation(), dropEntryPhase);
   }
 };
 
 } // namespace
 
-LogicalResult normalizeGlobalPhases(ModuleOp moduleOp) {
+void normalizeGlobalPhases(ModuleOp moduleOp, bool dropEntryPhase) {
   IRRewriter rewriter(moduleOp.getContext());
-  return normalizeGlobalPhases(moduleOp, rewriter);
+  normalizeGlobalPhases(moduleOp, rewriter, dropEntryPhase);
 }
 
-LogicalResult normalizeGlobalPhases(ModuleOp moduleOp, RewriterBase& rewriter) {
-  return GlobalPhaseNormalizer(rewriter, nullptr).run(moduleOp);
-}
-
-LogicalResult normalizeAndDropEntryPhase(ModuleOp moduleOp) {
-  IRRewriter rewriter(moduleOp.getContext());
-  return normalizeAndDropEntryPhase(moduleOp, rewriter);
-}
-
-LogicalResult normalizeAndDropEntryPhase(ModuleOp moduleOp,
-                                         RewriterBase& rewriter) {
-  return GlobalPhaseNormalizer(rewriter, getEntryPoint(moduleOp)).run(moduleOp);
+void normalizeGlobalPhases(ModuleOp moduleOp, RewriterBase& rewriter,
+                           bool dropEntryPhase) {
+  auto entry = dropEntryPhase ? getEntryPoint(moduleOp) : nullptr;
+  GlobalPhaseNormalizer(rewriter, entry).run(moduleOp);
 }
 
 } // namespace mlir::mqt

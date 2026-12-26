@@ -10,8 +10,8 @@
 
 #include "mqt/Dialect/QIR/Execution/Runtime/QIR.h"
 
+#include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
-#include "mqt/Dialect/QCO/Utils/DDAdapter.h"
 #include "mqt/Dialect/QIR/Execution/Runtime/Runtime.h"
 
 #include "llvm/ADT/SmallVector.h"
@@ -96,62 +96,47 @@ static auto applyGateMatrix(const std::array<double, NumParams>& parameters,
     }
   }
   requireSuccess(runtime.apply(
-      mlir::qco::getStandardGateMatrix<GateOp>(parameters), controls, targets));
+      mlir::qco::getStandardGateMatrix<GateOp>(parameters).entries(), controls,
+      targets));
 }
 
-template <typename GateOp, size_t NumTargets, typename... Args>
-static auto applyGate(Args... args) -> void {
-  auto parameters = qir::packOfType<double>(args...);
-  auto qubits = qir::packOfType<Qubit*>(args...);
-  static_assert(parameters.size() + qubits.size() == sizeof...(Args),
-                "Parameters must precede the gate's qubits");
-  static_assert(qubits.size() >= NumTargets,
-                "Not enough qubits provided for the gate");
-  const auto numControls = qubits.size() - NumTargets;
-  applyGateMatrix<GateOp>(
-      parameters, std::span<Qubit* const>{qubits.data(), numControls},
-      std::span<Qubit* const>{qubits.data() + numControls, NumTargets});
-}
-
-template <typename GateOp>
-static auto applyControlled(Array* controlArray, Qubit* target) -> void {
-  const auto controls = controlsFromArray(controlArray);
-  const std::array targets{target};
-  applyGateMatrix<GateOp>(std::array<double, 0>{}, controls, targets);
-}
-
-template <typename GateOp, size_t NumParams, size_t NumTargets>
-static auto applyControlledTuple(Array* controls, Tuple* tuple) -> void {
+template <typename Args> static Args readTuple(Tuple* tuple) {
+  static_assert(std::is_standard_layout_v<Args> &&
+                std::is_trivially_copyable_v<Args>);
   if (tuple == nullptr) {
     fail("QIR generic controlled argument tuple must not be null");
   }
-  const auto validateSize = [&](const std::size_t expected) {
-    if (std::cmp_not_equal(getTupleHeader(tuple)->size, expected)) {
-      fail("QIR generic controlled argument tuple has an invalid size");
-    }
-  };
+  if (std::cmp_not_equal(getTupleHeader(tuple)->size, sizeof(Args))) {
+    fail("QIR generic controlled argument tuple has an invalid size");
+  }
+  Args args;
+  std::memcpy(&args, tuple, sizeof(Args));
+  return args;
+}
 
-  if constexpr (NumParams == 0) {
-    struct Args {
-      std::array<Qubit*, NumTargets> targets{};
+/// QIR passes a single unparameterized target directly. All other generic
+/// controlled gates receive a tuple with parameters before targets.
+template <size_t NumTargets, size_t NumParams>
+using ControlledArguments =
+    std::conditional_t<NumTargets == 1 && NumParams == 0, Qubit*, Tuple*>;
+
+template <typename GateOp, size_t NumParams, size_t NumTargets>
+static void
+applyControlledGate(Array* controls,
+                    ControlledArguments<NumTargets, NumParams> args) {
+  using Targets = std::array<Qubit*, NumTargets>;
+  if constexpr (NumParams != 0) {
+    struct Arguments {
+      std::array<double, NumParams> parameters;
+      Targets targets;
     };
-    static_assert(std::is_standard_layout_v<Args>);
-    validateSize(sizeof(Args));
-    Args args;
-    std::memcpy(&args, tuple, sizeof(Args));
-    const auto controlList = controlsFromArray(controls);
-    applyGateMatrix<GateOp>(std::array<double, 0>{}, controlList, args.targets);
+    const auto [parameters, targets] = readTuple<Arguments>(args);
+    applyGateMatrix<GateOp>(parameters, controlsFromArray(controls), targets);
+  } else if constexpr (NumTargets == 1) {
+    applyGateMatrix<GateOp, 0>({}, controlsFromArray(controls), Targets{args});
   } else {
-    struct Args {
-      std::array<double, NumParams> parameters{};
-      std::array<Qubit*, NumTargets> targets{};
-    };
-    static_assert(std::is_standard_layout_v<Args>);
-    validateSize(sizeof(Args));
-    Args args;
-    std::memcpy(&args, tuple, sizeof(Args));
-    const auto controlList = controlsFromArray(controls);
-    applyGateMatrix<GateOp>(args.parameters, controlList, args.targets);
+    const auto targets = readTuple<Targets>(args);
+    applyGateMatrix<GateOp, 0>({}, controlsFromArray(controls), targets);
   }
 }
 
@@ -335,182 +320,62 @@ void __quantum__rt__qubit_release(Qubit* qubit) noexcept {
 }
 
 // QUANTUM INSTRUCTION SET
-#define MQT_QIR_DEFINE_1_0(KEY, NAME, SUFFIX)                                  \
-  void __quantum__qis__##NAME##__##SUFFIX(Qubit* target) noexcept {            \
-    applyGate<mlir::qco::KEY##Op, 1>(target);                                  \
+#define MQT_QIR_PARAMS_0
+#define MQT_QIR_PARAMS_1 double p0,
+#define MQT_QIR_PARAMS_2 double p0, double p1,
+#define MQT_QIR_PARAMS_3 double p0, double p1, double p2,
+#define MQT_QIR_PARAM_NAMES_0
+#define MQT_QIR_PARAM_NAMES_1 p0
+#define MQT_QIR_PARAM_NAMES_2 p0, p1
+#define MQT_QIR_PARAM_NAMES_3 p0, p1, p2
+#define MQT_QIR_TARGETS_1 Qubit* t0
+#define MQT_QIR_TARGETS_2 Qubit *t0, Qubit *t1
+#define MQT_QIR_TARGETS_3 Qubit *t0, Qubit *t1, Qubit *t2
+#define MQT_QIR_TARGET_NAMES_1 t0
+#define MQT_QIR_TARGET_NAMES_2 t0, t1
+#define MQT_QIR_TARGET_NAMES_3 t0, t1, t2
+#define MQT_QIR_DEFINE(OP, NAME, SUFFIX, CTL_SUFFIX, TARGETS, PARAMS,          \
+                       PARAM_DECLS, PARAM_NAMES, TARGET_DECLS, TARGET_NAMES)   \
+  void __quantum__qis__##NAME##__##SUFFIX(PARAM_DECLS TARGET_DECLS) noexcept { \
+    applyGateMatrix<OP, PARAMS>({PARAM_NAMES}, {}, std::array{TARGET_NAMES});  \
   }                                                                            \
-  void __quantum__qis__c##NAME##__##SUFFIX(Qubit* control,                     \
-                                           Qubit* target) noexcept {           \
-    applyGate<mlir::qco::KEY##Op, 1>(control, target);                         \
+  void __quantum__qis__c##NAME##__##SUFFIX(PARAM_DECLS Qubit* c0,              \
+                                           TARGET_DECLS) noexcept {            \
+    applyGateMatrix<OP, PARAMS>({PARAM_NAMES}, std::array{c0},                 \
+                                std::array{TARGET_NAMES});                     \
   }                                                                            \
-  void __quantum__qis__cc##NAME##__##SUFFIX(Qubit* control0, Qubit* control1,  \
-                                            Qubit* target) noexcept {          \
-    applyGate<mlir::qco::KEY##Op, 1>(control0, control1, target);              \
-  }
-#define MQT_QIR_DEFINE_1_1(KEY, NAME, SUFFIX)                                  \
-  void __quantum__qis__##NAME##__##SUFFIX(double p0, Qubit* target) noexcept { \
-    applyGate<mlir::qco::KEY##Op, 1>(p0, target);                              \
+  void __quantum__qis__cc##NAME##__##SUFFIX(PARAM_DECLS Qubit* c0, Qubit* c1,  \
+                                            TARGET_DECLS) noexcept {           \
+    applyGateMatrix<OP, PARAMS>({PARAM_NAMES}, std::array{c0, c1},             \
+                                std::array{TARGET_NAMES});                     \
   }                                                                            \
-  void __quantum__qis__c##NAME##__##SUFFIX(double p0, Qubit* control,          \
-                                           Qubit* target) noexcept {           \
-    applyGate<mlir::qco::KEY##Op, 1>(p0, control, target);                     \
-  }                                                                            \
-  void __quantum__qis__cc##NAME##__##SUFFIX(                                   \
-      double p0, Qubit* control0, Qubit* control1, Qubit* target) noexcept {   \
-    applyGate<mlir::qco::KEY##Op, 1>(p0, control0, control1, target);          \
-  }
-#define MQT_QIR_DEFINE_1_2(KEY, NAME, SUFFIX)                                  \
-  void __quantum__qis__##NAME##__##SUFFIX(double p0, double p1,                \
-                                          Qubit* target) noexcept {            \
-    applyGate<mlir::qco::KEY##Op, 1>(p0, p1, target);                          \
-  }                                                                            \
-  void __quantum__qis__c##NAME##__##SUFFIX(                                    \
-      double p0, double p1, Qubit* control, Qubit* target) noexcept {          \
-    applyGate<mlir::qco::KEY##Op, 1>(p0, p1, control, target);                 \
-  }                                                                            \
-  void __quantum__qis__cc##NAME##__##SUFFIX(double p0, double p1,              \
-                                            Qubit* control0, Qubit* control1,  \
-                                            Qubit* target) noexcept {          \
-    applyGate<mlir::qco::KEY##Op, 1>(p0, p1, control0, control1, target);      \
-  }
-#define MQT_QIR_DEFINE_1_3(KEY, NAME, SUFFIX)                                  \
-  void __quantum__qis__##NAME##__##SUFFIX(double p0, double p1, double p2,     \
-                                          Qubit* target) noexcept {            \
-    applyGate<mlir::qco::KEY##Op, 1>(p0, p1, p2, target);                      \
-  }                                                                            \
-  void __quantum__qis__c##NAME##__##SUFFIX(double p0, double p1, double p2,    \
-                                           Qubit* control,                     \
-                                           Qubit* target) noexcept {           \
-    applyGate<mlir::qco::KEY##Op, 1>(p0, p1, p2, control, target);             \
-  }                                                                            \
-  void __quantum__qis__cc##NAME##__##SUFFIX(double p0, double p1, double p2,   \
-                                            Qubit* control0, Qubit* control1,  \
-                                            Qubit* target) noexcept {          \
-    applyGate<mlir::qco::KEY##Op, 1>(p0, p1, p2, control0, control1, target);  \
-  }
-#define MQT_QIR_DEFINE_2_0(KEY, NAME, SUFFIX)                                  \
-  void __quantum__qis__##NAME##__##SUFFIX(Qubit* target0,                      \
-                                          Qubit* target1) noexcept {           \
-    applyGate<mlir::qco::KEY##Op, 2>(target0, target1);                        \
-  }                                                                            \
-  void __quantum__qis__c##NAME##__##SUFFIX(Qubit* control, Qubit* target0,     \
-                                           Qubit* target1) noexcept {          \
-    applyGate<mlir::qco::KEY##Op, 2>(control, target0, target1);               \
-  }                                                                            \
-  void __quantum__qis__cc##NAME##__##SUFFIX(Qubit* control0, Qubit* control1,  \
-                                            Qubit* target0,                    \
-                                            Qubit* target1) noexcept {         \
-    applyGate<mlir::qco::KEY##Op, 2>(control0, control1, target0, target1);    \
-  }
-#define MQT_QIR_DEFINE_2_1(KEY, NAME, SUFFIX)                                  \
-  void __quantum__qis__##NAME##__##SUFFIX(double p0, Qubit* target0,           \
-                                          Qubit* target1) noexcept {           \
-    applyGate<mlir::qco::KEY##Op, 2>(p0, target0, target1);                    \
-  }                                                                            \
-  void __quantum__qis__c##NAME##__##SUFFIX(                                    \
-      double p0, Qubit* control, Qubit* target0, Qubit* target1) noexcept {    \
-    applyGate<mlir::qco::KEY##Op, 2>(p0, control, target0, target1);           \
-  }                                                                            \
-  void __quantum__qis__cc##NAME##__##SUFFIX(double p0, Qubit* control0,        \
-                                            Qubit* control1, Qubit* target0,   \
-                                            Qubit* target1) noexcept {         \
-    applyGate<mlir::qco::KEY##Op, 2>(p0, control0, control1, target0,          \
-                                     target1);                                 \
-  }
-#define MQT_QIR_DEFINE_2_2(KEY, NAME, SUFFIX)                                  \
-  void __quantum__qis__##NAME##__##SUFFIX(                                     \
-      double p0, double p1, Qubit* target0, Qubit* target1) noexcept {         \
-    applyGate<mlir::qco::KEY##Op, 2>(p0, p1, target0, target1);                \
-  }                                                                            \
-  void __quantum__qis__c##NAME##__##SUFFIX(double p0, double p1,               \
-                                           Qubit* control, Qubit* target0,     \
-                                           Qubit* target1) noexcept {          \
-    applyGate<mlir::qco::KEY##Op, 2>(p0, p1, control, target0, target1);       \
-  }                                                                            \
-  void __quantum__qis__cc##NAME##__##SUFFIX(                                   \
-      double p0, double p1, Qubit* control0, Qubit* control1, Qubit* target0,  \
-      Qubit* target1) noexcept {                                               \
-    applyGate<mlir::qco::KEY##Op, 2>(p0, p1, control0, control1, target0,      \
-                                     target1);                                 \
-  }
-#define MQT_QIR_DEFINE_3_0(KEY, NAME, SUFFIX)                                  \
-  void __quantum__qis__##NAME##__##SUFFIX(Qubit* target0, Qubit* target1,      \
-                                          Qubit* target2) noexcept {           \
-    applyGate<mlir::qco::KEY##Op, 3>(target0, target1, target2);               \
-  }                                                                            \
-  void __quantum__qis__c##NAME##__##SUFFIX(Qubit* control, Qubit* target0,     \
-                                           Qubit* target1,                     \
-                                           Qubit* target2) noexcept {          \
-    applyGate<mlir::qco::KEY##Op, 3>(control, target0, target1, target2);      \
-  }                                                                            \
-  void __quantum__qis__cc##NAME##__##SUFFIX(Qubit* control0, Qubit* control1,  \
-                                            Qubit* target0, Qubit* target1,    \
-                                            Qubit* target2) noexcept {         \
-    applyGate<mlir::qco::KEY##Op, 3>(control0, control1, target0, target1,     \
-                                     target2);                                 \
-  }
-#define MQT_QIR_DEFINE_CTL_1_0(KEY, NAME, CTL_SUFFIX)                          \
-  void __quantum__qis__##NAME##__##CTL_SUFFIX(Array* controls,                 \
-                                              Qubit* target) noexcept {        \
-    applyControlled<mlir::qco::KEY##Op>(controls, target);                     \
-  }
-#define MQT_QIR_DEFINE_CTL_1_1(KEY, NAME, CTL_SUFFIX)                          \
-  void __quantum__qis__##NAME##__##CTL_SUFFIX(Array* controls,                 \
-                                              Tuple* args) noexcept {          \
-    applyControlledTuple<mlir::qco::KEY##Op, 1, 1>(controls, args);            \
-  }
-#define MQT_QIR_DEFINE_CTL_1_2(KEY, NAME, CTL_SUFFIX)                          \
-  void __quantum__qis__##NAME##__##CTL_SUFFIX(Array* controls,                 \
-                                              Tuple* args) noexcept {          \
-    applyControlledTuple<mlir::qco::KEY##Op, 2, 1>(controls, args);            \
-  }
-#define MQT_QIR_DEFINE_CTL_1_3(KEY, NAME, CTL_SUFFIX)                          \
-  void __quantum__qis__##NAME##__##CTL_SUFFIX(Array* controls,                 \
-                                              Tuple* args) noexcept {          \
-    applyControlledTuple<mlir::qco::KEY##Op, 3, 1>(controls, args);            \
-  }
-#define MQT_QIR_DEFINE_CTL_2_0(KEY, NAME, CTL_SUFFIX)                          \
-  void __quantum__qis__##NAME##__##CTL_SUFFIX(Array* controls,                 \
-                                              Tuple* args) noexcept {          \
-    applyControlledTuple<mlir::qco::KEY##Op, 0, 2>(controls, args);            \
-  }
-#define MQT_QIR_DEFINE_CTL_2_1(KEY, NAME, CTL_SUFFIX)                          \
-  void __quantum__qis__##NAME##__##CTL_SUFFIX(Array* controls,                 \
-                                              Tuple* args) noexcept {          \
-    applyControlledTuple<mlir::qco::KEY##Op, 1, 2>(controls, args);            \
-  }
-#define MQT_QIR_DEFINE_CTL_2_2(KEY, NAME, CTL_SUFFIX)                          \
-  void __quantum__qis__##NAME##__##CTL_SUFFIX(Array* controls,                 \
-                                              Tuple* args) noexcept {          \
-    applyControlledTuple<mlir::qco::KEY##Op, 2, 2>(controls, args);            \
-  }
-#define MQT_QIR_DEFINE_CTL_3_0(KEY, NAME, CTL_SUFFIX)                          \
-  void __quantum__qis__##NAME##__##CTL_SUFFIX(Array* controls,                 \
-                                              Tuple* args) noexcept {          \
-    applyControlledTuple<mlir::qco::KEY##Op, 0, 3>(controls, args);            \
+  void __quantum__qis__##NAME##__##CTL_SUFFIX(                                 \
+      Array* controls, ControlledArguments<TARGETS, PARAMS> args) noexcept {   \
+    applyControlledGate<OP, PARAMS, TARGETS>(controls, args);                  \
   }
 
 #define MQT_GATE(KEY, NAME, GETTER, TARGETS, PARAMS, SUFFIX, CTL_SUFFIX)       \
-  MQT_QIR_DEFINE_##TARGETS##_##PARAMS(KEY, NAME, SUFFIX)                       \
-      MQT_QIR_DEFINE_CTL_##TARGETS##_##PARAMS(KEY, NAME, CTL_SUFFIX)
+  MQT_QIR_DEFINE(mlir::qco::KEY##Op, NAME, SUFFIX, CTL_SUFFIX, TARGETS,        \
+                 PARAMS, MQT_QIR_PARAMS_##PARAMS,                              \
+                 MQT_QIR_PARAM_NAMES_##PARAMS, MQT_QIR_TARGETS_##TARGETS,      \
+                 MQT_QIR_TARGET_NAMES_##TARGETS)
 #include "mqt/Conversion/GateTable.def"
 
-#undef MQT_QIR_DEFINE_1_0
-#undef MQT_QIR_DEFINE_1_1
-#undef MQT_QIR_DEFINE_1_2
-#undef MQT_QIR_DEFINE_1_3
-#undef MQT_QIR_DEFINE_2_0
-#undef MQT_QIR_DEFINE_2_1
-#undef MQT_QIR_DEFINE_2_2
-#undef MQT_QIR_DEFINE_3_0
-#undef MQT_QIR_DEFINE_CTL_1_0
-#undef MQT_QIR_DEFINE_CTL_1_1
-#undef MQT_QIR_DEFINE_CTL_1_2
-#undef MQT_QIR_DEFINE_CTL_1_3
-#undef MQT_QIR_DEFINE_CTL_2_0
-#undef MQT_QIR_DEFINE_CTL_2_1
-#undef MQT_QIR_DEFINE_CTL_2_2
-#undef MQT_QIR_DEFINE_CTL_3_0
+#undef MQT_QIR_DEFINE
+#undef MQT_QIR_PARAMS_0
+#undef MQT_QIR_PARAMS_1
+#undef MQT_QIR_PARAMS_2
+#undef MQT_QIR_PARAMS_3
+#undef MQT_QIR_PARAM_NAMES_0
+#undef MQT_QIR_PARAM_NAMES_1
+#undef MQT_QIR_PARAM_NAMES_2
+#undef MQT_QIR_PARAM_NAMES_3
+#undef MQT_QIR_TARGETS_1
+#undef MQT_QIR_TARGETS_2
+#undef MQT_QIR_TARGETS_3
+#undef MQT_QIR_TARGET_NAMES_1
+#undef MQT_QIR_TARGET_NAMES_2
+#undef MQT_QIR_TARGET_NAMES_3
 
 void __quantum__qis__gphase__body(const double phase) noexcept {
   qir::Runtime::getInstance().applyGlobalPhase(phase);
@@ -543,9 +408,9 @@ void __quantum__rt__write_result(bool value, Result* result) noexcept {
 void __quantum__rt__result_record_output(Result* result,
                                          const char* label) noexcept {
   auto& runtime = qir::Runtime::getInstance();
-  const auto* value = requireValue(runtime.deref(result));
-  runtime.outputResult(value->r, label);
-  runtime.appendMeasurementBit(value->r, value->deferredWire);
+  const auto value = *requireValue(runtime.deref(result));
+  runtime.outputResult(value.r, label);
+  runtime.appendMeasurementBit(value.r, value.deferredWire);
 }
 
 void __quantum__rt__bool_record_output(bool value, const char* label) noexcept {

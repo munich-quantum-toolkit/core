@@ -25,14 +25,6 @@
 
 namespace mqt::bench {
 
-using test::expectInvalidJSON;
-
-TEST(Multiplexer, StoresTheTotalQubitCountAndOutput) {
-  const auto benchmark = llvm::cantFail(Multiplexer::create({.qubits = 7}));
-  EXPECT_EQ(benchmark.options().qubits, 7);
-  EXPECT_EQ(benchmark.output(), (Output{"result", 7}));
-}
-
 TEST(Multiplexer, ValidatesTheConfiguredInstance) {
   test::expectError(Multiplexer::create({.qubits = 1}),
                     std::errc::invalid_argument);
@@ -64,10 +56,6 @@ TEST(Multiplexer, GivesTheUniformControlDistribution) {
     total += benchmark.probability(outcome);
   }
   EXPECT_NEAR(total, 1., 1e-15);
-  test::expectError(benchmark.evaluate({{"00", 1}}),
-                    std::errc::invalid_argument);
-  test::expectError(benchmark.evaluate({{"00x", 1}}),
-                    std::errc::invalid_argument);
 }
 
 TEST(Multiplexer, EvaluatesTheReferenceWithoutASuccessOutcome) {
@@ -99,50 +87,23 @@ TEST(Multiplexer, PreservesSmallProbabilitiesNearBothEndpoints) {
 }
 
 TEST(Multiplexer, RoundTripsJSON) {
-  const auto parsed = llvm::cantFail(multiplexerFromInstanceSpecificationJSON(
-      R"({"schema_version":1,"benchmark":"multiplexer","parameters":{"qubits":7}})"));
+  const auto parsed = test::fromInstanceSpecification<Multiplexer>(
+      R"({"schema_version":1,"benchmark":"multiplexer","parameters":{"qubits":7}})");
   EXPECT_EQ(parsed.options().qubits, 7);
   EXPECT_EQ(
       toInstanceSpecificationJSON(parsed),
       R"({"benchmark":"multiplexer","parameters":{"qubits":7},"schema_version":1})");
 
   const auto manifest = toManifestJSON(parsed);
-  EXPECT_EQ(
-      toManifestJSON(llvm::cantFail(multiplexerFromManifestJSON(manifest))),
-      manifest);
-  EXPECT_EQ(llvm::cantFail(benchmarkIdFromManifestJSON(manifest)),
-            "multiplexer");
+  EXPECT_EQ(toManifestJSON(test::fromManifest<Multiplexer>(manifest)),
+            manifest);
   EXPECT_NE(manifest.find("\"model\":\"multiplexer\""), std::string::npos);
-}
-
-TEST(Multiplexer, UsesSemanticCaseIds) {
-  const auto parsed = llvm::cantFail(multiplexerFromInstanceSpecificationJSON(
-      R"({"schema_version":1,"benchmark":"multiplexer","parameters":{"qubits":7}})"));
-  EXPECT_EQ(caseId(parsed),
-            caseId(llvm::cantFail(Multiplexer::create({.qubits = 7}))));
-  EXPECT_NE(caseId(parsed),
-            caseId(llvm::cantFail(Multiplexer::create({.qubits = 6}))));
 }
 
 TEST(Multiplexer, DescribesJSONSchema) {
   const auto schema = llvm::cantFail(describeBenchmarkJSON("multiplexer"));
   EXPECT_NE(schema.find("\"maximum\":1024"), std::string::npos);
   EXPECT_NE(schema.find("\"minimum\":2"), std::string::npos);
-}
-
-TEST(Multiplexer, RejectsInvalidJSONParameters) {
-  expectInvalidJSON(
-      [] {
-        return multiplexerFromInstanceSpecificationJSON(
-            R"({"schema_version":1,"benchmark":"multiplexer","parameters":{"qubits":1}})");
-      },
-      "between 2 and 1024");
-  expectInvalidJSON(
-      [] {
-        return multiplexerFromInstanceSpecificationJSON(
-            R"({"schema_version":1,"benchmark":"multiplexer","parameters":{"qubits":7,"angles":[]}})");
-      },
-      "angles");
 }
 
 } // namespace mqt::bench

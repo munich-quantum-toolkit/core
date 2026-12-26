@@ -11,7 +11,6 @@
 #pragma once
 
 #include "bench/Evaluation.hpp"
-#include "bench/mqt_core_bench_export.h"
 
 #include "llvm/Support/Error.h"
 
@@ -24,11 +23,11 @@ namespace mqt::bench {
 /// The circuit teleports the fixed \f$|+\rangle\f$ state and measures Bob's
 /// qubit in the \f$X\f$ basis.
 /// The one-bit result is zero on success; Alice's measurements stay internal.
-class MQT_CORE_BENCH_EXPORT Teleportation final {
+class Teleportation final {
 public:
   Teleportation();
 
-  [[nodiscard]] const Output& output() const noexcept;
+  [[nodiscard]] const Output& output() const noexcept { return output_; }
   /// Return the ideal probability of a big-endian logical outcome.
   ///
   /// Requires a binary outcome of output().width bits.

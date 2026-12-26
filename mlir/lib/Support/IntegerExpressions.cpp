@@ -102,6 +102,77 @@ struct ExpandIntegerOperation final : RewritePattern {
 
 } // namespace
 
+Value mlir::mqt::buildRotation(OpBuilder& builder, Location location,
+                               Value value, Value distance, bool left) {
+  builder.getContext()->getOrLoadDialect<LLVM::LLVMDialect>();
+  if (left) {
+    return LLVM::FshlOp::create(builder, location, value, value, distance);
+  }
+  return LLVM::FshrOp::create(builder, location, value, value, distance);
+}
+
+/// Zero-extend or truncate an unsigned integer to @p width bits.
+static Value resize(OpBuilder& builder, Location location, Value value,
+                    unsigned width) {
+  const auto source = cast<IntegerType>(value.getType()).getWidth();
+  auto type = builder.getIntegerType(width);
+  if (source < width) {
+    return arith::ExtUIOp::create(builder, location, type, value);
+  }
+  if (source > width) {
+    return arith::TruncIOp::create(builder, location, type, value);
+  }
+  return value;
+}
+
+Value mlir::mqt::buildPackedBits(OpBuilder& builder, Location location,
+                                 ArrayRef<Value> bits) {
+  if (bits.empty()) {
+    return {};
+  }
+  const auto width = static_cast<unsigned>(bits.size());
+  auto type = builder.getIntegerType(width);
+  if (width == 1) {
+    return bits.front();
+  }
+  // Balance the OR tree so that packing a register adds only logarithmic
+  // depth to the enclosing classical expression.
+  const auto low = width / 2;
+  auto lowPart =
+      resize(builder, location,
+             buildPackedBits(builder, location, bits.take_front(low)), width);
+  auto highPart =
+      resize(builder, location,
+             buildPackedBits(builder, location, bits.drop_front(low)), width);
+  auto shift = arith::ConstantIntOp::create(builder, location, type, low);
+  auto shifted = arith::ShLIOp::create(builder, location, highPart, shift);
+  return arith::OrIOp::create(builder, location, lowPart, shifted);
+}
+
+void mlir::mqt::buildSplitBits(OpBuilder& builder, Location location,
+                               Value value, SmallVectorImpl<Value>& bits) {
+  const auto width = cast<IntegerType>(value.getType()).getWidth();
+  if (width <= 64) {
+    for (unsigned ordinal = 0; ordinal < width; ++ordinal) {
+      auto shift = arith::ConstantIntOp::create(builder, location,
+                                                value.getType(), ordinal);
+      auto shifted =
+          arith::ShRUIOp::create(builder, location, value, shift).getResult();
+      bits.push_back(resize(builder, location, shifted, 1));
+    }
+    return;
+  }
+  // Halving keeps constants at most 64 bits wide below the top.
+  const auto low = width / 2;
+  buildSplitBits(builder, location, resize(builder, location, value, low),
+                 bits);
+  auto shift =
+      arith::ConstantIntOp::create(builder, location, value.getType(), low);
+  auto high = arith::ShRUIOp::create(builder, location, value, shift);
+  buildSplitBits(builder, location,
+                 resize(builder, location, high, width - low), bits);
+}
+
 void mlir::mqt::populateIntegerExpansionPatterns(RewritePatternSet& patterns) {
   patterns.add<ExpandIntegerOperation>(patterns.getContext());
 }

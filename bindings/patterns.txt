@@ -1,5 +1,3 @@
-mqt\.core\.mlir\._generate_benchmark$:
-
 mqt\.core\.mlir\.(?:QC|QCO)Program\.bind_parameters$:
     \from collections.abc import Mapping, Sequence
     \from typing import Any, Self, SupportsFloat
@@ -27,6 +25,13 @@ mqt\.core\.mlir\.JeffProgram\.from_segments$:
 
 mqt\.core\.mlir\.JeffProgram\.to_segment_views$:
     def to_segment_views(self) -> list[memoryview]:
+        \doc
+
+mqt\.core\.qdmi\.builtin_driver\.open_device$:
+    \from typing import Unpack
+    \from mqt.core.typing import QDMISessionParameters
+    \import mqt.core.qdmi
+    def open_device(device_id: str, **session_parameters: Unpack[QDMISessionParameters]) -> mqt.core.qdmi.Device:
         \doc
 
 mqt\.core\.qdmi\.(?:Job|Device|Device\.Site)\.query_custom_property$:
@@ -117,48 +122,6 @@ mqt\.core\.qdmi\.Device\.Operation\.query_custom_property$:
     ) -> str | bool | int | float | bytes | None:
         \doc
 
-mqt\.core\.mlir\.CompilerTarget\.__init__$:
-    \from collections.abc import Sequence
-    \from typing import overload
-    @overload
-    def __init__(
-        self,
-        num_sites: int,
-        *,
-        connectivity: CompilerTarget.Connectivity,
-        native_operations: CompilerTarget.NativeOperations,
-        duration_unit: CompilerTarget.DurationUnit | None = None,
-    ) -> None: ...
-    @overload
-    def __init__(
-        self,
-        name: str,
-        num_sites: int,
-        *,
-        connectivity: CompilerTarget.Connectivity,
-        native_operations: CompilerTarget.NativeOperations,
-        duration_unit: CompilerTarget.DurationUnit | None = None,
-    ) -> None: ...
-    @overload
-    def __init__(
-        self,
-        sites: Sequence[CompilerTarget.Site],
-        *,
-        connectivity: CompilerTarget.Connectivity,
-        native_operations: CompilerTarget.NativeOperations,
-        duration_unit: CompilerTarget.DurationUnit | None = None,
-    ) -> None: ...
-    @overload
-    def __init__(
-        self,
-        name: str,
-        sites: Sequence[CompilerTarget.Site],
-        *,
-        connectivity: CompilerTarget.Connectivity,
-        native_operations: CompilerTarget.NativeOperations,
-        duration_unit: CompilerTarget.DurationUnit | None = None,
-    ) -> None: ...
-
 mqt\.core\.mlir\.CompilerTarget\.OperationCapability\.__init__$:
     \from collections.abc import Sequence
     def __init__(
@@ -182,30 +145,47 @@ mqt\.core\.mlir\.CompilerTarget\.from_device$:
     def from_device(device: Device) -> CompilerTarget:
         \doc
 
-mqt\.core\.mlir\.CompilerTarget\.from_device_id$:
-    \from collections.abc import Mapping
-    @staticmethod
-    def from_device_id(device_id: str, *, driver_path: str | os.PathLike[str] | None = None, token: str | None = None, auth_file: str | os.PathLike[str] | None = None, auth_url: str | None = None, username: str | None = None, password: str | None = None, project_id: str | None = None, custom_parameters: Mapping[mqt.core.qdmi.CustomSessionParameter, str] | None = None) -> CompilerTarget:
-        \doc
-
 mqt\.core\.mlir\.__prefix__$:
+    \from mqt.core.typing import QDMISessionParameters, QDMIJobParameters
     \from typing import TypeAlias, TypedDict, Unpack
     \from typing_extensions import TypeVar
-    _CompilerInput: TypeAlias = str | os.PathLike[str] | qiskit.circuit.QuantumCircuit | QCProgram | QCOProgram | JeffProgram | OpenQASMProgram
+    _CompilerInput: TypeAlias = str | bytes | os.PathLike[str] | qiskit.circuit.QuantumCircuit | QCProgram | QCOProgram | JeffProgram | OpenQASMProgram | QIRProgram
     _CompilerTarget: TypeAlias = CompilerTarget | TargetEnvironment | qiskit.providers.BackendV2 | qiskit.transpiler.Target | mqt.core.qdmi.Device | str
     _CompilerOutput: TypeAlias = qiskit.circuit.QuantumCircuit | QCProgram | QCOProgram | JeffProgram | OpenQASMProgram | QIRProgram | IQMJSONProgram
-    _ProgramT = TypeVar("_ProgramT", qiskit.circuit.QuantumCircuit, QCProgram, QCOProgram, JeffProgram, OpenQASMProgram)
-    _CompilerInputT = TypeVar("_CompilerInputT", str, os.PathLike[str], qiskit.circuit.QuantumCircuit, QCProgram, QCOProgram, JeffProgram, OpenQASMProgram)
+    _ProgramT = TypeVar("_ProgramT", qiskit.circuit.QuantumCircuit, QCProgram, QCOProgram, JeffProgram, OpenQASMProgram, QIRProgram)
+    _CompilerInputT = TypeVar("_CompilerInputT", str, bytes, os.PathLike[str], qiskit.circuit.QuantumCircuit, QCProgram, QCOProgram, JeffProgram, OpenQASMProgram, QIRProgram)
     _SourceT = TypeVar("_SourceT", str, os.PathLike[str])
     _TargetResult: TypeAlias = _CompilerOutput | CompiledProgram
     _TargetResultT_co = TypeVar("_TargetResultT_co", bound=_TargetResult, default=_TargetResult, covariant=True)
 
     class _CompileOptions(TypedDict, total=False, closed=True):
+        session_parameters: QDMISessionParameters | None
         copy: bool
-        qco_pipeline: str
+        qco_pipeline: str | None
         options: CompilationOptions | None
         ignore_input_layout: bool
         include_output_layout: bool
+
+    class _VerifyOptions(TypedDict, total=False, closed=True):
+        method: VerificationMethod
+        relation: VerificationRelation
+        tolerance: float
+        zero_inputs: Sequence[int]
+        observed_outputs: Sequence[tuple[int, int]]
+        max_simulation_samples: int
+        workers: int
+        max_steps: int
+        max_call_depth: int
+        max_qubits: int
+        max_zx_rewrites: int
+
+mqt\.core\.mlir\.verify$:
+    def verify(before: _CompilerInput, after: _CompilerInput, **kwargs: Unpack[_VerifyOptions]) -> VerificationResult:
+        \doc
+
+mqt\.core\.mlir\.\w+Program\.verify$:
+    def verify(self, after: _CompilerInput, **kwargs: Unpack[_VerifyOptions]) -> VerificationResult:
+        \doc
 
 mqt\.core\.mlir\.PayloadSpecification\.__init__$:
     def __new__(
@@ -371,6 +351,14 @@ mqt\.core\.mlir\.compile_program$:
     ) -> CompiledProgram: ...
     @overload
     def compile_program(
+        program: bytes,
+        *,
+        target: CompilerTarget | None = None,
+        output: None = None,
+        **kwargs: Unpack[_CompileOptions],
+    ) -> QIRProgram: ...
+    @overload
+    def compile_program(
         program: _ProgramT,
         *,
         target: CompilerTarget | None = None,
@@ -384,7 +372,7 @@ mqt\.core\.mlir\.compile_program$:
         target: CompilerTarget | None = None,
         output: None = None,
         **kwargs: Unpack[_CompileOptions],
-    ) -> QCProgram | JeffProgram | OpenQASMProgram: ...
+    ) -> QCProgram | QCOProgram | JeffProgram | OpenQASMProgram | QIRProgram: ...
     @overload
     def compile_program(
         program: _CompilerInput,
@@ -392,7 +380,7 @@ mqt\.core\.mlir\.compile_program$:
         target: _CompilerTarget | None = None,
         output: OutputFormat,
         **kwargs: Unpack[_CompileOptions],
-    ) -> _CompilerOutput: ...
+    ) -> _CompilerOutput | bytes: ...
 
     @overload
     def compile_program(
@@ -516,6 +504,14 @@ mqt\.core\.mlir\.compile_program$:
     ) -> list[CompiledProgram]: ...
     @overload
     def compile_program(
+        program: Sequence[bytes],
+        *,
+        target: CompilerTarget | None = None,
+        output: None = None,
+        **kwargs: Unpack[_CompileOptions],
+    ) -> list[QIRProgram]: ...
+    @overload
+    def compile_program(
         program: Sequence[_ProgramT],
         *,
         target: CompilerTarget | None = None,
@@ -529,7 +525,7 @@ mqt\.core\.mlir\.compile_program$:
         target: CompilerTarget | None = None,
         output: None = None,
         **kwargs: Unpack[_CompileOptions],
-    ) -> list[QCProgram | JeffProgram | OpenQASMProgram]: ...
+    ) -> list[QCProgram | QCOProgram | JeffProgram | OpenQASMProgram | QIRProgram]: ...
     @overload
     def compile_program(
         program: Sequence[_CompilerInputT],
@@ -537,20 +533,39 @@ mqt\.core\.mlir\.compile_program$:
         target: _CompilerTarget | None = None,
         output: OutputFormat,
         **kwargs: Unpack[_CompileOptions],
-    ) -> list[_CompilerOutput]:
+    ) -> list[_CompilerOutput | bytes]:
         \doc
 
 
+mqt\.core\.mlir\.sample$:
+    @overload
+    def sample(program: _CompilerInput, shots: int = 1024, seed: int | None = None) -> dict[str, int]: ...
+    @overload
+    def sample(
+        program: _CompilerInput | CompiledProgram,
+        shots: int = 1024,
+        seed: int | None = None,
+        *,
+        target: str | mqt.core.qdmi.Device,
+        session_parameters: QDMISessionParameters | None = None,
+        program_format: mqt.core.qdmi.ProgramFormat | None = None,
+        reservation_id: str | None = None,
+        custom_parameters: QDMIJobParameters | None = None,
+        options: CompilationOptions | None = None,
+    ) -> dict[str, int]:
+        \doc
+
 mqt\.core\.mlir\.submit_program$:
-    \from collections.abc import Mapping
     def submit_program(
-        program: str | os.PathLike[str] | qiskit.circuit.QuantumCircuit | QCProgram | QCOProgram | JeffProgram | OpenQASMProgram | CompiledProgram,
+        program: _CompilerInput | CompiledProgram,
         *,
         target: str | mqt.core.qdmi.Device,
         num_shots: int = 1024,
+        session_parameters: QDMISessionParameters | None = None,
         program_format: mqt.core.qdmi.ProgramFormat | None = None,
         seed: int | None = None,
-        custom_parameters: Mapping[mqt.core.qdmi.CustomJobParameter, str | bool | int | float | bytes] | None = None,
+        reservation_id: str | None = None,
+        custom_parameters: QDMIJobParameters | None = None,
         options: CompilationOptions | None = None,
     ) -> mqt.core.qdmi.Job:
         \doc
@@ -566,6 +581,9 @@ mqt\.core\.mlir\.CompilationOptions\.__init__$:
         enable_statistics: bool = False,
         mapping: MappingOptions = ...,
         trace_file: str | bytes | os.PathLike[str | bytes] | None = None,
+        verify: bool = False,
+        verification_tolerance: float | None = None,
+        preserve_unitary: bool = False,
     ) -> None: ...
 
 mqt\.core\.mlir\.CompilationOptions\.trace_file$:
@@ -620,47 +638,9 @@ mqt\.core\.qdmi\.Session\.__init__$:
         custom_parameters: Mapping[CustomSessionParameter, str] | None = None,
     ) -> None: ...
 
-mqt\.core\.qdmi\.open_device$:
-    \from collections.abc import Mapping
-    \import os
-    def open_device(
-        device_id: str,
-        *,
-        driver_path: str | bytes | os.PathLike[str | bytes] | None = None,
-        token: str | None = None,
-        auth_file: str | bytes | os.PathLike[str | bytes] | None = None,
-        auth_url: str | None = None,
-        username: str | None = None,
-        password: str | None = None,
-        project_id: str | None = None,
-        custom_parameters: Mapping[CustomSessionParameter, str] | None = None,
-    ) -> Device:
-        \doc
-
 mqt\.core\.qdmi\.builtin_driver\.add_manifest$:
     \import os
     def add_manifest(manifest_path: str | bytes | os.PathLike[str | bytes]) -> None:
-        \doc
-
-mqt\.core\.qdmi\.builtin_driver\.open_device$:
-    \from collections.abc import Mapping
-    \import os, mqt.core.qdmi
-    def open_device(
-        device_id: str,
-        *,
-        driver_path: str | bytes | os.PathLike[str | bytes] | None = None,
-        base_url: str | None = None,
-        token: str | None = None,
-        auth_file: str | bytes | os.PathLike[str | bytes] | None = None,
-        auth_url: str | None = None,
-        username: str | None = None,
-        password: str | None = None,
-        project_id: str | None = None,
-        device_config: str | None = None,
-        device_config_file: str | bytes | os.PathLike[str | bytes] | None = None,
-        request_timeout_ms: int | None = None,
-        custom_parameters: Mapping[mqt.core.qdmi.CustomSessionParameter, str] | None = None,
-    ) -> mqt.core.qdmi.Device:
         \doc
 
 mqt\.core\.(?:dd\.Control|qdmi\.(?:Job|Device(?:\.(?:Site|Operation))?))\.(__eq__|__ne__)$:
@@ -668,7 +648,7 @@ mqt\.core\.(?:dd\.Control|qdmi\.(?:Job|Device(?:\.(?:Site|Operation))?))\.(__eq_
     @override
     def \1(self, arg: object, /) -> bool: ...
 
-mqt\.core\.dd\.Control\.__hash__$:
+mqt\.core\.(?:dd\.Control|qdmi\.(?:Job|Device(?:\.(?:Site|Operation))?))\.__hash__$:
     \from typing_extensions import override
     @override
     def __hash__(self) -> int: ...

@@ -37,15 +37,15 @@ class Grover:
     def output(self) -> mqt.core.bench.Output:
         """The logical output register."""
 
-    @property
-    def qubits(self) -> int:
-        """The number of search qubits."""
-
     def probability(self, outcome: str) -> float:
         """Return the ideal probability of an outcome."""
 
     def evaluate(self, counts: Mapping[str, int]) -> mqt.core.bench.Evaluation:
         """Compare sampled counts with the ideal distribution."""
+
+    @property
+    def qubits(self) -> int:
+        """The number of search qubits."""
 
     def generate(self) -> mqt.core.mlir.QCProgram:
         """Generate the benchmark as a QC program."""
@@ -61,11 +61,3 @@ class Grover:
     @property
     def case_id(self) -> str:
         """The stable semantic case ID."""
-
-    @staticmethod
-    def from_instance_specification_json(json: str, *, source: str = "<instance-specification>") -> Grover:
-        """Parse a strict benchmark instance specification."""
-
-    @staticmethod
-    def from_manifest_json(json: str, *, source: str = "<manifest>") -> Grover:
-        """Parse a strict benchmark manifest."""

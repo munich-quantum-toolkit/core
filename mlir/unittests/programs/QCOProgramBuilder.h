@@ -1,0 +1,703 @@
+/*
+ * Copyright (c) 2023 - 2026 Chair for Design Automation, TUM
+ * Copyright (c) 2025 - 2026 Munich Quantum Software Company GmbH
+ * All rights reserved.
+ *
+ * SPDX-License-Identifier: MIT
+ *
+ * Licensed under the MIT License
+ */
+
+#pragma once
+
+#include "mqt/Dialect/MQT/IR/ProgramBuilder.h"
+#include "mqt/Dialect/MQT/Utils/Parameters.h"
+
+#include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/IR/Builders.h"
+#include "mlir/IR/BuiltinAttributes.h"
+#include "mlir/IR/BuiltinOps.h"
+#include "mlir/IR/OwningOpRef.h"
+#include "mlir/IR/Value.h"
+#include "mlir/Support/LLVM.h"
+
+#include "llvm/ADT/DenseMap.h"
+
+#include <cstdint>
+#include <utility>
+#include <variant>
+
+namespace mlir {
+
+// Forward declarations
+class MLIRContext;
+class ValueRange;
+
+namespace qco {
+
+/// Builder API for constructing quantum programs in the QCO dialect
+///
+/// Operations consume qubit SSA values and return their replacements. The
+/// builder tracks live values and terminates with a usage error when a
+/// consumed or untracked value is reused. The builder destroys unfinished IR
+/// on destruction; `finalize()` transfers ownership to its caller. Builders
+/// are move-only. The borrowed MLIR context must outlive the builder and its
+/// IR.
+///
+/// @par Qubit addressing:
+/// A program must use either static device-site references (`staticQubit`) or
+/// dynamic allocation
+/// (`allocQubit`, `allocQubitRegister`, or `qtensorAlloc`), never both. The
+/// builder terminates with a usage error if the modes are mixed.
+/// Allocate dynamic qubits in a function's entry block.
+/// The builder releases a helper's local qubits when the helper returns.
+///
+/// @par Structured control flow:
+/// Quantum values must enter regions through explicit arguments; classical
+/// captures remain supported.
+/// These rules apply to linear results; `qcoIf` may prepend classical results.
+/// Callbacks for `qcoIf`, `qcoIndexSwitch`, `scfFor`, and `scfWhile` must
+/// preserve each input's type and qubit or register identity by result
+/// position. An extracted qubit must return to the same underlying register
+/// slot. Known resource and constant-index changes terminate with a usage
+/// error; equality of dynamic indices remains a program precondition. Carry
+/// complete tensors across region boundaries, or keep the remaining tensor
+/// outside the region while passing only extracted qubits.
+///
+/// @par Example Usage:
+/// ```c++
+/// QCOProgramBuilder builder(context);
+///
+/// auto q0 = builder.staticQubit(0);
+/// auto q1 = builder.staticQubit(1);
+///
+/// // Operations return updated values
+/// q0 = builder.h(q0);
+/// std::tie(q0, q1) = builder.cx(q0, q1);
+///
+/// auto moduleOp = builder.finalize();
+/// ```
+class QCOProgramBuilder final : public mqt::ProgramBuilder {
+public:
+  /// Start a program in the entry block of `main`.
+  /// Finalization derives the result types from the returned values.
+  explicit QCOProgramBuilder(MLIRContext* context);
+
+  //===--------------------------------------------------------------------===//
+  // Functions
+  //===--------------------------------------------------------------------===//
+
+  /// Create a private function.
+  ///
+  /// The callback must return one trailing value for every scalar qubit or
+  /// complete quantum register argument, in argument order.
+  /// Qubits the body allocates and leaves live are released at its end.
+  func::FuncOp
+  createFunction(StringRef name, TypeRange argumentTypes,
+                 function_ref<SmallVector<Value>(ValueRange)> body);
+
+  /// Create a complete private unitary function.
+  ///
+  /// Its body must satisfy the `mqt.unitary` verifier.
+  func::FuncOp
+  createUnitaryFunction(StringRef name, TypeRange argumentTypes,
+                        function_ref<SmallVector<Value>(ValueRange)> body);
+
+  /// Call a function, using `qco.call` for a unitary function.
+  ///
+  /// Ordinary results are followed by updated scalar qubits and registers.
+  SmallVector<Value> call(func::FuncOp callee, ValueRange operands);
+
+  //===--------------------------------------------------------------------===//
+  // Memory Management
+  //===--------------------------------------------------------------------===//
+
+  /// Represents a qubit register with its qubits.
+  struct QubitRegister {
+    /// The QTensor value representing the qubit register
+    Value value;
+    /// The allocated qubit values
+    SmallVector<Value> qubits;
+
+    /// Access a specific qubit in the register
+    ///
+    /// @param index The index of the qubit to access
+    /// @return The specified qubit value
+    Value& operator[](size_t index);
+  };
+
+  /// Allocate a single qubit initialized to |0⟩.
+  ///
+  /// Requires the entry block of a function.
+  Value allocQubit();
+
+  /// Get a static qubit by index
+  Value staticQubit(uint64_t index);
+
+  /// Allocate a qubit tensor and eagerly extract every element.
+  ///
+  /// Requires the entry block of a function.
+  ///
+  /// @param size Number of qubits (must be positive)
+  /// @param name Optional source-level register name
+  /// @return A `QubitRegister` containing the residual tensor and one
+  /// standalone qubit value for every eagerly extracted element
+  ///
+  /// @par Example:
+  /// ```c++
+  /// auto q = builder.allocQubitRegister(3);
+  /// ```
+  /// ```mlir
+  /// %t0 = qtensor.alloc(%c3) : tensor<3x!qco.qubit>
+  /// %t1, %q0 = qtensor.extract %t0[%c0]: tensor<3x!qco.qubit>
+  /// %t2, %q1 = qtensor.extract %t1[%c1]: tensor<3x!qco.qubit>
+  /// %t3, %q2 = qtensor.extract %t2[%c2]: tensor<3x!qco.qubit>
+  /// ```
+  QubitRegister allocQubitRegister(int64_t size, StringRef name = {});
+
+  //===--------------------------------------------------------------------===//
+  // QTensor operations
+  //===--------------------------------------------------------------------===//
+
+  /// Allocate a qubit tensor
+  ///
+  /// Allocates and returns one intact, one-dimensional tensor of
+  /// `!qco.qubit` values. No elements are extracted. If the size is a constant,
+  /// the tensor has static size; otherwise it has dynamic size. Its qubits are
+  /// initialized in the |0⟩ state, and the tensor is tracked automatically.
+  /// Requires the entry block of a function.
+  ///
+  /// @param size Number of qubits (must be positive)
+  Value qtensorAlloc(const std::variant<int64_t, Value>& size);
+
+  /// Consume a complete tensor and return its prefix and suffix.
+  std::pair<Value, Value>
+  qtensorSplit(Value tensor, const std::variant<int64_t, Value>& index);
+
+  /// Consume two complete tensors and concatenate their qubits in order.
+  Value qtensorJoin(Value left, Value right);
+
+  /// Allocate a qubit tensor from a list of qubit values
+  ///
+  /// Consumes the input qubits and creates a one-dimensional tensor of
+  /// !qco.qubit types. The resulting tensor has a static size given by the
+  /// number of input values. The consumed qubits are removed from the qubit
+  /// tracking and the resulting tensor is added to the tracking.
+  Value qtensorFromElements(ValueRange elements);
+
+  /// Extract a qubit from a tensor
+  ///
+  /// Extracts a qubit from a one-dimensional tensor of qubits at the given
+  /// index and returns the updated tensor and the extracted qubit. The
+  /// extracted qubit is added to the qubit tracking and the tracking of the
+  /// source tensor is updated.
+  ///
+  /// The index must identify an unextracted slot; dynamic index equality is a
+  /// program precondition.
+  std::pair<Value, Value>
+  qtensorExtract(Value tensor, const std::variant<int64_t, Value>& index);
+
+  /// Insert a qubit into a tensor
+  ///
+  /// Inserts a scalar qubit into the one-dimensional tensor of qubits at the
+  /// given index. The inserted qubit is consumed and removed from the qubit
+  /// tracking while the tracking for the source tensor is updated.
+  ///
+  /// The scalar must return to its original register and slot; equality of
+  /// dynamic extraction and insertion indices is a program precondition.
+  Value qtensorInsert(Value scalar, Value tensor,
+                      const std::variant<int64_t, Value>& index);
+
+  /// Explicitly deallocate a tensor
+  ///
+  /// Validates and removes the tensor from tracking. Qubits or tensors of
+  /// qubits that were extracted from the tensor but not inserted back again
+  /// need to be deallocated separately. Optional; `finalize()` automatically
+  /// deallocates all remaining tensors.
+  QCOProgramBuilder& qtensorDealloc(Value tensor);
+
+  //===--------------------------------------------------------------------===//
+  // Measurement and Reset
+  //===--------------------------------------------------------------------===//
+
+  /// Measure a qubit in the computational basis
+  ///
+  /// Consumes the input qubit and produces a new output qubit SSA value
+  /// along with the measurement result (i1). The input is validated and
+  /// tracking is updated to reflect the new output value.
+  ///
+  /// @return Pair of (output_qubit, measurement_result)
+  std::pair<Value, Value> measure(Value qubit);
+
+  /// Measure a qubit and store the result in a classical bit register
+  ///
+  /// Measures the qubit and stores the classical result in the given classical
+  /// register at the given index, in addition to returning it.
+  ///
+  /// @return Pair of (output_qubit, measurement_result)
+  std::pair<Value, Value> measure(Value qubit, Value reg,
+                                  const std::variant<int64_t, Value>& index);
+
+  /// Reset a qubit to |0⟩ state
+  ///
+  /// Consumes the input qubit and produces a new output qubit SSA value
+  /// in the |0⟩ state. The input is validated and tracking is updated.
+  Value reset(Value qubit);
+
+  //===--------------------------------------------------------------------===//
+  // Unitary Operations
+  //===--------------------------------------------------------------------===//
+
+  /// @name Standard gates
+  /// Use the QCO mnemonic as the method name. Prefix it with `c` for one
+  /// control or `mc` for a range of controls. Pass angles in radians first,
+  /// then controls, then targets in operand order. Angles may also be SSA
+  /// values.
+  ///
+  /// Each input must be a live qubit. Use the returned SSA values for all
+  /// subsequent operations. A controlled gate returns the updated controls
+  /// and targets as a pair, preserving the order within each group. Global
+  /// phase has no targets and returns only its controls, if any.
+  ///
+  /// ```cpp
+  /// q0 = builder.h(q0);
+  /// auto [control, target] = builder.crx(theta, q0, q1);
+  /// auto [controls, targets] = builder.mcswap({control, target}, q2, q3);
+  /// ```
+  /// @{
+
+  void gphase(const mqt::FloatParameter& theta);
+  Value cgphase(const mqt::FloatParameter& theta, Value control);
+  ValueRange mcgphase(const mqt::FloatParameter& theta, ValueRange controls);
+
+#define MQT_BUILDER_GATE_1(OP, NAME, DECL, ...)                                \
+  Value NAME(DECL Value qubit);                                                \
+  std::pair<Value, Value> c##NAME(DECL Value control, Value target);           \
+  std::pair<ValueRange, Value> mc##NAME(DECL ValueRange controls, Value target);
+
+#define MQT_BUILDER_GATE_2(OP, NAME, DECL, ...)                                \
+  std::pair<Value, Value> NAME(DECL Value qubit0, Value qubit1);               \
+  std::pair<Value, std::pair<Value, Value>> c##NAME(                           \
+      DECL Value control, Value qubit0, Value qubit1);                         \
+  std::pair<ValueRange, std::pair<Value, Value>> mc##NAME(                     \
+      DECL ValueRange controls, Value qubit0, Value qubit1);
+
+#define MQT_BUILDER_GATE_3(OP, NAME, DECL, ...)                                \
+  std::tuple<Value, Value, Value> NAME(DECL Value qubit0, Value qubit1,        \
+                                       Value qubit2);                          \
+  std::pair<Value, std::tuple<Value, Value, Value>> c##NAME(                   \
+      DECL Value control, Value qubit0, Value qubit1, Value qubit2);           \
+  std::pair<ValueRange, std::tuple<Value, Value, Value>> mc##NAME(             \
+      DECL ValueRange controls, Value qubit0, Value qubit1, Value qubit2);
+
+#include "mqt/Dialect/MQT/Utils/ProgramGates.def"
+
+  /// @}
+
+  // BarrierOp
+
+  /// Apply a BarrierOp
+  ValueRange barrier(ValueRange qubits);
+
+  /// Apply an explicitly represented dense unitary matrix
+  ///
+  /// @param qubits Input qubits (must be valid/unconsumed), ordered from the
+  /// most-significant basis bit to the least-significant basis bit
+  /// @param matrix Square row-major `complex<f64>` matrix
+  /// @return Output qubits
+  ValueRange unitary(ValueRange qubits, DenseElementsAttr matrix);
+
+  //===--------------------------------------------------------------------===//
+  // Modifiers
+  //===--------------------------------------------------------------------===//
+
+  /// Apply a control modifier to a collection of gates
+  ///
+  /// @param controls Input control qubits
+  /// @param targets Input target qubits
+  /// @param body Function that builds the body containing the target gates
+  /// @return Pair of (output_control_qubits, output_target_qubits)
+  ///
+  /// @par Example:
+  /// ```c++
+  /// auto [controls_out, targets_out] =
+  ///   builder.ctrl(q0_in, q1_in,
+  ///     [&](ValueRange targets) -> SmallVector<Value> {
+  ///       return {builder.x(targets[0])};
+  ///   });
+  /// ```
+  /// ```mlir
+  /// %controls_out, %targets_out = qco.ctrl(%q0_in) targets(%t = %q1_in) {
+  ///   %q1_res = qco.x %t : !qco.qubit
+  ///   qco.yield %q1_res : !qco.qubit
+  /// } : ({!qco.qubit}, {!qco.qubit})
+  /// ```
+  std::pair<ValueRange, ValueRange>
+  ctrl(ValueRange controls, ValueRange targets,
+       function_ref<SmallVector<Value>(ValueRange)> body);
+
+  /// Apply a control modifier with a single target and one-qubit body.
+  std::pair<ValueRange, Value> ctrl(ValueRange controls, Value target,
+                                    function_ref<Value(Value)> body);
+
+  /// Apply a control modifier with one control and one target.
+  ///
+  /// @return Pair of (output_control_qubit, output_target_qubit)
+  std::pair<Value, Value> ctrl(Value control, Value target,
+                               function_ref<Value(Value)> body);
+
+  /// Apply an inverse (i.e., adjoint) modifier to a collection of gates
+  ValueRange inv(ValueRange qubits,
+                 function_ref<SmallVector<Value>(ValueRange)> body);
+
+  /// Apply an inverse modifier on a single qubit.
+  Value inv(Value qubit, function_ref<Value(Value)> body);
+
+  /// Apply a power modifier to a collection of gates
+  ValueRange pow(const mqt::FloatParameter& exponent, ValueRange qubits,
+                 function_ref<SmallVector<Value>(ValueRange)> body);
+
+  /// Apply a power modifier on a single qubit.
+  Value pow(const mqt::FloatParameter& exponent, Value qubit,
+            function_ref<Value(Value)> body);
+
+  //===--------------------------------------------------------------------===//
+  // Deallocation
+  //===--------------------------------------------------------------------===//
+
+  /// Consume a qubit value (end of lifetime)
+  ///
+  /// Validates and removes the qubit from tracking. Optional; `finalize()`
+  /// automatically sinks all remaining qubits.
+  QCOProgramBuilder& sink(Value qubit);
+
+  //===--------------------------------------------------------------------===//
+  // SCF operations
+  //===--------------------------------------------------------------------===//
+
+  /// Construct an if operation for qubits or tensors of qubits with
+  /// linear semantics
+  ///
+  /// Constructs an if operation that takes a bool Value and a range of qubit
+  /// and qtensor values that are used in the then/else region of this
+  /// operation. The values are passed down as block arguments to each region.
+  /// Both branches may return classical values before their linear results.
+  /// Result types must match between branches. Classical results require an
+  /// explicit elseBody; classical inputs are captured from the enclosing scope.
+  /// Qubits that were extracted from a tensor that is used as an argument for
+  /// this operation are automatically inserted before the operation is
+  /// constructed.
+  ///
+  /// @param condition Bool condition
+  /// @param initArgs Initial arguments for the if branches
+  /// @param thenBody Function that builds the then body of the if operation
+  /// @param elseBody Function that builds the else body of the if operation
+  /// @return ValueRange of the results
+  ///
+  /// @par Example:
+  /// ```c++
+  /// result = builder.qcoIf(condition, initArgs, [&](ValueRange args)
+  /// -> SmallVector<Value> {
+  ///   auto q1 = builder.x(args[0]);
+  ///   return {q1};
+  /// }, [&](ValueRange args) -> SmallVector<Value> {
+  ///   auto q2 = builder.z(args[0]);
+  ///   return {q2};
+  /// });
+  /// ```
+  /// ```mlir
+  /// %q3 = qco.if %condition args(%arg0 = %q0) -> (!qco.qubit) {
+  ///   %q1 = qco.x %arg0 : !qco.qubit
+  ///   qco.yield %q1 : !qco.qubit
+  /// } else args(%arg0 = %q0) {
+  ///   %q2 = qco.z %arg0 : !qco.qubit
+  ///   qco.yield %q2 : !qco.qubit
+  /// }
+  /// ```
+  ValueRange
+  qcoIf(const std::variant<bool, Value>& condition, ValueRange initArgs,
+        function_ref<SmallVector<Value>(ValueRange)> thenBody,
+        function_ref<SmallVector<Value>(ValueRange)> elseBody = nullptr);
+
+  /// Construct an scf.if operation conditioned on a classical bit
+  ///
+  /// Loads the classical bit from the given classical register at the
+  /// given index and uses it as the condition of the if operation.
+  ValueRange
+  qcoIf(Value reg, const std::variant<int64_t, Value>& index,
+        ValueRange initArgs,
+        function_ref<SmallVector<Value>(ValueRange)> thenBody,
+        function_ref<SmallVector<Value>(ValueRange)> elseBody = nullptr);
+
+  /// Construct an if operation for qubits with a single target qubit or
+  /// tensor.
+  ///
+  /// Constructs an if operation that takes a bool Value and a single qubit
+  /// or qtensor value that is used in the then/else region of this operation.
+  /// The value is passed down as block arguments to each region. Qubits that
+  /// were extracted from a tensor that is used as an argument for this
+  /// operation are automatically inserted before the operation is constructed.
+  Value qcoIf(const std::variant<bool, Value>& condition, Value initArg,
+              function_ref<Value(Value)> thenBody,
+              function_ref<Value(Value)> elseBody = nullptr);
+
+  /// Construct an index switch operation for qubits or tensors of qubits
+  /// with linear semantics.
+  ///
+  /// Constructs an index switch operation that takes an index Value and a range
+  /// of qubit and qtensor values that are used in the case regions of this
+  /// operation. The values are passed down as block arguments to each region.
+  /// Qubits that were extracted from a tensor that is used as an argument for
+  /// this operation are automatically inserted before the operation is
+  /// constructed.
+  ///
+  /// @param arg Index argument.
+  /// @param targets Initial arguments for the index switch branches.
+  /// @param cases The individual switch cases.
+  /// @param caseBodies An array of functions that build the case bodies.
+  /// @param defaultBody Function that builds the default body.
+  /// @return ValueRange of the results.
+  ///
+  /// @par Example:
+  /// ```c++
+  /// result = b.qcoIndexSwitch(arg, initTargets,
+  ///   SmallVector<int64_t>{0},
+  ///   SmallVector<function_ref<SmallVector<Value>(ValueRange)>>{
+  ///     [&](ValueRange args) {
+  ///       auto q1 = builder.x(args[0]);
+  ///       return {q1};
+  ///     }
+  ///   },
+  ///   [&](ValueRange args) {
+  ///     auto q2 = builder.x(args[0]);
+  ///     return {q2};
+  ///   });
+  /// ```
+  /// ```mlir
+  /// %result = qco.index_switch %arg -> !qco.qubit
+  /// case 0 args(%arg0 = %q0) {
+  ///   %q1 = qco.x %arg0 : !qco.qubit
+  ///   qco.yield %q1 : !qco.qubit
+  /// }
+  /// default args(%arg0 = %q0) {
+  ///   %q2 = qco.z %arg0 : !qco.qubit
+  ///   qco.yield %q2 : !qco.qubit
+  /// }
+  /// ```
+  ValueRange qcoIndexSwitch(
+      const std::variant<int64_t, Value>& arg, ValueRange targets,
+      ArrayRef<int64_t> cases,
+      ArrayRef<function_ref<SmallVector<Value>(ValueRange)>> caseBodies,
+      function_ref<SmallVector<Value>(ValueRange)> defaultBody);
+
+  /// Construct an index switch operation with a single linear target.
+  ///
+  /// Constructs an index switch operation for one qubit or qtensor value.
+  /// Each branch callback receives and returns a single value, avoiding
+  /// one-element ranges and vectors.
+  Value qcoIndexSwitch(const std::variant<int64_t, Value>& arg, Value target,
+                       ArrayRef<int64_t> cases,
+                       ArrayRef<function_ref<Value(Value)>> caseBodies,
+                       function_ref<Value(Value)> defaultBody);
+
+  /// Construct an scf.for operation
+  ///
+  /// Constructs an scf.for operation with the given loop boundaries and
+  /// stepsize and classical, qubit, or qtensor iter args, in any order. The
+  /// callback must preserve their types. Qubits
+  /// that were extracted from a tensor that is used as an argument for this
+  /// operation are automatically inserted before the operation is constructed.
+  ///
+  /// @param lowerbound Lower bound of the loop
+  /// @param upperbound Upper bound of the loop
+  /// @param step Step size of the loop
+  /// @param initArgs Initial arguments for the iter args
+  /// @param body Function that builds the body of the for operation
+  /// @return ValueRange of the results
+  ///
+  /// @par Example:
+  /// ```c++
+  /// builder.scfFor(lb, ub, step, initArgs, [&](Value iv, ValueRange iterArgs)
+  /// -> SmallVector<Value> {
+  ///   auto [t0, q0] = builder.qtensorExtract(iterArgs[0], iv);
+  ///   auto q1 = builder.h(q0);
+  ///   auto insert = builder.qtensorInsert(q1, t0, iv);
+  ///   return {insert};
+  /// });
+  /// ```
+  /// ```mlir
+  /// %t3 = scf.for %iv = %lb to %ub step %step iter_args(%arg0 = %t0)
+  /// -> (tensor<3x!qco.qubit>) {
+  ///   %t1, %q0 = qtensor.extract %arg0[%iv] : tensor<3x!qco.qubit>
+  ///   %q1 = qco.h %q0 : !qco.qubit
+  ///   %t2 = qtensor.insert %q1 into %t1[%iv] : tensor<3x!qco.qubit>
+  ///   scf.yield %t2 : tensor<3x!qco.qubit>
+  /// }
+  /// ```
+  ValueRange scfFor(const std::variant<int64_t, Value>& lowerbound,
+                    const std::variant<int64_t, Value>& upperbound,
+                    const std::variant<int64_t, Value>& step,
+                    ValueRange initArgs,
+                    function_ref<SmallVector<Value>(Value, ValueRange)> body);
+
+  /// Construct an scf.while operation
+  ///
+  /// Constructs an scf.while with classical, qubit, or qtensor iter args in any
+  /// order. Both callbacks must preserve their types. The before callback must
+  /// return the values passed to scfCondition. Qubits extracted from a tensor
+  /// that is used as an
+  /// argument for this operation are automatically inserted before the
+  /// operation is constructed.
+  ///
+  /// @param initArgs Arguments for the while loop
+  /// @param beforeBody Function that builds the before body of the while
+  /// operation
+  /// @param afterBody Function that builds the after body of the while
+  /// operation
+  /// @return ValueRange of the results
+  ///
+  /// @par Example:
+  /// ```c++
+  /// builder.scfWhile(initArgs, [&](ValueRange iterArgs) ->
+  /// SmallVector<Value> {
+  ///   auto [q0, cond] = builder.measure(iterArgs[0]);
+  ///   builder.scfCondition(cond, q0);
+  ///   return {q0};
+  /// }, [&](ValueRange iterArgs) -> SmallVector<Value> {
+  ///   auto q0 = builder.h(iterArgs[0]);
+  ///   return {q0};
+  /// });
+  /// ```
+  /// ```mlir
+  /// %q2 = scf.while (%arg0 = %q0): (!qco.qubit) -> (!qco.qubit) {
+  ///   %q1, %cond = qco.measure %arg0 : !qco.qubit
+  ///   scf.condition(%cond) %q1 : !qco.qubit
+  /// } do {
+  /// ^bb0(%arg0 : !qco.qubit):
+  ///   %q1 = qco.h %arg0 : !qco.qubit
+  ///   scf.yield %q1 : !qco.qubit
+  /// }
+  /// ```
+  ValueRange scfWhile(ValueRange initArgs,
+                      function_ref<SmallVector<Value>(ValueRange)> beforeBody,
+                      function_ref<SmallVector<Value>(ValueRange)> afterBody);
+
+  /// Construct an scf.condition with classical, qubit, or qtensor values
+  QCOProgramBuilder& scfCondition(Value condition, ValueRange yieldedValues);
+
+  /// Construct an scf.condition operation conditioned on a classical bit
+  ///
+  /// Loads the classical bit from the given classical register at the
+  /// given index and uses it as the condition of the condition operation.
+  QCOProgramBuilder& scfCondition(Value reg,
+                                  const std::variant<int64_t, Value>& index,
+                                  ValueRange yieldedValues);
+
+  //===--------------------------------------------------------------------===//
+  // Finalization
+  //===--------------------------------------------------------------------===//
+
+  /// Finalize the program and transfer the constructed module to the caller.
+  ///
+  /// Disposes all remaining valid qubits and qubit tensors and adds the entry
+  /// return. The return values determine the entry function result types; an
+  /// empty range produces a void entry. Quantum values cannot be returned by an
+  /// entry function. QIR conversion generates its own execution status.
+  /// The builder must not be used after finalization.
+  ///
+  /// @param returnValues Classical program outputs, if any.
+  /// @return The constructed quantum program module.
+  OwningOpRef<ModuleOp> finalize(ValueRange returnValues = {});
+
+  /// Convenience method for building quantum programs.
+  ///
+  /// @param context The MLIR context to use for building the program
+  /// @param buildFunc Builds the program and returns its result values.
+  /// @return The module containing the quantum program built by buildFunc.
+  static OwningOpRef<ModuleOp>
+  build(MLIRContext* context,
+        const function_ref<SmallVector<Value>(QCOProgramBuilder&)>& buildFunc);
+
+  /// Convenience method for building quantum programs with one return value.
+  ///
+  /// @param context The MLIR context to use for building the program
+  /// @param buildFunc A function that takes a reference to a QCOProgramBuilder
+  /// and returns the single result value of the desired quantum program.
+  /// @return The module containing the quantum program built by buildFunc.
+  static OwningOpRef<ModuleOp>
+  build(MLIRContext* context,
+        const function_ref<Value(QCOProgramBuilder&)>& buildFunc);
+
+private:
+  //===--------------------------------------------------------------------===//
+  /// Linear Ownership Tracking Helpers
+  //===--------------------------------------------------------------------===//
+
+  /// Transfer each target into the modifier body and track its yielded value.
+  template <typename ModifierOp>
+  ValueRange
+  buildModifierBody(ModifierOp op,
+                    function_ref<SmallVector<Value>(ValueRange)> body);
+
+  /// Check ownership before using a scalar or register.
+  template <class Slot>
+  auto findLive(DenseMap<Value, Slot>& live, Value value,
+                bool checkScope = true) const;
+
+  /// Consume a value and pass its slot on to its replacement, if any.
+  template <class Slot>
+  Slot consume(DenseMap<Value, Slot>& live, Value value, Value replacement = {},
+               bool checkScope = true);
+
+  /// Count unique tensors
+  int64_t tensorCounter = 0;
+
+  struct RegisterSlot {
+    int64_t regId = -1;
+    Value index;
+  };
+
+  /// A live scalar is either standalone or extracted from a register slot.
+  DenseMap<Value, RegisterSlot> validQubits;
+
+  /// Keep the register identity across changes of the tensor SSA value.
+  DenseMap<Value, int64_t> validTensors;
+
+  /// Dispose of every live linear value in the current function.
+  void disposeLinearValues();
+
+  /// Prepares initial arguments for operations by re-inserting extracted
+  /// qubits into their tensors
+  ///
+  /// For each tensor in @p initArgs, any qubits extracted from it that
+  /// are not also present in @p initArgs are inserted back. The latest tensor
+  /// values after inserting the qubits are returned. Other values are
+  /// unchanged.
+  ///
+  /// @param initArgs ValueRange of the initial values
+  /// @return SmallVector of the updated values of the initial values.
+  SmallVector<Value> prepareInitArgs(ValueRange initArgs);
+
+  /// Reinsert the given extracted qubits in definition order.
+  Value insertExtractedQubits(Value tensor, MutableArrayRef<Value> qubits);
+
+  /// Update linear-value tracking for one replaced value
+  ///
+  /// @param oldValue The old value to be replaced
+  /// @param newValue The new value to be tracked
+  void updateQubitValueTracking(Value oldValue, Value newValue);
+
+  /// Update the qubit tracking of the old values with the new values
+  ///
+  /// @param oldValues The old values to be replaced
+  /// @param newValues The new values to be tracked
+  void updateQubitValueTracking(ValueRange oldValues, ValueRange newValues);
+
+  /// Check if every value is either a qubit or a tensor of qubits
+  ///
+  /// @param values The values that are checked
+  /// Terminates with a usage error for any other type.
+  static void checkQubitType(ValueRange values);
+};
+} // namespace qco
+} // namespace mlir

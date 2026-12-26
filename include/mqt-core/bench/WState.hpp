@@ -10,13 +10,17 @@
 
 #pragma once
 
+#include "bench/BenchmarkBase.hpp"
 #include "bench/Evaluation.hpp"
-#include "bench/mqt_core_bench_export.h"
+#include "bench/Fields.hpp"
 
 #include "llvm/Support/Error.h"
 
 #include <cstddef>
+#include <cstdint>
+#include <limits>
 #include <string_view>
+#include <tuple>
 
 namespace mqt::bench {
 
@@ -25,24 +29,24 @@ struct WStateOptions {
   /// Positive number of qubits; circuit dimensions must fit signed 64-bit
   /// indices.
   size_t qubits;
+
+  static constexpr std::tuple FIELDS{
+      integer("qubits", &WStateOptions::qubits, 1,
+              std::numeric_limits<int64_t>::max()),
+  };
 };
 
 /// A validated W-state benchmark.
-class MQT_CORE_BENCH_EXPORT WState final {
+class WState final : public BenchmarkBase<WState, WStateOptions> {
 public:
   [[nodiscard]] static llvm::Expected<WState> create(WStateOptions options);
-  [[nodiscard]] const WStateOptions& options() const noexcept;
-  [[nodiscard]] const Output& output() const noexcept;
+  /// Return the ideal probability of a big-endian logical outcome.
   ///
   /// Requires a binary outcome of output().width bits.
   [[nodiscard]] double probability(std::string_view outcome) const;
-  [[nodiscard]] llvm::Expected<Evaluation> evaluate(const Counts& counts) const;
 
 private:
   explicit WState(WStateOptions options);
-
-  WStateOptions options_;
-  Output output_;
 };
 
 } // namespace mqt::bench

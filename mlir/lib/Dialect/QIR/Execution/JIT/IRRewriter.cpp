@@ -11,12 +11,14 @@
 #include "mqt/Dialect/QIR/Execution/JIT/IRRewriter.h"
 
 #include "mqt/Dialect/QIR/QIRDefinitions.h"
+#include "mqt/Dialect/QIR/Utils/QIRModule.h"
+#include "mqt/Dialect/QIR/Utils/QIRNames.h"
 
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
-#include "llvm/ADT/StringSwitch.h"
 #include "llvm/Analysis/ValueTracking.h"
 #include "llvm/IR/Attributes.h"
 #include "llvm/IR/BasicBlock.h"
@@ -42,13 +44,12 @@
 #include <limits>
 #include <optional>
 #include <system_error>
-#include <unordered_map>
-#include <vector>
 
 using llvm::createStringError;
 using llvm::Error;
 
 namespace qir {
+using namespace mlir::qir;
 
 static constexpr llvm::StringLiteral TERMINAL_REGION_ERROR =
     "QIR state extraction requires irreversible operations to form a terminal "
@@ -74,8 +75,7 @@ terminalExitCode(llvm::CallInst& boundary,
           call == nullptr ? nullptr
                           : llvm::dyn_cast<llvm::Function>(
                                 call->getCalledOperand()->stripPointerCasts());
-      if (callee != nullptr &&
-          callee->getName().starts_with("__quantum__qis__") &&
+      if (callee != nullptr && callee->getName().starts_with(QIR_QIS_PREFIX) &&
           !isIrreversible(*call)) {
         return createStringError(
             std::make_error_code(std::errc::invalid_argument),
@@ -132,17 +132,12 @@ static Error validateAdaptiveStateExtraction(llvm::Function& entryPoint) {
         }
         const auto name = callee->getName();
         const bool readsForComputation =
-            name == "__quantum__rt__read_result" &&
+            name == QIR_READ_RESULT &&
             !std::ranges::all_of(call->users(), [](const auto* user) {
-              const auto* output = llvm::dyn_cast<llvm::CallInst>(user);
-              return output != nullptr &&
-                     output->getCalledFunction() != nullptr &&
-                     output->getCalledFunction()->isDeclaration() &&
-                     output->getCalledFunction()->getName() ==
-                         "__quantum__rt__bool_record_output";
+              return nativeCallName(*user) == QIR_BOOL_RECORD_OUTPUT;
             });
-        if (readsForComputation || name == "__quantum__qis__reset__body" ||
-            (isIrreversible(*call) && name != "__quantum__qis__mz__body")) {
+        if (readsForComputation || name == QIR_RESET ||
+            (isIrreversible(*call) && name != QIR_MEASURE)) {
           return createStringError(
               std::make_error_code(std::errc::invalid_argument),
               "Adaptive QIR state extraction does not support "
@@ -154,7 +149,7 @@ static Error validateAdaptiveStateExtraction(llvm::Function& entryPoint) {
               "Adaptive QIR state extraction cannot "
               "prove external call effects");
         }
-        if (name == "__quantum__rt__initialize" &&
+        if (name == QIR_INITIALIZE &&
             &instruction != &entryPoint.getEntryBlock().front()) {
           return createStringError(
               std::make_error_code(std::errc::invalid_argument),
@@ -243,35 +238,20 @@ llvm::Expected<bool> prepareForStateExtraction(llvm::Function& entryPoint) {
 }
 
 static std::optional<uintptr_t> staticResourceId(const llvm::Value* value) {
-  if (llvm::isa<llvm::ConstantPointerNull>(value)) {
-    return 0;
-  }
-  const auto* cast = llvm::dyn_cast<llvm::ConstantExpr>(value);
-  if (cast == nullptr || cast->getOpcode() != llvm::Instruction::IntToPtr) {
-    return std::nullopt;
-  }
-  const auto* id = llvm::dyn_cast<llvm::ConstantInt>(cast->getOperand(0));
-  if (id == nullptr ||
-      id->getValue().getActiveBits() > std::numeric_limits<uintptr_t>::digits) {
+  const auto id = staticResource(value);
+  if (!id || !id->isIntN(std::numeric_limits<uintptr_t>::digits)) {
     return std::nullopt;
   }
   return static_cast<uintptr_t>(id->getZExtValue());
 }
 
-static bool isQISGateName(llvm::StringRef name) {
-  return llvm::StringSwitch<bool>(name)
-#define MQT_GATE(KEY, NAME, GETTER, TARGETS, PARAMS, SUFFIX, CTL_SUFFIX)       \
-  .Case("__quantum__qis__" #NAME "__" #SUFFIX, true)                           \
-      .Case("__quantum__qis__c" #NAME "__" #SUFFIX, true)                      \
-      .Case("__quantum__qis__cc" #NAME "__" #SUFFIX, true)
-#include "mqt/Conversion/GateTable.def"
-      .Case("__quantum__qis__gphase__body", true)
-      .Case("__quantum__qis__cnot__body", true)
-      .Default(false);
+static bool isDirectGate(llvm::StringRef name) {
+  const auto gate = lookupQISGate(name);
+  return gate && !gate->packed;
 }
 
 static bool isStaticGate(const llvm::CallInst& call, llvm::StringRef name) {
-  return isQISGateName(name) &&
+  return isDirectGate(name) &&
          std::ranges::all_of(call.args(), [](const llvm::Value* arg) {
            if (const auto* fp = llvm::dyn_cast<llvm::ConstantFP>(arg)) {
              return fp->getValueAPF().isFinite();
@@ -280,16 +260,14 @@ static bool isStaticGate(const llvm::CallInst& call, llvm::StringRef name) {
          });
 }
 
-std::optional<std::vector<uintptr_t>>
-getStaticSamplingOutputs(const llvm::Function& entryPoint) {
+bool hasStaticReadout(const llvm::Function& entryPoint) {
   const auto profile = entryPoint.getFnAttribute(QIR_PROFILES_ATTR);
   if (entryPoint.isDeclaration() || !profile.isStringAttribute() ||
       (profile.getValueAsString().compare(BASE_PROFILE) != 0 &&
        profile.getValueAsString().compare(ADAPTIVE_PROFILE) != 0)) {
-    return std::nullopt;
+    return false;
   }
-  std::unordered_map<uintptr_t, uintptr_t> results;
-  std::vector<uintptr_t> outputs;
+  llvm::SmallDenseSet<uintptr_t, 8> measured;
   llvm::SmallPtrSet<const llvm::BasicBlock*, 4> visited;
   const auto* block = &entryPoint.getEntryBlock();
   bool terminal = false;
@@ -299,23 +277,17 @@ getStaticSamplingOutputs(const llvm::Function& entryPoint) {
       if (const auto* ret = llvm::dyn_cast<llvm::ReturnInst>(&instruction)) {
         const auto* code =
             llvm::dyn_cast_or_null<llvm::ConstantInt>(ret->getReturnValue());
-        if (code != nullptr && code->isZero()) {
-          return outputs;
-        }
-        return std::nullopt;
+        return code != nullptr && code->isZero();
       }
       if (llvm::isa<llvm::UncondBrInst>(instruction)) {
         break;
       }
-      const auto* call = llvm::dyn_cast<llvm::CallInst>(&instruction);
-      const auto* callee =
-          call == nullptr ? nullptr : call->getCalledFunction();
-      if (callee == nullptr || !callee->isDeclaration()) {
-        return std::nullopt;
+      const auto* call = nativeCall(instruction);
+      if (call == nullptr) {
+        return false;
       }
-      const auto name = callee->getName();
-      if (name == "__quantum__rt__initialize" && !started &&
-          call->arg_size() == 1 &&
+      const auto name = call->getCalledFunction()->getName();
+      if (name == QIR_INITIALIZE && !started && call->arg_size() == 1 &&
           llvm::isa<llvm::ConstantPointerNull>(call->getArgOperand(0))) {
         started = true;
         continue;
@@ -324,50 +296,42 @@ getStaticSamplingOutputs(const llvm::Function& entryPoint) {
       if (!terminal && isStaticGate(*call, name)) {
         continue;
       }
-      if (name == "__quantum__qis__mz__body" && call->arg_size() == 2) {
+      if (name == QIR_MEASURE && call->arg_size() == 2) {
         const auto qubit = staticResourceId(call->getArgOperand(0));
         const auto result = staticResourceId(call->getArgOperand(1));
         if (!qubit || !result) {
-          return std::nullopt;
+          return false;
         }
         terminal = true;
-        results[*result] = *qubit;
+        measured.insert(*result);
         continue;
       }
-      if (name == "__quantum__rt__result_record_output" &&
-          call->arg_size() == 2) {
+      if (name == QIR_RECORD_OUTPUT && call->arg_size() == 2) {
         const auto result = staticResourceId(call->getArgOperand(0));
-        if (!result) {
-          return std::nullopt;
-        }
-        const auto it = results.find(*result);
-        if (it == results.end()) {
-          return std::nullopt;
+        if (!result || !measured.contains(*result)) {
+          return false;
         }
         terminal = true;
-        outputs.emplace_back(it->second);
         continue;
       }
-      if ((name == "__quantum__rt__tuple_record_output" ||
-           name == "__quantum__rt__array_record_output" ||
-           name == "__quantum__rt__int_record_output" ||
-           name == "__quantum__rt__double_record_output") &&
+      if ((name == QIR_TUPLE_RECORD_OUTPUT || name == QIR_ARRAY_RECORD_OUTPUT ||
+           name == QIR_INT_RECORD_OUTPUT || name == QIR_DOUBLE_RECORD_OUTPUT) &&
           call->arg_size() == 2 &&
           (llvm::isa<llvm::ConstantInt>(call->getArgOperand(0)) ||
            llvm::isa<llvm::ConstantFP>(call->getArgOperand(0)))) {
         terminal = true;
         continue;
       }
-      return std::nullopt;
+      return false;
     }
     const auto* branch =
         llvm::dyn_cast<llvm::UncondBrInst>(block->getTerminator());
     if (branch == nullptr) {
-      return std::nullopt;
+      return false;
     }
     block = branch->getSuccessor();
   }
-  return std::nullopt;
+  return false;
 }
 
 static bool isReplayMemory(const llvm::Value* pointer, bool writable = false) {
@@ -408,72 +372,33 @@ static bool isReplayCall(const llvm::CallInst& call) {
            llvm::isSafeToSpeculativelyExecute(&call);
   }
   const auto name = callee->getName();
-  if (isQISGateName(name)) {
+  if (isDirectGate(name)) {
     return true;
   }
-  if (name == "__quantum__rt__initialize") {
+  if (name == QIR_INITIALIZE) {
     return &call == &call.getFunction()->getEntryBlock().front();
   }
   const auto localOrNull = [](const llvm::Value* pointer) {
     return llvm::isa<llvm::ConstantPointerNull>(pointer) ||
            isReplayMemory(pointer, true);
   };
-  if (name == "__quantum__rt__qubit_allocate" ||
-      name == "__quantum__rt__result_allocate") {
+  if (name == QIR_QUBIT_ALLOC || name == QIR_RESULT_ALLOC) {
     return localOrNull(call.getArgOperand(0));
   }
-  if (name == "__quantum__rt__qubit_array_allocate" ||
-      name == "__quantum__rt__result_array_allocate") {
+  if (name == QIR_QUBIT_ARRAY_ALLOC || name == QIR_RESULT_ARRAY_ALLOC) {
     return isReplayMemory(call.getArgOperand(1), true) &&
            localOrNull(call.getArgOperand(2));
   }
-  if (name == "__quantum__rt__qubit_array_release" ||
-      name == "__quantum__rt__result_array_release" ||
-      name == "__quantum__rt__result_array_record_output") {
+  if (name == QIR_QUBIT_ARRAY_RELEASE || name == QIR_RESULT_ARRAY_RELEASE ||
+      name == QIR_RESULT_ARRAY_RECORD_OUTPUT) {
     return isReplayMemory(call.getArgOperand(1));
   }
-  return llvm::StringSwitch<bool>(name)
-      .Cases(
-          {
-              "__quantum__qis__mz__body",
-              "__quantum__qis__reset__body",
-              "__quantum__rt__qubit_release",
-              "__quantum__rt__result_release",
-              "__quantum__rt__read_result",
-              "__quantum__rt__write_result",
-              "__quantum__rt__result_record_output",
-              "__quantum__rt__bool_record_output",
-              "__quantum__rt__int_record_output",
-              "__quantum__rt__double_record_output",
-              "__quantum__rt__tuple_record_output",
-              "__quantum__rt__array_record_output",
-          },
-          true)
-      .Default(false);
+  return isOutputRecord(name) || name == QIR_MEASURE || name == QIR_RESET ||
+         name == QIR_QUBIT_RELEASE || name == QIR_RESULT_RELEASE ||
+         name == QIR_READ_RESULT || name == QIR_WRITE_RESULT;
 }
 
 using ReplayInstructions = llvm::SmallPtrSetImpl<const llvm::Instruction*>;
-
-static llvm::StringRef nativeCallName(const llvm::Value& value) {
-  const auto* call = llvm::dyn_cast<llvm::CallInst>(&value);
-  const auto* callee = call == nullptr ? nullptr : call->getCalledFunction();
-  return callee != nullptr && callee->isDeclaration() &&
-                 !call->hasOperandBundles()
-             ? callee->getName()
-             : llvm::StringRef{};
-}
-
-static std::optional<unsigned> controlledParameters(llvm::StringRef name,
-                                                    bool tuple) {
-  return llvm::StringSwitch<std::optional<unsigned>>(name)
-#define MQT_GATE(KEY, NAME, GETTER, TARGETS, PARAMS, SUFFIX, CTL_SUFFIX)       \
-  .Case("__quantum__qis__" #NAME "__" #CTL_SUFFIX,                             \
-        tuple == ((TARGETS) != 1 || (PARAMS) != 0)                             \
-            ? std::optional<unsigned>(PARAMS)                                  \
-            : std::nullopt)
-#include "mqt/Conversion/GateTable.def"
-      .Default(std::nullopt);
-}
 
 // Offsets of the two address forms accepted by the control-buffer proof.
 static std::optional<uint64_t> controlField(const llvm::Instruction& address,
@@ -482,7 +407,7 @@ static std::optional<uint64_t> controlField(const llvm::Instruction& address,
   using namespace llvm::PatternMatch;
   if (array) {
     uint64_t index = 0;
-    if (nativeCallName(address) == "__quantum__rt__array_get_element_ptr_1d" &&
+    if (nativeCallName(address) == QIR_ARRAY_ELEMENT &&
         match(llvm::cast<llvm::CallInst>(address).getArgOperand(1),
               m_ConstantInt(index))) {
       return index;
@@ -531,8 +456,7 @@ static bool recordControlBuffer(const llvm::CallInst& buffer,
       return false;
     }
     if (const auto name = nativeCallName(*instruction);
-        name == (array ? "__quantum__rt__array_update_reference_count"
-                       : "__quantum__rt__tuple_update_reference_count")) {
+        name == (array ? QIR_ARRAY_RELEASE : QIR_TUPLE_RELEASE)) {
       const auto* call = llvm::cast<llvm::CallInst>(instruction);
       if (release != nullptr || !gate.comesBefore(call) ||
           !match(call->getArgOperand(1), m_AllOnes())) {
@@ -575,9 +499,9 @@ static bool recordControlBuffer(const llvm::CallInst& buffer,
 static bool recordLocalControl(const llvm::CallInst& allocation,
                                ReplayInstructions& local) {
   const auto name = nativeCallName(allocation);
-  const bool array = name == "__quantum__rt__array_create_1d";
+  const bool array = name == QIR_ARRAY_CREATE;
   const auto& module = *allocation.getModule();
-  if ((!array && name != "__quantum__rt__tuple_create") ||
+  if ((!array && name != QIR_TUPLE_CREATE) ||
       !module.getModuleInlineAsm().empty() || sizeof(void*) != sizeof(double) ||
       module.getDataLayout().getPointerSize() != sizeof(void*)) {
     return false;
@@ -589,16 +513,17 @@ static bool recordLocalControl(const llvm::CallInst& allocation,
     }
     const auto* controls = gate->getArgOperand(0);
     const auto* target = gate->getArgOperand(1);
-    const bool tuple = nativeCallName(*target) == "__quantum__rt__tuple_create";
-    const auto parameters = controlledParameters(nativeCallName(*gate), tuple);
-    if (!parameters || (array ? controls : target) != &allocation ||
-        nativeCallName(*controls) != "__quantum__rt__array_create_1d") {
+    const bool tuple = nativeCallName(*target) == QIR_TUPLE_CREATE;
+    const auto qis = lookupQISGate(nativeCallName(*gate));
+    if (!qis || !qis->packed || qis->usesTuple() != tuple ||
+        (array ? controls : target) != &allocation ||
+        nativeCallName(*controls) != QIR_ARRAY_CREATE) {
       continue;
     }
     if (!recordControlBuffer(llvm::cast<llvm::CallInst>(*controls), *gate, true,
                              0, local) ||
         (tuple && !recordControlBuffer(llvm::cast<llvm::CallInst>(*target),
-                                       *gate, false, *parameters, local))) {
+                                       *gate, false, qis->parameters, local))) {
       return false;
     }
     local.insert(gate);
@@ -622,17 +547,15 @@ static bool hasTerminalReadout(const llvm::Function& entryPoint) {
       const auto name = nativeCallName(*call);
       // A recoverable allocation failure releases the qubits allocated so far.
       if (name.empty() ||
-          (name == "__quantum__rt__qubit_array_allocate" &&
+          (name == QIR_QUBIT_ARRAY_ALLOC &&
            !llvm::isa<llvm::ConstantPointerNull>(call->getArgOperand(2)))) {
         return false;
       }
-      if (name == "__quantum__qis__mz__body" ||
-          name == "__quantum__rt__qubit_release" ||
-          name == "__quantum__rt__qubit_array_release") {
+      if (name == QIR_MEASURE || name == QIR_QUBIT_RELEASE ||
+          name == QIR_QUBIT_ARRAY_RELEASE) {
         beganReadout = true;
-      } else if (name.starts_with("__quantum__qis__") ||
-                 name == "__quantum__rt__qubit_allocate" ||
-                 name == "__quantum__rt__qubit_array_allocate") {
+      } else if (name.starts_with(QIR_QIS_PREFIX) || name == QIR_QUBIT_ALLOC ||
+                 name == QIR_QUBIT_ARRAY_ALLOC) {
         if (beganReadout) {
           return false;
         }
@@ -674,8 +597,8 @@ BranchSampling classifyBranchSampling(const llvm::Function& entryPoint) {
       if (const auto* call = llvm::dyn_cast<llvm::CallInst>(&instruction)) {
         if (isReplayCall(*call)) {
           const auto name = call->getCalledFunction()->getName();
-          collapsesDuringExecution |= name == "__quantum__rt__read_result" ||
-                                      name == "__quantum__qis__reset__body";
+          collapsesDuringExecution |=
+              name == QIR_READ_RESULT || name == QIR_RESET;
         } else if (!recordLocalControl(*call, local)) {
           return BranchSampling::PerShot;
         }

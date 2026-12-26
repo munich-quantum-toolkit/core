@@ -18,6 +18,7 @@ __lazy_modules__ = {
     "mqt.core.plugins.qiskit.exceptions",
     "mqt.core.plugins.qiskit.job",
     "mqt.core.plugins.qiskit.provider",
+    "mqt.core.plugins.qiskit.sampler",
 }
 
 from importlib import import_module
@@ -38,7 +39,7 @@ __all__ = [
 
 if TYPE_CHECKING or HAS_QISKIT:
     from mqt.core.plugins.qiskit.backend import DDSIMBackend, QDMIBackend
-    from mqt.core.plugins.qiskit.estimator import DDEstimator
+    from mqt.core.plugins.qiskit.estimator import DDEstimator, QDMIEstimator
     from mqt.core.plugins.qiskit.exceptions import (
         CircuitValidationError,
         JobExecutionError,
@@ -49,6 +50,7 @@ if TYPE_CHECKING or HAS_QISKIT:
     )
     from mqt.core.plugins.qiskit.job import QDMIJob
     from mqt.core.plugins.qiskit.provider import QDMIProvider
+    from mqt.core.plugins.qiskit.sampler import QDMISampler
 
     __all__ += [
         "CircuitValidationError",
@@ -57,9 +59,11 @@ if TYPE_CHECKING or HAS_QISKIT:
         "JobExecutionError",
         "JobSubmissionError",
         "QDMIBackend",
+        "QDMIEstimator",
         "QDMIJob",
         "QDMIProvider",
         "QDMIQiskitError",
+        "QDMISampler",
         "TranslationError",
         "UnsupportedOperationError",
     ]

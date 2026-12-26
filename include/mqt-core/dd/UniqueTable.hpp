@@ -14,21 +14,18 @@
 #pragma once
 
 #include "dd/Edge.hpp"
+#include "dd/FilteredBucket.hpp"
 #include "dd/MemoryManager.hpp"
 #include "dd/Node.hpp"
-#include "dd/statistics/UniqueTableStatistics.hpp"
+#include "dd/statistics/TableStatistics.hpp"
 
 #include "llvm/Support/Error.h"
 #include "llvm/Support/ErrorHandling.h"
-#include "llvm/Support/Format.h"
-#include "llvm/Support/raw_ostream.h"
 
+#include <bit>
 #include <cstddef>
 #include <cstdint>
-#include <functional>
 #include <limits>
-#include <optional>
-#include <ranges>
 #include <type_traits>
 #include <vector>
 
@@ -49,7 +46,7 @@ public:
     /// The number of variables
     std::size_t nVars = 0U;
 
-    /// Initial buckets per level (must be a power of two).
+    /// Buckets allocated on first use of a level (must be a power of two).
     std::size_t nBuckets = 64U;
 
     /// The initial garbage collection limit
@@ -64,8 +61,8 @@ public:
 
   /// Validate capacities and create a table.
   ///
-  /// The manager must allocate the node type used in lookup and outlive the
-  /// table.
+  /// The manager must be dedicated to this table, allocate the node type
+  /// used in lookup and outlive the table.
   [[nodiscard]] static llvm::Expected<UniqueTable>
   create(MemoryManager& manager, const UniqueTableConfig& config);
 
@@ -75,26 +72,6 @@ public:
   /// Returns an error if nVars is less than the current number of
   /// levels.
   [[nodiscard]] llvm::Error resize(std::size_t nVars);
-
-  /// The hash function for the hash table.
-  ///
-  /// The hash function just combines the hashes of the edges of the
-  /// node. The hash value is masked to ensure that it is in the range
-  /// [0, number of buckets at p.v - 1].
-  /// @pre p.v names an allocated level.
-  /// @param p The node to hash.
-  /// @returns The hash value of the node.
-  template <class Node> [[nodiscard]] std::size_t hash(const Node& p) const {
-    static_assert(std::is_base_of_v<NodeBase, Node>,
-                  "Node must be derived from NodeBase");
-    const auto mask = tables[p.v].size() - 1;
-    std::size_t key = 0U;
-    for (const auto& succ : p.e) {
-      hashCombine(key, std::hash<Edge<Node>>{}(succ));
-    }
-    key &= mask;
-    return key;
-  }
 
   template <class Node>
   [[nodiscard]] static bool nodesAreEqual(const Node& p, const Node& q) {
@@ -111,135 +88,93 @@ public:
       return p;
     }
 
-    auto key = hash(*p);
-    const auto v = p->v;
-    ++stats[v].lookups;
-
-    // search bucket in table corresponding to hashed value for the given node
-    // and return it if found.
-    if (auto* hashedNode = searchTable(*p, key);
-        !Node::isTerminal(hashedNode)) {
-      return hashedNode;
+    const auto full = fullHash(*p);
+    auto& level = levels[p->v];
+    ++level.lookups;
+    if (level.buckets.empty()) {
+      level.buckets.resize(initialBuckets);
+    } else if (auto* match = searchTable(*p, level.bucket(full), full)) {
+      return match;
     }
 
-    // Grow only this populated level; node addresses and roots stay valid.
-    if (stats[v].numEntries >= tables[v].size() &&
-        tables[v].size() < cfg.maxBuckets) {
-      grow<Node>(v);
-      key = hash(*p);
+    // Rehashing only this level preserves node addresses and roots.
+    if (level.numEntries >= Bucket::MAX_LOAD * level.buckets.size() &&
+        level.buckets.size() < maxBuckets) {
+      grow<Node>(level);
     }
 
-    // if node not found → add it to front of unique table bucket
     if (p->id == 0U) {
       if (nextId_ == std::numeric_limits<uint32_t>::max()) {
         llvm::report_fatal_error("Unique table node IDs exhausted.");
       }
       p->id = ++nextId_;
     }
-    p->setNext(tables[v][key]);
-    tables[v][key] = p;
-    stats[v].trackInsert();
+    level.link(*p, full);
+    ++level.numEntries;
     ++entryCount_;
 
     return p;
   }
 
-  /// Get a reference to the tables.
-  ///
-  /// Bucket storage may change after insertion or resize; node addresses stay
-  /// valid.
-  [[nodiscard]] const auto& getTables() const { return tables; }
-
-  /// Get a reference to the statistics
-  [[nodiscard]] const auto& getStats() const noexcept { return stats; }
-
-  /// Get a reference to the statistics for a level.
+  /// Get a snapshot of the statistics for a level.
   ///
   /// @param idx The level index.
   /// Returns an error if idx does not name an allocated level.
-  [[nodiscard]] llvm::Expected<const UniqueTableStatistics&>
-  getStats(std::size_t idx) const;
+  [[nodiscard]] llvm::Expected<TableStatistics> getStats(std::size_t idx) const;
 
   /// Get the total number of entries
   [[nodiscard]] std::size_t getNumEntries() const noexcept;
 
-  /// Count the number of marked entries
-  [[nodiscard]] std::size_t countMarkedEntries() const noexcept;
-
   /// Determine whether the table possibly requires garbage collection.
   [[nodiscard]] bool possiblyNeedsCollection() const;
 
-  std::size_t garbageCollect(bool force = false);
+  /// Remove unmarked nodes and clear the marks of the nodes that remain.
+  ///
+  /// The collection walks the node memory and rebuilds the buckets from the
+  /// marked nodes, so every node obtained from the memory manager must be in
+  /// the table or returned to the manager.
+  /// @param force Sweep even if the collection limit is not reached.
+  /// @returns The number of removed nodes.
+  /// @tparam Node The node type allocated by the table's memory manager.
+  template <class Node> std::size_t garbageCollect(bool force = false);
 
+  /// Discard all nodes and reset their storage and IDs. Keep bucket capacities.
   void clear();
-
-  /// Restart ID assignment after the associated memory manager has reset.
-  void resetIds() noexcept { nextId_ = 0U; }
-
-  template <class Node> void print() const {
-    static_assert(std::is_base_of_v<NodeBase, Node>,
-                  "Node must be derived from NodeBase");
-    auto q = cfg.nVars - 1U;
-    for (const auto& table : std::ranges::reverse_view(tables)) {
-      llvm::outs() << "\tq" << q << ":" << "\n";
-      for (std::size_t key = 0; key < table.size(); ++key) {
-        const auto* p = static_cast<Node*>(table[key]);
-        if (p != nullptr) {
-          llvm::outs() << "\tkey=" << key << ": ";
-        }
-
-        while (p != nullptr) {
-          llvm::outs() << "\t\t"
-                       << llvm::format_hex_no_prefix(
-                              reinterpret_cast<std::uintptr_t>(p), 0);
-          for (const auto& e : p->e) {
-            llvm::outs() << " p"
-                         << llvm::format_hex_no_prefix(
-                                reinterpret_cast<std::uintptr_t>(e.p), 0)
-                         << "(r"
-                         << llvm::format_hex_no_prefix(
-                                reinterpret_cast<std::uintptr_t>(e.w.r), 0)
-                         << " i"
-                         << llvm::format_hex_no_prefix(
-                                reinterpret_cast<std::uintptr_t>(e.w.i), 0)
-                         << ")";
-          }
-          llvm::outs() << "\n";
-          p = p->next();
-        }
-      }
-      --q;
-    }
-  }
 
 private:
   friend class Package;
+  void clearBuckets();
   UniqueTable(MemoryManager& manager, const UniqueTableConfig& config);
   [[nodiscard]] static llvm::Error checkCapacity(size_t initial,
                                                  size_t maximum);
 
-  /// Typedef for a bucket in the table
-  using Bucket = NodeBase*;
-  /// Typedef for the table
-  using Table = std::vector<Bucket>;
+  using Bucket = FilteredBucket<NodeBase>;
 
-  UniqueTableConfig cfg;
+  struct Level {
+    std::vector<Bucket> buckets;
+    std::size_t numEntries = 0U;
+    std::size_t lookups = 0U;
+
+    [[nodiscard]] Bucket& bucket(const std::size_t full) noexcept {
+      return buckets[full & (buckets.size() - 1U)];
+    }
+
+    void link(NodeBase& p, const std::size_t full) noexcept {
+      p.setNext(bucket(full).push(&p, Bucket::filterBit(full)));
+    }
+  };
+
+  std::size_t initialBuckets;
+  std::size_t maxBuckets;
+  std::size_t initialGCLimit;
 
   /// The current garbage collection limit
-  std::size_t gcLimit;
+  std::size_t gcLimit = initialGCLimit;
 
   /// A pointer to the memory manager for the nodes stored in the table.
   MemoryManager* memoryManager;
 
-  /// The actual tables (one for each variable)
-  ///
-  /// Each hash table is an array of buckets. Each bucket is a linked
-  /// list of entries. The linked list is implemented by using the next pointer
-  /// of the entries.
-  std::vector<Table> tables;
-
-  /// A collection of statistics
-  std::vector<UniqueTableStatistics> stats;
+  std::vector<Level> levels;
 
   /// Total entries across all levels, used by per-operation collection checks.
   std::size_t entryCount_ = 0U;
@@ -247,48 +182,48 @@ private:
   /// IDs belong to memory slots and persist across GC and slot reuse.
   uint32_t nextId_ = 0U;
 
-  template <class Node> void grow(const size_t v) {
-    Table old(tables[v].size() * 2U);
-    tables[v].swap(old);
-    for (auto* bucket : old) {
-      auto* node = static_cast<Node*>(bucket);
+  template <class Node> static void grow(Level& level) {
+    std::vector<Bucket> old(level.buckets.size() * 2U);
+    level.buckets.swap(old);
+    for (const auto& bucket : old) {
+      auto* node = static_cast<Node*>(bucket.head());
       while (node != nullptr) {
         auto* next = node->next();
-        const auto key = hash(*node);
-        node->setNext(tables[v][key]);
-        tables[v][key] = node;
+        level.link(*node, fullHash(*node));
         node = next;
       }
     }
-    stats[v].numBuckets = tables[v].size();
   }
 
-  /// Search for a node in the hash table with the given key.
-  ///
-  /// @param p The node to search for.
-  /// @param key The hashed value used to search the table.
-  /// @returns A pointer to the node if found or Node::getTerminal() otherwise.
+  // Rotate between children to preserve their order. Shift the stable node
+  // ID past the two sign bits in the weight.
+  // Mix once per node for both the bucket index and its fingerprint.
   template <class Node>
-  [[nodiscard]] Node* searchTable(Node& p, const std::size_t& key) {
-    static_assert(std::is_base_of_v<NodeBase, Node>,
-                  "Node must be derived from NodeBase");
-    const auto v = p.v;
-    Node* bucket = static_cast<Node*>(tables[v][key]);
-    while (bucket != nullptr) {
-      if (nodesAreEqual(p, *bucket)) {
-        // Match found
-        if (&p != bucket) {
-          // put node pointed to by p on available chain
+  [[nodiscard]] static std::size_t fullHash(const Node& p) noexcept {
+    std::size_t key = 0U;
+    for (const auto& succ : p.e) {
+      const auto id = succ.p == nullptr ? 0U : succ.p->id;
+      key =
+          std::rotl(key, 29) ^ succ.w.key() ^ (static_cast<uint64_t>(id) << 2U);
+    }
+    return murmur64(key);
+  }
+
+  template <class Node>
+  [[nodiscard]] Node* searchTable(Node& p, const Bucket& head,
+                                  const std::size_t full) {
+    if (!head.mayContain(Bucket::filterBit(full))) {
+      return Node::getTerminal();
+    }
+    for (auto* node = static_cast<Node*>(head.head()); node != nullptr;
+         node = node->next()) {
+      if (nodesAreEqual(p, *node)) {
+        if (&p != node) {
           memoryManager->returnEntry(p);
         }
-        ++stats[v].hits;
-        return bucket;
+        return node;
       }
-      ++stats[v].collisions;
-      bucket = bucket->next();
     }
-
-    // Node not found in bucket
     return Node::getTerminal();
   }
 };

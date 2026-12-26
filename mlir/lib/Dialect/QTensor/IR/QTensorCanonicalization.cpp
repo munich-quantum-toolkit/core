@@ -26,13 +26,12 @@
 
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
-#include "llvm/ADT/Sequence.h"
 #include "llvm/ADT/SmallVector.h"
 
-#include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <type_traits>
 #include <utility>
 
 using namespace mlir;
@@ -280,31 +279,35 @@ static SmallVector<Value> restoreResults(ValueRange results,
 namespace {
 
 /// Expose constant tensor slots to mapping without expanding control flow.
-struct ScalarizeQTensorInputs final : OpRewritePattern<qco::IfOp> {
-  using OpRewritePattern::OpRewritePattern;
+template <class Branch>
+struct ScalarizeQTensorInputs final : OpRewritePattern<Branch> {
+  using OpRewritePattern<Branch>::OpRewritePattern;
 
-  LogicalResult matchAndRewrite(qco::IfOp op,
+  LogicalResult matchAndRewrite(Branch op,
                                 PatternRewriter& rewriter) const override {
     const size_t classical = op.getClassicalResults().size();
+    const auto qubits = op.getInputQubits();
     SmallVector<TensorSlots, 1> slots;
-    slots.reserve(op.getQubits().size());
-    SlotLayout arguments(op.getQubits().size(), nullptr);
+    slots.reserve(qubits.size());
+    SlotLayout arguments(qubits.size(), nullptr);
     SlotLayout results(op.getNumResults(), nullptr);
-    for (auto [index, tensor] : llvm::enumerate(op.getQubits())) {
+    for (auto [index, tensor] : llvm::enumerate(qubits)) {
       if (!isStaticQTensor(tensor)) {
         continue;
       }
-      auto thenAccesses =
-          analyzeQTensorBranch(op.thenBlock(), index, classical + index);
-      auto elseAccesses =
-          analyzeQTensorBranch(op.elseBlock(), index, classical + index);
-      if (!thenAccesses || !elseAccesses) {
+      TensorSlots plan{.original = tensor};
+      for (Region& region : op->getRegions()) {
+        auto accesses =
+            analyzeQTensorBranch(&region.front(), index, classical + index);
+        if (!accesses) {
+          break;
+        }
+        plan.branches.push_back(std::move(*accesses));
+      }
+      if (plan.branches.size() != op->getNumRegions()) {
         continue;
       }
-      slots.push_back({
-          .original = tensor,
-          .branches = {std::move(*thenAccesses), std::move(*elseAccesses)},
-      });
+      slots.push_back(std::move(plan));
       arguments[index] = &slots.back();
       results[classical + index] = &slots.back();
     }
@@ -314,21 +317,29 @@ struct ScalarizeQTensorInputs final : OpRewritePattern<qco::IfOp> {
     for (auto& tensor : slots) {
       prepareSlots(tensor, op.getLoc(), rewriter);
     }
-    auto inputs = expandInputs(op.getQubits(), arguments);
-    auto newIf = qco::IfOp::create(
-        rewriter, op.getLoc(), op.getClassicalResults().getTypes(),
-        ValueRange(inputs).getTypes(), op.getCondition(), inputs);
-    newIf->setDiscardableAttrs(op->getDiscardableAttrDictionary());
-    for (size_t branch = 0; branch < 2; ++branch) {
+    auto inputs = expandInputs(qubits, arguments);
+    auto types = op.getClassicalResults().getTypes();
+    auto linear = ValueRange(inputs).getTypes();
+    Branch replacement;
+    if constexpr (std::is_same_v<Branch, qco::IfOp>) {
+      replacement = Branch::create(rewriter, op.getLoc(), types, linear,
+                                   op.getCondition(), inputs);
+    } else {
+      replacement =
+          Branch::create(rewriter, op.getLoc(), types, linear, op.getArg(),
+                         op.getCases(), inputs, op.getNumCases());
+    }
+    replacement->setDiscardableAttrs(op->getDiscardableAttrDictionary());
+    for (size_t branch = 0; branch < op->getNumRegions(); ++branch) {
       auto* block = rewriter.createBlock(
-          &newIf->getRegion(branch), {}, ValueRange(inputs).getTypes(),
+          &replacement->getRegion(branch), {}, ValueRange(inputs).getTypes(),
           SmallVector<Location>(inputs.size(), op.getLoc()));
       moveScalarizedBranch(&op->getRegion(branch).front(), block, arguments,
                            results, branch, rewriter);
     }
-    rewriter.setInsertionPointAfter(newIf);
-    rewriter.replaceOp(
-        op, restoreResults(newIf.getResults(), results, op.getLoc(), rewriter));
+    rewriter.setInsertionPointAfter(replacement);
+    rewriter.replaceOp(op, restoreResults(replacement.getResults(), results,
+                                          op.getLoc(), rewriter));
     return success();
   }
 };
@@ -420,7 +431,8 @@ struct ScalarizeForQTensorInputs final : OpRewritePattern<scf::ForOp> {
     }
     auto newInputs = expandInputs(op.getInitArgs(), inputs);
     auto loop = scf::ForOp::create(rewriter, op.getLoc(), op.getLowerBound(),
-                                   op.getUpperBound(), op.getStep(), newInputs);
+                                   op.getUpperBound(), op.getStep(), newInputs,
+                                   nullptr, op.getUnsignedCmp());
     loop->setDiscardableAttrs(op->getDiscardableAttrDictionary());
     if (!loop.getBody()->empty()) {
       rewriter.eraseOp(loop.getBody()->getTerminator());
@@ -439,6 +451,8 @@ struct ScalarizeForQTensorInputs final : OpRewritePattern<scf::ForOp> {
 
 void QTensorDialect::getCanonicalizationPatterns(
     RewritePatternSet& results) const {
-  results.add<ScalarizeQTensorInputs, ScalarizeWhileQTensorInputs,
-              ScalarizeForQTensorInputs>(getContext());
+  results.add<ScalarizeQTensorInputs<qco::IfOp>,
+              ScalarizeQTensorInputs<qco::IndexSwitchOp>,
+              ScalarizeWhileQTensorInputs, ScalarizeForQTensorInputs>(
+      getContext());
 }

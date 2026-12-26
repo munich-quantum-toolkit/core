@@ -9,11 +9,13 @@
 """Typed benchmark instances and references."""
 
 from mqt.core.bench import bv as bv
+from mqt.core.bench import dj as dj
 from mqt.core.bench import fan_out as fan_out
 from mqt.core.bench import ghz as ghz
 from mqt.core.bench import grover as grover
 from mqt.core.bench import grover_weak_measurement as grover_weak_measurement
 from mqt.core.bench import magic_state_distillation as magic_state_distillation
+from mqt.core.bench import mbqc as mbqc
 from mqt.core.bench import modular_multiplier as modular_multiplier
 from mqt.core.bench import multiplexer as multiplexer
 from mqt.core.bench import qae as qae
@@ -22,8 +24,13 @@ from mqt.core.bench import qft as qft
 from mqt.core.bench import qft_adder as qft_adder
 from mqt.core.bench import qpe as qpe
 from mqt.core.bench import repeat_until_success as repeat_until_success
+from mqt.core.bench import ripple_carry_adder as ripple_carry_adder
+from mqt.core.bench import routing as routing
 from mqt.core.bench import shor as shor
+from mqt.core.bench import simon as simon
+from mqt.core.bench import syndrome_measurement_and_correction as syndrome_measurement_and_correction
 from mqt.core.bench import teleportation as teleportation
+from mqt.core.bench import vqe_ansatz as vqe_ansatz
 from mqt.core.bench import w_state as w_state
 
 class Output:
@@ -55,3 +62,61 @@ class Evaluation:
     @property
     def success_probability(self) -> float | None:
         """The observed success probability, when defined."""
+
+def from_instance_specification_json(
+    json: str, *, source: str = "<instance-specification>"
+) -> (
+    bv.BV
+    | dj.DJ
+    | fan_out.FanOut
+    | ghz.GHZ
+    | grover.Grover
+    | grover_weak_measurement.Grover
+    | magic_state_distillation.MagicStateDistillation
+    | mbqc.MBQC
+    | modular_multiplier.ModularMultiplier
+    | multiplexer.Multiplexer
+    | qae.QAE
+    | qaoa.QAOA
+    | qft.QFT
+    | qft_adder.QFTAdder
+    | qpe.QPE
+    | repeat_until_success.RepeatUntilSuccess
+    | ripple_carry_adder.RippleCarryAdder
+    | shor.Shor
+    | simon.Simon
+    | syndrome_measurement_and_correction.SyndromeMeasurementAndCorrection
+    | teleportation.Teleportation
+    | vqe_ansatz.VQEAnsatz
+    | w_state.WState
+):
+    """Parse a strict benchmark instance specification."""
+
+def from_manifest_json(
+    json: str, *, source: str = "<manifest>"
+) -> (
+    bv.BV
+    | dj.DJ
+    | fan_out.FanOut
+    | ghz.GHZ
+    | grover.Grover
+    | grover_weak_measurement.Grover
+    | magic_state_distillation.MagicStateDistillation
+    | mbqc.MBQC
+    | modular_multiplier.ModularMultiplier
+    | multiplexer.Multiplexer
+    | qae.QAE
+    | qaoa.QAOA
+    | qft.QFT
+    | qft_adder.QFTAdder
+    | qpe.QPE
+    | repeat_until_success.RepeatUntilSuccess
+    | ripple_carry_adder.RippleCarryAdder
+    | shor.Shor
+    | simon.Simon
+    | syndrome_measurement_and_correction.SyndromeMeasurementAndCorrection
+    | teleportation.Teleportation
+    | vqe_ansatz.VQEAnsatz
+    | w_state.WState
+):
+    """Parse a strict benchmark manifest."""

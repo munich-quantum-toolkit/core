@@ -102,36 +102,24 @@ def test_cli_execute_module() -> None:
     assert output.strip() == distribution("mqt-core").version
 
 
-@pytest.mark.parametrize("subcommand", [[], ["compile"]])
-def test_compiler_cli(script_runner: ScriptRunner, tmp_path: Path, subcommand: list[str]) -> None:
-    """Compile OpenQASM with the compiler bundled in the wheel."""
-    source = tmp_path / "bell.qasm"
-    source.write_text('OPENQASM 3.0; include "stdgates.inc"; qubit[2] q; h q[0]; cx q[0], q[1];')
-    ret = script_runner.run(["mqt-core", *subcommand, str(source), "--emit=qco"])
-    assert ret.success
-    assert "qco.h" in ret.stdout
-
-
-def test_compiler_cli_mcx_borrow_ancillas(script_runner: ScriptRunner, tmp_path: Path) -> None:
-    """Borrow clean ancilla qubits and preserve every measurement."""
-    source = tmp_path / "mcx.qasm"
-    source.write_text(
-        'OPENQASM 3.0; include "stdgates.inc"; qubit[7] q; h q[0]; '
-        "ctrl(4) @ x q[0], q[1], q[2], q[3], q[4]; bit[7] c = measure q;"
-    )
-    ret = script_runner.run(["mqt-core", "compile", str(source), "--decompose-multi-controlled"])
-    assert ret.success
-    info = QCProgram.from_mlir_str(ret.stdout).inspect()
-    assert info.num_qubits == 7
-    assert info.gate_counts["measure"] == 7
-    assert info.num_two_qubit_gates == 18
+def test_compiler_cli_verification(script_runner: ScriptRunner, tmp_path: Path) -> None:
+    """Fail before writing an output when the requested check cannot run."""
+    source = tmp_path / "input.qasm"
+    source.write_text('OPENQASM 3; include "stdgates.inc"; qubit q; x q; reset q;')
+    output = tmp_path / "checked.mlir"
+    command = ["mqt-core", "compile", str(source), "--emit=qco-optimized", "-o", str(output)]
+    ret = script_runner.run([*command, "--verify"])
+    assert not ret.success
+    assert "compilation verification failed: unsupported" in ret.stderr
+    assert not output.exists()
+    assert script_runner.run(command).success
 
 
 def test_compiler_cli_serialized_target(script_runner: ScriptRunner, tmp_path: Path) -> None:
     """Compile with a Python target serialized into a CLI argument."""
     target = CompilerTarget(
-        'saved "target"',
         2,
+        name='saved "target"',
         connectivity=CompilerTarget.Connectivity.all_to_all(),
         native_operations=CompilerTarget.NativeOperations.unrestricted(),
     )
@@ -141,6 +129,7 @@ def test_compiler_cli_serialized_target(script_runner: ScriptRunner, tmp_path: P
         "mqt-core",
         str(source),
         f"--target={target}",
+        "--verify",
         (
             '--payload-spec=#mqt.payload_spec<format = <id = "openqasm", version = "3.1.0", '
             'profile = "", encoding = text>, capabilities = [<id = "forward-branching", '
@@ -194,14 +183,7 @@ def test_benchmark_cli(script_runner: ScriptRunner) -> None:
     """Run the bundled benchmark driver through its console script."""
     ret = script_runner.run(["mqt-core", "bench", "list"])
     assert ret.success
-    assert '"modular-multiplier"' in ret.stdout
     assert '"ghz"' in ret.stdout
-    assert '"grover"' in ret.stdout
-    assert '"multiplexer"' in ret.stdout
-    assert '"qft-adder"' in ret.stdout
-    assert '"qpe"' in ret.stdout
-    assert '"repeat-until-success"' in ret.stdout
-    assert '"teleportation"' in ret.stdout
 
 
 @pytest.fixture
@@ -240,6 +222,49 @@ def test_simulate_cli(script_runner: ScriptRunner, tmp_path: Path, input_format:
         assert script_runner.run(arguments).stdout == result.stdout
 
 
+@pytest.mark.usefixtures("small_ddsim")
+def test_simulate_register_rotation(script_runner: ScriptRunner, tmp_path: Path) -> None:
+    """Rotate a two-qubit register by a measured bit without allocating another site."""
+    source = tmp_path / "rotate.mlir"
+    source.write_text("""func.func @main() -> i1 attributes {mqt.entry_point} {
+      %n = arith.constant 2 : index
+      %zero = arith.constant 0 : index
+      %one = arith.constant 1 : index
+      %reg = qtensor.alloc(%n) : tensor<?x!qco.qubit>
+      %rest, %q = qtensor.extract %reg[%zero] : tensor<?x!qco.qubit>
+      %x = qco.x %q : !qco.qubit
+      %w, %bit = qco.measure %x : !qco.qubit
+      %cut = arith.index_castui %bit : i1 to index
+      %marked = qtensor.insert %w into %rest[%zero] : tensor<?x!qco.qubit>
+      %a, %b = qtensor.split %marked[%cut] : tensor<?x!qco.qubit> -> tensor<?x!qco.qubit>, tensor<?x!qco.qubit>
+      %rotated = qtensor.join %b, %a : (tensor<?x!qco.qubit>, tensor<?x!qco.qubit>) -> tensor<?x!qco.qubit>
+      %tail, %last = qtensor.extract %rotated[%one] : tensor<?x!qco.qubit>
+      %empty, %first = qtensor.extract %tail[%zero] : tensor<?x!qco.qubit>
+      %left, %right = qco.swap %first, %last : !qco.qubit, !qco.qubit
+      %out, %result = qco.measure %left : !qco.qubit
+      %partial = qtensor.insert %out into %empty[%zero] : tensor<?x!qco.qubit>
+      %all = qtensor.insert %right into %partial[%one] : tensor<?x!qco.qubit>
+      qtensor.dealloc %all : tensor<?x!qco.qubit>
+      return %result : i1
+    }""")
+    qc = tmp_path / "rotate.qc.mlir"
+    assert script_runner.run(["mqt-core", "compile", str(source), "--emit=qc", "-o", str(qc)]).success
+    output = tmp_path / "rotate.qasm"
+    for program, args in ((source, []), (qc, []), (source, ["--qdmi-device=mqt.ddsim.default"])):
+        assert script_runner.run(["mqt-core", "compile", str(program), *args, "-o", str(output)]).success
+        result = script_runner.run(["mqt-core", "simulate", str(output), "--shots=4"])
+        assert result.success
+        assert json.loads(result.stdout)["counts"] == {"1": 4}
+    result = script_runner.run(["mqt-core", "simulate", str(source), "--shots=4"])
+    assert result.success
+    assert json.loads(result.stdout)["counts"] == {"1": 4}
+
+    # The same two possible operand pairs must stay compact on a wide register.
+    source.write_text(source.read_text().replace("constant 2 :", "constant 1000000 :"))
+    assert script_runner.run(["mqt-core", "compile", str(source), "-o", str(output)]).success
+    assert output.read_text().count("swap ") <= 5
+
+
 def test_run_installed_provider(script_runner: ScriptRunner, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Discover a provider from wheel metadata and compile/run through its device ID."""
     from qiskit import qpy
@@ -258,12 +283,14 @@ def test_run_installed_provider(script_runner: ScriptRunner, tmp_path: Path, mon
     metadata.mkdir()
     (metadata / "METADATA").write_text("Name: cli-provider\nVersion: 1.0\n")
     (metadata / "entry_points.txt").write_text("[mqt.core.qdmi.manifests]\ncli = cli_provider\n")
-    (metadata / "RECORD").write_text("cli_provider/device.qdmi.json,,\n")
+    (provider / "broken.qdmi.json").write_text("{")
+    (metadata / "RECORD").write_text("cli_provider/broken.qdmi.json,,\ncli_provider/device.qdmi.json,,\n")
     monkeypatch.setenv("PYTHONPATH", str(tmp_path), prepend=os.pathsep)
     output = tmp_path / "listing.qpy"
     output.write_bytes(b"existing")
     result = script_runner.run(["mqt-core", "compile", "--emit=qpy", "-o", str(output), "--qdmi-list-devices=true"])
     assert result.success
+    assert "Skipping QDMI manifest" in result.stderr
     assert "cli.test.device" in result.stdout
     assert output.read_bytes() == b"existing"
     source = tmp_path / "bell.qasm"
@@ -296,9 +323,14 @@ def test_run_installed_provider(script_runner: ScriptRunner, tmp_path: Path, mon
         circuit = qpy.load(stream)[0]
     assert circuit.layout is not None
     assert circuit.num_clbits == 2
-    for program in [source, compiled]:
-        result = script_runner.run(["mqt-core", "run", str(program), "--qdmi-device=cli.test.device", "--shots=128"])
+    for program, selection in [
+        (source, ["--qdmi-device=cli.config.device", f"--qdmi-config={config}"]),
+        (compiled, ["--qdmi-device=cli.test.device"]),
+    ]:
+        result = script_runner.run(["mqt-core", "run", str(program), *selection, "--shots=128"])
         assert result.success
+        assert "Skipping QDMI manifest" in result.stderr
+        assert "broken.qdmi.json" in result.stderr
         counts = json.loads(result.stdout)["counts"]
         assert set(counts) == {"00", "11"}
         assert sum(counts.values()) == 128

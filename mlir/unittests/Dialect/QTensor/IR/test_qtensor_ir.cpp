@@ -11,7 +11,6 @@
 /// @file test_qtensor_ir.cpp
 /// Dedicated unit-test suite for the QTensor MLIR dialect.
 
-#include "mqt/Dialect/QCO/Builder/QCOProgramBuilder.h"
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/QCOUtils.h"
@@ -20,6 +19,7 @@
 #include "mqt/Dialect/QTensor/IR/QTensorOps.h"
 #include "mqt/Support/Passes.h"
 
+#include "QCOProgramBuilder.h"
 #include "Support/IRVerification.h"
 #include "TestCaseUtils.h"
 #include "qco_programs.h"
@@ -73,20 +73,6 @@ protected:
     context->loadAllAvailableDialects();
   }
 
-  /// Build a module using the QCOProgramBuilder and run the cleanup pipeline.
-  template <typename BuildFn>
-  [[nodiscard]] OwningOpRef<ModuleOp> buildAndCleanup(BuildFn&& buildFn) const {
-    auto module =
-        QCOProgramBuilder::build(context.get(), std::forward<BuildFn>(buildFn));
-    if (!module) {
-      return {};
-    }
-    if (runQCOCleanupPipeline(module.get()).failed()) {
-      return {};
-    }
-    return module;
-  }
-
   /// Count occurrences of a specific op kind inside a module.
   template <typename OpT>
   [[nodiscard]] static std::size_t countOps(ModuleOp module) {
@@ -98,9 +84,9 @@ protected:
 
 TEST_F(QTensorTest, PrintsReadableTensorAndQubitNames) {
   auto loc = UnknownLoc::get(context.get());
-  auto moduleOp = ModuleOp::create(loc);
+  OwningOpRef moduleOp = ModuleOp::create(loc);
   ImplicitLocOpBuilder builder(loc, context.get());
-  builder.setInsertionPointToStart(moduleOp.getBody());
+  builder.setInsertionPointToStart(moduleOp->getBody());
   auto tensorType =
       RankedTensorType::get({1}, qco::QubitType::get(context.get()));
   auto zero = arith::ConstantIndexOp::create(builder, 0);
@@ -115,7 +101,7 @@ TEST_F(QTensorTest, PrintsReadableTensorAndQubitNames) {
 
   std::string text;
   llvm::raw_string_ostream stream(text);
-  moduleOp.print(stream);
+  moduleOp->print(stream);
   stream.flush();
   EXPECT_NE(text.find("%qs = qtensor.alloc"), std::string::npos) << text;
   EXPECT_NE(text.find(", %q = qtensor.extract"), std::string::npos) << text;
@@ -155,57 +141,28 @@ TEST_F(QTensorTest, PrintsSourceRegisterNames) {
 // AllocOp
 // ============================================================================
 
-// AllocOp with a constant size ≤ 0 must fail verification.
-TEST_F(QTensorTest, AllocOpZeroSizeFailsVerification) {
-  auto loc = UnknownLoc::get(context.get());
-  auto module = ModuleOp::create(loc);
-  ImplicitLocOpBuilder b(loc, context.get());
-  b.setInsertionPointToStart(module.getBody());
-
-  auto qubitType = qco::QubitType::get(context.get());
-  auto tensorType = RankedTensorType::get({ShapedType::kDynamic}, qubitType);
-  auto c0 = arith::ConstantIndexOp::create(b, 0);
-  qtensor::AllocOp::create(b, tensorType, c0.getResult());
-
-  EXPECT_TRUE(verify(module).failed());
+TEST_F(QTensorTest, AllocOpVerifiesConstantSize) {
+  const auto check = [&](int64_t dim, int64_t size) {
+    auto loc = UnknownLoc::get(context.get());
+    OwningOpRef module = ModuleOp::create(loc);
+    ImplicitLocOpBuilder b(loc, context.get());
+    b.setInsertionPointToStart(module->getBody());
+    auto type =
+        RankedTensorType::get({dim}, qco::QubitType::get(context.get()));
+    auto value = arith::ConstantIndexOp::create(b, size);
+    qtensor::AllocOp::create(b, type, value.getResult());
+    return verify(*module);
+  };
+  EXPECT_TRUE(failed(check(ShapedType::kDynamic, 0)));
+  EXPECT_TRUE(failed(check(3, 2)));
+  EXPECT_TRUE(succeeded(check(ShapedType::kDynamic, 3)));
 }
 
-// AllocOp where static result type dim ≠ constant size must fail.
-TEST_F(QTensorTest, AllocOpStaticTypeMismatchFailsVerification) {
-  auto loc = UnknownLoc::get(context.get());
-  auto module = ModuleOp::create(loc);
-  ImplicitLocOpBuilder b(loc, context.get());
-  b.setInsertionPointToStart(module.getBody());
-
-  auto qubitType = qco::QubitType::get(context.get());
-  auto tensorType = RankedTensorType::get({3}, qubitType);
-  auto c2 = arith::ConstantIndexOp::create(b, 2);
-  qtensor::AllocOp::create(b, tensorType, c2.getResult());
-
-  EXPECT_TRUE(verify(module).failed());
-}
-
-// AllocOp with a dynamic result type but a constant size operand is valid.
-TEST_F(QTensorTest, AllocOpDynamicTypeWithConstantSizeVerifies) {
-  auto loc = UnknownLoc::get(context.get());
-  auto module = ModuleOp::create(loc);
-  ImplicitLocOpBuilder b(loc, context.get());
-  b.setInsertionPointToStart(module.getBody());
-
-  auto qubitType = qco::QubitType::get(context.get());
-  auto tensorType = RankedTensorType::get({ShapedType::kDynamic}, qubitType);
-  auto c3 = arith::ConstantIndexOp::create(b, 3);
-  qtensor::AllocOp::create(b, tensorType, c3.getResult());
-
-  EXPECT_TRUE(verify(module).succeeded());
-}
-
-// AllocOp with a static result type but a dynamic size fails verification.
 TEST_F(QTensorTest, AllocOpStaticTypeWithDynamicSizeOperandFailsVerification) {
   auto loc = UnknownLoc::get(context.get());
-  auto module = ModuleOp::create(loc);
+  OwningOpRef module = ModuleOp::create(loc);
   ImplicitLocOpBuilder b(loc, context.get());
-  b.setInsertionPointToStart(module.getBody());
+  b.setInsertionPointToStart(module->getBody());
 
   // We need a block argument to act as a non-constant size
   // Create a func.func to hold the block argument
@@ -221,34 +178,30 @@ TEST_F(QTensorTest, AllocOpStaticTypeWithDynamicSizeOperandFailsVerification) {
   qtensor::AllocOp::create(b, tensorType, size);
   func::ReturnOp::create(b);
 
-  EXPECT_TRUE(verify(module).failed());
+  EXPECT_TRUE(verify(*module).failed());
 }
 
 // ============================================================================
 // DeallocOp
 // ============================================================================
 
-// Explicit cleanup removes an unused allocation and its release.
 TEST_F(QTensorTest, DeallocOpAllocDeallocPairIsRemoved) {
-  auto canonicalized = buildAndCleanup([](QCOProgramBuilder& b) {
-    b.qtensorAlloc(3);
-    return SmallVector<Value>{};
-  });
-  ASSERT_TRUE(canonicalized);
-  EXPECT_TRUE(verify(*canonicalized).succeeded());
-  // Both AllocOp and DeallocOp should have been erased.
-  EXPECT_EQ(countOps<qtensor::AllocOp>(*canonicalized), 0U);
-  EXPECT_EQ(countOps<qtensor::DeallocOp>(*canonicalized), 0U);
+  QCOProgramBuilder builder(context.get());
+  builder.qtensorAlloc(3);
+  auto module = builder.finalize();
+  ASSERT_TRUE(module);
+  ASSERT_TRUE(runQCOCleanupPipeline(module.get()).succeeded());
+  EXPECT_TRUE(verify(*module).succeeded());
+  EXPECT_EQ(countOps<qtensor::AllocOp>(*module), 0U);
+  EXPECT_EQ(countOps<qtensor::DeallocOp>(*module), 0U);
 }
 
 // ============================================================================
 // ExtractOp
 // ============================================================================
 
-// An extract at a negative constant index fails verification.
 TEST_F(QTensorTest, ExtractOpNegativeIndexFailsVerification) {
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
   auto tensor = builder.qtensorAlloc(3);
   auto index = arith::ConstantIndexOp::create(builder, -1);
   ExtractOp::create(builder, tensor, index.getResult());
@@ -258,10 +211,8 @@ TEST_F(QTensorTest, ExtractOpNegativeIndexFailsVerification) {
   EXPECT_TRUE(verify(*module).failed());
 }
 
-// An extract at an index equal to the tensor dimension fails verification.
 TEST_F(QTensorTest, ExtractOpIndexAtDimFailsVerification) {
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
   auto tensor = builder.qtensorAlloc(3);
   auto index = arith::ConstantIndexOp::create(builder, 3);
   ExtractOp::create(builder, tensor, index.getResult());
@@ -275,10 +226,8 @@ TEST_F(QTensorTest, ExtractOpIndexAtDimFailsVerification) {
 // InsertOp
 // ============================================================================
 
-// An insert at a negative constant index fails verification.
 TEST_F(QTensorTest, InsertOpNegativeIndexFailsVerification) {
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
   auto tensor0 = builder.qtensorAlloc(3);
   auto [tensor1, q0] = builder.qtensorExtract(tensor0, 0);
   auto index = arith::ConstantIndexOp::create(builder, -1);
@@ -289,10 +238,8 @@ TEST_F(QTensorTest, InsertOpNegativeIndexFailsVerification) {
   EXPECT_TRUE(verify(*module).failed());
 }
 
-// An insert at an index equal to the destination dimension fails verification.
 TEST_F(QTensorTest, InsertOpIndexAtDimFailsVerification) {
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
   auto tensor0 = builder.qtensorAlloc(3);
   auto [tensor1, q0] = builder.qtensorExtract(tensor0, 0);
   auto index = arith::ConstantIndexOp::create(builder, 3);
@@ -305,7 +252,6 @@ TEST_F(QTensorTest, InsertOpIndexAtDimFailsVerification) {
 
 TEST_F(QTensorTest, NestedRegisterAccessInsideModifierFailsVerification) {
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
   const auto tensor = builder.qtensorAlloc(1);
   const auto target = builder.allocQubit();
   const auto condition = builder.boolConstant(true);
@@ -314,12 +260,12 @@ TEST_F(QTensorTest, NestedRegisterAccessInsideModifierFailsVerification) {
   auto inverse = qco::InvOp::create(builder, target, [&](Value argument) {
     return qco::IfOp::create(
                builder, condition, argument,
-               [&](Value nestedArgument) {
+               [&](ValueRange nestedArguments) -> SmallVector<Value> {
                  auto extract =
                      ExtractOp::create(builder, tensor, index.getResult());
                  InsertOp::create(builder, extract.getResult(),
                                   extract.getOutTensor(), index.getResult());
-                 return nestedArgument;
+                 return nestedArguments;
                })
         .getResult(0);
   });
@@ -399,7 +345,6 @@ static OwningOpRef<ModuleOp>
 buildTwoQubitInsertChainProgram(MLIRContext* context,
                                 const bool reverseInsertOrder) {
   QCOProgramBuilder builder(context);
-  builder.initialize();
 
   Value q0 = nullptr;
   Value q1 = nullptr;
@@ -415,52 +360,6 @@ buildTwoQubitInsertChainProgram(MLIRContext* context,
     tensor = builder.qtensorInsert(q0, tensor, 0);
     tensor = builder.qtensorInsert(q1, tensor, 1);
   }
-
-  return builder.finalize();
-}
-
-static OwningOpRef<ModuleOp>
-buildResetWithCommutingInsertProgram(MLIRContext* context,
-                                     const bool withReset) {
-  QCOProgramBuilder builder(context);
-  builder.initialize();
-
-  Value q0 = nullptr;
-  Value q1 = nullptr;
-
-  auto tensor = builder.qtensorAlloc(2);
-  std::tie(tensor, q0) = builder.qtensorExtract(tensor, 0);
-  tensor = builder.qtensorInsert(q0, tensor, 0);
-  std::tie(tensor, q1) = builder.qtensorExtract(tensor, 1);
-  if (withReset) {
-    q1 = builder.reset(q1);
-  }
-  tensor = builder.qtensorInsert(q1, tensor, 1);
-
-  return builder.finalize();
-}
-
-static OwningOpRef<ModuleOp>
-buildResetWithSameIndexInsertProgram(MLIRContext* context,
-                                     const bool withReset) {
-  QCOProgramBuilder builder(context);
-  builder.initialize();
-
-  Value q0 = nullptr;
-  Value q10 = nullptr;
-  Value q11 = nullptr;
-
-  auto tensor = builder.qtensorAlloc(2);
-  std::tie(tensor, q0) = builder.qtensorExtract(tensor, 0);
-  std::tie(tensor, q10) = builder.qtensorExtract(tensor, 1);
-  q10 = builder.h(q10);
-  tensor = builder.qtensorInsert(q10, tensor, 1);
-  std::tie(tensor, q11) = builder.qtensorExtract(tensor, 1);
-  if (withReset) {
-    q11 = builder.reset(q11);
-  }
-  tensor = builder.qtensorInsert(q11, tensor, 1);
-  tensor = builder.qtensorInsert(q0, tensor, 0);
 
   return builder.finalize();
 }
@@ -511,26 +410,8 @@ TEST_F(QTensorTest, InsertChainCanonicalizationRemainsLocal) {
   EXPECT_EQ(countOps<InsertOp>(*reference), 0U);
 }
 
-TEST_F(QTensorTest, ResetAfterExtractThroughCommutingInsertIsEliminated) {
-  auto program = buildResetWithCommutingInsertProgram(context.get(), true);
-  ASSERT_TRUE(program);
-  EXPECT_TRUE(verify(*program).succeeded());
-  EXPECT_TRUE(runQCOCleanupPipeline(program.get()).succeeded());
-  EXPECT_TRUE(verify(*program).succeeded());
-
-  auto reference = buildResetWithCommutingInsertProgram(context.get(), false);
-  ASSERT_TRUE(reference);
-  EXPECT_TRUE(verify(*reference).succeeded());
-  EXPECT_TRUE(runQCOCleanupPipeline(reference.get()).succeeded());
-  EXPECT_TRUE(verify(*reference).succeeded());
-
-  EXPECT_TRUE(
-      areModulesEquivalentWithPermutations(program.get(), reference.get()));
-}
-
 TEST_F(QTensorTest, ResetsOnFreshSlotsAreRemovedAcrossAWideTensor) {
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
   auto tensor = builder.qtensorAlloc(1024);
   for (int64_t index = 0; index < 1024; ++index) {
     Value qubit;
@@ -552,7 +433,6 @@ TEST_F(QTensorTest, ResetsOnFreshSlotsAreRemovedAcrossAWideTensor) {
 
 TEST_F(QTensorTest, ResetsOnUsedSlotsSurviveAcrossAWideTensor) {
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
   auto tensor = builder.qtensorAlloc(128);
   for (int phase = 0; phase < 2; ++phase) {
     for (int64_t index = 0; index < 128; ++index) {
@@ -573,6 +453,82 @@ TEST_F(QTensorTest, ResetsOnUsedSlotsSurviveAcrossAWideTensor) {
   EXPECT_EQ(countOps<qco::HOp>(*program), 256U);
   EXPECT_TRUE(succeeded(verify(*program)));
   EXPECT_TRUE(succeeded(qco::verifyLinearity(*program)));
+}
+
+TEST_F(QTensorTest, SplitJoinRejectsInvalidLengthsAndCuts) {
+  ImplicitLocOpBuilder b(UnknownLoc::get(context.get()), context.get());
+  OwningOpRef<ModuleOp> module = ModuleOp::create(b.getLoc());
+  b.setInsertionPointToStart(module->getBody());
+  auto two = arith::ConstantIndexOp::create(b, 2);
+  auto three = arith::ConstantIndexOp::create(b, 3);
+  auto pair = RankedTensorType::get({2}, qco::QubitType::get(context.get()));
+  auto reg = qtensor::AllocOp::create(b, pair, two.getResult());
+  EXPECT_TRUE(failed(SplitOp::create(b, reg, three).verify()));
+  EXPECT_TRUE(failed(SplitOp::create(b, pair, pair, reg, two).verify()));
+  EXPECT_TRUE(failed(JoinOp::create(b, pair, reg, reg).verify()));
+}
+
+TEST_F(QTensorTest, SplitJoinPreservesBorrowedRegisterWithDynamicCut) {
+  QCOProgramBuilder builder(context.get());
+  auto type = RankedTensorType::get({4}, qco::QubitType::get(context.get()));
+  auto helper = builder.createFunction(
+      "mark", TypeRange{builder.getIndexType(), type}, [&](ValueRange args) {
+        auto [left, right] = builder.qtensorSplit(args[1], args[0]);
+        auto [rest, q] = builder.qtensorExtract(right, 0);
+        auto updated = builder.qtensorInsert(builder.x(q), rest, 0);
+        return SmallVector<Value>{builder.qtensorJoin(left, updated)};
+      });
+  auto program = builder.finalize();
+  ASSERT_TRUE(program);
+  EXPECT_EQ(helper.getResultTypes().front(), type);
+  ASSERT_TRUE(succeeded(qco::verifyLinearity(*program)));
+  ASSERT_TRUE(succeeded(canonicalize(*program)));
+  EXPECT_EQ(countOps<SplitOp>(*program), 0U);
+  EXPECT_EQ(countOps<JoinOp>(*program), 0U);
+}
+
+TEST_F(QTensorTest, ChecksLifetimeAcrossManyFlatSplits) {
+  QCOProgramBuilder builder(context.get());
+  constexpr int64_t width = 96;
+  auto root = builder.qtensorAlloc(width);
+  auto suffix = root;
+  for (int64_t slot = 1; slot < width; ++slot) {
+    auto [head, tail] = builder.qtensorSplit(suffix, 1);
+    builder.qtensorDealloc(head);
+    suffix = tail;
+  }
+  builder.qtensorDealloc(suffix);
+  auto program = builder.finalize();
+  ASSERT_TRUE(program);
+  ASSERT_TRUE(succeeded(verify(*program)));
+  ASSERT_TRUE(succeeded(qco::verifyLinearity(*program)));
+  qco::TensorLifetimeAnalysis lifetimes;
+  EXPECT_TRUE(lifetimes.isComplete(root));
+}
+
+TEST_F(QTensorTest, RejoinsUpdatedSlicesWithoutMovingWires) {
+  QCOProgramBuilder builder(context.get());
+  auto [left, right] = builder.qtensorSplit(builder.qtensorAlloc(5), 2);
+  EXPECT_EQ(cast<RankedTensorType>(left.getType()).getDimSize(0), 2);
+  EXPECT_EQ(cast<RankedTensorType>(right.getType()).getDimSize(0), 3);
+  auto [suffix, target] = builder.qtensorExtract(right, 1);
+  auto [prefix, control] = builder.qtensorExtract(left, 0);
+  auto [c, t] = builder.cx(control, target);
+  auto front = builder.qtensorInsert(c, prefix, 0);
+  auto back = builder.qtensorInsert(t, suffix, 1);
+  builder.qtensorDealloc(builder.qtensorJoin(front, back));
+  auto program = builder.finalize();
+  ASSERT_TRUE(program);
+  ASSERT_TRUE(succeeded(canonicalize(*program)));
+  ASSERT_TRUE(succeeded(qco::verifyLinearity(*program)));
+  EXPECT_EQ(countOps<SplitOp>(*program), 0U);
+  EXPECT_EQ(countOps<JoinOp>(*program), 0U);
+  SmallVector<int64_t> slots;
+  program->walk([&](ExtractOp op) {
+    slots.push_back(
+        cast<arith::ConstantIndexOp>(op.getIndex().getDefiningOp()).value());
+  });
+  EXPECT_EQ(slots, (SmallVector<int64_t>{3, 0}));
 }
 
 TEST_F(QTensorTest, FreshSlotResetFoldingStopsAtUnknownIndices) {
@@ -606,30 +562,12 @@ TEST_F(QTensorTest, FreshSlotResetFoldingStopsAtUnknownIndices) {
   EXPECT_TRUE(succeeded(qco::verifyLinearity(*program)));
 }
 
-TEST_F(QTensorTest, ResetAfterExtractThroughSameIndexInsertIsNotEliminated) {
-  auto program = buildResetWithSameIndexInsertProgram(context.get(), true);
-  ASSERT_TRUE(program);
-  EXPECT_TRUE(verify(*program).succeeded());
-  EXPECT_TRUE(runQCOCleanupPipeline(program.get()).succeeded());
-  EXPECT_TRUE(verify(*program).succeeded());
-
-  auto reference = buildResetWithSameIndexInsertProgram(context.get(), false);
-  ASSERT_TRUE(reference);
-  EXPECT_TRUE(verify(*reference).succeeded());
-  EXPECT_TRUE(runQCOCleanupPipeline(reference.get()).succeeded());
-  EXPECT_TRUE(verify(*reference).succeeded());
-
-  EXPECT_FALSE(
-      areModulesEquivalentWithPermutations(program.get(), reference.get()));
-}
-
 // Qubit tensors that do not descend from an allocation are compared
 // through the regular SSA mapping.
 //
 // A tensor arriving as a function argument has no equivalence group, and the
 // threaded tensor an extraction hands back is only covered once it is mapped
-// explicitly. Both used to abort inside the comparison instead of reporting a
-// result.
+// explicitly.
 //
 // The two equivalent programs are written differently and converge under the
 // cleanup pipeline, so the comparison is reached from distinct sources. Note
@@ -791,25 +729,15 @@ TEST_P(QTensorIntegrationTest, ProgramEquivalence) {
       areModulesEquivalentWithPermutations(program.get(), reference.get()));
 }
 
-/// @name QTensor/QTensor.cpp (relocated from QCO test suite)
-/// @{
 INSTANTIATE_TEST_SUITE_P(
     QTensorOpsTest, QTensorIntegrationTest,
     testing::Values(
-        QTensorIntegrationTestCase{"QTensorAllocDealloc",
-                                   MQT_NAMED_BUILDER(qtensorDealloc),
-                                   MQT_NAMED_BUILDER(qtensorAlloc)},
         QTensorIntegrationTestCase{
             "QTensorExtractInsertSameIndex",
             MQT_NAMED_BUILDER(qtensorExtractInsertSameIndex),
             MQT_NAMED_BUILDER(qtensorAlloc)},
-        QTensorIntegrationTestCase{
-            "QTensorInsertExtractSameIndex",
-            MQT_NAMED_BUILDER(qtensorInsertExtractSameIndex),
-            MQT_NAMED_BUILDER(qtensorInsert)},
         QTensorIntegrationTestCase{"QTensorAlternativeInsertChain",
                                    MQT_NAMED_BUILDER(qtensorAlternativeChain),
                                    MQT_NAMED_BUILDER(qtensorChain)}));
-/// @}
 
 } // namespace

@@ -22,7 +22,6 @@
 #include "QDMIReadout.h"
 #include "QuantumDevice.hpp"
 
-#include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/Error.h"
 
@@ -45,28 +44,20 @@ namespace mqt::catalyst {
 class Context : public runtime::Context {
 public:
   static std::shared_ptr<Context>
-  create(const qdmi::Device& device,
-         runtime::CustomJobParameters parameters = {},
+  create(const qdmi::Device& device, qdmi::JobParameters parameters = {},
          std::optional<QDMI_Program_Format> programFormat = std::nullopt,
-         mlir::CompilationOptions options = {},
-         std::optional<uint32_t> seed = std::nullopt);
+         mlir::CompilationOptions options = {});
   ~Context() override;
   /// Reserve consecutive program seeds across submissions from this device.
   [[nodiscard]] std::optional<uint32_t> reserveSeeds(size_t count);
   [[nodiscard]] uint64_t id() const noexcept;
   [[nodiscard]] size_t qubits() const noexcept;
   [[nodiscard]] const mlir::CompilationOptions& options() const noexcept;
-  /// Submit one compiled program with the retained job parameters.
-  [[nodiscard]] llvm::Expected<qdmi::Job>
-  submit(const mlir::CompiledProgram& program, size_t shots,
-         std::optional<uint32_t> seed) const;
 
 private:
-  explicit Context(const qdmi::Device& device,
-                   runtime::CustomJobParameters parameters,
+  explicit Context(const qdmi::Device& device, qdmi::JobParameters parameters,
                    std::optional<QDMI_Program_Format> programFormat,
-                   mlir::CompilationOptions options,
-                   std::optional<uint32_t> seed);
+                   mlir::CompilationOptions options);
   size_t qubits_;
   mlir::CompilationOptions options_;
   std::optional<std::atomic<uint32_t>> nextSeed_;
@@ -78,6 +69,8 @@ class QDMIDevice final : public Catalyst::Runtime::QuantumDevice {
 public:
   explicit QDMIDevice(std::shared_ptr<Context> context);
   ~QDMIDevice() override;
+  QubitIdType AllocateQubit() override { return AllocateQubits(1).front(); }
+  void ReleaseQubit(QubitIdType wire) override { ReleaseQubits({wire}); }
   std::vector<QubitIdType> AllocateQubits(size_t count) override;
   void ReleaseQubits(const std::vector<QubitIdType>& wires) override;
   [[nodiscard]] size_t GetNumQubits() const override;
@@ -119,8 +112,6 @@ public:
 
 private:
   using ObservableWires = llvm::SmallVector<size_t>;
-  [[nodiscard]] llvm::SmallVector<size_t>
-  wireIndices(llvm::ArrayRef<QubitIdType> wires) const;
   [[nodiscard]] const ObservableWires& getObservable(ObsIdType id) const;
   ObsIdType addObservable(ObservableWires value);
   const runtime::Readout& read(bool samples = false);

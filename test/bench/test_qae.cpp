@@ -78,11 +78,11 @@ TEST(QAE, ScoresBothGroverEigenphasesAndAmplifiedData) {
 }
 
 TEST(QAE, CanonicalizesTheGoodSetAndDistinguishesExperimentPowers) {
-  const auto parsed = llvm::cantFail(qaeFromInstanceSpecificationJSON(
-      R"({"schema_version":1,"benchmark":"qae","parameters":{"iterations":0,"good_states":["10","01"],"amplitude":0.25}})"));
+  const auto parsed = test::fromInstanceSpecification<QAE>(
+      R"({"schema_version":1,"benchmark":"qae","parameters":{"iterations":0,"good_states":["10","01"],"amplitude":0.25}})");
   test::expectInvalidJSON(
       [] {
-        return qaeFromInstanceSpecificationJSON(
+        return parseInstanceSpecificationJSON(
             R"({"schema_version":1,"benchmark":"qae","parameters":{"precision":2,"iterations":0,"good_states":["1"],"amplitude":0.25}})");
       },
       "unknown key");
@@ -97,8 +97,7 @@ TEST(QAE, CanonicalizesTheGoodSetAndDistinguishesExperimentPowers) {
   }));
   EXPECT_NE(caseId(parsed), caseId(oneIteration));
   EXPECT_NE(caseId(makeRound(1)), caseId(oneIteration));
-  EXPECT_EQ(toManifestJSON(
-                llvm::cantFail(qaeFromManifestJSON(toManifestJSON(parsed)))),
+  EXPECT_EQ(toManifestJSON(test::fromManifest<QAE>(toManifestJSON(parsed))),
             toManifestJSON(sorted));
 }
 

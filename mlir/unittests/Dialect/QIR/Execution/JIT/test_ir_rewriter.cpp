@@ -27,10 +27,8 @@
 #include "llvm/Support/raw_ostream.h"
 
 #include <cstddef>
-#include <cstdint>
 #include <string>
 #include <string_view>
-#include <vector>
 
 using mqt::test::value;
 
@@ -171,7 +169,7 @@ attributes #0 = { "entry_point" }
 
 class QIRSamplingPlan : public testing::TestWithParam<const char*> {
 protected:
-  auto samplingOutputs(std::string ir) {
+  bool hasStaticReadout(std::string ir) {
     ir.replace(ir.find("base_profile"), std::string_view("base_profile").size(),
                GetParam());
     llvm::LLVMContext context;
@@ -180,15 +178,15 @@ protected:
     if (!llvmModule) {
       throw std::runtime_error(error.getMessage().str());
     }
-    return qir::getStaticSamplingOutputs(*llvmModule->getFunction("main"));
+    return qir::hasStaticReadout(*llvmModule->getFunction("main"));
   }
 };
 
 INSTANTIATE_TEST_SUITE_P(Profiles, QIRSamplingPlan,
                          testing::Values("base_profile", "adaptive_profile"));
 
-TEST_P(QIRSamplingPlan, PreservesOutputOrderAndOverwrittenResults) {
-  const auto outputs = samplingOutputs(R"(
+TEST_P(QIRSamplingPlan, AcceptsOverwrittenResultsAcrossBlocks) {
+  EXPECT_TRUE(hasStaticReadout(R"(
 define i64 @main() #0 {
 entry:
   call void @__quantum__rt__initialize(ptr null)
@@ -207,13 +205,11 @@ declare void @__quantum__qis__h__body(ptr)
 declare void @__quantum__qis__mz__body(ptr, ptr)
 declare void @__quantum__rt__result_record_output(ptr, ptr)
 attributes #0 = { "entry_point" "qir_profiles"="base_profile" }
-)");
-  ASSERT_TRUE(outputs.has_value());
-  EXPECT_EQ(*outputs, (std::vector<uintptr_t>{0, 2, 2}));
+)"));
 }
 
 TEST_P(QIRSamplingPlan, DoesNotDeferMeasurementsBeforeQuantumWork) {
-  EXPECT_FALSE(samplingOutputs(R"(
+  EXPECT_FALSE(hasStaticReadout(R"(
 define i64 @main() #0 {
   call void @__quantum__qis__mz__body(ptr null, ptr null)
   call void @__quantum__qis__x__body(ptr null)
@@ -222,12 +218,11 @@ define i64 @main() #0 {
 declare void @__quantum__qis__mz__body(ptr, ptr)
 declare void @__quantum__qis__x__body(ptr)
 attributes #0 = { "entry_point" "qir_profiles"="base_profile" }
-)")
-                   .has_value());
+)"));
 }
 
 TEST_P(QIRSamplingPlan, RejectsUnknownCallsAndHiddenQuantumEffects) {
-  EXPECT_FALSE(samplingOutputs(R"(
+  EXPECT_FALSE(hasStaticReadout(R"(
 define i64 @main() #0 {
   call void @helper()
   ret i64 0
@@ -238,17 +233,15 @@ define void @helper() {
 }
 declare void @__quantum__qis__mz__body(ptr, ptr)
 attributes #0 = { "entry_point" "qir_profiles"="base_profile" }
-)")
-                   .has_value());
-  EXPECT_FALSE(samplingOutputs(R"(
+)"));
+  EXPECT_FALSE(hasStaticReadout(R"(
 define i64 @main() #0 {
   call void @external()
   ret i64 0
 }
 declare void @external()
 attributes #0 = { "entry_point" "qir_profiles"="base_profile" }
-)")
-                   .has_value());
+)"));
 }
 
 TEST_P(QIRSamplingPlan, RejectsControlFlowMemoryAndResets) {
@@ -256,6 +249,8 @@ TEST_P(QIRSamplingPlan, RejectsControlFlowMemoryAndResets) {
            "br label %loop\nloop: br label %loop",
            "br i1 true, label %left, label %right\nleft: ret i64 0\nright: ret "
            "i64 0",
+           "call void @__quantum__rt__result_record_output(ptr null, ptr "
+           "null)\nret i64 0",
            "store i64 1, ptr @counter\nret i64 0",
            "call void @__quantum__qis__reset__body(ptr null)\nret i64 0",
            "call void @__quantum__qis__mz__body(ptr null, ptr null)\n"
@@ -276,6 +271,7 @@ TEST_P(QIRSamplingPlan, RejectsControlFlowMemoryAndResets) {
 define i64 @main() #0 {
 )") + body + R"(
 }
+declare void @__quantum__rt__result_record_output(ptr, ptr)
 declare void @__quantum__qis__reset__body(ptr)
 declare void @__quantum__qis__mz__body(ptr, ptr)
 declare void @__quantum__qis__x__body(ptr)
@@ -284,7 +280,7 @@ declare i1 @__quantum__rt__read_result(ptr)
 declare void @__quantum__rt__bool_record_output(i1, ptr)
 attributes #0 = { "entry_point" "qir_profiles"="base_profile" }
 )";
-    EXPECT_FALSE(samplingOutputs(ir).has_value());
+    EXPECT_FALSE(hasStaticReadout(ir));
   }
 }
 

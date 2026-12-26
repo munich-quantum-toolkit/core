@@ -143,11 +143,6 @@ TEST(CompilerCLI, ValidatesExplicitTarget) {
                .diagnostic = "cannot be combined with --pass-pipeline",
            },
            InvalidOptions{
-               .arguments = {target, payload, "--decompose-multi-controlled"},
-               .diagnostic =
-                   "cannot be combined with --decompose-multi-controlled",
-           },
-           InvalidOptions{
                .arguments = {target, payload, "--run-reproducer"},
                .diagnostic = "without --emit, target compilation",
            },
@@ -203,13 +198,28 @@ TEST(CompilerCLI, CompilesForExplicitTarget) {
   EXPECT_TRUE((*output)->getBuffer().contains("mqt.target_env"));
   EXPECT_TRUE((*output)->getBuffer().contains("mqt.layout"));
 
+  // A conditional register write needs Boolean storage, which the payload
+  // below does not permit.
+  llvm::SmallString<128> feedbackPath;
+  ASSERT_FALSE(llvm::sys::fs::createTemporaryFile("mqt-core-feedback", "qasm",
+                                                  feedbackPath));
+  const llvm::FileRemover feedbackCleanup(feedbackPath);
+  {
+    std::error_code error;
+    llvm::raw_fd_ostream feedback(feedbackPath, error);
+    ASSERT_FALSE(error);
+    feedback << "OPENQASM 3.0; include \"stdgates.inc\"; qubit[2] q; bit[2] c; "
+                "h q[0]; c[0] = measure q[0]; if (c[0]) { c[1] = measure q[1]; "
+                "}\n";
+  }
   args = {
       MQT_CORE_CLI,
-      MQT_CORE_CLI_INPUT,
+      feedbackPath,
       target,
       "--payload-spec=#mqt.payload_spec<format = <id = \"qir\", "
       "version = \"2.1\", profile = \"adaptive\", encoding = text>, "
-      "capabilities = [], optional_capabilities_known = false>",
+      "capabilities = [<id = \"forward-branching\", value = 0, constraints = "
+      "[]>], optional_capabilities_known = true>",
   };
   EXPECT_EQ(llvm::sys::ExecuteAndWait(
                 MQT_CORE_CLI, args, std::nullopt,

@@ -10,6 +10,7 @@
 
 #include "bench/GroverWeakMeasurement.hpp"
 
+#include "bench/BenchmarkBase.hpp"
 #include "bench/Evaluation.hpp"
 
 #include "EvaluationUtils.hpp"
@@ -34,8 +35,9 @@ namespace {
 
 GroverWeakMeasurement::GroverWeakMeasurement(
     GroverWeakMeasurementOptions options)
-    : options_(std::move(options)),
-      output_{.name = "result", .width = options_.markedBitstring.size()} {}
+    : BenchmarkBase(std::move(options)) {
+  output_.width = options_.markedBitstring.size();
+}
 
 llvm::Expected<GroverWeakMeasurement>
 GroverWeakMeasurement::create(GroverWeakMeasurementOptions options) {
@@ -46,7 +48,8 @@ GroverWeakMeasurement::create(GroverWeakMeasurementOptions options) {
         "weak-measurement Grover requires a marked bitstring of width 2 "
         "through 2044");
   }
-  if (auto error = detail::validateOutcome(options.markedBitstring, width)) {
+  if (auto error =
+          validateOutcome(options.markedBitstring, width, "marked_bitstring")) {
     return error;
   }
 
@@ -65,25 +68,17 @@ GroverWeakMeasurement::create(GroverWeakMeasurementOptions options) {
   return GroverWeakMeasurement(std::move(options));
 }
 
-const GroverWeakMeasurementOptions&
-GroverWeakMeasurement::options() const noexcept {
-  return options_;
-}
-
 size_t GroverWeakMeasurement::qubits() const noexcept { return output_.width; }
-
-const Output& GroverWeakMeasurement::output() const noexcept { return output_; }
 
 double
 GroverWeakMeasurement::probability(const std::string_view outcome) const {
-  assert(outcome.size() == output_.width &&
-         outcome.find_first_not_of("01") == std::string_view::npos);
+  assert(!validateOutcome(outcome, output_.width));
   return outcome == options_.markedBitstring ? 1. : 0.;
 }
 
 llvm::Expected<Evaluation>
 GroverWeakMeasurement::evaluate(const Counts& counts) const {
-  return detail::evaluate(*this, counts, options_.markedBitstring);
+  return detail::evaluateDeterministic(counts, options_.markedBitstring);
 }
 
 } // namespace mqt::bench

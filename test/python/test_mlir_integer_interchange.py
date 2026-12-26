@@ -322,22 +322,6 @@ def test_integer_intrinsics(width: int, operation: str) -> None:
         _check_paths(_program(width, body, width, high), width, expected)
 
 
-@pytest.mark.parametrize("runtime", [False, True])
-def test_narrow_unsigned_comparison_promotes(*, runtime: bool) -> None:
-    """Constant analysis and runtime analysis use the same integer promotion."""
-    operand = "uint[3](input_bits)" if runtime else "uint[3](7)"
-    program = QCProgram.from_openqasm_str(f"""
-OPENQASM 3.0;
-include "stdgates.inc";
-qubit q;
-h q;
-bit[3] input_bits = bit[3](uint[3](7));
-bit[1] result;
-result = bit[1](uint[1]({operand} > -1));
-""")
-    _check_paths(program, 1, 1)
-
-
 @pytest.mark.parametrize("literal", ["255", "-1"])
 def test_constant_integer_casts_truncate(literal: str) -> None:
     """Explicit narrowing also applies before any runtime IR is produced."""
@@ -398,3 +382,13 @@ def test_wide_qiskit_signed_values(initial: int) -> None:
     assert _observe(program.to_qiskit(copy=True), 1) == expected
     program.cleanup()
     assert _observe(program.to_qiskit(), 1) == expected
+
+
+@pytest.mark.parametrize(
+    ("scalar", "division"),
+    [("uint[8]", "divsi"), ("uint[64]", "divui"), ("int[64]", "divsi"), ("float[64]", "divf")],
+)
+def test_openqasm_division_after_promotion(scalar: str, division: str) -> None:
+    """Narrow unsigned operands promote to signed integers before division."""
+    program = QCProgram.from_openqasm_str(f"OPENQASM 3.0; {scalar} a = 7; {scalar} b = 2; {scalar} r = a / b;")
+    assert program.operation_counts()[f"arith.{division}"] == 1

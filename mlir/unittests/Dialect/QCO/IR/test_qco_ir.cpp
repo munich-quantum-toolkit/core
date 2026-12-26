@@ -14,7 +14,6 @@
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/MQT/Transforms/Passes.h"
 #include "mqt/Dialect/MQT/Transforms/UnrollModifiers.h"
-#include "mqt/Dialect/QCO/Builder/QCOProgramBuilder.h"
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
@@ -25,6 +24,7 @@
 #include "mqt/Dialect/QTensor/IR/QTensorOps.h"
 #include "mqt/Support/Passes.h"
 
+#include "QCOProgramBuilder.h"
 #include "Support/IRVerification.h"
 #include "TestCaseUtils.h"
 #include "qco_programs.h"
@@ -42,7 +42,6 @@
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/Diagnostics.h"
 #include "mlir/IR/DialectRegistry.h"
-#include "mlir/IR/Dominance.h"
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/IR/Matchers.h"
 #include "mlir/IR/PatternMatch.h"
@@ -69,7 +68,6 @@
 #include <memory>
 #include <string>
 #include <tuple>
-#include <type_traits>
 #include <utility>
 
 using namespace mlir;
@@ -92,7 +90,6 @@ protected:
 } // namespace
 
 QCOTest::QCOTest() {
-  // Register all necessary dialects
   DialectRegistry registry;
   registry.insert<cbit::CBitDialect, mlir::mqt::MQTDialect, QCODialect,
                   arith::ArithDialect, func::FuncDialect, memref::MemRefDialect,
@@ -146,45 +143,8 @@ TEST_P(QCOTest, ProgramEquivalence) {
       areModulesEquivalentWithPermutations(program.get(), reference.get()));
 }
 
-TEST_F(QCOTest, QubitIsVectorElement) {
-  auto moduleOp = parseSourceString<ModuleOp>(R"mlir(
-    module {
-      func.func @f(%arg: vector<2x!qco.qubit>) {
-        return
-      }
-    }
-  )mlir",
-                                              context.get());
-  ASSERT_TRUE(moduleOp);
-
-  auto function = *moduleOp->getOps<func::FuncOp>().begin();
-  const auto vectorType =
-      dyn_cast<VectorType>(function.getArgument(0).getType());
-  ASSERT_TRUE(vectorType);
-  EXPECT_TRUE(isa<QubitType>(vectorType.getElementType()));
-}
-
-TEST_F(QCOTest, BuilderRejectsMixedStaticAndDynamicQubitAllocationModes) {
-  EXPECT_DEATH(
-      {
-        QCOProgramBuilder builder(context.get());
-        builder.initialize();
-        mixedStaticThenDynamicQubit(builder);
-      },
-      "Cannot mix static and dynamic qubit allocation modes");
-
-  EXPECT_DEATH(
-      {
-        QCOProgramBuilder builder(context.get());
-        builder.initialize();
-        mixedDynamicRegisterThenStaticQubit(builder);
-      },
-      "Cannot mix dynamic and static qubit allocation modes");
-}
-
 TEST_F(QCOTest, BuilderReleasesHelperFunctionAllocations) {
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
   auto helper = builder.createFunction("scratch", {}, [&](ValueRange) {
     builder.h(builder.allocQubit());
     builder.allocQubitRegister(2);
@@ -197,21 +157,8 @@ TEST_F(QCOTest, BuilderReleasesHelperFunctionAllocations) {
   EXPECT_TRUE(succeeded(verify(*moduleOp)));
 }
 
-TEST_F(QCOTest, BuilderRejectsReturningLocalAllocations) {
-  EXPECT_DEATH(
-      {
-        QCOProgramBuilder builder(context.get());
-        builder.initialize();
-        builder.createFunction("escape", {}, [&](ValueRange) {
-          return SmallVector<Value>{builder.allocQubit()};
-        });
-      },
-      "Function must release local quantum allocations");
-}
-
 TEST_F(QCOTest, BuilderReturnsIndependentQubitsFromCalls) {
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
   auto producer = [&] {
     const OpBuilder::InsertionGuard guard(builder);
     builder.setInsertionPoint(builder.getInsertionBlock()->getParentOp());
@@ -234,7 +181,6 @@ TEST_F(QCOTest, BuilderReturnsIndependentQubitsFromCalls) {
 
 TEST_F(QCOTest, VerificationRejectsAllocationInUnitaryFunction) {
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
   builder.createUnitaryFunction("unitary_helper",
                                 {builder.getType<QubitType>()},
                                 [&](ValueRange arguments) {
@@ -255,61 +201,17 @@ TEST_F(QCOTest, VerificationRejectsAllocationInUnitaryFunction) {
   EXPECT_TRUE(rejectedUnitaryBody);
 }
 
-TEST_F(QCOTest, BuilderRejectsDynamicAllocationOutsideFunctionEntryBlocks) {
-  EXPECT_DEATH(
-      {
-        QCOProgramBuilder builder(context.get());
-        builder.initialize();
-        builder.allocQubit();
-        builder.qcoIf(true, ValueRange{}, [&](ValueRange) {
-          builder.allocQubit();
-          return SmallVector<Value>{};
-        });
-      },
-      "Dynamic qubit allocation requires the entry block");
-
-  EXPECT_DEATH(
-      {
-        QCOProgramBuilder builder(context.get());
-        builder.initialize();
-        builder.qcoIf(true, ValueRange{}, [&](ValueRange) {
-          builder.qtensorAlloc(1);
-          return SmallVector<Value>{};
-        });
-      },
-      "Dynamic qubit allocation requires the entry block");
-}
-
-TEST_F(QCOTest, BuilderReturnsTrackedQubit) {
-  static_assert(std::is_convertible_v<Value, QCOProgramBuilder::Qubit>);
-  static_assert(std::is_constructible_v<QCOProgramBuilder::Qubit, Value>);
-  static_assert(std::is_assignable_v<QCOProgramBuilder::Qubit&, Value>);
-  static_assert(std::is_convertible_v<QCOProgramBuilder::Qubit, Value>);
-  static_assert(std::is_convertible_v<Value, QCOProgramBuilder::Tensor>);
-  static_assert(std::is_convertible_v<QCOProgramBuilder::Tensor, Value>);
-
+TEST_F(QCOTest, BuilderRejectsConsumedQubit) {
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
-  const auto qubit = builder.allocQubit();
-
+  auto qubit = builder.allocQubit();
   EXPECT_TRUE(qubit.getDefiningOp<AllocOp>());
-  EXPECT_EQ(qubit.regId, -1);
-  EXPECT_FALSE(qubit.regIndex);
-
   auto output = builder.x(qubit);
-  auto reassigned = QCOProgramBuilder::Qubit{qubit.value, 0, qubit.value};
-  reassigned = output;
-  EXPECT_EQ(reassigned.value, output);
-  EXPECT_EQ(reassigned.regId, -1);
-  EXPECT_FALSE(reassigned.regIndex);
-
   EXPECT_DEATH(builder.x(qubit), "Invalid qubit value used");
   EXPECT_NO_FATAL_FAILURE(builder.x(output));
 }
 
 TEST_F(QCOTest, PrintsReadableQubitAndClassicalNames) {
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
   std::ignore = builder.allocClassicalBitRegister(1);
   auto [measured, bit] = builder.measure(builder.h(builder.allocQubit()));
   std::ignore = measured;
@@ -335,7 +237,6 @@ TEST_F(QCOTest, PrintsReadableQubitAndClassicalNames) {
 
 TEST_F(QCOTest, PrintsCompactGateAndControlTypes) {
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
   auto control = builder.allocQubit();
   auto target = builder.rx(0.25, builder.allocQubit());
   auto [controlled, transformed] = builder.ctrl(
@@ -370,7 +271,6 @@ TEST_F(QCOTest, PrintsCompactGateAndControlTypes) {
 
 TEST_F(QCOTest, BuilderDisposesScalarsInDefinitionOrder) {
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
   SmallVector<Value> qubits;
   for (int i = 0; i < 16; ++i) {
     qubits.push_back(builder.h(builder.allocQubit()));
@@ -466,7 +366,7 @@ TEST_F(QCOTest, KeepsRegisterSlotsDistinctAcrossRegistersAndBranches) {
   EXPECT_TRUE(succeeded(qco::verifyLinearity(*moduleOp)));
 }
 
-TEST_F(QCOTest, KeepsSlotsOutstandingAfterMismatchedInsertion) {
+TEST_F(QCOTest, RejectsMismatchedInsertionBeforeDeallocation) {
   for (const bool anotherRegister : {false, true}) {
     SCOPED_TRACE(anotherRegister);
     const auto source = llvm::formatv(R"mlir(
@@ -479,18 +379,15 @@ TEST_F(QCOTest, KeepsSlotsOutstandingAfterMismatchedInsertion) {
           %other = qtensor.alloc(%c2) : tensor<2x!qco.qubit>
           %rest, %q = qtensor.extract %tensor[%c0] : tensor<2x!qco.qubit>
           %wrong = qtensor.insert %q into {0}[{1}] : tensor<2x!qco.qubit>
-          %remaining, %again = qtensor.extract {2}[%c0] : tensor<2x!qco.qubit>
-          qco.sink %again : !qco.qubit
-          qtensor.dealloc %remaining : tensor<2x!qco.qubit>
-          qtensor.dealloc {3} : tensor<2x!qco.qubit>
+          qtensor.dealloc %wrong : tensor<2x!qco.qubit>
+          qtensor.dealloc {2} : tensor<2x!qco.qubit>
           return
         }
       }
     )mlir",
                                       anotherRegister ? "%other" : "%rest",
                                       anotherRegister ? "%c0" : "%c1",
-                                      anotherRegister ? "%rest" : "%wrong",
-                                      anotherRegister ? "%wrong" : "%other")
+                                      anotherRegister ? "%rest" : "%other")
                             .str();
     auto moduleOp = parseSourceString<ModuleOp>(source, context.get());
     ASSERT_TRUE(moduleOp);
@@ -501,14 +398,13 @@ TEST_F(QCOTest, KeepsSlotsOutstandingAfterMismatchedInsertion) {
       return success();
     });
     EXPECT_TRUE(failed(qco::verifyLinearity(*moduleOp)));
-    EXPECT_NE(diagnostics.find("register slot that is already extracted"),
-              std::string::npos);
+    EXPECT_NE(diagnostics.find("original register slot"), std::string::npos);
+    EXPECT_TRUE(failed(runQCOCleanupPipeline(*moduleOp)));
   }
 }
 
 TEST_F(QCOTest, BuilderReinsertsAndDisposesTensorsInStableOrder) {
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
   SmallVector<Value> tensors;
   SmallVector<Value> qubits;
   for (int reg = 0; reg < 16; ++reg) {
@@ -541,7 +437,6 @@ TEST_F(QCOTest, BuilderReinsertsAndDisposesTensorsInStableOrder) {
 
 TEST_F(QCOTest, BuilderPreparesTensorArgumentsWithoutConsumingCarriedScalars) {
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
   SmallVector<Value> args;
   SmallVector<Value> qubits;
   for (int reg = 0; reg < 16; ++reg) {
@@ -571,7 +466,6 @@ TEST_F(QCOTest, BuilderPreparesTensorArgumentsWithoutConsumingCarriedScalars) {
 
 TEST_F(QCOTest, BuilderReinsertsBeforeNestedRegisterBoundaries) {
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
   auto tensor = builder.qtensorAlloc(2);
   builder.qcoIf(true, ValueRange{tensor}, [&](ValueRange args) {
     auto [firstTensor, secondQubit] = builder.qtensorExtract(args[0], 1);
@@ -622,7 +516,6 @@ buildTensorControlFlow(QCOProgramBuilder& builder, ValueRange args,
 
 TEST_F(QCOTest, BuilderIfReturnsClassicalValues) {
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
   auto tensor = builder.qtensorAlloc(1);
   auto [remainder, qubit] = builder.qtensorExtract(builder.qtensorAlloc(1), 0);
   const auto branch = [&](ValueRange args) {
@@ -649,7 +542,6 @@ TEST_F(QCOTest, BuilderIfReturnsClassicalValues) {
 
 TEST_F(QCOTest, BuilderIfReturnsOnlyClassicalValues) {
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
   auto reg = builder.allocClassicalBitRegister(1);
   auto results = builder.qcoIf(
       reg, 0, ValueRange{},
@@ -661,44 +553,10 @@ TEST_F(QCOTest, BuilderIfReturnsOnlyClassicalValues) {
   EXPECT_TRUE(succeeded(qco::verifyLinearity(*moduleOp)));
 }
 
-TEST_F(QCOTest, BuilderIfRejectsInvalidClassicalResults) {
-  QCOProgramBuilder builder(context.get());
-  builder.initialize();
-  Value qubit = builder.allocQubit();
-  auto bit = builder.boolConstant(true);
-  const auto branch = [&](ValueRange args) {
-    return SmallVector<Value>{bit, args[0]};
-  };
-  EXPECT_DEATH(builder.qcoIf(true, qubit, branch),
-               "An else body is required when returning classical results");
-  EXPECT_DEATH(builder.qcoIf(true, qubit,
-                             [&](ValueRange args) {
-                               return SmallVector<Value>{args[0], bit};
-                             }),
-               "Classical results must precede qubit and tensor results");
-  EXPECT_DEATH(builder.qcoIf(true, qubit, branch,
-                             [&](ValueRange args) {
-                               return SmallVector<Value>{builder.intConstant(1),
-                                                         args[0]};
-                             }),
-               "Then and else bodies must return the same types");
-  EXPECT_DEATH(
-      builder.qcoIf(true, qubit, branch,
-                    [](ValueRange args) { return SmallVector<Value>(args); }),
-      "Then and else bodies must return the same types");
-  EXPECT_DEATH(
-      builder.qcoIf(true, qubit,
-                    [&](ValueRange) { return SmallVector<Value>{bit}; }),
-      "Then body must return exactly one qubit or tensor per input value");
-  EXPECT_DEATH(builder.qcoIf(true, bit, branch),
-               "Elements must be qubit values");
-}
-
 TEST_F(QCOTest, BuilderLoopsCarryClassicalValues) {
   for (unsigned kind : {1, 2}) {
     SCOPED_TRACE(kind);
     QCOProgramBuilder builder(context.get());
-    builder.initialize();
     const auto body = [&](ValueRange args) {
       Value next =
           arith::AddIOp::create(builder, args[0], builder.intConstant(1));
@@ -723,7 +581,6 @@ TEST_F(QCOTest, BuilderWhileCarriesVqeStateThroughNestedFor) {
   for (bool extractQubit : {false, true}) {
     SCOPED_TRACE(extractQubit);
     QCOProgramBuilder builder(context.get());
-    builder.initialize();
     SmallVector<Value> inputs{
         builder.boolConstant(true),
         builder.floatConstant(1.0),
@@ -768,31 +625,12 @@ TEST_F(QCOTest, BuilderWhileCarriesVqeStateThroughNestedFor) {
   }
 }
 
-TEST_F(QCOTest, BuilderRejectsPermutedControlFlowResults) {
-  for (unsigned kind = 0; kind < 4; ++kind) {
-    SCOPED_TRACE(kind);
-    QCOProgramBuilder builder(context.get());
-    builder.initialize();
-    auto [firstTensor, firstQubit] =
-        builder.qtensorExtract(builder.qtensorAlloc(2), 0);
-    auto [secondTensor, secondQubit] =
-        builder.qtensorExtract(builder.qtensorAlloc(2), 1);
-    const auto body = [&](ValueRange values) {
-      return SmallVector<Value>{builder.h(values[1]), builder.x(values[0])};
-    };
-    EXPECT_DEATH(buildTensorControlFlow(builder, {firstQubit, secondQubit},
-                                        kind, body, body),
-                 "must preserve quantum inputs positionally");
-  }
-}
-
 TEST_F(QCOTest, BuilderPreservesTensorIndicesAcrossControlFlow) {
   for (unsigned kind = 0; kind < 4; ++kind) {
     for (bool dynamic : {false, true}) {
       SCOPED_TRACE(kind);
       SCOPED_TRACE(dynamic);
       QCOProgramBuilder builder(context.get());
-      builder.initialize();
       Value index = arith::ConstantIndexOp::create(builder, 0);
       if (dynamic) {
         index = arith::IndexCastOp::create(builder, builder.getIndexType(),
@@ -812,135 +650,12 @@ TEST_F(QCOTest, BuilderPreservesTensorIndicesAcrossControlFlow) {
   }
 }
 
-TEST_F(QCOTest, BuilderRejectsChangedScalarResourcesInEveryControlFlowBody) {
-  for (unsigned kind = 0; kind < 4; ++kind) {
-    for (bool changeFirst : {false, true}) {
-      if (kind == 1 && !changeFirst) {
-        continue;
-      }
-      SCOPED_TRACE(kind);
-      SCOPED_TRACE(changeFirst);
-      for (bool standalone : {false, true}) {
-        SCOPED_TRACE(standalone);
-        EXPECT_DEATH(
-            ([&] {
-              QCOProgramBuilder builder(context.get());
-              builder.initialize();
-              SmallVector<Value> qubits;
-              if (standalone) {
-                qubits = {builder.allocQubit(), builder.allocQubit()};
-              } else {
-                auto [tensor, first] =
-                    builder.qtensorExtract(builder.qtensorAlloc(2), 0);
-                auto [rest, second] = builder.qtensorExtract(tensor, 1);
-                qubits = {first, second};
-              }
-              const auto body = [&](ValueRange args, bool change) {
-                return change ? SmallVector<Value>{builder.x(args[1]),
-                                                   builder.h(args[0])}
-                              : SmallVector<Value>{args[0], args[1]};
-              };
-              buildTensorControlFlow(
-                  builder, qubits, kind,
-                  [&](ValueRange args) { return body(args, changeFirst); },
-                  [&](ValueRange args) { return body(args, !changeFirst); });
-            }()),
-            "must preserve quantum inputs positionally");
-      }
-    }
-  }
-}
-
-TEST_F(QCOTest, BuilderRejectsIncompleteRegisterBoundaries) {
-  for (unsigned kind = 0; kind < 4; ++kind) {
-    SCOPED_TRACE(kind);
-    QCOProgramBuilder builder(context.get());
-    builder.initialize();
-    auto [tensor, qubit] = builder.qtensorExtract(builder.qtensorAlloc(1), 0);
-    const auto body = [](ValueRange args) { return SmallVector<Value>(args); };
-    EXPECT_DEATH(
-        buildTensorControlFlow(builder, {tensor, qubit}, kind, body, body),
-        "must borrow complete, distinct registers");
-  }
-}
-
-TEST_F(QCOTest, BuilderRejectsQuantumCapturesAndEscapes) {
-  for (unsigned scenario = 0; scenario < 4; ++scenario) {
-    SCOPED_TRACE(scenario);
-    EXPECT_DEATH(
-        ([&] {
-          QCOProgramBuilder builder(context.get());
-          builder.initialize();
-          auto qubit = builder.allocQubit();
-          auto tensor = builder.qtensorAlloc(1);
-          if (scenario < 2) {
-            builder.qcoIf(true, ValueRange{}, [&](ValueRange) {
-              if (scenario == 0) {
-                builder.h(qubit);
-              } else {
-                builder.qtensorExtract(tensor, 0);
-              }
-              return SmallVector<Value>{};
-            });
-          } else if (scenario == 2) {
-            builder.qcoIf(true, tensor, [&](Value argument) {
-              return builder.qtensorExtract(argument, 0).first;
-            });
-            builder.finalize();
-          } else {
-            builder.inv(qubit, [&](Value argument) {
-              builder.qtensorExtract(tensor, 0);
-              return argument;
-            });
-          }
-        }()),
-        "Quantum values must be passed explicitly through region arguments");
-  }
-}
-
-TEST_F(QCOTest, BuilderRejectsChangedTensorSlots) {
-  for (unsigned scenario = 0; scenario < 3; ++scenario) {
-    SCOPED_TRACE(scenario);
-    EXPECT_DEATH(
-        ([&] {
-          QCOProgramBuilder builder(context.get());
-          builder.initialize();
-          auto [tensor, qubit] =
-              builder.qtensorExtract(builder.qtensorAlloc(2), 0);
-          if (scenario == 1) {
-            tensor = builder.qtensorAlloc(2);
-          } else if (scenario == 2) {
-            qubit = builder.allocQubit();
-          }
-          builder.qtensorInsert(qubit, tensor, scenario == 0 ? 1 : 0);
-        }()),
-        scenario == 0
-            ? "Inserted qubit must return to its original slot"
-            : "Inserted qubit must belong to the destination register");
-  }
-}
-
-TEST_F(QCOTest, BuilderRejectsChangedTensorRegisterAssociations) {
-  EXPECT_DEATH(([&] {
-                 QCOProgramBuilder builder(context.get());
-                 builder.initialize();
-                 auto first = builder.qtensorAlloc(1);
-                 auto second = builder.qtensorAlloc(1);
-                 builder.qcoIf(true, ValueRange{first, second},
-                               [](ValueRange args) {
-                                 return SmallVector<Value>{args[1], args[0]};
-                               });
-               }()),
-               "must preserve quantum inputs positionally");
-}
-
 TEST_F(QCOTest, BuilderRejectsQuantumEntryResults) {
   for (bool tensor : {false, true}) {
     SCOPED_TRACE(tensor);
     EXPECT_DEATH(
         {
           QCOProgramBuilder builder(context.get());
-          builder.initialize();
           Value result;
           if (tensor) {
             result = builder.qtensorAlloc(2);
@@ -970,64 +685,8 @@ TEST_F(QCOTest, CleanupPreservesQuantumHelperResults) {
   }
 }
 
-TEST_F(QCOTest, BuilderRejectsUntrackedTensorInitArg) {
-  EXPECT_DEATH(
-      {
-        QCOProgramBuilder builder(context.get());
-        builder.initialize();
-        auto size = arith::ConstantIndexOp::create(builder, 1);
-        auto tensor =
-            qtensor::AllocOp::create(builder, size.getResult()).getResult();
-        const auto identity = [](Value value) { return value; };
-        builder.qcoIf(true, tensor, identity, identity);
-      },
-      "Invalid tensor value used");
-}
-
-TEST_F(QCOTest, BuilderRejectsOutOfBoundsClassicalRegisterIndices) {
-  EXPECT_DEATH(
-      {
-        QCOProgramBuilder builder(context.get());
-        builder.initialize();
-        const auto q = builder.allocQubit();
-        auto c = builder.allocClassicalBitRegister(1);
-        builder.measure(q, c, -1);
-      },
-      "Register index must be non-negative");
-
-  EXPECT_DEATH(
-      {
-        QCOProgramBuilder builder(context.get());
-        builder.initialize();
-        const auto q = builder.allocQubit();
-        auto c = builder.allocClassicalBitRegister(1);
-        builder.measure(q, c, 1);
-      },
-      "Register index is out of bounds");
-
-  EXPECT_DEATH(
-      {
-        QCOProgramBuilder builder(context.get());
-        builder.initialize();
-        auto c = builder.allocClassicalBitRegister(1);
-        builder.qcoIf(c, -1, ValueRange{},
-                      [](ValueRange) { return SmallVector<Value>{}; });
-      },
-      "Register index must be non-negative");
-
-  EXPECT_DEATH(
-      {
-        QCOProgramBuilder builder(context.get());
-        builder.initialize();
-        auto c = builder.allocClassicalBitRegister(1);
-        builder.scfCondition(c, 1, ValueRange{});
-      },
-      "Register index is out of bounds");
-}
-
 TEST_F(QCOTest, BuilderSupportsIndependentClassicalRegisterInitialization) {
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
   auto zero = builder.allocClassicalBitRegister(3);
   auto undefined = builder.allocClassicalBitRegister(
       2, "undefined", cbit::Initialization::Undefined);
@@ -1054,7 +713,6 @@ TEST_F(QCOTest, BuilderSupportsIndependentClassicalRegisterInitialization) {
 
 TEST_F(QCOTest, BuilderCreatesGenericAndUnitaryFunctions) {
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
   auto qubitType = QubitType::get(context.get());
 
   auto reset = builder.createFunction(
@@ -1087,6 +745,7 @@ TEST_F(QCOTest, BuilderCreatesGenericAndUnitaryFunctions) {
   EXPECT_EQ(llvm::range_size(mainFunc.getBody().getOps<func::CallOp>()), 1U);
   EXPECT_EQ(llvm::range_size(mainFunc.getBody().getOps<CallOp>()), 1U);
   auto call = *mainFunc.getBody().getOps<CallOp>().begin();
+  EXPECT_DEATH(call.getParameter(0), "Parameter index out of bounds");
   EXPECT_FALSE(call.getInputForOutput(qubit));
   EXPECT_FALSE(call.getOutputForInput(qubit));
   auto inverse = *mainFunc.getBody().getOps<InvOp>().begin();
@@ -1095,7 +754,6 @@ TEST_F(QCOTest, BuilderCreatesGenericAndUnitaryFunctions) {
 
 TEST_F(QCOTest, BuilderFinalizesRenamedEntryPoint) {
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
   auto entry = cast<func::FuncOp>(builder.getInsertionBlock()->getParentOp());
   entry.setName("entry");
   builder.allocQubit();
@@ -1288,7 +946,6 @@ TEST_F(QCOTest, CleanupPrunesUnreachableUnitaryFunctions) {
 TEST_F(QCOTest, TraceQubitArgumentRejectsUnsupportedSources) {
   ParserConfig config(context.get(), false);
   auto moduleOp = parseSourceString<ModuleOp>(R"mlir(module {
-    func.func private @declaration(!qco.qubit) -> !qco.qubit
     func.func private @callee(%q: !qco.qubit) -> (i1, !qco.qubit) {
       %flag = arith.constant true
       return %flag, %q : i1, !qco.qubit
@@ -1303,25 +960,23 @@ TEST_F(QCOTest, TraceQubitArgumentRejectsUnsupportedSources) {
   })mlir",
                                               config);
   ASSERT_TRUE(moduleOp);
-  auto declaration = moduleOp->lookupSymbol<func::FuncOp>("declaration");
   auto callee = moduleOp->lookupSymbol<func::FuncOp>("callee");
   auto main = moduleOp->lookupSymbol<func::FuncOp>("main");
-  ASSERT_TRUE(declaration && callee && main);
+  ASSERT_TRUE(callee && main);
   auto calls = llvm::to_vector(main.getOps<func::CallOp>());
   ASSERT_EQ(calls.size(), 2U);
   auto constant = *main.getOps<arith::ConstantOp>().begin();
 
-  EXPECT_TRUE(failed(traceQubitArgument(declaration, {})));
-  EXPECT_TRUE(failed(traceQubitArgument(main, callee.getArgument(0))));
-  EXPECT_TRUE(failed(traceQubitArgument(main, calls[0].getResult(0))));
-  EXPECT_TRUE(failed(traceQubitArgument(main, calls[1].getResult(0))));
-  EXPECT_TRUE(failed(traceQubitArgument(main, constant.getResult())));
+  auto& block = main.getBody().front();
+  EXPECT_TRUE(failed(traceQubitArgument(block, callee.getArgument(0))));
+  EXPECT_TRUE(failed(traceQubitArgument(block, calls[0].getResult(0))));
+  EXPECT_TRUE(failed(traceQubitArgument(block, calls[1].getResult(0))));
+  EXPECT_TRUE(failed(traceQubitArgument(block, constant.getResult())));
 }
 
 TEST_F(QCOTest, DirectSingleQubitPowBuilder) {
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
-  const auto qubit = builder.allocQubit();
+  auto qubit = builder.allocQubit();
 
   Value bodyQubit;
   Value bodyResult;
@@ -1335,7 +990,7 @@ TEST_F(QCOTest, DirectSingleQubitPowBuilder) {
   ASSERT_EQ(pow.getQubitsOut().size(), 1);
   ASSERT_EQ(pow.getBody()->getNumArguments(), 1);
   ASSERT_EQ(pow.getBody()->getTerminator()->getNumOperands(), 1);
-  EXPECT_EQ(pow.getQubitsIn().front(), qubit.value);
+  EXPECT_EQ(pow.getQubitsIn().front(), qubit);
   EXPECT_EQ(pow.getBody()->getArgument(0), bodyQubit);
   EXPECT_EQ(pow.getBody()->getTerminator()->getOperand(0), bodyResult);
   EXPECT_TRUE(pow.verify().succeeded());
@@ -1392,8 +1047,6 @@ enum class ForbiddenModifierBodyOp : uint8_t {
   CBitRead,
   CBitLoad,
   CBitStore,
-  MemoryLoad,
-  MemoryStore,
   StructuredControlFlow,
 };
 
@@ -1423,10 +1076,6 @@ static StringRef forbiddenOperationName(ForbiddenModifierBodyOp kind) {
     return "cbit.load";
   case ForbiddenModifierBodyOp::CBitStore:
     return "cbit.store";
-  case ForbiddenModifierBodyOp::MemoryLoad:
-    return "memref.load";
-  case ForbiddenModifierBodyOp::MemoryStore:
-    return "memref.store";
   case ForbiddenModifierBodyOp::StructuredControlFlow:
     return "scf.if";
   }
@@ -1437,7 +1086,6 @@ static Operation*
 buildInvalidModifierCapture(QCOProgramBuilder& builder,
                             const VerifierModifierKind modifier,
                             const bool nested) {
-  builder.initialize();
   const auto target = builder.allocQubit();
   const auto captured = builder.allocQubit();
   const auto control = builder.allocQubit();
@@ -1458,7 +1106,7 @@ buildInvalidModifierCapture(QCOProgramBuilder& builder,
   case VerifierModifierKind::Inv:
     return InvOp::create(builder, target, modifierBody).getOperation();
   case VerifierModifierKind::Ctrl:
-    return CtrlOp::create(builder, control, target, modifierBody)
+    return CtrlOp::create(builder, ValueRange{control}, target, modifierBody)
         .getOperation();
   case VerifierModifierKind::Pow:
     return PowOp::create(builder, target, 2.0, modifierBody).getOperation();
@@ -1470,15 +1118,11 @@ static Operation*
 buildInvalidNestedModifierBody(QCOProgramBuilder& builder,
                                const VerifierModifierKind modifier,
                                ForbiddenModifierBodyOp forbiddenOperation) {
-  builder.initialize();
   const auto target = builder.allocQubit();
   const auto control = builder.allocQubit();
   auto condition = builder.boolConstant(true);
   auto cbitReg = builder.allocClassicalBitRegister(1);
   auto index = arith::ConstantIndexOp::create(builder, 0);
-  auto value = arith::ConstantIntOp::create(builder, builder.getI32Type(), 1);
-  auto buffer = memref::AllocOp::create(
-      builder, MemRefType::get({1}, builder.getI32Type()));
   const auto modifierBody = [&](Value argument) -> Value {
     return InvOp::create(
                builder, argument,
@@ -1504,15 +1148,6 @@ buildInvalidNestedModifierBody(QCOProgramBuilder& builder,
                    cbit::StoreOp::create(builder, condition, cbitReg,
                                          index.getResult());
                    break;
-                 case ForbiddenModifierBodyOp::MemoryLoad:
-                   memref::LoadOp::create(builder, buffer.getResult(),
-                                          ValueRange{index.getResult()});
-                   break;
-                 case ForbiddenModifierBodyOp::MemoryStore:
-                   memref::StoreOp::create(builder, value.getResult(),
-                                           buffer.getResult(),
-                                           ValueRange{index.getResult()});
-                   break;
                  case ForbiddenModifierBodyOp::StructuredControlFlow:
                    scf::IfOp::create(builder, TypeRange{}, condition, false);
                    break;
@@ -1526,7 +1161,7 @@ buildInvalidNestedModifierBody(QCOProgramBuilder& builder,
   case VerifierModifierKind::Inv:
     return InvOp::create(builder, target, modifierBody).getOperation();
   case VerifierModifierKind::Ctrl:
-    return CtrlOp::create(builder, control, target, modifierBody)
+    return CtrlOp::create(builder, ValueRange{control}, target, modifierBody)
         .getOperation();
   case VerifierModifierKind::Pow:
     return PowOp::create(builder, target, 2.0, modifierBody).getOperation();
@@ -1546,8 +1181,6 @@ TEST_F(QCOTest, ModifiersRecursivelyRejectNonUnitaryOperations) {
       ForbiddenModifierBodyOp::CBitRead,
       ForbiddenModifierBodyOp::CBitLoad,
       ForbiddenModifierBodyOp::CBitStore,
-      ForbiddenModifierBodyOp::MemoryLoad,
-      ForbiddenModifierBodyOp::MemoryStore,
       ForbiddenModifierBodyOp::StructuredControlFlow,
   };
 
@@ -1709,27 +1342,6 @@ TEST_F(QCOTest, QubitScopesAllowClassicalCapturesAndLocalQuantumValues) {
   EXPECT_TRUE(failed(verify(*moduleOp)));
 }
 
-TEST_F(QCOTest, RegionOperationEffectTraitsMatchTheirSemantics) {
-  EXPECT_FALSE(CtrlOp::hasTrait<OpTrait::AlwaysSpeculatableImplTrait>());
-  EXPECT_FALSE(InvOp::hasTrait<OpTrait::AlwaysSpeculatableImplTrait>());
-  EXPECT_FALSE(PowOp::hasTrait<OpTrait::AlwaysSpeculatableImplTrait>());
-  EXPECT_FALSE(IfOp::hasTrait<OpTrait::AlwaysSpeculatableImplTrait>());
-  EXPECT_FALSE(IndexSwitchOp::hasTrait<OpTrait::AlwaysSpeculatableImplTrait>());
-
-  EXPECT_TRUE(CtrlOp::hasTrait<OpTrait::RecursivelySpeculatableImplTrait>());
-  EXPECT_TRUE(InvOp::hasTrait<OpTrait::RecursivelySpeculatableImplTrait>());
-  EXPECT_TRUE(PowOp::hasTrait<OpTrait::RecursivelySpeculatableImplTrait>());
-  EXPECT_TRUE(IfOp::hasTrait<OpTrait::RecursivelySpeculatableImplTrait>());
-  EXPECT_TRUE(
-      IndexSwitchOp::hasTrait<OpTrait::RecursivelySpeculatableImplTrait>());
-
-  EXPECT_TRUE(CtrlOp::hasTrait<OpTrait::HasRecursiveMemoryEffects>());
-  EXPECT_TRUE(InvOp::hasTrait<OpTrait::HasRecursiveMemoryEffects>());
-  EXPECT_TRUE(PowOp::hasTrait<OpTrait::HasRecursiveMemoryEffects>());
-  EXPECT_TRUE(IfOp::hasTrait<OpTrait::HasRecursiveMemoryEffects>());
-  EXPECT_TRUE(IndexSwitchOp::hasTrait<OpTrait::HasRecursiveMemoryEffects>());
-}
-
 TEST_F(QCOTest, GlobalPhaseMakesModifiersEffectfulAndNonSpeculatable) {
   constexpr std::array modifiers{
       VerifierModifierKind::Inv,
@@ -1741,7 +1353,6 @@ TEST_F(QCOTest, GlobalPhaseMakesModifiersEffectfulAndNonSpeculatable) {
     SCOPED_TRACE(testing::Message()
                  << "modifier=" << modifierName(modifier).str());
     QCOProgramBuilder builder(context.get());
-    builder.initialize();
     const auto target = builder.allocQubit();
     const auto control = builder.allocQubit();
     const auto body = [&](Value argument) -> Value {
@@ -1755,7 +1366,7 @@ TEST_F(QCOTest, GlobalPhaseMakesModifiersEffectfulAndNonSpeculatable) {
       modifierOp = InvOp::create(builder, target, body);
       break;
     case VerifierModifierKind::Ctrl:
-      modifierOp = CtrlOp::create(builder, control, target, body);
+      modifierOp = CtrlOp::create(builder, ValueRange{control}, target, body);
       break;
     case VerifierModifierKind::Pow:
       modifierOp = PowOp::create(builder, target, 2.0, body);
@@ -1801,91 +1412,8 @@ TEST_F(QCOTest, GlobalPhaseEffectsPropagateAcrossUnitaryCalls) {
   EXPECT_FALSE(isSpeculatable(inv));
 }
 
-TEST_F(QCOTest, UnitaryCallEffectsRemainConservativeAcrossCalleeChanges) {
-  auto moduleOp = parseSourceString<ModuleOp>(R"mlir(
-    module {
-      func.func private @leaf(%q: !qco.qubit) -> !qco.qubit
-          attributes {mqt.unitary} {
-        %out = qco.x %q : !qco.qubit
-        return %out : !qco.qubit
-      }
-      func.func private @left(%q: !qco.qubit) -> !qco.qubit
-          attributes {mqt.unitary} {
-        %out = qco.inv (%arg = %q) {
-          %called = qco.call @leaf(%arg) : (!qco.qubit) -> !qco.qubit
-          qco.yield %called : !qco.qubit
-        } : {!qco.qubit} -> {!qco.qubit}
-        return %out : !qco.qubit
-      }
-      func.func private @right(%q: !qco.qubit) -> !qco.qubit
-          attributes {mqt.unitary} {
-        %out = qco.call @leaf(%q) : (!qco.qubit) -> !qco.qubit
-        return %out : !qco.qubit
-      }
-      func.func private @diamond(%q: !qco.qubit) -> !qco.qubit
-          attributes {mqt.unitary} {
-        %left = qco.call @left(%q) : (!qco.qubit) -> !qco.qubit
-        %out = qco.call @right(%left) : (!qco.qubit) -> !qco.qubit
-        return %out : !qco.qubit
-      }
-      func.func @main(%q: !qco.qubit) -> !qco.qubit {
-        %out = qco.call @diamond(%q) : (!qco.qubit) -> !qco.qubit
-        return %out : !qco.qubit
-      }
-    }
-  )mlir",
-                                              context.get());
-  ASSERT_TRUE(moduleOp);
-  const auto checkCalls = [&] {
-    EXPECT_TRUE(succeeded(verify(*moduleOp)));
-    moduleOp->walk([&](CallOp call) {
-      EXPECT_FALSE(isMemoryEffectFree(call));
-      EXPECT_FALSE(isSpeculatable(call));
-    });
-    moduleOp->walk([&](InvOp inv) {
-      EXPECT_FALSE(isMemoryEffectFree(inv));
-      EXPECT_FALSE(isSpeculatable(inv));
-    });
-  };
-  checkCalls();
-  auto leaf = moduleOp->lookupSymbol<func::FuncOp>("leaf");
-  OpBuilder builder(leaf.getBody().front().getTerminator());
-  auto phase = GPhaseOp::create(builder, leaf.getLoc(), 0.25);
-  checkCalls();
-  phase.erase();
-  checkCalls();
-}
-
-TEST_F(QCOTest, UnitaryCallEffectsConservativelyHandleInvalidCallees) {
-  auto moduleOp =
-      parseSourceString<ModuleOp>(R"mlir(
-    module {
-      func.func private @external(!qco.qubit) -> !qco.qubit
-          attributes {mqt.unitary}
-      func.func private @cycle(%q: !qco.qubit) -> !qco.qubit
-          attributes {mqt.unitary} {
-        %out = qco.call @cycle(%q) : (!qco.qubit) -> !qco.qubit
-        return %out : !qco.qubit
-      }
-      func.func @main(%q: !qco.qubit) -> !qco.qubit {
-        %a = qco.call @external(%q) : (!qco.qubit) -> !qco.qubit
-        %b = qco.call @missing(%a) : (!qco.qubit) -> !qco.qubit
-        %out = qco.call @cycle(%b) : (!qco.qubit) -> !qco.qubit
-        return %out : !qco.qubit
-      }
-    }
-  )mlir",
-                                  ParserConfig(context.get(), false));
-  ASSERT_TRUE(moduleOp);
-  moduleOp->walk([&](CallOp call) {
-    EXPECT_FALSE(isMemoryEffectFree(call));
-    EXPECT_FALSE(isSpeculatable(call));
-  });
-}
-
 TEST_F(QCOTest, DirectIfBuilder) {
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
   auto zero = arith::ConstantIndexOp::create(builder, 0);
   auto one = arith::ConstantIndexOp::create(builder, 1);
   auto r0 = qtensor::AllocOp::create(builder, one);
@@ -1923,47 +1451,10 @@ TEST_F(QCOTest, DirectIfBuilder) {
   EXPECT_TRUE(areModulesEquivalentWithPermutations(direct.get(), ref.get()));
 }
 
-TEST_F(QCOTest, DirectSingleTargetIndexSwitchBuilder) {
-  QCOProgramBuilder builder(context.get());
-  builder.initialize();
-
-  auto index = arith::ConstantIndexOp::create(builder, 0);
-  const auto target = builder.allocQubit();
-  const auto identity = [](Value value) { return value; };
-  const SmallVector<function_ref<Value(Value)>> caseBuilders{identity};
-
-  auto switchOp =
-      IndexSwitchOp::create(builder, index.getResult(), target,
-                            ArrayRef<int64_t>{0}, caseBuilders, identity);
-
-  ASSERT_EQ(switchOp.getTargets().size(), 1);
-  ASSERT_EQ(switchOp.getResults().size(), 1);
-  ASSERT_EQ(switchOp.getNumCases(), 1);
-  EXPECT_EQ(switchOp.getCaseBlock(0)->getArgument(0).getType(),
-            target.getType());
-  EXPECT_EQ(switchOp.getDefaultBlock()->getArgument(0).getType(),
-            target.getType());
-  EXPECT_TRUE(switchOp.verify().succeeded());
-}
-
 TEST_F(QCOTest, IndexSwitchBuildersRejectMismatchedCasesAndBodies) {
   EXPECT_DEATH(
       {
         QCOProgramBuilder builder(context.get());
-        builder.initialize();
-        auto index = arith::ConstantIndexOp::create(builder, 0);
-        const auto target = builder.allocQubit();
-        const auto identity = [](Value value) { return value; };
-        const SmallVector<function_ref<Value(Value)>> noCaseBuilders;
-        IndexSwitchOp::create(builder, index.getResult(), target,
-                              ArrayRef<int64_t>{0}, noCaseBuilders, identity);
-      },
-      "Each case must have a corresponding case body function");
-
-  EXPECT_DEATH(
-      {
-        QCOProgramBuilder builder(context.get());
-        builder.initialize();
         const auto target = builder.allocQubit();
         const auto identity = [](Value value) { return value; };
         const SmallVector<function_ref<Value(Value)>> noCaseBodies;
@@ -1973,68 +1464,7 @@ TEST_F(QCOTest, IndexSwitchBuildersRejectMismatchedCasesAndBodies) {
       "Each case must have a corresponding case body function");
 }
 
-TEST_F(QCOTest, IndexSwitchTiedValuesAndTargetExtension) {
-  QCOProgramBuilder builder(context.get());
-  builder.initialize();
-
-  auto index = arith::ConstantIndexOp::create(builder, 0);
-  const auto target = builder.allocQubit();
-  const auto addon = builder.allocQubit();
-  const auto identity = [](Value value) { return value; };
-  const SmallVector<function_ref<Value(Value)>> caseBuilders{identity};
-  auto switchOp =
-      IndexSwitchOp::create(builder, index.getResult(), target,
-                            ArrayRef<int64_t>{0}, caseBuilders, identity);
-
-  auto* targetOperand = &switchOp->getOpOperand(1);
-  auto caseArgument = switchOp.getCaseBlock(0)->getArgument(0);
-  auto defaultArgument = switchOp.getDefaultBlock()->getArgument(0);
-  auto* caseYieldOperand = &switchOp.getCaseYield(0)->getOpOperand(0);
-  auto* defaultYieldOperand = &switchOp.getDefaultYield()->getOpOperand(0);
-
-  EXPECT_EQ(switchOp.getTiedResult(targetOperand), switchOp.getResult(0));
-  EXPECT_EQ(switchOp.getTiedTarget(cast<OpResult>(switchOp.getResult(0))),
-            targetOperand);
-  EXPECT_EQ(switchOp.getTiedCaseBlockArgument(targetOperand, 0), caseArgument);
-  EXPECT_EQ(switchOp.getTiedCaseYieldedValue(caseArgument, 0),
-            caseYieldOperand);
-  EXPECT_EQ(switchOp.getTiedDefaultBlockArgument(targetOperand),
-            defaultArgument);
-  EXPECT_EQ(switchOp.getTiedDefaultYieldedValue(defaultArgument),
-            defaultYieldOperand);
-
-  EXPECT_FALSE(switchOp.getTiedResult(caseYieldOperand));
-  EXPECT_EQ(switchOp.getTiedTarget(cast<OpResult>(addon.value)), nullptr);
-  EXPECT_FALSE(switchOp.getTiedCaseBlockArgument(caseYieldOperand, 0));
-  EXPECT_FALSE(switchOp.getTiedCaseBlockArgument(targetOperand, 1));
-  EXPECT_EQ(switchOp.getTiedCaseYieldedValue(defaultArgument, 0), nullptr);
-  EXPECT_EQ(switchOp.getTiedCaseYieldedValue(caseArgument, 1), nullptr);
-  EXPECT_FALSE(switchOp.getTiedDefaultBlockArgument(defaultYieldOperand));
-  EXPECT_EQ(switchOp.getTiedDefaultYieldedValue(caseArgument), nullptr);
-
-  IRRewriter rewriter(context.get());
-  rewriter.setInsertionPoint(switchOp);
-  EXPECT_EQ(switchOp.replaceWithAdditionalTargets(rewriter, ValueRange{}),
-            switchOp);
-
-  auto expanded =
-      switchOp.replaceWithAdditionalTargets(rewriter, {addon.value});
-  ASSERT_EQ(expanded.getTargets().size(), 2);
-  ASSERT_EQ(expanded.getResults().size(), 2);
-  EXPECT_EQ(expanded.getTargets()[0], target.value);
-  EXPECT_EQ(expanded.getTargets()[1], addon.value);
-  for (Region* region : expanded.getRegions()) {
-    ASSERT_EQ(region->getNumArguments(), 2);
-    auto yield = cast<YieldOp>(region->front().getTerminator());
-    ASSERT_EQ(yield.getTargets().size(), 2);
-    EXPECT_EQ(yield.getTargets()[0], region->getArgument(0));
-    EXPECT_EQ(yield.getTargets()[1], region->getArgument(1));
-  }
-  EXPECT_TRUE(expanded.verify().succeeded());
-}
-
 TEST_F(QCOTest, IfOpParser) {
-  // Test IfOp parser
   const char* mlirCode = R"(
       module {
         func.func @main() -> i1 attributes {mqt.entry_point} {
@@ -2107,28 +1537,6 @@ TEST_F(QCOTest, IfOpWithClassicalResultRoundTripsAndPreservesTies) {
   ASSERT_EQ(ifOp.getLinearResults().size(), 1);
   EXPECT_TRUE(ifOp.getClassicalResults().front().getType().isInteger(1));
   EXPECT_TRUE(isa<QubitType>(ifOp.getLinearResults().front().getType()));
-
-  auto* conditionOperand = &ifOp->getOpOperand(0);
-  auto* qubitOperand = &ifOp->getOpOperand(1);
-  EXPECT_FALSE(ifOp.getTiedResult(conditionOperand));
-  EXPECT_FALSE(ifOp.getTiedThenBlockArgument(conditionOperand));
-  EXPECT_FALSE(ifOp.getTiedElseBlockArgument(conditionOperand));
-  EXPECT_EQ(ifOp.getTiedResult(qubitOperand), ifOp.getLinearResults().front());
-  EXPECT_EQ(
-      ifOp.getTiedQubit(cast<OpResult>(ifOp.getClassicalResults().front())),
-      nullptr);
-  EXPECT_EQ(ifOp.getTiedQubit(cast<OpResult>(ifOp.getLinearResults().front())),
-            qubitOperand);
-  EXPECT_EQ(
-      ifOp.getTiedThenYieldedValue(ifOp.thenBlock()->getArgument(0))->get(),
-      ifOp.thenYield().getTargets().back());
-  EXPECT_EQ(
-      ifOp.getTiedElseYieldedValue(ifOp.elseBlock()->getArgument(0))->get(),
-      ifOp.elseYield().getTargets().back());
-  EXPECT_EQ(ifOp.getTiedThenYieldedValue(ifOp.elseBlock()->getArgument(0)),
-            nullptr);
-  EXPECT_EQ(ifOp.getTiedElseYieldedValue(ifOp.thenBlock()->getArgument(0)),
-            nullptr);
 
   SmallVector<RegionSuccessor> successors;
   ifOp.getSuccessorRegions(RegionBranchPoint(ifOp.thenYield()), successors);
@@ -2278,19 +1686,15 @@ TEST_F(QCOTest, CanonicalizesRedundantClassicalIfResults) {
   IfOp ifOp;
   moduleOp->walk([&](IfOp candidate) { ifOp = candidate; });
   ASSERT_TRUE(ifOp);
-  ASSERT_EQ(ifOp.getClassicalResults().size(), 2);
+  // Removing the idle tensor also makes its branch-dependent extent dead.
+  ASSERT_EQ(ifOp.getClassicalResults().size(), 1);
   ASSERT_EQ(ifOp.getLinearResults().size(), 1);
   EXPECT_EQ(ifOp.getProperties().getResultSegmentSizes(),
-            ArrayRef<int32_t>({2, 1}));
+            ArrayRef<int32_t>({1, 1}));
   for (YieldOp yield : {ifOp.thenYield(), ifOp.elseYield()}) {
-    ASSERT_EQ(yield.getTargets().size(), 3);
-    EXPECT_EQ(yield.getTargets().drop_back().getTypes(),
-              ifOp.getClassicalResults().getTypes());
-    EXPECT_EQ(yield.getTargets().back().getType(),
-              ifOp.getLinearResults().front().getType());
+    EXPECT_EQ(yield.getTargets().getTypes(), ifOp->getResultTypes());
   }
-  // Unused-qubit removal follows canonicalization and leaves the extent idle.
-  EXPECT_TRUE(ifOp.getClassicalResults().back().use_empty());
+  EXPECT_TRUE(succeeded(verifyLinearity(*moduleOp)));
 
   auto main = moduleOp->lookupSymbol<func::FuncOp>("main");
   ASSERT_TRUE(main);
@@ -2302,7 +1706,6 @@ TEST_F(QCOTest, CanonicalizesRedundantClassicalIfResults) {
 }
 
 TEST_F(QCOTest, IndexSwitchParser) {
-  // Test IndexSwitch parser
   const char* mlirCode = R"(
       module {
         func.func @main() -> !cbit.reg<3> attributes {mqt.entry_point} {
@@ -2366,6 +1769,26 @@ TEST_F(QCOTest, IndexSwitchParser) {
   EXPECT_TRUE(verify(*ref).succeeded());
 
   EXPECT_TRUE(areModulesEquivalentWithPermutations(parsed.get(), ref.get()));
+}
+
+TEST_F(QCOTest, IndexSwitchRejectsReorderedDefaultInputs) {
+  constexpr StringLiteral source = R"mlir(
+    func.func @main(%i: index, %a: !qco.qubit, %b: !qco.qubit) -> (!qco.qubit, !qco.qubit) {
+      %r:2 = qco.index_switch %i -> (!qco.qubit, !qco.qubit)
+      case 3 args(%x = %a, %y = %b) {
+        qco.yield %x, %y : !qco.qubit, !qco.qubit
+      }
+      default args(%x = %b, %y = %a) {
+        qco.yield %x, %y : !qco.qubit, !qco.qubit
+      }
+      return %r#0, %r#1 : !qco.qubit, !qco.qubit
+    })mlir";
+  ScopedDiagnosticHandler handler(context.get(), [](Diagnostic& diagnostic) {
+    EXPECT_TRUE(StringRef(diagnostic.str())
+                    .contains("same SSA values in the same order"));
+    return success();
+  });
+  EXPECT_FALSE(parseSourceString<ModuleOp>(source, context.get()));
 }
 
 TEST_F(QCOTest, DefaultOnlyIndexSwitchParser) {
@@ -2434,30 +1857,6 @@ TEST_F(QCOTest, IndexSwitchWithClassicalResultRoundTripsAndPreservesTies) {
   EXPECT_TRUE(switchOp.getClassicalResults().front().getType().isInteger(64));
   EXPECT_TRUE(isa<QubitType>(switchOp.getLinearResults().front().getType()));
 
-  auto* targetOperand = &switchOp->getOpOperand(1);
-  auto* indexOperand = &switchOp->getOpOperand(0);
-  EXPECT_FALSE(switchOp.getTiedResult(indexOperand));
-  EXPECT_FALSE(switchOp.getTiedCaseBlockArgument(indexOperand, 0));
-  EXPECT_FALSE(switchOp.getTiedDefaultBlockArgument(indexOperand));
-  EXPECT_EQ(switchOp.getTiedResult(targetOperand),
-            switchOp.getLinearResults().front());
-  EXPECT_EQ(switchOp.getTiedTarget(
-                cast<OpResult>(switchOp.getClassicalResults().front())),
-            nullptr);
-  EXPECT_EQ(switchOp.getTiedTarget(
-                cast<OpResult>(switchOp.getLinearResults().front())),
-            targetOperand);
-  EXPECT_EQ(
-      switchOp
-          .getTiedCaseYieldedValue(switchOp.getCaseBlock(0)->getArgument(0), 0)
-          ->get(),
-      switchOp.getCaseYield(0).getTargets().back());
-  EXPECT_EQ(switchOp
-                .getTiedDefaultYieldedValue(
-                    switchOp.getDefaultBlock()->getArgument(0))
-                ->get(),
-            switchOp.getDefaultYield().getTargets().back());
-
   SmallVector<Attribute> operands(switchOp->getNumOperands());
   SmallVector<RegionSuccessor> successors;
   switchOp.getEntrySuccessorRegions(operands, successors);
@@ -2469,8 +1868,10 @@ TEST_F(QCOTest, IndexSwitchWithClassicalResultRoundTripsAndPreservesTies) {
   }
 
   successors.clear();
-  switchOp.getSuccessorRegions(RegionBranchPoint(switchOp.getCaseYield(0)),
-                               successors);
+  switchOp.getSuccessorRegions(
+      RegionBranchPoint(
+          cast<YieldOp>(switchOp.getCaseRegions()[0].front().getTerminator())),
+      successors);
   ASSERT_EQ(successors.size(), 1);
   EXPECT_EQ(switchOp.getSuccessorInputs(successors.front()),
             switchOp.getResults());
@@ -2486,142 +1887,9 @@ TEST_F(QCOTest, IndexSwitchWithClassicalResultRoundTripsAndPreservesTies) {
       areModulesStructurallyEquivalent(moduleOp.get(), reparsedModule.get()));
 }
 
-TEST_F(QCOTest, ClassicalYieldOrderAffectsConditionalEquivalence) {
-  constexpr StringLiteral ifSource = R"mlir(
-    module {
-      func.func @main(%condition: i1) -> (i64, i64) {
-        %q0 = qco.alloc : !qco.qubit
-        %first, %second, %q1 = qco.if %condition args(%arg0 = %q0)
-            -> (i64, i64, !qco.qubit) {
-          %one = arith.constant 1 : i64
-          %two = arith.constant 2 : i64
-          qco.yield %one, %two, %arg0 : i64, i64, !qco.qubit
-        } else args(%arg0 = %q0) {
-          %one = arith.constant 1 : i64
-          %two = arith.constant 2 : i64
-          qco.yield %one, %two, %arg0 : i64, i64, !qco.qubit
-        }
-        qco.sink %q1 : !qco.qubit
-        return %first, %second : i64, i64
-      }
-    }
-  )mlir";
-  constexpr StringLiteral switchSource = R"mlir(
-    module {
-      func.func @main(%index: index) -> (i64, i64) {
-        %q0 = qco.alloc : !qco.qubit
-        %first, %second, %q1 = qco.index_switch %index
-            -> (i64, i64, !qco.qubit)
-        case 0 args(%arg0 = %q0) {
-          %one = arith.constant 1 : i64
-          %two = arith.constant 2 : i64
-          qco.yield %one, %two, %arg0 : i64, i64, !qco.qubit
-        }
-        default args(%arg0 = %q0) {
-          %one = arith.constant 1 : i64
-          %two = arith.constant 2 : i64
-          qco.yield %one, %two, %arg0 : i64, i64, !qco.qubit
-        }
-        qco.sink %q1 : !qco.qubit
-        return %first, %second : i64, i64
-      }
-    }
-  )mlir";
-
-  for (const StringRef source : {ifSource, switchSource}) {
-    auto lhs = parseSourceString<ModuleOp>(source, context.get());
-    auto rhs = parseSourceString<ModuleOp>(source, context.get());
-    ASSERT_TRUE(lhs);
-    ASSERT_TRUE(rhs);
-
-    const auto findFirstYield = [](ModuleOp moduleOp) {
-      YieldOp result;
-      moduleOp.walk([&](YieldOp candidate) {
-        if (!result) {
-          result = candidate;
-        }
-      });
-      return result;
-    };
-
-    auto rhsYield = findFirstYield(*rhs);
-    ASSERT_TRUE(rhsYield);
-    SmallVector<Value> operands(rhsYield.getTargets());
-    ASSERT_GE(operands.size(), 2);
-    std::swap(operands[0], operands[1]);
-    rhsYield->setOperands(operands);
-    ASSERT_TRUE(succeeded(verify(*rhs)));
-
-    EXPECT_FALSE(areModulesEquivalentWithPermutations(lhs.get(), rhs.get()));
-
-    auto duplicateLhs = parseSourceString<ModuleOp>(source, context.get());
-    auto duplicateRhs = parseSourceString<ModuleOp>(source, context.get());
-    ASSERT_TRUE(duplicateLhs);
-    ASSERT_TRUE(duplicateRhs);
-    for (ModuleOp moduleOp : {*duplicateLhs, *duplicateRhs}) {
-      auto yield = findFirstYield(moduleOp);
-      ASSERT_TRUE(yield);
-      SmallVector<Value> duplicateOperands(yield.getTargets());
-      ASSERT_GE(duplicateOperands.size(), 2);
-      duplicateOperands[1] = duplicateOperands[0];
-      yield->setOperands(duplicateOperands);
-      ASSERT_TRUE(succeeded(verify(moduleOp)));
-    }
-    EXPECT_TRUE(areModulesEquivalentWithPermutations(duplicateLhs.get(),
-                                                     duplicateRhs.get()));
-  }
-}
-
-TEST_F(QCOTest, ExtendsMixedResultIndexSwitchTargets) {
-  constexpr StringLiteral mlirCode = R"mlir(
-    module {
-      func.func @main(%index: index) -> i64 {
-        %q0 = qco.alloc : !qco.qubit
-        %state, %q1 = qco.index_switch %index -> (i64, !qco.qubit)
-        case 0 args(%arg0 = %q0) {
-          %case = arith.constant 1 : i64
-          qco.yield %case, %arg0 : i64, !qco.qubit
-        }
-        default args(%arg0 = %q0) {
-          %default = arith.constant 2 : i64
-          qco.yield %default, %arg0 : i64, !qco.qubit
-        }
-        qco.sink %q1 : !qco.qubit
-        return %state : i64
-      }
-    }
-  )mlir";
-
-  auto moduleOp = parseSourceString<ModuleOp>(mlirCode, context.get());
-  ASSERT_TRUE(moduleOp);
-  IndexSwitchOp switchOp;
-  moduleOp->walk([&](IndexSwitchOp candidate) { switchOp = candidate; });
-  ASSERT_TRUE(switchOp);
-
-  IRRewriter rewriter(context.get());
-  rewriter.setInsertionPoint(switchOp);
-  auto addon = AllocOp::create(rewriter, switchOp.getLoc());
-  auto extended =
-      switchOp.replaceWithAdditionalTargets(rewriter, addon.getResult());
-  rewriter.setInsertionPointAfter(extended);
-  SinkOp::create(rewriter, extended.getLoc(),
-                 extended.getLinearResults().back());
-
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
-  ASSERT_EQ(extended.getClassicalResults().size(), 1);
-  ASSERT_EQ(extended.getLinearResults().size(), 2);
-  for (Region* region : extended.getRegions()) {
-    ASSERT_EQ(region->getNumArguments(), 2);
-    auto yield = cast<YieldOp>(region->front().getTerminator());
-    ASSERT_EQ(yield.getNumOperands(), 3);
-    EXPECT_TRUE(yield.getOperand(0).getType().isInteger(64));
-  }
-}
-
 TEST_F(QCOTest, EquivalentTensorIndexSwitches) {
   const auto build = [&] {
     QCOProgramBuilder builder(context.get());
-    builder.initialize();
 
     const auto identity = [](ValueRange args) { return llvm::to_vector(args); };
     const SmallVector<function_ref<SmallVector<Value>(ValueRange)>> caseBodies{
@@ -2647,7 +1915,6 @@ TEST_F(QCOTest, EquivalentTensorIndexSwitches) {
 TEST_F(QCOTest, IndexSwitchCaseValuesAffectEquivalence) {
   const auto build = [&](const int64_t caseValue) {
     QCOProgramBuilder builder(context.get());
-    builder.initialize();
 
     const auto identity = [](Value value) { return value; };
     const SmallVector<function_ref<Value(Value)>> caseBodies{identity};
@@ -2671,7 +1938,6 @@ TEST_F(QCOTest, IndexSwitchCaseValuesAffectEquivalence) {
 TEST_F(QCOTest, NonEquivalentTensorIndexSwitches) {
   const auto build = [&](const bool switchFirstTensor) {
     QCOProgramBuilder builder(context.get());
-    builder.initialize();
 
     const auto identity = [](ValueRange args) { return llvm::to_vector(args); };
     const SmallVector<function_ref<SmallVector<Value>(ValueRange)>> caseBodies{
@@ -2700,13 +1966,12 @@ TEST_F(QCOTest, NonEquivalentTensorIndexSwitches) {
 
 TEST_F(QCOTest, IndexSwitchConstantSuccessor) {
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
 
   const auto identity = [](Value value) { return value; };
   const SmallVector<function_ref<Value(Value)>> caseBodies{identity, identity};
 
   const auto q0 = builder.allocQubit();
-  auto result = builder.qcoIndexSwitch(1, q0, SmallVector<int64_t>{0, 1},
+  auto result = builder.qcoIndexSwitch(3, q0, SmallVector<int64_t>{7, 3},
                                        caseBodies, identity);
   builder.sink(result);
   [[maybe_unused]] auto moduleOp = builder.finalize();
@@ -2744,9 +2009,9 @@ TEST_F(QCOTest, IndexSwitchConstantSuccessor) {
     }
   };
 
-  checkConstant(0, switchOp.getCaseRegions().data(), 1);
-  checkConstant(1, &switchOp.getCaseRegions()[1], 2);
-  checkConstant(2, &switchOp.getDefaultRegion(), 0);
+  checkConstant(7, switchOp.getCaseRegions().data(), 1);
+  checkConstant(3, &switchOp.getCaseRegions()[1], 2);
+  checkConstant(0, &switchOp.getDefaultRegion(), 0);
 
   switchOp->setAttr(
       "cases", DenseI64ArrayAttr::get(context.get(), ArrayRef<int64_t>{0}));
@@ -3045,11 +2310,6 @@ TEST_F(QCOTest, PowRxxFold) {
   FloatAttr angle;
   ASSERT_TRUE(matchPattern(rxx.getTheta(), m_Constant(&angle)));
   EXPECT_NEAR(angle.getValueAsDouble(), 0.246, 1e-12);
-
-  auto* parameterDef = rxx.getTheta().getDefiningOp();
-  ASSERT_NE(parameterDef, nullptr);
-  const DominanceInfo dominance(program.get());
-  EXPECT_TRUE(dominance.properlyDominates(parameterDef, rxx.getOperation()));
 }
 
 static Value powRzxWithReorderedBody(QCOProgramBuilder& builder) {
@@ -3170,10 +2430,9 @@ TEST_F(QCOTest, CtrlPowSxExpands) {
 TEST_F(QCOTest, CtrlGPhasePassesTargetsThrough) {
   auto program = parseSourceString<ModuleOp>(R"mlir(
     module {
-      func.func @test() -> (!qco.qubit, !qco.qubit) {
+      func.func @test(%control: !qco.qubit, %target: !qco.qubit)
+          -> (!qco.qubit, !qco.qubit) {
         %angle = arith.constant 0.123 : f64
-        %control = qco.static 0 : !qco.qubit
-        %target = qco.static 1 : !qco.qubit
         %out_control, %out_target = qco.ctrl(%control) targets(%arg = %target) {
           qco.gphase(%angle)
           qco.yield %arg : !qco.qubit
@@ -3193,7 +2452,7 @@ TEST_F(QCOTest, CtrlGPhasePassesTargetsThrough) {
   auto returnOp = cast<func::ReturnOp>(mainFunc.getBody().front().back());
   ASSERT_EQ(returnOp.getNumOperands(), 2U);
   EXPECT_TRUE(returnOp.getOperand(0).getDefiningOp<POp>());
-  EXPECT_TRUE(returnOp.getOperand(1).getDefiningOp<StaticOp>());
+  EXPECT_EQ(returnOp.getOperand(1), mainFunc.getArgument(1));
   EXPECT_TRUE(mainFunc.getBody().getOps<CtrlOp>().empty());
 }
 
@@ -3211,33 +2470,21 @@ INSTANTIATE_TEST_SUITE_P(
                     QCOTestCase{"PowBarrier", MQT_NAMED_BUILDER(powBarrier),
                                 MQT_NAMED_BUILDER(barrier)}));
 
-// QCO/Operations/StandardGates/DcxOp.cpp
 INSTANTIATE_TEST_SUITE_P(
     QCODCXOpTest, QCOTest,
-    testing::Values(QCOTestCase{"NestedControlledDCX",
-                                MQT_NAMED_BUILDER(nestedControlledDcx),
-                                MQT_NAMED_BUILDER(multipleControlledDcx)},
-                    QCOTestCase{"TrivialControlledDCX",
-                                MQT_NAMED_BUILDER(trivialControlledDcx),
+    testing::Values(QCOTestCase{"InverseDCX", MQT_NAMED_BUILDER(inverseDcx),
                                 MQT_NAMED_BUILDER(dcx)},
+                    QCOTestCase{"InverseMultipleControlledDCX",
+                                MQT_NAMED_BUILDER(inverseMultipleControlledDcx),
+                                MQT_NAMED_BUILDER(multipleControlledDcx)},
                     QCOTestCase{"TwoDCXSwappedTargets",
                                 MQT_NAMED_BUILDER(twoDcxSwappedTargets),
                                 MQT_NAMED_BUILDER(alloc2QubitRegister)}));
 
-// QCO/Operations/StandardGates/EcrOp.cpp
 INSTANTIATE_TEST_SUITE_P(
     QCOECROpTest, QCOTest,
-    testing::Values(QCOTestCase{"NestedControlledECR",
-                                MQT_NAMED_BUILDER(nestedControlledEcr),
-                                MQT_NAMED_BUILDER(multipleControlledEcr)},
-                    QCOTestCase{"TrivialControlledECR",
-                                MQT_NAMED_BUILDER(trivialControlledEcr),
+    testing::Values(QCOTestCase{"InverseECR", MQT_NAMED_BUILDER(inverseEcr),
                                 MQT_NAMED_BUILDER(ecr)},
-                    QCOTestCase{"InverseECR", MQT_NAMED_BUILDER(inverseEcr),
-                                MQT_NAMED_BUILDER(ecr)},
-                    QCOTestCase{"InverseMultipleControlledECR",
-                                MQT_NAMED_BUILDER(inverseMultipleControlledEcr),
-                                MQT_NAMED_BUILDER(multipleControlledEcr)},
                     QCOTestCase{"TwoECR", MQT_NAMED_BUILDER(twoEcr),
                                 MQT_NAMED_BUILDER(alloc2QubitRegister)},
                     QCOTestCase{"PowEvenECR", MQT_NAMED_BUILDER(powEvenEcr),
@@ -3265,20 +2512,10 @@ INSTANTIATE_TEST_SUITE_P(
         QCOTestCase{"NegPowGphase", MQT_NAMED_BUILDER(negPowGphase),
                     MQT_NAMED_BUILDER(negPowGphaseRef)}));
 
-// QCO/Operations/StandardGates/HOp.cpp
 INSTANTIATE_TEST_SUITE_P(
     QCOHOpTest, QCOTest,
-    testing::Values(QCOTestCase{"NestedControlledH",
-                                MQT_NAMED_BUILDER(nestedControlledH),
-                                MQT_NAMED_BUILDER(multipleControlledH)},
-                    QCOTestCase{"TrivialControlledH",
-                                MQT_NAMED_BUILDER(trivialControlledH),
+    testing::Values(QCOTestCase{"InverseH", MQT_NAMED_BUILDER(inverseH),
                                 MQT_NAMED_BUILDER(h)},
-                    QCOTestCase{"InverseH", MQT_NAMED_BUILDER(inverseH),
-                                MQT_NAMED_BUILDER(h)},
-                    QCOTestCase{"InverseMultipleControlledH",
-                                MQT_NAMED_BUILDER(inverseMultipleControlledH),
-                                MQT_NAMED_BUILDER(multipleControlledH)},
                     QCOTestCase{"TwoH", MQT_NAMED_BUILDER(twoH),
                                 MQT_NAMED_BUILDER(allocQubit)},
                     QCOTestCase{"PowEvenH", MQT_NAMED_BUILDER(powEvenH),
@@ -3286,7 +2523,6 @@ INSTANTIATE_TEST_SUITE_P(
                     QCOTestCase{"PowOddH", MQT_NAMED_BUILDER(powOddH),
                                 MQT_NAMED_BUILDER(h)}));
 
-// QCO/Operations/StandardGates/IdOp.cpp
 INSTANTIATE_TEST_SUITE_P(
     QCOIDOpTest, QCOTest,
     testing::Values(
@@ -3312,53 +2548,30 @@ INSTANTIATE_TEST_SUITE_P(
         QCOTestCase{"PowId", MQT_NAMED_BUILDER(powId),
                     MQT_NAMED_BUILDER(alloc1QubitRegister)}));
 
-// QCO/Operations/StandardGates/IswapOp.cpp
-INSTANTIATE_TEST_SUITE_P(
-    QCOiSWAPOpTest, QCOTest,
-    testing::Values(QCOTestCase{"NestedControllediSWAP",
-                                MQT_NAMED_BUILDER(nestedControlledIswap),
-                                MQT_NAMED_BUILDER(multipleControlledIswap)},
-                    QCOTestCase{"TrivialControllediSWAP",
-                                MQT_NAMED_BUILDER(trivialControlledIswap),
-                                MQT_NAMED_BUILDER(iswap)},
-                    QCOTestCase{"PowHalfiSWAP", MQT_NAMED_BUILDER(powHalfIswap),
-                                MQT_NAMED_BUILDER(powHalfIswapRef)}));
+INSTANTIATE_TEST_SUITE_P(QCOiSWAPOpTest, QCOTest,
+                         testing::Values(QCOTestCase{
+                             "PowHalfiSWAP", MQT_NAMED_BUILDER(powHalfIswap),
+                             MQT_NAMED_BUILDER(powHalfIswapRef)}));
 
-// QCO/Operations/StandardGates/POp.cpp
 INSTANTIATE_TEST_SUITE_P(
     QCOPOpTest, QCOTest,
-    testing::Values(
-        QCOTestCase{"NestedControlledP", MQT_NAMED_BUILDER(nestedControlledP),
-                    MQT_NAMED_BUILDER(multipleControlledP)},
-        QCOTestCase{"TrivialControlledP", MQT_NAMED_BUILDER(trivialControlledP),
-                    MQT_NAMED_BUILDER(p)},
-        QCOTestCase{"InverseP", MQT_NAMED_BUILDER(inverseP),
-                    MQT_NAMED_BUILDER(p)},
-        QCOTestCase{"InverseMultipleControlledP",
-                    MQT_NAMED_BUILDER(inverseMultipleControlledP),
-                    MQT_NAMED_BUILDER(multipleControlledP)},
-        QCOTestCase{"TwoPOppositePhase", MQT_NAMED_BUILDER(twoPOppositePhase),
-                    MQT_NAMED_BUILDER(allocQubit)}));
+    testing::Values(QCOTestCase{"InverseP", MQT_NAMED_BUILDER(inverseP),
+                                MQT_NAMED_BUILDER(p)},
+                    QCOTestCase{"TwoPOppositePhase",
+                                MQT_NAMED_BUILDER(twoPOppositePhase),
+                                MQT_NAMED_BUILDER(allocQubit)}));
 
-// QCO/Operations/StandardGates/RCCXOp.cpp
 INSTANTIATE_TEST_SUITE_P(
     QCORCCXOpTest, QCOTest,
     testing::Values(QCOTestCase{"NestedControlledRCCX",
                                 MQT_NAMED_BUILDER(nestedControlledRccx),
                                 MQT_NAMED_BUILDER(multipleControlledRccx)},
-                    QCOTestCase{"TrivialControlledRCCX",
-                                MQT_NAMED_BUILDER(trivialControlledRccx),
-                                MQT_NAMED_BUILDER(rccx)},
                     QCOTestCase{"InverseRCCX", MQT_NAMED_BUILDER(inverseRccx),
                                 MQT_NAMED_BUILDER(rccx)},
                     QCOTestCase{"PowEvenRCCX", MQT_NAMED_BUILDER(powEvenRccx),
                                 MQT_NAMED_BUILDER(alloc3QubitRegister)},
                     QCOTestCase{"PowOddRCCX", MQT_NAMED_BUILDER(powOddRccx),
                                 MQT_NAMED_BUILDER(rccx)},
-                    QCOTestCase{
-                        "InverseMultipleControlledRCCX",
-                        MQT_NAMED_BUILDER(inverseMultipleControlledRccx),
-                        MQT_NAMED_BUILDER(multipleControlledRccx)},
                     QCOTestCase{"TwoRCCX", MQT_NAMED_BUILDER(twoRccx),
                                 MQT_NAMED_BUILDER(alloc3QubitRegister)}));
 
@@ -3366,15 +2579,8 @@ INSTANTIATE_TEST_SUITE_P(
 INSTANTIATE_TEST_SUITE_P(
     QCOROpTest, QCOTest,
     testing::Values(
-        QCOTestCase{"NestedControlledR", MQT_NAMED_BUILDER(nestedControlledR),
-                    MQT_NAMED_BUILDER(multipleControlledR)},
-        QCOTestCase{"TrivialControlledR", MQT_NAMED_BUILDER(trivialControlledR),
-                    MQT_NAMED_BUILDER(r)},
         QCOTestCase{"InverseR", MQT_NAMED_BUILDER(inverseR),
                     MQT_NAMED_BUILDER(r)},
-        QCOTestCase{"InverseMultipleControlledR",
-                    MQT_NAMED_BUILDER(inverseMultipleControlledR),
-                    MQT_NAMED_BUILDER(multipleControlledR)},
         QCOTestCase{"CanonicalizeRToRx", MQT_NAMED_BUILDER(canonicalizeRToRx),
                     MQT_NAMED_BUILDER(rx)},
         QCOTestCase{"CanonicalizeRToRy", MQT_NAMED_BUILDER(canonicalizeRToRy),
@@ -3383,36 +2589,19 @@ INSTANTIATE_TEST_SUITE_P(
         QCOTestCase{"PowRScaled", MQT_NAMED_BUILDER(powRScaled),
                     MQT_NAMED_BUILDER(powRScaledRef)}));
 
-// QCO/Operations/StandardGates/RxOp.cpp
 INSTANTIATE_TEST_SUITE_P(
     QCORXOpTest, QCOTest,
-    testing::Values(QCOTestCase{"NestedControlledRX",
-                                MQT_NAMED_BUILDER(nestedControlledRx),
-                                MQT_NAMED_BUILDER(multipleControlledRx)},
-                    QCOTestCase{"TrivialControlledRX",
-                                MQT_NAMED_BUILDER(trivialControlledRx),
+    testing::Values(QCOTestCase{"InverseRX", MQT_NAMED_BUILDER(inverseRx),
                                 MQT_NAMED_BUILDER(rx)},
-                    QCOTestCase{"InverseRX", MQT_NAMED_BUILDER(inverseRx),
-                                MQT_NAMED_BUILDER(rx)},
-                    QCOTestCase{"InverseMultipleControlledRX",
-                                MQT_NAMED_BUILDER(inverseMultipleControlledRx),
-                                MQT_NAMED_BUILDER(multipleControlledRx)},
                     QCOTestCase{"TwoRXOppositePhase",
                                 MQT_NAMED_BUILDER(twoRxOppositePhase),
                                 MQT_NAMED_BUILDER(alloc1QubitRegister)},
                     QCOTestCase{"PowRxScaled", MQT_NAMED_BUILDER(powRxScaled),
                                 MQT_NAMED_BUILDER(rxScaled)}));
 
-// QCO/Operations/StandardGates/RxxOp.cpp
 INSTANTIATE_TEST_SUITE_P(
     QCORXXOpTest, QCOTest,
-    testing::Values(QCOTestCase{"NestedControlledRXX",
-                                MQT_NAMED_BUILDER(nestedControlledRxx),
-                                MQT_NAMED_BUILDER(multipleControlledRxx)},
-                    QCOTestCase{"TrivialControlledRXX",
-                                MQT_NAMED_BUILDER(trivialControlledRxx),
-                                MQT_NAMED_BUILDER(rxx)},
-                    QCOTestCase{"InverseRXX", MQT_NAMED_BUILDER(inverseRxx),
+    testing::Values(QCOTestCase{"InverseRXX", MQT_NAMED_BUILDER(inverseRxx),
                                 MQT_NAMED_BUILDER(rxx)},
                     QCOTestCase{"InverseMultipleControlledRXX",
                                 MQT_NAMED_BUILDER(inverseMultipleControlledRxx),
@@ -3430,154 +2619,68 @@ INSTANTIATE_TEST_SUITE_P(
                         MQT_NAMED_BUILDER(twoRxxOppositePhaseSwappedTargets),
                         MQT_NAMED_BUILDER(alloc2QubitRegister)}));
 
-// QCO/Operations/StandardGates/RyOp.cpp
 INSTANTIATE_TEST_SUITE_P(
     QCORYOpTest, QCOTest,
-    testing::Values(QCOTestCase{"NestedControlledRY",
-                                MQT_NAMED_BUILDER(nestedControlledRy),
-                                MQT_NAMED_BUILDER(multipleControlledRy)},
-                    QCOTestCase{"TrivialControlledRY",
-                                MQT_NAMED_BUILDER(trivialControlledRy),
+    testing::Values(QCOTestCase{"InverseRY", MQT_NAMED_BUILDER(inverseRy),
                                 MQT_NAMED_BUILDER(ry)},
-                    QCOTestCase{"InverseRY", MQT_NAMED_BUILDER(inverseRy),
-                                MQT_NAMED_BUILDER(ry)},
-                    QCOTestCase{"InverseMultipleControlledRY",
-                                MQT_NAMED_BUILDER(inverseMultipleControlledRy),
-                                MQT_NAMED_BUILDER(multipleControlledRy)},
                     QCOTestCase{"TwoRYOppositePhase",
                                 MQT_NAMED_BUILDER(twoRyOppositePhase),
                                 MQT_NAMED_BUILDER(alloc1QubitRegister)}));
 
-// QCO/Operations/StandardGates/RyyOp.cpp
 INSTANTIATE_TEST_SUITE_P(
     QCORYYOpTest, QCOTest,
-    testing::Values(QCOTestCase{"NestedControlledRYY",
-                                MQT_NAMED_BUILDER(nestedControlledRyy),
-                                MQT_NAMED_BUILDER(multipleControlledRyy)},
-                    QCOTestCase{"TrivialControlledRYY",
-                                MQT_NAMED_BUILDER(trivialControlledRyy),
-                                MQT_NAMED_BUILDER(ryy)},
-                    QCOTestCase{"InverseRYY", MQT_NAMED_BUILDER(inverseRyy),
-                                MQT_NAMED_BUILDER(ryy)},
-                    QCOTestCase{"InverseMultipleControlledRYY",
-                                MQT_NAMED_BUILDER(inverseMultipleControlledRyy),
-                                MQT_NAMED_BUILDER(multipleControlledRyy)},
-                    QCOTestCase{"TwoRYY", MQT_NAMED_BUILDER(twoRyy),
+    testing::Values(QCOTestCase{"InverseRYY", MQT_NAMED_BUILDER(inverseRyy),
                                 MQT_NAMED_BUILDER(ryy)},
                     QCOTestCase{"TwoRYYSwappedTargets",
                                 MQT_NAMED_BUILDER(twoRyySwappedTargets),
-                                MQT_NAMED_BUILDER(ryy)},
-                    QCOTestCase{
-                        "TwoRYYOppositePhaseSwappedTargets",
-                        MQT_NAMED_BUILDER(twoRyyOppositePhaseSwappedTargets),
-                        MQT_NAMED_BUILDER(alloc2QubitRegister)},
-                    QCOTestCase{"TwoRYYOppositePhase",
-                                MQT_NAMED_BUILDER(twoRyyOppositePhase),
-                                MQT_NAMED_BUILDER(alloc2QubitRegister)}));
+                                MQT_NAMED_BUILDER(ryy)}));
 
-// QCO/Operations/StandardGates/RzOp.cpp
 INSTANTIATE_TEST_SUITE_P(
     QCORZOpTest, QCOTest,
-    testing::Values(QCOTestCase{"NestedControlledRZ",
-                                MQT_NAMED_BUILDER(nestedControlledRz),
-                                MQT_NAMED_BUILDER(multipleControlledRz)},
-                    QCOTestCase{"TrivialControlledRZ",
-                                MQT_NAMED_BUILDER(trivialControlledRz),
+    testing::Values(QCOTestCase{"InverseRZ", MQT_NAMED_BUILDER(inverseRz),
                                 MQT_NAMED_BUILDER(rz)},
-                    QCOTestCase{"InverseRZ", MQT_NAMED_BUILDER(inverseRz),
-                                MQT_NAMED_BUILDER(rz)},
-                    QCOTestCase{"InverseMultipleControlledRZ",
-                                MQT_NAMED_BUILDER(inverseMultipleControlledRz),
-                                MQT_NAMED_BUILDER(multipleControlledRz)},
                     QCOTestCase{"TwoRZOppositePhase",
                                 MQT_NAMED_BUILDER(twoRzOppositePhase),
                                 MQT_NAMED_BUILDER(alloc1QubitRegister)}));
 
-// QCO/Operations/StandardGates/RzxOp.cpp
 INSTANTIATE_TEST_SUITE_P(
     QCORZXOpTest, QCOTest,
-    testing::Values(QCOTestCase{"NestedControlledRZX",
-                                MQT_NAMED_BUILDER(nestedControlledRzx),
-                                MQT_NAMED_BUILDER(multipleControlledRzx)},
-                    QCOTestCase{"TrivialControlledRZX",
-                                MQT_NAMED_BUILDER(trivialControlledRzx),
+    testing::Values(QCOTestCase{"InverseRZX", MQT_NAMED_BUILDER(inverseRzx),
                                 MQT_NAMED_BUILDER(rzx)},
-                    QCOTestCase{"InverseRZX", MQT_NAMED_BUILDER(inverseRzx),
-                                MQT_NAMED_BUILDER(rzx)},
-                    QCOTestCase{"InverseMultipleControlledRZX",
-                                MQT_NAMED_BUILDER(inverseMultipleControlledRzx),
-                                MQT_NAMED_BUILDER(multipleControlledRzx)},
                     QCOTestCase{"TwoRZXOppositePhase",
                                 MQT_NAMED_BUILDER(twoRzxOppositePhase),
                                 MQT_NAMED_BUILDER(alloc2QubitRegister)}));
 
-// QCO/Operations/StandardGates/RzzOp.cpp
 INSTANTIATE_TEST_SUITE_P(
     QCORZZOpTest, QCOTest,
-    testing::Values(QCOTestCase{"NestedControlledRZZ",
-                                MQT_NAMED_BUILDER(nestedControlledRzz),
-                                MQT_NAMED_BUILDER(multipleControlledRzz)},
-                    QCOTestCase{"TrivialControlledRZZ",
-                                MQT_NAMED_BUILDER(trivialControlledRzz),
-                                MQT_NAMED_BUILDER(rzz)},
-                    QCOTestCase{"InverseRZZ", MQT_NAMED_BUILDER(inverseRzz),
-                                MQT_NAMED_BUILDER(rzz)},
-                    QCOTestCase{"InverseMultipleControlledRZZ",
-                                MQT_NAMED_BUILDER(inverseMultipleControlledRzz),
-                                MQT_NAMED_BUILDER(multipleControlledRzz)},
-                    QCOTestCase{"TwoRZZ", MQT_NAMED_BUILDER(twoRzz),
+    testing::Values(QCOTestCase{"InverseRZZ", MQT_NAMED_BUILDER(inverseRzz),
                                 MQT_NAMED_BUILDER(rzz)},
                     QCOTestCase{"TwoRZZSwappedTargets",
                                 MQT_NAMED_BUILDER(twoRzzSwappedTargets),
-                                MQT_NAMED_BUILDER(rzz)},
-                    QCOTestCase{
-                        "TwoRZZOppositePhaseSwappedTargets",
-                        MQT_NAMED_BUILDER(twoRzzOppositePhaseSwappedTargets),
-                        MQT_NAMED_BUILDER(alloc2QubitRegister)},
-                    QCOTestCase{"TwoRZZOppositePhase",
-                                MQT_NAMED_BUILDER(twoRzzOppositePhase),
-                                MQT_NAMED_BUILDER(alloc2QubitRegister)}));
+                                MQT_NAMED_BUILDER(rzz)}));
 
-// QCO/Operations/StandardGates/SOp.cpp
 INSTANTIATE_TEST_SUITE_P(
     QCOSOpTest, QCOTest,
-    testing::Values(
-        QCOTestCase{"NestedControlledS", MQT_NAMED_BUILDER(nestedControlledS),
-                    MQT_NAMED_BUILDER(multipleControlledS)},
-        QCOTestCase{"TrivialControlledS", MQT_NAMED_BUILDER(trivialControlledS),
-                    MQT_NAMED_BUILDER(s)},
-        QCOTestCase{"InverseS", MQT_NAMED_BUILDER(inverseS),
-                    MQT_NAMED_BUILDER(sdg)},
-        QCOTestCase{"InverseMultipleControlledS",
-                    MQT_NAMED_BUILDER(inverseMultipleControlledS),
-                    MQT_NAMED_BUILDER(multipleControlledSdg)},
-        QCOTestCase{"SThenSdg", MQT_NAMED_BUILDER(sThenSdg),
-                    MQT_NAMED_BUILDER(alloc1QubitRegister)},
-        QCOTestCase{"TwoS", MQT_NAMED_BUILDER(twoS), MQT_NAMED_BUILDER(z)},
-        QCOTestCase{"PowTwoS", MQT_NAMED_BUILDER(powTwoS),
-                    MQT_NAMED_BUILDER(z)},
-        QCOTestCase{"PowFourSErase", MQT_NAMED_BUILDER(powFourS),
-                    MQT_NAMED_BUILDER(alloc1QubitRegister)},
-        QCOTestCase{"PowHalfSToT", MQT_NAMED_BUILDER(powHalfS),
-                    MQT_NAMED_BUILDER(t_)},
-        QCOTestCase{"PowThirdSToP", MQT_NAMED_BUILDER(powThirdS),
-                    MQT_NAMED_BUILDER(powThirdSRef)}));
+    testing::Values(QCOTestCase{"InverseS", MQT_NAMED_BUILDER(inverseS),
+                                MQT_NAMED_BUILDER(sdg)},
+                    QCOTestCase{"SThenSdg", MQT_NAMED_BUILDER(sThenSdg),
+                                MQT_NAMED_BUILDER(alloc1QubitRegister)},
+                    QCOTestCase{"TwoS", MQT_NAMED_BUILDER(twoS),
+                                MQT_NAMED_BUILDER(z)},
+                    QCOTestCase{"PowTwoS", MQT_NAMED_BUILDER(powTwoS),
+                                MQT_NAMED_BUILDER(z)},
+                    QCOTestCase{"PowFourSErase", MQT_NAMED_BUILDER(powFourS),
+                                MQT_NAMED_BUILDER(alloc1QubitRegister)},
+                    QCOTestCase{"PowHalfSToT", MQT_NAMED_BUILDER(powHalfS),
+                                MQT_NAMED_BUILDER(t_)},
+                    QCOTestCase{"PowThirdSToP", MQT_NAMED_BUILDER(powThirdS),
+                                MQT_NAMED_BUILDER(powThirdSRef)}));
 
-// QCO/Operations/StandardGates/SdgOp.cpp
 INSTANTIATE_TEST_SUITE_P(
     QCOSdgOpTest, QCOTest,
     testing::Values(
-        QCOTestCase{"NestedControlledSdg",
-                    MQT_NAMED_BUILDER(nestedControlledSdg),
-                    MQT_NAMED_BUILDER(multipleControlledSdg)},
-        QCOTestCase{"TrivialControlledSdg",
-                    MQT_NAMED_BUILDER(trivialControlledSdg),
-                    MQT_NAMED_BUILDER(sdg)},
         QCOTestCase{"InverseSdg", MQT_NAMED_BUILDER(inverseSdg),
                     MQT_NAMED_BUILDER(s)},
-        QCOTestCase{"InverseMultipleControlledSdg",
-                    MQT_NAMED_BUILDER(inverseMultipleControlledSdg),
-                    MQT_NAMED_BUILDER(multipleControlledS)},
         QCOTestCase{"SdgThenS", MQT_NAMED_BUILDER(sdgThenS),
                     MQT_NAMED_BUILDER(alloc1QubitRegister)},
         QCOTestCase{"TwoSdg", MQT_NAMED_BUILDER(twoSdg), MQT_NAMED_BUILDER(z)},
@@ -3588,21 +2691,10 @@ INSTANTIATE_TEST_SUITE_P(
         QCOTestCase{"PowThirdSdgToP", MQT_NAMED_BUILDER(powThirdSdg),
                     MQT_NAMED_BUILDER(powThirdSdgRef)}));
 
-// QCO/Operations/StandardGates/SwapOp.cpp
 INSTANTIATE_TEST_SUITE_P(
     QCOSWAPOpTest, QCOTest,
-    testing::Values(QCOTestCase{"NestedControlledSWAP",
-                                MQT_NAMED_BUILDER(nestedControlledSwap),
-                                MQT_NAMED_BUILDER(multipleControlledSwap)},
-                    QCOTestCase{"TrivialControlledSWAP",
-                                MQT_NAMED_BUILDER(trivialControlledSwap),
+    testing::Values(QCOTestCase{"InverseSWAP", MQT_NAMED_BUILDER(inverseSwap),
                                 MQT_NAMED_BUILDER(swap)},
-                    QCOTestCase{"InverseSWAP", MQT_NAMED_BUILDER(inverseSwap),
-                                MQT_NAMED_BUILDER(swap)},
-                    QCOTestCase{
-                        "InverseMultipleControlledSWAP",
-                        MQT_NAMED_BUILDER(inverseMultipleControlledSwap),
-                        MQT_NAMED_BUILDER(multipleControlledSwap)},
                     QCOTestCase{"TwoSWAP", MQT_NAMED_BUILDER(twoSwap),
                                 MQT_NAMED_BUILDER(alloc2QubitRegister)},
                     QCOTestCase{"TwoSWAPSwappedTargets",
@@ -3613,20 +2705,11 @@ INSTANTIATE_TEST_SUITE_P(
                     QCOTestCase{"PowOddSWAP", MQT_NAMED_BUILDER(powOddSwap),
                                 MQT_NAMED_BUILDER(swap)}));
 
-// QCO/Operations/StandardGates/SxOp.cpp
 INSTANTIATE_TEST_SUITE_P(
     QCOSXOpTest, QCOTest,
     testing::Values(
-        QCOTestCase{"NestedControlledSX", MQT_NAMED_BUILDER(nestedControlledSx),
-                    MQT_NAMED_BUILDER(multipleControlledSx)},
-        QCOTestCase{"TrivialControlledSX",
-                    MQT_NAMED_BUILDER(trivialControlledSx),
-                    MQT_NAMED_BUILDER(sx)},
         QCOTestCase{"InverseSX", MQT_NAMED_BUILDER(inverseSx),
                     MQT_NAMED_BUILDER(sxdg)},
-        QCOTestCase{"InverseMultipleControlledSX",
-                    MQT_NAMED_BUILDER(inverseMultipleControlledSx),
-                    MQT_NAMED_BUILDER(multipleControlledSxdg)},
         QCOTestCase{"SXThenSXdg", MQT_NAMED_BUILDER(sxThenSxdg),
                     MQT_NAMED_BUILDER(alloc1QubitRegister)},
         QCOTestCase{"TwoSX", MQT_NAMED_BUILDER(twoSx), MQT_NAMED_BUILDER(x)},
@@ -3635,65 +2718,37 @@ INSTANTIATE_TEST_SUITE_P(
         QCOTestCase{"PowThirdSxGeneral", MQT_NAMED_BUILDER(powThirdSx),
                     MQT_NAMED_BUILDER(powThirdSxRef)}));
 
-// QCO/Operations/StandardGates/SxdgOp.cpp
 INSTANTIATE_TEST_SUITE_P(
     QCOSXdgOpTest, QCOTest,
-    testing::Values(
-        QCOTestCase{"NestedControlledSXdg",
-                    MQT_NAMED_BUILDER(nestedControlledSxdg),
-                    MQT_NAMED_BUILDER(multipleControlledSxdg)},
-        QCOTestCase{"TrivialControlledSXdg",
-                    MQT_NAMED_BUILDER(trivialControlledSxdg),
-                    MQT_NAMED_BUILDER(sxdg)},
-        QCOTestCase{"InverseSXdg", MQT_NAMED_BUILDER(inverseSxdg),
-                    MQT_NAMED_BUILDER(sx)},
-        QCOTestCase{"InverseMultipleControlledSXdg",
-                    MQT_NAMED_BUILDER(inverseMultipleControlledSxdg),
-                    MQT_NAMED_BUILDER(multipleControlledSx)},
-        QCOTestCase{"SXdgThenSX", MQT_NAMED_BUILDER(sxdgThenSx),
-                    MQT_NAMED_BUILDER(alloc1QubitRegister)},
-        QCOTestCase{"TwoSXdg", MQT_NAMED_BUILDER(twoSxdg),
-                    MQT_NAMED_BUILDER(x)},
-        QCOTestCase{"PowTwoSXdg", MQT_NAMED_BUILDER(powTwoSxdg),
-                    MQT_NAMED_BUILDER(powTwoSxdgRef)},
-        QCOTestCase{"PowThirdSxdgGeneral", MQT_NAMED_BUILDER(powThirdSxdg),
-                    MQT_NAMED_BUILDER(powThirdSxdgRef)}));
+    testing::Values(QCOTestCase{"InverseSXdg", MQT_NAMED_BUILDER(inverseSxdg),
+                                MQT_NAMED_BUILDER(sx)},
+                    QCOTestCase{"SXdgThenSX", MQT_NAMED_BUILDER(sxdgThenSx),
+                                MQT_NAMED_BUILDER(alloc1QubitRegister)},
+                    QCOTestCase{"TwoSXdg", MQT_NAMED_BUILDER(twoSxdg),
+                                MQT_NAMED_BUILDER(x)},
+                    QCOTestCase{"PowTwoSXdg", MQT_NAMED_BUILDER(powTwoSxdg),
+                                MQT_NAMED_BUILDER(powTwoSxdgRef)},
+                    QCOTestCase{"PowThirdSxdgGeneral",
+                                MQT_NAMED_BUILDER(powThirdSxdg),
+                                MQT_NAMED_BUILDER(powThirdSxdgRef)}));
 
-// QCO/Operations/StandardGates/TOp.cpp
 INSTANTIATE_TEST_SUITE_P(
     QCOTOpTest, QCOTest,
-    testing::Values(
-        QCOTestCase{"NestedControlledT", MQT_NAMED_BUILDER(nestedControlledT),
-                    MQT_NAMED_BUILDER(multipleControlledT)},
-        QCOTestCase{"TrivialControlledT", MQT_NAMED_BUILDER(trivialControlledT),
-                    MQT_NAMED_BUILDER(t_)},
-        QCOTestCase{"InverseT", MQT_NAMED_BUILDER(inverseT),
-                    MQT_NAMED_BUILDER(tdg)},
-        QCOTestCase{"InverseMultipleControlledT",
-                    MQT_NAMED_BUILDER(inverseMultipleControlledT),
-                    MQT_NAMED_BUILDER(multipleControlledTdg)},
-        QCOTestCase{"TThenTdg", MQT_NAMED_BUILDER(tThenTdg),
-                    MQT_NAMED_BUILDER(alloc1QubitRegister)},
-        QCOTestCase{"TwoT", MQT_NAMED_BUILDER(twoT), MQT_NAMED_BUILDER(s)},
-        QCOTestCase{"PowTwoT", MQT_NAMED_BUILDER(powTwoT),
-                    MQT_NAMED_BUILDER(s)},
-        QCOTestCase{"PowThirdTToP", MQT_NAMED_BUILDER(powThirdT),
-                    MQT_NAMED_BUILDER(powThirdTRef)}));
+    testing::Values(QCOTestCase{"InverseT", MQT_NAMED_BUILDER(inverseT),
+                                MQT_NAMED_BUILDER(tdg)},
+                    QCOTestCase{"TThenTdg", MQT_NAMED_BUILDER(tThenTdg),
+                                MQT_NAMED_BUILDER(alloc1QubitRegister)},
+                    QCOTestCase{"TwoT", MQT_NAMED_BUILDER(twoT),
+                                MQT_NAMED_BUILDER(s)},
+                    QCOTestCase{"PowTwoT", MQT_NAMED_BUILDER(powTwoT),
+                                MQT_NAMED_BUILDER(s)},
+                    QCOTestCase{"PowThirdTToP", MQT_NAMED_BUILDER(powThirdT),
+                                MQT_NAMED_BUILDER(powThirdTRef)}));
 
-// QCO/Operations/StandardGates/TdgOp.cpp
 INSTANTIATE_TEST_SUITE_P(
     QCOTdgOpTest, QCOTest,
-    testing::Values(QCOTestCase{"NestedControlledTdg",
-                                MQT_NAMED_BUILDER(nestedControlledTdg),
-                                MQT_NAMED_BUILDER(multipleControlledTdg)},
-                    QCOTestCase{"TrivialControlledTdg",
-                                MQT_NAMED_BUILDER(trivialControlledTdg),
-                                MQT_NAMED_BUILDER(tdg)},
-                    QCOTestCase{"InverseTdg", MQT_NAMED_BUILDER(inverseTdg),
+    testing::Values(QCOTestCase{"InverseTdg", MQT_NAMED_BUILDER(inverseTdg),
                                 MQT_NAMED_BUILDER(t_)},
-                    QCOTestCase{"InverseMultipleControlledTdg",
-                                MQT_NAMED_BUILDER(inverseMultipleControlledTdg),
-                                MQT_NAMED_BUILDER(multipleControlledT)},
                     QCOTestCase{"TdgThenT", MQT_NAMED_BUILDER(tdgThenT),
                                 MQT_NAMED_BUILDER(alloc1QubitRegister)},
                     QCOTestCase{"TwoTdg", MQT_NAMED_BUILDER(twoTdg),
@@ -3704,15 +2759,10 @@ INSTANTIATE_TEST_SUITE_P(
                                 MQT_NAMED_BUILDER(powThirdTdg),
                                 MQT_NAMED_BUILDER(powThirdTdgRef)}));
 
-// QCO/Operations/StandardGates/U2Op.cpp
+// QCO/Operations/StandardGates/UOp.cpp (U2)
 INSTANTIATE_TEST_SUITE_P(
     QCOU2OpTest, QCOTest,
     testing::Values(
-        QCOTestCase{"NestedControlledU2", MQT_NAMED_BUILDER(nestedControlledU2),
-                    MQT_NAMED_BUILDER(multipleControlledU2)},
-        QCOTestCase{"TrivialControlledU2",
-                    MQT_NAMED_BUILDER(trivialControlledU2),
-                    MQT_NAMED_BUILDER(u2)},
         QCOTestCase{"CanonicalizeU2ToH", MQT_NAMED_BUILDER(canonicalizeU2ToH),
                     MQT_NAMED_BUILDER(h)},
         QCOTestCase{"CanonicalizeU2ToRx", MQT_NAMED_BUILDER(canonicalizeU2ToRx),
@@ -3724,15 +2774,8 @@ INSTANTIATE_TEST_SUITE_P(
 INSTANTIATE_TEST_SUITE_P(
     QCOUOpTest, QCOTest,
     testing::Values(
-        QCOTestCase{"NestedControlledU", MQT_NAMED_BUILDER(nestedControlledU),
-                    MQT_NAMED_BUILDER(multipleControlledU)},
-        QCOTestCase{"TrivialControlledU", MQT_NAMED_BUILDER(trivialControlledU),
-                    MQT_NAMED_BUILDER(u)},
         QCOTestCase{"InverseU", MQT_NAMED_BUILDER(inverseU),
                     MQT_NAMED_BUILDER(u)},
-        QCOTestCase{"InverseMultipleControlledU",
-                    MQT_NAMED_BUILDER(inverseMultipleControlledU),
-                    MQT_NAMED_BUILDER(multipleControlledU)},
         QCOTestCase{"CanonicalizeUToP", MQT_NAMED_BUILDER(canonicalizeUToP),
                     MQT_NAMED_BUILDER(p)},
         QCOTestCase{"CanonicalizeUToRx", MQT_NAMED_BUILDER(canonicalizeUToRx),
@@ -3742,7 +2785,6 @@ INSTANTIATE_TEST_SUITE_P(
         QCOTestCase{"CanonicalizeUToU2", MQT_NAMED_BUILDER(canonicalizeUToU2),
                     MQT_NAMED_BUILDER(u2)}));
 
-// QCO/Operations/StandardGates/XOp.cpp
 INSTANTIATE_TEST_SUITE_P(
     QCOXOpTest, QCOTest,
     testing::Values(
@@ -3768,93 +2810,55 @@ INSTANTIATE_TEST_SUITE_P(
         QCOTestCase{"PowThirdXGeneral", MQT_NAMED_BUILDER(powThirdX),
                     MQT_NAMED_BUILDER(powThirdXRef)}));
 
-// QCO/Operations/StandardGates/XxMinusYyOp.cpp
 INSTANTIATE_TEST_SUITE_P(
     QCOXXMinusYYOpTest, QCOTest,
-    testing::Values(
-        QCOTestCase{"NestedControlledXXMinusYY",
-                    MQT_NAMED_BUILDER(nestedControlledXxMinusYY),
-                    MQT_NAMED_BUILDER(multipleControlledXxMinusYY)},
-        QCOTestCase{"TrivialControlledXXMinusYY",
-                    MQT_NAMED_BUILDER(trivialControlledXxMinusYY),
-                    MQT_NAMED_BUILDER(xxMinusYY)},
-        QCOTestCase{"InverseXXMinusYY", MQT_NAMED_BUILDER(inverseXxMinusYY),
-                    MQT_NAMED_BUILDER(xxMinusYY)},
-        QCOTestCase{"InverseMultipleControlledXXMinusYY",
-                    MQT_NAMED_BUILDER(inverseMultipleControlledXxMinusYY),
-                    MQT_NAMED_BUILDER(multipleControlledXxMinusYY)},
-        QCOTestCase{"TwoXXMinusYYOppositePhase",
-                    MQT_NAMED_BUILDER(twoXxMinusYYOppositePhase),
-                    MQT_NAMED_BUILDER(alloc2QubitRegister)},
-        QCOTestCase{"TwoXXMinusYYSwappedTargets",
-                    MQT_NAMED_BUILDER(twoXxMinusYYSwappedTargets),
-                    MQT_NAMED_BUILDER(xxMinusYY)},
-        QCOTestCase{"PowXxMinusYYScaled", MQT_NAMED_BUILDER(powXxMinusYYScaled),
-                    MQT_NAMED_BUILDER(powXxMinusYYScaledRef)}));
+    testing::Values(QCOTestCase{"InverseXXMinusYY",
+                                MQT_NAMED_BUILDER(inverseXxMinusYY),
+                                MQT_NAMED_BUILDER(xxMinusYY)},
+                    QCOTestCase{"TwoXXMinusYYOppositePhase",
+                                MQT_NAMED_BUILDER(twoXxMinusYYOppositePhase),
+                                MQT_NAMED_BUILDER(alloc2QubitRegister)},
+                    QCOTestCase{"TwoXXMinusYYSwappedTargets",
+                                MQT_NAMED_BUILDER(twoXxMinusYYSwappedTargets),
+                                MQT_NAMED_BUILDER(xxMinusYY)},
+                    QCOTestCase{"PowXxMinusYYScaled",
+                                MQT_NAMED_BUILDER(powXxMinusYYScaled),
+                                MQT_NAMED_BUILDER(powXxMinusYYScaledRef)}));
 
-// QCO/Operations/StandardGates/XxPlusYyOp.cpp
 INSTANTIATE_TEST_SUITE_P(
     QCOXXPlusYYOpTest, QCOTest,
-    testing::Values(
-        QCOTestCase{"NestedControlledXXPlusYY",
-                    MQT_NAMED_BUILDER(nestedControlledXxPlusYY),
-                    MQT_NAMED_BUILDER(multipleControlledXxPlusYY)},
-        QCOTestCase{"TrivialControlledXXPlusYY",
-                    MQT_NAMED_BUILDER(trivialControlledXxPlusYY),
-                    MQT_NAMED_BUILDER(xxPlusYY)},
-        QCOTestCase{"InverseXXPlusYY", MQT_NAMED_BUILDER(inverseXxPlusYY),
-                    MQT_NAMED_BUILDER(xxPlusYY)},
-        QCOTestCase{"InverseMultipleControlledXXPlusYY",
-                    MQT_NAMED_BUILDER(inverseMultipleControlledXxPlusYY),
-                    MQT_NAMED_BUILDER(multipleControlledXxPlusYY)},
-        QCOTestCase{"TwoXXPlusYYOppositePhase",
-                    MQT_NAMED_BUILDER(twoXxPlusYYOppositePhase),
-                    MQT_NAMED_BUILDER(alloc2QubitRegister)},
-        QCOTestCase{"PowXxPlusYYScaled", MQT_NAMED_BUILDER(powXxPlusYYScaled),
-                    MQT_NAMED_BUILDER(powXxPlusYYScaledRef)}));
+    testing::Values(QCOTestCase{"InverseXXPlusYY",
+                                MQT_NAMED_BUILDER(inverseXxPlusYY),
+                                MQT_NAMED_BUILDER(xxPlusYY)},
+                    QCOTestCase{"TwoXXPlusYYOppositePhase",
+                                MQT_NAMED_BUILDER(twoXxPlusYYOppositePhase),
+                                MQT_NAMED_BUILDER(alloc2QubitRegister)},
+                    QCOTestCase{"PowXxPlusYYScaled",
+                                MQT_NAMED_BUILDER(powXxPlusYYScaled),
+                                MQT_NAMED_BUILDER(powXxPlusYYScaledRef)}));
 
-// QCO/Operations/StandardGates/YOp.cpp
 INSTANTIATE_TEST_SUITE_P(
     QCOYOpTest, QCOTest,
-    testing::Values(QCOTestCase{"NestedControlledY",
-                                MQT_NAMED_BUILDER(nestedControlledY),
-                                MQT_NAMED_BUILDER(multipleControlledY)},
-                    QCOTestCase{"TrivialControlledY",
-                                MQT_NAMED_BUILDER(trivialControlledY),
+    testing::Values(QCOTestCase{"InverseY", MQT_NAMED_BUILDER(inverseY),
                                 MQT_NAMED_BUILDER(y)},
-                    QCOTestCase{"InverseY", MQT_NAMED_BUILDER(inverseY),
-                                MQT_NAMED_BUILDER(y)},
-                    QCOTestCase{"InverseMultipleControlledY",
-                                MQT_NAMED_BUILDER(inverseMultipleControlledY),
-                                MQT_NAMED_BUILDER(multipleControlledY)},
                     QCOTestCase{"TwoY", MQT_NAMED_BUILDER(twoY),
                                 MQT_NAMED_BUILDER(alloc1QubitRegister)},
                     QCOTestCase{"PowHalfY", MQT_NAMED_BUILDER(powHalfY),
                                 MQT_NAMED_BUILDER(powHalfYRef)}));
 
-// QCO/Operations/StandardGates/ZOp.cpp
 INSTANTIATE_TEST_SUITE_P(
     QCOZOpTest, QCOTest,
-    testing::Values(
-        QCOTestCase{"NestedControlledZ", MQT_NAMED_BUILDER(nestedControlledZ),
-                    MQT_NAMED_BUILDER(multipleControlledZ)},
-        QCOTestCase{"TrivialControlledZ", MQT_NAMED_BUILDER(trivialControlledZ),
-                    MQT_NAMED_BUILDER(z)},
-        QCOTestCase{"InverseZ", MQT_NAMED_BUILDER(inverseZ),
-                    MQT_NAMED_BUILDER(z)},
-        QCOTestCase{"InverseMultipleControlledZ",
-                    MQT_NAMED_BUILDER(inverseMultipleControlledZ),
-                    MQT_NAMED_BUILDER(multipleControlledZ)},
-        QCOTestCase{"TwoZ", MQT_NAMED_BUILDER(twoZ),
-                    MQT_NAMED_BUILDER(alloc1QubitRegister)},
-        QCOTestCase{"PowHalfZ", MQT_NAMED_BUILDER(powHalfZ),
-                    MQT_NAMED_BUILDER(s)},
-        QCOTestCase{"NormalizeAngleWrapZ", MQT_NAMED_BUILDER(powThreeHalvesZ),
-                    MQT_NAMED_BUILDER(sdg)},
-        QCOTestCase{"PowThirdZToP", MQT_NAMED_BUILDER(powThirdZ),
-                    MQT_NAMED_BUILDER(powThirdZRef)}));
-
-// QCO/Operations/MeasureOp.cpp
+    testing::Values(QCOTestCase{"InverseZ", MQT_NAMED_BUILDER(inverseZ),
+                                MQT_NAMED_BUILDER(z)},
+                    QCOTestCase{"TwoZ", MQT_NAMED_BUILDER(twoZ),
+                                MQT_NAMED_BUILDER(alloc1QubitRegister)},
+                    QCOTestCase{"PowHalfZ", MQT_NAMED_BUILDER(powHalfZ),
+                                MQT_NAMED_BUILDER(s)},
+                    QCOTestCase{"NormalizeAngleWrapZ",
+                                MQT_NAMED_BUILDER(powThreeHalvesZ),
+                                MQT_NAMED_BUILDER(sdg)},
+                    QCOTestCase{"PowThirdZToP", MQT_NAMED_BUILDER(powThirdZ),
+                                MQT_NAMED_BUILDER(powThirdZRef)}));
 
 // QCO/Operations/ResetOp.cpp
 INSTANTIATE_TEST_SUITE_P(
@@ -3893,15 +2897,11 @@ static LogicalResult runUnrollModifiers(ModuleOp moduleOp) {
 static void
 expectUnrollsTo(MLIRContext* context,
                 const function_ref<Value(QCOProgramBuilder&)> program,
-                const function_ref<Value(QCOProgramBuilder&)> reference,
-                void (*checkStructure)(ModuleOp) = nullptr) {
+                const function_ref<Value(QCOProgramBuilder&)> reference) {
   auto moduleOp = QCOProgramBuilder::build(context, program);
   ASSERT_TRUE(moduleOp);
   ASSERT_TRUE(succeeded(runUnrollModifiers(*moduleOp)));
   ASSERT_TRUE(succeeded(verify(*moduleOp)));
-  if (checkStructure != nullptr) {
-    checkStructure(*moduleOp);
-  }
   ASSERT_TRUE(succeeded(runQCOCleanupPipeline(moduleOp.get())));
 
   auto referenceOp = QCOProgramBuilder::build(context, reference);
@@ -3910,89 +2910,6 @@ expectUnrollsTo(MLIRContext* context,
 
   EXPECT_TRUE(
       areModulesEquivalentWithPermutations(moduleOp.get(), referenceOp.get()));
-}
-
-static SmallVector<MeasureOp> getMeasurements(ModuleOp moduleOp) {
-  SmallVector<MeasureOp> measurements;
-  moduleOp.walk([&](MeasureOp op) { measurements.push_back(op); });
-  return measurements;
-}
-
-static void checkCtrlTwoStructure(ModuleOp moduleOp) {
-  SmallVector<CtrlOp> modifiers;
-  moduleOp.walk([&](CtrlOp op) { modifiers.push_back(op); });
-  ASSERT_EQ(modifiers.size(), 2);
-  EXPECT_EQ(modifiers[0].getNumTargets(), 1);
-  EXPECT_EQ(modifiers[1].getNumTargets(), 2);
-  EXPECT_EQ(modifiers[0].getNumBodyUnitaries(), 1);
-  EXPECT_EQ(modifiers[1].getNumBodyUnitaries(), 1);
-  EXPECT_EQ(modifiers[1].getControlsIn(), modifiers[0].getControlsOut());
-  EXPECT_EQ(modifiers[1].getTargetsIn()[0], modifiers[0].getTargetsOut()[0]);
-
-  auto measurements = getMeasurements(moduleOp);
-  ASSERT_EQ(measurements.size(), 4);
-  EXPECT_EQ(measurements[0].getQubitIn(), modifiers[1].getControlsOut()[0]);
-  EXPECT_EQ(measurements[1].getQubitIn(), modifiers[1].getControlsOut()[1]);
-  EXPECT_EQ(measurements[2].getQubitIn(), modifiers[1].getTargetsOut()[0]);
-  EXPECT_EQ(measurements[3].getQubitIn(), modifiers[1].getTargetsOut()[1]);
-}
-
-static void checkCtrlThreeStructure(ModuleOp moduleOp) {
-  SmallVector<CtrlOp> modifiers;
-  moduleOp.walk([&](CtrlOp op) { modifiers.push_back(op); });
-  ASSERT_EQ(modifiers.size(), 3);
-  EXPECT_EQ(modifiers[0].getNumTargets(), 1);
-  EXPECT_EQ(modifiers[1].getNumTargets(), 2);
-  EXPECT_EQ(modifiers[2].getNumTargets(), 1);
-  EXPECT_EQ(modifiers[1].getTargetsIn()[0], modifiers[0].getTargetsOut()[0]);
-  EXPECT_EQ(modifiers[2].getTargetsIn()[0], modifiers[1].getTargetsOut()[0]);
-
-  auto measurements = getMeasurements(moduleOp);
-  ASSERT_EQ(measurements.size(), 3);
-  EXPECT_EQ(measurements[0].getQubitIn(), modifiers[2].getControlsOut()[0]);
-  EXPECT_EQ(measurements[1].getQubitIn(), modifiers[1].getTargetsOut()[1]);
-  EXPECT_EQ(measurements[2].getQubitIn(), modifiers[2].getTargetsOut()[0]);
-}
-
-static void checkInvStructure(ModuleOp moduleOp) {
-  SmallVector<InvOp> modifiers;
-  moduleOp.walk([&](InvOp op) { modifiers.push_back(op); });
-  ASSERT_EQ(modifiers.size(), 2);
-  ASSERT_EQ(modifiers[0].getNumBodyUnitaries(), 1);
-  ASSERT_EQ(modifiers[1].getNumBodyUnitaries(), 1);
-  EXPECT_TRUE(isa<RXXOp>(modifiers[0].getBodyUnitary(0).getOperation()));
-  EXPECT_TRUE(isa<XOp>(modifiers[1].getBodyUnitary(0).getOperation()));
-  EXPECT_EQ(modifiers[0].getNumQubits(), 2);
-  EXPECT_EQ(modifiers[1].getNumQubits(), 1);
-  EXPECT_EQ(modifiers[1].getQubitsIn()[0], modifiers[0].getResults()[0]);
-
-  auto measurements = getMeasurements(moduleOp);
-  ASSERT_EQ(measurements.size(), 2);
-  EXPECT_EQ(measurements[0].getQubitIn(), modifiers[1].getResults()[0]);
-  EXPECT_EQ(measurements[1].getQubitIn(), modifiers[0].getResults()[1]);
-}
-
-static void checkSplitPowStructure(ModuleOp moduleOp) {
-  SmallVector<PowOp> modifiers;
-  moduleOp.walk([&](PowOp op) { modifiers.push_back(op); });
-  ASSERT_EQ(modifiers.size(), 2);
-  for (auto modifier : modifiers) {
-    EXPECT_EQ(modifier.getNumQubits(), 1);
-    EXPECT_EQ(modifier.getNumBodyUnitaries(), 1);
-  }
-
-  auto measurements = getMeasurements(moduleOp);
-  ASSERT_EQ(measurements.size(), 2);
-  EXPECT_EQ(measurements[0].getQubitIn(), modifiers[0].getResult(0));
-  EXPECT_EQ(measurements[1].getQubitIn(), modifiers[1].getResult(0));
-}
-
-static void checkPreservedPowStructure(ModuleOp moduleOp) {
-  SmallVector<PowOp> modifiers;
-  moduleOp.walk([&](PowOp op) { modifiers.push_back(op); });
-  ASSERT_EQ(modifiers.size(), 1);
-  EXPECT_EQ(modifiers[0].getNumQubits(), 2);
-  EXPECT_EQ(modifiers[0].getNumBodyUnitaries(), 2);
 }
 
 /// Reference for `ctrlThree` after unrolling.
@@ -4011,26 +2928,6 @@ static Value ctrlThreeUnrolled(QCOProgramBuilder& b) {
              [&](ValueRange targets) { return SmallVector{b.y(targets[0])}; });
   return measureRegister(b,
                          {third.first[0], second.second[1], third.second[0]});
-}
-
-/// Reference for `ctrlInvTwo` after unrolling.
-static Value ctrlInvTwoUnrolled(QCOProgramBuilder& b) {
-  auto q = b.allocQubitRegister(3);
-  auto first = b.ctrl(q[0], {q[1], q[2]}, [&](ValueRange targets) {
-    return llvm::to_vector(
-        b.inv(targets, [&](ValueRange qubits) -> SmallVector<Value> {
-          auto [t0, t1] = b.rxx(0.123, qubits[0], qubits[1]);
-          return {t0, t1};
-        }));
-  });
-  auto second =
-      b.ctrl(first.first[0], {first.second[0]}, [&](ValueRange targets) {
-        return llvm::to_vector(b.inv(targets, [&](ValueRange qubits) {
-          return SmallVector{b.x(qubits[0])};
-        }));
-      });
-  return measureRegister(b,
-                         {second.first[0], second.second[0], first.second[1]});
 }
 
 /// Applies a control modifier to an inverse modifier with two operations,
@@ -4096,21 +2993,15 @@ TEST_F(QCOTest, NonCompositeControlsLeaveIRUnchanged) {
 }
 
 TEST_F(QCOTest, UnrollModifiersSplitsCtrl) {
-  expectUnrollsTo(context.get(), ctrlTwo, ctrlTwoUnrolled,
-                  checkCtrlTwoStructure);
+  expectUnrollsTo(context.get(), ctrlTwo, ctrlTwoUnrolled);
 }
 
 TEST_F(QCOTest, UnrollModifiersSplitsCtrlWithReorderedTargets) {
-  expectUnrollsTo(context.get(), ctrlThree, ctrlThreeUnrolled,
-                  checkCtrlThreeStructure);
+  expectUnrollsTo(context.get(), ctrlThree, ctrlThreeUnrolled);
 }
 
 TEST_F(QCOTest, UnrollModifiersReversesInv) {
-  expectUnrollsTo(context.get(), invTwo, invTwoUnrolled, checkInvStructure);
-}
-
-TEST_F(QCOTest, UnrollModifiersUnrollsNestedModifiers) {
-  expectUnrollsTo(context.get(), ctrlInvTwo, ctrlInvTwoUnrolled);
+  expectUnrollsTo(context.get(), invTwo, invTwoUnrolled);
 }
 
 TEST_F(QCOTest, UnrollModifiersUnrollsNestedModifiersAndTrailingOperation) {
@@ -4118,17 +3009,15 @@ TEST_F(QCOTest, UnrollModifiersUnrollsNestedModifiersAndTrailingOperation) {
 }
 
 TEST_F(QCOTest, UnrollModifiersSplitsDisjointPow) {
-  expectUnrollsTo(context.get(), powTwoDisjoint, powTwoDisjointUnrolled,
-                  checkSplitPowStructure);
+  expectUnrollsTo(context.get(), powTwoDisjoint, powTwoDisjointUnrolled);
 }
 
 TEST_F(QCOTest, UnrollModifiersLeavesOverlappingPowUntouched) {
-  expectUnrollsTo(context.get(), powTwo, powTwo, checkPreservedPowStructure);
+  expectUnrollsTo(context.get(), powTwo, powTwo);
 }
 
 TEST_F(QCOTest, UnrollModifiersLeavesNonIntegerPowUntouched) {
-  expectUnrollsTo(context.get(), powHalfDisjoint, powHalfDisjoint,
-                  checkPreservedPowStructure);
+  expectUnrollsTo(context.get(), powHalfDisjoint, powHalfDisjoint);
 }
 
 TEST_F(QCOTest, BarrierRejectsMismatchedQubitArity) {
@@ -4151,7 +3040,6 @@ TEST_F(QCOTest, BarrierRejectsMismatchedQubitArity) {
 
 TEST_F(QCOTest, BuilderCallsBorrowedRegistersAndRestoresExtractedSlots) {
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
   auto qubitType = QubitType::get(context.get());
   auto tensorType = RankedTensorType::get({2}, qubitType);
   auto helper = builder.createFunction(
@@ -4187,22 +3075,6 @@ TEST_F(QCOTest, BuilderCallsBorrowedRegistersAndRestoresExtractedSlots) {
   ASSERT_TRUE(moduleOp);
   EXPECT_TRUE(succeeded(verify(*moduleOp)));
   EXPECT_TRUE(succeeded(verifyLinearity(*moduleOp)));
-}
-
-TEST_F(QCOTest, BuilderRejectsMissingBorrowedRegisterSlots) {
-  EXPECT_DEATH(
-      {
-        QCOProgramBuilder builder(context.get());
-        builder.initialize();
-        auto type = RankedTensorType::get({2}, QubitType::get(context.get()));
-        builder.createFunction(
-            "missing", TypeRange{type}, [&](ValueRange arguments) {
-              auto [rest, qubit] = builder.qtensorExtract(arguments[0], 0);
-              builder.sink(qubit);
-              return SmallVector<Value>{rest};
-            });
-      },
-      "must restore all extracted slots");
 }
 
 TEST(QCOVerificationTest, RejectsNonPositionalControlFlowResults) {

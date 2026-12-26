@@ -27,26 +27,25 @@
 
 namespace mlir::mqt {
 
+void printTargetAssignments(OpAsmPrinter& printer, Region& region,
+                            OperandRange targetsIn) {
+  printer << "(";
+  if (!region.empty()) {
+    llvm::interleaveComma(
+        llvm::zip(region.getArguments(), targetsIn), printer, [&](auto pair) {
+          auto [arg, target] = pair;
+          printer.printRegionArgument(arg, /*attrs=*/{}, /*omitType=*/true);
+          printer << " = " << target;
+        });
+  }
+  printer << ")";
+}
+
 void printTargetAliasing(OpAsmPrinter& printer, Region& region,
                          OperandRange targetsIn) {
-  printer << "(";
-  if (region.empty()) {
-    printer << ") ";
-    printer.printRegion(region, false);
-    return;
-  }
-  auto& entryBlock = region.front();
-
-  for (unsigned i = 0; i < targetsIn.size(); ++i) {
-    if (i > 0) {
-      printer << ", ";
-    }
-    printer.printOperand(entryBlock.getArgument(i));
-    printer << " = ";
-    printer.printOperand(targetsIn[i]);
-  }
-  printer << ") ";
-  printer.printRegion(region, false);
+  printTargetAssignments(printer, region, targetsIn);
+  printer << " ";
+  printer.printRegion(region, /*printEntryBlockArgs=*/false);
 }
 
 Value getValueFromBlockArgument(Value qubit, ValueRange qubits) {
@@ -68,11 +67,17 @@ void hoistSupportingOpsBefore(Block& body, Operation* keep, Operation* target,
 }
 
 void inlineModifierBody(Operation* operation, Block& body,
-                        ValueRange blockArgReplacements,
-                        RewriterBase& rewriter) {
+                        ValueRange blockArgReplacements, RewriterBase& rewriter,
+                        ValueRange passthrough) {
   auto* terminator = body.getTerminator();
   rewriter.inlineBlockBefore(&body, operation, blockArgReplacements);
-  rewriter.replaceOp(operation, terminator->getOperands());
+  if (passthrough.empty()) {
+    rewriter.replaceOp(operation, terminator->getOperands());
+  } else {
+    SmallVector<Value> results(passthrough);
+    llvm::append_range(results, terminator->getOperands());
+    rewriter.replaceOp(operation, results);
+  }
   rewriter.eraseOp(terminator);
 }
 

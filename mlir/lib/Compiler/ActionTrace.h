@@ -11,7 +11,7 @@
 #pragma once
 
 #include "mqt/Compiler/CompilationOptions.h"
-#include "mqt/Compiler/Programs.h"
+#include "mqt/Support/Passes.h"
 
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/Support/Error.h"
@@ -21,31 +21,14 @@
 
 namespace mlir {
 
-/// Run a compilation step on `program` with an optional action trace.
-///
-/// When `options` requests a trace, the function imports OpenQASM source in
-/// `program` and traces the actions on the program's context. See the
-/// context-based withActionTrace in `mqt/Support/Passes.h` for the
-/// tracing behavior.
-///
-/// @param program The input that `run` compiles.
-/// @param options The requested compilation options.
-/// @param run The compilation step.
-/// @return The error from `run`, from opening or writing the file, or both.
-[[nodiscard]] llvm::Error
-withActionTrace(CompilerInput& program, const CompilationOptions& options,
-                llvm::function_ref<llvm::Error(const CompilationOptions&)> run);
-
-/// Run a compilation step that returns a value with an optional action trace.
-///
-/// See the overload that returns `llvm::Error` for the tracing behavior.
+/// Trace a value-returning compilation step in the same context as its passes.
 template <typename T>
 [[nodiscard]] llvm::Expected<T> withActionTrace(
-    CompilerInput& program, const CompilationOptions& options,
+    MLIRContext& context, const CompilationOptions& options,
     llvm::function_ref<llvm::Expected<T>(const CompilationOptions&)> run) {
   std::optional<T> value;
-  if (auto error = withActionTrace(
-          program, options,
+  if (auto error = ::withActionTrace(
+          context, options,
           [&](const CompilationOptions& stepOptions) -> llvm::Error {
             auto result = run(stepOptions);
             if (!result) {

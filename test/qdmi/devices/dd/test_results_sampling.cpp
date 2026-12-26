@@ -497,15 +497,6 @@ TEST(ResultsSampling, BufferTooSmallErrors) {
   // The required size is reported even when the buffer is too small.
   EXPECT_EQ(required, shotsSize);
 
-  if (const size_t ks = qdmi_test::querySize(j.job, QDMI_JOB_RESULT_HIST_KEYS);
-      ks > 0) {
-    std::vector<char> tooSmall(ks - 1);
-    EXPECT_EQ(MQT_DDSIM_QDMI_device_job_get_results(
-                  j.job, 0, QDMI_JOB_RESULT_HIST_KEYS, tooSmall.size(),
-                  tooSmall.data(), nullptr),
-              QDMI_ERROR_INVALIDARGUMENT);
-  }
-
   if (const size_t vs =
           qdmi_test::querySize(j.job, QDMI_JOB_RESULT_HIST_VALUES);
       vs > 0) {

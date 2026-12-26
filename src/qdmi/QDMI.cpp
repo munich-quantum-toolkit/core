@@ -18,10 +18,10 @@
 
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/Twine.h"
 #include "llvm/Support/Error.h"
-#include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/FormatVariadic.h"
 #include "llvm/Support/JSON.h"
 #include "llvm/Support/Process.h"
@@ -39,6 +39,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <string>
 #include <string_view>
@@ -113,7 +114,7 @@ queryOptionalProperty(const Query& query, const char* message) {
     const auto status = query(size, value, sizeRet);
     if (status == QDMI_ERROR_INVALIDARGUMENT) {
       // A failed value read alone does not establish that the ID is unknown.
-      if constexpr (maybe_optional_size_constructible_contiguous_range<T>) {
+      if constexpr (std::ranges::contiguous_range<T>) {
         if (value == nullptr) {
           return static_cast<int>(QDMI_ERROR_NOTSUPPORTED);
         }
@@ -123,8 +124,7 @@ queryOptionalProperty(const Query& query, const char* message) {
     }
     return status;
   };
-  return detail::queryProperty<std::optional<T>>(compatibleQuery, message,
-                                                 message);
+  return detail::queryProperty<std::optional<T>>(compatibleQuery, message);
 }
 
 [[nodiscard]] auto resultQuery(const detail::DriverAPI& api, QDMI_Job job,
@@ -183,9 +183,12 @@ Expected<std::map<std::string, T>> getSparseResult(
     return qdmi::makeError(QDMI_ERROR_FATAL, std::string(mismatch));
   }
   std::map<std::string, T> result;
-  size_t index = 0;
-  for (const auto key : llvm::split(*list, ',')) {
-    result.insert_or_assign(result.end(), key.str(), (*values)[index++]);
+  // An empty key string represents zero or one entry, depending on the values.
+  auto remaining = *list;
+  for (const auto& value : *values) {
+    const auto [key, rest] = remaining.split(',');
+    result.insert_or_assign(result.end(), key.str(), value);
+    remaining = rest;
   }
   return result;
 }
@@ -311,7 +314,11 @@ template <class Function>
 }
 
 [[nodiscard]] Expected<std::shared_ptr<const LoadedDriverAPI>>
-loadDriverAPI(const std::filesystem::path& path) {
+loadDriverAPI(Expected<std::filesystem::path> driverPath) {
+  if (!driverPath) {
+    return driverPath.takeError();
+  }
+  const auto& path = *driverPath;
   struct DriverAPICache {
     std::mutex mutex;
     std::map<std::filesystem::path, std::shared_ptr<const LoadedDriverAPI>>
@@ -398,49 +405,45 @@ loadDriverAPI(const std::filesystem::path& path) {
   return cache.apis.emplace(path, std::move(api)).first->second;
 }
 
-using SessionGuard =
-    std::unique_ptr<QDMI_Session_impl_d, decltype(&QDMI_session_free)>;
+Error validateDeviceId(std::string_view id) {
+  if (id.empty() || id.find('\0') != std::string_view::npos) {
+    return qdmi::makeError(
+        QDMI_ERROR_INVALIDARGUMENT,
+        "QDMI device ID must not be empty or contain null bytes");
+  }
+  return Error::success();
+}
 
-Error validateSessionAllocation(const int status, QDMI_Session session) {
+[[nodiscard]] Expected<std::shared_ptr<detail::DriverSession>>
+adoptSession(const std::shared_ptr<const LoadedDriverAPI>& api, int status,
+             QDMI_Session session) {
+  // Own partial allocations even when the driver reports an error.
+  detail::DriverSession owner(api, session);
   if (session == nullptr &&
       (status == QDMI_SUCCESS || status == QDMI_WARN_GENERAL)) {
     return qdmi::makeError(QDMI_ERROR_FATAL,
                            "The QDMI driver returned a null session");
   }
-  return qdmi::checkError(status, "Allocating QDMI session");
-}
-
-[[nodiscard]] Expected<std::shared_ptr<detail::DriverSession>>
-allocateSession(const SessionConfig& config) {
-  auto path = requestedDriverPath(config);
-  if (!path) {
-    return path.takeError();
-  }
-  auto loaded = loadDriverAPI(*path);
-  if (!loaded) {
-    return loaded.takeError();
-  }
-  const auto& api = *loaded;
-  QDMI_Session session = nullptr;
-  const auto status = api->session_alloc(&session);
-  SessionGuard guard{session, api->session_free};
-  if (auto error = validateSessionAllocation(status, session)) {
+  if (auto error = qdmi::checkError(status, "Allocating QDMI session")) {
     return error;
   }
-  auto owner = std::make_shared<detail::DriverSession>(api, session);
-  // Ownership transfers only after the shared allocation succeeds.
-  // NOLINTNEXTLINE(bugprone-unused-return-value)
-  guard.release();
-  return owner;
+  return std::make_shared<detail::DriverSession>(std::move(owner));
+}
+
+[[nodiscard]] Expected<llvm::SmallVector<QDMI_Device, 1>>
+sessionDevices(const detail::DriverSession& session) {
+  return detail::queryProperty<llvm::SmallVector<QDMI_Device, 1>>(
+      [&](const size_t size, void* value, size_t* sizeRet) {
+        return session.api->session_query_session_property(
+            session.handle.get(), QDMI_SESSION_PROPERTY_DEVICES, size, value,
+            sizeRet);
+      },
+      "Querying QDMI devices");
 }
 } // namespace
 
 Error builtin_driver::addManifest(const std::filesystem::path& path) {
-  auto driverPath = packagedDriverPath();
-  if (!driverPath) {
-    return driverPath.takeError();
-  }
-  auto loaded = loadDriverAPI(*driverPath);
+  auto loaded = loadDriverAPI(packagedDriverPath());
   if (!loaded) {
     return loaded.takeError();
   }
@@ -463,11 +466,7 @@ Error builtin_driver::addManifest(const std::filesystem::path& path) {
 }
 
 Expected<std::vector<std::string>> builtin_driver::registeredDeviceIds() {
-  auto path = packagedDriverPath();
-  if (!path) {
-    return path.takeError();
-  }
-  auto loaded = loadDriverAPI(*path);
+  auto loaded = loadDriverAPI(packagedDriverPath());
   if (!loaded) {
     return loaded.takeError();
   }
@@ -505,16 +504,11 @@ Expected<std::vector<std::string>> builtin_driver::registeredDeviceIds() {
 Expected<Device> builtin_driver::openDevice(
     const std::string_view id, const std::string_view deviceSessionJson,
     const std::optional<std::filesystem::path>& driverPath) {
-  if (id.empty() || id.find('\0') != std::string_view::npos) {
-    return qdmi::makeError(
-        QDMI_ERROR_INVALIDARGUMENT,
-        "QDMI device ID must not be empty or contain null bytes");
+  if (auto error = validateDeviceId(id)) {
+    return error;
   }
-  auto path = driverPath ? normalizePath(*driverPath) : packagedDriverPath();
-  if (!path) {
-    return path.takeError();
-  }
-  auto loaded = loadDriverAPI(*path);
+  auto loaded = loadDriverAPI(driverPath ? normalizePath(*driverPath)
+                                         : packagedDriverPath());
   if (!loaded) {
     return loaded.takeError();
   }
@@ -528,23 +522,15 @@ Expected<Device> builtin_driver::openDevice(
   const auto status = driver->extension.allocateSession(
       deviceId.c_str(), deviceSessionJson.size(),
       deviceSessionJson.empty() ? nullptr : deviceSessionJson.data(), &session);
-  SessionGuard guard{session, driver->session_free};
-  if (auto error = validateSessionAllocation(status, session)) {
-    return error;
+  auto owner = adoptSession(driver, status, session);
+  if (!owner) {
+    return owner.takeError();
   }
-  auto owner = std::make_shared<detail::DriverSession>(driver, session);
-  // NOLINTNEXTLINE(bugprone-unused-return-value)
-  guard.release();
   if (auto error = qdmi::checkError(driver->session_init(session),
                                     "Initializing QDMI device session")) {
     return error;
   }
-  auto devices = qdmi::queryRequiredBuffer<llvm::SmallVector<QDMI_Device, 0>>(
-      [&](const size_t size, void* value, size_t* sizeRet) {
-        return driver->session_query_session_property(
-            session, QDMI_SESSION_PROPERTY_DEVICES, size, value, sizeRet);
-      },
-      "Querying QDMI device", "Querying QDMI device");
+  auto devices = sessionDevices(**owner);
   if (!devices) {
     return devices.takeError();
   }
@@ -553,12 +539,7 @@ Expected<Device> builtin_driver::openDevice(
         QDMI_ERROR_FATAL,
         "A targeted QDMI session must expose exactly one device");
   }
-  auto* const device = devices->front();
-  if (device == nullptr) {
-    return qdmi::makeError(QDMI_ERROR_FATAL,
-                           "A targeted QDMI session returned a null device");
-  }
-  return Device{device, std::move(owner)};
+  return Device{devices->front(), std::move(*owner)};
 }
 
 Expected<Device> openDDSIMDevice(std::optional<int64_t> numQubits) {
@@ -621,21 +602,20 @@ Expected<std::optional<uint64_t>> Site::getSubmoduleIndex() const {
   return queryProperty<std::optional<uint64_t>>(
       QDMI_SITE_PROPERTY_SUBMODULEINDEX);
 }
-Expected<std::string>
-Operation::getName(const std::vector<Site>& sites,
-                   const std::vector<double>& params) const {
+Expected<std::string> Operation::getName(std::span<const Site> sites,
+                                         std::span<const double> params) const {
   return queryProperty<std::string>(QDMI_OPERATION_PROPERTY_NAME, sites,
                                     params);
 }
 Expected<std::optional<size_t>>
-Operation::getQubitsNum(const std::vector<Site>& sites,
-                        const std::vector<double>& params) const {
+Operation::getQubitsNum(std::span<const Site> sites,
+                        std::span<const double> params) const {
   return queryProperty<std::optional<size_t>>(QDMI_OPERATION_PROPERTY_QUBITSNUM,
                                               sites, params);
 }
 Expected<size_t>
-Operation::getParametersNum(const std::vector<Site>& sites,
-                            const std::vector<double>& params) const {
+Operation::getParametersNum(std::span<const Site> sites,
+                            std::span<const double> params) const {
   return queryProperty<size_t>(QDMI_OPERATION_PROPERTY_PARAMETERSNUM, sites,
                                params);
 }
@@ -676,32 +656,32 @@ Expected<Operation::ParameterDomain> Operation::getParameterDomain() const {
   return result;
 }
 Expected<std::optional<uint64_t>>
-Operation::getDuration(const std::vector<Site>& sites,
-                       const std::vector<double>& params) const {
+Operation::getDuration(std::span<const Site> sites,
+                       std::span<const double> params) const {
   return queryProperty<std::optional<uint64_t>>(
       QDMI_OPERATION_PROPERTY_DURATION, sites, params);
 }
 Expected<std::optional<double>>
-Operation::getFidelity(const std::vector<Site>& sites,
-                       const std::vector<double>& params) const {
+Operation::getFidelity(std::span<const Site> sites,
+                       std::span<const double> params) const {
   return queryProperty<std::optional<double>>(QDMI_OPERATION_PROPERTY_FIDELITY,
                                               sites, params);
 }
 Expected<std::optional<uint64_t>>
-Operation::getInteractionRadius(const std::vector<Site>& sites,
-                                const std::vector<double>& params) const {
+Operation::getInteractionRadius(std::span<const Site> sites,
+                                std::span<const double> params) const {
   return queryProperty<std::optional<uint64_t>>(
       QDMI_OPERATION_PROPERTY_INTERACTIONRADIUS, sites, params);
 }
 Expected<std::optional<uint64_t>>
-Operation::getBlockingRadius(const std::vector<Site>& sites,
-                             const std::vector<double>& params) const {
+Operation::getBlockingRadius(std::span<const Site> sites,
+                             std::span<const double> params) const {
   return queryProperty<std::optional<uint64_t>>(
       QDMI_OPERATION_PROPERTY_BLOCKINGRADIUS, sites, params);
 }
 Expected<std::optional<double>>
-Operation::getIdlingFidelity(const std::vector<Site>& sites,
-                             const std::vector<double>& params) const {
+Operation::getIdlingFidelity(std::span<const Site> sites,
+                             std::span<const double> params) const {
   return queryProperty<std::optional<double>>(
       QDMI_OPERATION_PROPERTY_IDLINGFIDELITY, sites, params);
 }
@@ -773,8 +753,8 @@ Operation::getSitePairs() const {
   return std::optional<std::vector<std::pair<Site, Site>>>{std::move(pairs)};
 }
 Expected<std::optional<uint64_t>>
-Operation::getMeanShuttlingSpeed(const std::vector<Site>& sites,
-                                 const std::vector<double>& params) const {
+Operation::getMeanShuttlingSpeed(std::span<const Site> sites,
+                                 std::span<const double> params) const {
   return queryProperty<std::optional<uint64_t>>(
       QDMI_OPERATION_PROPERTY_MEANSHUTTLINGSPEED, sites, params);
 }
@@ -801,92 +781,69 @@ Expected<size_t> Device::getQubitsNum() const {
   return queryProperty<size_t>(QDMI_DEVICE_PROPERTY_QUBITSNUM);
 }
 
-Expected<std::vector<Site>> Device::getSites() const {
-  auto qdmiSitesResult =
+Expected<std::vector<Site>>
+Device::querySites(std::optional<bool> zones) const {
+  auto handles =
       queryProperty<std::vector<QDMI_Site>>(QDMI_DEVICE_PROPERTY_SITES);
-  if (!qdmiSitesResult) {
-    return qdmiSitesResult.takeError();
+  if (!handles) {
+    return handles.takeError();
   }
-  auto& qdmiSites = (*qdmiSitesResult);
   std::vector<Site> sites;
-  sites.reserve(qdmiSites.size());
-  std::ranges::transform(qdmiSites, std::back_inserter(sites),
-                         [this](const QDMI_Site& site) -> Site {
-                           return {device_, session_, site};
-                         });
+  sites.reserve(handles->size());
+  for (auto* const handle : *handles) {
+    Site site{device_, session_, handle};
+    if (zones.has_value()) {
+      auto zone = site.isZone();
+      if (!zone) {
+        return zone.takeError();
+      }
+      if (*zone != *zones) {
+        continue;
+      }
+    }
+    sites.emplace_back(std::move(site));
+  }
   return sites;
+}
+
+Expected<std::vector<Site>> Device::getSites() const {
+  return querySites(std::nullopt);
 }
 
 Expected<std::vector<Site>> Device::getRegularSites() const {
-  auto result = getSites();
-  if (!result) {
-    return result.takeError();
-  }
-  std::vector<Site> sites;
-  for (auto& site : (*result)) {
-    auto zone = site.isZone();
-    if (!zone) {
-      return zone.takeError();
-    }
-    if (!(*zone)) {
-      sites.emplace_back(std::move(site));
-    }
-  }
-  return sites;
+  return querySites(/*zones=*/false);
 }
 
 Expected<std::vector<Site>> Device::getZones() const {
-  auto result = getSites();
-  if (!result) {
-    return result.takeError();
-  }
-  std::vector<Site> sites;
-  for (auto& site : (*result)) {
-    auto zone = site.isZone();
-    if (!zone) {
-      return zone.takeError();
-    }
-    if ((*zone)) {
-      sites.emplace_back(std::move(site));
-    }
-  }
-  return sites;
+  return querySites(/*zones=*/true);
 }
 
 Expected<std::vector<Operation>> Device::getOperations() const {
-  auto qdmiOperationsResult = queryProperty<std::vector<QDMI_Operation>>(
+  auto handles = queryProperty<llvm::SmallVector<QDMI_Operation, 0>>(
       QDMI_DEVICE_PROPERTY_OPERATIONS);
-  if (!qdmiOperationsResult) {
-    return qdmiOperationsResult.takeError();
+  if (!handles) {
+    return handles.takeError();
   }
-  auto& qdmiOperations = (*qdmiOperationsResult);
-  return wrapOperations(qdmiOperations);
+  return wrapOperations(*handles);
 }
 
 Expected<std::optional<std::vector<Operation>>>
 Device::queryCustomOperations(const CustomProperty property) const {
-  auto propertyResult = detail::toDeviceProperty(property);
+  auto propertyResult =
+      detail::customProperty(property, QDMI_DEVICE_PROPERTY_CUSTOM1);
   if (!propertyResult) {
     return propertyResult.takeError();
   }
-  const auto qdmiProperty = (*propertyResult);
-  const auto description =
-      ("custom operation list " + llvm::Twine(static_cast<unsigned>(property)))
-          .str();
-  auto handlesResult = qdmi::queryBuffer<llvm::SmallVector<QDMI_Operation, 0>>(
-      [this, qdmiProperty](const size_t size, void* value, size_t* sizeRet) {
-        return api().device_query_device_property(device_, qdmiProperty, size,
-                                                  value, sizeRet);
-      },
-      "Querying " + description + " size", "Querying " + description);
-  if (!handlesResult) {
-    return handlesResult.takeError();
+  auto handles =
+      queryProperty<std::optional<llvm::SmallVector<QDMI_Operation, 0>>>(
+          *propertyResult);
+  if (!handles) {
+    return handles.takeError();
   }
-  auto& handles = (*handlesResult);
-  if (!handles.has_value()) {
+  if (!*handles) {
     return std::optional<std::vector<Operation>>{};
   }
-  return std::optional<std::vector<Operation>>{wrapOperations(*handles)};
+  return std::optional{wrapOperations(**handles)};
 }
 
 std::vector<Operation>
@@ -911,29 +868,23 @@ Expected<std::optional<bool>> Device::isFullyConnected() const {
 }
 Expected<std::optional<std::vector<std::pair<Site, Site>>>>
 Device::getCouplingMap() const {
-  auto qdmiCouplingMapResult = queryProperty<
-      std::optional<std::vector<std::pair<QDMI_Site, QDMI_Site>>>>(
+  using Edge = std::array<QDMI_Site, 2>;
+  static_assert(sizeof(Edge) == 2 * sizeof(QDMI_Site));
+  auto edges = queryProperty<std::optional<llvm::SmallVector<Edge, 0>>>(
       QDMI_DEVICE_PROPERTY_COUPLINGMAP);
-  if (!qdmiCouplingMapResult) {
-    return qdmiCouplingMapResult.takeError();
+  if (!edges) {
+    return edges.takeError();
   }
-  auto& qdmiCouplingMap = (*qdmiCouplingMapResult);
-  if (!qdmiCouplingMap.has_value()) {
-    return std::optional<std::vector<std::pair<Site, Site>>>{};
+  if (!*edges) {
+    return std::nullopt;
   }
-
-  std::vector<std::pair<Site, Site>> couplingMap;
-  couplingMap.reserve(qdmiCouplingMap->size());
-  std::ranges::transform(*qdmiCouplingMap, std::back_inserter(couplingMap),
-                         [this](const std::pair<QDMI_Site, QDMI_Site>& pair)
-                             -> std::pair<Site, Site> {
-                           return {
-                               Site{device_, session_, pair.first},
-                               Site{device_, session_, pair.second},
-                           };
-                         });
-  return std::optional<std::vector<std::pair<Site, Site>>>{
-      std::move(couplingMap)};
+  std::vector<std::pair<Site, Site>> pairs;
+  pairs.reserve((*edges)->size());
+  for (const auto& [first, second] : **edges) {
+    pairs.emplace_back(Site{device_, session_, first},
+                       Site{device_, session_, second});
+  }
+  return std::optional{std::move(pairs)};
 }
 
 Expected<std::optional<size_t>> Device::getQueueLength() const {
@@ -972,25 +923,23 @@ Device::getSupportedProgramFormats() const {
 }
 
 Expected<std::vector<Device>> Device::getChildDevices() const {
-  auto queried = qdmi::queryBuffer<llvm::SmallVector<QDMI_Device, 0>>(
-      [this](const size_t size, void* value, size_t* sizeRet) {
-        return api().device_query_device_property(
-            device_, QDMI_DEVICE_PROPERTY_CHILDDEVICES, size, value, sizeRet);
-      },
-      "Querying child devices size", "Querying child devices");
-  if (!queried) {
-    return queried.takeError();
+  auto handles =
+      queryProperty<std::optional<llvm::SmallVector<QDMI_Device, 0>>>(
+          QDMI_DEVICE_PROPERTY_CHILDDEVICES);
+  if (!handles) {
+    return handles.takeError();
   }
-  if (!*queried) {
-    return std::vector<Device>{};
-  }
-  const auto& handles = **queried;
+  return *handles ? wrapDevices(**handles, session_) : std::vector<Device>{};
+}
+
+std::vector<Device>
+Device::wrapDevices(std::span<const QDMI_Device> handles,
+                    const std::shared_ptr<detail::DriverSession>& session) {
   std::vector<Device> devices;
   devices.reserve(handles.size());
-  std::ranges::transform(handles, std::back_inserter(devices),
-                         [this](QDMI_Device_impl_d* const handle) {
-                           return Device(handle, session_);
-                         });
+  for (auto* handle : handles) {
+    devices.push_back(Device{handle, session});
+  }
   return devices;
 }
 
@@ -1001,7 +950,9 @@ Expected<Job> requireJob(Expected<std::optional<Job>> job) {
     return job.takeError();
   }
   if (!*job) {
-    return qdmi::makeError(QDMI_ERROR_NOTSUPPORTED, "Setting programs");
+    return qdmi::makeError(
+        QDMI_ERROR_NOTSUPPORTED,
+        "The device does not support the program format or batch size.");
   }
   return std::move(**job);
 }
@@ -1137,6 +1088,20 @@ Expected<Job> Device::createJob(const JobParameters& parameters) const {
       return error;
     }
   }
+  if (const auto& id = parameters.reservationId) {
+    if (id->empty() || id->find('\0') != std::string::npos) {
+      return qdmi::makeError(
+          QDMI_ERROR_INVALIDARGUMENT,
+          "Reservation ID must not be empty or contain null bytes");
+    }
+    if (auto error =
+            qdmi::checkError(api().job_set_parameter(
+                                 jobWrapper, QDMI_JOB_PARAMETER_RESERVATIONID,
+                                 id->size() + 1, id->c_str()),
+                             "Setting reservation ID")) {
+      return error;
+    }
+  }
   // Devices check program support against the configured shot count.
   if (const auto& shots = parameters.shots) {
     const auto result = api().job_set_parameter(
@@ -1199,27 +1164,41 @@ Expected<bool> Device::supportsJob(const QDMI_Program_Format format,
   return true;
 }
 
-Expected<bool> Device::supportsSeed() const {
+Expected<JobParameterSupport> Device::getJobParameterSupport() const {
   QDMI_Job job = nullptr;
-  auto result = api().device_create_job(device_, &job);
-  if (result == QDMI_SUCCESS) {
-    const Job probe{job, session_};
-    result =
-        api().job_set_parameter(probe, QDMI_JOB_PARAMETER_SEED, 0, nullptr);
-    // TODO(#2367): Drop the pre-1.4.1 unknown-enum fallback with QDMI 1.5.0.
-    if (result == QDMI_ERROR_INVALIDARGUMENT) {
-      return false;
-    }
-  }
-  if (result == QDMI_ERROR_NOTSUPPORTED ||
-      result == QDMI_ERROR_PERMISSIONDENIED) {
-    return false;
+  const auto status = api().device_create_job(device_, &job);
+  if (status == QDMI_ERROR_NOTSUPPORTED ||
+      status == QDMI_ERROR_PERMISSIONDENIED) {
+    return JobParameterSupport{};
   }
   if (auto error =
-          qdmi::checkError(result, "Checking simulator seed support")) {
+          qdmi::checkError(status, "Creating job to probe parameters")) {
     return error;
   }
-  return true;
+  const Job probe{job, session_};
+  const auto supports = [&](QDMI_Job_Parameter parameter) -> Expected<bool> {
+    const auto result = api().job_set_parameter(probe, parameter, 0, nullptr);
+    // TODO(#2367): Drop the pre-1.4.1 unknown-enum fallback with QDMI 1.5.0.
+    if (result == QDMI_ERROR_INVALIDARGUMENT ||
+        result == QDMI_ERROR_NOTSUPPORTED ||
+        result == QDMI_ERROR_PERMISSIONDENIED) {
+      return false;
+    }
+    if (auto error =
+            qdmi::checkError(result, "Checking job parameter support")) {
+      return error;
+    }
+    return true;
+  };
+  auto seed = supports(QDMI_JOB_PARAMETER_SEED);
+  if (!seed) {
+    return seed.takeError();
+  }
+  auto reservationId = supports(QDMI_JOB_PARAMETER_RESERVATIONID);
+  if (!reservationId) {
+    return reservationId.takeError();
+  }
+  return JobParameterSupport{.seed = *seed, .reservationId = *reservationId};
 }
 
 Expected<Job> Device::retrieveJobById(const std::string_view jobId) const {
@@ -1293,23 +1272,14 @@ Error Job::cancel() const {
 }
 
 Expected<std::string> Job::getId() const {
-  return detail::queryProperty<std::string>(
-      [this](const size_t size, void* value, size_t* sizeRet) {
-        return api().job_query_property(job_.get(), QDMI_JOB_PROPERTY_ID, size,
-                                        value, sizeRet);
-      },
-      "Querying job ID", "Querying job ID size");
+  return detail::queryProperty<std::string>(propertyQuery(QDMI_JOB_PROPERTY_ID),
+                                            "Querying job ID");
 }
 
 Expected<QDMI_Program_Format> Job::getProgramFormat() const {
-  QDMI_Program_Format format{};
-  if (auto error = qdmi::checkError(
-          api().job_query_property(job_.get(), QDMI_JOB_PROPERTY_PROGRAMFORMAT,
-                                   sizeof(format), &format, nullptr),
-          "Querying program format")) {
-    return error;
-  }
-  return format;
+  return detail::queryProperty<QDMI_Program_Format>(
+      propertyQuery(QDMI_JOB_PROPERTY_PROGRAMFORMAT),
+      "Querying program format");
 }
 
 Expected<std::vector<std::byte>>
@@ -1333,60 +1303,39 @@ Error Job::readProgram(const std::span<std::byte> buffer,
 }
 
 Expected<std::string> Job::getProgram(const size_t programIndex) const {
-  auto formatResult = getProgramFormat();
-  if (!formatResult) {
-    return formatResult.takeError();
+  auto format = getProgramFormat();
+  if (!format) {
+    return format.takeError();
   }
-  auto const& format = (*formatResult);
-  if (isBinaryProgramFormat(format)) {
+  if (isBinaryProgramFormat(*format)) {
     return qdmi::makeError(QDMI_ERROR_INVALIDARGUMENT,
                            "Cannot decode a binary program as a string; use "
                            "getProgramBytes()");
   }
 
-  auto program = qdmi::queryRequiredBuffer<std::string>(
-      programQuery(api(), job_.get(), programIndex), "Querying program size",
-      "Querying program");
-  if (!program) {
-    return program.takeError();
-  }
-  if (auto error = detail::stripTerminator(*program, "Querying program")) {
-    return error;
-  }
-  return program;
+  return detail::queryProperty<std::string>(
+      programQuery(api(), job_.get(), programIndex), "Querying program");
 }
 
 Expected<size_t> Job::getNumShots() const {
-  size_t numShots = 0;
-  if (auto error = qdmi::checkError(
-          api().job_query_property(job_.get(), QDMI_JOB_PROPERTY_SHOTSNUM,
-                                   sizeof(numShots), &numShots, nullptr),
-          "Querying number of shots")) {
-    return error;
-  }
-  return numShots;
+  return detail::queryProperty<size_t>(
+      propertyQuery(QDMI_JOB_PROPERTY_SHOTSNUM), "Querying number of shots");
 }
 
 Expected<uint32_t> Job::getSeed() const {
-  uint32_t seed = 0;
-  if (auto error = qdmi::checkError(
-          api().job_query_property(job_.get(), QDMI_JOB_PROPERTY_SEED,
-                                   sizeof(seed), &seed, nullptr),
-          "Querying simulator seed")) {
-    return error;
-  }
-  return seed;
+  return detail::queryProperty<uint32_t>(propertyQuery(QDMI_JOB_PROPERTY_SEED),
+                                         "Querying simulator seed");
+}
+
+Expected<std::string> Job::getReservationId() const {
+  return detail::queryProperty<std::string>(
+      propertyQuery(QDMI_JOB_PROPERTY_RESERVATIONID),
+      "Querying reservation ID");
 }
 
 Expected<size_t> Job::getNumPrograms() const {
-  size_t count = 0;
-  if (auto error = qdmi::checkError(
-          api().job_query_property(job_.get(), QDMI_JOB_PROPERTY_PROGRAMSNUM,
-                                   sizeof(count), &count, nullptr),
-          "Querying program count")) {
-    return error;
-  }
-  return count;
+  return detail::queryProperty<size_t>(
+      propertyQuery(QDMI_JOB_PROPERTY_PROGRAMSNUM), "Querying program count");
 }
 
 Expected<std::optional<QDMI_Job_Status>>
@@ -1426,9 +1375,8 @@ Error Job::readResult(const QDMI_Job_Result result,
 
 Expected<std::optional<size_t>> Job::getQueuePosition() const {
   size_t queuePosition = 0;
-  const auto result =
-      api().job_query_property(job_.get(), QDMI_JOB_PROPERTY_QUEUEPOSITION,
-                               sizeof(queuePosition), &queuePosition, nullptr);
+  const auto result = propertyQuery(QDMI_JOB_PROPERTY_QUEUEPOSITION)(
+      sizeof(queuePosition), &queuePosition, nullptr);
   return detail::queuePositionFromResult(result, queuePosition);
 }
 
@@ -1485,15 +1433,6 @@ Job::getSparseProbabilities(const size_t programIndex) const {
       "Sparse probabilities key/value count mismatch");
 }
 
-Expected<Device> Session::openDevice(const std::string_view id,
-                                     const SessionConfig& config) {
-  auto session = Session::create(config);
-  if (!session) {
-    return session.takeError();
-  }
-  return session->getDevice(id);
-}
-
 Expected<std::vector<std::string>> Session::getDeviceIds() {
   std::vector<std::string> ids;
   auto devices = getDevices();
@@ -1511,10 +1450,8 @@ Expected<std::vector<std::string>> Session::getDeviceIds() {
 }
 
 Expected<Device> Session::getDevice(const std::string_view id) {
-  if (id.empty() || id.find('\0') != std::string_view::npos) {
-    return qdmi::makeError(
-        QDMI_ERROR_INVALIDARGUMENT,
-        "QDMI device ID must not be empty or contain null bytes");
+  if (auto error = validateDeviceId(id)) {
+    return error;
   }
   auto devices = getDevices();
   if (!devices) {
@@ -1541,7 +1478,13 @@ Expected<Device> Session::getDevice(const std::string_view id) {
 }
 
 Expected<Session> Session::create(const SessionConfig& config) {
-  auto allocated = allocateSession(config);
+  auto driver = loadDriverAPI(requestedDriverPath(config));
+  if (!driver) {
+    return driver.takeError();
+  }
+  QDMI_Session handle = nullptr;
+  const auto allocation = (*driver)->session_alloc(&handle);
+  auto allocated = adoptSession(*driver, allocation, handle);
   if (!allocated) {
     return allocated.takeError();
   }
@@ -1606,18 +1549,10 @@ Expected<Session> Session::create(const SessionConfig& config) {
 }
 
 Expected<std::vector<Device>> Session::getDevices() {
-  auto qdmiDevicesResult =
-      queryProperty<std::vector<QDMI_Device>>(QDMI_SESSION_PROPERTY_DEVICES);
-  if (!qdmiDevicesResult) {
-    return qdmiDevicesResult.takeError();
+  auto handles = sessionDevices(*session_);
+  if (!handles) {
+    return handles.takeError();
   }
-  auto& qdmiDevices = (*qdmiDevicesResult);
-  std::vector<Device> devices;
-  devices.reserve(qdmiDevices.size());
-  std::ranges::transform(qdmiDevices, std::back_inserter(devices),
-                         [this](QDMI_Device_impl_d* const& dev) -> Device {
-                           return {dev, session_};
-                         });
-  return devices;
+  return Device::wrapDevices(*handles, session_);
 }
 } // namespace qdmi

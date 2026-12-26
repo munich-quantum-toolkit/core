@@ -17,6 +17,7 @@
 #include "mqt/Dialect/CBit/IR/CBitOps.h"
 #include "mqt/Dialect/MQT/IR/MQTAttributes.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
+#include "mqt/Dialect/MQT/IR/PayloadVersion.h"
 #include "mqt/Dialect/MQT/IR/QubitLayout.h"
 #include "mqt/Dialect/MQT/Transforms/GlobalPhaseNormalization.h"
 #include "mqt/Dialect/MQT/Transforms/Passes.h"
@@ -29,23 +30,25 @@
 #include "mlir/Conversion/LLVMCommon/TypeConverter.h"
 #include "mlir/Conversion/SCFToControlFlow/SCFToControlFlow.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/Bufferization/IR/Bufferization.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlow.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/Dialect/LLVMIR/LLVMTypes.h"
-#include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
+#include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "mlir/Dialect/Utils/StaticValueUtils.h"
 #include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/BuiltinTypeInterfaces.h"
 #include "mlir/IR/BuiltinTypes.h"
+#include "mlir/IR/Iterators.h"
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/IR/OpDefinition.h"
 #include "mlir/IR/PatternMatch.h"
-#include "mlir/IR/Region.h"
 #include "mlir/IR/Value.h"
 #include "mlir/IR/ValueRange.h"
+#include "mlir/IR/Visitors.h"
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Rewrite/FrozenRewritePatternSet.h"
 #include "mlir/Rewrite/PatternApplicator.h"
@@ -54,17 +57,18 @@
 #include "mlir/Transforms/DialectConversion.h"
 #include "mlir/Transforms/WalkPatternRewriteDriver.h"
 
+#include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/Support/VersionTuple.h"
 
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
 #include <limits>
-#include <memory>
 #include <optional>
 #include <utility>
-#include <variant>
 
 namespace mlir {
 
@@ -72,461 +76,183 @@ namespace mlir {
 #include "mqt/Conversion/QCToQIR/QCToQIR.h.inc"
 
 //===----------------------------------------------------------------------===//
-// Base Profile
+// Static resources
 //===----------------------------------------------------------------------===//
 
-namespace base {
-
-using namespace qc;
-using namespace qir;
-
-/// Return the result pointer that @p op writes to through its fused stores and
-/// erase those stores, or return a null value without fused stores.
-static FailureOr<Value>
-resolveRegisterMeasurement(LoweringState& state, MeasureOp op,
-                           ConversionPatternRewriter& rewriter) {
-  const auto stores = getFusedStores(op);
-  if (stores.empty()) {
-    return Value{};
-  }
-  auto store = stores.front();
-  const auto indexValue = getConstantIntValue(store.getIndex());
-  if (!indexValue) {
-    op->emitError("QIR Base Profile requires constant classical-register "
-                  "measurement indices");
-    return failure();
-  }
-  const auto& results =
-      state.lookupRegister(store.getReg().getDefiningOp()).results;
-  if (*indexValue < 0 || static_cast<size_t>(*indexValue) >= results.size()) {
-    op->emitError("classical-register measurement index is out of bounds");
-    return failure();
-  }
-  for (auto fused : stores) {
-    rewriter.eraseOp(fused);
-  }
-  return results[static_cast<size_t>(*indexValue)];
+/// Materialize a static ID in the entry block so it dominates every use.
+static Value allocateStaticQubit(LoweringState& state, Location loc,
+                                 ConversionPatternRewriter& rewriter) {
+  const OpBuilder::InsertionGuard guard(rewriter);
+  rewriter.setInsertionPoint(state.entryBlock->getTerminator());
+  return qir::createPointerFromIndex(rewriter, loc, state.nextQubit++);
 }
 
-namespace {
-
-/// Converts `cbit.alloc` to static result
-/// pointers represented by `llvm.inttoptr` operations
-///
-/// Allocate static result pointers for each bit in a classical register.
-struct ConvertCBitAllocOp final : StatefulOpConversionPattern<cbit::AllocOp> {
-  using StatefulOpConversionPattern::StatefulOpConversionPattern;
-
-  LogicalResult
-  matchAndRewrite(cbit::AllocOp op, OpAdaptor /*adaptor*/,
-                  ConversionPatternRewriter& rewriter) const override {
-    auto& state = getState();
-    auto* const it = state.cregs.find(op.getOperation());
-    if (it == state.cregs.end()) {
-      return op.emitError(
-          "QIR conversion requires CBit allocations in the entry function");
-    }
-    auto& reg = it->second;
-    const auto* size = std::get_if<int64_t>(&reg.size);
-    if (size == nullptr) {
-      op.emitError(
-          "QIR Base Profile requires statically sized classical registers");
-      return failure();
-    }
-
-    OpBuilder::InsertionGuard guard(rewriter);
-    rewriter.setInsertionPoint(state.entryBlock->getTerminator());
-    reg.results.reserve(static_cast<size_t>(*size));
-    for (int64_t i = 0; i < *size; ++i) {
-      const auto index = static_cast<int64_t>(state.numScalarResults++);
-      auto result = createPointerFromIndex(rewriter, op.getLoc(), index);
-      reg.results.push_back(result);
-    }
-
-    rewriter.eraseOp(op);
-    return success();
-  }
-};
-
-struct RejectCBitLoadOp final : OpConversionPattern<cbit::LoadOp> {
-  using OpConversionPattern::OpConversionPattern;
-
-  LogicalResult
-  matchAndRewrite(cbit::LoadOp op, OpAdaptor /*adaptor*/,
-                  ConversionPatternRewriter& /*rewriter*/) const override {
-    return op.emitError(
-        "QIR Base Profile does not support classical-register loads");
-  }
-};
-
-struct RejectCBitReadOp final : OpConversionPattern<cbit::ReadOp> {
-  using OpConversionPattern::OpConversionPattern;
-
-  LogicalResult
-  matchAndRewrite(cbit::ReadOp op, OpAdaptor /*adaptor*/,
-                  ConversionPatternRewriter& /*rewriter*/) const override {
-    return op.emitError(
-        "QIR Base Profile does not support classical-register reads");
-  }
-};
-
-struct RejectCBitWriteOp final : OpConversionPattern<cbit::WriteOp> {
-  using OpConversionPattern::OpConversionPattern;
-
-  LogicalResult
-  matchAndRewrite(cbit::WriteOp op, OpAdaptor /*adaptor*/,
-                  ConversionPatternRewriter& /*rewriter*/) const override {
-    return op.emitError(
-        "QIR Base Profile does not support classical-register writes");
-  }
-};
-
-struct ConvertMemRefAllocOp final
-    : StatefulOpConversionPattern<memref::AllocOp> {
-  using StatefulOpConversionPattern::StatefulOpConversionPattern;
-
-  LogicalResult
-  matchAndRewrite(memref::AllocOp op, OpAdaptor /*adaptor*/,
-                  ConversionPatternRewriter& rewriter) const override {
-    rewriter.eraseOp(op);
-    return success();
-  }
-};
-
-/// Converts a qubit-register `memref.load` to `llvm.inttoptr`
-///
-/// Converts a load operation to an LLVM pointer by creating a constant with the
-/// next available static qubit index and converting it to a pointer. The
-/// pointer is cached in the lowering state for reuse.
-///
-/// @par Example:
-/// ```mlir
-/// %q0 = memref.load %memref[%c0] : memref<3x!qc.qubit>
-/// ```
-/// is converted to
-/// ```mlir
-/// %c0 = llvm.mlir.constant(0 : i64) : i64
-/// %q0 = llvm.inttoptr %c0 : i64 to !llvm.ptr
-/// ```
-struct ConvertMemRefLoadOp final : StatefulOpConversionPattern<memref::LoadOp> {
-  using StatefulOpConversionPattern::StatefulOpConversionPattern;
-
-  LogicalResult
-  matchAndRewrite(memref::LoadOp op, OpAdaptor /*adaptor*/,
-                  ConversionPatternRewriter& rewriter) const override {
-    auto& state = getState();
-    auto shape = op.getMemref().getType().getShape();
-    if (shape.size() != 1) {
-      return rewriter.notifyMatchFailure(
-          op, "Only one-dimensional registers are supported");
-    }
-    const auto index = getConstantIntValue(op.getIndices().front());
-    if (!index || ShapedType::isDynamic(shape.front()) ||
-        !op.getMemref().getDefiningOp<memref::AllocOp>()) {
-      return op.emitError("QIR Base Profile requires constant indices into "
-                          "statically allocated qubit registers");
-    }
-    if (*index < 0 || *index >= shape.front()) {
-      return op.emitError("qubit-register index is out of bounds");
-    }
-    auto& qubit = state.staticRegisterQubits[{op.getMemref(), *index}];
-    if (!qubit) {
-      const OpBuilder::InsertionGuard guard(rewriter);
-      rewriter.setInsertionPoint(state.entryBlock->getTerminator());
-      const auto id = static_cast<int64_t>(state.staticQubits.size());
-      qubit = createPointerFromIndex(rewriter, op.getLoc(), id);
-      state.staticQubits.try_emplace(id, qubit);
-    }
-    rewriter.replaceOp(op, qubit);
-
-    return success();
-  }
-};
-
-/// Erases memref.dealloc during the QIR Base Profile conversion
-struct ConvertMemRefDeallocOp final
-    : StatefulOpConversionPattern<memref::DeallocOp> {
-  using StatefulOpConversionPattern::StatefulOpConversionPattern;
-
-  LogicalResult
-  matchAndRewrite(memref::DeallocOp op, OpAdaptor /*adaptor*/,
-                  ConversionPatternRewriter& rewriter) const override {
-    rewriter.eraseOp(op);
-    return success();
-  }
-};
-
-/// Converts qc.alloc to llvm.inttoptr
-///
-/// Converts a qubit allocation to an LLVM pointer by creating a constant
-/// with the next available static qubit index and converting it to a pointer.
-/// The pointer is cached in the lowering state for reuse.
-///
-/// @par Example:
-/// ```mlir
-/// %q = qc.alloc : !qc.qubit
-/// ```
-/// is converted to
-/// ```mlir
-/// %c0 = llvm.mlir.constant(0 : i64) : i64
-/// %q0 = llvm.inttoptr %c0 : i64 to !llvm.ptr
-/// ```
-struct ConvertQCAllocOp final : StatefulOpConversionPattern<AllocOp> {
-  using StatefulOpConversionPattern::StatefulOpConversionPattern;
-
-  LogicalResult
-  matchAndRewrite(AllocOp op, OpAdaptor /*adaptor*/,
-                  ConversionPatternRewriter& rewriter) const override {
-    auto& state = getState();
-    const OpBuilder::InsertionGuard guard(rewriter);
-
-    rewriter.setInsertionPoint(state.entryBlock->getTerminator());
-
-    const auto nqubits = state.staticQubits.size();
-    auto qubit = createPointerFromIndex(rewriter, op.getLoc(),
-                                        static_cast<int64_t>(nqubits));
-    state.staticQubits.try_emplace(static_cast<int64_t>(nqubits), qubit);
-    rewriter.replaceOp(op, qubit);
-
-    return success();
-  }
-};
-
-/// Erases qc.dealloc during the QIR Base Profile conversion
-struct ConvertQCDeallocOp final : StatefulOpConversionPattern<DeallocOp> {
-  using StatefulOpConversionPattern::StatefulOpConversionPattern;
-
-  LogicalResult
-  matchAndRewrite(DeallocOp op, OpAdaptor /*adaptor*/,
-                  ConversionPatternRewriter& rewriter) const override {
-    rewriter.eraseOp(op);
-    return success();
-  }
-};
-
-/// Converts qc.measure to QIR measurement
-///
-/// For measurements with register information, a static result is used at
-/// the given index + register offset. Otherwise a static result at
-/// the next index is used.
-///
-/// @par Example (without register):
-/// ```mlir
-/// %result = qc.measure %q : !qc.qubit -> i1
-/// ```
-/// is converted to
-/// ```mlir
-/// llvm.call @__quantum__qis__mz__body(%q, %b) : (!llvm.ptr, !llvm.ptr) -> ()
-/// ```
-struct ConvertQCMeasureOp final : StatefulOpConversionPattern<MeasureOp> {
-  using StatefulOpConversionPattern::StatefulOpConversionPattern;
-
-  LogicalResult
-  matchAndRewrite(MeasureOp op, OpAdaptor adaptor,
-                  ConversionPatternRewriter& rewriter) const override {
-    auto& state = getState();
-
-    auto* ctx = getContext();
-    auto ptrType = LLVM::LLVMPointerType::get(ctx);
-    auto voidType = LLVM::LLVMVoidType::get(ctx);
-
-    OpBuilder::InsertionGuard guard(rewriter);
-
-    auto registerResult = resolveRegisterMeasurement(state, op, rewriter);
-    if (failed(registerResult)) {
-      return failure();
-    }
-    auto result = *registerResult;
-    if (!result) {
-      result = getResultPtr(state, op.getOperation(), rewriter);
-    }
-
-    if (auto it = state.measuredResults.find(op);
-        it != state.measuredResults.end()) {
-      it->second.value = result;
-    }
-
-    // Preserve instruction order until terminal measurements are verified.
-    rewriter.setInsertionPoint(op);
-    auto fnSig = LLVM::LLVMFunctionType::get(voidType, {ptrType, ptrType});
-    auto fnDec =
-        getOrCreateFunctionDeclaration(rewriter, op, QIR_MEASURE, fnSig);
-    auto call = LLVM::CallOp::create(rewriter, op.getLoc(), fnDec,
-                                     ValueRange{adaptor.getQubit(), result});
-    if (failed(state.nameNativeCall(call, "measure", adaptor.getQubit()))) {
-      return failure();
-    }
-
-    rewriter.eraseOp(op);
-
-    return success();
-  }
-};
-} // namespace
-
-/// Populates the Base Profile conversion patterns.
-static void populatePatterns(RewritePatternSet& patterns,
-                             QCToQIRTypeConverter& typeConverter,
-                             MLIRContext* ctx, LoweringState& state) {
-  patterns.add<ConvertCBitAllocOp, ConvertMemRefAllocOp, ConvertMemRefLoadOp,
-               ConvertMemRefDeallocOp, ConvertQCAllocOp, ConvertQCMeasureOp,
-               ConvertQCDeallocOp>(typeConverter, ctx, &state);
-  patterns.add<RejectCBitLoadOp, RejectCBitReadOp, RejectCBitWriteOp>(
-      typeConverter, ctx);
-}
-
-/// Arrange the entry point into initialization, gates, measurements, and
-/// output blocks, connected in that order by unconditional branches.
-static void ensureBlocks(LLVM::LLVMFuncOp main, LoweringState& state) {
-  // Get the existing block
-  auto* bodyBlock = &main.front();
-  OpBuilder builder(main.getBody());
-
-  // Create the required blocks
-  auto* entryBlock = builder.createBlock(&main.getBody());
-  // Move the entry block before the body block
-  main.getBlocks().splice(Region::iterator(bodyBlock), main.getBlocks(),
-                          entryBlock);
-  Block* measurementsBlock = builder.createBlock(&main.getBody());
-  Block* outputBlock = builder.createBlock(&main.getBody());
-
-  state.entryBlock = entryBlock;
-  state.measurementsBlock = measurementsBlock;
-  state.outputBlock = outputBlock;
-
-  auto& bodyBlockOps = bodyBlock->getOperations();
-  auto& outputBlockOps = outputBlock->getOperations();
-
-  // Move operations to appropriate blocks
-  for (auto it = bodyBlock->begin(); it != bodyBlock->end();) {
-    // Ensure iterator remains valid after potential move
-    if (auto& op = *it++; isa<LLVM::ReturnOp>(op)) {
-      // Move return to output block
-      outputBlockOps.splice(outputBlock->end(), bodyBlockOps,
-                            Block::iterator(op));
-    } else if (op.hasTrait<OpTrait::ConstantLike>()) {
-      // Move allocations and constant-like operations to entry block
-      entryBlock->getOperations().splice(entryBlock->end(), bodyBlockOps,
-                                         Block::iterator(op));
-    }
-    // All other operations (gates, etc.) stay in body block
-  }
-
-  // Add unconditional jumps between blocks
-  builder.setInsertionPointToEnd(entryBlock);
-  LLVM::BrOp::create(builder, main->getLoc(), bodyBlock);
-
-  builder.setInsertionPointToEnd(bodyBlock);
-  LLVM::BrOp::create(builder, main->getLoc(), measurementsBlock);
-
-  builder.setInsertionPointToEnd(measurementsBlock);
-  LLVM::BrOp::create(builder, main->getLoc(), outputBlock);
-}
-
-} // namespace base
-
-//===----------------------------------------------------------------------===//
-// Adaptive Profile
-//===----------------------------------------------------------------------===//
-
-namespace adaptive {
-
-using namespace qc;
-using namespace qir;
-
-namespace {
-
-constexpr uint32_t LOCAL_CBIT_REGISTER = 1U;
-constexpr uint32_t RETURNED_CBIT_REGISTER = 2U;
-constexpr uint32_t MIXED_CBIT_REGISTER =
-    LOCAL_CBIT_REGISTER | RETURNED_CBIT_REGISTER;
-
-} // namespace
-
-static LogicalResult prepareCBitRegisterAccesses(Operation* moduleOp,
-                                                 LoweringState& state) {
-  // Output recording and fused stores need no register-access analysis.
-  if (llvm::none_of(state.cregs, [&](const auto& entry) {
-        const auto& reg = entry.second;
-        return reg.record && !reg.booleanStorage &&
-               llvm::any_of(entry.first->getUsers(), [&](Operation* user) {
-                 return !user->hasAttr(QIR_FUSED_STORE_ATTR);
-               });
-      })) {
-    return success();
-  }
-  DenseMap<Value, SmallVector<Value>> forwardedRegisters;
-  SmallVector<std::pair<Operation*, Value>> accesses;
-  moduleOp->walk([&](Operation* op) {
-    if (auto load = dyn_cast<cbit::LoadOp>(op)) {
-      accesses.emplace_back(op, load.getReg());
-    } else if (auto store = dyn_cast<cbit::StoreOp>(op)) {
-      if (!op->hasAttr(QIR_FUSED_STORE_ATTR)) {
-        accesses.emplace_back(op, store.getReg());
-      }
-    } else {
-      visitForwardedCBitRegisters(op, [&](Value source, Value dest) {
-        forwardedRegisters[source].push_back(dest);
-      });
-    }
-  });
-
-  DenseMap<Value, uint32_t> representations;
-  SmallVector<Value> worklist;
-  for (const auto& [allocation, reg] : state.cregs) {
-    auto value = allocation->getResult(0);
-    representations[value] = reg.record && !reg.booleanStorage
-                                 ? RETURNED_CBIT_REGISTER
-                                 : LOCAL_CBIT_REGISTER;
-    worklist.push_back(value);
-  }
-
-  while (!worklist.empty()) {
-    auto source = worklist.pop_back_val();
-    const auto it = forwardedRegisters.find(source);
-    if (it == forwardedRegisters.end()) {
+/// Record each used register element once. Aliases, stores and runtime
+/// indices require a contiguous pointer array.
+static bool collectStaticElements(memref::AllocOp alloc,
+                                  DenseMap<int64_t, Value>& elements) {
+  for (auto* user : alloc->getUsers()) {
+    if (isa<memref::DeallocOp>(user)) {
       continue;
     }
-    for (auto destination : it->second) {
-      auto& representation = representations[destination];
-      const auto merged = representation | representations.lookup(source);
-      if (merged != representation) {
-        representation = merged;
-        worklist.push_back(destination);
-      }
+    auto load = dyn_cast<memref::LoadOp>(user);
+    const auto index =
+        load ? getConstantIntValue(load.getIndices().front()) : std::nullopt;
+    if (!index) {
+      return false;
     }
+    elements.try_emplace(*index);
   }
-
-  bool hasInvalidAccess = false;
-  for (auto [op, reg] : accesses) {
-    const auto representation = representations.lookup(reg);
-    if (representation == MIXED_CBIT_REGISTER) {
-      op->emitOpError("adaptive QIR conversion cannot merge returned and "
-                      "local CBit registers");
-      hasInvalidAccess = true;
-    } else if (representation == RETURNED_CBIT_REGISTER) {
-      if (isa<cbit::StoreOp>(op) && !state.useWritableResults) {
-        op->emitOpError("adaptive QIR conversion does not support "
-                        "non-measurement writes to returned CBit registers");
-        hasInvalidAccess = true;
-      } else {
-        state.returnedCBitAccesses.insert(op);
-      }
-    }
-  }
-  return success(!hasInvalidAccess);
+  return true;
 }
 
-static Value loadRegisterResult(Operation* op, Value reg, Value index,
-                                ConversionPatternRewriter& rewriter) {
+/// Select storage before converting operations. The runtime cannot mix
+/// allocation modes. Dynamic allocation lets sampling recycle released wires
+/// while state extraction retains them. It also avoids emitting a store per
+/// element of a runtime-indexed register.
+static void
+prepareAdaptiveResources(ModuleOp moduleOp, Block& entry, LoweringState& state,
+                         const std::optional<PayloadSpecification>& payload) {
+  const auto permits = [&](StringRef id) {
+    return !payload ||
+           llvm::any_of(payload->capabilities(), [&](const auto& capability) {
+             return capability.id == id && capability.value == 0 &&
+                    capability.constraints.empty();
+           });
+  };
+  const bool supports21 =
+      !payload || payload->versionRange()->contains(llvm::VersionTuple(2, 1));
+  state.dynamicResults = supports21 && permits("qir.arrays") &&
+                         permits("qir.dynamic-result-management");
+  state.useWritableResults = payload && payload->optionalCapabilitiesKnown() &&
+                             supports21 && permits("qir.writable-results") &&
+                             permits("qir.arrays");
+  bool released = false;
+  bool preferDynamic = false;
+  bool hasRegisters = false;
+  moduleOp.walk([&](Operation* op) {
+    if (auto alloc = dyn_cast<memref::AllocOp>(op);
+        alloc && isa<qc::QubitType>(alloc.getType().getElementType()) &&
+        alloc.getType().getRank() == 1) {
+      hasRegisters = true;
+      preferDynamic |= released;
+      if (op->getBlock() != &entry || !alloc.getType().hasStaticShape()) {
+        state.dynamicQubits = true;
+        return WalkResult::interrupt();
+      }
+      DenseMap<int64_t, Value> elements;
+      if (collectStaticElements(alloc, elements)) {
+        state.registerQubits.try_emplace(alloc.getResult(),
+                                         std::move(elements));
+      } else {
+        preferDynamic = true;
+      }
+    } else if (isa<qc::AllocOp>(op)) {
+      if (op->getBlock() != &entry) {
+        state.dynamicQubits = true;
+        return WalkResult::interrupt();
+      }
+      preferDynamic |= released;
+    } else if (auto free = dyn_cast<memref::DeallocOp>(op)) {
+      released |=
+          isa<qc::QubitType>(free.getMemref().getType().getElementType());
+    } else {
+      released |= isa<qc::DeallocOp>(op);
+    }
+    return WalkResult::advance();
+  });
+  if (state.dynamicQubits) {
+    // Scoped allocations need fresh qubits on every execution.
+    state.registerQubits.clear();
+  } else if (preferDynamic && supports21 &&
+             permits("qir.dynamic-qubit-management") &&
+             (!hasRegisters || permits("qir.arrays"))) {
+    // Site-specific native operations need statically known qubit IDs.
+    state.dynamicQubits =
+        !state.nativeTarget ||
+        llvm::none_of(state.nativeTarget->operations(),
+                      [](const auto& operation) {
+                        return !operation.siteTuples().empty();
+                      });
+  }
+}
+
+/// Constant-index loads and fused measurements can refer to results directly.
+static bool hasOnlyStaticResults(cbit::AllocOp alloc) {
+  return llvm::all_of(alloc->getUsers(), [](Operation* user) {
+    if (auto load = dyn_cast<cbit::LoadOp>(user)) {
+      return getConstantIntValue(load.getIndex()).has_value();
+    }
+    auto store = dyn_cast<cbit::StoreOp>(user);
+    return store && store->hasAttr(QIR_FUSED_STORE_ATTR) &&
+           getConstantIntValue(store.getIndex());
+  });
+}
+
+//===----------------------------------------------------------------------===//
+// Resources and measurements
+//===----------------------------------------------------------------------===//
+
+namespace lowering {
+
+using namespace qc;
+using namespace qir;
+
+static Value loadPointer(Operation* op, Value reg, Value index,
+                         ConversionPatternRewriter& rewriter) {
   auto ptrType = LLVM::LLVMPointerType::get(rewriter.getContext());
   auto address = LLVM::GEPOp::create(rewriter, op->getLoc(), ptrType, ptrType,
                                      reg, ValueRange{index});
   return LLVM::LoadOp::create(rewriter, op->getLoc(), ptrType, address);
 }
 
+/// Infer the declaration from the operands of a runtime call.
+static LLVM::CallOp createCall(OpBuilder& builder, Operation* op,
+                               StringRef name, ValueRange args,
+                               Type result = {}) {
+  auto signature = LLVM::LLVMFunctionType::get(
+      result ? result : LLVM::LLVMVoidType::get(builder.getContext()),
+      llvm::to_vector(args.getTypes()));
+  auto declaration =
+      getOrCreateFunctionDeclaration(builder, op, name, signature);
+  return declaration
+             ? LLVM::CallOp::create(builder, op->getLoc(), declaration, args)
+             : LLVM::CallOp{};
+}
+
+static LogicalResult replaceWithCall(ConversionPatternRewriter& rewriter,
+                                     Operation* op, StringRef name,
+                                     ValueRange args, Type result = {}) {
+  auto call = createCall(rewriter, op, name, args, result);
+  if (!call) {
+    return failure();
+  }
+  rewriter.replaceOp(op, call.getResults());
+  return success();
+}
+
+/// Store consecutive static resource IDs for runtime-indexed access.
+static Value createPointerArray(ConversionPatternRewriter& rewriter,
+                                Location loc, int64_t offset, int64_t width,
+                                StringRef role) {
+  auto ptrType = LLVM::LLVMPointerType::get(rewriter.getContext());
+  auto size =
+      LLVM::ConstantOp::create(rewriter, loc, rewriter.getI64Type(), width);
+  auto array = LLVM::AllocaOp::create(rewriter, loc, ptrType, ptrType, size);
+  for (int64_t index = 0; index < width; ++index) {
+    auto pointer = createPointerFromIndex(rewriter, loc, offset + index);
+    auto position = LLVM::ConstantOp::create(rewriter, loc,
+                                             rewriter.getI64IntegerAttr(index));
+    auto element = LLVM::GEPOp::create(rewriter, loc, ptrType, ptrType, array,
+                                       ValueRange{position});
+    auto store = LLVM::StoreOp::create(rewriter, loc, pointer, element);
+    store->setAttr(role, rewriter.getUnitAttr());
+  }
+  return array.getResult();
+}
+
 /// Return the result pointer that @p op writes to through its fused stores and
-/// erase those stores, or return `nullptr` without fused stores.
+/// erase those stores, or return a null value without fused stores.
 static Value resolveRegisterMeasurement(LoweringState& state, MeasureOp op,
                                         ConversionPatternRewriter& rewriter) {
   const auto stores = getFusedStores(op);
@@ -535,50 +261,94 @@ static Value resolveRegisterMeasurement(LoweringState& state, MeasureOp op,
   }
   auto store = stores.front();
   auto& reg = state.lookupRegister(store.getReg().getDefiningOp());
-  assert(reg.array && "result array must be allocated");
-  auto index = rewriter.getRemappedValue(store.getIndex());
+  Value result;
+  if (reg.staticResults) {
+    result = reg.results[static_cast<size_t>(
+        *getConstantIntValue(store.getIndex()))];
+  } else {
+    assert(reg.array && "result array must be allocated");
+    result = loadPointer(op, reg.array,
+                         rewriter.getRemappedValue(store.getIndex()), rewriter);
+  }
   for (auto fused : stores) {
     rewriter.eraseOp(fused);
   }
-  return loadRegisterResult(op, reg.array, index, rewriter);
+  return result;
 }
 
-/// Converts qubit-register `memref.alloc` to `llvm.alloca`
-static LogicalResult
-convertQubitMemRefAllocOp(memref::AllocOp op, memref::AllocOp::Adaptor adaptor,
-                          LoweringState& state,
-                          ConversionPatternRewriter& rewriter) {
-  auto loc = op.getLoc();
-  auto* ctx = op.getContext();
-  auto ptrType = LLVM::LLVMPointerType::get(ctx);
-  auto voidType = LLVM::LLVMVoidType::get(ctx);
-
-  auto fnSig = LLVM::LLVMFunctionType::get(
-      voidType, {rewriter.getI64Type(), ptrType, ptrType});
-  auto fnDec = getOrCreateFunctionDeclaration(rewriter, op,
-                                              QIR_QUBIT_ARRAY_ALLOC, fnSig);
-
-  Value size;
-  if (op.getType().getShape()[0] == ShapedType::kDynamic) {
-    size = adaptor.getDynamicSizes()[0];
-  } else {
-    size = LLVM::ConstantOp::create(rewriter, loc, rewriter.getI64Type(),
-                                    op.getType().getShape()[0])
-               .getResult();
+/// Allocate a qubit or result array in caller-provided storage.
+static Value allocateArray(Operation* op, Value size, StringRef allocator,
+                           ConversionPatternRewriter& rewriter) {
+  auto loc = op->getLoc();
+  auto ptrType = LLVM::LLVMPointerType::get(op->getContext());
+  auto array = LLVM::AllocaOp::create(rewriter, loc, ptrType, ptrType, size);
+  auto zero = LLVM::ZeroOp::create(rewriter, loc, ptrType);
+  if (!createCall(rewriter, op, allocator, {size, array, zero})) {
+    return {};
   }
-  auto array =
-      LLVM::AllocaOp::create(rewriter, loc, ptrType, ptrType, size).getResult();
-  // Releases see the converted array, also through reference casts.
-  state.qregSizes.try_emplace(array, size);
-  auto zero = LLVM::ZeroOp::create(rewriter, loc, ptrType).getResult();
-  LLVM::CallOp::create(rewriter, loc, fnDec, ValueRange{size, array, zero});
+  return array.getResult();
+}
 
-  rewriter.replaceOp(op, array);
+/// Select static result pointers for each register and reserve the result IDs
+/// of static and array-backed registers.
+///
+/// Base registers always use static results; unsupported accesses are rejected
+/// where they occur.
+static LogicalResult reserveRegisterResults(ModuleOp moduleOp,
+                                            LoweringState& state) {
+  for (auto& [allocation, reg] : state.cregs) {
+    if (!reg.record || reg.booleanStorage) {
+      continue;
+    }
+    reg.staticResults = state.profile == QIRProfile::Base ||
+                        hasOnlyStaticResults(cast<cbit::AllocOp>(allocation));
+    if (reg.staticResults) {
+      state.dynamicResults = false;
+    }
+    reg.resultOffset = state.staticRegisterResults;
+    if (reg.size >
+        std::numeric_limits<int64_t>::max() - state.staticRegisterResults) {
+      return moduleOp.emitError("static result IDs exceed the supported range");
+    }
+    state.staticRegisterResults += reg.size;
+  }
+  // An unfused measurement needs a scalar or scratch ID. Static and dynamic
+  // results cannot coexist in the same QIR module.
+  if (state.dynamicResults && state.staticRegisterResults != 0 &&
+      moduleOp
+          .walk([](MeasureOp measure) {
+            return getFusedStores(measure).empty() ? WalkResult::interrupt()
+                                                   : WalkResult::advance();
+          })
+          .wasInterrupted()) {
+    state.dynamicResults = false;
+  }
   return success();
+}
+
+/// A write-only output needs no memory if each bit has one unconditional
+/// definition at most. Unwritten bits keep their initial zero.
+static bool canRecordBooleanValues(cbit::AllocOp alloc) {
+  if (alloc.getInitialization() != cbit::Initialization::Zero) {
+    return false;
+  }
+  llvm::SmallDenseSet<int64_t> written;
+  return llvm::all_of(alloc->getUsers(), [&](Operation* user) {
+    auto store = dyn_cast<cbit::StoreOp>(user);
+    if (!store || store->getBlock() != alloc->getBlock()) {
+      return false;
+    }
+    const auto index = getConstantIntValue(store.getIndex());
+    return index && written.insert(*index).second;
+  });
 }
 
 namespace {
 
+/// Converts `cbit.alloc` to static result pointers or register storage.
+///
+/// Direct constant-index measurements and reads need no storage. Other
+/// Adaptive registers use result arrays or Boolean storage for computed bits.
 struct ConvertCBitAllocOp final : StatefulOpConversionPattern<cbit::AllocOp> {
   using StatefulOpConversionPattern::StatefulOpConversionPattern;
 
@@ -586,12 +356,7 @@ struct ConvertCBitAllocOp final : StatefulOpConversionPattern<cbit::AllocOp> {
   matchAndRewrite(cbit::AllocOp op, OpAdaptor /*adaptor*/,
                   ConversionPatternRewriter& rewriter) const override {
     auto& state = getState();
-    auto* const it = state.cregs.find(op.getOperation());
-    if (it == state.cregs.end()) {
-      return op.emitError(
-          "QIR conversion requires CBit allocations in the entry function");
-    }
-    auto& reg = it->second;
+    auto& reg = state.lookupRegister(op);
 
     auto loc = op.getLoc();
     auto* ctx = op.getContext();
@@ -600,11 +365,29 @@ struct ConvertCBitAllocOp final : StatefulOpConversionPattern<cbit::AllocOp> {
     const OpBuilder::InsertionGuard guard(rewriter);
     rewriter.setInsertionPoint(state.entryBlock->getTerminator());
 
-    auto size = LLVM::ConstantOp::create(rewriter, loc, rewriter.getI64Type(),
-                                         op.getResult().getType().getWidth())
-                    .getResult();
+    if (!reg.record && op->use_empty()) {
+      rewriter.eraseOp(op);
+      return success();
+    }
+    if (reg.staticResults) {
+      for (int64_t index = 0; index < reg.size; ++index) {
+        reg.results.push_back(
+            createPointerFromIndex(rewriter, loc, reg.resultOffset + index));
+      }
+      rewriter.eraseOp(op);
+      return success();
+    }
+
+    if (reg.record && reg.booleanStorage && canRecordBooleanValues(op)) {
+      auto zero = LLVM::ZeroOp::create(rewriter, loc, rewriter.getI1Type());
+      reg.results.assign(static_cast<size_t>(reg.size), zero);
+      rewriter.eraseOp(op);
+      return success();
+    }
 
     if (!reg.record || reg.booleanStorage) {
+      auto size = LLVM::ConstantOp::create(rewriter, loc, rewriter.getI64Type(),
+                                           reg.size);
       auto i1Type = rewriter.getI1Type();
       auto storage =
           LLVM::AllocaOp::create(rewriter, loc, ptrType, i1Type, size)
@@ -621,46 +404,284 @@ struct ConvertCBitAllocOp final : StatefulOpConversionPattern<cbit::AllocOp> {
       return success();
     }
 
-    auto array = LLVM::AllocaOp::create(rewriter, loc, ptrType, ptrType, size)
-                     .getResult();
-    for (int64_t index = 0; index < op.getType().getWidth(); ++index) {
-      auto result =
-          createPointerFromIndex(rewriter, loc, reg.resultOffset + index);
-      auto position = LLVM::ConstantOp::create(
-          rewriter, loc, rewriter.getI64IntegerAttr(index));
-      auto element = LLVM::GEPOp::create(rewriter, loc, ptrType, ptrType, array,
-                                         ValueRange{position});
-      auto store = LLVM::StoreOp::create(rewriter, loc, result, element);
-      store->setAttr(QIR_RESULT_STORE_ATTR, rewriter.getUnitAttr());
+    if (state.dynamicResults) {
+      auto size = LLVM::ConstantOp::create(rewriter, loc, rewriter.getI64Type(),
+                                           reg.size);
+      reg.array = allocateArray(op, size, QIR_RESULT_ARRAY_ALLOC, rewriter);
+      if (!reg.array) {
+        return failure();
+      }
+      rewriter.setInsertionPoint(state.outputBlock->getTerminator());
+      if (!createCall(rewriter, op, QIR_RESULT_ARRAY_RELEASE,
+                      {size, reg.array})) {
+        return failure();
+      }
+    } else {
+      reg.array = createPointerArray(rewriter, loc, reg.resultOffset, reg.size,
+                                     QIR_RESULT_STORE_ATTR);
     }
-
-    reg.array = array;
-
-    rewriter.replaceOp(op, array);
+    rewriter.replaceOp(op, reg.array);
     return success();
   }
 };
 
-} // namespace
+/// Converts a one-dimensional qubit-register `memref.alloc`.
+///
+/// Constant-index loads use static IDs. Targets without dynamic allocation
+/// use a local pointer array for runtime-indexed registers.
+struct ConvertMemRefAllocOp final
+    : StatefulOpConversionPattern<memref::AllocOp> {
+  using StatefulOpConversionPattern::StatefulOpConversionPattern;
 
-static Value loadCBit(Operation* op, Value reg, Value index,
-                      ConversionPatternRewriter& rewriter,
-                      bool returnedRegister) {
-  const auto ptrType = LLVM::LLVMPointerType::get(rewriter.getContext());
-  if (!returnedRegister) {
-    auto elementptr =
-        LLVM::GEPOp::create(rewriter, op->getLoc(), ptrType,
-                            rewriter.getI1Type(), reg, ValueRange{index});
-    return LLVM::LoadOp::create(rewriter, op->getLoc(), rewriter.getI1Type(),
-                                elementptr);
+  LogicalResult
+  matchAndRewrite(memref::AllocOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter& rewriter) const override {
+    auto type = op.getType();
+    if (type.getShape().size() != 1) {
+      return rewriter.notifyMatchFailure(
+          op, "Only one-dimensional registers are supported");
+    }
+    auto& state = getState();
+    auto loc = op.getLoc();
+    if (state.profile == QIRProfile::Base) {
+      // Base assigns qubits on first use.
+      state.registerQubits.try_emplace(op.getResult());
+      rewriter.eraseOp(op);
+      return success();
+    }
+    const auto constant = [&](int64_t n) {
+      return LLVM::ConstantOp::create(rewriter, loc, rewriter.getI64Type(), n)
+          .getResult();
+    };
+    auto it = state.registerQubits.find(op.getResult());
+    const bool direct = it != state.registerQubits.end();
+    const auto width =
+        direct ? static_cast<int64_t>(it->second.size()) : type.getDimSize(0);
+    Value array;
+    if (state.dynamicQubits) {
+      auto size = ShapedType::isDynamic(width)
+                      ? adaptor.getDynamicSizes().front()
+                      : constant(width);
+      array = allocateArray(op, size, QIR_QUBIT_ARRAY_ALLOC, rewriter);
+      if (!array) {
+        return failure();
+      }
+      // Retain the size for releases through shape casts.
+      state.qregSizes.try_emplace(array, size);
+    }
+    if (direct) {
+      // Preserve wire order and compact sparse registers in both modes.
+      auto indices = llvm::to_vector(llvm::make_first_range(it->second));
+      llvm::sort(indices);
+      for (auto [slot, index] : llvm::enumerate(indices)) {
+        it->second.at(index) =
+            array ? loadPointer(op, array, constant(static_cast<int64_t>(slot)),
+                                rewriter)
+                  : allocateStaticQubit(state, loc, rewriter);
+      }
+    } else if (!array) {
+      if (width > std::numeric_limits<int64_t>::max() - state.nextQubit) {
+        return op.emitError("static qubit IDs exceed the supported range");
+      }
+      array = createPointerArray(rewriter, loc, state.nextQubit, width,
+                                 QIR_QUBIT_STORE_ATTR);
+      state.nextQubit += width;
+    }
+    if (array) {
+      rewriter.replaceOp(op, array);
+    } else {
+      rewriter.eraseOp(op);
+    }
+    return success();
   }
-  auto result = loadRegisterResult(op, reg, index, rewriter);
-  auto fnSig = LLVM::LLVMFunctionType::get(rewriter.getI1Type(), {ptrType});
-  auto fnDec =
-      getOrCreateFunctionDeclaration(rewriter, op, QIR_READ_RESULT, fnSig);
-  return LLVM::CallOp::create(rewriter, op->getLoc(), fnDec, result)
-      .getResult();
+};
+
+/// Converts a qubit-register `memref.load` to a static qubit or a load from
+/// register storage.
+struct ConvertMemRefLoadOp final : StatefulOpConversionPattern<memref::LoadOp> {
+  using StatefulOpConversionPattern::StatefulOpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(memref::LoadOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter& rewriter) const override {
+    auto shape = op.getMemref().getType().getShape();
+    if (shape.size() != 1) {
+      return rewriter.notifyMatchFailure(
+          op, "Only one-dimensional registers are supported");
+    }
+    auto& state = getState();
+    auto it = state.registerQubits.find(op.getMemref());
+    const auto index = getConstantIntValue(op.getIndices().front());
+    if (state.profile == QIRProfile::Base &&
+        (it == state.registerQubits.end() || !index ||
+         ShapedType::isDynamic(shape.front()))) {
+      return op.emitError("QIR Base Profile requires constant indices into "
+                          "statically allocated qubit registers");
+    }
+    if (it != state.registerQubits.end()) {
+      if (*index < 0 || *index >= shape.front()) {
+        return op.emitError("qubit-register index is out of bounds");
+      }
+      auto& qubit = it->second[*index];
+      if (!qubit) {
+        qubit = allocateStaticQubit(state, op.getLoc(), rewriter);
+      }
+      rewriter.replaceOp(op, qubit);
+      return success();
+    }
+    rewriter.replaceOp(op, loadPointer(op, adaptor.getMemref(),
+                                       adaptor.getIndices().front(), rewriter));
+    return success();
+  }
+};
+
+/// Release a dynamically allocated qubit register.
+struct ConvertMemRefDeallocOp final
+    : StatefulOpConversionPattern<memref::DeallocOp> {
+  using StatefulOpConversionPattern::StatefulOpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(memref::DeallocOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter& rewriter) const override {
+    if (auto shape = op.getMemref().getType().getShape(); shape.size() != 1) {
+      return rewriter.notifyMatchFailure(
+          op, "Only one-dimensional registers are supported");
+    }
+    auto size = getState().qregSizes.lookup(adaptor.getMemref());
+    if (size) {
+      return replaceWithCall(rewriter, op, QIR_QUBIT_ARRAY_RELEASE,
+                             {size, adaptor.getMemref()});
+    }
+    rewriter.eraseOp(op);
+    return success();
+  }
+};
+
+/// Allocate a qubit in the program's resource mode.
+struct ConvertQCAllocOp final : StatefulOpConversionPattern<AllocOp> {
+  using StatefulOpConversionPattern::StatefulOpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(AllocOp op, OpAdaptor /*adaptor*/,
+                  ConversionPatternRewriter& rewriter) const override {
+    auto& state = getState();
+    if (state.dynamicQubits) {
+      auto ptrType = LLVM::LLVMPointerType::get(getContext());
+      auto zero = LLVM::ZeroOp::create(rewriter, op.getLoc(), ptrType);
+      return replaceWithCall(rewriter, op, QIR_QUBIT_ALLOC, zero.getResult(),
+                             ptrType);
+    }
+    rewriter.replaceOp(op, allocateStaticQubit(state, op.getLoc(), rewriter));
+    return success();
+  }
+};
+
+/// Static qubits require no release.
+struct ConvertQCDeallocOp final : StatefulOpConversionPattern<DeallocOp> {
+  using StatefulOpConversionPattern::StatefulOpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(DeallocOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter& rewriter) const override {
+    if (getState().dynamicQubits) {
+      return replaceWithCall(rewriter, op, QIR_QUBIT_RELEASE,
+                             adaptor.getQubit());
+    }
+    rewriter.eraseOp(op);
+    return success();
+  }
+};
+
+/// Lowers measurements to static or register-backed result pointers.
+///
+/// Returned measurements use scalar IDs or register results. Adaptive
+/// non-output measurements share a scratch result, and remaining SSA users
+/// receive the measured bit through a read-result call.
+struct ConvertQCMeasureOp final : StatefulOpConversionPattern<MeasureOp> {
+  using StatefulOpConversionPattern::StatefulOpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(MeasureOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter& rewriter) const override {
+    auto& state = getState();
+    const bool base = state.profile == QIRProfile::Base;
+    auto returnedResult = state.measuredResults.find(op);
+    auto result = resolveRegisterMeasurement(state, op, rewriter);
+    if (!result) {
+      result = getResultPtr(state, op.getOperation(), rewriter);
+    }
+
+    if (returnedResult != state.measuredResults.end()) {
+      returnedResult->second = result;
+    }
+
+    auto call =
+        createCall(rewriter, op, QIR_MEASURE, {adaptor.getQubit(), result});
+    if (!call ||
+        failed(state.nameNativeCall(call, "measure", adaptor.getQubit()))) {
+      return failure();
+    }
+
+    // Read the result only for users other than fused stores.
+    if (base || llvm::all_of(op->getUsers(), [](Operation* user) {
+          return user->hasAttr(QIR_FUSED_STORE_ATTR);
+        })) {
+      rewriter.eraseOp(op);
+      return success();
+    }
+    return replaceWithCall(rewriter, op, QIR_READ_RESULT, result,
+                           rewriter.getI1Type());
+  }
+};
+
+} // namespace
+} // namespace lowering
+
+//===----------------------------------------------------------------------===//
+// Block layout
+//===----------------------------------------------------------------------===//
+
+/// Place initialization and constants before the original body. Both profiles
+/// record outputs at the sole return. Base also isolates terminal measurements.
+static void ensureBlocks(LLVM::LLVMFuncOp main, LoweringState& state) {
+  auto* body = &main.front();
+  auto* exit = &*llvm::find_if(main.getBlocks(), [](Block& block) {
+    return isa<LLVM::ReturnOp>(block.getTerminator());
+  });
+  OpBuilder builder(main.getBody());
+  state.entryBlock = builder.createBlock(body);
+  for (auto& block : main.getBlocks()) {
+    if (&block == state.entryBlock) {
+      continue;
+    }
+    for (auto& op : llvm::make_early_inc_range(block)) {
+      if (op.hasTrait<OpTrait::ConstantLike>()) {
+        op.moveBefore(state.entryBlock, state.entryBlock->end());
+      }
+    }
+  }
+  LLVM::BrOp::create(builder, main.getLoc(), body);
+  state.outputBlock = exit->splitBlock(exit->getTerminator());
+  if (state.profile == QIRProfile::Base) {
+    state.measurementsBlock = builder.createBlock(state.outputBlock);
+    LLVM::BrOp::create(builder, main.getLoc(), state.outputBlock);
+  }
+  builder.setInsertionPointToEnd(exit);
+  LLVM::BrOp::create(builder, main.getLoc(),
+                     state.measurementsBlock != nullptr
+                         ? state.measurementsBlock
+                         : state.outputBlock);
 }
+
+//===----------------------------------------------------------------------===//
+// Adaptive Profile
+//===----------------------------------------------------------------------===//
+
+namespace adaptive {
+
+using namespace qc;
+using namespace qir;
+using lowering::loadPointer;
 
 namespace {
 
@@ -670,10 +691,28 @@ struct ConvertCBitLoadOp final : StatefulOpConversionPattern<cbit::LoadOp> {
   LogicalResult
   matchAndRewrite(cbit::LoadOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter& rewriter) const override {
-    const auto returnedRegister =
-        getState().returnedCBitAccesses.contains(op.getOperation());
-    rewriter.replaceOp(op, loadCBit(op, adaptor.getReg(), adaptor.getIndex(),
-                                    rewriter, returnedRegister));
+    auto& state = getState();
+    if (auto alloc = op.getReg().getDefiningOp<cbit::AllocOp>()) {
+      const auto& reg = state.lookupRegister(alloc);
+      if (reg.staticResults) {
+        auto result = reg.results[static_cast<size_t>(
+            *getConstantIntValue(op.getIndex()))];
+        return lowering::replaceWithCall(rewriter, op, QIR_READ_RESULT, result,
+                                         rewriter.getI1Type());
+      }
+    }
+    if (state.returnedCBitAccesses.contains(op)) {
+      auto result =
+          loadPointer(op, adaptor.getReg(), adaptor.getIndex(), rewriter);
+      return lowering::replaceWithCall(rewriter, op, QIR_READ_RESULT, result,
+                                       rewriter.getI1Type());
+    }
+    auto ptrType = LLVM::LLVMPointerType::get(getContext());
+    auto element = LLVM::GEPOp::create(rewriter, op.getLoc(), ptrType,
+                                       rewriter.getI1Type(), adaptor.getReg(),
+                                       ValueRange{adaptor.getIndex()});
+    rewriter.replaceOpWithNewOp<LLVM::LoadOp>(op, rewriter.getI1Type(),
+                                              element);
     return success();
   }
 };
@@ -684,17 +723,20 @@ struct ConvertCBitStoreOp final : StatefulOpConversionPattern<cbit::StoreOp> {
   LogicalResult
   matchAndRewrite(cbit::StoreOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter& rewriter) const override {
+    if (auto alloc = op.getReg().getDefiningOp<cbit::AllocOp>()) {
+      auto& reg = getState().lookupRegister(alloc);
+      if (reg.booleanStorage && !reg.results.empty()) {
+        const auto index = *getConstantIntValue(op.getIndex());
+        reg.results[static_cast<size_t>(index)] = adaptor.getValue();
+        rewriter.eraseOp(op);
+        return success();
+      }
+    }
     if (getState().returnedCBitAccesses.contains(op.getOperation())) {
-      auto result = loadRegisterResult(op, adaptor.getReg(), adaptor.getIndex(),
-                                       rewriter);
-      auto signature = LLVM::LLVMFunctionType::get(
-          LLVM::LLVMVoidType::get(getContext()),
-          {rewriter.getI1Type(), LLVM::LLVMPointerType::get(getContext())});
-      auto declaration = getOrCreateFunctionDeclaration(
-          rewriter, op, QIR_WRITE_RESULT, signature);
-      rewriter.replaceOpWithNewOp<LLVM::CallOp>(
-          op, declaration, ValueRange{adaptor.getValue(), result});
-      return success();
+      auto result =
+          loadPointer(op, adaptor.getReg(), adaptor.getIndex(), rewriter);
+      return lowering::replaceWithCall(rewriter, op, QIR_WRITE_RESULT,
+                                       {adaptor.getValue(), result});
     }
     if (op->hasAttr(QIR_FUSED_STORE_ATTR)) {
       // The measurement pattern owns this store.
@@ -708,22 +750,6 @@ struct ConvertCBitStoreOp final : StatefulOpConversionPattern<cbit::StoreOp> {
                           elementptr);
     rewriter.eraseOp(op);
     return success();
-  }
-};
-
-/// Converts `memref.alloc` to `llvm.alloca`
-struct ConvertMemRefAllocOp final
-    : StatefulOpConversionPattern<memref::AllocOp> {
-  using StatefulOpConversionPattern::StatefulOpConversionPattern;
-
-  LogicalResult
-  matchAndRewrite(memref::AllocOp op, OpAdaptor adaptor,
-                  ConversionPatternRewriter& rewriter) const override {
-    if (op.getType().getShape().size() != 1) {
-      return rewriter.notifyMatchFailure(
-          op, "Only one-dimensional registers are supported");
-    }
-    return convertQubitMemRefAllocOp(op, adaptor, getState(), rewriter);
   }
 };
 
@@ -789,185 +815,17 @@ struct ConvertQubitStoreOp final : OpConversionPattern<memref::StoreOp> {
   }
 };
 
-/// Converts `memref.load` to `llvm.load`
-///
-/// @par Example:
-/// ```mlir
-/// %q = memref.load %memref[%c1] : memref<3x!qc.qubit>
-/// ```
-/// is converted to
-/// ```mlir
-/// %ptr = llvm.getelementptr %alloca[c1] : !llvm.ptr -> !llvm.ptr
-/// %q = llvm.load %ptr : !llvm.ptr -> !llvm.ptr
-/// ```
-struct ConvertMemRefLoadOp final : StatefulOpConversionPattern<memref::LoadOp> {
-  using StatefulOpConversionPattern::StatefulOpConversionPattern;
-
-  LogicalResult
-  matchAndRewrite(memref::LoadOp op, OpAdaptor adaptor,
-                  ConversionPatternRewriter& rewriter) const override {
-    auto memrefType = op.getMemref().getType();
-    if (memrefType.getShape().size() != 1) {
-      return rewriter.notifyMatchFailure(
-          op, "Only one-dimensional registers are supported");
-    }
-
-    auto loc = op.getLoc();
-    auto* ctx = getContext();
-    auto ptrType = LLVM::LLVMPointerType::get(ctx);
-
-    auto elementptr =
-        LLVM::GEPOp::create(rewriter, loc, ptrType, ptrType,
-                            adaptor.getMemref(), adaptor.getIndices()[0])
-            .getResult();
-    auto result =
-        LLVM::LoadOp::create(rewriter, loc, ptrType, elementptr).getResult();
-
-    rewriter.replaceOp(op, result);
-    return success();
-  }
-};
-
-/// Converts memref.dealloc to QIR qubit-array release
-///
-/// @par Example:
-/// ```mlir
-/// memref.dealloc %memref : memref<3x!qc.qubit>
-/// ```
-/// is converted to
-/// ```mlir
-/// llvm.call @"@__quantum__rt__qubit_array_release"(%c3, %alloca) : (i64,
-/// !llvm.ptr) -> ()
-/// ```
-struct ConvertMemRefDeallocOp final
-    : StatefulOpConversionPattern<memref::DeallocOp> {
-  using StatefulOpConversionPattern::StatefulOpConversionPattern;
-
-  LogicalResult
-  matchAndRewrite(memref::DeallocOp op, OpAdaptor adaptor,
-                  ConversionPatternRewriter& rewriter) const override {
-    if (auto shape = op.getMemref().getType().getShape(); shape.size() != 1) {
-      return rewriter.notifyMatchFailure(
-          op, "Only one-dimensional registers are supported");
-    }
-    auto& state = getState();
-    auto* ctx = getContext();
-    auto i64Type = rewriter.getI64Type();
-    auto ptrType = LLVM::LLVMPointerType::get(ctx);
-
-    auto size = state.qregSizes.lookup(adaptor.getMemref());
-    if (!size) {
-      return rewriter.notifyMatchFailure(op, "unknown qubit register");
-    }
-
-    auto fnSig = LLVM::LLVMFunctionType::get(LLVM::LLVMVoidType::get(ctx),
-                                             {i64Type, ptrType});
-    auto fnDec = getOrCreateFunctionDeclaration(rewriter, op,
-                                                QIR_QUBIT_ARRAY_RELEASE, fnSig);
-
-    // Create the release call
-    LLVM::CallOp::create(rewriter, op.getLoc(), fnDec,
-                         ValueRange{size, adaptor.getMemref()});
-    rewriter.eraseOp(op);
-
-    return success();
-  }
-};
-
-/// Converts qc.alloc to QIR qubit allocation
-///
-/// @par Example:
-/// ```mlir
-/// %q = qc.alloc : !qc.qubit
-/// ```
-/// is converted to
-/// ```mlir
-/// %zero = llvm.mlir.zero : !llvm.ptr
-/// %q = llvm.call @"@__quantum__rt__qubit_allocate"(%zero) : !llvm.ptr ->
-/// !llvm.ptr
-/// ```
-struct ConvertQCAllocOp final : StatefulOpConversionPattern<AllocOp> {
-  using StatefulOpConversionPattern::StatefulOpConversionPattern;
-
-  LogicalResult
-  matchAndRewrite(AllocOp op, OpAdaptor /*adaptor*/,
-                  ConversionPatternRewriter& rewriter) const override {
-    auto* ctx = getContext();
-    auto ptrType = LLVM::LLVMPointerType::get(ctx);
-
-    auto fnSig = LLVM::LLVMFunctionType::get(ptrType, {ptrType});
-    auto fnDec =
-        getOrCreateFunctionDeclaration(rewriter, op, QIR_QUBIT_ALLOC, fnSig);
-
-    auto zero = LLVM::ZeroOp::create(rewriter, op.getLoc(), ptrType);
-    rewriter.replaceOpWithNewOp<LLVM::CallOp>(op, fnDec, zero.getResult());
-
-    return success();
-  }
-};
-
-/// Converts qc.dealloc to QIR qubit release
-///
-/// @par Example:
-/// ```mlir
-/// qc.dealloc %q : !qc.qubit
-/// ```
-/// is converted to
-/// ```mlir
-/// llvm.call @"@__quantum__rt__qubit_release"(%q) : !llvm.ptr -> ()
-/// ```
-struct ConvertQCDeallocOp final : StatefulOpConversionPattern<DeallocOp> {
-  using StatefulOpConversionPattern::StatefulOpConversionPattern;
-
-  LogicalResult
-  matchAndRewrite(DeallocOp op, OpAdaptor adaptor,
-                  ConversionPatternRewriter& rewriter) const override {
-    auto* ctx = getContext();
-    auto ptrType = LLVM::LLVMPointerType::get(ctx);
-
-    auto fnSig =
-        LLVM::LLVMFunctionType::get(LLVM::LLVMVoidType::get(ctx), {ptrType});
-    auto fnDec =
-        getOrCreateFunctionDeclaration(rewriter, op, QIR_QUBIT_RELEASE, fnSig);
-
-    LLVM::CallOp::create(rewriter, op.getLoc(), fnDec, adaptor.getQubit());
-    rewriter.eraseOp(op);
-
-    return success();
-  }
-};
-
-/// Converts qc.reset operation to QIR reset
-///
-/// Converts qubit reset to a call to the QIR __quantum__qis__reset__body
-/// function, which resets a qubit to the |0⟩ state.
-///
-/// @par Example:
-/// ```mlir
-/// qc.reset %q : !qc.qubit
-/// ```
-/// is converted to
-/// ```mlir
-/// llvm.call @__quantum__qis__reset__body(%q) : !llvm.ptr -> ()
-/// ```
+/// Lower an explicit reset and retain the target's native operation name.
 struct ConvertQCResetOp final : StatefulOpConversionPattern<ResetOp> {
   using StatefulOpConversionPattern::StatefulOpConversionPattern;
 
   LogicalResult
   matchAndRewrite(ResetOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter& rewriter) const override {
-    auto* ctx = getContext();
-
-    // Declare QIR function
-    const auto fnSignature = LLVM::LLVMFunctionType::get(
-        LLVM::LLVMVoidType::get(ctx), LLVM::LLVMPointerType::get(ctx));
-    auto fnDecl =
-        getOrCreateFunctionDeclaration(rewriter, op, QIR_RESET, fnSignature);
-
-    // Replace operation with CallOp
-    auto call = LLVM::CallOp::create(rewriter, op.getLoc(), fnDecl,
-                                     adaptor.getOperands());
-    if (failed(getState().nameNativeCall(call, "reset", adaptor.getQubit()))) {
+    auto call =
+        lowering::createCall(rewriter, op, QIR_RESET, adaptor.getOperands());
+    if (!call ||
+        failed(getState().nameNativeCall(call, "reset", adaptor.getQubit()))) {
       return failure();
     }
     rewriter.eraseOp(op);
@@ -975,161 +833,7 @@ struct ConvertQCResetOp final : StatefulOpConversionPattern<ResetOp> {
   }
 };
 
-/// Lowers measurements to static result IDs.
-///
-/// Returned measurements use scalar IDs or pointers loaded from result arrays.
-/// Non-output measurements share a scratch result. Remaining SSA users receive
-/// the measured bit through a read-result call.
-struct ConvertQCMeasureOp final : StatefulOpConversionPattern<MeasureOp> {
-  using StatefulOpConversionPattern::StatefulOpConversionPattern;
-
-  LogicalResult
-  matchAndRewrite(MeasureOp op, OpAdaptor adaptor,
-                  ConversionPatternRewriter& rewriter) const override {
-    auto& state = getState();
-
-    auto* ctx = getContext();
-    auto ptrType = LLVM::LLVMPointerType::get(ctx);
-    auto voidType = LLVM::LLVMVoidType::get(ctx);
-
-    auto returnedResult = state.measuredResults.find(op);
-    auto result = resolveRegisterMeasurement(state, op, rewriter);
-    if (!result) {
-      if (returnedResult != state.measuredResults.end()) {
-        result = getResultPtr(state, op.getOperation(), rewriter);
-      } else {
-        // Non-output results are read into SSA values before the next measure.
-        if (!state.scratchResult) {
-          state.scratchResult =
-              getResultPtr(state, op.getOperation(), rewriter);
-        }
-        result = state.scratchResult;
-      }
-    }
-
-    if (returnedResult != state.measuredResults.end()) {
-      returnedResult->second.value = result;
-    }
-
-    // Create measure call
-    auto fnSig = LLVM::LLVMFunctionType::get(voidType, {ptrType, ptrType});
-    auto fnDec =
-        getOrCreateFunctionDeclaration(rewriter, op, QIR_MEASURE, fnSig);
-
-    auto call = LLVM::CallOp::create(rewriter, op.getLoc(), fnDec,
-                                     ValueRange{adaptor.getQubit(), result});
-    if (failed(state.nameNativeCall(call, "measure", adaptor.getQubit()))) {
-      return failure();
-    }
-
-    // Create read-result call if the result has uses besides fused stores
-    if (llvm::all_of(op->getUsers(), [](Operation* user) {
-          return user->hasAttr(QIR_FUSED_STORE_ATTR);
-        })) {
-      rewriter.eraseOp(op);
-    } else {
-      auto fnSig = LLVM::LLVMFunctionType::get(rewriter.getI1Type(), {ptrType});
-      auto fnDec =
-          getOrCreateFunctionDeclaration(rewriter, op, QIR_READ_RESULT, fnSig);
-
-      auto readResult =
-          LLVM::CallOp::create(rewriter, op.getLoc(), fnDec, result);
-      rewriter.replaceOp(op, readResult.getResult());
-    }
-
-    return success();
-  }
-};
 } // namespace
-
-/// Populates the Adaptive Profile conversion patterns.
-static void populatePatterns(RewritePatternSet& patterns,
-                             QCToQIRTypeConverter& typeConverter,
-                             MLIRContext* ctx, LoweringState& state) {
-  patterns.add<ConvertQubitAllocaOp, ConvertQubitStoreOp, ConvertQubitCastOp>(
-      typeConverter, ctx);
-  patterns.add<ConvertCBitAllocOp, ConvertCBitLoadOp, ConvertCBitStoreOp,
-               ConvertMemRefAllocOp, ConvertMemRefLoadOp,
-               ConvertMemRefDeallocOp, ConvertQCAllocOp, ConvertQCDeallocOp,
-               ConvertQCMeasureOp, ConvertQCResetOp>(typeConverter, ctx,
-                                                     &state);
-}
-
-/// Add an entry block for constants and initialization and an output block
-/// for output recording around the existing control flow.
-///
-/// Quantum releases remain at their source locations.
-static void ensureBlocks(LLVM::LLVMFuncOp main, LoweringState& state) {
-  OpBuilder builder(main.getBody());
-  auto* firstBlock = &main.front();
-  LLVM::ReturnOp returnOp;
-  main.walk([&](LLVM::ReturnOp op) { returnOp = op; });
-  auto* returnBlock = returnOp->getBlock();
-
-  auto* entryBlock = builder.createBlock(&main.getBody());
-  main.getBlocks().splice(Region::iterator(firstBlock), main.getBlocks(),
-                          entryBlock);
-  Block* outputBlock = builder.createBlock(&main.getBody());
-
-  state.entryBlock = entryBlock;
-  state.outputBlock = outputBlock;
-
-  builder.setInsertionPointToEnd(entryBlock);
-  LLVM::BrOp::create(builder, main->getLoc(), firstBlock);
-  returnOp->moveBefore(outputBlock, outputBlock->end());
-
-  builder.setInsertionPointToEnd(returnBlock);
-  LLVM::BrOp::create(builder, main->getLoc(), outputBlock);
-
-  // Move up all constants to the beginning
-  auto& entryOps = entryBlock->getOperations();
-  for (auto& block : main.getBlocks()) {
-    if (&block == entryBlock || &block == outputBlock) {
-      continue;
-    }
-    for (auto it = block.begin(); it != block.end();) {
-      if (auto& op = *it++; op.hasTrait<OpTrait::ConstantLike>()) {
-        entryOps.splice(entryBlock->getTerminator()->getIterator(),
-                        block.getOperations(), op.getIterator());
-      }
-    }
-  }
-}
-
-/// Reserve static result IDs for returned result registers.
-static LogicalResult reserveRegisterResults(ModuleOp moduleOp,
-                                            LoweringState& state) {
-  for (auto& reg : state.cregs.values()) {
-    if (!reg.record || reg.booleanStorage) {
-      continue;
-    }
-    reg.resultOffset = state.staticRegisterResults;
-    const auto width = std::get<int64_t>(reg.size);
-    if (width >
-        std::numeric_limits<int64_t>::max() - state.staticRegisterResults) {
-      return moduleOp.emitError("static result IDs exceed the supported range");
-    }
-    state.staticRegisterResults += width;
-  }
-  return success();
-}
-
-/// Collect structured operations so that parents precede their nested
-/// operations and later operations of a block precede earlier ones.
-static void collectStructuredOperations(Region& region,
-                                        SmallVectorImpl<Operation*>& ops) {
-  for (auto& block : region) {
-    for (auto& op : llvm::reverse(block)) {
-      if (isa<scf::SCFDialect>(op.getDialect()) &&
-          !op.hasTrait<OpTrait::IsTerminator>()) {
-        ops.push_back(&op);
-      }
-      for (auto& nested : op.getRegions()) {
-        collectStructuredOperations(nested, ops);
-      }
-    }
-  }
-}
 
 /// Lower structured control flow to the cf dialect before function conversion.
 ///
@@ -1147,8 +851,44 @@ static LogicalResult lowerStructuredControlFlow(ModuleOp moduleOp,
   PatternApplicator applicator(frozen);
   applicator.applyDefaultCostModel();
   SmallVector<Operation*> ops;
-  collectStructuredOperations(moduleOp.getBodyRegion(), ops);
+  moduleOp->walk<WalkOrder::PreOrder, ReverseIterator>([&](Operation* op) {
+    if (isa<scf::SCFDialect>(op->getDialect()) &&
+        !op->hasTrait<OpTrait::IsTerminator>()) {
+      ops.push_back(op);
+    }
+  });
   PatternRewriter rewriter(moduleOp.getContext());
+  // Scoped registers are released in their allocating block. Reclaim their
+  // pointer arrays together before SCF lowering splits that block.
+  moduleOp.walk([&](Block* block) {
+    if (block->isEntryBlock() && isa<func::FuncOp>(block->getParentOp())) {
+      return;
+    }
+    for (auto alloc : block->getOps<memref::AllocOp>()) {
+      if (!isa<qc::QubitType>(alloc.getType().getElementType())) {
+        continue;
+      }
+      // Outside an automatic allocation scope, other stack allocations can
+      // outlive this block. Leave their lifetime to the enclosing scope.
+      if (!isa<scf::ForOp>(block->getParentOp()) &&
+          block
+              ->walk([](Operation* op) {
+                return isa<memref::AllocaOp, cbit::AllocOp, LLVM::AllocaOp>(op)
+                           ? WalkResult::interrupt()
+                           : WalkResult::advance();
+              })
+              .wasInterrupted()) {
+        return;
+      }
+      rewriter.setInsertionPoint(alloc);
+      auto saved = LLVM::StackSaveOp::create(
+          rewriter, alloc.getLoc(),
+          LLVM::LLVMPointerType::get(alloc.getContext()));
+      rewriter.setInsertionPoint(block->getTerminator());
+      LLVM::StackRestoreOp::create(rewriter, alloc.getLoc(), saved);
+      break;
+    }
+  });
   for (auto* op : ops) {
     rewriter.setInsertionPoint(op);
     if (failed(applicator.matchAndRewrite(op, rewriter))) {
@@ -1159,6 +899,23 @@ static LogicalResult lowerStructuredControlFlow(ModuleOp moduleOp,
 }
 
 } // namespace adaptive
+
+/// Populates the resource, measurement and profile-specific patterns.
+static void populatePatterns(RewritePatternSet& patterns,
+                             QCToQIRTypeConverter& typeConverter,
+                             MLIRContext* ctx, LoweringState& state) {
+  patterns.add<lowering::ConvertCBitAllocOp, lowering::ConvertMemRefAllocOp,
+               lowering::ConvertMemRefLoadOp, lowering::ConvertMemRefDeallocOp,
+               lowering::ConvertQCAllocOp, lowering::ConvertQCDeallocOp,
+               lowering::ConvertQCMeasureOp>(typeConverter, ctx, &state);
+  if (state.profile == QIRProfile::Base) {
+    return;
+  }
+  patterns.add<adaptive::ConvertQubitAllocaOp, adaptive::ConvertQubitStoreOp,
+               adaptive::ConvertQubitCastOp>(typeConverter, ctx);
+  patterns.add<adaptive::ConvertCBitLoadOp, adaptive::ConvertCBitStoreOp,
+               adaptive::ConvertQCResetOp>(typeConverter, ctx, &state);
+}
 
 //===----------------------------------------------------------------------===//
 // Pass
@@ -1191,7 +948,8 @@ private:
     MLIRContext* ctx = &getContext();
     auto moduleOp = getOperation();
     const bool adaptive = profile == QIRProfile::Adaptive;
-    if (failed(mqt::verifyEntryBlockQuantumAllocations(moduleOp)) ||
+    if (failed(adaptive ? mqt::verifyQuantumAllocations(moduleOp)
+                        : mqt::verifyEntryBlockQuantumAllocations(moduleOp)) ||
         failed(qc::verifyQuantumReleaseOrder(moduleOp))) {
       return failure();
     }
@@ -1220,15 +978,14 @@ private:
       environment = &attached.environment();
     }
     IRRewriter rewriter(ctx);
-    if (failed(environment != nullptr && environment->dropsGlobalPhases()
-                   ? mqt::normalizeAndDropEntryPhase(moduleOp, rewriter)
-                   : mqt::normalizeGlobalPhases(moduleOp, rewriter))) {
-      return failure();
-    }
+    mqt::normalizeGlobalPhases(moduleOp, rewriter,
+                               environment != nullptr &&
+                                   environment->dropsGlobalPhases());
     const auto run = [&](OpPassManager& pm) {
       return runPipeline(pm, moduleOp);
     };
     LoweringState state;
+    state.profile = profile;
     auto payload = prepareQIRTarget(moduleOp, profile, state, run, environment);
     if (failed(payload)) {
       return failure();
@@ -1236,21 +993,20 @@ private:
     ConversionTarget target(*ctx);
     QCToQIRTypeConverter typeConverter(ctx);
     target.addLegalDialect<LLVM::LLVMDialect>();
+    target.addLegalDialect<tensor::TensorDialect,
+                           bufferization::BufferizationDialect>();
 
     if (adaptive) {
+      prepareAdaptiveResources(moduleOp, entryPoint.front(), state, *payload);
       RewritePatternSet patterns(ctx);
       cbit::populateCBitDecompositionPatterns(patterns);
       walkAndApplyPatterns(moduleOp,
                            FrozenRewritePatternSet(std::move(patterns)));
     }
-    if (failed(prepareClassicalResults(moduleOp, state,
-                                       /*allowComputedOutputs=*/adaptive))) {
-      return failure();
-    }
-    if (adaptive &&
-        (failed(adaptive::reserveRegisterResults(moduleOp, state)) ||
-         failed(adaptive::lowerStructuredControlFlow(moduleOp, target)) ||
-         failed(adaptive::prepareCBitRegisterAccesses(moduleOp, state)))) {
+    if (failed(prepareClassicalResults(moduleOp, state)) ||
+        failed(lowering::reserveRegisterResults(moduleOp, state)) ||
+        (adaptive &&
+         failed(adaptive::lowerStructuredControlFlow(moduleOp, target)))) {
       return failure();
     }
 
@@ -1265,18 +1021,18 @@ private:
     }
 
     auto main = moduleOp.lookupSymbol<LLVM::LLVMFuncOp>(entryPointName);
-    if (!main) {
-      return moduleOp->emitError("no main function with mqt.entry_point found");
-    }
+    assert(main && "function conversion keeps the entry point");
     main.setPassthroughAttr(
         ArrayAttr::get(ctx, {StringAttr::get(ctx, ::qir::ENTRY_POINT_ATTR)}));
     mqt::removeEntryPoint(main);
-    if (adaptive) {
-      adaptive::ensureBlocks(main, state);
-    } else {
-      base::ensureBlocks(main, state);
+    ensureBlocks(main, state);
+    auto builder = OpBuilder::atBlockBegin(state.entryBlock);
+    auto zero = LLVM::ZeroOp::create(builder, main.getLoc(),
+                                     LLVM::LLVMPointerType::get(ctx));
+    if (!lowering::createCall(builder, main, qir::QIR_INITIALIZE,
+                              zero.getResult())) {
+      return failure();
     }
-    addInitialize(main, ctx, state);
 
     {
       RewritePatternSet patterns(ctx);
@@ -1285,27 +1041,20 @@ private:
       // Defer classical memory and index types to final MemRef-to-LLVM
       // lowering.
       target.addDynamicallyLegalDialect<memref::MemRefDialect>(
-          [&](Operation* op) {
-            return llvm::all_of(
+          [](Operation* op) {
+            return llvm::none_of(
                 llvm::concat<Type>(op->getOperandTypes(), op->getResultTypes()),
-                [&](Type type) {
-                  return !isa<MemRefType>(type) || typeConverter.isLegal(type);
-                });
+                isQubitRegister);
           });
       populateQCToQIRPatterns(patterns, typeConverter, ctx, state);
-      if (adaptive) {
-        adaptive::populatePatterns(patterns, typeConverter, ctx, state);
-      } else {
-        base::populatePatterns(patterns, typeConverter, ctx, state);
-      }
+      populatePatterns(patterns, typeConverter, ctx, state);
       if (failed(
               applyPartialConversion(moduleOp, target, std::move(patterns)))) {
         return failure();
       }
     }
-    addOutputRecording(main, ctx, state);
-
-    if (failed(finalizeQIRConversion(moduleOp, target, typeConverter))) {
+    if (failed(addOutputRecording(main, ctx, state)) ||
+        failed(finalizeQIRConversion(moduleOp, target, typeConverter))) {
       return failure();
     }
     if (!adaptive) {

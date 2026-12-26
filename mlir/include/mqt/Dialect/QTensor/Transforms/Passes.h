@@ -13,7 +13,16 @@
 #include "mlir/Pass/Pass.h"
 #include "mlir/Pass/PassRegistry.h"
 
+#include <cstdint>
+#include <optional>
+
 namespace mlir::qtensor {
+
+class AllocOp;
+
+/// Return the number of slots retained by static compaction, the declared
+/// width for unsupported accesses, or nullopt for a dynamic size.
+[[nodiscard]] std::optional<int64_t> compactedSize(AllocOp alloc);
 
 #define GEN_PASS_DECL
 #include "mqt/Dialect/QTensor/Transforms/Passes.h.inc" // IWYU pragma: export
@@ -22,7 +31,6 @@ namespace mlir::qtensor {
 // Registration
 //===----------------------------------------------------------------------===//
 
-/// Generate the code for registering passes.
 #define GEN_PASS_REGISTRATION
 #include "mqt/Dialect/QTensor/Transforms/Passes.h.inc" // IWYU pragma: export
 

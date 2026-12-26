@@ -10,11 +10,13 @@ add_executable(
   mqt-core-mlir-unittests-benchmark
   test_benchmark_generate.cpp
   test_benchmark_generate_bv.cpp
+  test_benchmark_generate_dj.cpp
   test_benchmark_generate_fan_out.cpp
   test_benchmark_generate_ghz.cpp
   test_benchmark_generate_grover.cpp
   test_benchmark_generate_grover_weak_measurement.cpp
   test_benchmark_generate_magic_state_distillation.cpp
+  test_benchmark_generate_mbqc.cpp
   test_benchmark_generate_modular_multiplier.cpp
   test_benchmark_generate_multiplexer.cpp
   test_benchmark_generate_qae.cpp
@@ -23,8 +25,12 @@ add_executable(
   test_benchmark_generate_qft_adder.cpp
   test_benchmark_generate_qpe.cpp
   test_benchmark_generate_repeat_until_success.cpp
+  test_benchmark_generate_ripple_carry_adder.cpp
   test_benchmark_generate_shor.cpp
+  test_benchmark_generate_simon.cpp
+  test_benchmark_generate_syndrome_measurement_and_correction.cpp
   test_benchmark_generate_teleportation.cpp
+  test_benchmark_generate_vqe_ansatz.cpp
   test_benchmark_generate_w_state.cpp)
 
 target_link_libraries(

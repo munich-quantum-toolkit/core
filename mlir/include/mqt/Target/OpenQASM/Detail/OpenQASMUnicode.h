@@ -10,24 +10,19 @@
 
 #pragma once
 
+#include "llvm/Support/UnicodeCharRanges.h"
+
 #include <array>
-#include <cstddef>
 #include <cstdint>
-#include <iterator>
 
 namespace mlir::openqasm::frontend::detail {
 
-struct UnicodeRange {
-  constexpr UnicodeRange(const uint32_t first, const uint32_t last) noexcept
-      : first(first), last(last) {}
-
-  uint32_t first;
-  uint32_t last;
-};
+using UnicodeRange = llvm::sys::UnicodeCharRange;
 
 // Unicode general categories Lu, Ll, Lt, Lm, Lo, and Nl, as required by the
 // OpenQASM 3 identifier grammar. ASCII letters are handled directly by the
 // lexer and are intentionally omitted from this table.
+// NOLINTBEGIN(modernize-use-designated-initializers)
 inline constexpr auto OPENQASM_IDENTIFIER_RANGES = std::to_array<UnicodeRange>({
     {0xAA, 0xAA},       {0xB5, 0xB5},       {0xBA, 0xBA},
     {0xC0, 0xD6},       {0xD8, 0xF6},       {0xF8, 0x2C1},
@@ -256,23 +251,13 @@ inline constexpr auto OPENQASM_IDENTIFIER_RANGES = std::to_array<UnicodeRange>({
     {0x2B820, 0x2CEA1}, {0x2CEB0, 0x2EBE0}, {0x2EBF0, 0x2EE5D},
     {0x2F800, 0x2FA1D}, {0x30000, 0x3134A}, {0x31350, 0x323AF},
 });
+// NOLINTEND(modernize-use-designated-initializers)
 
-[[nodiscard]] constexpr bool
-isOpenQASMIdentifierCodePoint(const uint32_t codePoint) noexcept {
-  size_t first = 0;
-  size_t last = std::size(OPENQASM_IDENTIFIER_RANGES);
-  while (first < last) {
-    const auto middle = first + ((last - first) / 2);
-    const auto range = OPENQASM_IDENTIFIER_RANGES[middle];
-    if (codePoint < range.first) {
-      last = middle;
-    } else if (codePoint > range.last) {
-      first = middle + 1;
-    } else {
-      return true;
-    }
-  }
-  return false;
+[[nodiscard]] inline bool
+isOpenQASMIdentifierCodePoint(const uint32_t codePoint) {
+  static const llvm::sys::UnicodeCharSet identifiers(
+      OPENQASM_IDENTIFIER_RANGES);
+  return identifiers.contains(codePoint);
 }
 
 } // namespace mlir::openqasm::frontend::detail

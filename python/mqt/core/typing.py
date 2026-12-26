@@ -24,17 +24,18 @@ def __dir__() -> list[str]:
 class QDMISessionParameters(TypedDict, total=False):
     """Keyword arguments accepted when opening a QDMI device session."""
 
-    driver_path: str | os.PathLike[str] | None
+    driver_path: str | bytes | os.PathLike[str | bytes] | None
     base_url: str | None
     token: str | None
-    auth_file: str | os.PathLike[str] | None
+    auth_file: str | bytes | os.PathLike[str | bytes] | None
     auth_url: str | None
     username: str | None
     password: str | None
     project_id: str | None
+    backend: str | None
     request_timeout_ms: int | None
     device_config: str | None
-    device_config_file: str | os.PathLike[str] | None
+    device_config_file: str | bytes | os.PathLike[str | bytes] | None
     custom_parameters: Mapping[CustomSessionParameter, str] | None
 
 
@@ -43,7 +44,7 @@ QDMIJobParameters = Mapping[CustomJobParameter, str | bool | int | float | bytes
 
 
 class QiskitSamplerOptions(TypedDict, total=False):
-    """Native options accepted by ``QDMIBackend.sampler``."""
+    """Qiskit options accepted by ``QDMIBackend.sampler``."""
 
     default_shots: int
     seed_simulator: int | None
@@ -51,7 +52,7 @@ class QiskitSamplerOptions(TypedDict, total=False):
 
 
 class QiskitEstimatorOptions(TypedDict, total=False):
-    """Native options accepted by ``QDMIBackend.estimator``."""
+    """Qiskit options accepted by ``QDMIBackend.estimator``."""
 
     default_precision: float
     abelian_grouping: bool

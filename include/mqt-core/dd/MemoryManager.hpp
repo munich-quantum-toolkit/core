@@ -13,7 +13,11 @@
 
 #pragma once
 
+#include "dd/LinkedListBase.hpp"
 #include "dd/statistics/MemoryManagerStatistics.hpp"
+
+#include "llvm/Support/Compiler.h"
+#include "llvm/Support/ErrorHandling.h"
 
 #include <cassert>
 #include <concepts>
@@ -24,8 +28,7 @@
 
 namespace dd {
 
-// forward declarations
-struct LLBase;
+struct NodeBase;
 
 /// Allocate and reuse objects of one type derived from `LLBase`.
 ///
@@ -64,9 +67,8 @@ public:
 
   /// Get an entry from the manager.
   ///
-  /// If an entry is available for reuse, it is returned. Otherwise, an
-  /// entry from the pre-allocated chunks is returned. If no entry is available,
-  /// a new chunk is allocated.
+  /// Reuse a returned entry first. Allocate a chunk on first use and
+  /// whenever the current chunk is full.
   /// @tparam T The type of the entry.
   /// @return A pointer to an entry.
   template <class T>
@@ -83,6 +85,55 @@ public:
   /// must not be used after it has been returned to the manager.
   /// @param entry A reference to an entry that is no longer in use.
   void returnEntry(LLBase& entry) noexcept;
+  /// Clear the mark so a later sweep cannot retain a returned node.
+  void returnEntry(NodeBase& node) noexcept;
+
+  /// Rebuild the list of available entries from a linear walk over memory.
+  ///
+  /// Visits every entry handed out so far, including those already
+  /// available, in address order. Entries for which @p keep returns false
+  /// become available, so later allocations reuse memory front to back.
+  /// @pre Every entry obtained from get() and not returned is in the table
+  /// of the caller, which decides about it through @p keep.
+  /// @param keep Called with each entry; returns whether it stays in use.
+  template <class T, class Keep>
+    requires std::derived_from<T, LLBase>
+  void sweep(Keep&& keep) {
+    if (sizeof(T) != entrySize_) {
+      llvm::report_fatal_error("Cannot sweep entries of a different size.");
+    }
+    LLBase head;
+    LLBase* tail = &head;
+    std::size_t used = 0U;
+    std::size_t free = 0U;
+    for (const auto& [storage, bytes] : chunks) {
+      auto* const begin = storage.get();
+      auto* const end =
+          begin == chunks.back().first.get() ? chunkIt : begin + bytes;
+      __asan_unpoison_memory_region(begin, end - begin);
+      for (auto* it = begin; it != end; it += sizeof(T)) {
+        auto* entry = reinterpret_cast<T*>(it);
+        if (keep(*entry)) {
+          ++used;
+        } else {
+          tail->setNext(entry);
+          tail = entry;
+          ++free;
+        }
+      }
+    }
+    tail->setNext(nullptr);
+    available = head.next();
+#if LLVM_ADDRESS_SANITIZER_BUILD
+    for (auto* entry = available; entry != nullptr;) {
+      auto* const next = entry->next();
+      __asan_poison_memory_region(entry, sizeof(T));
+      entry = next;
+    }
+#endif
+    stats.numUsed = used;
+    stats.numAvailableForReuse = free;
+  }
 
   /// Reset the manager.
   ///
@@ -98,31 +149,23 @@ private:
   [[nodiscard]] LLBase* get();
 
   /// Check whether an entry is available for reuse
-  ///
-  /// @return true if an entry is available for reuse, false otherwise
   [[nodiscard]] bool entryAvailableForReuse() const noexcept;
 
   /// Get an entry from the list of available entries
-  ///
-  /// @return A pointer to an entry ready for reuse
   [[nodiscard]] LLBase* getEntryFromAvailableList() noexcept;
 
   /// Check whether an entry is available in the current chunk
-  ///
-  /// @return true if an entry is available in the current chunk, false
-  /// otherwise
   [[nodiscard]] bool entryAvailableInChunk() const noexcept;
 
   /// Allocate a new chunk of memory
   void allocateNewChunk();
 
   /// Get an entry from the current chunk
-  ///
-  /// @return A pointer to an entry from the current chunk
   [[nodiscard]] LLBase* getEntryFromChunk() noexcept;
 
   /// The size of an entry in bytes (as reported by `sizeof`)
   size_t entrySize_;
+  size_t initialAllocationSize_;
 
   /// Raw byte storage and its size.
   ///
@@ -133,12 +176,6 @@ private:
   using Chunk = std::pair<std::unique_ptr<Storage>, size_t>;
 
   /// A linked list of entries that are available for (re-)use
-  ///
-  /// The MemoryManager maintains a linked list of entries that are
-  /// available for (re-)use. This list is implemented as a singly linked list
-  /// using the `next()` method of the entries. The `available` member points to
-  /// the first entry in the list. If the list is empty, `available` is
-  /// `nullptr`.
   LLBase* available{};
 
   /// The storage for the entries
@@ -154,9 +191,6 @@ private:
   std::byte* chunkIt{};
 
   /// Iterator to the end of the current chunk
-  ///
-  /// This iterator points to the end of the current chunk. It is used
-  /// to determine whether the current chunk is full.
   std::byte* chunkEndIt{};
 
   /// Memory manager statistics

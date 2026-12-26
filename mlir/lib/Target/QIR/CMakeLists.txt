@@ -7,24 +7,30 @@
 # Licensed under the MIT License
 
 add_mlir_library(
-  MLIRQIRTranslation
+  MLIRQCQIRTranslation
   EXCLUDE_FROM_LIBMLIR
-  Capabilities.cpp
-  Export.cpp
+  TranslateQIRToQC.cpp
+  LINK_COMPONENTS
+  Analysis
+  Core
+  IRReader
   LINK_LIBS
-  LLVMBitWriter
+  PUBLIC
   MLIRIR
-  MLIRLLVMDialect
-  MLIRMQTDialect
-  MLIRQIRUtils
-  MLIRTargetLLVMIRExport)
+  PRIVATE
+  LLVMSupport
+  MLIRArithDialect
+  MLIRControlFlowDialect
+  MLIRMathDialect
+  MLIRSCFDialect
+  MLIRQCProgramBuilder
+  MLIRQCTranslationSupport)
 
-mqt_mlir_target_use_project_options(MLIRQIRTranslation)
+mqt_mlir_target_use_project_options(MLIRQCQIRTranslation)
 
 target_sources(
-  MLIRQIRTranslation
+  MLIRQCQIRTranslation
   PUBLIC
   FILE_SET HEADERS
     BASE_DIRS ${MQT_MLIR_SOURCE_INCLUDE_DIR}
-    FILES ${MQT_MLIR_SOURCE_INCLUDE_DIR}/mqt/Target/QIR/Export.h
-          ${MQT_MLIR_SOURCE_INCLUDE_DIR}/mqt/Target/QIR/Capabilities.h)
+    FILES ${MQT_MLIR_SOURCE_INCLUDE_DIR}/mqt/Target/QIR/TranslateQIRToQC.h)

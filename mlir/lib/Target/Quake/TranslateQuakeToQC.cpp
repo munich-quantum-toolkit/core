@@ -12,7 +12,6 @@
 
 #include "mqt/Dialect/MQT/Utils/ConstantFolding.h"
 #include "mqt/Dialect/QC/Builder/QCProgramBuilder.h"
-#include "mqt/Dialect/QC/IR/QCOps.h"
 #include "mqt/Dialect/QC/Translation/StandardGate.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -33,7 +32,6 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringSwitch.h"
 #include "llvm/Support/Allocator.h"
-#include "llvm/Support/JSON.h"
 #include "llvm/Support/SourceMgr.h"
 #include "llvm/Support/raw_ostream.h"
 
@@ -41,7 +39,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
-#include <numeric>
 #include <optional>
 #include <string>
 #include <tuple>
@@ -70,16 +67,15 @@ static std::optional<size_t> width(Type type) {
   return std::nullopt;
 }
 
-static std::optional<size_t> referenceIndex(Operation& op) {
-  auto rawIndex = op.getAttrOfType<IntegerAttr>("rawIndex");
+static std::optional<size_t> referenceIndex(Operation& op, StringRef name,
+                                            unsigned& next) {
+  auto rawIndex = op.getAttrOfType<IntegerAttr>(name);
   if (!rawIndex || !rawIndex.getType().isInteger(64)) {
     return std::nullopt;
   }
-  if (op.getNumOperands() == 2 && rawIndex.getValue().isAllOnes()) {
-    auto index = op.getOperand(1).getDefiningOp<arith::ConstantOp>();
+  if (rawIndex.getValue().isAllOnes() && next < op.getNumOperands()) {
+    auto index = op.getOperand(next++).getDefiningOp<arith::ConstantOp>();
     rawIndex = index ? dyn_cast<IntegerAttr>(index.getValue()) : IntegerAttr{};
-  } else if (op.getNumOperands() != 1) {
-    return std::nullopt;
   }
   if (!rawIndex || rawIndex.getValue().isNegative() ||
       rawIndex.getValue().getActiveBits() >
@@ -116,7 +112,6 @@ class QuakeImporter {
 public:
   explicit QuakeImporter(MLIRContext* context) : builder_(context) {
     context->loadDialect<arith::ArithDialect, func::FuncDialect>();
-    builder_.initialize();
   }
 
   FailureOr<OwningOpRef<ModuleOp>> run(func::FuncOp entry) {
@@ -128,11 +123,6 @@ public:
     if (measurementCount_ == 0) {
       return entry.emitOpError("requires at least one terminal measurement");
     }
-    if (auto names = entry->getAttr("output_names")) {
-      if (failed(selectCombinedOutputs(entry, dyn_cast<StringAttr>(names)))) {
-        return failure();
-      }
-    }
     auto result =
         builder_.allocClassicalBitRegister(measurementCount_, "result");
     // Defer measurements past operations on disjoint qubits so the exported
@@ -141,11 +131,6 @@ public:
     for (const auto& site : sites_) {
       if (site.measured) {
         builder_.measure(site.qubit, result, column++);
-      }
-    }
-    for (const auto& site : sites_) {
-      if (site.qubit) {
-        qc::DeallocOp::create(builder_, site.qubit);
       }
     }
     return builder_.finalize({result});
@@ -160,45 +145,6 @@ private:
     bool measured = false;
     bool released = false;
   };
-
-  // combine-measurements widens mz to the whole register and records the
-  // original [result, [qubit, name]] pairs in a single JSON output map.
-  LogicalResult selectCombinedOutputs(func::FuncOp entry, StringAttr names) {
-    auto json = llvm::json::parse(names ? names.getValue() : StringRef{});
-    if (!json) {
-      return entry.emitOpError("invalid output_names: ")
-             << llvm::toString(json.takeError());
-    }
-    const auto* maps = json->getAsArray();
-    const auto* outputs = maps != nullptr && maps->size() == 1
-                              ? maps->front().getAsArray()
-                              : nullptr;
-    if (outputs == nullptr || outputs->empty()) {
-      return entry.emitOpError("expected one nonempty output_names map");
-    }
-    SmallVector<bool> selected(sites_.size());
-    for (auto [ordinal, item] : llvm::enumerate(*outputs)) {
-      const auto* pair = item.getAsArray();
-      const auto* info = pair != nullptr && pair->size() == 2
-                             ? (*pair)[1].getAsArray()
-                             : nullptr;
-      auto index = info != nullptr && info->size() == 2
-                       ? info->front().getAsUINT64()
-                       : std::nullopt;
-      if (!index || *index >= sites_.size() || !sites_[*index].measured ||
-          selected[*index] || pair->front().getAsUINT64() != ordinal ||
-          !(*info)[1].getAsString()) {
-        return entry.emitOpError(
-            "invalid combined measurement in output_names");
-      }
-      selected[*index] = true;
-    }
-    for (auto [site, measured] : llvm::zip_equal(sites_, selected)) {
-      site.measured = measured;
-    }
-    measurementCount_ = static_cast<int64_t>(outputs->size());
-    return success();
-  }
 
   FailureOr<ArrayRef<size_t>> liveSites(Operation& op, Value value) {
     auto refs = references_.lookup(value);
@@ -244,21 +190,30 @@ private:
         sites_.reserve(sites_.size() + *count);
         for (auto& index : refs) {
           index = sites_.size();
-          sites_.push_back({qc::AllocOp::create(builder_).getResult()});
+          sites_.push_back({builder_.allocQubit()});
         }
         references_.try_emplace(op.getResult(0), refs);
         return success();
       }
-    } else if (name == "quake.extract_ref" && op.getNumOperands() >= 1 &&
-               op.getNumResults() == 1 &&
-               quakeType(op.getResult(0).getType()) == "ref") {
+    } else if ((name == "quake.extract_ref" || name == "quake.subveq") &&
+               op.getNumOperands() >= 1 && op.getNumResults() == 1) {
+      const bool single = name == "quake.extract_ref";
+      unsigned next = 1;
+      auto first = referenceIndex(op, single ? "rawIndex" : "rawLower", next);
+      auto last = single ? first : referenceIndex(op, "rawUpper", next);
       auto refs = references_.find(op.getOperand(0));
-      auto index = referenceIndex(op);
-      if (refs != references_.end() && index && *index < refs->second.size()) {
-        const auto site = refs->second[*index];
-        if (!sites_[site].released) {
-          references_.try_emplace(op.getResult(0),
-                                  refs->second.slice(*index, 1));
+      if (refs != references_.end() && first && last && *first <= *last &&
+          *last < refs->second.size() && next == op.getNumOperands()) {
+        auto slice = refs->second.slice(*first, *last - *first + 1);
+        auto type = op.getResult(0).getType();
+        if ((single ? quakeType(type) == "ref"
+                    : quakeType(type) == "veq<?>" ||
+                          (quakeType(type).starts_with("veq<") &&
+                           width(type) == slice.size())) &&
+            (!hasDeallocated_ || llvm::none_of(slice, [&](size_t i) {
+              return sites_[i].released;
+            }))) {
+          references_.try_emplace(op.getResult(0), slice);
           return success();
         }
       }
@@ -312,9 +267,9 @@ private:
         if (std::exchange(site.released, true)) {
           return op.emitOpError("deallocates a qubit more than once");
         }
-        // Keep measured qubits live until deferred readout at the end.
+        // The builder releases measured qubits after their deferred readout.
         if (!site.measured) {
-          qc::DeallocOp::create(builder_, std::exchange(site.qubit, Value{}));
+          builder_.dealloc(site.qubit);
         }
       }
       hasDeallocated_ = true;
@@ -356,8 +311,7 @@ private:
     }
     const auto sizes = segments.asArrayRef();
     if (llvm::any_of(sizes, [](int32_t n) { return n < 0; }) ||
-        std::accumulate(sizes.begin(), sizes.end(), int64_t{0}) !=
-            op.getNumOperands()) {
+        llvm::sum_of(sizes, int64_t{0}) != op.getNumOperands()) {
       return op.emitOpError("invalid gate operand segments");
     }
     const auto* gate = lookupQuakeGate(name);
@@ -467,6 +421,12 @@ static OwningOpRef<ModuleOp> translateModule(ModuleOp sourceModule,
       entry->hasAttr("mapping_reorder_idx")) {
     sourceModule.emitError(
         "expected one specialized, unmapped, void CUDA-Q entry point");
+    return {};
+  }
+  // combine-measurements widens each mz to its register and records the
+  // measured subset in output_names.
+  if (entry->hasAttr("output_names")) {
+    entry.emitOpError("combined CUDA-Q measurements are unsupported");
     return {};
   }
   auto converted = QuakeImporter(targetContext).run(entry);

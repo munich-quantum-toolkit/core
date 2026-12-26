@@ -11,3 +11,42 @@
 #pragma once
 
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
+
+#include "mlir/IR/BuiltinOps.h"
+#include "mlir/IR/OwningOpRef.h"
+#include "mlir/IR/ValueRange.h"
+
+#include "llvm/ADT/SmallVector.h"
+
+#include <cstddef>
+#include <memory>
+#include <optional>
+
+namespace mlir {
+class RewriterBase;
+} // namespace mlir
+
+namespace mlir::qco {
+
+/// Carry extra wires through all paths of a QCO branch or SCF loop.
+Operation* extendControlFlow(Operation* op, ValueRange addons,
+                             RewriterBase& rewriter);
+
+/// Costs of a complete route before native synthesis, including layout
+/// reconciliation at branches and loops.
+struct RouteEstimate {
+  size_t twoQubitGates;
+  size_t twoQubitDepth;
+  size_t swaps;
+  // Allow for one SWAP fusing differently on each side of a comparison.
+  size_t fusionMargin;
+  llvm::SmallVector<OwningOpRef<ModuleOp>, 0> alternatives;
+};
+
+/// Report the winning estimate when available. The output must outlive
+/// the module pass.
+[[nodiscard]] std::unique_ptr<Pass>
+createMappingPass(const MappingPassOptions& options,
+                  std::optional<RouteEstimate>& estimate);
+
+} // namespace mlir::qco

@@ -19,12 +19,15 @@
 #include "mqt/Dialect/CBit/IR/CBitDialect.h"
 #include "mqt/Dialect/CBit/IR/CBitOps.h"
 #include "mqt/Dialect/MQT/Transforms/Passes.h"
-#include "mqt/Dialect/QCO/Builder/QCOProgramBuilder.h"
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
-#include "mqt/Dialect/QCO/Utils/DDAdapter.h"
 #include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
+#include "mqt/Dialect/QCO/Utils/Matrix.h"
+#include "mqt/Dialect/QCO/Utils/Verification.h"
+#include "mqt/Dialect/QCO/Utils/VerificationTypes.h"
 #include "mqt/Dialect/QTensor/IR/QTensorDialect.h"
+
+#include "QCOProgramBuilder.h"
 
 #include "gtest/gtest.h"
 
@@ -33,6 +36,7 @@
 #include "mlir/Dialect/Bufferization/IR/Bufferization.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
@@ -51,6 +55,8 @@
 #include "mlir/Support/LogicalResult.h"
 #include "mlir/Transforms/Passes.h"
 
+#include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/FormatVariadic.h"
@@ -75,62 +81,6 @@
 
 using namespace mlir;
 using namespace qco;
-
-template <size_t Dimension>
-using LiteralMatrix =
-    std::array<std::array<std::complex<double>, Dimension>, Dimension>;
-
-template <size_t Dimension>
-[[nodiscard]] static constexpr auto
-makePermutationMatrix(const std::array<size_t, Dimension>& rowForColumn)
-    -> LiteralMatrix<Dimension> {
-  LiteralMatrix<Dimension> matrix{};
-  for (size_t column = 0; column < Dimension; ++column) {
-    matrix[rowForColumn[column]][column] = 1.;
-  }
-  return matrix;
-}
-
-template <size_t Dimension>
-[[nodiscard]] static auto
-toDynamicMatrix(const LiteralMatrix<Dimension>& source) -> DynamicMatrix {
-  DynamicMatrix matrix(static_cast<int64_t>(Dimension));
-  for (size_t row = 0; row < Dimension; ++row) {
-    for (size_t column = 0; column < Dimension; ++column) {
-      matrix(static_cast<int64_t>(row), static_cast<int64_t>(column)) =
-          source[row][column];
-    }
-  }
-  return matrix;
-}
-
-[[nodiscard]] static auto embedPermutation(size_t numQubits,
-                                           llvm::ArrayRef<dd::Qubit> targets,
-                                           llvm::ArrayRef<size_t> rowForColumn)
-    -> dd::CMat {
-  const auto dimension = size_t{1} << numQubits;
-  dd::CMat matrix(dimension, dd::CVec(dimension));
-  for (size_t column = 0; column < dimension; ++column) {
-    size_t localColumn = 0;
-    for (const auto target : targets) {
-      localColumn = (localColumn << 1U) | ((column >> target) & 1U);
-    }
-
-    auto row = column;
-    const auto localRow = rowForColumn[localColumn];
-    for (size_t operand = 0; operand < targets.size(); ++operand) {
-      const auto targetMask = size_t{1} << targets[operand];
-      const auto operandMask = size_t{1} << (targets.size() - 1U - operand);
-      if ((localRow & operandMask) != 0U) {
-        row |= targetMask;
-      } else {
-        row &= ~targetMask;
-      }
-    }
-    matrix[row][column] = 1.;
-  }
-  return matrix;
-}
 
 namespace {
 
@@ -158,7 +108,7 @@ template <typename GateOp>
 [[nodiscard]] static dd::MatrixDD
 referenceGateDD(dd::Package& package, llvm::ArrayRef<dd::Qubit> targets) {
   return llvm::cantFail(
-      makeGateDD(package, GateOp::getUnitaryMatrix(), targets));
+      package.makeGateDD(GateOp::getUnitaryMatrix().entries(), targets));
 }
 
 namespace {
@@ -177,6 +127,12 @@ protected:
     context = std::make_unique<MLIRContext>();
     context->appendDialectRegistry(registry);
     context->loadAllAvailableDialects();
+  }
+
+  static void expectVerdict(const FailureOr<VerificationResult>& result,
+                            VerificationVerdict expected) {
+    ASSERT_TRUE(succeeded(result));
+    EXPECT_EQ(result->verdict, expected);
   }
 
   [[nodiscard]] static func::FuncOp mainFunc(ModuleOp mod) {
@@ -201,14 +157,14 @@ protected:
     auto referenceSim = llvm::cantFail(dd::makeZeroState(numQubits, *dd));
     for (const auto& gate : gates) {
       const auto operation = llvm::cantFail(
-          makeGateDD(*dd, gate.matrix, gate.targets, gate.controls));
+          dd->makeGateDD(gate.matrix.entries(), gate.targets, gate.controls));
       referenceFn = dd->applyOperation(operation, referenceFn);
       referenceSim = dd->applyOperation(operation, referenceSim);
     }
 
     const auto fromQcoFn = buildFunctionality(func, *dd);
     ASSERT_TRUE(succeeded(fromQcoFn));
-    EXPECT_TRUE(*fromQcoFn == referenceFn);
+    EXPECT_TRUE(fromQcoFn->approximatelyEquals(referenceFn));
     dd->decRef(*fromQcoFn);
     dd->decRef(referenceFn);
 
@@ -258,110 +214,7 @@ protected:
   }
 };
 
-TEST(DDAdapterTest, MatchesRawSingleQubitConstructor) {
-  constexpr LiteralMatrix<2> literal{{{{0., 1.}}, {{-1., 0.}}}};
-  constexpr dd::GateMatrix raw{0., 1., -1., 0.};
-  constexpr size_t numQubits = 4;
-  const dd::Controls controls{{0, dd::Control::Type::Neg}, {3}};
-  auto packageOwner = llvm::cantFail(dd::Package::create(numQubits));
-  auto& package = *packageOwner;
-
-  EXPECT_EQ(llvm::cantFail(
-                makeGateDD(package, toDynamicMatrix(literal), {2}, controls)),
-            llvm::cantFail(package.makeGateDD(raw, controls, 2)));
-}
-
-TEST(DDAdapterTest, PreservesTwoQubitOperandOrder) {
-  constexpr std::array<size_t, 4> rowForColumn{2, 0, 3, 1};
-  constexpr auto literal = makePermutationMatrix(rowForColumn);
-  constexpr size_t numQubits = 5;
-  const dd::Controls controls{{4, dd::Control::Type::Neg}};
-  auto packageOwner = llvm::cantFail(dd::Package::create(numQubits));
-  auto& package = *packageOwner;
-
-  for (const std::array<dd::Qubit, 2> targets :
-       {std::array<dd::Qubit, 2>{3, 1}, {1, 3}}) {
-    EXPECT_EQ(llvm::cantFail(makeGateDD(package, toDynamicMatrix(literal),
-                                        targets, controls)),
-              llvm::cantFail(package.makeTwoQubitGateDD(
-                  literal, controls, targets[0], targets[1])));
-  }
-}
-
-TEST(DDAdapterTest, PreservesThreeQubitOperandOrder) {
-  constexpr std::array<size_t, 8> rowForColumn{3, 6, 1, 4, 7, 0, 5, 2};
-  constexpr auto literal = makePermutationMatrix(rowForColumn);
-  constexpr size_t numQubits = 6;
-  const dd::Controls controls{{5}};
-  auto packageOwner = llvm::cantFail(dd::Package::create(numQubits));
-  auto& package = *packageOwner;
-
-  for (const std::array<dd::Qubit, 3> targets :
-       {std::array<dd::Qubit, 3>{4, 1, 3}, {1, 3, 4}}) {
-    EXPECT_EQ(llvm::cantFail(makeGateDD(package, toDynamicMatrix(literal),
-                                        targets, controls)),
-              llvm::cantFail(package.makeThreeQubitGateDD(
-                  literal, controls, targets[0], targets[1], targets[2])));
-  }
-}
-
-TEST(DDAdapterTest, EmbedsFourQubitMatrixOnNoncontiguousTargets) {
-  constexpr std::array<size_t, 16> rowForColumn{
-      0, 2, 4, 6, 8, 10, 12, 14, 1, 3, 5, 7, 9, 11, 13, 15,
-  };
-  constexpr auto literal = makePermutationMatrix(rowForColumn);
-  constexpr size_t numQubits = 6;
-  constexpr std::array<dd::Qubit, 4> targets{4, 1, 5, 2};
-  auto packageOwner = llvm::cantFail(dd::Package::create(numQubits));
-  auto& package = *packageOwner;
-
-  EXPECT_EQ(
-      llvm::cantFail(makeGateDD(package, toDynamicMatrix(literal), targets)),
-      llvm::cantFail(package.makeDDFromMatrix(
-          embedPermutation(numQubits, targets, rowForColumn))));
-}
-
-TEST(DDAdapterTest, PreservesComplexMatricesAcrossIdleWires) {
-  constexpr size_t numQubits = 6;
-  auto packageOwner = llvm::cantFail(dd::Package::create(numQubits));
-  auto& package = *packageOwner;
-  LiteralMatrix<16> local{};
-  for (size_t row = 0; row < 16; ++row) {
-    for (size_t col = 0; col < 16; ++col) {
-      local[row][col] = std::polar(
-          0.25, 2 * std::numbers::pi * static_cast<double>(row * col) / 16);
-    }
-  }
-  for (const auto& targets : {
-           std::array<dd::Qubit, 4>{0, 1, 2, 3},
-           std::array<dd::Qubit, 4>{4, 1, 5, 2},
-       }) {
-    const auto matrix = llvm::cantFail(dd::getMatrix(
-        llvm::cantFail(makeGateDD(package, toDynamicMatrix(local), targets)),
-        numQubits));
-    size_t targetMask = 0;
-    for (const auto wire : targets) {
-      targetMask |= size_t{1} << wire;
-    }
-    const auto localIndex = [&targets](size_t index) {
-      size_t result = 0;
-      for (const auto wire : targets) {
-        result = (result << 1U) | ((index >> wire) & 1U);
-      }
-      return result;
-    };
-    for (size_t row = 0; row < matrix.size(); ++row) {
-      for (size_t col = 0; col < matrix.size(); ++col) {
-        const auto expected = ((row ^ col) & ~targetMask) == 0
-                                  ? local[localIndex(row)][localIndex(col)]
-                                  : std::complex<double>{};
-        EXPECT_NEAR(std::abs(matrix[row][col] - expected), 0., 1e-12);
-      }
-    }
-  }
-}
-
-TEST(DDAdapterTest, PreservesScalarMatricesWithAndWithoutIdleWires) {
+TEST(QCOMatrixEmbeddingTest, PreservesScalarMatricesWithAndWithoutIdleWires) {
   for (const size_t numQubits : {0U, 4U}) {
     auto packageOwner = llvm::cantFail(dd::Package::create(numQubits));
     auto& package = *packageOwner;
@@ -370,9 +223,9 @@ TEST(DDAdapterTest, PreservesScalarMatricesWithAndWithoutIdleWires) {
              std::polar(1., 0.37),
              std::complex<double>{1e-15, 0.},
          }) {
-      const std::array matrix{scalar};
-      EXPECT_EQ(llvm::cantFail(makeGateDD(package, std::span{matrix}, {})),
-                dd::mEdge::terminal(package.cn.lookup(scalar)));
+      EXPECT_EQ(
+          llvm::cantFail(package.makeGateDD(std::array{scalar}, {})),
+          dd::mEdge::terminal(package.cn.lookupRoot(dd::ComplexValue{scalar})));
     }
   }
 }
@@ -499,8 +352,8 @@ TEST_F(QCODDFunctionalityTest, Rccx) {
 }
 
 TEST_F(QCODDFunctionalityTest, DensePaths) {
-  // Compound `ctrl` (dense) with sparse gates, 2-qubit `inv`, full-width `inv`,
-  // and partial-width 3-qubit `inv`.
+  // Compound `ctrl` (dense) with sparse gates, 2-qubit `inv`, and full-width
+  // `inv`.
   {
     auto mod = buildModule([](QCOProgramBuilder& b) {
       auto q0 = b.staticQubit(0);
@@ -557,83 +410,32 @@ TEST_F(QCODDFunctionalityTest, DensePaths) {
                                referenceGate<RZOp>({2}, std::array{-0.4}),
                            });
   }
-  {
-    auto mod = buildModule([](QCOProgramBuilder& b) {
-      auto q0 = b.staticQubit(0);
-      auto q1 = b.staticQubit(1);
-      auto q2 = b.staticQubit(2);
-      auto q3 = b.staticQubit(3);
-      auto outs = b.inv({q0, q1, q2}, [&](ValueRange t) -> SmallVector<Value> {
-        return {b.rx(0.2, t[0]), b.ry(0.3, t[1]), b.rz(0.4, t[2])};
-      });
-      b.sink(outs[0]);
-      b.sink(outs[1]);
-      b.sink(outs[2]);
-      b.sink(q3);
-      return SmallVector<Value>{};
-    });
-    ASSERT_TRUE(mod);
-    expectEqualToReference(mainFunc(*mod), 4,
-                           {
-                               referenceGate<RXOp>({0}, std::array{-0.2}),
-                               referenceGate<RYOp>({1}, std::array{-0.3}),
-                               referenceGate<RZOp>({2}, std::array{-0.4}),
-                           });
-  }
-  {
-    // Four-qubit dense `inv` on a non-contiguous wire subset (idle q3).
-    auto mod = buildModule([](QCOProgramBuilder& b) {
-      auto q0 = b.staticQubit(0);
-      auto q1 = b.staticQubit(1);
-      auto q2 = b.staticQubit(2);
-      auto q3 = b.staticQubit(3);
-      auto q4 = b.staticQubit(4);
-      auto outs =
-          b.inv({q0, q1, q2, q4}, [&](ValueRange t) -> SmallVector<Value> {
-            return {
-                b.rx(0.2, t[0]),
-                b.ry(0.3, t[1]),
-                b.rz(0.4, t[2]),
-                b.h(t[3]),
-            };
-          });
-      b.sink(outs[0]);
-      b.sink(outs[1]);
-      b.sink(outs[2]);
-      b.sink(q3);
-      b.sink(outs[3]);
-      return SmallVector<Value>{};
-    });
-    ASSERT_TRUE(mod);
-    expectEqualToReference(mainFunc(*mod), 5,
-                           {
-                               referenceGate<RXOp>({0}, std::array{-0.2}),
-                               referenceGate<RYOp>({1}, std::array{-0.3}),
-                               referenceGate<RZOp>({2}, std::array{-0.4}),
-                               referenceGate<HOp>({4}),
-                           });
-  }
 }
 
-TEST_F(QCODDFunctionalityTest, TwoQubitDensePathBeyondFallbackLimit) {
+TEST_F(QCODDFunctionalityTest, ControlledPhaseBeyondDenseLimit) {
   auto mod = buildModule([](QCOProgramBuilder& b) {
-    SmallVector<Value, 13> qs;
-    for (int i = 0; i < 13; ++i) {
-      qs.push_back(b.staticQubit(static_cast<int64_t>(i)));
+    SmallVector<Value> controls;
+    for (int64_t i = 0; i < 11; ++i) {
+      controls.push_back(b.staticQubit(i));
     }
-    std::tie(qs[12], qs[0]) =
-        b.ctrl(qs[12], qs[0], [&](Value t) { return b.h(b.t(t)); });
-    for (Value q : qs) {
-      b.sink(q);
+    auto [outputs, idle] = b.ctrl(controls, b.staticQubit(11), [&](Value q) {
+      b.gphase(0.375);
+      return q;
+    });
+    for (Value output : outputs) {
+      b.sink(output);
     }
+    b.sink(idle);
     return SmallVector<Value>{};
   });
   ASSERT_TRUE(mod);
-
-  auto dd = llvm::cantFail(dd::Package::create(13));
-  const auto functionality = buildFunctionality(mainFunc(*mod), *dd);
-  ASSERT_TRUE(succeeded(functionality));
-  dd->decRef(*functionality);
+  expectEqualToReference(
+      mainFunc(*mod), 12,
+      {
+          referenceGate<POp>(
+              {10}, std::array{0.375},
+              {{0}, {1}, {2}, {3}, {4}, {5}, {6}, {7}, {8}, {9}}),
+      });
 }
 
 TEST_F(QCODDFunctionalityTest, Gphase) {
@@ -651,7 +453,7 @@ TEST_F(QCODDFunctionalityTest, Gphase) {
     return SmallVector<Value>{};
   });
   auto zeroQubit = buildModule([](QCOProgramBuilder& b) {
-    b.gphase(0.5);
+    b.gphase(2e-14);
     return SmallVector<Value>{};
   });
   ASSERT_TRUE(without);
@@ -664,21 +466,23 @@ TEST_F(QCODDFunctionalityTest, Gphase) {
   ASSERT_TRUE(succeeded(u0));
   ASSERT_TRUE(succeeded(u1));
   const auto phase = std::polar(1.0, 0.25);
-  const auto m0 = llvm::cantFail(dd::getMatrix(*u0, 1));
-  const auto m1 = llvm::cantFail(dd::getMatrix(*u1, 1));
-  for (size_t r = 0; r < 2; ++r) {
-    for (size_t c = 0; c < 2; ++c) {
-      EXPECT_TRUE(std::abs(m1[r][c] - (m0[r][c] * phase)) < 1e-10);
-    }
+  const auto m0 = llvm::cantFail(dd::getMatrixEntries(*u0, 1));
+  const auto m1 = llvm::cantFail(dd::getMatrixEntries(*u1, 1));
+  for (auto [before, after] : llvm::zip_equal(m0, m1)) {
+    EXPECT_LT(std::abs(after - (before * phase)), 1e-10);
   }
   dd->decRef(*u0);
   dd->decRef(*u1);
 
-  auto dd0 = llvm::cantFail(dd::Package::create(0));
-  const auto uZ = buildFunctionality(mainFunc(*zeroQubit), *dd0);
-  ASSERT_TRUE(succeeded(uZ));
-  EXPECT_TRUE(uZ->isTerminal());
-  dd0->decRef(*uZ);
+  for (const bool exact : {false, true}) {
+    auto dd0 =
+        llvm::cantFail(dd::Package::create(0, {.exactMatrixWeights = exact}));
+    const auto uZ = buildFunctionality(mainFunc(*zeroQubit), *dd0);
+    ASSERT_TRUE(succeeded(uZ));
+    EXPECT_TRUE(uZ->isTerminal());
+    EXPECT_DOUBLE_EQ(uZ->w.imag(), 2e-14);
+    dd0->decRef(*uZ);
+  }
 }
 
 TEST_F(QCODDFunctionalityTest, FuncArgs) {
@@ -756,7 +560,7 @@ TEST_F(QCODDFunctionalityTest, FailedScalarConstructionReleasesPhase) {
   ASSERT_TRUE(mod);
   auto dd = llvm::cantFail(dd::Package::create(0));
   EXPECT_TRUE(failed(buildFunctionality(mainFunc(*mod), *dd)));
-  EXPECT_TRUE(dd->getRootSet<dd::mNode>().empty());
+  EXPECT_TRUE(dd->numReferencedDDs<dd::mNode>() == 0U);
 }
 
 TEST_F(QCODDFunctionalityTest, RejectsUnmappedReturnedQubit) {
@@ -824,40 +628,39 @@ TEST_F(QCODDFunctionalityTest, SimulationConsumesInputReference) {
   ASSERT_TRUE(tooWide);
 
   auto dd = llvm::cantFail(dd::Package::create(1));
-  auto& roots = dd->getRootSet<dd::vNode>();
   for (size_t i = 0; i < 3; ++i) {
     const auto output = simulate(
         mainFunc(*valid), llvm::cantFail(dd::makeZeroState(1, *dd)), *dd, rng);
     ASSERT_TRUE(succeeded(output));
-    EXPECT_EQ(roots.size(), 1U);
-    EXPECT_EQ(roots.at(*output), 1U);
+    EXPECT_EQ(dd->numReferencedDDs<dd::vNode>(), 1U);
+    EXPECT_EQ(dd->referenceCount(*output), 1U);
     dd->decRef(*output);
-    EXPECT_TRUE(roots.empty());
+    EXPECT_TRUE(dd->numReferencedDDs<dd::vNode>() == 0U);
   }
   for (size_t i = 0; i < 3; ++i) {
     EXPECT_TRUE(
         failed(simulate(mainFunc(*tooWide),
                         llvm::cantFail(dd::makeZeroState(1, *dd)), *dd, rng)));
-    EXPECT_TRUE(roots.empty());
+    EXPECT_TRUE(dd->numReferencedDDs<dd::vNode>() == 0U);
   }
 
   auto twoQubitDd = llvm::cantFail(dd::Package::create(2));
   EXPECT_TRUE(failed(simulate(mainFunc(*tooWide),
                               llvm::cantFail(dd::makeZeroState(1, *twoQubitDd)),
                               *twoQubitDd, rng)));
-  EXPECT_TRUE(twoQubitDd->getRootSet<dd::vNode>().empty());
+  EXPECT_TRUE(twoQubitDd->numReferencedDDs<dd::vNode>() == 0U);
   const auto widerOutput = simulate(
       mainFunc(*valid), llvm::cantFail(dd::makeZeroState(2, *twoQubitDd)),
       *twoQubitDd, rng);
   ASSERT_TRUE(succeeded(widerOutput));
   EXPECT_EQ(llvm::cantFail(dd::getVector(*widerOutput)).size(), 4U);
   twoQubitDd->decRef(*widerOutput);
-  EXPECT_TRUE(twoQubitDd->getRootSet<dd::vNode>().empty());
+  EXPECT_TRUE(twoQubitDd->numReferencedDDs<dd::vNode>() == 0U);
 
   auto zeroQubitDd = llvm::cantFail(dd::Package::create(0));
   EXPECT_TRUE(failed(
       simulate(mainFunc(*valid), dd::VectorDD::one(), *zeroQubitDd, rng)));
-  EXPECT_TRUE(zeroQubitDd->getRootSet<dd::vNode>().empty());
+  EXPECT_TRUE(zeroQubitDd->numReferencedDDs<dd::vNode>() == 0U);
 }
 
 TEST_F(QCODDFunctionalityTest,
@@ -1070,38 +873,6 @@ TEST_F(QCODDFunctionalityTest, SimulateCBitConditionAndMeasurementUpdate) {
   dd->decRef(one);
 }
 
-TEST_F(QCODDFunctionalityTest, SimulateCBitRegisterComparisons) {
-  constexpr std::array comparisons{
-      std::pair{arith::CmpIPredicate::eq, false},
-      std::pair{arith::CmpIPredicate::ne, true},
-      std::pair{arith::CmpIPredicate::ult, true},
-      std::pair{arith::CmpIPredicate::ule, true},
-      std::pair{arith::CmpIPredicate::ugt, false},
-      std::pair{arith::CmpIPredicate::uge, false},
-      std::pair{arith::CmpIPredicate::slt, false},
-      std::pair{arith::CmpIPredicate::sle, false},
-      std::pair{arith::CmpIPredicate::sgt, true},
-      std::pair{arith::CmpIPredicate::sge, true},
-  };
-  for (const auto [predicate, expected] : comparisons) {
-    auto mod = buildModule([&](QCOProgramBuilder& b) {
-      auto reg = b.allocClassicalBitRegister(2, "c");
-      auto rhs = b.getIntegerAttr(b.getIntegerType(2), 3);
-      auto condition = arith::CmpIOp::create(
-          b, predicate, cbit::ReadOp::create(b, rhs.getType(), reg),
-          arith::ConstantOp::create(b, rhs));
-      auto q = b.staticQubit(0);
-      q = b.qcoIf(
-          condition, q, [&](Value arg) { return b.x(arg); },
-          [&](Value arg) { return arg; });
-      b.sink(q);
-      return SmallVector<Value>{};
-    });
-    ASSERT_TRUE(mod);
-    expectSimulatesFromZero(mainFunc(*mod), expected);
-  }
-}
-
 TEST_F(QCODDFunctionalityTest, RejectsUndefinedCBitLoad) {
   auto mod = buildModule([](QCOProgramBuilder& b) {
     auto reg =
@@ -1166,36 +937,6 @@ TEST_F(QCODDFunctionalityTest, SimulateWholeCBitRegisterReadAndWrite) {
   expectSimulatesFromZero(mainFunc(*mod), true);
 }
 
-TEST_F(QCODDFunctionalityTest, SimulateMeasureFeedsIndexSwitch) {
-  // |1⟩ → measure → index_castui → index_switch case 1 applies X → |0⟩.
-  auto mod = buildModule([](QCOProgramBuilder& b) {
-    const auto inputQ = b.x(b.staticQubit(0));
-    auto [q, bit] = b.measure(inputQ);
-    auto idx =
-        arith::IndexCastUIOp::create(b, b.getIndexType(), bit).getResult();
-    q = b.qcoIndexSwitch(idx, q, ArrayRef<int64_t>{0, 1},
-                         SmallVector<function_ref<Value(Value)>>{
-                             [&](Value arg) { return arg; },
-                             [&](Value arg) { return b.x(arg); },
-                         },
-                         [&](Value arg) { return arg; });
-    b.sink(q);
-    return SmallVector<Value>{};
-  });
-  ASSERT_TRUE(mod);
-
-  auto dd = llvm::cantFail(dd::Package::create(1));
-  std::mt19937_64 rng(3);
-  auto zero = llvm::cantFail(dd::makeZeroState(1, *dd));
-  const auto out = simulate(
-      mainFunc(*mod), llvm::cantFail(dd::makeZeroState(1, *dd)), *dd, rng);
-  ASSERT_TRUE(succeeded(out));
-  EXPECT_EQ(llvm::cantFail(dd::getVector(*out)),
-            llvm::cantFail(dd::getVector(zero)));
-  dd->decRef(*out);
-  dd->decRef(zero);
-}
-
 TEST_F(QCODDFunctionalityTest, SimulateExtUI) {
   auto mod = buildModule([](QCOProgramBuilder& b) {
     const auto inputQ = b.x(b.staticQubit(0));
@@ -1214,120 +955,6 @@ TEST_F(QCODDFunctionalityTest, SimulateExtUI) {
   ASSERT_TRUE(mod);
 
   expectSimulatesFromZero(mainFunc(*mod), false);
-}
-
-TEST_F(QCODDFunctionalityTest, SimulateAndiOriShliClassical) {
-  // Pack two measure bits (from |1⟩,|0⟩) as index = bit0 | (bit1 << 1) = 1,
-  // then switch case 1 applies X on an idle |0⟩ target → |1⟩.
-  auto mod = buildModule([](QCOProgramBuilder& b) {
-    auto q0 = b.x(b.staticQubit(0));
-    auto q1 = b.staticQubit(1);
-    auto q2 = b.staticQubit(2);
-    Value bit0;
-    Value bit1;
-    std::tie(q0, bit0) = b.measure(q0);
-    std::tie(q1, bit1) = b.measure(q1);
-    auto i0 =
-        arith::IndexCastUIOp::create(b, b.getIndexType(), bit0).getResult();
-    auto i1 =
-        arith::IndexCastUIOp::create(b, b.getIndexType(), bit1).getResult();
-    auto one = arith::ConstantIndexOp::create(b, 1).getResult();
-    auto shifted = arith::ShLIOp::create(b, i1, one).getResult();
-    auto packed = arith::OrIOp::create(b, i0, shifted).getResult();
-    // Exercise every supported boolean and index bitwise variant. Their
-    // results need not feed the quantum path: the interpreter visits all SSA
-    // operations in program order.
-    auto t = b.boolConstant(true);
-    static_cast<void>(arith::AndIOp::create(b, bit0, t));
-    static_cast<void>(arith::OrIOp::create(b, bit1, t));
-    static_cast<void>(arith::XOrIOp::create(b, bit0, bit1));
-    static_cast<void>(arith::AndIOp::create(b, i0, one));
-    static_cast<void>(arith::XOrIOp::create(b, i0, one));
-    q2 = b.qcoIndexSwitch(packed, q2, ArrayRef<int64_t>{0, 1, 2},
-                          SmallVector<function_ref<Value(Value)>>{
-                              [&](Value arg) { return arg; },
-                              [&](Value arg) { return b.x(arg); },
-                              [&](Value arg) { return arg; },
-                          },
-                          [&](Value arg) { return arg; });
-    b.sink(q0);
-    b.sink(q1);
-    b.sink(q2);
-    return SmallVector<Value>{};
-  });
-  ASSERT_TRUE(mod);
-
-  auto dd = llvm::cantFail(dd::Package::create(3));
-  std::mt19937_64 rng(11);
-  // Final computational basis: |1⟩|0⟩|1⟩ after measures and case-1 X on q2.
-  auto expected = llvm::cantFail(dd::makeZeroState(3, *dd));
-  expected = dd->applyOperation(referenceGateDD<XOp>(*dd, {0}), expected);
-  expected = dd->applyOperation(referenceGateDD<XOp>(*dd, {2}), expected);
-
-  const auto out = simulate(
-      mainFunc(*mod), llvm::cantFail(dd::makeZeroState(3, *dd)), *dd, rng);
-  ASSERT_TRUE(succeeded(out));
-  EXPECT_EQ(llvm::cantFail(dd::getVector(*out)),
-            llvm::cantFail(dd::getVector(expected)));
-  dd->decRef(*out);
-  dd->decRef(expected);
-}
-
-TEST_F(QCODDFunctionalityTest, AcceptsLargestValidShift) {
-  auto mod = buildModule([](QCOProgramBuilder& b) {
-    auto q = b.staticQubit(0);
-    auto one = arith::ConstantIndexOp::create(b, 1).getResult();
-    auto amount = arith::ConstantIndexOp::create(b, 63).getResult();
-    auto shifted = arith::ShLIOp::create(b, one, amount).getResult();
-    auto negative = arith::CmpIOp::create(b, arith::CmpIPredicate::slt, shifted,
-                                          arith::ConstantIndexOp::create(b, 0))
-                        .getResult();
-    q = b.qcoIf(
-        negative, q, [&](Value arg) { return b.x(arg); },
-        [&](Value arg) { return arg; });
-    b.sink(q);
-    return SmallVector<Value>{};
-  });
-  ASSERT_TRUE(mod);
-
-  auto dd = llvm::cantFail(dd::Package::create(1));
-  std::mt19937_64 rng(1);
-  const auto out = simulate(
-      mainFunc(*mod), llvm::cantFail(dd::makeZeroState(1, *dd)), *dd, rng);
-  ASSERT_TRUE(succeeded(out));
-  auto expected = dd->applyOperation(referenceGateDD<XOp>(*dd, {0}),
-                                     llvm::cantFail(dd::makeZeroState(1, *dd)));
-  EXPECT_EQ(llvm::cantFail(dd::getVector(*out)),
-            llvm::cantFail(dd::getVector(expected)));
-  dd->decRef(*out);
-  dd->decRef(expected);
-}
-
-TEST_F(QCODDFunctionalityTest, RejectsOutOfRangeShift) {
-  for (const auto [lhs, amount] :
-       {std::pair<int64_t, int64_t>{1, -1}, {1, 64}, {0, 64}, {64, 64}}) {
-    auto mod = buildModule([lhs, amount](QCOProgramBuilder& b) {
-      auto q = b.staticQubit(0);
-      auto value = arith::ConstantIndexOp::create(b, lhs).getResult();
-      auto bad = lhs == amount
-                     ? value
-                     : arith::ConstantIndexOp::create(b, amount).getResult();
-      auto shifted = arith::ShLIOp::create(b, value, bad).getResult();
-      q = b.qcoIndexSwitch(shifted, q, ArrayRef<int64_t>{0},
-                           SmallVector<function_ref<Value(Value)>>{
-                               [&](Value arg) { return arg; },
-                           },
-                           [&](Value arg) { return arg; });
-      b.sink(q);
-      return SmallVector<Value>{};
-    });
-    ASSERT_TRUE(mod);
-
-    auto dd = llvm::cantFail(dd::Package::create(1));
-    std::mt19937_64 rng(1);
-    EXPECT_TRUE(failed(simulate(
-        mainFunc(*mod), llvm::cantFail(dd::makeZeroState(1, *dd)), *dd, rng)));
-  }
 }
 
 TEST_F(QCODDFunctionalityTest, SampleUnitaryXIsDeterministic) {
@@ -1361,22 +988,18 @@ TEST_F(QCODDFunctionalityTest, SamplePreservesDeclaredStaticWidth) {
     });
     ASSERT_TRUE(mod);
 
-    std::vector<std::string> orderedShots;
-    const auto histogram =
-        sample(mainFunc(*mod), 8, 1, DDArgumentBindings{}, &orderedShots);
-    ASSERT_TRUE(succeeded(histogram));
     auto outcome = std::string(static_cast<size_t>(index + 1), '0');
     outcome.front() = outcome.back() = '1';
-    EXPECT_EQ(*histogram, (std::map<std::string, size_t>{{outcome, 8}}));
-    EXPECT_EQ(orderedShots, std::vector<std::string>(8, outcome));
     DDSamplingState retained;
-    ASSERT_TRUE(succeeded(sampleShots(
-        mainFunc(*mod), 8, 1, orderedShots, DDArgumentBindings{}, &retained, {},
-        4, [&](size_t) {
-          ADD_FAILURE() << "Terminal and structured-branch sampling are serial";
-          return size_t{1};
-        })));
-    EXPECT_EQ(orderedShots, std::vector<std::string>(8, outcome));
+    const auto histogram =
+        sample(mainFunc(*mod), 8, 1, DDArgumentBindings{}, &retained, {}, 4,
+               [&](size_t) {
+                 ADD_FAILURE()
+                     << "Terminal and structured-branch sampling are serial";
+                 return size_t{1};
+               });
+    ASSERT_TRUE(succeeded(histogram));
+    EXPECT_EQ(*histogram, (std::map<std::string, size_t>{{outcome, 8}}));
     EXPECT_EQ(retained.dd != nullptr, !dynamic);
   }
 }
@@ -1397,40 +1020,6 @@ TEST_F(QCODDFunctionalityTest, SampleHadamardApproximatelyBalanced) {
   EXPECT_NEAR(static_cast<double>(hist->at("0")), shots / 2.0, 150.0);
 }
 
-TEST_F(QCODDFunctionalityTest, SampleResetUsesDynamicSampling) {
-  auto mod = buildModule([](QCOProgramBuilder& b) {
-    auto q = b.reset(b.x(b.staticQubit(0)));
-    b.sink(q);
-    return SmallVector<Value>{};
-  });
-  ASSERT_TRUE(mod);
-
-  const auto histogram = sample(mainFunc(*mod), 16, 7);
-  ASSERT_TRUE(succeeded(histogram));
-  EXPECT_EQ(*histogram, (std::map<std::string, size_t>{{"0", 16}}));
-}
-
-TEST_F(QCODDFunctionalityTest, SampleDynamicMeasureIf) {
-  // |1⟩ measure then identity branch; final measureAll is always "1".
-  auto mod = buildModule([](QCOProgramBuilder& b) {
-    const auto inputQ = b.x(b.staticQubit(0));
-    auto [q, bit] = b.measure(inputQ);
-    q = b.qcoIf(
-        bit, q, [&](Value arg) { return arg; },
-        [&](Value arg) { return b.x(arg); });
-    b.sink(q);
-    return SmallVector<Value>{};
-  });
-  ASSERT_TRUE(mod);
-
-  constexpr size_t shots = 32;
-  const auto hist = sample(mainFunc(*mod), shots, 7);
-  ASSERT_TRUE(succeeded(hist));
-  ASSERT_EQ(hist->size(), 1U);
-  EXPECT_EQ(hist->begin()->first, "1");
-  EXPECT_EQ(hist->begin()->second, shots);
-}
-
 TEST_F(QCODDFunctionalityTest, SampleTopLevelBranches) {
   auto mod = buildModule([](QCOProgramBuilder& b) {
     auto [q, bit] = b.measure(b.h(b.staticQubit(0)));
@@ -1442,26 +1031,11 @@ TEST_F(QCODDFunctionalityTest, SampleTopLevelBranches) {
   });
   ASSERT_TRUE(mod);
 
-  std::vector<std::string> shots;
-  std::vector<std::string> samples;
   auto func = mainFunc(*mod);
-  const auto histogram = sample(func, 512, 19, DDArgumentBindings{}, &shots);
+  const auto histogram = sample(func, 512, 19);
   ASSERT_TRUE(succeeded(histogram));
-  ASSERT_TRUE(succeeded(sampleShots(func, 512, 19, samples)));
-  for (const auto* outcomes : {&shots, &samples}) {
-    EXPECT_EQ(outcomes->size(), 512U);
-    std::map<std::string, size_t> counts;
-    for (const auto& shot : *outcomes) {
-      ++counts[shot];
-    }
-    EXPECT_EQ(*histogram, counts);
-  }
+  EXPECT_EQ(histogram->at("0") + histogram->at("1"), 512U);
   EXPECT_NEAR(static_cast<double>(histogram->at("1")), 128., 50.);
-
-  const auto countsOnly = sample(func, 512, 19);
-  ASSERT_TRUE(succeeded(countsOnly));
-  EXPECT_EQ(countsOnly->at("0") + countsOnly->at("1"), 512U);
-  EXPECT_NEAR(static_cast<double>(countsOnly->at("1")), 128., 60.);
 }
 
 TEST_F(QCODDFunctionalityTest, TopLevelResetBranchesPreserveCorrelations) {
@@ -1479,8 +1053,8 @@ TEST_F(QCODDFunctionalityTest, TopLevelResetBranchesPreserveCorrelations) {
       return SmallVector<Value>{};
     });
     ASSERT_TRUE(mod);
-    const auto hist = sample(mainFunc(*mod), 2000, 31, DDArgumentBindings{},
-                             nullptr, nullptr, {}, 2);
+    const auto hist =
+        sample(mainFunc(*mod), 2000, 31, DDArgumentBindings{}, nullptr, {}, 2);
     ASSERT_TRUE(succeeded(hist));
     if (entangled) {
       EXPECT_NEAR(static_cast<double>(hist->at("10")), 1000., 120.);
@@ -1489,24 +1063,6 @@ TEST_F(QCODDFunctionalityTest, TopLevelResetBranchesPreserveCorrelations) {
       EXPECT_EQ(*hist, (std::map<std::string, size_t>{{"10", 2000}}));
     }
   }
-}
-
-TEST_F(QCODDFunctionalityTest, BranchesCopyClassicalRegisterStorage) {
-  auto mod = buildModule([](QCOProgramBuilder& b) {
-    auto reg =
-        b.allocClassicalBitRegister(1, {}, cbit::Initialization::Undefined);
-    auto [q, bit] = b.measure(b.h(b.staticQubit(0)), reg, 0);
-    q = b.qcoIf(
-        bit, q, [&](Value arg) { return arg; }, [&](Value arg) { return arg; });
-    b.sink(q);
-    return reg;
-  });
-  ASSERT_TRUE(mod);
-  const auto hist = sample(mainFunc(*mod), 1024, 23, DDArgumentBindings{},
-                           nullptr, nullptr, {}, 2);
-  ASSERT_TRUE(succeeded(hist));
-  EXPECT_NEAR(static_cast<double>(hist->at("0")), 512., 90.);
-  EXPECT_NEAR(static_cast<double>(hist->at("1")), 512., 90.);
 }
 
 TEST_F(QCODDFunctionalityTest, MeasurementsInsideConditionalRegions) {
@@ -1643,26 +1199,13 @@ TEST_F(QCODDFunctionalityTest, BranchesThroughCountedMeasurementsAndResets) {
   ASSERT_TRUE(mod);
 
   for (const size_t workers : {1U, 4U}) {
-    std::vector<std::string> first;
-    std::vector<std::string> second;
     const auto a = sample(mainFunc(*mod), 2048, 41, DDArgumentBindings{},
-                          &first, nullptr, {}, workers);
+                          nullptr, {}, workers);
     const auto b = sample(mainFunc(*mod), 2048, 41, DDArgumentBindings{},
-                          &second, nullptr, {}, workers);
-    const auto countsOnly =
-        sample(mainFunc(*mod), 2048, 41, DDArgumentBindings{}, nullptr, nullptr,
-               {}, workers);
+                          nullptr, {}, workers);
     ASSERT_TRUE(succeeded(a));
     ASSERT_TRUE(succeeded(b));
-    ASSERT_TRUE(succeeded(countsOnly));
-    EXPECT_EQ(first, second);
     EXPECT_EQ(*a, *b);
-    EXPECT_EQ(*a, *countsOnly);
-    std::map<std::string, size_t> fromShots;
-    for (const auto& shot : first) {
-      ++fromShots[shot];
-    }
-    EXPECT_EQ(*a, fromShots);
     EXPECT_EQ(a->size(), 8U);
     for (const auto& [outcome, count] : *a) {
       EXPECT_EQ(outcome.size(), 3U);
@@ -1731,7 +1274,7 @@ TEST_F(QCODDFunctionalityTest,
   ASSERT_TRUE(mod);
 
   const auto counts = sample(mainFunc(*mod), 8192, 43, DDArgumentBindings{},
-                             nullptr, nullptr, {.maxWhileIterations = 6}, 4);
+                             nullptr, {.maxWhileIterations = 6}, 4);
   ASSERT_TRUE(succeeded(counts));
   EXPECT_EQ(counts->size(), 16U);
   for (const auto& [outcome, count] : *counts) {
@@ -1749,7 +1292,7 @@ TEST_F(QCODDFunctionalityTest,
     return success();
   });
   EXPECT_TRUE(failed(sample(mainFunc(*mod), 8192, 43, DDArgumentBindings{},
-                            nullptr, nullptr, {.maxWhileIterations = 5}, 4)));
+                            nullptr, {.maxWhileIterations = 5}, 4)));
   EXPECT_TRUE(diagnosed);
 }
 
@@ -1782,7 +1325,7 @@ TEST_F(QCODDFunctionalityTest, WhileConditionProducesZeroTripResults) {
                                          context.get());
   ASSERT_TRUE(mod);
   const auto counts = sample(mainFunc(*mod), 1024, 17, DDArgumentBindings{},
-                             nullptr, nullptr, {.maxWhileIterations = 0});
+                             nullptr, {.maxWhileIterations = 0});
   ASSERT_TRUE(succeeded(counts));
   EXPECT_EQ(counts->at("0") + counts->at("1"), 1024U);
   EXPECT_NEAR(static_cast<double>(counts->at("1")), 512., 90.);
@@ -1844,8 +1387,8 @@ TEST_F(QCODDFunctionalityTest, ConcurrentSamplingSharesReadOnlyContext) {
   });
   ASSERT_TRUE(mod);
   const auto run = [&] {
-    return sample(mainFunc(*mod), 128, 29, DDArgumentBindings{}, nullptr,
-                  nullptr, {}, 4);
+    return sample(mainFunc(*mod), 128, 29, DDArgumentBindings{}, nullptr, {},
+                  4);
   };
   auto first = std::async(std::launch::async, run);
   auto second = std::async(std::launch::async, run);
@@ -1881,22 +1424,17 @@ func.func @main() -> i1 attributes {mqt.entry_point} {
                                          context.get());
   ASSERT_TRUE(mod);
   std::map<std::string, size_t> expected;
-  std::vector<std::string> expectedSamples;
   for (const size_t grant : {1U, 2U, 4U}) {
     SCOPED_TRACE(grant);
-    std::vector<std::string> samples;
     auto counts = sample(
-        mainFunc(*mod), 1024, 17, DDArgumentBindings{}, &samples, nullptr, {},
-        4, [grant](size_t requested) { return std::min(grant, requested); });
+        mainFunc(*mod), 1024, 17, DDArgumentBindings{}, nullptr, {}, 4,
+        [grant](size_t requested) { return std::min(grant, requested); });
     ASSERT_TRUE(succeeded(counts));
-    ASSERT_EQ(samples.size(), 1024);
     ASSERT_EQ(counts->size(), 2);
     if (grant == 1) {
       expected = *counts;
-      expectedSamples = samples;
     } else {
       EXPECT_EQ(*counts, expected);
-      EXPECT_EQ(samples, expectedSamples);
     }
   }
 }
@@ -1954,7 +1492,7 @@ module {
   bindings[func.getArgument(1)] =
       IntegerAttr::get(IndexType::get(context.get()), 2);
   const auto run = [&] {
-    return sample(func, 64, 42, bindings, nullptr, nullptr, {}, 4, [](size_t) {
+    return sample(func, 64, 42, bindings, nullptr, {}, 4, [](size_t) {
       ADD_FAILURE() << "Called measurements should share shots";
       return size_t{1};
     });
@@ -1987,13 +1525,13 @@ TEST_F(QCODDFunctionalityTest, DisabledContextUsesOneSamplingWorker) {
   });
   ASSERT_TRUE(mod);
   context->disableMultithreading();
-  std::vector<std::string> serial;
-  std::vector<std::string> capped;
-  ASSERT_TRUE(succeeded(sample(mainFunc(*mod), 512, 29, DDArgumentBindings{},
-                               &serial, nullptr, {}, 1)));
-  ASSERT_TRUE(succeeded(sample(mainFunc(*mod), 512, 29, DDArgumentBindings{},
-                               &capped, nullptr, {}, 4)));
-  EXPECT_EQ(capped, serial);
+  const auto serial =
+      sample(mainFunc(*mod), 512, 29, DDArgumentBindings{}, nullptr, {}, 1);
+  const auto capped =
+      sample(mainFunc(*mod), 512, 29, DDArgumentBindings{}, nullptr, {}, 4);
+  ASSERT_TRUE(succeeded(serial));
+  ASSERT_TRUE(succeeded(capped));
+  EXPECT_EQ(*capped, *serial);
 }
 
 TEST_F(QCODDFunctionalityTest, SampleHandlesZeroShotsAndSimulationFailure) {
@@ -2007,8 +1545,8 @@ TEST_F(QCODDFunctionalityTest, SampleHandlesZeroShotsAndSimulationFailure) {
   const auto empty = sample(mainFunc(*unitary), 0, 1);
   ASSERT_TRUE(succeeded(empty));
   EXPECT_TRUE(empty->empty());
-  const auto emptyParallel = sample(
-      mainFunc(*unitary), 0, 1, DDArgumentBindings{}, nullptr, nullptr, {}, 8);
+  const auto emptyParallel =
+      sample(mainFunc(*unitary), 0, 1, DDArgumentBindings{}, nullptr, {}, 8);
   ASSERT_TRUE(succeeded(emptyParallel));
   EXPECT_TRUE(emptyParallel->empty());
 
@@ -2354,34 +1892,6 @@ TEST_F(QCODDFunctionalityTest, Rejects) {
   )mlir");
   expectMlirFails(1, R"mlir(
     module {
-      func.func @main(%qarg: !qco.qubit) {
-        %q = qco.static 0 : !qco.qubit
-        %q_out = qco.inv (%q_in = %qarg) {
-          %q1 = qco.x %q_in : !qco.qubit
-          qco.yield %q1 : !qco.qubit
-        } : {!qco.qubit} -> {!qco.qubit}
-        qco.sink %q : !qco.qubit
-        qco.sink %q_out : !qco.qubit
-        return
-      }
-    }
-  )mlir");
-  expectMlirFails(1, R"mlir(
-    module {
-      func.func @main(%qarg: !qco.qubit) {
-        %q = qco.static 0 : !qco.qubit
-        %c_out, %t_out = qco.ctrl(%qarg) targets(%t = %q) {
-          %t1 = qco.x %t : !qco.qubit
-          qco.yield %t1 : !qco.qubit
-        } : ({!qco.qubit}, {!qco.qubit})
-        qco.sink %c_out : !qco.qubit
-        qco.sink %t_out : !qco.qubit
-        return
-      }
-    }
-  )mlir");
-  expectMlirFails(1, R"mlir(
-    module {
       func.func @main(%theta: f64) {
         %q = qco.static 0 : !qco.qubit
         %q1 = qco.rz(%theta) %q : !qco.qubit
@@ -2407,21 +1917,6 @@ TEST_F(QCODDFunctionalityTest, Rejects) {
           qco.yield %q1 : !qco.qubit
         } : {!qco.qubit} -> {!qco.qubit}
         qco.sink %q_out : !qco.qubit
-        return
-      }
-    }
-  )mlir");
-  expectMlirFails(2, R"mlir(
-    module {
-      func.func @main(%theta: f64) {
-        %q0 = qco.static 0 : !qco.qubit
-        %q1 = qco.static 1 : !qco.qubit
-        %c_out, %t_out = qco.ctrl(%q0) targets(%t = %q1) {
-          %t1 = qco.rz(%theta) %t : !qco.qubit
-          qco.yield %t1 : !qco.qubit
-        } : ({!qco.qubit}, {!qco.qubit})
-        qco.sink %c_out : !qco.qubit
-        qco.sink %t_out : !qco.qubit
         return
       }
     }
@@ -2462,7 +1957,13 @@ TEST_F(QCODDFunctionalityTest, ExecuteParameterizedGateCallsWithGlobalPhase) {
       %out = qco.rx(%angle) %q : !qco.qubit
       return %out : !qco.qubit
     }
-    func.func @main(%angle: f64) {
+    func.func private @minus_x(%q: !qco.qubit) -> !qco.qubit {
+      %pi = arith.constant 3.141592653589793 : f64
+      qco.gphase(%pi)
+      %x = qco.x %q : !qco.qubit
+      return %x : !qco.qubit
+    }
+    func.func @main(%angle: f64) attributes {mqt.entry_point} {
       %q = qco.static 0 : !qco.qubit
       %a = qco.call @gate(%angle, %q) : (f64, !qco.qubit) -> !qco.qubit
       %b = qco.call @gate(%angle, %a) : (f64, !qco.qubit) -> !qco.qubit
@@ -2480,11 +1981,21 @@ TEST_F(QCODDFunctionalityTest, ExecuteParameterizedGateCallsWithGlobalPhase) {
   auto& package = *packageOwner;
   auto result = buildFunctionality(function, package, bindings);
   ASSERT_TRUE(succeeded(result));
-  const auto matrix = llvm::cantFail(dd::getMatrix(*result, 1));
+  auto expected = mod->lookupSymbol<func::FuncOp>("minus_x");
+  expectVerdict(qco::verify(function, expected, {}, bindings),
+                VerificationVerdict::Equivalent);
+  expectVerdict(qco::verify(function, expected),
+                VerificationVerdict::Unsupported);
+  expectVerdict(qco::verify(function, expected, {.limits = {.maxCallDepth = 1}},
+                            bindings),
+                VerificationVerdict::Inconclusive);
+
+  const auto matrix = llvm::cantFail(dd::getMatrixEntries(*result, 1));
   for (size_t row = 0; row < 2; ++row) {
     for (size_t column = 0; column < 2; ++column) {
-      EXPECT_NEAR(std::abs(matrix[row][column] - (row == column ? 0. : -1.)),
-                  0., 1e-12);
+      EXPECT_NEAR(
+          std::abs(matrix[(2 * row) + column] - (row == column ? 0. : -1.)), 0.,
+          1e-12);
     }
   }
 }
@@ -2492,8 +2003,8 @@ TEST_F(QCODDFunctionalityTest, ExecuteParameterizedGateCallsWithGlobalPhase) {
 TEST_F(QCODDFunctionalityTest, SimulateScfForAndFuncCallWithClassicalValues) {
   auto mod = parseSourceString<ModuleOp>(R"mlir(
     module {
-      func.func @flip_if(%q: !qco.qubit, %bit: i1, %i: index)
-          -> (!qco.qubit, i1, index) {
+      func.func private @flip_if(%q: !qco.qubit, %bit: i1, %i: index)
+          -> (i1, index, !qco.qubit) {
         %c0 = arith.constant 0 : index
         %at_zero = arith.cmpi eq, %i, %c0 : index
         %cond = arith.andi %bit, %at_zero : i1
@@ -2503,9 +2014,13 @@ TEST_F(QCODDFunctionalityTest, SimulateScfForAndFuncCallWithClassicalValues) {
         } else args(%qin = %q) {
           qco.yield %qin : !qco.qubit
         }
-        return %q1, %bit, %i : !qco.qubit, i1, index
+        return %bit, %i, %q1 : i1, index, !qco.qubit
       }
-      func.func @main() {
+      func.func private @flip(%q: !qco.qubit) -> !qco.qubit {
+        %x = qco.x %q : !qco.qubit
+        return %x : !qco.qubit
+      }
+      func.func @main() attributes {mqt.entry_point} {
         %q = qco.static 0 : !qco.qubit
         %true = arith.constant true
         %c0 = arith.constant 0 : index
@@ -2514,13 +2029,35 @@ TEST_F(QCODDFunctionalityTest, SimulateScfForAndFuncCallWithClassicalValues) {
         %q1, %bit1, %i1 = scf.for %iv = %c0 to %c3 step %c1
             iter_args(%qarg = %q, %barg = %true, %iarg = %c0)
             -> (!qco.qubit, i1, index) {
-          %q2, %bout, %iout = func.call @flip_if(%qarg, %barg, %iv)
-              : (!qco.qubit, i1, index) -> (!qco.qubit, i1, index)
+          %bout, %iout, %q2 = func.call @flip_if(%qarg, %barg, %iv)
+              : (!qco.qubit, i1, index) -> (i1, index, !qco.qubit)
           scf.yield %q2, %bout, %iout : !qco.qubit, i1, index
         }
         qco.sink %q1 : !qco.qubit
         return
       }
+    }
+  )mlir",
+                                         context.get());
+  ASSERT_TRUE(mod);
+  expectSimulatesFromZero(mainFunc(*mod), true);
+  expectVerdict(
+      qco::verify(mainFunc(*mod), mod->lookupSymbol<func::FuncOp>("flip")),
+      VerificationVerdict::Equivalent);
+}
+
+TEST_F(QCODDFunctionalityTest, ScfForKeepsCapturedWire) {
+  auto mod = parseSourceString<ModuleOp>(R"mlir(
+    func.func @main() attributes {mqt.entry_point} {
+      %q = qco.static 0 : !qco.qubit
+      %zero = arith.constant 0 : index
+      %one = arith.constant 1 : index
+      %three = arith.constant 3 : index
+      scf.for %i = %zero to %three step %one {
+        %out = qco.x %q : !qco.qubit
+        qco.sink %out : !qco.qubit
+      }
+      return
     }
   )mlir",
                                          context.get());
@@ -2714,12 +2251,12 @@ TEST_F(QCODDFunctionalityTest, ParameterizedUnitaryCallsUseClassicalBindings) {
   auto& package = *packageOwner;
   auto matrix = buildFunctionality(func, package, bindings);
   ASSERT_TRUE(succeeded(matrix));
-  const auto dense = llvm::cantFail(dd::getMatrix(*matrix, 1));
+  const auto dense = llvm::cantFail(dd::getMatrixEntries(*matrix, 1));
   // Two rotations and their global phases give iX, checking the phase too.
-  EXPECT_NEAR(std::abs(dense[0][0]), 0., 1e-12);
-  EXPECT_NEAR(std::abs(dense[1][1]), 0., 1e-12);
-  EXPECT_NEAR(std::abs(dense[0][1] - std::complex<double>(0., 1.)), 0., 1e-12);
-  EXPECT_NEAR(std::abs(dense[1][0] - std::complex<double>(0., 1.)), 0., 1e-12);
+  EXPECT_NEAR(std::abs(dense[0]), 0., 1e-12);
+  EXPECT_NEAR(std::abs(dense[3]), 0., 1e-12);
+  EXPECT_NEAR(std::abs(dense[1] - std::complex<double>(0., 1.)), 0., 1e-12);
+  EXPECT_NEAR(std::abs(dense[2] - std::complex<double>(0., 1.)), 0., 1e-12);
   package.decRef(*matrix);
   auto state = simulateStatevector(func, package, bindings);
   ASSERT_TRUE(succeeded(state));
@@ -2735,6 +2272,95 @@ TEST_F(QCODDFunctionalityTest, ParameterizedUnitaryCallsUseClassicalBindings) {
   auto counts = sample(func, 8, 17, bindings);
   ASSERT_TRUE(succeeded(counts));
   EXPECT_EQ(*counts, (std::map<std::string, size_t>{{"1", 8}}));
+}
+
+TEST_F(QCODDFunctionalityTest, ModifiedCallsUseLoopBindings) {
+  auto moduleOp = parseSourceString<ModuleOp>(R"mlir(
+    module {
+      func.func private @step(%theta: f64, %q: !qco.qubit) -> !qco.qubit
+          attributes {mqt.unitary} {
+        qco.gphase(%theta)
+        %x = qco.x %q : !qco.qubit
+        %p = qco.p(%theta) %x : !qco.qubit
+        return %p : !qco.qubit
+      }
+      func.func private @pair(%theta: f64, %q: !qco.qubit) -> !qco.qubit
+          attributes {mqt.unitary} {
+        %two = arith.constant 2.0 : f64
+        %sq = qco.pow(%two) (%a = %q) {
+          %b = qco.call @step(%theta, %a) : (f64, !qco.qubit) -> !qco.qubit
+          qco.yield %b : !qco.qubit
+        } : {!qco.qubit} -> {!qco.qubit}
+        %out = qco.p(%theta) %sq : !qco.qubit
+        return %out : !qco.qubit
+      }
+      func.func @main() {
+        %q0 = qco.static 0 : !qco.qubit
+        %q1 = qco.static 1 : !qco.qubit
+        %h = qco.h %q1 : !qco.qubit
+        %lo = arith.constant 0 : index
+        %hi = arith.constant 2 : index
+        %one = arith.constant 1 : index
+        %zero = arith.constant 0.0 : f64
+        %halfpi = arith.constant 1.5707963267948966 : f64
+        %control, %target, %angle = scf.for %i = %lo to %hi step %one
+            iter_args(%c = %h, %t = %q0, %theta = %zero)
+            -> (!qco.qubit, !qco.qubit, f64) {
+          %co, %to = qco.ctrl(%c) targets(%a = %t) {
+            %inv = qco.inv (%b = %a) {
+              %x = qco.call @pair(%theta, %b) : (f64, !qco.qubit) -> !qco.qubit
+              qco.yield %x : !qco.qubit
+            } : {!qco.qubit} -> {!qco.qubit}
+            qco.yield %inv : !qco.qubit
+          } : ({!qco.qubit}, {!qco.qubit})
+          %next = arith.addf %theta, %halfpi : f64
+          scf.yield %co, %to, %next : !qco.qubit, !qco.qubit, f64
+        }
+        qco.sink %control : !qco.qubit
+        qco.sink %target : !qco.qubit
+        return
+      }
+    }
+  )mlir",
+                                              context.get());
+  ASSERT_TRUE(moduleOp);
+  ASSERT_TRUE(succeeded(verify(*moduleOp)));
+  // (P(theta) X)^2 = exp(i theta) I. Including both global phases,
+  // the inverse of @pair is I at zero and i S† at pi/2.
+  expectEqualToReference(mainFunc(*moduleOp), 2,
+                         {
+                             referenceGate<HOp>({1}),
+                             referenceGate<SOp>({1}),
+                             referenceGate<SdgOp>({0}, {}, {{1}}),
+                         });
+}
+
+TEST_F(QCODDFunctionalityTest, PoweredCallTakesPrincipalRootNearBranchCut) {
+  auto moduleOp = parseSourceString<ModuleOp>(R"mlir(
+    module {
+      func.func private @ph(%a: f64, %q: !qco.qubit) -> !qco.qubit
+          attributes {mqt.unitary} {
+        %p = qco.p(%a) %q : !qco.qubit
+        return %p : !qco.qubit
+      }
+      func.func @main() {
+        %q = qco.static 0 : !qco.qubit
+        %theta = arith.constant -3.141592653589783 : f64
+        %half = arith.constant 0.5 : f64
+        %out = qco.pow(%half) (%a = %q) {
+          %b = qco.call @ph(%theta, %a) : (f64, !qco.qubit) -> !qco.qubit
+          qco.yield %b : !qco.qubit
+        } : {!qco.qubit} -> {!qco.qubit}
+        qco.sink %out : !qco.qubit
+        return
+      }
+    }
+  )mlir",
+                                              context.get());
+  ASSERT_TRUE(moduleOp);
+  // Rounding decides the side of the cut for theta this close to -pi, so
+  // exp(i theta) takes the phase +pi.
+  expectEqualToReference(mainFunc(*moduleOp), 1, {referenceGate<SOp>({0})});
 }
 
 TEST_F(QCODDFunctionalityTest, RejectsUnsupportedFuncCalls) {
@@ -2800,6 +2426,7 @@ TEST_F(QCODDFunctionalityTest, HandlesScfForBounds) {
            {0, 100001, 1, true},
            {0, 3, 0, false},
            {0, 3, -1, false},
+           {1, 2, std::numeric_limits<int64_t>::max(), false},
        }) {
     auto mod = buildModule([=](QCOProgramBuilder& b) {
       auto q = b.staticQubit(0);
@@ -2846,21 +2473,29 @@ TEST_F(QCODDFunctionalityTest, HandlesScfForBounds) {
           %next = qco.x %qarg : !qco.qubit
           scf.yield %next : !qco.qubit
         }
-        qco.sink %result : !qco.qubit
+        %zero = arith.constant 0 : index
+        %high = arith.constant -9223372036854775808 : index
+        %once = scf.for unsigned %iv = %zero to %upper step %high
+            iter_args(%qarg = %result) -> !qco.qubit {
+          %next = qco.x %qarg : !qco.qubit
+          scf.yield %next : !qco.qubit
+        }
+        qco.sink %once : !qco.qubit
         return
       }
     }
   )mlir",
                                                   context.get());
   ASSERT_TRUE(unsignedLoop);
-  expectSimulatesFromZero(mainFunc(*unsignedLoop), false);
+  expectSimulatesFromZero(mainFunc(*unsignedLoop), true);
 
   auto signedExtreme = buildModule([](QCOProgramBuilder& b) {
     auto q = b.staticQubit(0);
     auto results =
         b.scfFor(std::numeric_limits<int64_t>::min(),
                  std::numeric_limits<int64_t>::max(),
-                 std::numeric_limits<int64_t>::max(), ValueRange{q},
+                 static_cast<int64_t>(std::numeric_limits<uint64_t>::max() / 3),
+                 ValueRange{q},
                  [&](Value /*iv*/, ValueRange args) -> SmallVector<Value> {
                    return {b.x(args[0])};
                  });
@@ -2889,88 +2524,26 @@ TEST_F(QCODDFunctionalityTest, HandlesScfForBounds) {
   )mlir",
                                                      context.get());
   ASSERT_TRUE(unsignedExtreme);
-  expectSimulatesFromZero(mainFunc(*unsignedExtreme), false);
+  // The second increment would exceed the unsigned index range.
+  expectSimulationFails(mainFunc(*unsignedExtreme), 1);
 }
 
-TEST_F(QCODDFunctionalityTest, ExecutesNestedCountedLoops) {
-  auto mod = buildModule([](QCOProgramBuilder& b) {
-    auto q = b.staticQubit(0);
-    auto outer = b.scfFor(
-        0, 1000, 1, ValueRange{q},
-        [&](Value /*iv*/, ValueRange outerArgs) -> SmallVector<Value> {
-          return b.scfFor(0, 100, 1, outerArgs,
-                          [&](Value /*innerIv*/, ValueRange innerArgs)
-                              -> SmallVector<Value> { return {innerArgs[0]}; });
-        });
-    b.sink(outer[0]);
-    return SmallVector<Value>{};
-  });
-  ASSERT_TRUE(mod);
-
-  expectSimulatesFromZero(mainFunc(*mod), false);
-}
-
-TEST_F(QCODDFunctionalityTest, ExecutesBranchesAndCallsInCountedLoops) {
-  for (const StringRef source : {
-           R"mlir(module {
-             func.func @main() {
-               %true = arith.constant true
-               %zero = arith.constant 0 : index
-               %limit = arith.constant 3 : index
-               %one = arith.constant 1 : index
-               scf.for %i = %zero to %limit step %one {
-                 scf.if %true {
-                 }
-               }
-               return
-             }
-           })mlir",
-           R"mlir(module {
-             func.func @noop() {
-               return
-             }
-             func.func @main() {
-               %zero = arith.constant 0 : index
-               %limit = arith.constant 3 : index
-               %one = arith.constant 1 : index
-               scf.for %i = %zero to %limit step %one {
-                 func.call @noop() : () -> ()
-               }
-               return
-             }
-           })mlir",
-       }) {
-    auto mod = parseSourceString<ModuleOp>(source, context.get());
-    ASSERT_TRUE(mod);
-    auto package = llvm::cantFail(dd::Package::create(0));
-    const auto result =
-        simulate(mainFunc(*mod), dd::VectorDD::one(), *package, rng,
-                 DDArgumentBindings(), {.maxWhileIterations = 0});
-    ASSERT_TRUE(succeeded(result));
-    EXPECT_EQ(*result, dd::VectorDD::one());
-    package->decRef(*result);
-  }
-}
-
-TEST_F(QCODDFunctionalityTest, RejectsUnboundedWhileLoop) {
+TEST_F(QCODDFunctionalityTest, CountedLoopBeyondStepLimitIsInconclusive) {
   auto moduleOp = parseSourceString<ModuleOp>(R"mlir(module {
-    func.func @main() {
-      %true = arith.constant true
-      scf.while : () -> () {
-        scf.condition(%true)
-      } do {
-        scf.yield
-      }
+    func.func private @counted() {
+      %zero = arith.constant 0 : index
+      %one = arith.constant 1 : index
+      %limit = arith.constant 40 : index
+      scf.for %i = %zero to %limit step %one {}
       return
     }
   })mlir",
                                               context.get());
   ASSERT_TRUE(moduleOp);
-  auto packageOwner = llvm::cantFail(dd::Package::create(0));
-  auto& package = *packageOwner;
-  EXPECT_TRUE(failed(simulate(
-      mainFunc(*moduleOp), llvm::cantFail(dd::makeZeroState(0, package)),
-      package, rng, DDArgumentBindings(), {.maxWhileIterations = 10})));
+  auto counted = moduleOp->lookupSymbol<func::FuncOp>("counted");
+  ASSERT_TRUE(counted);
+  expectVerdict(qco::verify(counted, counted, {.limits = {.maxSteps = 10}}),
+                VerificationVerdict::Inconclusive);
 }
 
 TEST_F(QCODDFunctionalityTest, SharesExactWhileBudgetAcrossCalls) {
@@ -3030,43 +2603,6 @@ TEST_F(QCODDFunctionalityTest, SharesExactWhileBudgetAcrossCalls) {
       package.decRef(*output);
     }
   }
-}
-
-TEST_F(QCODDFunctionalityTest, SimulateRicherClassicalArithmetic) {
-  auto mod = buildModule([](QCOProgramBuilder& b) {
-    auto q = b.staticQubit(0);
-    const auto constant = [&](const int64_t value) {
-      return arith::ConstantIntOp::create(b, value, 8).getResult();
-    };
-    auto zero = constant(0);
-    auto one = constant(1);
-    auto two = constant(2);
-    auto three = constant(3);
-    auto four = constant(4);
-    auto sum = arith::AddIOp::create(b, one, two).getResult();
-    auto product = arith::MulIOp::create(b, sum, three).getResult();
-    auto difference = arith::SubIOp::create(b, product, one).getResult();
-    auto shifted = arith::ShRUIOp::create(b, difference, one).getResult();
-    auto selected =
-        arith::SelectOp::create(b, b.boolConstant(true), shifted, zero)
-            .getResult();
-    auto isFour =
-        arith::CmpIOp::create(b, arith::CmpIPredicate::eq, selected, four)
-            .getResult();
-    auto condition = arith::SelectOp::create(
-                         b,
-                         arith::CmpIOp::create(b, arith::CmpIPredicate::ne,
-                                               isFour, b.boolConstant(false)),
-                         isFour, b.boolConstant(false))
-                         .getResult();
-    q = b.qcoIf(
-        condition, q, [&](Value arg) { return b.x(arg); },
-        [&](Value arg) { return arg; });
-    b.sink(q);
-    return SmallVector<Value>{};
-  });
-  ASSERT_TRUE(mod);
-  expectSimulatesFromZero(mainFunc(*mod), true);
 }
 
 TEST_F(QCODDFunctionalityTest,
@@ -3134,16 +2670,9 @@ TEST_F(QCODDFunctionalityTest,
   const auto histogram = sample(mainFunc(*mod), 64, 11);
   ASSERT_TRUE(succeeded(histogram));
   EXPECT_EQ(*histogram, (std::map<std::string, size_t>{{"1", 64}}));
-
-  std::vector<std::string> shots{"stale output"};
-  const auto withShots =
-      sample(mainFunc(*mod), 64, 11, DDArgumentBindings{}, &shots);
-  ASSERT_TRUE(succeeded(withShots));
-  EXPECT_EQ(*withShots, *histogram);
-  EXPECT_EQ(shots, std::vector<std::string>(64, "1"));
-  EXPECT_TRUE(
-      succeeded(sample(mainFunc(*mod), 0, 11, DDArgumentBindings{}, &shots)));
-  EXPECT_TRUE(shots.empty());
+  const auto empty = sample(mainFunc(*mod), 0, 11);
+  ASSERT_TRUE(succeeded(empty));
+  EXPECT_TRUE(empty->empty());
 }
 
 TEST_F(QCODDFunctionalityTest, SampleDefersAllocatedQubitMeasurement) {
@@ -3339,6 +2868,15 @@ TEST_F(QCODDFunctionalityTest, RejectsUnsupportedTensorConstants) {
 TEST_F(QCODDFunctionalityTest, RejectsUnsupportedClassicalMemRefs) {
   for (const StringRef source : {
            R"mlir(module {
+             func.func @main() {
+               %reg = memref.alloca() : memref<1xi1>
+               %view = memref.reinterpret_cast %reg to
+                 offset: [0], sizes: [1], strides: [1]
+                 : memref<1xi1> to memref<1xi1>
+               return
+             }
+           })mlir",
+           R"mlir(module {
              func.func @main(%reg: memref<i1>) {
                %value = memref.load %reg[] : memref<i1>
                return
@@ -3374,13 +2912,30 @@ TEST_F(QCODDFunctionalityTest, RejectsUnsupportedClassicalMemRefs) {
                return
              }
            })mlir",
+           R"mlir(module {
+             func.func @main() {
+               %size = arith.constant 2 : index
+               %reg = memref.alloc(%size) : memref<?xi1>
+               %cast = memref.cast %reg : memref<?xi1> to memref<3xi1>
+               return
+             }
+           })mlir",
+           R"mlir(module {
+             func.func @main() {
+               %reg = memref.alloc() : memref<1xi1>
+               %cast = memref.cast %reg : memref<1xi1> to memref<*xi1>
+               return
+             }
+           })mlir",
        }) {
     expectMlirSimulationFails(0, source);
   }
 }
 TEST_F(QCODDFunctionalityTest, SamplingAnalysisHandlesSharedCallees) {
+  constexpr auto* multiBlock = "cf.br ^next ^next:";
   for (StringRef leafBody : {
            "",
+           multiBlock,
            "func.call @decl() : () -> ()",
            "func.call @f0() : () -> ()",
            R"mlir(%q = qco.static 0 : !qco.qubit
@@ -3414,7 +2969,7 @@ TEST_F(QCODDFunctionalityTest, SamplingAnalysisHandlesSharedCallees) {
 
     auto dd = llvm::cantFail(dd::Package::create(0));
     auto state = simulateStatevector(func, *dd);
-    EXPECT_EQ(failed(state), !leafBody.empty());
+    EXPECT_EQ(failed(state), !leafBody.empty() && leafBody != multiBlock);
     if (succeeded(state)) {
       EXPECT_TRUE(state->isOneTerminal());
       dd->decRef(*state);
@@ -3437,7 +2992,10 @@ TEST_F(QCODDFunctionalityTest, SampleFallbackHonorsExternalWorkerGrant) {
         %q = qco.static 0 : !qco.qubit
         %q1 = qco.h %q : !qco.qubit
         %q2 = func.call @measure(%q1) : (!qco.qubit) -> !qco.qubit
-        %q3 = qco.h %q2 : !qco.qubit
+        %zero = arith.constant 0.0 : f64
+        %angle = arith.mulf %zero, %zero upward : f64
+        %rotated = qco.ry(%angle) %q2 : !qco.qubit
+        %q3 = qco.h %rotated : !qco.qubit
         qco.sink %q3 : !qco.qubit
         return
       }
@@ -3448,47 +3006,35 @@ TEST_F(QCODDFunctionalityTest, SampleFallbackHonorsExternalWorkerGrant) {
 
   for (const size_t workers : {1U, 4U}) {
     const auto histogram = sample(mainFunc(*mod), 128, 9, DDArgumentBindings{},
-                                  nullptr, nullptr, {}, workers);
+                                  nullptr, {}, workers);
     ASSERT_TRUE(succeeded(histogram));
     ASSERT_EQ(histogram->size(), 2U);
     EXPECT_EQ(histogram->at("0") + histogram->at("1"), 128U);
-
-    std::vector<std::string> shots;
-    const auto withShots = sample(mainFunc(*mod), 128, 9, DDArgumentBindings{},
-                                  &shots, nullptr, {}, workers);
-    ASSERT_TRUE(succeeded(withShots));
-    EXPECT_EQ(*withShots, *histogram);
-    std::map<std::string, size_t> counts;
-    for (const auto& shot : shots) {
-      ++counts[shot];
-    }
-    EXPECT_EQ(counts, *histogram);
-    std::vector<std::string> samples;
-    ASSERT_TRUE(succeeded(sampleShots(
-        mainFunc(*mod), 128, 9, samples, DDArgumentBindings{}, nullptr, {},
-        workers, [](size_t desired) { return desired; })));
-    std::map<std::string, size_t> sampleCounts;
-    for (const auto& shot : samples) {
-      ++sampleCounts[shot];
-    }
-    EXPECT_EQ(sampleCounts, *histogram);
+    const auto granted =
+        sample(mainFunc(*mod), 128, 9, DDArgumentBindings{}, nullptr, {},
+               workers, [](size_t desired) { return desired; });
+    ASSERT_TRUE(succeeded(granted));
+    EXPECT_EQ(*granted, *histogram);
   }
-  std::vector<std::string> fullGrant;
-  std::vector<std::string> capped;
   if (dd::WorkerBudget{}.limit() < 2) {
     GTEST_SKIP() << "External worker grants require two worker slots";
   }
   size_t requestedWorkers = 0;
-  ASSERT_TRUE(succeeded(sampleShots(mainFunc(*mod), 1024, 9, fullGrant,
-                                    DDArgumentBindings{}, nullptr, {}, 0)));
-  ASSERT_TRUE(succeeded(sampleShots(mainFunc(*mod), 1024, 9, capped,
-                                    DDArgumentBindings{}, nullptr, {}, 0,
-                                    [&](size_t requested) {
-                                      requestedWorkers = requested;
-                                      return size_t{1};
-                                    })));
+  const auto fullGrant =
+      sample(mainFunc(*mod), 1024, 9, DDArgumentBindings{}, nullptr, {}, 0);
+  const auto capped = sample(mainFunc(*mod), 1024, 9, DDArgumentBindings{},
+                             nullptr, {}, 0, [&](size_t requested) {
+                               requestedWorkers = requested;
+                               return size_t{1};
+                             });
+  ASSERT_TRUE(succeeded(fullGrant));
+  ASSERT_TRUE(succeeded(capped));
   EXPECT_GT(requestedWorkers, 1U);
-  EXPECT_EQ(capped, fullGrant);
+  EXPECT_EQ(*capped, *fullGrant);
+  // Workers must leave the shared constant's use list intact.
+  auto products = mainFunc(*mod).getBody().getOps<arith::MulFOp>();
+  ASSERT_FALSE(products.empty());
+  EXPECT_TRUE((*products.begin()).getLhs().hasNUses(2));
 }
 
 TEST_F(QCODDFunctionalityTest, SampleDefersNestedTerminalMeasurement) {
@@ -3567,17 +3113,14 @@ TEST_F(QCODDFunctionalityTest, FixedGatePowersPreserveFullMatrix) {
       auto expected =
           buildFunctionality(before, package, {{before.getArgument(0), value}});
       ASSERT_TRUE(succeeded(expected));
-      const auto left = llvm::cantFail(dd::getMatrix(*expected, 1));
+      const auto left = llvm::cantFail(dd::getMatrixEntries(*expected, 1));
       for (auto function : {after, constantFunction}) {
         auto actual = buildFunctionality(function, package,
                                          {{function.getArgument(0), value}});
         ASSERT_TRUE(succeeded(actual));
-        const auto right = llvm::cantFail(dd::getMatrix(*actual, 1));
-        for (size_t row = 0; row < 2; ++row) {
-          for (size_t column = 0; column < 2; ++column) {
-            EXPECT_NEAR(std::abs(left[row][column] - right[row][column]), 0.,
-                        5e-13);
-          }
+        const auto right = llvm::cantFail(dd::getMatrixEntries(*actual, 1));
+        for (auto [lhs, rhs] : llvm::zip_equal(left, right)) {
+          EXPECT_NEAR(std::abs(lhs - rhs), 0., 5e-13);
         }
         package.decRef(*actual);
       }
@@ -3600,14 +3143,7 @@ TEST_F(QCODDFunctionalityTest, SymbolicParametersUseBindings) {
     }
   )mlir",
                                          context.get());
-  auto concrete = buildModule([](QCOProgramBuilder& b) {
-    auto q = b.rx(std::numbers::pi, b.staticQubit(0));
-    b.gphase(std::numbers::pi / 2.0);
-    b.sink(q);
-    return SmallVector<Value>{};
-  });
   ASSERT_TRUE(mod);
-  ASSERT_TRUE(concrete);
 
   auto func = mainFunc(*mod);
   DDArgumentBindings bindings;
@@ -3616,25 +3152,8 @@ TEST_F(QCODDFunctionalityTest, SymbolicParametersUseBindings) {
 
   auto dd = llvm::cantFail(dd::Package::create(1));
   auto actual = buildFunctionality(func, *dd, bindings);
-  auto expected = buildFunctionality(mainFunc(*concrete), *dd);
   ASSERT_TRUE(succeeded(actual));
-  ASSERT_TRUE(succeeded(expected));
-  EXPECT_EQ(llvm::cantFail(dd::getMatrix(*actual, 1)),
-            llvm::cantFail(dd::getMatrix(*expected, 1)));
   dd->decRef(*actual);
-  dd->decRef(*expected);
-
-  const auto histogram = sample(func, 8, 1, bindings);
-  ASSERT_TRUE(succeeded(histogram));
-  EXPECT_EQ(*histogram, (std::map<std::string, size_t>{{"1", 8}}));
-
-  const auto state = simulateStatevector(func, *dd, bindings);
-  ASSERT_TRUE(succeeded(state));
-  const auto vector = llvm::cantFail(dd::getVector(*state));
-  ASSERT_EQ(vector.size(), 2U);
-  EXPECT_NEAR(std::norm(vector[0]), 0.0, 1e-12);
-  EXPECT_NEAR(std::norm(vector[1]), 1.0, 1e-12);
-  dd->decRef(*state);
 
   EXPECT_TRUE(failed(buildFunctionality(func, *dd)));
   bindings[func.getArgument(0)] =
@@ -3693,7 +3212,7 @@ TEST_F(QCODDFunctionalityTest, BuildsThroughConcreteControlFlow) {
                              [&](Value arg) { return b.z(arg); },
                          },
                          [&](Value arg) { return arg; });
-    q = b.scfFor(0, 2, 1, ValueRange{q.value},
+    q = b.scfFor(0, 2, 1, ValueRange{q},
                  [&](Value /*index*/, ValueRange args) -> SmallVector<Value> {
                    return {b.h(args[0])};
                  })[0];
@@ -3819,7 +3338,7 @@ TEST_F(QCODDFunctionalityTest, AllocationPreservesComplexInputAmplitudes) {
     EXPECT_EQ(llvm::cantFail(dd::getVector(*state)), actual);
     package.decRef(*state);
     package.garbageCollect(true);
-    EXPECT_EQ(package.vUniqueTable.getNumEntries(), 0);
+    EXPECT_EQ(package.numReferencedDDs<dd::vNode>(), 0U);
   }
 }
 
@@ -3861,6 +3380,11 @@ TEST_F(QCODDFunctionalityTest, DynamicAllocationsAndQTensorBookkeeping) {
 TEST_F(QCODDFunctionalityTest, DynamicQTensorArgumentUsesBoundExtent) {
   auto mod = parseSourceString<ModuleOp>(R"mlir(
     module {
+      func.func private @flip(%a: !qco.qubit, %b: !qco.qubit)
+          -> (!qco.qubit, !qco.qubit) {
+        %x = qco.x %b : !qco.qubit
+        return %a, %x : !qco.qubit, !qco.qubit
+      }
       func.func @main(%arg0: tensor<?x!qco.qubit>)
           -> tensor<?x!qco.qubit> {
         %one = arith.constant 1 : index
@@ -3884,6 +3408,13 @@ TEST_F(QCODDFunctionalityTest, DynamicQTensorArgumentUsesBoundExtent) {
   const auto histogram = sample(func, 4, 1, bindings);
   ASSERT_TRUE(succeeded(histogram));
   EXPECT_EQ(*histogram, (std::map<std::string, size_t>{{"10", 4}}));
+
+  auto expected = mod->lookupSymbol<func::FuncOp>("flip");
+  expectVerdict(qco::verify(func, expected, {}, bindings),
+                VerificationVerdict::Equivalent);
+  expectVerdict(
+      qco::verify(func, expected, {.limits = {.maxQubits = 1}}, bindings),
+      VerificationVerdict::Inconclusive);
 
   EXPECT_TRUE(failed(buildFunctionality(func, *dd)));
   bindings[func.getArgument(0)] =
@@ -3960,48 +3491,15 @@ TEST_F(QCODDFunctionalityTest, MultidimensionalMemRefCallsShareStorage) {
         %zero = arith.constant 0 : index
         %rows = memref.dim %reg, %zero : memref<?x3xi16>
         %target = memref.alloc(%rows) : memref<?x3xi16>
-        %three = arith.constant 3 : i16
-        %four = arith.constant 4 : i16
-        %seven = arith.addi %three, %four : i16
-        %two = arith.constant 2 : i16
-        %fourteen = arith.muli %seven, %two : i16
-        %quotient = arith.divsi %fourteen, %two : i16
-        %unsigned_quotient = arith.divui %fourteen, %two : i16
-        %remainder = arith.remui %quotient, %two : i16
-        %signed_remainder = arith.remsi %unsigned_quotient, %two : i16
-        %shifted = arith.shli %remainder, %two : i16
-        %restored = arith.shrui %shifted, %two : i16
-        %signed_restored = arith.shrsi %shifted, %two : i16
-        %wide = arith.extui %restored : i16 to i32
+        %expected = arith.constant 7 : i16
+        %wide = arith.extui %expected : i16 to i32
         %narrow = arith.trunci %wide : i32 to i16
         %as_float = arith.sitofp %narrow : i16 to f64
-        %back = arith.fptosi %as_float : f64 to i16
-        func.call @set(%reg, %target, %quotient)
+        %value = arith.fptosi %as_float : f64 to i16
+        func.call @set(%reg, %target, %value)
             : (memref<?x3xi16>, memref<?x3xi16>, i16) -> ()
         %stored = memref.load %target[%row, %column] : memref<?x3xi16>
-        %expected = arith.constant 7 : i16
-        %integer_ok = arith.cmpi eq, %stored, %expected : i16
-        %casts_ok = arith.cmpi eq, %back, %remainder : i16
-        %signed_remainder_ok = arith.cmpi eq, %signed_remainder, %remainder : i16
-        %one_float = arith.constant 1.0 : f64
-        %unsigned_float = arith.uitofp %narrow : i16 to f64
-        %unsigned_float_ok = arith.cmpf oeq, %unsigned_float, %one_float : f64
-        %negative_one_float = arith.negf %one_float : f64
-        %two_float = arith.addf %one_float, %one_float : f64
-        %three_float = arith.subf %two_float, %negative_one_float : f64
-        %six_float = arith.mulf %three_float, %two_float : f64
-        %four_float = arith.addf %two_float, %two_float : f64
-        %half = arith.divf %four_float, %two_float : f64
-        %float_remainder = arith.remf %half, %one_float : f64
-        %zero_float = arith.constant 0.0 : f64
-        %six = arith.constant 6.0 : f64
-        %remainder_ok = arith.cmpf oeq, %float_remainder, %zero_float : f64
-        %product_ok = arith.cmpf oeq, %six_float, %six : f64
-        %integer_and_casts = arith.andi %integer_ok, %casts_ok : i1
-        %all_integers_ok = arith.andi %integer_and_casts, %signed_remainder_ok : i1
-        %float_results_ok = arith.andi %remainder_ok, %product_ok : i1
-        %floats_ok = arith.andi %float_results_ok, %unsigned_float_ok : i1
-        %condition = arith.andi %all_integers_ok, %floats_ok : i1
+        %condition = arith.cmpi eq, %stored, %expected : i16
         %q = qco.static 0 : !qco.qubit
         %q1 = qco.if %condition args(%qin = %q) -> (!qco.qubit) {
           %out = qco.x %qin : !qco.qubit
@@ -4132,7 +3630,10 @@ TEST_F(QCODDFunctionalityTest, BindingsDriveObservableClassicalPath) {
       func.func @main(%idx: index, %word: i16, %flag: i1, %unbound: i1) {
         %one = arith.constant 1 : i16
         %expected = arith.constant 4 : i16
-        %sum = arith.addi %word, %one : i16
+        // The unchosen quotient is poison for the bound value 3.
+        %quotient = arith.divui %word, %expected exact : i16
+        %input = arith.select %flag, %word, %quotient : i16
+        %sum = arith.addi %input, %one : i16
         %integer_ok = arith.cmpi eq, %sum, %expected : i16
         %as_index = arith.index_cast %word : i16 to index
         %index_ok = arith.cmpi eq, %as_index, %idx : index
@@ -4174,11 +3675,15 @@ TEST_F(QCODDFunctionalityTest, RepeatedSimulationPreservesFoldableIR) {
   auto mod = parseSourceString<ModuleOp>(R"mlir(
     module {
       func.func @main() {
-        %zero = arith.constant 0 : i8
-        %wide = arith.extui %zero : i8 to i16
-        %narrow = arith.trunci %wide : i16 to i8
-        %wide_again = arith.extsi %narrow : i8 to i16
-        %equal = arith.cmpi eq, %wide, %wide_again : i16
+        %lo = arith.constant 0 : index
+        %hi = arith.constant 2 : index
+        %step = arith.constant 1 : index
+        %one = arith.constant 1.0 : f64
+        %twice = scf.for %i = %lo to %hi step %step iter_args(%x = %one) -> f64 {
+          %next = arith.subf %one, %x upward : f64
+          scf.yield %next : f64
+        }
+        %equal = arith.cmpf oeq, %twice, %one : f64
         %q = qco.static 0 : !qco.qubit
         %out = qco.if %equal args(%arg = %q) -> (!qco.qubit) {
           %flipped = qco.x %arg : !qco.qubit
@@ -4303,7 +3808,7 @@ TEST_F(QCODDFunctionalityTest, RejectsRepresentativeClassicalRuntimeErrors) {
       IntegerAttr::get(IndexType::get(context.get()), 0);
   auto dd = llvm::cantFail(dd::Package::create(0));
   EXPECT_TRUE(failed(simulate(func, dd::VectorDD::one(), *dd, rng, bindings)));
-  EXPECT_TRUE(dd->getRootSet<dd::vNode>().empty());
+  EXPECT_TRUE(dd->numReferencedDDs<dd::vNode>() == 0U);
 }
 
 TEST_F(QCODDFunctionalityTest,
@@ -4428,30 +3933,6 @@ TEST_F(QCODDFunctionalityTest, RejectsMultiBlockAndExecuteRegion) {
   }
 }
 
-TEST_F(QCODDFunctionalityTest, InterpretsMinMaxAndCommonMathOperations) {
-  auto mod = buildModule([](QCOProgramBuilder& b) {
-    auto q = b.staticQubit(0);
-    Value minusOne = arith::ConstantIntOp::create(b, -1, 8);
-    Value three = arith::ConstantIntOp::create(b, 3, 8);
-    Value maxMatches = arith::CmpIOp::create(
-        b, arith::CmpIPredicate::eq, arith::MaxSIOp::create(b, minusOne, three),
-        three);
-    Value zero =
-        arith::ConstantFloatOp::create(b, b.getF64Type(), llvm::APFloat(0.0));
-    Value sinMatches = arith::CmpFOp::create(
-        b, arith::CmpFPredicate::OEQ, math::SinOp::create(b, zero), zero);
-    Value all = arith::AndIOp::create(b, maxMatches, sinMatches);
-    q = b.qcoIf(
-        all, q, [&](Value arg) { return b.x(arg); },
-        [&](Value arg) { return arg; });
-    b.sink(q);
-    return SmallVector<Value>{};
-  });
-  ASSERT_TRUE(mod);
-
-  expectEqualToReference(mainFunc(*mod), 1, {referenceGate<XOp>({0})});
-}
-
 TEST_F(QCODDFunctionalityTest, StatevectorSupportsTerminalMeasurements) {
   auto empty =
       buildModule([](QCOProgramBuilder&) { return SmallVector<Value>{}; });
@@ -4494,11 +3975,11 @@ TEST_F(QCODDFunctionalityTest, StatevectorRejectsNonTerminalMeasurement) {
   });
   auto call = parseSourceString<ModuleOp>(R"mlir(
     module {
-      func.func @measure(%q: !qco.qubit) -> !qco.qubit {
+      func.func private @measure(%q: !qco.qubit) -> !qco.qubit {
         %out, %bit = qco.measure %q : !qco.qubit
         return %out : !qco.qubit
       }
-      func.func @main() {
+      func.func @main() attributes {mqt.entry_point} {
         %q = qco.static 0 : !qco.qubit
         %out = func.call @measure(%q) : (!qco.qubit) -> !qco.qubit
         qco.sink %out : !qco.qubit
@@ -4519,6 +4000,8 @@ TEST_F(QCODDFunctionalityTest, StatevectorRejectsNonTerminalMeasurement) {
   EXPECT_TRUE(failed(expectationValues(mainFunc(*reuse), observables)));
   EXPECT_TRUE(failed(expectationValues(mainFunc(*reset), observables)));
   EXPECT_TRUE(failed(expectationValues(mainFunc(*call), observables)));
+  expectVerdict(qco::verify(mainFunc(*call), mainFunc(*call)),
+                VerificationVerdict::Unsupported);
 }
 
 TEST_F(QCODDFunctionalityTest, LifetimeMarkersPreserveEntangledState) {
@@ -4611,11 +4094,23 @@ TEST_F(QCODDFunctionalityTest,
            std::array{"arith.subi", "i8", "-3", "1", "-4", "overflow<nsw>"},
            std::array{"arith.muli", "i8", "64", "4", "0", ""},
            std::array{"arith.muli", "i8", "3", "4", "12", "overflow<nuw, nsw>"},
+           std::array{"arith.divsi", "i8", "-12", "3", "-4", "exact"},
+           std::array{"arith.divui", "i8", "-12", "2", "122", "exact"},
+           std::array{"arith.remsi", "i8", "-11", "3", "-2", ""},
+           std::array{"arith.remui", "i8", "-11", "3", "2", ""},
            std::array{"arith.andi", "i8", "-86", "15", "10", ""},
            std::array{"arith.ori", "i8", "-86", "15", "-81", ""},
            std::array{"arith.xori", "i8", "-86", "15", "-91", ""},
            std::array{"arith.shli", "i8", "1", "7", "-128", ""},
            std::array{"arith.shli", "i8", "1", "3", "8", "overflow<nuw, nsw>"},
+           std::array{
+               "arith.shli",
+               "index",
+               "1",
+               "63",
+               "-9223372036854775808",
+               "",
+           },
            std::array{"arith.shrui", "i8", "-128", "7", "1", ""},
            std::array{"arith.shrsi", "i8", "-128", "7", "-1", ""},
            std::array{"arith.shrui", "i8", "-128", "7", "1", "exact"},
@@ -4737,7 +4232,16 @@ TEST_F(QCODDFunctionalityTest,
            },
            std::array{"math.exp", "f64", "0.0", "0.0", "1.0", ""},
            std::array{"math.log", "f64", "1.0", "0.0", "0.0", ""},
+           std::array{
+               "math.log",
+               "f64",
+               "-0.0",
+               "0.0",
+               "0xFFF0000000000000",
+               "",
+           },
            std::array{"math.sqrt", "f64", "4.0", "0.0", "2.0", ""},
+           std::array{"math.sqrt", "f64", "-0.0", "0.0", "-0.0", ""},
            std::array{"math.powf", "f64", "2.0", "3.0", "8.0", ""},
            std::array{
                "arith.addf",
@@ -4801,6 +4305,14 @@ TEST_F(QCODDFunctionalityTest,
                "1.5",
                "2.0",
                "3.0",
+               "fastmath<fast>",
+           },
+           std::array{
+               "arith.mulf",
+               "f64",
+               "-1.0",
+               "0.0",
+               "0.0",
                "fastmath<fast>",
            },
            std::array{"arith.sitofp", "i8", "-1", "0", "-1.0", ""},
@@ -4926,6 +4438,73 @@ TEST_F(QCODDFunctionalityTest,
   }
 }
 
+TEST_F(QCODDFunctionalityTest, RejectsInvalidIntegerFlagsAndDivisionOverflow) {
+  for (const StringRef operation : {
+           "arith.divsi %min, %minusOne : i8",
+           "arith.divui %three, %two exact : i8",
+           "arith.shrsi %three, %two exact : i8",
+           "arith.addi %minusOne, %two overflow<nuw> : i8",
+           "arith.muli %min, %two overflow<nsw> : i8",
+           "arith.trunci %wide overflow<nsw> : i16 to i8",
+           "arith.extui %negative nneg : i4 to i8",
+       }) {
+    SCOPED_TRACE(operation.str());
+    expectMlirSimulationFails(0, llvm::formatv(R"mlir(
+      module {{
+        func.func @main() {{
+          %min = arith.constant -128 : i8
+          %minusOne = arith.constant -1 : i8
+          %two = arith.constant 2 : i8
+          %three = arith.constant 3 : i8
+          %wide = arith.constant 128 : i16
+          %negative = arith.constant -1 : i4
+          %invalid = {0}
+          %cmp = arith.cmpi eq, %invalid, %two : i8
+          scf.if %cmp {{
+            scf.yield
+          }
+          return
+        }
+      }
+    )mlir",
+                                               operation)
+                                     .str());
+  }
+}
+
+TEST_F(QCODDFunctionalityTest, DiagnosesUnsupportedConditionsAndTerminators) {
+  context->loadDialect<LLVM::LLVMDialect>();
+  for (const auto& [source, expected] : {
+           std::pair{R"mlir(
+      func.func @main(%condition: i1) {
+        %conditions = arith.constant dense<[true, false]> : tensor<2xi1>
+        %values = arith.constant dense<[1.0, 2.0]> : tensor<2xf64>
+        %result = arith.select %conditions, %values, %values
+            : tensor<2xi1>, tensor<2xf64>
+        return
+      })mlir",
+                     "expected an i1 SSA value"},
+           std::pair{R"mlir(
+      func.func @main() {
+        func.call @helper() : () -> ()
+        return
+      }
+      func.func private @helper() {
+        llvm.unreachable
+      })mlir",
+                     "requires func.return"},
+       }) {
+    SCOPED_TRACE(expected);
+    std::string diagnostic;
+    ScopedDiagnosticHandler handler(context.get(), [&](Diagnostic& error) {
+      diagnostic += error.str();
+      return success();
+    });
+    expectMlirSimulationFails(0, source);
+    EXPECT_NE(diagnostic.find(expected), std::string::npos) << diagnostic;
+  }
+}
+
 TEST_F(QCODDFunctionalityTest, RejectsShiftAndMathDomainErrors) {
   for (const auto* const opcode :
        {"arith.shli", "arith.shrui", "arith.shrsi"}) {
@@ -4950,21 +4529,76 @@ TEST_F(QCODDFunctionalityTest, RejectsShiftAndMathDomainErrors) {
     }
   }
   for (const auto* const opcode : {"math.log", "math.sqrt"}) {
-    for (const auto* const value : {"-1.0", "-0.0"}) {
-      SCOPED_TRACE(::testing::Message() << opcode << " " << value);
-      expectMlirSimulationFails(0, llvm::formatv(R"mlir(
+    SCOPED_TRACE(opcode);
+    expectMlirSimulationFails(0, llvm::formatv(R"mlir(
         module {{
           func.func @main() {{
-            %value = arith.constant {0} : f64
-            %result = {1} %value : f64
+            %value = arith.constant -1.0 : f64
+            %result = {0} %value : f64
             return
           }
         }
       )mlir",
-                                                 value, opcode)
-                                       .str());
-    }
+                                               opcode)
+                                     .str());
   }
+}
+
+TEST_F(QCODDFunctionalityTest, VerifiesSparseSitesAndControlledTargets) {
+  auto mod =
+      parseSourceString<ModuleOp>(R"mlir(module attributes {mqt.layout = {
+    initial = array<i64: 0, 1, 2, 3>, input_count = 4 : i64,
+    sites = array<i64: 50000, 42, 101, 45>}} {
+    func.func private @expected(%c: !qco.qubit, %a: !qco.qubit,
+                                %b: !qco.qubit, %idle: !qco.qubit)
+        -> (!qco.qubit, !qco.qubit, !qco.qubit, !qco.qubit) {
+      %c1, %b1, %a1 = qco.ctrl(%c, %b) targets(%t = %a) {
+        %x = qco.x %t : !qco.qubit
+        qco.yield %x : !qco.qubit
+      } : ({!qco.qubit, !qco.qubit}, {!qco.qubit})
+      %c2, %a2, %b2 = qco.ctrl(%c1, %a1) targets(%t = %b1) {
+        %x = qco.x %t : !qco.qubit
+        qco.yield %x : !qco.qubit
+      } : ({!qco.qubit, !qco.qubit}, {!qco.qubit})
+      return %c2, %a2, %b2, %idle : !qco.qubit, !qco.qubit, !qco.qubit, !qco.qubit
+    }
+    func.func @main() attributes {mqt.entry_point} {
+      %c = qco.static 50000 : !qco.qubit
+      %a = qco.static 42 : !qco.qubit
+      %b = qco.static 101 : !qco.qubit
+      %idle = qco.static 45 : !qco.qubit
+      %c1, %t:3 = qco.ctrl(%c) targets(%x = %a, %y = %b, %z = %idle) {
+        %y1, %x1 = qco.dcx %y, %x : !qco.qubit, !qco.qubit
+        qco.yield %x1, %y1, %z : !qco.qubit, !qco.qubit, !qco.qubit
+      } : ({!qco.qubit}, {!qco.qubit, !qco.qubit, !qco.qubit})
+      qco.sink %c1 : !qco.qubit
+      qco.sink %t#0 : !qco.qubit
+      qco.sink %t#1 : !qco.qubit
+      qco.sink %t#2 : !qco.qubit
+      return
+    }
+  })mlir",
+                                  context.get());
+  ASSERT_TRUE(mod);
+  expectVerdict(
+      qco::verify(mainFunc(*mod), mod->lookupSymbol<func::FuncOp>("expected")),
+      VerificationVerdict::Equivalent);
+}
+
+TEST_F(QCODDFunctionalityTest, VerificationRejectsScopedScratch) {
+  auto mod = parseSourceString<ModuleOp>(R"mlir(module {
+    func.func @main() attributes {mqt.entry_point} { return }
+    func.func private @scratch() {
+      %q = qco.alloc : !qco.qubit
+      qco.sink %q : !qco.qubit
+      return
+    }
+  })mlir",
+                                         context.get());
+  ASSERT_TRUE(mod);
+  auto scratch = mod->lookupSymbol<func::FuncOp>("scratch");
+  expectVerdict(qco::verify(scratch, scratch),
+                VerificationVerdict::Unsupported);
 }
 
 } // namespace

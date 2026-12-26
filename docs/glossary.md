@@ -35,10 +35,10 @@ program qubit
 
 ancilla qubit
 ancilla
-  A helper qubit used as temporary workspace. A
-  clean ancilla starts and ends in the zero state. A dirty ancilla may have an
-  unknown or entangled state. A compilation step that borrows a dirty ancilla
-  must restore its state and correlations before returning it.
+  A qubit that helps perform a computation, for example by storing a partial
+  result. A clean ancilla starts and ends in the zero state. A dirty ancilla
+  can start in an unknown state, possibly entangled with other qubits. A
+  circuit that borrows it must restore its state and correlations.
 
 device qubit
 physical qubit
@@ -207,6 +207,12 @@ canonicalization
   A semantics-preserving rewrite toward a simpler or preferred representation.
   Canonicalization is not a general optimization pipeline and must not depend
   on a particular downstream target.
+
+parity network
+  **Preferred term:** parity network. **Accepted aliases:** none. A CNOT circuit
+  that computes specified XOR combinations of input qubits on its wires. Phase
+  gates can act on these combinations before the required output wire values
+  are restored.
 
 conversion
   A change between or within MLIR dialects, from one legal set of operations
@@ -387,6 +393,13 @@ semiclassical QFT
   depends on how the input is prepared; it is not part of the general
   definition. See [MQT Core's QFT benchmark](benchmarks.md#quantum-fourier-transform)
   for its one-qubit implementation.
+
+VQE
+variational quantum eigensolver
+  A hybrid algorithm that estimates the ground-state energy of a Hamiltonian.
+  A classical optimizer adjusts the parameters of a quantum circuit to
+  minimize the energy of the state it prepares. See the
+  [VQE ansatz benchmark](benchmarks.md#vqe-ansatz).
 
 W state
   The equal, positive-amplitude superposition of all computational-basis

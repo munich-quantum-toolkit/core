@@ -14,11 +14,19 @@ include "mlir/Pass/PassBase.td"
 def RemoveUnusedQubits : Pass<"remove-unused-qubits", "mlir::ModuleOp"> {
   let summary = "Remove unused quantum allocation and release pairs";
   let description = [{
-    Removes unused QC and QCO qubits and QTensor registers. Gate-set targets
-    retain their program qubits. Run after canonicalization and before device
-    placement to avoid counting idle allocations against device capacity.
+    Folds QTensor extracts and inserts and removes unused QC and QCO qubits
+    and QTensor registers. Gate-set targets retain their program qubits.
+    Run before placement to avoid counting idle slots against device capacity.
     Register shrinking is handled by the corresponding QC and QTensor passes.
+
+    With `canonicalize`, also fold constants and simplify classical expressions
+    and control flow, even when the target retains program qubits.
   }];
+  let options =
+      [Option<"canonicalize", "canonicalize", "bool", "false",
+              "Canonicalize the program while removing unused qubits">,
+       Option<"testConvergence", "test-convergence", "bool", "false",
+              "Fail if the optional canonicalization does not converge">];
 }
 
 def LowerQuantumModifiers : Pass<"lower-quantum-modifiers"> {
@@ -47,9 +55,26 @@ def SimplifyQuantum : Pass<"simplify-quantum"> {
   let summary = "Simplify quantum gates and modifiers";
   let description = [{
     Eliminates identity gates, cancels inverse pairs, combines rotations and
-    specializes gates and modifiers in QC or QCO programs. Generated arithmetic
-    is folded. Rotation elimination uses an absolute parameter tolerance of
-    1e-15, not a circuit error bound.
+    specializes gates and modifiers in QC or QCO programs.
+    For RX, RY and RZ after a CX in a QCO entry function, the pass follows
+    the signed Pauli generator back through up to 128 gates on the affected
+    wires in one block. It can merge constant rotations across Clifford gates
+    and commuting rotations. It cancels local inverses and looks for a CX
+    pair that can cancel or a repeated term inside a network of overlapping
+    rotations. It leaves isolated two-wire parities to network synthesis.
+    In the same bounded search, single-qubit and two-qubit Pauli rotations
+    with runtime angles cancel when their signed generators and angles
+    describe inverse operations. The pass recognizes a shared SSA angle
+    and its exact negation. Two P gates with the same angle and opposite
+    generators leave a global phase equal to that angle.
+    Generated arithmetic is folded.
+    Rotation elimination uses an absolute parameter tolerance of
+    1e-15, not a circuit error bound. With a target environment on the enclosing
+    module, two-qubit rotations can cancel or combine into a native or
+    synthesizable rotation. Native synthesis revisits sums that depend on the
+    assigned sites. For a restricted target gate set, the pass distributes
+    composite QCO inverses so the resulting adjoints can cancel or combine
+    with neighboring gates before control decomposition.
 
     Use this pass when the gate sequence may change. Use canonicalization for
     classical and structural cleanup. CFG simplification is separate.
@@ -86,11 +111,19 @@ def PromoteClassicalMemory
     supported loads and stores with Mem2Reg. Local CBit registers support up to
     256 bits with static accesses. Packed reads support up to 64 bits; wider
     reads are expanded at their snapshot point when all reads of the register
-    feed constant comparisons. Escaping registers retain storage.
+    feed constant comparisons. Escaping registers retain storage. Targets
+    requiring register equality also keep local registers whose packed reads
+    would otherwise turn into shifts and bitwise operations.
 
     Modules without promotable or destructurable allocations are left unchanged.
+    Registers returned in their defining block need no promotion. If these
+    are the only allocations, the pass can still fold expressions and control
+    flow. Set `defer-output-folding` when a later canonicalizer does that work.
     Run again after static loop expansion to expose constant-index accesses.
   }];
+  let options = [Option<
+      "deferOutputFolding", "defer-output-folding", "bool", "false",
+      "Leave directly returned registers to a following canonicalizer">];
 }
 
 def SimplifyClassicalControl

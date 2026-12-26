@@ -78,8 +78,8 @@ TEST(Grover, EvaluatesTheMarkedOutcomeAsSuccess) {
 }
 
 TEST(Grover, RoundTripsJSON) {
-  const auto defaults = llvm::cantFail(groverFromInstanceSpecificationJSON(
-      R"({"schema_version":1,"benchmark":"grover","parameters":{"marked_bitstring":"10"}})"));
+  const auto defaults = test::fromInstanceSpecification<Grover>(
+      R"({"schema_version":1,"benchmark":"grover","parameters":{"marked_bitstring":"10"}})");
   ASSERT_TRUE(defaults.options().iterations);
   EXPECT_EQ(*defaults.options().iterations, 1);
   EXPECT_EQ(
@@ -89,9 +89,7 @@ TEST(Grover, RoundTripsJSON) {
   const auto configured = llvm::cantFail(
       Grover::create({.markedBitstring = "001", .iterations = 2}));
   const auto manifest = toManifestJSON(configured);
-  EXPECT_EQ(toManifestJSON(llvm::cantFail(groverFromManifestJSON(manifest))),
-            manifest);
-  EXPECT_EQ(llvm::cantFail(benchmarkIdFromManifestJSON(manifest)), "grover");
+  EXPECT_EQ(toManifestJSON(test::fromManifest<Grover>(manifest)), manifest);
   EXPECT_NE(manifest.find("\"success_outcome\":\"001\""), std::string::npos);
 }
 

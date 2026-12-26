@@ -12,9 +12,10 @@
 
 #include "mqt/Dialect/CBit/IR/CBitOps.h"
 #include "mqt/Dialect/QC/IR/QCOps.h"
+#include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
+#include "mqt/Dialect/QCO/Utils/WireIterator.h"
 #include "mqt/Dialect/QTensor/IR/QTensorOps.h"
-#include "mqt/Dialect/QTensor/Utils/TensorIterator.h"
 
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/Utils/StaticValueUtils.h"
@@ -35,6 +36,7 @@
 #include "mlir/Transforms/RegionUtils.h"
 
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SmallBitVector.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/Casting.h"
 
@@ -109,64 +111,36 @@ static bool compareRegions(Region& lhs, Region& rhs,
                            TensorMapping& tm);
 
 /// Recursively initialize the equivalence group for a tensor value.
-static void initEquivGroup(TypedValue<RankedTensorType> v, size_t id,
+static void initEquivGroup(Value tensor, size_t id,
                            DenseMap<Value, size_t>& group) {
-  for (qtensor::TensorIterator it(v); it != std::default_sentinel; ++it) {
-    if (it.tensor() == nullptr) {
+  for (qco::WireIterator it(tensor); it != std::default_sentinel; ++it) {
+    group[it.value()] = id;
+    auto* op = it.operation();
+    if (op == nullptr) {
       continue;
     }
-
-    group[it.tensor()] = id;
-
-    if (isa<BlockArgument>(it.tensor())) {
-      continue;
-    }
-
-    if (auto op = dyn_cast<qco::IfOp>(it.operation())) {
-      const auto prev = std::prev(it);
-      auto qubits = op.getQubits();
-      const auto qIt = llvm::find(qubits, prev.tensor());
-      assert(qIt != op.getQubits().end());
-      const auto idx = std::distance(qubits.begin(), qIt);
-
-      auto& thenRegion = op.getThenRegion();
-      auto& elseRegion = op.getElseRegion();
-
-      auto thenArg = thenRegion.getArgument(idx);
-      auto elseArg = elseRegion.getArgument(idx);
-
-      initEquivGroup(cast<TypedValue<RankedTensorType>>(thenArg), id, group);
-      initEquivGroup(cast<TypedValue<RankedTensorType>>(elseArg), id, group);
-    } else if (auto op = dyn_cast<qco::IndexSwitchOp>(it.operation())) {
-      const auto prev = std::prev(it);
-      auto targets = op.getTargets();
-      const auto targetIt = llvm::find(targets, prev.tensor());
-      assert(targetIt != targets.end());
-      const auto idx = std::distance(targets.begin(), targetIt);
-
-      for (Region* region : op.getRegions()) {
-        initEquivGroup(
-            cast<TypedValue<RankedTensorType>>(region->getArgument(idx)), id,
-            group);
+    if (isa<qco::IfOp, qco::IndexSwitchOp>(op)) {
+      auto inputs = cast<qco::WireOpInterface>(op).getInputQubits();
+      const auto input = llvm::find(inputs, std::prev(it).value());
+      assert(input != inputs.end());
+      const auto index = std::distance(inputs.begin(), input);
+      for (auto& region : op->getRegions()) {
+        initEquivGroup(region.getArgument(index), id, group);
       }
-    } else if (auto forOp = dyn_cast<scf::ForOp>(it.operation())) {
-      auto arg = forOp.getTiedLoopRegionIterArg(cast<OpResult>(it.tensor()));
-      initEquivGroup(cast<TypedValue<RankedTensorType>>(arg), id, group);
-    } else if (auto whileOp = dyn_cast<scf::WhileOp>(it.operation())) {
-      const auto previous = std::prev(it);
-      const auto init = llvm::find(whileOp.getInits(), previous.tensor());
+    } else if (auto forOp = dyn_cast<scf::ForOp>(op)) {
+      auto arg = forOp.getTiedLoopRegionIterArg(cast<OpResult>(it.value()));
+      initEquivGroup(arg, id, group);
+    } else if (auto whileOp = dyn_cast<scf::WhileOp>(op)) {
+      const auto init = llvm::find(whileOp.getInits(), std::prev(it).value());
       assert(init != whileOp.getInits().end());
       const auto initNumber = static_cast<unsigned>(
           std::distance(whileOp.getInits().begin(), init));
-      initEquivGroup(cast<TypedValue<RankedTensorType>>(
-                         whileOp.getBeforeBody()->getArgument(initNumber)),
-                     id, group);
-
-      auto result = cast<OpResult>(it.tensor());
+      initEquivGroup(whileOp.getBeforeBody()->getArgument(initNumber), id,
+                     group);
+      auto result = cast<OpResult>(it.value());
       initEquivGroup(
-          cast<TypedValue<RankedTensorType>>(
-              whileOp.getAfterBody()->getArgument(result.getResultNumber())),
-          id, group);
+          whileOp.getAfterBody()->getArgument(result.getResultNumber()), id,
+          group);
     }
   }
 }
@@ -181,106 +155,12 @@ static DenseMap<Value, size_t> getEquivGroup(ModuleOp mod) {
       initEquivGroup(alloc.getResult(), id, group);
       ++id;
     } else if (auto from = dyn_cast<qtensor::FromElementsOp>(op)) {
-      initEquivGroup(cast<TypedValue<RankedTensorType>>(from.getResult()), id,
-                     group);
+      initEquivGroup(from.getResult(), id, group);
       ++id;
     }
   });
 
   return group;
-}
-
-/// Map all results from one op to another using the given permutation.
-///
-/// Assumes that `lhs->getNumResults() == rhs->getNumResults()`. Assumes that
-/// the two operations are equivalent to each other.
-static void mapResults(Operation* lhs, Operation* rhs,
-                       ArrayRef<size_t> permutation, IRMapping& m) {
-  for (const auto& [i, lhsResult] : llvm::enumerate(lhs->getResults())) {
-    m.map(lhsResult, rhs->getResult(permutation[i]));
-  }
-}
-
-/// Map a classical result prefix positionally and a linear result suffix using
-/// the given permutation.
-static void mapSegmentedResults(ValueRange lhsClassical,
-                                ValueRange rhsClassical, ValueRange lhsLinear,
-                                ValueRange rhsLinear,
-                                ArrayRef<size_t> linearPermutation,
-                                IRMapping& mapping) {
-  for (auto [lhsResult, rhsResult] :
-       llvm::zip_equal(lhsClassical, rhsClassical)) {
-    mapping.map(lhsResult, rhsResult);
-  }
-  for (const auto [index, lhsResult] : llvm::enumerate(lhsLinear)) {
-    mapping.map(lhsResult, rhsLinear[linearPermutation[index]]);
-  }
-}
-
-/// Map arguments from one block to another using the given permutation.
-///
-/// Assumes that `lhs.getNumArguments() == rhs.getNumArguments()`. Assumes that
-/// `permutation.size() == lhs.getNumArguments()`.
-static void mapArguments(Block& lhs, Block& rhs, ArrayRef<size_t> permutation,
-                         IRMapping& m) {
-  for (const auto& [i, lhsArg] : enumerate(lhs.getArguments())) {
-    m.map(lhsArg, rhs.getArgument(permutation[i]));
-  }
-}
-
-/// Return a permutation vector, where permutation[i] maps the i-th value of the
-/// lhs range to the j-th value of the rhs range.
-template <typename LhsRange, typename RhsRange>
-static FailureOr<SmallVector<size_t>>
-getPermutation(const LhsRange& lhs, const RhsRange& rhs, const IRMapping& m,
-               const TensorMapping& tm) {
-  SmallVector<size_t> permutation(lhs.size());
-  for (const auto& [i, lhsValue] : llvm::enumerate(lhs)) {
-    const auto it = tm.tracksLhs(lhsValue)
-                        ? llvm::find_if(rhs,
-                                        [&](const auto rhsValue) {
-                                          if (!tm.tracksRhs(rhsValue)) {
-                                            return false;
-                                          }
-                                          return tm.equals(lhsValue, rhsValue);
-                                        })
-                        : llvm::find(rhs, m.lookup(lhsValue));
-    if (it == rhs.end()) {
-      return failure();
-    }
-    const auto j = std::distance(rhs.begin(), it);
-    permutation[i] = j;
-  }
-  return permutation;
-}
-
-/// Compare two value lists, allowing permutations.
-template <typename LhsRange, typename RhsRange>
-static bool compareValueLists(const LhsRange& lhs, const RhsRange& rhs,
-                              const IRMapping& m, const TensorMapping& tm) {
-  DenseSet<Value> workset;
-  workset.insert_range(rhs);
-
-  for (const auto lhsValue : lhs) {
-    Value mapped;
-    if (tm.tracksLhs(lhsValue)) {
-      const auto it = llvm::find_if(rhs, [&](const auto rhsValue) {
-        return tm.tracksRhs(rhsValue) && tm.equals(lhsValue, rhsValue);
-      });
-      if (it == rhs.end()) {
-        return false;
-      }
-      mapped = *it;
-    } else {
-      mapped = m.lookup(lhsValue);
-    }
-    if (!workset.contains(mapped)) {
-      return false;
-    }
-    workset.erase(mapped);
-  }
-
-  return workset.empty();
 }
 
 /// Compare values using the established SSA or tensor correspondence.
@@ -292,11 +172,95 @@ static bool compareValues(Value lhs, Value rhs, const IRMapping& mapping,
   return mapping.lookupOrNull(lhs) == rhs;
 }
 
-static bool compareOperations(Operation* lhs, Operation* rhs,
-                              const IRMapping& m, const TensorMapping& tm) {
+/// Each operand must match exactly one operand in the same segment.
+static FailureOr<SmallVector<size_t>> getPermutation(ValueRange lhs,
+                                                     ValueRange rhs,
+                                                     const IRMapping& m,
+                                                     const TensorMapping& tm) {
+  if (lhs.size() != rhs.size()) {
+    return failure();
+  }
+  SmallVector<size_t> permutation;
+  llvm::SmallBitVector used(rhs.size());
+  for (const auto value : lhs) {
+    const auto it = llvm::find_if(
+        rhs, [&](Value other) { return compareValues(value, other, m, tm); });
+    if (it == rhs.end()) {
+      return failure();
+    }
+    const auto index = static_cast<unsigned>(it - rhs.begin());
+    if (used.test(index)) {
+      return failure();
+    }
+    used.set(index);
+    permutation.push_back(index);
+  }
+  return permutation;
+}
 
-  // Compare top-level signature-like characteristics.
+namespace {
+struct WireOperands {
+  Value selector;
+  ValueRange controls;
+  ValueRange targets;
+};
+} // namespace
 
+static WireOperands getWireOperands(Operation* op) {
+  if (auto ctrl = dyn_cast<qc::CtrlOp>(op)) {
+    return {{}, ctrl.getControls(), ctrl.getTargets()};
+  }
+  if (auto ctrl = dyn_cast<qco::CtrlOp>(op)) {
+    return {{}, ctrl.getInputControls(), ctrl.getInputTargets()};
+  }
+  return {
+      op->getOperand(0),
+      {},
+      cast<qco::WireOpInterface>(op).getInputQubits(),
+  };
+}
+
+/// Use the same target permutation for all regions and their parent results.
+/// Commit the mappings only after both segments match.
+static bool matchWires(Operation* lhs, Operation* rhs, IRMapping& m,
+                       const TensorMapping& tm) {
+  const auto left = getWireOperands(lhs);
+  const auto right = getWireOperands(rhs);
+  if (left.selector && !compareValues(left.selector, right.selector, m, tm)) {
+    return false;
+  }
+  const auto controls = getPermutation(left.controls, right.controls, m, tm);
+  const auto targets = getPermutation(left.targets, right.targets, m, tm);
+  if (failed(controls) || failed(targets)) {
+    return false;
+  }
+
+  const auto map = [&](ValueRange a, ValueRange b, ArrayRef<size_t> order) {
+    for (auto [i, j] : llvm::enumerate(order)) {
+      m.map(a[i], b[j]);
+    }
+  };
+  for (auto [a, b] : llvm::zip_equal(lhs->getRegions(), rhs->getRegions())) {
+    map(a.getArguments(), b.getArguments(), *targets);
+  }
+  if (isa<qc::CtrlOp>(lhs)) {
+    return true;
+  }
+  // Branches return a positional classical prefix where ctrl returns controls.
+  const auto a = lhs->getResults().drop_back(targets->size());
+  const auto b = rhs->getResults().drop_back(targets->size());
+  if (left.selector) {
+    m.map(a, b);
+  } else {
+    map(a, b, *controls);
+  }
+  map(lhs->getResults().take_back(targets->size()),
+      rhs->getResults().take_back(targets->size()), *targets);
+  return true;
+}
+
+static bool matchOperations(Operation* lhs, Operation* rhs, IRMapping& m,
+                            TensorMapping& tm) {
   if (lhs->getName() != rhs->getName() ||
       lhs->getNumOperands() != rhs->getNumOperands() ||
       lhs->getOperandTypes() != rhs->getOperandTypes() ||
@@ -315,47 +279,10 @@ static bool compareOperations(Operation* lhs, Operation* rhs,
     }
   }
 
-  // Compare operands.
-  // Because the order of target (control) qubits of CtrlOps doesn't matter,
-  // explicitly handle them here.
-
-  if (isa<qc::CtrlOp>(lhs)) {
-    assert(isa<qc::CtrlOp>(rhs));
-    auto lhsCtrl = cast<qc::CtrlOp>(lhs);
-    auto rhsCtrl = cast<qc::CtrlOp>(rhs);
-    if (!compareValueLists(lhsCtrl.getControls(), rhsCtrl.getControls(), m,
-                           tm) ||
-        !compareValueLists(lhsCtrl.getTargets(), rhsCtrl.getTargets(), m, tm)) {
-      return false;
-    }
-  } else if (isa<qco::CtrlOp>(lhs)) {
-    assert(isa<qco::CtrlOp>(rhs));
-    auto lhsCtrl = cast<qco::CtrlOp>(lhs);
-    auto rhsCtrl = cast<qco::CtrlOp>(rhs);
-    if (!compareValueLists(lhsCtrl.getInputControls(),
-                           rhsCtrl.getInputControls(), m, tm) ||
-        !compareValueLists(lhsCtrl.getInputTargets(), rhsCtrl.getInputTargets(),
-                           m, tm)) {
-      return false;
-    }
-  } else if (isa<qco::IfOp>(lhs)) {
-    assert(isa<qco::IfOp>(rhs));
-    if (m.lookupOrNull(cast<qco::IfOp>(lhs).getCondition()) !=
-            cast<qco::IfOp>(rhs).getCondition() ||
-        !compareValueLists(cast<qco::IfOp>(lhs).getQubits(),
-                           cast<qco::IfOp>(rhs).getQubits(), m, tm)) {
-      return false;
-    }
-  } else if (isa<qco::IndexSwitchOp>(lhs)) {
-    assert(isa<qco::IndexSwitchOp>(rhs));
-    auto lhsSwitch = cast<qco::IndexSwitchOp>(lhs);
-    auto rhsSwitch = cast<qco::IndexSwitchOp>(rhs);
-    if (m.lookupOrNull(lhsSwitch.getArg()) != rhsSwitch.getArg() ||
-        !compareValueLists(lhsSwitch.getTargets(), rhsSwitch.getTargets(), m,
-                           tm)) {
-      return false;
-    }
-  } else if (isa<qco::YieldOp>(lhs)) {
+  if (isa<qc::CtrlOp, qco::CtrlOp, qco::IfOp, qco::IndexSwitchOp>(lhs)) {
+    return matchWires(lhs, rhs, m, tm);
+  }
+  if (isa<qco::YieldOp>(lhs)) {
     // Controls are the only parent results not supplied by qco.yield.
     auto parentResults =
         lhs->getParentOp()->getResults().take_back(lhs->getNumOperands());
@@ -377,6 +304,11 @@ static bool compareOperations(Operation* lhs, Operation* rhs,
     }
   }
 
+  if (isa<qtensor::AllocOp, qtensor::FromElementsOp>(lhs)) {
+    tm.map(lhs->getResult(0), rhs->getResult(0));
+  } else {
+    m.map(lhs->getResults(), rhs->getResults());
+  }
   return true;
 }
 
@@ -454,31 +386,19 @@ static SetVector<Operation*> getReadyOps(const SetVector<Operation*>& open,
       }
     } else if (auto dealloc = dyn_cast<qtensor::DeallocOp>(op)) {
 
-      // Deallocations are ready whenever we've visited each op on the tensor
-      // chain. Because we initialize the iterator with its input tensor, the
-      // iterator already points at the previous operation. Thus use a
-      // do-while loop instead of a regular while.
-
       bool fullChain{true};
-      qtensor::TensorIterator it(dealloc.getTensor());
-
-      do {
-        if (!closed.contains(it.operation())) {
+      for (qco::WireIterator it(dealloc.getTensor());
+           it != std::default_sentinel; --it) {
+        if (!isReady(it.value())) {
           fullChain = false;
           break;
         }
-
-        --it;
-      } while (std::prev(it) != it);
-
+      }
       if (fullChain) {
         ready.insert(dealloc);
       }
 
     } else {
-
-      // Otherwise, simply check if all operands are ready.
-
       if (llvm::all_of(op->getOperands(), isReady)) {
         ready.insert(op);
       }
@@ -492,50 +412,6 @@ static bool compareBlocks(Block& lhs, Block& rhs,
                           SetVector<Operation*>& lhsClosed,
                           SetVector<Operation*>& rhsClosed, IRMapping& m,
                           TensorMapping& tm) {
-  // Map block arguments while allowing commutation of operands for `CtrlOp`s.
-
-  if (isa<qc::CtrlOp>(lhs.getParentOp())) {
-    assert(isa<qc::CtrlOp>(rhs.getParentOp()));
-    auto lhsCtrl = cast<qc::CtrlOp>(lhs.getParentOp());
-    auto rhsCtrl = cast<qc::CtrlOp>(rhs.getParentOp());
-    const auto permutation =
-        getPermutation(lhsCtrl.getTargets(), rhsCtrl.getTargets(), m, tm);
-    if (failed(permutation)) {
-      return false;
-    }
-    mapArguments(lhs, rhs, *permutation, m);
-  } else if (isa<qco::CtrlOp>(lhs.getParentOp())) {
-    assert(isa<qco::CtrlOp>(rhs.getParentOp()));
-    auto lhsCtrl = cast<qco::CtrlOp>(lhs.getParentOp());
-    auto rhsCtrl = cast<qco::CtrlOp>(rhs.getParentOp());
-    const auto permutation = getPermutation(lhsCtrl.getInputTargets(),
-                                            rhsCtrl.getInputTargets(), m, tm);
-    if (failed(permutation)) {
-      return false;
-    }
-    mapArguments(lhs, rhs, *permutation, m);
-  } else if (isa<qco::IfOp>(lhs.getParentOp())) {
-    assert(isa<qco::IfOp>(rhs.getParentOp()));
-    auto lhsIf = cast<qco::IfOp>(lhs.getParentOp());
-    auto rhsIf = cast<qco::IfOp>(rhs.getParentOp());
-    const auto permutation =
-        getPermutation(lhsIf.getQubits(), rhsIf.getQubits(), m, tm);
-    if (failed(permutation)) {
-      return false;
-    }
-    mapArguments(lhs, rhs, *permutation, m);
-  } else if (isa<qco::IndexSwitchOp>(lhs.getParentOp())) {
-    assert(isa<qco::IndexSwitchOp>(rhs.getParentOp()));
-    auto lhsSwitch = cast<qco::IndexSwitchOp>(lhs.getParentOp());
-    auto rhsSwitch = cast<qco::IndexSwitchOp>(rhs.getParentOp());
-    const auto permutation =
-        getPermutation(lhsSwitch.getTargets(), rhsSwitch.getTargets(), m, tm);
-    if (failed(permutation)) {
-      return false;
-    }
-    mapArguments(lhs, rhs, *permutation, m);
-  }
-
   SetVector<Operation*> lhsOpen;
   SetVector<Operation*> rhsOpen;
 
@@ -572,75 +448,8 @@ static bool compareBlocks(Block& lhs, Block& rhs,
           continue;
         }
 
-        if (compareOperations(lhsOp, rhsOp, m, tm)) {
+        if (matchOperations(lhsOp, rhsOp, m, tm)) {
           matched.insert(rhsOp);
-
-          if (isa<qco::CtrlOp>(lhsOp)) {
-            assert(isa<qco::CtrlOp>(rhsOp));
-            auto lhsCtrl = cast<qco::CtrlOp>(lhsOp);
-            auto rhsCtrl = cast<qco::CtrlOp>(rhsOp);
-
-            const auto controlPermutation = getPermutation(
-                lhsCtrl.getInputControls(), rhsCtrl.getInputControls(), m, tm);
-            const auto targetPermutation = getPermutation(
-                lhsCtrl.getInputTargets(), rhsCtrl.getInputTargets(), m, tm);
-            if (failed(controlPermutation) || failed(targetPermutation)) {
-              return false;
-            }
-
-            SmallVector<size_t> permutation(*controlPermutation);
-            permutation.reserve(lhsCtrl.getNumQubits());
-            for (const auto i : *targetPermutation) {
-              permutation.emplace_back(lhsCtrl.getNumControls() + i);
-            }
-            mapResults(lhsCtrl, rhsCtrl, permutation, m);
-          } else if (isa<qco::IfOp>(lhsOp)) {
-            assert(isa<qco::IfOp>(rhsOp));
-            auto lhsIf = cast<qco::IfOp>(lhsOp);
-            auto rhsIf = cast<qco::IfOp>(rhsOp);
-            const auto permutation =
-                getPermutation(lhsIf.getQubits(), rhsIf.getQubits(), m, tm);
-            if (failed(permutation)) {
-              return false;
-            }
-            mapSegmentedResults(lhsIf.getClassicalResults(),
-                                rhsIf.getClassicalResults(),
-                                lhsIf.getLinearResults(),
-                                rhsIf.getLinearResults(), *permutation, m);
-          } else if (isa<qco::IndexSwitchOp>(lhsOp)) {
-            assert(isa<qco::IndexSwitchOp>(rhsOp));
-            auto lhsSwitch = cast<qco::IndexSwitchOp>(lhsOp);
-            auto rhsSwitch = cast<qco::IndexSwitchOp>(rhsOp);
-            const auto permutation = getPermutation(
-                lhsSwitch.getTargets(), rhsSwitch.getTargets(), m, tm);
-            if (failed(permutation)) {
-              return false;
-            }
-            mapSegmentedResults(lhsSwitch.getClassicalResults(),
-                                rhsSwitch.getClassicalResults(),
-                                lhsSwitch.getLinearResults(),
-                                rhsSwitch.getLinearResults(), *permutation, m);
-          } else if (isa<qtensor::AllocOp>(lhsOp)) {
-            assert(isa<qtensor::AllocOp>(rhsOp));
-            auto lhsAlloc = cast<qtensor::AllocOp>(lhsOp);
-            auto rhsAlloc = cast<qtensor::AllocOp>(rhsOp);
-            tm.map(lhsAlloc.getResult(), rhsAlloc.getResult());
-          } else if (isa<qtensor::FromElementsOp>(lhsOp)) {
-            assert(isa<qtensor::FromElementsOp>(rhsOp));
-            auto lhsFrom = cast<qtensor::FromElementsOp>(lhsOp);
-            auto rhsFrom = cast<qtensor::FromElementsOp>(rhsOp);
-            tm.map(lhsFrom.getResult(), rhsFrom.getResult());
-          } else if (isa<qtensor::ExtractOp>(lhsOp)) {
-            assert(isa<qtensor::ExtractOp>(rhsOp));
-            auto lhsExtract = cast<qtensor::ExtractOp>(lhsOp);
-            auto rhsExtract = cast<qtensor::ExtractOp>(rhsOp);
-            m.map(lhsExtract.getResult(), rhsExtract.getResult());
-            // The threaded tensor is only covered by the equivalence groups
-            // when it descends from an allocation, so map it here as well.
-            m.map(lhsExtract.getOutTensor(), rhsExtract.getOutTensor());
-          } else {
-            m.map(lhsOp->getResults(), rhsOp->getResults());
-          }
 
           m.map(lhsOp, rhsOp);
           break;
@@ -677,7 +486,6 @@ static bool compareBlocks(Block& lhs, Block& rhs,
   return lhsOpen.empty() && rhsOpen.empty();
 }
 
-/// Compare two regions for structural equivalence.
 static bool compareRegions(Region& lhs, Region& rhs,
                            SetVector<Operation*>& lhsClosed,
                            SetVector<Operation*>& rhsClosed, IRMapping& m,
@@ -692,7 +500,13 @@ static bool compareRegions(Region& lhs, Region& rhs,
       return false;
     }
     m.map(&lhsBlock, &rhsBlock);
-    m.map(lhsBlock.getArguments(), rhsBlock.getArguments());
+    // matchWires already aligned the arguments of permutable regions.
+    for (auto [a, b] :
+         llvm::zip_equal(lhsBlock.getArguments(), rhsBlock.getArguments())) {
+      if (!m.contains(a)) {
+        m.map(a, b);
+      }
+    }
   }
   for (auto [lhsBlock, rhsBlock] : llvm::zip_equal(lhs, rhs)) {
     if (!compareBlocks(lhsBlock, rhsBlock, lhsClosed, rhsClosed, m, tm)) {
@@ -716,7 +530,7 @@ bool areModulesEquivalentWithPermutations(ModuleOp lhs, ModuleOp rhs) {
       .equivGroupMapping = DenseMap<size_t, size_t>{},
   };
 
-  return compareOperations(lhs, rhs, m, tm) &&
+  return matchOperations(lhs, rhs, m, tm) &&
          compareRegions(lhs.getBodyRegion(), rhs.getBodyRegion(), lhsClosed,
                         rhsClosed, m, tm);
 }

@@ -10,23 +10,24 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from fractions import Fraction
 from typing import TYPE_CHECKING, assert_type, cast
 
 import pytest
 
 from mqt.core import ddsim
-from mqt.core.bench import qae, qpe, repeat_until_success, shor
+from mqt.core.bench import qae, qpe, repeat_until_success, ripple_carry_adder, shor
 from mqt.core.mlir import (
     CompiledProgram,
     CompilerTarget,
+    JeffProgram,
     OpenQASMProgram,
     OutputFormat,
     QCProgram,
     QIRProfile,
     TargetEnvironment,
     compile_program,
-    decode_counts,
     sample,
     submit_program,
 )
@@ -242,9 +243,7 @@ def test_entry_point_local_bits(width: int, program_format: ProgramFormat) -> No
     compiled = compile_program(source, target=environment)
     job = submit_program(compiled, target=device, num_shots=1)
     assert job.wait()
-    counts = job.get_counts()
-    if (layout := compiled.result_layout) is not None:
-        counts = {layout.decode_bits(value): count for value, count in counts.items()}
+    counts = compiled.decode_counts(job.get_counts(), 1)
     assert counts == {"".join(map(str, reversed(bits))): 1}
 
 
@@ -334,6 +333,26 @@ def test_shor_device_execution(
     assert result.attempts == 1
 
 
+def test_ripple_carry_adder_device_execution() -> None:
+    """Preserve the carry chain of a 22-bit CDKM adder through JEFF and OpenQASM 3."""
+    adder = ripple_carry_adder.RippleCarryAdder(
+        ripple_carry_adder.Options(
+            addend="1010110101011010101101",
+            accumulator="0110010011001001100100",
+            method=ripple_carry_adder.Method.CDKM,
+            carry_in=True,
+        )
+    )
+    program = JeffProgram.from_bytes(adder.generate().to_qco().to_jeff().to_bytes())
+    device = open_ddsim_device(46)
+    environment = TargetEnvironment.from_device(device, program_format=ProgramFormat.QASM3)
+    compiled = compile_program(program, target=environment)
+    job = submit_program(compiled, target=device, num_shots=1)
+    assert job.wait()
+    counts = compiled.decode_counts(job.get_counts(), 1)
+    assert counts == {"10001001000100100010010": 1}
+
+
 def test_qae_device_execution(ddsim_device: Device) -> None:
     """Estimate a known probability through DDSIM's native controlled-Z gates."""
     problem = qae.Problem(good_states=["01"], amplitude=0.5)
@@ -343,7 +362,7 @@ def test_qae_device_execution(ddsim_device: Device) -> None:
     shots = 32
     job = submit_program(compiled, target=ddsim_device, num_shots=shots, seed=17)
     job.wait()
-    counts = decode_counts(job.get_counts(), compiled.result_width, shots, compiled.result_layout)
+    counts = compiled.decode_counts(job.get_counts(), shots)
     assert benchmark.evaluate(counts).estimate == pytest.approx(0.5)
 
 
@@ -354,11 +373,7 @@ def test_qae_device_execution(ddsim_device: Device) -> None:
 def test_qpe_device_execution(ddsim_device: Device, method: qpe.Method, program_format: ProgramFormat) -> None:
     """Recover QPE's exact phase through mapped OpenQASM and QIR execution."""
     benchmark = qpe.QPE(qpe.Options(precision=8, phase=Fraction(3, 8), method=method))
-    job = submit_program(
-        benchmark.generate(), target=ddsim_device, program_format=program_format, num_shots=32, seed=17
-    )
-    job.wait()
-    counts = job.get_counts()
+    counts = sample(benchmark.generate(), target=ddsim_device, program_format=program_format, shots=32, seed=17)
     assert counts == {"01100000": 32}
     assert benchmark.evaluate(counts).total_variation_distance == pytest.approx(0)
 
@@ -385,11 +400,8 @@ def test_result_bit_order(ddsim_device: Device, program_format: ProgramFormat) -
     assert isinstance(compiled, CompiledProgram)
     job = submit_program(compiled, target=ddsim_device, num_shots=4)
     job.wait()
-    shots = job.get_shots()
-    counts = job.get_counts()
-    if (layout := compiled.result_layout) is not None:
-        shots = [layout.decode_bits(bits) for bits in shots]
-        counts = {layout.decode_bits(bits): count for bits, count in counts.items()}
+    shots = compiled.decode_shots(job.get_shots(), 4)
+    counts = compiled.decode_counts(job.get_counts(), 4)
     assert shots == ["01001"] * 4
     assert counts == {"01001": 4}
 
@@ -558,19 +570,56 @@ def test_default_payload_supports_loops(ddsim_device: Device, body: str, counts:
     assert job.get_counts() == counts
 
 
-@pytest.mark.parametrize(("width", "staged"), [(32, False), (64, True)])
-def test_qir_artifact_rejects_unsupported_entry_result(
-    ddsim_device: Device, width: int, capfd: pytest.CaptureFixture[str], *, staged: bool
-) -> None:
-    """Keep scalar program outputs distinct from the QDMI QIR status return."""
-    source = f"OPENQASM 3.0; qubit q; bit c = measure q; int[{width}] k = int[{width}](c);"
-    program = compile_program(source, output=OutputFormat.QCO) if staged else source
+def test_qir_artifact_records_integer_output(ddsim_device: Device) -> None:
+    """Each shot records both integer outputs in order but counts only the measured bit."""
+    source = """OPENQASM 3.0;
+      include "stdgates.inc";
+      qubit q;
+      h q;
+      output int score;
+      output bit c;
+      output int again;
+      c = measure q;
+      if (c) { score = -7; } else { score = 42; }
+      again = score;
+    """
+    program = compile_program(source, output=OutputFormat.QCO)
+    job = submit_program(
+        program,
+        target=ddsim_device,
+        program_format=ProgramFormat.QIR_ADAPTIVE_MODULE,
+        num_shots=64,
+        seed=71,
+        custom_parameters=ddsim.job_parameters(capture_qir_output=True),
+    )
+    assert job.wait()
+    shots = job.get_shots()
+    assert len(shots) == 64
+    assert set(shots) == {"0", "1"}
+    assert job.get_counts() == Counter(shots)
+    output = job.get_custom_result(ddsim.QIR_OUTPUT, str)
+    assert isinstance(output, str)
+    for block, bit in zip(output.split("START\n")[1:], shots, strict=True):
+        expected = "-7" if bit == "1" else "42"
+        records = [line.split("\t")[1:3] for line in block.splitlines() if line.startswith("OUTPUT\t")]
+        assert records == [["INT", expected], ["ARRAY", "1"], ["RESULT", bit], ["INT", expected]]
+        assert block.endswith("END\t0\n")
+
+
+def test_qir_artifact_rejects_unsupported_entry_result(ddsim_device: Device, capfd: pytest.CaptureFixture[str]) -> None:
+    """Report unsupported scalar widths through the compiler binding."""
+    source = QCProgram.from_mlir_str("""module {
+      func.func @main() -> i65 attributes {mqt.entry_point} {
+        %k = arith.constant 1 : i65
+        return %k : i65
+      }
+    }""")
     with pytest.raises(ValueError, match="QIR entry return supports only direct measurements") as error:
         compile_program(
-            program,
+            source,
             target=TargetEnvironment.from_device(ddsim_device, program_format=ProgramFormat.QIR_ADAPTIVE_MODULE),
         )
-    assert "scalar program outputs" in str(error.value)
+    assert "up to 64 bits" in str(error.value)
     assert not capfd.readouterr().err
 
 
@@ -619,6 +668,7 @@ def test_qir_results(ddsim_device: Device, program_format: ProgramFormat, *, cap
         seed=7,
         custom_parameters=ddsim.job_parameters(capture_qir_output=capture),
     )
+    assert job.program_format == program_format
     assert job.wait()
     shots = job.get_shots()
     assert len(shots) == 8
@@ -637,11 +687,7 @@ def test_qir_results(ddsim_device: Device, program_format: ProgramFormat, *, cap
         assert recorded_shots == shots
     else:
         assert output is None
-    if not capture or program_format in {ProgramFormat.QIR_BASE_STRING, ProgramFormat.QIR_BASE_MODULE}:
-        assert job.get_dense_statevector() == pytest.approx([2**-0.5, 2**-0.5, 0, 0])
-    else:
-        with pytest.raises(RuntimeError, match="Not supported"):
-            job.get_dense_statevector()
+    assert job.get_dense_statevector() == pytest.approx([2**-0.5, 2**-0.5, 0, 0])
 
 
 @pytest.mark.parametrize(("program_format", "shots"), [(ProgramFormat.QASM3, 1), (ProgramFormat.QIR_BASE_MODULE, 0)])

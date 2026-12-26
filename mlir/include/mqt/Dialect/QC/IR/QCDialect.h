@@ -16,8 +16,6 @@
 
 #include "llvm/ADT/StringRef.h"
 
-#define DIALECT_NAME_QC "qc"
-
 //===----------------------------------------------------------------------===//
 // Dialect
 //===----------------------------------------------------------------------===//
@@ -71,44 +69,11 @@ public:
     static size_t getNumQubits() { return T; }
     static size_t getNumTargets() { return T; }
     static size_t getNumControls() { return 0; }
-    static OperandRange getControls() { return {nullptr, 0}; }
-
-    Value getQubit(size_t i) {
-      if constexpr (T == 0) {
-        llvm::reportFatalUsageError("Operation does not have qubits");
-      }
-      if (i >= T) {
-        llvm::reportFatalUsageError("Qubit index out of bounds");
-      }
-      return this->getOperation()->getOperand(i);
-    }
-    Value getTarget(size_t i) {
-      if constexpr (T == 0) {
-        llvm::reportFatalUsageError("Operation does not have targets");
-      }
-      if (i >= T) {
-        llvm::reportFatalUsageError("Target index out of bounds");
-      }
-      return this->getOperation()->getOperand(i);
-    }
-    OperandRange getQubits() { return getTargets(); }
-    OperandRange getTargets() {
-      return this->getOperation()->getOperands().slice(0, T);
-    }
-
-    static Value getControl([[maybe_unused]] size_t i) {
-      llvm::reportFatalUsageError("Operation does not have controls");
-    }
-
     static size_t getNumParams() { return P; }
 
-    Value getParameter(const size_t i) {
-      if (i >= P) {
-        llvm::reportFatalUsageError("Parameter index out of bounds");
-      }
-      return this->getOperation()->getOperand(T + i);
+    OperandRange getQubits() {
+      return this->getOperation()->getOperands().slice(0, T);
     }
-
     OperandRange getParameters() {
       return this->getOperation()->getOperands().slice(T, P);
     }

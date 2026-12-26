@@ -19,6 +19,8 @@
 #include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
 #include "mqt/Dialect/QCO/Utils/Matrix.h"
 
+#include "Dialect/QCO/Transforms/NativeDecomposition.h"
+
 #include "gtest/gtest.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -54,6 +56,12 @@
 using namespace mlir;
 using namespace mlir::qco;
 using namespace mlir::qco::decomposition;
+
+static Matrix4x4 reconstructFixed(const TwoQubitNativeDecomposition& native,
+                                  const Matrix4x4& entangler) {
+  return ::mqt::test::reconstructNative(native,
+                                        [&](double) { return entangler; });
+}
 
 static constexpr Matrix4x4 TWO_QUBIT_CONTROLLED_X01 =
     Matrix4x4::fromElements(1.0, 0.0, 0.0, 0.0, //
@@ -169,6 +177,11 @@ static auto specializedMatrixCases() {
       [] {
         return TwoQubitWeylDecomposition::getCanonicalMatrix(0.5, 0.5, -0.5);
       },
+      [] {
+        constexpr double piOver4 = std::numbers::pi / 4.0;
+        return TwoQubitWeylDecomposition::getCanonicalMatrix(piOver4, piOver4,
+                                                             -piOver4);
+      },
       [] { return TWO_QUBIT_CONTROLLED_X01 * TWO_QUBIT_CONTROLLED_X10; },
       [] {
         return TwoQubitWeylDecomposition::getCanonicalMatrix(0.5, 0.5, 0.1);
@@ -181,26 +194,6 @@ static auto specializedMatrixCases() {
       });
 }
 
-TEST(DecompositionHelpersTest, MatrixUtilitySanity) {
-  EXPECT_NEAR(std::abs(std::polar(1.0, 1.25)), 1.0, 1e-14);
-  EXPECT_FALSE(isUnitaryMatrix(Matrix2x2::fromElements(2.0, 0.0, 0.0, 2.0)));
-  EXPECT_TRUE(isUnitaryMatrix(Matrix2x2::identity()));
-}
-
-TEST(DecompositionHelpersTest, GateMatrixFactoriesMatchCanonicalForm) {
-  for (const double theta : {0.0, 0.25, 1.0, 2.5, -1.3}) {
-    EXPECT_TRUE(RXXOp::unitaryMatrix(theta).isApprox(
-        TwoQubitWeylDecomposition::getCanonicalMatrix(-theta / 2.0, 0.0, 0.0),
-        WEYL_TOLERANCE));
-    EXPECT_TRUE(RYYOp::unitaryMatrix(theta).isApprox(
-        TwoQubitWeylDecomposition::getCanonicalMatrix(0.0, -theta / 2.0, 0.0),
-        WEYL_TOLERANCE));
-    EXPECT_TRUE(RZZOp::unitaryMatrix(theta).isApprox(
-        TwoQubitWeylDecomposition::getCanonicalMatrix(0.0, 0.0, -theta / 2.0),
-        WEYL_TOLERANCE));
-  }
-}
-
 TEST(DecompositionHelpersTest, CanonicalMatrixMatchesGateProduct) {
   for (const auto& [a, b, c] : {
            std::tuple{0.3, 0.2, 0.1},
@@ -208,6 +201,9 @@ TEST(DecompositionHelpersTest, CanonicalMatrixMatchesGateProduct) {
            {0.5, 0.1, -0.1},
            {1.1, 0.2, 3.0},
            {-0.2, 0.3, 0.4},
+           {0.3, 0.0, 0.0},
+           {0.0, -0.4, 0.0},
+           {0.0, 0.0, 0.6},
        }) {
     const auto fromGates = RZZOp::unitaryMatrix(-2.0 * c) *
                            RYYOp::unitaryMatrix(-2.0 * b) *
@@ -244,6 +240,9 @@ TEST_P(WeylDecompositionTest, ReconstructsWithinRequestedFidelity) {
     const auto decomposition =
         TwoQubitWeylDecomposition::create(originalMatrix, fidelity);
     ASSERT_TRUE(decomposition.has_value());
+    EXPECT_EQ(
+        TwoQubitWeylDecomposition::weylCoordinates(originalMatrix, fidelity),
+        decomposition->coordinates());
     EXPECT_TRUE(decomposition->unitaryMatrix().isApprox(originalMatrix,
                                                         WEYL_TOLERANCE));
   }
@@ -302,13 +301,13 @@ TEST(WeylDecompositionStandalone, SeededNumericalRetriesReconstructUnitary) {
       const auto native = decomposeUnitary2QWeyl(unitary, {.gate = gate}, seed);
       ASSERT_TRUE(native);
       EXPECT_EQ(countUnitary2QWeyl(canonical->coordinates(), {.gate = gate}),
-                native->numBasisUses);
+                native->steps.size());
       const auto entangler =
           gate == CompilerTarget::GateKind::CZ
               ? TWO_QUBIT_CONTROLLED_Z
               : XXPlusYYOp::unitaryMatrix(-std::numbers::pi / 2., 0.);
-      EXPECT_TRUE(decomposition::unitaryMatrix(*native, entangler)
-                      .isApprox(unitary, 1e-10));
+      EXPECT_TRUE(
+          reconstructFixed(*native, entangler).isApprox(unitary, 1e-10));
     }
   }
 }
@@ -333,7 +332,7 @@ TEST(WeylDecompositionStandalone, NearUnitaryNonconvergenceReturnsFailure) {
   EXPECT_FALSE(TwoQubitWeylDecomposition::create(target, std::nullopt));
   EXPECT_FALSE(
       TwoQubitWeylDecomposition::create(target, WEYL_DEFAULT_FIDELITY));
-  EXPECT_FALSE(decomposeTwoQubitWithBasis(target, TWO_QUBIT_CONTROLLED_X01));
+  EXPECT_FALSE(TwoQubitBasisDecomposer::create(target));
   for (const auto entangler : {
            CompilerTarget::Entangler{.gate = CompilerTarget::GateKind::CX},
            CompilerTarget::Entangler{
@@ -378,16 +377,12 @@ INSTANTIATE_TEST_SUITE_P(TwoQubitMatrices, WeylDecompositionTest,
 INSTANTIATE_TEST_SUITE_P(SpecializedMatrices, WeylDecompositionTest,
                          specializedMatrixCases());
 
-TEST_P(BasisDecomposerTest, ReconstructsWithinRequestedFidelity) {
-  for (const double fidelity : {1.0, WEYL_DEFAULT_FIDELITY}) {
-    const auto decomposer =
-        TwoQubitBasisDecomposer::create(basisMatrix, fidelity);
-    const auto decomposed =
-        decomposer.twoQubitDecompose(*targetDecomposition, std::nullopt);
-    ASSERT_TRUE(decomposed.has_value());
-    EXPECT_TRUE(unitaryMatrix(*decomposed, basisMatrix)
-                    .isApprox(target, WEYL_TOLERANCE));
-  }
+TEST_P(BasisDecomposerTest, ReconstructsTarget) {
+  const auto decomposer = TwoQubitBasisDecomposer::create(basisMatrix);
+  ASSERT_TRUE(decomposer);
+  const auto decomposed = decomposer->twoQubitDecompose(*targetDecomposition);
+  EXPECT_TRUE(reconstructFixed(decomposed, basisMatrix)
+                  .isApprox(target, WEYL_TOLERANCE));
 }
 
 TEST(BasisDecomposerTest, Random) {
@@ -397,9 +392,11 @@ TEST(BasisDecomposerTest, Random) {
       TWO_QUBIT_CONTROLLED_X10,
   };
   const std::array decomposers{
-      TwoQubitBasisDecomposer::create(basisMatrices[0], 1.0),
-      TwoQubitBasisDecomposer::create(basisMatrices[1], 1.0),
+      TwoQubitBasisDecomposer::create(basisMatrices[0]),
+      TwoQubitBasisDecomposer::create(basisMatrices[1]),
   };
+  ASSERT_TRUE(decomposers[0]);
+  ASSERT_TRUE(decomposers[1]);
   std::uniform_int_distribution<std::size_t> distBasisGate{0, 1};
 
   for (int i = 0; i < 2000; ++i) {
@@ -408,147 +405,42 @@ TEST(BasisDecomposerTest, Random) {
         originalMatrix, std::optional<double>{1.0});
     ASSERT_TRUE(targetDecomposition.has_value());
     const auto basis = distBasisGate(rng);
-    const auto decomposed = decomposers[basis].twoQubitDecompose(
-        *targetDecomposition, std::nullopt);
-    ASSERT_TRUE(decomposed.has_value());
-    EXPECT_TRUE(unitaryMatrix(*decomposed, basisMatrices[basis])
+    const auto decomposed =
+        decomposers[basis]->twoQubitDecompose(*targetDecomposition);
+    EXPECT_TRUE(reconstructFixed(decomposed, basisMatrices[basis])
                     .isApprox(originalMatrix, WEYL_TOLERANCE));
   }
 }
 
-TEST(BasisDecomposerNumBasisTest, PrefersZeroBasisUsesForIdentityTarget) {
-  const Matrix4x4 basis = TWO_QUBIT_CONTROLLED_X01;
-  const Matrix4x4 target = Matrix4x4::identity();
-  for (double fidelity : {0.0, 1.0}) {
-    const auto decomposer = TwoQubitBasisDecomposer::create(basis, fidelity);
-    const auto decomposed = decomposer.decomposeTarget(target);
-    ASSERT_TRUE(decomposed.has_value());
-    EXPECT_EQ(decomposed->numBasisUses, 0);
-    EXPECT_TRUE(
-        unitaryMatrix(*decomposed, basis).isApprox(target, WEYL_TOLERANCE));
-  }
+TEST(BasisDecomposerTest, RejectsNonSuperControlledBases) {
+  EXPECT_FALSE(TwoQubitBasisDecomposer::create(
+      RZZOp::unitaryMatrix(std::numbers::pi / 2. - 1e-9)));
+  EXPECT_FALSE(TwoQubitBasisDecomposer::create(
+      TwoQubitWeylDecomposition::getCanonicalMatrix(std::numbers::pi / 4., .2,
+                                                    .1)));
 }
 
 TEST(BasisDecomposerTest, PreservesResolvableAnglesAtUnitFidelity) {
   constexpr double delta = 1e-8;
   const auto& basis = TWO_QUBIT_CONTROLLED_X01;
-  const auto decomposer = TwoQubitBasisDecomposer::create(basis, 1.);
+  const auto decomposer = TwoQubitBasisDecomposer::create(basis);
+  ASSERT_TRUE(decomposer);
   for (const auto& [target, count] : {
+           std::pair{Matrix4x4::identity(), 0U},
+           std::pair{basis, 1U},
            std::pair{RZZOp::unitaryMatrix(delta), 2U},
            std::pair{RZZOp::unitaryMatrix(std::numbers::pi / 2. - delta), 2U},
            std::pair{
                TwoQubitWeylDecomposition::getCanonicalMatrix(.4, .2, -delta),
                3U},
        }) {
-    const auto exact = decomposer.decomposeTarget(target);
-    ASSERT_TRUE(exact);
-    EXPECT_EQ(exact->numBasisUses, count);
-    EXPECT_TRUE(unitaryMatrix(*exact, basis).isApprox(target, WEYL_TOLERANCE));
-  }
-  const auto approximate = TwoQubitBasisDecomposer::create(basis, .99)
-                               .decomposeTarget(RZZOp::unitaryMatrix(delta));
-  ASSERT_TRUE(approximate);
-  EXPECT_EQ(approximate->numBasisUses, 0U);
-}
-
-TEST(BasisDecomposerTest, CachedDecomposerMatchesOneShotAcrossTargets) {
-  const Matrix4x4 basis = TWO_QUBIT_CONTROLLED_X01;
-  const auto cachedDecomposer = TwoQubitBasisDecomposer::create(basis, 1.0);
-  const mlir::SmallVector<Matrix4x4, 3> targets{
-      Matrix4x4::identity(),
-      TWO_QUBIT_CONTROLLED_X01,
-      Matrix4x4::kron(RXOp::unitaryMatrix(0.2), RYOp::unitaryMatrix(0.3)) *
-          TwoQubitWeylDecomposition::getCanonicalMatrix(0.1, 0.2, 0.3) *
-          Matrix4x4::kron(RZOp::unitaryMatrix(0.1), Matrix2x2::identity()),
-  };
-  for (const Matrix4x4& target : targets) {
-    const auto oneShot = decomposeTwoQubitWithBasis(target, basis);
-    const auto cached = cachedDecomposer.decomposeTarget(target);
-    ASSERT_TRUE(oneShot.has_value());
-    ASSERT_TRUE(cached.has_value());
-    EXPECT_TRUE(
-        unitaryMatrix(*oneShot, basis).isApprox(target, WEYL_TOLERANCE));
-    EXPECT_TRUE(unitaryMatrix(*cached, basis).isApprox(target, WEYL_TOLERANCE));
-    EXPECT_EQ(cached->numBasisUses, oneShot->numBasisUses);
-    EXPECT_EQ(cached->singleQubitFactors.size(),
-              oneShot->singleQubitFactors.size());
-  }
-}
-
-TEST(BasisDecomposerTest, SelectsSupportedCountsForNonSuperControlledBases) {
-  for (const auto& [basis, fidelity] : {
-           std::pair{RZZOp::unitaryMatrix(0.5), 0.97},
-           std::pair{RZZOp::unitaryMatrix(std::numbers::pi / 2. - 1e-9), .99},
-           std::pair{
-               TwoQubitWeylDecomposition::getCanonicalMatrix(0.25, 0.24, 0.23),
-               0.9},
-       }) {
-    for (const double basisFidelity : {0., fidelity, 1.}) {
-      SCOPED_TRACE(basisFidelity);
-      const auto decomposer =
-          TwoQubitBasisDecomposer::create(basis, basisFidelity);
-      const auto automatic = decomposer.decomposeTarget(basis);
-      ASSERT_TRUE(automatic);
-      const uint8_t expectedCount = basisFidelity == 0. ? 0 : 1;
-      EXPECT_EQ(automatic->numBasisUses, expectedCount);
-      const auto forced = decomposer.decomposeTarget(basis, expectedCount);
-      ASSERT_TRUE(forced);
-      const auto reconstructed = unitaryMatrix(*automatic, basis);
-      EXPECT_TRUE(reconstructed.isApprox(unitaryMatrix(*forced, basis),
-                                         WEYL_TOLERANCE));
-      if (expectedCount == 1) {
-        EXPECT_TRUE(reconstructed.isApprox(basis, WEYL_TOLERANCE));
-      }
-      for (const uint8_t count : {2, 3, 4}) {
-        EXPECT_FALSE(decomposer.decomposeTarget(basis, count));
-      }
-    }
-  }
-}
-
-TEST(BasisDecomposerForcedCountTest, ReconstructsWithEverySupportedCount) {
-  const Matrix4x4 basis = TWO_QUBIT_CONTROLLED_X01;
-  const auto decomposer = TwoQubitBasisDecomposer::create(basis, 1.0);
-  for (const uint8_t count : {0, 1, 2, 3, 4}) {
-    SCOPED_TRACE(count);
-    const auto target = count == 0 ? Matrix4x4::identity() : basis;
-    const auto weyl = TwoQubitWeylDecomposition::create(target, 1.0);
+    const auto weyl = TwoQubitWeylDecomposition::create(target, 1.);
     ASSERT_TRUE(weyl);
-    const auto decomposed = decomposer.twoQubitDecompose(*weyl, count);
-    if (count == 4) {
-      EXPECT_FALSE(decomposed);
-      continue;
-    }
-    ASSERT_TRUE(decomposed);
-    EXPECT_EQ(decomposed->numBasisUses, count);
-    EXPECT_EQ(decomposed->singleQubitFactors.size(),
-              singleQubitFactorCount(count));
+    const auto exact = decomposer->twoQubitDecompose(*weyl);
+    EXPECT_EQ(exact.steps.size(), count);
     EXPECT_TRUE(
-        unitaryMatrix(*decomposed, basis).isApprox(target, WEYL_TOLERANCE));
+        reconstructFixed(exact, basis).isApprox(target, WEYL_TOLERANCE));
   }
-}
-
-TEST(WeylDecompositionStandalone, SwapNegativeCSpecializationReconstructs) {
-  constexpr double piOver4 = std::numbers::pi / 4.0;
-  const Matrix4x4 swapNegativeC =
-      TwoQubitWeylDecomposition::getCanonicalMatrix(piOver4, piOver4, -piOver4);
-  const auto decomposition =
-      TwoQubitWeylDecomposition::create(swapNegativeC, 1.0);
-  ASSERT_TRUE(decomposition.has_value());
-  EXPECT_TRUE(
-      decomposition->unitaryMatrix().isApprox(swapNegativeC, WEYL_TOLERANCE));
-}
-
-TEST(WeylDecompositionStandalone, ControlledSpecializationReconstructs) {
-  const Matrix4x4 controlledLike =
-      Matrix4x4::kron(RXOp::unitaryMatrix(0.3), RYOp::unitaryMatrix(0.4)) *
-      TwoQubitWeylDecomposition::getCanonicalMatrix(0.6, 0.0, 0.0) *
-      Matrix4x4::kron(Matrix2x2::identity(), RZOp::unitaryMatrix(0.2));
-  const auto decomposition =
-      TwoQubitWeylDecomposition::create(controlledLike, 1.0);
-  ASSERT_TRUE(decomposition.has_value());
-  EXPECT_TRUE(
-      decomposition->unitaryMatrix().isApprox(controlledLike, WEYL_TOLERANCE));
 }
 
 INSTANTIATE_TEST_SUITE_P(ProductTwoQubitMatrices, BasisDecomposerTest,
@@ -558,15 +450,6 @@ INSTANTIATE_TEST_SUITE_P(TwoQubitMatrices, BasisDecomposerTest,
                          testing::Combine(cxBasisCases(),
                                           entangledMatrixCases()));
 
-namespace {
-
-struct Synthesized2QCircuit {
-  OwningOpRef<ModuleOp> mlirModule;
-  func::FuncOp func;
-};
-
-} // namespace
-
 [[nodiscard]] static FailureOr<Matrix4x4>
 computeTwoQubitUnitaryFromFunc(func::FuncOp funcOp) {
   auto dd = llvm::cantFail(dd::Package::create(2));
@@ -574,23 +457,20 @@ computeTwoQubitUnitaryFromFunc(func::FuncOp funcOp) {
   if (failed(u)) {
     return failure();
   }
-  // `getMatrix` is DD/LSB-first; QCO is MSB-first — index `1 ↔ 2` swaps the
-  // middle basis states (`|01⟩` ↔ `|10⟩`).
-  const auto& m = llvm::cantFail(dd::getMatrix(*u, 2));
+  // Swap the middle two rows and columns to convert DD to QCO wire order.
+  const auto& m = llvm::cantFail(dd::getMatrixEntries(*u, 2));
   const Matrix4x4 matrix = Matrix4x4::fromElements(
-      m[0][0], m[0][2], m[0][1], m[0][3], m[2][0], m[2][2], m[2][1], m[2][3],
-      m[1][0], m[1][2], m[1][1], m[1][3], m[3][0], m[3][2], m[3][1], m[3][3]);
+      m[0], m[2], m[1], m[3], m[8], m[10], m[9], m[11], m[4], m[6], m[5], m[7],
+      m[12], m[14], m[13], m[15]);
   dd->decRef(*u);
   return matrix;
 }
 
-[[nodiscard]] static FailureOr<Synthesized2QCircuit>
-synthesize2QMatrix(MLIRContext* ctx, const Matrix4x4& target,
-                   const CompilerTarget::SynthesisBasis basis) {
+static void
+expectSynthesized2QMatrix(MLIRContext* ctx, const Matrix4x4& target,
+                          const CompilerTarget::SynthesisBasis basis) {
   const auto decomposition = decomposeUnitary2QWeyl(target, *basis.entangler);
-  if (!decomposition) {
-    return failure();
-  }
+  ASSERT_TRUE(decomposition);
   OwningOpRef mlirModule = ModuleOp::create(UnknownLoc::get(ctx));
   OpBuilder builder(ctx);
   builder.setInsertionPointToStart(mlirModule->getBody());
@@ -609,19 +489,8 @@ synthesize2QMatrix(MLIRContext* ctx, const Matrix4x4& target,
   emitGPhaseIfNeeded(builder, loc, synthesized.globalPhase);
   func::ReturnOp::create(builder, loc,
                          ValueRange{synthesized.qubit0, synthesized.qubit1});
-  return Synthesized2QCircuit{
-      .mlirModule = std::move(mlirModule),
-      .func = func,
-  };
-}
-
-static void
-expectSynthesized2QMatrix(MLIRContext* ctx, const Matrix4x4& target,
-                          const CompilerTarget::SynthesisBasis basis) {
-  const auto circuit = synthesize2QMatrix(ctx, target, basis);
-  ASSERT_TRUE(succeeded(circuit));
-  ASSERT_TRUE(succeeded(verify(*circuit->mlirModule)));
-  const auto actual = computeTwoQubitUnitaryFromFunc(circuit->func);
+  ASSERT_TRUE(succeeded(verify(*mlirModule)));
+  const auto actual = computeTwoQubitUnitaryFromFunc(func);
   ASSERT_TRUE(succeeded(actual));
   EXPECT_TRUE(actual->isApprox(target, WEYL_TOLERANCE));
 }
@@ -649,13 +518,6 @@ struct WeylSynthesisCase {
 };
 
 class WeylSynthesisTest : public testing::TestWithParam<WeylSynthesisCase> {
-protected:
-  MlirTestContext mlir;
-
-  void SetUp() override { mlir.setUp(); }
-};
-
-class WeylSynthesisMlirTest : public testing::Test {
 protected:
   MlirTestContext mlir;
 
@@ -756,9 +618,9 @@ TEST(WeylSynthesisTest, CountsMatchNativeDecomposition) {
       const auto native = decomposeUnitary2QWeyl(target, {.gate = entangler});
       ASSERT_TRUE(native);
       EXPECT_EQ(countUnitary2QWeyl(kak->coordinates(), {.gate = entangler}),
-                native->numBasisUses);
+                native->steps.size());
       if (coordinates == 0) {
-        EXPECT_EQ(native->numBasisUses, 0U);
+        EXPECT_EQ(native->steps.size(), 0U);
       }
       if (entangler == CompilerTarget::GateKind::RZZ) {
         for (const auto angles : {
@@ -771,29 +633,13 @@ TEST(WeylSynthesisTest, CountsMatchNativeDecomposition) {
           };
           const auto rotations = decomposeUnitary2QWeyl(target, basis);
           ASSERT_TRUE(rotations);
-          EXPECT_EQ(rotations->numBasisUses, coordinates);
+          EXPECT_EQ(rotations->steps.size(), coordinates);
           EXPECT_EQ(countUnitary2QWeyl(kak->coordinates(), basis),
-                    rotations->numBasisUses);
+                    rotations->steps.size());
         }
       }
     }
   }
-}
-
-TEST_F(WeylSynthesisMlirTest, ReconstructionRejectsUnhandledOps) {
-  OpBuilder builder(mlir.ctx());
-  const Location loc = UnknownLoc::get(mlir.ctx());
-  const auto qubitTy = QubitType::get(mlir.ctx());
-  const auto funcTy =
-      builder.getFunctionType({qubitTy, qubitTy}, {qubitTy, qubitTy});
-  auto func = func::FuncOp::create(builder, loc, "main", funcTy);
-  auto* entry = func.addEntryBlock();
-  builder.setInsertionPointToStart(entry);
-  Value q0 = entry->getArgument(0);
-  Value q1 = entry->getArgument(1);
-  auto meas = MeasureOp::create(builder, loc, q0);
-  func::ReturnOp::create(builder, loc, ValueRange{meas.getQubitOut(), q1});
-  EXPECT_TRUE(failed(computeTwoQubitUnitaryFromFunc(func)));
 }
 
 static Matrix4x4
@@ -804,7 +650,7 @@ reconstructSqrtISwap(const TwoQubitNativeDecomposition& result) {
                               0., s, qco::Complex(0., s), 0., // row 1
                               0., qco::Complex(0., s), s, 0., // row 2
                               0., 0., 0., 1.);                // row 3
-  return unitaryMatrix(result, gate);
+  return reconstructFixed(result, gate);
 }
 
 TEST(SqrtISwap, ChamberGridWithLocalFactorsAndPhase) {
@@ -833,7 +679,7 @@ TEST(SqrtISwap, ChamberGridWithLocalFactorsAndPhase) {
                              : (a == steps / 2 && b == steps / 2 && c == 0) ? 1
                              : a >= b + std::abs(c)                         ? 2
                                                                             : 3;
-        EXPECT_EQ(result->numBasisUses, expected);
+        EXPECT_EQ(result->steps.size(), expected);
         EXPECT_EQ(
             countUnitary2QWeyl(canonical->coordinates(),
                                {.gate = CompilerTarget::GateKind::SQRTISWAP}),
@@ -845,7 +691,7 @@ TEST(SqrtISwap, ChamberGridWithLocalFactorsAndPhase) {
 }
 
 TEST(SqrtISwap, NearChamberBoundaries) {
-  for (double epsilon : {1e-4, 1e-6, 1e-8, 1e-10}) {
+  for (double epsilon : {1e-4, 1e-6, 1e-8, 1e-10, 1.2e-12}) {
     const auto p = std::numbers::pi / 4.;
     for (const auto& coordinates : {
              std::array{epsilon, 0., 0.},
@@ -853,6 +699,7 @@ TEST(SqrtISwap, NearChamberBoundaries) {
              std::array{epsilon, epsilon, epsilon},
              std::array{p - epsilon, 0., 0.},
              std::array{p, epsilon, epsilon},
+             std::array{p - epsilon, p - epsilon, -.75 * epsilon},
              std::array{p - epsilon, .2, -.1},
              std::array{.3, .2, .1 - epsilon},
              std::array{.3, .2, .1 + epsilon},
@@ -872,13 +719,15 @@ TEST(SqrtISwap, NearChamberBoundaries) {
       EXPECT_EQ(
           countUnitary2QWeyl(canonical->coordinates(),
                              {.gate = CompilerTarget::GateKind::SQRTISWAP}),
-          result->numBasisUses);
-      const auto overlap =
-          (target.adjoint() * reconstructSqrtISwap(*result)).trace();
+          result->steps.size());
+      const auto actual = reconstructSqrtISwap(*result);
+      EXPECT_TRUE(
+          actual.isApprox(canonical->unitaryMatrix(), 2. * WEYL_TOLERANCE));
+      const auto overlap = (target.adjoint() * actual).trace();
       EXPECT_GE(traceToFidelity(overlap), WEYL_DEFAULT_FIDELITY - 2e-15);
       EXPECT_NEAR(std::arg(overlap), 0., 1e-12);
       if (traceToFidelity(target.trace()) >= WEYL_DEFAULT_FIDELITY) {
-        EXPECT_EQ(result->numBasisUses, 0U);
+        EXPECT_EQ(result->steps.size(), 0U);
       }
     }
   }
@@ -917,12 +766,12 @@ TEST(SqrtISwap, RandomInteractionsAndLocalFactors) {
     const auto canonical =
         TwoQubitWeylDecomposition::create(target, WEYL_DEFAULT_FIDELITY);
     ASSERT_TRUE(canonical);
-    EXPECT_EQ(result->numBasisUses,
+    EXPECT_EQ(result->steps.size(),
               coordinates[0] >= coordinates[1] + std::abs(coordinates[2]) ? 2
                                                                           : 3);
     EXPECT_EQ(countUnitary2QWeyl(canonical->coordinates(),
                                  {.gate = CompilerTarget::GateKind::SQRTISWAP}),
-              result->numBasisUses);
+              result->steps.size());
     EXPECT_TRUE(reconstructSqrtISwap(*result).isApprox(target, 1e-9));
   }
 }

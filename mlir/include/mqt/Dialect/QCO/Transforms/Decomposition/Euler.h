@@ -21,7 +21,7 @@
 #include "mlir/Support/LLVM.h"
 
 #include "llvm/ADT/MapVector.h"
-#include "llvm/Support/LogicalResult.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
 
 #include <array>
 #include <cstddef>
@@ -68,9 +68,10 @@ addRotationParameters(OpBuilder& builder, Location loc,
 struct RotationAngleTerm {
   Value value;
   double scale = 1.;
+  size_t count = 1; ///< Apply only after reducing the scaled angle modulo 4π.
 };
 
-/// Cancel opposite SSA terms without creating IR.
+/// Count equal SSA terms and cancel opposites without creating IR.
 ///
 /// Dyadic input scaling is recognized; different surviving coefficients remain
 /// separate for accuracy.
@@ -80,10 +81,9 @@ void simplifyRotationAngles(SmallVectorImpl<RotationAngleTerm>& angles);
 [[nodiscard]] Value emitRotationAngleSum(OpBuilder& builder, Location loc,
                                          ArrayRef<RotationAngleTerm> angles);
 
-/// Sum commuting rotation angles, cancelling inverse SSA terms before reducing
-/// each surviving angle modulo 4*pi.
+/// Sum commuting rotation angles with logarithmic expression depth.
 ///
-/// The expression depth is logarithmic.
+/// Cancel inverse SSA terms before reducing each surviving angle modulo 4*pi.
 [[nodiscard]] Value sumRotationAngles(OpBuilder& builder, Location loc,
                                       ArrayRef<Value> angles);
 
@@ -107,15 +107,6 @@ struct EulerAngles {
   double phase = 0.0;  ///< Global phase in radians.
 };
 
-/// Result of single-qubit synthesis, including its phase correction.
-///
-/// The caller owns materialization of @ref globalPhase. Compound synthesis can
-/// therefore accumulate corrections in C++ and emit one `qco.gphase`.
-struct SynthesizedUnitary1Q {
-  Value qubit;
-  double globalPhase = 0.0;
-};
-
 /// Returns whether @p op belongs to @p basis.
 [[nodiscard]] bool
 isSingleQubitBasisGate(Operation* op,
@@ -129,26 +120,20 @@ isSingleQubitBasisGate(Operation* op,
 [[nodiscard]] EulerAngles anglesFromUnitary(const Matrix2x2& matrix,
                                             SingleQubitBasis basis);
 
-/// Synthesizes a composed single-qubit unitary as gates in @p basis.
+/// Emit a single-qubit unitary in @p basis and return the output wire.
 ///
-/// Native runs must shrink. When supplied, @p maxNonZSteps also limits the
-/// number of emitted gates other than RZ. The global phase is returned
-/// separately.
+/// By default the correction is emitted as a global phase. Compound
+/// decompositions may instead sum it into @p accumulatedPhase and share
+/// the builder for numeric angles via @p constant.
 ///
-/// @param builder Builder for the emitted operations.
-/// @param loc Location for the emitted operations.
-/// @param qubit Input qubit value.
-/// @param composed Composed unitary to synthesize.
-/// @param runSize Number of gates in the run.
-/// @param hasNonBasisGate Whether the run contains a gate outside @p basis.
-/// @param basis The single-qubit synthesis basis.
-/// @param maxNonZSteps Optional bound on native steps other than Z rotations.
-/// @return The synthesized qubit and correction, or `std::nullopt` if synthesis
-/// is skipped.
-[[nodiscard]] std::optional<SynthesizedUnitary1Q> synthesizeUnitary1QEuler(
+/// Return a null value without emitting IR if the plan fails to shorten
+/// @p runSize or exceeds @p maxNonZSteps. Both limits are optional.
+[[nodiscard]] Value synthesizeUnitary1QEuler(
     OpBuilder& builder, Location loc, Value qubit, const Matrix2x2& composed,
-    std::size_t runSize, bool hasNonBasisGate,
     const CompilerTarget::SynthesisBasis& basis,
+    double* accumulatedPhase = nullptr,
+    function_ref<Value(double)> constant = nullptr,
+    std::optional<std::size_t> runSize = std::nullopt,
     std::optional<std::size_t> maxNonZSteps = std::nullopt);
 
 /// Emit basis Euler angles `(theta, phi, lambda, phase)`.
@@ -214,7 +199,12 @@ void synthesizeParameterizedUnitary1Q(
 
 /// Extract known Euler parameters without reconstructing a symbolic matrix.
 ///
-/// Constant operations use their matrix; unknown operations return nullopt.
+/// Fall back to the constant matrix if no direct identity is available.
+[[nodiscard]] std::optional<std::array<RotationParameter, 4>>
+eulerAnglesFromOperation(OpBuilder& builder, Location loc,
+                         UnitaryOpInterface operation, SingleQubitBasis basis);
+
+/// Extract known ZYZ angles for Z-frame propagation.
 [[nodiscard]] std::optional<std::array<RotationParameter, 4>>
 zyzAnglesFromOperation(OpBuilder& builder, Location loc,
                        UnitaryOpInterface operation);

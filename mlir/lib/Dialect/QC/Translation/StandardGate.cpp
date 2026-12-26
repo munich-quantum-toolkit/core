@@ -14,6 +14,7 @@
 
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/Location.h"
+#include "mlir/IR/Matchers.h"
 #include "mlir/IR/Operation.h"
 #include "mlir/IR/OperationSupport.h"
 #include "mlir/IR/ValueRange.h"
@@ -107,6 +108,9 @@ std::string controlledGateName(const llvm::StringRef base,
   if (base == "u" && numControls == 1) {
     return "cu3";
   }
+  if (base == "sx" && numControls == 3) {
+    return "c3sx";
+  }
   if (numControls != 1 && numControls != 2) {
     return {};
   }
@@ -122,7 +126,10 @@ LogicalResult emitStandardGate(OpBuilder& builder, const Location loc,
     return failure();
   }
   if (gate == StandardGate::CU) {
-    POp::create(builder, loc, qubits.front(), parameters[3]);
+    // Repeated OpenQASM exports must not accumulate phase gates for cu(..., 0).
+    if (!matchPattern(parameters[3], m_AnyZeroFloat())) {
+      POp::create(builder, loc, qubits.front(), parameters[3]);
+    }
     CtrlOp::create(builder, loc, qubits.take_front(), qubits.drop_front(),
                    [&](ValueRange targets) {
                      UOp::create(builder, loc, targets.front(), parameters[0],

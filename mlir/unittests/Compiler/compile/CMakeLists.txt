@@ -9,22 +9,10 @@
 add_test(
   NAME mqt-core-compile-qir-output-test
   COMMAND
-    ${CMAKE_COMMAND}
-    "-DMQT_CORE_CLI=$<TARGET_FILE:mqt-core>"
-    "-DLLVM_AS=$<TARGET_FILE:llvm-as>"
-    "-DLLVM_DIS=$<TARGET_FILE:llvm-dis>"
-    "-DINPUT_FILE=${CMAKE_CURRENT_SOURCE_DIR}/bell.qasm"
-    "-DOUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/output-$<CONFIG>"
-    -P
-    "${CMAKE_CURRENT_SOURCE_DIR}/verify_qir_output.cmake")
-
-add_test(
-  NAME mqt-core-compile-invalid-mlir-test
-  COMMAND
     ${CMAKE_COMMAND} "-DMQT_CORE_CLI=$<TARGET_FILE:mqt-core>"
-    "-DNONLINEAR_QCO_INPUT=${CMAKE_CURRENT_SOURCE_DIR}/nonlinear.qco.mlir"
-    "-DOUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/invalid-output-$<CONFIG>" -P
-    "${CMAKE_CURRENT_SOURCE_DIR}/verify_invalid_mlir.cmake")
+    "-DINPUT_FILE=${CMAKE_CURRENT_SOURCE_DIR}/bell.qasm"
+    "-DOUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/output-$<CONFIG>" -P
+    "${CMAKE_CURRENT_SOURCE_DIR}/verify_qir_output.cmake")
 
 add_test(
   NAME mqt-core-compile-debugging-test

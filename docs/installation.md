@@ -74,6 +74,21 @@ python -c "from importlib.metadata import version; print(version('mqt.core'))"
 
 This prints the installed package version.
 
+## Install an SDK adapter
+
+Choose the extra for your SDK to install it alongside MQT Core. Each guide lists
+the supported versions and shows how to run your first circuit locally.
+
+- {doc}`Qiskit <qdmi/qdmi_backend>` — `mqt-core[qiskit]`
+- {doc}`PennyLane <qdmi/pennylane_device>` — `mqt-core[pennylane2]` for
+  PennyLane 2 or `mqt-core[pennylane]` for PennyLane Classic
+- {doc}`CUDA-Q <qdmi/cudaq>` — `mqt-core[cudaq]`
+
+To run on a [provider device](qdmi/index.md#connect-to-a-provider), you can
+install the same extra on the Amazon Braket, IBM Quantum, or IQM package. For
+Pasqal, `uv pip install "pasqal-qdmi[pulser]"` installs the device, Pulser, and
+MQT Core.
+
 ## Build performance
 
 Prebuilt wheels include the compiler, simulator, QDMI driver, and device
@@ -84,7 +99,7 @@ development libraries and headers require a source installation.
 
 The wheels use portable CPU settings and the pinned LLVM/MLIR SDK with
 assertions and ABI-breaking checks disabled. Linux builds target manylinux_2_28
-using Clang 23.1.7, mold from the SDK, and ThinLTO. macOS builds use Apple Clang
+using Clang 23.1.8, mold from the SDK, and ThinLTO. macOS builds use Apple Clang
 and ThinLTO with a macOS 13.3 deployment target. Windows wheels use Visual
 Studio’s clang-cl and lld-link with ThinLTO. Select the same tools with
 `cmake --preset windows-clang` in an x64 or ARM64 Visual Studio 2026 developer
@@ -134,52 +149,56 @@ generation, compilation, simulation, and evaluation.
 
 ### Run on a QDMI device
 
-The Python command discovers manifests advertised by installed provider
-packages, using the same mechanism as the Python QDMI API. For example,
-`iqm-qdmi` registers `iqm.emerald`. List available IDs without opening device
-sessions:
+The Python command discovers the same
+[provider packages](qdmi/index.md#connect-to-a-provider) as the SDK adapters.
+For a gate-based circuit, choose a provider and list its registered device IDs
+without opening a session.
 
 ```sh
-uvx --with iqm-qdmi mqt-core compile --qdmi-list-devices
+provider=amazon-braket-qdmi  # or ibm-qdmi or iqm-qdmi
+uvx --with "$provider" mqt-core compile --qdmi-list-devices
 ```
 
-To compile and submit through one device session:
+Set `device_id` to an ID from the list and
+[configure access](qdmi/configuration.md#provider-credentials). You can then
+compile and submit the circuit in one session. Remote jobs can incur charges.
 
 ```sh
-export IQM_TOKEN='<your token>'
-uvx --with iqm-qdmi mqt-core run circuit.qasm --qdmi-device=iqm.emerald --shots=1024
+uvx --with "$provider" mqt-core run circuit.qasm --qdmi-device="$device_id" --shots=1024
 ```
 
-`run` and `simulate` print counts as JSON. Both accept `--seed` for reproducible
-sampling on devices that support the QDMI seed parameter.
+To select a [registry file](qdmi/configuration.md), pass
+`--qdmi-config=registry.json` to both `compile` and `run`. `run` and `simulate`
+print counts as JSON. Both accept `--seed` for reproducible sampling on devices
+that support the QDMI seed parameter.
 
 For OpenQASM, QC MLIR, Quake (`.qke`), and `jeff` sources, the compiler restores
 logical output order and repeated measurements through the result layout. Return
 at least one classical bit to obtain counts. To sample the final qubits of an
-OpenQASM source without classical outputs, use {py:func}`mqt.core.mlir.sample`.
+OpenQASM source without classical outputs, use {py:func}`mqt.core.mlir.sample`
+without a target.
 
 QIR (`.ll`, `.bc`), IQM JSON (`.json`), and QPY (`.qpy`) files go directly to
 the device, which must support the format. These files omit the compiler's
 result layout, so the commands return raw device counts.
 
-To keep the compiled IQM circuit for inspection or repeated submission:
+If you want to inspect or reuse a compiled program, choose an output format that
+the device accepts. For example, Emerald accepts IQM JSON.
 
 ```sh
 uvx --with iqm-qdmi mqt-core compile circuit.qasm --qdmi-device=iqm.emerald -o circuit.json
 uvx --with iqm-qdmi mqt-core run circuit.json --qdmi-device=iqm.emerald --shots=1024
 ```
 
-The IQM provider reads `IQM_TOKEN` and supplies the device's supported formats
-and hardware information. The compiler selects IQM JSON for this device. Each
-command opens its own device session; the single `run` command shares one
-session between compilation and submission. These examples submit to the
-selected IQM device. For local execution, use `simulate` instead.
+Each command opens its own device session. A single `run` command shares one
+session between compilation and submission. For local execution, use `simulate`
+instead.
 
-For a persistent installation, use `uv tool install --with iqm-qdmi mqt-core`,
-then invoke `mqt-core` directly. Provider discovery also works with regular
-Python installations. A standalone native executable uses the configured
-[QDMI registry](qdmi/driver.md); Python package discovery belongs to the Python
-launcher.
+For a persistent installation, use
+`uv tool install --with "$provider" mqt-core`, then invoke `mqt-core` directly.
+Provider discovery also works with regular Python installations. A standalone
+native executable uses the configured [QDMI registry](qdmi/driver.md); Python
+package discovery belongs to the Python launcher.
 
 ### Export jeff and QPY
 
@@ -244,7 +263,7 @@ downloads a compatible LLVM/MLIR SDK when none is available. See
 
 Local Release source builds default to `DEPLOY=OFF`, which enables native CPU
 tuning and LTO when the compiler supports them. To use mold from the SDK with
-matching Clang 23.1.7 on Linux, pass the same setting as the release wheels.
+matching Clang 23.1.8 on Linux, pass the same setting as the release wheels.
 
 ```console
 CC=clang-23 CXX=clang++-23 uv pip install mqt.core --no-binary mqt.core \
@@ -578,7 +597,7 @@ CMake settings control the fallback:
 | Setting                      | Default         | Effect                                               |
 | ---------------------------- | --------------- | ---------------------------------------------------- |
 | `MQT_CORE_AUTO_INSTALL_MLIR` | `ON`            | Download an SDK when none is available.              |
-| `MQT_CORE_MLIR_VERSION`      | `23.1.7`        | Select a version from the pinned installer manifest. |
+| `MQT_CORE_MLIR_VERSION`      | `23.1.8`        | Select a version from the pinned installer manifest. |
 | `MQT_CORE_MLIR_ASSERTIONS`   | Build-dependent | Select an SDK with LLVM assertions enabled.          |
 
 All automatic downloads use Release SDKs. Assertions default to `ON` for

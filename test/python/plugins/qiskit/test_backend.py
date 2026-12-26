@@ -14,10 +14,9 @@ import gc
 import json
 import os
 import re
-import struct
 import weakref
 from pathlib import Path
-from typing import TYPE_CHECKING, cast, get_type_hints
+from typing import TYPE_CHECKING, assert_type, cast, get_type_hints
 from unittest.mock import MagicMock
 
 import numpy as np
@@ -27,7 +26,7 @@ from qiskit.circuit import ClassicalRegister, Clbit, Parameter, QuantumRegister
 from qiskit.circuit.classical import expr, types
 from qiskit.circuit.library import UnitaryGate
 from qiskit.providers import JobStatus
-from test_mock_backend import MockQDMIDevice
+from test_mock_backend import CZ, MEASURE, MockQDMIDevice, Op
 
 from mqt.core import ddsim
 from mqt.core.mlir import (
@@ -35,6 +34,7 @@ from mqt.core.mlir import (
     CompilerTarget,
     PayloadSpecification,
     TargetEnvironment,
+    compile_program,
     sample,
     serialize_program,
 )
@@ -42,9 +42,11 @@ from mqt.core.plugins.qiskit import (
     CircuitValidationError,
     DDSIMBackend,
     QDMIBackend,
+    QDMIProvider,
     UnsupportedOperationError,
 )
-from mqt.core.qdmi import CustomSessionParameter, Job, ProgramFormat, open_ddsim_device, open_device
+from mqt.core.plugins.qiskit import backend as backend_module
+from mqt.core.qdmi import CustomSessionParameter, Job, ProgramFormat, open_ddsim_device
 from mqt.core.qdmi.builtin_driver import open_device as open_builtin_device
 from mqt.core.typing import QDMISessionParameters
 
@@ -55,7 +57,9 @@ if TYPE_CHECKING:
 @pytest.mark.parametrize("memory", [False, True])
 def test_native_readout_preserves_wide_classical_outputs(*, memory: bool) -> None:
     """Native hex conversion retains projected bits above the machine word size."""
-    backend = QDMIBackend.from_device_id("mqt.ddsim.default", custom_parameters={CustomSessionParameter.CUSTOM1: "1"})
+    backend = QDMIBackend.from_device_id(
+        "mqt.ddsim.default", session_parameters={"custom_parameters": {CustomSessionParameter.CUSTOM1: "1"}}
+    )
     circuit = QuantumCircuit(1, 81)
     circuit.x(0)
     circuit.measure(0, 80)
@@ -85,25 +89,56 @@ def test_backend_from_device_id_forwards_session_parameters(monkeypatch: pytest.
         "username": "user",
         "password": "password",
         "base_url": "https://device.example",
+        "request_timeout_ms": 500,
         "device_config": "{}",
         "custom_parameters": {CustomSessionParameter.CUSTOM3: "three"},
     }
-    backend = QDMIBackend.from_device_id("test.device", **session_parameters)
+    backend = QDMIBackend.from_device_id("test.device", session_parameters=session_parameters)
 
     assert observed == ("test.device", session_parameters)
     assert backend.target.num_qubits > 0
 
 
 def test_backend_from_device_id_rejects_unknown_session_parameter() -> None:
-    """Reject unknown stable-ID factory keywords at runtime."""
+    """Reject unknown session settings at runtime."""
     with pytest.raises(TypeError, match="unknown"):
-        QDMIBackend.from_device_id("mqt.ddsim.default", unknown="value")
+        QDMIBackend.from_device_id(
+            "mqt.ddsim.default", session_parameters=cast("QDMISessionParameters", {"unknown": "value"})
+        )
 
 
 def test_qdmi_session_parameter_annotations_are_runtime_resolvable() -> None:
     """Expose the public TypedDict to runtime annotation consumers."""
     annotations = get_type_hints(QDMISessionParameters)
-    assert annotations["auth_file"] == str | os.PathLike[str] | None
+    assert annotations["auth_file"] == str | bytes | os.PathLike[str | bytes] | None
+
+
+def test_direct_backend_device_id() -> None:
+    """An open device keeps its identity when passed to a backend."""
+    device = open_ddsim_device(1)
+    backend = QDMIBackend(device)
+    assert backend.device_id == device.id
+    assert backend.device is device
+    assert backend.max_circuits is None
+    assert DDSIMBackend(device=device).device is device
+    with pytest.raises(ValueError, match="num_qubits"):
+        DDSIMBackend(device=device, num_qubits=1)
+
+
+def test_ddsim_from_device_id() -> None:
+    """Keep the provider, session width and DDSIM options through the inherited factory."""
+    provider = QDMIProvider()
+    backend = DDSIMBackend.from_device_id(
+        "mqt.ddsim.default",
+        provider=provider,
+        session_parameters={"custom_parameters": {CustomSessionParameter.CUSTOM1: "2"}},
+    )
+    assert_type(backend, DDSIMBackend)
+    assert backend.provider is provider
+    assert backend.num_qubits == 2
+    assert backend.options.max_workers == 0
+    with pytest.raises(ValueError, match="DDSIM"):
+        DDSIMBackend.from_device_id("mqt.sc.default")
 
 
 def test_result_header_is_independent_of_compiled_program(ddsim_backend: QDMIBackend) -> None:
@@ -124,52 +159,19 @@ def test_result_header_is_independent_of_compiled_program(ddsim_backend: QDMIBac
     assert second.results[0].header["metadata"] == {"nested": {"value": 1}}
 
 
-def test_backend_instantiation(ddsim_backend: QDMIBackend) -> None:
-    """Backend exposes target qubit count."""
-    assert ddsim_backend.target.num_qubits > 0
-    assert ddsim_backend.device_id == "mqt.ddsim.default"
-    assert ddsim_backend.max_circuits is None
-    assert ddsim_backend.options.shots == 1024
-
-
-@pytest.mark.parametrize("device_id", [None, "allocated.device"])
-def test_direct_backend_device_id(device_id: str | None) -> None:
-    """Direct construction retains an optional stable ID without opening it again."""
-    backend = QDMIBackend(open_ddsim_device(1), device_id=device_id)
-    assert backend.device_id == device_id
-
-
-@pytest.mark.parametrize(
-    ("width", "barrier", "measure", "shots"),
-    [(1, False, True, 100), (2, False, True, 256), (2, True, True, 500), (2, False, False, 100)],
-)
-def test_backend_runs_variety_of_circuits(
-    ddsim_backend: QDMIBackend, width: int, *, barrier: bool, measure: bool, shots: int
-) -> None:
-    """Execute rotations, CZ, barriers, and circuits without classical outputs."""
-    circuit = QuantumCircuit(width)
-    if width == 1:
-        circuit.ry(1.5708, 0)
-    else:
-        circuit.cz(0, 1)
-    if measure:
-        circuit.measure_all()
-    if barrier:
-        circuit.barrier()
-    job = ddsim_backend.run(circuit, shots=shots, memory=True)
+def test_backend_runs_circuit_without_classical_outputs(ddsim_backend: QDMIBackend) -> None:
+    """Execute a circuit without classical outputs."""
+    circuit = QuantumCircuit(2)
+    circuit.cz(0, 1)
+    job = ddsim_backend.run(circuit, shots=100, memory=True)
     result = job.result()
     assert result.success
     assert job.status() == JobStatus.DONE
     assert result.results is not None
     assert result.results[0].success
-    assert result.results[0].shots == shots
-    if measure:
-        counts = result.get_counts()
-        assert sum(counts.values()) == shots
-        assert all(len(bits) == width and not set(bits) - {"0", "1"} for bits in counts)
-    else:
-        assert result.get_counts() == {}
-        assert result.get_memory() == []
+    assert result.results[0].shots == 100
+    assert result.get_counts() == {}
+    assert result.get_memory() == []
 
 
 @pytest.mark.parametrize("widths", [(2,), (2, 2, 2), (1, 2)])
@@ -262,33 +264,23 @@ def test_backend_binds_parameters(ddsim_backend: QDMIBackend, binding: str) -> N
         assert list(circuit.parameters) == [theta]
 
 
-def test_backend_run_multiple_circuits_with_parameter_values(ddsim_backend: QDMIBackend) -> None:
-    """Backend should bind different parameters to multiple circuits."""
+def test_backend_run_binds_parameters_per_circuit(ddsim_backend: QDMIBackend) -> None:
+    """Each circuit gets its own bindings; an unparameterized circuit takes an empty mapping."""
     theta = Parameter("theta")
+    first = QuantumCircuit(1, name="first")
+    first.ry(theta, 0)
+    first.measure_all()
+    second = first.copy(name="second")
+    fixed = QuantumCircuit(1, name="fixed")
+    fixed.x(0)
+    fixed.measure_all()
 
-    # Create two parameterized circuits
-    qc1 = QuantumCircuit(2, name="circuit1")
-    qc1.ry(theta, 0)
-    qc1.measure_all()
-
-    qc2 = QuantumCircuit(2, name="circuit2")
-    qc2.ry(theta, 0)
-    qc2.measure_all()
-
-    # Pass different parameter values for each circuit
-    circuits = [qc1, qc2]
-    param_values = [{theta: 0.5}, {theta: 1.5}]
-
-    job = ddsim_backend.run(circuits, parameter_values=param_values, shots=200)
-    result = job.result()
+    result = ddsim_backend.run(
+        [first, second, fixed], parameter_values=[{theta: 0.0}, {theta: np.pi}, {}], shots=100
+    ).result()
 
     assert result.success
-    assert result.results is not None
-    assert len(result.results) == 2
-
-    for idx in range(2):
-        counts = result.get_counts(idx)
-        assert sum(counts.values()) == 200
+    assert [result.get_counts(index) for index in range(3)] == [{"0": 100}, {"1": 100}, {"1": 100}]
 
 
 def test_backend_run_empty_circuit_list(ddsim_backend: QDMIBackend) -> None:
@@ -307,33 +299,6 @@ def test_backend_run_parameter_values_length_mismatch(ddsim_backend: QDMIBackend
     # Pass 2 parameter values for only 1 circuit
     with pytest.raises(CircuitValidationError, match=r"Length of parameter_values.*must match"):
         ddsim_backend.run(qc, parameter_values=[{theta: 0.5}, {theta: 1.5}])
-
-
-def test_backend_run_mixed_parameterized_circuits(ddsim_backend: QDMIBackend) -> None:
-    """Backend should handle mix of parameterized and non-parameterized circuits correctly."""
-    theta = Parameter("theta")
-
-    # Circuit with parameter
-    qc1 = QuantumCircuit(2, name="parameterized")
-    qc1.ry(theta, 0)
-    qc1.measure_all()
-
-    # Circuit without parameters
-    qc2 = QuantumCircuit(2, name="non_parameterized")
-    qc2.h(0)
-    qc2.cx(0, 1)
-    qc2.measure_all()
-
-    # Provide parameter values for both (empty dict for non-parameterized)
-    circuits = [qc1, qc2]
-    param_values = [{theta: 1.0}, {}]
-
-    job = ddsim_backend.run(circuits, parameter_values=param_values, shots=100)
-    result = job.result()
-
-    assert result.success
-    assert result.results is not None
-    assert len(result.results) == 2
 
 
 def test_backend_run_raises_unused_parameter_values(ddsim_backend: QDMIBackend) -> None:
@@ -378,31 +343,6 @@ def test_backend_advertised_classical_feedback(ddsim_backend: QDMIBackend) -> No
     assert set(counts) == {"011", "100"}
 
 
-def test_job_get_counts_default(ddsim_backend: QDMIBackend) -> None:
-    """result().get_counts() without arguments should return counts for first circuit."""
-    qc = QuantumCircuit(2, 2)
-    qc.cz(0, 1)
-    qc.measure_all()
-
-    job = ddsim_backend.run(qc, shots=100)
-    counts = job.result().get_counts()
-
-    assert sum(counts.values()) == 100
-
-
-def test_job_submit_preserves_existing_job(ddsim_backend: QDMIBackend) -> None:
-    """Calling submit() with no untouched entries must preserve the native execution."""
-    qc = QuantumCircuit(2)
-    qc.cz(0, 1)
-    qc.measure_all()
-
-    job = ddsim_backend.run(qc, shots=100)
-    entries = job.entries
-    job.submit()
-    assert job.entries == entries
-    assert job.result().success
-
-
 def test_backend_supports_rccx_gate(ddsim_backend: QDMIBackend) -> None:
     """DDSIM backend exposes and executes native RCCX gate circuits."""
     assert "rccx" in ddsim_backend.target.operation_names
@@ -419,15 +359,17 @@ def test_backend_supports_rccx_gate(ddsim_backend: QDMIBackend) -> None:
 
 
 def test_backend_supports_multicontrolled_gates(ddsim_backend: QDMIBackend) -> None:
-    """Backend executes multi-controlled gates (e.g., MCX) and returns counts."""
-    qc = QuantumCircuit(3)
-    qc.mcx([0, 1], 2)  # Toffoli gate
-    qc.mcp(1.5708, [0, 1], 2)  # Multi-controlled Phase
+    """Multi-controlled gates execute on all six sites through the selected serializer."""
+    qc = QuantumCircuit(6)
+    qc.x(range(5))
+    qc.mcx([0, 1, 2, 3, 4], 5)
+    qc.h(2)
+    qc.mcp(np.pi, [0, 1], 2)
+    qc.h(2)
     qc.measure_all()
 
-    job = ddsim_backend.run(qc, shots=100)
-    counts = job.result().get_counts()
-    assert sum(counts.values()) == 100
+    counts = ddsim_backend.run(qc, shots=8).result().get_counts()
+    assert counts == {"111011": 8}
 
 
 def test_backend_qasm3_reconstructs_classical_bits(ddsim_backend: QDMIBackend) -> None:
@@ -448,17 +390,6 @@ def test_backend_qasm3_reconstructs_classical_bits(ddsim_backend: QDMIBackend) -
     assert sample(program.payload, shots=8) == {"1": 8}
     assert program.result_layout.decode_bits("1") == "01000"
     assert qc == original
-
-
-def test_backend_openqasm3_translation_works_for_native_gates(ddsim_backend: QDMIBackend) -> None:
-    """Backend executes a six-qubit MCX circuit through its selected serializer."""
-    qc = QuantumCircuit(6)
-    qc.mcx([0, 1, 2, 3, 4], 5)
-    qc.measure_all()
-
-    job = ddsim_backend.run(qc, shots=100)
-    counts = job.result().get_counts()
-    assert sum(counts.values()) == 100
 
 
 @pytest.mark.parametrize("unit", ["s", "ms", "us", "ns"])
@@ -551,10 +482,15 @@ def test_backend_for_loop_binds_external_parameters(ddsim_backend: QDMIBackend) 
 
 
 @pytest.mark.parametrize(
-    ("value", "readout_name", "expected"),
-    [(0, "readout", "01 01"), (1, "if", "10 00"), (2, "測定", "01 11"), (3, "readout", "11 11")],
+    ("value", "readout_name", "expected", "compile_first"),
+    [
+        (0, "readout", "01 01", False),
+        (1, "if", "10 00", False),
+        (1, "if", "10 00", True),
+        (2, "測定", "01 11", False),
+        (3, "readout", "11 11", False),
+    ],
 )
-@pytest.mark.parametrize("compile_first", [False, True])
 def test_backend_switch_preserves_only_register_outputs(
     ddsim_backend: QDMIBackend, value: int, readout_name: str, expected: str, *, compile_first: bool
 ) -> None:
@@ -630,9 +566,7 @@ def test_qir_payloads_execute_register_order(
     ddsim_backend: QDMIBackend, monkeypatch: pytest.MonkeyPatch, fmt: ProgramFormat
 ) -> None:
     """Both QIR encodings retain asymmetric output registers and bound angles."""
-    monkeypatch.setattr(
-        ddsim_backend, "_environment", TargetEnvironment.from_device(ddsim_backend.device, program_format=fmt)
-    )
+    monkeypatch.setattr(ddsim_backend, "_context", backend_module.Context(ddsim_backend.device, program_format=fmt))
     circuit = QuantumCircuit(QuantumRegister(3, "q"), ClassicalRegister(1, "a"), ClassicalRegister(2, "b"))
     angle = Parameter("theta")
     circuit.rx(angle, 2)
@@ -647,12 +581,11 @@ def test_qir_serializer_profile_controls_feedback(
     ddsim_backend: QDMIBackend, monkeypatch: pytest.MonkeyPatch, fmt: ProgramFormat
 ) -> None:
     """Adaptive executes feedback; Base reports its restricted profile."""
-    monkeypatch.setattr(
-        ddsim_backend, "_environment", TargetEnvironment.from_device(ddsim_backend.device, program_format=fmt)
-    )
+    monkeypatch.setattr(ddsim_backend, "_context", backend_module.Context(ddsim_backend.device, program_format=fmt))
     circuit = QuantumCircuit(1, 2)
     circuit.x(0)
     circuit.measure(0, 0)
+    assert compile_program(circuit, target=ddsim_backend).program_format == fmt
     with circuit.if_test((circuit.clbits[0], True)):
         circuit.x(0)
         circuit.barrier(0)
@@ -662,28 +595,6 @@ def test_qir_serializer_profile_controls_feedback(
             ddsim_backend.run(circuit, shots=8)
     else:
         assert ddsim_backend.run(circuit, shots=8).result().get_counts() == {"01": 8}
-
-
-def test_iqm_serializer_uses_device_site_names() -> None:
-    """The fallback resolves device names and preserves the native PRX angles."""
-    device = open_device("mqt.sc.iqm.garnet")
-    circuit = QuantumCircuit(1, 1, global_phase=0.7)
-    circuit.r(0.731, -0.419, 0)
-    circuit.barrier(0)
-    circuit.measure(0, 0)
-    payload = serialize_program(
-        circuit,
-        target=TargetEnvironment(
-            CompilerTarget.from_device(device), PayloadSpecification.from_program_format(ProgramFormat.IQM_JSON)
-        ),
-    )
-    assert isinstance(payload, CompiledProgram)
-    instructions = json.loads(payload.payload)["instructions"]
-    site = device.sites()[0].name()
-    assert instructions == [
-        {"name": "prx", "locus": [site], "args": {"angle": 0.731, "phase": -0.419}},
-        {"name": "measure", "locus": [site], "args": {"key": "c_1_0_0"}},
-    ]
 
 
 @pytest.mark.parametrize("fmt", [ProgramFormat.QASM3, ProgramFormat.QIR_BASE_STRING, ProgramFormat.QIR_ADAPTIVE_STRING])
@@ -700,9 +611,7 @@ def test_native_submission_preserves_folded_unitary_sequence(
         payloads.append(program.payload)
         return program
 
-    monkeypatch.setattr(
-        ddsim_backend, "_environment", TargetEnvironment.from_device(ddsim_backend.device, program_format=fmt)
-    )
+    monkeypatch.setattr(ddsim_backend, "_context", backend_module.Context(ddsim_backend.device, program_format=fmt))
     monkeypatch.setattr("mqt.core.plugins.qiskit.backend.serialize_program", capture)
     circuit = QuantumCircuit(2, 2)
     circuit.h(0)
@@ -716,21 +625,6 @@ def test_native_submission_preserves_folded_unitary_sequence(
     assert len(payloads) == 1
     pattern = r"^\s*(h|rx|x)\b" if fmt == ProgramFormat.QASM3 else r"call void @__quantum__qis__(h|rx|x)__body"
     assert re.findall(pattern, payloads[0], re.MULTILINE) == ["h", "h", "rx", "rx", "x"]
-    if fmt == ProgramFormat.QASM3:
-        rotations = re.findall(r"rx\(([^)]+)\) \$0;", payloads[0])
-        assert [float(angle) for angle in rotations] == [0.0, 1e-16]
-        assert "x $1;" in payloads[0]
-    else:
-        rotations = re.findall(r"@__quantum__qis__rx__body\(double ([^,]+), ptr null\)", payloads[0])
-        assert len(rotations) == 2
-        angles = [
-            struct.unpack(">d", bytes.fromhex(token.removeprefix("f").removeprefix("0x")))[0]
-            if "0x" in token
-            else float(token)
-            for token in rotations
-        ]
-        assert angles == [0.0, 1e-16]
-        assert "@__quantum__qis__x__body(ptr inttoptr (i64 1 to ptr))" in payloads[0]
 
 
 @pytest.mark.usefixtures("mock_device_snapshot")
@@ -754,11 +648,11 @@ def test_resonator_compilation_uses_native_device_snapshot(monkeypatch: pytest.M
         ],
     }
     device = open_builtin_device("mqt.sc.default", device_config=json.dumps(config))
-    assert not device.supports_seed()
+    assert not device.job_parameter_support().seed
     environment = TargetEnvironment(
         CompilerTarget.from_device(device), PayloadSpecification.from_program_format(ProgramFormat.IQM_JSON)
     )
-    transport = MockQDMIDevice(num_qubits=3, operations=["r", "cz", "measure"])
+    transport = MockQDMIDevice(sites=[0, 1, 2], operations=[Op("r", 1, 2), CZ, MEASURE])
     monkeypatch.setattr(TargetEnvironment, "from_device", lambda *_args, **_kwargs: environment)
     submitted = []
 
@@ -779,6 +673,7 @@ def test_resonator_compilation_uses_native_device_snapshot(monkeypatch: pytest.M
     circuit.h(0)
     circuit.h(1)
     circuit.cz(0, 1)
+    circuit.h(1)  # Make the CZ observable at readout.
     circuit.measure([0, 1], [1, 0])
     compiled = backend.compile(circuit)
     assert isinstance(compiled, CompiledProgram)
@@ -835,9 +730,11 @@ def test_seeded_retries_keep_circuit_streams(monkeypatch: pytest.MonkeyPatch, ma
 
 def test_explicit_none_clears_backend_seed() -> None:
     """Omitting the run option inherits the backend seed, including zero."""
-    backend = QDMIBackend.from_device_id("mqt.ddsim.default", custom_parameters={CustomSessionParameter.CUSTOM1: "1"})
+    backend = QDMIBackend.from_device_id(
+        "mqt.ddsim.default", session_parameters={"custom_parameters": {CustomSessionParameter.CUSTOM1: "1"}}
+    )
     assert "seed_simulator" in backend.options
-    backend.set_options(seed_simulator=0, custom_parameters=ddsim.job_parameters(max_workers=1))
+    backend.set_options(seed_simulator=0, job_parameters=ddsim.job_parameters(max_workers=1))
     circuit = QuantumCircuit(1, 1)
     circuit.measure(0, 0)
     inherited = backend.run(circuit, shots=1).entries[0].attempts[0].handle

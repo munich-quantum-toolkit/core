@@ -33,6 +33,25 @@ struct Readout {
   llvm::SmallVector<size_t> order;
 };
 
+/// Visit the outcome of every shot.
+///
+/// Shots are visited in their retained order, or grouped by outcome when the
+/// readout has no order.
+template <class Visitor>
+void forEachShot(const Readout& readout, Visitor visit) {
+  if (!readout.order.empty()) {
+    for (const auto index : readout.order) {
+      visit(readout.outcomes[index].first);
+    }
+    return;
+  }
+  for (const auto& [bits, count] : readout.outcomes) {
+    for (size_t shot = 0; shot < count; ++shot) {
+      visit(bits);
+    }
+  }
+}
+
 /// Decode distinct raw outcomes once, merging equal logical outcomes.
 ///
 /// Retain per-shot outcome indices for consumers that need sample order.

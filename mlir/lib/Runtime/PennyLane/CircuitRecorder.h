@@ -45,8 +45,18 @@ public:
   [[nodiscard]] bool canPrepareBasisState() const {
     return builder_ != nullptr && initialState_;
   }
+  /// Map the qubit IDs of both lists to register indices, in order.
+  ///
+  /// Throws if an ID is not allocated or occurs more than once.
   [[nodiscard]] llvm::SmallVector<size_t>
-  wireIndices(llvm::ArrayRef<intptr_t> wires) const;
+  wireIndices(llvm::ArrayRef<intptr_t> first,
+              llvm::ArrayRef<intptr_t> second = {}) const;
+  /// Record a computational-basis measurement on a fixed program wire.
+  [[nodiscard]] mlir::Value measure(intptr_t wire);
+  [[nodiscard]] mlir::qc::QCProgramBuilder& builder() { return *builder_; }
+  /// Record a gate in the selected arm of a measurement condition.
+  void conditional(mlir::Value bit, bool onOne,
+                   llvm::function_ref<void()> gate);
   void namedOperation(const std::string& name,
                       const std::vector<double>& parameters,
                       const std::vector<intptr_t>& wires, bool inverse = false,
@@ -64,13 +74,16 @@ public:
   [[nodiscard]] mlir::QCProgram takeProgram();
 
 private:
+  mlir::Value readoutRegister();
   void emitOperation(llvm::ArrayRef<size_t> indices, size_t numControls,
                      const std::vector<bool>& controlValues, bool inverse,
                      llvm::function_ref<void(mlir::ValueRange)> primitive);
   std::shared_ptr<mlir::MLIRContext> compiler_;
   std::unique_ptr<mlir::qc::QCProgramBuilder> builder_;
   llvm::SmallVector<mlir::Value> qubits_;
+  llvm::SmallVector<mlir::Value> available_;
   std::vector<intptr_t> ids_;
+  mlir::Value readout_;
   std::vector<bool> touched_;
   intptr_t nextQubit_ = 0;
   size_t recordings_ = 0;

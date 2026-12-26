@@ -46,11 +46,15 @@ std::array<std::complex<double>, 4> computeUMatrix(double theta, double phi,
   };
 }
 
-bool isIntegerExponent(const double value) {
-  return value == std::floor(value) && std::isfinite(value);
+double reduceGateExponent(double exponent, unsigned period) {
+  if (period == 0) {
+    return exponent;
+  }
+  // Prefer the positive half-period so involutions and squares need no inverse.
+  const double half = 0.5 * period;
+  const auto reduced = std::remainder(exponent, static_cast<double>(period));
+  return reduced == -half ? half : reduced;
 }
-
-bool isEvenExponent(const double value) { return std::fmod(value, 2.0) == 0.0; }
 
 std::optional<UPowerParameters>
 powerUParameters(double theta, double phi, double lambda, double exponent) {
@@ -68,18 +72,9 @@ powerUParameters(double theta, double phi, double lambda, double exponent) {
         (lhs[2] * rhs[1]) + (lhs[3] * rhs[3]),
     };
   };
-  Matrix base = computeUMatrix(theta, phi, lambda);
-  Matrix sourcePower{1.0, 0.0, 0.0, 1.0};
-  auto power = static_cast<uint64_t>(exponent);
-  while (power != 0U) {
-    if ((power & 1U) != 0U) {
-      sourcePower = multiply(sourcePower, base);
-    }
-    power >>= 1U;
-    if (power != 0U) {
-      base = multiply(base, base);
-    }
-  }
+  const auto sourcePower =
+      detail::powerBySquaring(computeUMatrix(theta, phi, lambda),
+                              static_cast<uint64_t>(exponent), multiply);
 
   // Recover U's angles from the first column and the upper-right entry.
   // Diagonal and anti-diagonal matrices leave one phase unconstrained.

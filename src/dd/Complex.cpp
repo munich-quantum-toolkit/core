@@ -12,80 +12,37 @@
 
 #include "dd/ComplexValue.hpp"
 #include "dd/DDDefinitions.hpp"
-#include "dd/RealNumber.hpp"
 
 #include "llvm/Support/raw_ostream.h"
 
-#include <complex>
+#include <array>
+#include <cstddef>
 #include <string>
 
 namespace dd {
 
-bool Complex::approximatelyEquals(const Complex& c) const noexcept {
-  return RealNumber::approximatelyEquals(r, c.r) &&
-         RealNumber::approximatelyEquals(i, c.i);
+namespace constants {
+namespace {
+constexpr std::array<ComplexEntry, NUM_STATIC_ENTRIES> makeStaticEntries() {
+  constexpr std::array<fp, 3> parts{0., SQRT2_2, 1.};
+  std::array<ComplexEntry, NUM_STATIC_ENTRIES> entries{};
+  for (std::size_t i = 0; i < NUM_STATIC_ENTRIES; ++i) {
+    entries.at(i) = ComplexEntry{parts.at(i / 3U), parts.at(i % 3U)};
+  }
+  return entries;
 }
+} // namespace
 
-bool Complex::approximatelyZero() const noexcept {
-  return RealNumber::approximatelyZero(r) && RealNumber::approximatelyZero(i);
-}
-
-void Complex::mark() const noexcept {
-  RealNumber::mark(r);
-  RealNumber::mark(i);
-}
-
-void Complex::unmark() const noexcept {
-  RealNumber::unmark(r);
-  RealNumber::unmark(i);
-}
+// NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
+constinit std::array<ComplexEntry, NUM_STATIC_ENTRIES> staticEntries =
+    makeStaticEntries();
+} // namespace constants
 
 std::string Complex::toString(bool formatted, int precision) const {
-  return ComplexValue::toString(RealNumber::val(r), RealNumber::val(i),
-                                formatted, precision);
-}
-
-void Complex::writeBinary(llvm::raw_ostream& os) const {
-  RealNumber::writeBinary(r, os);
-  RealNumber::writeBinary(i, os);
-}
-
-Complex::operator std::complex<fp>() const noexcept {
-  return {RealNumber::val(r), RealNumber::val(i)};
-}
-
-Complex::operator ComplexValue() const noexcept {
-  return ComplexValue{RealNumber::val(r), RealNumber::val(i)};
+  return ComplexValue::toString(real(), imag(), formatted, precision);
 }
 
 llvm::raw_ostream& operator<<(llvm::raw_ostream& os, const Complex& c) {
   return os << c.toString();
-}
-
-ComplexValue operator*(const Complex& c1, const ComplexValue& c2) {
-  return static_cast<ComplexValue>(c1) * c2;
-}
-ComplexValue operator*(const ComplexValue& c1, const Complex& c2) {
-  return c1 * static_cast<ComplexValue>(c2);
-}
-ComplexValue operator*(const Complex& c1, const Complex& c2) {
-  return static_cast<ComplexValue>(c1) * static_cast<ComplexValue>(c2);
-}
-ComplexValue operator*(const Complex& c1, const fp real) {
-  return static_cast<ComplexValue>(c1) * real;
-}
-ComplexValue operator*(const fp real, const Complex& c1) { return c1 * real; }
-
-ComplexValue operator/(const Complex& c1, const ComplexValue& c2) {
-  return static_cast<ComplexValue>(c1) / c2;
-}
-ComplexValue operator/(const ComplexValue& c1, const Complex& c2) {
-  return c1 / static_cast<ComplexValue>(c2);
-}
-ComplexValue operator/(const Complex& c1, const Complex& c2) {
-  return static_cast<ComplexValue>(c1) / static_cast<ComplexValue>(c2);
-}
-ComplexValue operator/(const Complex& c1, const fp real) {
-  return static_cast<ComplexValue>(c1) / real;
 }
 } // namespace dd

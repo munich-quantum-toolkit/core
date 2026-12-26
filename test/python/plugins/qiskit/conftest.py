@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 
-from mqt.core.mlir import CompilerTarget, PayloadSpecification, TargetEnvironment, decode_counts, decode_shots
+from mqt.core.mlir import PayloadSpecification, TargetEnvironment, decode_counts, decode_shots
 from mqt.core.plugins.qiskit import QDMIBackend
 from mqt.core.plugins.qiskit import backend as backend_module
 from mqt.core.plugins.qiskit import job as job_module
@@ -39,49 +39,20 @@ def ddsim_backend() -> QDMIBackend:
     Returns:
         A QDMIBackend instance wrapping the DDSIM device.
     """
-    return QDMIBackend.from_device_id("mqt.ddsim.default", custom_parameters={CustomSessionParameter.CUSTOM1: "6"})
+    return QDMIBackend.from_device_id(
+        "mqt.ddsim.default", session_parameters={"custom_parameters": {CustomSessionParameter.CUSTOM1: "6"}}
+    )
 
 
 @pytest.fixture
 def mock_device_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
     """Snapshot Python device doubles; genuine devices use the native adapter."""
-    native_snapshot = CompilerTarget.from_device
     native_environment = TargetEnvironment.from_device
     native_context = backend_module.Context
 
-    def snapshot(device: Device) -> CompilerTarget:
-        if isinstance(device, Device):
-            return native_snapshot(device)
-        operations = []
-        for operation in device.operations():
-            arity = operation.qubits_num()
-            placements = operation.site_pairs() if arity == 2 else operation.sites()
-            tuples = (
-                []
-                if placements is None
-                else [
-                    CompilerTarget.SiteTuple([site.index() for site in pair])
-                    for pair in (placements if arity == 2 else [(site,) for site in placements])
-                ]
-            )
-            operations.append(
-                CompilerTarget.OperationCapability(
-                    operation.name(), arity, operation.parameters_num(), site_tuples=tuples
-                )
-            )
-        coupling = device.coupling_map()
-        return CompilerTarget(
-            device.name(),
-            [CompilerTarget.Site(site.index()) for site in device.sites()],
-            connectivity=CompilerTarget.Connectivity.all_to_all()
-            if coupling is None
-            else CompilerTarget.Connectivity([(a.index(), b.index()) for a, b in coupling]),
-            native_operations=CompilerTarget.NativeOperations(operations),
-        )
-
-    monkeypatch.setattr(CompilerTarget, "from_device", snapshot)
-
-    def environment(device: Device, *, program_format: ProgramFormat | None = None) -> TargetEnvironment:
+    def environment(
+        device: Device | MockQDMIDevice, *, program_format: ProgramFormat | None = None
+    ) -> TargetEnvironment:
         if isinstance(device, Device):
             return native_environment(device, program_format=program_format)
         formats = device.supported_program_formats()
@@ -92,31 +63,9 @@ def mock_device_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
         if chosen not in formats:
             msg = "Device does not support the requested program format"
             raise ValueError(msg)
-        return TargetEnvironment(snapshot(device), PayloadSpecification.from_program_format(chosen))
+        return TargetEnvironment(device.target, PayloadSpecification.from_program_format(chosen))
 
     monkeypatch.setattr(TargetEnvironment, "from_device", environment)
-
-    def submit_programs(
-        device: Device,
-        programs: Sequence[CompiledProgram],
-        num_shots: int,
-        *,
-        destination: TargetEnvironment | None = None,
-        custom_parameters: QDMIJobParameters | None = None,
-    ) -> Job | None:
-        if destination is not None:
-            for program in programs:
-                program._validate_environment(destination)  # ruff:ignore[private-member-access] Match native submission preflight for device doubles.
-        if len(programs) == 1:
-            return device.submit_job(
-                programs[0].payload, programs[0].program_format, num_shots, custom_parameters=custom_parameters
-            )
-        return device.try_submit_job(
-            cast("Sequence[str] | Sequence[bytes]", [program.payload for program in programs]),
-            programs[0].program_format,
-            num_shots,
-            custom_parameters=custom_parameters,
-        )
 
     class FakeContext:
         def __init__(self, device: Device) -> None:
@@ -124,31 +73,17 @@ def mock_device_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
             self.environment = TargetEnvironment.from_device(device)
             self.parameters: QDMIJobParameters | None = None
 
-        def with_parameters(self, custom_parameters: QDMIJobParameters) -> FakeContext:
+        def with_parameters(
+            self, custom_parameters: QDMIJobParameters | None, *, reservation_id: str | None = None
+        ) -> FakeContext:
             context = copy(self)
-            context.parameters = dict(custom_parameters)
+            assert reservation_id is None
+            context.parameters = dict(custom_parameters or {})
             return context
 
         def prepare(self, programs: tuple[CompiledProgram, ...]) -> dict[ProgramFormat, TargetEnvironment]:
-            destinations: dict[ProgramFormat, TargetEnvironment] = {}
-            for program in programs:
-                program_format = program.program_format
-                if program_format not in destinations:
-                    # Doubles compile for their own snapshot, so only other formats need a fresh one.
-                    own, requested = (
-                        (payload.format_id, payload.version, payload.profile, payload.encoding)
-                        for payload in (
-                            self.environment.payload_specification.format,
-                            PayloadSpecification.from_program_format(program_format).format,
-                        )
-                    )
-                    destinations[program_format] = (
-                        self.environment
-                        if own == requested
-                        else TargetEnvironment.from_device(self.device, program_format=program_format)
-                    )
-                program._validate_environment(destinations[program_format])  # ruff:ignore[private-member-access] Exercise the native compatibility check for device doubles.
-            return destinations
+            # Device doubles only handle programs compiled for their own snapshot.
+            return {program.program_format: self.environment for program in programs}
 
         def try_submit(
             self,
@@ -159,8 +94,16 @@ def mock_device_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
             seed: int | None = None,
         ) -> Job | None:
             assert seed is None
-            return submit_programs(
-                self.device, programs, num_shots, destination=destination, custom_parameters=self.parameters
+            assert destination is not None
+            if len(programs) == 1:
+                return self.device.submit_job(
+                    programs[0].payload, programs[0].program_format, num_shots, custom_parameters=self.parameters
+                )
+            return self.device.try_submit_job(
+                cast("Sequence[str] | Sequence[bytes]", [program.payload for program in programs]),
+                programs[0].program_format,
+                num_shots,
+                custom_parameters=self.parameters,
             )
 
         @staticmethod

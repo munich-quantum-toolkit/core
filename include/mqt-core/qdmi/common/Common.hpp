@@ -38,6 +38,22 @@
 #include <variant>
 
 namespace qdmi {
+/// Returns whether a program format carries a binary payload.
+///
+/// `QDMI_PROGRAM_FORMAT_QIRBASEMODULE`,
+/// `QDMI_PROGRAM_FORMAT_QIRADAPTIVEMODULE`, and `QDMI_PROGRAM_FORMAT_QPY` hold
+/// bitcode or another serialized object. Such a payload can contain a null byte
+/// and is not text, so it must be submitted as exact bytes. The string overload
+/// of `Device::submitJob` rejects these formats.
+/// @param format The program format to classify.
+/// @return True if the format requires exact-byte submission.
+[[nodiscard]] constexpr bool
+isBinaryProgramFormat(const QDMI_Program_Format format) noexcept {
+  return format == QDMI_PROGRAM_FORMAT_QIRBASEMODULE ||
+         format == QDMI_PROGRAM_FORMAT_QIRADAPTIVEMODULE ||
+         format == QDMI_PROGRAM_FORMAT_QPY;
+}
+
 /// Custom scalars use their native C++ representation.
 ///
 /// Byte spans borrow an exact, nonempty payload until the preparation or
@@ -51,6 +67,8 @@ struct JobParameters {
   std::optional<size_t> shots;
   /// Base seed for reproducible simulator execution.
   std::optional<uint32_t> seed;
+  /// Provider reservation for all programs in the job.
+  std::optional<std::string> reservationId;
   /// The values of the custom job parameters `CUSTOM1` to `CUSTOM5`.
   std::array<std::optional<CustomJobParameter>, 5> custom{};
 };
@@ -59,6 +77,20 @@ struct JobParameters {
 [[nodiscard]] llvm::Error makeError(int status, const llvm::Twine& message);
 
 namespace detail {
+/// Local devices make no transport requests, so only validate the timeout.
+[[nodiscard]] inline QDMI_STATUS validateRequestTimeout(const size_t size,
+                                                        const void* value) {
+  if (value == nullptr) {
+    return QDMI_SUCCESS;
+  }
+  uint64_t milliseconds{};
+  if (size != sizeof(milliseconds)) {
+    return QDMI_ERROR_INVALIDARGUMENT;
+  }
+  std::memcpy(&milliseconds, value, size);
+  return milliseconds == 0 ? QDMI_ERROR_INVALIDARGUMENT : QDMI_SUCCESS;
+}
+
 /// Return whether the number of unique ordered tuples covers every placement
 /// of distinct sites.
 [[nodiscard]] constexpr bool coversAllPlacements(size_t sites, size_t arity,
@@ -90,37 +122,6 @@ pathFromString(std::string_view value);
 
 /// Log an owned error and return its original QDMI status at a C boundary.
 int toStatus(llvm::Error error);
-
-template <class Concrete> class Singleton {
-protected:
-  /// Protected constructor to enforce the singleton pattern.
-  Singleton() = default;
-
-public:
-  // Delete move constructor and move assignment operator because of the
-  // following reason:
-  //
-  // - Users access the singleton via get() which returns a reference
-  // - Moving would invalidate the singleton's state
-  // - Users never own the singleton instance
-  Singleton(Singleton&&) = delete;
-  Singleton& operator=(Singleton&&) = delete;
-  // Delete copy constructor and assignment operator to enforce singleton.
-  Singleton(const Singleton&) = delete;
-  Singleton& operator=(const Singleton&) = delete;
-
-  /// Virtual destructor for the Singleton base class.
-  virtual ~Singleton() = default;
-
-  /// Returns the singleton instance of the derived class.
-  [[nodiscard]] static auto get() -> Concrete& {
-    // NOLINTNEXTLINE(cppcoreguidelines-owning-memory)
-    static auto* instance = new Concrete();
-    // The instance is intentionally leaked to avoid static deinitialization
-    // issues (cf. static (de)initialization order fiasco)
-    return *instance;
-  }
-};
 
 /// Report the size of `count` elements of type `T` in `sizeRet` and, when
 /// `data` is set, let `fill` write them into the caller's buffer of `size`
@@ -356,27 +357,6 @@ constexpr auto toString(const QDMI_Session_Parameter param) -> const char* {
   llvm_unreachable("Invalid QDMI enum value");
 }
 
-/// Returns the string representation of the given session property @p prop.
-constexpr auto toString(const QDMI_Session_Property prop) -> const char* {
-  switch (prop) {
-  case QDMI_SESSION_PROPERTY_DEVICES:
-    return "DEVICES";
-  case QDMI_SESSION_PROPERTY_MAX:
-    return "MAX";
-  case QDMI_SESSION_PROPERTY_CUSTOM1:
-    return "CUSTOM1";
-  case QDMI_SESSION_PROPERTY_CUSTOM2:
-    return "CUSTOM2";
-  case QDMI_SESSION_PROPERTY_CUSTOM3:
-    return "CUSTOM3";
-  case QDMI_SESSION_PROPERTY_CUSTOM4:
-    return "CUSTOM4";
-  case QDMI_SESSION_PROPERTY_CUSTOM5:
-    return "CUSTOM5";
-  }
-  llvm_unreachable("Invalid QDMI enum value");
-}
-
 /// Returns the string representation of the given device session parameter
 /// @p param.
 constexpr auto toString(const QDMI_Device_Session_Parameter param) -> const
@@ -398,6 +378,8 @@ constexpr auto toString(const QDMI_Device_Session_Parameter param) -> const
     return "PASSWORD";
   case QDMI_DEVICE_SESSION_PARAMETER_PROJECTID:
     return "PROJECT ID";
+  case QDMI_DEVICE_SESSION_PARAMETER_BACKEND:
+    return "BACKEND";
   case QDMI_DEVICE_SESSION_PARAMETER_CHILDDEVICE:
     return "CHILD DEVICE";
   case QDMI_DEVICE_SESSION_PARAMETER_MAX:

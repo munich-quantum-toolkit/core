@@ -1,0 +1,60 @@
+/*
+ * Copyright (c) 2023 - 2026 Chair for Design Automation, TUM
+ * Copyright (c) 2025 - 2026 Munich Quantum Software Company GmbH
+ * All rights reserved.
+ *
+ * SPDX-License-Identifier: MIT
+ *
+ * Licensed under the MIT License
+ */
+
+#pragma once
+
+#include "bench/BenchmarkBase.hpp"
+#include "bench/Evaluation.hpp"
+#include "bench/Fields.hpp"
+
+#include "llvm/Support/Error.h"
+
+#include <cstddef>
+#include <string>
+#include <string_view>
+#include <tuple>
+
+namespace mqt::bench {
+
+/// Parameters for Simon's algorithm.
+struct SimonOptions {
+  /// Maximum width that keeps nonzero probabilities representable.
+  ///
+  /// At 1,075 bits, each valid outcome has probability \f$2^{-1074}\f$,
+  /// the smallest positive `double`.
+  static constexpr size_t MAX_BITS = 1'075;
+
+  /// Nonzero big-endian bitstring that gives the oracle's XOR period.
+  std::string hiddenBitstring;
+
+  static constexpr std::tuple FIELDS{
+      bitstring("hidden_bitstring", &SimonOptions::hiddenBitstring, 1, MAX_BITS,
+                "^0*1[01]*$"),
+  };
+};
+
+/// Benchmark for Simon's algorithm.
+///
+/// The result is uniform over bitstrings whose binary dot product with the
+/// hidden bitstring is zero.
+class Simon final : public BenchmarkBase<Simon, SimonOptions> {
+public:
+  [[nodiscard]] static llvm::Expected<Simon> create(SimonOptions options);
+
+  /// Return the ideal probability of a big-endian logical outcome.
+  ///
+  /// Requires a binary outcome of output().width bits.
+  [[nodiscard]] double probability(std::string_view outcome) const;
+
+private:
+  explicit Simon(SimonOptions options);
+};
+
+} // namespace mqt::bench

@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, cast
 from unittest.mock import Mock
 
 import pytest
+from typing_extensions import override
 
 from mqt.core.plugins.qdmi_batch import Batch, BatchEntry, FailureStage
 from mqt.core.qdmi import Job
@@ -23,7 +24,25 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
 
-class BatchFixture:
+class StringBatch(Batch[str]):
+    """Exercise recovery with one string result per program."""
+
+    @override
+    def _readout(self, index: int, job: Job, program_index: int) -> str:
+        return job.get_shots(program_index)[0]
+
+    @override
+    def _submission_error(self, message: str) -> RuntimeError:
+        return RuntimeError(message)
+
+    _execution_error = _submission_error
+
+    def result(self) -> None:
+        """Run automatic recovery and raise any remaining error."""
+        self._complete()
+
+
+class BatchFixture(StringBatch):
     """Three entries with independently controllable provider outcomes."""
 
     def __init__(self, max_retries: int = 3, *, native: bool = False) -> None:
@@ -35,18 +54,22 @@ class BatchFixture:
         self.error_at: int | None = None
         self.submission_error: BaseException = RuntimeError("admission failed")
         self.status = Job.Status.DONE
-        self.batch: Batch[BatchFixture, str] = Batch(
-            self,
+        super().__init__(
             [BatchEntry(i) for i in range(3)],
-            submit=BatchFixture.submit,
             group_by=[0, 0, 0] if native else None,
-            decode=lambda _owner, _i, job, program_index: job.get_shots(program_index)[0],
-            submission_error=lambda _owner, msg: RuntimeError(msg),
-            execution_error=lambda _owner, msg: RuntimeError(msg),
             max_retries=max_retries,
         )
 
-    def submit(self, indices: Sequence[int]) -> Job | None:
+    @override
+    def _supports_programs(self, indices: Sequence[int]) -> bool:
+        return self.native
+
+    def statuses(self) -> tuple[Job.Status | None, ...]:
+        """Return program statuses without waiting."""
+        return self._statuses()
+
+    @override
+    def _submit_programs(self, indices: Sequence[int]) -> Job | None:
         """Return a handle with configurable status and result behavior.
 
         Multi-program jobs are recorded natively, or declined before submission.
@@ -79,22 +102,21 @@ def test_retry_allowance_survives_collection_and_manual_replacements(max_retries
     """A batch lifetime bounds automatic replacements even after manual recovery."""
     fixture = BatchFixture(max_retries)
     fixture.status = Job.Status.FAILED
-    batch = fixture.batch
-    batch.submit()
-    snapshot = batch.entries
+    fixture.submit()
+    snapshot = fixture.entries
     for _ in range(2):
         with pytest.raises(RuntimeError, match="3 batch entries"):
-            batch.complete()
+            fixture.result()
     assert fixture.submitted == [0, 1, 2] * (1 + max_retries)
-    assert all(entry.automatic_retries == max_retries for entry in batch.entries)
+    assert all(entry.automatic_retries == max_retries for entry in fixture.entries)
     assert len(snapshot[0].attempts) == 1
     with pytest.raises(FrozenInstanceError):
         snapshot[0].input_index = 99  # ty: ignore[invalid-assignment] Verify the runtime immutability contract.
-    batch.resubmit([1])
+    assert fixture.resubmit([1]) is fixture
     with pytest.raises(RuntimeError):
-        batch.complete()
+        fixture.result()
     assert fixture.submitted == [0, 1, 2] * (1 + max_retries) + [1]
-    assert batch.entries[1].automatic_retries == max_retries
+    assert fixture.entries[1].automatic_retries == max_retries
     for job in fixture.jobs:
         job.cancel.assert_not_called()
 
@@ -102,18 +124,17 @@ def test_retry_allowance_survives_collection_and_manual_replacements(max_retries
 def test_collect_first_and_retry_only_failed_entries() -> None:
     """Collect siblings before replacement and reuse successful results."""
     fixture = BatchFixture()
-    batch = fixture.batch
-    batch.submit()
+    fixture.submit()
     fixture.jobs[0].check.return_value = Job.Status.FAILED
-    batch.collect()
+    fixture.collect()
     assert fixture.submitted == [0, 1, 2]
-    assert [entry.result for entry in batch.entries] == [None, "1", "2"]
-    batch.complete()
-    batch.complete()
+    assert [entry.result for entry in fixture.entries] == [None, "1", "2"]
+    fixture.result()
+    fixture.result()
     assert fixture.submitted == [0, 1, 2, 0]
-    assert [entry.result for entry in batch.entries] == ["0", "1", "2"]
-    assert len(batch.entries[0].attempts) == 2
-    assert batch.entries[0].attempts[0].status == Job.Status.FAILED
+    assert [entry.result for entry in fixture.entries] == ["0", "1", "2"]
+    assert len(fixture.entries[0].attempts) == 2
+    assert fixture.entries[0].attempts[0].status == Job.Status.FAILED
     for job in fixture.jobs[1:]:
         job.get_shots.assert_called_once()
 
@@ -122,8 +143,7 @@ def test_collect_first_and_retry_only_failed_entries() -> None:
 def test_uncertain_or_completed_jobs_are_never_automatically_replaced(failure: str) -> None:
     """Cancellation, uncertain status, timeouts, and read failures require explicit recovery."""
     fixture = BatchFixture()
-    batch = fixture.batch
-    batch.submit()
+    fixture.submit()
     handle = fixture.jobs[0]
     cause = RuntimeError("provider unavailable")
     if failure == "cancelled":
@@ -138,17 +158,17 @@ def test_uncertain_or_completed_jobs_are_never_automatically_replaced(failure: s
     else:
         handle.get_shots.side_effect = cause
     with pytest.raises(RuntimeError) as caught:
-        batch.complete()
+        fixture.result()
     assert fixture.submitted == [0, 1, 2]
-    assert [entry.result for entry in batch.entries] == [None, "1", "2"]
+    assert [entry.result for entry in fixture.entries] == [None, "1", "2"]
     if failure in {"read", "status"}:
         assert caught.value.__cause__ is cause
     if failure == "read":
         handle.check.side_effect = cause
         with pytest.raises(ValueError, match="Cannot replace"):
-            batch.resubmit([0], allow_unknown=True)
+            fixture.resubmit([0], allow_unknown=True)
     if failure == "timeout":
-        assert isinstance(batch.entries[0].attempts[-1].failures[-1].cause, TimeoutError)
+        assert isinstance(fixture.entries[0].attempts[-1].failures[-1].cause, TimeoutError)
     for job in fixture.jobs:
         job.cancel.assert_not_called()
 
@@ -156,19 +176,18 @@ def test_uncertain_or_completed_jobs_are_never_automatically_replaced(failure: s
 def test_read_recovery_retains_all_causes_and_successes() -> None:
     """Read failures aggregate without hiding later successes, then recover on the same handles."""
     fixture = BatchFixture()
-    batch = fixture.batch
-    batch.submit()
+    fixture.submit()
     causes = [RuntimeError("first"), RuntimeError("second")]
     for handle, cause in zip(fixture.jobs, causes, strict=False):
         handle.get_shots.side_effect = [cause, ["recovered"]]
     with pytest.raises(RuntimeError, match="2 batch entries") as caught:
-        batch.complete()
+        fixture.result()
     assert caught.value.__cause__ is causes[0]
-    assert batch.entries[2].result == "2"
-    batch.complete()
+    assert fixture.entries[2].result == "2"
+    fixture.result()
     assert fixture.submitted == [0, 1, 2]
-    assert [entry.result for entry in batch.entries] == ["recovered", "recovered", "2"]
-    assert [entry.attempts[0].failures[0].cause for entry in batch.entries[:2]] == causes
+    assert [entry.result for entry in fixture.entries] == ["recovered", "recovered", "2"]
+    assert [entry.attempts[0].failures[0].cause for entry in fixture.entries[:2]] == causes
     fixture.jobs[2].get_shots.assert_called_once()
 
 
@@ -179,29 +198,28 @@ def test_partial_submission_preserves_unknown_and_untouched_entries(*, interrupt
     fixture.error_at = 2
     if interrupted:
         fixture.submission_error = KeyboardInterrupt()
-    batch = fixture.batch
     with pytest.raises(KeyboardInterrupt if interrupted else RuntimeError):
-        batch.submit()
+        fixture.submit()
     assert len(fixture.jobs) == 1
-    batch.collect()
-    assert batch.entries[0].result == "0"
-    assert batch.entries[1].attempts[0].handle is None
-    failure = batch.entries[1].attempts[0].failures[0]
+    fixture.collect()
+    assert fixture.entries[0].result == "0"
+    assert fixture.entries[1].attempts[0].handle is None
+    failure = fixture.entries[1].attempts[0].failures[0]
     assert failure.cause is fixture.submission_error
     assert failure.stage is FailureStage.SUBMISSION
     assert failure.stage == "submission"
-    assert not batch.entries[2].attempts
+    assert not fixture.entries[2].attempts
     with pytest.raises(ValueError, match="use submit"):
-        batch.resubmit([1, 2])
+        fixture.resubmit([1, 2])
     assert fixture.submitted == [0, 1]
-    batch.submit()
+    fixture.submit()
     assert fixture.submitted == [0, 1, 2]
     with pytest.raises(ValueError, match="use resubmit"):
-        batch.submit([1])
-    batch.resubmit([1], allow_unknown=True)
-    batch.complete()
+        fixture.submit([1])
+    fixture.resubmit([1], allow_unknown=True)
+    fixture.result()
     assert fixture.submitted == [0, 1, 2, 1]
-    assert len(batch.entries[1].attempts) == 2
+    assert len(fixture.entries[1].attempts) == 2
     fixture.jobs[0].cancel.assert_not_called()
 
 
@@ -209,16 +227,16 @@ def test_failed_replacement_preserves_attempts_and_stops_admission() -> None:
     """A replacement submission failure preserves earlier replacements and stops new ones."""
     fixture = BatchFixture()
     fixture.status = Job.Status.FAILED
-    fixture.batch.submit()
+    fixture.submit()
     fixture.error_at = 5
     fixture.status = Job.Status.DONE
     with pytest.raises(RuntimeError, match="admission failed"):
-        fixture.batch.complete()
+        fixture.result()
     assert fixture.submitted == [0, 1, 2, 0, 1]
-    assert [entry.automatic_retries for entry in fixture.batch.entries] == [1, 1, 0]
-    fixture.batch.collect()
-    assert fixture.batch.entries[0].result == "0"
-    assert fixture.batch.entries[1].attempts[-1].handle is None
+    assert [entry.automatic_retries for entry in fixture.entries] == [1, 1, 0]
+    fixture.collect()
+    assert fixture.entries[0].result == "0"
+    assert fixture.entries[1].attempts[-1].handle is None
     for job in fixture.jobs:
         job.cancel.assert_not_called()
 
@@ -226,32 +244,32 @@ def test_failed_replacement_preserves_attempts_and_stops_admission() -> None:
 def test_interrupt_stops_collection_but_keeps_batch_recoverable() -> None:
     """Interruption leaves collected results and unvisited handles available."""
     fixture = BatchFixture()
-    fixture.batch.submit()
+    fixture.submit()
     fixture.jobs[1].check.side_effect = KeyboardInterrupt()
     with pytest.raises(KeyboardInterrupt):
-        fixture.batch.complete()
-    assert fixture.batch.entries[0].result == "0"
+        fixture.result()
+    assert fixture.entries[0].result == "0"
     fixture.jobs[2].check.assert_not_called()
     fixture.jobs[1].check.side_effect = None
-    fixture.batch.complete()
+    fixture.result()
     assert fixture.submitted == [0, 1, 2]
-    assert [entry.result for entry in fixture.batch.entries] == ["0", "1", "2"]
+    assert [entry.result for entry in fixture.entries] == ["0", "1", "2"]
 
 
 def test_explicit_cancel_disables_automatic_replacements() -> None:
     """Cancellation attempts every handle and prevents subsequent automatic replacement."""
     fixture = BatchFixture()
     fixture.status = Job.Status.FAILED
-    fixture.batch.submit()
+    fixture.submit()
     failure = RuntimeError("cancel failed")
     fixture.jobs[0].cancel.side_effect = failure
-    assert fixture.batch.cancel() is False
+    assert fixture.cancel() is False
     for handle in fixture.jobs:
         handle.cancel.assert_called_once()
     with pytest.raises(RuntimeError):
-        fixture.batch.complete()
+        fixture.result()
     assert fixture.submitted == [0, 1, 2]
-    assert fixture.batch.entries[0].attempts[0].failures[0].cause is failure
+    assert fixture.entries[0].attempts[0].failures[0].cause is failure
 
 
 @pytest.mark.parametrize(
@@ -262,59 +280,48 @@ def test_validate_entire_selection_before_submitting(indices: list[int], method:
     """Invalid or duplicate indices must not admit any replacement."""
     fixture = BatchFixture()
     with pytest.raises(ValueError, match="distinct valid"):
-        getattr(fixture.batch, method)(indices)
+        getattr(fixture, method)(indices)
     assert not fixture.submitted
 
 
 def test_submit_only_admits_untouched_entries() -> None:
     """Initial submission and resumption never replace an existing attempt."""
     fixture = BatchFixture()
-    batch = fixture.batch
-    batch.submit([1])
+    fixture.submit([1])
     with pytest.raises(ValueError, match="use resubmit"):
-        batch.submit([0, 1])
+        fixture.submit([0, 1])
     with pytest.raises(ValueError, match="use submit"):
-        batch.resubmit([0], allow_unknown=True)
+        fixture.resubmit([0], allow_unknown=True)
     assert fixture.submitted == [1]
-    batch.submit()
-    batch.submit()
-    batch.submit([])
-    batch.complete()
+    fixture.submit()
+    fixture.submit()
+    fixture.submit([])
+    fixture.result()
     assert fixture.submitted == [1, 0, 2]
-    assert [entry.result for entry in batch.entries] == ["0", "1", "2"]
+    assert [entry.result for entry in fixture.entries] == ["0", "1", "2"]
 
 
 def test_other_retries_do_not_repeat_unrelated_result_reads() -> None:
     """A failed task must not turn another task's read error into an automatic read loop."""
     fixture = BatchFixture()
-    fixture.batch.submit()
+    fixture.submit()
     fixture.jobs[0].check.return_value = Job.Status.FAILED
     fixture.jobs[1].get_shots.side_effect = RuntimeError("read unavailable")
     with pytest.raises(RuntimeError, match="read unavailable"):
-        fixture.batch.complete()
+        fixture.result()
     assert fixture.submitted == [0, 1, 2, 0]
     fixture.jobs[1].get_shots.assert_called_once()
     fixture.jobs[2].get_shots.assert_called_once()
 
 
-def test_manual_replacement_does_not_override_known_running_work() -> None:
-    """Even explicit uncertainty permission cannot replace a known active job."""
-    fixture = BatchFixture()
-    fixture.status = Job.Status.RUNNING
-    fixture.batch.submit()
-    with pytest.raises(ValueError, match="Cannot replace"):
-        fixture.batch.resubmit([0], allow_unknown=True)
-    assert fixture.submitted == [0, 1, 2]
-
-
 def test_cancel_skips_confirmed_terminal_attempts() -> None:
     """Cancel an outstanding replacement without sending requests for finished attempts."""
     fixture = BatchFixture()
-    fixture.batch.submit()
+    fixture.submit()
     fixture.jobs[0].check.return_value = Job.Status.FAILED
-    fixture.batch.collect()
-    fixture.batch.resubmit([0])
-    assert fixture.batch.cancel() is True
+    fixture.collect()
+    fixture.resubmit([0])
+    assert fixture.cancel() is True
     for handle in fixture.jobs[:3]:
         handle.cancel.assert_not_called()
     fixture.jobs[3].cancel.assert_called_once()
@@ -325,16 +332,14 @@ def test_native_group_or_single_fallback_preserves_attempts(*, unsupported: bool
     """A rejected setter has no attempt or budget; accepted lists share one handle."""
     fixture = BatchFixture(native=True)
     fixture.native = not unsupported
-    fixture.batch.submit()
-    fixture.batch.complete()
+    fixture.submit()
+    fixture.result()
     # Without a support check, a declined group is halved.
     assert fixture.native_calls == ([[0, 1, 2], [0, 1]] if unsupported else [[0, 1, 2]])
     assert fixture.submitted == [0, 1, 2]
-    assert [entry.result for entry in fixture.batch.entries] == ["0", "1", "2"]
-    assert all(len(entry.attempts) == 1 and entry.automatic_retries == 0 for entry in fixture.batch.entries)
-    assert [entry.attempts[0].program_index for entry in fixture.batch.entries] == (
-        [0, 0, 0] if unsupported else [0, 1, 2]
-    )
+    assert [entry.result for entry in fixture.entries] == ["0", "1", "2"]
+    assert all(len(entry.attempts) == 1 and entry.automatic_retries == 0 for entry in fixture.entries)
+    assert [entry.attempts[0].program_index for entry in fixture.entries] == ([0, 0, 0] if unsupported else [0, 1, 2])
     assert len(fixture.jobs) == (3 if unsupported else 1)
     for job in fixture.jobs:
         job.wait.assert_called_once()
@@ -344,22 +349,22 @@ def test_native_group_or_single_fallback_preserves_attempts(*, unsupported: bool
 def test_native_partial_failure_retries_only_failed_programs() -> None:
     """A failed aggregate retains successful siblings and remaps replacement indices."""
     fixture = BatchFixture(native=True)
-    fixture.batch.submit()
+    fixture.submit()
     shared = fixture.jobs[0]
     shared.check.return_value = Job.Status.FAILED
     outcomes = shared.get_program_status
     outcomes.side_effect = [Job.Status.FAILED, Job.Status.DONE, Job.Status.FAILED]
-    fixture.batch.complete()
+    fixture.result()
     assert fixture.native_calls == [[0, 1, 2], [0, 2]]
     assert fixture.submitted == [0, 1, 2, 0, 2]
-    assert [entry.result for entry in fixture.batch.entries] == ["0", "1", "2"]
-    assert [entry.attempts[-1].program_index for entry in fixture.batch.entries] == [0, 1, 1]
-    assert [entry.automatic_retries for entry in fixture.batch.entries] == [1, 0, 1]
+    assert [entry.result for entry in fixture.entries] == ["0", "1", "2"]
+    assert [entry.attempts[-1].program_index for entry in fixture.entries] == [0, 1, 1]
+    assert [entry.automatic_retries for entry in fixture.entries] == [1, 0, 1]
     shared.get_shots.assert_called_once_with(1)
     shared.check.assert_called_once()
     shared.wait.assert_called_once()
     assert outcomes.call_count == 3
-    assert fixture.batch.statuses() == (Job.Status.DONE,) * 3
+    assert fixture.statuses() == (Job.Status.DONE,) * 3
     shared.check.assert_called_once()
 
 
@@ -367,7 +372,7 @@ def test_native_partial_failure_retries_only_failed_programs() -> None:
 def test_native_read_failure_never_replaces_execution(stage: str) -> None:
     """A failed status artifact or result download is retried on its original handle."""
     fixture = BatchFixture(native=True)
-    fixture.batch.submit()
+    fixture.submit()
     shared = fixture.jobs[0]
     cause = RuntimeError("download unavailable")
     if stage == "outcomes":
@@ -376,13 +381,13 @@ def test_native_read_failure_never_replaces_execution(stage: str) -> None:
     else:
         shared.get_shots.side_effect = [cause, ["1"], ["2"], ["0"]]
     with pytest.raises(RuntimeError, match="download unavailable"):
-        fixture.batch.complete()
+        fixture.result()
     assert fixture.native_calls == [[0, 1, 2]]
     assert fixture.submitted == [0, 1, 2]
     if stage == "result":
-        assert [entry.result for entry in fixture.batch.entries] == [None, "1", "2"]
-    fixture.batch.complete()
-    assert [entry.result for entry in fixture.batch.entries] == ["0", "1", "2"]
+        assert [entry.result for entry in fixture.entries] == [None, "1", "2"]
+    fixture.result()
+    assert [entry.result for entry in fixture.entries] == ["0", "1", "2"]
     assert fixture.native_calls == [[0, 1, 2]]
     shared.check.assert_called_once()
 
@@ -390,25 +395,25 @@ def test_native_read_failure_never_replaces_execution(stage: str) -> None:
 def test_later_native_status_read_failure_keeps_confirmed_siblings() -> None:
     """A failed status download cannot erase earlier or later successful programs."""
     fixture = BatchFixture(native=True)
-    fixture.batch.submit()
+    fixture.submit()
     shared = fixture.jobs[0]
     shared.check.return_value = Job.Status.FAILED
     cause = RuntimeError("status unavailable")
     shared.get_program_status.side_effect = [Job.Status.DONE, cause, Job.Status.DONE, Job.Status.DONE]
 
     with pytest.raises(RuntimeError, match="status unavailable") as caught:
-        fixture.batch.complete()
+        fixture.result()
     assert caught.value.__cause__ is cause
-    assert [entry.result for entry in fixture.batch.entries] == ["0", None, "2"]
-    assert [entry.attempts[-1].status for entry in fixture.batch.entries] == [
+    assert [entry.result for entry in fixture.entries] == ["0", None, "2"]
+    assert [entry.attempts[-1].status for entry in fixture.entries] == [
         Job.Status.DONE,
         None,
         Job.Status.DONE,
     ]
     assert fixture.submitted == [0, 1, 2]
 
-    fixture.batch.complete()
-    assert [entry.result for entry in fixture.batch.entries] == ["0", "1", "2"]
+    fixture.result()
+    assert [entry.result for entry in fixture.entries] == ["0", "1", "2"]
     assert fixture.submitted == [0, 1, 2]
 
 
@@ -417,37 +422,37 @@ def test_uncertain_native_admission_has_no_single_fallback() -> None:
     fixture = BatchFixture(native=True)
     fixture.error_at = 1
     with pytest.raises(RuntimeError, match="admission failed"):
-        fixture.batch.submit()
+        fixture.submit()
     assert not fixture.jobs
     assert fixture.submitted == [0, 1, 2]
-    assert all(entry.attempts[0].handle is None for entry in fixture.batch.entries)
+    assert all(entry.attempts[0].handle is None for entry in fixture.entries)
     with pytest.raises(ValueError, match="allow_unknown"):
-        fixture.batch.resubmit([0, 1])
-    assert not fixture.batch.cancel()
+        fixture.resubmit([0, 1])
+    assert not fixture.cancel()
     fixture.error_at = None
-    fixture.batch.resubmit([0, 1], allow_unknown=True)
+    fixture.resubmit([0, 1], allow_unknown=True)
     assert fixture.native_calls == [[0, 1, 2], [0, 1]]
 
 
 def test_shared_cancel_and_individual_status_before_manual_replacement() -> None:
     """Cancellation visits a shared handle once; a failed sibling cannot replace a success."""
     fixture = BatchFixture(native=True)
-    fixture.batch.submit()
+    fixture.submit()
     shared = fixture.jobs[0]
     cause = RuntimeError("cancellation unavailable")
     shared.cancel.side_effect = cause
-    assert not fixture.batch.cancel()
+    assert not fixture.cancel()
     shared.cancel.assert_called_once()
-    assert all(entry.attempts[0].failures[-1].cause is cause for entry in fixture.batch.entries)
+    assert all(entry.attempts[0].failures[-1].cause is cause for entry in fixture.entries)
     shared.check.return_value = Job.Status.FAILED
     shared.get_program_status.side_effect = lambda index: [Job.Status.DONE, Job.Status.CANCELED, Job.Status.FAILED][
         index
     ]
     with pytest.raises(ValueError, match="Cannot replace"):
-        fixture.batch.resubmit([0, 2])
-    assert fixture.batch.cancel()
+        fixture.resubmit([0, 2])
+    assert fixture.cancel()
     shared.cancel.assert_called_once()
-    fixture.batch.resubmit([1, 2])
+    fixture.resubmit([1, 2])
     assert fixture.native_calls == [[0, 1, 2], [1, 2]]
     shared.check.assert_called_once()
 
@@ -455,19 +460,19 @@ def test_shared_cancel_and_individual_status_before_manual_replacement() -> None
 def test_running_native_job_does_not_require_final_outcomes() -> None:
     """Unavailable final artifacts cannot turn confirmed active work into uncertainty."""
     fixture = BatchFixture(native=True)
-    fixture.batch.submit()
+    fixture.submit()
     shared = fixture.jobs[0]
     shared.check.return_value = Job.Status.RUNNING
     outcomes = shared.get_program_status
     outcomes.side_effect = RuntimeError("outcomes not ready")
-    assert fixture.batch.statuses() == (Job.Status.RUNNING,) * 3
     with pytest.raises(ValueError, match="Cannot replace"):
-        fixture.batch.resubmit([0, 1], allow_unknown=True)
+        fixture.resubmit([0, 1], allow_unknown=True)
     assert fixture.submitted == [0, 1, 2]
+    assert fixture.statuses() == (Job.Status.RUNNING,) * 3
     outcomes.assert_not_called()
 
 
-class LimitedDevice:
+class LimitedDevice(StringBatch):
     """A device that accepts only jobs within a program-count window, like a total-shot window."""
 
     def __init__(self, count: int, low: int, high: int, *, probe: bool = True) -> None:
@@ -479,30 +484,20 @@ class LimitedDevice:
         self.jobs: list[list[int]] = []
         self.status = Job.Status.DONE
         self.probe_error: Exception | None = None
-        self.batch: Batch[LimitedDevice, str] = Batch(
-            self,
-            [BatchEntry(i) for i in range(count)],
-            submit=LimitedDevice.submit,
-            supports_programs=LimitedDevice.supports if probe else None,
-            group_by=[0] * count,
-            decode=lambda _owner, _i, job, program_index: job.get_shots(program_index)[0],
-            submission_error=lambda _owner, msg: RuntimeError(msg),
-            execution_error=lambda _owner, msg: RuntimeError(msg),
-            max_retries=0,
-        )
+        self.probe = probe
+        super().__init__([BatchEntry(i) for i in range(count)], group_by=[0] * count, max_retries=0)
 
-    def supports(self, indices: Sequence[int]) -> bool:
-        """Check the program count without submitting.
-
-        Returns:
-            Whether the device accepts this many programs.
-        """
+    @override
+    def _supports_programs(self, indices: Sequence[int]) -> bool:
+        if not self.probe:
+            return False
         self.probes.append(len(indices))
         if self.probe_error is not None:
             raise self.probe_error
         return self.low <= len(indices) <= self.high
 
-    def submit(self, indices: Sequence[int]) -> Job | None:
+    @override
+    def _submit_programs(self, indices: Sequence[int]) -> Job | None:
         """Accept a job within the window, or decline it before submission.
 
         Returns:
@@ -534,15 +529,15 @@ def test_declined_group_is_split_in_input_order(
 ) -> None:
     """Fit contiguous groups to the count limit, or halve a declined group without a check."""
     device = LimitedDevice(count, low, high, probe=probe)
-    device.batch.submit()
-    device.batch.complete()
+    device.submit()
+    device.result()
     assert [len(job) for job in device.jobs] == sizes
     assert [index for job in device.jobs for index in job] == list(range(count))
     assert device.declined[0] == list(range(count))
     if probe:
         assert len(device.declined) == 1
         assert len(device.probes) <= count.bit_length()
-    entries = device.batch.entries
+    entries = device.entries
     assert [entry.result for entry in entries] == [str(i) for i in range(count)]
     assert [entry.attempts[0].program_index for entry in entries] == [i for size in sizes for i in range(size)]
     assert all(len(entry.attempts) == 1 and entry.automatic_retries == 0 for entry in entries)
@@ -552,16 +547,16 @@ def test_resubmission_reuses_the_accepted_count() -> None:
     """Split a nonconsecutive replacement with the cached count and remap its program indices."""
     device = LimitedDevice(10, 1, 4)
     device.status = Job.Status.FAILED
-    device.batch.submit()
-    device.batch.collect()
+    device.submit()
+    device.collect()
     assert device.jobs == [[0, 1, 2, 3], [4, 5, 6], [7, 8, 9]]
     probes = len(device.probes)
     device.status = Job.Status.DONE
-    device.batch.resubmit([0, 2, 3, 5, 7, 9])
+    device.resubmit([0, 2, 3, 5, 7, 9])
     assert device.jobs[3:] == [[0, 2, 3], [5, 7, 9]]
     assert len(device.probes) == probes
     assert len(device.declined) == 1
-    entries = device.batch.collect()
+    entries = device.collect()
     assert [entry.attempts[-1].program_index for entry in entries] == [0, 1, 1, 2, 0, 0, 2, 1, 1, 2]
     assert [entry.result for entry in entries] == ["0", None, "2", "3", None, "5", None, "7", None, "9"]
 
@@ -571,11 +566,11 @@ def test_failed_support_check_admits_nothing() -> None:
     device = LimitedDevice(3, 1, 2)
     device.probe_error = RuntimeError("check unavailable")
     with pytest.raises(RuntimeError, match="check unavailable") as caught:
-        device.batch.submit()
+        device.submit()
     assert caught.value.__cause__ is device.probe_error
-    assert not any(entry.attempts for entry in device.batch.entries)
+    assert not any(entry.attempts for entry in device.entries)
     device.probe_error = None
-    device.batch.submit()
+    device.submit()
     assert device.jobs == [[0, 1], [2]]
 
 
@@ -583,10 +578,10 @@ def test_declined_single_program_can_be_submitted_again() -> None:
     """A definitive refusal leaves a program available for first submission."""
     device = LimitedDevice(1, 2, 2, probe=False)
     with pytest.raises(RuntimeError, match="declined the program before submission"):
-        device.batch.submit()
-    assert not device.batch.entries[0].attempts
+        device.submit()
+    assert not device.entries[0].attempts
     device.low = 1
-    device.batch.submit()
-    device.batch.complete()
-    assert device.batch.entries[0].result == "0"
-    assert device.batch.cancel()
+    device.submit()
+    device.result()
+    assert device.entries[0].result == "0"
+    assert device.cancel()

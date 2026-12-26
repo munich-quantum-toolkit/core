@@ -9,36 +9,41 @@
  */
 
 /// @file ComputeTable.hpp
-/// Data structure for caching computed results of binary operations
+/// Direct-mapped cache for the results of DD operations.
 
 #pragma once
 
 #include "dd/DDDefinitions.hpp"
 #include "dd/statistics/TableStatistics.hpp"
 
+#include "llvm/Support/Compiler.h"
 #include "llvm/Support/Error.h"
-#include "llvm/Support/raw_ostream.h"
 
 #include <bit>
 #include <cstddef>
 #include <system_error>
+#include <tuple>
 #include <vector>
 
 namespace dd {
 
-/// Data structure for caching computed results of binary operations
+template <class Signature> class ComputeTable;
+
+/// Cache the results of an operation with one or more operands.
 ///
-/// @tparam LeftOperandType type of the operation's left operand
-/// @tparam RightOperandType type of the operation's right operand
-/// @tparam ResultType type of the operation's result
-template <class LeftOperandType, class RightOperandType, class ResultType>
-class ComputeTable {
+/// The table is direct-mapped: each bucket holds one entry, and an insertion
+/// replaces the entry that hashes to the same bucket. Name a table by the
+/// signature of the cached operation, for example
+/// `ComputeTable<vCachedEdge(mNode*, vNode*)>`.
+///
+/// @tparam Result The type of the cached result.
+/// @tparam Operands The types of the operands that identify a result.
+template <class Result, class... Operands>
+class ComputeTable<Result(Operands...)> {
+  static_assert(sizeof...(Operands) > 0, "A cached operation needs operands.");
+
 public:
-  /// Default number of buckets for the compute table
-  static constexpr std::size_t DEFAULT_NUM_BUCKETS = 16384U;
-
-  ComputeTable() : ComputeTable(DEFAULT_NUM_BUCKETS) {}
-
+  /// Create a table whose bucket count is a power of two.
   [[nodiscard]] static llvm::Expected<ComputeTable>
   create(const size_t numBuckets) {
     if (!std::has_single_bit(numBuckets)) {
@@ -49,35 +54,15 @@ public:
     return ComputeTable(numBuckets);
   }
 
-private:
-  friend class Package;
-  explicit ComputeTable(const size_t numBuckets) {
-    stats.entrySize = sizeof(Entry);
-    stats.numBuckets = numBuckets;
-  }
-
-public:
-  /// An entry in the compute table
-  ///
-  /// A triple consisting of the left operand, the right operand, and
-  /// the result of a binary operation.
+  /// The operands and the result of one cached operation.
   struct Entry {
-    LeftOperandType leftOperand{};
-    RightOperandType rightOperand{};
-    ResultType result{};
+    std::tuple<Operands...> operands{};
+    Result result{};
   };
 
-  /// Compute the hash value for a given pair of operands
-  ///
-  /// @param leftOperand The left operand
-  /// @param rightOperand The right operand
-  /// @return The hash value
-  [[nodiscard]] std::size_t hash(const LeftOperandType& leftOperand,
-                                 const RightOperandType& rightOperand) const {
-    const auto hash = combineHash(hashComputeOperand(leftOperand),
-                                  hashComputeOperand(rightOperand));
-    const auto mask = stats.numBuckets - 1;
-    return hash & mask;
+  /// Compute the bucket of the given operands.
+  [[nodiscard]] size_t hash(const Operands&... operands) const {
+    return combineOperandHashes(operands...) & (stats.numBuckets - 1);
   }
 
   /// Get the underlying storage, empty until the first insertion.
@@ -86,35 +71,52 @@ public:
   /// Get a reference to the statistics
   [[nodiscard]] const auto& getStats() const noexcept { return stats; }
 
-  /// Insert a new entry into the compute table
-  ///
-  /// Any existing entry for the resulting hash value will be replaced.
-  /// @param leftOperand The left operand
-  /// @param rightOperand The right operand
-  /// @param result The result of the operation
-  void insert(const LeftOperandType& leftOperand,
-              const RightOperandType& rightOperand, const ResultType& result) {
-    insertAt(hash(leftOperand, rightOperand), leftOperand, rightOperand,
-             result);
+  /// Insert a result and replace any entry in the same bucket.
+  void insert(const Operands&... operands, const Result& result) {
+    insertAt(hash(operands...), operands..., result);
   }
 
-  /// Look up a result in the compute table
+  /// Look up a result.
   ///
-  /// @param leftOperand The left operand
-  /// @param rightOperand The right operand
-  /// @return A pointer to the result if it is found, otherwise nullptr.
-  ResultType* lookup(const LeftOperandType& leftOperand,
-                     const RightOperandType& rightOperand) {
-    const auto key = table.empty() ? 0U : hash(leftOperand, rightOperand);
-    return lookupAt(key, leftOperand, rightOperand);
+  /// @return A pointer to the result if it is found, otherwise nullptr. An
+  /// insertion or resize invalidates the pointer.
+  Result* lookup(const Operands&... operands) {
+    return lookupAt(table.empty() ? 0U : hash(operands...), operands...);
   }
 
-  /// Clear the compute table
+  /// Look up a result in a bucket that @ref hash computed for the operands.
   ///
-  /// Sets all entries to invalid.
+  /// Recursive operations compute the bucket once and reuse it for the
+  /// insertion: other insertions can replace the bucket's contents, but its
+  /// index stays valid.
+  Result* lookupAt(const size_t key, const Operands&... operands) {
+    ++stats.lookups;
+    if (table.empty() || !valid[key]) {
+      return nullptr;
+    }
+    auto& entry = table[key];
+    if (entry.operands != std::tie(operands...)) {
+      return nullptr;
+    }
+    ++stats.hits;
+    return &entry.result;
+  }
+
+  /// Insert a result into a bucket that @ref hash computed for the operands.
+  void insertAt(const size_t key, const Operands&... operands,
+                const Result& result) {
+    allocate();
+    if (!valid[key]) {
+      ++stats.numEntries;
+      valid[key] = true;
+    }
+    table[key] = {.operands = {operands...}, .result = result};
+  }
+
+  /// Mark all entries invalid.
   void clear() {
     valid.assign(valid.size(), false);
-    stats.reset();
+    stats.numEntries = 0U;
   }
 
   /// Replace the bucket storage and discard cached results.
@@ -129,55 +131,34 @@ public:
     table.swap(replacement->table);
     valid.swap(replacement->valid);
     stats.numBuckets = numBuckets;
-    stats.reset();
+    stats.numEntries = 0U;
     return llvm::Error::success();
   }
 
-  /// Print the statistics of the compute table
-  ///
-  /// @param os The output stream to print to
-  /// @return The output stream
-  llvm::raw_ostream&
-  printStatistics(llvm::raw_ostream& os = llvm::outs()) const {
-    return os << stats;
-  }
-
 private:
-  // Recursive calls can replace a bucket's contents, but its index stays valid.
-  ResultType* lookupAt(const size_t key, const LeftOperandType& leftOperand,
-                       const RightOperandType& rightOperand) {
-    ++stats.lookups;
-    if (table.empty() || !valid[key]) {
-      return nullptr;
-    }
-
-    auto& entry = table[key];
-    if (entry.leftOperand != leftOperand ||
-        entry.rightOperand != rightOperand) {
-      return nullptr;
-    }
-
-    ++stats.hits;
-    return &entry.result;
+  friend class Package;
+  explicit ComputeTable(const size_t numBuckets) {
+    stats.numBuckets = numBuckets;
   }
 
-  void insertAt(const size_t key, const LeftOperandType& leftOperand,
-                const RightOperandType& rightOperand,
-                const ResultType& result) {
-    allocate();
-    if (valid[key]) {
-      ++stats.collisions;
-    } else {
-      stats.trackInsert();
-      valid[key] = true;
-    }
-    table[key] = {leftOperand, rightOperand, result};
+  template <class First, class... Rest>
+  [[nodiscard]] static size_t combineOperandHashes(const First& first,
+                                                   const Rest&... rest) {
+    auto hash = hashComputeOperand(first);
+    ((hash = combineHash(hash, hashComputeOperand(rest))), ...);
+    return hash;
   }
 
+  // Storage is allocated on the first insertion, so unused tables cost nothing.
   void allocate() {
-    if (!table.empty()) {
+    if (!table.empty()) [[likely]] {
       return;
     }
+    allocateStorage();
+  }
+
+  // Keep the rare allocation out of the inlined insertion path.
+  LLVM_ATTRIBUTE_NOINLINE void allocateStorage() {
     std::vector<Entry> entries(stats.numBuckets);
     std::vector<bool> occupied(stats.numBuckets, false);
     table.swap(entries);

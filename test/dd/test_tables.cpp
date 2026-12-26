@@ -8,6 +8,9 @@
  * Licensed under the MIT License
  */
 
+#include "dd/CachedEdge.hpp"
+#include "dd/Complex.hpp"
+#include "dd/ComplexNumbers.hpp"
 #include "dd/ComplexValue.hpp"
 #include "dd/ComputeTable.hpp"
 #include "dd/DDDefinitions.hpp"
@@ -16,11 +19,10 @@
 #include "dd/MemoryManager.hpp"
 #include "dd/Node.hpp"
 #include "dd/Package.hpp"
-#include "dd/RealNumber.hpp"
 #include "dd/StateGeneration.hpp"
-#include "dd/UnaryComputeTable.hpp"
 #include "dd/UniqueTable.hpp"
 
+#include "DDPackageInternals.hpp"
 #include "support/TestSupport.hpp"
 
 #include "gtest/gtest.h"
@@ -46,6 +48,30 @@ TEST(DDTableTest, MemoryManagerRejectsOverflowingInitialSlab) {
                "DD allocation size overflow");
 }
 
+TEST(DDTableTest, CachedAdditionKeepsDistinctOperandsInOneBucket) {
+  auto table =
+      value(ComputeTable<mCachedEdge(mCachedEdge, mCachedEdge)>::create(1));
+  const auto tiny = ComplexNumbers::tolerance() / 8.;
+  const auto left = mCachedEdge::one();
+  const auto right = mCachedEdge::terminal(ComplexValue{tiny});
+  const auto different = mCachedEdge::terminal(ComplexValue{2. * tiny});
+  const auto signedZero = mCachedEdge::terminal(ComplexValue{tiny, -0.});
+  EXPECT_EQ(std::hash<mCachedEdge>{}(right),
+            std::hash<mCachedEdge>{}(signedZero));
+  table.insert(left, right, right);
+  ASSERT_NE(table.lookup(left, signedZero), nullptr);
+  EXPECT_EQ(table.lookup(left, different), nullptr);
+}
+
+TEST(DDTableTest, ExactEdgeKeysKeepSmallRootComponents) {
+  auto dd = value(Package::create(0));
+  const auto unit = mEdge::one();
+  const auto tiny = ComplexNumbers::tolerance() / 8.;
+  const mEdge shifted{unit.p, dd->cn.lookupRoot({1., tiny})};
+  EXPECT_NE(unit, shifted);
+  EXPECT_TRUE(unit.approximatelyEquals(shifted));
+}
+
 TEST(DDTableTest, CanonicalHashesAreIndependentOfAllocationAddresses) {
   auto firstOwner = value(Package::create(2));
   auto& first = *firstOwner;
@@ -55,7 +81,7 @@ TEST(DDTableTest, CanonicalHashesAreIndependentOfAllocationAddresses) {
   const auto left = value(makeStateFromVector(amplitudes, first));
   const auto right = value(makeStateFromVector(amplitudes, second));
   ASSERT_NE(left.p, right.p);
-  ASSERT_NE(left.w.r, right.w.r);
+  ASSERT_NE(left.w, right.w);
   EXPECT_EQ(left.p->id, right.p->id);
   EXPECT_EQ(std::hash<Complex>{}(left.w), std::hash<Complex>{}(right.w));
   EXPECT_EQ(std::hash<vEdge>{}(left), std::hash<vEdge>{}(right));
@@ -63,30 +89,23 @@ TEST(DDTableTest, CanonicalHashesAreIndependentOfAllocationAddresses) {
       std::hash<vCachedEdge>{}(vCachedEdge{left.p, ComplexValue{left.w}}),
       std::hash<vCachedEdge>{}(vCachedEdge{right.p, ComplexValue{right.w}}));
   const auto binary =
-      value(ComputeTable<vNode*, vNode*, vCachedEdge>::create(64));
-  const auto unary = value(UnaryComputeTable<vNode*, vCachedEdge>::create(64));
+      value(ComputeTable<vCachedEdge(vNode*, vNode*)>::create(64));
+  const auto unary = value(ComputeTable<vCachedEdge(vNode*)>::create(64));
   EXPECT_EQ(binary.hash(left.p, left.p), binary.hash(right.p, right.p));
   EXPECT_EQ(unary.hash(left.p), unary.hash(right.p));
   const GateMatrix gate{1., 2., 3., 4.};
-  const auto leftMatrix = value(first.makeGateDD(gate, 0));
-  const auto rightMatrix = value(second.makeGateDD(gate, 0));
+  const auto leftMatrix =
+      value(first.makeGateDD(gate, std::array<Qubit, 1>{0}));
+  const auto rightMatrix =
+      value(second.makeGateDD(gate, std::array<Qubit, 1>{0}));
   ASSERT_NE(leftMatrix.p, rightMatrix.p);
   EXPECT_EQ(leftMatrix.p->id, rightMatrix.p->id);
   EXPECT_EQ(std::hash<mEdge>{}(leftMatrix), std::hash<mEdge>{}(rightMatrix));
   const auto matrixVector =
-      value(ComputeTable<mNode*, vNode*, vCachedEdge>::create(64));
+      value(ComputeTable<vCachedEdge(mNode*, vNode*)>::create(64));
   EXPECT_EQ(matrixVector.hash(leftMatrix.p, left.p),
             matrixVector.hash(rightMatrix.p, right.p));
 
-  const auto priorId = left.p->id;
-  const auto* priorSlot = left.p;
-  first.decRef(left);
-  first.garbageCollect(true);
-  const auto replacement =
-      value(makeStateFromVector(CVec{1., 2., 3., 4.}, first));
-  if (replacement.p == priorSlot) {
-    EXPECT_EQ(replacement.p->id, priorId);
-  }
   first.reset();
   const auto fresh = value(makeStateFromVector(amplitudes, first));
   EXPECT_EQ(fresh.p->id, right.p->id);
@@ -123,15 +142,18 @@ TEST(DDTableTest, RehashPreservesCanonicalNodesAndOwnedRoots) {
             std::sin(angle),
             std::cos(angle),
         },
-        0)));
+        std::array<Qubit, 1>{0})));
     package.incRef(gates.back());
   }
   value(package.resize(3));
-  for (const auto* table : {&package.vUniqueTable, &package.mUniqueTable}) {
-    EXPECT_EQ(value(table->getStats(2)).numBuckets, 2);
+  for (const auto* table : {
+           &PackageInternals::vUniqueTable(package),
+           &PackageInternals::mUniqueTable(package),
+       }) {
+    EXPECT_EQ(value(table->getStats(2)).numBuckets, 0);
     EXPECT_EQ(value(table->getStats(0)).numBuckets, 16);
     EXPECT_EQ(value(table->getStats(0)).numEntries, 40);
-    EXPECT_EQ(value(table->getStats(1)).numBuckets, 2);
+    EXPECT_EQ(value(table->getStats(1)).numBuckets, 0);
     EXPECT_EQ(value(table->getStats(1)).numEntries, 0);
   }
   package.garbageCollect(true);
@@ -147,7 +169,7 @@ TEST(DDTableTest, RehashPreservesCanonicalNodesAndOwnedRoots) {
                       std::sin(angle),
                       std::cos(angle),
                   },
-                  0)),
+                  std::array<Qubit, 1>{0})),
               gates[i - 1]);
     const auto values = value(dd::getVector(states[i - 1]));
     ASSERT_EQ(values.size(), 2);
@@ -158,11 +180,17 @@ TEST(DDTableTest, RehashPreservesCanonicalNodesAndOwnedRoots) {
     package.decRef(gates[i - 1]);
   }
   package.garbageCollect(true);
-  for (const auto* table : {&package.vUniqueTable, &package.mUniqueTable}) {
+  for (const auto* table : {
+           &PackageInternals::vUniqueTable(package),
+           &PackageInternals::mUniqueTable(package),
+       }) {
     EXPECT_EQ(table->getNumEntries(), 0);
   }
   package.reset();
-  for (const auto* table : {&package.vUniqueTable, &package.mUniqueTable}) {
+  for (const auto* table : {
+           &PackageInternals::vUniqueTable(package),
+           &PackageInternals::mUniqueTable(package),
+       }) {
     EXPECT_EQ(value(table->getStats(0)).numBuckets, 16);
     EXPECT_EQ(value(table->getStats(0)).numEntries, 0);
   }
@@ -215,7 +243,6 @@ TEST(DDTableTest, FixedCapacityUsesMatchingInitialAndMaximum) {
     node->e = bit ? std::array{vEdge::zero(), vEdge::one()}
                   : std::array{vEdge::one(), vEdge::zero()};
     EXPECT_EQ(table.lookup(node), node);
-    EXPECT_EQ(table.hash(*node), 0);
     EXPECT_EQ(value(table.getStats(0)).numBuckets, 1);
   }
   EXPECT_EQ(table.getNumEntries(), 2);
@@ -224,24 +251,33 @@ TEST(DDTableTest, FixedCapacityUsesMatchingInitialAndMaximum) {
 TEST(DDTableTest, DefaultPackageGrowsPopulatedLevels) {
   auto packageOwner = value(Package::create(2));
   auto& package = *packageOwner;
-  EXPECT_EQ(value(package.vUniqueTable.getStats(0)).numBuckets, 64);
-  for (size_t i = 1; i <= 65; ++i) {
+  EXPECT_EQ(
+      value(PackageInternals::vUniqueTable(package).getStats(0)).numBuckets, 0);
+  package.decRef(value(makeZeroState(1, package)));
+  EXPECT_EQ(
+      value(PackageInternals::vUniqueTable(package).getStats(0)).numBuckets,
+      64);
+  for (size_t i = 1; i <= 129; ++i) {
     const auto angle = static_cast<double>(i) / 4096.;
     const auto state = value(
         makeStateFromVector(CVec{std::cos(angle), std::sin(angle)}, package));
     package.decRef(state);
   }
-  EXPECT_GT(value(package.vUniqueTable.getStats(0)).numBuckets, 64);
-  EXPECT_EQ(value(package.vUniqueTable.getStats(1)).numBuckets, 64);
-  EXPECT_EQ(value(package.mUniqueTable.getStats(0)).numBuckets, 64);
+  EXPECT_GT(
+      value(PackageInternals::vUniqueTable(package).getStats(0)).numBuckets,
+      64);
+  EXPECT_EQ(
+      value(PackageInternals::vUniqueTable(package).getStats(1)).numBuckets, 0);
+  EXPECT_EQ(
+      value(PackageInternals::mUniqueTable(package).getStats(0)).numBuckets, 0);
   package.garbageCollect(true);
-  EXPECT_EQ(package.vUniqueTable.getNumEntries(), 0);
+  EXPECT_EQ(PackageInternals::vUniqueTable(package).getNumEntries(), 0);
 }
 
 TEST(DDTableTest, UnaryCacheDistributesAlignedPointers) {
   struct alignas(64) Key {};
   std::array<Key, 64> keys{};
-  auto table = value(UnaryComputeTable<const Key*, size_t>::create(64));
+  auto table = value(ComputeTable<size_t(const Key*)>::create(64));
   for (size_t i = 0; i < keys.size(); ++i) {
     table.insert(&keys[i], i);
     ASSERT_NE(table.lookup(&keys[i]), nullptr);
@@ -253,6 +289,19 @@ TEST(DDTableTest, UnaryCacheDistributesAlignedPointers) {
   for (const auto& key : keys) {
     EXPECT_EQ(table.lookup(&key), nullptr);
   }
+}
+
+TEST(DDTableTest, CollectingOnlyMatrixNodesInvalidatesMatrixVectorProducts) {
+  auto package = value(Package::create(1));
+  const auto state = value(makeZeroState(1, *package));
+  const auto gate = value(package->makeDDFromMatrix(CVec{1., 0., 0., -1.}));
+  const auto& stats =
+      PackageInternals::matrixVectorMultiplication(*package).getStats();
+  EXPECT_EQ(package->multiply(gate, state), state);
+  ASSERT_GT(stats.numEntries, 0);
+  ASSERT_TRUE(package->garbageCollect(true));
+  EXPECT_EQ(stats.numEntries, 0);
+  package->decRef(state);
 }
 
 TEST(DDTableTest, AdaptiveMultiplicationCachePreservesStateAcrossCollection) {
@@ -267,15 +316,17 @@ TEST(DDTableTest, AdaptiveMultiplicationCachePreservesStateAcrossCollection) {
   }
 
   for (const size_t initialBuckets : {4U, 64U}) {
-    DDPackageConfig config;
-    config.ctMatVecMultNumBucket = initialBuckets;
-    auto packageOwner = value(Package::create(3, config));
+    auto packageOwner = value(Package::create(3));
     auto& package = *packageOwner;
+    value(PackageInternals::matrixVectorMultiplication(package).resize(
+        initialBuckets));
     const auto state = value(makeStateFromVector(input, package));
     const auto gate = value(
-        package.makeGateDD(GateMatrix{SQRT2_2, SQRT2_2, SQRT2_2, -SQRT2_2}, 0));
+        package.makeGateDD(GateMatrix{SQRT2_2, SQRT2_2, SQRT2_2, -SQRT2_2},
+                           std::array<Qubit, 1>{0}));
     package.incRef(gate);
-    const auto& stats = package.matrixVectorMultiplication.getStats();
+    const auto& stats =
+        PackageInternals::matrixVectorMultiplication(package).getStats();
     static_cast<void>(package.multiply(gate, state));
     ASSERT_TRUE(package.garbageCollect(true));
     EXPECT_EQ(stats.numBuckets, initialBuckets);
@@ -301,6 +352,9 @@ TEST(DDTableTest, AdaptiveMultiplicationCachePreservesStateAcrossCollection) {
 TEST(DDTableTest, MemoryManagerGrowthReuseAndResetStatistics) {
   const auto check = []<class T> {
     auto manager = MemoryManager::create<T>(2);
+    manager.reset();
+    EXPECT_EQ(manager.getStats().numAllocations, 0);
+    EXPECT_EQ(manager.getStats().numAllocated, 0);
     auto* first = manager.template get<T>();
     auto* second = manager.template get<T>();
     if constexpr (std::derived_from<T, NodeBase>) {
@@ -322,11 +376,9 @@ TEST(DDTableTest, MemoryManagerGrowthReuseAndResetStatistics) {
     EXPECT_EQ(stats.numAllocated, 6);
     EXPECT_EQ(stats.numAllocations, 2);
     EXPECT_EQ(stats.numUsed, 3);
-    EXPECT_EQ(stats.peakNumUsed, 3);
     manager.returnEntry(*first);
     manager.returnEntry(*second);
     EXPECT_EQ(stats.numAvailableForReuse, 2);
-    EXPECT_EQ(stats.peakNumAvailableForReuse, 2);
     EXPECT_EQ(manager.template get<T>(), second);
     EXPECT_EQ(manager.template get<T>(), first);
     EXPECT_EQ(stats.numAvailableForReuse, 0);
@@ -335,8 +387,6 @@ TEST(DDTableTest, MemoryManagerGrowthReuseAndResetStatistics) {
     EXPECT_EQ(stats.numAllocated, 2);
     EXPECT_EQ(stats.numAllocations, 2);
     EXPECT_EQ(stats.numUsed, 0);
-    EXPECT_EQ(stats.peakNumUsed, 3);
-    EXPECT_EQ(stats.peakNumAvailableForReuse, 2);
     manager.reset();
     EXPECT_EQ(stats.numAllocations, 2);
     for (size_t i = 0; i < 6; ++i) {
@@ -345,7 +395,6 @@ TEST(DDTableTest, MemoryManagerGrowthReuseAndResetStatistics) {
     EXPECT_EQ(stats.numAllocations, 3);
     EXPECT_EQ(stats.numAllocated, 6);
     EXPECT_EQ(stats.numUsed, 6);
-    EXPECT_EQ(stats.peakNumUsed, 6);
     manager.reset();
     EXPECT_EQ(stats.numAllocated, 2);
     EXPECT_EQ(stats.numAllocations, 3);
@@ -354,5 +403,5 @@ TEST(DDTableTest, MemoryManagerGrowthReuseAndResetStatistics) {
   };
   check.operator()<vNode>();
   check.operator()<mNode>();
-  check.operator()<RealNumber>();
+  check.operator()<ComplexEntry>();
 }

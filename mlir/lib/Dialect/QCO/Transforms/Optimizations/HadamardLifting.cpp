@@ -9,6 +9,7 @@
  */
 
 #include "mqt/Dialect/MQT/Transforms/GlobalPhaseNormalization.h"
+#include "mqt/Dialect/MQT/Transforms/Passes.h"
 #include "mqt/Dialect/MQT/Utils/Modifiers.h"
 #include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
@@ -47,16 +48,6 @@ struct LiftHadamardsAbovePauliGatesPattern final
   explicit LiftHadamardsAbovePauliGatesPattern(MLIRContext* context)
       : OpInterfaceRewritePattern(context) {}
 
-  /// Commute a Pauli gate through a Hadamard.
-  ///
-  /// - X - H - = - H - Z -
-  /// - Y - H - = - H - Y -, while adding a gPhase(π)
-  /// - Z - H - = - H - X -
-  ///
-  /// @param gate The Pauli gate.
-  /// @param hadamardGate The Hadamard gate.
-  /// @param rewriter The used rewriter.
-  /// @return success() if circuit was changed, failure() otherwise
   static LogicalResult swapPauliWithHadamard(UnitaryOpInterface gate,
                                              HOp hadamardGate,
                                              PatternRewriter& rewriter) {
@@ -84,14 +75,8 @@ struct LiftHadamardsAbovePauliGatesPattern final
         .Default([&](auto) { return failure(); });
   }
 
-  /// Lifts Hadamard gates in front of Pauli gates.
-  ///
-  /// @param op The operation to match (only Pauli gates trigger the rewrite)
-  /// @param rewriter Pattern rewriter for applying transformations
-  /// @return success() if circuit was changed, failure() otherwise
   LogicalResult matchAndRewrite(UnitaryOpInterface op,
                                 PatternRewriter& rewriter) const override {
-    // op needs to be an uncontrolled Pauli gate
     if (!isa<XOp>(op) && !isa<YOp>(op) && !isa<ZOp>(op)) {
       return failure();
     }
@@ -127,12 +112,6 @@ struct LiftHadamardAboveCNOTPattern final : OpRewritePattern<MeasureOp> {
   explicit LiftHadamardAboveCNOTPattern(MLIRContext* context)
       : OpRewritePattern(context) {}
 
-  /// Lifts a Hadamard gate above a CNOT to make measurement lifting possible.
-  ///
-  /// @param op The operation to match (only measurements with an uncontrolled
-  /// Hadamard gate before that trigger the rewrite)
-  /// @param rewriter Pattern rewriter for applying transformations
-  /// @return success() if circuit was changed, failure() otherwise
   LogicalResult matchAndRewrite(MeasureOp op,
                                 PatternRewriter& rewriter) const override {
     // A Hadamard gate needs to be in front of the measurement
@@ -212,16 +191,18 @@ protected:
     auto op = getOperation();
     auto* ctx = &getContext();
 
-    // Define the set of patterns to use.
     RewritePatternSet patterns(ctx);
     patterns.add<LiftHadamardsAbovePauliGatesPattern>(patterns.getContext());
     patterns.add<LiftHadamardAboveCNOTPattern>(patterns.getContext());
 
-    // Apply patterns in an iterative and greedy manner.
-    if (failed(applyPatternsGreedily(op, std::move(patterns))) ||
-        failed(mlir::mqt::normalizeGlobalPhases(op))) {
+    // Apply patterns in an iterative and greedy manner. Structured regions
+    // keep one block; region DCE would only walk the IR.
+    if (failed(applyPatternsGreedily(op, std::move(patterns),
+                                     mqt::localRewriteConfig()))) {
       signalPassFailure();
+      return;
     }
+    mqt::normalizeGlobalPhases(op);
   }
 };
 

@@ -11,14 +11,14 @@
 #include "mqt/Conversion/QCToQCO/QCToQCO.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/MQT/Transforms/Passes.h"
-#include "mqt/Dialect/MQT/Utils/ConstantFolding.h"
+#include "mqt/Dialect/MQT/Transforms/UnrollModifiers.h"
 #include "mqt/Dialect/QC/IR/QCDialect.h"
+#include "mqt/Dialect/QC/IR/QCInterfaces.h"
 #include "mqt/Dialect/QC/IR/QCOps.h"
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
-#include "mqt/Dialect/QCO/QCOUtils.h"
 #include "mqt/Dialect/QCO/Utils/LinearityUtils.h"
 
-#include "ExactUnitaryTest.h"
+#include "VerificationTest.h"
 
 #include "gtest/gtest.h"
 
@@ -36,9 +36,9 @@
 
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringRef.h"
+#include "llvm/Support/Casting.h"
 #include "llvm/Support/raw_ostream.h"
 
-#include <numbers>
 #include <string>
 
 using namespace mlir;
@@ -99,101 +99,6 @@ TEST_F(QCModifierSimplificationTest, DelayUnitsAreKeywords) {
     auto invalid = parseSourceString<ModuleOp>(source, &context_);
     EXPECT_TRUE(!invalid || failed(verify(*invalid))) << source;
   }
-}
-
-TEST_F(QCModifierSimplificationTest, InverseU2PreservesLargeAngles) {
-  constexpr StringLiteral source = R"mlir(
-    module {
-      func.func @test(%q: !qc.qubit) {
-        %phi = arith.constant 1.0e16 : f64
-        %lambda = arith.constant 0.0 : f64
-        qc.inv(%a = %q) {
-          qc.u2(%phi, %lambda) %a : !qc.qubit
-          qc.yield
-        } : !qc.qubit
-        return
-      }
-    }
-  )mlir";
-  auto moduleOp = simplify(source);
-  ASSERT_TRUE(moduleOp);
-  auto function = moduleOp->lookupSymbol<func::FuncOp>("test");
-  EXPECT_TRUE(function.getBody().getOps<InvOp>().empty());
-  auto gates = function.getBody().getOps<UOp>();
-  ASSERT_TRUE(llvm::hasSingleElement(gates));
-  auto gate = *gates.begin();
-  const auto theta = mlir::mqt::valueToDouble(gate.getTheta());
-  const auto phi = mlir::mqt::valueToDouble(gate.getPhi());
-  const auto lambda = mlir::mqt::valueToDouble(gate.getLambda());
-  ASSERT_TRUE(theta);
-  ASSERT_TRUE(phi);
-  ASSERT_TRUE(lambda);
-  EXPECT_DOUBLE_EQ(*theta, -std::numbers::pi / 2.0);
-  EXPECT_DOUBLE_EQ(*phi, 0.0);
-  EXPECT_DOUBLE_EQ(*lambda, -1.0e16);
-}
-
-TEST_F(QCModifierSimplificationTest, InverseU2PreservesDynamicAngles) {
-  auto moduleOp = simplify(R"mlir(
-    module {
-      func.func @test(%q: !qc.qubit, %phi: f64, %lambda: f64) {
-        qc.inv(%a = %q) {
-          qc.u2(%phi, %lambda) %a : !qc.qubit
-          qc.yield
-        } : !qc.qubit
-        return
-      }
-    }
-  )mlir");
-  ASSERT_TRUE(moduleOp);
-  auto function = moduleOp->lookupSymbol<func::FuncOp>("test");
-  EXPECT_TRUE(function.getBody().getOps<InvOp>().empty());
-  auto gates = function.getBody().getOps<UOp>();
-  ASSERT_TRUE(llvm::hasSingleElement(gates));
-  auto gate = *gates.begin();
-  auto phi = gate.getPhi().getDefiningOp<arith::NegFOp>();
-  auto lambda = gate.getLambda().getDefiningOp<arith::NegFOp>();
-  ASSERT_TRUE(phi);
-  ASSERT_TRUE(lambda);
-  EXPECT_EQ(phi.getOperand(), function.getArgument(2));
-  EXPECT_EQ(lambda.getOperand(), function.getArgument(1));
-  EXPECT_TRUE(function.getBody().getOps<arith::AddFOp>().empty());
-  EXPECT_TRUE(function.getBody().getOps<arith::SubFOp>().empty());
-}
-
-TEST_F(QCModifierSimplificationTest, InverseU2PreservesFullUnitary) {
-  auto moduleOp = simplify(R"mlir(
-    module {
-      func.func @test(%q: !qc.qubit) {
-        %phi = arith.constant 2.5745926535897929 : f64
-        %lambda = arith.constant -3.3755926535897931 : f64
-        qc.inv(%a = %q) {
-          qc.u2(%phi, %lambda) %a : !qc.qubit
-          qc.yield
-        } : !qc.qubit
-        return
-      }
-    }
-  )mlir");
-  ASSERT_TRUE(moduleOp);
-  PassManager converter(&context_);
-  converter.addPass(createQCToQCO());
-  ASSERT_TRUE(succeeded(converter.run(*moduleOp)));
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
-  ASSERT_TRUE(succeeded(qco::verifyLinearity(*moduleOp)));
-  auto reference = parseSourceString<ModuleOp>(R"mlir(
-    module {
-      func.func @test(%q: !qco.qubit) -> !qco.qubit {
-        %phi = arith.constant 0.234 : f64
-        %lambda = arith.constant 0.567 : f64
-        %u = qco.u2(%phi, %lambda) %q : !qco.qubit
-        return %u : !qco.qubit
-      }
-    }
-  )mlir",
-                                               &context_);
-  ASSERT_TRUE(reference);
-  ::mqt::test::expectFullUnitaryEqual(*reference, *moduleOp, 1);
 }
 
 TEST_F(QCModifierSimplificationTest, InverseControlledU2PreservesFullUnitary) {
@@ -266,31 +171,6 @@ TEST_F(QCModifierSimplificationTest, ControlledPhaseDropsUnusedTargets) {
   EXPECT_EQ(phase.getTheta(), function.getArgument(3));
 }
 
-TEST_F(QCModifierSimplificationTest, ControlledPhaseHoistsParameterArithmetic) {
-  auto moduleOp = simplify(R"mlir(
-    module {
-      func.func @test(%c0: !qc.qubit, %c1: !qc.qubit, %angle: f64) {
-        qc.ctrl(%c0, %c1) targets() {
-          %square = arith.mulf %angle, %angle : f64
-          qc.gphase(%square)
-          qc.yield
-        } : {!qc.qubit, !qc.qubit}
-        return
-      }
-    }
-  )mlir");
-  ASSERT_TRUE(moduleOp);
-  auto function = moduleOp->lookupSymbol<func::FuncOp>("test");
-  auto ctrl = *function.getBody().getOps<CtrlOp>().begin();
-  EXPECT_EQ(ctrl.getNumControls(), 1U);
-  auto phase = *ctrl.getBody()->getOps<POp>().begin();
-  auto square = phase.getTheta().getDefiningOp<arith::MulFOp>();
-  ASSERT_TRUE(square);
-  EXPECT_EQ(square->getBlock(), &function.getBody().front());
-  EXPECT_EQ(square.getLhs(), function.getArgument(2));
-  EXPECT_EQ(square.getRhs(), function.getArgument(2));
-}
-
 TEST_F(QCModifierSimplificationTest, ZeroControlsInlineMultipleGates) {
   auto moduleOp = simplify(R"mlir(
     module {
@@ -348,78 +228,74 @@ TEST_F(QCModifierSimplificationTest, NestedControlsHoistParameterArithmetic) {
   EXPECT_EQ(square.getLhs(), function.getArgument(3));
 }
 
-TEST_F(QCModifierSimplificationTest, NestedControlsRetainOtherBodyGates) {
-  auto moduleOp = simplify(R"mlir(
-    module {
-      func.func @test(%c0: !qc.qubit, %c1: !qc.qubit, %q: !qc.qubit) {
-        qc.ctrl(%c0) targets(%a = %c1, %b = %q) {
-          qc.h %a : !qc.qubit
-          qc.ctrl(%a) targets(%t = %b) {
-            qc.x %t : !qc.qubit
-            qc.yield
-          } : {!qc.qubit}, {!qc.qubit}
+TEST_F(QCModifierSimplificationTest, ExportFoldsNewPowersAndEmptyControls) {
+  auto moduleOp = parseSourceString<ModuleOp>(R"mlir(
+    func.func @test(%c: !qc.qubit, %q0: !qc.qubit, %q1: !qc.qubit) {
+      %two = arith.constant 2.0 : f64
+      qc.pow(%two) (%a = %c, %b = %q0, %d = %q1) {
+        qc.ctrl(%a) targets(%x = %b, %y = %d) {
+          qc.s %x : !qc.qubit
+          qc.x %y : !qc.qubit
           qc.yield
         } : {!qc.qubit}, {!qc.qubit, !qc.qubit}
-        return
-      }
-    }
-  )mlir");
-  ASSERT_TRUE(moduleOp);
-  auto function = moduleOp->lookupSymbol<func::FuncOp>("test");
-  auto ctrl = *function.getBody().getOps<CtrlOp>().begin();
-  EXPECT_EQ(ctrl.getNumControls(), 1U);
-  EXPECT_EQ(ctrl.getNumBodyUnitaries(), 2U);
-  EXPECT_TRUE(llvm::hasSingleElement(ctrl.getBody()->getOps<HOp>()));
-  EXPECT_TRUE(llvm::hasSingleElement(ctrl.getBody()->getOps<CtrlOp>()));
-}
-
-TEST_F(QCModifierSimplificationTest, DoubleInverseInlinesMultipleGates) {
-  auto moduleOp = simplify(R"mlir(
-    module {
-      func.func @test(%q0: !qc.qubit, %q1: !qc.qubit, %angle: f64) {
-        qc.inv (%a = %q0, %b = %q1) {
-          %square = arith.mulf %angle, %angle : f64
-          qc.inv (%t = %b) {
-            qc.h %t : !qc.qubit
-            qc.rx(%square) %t : !qc.qubit
-            qc.yield
-          } : !qc.qubit
-          qc.yield
-        } : !qc.qubit, !qc.qubit
-        return
-      }
-    }
-  )mlir");
-  ASSERT_TRUE(moduleOp);
-  auto function = moduleOp->lookupSymbol<func::FuncOp>("test");
-  EXPECT_TRUE(function.getBody().getOps<InvOp>().empty());
-  auto h = *function.getBody().getOps<HOp>().begin();
-  auto rx = *function.getBody().getOps<RXOp>().begin();
-  EXPECT_EQ(h.getTarget(0), function.getArgument(1));
-  EXPECT_EQ(rx.getTarget(0), function.getArgument(1));
-  EXPECT_TRUE(h->isBeforeInBlock(rx));
-  EXPECT_TRUE(rx.getTheta().getDefiningOp<arith::MulFOp>());
-}
-
-TEST_F(QCModifierSimplificationTest, SingleInverseRetainsMultipleGates) {
-  auto moduleOp = simplify(R"mlir(
-    module {
-      func.func @test(%q: !qc.qubit, %angle: f64) {
-        qc.inv (%a = %q) {
-          qc.h %a : !qc.qubit
-          qc.rx(%angle) %a : !qc.qubit
+        qc.yield
+      } : !qc.qubit, !qc.qubit, !qc.qubit
+      qc.ctrl(%c) targets(%t = %q1) {
+        qc.pow(%two) (%u = %t) {
+          qc.x %u : !qc.qubit
           qc.yield
         } : !qc.qubit
-        return
-      }
+        qc.yield
+      } : {!qc.qubit}, {!qc.qubit}
+      return
     }
-  )mlir");
+  )mlir",
+                                              &context_);
   ASSERT_TRUE(moduleOp);
+  ASSERT_TRUE(succeeded(mlir::mqt::unrollModifiersForExport(*moduleOp)));
+  ASSERT_TRUE(succeeded(verify(*moduleOp)));
+
+  // Squaring S gives Z. Both X gates square to the identity.
   auto function = moduleOp->lookupSymbol<func::FuncOp>("test");
-  auto inverses = function.getBody().getOps<InvOp>();
-  ASSERT_TRUE(llvm::hasSingleElement(inverses));
-  auto inverse = *inverses.begin();
-  EXPECT_EQ(inverse.getNumBodyUnitaries(), 2U);
+  auto gates = function.getBody().getOps<UnitaryOpInterface>();
+  ASSERT_TRUE(llvm::hasSingleElement(gates));
+  auto ctrl = dyn_cast<CtrlOp>((*gates.begin()).getOperation());
+  ASSERT_TRUE(ctrl);
+  EXPECT_EQ(ctrl.getControls().front(), function.getArgument(0));
+  ASSERT_FALSE(ctrl.getTargets().empty());
+  EXPECT_EQ(ctrl.getTargets().front(), function.getArgument(1));
+  EXPECT_TRUE(llvm::hasSingleElement(ctrl.getBody()->getOps<ZOp>()));
+}
+
+TEST_F(QCModifierSimplificationTest, ExportPreservesIndivisiblePowers) {
+  auto moduleOp = parseSourceString<ModuleOp>(R"mlir(
+    func.func @test(%q0: !qc.qubit, %q1: !qc.qubit) {
+      %two = arith.constant 2.0 : f64
+      %half = arith.constant 0.5 : f64
+      qc.pow(%two) (%a = %q0) {
+        qc.h %a : !qc.qubit
+        qc.s %a : !qc.qubit
+        qc.yield
+      } : !qc.qubit
+      qc.pow(%half) (%x = %q0, %y = %q1) {
+        qc.h %x : !qc.qubit
+        qc.s %y : !qc.qubit
+        qc.yield
+      } : !qc.qubit, !qc.qubit
+      return
+    }
+  )mlir",
+                                              &context_);
+  ASSERT_TRUE(moduleOp);
+  ASSERT_TRUE(succeeded(mlir::mqt::unrollModifiersForExport(*moduleOp)));
+  ASSERT_TRUE(succeeded(verify(*moduleOp)));
+  auto function = moduleOp->lookupSymbol<func::FuncOp>("test");
+  auto powers = function.getBody().getOps<PowOp>();
+  ASSERT_TRUE(llvm::hasNItems(powers, 2));
+  for (auto power : powers) {
+    EXPECT_TRUE(
+        llvm::hasNItems(power.getBody()->getOps<UnitaryOpInterface>(), 2));
+  }
 }
 
 TEST_F(QCModifierSimplificationTest, UPowerPreservesSecondModifierTarget) {

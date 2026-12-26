@@ -285,13 +285,8 @@ private:
   }
 
   static bool isQIRModuleFlag(StringRef key) {
-    return key == "qir_major_version" || key == "qir_minor_version" ||
-           key == "dynamic_qubit_management" ||
-           key == "dynamic_result_management" || key == "backwards_branching" ||
-           key == "writable_results" || key == "arrays" ||
-           key == "ir_functions" || key == "multiple_target_branching" ||
-           key == "multiple_return_points" || key == "int_computations" ||
-           key == "float_computations";
+    return llvm::any_of(::qir::MODULE_FLAGS,
+                        [&](const auto& flag) { return key == flag.key; });
   }
 
   /// Remove existing top-level QIR module flags and return every unrelated
@@ -330,23 +325,15 @@ private:
     if (callee == QIR_MEASURE || callee == QIR_RESET) {
       return {0, 1};
     }
-    if (callee == "__quantum__qis__cnot__body") {
-      return {0, 2};
+    if (const auto gate = lookupQISGate(callee)) {
+      if (!gate->packed) {
+        const size_t first = gate->parameters;
+        return {first, first + gate->targets + gate->controls};
+      }
+      if (!gate->usesTuple()) {
+        return {1, 2};
+      }
     }
-#define MQT_GATE(KEY, NAME, GETTER, TARGETS, PARAMS, SUFFIX, CTL_SUFFIX)       \
-  if (callee == QIR_##GETTER) {                                                \
-    return {PARAMS, (PARAMS) + (TARGETS)};                                     \
-  }                                                                            \
-  if (callee == QIR_C##GETTER) {                                               \
-    return {PARAMS, (PARAMS) + (TARGETS) + 1};                                 \
-  }                                                                            \
-  if (callee == QIR_CC##GETTER) {                                              \
-    return {PARAMS, (PARAMS) + (TARGETS) + 2};                                 \
-  }                                                                            \
-  if (callee == QIR_##GETTER##_CTL && (PARAMS) == 0 && (TARGETS) == 1) {       \
-    return {1, 2};                                                             \
-  }
-#include "mqt/Conversion/GateTable.def"
     return {};
   }
 
@@ -566,6 +553,16 @@ private:
     return capabilities;
   }
 
+  /// An output-only cast needs computation support only for its input width.
+  static bool isIntegerRecordingCast(Operation* op) {
+    return isa<LLVM::SExtOp, LLVM::ZExtOp, LLVM::TruncOp>(op) &&
+           !op->use_empty() &&
+           llvm::all_of(op->getUsers(), [](Operation* user) {
+             auto call = dyn_cast<LLVM::CallOp>(user);
+             return call && call.getCallee() == QIR_INT_RECORD_OUTPUT;
+           });
+  }
+
   /// Collect capabilities from all emitted function definitions.
   void collectAdaptiveFeatures(LLVM::LLVMFuncOp entryPoint,
                                HelperCalls& helpers, Metadata& metadata) {
@@ -585,6 +582,7 @@ private:
       }
     };
 
+    bool recordsInteger = false;
     const auto& domInfo = getAnalysis<DominanceInfo>();
     getOperation().walk([&](LLVM::LLVMFuncOp function) {
       if (function.isExternal()) {
@@ -603,6 +601,10 @@ private:
       function.walk([&](Operation* operation) {
         if (auto call = dyn_cast<LLVM::CallOp>(operation)) {
           const auto name = call.getCallee();
+          recordsInteger |= name == QIR_INT_RECORD_OUTPUT;
+          if (name == QIR_DOUBLE_RECORD_OUTPUT) {
+            metadata.floatingTypes.insert("double");
+          }
           metadata.useWritableResults |= name == QIR_WRITE_RESULT;
           metadata.useDynamicQubit |=
               name == QIR_QUBIT_ALLOC || name == QIR_QUBIT_RELEASE ||
@@ -635,8 +637,8 @@ private:
               llvm::all_of(gep.getResult().getUses(), [](OpOperand& use) {
                 auto call = dyn_cast<LLVM::CallOp>(use.getOwner());
                 return call && call.getCallee() &&
-                       call.getCallee()->starts_with("__quantum__rt__") &&
-                       call.getCallee()->ends_with("_record_output") &&
+                       (isOutputRecord(*call.getCallee()) ||
+                        *call.getCallee() == QIR_RESULT_ARRAY_RECORD_OUTPUT) &&
                        use.getOperandNumber() + 1 == call.getNumOperands();
               });
           metadata.useArrays |= !label;
@@ -652,10 +654,17 @@ private:
         if (hasScalarResult && !isa<LLVM::CallOp>(operation)) {
           llvm::for_each(operation->getOperandTypes(), recordType);
         }
+        if (isIntegerRecordingCast(operation)) {
+          return;
+        }
         llvm::for_each(operation->getResultTypes(), recordType);
       });
       metadata.usesMultipleReturnPoints |= returnCount > 1;
     });
+    // The recorder requires integer support even when it only records literals.
+    if (recordsInteger && metadata.integerTypes.empty()) {
+      metadata.integerTypes.insert("i64");
+    }
   }
 };
 } // namespace

@@ -10,11 +10,14 @@ add_library(
   MQTBenchmarkPrograms
   STATIC
     BV.cpp
+    Bitstring.cpp
+    DJ.cpp
     FanOut.cpp
     GHZ.cpp
     Grover.cpp
     GroverUtils.cpp
     GroverWeakMeasurement.cpp
+    MBQC.cpp
     MagicStateDistillation.cpp
     ModularArithmetic.cpp
     ModularMultiplier.cpp
@@ -27,8 +30,12 @@ add_library(
     QPE.cpp
     QPEUtils.cpp
     RepeatUntilSuccess.cpp
+    RippleCarryAdder.cpp
     Shor.cpp
+    Simon.cpp
+    SyndromeMeasurementAndCorrection.cpp
     Teleportation.cpp
+    VQEAnsatz.cpp
     WState.cpp)
 target_link_libraries(
   MQTBenchmarkPrograms

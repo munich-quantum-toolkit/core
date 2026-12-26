@@ -18,12 +18,15 @@ from typing import TYPE_CHECKING
 import pytest
 
 from mqt.core import _qdmi_discovery  # ruff: ignore[import-private-name]
+from mqt.core.qdmi_discovery import installed_manifests
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
 
 class _Distribution:
+    name = "vendor-qdmi"
+
     def __init__(self, root: Path, files: list[str] | None) -> None:
         self.root = root
         self.files = None if files is None else [PurePosixPath(file) for file in files]
@@ -38,7 +41,7 @@ def _entry(
     *,
     name: str = "vendor",
     value: str = "vendor.device",
-) -> object:
+) -> SimpleNamespace:
     return SimpleNamespace(name=name, value=value, dist=_Distribution(root, files))
 
 
@@ -56,7 +59,22 @@ def test_discovers_record_manifest_without_importing_owner(monkeypatch: pytest.M
     _qdmi_discovery.discover_qdmi_manifests(discovered.append)
 
     assert discovered == [tmp_path / manifest, tmp_path / second]
+    assert installed_manifests() == [("vendor-qdmi", path) for path in discovered]
     assert "vendor" not in sys.modules
+
+
+def test_missing_package_name_does_not_hide_other_manifests(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Registration only needs the paths, even if a distribution has no name."""
+    broken = _entry(tmp_path, ["vendor/device/first.qdmi.json"])
+    broken.dist.name = None
+    valid = _entry(tmp_path, ["vendor/device/second.qdmi.json"])
+    monkeypatch.setattr(_qdmi_discovery, "entry_points", lambda **_: [broken, valid])
+
+    with pytest.warns(RuntimeWarning, match="missing distribution name"):
+        assert installed_manifests() == [("vendor-qdmi", tmp_path / "vendor/device/second.qdmi.json")]
+    paths: list[Path] = []
+    _qdmi_discovery.discover_qdmi_manifests(paths.append)
+    assert [path.name for path in paths] == ["first.qdmi.json", "second.qdmi.json"]
 
 
 def test_skips_failed_entry_point_enumeration(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -77,7 +95,7 @@ def test_skips_failed_entry_point_enumeration(monkeypatch: pytest.MonkeyPatch) -
     ("files", "name", "value"),
     [
         (None, "device.qdmi.json", "vendor.device"),
-        (["../device.qdmi.json"], "device.qdmi.json", "vendor.device"),
+        (["vendor/device/../device.qdmi.json"], "device.qdmi.json", "vendor.device"),
         (["other/device.qdmi.json"], "device.qdmi.json", "vendor.device"),
         (["vendor/device/data/device.qdmi.json"], "device.qdmi.json", "vendor/device"),
     ],

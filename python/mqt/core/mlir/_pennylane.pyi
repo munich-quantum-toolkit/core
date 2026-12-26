@@ -8,10 +8,12 @@
 
 """Runtime support for the PennyLane QDMI device."""
 
-from collections.abc import Mapping
+from collections.abc import Hashable, Mapping, Sequence
 from typing import Annotated
 
 import numpy as np
+import pennylane.tape
+import pennylane2.core.qscript
 from numpy.typing import NDArray
 
 import mqt.core.mlir
@@ -25,6 +27,7 @@ class Context(_ExecutionContext):
         self,
         device: mqt.core.qdmi.Device,
         *,
+        reservation_id: str | None = None,
         custom_parameters: Mapping[mqt.core.qdmi.CustomJobParameter, str | bool | int | float | bytes] | None = None,
         program_format: mqt.core.qdmi.ProgramFormat | None = None,
         options: mqt.core.mlir.CompilationOptions | None = None,
@@ -38,8 +41,22 @@ class Context(_ExecutionContext):
             program_format: Preferred program format, or automatic selection.
             options: Compiler controls for each recorded program, or the defaults.
             seed: Optional base seed for the device stream.
+            reservation_id: Provider reservation to use for all submitted jobs.
 
         Byte parameters are copied so later submissions do not borrow Python storage.
+        """
+
+    def compile(
+        self, tape: pennylane.tape.QuantumScript | pennylane2.core.qscript.QuantumScript, wires: Sequence[Hashable]
+    ) -> mqt.core.mlir.CompiledProgram | None:
+        """Compile a preprocessed tape for this context's target.
+
+        Args:
+            tape: Tape with supported gates and measurement conditions.
+            wires: Program wires in output order; touched wires are measured.
+
+        Returns:
+            The compiled program, or None if no operation touches a wire.
         """
 
     def reserve_seeds(self, count: int) -> int | None:

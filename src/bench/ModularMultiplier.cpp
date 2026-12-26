@@ -10,7 +10,9 @@
 
 #include "bench/ModularMultiplier.hpp"
 
+#include "bench/BenchmarkBase.hpp"
 #include "bench/Evaluation.hpp"
+#include "bench/Fields.hpp"
 
 #include "EvaluationUtils.hpp"
 
@@ -52,21 +54,16 @@ static_assert(ModularMultiplierOptions::MAX_BITS <
 } // namespace
 
 ModularMultiplier::ModularMultiplier(ModularMultiplierOptions options)
-    : options_(std::move(options)),
-      output_{
-          .name = "result",
-          .width = (2U * options_.multiplier.size()) + 2U,
-      } {}
+    : BenchmarkBase(std::move(options)) {
+  output_.width = (2U * options_.multiplier.size()) + 2U;
+}
 
 llvm::Expected<ModularMultiplier>
 ModularMultiplier::create(ModularMultiplierOptions options) {
-  const auto width = options.multiplier.size();
-  if (width < 2U || width > ModularMultiplierOptions::MAX_BITS) {
-    return llvm::createStringError(
-        std::errc::invalid_argument,
-        "modular multiplier inputs must contain between 2 and "
-        "63 bits");
+  if (auto error = validateFields(options, "modular multiplier")) {
+    return error;
   }
+  const auto width = options.multiplier.size();
   if (options.modulus.size() != width) {
     return llvm::createStringError(
         std::errc::invalid_argument,
@@ -92,12 +89,11 @@ ModularMultiplier::create(ModularMultiplierOptions options) {
         "N");
   }
   if (options.multiplicand.size() != width ||
-      options.multiplicand.find_first_not_of("01+") != std::string::npos ||
-      std::string_view("01+").find(options.control) == std::string_view::npos) {
+      options.multiplicand.find_first_not_of("01+") != std::string::npos) {
     return llvm::createStringError(
         std::errc::invalid_argument,
         "modular multiplier multiplicand must match the input width and "
-        "multiplicand and control must contain only '0', '1', or '+'");
+        "contain only '0', '1', or '+'");
   }
   ModularMultiplier benchmark(std::move(options));
   if (benchmark.options_.control != '+' &&
@@ -119,20 +115,13 @@ ModularMultiplier::create(ModularMultiplierOptions options) {
   return benchmark;
 }
 
-const ModularMultiplierOptions& ModularMultiplier::options() const noexcept {
-  return options_;
-}
-
-const Output& ModularMultiplier::output() const noexcept { return output_; }
-
 const std::optional<std::string>&
 ModularMultiplier::expectedResult() const noexcept {
   return expectedResult_;
 }
 
 double ModularMultiplier::probability(const std::string_view outcome) const {
-  assert(outcome.size() == output_.width &&
-         outcome.find_first_not_of("01") == std::string_view::npos);
+  assert(!validateOutcome(outcome, output_.width));
   const auto width = options_.multiplier.size();
   const auto control = outcome.front();
   const auto multiplicand = outcome.substr(1U, width);
@@ -162,22 +151,11 @@ double ModularMultiplier::probability(const std::string_view outcome) const {
 
 llvm::Expected<Evaluation>
 ModularMultiplier::evaluate(const Counts& counts) const {
-  size_t successShots = 0;
-  auto result =
-      detail::evaluate(counts, output_.width,
-                       [&](const std::string_view outcome, const size_t count) {
-                         const auto ideal = probability(outcome);
-                         if (ideal > 0.) {
-                           successShots += count;
-                         }
-                         return ideal;
-                       });
-  if (!result) {
-    return result.takeError();
+  if (expectedResult_) {
+    return detail::evaluateDeterministic(counts, *expectedResult_);
   }
-  result->successProbability =
-      static_cast<double>(successShots) / static_cast<double>(result->shots);
-  return result;
+  return detail::evaluate(
+      *this, counts, [](std::string_view, double ideal) { return ideal > 0.; });
 }
 
 } // namespace mqt::bench

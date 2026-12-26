@@ -9,6 +9,7 @@
 
 # /// script
 # requires-python = ">=3.11"
+# dependencies = ["packaging>=23.2"]
 # ///
 
 """Check the newest released Catalyst headers against the vendored device ABI."""
@@ -23,6 +24,8 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+from packaging.version import Version
+
 LOGGER = logging.getLogger(__name__)
 VENDOR = Path(__file__).resolve().parents[1] / "vendor" / "catalyst"
 
@@ -36,10 +39,13 @@ def _check_headers() -> int:
     Raises:
         urllib.error.HTTPError: A header request failed with a status other than 404.
     """
-    snapshot = max(VENDOR.iterdir(), key=lambda path: tuple(map(int, path.name.split("."))))
+    snapshot = max(VENDOR.iterdir(), key=lambda path: Version(path.name))
     provenance = json.loads((snapshot / "PROVENANCE.json").read_text())
     with urllib.request.urlopen("https://pypi.org/pypi/pennylane-catalyst/json", timeout=30) as response:
-        release = json.load(response)["info"]["version"]
+        releases = json.load(response)["releases"]
+    # PyPI's default version omits betas. Development builds have no release tag.
+    published = (Version(name) for name, files in releases.items() if any(not file["yanked"] for file in files))
+    release = max(version for version in published if not version.is_devrelease)
     source = provenance["source"]
     repository = source["repository"].removeprefix("https://github.com/")
     changed = []

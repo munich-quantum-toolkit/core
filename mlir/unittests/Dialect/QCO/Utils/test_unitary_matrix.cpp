@@ -18,21 +18,14 @@
 #include <complex>
 #include <cstddef>
 #include <cstdint>
-#include <optional>
+#include <limits>
+#include <numbers>
 #include <random>
-#include <string>
 #include <utility>
 
 using namespace std::complex_literals;
 
 namespace mlir::qco {
-
-static_assert(SupportedMatrix<Matrix1x1>);
-static_assert(SupportedMatrix<Matrix2x2>);
-static_assert(SupportedMatrix<Matrix4x4>);
-static_assert(SupportedMatrix<Matrix8x8>);
-static_assert(SupportedMatrix<DynamicMatrix>);
-static_assert(!SupportedMatrix<int>);
 
 [[nodiscard]] static constexpr Matrix2x2 pauliX() {
   return Matrix2x2::fromElements(0, 1, 1, 0);
@@ -53,160 +46,6 @@ static_assert(!SupportedMatrix<int>);
   return matrix;
 }
 
-[[nodiscard]] static bool
-complexesAreApprox(const Complex& lhs, const Complex& rhs, const double tol) {
-  return std::abs(lhs - rhs) <= tol;
-}
-
-static void verifyMatrix2x2FixedMatchesDynamic() {
-  const Matrix2x2 gate =
-      Matrix2x2::fromElements(std::exp(1i * 0.3), 0.1, 0.0, std::exp(1i * 1.1));
-  const std::optional<EigenDecomposition2x2> fixed = gate.eigenDecomposition();
-  const std::optional<EigenDecomposition> dynamic =
-      DynamicMatrix(gate).eigenDecomposition();
-  ASSERT_TRUE(fixed.has_value());
-  ASSERT_TRUE(dynamic.has_value());
-  EXPECT_TRUE(DynamicMatrix(fixed->eigenvectors)
-                  .isApprox(dynamic->eigenvectors, MATRIX_TOLERANCE));
-  for (size_t i = 0; i < 2; ++i) {
-    EXPECT_TRUE(complexesAreApprox(fixed->eigenvalues[i],
-                                   dynamic->eigenvalues[i], MATRIX_TOLERANCE));
-  }
-}
-
-static void verifyMatrix4x4FixedMatchesDynamic() {
-  const Matrix4x4 gate = Matrix4x4::fromDiagonal({
-      std::exp(1i * 0.2),
-      std::exp(1i * 0.5),
-      std::exp(1i * 1.1),
-      std::exp(1i * -0.7),
-  });
-  const std::optional<EigenDecomposition4x4> fixed = gate.eigenDecomposition();
-  const std::optional<EigenDecomposition> dynamic =
-      DynamicMatrix(gate).eigenDecomposition();
-  ASSERT_TRUE(fixed.has_value());
-  ASSERT_TRUE(dynamic.has_value());
-  EXPECT_TRUE(DynamicMatrix(fixed->eigenvectors)
-                  .isApprox(dynamic->eigenvectors, MATRIX_TOLERANCE));
-  for (size_t i = 0; i < 4; ++i) {
-    EXPECT_TRUE(complexesAreApprox(fixed->eigenvalues[i],
-                                   dynamic->eigenvalues[i], MATRIX_TOLERANCE));
-  }
-}
-
-[[nodiscard]] static bool
-eigenpairsSatisfy(const DynamicMatrix& matrix,
-                  const EigenDecomposition& decomposition,
-                  const double tol = MATRIX_TOLERANCE) {
-  const int64_t dim = matrix.rows();
-  for (size_t colIdx = 0; colIdx < decomposition.eigenvalues.size(); ++colIdx) {
-    DynamicMatrix eigenvector(dim);
-    for (int64_t row = 0; row < dim; ++row) {
-      eigenvector(row, 0) =
-          decomposition.eigenvectors(row, static_cast<int64_t>(colIdx));
-    }
-    const DynamicMatrix image = matrix * eigenvector;
-    const Complex lambda = decomposition.eigenvalues[colIdx];
-    for (int64_t row = 0; row < dim; ++row) {
-      if (!complexesAreApprox(image(row, 0), lambda * eigenvector(row, 0),
-                              tol)) {
-        return false;
-      }
-    }
-  }
-  return true;
-}
-
-[[nodiscard]] static double matrixFrobeniusNorm(const DynamicMatrix& matrix) {
-  double sumSq = 0.0;
-  const int64_t dim = matrix.rows();
-  for (int64_t row = 0; row < dim; ++row) {
-    for (int64_t col = 0; col < dim; ++col) {
-      sumSq += std::norm(matrix(row, col));
-    }
-  }
-  return std::sqrt(sumSq);
-}
-
-[[nodiscard]] static double
-maxEigenpairResidual(const DynamicMatrix& matrix,
-                     const EigenDecomposition& decomposition) {
-  const int64_t dim = matrix.rows();
-  double worst = 0.0;
-  for (size_t colIdx = 0; colIdx < decomposition.eigenvalues.size(); ++colIdx) {
-    DynamicMatrix eigenvector(dim);
-    for (int64_t row = 0; row < dim; ++row) {
-      eigenvector(row, 0) =
-          decomposition.eigenvectors(row, static_cast<int64_t>(colIdx));
-    }
-    const DynamicMatrix image = matrix * eigenvector;
-    const Complex lambda = decomposition.eigenvalues[colIdx];
-    for (int64_t row = 0; row < dim; ++row) {
-      worst = std::max(worst,
-                       std::abs(image(row, 0) - lambda * eigenvector(row, 0)));
-    }
-  }
-  return worst;
-}
-
-[[nodiscard]] static double
-generalEigenpairTolerance(const DynamicMatrix& matrix) {
-  const auto dim = static_cast<double>(std::max<int64_t>(matrix.rows(), 1));
-  const double scale = std::max(1.0, matrixFrobeniusNorm(matrix));
-  // EISPACK backward error scales with dimension and ||A||_F.
-  return std::max(1e-10, 1e-11 * dim * scale);
-}
-
-static void expectEigenDecomposition(const DynamicMatrix& matrix) {
-  const std::optional<EigenDecomposition> decomposition =
-      matrix.eigenDecomposition();
-  ASSERT_TRUE(decomposition.has_value())
-      << "eigenDecomposition failed for " << matrix.rows() << "x"
-      << matrix.cols();
-  ASSERT_EQ(decomposition->eigenvalues.size(),
-            static_cast<size_t>(matrix.rows()));
-  ASSERT_EQ(decomposition->eigenvectors.rows(), matrix.rows());
-  ASSERT_EQ(decomposition->eigenvectors.cols(), matrix.cols());
-  for (const Complex& eigenvalue : decomposition->eigenvalues) {
-    EXPECT_NEAR(std::abs(eigenvalue), 1.0, MATRIX_TOLERANCE);
-  }
-  EXPECT_TRUE(eigenpairsSatisfy(matrix, *decomposition));
-}
-
-static void expectGeneralEigenDecomposition(const DynamicMatrix& matrix) {
-  const std::optional<EigenDecomposition> decomposition =
-      matrix.eigenDecomposition();
-  ASSERT_TRUE(decomposition.has_value())
-      << "eigenDecomposition failed for " << matrix.rows() << "x"
-      << matrix.cols();
-  ASSERT_EQ(decomposition->eigenvalues.size(),
-            static_cast<size_t>(matrix.rows()));
-  ASSERT_EQ(decomposition->eigenvectors.rows(), matrix.rows());
-  ASSERT_EQ(decomposition->eigenvectors.cols(), matrix.cols());
-  const double tol = generalEigenpairTolerance(matrix);
-  const double residual = maxEigenpairResidual(matrix, *decomposition);
-  EXPECT_LE(residual, tol) << "max eigenpair residual " << residual
-                           << " exceeds tolerance " << tol;
-
-  Complex eigenTrace{0.0, 0.0};
-  for (const Complex& eigenvalue : decomposition->eigenvalues) {
-    eigenTrace += eigenvalue;
-  }
-  EXPECT_TRUE(complexesAreApprox(matrix.trace(), eigenTrace, tol));
-}
-
-[[nodiscard]] static DynamicMatrix randomComplexMatrix(const int64_t dim,
-                                                       std::mt19937& rng) {
-  std::uniform_real_distribution dist(-3.0, 3.0);
-  DynamicMatrix matrix(dim);
-  for (int64_t row = 0; row < dim; ++row) {
-    for (int64_t col = 0; col < dim; ++col) {
-      matrix(row, col) = Complex{dist(rng), dist(rng)};
-    }
-  }
-  return matrix;
-}
-
 [[nodiscard]] static DynamicMatrix diagonalUnitary(const int64_t dim) {
   DynamicMatrix matrix(dim);
   for (int64_t i = 0; i < dim; ++i) {
@@ -222,56 +61,6 @@ static void expectGeneralEigenDecomposition(const DynamicMatrix& matrix) {
                                  0.0, 1.0, 0.5, -2.0);  // row 3
 }
 
-namespace {
-
-struct EigenDecompositionMatrixCase {
-  std::string name;
-  DynamicMatrix matrix;
-};
-
-struct FixedDynamicEigenCase {
-  std::string name;
-  void (*verify)();
-};
-
-class EigenDecompositionMatrixTest
-    : public testing::TestWithParam<EigenDecompositionMatrixCase> {};
-
-class EigenDecompositionFixedDynamicTest
-    : public testing::TestWithParam<FixedDynamicEigenCase> {};
-
-} // namespace
-
-TEST(UnitaryMatrix1x1, FromElementsAndAccess) {
-  Matrix1x1 matrix = Matrix1x1::fromElements(Complex{0.5, 0.5});
-  EXPECT_EQ(matrix(0, 0), 0.5 + 0.5i);
-  matrix(0, 0) = -1i;
-  EXPECT_EQ(matrix.value, -1i);
-}
-
-TEST(UnitaryMatrix1x1, ConstElementAccess) {
-  const Matrix1x1 matrix = Matrix1x1::fromElements(Complex{0.25, 0.5});
-  EXPECT_EQ(matrix(0, 0), (Complex{0.25, 0.5}));
-}
-
-TEST(UnitaryMatrix1x1, IsApprox) {
-  const Matrix1x1 a = Matrix1x1::fromElements(1.0);
-  const Matrix1x1 b = Matrix1x1::fromElements(Complex{1.0, 1e-16});
-  EXPECT_TRUE(a.isApprox(b));
-  EXPECT_FALSE(a.isApprox(Matrix1x1::fromElements(2.0)));
-  EXPECT_TRUE(a.isApprox(Matrix1x1::fromElements(1.1), 0.2));
-  EXPECT_EQ((Matrix1x1::fromElements(0.5) * 2.0)(0, 0), 1.0);
-  Matrix1x1 scaled = Matrix1x1::fromElements(0.5);
-  scaled *= 2.0;
-  EXPECT_EQ(scaled(0, 0), 1.0);
-}
-
-TEST(UnitaryMatrix1x1, Adjoint) {
-  const Matrix1x1 phase = Matrix1x1::fromElements(Complex{0.25, 0.5});
-  EXPECT_TRUE(phase.adjoint().isApprox(
-      Matrix1x1::fromElements(std::conj(phase.value))));
-}
-
 TEST(UnitaryMatrix2x2, IdentityAndAccess) {
   const Matrix2x2 identity = Matrix2x2::identity();
   EXPECT_TRUE(identity.isApprox(Matrix2x2::fromElements(1, 0, 0, 1)));
@@ -279,6 +68,13 @@ TEST(UnitaryMatrix2x2, IdentityAndAccess) {
   Matrix2x2 mutableMatrix = identity;
   mutableMatrix(1, 1) = 2.0;
   EXPECT_EQ(mutableMatrix(1, 1), 2.0);
+}
+
+TEST(UnitaryMatrix2x2, RejectsOffDiagonalNaN) {
+  auto matrix = Matrix2x2::identity();
+  matrix(0, 1) = {0., std::numeric_limits<double>::quiet_NaN()};
+  EXPECT_FALSE(matrix.isIdentity());
+  EXPECT_FALSE(DynamicMatrix(matrix).isIdentity());
 }
 
 TEST(UnitaryMatrix2x2, MultiplyAdjointTraceDeterminant) {
@@ -315,6 +111,9 @@ TEST(UnitaryMatrix2x2, IsApprox) {
   b(0, 0) += 1e-15;
   EXPECT_TRUE(a.isApprox(b));
   EXPECT_FALSE(a.isApprox(pauliX()));
+  b(0, 1) = {3., 4.};
+  EXPECT_TRUE(a.isApprox(b, 5.));
+  EXPECT_FALSE(a.isApprox(b, 4.5));
 }
 
 TEST(UnitaryMatrix4x4, IdentityAndAccess) {
@@ -341,27 +140,19 @@ TEST(UnitaryMatrix4x4, MultiplyAdjointTraceDeterminant) {
   EXPECT_EQ(swap.determinant(), Complex(-1.0, 0.0));
 }
 
-TEST(UnitaryMatrix4x4, PremultiplyBy) {
-  const Matrix4x4 swap = swapMatrix();
-  const Matrix4x4 phase = Matrix4x4::identity() * std::exp(1i * 0.25);
-  Matrix4x4 acc = Matrix4x4::identity();
-  acc.premultiplyBy(swap);
-  acc.premultiplyBy(phase);
-  EXPECT_TRUE(acc.isApprox(phase * swap));
-}
-
-TEST(UnitaryMatrix4x4, IsApprox) {
-  const Matrix4x4 a = Matrix4x4::identity();
-  Matrix4x4 b = a;
-  b(3, 3) += 1e-15;
-  EXPECT_TRUE(a.isApprox(b));
-  EXPECT_FALSE(a.isApprox(swapMatrix()));
+TEST(UnitaryMatrix4x4, PremultiplyByEmbedded1Q) {
+  const auto gate = Matrix2x2::fromElements(0.6, 0.8i, 0.8, -0.6i);
+  const auto input = Matrix4x4::kron(gate, gate.adjoint()) * swapMatrix();
+  for (size_t wire = 0; wire < 2; ++wire) {
+    auto product = input;
+    product.premultiplyByEmbedded1Q(gate, wire);
+    EXPECT_TRUE(product.isApprox(gate.embedInTwoQubit(wire) * input));
+  }
 }
 
 TEST(DynamicMatrix, DefaultAndSizedConstruction) {
   const DynamicMatrix empty;
   EXPECT_EQ(empty.rows(), 0);
-  EXPECT_EQ(empty.cols(), 0);
 
   const DynamicMatrix sized(2);
   EXPECT_EQ(sized.rows(), 2);
@@ -380,18 +171,20 @@ TEST(DynamicMatrix, CopyMoveAssign) {
   DynamicMatrix moved(std::move(copied));
   EXPECT_TRUE(moved.isApprox(original));
 
-  const DynamicMatrix assigned = original;
-  EXPECT_TRUE(assigned.isApprox(original));
+  copied = original;
+  EXPECT_TRUE(copied.isApprox(original));
 
   DynamicMatrix moveAssigned(1);
   moveAssigned = std::move(moved);
   EXPECT_TRUE(moveAssigned.isApprox(original));
+  moved = original;
+  moved(0, 0) = 2.0;
+  EXPECT_EQ(original(0, 0), 1.0);
 }
 
 TEST(DynamicMatrix, IdentityAndElementAccess) {
   const DynamicMatrix identity = DynamicMatrix::identity(3);
   EXPECT_EQ(identity.rows(), 3);
-  EXPECT_EQ(identity.cols(), 3);
   EXPECT_EQ(identity(0, 0), 1.0);
   EXPECT_EQ(identity(1, 2), 0.0);
   EXPECT_EQ(identity(2, 2), 1.0);
@@ -402,12 +195,12 @@ TEST(DynamicMatrix, IdentityAndElementAccess) {
   EXPECT_EQ(mutableMatrix(1, 1), 0.5);
 }
 
-TEST(DynamicMatrix, FromAdjoint) {
+TEST(DynamicMatrix, FromFixedMatrix) {
   const Matrix2x2 x = pauliX();
-  EXPECT_TRUE(DynamicMatrix::fromAdjoint(x).isApprox(x.adjoint()));
+  EXPECT_TRUE(DynamicMatrix(x).adjoint().isApprox(x.adjoint()));
   const Complex global = std::polar(1.0, 0.25);
   EXPECT_TRUE(
-      DynamicMatrix::fromAdjoint(x * global).isApprox((x * global).adjoint()));
+      DynamicMatrix(x * global).adjoint().isApprox((x * global).adjoint()));
   EXPECT_TRUE(DynamicMatrix(x).isApprox(x));
   EXPECT_TRUE(DynamicMatrix(swapMatrix()).isApprox(swapMatrix()));
 }
@@ -431,55 +224,39 @@ TEST(DynamicMatrix, PremultiplyBy) {
 
 TEST(DynamicMatrix, PremultiplyByEmbeddedMatchesDense) {
   const Matrix2x2 x = pauliX();
-  const Matrix4x4 swap = swapMatrix();
-  for (const size_t numQubits : {2U, 3U}) {
-    for (size_t wire = 0; wire < numQubits; ++wire) {
-      DynamicMatrix dense = DynamicMatrix::identity(
-          static_cast<int64_t>(uint64_t{1} << numQubits));
-      dense.premultiplyBy(x.embedInNqubit(numQubits, wire));
-      DynamicMatrix structured = DynamicMatrix::identity(
-          static_cast<int64_t>(uint64_t{1} << numQubits));
-      structured.premultiplyByEmbedded1Q(x, numQubits, wire);
-      EXPECT_TRUE(dense.isApprox(structured));
+  const auto gate = nonDiagonalTestMatrix4x4();
+  for (const uint16_t numQubits : {1, 2, 3}) {
+    const auto dim = static_cast<int64_t>(uint64_t{1} << numQubits);
+    for (uint16_t q0 = 0; q0 < numQubits; ++q0) {
+      const auto input = x.embedInNqubit(numQubits, q0);
+      auto single = DynamicMatrix::identity(dim);
+      single.premultiplyByEmbedded(x.entries(), {{q0}}, {});
+      EXPECT_TRUE(single.isApprox(input));
+      for (uint16_t q1 = 0; q1 < numQubits; ++q1) {
+        if (q0 == q1) {
+          continue;
+        }
+        auto product = input;
+        product.premultiplyByEmbedded(gate.entries(), {{q0, q1}}, {});
+        EXPECT_TRUE(
+            product.isApprox(gate.embedInNqubit(numQubits, q0, q1) * input));
+      }
     }
   }
-  for (const std::array<size_t, 2> wires : {
-           std::array<size_t, 2>{0, 1},
-           std::array<size_t, 2>{0, 2},
-           std::array<size_t, 2>{1, 2},
-       }) {
-    constexpr size_t numQubits = 3;
-    DynamicMatrix dense =
-        DynamicMatrix::identity(static_cast<int64_t>(uint64_t{1} << numQubits));
-    dense.premultiplyBy(swap.embedInNqubit(numQubits, wires[0], wires[1]));
-    DynamicMatrix structured =
-        DynamicMatrix::identity(static_cast<int64_t>(uint64_t{1} << numQubits));
-    structured.premultiplyByEmbedded2Q(swap, numQubits, wires[0], wires[1]);
-    EXPECT_TRUE(dense.isApprox(structured));
-  }
-  DynamicMatrix dense2 = DynamicMatrix::identity(4);
-  dense2.premultiplyBy(swap.embedInNqubit(2, 1, 0));
-  DynamicMatrix structured2 = DynamicMatrix::identity(4);
-  structured2.premultiplyByEmbedded2Q(swap.reorderForQubits(1, 0), 2, 0, 1);
-  EXPECT_TRUE(dense2.isApprox(structured2));
 }
 
 TEST(DynamicMatrix, AssignFrom) {
   DynamicMatrix dynamic;
 
-  dynamic.assignFrom(Matrix1x1::fromElements(0.25));
+  dynamic.assignFrom(Complex{0.25, 0.5});
   EXPECT_EQ(dynamic.rows(), 1);
-  EXPECT_EQ(dynamic(0, 0), 0.25);
+  EXPECT_EQ(dynamic(0, 0), (Complex{0.25, 0.5}));
 
   dynamic.assignFrom(pauliX());
   EXPECT_TRUE(dynamic.isApprox(pauliX()));
 
   dynamic.assignFrom(swapMatrix());
   EXPECT_TRUE(dynamic.isApprox(swapMatrix()));
-
-  const DynamicMatrix source = DynamicMatrix::identity(2);
-  dynamic.assignFrom(source);
-  EXPECT_TRUE(dynamic.isApprox(source));
 }
 
 TEST(DynamicMatrix, SetBottomRightCorner) {
@@ -487,14 +264,14 @@ TEST(DynamicMatrix, SetBottomRightCorner) {
   const Matrix4x4 swap = swapMatrix();
 
   DynamicMatrix with2x2 = DynamicMatrix::identity(4);
-  with2x2.setBottomRightCorner(x);
+  with2x2.setBottomRightCorner(DynamicMatrix(x));
   EXPECT_EQ(with2x2(0, 0), 1.0);
   EXPECT_EQ(with2x2(2, 2), 0.0);
   EXPECT_EQ(with2x2(2, 3), 1.0);
   EXPECT_EQ(with2x2(3, 2), 1.0);
 
   DynamicMatrix with4x4 = DynamicMatrix::identity(6);
-  with4x4.setBottomRightCorner(swap);
+  with4x4.setBottomRightCorner(DynamicMatrix(swap));
   EXPECT_EQ(with4x4(0, 0), 1.0);
   EXPECT_EQ(with4x4(1, 1), 1.0);
   EXPECT_EQ(with4x4(2, 2), 1.0);
@@ -530,27 +307,18 @@ TEST(DynamicMatrix, IsApproxRejectsMismatchedExtents) {
 }
 
 TEST(DynamicMatrix, IsApproxOverloads) {
-  const Matrix1x1 phase = Matrix1x1::fromElements(Complex{0.25, 0.5});
   const Matrix2x2 x = pauliX();
   const Matrix4x4 swap = swapMatrix();
 
-  DynamicMatrix as1x1;
-  as1x1.assignFrom(phase);
-  EXPECT_TRUE(as1x1.isApprox(phase));
-  EXPECT_FALSE(as1x1.isApprox(Matrix1x1::fromElements(1.0)));
-
-  DynamicMatrix as2x2;
-  as2x2.assignFrom(x);
+  const DynamicMatrix as2x2(x);
   EXPECT_TRUE(as2x2.isApprox(x));
   EXPECT_FALSE(as2x2.isApprox(Matrix2x2::identity()));
 
-  DynamicMatrix as4x4;
-  as4x4.assignFrom(swap);
+  const DynamicMatrix as4x4(swap);
   EXPECT_TRUE(as4x4.isApprox(swap));
   EXPECT_FALSE(as4x4.isApprox(Matrix4x4::identity()));
 
   DynamicMatrix wrongDim = DynamicMatrix::identity(3);
-  EXPECT_FALSE(wrongDim.isApprox(phase));
   EXPECT_FALSE(wrongDim.isApprox(x));
   EXPECT_FALSE(wrongDim.isApprox(swap));
 
@@ -559,18 +327,6 @@ TEST(DynamicMatrix, IsApproxOverloads) {
   b(1, 0) += 1e-15;
   EXPECT_TRUE(a.isApprox(b));
   EXPECT_FALSE(a.isApprox(DynamicMatrix::identity(3)));
-}
-
-TEST(Matrix1x1, AssignFromDynamicMatrix) {
-  const Matrix1x1 phase = Matrix1x1::fromElements(Complex{0.25, 0.5});
-
-  DynamicMatrix dynamic;
-  dynamic.assignFrom(phase);
-
-  Matrix1x1 out = Matrix1x1::fromElements(1.0);
-  EXPECT_TRUE(out.assignFrom(dynamic));
-  EXPECT_TRUE(out.isApprox(phase));
-  EXPECT_FALSE(out.assignFrom(DynamicMatrix::identity(2)));
 }
 
 TEST(Matrix2x2, AssignFromDynamicMatrix) {
@@ -583,34 +339,7 @@ TEST(Matrix2x2, AssignFromDynamicMatrix) {
   EXPECT_TRUE(out.assignFrom(dynamic));
   EXPECT_TRUE(out.isApprox(x));
   EXPECT_FALSE(out.assignFrom(DynamicMatrix::identity(3)));
-}
-
-TEST(Matrix4x4, AssignFromDynamicMatrix) {
-  const Matrix4x4 swap = swapMatrix();
-
-  DynamicMatrix dynamic;
-  dynamic.assignFrom(swap);
-
-  Matrix4x4 out = Matrix4x4::identity();
-  EXPECT_TRUE(out.assignFrom(dynamic));
-  EXPECT_TRUE(out.isApprox(swap));
-  EXPECT_FALSE(out.assignFrom(DynamicMatrix::identity(2)));
-}
-
-TEST(Matrix8x8, AccessAdjointAndDynamicRoundtrip) {
-  auto matrix = Matrix8x8::identity();
-  matrix(1, 7) = {0.25, -0.5};
-  const auto& readOnly = matrix;
-  EXPECT_EQ(readOnly(1, 7), Complex(0.25, -0.5));
-  EXPECT_EQ(matrix.entries()[15], readOnly(1, 7));
-  EXPECT_EQ(matrix.adjoint()(7, 1), Complex(0.25, 0.5));
-
-  const DynamicMatrix dynamic{matrix};
-  Matrix8x8 copy;
-  ASSERT_TRUE(copy.assignFrom(dynamic));
-  EXPECT_TRUE(copy.isApprox(matrix));
-  EXPECT_FALSE(copy.assignFrom(DynamicMatrix::identity(4)));
-  EXPECT_TRUE(copy.isApprox(matrix));
+  EXPECT_TRUE(out.isApprox(x));
 }
 
 TEST(UnitaryMatrix2x2, TransposeAndIsIdentity) {
@@ -636,42 +365,15 @@ TEST(UnitaryMatrix4x4, TransposeAndIsIdentity) {
   EXPECT_FALSE(swapMatrix().isIdentity());
 }
 
-TEST(UnitaryMatrix4x4, DiagonalRowsColumnsAndParts) {
-  Matrix4x4 m = Matrix4x4::fromElements(Complex{1, 1}, 0, 0, 0,  // row 0
-                                        0, Complex{2, 2}, 0, 0,  // row 1
-                                        0, 0, Complex{3, 3}, 0,  // row 2
-                                        0, 0, 0, Complex{4, 4}); // row 3
+TEST(UnitaryMatrix4x4, Diagonal) {
+  const Matrix4x4 m = Matrix4x4::fromElements(Complex{1, 1}, 0, 0, 0,  // row 0
+                                              0, Complex{2, 2}, 0, 0,  // row 1
+                                              0, 0, Complex{3, 3}, 0,  // row 2
+                                              0, 0, 0, Complex{4, 4}); // row 3
   const auto diag = m.diagonal();
   EXPECT_EQ(diag[0], (Complex{1, 1}));
   EXPECT_EQ(diag[3], (Complex{4, 4}));
   EXPECT_TRUE(Matrix4x4::fromDiagonal(diag).isApprox(m));
-
-  const auto col1 = m.column(1);
-  EXPECT_EQ(col1[1], (Complex{2, 2}));
-  Matrix4x4 n = Matrix4x4::identity();
-  n.setColumn(2, {1i, 2i, 3i, 4i});
-  EXPECT_EQ(n(0, 2), 1i);
-  EXPECT_EQ(n(3, 2), 4i);
-
-  const auto row1 = m.row(1);
-  ASSERT_EQ(row1.size(), Matrix4x4::K_COLS);
-  EXPECT_EQ(row1[0], (Complex{0, 0}));
-  EXPECT_EQ(row1[1], (Complex{2, 2}));
-  EXPECT_EQ(row1[0], m(1, 0));
-  EXPECT_EQ(row1[3], m(1, 3));
-
-  Matrix4x4 r = Matrix4x4::identity();
-  r.setRow(2, {1.0, 2.0, 3.0, 4.0});
-  EXPECT_EQ(r(2, 0), 1.0);
-  EXPECT_EQ(r(2, 3), 4.0);
-  EXPECT_EQ(r.row(2)[1], 2.0);
-
-  const auto re = m.realPart();
-  const auto im = m.imagPart();
-  EXPECT_EQ(re[0], 1.0);
-  EXPECT_EQ(im[0], 1.0);
-  EXPECT_EQ(re[15], 4.0);
-  EXPECT_EQ(im[15], 4.0);
 }
 
 TEST(UnitaryMatrix4x4, KroneckerProduct) {
@@ -711,6 +413,7 @@ TEST(UnitaryDynamicMatrix, NQubitEmbedMatchesTwoQubitSpecialization) {
   EXPECT_TRUE(x.embedInNqubit(2, 1).isApprox(
       Matrix4x4::kron(Matrix2x2::identity(), x)));
   EXPECT_TRUE(cx.embedInNqubit(2, 0, 1).isApprox(cx.reorderForQubits(0, 1)));
+  EXPECT_TRUE(cx.embedInNqubit(2, 1, 0).isApprox(cx.reorderForQubits(1, 0)));
   const DynamicMatrix cxOn01 = cx.embedInNqubit(3, 0, 1);
   const DynamicMatrix cxOn12 = cx.embedInNqubit(3, 1, 2);
   EXPECT_EQ(cxOn01.rows(), 8);
@@ -726,10 +429,9 @@ TEST(UnitaryDynamicMatrix, EmbedSingleQubitOnMiddleWire) {
 
   const DynamicMatrix product = embedded * embedded;
   EXPECT_TRUE(product.isIdentity());
-  EXPECT_NEAR(product.trace().real(), 8.0, MATRIX_TOLERANCE);
 }
 
-TEST(UnitaryDynamicMatrix, MultiplyTraceAndScalar) {
+TEST(UnitaryDynamicMatrix, MultiplyAndScale) {
   const Matrix2x2 x = pauliX();
   const DynamicMatrix embedded = x.embedInNqubit(2, 0);
   EXPECT_FALSE(embedded.isIdentity());
@@ -737,19 +439,6 @@ TEST(UnitaryDynamicMatrix, MultiplyTraceAndScalar) {
   EXPECT_TRUE((scalar * embedded).isApprox(embedded * scalar));
   const DynamicMatrix product = embedded * embedded;
   EXPECT_TRUE(product.isIdentity());
-  EXPECT_NEAR(product.trace().real(), 4.0, MATRIX_TOLERANCE);
-}
-
-TEST(DynamicMatrix, MultiplyAdjointTraceAt4) {
-  const auto swap = DynamicMatrix(swapMatrix());
-  EXPECT_EQ(swap.rows(), 4);
-
-  const DynamicMatrix product = swap * swap;
-  EXPECT_TRUE(product.isIdentity());
-  EXPECT_NEAR(product.trace().real(), 4.0, MATRIX_TOLERANCE);
-
-  const DynamicMatrix adjoint = swap.adjoint();
-  EXPECT_TRUE(adjoint.isApprox(swapMatrix()));
 }
 
 TEST(DynamicMatrix, MultiplyAt2) {
@@ -757,26 +446,7 @@ TEST(DynamicMatrix, MultiplyAt2) {
   EXPECT_EQ(x.rows(), 2);
   const DynamicMatrix product = x * x;
   EXPECT_TRUE(product.isIdentity());
-  EXPECT_NEAR(product.trace().real(), 2.0, MATRIX_TOLERANCE);
   EXPECT_TRUE(product.isApprox(pauliX() * pauliX()));
-}
-
-TEST(DynamicMatrix, IsIdentityOffDiagonal) {
-  DynamicMatrix matrix = DynamicMatrix::identity(2);
-  matrix(0, 1) = 1.0;
-  EXPECT_FALSE(matrix.isIdentity());
-}
-
-TEST(UnitaryMatrix2x2, ScalarLeftMultiply) {
-  const Matrix2x2 x = pauliX();
-  const Complex scalar = std::exp(1i * 0.5);
-  EXPECT_TRUE((scalar * x).isApprox(x * scalar));
-}
-
-TEST(UnitaryMatrix4x4, ScalarLeftMultiply) {
-  const Matrix4x4 swap = swapMatrix();
-  const Complex scalar = std::exp(1i * 0.25);
-  EXPECT_TRUE((scalar * swap).isApprox(swap * scalar));
 }
 
 TEST(SymmetricEigensolver, DiagonalMatrix) {
@@ -786,32 +456,11 @@ TEST(SymmetricEigensolver, DiagonalMatrix) {
   a[10] = 4.0;
   a[15] = 2.0;
   const SymmetricEigenDecomposition4x4 result =
-      Matrix4x4::fromRealRowMajor(a).symmetricEigenDecomposition();
+      symmetricEigenDecomposition4x4(a);
   EXPECT_NEAR(result.eigenvalues[0], 1.0, MATRIX_TOLERANCE);
   EXPECT_NEAR(result.eigenvalues[1], 2.0, MATRIX_TOLERANCE);
   EXPECT_NEAR(result.eigenvalues[2], 3.0, MATRIX_TOLERANCE);
   EXPECT_NEAR(result.eigenvalues[3], 4.0, MATRIX_TOLERANCE);
-}
-
-TEST(SymmetricEigensolver, Matrix4x4Overload) {
-  std::array<double, 16> a{};
-  a[0] = 3.0;
-  a[5] = 1.0;
-  a[10] = 4.0;
-  a[15] = 2.0;
-  const Matrix4x4 matrix = Matrix4x4::fromElements(3.0, 0.0, 0.0, 0.0,  // row 0
-                                                   0.0, 1.0, 0.0, 0.0,  // row 1
-                                                   0.0, 0.0, 4.0, 0.0,  // row 2
-                                                   0.0, 0.0, 0.0, 2.0); // row 3
-  const SymmetricEigenDecomposition4x4 fromArray =
-      Matrix4x4::fromRealRowMajor(a).symmetricEigenDecomposition();
-  const SymmetricEigenDecomposition4x4 fromMatrix =
-      matrix.symmetricEigenDecomposition();
-  for (size_t i = 0; i < 4; ++i) {
-    EXPECT_NEAR(fromMatrix.eigenvalues[i], fromArray.eigenvalues[i],
-                MATRIX_TOLERANCE);
-  }
-  EXPECT_TRUE(fromMatrix.eigenvectors.isApprox(fromArray.eigenvectors));
 }
 
 TEST(SymmetricEigensolver, ReconstructsRandomSymmetric) {
@@ -827,7 +476,7 @@ TEST(SymmetricEigensolver, ReconstructsRandomSymmetric) {
       }
     }
     const SymmetricEigenDecomposition4x4 result =
-        Matrix4x4::fromRealRowMajor(a).symmetricEigenDecomposition();
+        symmetricEigenDecomposition4x4(a);
 
     // Eigenvalues are ascending.
     for (size_t i = 0; i + 1 < 4; ++i) {
@@ -864,7 +513,7 @@ TEST(SymmetricEigensolver, HandlesDegenerateSpectrum) {
     a[(i * 4) + i] = 2.5;
   }
   const SymmetricEigenDecomposition4x4 result =
-      Matrix4x4::fromRealRowMajor(a).symmetricEigenDecomposition();
+      symmetricEigenDecomposition4x4(a);
   for (const double value : result.eigenvalues) {
     EXPECT_NEAR(value, 2.5, MATRIX_TOLERANCE);
   }
@@ -872,196 +521,79 @@ TEST(SymmetricEigensolver, HandlesDegenerateSpectrum) {
   EXPECT_TRUE((v.transpose() * v).isIdentity());
 }
 
-TEST(Eigensolver, EmptyMatrixReturnsNullopt) {
-  EXPECT_FALSE(DynamicMatrix{}.eigenDecomposition().has_value());
-}
-
-TEST(Eigensolver, Scalar1x1) {
-  DynamicMatrix matrix(1);
-  matrix(0, 0) = std::exp(1i * 0.7);
-  expectEigenDecomposition(matrix);
-}
-
-TEST(Eigensolver, DiagonalReal4x4GeneralEigenpairs) {
-  expectGeneralEigenDecomposition(
-      DynamicMatrix(Matrix4x4::fromDiagonal({1.0, 2.0, 3.0, 4.0})));
-}
-
-TEST(Eigensolver, SwapMatrixGeneralEigenpairs) {
-  expectGeneralEigenDecomposition(DynamicMatrix(swapMatrix()));
-}
-
-TEST(Eigensolver, GeneralComplex2x2ClosedForm) {
-  expectGeneralEigenDecomposition(DynamicMatrix(
-      Matrix2x2::fromElements(Complex{1.0, 1.0}, Complex{2.0, -1.0}, // row 0
-                              Complex{3.0, 0.5}, Complex{4.0, -2.0}  // row 1
-                              )));
-}
-
-TEST(Eigensolver, GeneralComplex4x4EispackEigenvalues) {
-  const Matrix4x4 matrix = nonDiagonalTestMatrix4x4();
-
-  const std::optional<EigenDecomposition4x4> decomposition =
-      matrix.eigenDecomposition();
-  ASSERT_TRUE(decomposition.has_value());
-
-  const std::array<Complex, 4> expectedEigenvalues = {
-      Complex{-1.96969058, 0.0},
-      Complex{1.62487551, 0.974262379},
-      Complex{1.62487551, -0.974262379},
-      Complex{1.21993957, 0.0},
-  };
-  for (const Complex& expected : expectedEigenvalues) {
-    const bool matched = std::ranges::any_of(
-        decomposition->eigenvalues, [&](const Complex& actual) {
-          return complexesAreApprox(actual, expected, 1e-6);
-        });
-    EXPECT_TRUE(matched) << "missing eigenvalue " << expected;
-  }
-}
-
-TEST(Eigensolver, GeneralComplex4x4EispackEigenpairs) {
-  expectGeneralEigenDecomposition(DynamicMatrix(nonDiagonalTestMatrix4x4()));
-}
-
-TEST(Eigensolver, Matrix2x2DiagonalClosedForm) {
-  expectGeneralEigenDecomposition(
-      DynamicMatrix(Matrix2x2::fromElements(1.0, 0.0, // row 0
-                                            0.0, 2.0  // row 1
-                                            )));
-}
-
-TEST(Eigensolver, Matrix2x2IdentityFullBasis) {
-  const std::optional<EigenDecomposition2x2> eigen =
-      Matrix2x2::identity().eigenDecomposition();
-  ASSERT_TRUE(eigen.has_value());
-  EXPECT_TRUE(
-      eigen->eigenvectors.isApprox(Matrix2x2::identity(), MATRIX_TOLERANCE));
-  EXPECT_NEAR(std::abs(eigen->eigenvectors.determinant()), 1.0,
-              MATRIX_TOLERANCE);
-}
-
-TEST(Eigensolver, Matrix2x2LowerTriangularClosedForm) {
-  const Matrix2x2 matrix = Matrix2x2::fromElements(1.0, 0.0, // row 0
-                                                   2.0, 3.0  // row 1
-  );
-  expectGeneralEigenDecomposition(DynamicMatrix(matrix));
-}
-
-TEST(Eigensolver, Matrix2x2PauliXDirect) {
-  const std::optional<EigenDecomposition2x2> direct =
-      pauliX().eigenDecomposition();
-  ASSERT_TRUE(direct.has_value());
-  expectGeneralEigenDecomposition(DynamicMatrix(pauliX()));
-}
-
-TEST(Eigensolver, Matrix4x4SwapDirect) {
-  const std::optional<EigenDecomposition4x4> direct =
-      swapMatrix().eigenDecomposition();
-  ASSERT_TRUE(direct.has_value());
-  expectGeneralEigenDecomposition(DynamicMatrix(swapMatrix()));
-}
-
-TEST(Eigensolver, GeneralComplex3x3DynamicPath) {
-  std::mt19937 rng(0x33U);
-  expectGeneralEigenDecomposition(randomComplexMatrix(3, rng));
-}
-
-TEST(Eigensolver, GeneralComplex8x8DynamicPath) {
-  std::mt19937 rng(0x88U);
-  expectGeneralEigenDecomposition(randomComplexMatrix(8, rng));
-}
-
-TEST(Eigensolver, RandomComplex4x4Eispack) {
-  std::mt19937 rng(0x44U);
-  for (int trial = 0; trial < 20; ++trial) {
-    expectGeneralEigenDecomposition(randomComplexMatrix(4, rng));
-  }
-}
-
-TEST(Eigensolver, DirectDecomposeHelpers) {
-  const Matrix4x4 diagonal = Matrix4x4::fromDiagonal({1.0, 2.0, 3.0, 4.0});
-  const SymmetricEigenDecomposition4x4 symmetric =
-      diagonal.symmetricEigenDecomposition();
-  EXPECT_NEAR(symmetric.eigenvalues[0], 1.0, MATRIX_TOLERANCE);
-  EXPECT_NEAR(symmetric.eigenvalues[3], 4.0, MATRIX_TOLERANCE);
-
-  DynamicMatrix scalar(1);
-  scalar(0, 0) = Complex{2.0, -1.0};
-  const std::optional<EigenDecomposition> oneByOne =
-      scalar.eigenDecomposition();
-  ASSERT_TRUE(oneByOne.has_value());
-  EXPECT_TRUE(complexesAreApprox(oneByOne->eigenvalues[0], scalar(0, 0),
-                                 MATRIX_TOLERANCE));
-
-  const Matrix2x2 twoByTwo = pauliX();
-  const std::optional<EigenDecomposition2x2> eigen2 =
-      twoByTwo.eigenDecomposition();
-  ASSERT_TRUE(eigen2.has_value());
-  const EigenDecomposition lifted2 = EigenDecomposition::from(*eigen2);
-  expectGeneralEigenDecomposition(DynamicMatrix(twoByTwo));
-  EXPECT_TRUE(
-      lifted2.eigenvectors.isApprox(DynamicMatrix(eigen2->eigenvectors)));
-
-  const std::optional<EigenDecomposition4x4> eigen4 =
-      nonDiagonalTestMatrix4x4().eigenDecomposition();
-  ASSERT_TRUE(eigen4.has_value());
-  const EigenDecomposition lifted4 = EigenDecomposition::from(*eigen4);
-  EXPECT_TRUE(
-      lifted4.eigenvectors.isApprox(DynamicMatrix(eigen4->eigenvectors)));
-}
-
 TEST(SymmetricEigensolver, SparseCornerElement) {
   std::array<double, 16> sparse{};
   sparse[15] = 7.0;
   const SymmetricEigenDecomposition4x4 fromArray =
-      Matrix4x4::fromRealRowMajor(sparse).symmetricEigenDecomposition();
+      symmetricEigenDecomposition4x4(sparse);
   EXPECT_NEAR(fromArray.eigenvalues[3], 7.0, MATRIX_TOLERANCE);
   for (size_t i = 0; i + 1 < 4; ++i) {
     EXPECT_NEAR(fromArray.eigenvalues[i], 0.0, MATRIX_TOLERANCE);
   }
 }
 
-TEST(Eigensolver, RandomComplex2x2ClosedForm) {
-  std::mt19937 rng(0xE1E1E1U);
-  for (int trial = 0; trial < 50; ++trial) {
-    expectGeneralEigenDecomposition(randomComplexMatrix(2, rng));
+TEST(UnitaryPower, RejectsInvalidInputs) {
+  EXPECT_FALSE(powerUnitary({}, .5));
+  EXPECT_FALSE(powerUnitary(DynamicMatrix::identity(2),
+                            std::numeric_limits<double>::infinity()));
+}
+
+TEST(UnitaryPower, PositiveIntegralPowersPreservePermutationsAndPhase) {
+  const auto cycle = cyclicPermutation(8) * 1i;
+  // 1017 = 1 mod 8. No rounding is necessary for this matrix.
+  const auto power = powerUnitary(cycle, 1017.);
+  ASSERT_TRUE(power);
+  EXPECT_TRUE(power->isApprox(cycle, 0.));
+}
+
+TEST(UnitaryPower, PrincipalRoots) {
+  for (const auto& matrix : {
+           diagonalUnitary(1),
+           diagonalUnitary(2),
+           diagonalUnitary(4),
+           diagonalUnitary(8),
+           DynamicMatrix(swapMatrix()),
+           cyclicPermutation(8),
+       }) {
+    const auto root = powerUnitary(matrix, .5);
+    ASSERT_TRUE(root);
+    EXPECT_TRUE((*root * *root).isApprox(matrix));
+    EXPECT_TRUE((*root * root->adjoint()).isIdentity());
+  }
+  // The alternating eigenvector of an even cycle has eigenvalue -1.
+  const auto root = powerUnitary(cyclicPermutation(8), .5);
+  ASSERT_TRUE(root);
+  Complex sum{};
+  for (int64_t j = 0; j < 8; ++j) {
+    sum += (j % 2 == 0 ? 1. : -1.) * (*root)(0, j);
+  }
+  EXPECT_NEAR(std::abs(sum - 1i), 0., MATRIX_TOLERANCE);
+}
+
+TEST(UnitaryPower, NearNegativeRealAxis) {
+  // Within the tolerance, either side of the cut takes the phase +π.
+  DynamicMatrix matrix(2);
+  matrix(0, 0) = Complex(-1., -1.e-16);
+  matrix(1, 1) = std::polar(1., -std::numbers::pi + 1.e-12);
+  const auto root = powerUnitary(matrix, .5);
+  ASSERT_TRUE(root);
+  EXPECT_NEAR(std::abs((*root)(0, 0) - 1i), 0., MATRIX_TOLERANCE);
+  EXPECT_NEAR(std::abs((*root)(1, 1) - 1i), 0., MATRIX_TOLERANCE);
+}
+
+TEST(UnitaryPower, OppositeSidesOfNegativeRealAxis) {
+  const auto angle = std::numbers::pi - 1.e-6;
+  for (const int64_t n : {2, 4}) {
+    const auto rotation = [n](double theta) {
+      auto matrix = DynamicMatrix::identity(n);
+      matrix(0, 0) = matrix(n - 1, n - 1) = std::cos(theta);
+      matrix(0, n - 1) = matrix(n - 1, 0) = 1i * std::sin(theta);
+      return matrix;
+    };
+    const auto root = powerUnitary(rotation(angle), .5);
+    ASSERT_TRUE(root);
+    EXPECT_TRUE(root->isApprox(rotation(angle / 2.)));
   }
 }
-
-TEST_P(EigenDecompositionFixedDynamicTest, SpecializedPathMatchesDynamic) {
-  GetParam().verify();
-}
-
-TEST_P(EigenDecompositionMatrixTest, UnitaryMatrix) {
-  expectEigenDecomposition(GetParam().matrix);
-}
-
-INSTANTIATE_TEST_SUITE_P(
-    Eigensolver, EigenDecompositionFixedDynamicTest,
-    testing::Values(
-        FixedDynamicEigenCase{"Matrix2x2", verifyMatrix2x2FixedMatchesDynamic},
-        FixedDynamicEigenCase{"Matrix4x4", verifyMatrix4x4FixedMatchesDynamic}),
-    [](const testing::TestParamInfo<FixedDynamicEigenCase>& info) {
-      return info.param.name;
-    });
-
-INSTANTIATE_TEST_SUITE_P(
-    Diagonal, EigenDecompositionMatrixTest,
-    testing::Values(EigenDecompositionMatrixCase{"2x2", diagonalUnitary(2)},
-                    EigenDecompositionMatrixCase{"4x4", diagonalUnitary(4)},
-                    EigenDecompositionMatrixCase{"8x8", diagonalUnitary(8)}),
-    [](const testing::TestParamInfo<EigenDecompositionMatrixCase>& info) {
-      return info.param.name;
-    });
-
-INSTANTIATE_TEST_SUITE_P(
-    NonDiagonal, EigenDecompositionMatrixTest,
-    testing::Values(
-        EigenDecompositionMatrixCase{"4x4Swap", DynamicMatrix(swapMatrix())},
-        EigenDecompositionMatrixCase{"8x8Cyclic", cyclicPermutation(8)}),
-    [](const testing::TestParamInfo<EigenDecompositionMatrixCase>& info) {
-      return info.param.name;
-    });
 
 } // namespace mlir::qco

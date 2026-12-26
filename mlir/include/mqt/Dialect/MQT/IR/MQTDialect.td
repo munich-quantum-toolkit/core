@@ -25,11 +25,11 @@ def MQTDialect : Dialect {
 
     `mqt.layout` is a dictionary on the program module.
     The dictionary records layout metadata:
-    - `initial`: a complete dense i64 permutation from program qubits to device
-      positions, including workspace qubits.
+    - `initial`: a complete dense i64 permutation from circuit wires to device
+      positions. Program qubits come first, followed by ancillas.
     - `routing` (optional): a complete dense i64 permutation from placed device
       positions to final positions. Without it, positions do not change.
-    - `input_count`: number of program qubits before workspace qubits.
+    - `input_count`: number of program qubits, excluding ancillas.
     - `sites` (optional): distinct nonnegative target site IDs in device-position
       order, one per position. Target compilation sets this field. Without it,
       positions refer to circuit wires, as for imported Qiskit layouts.
@@ -42,11 +42,12 @@ def MQTDialect : Dialect {
     transformations that may change qubit identity. Raw IR editors must preserve,
     update, or discard the layout when changing qubit identity or order.
 
-    `mqt.source_qubit_count` records the input count during target preparation.
+    `mqt.source_qubit_count` tracks circuit wires, including clean
+    ancillas. The layout retains the original input count.
     Placement consumes it when publishing the completed layout. A layout
     without `sites` on a prepared module uses source indices as its circuit
     wires; placement composes it into the published layout.
-    `mqt.source_qubit_indices` tracks native input slots: a dense i64 array of
+    `mqt.source_qubit_indices` tracks circuit slots: a dense i64 array of
     distinct nonnegative indices, one per `qco.alloc` or fixed-size
     `qtensor.alloc` slot. With a source count, indices are smaller than the
     count. Tensor shrinking retains surviving entries; placement consumes them
@@ -64,11 +65,17 @@ def MQTDialect : Dialect {
     must be uniquified, preserving the original gate name on Qiskit export.
     `mqt.parameter_group` optionally preserves the source-level vector
     identity, name, element index, and size of a function input or a lexically
-    bound `scf.for` parameter.
+    bound parameter of a counted `scf.for` or `scf.while` loop.
     `mqt.register_name` records the source-level name of a quantum or classical
     register declaration, including local reference buffers created during
     conversion. Exporters use it for register names and QIR result labels.
-    Input and register names share one function-wide namespace.
+    `mqt.register_views` describes named selections of qubits or classical bits
+    without allocating storage. Each fixed-size register can contribute once
+    per view. All contributions to a view must have the same kind of bit.
+    The first occurrence of each name determines the view declaration order.
+    Compaction remaps surviving slots. Exporters omit
+    views with missing positions.
+    Inputs, registers and views share one function-wide namespace.
 
     Cosmetic names for scalar qubits and scoped classical storage use MLIR
     `NameLoc` locations. Exporters may reuse these hints when they do not
@@ -80,8 +87,7 @@ def MQTDialect : Dialect {
     `mqt.entry_point` marks the single public, defined `func.func` program entry
     in a module. Every other function in the module is private. QC/QCO entries
     return classical program data or no values. QIR conversion records
-    supported bit outputs and generates
-    an `i64` zero execution status. It rejects other scalar program outputs.
+    supported outputs and returns an `i64` zero execution status.
     A dynamic quantum allocation (`qc.alloc`, `qco.alloc`,
     qubit `memref.alloc`, or `qtensor.alloc`) directly in its entry block may
     live until the program ends. Any other dynamic quantum allocation must be
@@ -117,8 +123,8 @@ def MQTDialect : Dialect {
       "::mlir::StringAttr":$source_name,
       "::mlir::DenseI64ArrayAttr":$source_qubit_indices,
       "::mlir::DictionaryAttr":$parameter_group,
-      "::mlir::StringAttr":$register_name, "::mlir::UnitAttr":$entry_point,
-      "::mlir::UnitAttr":$unitary);
+      "::mlir::StringAttr":$register_name, "::mlir::ArrayAttr":$register_views,
+      "::mlir::UnitAttr":$entry_point, "::mlir::UnitAttr":$unitary);
 
   let hasOperationAttrVerify = 1;
   let hasRegionArgAttrVerify = 1;
@@ -139,6 +145,24 @@ class MQTArrayRefParameter<string element, string desc = "">
 class MQTOptionalUInt64Parameter
     : OptionalParameter<"std::optional<uint64_t>"> {
   let parser = "::mlir::FieldParser<uint64_t>::parse($_parser)";
+}
+
+def RegisterViewAttr : MQTAttr<"RegisterView", "register_view"> {
+  let summary =
+      "A named selection of qubits or classical bits in register order";
+  let description = [{
+    `#mqt.register_view<"pair", [2, 0]>` names the third and first slots of
+    the backing register, in that order. For a view spanning allocations,
+    `#mqt.register_view<"pair", [2] at [1] of 2>` fills position one of the
+    pair from slot two. Another allocation supplies position zero. Each slot
+    and position occurs at most once per view.
+  }];
+  let parameters = (ins "StringAttr":$name,
+      MQTArrayRefParameter<"int64_t">:$slots,
+      OptionalArrayRefParameter<"int64_t">:$positions,
+      MQTOptionalUInt64Parameter<>:$width);
+  let assemblyFormat =
+      "`<` $name `,` $slots (`at` ` ` `[` $positions `]` `of` $width^)? `>`";
 }
 
 def ConnectivityKind
@@ -265,6 +289,7 @@ def CompilationTargetAttr : MQTAttr<"CompilationTarget", "compilation_target"> {
     Ordered sites define dense compiler vertices. Connectivity and native
     operation support is unrestricted or explicit. The optional `gate_set`
     marker denotes a target without device sites or placement constraints.
+    `dt` gives seconds per device tick, independently of `duration_unit`.
     Gate-set synthesis preserves the program qubit interface, including idle
     inputs and terminal permutations.
     The target attributes record facts without checking them; `CompilerTarget`
@@ -290,7 +315,8 @@ def CompilationTargetAttr : MQTAttr<"CompilationTarget", "compilation_target"> {
       MQTArrayRefParameter<"CouplingAttr">:$couplings,
       EnumParameter<NativeOperationsKind>:$native_operations,
       MQTArrayRefParameter<"NativeOperationAttr">:$operations,
-      OptionalParameter<"UnitAttr">:$gate_set);
+      OptionalParameter<"UnitAttr">:$gate_set,
+      OptionalParameter<"FloatAttr">:$dt);
   let assemblyFormat = "`<` struct(params) `>`";
 }
 
@@ -322,7 +348,6 @@ def PayloadFormatAttr : MQTAttr<"PayloadFormat", "payload_format"> {
   let parameters = (ins "StringAttr":$id, "StringAttr":$version,
       "StringAttr":$profile, EnumParameter<PayloadEncoding>:$encoding);
   let assemblyFormat = "`<` struct(params) `>`";
-  let genVerifyDecl = 1;
 }
 
 def ProgramConstraintAttr : MQTAttr<"ProgramConstraint", "program_constraint"> {
@@ -332,7 +357,6 @@ def ProgramConstraintAttr : MQTAttr<"ProgramConstraint", "program_constraint"> {
   }];
   let parameters = (ins "StringAttr":$id, "uint64_t":$value);
   let assemblyFormat = "`<` struct(params) `>`";
-  let genVerifyDecl = 1;
 }
 
 def ProgramCapabilityAttr : MQTAttr<"ProgramCapability", "program_capability"> {
@@ -345,7 +369,6 @@ def ProgramCapabilityAttr : MQTAttr<"ProgramCapability", "program_capability"> {
   let parameters = (ins "StringAttr":$id, "uint64_t":$value,
       MQTArrayRefParameter<"ProgramConstraintAttr">:$constraints);
   let assemblyFormat = "`<` struct(params) `>`";
-  let genVerifyDecl = 1;
 }
 
 def PayloadSpecAttr : MQTAttr<"PayloadSpec", "payload_spec"> {
@@ -368,12 +391,15 @@ def PayloadSpecAttr : MQTAttr<"PayloadSpec", "payload_spec"> {
             constraints = [<id = "max-control-flow-nesting-depth", value = 4>]>],
         optional_capabilities_known = false>
     ```
+
+    Like the target attributes, payload attributes record facts without
+    checking them; `PayloadSpecification` checks every payload rule when it is
+    built from this attribute.
   }];
   let parameters = (ins "PayloadFormatAttr":$format,
       MQTArrayRefParameter<"ProgramCapabilityAttr">:$capabilities,
       "bool":$optional_capabilities_known);
   let assemblyFormat = "`<` struct(params) `>`";
-  let genVerifyDecl = 1;
 }
 
 def TargetEnvAttr : MQTAttr<"TargetEnv", "target_env"> {

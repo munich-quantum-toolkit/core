@@ -41,7 +41,7 @@ TEST(Cleanup, PreservesSuppliedQuantumSequence) {
   auto qc = mlir::QCProgram::fromOpenQASMString(R"(OPENQASM 3;
 include "stdgates.inc";
 input float theta;
-h $0; h $0; rx(0.0) $0; rx(1e-16) $0;
+h $0; h $0; rx(0.0) $0; rx(1e-16) $0; rx(1e-16) $0;
 barrier $0; h $0; barrier $0; h $0;
 )");
   ASSERT_TRUE(static_cast<bool>(qc)) << llvm::toString(qc.takeError());
@@ -51,17 +51,22 @@ barrier $0; h $0; barrier $0; h $0;
   ASSERT_TRUE(mlir::succeeded(qco->cleanup()));
   ASSERT_TRUE(mlir::succeeded(mlir::qco::verifyLinearity(qco->module())));
   std::vector<std::string> gates;
+  std::vector<mlir::qco::RXOp> rotations;
   qco->module().walk([&](mlir::Operation* op) {
     if (mlir::isa<mlir::qco::HOp, mlir::qco::RXOp, mlir::qco::BarrierOp>(op)) {
       gates.push_back(op->getName().getStringRef().str());
     }
     if (auto rotation = mlir::dyn_cast<mlir::qco::RXOp>(op)) {
+      rotations.push_back(rotation);
       EXPECT_TRUE(rotation.getTheta().getDefiningOp<mlir::arith::ConstantOp>());
     }
   });
   EXPECT_EQ(gates, (std::vector<std::string>{"qco.h", "qco.h", "qco.rx",
-                                             "qco.rx", "qco.barrier", "qco.h",
-                                             "qco.barrier", "qco.h"}));
+                                             "qco.rx", "qco.rx", "qco.barrier",
+                                             "qco.h", "qco.barrier", "qco.h"}));
+  ASSERT_EQ(rotations.size(), 3U);
+  EXPECT_EQ(rotations[1].getTheta(), rotations[2].getTheta());
+  EXPECT_EQ(rotations[1].getQubitOut(), rotations[2].getQubitIn());
   ASSERT_TRUE(mlir::succeeded(qco->runPassPipeline("mqt-qco-default")));
   unsigned hadamards = 0;
   qco->module().walk([&](mlir::qco::HOp) { ++hadamards; });
@@ -91,18 +96,6 @@ TEST(Cleanup, PreservesOverlappingBarrierDependencies) {
   ASSERT_EQ(barriers.size(), 2U);
   EXPECT_EQ(barriers[0].getQubitsIn().size(), 2U);
   EXPECT_EQ(barriers[1].getQubitsIn()[0], barriers[0].getQubitsOut()[1]);
-}
-
-TEST(Cleanup, LeavesGateOnlyProgramUnchanged) {
-  auto qc = mlir::QCProgram::fromOpenQASMString(
-      "OPENQASM 3; include \"stdgates.inc\"; h $0; h $0;");
-  ASSERT_TRUE(static_cast<bool>(qc)) << llvm::toString(qc.takeError());
-  const auto before = qc->str();
-  mlir::PassManager manager(qc->module().getContext());
-  manager.addPass(mlir::createCanonicalizerPass());
-  ASSERT_TRUE(mlir::succeeded(manager.run(qc->module())));
-  ASSERT_TRUE(mlir::succeeded(manager.run(qc->module())));
-  EXPECT_EQ(qc->str(), before);
 }
 
 TEST(Cleanup, PreservesRuntimeBranchAndGateOrder) {
@@ -140,62 +133,6 @@ TEST(Cleanup, PreservesRuntimeBranchAndGateOrder) {
                             "qc.static", "qc.h", "qc.h", "qc.rx", "scf.yield",
                             "qc.x", "qc.x", "scf.yield", "scf.if"}));
   EXPECT_EQ(qc->str().find("arith.addf"), std::string::npos);
-}
-
-TEST(Cleanup, FoldsConstantQuantumHandleSelection) {
-  auto qc = mlir::QCProgram::fromMLIRString(R"(
-    module {
-      func.func @main() attributes {mqt.entry_point} {
-        %a = qc.static 0 : !qc.qubit
-        %b = qc.static 1 : !qc.qubit
-        %true = arith.constant true
-        %selected = arith.select %true, %a, %b : !qc.qubit
-        qc.h %selected : !qc.qubit
-        return
-      }
-    }
-  )");
-  ASSERT_TRUE(static_cast<bool>(qc)) << llvm::toString(qc.takeError());
-  mlir::PassManager manager(qc->module().getContext());
-  manager.addPass(mlir::createCanonicalizerPass());
-  ASSERT_TRUE(mlir::succeeded(manager.run(qc->module())));
-  EXPECT_EQ(qc->str().find("arith.select"), std::string::npos);
-}
-
-TEST(Cleanup, FoldsArraysAndCastsWhileRetainingRuntimeValues) {
-  auto qc = mlir::QCProgram::fromMLIRString(R"(
-    module {
-      func.func @test(%runtime: f64) -> (f64, f64) attributes {mqt.entry_point} {
-        %array = arith.constant dense<[0.25, -0.5]> : tensor<2xf64>
-        %index = arith.constant 0 : index
-        %element = tensor.extract %array[%index] : tensor<2xf64>
-        %integer = arith.constant 3 : i64
-        %converted = arith.uitofp %integer : i64 to f64
-        %sum = arith.addf %element, %converted : f64
-        %zero = arith.constant 0.0 : f64
-        %sine = math.sin %zero : f64
-        %offset = arith.addf %sum, %sine : f64
-        %dynamic = arith.addf %runtime, %offset : f64
-        return %offset, %dynamic : f64, f64
-      }
-    }
-  )");
-  ASSERT_TRUE(static_cast<bool>(qc)) << llvm::toString(qc.takeError());
-  mlir::PassManager manager(qc->module().getContext());
-  manager.addPass(mlir::createCanonicalizerPass());
-  ASSERT_TRUE(mlir::succeeded(manager.run(qc->module())));
-  auto function = qc->module().lookupSymbol<mlir::func::FuncOp>("test");
-  auto returned =
-      mlir::cast<mlir::func::ReturnOp>(function.front().getTerminator());
-  auto constant =
-      returned.getOperand(0).getDefiningOp<mlir::arith::ConstantOp>();
-  ASSERT_TRUE(constant);
-  EXPECT_DOUBLE_EQ(
-      mlir::cast<mlir::FloatAttr>(constant.getValue()).getValueAsDouble(),
-      3.25);
-  EXPECT_TRUE(returned.getOperand(1).getDefiningOp<mlir::arith::AddFOp>());
-  EXPECT_EQ(qc->str().find("tensor.extract"), std::string::npos);
-  EXPECT_EQ(qc->str().find("math.sin"), std::string::npos);
 }
 
 TEST(Cleanup, PreservesDeferredPhaseDiagnostics) {
@@ -292,6 +229,22 @@ TEST(Cleanup, SharesIndexExpressionsExposedByFolding) {
   EXPECT_EQ(extract.getIndex(), insert.getIndex());
   EXPECT_TRUE(mlir::succeeded(mlir::qco::verifyLinearity(program->module())));
   EXPECT_TRUE(mlir::succeeded(std::move(*program).intoQC()));
+}
+
+TEST(Cleanup, KeepsEmptyTensorLifetimesDistinct) {
+  auto program = mlir::QCOProgram::fromMLIRString(R"(
+    module {
+      func.func @main() attributes {mqt.entry_point} {
+        %a = qtensor.from_elements : tensor<0x!qco.qubit>
+        %b = qtensor.from_elements : tensor<0x!qco.qubit>
+        qtensor.dealloc %a : tensor<0x!qco.qubit>
+        qtensor.dealloc %b : tensor<0x!qco.qubit>
+        return
+      }
+    })");
+  ASSERT_TRUE(static_cast<bool>(program))
+      << llvm::toString(program.takeError());
+  EXPECT_TRUE(mlir::succeeded(program->runPassPipeline("cse")));
 }
 
 TEST(Cleanup, FoldsCommonExpressionsAndPreservesSymbolicPhase) {

@@ -10,8 +10,8 @@
 
 #pragma once
 
+#include "bench/BenchmarkBase.hpp"
 #include "bench/Evaluation.hpp"
-#include "bench/mqt_core_bench_export.h"
 
 #include "llvm/Support/Error.h"
 
@@ -87,12 +87,10 @@ struct QAEEvaluation : Evaluation {
 };
 
 /// A validated QAE benchmark.
-class MQT_CORE_BENCH_EXPORT QAE final {
+class QAE final : public BenchmarkBase<QAE, QAEOptions> {
 public:
   [[nodiscard]] static llvm::Expected<QAE> create(QAEOptions options);
 
-  [[nodiscard]] const QAEOptions& options() const noexcept;
-  [[nodiscard]] const Output& output() const noexcept;
   /// Return the Grover iteration count for an amplification round.
   ///
   /// Only `QAEMaximumLikelihood` and `QAEIterative` have one.
@@ -118,15 +116,13 @@ public:
 private:
   friend class IQAEEstimation;
   explicit QAE(QAEOptions options);
-  QAEOptions options_;
-  Output output_;
 };
 
 /// Select successive iQAE rounds from measured counts.
 ///
 /// Only for `QAEIterative`. Use independent batches of equal size.
 /// On success the confidence interval has width at most twice `epsilon`.
-class MQT_CORE_BENCH_EXPORT IQAEEstimation final {
+class IQAEEstimation final {
 public:
   [[nodiscard]] static llvm::Expected<IQAEEstimation>
   create(QAEProblem problem, double epsilon, double confidence = 0.95,

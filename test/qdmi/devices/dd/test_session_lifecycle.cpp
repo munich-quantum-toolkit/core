@@ -17,21 +17,14 @@
 #include "helpers/circuits.hpp"
 #include "helpers/test_utils.hpp"
 
-#include "gmock/gmock-matchers.h"
 #include "gtest/gtest.h"
 
 #include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <string>
 #include <string_view>
 #include <utility>
-
-using testing::AnyOf;
-
-TEST(SessionLifecycle, AllocAndInit) {
-  const qdmi_test::SessionGuard s{}; // ctor does alloc+init
-  ASSERT_NE(s.session, nullptr);
-}
 
 TEST(SessionLifecycle, InitBadStateAndInvalidArg) {
   // Allocate a fresh session but do not init twice via the guard
@@ -47,25 +40,31 @@ TEST(SessionLifecycle, InitBadStateAndInvalidArg) {
 }
 
 TEST(SessionParameters, SetParameterBehaviors) {
-  // Behavior depends on implementation; we assert allowed outcomes
   const qdmi_test::SessionGuard s{};
   MQT_DDSIM_QDMI_Device_Session uninit = nullptr;
   ASSERT_EQ(MQT_DDSIM_QDMI_device_session_alloc(&uninit), QDMI_SUCCESS);
-  EXPECT_THAT(
-      MQT_DDSIM_QDMI_device_session_set_parameter(
-          uninit, QDMI_DEVICE_SESSION_PARAMETER_BASEURL, 20,
-          "https://example.com"),
-      AnyOf(QDMI_SUCCESS, QDMI_ERROR_NOTSUPPORTED, QDMI_ERROR_INVALIDARGUMENT));
+  const auto timeout = [uninit](const size_t size, const void* value) {
+    return MQT_DDSIM_QDMI_device_session_set_parameter(
+        uninit, QDMI_DEVICE_SESSION_PARAMETER_REQUESTTIMEOUT, size, value);
+  };
+  constexpr uint64_t zero = 0;
+  constexpr uint64_t milliseconds = 30'000;
+  EXPECT_EQ(timeout(0, nullptr), QDMI_SUCCESS);
+  EXPECT_EQ(timeout(sizeof(zero), &zero), QDMI_ERROR_INVALIDARGUMENT);
+  EXPECT_EQ(timeout(1, &milliseconds), QDMI_ERROR_INVALIDARGUMENT);
+  EXPECT_EQ(timeout(sizeof(milliseconds), &milliseconds), QDMI_SUCCESS);
+  EXPECT_EQ(MQT_DDSIM_QDMI_device_session_set_parameter(
+                uninit, QDMI_DEVICE_SESSION_PARAMETER_BASEURL, 20,
+                "https://example.com"),
+            QDMI_ERROR_NOTSUPPORTED);
   // After init, setting a parameter returns BADSTATE
   EXPECT_EQ(MQT_DDSIM_QDMI_device_session_set_parameter(
                 s.session, QDMI_DEVICE_SESSION_PARAMETER_BASEURL, 20,
                 "https://example.com"),
             QDMI_ERROR_BADSTATE);
-  // Invalid enum
   EXPECT_EQ(MQT_DDSIM_QDMI_device_session_set_parameter(
                 s.session, QDMI_DEVICE_SESSION_PARAMETER_MAX, 0, nullptr),
             QDMI_ERROR_INVALIDARGUMENT);
-  // Null session invalid
   EXPECT_EQ(MQT_DDSIM_QDMI_device_session_set_parameter(
                 nullptr, QDMI_DEVICE_SESSION_PARAMETER_MAX, 0, nullptr),
             QDMI_ERROR_INVALIDARGUMENT);

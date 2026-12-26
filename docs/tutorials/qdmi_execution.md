@@ -29,32 +29,30 @@ import numpy as np
 from qiskit.visualization import plot_distribution
 
 from mqt.core.mlir import compile_program, submit_program
-from mqt.core.qdmi import ProgramFormat
-from mqt.core.qdmi import device_ids, open_device
+from mqt.core.qdmi import ProgramFormat, Session
 ```
 
 ## Discover a device and inspect its capabilities
 
-Device IDs identify configured device definitions. Listing them does not submit
-a program. The bundled simulator has the stable ID `mqt.ddsim.default`:
+Use one session to list devices and select the bundled simulator,
+`mqt.ddsim.default`. The MQT Core driver initializes configured devices when the
+session opens. If you have configured external providers, see the
+{doc}`configuration guide <../qdmi/configuration>` before running this cell.
 
 ```{code-cell} ipython3
-print("Registered devices:", device_ids())
-device = open_device("mqt.ddsim.default")
+session = Session()
+print("Available devices:", *session.device_ids, sep="\n  ")
+device = session.get_device("mqt.ddsim.default")
 print("Device:", device.name())
 print("Status:", device.status().name)
 formats = device.supported_program_formats()
-print("Accepted formats:", [program_format.name for program_format in formats])
+print("Accepted formats:", *(fmt.name for fmt in formats), sep="\n  ")
 ```
 
 The accepted formats tell the client how to encode a program. Device queries
 also expose available operations, sites, and calibration properties. The target
 compiler uses that information; callers do not need to reproduce its gate
 mapping logic.
-
-Opening another registered device may initialize access to a provider. Keep
-DDSIM selected here; use the {doc}`configuration guide <../qdmi/configuration>`
-when connecting an external library or service.
 
 ## Compile a program with a predictable distribution
 
@@ -194,9 +192,10 @@ The execution format changed, but the QDMI job workflow stayed the same.
 Different execution paths can use different random sequences; compare the
 semantics and distribution rather than requiring identical counts.
 
-Use {doc}`Qiskit <../qdmi/qdmi_backend>` or
-{doc}`PennyLane <../qdmi/pennylane_device>` to access QDMI through an SDK, and
-the
+To prepare the same state as for `theta = pi / 2` in your SDK, follow the guide
+for {doc}`Qiskit <../qdmi/qdmi_backend>`,
+{doc}`PennyLane <../qdmi/pennylane_device>`, or {doc}`CUDA-Q <../qdmi/cudaq>`.
+Use the
 [MQSC Orchestrator](https://github.com/munich-quantum-software/orchestrator)
 to coordinate hybrid workflows with Slurm. A compiled artifact must still match
 the selected device's capabilities; a stable ID does not make artifacts portable

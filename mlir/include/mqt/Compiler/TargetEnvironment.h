@@ -23,6 +23,7 @@
 #include "llvm/Support/Error.h"
 
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -35,9 +36,6 @@ namespace mqt {
 class PayloadSpecAttr;
 class TargetEnvAttr;
 } // namespace mqt
-
-/// Text or binary program encoding.
-enum class PayloadEncoding : uint8_t { Text, Binary };
 
 /// Selected program format, accepted versions, profile, and encoding.
 struct PayloadFormat {
@@ -90,6 +88,9 @@ struct ProgramCapability {
   friend bool operator==(const ProgramCapability&,
                          const ProgramCapability&) = default;
 };
+
+/// All structural control flow and classical assignment without restrictions.
+[[nodiscard]] std::vector<ProgramCapability> controlFlowCapabilities();
 
 /// Whether a capability describes classical control flow or assignment.
 [[nodiscard]] bool isControlFlowCapability(llvm::StringRef id);
@@ -178,17 +179,16 @@ class TargetEnvironment {
 public:
   TargetEnvironment(const CompilerTarget& target, PayloadSpecification payload);
 
-  /// Read the effective target and payload, using the routing target if
-  /// present.
-  [[nodiscard]] static llvm::Expected<TargetEnvironment>
-  create(mqt::TargetEnvAttr attribute);
-
   /// Return the compiler target.
-  [[nodiscard]] const CompilerTarget& target() const noexcept;
+  [[nodiscard]] const CompilerTarget& target() const noexcept {
+    return storage_->target;
+  }
 
   /// Return the selected execution format and supported program features.
   [[nodiscard]] const PayloadSpecification&
-  payloadSpecification() const noexcept;
+  payloadSpecification() const noexcept {
+    return storage_->payload;
+  }
 
   /// Whether indexed qubits can retain runtime addresses through placement.
   ///
@@ -206,9 +206,18 @@ public:
   /// Materialize the pair as a typed MLIR attribute.
   [[nodiscard]] mqt::TargetEnvAttr materialize(MLIRContext& context) const;
 
+  /// Copies share both the hardware and payload snapshot.
+  [[nodiscard]] bool
+  sharesSnapshot(const TargetEnvironment& other) const noexcept {
+    return storage_ == other.storage_;
+  }
+
 private:
-  CompilerTarget target_;
-  PayloadSpecification payloadSpecification_;
+  struct Storage {
+    CompilerTarget target;
+    PayloadSpecification payload;
+  };
+  std::shared_ptr<const Storage> storage_;
 };
 
 /// Attach the canonical typed target environment to a module.
@@ -223,9 +232,6 @@ public:
   /// Decode the module attribute on first use.
   explicit TargetEnvironmentAnalysis(Operation* operation);
 
-  /// Attach and cache a prepared environment without rebuilding its target.
-  void initialize(const TargetEnvironment& environment);
-
   /// Return whether the module contains a valid target environment.
   [[nodiscard]] explicit operator bool() const noexcept;
 
@@ -233,6 +239,9 @@ public:
   ///
   /// Requires a valid analysis.
   [[nodiscard]] const TargetEnvironment& environment() const noexcept;
+
+  /// Return the effective target or diagnose an absent or invalid environment.
+  [[nodiscard]] const CompilerTarget* requireTarget();
 
   /// Return the validation error, or an empty string for a valid analysis.
   [[nodiscard]] llvm::StringRef error() const noexcept;
@@ -242,7 +251,7 @@ public:
   isInvalidated(const AnalysisManager::PreservedAnalyses& analyses) const;
 
 private:
-  /// Decode the attribute unless an environment was initialized.
+  /// Decode the attribute on first use.
   void resolve() const;
 
   ModuleOp moduleOp_;

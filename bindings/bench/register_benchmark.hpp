@@ -10,17 +10,25 @@
 
 #pragma once
 
-#include "bench/JSON.hpp"
+#include "bench/BenchmarkBase.hpp"
+#include "bench/Evaluation.hpp"
+#include "bench/Fields.hpp"
+#include "bench/JSON.hpp" // IWYU pragma: keep
 
 #include "nanobind/nanobind.h"
+#include "nanobind/stl/map.h"         // NOLINT(misc-include-cleaner)
 #include "nanobind/stl/string.h"      // NOLINT(misc-include-cleaner)
 #include "nanobind/stl/string_view.h" // NOLINT(misc-include-cleaner)
 
+#include "llvm/ADT/StringRef.h"
 #include "llvm/Support/Error.h"
 
+#include <array>
+#include <cstddef>
 #include <memory>
 #include <string_view>
 #include <system_error>
+#include <tuple>
 #include <utility>
 
 namespace mqt {
@@ -53,8 +61,8 @@ auto benchmarkInit(llvm::Expected<Benchmark> (*create)(Args...)) {
   };
 }
 
-template <class Benchmark, class T, class... Args>
-auto benchmarkMethod(llvm::Expected<T> (Benchmark::*method)(Args...) const) {
+template <class Benchmark, class Owner, class T, class... Args>
+auto benchmarkMethod(llvm::Expected<T> (Owner::*method)(Args...) const) {
   return [method](const Benchmark& self, Args... args) {
     return unwrapBenchmark((self.*method)(args...));
   };
@@ -63,61 +71,85 @@ auto benchmarkMethod(llvm::Expected<T> (Benchmark::*method)(Args...) const) {
 template <class Benchmark, class T>
 auto benchmarkOutcome(T (Benchmark::*method)(std::string_view) const) {
   return [method](const Benchmark& self, const std::string_view outcome) {
-    if (outcome.size() != self.output().width) {
-      throw nanobind::value_error(
-          "outcome width does not match the benchmark output");
-    }
-    if (outcome.find_first_not_of("01") != std::string_view::npos) {
-      throw nanobind::value_error("outcome must contain only '0' and '1'");
+    if (auto error = bench::validateOutcome(outcome, self.output().width)) {
+      throw nanobind::value_error(llvm::toString(std::move(error)).c_str());
     }
     return (self.*method)(outcome);
   };
 }
 
-template <class Benchmark>
-void registerBenchmarkIO(
+template <class Benchmark, class OptionsArg = nanobind::arg>
+void registerBenchmarkAPI(
     nanobind::class_<Benchmark>& benchmark,
-    llvm::Expected<Benchmark> (*fromInstanceSpecification)(std::string_view,
-                                                           std::string_view),
-    llvm::Expected<Benchmark> (*fromManifest)(std::string_view,
-                                              std::string_view)) {
+    const OptionsArg& options = nanobind::arg("options")) {
   namespace nb = nanobind;
   using namespace nb::literals;
 
-  benchmark
-      .def(
-          "generate",
-          [](const Benchmark& value) {
-            return nb::module_::import_("mqt.core.mlir")
-                .attr("_generate_benchmark")(nb::find(value));
-          },
-          nb::sig("def generate(self) -> mqt.core.mlir.QCProgram"),
-          "Generate the benchmark as a QC program.")
-      .def_prop_ro("instance_specification_json",
-                   nb::overload_cast<const Benchmark&>(
-                       &bench::toInstanceSpecificationJSON),
-                   "The canonical instance specification JSON.")
-      .def_prop_ro("manifest_json",
-                   nb::overload_cast<const Benchmark&>(&bench::toManifestJSON),
-                   "The canonical manifest JSON.")
-      .def_prop_ro("case_id",
-                   nb::overload_cast<const Benchmark&>(&bench::caseId),
-                   "The stable semantic case ID.")
-      .def_static(
-          "from_instance_specification_json",
-          [fromInstanceSpecification](std::string_view json,
-                                      std::string_view source) {
-            return unwrapBenchmark(fromInstanceSpecification(json, source));
-          },
-          "json"_a, nb::kw_only(), "source"_a = "<instance-specification>",
-          "Parse a strict benchmark instance specification.")
-      .def_static(
-          "from_manifest_json",
-          [fromManifest](std::string_view json, std::string_view source) {
-            return unwrapBenchmark(fromManifest(json, source));
-          },
-          "json"_a, nb::kw_only(), "source"_a = "<manifest>",
-          "Parse a strict benchmark manifest.");
+  if constexpr (bench::HasOptions<Benchmark>) {
+    benchmark.def("__init__", benchmarkInit(&Benchmark::create), options)
+        .def_prop_ro("options", &Benchmark::options,
+                     nb::rv_policy::reference_internal,
+                     "The resolved benchmark parameters.");
+  } else {
+    benchmark.def(nb::init<>());
+  }
+  benchmark.def_prop_ro("output", &Benchmark::output,
+                        nb::rv_policy::reference_internal,
+                        "The logical output register.");
+  if constexpr (bench::HasProbability<Benchmark>) {
+    benchmark
+        .def("probability", benchmarkOutcome(&Benchmark::probability),
+             "outcome"_a, "Return the ideal probability of an outcome.")
+        .def("evaluate", benchmarkMethod<Benchmark>(&Benchmark::evaluate),
+             "counts"_a, "Compare sampled counts with the ideal distribution.");
+  }
 }
+
+/// Register an enum whose member names are the upper-case JSON spellings.
+template <class Enum, size_t N>
+void registerEnum(nanobind::handle scope, const char* name, const char* doc,
+                  const std::array<bench::Spelling<Enum>, N>& spellings) {
+  nanobind::enum_<Enum> result(scope, name, doc);
+  for (const auto& [spelling, value] : spellings) {
+    result.value(llvm::StringRef(spelling).upper().c_str(), value);
+  }
+}
+
+template <class Options, size_t I> auto optionArg() {
+  constexpr auto field = std::get<I>(Options::FIELDS);
+  if constexpr (field.presence == bench::Presence::Required) {
+    return nanobind::arg(field.name.data());
+  } else {
+    return nanobind::arg(field.name.data()) = Options{}.*field.member;
+  }
+}
+
+/// Register an `Options` class with keyword-only fields from its table.
+///
+/// `docs` describes the read-only attributes in field order.
+template <class Options,
+          size_t N = std::tuple_size_v<decltype(Options::FIELDS)>>
+void registerOptions(nanobind::handle scope, const char* doc,
+                     const std::array<const char*, N>& docs) {
+  [&]<size_t... I>(std::index_sequence<I...>) {
+    nanobind::class_<Options> options(scope, "Options", doc);
+    options.def(
+        "__init__",
+        [](Options* self,
+           std::tuple_element_t<I, decltype(Options::FIELDS)>::Type... values) {
+          new (self) Options{};
+          ((self->*std::get<I>(Options::FIELDS).member = std::move(values)),
+           ...);
+        },
+        nanobind::kw_only(), optionArg<Options, I>()...);
+    (options.def_ro(std::get<I>(Options::FIELDS).name.data(),
+                    std::get<I>(Options::FIELDS).member, docs[I]),
+     ...);
+  }(std::make_index_sequence<N>{});
+}
+
+#define MQT_BENCHMARK_FAMILY(TYPE, STEM, ID, DEFINITION_VERSION)               \
+  nanobind::class_<bench::TYPE> register##TYPE(nanobind::module_& parent);
+#include "bench/BenchmarkFamilies.inc"
 
 } // namespace mqt

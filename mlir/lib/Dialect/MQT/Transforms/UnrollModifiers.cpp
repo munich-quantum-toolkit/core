@@ -23,6 +23,7 @@
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/LLVMIR/Transforms/InlinerInterfaceImpl.h"
 #include "mlir/IR/Block.h"
+#include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/IRMapping.h"
 #include "mlir/IR/Operation.h"
 #include "mlir/IR/PatternMatch.h"
@@ -31,6 +32,7 @@
 #include "mlir/IR/ValueRange.h"
 #include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
+#include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 #include "mlir/Transforms/Inliner.h"
 
 #include "llvm/ADT/DenseSet.h"
@@ -41,6 +43,8 @@
 #include "llvm/Support/Debug.h"
 
 #include <cstddef>
+#include <iterator>
+#include <type_traits>
 #include <utility>
 
 #define DEBUG_TYPE "unroll-modifiers"
@@ -71,60 +75,6 @@ template <typename PowOp> static bool hasIntegerExponent(PowOp op) {
 // QC
 //===----------------------------------------------------------------------===//
 
-/// Clone @p unitary into the body of a new `qc` modifier, replacing its qubits
-/// with the block arguments @p args.
-static void cloneIntoBody(qc::UnitaryOpInterface unitary, ValueRange args,
-                          RewriterBase& rewriter) {
-  IRMapping mapping;
-  mapping.map(unitary.getQubits(), args);
-  rewriter.clone(*unitary.getOperation(), mapping);
-}
-
-/// Unroll a `qc.ctrl` modifier with more than one body unitary,
-/// or fail if it cannot be unrolled.
-static LogicalResult unrollModifier(qc::CtrlOp op, RewriterBase& rewriter) {
-  auto* body = op.getBody();
-  if (!llvm::hasNItemsOrMore(body->getOps<qc::UnitaryOpInterface>(), 2)) {
-    return success();
-  }
-  hoistClassicalOps<qc::UnitaryOpInterface>(*body, op, rewriter);
-
-  rewriter.setInsertionPoint(op);
-  for (auto unitary : body->getOps<qc::UnitaryOpInterface>()) {
-    const auto targets = llvm::map_to_vector(unitary.getQubits(), [&](Value q) {
-      return getValueFromBlockArgument(q, op.getTargets());
-    });
-    qc::CtrlOp::create(
-        rewriter, op.getLoc(), op.getControls(), targets,
-        [&](ValueRange args) { cloneIntoBody(unitary, args, rewriter); });
-  }
-  rewriter.eraseOp(op);
-  return success();
-}
-
-/// Unroll a `qc.inv` modifier with more than one body unitary,
-/// or fail if it cannot be unrolled.
-static LogicalResult unrollModifier(qc::InvOp op, RewriterBase& rewriter) {
-  auto* body = op.getBody();
-  if (!llvm::hasNItemsOrMore(body->getOps<qc::UnitaryOpInterface>(), 2)) {
-    return success();
-  }
-  hoistClassicalOps<qc::UnitaryOpInterface>(*body, op, rewriter);
-
-  rewriter.setInsertionPoint(op);
-  // (a b)^-1 = b^-1 a^-1, so the operations are inverted in reverse order.
-  for (auto unitary : llvm::reverse(body->getOps<qc::UnitaryOpInterface>())) {
-    const auto qubits = llvm::map_to_vector(unitary.getQubits(), [&](Value q) {
-      return getValueFromBlockArgument(q, op.getQubits());
-    });
-    qc::InvOp::create(rewriter, op.getLoc(), qubits, [&](ValueRange args) {
-      cloneIntoBody(unitary, args, rewriter);
-    });
-  }
-  rewriter.eraseOp(op);
-  return success();
-}
-
 /// Check that the unitary operations in @p body act on disjoint qubits.
 static bool hasDisjointBodyQubits(Block& body) {
   DenseSet<Value> qubits;
@@ -138,29 +88,81 @@ static bool hasDisjointBodyQubits(Block& body) {
   return true;
 }
 
-/// Unroll a `qc.pow` modifier with more than one body unitary,
-/// or fail if it cannot be unrolled.
-static LogicalResult unrollModifier(qc::PowOp op, RewriterBase& rewriter) {
-  auto* body = op.getBody();
-  if (!llvm::hasNItemsOrMore(body->getOps<qc::UnitaryOpInterface>(), 2)) {
-    return success();
-  }
-  if (!hasIntegerExponent(op) || !hasDisjointBodyQubits(*body)) {
+/// Distribute a QC modifier over multiple body unitaries.
+template <typename Op>
+static LogicalResult unrollModifier(Op op, RewriterBase& rewriter) {
+  Block& body = *op.getBody();
+  auto gates = body.getOps<qc::UnitaryOpInterface>();
+  if (!llvm::hasNItemsOrMore(gates, 2)) {
     return failure();
   }
-  hoistClassicalOps<qc::UnitaryOpInterface>(*body, op, rewriter);
+  if constexpr (std::is_same_v<Op, qc::PowOp>) {
+    if (!hasIntegerExponent(op) || !hasDisjointBodyQubits(body)) {
+      return failure();
+    }
+  }
+  hoistClassicalOps<qc::UnitaryOpInterface>(body, op, rewriter);
 
   rewriter.setInsertionPoint(op);
-  for (auto unitary : body->getOps<qc::UnitaryOpInterface>()) {
-    const auto qubits = llvm::map_to_vector(unitary.getQubits(), [&](Value q) {
-      return getValueFromBlockArgument(q, op.getQubits());
+  const auto emit = [&](qc::UnitaryOpInterface gate) {
+    const auto qubits = llvm::map_to_vector(gate.getQubits(), [&](Value q) {
+      return getValueFromBlockArgument(q, op.getTargets());
     });
-    qc::PowOp::create(
-        rewriter, op.getLoc(), op.getExponent(), qubits,
-        [&](ValueRange args) { cloneIntoBody(unitary, args, rewriter); });
+    const auto clone = [&](ValueRange args) {
+      IRMapping mapping;
+      mapping.map(gate.getQubits(), args);
+      rewriter.clone(*gate.getOperation(), mapping);
+    };
+    if constexpr (std::is_same_v<Op, qc::CtrlOp>) {
+      qc::CtrlOp::create(rewriter, op.getLoc(), op.getControls(), qubits,
+                         clone);
+    } else if constexpr (std::is_same_v<Op, qc::PowOp>) {
+      qc::PowOp::create(rewriter, op.getLoc(), op.getExponent(), qubits, clone);
+    } else {
+      qc::InvOp::create(rewriter, op.getLoc(), qubits, clone);
+    }
+  };
+  if constexpr (std::is_same_v<Op, qc::InvOp>) {
+    llvm::for_each(llvm::reverse(gates), emit);
+  } else {
+    llvm::for_each(gates, emit);
   }
   rewriter.eraseOp(op);
   return success();
+}
+
+bool isControlledU(qc::CtrlOp control) {
+  auto body = control.getBody()->getOps<qc::UnitaryOpInterface>();
+  return control.getNumControls() == 1 && llvm::hasNItems(body, 2) &&
+         isa<qc::GPhaseOp>(*body.begin()) &&
+         isa<qc::UOp>(*std::next(body.begin()));
+}
+
+template <typename Op>
+static LogicalResult unrollForExport(Op op, PatternRewriter& rewriter) {
+  if constexpr (std::is_same_v<Op, qc::CtrlOp>) {
+    // Lift controls out of powers before splitting gates that share them.
+    if (isControlledU(op) || op->template getParentOfType<qc::PowOp>()) {
+      return failure();
+    }
+  }
+  return unrollModifier(op, rewriter);
+}
+
+LogicalResult unrollModifiersForExport(ModuleOp moduleOp) {
+  RewritePatternSet patterns(moduleOp.getContext());
+  qc::populateGateModifierFoldingPatterns(patterns);
+  patterns.add(unrollForExport<qc::CtrlOp>);
+  patterns.add(unrollForExport<qc::InvOp>);
+  patterns.add(unrollForExport<qc::PowOp>);
+
+  // Each control moved outside a power can expose a new nested region on
+  // the next iteration. Let the input nesting depth determine the number of
+  // iterations, without canonicalizing unrelated arithmetic or control flow.
+  auto config = localRewriteConfig();
+  config.enableFolding(false).enableConstantCSE(false).setMaxIterations(
+      GreedyRewriteConfig::kNoLimit);
+  return applyPatternsGreedily(moduleOp, std::move(patterns), config);
 }
 
 //===----------------------------------------------------------------------===//
@@ -180,44 +182,70 @@ static SmallVector<Value> cloneIntoBody(qco::UnitaryOpInterface unitary,
                              [](OpResult result) -> Value { return result; });
 }
 
-/// Unroll a `qco.ctrl` modifier with more than one body unitary,
-/// or fail if it cannot be unrolled.
-LogicalResult unrollModifier(qco::CtrlOp op, RewriterBase& rewriter) {
-  auto* body = op.getBody();
-  if (!llvm::hasNItemsOrMore(body->getOps<qco::UnitaryOpInterface>(), 2)) {
+/// Check that the unitary operations in @p body act on disjoint wires.
+static bool hasDisjointBodyWires(Block& body) {
+  // In linear QCO, a unitary result used by another unitary reuses its wire.
+  return llvm::all_of(
+      body.getOps<qco::UnitaryOpInterface>(), [&](auto unitary) {
+        return llvm::all_of(unitary.getInputQubits(), [&](Value qubit) {
+          auto argument = dyn_cast<BlockArgument>(qubit);
+          return argument && argument.getOwner() == &body;
+        });
+      });
+}
+
+/// Thread each gate's results through a composite control or disjoint power.
+template <typename Op>
+static LogicalResult unrollForward(Op op, RewriterBase& rewriter) {
+  Block& body = *op.getBody();
+  auto gates = body.getOps<qco::UnitaryOpInterface>();
+  if (!llvm::hasNItemsOrMore(gates, 2)) {
     return failure();
   }
-  hoistClassicalOps<qco::UnitaryOpInterface>(*body, op, rewriter);
-
-  // Thread the body's linear qubit values through the new modifiers.
-  IRMapping qubits;
-  qubits.map(body->getArguments(), op.getTargetsIn());
-
-  rewriter.setInsertionPoint(op);
-  SmallVector<Value> controls(op.getControlsIn());
-  for (auto unitary : body->getOps<qco::UnitaryOpInterface>()) {
-    const auto targets = llvm::map_to_vector(
-        unitary.getInputQubits(), [&](Value q) { return qubits.lookup(q); });
-    auto ctrlOp =
-        qco::CtrlOp::create(rewriter, op.getLoc(), controls, targets,
-                            [&](ValueRange args) -> SmallVector<Value> {
-                              return cloneIntoBody(unitary, args, rewriter);
-                            });
-    controls.assign(ctrlOp.getControlsOut().begin(),
-                    ctrlOp.getControlsOut().end());
-    qubits.map(unitary.getOutputQubits(), ctrlOp.getTargetsOut());
+  if constexpr (std::is_same_v<Op, qco::PowOp>) {
+    if (!hasIntegerExponent(op) || !hasDisjointBodyWires(body)) {
+      return failure();
+    }
   }
+  hoistClassicalOps<qco::UnitaryOpInterface>(body, op, rewriter);
 
-  SmallVector<Value> results(controls);
-  for (auto yielded : body->getTerminator()->getOperands()) {
+  IRMapping qubits;
+  qubits.map(body.getArguments(), op.getInputTargets());
+  SmallVector<Value> results(op.getInputControls());
+  rewriter.setInsertionPoint(op);
+  for (auto gate : gates) {
+    const auto targets = llvm::map_to_vector(
+        gate.getInputQubits(), [&](Value q) { return qubits.lookup(q); });
+    const auto clone = [&](ValueRange args) {
+      return cloneIntoBody(gate, args, rewriter);
+    };
+    if constexpr (std::is_same_v<Op, qco::CtrlOp>) {
+      auto ctrl =
+          qco::CtrlOp::create(rewriter, op.getLoc(), results, targets, clone);
+      results.assign(ctrl.getControlsOut().begin(),
+                     ctrl.getControlsOut().end());
+      qubits.map(gate.getOutputQubits(), ctrl.getTargetsOut());
+    } else {
+      auto pow = qco::PowOp::create(rewriter, op.getLoc(), targets,
+                                    op.getExponent(), clone);
+      qubits.map(gate.getOutputQubits(), pow.getResults());
+    }
+  }
+  for (auto yielded : body.getTerminator()->getOperands()) {
     results.push_back(qubits.lookup(yielded));
   }
   rewriter.replaceOp(op, results);
   return success();
 }
 
-/// Unroll a `qco.inv` modifier with more than one body unitary,
-/// or fail if it cannot be unrolled.
+LogicalResult unrollModifier(qco::CtrlOp op, RewriterBase& rewriter) {
+  return unrollForward(op, rewriter);
+}
+
+LogicalResult unrollModifier(qco::PowOp op, RewriterBase& rewriter) {
+  return unrollForward(op, rewriter);
+}
+
 LogicalResult unrollModifier(qco::InvOp op, RewriterBase& rewriter) {
   auto* body = op.getBody();
   if (!llvm::hasNItemsOrMore(body->getOps<qco::UnitaryOpInterface>(), 2)) {
@@ -245,53 +273,6 @@ LogicalResult unrollModifier(qco::InvOp op, RewriterBase& rewriter) {
   rewriter.replaceOp(
       op, llvm::map_to_vector(body->getArguments(),
                               [&](Value arg) { return qubits.lookup(arg); }));
-  return success();
-}
-
-/// Check that the unitary operations in @p body act on disjoint wires.
-static bool hasDisjointBodyWires(Block& body) {
-  // In linear QCO, a unitary result used by another unitary reuses its wire.
-  return llvm::all_of(
-      body.getOps<qco::UnitaryOpInterface>(), [&](auto unitary) {
-        return llvm::all_of(unitary.getInputQubits(), [&](Value qubit) {
-          auto argument = dyn_cast<BlockArgument>(qubit);
-          return argument && argument.getOwner() == &body;
-        });
-      });
-}
-
-/// Unroll a `qco.pow` modifier with more than one body unitary,
-/// or fail if it cannot be unrolled.
-LogicalResult unrollModifier(qco::PowOp op, RewriterBase& rewriter) {
-  auto* body = op.getBody();
-  if (!llvm::hasNItemsOrMore(body->getOps<qco::UnitaryOpInterface>(), 2)) {
-    return failure();
-  }
-  if (!hasIntegerExponent(op) || !hasDisjointBodyWires(*body)) {
-    return failure();
-  }
-  hoistClassicalOps<qco::UnitaryOpInterface>(*body, op, rewriter);
-
-  IRMapping qubits;
-  qubits.map(body->getArguments(), op.getQubitsIn());
-
-  rewriter.setInsertionPoint(op);
-  for (auto unitary : body->getOps<qco::UnitaryOpInterface>()) {
-    const auto inputs = llvm::map_to_vector(
-        unitary.getInputQubits(), [&](Value q) { return qubits.lookup(q); });
-    auto powOp =
-        qco::PowOp::create(rewriter, op.getLoc(), inputs, op.getExponent(),
-                           [&](ValueRange args) -> SmallVector<Value> {
-                             return cloneIntoBody(unitary, args, rewriter);
-                           });
-    qubits.map(unitary.getOutputQubits(), powOp.getResults());
-  }
-
-  rewriter.replaceOp(op,
-                     llvm::map_to_vector(body->getTerminator()->getOperands(),
-                                         [&](Value yielded) {
-                                           return qubits.lookup(yielded);
-                                         }));
   return success();
 }
 
@@ -352,24 +333,13 @@ protected:
           changed = true;
         }
       }
-      if (changed && failed(normalizeGlobalPhases(getOperation()))) {
-        signalPassFailure();
-        return;
+      if (changed) {
+        normalizeGlobalPhases(getOperation());
       }
     }
 
-    SmallVector<Operation*> modifiers;
-    getOperation()->walk([&](Operation* op) {
-      if (isa<qc::CtrlOp, qc::InvOp, qc::PowOp, qco::CtrlOp, qco::InvOp,
-              qco::PowOp>(op)) {
-        modifiers.push_back(op);
-      }
-    });
-
-    // The walk visits nested modifiers before their parents, so unrolling the
-    // collected modifiers in order reaches a fixpoint in a single sweep.
     IRRewriter rewriter(&getContext());
-    for (auto* modifier : modifiers) {
+    getOperation()->walk([&](Operation* modifier) {
       llvm::TypeSwitch<Operation*>(modifier)
           .Case<qc::CtrlOp, qc::InvOp, qc::PowOp, qco::CtrlOp, qco::InvOp,
                 qco::PowOp>([&](auto op) {
@@ -378,7 +348,7 @@ protected:
                                       << " at " << op.getLoc() << "\n");
             }
           });
-    }
+    });
   }
 };
 

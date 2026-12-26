@@ -9,30 +9,23 @@
 set(MQT_CORE_TARGETS "")
 
 if(NOT TARGET MQT::ProjectWarnings)
-  # use the warnings specified in CompilerWarnings.cmake
   add_library(project_warnings INTERFACE)
 
-  # standard compiler warnings
   set_project_warnings(project_warnings)
 
   add_library(MQT::ProjectWarnings ALIAS project_warnings)
-  set_target_properties(project_warnings PROPERTIES EXPORT_NAME ProjectWarnings)
 endif()
 
 if(NOT TARGET MQT::ProjectOptions)
-  # use the options specified in CompilerOptions.cmake
   add_library(project_options INTERFACE)
 
-  # standard compiler options
   include(${PROJECT_SOURCE_DIR}/cmake/CompilerOptions.cmake)
   enable_project_options(project_options)
 
-  # sanitizer options if supported by compiler
   include(${PROJECT_SOURCE_DIR}/cmake/Sanitizers.cmake)
   enable_sanitizers(project_options)
 
   add_library(MQT::ProjectOptions ALIAS project_options)
-  set_target_properties(project_options PROPERTIES EXPORT_NAME ProjectOptions)
 endif()
 
 add_subdirectory(bench)

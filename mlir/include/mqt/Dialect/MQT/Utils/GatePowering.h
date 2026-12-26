@@ -15,6 +15,8 @@
 #include "llvm/ADT/StringRef.h"
 
 #include <array>
+#include <cassert>
+#include <cmath>
 #include <complex>
 #include <cstdint>
 #include <optional>
@@ -56,10 +58,34 @@ struct UPowerParameters {
 };
 
 /// Check whether a floating-point exponent is an integer.
-[[nodiscard]] bool isIntegerExponent(double value);
+[[nodiscard]] inline bool isIntegerExponent(double value) {
+  return value == std::floor(value) && std::isfinite(value);
+}
 
-/// Check whether a floating-point exponent is an even integer.
-[[nodiscard]] bool isEvenExponent(double value);
+namespace detail {
+/// Evaluate positive powers in the same order for U rewrites and verification.
+template <typename Matrix, typename Multiply>
+[[nodiscard]] Matrix powerBySquaring(Matrix base, uint64_t exponent,
+                                     Multiply multiply) {
+  assert(exponent > 0);
+  std::optional<Matrix> result;
+  while (exponent > 1) {
+    if ((exponent & 1U) != 0U) {
+      result = result ? multiply(*result, base) : base;
+    }
+    base = multiply(base, base);
+    exponent >>= 1U;
+  }
+  if (result) {
+    return multiply(*result, base);
+  }
+  return base;
+}
+} // namespace detail
+
+/// Reduce a fixed gate's exponent to (-period/2, period/2].
+/// A zero period leaves the exponent unchanged.
+[[nodiscard]] double reduceGateExponent(double exponent, unsigned period);
 
 /// Compute a positive integral power of a U gate with finite input angles.
 ///

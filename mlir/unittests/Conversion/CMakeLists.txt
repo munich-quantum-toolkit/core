@@ -12,6 +12,7 @@ add_executable(
   CBitToMemRef/test_cbit_to_memref.cpp
   JeffRoundTrip/test_jeff_round_trip.cpp
   QCOToQC/test_qco_to_qc.cpp
+  QCOToZX/test_qco_to_zx.cpp
   QCQCORoundTrip/test_qc_qco_round_trip.cpp
   QCToQCO/test_qc_to_qco.cpp
   QCToQIR/test_qc_to_qir_adaptive.cpp
@@ -21,6 +22,7 @@ target_link_libraries(
   PRIVATE
     GTest::gtest_main
     MLIRArithDialect
+    MLIRBuiltinToLLVMIRTranslation
     MLIRCBitDialect
     MLIRCBitToMemRef
     MLIRControlFlowDialect
@@ -28,6 +30,7 @@ target_link_libraries(
     MLIRJeffToQCO
     MLIRJeffTranslation
     MLIRLLVMDialect
+    MLIRLLVMToLLVMIRTranslation
     MLIRMemRefDialect
     MLIRMQTDialect
     MLIRMQTTransforms
@@ -40,15 +43,16 @@ target_link_libraries(
     MLIRQCOPrograms
     MLIRQCOToJeff
     MLIRQCOToQC
+    MLIRQCOToZX
     MLIRQCOpenQASMTranslation
     MLIRQCProgramBuilder
     MLIRQCPrograms
     MLIRQCToQCO
     MLIRQCToQIR
-    MLIRQIRProgramBuilder
-    MLIRQIRPrograms
+    MLIRQIRExecutionTest
+    MLIRQIRUtils
     MLIRSCFDialect
     MLIRSupport
     MLIRSupportMQT
-    MLIRTransforms)
+    MLIRTargetLLVMIRExport)
 mqt_mlir_configure_unittest_target(${target_name} UNITY_GROUP_BY_DIRECTORY SHARDS 2)

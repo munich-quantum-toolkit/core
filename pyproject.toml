@@ -16,7 +16,7 @@ requires = [
 
 [project]
 name = "mqt-core"
-version = "4.3.0.dev0"
+version = "4.3.1.dev0"
 import-names = [ "mqt.core" ]
 import-namespaces = [ "mqt" ]
 description = "The Backbone of the Munich Quantum Toolkit"
@@ -112,12 +112,22 @@ cudaq = [
   """,
 ]
 pennylane = [
+  "autoray",
   "numpy>=2",
   "numpy>=2.1; python_version>='3.13'",
   "numpy>=2.3.2; python_version>='3.14'",
   "numpy>=2.5.2; python_version>='3.15'",
   "packaging>=23.2",
   "pennylane>=0.45.1,<1",
+]
+pennylane2 = [
+  "autoray; python_version>='3.12' and python_version<'3.15'",
+  "numpy>=2.1; python_version>='3.13'",
+  "numpy>=2.3.2; python_version>='3.14'",
+  "packaging>=23.2",
+  "pennylane2>=2.0.0b1,<3; python_version>='3.12' and python_version<'3.15'",
+  # PennyLane 2 imports TypeIs and Catalyst's xDSL imports TypeForm on Python 3.14.
+  "typing-extensions>=4.13; python_version>='3.12' and python_version<'3.15'",
 ]
 qiskit = [
   "numpy>=2",
@@ -140,13 +150,18 @@ mqt-core = "mqt.core.__main__:main"
 
 [project.entry-points."pennylane.plugins"]
 "mqt.ddsim.default" = "mqt.core.plugins.pennylane:DDSIMDevice"
+"mqt.qdmi" = "mqt.core.plugins.pennylane:QDMIDevice"
+
+[project.entry-points."pennylane2.plugins"]
+"mqt.ddsim.default" = "mqt.core.plugins.pennylane:DDSIMDevice"
+"mqt.qdmi" = "mqt.core.plugins.pennylane:QDMIDevice"
 
 
 [dependency-groups]
 dev = [
   { include-group = "build" },
   { include-group = "test" },
-  "mqt-nox~=1.0.2",
+  "mqt-nox~=1.1.0",
   "nox>=2026.10.20",
 ]
 test = [
@@ -156,10 +171,10 @@ test = [
 docs = [
   "furo>=2025.12.19",
   "mlir-pygments>=1",
+  { include-group = "pennylane2" },
   "myst-nb>=1.4",
   "ninja>=1.13",
   "openqasm-pygments>=0.2",
-  "pennylane>=0.45.1,<1",
   "pygraphviz>=2",
   "qiskit[visualization]>=2.5,<3",
   "sphinx>=9",
@@ -175,19 +190,23 @@ build = [
   "nanobind~=3.1.0",
   "scikit-build-core>=1.2",
 ]
-catalyst = [ "mqt-core[catalyst]" ]
 cpp-lint = [
-  "cpp-linter==1.16.1",
+  "cpp-linter~=2.0.1",
   "nanobind~=3.1.0",
 ]
+pennylane2 = [
+  "pennylane2>=2.0.0b1,<3; python_version>='3.12' and python_version<'3.15'",
+  "typing-extensions>=4.13; python_version>='3.12' and python_version<'3.15'",
+]
 test-base = [
+  { include-group = "pennylane2" },
   { include-group = "test-runner" },
   "networkx>=2.6.2",
   "numpy>=2.1; python_version>='3.13'",
   "numpy>=2.3.2; python_version>='3.14'",
   "numpy>=2.5.2; python_version>='3.15'",
   "packaging>=23.2",
-  "pennylane>=0.45.1,<1",
+  "pennylane==0.45.1; python_version<'3.12' or python_version>='3.15'",
   "pygraphviz>=2.0.2",
   "pytest-console-scripts>=1.4.1",
   "qiskit>=2.5,<3",
@@ -198,6 +217,8 @@ test-runner = [
   "pytest-cov>=7.1",
   "pytest-xdist>=3.8",
 ]
+# Remove this group once the generated tape signatures no longer reference PennyLane Classic (#3618).
+typing = [ { include-group = "dev" }, "pennylane==0.45.1" ]
 
 
 [tool.scikit-build]
@@ -219,7 +240,6 @@ version = ">=4.4.1"
 [tool.scikit-build.cmake.define]
 BUILD_MQT_CORE_BINDINGS = "ON"
 BUILD_MQT_CORE_TESTS = "OFF"
-BUILD_MQT_CORE_SHARED_LIBS = "ON"
 CMAKE_UNITY_BUILD = "ON"
 
 [tool.scikit-build.ninja]
@@ -262,6 +282,15 @@ components = [
   "qdmi_Development",
 ]
 
+# Prevent uv sync from reusing a Python 3.15 editable wheel on older
+# interpreters that ignore its .start hook.
+# Remove this override once the minimum scikit-build-core version includes
+# https://github.com/scikit-build/scikit-build-core/pull/1670
+[[tool.scikit-build.overrides]]
+if.python-version = ">=3.15"
+if.state = "editable$"
+wheel.py-api = "cp315"
+
 [[tool.scikit-build.overrides]]
 if.python-version = ">=3.15"
 if.abi-flags = "t"
@@ -298,9 +327,6 @@ cache-keys = [
   { env = "DEPLOY" },
 ]
 
-[tool.uv.sources]
-mqt-core = { workspace = true }
-
 
 [tool.cibuildwheel]
 build = "cp3*"
@@ -308,7 +334,10 @@ skip = [ "*-musllinux_*", "cp314t-*" ]
 archs = "auto64"
 build-frontend = { name = "uv", args = [ "--no-build-isolation-package", "mqt-core" ] }
 config-settings = { "cmake.define.ENABLE_IPO" = "ON" }
-environment = { DEPLOY = "ON" }
+# CMake before 4.6 re-clones FetchContent dependencies when its executable
+# moves between the CPython 3.11 and free-threaded wheel builds.
+environment = { DEPLOY = "ON", CMAKE_EXECUTABLE = "$(uv tool dir --bin)/cmake" }
+before-all = 'uv tool install "cmake>=4.4.1"'
 before-build = 'uv pip install --project "{package}" --group build'
 test-command = "pytest test/python --maxprocesses=4"
 test-groups = [ "test" ]
@@ -330,7 +359,7 @@ select = "*-manylinux_*"
 config-settings = { "cmake.define.MQT_CORE_USE_SDK_MOLD" = "ON" }
 environment = { CC = "clang", CXX = "clang++", PATH = "/opt/clang/bin:$PATH:/root/.local/bin" }
 before-all = [
-  "manylinux-install-clang -v 23.1.7.0 -c 6b24acdb2ce67fc4fc6aa18d1533c6c6398572bb5f3df6aaee9e894252396cd2",
+  "manylinux-install-clang -v 23.1.8.0 -c 0cc3ef87df0328b1d842c72b46a093b99258eff6e7ff90fedbd1998260d7806b",
   "uv tool install ninja",
   "uv tool install 'sccache>=0.10.0'",
 ]
@@ -338,6 +367,7 @@ before-test = "uvx sccache --show-stats"
 # QIR-Runner's Linux wheels require a newer glibc than the manylinux_2_28
 # containers used to build and test MQT Core's broadly compatible wheels.
 test-groups = [ "test-base" ]
+inherit.before-all = "append"
 inherit.config-settings = "append"
 inherit.environment = "append"
 
@@ -356,6 +386,7 @@ test-sources = []
 # Native executables are shared by all interpreters using the same ABI3 wheel.
 select = [ "cp311-*", "cp3??t-*" ]
 test-command = "python scripts/check_wheel_runtime.py"
+test-requires = [ "cmake>=3.28" ]
 test-sources = [ "docs/cpp_api.md", "scripts/check_wheel_runtime.py" ]
 inherit.test-command = "prepend"
 inherit.test-sources = "append"
@@ -446,6 +477,7 @@ extend-ignore-re = [
 MemCpyOptPass = "MemCpyOptPass"
 
 [tool.typos.default.extend-words]
+countr = "countr"  # C++20 std::countr_zero
 wille = "wille"
 braket = "braket"
 mch = "mch"
@@ -483,6 +515,10 @@ addopts = [
 filterwarnings = [
   "error",
   "default:.* is newer than the .*tested:UserWarning",
+  # Catalyst skips measurement transforms under capture (PennyLaneAI/catalyst#3550).
+  "ignore:The following device-preprocessing transforms are currently not supported:UserWarning:catalyst",
+  # Pytest resets Catalyst's filter for unsupported decomposition rules.
+  "ignore:Excluded the .* decomposition rule .* multiple registers yet:Warning:catalyst",
   # Autograd 1.8 uses control flow that Python 3.14 reports while compiling the module.
   "ignore:'return' in a 'finally' block:SyntaxWarning",
 ]
@@ -504,12 +540,12 @@ disable_warnings = [
   "no-sysmon",
 ]
 core = "sysmon"
+patch = [ "subprocess" ]
 
 [tool.coverage.report]
 precision = 1
 exclude_also = [
   "@overload",                 # Overloads are only for static typing
-  '\.\.\.',
   "def __dir__()",             # Ignore __dir__ method that exists mainly for better IDE support
   "if TYPE_CHECKING:",
   "raise AssertionError",

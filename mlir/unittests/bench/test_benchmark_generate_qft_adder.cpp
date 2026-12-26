@@ -37,6 +37,7 @@
 #include <cmath>
 #include <complex>
 #include <cstddef>
+#include <format>
 #include <functional>
 #include <numbers>
 #include <numeric>
@@ -50,7 +51,7 @@ using namespace mlir;
 TEST(GenerateProgramTest, BoundsLargestQuantumQFTAdderPayload) {
   auto program = generate(llvm::cantFail(QFTAdder::create({
       .addend = std::string(QFTAdderOptions::MAX_QUBITS, '+'),
-      .accumulator = std::string(QFTAdderOptions::MAX_QUBITS - 1, '0') + "1",
+      .accumulator = test::alternatingBits(QFTAdderOptions::MAX_QUBITS),
   })));
   ASSERT_TRUE(mlir::succeeded(program));
   EXPECT_LT(program->str().size(), 8192U);
@@ -152,10 +153,10 @@ TEST(GenerateProgramTest, SamplesQFTAdderCarryAndWrap) {
            }) {
         const auto sumWidth =
             width + (overflow == QFTAdderOverflow::Carry ? 1U : 0U);
-        const auto addendBits = dd::intToBinaryString(addend, width);
+        const auto addendBits = std::format("{:0{}b}", addend, width);
         const auto benchmark = llvm::cantFail(QFTAdder::create({
             .addend = addendBits,
-            .accumulator = dd::intToBinaryString(accumulator, width),
+            .accumulator = std::format("{:0{}b}", accumulator, width),
             .method = method,
             .overflow = overflow,
         }));
@@ -163,7 +164,7 @@ TEST(GenerateProgramTest, SamplesQFTAdderCarryAndWrap) {
         const auto total = (addend + accumulator) % (size_t{1} << sumWidth);
         const auto expected =
             (method == QFTAdderMethod::Register ? addendBits : "") +
-            dd::intToBinaryString(total, sumWidth);
+            std::format("{:0{}b}", total, sumWidth);
         EXPECT_EQ(benchmark.expectedResult(), expected);
         auto program = test::generateQCO(benchmark);
         ASSERT_TRUE(mlir::succeeded(program));
@@ -186,7 +187,7 @@ TEST(GenerateProgramTest, PreservesQFTAdderRelativePhases) {
            ++accumulator) {
         const auto benchmark = llvm::cantFail(QFTAdder::create({
             .addend = std::string(width, '+'),
-            .accumulator = dd::intToBinaryString(accumulator, width),
+            .accumulator = std::format("{:0{}b}", accumulator, width),
             .overflow = overflow,
         }));
         SCOPED_TRACE(toInstanceSpecificationJSON(benchmark));

@@ -117,17 +117,16 @@ def test_unitary_x_build_simulate_and_sample() -> None:
     """X on |0>: unitary matrix, simulation to |1>, deterministic sampling."""
     program = _x_program()
     package = DDPackage(1)
-    matrix = program.build_functionality(package)
-    package.dec_ref_mat(matrix)
+    program.build_functionality(package)
 
     zero = package.zero_state(1)
     out = program.simulate(zero, package)
+    package.garbage_collect(force=True)
+    assert np.allclose(zero.get_vector(), [1, 0])
     expected = package.computational_basis_state(1, [True])
     assert np.allclose(out.get_vector(), expected.get_vector())
-    package.dec_ref_vec(out)
-    package.dec_ref_vec(expected)
 
-    assert program.sample(shots=32) == {"1": 32}
+    assert sample(program, shots=32) == {"1": 32}
 
 
 def test_simulate_measure_uses_default_or_explicit_seed() -> None:
@@ -139,15 +138,11 @@ def test_simulate_measure_uses_default_or_explicit_seed() -> None:
     out = program.simulate(zero, package)
     expected = package.computational_basis_state(1, [False])
     assert np.allclose(out.get_vector(), expected.get_vector())
-    package.dec_ref_vec(out)
-    package.dec_ref_vec(expected)
 
     zero = package.zero_state(1)
     out = program.simulate(zero, package, seed=3)
     expected = package.computational_basis_state(1, [False])
     assert np.allclose(out.get_vector(), expected.get_vector())
-    package.dec_ref_vec(out)
-    package.dec_ref_vec(expected)
 
 
 def test_simulate_rejects_state_from_different_package() -> None:
@@ -156,15 +151,11 @@ def test_simulate_rejects_state_from_different_package() -> None:
     source_package = DDPackage(1)
     target_package = DDPackage(1)
     zero = source_package.zero_state(1)
-    target_zero = target_package.zero_state(1)
 
-    with pytest.raises(ValueError, match=r"live reference in dd_package"):
+    with pytest.raises(ValueError, match="different DDPackage"):
         program.simulate(zero, target_package)
-    with pytest.raises(ValueError, match=r"live reference in dd_package"):
+    with pytest.raises(ValueError, match="different DDPackage"):
         program.simulate(zero, target_package, seed=7)
-
-    source_package.dec_ref_vec(zero)
-    target_package.dec_ref_vec(target_zero)
 
 
 @pytest.mark.parametrize(
@@ -224,7 +215,6 @@ cx q[0], q[1];
     package = DDPackage(2)
     matrix = qco.build_functionality(package)
     np.testing.assert_allclose(matrix.get_matrix(2), expected, rtol=0, atol=1e-12)
-    package.dec_ref_mat(matrix)
     assert qc.is_valid
     assert qco.is_valid
 
@@ -316,8 +306,8 @@ def test_compiler_to_sampler_outputs(source: str, expected: set[str]) -> None:
     program = compile_program(source, output=OutputFormat.QCO_OPTIMIZED)
     shots = 256
 
-    counts = program.sample(shots=shots, seed=17)
+    counts = sample(program, shots=shots, seed=17)
 
     assert set(counts) == expected
     assert sum(counts.values()) == shots
-    assert program.sample(shots=shots, seed=17) == counts
+    assert sample(program, shots=shots, seed=17) == counts

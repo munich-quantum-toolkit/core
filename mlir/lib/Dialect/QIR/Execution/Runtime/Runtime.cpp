@@ -12,10 +12,8 @@
 
 #include "dd/DDDefinitions.hpp"
 #include "dd/Node.hpp"
-#include "dd/Operations.hpp"
 #include "dd/Package.hpp"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
-#include "mqt/Dialect/QCO/Utils/DDAdapter.h"
 #include "mqt/Dialect/QIR/Execution/Runtime/QIR.h"
 #include "mqt/Dialect/QIR/QIRDefinitions.h"
 
@@ -40,6 +38,7 @@
 #include <string_view>
 #include <system_error>
 #include <utility>
+#include <variant>
 #include <vector>
 
 using llvm::createStringError;
@@ -237,10 +236,8 @@ auto Runtime::apply(const std::span<const std::complex<dd::fp>> matrix,
 
   const llvm::ArrayRef mappedAddresses(*addresses);
   const auto mappedTargets = mappedAddresses.drop_front(controls.size());
-  const dd::Controls mappedControls(mappedAddresses.begin(),
-                                    mappedTargets.begin());
-  auto gate =
-      mlir::qco::makeGateDD(*qState.dd, matrix, mappedTargets, mappedControls);
+  auto gate = qState.dd->makeControlledGateDD(
+      matrix, mappedTargets, mappedAddresses.take_front(controls.size()));
   if (!gate) {
     return gate.takeError();
   }
@@ -252,7 +249,7 @@ auto Runtime::applyGlobalPhase(dd::fp phase) -> void {
   if (!qState.dd) {
     qState.dd = llvm::cantFail(dd::Package::create(0));
   }
-  qState.edge = dd::applyGlobalPhase(qState.edge, phase, *qState.dd);
+  qState.dd->applyGlobalPhase(qState.edge, phase);
 }
 
 auto Runtime::measure(Qubit* qubit, Result* result) -> Error {
@@ -267,10 +264,12 @@ auto Runtime::measure(Qubit* qubit, Result* result) -> Error {
   if (!value) {
     return value.takeError();
   }
-  if (extractState_) {
-    measuredQubits_.insert(*target);
+  if (extractState_ || deferredOutputs_ != nullptr) {
+    if (extractState_) {
+      measuredQubits_.insert(*target);
+    }
     (*value)->deferredWire = qubitPermutation[*target];
-  } else if (!deferMeasurements_) {
+  } else {
     auto measured = measureQubit(qubitPermutation[*target]);
     if (!measured) {
       return measured.takeError();
@@ -280,10 +279,16 @@ auto Runtime::measure(Qubit* qubit, Result* result) -> Error {
   return Error::success();
 }
 
-Expected<bool> Runtime::measureQubit(dd::Qubit target) {
+Expected<bool> Runtime::measureQubit(dd::Qubit target, const bool reset) {
   if (samplingBranches_ == nullptr ||
       (samplingBranches_->count == 1 &&
        samplingBranches_->position == samplingBranches_->path.size())) {
+    if (reset) {
+      if (auto error = qState.dd->resetQubit(qState.edge, target, mt)) {
+        return error;
+      }
+      return false;
+    }
     auto measured = qState.dd->measureOneCollapsing(qState.edge, target, mt);
     if (!measured) {
       return measured.takeError();
@@ -291,17 +296,37 @@ Expected<bool> Runtime::measureQubit(dd::Qubit target) {
     return *measured == '1';
   }
   auto& branches = *samplingBranches_;
-  const auto [pzero, pone] =
-      dd::Package::determineMeasurementProbabilities(qState.edge, target);
-  const auto sum = pzero + pone;
-  if (std::abs(sum - 1) > 0.001) {
-    return createStringError(std::errc::invalid_argument,
-                             "Numerical instability during measurement");
+  auto probabilities =
+      dd::Package::measurementProbabilities(qState.edge, target);
+  if (!probabilities) {
+    return probabilities.takeError();
   }
+  const auto [pzero, pone] = *probabilities;
+  const auto sum = pzero + pone;
   bool one = false;
   if (branches.position < branches.path.size()) {
     one = branches.path[branches.position];
   } else {
+    if (reset && pzero > 0 && pone > 0) {
+      auto zeroState = qState.edge;
+      auto oneState = qState.edge;
+      qState.dd->incRef(zeroState);
+      qState.dd->incRef(oneState);
+      qState.dd->collapse(zeroState, target, false, pzero,
+                          /*resetToZero=*/true);
+      qState.dd->collapse(oneState, target, true, pone, /*resetToZero=*/true);
+      // Reset outcomes with equal normalized states can keep one population.
+      const bool equal = zeroState.p == oneState.p;
+      qState.dd->decRef(oneState);
+      if (equal) {
+        qState.dd->decRef(qState.edge);
+        qState.edge = zeroState;
+        branches.path.push_back(false);
+        ++branches.position;
+        return false;
+      }
+      qState.dd->decRef(zeroState);
+    }
     const auto zeros =
         std::binomial_distribution<size_t>(branches.count, pzero / sum)(mt);
     const auto ones = branches.count - zeros;
@@ -315,16 +340,14 @@ Expected<bool> Runtime::measureQubit(dd::Qubit target) {
     branches.path.push_back(one);
   }
   ++branches.position;
-  qState.dd->performCollapsingMeasurement(qState.edge, target,
-                                          one ? pone : pzero, !one);
+  qState.dd->collapse(qState.edge, target, one, one ? pone : pzero, reset);
   return one;
 }
 
 auto Runtime::sampleMeasurements(
-    std::span<const uintptr_t> qubits, size_t shots,
-    llvm::function_ref<void(std::string_view)> emit) -> Error {
+    size_t shots, llvm::function_ref<void(std::string_view)> emit) -> Error {
   measurements.clear();
-  if (qubits.empty()) {
+  if (deferredOutputs_->empty()) {
     for (size_t i = 0; i < shots; ++i) {
       emit({});
     }
@@ -332,10 +355,11 @@ auto Runtime::sampleMeasurements(
   }
   const auto width = qState.edge.minWidth();
   llvm::SmallVector<dd::Qubit> positions;
-  positions.reserve(qubits.size());
-  bool ascending = width == qubits.size();
-  for (auto qubit : qubits) {
-    const auto wire = qubitPermutation[qubit];
+  positions.reserve(deferredOutputs_->size());
+  bool ascending = width == deferredOutputs_->size();
+  for (const auto& bit : *deferredOutputs_) {
+    // Static readout records only measured results.
+    const auto wire = std::get<dd::Qubit>(bit);
     ascending = ascending && wire == positions.size();
     positions.push_back(static_cast<dd::Qubit>(width - 1 - wire));
   }
@@ -365,49 +389,10 @@ auto Runtime::reset(std::span<Qubit* const> qubits) -> Error {
   if (!targets) {
     return targets.takeError();
   }
-  std::ranges::transform(*targets, targets->begin(), [&](const auto target) {
-    return qubitPermutation[target];
-  });
-  const auto matrix = mlir::qco::XOp::getUnitaryMatrix();
-  for (const auto target : *targets) {
-    if (samplingBranches_ != nullptr && samplingBranches_->count > 1 &&
-        samplingBranches_->position == samplingBranches_->path.size()) {
-      const auto [pzero, pone] =
-          dd::Package::determineMeasurementProbabilities(qState.edge, target);
-      if (pzero > 0 && pone > 0) {
-        auto zero = qState.edge;
-        auto one = qState.edge;
-        qState.dd->incRef(zero);
-        qState.dd->incRef(one);
-        qState.dd->performCollapsingMeasurement(zero, target, pzero, true);
-        qState.dd->performCollapsingMeasurement(one, target, pone, false);
-        one = qState.dd->applyOperation(
-            llvm::cantFail(
-                mlir::qco::makeGateDD(*qState.dd, matrix, std::array{target})),
-            one);
-        // Reset outcomes with equal normalized states can keep one population.
-        const bool equal = zero.p == one.p;
-        qState.dd->decRef(one);
-        if (equal) {
-          qState.dd->decRef(qState.edge);
-          qState.edge = zero;
-          samplingBranches_->path.push_back(false);
-          ++samplingBranches_->position;
-          continue;
-        }
-        qState.dd->decRef(zero);
-      }
-    }
-    auto measured = measureQubit(target);
-    if (!measured) {
+  for (const auto id : *targets) {
+    if (auto measured = measureQubit(qubitPermutation[id], /*reset=*/true);
+        !measured) {
       return measured.takeError();
-    }
-    if (*measured) {
-      const std::array targetArray{target};
-      qState.edge =
-          qState.dd->applyOperation(llvm::cantFail(mlir::qco::makeGateDD(
-                                        *qState.dd, matrix, targetArray)),
-                                    qState.edge);
     }
   }
   return Error::success();
@@ -466,8 +451,9 @@ auto Runtime::qFree(Qubit* qubit) -> Error {
   // Extraction retains released wires as part of the exported state.
   if (!extractState_) {
     if (id < qState.numQubits) {
-      if (auto error = reset(std::array{qubit})) {
-        return error;
+      if (auto result = measureQubit(qubitPermutation[id], /*reset=*/true);
+          !result) {
+        return result.takeError();
       }
     }
     freeQubits_.push_back(id);
@@ -493,12 +479,12 @@ auto Runtime::rAlloc() -> Expected<Result*> {
   }
   resultMode = ResourceMode::DYNAMIC;
   auto* result = reinterpret_cast<Result*>(currentMaxResultAddress++);
-  rRegister.emplace(result, ResultStruct{.r = false});
+  rRegister.try_emplace(result);
   return result;
 }
 
 auto Runtime::rFree(Result* result) -> Error {
-  if (resultMode != ResourceMode::DYNAMIC || rRegister.erase(result) == 0) {
+  if (resultMode != ResourceMode::DYNAMIC || !rRegister.erase(result)) {
     return createStringError(std::errc::result_out_of_range,
                              "QIR result was not dynamically allocated");
   }
@@ -515,14 +501,14 @@ auto Runtime::deref(Result* result) -> Expected<ResultStruct*> {
     }
     return &resultValues_[id];
   }
+  if (resultMode != ResourceMode::DYNAMIC) {
+    resultMode = ResourceMode::STATIC;
+    return &rRegister[result];
+  }
   auto it = rRegister.find(result);
   if (it == rRegister.end()) {
-    if (resultMode == ResourceMode::DYNAMIC) {
-      return createStringError(std::errc::invalid_argument,
-                               "Result not allocated (not found)");
-    }
-    resultMode = ResourceMode::STATIC;
-    it = rRegister.emplace(result, ResultStruct{.r = false}).first;
+    return createStringError(std::errc::invalid_argument,
+                             "Result not allocated (not found)");
   }
   return &it->second;
 }
@@ -536,8 +522,7 @@ auto Runtime::appendMeasurementBit(const bool result,
     } else {
       deferredOutputs_->emplace_back(result);
     }
-  }
-  if (!extractState_) {
+  } else if (!extractState_) {
     measurements.push_back(result ? '1' : '0');
   }
 }
@@ -562,7 +547,7 @@ auto Runtime::takeState() -> Expected<QState> {
       const auto other = qubitPermutation[q];
       const std::array targets{other, qubitPermutation[other]};
       qState.edge = qState.dd->applyOperation(
-          llvm::cantFail(mlir::qco::makeGateDD(*qState.dd, matrix, targets)),
+          llvm::cantFail(qState.dd->makeGateDD(matrix.entries(), targets)),
           qState.edge);
       std::swap(qubitPermutation[q], qubitPermutation[other]);
     }

@@ -13,10 +13,15 @@
 #include "mqt/Compiler/Programs.h"
 #include "mqt/Compiler/Target.h"
 #include "mqt/Dialect/MQT/IR/MQTAttributes.h"
+#include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/MQT/IR/PayloadVersion.h"
-#include "mqt/Target/QIR/Capabilities.h"
+#include "mqt/Dialect/QIR/QIRDefinitions.h"
+
+#include "ProgramAccess.h"
 
 #include "mlir/IR/BuiltinOps.h"
+#include "mlir/IR/DialectInterface.h"
+#include "mlir/IR/DialectRegistry.h"
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/Pass/AnalysisManager.h"
 #include "mlir/Support/LLVM.h"
@@ -32,8 +37,11 @@
 #include "llvm/Support/VersionTuple.h"
 
 #include <algorithm>
+#include <array>
 #include <cassert>
 #include <cstdint>
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -49,12 +57,25 @@ namespace mlir {
   return value.contains('\0');
 }
 
+static constexpr std::array CONTROL_FLOW_IDS{
+    ProgramCapability::FORWARD_BRANCHING,
+    ProgramCapability::COUNTED_ITERATION,
+    ProgramCapability::CONDITIONAL_LOOP,
+    ProgramCapability::MULTIWAY_BRANCHING,
+    ProgramCapability::CLASSICAL_ASSIGNMENT,
+};
+
+std::vector<ProgramCapability> controlFlowCapabilities() {
+  std::vector<ProgramCapability> capabilities;
+  capabilities.reserve(CONTROL_FLOW_IDS.size());
+  for (auto id : CONTROL_FLOW_IDS) {
+    capabilities.push_back({.id = id.str()});
+  }
+  return capabilities;
+}
+
 bool isControlFlowCapability(const llvm::StringRef id) {
-  return id == ProgramCapability::FORWARD_BRANCHING ||
-         id == ProgramCapability::COUNTED_ITERATION ||
-         id == ProgramCapability::CONDITIONAL_LOOP ||
-         id == ProgramCapability::MULTIWAY_BRANCHING ||
-         id == ProgramCapability::CLASSICAL_ASSIGNMENT;
+  return llvm::is_contained(CONTROL_FLOW_IDS, id);
 }
 
 /// Return the compiler output for a format, if the compiler can emit it.
@@ -122,13 +143,7 @@ PayloadSpecification::forProgramFormat(ProgramFormat format,
             .profile = "",
             .encoding = encoding,
         },
-        {
-            {.id = ProgramCapability::FORWARD_BRANCHING.str()},
-            {.id = ProgramCapability::COUNTED_ITERATION.str()},
-            {.id = ProgramCapability::CONDITIONAL_LOOP.str()},
-            {.id = ProgramCapability::MULTIWAY_BRANCHING.str()},
-            {.id = ProgramCapability::CLASSICAL_ASSIGNMENT.str()},
-        });
+        controlFlowCapabilities());
   case ProgramFormat::IQMJSON:
     return create({.id = mqt::IQM_JSON_FORMAT_ID.str(), .encoding = encoding});
   case ProgramFormat::QIRBase:
@@ -139,14 +154,17 @@ PayloadSpecification::forProgramFormat(ProgramFormat format,
         .encoding = encoding,
     });
   case ProgramFormat::QIRAdaptive: {
+    // Multiway branching comes from the QIR multiple_target_branching flag.
     std::vector<ProgramCapability> capabilities{
         {.id = ProgramCapability::FORWARD_BRANCHING.str()},
         {.id = ProgramCapability::COUNTED_ITERATION.str()},
         {.id = ProgramCapability::CONDITIONAL_LOOP.str()},
         {.id = ProgramCapability::CLASSICAL_ASSIGNMENT.str()},
     };
-    for (const auto& [flag, id] : qir::OPTIONAL_CAPABILITIES) {
-      capabilities.push_back({.id = id});
+    for (const auto& flag : ::qir::MODULE_FLAGS) {
+      if (!flag.capability.empty()) {
+        capabilities.push_back({.id = flag.capability.str()});
+      }
     }
     return PayloadSpecification::create(
         {
@@ -400,17 +418,67 @@ PayloadSpecification::materialize(MLIRContext& context) const {
 
 TargetEnvironment::TargetEnvironment(const CompilerTarget& target,
                                      PayloadSpecification payload)
-    : target_(target), payloadSpecification_(std::move(payload)) {}
+    : storage_(std::make_shared<const Storage>(target, std::move(payload))) {}
 
-llvm::Expected<TargetEnvironment>
-TargetEnvironment::create(const mqt::TargetEnvAttr attribute) {
-  if (!attribute) {
-    return llvm::createStringError(llvm::errc::invalid_argument,
-                                   "Target environment must not be null");
+// Program copies share attributes. Keep only weak references to live devices.
+class TargetAttributeCache final
+    : public DialectInterface::Base<TargetAttributeCache> {
+public:
+  explicit TargetAttributeCache(Dialect* dialect) : Base(dialect) {}
+
+  mqt::CompilationTargetAttr materialize(const CompilerTarget& target) {
+    {
+      const std::scoped_lock lock(mutex_);
+      for (const auto& [snapshot, attribute] : entries_) {
+        if (snapshot.lock() == target.storage_) {
+          return attribute;
+        }
+      }
+    }
+    auto attribute = target.buildAttribute(*getContext());
+    const std::scoped_lock lock(mutex_);
+    llvm::erase_if(entries_, [&](const Entry& entry) {
+      auto snapshot = entry.snapshot.lock();
+      return !snapshot || snapshot == target.storage_;
+    });
+    entries_.emplace_back(target.storage_, attribute);
+    return attribute;
   }
-  auto target = CompilerTarget::create(attribute.getRoutingTarget()
-                                           ? attribute.getRoutingTarget()
-                                           : attribute.getCompilationTarget());
+
+  std::optional<CompilerTarget> lookup(mqt::CompilationTargetAttr attribute) {
+    const std::scoped_lock lock(mutex_);
+    for (const auto& [snapshot, cached] : entries_) {
+      if (cached == attribute) {
+        if (auto storage = snapshot.lock()) {
+          return CompilerTarget(std::move(storage));
+        }
+      }
+    }
+    return std::nullopt;
+  }
+
+private:
+  struct Entry {
+    std::weak_ptr<const CompilerTarget::Storage> snapshot;
+    mqt::CompilationTargetAttr attribute;
+  };
+  std::mutex mutex_;
+  SmallVector<Entry, 2> entries_;
+};
+
+void registerTargetAttributeCache(DialectRegistry& registry) {
+  registry.addExtension(+[](MLIRContext*, mqt::MQTDialect* dialect) {
+    dialect->addInterfaces<TargetAttributeCache>();
+  });
+}
+
+static llvm::Expected<TargetEnvironment>
+readEnvironment(mqt::TargetEnvAttr attribute, TargetAttributeCache* cache) {
+  auto effective = attribute.getRoutingTarget()
+                       ? attribute.getRoutingTarget()
+                       : attribute.getCompilationTarget();
+  auto cached = cache != nullptr ? cache->lookup(effective) : std::nullopt;
+  auto target = cached ? *cached : CompilerTarget::create(effective);
   if (!target) {
     return target.takeError();
   }
@@ -422,30 +490,29 @@ TargetEnvironment::create(const mqt::TargetEnvAttr attribute) {
   return TargetEnvironment(*target, std::move(*payload));
 }
 
-const CompilerTarget& TargetEnvironment::target() const noexcept {
-  return target_;
-}
-
-const PayloadSpecification&
-TargetEnvironment::payloadSpecification() const noexcept {
-  return payloadSpecification_;
-}
-
 bool TargetEnvironment::supportsIndexedQubits() const noexcept {
-  return payloadSpecification_.compilerOutput() == ProgramFormat::QIRAdaptive &&
-         target_.connectivityKind() ==
+  return payloadSpecification().compilerOutput() ==
+             ProgramFormat::QIRAdaptive &&
+         target().connectivityKind() ==
              CompilerTarget::Connectivity::Kind::AllToAll &&
-         target_.supportsIndexedSynthesis();
+         target().supportsIndexedSynthesis();
 }
 
 bool TargetEnvironment::dropsGlobalPhases() const {
-  return payloadSpecification_.compilerOutput() == ProgramFormat::IQMJSON ||
-         !target_.supportsOperation("gphase", 0, 1);
+  return payloadSpecification().compilerOutput() == ProgramFormat::IQMJSON ||
+         !target().supportsOperation("gphase", 0, 1);
+}
+
+mqt::CompilationTargetAttr
+CompilerTarget::materialize(MLIRContext& context) const {
+  auto* cache = context.getOrLoadDialect<mqt::MQTDialect>()
+                    ->getRegisteredInterface<TargetAttributeCache>();
+  return cache != nullptr ? cache->materialize(*this) : buildAttribute(context);
 }
 
 mqt::TargetEnvAttr TargetEnvironment::materialize(MLIRContext& context) const {
-  return mqt::TargetEnvAttr::get(&context, target_.materialize(context),
-                                 payloadSpecification_.materialize(context));
+  return mqt::TargetEnvAttr::get(&context, target().materialize(context),
+                                 payloadSpecification().materialize(context));
 }
 
 void attachTargetEnvironment(ModuleOp moduleOp,
@@ -459,14 +526,6 @@ TargetEnvironmentAnalysis::TargetEnvironmentAnalysis(Operation* operation)
       attribute_(moduleOp_->getAttrOfType<mqt::TargetEnvAttr>(
           mqt::TargetEnvAttr::name)) {}
 
-void TargetEnvironmentAnalysis::initialize(
-    const TargetEnvironment& environment) {
-  attachTargetEnvironment(moduleOp_, environment);
-  attribute_ = moduleOp_->getAttr(mqt::TargetEnvAttr::name);
-  environment_ = environment;
-  error_.clear();
-}
-
 void TargetEnvironmentAnalysis::resolve() const {
   if (environment_ || !error_.empty()) {
     return;
@@ -475,8 +534,9 @@ void TargetEnvironmentAnalysis::resolve() const {
     error_ = "module does not contain mqt.target_env";
     return;
   }
-  auto environment =
-      TargetEnvironment::create(llvm::cast<mqt::TargetEnvAttr>(attribute_));
+  auto environment = readEnvironment(
+      llvm::cast<mqt::TargetEnvAttr>(attribute_),
+      attribute_.getDialect().getRegisteredInterface<TargetAttributeCache>());
   if (!environment) {
     error_ = llvm::toString(environment.takeError());
     return;
@@ -494,6 +554,14 @@ TargetEnvironmentAnalysis::environment() const noexcept {
   resolve();
   assert(environment_.has_value());
   return *environment_;
+}
+
+const CompilerTarget* TargetEnvironmentAnalysis::requireTarget() {
+  if (!*this) {
+    moduleOp_.emitError() << "expected a valid mqt.target_env: " << error();
+    return nullptr;
+  }
+  return &environment().target();
 }
 
 llvm::StringRef TargetEnvironmentAnalysis::error() const noexcept {

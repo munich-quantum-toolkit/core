@@ -16,17 +16,15 @@
 #include "llvm/Support/raw_ostream.h"
 
 #include <array>
+#include <compare>
 #include <complex>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
-#include <map>
+#include <limits>
 #include <numbers>
-#include <set>
 #include <string>
 #include <type_traits>
-#include <unordered_map>
-#include <utility>
 #include <vector>
 
 namespace dd {
@@ -67,37 +65,12 @@ struct Control {
         << (type == Type::Pos ? "Pos" : "Neg") << "\")";
     return result;
   }
+
+  auto operator<=>(const Control&) const = default;
 };
 
-inline bool operator<(const Control& lhs, const Control& rhs) {
-  return lhs.qubit < rhs.qubit ||
-         (lhs.qubit == rhs.qubit && lhs.type < rhs.type);
-}
-
-inline bool operator==(const Control& lhs, const Control& rhs) {
-  return lhs.qubit == rhs.qubit && lhs.type == rhs.type;
-}
-
-/// Compare controls by qubit index.
-struct CompareControl {
-  using is_transparent [[maybe_unused]] = void;
-
-  bool operator()(const Control& lhs, const Control& rhs) const {
-    return lhs < rhs;
-  }
-  bool operator()(const Qubit lhs, const Control& rhs) const {
-    return lhs < rhs.qubit;
-  }
-  bool operator()(const Control& lhs, const Qubit rhs) const {
-    return lhs.qubit < rhs;
-  }
-};
-
-/// Controls sorted by qubit index and polarity.
-using Controls = std::set<Control, CompareControl>;
-
-/// Map program qubit indices to physical qubit indices.
-using Permutation = std::map<Qubit, Qubit>;
+/// Control qubits and their polarities, in any order.
+using Controls = std::vector<Control>;
 
 /// Floating point type to use for computations
 ///
@@ -132,52 +105,11 @@ combineHash(const std::size_t lhs, const std::size_t rhs) noexcept {
   return lhs ^ (rhs + 0x9e3779b97f4a7c15ULL + (lhs << 6U) + (lhs >> 2U));
 }
 
-/// Add an integer to a hash.
-constexpr void hashCombine(std::size_t& hash, const std::size_t with) noexcept {
-  hash = combineHash(hash, with);
-}
-
 static constexpr std::uint64_t SERIALIZATION_VERSION = 1;
 
-struct PairHash {
-  std::size_t
-  operator()(const std::pair<std::size_t, std::size_t>& p) const noexcept {
-    return combineHash(p.first, p.second);
-  }
-};
-
 using CVec = std::vector<std::complex<fp>>;
-using SparseCVec = std::unordered_map<std::size_t, std::complex<fp>>;
-using SparsePVec = std::unordered_map<std::size_t, fp>;
-using SparsePVecStrKeys = std::unordered_map<std::string, fp>;
-using CMat = std::vector<CVec>;
-using SparseCMat = std::unordered_map<std::pair<std::size_t, std::size_t>,
-                                      std::complex<fp>, PairHash>;
 
 using GateMatrix = std::array<std::complex<fp>, NEDGE>;
-using TwoQubitGateMatrix =
-    std::array<std::array<std::complex<fp>, NEDGE>, NEDGE>;
-/// Dimension of a three-qubit gate matrix (`2^3`).
-static constexpr std::uint8_t THREE_QUBIT_GATE_DIM = 8;
-using ThreeQubitGateMatrix =
-    std::array<std::array<std::complex<fp>, THREE_QUBIT_GATE_DIM>,
-               THREE_QUBIT_GATE_DIM>;
-
-/// Converts a decimal number to a binary string (big endian)
-///
-/// @param value The decimal number to convert
-/// @param nbits The number of bits to use for the binary representation
-/// @return The binary representation of the decimal number
-[[nodiscard, maybe_unused]] static std::string
-intToBinaryString(const std::size_t value, const std::size_t nbits) {
-  std::string binary(nbits, '0');
-  for (std::size_t j = 0; j < nbits; ++j) {
-    if ((value & (1ULL << j)) != 0U) {
-      binary[nbits - 1 - j] = '1';
-    }
-  }
-  return binary;
-}
 
 /// 64bit mixing hash (from MurmurHash3)
 ///
@@ -218,7 +150,10 @@ concept IsMatrix = std::is_same_v<T, mNode>;
 
 template <> struct std::hash<dd::Control> {
   std::size_t operator()(const dd::Control& control) const noexcept {
-    return std::hash<dd::Qubit>{}(control.qubit) ^
-           std::hash<dd::Control::Type>{}(control.type);
+    // A positive control compares equal to its integer index in Python.
+    constexpr auto offset =
+        std::size_t{1} + std::numeric_limits<dd::Qubit>::max();
+    return control.qubit +
+           (control.type == dd::Control::Type::Neg ? offset : 0);
   }
 };

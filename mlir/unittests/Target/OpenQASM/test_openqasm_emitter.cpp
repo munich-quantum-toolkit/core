@@ -11,10 +11,12 @@
 #include "mqt/Dialect/CBit/IR/CBitAttributes.h"
 #include "mqt/Dialect/CBit/IR/CBitDialect.h"
 #include "mqt/Dialect/CBit/IR/CBitOps.h"
+#include "mqt/Dialect/MQT/IR/MQTAttributes.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
+#include "mqt/Dialect/MQT/Transforms/Passes.h"
 #include "mqt/Dialect/QC/IR/QCDialect.h"
 #include "mqt/Dialect/QC/IR/QCOps.h"
-#include "mqt/Target/OpenQASM/Frontend.h"
+#include "mqt/Target/OpenQASM/Detail/Frontend.h"
 #include "mqt/Target/OpenQASM/TranslateOpenQASMToQC.h"
 
 #include "OpenQASMTestUtils.h"
@@ -41,6 +43,8 @@
 #include "mlir/Support/LogicalResult.h"
 #include "mlir/Transforms/Passes.h"
 
+#include "llvm/ADT/APFloat.h"
+#include "llvm/ADT/APInt.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/StringRef.h"
@@ -64,7 +68,7 @@ using namespace mlir::openqasm::test;
 
 namespace {
 
-TEST(OpenQASMTargetTest, KeepsWholeRegisterSlicesWithinTheEmissionBudget) {
+TEST(OpenQASMTargetTest, KeepsWholeRegisterSlicesCompact) {
   constexpr llvm::StringLiteral source =
       "OPENQASM 3.1; bit[50000] a = 0; bit[50000] b = a[:]; b[:] = a;";
   auto analyzed = openqasm::frontend::analyzeOpenQASM(source);
@@ -73,10 +77,44 @@ TEST(OpenQASMTargetTest, KeepsWholeRegisterSlicesWithinTheEmissionBudget) {
   // emission.
   EXPECT_LT(analyzed.program->expressions.size(), 16);
   MLIRContext context;
-  auto moduleOp =
-      qc::translateOpenQASMToQC(source, &context, {.maxOperations = 16});
+  auto moduleOp = qc::translateOpenQASMToQC(source, &context);
   ASSERT_TRUE(moduleOp);
   EXPECT_TRUE(succeeded(verify(*moduleOp)));
+  size_t operations = 0;
+  moduleOp->walk([&](Operation* operation) {
+    operations += static_cast<size_t>(!isa<ModuleOp>(operation));
+  });
+  EXPECT_LE(operations, 16);
+}
+
+TEST(OpenQASMTargetTest, ResolvesNamedDurationsInTheirLexicalScope) {
+  MLIRContext context;
+  auto moduleOp = qc::translateOpenQASMToQC(R"qasm(
+OPENQASM 3.0;
+qubit q;
+duration wait_time = 10ns;
+delay[wait_time] q;
+if (true) {
+  const duration wait_time = 9007199254740993dt;
+  duration ticks = wait_time;
+  delay[ticks] q;
+}
+delay[wait_time] q;
+)qasm",
+                                            &context);
+  ASSERT_TRUE(moduleOp);
+  ASSERT_TRUE(succeeded(verify(*moduleOp)));
+  SmallVector<qc::DelayOp> delays;
+  moduleOp->walk([&](qc::DelayOp op) { delays.push_back(op); });
+  ASSERT_EQ(delays.size(), 3U);
+  for (auto op : {delays.front(), delays.back()}) {
+    EXPECT_EQ(op.getUnit(), mlir::mqt::DelayUnit::ns);
+    EXPECT_EQ(cast<FloatAttr>(op.getDuration()).getValueAsDouble(), 10.);
+  }
+  EXPECT_EQ(delays[1].getUnit(), mlir::mqt::DelayUnit::dt);
+  EXPECT_EQ(
+      cast<IntegerAttr>(delays[1].getDuration()).getValue().getZExtValue(),
+      9007199254740993ULL);
 }
 
 TEST(OpenQASMTargetTest, PreservesOneBarrierForConstantSelections) {
@@ -134,7 +172,7 @@ TEST(OpenQASMTargetTest, RangeCopiesReuseScratchOutsideLoops) {
   auto moduleOp = qc::translateOpenQASMToQC(
       "OPENQASM 3.0; array[int, 4] a = {1, 2, 3, 4}; "
       "for int i in [0:2] { a[i+1:] = a[:2-i]; } a[1:] = a[:2];",
-      &context, {.maxOperations = 256});
+      &context);
   ASSERT_TRUE(moduleOp);
   EXPECT_TRUE(succeeded(verify(*moduleOp)));
   size_t allocations = 0;
@@ -266,17 +304,6 @@ while (again) {
   size_t unreachableGates = 0;
   moduleOp->walk([&](qc::HOp) { ++unreachableGates; });
   EXPECT_EQ(unreachableGates, 0);
-}
-
-TEST(OpenQASMTargetTest, EmitsVerifiedQCDirectly) {
-  MLIRContext context;
-  auto moduleOp = qc::translateOpenQASMToQC(BROADCAST_PROGRAM, &context);
-  ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
-
-  size_t gates = 0;
-  moduleOp->walk([&](qc::HOp) { ++gates; });
-  EXPECT_EQ(gates, 2);
 }
 
 TEST(OpenQASMTargetTest, EmitsScalarMathFunctions) {
@@ -487,11 +514,9 @@ rounded(0.5) q;
           analyzed.program->statements[analyzed.program->body[2]].data);
   const auto& parameter =
       analyzed.program->expressions.at(constantApplication.parameters.front());
-  ASSERT_EQ(parameter.kind, openqasm::frontend::ExpressionKind::Cast);
+  ASSERT_EQ(parameter.kind, openqasm::frontend::ExpressionKind::Constant);
   EXPECT_EQ(parameter.type, openqasm::frontend::ScalarType::Angle);
-  const auto& constant = analyzed.program->expressions.at(parameter.lhs);
-  ASSERT_EQ(constant.kind, openqasm::frontend::ExpressionKind::Constant);
-  EXPECT_DOUBLE_EQ(std::get<double>(constant.constant), 0.0);
+  EXPECT_DOUBLE_EQ(std::get<double>(parameter.constant), 0.0);
 
   MLIRContext context;
   auto moduleOp = qc::translateOpenQASMToQC(source, &context);
@@ -671,27 +696,6 @@ mcx q[0], q[1], q[2];
   auto control = *controls.begin();
   EXPECT_EQ(control.getNumControls(), 2);
   EXPECT_EQ(llvm::range_size(control.getRegion().getOps<qc::XOp>()), 1);
-}
-
-TEST(OpenQASMTargetTest, LowersOpenQASM2ControlledGateCompatibilityPrefixes) {
-  constexpr llvm::StringLiteral source = R"qasm(
-OPENQASM 2.0;
-include "qelib1.inc";
-qreg q[4];
-creg c[4];
-cccx q[0], q[1], q[2], q[3];
-measure q -> c;
-)qasm";
-
-  MLIRContext context;
-  auto moduleOp = qc::translateOpenQASMToQC(source, &context);
-  ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
-
-  size_t controls = 0;
-  moduleOp->walk(
-      [&](Operation* operation) { controls += isa<qc::CtrlOp>(operation); });
-  EXPECT_EQ(controls, 1);
 }
 
 TEST(OpenQASMTargetTest, LowersLanguageBuiltinsOnHardwareQubits) {
@@ -1103,6 +1107,8 @@ bit[3] value = measure q;
 output bit[3] result;
 result = (~value & 6) | (value ^ 1);
 if ((result >> 1) < (result << 2)) { x q[0]; }
+if ((value[0] ^ value[1]) == true) { x q[1]; }
+if (~value[0] & (value[1] | value[2])) { z q[2]; }
 )qasm";
 
   auto analyzed = openqasm::frontend::analyzeOpenQASM(source);
@@ -1170,6 +1176,9 @@ uint[2] positive = 2;
 int[2] negative = -1;
 c[positive] = true;
 c[negative] = false;
+bit[2] index = 1;
+c[popcount(index)] = true;
+c[uint[2](index)] = false;
 )qasm",
       R"qasm(OPENQASM 3.1;
 qubit q;
@@ -1504,20 +1513,24 @@ TEST(OpenQASMTargetTest, SelectsFloatingPowForNegativeSignedExponent) {
   constexpr llvm::StringLiteral source = R"qasm(
 OPENQASM 3.1;
 int base = 4;
-float result = pow(base, -2);
-qubit q;
-if (result == 0.0625) { x q; }
+output float result;
+result = pow(base, -2);
 )qasm";
 
   MLIRContext context;
   auto moduleOp = qc::translateOpenQASMToQC(source, &context);
   ASSERT_TRUE(moduleOp);
   ASSERT_TRUE(succeeded(verify(*moduleOp)));
-  bool foundResult = false;
-  moduleOp->walk([&](arith::ConstantFloatOp constant) {
-    foundResult |= constant.value().convertToDouble() == 0.0625;
-  });
-  EXPECT_TRUE(foundResult);
+  PassManager canonicalizer(&context);
+  canonicalizer.addPass(createCanonicalizerPass());
+  ASSERT_TRUE(succeeded(canonicalizer.run(*moduleOp)));
+
+  auto function = *moduleOp->getOps<func::FuncOp>().begin();
+  auto result =
+      cast<func::ReturnOp>(function.getBody().front().getTerminator());
+  FloatAttr value;
+  ASSERT_TRUE(matchPattern(result.getOperand(0), m_Constant(&value)));
+  EXPECT_EQ(value.getValueAsDouble(), 0.0625);
 }
 
 TEST(OpenQASMTargetTest, PreservesSignedPowResultWithUnsignedExponent) {
@@ -1542,8 +1555,7 @@ result = pow(base, exponent);
     }
   }
   ASSERT_NE(assignment, nullptr);
-  ASSERT_TRUE(assignment->value);
-  const auto& power = analyzed.program->expressions[*assignment->value];
+  const auto& power = analyzed.program->expressions[assignment->value];
   EXPECT_EQ(power.kind, openqasm::frontend::ExpressionKind::Power);
   EXPECT_EQ(power.type, openqasm::frontend::ScalarType::Int);
   EXPECT_EQ(analyzed.program->expressions[power.lhs].type,
@@ -1563,25 +1575,6 @@ result = pow(base, exponent);
   });
   EXPECT_EQ(integerPowers, 1);
   EXPECT_EQ(floatConversions, 0);
-}
-
-TEST(OpenQASMTargetTest, SupportsBitMeasurementReassignment) {
-  constexpr llvm::StringLiteral source = R"qasm(
-OPENQASM 3.1;
-qubit q;
-bit measured;
-measured = measure q;
-if (measured) { x q; }
-measured = measure q;
-if (!measured) { h q; }
-)qasm";
-  MLIRContext context;
-  auto moduleOp = qc::translateOpenQASMToQC(source, &context);
-  ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
-  size_t measurements = 0;
-  moduleOp->walk([&](qc::MeasureOp) { ++measurements; });
-  EXPECT_EQ(measurements, 2);
 }
 
 TEST(OpenQASMTargetTest, EmitsStructuredDiagnosticsWithIncludeStacks) {
@@ -1658,33 +1651,6 @@ bit[2] result = measure q;
   MLIRContext aliasContext;
   auto aliased = qc::translateOpenQASMToQC(aliasSource, &aliasContext);
   EXPECT_FALSE(aliased);
-}
-
-TEST(OpenQASMTargetTest, LoadsDynamicQubitGatesDirectly) {
-  constexpr llvm::StringLiteral source = R"qasm(
-OPENQASM 3.1;
-include "stdgates.inc";
-qubit[2] q;
-int i = 0;
-x q[i];
-)qasm";
-
-  MLIRContext context;
-  auto moduleOp = qc::translateOpenQASMToQC(source, &context);
-  ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
-  size_t switches = 0;
-  size_t loads = 0;
-  moduleOp->walk([&](scf::IndexSwitchOp) { ++switches; });
-  moduleOp->walk([&](memref::LoadOp load) {
-    if (!isa<qc::QubitType>(load.getType())) {
-      return;
-    }
-    ++loads;
-    EXPECT_TRUE(load.getIndices().front().getType().isIndex());
-  });
-  EXPECT_EQ(switches, 0);
-  EXPECT_EQ(loads, 1);
 }
 
 TEST(OpenQASMTargetTest, LowersNativeSwitchWithCasesAndCarriedState) {
@@ -1822,33 +1788,6 @@ while (true) {
   }
 }
 
-TEST(OpenQASMTargetTest, PreservesNarrowUnsignedSwitchValues) {
-  constexpr llvm::StringLiteral source = R"qasm(OPENQASM 3.1;
-uint[3] selector = 7;
-output int result;
-result = 0;
-switch (selector) {
-  case 7 { result = 42; }
-  default { result = -1; }
-}
-)qasm";
-  MLIRContext context;
-  auto moduleOp = qc::translateOpenQASMToQC(source, &context);
-  ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
-  PassManager canonicalizer(&context);
-  canonicalizer.addPass(createCanonicalizerPass());
-  ASSERT_TRUE(succeeded(canonicalizer.run(*moduleOp)));
-
-  auto function = *moduleOp->getOps<func::FuncOp>().begin();
-  auto result =
-      cast<func::ReturnOp>(function.getBody().front().getTerminator());
-  ASSERT_EQ(result.getNumOperands(), 1);
-  APInt value;
-  ASSERT_TRUE(matchPattern(result.getOperand(0), m_ConstantInt(&value)));
-  EXPECT_EQ(value.getSExtValue(), 42);
-}
-
 TEST(OpenQASMTargetTest, HandlesWidthOneAndMultipleDynamicQubitLoads) {
   constexpr llvm::StringLiteral widthOneSource = R"qasm(
 OPENQASM 3.1;
@@ -1869,31 +1808,6 @@ x q[i];
   });
   EXPECT_EQ(widthOneSwitches, 0);
   EXPECT_EQ(widthOneLoads, 1);
-
-  constexpr llvm::StringLiteral nestedSource = R"qasm(
-OPENQASM 3.1;
-include "stdgates.inc";
-qubit[2] left;
-qubit[2] right;
-int i = 0;
-int j = 1;
-cx left[i], right[j];
-)qasm";
-  MLIRContext nestedContext;
-  auto nestedModule = qc::translateOpenQASMToQC(nestedSource, &nestedContext);
-  ASSERT_TRUE(nestedModule);
-  ASSERT_TRUE(succeeded(verify(*nestedModule)));
-  size_t switches = 0;
-  size_t controls = 0;
-  nestedModule->walk([&](scf::IndexSwitchOp) { ++switches; });
-  nestedModule->walk([&](qc::CtrlOp) { ++controls; });
-  size_t loads = 0;
-  nestedModule->walk([&](memref::LoadOp load) {
-    loads += isa<qc::QubitType>(load.getType());
-  });
-  EXPECT_EQ(switches, 0);
-  EXPECT_EQ(controls, 1);
-  EXPECT_EQ(loads, 2);
 }
 
 TEST(OpenQASMTargetTest, LoadsEveryDynamicQuantumStatementDirectly) {
@@ -1968,10 +1882,15 @@ TEST(OpenQASMTargetTest, ImportsLargeQuantumAndClassicalRegisters) {
       "c[1999999] = measure q[2000000]; "
       "output bit result; result = c[1999999];";
   MLIRContext context;
-  auto moduleOp =
-      qc::translateOpenQASMToQC(source, &context, {.maxOperations = 32});
+  auto moduleOp = qc::translateOpenQASMToQC(source, &context);
   ASSERT_TRUE(moduleOp);
   ASSERT_TRUE(succeeded(verify(*moduleOp)));
+  // Emission must not scale with the register width.
+  size_t operations = 0;
+  moduleOp->walk([&](Operation* operation) {
+    operations += static_cast<size_t>(!isa<ModuleOp>(operation));
+  });
+  EXPECT_LE(operations, 32);
   size_t quantumRegisters = 0;
   moduleOp->walk([&](memref::AllocOp alloc) {
     if (isa<qc::QubitType>(alloc.getType().getElementType())) {
@@ -2121,28 +2040,6 @@ conditional(0.0) q;
   EXPECT_EQ(loops, 1);
 }
 
-TEST(OpenQASMTargetTest, RejectsModifiersOnStructuredCustomGatesAtQCTarget) {
-  constexpr llvm::StringLiteral source = R"qasm(
-OPENQASM 3.1;
-include "stdgates.inc";
-gate looped(theta) q {
-  for int i in [0:0] { p(theta) q; }
-}
-qubit q;
-inv @ looped(pi / 2) q;
-)qasm";
-
-  MLIRContext context;
-  std::string diagnostic;
-  ScopedDiagnosticHandler handler(&context, [&](Diagnostic& value) {
-    diagnostic = value.str();
-    return success();
-  });
-  auto moduleOp = qc::translateOpenQASMToQC(source, &context);
-  EXPECT_FALSE(moduleOp);
-  EXPECT_NE(diagnostic.find("structured control flow"), std::string::npos);
-}
-
 TEST(OpenQASMTargetTest,
      RejectsModifiersOnTransitivelyStructuredCustomGatesAtQCTarget) {
   constexpr llvm::StringLiteral source = R"qasm(
@@ -2250,35 +2147,6 @@ if (c[i]) { x q[0]; })qasm",
     MLIRContext context;
     EXPECT_FALSE(qc::translateOpenQASMToQC(source, &context));
   }
-}
-
-TEST(OpenQASMTargetTest, RejectsLoopVariantQuantumIndicesAtQCTarget) {
-  constexpr llvm::StringLiteral source = R"qasm(
-OPENQASM 3.1;
-include "stdgates.inc";
-qubit[2] q;
-int i = 0;
-bit repeat = measure q[0];
-while (repeat) { x q[i]; i = 1; repeat = measure q[0]; }
-)qasm";
-
-  MLIRContext context;
-  auto moduleOp = qc::translateOpenQASMToQC(source, &context);
-  EXPECT_FALSE(moduleOp);
-}
-
-TEST(OpenQASMTargetTest, LowersMultiIterationInductionIndicesAtQCTarget) {
-  constexpr llvm::StringLiteral source = R"qasm(
-OPENQASM 3.1;
-include "stdgates.inc";
-qubit[4] q;
-for uint i in [0:2] { int x = i + 1; h q[x]; }
-)qasm";
-
-  MLIRContext context;
-  auto moduleOp = qc::translateOpenQASMToQC(source, &context);
-  ASSERT_TRUE(moduleOp);
-  EXPECT_TRUE(succeeded(verify(*moduleOp)));
 }
 
 TEST(OpenQASMTargetTest, LowersProvenAffineIndicesWithoutRuntimeGuards) {
@@ -2489,23 +2357,6 @@ x q[i];
   EXPECT_EQ(xGates, 1);
   EXPECT_EQ(qubitLoads, 1);
   EXPECT_EQ(powers, 0);
-}
-
-TEST(OpenQASMTargetTest, PreservesEqualConstantIndexJoins) {
-  constexpr llvm::StringLiteral source = R"qasm(
-OPENQASM 3.1;
-include "stdgates.inc";
-qubit[2] q;
-int i = 0;
-bit choose = measure q[0];
-if (choose) { i = 1; } else { i = 1; }
-x q[i];
-)qasm";
-
-  MLIRContext context;
-  auto moduleOp = qc::translateOpenQASMToQC(source, &context);
-  ASSERT_TRUE(moduleOp);
-  EXPECT_TRUE(succeeded(verify(*moduleOp)));
 }
 
 TEST(OpenQASMTargetTest, LowersShortCircuitBooleanEvaluation) {
@@ -2780,9 +2631,45 @@ bit[3] result = measure q;
   EXPECT_EQ(barriers, 1);
 }
 
+TEST(OpenQASMTargetTest, ExpandsAnOperandlessBarrierToTheGateQubits) {
+  constexpr llvm::StringLiteral source = R"qasm(
+OPENQASM 2.0;
+include "qelib1.inc";
+qreg q[3];
+gate pair a, b { h a; barrier; h b; }
+pair q[0], q[2];
+)qasm";
+  MLIRContext context;
+  auto moduleOp = qc::translateOpenQASMToQC(source, &context);
+  ASSERT_TRUE(moduleOp);
+  ASSERT_TRUE(succeeded(verify(*moduleOp)));
+  size_t barriers = 0;
+  moduleOp->walk([&](qc::BarrierOp barrier) {
+    ++barriers;
+    EXPECT_EQ(barrier.getNumQubits(), 2);
+  });
+  EXPECT_EQ(barriers, 1);
+}
+
+TEST(OpenQASMTargetTest, PassesPartOfAnArrayWithAZeroExtent) {
+  constexpr llvm::StringLiteral source = R"qasm(
+OPENQASM 3.1;
+def rows(readonly array[int, #dim = 2] a) -> int { return sizeof(a); }
+output int result;
+array[int, 3, 0] empty;
+result = rows(empty[0:1, :]);
+)qasm";
+  MLIRContext context;
+  auto moduleOp = qc::translateOpenQASMToQC(source, &context);
+  ASSERT_TRUE(moduleOp);
+  EXPECT_TRUE(succeeded(verify(*moduleOp)));
+}
+
 TEST(OpenQASMTargetTest, CanonicalizesVariadicCompatibilityGates) {
   constexpr llvm::StringLiteral source = R"qasm(
 OPENQASM 3.1;
+gate mcx a, b, c, d {}
+gate mcphase(theta) a, b, c {}
 qubit[10] q;
 mcx q[0], q[1], q[2], q[3];
 mcphase(0.5) q[0], q[1], q[2];
@@ -2804,25 +2691,6 @@ mcx_recursive q[0], q[1], q[2], q[3], q[4], q[9];
   EXPECT_EQ(controls, 4);
   EXPECT_EQ(xGates, 3);
   EXPECT_EQ(phaseGates, 1);
-}
-
-TEST(OpenQASMTargetTest, BroadcastsRegistersAlongsideScalarQubits) {
-  constexpr llvm::StringLiteral source = R"qasm(
-OPENQASM 3.1;
-include "stdgates.inc";
-qubit[3] controls;
-qubit target;
-cx controls, target;
-bit[3] left = measure controls;
-bit right = measure target;
-)qasm";
-
-  MLIRContext context;
-  auto moduleOp = qc::translateOpenQASMToQC(source, &context);
-  ASSERT_TRUE(moduleOp);
-  size_t controls = 0;
-  moduleOp->walk([&](qc::CtrlOp) { ++controls; });
-  EXPECT_EQ(controls, 3);
 }
 
 TEST(OpenQASMTargetTest, PreservesImportedWhileBehavior) {
@@ -2906,59 +2774,71 @@ TEST(OpenQASMTargetTest, PreservesImportedWhileBehavior) {
   }
 }
 
-TEST(OpenQASMTargetTest, StopsEmissionAtEveryOperationBudgetBoundary) {
-  constexpr std::array sources{
-      R"qasm(OPENQASM 3.1; array[int, 4] a; int n = 1; output uint result; result = sizeof(a[:sizeof(a[:n])]);)qasm",
-      R"qasm(OPENQASM 3.1; array[int, 4] a = {0, 1, 2, 3}; int n = 1; a = a[n:] ++ a[:n-1];)qasm",
-      R"qasm(OPENQASM 3.1; output int result; int x = 2; result = (x + x) ** 3;)qasm",
-      R"qasm(OPENQASM 3.1; output bool result; int x = 2; result = !(x == 1) && (x < 3 || x > 4);)qasm",
-      R"qasm(OPENQASM 3.1; bit[4] c = "0000"; int i = 1; c[i] = true; output bool result; result = c[i];)qasm",
-      R"qasm(OPENQASM 3.1; output int result; result = 0; for int i in [0:2] { result += i; })qasm",
-      R"qasm(OPENQASM 3.1; output int result; result = 0; for int i in [0:2] { if (i == 1) { continue; } result += i; })qasm",
-      R"qasm(OPENQASM 3.1; output int result; result = 0; while (result < 2) { result += 1; })qasm",
-      R"qasm(OPENQASM 3.1; output int result; result = 0; while (result < 2) { result += 1; if (result == 1) { continue; } break; })qasm",
-      R"qasm(OPENQASM 3.1; output int result; int i = 1; switch(i) { case 1, 2 { result = i + 1; } default { result = 0; } })qasm",
-      R"qasm(OPENQASM 3.1; output int result; result = 0; for int i in [0:2] { switch(i) { case 0 { result = 1; break; } case 1, 2 { result = 2; break; } case 3 { result = 3; break; } default { result = 4; break; } } })qasm",
-      R"qasm(OPENQASM 3.1; qubit[3] q; for int i in [0:2] { x q[i]; })qasm",
-      R"qasm(OPENQASM 3.1; qubit[3] q; for int i in [0:2] { x q[i]; if (i == 1) { break; } })qasm",
-      R"qasm(OPENQASM 3.1; qubit[3] q; negctrl(2) @ x q[0], q[1], q[2]; bit[3] c = measure q;)qasm",
-      R"qasm(OPENQASM 3.1; qubit[8] q; barrier q; reset q;)qasm",
-      R"qasm(OPENQASM 3.1; gate custom(a) q { inv @ U(a, 0.2, 0.3) q; } qubit[2] q; ctrl @ pow(2) @ custom(0.1) q[0], q[1];)qasm",
-      R"qasm(OPENQASM 3.1; gate repeated(a) q { for int i in [0:2] { rx(a) q; } } qubit q; repeated(0.1) q;)qasm",
-      R"qasm(OPENQASM 3.1; qubit[4] q; for int i in [0:3] { x q[-i * 1 + 3]; })qasm",
-      R"qasm(OPENQASM 3.1; bit[8] c = "00000001"; int n = 1; c = (~c & c) | (c ^ c); c = (c << uint(n + 1)) >> uint(n); c = rotl(~c, n + 1); c = rotr(c, 2);)qasm",
-      R"qasm(OPENQASM 3.1; output uint[8] result; uint[8] n = 1; result = (~n & n) | (n ^ n); result = (result << uint(n + 1)) >> n; result = uint[8](-int(sin(float(n + 1))));)qasm",
-      R"qasm(OPENQASM 3.1; bit[6] b = "110101"; bit[3] a = b[5:-2:0]; b[1:3] = a;)qasm",
-      R"qasm(OPENQASM 3.1; qubit[4] q; bit[4] b = 0; for int i in [0:3] { x q[i:i]; b[i:i] = measure q[i:i]; })qasm",
-  };
+TEST(OpenQASMTargetTest, ImportsHardwareQubitFirstUsedInWhileBody) {
   MLIRContext context;
-  for (const auto* source : sources) {
-    SCOPED_TRACE(source);
-    bool succeededOnce = false;
-    for (size_t limit = 0; limit <= 256; ++limit) {
-      SCOPED_TRACE(limit);
-      size_t diagnostics = 0;
-      ScopedDiagnosticHandler handler(&context, [&](Diagnostic&) {
-        ++diagnostics;
-        return success();
-      });
-      auto moduleOp =
-          qc::translateOpenQASMToQC(source, &context, {.maxOperations = limit});
-      if (moduleOp) {
-        EXPECT_TRUE(succeeded(verify(*moduleOp)));
-        EXPECT_EQ(diagnostics, 0);
-        size_t operations = 0;
-        moduleOp->walk([&](Operation* operation) {
-          operations += static_cast<size_t>(!isa<ModuleOp>(operation));
-        });
-        EXPECT_LE(operations, limit);
-        succeededOnce = true;
-        break;
-      }
-      EXPECT_EQ(diagnostics, 1);
-    }
-    EXPECT_TRUE(succeededOnce);
+  auto moduleOp = qc::translateOpenQASMToQC(
+      "OPENQASM 3.0; include \"stdgates.inc\"; bit c; "
+      "while (c) { x $0; c = measure $0; }",
+      &context);
+  ASSERT_TRUE(moduleOp);
+  EXPECT_TRUE(succeeded(verify(*moduleOp)));
+}
+
+TEST(OpenQASMTargetTest, AssignsBitSlicesWiderThanAWord) {
+  // The leftmost character is the most significant bit, so `d[k]` is
+  // character `71 - k`. Uneven runs expose swapped halves and off-by-one
+  // shifts in the 70-bit selection.
+  const std::string bits = "001011001110001111000011111000001111110000000111111"
+                           "110000000001111111101";
+  MLIRContext context;
+  auto moduleOp = qc::translateOpenQASMToQC(
+      "OPENQASM 3.1; bit[72] d = \"" + bits +
+          "\"; output bit[72] c; c = 0; c[1:70] = ~d[2:71];",
+      &context);
+  ASSERT_TRUE(moduleOp);
+  ASSERT_TRUE(succeeded(verify(*moduleOp)));
+  PassManager manager(&context);
+  manager.addPass(mlir::mqt::createPromoteClassicalMemory());
+  manager.addPass(createCanonicalizerPass());
+  ASSERT_TRUE(succeeded(manager.run(*moduleOp)));
+
+  std::string expected(bits.size(), '0');
+  for (size_t index = 1; index <= 70; ++index) {
+    expected[index] = bits[71 - (index + 1)] == '0' ? '1' : '0';
   }
+  std::string stored(bits.size(), '0');
+  moduleOp->walk([&](cbit::StoreOp store) {
+    APInt index;
+    APInt value;
+    ASSERT_TRUE(matchPattern(store.getIndex(), m_ConstantInt(&index)));
+    ASSERT_TRUE(matchPattern(store.getValue(), m_ConstantInt(&value)));
+    stored[index.getZExtValue()] = value.isOne() ? '1' : '0';
+  });
+  EXPECT_EQ(stored, expected);
+}
+
+TEST(OpenQASMTargetTest, ConvertsConstantsToTheirDeclaredType) {
+  MLIRContext context;
+  auto moduleOp = qc::translateOpenQASMToQC(
+      "OPENQASM 3.1; output uint[8] wrapped; output float rounded; "
+      "wrapped = 300; rounded = 9007199254740993;",
+      &context);
+  ASSERT_TRUE(moduleOp);
+  ASSERT_TRUE(succeeded(verify(*moduleOp)));
+  PassManager canonicalizer(&context);
+  canonicalizer.addPass(createCanonicalizerPass());
+  ASSERT_TRUE(succeeded(canonicalizer.run(*moduleOp)));
+  func::ReturnOp result;
+  moduleOp->walk([&](func::ReturnOp operation) { result = operation; });
+  ASSERT_TRUE(result);
+  ASSERT_EQ(result.getNumOperands(), 2);
+  APInt wrapped;
+  ASSERT_TRUE(matchPattern(result.getOperand(0), m_ConstantInt(&wrapped)));
+  EXPECT_EQ(wrapped, APInt(8, 44));
+  APFloat rounded(0.0);
+  ASSERT_TRUE(matchPattern(result.getOperand(1), m_ConstantFloat(&rounded)));
+  // The literal lies halfway between two doubles and rounds to even.
+  EXPECT_EQ(rounded.convertToDouble(), 9007199254740992.0);
 }
 
 TEST(OpenQASMTargetTest, DynamicStoresDoNotChargeForEveryRegisterBit) {

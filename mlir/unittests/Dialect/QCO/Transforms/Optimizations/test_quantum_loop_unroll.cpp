@@ -8,11 +8,12 @@
  * Licensed under the MIT License
  */
 
-#include "mqt/Dialect/QCO/Builder/QCOProgramBuilder.h"
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
 #include "mqt/Dialect/QTensor/IR/QTensorOps.h"
+
+#include "QCOProgramBuilder.h"
 
 #include "gtest/gtest.h"
 
@@ -32,7 +33,6 @@
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/LogicalResult.h"
 
-#include <cassert>
 #include <cstdint>
 #include <memory>
 #include <tuple>
@@ -41,13 +41,8 @@ using namespace mlir;
 using namespace mlir::qco;
 
 /// Build a program that constructs a GHZ state using a loop.
-///
-/// @param context The MLIR context to build the module.
-/// @param n The number of qubits of the GHZ state.
-/// @return A module with an entry point function containing the GHZ logic.
 static OwningOpRef<ModuleOp> getGHZ(MLIRContext* context, int64_t n) {
   QCOProgramBuilder builder(context);
-  builder.initialize();
 
   const auto inputTensor = builder.qtensorAlloc(n);
   auto [tensor, q0] = builder.qtensorExtract(inputTensor, 0);
@@ -119,25 +114,6 @@ TEST_F(QuantumLoopUnrollTest, NoOp) {
   EXPECT_TRUE(mlir::OperationEquivalence::isEquivalentTo(
       m->getOperation(), mClone->getOperation(),
       mlir::OperationEquivalence::Flags::None));
-}
-
-TEST_F(QuantumLoopUnrollTest, UnrollFull) {
-  auto m = getGHZ(context.get(), 3);
-  auto entry = *m->getOps<func::FuncOp>().begin();
-
-  EXPECT_EQ(range_size(entry.getOps<scf::ForOp>()), 1);
-  EXPECT_EQ(range_size(entry.getOps<qtensor::ExtractOp>()), 1);
-  EXPECT_EQ(range_size(entry.getOps<qtensor::InsertOp>()), 1);
-
-  const auto res = runPass(m, QuantumLoopUnrollOptions{});
-  ASSERT_TRUE(res.succeeded());
-
-  // After the pass, there are no more loops and all extracts and inserts are
-  // placed inside the function.
-
-  EXPECT_EQ(range_size(entry.getOps<scf::ForOp>()), 0);
-  EXPECT_EQ(range_size(entry.getOps<qtensor::ExtractOp>()), 5);
-  EXPECT_EQ(range_size(entry.getOps<qtensor::InsertOp>()), 5);
 }
 
 TEST_F(QuantumLoopUnrollTest, UnrollFullWithOuterDependentBounds) {

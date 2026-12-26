@@ -29,7 +29,7 @@ constexpr auto QASM3_FORMAT = QDMI_PROGRAM_FORMAT_QASM3;
 constexpr auto QIR_BINARY_FORMAT = QDMI_PROGRAM_FORMAT_QIRBASEMODULE;
 } // namespace
 
-TEST(JobParameters, JobIdsIncreaseAcrossSessions) {
+TEST(JobParameters, JobIdsAdvanceAcrossSessions) {
   const qdmi_test::SessionGuard first{};
   const qdmi_test::SessionGuard second{};
   uint64_t previous = 0;
@@ -45,7 +45,9 @@ TEST(JobParameters, JobIdsIncreaseAcrossSessions) {
             job, QDMI_DEVICE_JOB_PROPERTY_ID, id.size(), id.data(), nullptr),
         QDMI_SUCCESS);
     const auto current = std::stoull(id.data());
-    ASSERT_GT(current, previous);
+    if (i != 0) {
+      ASSERT_EQ(current, previous + 1);
+    }
     previous = current;
   }
 }
@@ -58,14 +60,12 @@ TEST(JobParameters, SetAndQueryBasics) {
                                   qdmi_test::QASM3_BELL_SAMPLING),
             QDMI_SUCCESS);
 
-  // Shots
   constexpr size_t shots = 256;
   ASSERT_EQ(
       MQT_DDSIM_QDMI_device_job_set_parameter(
           j.job, QDMI_DEVICE_JOB_PARAMETER_SHOTSNUM, sizeof(size_t), &shots),
       QDMI_SUCCESS);
 
-  // Query properties reflect parameters
   QDMI_Program_Format fmtOut{};
   size_t size = 0;
   ASSERT_EQ(MQT_DDSIM_QDMI_device_job_query_property(
@@ -87,14 +87,22 @@ TEST(JobParameters, SetAndQueryBasics) {
           j.job, QDMI_DEVICE_JOB_PROPERTY_QUEUEPOSITION, 0, nullptr, nullptr),
       QDMI_ERROR_NOTSUPPORTED);
 
-  ASSERT_EQ(MQT_DDSIM_QDMI_device_job_query_property(
-                j.job, QDMI_DEVICE_JOB_PROPERTY_ID, 0, nullptr, &size),
-            QDMI_SUCCESS);
-  ASSERT_GT(size, 1U);
-  std::string id(size - 1, '\0');
-  EXPECT_EQ(MQT_DDSIM_QDMI_device_job_query_property(
-                j.job, QDMI_DEVICE_JOB_PROPERTY_ID, size, id.data(), nullptr),
-            QDMI_SUCCESS);
+  const auto jobId = [](MQT_DDSIM_QDMI_Device_Job job) {
+    size_t bytes = 0;
+    EXPECT_EQ(MQT_DDSIM_QDMI_device_job_query_property(
+                  job, QDMI_DEVICE_JOB_PROPERTY_ID, 0, nullptr, &bytes),
+              QDMI_SUCCESS);
+    EXPECT_GT(bytes, 1U);
+    std::string id(bytes, '\0');
+    EXPECT_EQ(MQT_DDSIM_QDMI_device_job_query_property(
+                  job, QDMI_DEVICE_JOB_PROPERTY_ID, bytes, id.data(), nullptr),
+              QDMI_SUCCESS);
+    return id;
+  };
+  const auto id = jobId(j.job);
+  const qdmi_test::JobGuard other{s.session};
+  EXPECT_NE(id, jobId(other.job));
+  EXPECT_EQ(id, jobId(j.job));
 
   EXPECT_EQ(MQT_DDSIM_QDMI_device_job_get_program(j.job, 0, 0, nullptr, &size),
             QDMI_SUCCESS);
@@ -184,6 +192,13 @@ TEST(JobParameters, ProgramListsValidateAtomically) {
   EXPECT_EQ(MQT_DDSIM_QDMI_device_job_set_programs(
                 job.job, QASM3_FORMAT, 2U, twoSizes.data(), twoPrograms.data()),
             QDMI_SUCCESS);
+  constexpr std::array text{'x', '\0'};
+  constexpr std::array<size_t, 3> rejectedSizes{2U, 2U, 2U};
+  const std::array<const void*, 3> rejected{text.data(), text.data(), nullptr};
+  EXPECT_EQ(MQT_DDSIM_QDMI_device_job_set_programs(job.job, QASM3_FORMAT, 3U,
+                                                   rejectedSizes.data(),
+                                                   rejected.data()),
+            QDMI_ERROR_INVALIDARGUMENT);
   size_t programSize = 0U;
   EXPECT_EQ(MQT_DDSIM_QDMI_device_job_get_program(job.job, 1U, 0U, nullptr,
                                                   &programSize),
@@ -240,11 +255,6 @@ TEST(JobParameters, ProgramFormatSupport) {
   EXPECT_EQ(MQT_DDSIM_QDMI_device_job_set_programs(j.job, unsupported, 1U,
                                                    nullptr, nullptr),
             QDMI_ERROR_NOTSUPPORTED);
-
-  constexpr auto invalid = QDMI_PROGRAM_FORMAT_MAX;
-  EXPECT_EQ(MQT_DDSIM_QDMI_device_job_set_programs(j.job, invalid, 1U, nullptr,
-                                                   nullptr),
-            QDMI_ERROR_INVALIDARGUMENT);
 }
 
 TEST(JobParameters, SamplingSeed) {

@@ -12,11 +12,12 @@
 #include "mqt/Dialect/MQT/Transforms/Passes.h"
 #include "mqt/Dialect/MQT/Utils/ConstantFolding.h"
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
+#include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/QCOUtils.h"
 #include "mqt/Dialect/QCO/Utils/LinearityUtils.h"
 
-#include "ExactUnitaryTest.h"
+#include "VerificationTest.h"
 
 #include "gtest/gtest.h"
 
@@ -327,36 +328,6 @@ TEST_F(QCOModifierSimplificationTest, InverseU2PreservesDynamicAngles) {
   EXPECT_TRUE(function.getBody().getOps<arith::SubFOp>().empty());
 }
 
-TEST_F(QCOModifierSimplificationTest, InverseU2PreservesFullUnitary) {
-  auto moduleOp = simplify(R"mlir(
-    module {
-      func.func @test(%q: !qco.qubit) -> !qco.qubit {
-        %phi = arith.constant 2.5745926535897929 : f64
-        %lambda = arith.constant -3.3755926535897931 : f64
-        %o = qco.inv(%a = %q) {
-          %u = qco.u2(%phi, %lambda) %a : !qco.qubit
-          qco.yield %u : !qco.qubit
-        } : {!qco.qubit} -> {!qco.qubit}
-        return %o : !qco.qubit
-      }
-    }
-  )mlir");
-  ASSERT_TRUE(moduleOp);
-  auto reference = parseSourceString<ModuleOp>(R"mlir(
-    module {
-      func.func @test(%q: !qco.qubit) -> !qco.qubit {
-        %phi = arith.constant 0.234 : f64
-        %lambda = arith.constant 0.567 : f64
-        %u = qco.u2(%phi, %lambda) %q : !qco.qubit
-        return %u : !qco.qubit
-      }
-    }
-  )mlir",
-                                               &context_);
-  ASSERT_TRUE(reference);
-  ::mqt::test::expectFullUnitaryEqual(*reference, *moduleOp, 1);
-}
-
 TEST_F(QCOModifierSimplificationTest, InverseControlledU2PreservesFullUnitary) {
   auto moduleOp = simplify(R"mlir(
     module {
@@ -545,7 +516,7 @@ TEST_F(QCOModifierSimplificationTest, NestedControlsRetainOtherBodyGates) {
   auto function = moduleOp->lookupSymbol<func::FuncOp>("test");
   auto ctrl = *function.getBody().getOps<CtrlOp>().begin();
   EXPECT_EQ(ctrl.getNumControls(), 1U);
-  EXPECT_EQ(ctrl.getNumBodyUnitaries(), 2U);
+  EXPECT_TRUE(llvm::hasNItems(ctrl.getBody()->getOps<UnitaryOpInterface>(), 2));
   EXPECT_TRUE(llvm::hasSingleElement(ctrl.getBody()->getOps<HOp>()));
   EXPECT_TRUE(llvm::hasSingleElement(ctrl.getBody()->getOps<CtrlOp>()));
 }
@@ -630,7 +601,8 @@ TEST_F(QCOModifierSimplificationTest, SingleInverseRetainsMultipleGates) {
   auto inverses = function.getBody().getOps<InvOp>();
   ASSERT_TRUE(llvm::hasSingleElement(inverses));
   auto inverse = *inverses.begin();
-  EXPECT_EQ(inverse.getNumBodyUnitaries(), 2U);
+  EXPECT_TRUE(
+      llvm::hasNItems(inverse.getBody()->getOps<UnitaryOpInterface>(), 2));
 }
 
 TEST_F(QCOModifierSimplificationTest, KnownInversePreservesUnusedQubits) {

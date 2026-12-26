@@ -18,21 +18,20 @@ __lazy_modules__ = {
     "mqt.core.plugins.pennylane.job",
 }
 
-from importlib import import_module
+import sys
+from importlib.util import find_spec
 from typing import TYPE_CHECKING
 
-try:
-    import_module("pennylane")
-except ModuleNotFoundError as error:
-    if error.name != "pennylane":
-        raise
-    HAS_PENNYLANE = False
-else:
-    HAS_PENNYLANE = True
+_HAS_CLASSIC = find_spec("pennylane") is not None
+HAS_PENNYLANE = _HAS_CLASSIC or find_spec("pennylane2") is not None
 
 __all__ = ["HAS_PENNYLANE"]
 
 if TYPE_CHECKING or HAS_PENNYLANE:
+    # Follow the SDK that loaded the plugin. Direct imports keep PennyLane Classic when available.
+    # Remove this switch and the conditional imports when we drop PennyLane Classic (#3618).
+    _USE_PENNYLANE2 = "pennylane2" in sys.modules or not _HAS_CLASSIC
+
     from mqt.core.plugins.pennylane.device import DDSIMDevice, QDMIDevice
     from mqt.core.plugins.pennylane.exceptions import (
         PennyLaneConfigurationError,

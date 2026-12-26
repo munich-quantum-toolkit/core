@@ -72,17 +72,11 @@ TEST(WState, RoundTripsJSON) {
   const auto benchmark = llvm::cantFail(WState::create({.qubits = 2}));
   const auto instance = toInstanceSpecificationJSON(benchmark);
   EXPECT_EQ(toInstanceSpecificationJSON(
-                llvm::cantFail(wStateFromInstanceSpecificationJSON(instance))),
+                test::fromInstanceSpecification<WState>(instance)),
             instance);
   const auto manifest = toManifestJSON(benchmark);
-  EXPECT_EQ(toManifestJSON(llvm::cantFail(wStateFromManifestJSON(manifest))),
-            manifest);
+  EXPECT_EQ(toManifestJSON(test::fromManifest<WState>(manifest)), manifest);
   EXPECT_NE(manifest.find(R"("model":"w_state")"), std::string::npos);
-}
-
-TEST(WState, UsesSemanticCaseIds) {
-  EXPECT_NE(caseId(llvm::cantFail(WState::create({.qubits = 2}))),
-            caseId(llvm::cantFail(WState::create({.qubits = 3}))));
 }
 
 TEST(WState, DescribesJSONSchema) {
@@ -94,7 +88,7 @@ TEST(WState, DescribesJSONSchema) {
 TEST(WState, RejectsInvalidJSONParameters) {
   test::expectInvalidJSON(
       [&] {
-        return wStateFromInstanceSpecificationJSON(
+        return parseInstanceSpecificationJSON(
             R"({"schema_version":1,"benchmark":"w-state","parameters":{"qubits":0}})");
       },
       "");

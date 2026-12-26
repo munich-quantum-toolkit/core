@@ -15,9 +15,6 @@
 // Core. The Array and Tuple declarations support the generic controlled
 // specializations and are distinct from QIR 2.1 resource arrays.
 
-// Instructions to wrap a C++ class with a C interface are taken from
-// https://stackoverflow.com/a/11971205
-
 #pragma once
 
 // NOLINTBEGIN(modernize-use-using)
@@ -113,79 +110,52 @@ void __quantum__rt__qubit_release(Qubit*) MQT_QIR_NOEXCEPT;
 // use an Array of controls and the original gate arguments:
 // a single target directly, otherwise a Tuple of parameters then targets.
 
-#define MQT_QIR_DECLARE_1_0(NAME, SUFFIX, CTL_SUFFIX)                          \
-  void __quantum__qis__##NAME##__##SUFFIX(Qubit*) MQT_QIR_NOEXCEPT;            \
-  void __quantum__qis__c##NAME##__##SUFFIX(Qubit*, Qubit*) MQT_QIR_NOEXCEPT;   \
-  void __quantum__qis__cc##NAME##__##SUFFIX(Qubit*, Qubit*, Qubit*)            \
+#define MQT_QIR_PARAMS_0
+#define MQT_QIR_PARAMS_1 double,
+#define MQT_QIR_PARAMS_2 double, double,
+#define MQT_QIR_PARAMS_3 double, double, double,
+#define MQT_QIR_TARGETS_1 Qubit*
+#define MQT_QIR_TARGETS_2 Qubit*, Qubit*
+#define MQT_QIR_TARGETS_3 Qubit*, Qubit*, Qubit*
+#define MQT_QIR_CTL_ARGS_1_0 Qubit*
+#define MQT_QIR_CTL_ARGS_1_1 Tuple*
+#define MQT_QIR_CTL_ARGS_1_2 Tuple*
+#define MQT_QIR_CTL_ARGS_1_3 Tuple*
+#define MQT_QIR_CTL_ARGS_2_0 Tuple*
+#define MQT_QIR_CTL_ARGS_2_1 Tuple*
+#define MQT_QIR_CTL_ARGS_2_2 Tuple*
+#define MQT_QIR_CTL_ARGS_3_0 Tuple*
+#define MQT_QIR_DECLARE(NAME, SUFFIX, CTL_SUFFIX, PARAMS, TARGETS, CTL_ARGS)   \
+  void __quantum__qis__##NAME##__##SUFFIX(PARAMS TARGETS) MQT_QIR_NOEXCEPT;    \
+  void __quantum__qis__c##NAME##__##SUFFIX(PARAMS Qubit*, TARGETS)             \
       MQT_QIR_NOEXCEPT;                                                        \
-  void __quantum__qis__##NAME##__##CTL_SUFFIX(Array*, Qubit*) MQT_QIR_NOEXCEPT;
-#define MQT_QIR_DECLARE_1_1(NAME, SUFFIX, CTL_SUFFIX)                          \
-  void __quantum__qis__##NAME##__##SUFFIX(double, Qubit*) MQT_QIR_NOEXCEPT;    \
-  void __quantum__qis__c##NAME##__##SUFFIX(double, Qubit*, Qubit*)             \
+  void __quantum__qis__cc##NAME##__##SUFFIX(PARAMS Qubit*, Qubit*, TARGETS)    \
       MQT_QIR_NOEXCEPT;                                                        \
-  void __quantum__qis__cc##NAME##__##SUFFIX(double, Qubit*, Qubit*, Qubit*)    \
-      MQT_QIR_NOEXCEPT;                                                        \
-  void __quantum__qis__##NAME##__##CTL_SUFFIX(Array*, Tuple*) MQT_QIR_NOEXCEPT;
-#define MQT_QIR_DECLARE_1_2(NAME, SUFFIX, CTL_SUFFIX)                          \
-  void __quantum__qis__##NAME##__##SUFFIX(double, double, Qubit*)              \
-      MQT_QIR_NOEXCEPT;                                                        \
-  void __quantum__qis__c##NAME##__##SUFFIX(double, double, Qubit*, Qubit*)     \
-      MQT_QIR_NOEXCEPT;                                                        \
-  void __quantum__qis__cc##NAME##__##SUFFIX(double, double, Qubit*, Qubit*,    \
-                                            Qubit*) MQT_QIR_NOEXCEPT;          \
-  void __quantum__qis__##NAME##__##CTL_SUFFIX(Array*, Tuple*) MQT_QIR_NOEXCEPT;
-#define MQT_QIR_DECLARE_1_3(NAME, SUFFIX, CTL_SUFFIX)                          \
-  void __quantum__qis__##NAME##__##SUFFIX(double, double, double, Qubit*)      \
-      MQT_QIR_NOEXCEPT;                                                        \
-  void __quantum__qis__c##NAME##__##SUFFIX(double, double, double, Qubit*,     \
-                                           Qubit*) MQT_QIR_NOEXCEPT;           \
-  void __quantum__qis__cc##NAME##__##SUFFIX(double, double, double, Qubit*,    \
-                                            Qubit*, Qubit*) MQT_QIR_NOEXCEPT;  \
-  void __quantum__qis__##NAME##__##CTL_SUFFIX(Array*, Tuple*) MQT_QIR_NOEXCEPT;
-#define MQT_QIR_DECLARE_2_0(NAME, SUFFIX, CTL_SUFFIX)                          \
-  void __quantum__qis__##NAME##__##SUFFIX(Qubit*, Qubit*) MQT_QIR_NOEXCEPT;    \
-  void __quantum__qis__c##NAME##__##SUFFIX(Qubit*, Qubit*, Qubit*)             \
-      MQT_QIR_NOEXCEPT;                                                        \
-  void __quantum__qis__cc##NAME##__##SUFFIX(Qubit*, Qubit*, Qubit*, Qubit*)    \
-      MQT_QIR_NOEXCEPT;                                                        \
-  void __quantum__qis__##NAME##__##CTL_SUFFIX(Array*, Tuple*) MQT_QIR_NOEXCEPT;
-#define MQT_QIR_DECLARE_2_1(NAME, SUFFIX, CTL_SUFFIX)                          \
-  void __quantum__qis__##NAME##__##SUFFIX(double, Qubit*, Qubit*)              \
-      MQT_QIR_NOEXCEPT;                                                        \
-  void __quantum__qis__c##NAME##__##SUFFIX(double, Qubit*, Qubit*, Qubit*)     \
-      MQT_QIR_NOEXCEPT;                                                        \
-  void __quantum__qis__cc##NAME##__##SUFFIX(double, Qubit*, Qubit*, Qubit*,    \
-                                            Qubit*) MQT_QIR_NOEXCEPT;          \
-  void __quantum__qis__##NAME##__##CTL_SUFFIX(Array*, Tuple*) MQT_QIR_NOEXCEPT;
-#define MQT_QIR_DECLARE_2_2(NAME, SUFFIX, CTL_SUFFIX)                          \
-  void __quantum__qis__##NAME##__##SUFFIX(double, double, Qubit*, Qubit*)      \
-      MQT_QIR_NOEXCEPT;                                                        \
-  void __quantum__qis__c##NAME##__##SUFFIX(double, double, Qubit*, Qubit*,     \
-                                           Qubit*) MQT_QIR_NOEXCEPT;           \
-  void __quantum__qis__cc##NAME##__##SUFFIX(double, double, Qubit*, Qubit*,    \
-                                            Qubit*, Qubit*) MQT_QIR_NOEXCEPT;  \
-  void __quantum__qis__##NAME##__##CTL_SUFFIX(Array*, Tuple*) MQT_QIR_NOEXCEPT;
-#define MQT_QIR_DECLARE_3_0(NAME, SUFFIX, CTL_SUFFIX)                          \
-  void __quantum__qis__##NAME##__##SUFFIX(Qubit*, Qubit*, Qubit*)              \
-      MQT_QIR_NOEXCEPT;                                                        \
-  void __quantum__qis__c##NAME##__##SUFFIX(Qubit*, Qubit*, Qubit*, Qubit*)     \
-      MQT_QIR_NOEXCEPT;                                                        \
-  void __quantum__qis__cc##NAME##__##SUFFIX(Qubit*, Qubit*, Qubit*, Qubit*,    \
-                                            Qubit*) MQT_QIR_NOEXCEPT;          \
-  void __quantum__qis__##NAME##__##CTL_SUFFIX(Array*, Tuple*) MQT_QIR_NOEXCEPT;
+  void __quantum__qis__##NAME##__##CTL_SUFFIX(Array*, CTL_ARGS)                \
+      MQT_QIR_NOEXCEPT;
 
 #define MQT_GATE(KEY, NAME, GETTER, TARGETS, PARAMS, SUFFIX, CTL_SUFFIX)       \
-  MQT_QIR_DECLARE_##TARGETS##_##PARAMS(NAME, SUFFIX, CTL_SUFFIX)
+  MQT_QIR_DECLARE(NAME, SUFFIX, CTL_SUFFIX, MQT_QIR_PARAMS_##PARAMS,           \
+                  MQT_QIR_TARGETS_##TARGETS,                                   \
+                  MQT_QIR_CTL_ARGS_##TARGETS##_##PARAMS)
 #include "mqt/Conversion/GateTable.def"
 
-#undef MQT_QIR_DECLARE_1_0
-#undef MQT_QIR_DECLARE_1_1
-#undef MQT_QIR_DECLARE_1_2
-#undef MQT_QIR_DECLARE_1_3
-#undef MQT_QIR_DECLARE_2_0
-#undef MQT_QIR_DECLARE_2_1
-#undef MQT_QIR_DECLARE_2_2
-#undef MQT_QIR_DECLARE_3_0
+#undef MQT_QIR_DECLARE
+#undef MQT_QIR_PARAMS_0
+#undef MQT_QIR_PARAMS_1
+#undef MQT_QIR_PARAMS_2
+#undef MQT_QIR_PARAMS_3
+#undef MQT_QIR_TARGETS_1
+#undef MQT_QIR_TARGETS_2
+#undef MQT_QIR_TARGETS_3
+#undef MQT_QIR_CTL_ARGS_1_0
+#undef MQT_QIR_CTL_ARGS_1_1
+#undef MQT_QIR_CTL_ARGS_1_2
+#undef MQT_QIR_CTL_ARGS_1_3
+#undef MQT_QIR_CTL_ARGS_2_0
+#undef MQT_QIR_CTL_ARGS_2_1
+#undef MQT_QIR_CTL_ARGS_2_2
+#undef MQT_QIR_CTL_ARGS_3_0
 
 /// Apply an arbitrary global phase.
 void __quantum__qis__gphase__body(double) MQT_QIR_NOEXCEPT;

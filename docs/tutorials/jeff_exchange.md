@@ -42,7 +42,6 @@ from mqt.core.mlir import (
     build_functionality,
     compile_program,
     sample,
-    submit_program,
 )
 ```
 
@@ -212,15 +211,14 @@ let the compiler select a supported execution format, then submit it through
 QDMI:
 
 ```{code-cell} ipython3
-from mqt.core.qdmi import open_device
+from mqt.core.qdmi.builtin_driver import open_device
 
 device = open_device("mqt.ddsim.default")
 compiled = compile_program(feedback_received, target=device)
-job = submit_program(compiled, target=device, num_shots=64, seed=17)
-assert job.wait()
-assert job.get_counts() == {"0": 64}
+counts = sample(compiled, target=device, shots=64, seed=17)
+assert counts == {"0": 64}
 print("Execution format:", compiled.program_format.name)
-print("Counts:", job.get_counts())
+print("Counts:", counts)
 ```
 
 This completes the path from a serialized program to a device result. Use jeff

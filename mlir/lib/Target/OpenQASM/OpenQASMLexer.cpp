@@ -16,22 +16,20 @@
 
 #include "llvm/ADT/APFloat.h"
 #include "llvm/ADT/APSInt.h"
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallString.h"
+#include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringRef.h"
-#include "llvm/ADT/StringSwitch.h"
 #include "llvm/Support/ConvertUTF.h"
 #include "llvm/Support/Error.h"
 
-#include <cctype>
 #include <charconv>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <iterator>
 #include <optional>
 #include <system_error>
-#include <utility>
 
 #ifdef __APPLE__
 #include <cerrno>
@@ -40,42 +38,8 @@
 
 namespace mlir::openqasm::frontend::detail {
 
-[[nodiscard]] static bool canStartIdentifier(char c) {
-  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
-}
-
 [[nodiscard]] static bool canContinueIdentifier(char c) {
-  return canStartIdentifier(c) || (c >= '0' && c <= '9');
-}
-
-[[nodiscard]] static bool isDigit(char c) { return c >= '0' && c <= '9'; }
-
-[[nodiscard]] static bool isDigitForRadix(const char c, const unsigned radix) {
-  if (c >= '0' && c <= '9') {
-    return std::cmp_less(c - '0', radix);
-  }
-  if (c >= 'a' && c <= 'f') {
-    return std::cmp_less(c - 'a' + 10, radix);
-  }
-  if (c >= 'A' && c <= 'F') {
-    return std::cmp_less(c - 'A' + 10, radix);
-  }
-  return false;
-}
-
-template <class IsDigit>
-[[nodiscard]] static bool hasValidSeparators(const StringRef text,
-                                             IsDigit isValidDigit) {
-  for (size_t index = 0; index < text.size(); ++index) {
-    if (text[index] != '_') {
-      continue;
-    }
-    if (index == 0 || index + 1 == text.size() ||
-        !isValidDigit(text[index - 1]) || !isValidDigit(text[index + 1])) {
-      return false;
-    }
-  }
-  return true;
+  return llvm::isAlnum(c) || c == '_';
 }
 
 namespace {
@@ -102,55 +66,66 @@ decodeCodePoint(const char* position, const char* end) {
 }
 
 [[nodiscard]] static TokenKind keywordKind(StringRef text) {
-  return llvm::StringSwitch<TokenKind>(text)
-      .Case("OPENQASM", TokenKind::OpenQASM)
-      .Case("include", TokenKind::Include)
-      .Case("const", TokenKind::Const)
-      .Case("array", TokenKind::Array)
-      .Case("qubit", TokenKind::Qubit)
-      .Case("qreg", TokenKind::Qreg)
-      .Case("bit", TokenKind::Bit)
-      .Case("creg", TokenKind::CReg)
-      .Case("gate", TokenKind::Gate)
-      .Case("opaque", TokenKind::Opaque)
-      .Case("input", TokenKind::Input)
-      .Case("output", TokenKind::Output)
-      .Case("barrier", TokenKind::Barrier)
-      .Case("reset", TokenKind::Reset)
-      .Case("delay", TokenKind::Delay)
-      .Case("measure", TokenKind::Measure)
-      .Case("if", TokenKind::If)
-      .Case("else", TokenKind::Else)
-      .Case("for", TokenKind::For)
-      .Case("while", TokenKind::While)
-      .Case("break", TokenKind::Break)
-      .Case("continue", TokenKind::Continue)
-      .Case("switch", TokenKind::Switch)
-      .Case("case", TokenKind::Case)
-      .Case("default", TokenKind::Default)
-      .Case("in", TokenKind::In)
-      .Case("gphase", TokenKind::Gphase)
-      .Case("inv", TokenKind::Inv)
-      .Case("pow", TokenKind::Pow)
-      .Case("sizeof", TokenKind::SizeOf)
-      .Case("ctrl", TokenKind::Ctrl)
-      .Case("negctrl", TokenKind::NegCtrl)
-      .Case("int", TokenKind::Int)
-      .Case("uint", TokenKind::Uint)
-      .Case("bool", TokenKind::Bool)
-      .Case("float", TokenKind::Float)
-      .Case("angle", TokenKind::Angle)
-      .Case("duration", TokenKind::Duration)
-      .Case("true", TokenKind::True)
-      .Case("false", TokenKind::False)
-      .Cases({"defcalgrammar", "def", "cal", "defcal"},
-             TokenKind::UnsupportedKeyword)
-      .Cases({"extern", "box", "let"}, TokenKind::UnsupportedKeyword)
-      .Cases({"end", "return"}, TokenKind::UnsupportedKeyword)
-      .Cases({"pragma", "readonly", "mutable"}, TokenKind::UnsupportedKeyword)
-      .Cases({"complex", "void", "stretch"}, TokenKind::UnsupportedKeyword)
-      .Cases({"durationof", "im"}, TokenKind::UnsupportedKeyword)
-      .Default(TokenKind::Identifier);
+  static const DenseMap<StringRef, TokenKind> KEYWORDS{
+      {"OPENQASM", TokenKind::OpenQASM},
+      {"include", TokenKind::Include},
+      {"const", TokenKind::Const},
+      {"array", TokenKind::Array},
+      {"readonly", TokenKind::Readonly},
+      {"mutable", TokenKind::Mutable},
+      {"qubit", TokenKind::Qubit},
+      {"qreg", TokenKind::Qreg},
+      {"bit", TokenKind::Bit},
+      {"creg", TokenKind::CReg},
+      {"gate", TokenKind::Gate},
+      {"opaque", TokenKind::Opaque},
+      {"input", TokenKind::Input},
+      {"output", TokenKind::Output},
+      {"barrier", TokenKind::Barrier},
+      {"reset", TokenKind::Reset},
+      {"delay", TokenKind::Delay},
+      {"measure", TokenKind::Measure},
+      {"if", TokenKind::If},
+      {"else", TokenKind::Else},
+      {"for", TokenKind::For},
+      {"while", TokenKind::While},
+      {"break", TokenKind::Break},
+      {"continue", TokenKind::Continue},
+      {"switch", TokenKind::Switch},
+      {"case", TokenKind::Case},
+      {"default", TokenKind::Default},
+      {"in", TokenKind::In},
+      {"gphase", TokenKind::Gphase},
+      {"inv", TokenKind::Inv},
+      {"pow", TokenKind::Pow},
+      {"sizeof", TokenKind::SizeOf},
+      {"ctrl", TokenKind::Ctrl},
+      {"negctrl", TokenKind::NegCtrl},
+      {"int", TokenKind::Int},
+      {"uint", TokenKind::Uint},
+      {"bool", TokenKind::Bool},
+      {"float", TokenKind::Float},
+      {"angle", TokenKind::Angle},
+      {"duration", TokenKind::Duration},
+      {"true", TokenKind::True},
+      {"false", TokenKind::False},
+      {"def", TokenKind::Def},
+      {"return", TokenKind::Return},
+      {"defcalgrammar", TokenKind::UnsupportedKeyword},
+      {"cal", TokenKind::UnsupportedKeyword},
+      {"defcal", TokenKind::UnsupportedKeyword},
+      {"extern", TokenKind::UnsupportedKeyword},
+      {"box", TokenKind::UnsupportedKeyword},
+      {"let", TokenKind::Let},
+      {"end", TokenKind::UnsupportedKeyword},
+      {"pragma", TokenKind::UnsupportedKeyword},
+      {"complex", TokenKind::UnsupportedKeyword},
+      {"void", TokenKind::UnsupportedKeyword},
+      {"stretch", TokenKind::UnsupportedKeyword},
+      {"durationof", TokenKind::UnsupportedKeyword},
+      {"im", TokenKind::UnsupportedKeyword},
+  };
+  return KEYWORDS.lookup_or(text, TokenKind::Identifier);
 }
 
 std::optional<uint64_t> Token::exactUnsignedValue() const {
@@ -162,9 +137,7 @@ std::optional<uint64_t> Token::exactUnsignedValue() const {
   }
   // Binary128 represents every uint64_t exactly, including integer-valued
   // decimal or scientific literals that lose precision in binary64.
-  llvm::SmallString<32> digits;
-  llvm::copy_if(spelling, std::back_inserter(digits),
-                [](char ch) { return ch != '_'; });
+  const auto digits = withoutDigitSeparators(spelling);
   APFloat number(APFloat::IEEEquad());
   const auto status = llvm::expectedToOptional(
       number.convertFromString(digits, APFloat::rmNearestTiesToEven));
@@ -291,7 +264,7 @@ Token Lexer::lexIdentifierOrKeyword(const char* start) {
 
 /// Convert decimal floating-point digits without separators, correctly
 /// rounded. Return false if `digits` is not a complete decimal literal.
-static bool parseDecimalFloat(llvm::SmallString<32>& digits, double& value) {
+static bool parseDecimalFloat(StringRef digits, double& value) {
 // libc++ never defines __cpp_lib_to_chars and ships floating-point from_chars
 // in its dylib only from LLVM 20 (macOS 26), as its availability macro reports.
 #if (defined(_LIBCPP_VERSION) &&                                               \
@@ -306,19 +279,19 @@ static bool parseDecimalFloat(llvm::SmallString<32>& digits, double& value) {
 #elif defined(__APPLE__)
   // Older macOS targets lack it; strtod_l rounds correctly, too, and a null
   // locale selects the C locale (xlocale(3)).
+  llvm::SmallString<64> terminated(digits);
   errno = 0;
   char* end = nullptr;
-  value = strtod_l(digits.c_str(), &end, nullptr);
+  value = strtod_l(terminated.c_str(), &end, nullptr);
   if (errno != ERANGE) {
-    return end == digits.end();
+    return end == terminated.end();
   }
 #endif
   // APFloat keeps the previous underflow and overflow results.
-  return !StringRef(digits).getAsDouble(value);
+  return !digits.getAsDouble(value);
 }
 
 Token Lexer::lexNumber(const char* start) {
-  const auto isSeparator = [](const char value) { return value == '_'; };
   unsigned radix = 10;
   bool isFloat = false;
   const char* digits = start;
@@ -330,20 +303,20 @@ Token Lexer::lexNumber(const char* start) {
                                              : 16;
     cur += 2;
     digits = cur;
-    while (!atEnd() && ((std::isalnum(static_cast<unsigned char>(*cur)) != 0) ||
-                        isSeparator(*cur))) {
+    while (!atEnd() && (llvm::isAlnum(*cur) || *cur == '_')) {
       ++cur;
     }
   } else {
-    while (!atEnd() && (isDigit(*cur) || isSeparator(*cur))) {
-      ++cur;
-    }
+    const auto consumeDigits = [&] {
+      while (!atEnd() && (llvm::isDigit(*cur) || *cur == '_')) {
+        ++cur;
+      }
+    };
+    consumeDigits();
     if (!atEnd() && *cur == '.') {
       isFloat = true;
       ++cur;
-      while (!atEnd() && (isDigit(*cur) || isSeparator(*cur))) {
-        ++cur;
-      }
+      consumeDigits();
     }
     if (!atEnd() && (*cur == 'e' || *cur == 'E')) {
       isFloat = true;
@@ -351,38 +324,43 @@ Token Lexer::lexNumber(const char* start) {
       if (!atEnd() && (*cur == '+' || *cur == '-')) {
         ++cur;
       }
-      while (!atEnd() && (isDigit(*cur) || isSeparator(*cur))) {
-        ++cur;
-      }
+      consumeDigits();
     }
   }
   Token token;
   token.loc = SMLoc::getFromPointer(start);
   token.spelling = StringRef(start, static_cast<size_t>(cur - start));
-  const StringRef digitText(digits, static_cast<size_t>(cur - digits));
-  llvm::SmallString<32> normalized;
-  bool invalidDigits = digitText.empty();
-  for (const char value : digitText) {
-    if (!isSeparator(value)) {
-      normalized.push_back(value);
-      invalidDigits |= !isFloat && !isDigitForRadix(value, radix);
+  StringRef digitText(digits, static_cast<size_t>(cur - digits));
+  llvm::SmallString<64> normalized;
+  const auto validDigit = [radix](char c) {
+    return llvm::hexDigitValue(c) < radix;
+  };
+  if (digitText.contains('_')) {
+    for (const auto [i, c] : llvm::enumerate(digitText)) {
+      if (c != '_') {
+        normalized.push_back(c);
+      } else if (i == 0 || i + 1 == digitText.size() ||
+                 !validDigit(digitText[i - 1]) ||
+                 !validDigit(digitText[i + 1])) {
+        token.kind = TokenKind::Error;
+        return token;
+      }
     }
+    digitText = normalized;
   }
-  const bool invalidSeparators =
-      !hasValidSeparators(digitText, [radix](const char value) {
-        return isDigitForRadix(value, radix);
-      });
   if (isFloat) {
-    token.kind = TokenKind::FloatLiteral;
-    if (invalidSeparators || !parseDecimalFloat(normalized, token.floatValue) ||
-        !std::isfinite(token.floatValue)) {
-      token.kind = TokenKind::Error;
-    }
+    token.kind = parseDecimalFloat(digitText, token.floatValue) &&
+                         std::isfinite(token.floatValue)
+                     ? TokenKind::FloatLiteral
+                     : TokenKind::Error;
   } else {
     token.kind = TokenKind::IntegerLiteral;
-    if (invalidDigits || invalidSeparators) {
-      token.kind = TokenKind::Error;
-    } else if (StringRef(normalized).getAsInteger(radix, token.intValue)) {
+    if (digitText.getAsInteger(radix, token.intValue)) {
+      // Distinguish a valid wide integer from an invalid radix prefix or digit.
+      if (digitText.empty() || !llvm::all_of(digitText, validDigit)) {
+        token.kind = TokenKind::Error;
+        return token;
+      }
       token.wideInteger = true;
       token.stringValue = token.spelling;
       token.intValue = 0;
@@ -427,7 +405,7 @@ Token Lexer::lexString(const char* start, const char quote) {
 Token Lexer::lexHardwareQubit(const char* start) {
   ++cur; // consume '$'
   const char* digitsStart = cur;
-  while (!atEnd() && isDigit(*cur)) {
+  while (!atEnd() && llvm::isDigit(*cur)) {
     ++cur;
   }
   Token token;
@@ -460,23 +438,23 @@ Token Lexer::next() {
   const char* start = cur;
   const char c = *cur;
 
-  if (canStartIdentifier(c)) {
+  if (llvm::isAlpha(c) || c == '_') {
     return lexIdentifierOrKeyword(start);
   }
+  const auto take = [&](TokenKind kind, size_t length = 1) {
+    cur += length;
+    token.kind = kind;
+    token.spelling = StringRef(start, length);
+    return token;
+  };
   const auto remaining = static_cast<size_t>(end - cur);
-  size_t unsupportedHashKeywordWidth = 0;
   if (c == '#' && remaining >= 4 && StringRef(cur, 4) == "#dim" &&
       (remaining == 4 || !canContinueIdentifier(cur[4]))) {
-    unsupportedHashKeywordWidth = 4;
-  } else if (c == '#' && remaining >= 7 && StringRef(cur, 7) == "#pragma" &&
-             (remaining == 7 || !canContinueIdentifier(cur[7]))) {
-    unsupportedHashKeywordWidth = 7;
+    return take(TokenKind::Dim, 4);
   }
-  if (unsupportedHashKeywordWidth != 0) {
-    cur += unsupportedHashKeywordWidth;
-    token.kind = TokenKind::UnsupportedKeyword;
-    token.spelling = StringRef(start, unsupportedHashKeywordWidth);
-    return token;
+  if (c == '#' && remaining >= 7 && StringRef(cur, 7) == "#pragma" &&
+      (remaining == 7 || !canContinueIdentifier(cur[7]))) {
+    return take(TokenKind::UnsupportedKeyword, 7);
   }
   if (static_cast<unsigned char>(c) >= 0x80) {
     const auto codePoint = decodeCodePoint(cur, end);
@@ -489,7 +467,7 @@ Token Lexer::next() {
     return token;
   }
   // A float literal may lead with a dot
-  if (isDigit(c) || (c == '.' && isDigit(peek()))) {
+  if (llvm::isDigit(c) || (c == '.' && llvm::isDigit(peek()))) {
     return lexNumber(start);
   }
   if (c == '"' || c == '\'') {
@@ -500,123 +478,102 @@ Token Lexer::next() {
   }
 
   // Punctuation and operators
-  const auto single = [&](const TokenKind kind) {
-    ++cur;
-    token.kind = kind;
-    token.spelling = StringRef(start, 1);
-    return token;
-  };
-  const auto twoChar = [&](const TokenKind kind) {
-    cur += 2;
-    token.kind = kind;
-    token.spelling = StringRef(start, 2);
-    return token;
-  };
-  const auto threeChar = [&](const TokenKind kind) {
-    cur += 3;
-    token.kind = kind;
-    token.spelling = StringRef(start, 3);
-    return token;
-  };
-
   switch (c) {
   case '(':
-    return single(TokenKind::LParen);
+    return take(TokenKind::LParen);
   case ')':
-    return single(TokenKind::RParen);
+    return take(TokenKind::RParen);
   case '[':
-    return single(TokenKind::LBracket);
+    return take(TokenKind::LBracket);
   case ']':
-    return single(TokenKind::RBracket);
+    return take(TokenKind::RBracket);
   case '{':
-    return single(TokenKind::LBrace);
+    return take(TokenKind::LBrace);
   case '}':
-    return single(TokenKind::RBrace);
+    return take(TokenKind::RBrace);
   case ',':
-    return single(TokenKind::Comma);
+    return take(TokenKind::Comma);
   case ';':
-    return single(TokenKind::Semicolon);
+    return take(TokenKind::Semicolon);
   case ':':
-    return single(TokenKind::Colon);
+    return take(TokenKind::Colon);
   case '@':
-    return single(TokenKind::At);
+    return take(TokenKind::At);
   case '~':
-    return peek() == '=' ? twoChar(TokenKind::CompoundAssign)
-                         : single(TokenKind::Tilde);
+    return peek() == '=' ? take(TokenKind::CompoundAssign, 2)
+                         : take(TokenKind::Tilde);
   case '=':
-    return peek() == '=' ? twoChar(TokenKind::EqualsEquals)
-                         : single(TokenKind::Equals);
+    return peek() == '=' ? take(TokenKind::EqualsEquals, 2)
+                         : take(TokenKind::Equals);
   case '!':
-    return peek() == '=' ? twoChar(TokenKind::NotEquals)
-                         : single(TokenKind::ExclamationPoint);
+    return peek() == '=' ? take(TokenKind::NotEquals, 2)
+                         : take(TokenKind::ExclamationPoint);
   case '<':
     if (peek() == '<') {
-      return cur + 2 < end && cur[2] == '='
-                 ? threeChar(TokenKind::CompoundAssign)
-                 : twoChar(TokenKind::ShiftLeft);
+      return cur + 2 < end && cur[2] == '=' ? take(TokenKind::CompoundAssign, 3)
+                                            : take(TokenKind::ShiftLeft, 2);
     }
-    return peek() == '=' ? twoChar(TokenKind::LessEquals)
-                         : single(TokenKind::Less);
+    return peek() == '=' ? take(TokenKind::LessEquals, 2)
+                         : take(TokenKind::Less);
   case '>':
     if (peek() == '>') {
-      return cur + 2 < end && cur[2] == '='
-                 ? threeChar(TokenKind::CompoundAssign)
-                 : twoChar(TokenKind::ShiftRight);
+      return cur + 2 < end && cur[2] == '=' ? take(TokenKind::CompoundAssign, 3)
+                                            : take(TokenKind::ShiftRight, 2);
     }
-    return peek() == '=' ? twoChar(TokenKind::GreaterEquals)
-                         : single(TokenKind::Greater);
+    return peek() == '=' ? take(TokenKind::GreaterEquals, 2)
+                         : take(TokenKind::Greater);
   case '+':
     if (peek() == '+') {
-      return twoChar(TokenKind::DoublePlus);
+      return take(TokenKind::DoublePlus, 2);
     }
-    return peek() == '=' ? twoChar(TokenKind::CompoundAssign)
-                         : single(TokenKind::Plus);
+    return peek() == '=' ? take(TokenKind::CompoundAssign, 2)
+                         : take(TokenKind::Plus);
   case '-':
     if (peek() == '>') {
-      return twoChar(TokenKind::Arrow);
+      return take(TokenKind::Arrow, 2);
     }
-    return peek() == '=' ? twoChar(TokenKind::CompoundAssign)
-                         : single(TokenKind::Minus);
+    return peek() == '=' ? take(TokenKind::CompoundAssign, 2)
+                         : take(TokenKind::Minus);
   case '*':
     if (peek() == '*') {
       return cur + 2 < end && cur[2] == '='
-                 ? threeChar(TokenKind::CompoundAssign)
-                 : twoChar(TokenKind::DoubleAsterisk);
+                 ? take(TokenKind::CompoundAssign, 3)
+                 : take(TokenKind::DoubleAsterisk, 2);
     }
-    return peek() == '=' ? twoChar(TokenKind::CompoundAssign)
-                         : single(TokenKind::Asterisk);
+    return peek() == '=' ? take(TokenKind::CompoundAssign, 2)
+                         : take(TokenKind::Asterisk);
   case '/':
-    return peek() == '=' ? twoChar(TokenKind::CompoundAssign)
-                         : single(TokenKind::Slash);
+    return peek() == '=' ? take(TokenKind::CompoundAssign, 2)
+                         : take(TokenKind::Slash);
   case '&':
     if (peek() == '&') {
-      return twoChar(TokenKind::AmpAmp);
+      return take(TokenKind::AmpAmp, 2);
     }
     if (peek() == '=') {
-      return twoChar(TokenKind::CompoundAssign);
+      return take(TokenKind::CompoundAssign, 2);
     }
-    return single(TokenKind::Amp);
+    return take(TokenKind::Amp);
   case '|':
     if (peek() == '|') {
-      return twoChar(TokenKind::PipePipe);
+      return take(TokenKind::PipePipe, 2);
     }
     if (peek() == '=') {
-      return twoChar(TokenKind::CompoundAssign);
+      return take(TokenKind::CompoundAssign, 2);
     }
-    return single(TokenKind::Pipe);
+    return take(TokenKind::Pipe);
   case '%':
-    return peek() == '=' ? twoChar(TokenKind::CompoundAssign)
-                         : single(TokenKind::Percent);
+    return peek() == '=' ? take(TokenKind::CompoundAssign, 2)
+                         : take(TokenKind::Percent);
   case '^':
     if (peek() == '=') {
-      return twoChar(TokenKind::CompoundAssign);
+      return take(TokenKind::CompoundAssign, 2);
     }
-    return single(TokenKind::Caret);
+    return take(TokenKind::Caret);
   default:
     break;
   }
 
-  return single(TokenKind::Error);
+  return take(TokenKind::Error);
 }
 
 } // namespace mlir::openqasm::frontend::detail

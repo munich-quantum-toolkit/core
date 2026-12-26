@@ -19,24 +19,25 @@
 #include "mlir/IR/Region.h"
 #include "mlir/IR/Value.h"
 #include "mlir/IR/ValueRange.h"
+#include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
 
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
-#include "llvm/Support/ErrorHandling.h"
+#include "llvm/Support/Casting.h"
 
 #include <cstddef>
-#include <iterator>
+#include <type_traits>
 
 namespace mlir::mqt {
 
-/// Populate a modifier region and invoke @p emitBody.
-template <typename QubitType>
-inline void
-buildModifierBody(OpBuilder& builder, OperationState& state,
-                  const size_t numBlockArgs,
-                  const function_ref<void(OpBuilder&, Block&)>& emitBody) {
+/// Populate a modifier body and yield the QCO callback results or an empty QC
+/// yield.
+template <typename QubitType, typename YieldOp, typename Result>
+inline void buildModifierBody(OpBuilder& builder, OperationState& state,
+                              size_t numBlockArgs,
+                              function_ref<Result(ValueRange)> emitBody) {
   auto& block = state.regions.front()->emplaceBlock();
   auto qubitType = QubitType::get(builder.getContext());
   for (size_t i = 0; i < numBlockArgs; ++i) {
@@ -45,7 +46,12 @@ buildModifierBody(OpBuilder& builder, OperationState& state,
 
   const OpBuilder::InsertionGuard guard(builder);
   builder.setInsertionPointToStart(&block);
-  emitBody(builder, block);
+  if constexpr (std::is_void_v<Result>) {
+    emitBody(block.getArguments());
+    YieldOp::create(builder, state.location);
+  } else {
+    YieldOp::create(builder, state.location, emitBody(block.getArguments()));
+  }
 }
 
 /// Parse a modifier's block arguments and aliased qubit operands.
@@ -53,59 +59,35 @@ template <typename QubitType>
 [[nodiscard]] ParseResult
 parseTargetAliasing(OpAsmParser& parser, Region& region,
                     SmallVectorImpl<OpAsmParser::UnresolvedOperand>& operands) {
-  if (parser.parseLParen()) {
+  SmallVector<OpAsmParser::Argument> blockArgs;
+  if (parser.parseAssignmentList(blockArgs, operands)) {
     return failure();
   }
-
-  SmallVector<OpAsmParser::Argument> blockArgs;
-  if (failed(parser.parseOptionalRParen())) {
-    do {
-      OpAsmParser::Argument newArg;
-      OpAsmParser::UnresolvedOperand oldOperand;
-      if (parser.parseArgument(newArg) || parser.parseEqual() ||
-          parser.parseOperand(oldOperand)) {
-        return failure();
-      }
-      operands.push_back(oldOperand);
-      newArg.type = QubitType::get(parser.getBuilder().getContext());
-      blockArgs.push_back(newArg);
-    } while (succeeded(parser.parseOptionalComma()));
-
-    if (parser.parseRParen()) {
-      return failure();
-    }
+  for (auto& arg : blockArgs) {
+    arg.type = QubitType::get(parser.getContext());
   }
-
   return parser.parseRegion(region, blockArgs);
 }
 
-/// Print a modifier's block arguments and aliased qubit operands.
+/// Print assignments from operands to region arguments.
+void printTargetAssignments(OpAsmPrinter& printer, Region& region,
+                            OperandRange targetsIn);
+
+/// Print the assignments and the region body.
 void printTargetAliasing(OpAsmPrinter& printer, Region& region,
                          OperandRange targetsIn);
 
 /// Resolve a modifier block argument to the corresponding outer value.
 [[nodiscard]] Value getValueFromBlockArgument(Value qubit, ValueRange qubits);
 
-/// Return the number of operations implementing @p UnitaryInterface.
-///
-/// This scans the entire block. For existence checks, prefer
-/// `block.getOps<UnitaryInterface>().empty()`; for exactly one unitary, use
-/// getSoleBodyUnitary().
-template <typename UnitaryInterface>
-[[nodiscard]] size_t getNumBodyUnitaries(Block& block) {
-  return llvm::range_size(block.getOps<UnitaryInterface>());
-}
-
-/// Return the indexed body unitary or report an invalid API use.
-template <typename UnitaryInterface>
-[[nodiscard]] UnitaryInterface getBodyUnitary(Block& block,
-                                              const size_t index) {
-  auto unitaries = block.getOps<UnitaryInterface>();
-  auto it = std::next(unitaries.begin(), static_cast<std::ptrdiff_t>(index));
-  if (it == unitaries.end()) {
-    llvm::reportFatalUsageError("Unitary index out of bounds");
-  }
-  return *it;
+/// Modifiers and unitary functions allow gates and region-free classical
+/// operations without memory effects. Functions handle loops separately.
+template <typename UnitaryInterface, typename QubitType>
+[[nodiscard]] bool isUnitaryBodyOperation(Operation& op) {
+  return isa<UnitaryInterface>(op) ||
+         (op.getNumRegions() == 0 && isMemoryEffectFree(&op) &&
+          llvm::none_of(op.getOperandTypes(), llvm::IsaPred<QubitType>) &&
+          llvm::none_of(op.getResultTypes(), llvm::IsaPred<QubitType>));
 }
 
 /// Return the sole body unitary, or a null interface if there is not one.
@@ -144,10 +126,11 @@ Operation* createControlledPhase(OpBuilder& builder, Location loc,
 void hoistSupportingOpsBefore(Block& body, Operation* keep, Operation* target,
                               RewriterBase& rewriter);
 
-/// Inline a modifier body and replace the modifier with the yielded values.
+/// Inline a modifier body and replace its results with the pass-through values
+/// followed by the yielded values.
 void inlineModifierBody(Operation* operation, Block& body,
-                        ValueRange blockArgReplacements,
-                        RewriterBase& rewriter);
+                        ValueRange blockArgReplacements, RewriterBase& rewriter,
+                        ValueRange passthrough = {});
 
 /// Erase a modifier without body unitaries and forward its qubits.
 template <typename UnitaryInterface, typename ModifierOp>

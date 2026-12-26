@@ -29,146 +29,19 @@
 #include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
 
-#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
-#include "llvm/ADT/SmallVectorExtras.h"
-#include "llvm/Support/ErrorHandling.h"
 
 #include <cmath>
-#include <cstddef>
-#include <cstdint>
 #include <optional>
+#include <utility>
 #include <variant>
 
 using namespace mlir;
 using namespace mlir::qco;
 using namespace mlir::mqt;
 
-namespace {
-
-/// pow(p) { ctrl(q) { U } } → ctrl(q) { pow(p) { U } }
-struct MoveCtrlOutsidePow final : OpRewritePattern<PowOp> {
-  using OpRewritePattern::OpRewritePattern;
-
-  LogicalResult matchAndRewrite(PowOp op,
-                                PatternRewriter& rewriter) const override {
-    auto inner = mqt::getSoleBodyUnitary<UnitaryOpInterface>(*op.getBody());
-    if (!inner) {
-      return failure();
-    }
-    auto innerCtrlOp = dyn_cast<CtrlOp>(inner.getOperation());
-    if (!innerCtrlOp) {
-      return failure();
-    }
-
-    // The rewrite hands the qubits of the modifier to the inner operation, so
-    // it must act on all of them.
-    if (innerCtrlOp.getNumQubits() != op.getNumQubits()) {
-      return failure();
-    }
-
-    // pow(p) { ctrl(x) } == ctrl(pow(p) { x }). The inner control's controls
-    // and targets are block arguments aliasing the power modifier's qubits.
-    // Pull the controls out to a new control modifier and wrap the inner body
-    // in a power modifier whose block arguments match the inner targets, so the
-    // inner body is reused verbatim.
-    auto outerQubits = op.getQubitsIn();
-    const auto controls =
-        llvm::map_to_vector(innerCtrlOp.getControlsIn(), [&](Value c) {
-          return mqt::getValueFromBlockArgument(c, outerQubits);
-        });
-    const auto targets =
-        llvm::map_to_vector(innerCtrlOp.getTargetsIn(), [&](Value t) {
-          return mqt::getValueFromBlockArgument(t, outerQubits);
-        });
-
-    mqt::hoistSupportingOpsBefore(*op.getBody(), innerCtrlOp, op, rewriter);
-
-    auto newCtrl = CtrlOp::create(
-        rewriter, op.getLoc(), controls, targets,
-        [&](ValueRange targetArgs) -> SmallVector<Value> {
-          auto innerPow =
-              PowOp::create(rewriter, op.getLoc(), targetArgs, op.getExponent(),
-                            [&](ValueRange powArgs) -> SmallVector<Value> {
-                              return mqt::inlineBodyReturningYields(
-                                  *innerCtrlOp.getBody(), powArgs, rewriter);
-                            });
-          return innerPow.getResults();
-        });
-
-    // Each qubit output of the power modifier follows its input qubit to the
-    // corresponding output of the new control modifier.
-    qco::detail::replacePermutedModifier(op, newCtrl, rewriter);
-    return success();
-  }
-};
-
-/// Drop the qubits that the body does not use.
-struct DropUnusedPowQubits final : OpRewritePattern<PowOp> {
-  using OpRewritePattern::OpRewritePattern;
-
-  LogicalResult matchAndRewrite(PowOp op,
-                                PatternRewriter& rewriter) const override {
-    auto* body = op.getBody();
-    auto qubits = op.getQubitsIn();
-    return qco::detail::dropUnusedQubits(
-        op, *body, qubits,
-        [&](ValueRange narrowedQubits, ArrayRef<size_t> used) -> Operation* {
-          auto newOp = PowOp::create(
-              rewriter, op.getLoc(), narrowedQubits, op.getExponent(),
-              [&](ValueRange args) -> SmallVector<Value> {
-                return qco::detail::inlineNarrowedBody(*body, qubits, used,
-                                                       args, rewriter);
-              });
-          return newOp;
-        },
-        rewriter);
-  }
-};
-
-} // namespace
-
 std::optional<double> PowOp::getExponentValue() {
   return mlir::mqt::valueToDouble(getExponent());
-}
-
-size_t PowOp::getNumBodyUnitaries() {
-  return mqt::getNumBodyUnitaries<UnitaryOpInterface>(*getBody());
-}
-
-UnitaryOpInterface PowOp::getBodyUnitary(const size_t i) {
-  return mqt::getBodyUnitary<UnitaryOpInterface>(*getBody(), i);
-}
-
-Value PowOp::getInputQubit(const size_t i) {
-  if (i >= getNumTargets()) {
-    llvm::reportFatalUsageError("Qubit index out of bounds");
-  }
-  return getQubitsIn()[i];
-}
-
-Value PowOp::getOutputQubit(const size_t i) {
-  if (i >= getNumTargets()) {
-    llvm::reportFatalUsageError("Qubit index out of bounds");
-  }
-  return getQubitsOut()[i];
-}
-
-Value PowOp::getInputForOutput(Value output) {
-  if (auto result = dyn_cast<OpResult>(output);
-      result && result.getOwner() == getOperation()) {
-    return getInputQubit(result.getResultNumber());
-  }
-  llvm::reportFatalUsageError("Given qubit is not an output of the operation");
-}
-
-Value PowOp::getOutputForInput(Value input) {
-  for (auto [in, out] : llvm::zip_equal(getInputQubits(), getOutputQubits())) {
-    if (in == input) {
-      return out;
-    }
-  }
-  llvm::reportFatalUsageError("Given qubit is not an input of the operation");
 }
 
 void PowOp::build(OpBuilder& odsBuilder, OperationState& odsState,
@@ -183,31 +56,17 @@ void PowOp::build(OpBuilder& odsBuilder, OperationState& odsState,
                   const std::variant<double, Value>& exponent,
                   function_ref<SmallVector<Value>(ValueRange)> bodyBuilder) {
   build(odsBuilder, odsState, qubits, exponent);
-  auto& block = odsState.regions.front()->emplaceBlock();
-
-  const auto qubitType = QubitType::get(odsBuilder.getContext());
-  for (size_t i = 0; i < qubits.size(); ++i) {
-    block.addArgument(qubitType, odsState.location);
-  }
-
-  const OpBuilder::InsertionGuard guard(odsBuilder);
-  odsBuilder.setInsertionPointToStart(&block);
-  YieldOp::create(odsBuilder, odsState.location,
-                  bodyBuilder(block.getArguments()));
+  mqt::buildModifierBody<QubitType, YieldOp>(odsBuilder, odsState,
+                                             qubits.size(), bodyBuilder);
 }
 
 void PowOp::build(OpBuilder& odsBuilder, OperationState& odsState, Value qubit,
                   const std::variant<double, Value>& exponent,
                   function_ref<Value(Value)> bodyBuilder) {
-  auto expValue = variantToValue(odsBuilder, odsState.location, exponent);
-  build(odsBuilder, odsState, qubit.getType(), expValue, qubit);
-  auto& block = odsState.regions.front()->emplaceBlock();
-  block.addArgument(QubitType::get(odsBuilder.getContext()), odsState.location);
-
-  const OpBuilder::InsertionGuard guard(odsBuilder);
-  odsBuilder.setInsertionPointToStart(&block);
-  YieldOp::create(odsBuilder, odsState.location,
-                  bodyBuilder(block.getArgument(0)));
+  build(odsBuilder, odsState, ValueRange{qubit}, exponent,
+        [&](ValueRange args) {
+          return SmallVector<Value>{bodyBuilder(args.front())};
+        });
 }
 
 LogicalResult PowOp::verifyRegions() {
@@ -217,21 +76,10 @@ LogicalResult PowOp::verifyRegions() {
 void PowOp::getLoweringPatterns(RewritePatternSet& results,
                                 MLIRContext* context) {
   results.add<FoldPowIntoGate<detail::PatternOps>,
-              mqt::MergeNestedPow<detail::PatternOps>, MoveCtrlOutsidePow,
+              mqt::MergeNestedPow<detail::PatternOps>,
+              mqt::MoveCtrlOutside<detail::PatternOps, PowOp>,
               mqt::NegPowToInvPow<detail::PatternOps>>(context);
   getCanonicalizationPatterns(results, context);
-}
-
-// This structural query deliberately avoids constructing the body matrix or
-// running the eigensolver. A true result means all inputs needed to attempt the
-// computation are known; getUnitaryMatrix() can still fail for unsupported
-// bodies or numerical reasons.
-bool PowOp::hasCompileTimeKnownUnitaryMatrix() {
-  return mqt::valueToConstantDouble(getExponent()).has_value() &&
-         all_of(getBody()->getOps<UnitaryOpInterface>(),
-                [](UnitaryOpInterface op) {
-                  return op.hasCompileTimeKnownUnitaryMatrix();
-                });
 }
 
 std::optional<DynamicMatrix> PowOp::getUnitaryMatrix() {
@@ -244,55 +92,24 @@ std::optional<DynamicMatrix> PowOp::getUnitaryMatrix(double p) {
   if (!std::isfinite(p)) {
     return std::nullopt;
   }
-  if (getNumTargets() == 1) {
-    if (auto gate = mqt::getSoleBodyUnitary<UnitaryOpInterface>(*getBody())) {
-      if (const auto period =
-              getFixedGatePowerPeriod(gate->getName().stripDialect())) {
-        p = std::remainder(p, static_cast<double>(period));
-      }
-    }
-  }
-
   auto matrix = composeBodyMatrix(*getBody(), getNumTargets());
-  if (!matrix || p == 1.) {
-    return matrix;
-  }
-  if (p == 0.) {
-    return DynamicMatrix::identity(matrix->cols());
-  }
-  if (p == -1.) {
-    return matrix->adjoint();
-  }
-  if (p == 2.) {
-    return *matrix * *matrix;
+  return matrix ? powerBody(std::move(*matrix), p) : std::nullopt;
+}
+
+std::optional<DynamicMatrix> PowOp::powerBody(DynamicMatrix matrix, double p) {
+  // Controls and inverses preserve a gate's period.
+  if (auto* gate = stripControlsAndInverses(
+          mqt::getSoleBodyUnitary<UnitaryOpInterface>(*getBody()))) {
+    p = reduceGateExponent(
+        p, getFixedGatePowerPeriod(gate->getName().stripDialect()));
   }
 
-  auto eigen = matrix->eigenDecomposition();
-  if (!eigen) {
-    return std::nullopt;
-  }
-  auto& v = eigen->eigenvectors;
-  const auto adjoint = v.adjoint();
-  const auto dim = v.cols();
-  // Degenerate eigenspaces can yield non-orthonormal eigenvectors.
-  constexpr double eigenSolverTol = 1e-10;
-  if (!(v * adjoint).isApprox(DynamicMatrix::identity(dim), eigenSolverTol)) {
-    return std::nullopt;
-  }
-
-  // U^p = V D^p V†. Scale the columns of V in place instead of building D^p.
-  for (std::int64_t col = 0; col < dim; ++col) {
-    const auto factor =
-        std::pow(eigen->eigenvalues[static_cast<size_t>(col)], p);
-    for (std::int64_t row = 0; row < dim; ++row) {
-      v(row, col) *= factor;
-    }
-  }
-  return v * adjoint;
+  return powerUnitary(std::move(matrix), p);
 }
 
 void PowOp::getCanonicalizationPatterns(RewritePatternSet& results,
                                         MLIRContext* context) {
   results.add(mqt::eraseEmptyModifier<UnitaryOpInterface, PowOp>);
-  results.add<DropUnusedPowQubits>(context);
+  results.add<mqt::NormalizeModifierTargets<detail::PatternOps, PowOp>>(
+      context);
 }

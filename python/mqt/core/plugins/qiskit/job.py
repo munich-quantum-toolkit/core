@@ -6,28 +6,31 @@
 #
 # Licensed under the MIT License
 
-"""QDMI Qiskit Job implementation.
-
-Provides a Qiskit JobV1-compatible wrapper for QDMI job execution and results.
-"""
+"""Qiskit jobs for V2 primitives and QDMI backend execution."""
 
 from __future__ import annotations
 
 __lazy_modules__ = {
+    "concurrent.futures",
     "copy",
     "datetime",
     "mqt.core.mlir._qiskit",
-    "mqt.core.plugins.qdmi_batch",
     "mqt.core.plugins.qiskit.exceptions",
     "mqt.core.qdmi",
     "qiskit.result",
     "qiskit.result.models",
+    "uuid",
 }
 
 import datetime as dt
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
-from typing import TYPE_CHECKING, Any
+from functools import lru_cache
+from os import getpid
+from typing import TYPE_CHECKING, Any, TypeVar
+from uuid import uuid4
 
+from qiskit.primitives import BasePrimitiveJob, PrimitiveResult, PubResult
 from qiskit.providers import JobError, JobStatus, JobV1
 from qiskit.result import Result
 from qiskit.result.models import ExperimentResult, ExperimentResultData
@@ -39,7 +42,7 @@ from mqt.core.plugins.qiskit.exceptions import JobExecutionError, JobSubmissionE
 from mqt.core.qdmi import Job as QDMIJobHandle
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Collection, Iterable, Sequence
 
     from mqt.core.mlir import CompiledProgram
     from mqt.core.plugins.qiskit.backend import QDMIBackend
@@ -52,7 +55,76 @@ def __dir__() -> list[str]:
     return __all__
 
 
-class QDMIJob(JobV1):
+_Input = TypeVar("_Input")
+_Pub = TypeVar("_Pub", bound=PubResult)
+
+
+@lru_cache(maxsize=1)
+def _workers(_pid: int) -> ThreadPoolExecutor:
+    # A fork inherits the executor's queue but none of its worker threads.
+    return ThreadPoolExecutor(thread_name_prefix="mqt-primitive")
+
+
+class PrimitiveJob(BasePrimitiveJob[PrimitiveResult[_Pub], JobStatus]):
+    """Run a V2 primitive asynchronously and retain its result or failure."""
+
+    def __init__(self, evaluate: Callable[[], Iterable[_Pub]]) -> None:
+        super().__init__(str(uuid4()))
+        self._future = _workers(getpid()).submit(lambda: PrimitiveResult(evaluate(), metadata={"version": 2}))
+
+    @override
+    def result(self) -> PrimitiveResult[_Pub]:
+        return self._future.result()
+
+    @override
+    def status(self) -> JobStatus:
+        if not self.in_final_state():
+            return JobStatus.RUNNING if self.running() else JobStatus.QUEUED
+        if self.cancelled():
+            return JobStatus.CANCELLED
+        return JobStatus.ERROR if self._future.exception() is not None else JobStatus.DONE
+
+    @override
+    def done(self) -> bool:
+        # Qiskit reserves done() for success. Future.done() includes cancellation and failure.
+        return self.status() == JobStatus.DONE
+
+    @override
+    def running(self) -> bool:
+        return self._future.running()
+
+    @override
+    def cancelled(self) -> bool:
+        return self._future.cancelled()
+
+    @override
+    def in_final_state(self) -> bool:
+        return self._future.done()
+
+    @override
+    def cancel(self) -> bool:
+        return self._future.cancel()
+
+
+def batch_job(
+    groups: dict[int, dict[int, _Input]], execute: Callable[[Collection[_Input], int], Iterable[_Pub]]
+) -> PrimitiveJob[_Pub]:
+    """Run one batch per shot count.
+
+    Returns:
+        A job with results in the original PUB order.
+    """
+
+    def evaluate() -> Iterable[_Pub]:
+        results: dict[int, _Pub] = {}
+        for shots, group in groups.items():
+            results.update(zip(group, execute(group.values(), shots), strict=True))
+        return (results[i] for i in range(len(results)))
+
+    return PrimitiveJob(evaluate)
+
+
+class QDMIJob(Batch["ExperimentResult"], JobV1):
     """Qiskit job wrapping one or more QDMI jobs.
 
     This class handles both single-circuit and multi-circuit execution,
@@ -67,6 +139,7 @@ class QDMIJob(JobV1):
         max_retries: Lifetime replacement limit per confirmed failed entry;
             disabled by default. Cancelled or uncertain jobs are never retried.
         job_parameters: Custom submission parameters retained for replacements.
+        reservation_id: Provider reservation retained for every submission and retry.
         seed: Base seed for the ordered programs in this job.
     """
 
@@ -80,6 +153,7 @@ class QDMIJob(JobV1):
         max_retries: int = 0,
         job_parameters: QDMIJobParameters | None = None,
         seed: int | None = None,
+        reservation_id: str | None = None,
     ) -> None:
         """Prepare compiled programs without submitting or querying remote jobs.
 
@@ -90,16 +164,13 @@ class QDMIJob(JobV1):
         if not programs:
             msg = "QDMIJob requires at least one compiled program."
             raise ValueError(msg)
-        super().__init__(backend=backend, job_id="")
+        JobV1.__init__(self, backend=backend, job_id="")
         self._backend: QDMIBackend = backend
         self._programs = tuple(programs)
         self._context = backend._context  # ruff:ignore[private-member-access] Shared native execution context.
-        if job_parameters is not None:
-            self._context = self._context.with_parameters(job_parameters)
+        if job_parameters is not None or reservation_id is not None:
+            self._context = self._context.with_parameters(job_parameters, reservation_id=reservation_id)
         for program in self._programs:
-            if getattr(program, "_qiskit_header", {}) is None:
-                msg = "Classical registers must partition circuit.clbits in register order for Qiskit results."
-                raise JobError(msg)
             if program.result_width is None:
                 msg = "Qiskit results require Boolean or classical-bit outputs."
                 raise JobError(msg)
@@ -125,62 +196,40 @@ class QDMIJob(JobV1):
                 msg = "Serialized result layout does not match the circuit's classical width."
                 raise JobError(msg)
         self._destinations = self._context.prepare(self._programs)
-        self._batch: Batch[QDMIJob, ExperimentResult] = Batch(
-            self,
+        super().__init__(
             [BatchEntry(i) for i in range(len(programs))],
-            submit=QDMIJob._submit_programs,
-            decode=QDMIJob._collect_result,
-            supports_programs=QDMIJob._supports_programs,
             seed=seed,
             group_by=[program.program_format for program in self._programs],
-            submission_error=lambda job, msg: JobSubmissionError(msg, job=job),
-            execution_error=lambda job, msg: JobExecutionError(msg, job=job),
             max_retries=max_retries,
         )
 
-    @property
-    def entries(self) -> tuple[BatchEntry[ExperimentResult], ...]:
-        """Ordered snapshots of inputs, submission attempts, results, and failures."""
-        return self._batch.entries
+    @override
+    def _submission_error(self, message: str) -> JobSubmissionError:
+        return JobSubmissionError(message, job=self)
 
+    @override
+    def _execution_error(self, message: str) -> JobExecutionError:
+        return JobExecutionError(message, job=self)
+
+    @override
     def _submit_programs(self, indices: Sequence[int]) -> QDMIJobHandle | None:
         programs = [self._programs[index] for index in indices]
         return self._context.try_submit(
             programs,
             self._shots,
             destination=self._destinations[programs[0].program_format],
-            seed=self._batch.seed_for(indices[0]),
+            seed=self._seed_for(indices[0]),
         )
 
+    @override
     def _supports_programs(self, indices: Sequence[int]) -> bool:
         program_format = self._programs[indices[0]].program_format
         return self._context.supports(
             program_format,
             len(indices),
             self._shots,
-            seed=self._batch.seed_for(indices[0]),
+            seed=self._seed_for(indices[0]),
         )
-
-    def collect(self) -> tuple[BatchEntry[ExperimentResult], ...]:
-        """Read existing jobs without replacement executions or aggregate errors.
-
-        Returns:
-            Entry snapshots; successful results are cached.
-        """
-        return self._batch.collect()
-
-    def resubmit(self, indices: Sequence[int], *, allow_unknown: bool = False) -> QDMIJob:
-        """Explicitly replace selected entries of a batch created by ``backend.run``.
-
-        Unknown outcomes require ``allow_unknown=True`` and may duplicate work.
-        Running or completed jobs cannot be replaced. Use :meth:`submit` for
-        entries that have never been submitted.
-
-        Returns:
-            This batch handle, with earlier attempts retained.
-        """
-        self._batch.resubmit(indices, allow_unknown=allow_unknown)
-        return self
 
     @override
     def job_id(self) -> str:
@@ -200,15 +249,6 @@ class QDMIJob(JobV1):
         return self._job_id
 
     @override
-    def cancel(self) -> bool:
-        """Disable automatic retries and attempt to cancel every job.
-
-        Returns:
-            Whether all cancellation requests succeeded.
-        """
-        return self._batch.cancel()
-
-    @override
     def result(self) -> Result:
         """Get the result of the job.
 
@@ -224,7 +264,7 @@ class QDMIJob(JobV1):
         """
         if self._result is not None:
             return self._result
-        self._batch.complete()
+        self._complete()
         try:
             self._result = Result(
                 backend_name=self._backend.name,
@@ -235,14 +275,15 @@ class QDMIJob(JobV1):
                 results=[entry.result for entry in self.entries],
             )
         except BaseException as exc:
-            self._batch.record_failure(0, FailureStage.ASSEMBLY, exc)
+            self._record_failure(0, FailureStage.ASSEMBLY, exc)
             if not isinstance(exc, Exception):
                 raise
             msg = f"Failed to assemble Qiskit results: {exc}"
             raise JobExecutionError(msg, job=self) from exc
         return self._result
 
-    def _collect_result(self, index: int, job: QDMIJobHandle, program_index: int) -> ExperimentResult:
+    @override
+    def _readout(self, index: int, job: QDMIJobHandle, program_index: int) -> ExperimentResult:
         """Collect and validate one circuit's result.
 
         Returns:
@@ -265,7 +306,7 @@ class QDMIJob(JobV1):
             raise JobError(str(exc)) from exc
         except Exception as exc:
             if self._memory:
-                exc.add_note("memory=True and BackendSamplerV2 require valid QDMI SHOTS results.")
+                exc.add_note("memory=True and QDMISampler require valid QDMI SHOTS results.")
             raise
         return ExperimentResult(
             shots=self._shots, success=True, data=ExperimentResultData(**data), header=deepcopy(header)
@@ -299,7 +340,7 @@ class QDMIJob(JobV1):
         }
 
         statuses = []
-        for program_status, entry in zip(self._batch.statuses(), self.entries, strict=True):
+        for program_status, entry in zip(self._statuses(), self.entries, strict=True):
             if not entry.attempts:
                 statuses.append(JobStatus.INITIALIZING)
                 continue
@@ -323,11 +364,3 @@ class QDMIJob(JobV1):
         if JobStatus.INITIALIZING in statuses:
             return JobStatus.INITIALIZING
         return JobStatus.DONE
-
-    @override
-    def submit(self, indices: Sequence[int] | None = None) -> None:
-        """Submit selected untouched entries, or all remaining untouched entries.
-
-        Previously attempted entries require :meth:`resubmit`.
-        """
-        self._batch.submit(indices)

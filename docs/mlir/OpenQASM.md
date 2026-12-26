@@ -18,9 +18,7 @@ auto fromFile = mlir::QCProgram::fromOpenQASMFile("program.qasm");
 
 The lower-level `mlir::qc::translateOpenQASMToQC` importer accepts
 `OpenQASMImportOptions`. Its `gatePolicy` field selects strict or MQT
-compatibility mode, and `maxOperations` limits the number of inserted QC
-operations (1,000,000,000 by default). Exceeding the limit emits a diagnostic
-and returns no program.
+compatibility mode.
 
 Python provides the corresponding constructors:
 
@@ -45,10 +43,10 @@ mqt-core compile program.qasm
 mqt-core compile --input-format=openqasm program.txt
 ```
 
-The generated entry function is named `main`, or `mqt.entry` when a source gate
-is named `main`. It is identified by `mqt.entry_point`, not by its name. The dot
-keeps the fallback name outside OpenQASM's identifier syntax. Export preserves
-legal custom gate names, including names beginning `_mqt_`.
+The generated entry function is named `main`, or `mqt.entry` when a source
+function is named `main`. It is identified by `mqt.entry_point`, not by its
+name. The dot keeps the fallback name outside OpenQASM's identifier syntax.
+Export preserves legal custom gate names, including names beginning `_mqt_`.
 
 The default output checkpoint is `--emit=qc`, which emits QC MLIR after the
 default compiler pipeline. Use `--emit=qc-import` to inspect the imported QC
@@ -68,19 +66,84 @@ includes switches generated from indexed tables.
 | Versions and includes      | Versionless input and versions 2.0, 3.0, and 3.1 are accepted within the supported subset below. `stdgates.inc`, `qelib1.inc`, and nested textual includes are supported.                                                                                          |
 | Classical types            | `bit`, `bool`, `int`, `uint`, and `float` declarations are supported, including integer widths 1–64 and `float[64]`. Initialized compile-time `angle[N]` values support widths 1–52. Other sized scalar declarations, complex values, and aliases are unsupported. |
 | Inputs                     | Global `input float name;` and `input float[64] name;` become named `f64` entry-point arguments in declaration order. Other input types and widths are diagnosed; names beginning `_mqt_` are reserved. Inputs are not implicit outputs.                           |
-| Outputs                    | Explicit `output` declarations are preserved in source order. Without any explicit output, global scalars and bit registers become outputs.                                                                                                                        |
+| Outputs                    | Explicit `output` declarations are preserved in source order. Without any explicit output, global runtime scalars and bit registers become outputs.                                                                                                                |
 | Gates                      | Language gates, the standard libraries, custom gates, broadcasting, and `inv`, `ctrl`, `negctrl`, and `pow` modifiers are supported. Custom definitions remain private QC functions instead of being expanded at every use. Recursive custom gates are rejected.   |
-| Quantum statements         | Measurement, reset, barrier, and OpenQASM 3 delays with literal durations are supported. A program can use either program qubits or physical qubits.                                                                                                               |
+| Quantum statements         | Measurement, reset, barrier, and OpenQASM 3 delays with literal or named durations are supported. A program can use either program qubits or physical qubits.                                                                                                      |
 | Expressions                | Scalar arithmetic, comparisons, Boolean expressions, and the supported math functions are type checked before translation. Initialized bit registers support `~`, `&`, `\|`, `^`, `<<`, `>>`, `popcount`, `rotl`, and `rotr`.                                      |
 | Structured control         | `if`, `switch`, supported range-based `for`, and `while`. `break` exits the innermost enclosing loop; `continue` advances to its next iteration. Both may appear inside conditional and switch bodies.                                                             |
 | Dynamic indexing           | Classical bit and array indices can be dynamic and must remain in bounds. A nonconstant qubit index must be a proven affine expression as described below.                                                                                                         |
 | Classical arrays           | Global, fixed-size arrays of `bool`, `int`, `uint`, `float`, and `angle`, with up to seven dimensions and the scalar widths above.                                                                                                                                 |
-| Unsupported language areas | Subroutines, `extern`, calibrations, duration expressions, and other array forms are diagnosed.                                                                                                                                                                    |
+| Unsupported language areas | `extern`, calibrations, duration arithmetic, and other array forms are diagnosed.                                                                                                                                                                                  |
 
-MQT Core reads and writes per-wire delays, such as `delay[32dt] q[0];` or
-`delay[10ns] $0;`. Use a separate statement for each qubit that should wait
-independently. Listing several qubits in one OpenQASM delay synchronizes them.
-Their shared wait starts when the last qubit is ready.
+Quantum `def` subroutines borrow one or more qubits or registers from the
+caller. Use `qubit` for a single qubit and `qubit[N]` for a register of fixed
+positive width, including `qubit[1]`. Pass a whole register by name and a single
+qubit by name or index. MQT Core must be able to prove that no two arguments
+share a qubit. Register slices and concatenations are unsupported.
+
+```openqasm3
+OPENQASM 3;
+include "stdgates.inc";
+def entangle(qubit control, qubit[2] pair) {
+  h control;
+  cx control, pair[1];
+}
+qubit[3] source;
+qubit[2] target;
+entangle(source[0], target);
+```
+
+Define each subroutine at global scope before calling it. Quantum subroutines
+can call earlier gates and subroutines, use local classical variables, and
+measure or reset their arguments. They cannot declare local qubits, capture
+mutable globals, take classical parameters, return values, or recurse.
+
+Classical `def` subroutines support by-value `bool`, `int[N]`, `uint[N]`,
+`float[64]`, and `bit[N]` parameters and one optional result. For example,
+`def increment(int x) -> int { return x + 1; }` can be called as
+`int value = increment(4);`. Definitions must precede calls; recursion is
+unsupported. Bodies can use local classical variables, structured control flow,
+global constants, and earlier subroutines, but cannot capture mutable globals or
+contain quantum statements. Bit arguments are independent local copies. A
+value-returning function must end with a top-level `return`; void functions can
+omit it. Early or nested returns and runtime scalar `angle` signatures are
+diagnosed.
+
+Array parameters borrow caller storage with `readonly array[int, 3] values` or
+`mutable array[int, #dim = 1] values`. Explicit dimensions must match at compile
+time; `#dim` fixes the rank while lengths can vary at runtime. Both forms retain
+slice strides and rank reductions, and support `sizeof` and nested calls.
+References cannot escape through returns. Array declarations remain global-only;
+passing a reference does not copy its elements. The supported element types and
+widths are the same as for global arrays, including `angle`. Statically empty
+slices require all retained lengths to be known at compile time.
+
+All selected elements must be initialized before a call, including mutable
+arguments. Calls preserve these initialization facts; they do not establish new
+facts for uninitialized storage. Readonly references cannot be written or passed
+to mutable parameters. Arguments involving a mutable reference must be provably
+disjoint; unresolved overlap is rejected conservatively. Runtime indices and
+slices must remain in bounds, and array assignments require matching runtime
+shapes, as outside subroutines.
+
+OpenQASM 3 delays accept a literal or a named duration. Use a separate delay for
+each qubit that should wait independently. A single delay on several qubits
+would synchronize them, which MQT Core does not support.
+
+```openqasm3
+OPENQASM 3.0;
+qubit[2] q;
+duration wait_time = 10ns;
+delay[wait_time] q[0];
+delay[wait_time] q[1];
+```
+
+Initialize a `duration` with a nonnegative literal or a previously declared
+duration in scope. A `const duration` requires a literal or another
+`const duration`. MQT Core resolves names at compile time and exports literal
+delays. Physical durations keep their units (`ns`, `us` or `µs`, `ms`, `s`).
+Device ticks (`dt`) require an exact unsigned 64-bit count. Duration arithmetic,
+reassignment, `durationof`, and duration inputs and outputs are unsupported.
 
 OpenQASM 2 `opaque` declarations become private external functions with scalar
 parameters followed by qubit operands. They cannot redeclare language primitives
@@ -113,10 +176,25 @@ copy values into independent storage. Leading scalar indices select subarrays:
 `array[int, 3] row = a[0];`, `a[1] = row;`, and `a[0] = a[1];`. Source and
 destination must have matching remaining dimensions and element types, including
 their widths. All selected source elements must be initialized. Whole-array
-arithmetic, compound assignments, and whole-array inputs or outputs are
-unsupported. To pass or return array values, select individual entries as gate
-parameters or scalar outputs. Gate definitions can query array dimensions but
-cannot access array elements.
+arithmetic, compound assignments, and whole-array inputs are unsupported. Gate
+definitions can query array dimensions but cannot access array elements.
+
+Declare an array with `output` to return its final contents. Assign its elements
+after the declaration. Every element must be initialized on every path to the
+end of the program. An empty array already meets this requirement. Ordinary
+global arrays stay local even when there are no explicit outputs.
+
+```openqasm3
+OPENQASM 3.0;
+array[int, 2] row = {4, 7};
+output array[int, 2, 2] values;
+values[0] = row;
+values[1] = row[:-1:];
+```
+
+The result is `{{4, 7}, {7, 4}}`. QC and QCO return an independent ranked tensor
+with the declared shape. The result owns a copy of the elements and remains
+valid when the entry function releases its local storage.
 
 Use inclusive ranges to select entries in any dimension: `a[1:3]`, `a[0:2:4]`,
 or `a[:, 1]`. Bounds and steps may be runtime integers. Negative bounds count
@@ -176,6 +254,11 @@ unbound QC program writes `input float[64]` declarations and preserves their
 names. OpenQASM carries names, but not Qiskit parameter identities or vector
 grouping. QIR Base and Adaptive lowering require inputs to be bound first.
 
+Single-qubit fusion preserves named inputs for export. It combines rotations
+when it can express the new angles without runtime branches or unsupported
+functions such as `atan2`. Binding the inputs before fusion can reduce the gate
+count further.
+
 ### Scalar types and expressions
 
 Sized `uint[N](bits)` and `int[N](bits)` casts accept an initialized `bit[N]`
@@ -224,18 +307,29 @@ language's usual integer promotion. The frontend also accepts these conditions
 in OpenQASM 2 as a compatibility extension; version-specific initialization and
 gates are unchanged.
 
-Runtime shift distances are interpreted as unsigned integers. Shifting by at
-least the operand width produces zero; constant shifts are evaluated during
-compilation.
+A shift of a `uint` keeps its width. For example, with `uint[8] n = 2`,
+`100 << n` evaluates to 400 and `uint[8](100) << n` evaluates to 144. A shift by
+at least the operand width produces zero. A runtime shift distance must be
+unsigned. A constant distance must be a nonnegative integer.
 
-For Qiskit-generated source, nonnegative constant operands of typed bitwise
-expressions are accepted when they fit the unsigned operand width. Standalone
-unsized constant bitwise expressions use the 64-bit machine width. This does not
-give runtime signed integers an implicit unsigned interpretation.
+The operators `&`, `|`, `^` and `~` act on single bits, including `bool` values.
+For example, `if (c[0] ^ c[1])` tests whether two measurements differ. For
+integers, an explicitly sized `uint` determines the width. Two explicitly sized
+`uint` operands must agree in width. Without one, the operation uses 64 bits. An
+unsized `uint` declaration uses 64 bits even when its initializer has a narrower
+type.
 
-For the same compatibility reason, a whole-register assignment accepts a
-nonnegative integer constant that fits the register width. Use an exact-width
-bit-string literal for strict OpenQASM source.
+For compatibility with Qiskit, a nonnegative integer constant can take the width
+of a bitwise operand or a destination bit register if it fits. Signed constants
+count as unsized in these operations. Use an exact-width bit-string literal for
+strict OpenQASM register assignments.
+
+Explicit integer casts of constant floats truncate toward zero. For example,
+`int[8](127.9)` gives 127. MQT Core reports an error if the truncated value
+falls outside the target range. When `&&` or `||` skips an operand at compile
+time, MQT Core still checks types, widths, and array shapes. For example,
+`true || (x / 0 == 1)` is valid for an uninitialized `int x` because the
+expression never reads `x` or divides by zero.
 
 ### Fixed-width angles
 
@@ -264,23 +358,33 @@ dimension.
 
 A loop can select qubits using its loop variable, provided the compiler can
 establish that every index stays within the register and that a gate or barrier
-never receives the same qubit twice. For example, an increasing loop over a
-register can apply a gate to `q[i]`. The following rules describe which index
-expressions the compiler can check. Proven expressions can contain constants,
-positive constant-step `for` induction variables, known scalar values, negation,
-addition, subtraction, multiplication by an integer constant, and
+never receives the same qubit twice. For example, on a four-qubit register,
+`for int i in [3:-2:0] { x q[i-1]; }` visits `q[2]` and `q[0]`. For constant
+ranges, the proof uses the interval between the first and last values visited,
+including any skipped values between them.
+
+Index expressions can use constants, known scalar values, loop variables,
+negation, addition, subtraction, multiplication by an integer constant, and
 value-preserving `int`/`uint` casts. Assignments and control-flow joins preserve
-a scalar value only while its affine form remains known. A nested loop bound can
-use proven induction variables from enclosing loops. The proof treats an
-inclusive range as its full interval and does not use the step's congruence.
+a scalar value only while its affine form remains known. Increasing loops need a
+positive constant step and can use bounds that depend on enclosing loops.
+Decreasing loops need constant bounds and a constant step. The counter and index
+arithmetic must fit signed 64-bit integers.
 
 The frontend normalizes negative indices relative to the register width when it
 can prove their sign. It rejects measurement-derived values, indices whose sign
-is unknown, nonlinear expressions, unsupported integer operators, and ranges
-whose step is not known to be positive when their induction variable reaches a
-qubit index. Mutations in repeating loops and unequal branch values invalidate
-scalar facts. Branch conditions do not add proof facts. Classical bit and array
-indexing and loops that do not index qubits keep their runtime behavior.
+is unknown, nonlinear expressions, and unsupported integer operators. Mutations
+in repeating loops and unequal branch values invalidate scalar facts. Branch
+conditions do not add proof facts. Classical bit and array indexing and loops
+that do not index qubits keep their runtime behavior.
+
+Use `let` to name a fixed selection of qubits. For example,
+`let pair = q[2] ++ r[0];` makes `pair[1]` refer to `r[0]`. Aliases can include
+slices and earlier aliases. Alias indices must be statically known. Import
+records global aliases of distinct register members as
+[register views](qiskit.md), so Qiskit can recover their names and membership.
+Local aliases and selections that include scalar qubits, hardware qubits or
+repeated members expand only at their uses. OpenQASM export expands all aliases.
 
 Register operands support inclusive slices `q[first:last]` and
 `q[first:step:last]`, including negative indices and negative steps. Omitted
@@ -306,9 +410,27 @@ or write. Compound assignments to indexed bits or slices are not supported.
 In the default MQT compatibility mode, unwritten OpenQASM 3 bits read as zero,
 including in output registers. Strict mode requires each bit to be initialized
 before it is read or returned. Both modes require array elements to be
-initialized before use. For these checks, a nonconstant index can read any
-element. A write through such an index does not establish which element was
-initialized.
+initialized before use. A read at a nonconstant index normally requires the
+whole register to be initialized.
+
+The importer tracks which bits a loop writes. The first loop below initializes
+the even bits. The second loop can read those bits while it fills the gaps.
+
+```openqasm3
+OPENQASM 3.1;
+output bit[6] c;
+for int i in [0:2:5] { c[i] = true; }
+for int j in [0:2] { c[2*j+1] = c[2*j]; }
+```
+
+The loop bounds and step must be known, and the loop variable must stay
+unchanged. Only the indices the loop visits count. For example, the first loop
+above stops at 4. Both increasing and decreasing loops can use affine indices
+such as `2*j+1` or `5-j`. Each iteration must write the bit on every path,
+including paths that reach `continue`. A possible `break` prevents the importer
+from assuming the loop finishes. Even when the bounds are unknown, a read of
+`c[i]` can follow a write to `c[i]` on every path in the same iteration if `i`
+stays unchanged.
 
 For convenience, import also accepts three-part slices with an omitted final
 bound and measurement between a scalar and a one-element register. Export
@@ -334,9 +456,27 @@ explicit outputs and implicit global outputs. Internal CBit allocations stay
 local. Other scalar outputs use builtin MLIR scalar types. Programs without
 classical outputs have a void entry function; a returned integer zero is
 ordinary output data. A scalar `qubit` lowers to `qc.alloc`, while `qubit[1]`
-remains a one-element qubit register.
+remains a one-element qubit register. A quantum subroutine lowers to a private
+`func.func` with `!qc.qubit` and `memref<Nx!qc.qubit>` arguments. Each
+`func.call` borrows the caller's qubits in parameter order.
 
 ## Export OpenQASM
+
+Use OpenQASM for file exchange. For other tasks you can avoid a text round trip.
+
+- To build a [Qiskit circuit](qiskit.md), call `qc.to_qiskit(copy=True)`.
+  Qiskit's OpenQASM importer rejects explicit `output` declarations and
+  measurements without a destination.
+- To get counts from a [device](target_compilation.md), call
+  `sample(qc, target=device)`. To run the same program again, keep
+  `compiled = compile_program(qc, target=device)` and pass it to
+  `sample(compiled, target=device)`.
+- To track a job, use
+  `submit_program(compiled, target=device, num_shots=shots)`. Once it finishes,
+  call `compiled.decode_counts(job.get_counts(), shots)` or
+  `compiled.decode_shots(job.get_shots(), shots)`. The
+  [result layout](target_compilation.md#terminal-readout-and-results) belongs to
+  the compiled program. A standalone file cannot carry it.
 
 Export a QC program directly to preserve its declared qubits and output
 registers. To optimize the circuit or compile it for a target before export,
@@ -373,9 +513,9 @@ function marked `mqt.entry_point`; functions it does not reach are not exported.
 To emit OpenQASM 3 from your own MLIR pipeline, start with a verified QC module
 with an `mqt.entry_point` function. Run classical memory promotion and OpenQASM
 export preparation in place. The preparation pass inlines helpers that cannot
-become gate definitions and folds array views. It preserves global phases. The
-emitter borrows the prepared module, so you can emit it again. It writes to the
-stream only after translating the complete program.
+become gate or subroutine definitions and folds array views. It preserves global
+phases. The emitter borrows the prepared module, so you can emit it again. It
+returns the complete source, or a failure after reporting diagnostics.
 
 ```cpp
 #include "mqt/Dialect/MQT/Transforms/Passes.h"
@@ -383,16 +523,14 @@ stream only after translating the complete program.
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/Pass/PassManager.h"
 
-mlir::LogicalResult writeOpenQASM3(mlir::ModuleOp moduleOp,
-                                   llvm::raw_ostream& output) {
+mlir::FailureOr<std::string> toOpenQASM3(mlir::ModuleOp moduleOp) {
   mlir::PassManager pm(moduleOp.getContext());
   pm.addPass(mlir::mqt::createPromoteClassicalMemory());
   pm.addPass(mlir::qc::createPrepareOpenQASMExport());
   if (mlir::failed(pm.run(moduleOp))) {
     return mlir::failure();
   }
-  return mlir::qc::emitOpenQASM(moduleOp, mlir::ProgramFormat::OpenQASM3,
-                                output);
+  return mlir::qc::emitOpenQASM(moduleOp, mlir::ProgramFormat::OpenQASM3);
 }
 ```
 
@@ -414,7 +552,9 @@ that library must match its signatures.
 Classical registers must be outputs in allocation order. Measurements can write
 them more than once, including mid-circuit. A condition compares an entire
 register with an integer, as in `if (c == 1) x q[0];`. It can guard several
-statements while the register is unchanged. A measurement that overwrites the
+statements while the register is unchanged. If a second measurement would
+overwrite a result before its condition runs, use separate output registers or
+export as OpenQASM 3. Within a conditional, a measurement that overwrites the
 condition register must be the final statement and fit in one instruction. For a
 whole-register measurement, this requires a complete emitted `qreg`. Resets and
 barriers are supported. Export rejects other runtime control flow and classical
@@ -427,10 +567,10 @@ assignments.
 | QC or MLIR concept        | Export support                                                                                                                                                                                                                                                      |
 | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Qubits and classical bits | Program and physical qubits, scalar qubit allocations, static rank-one qubit memrefs, and CBit registers. Program qubit and CBit indices can be dynamic. Mapped programs require static physical qubits; indexed tensor loops must be specialized before export.    |
-| Quantum operations        | Measurement, reset, barrier, delay, deallocation, global phase, and QC unitary operations. The exporter uses standard gates where available. It emits `sxdg` as `inv @ sx`. For `u` and `u2`, it uses a helper that compensates the OpenQASM 3 `U` global phase.    |
+| Quantum operations        | Measurement, reset, barrier, delay, deallocation, global phase, and QC unitary operations. The exporter uses standard gates where available. It emits `sxdg` as `inv @ sx`. For uncontrolled `u` and `u2`, a helper compensates the global phase of OpenQASM 3 `U`. |
 | Program parameters        | Named `f64` entry-point arguments become `input float[64]` declarations in argument order. Names must be unique, valid OpenQASM identifiers that do not conflict with standard gates or use the reserved `_mqt_` prefix.                                            |
 | Reusable gates            | Private single-block functions with leading `f64` parameters followed by scalar qubit arguments and no results. Unitary functions, including statically bounded `for` loops over unitary gates, use `qc.call`. Other structured gate functions use `func.call`.     |
-| Gate modifiers            | Nested `ctrl`, `inv`, and `pow`. A multi-operation modifier body with target qubits becomes a private generated gate.                                                                                                                                               |
+| Gate modifiers            | Nested `ctrl`, `inv`, and `pow`. If no standard gate matches a multi-operation body with target qubits, the exporter generates a private gate.                                                                                                                      |
 | Scalar values             | Integers of widths 1–64, `f64`, and internal `index` values, including arithmetic, comparisons, Boolean operations, value-preserving casts, and supported math functions.                                                                                           |
 | Constant tables           | Reads from non-empty constant rank-one integer or `f64` tensors. Constant indices and splats become scalar values. Other reads group equal values in a switch and use the most frequent value as the default.                                                       |
 | Structured control        | `scf.if`, `scf.index_switch`, signed `scf.for` with positive constant steps, and general two-region `scf.while`, including scalar arguments and results. Index switches use native `switch`, `case`, and `default`.                                                 |
@@ -439,10 +579,11 @@ assignments.
 #### Arrays and classical storage
 
 DD simulation and Adaptive QIR support array storage. Adaptive QIR uses native
-stack storage, bounded by the frontend element limit to 800,000 bytes of array
-payload per invocation, or 1,600,000 bytes including copy scratch storage.
-Targets must support arrays and their element types; dynamic indices also
-require loop support. See the
+stack storage. The frontend element limit bounds global owned-array payload to
+800,000 bytes per invocation. Copy scratch needs additional storage, including
+snapshots in nested or inlined helper calls; that limit does not bound total
+stack use. Targets must support arrays and their element types; dynamic indices
+also require loop support. See the
 [QIR conversion requirements](Conversions.md#qir-conversions).
 
 OpenQASM export supports fixed-size stack arrays, strided and overlapping
@@ -461,6 +602,22 @@ i32. Unresolved safety assertions are unsupported. Across mutating control flow,
 live old array values and repeated operands require numeric literals or zero
 arrays, which initialize independent storage. Loop-carried stack arrays must
 keep their incoming storage.
+
+Array outputs in jeff must have one dimension and use 8-, 16-, 32-, or 64-bit
+integers or 64-bit floats. This restriction preserves the shape and width on
+import. A Boolean array would be interpreted as a bit register.
+
+To retrieve typed results in C++, call `mlir::qco::simulateOutputs(entry, rng)`
+on the QCO entry function. This runs one shot and returns a
+`FailureOr<std::vector<mlir::Attribute>>` in result order. Scalars use integer
+or floating-point attributes, bit registers use `DenseBoolArrayAttr` in index
+order, and arrays use `DenseElementsAttr` with the original shape and element
+type. The immutable results survive later shots and destruction of the program.
+Keep the owning `MLIRContext` alive while reading them.
+
+Binary sampling with `sample` rejects array outputs. See
+[QIR output recording](../qir/index.md#runtime-and-qis-compatibility) for the
+array types supported by Adaptive QIR.
 
 Qiskit and Base QIR export require array storage to be eliminated. Compiler
 cleanup promotes eligible arrays to scalar values and folds constants. With
@@ -483,15 +640,41 @@ not limit output register widths.
 
 #### Helper functions and control flow
 
-OpenQASM 3 export emits each reachable gate function before the gates that call
-it. Helpers with integer or register arguments or classical results are inlined
-at their call sites, where their control flow remains structured. Export rejects
-recursive calls and helpers that require inlining but carry `no_inline`.
-Retained gates forward their `f64` parameters directly to gates or other
-retained helpers. Helpers that compute with these parameters, including `pow`
-exponents, are inlined because OpenQASM gate parameters are angles. Constant
-expressions and calculations using loop indices remain supported in retained
-gates. The exporter does not emit OpenQASM `def` subroutines.
+OpenQASM 3 emits reachable gates and supported subroutines before their callers.
+A private quantum helper that returns no value can borrow scalar qubits, whole
+fixed-size registers, or both. The exporter preserves parameter order and
+register widths and rejects overlapping arguments. It emits eligible scalar
+unitary helpers as gates. Helpers that borrow registers or perform operations
+such as measurement and reset can become `def` subroutines. The default pipeline
+inlines single-use scalar helpers and simple wrappers so adjacent gates can
+cancel. It also inlines repeated scalar helpers made of one- and two-qubit gates
+when the estimated number of cloned gates does not exceed the total number of
+arguments and results across direct calls. MLIR can move the body into the last
+call without copying it.
+
+Classical subroutine parameters can borrow arrays. Scalar values use canonical
+`bool`, `uint[N]`, `bit[N]` (above 64 bits), or `float[64]` signatures; casts
+preserve signed operations and bit patterns. Other defined helpers are inlined
+using MLIR's inliner. Their control flow remains structured. Recursive calls,
+unsupported helpers marked `no_inline`, and constructs outside the export subset
+still produce diagnostics. Retained gates forward their `f64` parameters
+directly to gates or other retained helpers. Helpers that compute with these
+parameters, including `pow` exponents, are inlined because OpenQASM gate
+parameters are angles. Constant expressions and calculations using loop indices
+remain supported in retained gates.
+
+Array parameters use fixed dimensions or `#dim`, with canonical element types.
+The exporter infers `readonly` from how a parameter is used, including in nested
+calls. OpenQASM 3 export keeps a call when it can prove that the arrays are
+initialized and each mutable argument is disjoint from the other array
+arguments. Otherwise it inlines the call. If `no_inline` prevents this, export
+reports an error.
+
+QIR inlines helpers and lowers array references to memory operations. Borrows
+that survive static reduction require the Adaptive profile. jeff retains scalar
+helpers and inlines helpers that borrow arrays so writes reach the caller. Such
+helpers must meet jeff's static-storage and guard requirements. If a borrow
+cannot be inlined, jeff reports an error.
 
 Signed and unsigned index casts preserve sign extension, zero extension, and
 truncation, including truncation to one bit. Indices use 64 bits. Addition,
@@ -510,11 +693,29 @@ evaluated before the loop. An empty-range guard prevents underflow when
 converting the upper bound. Loop-carried values retain their initial values when
 the range is empty.
 
-On import, inclusive integer ranges use 64-bit arithmetic, including unsigned
-bounds, negative steps, `break`, and `continue`. The loop tests the unsigned
-distance to the endpoint before continuing, so a final increment that wraps
-cannot cause another iteration. Range lowering does not require wider integer
-types that the exporter rejects.
+On import, inclusive integer ranges use 64-bit arithmetic. For ranges with
+unsigned bounds, negative steps, or a possible overflow on the last increment,
+the loop can test the unsigned distance to the endpoint before continuing. A
+final increment that wraps cannot start another iteration.
+
+OpenQASM 3 export preserves a counted range for positive constant steps with a
+safe final increment. A descending range can use an increasing counter to
+compute the original index. This lets the frontend check qubit indices again on
+import. A `continue` can appear as a conditional around the rest of the body. A
+`break` still exits immediately. The exporter checks the full range against any
+target iteration limit, even if an early exit is possible. In this example, `x`
+acts on `q[0]` and `q[2]` only.
+
+```openqasm3
+OPENQASM 3;
+include "stdgates.inc";
+qubit[4] q;
+for int i in [0:3] {
+  if (i == 1) { continue; }
+  if (i == 3) { break; }
+  x q[i];
+}
+```
 
 Entry-function while loops use `while (true)` and a conditional `break`, so
 condition-region expressions are evaluated once per iteration. Gate functions
@@ -553,28 +754,40 @@ target-specific diagnostic without writing partial output.
 #### Gate names and source names
 
 OpenQASM 3 output includes `stdgates.inc`. Controlled gates use compact
-standard-library names such as `cx`, `cz`, and `ccx` when available, and `ctrl`
-modifiers otherwise. Gates in MQT Core's compatibility catalog, such as `r`,
-`rzz`, and `ecr`, receive definitions under their catalog names. Strict
-consumers use those definitions. MQT Core's default compatibility mode
-recognizes a definition with the catalog name and signature and imports calls
-directly as the corresponding native QC operation; the definition body is
-deliberately ignored. A same-name definition with a mismatched signature is
-rejected. Strict mode always analyzes the custom definition normally.
+standard-library names such as `cx`, `cu`, and `ccx` when available, and `ctrl`
+modifiers otherwise. Adjacent controls combine, so `ctrl @ ctrl @ x` becomes
+`ccx` even in OpenQASM 2. A controlled global phase acts as a phase gate on the
+last control, with any remaining controls applied to that gate.
+
+Gates in MQT Core's compatibility catalog, such as `r`, `rzz`, and `ecr`,
+normally receive definitions under their catalog names. If an OpenQASM 3 output
+uses that name, the exporter generates a fresh gate name and the importer uses
+the custom definition. Strict consumers always use the emitted definitions. MQT
+Core's default compatibility mode recognizes a definition with the catalog name
+and signature and imports calls directly as the corresponding native QC
+operation; the definition body is deliberately ignored. A same-name definition
+with a mismatched signature is rejected. Strict mode always analyzes the custom
+definition normally.
 
 The compatibility spelling `u(theta, phi, lambda)` has the exact QC and Qiskit
 U-gate matrix. OpenQASM 3's `stdgates.inc` defines the four-parameter
 `cu(theta, phi, lambda, gamma)` with the same relative phase as Qiskit's
 `CUGate`. The `qelib1.inc` gate `cu3(theta, phi, lambda)` is exactly U under one
-control, like Qiskit's `CU3Gate`, in both OpenQASM versions. A device that
-advertises `cu3` receives it under that name. The standardized `U`, `u2`, and
-`u3` spellings retain their OpenQASM phase conventions; use `u3` for the legacy
-OpenQASM 2 U matrix.
+control, like Qiskit's `CU3Gate`, in both OpenQASM versions.
+
+Portable export uses `cu3` in OpenQASM 2 and `cu` in OpenQASM 3 for a singly
+controlled QC U or U2 gate. OpenQASM 3 uses additional `ctrl` modifiers for more
+controls. A single global phase before or after the gate inside the controlled
+body becomes the fourth angle of `cu`. Without that phase, the angle is zero. A
+device that advertises `cu3` receives it under that name. The standardized `U`,
+`u2`, and `u3` spellings retain their OpenQASM phase conventions. Use `u3` for
+the legacy OpenQASM 2 U matrix.
 
 OpenQASM 3 export uses the `_mqt_` prefix for generated names and avoids
 collisions with custom gates. Input parameters cannot use this prefix. The
-exporter reuses valid classical register names that do not conflict with catalog
-gates. It generates scalar output names deterministically.
+exporter preserves valid output labels unless an included gate or an earlier
+declaration already uses the name. It generates fallback names
+deterministically.
 
 Scalar qubits and scoped classical storage reuse valid, nonconflicting
 source-name hints from MLIR `NameLoc` locations. Explicit parameter and register
@@ -594,18 +807,34 @@ QC result types are exported as follows:
 | Other integers of 2–63 bits       | `uint[N]`       |
 | `f64`                             | `float`         |
 
-Outputs preserve function-result order, including mixed scalar and register
-results and constant-zero integers. Returning the same register more than once
-is diagnosed because OpenQASM outputs cannot preserve that aliasing.
-Declarations use plain `bit` unless a non-output classical temporary has global
-scope; then returned values use `output` qualifiers. Programs without results
-may expose global temporaries as implicit outputs. Unused measurement results
-need no temporary.
+An array result uses the element spelling above and preserves all dimensions.
+One-bit integers become Booleans. Other integers retain their bit patterns and
+widths. Angles become floating-point radians after quantization. OpenQASM 3
+export uses the local array as the output declaration when the returned tensor
+snapshots its final contents. OpenQASM 2 cannot express array outputs.
+
+Outputs preserve function-result order, including mixed scalar, register, and
+array results and constant-zero integers. Returning the same register more than
+once is diagnosed because OpenQASM outputs cannot preserve that aliasing.
+
+OpenQASM 3 treats global variables as results when there are no explicit
+outputs. The exporter keeps short gate expressions inline to avoid declaring
+extra variables. When a global temporary or an array result requires explicit
+outputs, the exporter marks every result with `output`. If the program returns
+nothing, there is no result to mark. A warning in the source tells you when
+reimporting the file will expose global temporaries as results.
 
 Measurements write directly to a named register when their result has one store
 and that store can occur at the measurement without crossing a conflicting
-classical access. This also preserves registers for grouped measurements after
-routing. Measurement order is unchanged; other cases retain temporary bits.
+classical access. For standalone OpenQASM 3, a branch can use a bit that a
+later, unconditional measurement will overwrite. All branches must finish
+reading the old value before that write. Other writes to distinct, statically
+known bits of the same register are safe.
+
+A standalone program can discard a measurement without storing its value. For
+binary sampling, MQT Core can store discarded measurements and feedback in a
+separate register. For example, a device can return `10` when the feedback bit
+is one and the requested result is zero. Decoding gives `0`.
 
 Import and export do not preserve `uint`, fixed-angle spelling or width,
 scalar-versus-one-element bit spelling, or scalar output names. Integer
@@ -619,13 +848,14 @@ expressions emitted by the exporter, including Boolean/integer conversions.
 #### Export limitations
 
 Export requires one defined entry function whose arguments are named `f64`
-inputs. Functions that remain after helper inlining must be private gate
-functions with leading `f64` parameters followed by scalar qubit arguments and
-no results. Defined gate functions may contain supported scalar expressions,
-quantum operations, calls, and loops. Measurement, reset, barrier, allocation,
-classical storage, conditionals, switches, and `arith.select` are rejected in
-gate functions. For-loop bounds in gate functions must remain constant. Gate
-while loops require a pure condition region and no loop-carried values.
+inputs. Functions that remain after helper inlining must be private, defined
+subroutines or private gate functions. Gate functions take leading `f64`
+parameters followed by scalar qubit arguments and have no results. Defined gate
+functions may contain supported scalar expressions, quantum operations, calls,
+and loops. Measurement, reset, barrier, allocation, classical storage,
+conditionals, switches, and `arith.select` are rejected in gate functions.
+For-loop bounds in gate functions must remain constant. Gate while loops require
+a pure condition region and no loop-carried values.
 
 The exporter rejects arbitrary CFGs, multi-block SCF regions, recursive or
 undeclared calls, dynamic for-loop steps, unsigned `scf.for` comparisons,
@@ -659,12 +889,11 @@ Inline expressions, including those in gate functions, have a nesting limit of
 256 and an expansion budget of 4,096 values per expression. The total width of
 classical registers, including wide snapshots, is limited to 1,048,576 bits.
 Import limits affine proofs to 256 levels and 4,096 distinct expressions per
-proof and QC emission to 1,000,000,000 inserted operations. Textual expansion is
-limited to 100,000,000 statements and 1,000,000 file-include expansions,
-including empty files. Standard-library includes count as statements. Include
-nesting is limited to 64 levels. Each expanded register operand or barrier is
-limited to 100,000,000 references, checked before allocation. Exceeding any
-bound produces a diagnostic and no program.
+proof. Textual expansion is limited to 100,000,000 statements and 1,000,000
+file-include expansions, including empty files. Standard-library includes count
+as statements. Include nesting is limited to 64 levels. Each expanded register
+operand or barrier is limited to 100,000,000 references, checked before
+allocation. Exceeding any bound produces a diagnostic and no program.
 
 The exporter rejects runtime assertions (`cf.assert`) and undefined values
 (`poison`) that are still used by the program. Programs with supported qubit

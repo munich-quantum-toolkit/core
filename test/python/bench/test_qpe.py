@@ -17,16 +17,6 @@ import pytest
 from mqt.core.bench import qpe
 
 
-def test_qpe_accepts_fraction() -> None:
-    """Normalize exact rational input in the benchmark options."""
-    options = qpe.Options(
-        precision=2,
-        phase=Fraction(3, 24),
-        method=qpe.Method.ITERATIVE,
-    )
-    assert options.phase == Fraction(1, 8)
-
-
 def test_qpe_accepts_native_phase() -> None:
     """Normalize the native phase type before storing it in the options."""
     phase = qpe.Phase(numerator=9, denominator=8)

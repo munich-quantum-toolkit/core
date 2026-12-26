@@ -10,7 +10,7 @@
 # /// script
 # dependencies = [
 #   "nox>=2026.10.20",
-#   "mqt-nox~=1.0.2",
+#   "mqt-nox~=1.1.0",
 # ]
 # ///
 
@@ -19,12 +19,10 @@
 from __future__ import annotations
 
 import os
-import re
 import shutil
 from pathlib import Path
 
 import mqt.nox
-import mqt.nox.utils
 import nox
 
 nox.needs_version = ">=2026.10.20"
@@ -55,7 +53,7 @@ def cpp_lint(session: nox.Session) -> None:
         session.install("cmake")
     if shutil.which("ninja") is None:
         session.install("ninja")
-    # Keep this group aligned with cpp-linter-action v2.21.0 and its inputs.
+    # Keep this group aligned with cpp-linter-action v3.0.2 and its inputs.
     session.install("--group", "cpp-lint")
 
     clang_tidy = shutil.which("clang-tidy-23") or shutil.which("clang-tidy")
@@ -89,8 +87,10 @@ def cpp_lint(session: nox.Session) -> None:
         external=True,
     )
 
-    output = session.run(
+    session.run(
         "cpp-linter",
+        "--strict=true",
+        "--extensions=c,C,cc,cpp,c++,cxx,cu,cuh,h,H,hh,hpp,h++,hxx,inc,inl,ipp,tpp",
         "--style=",
         "--tidy-checks=",
         f"--version={llvm_bin}",
@@ -103,17 +103,7 @@ def cpp_lint(session: nox.Session) -> None:
         f"--files-changed-only={'false' if all_files else 'true'}",
         "--lines-changed-only=false",
         *(() if all_files else (f"--diff-base={diff_base}",)),
-        "--jobs=0",
-        "--verbosity=info",
-        silent=True,
     )
-    session.log(output or "")
-    # cpp-linter's local backend logs its result but exits zero even on findings.
-    result = re.search(r"^INFO:CPP Linter:(\d+) checks-failed\r?$", output or "", re.MULTILINE)
-    if result is None:
-        session.error("cpp-linter did not report a check result")
-    if int(result[1]) != 0:
-        session.error(f"cpp-linter reported {result[1]} finding(s)")
 
 
 @nox.session(python=PYTHON_ALL_VERSIONS, reuse_venv=True, default=True)
@@ -123,8 +113,13 @@ def tests(session: nox.Session) -> None:
 
 
 def _cudaq_tests(session: nox.Session, *extra_deps: str) -> None:
-    mqt.nox.utils.install(session, build_isolation=False, groups=["test-runner"])
-    mqt.nox.utils.run_pytest(session, pytest_args=["-n0", "test/python/plugins/test_cudaq.py"], extra_deps=extra_deps)
+    mqt.nox.tests(
+        session,
+        build_isolation=False,
+        groups=["test-runner"],
+        pytest_args=["-n0", "test/python/plugins/test_cudaq.py"],
+        extra_deps=extra_deps,
+    )
 
 
 @nox.session(name="cudaq-compat", python="3.12", reuse_venv=True, default=False)
@@ -146,13 +141,25 @@ def minimums(session: nox.Session) -> None:
     mqt.nox.minimums(session, build_isolation=False)
 
 
-@nox.session(name="catalyst", python="3.14", reuse_venv=True)
+# Remove the Python 3.11 test of PennyLane Classic and Catalyst 0.15 (#3618).
+@nox.session(python=["3.11", "3.14"], reuse_venv=True)
 def catalyst(session: nox.Session) -> None:
-    """Run the Catalyst integration tests."""
+    """Run the same device tests with each PennyLane and Catalyst pair."""
     mqt.nox.tests(
         session,
         build_isolation=False,
-        install_args=["--group", "catalyst"],
+        install_args=["--extra", "catalyst" if session.python == "3.11" else "pennylane2"],
+        pytest_args=["-n0", "test/python/plugins/qdmi_pennylane"],
+    )
+
+
+@nox.session(name="catalyst-dev", python="3.14", reuse_venv=True)
+def catalyst_dev(session: nox.Session) -> None:
+    """Test the latest PennyLane 2 and Catalyst releases from PyPI."""
+    mqt.nox.tests(
+        session,
+        build_isolation=False,
+        extra_deps=["--upgrade", "pennylane2"],
         pytest_args=["-n0", "test/python/plugins/qdmi_pennylane"],
     )
 
@@ -163,51 +170,21 @@ def qiskit(session: nox.Session) -> None:
     mqt.nox.qiskit(session, build_isolation=False)
 
 
-@nox.session(name="catalyst-dev", python="3.14", reuse_venv=True)
-def catalyst_dev(session: nox.Session) -> None:
-    """Run the Catalyst integration tests with development builds of Catalyst and PennyLane.
-
-    Set CATALYST_WHEEL to an official wheel artifact on platforms without
-    TestPyPI nightly wheels, such as Linux aarch64.
-    """
-    mqt.nox.utils.install(session, build_isolation=False, groups=["test"])
-    session.run(
-        "uv",
-        "run",
-        "--no-sync",
-        "--prerelease=allow",
-        "--with",
-        os.environ.get("CATALYST_WHEEL", "pennylane-catalyst>=0.16.0.dev0"),
-        "--index=https://test.pypi.org/simple",
-        # TestPyPI also contains stale releases of dependencies such as xdsl.
-        "--index-strategy=unsafe-best-match",
-        "pytest",
-        "-n0",
-        "test/python/plugins/qdmi_pennylane",
-        *session.posargs,
-        "--cov-config=pyproject.toml",
-    )
-
-
 @nox.session(name="qiskit-compat", python="3.11", reuse_venv=True, venv_backend="uv")
 @nox.parametrize("qiskit_minor", ["2.5"])
 def qiskit_compat(session: nox.Session, qiskit_minor: str) -> None:
     """Test compiler integration against older supported Qiskit minors."""
-    mqt.nox.utils.install(session, build_isolation=False, groups=["test"])
-    session.run(
-        "uv",
-        "run",
-        "--no-sync",
-        "--with",
-        f"qiskit~={qiskit_minor}.0",
-        "pytest",
-        "test/python/test_mlir_qiskit_translation.py",
-        "test/python/test_mlir_qiskit_target.py",
-        "test/python/test_mlir_parameter_binding.py",
-        "test/python/test_mlir_loops.py",
-        "test/python/test_mlir_integer_interchange.py",
-        *session.posargs,
-        "--cov-config=pyproject.toml",
+    mqt.nox.tests(
+        session,
+        build_isolation=False,
+        extra_deps=[f"qiskit~={qiskit_minor}.0"],
+        pytest_args=[
+            "test/python/test_mlir_qiskit_translation.py",
+            "test/python/test_mlir_qiskit_target.py",
+            "test/python/test_mlir_parameter_binding.py",
+            "test/python/test_mlir_loops.py",
+            "test/python/test_mlir_integer_interchange.py",
+        ],
     )
 
 

@@ -13,68 +13,24 @@
 
 #pragma once
 
-#include "dd/statistics/Statistics.hpp"
-
 #include <cstddef>
-#include <string>
 
 namespace dd {
 
-/// A utility class for storing statistics of a table
-struct TableStatistics : Statistics {
-  /// The size of a single entry
-  std::size_t entrySize = 0U;
+/// Counters of a DD table.
+///
+/// Tables update these on every operation, so the set is limited to what the
+/// package acts on and what tests need to bound the work of an operation.
+struct TableStatistics {
   /// The number of buckets in the table
-  std::size_t numBuckets = 0U;
+  size_t numBuckets = 0U;
   /// The number of entries in the table
-  std::size_t numEntries = 0U;
-  /// The peak number of entries in the table
-  std::size_t peakNumEntries = 0U;
-
-  /// The number of collisions
-  std::size_t collisions = 0U;
-  /// The number of successful lookups
-  std::size_t hits = 0U;
-  /// The number of lookups
-  std::size_t lookups = 0U;
-  /// The number of inserts
-  std::size_t inserts = 0U;
-
-  /// Track a new insert
-  void trackInsert() noexcept;
-
-  /// Reset all statistics (except for peak values)
-  void reset() noexcept override;
-
-  /// Get the hit ratio of the table.
-  ///
-  /// The hit ratio is the ratio of lookups that were successful.
-  /// @returns The hit ratio of the table.
-  [[nodiscard]] double hitRatio() const noexcept;
-
-  /// Get the collision ratio of the table.
-  ///
-  /// A collision occurs when the hash function maps two different
-  /// entries to the same bucket. The collision ratio is the ratio of lookups
-  /// that resulted in a collision.
-  /// @returns The collision ratio of the table.
-  [[nodiscard]] double colRatio() const noexcept;
-
-  /// Get the load factor of the table.
-  ///
-  /// The load factor is the ratio of entries to buckets.
-  /// @return The load factor of the table.
-  [[nodiscard]] double loadFactor() const noexcept;
-
-  /// Convert the entry size to MiB
-  [[nodiscard]] double getEntrySizeMiB() const noexcept;
-
-  /// Estimate memory for the configured bucket capacity in MiB. Lazy compute
-  /// tables may not have allocated their buckets yet.
-  [[nodiscard]] double getMemoryMiB() const noexcept;
-
-  /// Get a JSON-formatted string representation of the statistics
-  [[nodiscard]] std::string toString() const override;
+  size_t numEntries = 0U;
+  /// The number of lookups since construction. The real-number table does not
+  /// count them.
+  size_t lookups = 0U;
+  /// The number of compute-table lookups that found their entry
+  size_t hits = 0U;
 };
 
 } // namespace dd

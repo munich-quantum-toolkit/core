@@ -13,13 +13,13 @@
 #include "mqt/Compiler/Target.h"
 #include "mqt/Compiler/TargetCompilation.h"
 #include "mqt/Compiler/TargetEnvironment.h"
-#include "mqt/Dialect/QC/IR/QCOps.h"
 #include "mqt/Support/Passes.h"
 
 #include "gtest/gtest.h"
 
 #include "mlir/IR/Verifier.h"
 
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/JSON.h"
@@ -27,6 +27,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
 #include <optional>
 #include <set>
 #include <string>
@@ -52,12 +53,13 @@ struct Scenario {
   Interactions expectedInteractions;
 };
 
+// Measure in a rotated basis so the CZ needs routing.
 constexpr const char* BELL_SOURCE =
     "OPENQASM 3; include \"stdgates.inc\"; qubit[2] q; bit[2] c; "
-    "h q[0]; h q[1]; cz q[0],q[1]; c=measure q;";
+    "h q[0]; h q[1]; cz q[0],q[1]; h q[1]; c=measure q;";
 constexpr const char* EARLY_MEASUREMENT_SOURCE =
     "OPENQASM 3; include \"stdgates.inc\"; qubit[3] q; bit[3] c; "
-    "h q[0]; c[0]=measure q[0]; h q[1]; h q[2]; cz q[1],q[2]; "
+    "h q[0]; c[0]=measure q[0]; h q[1]; h q[2]; cz q[1],q[2]; h q[2]; "
     "c[1]=measure q[1]; c[2]=measure q[2];";
 
 // Reserving QB1 for the end of the first patch lets it stay in the resonator
@@ -137,6 +139,17 @@ const std::vector<Scenario> SCENARIOS{
         BELL_SOURCE,
     },
     PATCH_BRIDGE,
+    {
+        "Clifford",
+        {5, 17, 19},
+        {{5, 2}, {17, 2}, {19, 2}},
+        {{5, 2}, {17, 2}, {19, 2}},
+        "OPENQASM 3; include \"stdgates.inc\"; qubit[3] q; bit[3] c; "
+        "for int i in [0:8] { h q[0]; s q[1]; cx q[0], q[1]; "
+        "cx q[1], q[2]; h q[2]; cx q[2], q[0]; }"
+        "cz q[0], q[2]; c = measure q;",
+    },
+
     // Both the first pair and the last pair of CZs have disjoint endpoints.
     // Emitting them in input order takes at least three load/unload pairs.
     {
@@ -151,6 +164,33 @@ const std::vector<Scenario> SCENARIOS{
         false,
         4,
         {{"QB1", "QB2"}, {"QB3", "QB4"}, {"QB1", "QB3"}, {"QB2", "QB4"}},
+    },
+    // Eliminating a virtual CZ between QB1 and QB2 costs two extra MOVEs.
+    {
+        "VirtualCZ",
+        PATCH_BRIDGE.qubits,
+        PATCH_BRIDGE.moves,
+        PATCH_BRIDGE.czs,
+        "OPENQASM 3; bit[4] c; cz $5,$17; cz $23,$17; cz $5,$19; "
+        "r(1,0) $5; cz $17,$5; r(1,0) $17; cz $17,$5; "
+        "c[0]=measure $5; c[1]=measure $17; c[2]=measure $19; "
+        "c[3]=measure $23;",
+        6,
+        true,
+        5,
+    },
+    // QB1 can only MOVE. Using three sites with both operations lets
+    // the two CZs share a single load and return.
+    {
+        "PartialCZ",
+        {5, 17, 19, 23},
+        {{5, 2}, {17, 2}, {19, 2}, {23, 2}},
+        {{17, 2}, {19, 2}, {23, 2}},
+        "OPENQASM 3; include \"stdgates.inc\"; qubit[3] q; bit[3] c; "
+        "h q; cz q[0],q[1]; cz q[0],q[2]; h q[0]; c=measure q;",
+        2,
+        false,
+        2,
     },
 };
 
@@ -181,7 +221,6 @@ static CompilerTarget starTarget(const Scenario& scenario,
     couplings.emplace_back(5, 17);
   }
   return llvm::cantFail(CompilerTarget::create(
-      "star",
       {
           llvm::cantFail(CompilerTarget::Site::create(2, "CR")),
           llvm::cantFail(CompilerTarget::Site::create(3, "CR2")),
@@ -202,7 +241,8 @@ static CompilerTarget starTarget(const Scenario& scenario,
               Capability::create("move", 2, 0, tuples(scenario.moves))),
           llvm::cantFail(
               Capability::create("barrier", Capability::Arity::variadic(1), 0)),
-      })));
+      }),
+      std::nullopt, "star"));
 }
 
 namespace {
@@ -218,10 +258,11 @@ TEST_P(ResonatorRouting,
       target, llvm::cantFail(
                   PayloadSpecification::create({.id = "iqm-json"}, {}, true)));
   auto output = runDefaultPipeline(
-      CompilerInput(OpenQASMProgram(scenario.source)), environment);
+      llvm::cantFail(QCProgram::fromOpenQASMString(scenario.source)),
+      environment);
   ASSERT_TRUE(static_cast<bool>(output)) << llvm::toString(output.takeError());
   const auto value = llvm::cantFail(
-      llvm::json::parse(std::get<IQMJSONProgram>(*output).source()));
+      llvm::json::parse(std::get<IQMJSONProgram>(*output).source));
   const auto& instructions = *value.getAsObject()->getArray("instructions");
   const bool checkBridgeOrder = StringRef(scenario.name) == PATCH_BRIDGE.name;
   bool sawBridgeRotation = false;
@@ -357,11 +398,11 @@ TEST(ResonatorRouting, PreservesNativeCZSpellingWithVirtualConnections) {
         starTarget(scenario, true, "controlled_phase"),
         llvm::cantFail(
             PayloadSpecification::forProgramFormat(ProgramFormat::OpenQASM3)));
-    auto result =
-        runDefaultPipeline(CompilerInput(OpenQASMProgram(source)), environment);
+    auto result = runDefaultPipeline(
+        llvm::cantFail(QCProgram::fromOpenQASMString(source)), environment);
     ASSERT_TRUE(static_cast<bool>(result))
         << llvm::toString(result.takeError());
-    const StringRef qasm = std::get<OpenQASMProgram>(*result).source();
+    const StringRef qasm = std::get<OpenQASMProgram>(*result).source;
     EXPECT_EQ(qasm.count("controlled_phase $"), 2U) << qasm.str();
     EXPECT_EQ(qasm.count("move $"), 2U) << qasm.str();
   }
@@ -373,14 +414,13 @@ TEST(ResonatorRouting, RawAdaptiveQIRSchedulesReadoutAfterMoves) {
       llvm::cantFail(
           PayloadSpecification::forProgramFormat(ProgramFormat::QIRAdaptive)));
   auto output = runDefaultPipeline(
-      CompilerInput(OpenQASMProgram(EARLY_MEASUREMENT_SOURCE)),
+      llvm::cantFail(QCProgram::fromOpenQASMString(EARLY_MEASUREMENT_SOURCE)),
       ProgramFormat::QIRAdaptive, environment);
   ASSERT_TRUE(static_cast<bool>(output)) << llvm::toString(output.takeError());
   auto ir = std::move(std::get<QIRProgram>(*output)).intoLLVMIR();
   ASSERT_TRUE(succeeded(ir));
   const auto lastMove = ir->rfind("call void @__quantum__qis__move__body");
-  const auto firstMeasure =
-      ir->find("call void @__quantum__qis__measure__body");
+  const auto firstMeasure = ir->find("call void @__quantum__qis__mz__body");
   ASSERT_NE(lastMove, std::string::npos);
   ASSERT_NE(firstMeasure, std::string::npos) << *ir;
   EXPECT_LT(lastMove, firstMeasure);
@@ -506,8 +546,9 @@ TEST(ResonatorPlacement, RejectsDisjointGateAndReadoutSites) {
   const TargetEnvironment environment(
       target, llvm::cantFail(PayloadSpecification::forProgramFormat(
                   ProgramFormat::QIRAdaptive)));
-  auto output = runDefaultPipeline(CompilerInput(OpenQASMProgram(BELL_SOURCE)),
-                                   ProgramFormat::QIRAdaptive, environment);
+  auto output = runDefaultPipeline(
+      llvm::cantFail(QCProgram::fromOpenQASMString(BELL_SOURCE)),
+      ProgramFormat::QIRAdaptive, environment);
   ASSERT_FALSE(static_cast<bool>(output));
   EXPECT_TRUE(
       llvm::StringRef(llvm::toString(output.takeError()))
@@ -518,39 +559,47 @@ TEST(ResonatorPlacement, RejectsDisjointGateAndReadoutSites) {
 TEST(ResonatorPlacement, KeepsLargestConnectedComponentAndDropsOversizedGates) {
   using Capability = CompilerTarget::OperationCapability;
   using Tuple = CompilerTarget::SiteTuple;
-  const auto sitesExcept = [](int64_t missing) {
+  const auto sitesExcept = [](std::initializer_list<int64_t> missing) {
     std::vector<Tuple> tuples;
     for (int64_t site = 0; site < 6; ++site) {
-      if (site != missing) {
+      if (!llvm::is_contained(missing, site)) {
         tuples.push_back(llvm::cantFail(Tuple::create({site})));
       }
     }
     return tuples;
   };
-  // Readout excludes 3. Removing site 1 (missing SX) splits the larger
-  // component, leaving 4 and 5 as the only connected calibrated pair.
-  const auto target = llvm::cantFail(CompilerTarget::create(
-      6,
-      CompilerTarget::Connectivity::fromCouplings(
-          {{0, 1}, {1, 2}, {2, 3}, {3, 4}, {4, 5}}),
-      CompilerTarget::NativeOperations::fromOperations({
-          llvm::cantFail(Capability::create("rz", 1, 1)),
-          llvm::cantFail(Capability::create("sx", 1, 0, sitesExcept(1))),
-          llvm::cantFail(Capability::create("cx", 2, 0)),
-          llvm::cantFail(Capability::create("ccx", 3, 0)),
-          llvm::cantFail(Capability::create("measure", 1, 0, sitesExcept(3))),
-      })));
-  TargetEnvironment environment(
-      target,
-      llvm::cantFail(PayloadSpecification::create({.id = "qasm3"}, {}, true)));
-  auto output = runDefaultPipeline(
-      CompilerInput(OpenQASMProgram(
-          "OPENQASM 3; include \"stdgates.inc\"; "
-          "qubit[2] q; bit[2] c; h q[0]; cx q[0],q[1]; c=measure q;")),
-      ProgramFormat::QC, environment);
-  ASSERT_TRUE(static_cast<bool>(output)) << llvm::toString(output.takeError());
-  EXPECT_EQ(std::get<QCProgram>(*output).inspect().staticQubits,
-            (std::vector<uint64_t>{4, 5}));
+  // Without readout on 3, the first projection selects 0–2. With global
+  // readout, all six sites qualify. Only 4 and 5 form a calibrated pair.
+  for (const bool globalReadout : {false, true}) {
+    SCOPED_TRACE(globalReadout);
+    const auto target = llvm::cantFail(CompilerTarget::create(
+        6,
+        CompilerTarget::Connectivity::fromCouplings(
+            {{0, 1}, {1, 2}, {2, 3}, {3, 4}, {4, 5}}),
+        CompilerTarget::NativeOperations::fromOperations({
+            llvm::cantFail(Capability::create("rz", 1, 1)),
+            llvm::cantFail(Capability::create(
+                "sx", 1, 0,
+                globalReadout ? sitesExcept({1, 3}) : sitesExcept({1}))),
+            llvm::cantFail(Capability::create("cx", 2, 0)),
+            llvm::cantFail(Capability::create("ccx", 3, 0)),
+            llvm::cantFail(Capability::create(
+                "measure", 1, 0,
+                globalReadout ? std::vector<Tuple>{} : sitesExcept({3}))),
+        })));
+    TargetEnvironment environment(
+        target, llvm::cantFail(
+                    PayloadSpecification::create({.id = "qasm3"}, {}, true)));
+    auto output = runDefaultPipeline(
+        llvm::cantFail(QCProgram::fromOpenQASMString(
+            "OPENQASM 3; include \"stdgates.inc\"; "
+            "qubit[2] q; bit[2] c; h q[0]; cx q[0],q[1]; c=measure q;")),
+        ProgramFormat::QC, environment);
+    ASSERT_TRUE(static_cast<bool>(output))
+        << llvm::toString(output.takeError());
+    EXPECT_EQ(std::get<QCProgram>(*output).inspect().staticQubits,
+              (std::vector<uint64_t>{4, 5}));
+  }
 }
 
 TEST(ResonatorPlacement, RequiresCompilerTargetableUnarySignature) {

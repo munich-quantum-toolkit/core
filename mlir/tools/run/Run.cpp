@@ -15,6 +15,7 @@
 
 #include "NativeCommands.h"
 
+#include "llvm/ADT/StringRef.h"
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/JSON.h"
@@ -28,32 +29,46 @@
 #include <span>
 #include <string>
 #include <utility>
+#include <variant>
+
+static llvm::Error missingBitOutput() {
+  return llvm::createStringError(
+      "Counts require a nonempty classical bit output. "
+      "Return measured bits or Booleans for counts, or capture the QIR output "
+      "stream for numeric results.");
+}
 
 static llvm::Expected<qdmi::Job>
 submit(const qdmi::Device& device, const std::string& path,
        const qdmi::JobParameters& parameters,
-       std::optional<mlir::ResultLayout>& layout,
-       std::optional<size_t>& width) {
+       std::optional<mlir::ResultLayout>& layout, std::optional<size_t>& width,
+       bool simulate) {
   const auto submitSource = [&](auto program) -> llvm::Expected<qdmi::Job> {
     if (!program) {
       return program.takeError();
     }
-    auto compiled = mlir::compileProgram(std::move(*program), device);
+    // DDSIM's adaptive QIR path supports runtime indexing of registers.
+    std::optional<QDMI_Program_Format> format;
+    if (simulate && (std::holds_alternative<mlir::QCOProgram>(*program) ||
+                     std::holds_alternative<mlir::JeffProgram>(*program))) {
+      format = QDMI_PROGRAM_FORMAT_QIRADAPTIVEMODULE;
+    }
+    auto compiled = mlir::compileProgram(std::move(*program), device, format);
     if (!compiled) {
       return compiled.takeError();
     }
     width = compiled->resultWidth();
     if (width.value_or(0) == 0) {
-      return llvm::createStringError(
-          "Counts require a nonempty classical bit output. "
-          "Return measured bits to count their outcomes.");
+      return missingBitOutput();
     }
     layout = compiled->resultLayout();
     // The program was just compiled for this device snapshot.
     return mlir::submitProgram(device, *compiled, parameters,
                                &compiled->environment());
   };
-  if (const auto format = mlir::inputFormatForPath(path)) {
+  // Submit QIR files unchanged instead of importing and recompiling them.
+  if (const auto format = mlir::inputFormatForPath(path);
+      format && *format != mlir::InputFormat::QIR) {
     return submitSource(mlir::loadCompilerInput(path, format));
   }
   const auto extension = llvm::sys::path::extension(path);
@@ -74,10 +89,10 @@ submit(const qdmi::Device& device, const std::string& path,
   if (!format) {
     return format.takeError();
   }
-  if (qdmi::isBinaryProgramFormat(**format)) {
-    return device.submitJob(binary, **format, parameters);
+  if (qdmi::isBinaryProgramFormat(*format)) {
+    return device.submitJob(binary, *format, parameters);
   }
-  return device.submitJob(bytes.str(), **format, parameters);
+  return device.submitJob(bytes.str(), *format, parameters);
 }
 
 int mqtCoreRunProgram(int argc, char** argv) {
@@ -87,6 +102,10 @@ int mqtCoreRunProgram(int argc, char** argv) {
       "qdmi-device", llvm::cl::desc("QDMI device ID (required for run)"),
       llvm::cl::init(simulate ? "mqt.ddsim.default" : ""),
       llvm::cl::cat(category));
+  llvm::cl::opt<std::string> qdmiConfig(
+      "qdmi-config",
+      llvm::cl::desc("Use an explicit QDMI registry configuration file"),
+      llvm::cl::value_desc("registry.json"), llvm::cl::cat(category));
   llvm::cl::opt<std::string> input(
       llvm::cl::Positional, llvm::cl::Required,
       llvm::cl::desc("<file.qasm|file.ll|file.bc|file.json|file.jeff|file.qpy|"
@@ -118,6 +137,9 @@ int mqtCoreRunProgram(int argc, char** argv) {
     llvm::errs() << "mqt-core: --shots must be positive\n";
     return 1;
   }
+  if (!qdmiConfig.empty()) {
+    exitOnError(configureQDMIRegistry(qdmiConfig));
+  }
   const auto device =
       exitOnError(qdmi::builtin_driver::openDevice(deviceId.getValue()));
   qdmi::JobParameters parameters{.shots = static_cast<size_t>(shots)};
@@ -127,15 +149,21 @@ int mqtCoreRunProgram(int argc, char** argv) {
   std::optional<mlir::ResultLayout> layout;
   std::optional<size_t> width;
   const auto job =
-      exitOnError(submit(device, input, parameters, layout, width));
+      exitOnError(submit(device, input, parameters, layout, width, simulate));
   if (!exitOnError(job.wait()) ||
       exitOnError(job.check()) != QDMI_JOB_STATUS_DONE) {
     llvm::errs() << "mqt-core: QDMI job did not complete successfully\n";
     return 1;
   }
+  auto histogram = exitOnError(job.getCounts());
+  // Raw payloads bypass the compiler's width check. QDMI returns an empty
+  // histogram when a QIR program records only numeric values.
+  if (!width && histogram.empty()) {
+    exitOnError(missingBitOutput());
+  }
   llvm::json::Object counts;
   const auto decoded = exitOnError(mlir::decodeCounts(
-      exitOnError(job.getCounts()), width, static_cast<size_t>(shots), layout));
+      std::move(histogram), width, static_cast<size_t>(shots), layout));
   for (const auto& [bits, count] : decoded) {
     counts[bits] = static_cast<int64_t>(count);
   }

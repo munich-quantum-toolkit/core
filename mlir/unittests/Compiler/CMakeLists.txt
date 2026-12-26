@@ -18,11 +18,14 @@ add_executable(
   test_program_export.cpp
   test_program_inspection.cpp
   test_programs.cpp
+  test_qir_execution.cpp
+  test_qir_import.cpp
   test_qir_output.cpp
   test_quake_import.cpp
   test_resonator_routing.cpp
   test_target_gate_compilation.cpp
-  test_target_layout.cpp)
+  test_target_layout.cpp
+  test_verification.cpp)
 set_target_properties(
   mqt-core-mlir-unittests-compiler
   PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/runtime")
@@ -36,20 +39,20 @@ target_link_libraries(
     MQTCoreTestSupport
     GTest::gtest_main
     MQT::CoreQIRJIT
-    MLIRExactUnitaryTest
+    MLIRVerificationTest
     MQTCompilerQDMIAdapter
     MQTCompilerTarget
     MQTCompilerPipeline
+    MQTCompilerVerification
     MLIRCBitDialect
     MLIRQCOpenQASMTranslation
     MLIRQASMPrograms
     MLIRQCProgramBuilder
-    MLIRQIRProgramBuilder
     MLIRParser
     MLIRSupportMQT
     MLIRQCPrograms
     MLIRQCOPrograms
-    MLIRQIRPrograms)
+    MLIRQIRExecutionTest)
 
 mqt_copy_qdmi_runtime(mqt-core-mlir-unittests-compiler MQT::CoreQDMIScDevice
                       MQT::CoreQDMI_DDSIM_Device)

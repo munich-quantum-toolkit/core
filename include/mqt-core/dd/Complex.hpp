@@ -13,11 +13,13 @@
 
 #pragma once
 
+#include "dd/ComplexValue.hpp"
 #include "dd/DDDefinitions.hpp"
-#include "dd/RealNumber.hpp"
+#include "dd/LinkedListBase.hpp"
 
 #include "llvm/Support/raw_ostream.h"
 
+#include <array>
 #include <bit>
 #include <complex>
 #include <cstddef>
@@ -27,21 +29,104 @@
 
 namespace dd {
 
-struct RealNumber;
-struct ComplexValue;
+/// The magnitudes of the parts of an interned complex number.
+///
+/// A complex table stores each canonical pair (|r|, |i|) once. A Complex
+/// handle adds the signs of the parts. The least significant bit of the next
+/// pointer marks the entry for garbage collection.
+struct ComplexEntry final : LLBase {
+  /// The magnitude of the real part.
+  fp re{};
+  /// The magnitude of the imaginary part.
+  fp im{};
 
-/// A complex number represented by two pointers to compute table entries.
-struct Complex {
-  /// Compute table entry for the real part.
-  RealNumber* r;
-  /// Compute table entry for the imaginary part.
-  RealNumber* i;
+  ComplexEntry() = default;
+  constexpr ComplexEntry(fp real, fp imag) noexcept : re(real), im(imag) {}
+
+  /// Combine the magnitude bits before mixing a weight, cell or node hash.
+  [[nodiscard]] static constexpr uint64_t keyOf(const fp re,
+                                                const fp im) noexcept {
+    return std::bit_cast<uint64_t>(re) ^
+           (std::bit_cast<uint64_t>(im) * 0x9e3779b97f4a7c15ULL);
+  }
+
+  /// Read the next pointer without the collection flag.
+  // NOLINTNEXTLINE(bugprone-derived-method-shadowing-base-method)
+  [[nodiscard]] ComplexEntry* next() const noexcept {
+    return reinterpret_cast<ComplexEntry*>(
+        reinterpret_cast<std::uintptr_t>(next_) & ~MARK_FLAG);
+  }
+
+  /// Relink an entry without discarding its collection flag.
+  ///
+  /// Use LLBase::setNext to initialize a fresh or reused entry.
+  // NOLINTNEXTLINE(bugprone-derived-method-shadowing-base-method)
+  void setNext(ComplexEntry* next) noexcept {
+    next_ = reinterpret_cast<LLBase*>(
+        reinterpret_cast<std::uintptr_t>(next) |
+        (reinterpret_cast<std::uintptr_t>(next_) & MARK_FLAG));
+  }
+
+  /// Check whether @p e is one of the entries shared by all packages.
+  [[nodiscard]] static bool isStatic(const ComplexEntry* e) noexcept;
+
+  /// Mark @p e for garbage collection.
+  ///
+  /// Static entries are shared by all packages and never marked.
+  static void mark(ComplexEntry* e) noexcept {
+    if (!isStatic(e)) {
+      e->next_ = reinterpret_cast<LLBase*>(
+          reinterpret_cast<std::uintptr_t>(e->next_) | MARK_FLAG);
+    }
+  }
+
+  /// Check whether @p e is marked for garbage collection.
+  [[nodiscard]] static bool isMarked(const ComplexEntry* e) noexcept {
+    return (reinterpret_cast<std::uintptr_t>(e->next_) & MARK_FLAG) != 0U;
+  }
+
+private:
+  static constexpr std::uintptr_t MARK_FLAG = 0b1U;
+};
+
+static_assert(sizeof(ComplexEntry) == 24);
+static_assert(alignof(ComplexEntry) == 8);
+
+namespace constants {
+/// The number of complex numbers whose parts are each 0, 1/sqrt(2), or 1 in
+/// magnitude.
+inline constexpr std::size_t NUM_STATIC_ENTRIES = 9U;
+
+/// Entries for the magnitude pairs whose parts are 0, 1/sqrt(2), or 1.
+///
+/// The entry of (a, b) has index 3 * c(a) + c(b) with c(0) = 0,
+/// c(1/sqrt(2)) = 1, and c(1) = 2. All packages share these entries, so
+/// garbage collection never marks or frees them.
+// NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
+extern std::array<ComplexEntry, NUM_STATIC_ENTRIES> staticEntries;
+} // namespace constants
+
+inline bool ComplexEntry::isStatic(const ComplexEntry* e) noexcept {
+  return reinterpret_cast<std::uintptr_t>(e) -
+             reinterpret_cast<std::uintptr_t>(constants::staticEntries.data()) <
+         sizeof(constants::staticEntries);
+}
+
+/// A pointer to an interned magnitude pair with one sign bit per part.
+///
+/// The low two bits encode the signs of the real and imaginary parts. Zero
+/// always has a positive sign. Equal weights in the same index share a handle.
+/// Matrix roots use a separate index to preserve their exact scale.
+class Complex {
+public:
+  /// Create an uninitialized handle.
+  Complex() = default;
 
   /// The static constant for the complex number zero.
   ///
   /// @return A complex number with real and imaginary part equal to zero.
   static constexpr Complex zero() noexcept {
-    return {.r = &constants::zero, .i = &constants::zero};
+    return Complex{&constants::staticEntries[0]};
   }
 
   /// The static constant for the complex number one.
@@ -49,49 +134,61 @@ struct Complex {
   /// @return A complex number with real part equal to one and imaginary part
   /// equal to zero.
   static constexpr Complex one() noexcept {
-    return {.r = &constants::one, .i = &constants::zero};
+    return Complex{&constants::staticEntries[ONE_INDEX]};
   }
 
+  /// Check whether two handles refer to the same interned number.
+  [[nodiscard]] constexpr bool
+  operator==(const Complex& other) const noexcept = default;
+
   /// Check whether the complex number is exactly equal to zero.
-  ///
-  /// @returns True if the complex number is exactly equal to zero, false
-  /// otherwise.
-  /// @see RealNumber::exactlyZero
   [[nodiscard]] constexpr bool exactlyZero() const noexcept {
-    return RealNumber::exactlyZero(r) && RealNumber::exactlyZero(i);
+    return *this == zero();
   }
 
   /// Check whether the complex number is exactly equal to one.
-  ///
-  /// @returns True if the complex number is exactly equal to one, false
-  /// otherwise.
-  /// @see RealNumber::exactlyOne
-  /// @see RealNumber::exactlyZero
   [[nodiscard]] constexpr bool exactlyOne() const noexcept {
-    return RealNumber::exactlyOne(r) && RealNumber::exactlyZero(i);
+    return *this == one();
+  }
+
+  /// Check whether the number is shared by all packages.
+  ///
+  /// Static numbers have parts that are 0, +-1/sqrt(2), or +-1. They need no
+  /// reference and are never collected.
+  [[nodiscard]] bool isStatic() const noexcept {
+    return ComplexEntry::isStatic(entry());
   }
 
   /// Check whether the complex number is approximately equal to the given
   /// complex number.
   ///
-  /// @param c The complex number to compare to.
-  /// @returns True if the complex number is approximately equal to the given
-  /// complex number, false otherwise.
-  /// @see RealNumber::approximatelyEquals
-  [[nodiscard]] bool approximatelyEquals(const Complex& c) const noexcept;
+  /// @see ComplexValue::approximatelyEquals
+  [[nodiscard]] bool approximatelyEquals(const Complex& c) const noexcept {
+    return *this == c || static_cast<ComplexValue>(*this).approximatelyEquals(
+                             static_cast<ComplexValue>(c));
+  }
 
   /// Check whether the complex number is approximately equal to zero.
   ///
-  /// @returns True if the complex number is approximately equal to zero, false
-  /// otherwise.
-  /// @see RealNumber::approximatelyZero
-  [[nodiscard]] bool approximatelyZero() const noexcept;
+  /// @see ComplexValue::approximatelyZero
+  [[nodiscard]] bool approximatelyZero() const noexcept {
+    return exactlyZero() || magnitudes().approximatelyZero();
+  }
+
+  /// Get the real part.
+  [[nodiscard]] fp real() const noexcept {
+    const auto value = entry()->re;
+    return (tag() & NEG_RE) != 0U ? -value : value;
+  }
+
+  /// Get the imaginary part.
+  [[nodiscard]] fp imag() const noexcept {
+    const auto value = entry()->im;
+    return (tag() & NEG_IM) != 0U ? -value : value;
+  }
 
   /// Mark the complex number as used.
-  void mark() const noexcept;
-
-  /// Unmark the complex number.
-  void unmark() const noexcept;
+  void mark() const noexcept { ComplexEntry::mark(entry()); }
 
   /// Convert the complex number to a string.
   ///
@@ -102,59 +199,83 @@ struct Complex {
   [[nodiscard]] std::string toString(bool formatted = true,
                                      int precision = -1) const;
 
-  /// Write the complex number to a binary stream.
-  ///
-  /// @param os The output stream to write to.
-  /// @see RealNumber::writeBinary
-  void writeBinary(llvm::raw_ostream& os) const;
-
   /// Convert the Complex number to an std::complex<fp>.
-  ///
-  /// @returns The std::complex<fp> representation of the Complex number.
-  [[nodiscard]] explicit operator std::complex<fp>() const noexcept;
+  [[nodiscard]] explicit operator std::complex<fp>() const noexcept {
+    return {real(), imag()};
+  }
 
   /// Convert the Complex number to a ComplexValue.
-  ///
-  /// @returns The ComplexValue representation of the Complex number.
-  [[nodiscard]] explicit operator ComplexValue() const noexcept;
+  [[nodiscard]] explicit operator ComplexValue() const noexcept {
+    return ComplexValue{real(), imag()};
+  }
+
+private:
+  friend class UniqueTable;
+  friend class ComplexNumbers;
+  friend class ComplexTable;
+  friend class Package;
+  friend struct std::hash<Complex>;
+
+  static constexpr std::uintptr_t NEG_RE = 0b01U;
+  static constexpr std::uintptr_t NEG_IM = 0b10U;
+  static constexpr std::uintptr_t TAGS = NEG_RE | NEG_IM;
+  /// Index of (1, 0) in constants::staticEntries.
+  static constexpr std::size_t ONE_INDEX = 6U;
+
+  constexpr explicit Complex(ComplexEntry* entry) noexcept : tagged_(entry) {}
+  [[nodiscard]] static Complex tagged(ComplexEntry* entry,
+                                      const std::uintptr_t tags) noexcept {
+    return Complex{reinterpret_cast<ComplexEntry*>(
+        reinterpret_cast<std::uintptr_t>(entry) | tags)};
+  }
+
+  [[nodiscard]] ComplexEntry* entry() const noexcept {
+    return reinterpret_cast<ComplexEntry*>(
+        reinterpret_cast<std::uintptr_t>(tagged_) & ~TAGS);
+  }
+  [[nodiscard]] std::uintptr_t tag() const noexcept {
+    return reinterpret_cast<std::uintptr_t>(tagged_) & TAGS;
+  }
+
+  [[nodiscard]] ComplexValue magnitudes() const noexcept {
+    return {entry()->re, entry()->im};
+  }
+
+  [[nodiscard]] uint64_t key() const noexcept {
+    return ComplexEntry::keyOf(entry()->re, entry()->im) ^ tag();
+  }
+
+  /// The entry address with the quadrant tags.
+  ComplexEntry* tagged_;
 };
 
+static_assert(sizeof(Complex) == sizeof(void*));
+
 /// Print a complex number to a stream.
-///
-/// @param os The output stream to write to.
-/// @param c The complex number to print.
-/// @returns The output stream.
 llvm::raw_ostream& operator<<(llvm::raw_ostream& os, const Complex& c);
 
-ComplexValue operator*(const Complex& c1, const ComplexValue& c2);
-ComplexValue operator*(const ComplexValue& c1, const Complex& c2);
-ComplexValue operator*(const Complex& c1, const Complex& c2);
-ComplexValue operator*(const Complex& c1, fp real);
-ComplexValue operator*(fp real, const Complex& c1);
-
-ComplexValue operator/(const Complex& c1, const ComplexValue& c2);
-ComplexValue operator/(const ComplexValue& c1, const Complex& c2);
-ComplexValue operator/(const Complex& c1, const Complex& c2);
-ComplexValue operator/(const Complex& c1, fp real);
+inline ComplexValue operator*(const Complex& c1, const ComplexValue& c2) {
+  return static_cast<ComplexValue>(c1) * c2;
+}
+inline ComplexValue operator*(const ComplexValue& c1, const Complex& c2) {
+  return c1 * static_cast<ComplexValue>(c2);
+}
+inline ComplexValue operator*(const Complex& c1, const Complex& c2) {
+  return static_cast<ComplexValue>(c1) * static_cast<ComplexValue>(c2);
+}
+inline ComplexValue operator*(const Complex& c1, const fp real) {
+  return static_cast<ComplexValue>(c1) * real;
+}
+inline ComplexValue operator*(const fp real, const Complex& c1) {
+  return c1 * real;
+}
 
 } // namespace dd
 
 /// Hash function for complex numbers.
 template <> struct std::hash<dd::Complex> {
-  /// Compute the hash value for a complex number.
-  ///
-  /// Hashes the canonical real values, independently of their addresses.
-  /// @param c The complex number to compute the hash value for.
-  /// @returns The hash value.
-  /// @see dd::murmur64
-  /// @see dd::combineHash
-  std::size_t operator()(dd::Complex const& c) const noexcept {
-    const auto valueBits = [](const dd::RealNumber* p) {
-      const auto value = dd::RealNumber::val(p);
-      return std::bit_cast<uint64_t>(value == 0. ? 0. : value);
-    };
-    const auto h1 = dd::murmur64(valueBits(c.r));
-    const auto h2 = dd::murmur64(valueBits(c.i));
-    return dd::combineHash(h1, h2);
+  /// Hash the signed value independently of the entry address.
+  std::size_t operator()(const dd::Complex& c) const noexcept {
+    return dd::murmur64(c.key());
   }
 };

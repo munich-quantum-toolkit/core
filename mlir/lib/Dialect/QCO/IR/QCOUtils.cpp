@@ -19,10 +19,13 @@
 #include "mlir/IR/Operation.h"
 #include "mlir/IR/Value.h"
 #include "mlir/Support/LLVM.h"
+#include "mlir/Support/TypeID.h"
 #include "mlir/Transforms/RegionUtils.h"
 
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/Sequence.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/TypeSwitch.h"
 
 #include <cstddef>
@@ -30,6 +33,19 @@
 #include <optional>
 
 namespace mlir::qco {
+
+std::optional<TypeID> getFixedGateInverseType(Operation* op) {
+  return llvm::TypeSwitch<Operation*, std::optional<TypeID>>(op)
+      .Case<HOp, XOp, YOp, ZOp, SWAPOp, ECROp, RCCXOp>(
+          [](auto gate) { return gate->getName().getTypeID(); })
+      .Case([](SOp) { return TypeID::get<SdgOp>(); })
+      .Case([](SdgOp) { return TypeID::get<SOp>(); })
+      .Case([](TOp) { return TypeID::get<TdgOp>(); })
+      .Case([](TdgOp) { return TypeID::get<TOp>(); })
+      .Case([](SXOp) { return TypeID::get<SXdgOp>(); })
+      .Case([](SXdgOp) { return TypeID::get<SXOp>(); })
+      .Default([](auto*) { return std::nullopt; });
+}
 
 bool hasLinearQubitCapture(Operation* operation) {
   bool hasCapture = false;
@@ -48,148 +64,102 @@ LogicalResult verifyQubitScope(Operation* operation) {
   return success();
 }
 
-/// Returns the wire index for @p wire in @p wireIds, or `std::nullopt` if
-/// untracked.
-[[nodiscard]] static std::optional<size_t>
-lookupWireId(const DenseMap<Value, size_t>& wireIds, Value wire) {
-  if (const auto it = wireIds.find(wire); it != wireIds.end()) {
-    return it->second;
-  }
-  return std::nullopt;
-}
-
-/// Propagates wire indices from unitary inputs to outputs via @p wireIds.
-static void propagateWireIds(UnitaryOpInterface unitary,
-                             DenseMap<Value, size_t>& wireIds) {
-  for (auto [input, output] :
-       llvm::zip_equal(unitary.getInputQubits(), unitary.getOutputQubits())) {
-    if (const auto wire = lookupWireId(wireIds, input)) {
-      wireIds[output] = *wire;
-    }
-  }
-}
-
-/// Embed the first unitary, then premultiply subsequent gates in place.
-[[nodiscard]] static bool
-premultiplyUnitaryInBody(UnitaryOpInterface unitary, size_t numTargets,
-                         const DenseMap<Value, size_t>& wireIds,
-                         std::optional<DynamicMatrix>& acc) {
-  const auto numOpQubits = unitary.getNumQubits();
-  if (numOpQubits == 0 || numOpQubits > 2) {
-    if (numOpQubits != numTargets ||
-        !llvm::all_of(
-            llvm::enumerate(unitary.getInputQubits()), [&](auto entry) {
-              return lookupWireId(wireIds, entry.value()) == entry.index();
-            })) {
-      return false;
-    }
-    auto matrix = unitary.getUnitaryMatrix<DynamicMatrix>();
-    if (!matrix) {
-      return false;
-    }
-    if (acc) {
-      acc->premultiplyBy(*matrix);
-    } else {
-      acc.swap(matrix);
-    }
-    return true;
-  }
-
-  if (numOpQubits == 1) {
-    const auto wire = lookupWireId(wireIds, unitary.getInputQubit(0));
-    if (!wire.has_value()) {
-      return false;
-    }
-    const auto matrix = unitary.getUnitaryMatrix<Matrix2x2>();
-    if (!matrix) {
-      return false;
-    }
-    if (acc) {
-      acc->premultiplyByEmbedded1Q(*matrix, numTargets, *wire);
-    } else {
-      acc = matrix->embedInNqubit(numTargets, *wire);
-    }
-    return true;
-  }
-
-  const auto q0 = lookupWireId(wireIds, unitary.getInputQubit(0));
-  const auto q1 = lookupWireId(wireIds, unitary.getInputQubit(1));
-  if (!q0.has_value() || !q1.has_value()) {
-    return false;
-  }
-  const auto matrix = unitary.getUnitaryMatrix<Matrix4x4>();
-  if (!matrix) {
-    return false;
-  }
-  if (!acc) {
-    acc = matrix->embedInNqubit(numTargets, *q0, *q1);
-  } else if (numTargets == 2) {
-    acc->premultiplyByEmbedded2Q(matrix->reorderForQubits(*q0, *q1), 2, 0, 1);
-  } else {
-    acc->premultiplyByEmbedded2Q(*matrix, numTargets, *q0, *q1);
-  }
-  return true;
-}
-
 std::optional<DynamicMatrix> composeBodyMatrix(Block& block,
                                                size_t numTargets) {
-  if (numTargets > kMaxModifierTargetQubits ||
+  if (numTargets > kMaxDenseMatrixQubits ||
       block.getNumArguments() != numTargets) {
     return std::nullopt;
   }
 
-  std::optional<DynamicMatrix> acc;
-  Complex global{1.0, 0.0};
-
-  DenseMap<Value, size_t> wireIds;
-  for (size_t i = 0; i < numTargets; ++i) {
-    wireIds[block.getArgument(i)] = i;
+  llvm::SmallDenseMap<Value, uint16_t, 8> wireIds;
+  for (auto [i, arg] : llvm::enumerate(block.getArguments())) {
+    wireIds[arg] = static_cast<uint16_t>(i);
   }
 
+  std::optional<DynamicMatrix> acc;
+  Complex global{1.0, 0.0};
   for (Operation& op : block.without_terminator()) {
-    const bool handled =
-        TypeSwitch<Operation*, bool>(&op)
-            .Case([&](BarrierOp barrier) {
-              propagateWireIds(barrier, wireIds);
-              return true;
-            })
-            .Case([&](GPhaseOp gphase) {
-              const auto matrix = gphase.getUnitaryMatrix();
-              if (!matrix) {
-                return false;
-              }
-              global *= matrix->value;
-              return true;
-            })
-            .Case([&](UnitaryOpInterface unitary) {
-              if (!premultiplyUnitaryInBody(unitary, numTargets, wireIds,
-                                            acc)) {
-                return false;
-              }
-              propagateWireIds(unitary, wireIds);
-              return true;
-            })
-            .Default([&](Operation* unknown) {
-              const auto usesQubit = [](Value value) {
-                return isa<QubitType>(value.getType());
-              };
-              return !llvm::any_of(unknown->getOperands(), usesQubit) &&
-                     !llvm::any_of(unknown->getResults(), usesQubit);
-            });
-
-    if (!handled) {
+    if (isa<CallOp>(op)) {
       return std::nullopt;
+    }
+    if (auto phase = dyn_cast<GPhaseOp>(op)) {
+      const auto scalar = phase.getUnitaryMatrix();
+      if (!scalar) {
+        return std::nullopt;
+      }
+      global *= *scalar;
+      continue;
+    }
+    auto gate = dyn_cast<UnitaryOpInterface>(op);
+    if (!gate) {
+      if (llvm::any_of(op.getOperandTypes(), llvm::IsaPred<QubitType>) ||
+          llvm::any_of(op.getResultTypes(), llvm::IsaPred<QubitType>)) {
+        return std::nullopt;
+      }
+      continue;
+    }
+
+    SmallVector<uint16_t, kMaxDenseMatrixQubits> wires;
+    for (auto [input, output] :
+         llvm::zip_equal(gate.getInputQubits(), gate.getOutputQubits())) {
+      const auto it = wireIds.find(input);
+      if (it == wireIds.end()) {
+        return std::nullopt;
+      }
+      wires.push_back(it->second);
+      wireIds[output] = wires.back();
+    }
+    if (isa<BarrierOp>(op)) {
+      continue;
+    }
+
+    // Embed the first gate directly and apply subsequent gates in place.
+    if (wires.size() == 1) {
+      const auto matrix = gate.getUnitaryMatrix<Matrix2x2>();
+      if (!matrix) {
+        return std::nullopt;
+      }
+      if (acc) {
+        acc->premultiplyByEmbedded(matrix->entries(), wires, {});
+      } else {
+        acc = matrix->embedInNqubit(numTargets, wires[0]);
+      }
+    } else if (wires.size() == 2) {
+      const auto matrix = gate.getUnitaryMatrix<Matrix4x4>();
+      if (!matrix) {
+        return std::nullopt;
+      }
+      if (acc) {
+        acc->premultiplyByEmbedded(matrix->entries(), wires, {});
+      } else {
+        acc = matrix->embedInNqubit(numTargets, wires[0], wires[1]);
+      }
+    } else {
+      if (!llvm::equal(wires, llvm::seq(numTargets))) {
+        return std::nullopt;
+      }
+      auto matrix = gate.getUnitaryMatrix<DynamicMatrix>();
+      if (!matrix) {
+        return std::nullopt;
+      }
+      if (acc) {
+        acc->premultiplyBy(*matrix);
+      } else {
+        acc.swap(matrix);
+      }
     }
   }
 
   auto yield = dyn_cast<YieldOp>(block.getTerminator());
-  if (!yield || yield.getTargets().size() != numTargets ||
-      !llvm::all_of(llvm::enumerate(yield.getTargets()), [&](auto entry) {
-        return lookupWireId(wireIds, entry.value()) == entry.index();
-      })) {
+  if (!yield || yield.getTargets().size() != numTargets) {
     return std::nullopt;
   }
-  if (!acc.has_value()) {
+  for (auto [i, value] : llvm::enumerate(yield.getTargets())) {
+    if (wireIds.lookup_or(value, numTargets) != i) {
+      return std::nullopt;
+    }
+  }
+  if (!acc) {
     acc = DynamicMatrix::identity(static_cast<int64_t>(1ULL << numTargets));
   }
   *acc *= global;

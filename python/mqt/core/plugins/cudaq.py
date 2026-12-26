@@ -25,6 +25,9 @@ if TYPE_CHECKING:
 
     from cudaq._experimental import CustomTarget
 
+    from mqt.core.qdmi import Device
+    from mqt.core.typing import QDMIJobParameters, QDMISessionParameters
+
 __all__ = ["set_target"]
 
 _PROGRAM_FORMATS = {
@@ -37,7 +40,6 @@ _PROGRAM_FORMATS = {
     "qir-base-module",
     "qir-base-string",
 }
-_JOB_OPTIONS = frozenset(f"job_custom{index}" for index in range(1, 6))
 
 
 def _encode_option(value: bytes) -> str:
@@ -65,7 +67,13 @@ def _native_target_options(
     return options
 
 
-def set_target(device: str, *, program_format: str = "auto", **job_options: str) -> CustomTarget | None:
+def set_target(
+    device: str | Device,
+    *,
+    session_parameters: QDMISessionParameters | None = None,
+    job_parameters: QDMIJobParameters | None = None,
+    program_format: str = "auto",
+) -> CustomTarget | None:
     """Select a QDMI device for CUDA-Q.
 
     Uses CUDA-Q's native QDMI target if available. Otherwise, installs a Python
@@ -73,29 +81,30 @@ def set_target(device: str, *, program_format: str = "auto", **job_options: str)
     target interface. The Python endpoint returns aggregate counts.
 
     Args:
-        device: Stable QDMI device identifier.
+        device: Stable QDMI device ID or, for the Python endpoint, an open device.
+        session_parameters: Session overrides for the Python endpoint. The native
+            target uses the settings in the device manifest.
+        job_parameters: Provider job parameters keyed by ``CustomJobParameter``.
+            The native target accepts only string values.
         program_format: Target program format. By default, select a supported format.
-        **job_options: Provider-defined string parameters ``job_custom1`` through
-            ``job_custom5``.
 
     Returns:
         The custom target when using the Python endpoint.
 
     Raises:
         ImportError: CUDA-Q or the compiler support for the Python endpoint is unavailable.
-        TypeError: A target option is unknown.
-        ValueError: The device identifier or program format is invalid.
+        TypeError: A job parameter has an unsupported type.
+        ValueError: The device, format, or session settings are invalid for this target.
     """
     if not device:
         msg = "A stable QDMI device identifier is required."
         raise ValueError(msg)
+    if not isinstance(device, str) and bool(session_parameters):
+        msg = "session_parameters cannot be used with an already-open QDMI device."
+        raise ValueError(msg)
     if program_format not in _PROGRAM_FORMATS:
         msg = f"Unknown QDMI program format {program_format!r}. Expected one of {', '.join(sorted(_PROGRAM_FORMATS))}."
         raise ValueError(msg)
-    for name in job_options:
-        if name not in _JOB_OPTIONS:
-            msg = f"Unknown QDMI target option {name!r}."
-            raise TypeError(msg)
 
     try:
         import cudaq
@@ -104,8 +113,24 @@ def set_target(device: str, *, program_format: str = "auto", **job_options: str)
         raise ImportError(msg) from exc
 
     if cudaq.has_target("qdmi"):
+        if not isinstance(device, str):
+            msg = "The native CUDA-Q target requires a device ID."
+            raise ValueError(msg)
+        if bool(session_parameters):
+            msg = "The native CUDA-Q target requires session settings in the QDMI device manifest."
+            raise ValueError(msg)
+
         from mqt.core._qdmi_discovery import discover_qdmi_manifests
 
+        job_options: dict[str, str] = {}
+        if job_parameters is not None:
+            from mqt.core.qdmi import CustomJobParameter
+
+            for slot, value in job_parameters.items():
+                if not isinstance(slot, CustomJobParameter) or not isinstance(value, str):
+                    msg = "The native CUDA-Q target requires CustomJobParameter keys and string values."
+                    raise TypeError(msg)
+                job_options[f"job_{slot.name.lower()}"] = value
         options = _native_target_options(
             discover_qdmi_manifests, device=device, program_format=program_format, **job_options
         )
@@ -114,4 +139,4 @@ def set_target(device: str, *, program_format: str = "auto", **job_options: str)
 
     from mqt.core.plugins._cudaq_endpoint import set_python_target
 
-    return set_python_target(device, program_format, job_options)
+    return set_python_target(device, program_format, job_parameters, session_parameters)

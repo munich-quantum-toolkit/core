@@ -11,12 +11,13 @@ add_mlir_library(
   EXCLUDE_FROM_LIBMLIR
   IntegerExpressions.cpp
   Passes.cpp
-  PrettyPrinting.cpp
   ADDITIONAL_HEADER_DIRS
   ${MQT_MLIR_SOURCE_INCLUDE_DIR}/mqt/Support
   LINK_LIBS
   PRIVATE
+  MLIRAnalysis
   MLIRDebug
+  MLIRFuncDialect
   PUBLIC
   MLIRSupport
   MLIRIR

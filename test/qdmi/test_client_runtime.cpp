@@ -14,8 +14,6 @@
 
 #include "support/TestSupport.hpp"
 
-/// Required for JSON construction inside GoogleTest macro expansions.
-
 #include "qdmi/constants.h"
 
 #include "llvm/ADT/ScopeExit.h"
@@ -197,18 +195,23 @@ TEST(ClientRuntimeTest, ValidatesDriversAndRetainsSessions) {
   EXPECT_THAT(value(value(second.getDevice("test.example")).getName()),
               testing::HasSubstr("token=second-token"));
 
-  const auto retained = value(Session::openDevice("test.example", firstConfig));
+  EXPECT_THAT(errorMessage([&] { return first.getDevice("test.unknown"); }),
+              testing::HasSubstr("test.unknown"));
+  const auto retained =
+      value(value(Session::create(firstConfig)).getDevice("test.example"));
   EXPECT_THAT(value(retained.getName()),
               testing::HasSubstr("token=first-token"));
   const auto job =
-      value(value(Session::openDevice("test.example", firstConfig))
+      value(value(value(Session::create(firstConfig)).getDevice("test.example"))
                 .submitJob("payload", QDMI_PROGRAM_FORMAT_CUSTOM1));
   EXPECT_EQ(value(job.getId()), "session-job");
   {
     const ScopedEnvironmentVariable optionalToken{
         "MQT_CORE_QDMI_TEST_DEVICE_FAILURE", "token-unsupported"};
     EXPECT_EQ(
-        value(value(Session::openDevice("test.example", firstConfig)).getId()),
+        value(
+            value(value(Session::create(firstConfig)).getDevice("test.example"))
+                .getId()),
         "test.example");
   }
   {

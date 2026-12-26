@@ -10,12 +10,14 @@
 
 #pragma once
 
+#include "dd/DDDefinitions.hpp"
 #include "dd/Package_fwd.hpp"
 #include "dd/Pauli.hpp"
 
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/IR/Attributes.h"
 #include "mlir/IR/Value.h"
+#include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
 
 #include "llvm/ADT/DenseMap.h"
@@ -70,10 +72,10 @@ struct DDSamplingState {
 /// instruction order. Measurements, resets, symbolic control, and other runtime
 /// allocation are not supported.
 ///
-/// Runtime-bound parameters are supported for standard gates, ordinary and
-/// gate-function calls, a sole standard gate inside `qco.ctrl`, and `qco.pow`
-/// with a compile-time-known body matrix. Other composite modifiers and custom
-/// matrices must have a compile-time-known matrix.
+/// Standard gates and gate calls accept runtime-bound parameters, including
+/// inside controls, inverses, and powers. Composite modifier bodies that need
+/// a dense matrix are limited to ten targets. Custom matrices must be known
+/// at compile time.
 ///
 /// The containing module must pass MLIR verification and
 /// `qco::verifyLinearity`.
@@ -113,6 +115,17 @@ simulate(func::FuncOp func, const dd::VectorDD& in, dd::Package& dd,
          std::mt19937_64& rng,
          const DDArgumentBindings& argumentBindings = DDArgumentBindings(),
          const DDExecutionOptions& options = {});
+
+/// Execute one shot from the zero state and return classical results in order.
+///
+/// The caller's MLIR context owns the immutable attributes. They survive
+/// subsequent executions and destruction of the program. Scalars use integer
+/// or float attributes, bit registers use DenseBoolArrayAttr in index order,
+/// and array results use DenseElementsAttr with the original shape.
+FailureOr<std::vector<Attribute>> simulateOutputs(
+    func::FuncOp func, std::mt19937_64& rng,
+    const DDArgumentBindings& argumentBindings = DDArgumentBindings(),
+    const DDExecutionOptions& options = {});
 
 /// Simulate a zero-state QCO function without collapsing terminal
 /// measurements.
@@ -154,8 +167,7 @@ FailureOr<std::vector<dd::fp>> expectationValues(
 /// one simulation for all shots. Counts-only sampling groups outcomes directly
 /// in the DD. Adaptive programs share shot prefixes through for/while loops,
 /// conditionals, index switches, and non-recursive function calls.
-/// Seeded draws are reproducible for a fixed sampling
-/// strategy; requesting individual outcomes may select another strategy.
+/// Seeded draws are reproducible for a fixed sampling strategy.
 ///
 /// The containing module must pass MLIR verification and
 /// `qco::verifyLinearity`.
@@ -164,47 +176,22 @@ FailureOr<std::vector<dd::fp>> expectationValues(
 /// @param shots Number of samples.
 /// @param seed RNG seed. Omit for nondeterministic seeding.
 /// @param argumentBindings Scalar values and dynamic QTensor argument sizes.
-/// @param shotResults Optional individual outcomes in unspecified order,
-/// cleared then filled during sampling. On failure, it may contain an
-/// incomplete sequence.
 /// @param retainedState Optional output, cleared before sampling and populated
 /// only after successful terminal sampling. It owns the uncollapsed state.
+/// @param options Limits for DD execution.
 /// @param workers Maximum workers for adaptive sampling. Zero selects up to
-/// eight workers from the shot count and host budget; one uses one worker.
-/// Terminal sampling uses one simulation for all shots.
+/// eight workers from the shot count and host budget. One uses one worker.
+/// @param requestWorkers Optional callback for a caller holding one external
+/// worker slot. Parallel adaptive sampling calls it at most once. Return
+/// a grant between one and the requested number, including the held slot.
+/// The caller releases the grant after sampling.
 /// @return Outcome counts, or failure for an unsupported program.
 FailureOr<std::map<std::string, size_t>>
 sample(func::FuncOp func, size_t shots,
        std::optional<uint32_t> seed = std::nullopt,
        const DDArgumentBindings& argumentBindings = DDArgumentBindings(),
-       std::vector<std::string>* shotResults = nullptr,
        DDSamplingState* retainedState = nullptr,
-       const DDExecutionOptions& options = {}, size_t workers = 0);
+       const DDExecutionOptions& options = {}, size_t workers = 0,
+       function_ref<size_t(size_t)> requestWorkers = nullptr);
 
-/// Samples outcome counts with an external worker grant.
-///
-/// The caller holds one external worker slot. The callback runs at most once
-/// and returns a total grant from one through the request; the caller releases
-/// that grant after sampling.
-FailureOr<std::map<std::string, size_t>>
-sample(func::FuncOp func, size_t shots, std::optional<uint32_t> seed,
-       const DDArgumentBindings& argumentBindings,
-       std::vector<std::string>* shotResults, DDSamplingState* retainedState,
-       const DDExecutionOptions& options, size_t workers,
-       function_ref<size_t(size_t)> requestWorkers);
-
-/// Sample individual outcomes without constructing a histogram.
-///
-/// Uses the same program, seed, output, and worker contracts as `sample`.
-/// With `requestWorkers`, the caller must already hold one external worker
-/// slot. The callback runs at most once, only for parallel adaptive sampling,
-/// and returns the total grant (including that slot), between one and the
-/// request. The caller releases the external grant after sampling returns.
-LogicalResult
-sampleShots(func::FuncOp func, size_t shots, std::optional<uint32_t> seed,
-            std::vector<std::string>& shotResults,
-            const DDArgumentBindings& argumentBindings = DDArgumentBindings(),
-            DDSamplingState* retainedState = nullptr,
-            const DDExecutionOptions& options = {}, size_t workers = 0,
-            function_ref<size_t(size_t)> requestWorkers = nullptr);
 } // namespace mlir::qco

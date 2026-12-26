@@ -27,3 +27,12 @@ void FromElementsOp::build(OpBuilder& builder, OperationState& result,
       {static_cast<int64_t>(elements.size())}, elements.front().getType());
   build(builder, result, resultType, elements);
 }
+
+LogicalResult FromElementsOp::verify() {
+  auto type = getResult().getType();
+  if (type.hasStaticShape() &&
+      type.getNumElements() != static_cast<int64_t>(getElements().size())) {
+    return emitOpError("expected one qubit per tensor element");
+  }
+  return success();
+}

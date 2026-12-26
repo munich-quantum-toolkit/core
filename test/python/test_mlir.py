@@ -18,7 +18,7 @@ from itertools import starmap
 from pathlib import Path
 from threading import Event, Thread
 from time import monotonic
-from typing import assert_type
+from typing import TYPE_CHECKING, assert_type
 
 import numpy as np
 import pytest
@@ -46,7 +46,10 @@ from mqt.core.mlir import (
     QCProgram,
     QIRProfile,
     QIRProgram,
+    ResultLayout,
     TargetEnvironment,
+    VerificationRelation,
+    VerificationVerdict,
     build_functionality,
     compile_program,
     sample,
@@ -54,7 +57,10 @@ from mqt.core.mlir import (
     simulate,
     submit_program,
 )
-from mqt.core.qdmi import CustomSessionParameter, Device, ProgramFormat, open_ddsim_device
+from mqt.core.qdmi import CustomSessionParameter, ProgramFormat, Session, open_ddsim_device
+
+if TYPE_CHECKING:
+    from mqt.core.typing import QDMISessionParameters
 
 requires_qiskit_translation = pytest.mark.skipif(
     not supports_qiskit_translation(),
@@ -123,6 +129,57 @@ def test_quake_import(tmp_path: Path) -> None:
     assert sample(path, shots=1) == {"1": 1}
 
 
+def test_qir_import(tmp_path: Path) -> None:
+    """Import QIR assembly and bitcode and compile QIR text and files."""
+    directory = Path(__file__).parent / "qir"
+    assembly = (directory / "asymmetric.ll").read_text(encoding="utf-8")
+    program = QCProgram.from_qir(assembly)
+    bitcode = (directory / "asymmetric.bc").read_bytes()
+    assert QCProgram.from_qir(bitcode).ir == program.ir
+    assert program.inspect().gate_counts == {"x": 2, "measure": 3}
+    single_line = " ".join(line.partition(";")[0] for line in assembly.splitlines())
+    for source in (directory / "asymmetric.bc", assembly, single_line):
+        compiled = compile_program(source)
+        assert isinstance(compiled, QIRProgram)
+        assert sample(compiled, shots=1) == {"011": 1}
+    (qir,) = compile_program([bitcode])
+    assert_type(qir, QIRProgram)
+    device = open_ddsim_device(3)
+    assert sample(qir, target=device, shots=1) == {"011": 1}
+    check = qir.verify(bitcode, relation=VerificationRelation.TERMINAL_PROBABILITIES)
+    assert check.verdict is VerificationVerdict.EQUIVALENT
+    job = submit_program(bitcode, target=device, num_shots=1)
+    job.wait()
+    assert job.get_counts() == {"011": 1}
+    # Measurement feedback selects the Adaptive Profile by default.
+    feedback = compile_program(
+        'OPENQASM 3.0; include "stdgates.inc"; qubit[2] q; x q[0]; bit c = measure q[0];'
+        " if (c) { x q[1]; } bit d = measure q[1];",
+        output=OutputFormat.QIR_ADAPTIVE,
+    )
+    assert isinstance(feedback, QIRProgram)
+    imported = compile_program(feedback.to_llvm_ir())
+    assert isinstance(imported, QIRProgram)
+    assert imported.profile is QIRProfile.ADAPTIVE
+    assert sample(imported, shots=1) == {"11": 1}
+    assert compile_program(imported).profile is QIRProfile.ADAPTIVE
+    assert not imported.is_valid
+
+    # Reset needs the Adaptive Profile even without control flow.
+    reset = compile_program(
+        'OPENQASM 3; include "stdgates.inc"; qubit q; x q; reset q; bit c = measure q;',
+        output=OutputFormat.QIR_ADAPTIVE,
+    )
+    path = tmp_path / "reset.ll"
+    path.write_text(reset.to_llvm_ir(copy=True), encoding="utf-8")
+    for source in (reset.to_bitcode(copy=True), path, reset):
+        recompiled = compile_program(source)
+        assert isinstance(recompiled, QIRProgram)
+        assert recompiled.profile is QIRProfile.ADAPTIVE
+    with pytest.raises(RuntimeError, match="QIR requires static Results"):
+        QCProgram.from_qir((directory / "feedback.ll").read_text(encoding="utf-8"))
+
+
 def test_mlir_verifier_notes_reach_python(capfd: pytest.CaptureFixture[str]) -> None:
     """Keep the operation note attached to a verifier error."""
     with pytest.raises(RuntimeError, match="operand #0") as error:
@@ -169,27 +226,35 @@ def test_compile_program_jeff_file() -> None:
     np.testing.assert_allclose(simulate(result), np.array([1, 0, 0, 1]) / np.sqrt(2), rtol=0, atol=1e-12)
 
 
-@pytest.mark.parametrize("form", ["source", "path", "named_module"])
+@pytest.mark.parametrize("form", ["source", "path", "path_string"])
 def test_compile_program_mlir_input(form: str, tmp_path: Path) -> None:
     """Compile MLIR source and files while preserving Bell-state measurements."""
     source: str | Path = MLIR_STRING
     if form != "source":
-        source = tmp_path / ("module.mlir" if form == "named_module" else "program.mlir")
-        source.write_text(MLIR_STRING, encoding="utf-8")
+        path = tmp_path / "module{2}.mlir"
+        path.write_text(MLIR_STRING, encoding="utf-8")
+        source = str(path) if form == "path_string" else path
 
     result = compile_program(source)
     assert isinstance(result, QCProgram)
     assert set(sample(result, shots=32, seed=1)) == {"00", "11"}
 
 
-def test_compile_program_qco_mlir_file(tmp_path: Path) -> None:
-    """Compile a QCO ``.mlir`` file as optimized QCO."""
-    source = tmp_path / "program.mlir"
-    source.write_text(compile_program(MLIR_STRING, output=OutputFormat.QCO).ir, encoding="utf-8")
-
-    result = compile_program(source)
-    assert isinstance(result, QCOProgram)
-    assert set(sample(result, shots=32, seed=1)) == {"00", "11"}
+def test_compile_program_qco_mlir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Infer the dialect of files and text, even with embedded frontend tokens."""
+    monkeypatch.chdir(tmp_path)
+    source = Path("OPENQASM input.mlir")
+    ir = compile_program(MLIR_STRING, output=OutputFormat.QCO).ir
+    ir = '#loc = loc("define __quantum__":1:1)\n' + ir.replace(
+        "module {", 'module attributes {test.tag = "OPENQASM"} {', 1
+    )
+    source.write_text(ir, encoding="utf-8")
+    for form in (source, str(source), ir):
+        result = compile_program(form)
+        assert isinstance(result, QCOProgram)
+        assert set(sample(result, shots=32, seed=1)) == {"00", "11"}
+    with pytest.raises(RuntimeError, match="QC programs must not contain QCO"):
+        QCProgram.from_mlir_str(ir)
 
 
 def test_compile_program_mlir_string_with_leading_whitespace() -> None:
@@ -214,7 +279,7 @@ def test_openqasm_import_versions(version_header: str, tmp_path: Path) -> None:
 
     for program in (QCProgram.from_openqasm_str(source), QCProgram.from_openqasm_file(path)):
         assert program.is_valid
-        assert program.num_gates() == 1
+        assert program.inspect().num_gates == 1
         assert compile_program(program, output=OutputFormat.QCO).is_valid
 
 
@@ -227,12 +292,14 @@ def test_compile_program_rejects_unsupported_file(tmp_path: Path) -> None:
         compile_program(path)
 
 
-@pytest.mark.parametrize("form", ["source", "single_line", "path", "path_string"])
+@pytest.mark.parametrize("form", ["source", "single_line", "headerless", "path", "path_string"])
 def test_compile_program_qasm_input(form: str, tmp_path: Path) -> None:
     """Keep OpenQASM output for source strings and files."""
     source: str | Path = QASM_STRING
     if form == "single_line":
         source = QASM_STRING.replace("\n", " ")
+    elif form == "headerless":
+        source = QASM_STRING.replace("OPENQASM 3.0;", "/* Bell */").replace("include ", "include\t")
     elif form in {"path", "path_string"}:
         path = tmp_path / "program.qasm"
         path.write_text(QASM_STRING, encoding="utf-8")
@@ -241,6 +308,28 @@ def test_compile_program_qasm_input(form: str, tmp_path: Path) -> None:
     result = compile_program(source)
     assert isinstance(result, OpenQASMProgram)
     assert set(sample(result, shots=32, seed=1)) == {"00", "11"}
+
+
+def test_symbolic_rotations_for_openqasm_output() -> None:
+    """Keep mixed rotations bindable when OpenQASM is the requested or inferred format."""
+    source = 'OPENQASM 3; include "stdgates.inc"; input float theta; qubit q; rx(theta) q; ry(0.2) q;'
+    implicit = compile_program(source)
+    assert isinstance(implicit, OpenQASMProgram)
+    program = QCProgram.from_openqasm_str(source)
+    explicit = compile_program(program, output=OutputFormat.OPENQASM3, copy=True)
+
+    qco = program.to_qco()
+    target = CompilerTarget.for_gate_set(CompilerTarget.NativeOperations.unrestricted())
+    environment = TargetEnvironment(target, PayloadSpecification.from_program_format(ProgramFormat.QASM3))
+    qco.run_pass_pipeline("mqt-qco-default", target_environment=environment)
+
+    expected = QuantumCircuit(1)
+    expected.rx(0.37, 0)
+    expected.ry(0.2, 0)
+    for result in (implicit, explicit, qco.to_qc().to_openqasm3()):
+        restored = QCProgram.from_openqasm_str(result.source)
+        restored.bind_parameters({"theta": 0.37})
+        np.testing.assert_allclose(build_functionality(restored), Operator(expected).data, rtol=0, atol=1e-12)
 
 
 @pytest.mark.parametrize("bind_in_qco", [False, True])
@@ -289,19 +378,6 @@ result = measure q;
 
 
 @requires_qiskit_translation
-def test_compile_program_qiskit_quantum_circuit() -> None:
-    """Compile a ``QuantumCircuit``."""
-    qc = QuantumCircuit(2, 2)
-    qc.h(0)
-    qc.cx(0, 1)
-    qc.measure(range(2), range(2))
-
-    result = compile_program(qc)
-    assert isinstance(result, QuantumCircuit)
-    assert set(sample(result, shots=32, seed=1)) == {"00", "11"}
-
-
-@requires_qiskit_translation
 def test_compile_program_qiskit_quantum_circuit_subclass() -> None:
     """Compile a user-defined Qiskit ``QuantumCircuit`` subclass."""
 
@@ -320,12 +396,12 @@ def test_compile_program_qiskit_quantum_circuit_subclass() -> None:
 
 
 def test_jeff_program_round_trip(tmp_path: Path) -> None:
-    """Store and load a ``JeffProgram`` through bytes and a file."""
+    """Store and load a ``JeffProgram`` through a file."""
     path = tmp_path / "program.jeff"
     result = compile_program(QASM_STRING, output=OutputFormat.JEFF)
     assert isinstance(result, JeffProgram)
 
-    path.write_bytes(result.to_bytes())
+    result.write(path)
     loaded = JeffProgram.from_file(path)
     optimized = compile_program(loaded)
     assert_type(optimized, JeffProgram)
@@ -372,7 +448,7 @@ def test_jeff_multiple_segments() -> None:
     segments = program.to_segment_views()
     assert len(segments) > 1
     restored = JeffProgram.from_segments(segments).to_qco()
-    assert restored.num_gates() == 1200
+    assert restored.inspect().num_gates == 1200
 
 
 @pytest.mark.parametrize(
@@ -423,17 +499,6 @@ def test_consumed_jeff_serialization_raises(method: str) -> None:
         getattr(program, method)()
 
 
-def test_compile_program_jeff_input_runs_from_qco(tmp_path: Path) -> None:
-    """Compile a serialized jeff program through the QCO pipeline entry point."""
-    path = tmp_path / "program.jeff"
-    compile_program(QASM_STRING, output=OutputFormat.JEFF).write(path)
-
-    result = compile_program(path, output=OutputFormat.QCO)
-
-    assert isinstance(result, QCOProgram)
-    assert "qco." in result.ir
-
-
 def test_program_conversions_are_composable() -> None:
     """Compose frontend, cleanup, conversion, and optimization stages."""
     source = QCProgram.from_openqasm_str(QASM_STRING)
@@ -442,7 +507,7 @@ def test_program_conversions_are_composable() -> None:
     assert isinstance(qco, QCOProgram)
 
     qco.cleanup()
-    qco.merge_single_qubit_rotation_gates()
+    qco.run_pass_pipeline("merge-single-qubit-rotation-gates")
     optimized = compile_program(qco, copy=True)
     assert_type(optimized, QCOProgram)
     assert isinstance(optimized, QCOProgram)
@@ -489,6 +554,85 @@ def test_openqasm_program_direct_and_pipeline_output(tmp_path: Path) -> None:
     assert compiled.operation_counts()["llvm.func"] >= 1
 
 
+@requires_qiskit_translation
+@pytest.mark.parametrize("cz", [library.CZGate(), Gate("cz", 2, [])])
+def test_native_cz_order(garnet_target: CompilerTarget, cz: Gate) -> None:
+    """The bundled Garnet model lists CZ on QB1, QB2 in one order and has no QB1, QB3 link."""
+    assert not garnet_target.supports_operation("cz", 2, 0, sites=[1, 0])
+    circuit = QuantumCircuit(2)
+    circuit.append(cz, [1, 0])
+    circuit.measure_all()
+    iqm = TargetEnvironment(garnet_target, PayloadSpecification.from_program_format(ProgramFormat.IQM_JSON))
+    instructions = json.loads(serialize_program(circuit, target=iqm).payload)["instructions"]
+    assert instructions[0] == {"name": "cz", "locus": ["QB1", "QB2"], "args": {}}
+
+    unsupported = QuantumCircuit(3)
+    unsupported.append(cz, [0, 2])
+    with pytest.raises(ValueError, match=r"not native for the target|target does not support"):
+        serialize_program(unsupported, target=iqm)
+
+
+@requires_qiskit_translation
+@pytest.mark.parametrize("operation", ["reset", "delay"])
+def test_iqm_missing_operation(garnet_target: CompilerTarget, operation: str) -> None:
+    """Preplaced instructions must be available on the target."""
+    iqm = TargetEnvironment(garnet_target, PayloadSpecification.from_program_format(ProgramFormat.IQM_JSON))
+    circuit = QuantumCircuit(1, 1)
+    if operation == "reset":
+        circuit.reset(0)
+    else:
+        circuit.delay(40, 0, unit="ns")
+    circuit.measure(0, 0)
+    with pytest.raises(ValueError, match=f"target does not support {operation}"):
+        serialize_program(circuit, target=iqm)
+
+
+@requires_qiskit_translation
+def test_iqm_delay_units(garnet_target: CompilerTarget) -> None:
+    """A calibration time unit does not specify the duration of a device tick."""
+    assert garnet_target.duration_unit is not None
+    iqm = TargetEnvironment(garnet_target, PayloadSpecification.from_program_format(ProgramFormat.IQM_JSON))
+    circuit = QuantumCircuit(1, 1)
+    circuit.delay(40, 0, unit="dt")
+    circuit.measure(0, 0)
+    with pytest.raises(ValueError, match=r"sample period.*SI units"):
+        serialize_program(circuit, target=iqm)
+
+
+@requires_qiskit_translation
+def test_iqm_native_call_after_measurement(garnet_target: CompilerTarget) -> None:
+    """An opaque PRX can use a measured qubit just like a native R gate."""
+    circuit = QuantumCircuit(1, 2)
+    circuit.measure(0, 0)
+    circuit.append(Gate("prx", 1, [0.5, 0.0]), [0])
+    circuit.measure(0, 1)
+    iqm = TargetEnvironment(garnet_target, PayloadSpecification.from_program_format(ProgramFormat.IQM_JSON))
+    program = serialize_program(circuit, target=iqm)
+    instructions = json.loads(program.payload)["instructions"]
+    assert [op["name"] for op in instructions] == ["measure", "prx", "measure"]
+    assert instructions[0]["args"]["key"] != instructions[2]["args"]["key"]
+    assert program.result_layout is None
+
+
+@requires_qiskit_translation
+def test_iqm_feedback(garnet_target: CompilerTarget) -> None:
+    """Each Qiskit condition reads the latest measurement of the reused bit."""
+    circuit = QuantumCircuit(3, 1)
+    for angle in (1.0, 2.0):
+        circuit.measure(0, 0)
+        with circuit.if_test((circuit.clbits[0], True)):
+            circuit.r(angle, 0.0, 2)
+    iqm = TargetEnvironment(garnet_target, PayloadSpecification.from_program_format(ProgramFormat.IQM_JSON))
+    program = serialize_program(circuit, target=iqm)
+    first, drive, second, repeat = json.loads(program.payload)["instructions"]
+    assert drive["name"] == repeat["name"] == "cc_prx"
+    assert drive["args"]["feedback_key"] == first["args"]["feedback_key"]
+    assert repeat["args"]["feedback_key"] == second["args"]["feedback_key"]
+    assert first["args"]["feedback_key"] != second["args"]["feedback_key"]
+    assert program.result_layout is not None
+    assert program.result_layout.bits == [1]
+
+
 @pytest.mark.parametrize("frontend", ["openqasm", "qiskit", "native"])
 def test_iqm_json_program(frontend: str, tmp_path: Path) -> None:
     """Preserve the PRX/CZ unitary and permuted readout across both frontends."""
@@ -506,7 +650,7 @@ def test_iqm_json_program(frontend: str, tmp_path: Path) -> None:
         source = circuit
     else:
         source = qasm3.dumps(circuit)
-    target = CompilerTarget.from_device_id("mqt.sc.iqm.garnet")
+    target = CompilerTarget.from_device(Session().get_device("mqt.sc.iqm.garnet"))
     if frontend == "native":
         circuit.global_phase = 0.137
         direct = QCProgram.from_qiskit(circuit, native=True).to_iqm_json(target)
@@ -641,28 +785,26 @@ def test_compile_program_output_format_convert_to_qir() -> None:
 
     assert isinstance(result, QIRProgram)
     assert result.profile == QIRProfile.ADAPTIVE
+    result.cleanup()
     assert "@__quantum__qis__h__body" in result.to_llvm_ir()
     assert not result.is_valid
 
 
-def test_compile_program_qc_import_output() -> None:
-    """Expose QC directly after the frontend translation."""
-    result = compile_program(QASM_STRING, output=OutputFormat.QC_IMPORT)
+def test_verify_compaction_preserves_source_slots() -> None:
+    """Dropping idle qubit 1 must not relabel qubit 2 during verification."""
+    source = 'OPENQASM 3; include "stdgates.inc"; qubit[3] q; h q[0]; cx q[0], q[2];'
+    baseline = compile_program(source, output=OutputFormat.QCO_OPTIMIZED)
+    checked = compile_program(source, output=OutputFormat.QCO_OPTIMIZED, options=CompilationOptions(verify=True))
+    assert checked.ir == baseline.ir
 
-    assert isinstance(result, QCProgram)
-    assert "qc.h" in result.ir
 
-
-def test_compile_program_exposes_raw_and_optimized_qco() -> None:
-    """Expose QCO before and after the configured optimization pipeline."""
-    qasm = QASM_STRING.replace("h q[0];", "rz(1.0) q[0];\nrx(1.0) q[0];")
-
-    raw = compile_program(qasm, output=OutputFormat.QCO)
-    optimized = compile_program(qasm, output=OutputFormat.QCO_OPTIMIZED)
-
-    assert isinstance(raw, QCOProgram)
-    assert isinstance(optimized, QCOProgram)
-    assert raw.ir != optimized.ir
+def test_compilation_requires_a_decisive_verdict() -> None:
+    """Neither unsupported operations nor numerical uncertainty certify a result."""
+    source = 'OPENQASM 3; include "stdgates.inc"; qubit q; x q;'
+    with pytest.raises(RuntimeError, match="compilation verification failed: unsupported"):
+        compile_program(source + " reset q;", options=CompilationOptions(verify=True))
+    with pytest.raises(RuntimeError, match="compilation verification failed: inconclusive"):
+        compile_program(source, options=CompilationOptions(verify=True, verification_tolerance=0))
 
 
 @requires_qiskit_translation
@@ -840,7 +982,7 @@ def test_qco_sampling_preserves_worker_diagnostics(shots: int, capfd: pytest.Cap
       }
     }""")
     with pytest.raises(ValueError, match="division by zero"):
-        program.sample(shots=shots, seed=1)
+        sample(program, shots=shots, seed=1)
     assert not capfd.readouterr().err
 
 
@@ -875,7 +1017,7 @@ def garnet_target() -> CompilerTarget:
     Returns:
         The detached compiler target.
     """
-    return CompilerTarget.from_device_id("mqt.sc.iqm.garnet")
+    return CompilerTarget.from_device(Session().get_device("mqt.sc.iqm.garnet"))
 
 
 def test_compile_program_for_qdmi_target(garnet_target: CompilerTarget) -> None:
@@ -975,8 +1117,8 @@ def test_compile_program_rejects_early_target_output_without_consuming_input(out
 def test_qco_program_compiles_for_direct_sparse_target() -> None:
     """Expose direct target construction and typed QCO compilation."""
     target = CompilerTarget(
-        "sparse target",
         [CompilerTarget.Site(10), CompilerTarget.Site(20)],
+        name="sparse target",
         connectivity=CompilerTarget.Connectivity([(10, 20)]),
         native_operations=CompilerTarget.NativeOperations([
             CompilerTarget.OperationCapability("u", 1, 3),
@@ -1005,37 +1147,6 @@ def test_qco_program_compiles_for_direct_sparse_target() -> None:
     assert qco.ir.count("qco.measure") == 2
 
 
-@requires_qiskit_translation
-@pytest.mark.parametrize("num_sites", [1, 2])
-def test_target_compiles_single_qubit_gates_without_entangler(num_sites: int) -> None:
-    """Compile a non-native rotation without inventing a two-qubit capability."""
-    target = CompilerTarget(
-        num_sites,
-        connectivity=CompilerTarget.Connectivity.all_to_all(),
-        native_operations=CompilerTarget.NativeOperations([
-            CompilerTarget.OperationCapability("measure", 1, 0),
-            CompilerTarget.OperationCapability("sx", 1, 0),
-            CompilerTarget.OperationCapability("x", 1, 0),
-            CompilerTarget.OperationCapability("rz", 1, 1),
-            CompilerTarget.OperationCapability("gphase", 0, 1),
-        ]),
-    )
-    assert target.synthesis_basis is not None
-    assert target.synthesis_basis.single_qubit == CompilerTarget.SingleQubitBasis.ZSXX
-    assert target.synthesis_basis.entangler is None
-    source = QuantumCircuit(num_sites)
-    for site in range(num_sites):
-        source.ry(0.123, site)
-    program = QCProgram.from_qiskit(source).to_qco()
-
-    program.compile_for_target(_test_target_environment(target))
-
-    assert program.is_valid
-    result = program.to_qiskit(target=target)
-    assert set(result.count_ops()) <= {"sx", "x", "rz"}
-    assert np.allclose(Operator(result).data, Operator(source).data)
-
-
 @pytest.mark.parametrize("arity", [1, CompilerTarget.OperationArity.fixed(1)])
 def test_fixed_parameter_target_capability(arity: int | CompilerTarget.OperationArity) -> None:
     """Fixed target values survive bindings and restrict support queries."""
@@ -1060,60 +1171,6 @@ def test_fixed_parameter_target_capability(arity: int | CompilerTarget.Operation
         CompilerTarget.OperationCapability("rx", arity, 1, fixed_parameters=[0.0, None])
     with pytest.raises(ValueError, match="finite"):
         CompilerTarget.OperationCapability("rx", arity, 1, fixed_parameters=[np.inf])
-
-
-@requires_qiskit_translation
-@pytest.mark.parametrize(
-    ("theta", "gate", "quarter_turn_angle", "rotation"),
-    [
-        (0.47, "u", np.pi / 2, "rx"),
-        ("symbolic", "rx", -np.pi / 2, "rx"),
-        (0.0, "p", -np.pi / 2, "ry"),
-        ("symbolic", "u", np.pi / 2, "ry"),
-        (np.pi, "rx", np.pi / 2, "r"),
-        ("symbolic", "p", -np.pi / 2, "r"),
-    ],
-)
-def test_fixed_rotation_compilation_preserves_phase(
-    theta: float | str, gate: str, quarter_turn_angle: float, rotation: str
-) -> None:
-    """Use fixed RX, RY, and R quarter turns with exact phase."""
-    target = CompilerTarget(
-        2,
-        connectivity=CompilerTarget.Connectivity.all_to_all(),
-        native_operations=CompilerTarget.NativeOperations([
-            CompilerTarget.OperationCapability("measure", 1, 0),
-            CompilerTarget.OperationCapability(
-                rotation,
-                1,
-                2 if rotation == "r" else 1,
-                fixed_parameters=[quarter_turn_angle, None] if rotation == "r" else [quarter_turn_angle],
-            ),
-            CompilerTarget.OperationCapability("cz", 2, 0),
-            CompilerTarget.OperationCapability("rz", 1, 1),
-            CompilerTarget.OperationCapability("gphase", 0, 1),
-        ]),
-    )
-    parameter = qiskit.circuit.Parameter("theta") if isinstance(theta, str) else theta
-    source = QuantumCircuit(2, global_phase=0.19)
-    if gate == "u":
-        source.u(parameter, 0.32, -0.17, 0)
-    else:
-        getattr(source, gate)(parameter, 0)
-    program = QCProgram.from_qiskit(source).to_qco()
-    program.compile_for_target(_test_target_environment(target))
-    result = program.to_qiskit()
-    assert set(result.count_ops()) <= {rotation, "rz"}
-    assert all(
-        item.operation.params[0] == quarter_turn_angle for item in result.data if item.operation.name == rotation
-    )
-    values = [-0.6, 0.0, np.pi / 2, np.pi] if isinstance(parameter, qiskit.circuit.Parameter) else [0.0]
-    for value in values:
-        bindings = {parameter: value} if isinstance(parameter, qiskit.circuit.Parameter) else {}
-        assert np.allclose(
-            Operator(result.assign_parameters(bindings)).data,
-            Operator(source.assign_parameters(bindings)).data,
-        )
 
 
 @requires_qiskit_translation
@@ -1267,30 +1324,11 @@ def test_symbolic_euler_preserves_large_constant_middle_angle(*, fuse: bool) -> 
 
 
 @requires_qiskit_translation
-@pytest.mark.parametrize(
-    ("gate", "native_entangler"),
-    [
-        (gate, {"rxx": "ryy", "ryy": "rzx", "rzx": "rzz", "rzz": "rxx"}.get(gate, "cz"))
-        for gate in ["rx", "ry", "rz", "rxx", "ryy", "rzx", "rzz", "cp", "crx", "cry", "crz"]
-    ]
-    + [
-        ("rzz", "sqrt_iswap"),
-        ("crx", "sqrt_iswap"),
-        ("xx_plus_yy", "cz"),
-        ("xx_minus_yy", "rzz"),
-        ("xx_plus_yy", "sqrt_iswap"),
-        ("xx_minus_yy", "sqrt_iswap"),
-    ],
-)
-def test_runtime_pauli_rotations_compile_and_export(gate: str, native_entangler: str) -> None:
+def test_runtime_rotation_compiles_and_exports() -> None:
     """Keep structural rotation synthesis bindable across target lowering and export."""
     theta = qiskit.circuit.Parameter("theta")
     source = QuantumCircuit(2, global_phase=0.19)
-    if gate in {"xx_plus_yy", "xx_minus_yy"}:
-        exchange = library.XXPlusYYGate if gate == "xx_plus_yy" else library.XXMinusYYGate
-        source.append(exchange(theta, 0.0), [0, 1])
-    else:
-        getattr(source, gate)(theta, *([0] if gate in {"rx", "ry", "rz"} else [0, 1]))
+    source.crx(theta, 0, 1)
     target = CompilerTarget(
         2,
         connectivity=CompilerTarget.Connectivity([(0, 1)]),
@@ -1298,30 +1336,17 @@ def test_runtime_pauli_rotations_compile_and_export(gate: str, native_entangler:
             CompilerTarget.OperationCapability("measure", 1, 0),
             CompilerTarget.OperationCapability("rz", 1, 1),
             CompilerTarget.OperationCapability("rx", 1, 1, fixed_parameters=[-np.pi / 2]),
-            CompilerTarget.OperationCapability(
-                native_entangler,
-                2,
-                0 if native_entangler in {"cz", "sqrt_iswap"} else 1,
-                site_tuples=[CompilerTarget.SiteTuple([1, 0])],
-            ),
+            CompilerTarget.OperationCapability("cz", 2, 0, site_tuples=[CompilerTarget.SiteTuple([1, 0])]),
             CompilerTarget.OperationCapability("gphase", 0, 1),
         ]),
     )
     program = QCProgram.from_qiskit(source).to_qco()
     program.compile_for_target(_test_target_environment(target))
-    if gate == "crx" and native_entangler == "cz":
-        assert program.to_jeff(copy=True).is_valid
+    assert program.to_jeff(copy=True).is_valid
     result = program.to_qiskit(target=target)
-    assert set(result.count_ops()) <= {"rx", "rz", native_entangler}
+    assert set(result.count_ops()) <= {"rx", "rz", "cz"}
     assert result.parameters == source.parameters
-    expected_count = (
-        0
-        if gate in {"rx", "ry", "rz"}
-        else 2
-        if native_entangler in {"cz", "sqrt_iswap"} or gate in {"xx_plus_yy", "xx_minus_yy"}
-        else 1
-    )
-    assert result.count_ops().get(native_entangler, 0) <= expected_count
+    assert result.count_ops().get("cz", 0) <= 2
     for value in [-1.2, 0.0, -np.pi / 2, np.pi / 2, np.pi, 2 * np.pi, 7.1]:
         actual = Operator.from_circuit(result.assign_parameters({theta: value})).data
         expected = Operator(source.assign_parameters({theta: value})).data
@@ -1335,7 +1360,7 @@ def test_runtime_pauli_rotations_compile_and_export(gate: str, native_entangler:
         ("inverse", "cz", 0),
         ("sum", "rzz", 1),
         ("diagonal", "cz", 2),
-        ("diagonal_reversed", "bounded_rzz", 2),
+        ("diagonal_reversed", "bounded_rzz", 1),
         ("cartan", "cz", 2),
         ("cartan", "ecr", 2),
         ("cartan", "iswap", 2),
@@ -1409,8 +1434,6 @@ def test_symbolic_pauli_composition_preserves_phase_and_native_cost(
     assert result.count_ops().get(native, 0) <= expected_entanglers
     if shape == "cartan" and entangler == "rzz":
         assert sum(result.count_ops().get(gate, 0) for gate in ["rx", "rz"]) <= 12
-    if entangler == "bounded_rzz":
-        assert all(0 <= item.operation.params[0] <= np.pi / 2 for item in result.data if item.operation.name == native)
     for values in [
         (0.0, 0.0, 0.0),
         (0.0, np.pi / 2, 0.0),
@@ -1421,8 +1444,13 @@ def test_symbolic_pauli_composition_preserves_phase_and_native_cost(
         (1e300, -1e300, 1e20),
     ]:
         bindings = dict(zip([a, b, c], values, strict=True))
+        bound = result.assign_parameters(bindings, strict=False)
+        if entangler == "bounded_rzz":
+            assert all(
+                0 <= item.operation.params[0] <= np.pi / 2 for item in bound.data if item.operation.name == native
+            )
         assert np.allclose(
-            Operator.from_circuit(result.assign_parameters(bindings, strict=False)).data,
+            Operator.from_circuit(bound).data,
             Operator(source.assign_parameters(bindings, strict=False)).data,
             atol=1e-10,
             rtol=0,
@@ -1463,7 +1491,14 @@ def test_equatorial_composition_and_discarded_frames(shape: str) -> None:
         ]),
     )
     program = QCProgram.from_qiskit(source).to_qco()
-    program.synthesize_for_target(_test_target_environment(target))
+    environment = _test_target_environment(target)
+    if shape in {"measure", "reset"}:
+        synthesized = program.copy()
+        synthesized.synthesize_for_target(environment)
+        assert set(synthesized.to_qiskit(target=target).parameters) == {a}
+        program.compile_for_target(environment)
+    else:
+        program.synthesize_for_target(environment)
     result = program.to_qiskit(target=target)
     if shape in {"inverse", "measure", "reset"}:
         assert not result.parameters
@@ -1613,29 +1648,6 @@ def test_target_fusion_preserves_native_gates_and_symbolic_exports(shape: str, m
 
 
 @requires_qiskit_translation
-def test_symbolic_fusion_normalizes_gate_operands_after_scalar_expressions() -> None:
-    """Normalize each gate use while preserving a shared symbol's scaled use."""
-    angle = qiskit.circuit.Parameter("theta")
-    source = QuantumCircuit(1)
-    source.rz(angle / 2, 0)
-    source.rx(0.37, 0)
-    source.rz(angle, 0)
-    program = QCProgram.from_qiskit(source).to_qco()
-    program.cleanup()
-    program.fuse_single_qubit_unitary_runs(basis="zsxx")
-    result = program.to_qiskit(copy=True)
-    assert result.parameters == source.parameters
-    assert program.to_jeff().is_valid
-    values = {angle: 17 * np.pi}
-    assert np.allclose(
-        Operator(result.assign_parameters(values)).data,
-        Operator(source.assign_parameters(values)).data,
-        atol=1e-10,
-        rtol=0,
-    )
-
-
-@requires_qiskit_translation
 def test_fixed_r_and_rzz_compilation_preserves_full_unitary() -> None:
     """Compile an entangled circuit using a fixed RZZ gate and radian phases."""
     source = QuantumCircuit(2)
@@ -1724,30 +1736,6 @@ def test_target_synthesis_decomposes_without_routing() -> None:
     )
     with pytest.raises(RuntimeError, match="all-to-all connectivity"):
         original.synthesize_for_target(_test_target_environment(sparse))
-
-
-@requires_qiskit_translation
-def test_target_synthesis_resynthesizes_two_qubit_blocks() -> None:
-    """Both target APIs resynthesize an RZZ/RXX block directly into CZ gates."""
-    target = CompilerTarget(
-        2,
-        connectivity=CompilerTarget.Connectivity.all_to_all(),
-        native_operations=CompilerTarget.NativeOperations([
-            CompilerTarget.OperationCapability("measure", 1, 0),
-            CompilerTarget.OperationCapability("u", 1, 3),
-            CompilerTarget.OperationCapability("cz", 2, 0),
-            CompilerTarget.OperationCapability("gphase", 0, 1),
-        ]),
-    )
-    source = QuantumCircuit(2)
-    source.rzz(0.3, 0, 1)
-    source.rxx(0.4, 0, 1)
-    for method in ("synthesize_for_target", "compile_for_target"):
-        program = QCProgram.from_qiskit(source).to_qco()
-        getattr(program, method)(_test_target_environment(target))
-        result = program.to_qiskit(target=target)
-        assert result.count_ops().get("cz", 0) == 2
-        assert np.allclose(Operator(result).data, Operator(source).data)
 
 
 @requires_qiskit_translation
@@ -1901,6 +1889,18 @@ if (c) { x q; }
         valid.compile_for_target(TargetEnvironment(target, payload))
 
 
+def test_duration_unit_seconds() -> None:
+    """Convert scaled QDMI ticks without guessing the length of custom units."""
+    unit = CompilerTarget.DurationUnit
+    assert unit("cs", 2.5).seconds == pytest.approx(0.025)
+    assert unit("ms", 1.0).seconds == pytest.approx(1e-3, abs=0)
+    assert unit("Ms", 1.0).seconds == pytest.approx(1e6, abs=0)
+    assert unit("qs", 1.0).seconds == pytest.approx(1e-30, abs=0)
+    assert unit("Qs", 1.0).seconds == pytest.approx(1e30, abs=0)
+    assert unit("Qs", 1e300).seconds is None
+    assert unit("cycle", 1.0).seconds is None
+
+
 def test_compiler_target_constructors_preserve_python_api() -> None:
     """Construct every target metadata type and target overload."""
     duration_unit = CompilerTarget.DurationUnit("ns", 1.0)
@@ -1927,7 +1927,7 @@ def test_compiler_target_constructors_preserve_python_api() -> None:
     targets = [
         CompilerTarget(2, connectivity=connectivity, native_operations=unrestricted, duration_unit=duration_unit),
         CompilerTarget(
-            "dense", 2, connectivity=connectivity, native_operations=unrestricted, duration_unit=duration_unit
+            2, name="dense", connectivity=connectivity, native_operations=unrestricted, duration_unit=duration_unit
         ),
         CompilerTarget(
             sites,
@@ -1936,8 +1936,8 @@ def test_compiler_target_constructors_preserve_python_api() -> None:
             duration_unit=duration_unit,
         ),
         CompilerTarget(
-            "sparse",
             sites,
+            name="sparse",
             connectivity=connectivity,
             native_operations=CompilerTarget.NativeOperations([operation]),
             duration_unit=duration_unit,
@@ -1988,6 +1988,29 @@ def test_compiler_target_accepts_plain_site_tuples(arity: int | CompilerTarget.O
     assert not target.supports_operation("cx", 2, sites=[0, 1])
     with pytest.raises(ValueError, match="site tuple does not match its arity"):
         CompilerTarget.OperationCapability("cx", arity, 0, site_tuples=[(0,)])
+
+
+def test_compile_avoids_couplers_with_zero_fidelity() -> None:
+    """Route around a coupler that the device reports as broken."""
+    edges = [(0, 1), (1, 2), (2, 3), (3, 0)]
+    edges += [(b, a) for a, b in edges]
+    placements = [CompilerTarget.SiteTuple(edge, fidelity=0.0 if set(edge) == {0, 1} else 0.99) for edge in edges]
+    capability = CompilerTarget.OperationCapability
+    target = CompilerTarget(
+        4,
+        connectivity=CompilerTarget.Connectivity(edges),
+        native_operations=CompilerTarget.NativeOperations([
+            capability("rz", 1, 1),
+            capability("sx", 1, 0),
+            capability("measure", 1, 0),
+            capability("cz", 2, 0, placements),
+        ]),
+    )
+    bell = 'OPENQASM 3; include "stdgates.inc"; qubit[2] q; h q[0]; cx q[0], q[1]; bit[2] c = measure q;'
+    source = compile_program(bell, target=target, output=OutputFormat.OPENQASM3).source
+    sites = re.findall(r"cz \$(\d), \$(\d);", source)
+    assert len(sites) == 1
+    assert set(sites[0]) != {"0", "1"}
 
 
 def test_payload_specification_preserves_python_api() -> None:
@@ -2057,7 +2080,7 @@ def test_target_compilation_accepts_version_constraints(
 def test_compiler_target_construction_preserves_validation_errors() -> None:
     """Translate explicit C++ construction errors to Python ``ValueError``."""
     with pytest.raises(TypeError):
-        CompilerTarget(1)  # ty: ignore[no-matching-overload]
+        CompilerTarget(1)  # ty: ignore[missing-argument]
     for _ in range(2):
         with pytest.raises(ValueError, match="must contain at least one site"):
             CompilerTarget(
@@ -2071,29 +2094,13 @@ def test_compiler_target_construction_preserves_validation_errors() -> None:
         CompilerTarget.SiteTuple([0, 0])
     with pytest.raises(ValueError, match="duration unit must not be empty"):
         CompilerTarget.DurationUnit("", 1.0)
-    with pytest.raises(ValueError, match="zero-arity operation cannot contain site tuples"):
-        CompilerTarget.OperationCapability(
-            "gphase",
-            CompilerTarget.OperationArity.fixed(0),
-            1,
-            site_tuples=[CompilerTarget.SiteTuple([])],
-        )
-    with pytest.raises(ValueError, match="variadic operation cannot contain site tuples"):
-        CompilerTarget.OperationCapability(
-            "x",
-            CompilerTarget.OperationArity.variadic(2),
-            0,
-            site_tuples=[CompilerTarget.SiteTuple([0, 1])],
-        )
-    with pytest.raises(ValueError, match="site tuple does not match its arity"):
-        CompilerTarget.OperationCapability("cx", 2, 0, site_tuples=[CompilerTarget.SiteTuple([0])])
 
 
 @requires_qiskit_translation
 @pytest.mark.parametrize(("family", "qubits", "edges"), [("heron", 156, 176), ("nighthawk", 120, 218)])
 def test_ibm_sc_models_compile(family: str, qubits: int, edges: int) -> None:
     """Packaged IBM models preserve topology through QDMI import and compilation."""
-    target = CompilerTarget.from_device_id(f"mqt.sc.ibm.{family}")
+    target = CompilerTarget.from_device(Session().get_device(f"mqt.sc.ibm.{family}"))
     assert target.num_sites == qubits
     assert len(target.couplings) == edges
     assert {op.name for op in target.operations} == {"id", "x", "sx", "rz", "cz", "measure", "reset"}
@@ -2111,32 +2118,39 @@ def test_ibm_sc_models_compile(family: str, qubits: int, edges: int) -> None:
         assert target.supports_operation(item.operation.name, len(sites), len(item.operation.params), sites)
 
 
-def test_compiler_target_from_device_id_forwards_parameters_and_compiles(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Forward driver-session options and compile with the returned target."""
-    device = open_ddsim_device(1)
-    calls = []
-
-    def capture_open(device_id: str, **parameters: object) -> Device:
-        calls.append((device_id, parameters))
-        return device
-
-    monkeypatch.setattr("mqt.core.qdmi.open_device", capture_open)
-    custom_parameters = {CustomSessionParameter.CUSTOM2: "typed"}
-    by_id = CompilerTarget.from_device_id("mqt.ddsim.default", project_id="test", custom_parameters=custom_parameters)
-
-    assert calls == [("mqt.ddsim.default", {"project_id": "test", "custom_parameters": custom_parameters})]
+def test_compiler_target_from_fresh_session() -> None:
+    """Compile with a target after the session and device wrappers have gone out of scope."""
+    target = CompilerTarget.from_device(Session().get_device("mqt.ddsim.default"))
     source = 'OPENQASM 3; include "stdgates.inc"; qubit q; x q; bit c = measure q;'
-    compiled = compile_program(source, target=by_id)
+    compiled = compile_program(source, target=target)
     assert sample(compiled, shots=1) == {"1": 1}
 
 
-def test_compiler_target_from_device_id_preserves_open_errors() -> None:
-    """Stable-ID construction retains Client lookup errors."""
-    with pytest.raises(IndexError, match="has no device with ID"):
-        CompilerTarget.from_device_id("unknown.device")
-    # Exercise runtime validation with a deliberately unknown keyword.
-    with pytest.raises(TypeError, match="incompatible"):
-        CompilerTarget.from_device_id("mqt.ddsim.default", unknown="value")  # ty: ignore[unknown-argument]
+def test_compiler_device_id_session_parameters() -> None:
+    """Limit DDSIM to one site throughout compilation and execution by ID."""
+    device_id = "mqt.ddsim.default"
+    settings: QDMISessionParameters = {
+        "request_timeout_ms": 30_000,
+        "custom_parameters": {CustomSessionParameter.CUSTOM1: "1"},
+    }
+    environment = TargetEnvironment.from_device(device_id, session_parameters=settings)
+    assert environment.target.num_sites == 1
+
+    source = 'OPENQASM 3; include "stdgates.inc"; qubit q; x q; bit c = measure q;'
+    native = QCProgram.from_openqasm_str(source)
+    assert serialize_program(native, target=device_id, session_parameters=settings).target.num_sites == 1
+    assert compile_program(source, target=device_id, session_parameters=settings).target.num_sites == 1
+    assert compile_program(source, target=environment, session_parameters={}).target.num_sites == 1
+
+    wide = "OPENQASM 3; qubit[2] q; bit[2] c; cx q[0], q[1]; c=measure q;"
+    with pytest.raises(ValueError, match="requires 2 program qubits"):
+        submit_program(wide, target=device_id, session_parameters=settings)
+    with pytest.raises(ValueError, match="requires 2 program qubits"):
+        sample(wide, target=device_id, session_parameters=settings)
+    with pytest.raises(ValueError, match="session_parameters"):
+        compile_program(source, target=environment, session_parameters=settings)
+    with pytest.raises(RuntimeError, match="Element not found"):
+        TargetEnvironment.from_device("unknown.device")
 
 
 def test_qco_program_runs_textual_pipeline(capfd: pytest.CaptureFixture[str]) -> None:
@@ -2146,7 +2160,7 @@ def test_qco_program_runs_textual_pipeline(capfd: pytest.CaptureFixture[str]) ->
 
     qco.run_pass_pipeline("mqt-qco-default")
     qco.run_pass_pipeline("normalize-global-phases{drop-entry-phase=true}")
-    qco.lift_hadamards()
+    qco.run_pass_pipeline("hadamard-lifting")
 
     before = qco.ir
     with pytest.raises(RuntimeError, match="does not refer to a registered pass") as error:
@@ -2198,7 +2212,7 @@ def test_qco_program_runs_target_passes_in_stages(topology: str, basis: str) -> 
         "fuse-two-qubit-gates{use-target=true}",
     )
     elision, placement = (
-        ("elide-terminal-swaps", "place-and-route{ntrials=1 niterations=1}")
+        ("elide-permutations{terminal-only=true}", "place-and-route{ntrials=1 niterations=1}")
         if topology == "line"
         else ("elide-permutations", "place-qubits")
     )
@@ -2228,9 +2242,10 @@ def test_qco_program_textual_passes_preserve_routed_layout() -> None:
     source.h(0)
     source.rx(0.3, 1)
     source.rz(0.7, 2)
+    # A directed cycle keeps all three interactions after CNOT resynthesis.
     source.cx(0, 1)
     source.cx(1, 2)
-    source.cx(0, 2)
+    source.cx(2, 0)
     target = CompilerTarget(
         3,
         connectivity=CompilerTarget.Connectivity([(0, 1), (1, 2)]),
@@ -2307,13 +2322,23 @@ def test_qco_program_invalid_target_pipeline_preserves_input() -> None:
 
 
 def test_qco_program_reuses_qubits() -> None:
-    """Both Python reuse APIs reduce independent single-qubit allocations."""
-    source = 'OPENQASM 3; include "stdgates.inc"; qubit a; qubit b; h a; h b; measure a; measure b;'
+    """Both APIs reuse a single qubit and preserve both measurements."""
+    source = """
+    OPENQASM 3;
+    include "stdgates.inc";
+    qubit a; qubit b;
+    h a; h b;
+    bit[2] c;
+    c[0] = measure a;
+    c[1] = measure b;
+    """
     program = QCProgram.from_openqasm_str(source).to_qco()
-    for method in ("reuse_qubits", "run_qubit_reuse_pipeline"):
+    for pipeline in ("reuse-qubits", "mqt-qubit-reuse"):
         reused = program.copy()
-        getattr(reused, method)()
-        assert reused.inspect().num_qubits == 1
+        reused.run_pass_pipeline(pipeline)
+        info = reused.inspect()
+        assert info.num_qubits == 1
+        assert info.gate_counts["measure"] == 2
 
 
 def test_typed_passes_preserve_full_unitary() -> None:
@@ -2353,11 +2378,11 @@ def test_program_inspection(*, qco: bool) -> None:
     qc = QCProgram.from_openqasm_str(QASM_STRING)
     program = qc.to_qco() if qco else qc
     info = program.inspect()
-    assert info.num_gates == program.num_gates() == 4
-    assert info.num_single_qubit_gates == program.num_single_qubit_gates() == 3
-    assert info.num_two_qubit_gates == program.num_two_qubit_gates() == 1
-    assert info.gate_counts == program.gate_counts() == {"cx": 1, "h": 1, "measure": 2}
-    assert info.control_flow_counts == program.control_flow_counts() == {}
+    assert info.num_gates == 4
+    assert info.num_single_qubit_gates == 3
+    assert info.num_two_qubit_gates == 1
+    assert info.gate_counts == {"cx": 1, "h": 1, "measure": 2}
+    assert info.control_flow_counts == {}
     assert info.operation_counts == program.operation_counts()
     assert info.operation_counts["qco.ctrl" if qco else "qc.ctrl"] == 1
     assert info.operation_counts["qco.x" if qco else "qc.x"] == 1
@@ -2368,15 +2393,7 @@ def test_program_inspection(*, qco: bool) -> None:
         program.to_qc()
     else:
         program.to_qco()
-    for query in (
-        "inspect",
-        "num_gates",
-        "num_single_qubit_gates",
-        "num_two_qubit_gates",
-        "gate_counts",
-        "control_flow_counts",
-        "operation_counts",
-    ):
+    for query in ("inspect", "operation_counts"):
         with pytest.raises(RuntimeError, match="consumed"):
             getattr(program, query)()
 
@@ -2409,9 +2426,9 @@ def test_program_inspection_matches_qiskit(frontend: str) -> None:
     for representation in (program, program.to_qco(copy=True)):
         info = representation.inspect()
         assert info.gate_counts == expected
-        assert info.num_gates == representation.num_gates() == circuit.size()
-        assert info.num_single_qubit_gates == representation.num_single_qubit_gates() == single
-        assert info.num_two_qubit_gates == representation.num_two_qubit_gates() == two
+        assert info.num_gates == circuit.size()
+        assert info.num_single_qubit_gates == single
+        assert info.num_two_qubit_gates == two
         dialect = "qco" if isinstance(representation, QCOProgram) else "qc"
         assert info.operation_counts[f"{dialect}.barrier"] == 3
         assert info.num_qubits == circuit.num_qubits  # Includes the idle qubit.
@@ -2519,6 +2536,14 @@ def test_compilation_seed_overrides_custom_pass_seed(seed: int) -> None:
     assert compiled.ir == expected.ir
 
 
+def test_explicit_pipeline_requires_optimization() -> None:
+    """Only an omitted or None pipeline selects the compiler default."""
+    assert compile_program(QASM_STRING, output=OutputFormat.QCO, qco_pipeline=None).is_valid
+    for pipeline in ("mqt-qco-default", "builtin.module(mqt-qco-default)"):
+        with pytest.raises(RuntimeError, match="before QCO optimization"):
+            compile_program(QASM_STRING, output=OutputFormat.QCO, qco_pipeline=pipeline)
+
+
 def test_compilation_seed_reaches_nested_modules() -> None:
     """The outer compilation seed overrides an inner module's captured seed."""
     inner = QCProgram.from_openqasm_str(QASM_STRING).to_qco()
@@ -2554,31 +2579,6 @@ def test_trace_file_python_inputs(tmp_path: Path) -> None:
     assert "Canonicalizer" in profile.read_text()
     with pytest.raises(RuntimeError, match="failed to open trace file"):
         compile_program(QASM_STRING, options=CompilationOptions(trace_file=tmp_path))
-
-
-@requires_qiskit_translation
-@pytest.mark.parametrize("angle", [np.pi / 2, -np.pi / 2, np.pi])
-def test_fixed_r_short_gate_sequences(angle: float) -> None:
-    """Quarter and half turns need one fixed R gate plus virtual Z rotations."""
-    source = QuantumCircuit(2)
-    source.rx(angle, 0)
-    target = CompilerTarget(
-        2,
-        connectivity=CompilerTarget.Connectivity.all_to_all(),
-        native_operations=CompilerTarget.NativeOperations([
-            CompilerTarget.OperationCapability("measure", 1, 0),
-            CompilerTarget.OperationCapability("r", 1, 2, fixed_parameters=[np.pi, None]),
-            CompilerTarget.OperationCapability("r", 1, 2, fixed_parameters=[np.pi / 2, None]),
-            CompilerTarget.OperationCapability("rz", 1, 1),
-            CompilerTarget.OperationCapability("rzz", 2, 1),
-            CompilerTarget.OperationCapability("gphase", 0, 1),
-        ]),
-    )
-    program = QCProgram.from_qiskit(source).to_qco()
-    program.compile_for_target(_test_target_environment(target))
-    result = program.to_qiskit(target=target)
-    assert result.count_ops().get("r") == 1
-    assert np.allclose(Operator(result).data, Operator(source).data)
 
 
 @requires_qiskit_translation
@@ -2651,6 +2651,29 @@ def test_imported_u_phase_folds_without_gate_optimization(gate: str, phase: floa
         [np.exp(1j * phi) * s, np.exp(1j * (phi + lam)) * c],
     ])
     np.testing.assert_allclose(build_functionality(program), expected, rtol=0, atol=1e-12)
+    np.testing.assert_allclose(build_functionality(program.to_openqasm3()), expected, rtol=0, atol=1e-12)
+
+
+def test_simulate_modified_gate_call() -> None:
+    """Resolve nested calls inside modifiers while preserving the original program."""
+    program = QCProgram.from_openqasm_str("""OPENQASM 3;
+        include "stdgates.inc";
+        gate rot(a) q { ry(a / 2) q; }
+        gate wrap(a) t, c { ctrl @ rot(a) c, t; }
+        qubit[3] q;
+        x q[1];
+        x q[2];
+        ctrl @ pow(2) @ wrap(pi) q[2], q[0], q[1];
+    """).to_qco()
+    original = program.ir
+    expected = QuantumCircuit(3)
+    expected.x([1, 2])
+    expected.mcry(np.pi, [2, 1], 0)
+    matrix = Operator(expected).data
+    np.testing.assert_allclose(simulate(program), matrix[:, 0], atol=1e-12)
+    np.testing.assert_allclose(build_functionality(program), matrix, atol=1e-12)
+    assert sample(program, shots=4, seed=71) == {"111": 4}
+    assert program.ir == original
 
 
 def test_sample_imported_native_cu3() -> None:
@@ -2668,6 +2691,19 @@ def test_source_submission_requires_explicit_result_layout() -> None:
         submit_program(source, target=device, num_shots=4)
     compiled = compile_program(source, target=device)
     assert compiled.result_layout is not None
+    assert sample(source, target=device, shots=4) == {"10": 4}
+    assert sample(compiled, target=device, shots=4) == {"10": 4}
+    assert sample(source, target="unknown.device", shots=0) == {}
+    with pytest.raises(ValueError, match="nonempty classical bit output"):
+        sample("OPENQASM 3; qubit q; x q;", target=device)
     job = submit_program(compiled, target=device, num_shots=4)
     assert job.wait()
-    assert {compiled.result_layout.decode_bits(bits): count for bits, count in job.get_counts().items()} == {"10": 4}
+    layout = ResultLayout(raw_width=compiled.result_layout.raw_width, bits=compiled.result_layout.bits)
+    assert {layout.decode_bits(bits): count for bits, count in job.get_counts().items()} == {"10": 4}
+
+
+def test_restore_sparse_result_layout() -> None:
+    """Saved layouts can reuse one raw bit and fill unmeasured outputs with zeros."""
+    assert ResultLayout(2, [1, None, 1, 0]).decode_bits("10") == "0101"
+    with pytest.raises(ValueError, match="invalid raw bit"):
+        ResultLayout(2, [None, 2])

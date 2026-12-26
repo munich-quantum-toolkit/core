@@ -49,6 +49,25 @@ static void expectQuakeShots(std::string_view source, const std::string& row) {
   EXPECT_EQ(rows, std::vector<std::string>(8, row));
 }
 
+TEST(QuakeImport, ConcatenatesSubvectorsInOperandOrder) {
+  expectQuakeShots(R"mlir(
+module {
+  "func.func"() <{function_type = () -> (), sym_name = "kernel"}> ({
+    %q = "quake.alloca"() : () -> !quake.veq<4>
+    %hi = "arith.constant"() <{value = 2 : i64}> : () -> i64
+    %slice = "quake.subveq"(%q, %hi) <{rawLower = 1 : i64, rawUpper = -1 : i64, operandSegmentSizes = array<i32: 1, 0, 1>}> : (!quake.veq<4>, i64) -> !quake.veq<2>
+    %first = "quake.extract_ref"(%q) <{rawIndex = 0 : i64}> : (!quake.veq<4>) -> !quake.ref
+    %joined = "quake.concat"(%slice, %first) : (!quake.veq<2>, !quake.ref) -> !quake.veq<3>
+    %target = "quake.extract_ref"(%joined) <{rawIndex = 1 : i64}> : (!quake.veq<3>) -> !quake.ref
+    "quake.x"(%target) <{operandSegmentSizes = array<i32: 0, 0, 1>}> : (!quake.ref) -> ()
+    %m = "quake.mz"(%q) : (!quake.veq<4>) -> !cc.stdvec<!cc.measure_handle>
+    "func.return"() : () -> ()
+  }) {"cudaq-entrypoint"} : () -> ()
+}
+)mlir",
+                   "0010");
+}
+
 TEST(QuakeImport, PreservesPrecisionAndOrdersSparseMeasurements) {
   // The angle is π modulo 2π in f64 and close to zero modulo 2π in f32.
   std::string source = R"mlir(
@@ -87,7 +106,7 @@ module {
   auto combined = mlir::QCProgram::fromQuakeString(source);
   ASSERT_FALSE(static_cast<bool>(combined));
   EXPECT_NE(llvm::toString(combined.takeError())
-                .find("expected one nonempty output_names map"),
+                .find("combined CUDA-Q measurements are unsupported"),
             std::string::npos);
 }
 
@@ -120,21 +139,6 @@ module {
   EXPECT_NE(
       llvm::toString(invalid.takeError()).find("acts on a measured qubit"),
       std::string::npos);
-}
-
-TEST(QuakeImport, ProjectsCombinedMeasurementInAllocationOrder) {
-  expectQuakeShots(R"mlir(
-module {
-  func.func @kernel() attributes {"cudaq-entrypoint", output_names = "[[[0,[2,\222\22]],[1,[0,\220\22]]]]"} {
-    %q = "quake.alloca"() : () -> !quake.veq<3>
-    %a = "quake.extract_ref"(%q) <{rawIndex = 0 : i64}> : (!quake.veq<3>) -> !quake.ref
-    "quake.x"(%a) <{operandSegmentSizes = array<i32: 0, 0, 1>}> : (!quake.ref) -> ()
-    %m = "quake.mz"(%q) : (!quake.veq<3>) -> !cc.sequence<!cc.measure_handle>
-    return
-  }
-}
-)mlir",
-                   "10");
 }
 
 TEST(QuakeImport, PreservesControlledPhaseWithNegativePredicate) {

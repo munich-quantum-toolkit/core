@@ -12,7 +12,7 @@ cmake_minimum_required(VERSION 3.29...4.5)
 project(
   mqt-core
   LANGUAGES C CXX
-  VERSION 4.3.0
+  VERSION 4.3.1
   DESCRIPTION "MQT Core - The Backbone of the Munich Quantum Toolkit")
 
 set(PROJECT_VERSION_PRERELEASE ".dev0")
@@ -58,15 +58,17 @@ if(BUILD_MQT_CORE_BINDINGS)
     Python 3.11.5
     REQUIRED
     COMPONENTS Interpreter Development.Module ${SKBUILD_SABI_COMPONENT})
+
+  # FindPython can select a suffix that older interpreters cannot import.
+  # https://github.com/scikit-build/scikit-build-core/pull/1650
+  if(SKBUILD_SABI_VERSION AND SKBUILD_SOABI AND Python_SOSABI)
+    set(Python_SOSABI "${SKBUILD_SOABI}")
+  endif()
 endif()
 
 option(MQT_CORE_INSTALL "Generate installation instructions for MQT Core" ${PROJECT_IS_TOP_LEVEL})
-option(BUILD_MQT_CORE_SHARED_LIBS "Build MQT Core libraries as shared libraries"
-       ${BUILD_SHARED_LIBS})
 option(BUILD_MQT_CORE_QDMI_SC_DEVICE "Build the MQT Core superconducting QDMI device"
        ${PROJECT_IS_TOP_LEVEL})
-option(BUILD_MQT_CORE_DOCUMENTATION "Generate documentation artifacts as part of the CMake build"
-       OFF)
 if(BUILD_MQT_CORE_TESTS AND NOT BUILD_MQT_CORE_QDMI_SC_DEVICE)
   message(FATAL_ERROR "BUILD_MQT_CORE_TESTS requires BUILD_MQT_CORE_QDMI_SC_DEVICE")
 endif()
@@ -152,26 +154,6 @@ if(PROJECT_IS_TOP_LEVEL)
     COMMENT "Copying and cleaning up generated MLIR documentation"
     VERBATIM)
 endif()
-if(BUILD_MQT_CORE_DOCUMENTATION)
-  if(PROJECT_IS_TOP_LEVEL)
-    add_custom_target(mqt-core-docs DEPENDS mlir-doc)
-  else()
-    add_custom_target(
-      mqt-core-docs
-      COMMAND
-        ${CMAKE_COMMAND} -E copy_directory ${CMAKE_CURRENT_BINARY_DIR}/docs/
-        ${CMAKE_CURRENT_SOURCE_DIR}/docs/mlir/
-      COMMAND
-        ${CMAKE_COMMAND} -D DOCS_DIR:PATH=${CMAKE_CURRENT_SOURCE_DIR}/docs/mlir -P
-        ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CleanMLIRDocs.cmake
-      DEPENDS mlir-doc
-      COMMENT "Copying and cleaning up generated MLIR documentation"
-      VERBATIM)
-  endif()
-  if(BUILD_MQT_CORE_BINDINGS)
-    add_dependencies(${MQT_CORE_TARGET_NAME}-bindings mqt-core-docs)
-  endif()
-endif()
 
 if(BUILD_MQT_CORE_BINDINGS)
   add_custom_target(mqt-core-wheel DEPENDS mqt-core-bindings mqt-core)
@@ -187,6 +169,4 @@ if(PROJECT_IS_TOP_LEVEL)
       mqt-core-uninstall
       COMMAND ${CMAKE_COMMAND} -P ${CMAKE_CURRENT_BINARY_DIR}/cmake_uninstall.cmake)
   endif()
-else()
-  set(mqt-core_FOUND TRUE CACHE INTERNAL "True if mqt-core is found on the system")
 endif()

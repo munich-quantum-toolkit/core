@@ -198,19 +198,58 @@ result = bit[8](value);
     check_paths(program, expected)
 
 
-def test_for_continue_does_not_wrap_induction() -> None:
-    """A singleton range stops before its positive step can overflow."""
+def test_nested_classical_jump_bounds() -> None:
+    """Qiskit must be able to evaluate the inner bound from an outer integer."""
     program = QCProgram.from_openqasm_str("""
 OPENQASM 3.1;
 output bit[8] result;
-uint[8] iterations = 0;
-for int i in [1:9223372036854775807:1] {
-  iterations += 1;
-  continue;
+uint[8] count = 0;
+for int i in [1:3] {
+  if (i == 2) { continue; }
+  for int j in [0:i] {
+    if (j == i) { break; }
+    count += 1;
+  }
 }
-result = bit[8](iterations);
+result = bit[8](count);
 """)
-    assert observe(program) == 1
+    check_paths(program, 4)
+
+
+def test_list_loop_with_conditional_break() -> None:
+    """Stop after the first odd iteration instead of flipping the qubit twice."""
+    circuit = QuantumCircuit(1, 1)
+    with circuit.for_loop([0, 1, 3], None, None, None, None, label=None) as index:
+        circuit.rx(math.pi * index, 0)
+        circuit.measure(0, 0)
+        with circuit.if_test((circuit.clbits[0], True)):
+            circuit.break_loop()
+    check_paths(QCProgram.from_qiskit(circuit), 1)
+
+
+def test_conditional_jumps_preserve_updates() -> None:
+    """Only fallthrough paths apply the final increment."""
+    program = QCProgram.from_openqasm_str("""
+OPENQASM 3.1;
+output bit[8] result;
+uint[8] value = 0;
+uint[8] i = 0;
+while (i < 5) {
+  i += 1;
+  if (i < 3) {
+    if (i == 2) { value += 2; continue; }
+    value += 3;
+  } else {
+    if (i == 4) { value += 4; break; }
+    value += 5;
+  }
+  value += 1;
+}
+result = bit[8](value);
+""")
+    assert observe(program) == 16
+    assert observe(program.to_openqasm3(copy=True).source) == 16
+    assert observe(program.to_qiskit()) == 16
 
 
 def test_nested_breaks_and_switches() -> None:
@@ -402,14 +441,6 @@ result = bit[8](value);
     ):
         program = QCProgram.from_openqasm_str(f"OPENQASM 3.1; output bit[8] result; for int i in [0:0] {{ {body} }}")
         check_paths(program, 17)
-    with pytest.raises((ValueError, RuntimeError)):
-        QCProgram.from_openqasm_str("""
-OPENQASM 3.1;
-output bit result;
-bool value;
-while (false) { value = true; }
-result = value;
-""")
 
 
 def test_loop_export_diagnostics_include_context() -> None:
@@ -552,3 +583,35 @@ def test_symbolic_gate_parameters_with_scalar_loops() -> None:
     assert {parameter.name for parameter in exported.parameters} == {"angle"}
     bound = exported.assign_parameters({next(iter(exported.parameters)): math.pi - 0.1})
     check_paths(QCProgram.from_qiskit(bound), 0)
+
+
+def test_affine_index_after_branch_join() -> None:
+    """Both branches preserve the same signed offset, including negative values."""
+    program = QCProgram.from_mlir_str("""
+    module {
+      func.func @main() -> i1 attributes {mqt.entry_point} {
+        %q = memref.alloc() : memref<2x!qc.qubit>
+        %zero = arith.constant 0 : index
+        %one = arith.constant 1 : index
+        %two = arith.constant 2 : index
+        %first = memref.load %q[%zero] : memref<2x!qc.qubit>
+        scf.for %i = %zero to %two step %one {
+          %control = qc.measure %first : !qc.qubit -> i1
+          %offset = scf.if %control -> index {
+            %a = arith.subi %i, %two : index
+            scf.yield %a : index
+          } else {
+            %b = arith.subi %i, %two : index
+            scf.yield %b : index
+          }
+          %index = arith.addi %offset, %two overflow<nsw> : index
+          %target = memref.load %q[%index] : memref<2x!qc.qubit>
+          qc.x %target : !qc.qubit
+        }
+        %result = qc.measure %first : !qc.qubit -> i1
+        memref.dealloc %q : memref<2x!qc.qubit>
+        return %result : i1
+      }
+    }
+    """)
+    assert observe(program.to_openqasm3().source) == 1

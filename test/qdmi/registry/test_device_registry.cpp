@@ -15,6 +15,7 @@
 #include "gtest/gtest.h"
 #include "qdmi/constants.h"
 
+#include "llvm/Support/Error.h"
 #include "llvm/Support/Program.h"
 
 #include <algorithm>
@@ -22,6 +23,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <tuple>
 #include <variant>
 #include <vector>
@@ -133,6 +135,7 @@ TEST(DeviceRegistry, RejectsInvalidCStringAndPathFields) {
           R"({"schema-version":1,"qdmi":{"devices":[{"id":"test.library","library":"device\u0000alias","prefix":"TEST"}]}})",
           R"({"schema-version":1,"qdmi":{"devices":[{"id":"test.prefix","library":"device","prefix":"TEST\u0000ALIAS"}]}})",
           R"({"schema-version":1,"qdmi":{"devices":[{"id":"test.auth","library":"device","prefix":"TEST","session":{"auth-file":"auth\u0000alias"}}]}})",
+          R"({"schema-version":1,"qdmi":{"devices":[{"id":"test.backend","library":"device","prefix":"TEST","session":{"backend":"name\u0000alias"}}]}})",
           R"({"schema-version":1,"qdmi":{"devices":[{"id":"test.config","library":"device","prefix":"TEST","session":{"device-config":{"file":"config\u0000alias"}}}]}})",
           R"({"schema-version":1,"qdmi":{"devices":[{"id":"test.empty-library","library":"","prefix":"TEST"}]}})",
           R"({"schema-version":1,"qdmi":{"devices":[{"id":"test.empty-auth","library":"device","prefix":"TEST","session":{"auth-file":""}}]}})",
@@ -167,6 +170,32 @@ TEST(DeviceRegistry, PreservesEmbeddedNullInLengthDelimitedSessionValues) {
             QDMI_ERROR_INVALIDARGUMENT);
 }
 
+TEST(DeviceRegistry, IgnoresUnrelatedDanglingLinksNextToManifests) {
+  const TemporaryDirectory directory;
+  const ScopedCurrentPath currentPath(directory.path());
+  const auto manifest = directory.write("provider/device.qdmi.json", R"({
+    "schema-version": 1,
+    "qdmi": {"devices": [{"id": "linked", "library": "file.so", "prefix": "FILE"}]}
+  })");
+  const auto provider = manifest.parent_path();
+  std::error_code error;
+  std::filesystem::create_symlink(provider / "missing", provider / "unrelated",
+                                  error);
+  if (error) {
+    GTEST_SKIP() << "Cannot create symbolic links: " << error.message();
+  }
+  const ScopedEnvironmentVariable manifestPath("MQT_CORE_QDMI_MANIFEST_DIRS",
+                                               provider.string());
+  const auto registry = value(qdmi::detail::DeviceRegistry::discover());
+  EXPECT_NE(findDefinition(registry, "linked"), nullptr);
+
+  std::filesystem::create_symlink(provider / "missing",
+                                  provider / "broken.qdmi.json");
+  EXPECT_NE(llvm::toString(qdmi::detail::DeviceRegistry::discover().takeError())
+                .find("broken.qdmi.json"),
+            std::string::npos);
+}
+
 TEST(DeviceRegistry, MergesInstalledManifestsAndExplicitConfiguration) {
   const TemporaryDirectory directory;
   const ScopedCurrentPath currentPath(directory.path());
@@ -175,13 +204,13 @@ TEST(DeviceRegistry, MergesInstalledManifestsAndExplicitConfiguration) {
     "schema-version": 1,
     "qdmi": {"devices": [{
       "id": "environment", "library": "file.so", "prefix": "FILE",
-      "session": {"custom1": "from-manifest", "custom2": "preserved", "custom3": "installed"}
+      "session": {"backend": "default", "custom1": "from-manifest", "custom2": "preserved", "custom3": "installed"}
     }]}
   })");
   const auto later = directory.write("other/device.qdmi.json", R"({
     "schema-version": 1,
     "qdmi": {"devices": [{
-      "id": "environment", "session": {"custom2": "from-second-directory"}
+      "id": "environment", "session": {"backend": "selected", "custom2": "from-second-directory"}
     }]}
   })");
   const auto path = directory.write("environment.json", R"({
@@ -208,6 +237,7 @@ TEST(DeviceRegistry, MergesInstalledManifestsAndExplicitConfiguration) {
   ASSERT_NE(definition, nullptr);
   EXPECT_EQ(definition->library, manifest.parent_path() / "file.so");
   EXPECT_EQ(definition->prefix, "FILE");
+  EXPECT_EQ(definition->session.backend, "selected");
   EXPECT_EQ(definition->session.custom1, "from-json");
   EXPECT_EQ(definition->session.custom2, "from-second-directory");
   EXPECT_EQ(definition->session.custom3, "explicit");
@@ -518,6 +548,9 @@ TEST(DeviceRegistry, ReportsInvalidDocumentsAndDefinitionTypes) {
       const auto* document : {
           R"({})",
           R"({"schema-version": 2, "qdmi": {}})",
+          R"({"schema-version": 1, "qdmi": []})",
+          R"({"schema-version": 1, "qdmi": {"devices": [{"id": "test", "library": [], "prefix": "P"}]}})",
+          R"({"schema-version": 1, "qdmi": {"devices": [{"id": "test", "library": "device", "prefix": "P", "session": {"auth-file": 42}}]}})",
           R"({"schema-version": 1, "qdmi": {"devices": {}}})",
           R"({"schema-version": 1, "qdmi": {"devices": [{"id": 4}]}})",
           R"({"schema-version": 1, "qdmi": {"devices": [{"id": "invalid", "library": "device", "prefix": "P", "enabled": "yes"}]}})",

@@ -18,7 +18,7 @@ target_link_libraries(
     MLIRQCDialect
     MLIRQCODialect
     MLIRQTensorDialect
-    MLIRQTensorUtils
+    MLIRQCOUtils
     MLIRSCFDialect
     MLIRSideEffectInterfaces
     MLIRSupport
@@ -43,16 +43,39 @@ target_sources(
     BASE_DIRS ${CMAKE_CURRENT_SOURCE_DIR}
     FILES TestCaseUtils.h)
 
-add_library(MLIRExactUnitaryTest INTERFACE)
+add_library(MLIRVerificationTest STATIC VerificationTest.cpp)
 target_link_libraries(
-  MLIRExactUnitaryTest
-  INTERFACE GTest::gtest MLIRFuncDialect MLIRIR MLIRQCODDFunctionality MQT::CoreDD)
+  MLIRVerificationTest
+  PRIVATE
+    GTest::gtest
+    MLIRFuncDialect
+    MLIRIR
+    MLIRMQTDialect
+    MLIRQCODialect
+    MLIRQCOUtils
+    MLIRQCOVerification
+    MLIRQTensorDialect
+    MQT::CoreDD)
 target_sources(
-  MLIRExactUnitaryTest
+  MLIRVerificationTest
+  PUBLIC
+  FILE_SET HEADERS
+    BASE_DIRS ${CMAKE_CURRENT_SOURCE_DIR}
+    FILES VerificationTest.h)
+mqt_mlir_target_use_project_options(MLIRVerificationTest)
+
+add_library(MLIRQIRExecutionTest INTERFACE)
+target_link_libraries(
+  MLIRQIRExecutionTest
+  INTERFACE
+    GTest::gtest MLIRFuncDialect MLIRQCODDFunctionality MQT::CoreDD MQT::CoreQIRJIT
+    MQT::CoreQIRRuntime)
+target_sources(
+  MLIRQIRExecutionTest
   INTERFACE
   FILE_SET HEADERS
     BASE_DIRS ${CMAKE_CURRENT_SOURCE_DIR}
-    FILES ExactUnitaryTest.h)
+    FILES QIRExecutionTest.h)
 
 function(mqt_mlir_configure_unittest_target target_name)
   cmake_parse_arguments(PARSE_ARGV 1 arg "REQUIRES_EH;UNITY_GROUP_BY_DIRECTORY" "SHARDS" "")

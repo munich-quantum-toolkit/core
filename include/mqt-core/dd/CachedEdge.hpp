@@ -42,56 +42,31 @@ template <typename Node> struct CachedEdge {
   CachedEdge(Node* n, const Complex& c)
       : p(n), w(static_cast<ComplexValue>(c)) {}
 
-  /// Compares node pointers and approximately compares the weights.
-  ///
-  /// Weight comparison uses a tolerance to account for floating-point error.
-  bool operator==(const CachedEdge& other) const {
-    return p == other.p && w.approximatelyEquals(other.w);
-  }
-  bool operator!=(const CachedEdge& other) const { return !operator==(other); }
+  /// Compares the node pointer and the numeric weight exactly.
+  bool operator==(const CachedEdge&) const = default;
 
   /// Create a terminal edge with the given weight.
-  ///
-  /// @param w The weight of the terminal edge.
-  /// @return A terminal edge with the given weight.
   [[nodiscard]] static constexpr CachedEdge terminal(const ComplexValue& w) {
     return CachedEdge{Node::getTerminal(), w};
   }
 
   /// Create a terminal edge with the given weight.
-  ///
-  /// @param w The weight of the terminal edge.
-  /// @return A terminal edge with the given weight.
   [[nodiscard]] static constexpr CachedEdge
   terminal(const std::complex<fp>& w) {
     return CachedEdge{Node::getTerminal(), static_cast<ComplexValue>(w)};
   }
 
-  /// Create a terminal edge with the given weight.
-  ///
-  /// @param w The weight of the terminal edge.
-  /// @return A terminal edge with the given weight.
-  [[nodiscard]] static constexpr CachedEdge terminal(const Complex& w) {
-    return terminal(static_cast<ComplexValue>(w));
-  }
-
   /// Create a zero terminal edge.
-  ///
-  /// @return A zero terminal edge.
   [[nodiscard]] static constexpr CachedEdge zero() {
     return terminal(ComplexValue(0.));
   }
 
   /// Create a one terminal edge.
-  ///
-  /// @return A one terminal edge.
   [[nodiscard]] static constexpr CachedEdge one() {
     return terminal(ComplexValue(1.));
   }
 
   /// Check whether this is a terminal.
-  ///
-  /// @return whether this is a terminal
   [[nodiscard]] constexpr bool isTerminal() const {
     return Node::isTerminal(p);
   }
@@ -119,26 +94,11 @@ auto normalize(vNode* p, const std::array<CachedEdge<vNode>, RADIX>& e,
 auto normalize(mNode* p, const std::array<CachedEdge<mNode>, NEDGE>& e,
                MemoryManager& mm, ComplexNumbers& cn) -> CachedEdge<mNode>;
 
-/// Check whether the matrix represented by the DD is the identity.
+/// Check whether a matrix is the identity, optionally up to global phase.
 ///
-/// @return whether the matrix is the identity
-[[nodiscard]] inline bool isIdentity(const CachedEdge<mNode>& edge,
-                                     const bool upToGlobalPhase = true) {
-  if (edge.p != nullptr) {
-    return false;
-  }
-  if (upToGlobalPhase) {
-    return !edge.w.exactlyZero();
-  }
-  return edge.w.exactlyOne();
-}
-
-// Deduction guide for constructor: CachedEdge(Node*, const ComplexValue&)
-template <class Node>
-CachedEdge(Node*, const ComplexValue&) -> CachedEdge<Node>;
-
-// Deduction guide for constructor: CachedEdge(Node*, const Complex&)
-template <class Node> CachedEdge(Node*, const Complex&) -> CachedEdge<Node>;
+/// A global phase has unit magnitude within the DD tolerance.
+[[nodiscard]] bool isIdentity(const CachedEdge<mNode>& edge,
+                              bool upToGlobalPhase = true);
 
 } // namespace dd
 

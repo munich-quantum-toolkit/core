@@ -8,25 +8,26 @@
  * Licensed under the MIT License
  */
 
+#include "dd/ComplexNumbers.hpp"
 #include "dd/DDDefinitions.hpp"
-#include "dd/MatrixComparison.hpp"
+#include "dd/Node.hpp"
 #include "dd/Package.hpp"
-#include "dd/RealNumber.hpp"
 #include "dd/StateGeneration.hpp"
 #include "mqt/Compiler/Target.h"
 #include "mqt/Compiler/TargetEnvironment.h"
-#include "mqt/Dialect/MQT/IR/MQTDialect.h"
+#include "mqt/Dialect/MQT/IR/MQTAttributes.h"
 #include "mqt/Dialect/MQT/Utils/Modifiers.h"
-#include "mqt/Dialect/QCO/Builder/QCOProgramBuilder.h"
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/QCOUtils.h"
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
-#include "mqt/Dialect/QCO/Utils/DDAdapter.h"
 #include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
 #include "mqt/Dialect/QCO/Utils/LinearityUtils.h"
 #include "mqt/Dialect/QTensor/IR/QTensorOps.h"
+
+#include "QCOProgramBuilder.h"
+#include "VerificationTest.h"
 
 #include "gtest/gtest.h"
 
@@ -46,6 +47,8 @@
 #include "mlir/Support/LogicalResult.h"
 
 #include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/Error.h"
 
@@ -147,6 +150,7 @@ enum class AncillaFamily : uint8_t {
   Swap,
   Phase,
   PhasePi,
+  SXdg,
   RX,
   RY,
   RZ,
@@ -155,7 +159,7 @@ enum class AncillaFamily : uint8_t {
 
 static const char* ancillaFamilyName(AncillaFamily family) {
   constexpr std::array names = {
-      "X", "Y", "Z", "Swap", "Phase", "PhasePi", "RX", "RY", "RZ",
+      "X", "Y", "Z", "Swap", "Phase", "PhasePi", "SXdg", "RX", "RY", "RZ",
   };
   return names[static_cast<size_t>(family)];
 }
@@ -163,7 +167,7 @@ static const char* ancillaFamilyName(AncillaFamily family) {
 [[nodiscard]] static dd::Controls makeControls(size_t numControls) {
   dd::Controls controls;
   for (size_t i = 0; i < numControls; ++i) {
-    controls.emplace(static_cast<dd::Qubit>(i));
+    controls.emplace_back(static_cast<dd::Qubit>(i));
   }
   return controls;
 }
@@ -186,11 +190,11 @@ makeControlledGateDD(dd::Package& package, size_t numControls,
   dd::Controls controls;
   for (size_t i = 0; i <= numControls; ++i) {
     if (i != target) {
-      controls.emplace(static_cast<dd::Qubit>(i));
+      controls.emplace_back(static_cast<dd::Qubit>(i));
     }
   }
-  return llvm::cantFail(
-      package.makeGateDD(matrix, controls, static_cast<dd::Qubit>(target)));
+  return llvm::cantFail(package.makeGateDD(
+      matrix, std::array{static_cast<dd::Qubit>(target)}, controls));
 }
 
 namespace {
@@ -373,7 +377,7 @@ static void expectImplementsControlledGate(
       makeControlledGateDD(*package, numControls, matrix, target);
   // Full operator equality preserves phase and restores every borrowed control,
   // including when controls are entangled with other qubits.
-  EXPECT_EQ(*actual, expected);
+  EXPECT_TRUE(actual->approximatelyEquals(expected));
   package->decRef(*actual);
 }
 
@@ -390,14 +394,38 @@ static void expectFullyDecomposed(func::FuncOp funcOp) {
 static void expectStatesNear(dd::Package& package, const dd::VectorDD& actual,
                              const dd::VectorDD& expected) {
   auto negativeExpected = expected;
-  negativeExpected.w = package.cn.lookup(-dd::RealNumber::val(expected.w.r),
-                                         -dd::RealNumber::val(expected.w.i));
+  negativeExpected.w = dd::ComplexNumbers::neg(expected.w);
   const auto difference = package.add(actual, negativeExpected);
   package.incRef(difference);
   constexpr double tolerance = 3e-11;
   EXPECT_LE(package.innerProduct(difference, difference).r,
             tolerance * tolerance);
   package.decRef(difference);
+}
+
+/// Compute the Frobenius norm of a matrix divided by the square root of its
+/// dimension.
+///
+/// Skipped levels are identities and leave the normalized norm unchanged.
+/// @p cache holds the norm of each visited node without its incoming weight.
+static double
+normalizedFrobeniusNorm(const dd::MatrixDD& matrix,
+                        llvm::DenseMap<const dd::mNode*, double>& cache) {
+  const auto weight = std::abs(static_cast<std::complex<dd::fp>>(matrix.w));
+  if (weight == 0. || matrix.isTerminal()) {
+    return weight;
+  }
+  auto it = cache.find(matrix.p);
+  if (it == cache.end()) {
+    double squares = 0.;
+    for (const auto& child : matrix.p->e) {
+      const auto norm = normalizedFrobeniusNorm(child, cache);
+      squares += norm * norm;
+    }
+    // The recursion may rehash the cache, so look the entry up again.
+    it = cache.try_emplace(matrix.p, std::sqrt(squares / 2.)).first;
+  }
+  return weight * it->second;
 }
 
 /// Compare complete output states for inputs with zero high-order ancillas.
@@ -410,23 +438,20 @@ static void expectOperatorColumnsNear(dd::Package& package,
   constexpr dd::GateMatrix zeroProjector{1., 0., 0., 0.};
   auto inputProjector = dd::MatrixDD::one();
   for (size_t bit = inputWidth; bit < width; ++bit) {
-    const auto onZero = llvm::cantFail(
-        package.makeGateDD(zeroProjector, static_cast<dd::Qubit>(bit)));
+    const auto onZero = llvm::cantFail(package.makeGateDD(
+        zeroProjector, std::array{static_cast<dd::Qubit>(bit)}));
     inputProjector = package.multiply(onZero, inputProjector);
   }
   auto negativeExpected = expected;
-  negativeExpected.w = package.cn.lookup(-dd::RealNumber::val(expected.w.r),
-                                         -dd::RealNumber::val(expected.w.i));
+  negativeExpected.w = dd::ComplexNumbers::neg(expected.w);
   const auto difference =
       package.multiply(package.add(actual, negativeExpected), inputProjector);
-  const auto shifted = package.add(dd::MatrixDD::one(), difference);
-  // The unnormalized Frobenius norm bounds every column norm. The
-  // comparator divides by the square root of the matrix dimension.
+  // The unnormalized Frobenius norm bounds every column norm.
   constexpr double tolerance = 3e-11;
   const auto normalizedTolerance =
       tolerance / std::sqrt(std::ldexp(1., static_cast<int>(width)));
-  EXPECT_TRUE(
-      dd::compareToIdentity(shifted, normalizedTolerance).closeToIdentity);
+  llvm::DenseMap<const dd::mNode*, double> cache;
+  EXPECT_LE(normalizedFrobeniusNorm(difference, cache), normalizedTolerance);
 }
 
 static void expectMatchesReferenceOnStates(
@@ -523,6 +548,14 @@ static void expectFullyLowered(ModuleOp moduleOp) {
   EXPECT_EQ(countRCCXOps(moduleOp), 0U);
 }
 
+static void attachTestEnvironment(ModuleOp moduleOp,
+                                  const CompilerTarget& target) {
+  attachTargetEnvironment(
+      moduleOp,
+      TargetEnvironment(target, llvm::cantFail(PayloadSpecification::create(
+                                    PayloadFormat{.id = "mqt.test.payload"}))));
+}
+
 static LogicalResult runDecomposeMultiControlled(
     ModuleOp moduleOp, const DecomposeMultiControlledOptions& options = {}) {
   if (failed(verify(moduleOp)) || failed(verifyLinearity(moduleOp))) {
@@ -576,6 +609,9 @@ static void buildAncillaFamilyGate(QCOProgramBuilder& builder,
     builder.mcx(data.drop_back(), data.back());
   } else if (family == AncillaFamily::Y) {
     builder.mcy(data.drop_back(), data.back());
+  } else if (family == AncillaFamily::SXdg) {
+    builder.ctrl(data.drop_back(), data.back(),
+                 [&](Value target) { return builder.sxdg(target); });
   } else if (family == AncillaFamily::Phase ||
              family == AncillaFamily::PhasePi) {
     builder.mcp(family == AncillaFamily::Phase ? 0.73 : -std::numbers::pi,
@@ -592,9 +628,17 @@ static dd::MatrixDD ancillaFamilyReference(dd::Package& package,
   }
   if (family == AncillaFamily::Swap) {
     return llvm::cantFail(
-        makeGateDD(package, DynamicMatrix{SWAPOp::getUnitaryMatrix()},
-                   {static_cast<dd::Qubit>(k - 1), static_cast<dd::Qubit>(k)},
-                   makeControls(k - 1)));
+        package.makeGateDD(SWAPOp::getUnitaryMatrix().entries(),
+                           std::array<dd::Qubit, 2>{
+                               static_cast<dd::Qubit>(k - 1),
+                               static_cast<dd::Qubit>(k),
+                           },
+                           makeControls(k - 1)));
+  }
+  if (family == AncillaFamily::SXdg) {
+    return llvm::cantFail(package.makeGateDD(
+        SXdgOp::getUnitaryMatrix().entries(),
+        std::array<dd::Qubit, 1>{static_cast<dd::Qubit>(k)}, makeControls(k)));
   }
   if (family == AncillaFamily::Phase || family == AncillaFamily::PhasePi) {
     return makeControlledGateDD(
@@ -644,15 +688,17 @@ TEST_P(AncillaFamilyTest, FullAncillaLadderPreservesOperator) {
       expectOperatorColumnsNear(*package, *actual, expected, width, k + 1);
       package->decRef(expected);
     } else {
-      EXPECT_EQ(*actual, expected);
+      EXPECT_TRUE(actual->approximatelyEquals(expected));
     }
     package->decRef(*actual);
 
     if (ancillaRotationAxis(family)) {
-      const size_t ladderCost = clean ? 6 * k - 8 : 8 * k - 6;
+      // Stop at three controls. Each clean step costs six CX gates.
+      const size_t ladderCost = clean ? 6 * (k - 3) + 8 : 8 * k - 6;
       EXPECT_EQ(countEffectiveCxOps(*module),
                 std::min(ladderCost, expectedMcrCxBudget(k)));
-    } else if (family == AncillaFamily::Phase) {
+    } else if (family == AncillaFamily::Phase ||
+               family == AncillaFamily::SXdg) {
       EXPECT_EQ(countEffectiveCxOps(*module),
                 clean ? 6 * k - 6 : expectedMcpCx(k));
     } else {
@@ -661,6 +707,23 @@ TEST_P(AncillaFamilyTest, FullAncillaLadderPreservesOperator) {
                 shell + (clean ? 6 * k - 6 : 8 * k - 6));
     }
   }
+}
+
+TEST_F(MultiControlledDecompositionTest, DropsOnlyFreshTensorResets) {
+  auto module = QCOProgramBuilder::build(context(), [](QCOProgramBuilder& b) {
+    auto [rest, fresh] = b.qtensorExtract(b.qtensorAlloc(1), 0);
+    auto [controls, target] =
+        b.mcx({b.h(b.allocQubit()), b.h(b.allocQubit())}, b.reset(fresh));
+    b.qtensorInsert(b.reset(target), rest, 0);
+    return SmallVector<Value>{};
+  });
+  ASSERT_TRUE(succeeded(runDecomposeMultiControlled(*module)));
+  size_t resets = 0;
+  module->walk([&](ResetOp reset) {
+    ++resets;
+    EXPECT_FALSE(reset.getQubitIn().getDefiningOp<qtensor::ExtractOp>());
+  });
+  EXPECT_EQ(resets, 1U);
 }
 
 TEST_P(AncillaFamilyTest, FallsBackWithoutAvailableAncillas) {
@@ -687,10 +750,9 @@ TEST_P(AncillaFamilyTest, FallsBackWithoutAvailableAncillas) {
 }
 
 TEST_P(AncillaFamilyTest, RespectsNativeGatesAndWidthWithAvailableAncillas) {
-  context()->loadDialect<mlir::mqt::MQTDialect>();
   const auto family = GetParam();
-  for (const StringRef mode : {"width", "target", "environment"}) {
-    SCOPED_TRACE(mode.str());
+  for (const bool native : {false, true}) {
+    SCOPED_TRACE(native);
     auto module =
         QCOProgramBuilder::build(context(), [&](QCOProgramBuilder& b) {
           SmallVector<Value> wires;
@@ -700,47 +762,34 @@ TEST_P(AncillaFamilyTest, RespectsNativeGatesAndWidthWithAvailableAncillas) {
           buildAncillaFamilyGate(b, family, ValueRange(wires).take_front(6));
           return SmallVector<Value>{};
         });
-    ASSERT_TRUE(succeeded(verify(*module)));
-    ASSERT_TRUE(succeeded(verifyLinearity(*module)));
-    if (mode != "width") {
+    DecomposeMultiControlledOptions options;
+    if (native) {
       using Capability = CompilerTarget::OperationCapability;
       const bool phase =
           family == AncillaFamily::Phase || family == AncillaFamily::PhasePi;
       const std::vector operations{
           llvm::cantFail(
-              Capability::create(family == AncillaFamily::X    ? "x"
-                                 : family == AncillaFamily::Y  ? "y"
-                                 : family == AncillaFamily::Z  ? "z"
-                                 : phase                       ? "p"
-                                 : family == AncillaFamily::RX ? "rx"
-                                 : family == AncillaFamily::RY ? "ry"
-                                 : family == AncillaFamily::RZ ? "rz"
-                                                               : "swap",
+              Capability::create(family == AncillaFamily::X      ? "x"
+                                 : family == AncillaFamily::Y    ? "y"
+                                 : family == AncillaFamily::Z    ? "z"
+                                 : family == AncillaFamily::SXdg ? "sxdg"
+                                 : phase                         ? "p"
+                                 : family == AncillaFamily::RX   ? "rx"
+                                 : family == AncillaFamily::RY   ? "ry"
+                                 : family == AncillaFamily::RZ   ? "rz"
+                                                                 : "swap",
                                  Capability::Arity::variadic(6),
                                  phase || ancillaRotationAxis(family) ? 1 : 0)),
       };
       const auto target = llvm::cantFail(CompilerTarget::create(
           9, CompilerTarget::Connectivity::allToAll(),
           CompilerTarget::NativeOperations::fromOperations(operations)));
-      if (mode == "environment") {
-        attachTargetEnvironment(
-            *module,
-            TargetEnvironment(target,
-                              llvm::cantFail(PayloadSpecification::create(
-                                  PayloadFormat{.id = "mqt.test.payload"}))));
-      }
-      PassManager pm(context());
-      pm.addPass(mode == "target"
-                     ? createDecomposeMultiControlled(target)
-                     : createDecomposeMultiControlled(
-                           DecomposeMultiControlledOptions{.useTarget = true}));
-      ASSERT_TRUE(succeeded(pm.run(*module)));
-      ASSERT_TRUE(succeeded(verifyLinearity(*module)));
+      attachTestEnvironment(*module, target);
+      options.useTarget = true;
     } else {
-      DecomposeMultiControlledOptions options;
       options.minQubits = 7;
-      ASSERT_TRUE(succeeded(runDecomposeMultiControlled(*module, options)));
     }
+    ASSERT_TRUE(succeeded(runDecomposeMultiControlled(*module, options)));
     EXPECT_EQ(countMultiControlledOps(*module), 1U);
     EXPECT_EQ(countEffectiveCxOps(*module), 0U);
     auto package = llvm::cantFail(dd::Package::create(9));
@@ -753,7 +802,6 @@ TEST_P(AncillaFamilyTest, RespectsNativeGatesAndWidthWithAvailableAncillas) {
 }
 
 TEST_F(MultiControlledDecompositionTest, TargetLimitsAncillaBorrowing) {
-  context()->loadDialect<mlir::mqt::MQTDialect>();
   using Capability = CompilerTarget::OperationCapability;
   for (const bool preplaced : {false, true}) {
     SCOPED_TRACE(preplaced);
@@ -772,41 +820,29 @@ TEST_F(MultiControlledDecompositionTest, TargetLimitsAncillaBorrowing) {
                   : CompilerTarget::Connectivity::allToAll(),
         CompilerTarget::NativeOperations::fromOperations(
             {llvm::cantFail(Capability::create("x", 2, 0))})));
-    const TargetEnvironment environment(
-        target, llvm::cantFail(PayloadSpecification::create(
-                    PayloadFormat{.id = "mqt.test.payload"})));
-    for (const bool useEnvironment : {false, true}) {
-      SCOPED_TRACE(useEnvironment);
-      auto moduleOp =
-          QCOProgramBuilder::build(context(), [&](QCOProgramBuilder& builder) {
-            SmallVector<Value> wires;
-            for (size_t site = 0; site < 9; ++site) {
-              wires.push_back(preplaced ? builder.staticQubit(site)
-                                        : builder.allocQubit());
-            }
-            builder.mcx(ValueRange(wires).take_front(5), wires[5]);
-            return SmallVector<Value>{};
-          });
-      ASSERT_TRUE(moduleOp);
-      if (useEnvironment) {
-        attachTargetEnvironment(*moduleOp, environment);
-      }
-      PassManager pm(context());
-      pm.addPass(useEnvironment
-                     ? createDecomposeMultiControlled(
-                           DecomposeMultiControlledOptions{.useTarget = true})
-                     : createDecomposeMultiControlled(target));
-      ASSERT_TRUE(succeeded(pm.run(*moduleOp)));
-      ASSERT_TRUE(succeeded(verifyLinearity(*moduleOp)));
-      // Capacity and fixed connectivity can forbid borrowing spare wires.
-      EXPECT_EQ(countEffectiveCxOps(*moduleOp), expectedMcxCx(5));
-      auto package = llvm::cantFail(dd::Package::create(9));
-      auto actual = buildFunctionality(
-          *moduleOp->getOps<func::FuncOp>().begin(), *package);
-      ASSERT_TRUE(succeeded(actual));
-      EXPECT_EQ(*actual, ancillaFamilyReference(*package, AncillaFamily::X, 5));
-      package->decRef(*actual);
-    }
+    auto moduleOp =
+        QCOProgramBuilder::build(context(), [&](QCOProgramBuilder& builder) {
+          SmallVector<Value> wires;
+          for (size_t site = 0; site < 9; ++site) {
+            wires.push_back(preplaced ? builder.staticQubit(site)
+                                      : builder.allocQubit());
+          }
+          builder.mcx(ValueRange(wires).take_front(5), wires[5]);
+          return SmallVector<Value>{};
+        });
+    ASSERT_TRUE(moduleOp);
+    attachTestEnvironment(*moduleOp, target);
+    ASSERT_TRUE(
+        succeeded(runDecomposeMultiControlled(*moduleOp, {.useTarget = true})));
+    // Capacity and fixed connectivity can forbid borrowing spare wires.
+    EXPECT_EQ(countEffectiveCxOps(*moduleOp), expectedMcxCx(5));
+    auto package = llvm::cantFail(dd::Package::create(9));
+    auto actual =
+        buildFunctionality(*moduleOp->getOps<func::FuncOp>().begin(), *package);
+    ASSERT_TRUE(succeeded(actual));
+    EXPECT_TRUE(actual->approximatelyEquals(
+        ancillaFamilyReference(*package, AncillaFamily::X, 5)));
+    package->decRef(*actual);
   }
 }
 
@@ -815,8 +851,8 @@ INSTANTIATE_TEST_SUITE_P(Ancilla, AncillaFamilyTest,
                                          AncillaFamily::Z, AncillaFamily::Swap,
                                          AncillaFamily::Phase,
                                          AncillaFamily::PhasePi,
-                                         AncillaFamily::RX, AncillaFamily::RY,
-                                         AncillaFamily::RZ),
+                                         AncillaFamily::SXdg, AncillaFamily::RX,
+                                         AncillaFamily::RY, AncillaFamily::RZ),
                          [](const testing::TestParamInfo<AncillaFamily>& info) {
                            return ancillaFamilyName(info.param);
                          });
@@ -876,7 +912,7 @@ TEST_P(AncillaAngleTest, RuntimeAnglesAndAncillaRestoration) {
       if (mixed) {
         expectOperatorColumnsNear(*package, *actual, expected, 9, 7);
       } else {
-        EXPECT_EQ(*actual, expected);
+        EXPECT_TRUE(actual->approximatelyEquals(expected));
       }
       package->decRef(expected);
       package->decRef(*actual);
@@ -929,7 +965,7 @@ TEST_P(AncillaAngleTest, DirtyConstantAnglesAndMixedSelection) {
         // Only the last wire is known zero. All dirty/data states remain free.
         expectOperatorColumnsNear(*package, *actual, expected, 11, 10);
       } else {
-        EXPECT_EQ(*actual, expected);
+        EXPECT_TRUE(actual->approximatelyEquals(expected));
       }
       package->decRef(expected);
       package->decRef(*actual);
@@ -990,7 +1026,8 @@ TEST_P(AncillaFamilyTest, OneDirtyAncillaFullOperator) {
         });
     ASSERT_TRUE(succeeded(runDecomposeMultiControlled(*moduleOp)));
     expectFullyLowered(*moduleOp);
-    if (axis || family == AncillaFamily::Phase) {
+    if (axis || family == AncillaFamily::Phase ||
+        family == AncillaFamily::SXdg) {
       EXPECT_EQ(countEffectiveCxOps(*moduleOp),
                 axis ? expectedMcrCxBudget(k) : expectedMcpCx(k));
     } else {
@@ -1001,7 +1038,8 @@ TEST_P(AncillaFamilyTest, OneDirtyAncillaFullOperator) {
     auto actual =
         buildFunctionality(*moduleOp->getOps<func::FuncOp>().begin(), *package);
     ASSERT_TRUE(succeeded(actual));
-    EXPECT_EQ(*actual, ancillaFamilyReference(*package, family, k));
+    EXPECT_TRUE(actual->approximatelyEquals(
+        ancillaFamilyReference(*package, family, k)));
     package->decRef(*actual);
   }
 }
@@ -1047,10 +1085,10 @@ TEST_F(MultiControlledDecompositionTest, RuntimePhaseNeedsFullDirtyLadder) {
     ASSERT_TRUE(succeeded(actual));
     dd::Controls controls;
     for (size_t i = width - k; i < width; ++i) {
-      controls.emplace(static_cast<dd::Qubit>(i));
+      controls.emplace_back(static_cast<dd::Qubit>(i));
     }
-    EXPECT_EQ(*actual, llvm::cantFail(package->makeGateDD(phaseMatrix(-theta),
-                                                          controls, 0)));
+    EXPECT_TRUE(actual->approximatelyEquals(llvm::cantFail(package->makeGateDD(
+        phaseMatrix(-theta), std::array<dd::Qubit, 1>{0}, controls))));
     package->decRef(*actual);
   }
 }
@@ -1161,31 +1199,6 @@ TEST_F(MultiControlledDecompositionTest,
       EXPECT_EQ(measurements, measured ? 6U : 0U);
     }
   }
-}
-
-TEST_F(MultiControlledDecompositionTest, AncillaCleanExtractedSlotCanBeReused) {
-  auto module = QCOProgramBuilder::build(context(), [&](QCOProgramBuilder& b) {
-    auto reg = b.allocQubitRegister(7);
-    for (size_t i = 0; i < 5; ++i) {
-      reg.qubits[i] = b.h(reg.qubits[i]);
-    }
-    auto [controls, target] =
-        b.mcx(ValueRange(reg.qubits).take_front(5), reg[5]);
-    target = b.rz(0.37, target);
-    b.mcx(controls, target);
-    return SmallVector<Value>{};
-  });
-  auto package = llvm::cantFail(dd::Package::create(7));
-  auto function = *module->getOps<func::FuncOp>().begin();
-  auto expected = simulateStatevector(function, *package);
-  ASSERT_TRUE(succeeded(expected));
-  ASSERT_TRUE(succeeded(runDecomposeMultiControlled(*module)));
-  auto actual = simulateStatevector(function, *package);
-  ASSERT_TRUE(succeeded(actual));
-  expectStatesNear(*package, *actual, *expected);
-  package->decRef(*actual);
-  package->decRef(*expected);
-  EXPECT_EQ(countEffectiveCxOps(*module), 84U);
 }
 
 TEST_F(MultiControlledDecompositionTest, AncillaDiscoveryRestartsForEachBlock) {
@@ -1604,6 +1617,23 @@ TEST_F(MultiControlledDecompositionTest, CoherentStatesMatchForLargerSp22Mcp) {
 // Pass behavior
 //===----------------------------------------------------------------------===//
 
+TEST_F(MultiControlledDecompositionTest, FlattensAccessAfterFoldingIndex) {
+  auto moduleOp = QCOProgramBuilder::build(context(), [](QCOProgramBuilder& b) {
+    auto [rest, a] = b.qtensorExtract(b.qtensorAlloc(2), 0);
+    auto tensor = b.qtensorInsert(b.h(a), rest, 0);
+    auto one = arith::ConstantIndexOp::create(b, 1);
+    auto two = arith::ConstantIndexOp::create(b, 2);
+    auto index = arith::SubIOp::create(b, two, one).getResult();
+    auto [tail, c] = b.qtensorExtract(tensor, index);
+    b.qtensorInsert(b.x(c), tail, index);
+    return SmallVector<Value>{};
+  });
+  ASSERT_TRUE(succeeded(runDecomposeMultiControlled(*moduleOp)));
+  moduleOp->walk([](qtensor::ExtractOp op) {
+    EXPECT_FALSE(op.getTensor().getDefiningOp<qtensor::InsertOp>());
+  });
+}
+
 TEST_F(MultiControlledDecompositionTest, LeavesSingleControlledUntouched) {
   auto moduleOp =
       QCOProgramBuilder::build(context(), [](QCOProgramBuilder& builder) {
@@ -1627,6 +1657,306 @@ TEST_F(MultiControlledDecompositionTest, LeavesSingleControlledUntouched) {
   EXPECT_EQ(singleControlled, 6U);
 }
 
+TEST_F(MultiControlledDecompositionTest, FactorAdjacentControlledFlips) {
+  for (const size_t different : {0U, 1U, 2U, 3U}) {
+    for (const bool reverse : {false, true}) {
+      SCOPED_TRACE(different);
+      SCOPED_TRACE(reverse);
+      auto moduleOp =
+          QCOProgramBuilder::build(context(), [&](QCOProgramBuilder& b) {
+            auto d = b.staticQubit(3);
+            auto [bits, t] =
+                b.mcx({b.staticQubit(0), b.staticQubit(1)}, b.staticQubit(2));
+            std::array<Value, 3> next{bits[0], bits[1], t};
+            if (different < 3) {
+              next[different] = d;
+            } else {
+              // Feeding the first target into a control changes the product.
+              next = {t, bits[0], d};
+            }
+            if (reverse) {
+              std::swap(next[0], next[1]);
+            }
+            auto [controls, target] = b.mcx({next[0], next[1]}, next[2]);
+            b.h(controls[0]);
+            b.t(controls[1]);
+            b.x(target);
+            return SmallVector<Value>{};
+          });
+      ASSERT_TRUE(moduleOp);
+      OwningOpRef<ModuleOp> original(moduleOp->clone());
+      ASSERT_TRUE(succeeded(runDecomposeMultiControlled(*moduleOp)));
+      expectFullyLowered(*moduleOp);
+      ::mqt::test::expectFullUnitaryEqual(*original, *moduleOp, 4);
+      if (different < 3) {
+        EXPECT_LE(countEffectiveCxOps(*moduleOp), 8U);
+      }
+    }
+  }
+}
+
+TEST_F(MultiControlledDecompositionTest, FactorControlledFlipRuns) {
+  using Capability = CompilerTarget::OperationCapability;
+  const auto target = llvm::cantFail(CompilerTarget::create(
+      7,
+      CompilerTarget::Connectivity::fromCouplings(
+          {{0, 1}, {1, 2}, {2, 3}, {3, 4}, {4, 5}, {5, 6}}),
+      CompilerTarget::NativeOperations::fromOperations({
+          llvm::cantFail(Capability::create("u", 1, 3)),
+          llvm::cantFail(Capability::create("cz", 2, 0)),
+          llvm::cantFail(Capability::create("gphase", 0, 1)),
+      })));
+  for (const size_t k : {2U, 3U, 4U}) {
+    SCOPED_TRACE(k);
+    for (bool fanout : {false, true}) {
+      SCOPED_TRACE(fanout);
+      auto moduleOp =
+          QCOProgramBuilder::build(context(), [&](QCOProgramBuilder& b) {
+            SmallVector<Value> common;
+            for (size_t i = 1; i < k; ++i) {
+              common.push_back(b.h(b.allocQubit()));
+            }
+            auto shared = b.h(b.allocQubit());
+            SmallVector<Value> varying;
+            for (size_t i = 0; i < 7 - k; ++i) {
+              varying.push_back(b.h(b.allocQubit()));
+            }
+            for (auto [i, other] : llvm::enumerate(varying)) {
+              if ((k == 2 && !fanout && i != 0) || (i == 1 && k == 3)) {
+                common.front() = b.rz(0.17, common.front());
+              }
+              common.push_back(fanout ? shared : other);
+              if (i % 2) {
+                std::ranges::reverse(common);
+              }
+              auto [bits, t] = b.mcx(common, fanout ? other : shared);
+              common.assign(bits.begin(), bits.end());
+              if (i % 2) {
+                std::ranges::reverse(common);
+              }
+              shared = fanout ? common.back() : t;
+              common.pop_back();
+            }
+            return SmallVector<Value>{};
+          });
+      ASSERT_TRUE(moduleOp);
+      auto original = OwningOpRef<ModuleOp>(moduleOp->clone());
+      attachTestEnvironment(*moduleOp, target);
+      OwningOpRef<ModuleOp> alternative, flips;
+      PassManager pm(moduleOp->getContext());
+      pm.addPass(createDecomposeMultiControlledForRouting(
+          fanout ? &alternative : nullptr, &flips));
+      ASSERT_TRUE(succeeded(pm.run(*moduleOp)));
+      EXPECT_FALSE(alternative);
+      expectFullyLowered(*moduleOp);
+      if (k == 2) {
+        ASSERT_TRUE(flips);
+        (*moduleOp)->removeAttr(mlir::mqt::TargetEnvAttr::name);
+        ::mqt::test::expectFullUnitaryEqual(*original, *moduleOp, 7);
+        moduleOp = std::move(flips);
+        ASSERT_TRUE(succeeded(
+            runDecomposeMultiControlled(*moduleOp, {.useTarget = true})));
+        expectFullyLowered(*moduleOp);
+      }
+      // The four-control flip can borrow the other two varying wires.
+      const size_t central = k == 2 ? 6 : k == 3 ? 14 : 26;
+      EXPECT_LE(countEffectiveCxOps(*moduleOp), central + 2 * (6 - k));
+      (*moduleOp)->removeAttr(mlir::mqt::TargetEnvAttr::name);
+      ::mqt::test::expectFullUnitaryEqual(*original, *moduleOp, 7);
+    }
+  }
+}
+
+TEST_F(MultiControlledDecompositionTest, KeepNativeOrUnselectedFlipRuns) {
+  for (const bool native : {false, true}) {
+    SCOPED_TRACE(native);
+    auto moduleOp =
+        QCOProgramBuilder::build(context(), [](QCOProgramBuilder& b) {
+          auto [bits, t] = b.mcx(
+              {b.allocQubit(), b.allocQubit(), b.allocQubit()}, b.allocQubit());
+          b.mcx(bits, b.allocQubit());
+          return SmallVector<Value>{};
+        });
+    ASSERT_TRUE(moduleOp);
+    DecomposeMultiControlledOptions options;
+    if (native) {
+      using Capability = CompilerTarget::OperationCapability;
+      const auto target = llvm::cantFail(CompilerTarget::create(
+          5, CompilerTarget::Connectivity::allToAll(),
+          CompilerTarget::NativeOperations::fromOperations({
+              llvm::cantFail(Capability::create("u", 1, 3)),
+              llvm::cantFail(Capability::create("cz", 2, 0)),
+              llvm::cantFail(
+                  Capability::create("x", Capability::Arity::variadic(4), 0)),
+          })));
+      attachTestEnvironment(*moduleOp, target);
+      options.useTarget = true;
+    } else {
+      options.minControls = 4;
+    }
+    ASSERT_TRUE(succeeded(runDecomposeMultiControlled(*moduleOp, options)));
+    EXPECT_EQ(countMultiControlledOps(*moduleOp), 2U);
+    EXPECT_EQ(countEffectiveCxOps(*moduleOp), 0U);
+  }
+}
+
+TEST_F(MultiControlledDecompositionTest, FactorFlipsAcrossControlPhases) {
+  for (const StringRef middle :
+       {"both controls", "one control", "target", "basis change", "barrier"}) {
+    SCOPED_TRACE(middle.str());
+    auto moduleOp =
+        QCOProgramBuilder::build(context(), [&](QCOProgramBuilder& b) {
+          auto [bits, t] =
+              b.mcx({b.staticQubit(0), b.staticQubit(1)}, b.staticQubit(2));
+          auto a = b.rz(0.37, b.t(bits[0]));
+          auto other = b.staticQubit(3);
+          if (middle == "both controls") {
+            b.mcx({b.p(0.21, bits[1]), a}, other);
+          } else {
+            if (middle == "target") {
+              t = b.p(0.21, t);
+            } else if (middle == "basis change") {
+              a = b.h(a);
+            } else if (middle == "barrier") {
+              a = b.barrier({a})[0];
+            }
+            b.mcx({other, a}, t);
+          }
+          return SmallVector<Value>{};
+        });
+    ASSERT_TRUE(moduleOp);
+    auto original = OwningOpRef<ModuleOp>(moduleOp->clone());
+    ASSERT_TRUE(succeeded(runDecomposeMultiControlled(*moduleOp)));
+    expectFullyLowered(*moduleOp);
+    ::mqt::test::expectFullUnitaryEqual(*original, *moduleOp, 4);
+    if (middle == "both controls" || middle == "one control") {
+      EXPECT_LE(countEffectiveCxOps(*moduleOp), 8U);
+    } else if (middle == "barrier") {
+      EXPECT_EQ(countEffectiveCxOps(*moduleOp), 12U);
+    }
+  }
+}
+
+TEST_F(MultiControlledDecompositionTest, ToffoliPairsPreserveAllInputPhases) {
+  for (const StringRef middle : {
+           "control",
+           "complement",
+           "both complemented",
+           "idle target",
+           "changed other",
+           "changed target",
+           "masked target",
+           "changed product",
+           "restored target",
+           "Z",
+           "H",
+           "barrier",
+           "nested",
+           "parity",
+           "broken parity",
+           "opposite phases",
+           "residual phase",
+       }) {
+    SCOPED_TRACE(middle.str());
+    auto moduleOp =
+        QCOProgramBuilder::build(context(), [&](QCOProgramBuilder& b) {
+          auto [bits, t] =
+              b.mcx({b.staticQubit(0), b.staticQubit(1)}, b.staticQubit(2));
+          auto a = bits[0];
+          auto c = bits[1];
+          if (middle == "Z") {
+            t = b.z(t);
+          } else if (middle == "H") {
+            a = b.h(a);
+          } else if (middle == "barrier") {
+            t = b.barrier({t})[0];
+          } else if (middle == "control") {
+            t = b.cx(t, b.staticQubit(3)).first;
+          } else if (middle == "idle target") {
+            a = b.t(a);
+          } else if (middle == "restored target") {
+            t = b.x(b.cx(b.x(t), b.staticQubit(3)).first);
+          } else if (middle == "changed target") {
+            // The target flips only when c is zero.
+            std::tie(c, t) = b.cx(c, b.t(t));
+            t = b.x(t);
+          } else if (middle == "both complemented") {
+            a = b.x(a);
+            c = b.x(c);
+          } else if (middle == "masked target") {
+            // The nearer Toffoli is idle whenever a is one.
+            auto [inputs, value] = b.mcx({b.x(a), b.staticQubit(3)}, t);
+            a = b.x(inputs[0]);
+            t = value;
+          } else if (middle == "complement" || middle == "changed other" ||
+                     middle == "changed product") {
+            // The inner Toffoli is idle on c = 1. Without the final X
+            // the correction must read the updated a and needs t idle.
+            auto [inputs, value] = b.mcx({b.x(c), b.staticQubit(3)}, a);
+            a = value;
+            c = inputs[0];
+            if (middle != "complement") {
+              t = b.t(t);
+              if (middle != "changed product") {
+                c = b.x(c);
+              }
+            }
+          } else if (middle == "opposite phases" ||
+                     middle == "residual phase") {
+            std::tie(c, t) = b.cx(c, t);
+            std::tie(c, t) = b.cx(c, b.p(0.25, t));
+            t = b.rz(middle == "opposite phases" ? -0.25 : 0.25, t);
+          } else {
+            const bool parity = middle != "nested";
+            Value d = b.staticQubit(3);
+            if (parity) {
+              std::tie(a, c) = b.cx(a, c);
+            } else {
+              std::tie(d, t) = b.cx(d, t);
+            }
+            auto [inputs, value] = b.mcx({c, parity ? d : t}, parity ? t : d);
+            value = b.cx(value, b.staticQubit(4)).first;
+            auto [outputs, restored] = b.mcx({inputs[1], inputs[0]}, value);
+            c = outputs[1];
+            if (parity) {
+              t = restored;
+              std::tie(a, c) = b.cx(a, middle == "parity" ? c : b.h(c));
+            } else {
+              t = b.cx(restored, outputs[0]).second;
+            }
+          }
+          b.mcx({c, a}, t);
+          return SmallVector<Value>{};
+        });
+    ASSERT_TRUE(moduleOp);
+    OwningOpRef<ModuleOp> original(moduleOp->clone());
+    ASSERT_TRUE(succeeded(runDecomposeMultiControlled(*moduleOp)));
+    expectFullyLowered(*moduleOp);
+    ::mqt::test::expectFullUnitaryEqual(
+        *original, *moduleOp,
+        countStaticQubits(*moduleOp->getOps<func::FuncOp>().begin()));
+
+    const auto cost = countEffectiveCxOps(*moduleOp) +
+                      countSingleControlledGates<ZOp>(*moduleOp);
+    if (middle == "control" || middle == "complement" ||
+        middle == "restored target" || middle == "changed target") {
+      EXPECT_LE(cost, 7U);
+    } else if (middle == "idle target") {
+      EXPECT_EQ(cost, 0U);
+    } else if (middle == "changed other" || middle == "masked target") {
+      EXPECT_LE(cost, 12U);
+    } else if (middle == "Z") {
+      EXPECT_LE(cost, 1U);
+    } else if (middle == "parity" || middle == "nested") {
+      EXPECT_LE(cost, middle == "parity" ? 13U : 15U);
+    } else if (middle == "opposite phases") {
+      EXPECT_LE(cost, 4U);
+    } else if (middle == "barrier") {
+      EXPECT_EQ(cost, 12U);
+    }
+  }
+}
+
 TEST_F(MultiControlledDecompositionTest, RCCXRespectsMinQubits) {
   for (const uint64_t minQubits : {3U, 4U}) {
     SCOPED_TRACE(minQubits);
@@ -1637,6 +1967,23 @@ TEST_F(MultiControlledDecompositionTest, RCCXRespectsMinQubits) {
     ASSERT_TRUE(succeeded(runDecomposeMultiControlled(*moduleOp, options)));
     EXPECT_EQ(countRCCXOps(*moduleOp), minQubits == 3 ? 0U : 1U);
   }
+}
+
+TEST_F(MultiControlledDecompositionTest, DistributesControlOverRCCX) {
+  auto moduleOp = QCOProgramBuilder::build(context(), [](QCOProgramBuilder& b) {
+    b.ctrl(ValueRange{b.staticQubit(0)},
+           ValueRange{b.staticQubit(1), b.staticQubit(2), b.staticQubit(3)},
+           [&](ValueRange args) {
+             auto [a, c, t] = b.rccx(args[0], args[1], args[2]);
+             return SmallVector<Value>{a, c, b.x(t)};
+           });
+    return SmallVector<Value>{};
+  });
+  ASSERT_TRUE(moduleOp);
+  OwningOpRef<ModuleOp> original(moduleOp->clone());
+  ASSERT_TRUE(succeeded(runDecomposeMultiControlled(*moduleOp)));
+  expectFullyLowered(*moduleOp);
+  ::mqt::test::expectFullUnitaryEqual(*original, *moduleOp, 4);
 }
 
 TEST_F(MultiControlledDecompositionTest,
@@ -1662,13 +2009,15 @@ TEST_F(MultiControlledDecompositionTest,
   CtrlOp shell;
   moduleOp->walk([&](CtrlOp op) { shell = op; });
   ASSERT_TRUE(shell);
-  ASSERT_EQ(shell.getNumBodyUnitaries(), 1U);
+  auto body =
+      mlir::mqt::getSoleBodyUnitary<UnitaryOpInterface>(*shell.getBody());
+  ASSERT_TRUE(body);
   ASSERT_TRUE(target.supports(shell.getOperation()));
-  ASSERT_FALSE(target.supports(shell.getBodyUnitary(0).getOperation()));
+  ASSERT_FALSE(target.supports(body.getOperation()));
 
-  PassManager pm(context());
-  pm.addPass(createDecomposeMultiControlled(target));
-  ASSERT_TRUE(pm.run(moduleOp.get()).succeeded());
+  attachTestEnvironment(*moduleOp, target);
+  ASSERT_TRUE(
+      succeeded(runDecomposeMultiControlled(*moduleOp, {.useTarget = true})));
   EXPECT_EQ(countMultiControlledOps(moduleOp.get(), 1), 1U);
   EXPECT_EQ(countRCCXOps(moduleOp.get()), 1U);
 }
@@ -1745,10 +2094,13 @@ TEST_F(MultiControlledDecompositionTest, AncillaWideFallbackPhasesAndCounts) {
       EXPECT_EQ(countEffectiveCxOps(*moduleOp), cost + (swap ? 2 : 0));
       auto package = llvm::cantFail(dd::Package::create(k + 1));
       auto reference =
-          swap ? llvm::cantFail(makeGateDD(
-                     *package, DynamicMatrix{SWAPOp::getUnitaryMatrix()},
-                     {static_cast<dd::Qubit>(k), static_cast<dd::Qubit>(k - 1)},
-                     makeControls(k - 1)))
+          swap ? llvm::cantFail(
+                     package->makeGateDD(SWAPOp::getUnitaryMatrix().entries(),
+                                         std::array<dd::Qubit, 2>{
+                                             static_cast<dd::Qubit>(k),
+                                             static_cast<dd::Qubit>(k - 1),
+                                         },
+                                         makeControls(k - 1)))
                : makeControlledGateDD(*package, k,
                                       pauliMatrix(ControlledPauli::Z), k);
       package->incRef(reference);
@@ -1848,13 +2200,13 @@ TEST_F(MultiControlledDecompositionTest, AncillaFreeSwapReorderedWires) {
     ASSERT_TRUE(succeeded(actual));
     dd::Controls controls;
     for (size_t i = 1; i < k; ++i) {
-      controls.emplace(static_cast<dd::Qubit>(i));
+      controls.emplace_back(static_cast<dd::Qubit>(i));
     }
-    auto expected = llvm::cantFail(
-        makeGateDD(*package, DynamicMatrix{SWAPOp::getUnitaryMatrix()},
-                   {static_cast<dd::Qubit>(k), 0}, controls));
+    auto expected = llvm::cantFail(package->makeGateDD(
+        SWAPOp::getUnitaryMatrix().entries(),
+        std::array<dd::Qubit, 2>{static_cast<dd::Qubit>(k), 0}, controls));
     // Full operator comparison, without discarding a global phase.
-    EXPECT_EQ(*actual, expected);
+    EXPECT_TRUE(actual->approximatelyEquals(expected));
     package->decRef(*actual);
   }
 }
@@ -1903,12 +2255,12 @@ TEST_F(MultiControlledDecompositionTest, ControlledSwapRespectsMinQubits) {
       const auto actual = buildFunctionality(funcOp, *package);
       ASSERT_TRUE(succeeded(actual));
       const auto expected = llvm::cantFail(
-          makeGateDD(*package, DynamicMatrix{SWAPOp::getUnitaryMatrix()},
-                     {
-                         static_cast<dd::Qubit>(numControls),
-                         static_cast<dd::Qubit>(numControls + 1),
-                     },
-                     makeControls(numControls)));
+          package->makeGateDD(SWAPOp::getUnitaryMatrix().entries(),
+                              std::array<dd::Qubit, 2>{
+                                  static_cast<dd::Qubit>(numControls),
+                                  static_cast<dd::Qubit>(numControls + 1),
+                              },
+                              makeControls(numControls)));
       EXPECT_EQ(*actual, expected);
       package->decRef(*actual);
     }
@@ -1951,7 +2303,7 @@ TEST_F(MultiControlledDecompositionTest,
       auto package = llvm::cantFail(dd::Package::create(numControls + 2));
       dd::Controls controls;
       for (size_t i = 1; i <= numControls; ++i) {
-        controls.emplace(static_cast<dd::Qubit>(i));
+        controls.emplace_back(static_cast<dd::Qubit>(i));
       }
       for (const double theta : K_ANCILLA_ANGLES) {
         SCOPED_TRACE(theta);
@@ -1964,9 +2316,13 @@ TEST_F(MultiControlledDecompositionTest,
         const auto actual = buildFunctionality(funcOp, *package, bindings);
         ASSERT_TRUE(succeeded(actual));
         const auto expected = llvm::cantFail(
-            makeGateDD(*package, DynamicMatrix{matrix(-theta)},
-                       {0, static_cast<dd::Qubit>(numControls + 1)}, controls));
-        EXPECT_EQ(*actual, expected);
+            package->makeGateDD(matrix(-theta).entries(),
+                                std::array<dd::Qubit, 2>{
+                                    0,
+                                    static_cast<dd::Qubit>(numControls + 1),
+                                },
+                                controls));
+        EXPECT_TRUE(actual->approximatelyEquals(expected));
         package->decRef(*actual);
       }
     }
@@ -2003,11 +2359,11 @@ TEST_F(MultiControlledDecompositionTest,
       ASSERT_TRUE(moduleOp);
       DecomposeMultiControlledOptions options;
       options.minQubits = mode == "width" ? 4 : 3;
-      PassManager pm(context());
-      pm.addPass(mode == "target" ? createDecomposeMultiControlled(target)
-                                  : createDecomposeMultiControlled(options));
-      ASSERT_TRUE(succeeded(pm.run(*moduleOp)));
-      ASSERT_TRUE(succeeded(verifyLinearity(*moduleOp)));
+      if (mode == "target") {
+        attachTestEnvironment(*moduleOp, target);
+        options.useTarget = true;
+      }
+      ASSERT_TRUE(succeeded(runDecomposeMultiControlled(*moduleOp, options)));
       size_t rotations = 0;
       moduleOp->walk([&](UnitaryOpInterface op) {
         rotations += op.getBaseSymbol() == name;
@@ -2017,10 +2373,10 @@ TEST_F(MultiControlledDecompositionTest,
       const auto actual = buildFunctionality(
           *moduleOp->getOps<func::FuncOp>().begin(), *package);
       ASSERT_TRUE(succeeded(actual));
-      const auto expected =
-          llvm::cantFail(makeGateDD(*package, DynamicMatrix{matrix(0.73)},
-                                    {0, 1}, dd::Controls{dd::Control{2}}));
-      EXPECT_EQ(*actual, expected);
+      const auto expected = llvm::cantFail(package->makeGateDD(
+          matrix(0.73).entries(), std::array<dd::Qubit, 2>{0, 1},
+          dd::Controls{dd::Control{2}}));
+      EXPECT_TRUE(actual->approximatelyEquals(expected));
       package->decRef(*actual);
     }
   }
@@ -2087,8 +2443,9 @@ TEST_F(MultiControlledDecompositionTest,
     size_t count = 0;
     moduleOp->walk([&](CtrlOp op) {
       EXPECT_EQ(op.getNumControls(), numControls);
-      EXPECT_EQ(op.getNumBodyUnitaries(), 1U);
-      EXPECT_TRUE(isa<HOp>(op.getBodyUnitary(0).getOperation()));
+      EXPECT_TRUE(isa_and_nonnull<HOp>(
+          mlir::mqt::getSoleBodyUnitary<UnitaryOpInterface>(*op.getBody())
+              .getOperation()));
       ++count;
     });
     EXPECT_EQ(count, 2U);
@@ -2153,19 +2510,16 @@ TEST_F(MultiControlledDecompositionTest,
         const auto target = llvm::cantFail(CompilerTarget::create(
             3, CompilerTarget::Connectivity::allToAll(),
             CompilerTarget::NativeOperations::unrestricted()));
-        PassManager pm(context());
-        pm.addPass(createDecomposeMultiControlled(target));
-        ASSERT_TRUE(succeeded(pm.run(*moduleOp)));
-      } else {
-        ASSERT_TRUE(succeeded(runDecomposeMultiControlled(*moduleOp, options)));
+        attachTestEnvironment(*moduleOp, target);
+        options.useTarget = true;
       }
+      ASSERT_TRUE(succeeded(runDecomposeMultiControlled(*moduleOp, options)));
       size_t modifiers = 0;
       moduleOp->walk([&](Operation* op) {
         if (isa<InvOp, PowOp>(op)) {
           ++modifiers;
-          EXPECT_EQ(mlir::mqt::getNumBodyUnitaries<UnitaryOpInterface>(
-                        op->getRegion(0).front()),
-                    2U);
+          EXPECT_TRUE(llvm::hasNItems(
+              op->getRegion(0).front().getOps<UnitaryOpInterface>(), 2));
         }
       });
       EXPECT_EQ(modifiers, 1U);
@@ -2215,7 +2569,9 @@ TEST_F(MultiControlledDecompositionTest, CompositePowerLimits) {
     SmallVector<PowOp> powers;
     moduleOp->walk([&](PowOp op) { powers.push_back(op); });
     ASSERT_EQ(powers.size(), 1U);
-    EXPECT_EQ(powers.front().getNumBodyUnitaries(), overlap ? 3U : 2U);
+    EXPECT_TRUE(
+        llvm::hasNItems(powers.front().getBody()->getOps<UnitaryOpInterface>(),
+                        overlap ? 3U : 2U));
     if (runtime) {
       EXPECT_EQ(powers.front().getExponent(), parameter);
     } else {

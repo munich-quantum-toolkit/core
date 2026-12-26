@@ -18,12 +18,14 @@ add_mlir_conversion_library(
   MLIRJeff
   MLIRJeffTranslation
   MLIRJeffToNative
+  MLIRControlFlowInterfaces
   MLIRFuncTransforms
   MLIRMemRefDialect
   MLIRBufferizationDialect
   MLIRCBitDialect
   MLIRMQTDialect
   MLIRQCODialect
+  MLIRQCOTransforms
   MLIRTransforms)
 
 mqt_mlir_target_use_project_options(MLIRJeffToQCO)

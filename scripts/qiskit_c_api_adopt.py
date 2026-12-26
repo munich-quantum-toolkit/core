@@ -48,7 +48,6 @@ ROOT = Path(__file__).resolve().parents[1]
 VENDOR_ROOT = ROOT / "vendor" / "qiskit-c-api"
 REGISTRY = ROOT / "bindings" / "mlir" / "Target" / "Qiskit" / "SupportedVersions.inc"
 TRANSLATION_TEMPLATE = ROOT / "bindings" / "mlir" / "Target" / "Qiskit" / "QiskitMinor.cpp.in"
-TRANSLATION_IMPLEMENTATION = ROOT / "bindings" / "mlir" / "Target" / "Qiskit" / "QiskitAdapter.h"
 LOGGER = logging.getLogger(__name__)
 BUILD_TIMEOUT = 3600
 GIT_TIMEOUT = 30
@@ -93,173 +92,6 @@ def compatible_wheel(release: JsonObject) -> JsonObject:
         msg = "released Qiskit has no wheel compatible with this interpreter"
         raise RuntimeError(msg)
     return min(candidates, key=operator.itemgetter("filename"))
-
-
-def strip_comments(text: str) -> str:
-    """Remove comments before normalizing declarations.
-
-    Returns:
-        The input without C or C++ comments.
-    """
-    text = re.sub(r"/\*.*?\*/", " ", text, flags=re.DOTALL)
-    return re.sub(r"//[^\n]*", " ", text)
-
-
-def strip_preprocessor_directives(text: str) -> str:
-    """Remove preprocessor directives, including continued directives.
-
-    Returns:
-        Header text without preprocessor lines.
-    """
-    result: list[str] = []
-    continuation = False
-    extern_c_brace_depth = 0
-    for line in text.splitlines():
-        if continuation or line.lstrip().startswith("#"):
-            continuation = line.rstrip().endswith("\\")
-            continue
-        if line.strip() == 'extern "C" {':
-            extern_c_brace_depth = 1
-            continue
-        if extern_c_brace_depth != 0:
-            if line.strip() == "}" and extern_c_brace_depth == 1:
-                extern_c_brace_depth = 0
-                continue
-            extern_c_brace_depth += line.count("{") - line.count("}")
-        result.append(line)
-    return "\n".join(result)
-
-
-def normalize(text: str) -> str:
-    """Normalize insignificant header whitespace.
-
-    Returns:
-        The input with whitespace runs collapsed.
-    """
-    return " ".join(text.split())
-
-
-def typedefs(text: str) -> dict[str, str]:
-    """Extract top-level typedef declarations, including structured bodies.
-
-    Returns:
-        A map from native type name to normalized declaration.
-    """
-    clean = strip_comments(text)
-    declarations: dict[str, str] = {}
-    offset = 0
-    while (match := re.search(r"\btypedef\b", clean[offset:])) is not None:
-        start = offset + match.start()
-        depth = 0
-        end = start
-        while end < len(clean):
-            if clean[end] == "{":
-                depth += 1
-            elif clean[end] == "}":
-                depth -= 1
-            elif clean[end] == ";" and depth == 0:
-                declaration = normalize(clean[start : end + 1])
-                name = re.search(r"([A-Za-z_]\w*)\s*;$", declaration)
-                if name is not None:
-                    declarations[name.group(1)] = declaration
-                end += 1
-                break
-            end += 1
-        offset = max(end, start + len("typedef"))
-    return declarations
-
-
-def function_declarations(text: str) -> dict[str, str]:
-    """Extract normalized exported native function declarations.
-
-    Returns:
-        A map from native function name to normalized declaration.
-    """
-    clean = strip_preprocessor_directives(strip_comments(text))
-    declarations: dict[str, str] = {}
-    statement_start = 0
-    brace_depth = 0
-    for offset, character in enumerate(clean):
-        if character == "{" and brace_depth == 0:
-            statement = clean[statement_start:offset]
-            if (match := re.search(r"\b(qk_[A-Za-z0-9_]+)\s*\(", statement)) is not None:
-                declaration = normalize(statement)
-                declaration = re.sub(r"\(\s+", "(", declaration)
-                declaration = re.sub(r"\s+\)", ")", declaration)
-                declarations[match.group(1)] = declaration + ";"
-            brace_depth = 1
-            continue
-        if character == "{" and brace_depth != 0:
-            brace_depth += 1
-            continue
-        if character == "}" and brace_depth != 0:
-            brace_depth -= 1
-            if brace_depth == 0:
-                statement_start = offset + 1
-            continue
-        if character == ";" and brace_depth == 0:
-            statement = clean[statement_start : offset + 1]
-            if (match := re.search(r"\b(qk_[A-Za-z0-9_]+)\s*\(", statement)) is not None:
-                declarations[match.group(1)] = normalize(statement)
-            statement_start = offset + 1
-    return declarations
-
-
-def capsule_functions(text: str) -> dict[str, dict[str, str | int]]:
-    """Extract each extension-capsule function, table slot, and signature.
-
-    Returns:
-        A map from capsule function name to its normalized API metadata.
-    """
-    functions: dict[str, dict[str, str | int]] = {}
-    pattern = re.compile(r"^#define\s+(qk_\w+)\s+\(\*\((.+)\)\((_Qk_API_\w+)\[(\d+)\]\)\)$")
-    for line in text.splitlines():
-        if (match := pattern.match(line)) is not None:
-            functions[match.group(1)] = {
-                "signature": normalize(match.group(2)),
-                "table": match.group(3),
-                "slot": int(match.group(4)),
-            }
-    return functions
-
-
-def api_surface(include: Path) -> dict[str, Any]:
-    """Build a machine-readable C API surface for semantic comparison.
-
-    Returns:
-        The capsule functions, native declarations, and public types.
-
-    Raises:
-        RuntimeError: A raw capsule access has no matching header declaration.
-    """
-    qiskit = include / "qiskit"
-    implementation = TRANSLATION_IMPLEMENTATION.read_text(encoding="utf-8")
-    used_function_names = set(re.findall(r"\bqk_[A-Za-z0-9_]+", strip_comments(implementation)))
-    capsule = capsule_functions((qiskit / "funcs_py_generated.h").read_text(encoding="utf-8"))
-    for table, slot in re.findall(r"(_Qk_API_\w+)\[(\d+)\]", strip_comments(implementation)):
-        matches = {name for name, entry in capsule.items() if entry["table"] == table and entry["slot"] == int(slot)}
-        if not matches:
-            msg = f"unresolved raw capsule access: {table}[{slot}]"
-            raise RuntimeError(msg)
-        used_function_names.update(matches)
-    declarations = function_declarations(
-        (qiskit / "funcs.h").read_text(encoding="utf-8") + "\n" + (qiskit / "funcs_py.h").read_text(encoding="utf-8")
-    )
-    types = typedefs("\n".join(header.read_text(encoding="utf-8") for header in sorted(qiskit.glob("*.h"))))
-    functions = {
-        name: {
-            "capsule": capsule.get(name),
-            "declaration": declarations.get(name),
-        }
-        for name in sorted(used_function_names)
-    }
-    used_type_names: set[str] = set()
-    pending = [implementation, json.dumps(functions)]
-    while pending:
-        for name in set(re.findall(r"\bQk[A-Z][A-Za-z0-9_]+", pending.pop())) & types.keys() - used_type_names:
-            used_type_names.add(name)
-            pending.append(types[name])
-    return {"functions": functions, "types": {name: types[name] for name in sorted(used_type_names)}}
 
 
 def directory_contents(root: Path) -> dict[Path, bytes]:
@@ -346,8 +178,6 @@ def populate_vendor_tree(target: Path, version: str, wheel: Path, artifact: Json
         raise RuntimeError(msg)
     embedded_version = embedded_match.group(1)
 
-    surface = api_surface(target / "include")
-    atomic_write_text(target / "API_SURFACE.json", json.dumps(surface, indent=2, sort_keys=True) + "\n")
     provenance = {
         "component": "Qiskit C API headers",
         "embedded_version": embedded_version,

@@ -10,9 +10,11 @@
 
 #include "bench/Multiplexer.hpp"
 
+#include "bench/BenchmarkBase.hpp"
 #include "bench/Evaluation.hpp"
+#include "bench/Fields.hpp"
 
-#include "EvaluationUtils.hpp"
+#include "EvaluationUtils.hpp" // IWYU pragma: keep
 
 #include "llvm/Support/Error.h"
 
@@ -20,31 +22,21 @@
 #include <cmath>
 #include <numbers>
 #include <string_view>
-#include <system_error>
 
 namespace mqt::bench {
 
 Multiplexer::Multiplexer(MultiplexerOptions options)
-    : options_(options), output_{.name = "result", .width = options_.qubits} {}
+    : BenchmarkBase(options, options.qubits) {}
 
 llvm::Expected<Multiplexer> Multiplexer::create(MultiplexerOptions options) {
-  if (options.qubits < 2 || options.qubits > MultiplexerOptions::MAX_QUBITS) {
-    return llvm::createStringError(
-        std::errc::invalid_argument,
-        "multiplexer qubits must be between 2 and 1024");
+  if (auto error = validateFields(options, "multiplexer")) {
+    return error;
   }
   return Multiplexer(options);
 }
 
-const MultiplexerOptions& Multiplexer::options() const noexcept {
-  return options_;
-}
-
-const Output& Multiplexer::output() const noexcept { return output_; }
-
 double Multiplexer::probability(const std::string_view outcome) const {
-  assert(outcome.size() == output_.width &&
-         outcome.find_first_not_of("01") == std::string_view::npos);
+  assert(!validateOutcome(outcome, output_.width));
 
   // Compute target-zero amplitudes from 1-x to avoid cancellation.
   const auto target = outcome.back();
@@ -62,8 +54,6 @@ double Multiplexer::probability(const std::string_view outcome) const {
                     1 - static_cast<int>(options_.qubits));
 }
 
-llvm::Expected<Evaluation> Multiplexer::evaluate(const Counts& counts) const {
-  return detail::evaluate(*this, counts);
-}
+template class BenchmarkBase<Multiplexer, MultiplexerOptions>;
 
 } // namespace mqt::bench

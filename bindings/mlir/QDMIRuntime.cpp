@@ -31,6 +31,7 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -82,8 +83,10 @@ void registerQDMIRuntime(nb::module_& module) {
                                "Retain a QDMI device and target snapshot.")
       .def(nb::new_([](qdmi::Device device,
                        std::optional<QDMI_Program_Format> programFormat,
+                       std::optional<std::string> reservationId,
                        const std::optional<JobParameterMap>& customParameters) {
-             auto parameters = toCustomJobParameters(customParameters);
+             auto parameters =
+                 toJobParameters(customParameters, std::move(reservationId));
              const nb::gil_scoped_release release;
              auto environment = unwrap(
                  mlir::targetEnvironmentFromDevice(device, programFormat));
@@ -92,17 +95,20 @@ void registerQDMIRuntime(nb::module_& module) {
                                                        std::move(parameters));
            }),
            "device"_a, nb::kw_only(), "program_format"_a = nb::none(),
+           "reservation_id"_a = nb::none(),
            "custom_parameters"_a.noconvert() = nb::none(),
            "Create an execution context from an open device with optional "
            "default job parameters.")
       .def(
           "with_parameters",
           [](const runtime::Context& context,
-             const std::optional<JobParameterMap>& parameters) {
+             const std::optional<JobParameterMap>& parameters,
+             std::optional<std::string> reservationId) {
             return std::make_shared<runtime::Context>(
-                context, toCustomJobParameters(parameters));
+                context, toJobParameters(parameters, std::move(reservationId)));
           },
-          "custom_parameters"_a.noconvert(),
+          "custom_parameters"_a.noconvert(), nb::kw_only(),
+          "reservation_id"_a = nb::none(),
           "Reuse the device and target snapshot with new job parameters.")
       .def_prop_ro(
           "environment", &runtime::Context::environment,

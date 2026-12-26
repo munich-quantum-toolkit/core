@@ -1,17 +1,17 @@
 # Superconducting QDMI device
 
-This device supplies **compilation-only hardware models**. Use their topology,
-native operations, and calibration for target compilation; they do not execute
-submitted quantum programs. Use {doc}`ddsim_device` for local execution.
+Use the MQT Core superconducting (SC) device to compile for a hardware model
+defined in JSON. Each session owns its sites and operations. Sessions using the
+same library and prefix can expose different names, capacities, topology,
+operations, and calibration.
 
-The MQT Core superconducting (SC) device builds a session-owned runtime model
-from JSON. Separate sessions using the same device library and prefix can expose
-different names, capacities, topology, operations, and calibration.
+The device advertises no executable program formats. An initialized session
+returns `QDMI_ERROR_PERMISSIONDENIED` on job creation. Use {doc}`ddsim_device`
+for local execution.
 
-The device builds without C++ exceptions or RTTI. Session and job handle
-allocation failures return `QDMI_ERROR_OUTOFMEM`; memory exhaustion while
-building the runtime model is not recoverable. Sessions own their sites,
-operations, and outstanding jobs until freed.
+The device builds without C++ exceptions or RTTI. A session handle allocation
+failure returns `QDMI_ERROR_OUTOFMEM`. Memory exhaustion while building the
+runtime model is unrecoverable.
 
 Decimal numbers in JSON configuration require the C numeric locale
 (`LC_NUMERIC=C`).
@@ -77,6 +77,9 @@ qubit, or for two-qubit operations to use the coupling map. Higher-arity
 operations require explicit tuples. Every explicit two-qubit tuple must be an
 exact ordered edge in the coupling map. Every site override must select one of
 the operation's supported tuples and supply a duration, fidelity, or both.
+
+A fidelity of zero marks an operation that does not work on these sites. The
+compiler does not use it there.
 
 When operation duration or fidelity is queried, a matching tuple override wins
 over the operation default. Missing data returns `QDMI_ERROR_NOTSUPPORTED`. Each

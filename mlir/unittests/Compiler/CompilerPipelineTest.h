@@ -61,9 +61,10 @@ makeSparseUCZTarget(const bool includeMeasure) {
       llvm::cantFail(Site::create(17)),
   };
   return llvm::cantFail(CompilerTarget::create(
-      "sparse-line", std::move(sites),
+      std::move(sites),
       CompilerTarget::Connectivity::fromCouplings({{5, 9}, {9, 17}}),
-      CompilerTarget::NativeOperations::fromOperations(operations)));
+      CompilerTarget::NativeOperations::fromOperations(operations),
+      std::nullopt, "sparse-line"));
 }
 
 using NameAndCount = std::pair<llvm::StringRef, size_t>;
@@ -77,8 +78,8 @@ makeCZTarget(std::initializer_list<NameAndCount> singleQubitGates) {
   operations.emplace_back(
       llvm::cantFail(OperationCapability::create("measure", 1, 0)));
   for (const auto& [name, numParameters] : singleQubitGates) {
-    operations.emplace_back(llvm::cantFail(
-        OperationCapability::create(name.str(), 1, numParameters)));
+    operations.emplace_back(llvm::cantFail(OperationCapability::create(
+        name.str(), name == "gphase" ? 0 : 1, numParameters)));
   }
   operations.emplace_back(
       llvm::cantFail(OperationCapability::create("cz", 2, 0)));

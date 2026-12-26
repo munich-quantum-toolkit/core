@@ -15,11 +15,11 @@
 #include "mqt/Compiler/QDMIAdapter.h"
 #include "mqt/Compiler/ResultLayout.h"
 
-#include "llvm/ADT/ArrayRef.h"
+#include "Checks.h"
+#include "Readout.h"
+
 #include "llvm/ADT/DenseMap.h"
-#include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
-#include "llvm/ADT/Twine.h"
 #include "llvm/Support/Error.h"
 
 #include <algorithm>
@@ -45,35 +45,11 @@ struct Registry {
 
 } // namespace
 
-static void require(bool valid, const llvm::Twine& message) {
-  if (!valid) {
-    throw std::runtime_error(message.str());
-  }
-}
-
-template <class T> static T unwrap(llvm::Expected<T> value) {
-  if (!value) {
-    throw std::runtime_error(llvm::toString(value.takeError()));
-  }
-  return std::move(*value);
-}
-
-static void validateShots(size_t shots) {
-  require(shots > 0 && shots <= static_cast<size_t>(INT64_MAX),
-          "QDMI requires a positive shot count that fits int64_t.");
-}
-
-static size_t product(size_t lhs, size_t rhs) {
-  require(rhs == 0 || lhs <= SIZE_MAX / rhs,
-          "Result dimensions overflow size_t.");
-  return lhs * rhs;
-}
-
-static size_t dimension(size_t width) {
-  require(width < std::numeric_limits<size_t>::digits,
-          "Dense result dimension does not fit size_t.");
-  return size_t{1} << width;
-}
+using runtime::dimension;
+using runtime::product;
+using runtime::require;
+using runtime::unwrap;
+using runtime::validateShots;
 
 static Registry& registry() {
   // Catalyst may destroy pooled devices after other static objects.
@@ -99,19 +75,14 @@ static uint64_t parseContext(const char* kwargs) {
   return id;
 }
 
-Context::Context(const qdmi::Device& device,
-                 runtime::CustomJobParameters parameters,
+Context::Context(const qdmi::Device& device, qdmi::JobParameters parameters,
                  std::optional<QDMI_Program_Format> programFormat,
-                 mlir::CompilationOptions options, std::optional<uint32_t> seed)
+                 mlir::CompilationOptions options)
     : runtime::Context(
           device,
           unwrap(mlir::targetEnvironmentFromDevice(device, programFormat)),
           std::move(parameters)),
-      qubits_(unwrap(device.getQubitsNum())), options_(std::move(options)) {
-  if (seed) {
-    nextSeed_.emplace(*seed);
-  }
-}
+      qubits_(unwrap(device.getQubitsNum())), options_(std::move(options)) {}
 
 std::optional<uint32_t> Context::reserveSeeds(size_t count) {
   return nextSeed_
@@ -120,12 +91,16 @@ std::optional<uint32_t> Context::reserveSeeds(size_t count) {
              : std::nullopt;
 }
 
-std::shared_ptr<Context> Context::create(
-    const qdmi::Device& device, runtime::CustomJobParameters parameters,
-    std::optional<QDMI_Program_Format> programFormat,
-    mlir::CompilationOptions options, std::optional<uint32_t> seed) {
+std::shared_ptr<Context>
+Context::create(const qdmi::Device& device, qdmi::JobParameters parameters,
+                std::optional<QDMI_Program_Format> programFormat,
+                mlir::CompilationOptions options) {
+  const auto seed = parameters.seed;
   auto context = std::shared_ptr<Context>(new Context(
-      device, std::move(parameters), programFormat, std::move(options), seed));
+      device, std::move(parameters), programFormat, std::move(options)));
+  if (seed) {
+    context->nextSeed_.emplace(*seed);
+  }
   auto& entries = registry();
   const std::scoped_lock lock(entries.mutex);
   require(entries.next < UINT64_MAX - 1, "QDMI context ID space exhausted.");
@@ -146,25 +121,6 @@ const mlir::CompilationOptions& Context::options() const noexcept {
   return options_;
 }
 
-llvm::Expected<qdmi::Job> Context::submit(const mlir::CompiledProgram& program,
-                                          size_t shots,
-                                          std::optional<uint32_t> seed) const {
-  auto job = trySubmit({&program}, jobParameters(shots, seed));
-  if (!job) {
-    return job.takeError();
-  }
-  if (!*job) {
-    return llvm::createStringError(
-        "Device declined the compiled program before submission.");
-  }
-  return std::move(**job);
-}
-
-llvm::SmallVector<size_t>
-QDMIDevice::wireIndices(llvm::ArrayRef<QubitIdType> wires) const {
-  return recorder_.wireIndices(wires);
-}
-
 const QDMIDevice::ObservableWires&
 QDMIDevice::getObservable(ObsIdType id) const {
   require(id >= firstObservable_ &&
@@ -182,7 +138,6 @@ ObsIdType QDMIDevice::addObservable(ObservableWires value) {
 
 const runtime::Readout& QDMIDevice::read(bool samples) {
   validateShots(shots_);
-  require(context_ != nullptr, "No QDMI execution context is configured.");
   if (!result_ && !recorder_.hasTouchedWires()) {
     recorder_.finishRecording();
     result_ = runtime::Readout{
@@ -200,8 +155,12 @@ const runtime::Readout& QDMIDevice::read(bool samples) {
     if (!job_) {
       const auto seed = catalystSeed_ ? std::optional{(*catalystSeed_)++}
                                       : context_->reserveSeeds(1);
-      auto job = unwrap(context_->submit(*compiled_, shots_, seed));
-      require(unwrap(job.wait()) && unwrap(job.check()) == QDMI_JOB_STATUS_DONE,
+      auto job = unwrap(context_->trySubmit(
+          {&*compiled_}, context_->jobParameters(shots_, seed)));
+      require(job.has_value(),
+              "Device declined the compiled program before submission.");
+      require(unwrap(job->wait()) &&
+                  unwrap(job->check()) == QDMI_JOB_STATUS_DONE,
               "QDMI job did not complete successfully.");
       job_ = std::move(job);
     }
@@ -219,7 +178,8 @@ QDMIDevice::QDMIDevice(std::shared_ptr<Context> context)
 QDMIDevice::~QDMIDevice() = default;
 
 std::vector<QubitIdType> QDMIDevice::AllocateQubits(size_t count) {
-  require(count <= context_->qubits(),
+  require(!result_, "Cannot allocate after terminal readout.");
+  require(count <= context_->qubits() - GetNumQubits(),
           "Qubit allocation exceeds the device capacity.");
   return recorder_.allocate(count);
 }
@@ -283,14 +243,15 @@ void QDMIDevice::SetBasisState(DataView<int8_t, 1>& state,
 
 Result QDMIDevice::Measure(QubitIdType, std::optional<int32_t>) {
   throw std::runtime_error(
-      "Interactive mid-circuit QDMI measurement is unsupported.");
+      "Catalyst requires an immediate measurement result while QDMI is still "
+      "recording the circuit. Use an ordinary PennyLane QNode for feedback.");
 }
 
 ObsIdType
 QDMIDevice::Observable(ObsId id,
                        const std::vector<std::complex<double>>& matrix,
                        const std::vector<QubitIdType>& wires) {
-  auto indices = wireIndices(wires);
+  auto indices = recorder_.wireIndices(wires);
   require(matrix.empty() && (id == ObsId::Identity || id == ObsId::PauliZ),
           "QDMI supports only Identity and PauliZ native observables.");
   require(id == ObsId::Identity || wires.size() == 1,
@@ -318,27 +279,15 @@ void QDMIDevice::Sample(DataView<double, 2>& samples) {
 
 void QDMIDevice::PartialSample(DataView<double, 2>& samples,
                                const std::vector<QubitIdType>& wires) {
-  const auto indices = wireIndices(wires);
+  const auto indices = recorder_.wireIndices(wires);
   require(samples.size() == product(shots_, indices.size()),
           "Unexpected Catalyst sample buffer size.");
-  const auto& result = read(true);
   auto output = samples.begin();
-  const auto append = [&](const std::string& bits) {
+  runtime::forEachShot(read(true), [&](const std::string& bits) {
     for (const auto wire : indices) {
       *output++ = static_cast<double>(bits[wire] - '0');
     }
-  };
-  if (!result.order.empty()) {
-    for (const auto index : result.order) {
-      append(result.outcomes[index].first);
-    }
-  } else {
-    for (const auto& [bits, count] : result.outcomes) {
-      for (size_t shot = 0; shot < count; ++shot) {
-        append(bits);
-      }
-    }
-  }
+  });
 }
 
 void QDMIDevice::Counts(DataView<double, 1>& eigenvalues,
@@ -349,7 +298,7 @@ void QDMIDevice::Counts(DataView<double, 1>& eigenvalues,
 void QDMIDevice::PartialCounts(DataView<double, 1>& eigenvalues,
                                DataView<int64_t, 1>& counts,
                                const std::vector<QubitIdType>& wires) {
-  const auto indices = wireIndices(wires);
+  const auto indices = recorder_.wireIndices(wires);
   require(indices.size() <= std::numeric_limits<double>::digits,
           "Catalyst count keys cannot exactly represent more than 53 qubits; "
           "use samples.");
@@ -372,7 +321,7 @@ void QDMIDevice::Probs(DataView<double, 1>& probabilities) {
 
 void QDMIDevice::PartialProbs(DataView<double, 1>& probabilities,
                               const std::vector<QubitIdType>& wires) {
-  const auto indices = wireIndices(wires);
+  const auto indices = recorder_.wireIndices(wires);
   require(probabilities.size() == dimension(indices.size()),
           "Unexpected Catalyst probability buffer size.");
   const auto& result = read();

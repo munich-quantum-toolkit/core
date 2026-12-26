@@ -10,7 +10,9 @@
 
 #include "bench/Grover.hpp"
 
+#include "bench/BenchmarkBase.hpp"
 #include "bench/Evaluation.hpp"
+#include "bench/Fields.hpp"
 
 #include "EvaluationUtils.hpp"
 
@@ -20,11 +22,8 @@
 #include <cassert>
 #include <cmath>
 #include <cstddef>
-#include <cstdint>
-#include <limits>
 #include <numbers>
 #include <string_view>
-#include <system_error>
 #include <utility>
 
 namespace mqt::bench {
@@ -50,29 +49,23 @@ namespace {
 
 } // namespace
 
-Grover::Grover(GroverOptions options)
-    : options_(std::move(options)),
-      output_{.name = "result", .width = options_.markedBitstring.size()} {}
+Grover::Grover(GroverOptions options) : BenchmarkBase(std::move(options)) {
+  output_.width = options_.markedBitstring.size();
+}
 
 llvm::Expected<Grover> Grover::create(GroverOptions options) {
   const auto width = options.markedBitstring.size();
-  if (width < 2 || width > 62) {
-    return llvm::createStringError(
-        std::errc::invalid_argument,
-        "Grover requires a marked bitstring of width 2 through 62");
+  if (auto error = validateFields(options, "Grover")) {
+    return error;
   }
-  if (auto error = detail::validateOutcome(options.markedBitstring, width)) {
+  if (auto error =
+          validateOutcome(options.markedBitstring, width, "marked_bitstring")) {
     return error;
   }
 
+  // The resolved count stays below 2^31 for at most 62 qubits.
   if (!options.iterations) {
     options.iterations = resolveIterations(width);
-  }
-  if (*options.iterations >
-      static_cast<size_t>(std::numeric_limits<int32_t>::max())) {
-    return llvm::createStringError(
-        std::errc::invalid_argument,
-        "Grover iterations must fit a signed 32-bit integer");
   }
 
   Grover benchmark(std::move(options));
@@ -88,21 +81,19 @@ llvm::Expected<Grover> Grover::create(GroverOptions options) {
   return benchmark;
 }
 
-const GroverOptions& Grover::options() const noexcept { return options_; }
-
 size_t Grover::qubits() const noexcept { return output_.width; }
 
-const Output& Grover::output() const noexcept { return output_; }
-
 double Grover::probability(const std::string_view outcome) const {
-  assert(outcome.size() == output_.width &&
-         outcome.find_first_not_of("01") == std::string_view::npos);
+  assert(!validateOutcome(outcome, output_.width));
   return outcome == options_.markedBitstring ? markedProbability_
                                              : otherProbability_;
 }
 
 llvm::Expected<Evaluation> Grover::evaluate(const Counts& counts) const {
-  return detail::evaluate(*this, counts, options_.markedBitstring);
+  return detail::evaluate(*this, counts,
+                          [this](std::string_view outcome, double) {
+                            return outcome == options_.markedBitstring;
+                          });
 }
 
 } // namespace mqt::bench

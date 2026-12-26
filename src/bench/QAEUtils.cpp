@@ -13,8 +13,6 @@
 #include "bench/Evaluation.hpp"
 #include "bench/QAE.hpp"
 
-#include "EvaluationUtils.hpp"
-
 #include "llvm/Support/Error.h"
 
 #include <algorithm>
@@ -42,7 +40,7 @@ llvm::Error normalizeQAEProblem(QAEProblem& problem) {
   }
   const auto width = states.front().size();
   for (const auto& state : states) {
-    if (auto error = detail::validateOutcome(state, width)) {
+    if (auto error = validateOutcome(state, width, "good_states")) {
       return error;
     }
   }

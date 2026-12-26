@@ -21,6 +21,8 @@ class Topology(enum.Enum):
 
     STAR = 1
 
+    MEASUREMENT_BASED = 2
+
 class Basis(enum.Enum):
     """Measurement basis for GHZ verification."""
 
@@ -76,11 +78,3 @@ class GHZ:
     @property
     def case_id(self) -> str:
         """The stable semantic case ID."""
-
-    @staticmethod
-    def from_instance_specification_json(json: str, *, source: str = "<instance-specification>") -> GHZ:
-        """Parse a strict benchmark instance specification."""
-
-    @staticmethod
-    def from_manifest_json(json: str, *, source: str = "<manifest>") -> GHZ:
-        """Parse a strict benchmark manifest."""

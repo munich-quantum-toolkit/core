@@ -14,15 +14,12 @@
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/Utils/Matrix.h"
 
-#include "mlir/IR/Builders.h"
 #include "mlir/IR/MLIRContext.h"
-#include "mlir/IR/OperationSupport.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/Support/LogicalResult.h"
 
 #include <cmath>
 #include <complex>
-#include <variant>
 
 using namespace mlir;
 using namespace mlir::qco;
@@ -48,12 +45,6 @@ struct RemoveTrivialGPhase final : OpRewritePattern<GPhaseOp> {
 
 } // namespace
 
-void GPhaseOp::build(OpBuilder& odsBuilder, OperationState& odsState,
-                     const std::variant<double, Value>& theta) {
-  auto thetaOperand = variantToValue(odsBuilder, odsState.location, theta);
-  build(odsBuilder, odsState, thetaOperand);
-}
-
 LogicalResult GPhaseOp::verify() {
   return verifyGlobalPhaseAngle(getOperation(), getTheta());
 }
@@ -63,6 +54,6 @@ void GPhaseOp::getOptimizationPatterns(RewritePatternSet& results,
   results.add<RemoveTrivialGPhase>(context);
 }
 
-Matrix1x1 GPhaseOp::unitaryMatrix(const double theta) {
-  return Matrix1x1::fromElements(std::polar(1.0, theta));
+qco::Complex GPhaseOp::unitaryMatrix(const double theta) {
+  return std::polar(1.0, theta);
 }

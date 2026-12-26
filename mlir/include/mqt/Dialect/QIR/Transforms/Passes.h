@@ -24,7 +24,6 @@ namespace mlir::qir {
 // Registration
 //===----------------------------------------------------------------------===//
 
-/// Generate the code for registering passes.
 #define GEN_PASS_REGISTRATION
 #include "mqt/Dialect/QIR/Transforms/Passes.h.inc" // IWYU pragma: export
 

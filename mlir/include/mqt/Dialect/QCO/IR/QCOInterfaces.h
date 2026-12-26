@@ -13,6 +13,8 @@
 #include "mqt/Dialect/QCO/Utils/Matrix.h"
 
 #include "mlir/IR/OpDefinition.h"
+#include "mlir/IR/Value.h"
+#include "mlir/IR/ValueRange.h"
 #include "mlir/Support/LLVM.h"
 
 #include "llvm/Support/ErrorHandling.h"
@@ -28,8 +30,6 @@ namespace mlir::qco {
 
 LogicalResult verifyUnitaryOpInterface(Operation* op);
 
-}
+} // namespace mlir::qco
 
-// clang-format:off
 #include "mqt/Dialect/QCO/IR/QCOInterfaces.h.inc" // IWYU pragma: export
-// clang-format:on

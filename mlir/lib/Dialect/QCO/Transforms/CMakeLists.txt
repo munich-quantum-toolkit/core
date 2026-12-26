@@ -18,11 +18,11 @@ add_mlir_library(
   PRIVATE
   MLIRQCODialect
   MLIRQCOUtils
-  MLIRQTensorUtils
   MLIRArithDialect
   MLIRAsmParser
   MLIRBufferizationDialect
   MLIRCallInterfaces
+  MLIRCBitDialect
   MLIRMathDialect
   MLIRMemRefDialect
   MLIRMQTDialect
@@ -31,6 +31,7 @@ add_mlir_library(
   MLIRSCFDialect
   MLIRSCFTransforms
   MLIRSCFUtils
+  MLIRTensorDialect
   MLIRTransforms
   MLIRTransformUtils
   DEPENDS

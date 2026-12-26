@@ -13,6 +13,7 @@
 #include "mqt/Dialect/CBit/IR/CBitOps.h"
 #include "mqt/Dialect/MQT/IR/MQTAttributes.h"
 #include "mqt/Dialect/MQT/IR/QubitLayout.h"
+#include "mqt/Dialect/MQT/Utils/Modifiers.h"
 #include "mqt/Dialect/QC/IR/QCDialect.h"
 #include "mqt/Dialect/QC/IR/QCInterfaces.h"
 #include "mqt/Dialect/QC/IR/QCOps.h"
@@ -41,7 +42,6 @@
 #include "mlir/IR/Verifier.h"
 #include "mlir/IR/Visitors.h"
 #include "mlir/Interfaces/FunctionInterfaces.h"
-#include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
 
@@ -57,6 +57,7 @@
 
 #include <cstdint>
 #include <string>
+#include <utility>
 
 using namespace mlir;
 using namespace mlir::mqt;
@@ -201,64 +202,22 @@ verifyEntryPoint(Operation* operation, const NamedAttribute attribute) {
   return verifyQuantumAllocations(moduleOp);
 }
 
-[[nodiscard]] static LogicalResult verifyQCUnitaryBody(func::FuncOp function) {
-  bool valid = true;
-  function.walk([&](Operation* nested) {
-    if (!valid || nested == function.getOperation()) {
-      return;
+template <typename UnitaryInterface, typename QubitType, typename YieldOp>
+[[nodiscard]] static bool hasUnitaryBody(func::FuncOp function) {
+  const auto result = function.getBody().walk([](Operation* op) {
+    if (isa<func::ReturnOp, YieldOp>(op) ||
+        (isa<scf::YieldOp>(op) && isa<scf::ForOp>(op->getParentOp()))) {
+      return WalkResult::advance();
     }
-    if (isa<func::ReturnOp>(nested)) {
-      return;
+    if (auto loop = dyn_cast<scf::ForOp>(op)) {
+      return loop.getStaticTripCount() ? WalkResult::advance()
+                                       : WalkResult::interrupt();
     }
-    if (isa<qc::UnitaryOpInterface, qc::YieldOp>(nested) ||
-        (isa<scf::YieldOp>(nested) && isa<scf::ForOp>(nested->getParentOp()))) {
-      return;
-    }
-    if (auto loop = dyn_cast<scf::ForOp>(nested)) {
-      valid = loop.getStaticTripCount().has_value();
-      return;
-    }
-    valid =
-        nested->getNumRegions() == 0 && isMemoryEffectFree(nested) &&
-        llvm::none_of(nested->getOperandTypes(),
-                      llvm::IsaPred<qc::QubitType>) &&
-        llvm::none_of(nested->getResultTypes(), llvm::IsaPred<qc::QubitType>);
+    return isUnitaryBodyOperation<UnitaryInterface, QubitType>(*op)
+               ? WalkResult::advance()
+               : WalkResult::interrupt();
   });
-  if (!valid) {
-    return function.emitError()
-           << "unitary QC function body contains an unsupported operation";
-  }
-
-  return success();
-}
-
-[[nodiscard]] static LogicalResult verifyQCOUnitaryBody(func::FuncOp function) {
-  bool valid = true;
-  function.walk([&](Operation* nested) {
-    if (!valid || nested == function.getOperation()) {
-      return;
-    }
-    if (isa<func::ReturnOp, qco::UnitaryOpInterface, qco::YieldOp>(nested) ||
-        (isa<scf::YieldOp>(nested) && isa<scf::ForOp>(nested->getParentOp()))) {
-      return;
-    }
-    if (auto loop = dyn_cast<scf::ForOp>(nested)) {
-      valid = loop.getStaticTripCount().has_value();
-      return;
-    }
-    valid =
-        nested->getNumRegions() == 0 && isMemoryEffectFree(nested) &&
-        llvm::none_of(nested->getOperandTypes(),
-                      llvm::IsaPred<qco::QubitType>) &&
-        llvm::none_of(nested->getResultTypes(), llvm::IsaPred<qco::QubitType>);
-  });
-  if (!valid) {
-    return function.emitError()
-           << "unitary QCO function body contains an unsupported operation";
-  }
-
-  DenseMap<Value, Value> origins;
-  return qco::collectWireOrigins(function, origins);
+  return !result.wasInterrupted();
 }
 
 [[nodiscard]] static LogicalResult
@@ -330,8 +289,22 @@ verifyUnitaryFunction(Operation* operation, const NamedAttribute attribute) {
       return failure();
     }
   }
-  return usesQC ? verifyQCUnitaryBody(function)
-                : verifyQCOUnitaryBody(function);
+  const bool valid =
+      usesQC
+          ? hasUnitaryBody<qc::UnitaryOpInterface, qc::QubitType, qc::YieldOp>(
+                function)
+          : hasUnitaryBody<qco::UnitaryOpInterface, qco::QubitType,
+                           qco::YieldOp>(function);
+  if (!valid) {
+    return function.emitError()
+           << "unitary " << (usesQC ? "QC" : "QCO")
+           << " function body contains an unsupported operation";
+  }
+  if (usesQC) {
+    return success();
+  }
+  DenseMap<Value, Value> origins;
+  return qco::collectWireOrigins(function, origins);
 }
 
 [[nodiscard]] static LogicalResult verifyName(Operation* operation,
@@ -432,8 +405,11 @@ verifyInputGroup(FunctionOpInterface function, Operation* operation,
 }
 
 [[nodiscard]] static LogicalResult
-verifyRegisterName(Operation* operation, const NamedAttribute attribute) {
-  if (failed(verifyName(operation, attribute))) {
+verifyRegisterNames(Operation* operation, const NamedAttribute attribute) {
+  const auto registerName = MQTDialect::RegisterNameAttrHelper::getNameStr();
+  const auto views = MQTDialect::RegisterViewsAttrHelper::getNameStr();
+  if (attribute.getName() == registerName &&
+      failed(verifyName(operation, attribute))) {
     return failure();
   }
   if (!isRegisterAllocation(operation)) {
@@ -451,10 +427,12 @@ verifyRegisterName(Operation* operation, const NamedAttribute attribute) {
   }
 
   // Only the first named register checks uniqueness across the entry block.
-  const auto registerName = attribute.getName();
+  if (attribute.getName() == views && operation->hasAttr(registerName)) {
+    return success();
+  }
   for (auto* prev = operation->getPrevNode(); prev != nullptr;
        prev = prev->getPrevNode()) {
-    if (prev->hasAttr(registerName)) {
+    if (prev->hasAttr(registerName) || prev->hasAttr(views)) {
       return success();
     }
   }
@@ -465,12 +443,93 @@ verifyRegisterName(Operation* operation, const NamedAttribute attribute) {
       names.insert(input);
     }
   }
-  for (auto* candidate = operation; candidate != nullptr;
-       candidate = candidate->getNextNode()) {
+  struct Parts {
+    uint64_t width;
+    bool classical;
+    Operation* lastAllocation = nullptr;
+    llvm::SmallDenseSet<int64_t> positions;
+  };
+  llvm::SmallDenseMap<StringAttr, Parts, 4> parts;
+  for (auto& op : function.getFunctionBody().front()) {
+    auto* candidate = &op;
     if (auto name = candidate->getAttrOfType<StringAttr>(registerName);
         name && !names.insert(name).second) {
       return candidate->emitError()
              << "duplicate program name '" << name.getValue() << "'";
+    }
+    auto raw = candidate->getAttr(views);
+    if (!raw) {
+      continue;
+    }
+    auto list = dyn_cast<ArrayAttr>(raw);
+    if (!list || list.empty() || candidate->getNumResults() != 1) {
+      return candidate->emitError(
+          "expected a non-empty list of register views");
+    }
+    auto type = candidate->getResult(0).getType();
+    int64_t size = 0;
+    bool classical = false;
+    if (auto reg = dyn_cast<cbit::RegisterType>(type)) {
+      size = reg.getWidth();
+      classical = true;
+    } else if (auto shaped = dyn_cast<ShapedType>(type);
+               shaped && shaped.hasStaticShape() && shaped.getRank() == 1 &&
+               (isa<qc::QubitType, qco::QubitType>(shaped.getElementType()) ||
+                shaped.getElementType().isInteger(1))) {
+      size = shaped.getDimSize(0);
+      classical = shaped.getElementType().isInteger(1);
+    } else {
+      return candidate->emitError("expected views of a fixed-size register");
+    }
+    for (auto entry : list) {
+      auto view = dyn_cast<RegisterViewAttr>(entry);
+      if (!view || view.getSlots().empty() ||
+          view.getName().getValue().empty() ||
+          view.getName().getValue().contains('\0')) {
+        return candidate->emitError("expected a non-empty named register view");
+      }
+      auto name = view.getName();
+      if (auto width = view.getWidth()) {
+        auto [it, inserted] = parts.try_emplace(name, *width, classical);
+        auto& part = it->second;
+        if ((inserted && !names.insert(name).second) ||
+            part.lastAllocation == candidate) {
+          return candidate->emitError()
+                 << "duplicate program name '" << name.getValue() << "'";
+        }
+        part.lastAllocation = candidate;
+        if (part.classical != classical) {
+          return candidate->emitError(
+              "a register view cannot mix qubits and classical bits");
+        }
+        if (part.width != *width ||
+            view.getSlots().size() != view.getPositions().size()) {
+          return candidate->emitError("inconsistent register view dimensions");
+        }
+        for (auto pos : view.getPositions()) {
+          if (pos < 0 || std::cmp_greater_equal(pos, *width) ||
+              !part.positions.insert(pos).second) {
+            return candidate->emitError(
+                "register view positions must be distinct and in bounds");
+          }
+        }
+      } else {
+        if (!names.insert(name).second) {
+          return candidate->emitError()
+                 << "duplicate program name '" << name.getValue() << "'";
+        }
+        if (!view.getPositions().empty()) {
+          return candidate->emitError("inconsistent register view dimensions");
+        }
+      }
+      llvm::SmallDenseSet<int64_t> seen;
+      seen.reserve(view.getSlots().size());
+      for (auto slot : view.getSlots()) {
+        if (slot < 0 || slot >= size || !seen.insert(slot).second) {
+          return candidate->emitError(
+              "register view slots must be distinct and in bounds");
+        }
+      }
     }
   }
   return success();
@@ -551,8 +610,9 @@ MQTDialect::verifyOperationAttribute(Operation* operation,
   if (attribute.getName() == UnitaryAttrHelper::getNameStr()) {
     return verifyUnitaryFunction(operation, attribute);
   }
-  if (attribute.getName() == RegisterNameAttrHelper::getNameStr()) {
-    return verifyRegisterName(operation, attribute);
+  if (attribute.getName() == RegisterNameAttrHelper::getNameStr() ||
+      attribute.getName() == RegisterViewsAttrHelper::getNameStr()) {
+    return verifyRegisterNames(operation, attribute);
   }
   if (attribute.getName() == SourceNameAttrHelper::getNameStr()) {
     if (!isa<FunctionOpInterface>(operation)) {
@@ -563,10 +623,10 @@ MQTDialect::verifyOperationAttribute(Operation* operation,
     return verifyName(operation, attribute);
   }
   if (attribute.getName() == ParameterGroupAttrHelper::getNameStr()) {
-    if (!isa<scf::ForOp>(operation)) {
+    if (!isa<scf::ForOp, scf::WhileOp>(operation)) {
       return operation->emitError()
              << "attribute '" << attribute.getName().getValue()
-             << "' is only valid on scf.for";
+             << "' is only valid on scf.for or scf.while";
     }
     return verifyParameterGroup(operation, attribute.getValue());
   }

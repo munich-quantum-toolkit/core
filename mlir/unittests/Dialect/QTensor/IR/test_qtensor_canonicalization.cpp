@@ -164,7 +164,7 @@ TEST_F(QTensorCanonicalizationTest, ScalarizesForWithoutExpandingItsBody) {
         %zero = arith.constant 0 : i32
         %one = arith.constant 1 : i32
         %tensor = qtensor.alloc(%c4) : tensor<4x!qco.qubit>
-        %count, %result = scf.for %iv = %c0 to %limit step %c1
+        %count, %result = scf.for unsigned %iv = %c0 to %limit step %c1
             iter_args(%n = %zero, %t = %tensor) -> (i32, tensor<4x!qco.qubit>) {
           %rest, %q = qtensor.extract %t[%c1] : tensor<4x!qco.qubit>
           %out = qco.x %q : !qco.qubit
@@ -198,6 +198,7 @@ TEST_F(QTensorCanonicalizationTest, ScalarizesForWithoutExpandingItsBody) {
     ASSERT_EQ(loops.size(), 1);
     auto loop = loops.front();
     EXPECT_EQ(loop.getUpperBound(), function.getArgument(0));
+    EXPECT_TRUE(loop.getUnsignedCmp());
     EXPECT_TRUE(loop->hasAttr("test.loop"));
     EXPECT_TRUE(loop.getResult(0).getType().isInteger(32));
     EXPECT_EQ(isa<QubitType>(loop.getResult(1).getType()), !dynamicIndex);

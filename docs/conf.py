@@ -39,10 +39,7 @@ release = version.split("+")[0]
 
 project = "MQT Core"
 author = "MQSC & Chair for Design Automation, TUM"
-language = "en"
 project_copyright = "2023 - 2026 Chair for Design Automation, TUM & 2025 - 2026 Munich Quantum Software Company GmbH"
-
-master_doc = "index"
 
 templates_path = ["_templates"]
 
@@ -99,11 +96,8 @@ intersphinx_mapping = {
     "numpy": ("https://numpy.org/doc/stable/", None),
     "qiskit": ("https://quantum.cloud.ibm.com/docs/api/qiskit", None),
     "pennylane": ("https://docs.pennylane.ai/en/stable/", None),
+    "pennylane2": ("https://docs.pennylane.ai/en/latest/", None),
     "mqt": ("https://mqt.readthedocs.io/stable", None),
-    "ddsim": ("https://mqt.readthedocs.io/projects/ddsim/stable", None),
-    "qmap": ("https://mqt.readthedocs.io/projects/qmap/stable", None),
-    "qcec": ("https://mqt.readthedocs.io/projects/qcec/stable", None),
-    "syrec": ("https://mqt.readthedocs.io/projects/syrec/stable", None),
 }
 
 myst_enable_extensions = [
@@ -129,7 +123,7 @@ nb_mime_priority_overrides = [("llms-markdown", "text/plain", 0)]
 class CDAStyle(UnsrtStyle):
     """Custom style for including PDF links."""
 
-    def format_url(self, _e: Entry) -> HRef:  # ruff:ignore[no-self-use]
+    def format_url(self, _e: Entry) -> HRef:  # ruff:ignore[unused-self]
         """Format URL field as a link to the PDF.
 
         Returns:
@@ -172,17 +166,16 @@ autoapi_keep_files = True
 add_module_names = False
 toc_object_entries_show_parents = "hide"
 python_use_unqualified_type_names = True
-napoleon_google_docstring = True
 napoleon_numpy_docstring = False
 
 # AutoAPI renders these annotations as Python cross-references although they
 # are typing expressions, private types, or dependency types absent from their inventories.
 nitpick_ignore_regex = [
-    ("py:(class|obj)", r"_(?:Owner|Result)"),
+    ("py:(class|obj)", r"_Result"),
     # Compiler signature aliases are private stub types, not runtime classes.
-    ("py:class", r"_(CompilerInput|CompilerInputT|CompilerTarget|CompilerOutput|CompileOptions|ProgramT|SourceT)"),
+    ("py:class", r"_(CompilerInputT?|CompilerTarget|CompilerOutput|CompileOptions|VerifyOptions|ProgramT|SourceT)"),
     ("py:(class|obj)", r"_TargetResult(?:T_co)?"),
-    ("py:class", r"qiskit\.result\.models\.ExperimentResult"),
+    ("py:(class|obj)", r"qiskit\.result\.models\.ExperimentResult"),
     ("py:class", r"cudaq\._experimental\.CustomTarget"),
     (
         "py:class",
@@ -190,9 +183,9 @@ nitpick_ignore_regex = [
     ),
     ("py:class", r"Ellipsis"),
     ("py:class", r"ParametersType"),
-    ("py:class", r"pennylane\.tape\.QuantumScriptOrBatch"),
-    ("py:class", r"pennylane\.typing\.(Result|ResultBatch)"),
-    ("py:class", r"qiskit\.primitives\.containers\.EstimatorPubLike"),
+    ("py:class", r"pennylane2\.core\.(qscript\.)?QuantumScript(OrBatch)?"),
+    ("py:class", r"pennylane2\.typing\.(Result|ResultBatch)"),
+    ("py:class", r"qiskit\.primitives\.containers\.(?:Estimator|Sampler)PubLike"),
     # PennyLane inherits these unqualified references without exporting their targets.
     ("py:class", r"DeviceCapabilities"),
     ("py:attr", r"capabilities"),

@@ -12,18 +12,72 @@
 
 #include "mqt/Compiler/TargetEnvironment.h"
 
+#include "llvm/ADT/StringExtras.h"
+#include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/StringSet.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/JSON.h"
 
+#include <algorithm>
+#include <array>
 #include <cstdint>
 #include <limits>
 #include <stdexcept>
 #include <string>
 #include <string_view>
-#include <vector>
+#include <utility>
 
 namespace mqt::bindings::qiskit {
+
+static constexpr auto UNARY_FUNCTIONS =
+    std::to_array<std::pair<UnaryOperation, llvm::StringLiteral>>({
+        {UnaryOperation::BitNot, "bit_not"},
+        {UnaryOperation::LogicNot, "logic_not"},
+        {UnaryOperation::Negate, "negate"},
+    });
+
+static auto pythonOperation(const auto& functions, llvm::StringRef name,
+                            const char* error) {
+  for (const auto& [op, function] : functions) {
+    if (std::ranges::equal(name, function, {}, {}, llvm::toUpper)) {
+      return op;
+    }
+  }
+  throw std::runtime_error(error);
+}
+
+static const char* expressionFunction(const auto& functions, auto op,
+                                      const char* error) {
+  for (const auto& [candidate, function] : functions) {
+    if (candidate == op) {
+      return function.data();
+    }
+  }
+  throw std::runtime_error(error);
+}
+
+BinaryOperation pythonBinaryOperation(llvm::StringRef name) {
+  return pythonOperation(
+      BINARY_FUNCTIONS, name,
+      "Qiskit expression has an unknown Python binary operation");
+}
+
+const char* expressionFunction(BinaryOperation op) {
+  return expressionFunction(
+      BINARY_FUNCTIONS, op,
+      "Qiskit expression has an unknown binary operation");
+}
+
+UnaryOperation pythonUnaryOperation(llvm::StringRef name) {
+  return pythonOperation(
+      UNARY_FUNCTIONS, name,
+      "Qiskit expression has an unknown Python unary operation");
+}
+
+const char* expressionFunction(UnaryOperation op) {
+  return expressionFunction(UNARY_FUNCTIONS, op,
+                            "Qiskit expression has an unknown unary operation");
+}
 
 uint64_t closedControlState(const uint64_t controls) {
   if (controls == 0U || controls > std::numeric_limits<uint64_t>::digits) {
@@ -81,37 +135,6 @@ void validateRegisterName(const llvm::StringRef name, llvm::StringSet<>& names,
     throw std::runtime_error("Qiskit requires unique, non-empty " +
                              std::string(kind) + " register names");
   }
-}
-
-uint32_t validateRegisterLayout(const std::vector<Register>& registers,
-                                const uint32_t total,
-                                const std::string_view kind) {
-  llvm::StringSet<> names;
-  for (const auto& reg : registers) {
-    validateRegisterName(reg.name, names, kind);
-    if (reg.bits.empty()) {
-      throw std::runtime_error("Qiskit does not support empty " +
-                               std::string(kind) + " registers");
-    }
-  }
-  const auto loose = registers.empty() ? total : registers.front().bits.front();
-  uint32_t expected = loose;
-  for (const auto& reg : registers) {
-    for (const auto bit : reg.bits) {
-      if (bit >= total || bit != expected) {
-        throw std::runtime_error("Qiskit circuit translation requires loose " +
-                                 std::string(kind) +
-                                 " bits before contiguous registers");
-      }
-      ++expected;
-    }
-  }
-  if (expected != total) {
-    throw std::runtime_error("Qiskit circuit translation requires loose " +
-                             std::string(kind) +
-                             " bits before contiguous registers");
-  }
-  return loose;
 }
 
 } // namespace mqt::bindings::qiskit

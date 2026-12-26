@@ -31,30 +31,30 @@ from mqt.core.mlir import (
     QCProgram,
     compile_program,
     sample,
-    submit_program,
 )
-from mqt.core.qdmi import open_device
+from mqt.core.qdmi.builtin_driver import open_device
 ```
 
 ## Predict the logical result
 
-The first two controlled-X gates prepare a three-qubit GHZ state. The final
-controlled-X flips the third qubit when the first is 1. Starting from
+The H gate on `q[2]` and the first two controlled-X gates prepare a three-qubit
+GHZ state. The final controlled-X flips `q[2]` when `q[1]` is 1. Starting from
 $|000\rangle$, the result is $(|000\rangle + |011\rangle)/\sqrt{2}$ in basis
 order $|q_2q_1q_0\rangle$.
 
-The three gates connect **every pair of program qubits**. No assignment of three
-qubits to a three-site line can make all three pairs adjacent.
+The controlled-X gates form a directed cycle $q_2 \to q_0 \to q_1 \to q_2$.
+Every pair of program qubits interacts, but a three-site line has only two
+adjacent pairs.
 
 ```{code-cell} ipython3
 source = """OPENQASM 3.0;
 include "stdgates.inc";
 qubit[3] q;
 bit[3] result;
-h q[0];
+h q[2];
+cx q[2], q[0];
 cx q[0], q[1];
 cx q[1], q[2];
-cx q[0], q[2];
 result = measure q;
 """
 shots = 4096
@@ -318,8 +318,8 @@ QDMI can connect to a local simulator, a QPU, or a cloud service. The device
 reports which program formats it accepts; QDMI does not require every device to
 use the same format. `compile_program` uses those capabilities to prepare a
 program, and `submit_program` creates a job for it. The
-{doc}`QDMI overview <../qdmi/index>` explains the layers and links to Amazon
-Braket and IQM integration case studies.
+{doc}`QDMI overview <../qdmi/index>` explains the layers and links to the
+provider guides.
 
 ### Compile for an execution device
 
@@ -339,19 +339,17 @@ The `CompiledProgram` holds the serialized program together with the device
 properties and format restrictions used to compile it. DDSIM also supports
 structured programs such as the previous notebook's feedback example.
 
-Submission is a separate operation that explicitly names the destination:
+Pass the compiled program to `sample` to run it without recompiling. MQT Core
+waits for the job and uses the result layout to restore the bit order of
+`result`, even when the device returns measurements in a different order.
 
 ```{code-cell} ipython3
-job = submit_program(compiled, target=device, num_shots=shots, seed=seed)
-job.wait()
-device_counts = job.get_counts()
+device_counts = sample(compiled, target=device, shots=shots, seed=seed)
 assert set(device_counts) == {"000", "011"}
 assert sum(device_counts.values()) == shots
 assert abs(device_counts["000"] / shots - 0.5) < 0.05
 plot_distribution(device_counts, title="DDSIM logical outputs")
 ```
-
-`job.wait()` waits for completion and reports execution failure.
 
 A `CompiledProgram` is tied to the target and execution-format requirements used
 during compilation. Submission checks that the destination meets those

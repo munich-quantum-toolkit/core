@@ -10,37 +10,48 @@
 
 #pragma once
 
+#include "bench/BenchmarkBase.hpp"
 #include "bench/Evaluation.hpp"
-#include "bench/mqt_core_bench_export.h"
+#include "bench/Fields.hpp"
 
 #include "llvm/Support/Error.h"
 
 #include <cstddef>
+#include <cstdint>
+#include <limits>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <tuple>
 
 namespace mqt::bench {
 
 /// Parameters for one single-solution Grover benchmark instance.
 struct GroverOptions {
+  static constexpr size_t MAX_QUBITS = 62;
+
   /// Big-endian marked outcome.
   ///
   /// Its width is the number of search qubits.
   std::string markedBitstring;
   /// Iteration count, or no value to select the optimal count.
   std::optional<size_t> iterations = std::nullopt;
+
+  static constexpr std::tuple FIELDS{
+      bitstring("marked_bitstring", &GroverOptions::markedBitstring, 2,
+                MAX_QUBITS),
+      integer("iterations", &GroverOptions::iterations, 0,
+              std::numeric_limits<int32_t>::max(), Presence::Optional),
+  };
 };
 
 /// A validated single-solution Grover benchmark.
-class MQT_CORE_BENCH_EXPORT Grover final {
+class Grover final : public BenchmarkBase<Grover, GroverOptions> {
 public:
   [[nodiscard]] static llvm::Expected<Grover> create(GroverOptions options);
 
-  [[nodiscard]] const GroverOptions& options() const noexcept;
   /// Return the number of search qubits.
   [[nodiscard]] size_t qubits() const noexcept;
-  [[nodiscard]] const Output& output() const noexcept;
   /// Return the ideal probability of a big-endian logical outcome.
   ///
   /// Requires a binary outcome of output().width bits.
@@ -51,8 +62,6 @@ public:
 private:
   explicit Grover(GroverOptions options);
 
-  GroverOptions options_;
-  Output output_;
   double markedProbability_ = 0.;
   double otherProbability_ = 0.;
 };

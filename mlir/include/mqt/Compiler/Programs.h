@@ -26,7 +26,6 @@
 #include "llvm/Support/Error.h"
 #include "llvm/Support/LogicalResult.h"
 
-#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -42,7 +41,6 @@
 
 namespace llvm {
 class SourceMgr;
-class raw_ostream;
 } // namespace llvm
 
 namespace mlir {
@@ -50,25 +48,24 @@ namespace mlir {
 class QCProgram;
 class QCOProgram;
 class JeffProgram;
-class OpenQASMProgram;
-class IQMJSONProgram;
 class QIRProgram;
 class TargetEnvironment;
 class CompilerTarget;
 struct ProgramAccess;
 
-/// Quantum operation families accepted by the typed program constructors.
-enum class ProgramDialect : uint8_t { QC, QCO };
-
-/// Whether the module contains operations of this family. QCO includes QTensor.
-[[nodiscard]] bool containsProgramOperations(ModuleOp moduleOp,
-                                             ProgramDialect dialect);
-
-/// A value for a scalar or statically sized one-dimensional f64 input.
-using ParameterValue = std::variant<std::vector<double>, double>;
+/// A Boolean, signed integer, double, or fixed-length array of doubles.
+using ParameterValue = std::variant<std::vector<double>, int64_t, double>;
 
 /// Quantum resources and static IR statistics.
 struct QuantumProgramInfo {
+  QuantumProgramInfo() = default;
+
+  /// Inspect a QC or QCO module.
+  ///
+  /// Module passes can read the cached snapshot with
+  /// `getAnalysis<QuantumProgramInfo>()`.
+  explicit QuantumProgramInfo(ModuleOp moduleOp);
+
   /// Declared quantum capacity.
   ///
   /// Counts allocated qubits or distinct static site IDs.
@@ -79,33 +76,32 @@ struct QuantumProgramInfo {
   std::vector<uint64_t> staticQubits;
   /// Whether the module contains branching or region-based control flow.
   bool hasControlFlow = false;
-  /// Entry-point gate counts with the same semantics as QCProgram::numGates.
+  /// MQT Core's static gate count of the entry-point IR.
+  ///
+  /// Unitary operations, measurements, and resets each count once. Barriers
+  /// are excluded. Each modifier or call counts once without expanding its
+  /// body. Gates in every control-flow region count once, regardless of runtime
+  /// paths or loop iterations.
   size_t numGates = 0;
+  /// Gates acting on exactly one qubit, including measurements and resets.
   size_t numSingleQubitGates = 0;
+  /// Gates acting on exactly two qubits.
   size_t numTwoQubitGates = 0;
-  /// Entry-point gate histogram, as in QCProgram::gateCounts().
+  /// Entry-point gate histogram by name.
+  ///
+  /// Controls on a single primitive gate add a `c` per control: `cx`, `ccx`.
+  /// Other single-gate modifiers use `inv(h)`, `pow(rx)`, or `ctrl(inv(x))`;
+  /// multiple controls use `ctrl(2,inv(x))`. Parameters do not split buckets.
+  /// Composite bodies or unused modifier targets retain `ctrl`, `inv`, or
+  /// `pow`. Unitary calls use the callee name; explicit phases use `gphase`.
   std::map<std::string, size_t> gateCounts;
-  /// Entry-point branches and region-based control flow by MLIR operation name.
+  /// Entry-point control-flow operations by full MLIR name.
+  ///
+  /// Keys are names such as `scf.for` and `qco.if`. Every region is visited
+  /// once, without expanding calls. Region terminators are excluded.
   std::map<std::string, size_t> controlFlowCounts;
   /// All operations in the module, as in Program::operationCounts().
   std::map<std::string, size_t> operationCounts;
-};
-
-/// Cached resource and gate inspection for QC and QCO module passes.
-///
-/// Uses the same static counting rules as QCProgram::inspect() and
-/// QCOProgram::inspect(). Request it with getAnalysis<QuantumProgramAnalysis>()
-/// from a module pass. MLIR invalidates the snapshot after passes that do not
-/// preserve this analysis. Direct IR changes require explicit invalidation.
-class QuantumProgramAnalysis {
-public:
-  explicit QuantumProgramAnalysis(ModuleOp moduleOp);
-
-  /// Return the resource and operation counts without changing the IR.
-  [[nodiscard]] const QuantumProgramInfo& info() const { return info_; }
-
-private:
-  QuantumProgramInfo info_;
 };
 
 /// A move-aware MLIR program with a shared dialect context.
@@ -136,8 +132,8 @@ public:
 
   /// Borrow the owned MLIR module.
   ///
-  /// The returned operation remains valid while this program owns its
-  /// module. Consuming or destroying the program invalidates the operation.
+  /// Requires a valid program. Consuming or destroying the program
+  /// invalidates the borrowed operation.
   /// Changes through it must keep the module valid and, for a QCO program,
   /// linear; later program operations rely on both.
   [[nodiscard]] ModuleOp module() const;
@@ -155,11 +151,6 @@ protected:
 
   explicit Program(Storage storage);
 
-  /// Return the owned module.
-  ///
-  /// Requires a valid program.
-  [[nodiscard]] ModuleOp mod() const;
-
   /// Clone the owned module while sharing its immutable dialect context.
   [[nodiscard]] Storage cloneStorage() const;
 
@@ -171,51 +162,41 @@ private:
 };
 
 /// An owned OpenQASM source program.
-class OpenQASMProgram final {
-public:
-  explicit OpenQASMProgram(std::string source) : source_(std::move(source)) {}
-
-  /// Return the OpenQASM source.
-  [[nodiscard]] const std::string& source() const noexcept;
-
-  /// Transfer ownership of the OpenQASM source.
-  [[nodiscard]] std::string intoSource() &&;
-
-  /// Return the OpenQASM source.
-  [[nodiscard]] const std::string& str() const noexcept;
+struct OpenQASMProgram final {
+  std::string source;
 
   /// Write the OpenQASM source to a file.
   [[nodiscard]] llvm::Error write(const std::filesystem::path& path) const;
-
-private:
-  std::string source_;
 };
 
 /// An emitted IQM circuit object, without submission options.
-class IQMJSONProgram final {
-public:
-  explicit IQMJSONProgram(std::string source) : source_(std::move(source)) {}
-
-  /// Return the IQM JSON source.
-  [[nodiscard]] const std::string& source() const noexcept { return source_; }
-
-  /// Transfer ownership of the IQM JSON source.
-  [[nodiscard]] std::string intoSource() && { return std::move(source_); }
-
-  /// Return the IQM JSON source.
-  [[nodiscard]] const std::string& str() const noexcept { return source_; }
+struct IQMJSONProgram final {
+  std::string source;
 
   /// Write the IQM JSON source to a file.
   [[nodiscard]] llvm::Error write(const std::filesystem::path& path) const;
+};
 
-private:
-  std::string source_;
+/// Shared queries for circuits in the QC and QCO dialects.
+class QuantumProgram : public Program {
+public:
+  /// Inspect quantum resources and static IR statistics.
+  ///
+  /// Returns resource information and gate, control-flow, and operation counts.
+  [[nodiscard]] QuantumProgramInfo inspect() const;
+
+  /// Return bindable input names in argument order. If no input is named,
+  /// use current argument positions (arg0, arg1, etc.).
+  [[nodiscard]] std::vector<std::string> parameters() const;
+
+protected:
+  using Program::Program;
 };
 
 /// A QC program with reference semantics.
-class QCProgram final : public Program {
+class QCProgram final : public QuantumProgram {
 public:
-  explicit QCProgram(Storage storage) : Program(std::move(storage)) {}
+  explicit QCProgram(Storage storage) : QuantumProgram(std::move(storage)) {}
 
   /// Parse QC MLIR assembly with an explicit `mqt.entry_point`.
   [[nodiscard]] static llvm::Expected<QCProgram>
@@ -235,9 +216,19 @@ public:
   fromQuakeString(std::string_view source,
                   std::shared_ptr<MLIRContext> context = {});
 
-  /// Import generic Quake MLIR from the main buffer of @p sourceMgr.
-  [[nodiscard]] static FailureOr<QCProgram>
-  fromQuake(llvm::SourceMgr& sourceMgr, std::shared_ptr<MLIRContext> context);
+  /// Import a QIR program from LLVM assembly or bitcode.
+  ///
+  /// Accepts QIR 1.0, 2.0, and 2.1 in the Base Profile and the Adaptive
+  /// Profile with static qubit and Result references. Branches and loops
+  /// become structured control flow; integer and `double` computations become
+  /// `arith` operations. Each recorded Result array becomes a classical
+  /// register that carries the array label; a Result recorded outside an array
+  /// becomes a one-bit register. Recorded Booleans, integers, and doubles
+  /// become scalar entry results. Qubit IDs index one register of
+  /// `required_num_qubits` program qubits. Dynamic allocation, memory, and
+  /// calls to functions that the program defines are not supported.
+  [[nodiscard]] static llvm::Expected<QCProgram>
+  fromQIRString(std::string_view source);
 
   /// Translate supported OpenQASM source to QC.
   ///
@@ -251,19 +242,15 @@ public:
   [[nodiscard]] static llvm::Expected<QCProgram>
   fromOpenQASMFile(const std::filesystem::path& path);
 
-  /// Translate OpenQASM source buffers in a caller-owned compiler context.
-  [[nodiscard]] static FailureOr<QCProgram>
-  fromOpenQASM(llvm::SourceMgr& sourceMgr,
-               std::shared_ptr<MLIRContext> context);
-
   /// Take ownership of an MLIR module that contains a QC program.
   ///
   /// The context must own every dialect referenced by the module and must
-  /// remain the module's context. The factory verifies the module and rejects
-  /// QCO and QTensor operations. QC operations are not required. The module
-  /// must define an `mqt.entry_point` function; all other functions must be
-  /// private. Release dynamic allocations outside its entry block in the block
-  /// that allocates them.
+  /// remain the module's context. The factory verifies the module. It rejects
+  /// QCO operations, QTensor operations, and `!qco.qubit` in SSA values or
+  /// function signatures. QC operations are optional. The module must define an
+  /// `mqt.entry_point` function. All other functions must be private. Release
+  /// dynamic allocations outside its entry block in the block that allocates
+  /// them.
   [[nodiscard]] static FailureOr<QCProgram>
   fromModule(std::shared_ptr<MLIRContext> context,
              OwningOpRef<ModuleOp> moduleOp);
@@ -280,16 +267,9 @@ public:
   /// Create an independent QC program copy.
   [[nodiscard]] QCProgram copy() const;
 
-  /// Inspect quantum resources and static IR statistics.
+  /// Bind scalar and array parameters in place, preserving unbound inputs.
   ///
-  /// Returns resource information and gate, control-flow, and operation counts.
-  [[nodiscard]] QuantumProgramInfo inspect() const;
-
-  /// Return names of scalar and static rank-one f64 inputs in argument order.
-  [[nodiscard]] std::vector<std::string> parameters() const;
-
-  /// Bind named f64 scalars and arrays in place, preserving unbound inputs.
-  ///
+  /// Scalar inputs accept i1 (0 or 1), signed values up to 64 bits, or f64.
   /// Arrays must match the length of a static rank-one f64 tensor input.
   /// Reject unknown names, mismatched types or lengths, non-finite values, or
   /// references to the entry point without changing the program. Preserve
@@ -298,14 +278,6 @@ public:
   [[nodiscard]] LogicalResult
   bindParameters(const std::map<std::string, ParameterValue>& values);
 
-  /// Bind a scalar-only map under the same contract.
-  template <std::same_as<double> T = double>
-  [[nodiscard]] LogicalResult
-  bindParameters(const std::map<std::string, T>& values) {
-    return bindParameters(
-        std::map<std::string, ParameterValue>(values.begin(), values.end()));
-  }
-
   /// Fold classical values and remove structural scaffolding in place.
   ///
   /// Preserve supplied unitary gates. Use explicit quantum optimization passes
@@ -313,7 +285,7 @@ public:
   [[nodiscard]] LogicalResult cleanup();
 
   /// Normalize scoped global phases in place.
-  [[nodiscard]] LogicalResult normalizeGlobalPhases();
+  void normalizeGlobalPhases();
 
   /// Emit OpenQASM 3, preserving program qubits and reusable gate definitions.
   ///
@@ -338,62 +310,29 @@ public:
   /// Consume this program and lower it to QIR.
   ///
   /// Entry results may be direct measurements or CBit registers. Adaptive
-  /// Profile also supports computed Boolean results. Other scalar outputs are
-  /// unsupported. The generated QIR returns a zero execution status.
+  /// Profile also records `f64` and signless integer scalars up to 64 bits
+  /// and nonempty static arrays of the same types.
+  /// The generated QIR returns a zero execution status.
   /// Base conversion requires straight-line quantum operations;
-  /// Adaptive conversion retains loops. Calls with quantum-register arguments
-  /// must be inlined.
+  /// Adaptive conversion retains loops and allows private helpers to borrow
+  /// contiguous qubit registers. Inline calls returning registers or passing
+  /// ranked classical memrefs before conversion.
   /// An attached `mqt.target_env` selects native names and payload checks; if
   /// it drops global phases, the entry-point phase is discarded.
   /// Use runDefaultPipeline for compilation before export.
   [[nodiscard]] FailureOr<QIRProgram> intoQIR(QIRProfile profile) &&;
 
-  /// Consume this program and serialize PRX/CZ gates and readout as IQM JSON.
+  /// Consume this program and serialize placed native operations as IQM JSON.
   ///
-  /// Qubits must be static target sites and every output bit must have one
-  /// terminal measurement. Normalize and discard entry-point global phases.
-  /// No routing, gate synthesis, or optimization is performed.
+  /// Use static target sites and one acquisition per output bit. Use
+  /// CompiledProgram for outputs that require a result layout. Discard the
+  /// entry-point global phase. This performs no routing or gate synthesis.
   [[nodiscard]] FailureOr<IQMJSONProgram>
   intoIQMJSON(const CompilerTarget& target) &&;
-
-  /// Return MQT Core's static gate count of the entry-point IR.
-  ///
-  /// Unitary operations, measurements, and resets each count once. Barriers
-  /// are excluded. Each modifier or call counts once without expanding its
-  /// body. Gates in every control-flow region count once, regardless of runtime
-  /// paths or loop iterations.
-  [[nodiscard]] size_t numGates() const;
-
-  /// Count gates acting on exactly one qubit.
-  ///
-  /// Uses the rules of numGates(), including measurements and resets.
-  [[nodiscard]] size_t numSingleQubitGates() const;
-
-  /// Count gates acting on exactly two qubits.
-  ///
-  /// Uses the rules of numGates().
-  [[nodiscard]] size_t numTwoQubitGates() const;
-
-  /// Count entry-point gates by name.
-  ///
-  /// Uses the rules of numGates(). Controls on a single primitive gate add a
-  /// `c` per control: `cx`, `ccx`.
-  /// Other single-gate modifiers use `inv(h)`, `pow(rx)`, or `ctrl(inv(x))`;
-  /// multiple controls use `ctrl(2,inv(x))`. Parameters do not split buckets.
-  /// Composite bodies or unused modifier targets retain `ctrl`, `inv`, or
-  /// `pow`. Unitary calls use the callee name; explicit phases use `gphase`.
-  [[nodiscard]] std::map<std::string, size_t> gateCounts() const;
-
-  /// Count entry-point control-flow operations.
-  ///
-  /// Keys are full MLIR names such as `scf.for` and `qco.if`.
-  /// Visit every region once, without expanding calls.
-  /// Region terminators such as `scf.yield` are excluded.
-  [[nodiscard]] std::map<std::string, size_t> controlFlowCounts() const;
 };
 
 /// A QCO program with value semantics.
-class QCOProgram final : public Program {
+class QCOProgram final : public QuantumProgram {
 public:
   /// Parse QCO MLIR assembly with an explicit `mqt.entry_point`.
   [[nodiscard]] static llvm::Expected<QCOProgram>
@@ -407,10 +346,11 @@ public:
   ///
   /// The context must own every dialect referenced by the module and must
   /// remain the module's context. The factory verifies the module and QCO
-  /// linearity and rejects QC operations. QCO operations are not required.
-  /// The module must define an `mqt.entry_point` function; all other functions
-  /// must be private. Release dynamic allocations outside its entry block in
-  /// the block that allocates them.
+  /// linearity. It rejects QC operations and `!qc.qubit` in SSA values or
+  /// function signatures. QCO operations are optional. The module must define
+  /// an `mqt.entry_point` function. All other functions must be private.
+  /// Release dynamic allocations outside its entry block in the block that
+  /// allocates them.
   [[nodiscard]] static FailureOr<QCOProgram>
   fromModule(std::shared_ptr<MLIRContext> context,
              OwningOpRef<ModuleOp> moduleOp);
@@ -421,25 +361,9 @@ public:
   /// Create an independent QCO program copy.
   [[nodiscard]] QCOProgram copy() const;
 
-  /// Inspect quantum resources and static IR statistics.
-  ///
-  /// Uses the rules of QCProgram::inspect().
-  [[nodiscard]] QuantumProgramInfo inspect() const;
-
-  /// Return names of scalar and static rank-one f64 inputs in argument order.
-  [[nodiscard]] std::vector<std::string> parameters() const;
-
-  /// Bind named f64 scalars and arrays under the same contract as QCProgram.
+  /// Bind scalar and array parameters under the same contract as QCProgram.
   [[nodiscard]] LogicalResult
   bindParameters(const std::map<std::string, ParameterValue>& values);
-
-  /// Bind a scalar-only map under the same contract as QCProgram.
-  template <std::same_as<double> T = double>
-  [[nodiscard]] LogicalResult
-  bindParameters(const std::map<std::string, T>& values) {
-    return bindParameters(
-        std::map<std::string, ParameterValue>(values.begin(), values.end()));
-  }
 
   /// Fold classical values and remove structural scaffolding in place.
   ///
@@ -464,25 +388,6 @@ public:
                   const CompilationOptions& options = {},
                   const TargetEnvironment* environment = nullptr,
                   bool preservesLayout = false);
-
-  /// Merge consecutive single-qubit rotation gates.
-  [[nodiscard]] LogicalResult mergeSingleQubitRotationGates();
-
-  /// Fuse single-qubit unitary runs into the selected Euler basis.
-  [[nodiscard]] LogicalResult
-  fuseSingleQubitUnitaryRuns(std::string_view basis = "zyz");
-
-  /// Unroll loops containing quantum operations.
-  [[nodiscard]] LogicalResult unrollQuantumLoops(int64_t factor = -1);
-
-  /// Lift Hadamard gates away from measurements.
-  [[nodiscard]] LogicalResult liftHadamards();
-
-  /// Reuse independent single-qubit allocations.
-  [[nodiscard]] LogicalResult reuseQubits();
-
-  /// Prepare the program for qubit reuse and reuse eligible qubits.
-  [[nodiscard]] LogicalResult runQubitReusePipeline();
 
   /// Clean up the program and decompose gates that act on at least
   /// @p minQubits qubits.
@@ -522,37 +427,12 @@ public:
   /// Consume this program and convert it to `jeff` MLIR.
   [[nodiscard]] FailureOr<JeffProgram> intoJeff() &&;
 
-  /// Return MQT Core's static entry-point gate count.
-  ///
-  /// Uses the rules of QCProgram::numGates().
-  [[nodiscard]] size_t numGates() const;
-
-  /// Count static single-qubit gates.
-  ///
-  /// Uses the rules of QCProgram::numSingleQubitGates().
-  [[nodiscard]] size_t numSingleQubitGates() const;
-
-  /// Count static two-qubit gates.
-  ///
-  /// Uses the rules of QCProgram::numTwoQubitGates().
-  [[nodiscard]] size_t numTwoQubitGates() const;
-
-  /// Count entry-point gates by name.
-  ///
-  /// Uses the rules of QCProgram::gateCounts().
-  [[nodiscard]] std::map<std::string, size_t> gateCounts() const;
-
-  /// Count entry-point control-flow operations.
-  ///
-  /// Uses the rules of QCProgram::controlFlowCounts().
-  [[nodiscard]] std::map<std::string, size_t> controlFlowCounts() const;
-
 private:
   friend class QCProgram;
   friend class JeffProgram;
   friend struct ProgramAccess;
 
-  explicit QCOProgram(Storage storage) : Program(std::move(storage)) {}
+  explicit QCOProgram(Storage storage) : QuantumProgram(std::move(storage)) {}
 };
 
 /// A serializable compiler program in the `jeff` dialect.
@@ -593,7 +473,7 @@ public:
   /// Return an empty vector and emit a diagnostic if serialization fails.
   [[nodiscard]] std::vector<std::byte> toBytes() const;
 
-  /// Serialize this program to a binary `jeff` file.
+  /// Serialize this program to a binary `jeff` file or to stdout for `-`.
   [[nodiscard]] LogicalResult write(const std::filesystem::path& path) const;
 
   /// Consume this program and convert it to QCO.
@@ -614,16 +494,13 @@ public:
   /// Return the selected QIR profile.
   [[nodiscard]] QIRProfile profile() const noexcept;
 
-  /// Consume this QIR program and translate it to LLVM IR text.
-  [[nodiscard]] FailureOr<std::string> intoLLVMIR() &&;
+  /// Import the QIR entry point as QC, consuming this program.
+  [[nodiscard]] FailureOr<QCProgram> intoQC() &&;
 
-  /// Consume this QIR program and translate it to LLVM bitcode in memory.
-  [[nodiscard]] FailureOr<std::vector<std::byte>> intoBitcode() &&;
-
-  /// Consume this QIR program and write verified bitcode to a stream.
-  ///
-  /// Leave the stream unchanged if translation or verification fails.
-  [[nodiscard]] LogicalResult intoBitcode(llvm::raw_ostream& output) &&;
+  /// Consume this program and return LLVM assembly or binary bitcode.
+  /// Bitcode can contain null bytes. Pass its exact size to binary consumers.
+  [[nodiscard]] FailureOr<std::string>
+  intoLLVMIR(PayloadEncoding encoding = PayloadEncoding::Text) &&;
 
   /// Consume this QIR program and write it as LLVM bitcode.
   [[nodiscard]] LogicalResult
@@ -639,9 +516,9 @@ private:
 /// directly must load it first.
 [[nodiscard]] std::shared_ptr<MLIRContext> createCompilerContext();
 
-/// Valid input variants for the default compiler pipeline.
-using CompilerInput =
-    std::variant<QCProgram, QCOProgram, JeffProgram, OpenQASMProgram>;
+/// Parsed programs accepted by the default compiler pipeline.
+/// Use QCProgram::fromOpenQASMString() for OpenQASM source.
+using CompilerInput = std::variant<QCProgram, QCOProgram, JeffProgram>;
 
 /// The program variants returned by the default compiler pipeline.
 using CompilerProgram =
@@ -658,37 +535,50 @@ enum class InputFormat : uint8_t {
   Jeff,
   /// Specialized CUDA-Q Quake in generic MLIR syntax.
   Quake,
+  /// A QIR program with static qubits as LLVM assembly or bitcode.
+  QIR,
 };
 
 /// Select the input format from a file extension.
 ///
-/// Supported extensions are `.mlir`, `.qasm`, `.jeff`, and `.qke`.
+/// Supported extensions are `.mlir`, `.qasm`, `.jeff`, `.qke`, `.ll`, and
+/// `.bc`.
 /// Return no format for other extensions.
 [[nodiscard]] std::optional<InputFormat> inputFormatForPath(StringRef path);
 
 /// Parse the main buffer of @p sourceMgr as a compiler input in @p context.
 ///
-/// MLIR input becomes a QCO program if it contains QCO or QTensor operations,
-/// and a QC program otherwise. OpenQASM and Quake become QC programs. Report
-/// failures as diagnostics in @p context.
+/// Infer QCO from QCO or QTensor operations or from `!qco.qubit` in an SSA
+/// value or function signature, including register elements. Reject mixed QC
+/// and QCO input. Other MLIR input defaults to QC.
+/// OpenQASM, Quake, and QIR become QC programs.
+/// For QIR, set @p profile to the default profile for re-export if requested.
+/// Report failures as diagnostics in @p context.
 [[nodiscard]] FailureOr<CompilerInput>
 parseCompilerInput(llvm::SourceMgr& sourceMgr,
-                   std::shared_ptr<MLIRContext> context, InputFormat format);
+                   std::shared_ptr<MLIRContext> context, InputFormat format,
+                   QIRProfile* profile = nullptr);
 
 /// Load a compiler input from a file in a new compiler context.
 ///
 /// Without @p format, select it with inputFormatForPath().
+/// For QIR, set @p profile to the default profile for re-export if requested.
 [[nodiscard]] llvm::Expected<CompilerInput>
 loadCompilerInput(const std::filesystem::path& path,
-                  std::optional<InputFormat> format = std::nullopt);
+                  std::optional<InputFormat> format = std::nullopt,
+                  QIRProfile* profile = nullptr);
 
-/// Run the default compiler pipeline.
+/// Run the compiler pipeline with optional replacement QCO optimizations.
+///
+/// Omit @p qcoPipeline for the built-in pipeline and layout tracking. Every
+/// supplied string is a custom pipeline, with an optional builtin.module
+/// anchor.
 ///
 /// The supplied program is consumed. Call `copy()` before this function
 /// when the source program must remain available for another pipeline branch.
 [[nodiscard]] llvm::Expected<CompilerProgram>
 runDefaultPipeline(CompilerInput program, ProgramFormat output,
-                   std::string_view qcoPipeline = "mqt-qco-default",
+                   std::optional<std::string_view> qcoPipeline = std::nullopt,
                    const CompilationOptions& options = {});
 
 /// Compile for a target and return the requested representation.

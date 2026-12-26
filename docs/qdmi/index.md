@@ -1,10 +1,90 @@
-# QDMI in the MQT
+# QDMI in MQT Core
 
 The
 [Quantum Device Management Interface (QDMI)](https://munich-quantum-software-stack.github.io/QDMI/)
-provides a standardized interface for describing and interacting with quantum
-devices. MQT Core supplies a driver, C++ and Python APIs, device
-implementations, and SDK integrations.
+lets you query a device, submit a program, and retrieve the results. The device
+can be a local simulator, a physical quantum computer, or a cloud service.
+
+## SDK adapters
+
+Already have a circuit, a QNode, or a kernel? You can run it on a QDMI device
+from the SDK you use to write it. Each guide starts with the same experiment on
+{doc}`DDSIM <ddsim_device>`, the simulator included in MQT Core. Prepare a Bell
+state and measure both qubits. You can try it without an account or access to
+hardware.
+
+- {doc}`Qiskit <qdmi_backend>` — Compile a circuit for a backend, submit a job,
+  or use the Sampler and Estimator primitives.
+- {doc}`PennyLane <pennylane_device>` — Run a QNode with PennyLane 2 or
+  PennyLane Classic and compile it with Catalyst on supported platforms.
+- {doc}`CUDA-Q <cudaq>` — Sample a kernel with the Python wheel or use the
+  native QDMI target from Python or C++.
+
+If you already have an open QDMI device, you can
+[reuse its session across SDKs](driver.md#reuse-a-device-across-sdks).
+
+## Connect to a provider
+
+You can install the provider package, MQT Core, and your SDK with a single
+command. If you already have MQT Core and your SDK, install just the provider
+package in the same Python environment.
+
+| Provider                                                                  | Package                                                                                           | Example device ID                                                                                  | Guides                                                                                                                                                                                  |
+| ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [Amazon Braket](https://amazon-braket-qdmi-device.readthedocs.io/latest/) | [`amazon-braket-qdmi`](https://amazon-braket-qdmi-device.readthedocs.io/latest/installation.html) | [`amazon.braket.sv1`](https://amazon-braket-qdmi-device.readthedocs.io/latest/device_catalog.html) | [Configuration](https://amazon-braket-qdmi-device.readthedocs.io/latest/configuration.html) · [Capabilities](https://amazon-braket-qdmi-device.readthedocs.io/latest/capabilities.html) |
+| [IBM Quantum](https://ibm-qdmi-device.readthedocs.io/latest/)             | [`ibm-qdmi`](https://ibm-qdmi-device.readthedocs.io/latest/installation.html)                     | [`ibm.berlin`](https://ibm-qdmi-device.readthedocs.io/latest/device_catalog.html)                  | [Configuration](https://ibm-qdmi-device.readthedocs.io/latest/configuration.html) · [Capabilities](https://ibm-qdmi-device.readthedocs.io/latest/capabilities.html)                     |
+| [IQM Resonance](https://iqm-finland.github.io/QDMI-on-IQM/)               | [`iqm-qdmi`](https://iqm-finland.github.io/QDMI-on-IQM/installation.html)                         | [`iqm.emerald.mock`](https://iqm-finland.github.io/QDMI-on-IQM/device_catalog.html)                | [Configuration](https://iqm-finland.github.io/QDMI-on-IQM/configuration.html) · [Capabilities](https://iqm-finland.github.io/QDMI-on-IQM/capabilities.html)                             |
+| [Pasqal](https://pasqal-qdmi-device.readthedocs.io/latest/)               | [`pasqal-qdmi`](https://pasqal-qdmi-device.readthedocs.io/latest/installation.html)               | [`pasqal.emu-free`](https://pasqal-qdmi-device.readthedocs.io/latest/device_catalog.html)          | [Configuration](https://pasqal-qdmi-device.readthedocs.io/latest/authentication.html) · [Capabilities](https://pasqal-qdmi-device.readthedocs.io/latest/capabilities.html)              |
+
+For gate-based circuits, set `provider` in your shell and run the command for
+your SDK. Check the [SDK guides](#sdk-adapters) for supported platforms and
+Python versions.
+
+```sh
+provider=amazon-braket-qdmi  # or ibm-qdmi or iqm-qdmi
+```
+
+| To use            | Run                                        |
+| ----------------- | ------------------------------------------ |
+| Qiskit            | `uv pip install "${provider}[qiskit]"`     |
+| PennyLane 2       | `uv pip install "${provider}[pennylane2]"` |
+| PennyLane Classic | `uv pip install "${provider}[pennylane]"`  |
+| CUDA-Q            | `uv pip install "${provider}[cudaq]"`      |
+
+For Pasqal, run `uv pip install "pasqal-qdmi[pulser]"`. This installs Pulser and
+MQT Core together. Pasqal accepts pulse sequences. MQT Core cannot translate a
+gate-based circuit into a Pulser sequence.
+
+All four providers offer the `mqt-core` extra for direct access to the
+[QDMI driver](driver.md). Set `provider` to the package name, including
+`pasqal-qdmi` for Pasqal, and run `uv pip install "${provider}[mqt-core]"`.
+
+Start a new Python session after installation. You can list the registered IDs
+without contacting the providers. If an ID is missing, check the
+[installed manifests](configuration.md#installed-device-manifests) in this
+environment.
+
+```python
+from mqt.core.qdmi import builtin_driver
+
+print(builtin_driver.registered_device_ids())
+```
+
+Before opening a device,
+[configure access to your provider](configuration.md#provider-credentials). Your
+account determines which devices you can use. Even a remote mock or emulator may
+require credentials. Check the provider's pricing before submitting a job. See
+[Run and recover a job](driver.md#run-and-recover-a-job) for the difference
+between waiting for a result and submitting new work.
+
+- **Gate-based circuits.** To run the Bell experiment on Amazon Braket, IBM
+  Quantum, or IQM Resonance, choose a device in
+  [Qiskit](qdmi_backend.md#choose-another-device),
+  [PennyLane](pennylane_device.md#choose-another-device), or
+  [CUDA-Q](cudaq.md#choose-another-device).
+- **Pulse sequences.** Follow the
+  [Pasqal usage guide](https://pasqal-qdmi-device.readthedocs.io/latest/usage.html)
+  to build and submit a sequence.
 
 ## What QDMI standardizes
 
@@ -18,10 +98,6 @@ covers three parts of an interaction:
 - **Jobs:** set a program and its parameters, submit it, check its status,
   cancel it when supported, and retrieve results.
 
-A QDMI device can represent a simulator, a physical QPU, or a cloud service. The
-interface exposes each device's capabilities and accepted program formats;
-clients must use those queries to prepare compatible jobs.
-
 ## How MQT Core uses QDMI
 
 | Layer                                        | Responsibility                                                                           |
@@ -30,92 +106,24 @@ clients must use those queries to prepare compatible jobs.
 | Native runtime                               | Keep device sessions open, submit compiled programs, and restore result order.           |
 | {doc}`Driver and application APIs <driver>`  | Load device libraries and provide C++ and Python access to sessions, queries, and jobs.  |
 | Device implementation                        | Translate QDMI calls into simulator operations or a provider's API.                      |
-| {doc}`SDK adapters <qdmi_backend>`           | Translate SDK programs and results through the shared runtime.                           |
 
-Compilation and submission remain separate: `compile_program` prepares a
-`CompiledProgram`; `submit_program` submits it to a matching execution device.
-The {doc}`compilation and execution guide <../compilation/index>` introduces
-this workflow. The
-{doc}`hardware compilation tutorial <../tutorials/hardware_compilation>` shows
-both steps with bundled DDSIM; the {doc}`QIR guide <../qir/index>` also
-retrieves QIR output records through the same job API.
+For counts in program order, use
+[`sample(program, target=device)`](../mlir/target_compilation.md#python).
+To track a job or run the same program several times, prepare it with
+`compile_program` and submit it with `submit_program`. Try both steps with DDSIM
+in the {doc}`QDMI tutorial <../tutorials/qdmi_execution>` or see how to retrieve
+QIR output records in the {doc}`QIR guide <../qir/index>`.
 
-Work through the {doc}`QDMI tutorial <../tutorials/qdmi_execution>` to discover
-capabilities, reuse a compiled program, and relate shots, counts, and simulator
-states.
+## Work directly with QDMI
 
-## Sample a CUDA-Q kernel
-
-Install `mqt-core[cudaq]` on a platform supported by CUDA-Q. Select a registered
-QDMI device before calling `cudaq.sample`.
-
-```python
-import cudaq
-from mqt.core.plugins.cudaq import set_target
-
-
-@cudaq.kernel
-def prepare():
-    q = cudaq.qvector(2)
-    x(q[0])
-    mz(q)
-
-
-set_target("mqt.ddsim.default")
-counts = cudaq.sample(prepare, shots_count=16)
-assert counts.count("10") == 16
-```
-
-CUDA-Q places the first measured qubit in allocation order on the left. In this
-example, only `q[0]` is set, so every shot gives `10`. If you measure a subset
-of the qubits, the order of the `mz` calls does not change the order of the
-bits.
-
-With a stock CUDA-Q wheel, `set_target` installs a Python endpoint for
-synchronous `cudaq.sample` calls. CUDA-Q specializes the kernel and MQT Core
-compiles it for the device. The endpoint returns aggregate counts. Use a kernel
-that returns `None` and measures each qubit at most once, after its last gate or
-reset. Omit measurements to sample all qubits.
-
-If your CUDA-Q installation includes the native QDMI target, `set_target`
-selects it automatically. You can also select it directly with
-`cudaq.set_target("qdmi", device="mqt.ddsim.default")` in Python or
-`nvq++ --target qdmi --qdmi-device mqt.ddsim.default` in C++.
-
-### Sample on IQM or Amazon Braket
-
-Install the provider package in the same Python environment as CUDA-Q and MQT
-Core. The packages register their device manifests automatically. Use
-`mqt.core.qdmi.builtin_driver.registered_device_ids()` to list the available IDs
-before opening a device.
-
-- **IQM Resonance.** Install `iqm-qdmi` and set `IQM_TOKEN` or
-  `IQM_TOKENS_FILE`. Call `set_target("iqm.emerald")` for Emerald or
-  `set_target("iqm.emerald.mock")` for its Resonance mock. The mock also
-  requires authentication.
-- **Amazon Braket.** Install `amazon-braket-qdmi` and select credentials through
-  the AWS SDK credential chain. For a profile, set `AWS_PROFILE`. Call
-  `set_target("amazon.braket.sv1")` for SV1 or select a registered QPU ID. Jobs
-  also need access to an S3 result bucket. See the
-  [Braket device configuration guide](https://amazon-braket-qdmi-device.readthedocs.io/stable/configuration.html)
-  for credential and result destination settings.
-
-## Choose a guide
-
-- **Run a program:** start with {doc}`../getting_started` and the
-  {doc}`DDSIM device <ddsim_device>`, which executes supported OpenQASM and QIR.
-- **Discover or configure devices:** use the {doc}`driver` and
-  {doc}`configuration` guides.
-- **Compile for hardware:** the {doc}`superconducting models <sc_device>` supply
-  topology, native operations, and calibration. They do not execute programs.
-- **Use an SDK:** connect through {doc}`Qiskit <qdmi_backend>` or
-  {doc}`PennyLane <pennylane_device>`.
-- **Run on a cluster:** use the
-  [MQSC Orchestrator](https://github.com/munich-quantum-software/orchestrator)
-  for Slurm deployment and hybrid workflows.
-- **Implement a device:** follow the
-  [QDMI device interface](https://munich-quantum-software-stack.github.io/QDMI/)
-  and use MQT Core's bundled devices as implementation examples.
+- Compare targets and run a compiled program in the
+  {doc}`hardware compilation tutorial <../tutorials/hardware_compilation>`.
+- Use the {doc}`driver <driver>` and {doc}`configuration <configuration>` guides
+  to register a device library and open a session from Python or C++.
+- Compile for a {doc}`superconducting device model <sc_device>` to see how
+  topology, native operations, and calibration affect your circuit. These models
+  do not execute programs.
+- See {doc}`slurm` to coordinate hybrid workflows on a cluster.
 
 ## Further reading and device implementations
 
@@ -131,24 +139,20 @@ that interface maps to real services and hardware:
   discusses constraints imposed by the underlying service.
 - **IQM systems:**
   [Practical HPCQC Integration with QDMI](https://arxiv.org/abs/2604.19869)
-  describes capability and calibration queries, job handling, Qiskit workflows,
-  and Slurm integration for cloud and on-premise deployment. The
-  [QDMI-on-IQM implementation](https://github.com/iqm-finland/QDMI-on-IQM)
-  provides the corresponding device library.
+  describes capability and calibration queries, job handling, and Slurm
+  integration for cloud and on-premise deployment.
 
-These integrations share the QDMI boundary while retaining provider-specific
-program formats, authentication, and scheduling constraints. See
-{doc}`configuration` to register an external device library with MQT Core.
+To register your own device library with MQT Core, see {doc}`configuration`.
 
 ```{toctree}
-:maxdepth: 1
-:caption: Table of Contents
+:hidden:
 
+Qiskit <qdmi_backend>
+PennyLane <pennylane_device>
+CUDA-Q <cudaq>
 QDMI driver <driver>
-QDMI device configuration <configuration>
-DDSIM QDMI Device <ddsim_device>
-SC QDMI Device <sc_device>
-Slurm integration with MQSC Orchestrator <slurm>
-QDMI-Qiskit Backend <qdmi_backend>
-PennyLane interface for QDMI devices <pennylane_device>
+Device configuration <configuration>
+DDSIM simulator <ddsim_device>
+Superconducting device models <sc_device>
+Slurm integration <slurm>
 ```

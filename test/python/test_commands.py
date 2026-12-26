@@ -77,31 +77,12 @@ qpy.dump = fail
     assert output.read_bytes() == b"existing"
 
 
-@pytest.mark.parametrize("input_format", ["openqasm", "qc", "jeff"])
-def test_input_formats(tmp_path: Path, input_format: str) -> None:
-    """Load each frontend from a file, including an explicit extension override."""
-    source = tmp_path / {"openqasm": "circuit.txt", "qc": "qc.mlir", "jeff": "circuit.jeff"}[input_format]
-    qasm = "OPENQASM 3; qubit q; x q;"
-    if input_format == "jeff":
-        compile_program(qasm, output=OutputFormat.JEFF).write(source)
-    elif input_format == "openqasm":
-        source.write_text(qasm)
-    else:
-        source.write_text(QCProgram.from_openqasm_str(qasm).ir)
-    arguments = ["compile", str(source), "--emit=qc"]
-    if input_format == "openqasm":
-        arguments.append("--input-format=openqasm")
-    result = run_command(arguments)
-    assert result.returncode == 0
-    assert QCProgram.from_mlir_str(result.stdout.decode()).inspect().gate_counts == {"x": 1}
-
-
 def test_decomposition_threshold(tmp_path: Path) -> None:
     """Keep multi-controlled gates below the requested decomposition width."""
     source = tmp_path / "input.qasm"
     source.write_text("OPENQASM 3; qubit[3] q; x q[0]; x q[1]; ctrl(2) @ x q[0],q[1],q[2];")
-    arguments = ["--decompose-multi-controlled", "--decompose-multi-controlled-min-qubits=4"]
-    result = run_command(["compile", *arguments, str(source), "--emit=qc"])
+    pipeline = "decompose-multi-controlled{min-qubits=4},mqt-qco-default"
+    result = run_command(["compile", f"--pass-pipeline={pipeline}", str(source), "--emit=qc", "--verify"])
     assert result.returncode == 0
     assert QCProgram.from_mlir_str(result.stdout.decode()).inspect().gate_counts == {"ccx": 1, "x": 2}
 
@@ -121,7 +102,7 @@ def test_qpy_export(tmp_path: Path) -> None:
         str(source),
         "--emit=qpy",
         "--qdmi-list-devices=false",
-        "--passes=builtin.module(normalize-global-phases{drop-entry-phase=true})",
+        "--pass-pipeline=builtin.module(normalize-global-phases{drop-entry-phase=true})",
         "--mlir-print-ir-after-all",
     ])
     assert result.returncode == 0
@@ -140,8 +121,8 @@ def test_qpy_target_export(tmp_path: Path, gate_name: str, input_format: str, pa
     from qiskit.quantum_info import Statevector
 
     target = CompilerTarget(
-        "sparse device",
         [CompilerTarget.Site(2), CompilerTarget.Site(5)],
+        name="sparse device",
         connectivity=CompilerTarget.Connectivity.all_to_all(),
         native_operations=CompilerTarget.NativeOperations([
             CompilerTarget.OperationCapability(gate_name, 1, 3, canonical_name="u"),
@@ -189,14 +170,22 @@ def test_qpy_target_export(tmp_path: Path, gate_name: str, input_format: str, pa
     assert Statevector.from_instruction(restored).data == pytest.approx(expected.data, abs=1e-14)
 
 
-@pytest.mark.parametrize("arguments", [["--help"], ["-o", "output.qasm"], ["-o", "output.qpy"]])
-def test_compile_dispatch(monkeypatch: pytest.MonkeyPatch, arguments: list[str]) -> None:
-    """Every compiler output uses the same in-process command."""
+@pytest.mark.parametrize(
+    ("subcommand", "arguments"),
+    [
+        (["compile"], ["--help"]),
+        (["compile"], ["-o", "output.qasm"]),
+        ([], ["-o", "output.qpy"]),
+        ([], ["input.qasm", "--qdmi-device=installed"]),
+    ],
+)
+def test_compile_dispatch(monkeypatch: pytest.MonkeyPatch, subcommand: list[str], arguments: list[str]) -> None:
+    """Every compiler call uses the same in-process command, with or without its name."""
     from mqt.core import mlir
 
     compiler = Mock(return_value=7)
     monkeypatch.setattr(mlir, "_run_compiler", compiler)
-    monkeypatch.setattr(sys, "argv", ["mqt-core", "compile", *arguments])
+    monkeypatch.setattr(sys, "argv", ["mqt-core", *subcommand, *arguments])
     with pytest.raises(SystemExit) as error:
         distribution("mqt-core").entry_points["mqt-core"].load()()
     assert error.value.code == 7

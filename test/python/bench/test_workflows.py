@@ -14,13 +14,16 @@ from fractions import Fraction
 
 import pytest
 
+from mqt.core import bench
 from mqt.core.bench import (
     bv,
+    dj,
     fan_out,
     ghz,
     grover,
     grover_weak_measurement,
     magic_state_distillation,
+    mbqc,
     modular_multiplier,
     multiplexer,
     qae,
@@ -28,6 +31,9 @@ from mqt.core.bench import (
     qft_adder,
     qpe,
     repeat_until_success,
+    ripple_carry_adder,
+    simon,
+    syndrome_measurement_and_correction,
     teleportation,
     w_state,
 )
@@ -35,11 +41,13 @@ from mqt.core.mlir import JeffProgram, sample
 
 ReferenceBenchmark = (
     bv.BV
+    | dj.DJ
     | fan_out.FanOut
     | ghz.GHZ
     | grover.Grover
     | grover_weak_measurement.Grover
     | magic_state_distillation.MagicStateDistillation
+    | mbqc.MBQC
     | modular_multiplier.ModularMultiplier
     | multiplexer.Multiplexer
     | qae.QAE
@@ -47,6 +55,9 @@ ReferenceBenchmark = (
     | qft_adder.QFTAdder
     | qpe.QPE
     | repeat_until_success.RepeatUntilSuccess
+    | ripple_carry_adder.RippleCarryAdder
+    | simon.Simon
+    | syndrome_measurement_and_correction.SyndromeMeasurementAndCorrection
     | teleportation.Teleportation
     | w_state.WState
 )
@@ -56,14 +67,18 @@ ReferenceBenchmark = (
     "benchmark",
     [
         pytest.param(bv.BV(bv.Options(hidden_bitstring="101", method=bv.Method.DYNAMIC)), id="bv"),
+        pytest.param(dj.DJ(dj.Options(mask="110", offset=True)), id="dj"),
         pytest.param(fan_out.FanOut(fan_out.Options(controls=2)), id="fan-out"),
-        pytest.param(ghz.GHZ(ghz.Options(qubits=3, topology=ghz.Topology.STAR, basis=ghz.Basis.X)), id="ghz"),
+        pytest.param(
+            ghz.GHZ(ghz.Options(qubits=5, topology=ghz.Topology.MEASUREMENT_BASED, basis=ghz.Basis.X)), id="ghz"
+        ),
         pytest.param(grover.Grover(grover.Options(marked_bitstring="10")), id="grover"),
         pytest.param(
             grover_weak_measurement.Grover(grover_weak_measurement.Options(marked_bitstring="10")),
             id="weak-grover",
         ),
         pytest.param(magic_state_distillation.MagicStateDistillation(), id="distillation"),
+        pytest.param(mbqc.MBQC(), id="mbqc"),
         pytest.param(
             modular_multiplier.ModularMultiplier(
                 modular_multiplier.Options(multiplier="10", modulus="11", multiplicand="+0", control="+")
@@ -82,6 +97,19 @@ ReferenceBenchmark = (
         ),
         pytest.param(qpe.QPE(qpe.Options(precision=2, phase=Fraction(1, 8), method=qpe.Method.ITERATIVE)), id="qpe"),
         pytest.param(repeat_until_success.RepeatUntilSuccess(), id="repeat-until-success"),
+        pytest.param(
+            ripple_carry_adder.RippleCarryAdder(
+                ripple_carry_adder.Options(
+                    addend="101011", accumulator="010101", method=ripple_carry_adder.Method.VBE, carry_in=True
+                )
+            ),
+            id="ripple-carry-adder",
+        ),
+        pytest.param(simon.Simon(simon.Options(hidden_bitstring="011")), id="simon"),
+        pytest.param(
+            syndrome_measurement_and_correction.SyndromeMeasurementAndCorrection(),
+            id="syndrome-measurement-and-correction",
+        ),
         pytest.param(teleportation.Teleportation(), id="teleportation"),
         pytest.param(w_state.WState(w_state.Options(qubits=3)), id="w-state"),
     ],
@@ -89,8 +117,9 @@ ReferenceBenchmark = (
 def test_benchmark_workflow(benchmark: ReferenceBenchmark) -> None:
     """Execute a restored instance and score real outcomes through the binding."""
     benchmark_type = type(benchmark)
-    instance = benchmark_type.from_instance_specification_json(benchmark.instance_specification_json)
-    restored = benchmark_type.from_manifest_json(instance.manifest_json)
+    instance = bench.from_instance_specification_json(benchmark.instance_specification_json)
+    restored = bench.from_manifest_json(instance.manifest_json)
+    assert isinstance(restored, benchmark_type)
     assert restored.case_id == benchmark.case_id
     assert restored.manifest_json == benchmark.manifest_json
     program = restored.generate().to_qco().to_jeff()

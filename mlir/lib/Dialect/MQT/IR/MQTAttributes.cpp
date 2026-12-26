@@ -10,30 +10,23 @@
 
 #include "mqt/Dialect/MQT/IR/MQTAttributes.h"
 
-#include "mqt/Dialect/MQT/IR/PayloadVersion.h"
+#include "mqt/Dialect/MQT/IR/MQTDialect.h"
+#include "mqt/Dialect/MQT/IR/QubitLayout.h"
 
 #include "mlir/IR/Attributes.h"
 #include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/BuiltinOps.h"
-#include "mlir/IR/BuiltinTypes.h"
-#include "mlir/IR/Diagnostics.h"
 #include "mlir/IR/Operation.h"
 #include "mlir/Support/LLVM.h"
-#include "mlir/Support/LogicalResult.h"
 
-#include "llvm/ADT/APFloat.h"
 #include "llvm/ADT/ArrayRef.h"
-#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/Casting.h"
 
-#include <algorithm>
-#include <cmath>
 #include <cstdint>
-#include <optional>
-#include <utility>
 
 using namespace mlir;
 using namespace mlir::mqt;
@@ -49,79 +42,58 @@ bool mlir::mqt::preservesProgramQubits(Operation* operation) {
   return environment && environment.getCompilationTarget().getGateSet();
 }
 
-LogicalResult
-PayloadFormatAttr::verify(const function_ref<InFlightDiagnostic()> emitError,
-                          const StringAttr id, const StringAttr version,
-                          const StringAttr profile,
-                          const PayloadEncoding /*encoding*/) {
-  if (id.getValue().empty()) {
-    return emitError() << "payload format requires an ID";
+void mlir::mqt::remapRegisterViews(Operation* allocation,
+                                   function_ref<int64_t(int64_t)> newIndex) {
+  const auto key = MQTDialect::RegisterViewsAttrHelper::getNameStr();
+  auto views = allocation->getAttrOfType<ArrayAttr>(key);
+  if (!views) {
+    return;
   }
-  if (id.getValue().contains('\0') || version.getValue().contains('\0') ||
-      profile.getValue().contains('\0')) {
-    return emitError()
-           << "payload format fields must not contain null characters";
-  }
-  if (!version.getValue().empty() &&
-      !PayloadVersionRange::parse(version.getValue())) {
-    return emitError() << "payload version requires a numeric ceiling or >=, "
-                          "<, <= constraints";
-  }
-  return success();
-}
-
-LogicalResult ProgramConstraintAttr::verify(
-    const function_ref<InFlightDiagnostic()> emitError, const StringAttr id,
-    const uint64_t /*value*/) {
-  if (id.getValue().empty()) {
-    return emitError() << "program constraint ID must not be empty";
-  }
-  if (id.getValue().contains('\0')) {
-    return emitError() << "program constraint ID must not contain a null "
-                          "character";
-  }
-  return success();
-}
-
-LogicalResult ProgramCapabilityAttr::verify(
-    const function_ref<InFlightDiagnostic()> emitError, const StringAttr id,
-    const uint64_t /*value*/,
-    const ArrayRef<ProgramConstraintAttr> constraints) {
-  if (id.getValue().empty()) {
-    return emitError() << "program capability ID must not be empty";
-  }
-  if (id.getValue().contains('\0')) {
-    return emitError()
-           << "program capability ID must not contain a null character";
-  }
-
-  llvm::SmallDenseSet<StringRef> seen;
-  seen.reserve(constraints.size());
-  for (const ProgramConstraintAttr constraint : constraints) {
-    if (!seen.insert(constraint.getId().getValue()).second) {
-      return emitError() << "program capability contains duplicate constraint '"
-                         << constraint.getId().getValue() << "'";
+  SmallVector<Attribute> retained;
+  for (auto view : views.getAsRange<RegisterViewAttr>()) {
+    auto slots = llvm::map_to_vector(view.getSlots(), newIndex);
+    if (!llvm::is_contained(slots, -1)) {
+      retained.push_back(
+          RegisterViewAttr::get(allocation->getContext(), view.getName(), slots,
+                                view.getPositions(), view.getWidth()));
     }
   }
-  return success();
+  if (retained.empty()) {
+    allocation->removeAttr(key);
+  } else if (!llvm::equal(retained, views)) {
+    allocation->setAttr(key,
+                        ArrayAttr::get(allocation->getContext(), retained));
+  }
 }
 
-LogicalResult
-PayloadSpecAttr::verify(const function_ref<InFlightDiagnostic()> emitError,
-                        const PayloadFormatAttr /*format*/,
-                        const ArrayRef<ProgramCapabilityAttr> capabilities,
-                        const bool /*optionalCapabilitiesKnown*/) {
-  llvm::SmallDenseSet<std::pair<StringRef, uint64_t>> seen;
-  seen.reserve(capabilities.size());
-  for (const ProgramCapabilityAttr capability : capabilities) {
-    const auto key =
-        std::pair(capability.getId().getValue(), capability.getValue());
-    if (!seen.insert(key).second) {
-      return emitError()
-             << "payload specification contains duplicate capability '"
-             << capability.getId().getValue() << "' with value "
-             << capability.getValue();
-    }
+void mlir::mqt::detail::compactRegister(Operation* source,
+                                        Operation* allocation,
+                                        RegisterSlots& slots) {
+  auto live = llvm::to_vector(slots.keys());
+  llvm::sort(live);
+  for (auto [index, slot] : llvm::enumerate(live)) {
+    slots[slot] = static_cast<int64_t>(index);
   }
-  return success();
+
+  allocation->setDiscardableAttrs(source->getDiscardableAttrDictionary());
+  remapRegisterViews(allocation,
+                     [&](int64_t slot) { return slots.lookup_or(slot, -1); });
+  if (auto indices =
+          source->getAttrOfType<DenseI64ArrayAttr>(kSourceQubitIndicesAttr)) {
+    for (auto& slot : live) {
+      slot = indices[slot];
+    }
+    allocation->setAttr(kSourceQubitIndicesAttr,
+                        DenseI64ArrayAttr::get(allocation->getContext(), live));
+  }
+}
+
+bool mlir::mqt::usesVirtualCZ(ModuleOp moduleOp) {
+  auto env = moduleOp->getAttrOfType<TargetEnvAttr>(TargetEnvAttr::name);
+  return env && env.getRoutingTarget() &&
+         llvm::any_of(env.getCompilationTarget().getOperations(), [](auto op) {
+           auto name =
+               op.getCanonicalName() ? op.getCanonicalName() : op.getName();
+           return name.getValue().trim().equals_insensitive("move");
+         });
 }

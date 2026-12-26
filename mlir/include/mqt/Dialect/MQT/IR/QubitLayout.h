@@ -15,6 +15,7 @@
 #include "mlir/IR/Diagnostics.h"
 #include "mlir/Support/LogicalResult.h"
 
+#include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/StringRef.h"
 
@@ -27,28 +28,44 @@ namespace mlir::mqt {
 /// Module attribute that holds the QubitLayout.
 inline constexpr llvm::StringLiteral kLayoutAttr = "mqt.layout";
 
-/// Number of input slots being tracked until placement publishes the layout.
+/// Number of circuit slots being tracked until placement publishes the layout.
 inline constexpr llvm::StringLiteral kSourceQubitCountAttr =
     "mqt.source_qubit_count";
 
-/// Input slot IDs retained through tensor shrinking and consumed by placement.
+/// Circuit slot IDs retained through tensor shrinking and consumed by
+/// placement.
 inline constexpr llvm::StringLiteral kSourceQubitIndicesAttr =
     "mqt.source_qubit_indices";
 
 /// Layout metadata; see the MQT dialect reference for the schema.
 ///
-/// initial maps program qubits to device positions. routing maps those
-/// positions to final device positions. Thus routing[initial[i]] is the final
-/// position of program qubit i when routing is present; otherwise use
-/// initial[i]. sites maps a device position to a target site ID when present.
-/// inputCount excludes workspace qubits. These maps do not describe classical
-/// result order.
+/// initial maps program qubits followed by ancillas to device positions.
+/// routing maps these positions to final device positions. Program qubit i
+/// ends at routing[initial[i]] if routing is present and at initial[i]
+/// otherwise. sites maps a device position to a target site ID when present.
+/// inputCount excludes ancillas. These maps do not specify classical bit order.
 struct QubitLayout {
   std::vector<int64_t> initial;
   std::optional<std::vector<int64_t>> routing;
   int64_t inputCount = 0;
   /// Target site IDs in position order; absent for circuit-wire ordering.
   std::optional<std::vector<int64_t>> sites;
+
+  /// Embed this layout into the given positions, filling -1 slots in order.
+  /// The placement must cover the existing wires without duplicate positions.
+  [[nodiscard]] LogicalResult place(std::vector<int64_t> positions);
+
+  /// Apply a separate position permutation after the current routing.
+  template <typename Index>
+  void composeRouting(llvm::ArrayRef<Index> permutation) {
+    if (!routing) {
+      routing.emplace(permutation.begin(), permutation.end());
+      return;
+    }
+    for (auto& site : *routing) {
+      site = permutation[site];
+    }
+  }
 
   [[nodiscard]] DictionaryAttr toAttr(MLIRContext* context) const;
   [[nodiscard]] static FailureOr<QubitLayout>

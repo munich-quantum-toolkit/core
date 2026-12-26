@@ -74,10 +74,7 @@ def test_write_vendor_tree_reuses_only_exact_generated_content(
     root = tmp_path / "repository"
     vendor_root = root / "vendor" / "qiskit-c-api"
     vendor_root.mkdir(parents=True)
-    implementation = root / "QiskitAdapter.h"
-    implementation.write_text("QkThing qk_thing\n")
     monkeypatch.setattr(adopt, "VENDOR_ROOT", vendor_root)
-    monkeypatch.setattr(adopt, "TRANSLATION_IMPLEMENTATION", implementation)
 
     wheel = tmp_path / "qiskit.whl"
     headers = {
@@ -116,8 +113,6 @@ def test_write_vendor_tree_reuses_only_exact_generated_content(
         adopt.write_vendor_tree("2.6.0", wheel, artifact)
 
     (target / "LICENSE").write_bytes(b"Apache-2.0\n")
-    (target / "API_SURFACE.json").write_text("{}\n")
-    assert adopt.write_vendor_tree("2.6.0", wheel, equivalent_artifact) == target
 
     headers[f"{prefix}qiskit/version.h"] = '#define QISKIT_VERSION "2.5.0"\n'
     with zipfile.ZipFile(wheel, "w") as archive:
@@ -125,40 +120,6 @@ def test_write_vendor_tree_reuses_only_exact_generated_content(
             archive.writestr(name, contents)
     with pytest.raises(RuntimeError, match="do not embed the requested Qiskit version"):
         adopt.write_vendor_tree("2.6.0", wheel, artifact)
-
-
-def test_function_declarations_ignore_preprocessor_directives(adopt: ModuleType) -> None:
-    """Keep API declarations free of include guards and macro branches."""
-    declarations = adopt.function_declarations(
-        """#ifndef QISKIT_FUNCS_H
-#define QISKIT_FUNCS_H
-#if defined(_WIN32)
-extern "C" {
-QkThing qk_thing(void);
-}
-#endif
-#endif
-"""
-    )
-
-    assert declarations == {"qk_thing": "QkThing qk_thing(void);"}
-
-
-def test_function_declarations_record_definitions_as_signatures(adopt: ModuleType) -> None:
-    """Stop at the opening brace of a header-defined function."""
-    declarations = adopt.function_declarations(
-        """extern "C" {
-static int qk_import(
-    void
-) {
-  QkThing *thing = qk_thing();
-  return thing == 0;
-}
-}
-"""
-    )
-
-    assert declarations["qk_import"] == "static int qk_import(void);"
 
 
 def test_download_wheel_rejects_http_before_network_access(
@@ -276,53 +237,6 @@ def test_restartable_worktree_rejects_unrelated_changes(
     (root / "unrelated.txt").write_text("user change\n")
     with pytest.raises(RuntimeError, match="unrelated worktree changes"):
         adopt.require_restartable_worktree(git, version)
-
-
-@pytest.mark.parametrize("default_encoding", ["utf-8", "cp1252"])
-def test_raw_capsule_access_is_reviewed(
-    adopt: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, default_encoding: str
-) -> None:
-    """Resolve raw table accesses and fail closed if a new header moves them."""
-    original_read = Path.read_text
-
-    def read_text(
-        path: Path, encoding: str | None = None, errors: str | None = None, newline: str | None = None
-    ) -> str:
-        return original_read(path, encoding=encoding or default_encoding, errors=errors, newline=newline)
-
-    monkeypatch.setattr(Path, "read_text", read_text)
-    implementation = tmp_path / "translation.cpp"
-    implementation.write_text("_Qk_API_Circuit[38]\n")
-    monkeypatch.setattr(adopt, "TRANSLATION_IMPLEMENTATION", implementation)
-    include = SCRIPT.parents[1] / "vendor/qiskit-c-api/2.5.0/include"
-    surface = adopt.api_surface(include)
-    assert surface["functions"]["qk_circuit_parameterized_gate"]["capsule"]["slot"] == 38
-    implementation.write_text("qk_circuit_unitary\n")
-    matrix_surface = adopt.api_surface(include)
-    assert "QkComplex64" in matrix_surface["types"]
-    assert "double re" in matrix_surface["types"]["QkComplex64"]
-    implementation.write_text("_Qk_API_Circuit[999]\n")
-    with pytest.raises(RuntimeError, match="unresolved raw capsule access"):
-        adopt.api_surface(include)
-
-
-def test_registered_minor_test_selection(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A newly registered minor executes the same shipping translation suite."""
-    original_read = Path.read_text
-
-    def read_text(
-        path: Path, encoding: str | None = None, errors: str | None = None, newline: str | None = None
-    ) -> str:
-        if path.name == "SupportedVersions.inc":
-            return 'MQT_QISKIT_VERSION(6, 0, 2.6.0, ">=2.6.0,<3.0.0")\n'
-        return original_read(path, encoding=encoding, errors=errors, newline=newline)
-
-    monkeypatch.setattr(Path, "read_text", read_text)
-    assert supports_qiskit_translation("2.6.0")
-    assert not supports_qiskit_translation("2.5.2")
-    assert not supports_qiskit_translation("2.6.0rc1")
-    assert supports_qiskit_translation("2.7.0.dev0")
-    assert not supports_qiskit_translation("3.0.0.dev0")
 
 
 def test_shipping_adapter_test_selection() -> None:

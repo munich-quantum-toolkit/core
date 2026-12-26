@@ -47,9 +47,9 @@ constexpr std::array<std::string_view, 15> ROTATIONS{
 } // namespace
 
 static Value distillMagicStates(qc::QCProgramBuilder& builder,
-                                ValueRange workspace,
+                                ValueRange registerQubits,
                                 func::FuncOp precedingLevel) {
-  auto qubits = workspace.take_front(5);
+  auto qubits = registerQubits.take_front(5);
   for (auto qubit : qubits) {
     builder.reset(qubit);
     builder.h(qubit);
@@ -74,11 +74,10 @@ static Value distillMagicStates(qc::QCProgramBuilder& builder,
     if (!precedingLevel) {
       builder.t(parityQubit);
     } else {
-      auto resourceWorkspace = workspace.drop_front(5);
-      auto childRejected =
-          builder.call(precedingLevel, resourceWorkspace).front();
+      auto resourceQubits = registerQubits.drop_front(5);
+      auto childRejected = builder.call(precedingLevel, resourceQubits).front();
       rejected = arith::OrIOp::create(builder, rejected, childRejected);
-      auto resource = resourceWorkspace.front();
+      auto resource = resourceQubits.front();
       builder.cx(parityQubit, resource);
       auto outcome = builder.measure(resource);
       // The resource is T†|+⟩, so outcome 0 needs S to turn T† into T;
@@ -100,11 +99,10 @@ SmallVector<Value>
 magicStateDistillation(qc::QCProgramBuilder& builder,
                        const MagicStateDistillation& benchmark) {
   const auto levels = benchmark.options().levels;
-  // The workspace is materialized as one SSA value per qubit.
+  // Each level needs five qubit SSA values.
   if (levels > SmallVector<Value>().max_size() / 5) {
-    emitError(
-        builder.getLoc(),
-        "distillation workspace exceeds the maximum number of qubit values");
+    emitError(builder.getLoc(),
+              "distillation exceeds the maximum number of qubit values");
     return {};
   }
   auto data =
@@ -115,8 +113,8 @@ magicStateDistillation(qc::QCProgramBuilder& builder,
     block = builder.createFunction(
         "distill_15_to_1_level_" + std::to_string(level),
         SmallVector<Type>(5 * level, qc::QubitType::get(builder.getContext())),
-        [&](ValueRange workspace) -> SmallVector<Value> {
-          return {distillMagicStates(builder, workspace, block)};
+        [&](ValueRange registerQubits) -> SmallVector<Value> {
+          return {distillMagicStates(builder, registerQubits, block)};
         });
   }
   auto rejected = builder.call(block, data.qubits).front();

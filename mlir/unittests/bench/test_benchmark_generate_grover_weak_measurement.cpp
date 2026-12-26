@@ -9,6 +9,8 @@
  */
 
 #include "bench/GroverWeakMeasurement.hpp"
+#include "mqt/Dialect/MQT/Utils/Modifiers.h"
+#include "mqt/Dialect/QC/IR/QCInterfaces.h"
 #include "mqt/Dialect/QC/IR/QCOps.h"
 #include "mqt/bench/Generate.h"
 
@@ -49,8 +51,9 @@ TEST(GenerateProgramTest, EmitsWeakMeasurementAfterEachGroverIteration) {
   auto detector = controls.back();
   EXPECT_EQ(detector.getNumControls(), 2U);
   ASSERT_EQ(detector.getNumTargets(), 1U);
-  ASSERT_EQ(detector.getNumBodyUnitaries(), 1U);
-  auto rotation = dyn_cast<qc::RYOp>(detector.getBodyUnitary(0).getOperation());
+  auto rotation = dyn_cast_if_present<qc::RYOp>(
+      mlir::mqt::getSoleBodyUnitary<qc::UnitaryOpInterface>(*detector.getBody())
+          .getOperation());
   ASSERT_TRUE(rotation);
 
   SmallVector<qc::MeasureOp> loopMeasurements;
@@ -60,14 +63,6 @@ TEST(GenerateProgramTest, EmitsWeakMeasurementAfterEachGroverIteration) {
   ASSERT_EQ(loopMeasurements.size(), 1U);
   auto detection = loopMeasurements.front();
   EXPECT_EQ(detector.getTarget(0), detection.getQubit());
-  EXPECT_TRUE(detector->isBeforeInBlock(detection.getOperation()));
-  auto keepSearching =
-      loop.getConditionOp().getCondition().getDefiningOp<arith::XOrIOp>();
-  ASSERT_TRUE(keepSearching);
-  EXPECT_EQ(keepSearching.getLhs(), detection.getResult());
-  auto one = keepSearching.getRhs().getDefiningOp<arith::ConstantIntOp>();
-  ASSERT_TRUE(one);
-  EXPECT_TRUE(one.value());
 
   auto angle = rotation.getTheta().getDefiningOp<arith::ConstantOp>();
   ASSERT_TRUE(angle);

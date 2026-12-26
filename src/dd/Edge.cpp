@@ -10,29 +10,26 @@
 
 #include "dd/Edge.hpp"
 
+#include "dd/CachedEdge.hpp"
 #include "dd/Complex.hpp"
 #include "dd/ComplexNumbers.hpp"
 #include "dd/DDDefinitions.hpp"
-#include "dd/MemoryManager.hpp"
 #include "dd/Node.hpp"
-#include "dd/RealNumber.hpp"
 
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/Error.h"
-#include "llvm/Support/Format.h"
 #include "llvm/Support/raw_ostream.h"
 
-#include <algorithm>
 #include <array>
+#include <bit>
 #include <cassert>
 #include <cmath>
 #include <complex>
 #include <cstddef>
 #include <functional>
 #include <limits>
-#include <optional>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -45,10 +42,11 @@ using llvm::Expected;
 namespace dd {
 namespace {
 
-void traverseVectorImpl(
-    const vEdge& edge, const std::complex<fp>& amp, const size_t i,
-    llvm::function_ref<void(size_t, const std::complex<fp>&)> f,
-    const fp threshold) {
+constexpr auto MAX_DENSE_QUBITS =
+    static_cast<size_t>(std::bit_width(CVec{}.max_size()) - 1);
+
+void traverseVectorImpl(const vEdge& edge, const std::complex<fp>& amp,
+                        const size_t i, auto f, const fp threshold) {
   const auto c = amp * static_cast<std::complex<fp>>(edge.w);
 
   if (threshold > 0. && std::abs(c) < threshold) {
@@ -70,9 +68,8 @@ void traverseVectorImpl(
 }
 
 void traverseMatrixImpl(const mEdge& edge, const std::complex<fp>& amp,
-                        const size_t i, const size_t j,
-                        const MatrixEntryFunc& f, const size_t level,
-                        const fp threshold) {
+                        const size_t i, const size_t j, auto f,
+                        const size_t level, const fp threshold) {
   const auto c = amp * static_cast<std::complex<fp>>(edge.w);
 
   if (c == 0. || (threshold > 0. && std::abs(c) < threshold)) {
@@ -107,6 +104,35 @@ void traverseMatrixImpl(const mEdge& edge, const std::complex<fp>& amp,
   }
 }
 
+/// Multiply the weights along one path from the root down to the terminal.
+///
+/// @p successor selects a child at each level. Skipped levels represent
+/// identity wires for matrices and zero bits for vectors.
+template <class Node, class Successor>
+std::complex<fp> valueAlongPath(const Edge<Node>& edge, const size_t numQubits,
+                                const Successor& successor) {
+  auto current = edge;
+  auto amplitude = static_cast<std::complex<fp>>(current.w);
+  for (auto level = numQubits; level > 0; --level) {
+    const auto q = level - 1;
+    const size_t index = successor(q);
+    if (current.isTerminal() || current.p->v != q) {
+      if (current.isZeroTerminal() || index == 1U || index == 2U) {
+        return 0.;
+      }
+      continue;
+    }
+    current = current.p->e[index];
+    amplitude *= static_cast<std::complex<fp>>(current.w);
+  }
+  return amplitude;
+}
+
+/// Read bit @p q of an index; indices have no bits beyond their width.
+size_t indexBit(const size_t index, const size_t q) {
+  return q < std::numeric_limits<size_t>::digits ? (index >> q) & 1U : 0U;
+}
+
 } // namespace
 
 //-----------------------------------------------------------------------------
@@ -139,33 +165,9 @@ Edge<Node>::getValueByPath(const std::size_t numQubits,
     return createStringError(std::make_error_code(std::errc::invalid_argument),
                              "Decision path contains an invalid digit.");
   }
-  auto c = static_cast<std::complex<fp>>(w);
-  if constexpr (IsVector<Node>) {
-    if (isTerminal()) {
-      return c;
-    }
-  }
-
-  auto r = *this;
-  auto level = numQubits;
-  while (level > 0U) {
-    const auto tmp = static_cast<std::size_t>(decisions.at(level - 1U) - '0');
-
-    // node is not at the expected level (skipped node)
-    if (r.isTerminal() || r.p->v != level - 1U) {
-      if (r.isZeroTerminal() || tmp == 1U || tmp == 2U) {
-        return std::complex<fp>{0.};
-      }
-      --level;
-      continue;
-    }
-
-    // node is at the expected level
-    r = r.p->e[tmp];
-    c *= static_cast<std::complex<fp>>(r.w);
-    --level;
-  }
-  return c;
+  return valueAlongPath(*this, numQubits, [&path](const size_t q) {
+    return static_cast<size_t>(path[q] - '0');
+  });
 }
 
 template <class Node> std::size_t Edge<Node>::size() const {
@@ -199,118 +201,33 @@ template <class Node> void Edge<Node>::mark() const noexcept {
   }
 }
 
-template <class Node> void Edge<Node>::unmark() const noexcept {
-  w.unmark();
-  if (isTerminal() || !p->isMarked()) {
-    return;
-  }
-  p->unmark();
-  for (const Edge<Node>& e : p->e) {
-    e.unmark();
-  }
-}
-
 //-----------------------------------------------------------------------------
 //                      \n Methods for vector DDs \n
 //-----------------------------------------------------------------------------
 
-Edge<vNode> normalize(vNode* p, const std::array<Edge<vNode>, RADIX>& e,
-                      MemoryManager& mm, ComplexNumbers& cn) {
-  assert(p != nullptr && "Node pointer passed to normalize is null.");
-  const auto zero = std::array{e[0].w.exactlyZero(), e[1].w.exactlyZero()};
-
-  if (zero[0]) {
-    if (zero[1]) {
-      mm.returnEntry(*p);
-      return vEdge::zero();
-    }
-    p->e = e;
-    vEdge r{.p = p, .w = e[1].w};
-    p->e[1].w = Complex::one();
-    return r;
-  }
-
-  p->e = e;
-  if (zero[1]) {
-    vEdge r{.p = p, .w = e[0].w};
-    p->e[0].w = Complex::one();
-    return r;
-  }
-
-  const auto weights = std::array{
-      static_cast<ComplexValue>(e[0].w),
-      static_cast<ComplexValue>(e[1].w),
-  };
-
-  const auto mag2 = std::array{weights[0].mag2(), weights[1].mag2()};
-
-  // Keep the dominant phase independent of the incoming scale.
-  const auto argMax =
-      mag2[1] - mag2[0] > RealNumber::eps * std::max(mag2[0], mag2[1]) ? 1U
-                                                                       : 0U;
-  const auto& maxMag2 = mag2[argMax];
-
-  const auto argMin = 1U - argMax;
-  const auto& minMag2 = mag2[argMin];
-
-  const auto norm = std::sqrt(maxMag2 + minMag2);
-  const auto maxMag = std::sqrt(maxMag2);
-  const auto maxWeight = maxMag / norm;
-  p->e[argMax].w = cn.lookup(maxWeight);
-  // Preserve the dominant coefficient after interning its normalized weight.
-  const auto topWeight = weights[argMax] / RealNumber::val(p->e[argMax].w.r);
-  assert(!p->e[argMax].w.exactlyZero() &&
-         "Max edge weight should not be zero.");
-
-  vEdge r = {.p = p, .w = cn.lookup(topWeight)};
-  assert(!r.w.exactlyZero() && "Top edge weight should not be zero.");
-
-  // Lookup can round the top weight; normalize against the stored value.
-  const auto minWeight = weights[argMin] / r.w;
-  auto& min = p->e[argMin];
-  min.w = cn.lookup(minWeight);
-  if (min.w.exactlyZero()) {
-    assert(p->e[argMax].w.exactlyOne() &&
-           "Edge weight should be one when minWeight is zero.");
-    min.p = vNode::getTerminal();
-  }
-
-  return r;
-}
-
 Expected<std::complex<fp>> getValueByIndex(const vEdge& edge, const size_t i) {
-  const auto numQubits =
-      edge.isTerminal() ? 0U : static_cast<size_t>(edge.p->v) + 1U;
+  const auto numQubits = edge.minWidth();
   if (numQubits < std::numeric_limits<size_t>::digits &&
       (i >> numQubits) != 0U) {
     return createStringError(
         std::make_error_code(std::errc::result_out_of_range),
         "Vector index is out of range.");
   }
-  auto current = edge;
-  auto amplitude = static_cast<std::complex<fp>>(current.w);
-  while (!current.isTerminal()) {
-    const auto q = current.p->v;
-    const auto bit =
-        q < std::numeric_limits<size_t>::digits ? (i >> q) & 1U : 0U;
-    current = current.p->e[bit];
-    amplitude *= static_cast<std::complex<fp>>(current.w);
-  }
-  return amplitude;
+  return valueAlongPath(edge, numQubits,
+                        [i](const size_t q) { return indexBit(i, q); });
 }
 
 Expected<CVec> getVector(const vEdge& edge, const fp threshold) {
   if (edge.isTerminal()) {
     return CVec{static_cast<std::complex<fp>>(edge.w)};
   }
-  if (edge.p->v >= std::numeric_limits<size_t>::digits - 1U) {
+  if (edge.minWidth() > MAX_DENSE_QUBITS) {
     return createStringError(
-        std::make_error_code(std::errc::result_out_of_range),
-        "Vector dimension does not fit in size_t.");
+        std::make_error_code(std::errc::not_enough_memory),
+        "dense statevector dimensions exceed addressable memory");
   }
 
-  const size_t dim = size_t{1} << (edge.p->v + 1U);
-  auto vec = CVec(dim, 0.);
+  CVec vec(size_t{1} << edge.minWidth());
   traverseVectorImpl(
       edge, 1., 0,
       [&vec](const size_t i, const std::complex<fp>& c) { vec.at(i) = c; },
@@ -318,23 +235,7 @@ Expected<CVec> getVector(const vEdge& edge, const fp threshold) {
   return vec;
 }
 
-Expected<SparseCVec> getSparseVector(const vEdge& edge, const fp threshold) {
-  if (edge.isTerminal()) {
-    return SparseCVec{{0, static_cast<std::complex<fp>>(edge.w)}};
-  }
-
-  auto vec = SparseCVec{};
-  if (auto error = traverseVector(
-          edge,
-          [&vec](const size_t i, const std::complex<fp>& c) { vec[i] = c; },
-          threshold)) {
-    return error;
-  }
-  return vec;
-}
-
-Error traverseVector(const vEdge& edge, const AmplitudeFunc& f,
-                     const fp threshold) {
+Error traverseVector(const vEdge& edge, AmplitudeFunc f, const fp threshold) {
   if (!edge.isTerminal() && edge.p->v >= std::numeric_limits<size_t>::digits) {
     return createStringError(
         std::make_error_code(std::errc::result_out_of_range),
@@ -344,147 +245,19 @@ Error traverseVector(const vEdge& edge, const AmplitudeFunc& f,
   return Error::success();
 }
 
-Error printVector(const vEdge& edge) {
-  if (!edge.isTerminal() &&
-      edge.p->v >= std::numeric_limits<size_t>::digits - 1U) {
-    return createStringError(
-        std::make_error_code(std::errc::result_out_of_range),
-        "Vector dimension does not fit in size_t.");
-  }
-  auto& output = llvm::outs();
-
-  if (edge.isTerminal()) {
-    output << "0: "
-           << llvm::format("(%.3g,%.3g)", RealNumber::val(edge.w.r),
-                           RealNumber::val(edge.w.i))
-           << "\n";
-    output.flush();
-    return Error::success();
-  }
-  const size_t element = size_t{1} << (edge.p->v + 1U);
-  for (size_t i = 0; i < element; ++i) {
-    const auto amplitude = llvm::cantFail(getValueByIndex(edge, i));
-    const auto n = static_cast<size_t>(edge.p->v) + 1U;
-    for (auto j = n; j > 0; --j) {
-      output << ((i >> (j - 1)) & 1ULL);
-    }
-    output << ": "
-           << llvm::format("(%.3g,%.3g)", amplitude.real(), amplitude.imag())
-           << "\n";
-  }
-  output.flush();
-  return Error::success();
-}
-
-Error addToVector(const vEdge& edge, CVec& amplitudes) {
-  if (edge.isTerminal()) {
-    if (amplitudes.empty()) {
-      return createStringError(
-          std::make_error_code(std::errc::result_out_of_range),
-          "Destination vector is too small.");
-    }
-    amplitudes[0] += static_cast<std::complex<fp>>(edge.w);
-    return Error::success();
-  }
-  if (edge.p->v >= std::numeric_limits<size_t>::digits - 1U) {
-    return createStringError(
-        std::make_error_code(std::errc::result_out_of_range),
-        "Vector dimension does not fit in size_t.");
-  }
-  if (amplitudes.size() < (size_t{1} << (edge.p->v + 1U))) {
-    return createStringError(
-        std::make_error_code(std::errc::result_out_of_range),
-        "Destination vector is too small.");
-  }
-
-  traverseVectorImpl(
-      edge, 1., 0,
-      [&amplitudes](const size_t i, const std::complex<fp>& c) {
-        amplitudes[i] += c;
-      },
-      0.);
-  return Error::success();
-}
-
 //-----------------------------------------------------------------------------
 //                      \n Methods for matrix DDs \n
 //-----------------------------------------------------------------------------
-Edge<mNode> normalize(mNode* p, const std::array<Edge<mNode>, NEDGE>& e,
-                      MemoryManager& mm, ComplexNumbers& cn) {
-  assert(p != nullptr && "Node pointer passed to normalize is null.");
-  const auto zero = std::array{
-      e[0].w.exactlyZero(),
-      e[1].w.exactlyZero(),
-      e[2].w.exactlyZero(),
-      e[3].w.exactlyZero(),
-  };
-
-  if (std::ranges::all_of(zero, [](auto b) { return b; })) {
-    mm.returnEntry(*p);
-    return mEdge::zero();
+bool isIdentity(const mCachedEdge& edge, bool upToGlobalPhase) {
+  if (!edge.isTerminal() || edge.w.exactlyZero()) {
+    return false;
   }
+  return upToGlobalPhase ? ComplexNumbers::approximatelyEquals(edge.w.mag(), 1.)
+                         : edge.w.exactlyOne();
+}
 
-  auto weights = std::array{
-      static_cast<ComplexValue>(e[0].w),
-      static_cast<ComplexValue>(e[1].w),
-      static_cast<ComplexValue>(e[2].w),
-      static_cast<ComplexValue>(e[3].w),
-  };
-
-  // The incoming scale does not affect normalized coefficients. Remove it
-  // before squared magnitudes and complex division can overflow or underflow.
-  fp maxComponent = 0.;
-  for (const auto& w : weights) {
-    maxComponent = std::max({maxComponent, std::abs(w.r), std::abs(w.i)});
-  }
-  if (maxComponent < 1. || maxComponent >= 2.) {
-    const auto scale = std::scalbn(1., std::ilogb(maxComponent));
-    for (auto& w : weights) {
-      w = w / scale;
-    }
-  }
-
-  std::optional<size_t> argMax = std::nullopt;
-  fp maxMag2 = 0.;
-  auto maxVal = Complex::one();
-  // determine max amplitude
-  for (auto i = 0U; i < NEDGE; ++i) {
-    if (zero[i]) {
-      p->e[i] = mEdge::zero();
-      continue;
-    }
-    const auto& w = weights[i];
-    if (!argMax.has_value()) {
-      argMax = i;
-      maxMag2 = w.mag2();
-      maxVal = e[i].w;
-    } else {
-      if (const auto mag2 = w.mag2();
-          mag2 - maxMag2 > RealNumber::eps * std::max(mag2, maxMag2)) {
-        argMax = i;
-        maxMag2 = mag2;
-        maxVal = e[i].w;
-      }
-    }
-  }
-  assert(argMax.has_value() && "argMax should have been set by now");
-
-  const auto argMaxValue = *argMax;
-  const auto argMaxWeight = weights[argMaxValue];
-  for (auto i = 0U; i < NEDGE; ++i) {
-    if (zero[i]) {
-      continue;
-    }
-    if (i == argMaxValue) {
-      p->e[i] = {.p = e[i].p, .w = Complex::one()};
-      continue;
-    }
-    p->e[i] = {.p = e[i].p, .w = cn.lookup(weights[i] / argMaxWeight)};
-    if (p->e[i].w.exactlyZero()) {
-      p->e[i].p = mNode::getTerminal();
-    }
-  }
-  return mEdge{.p = p, .w = maxVal};
+bool isIdentity(const mEdge& edge, bool upToGlobalPhase) {
+  return isIdentity(mCachedEdge{edge.p, edge.w}, upToGlobalPhase);
 }
 
 Expected<std::complex<fp>> getValueByIndex(const mEdge& edge,
@@ -499,126 +272,52 @@ Expected<std::complex<fp>> getValueByIndex(const mEdge& edge,
         std::make_error_code(std::errc::result_out_of_range),
         "Matrix index is out of range.");
   }
-  if (edge.isTerminal()) {
-    return i == j ? static_cast<std::complex<fp>>(edge.w) : 0.;
+  // The row and column must agree on every leading identity level.
+  const auto width = edge.minWidth();
+  if (width < std::numeric_limits<size_t>::digits &&
+      (i >> width) != (j >> width)) {
+    return 0.;
   }
-
-  auto current = edge;
-  auto amplitude = static_cast<std::complex<fp>>(current.w);
-  for (auto level = numQubits; level > 0; --level) {
-    const auto q = level - 1;
-    const auto rowBit =
-        q < std::numeric_limits<size_t>::digits ? (i >> q) & 1U : 0U;
-    const auto colBit =
-        q < std::numeric_limits<size_t>::digits ? (j >> q) & 1U : 0U;
-    if (current.isTerminal() || current.p->v != q) {
-      if (current.isZeroTerminal() || rowBit != colBit) {
-        return std::complex<fp>{0.};
-      }
-    } else {
-      current = current.p->e[(2 * rowBit) + colBit];
-      amplitude *= static_cast<std::complex<fp>>(current.w);
-    }
-  }
-  return amplitude;
+  return valueAlongPath(edge, width, [i, j](const size_t q) {
+    return (2 * indexBit(i, q)) + indexBit(j, q);
+  });
 }
 
-Expected<CMat> getMatrix(const mEdge& edge, const size_t numQubits,
-                         const fp threshold) {
+Expected<CVec> getMatrixEntries(const mEdge& edge, const size_t numQubits,
+                                const fp threshold) {
   if (auto error = edge.checkWidth(numQubits)) {
     return error;
   }
-  if (numQubits >= std::numeric_limits<size_t>::digits) {
+  if (numQubits > MAX_DENSE_QUBITS / 2) {
     return createStringError(
         std::make_error_code(std::errc::result_out_of_range),
-        "Matrix dimension does not fit in size_t.");
+        "dense unitary dimensions exceed addressable memory");
   }
   if (numQubits == 0U) {
-    return CMat{1, {static_cast<std::complex<fp>>(edge.w)}};
+    return CVec{static_cast<std::complex<fp>>(edge.w)};
   }
-
   const size_t dim = size_t{1} << numQubits;
-  auto mat = CMat(dim, CVec(dim, 0.));
-  if (auto error = traverseMatrix(
-          edge, 1, 0ULL, 0ULL,
-          [&mat](const size_t i, const size_t j, const std::complex<fp>& c) {
-            mat.at(i).at(j) = c;
-          },
-          numQubits, threshold)) {
-    return error;
-  }
+  CVec mat(dim * dim);
+  traverseMatrixImpl(
+      edge, 1., 0, 0,
+      [&mat, dim](size_t i, size_t j, const std::complex<fp>& c) {
+        mat[(i * dim) + j] = c;
+      },
+      numQubits, threshold);
   return mat;
 }
 
-Expected<SparseCMat> getSparseMatrix(const mEdge& edge, const size_t numQubits,
-                                     const fp threshold) {
-  if (auto error = edge.checkWidth(numQubits)) {
-    return error;
-  }
-  if (numQubits == 0U) {
-    return SparseCMat{{{0U, 0U}, static_cast<std::complex<fp>>(edge.w)}};
-  }
-
-  auto mat = SparseCMat{};
-  if (auto error = traverseMatrix(
-          edge, 1, 0ULL, 0ULL,
-          [&mat](const size_t i, const size_t j, const std::complex<fp>& c) {
-            mat[{i, j}] = c;
-          },
-          numQubits, threshold)) {
-    return error;
-  }
-
-  return mat;
-}
-
-Error printMatrix(const mEdge& edge, const size_t numQubits) {
-  if (auto error = edge.checkWidth(numQubits)) {
-    return error;
-  }
-  if (numQubits >= std::numeric_limits<size_t>::digits) {
-    return createStringError(
-        std::make_error_code(std::errc::result_out_of_range),
-        "Matrix dimension does not fit in size_t.");
-  }
-  auto& output = llvm::outs();
-
-  if (numQubits == 0U) {
-    output << llvm::format("(%.3g,%.3g)", RealNumber::val(edge.w.r),
-                           RealNumber::val(edge.w.i))
-           << "\n";
-    output.flush();
-    return Error::success();
-  }
-  const size_t element = size_t{1} << numQubits;
-  for (size_t i = 0; i < element; ++i) {
-    for (size_t j = 0; j < element; ++j) {
-      const auto amplitude =
-          llvm::cantFail(getValueByIndex(edge, numQubits, i, j));
-      output << llvm::format("(%.3g,%.3g)", amplitude.real(), amplitude.imag())
-             << " ";
-    }
-    output << "\n";
-  }
-  output.flush();
-  return Error::success();
-}
-
-Error traverseMatrix(const mEdge& edge, const std::complex<fp>& amp,
-                     const size_t i, const size_t j,
-                     // Keep one callback copy at the public traversal boundary.
-                     // NOLINTNEXTLINE(performance-unnecessary-value-param)
-                     MatrixEntryFunc f, const size_t level,
-                     const fp threshold) {
-  if (level > std::numeric_limits<size_t>::digits) {
+Error traverseMatrix(const mEdge& edge, const size_t numQubits,
+                     MatrixEntryFunc f, const fp threshold) {
+  if (numQubits > std::numeric_limits<size_t>::digits) {
     return createStringError(
         std::make_error_code(std::errc::result_out_of_range),
         "Matrix basis indices do not fit in size_t.");
   }
-  if (auto error = edge.checkWidth(level)) {
+  if (auto error = edge.checkWidth(numQubits)) {
     return error;
   }
-  traverseMatrixImpl(edge, amp, i, j, f, level, threshold);
+  traverseMatrixImpl(edge, 1., 0, 0, f, numQubits, threshold);
   return Error::success();
 }
 

@@ -17,18 +17,27 @@
 
 #include "llvm/Support/Error.h"
 
-#include <cstdint>
-
 namespace mlir {
+class AnalysisManager;
 class MLIRContext;
+class Pass;
 class ModuleOp;
 class OpPassManager;
 class PassManager;
 class TargetEnvironment;
+namespace func {
+class FuncOp;
+} // namespace func
 namespace mqt {
 class PayloadSpecAttr;
 } // namespace mqt
 } // namespace mlir
+
+/// Inline helpers whose signatures or bodies require legalization.
+[[nodiscard]] mlir::LogicalResult
+inlineHelpers(mlir::ModuleOp moduleOp, mlir::Pass& pass,
+              mlir::AnalysisManager analyses,
+              mlir::function_ref<bool(mlir::func::FuncOp)> needsInlining);
 
 /// Run a pass pipeline on valid IR and verify its output.
 ///
@@ -74,6 +83,12 @@ void registerMQTCompilerPasses();
 /// Populate the default QCO optimization pipeline.
 void populateDefaultQCOOptimizationPipeline(mlir::OpPassManager& pm);
 
+/// Preserve register helpers through QCO optimization for OpenQASM 3.
+void addOpenQASM3Inliner(mlir::OpPassManager& pm);
+
+/// Inline before QCO optimization and after conversion to QC for adaptive QIR.
+void addAdaptiveQIRInliner(mlir::OpPassManager& pm);
+
 /// Prepare QC functions, modifiers, and classical expressions for QIR.
 ///
 /// Base QIR uses payload legalization to expand static counted loops within
@@ -84,10 +99,6 @@ void populateQIRPreparationPipeline(mlir::OpPassManager& pm,
 
 /// Populate the qubit reuse pipeline including its preparation passes.
 void populateQubitReusePipeline(mlir::OpPassManager& pm);
-
-/// Populate the multi-controlled decomposition pass sequence.
-void populateDecomposeMultiControlledPipeline(mlir::OpPassManager& pm,
-                                              uint64_t minQubits);
 
 /// Parse a module-level MLIR textual pass pipeline into @p pm.
 ///
@@ -136,7 +147,7 @@ void populateJeffCleanupPipeline(mlir::OpPassManager& pm);
 /// Run the QC-oriented cleanup pipeline on a module.
 [[nodiscard]] mlir::LogicalResult runQCCleanupPipeline(mlir::ModuleOp moduleOp);
 
-/// Run the QCO-oriented cleanup pipeline on a module.
+/// Run QCO cleanup and verify linearity of the result.
 [[nodiscard]] mlir::LogicalResult
 runQCOCleanupPipeline(mlir::ModuleOp moduleOp);
 

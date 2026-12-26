@@ -51,8 +51,8 @@ class QAOA:
 
     For :math:`d` layers, the generated program takes two arrays of :math:`d`
     angles: ``gammas`` and ``betas``. Bind angles in radians with
-    :meth:`mqt.core.mlir.QCProgram.bind_parameters` before sampling or export.
-    Copy the program first to reuse it for other angles.
+    :meth:`mqt.core.mlir.QCProgram.bind_parameters` before sampling. Pass
+    ``copy=True`` to reuse the template for other angles.
 
     The benchmark does not run an optimizer. Evaluation measures cut quality,
     not agreement with an ideal output distribution.
@@ -87,11 +87,3 @@ class QAOA:
     @property
     def case_id(self) -> str:
         """The stable semantic case ID."""
-
-    @staticmethod
-    def from_instance_specification_json(json: str, *, source: str = "<instance-specification>") -> QAOA:
-        """Parse a strict benchmark instance specification."""
-
-    @staticmethod
-    def from_manifest_json(json: str, *, source: str = "<manifest>") -> QAOA:
-        """Parse a strict benchmark manifest."""

@@ -13,11 +13,13 @@
 #include "Readout.h"
 
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/iterator_range.h"
+#include "llvm/Support/Allocator.h"
 #include "llvm/Support/Error.h"
 
 #include <algorithm>
@@ -31,6 +33,11 @@
 
 namespace mlir {
 
+static bool isBinary(llvm::StringRef sample) {
+  return llvm::all_of(sample,
+                      [](char bit) { return bit == '0' || bit == '1'; });
+}
+
 bool ResultLayout::isIdentity() const noexcept {
   return bits.size() == rawWidth &&
          llvm::all_of(llvm::enumerate(bits), [](auto entry) {
@@ -40,8 +47,7 @@ bool ResultLayout::isIdentity() const noexcept {
 
 llvm::Expected<std::string>
 ResultLayout::decodeBits(llvm::StringRef raw, Endianness endianness) const {
-  if (raw.size() != rawWidth ||
-      raw.find_first_not_of("01") != llvm::StringRef::npos) {
+  if (raw.size() != rawWidth || !isBinary(raw)) {
     return llvm::createStringError(std::errc::invalid_argument,
                                    "raw sample has an invalid width or digit");
   }
@@ -66,8 +72,7 @@ static llvm::Error validateSample(llvm::StringRef bits,
   if (!width) {
     width = bits.size();
   }
-  if (bits.size() != *width ||
-      bits.find_first_not_of("01") != llvm::StringRef::npos) {
+  if (bits.size() != *width || !isBinary(bits)) {
     return llvm::createStringError("Invalid QDMI sample width or binary digit");
   }
   return llvm::Error::success();
@@ -147,17 +152,25 @@ decodeShots(std::vector<std::string> samples, std::optional<size_t> width,
     return llvm::createStringError(
         "Invalid QDMI SHOTS result: incorrect shot total");
   }
-  std::map<std::string, std::string> cache;
-  for (auto& bits : samples) {
-    auto found = cache.find(bits);
-    if (found == cache.end()) {
-      auto decoded = decodeSample(bits, width, layout, Endianness::MSB);
-      if (!decoded) {
-        return decoded.takeError();
+  llvm::BumpPtrAllocator keys;
+  llvm::SmallMapVector<llvm::StringRef, size_t, 8> first;
+  for (auto [i, bits] : llvm::enumerate(samples)) {
+    if (auto* const it = first.find(bits); it != first.end()) {
+      const auto& decoded = samples[it->second];
+      // Without a layout only removing register spaces can change a shot.
+      if (layout || bits.size() != decoded.size()) {
+        bits = decoded;
       }
-      found = cache.emplace(bits, std::move(*decoded)).first;
+      continue;
     }
-    bits = found->second;
+    // Keep the raw key when decoding replaces the first sample in place.
+    first.insert({llvm::StringRef(bits).copy(keys), i});
+    auto decoded =
+        decodeSample(std::move(bits), width, layout, Endianness::MSB);
+    if (!decoded) {
+      return decoded.takeError();
+    }
+    bits = std::move(*decoded);
   }
   return samples;
 }
@@ -180,18 +193,28 @@ decodePackedReadout(const llvm::iterator_range<llvm::SplittingIterator>& rows,
     result.order.reserve(shots);
   }
   llvm::DenseMap<llvm::StringRef, size_t> rawIndices;
-  llvm::StringMap<size_t> logicalIndices;
+  llvm::StringMap<size_t, llvm::BumpPtrAllocator> logicalIndices;
+  bool merge = layout.has_value();
   for (const auto bits : rows) {
-    auto [raw, inserted] = rawIndices.try_emplace(bits, 0);
+    auto [raw, inserted] = rawIndices.try_emplace(bits, result.outcomes.size());
     if (inserted) {
       auto decoded = mlir::decodeSample(bits.str(), width, layout, endianness);
       if (!decoded) {
         return decoded.takeError();
       }
-      const auto [logical, unique] =
-          logicalIndices.try_emplace(*decoded, result.outcomes.size());
-      raw->second = logical->second;
-      if (unique) {
+      // Projection and register spaces can merge distinct raw outcomes.
+      // Delay indexing until the first space when there is no projection.
+      if (!merge && decoded->size() != bits.size()) {
+        for (auto [i, outcome] : llvm::enumerate(result.outcomes)) {
+          logicalIndices.try_emplace(outcome.first, i);
+        }
+        merge = true;
+      }
+      if (merge) {
+        raw->second =
+            logicalIndices.try_emplace(*decoded, raw->second).first->second;
+      }
+      if (raw->second == result.outcomes.size()) {
         result.outcomes.emplace_back(std::move(*decoded), 0);
       }
     }

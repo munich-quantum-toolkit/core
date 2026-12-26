@@ -18,17 +18,26 @@
 #include "mqt/Dialect/QC/IR/QCOps.h"
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/Utils/LinearityUtils.h"
+#include "mqt/Dialect/QIR/Utils/QIRProfile.h"
 #include "mqt/Dialect/QTensor/IR/QTensorDialect.h"
+#include "mqt/Dialect/ZX/IR/ZXDialect.h"
 #include "mqt/Support/Passes.h"
 #include "mqt/Target/OpenQASM/TranslateOpenQASMToQC.h"
+#include "mqt/Target/QIR/TranslateQIRToQC.h"
 #include "mqt/Target/Quake/TranslateQuakeToQC.h"
 
 #include "Diagnostics.h"
+#include "ProgramAccess.h"
 
 #include "capnp/common.h"
+#include "capnp/message.h"
+#include "capnp/serialize.h"
+#include "jeff.capnp.h"
 #include "jeff/IR/JeffDialect.h"
 #include "jeff/Translation/Deserialize.hpp"
+#include "jeff/Translation/Serialize.hpp"
 #include "kj/array.h"
+#include "kj/exception.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Bufferization/IR/Bufferization.h"
@@ -41,10 +50,15 @@
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "mlir/IR/AsmState.h"
+#include "mlir/IR/Block.h"
+#include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/Diagnostics.h"
+#include "mlir/IR/Dialect.h"
 #include "mlir/IR/DialectRegistry.h"
 #include "mlir/IR/Location.h"
 #include "mlir/IR/OwningOpRef.h"
+#include "mlir/IR/TypeUtilities.h"
+#include "mlir/IR/Types.h"
 #include "mlir/IR/Verifier.h"
 #include "mlir/IR/Visitors.h"
 #include "mlir/Parser/Parser.h"
@@ -54,18 +68,21 @@
 #include "mlir/Target/LLVMIR/Dialect/Builtin/BuiltinToLLVMIRTranslation.h"
 #include "mlir/Target/LLVMIR/Dialect/LLVMIR/LLVMToLLVMIRTranslation.h"
 
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/StringSwitch.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/LogicalResult.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/Path.h"
+#include "llvm/Support/Program.h"
 #include "llvm/Support/SourceMgr.h"
 #include "llvm/Support/ThreadPool.h"
 #include "llvm/Support/raw_ostream.h"
 
 #include <cassert>
 #include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <filesystem>
 #include <memory>
@@ -74,7 +91,10 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <type_traits>
 #include <utility>
+#include <variant>
+#include <vector>
 
 using llvm::Error;
 using llvm::Expected;
@@ -91,11 +111,13 @@ static void ensureInlinerExtensions(MLIRContext* context) {
 std::shared_ptr<MLIRContext> createCompilerContext() {
   DialectRegistry registry;
   registry.insert<cbit::CBitDialect, mqt::MQTDialect, qc::QCDialect,
-                  qco::QCODialect, qtensor::QTensorDialect, arith::ArithDialect,
-                  cf::ControlFlowDialect, func::FuncDialect, math::MathDialect,
-                  scf::SCFDialect, memref::MemRefDialect, tensor::TensorDialect,
+                  qco::QCODialect, qtensor::QTensorDialect, zx::ZXDialect,
+                  arith::ArithDialect, cf::ControlFlowDialect,
+                  func::FuncDialect, math::MathDialect, scf::SCFDialect,
+                  memref::MemRefDialect, tensor::TensorDialect,
                   jeff::JeffDialect, bufferization::BufferizationDialect>();
   registerBuiltinDialectTranslation(registry);
+  registerTargetAttributeCache(registry);
 
   // Retained programs share workers instead of keeping one pool each.
   static llvm::DefaultThreadPool threadPool;
@@ -109,69 +131,18 @@ std::shared_ptr<MLIRContext> createCompilerContext() {
   return context;
 }
 
-// Typed program factories verify the parsed module.
+// Program construction verifies the module after parsing.
 [[nodiscard]] static ParserConfig parserConfig(MLIRContext* context) {
   return {context, /*verifyAfterParse=*/false};
 }
 
-[[nodiscard]] static FailureOr<OwningOpRef<ModuleOp>>
-parseMLIRString(MLIRContext* context, const StringRef source) {
-  auto mod = parseSourceString<ModuleOp>(source, parserConfig(context));
-  if (!mod) {
-    return emitError(UnknownLoc::get(context),
-                     "failed to parse MLIR source string");
-  }
-  return std::move(mod);
-}
+namespace {
+enum class ProgramDialect : uint8_t { QC, QCO, Infer };
+} // namespace
 
-[[nodiscard]] static LogicalResult
-openSourceMgr(const std::filesystem::path& path, MLIRContext* context,
-              llvm::SourceMgr& sourceMgr) {
-  std::string errorMessage;
-  auto file = openInputFile(path.string(), &errorMessage);
-  if (!file) {
-    return emitError(UnknownLoc::get(context))
-           << "failed to load file '" << path.string() << "': " << errorMessage;
-  }
-
-  sourceMgr.AddNewSourceBuffer(std::move(file), SMLoc());
-  return success();
-}
-
-[[nodiscard]] static FailureOr<OwningOpRef<ModuleOp>>
-parseMLIRFile(MLIRContext* context, const std::filesystem::path& path) {
-  llvm::SourceMgr sourceMgr;
-  if (failed(openSourceMgr(path, context, sourceMgr))) {
-    return failure();
-  }
-  auto mod = parseSourceFile<ModuleOp>(sourceMgr, parserConfig(context));
-  if (!mod) {
-    return emitError(UnknownLoc::get(context))
-           << "failed to parse MLIR file '" << path.string() << "'";
-  }
-  return std::move(mod);
-}
-
-bool containsProgramOperations(ModuleOp moduleOp,
-                               const ProgramDialect dialect) {
-  return moduleOp
-      ->walk([dialect](Operation* operation) {
-        const auto ns = operation->getName().getDialectNamespace();
-        const bool matches =
-            dialect == ProgramDialect::QC
-                ? ns == qc::QCDialect::getDialectNamespace()
-                : ns == qco::QCODialect::getDialectNamespace() ||
-                      ns == qtensor::QTensorDialect::getDialectNamespace();
-        return matches ? WalkResult::interrupt() : WalkResult::advance();
-      })
-      .wasInterrupted();
-}
-
-/// Check that @p moduleOp can become a program of @p dialect in @p context.
-///
-/// Verify the module and reject operations of the other dialect. QCO programs
-/// must also be linear. QC programs must use live references.
-[[nodiscard]] static LogicalResult
+/// Validate or infer the dialect from operations, SSA values and signatures.
+/// Purely classical inputs default to QC.
+[[nodiscard]] static FailureOr<ProgramDialect>
 verifyProgramModule(const std::shared_ptr<MLIRContext>& context,
                     ModuleOp moduleOp, const ProgramDialect dialect) {
   const StringRef name = dialect == ProgramDialect::QC ? "QC" : "QCO";
@@ -197,28 +168,78 @@ verifyProgramModule(const std::shared_ptr<MLIRContext>& context,
   if (!mqt::getEntryPoint(moduleOp)) {
     return moduleOp.emitError("expected an 'mqt.entry_point' function");
   }
-  if (dialect == ProgramDialect::QC) {
-    if (containsProgramOperations(moduleOp, ProgramDialect::QCO)) {
-      return moduleOp->emitError(
-          "QC programs must not contain QCO or QTensor operations");
+  bool needsQC = dialect == ProgramDialect::QC;
+  bool needsQCO = dialect == ProgramDialect::QCO;
+  // Consecutive gates commonly share a dialect and result type.
+  Dialect* lastDialect = nullptr;
+  Type lastType;
+  const auto checkType = [&](Type type) {
+    if (std::exchange(lastType, type) == type ||
+        isa<IntegerType, IndexType, FloatType>(type)) {
+      return;
     }
-    return qc::verifyQuantumReleaseOrder(moduleOp);
+    auto element = getElementTypeOrSelf(type);
+    needsQC |= isa<qc::QubitType>(element);
+    needsQCO |= isa<qco::QubitType>(element);
+  };
+  moduleOp.walk<WalkOrder::PreOrder>([&](Operation* op) {
+    if (auto* owner = op->getDialect();
+        !owner || std::exchange(lastDialect, owner) != owner) {
+      const auto ns = op->getName().getDialectNamespace();
+      needsQC |= ns == qc::QCDialect::getDialectNamespace();
+      needsQCO |= ns == qco::QCODialect::getDialectNamespace() ||
+                  ns == qtensor::QTensorDialect::getDialectNamespace();
+    }
+    for (auto result : op->getResults()) {
+      checkType(result.getType());
+    }
+    if (op->getNumRegions() != 0) {
+      for (auto& region : op->getRegions()) {
+        for (auto& block : region) {
+          llvm::for_each(block.getArgumentTypes(), checkType);
+        }
+      }
+      if (auto function = dyn_cast<func::FuncOp>(op)) {
+        if (function.isExternal()) {
+          llvm::for_each(function.getArgumentTypes(), checkType);
+        }
+        llvm::for_each(function.getResultTypes(), checkType);
+      }
+    }
+    return needsQC && needsQCO ? WalkResult::interrupt()
+                               : WalkResult::advance();
+  });
+  if (needsQC && needsQCO) {
+    return moduleOp.emitError(
+        dialect == ProgramDialect::QC
+            ? "QC programs must not contain QCO or QTensor operations or "
+              "!qco.qubit in SSA values or function signatures"
+            : "QCO programs must not contain QC operations or !qc.qubit in "
+              "SSA values or function signatures");
   }
-  if (containsProgramOperations(moduleOp, ProgramDialect::QC)) {
-    return moduleOp->emitError("QCO programs must not contain QC operations");
+  if (failed(needsQCO ? qco::verifyLinearity(moduleOp)
+                      : qc::verifyQuantumReleaseOrder(moduleOp))) {
+    return failure();
   }
-  return qco::verifyLinearity(moduleOp);
+  return needsQCO ? ProgramDialect::QCO : ProgramDialect::QC;
 }
 
-template <class ProgramType, class Parse>
-[[nodiscard]] static Expected<ProgramType> parseTypedProgram(Parse&& parse) {
+template <class ProgramType, class Source>
+[[nodiscard]] static Expected<ProgramType>
+parseTypedProgram(const Source& source) {
   auto context = createCompilerContext();
   CompilerDiagnostics diagnostics(context.get());
-  auto mod = std::forward<Parse>(parse)(context.get());
-  if (failed(mod)) {
+  auto config = parserConfig(context.get());
+  OwningOpRef<ModuleOp> mod;
+  if constexpr (std::is_same_v<Source, std::string_view>) {
+    mod = parseSourceString<ModuleOp>(source, config);
+  } else {
+    mod = parseSourceFile<ModuleOp>(source.string(), config);
+  }
+  if (!mod) {
     return diagnostics.takeError();
   }
-  auto program = ProgramType::fromModule(context, std::move(*mod));
+  auto program = ProgramType::fromModule(context, std::move(mod));
   if (failed(program)) {
     return diagnostics.takeError();
   }
@@ -248,12 +269,10 @@ bool Program::isValid() const noexcept {
   return static_cast<bool>(storage_.mod);
 }
 
-ModuleOp Program::mod() const {
+ModuleOp Program::module() const {
   assert(storage_.mod && "cannot use a consumed compiler program");
   return *storage_.mod;
 }
-
-ModuleOp Program::module() const { return mod(); }
 
 std::shared_ptr<MLIRContext> Program::context() const noexcept {
   return storage_.context;
@@ -262,12 +281,12 @@ std::shared_ptr<MLIRContext> Program::context() const noexcept {
 std::string Program::str() const {
   std::string result;
   llvm::raw_string_ostream stream(result);
-  mod().print(stream);
+  module().print(stream);
   return result;
 }
 
 Program::Storage Program::cloneStorage() const {
-  auto cloned = cast<ModuleOp>(mod()->clone());
+  auto cloned = cast<ModuleOp>(module()->clone());
   return {.context = storage_.context, .mod = OwningOpRef<ModuleOp>(cloned)};
 }
 
@@ -301,26 +320,12 @@ static Error writeTextProgram(StringRef source,
   return Error::success();
 }
 
-//===----------------------------------------------------------------------===//
-// OpenQASMProgram
-//===----------------------------------------------------------------------===//
-
-const std::string& OpenQASMProgram::source() const noexcept { return source_; }
-
-std::string OpenQASMProgram::intoSource() && { return std::move(source_); }
-
-const std::string& OpenQASMProgram::str() const noexcept { return source_; }
-
 Error OpenQASMProgram::write(const std::filesystem::path& path) const {
-  return writeTextProgram(source_, path, "OpenQASM");
+  return writeTextProgram(source, path, "OpenQASM");
 }
 
-//===----------------------------------------------------------------------===//
-// IQMJSONProgram
-//===----------------------------------------------------------------------===//
-
 Error IQMJSONProgram::write(const std::filesystem::path& path) const {
-  return writeTextProgram(source_, path, "IQM JSON");
+  return writeTextProgram(source, path, "IQM JSON");
 }
 
 //===----------------------------------------------------------------------===//
@@ -328,19 +333,16 @@ Error IQMJSONProgram::write(const std::filesystem::path& path) const {
 //===----------------------------------------------------------------------===//
 
 Expected<QCProgram> QCProgram::fromMLIRString(const std::string_view source) {
-  return parseTypedProgram<QCProgram>([source](MLIRContext* context) {
-    return parseMLIRString(context, source);
-  });
+  return parseTypedProgram<QCProgram>(source);
 }
 
 Expected<QCProgram> QCProgram::fromMLIRFile(const std::filesystem::path& path) {
-  return parseTypedProgram<QCProgram>(
-      [&path](MLIRContext* context) { return parseMLIRFile(context, path); });
+  return parseTypedProgram<QCProgram>(path);
 }
 
-Expected<QCProgram>
-QCProgram::fromQuakeString(std::string_view source,
-                           std::shared_ptr<MLIRContext> context) {
+static Expected<QCProgram>
+importQCSource(std::string_view source, InputFormat format,
+               std::shared_ptr<MLIRContext> context) {
   if (!context) {
     context = createCompilerContext();
   }
@@ -348,24 +350,21 @@ QCProgram::fromQuakeString(std::string_view source,
   llvm::SourceMgr sourceMgr;
   sourceMgr.AddNewSourceBuffer(llvm::MemoryBuffer::getMemBufferCopy(source),
                                SMLoc());
-  auto program = fromQuake(sourceMgr, context);
-  if (failed(program)) {
+  auto input = parseCompilerInput(sourceMgr, context, format);
+  if (failed(input)) {
     return diagnostics.takeError();
   }
-  return std::move(*program);
+  return std::get<QCProgram>(std::move(*input));
 }
 
-FailureOr<QCProgram>
-QCProgram::fromQuake(llvm::SourceMgr& sourceMgr,
-                     std::shared_ptr<MLIRContext> context) {
-  if (!context) {
-    return failure();
-  }
-  auto converted = qc::translateQuakeToQC(sourceMgr, context.get());
-  if (!converted) {
-    return failure();
-  }
-  return fromModule(std::move(context), std::move(converted));
+Expected<QCProgram>
+QCProgram::fromQuakeString(std::string_view source,
+                           std::shared_ptr<MLIRContext> context) {
+  return importQCSource(source, InputFormat::Quake, std::move(context));
+}
+
+Expected<QCProgram> QCProgram::fromQIRString(const std::string_view source) {
+  return importQCSource(source, InputFormat::QIR, {});
 }
 
 Expected<QCProgram>
@@ -383,32 +382,11 @@ QCProgram::fromOpenQASMString(const std::string_view source) {
 
 Expected<QCProgram>
 QCProgram::fromOpenQASMFile(const std::filesystem::path& path) {
-  auto context = createCompilerContext();
-  CompilerDiagnostics diagnostics(context.get());
-  llvm::SourceMgr sourceMgr;
-  if (failed(openSourceMgr(path, context.get(), sourceMgr))) {
-    return diagnostics.takeError();
+  auto input = loadCompilerInput(path, InputFormat::OpenQASM);
+  if (!input) {
+    return input.takeError();
   }
-  auto program = fromOpenQASM(sourceMgr, context);
-  if (failed(program)) {
-    emitError(UnknownLoc::get(context.get()))
-        << "failed to translate OpenQASM file '" << path.string() << "' to QC";
-    return diagnostics.takeError();
-  }
-  return std::move(*program);
-}
-
-FailureOr<QCProgram>
-QCProgram::fromOpenQASM(llvm::SourceMgr& sourceMgr,
-                        std::shared_ptr<MLIRContext> context) {
-  if (!context) {
-    return failure();
-  }
-  auto mod = qc::translateOpenQASMToQC(sourceMgr, context.get());
-  if (!mod) {
-    return failure();
-  }
-  return QCProgram({.context = std::move(context), .mod = std::move(mod)});
+  return std::get<QCProgram>(std::move(*input));
 }
 
 FailureOr<QCProgram> QCProgram::fromModule(std::shared_ptr<MLIRContext> context,
@@ -449,15 +427,12 @@ FailureOr<QCOProgram> QCProgram::intoQCO() && {
 //===----------------------------------------------------------------------===//
 
 Expected<QCOProgram> QCOProgram::fromMLIRString(const std::string_view source) {
-  return parseTypedProgram<QCOProgram>([source](MLIRContext* context) {
-    return parseMLIRString(context, source);
-  });
+  return parseTypedProgram<QCOProgram>(source);
 }
 
 Expected<QCOProgram>
 QCOProgram::fromMLIRFile(const std::filesystem::path& path) {
-  return parseTypedProgram<QCOProgram>(
-      [&path](MLIRContext* context) { return parseMLIRFile(context, path); });
+  return parseTypedProgram<QCOProgram>(path);
 }
 
 FailureOr<QCOProgram>
@@ -477,6 +452,21 @@ QCOProgram QCOProgram::copy() const { return QCOProgram(cloneStorage()); }
 // JeffProgram
 //===----------------------------------------------------------------------===//
 
+/// Check the wire version before jeff-mlir reads the function bodies.
+static OwningOpRef<ModuleOp> deserializeJeff(MLIRContext* context,
+                                             ::jeff::Module::Reader module) {
+  if (module.getVersion() != ::jeff::SCHEMA_VERSION_MAJOR ||
+      module.getVersionMinor() != ::jeff::SCHEMA_VERSION_MINOR) {
+    emitError(UnknownLoc::get(context))
+        << "unsupported jeff version " << module.getVersion() << "."
+        << module.getVersionMinor() << "." << module.getVersionPatch()
+        << ", expected " << ::jeff::SCHEMA_VERSION_MAJOR << "."
+        << ::jeff::SCHEMA_VERSION_MINOR << ".x";
+    return {};
+  }
+  return deserialize(context, module);
+}
+
 /// Deserialize a binary `jeff` module, reporting failures as diagnostics.
 [[nodiscard]] static OwningOpRef<ModuleOp>
 deserializeJeff(MLIRContext* context, std::span<const std::byte> bytes) {
@@ -488,17 +478,61 @@ deserializeJeff(MLIRContext* context, std::span<const std::byte> bytes) {
   // Cap'n Proto reads word-aligned data.
   auto words = kj::heapArray<capnp::word>(bytes.size() / sizeof(capnp::word));
   std::memcpy(words.begin(), bytes.data(), bytes.size());
-  auto mod = deserialize(context, words.asPtr());
-  if (!mod) {
-    emitError(UnknownLoc::get(context), "failed to deserialize jeff bytes");
+  OwningOpRef<ModuleOp> mod;
+  auto exception = kj::runCatchingExceptions([&] {
+    capnp::FlatArrayMessageReader reader(words);
+    mod = deserializeJeff(context, reader.getRoot<::jeff::Module>());
+  });
+  KJ_IF_MAYBE (error, exception) {
+    emitError(UnknownLoc::get(context)) << "failed to deserialize jeff bytes: "
+                                        << error->getDescription().cStr();
   }
   return mod;
+}
+
+LogicalResult JeffProgram::toMessage(capnp::MessageBuilder& message) const {
+  return serialize(module(), message);
+}
+
+std::vector<std::byte> JeffProgram::toBytes() const {
+  const auto serialized = serialize(module());
+  const auto bytes = serialized.asBytes();
+  std::vector<std::byte> result(bytes.size());
+  if (!result.empty()) {
+    std::memcpy(result.data(), bytes.begin(), bytes.size());
+  }
+  return result;
+}
+
+LogicalResult JeffProgram::write(const std::filesystem::path& path) const {
+  if (path == "-") {
+    // serializeToFile treats "-" as a literal filename.
+    capnp::MallocMessageBuilder message;
+    if (failed(toMessage(message))) {
+      return failure();
+    }
+    if (const auto error = llvm::sys::ChangeStdoutToBinary()) {
+      return emitError(module().getLoc(), error.message());
+    }
+    auto exception = kj::runCatchingExceptions(
+        [&] { capnp::writeMessageToFd(/*fd=*/1, message); });
+    KJ_IF_MAYBE (error, exception) {
+      return emitError(module().getLoc(), "failed to write jeff to stdout: ")
+             << error->getDescription().cStr();
+    }
+    return success();
+  }
+  if (failed(serializeToFile(module(), path.string()))) {
+    return emitError(module().getLoc())
+           << "failed to write jeff file '" << path.string() << "'";
+  }
+  return success();
 }
 
 Expected<JeffProgram> JeffProgram::fromMessage(::jeff::Module::Reader module) {
   auto context = createCompilerContext();
   CompilerDiagnostics diagnostics(context.get());
-  auto mod = deserialize(context.get(), module);
+  auto mod = deserializeJeff(context.get(), module);
   if (!mod) {
     return diagnostics.takeError();
   }
@@ -516,15 +550,11 @@ Expected<JeffProgram> JeffProgram::fromBytes(std::span<const std::byte> bytes) {
 }
 
 Expected<JeffProgram> JeffProgram::fromFile(const std::filesystem::path& path) {
-  auto context = createCompilerContext();
-  CompilerDiagnostics diagnostics(context.get());
-  auto mod = deserializeFromFile(context.get(), path.string());
-  if (!mod) {
-    emitError(UnknownLoc::get(context.get()))
-        << "failed to deserialize jeff file '" << path.string() << "'";
-    return diagnostics.takeError();
+  auto input = loadCompilerInput(path, InputFormat::Jeff);
+  if (!input) {
+    return input.takeError();
   }
-  return JeffProgram({.context = context, .mod = std::move(mod)});
+  return std::get<JeffProgram>(std::move(*input));
 }
 
 //===----------------------------------------------------------------------===//
@@ -538,13 +568,14 @@ std::optional<InputFormat> inputFormatForPath(const StringRef path) {
       .Case(".qasm", InputFormat::OpenQASM)
       .Case(".jeff", InputFormat::Jeff)
       .Case(".qke", InputFormat::Quake)
+      .Cases({".ll", ".bc"}, InputFormat::QIR)
       .Default(std::nullopt);
 }
 
 FailureOr<CompilerInput>
 parseCompilerInput(llvm::SourceMgr& sourceMgr,
                    std::shared_ptr<MLIRContext> context,
-                   const InputFormat format) {
+                   const InputFormat format, QIRProfile* profile) {
   if (!context) {
     return failure();
   }
@@ -553,11 +584,23 @@ parseCompilerInput(llvm::SourceMgr& sourceMgr,
                      "compiler input has no source buffer");
   }
   switch (format) {
-  case InputFormat::OpenQASM:
-  case InputFormat::Quake: {
-    const auto parse = format == InputFormat::Quake ? QCProgram::fromQuake
-                                                    : QCProgram::fromOpenQASM;
-    auto program = parse(sourceMgr, std::move(context));
+  case InputFormat::OpenQASM: {
+    auto mod = qc::translateOpenQASMToQC(sourceMgr, context.get());
+    if (!mod) {
+      return failure();
+    }
+    return CompilerInput(
+        QCProgram({.context = std::move(context), .mod = std::move(mod)}));
+  }
+  case InputFormat::Quake:
+  case InputFormat::QIR: {
+    auto mod = format == InputFormat::Quake
+                   ? qc::translateQuakeToQC(sourceMgr, context.get())
+                   : qc::translateQIRToQC(sourceMgr, context.get(), profile);
+    if (!mod) {
+      return failure();
+    }
+    auto program = QCProgram::fromModule(std::move(context), std::move(mod));
     if (failed(program)) {
       return failure();
     }
@@ -581,22 +624,23 @@ parseCompilerInput(llvm::SourceMgr& sourceMgr,
   if (!mod) {
     return failure();
   }
-  if (containsProgramOperations(*mod, ProgramDialect::QCO)) {
-    auto program = QCOProgram::fromModule(std::move(context), std::move(mod));
-    if (failed(program)) {
-      return failure();
-    }
-    return CompilerInput(std::move(*program));
-  }
-  auto program = QCProgram::fromModule(std::move(context), std::move(mod));
-  if (failed(program)) {
+  auto dialect = verifyProgramModule(context, *mod, ProgramDialect::Infer);
+  if (failed(dialect)) {
     return failure();
   }
-  return CompilerInput(std::move(*program));
+  ProgramAccess::Storage storage{
+      .context = std::move(context),
+      .mod = std::move(mod),
+  };
+  if (*dialect == ProgramDialect::QCO) {
+    return CompilerInput(ProgramAccess::makeQCO(std::move(storage)));
+  }
+  return CompilerInput(QCProgram(std::move(storage)));
 }
 
 Expected<CompilerInput> loadCompilerInput(const std::filesystem::path& path,
-                                          std::optional<InputFormat> format) {
+                                          std::optional<InputFormat> format,
+                                          QIRProfile* profile) {
   auto context = createCompilerContext();
   CompilerDiagnostics diagnostics(context.get());
   if (!format) {
@@ -605,15 +649,21 @@ Expected<CompilerInput> loadCompilerInput(const std::filesystem::path& path,
   if (!format) {
     emitError(UnknownLoc::get(context.get()))
         << "input file '" << path.string()
-        << "' has an unsupported extension; use .mlir, .qasm, .jeff, or .qke";
+        << "' has an unsupported extension; use .mlir, .qasm, .jeff, .qke, "
+           ".ll, or .bc";
+    return diagnostics.takeError();
+  }
+  std::string errorMessage;
+  auto file = openInputFile(path.string(), &errorMessage);
+  if (!file) {
+    emitError(UnknownLoc::get(context.get()))
+        << "failed to load file '" << path.string() << "': " << errorMessage;
     return diagnostics.takeError();
   }
   llvm::SourceMgr sourceMgr;
-  if (failed(openSourceMgr(path, context.get(), sourceMgr))) {
-    return diagnostics.takeError();
-  }
+  sourceMgr.AddNewSourceBuffer(std::move(file), SMLoc());
   // Keep the context alive until the diagnostic handler is removed.
-  auto input = parseCompilerInput(sourceMgr, context, *format);
+  auto input = parseCompilerInput(sourceMgr, context, *format, profile);
   if (failed(input)) {
     return diagnostics.takeError();
   }

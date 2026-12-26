@@ -25,7 +25,6 @@
 #include "llvm/Support/Error.h"
 #include "llvm/Support/raw_ostream.h"
 
-#include <array>
 #include <complex>
 #include <cstddef>
 #include <cstdint>
@@ -36,8 +35,6 @@
 #include <string>
 #include <string_view>
 #include <system_error>
-#include <type_traits>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -56,23 +53,6 @@ struct ArrayImpl {
 };
 
 namespace qir {
-
-template <typename T, typename... Args>
-static constexpr auto packOfType(Args&&... args) {
-  constexpr size_t count =
-      (size_t{0} + ... +
-       static_cast<size_t>(std::is_same_v<T, std::remove_cvref_t<Args>>));
-  std::array<T, count> values{};
-  size_t index = 0;
-  (
-      [&] {
-        if constexpr (std::is_same_v<T, std::remove_cvref_t<Args>>) {
-          values[index++] = std::forward<Args>(args);
-        }
-      }(),
-      ...);
-  return values;
-}
 
 class Runtime {
 public:
@@ -122,12 +102,11 @@ private:
   std::vector<dd::Qubit> qubitPermutation;
   static constexpr uintptr_t MIN_DYN_RESULT_ADDRESS = 0x10000;
   ResourceMode resultMode;
-  std::unordered_map<Result*, ResultStruct> rRegister;
+  llvm::SmallDenseMap<Result*, ResultStruct> rRegister;
   size_t maxQubits_ = dd::Package::MAX_POSSIBLE_QUBITS;
   std::optional<size_t> staticQubits_;
   std::optional<size_t> staticResults_;
   std::vector<ResultStruct> resultValues_;
-  bool deferMeasurements_ = false;
   bool extractState_ = false;
   bool invalidStateExtraction_ = false;
   llvm::SmallDenseSet<dd::Qubit, 8> measuredQubits_;
@@ -155,11 +134,11 @@ private:
   std::vector<std::pair<std::string, std::string>> metadata;
 
   llvm::Error enlargeState(size_t maxQubit);
-  llvm::Expected<bool> measureQubit(dd::Qubit target);
+  llvm::Expected<bool> measureQubit(dd::Qubit target, bool reset = false);
   llvm::Error configureStaticResources(std::optional<size_t> qubits,
                                        std::optional<size_t> results);
   llvm::Error
-  sampleMeasurements(std::span<const uintptr_t> qubits, size_t shots,
+  sampleMeasurements(size_t shots,
                      llvm::function_ref<void(std::string_view)> emit);
   static llvm::Expected<dd::Qubit> staticQubitId(const Qubit* qubit) {
     const auto id = reinterpret_cast<uintptr_t>(qubit);
@@ -203,37 +182,14 @@ public:
   llvm::Error apply(std::span<const std::complex<dd::fp>> matrix,
                     std::span<Qubit* const> controls,
                     std::span<Qubit* const> targets);
-  template <typename Matrix>
-    requires requires(const Matrix& matrix) { matrix.entries(); }
-  llvm::Error apply(const Matrix& matrix, std::span<Qubit* const> controls,
-                    std::span<Qubit* const> targets) {
-    return apply(matrix.entries(), controls, targets);
-  }
   void applyGlobalPhase(dd::fp phase);
   llvm::Error measure(Qubit* qubit, Result* result);
-  template <typename... Args> llvm::Error measure(Args... args) {
-    const auto qubits = packOfType<Qubit*>(args...);
-    const auto results = packOfType<Result*>(args...);
-    static_assert(
-        qubits.size() == results.size(),
-        "Number of qubits and results must match. First, all qubits followed "
-        "then by all results.");
-    static_assert(
-        qubits.size() + results.size() == sizeof...(Args),
-        "Number of qubits and results must match the number of arguments. "
-        "First, all qubits followed then by all results.");
-    for (size_t i = 0; i < qubits.size(); ++i) {
-      if (auto error = measure(qubits[i], results[i])) {
-        return error;
-      }
-    }
-    return llvm::Error::success();
-  }
   llvm::Error reset(std::span<Qubit* const> qubits);
   llvm::Error swap(Qubit* qubit1, Qubit* qubit2);
   llvm::Expected<Qubit*> qAlloc();
   llvm::Error qFree(Qubit* qubit);
   llvm::Expected<Result*> rAlloc();
+  /// The returned storage is valid until the next register change.
   llvm::Expected<ResultStruct*> deref(Result* result);
   llvm::Error rFree(Result* result);
 

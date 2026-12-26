@@ -49,12 +49,16 @@ class Context:
         device: mqt.core.qdmi.Device,
         *,
         program_format: mqt.core.qdmi.ProgramFormat | None = None,
+        reservation_id: str | None = None,
         custom_parameters: Mapping[mqt.core.qdmi.CustomJobParameter, str | bool | int | float | bytes] | None = None,
     ) -> None:
         """Create an execution context from an open device with optional default job parameters."""
 
     def with_parameters(
-        self, custom_parameters: Mapping[mqt.core.qdmi.CustomJobParameter, str | bool | int | float | bytes] | None
+        self,
+        custom_parameters: Mapping[mqt.core.qdmi.CustomJobParameter, str | bool | int | float | bytes] | None,
+        *,
+        reservation_id: str | None = None,
     ) -> Context:
         """Reuse the device and target snapshot with new job parameters."""
 

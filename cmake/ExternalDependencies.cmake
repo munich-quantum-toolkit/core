@@ -24,7 +24,7 @@ endif()
 fetchcontent_declare(
   jeff-mlir
   GIT_REPOSITORY https://github.com/unitaryfoundation/jeff-mlir.git
-  GIT_TAG cc16c6f19e23b152ac1abbb67a06110a53c8f72d
+  GIT_TAG c07822114ff52a69127cd4363f9395ede899e3db
   EXCLUDE_FROM_ALL)
 block()
   # Cap'n Proto defines a global `check` target when BUILD_TESTING is enabled.
@@ -57,8 +57,7 @@ if(BUILD_MQT_CORE_TESTS)
 endif()
 
 set(QDMI_MINIMUM_VERSION 1.4.1)
-set(QDMI_REV "96e51ac1cbb2683658fd80c47e983545b2f3ae1b"
-    CACHE STRING "QDMI identifier (tag, branch or commit hash)")
+set(QDMI_REV "v1.4.1" CACHE STRING "QDMI identifier (tag, branch or commit hash)")
 set(QDMI_REPO_OWNER "Munich-Quantum-Software-Stack"
     CACHE STRING "QDMI repository owner (change when using a fork)")
 cmake_dependent_option(INSTALL_QDMI "Install QDMI library" ON "MQT_CORE_INSTALL" OFF)

@@ -8,8 +8,12 @@ on:
       - ".github/workflows/upstream.yml"
       - "noxfile.py"
       - "scripts/catalyst_abi_check.py"
+      - "scripts/qiskit_c_api_adopt.py"
       - "test/python/test_catalyst_abi_check.py"
+      - "test/python/qiskit_support.py"
+      - "test/python/test_qiskit_c_api_adopt.py"
       - "vendor/catalyst/**"
+      - "vendor/qiskit-c-api/**"
   workflow_dispatch: # Allow manual triggering
 
 concurrency:
@@ -29,8 +33,20 @@ jobs:
         with:
           persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-      - run: uv run --no-project --with 'pytest>=9.0.1' pytest -o addopts= -q -m catalyst_abi test/python/test_catalyst_abi_check.py
+      - run: uv run --no-project --with 'pytest>=9.0.1' --with 'typing-extensions>=4.7' pytest -o addopts= -q -m catalyst_abi test/python/test_catalyst_abi_check.py
       - run: uv run scripts/catalyst_abi_check.py
+
+  qiskit-c-api-check:
+    name: Qiskit C API snapshots
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv run --no-project --python 3.14 --with 'pytest>=9.0.1' --with 'packaging>=24' pytest -o addopts= -q -m qiskit_c_api test/python/test_qiskit_c_api_adopt.py
 
   cudaq-upstream-tests:
     if: github.event_name != 'pull_request'
@@ -39,12 +55,11 @@ jobs:
       contents: read
 
   catalyst-upstream-tests:
-    name: 🐍⚛️ Catalyst development
-    uses: munich-quantum-toolkit/workflows/.github/workflows/reusable-python-tests.yml@ffe0f2765a034310f50e3e17715e744daf9789b1 # v3.0.0
+    name: 🐍⚛️ PennyLane 2 and Catalyst
+    uses: munich-quantum-toolkit/workflows/.github/workflows/reusable-upstream-tests.yml@13350d1839a72acdcc87c1b12a9239faf5899b5d # v3.1.2
     with:
       runs-on: ubuntu-26.04
-      sessions: '["catalyst-dev"]'
-      draft-sessions: '["catalyst-dev"]'
+      session: catalyst-dev
     permissions:
       contents: read
 
@@ -53,10 +68,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runs-on: [ubuntu-26.04, macos-15, windows-2025]
-    uses: munich-quantum-toolkit/workflows/.github/workflows/reusable-qiskit-upstream-tests.yml@ffe0f2765a034310f50e3e17715e744daf9789b1 # v3.0.0
+        runs-on: [ubuntu-26.04, macos-26, windows-2025]
+    uses: munich-quantum-toolkit/workflows/.github/workflows/reusable-upstream-tests.yml@13350d1839a72acdcc87c1b12a9239faf5899b5d # v3.1.2
     with:
       runs-on: ${{ matrix.runs-on }}
+      session: qiskit
     permissions:
       contents: read
 
@@ -64,7 +80,7 @@ jobs:
     name: Report Qiskit failure
     needs: qiskit-upstream-tests
     if: ${{ always() }}
-    uses: munich-quantum-toolkit/workflows/.github/workflows/reusable-upstream-issue.yml@ffe0f2765a034310f50e3e17715e744daf9789b1 # v3.0.0
+    uses: munich-quantum-toolkit/workflows/.github/workflows/reusable-upstream-issue.yml@13350d1839a72acdcc87c1b12a9239faf5899b5d # v3.1.2
     with:
       tests-result: ${{ needs.qiskit-upstream-tests.result }}
       name: Qiskit
@@ -76,7 +92,7 @@ jobs:
     name: Report CUDA-Q failure
     needs: cudaq-upstream-tests
     if: failure()
-    uses: munich-quantum-toolkit/workflows/.github/workflows/reusable-upstream-issue.yml@ffe0f2765a034310f50e3e17715e744daf9789b1 # v3.0.0
+    uses: munich-quantum-toolkit/workflows/.github/workflows/reusable-upstream-issue.yml@13350d1839a72acdcc87c1b12a9239faf5899b5d # v3.1.2
     with:
       tests-result: ${{ needs.cudaq-upstream-tests.result }}
       name: CUDA-Q
@@ -88,7 +104,7 @@ jobs:
     name: Report Catalyst failure
     needs: [catalyst-upstream-tests, catalyst-abi-check]
     if: ${{ always() }}
-    uses: munich-quantum-toolkit/workflows/.github/workflows/reusable-upstream-issue.yml@ffe0f2765a034310f50e3e17715e744daf9789b1 # v3.0.0
+    uses: munich-quantum-toolkit/workflows/.github/workflows/reusable-upstream-issue.yml@13350d1839a72acdcc87c1b12a9239faf5899b5d # v3.1.2
     with:
       tests-result: ${{ contains(needs.*.result, 'failure') && 'failure' || contains(needs.*.result, 'cancelled') && 'cancelled' || 'success' }}
       name: Catalyst

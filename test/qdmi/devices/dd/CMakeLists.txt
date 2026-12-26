@@ -9,9 +9,7 @@
 # Set QDMI prefix again for the tests
 set(QDMI_PREFIX "MQT_DDSIM")
 generate_device_defs_executable(${QDMI_PREFIX} TARGET MQT::CoreQDMI_DDSIM_Device)
-# Set test target name
 set(TARGET_NAME ${MQT_CORE_TARGET_NAME}-qdmi-ddsim-device-test)
-# Add the test executable
 package_add_test(
   ${TARGET_NAME}
   MQT::CoreQDMI_DDSIM_Device

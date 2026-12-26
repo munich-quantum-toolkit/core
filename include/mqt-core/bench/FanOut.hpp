@@ -10,13 +10,15 @@
 
 #pragma once
 
+#include "bench/BenchmarkBase.hpp"
 #include "bench/Evaluation.hpp"
-#include "bench/mqt_core_bench_export.h"
+#include "bench/Fields.hpp"
 
 #include "llvm/Support/Error.h"
 
 #include <cstddef>
 #include <string_view>
+#include <tuple>
 
 namespace mqt::bench {
 
@@ -29,27 +31,24 @@ struct FanOutOptions {
   ///
   /// Must be in `[1, MAX_CONTROLS]`. The circuit uses twice as many qubits.
   size_t controls;
+
+  static constexpr std::tuple FIELDS{
+      integer("controls", &FanOutOptions::controls, 1, MAX_CONTROLS),
+  };
 };
 
 /// A validated quantum fan-out benchmark.
-class MQT_CORE_BENCH_EXPORT FanOut final {
+class FanOut final : public BenchmarkBase<FanOut, FanOutOptions> {
 public:
   [[nodiscard]] static llvm::Expected<FanOut> create(FanOutOptions options);
 
-  [[nodiscard]] const FanOutOptions& options() const noexcept;
-  [[nodiscard]] const Output& output() const noexcept;
   /// Return the ideal probability of a big-endian logical outcome.
   ///
   /// Requires a binary outcome of output().width bits.
   [[nodiscard]] double probability(std::string_view outcome) const;
-  /// Compare sampled logical outcomes with the ideal distribution.
-  [[nodiscard]] llvm::Expected<Evaluation> evaluate(const Counts& counts) const;
 
 private:
   explicit FanOut(FanOutOptions options);
-
-  FanOutOptions options_;
-  Output output_;
 };
 
 } // namespace mqt::bench

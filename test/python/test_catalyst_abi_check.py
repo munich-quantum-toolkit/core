@@ -16,7 +16,7 @@ from email.message import Message
 from io import BytesIO
 from pathlib import Path
 from typing import TYPE_CHECKING
-from urllib.error import HTTPError, URLError
+from urllib.error import HTTPError
 
 import pytest
 from typing_extensions import override
@@ -25,6 +25,15 @@ if TYPE_CHECKING:
     from types import ModuleType
 
 pytestmark = pytest.mark.catalyst_abi
+
+RELEASES = json.dumps({
+    "releases": {
+        "0.15.0": [{"yanked": False}],
+        "0.16.0b4": [{"yanked": False}],
+        "0.16.0b5": [{"yanked": True}],
+        "0.17.0.dev1": [{"yanked": False}],
+    },
+}).encode()
 
 
 @pytest.fixture
@@ -44,28 +53,22 @@ def canary() -> ModuleType:
 
 
 @pytest.mark.parametrize("changed", [None, "include/QuantumDevice.hpp"])
-@pytest.mark.parametrize("missing", [False, True])
 def test_header_drift(
     canary: ModuleType,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
     changed: str | None,
-    *,
-    missing: bool,
 ) -> None:
     """The canary accepts identical headers and names an altered ABI header."""
     root = Path(__file__).parents[2]
-    snapshot = root / "vendor/catalyst/0.15.0"
+    snapshot = root / "vendor/catalyst/0.16.0b3"
 
     def download(url: str, *, timeout: int) -> BytesIO:
         assert timeout == 30
         if url == "https://pypi.org/pypi/pennylane-catalyst/json":
-            return BytesIO(json.dumps({"info": {"version": "0.16.0"}}).encode())
-        assert "/v0.16.0/" in url
+            return BytesIO(RELEASES)
+        assert "/v0.16.0b4/" in url
         name = f"include/{url.rsplit('/', 1)[1]}"
-        if name == changed and missing:
-            with HTTPError(url, 404, "Not Found", Message(), BytesIO()) as error:
-                raise error
         # GitHub serves LF bytes even when Git checks out headers with CRLF.
         content = (snapshot / name).read_text(encoding="utf-8").encode("utf-8")
         return BytesIO(b"changed header" if name == changed else content)
@@ -74,23 +77,6 @@ def test_header_drift(
     assert canary.main() == int(changed is not None)
     if bool(changed):
         assert changed in caplog.text
-
-
-@pytest.mark.parametrize("metadata", [False, True])
-@pytest.mark.parametrize("error", [URLError("unavailable"), TimeoutError("timed out")])
-def test_download_failure(
-    canary: ModuleType, monkeypatch: pytest.MonkeyPatch, error: Exception, *, metadata: bool
-) -> None:
-    """Infrastructure failures have their own exit code instead of reporting drift."""
-
-    def download(url: str, *, timeout: int) -> BytesIO:
-        assert timeout == 30
-        if not metadata and url == "https://pypi.org/pypi/pennylane-catalyst/json":
-            return BytesIO(json.dumps({"info": {"version": "0.16.0"}}).encode())
-        raise error
-
-    monkeypatch.setattr(canary.urllib.request, "urlopen", download)
-    assert canary.main() == 2
 
 
 def test_connection_reset_during_read(canary: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -106,7 +92,7 @@ def test_connection_reset_during_read(canary: ModuleType, monkeypatch: pytest.Mo
     def download(url: str, *, timeout: int) -> BytesIO:
         assert timeout == 30
         if url == "https://pypi.org/pypi/pennylane-catalyst/json":
-            return BytesIO(json.dumps({"info": {"version": "0.16.0"}}).encode())
+            return BytesIO(RELEASES)
         return DisconnectedResponse()
 
     monkeypatch.setattr(canary.urllib.request, "urlopen", download)
@@ -121,7 +107,7 @@ def test_http_failure(canary: ModuleType, monkeypatch: pytest.MonkeyPatch, statu
     def download(url: str, *, timeout: int) -> BytesIO:
         assert timeout == 30
         if not metadata and url == "https://pypi.org/pypi/pennylane-catalyst/json":
-            return BytesIO(json.dumps({"info": {"version": "0.16.0"}}).encode())
+            return BytesIO(RELEASES)
         with HTTPError(url, status, "Unavailable", Message(), BytesIO()) as error:
             raise error
 

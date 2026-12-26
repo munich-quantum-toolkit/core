@@ -10,22 +10,22 @@
 
 from __future__ import annotations
 
-__lazy_modules__ = {"operator", "weakref"}
+__lazy_modules__ = {"contextlib", "operator"}
 
 import operator
-import weakref
+from abc import ABC, abstractmethod
+from contextlib import suppress
 from dataclasses import dataclass, replace
 from enum import StrEnum
-from typing import TYPE_CHECKING, Generic, SupportsIndex, TypeVar
+from typing import TYPE_CHECKING, Generic, Self, SupportsIndex, TypeVar
 
 from mqt.core.qdmi import Job
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Hashable, Iterator, Sequence
+    from collections.abc import Hashable, Iterator, Sequence
 
 __all__ = ["Batch", "BatchEntry", "FailureStage", "JobAttempt", "JobFailure"]
 
-_Owner = TypeVar("_Owner")
 _Result = TypeVar("_Result")
 _TERMINAL = {Job.Status.DONE, Job.Status.FAILED, Job.Status.CANCELED}
 
@@ -79,7 +79,7 @@ class BatchEntry(Generic[_Result]):
         return self.attempts[-1].result if self.attempts else None
 
 
-class Batch(Generic[_Owner, _Result]):
+class Batch(ABC, Generic[_Result]):
     """Shared recovery engine for the QDMI adapters.
 
     A batch retains submission attempts and completed results so that an adapter
@@ -96,46 +96,27 @@ class Batch(Generic[_Owner, _Result]):
     and splits the group into near-equal contiguous parts. It halves groups
     when the limit is unknown and halves any part the device still declines.
 
-    The batch holds only a weak reference to its owner, the adapter job that
-    holds the batch, and passes the owner to every callback as the first
-    argument. Callbacks must not capture the owner. Reference counting then
-    releases the adapter job and its native QDMI jobs when the application drops
-    its last reference, without the cyclic garbage collector.
+    Subclasses provide the SDK-specific submission, decoding and error handling.
+    The job owns the attempts directly, without retaining callbacks to itself.
     """
 
     def __init__(
         self,
-        owner: _Owner,
         entries: Sequence[BatchEntry[_Result]],
         *,
-        submit: Callable[[_Owner, Sequence[int]], Job | None],
-        decode: Callable[[_Owner, int, Job, int], _Result],
-        submission_error: Callable[[_Owner, str], Exception],
-        execution_error: Callable[[_Owner, str], Exception],
         max_retries: int,
-        on_submit: Callable[[_Owner, Sequence[int]], None] | None = None,
         group_by: Sequence[Hashable] | None = None,
         seed: int | None = None,
-        supports_programs: Callable[[_Owner, Sequence[int]], bool] | None = None,
     ) -> None:
-        """Capture prepared entries, adapter callbacks, and a lifetime retry limit.
-
-        ``submit`` admits the given entries as one job and returns ``None`` when
-        the device declines them before submission.
+        """Capture prepared entries and a lifetime retry limit.
 
         Raises:
             ValueError: If the base seed is outside the unsigned 32-bit integer domain.
         """
-        self._owner_ref = weakref.ref(owner)
         self._entries = list(entries)
-        self._submit = submit
-        self._decode = decode
-        self._submission_error = submission_error
-        self._execution_error = execution_error
         self._max_retries = max_retries
         self._cancelled = False
         self._submitting = False
-        self._on_submit = on_submit
         self._group_by = tuple(group_by) if group_by is not None else None
         if seed is not None:
             if isinstance(seed, SupportsIndex):
@@ -144,25 +125,38 @@ class Batch(Generic[_Owner, _Result]):
                 msg = "The base seed must be None or an unsigned 32-bit integer."
                 raise ValueError(msg)
         self._base_seed = seed
-        self._supports_programs = supports_programs
         self._group_limits: dict[Hashable, int] = {}
         # Selective recovery can observe job completion before all programs are queried.
         # Attempts retain each handle, so its identity is stable for the batch lifetime.
         self._finished_jobs: dict[int, Job.Status] = {}
 
-    @property
-    def _owner(self) -> _Owner:
-        owner = self._owner_ref()
-        # The owner holds the batch, so it outlives every call on the batch.
-        assert owner is not None
-        return owner
+    @abstractmethod
+    def _submit_programs(self, indices: Sequence[int]) -> Job | None:
+        """Submit one group, returning None only when declined before admission."""
+
+    @abstractmethod
+    def _supports_programs(self, indices: Sequence[int]) -> bool:
+        """Check the device's program count limit before submission."""
+
+    @abstractmethod
+    def _readout(self, index: int, job: Job, program_index: int) -> _Result:
+        """Decode one program of a completed job."""
+
+    @abstractmethod
+    def _submission_error(self, message: str) -> Exception: ...
+
+    @abstractmethod
+    def _execution_error(self, message: str) -> Exception: ...
+
+    def _record_submission(self, indices: Sequence[int]) -> None:
+        """Notify an optional SDK tracker after retaining the job."""
 
     @property
     def entries(self) -> tuple[BatchEntry[_Result], ...]:
         """Immutable snapshots without querying the provider."""
         return tuple(self._entries)
 
-    def seed_for(self, index: int) -> int | None:
+    def _seed_for(self, index: int) -> int | None:
         """Return the seed for a group starting at the original program index."""
         return None if self._base_seed is None else (self._base_seed + index) % 2**32
 
@@ -172,7 +166,7 @@ class Batch(Generic[_Owner, _Result]):
         attempts[position] = attempt
         self._entries[index] = replace(entry, attempts=tuple(attempts))
 
-    def record_failure(self, index: int, stage: FailureStage, cause: BaseException, position: int = -1) -> None:
+    def _record_failure(self, index: int, stage: FailureStage, cause: BaseException, position: int = -1) -> None:
         """Retain a failure without discarding the handle or a decoded result."""
         attempt = self._entries[index].attempts[position]
         self._set_attempt(index, replace(attempt, failures=(*attempt.failures, JobFailure(stage, cause))), position)
@@ -255,16 +249,14 @@ class Batch(Generic[_Owner, _Result]):
         """
         # shortcut: bisection assumes one upper count limit; a lower count limit above half of
         # it (for example, a minimum total shot count) can hide that limit, and halving takes over.
-        if self._supports_programs is None:
-            return 0
         low, high = 0, len(group) + 1
         while high - low > 1:
             middle = (low + high) // 2
             try:
-                supported = self._supports_programs(self._owner, group[:middle])
+                supported = self._supports_programs(group[:middle])
             except Exception as exc:
                 msg = f"Failed to check device support for batch entries {list(group)}: {exc}"
-                raise self._submission_error(self._owner, msg) from exc
+                raise self._submission_error(msg) from exc
             if supported:
                 low = middle
             else:
@@ -284,7 +276,7 @@ class Batch(Generic[_Owner, _Result]):
 
     def _admit(self, indices: Sequence[int], *, automatic: bool) -> bool:
         try:
-            handle = self._submit(self._owner, indices)
+            handle = self._submit_programs(indices)
         except BaseException as exc:
             self._retain(indices, None, automatic=automatic)
             raise self._submission_failure(indices, FailureStage.SUBMISSION, exc) from exc
@@ -292,15 +284,14 @@ class Batch(Generic[_Owner, _Result]):
             # A definite refusal consumes neither an attempt nor a retry.
             if len(indices) == 1:
                 msg = f"The device declined the program before submission (entry {indices[0]})."
-                raise self._submission_error(self._owner, msg)
+                raise self._submission_error(msg)
             return False
 
         self._retain(indices, handle, automatic=automatic)
-        if self._on_submit is not None:
-            try:
-                self._on_submit(self._owner, indices)
-            except BaseException as exc:
-                raise self._submission_failure(indices, FailureStage.TRACKING, exc) from exc
+        try:
+            self._record_submission(indices)
+        except BaseException as exc:
+            raise self._submission_failure(indices, FailureStage.TRACKING, exc) from exc
         return True
 
     def _retain(self, indices: Sequence[int], handle: Job | None, *, automatic: bool) -> None:
@@ -317,11 +308,11 @@ class Batch(Generic[_Owner, _Result]):
 
     def _submission_failure(self, indices: Sequence[int], stage: FailureStage, exc: BaseException) -> Exception:
         for index in indices:
-            self.record_failure(index, stage, exc)
+            self._record_failure(index, stage, exc)
         if not isinstance(exc, Exception):
             raise exc
         msg = f"Failed to submit batch entries {list(indices)}: {exc}"
-        return self._submission_error(self._owner, msg)
+        return self._submission_error(msg)
 
     def _refresh(self, indices: Sequence[int], *, wait: bool = False) -> Iterator[list[int]]:
         groups: dict[int, list[int]] = {}
@@ -349,7 +340,7 @@ class Batch(Generic[_Owner, _Result]):
                     for index in pending:
                         attempt = self._entries[index].attempts[-1]
                         self._set_attempt(index, replace(attempt, status=None))
-                        self.record_failure(index, stage, exc)
+                        self._record_failure(index, stage, exc)
                     if not isinstance(exc, Exception):
                         raise
                     yield group
@@ -365,14 +356,14 @@ class Batch(Generic[_Owner, _Result]):
                         status = handle.get_program_status(attempt.program_index)
                 except BaseException as exc:
                     self._set_attempt(index, replace(attempt, status=None))
-                    self.record_failure(index, FailureStage.STATUS, exc)
+                    self._record_failure(index, FailureStage.STATUS, exc)
                     if not isinstance(exc, Exception):
                         raise
                 else:
                     self._set_attempt(index, replace(attempt, status=status, job_status=aggregate))
             yield group
 
-    def statuses(self) -> tuple[Job.Status | None, ...]:
+    def _statuses(self) -> tuple[Job.Status | None, ...]:
         """Query each shared job once and return ordered per-entry outcomes.
 
         Provider query failures propagate after being retained on the attempts.
@@ -388,14 +379,17 @@ class Batch(Generic[_Owner, _Result]):
                     raise attempt.failures[-1].cause
         return tuple(entry.attempts[-1].status if entry.attempts else None for entry in self._entries)
 
-    def collect(self, indices: Sequence[int] | None = None) -> tuple[BatchEntry[_Result], ...]:
+    def collect(self) -> tuple[BatchEntry[_Result], ...]:
         """Collect existing attempts without replacements or aggregate failure.
 
         Returns:
             Ordered entry snapshots, including every recorded failure.
         """
-        selected = range(len(self._entries)) if indices is None else indices
-        for group in self._refresh(selected, wait=True):
+        self._collect(range(len(self._entries)))
+        return self.entries
+
+    def _collect(self, indices: Sequence[int]) -> None:
+        for group in self._refresh(indices, wait=True):
             for index in group:
                 entry = self._entries[index]
                 attempt = entry.attempts[-1]
@@ -403,17 +397,16 @@ class Batch(Generic[_Owner, _Result]):
                     continue
                 if attempt.status != Job.Status.DONE:
                     msg = f"QDMI program did not complete successfully: {attempt.status.name}."
-                    self.record_failure(index, FailureStage.EXECUTION, RuntimeError(msg))
+                    self._record_failure(index, FailureStage.EXECUTION, RuntimeError(msg))
                     continue
                 assert attempt.handle is not None
                 try:
-                    result = self._decode(self._owner, index, attempt.handle, attempt.program_index)
+                    result = self._readout(index, attempt.handle, attempt.program_index)
                     self._set_attempt(index, replace(attempt, result=result))
                 except BaseException as exc:
-                    self.record_failure(index, FailureStage.RESULT, exc)
+                    self._record_failure(index, FailureStage.RESULT, exc)
                     if not isinstance(exc, Exception):
                         raise
-        return self.entries
 
     @staticmethod
     def _terminal_failure(attempt: JobAttempt[_Result]) -> bool:
@@ -423,12 +416,9 @@ class Batch(Generic[_Owner, _Result]):
             and attempt.failures[-1].stage is FailureStage.EXECUTION
         )
 
-    def complete(self) -> None:
-        """Collect and replace confirmed failures within each entry's lifetime budget.
-
-        The adapter's error factory supplies aggregate and submission errors.
-        """
-        self.collect()
+    def _complete(self) -> None:
+        """Collect and replace confirmed failures within each entry's lifetime budget."""
+        self._collect(range(len(self._entries)))
         while not self._cancelled:
             retry = [
                 index
@@ -441,11 +431,12 @@ class Batch(Generic[_Owner, _Result]):
             if not retry:
                 break
             self._submit_entries(retry, automatic=True)
-            self.collect(retry)
+            self._collect(retry)
         missing = [index for index, entry in enumerate(self._entries) if entry.result is None]
         if missing:
-            details = ", ".join(f"{i} ({len(self._entries[i].attempts)} attempts)" for i in missing[:10])
-            if len(missing) > 10:
+            shown = missing[:10]
+            details = ", ".join(f"{i} ({len(self._entries[i].attempts)} attempts)" for i in shown)
+            if len(missing) > len(shown):
                 details += ", ..."
             first = next(
                 (
@@ -456,12 +447,46 @@ class Batch(Generic[_Owner, _Result]):
                 None,
             )
             msg = f"{len(missing)} batch entries have no result: {details}."
+            msg += "".join(self._unknown_outcomes(shown))
             if first is not None:
                 msg += f" First failure: {first}"
-            raise self._execution_error(self._owner, msg) from first
+            raise self._execution_error(msg) from first
 
-    def resubmit(self, indices: Sequence[int], *, allow_unknown: bool = False) -> None:
-        """Validate all selected entries before explicitly submitting replacements.
+    def _unknown_outcomes(self, indices: Sequence[int]) -> Iterator[str]:
+        """Report shared job failures without attributing them to individual programs.
+
+        Yields:
+            One diagnostic per shared job with unreported program outcomes.
+        """
+        groups: dict[int, list[JobAttempt[_Result]]] = {}
+        for index in indices:
+            attempts = self._entries[index].attempts
+            if not attempts:
+                continue
+            attempt = attempts[-1]
+            if attempt.status is None and attempt.job_status in {Job.Status.FAILED, Job.Status.CANCELED}:
+                groups.setdefault(id(attempt.handle), []).append(attempt)
+
+        for group in groups.values():
+            attempt = group[0]
+            assert attempt.handle is not None
+            assert attempt.job_status is not None
+            label = "job"
+            # A provider may fail to supply the ID of an unsuccessful job.
+            with suppress(Exception):
+                if job_id := attempt.handle.id:
+                    label = f"job {job_id!r}"
+            programs = [item.program_index for item in group]
+            yield f" QDMI {label} {attempt.job_status.name} with unknown outcomes for programs {programs}."
+
+    def resubmit(self, indices: Sequence[int], *, allow_unknown: bool = False) -> Self:
+        """Replace failed or cancelled entries, retaining earlier attempts.
+
+        Unknown outcomes require ``allow_unknown=True`` and may duplicate work.
+        Use :meth:`submit` for entries that have never been submitted.
+
+        Returns:
+            This job with the new attempts recorded.
 
         Raises:
             ValueError: If indices are invalid or replacement could duplicate active work.
@@ -481,6 +506,7 @@ class Batch(Generic[_Owner, _Result]):
                 msg = f"Cannot replace entry {index}: status {status}; unknown outcomes require allow_unknown=True."
                 raise ValueError(msg)
         self._submit_entries(selected)
+        return self
 
     def cancel(self) -> bool:
         """Disable automatic replacements and attempt every explicit cancellation.
@@ -505,8 +531,8 @@ class Batch(Generic[_Owner, _Result]):
             assert handle is not None
             try:
                 handle.cancel()
-            except Exception as exc:  # ruff:ignore[blind-except] Attempt the remaining explicit cancellations.
+            except Exception as exc:  # ruff:ignore[catch-exception-or-base-exception] Attempt the remaining explicit cancellations.
                 for index, position in group:
-                    self.record_failure(index, FailureStage.CANCELLATION, exc, position)
+                    self._record_failure(index, FailureStage.CANCELLATION, exc, position)
                 success = False
         return success

@@ -14,72 +14,23 @@
 /// The MQT QDMI device implementation for its DD-based simulator.
 
 #include "mqt_ddsim_qdmi/device.h"
-#include "qdmi/common/Common.hpp"
 
 #include "llvm/ADT/ilist.h"
 #include "llvm/ADT/ilist_node.h"
 
-#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <string>
 #include <vector>
 
 namespace qdmi::dd {
 struct Execution;
-class Device final : public Singleton<Device> {
-  friend class Singleton;
-
-  /// Provides access to the device name.
-  std::string name_;
-
-  /// The list of device sessions.
-  llvm::iplist<MQT_DDSIM_QDMI_Device_Session_impl_d> sessions_;
-  /// Last job ID issued across all sessions.
-  uint64_t lastJobId_ = 0;
-  /// Mutex protecting sessions_ and lastJobId_.
-  std::mutex sessionsMutex_;
-
-  /// The number of running jobs.
-  std::atomic<size_t> runningJobs_{0};
-
-  /// Private constructor to enforce the singleton pattern.
-  Device();
-
-public:
-  /// Allocates a new device session.
-  ///
-  /// @see MQT_DDSIM_QDMI_device_session_alloc
-  auto sessionAlloc(MQT_DDSIM_QDMI_Device_Session* session) -> QDMI_STATUS;
-
-  /// Frees a device session.
-  ///
-  /// @see MQT_DDSIM_QDMI_device_session_free
-  auto sessionFree(MQT_DDSIM_QDMI_Device_Session session) -> void;
-
-  /// Query a device property.
-  ///
-  /// @see MQT_DDSIM_QDMI_device_session_query_device_property
-  auto queryProperty(QDMI_Device_Property prop, size_t size, void* value,
-                     size_t* sizeRet) const -> QDMI_STATUS;
-
-  /// Returns a fresh job ID until the device exhausts its ID space.
-  auto generateUniqueID() -> std::optional<uint64_t>;
-
-  /// Bumps the number of running programs.
-  auto increaseRunningJobs() -> void;
-
-  /// Decreases the number of running programs.
-  auto decreaseRunningJobs() -> void;
-};
 } // namespace qdmi::dd
 
 /// Implementation of the MQT_DDSIM_QDMI_Device_Session structure.
-struct MQT_DDSIM_QDMI_Device_Session_impl_d
-    : llvm::ilist_node<MQT_DDSIM_QDMI_Device_Session_impl_d> {
+struct MQT_DDSIM_QDMI_Device_Session_impl_d {
 private:
   /// The status of the session.
   enum class Status : uint8_t {
@@ -166,8 +117,8 @@ private:
 
 public:
   /// Constructor for the MQT_DDSIM_QDMI_Device_Job_impl_d.
-  MQT_DDSIM_QDMI_Device_Job_impl_d(
-      MQT_DDSIM_QDMI_Device_Session_impl_d* session, uint64_t id);
+  explicit MQT_DDSIM_QDMI_Device_Job_impl_d(
+      MQT_DDSIM_QDMI_Device_Session_impl_d* session);
   ~MQT_DDSIM_QDMI_Device_Job_impl_d();
   /// Frees the device job.
   ///

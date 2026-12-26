@@ -32,7 +32,6 @@ from mqt.core.qdmi.builtin_driver import open_device, registered_device_ids
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
-    from typing import Unpack
 
     from mqt.core.typing import QDMISessionParameters
 
@@ -106,7 +105,7 @@ class QDMIProvider:
                 device = open_device(device_id)
                 if name is not None and name not in device.name():
                     continue
-                backend = QDMIBackend(device, provider=self, device_id=device_id)
+                backend = QDMIBackend(device, provider=self)
             except UnsupportedDeviceError:
                 continue
             except (IndexError, RuntimeError, ValueError):
@@ -121,14 +120,15 @@ class QDMIProvider:
     def get_backend_by_device_id(
         self,
         device_id: str,
-        **session_parameters: Unpack[QDMISessionParameters],
+        *,
+        session_parameters: QDMISessionParameters | None = None,
     ) -> QDMIBackend:
         """Open one fresh backend for an exact stable QDMI device ID.
 
         Returns:
             A backend for a fresh device session.
         """
-        return QDMIBackend.from_device_id(device_id, provider=self, **session_parameters)
+        return QDMIBackend.from_device_id(device_id, provider=self, session_parameters=session_parameters)
 
     def get_backend(self, name: str) -> QDMIBackend:
         """Get a single backend by name.

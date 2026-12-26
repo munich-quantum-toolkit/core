@@ -58,7 +58,7 @@ struct InspectQuantumProgramPass final
 
 protected:
   void runOnOperation() override {
-    snapshots_.push_back(getAnalysis<mlir::QuantumProgramAnalysis>().info());
+    snapshots_.push_back(getAnalysis<mlir::QuantumProgramInfo>());
     markAllAnalysesPreserved();
   }
 
@@ -282,11 +282,11 @@ TEST(ProgramInspection, UnknownAndEmptyWidthsDiffer) {
   ASSERT_TRUE(static_cast<bool>(dynamic))
       << llvm::toString(dynamic.takeError());
   EXPECT_EQ(empty->inspect().numQubits, 0);
-  EXPECT_TRUE(empty->gateCounts().empty());
-  const mlir::QuantumProgramAnalysis libraryAnalysis(*library);
-  EXPECT_FALSE(libraryAnalysis.info().numQubits);
-  EXPECT_EQ(libraryAnalysis.info().numGates, 0);
-  EXPECT_TRUE(libraryAnalysis.info().gateCounts.empty());
+  EXPECT_TRUE(empty->inspect().gateCounts.empty());
+  const mlir::QuantumProgramInfo libraryInfo(*library);
+  EXPECT_FALSE(libraryInfo.numQubits);
+  EXPECT_EQ(libraryInfo.numGates, 0);
+  EXPECT_TRUE(libraryInfo.gateCounts.empty());
   EXPECT_FALSE(dynamic->inspect().numQubits);
   auto qco = std::move(*dynamic).intoQCO();
   ASSERT_TRUE(mlir::succeeded(qco));
@@ -357,7 +357,7 @@ TEST(ProgramInspection, QuantumInputsHaveUnknownWidthAndBranchesAreDetected) {
   ASSERT_TRUE(static_cast<bool>(branches))
       << llvm::toString(branches.takeError());
   EXPECT_TRUE(branches->inspect().hasControlFlow);
-  EXPECT_EQ(branches->controlFlowCounts(),
+  EXPECT_EQ(branches->inspect().controlFlowCounts,
             (std::map<std::string, size_t>{{"cf.br", 1}}));
 }
 
@@ -385,7 +385,7 @@ TEST(ProgramInspection, InspectionIncludesHelpersButNotNestedModules) {
   EXPECT_EQ(info.numQubits, 1);
   EXPECT_TRUE(info.hasControlFlow);
   expectCounts(*qc, 0, 0, {});
-  EXPECT_TRUE(qc->controlFlowCounts().empty());
+  EXPECT_TRUE(qc->inspect().controlFlowCounts.empty());
   EXPECT_EQ(info.operationCounts, qc->operationCounts());
   EXPECT_EQ(info.operationCounts,
             (std::map<std::string, size_t>{{"builtin.module", 2},
@@ -432,7 +432,6 @@ switch (selector) {
   const auto qcInfo = qc->inspect();
   EXPECT_EQ(qcInfo.numQubits, 3);
   EXPECT_TRUE(qcInfo.hasControlFlow);
-  EXPECT_EQ(qcInfo.controlFlowCounts, qc->controlFlowCounts());
   EXPECT_EQ(qcInfo.controlFlowCounts,
             (std::map<std::string, size_t>{{"scf.if", 1},
                                            {"scf.for", 1},
@@ -444,7 +443,6 @@ switch (selector) {
   const auto qcoInfo = qco->inspect();
   EXPECT_EQ(qcoInfo.numQubits, 3);
   EXPECT_TRUE(qcoInfo.hasControlFlow);
-  EXPECT_EQ(qcoInfo.controlFlowCounts, qco->controlFlowCounts());
   EXPECT_EQ(qcoInfo.controlFlowCounts,
             (std::map<std::string, size_t>{{"qco.if", 1},
                                            {"scf.for", 1},

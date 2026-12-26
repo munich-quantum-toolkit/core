@@ -37,9 +37,7 @@
 #include "llvm/Support/raw_ostream.h"
 
 #include <algorithm>
-#include <array>
 #include <atomic>
-#include <cassert>
 #include <charconv>
 #include <chrono>
 #include <complex>
@@ -47,7 +45,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
-#include <cstring>
 #include <exception>
 #include <limits>
 #include <map>
@@ -56,11 +53,13 @@
 #include <new>
 #include <numeric>
 #include <optional>
+#include <random>
 #include <ranges>
 #include <span>
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -76,38 +75,17 @@ auto guardDeviceCall(Callable&& callable) noexcept -> int {
   }
 }
 
-/// Result reconstruction never performs DD arithmetic.
+/// Result reconstruction never builds matrix DDs.
 ///
-/// Keep unused matrix storage and compute caches minimal while retaining normal
-/// vector storage.
+/// Keep unused matrix storage minimal while retaining normal vector storage.
+/// Compute tables need no setting because they allocate on first use.
 constexpr dd::DDPackageConfig RESULT_PACKAGE_CONFIG{
     .utMatNumBucket = 1,
     .utMatInitialAllocationSize = 1,
-    .ctVecAddNumBucket = 1,
-    .ctMatAddNumBucket = 1,
-    .ctVecAddMagNumBucket = 1,
-    .ctMatAddMagNumBucket = 1,
-    .ctVecConjNumBucket = 1,
-    .ctMatConjTransNumBucket = 1,
-    .ctMatVecMultNumBucket = 1,
-    .ctMatMatMultNumBucket = 1,
-    .ctVecKronNumBucket = 1,
-    .ctMatKronNumBucket = 1,
-    .ctMatTraceNumBucket = 1,
-    .ctVecInnerProdNumBucket = 1,
 };
 
 constexpr uintptr_t OFFSET = 0x10000U;
 constexpr auto MAX_QUBITS = std::numeric_limits<dd::Qubit>::max();
-
-constexpr std::array SUPPORTED_PROGRAM_FORMATS = {
-    QDMI_PROGRAM_FORMAT_QASM2,
-    QDMI_PROGRAM_FORMAT_QASM3,
-    QDMI_PROGRAM_FORMAT_QIRBASESTRING,
-    QDMI_PROGRAM_FORMAT_QIRBASEMODULE,
-    QDMI_PROGRAM_FORMAT_QIRADAPTIVESTRING,
-    QDMI_PROGRAM_FORMAT_QIRADAPTIVEMODULE,
-};
 
 [[nodiscard]] auto reportEmptyResult(size_t* sizeRet) -> QDMI_STATUS {
   if (sizeRet != nullptr) {
@@ -121,20 +99,12 @@ constexpr std::array SUPPORTED_PROGRAM_FORMATS = {
 namespace qdmi::dd {
 namespace {
 struct ProgramResult {
-  std::optional<std::string> qirOutput_;
-  std::optional<OutputTemplate> outputTemplate_;
-  /// Comma-terminated QIR outcomes aligned with output records.
-  std::string shots_;
-  /// Histogram outcomes stay compact until serialized into a SHOTS buffer.
-  std::map<std::string, size_t> compactCounts_;
+  WorkerResponse response_;
 
-  /// QIR histogram keys borrow from shots_.
+  /// QIR histogram keys borrow from response_.shots.
   std::map<std::string_view, size_t> counts_;
   std::once_flag countsOnce_;
 
-  /// Retains state bytes until the first state or probability query.
-  std::optional<std::string> serializedState_;
-  uint32_t stateQubits_ = 0;
   std::once_flag stateOnce_;
   QDMI_STATUS stateStatus_ = QDMI_ERROR_NOTSUPPORTED;
 
@@ -230,6 +200,7 @@ struct Execution {
 
 namespace {
 struct Executor {
+  std::atomic<size_t> runningPrograms{0};
   ::dd::WorkerBudget budget;
   WorkerPool workers;
   llvm::DefaultThreadPool threads{llvm::heavyweight_hardware_concurrency(
@@ -242,79 +213,6 @@ Executor& executor() {
   return instance;
 }
 } // namespace
-} // namespace qdmi::dd
-
-namespace qdmi::dd {
-Device::Device() : name_("MQT Core DDSIM QDMI Device") {}
-auto Device::sessionAlloc(MQT_DDSIM_QDMI_Device_Session* session)
-    -> QDMI_STATUS {
-  if (session == nullptr) {
-    return QDMI_ERROR_INVALIDARGUMENT;
-  }
-  *session = nullptr;
-  auto uniqueSession = std::make_unique<MQT_DDSIM_QDMI_Device_Session_impl_d>();
-  const std::scoped_lock<std::mutex> lock(sessionsMutex_);
-  sessions_.push_back(uniqueSession.get());
-  *session = uniqueSession.release();
-  return QDMI_SUCCESS;
-}
-auto Device::sessionFree(MQT_DDSIM_QDMI_Device_Session session) -> void {
-  if (session != nullptr) {
-    std::unique_lock lock(sessionsMutex_);
-    const std::unique_ptr<MQT_DDSIM_QDMI_Device_Session_impl_d> removed(
-        sessions_.remove(*session));
-    lock.unlock(); // Job destruction can wait for running programs.
-  }
-}
-auto Device::queryProperty(const QDMI_Device_Property prop, const size_t size,
-                           void* value, size_t* sizeRet) const -> QDMI_STATUS {
-  if ((value != nullptr && size == 0) ||
-      QDMI_IS_INVALID_ENUM_VALUE(prop, QDMI_DEVICE_PROPERTY)) {
-    return QDMI_ERROR_INVALIDARGUMENT;
-  }
-  switch (prop) {
-  case QDMI_DEVICE_PROPERTY_NAME:
-    return writeString(name_, size, value, sizeRet);
-  case QDMI_DEVICE_PROPERTY_VERSION:
-    // NOLINTNEXTLINE(misc-include-cleaner)
-    return writeString(MQT_CORE_VERSION, size, value, sizeRet);
-  case QDMI_DEVICE_PROPERTY_LIBRARYVERSION:
-    // NOLINTNEXTLINE(misc-include-cleaner)
-    return writeString(QDMI_VERSION, size, value, sizeRet);
-  case QDMI_DEVICE_PROPERTY_STATUS:
-    return writeValue(runningJobs_.load() == 0 ? QDMI_DEVICE_STATUS_IDLE
-                                               : QDMI_DEVICE_STATUS_BUSY,
-                      size, value, sizeRet);
-  case QDMI_DEVICE_PROPERTY_LENGTHUNIT:
-    return writeString("um", size, value, sizeRet);
-  case QDMI_DEVICE_PROPERTY_DURATIONUNIT:
-    return writeString("ns", size, value, sizeRet);
-  case QDMI_DEVICE_PROPERTY_LENGTHSCALEFACTOR:
-  case QDMI_DEVICE_PROPERTY_DURATIONSCALEFACTOR:
-    return writeValue(1.0, size, value, sizeRet);
-  case QDMI_DEVICE_PROPERTY_ISFULLYCONNECTED:
-    return writeValue(true, size, value, sizeRet);
-  case QDMI_DEVICE_PROPERTY_CUSTOM3:
-    return writeString(
-        R"({"schema":"mqt.payload-capabilities.v1","capabilities":[{"id":"forward-branching"},{"id":"counted-iteration"},{"id":"conditional-loop"},{"id":"multiway-branching"},{"id":"classical-assignment"},{"id":"qir.dynamic-qubit-management"},{"id":"qir.dynamic-result-management"},{"id":"qir.writable-results"},{"id":"qir.arrays"},{"id":"qir.ir-functions"},{"id":"qir.multiple-return-points"},{"id":"qir.int-computations"},{"id":"qir.float-computations"}]})",
-        size, value, sizeRet);
-  case QDMI_DEVICE_PROPERTY_SUPPORTEDPROGRAMFORMATS:
-    return writeList(SUPPORTED_PROGRAM_FORMATS, size, value, sizeRet);
-  default:
-    return QDMI_ERROR_NOTSUPPORTED;
-  }
-}
-
-auto Device::generateUniqueID() -> std::optional<uint64_t> {
-  const std::scoped_lock lock(sessionsMutex_);
-  if (lastJobId_ == std::numeric_limits<uint64_t>::max()) {
-    return std::nullopt;
-  }
-  return ++lastJobId_;
-}
-auto Device::increaseRunningJobs() -> void { ++runningJobs_; }
-auto Device::decreaseRunningJobs() -> void { --runningJobs_; }
-
 } // namespace qdmi::dd
 
 MQT_DDSIM_QDMI_Device_Session_impl_d::MQT_DDSIM_QDMI_Device_Session_impl_d()
@@ -343,6 +241,9 @@ auto MQT_DDSIM_QDMI_Device_Session_impl_d::setParameter(
   }
   if (status_ != Status::ALLOCATED) {
     return QDMI_ERROR_BADSTATE;
+  }
+  if (param == QDMI_DEVICE_SESSION_PARAMETER_REQUESTTIMEOUT) {
+    return qdmi::detail::validateRequestTimeout(size, value);
   }
   if (param != QDMI_DEVICE_SESSION_PARAMETER_CUSTOM1) {
     return QDMI_ERROR_NOTSUPPORTED;
@@ -373,12 +274,7 @@ auto MQT_DDSIM_QDMI_Device_Session_impl_d::createDeviceJob(
   if (status_ == Status::ALLOCATED) {
     return QDMI_ERROR_BADSTATE;
   }
-  const auto id = qdmi::dd::Device::get().generateUniqueID();
-  if (!id) {
-    return QDMI_ERROR_FATAL;
-  }
-  auto uniqueJob =
-      std::make_unique<MQT_DDSIM_QDMI_Device_Job_impl_d>(this, *id);
+  auto uniqueJob = std::make_unique<MQT_DDSIM_QDMI_Device_Job_impl_d>(this);
   const std::scoped_lock<std::mutex> lock(jobsMutex_);
   jobs_.push_back(uniqueJob.get());
   *job = uniqueJob.release();
@@ -415,8 +311,37 @@ auto MQT_DDSIM_QDMI_Device_Session_impl_d::queryDeviceProperty(
         });
   case QDMI_DEVICE_PROPERTY_OPERATIONS:
     return qdmi::writeList(operations_, size, value, sizeRet);
+  case QDMI_DEVICE_PROPERTY_NAME:
+    return qdmi::writeString("MQT Core DDSIM QDMI Device", size, value,
+                             sizeRet);
+  case QDMI_DEVICE_PROPERTY_VERSION:
+    // NOLINTNEXTLINE(misc-include-cleaner)
+    return qdmi::writeString(MQT_CORE_VERSION, size, value, sizeRet);
+  case QDMI_DEVICE_PROPERTY_LIBRARYVERSION:
+    // NOLINTNEXTLINE(misc-include-cleaner)
+    return qdmi::writeString(QDMI_VERSION, size, value, sizeRet);
+  case QDMI_DEVICE_PROPERTY_STATUS:
+    return qdmi::writeValue(qdmi::dd::executor().runningPrograms.load() == 0
+                                ? QDMI_DEVICE_STATUS_IDLE
+                                : QDMI_DEVICE_STATUS_BUSY,
+                            size, value, sizeRet);
+  case QDMI_DEVICE_PROPERTY_LENGTHUNIT:
+    return qdmi::writeString("um", size, value, sizeRet);
+  case QDMI_DEVICE_PROPERTY_DURATIONUNIT:
+    return qdmi::writeString("ns", size, value, sizeRet);
+  case QDMI_DEVICE_PROPERTY_LENGTHSCALEFACTOR:
+  case QDMI_DEVICE_PROPERTY_DURATIONSCALEFACTOR:
+    return qdmi::writeValue(1.0, size, value, sizeRet);
+  case QDMI_DEVICE_PROPERTY_ISFULLYCONNECTED:
+    return qdmi::writeValue(true, size, value, sizeRet);
+  case QDMI_DEVICE_PROPERTY_CUSTOM3:
+    return qdmi::writeString(
+        R"({"schema":"mqt.payload-capabilities.v1","capabilities":[{"id":"forward-branching"},{"id":"counted-iteration"},{"id":"conditional-loop"},{"id":"multiway-branching"},{"id":"classical-assignment"},{"id":"qir.dynamic-qubit-management"},{"id":"qir.dynamic-result-management"},{"id":"qir.writable-results"},{"id":"qir.arrays"},{"id":"qir.ir-functions"},{"id":"qir.multiple-return-points"},{"id":"qir.int-computations"},{"id":"qir.float-computations"}]})",
+        size, value, sizeRet);
+  case QDMI_DEVICE_PROPERTY_SUPPORTEDPROGRAMFORMATS:
+    return qdmi::writeList(qdmi::dd::PROGRAM_FORMATS, size, value, sizeRet);
   default:
-    return qdmi::dd::Device::get().queryProperty(prop, size, value, sizeRet);
+    return QDMI_ERROR_NOTSUPPORTED;
   }
 }
 auto MQT_DDSIM_QDMI_Device_Session_impl_d::querySiteProperty(
@@ -486,9 +411,15 @@ auto MQT_DDSIM_QDMI_Device_Session_impl_d::queryOperationProperty(
   }
 }
 MQT_DDSIM_QDMI_Device_Job_impl_d::MQT_DDSIM_QDMI_Device_Job_impl_d(
-    MQT_DDSIM_QDMI_Device_Session_impl_d* session, const uint64_t id)
-    : session_(session), id_(id),
-      execution_(std::make_shared<qdmi::dd::Execution>()) {}
+    MQT_DDSIM_QDMI_Device_Session_impl_d* session)
+    : session_(session), execution_(std::make_shared<qdmi::dd::Execution>()) {
+  // Start at a random offset across processes and never redraw a live ID.
+  static std::atomic<uint64_t> nextId{[] {
+    std::random_device random;
+    return std::uniform_int_distribution<uint64_t>{}(random);
+  }()};
+  id_ = nextId++;
+}
 MQT_DDSIM_QDMI_Device_Job_impl_d::~MQT_DDSIM_QDMI_Device_Job_impl_d() {
   std::ignore = wait(0);
 }
@@ -564,8 +495,8 @@ auto MQT_DDSIM_QDMI_Device_Job_impl_d::setPrograms(
   if (execution_->status != QDMI_JOB_STATUS_CREATED) {
     return QDMI_ERROR_BADSTATE;
   }
-  if (std::ranges::find(SUPPORTED_PROGRAM_FORMATS, format) ==
-      SUPPORTED_PROGRAM_FORMATS.end()) {
+  if (std::ranges::find(qdmi::dd::PROGRAM_FORMATS, format) ==
+      qdmi::dd::PROGRAM_FORMATS.end()) {
     return QDMI_ERROR_NOTSUPPORTED;
   }
   if (programs == nullptr) {
@@ -574,8 +505,7 @@ auto MQT_DDSIM_QDMI_Device_Job_impl_d::setPrograms(
   if (sizes == nullptr) {
     return QDMI_ERROR_INVALIDARGUMENT;
   }
-  const bool text = format != QDMI_PROGRAM_FORMAT_QIRBASEMODULE &&
-                    format != QDMI_PROGRAM_FORMAT_QIRADAPTIVEMODULE;
+  const bool text = !qdmi::isBinaryProgramFormat(format);
   const std::span programSizes{sizes, count};
   const std::span programPointers{programs, count};
   std::vector<qdmi::dd::Execution::Program> copied;
@@ -614,15 +544,9 @@ auto MQT_DDSIM_QDMI_Device_Job_impl_d::getProgram(const size_t programIndex,
     return QDMI_ERROR_OUTOFRANGE;
   }
   const auto& program = execution_->programs[programIndex].code;
-  const bool text = format_ != QDMI_PROGRAM_FORMAT_QIRBASEMODULE &&
-                    format_ != QDMI_PROGRAM_FORMAT_QIRADAPTIVEMODULE;
-  return qdmi::writeResult<char>(program.size() + (text ? 1U : 0U), size, data,
-                                 sizeRet, [&](std::span<char> output) {
-                                   std::ranges::copy(program, output.begin());
-                                   if (text) {
-                                     output.back() = '\0';
-                                   }
-                                 });
+  return qdmi::isBinaryProgramFormat(format_)
+             ? qdmi::writeList(program, size, data, sizeRet)
+             : qdmi::writeString(program, size, data, sizeRet);
 }
 auto MQT_DDSIM_QDMI_Device_Job_impl_d::getProgramStatus(
     const size_t programIndex, QDMI_Job_Status* status) const -> QDMI_STATUS {
@@ -744,8 +668,7 @@ auto MQT_DDSIM_QDMI_Device_Job_impl_d::submit() -> QDMI_STATUS {
           program.status = QDMI_JOB_STATUS_RUNNING;
           execution->status = QDMI_JOB_STATUS_RUNNING;
         }
-        auto& device = qdmi::dd::Device::get();
-        device.increaseRunningJobs();
+        ++executor.runningPrograms;
         bool reusable = false;
         std::unique_ptr<qdmi::dd::ProgramResult> result;
         const llvm::scope_exit completed([&] {
@@ -765,7 +688,7 @@ auto MQT_DDSIM_QDMI_Device_Job_impl_d::submit() -> QDMI_STATUS {
                                        error.what());
             }
           }
-          device.decreaseRunningJobs();
+          --executor.runningPrograms;
           const std::scoped_lock guard(execution->mutex);
           auto& program = execution->programs[index];
           if (program.cancelRequested) {
@@ -798,12 +721,7 @@ auto MQT_DDSIM_QDMI_Device_Job_impl_d::submit() -> QDMI_STATUS {
           grant = 1;
           if (reusable && response.succeeded) {
             result = std::make_unique<qdmi::dd::ProgramResult>();
-            result->shots_ = std::move(response.shots);
-            result->compactCounts_ = std::move(response.counts);
-            result->qirOutput_ = std::move(response.output);
-            result->outputTemplate_ = std::move(response.outputTemplate);
-            result->serializedState_ = std::move(response.state);
-            result->stateQubits_ = response.qubits;
+            result->response_ = std::move(response);
           }
         } catch (const std::exception& error) {
           result.reset();
@@ -879,34 +797,35 @@ auto MQT_DDSIM_QDMI_Device_Job_impl_d::wait(size_t timeout) const
 }
 auto qdmi::dd::ProgramResult::materializeState() -> QDMI_STATUS {
   std::call_once(stateOnce_, [this] {
-    if (!serializedState_) {
+    if (!response_.state) {
       return;
     }
     stateStatus_ = QDMI_ERROR_FATAL;
-    auto package = ::dd::Package::create(stateQubits_, RESULT_PACKAGE_CONFIG);
+    auto package =
+        ::dd::Package::create(response_.qubits, RESULT_PACKAGE_CONFIG);
     if (!package) {
       qdmi::diagnostics::error("DDSIM state result failed: {0}",
                                llvm::toString(package.takeError()));
-      serializedState_.reset();
+      response_.state.reset();
       return;
     }
-    auto state = (*package)->deserialize<::dd::vNode>(*serializedState_, true);
+    auto state = (*package)->deserialize<::dd::vNode>(*response_.state);
     if (!state) {
       qdmi::diagnostics::error("DDSIM state result failed: {0}",
                                llvm::toString(state.takeError()));
-      serializedState_.reset();
+      response_.state.reset();
       return;
     }
     const auto qubits =
         state->isTerminal() ? 0U : static_cast<uint32_t>(state->p->v) + 1;
-    if (qubits != stateQubits_) {
-      serializedState_.reset();
+    if (qubits != response_.qubits) {
+      response_.state.reset();
       return;
     }
     (*package)->incRef(*state);
     stateVecDD_ = *state;
     dd_ = std::move(*package);
-    serializedState_.reset();
+    response_.state.reset();
     stateStatus_ = QDMI_SUCCESS;
   });
   return stateStatus_;
@@ -914,23 +833,21 @@ auto qdmi::dd::ProgramResult::materializeState() -> QDMI_STATUS {
 
 auto qdmi::dd::ProgramResult::getShots(const size_t size, void* data,
                                        size_t* sizeRet) const -> QDMI_STATUS {
-  size_t required = shots_.size();
-  if (!compactCounts_.empty()) {
-    for (const auto& [shot, count] : compactCounts_) {
-      const auto width = shot.size() + 1;
-      if (count > (std::numeric_limits<size_t>::max() - required) / width) {
-        return QDMI_ERROR_OUTOFMEM;
-      }
-      required += count * width;
+  size_t required = response_.shots.size();
+  for (const auto& [shot, count] : response_.counts) {
+    const auto width = shot.size() + 1;
+    if (count > (std::numeric_limits<size_t>::max() - required) / width) {
+      return QDMI_ERROR_OUTOFMEM;
     }
+    required += count * width;
   }
   return writeResult<char>(
       required, size, data, sizeRet, [&](std::span<char> output) {
-        if (compactCounts_.empty()) {
-          std::ranges::copy(shots_, output.begin());
+        if (response_.counts.empty()) {
+          std::ranges::copy(response_.shots, output.begin());
         } else {
           auto next = output.begin();
-          for (const auto& [shot, count] : compactCounts_) {
+          for (const auto& [shot, count] : response_.counts) {
             for (size_t i = 0; i < count; ++i) {
               next = std::ranges::copy(shot, next).out;
               *next++ = ',';
@@ -945,10 +862,10 @@ auto qdmi::dd::ProgramResult::getShots(const size_t size, void* data,
 auto qdmi::dd::ProgramResult::getHistogram(const QDMI_Job_Result result,
                                            const size_t size, void* data,
                                            size_t* sizeRet) -> QDMI_STATUS {
-  if (compactCounts_.empty()) {
+  if (response_.counts.empty()) {
     std::call_once(countsOnce_, [this] {
       decltype(counts_) counts;
-      std::string_view remaining(shots_);
+      std::string_view remaining(response_.shots);
       while (!remaining.empty()) {
         const auto delimiter = remaining.find(',');
         ++counts[remaining.substr(0, delimiter)];
@@ -983,8 +900,8 @@ auto qdmi::dd::ProgramResult::getHistogram(const QDMI_Job_Result result,
           output.back() = '\0';
         });
   };
-  return compactCounts_.empty() ? writeHistogram(counts_)
-                                : writeHistogram(compactCounts_);
+  return response_.counts.empty() ? writeHistogram(counts_)
+                                  : writeHistogram(response_.counts);
 }
 auto qdmi::dd::ProgramResult::getDenseResults(const QDMI_Job_Result result,
                                               const size_t size, void* data,
@@ -1093,14 +1010,13 @@ auto qdmi::dd::ProgramResult::getSparseResults(const QDMI_Job_Result result,
 auto qdmi::dd::ProgramResult::getQIROutput(const size_t size, void* data,
                                            size_t* sizeRet) const
     -> QDMI_STATUS {
-  if (!qirOutput_) {
+  if (!response_.output) {
     return QDMI_ERROR_NOTSUPPORTED;
   }
-  size_t required = qirOutput_->size() + 1;
-  if (outputTemplate_) {
-    const size_t recordSize = outputTemplate_->text.size();
-    const auto shots =
-        shots_.size() / (outputTemplate_->resultOffsets.size() + 1);
+  size_t required = response_.output->size() + 1;
+  if (response_.outputTemplate) {
+    const size_t recordSize = response_.outputTemplate->text.size();
+    const auto shots = response_.shotCount;
     if (recordSize != 0 &&
         shots > (std::numeric_limits<size_t>::max() - required) / recordSize) {
       return QDMI_ERROR_OUTOFMEM;
@@ -1109,11 +1025,11 @@ auto qdmi::dd::ProgramResult::getQIROutput(const size_t size, void* data,
   }
   return writeResult<char>(
       required, size, data, sizeRet, [&](std::span<char> output) {
-        std::ranges::copy(*qirOutput_, output.begin());
-        output = output.subspan(qirOutput_->size());
-        if (outputTemplate_) {
-          const auto& record = *outputTemplate_;
-          std::string_view remaining(shots_);
+        std::ranges::copy(*response_.output, output.begin());
+        output = output.subspan(response_.output->size());
+        if (response_.outputTemplate) {
+          const auto& record = *response_.outputTemplate;
+          std::string_view remaining(response_.shots);
           const auto width = record.resultOffsets.size();
           while (!remaining.empty()) {
             std::ranges::copy(record.text, output.begin());
@@ -1189,7 +1105,6 @@ auto MQT_DDSIM_QDMI_Device_Job_impl_d::getResults(size_t programIndex,
 // NOLINTBEGIN(readability-identifier-naming)
 int MQT_DDSIM_QDMI_device_initialize() {
   return guardDeviceCall([] {
-    std::ignore = qdmi::dd::Device::get();
     qdmi::dd::executor().workers.initialize();
     return QDMI_SUCCESS;
   });
@@ -1204,8 +1119,15 @@ int MQT_DDSIM_QDMI_device_finalize() {
 
 int MQT_DDSIM_QDMI_device_session_alloc(
     MQT_DDSIM_QDMI_Device_Session* session) {
-  return guardDeviceCall(
-      [&] { return qdmi::dd::Device::get().sessionAlloc(session); });
+  if (session == nullptr) {
+    return QDMI_ERROR_INVALIDARGUMENT;
+  }
+  *session = nullptr;
+  return guardDeviceCall([&] {
+    *session =
+        std::make_unique<MQT_DDSIM_QDMI_Device_Session_impl_d>().release();
+    return QDMI_SUCCESS;
+  });
 }
 
 int MQT_DDSIM_QDMI_device_session_init(MQT_DDSIM_QDMI_Device_Session session) {
@@ -1216,7 +1138,8 @@ int MQT_DDSIM_QDMI_device_session_init(MQT_DDSIM_QDMI_Device_Session session) {
 }
 
 void MQT_DDSIM_QDMI_device_session_free(MQT_DDSIM_QDMI_Device_Session session) {
-  qdmi::dd::Device::get().sessionFree(session);
+  // NOLINTNEXTLINE(cppcoreguidelines-owning-memory)
+  delete session;
 }
 
 int MQT_DDSIM_QDMI_device_session_set_parameter(
@@ -1340,7 +1263,9 @@ int MQT_DDSIM_QDMI_device_session_query_device_property(
   if (session == nullptr) {
     return QDMI_ERROR_INVALIDARGUMENT;
   }
-  return session->queryDeviceProperty(prop, size, value, size_ret);
+  return guardDeviceCall([&] {
+    return session->queryDeviceProperty(prop, size, value, size_ret);
+  });
 }
 
 int MQT_DDSIM_QDMI_device_session_query_site_property(

@@ -35,7 +35,6 @@
 
 #include <cstdint>
 #include <limits>
-#include <map>
 #include <string>
 #include <utility>
 #include <vector>
@@ -68,7 +67,7 @@ rz(alpha + 2 * beta) q;
   ASSERT_TRUE(mlir::succeeded(restoredQC));
   auto exported = std::move(*restoredQC).intoOpenQASM3();
   ASSERT_TRUE(mlir::succeeded(exported));
-  auto restored = mlir::QCProgram::fromOpenQASMString(exported->source());
+  auto restored = mlir::QCProgram::fromOpenQASMString(exported->source);
   ASSERT_TRUE(static_cast<bool>(restored))
       << llvm::toString(restored.takeError());
 
@@ -81,10 +80,8 @@ rz(alpha + 2 * beta) q;
   EXPECT_EQ(restored->parameters(), (std::vector<std::string>{"alpha"}));
   exported = restored->copy().intoOpenQASM3();
   ASSERT_TRUE(mlir::succeeded(exported));
-  EXPECT_EQ(exported->source().find("input float[64] beta;"),
-            std::string::npos);
-  EXPECT_NE(exported->source().find("input float[64] alpha;"),
-            std::string::npos);
+  EXPECT_EQ(exported->source.find("input float[64] beta;"), std::string::npos);
+  EXPECT_NE(exported->source.find("input float[64] alpha;"), std::string::npos);
   ASSERT_TRUE(mlir::succeeded(qco->cleanup()));
   EXPECT_EQ(qco->parameters(), (std::vector<std::string>{"alpha"}));
   ASSERT_TRUE(mlir::succeeded(qco->bindParameters({{"alpha", 0.75}})));
@@ -188,8 +185,7 @@ TEST(ParameterBinding, MixedArrayBindingPreservesRemainingInputs) {
 
   auto qco = std::move(*qc).intoQCO();
   ASSERT_TRUE(mlir::succeeded(qco));
-  const std::map<std::string, double> scalarValues{{"theta", 0.625}};
-  ASSERT_TRUE(mlir::succeeded(qco->bindParameters(scalarValues)));
+  ASSERT_TRUE(mlir::succeeded(qco->bindParameters({{"theta", 0.625}})));
   EXPECT_EQ(qco->parameters(), (std::vector<std::string>{"b"}));
   ASSERT_TRUE(
       mlir::succeeded(qco->bindParameters({{"b", std::vector<double>{-0.5}}})));
@@ -214,7 +210,7 @@ TEST(ParameterBinding, MixedArrayBindingPreservesRemainingInputs) {
   EXPECT_TRUE(mlir::succeeded(std::move(*restored).intoOpenQASM3()));
 }
 
-TEST(ParameterBinding, OnlyNamedScalarsAndStaticRankOneF64InputsAreBindable) {
+TEST(ParameterBinding, BindsNamedScalarsAndStaticRankOneF64Inputs) {
   auto qc = mlir::QCProgram::fromMLIRString(R"(
     module {
       func.func @main(%scalar: f64 {mqt.input_name = "scalar"},
@@ -234,16 +230,16 @@ TEST(ParameterBinding, OnlyNamedScalarsAndStaticRankOneF64InputsAreBindable) {
   )");
   ASSERT_TRUE(static_cast<bool>(qc)) << llvm::toString(qc.takeError());
   EXPECT_EQ(qc->parameters(),
-            (std::vector<std::string>{"scalar", "array", "empty"}));
-  const std::map<std::string, double> values{{"scalar", 0.5}};
-  ASSERT_TRUE(mlir::succeeded(qc->bindParameters(values)));
-  EXPECT_EQ(qc->parameters(), (std::vector<std::string>{"array", "empty"}));
+            (std::vector<std::string>{"scalar", "n", "array", "empty"}));
+  ASSERT_TRUE(mlir::succeeded(qc->bindParameters({{"scalar", 0.5}})));
+  EXPECT_EQ(qc->parameters(),
+            (std::vector<std::string>{"n", "array", "empty"}));
   auto entry = mlir::mqt::getEntryPoint(qc->module());
   EXPECT_TRUE(entry.getArgument(0).getType().isInteger(64));
   EXPECT_EQ(
       entry.getArgAttrOfType<mlir::IntegerAttr>(1, "mqt.input_id").getInt(), 9);
-  ASSERT_TRUE(
-      mlir::succeeded(qc->bindParameters({{"empty", std::vector<double>{}}})));
+  ASSERT_TRUE(mlir::succeeded(qc->bindParameters(
+      {{"empty", std::vector<double>{}}, {"n", INT64_MIN}})));
   EXPECT_EQ(qc->parameters(), (std::vector<std::string>{"array"}));
   EXPECT_TRUE(mlir::succeeded(mlir::verify(qc->module())));
 }
@@ -290,14 +286,17 @@ TEST(ParameterBinding, RejectsReachableNonFiniteGateParameters) {
   auto qc = mlir::QCProgram::fromOpenQASMString(
       "OPENQASM 3.1; input float theta; qubit q; ry(1.0 / theta) q;");
   ASSERT_TRUE(static_cast<bool>(qc)) << llvm::toString(qc.takeError());
+  auto qco = qc->copy().intoQCO();
+  ASSERT_TRUE(mlir::succeeded(qco));
   EXPECT_TRUE(mlir::failed(qc->bindParameters({{"theta", 0.0}})));
+  EXPECT_TRUE(mlir::failed(qco->bindParameters({{"theta", 0.0}})));
 
   qc = mlir::QCProgram::fromOpenQASMString(
       "OPENQASM 3.1; input float theta; input float unused; qubit q; "
       "if (theta != 0) { ry(1.0 / theta) q; } else { x q; } "
       "output bit result; result = measure q;");
   ASSERT_TRUE(static_cast<bool>(qc)) << llvm::toString(qc.takeError());
-  auto qco = qc->copy().intoQCO();
+  qco = qc->copy().intoQCO();
   ASSERT_TRUE(mlir::succeeded(qco));
   ASSERT_TRUE(mlir::succeeded(qc->bindParameters({{"theta", 0.0}})));
   EXPECT_EQ(qc->parameters(), (std::vector<std::string>{"unused"}));

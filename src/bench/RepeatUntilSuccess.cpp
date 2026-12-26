@@ -10,49 +10,37 @@
 
 #include "bench/RepeatUntilSuccess.hpp"
 
+#include "bench/BenchmarkBase.hpp"
 #include "bench/Evaluation.hpp"
+#include "bench/Fields.hpp"
 
-#include "EvaluationUtils.hpp"
+#include "EvaluationUtils.hpp" // IWYU pragma: keep
 
 #include "llvm/Support/Error.h"
 
 #include <cassert>
 #include <numbers>
 #include <string_view>
-#include <system_error>
 
 namespace mqt::bench {
 
 RepeatUntilSuccess::RepeatUntilSuccess(RepeatUntilSuccessOptions options)
-    : options_(options), output_{.name = "result", .width = 1} {}
+    : BenchmarkBase(options, 1) {}
 
 llvm::Expected<RepeatUntilSuccess>
 RepeatUntilSuccess::create(RepeatUntilSuccessOptions options) {
-  if (options.dataQubits == 0 ||
-      options.dataQubits > RepeatUntilSuccessOptions::MAX_DATA_QUBITS) {
-    return llvm::createStringError(
-        std::errc::invalid_argument,
-        "repeat-until-success data qubits must be between 1 and 1000000");
+  if (auto error = validateFields(options, "repeat-until-success")) {
+    return error;
   }
   return RepeatUntilSuccess(options);
 }
 
-const RepeatUntilSuccessOptions& RepeatUntilSuccess::options() const noexcept {
-  return options_;
-}
-
-const Output& RepeatUntilSuccess::output() const noexcept { return output_; }
-
 double RepeatUntilSuccess::probability(const std::string_view outcome) const {
-  assert(outcome.size() == output_.width &&
-         outcome.find_first_not_of("01") == std::string_view::npos);
+  assert(!validateOutcome(outcome, output_.width));
   constexpr auto bias = std::numbers::sqrt2 / 3.;
   return outcome == "0" ? 0.5 + bias : 0.5 - bias;
 }
 
-llvm::Expected<Evaluation>
-RepeatUntilSuccess::evaluate(const Counts& counts) const {
-  return detail::evaluate(*this, counts);
-}
+template class BenchmarkBase<RepeatUntilSuccess, RepeatUntilSuccessOptions>;
 
 } // namespace mqt::bench

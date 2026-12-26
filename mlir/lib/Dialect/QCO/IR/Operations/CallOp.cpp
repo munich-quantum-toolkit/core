@@ -18,7 +18,6 @@
 #include "llvm/ADT/STLExtras.h"
 
 #include <cstddef>
-#include <iterator>
 
 using namespace mlir;
 using namespace mlir::qco;
@@ -46,25 +45,6 @@ OperandRange CallOp::getParameters() {
 
 OperandRange CallOp::getInputQubits() {
   return getOperands().drop_front(getNumParams());
-}
-
-Value CallOp::getInputForOutput(Value output) {
-  auto result = dyn_cast<OpResult>(output);
-  auto inputs = getInputQubits();
-  if (!result || result.getOwner() != getOperation() ||
-      result.getResultNumber() >= inputs.size()) {
-    return {};
-  }
-  return inputs[result.getResultNumber()];
-}
-
-Value CallOp::getOutputForInput(Value input) {
-  const auto position = llvm::find(getInputQubits(), input);
-  if (position == getInputQubits().end()) {
-    return {};
-  }
-  return getOutputQubit(
-      static_cast<size_t>(std::distance(getInputQubits().begin(), position)));
 }
 
 LogicalResult CallOp::verify() {

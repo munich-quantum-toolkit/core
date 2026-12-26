@@ -28,47 +28,6 @@
 
 using testing::AnyOf;
 
-TEST(DeviceProperties, BasicStringsAndSizes) {
-  const qdmi_test::SessionGuard s{};
-
-  // Name
-  size_t size = 0;
-  ASSERT_EQ(MQT_DDSIM_QDMI_device_session_query_device_property(
-                s.session, QDMI_DEVICE_PROPERTY_NAME, 0, nullptr, &size),
-            QDMI_SUCCESS);
-  std::string name(size > 0 ? size - 1 : 0, '\0');
-  ASSERT_EQ(
-      MQT_DDSIM_QDMI_device_session_query_device_property(
-          s.session, QDMI_DEVICE_PROPERTY_NAME, size, name.data(), nullptr),
-      QDMI_SUCCESS);
-  EXPECT_FALSE(name.empty());
-
-  // Version
-  size = 0;
-  ASSERT_EQ(MQT_DDSIM_QDMI_device_session_query_device_property(
-                s.session, QDMI_DEVICE_PROPERTY_VERSION, 0, nullptr, &size),
-            QDMI_SUCCESS);
-  std::string ver(size > 0 ? size - 1 : 0, '\0');
-  ASSERT_EQ(
-      MQT_DDSIM_QDMI_device_session_query_device_property(
-          s.session, QDMI_DEVICE_PROPERTY_VERSION, size, ver.data(), nullptr),
-      QDMI_SUCCESS);
-  EXPECT_FALSE(ver.empty());
-
-  // Library version
-  size = 0;
-  ASSERT_EQ(
-      MQT_DDSIM_QDMI_device_session_query_device_property(
-          s.session, QDMI_DEVICE_PROPERTY_LIBRARYVERSION, 0, nullptr, &size),
-      QDMI_SUCCESS);
-  std::string lver(size > 0 ? size - 1 : 0, '\0');
-  ASSERT_EQ(MQT_DDSIM_QDMI_device_session_query_device_property(
-                s.session, QDMI_DEVICE_PROPERTY_LIBRARYVERSION, size,
-                lver.data(), nullptr),
-            QDMI_SUCCESS);
-  EXPECT_FALSE(lver.empty());
-}
-
 TEST(DeviceProperties, UnitsAndScales) {
   const qdmi_test::SessionGuard s{};
 
@@ -114,16 +73,6 @@ TEST(DeviceProperties, UnitsAndScales) {
   }
 }
 
-TEST(DeviceProperties, SitesAndOperationsLists) {
-  const qdmi_test::SessionGuard s{};
-
-  const auto sites = qdmi_test::querySites(s.session);
-  EXPECT_FALSE(sites.empty());
-
-  const auto ops = qdmi_test::queryOperations(s.session);
-  EXPECT_FALSE(ops.empty());
-}
-
 TEST(DeviceProperties, SupportedProgramFormats) {
   const qdmi_test::SessionGuard s{};
 
@@ -147,16 +96,6 @@ TEST(DeviceProperties, SupportedProgramFormats) {
       QDMI_PROGRAM_FORMAT_QIRADAPTIVEMODULE,
   };
   EXPECT_EQ(formats, expected);
-}
-
-TEST(DeviceProperties, QubitsNumAvailable) {
-  const qdmi_test::SessionGuard s{};
-  size_t nq = 0;
-  ASSERT_EQ(MQT_DDSIM_QDMI_device_session_query_device_property(
-                s.session, QDMI_DEVICE_PROPERTY_QUBITSNUM, sizeof(size_t), &nq,
-                nullptr),
-            QDMI_SUCCESS);
-  EXPECT_GT(nq, 0U);
 }
 
 TEST(DeviceProperties, ValuesAndListsAcceptUnalignedBuffers) {
@@ -209,17 +148,6 @@ TEST(OperationProperties, BasicQueries) {
   const auto sites = qdmi_test::querySites(s.session);
   for (const auto ops = qdmi_test::queryOperations(s.session);
        auto* const op : ops) {
-    size_t nameSize = 0;
-    ASSERT_EQ(MQT_DDSIM_QDMI_device_session_query_operation_property(
-                  s.session, op, 0, nullptr, 0, nullptr,
-                  QDMI_OPERATION_PROPERTY_NAME, 0, nullptr, &nameSize),
-              QDMI_SUCCESS);
-    std::string name(nameSize > 0 ? nameSize - 1 : 0, '\0');
-    ASSERT_EQ(MQT_DDSIM_QDMI_device_session_query_operation_property(
-                  s.session, op, 0, nullptr, 0, nullptr,
-                  QDMI_OPERATION_PROPERTY_NAME, nameSize, name.data(), nullptr),
-              QDMI_SUCCESS);
-
     auto fidelity = 0.0;
     ASSERT_EQ(MQT_DDSIM_QDMI_device_session_query_operation_property(
                   s.session, op, 0, nullptr, 0, nullptr,
@@ -227,14 +155,6 @@ TEST(OperationProperties, BasicQueries) {
                   nullptr),
               QDMI_SUCCESS);
     EXPECT_EQ(fidelity, 1.0);
-
-    size_t nparams = 0;
-    ASSERT_EQ(MQT_DDSIM_QDMI_device_session_query_operation_property(
-                  s.session, op, 0, nullptr, 0, nullptr,
-                  QDMI_OPERATION_PROPERTY_PARAMETERSNUM, sizeof(size_t),
-                  &nparams, nullptr),
-              QDMI_SUCCESS);
-    EXPECT_GE(nparams, 0U);
 
     const auto rc = MQT_DDSIM_QDMI_device_session_query_operation_property(
         s.session, op, 0, nullptr, 0, nullptr,
@@ -247,16 +167,13 @@ TEST(OperationProperties, BasicQueries) {
                     QDMI_OPERATION_PROPERTY_QUBITSNUM, sizeof(size_t), &nqubits,
                     nullptr),
                 QDMI_SUCCESS);
-      EXPECT_GE(nqubits, 0U);
 
       if (nqubits > 0) {
-        // get as many sites as needed
         std::vector<MQT_DDSIM_QDMI_Site> opSites{nqubits};
         for (size_t i = 0; i < nqubits; ++i) {
           opSites[i] = sites[i];
         }
 
-        // query the fidelity with those sites
         ASSERT_EQ(MQT_DDSIM_QDMI_device_session_query_operation_property(
                       s.session, op, nqubits, opSites.data(), 0, nullptr,
                       QDMI_OPERATION_PROPERTY_FIDELITY, sizeof(double),

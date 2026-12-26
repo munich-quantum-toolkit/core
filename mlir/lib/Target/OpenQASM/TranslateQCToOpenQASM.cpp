@@ -29,9 +29,12 @@
 #include "mqt/Dialect/QC/IR/QCOps.h"
 #include "mqt/Dialect/QC/Translation/MeasurementStores.h"
 #include "mqt/Dialect/QC/Translation/QubitReferences.h"
+#include "mqt/Dialect/QC/Translation/StandardGate.h"
 #include "mqt/Support/IntegerExpressions.h"
-#include "mqt/Target/OpenQASM/Frontend.h"
-#include "mqt/Target/OpenQASM/GateCatalog.h"
+#include "mqt/Target/OpenQASM/Detail/Frontend.h"
+#include "mqt/Target/OpenQASM/Detail/GateCatalog.h"
+#include "mqt/Target/OpenQASM/Detail/OpenQASMSemantics.h"
+#include "mqt/Target/OpenQASM/Detail/OpenQASMSyntax.h"
 
 #include "mlir/Analysis/CallGraph.h"
 #include "mlir/Analysis/DataFlow/ConstantPropagationAnalysis.h"
@@ -39,9 +42,7 @@
 #include "mlir/Analysis/DataFlow/IntegerRangeAnalysis.h"
 #include "mlir/Analysis/DataFlowFramework.h"
 #include "mlir/Analysis/Presburger/IntegerRelation.h"
-#include "mlir/Conversion/AffineToStandard/AffineToStandard.h"
 #include "mlir/Dialect/Affine/IR/AffineOps.h"
-#include "mlir/Dialect/Affine/Transforms/Transforms.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Arith/IR/ValueBoundsOpInterfaceImpl.h"
 #include "mlir/Dialect/Bufferization/IR/Bufferization.h"
@@ -49,10 +50,9 @@
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/LLVMIR/Transforms/InlinerInterfaceImpl.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
-#include "mlir/Dialect/MemRef/IR/MemRefMemorySlot.h"
-#include "mlir/Dialect/MemRef/Transforms/ComposeSubView.h"
-#include "mlir/Dialect/MemRef/Transforms/Transforms.h"
+#include "mlir/Dialect/MemRef/IR/ValueBoundsOpInterfaceImpl.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
+#include "mlir/Dialect/SCF/IR/ValueBoundsOpInterfaceImpl.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "mlir/Dialect/UB/IR/UBOps.h"
 #include "mlir/Dialect/Utils/StaticValueUtils.h"
@@ -61,13 +61,14 @@
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/BuiltinOps.h"
+#include "mlir/IR/BuiltinTypeInterfaces.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/Diagnostics.h"
 #include "mlir/IR/DialectRegistry.h"
 #include "mlir/IR/Dominance.h"
 #include "mlir/IR/Location.h"
+#include "mlir/IR/Matchers.h"
 #include "mlir/IR/Operation.h"
-#include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/SymbolTable.h"
 #include "mlir/IR/Value.h"
 #include "mlir/IR/Verifier.h"
@@ -82,8 +83,6 @@
 #include "mlir/Support/IndentedOstream.h"
 #include "mlir/Support/LLVM.h"
 #include "mlir/Support/WalkResult.h"
-#include "mlir/Transforms/DialectConversion.h"
-#include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 #include "mlir/Transforms/Inliner.h"
 
 #include "llvm/ADT/APInt.h"
@@ -93,15 +92,14 @@
 #include "llvm/ADT/SCCIterator.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/ScopeExit.h"
-#include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallBitVector.h"
+#include "llvm/ADT/SmallSet.h"
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringSet.h"
 #include "llvm/ADT/StringSwitch.h"
-#include "llvm/Support/Error.h"
 #include "llvm/Support/SaveAndRestore.h"
 #include "llvm/Support/raw_ostream.h"
 
@@ -111,12 +109,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
-#include <memory>
 #include <numbers>
 #include <optional>
 #include <string>
 #include <tuple>
-#include <type_traits>
 #include <utility>
 
 namespace mlir::qc {
@@ -156,8 +152,17 @@ struct GateCall {
   std::string globalPhase;
   std::string modifiers;
   std::string symbol;
-  SmallVector<std::string> parameters;
-  SmallVector<std::string> qubits;
+  // Inline room for the operands of common gates avoids an allocation per gate.
+  SmallVector<std::string, 4> parameters;
+  SmallVector<std::string, 3> qubits;
+
+  void appendControls(size_t count) {
+    if (count == 1) {
+      modifiers += "ctrl @ ";
+    } else if (count > 1) {
+      modifiers += (Twine("ctrl(") + Twine(count) + ") @ ").str();
+    }
+  }
 };
 
 } // namespace
@@ -174,10 +179,6 @@ struct GateCall {
          openqasm::frontend::lookupGate(value) == nullptr;
 }
 
-[[nodiscard]] static std::optional<int64_t> getConstantInteger(Value value) {
-  return getConstantIntValue(value);
-}
-
 [[nodiscard]] static LogicalResult fail(Operation* operation,
                                         const Twine& message) {
   operation->emitError() << "OpenQASM emission error: " << message
@@ -185,24 +186,378 @@ struct GateCall {
   return failure();
 }
 
+constexpr size_t MAX_CLASSICAL_BITS = 1U << 20U;
+
+[[nodiscard]] static StringRef binaryOperator(const StringRef name) {
+  return llvm::StringSwitch<StringRef>(name)
+      .Cases({"arith.addi", "arith.addf"}, "+")
+      .Cases({"arith.subi", "arith.subf"}, "-")
+      .Cases({"arith.muli", "arith.mulf"}, "*")
+      .Cases({"arith.divsi", "arith.divui", "arith.divf"}, "/")
+      .Cases({"arith.remsi", "arith.remui"}, "%")
+      .Case("arith.andi", "&&")
+      .Case("arith.ori", "||")
+      .Case("arith.xori", "!=")
+      .Case("arith.shli", "<<")
+      .Case("arith.shrui", ">>")
+      .Default({});
+}
+
+[[nodiscard]] static bool isScalarCast(const StringRef name) {
+  return llvm::StringSwitch<bool>(name)
+      .Cases({"arith.index_cast", "arith.index_castui"}, true)
+      .Cases({"arith.sitofp", "arith.uitofp"}, true)
+      .Cases({"arith.fptosi", "arith.fptoui"}, true)
+      .Default(false);
+}
+
+[[nodiscard]] static StringRef mathFunction(const StringRef name) {
+  return llvm::StringSwitch<StringRef>(name)
+      .Case("math.acos", "arccos")
+      .Case("math.asin", "arcsin")
+      .Case("math.atan", "arctan")
+      .Case("math.ceil", "ceiling")
+      .Case("math.cos", "cos")
+      .Case("math.exp", "exp")
+      .Case("math.floor", "floor")
+      .Case("math.log", "log")
+      .Case("math.powf", "pow")
+      .Case("math.ctpop", "popcount")
+      .Case("math.sin", "sin")
+      .Case("math.sqrt", "sqrt")
+      .Case("math.tan", "tan")
+      .Default({});
+}
+
+[[nodiscard]] static bool isInlineExpressionOperation(Operation& operation) {
+  const auto name = operation.getName().getStringRef();
+  return (isa<memref::LoadOp>(&operation) &&
+          !isa<qc::QubitType>(operation.getResult(0).getType())) ||
+         isa<memref::DimOp, arith::ConstantOp, arith::CmpIOp, arith::CmpFOp,
+             cbit::LoadOp, cbit::ReadOp, arith::SelectOp, arith::ExtSIOp,
+             arith::ExtUIOp, arith::TruncIOp, arith::ShRSIOp>(&operation) ||
+         !binaryOperator(name).empty() || name == "arith.negf" ||
+         name == "math.absf" || name == "arith.remf" ||
+         name == "llvm.intr.fshl" || name == "llvm.intr.fshr" ||
+         isScalarCast(name) || !mathFunction(name).empty();
+}
+
+[[nodiscard]] static std::string scalarKind(Type type) {
+  if (type.isInteger(1)) {
+    return "bool";
+  }
+  if (type.isInteger(64) || type.isIndex()) {
+    return "int";
+  }
+  if (auto integer = dyn_cast<IntegerType>(type);
+      integer && integer.getWidth() <= 64) {
+    return (Twine("uint[") + Twine(integer.getWidth()) + "]").str();
+  }
+  if (type.isF64()) {
+    return "float";
+  }
+  return {};
+}
+
+[[nodiscard]] static std::string subroutineType(Type type) {
+  if (type.isInteger(1)) {
+    return "bool";
+  }
+  if (auto integer = dyn_cast<IntegerType>(type);
+      integer && integer.getWidth() <= MAX_CLASSICAL_BITS) {
+    return (Twine(integer.getWidth() <= 64 ? "uint[" : "bit[") +
+            Twine(integer.getWidth()) + "]")
+        .str();
+  }
+  return type.isF64() ? "float[64]" : "";
+}
+
+// Some dialects promise bounds models without registering them. Querying
+// their interfaces would abort. Treat these values as opaque instead.
+[[nodiscard]] static bool hasBoundsModel(Value value) {
+  auto* owner = isa<BlockArgument>(value)
+                    ? value.getParentBlock()->getParentOp()
+                    : value.getDefiningOp();
+  return owner->getName().hasInterface<ValueBoundsOpInterface>();
+}
+
 namespace {
 
-struct GateFunctions {
-  // Callees precede callers, as required for emitting gate definitions.
-  llvm::SetVector<func::FuncOp> definitions;
-  bool needsInlining = false;
+struct ArrayAssignments {
+  DenseMap<Operation*, ArrayAssignment> plans;
+  DenseSet<Operation*> elided;
 
-  [[nodiscard]] bool isGate(CallGraphNode* node) const {
-    return !node->isExternal() &&
-           definitions.contains(dyn_cast<func::FuncOp>(
-               node->getCallableRegion()->getParentOp()));
+  /// OpenQASM assignments already snapshot their RHS, including concatenations.
+  /// Recover adjacent copy sequences without changing the IR's non-overlap
+  /// contract. Keep temporary storage when a sequence cannot be proven
+  /// complete.
+  void collect(func::FuncOp function) {
+    auto allocations = function.getBody().front().getOps<memref::AllocaOp>();
+    if (allocations.empty()) {
+      return;
+    }
+    const auto slice = [](Value value) {
+      if (auto view = value.getDefiningOp<memref::SubViewOp>()) {
+        return HyperrectangularSlice(view);
+      }
+      // Copy runs only ever slice their alloca root or views of it.
+      auto allocation = cast<memref::AllocaOp>(value.getDefiningOp());
+      SmallVector<OpFoldResult> offsets(
+          allocation.getType().getRank(),
+          Builder(value.getContext()).getIndexAttr(0));
+      return HyperrectangularSlice(offsets, allocation.getMixedSizes());
+    };
+    const auto root = [](Value value) {
+      while (auto view = value.getDefiningOp<memref::SubViewOp>()) {
+        value = view.getSource();
+      }
+      return value;
+    };
+    const auto collectCopies =
+        [&](Value target,
+            Operation* last) -> FailureOr<SmallVector<memref::CopyOp>> {
+      SmallVector<memref::CopyOp> copies;
+      auto type = cast<MemRefType>(target.getType());
+      if (type.getRank() == 0) {
+        return failure();
+      }
+      auto storage = root(target);
+      auto selection = slice(target);
+      auto readView = target.getDefiningOp<memref::SubViewOp>();
+      // shortcut: recover packed scratch; extend if another producer needs it.
+      if (readView &&
+          (!readView.hasZeroOffset() || !readView.hasUnitStride())) {
+        return failure();
+      }
+      const auto dropped = readView ? readView.getDroppedDims()
+                                    : llvm::SmallBitVector(type.getRank());
+      const auto dimension = dropped.find_first_unset();
+      auto remaining = selection.getMixedSizes()[dimension];
+      auto* context = function.getContext();
+      auto delta = AffineMap::get(3, 0,
+                                  getAffineDimExpr(0, context) +
+                                      getAffineDimExpr(1, context) -
+                                      getAffineDimExpr(2, context));
+      const auto endsAt = [&](OpFoldResult offset, OpFoldResult size,
+                              OpFoldResult limit) {
+        using Variable = ValueBoundsConstraintSet::Variable;
+        // Keep the accumulated offset opaque to avoid re-solving its prefix.
+        auto difference = ValueBoundsConstraintSet::computeConstantBound(
+            presburger::BoundType::EQ,
+            Variable(delta,
+                     {Variable(offset), Variable(size), Variable(limit)}),
+            [&](Value value, std::optional<int64_t>,
+                ValueBoundsConstraintSet&) {
+              return value == dyn_cast<Value>(offset) || !hasBoundsModel(value);
+            });
+        return succeeded(difference) && *difference == 0;
+      };
+      bool complete = false;
+      for (auto* previous = last; previous != nullptr && !complete;
+           previous = previous->getPrevNode()) {
+        if (isMemoryEffectFree(previous)) {
+          continue;
+        }
+        auto write = dyn_cast<memref::CopyOp>(previous);
+        if (!write || root(write.getTarget()) != storage ||
+            root(write.getSource()) == storage || elided.contains(write) ||
+            plans.contains(write) ||
+            elided.contains(root(write.getSource()).getDefiningOp())) {
+          break;
+        }
+        if (copies.empty() && write.getTarget() == target) {
+          complete = true;
+        } else {
+          auto part = slice(write.getTarget());
+          auto writeView = write.getTarget().getDefiningOp<memref::SubViewOp>();
+          const auto partDropped = writeView
+                                       ? writeView.getDroppedDims()
+                                       : llvm::SmallBitVector(type.getRank());
+          if (partDropped != dropped ||
+              (writeView && !writeView.hasUnitStride()) ||
+              llvm::any_of(
+                  llvm::seq<size_t>(0, selection.getMixedSizes().size()),
+                  [&](size_t index) {
+                    return std::cmp_not_equal(index, dimension) &&
+                           (!isEqualConstantIntOrValue(
+                                part.getMixedSizes()[index],
+                                selection.getMixedSizes()[index]) ||
+                            !isConstantIntValue(part.getMixedOffsets()[index],
+                                                0));
+                  }) ||
+              !endsAt(part.getMixedOffsets()[dimension],
+                      part.getMixedSizes()[dimension], remaining)) {
+            break;
+          }
+          remaining = part.getMixedOffsets()[dimension];
+          complete = isConstantIntValue(remaining, 0);
+        }
+        copies.push_back(write);
+      }
+      if (!complete || copies.empty()) {
+        return failure();
+      }
+      std::ranges::reverse(copies);
+      return copies;
+    };
+    DenseSet<Value> neededSources;
+    for (auto alloc : allocations) {
+      if (neededSources.contains(alloc)) {
+        continue;
+      }
+      SmallVector<Value> views{alloc};
+      size_t numWrites = 0;
+      SmallVector<std::pair<memref::CopyOp, SmallVector<memref::CopyOp>>> reads;
+      bool supported = true;
+      for (size_t index = 0; index < views.size() && supported; ++index) {
+        for (auto* user : views[index].getUsers()) {
+          if (auto view = dyn_cast<memref::SubViewOp>(user)) {
+            views.push_back(view);
+          } else if (isa<memref::DimOp>(user)) {
+            continue;
+          } else if (auto copy = dyn_cast<memref::CopyOp>(user)) {
+            if (root(copy.getSource()) == alloc &&
+                root(copy.getTarget()) == alloc) {
+              supported = false;
+              break;
+            }
+            if (copy.getSource() == views[index]) {
+              reads.emplace_back(copy, SmallVector<memref::CopyOp>{});
+            } else {
+              ++numWrites;
+            }
+          } else {
+            supported = false;
+            break;
+          }
+        }
+      }
+      if (!supported || reads.empty()) {
+        continue;
+      }
+      size_t plannedWrites = 0;
+      for (auto& [read, copies] : reads) {
+        auto inputs = collectCopies(read.getSource(), read->getPrevNode());
+        if (failed(inputs)) {
+          supported = false;
+          break;
+        }
+        copies = std::move(*inputs);
+        plannedWrites += copies.size();
+      }
+      // Reads delimit disjoint write runs; every write must belong to one.
+      if (!supported || plannedWrites != numWrites) {
+        continue;
+      }
+      elided.insert(alloc);
+      for (auto& [read, copies] : reads) {
+        for (auto copy : copies) {
+          neededSources.insert(root(copy.getSource()));
+          elided.insert(copy);
+        }
+        plans.try_emplace(read, ArrayAssignment{
+                                    .target = read.getTarget(),
+                                    .copies = std::move(copies),
+                                });
+      }
+    }
+    // A concatenation initializer must remain one assignment on reimport.
+    function.walk([&](memref::CopyOp copy) {
+      if (!copy.getTarget().getDefiningOp<memref::SubViewOp>() ||
+          elided.contains(copy) || plans.contains(copy)) {
+        return;
+      }
+      auto target = root(copy.getTarget());
+      if (!target.getDefiningOp<memref::AllocaOp>()) {
+        return;
+      }
+      auto copies = collectCopies(target, copy);
+      if (failed(copies) || copies->size() < 2) {
+        return;
+      }
+      elided.insert(copies->begin(), copies->end() - 1);
+      plans.try_emplace(copy, ArrayAssignment{
+                                  .target = target,
+                                  .copies = std::move(*copies),
+                              });
+    });
   }
 };
 
-class OpenQASMEmitter {
-public:
-  explicit OpenQASMEmitter(ModuleOp moduleOp, bool version2 = false)
-      : version2_(version2), moduleOp(moduleOp) {}
+/// Test equality over integer loop iterations. Two distinct indices can
+/// change order during a loop, as with i and 3 - i.
+struct QubitIndexBounds final : ValueBoundsConstraintSet {
+  explicit QubitIndexBounds(MLIRContext* context)
+      : ValueBoundsConstraintSet(
+            context,
+            [](Value value, std::optional<int64_t>, ValueBoundsConstraintSet&) {
+              return !hasBoundsModel(value);
+            }) {}
+
+  [[nodiscard]] bool areDistinct(Value lhs, Value rhs) {
+    populateConstraints(lhs, std::nullopt);
+    bound(lhs) == getExpr(rhs);
+    processWorklist();
+    return cstr.isIntegerEmpty();
+  }
+};
+
+/// Shared by the preparation pass and direct emission on the prepared IR.
+struct ExportFunctions {
+  enum class Kind : uint8_t { Gate, Subroutine };
+  llvm::MapVector<func::FuncOp, Kind> definitions;
+  bool needsInlining = false;
+  bool hasArrayParameters = false;
+  ArrayAssignments assignments;
+  DenseSet<Value> readonlyArguments;
+  SymbolTableCollection symbolTables;
+
+  [[nodiscard]] static func::FuncOp functionOf(CallGraphNode* node) {
+    if (node->isExternal()) {
+      return {};
+    }
+    return dyn_cast<func::FuncOp>(node->getCallableRegion()->getParentOp());
+  }
+
+  [[nodiscard]] func::FuncOp resolveCallee(Operation* operation) {
+    return dyn_cast_or_null<func::FuncOp>(
+        cast<CallOpInterface>(operation).resolveCallableInTable(&symbolTables));
+  }
+
+  [[nodiscard]] static bool canEmitGateOperation(Operation& operation) {
+    if (operation.getName().getDialectNamespace() ==
+            cbit::CBitDialect::getDialectNamespace() ||
+        isa<memref::LoadOp, memref::AllocOp, memref::AllocaOp, memref::StoreOp,
+            memref::CopyOp, bufferization::MaterializeInDestinationOp,
+            tensor::ExtractOp, memref::DeallocOp, qc::AllocOp, qc::DeallocOp,
+            qc::StaticOp, qc::MeasureOp, qc::ResetOp, qc::DelayOp,
+            qc::BarrierOp, scf::IfOp, scf::IndexSwitchOp, ub::PoisonOp,
+            arith::SelectOp>(&operation)) {
+      return false;
+    }
+    if (auto loop = dyn_cast<scf::ForOp>(&operation)) {
+      if (loop.getNumResults() != 0 ||
+          !getConstantIntValue(loop.getLowerBound()) ||
+          !getConstantIntValue(loop.getUpperBound())) {
+        return false;
+      }
+    }
+    if (auto loop = dyn_cast<scf::WhileOp>(&operation)) {
+      if (!loop.getInits().empty() || loop.getNumResults() != 0 ||
+          !llvm::all_of(loop.getBefore().front().without_terminator(),
+                        [](Operation& nested) {
+                          return isInlineExpressionOperation(nested) &&
+                                 isMemoryEffectFree(&nested);
+                        })) {
+        return false;
+      }
+    }
+    if (auto cast = dyn_cast<arith::SIToFPOp>(&operation);
+        cast && cast.getIn().getType().isInteger(1)) {
+      return false;
+    }
+    return true;
+  }
 
   [[nodiscard]] static bool hasGateSignature(func::FuncOp function) {
     if (function.getNumResults() != 0) {
@@ -240,10 +595,144 @@ public:
                 .wasInterrupted();
   }
 
-  [[nodiscard]] static FailureOr<GateFunctions>
-  findGateFunctions(const CallGraph& callGraph, func::FuncOp entry,
-                    bool version2) {
-    GateFunctions result;
+  [[nodiscard]] static bool isQubitRegister(Type type) {
+    auto reg = dyn_cast<BaseMemRefType>(type);
+    return reg && isa<QubitType>(reg.getElementType());
+  }
+
+  [[nodiscard]] static bool isQuantumArgument(Type type) {
+    return isa<QubitType>(type) || isQubitRegister(type);
+  }
+
+  /// Quantum subroutines borrow whole registers. Check before inlining can
+  /// hide an invalid call, including calls supplied directly as QC.
+  [[nodiscard]] static LogicalResult checkQuantumCall(func::CallOp call) {
+    if (failed(verifyDistinctQubitOperands(call, call.getOperands()))) {
+      return failure();
+    }
+    llvm::SmallDenseSet<Value> registers;
+    for (auto operand : call.getOperands()) {
+      if (!isQubitRegister(operand.getType())) {
+        continue;
+      }
+      auto type = dyn_cast<MemRefType>(operand.getType());
+      if (!type || type.getRank() != 1 || type.getDimSize(0) <= 0 ||
+          !type.getLayout().isIdentity() || type.getMemorySpace() ||
+          !(isa<BlockArgument>(operand) ||
+            operand.getDefiningOp<memref::AllocOp>())) {
+        return fail(call,
+                    "expected a whole fixed-size qubit register argument");
+      }
+      if (!registers.insert(operand).second) {
+        return fail(call, "duplicate qubit register argument");
+      }
+    }
+    llvm::SmallDenseMap<Value, SmallVector<Value, 2>, 2> indices;
+    for (auto operand : call.getOperands()) {
+      auto load = operand.getDefiningOp<memref::LoadOp>();
+      if (!load || !isa<QubitType>(operand.getType())) {
+        continue;
+      }
+      if (registers.contains(load.getMemRef()) ||
+          load.getIndices().size() != 1 ||
+          load.getMemRef().getDefiningOp<ViewLikeOpInterface>()) {
+        return fail(call, "quantum arguments must be provably disjoint");
+      }
+      indices[load.getMemRef()].push_back(load.getIndices().front());
+    }
+    for (auto& [reg, values] : indices) {
+      if (llvm::hasSingleElement(values)) {
+        continue;
+      }
+      // Constants and shifts of the same induction variable only need
+      // distinct offsets. Solve integer constraints across different bases.
+      llvm::SmallDenseSet<std::pair<Value, int64_t>> offsets;
+      llvm::SmallDenseMap<Value, SmallVector<Value, 2>, 2> groups;
+      for (Value index : values) {
+        Value base = index;
+        int64_t offset = 0;
+        if (auto constant = getConstantIntValue(index)) {
+          base = {};
+          offset = *constant;
+        } else if (auto add = index.getDefiningOp<arith::AddIOp>()) {
+          if (auto shift = getConstantIntValue(add.getRhs())) {
+            base = add.getLhs();
+            offset = *shift;
+          }
+        }
+        if (!offsets.insert({base, offset}).second) {
+          return fail(call, "duplicate qubit argument");
+        }
+        for (auto& [otherBase, others] : groups) {
+          if (base != otherBase && llvm::any_of(others, [&](Value other) {
+                return !QubitIndexBounds(call.getContext())
+                            .areDistinct(index, other);
+              })) {
+            return fail(call, "quantum arguments must be provably disjoint");
+          }
+        }
+        groups[base].push_back(index);
+      }
+    }
+    return success();
+  }
+
+  [[nodiscard]] static bool isQuantumSubroutine(func::FuncOp helper) {
+    if (!helper.isPrivate() || helper.getNumResults() != 0 ||
+        helper.getNumArguments() == 0 ||
+        !llvm::all_of(helper.getArgumentTypes(), isQuantumArgument)) {
+      return false;
+    }
+    bool needsDef = llvm::any_of(helper.getArgumentTypes(), isQubitRegister);
+    auto result = helper.walk([&](Operation* op) {
+      needsDef |= isa<qc::MeasureOp, qc::ResetOp, qc::BarrierOp, qc::DelayOp,
+                      func::CallOp>(op);
+      return isa<qc::AllocOp, qc::StaticOp, memref::AllocOp, memref::AllocaOp>(
+                 op)
+                 ? WalkResult::interrupt()
+                 : WalkResult::advance();
+    });
+    return needsDef && !result.wasInterrupted();
+  }
+
+  [[nodiscard]] static bool hasSubroutineSignature(func::FuncOp function) {
+    return function.getNumResults() <= 1 &&
+           llvm::all_of(function.getArgumentTypes(),
+                        [](Type type) {
+                          if (auto array = dyn_cast<MemRefType>(type)) {
+                            return array.getRank() >= 1 &&
+                                   array.getRank() <= 7 &&
+                                   (array.hasStaticShape() ||
+                                    std::cmp_equal(array.getNumDynamicDims(),
+                                                   array.getRank())) &&
+                                   !array.getMemorySpace() &&
+                                   !scalarKind(array.getElementType()).empty();
+                          }
+                          return !subroutineType(type).empty();
+                        }) &&
+           llvm::all_of(function.getResultTypes(), [](Type type) {
+             return !subroutineType(type).empty();
+           });
+  }
+
+  [[nodiscard]] bool hasClassicalBody(func::FuncOp helper) {
+    assignments.collect(helper);
+    return !helper
+                .walk([&](Operation* operation) {
+                  if (operation->getName().getDialectNamespace() ==
+                          qc::QCDialect::getDialectNamespace() ||
+                      isa<memref::AllocOp>(operation) ||
+                      (isa<memref::AllocaOp>(operation) &&
+                       !assignments.elided.contains(operation))) {
+                    return WalkResult::interrupt();
+                  }
+                  return WalkResult::advance();
+                })
+                .wasInterrupted();
+  }
+
+  [[nodiscard]] LogicalResult collect(const CallGraph& callGraph,
+                                      func::FuncOp entry, bool version2) {
     for (auto component =
              llvm::scc_iterator<CallGraphNode*,
                                 llvm::GraphTraits<const CallGraphNode*>>::
@@ -255,29 +744,214 @@ public:
       }
       auto* current = node->getCallableRegion()->getParentOp();
       if (component.hasCycle()) {
-        return fail(current, "recursive gate function calls are not supported");
+        return fail(current, "recursive function calls are not supported");
+      }
+      const auto checkCall = [](func::CallOp call) {
+        if (llvm::any_of(call.getOperandTypes(), isQuantumArgument) &&
+            failed(checkQuantumCall(call))) {
+          return WalkResult::interrupt();
+        }
+        return WalkResult::advance();
+      };
+      if (!version2 && current->walk(checkCall).wasInterrupted()) {
+        return failure();
       }
       if (current == entry) {
         continue;
       }
-      auto gate = dyn_cast<func::FuncOp>(current);
-      if (!gate) {
-        return fail(current, "gate calls must target func.func definitions");
+      auto helper = dyn_cast<func::FuncOp>(current);
+      if (!helper) {
+        return fail(current, "calls must target func.func definitions");
       }
-      if (!version2 && !gate.isExternal() && gate.getBody().hasOneBlock() &&
-          hasGateSignature(gate) && hasGateBody(gate) &&
-          llvm::all_of(*node, [&](const CallGraphNode::Edge& edge) {
-            return result.isGate(edge.getTarget());
-          })) {
-        result.definitions.insert(gate);
+      if (version2 || helper.isExternal() || !helper.getBody().hasOneBlock()) {
+        needsInlining = true;
+        continue;
+      }
+      const auto allCalleesAre = [&](std::optional<Kind> kind) {
+        return llvm::all_of(*node, [&](const CallGraphNode::Edge& edge) {
+          // External gates have no body to inline into a quantum subroutine.
+          if (!kind && edge.getTarget()->isExternal()) {
+            return true;
+          }
+          const auto* it = definitions.find(functionOf(edge.getTarget()));
+          return it != definitions.end() && (!kind || it->second == kind);
+        });
+      };
+      if (hasGateSignature(helper) && allCalleesAre(Kind::Gate) &&
+          hasGateBody(helper)) {
+        definitions.insert({helper, Kind::Gate});
+      } else if (isQuantumSubroutine(helper) && allCalleesAre(std::nullopt)) {
+        definitions.insert({helper, Kind::Subroutine});
+      } else if (hasSubroutineSignature(helper) &&
+                 allCalleesAre(Kind::Subroutine) && hasClassicalBody(helper)) {
+        for (Value argument : helper.getArguments()) {
+          if (isa<MemRefType>(argument.getType())) {
+            hasArrayParameters = true;
+            if (isReadonlyArray(argument)) {
+              readonlyArguments.insert(argument);
+            }
+          }
+        }
+        definitions.insert({helper, Kind::Subroutine});
       } else {
-        result.needsInlining = true;
+        needsInlining = true;
       }
     }
-    return result;
+    if (hasArrayParameters) {
+      collectArrayWrites(entry);
+    }
+    return success();
   }
 
-  [[nodiscard]] LogicalResult emit(llvm::raw_ostream& sourceStream) {
+  /// Keep an array call only when the importer can accept its borrows.
+  [[nodiscard]] bool canBorrowArrays(func::CallOp call, func::FuncOp callee) {
+    SmallVector<std::pair<Value, bool>> arrays;
+    for (auto [argument, parameter] :
+         llvm::zip_equal(call.getOperands(), callee.getArguments())) {
+      if (!isa<MemRefType>(argument.getType()) ||
+          isQubitRegister(argument.getType())) {
+        continue;
+      }
+      while (auto castOp = argument.getDefiningOp<memref::CastOp>()) {
+        argument = castOp.getSource();
+      }
+      if (!isInitialized(arrayStorage(argument), call)) {
+        return false;
+      }
+      const bool readonly = readonlyArguments.contains(parameter);
+      for (auto [other, otherReadonly] : arrays) {
+        if ((!readonly || !otherReadonly) && !disjointArrays(argument, other)) {
+          return false;
+        }
+      }
+      arrays.emplace_back(argument, readonly);
+    }
+    return true;
+  }
+
+  static Value arrayStorage(Value value) {
+    while (auto view = value.getDefiningOp<ViewLikeOpInterface>()) {
+      value = view.getViewSource();
+    }
+    return value;
+  }
+
+  // Only unconditional writes in the entry block can establish that the
+  // whole allocation is initialized. Record the first such point once, even
+  // when many calls borrow the same storage.
+  DenseMap<Value, Operation*> initializedAt;
+
+  void collectArrayWrites(func::FuncOp entry) {
+    DenseMap<Value, DenseSet<SmallVector<int64_t>>> written;
+    for (Operation& op : entry.getBody().front()) {
+      if (auto init = dyn_cast<bufferization::MaterializeInDestinationOp>(op)) {
+        initializedAt.try_emplace(init.getDest(), &op);
+      } else if (auto copy = dyn_cast<memref::CopyOp>(op)) {
+        initializedAt.try_emplace(copy.getTarget(), &op);
+      } else if (auto store = dyn_cast<memref::StoreOp>(op)) {
+        auto array = store.getMemRef();
+        ShapedType type = store.getMemRefType();
+        if (!type.hasStaticShape() || initializedAt.contains(array)) {
+          continue;
+        }
+        if (auto indices =
+                getConstantIntValues(getAsOpFoldResult(store.getIndices()))) {
+          auto& elements = written[array];
+          elements.insert(std::move(*indices));
+          if (const auto count = type.tryGetNumElements();
+              count && std::cmp_equal(elements.size(), *count)) {
+            initializedAt.try_emplace(array, &op);
+            written.erase(array);
+          }
+        }
+      }
+    }
+  }
+
+  bool isInitialized(Value storage, func::CallOp call) {
+    // The caller establishes initialization for forwarded parameters.
+    auto type = dyn_cast<MemRefType>(storage.getType());
+    if (isa<BlockArgument>(storage) ||
+        (type && llvm::is_contained(type.getShape(), 0))) {
+      return true;
+    }
+    auto* write = initializedAt.lookup(storage);
+    if (write == nullptr) {
+      return false;
+    }
+    auto* use = write->getBlock()->findAncestorOpInBlock(*call);
+    return use != nullptr && write->isBeforeInBlock(use);
+  }
+
+  static bool disjointArrays(Value lhs, Value rhs) {
+    if (arrayStorage(lhs) != arrayStorage(rhs) ||
+        llvm::is_contained(cast<MemRefType>(lhs.getType()).getShape(), 0) ||
+        llvm::is_contained(cast<MemRefType>(rhs.getType()).getShape(), 0)) {
+      return true;
+    }
+    auto left = lhs.getDefiningOp<memref::SubViewOp>();
+    auto right = rhs.getDefiningOp<memref::SubViewOp>();
+    if (!left || !right || left.getSource() != right.getSource()) {
+      return false;
+    }
+    // Import and export must agree for reversed and interleaved slices.
+    const auto slice = [](memref::SubViewOp view, size_t dim) {
+      return openqasm::frontend::detail::StaticArraySlice{
+          .offset = view.getStaticOffsets()[dim],
+          .size = view.getStaticSizes()[dim],
+          .stride = view.getStaticStrides()[dim],
+      };
+    };
+    for (size_t dim = 0; dim < left.getStaticSizes().size(); ++dim) {
+      if (areDisjoint(slice(left, dim), slice(right, dim))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  [[nodiscard]] bool isReadonlyArray(Value argument) {
+    SmallVector<Value> worklist{argument};
+    DenseSet<Value> visited;
+    while (!worklist.empty()) {
+      auto value = worklist.pop_back_val();
+      if (!visited.insert(value).second) {
+        continue;
+      }
+      for (OpOperand& use : value.getUses()) {
+        auto* user = use.getOwner();
+        if (isa<memref::LoadOp, memref::DimOp, memref::RankOp>(user)) {
+          continue;
+        }
+        if (auto copy = dyn_cast<memref::CopyOp>(user);
+            copy && use.getOperandNumber() == 0) {
+          continue;
+        }
+        if (isa<memref::SubViewOp, memref::ReinterpretCastOp, memref::CastOp>(
+                user)) {
+          worklist.push_back(user->getResult(0));
+          continue;
+        }
+        if (auto call = dyn_cast<func::CallOp>(user)) {
+          auto callee = resolveCallee(call);
+          if (callee && readonlyArguments.contains(
+                            callee.getArgument(use.getOperandNumber()))) {
+            continue;
+          }
+        }
+        return false;
+      }
+    }
+    return true;
+  }
+};
+
+class OpenQASMEmitter {
+public:
+  explicit OpenQASMEmitter(ModuleOp moduleOp, bool version2 = false)
+      : version2_(version2), moduleOp(moduleOp) {}
+
+  [[nodiscard]] FailureOr<std::string> emit(size_t* extraBits) {
     assert(succeeded(verify(moduleOp)) && "OpenQASM export requires valid IR");
     if (failed(preflight())) {
       return failure();
@@ -286,15 +960,23 @@ public:
       return failure();
     }
     measurementStores = findMeasurementStores(function, version2_);
+    if (!version2_ && !controlSupport_ && !returnedRegisters.empty()) {
+      reuseReadoutForFeedback();
+    }
     if (version2_ && failed(prepareVersion2())) {
       return failure();
     }
-    for (auto gate : gateFunctions_) {
-      if (failed(emitGateDefinition(gate))) {
+    for (auto [helper, kind] : functions_.definitions) {
+      llvm::SaveAndRestore outputsGuard(needsExplicitOutputs_);
+      if (failed(kind == ExportFunctions::Kind::Subroutine
+                     ? emitSubroutineDefinition(helper)
+                     : emitGateDefinition(helper))) {
         return failure();
       }
     }
 
+    sampleBits_ = !version2_ && extraBits != nullptr;
+    scratchBits_ = 0;
     std::string body;
     llvm::raw_string_ostream bodyStream(body);
     raw_indented_ostream bodyOutput(bodyStream);
@@ -318,6 +1000,8 @@ public:
       requiredMinorVersion = selected->getMinor().value_or(0);
     }
 
+    std::string source;
+    llvm::raw_string_ostream sourceStream(source);
     sourceStream << (version2_ ? "OPENQASM 2.0" : "OPENQASM 3");
     if (requiredMinorVersion != 0) {
       sourceStream << '.' << requiredMinorVersion;
@@ -333,16 +1017,34 @@ public:
     for (const auto& definition : gateDefinitions_) {
       sourceStream << definition << "\n";
     }
+    // Put logical outputs first so the sampler layout can drop scratch bits.
+    scratchBits_ += sampleWidth_;
+    const bool sample = sampleBits_ && !needsExplicitOutputs_;
+    if (extraBits != nullptr) {
+      *extraBits = sample ? scratchBits_ : 0;
+    }
+    needsExplicitOutputs_ |= !sample && scratchBits_ != 0;
     if (!version2_) {
+      if (outputs.empty() && needsExplicitOutputs_ && !sampleBits_) {
+        constexpr StringLiteral warning =
+            "This program returns no values. OpenQASM 3 exposes global "
+            "temporaries as implicit outputs. Ignore them on reimport.";
+        function.emitWarning(warning);
+        sourceStream << "// Warning: " << warning << "\n";
+      }
       for (const auto& result : outputs) {
-        if (hasNonOutputGlobals_) {
+        if (needsExplicitOutputs_) {
           sourceStream << "output ";
         }
         sourceStream << result.kind << ' ' << result.name << ";\n";
       }
     }
+    if (sampleWidth_ != 0) {
+      sourceStream << "bit[" << sampleWidth_ << "] " << sampleRegister_
+                   << ";\n";
+    }
     sourceStream << body;
-    return success();
+    return source;
   }
 
 private:
@@ -389,10 +1091,15 @@ private:
   /// Drop the entry-point global phase and omit native alias corrections there.
   bool dropGlobalPhases_ = false;
 
-  bool hasNonOutputGlobals_ = false;
+  bool needsExplicitOutputs_ = false;
+  bool sampleBits_ = false;
+  size_t sampleWidth_ = 0;
+  std::string sampleRegister_;
+  size_t scratchBits_ = 0;
   std::string deviceRegister_;
   uint64_t deviceWidth_ = 0;
   DenseMap<Operation*, cbit::StoreOp> measurementStores;
+  DenseSet<Operation*> inlineTests_;
   ModuleOp moduleOp;
   func::FuncOp function;
   raw_indented_ostream* output = nullptr;
@@ -400,16 +1107,18 @@ private:
   DenseSet<Value> qubitReferenceStorage_;
   SmallVector<Value> resourceOrder;
   DenseMap<Value, std::string> valueNames;
+  llvm::SmallDenseSet<Value, 4> integerInductions;
+  DenseMap<FloatAttr, std::string> floatTexts_;
   DenseSet<Value> returnedRegisters;
   SmallVector<ProgramOutput> outputs;
-  llvm::SetVector<func::FuncOp> gateFunctions_;
+  ExportFunctions functions_;
   DenseMap<Operation*, std::string> gateNames_;
-  SymbolTableCollection symbolTables_;
+  DenseMap<Operation*, std::string> subroutineNames_;
   llvm::StringSet<> usedNames;
   llvm::StringSet<> externalGateNames_;
   llvm::StringMap<std::pair<size_t, size_t>> opaqueSignatures_;
   llvm::StringSet<> declaredRegisterNames;
-  llvm::StringSet<> fixedHelpers;
+  llvm::StringMap<std::string> fixedHelpers;
   std::string uHelperName_;
   SmallVector<std::string> gateDefinitions_;
   std::optional<DataFlowSolver> ranges;
@@ -423,18 +1132,16 @@ private:
   size_t nextHelper = 0;
   size_t expressionNesting = 0;
   size_t expressionWork = 0;
+  DenseMap<Value, size_t> inlineWork_;
   size_t numClassicalBits = 0;
   bool supportsDispatch = true;
   std::optional<mqt::PayloadVersionRange> acceptedVersions_;
   unsigned requiredMinorVersion = 0;
   int64_t numArrayElements_ = 0;
-  DenseMap<Operation*, ArrayAssignment> arrayAssignments_;
-  DenseSet<Operation*> elidedArrayOps_;
   DenseMap<Value, DenseElementsAttr> arrayInitializers_;
 
   static constexpr size_t MAX_EXPRESSION_NESTING = 256;
   static constexpr size_t MAX_EXPRESSION_WORK = 4096;
-  static constexpr size_t MAX_CLASSICAL_BITS = 1U << 20U;
 
   [[nodiscard]] LogicalResult prepareVersion2() {
     if (function.getNumArguments() != 0 ||
@@ -501,6 +1208,19 @@ private:
                                            : GateAvailability::StandardLibrary);
   }
 
+  /// Return the catalog entry of a gate that the emitted include defines.
+  [[nodiscard]] const openqasm::frontend::GateCatalogEntry*
+  includedGate(StringRef name) const {
+    const auto* gate = openqasm::frontend::lookupGate(name);
+    return gate != nullptr && isIncludedGate(*gate) ? gate : nullptr;
+  }
+
+  [[nodiscard]] static bool
+  hasSignature(const openqasm::frontend::GateCatalogEntry& gate,
+               size_t parameters, size_t qubits) {
+    return parameters == gate.parameterCount && qubits == gate.qubitCount();
+  }
+
   // These spellings have phase conventions that differ from QC.
   [[nodiscard]] static bool hasSpecialUPhase(StringRef name) {
     return name == "U" || name == "u2" || name == "u3";
@@ -508,8 +1228,8 @@ private:
 
   [[nodiscard]] bool hasCompatibleNativeMeaning(
       const CompilerTarget::OperationCapability& operation) const {
-    const auto* declared = openqasm::frontend::lookupGate(operation.name());
-    if (declared == nullptr || !isIncludedGate(*declared)) {
+    const auto* declared = includedGate(operation.name());
+    if (declared == nullptr) {
       return true;
     }
     const auto* canonical =
@@ -528,9 +1248,8 @@ private:
           "OpenQASM 2 gate names must start with a lowercase letter and "
           "contain only ASCII letters, digits, or underscores");
     }
-    if (const auto* gate = openqasm::frontend::lookupGate(name);
-        gate != nullptr && isIncludedGate(*gate)) {
-      if (parameters != gate->parameterCount || qubits != gate->qubitCount()) {
+    if (const auto* gate = includedGate(name)) {
+      if (!hasSignature(*gate, parameters, qubits)) {
         return fail(operation,
                     "external gate conflicts with its OpenQASM signature");
       }
@@ -581,203 +1300,6 @@ private:
     }
   }
 
-  /// OpenQASM assignments already snapshot their RHS, including concatenations.
-  /// Recover adjacent copy sequences without changing the IR's non-overlap
-  /// contract. Keep temporary storage when a sequence cannot be proven
-  /// complete.
-  void collectArrayAssignments() {
-    auto allocations = function.getBody().front().getOps<memref::AllocaOp>();
-    if (allocations.empty()) {
-      return;
-    }
-    const auto slice = [](Value value) {
-      if (auto view = value.getDefiningOp<memref::SubViewOp>()) {
-        return HyperrectangularSlice(view);
-      }
-      Builder builder(value.getContext());
-      auto type = cast<MemRefType>(value.getType());
-      SmallVector<OpFoldResult> offsets(type.getRank(),
-                                        builder.getIndexAttr(0));
-      SmallVector<OpFoldResult> sizes;
-      for (const auto extent : type.getShape()) {
-        sizes.push_back(builder.getIndexAttr(extent));
-      }
-      return HyperrectangularSlice(offsets, sizes);
-    };
-    const auto root = [](Value value) {
-      while (auto view = value.getDefiningOp<memref::SubViewOp>()) {
-        value = view.getSource();
-      }
-      return value;
-    };
-    const auto collectCopies =
-        [&](Value target,
-            Operation* last) -> FailureOr<SmallVector<memref::CopyOp>> {
-      SmallVector<memref::CopyOp> copies;
-      auto type = cast<MemRefType>(target.getType());
-      if (type.getRank() == 0) {
-        return failure();
-      }
-      auto storage = root(target);
-      auto selection = slice(target);
-      auto readView = target.getDefiningOp<memref::SubViewOp>();
-      // shortcut: recover packed scratch; extend if another producer needs it.
-      if (readView &&
-          (!readView.hasZeroOffset() || !readView.hasUnitStride())) {
-        return failure();
-      }
-      const auto dropped = readView ? readView.getDroppedDims()
-                                    : llvm::SmallBitVector(type.getRank());
-      const auto dimension = dropped.find_first_unset();
-      auto remaining = selection.getMixedSizes()[dimension];
-      auto* context = function.getContext();
-      auto delta = AffineMap::get(3, 0,
-                                  getAffineDimExpr(0, context) +
-                                      getAffineDimExpr(1, context) -
-                                      getAffineDimExpr(2, context));
-      const auto endsAt = [&](OpFoldResult offset, OpFoldResult size,
-                              OpFoldResult limit) {
-        using Variable = ValueBoundsConstraintSet::Variable;
-        // Keep the accumulated offset opaque to avoid re-solving its prefix.
-        auto difference = ValueBoundsConstraintSet::computeConstantBound(
-            presburger::BoundType::EQ,
-            Variable(delta,
-                     {Variable(offset), Variable(size), Variable(limit)}),
-            [&](Value value, std::optional<int64_t>,
-                ValueBoundsConstraintSet&) {
-              return value == dyn_cast<Value>(offset);
-            });
-        return succeeded(difference) && *difference == 0;
-      };
-      bool complete = false;
-      for (auto* previous = last; previous != nullptr && !complete;
-           previous = previous->getPrevNode()) {
-        if (isMemoryEffectFree(previous)) {
-          continue;
-        }
-        auto write = dyn_cast<memref::CopyOp>(previous);
-        if (!write || root(write.getTarget()) != storage ||
-            root(write.getSource()) == storage ||
-            elidedArrayOps_.contains(write) ||
-            arrayAssignments_.contains(write) ||
-            elidedArrayOps_.contains(root(write.getSource()).getDefiningOp())) {
-          break;
-        }
-        if (copies.empty() && write.getTarget() == target) {
-          complete = true;
-        } else {
-          auto part = slice(write.getTarget());
-          auto writeView = write.getTarget().getDefiningOp<memref::SubViewOp>();
-          const auto partDropped = writeView
-                                       ? writeView.getDroppedDims()
-                                       : llvm::SmallBitVector(type.getRank());
-          if (partDropped != dropped ||
-              (writeView && !writeView.hasUnitStride()) ||
-              llvm::any_of(
-                  llvm::seq<size_t>(0, selection.getMixedSizes().size()),
-                  [&](size_t index) {
-                    return std::cmp_not_equal(index, dimension) &&
-                           (!isEqualConstantIntOrValue(
-                                part.getMixedSizes()[index],
-                                selection.getMixedSizes()[index]) ||
-                            !isConstantIntValue(part.getMixedOffsets()[index],
-                                                0));
-                  }) ||
-              !endsAt(part.getMixedOffsets()[dimension],
-                      part.getMixedSizes()[dimension], remaining)) {
-            break;
-          }
-          remaining = part.getMixedOffsets()[dimension];
-          complete = isConstantIntValue(remaining, 0);
-        }
-        copies.push_back(write);
-      }
-      if (!complete || copies.empty()) {
-        return failure();
-      }
-      std::ranges::reverse(copies);
-      return copies;
-    };
-    DenseSet<Value> neededSources;
-    for (auto alloc : allocations) {
-      if (neededSources.contains(alloc)) {
-        continue;
-      }
-      SmallVector<Value> views{alloc};
-      size_t numWrites = 0;
-      SmallVector<std::pair<memref::CopyOp, SmallVector<memref::CopyOp>>> reads;
-      bool supported = true;
-      for (size_t index = 0; index < views.size() && supported; ++index) {
-        for (auto* user : views[index].getUsers()) {
-          if (auto view = dyn_cast<memref::SubViewOp>(user)) {
-            views.push_back(view);
-          } else if (auto copy = dyn_cast<memref::CopyOp>(user)) {
-            if (root(copy.getSource()) == alloc &&
-                root(copy.getTarget()) == alloc) {
-              supported = false;
-              break;
-            }
-            if (copy.getSource() == views[index]) {
-              reads.emplace_back(copy, SmallVector<memref::CopyOp>{});
-            } else {
-              ++numWrites;
-            }
-          } else {
-            supported = false;
-            break;
-          }
-        }
-      }
-      if (!supported || reads.empty()) {
-        continue;
-      }
-      size_t plannedWrites = 0;
-      for (auto& [read, copies] : reads) {
-        auto inputs = collectCopies(read.getSource(), read->getPrevNode());
-        if (failed(inputs)) {
-          supported = false;
-          break;
-        }
-        copies = std::move(*inputs);
-        plannedWrites += copies.size();
-      }
-      // Reads delimit disjoint write runs; every write must belong to one.
-      if (!supported || plannedWrites != numWrites) {
-        continue;
-      }
-      elidedArrayOps_.insert(alloc);
-      for (auto& [read, copies] : reads) {
-        for (auto copy : copies) {
-          neededSources.insert(root(copy.getSource()));
-          elidedArrayOps_.insert(copy);
-        }
-        arrayAssignments_.try_emplace(read, ArrayAssignment{
-                                                .target = read.getTarget(),
-                                                .copies = std::move(copies),
-                                            });
-      }
-    }
-    // A concatenation initializer must remain one assignment on reimport.
-    function.walk([&](memref::CopyOp copy) {
-      if (!copy.getTarget().getDefiningOp<memref::SubViewOp>() ||
-          elidedArrayOps_.contains(copy) || arrayAssignments_.contains(copy)) {
-        return;
-      }
-      auto target = root(copy.getTarget());
-      if (!target.getDefiningOp<memref::AllocaOp>()) {
-        return;
-      }
-      auto copies = collectCopies(target, copy);
-      if (failed(copies) || copies->size() < 2) {
-        return;
-      }
-      elidedArrayOps_.insert(copies->begin(), copies->end() - 1);
-      arrayAssignments_.try_emplace(
-          copy,
-          ArrayAssignment{.target = target, .copies = std::move(*copies)});
-    });
-  }
-
   [[nodiscard]] static FailureOr<std::string>
   failExpression(Value value, const Twine& message) {
     emitError(value.getLoc()) << "OpenQASM emission error: " << message
@@ -798,34 +1320,59 @@ private:
     }
   }
 
-  [[nodiscard]] std::string outputName(const StringRef requested) {
+  /// Keep the requested name if it is a free declaration name.
+  [[nodiscard]] std::string declarationName(StringRef requested,
+                                            StringRef prefix, size_t& counter) {
     if (isValidDeclarationName(requested) &&
         usedNames.insert(requested).second) {
       return requested.str();
     }
-    return uniqueName("out", nextScalar);
+    return uniqueName(prefix, counter);
+  }
+
+  [[nodiscard]] std::string outputName(const StringRef requested) {
+    // Readout labels are observable. Generated gates can use another name.
+    if (!version2_ && isValidIdentifier(requested) &&
+        includedGate(requested) == nullptr &&
+        usedNames.insert(requested).second) {
+      return requested.str();
+    }
+    return declarationName(requested, "out", nextScalar);
   }
 
   [[nodiscard]] std::string qubitRegisterName(const StringRef requested) {
-    if (isValidDeclarationName(requested) &&
-        usedNames.insert(requested).second) {
-      return requested.str();
-    }
-    return uniqueName("q", nextQubit);
+    return declarationName(requested, "q", nextQubit);
   }
 
   [[nodiscard]] std::string classicalRegisterName(const StringRef requested) {
-    if (isValidDeclarationName(requested) &&
-        usedNames.insert(requested).second) {
-      return requested.str();
-    }
-    return uniqueName("c", nextBit);
+    return declarationName(requested, "c", nextBit);
   }
 
-  [[nodiscard]] func::FuncOp resolveCallee(Operation* operation) {
-    return dyn_cast_or_null<func::FuncOp>(
-        cast<CallOpInterface>(operation).resolveCallableInTable(
-            &symbolTables_));
+  [[nodiscard]] func::FuncOp resolveSubroutineCallee(func::CallOp call) {
+    auto target = functions_.resolveCallee(call);
+    return subroutineNames_.contains(target) ? target : nullptr;
+  }
+
+  [[nodiscard]] LogicalResult collectCallees() {
+    if (failed(functions_.collect(CallGraph(moduleOp), function, version2_))) {
+      return failure();
+    }
+    for (auto [current, kind] : functions_.definitions) {
+      const auto requested = current.getName();
+      const bool isSubroutine = kind == ExportFunctions::Kind::Subroutine;
+      const bool preserveName =
+          isValidIdentifier(requested) &&
+          openqasm::frontend::lookupGate(requested) == nullptr &&
+          (!isSubroutine ||
+           !openqasm::frontend::detail::getMathFunctionKind(requested)) &&
+          usedNames.insert(requested).second;
+      auto& names = isSubroutine ? subroutineNames_ : gateNames_;
+      names.try_emplace(
+          current, preserveName
+                       ? requested.str()
+                       : uniqueName(isSubroutine ? "def" : "gate", nextHelper));
+    }
+    return success();
   }
 
   [[nodiscard]] LogicalResult preflight() {
@@ -858,7 +1405,7 @@ private:
       if (!declaration.isExternal()) {
         continue;
       }
-      if (!hasGateSignature(declaration)) {
+      if (!ExportFunctions::hasGateSignature(declaration)) {
         return fail(declaration,
                     "external OpenQASM gates require a gate signature");
       }
@@ -873,14 +1420,12 @@ private:
       if (!externalGateNames_.insert(name).second) {
         return fail(declaration, "external gate names must be unique");
       }
-      if (const auto* gate = openqasm::frontend::lookupGate(name);
-          gate != nullptr && isIncludedGate(*gate)) {
-        const auto parameterCount =
+      if (const auto* gate = includedGate(name)) {
+        const auto parameterCount = static_cast<size_t>(
             llvm::count_if(declaration.getArgumentTypes(),
-                           [](Type type) { return type.isF64(); });
-        if (!std::cmp_equal(parameterCount, gate->parameterCount) ||
-            declaration.getNumArguments() !=
-                gate->parameterCount + gate->qubitCount()) {
+                           [](Type type) { return type.isF64(); }));
+        if (!hasSignature(*gate, parameterCount,
+                          declaration.getNumArguments() - parameterCount)) {
           return fail(declaration,
                       "external gate conflicts with its OpenQASM signature");
         }
@@ -888,11 +1433,6 @@ private:
       gateNames_.try_emplace(declaration, name.str());
       usedNames.insert(name);
     }
-    auto gates = findGateFunctions(CallGraph(moduleOp), function, version2_);
-    if (failed(gates)) {
-      return failure();
-    }
-    gateFunctions_ = std::move(gates->definitions);
     for (const auto [index, argument] :
          llvm::enumerate(function.getArguments())) {
       const auto name = function.getArgAttrOfType<StringAttr>(
@@ -906,16 +1446,7 @@ private:
       }
       valueNames.try_emplace(argument, name.str());
     }
-    for (auto current : gateFunctions_) {
-      const auto requested = current.getName();
-      const bool preserveName =
-          isValidIdentifier(requested) &&
-          openqasm::frontend::lookupGate(requested) == nullptr &&
-          usedNames.insert(requested).second;
-      gateNames_.try_emplace(current, preserveName
-                                          ? requested.str()
-                                          : uniqueName("gate", nextHelper));
-    }
+    bool collectedCalls = false;
     const auto hasUnsupportedBody = [&](func::FuncOp current) {
       return current
           .walk([&](Operation* operation) {
@@ -927,9 +1458,26 @@ private:
               }
             }
             if (isa<func::CallOp, qc::CallOp>(operation)) {
-              if (!gateNames_.contains(resolveCallee(operation))) {
+              // Build the call graph only when the entry point calls a helper.
+              if (!collectedCalls) {
+                if (failed(collectCallees())) {
+                  return WalkResult::interrupt();
+                }
+                collectedCalls = true;
+              }
+              auto callee = functions_.resolveCallee(operation);
+              if (auto call = dyn_cast<func::CallOp>(operation);
+                  call && subroutineNames_.contains(callee) &&
+                  !functions_.canBorrowArrays(call, callee)) {
+                std::ignore = fail(
+                    call, "inline this call because array initialization "
+                          "or disjointness of mutable borrows is unproven");
+                return WalkResult::interrupt();
+              }
+              if (!gateNames_.contains(callee) &&
+                  !subroutineNames_.contains(callee)) {
                 std::ignore =
-                    fail(operation, "call does not target an exportable gate "
+                    fail(operation, "call does not target an exportable "
                                     "function; inline it before emission");
                 return WalkResult::interrupt();
               }
@@ -939,7 +1487,9 @@ private:
           .wasInterrupted();
     };
     if (hasUnsupportedBody(function) ||
-        llvm::any_of(gateFunctions_, hasUnsupportedBody)) {
+        llvm::any_of(functions_.definitions, [&](const auto& entry) {
+          return hasUnsupportedBody(entry.first);
+        })) {
       return failure();
     }
     for (Operation& operation : moduleOp.getBody()->getOperations()) {
@@ -992,29 +1542,41 @@ private:
     return success();
   }
 
-  [[nodiscard]] LogicalResult collectProgramShape() {
+  [[nodiscard]] LogicalResult collectProgramShape(bool entryPoint = true) {
     // Debug names must yield to declared registers, regardless of operation
     // order.
+    auto& entry = function.getBody().front();
+    SmallVector<cbit::AllocOp> localBits;
+    SmallVector<bufferization::MaterializeInDestinationOp> initializations;
     function.walk([&](Operation* operation) {
       if (const auto name = operation->getAttrOfType<StringAttr>(
               mqt::MQTDialect::RegisterNameAttrHelper::getNameStr())) {
         declaredRegisterNames.insert(name.getValue());
       }
+      if (auto alloc = dyn_cast<cbit::AllocOp>(operation)) {
+        if (alloc->getBlock() != &entry) {
+          localBits.push_back(alloc);
+        }
+      } else if (auto init =
+                     dyn_cast<bufferization::MaterializeInDestinationOp>(
+                         operation)) {
+        initializations.push_back(init);
+      }
     });
-    auto returnOp =
-        dyn_cast<func::ReturnOp>(function.getBody().front().getTerminator());
+    auto returnOp = dyn_cast<func::ReturnOp>(entry.getTerminator());
     if (!returnOp) {
       return fail(function, "entry block must end in func.return");
     }
-    for (auto value : returnOp.getOperands()) {
-      if (isa<cbit::RegisterType>(value.getType()) &&
-          !returnedRegisters.insert(value).second) {
-        return fail(returnOp, "repeated register results are not supported");
+    if (entryPoint) {
+      for (auto value : returnOp.getOperands()) {
+        if (isa<cbit::RegisterType>(value.getType()) &&
+            !returnedRegisters.insert(value).second) {
+          return fail(returnOp, "repeated register results are not supported");
+        }
       }
+      functions_.assignments.collect(function);
     }
-
-    collectArrayAssignments();
-    for (Operation& operation : function.getBody().front().getOperations()) {
+    for (Operation& operation : entry.getOperations()) {
       if (auto alloc = dyn_cast<qc::AllocOp>(&operation)) {
         const auto name = qubitRegisterName(registerNameHint(alloc.getLoc()));
         Resource resource{
@@ -1036,7 +1598,7 @@ private:
         continue;
       }
       if (auto alloc = dyn_cast<memref::AllocaOp>(&operation)) {
-        if (elidedArrayOps_.contains(alloc)) {
+        if (functions_.assignments.elided.contains(alloc)) {
           continue;
         }
         auto type = alloc.getType();
@@ -1134,46 +1696,80 @@ private:
       resourceOrder.push_back(alloc.getResult());
     }
 
-    DominanceInfo dominance(function);
-    if (function
-            .walk([&](bufferization::MaterializeInDestinationOp init)
-                      -> WalkResult {
-              auto constant =
-                  init.getSource().getDefiningOp<arith::ConstantOp>();
-              auto data = constant
-                              ? dyn_cast<DenseElementsAttr>(constant.getValue())
-                              : DenseElementsAttr{};
-              if (!data || !resources.contains(init.getDest()) ||
-                  resources.at(init.getDest()).kind != ResourceKind::Array ||
-                  init->getBlock() != &function.getBody().front() ||
-                  llvm::any_of(init.getDest().getUsers(), [&](Operation* user) {
-                    return user != init &&
-                           !dominance.properlyDominates(init, user);
-                  })) {
-                return fail(init,
-                            "constant array initialization must precede every "
+    if (!initializations.empty()) {
+      DominanceInfo dominance(function);
+      for (auto init : initializations) {
+        auto constant = init.getSource().getDefiningOp<arith::ConstantOp>();
+        auto data = constant ? dyn_cast<DenseElementsAttr>(constant.getValue())
+                             : DenseElementsAttr{};
+        const auto resource = resources.find(init.getDest());
+        if (!data || resource == resources.end() ||
+            resource->second.kind != ResourceKind::Array ||
+            init->getBlock() != &entry ||
+            llvm::any_of(init.getDest().getUsers(), [&](Operation* user) {
+              return user != init && !dominance.properlyDominates(init, user);
+            })) {
+          return fail(init, "constant array initialization must precede every "
                             "use of an entry-block allocation");
-              }
-              arrayInitializers_.try_emplace(init.getDest(), data);
-              return WalkResult::advance();
-            })
-            .wasInterrupted()) {
-      return failure();
-    }
-
-    const auto localBits = function.walk([&](cbit::AllocOp alloc) {
-      if (alloc->getBlock() != &function.getBody().front() &&
-          failed(collectClassicalResource(alloc))) {
-        return WalkResult::interrupt();
+        }
+        arrayInitializers_.try_emplace(init.getDest(), data);
       }
-      return WalkResult::advance();
-    });
-    if (localBits.wasInterrupted()) {
-      return failure();
+    }
+    // Nested registers are named after every initializer has been checked.
+    for (auto alloc : localBits) {
+      if (failed(collectClassicalResource(alloc))) {
+        return failure();
+      }
     }
 
+    if (!entryPoint) {
+      return success();
+    }
+    // An output declaration can reuse the local array only if the snapshot
+    // describes its final contents. Find the last possible write once.
+    Operation* lastWrite = nullptr;
+    if (llvm::any_of(returnOp.getOperandTypes(),
+                     llvm::IsaPred<RankedTensorType>)) {
+      for (Operation& op :
+           llvm::reverse(returnOp->getBlock()->without_terminator())) {
+        if (!isa<bufferization::ToTensorOp, bufferization::AllocTensorOp,
+                 qc::DeallocOp>(&op) &&
+            !isMemoryEffectFree(&op)) {
+          lastWrite = &op;
+          break;
+        }
+      }
+    }
     for (const auto [index, value] : llvm::enumerate(returnOp.getOperands())) {
-      if (isa<cbit::RegisterType>(value.getType())) {
+      if (isa<RankedTensorType>(value.getType())) {
+        auto copy = value.getDefiningOp<bufferization::AllocTensorOp>();
+        auto view =
+            copy && copy.getCopy()
+                ? copy.getCopy().getDefiningOp<bufferization::ToTensorOp>()
+                : nullptr;
+        if (!view || !copy->hasOneUse() || !view->hasOneUse() ||
+            (lastWrite != nullptr && !lastWrite->isBeforeInBlock(view))) {
+          return fail(returnOp,
+                      "array outputs require a final tensor snapshot");
+        }
+        auto storage = view.getBuffer();
+        auto found = resources.find(storage);
+        if (found == resources.end() ||
+            found->second.kind != ResourceKind::Array || found->second.output ||
+            arrayInitializers_.contains(storage)) {
+          return fail(returnOp, "array outputs require distinct local storage "
+                                "without a declaration initializer");
+        }
+        found->second.output = true;
+        needsExplicitOutputs_ = true;
+        functions_.assignments.elided.insert(view);
+        functions_.assignments.elided.insert(copy);
+        outputs.push_back({
+            .value = value,
+            .name = found->second.name,
+            .kind = arrayKind(cast<MemRefType>(storage.getType())),
+        });
+      } else if (isa<cbit::RegisterType>(value.getType())) {
         const auto found = resources.find(value);
         if (found == resources.end()) {
           return fail(
@@ -1199,21 +1795,19 @@ private:
     return success();
   }
 
-  [[nodiscard]] static std::string scalarKind(Type type) {
-    if (type.isInteger(1)) {
-      return "bool";
+  [[nodiscard]] static std::string arrayKind(MemRefType type) {
+    std::string kind;
+    llvm::raw_string_ostream stream(kind);
+    stream << "array[" << scalarKind(type.getElementType());
+    if (!type.hasStaticShape()) {
+      stream << ", #dim = " << type.getRank();
+    } else {
+      for (auto extent : type.getShape()) {
+        stream << ", " << extent;
+      }
     }
-    if (type.isInteger(64) || type.isIndex()) {
-      return "int";
-    }
-    if (auto integer = dyn_cast<IntegerType>(type);
-        integer && integer.getWidth() <= 64) {
-      return (Twine("uint[") + Twine(integer.getWidth()) + "]").str();
-    }
-    if (type.isF64()) {
-      return "float";
-    }
-    return {};
+    stream << ']';
+    return kind;
   }
 
   [[nodiscard]] static std::string inferScalarKind(Value value) {
@@ -1251,7 +1845,7 @@ private:
     return emitDimension(emitDimension, 0);
   }
 
-  [[nodiscard]] LogicalResult emitDeclarations() {
+  [[nodiscard]] LogicalResult emitDeclarations(bool entryPoint = true) {
     if (version2_) {
       for (auto value : resourceOrder) {
         const auto& resource = resources.at(value);
@@ -1263,19 +1857,20 @@ private:
       }
       return success();
     }
-    for (auto argument : function.getArguments()) {
-      *output << "input float[64] " << valueNames.at(argument) << ";\n";
+    if (entryPoint) {
+      for (auto argument : function.getArguments()) {
+        *output << "input float[64] " << valueNames.at(argument) << ";\n";
+      }
     }
     for (auto value : resourceOrder) {
       const auto& resource = resources.at(value);
       if (resource.kind == ResourceKind::Array) {
-        hasNonOutputGlobals_ = true;
-        auto type = cast<MemRefType>(value.getType());
-        *output << "array[" << scalarKind(type.getElementType());
-        for (auto extent : type.getShape()) {
-          *output << ", " << extent;
+        if (resource.output) {
+          continue;
         }
-        *output << "] " << resource.name;
+        needsExplicitOutputs_ = true;
+        *output << arrayKind(cast<MemRefType>(value.getType())) << ' '
+                << resource.name;
         if (auto init = arrayInitializers_.find(value);
             init != arrayInitializers_.end()) {
           *output << " = ";
@@ -1301,7 +1896,7 @@ private:
         continue;
       }
       if (!resource.output) {
-        hasNonOutputGlobals_ = true;
+        scratchBits_ += static_cast<size_t>(resource.width);
         *output << "bit[" << resource.width << "] " << resource.name << ";\n";
       }
       if (resource.initialization == cbit::Initialization::Zero) {
@@ -1356,8 +1951,74 @@ private:
     return success();
   }
 
-  [[nodiscard]] LogicalResult emitBlock(Block& block) {
+  [[nodiscard]] LogicalResult emitSubroutineDefinition(func::FuncOp helper) {
+    std::string definition;
+    llvm::raw_string_ostream definitionStream(definition);
+    raw_indented_ostream definitionOutput(definitionStream);
+    definitionOutput << "def " << subroutineNames_.at(helper) << '(';
+    llvm::SaveAndRestore resourcesGuard(resources, DenseMap<Value, Resource>{});
+    llvm::SaveAndRestore orderGuard(resourceOrder, SmallVector<Value>{});
+    llvm::ListSeparator separator;
+    for (Value argument : helper.getArguments()) {
+      auto name = uniqueName("arg", nextScalar);
+      definitionOutput << separator;
+      if (isa<QubitType>(argument.getType())) {
+        definitionOutput << "qubit " << name;
+        valueNames[argument] = std::move(name);
+        continue;
+      }
+      if (auto array = dyn_cast<MemRefType>(argument.getType())) {
+        if (isa<QubitType>(array.getElementType())) {
+          const auto width = array.getDimSize(0);
+          definitionOutput << "qubit[" << width << "] " << name;
+          resources.try_emplace(argument, Resource{
+                                              .kind = ResourceKind::Qubit,
+                                              .name = std::move(name),
+                                              .width = width,
+                                          });
+          continue;
+        }
+        definitionOutput << (functions_.readonlyArguments.contains(argument)
+                                 ? "readonly "
+                                 : "mutable ")
+                         << arrayKind(array) << ' ' << name;
+        resources.try_emplace(argument, Resource{
+                                            .kind = ResourceKind::Array,
+                                            .name = std::move(name),
+                                        });
+        continue;
+      }
+      definitionOutput << subroutineType(argument.getType()) << ' ' << name;
+      valueNames[argument] = std::move(name);
+    }
+    definitionOutput << ')';
+    if (helper.getNumResults() != 0) {
+      definitionOutput << " -> " << subroutineType(helper.getResultTypes()[0]);
+    }
+    definitionOutput << " {\n";
+    definitionOutput.indent();
+    llvm::SaveAndRestore outputGuard(output, &definitionOutput);
+    llvm::SaveAndRestore functionGuard(function, helper);
+    if (failed(collectProgramShape(false))) {
+      return failure();
+    }
+    if (failed(emitDeclarations(false)) ||
+        failed(emitBlock(helper.getBody().front()))) {
+      return failure();
+    }
+    definitionOutput.unindent();
+    definitionOutput << "}\n";
+    definitionOutput.flush();
+    gateDefinitions_.push_back(std::move(definition));
+    return success();
+  }
+
+  [[nodiscard]] LogicalResult emitBlock(Block& block,
+                                        Operation* skip = nullptr) {
     for (Operation& operation : block.getOperations()) {
+      if (&operation == skip) {
+        continue;
+      }
       if (isa<scf::YieldOp, scf::ConditionOp>(&operation)) {
         return success();
       }
@@ -1368,38 +2029,66 @@ private:
     return success();
   }
 
-  [[nodiscard]] static bool canEmitGateOperation(Operation& operation) {
-    if (operation.getName().getDialectNamespace() ==
-            cbit::CBitDialect::getDialectNamespace() ||
-        isa<memref::LoadOp, memref::AllocOp, memref::AllocaOp, memref::StoreOp,
-            memref::CopyOp, bufferization::MaterializeInDestinationOp,
-            tensor::ExtractOp, memref::DeallocOp, qc::AllocOp, qc::DeallocOp,
-            qc::StaticOp, qc::MeasureOp, qc::ResetOp, qc::DelayOp,
-            qc::BarrierOp, scf::IfOp, scf::IndexSwitchOp, ub::PoisonOp,
-            arith::SelectOp>(&operation)) {
+  [[nodiscard]] bool isFusedStore(cbit::StoreOp store) const {
+    return measurementStores.lookup(store.getValue().getDefiningOp()) == store;
+  }
+
+  // A register snapshot may be reused by disjoint conditions. Inline the
+  // reads only if the register is unchanged through the last comparison.
+  bool unchanged(Value reg, Operation* read, Operation* last) const {
+    if (read->getBlock() != last->getBlock() || !read->isBeforeInBlock(last)) {
       return false;
     }
-    if (auto loop = dyn_cast<scf::ForOp>(&operation)) {
-      if (loop.getNumResults() != 0 ||
-          !getConstantInteger(loop.getLowerBound()) ||
-          !getConstantInteger(loop.getUpperBound())) {
+    // Count each fused write at its measurement, even when another
+    // measurement has moved ahead of the original store.
+    for (auto* operation = read->getNextNode(); operation != last;
+         operation = operation->getNextNode()) {
+      if (auto store = dyn_cast<cbit::StoreOp>(operation);
+          store && isFusedStore(store)) {
+        continue;
+      }
+      if (auto store = measurementStores.lookup(operation);
+          store && store.getReg() == reg) {
+        return false;
+      }
+      auto effects = getEffectsRecursively(operation);
+      if (!effects || llvm::any_of(*effects, [&](const auto& effect) {
+            return isa<MemoryEffects::Write>(effect.getEffect()) &&
+                   (!effect.getValue() || effect.getValue() == reg);
+          })) {
         return false;
       }
     }
-    if (auto loop = dyn_cast<scf::WhileOp>(&operation)) {
-      if (!loop.getInits().empty() || loop.getNumResults() != 0 ||
-          !llvm::all_of(loop.getBefore().front().without_terminator(),
-                        [](Operation& nested) {
-                          return isInlineExpressionOperation(nested) &&
-                                 isMemoryEffectFree(&nested);
-                        })) {
+    return true;
+  }
+
+  bool inlineRegisterTests(Operation* read) {
+    if (!isa<cbit::ReadOp, cbit::LoadOp>(read)) {
+      return false;
+    }
+    Operation* last = nullptr;
+    auto visit = [&](Operation* branch) {
+      if (!isa<scf::IfOp>(branch) || branch->getBlock() != read->getBlock()) {
+        return false;
+      }
+      if (last == nullptr || last->isBeforeInBlock(branch)) {
+        last = branch;
+      }
+      return true;
+    };
+    for (auto* user : read->getUsers()) {
+      if (isa<arith::CmpIOp, arith::XOrIOp>(user)) {
+        if (!llvm::all_of(user->getUsers(), visit)) {
+          return false;
+        }
+      } else if (!visit(user)) {
         return false;
       }
     }
-    if (auto cast = dyn_cast<arith::SIToFPOp>(&operation);
-        cast && cast.getIn().getType().isInteger(1)) {
+    if (last == nullptr || !unchanged(read->getOperand(0), read, last)) {
       return false;
     }
+    inlineTests_.insert(read);
     return true;
   }
 
@@ -1438,6 +2127,33 @@ private:
 
   [[nodiscard]] LogicalResult emitOperation(Operation& operation) {
     llvm::SaveAndRestore consumerGuard(expressionConsumer, &operation);
+    // Gates dominate circuits. No check below matches a unitary operation.
+    if (auto unitary = dyn_cast<UnitaryOpInterface>(&operation)) {
+      if (auto barrier = dyn_cast<BarrierOp>(&operation)) {
+        llvm::StringSet<> seen;
+        *output << "barrier ";
+        for (auto value : barrier.getTargets()) {
+          auto qubit = emitQubit(value);
+          if (failed(qubit)) {
+            return failure();
+          }
+          if (!seen.insert(*qubit).second) {
+            continue;
+          }
+          if (seen.size() > 1) {
+            *output << ", ";
+          }
+          *output << *qubit;
+        }
+        *output << ";\n";
+        return success();
+      }
+      return emitUnitary(unitary);
+    }
+    if (isa<arith::ConstantOp>(&operation) ||
+        functions_.assignments.elided.contains(&operation)) {
+      return success();
+    }
     if (auto store = dyn_cast<memref::StoreOp>(&operation);
         store && qubitReferenceStorage_.contains(store.getMemRef())) {
       return success();
@@ -1452,20 +2168,27 @@ private:
       return fail(&operation,
                   "operation requires lowering before OpenQASM 2 export");
     }
-    const auto resultType =
-        operation.getNumResults() == 1
-            ? dyn_cast<IntegerType>(operation.getResult(0).getType())
-            : IntegerType{};
-    const bool wideBridge =
-        resultType && resultType.getWidth() > 64 &&
-        (isa<arith::ExtUIOp>(&operation) ||
-         operation.getName().getStringRef() == "math.ctpop");
-    if (!version2_ && !gateNames_.contains(function) &&
-        isInlineExpressionOperation(operation) &&
-        !isa<arith::ConstantOp>(&operation) && operation.getNumResults() == 1 &&
-        !wideBridge && !operation.getResult(0).use_empty() &&
-        inlineConsumer(operation) == nullptr) {
-      return materialize(operation.getResult(0));
+    if (isInlineExpressionOperation(operation)) {
+      if (version2_ || gateNames_.contains(function) ||
+          operation.getNumResults() != 1 || operation.use_empty()) {
+        return success();
+      }
+      if (controlSupport_ && controlSupport_->requiresRegisterEquality()) {
+        if ((isa<arith::CmpIOp, arith::XOrIOp>(&operation) &&
+             llvm::all_of(operation.getUsers(), llvm::IsaPred<scf::IfOp>)) ||
+            inlineRegisterTests(&operation)) {
+          return success();
+        }
+      }
+      auto result = operation.getResult(0);
+      auto type = dyn_cast<IntegerType>(result.getType());
+      const bool wideBridge =
+          type && type.getWidth() > 64 &&
+          (isa<arith::ExtUIOp>(&operation) ||
+           operation.getName().getStringRef() == "math.ctpop");
+      return wideBridge || inlineConsumer(operation) != nullptr
+                 ? success()
+                 : materialize(result);
     }
     if (auto alloc = dyn_cast<cbit::AllocOp>(&operation);
         alloc && operation.getBlock() != &function.getBody().front()) {
@@ -1485,22 +2208,16 @@ private:
     if (auto extract = dyn_cast<tensor::ExtractOp>(&operation)) {
       return emitTableLookup(extract);
     }
-    if (isa<arith::ConstantOp, bufferization::MaterializeInDestinationOp,
-            cbit::LoadOp, cbit::ReadOp, cbit::AllocOp, memref::LoadOp,
-            memref::AllocaOp, memref::SubViewOp, memref::ReinterpretCastOp,
-            memref::AllocOp, memref::DeallocOp, qc::AllocOp, qc::DeallocOp,
-            qc::StaticOp>(&operation)) {
+    if (isa<bufferization::MaterializeInDestinationOp, cbit::AllocOp,
+            memref::LoadOp, memref::AllocaOp, memref::SubViewOp, memref::CastOp,
+            memref::ReinterpretCastOp, memref::AllocOp, memref::DeallocOp,
+            qc::AllocOp, qc::DeallocOp, qc::StaticOp>(&operation)) {
       return success();
-    }
-    if (isInlineExpressionOperation(operation)) {
-      return success();
-    }
-    if (isa<ub::PoisonOp>(&operation) &&
-        llvm::any_of(operation.getResults(),
-                     [](Value result) { return !result.use_empty(); })) {
-      return fail(&operation, "runtime safety machinery is not supported");
     }
     if (isa<ub::PoisonOp>(&operation)) {
+      if (!operation.use_empty()) {
+        return fail(&operation, "runtime safety machinery is not supported");
+      }
       return success();
     }
     if (auto store = dyn_cast<cbit::StoreOp>(&operation)) {
@@ -1517,22 +2234,20 @@ private:
       return success();
     }
     if (auto copy = dyn_cast<memref::CopyOp>(&operation)) {
-      if (elidedArrayOps_.contains(copy)) {
-        return success();
-      }
       auto type = cast<MemRefType>(copy.getSource().getType());
       if (llvm::is_contained(type.getShape(), int64_t{0})) {
         return success();
       }
-      const auto planned = arrayAssignments_.find(copy);
-      auto target = emitArraySelection(planned == arrayAssignments_.end()
-                                           ? copy.getTarget()
-                                           : planned->second.target);
+      const auto planned = functions_.assignments.plans.find(copy);
+      auto target =
+          emitArraySelection(planned == functions_.assignments.plans.end()
+                                 ? copy.getTarget()
+                                 : planned->second.target);
       if (failed(target)) {
         return failure();
       }
       SmallVector<std::string> sources;
-      auto inputs = planned == arrayAssignments_.end()
+      auto inputs = planned == functions_.assignments.plans.end()
                         ? ArrayRef<memref::CopyOp>(copy)
                         : ArrayRef<memref::CopyOp>(planned->second.copies);
       for (auto input : inputs) {
@@ -1636,37 +2351,40 @@ private:
       return emitReturn(returnOp);
     }
     if (auto call = dyn_cast<func::CallOp>(&operation)) {
-      auto emitted = emitFunctionCall(call, call.getOperands());
-      if (failed(emitted)) {
-        return failure();
-      }
-      return emitGateStatement(*emitted, call, *output);
-    }
-    if (auto unitary = dyn_cast<UnitaryOpInterface>(&operation)) {
-      if (auto barrier = dyn_cast<BarrierOp>(&operation)) {
-        llvm::StringSet<> seen;
-        *output << "barrier ";
-        for (auto value : barrier.getTargets()) {
-          auto qubit = emitQubit(value);
-          if (failed(qubit)) {
-            return failure();
-          }
-          if (!seen.insert(*qubit).second) {
+      if (auto callee = resolveSubroutineCallee(call)) {
+        SmallVector<std::string> arguments;
+        for (Value argument : call.getOperands()) {
+          if (ExportFunctions::isQubitRegister(argument.getType())) {
+            auto resource = resources.find(argument);
+            if (resource == resources.end()) {
+              return fail(call, "expected a named qubit register argument");
+            }
+            arguments.push_back(resource->second.name);
             continue;
           }
-          if (seen.size() > 1) {
-            *output << ", ";
+          auto expression = isa<QubitType>(argument.getType())
+                                ? emitQubit(argument)
+                            : isa<MemRefType>(argument.getType())
+                                ? emitArraySelection(argument)
+                                : emitSubroutineValue(argument);
+          if (failed(expression)) {
+            return failure();
           }
-          *output << *qubit;
+          arguments.push_back(std::move(*expression));
         }
-        *output << ";\n";
+        auto expression = subroutineNames_.at(callee) + '(' +
+                          llvm::join(arguments, ", ") + ')';
+        if (call.getNumResults() != 0 && !call.getResult(0).use_empty()) {
+          return materialize(call.getResult(0), std::move(expression));
+        }
+        *output << expression << ";\n";
         return success();
       }
-      auto call = emitGateCall(unitary);
-      if (failed(call)) {
+      GateCall emitted;
+      if (failed(emitFunctionCall(call, call.getOperands(), emitted))) {
         return failure();
       }
-      return emitGateStatement(*call, &operation, *output);
+      return emitGateStatement(emitted, call);
     }
     return fail(&operation, "unsupported operation '" +
                                 operation.getName().getStringRef() + "'");
@@ -1684,7 +2402,7 @@ private:
       return fail(extract, "table lookup requires a non-empty constant "
                            "rank-one integer or f64 tensor");
     }
-    const auto index = getConstantInteger(extract.getIndices().front());
+    const auto index = getConstantIntValue(extract.getIndices().front());
     if (index && (*index < 0 || *index >= type.getDimSize(0))) {
       return fail(extract, "constant table index is out of bounds");
     }
@@ -1750,22 +2468,16 @@ private:
     return success();
   }
 
-  [[nodiscard]] static bool isInlineExpressionOperation(Operation& operation) {
-    const auto name = operation.getName().getStringRef();
-    return (isa<memref::LoadOp>(&operation) &&
-            !isa<qc::QubitType>(operation.getResult(0).getType())) ||
-           isa<arith::ConstantOp, arith::CmpIOp, arith::CmpFOp, cbit::LoadOp,
-               cbit::ReadOp, arith::SelectOp, arith::ExtSIOp, arith::ExtUIOp,
-               arith::TruncIOp, arith::ShRSIOp>(&operation) ||
-           !binaryOperator(name).empty() || name == "arith.negf" ||
-           name == "math.absf" || name == "arith.remf" ||
-           name == "llvm.intr.fshl" || name == "llvm.intr.fshr" ||
-           isScalarCast(name) || !mathFunction(name).empty();
-  }
-
   [[nodiscard]] FailureOr<std::string> emitQubit(Value value) {
     if (const auto found = valueNames.find(value); found != valueNames.end()) {
       return found->second;
+    }
+    // Composite helpers bind their own names. Other modifiers alias targets.
+    if (auto argument = dyn_cast<BlockArgument>(value)) {
+      if (auto modifier = dyn_cast<UnitaryOpInterface>(
+              argument.getOwner()->getParentOp())) {
+        return emitQubit(modifier.getTarget(argument.getArgNumber()));
+      }
     }
     if (auto staticOp = value.getDefiningOp<qc::StaticOp>()) {
       return version2_ ? (Twine(deviceRegister_) + "[" +
@@ -1778,7 +2490,7 @@ private:
       return failExpression(value, "expected a logical or physical qubit "
                                    "reference");
     }
-    auto index = getConstantInteger(load.getIndices().front());
+    auto index = getConstantIntValue(load.getIndices().front());
     const auto resource = resources.find(load.getMemRef());
     if (resource == resources.end() ||
         resource->second.kind != ResourceKind::Qubit) {
@@ -1789,6 +2501,9 @@ private:
     }
     if (version2_ && !index) {
       return failExpression(value, "OpenQASM 2 requires static qubit indices");
+    }
+    if (index) {
+      return (Twine(resource->second.name) + "[" + Twine(*index) + "]").str();
     }
     auto emittedIndex = emitExpression(load.getIndices().front());
     if (failed(emittedIndex)) {
@@ -1804,7 +2519,7 @@ private:
         resource->second.kind != ResourceKind::Bit) {
       return failExpression(reg, "bit access refers to unsupported storage");
     }
-    const auto index = getConstantInteger(indexValue);
+    const auto index = getConstantIntValue(indexValue);
     if (index && (*index < 0 || *index >= resource->second.width)) {
       return failExpression(indexValue, "constant bit index is out of bounds");
     }
@@ -1829,6 +2544,25 @@ private:
     const auto type = operation->getResult(0).getType();
     if (!type.isIndex() && !type.isInteger(64)) {
       return false;
+    }
+    if (cast<arith::ArithIntegerOverflowFlagsInterface>(operation)
+            .hasNoSignedWrap()) {
+      return true;
+    }
+    // Only the bits matter for loop-carried storage. Follow branch yields
+    // because equal affine expressions can survive a join and feed an index.
+    auto value = operation->getResult(0);
+    while (value.hasOneUse()) {
+      auto& use = *value.use_begin();
+      auto yield = dyn_cast<scf::YieldOp>(use.getOwner());
+      if (!yield) {
+        break;
+      }
+      auto* parent = yield->getParentOp();
+      if (isa<scf::ForOp, scf::WhileOp>(parent)) {
+        return false;
+      }
+      value = parent->getResult(use.getOperandNumber());
     }
     if (!ranges) {
       ranges.emplace();
@@ -1879,9 +2613,10 @@ private:
     auto type = cast<MemRefType>(array.getType());
     SmallVector<std::string> subscripts;
     for (auto [dimension, index] : llvm::enumerate(indices)) {
-      if (auto constant = getConstantInteger(index);
+      if (auto constant = getConstantIntValue(index);
           constant &&
-          (*constant < 0 || *constant >= type.getDimSize(dimension))) {
+          (*constant < 0 || (!type.isDynamicDim(dimension) &&
+                             *constant >= type.getDimSize(dimension)))) {
         return failExpression(index, "constant array index is out of bounds");
       }
       auto text = emitExpression(index);
@@ -1894,10 +2629,42 @@ private:
   }
 
   [[nodiscard]] FailureOr<std::string> emitArraySelection(Value array) {
+    while (auto castOp = array.getDefiningOp<memref::CastOp>()) {
+      array = castOp.getSource();
+    }
     if (const auto resource = resources.find(array);
         resource != resources.end() &&
         resource->second.kind == ResourceKind::Array) {
       return resource->second.name;
+    }
+    if (auto empty = array.getDefiningOp<memref::ReinterpretCastOp>()) {
+      auto type = empty.getType();
+      auto sourceType = cast<MemRefType>(empty.getSource().getType());
+      const auto resource = resources.find(empty.getSource());
+      if (!type.hasStaticShape() || !sourceType.hasStaticShape() ||
+          !llvm::is_contained(type.getShape(), int64_t{0}) ||
+          resource == resources.end() ||
+          resource->second.kind != ResourceKind::Array) {
+        return failExpression(array, "unsupported empty array view");
+      }
+      SmallVector<std::string> subscripts;
+      int64_t retained = 0;
+      for (auto extent : sourceType.getShape()) {
+        if (retained < type.getRank() && type.getDimSize(retained) <= extent &&
+            (type.getDimSize(retained) == 0) == (extent == 0)) {
+          const auto size = type.getDimSize(retained++);
+          subscripts.push_back(
+              size == extent ? ":" : "0:" + std::to_string(size - 1));
+        } else if (extent != 0) {
+          subscripts.emplace_back("0");
+        } else {
+          return failExpression(array, "cannot represent empty array view");
+        }
+      }
+      if (retained != type.getRank()) {
+        return failExpression(array, "cannot represent empty array view");
+      }
+      return resource->second.name + "[" + llvm::join(subscripts, ", ") + "]";
     }
     auto view = array.getDefiningOp<memref::SubViewOp>();
     if (!view) {
@@ -1907,7 +2674,8 @@ private:
     if (resource == resources.end() ||
         resource->second.kind != ResourceKind::Array) {
       return failExpression(
-          array, "array view must refer to an entry-block allocation");
+          array,
+          "array view must refer to an allocation or borrowed parameter");
     }
     const auto text = [&](OpFoldResult value) -> FailureOr<std::string> {
       if (auto constant = getConstantIntValue(value)) {
@@ -1928,6 +2696,18 @@ private:
         subscripts.push_back(std::move(*first));
         continue;
       }
+      if (isConstantIntValue(offset, 0) && isConstantIntValue(stride, 1)) {
+        const auto extent = view.getSourceType().getDimSize(dimension);
+        auto length = dyn_cast<Value>(size);
+        auto dim = length ? length.getDefiningOp<memref::DimOp>() : nullptr;
+        if ((!ShapedType::isDynamic(extent) &&
+             isConstantIntValue(size, extent)) ||
+            (dim && dim.getSource() == view.getSource() &&
+             dim.getConstantIndex() == static_cast<int64_t>(dimension))) {
+          subscripts.emplace_back(":");
+          continue;
+        }
+      }
       auto count = text(size);
       auto step = text(stride);
       if (failed(count) || failed(step)) {
@@ -1946,7 +2726,8 @@ private:
       expressionWork = 0;
     }
     llvm::SaveAndRestore depthGuard(expressionNesting, expressionNesting + 1);
-    ++expressionWork;
+    // A cached expression still expands its entire tree at each use.
+    expressionWork += 1 + inlineWork_.lookup(value);
     if (expressionNesting > MAX_EXPRESSION_NESTING) {
       return failExpression(value, "expression nesting exceeds the supported "
                                    "maximum of " +
@@ -1961,7 +2742,23 @@ private:
     if (const auto found = valueNames.find(value); found != valueNames.end()) {
       return found->second;
     }
-    if (auto load = value.getDefiningOp<memref::LoadOp>()) {
+    auto* operation = value.getDefiningOp();
+    if (operation == nullptr) {
+      return failExpression(value, "unmapped block argument");
+    }
+    if (auto constant = dyn_cast<arith::ConstantOp>(operation)) {
+      return emitConstant(constant.getValue(), constant.getLoc(),
+                          context != ExpressionContext::Scalar);
+    }
+    if (auto dimension = dyn_cast<memref::DimOp>(operation)) {
+      auto array = emitArraySelection(dimension.getSource());
+      auto index = getConstantIntValue(dimension.getIndex());
+      if (failed(array) || !index) {
+        return failExpression(value, "array dimension must be a constant");
+      }
+      return "sizeof(" + *array + ", " + std::to_string(*index) + ")";
+    }
+    if (auto load = dyn_cast<memref::LoadOp>(operation)) {
       if (load.getOperation() != expressionConsumer &&
           inlineConsumer(*load.getOperation()) != expressionConsumer) {
         return failExpression(
@@ -1969,16 +2766,18 @@ private:
       }
       return emitArrayElement(load.getMemRef(), load.getIndices());
     }
-    if (auto load = value.getDefiningOp<cbit::LoadOp>()) {
-      if (load.getOperation() != expressionConsumer &&
+    if (auto load = dyn_cast<cbit::LoadOp>(operation)) {
+      if (!inlineTests_.contains(operation) &&
+          load.getOperation() != expressionConsumer &&
           inlineConsumer(*load.getOperation()) != expressionConsumer) {
         return failExpression(value,
                               "bit load requires a snapshot at its definition");
       }
       return emitBitReference(load.getReg(), load.getIndex());
     }
-    if (auto read = value.getDefiningOp<cbit::ReadOp>()) {
-      if (read.getOperation() != expressionConsumer &&
+    if (auto read = dyn_cast<cbit::ReadOp>(operation)) {
+      if (!inlineTests_.contains(operation) &&
+          read.getOperation() != expressionConsumer &&
           inlineConsumer(*read.getOperation()) != expressionConsumer) {
         return failExpression(
             value, "register read requires a snapshot at its definition");
@@ -1992,14 +2791,6 @@ private:
       return context == ExpressionContext::Scalar && type.isInteger(1)
                  ? resource->second.name + "[0]"
                  : resource->second.name;
-    }
-    auto* operation = value.getDefiningOp();
-    if (operation == nullptr) {
-      return failExpression(value, "unmapped block argument");
-    }
-    if (auto constant = dyn_cast<arith::ConstantOp>(operation)) {
-      return emitConstant(constant.getValue(), constant.getLoc(),
-                          context != ExpressionContext::Scalar);
     }
     if (isa<ub::PoisonOp>(operation)) {
       return failExpression(value, "poison values are not supported");
@@ -2021,10 +2812,9 @@ private:
                                     "signed integers support at most 64 bits")
                    : text;
       }
-      auto loop = scf::getForInductionVarOwner(operand);
       if (width > 1 && valueNames.contains(operand) &&
           isSigned == (operand.getType().isIndex() ||
-                       (loop && loop.getInductionVar() == operand))) {
+                       integerInductions.contains(operand))) {
         return text;
       }
       if (auto constant = operand.getDefiningOp<arith::ConstantOp>();
@@ -2045,7 +2835,8 @@ private:
         auto read = lhs.getDefiningOp<cbit::ReadOp>();
         auto constant = rhs.getDefiningOp<arith::ConstantOp>();
         if (read && constant && !valueNames.contains(lhs) &&
-            inlineConsumer(*read.getOperation()) == expressionConsumer) {
+            (inlineTests_.contains(read) ||
+             inlineConsumer(*read.getOperation()) == expressionConsumer)) {
           auto reg = emitExpression(lhs, ExpressionContext::BitVector);
           auto value =
               emitConstant(constant.getValue(), constant.getLoc(), true);
@@ -2062,8 +2853,13 @@ private:
       if (failed(lhs) || failed(rhs)) {
         return failure();
       }
-      return (Twine("(") + *lhs + " " + integerPredicate(cmp.getPredicate()) +
-              " " + *rhs + ")")
+      const auto* predicate =
+          mqt::findComparison<openqasm::frontend::ComparisonKind>(
+              cmp.getPredicate());
+      if (predicate == nullptr) {
+        return failExpression(value, "unsupported integer comparison");
+      }
+      return (Twine("(") + *lhs + " " + predicate->symbol + " " + *rhs + ")")
           .str();
     }
     if (auto selection = dyn_cast<arith::SelectOp>(operation)) {
@@ -2112,6 +2908,15 @@ private:
       return (Twine(type.isIndex() ? "int[" : "uint[") + Twine(width) + "](" +
               *operand + ")")
           .str();
+    }
+    if (auto invert = dyn_cast<arith::XOrIOp>(operation);
+        invert && type.isInteger(1) &&
+        getConstantIntValue(invert.getRhs()).value_or(0) != 0) {
+      auto operand = emitExpression(invert.getLhs());
+      if (failed(operand)) {
+        return failure();
+      }
+      return "(!" + *operand + ")";
     }
     if (isa<arith::AddIOp, arith::SubIOp, arith::MulIOp, arith::DivUIOp,
             arith::DivSIOp, arith::RemUIOp, arith::RemSIOp, arith::AndIOp,
@@ -2176,16 +2981,17 @@ private:
                        .str();
     }
     if (auto cmp = dyn_cast<arith::CmpFOp>(operation)) {
-      auto predicate = floatPredicate(cmp.getPredicate());
-      if (predicate.empty()) {
+      const auto* predicate =
+          mqt::findComparison<openqasm::frontend::ComparisonKind>(
+              cmp.getPredicate());
+      if (predicate == nullptr) {
         return failExpression(value, "unsupported floating-point comparison");
       }
-      return emitBinary(cmp.getLhs(), predicate, cmp.getRhs());
+      return emitBinary(cmp.getLhs(), predicate->symbol, cmp.getRhs());
     }
     const auto name = operation->getName().getStringRef();
     if (name == "llvm.intr.fshl" || name == "llvm.intr.fshr") {
-      if (operation->getNumOperands() != 3 ||
-          operation->getOperand(0) != operation->getOperand(1)) {
+      if (operation->getOperand(0) != operation->getOperand(1)) {
         return failExpression(
             value, "only rotations with identical data operands are supported");
       }
@@ -2237,9 +3043,6 @@ private:
       return (Twine("mod(") + *lhs + ", " + *rhs + ")").str();
     }
     if (const auto binary = binaryOperator(name); !binary.empty()) {
-      if (operation->getNumOperands() != 2) {
-        return failExpression(value, "malformed binary expression");
-      }
       return emitBinary(operation->getOperand(0), binary,
                         operation->getOperand(1));
     }
@@ -2312,7 +3115,7 @@ private:
                           "unsupported expression operation '" + name + "'");
   }
 
-  [[nodiscard]] static FailureOr<std::string>
+  [[nodiscard]] FailureOr<std::string>
   emitConstant(Attribute attribute, Location location,
                const bool bitVectorContext = false) {
     if (auto integer = dyn_cast<IntegerAttr>(attribute)) {
@@ -2328,21 +3131,25 @@ private:
       return text.str().str();
     }
     if (auto floating = dyn_cast<FloatAttr>(attribute)) {
-      const auto& value = floating.getValue();
-      if (!value.isFinite()) {
-        emitError(location)
-            << "OpenQASM emission error: non-finite floating-point "
-               "constants are not supported";
-        return failure();
+      // Parametric circuits often reuse the same angles across gates.
+      auto [it, inserted] = floatTexts_.try_emplace(floating);
+      if (inserted) {
+        const auto& value = floating.getValue();
+        if (!value.isFinite()) {
+          floatTexts_.erase(it);
+          emitError(location)
+              << "OpenQASM emission error: non-finite floating-point "
+                 "constants are not supported";
+          return failure();
+        }
+        llvm::SmallString<32> text;
+        value.toString(text);
+        if (text.find_first_of(".eE") == StringRef::npos) {
+          text.append(".0");
+        }
+        it->second = text.str();
       }
-      llvm::SmallString<32> text;
-      value.toString(text);
-      const StringRef textRef(text);
-      if (!textRef.contains('.') && !textRef.contains('e') &&
-          !textRef.contains('E')) {
-        text.append(".0");
-      }
-      return text.str().str();
+      return it->second;
     }
     emitError(location)
         << "OpenQASM emission error: unsupported constant attribute";
@@ -2362,72 +3169,6 @@ private:
     return (Twine("(") + *lhs + " " + operation + " " + *rhs + ")").str();
   }
 
-  [[nodiscard]] static StringRef binaryOperator(const StringRef name) {
-    return llvm::StringSwitch<StringRef>(name)
-        .Cases({"arith.addi", "arith.addf"}, "+")
-        .Cases({"arith.subi", "arith.subf"}, "-")
-        .Cases({"arith.muli", "arith.mulf"}, "*")
-        .Cases({"arith.divsi", "arith.divui", "arith.divf"}, "/")
-        .Cases({"arith.remsi", "arith.remui"}, "%")
-        .Case("arith.andi", "&&")
-        .Case("arith.ori", "||")
-        .Case("arith.xori", "!=")
-        .Case("arith.shli", "<<")
-        .Case("arith.shrui", ">>")
-        .Default({});
-  }
-
-  [[nodiscard]] static StringRef
-  integerPredicate(const arith::CmpIPredicate predicate) {
-    switch (predicate) {
-    case arith::CmpIPredicate::eq:
-      return "==";
-    case arith::CmpIPredicate::ne:
-      return "!=";
-    case arith::CmpIPredicate::slt:
-    case arith::CmpIPredicate::ult:
-      return "<";
-    case arith::CmpIPredicate::sle:
-    case arith::CmpIPredicate::ule:
-      return "<=";
-    case arith::CmpIPredicate::sgt:
-    case arith::CmpIPredicate::ugt:
-      return ">";
-    case arith::CmpIPredicate::sge:
-    case arith::CmpIPredicate::uge:
-      return ">=";
-    }
-    return {};
-  }
-
-  [[nodiscard]] static StringRef
-  floatPredicate(const arith::CmpFPredicate predicate) {
-    switch (predicate) {
-    case arith::CmpFPredicate::OEQ:
-      return "==";
-    case arith::CmpFPredicate::UNE:
-      return "!=";
-    case arith::CmpFPredicate::OLT:
-      return "<";
-    case arith::CmpFPredicate::OLE:
-      return "<=";
-    case arith::CmpFPredicate::OGT:
-      return ">";
-    case arith::CmpFPredicate::OGE:
-      return ">=";
-    default:
-      return {};
-    }
-  }
-
-  [[nodiscard]] static bool isScalarCast(const StringRef name) {
-    return llvm::StringSwitch<bool>(name)
-        .Cases({"arith.index_cast", "arith.index_castui"}, true)
-        .Cases({"arith.sitofp", "arith.uitofp"}, true)
-        .Cases({"arith.fptosi", "arith.fptoui"}, true)
-        .Default(false);
-  }
-
   [[nodiscard]] static std::string castTarget(const StringRef name,
                                               const Type resultType) {
     if (resultType.isF64()) {
@@ -2445,31 +3186,12 @@ private:
     return {};
   }
 
-  [[nodiscard]] static StringRef mathFunction(const StringRef name) {
-    return llvm::StringSwitch<StringRef>(name)
-        .Case("math.acos", "arccos")
-        .Case("math.asin", "arcsin")
-        .Case("math.atan", "arctan")
-        .Case("math.ceil", "ceiling")
-        .Case("math.cos", "cos")
-        .Case("math.exp", "exp")
-        .Case("math.floor", "floor")
-        .Case("math.log", "log")
-        .Case("math.powf", "pow")
-        .Case("math.ctpop", "popcount")
-        .Case("math.sin", "sin")
-        .Case("math.sqrt", "sqrt")
-        .Case("math.tan", "tan")
-        .Default({});
-  }
-
   [[nodiscard]] LogicalResult emitStore(cbit::StoreOp store) {
     auto target = emitBitReference(store.getReg(), store.getIndex());
     if (failed(target)) {
       return failure();
     }
-    if (auto measurement = store.getValue().getDefiningOp<qc::MeasureOp>();
-        measurement && measurementStores.lookup(measurement) == store) {
+    if (isFusedStore(store)) {
       return success();
     }
     if (version2_) {
@@ -2481,6 +3203,51 @@ private:
     }
     *output << *target << " = " << *value << ";\n";
     return success();
+  }
+
+  // A bit written once and never read can hold feedback until readout.
+  // Work backwards to keep every branch before the next write to the bit.
+  void reuseReadoutForFeedback() {
+    llvm::SmallDenseSet<Value> checked;
+    cbit::StoreOp readout;
+    Operation* nextWrite = nullptr;
+    for (auto& op : llvm::reverse(function.getBody().front())) {
+      auto measure = dyn_cast<qc::MeasureOp>(&op);
+      if (!measure) {
+        continue;
+      }
+      if (!readout) {
+        auto store = measurementStores.lookup(measure);
+        if (!store || !returnedRegisters.contains(store.getReg()) ||
+            !checked.insert(store.getReg()).second) {
+          continue;
+        }
+        // Check the last readout of each register once. A dynamic index or
+        // whole-register access may observe or overwrite the feedback bit.
+        const auto index = getConstantIntValue(store.getIndex());
+        if (index &&
+            llvm::all_of(store.getReg().getUsers(), [&](Operation* user) {
+              if (user == store || isa<func::ReturnOp>(user)) {
+                return true;
+              }
+              auto other = dyn_cast<cbit::StoreOp>(user);
+              return other &&
+                     getConstantIntValue(other.getIndex()).value_or(*index) !=
+                         *index;
+            })) {
+          readout = store;
+          nextWrite = &op;
+        }
+        continue;
+      }
+      if (llvm::all_of(measure.getResult().getUsers(), [&](Operation* user) {
+            return isa<scf::IfOp>(user) && user->getBlock() == op.getBlock() &&
+                   user->isBeforeInBlock(nextWrite);
+          })) {
+        measurementStores.try_emplace(measure, readout);
+        nextWrite = &op;
+      }
+    }
   }
 
   [[nodiscard]] LogicalResult emitMeasurement(qc::MeasureOp measurement) {
@@ -2511,18 +3278,32 @@ private:
       return fail(measurement,
                   "OpenQASM 2 measurements require a register destination");
     }
-    if (measurement.getResult().use_empty()) {
+    auto result = measurement.getResult();
+    if (result.use_empty() && !sampleBits_) {
       *output << "measure " << *qubit << ";\n";
       return success();
     }
-    if (!valueNames.contains(measurement.getResult())) {
-      const auto name = uniqueName("b", nextBit);
-      valueNames.try_emplace(measurement.getResult(), name);
-      hasNonOutputGlobals_ |= controlDepth_ == 0;
+    auto [slot, inserted] = valueNames.try_emplace(result);
+    auto& name = slot->second;
+    if (inserted && sampleBits_ && (controlDepth_ == 0 || result.use_empty())) {
+      // Loose bits can disappear when a receiver formats counts by register.
+      if (numClassicalBits == MAX_CLASSICAL_BITS) {
+        return fail(measurement,
+                    "measurement storage exceeds the supported bit limit");
+      }
+      ++numClassicalBits;
+      if (sampleWidth_ == 0) {
+        sampleRegister_ = uniqueName("b", nextBit);
+      }
+      name = (Twine(sampleRegister_) + "[" + Twine(sampleWidth_++) + "]").str();
+    } else if (inserted) {
+      name = uniqueName("b", nextBit);
+      if (controlDepth_ == 0) {
+        ++scratchBits_;
+      }
       *output << "bit " << name << ";\n";
     }
-    *output << valueNames.at(measurement.getResult()) << " = measure " << *qubit
-            << ";\n";
+    *output << name << " = measure " << *qubit << ";\n";
     return success();
   }
 
@@ -2558,15 +3339,17 @@ private:
       }
       auto name = uniqueName("v", nextScalar);
       valueNames[value] = name;
-      hasNonOutputGlobals_ |= controlDepth_ == 0;
+      needsExplicitOutputs_ |= controlDepth_ == 0;
       *output << *type << ' ' << name << ";\n";
     }
     return success();
   }
 
-  [[nodiscard]] LogicalResult materialize(Value value) {
+  [[nodiscard]] LogicalResult
+  materialize(Value value,
+              std::optional<std::string> expression = std::nullopt) {
     if (auto select = value.getDefiningOp<arith::SelectOp>();
-        select && value.getType().isF64()) {
+        select && (value.getType().isF64() || value.getType().isIndex())) {
       auto condition = emitExpression(select.getCondition());
       auto lhs = emitExpression(select.getTrueValue());
       auto rhs = emitExpression(select.getFalseValue());
@@ -2595,17 +3378,41 @@ private:
         wide ? FailureOr<std::string>(
                    (Twine("bit[") + Twine(integer.getWidth()) + "]").str())
              : localType(value);
-    auto expression = emitExpression(value, wide ? ExpressionContext::BitVector
-                                                 : ExpressionContext::Scalar);
-    if (failed(type) || failed(expression)) {
+    if (failed(type)) {
       return failure();
+    }
+    if (!expression) {
+      auto emitted = emitExpression(value, wide ? ExpressionContext::BitVector
+                                                : ExpressionContext::Scalar);
+      if (failed(emitted)) {
+        return failure();
+      }
+      // Reuse short, pure floating-point expressions as gate arguments.
+      // Shared subexpressions can otherwise introduce global variables and
+      // force explicit outputs. Bound expansion independently of names.
+      constexpr size_t maxInlineValues = 32;
+      auto* op = value.getDefiningOp();
+      if (controlDepth_ == 0 && value.getType().isF64() &&
+          expressionWork <= maxInlineValues && isMemoryEffectFree(op) &&
+          llvm::all_of(op->getOperandTypes(),
+                       [](Type t) { return t.isF64(); }) &&
+          llvm::all_of(value.getUsers(), [](Operation* user) {
+            return isa<UnitaryOpInterface>(user) ||
+                   (isInlineExpressionOperation(*user) &&
+                    user->getResult(0).getType().isF64());
+          })) {
+        inlineWork_.try_emplace(value, expressionWork - 1);
+        valueNames.try_emplace(value, std::move(*emitted));
+        return success();
+      }
+      expression = std::move(*emitted);
     }
     if (value.getDefiningOp<cbit::ReadOp>() && integer.getWidth() > 1 &&
         !wide) {
       *expression = *type + "(" + *expression + ")";
     }
     auto name = uniqueName("v", nextScalar);
-    hasNonOutputGlobals_ |= controlDepth_ == 0;
+    needsExplicitOutputs_ |= controlDepth_ == 0;
     *output << *type << ' ' << name << " = " << *expression << ";\n";
     valueNames[value] = std::move(name);
     return success();
@@ -2622,8 +3429,14 @@ private:
       if (failed(type) || failed(expression)) {
         return failure();
       }
+      // Only parallel assignments need snapshots of the old values.
+      if (values.size() == 1) {
+        *output << valueNames.at(destinations.front()) << " = " << *expression
+                << ";\n";
+        return success();
+      }
       auto name = uniqueName("tmp", nextScalar);
-      hasNonOutputGlobals_ |= controlDepth_ == 0;
+      needsExplicitOutputs_ |= controlDepth_ == 0;
       *output << *type << ' ' << name << " = " << *expression << ";\n";
       temporaries.push_back(std::move(name));
     }
@@ -2665,14 +3478,14 @@ private:
       }
       auto store = measurementStores.at(measurement);
       if (store.getReg() != reg ||
-          getConstantInteger(store.getIndex()) != index) {
+          getConstantIntValue(store.getIndex()) != index) {
         return false;
       }
       if (load) {
         auto element = measurement.getQubit().getDefiningOp<memref::LoadOp>();
         if (!element || element.getMemRef() != load.getMemRef() ||
             element.getIndices().size() != 1 ||
-            getConstantInteger(element.getIndices().front()) != index) {
+            getConstantIntValue(element.getIndices().front()) != index) {
           return false;
         }
       } else {
@@ -2720,7 +3533,7 @@ private:
       expected = constant.getValue();
     } else if (auto invert = selector.getDefiningOp<arith::XOrIOp>();
                invert && selector.getType().isInteger(1) &&
-               getConstantInteger(invert.getRhs()).value_or(0) != 0) {
+               getConstantIntValue(invert.getRhs()).value_or(0) != 0) {
       selector = invert.getLhs();
       expected = APInt(1, 0);
     }
@@ -2730,30 +3543,21 @@ private:
         measurement && measurementStores.contains(measurement)) {
       auto store = measurementStores.at(measurement);
       if (store.getReg().getType().getWidth() == 1 &&
-          getConstantInteger(store.getIndex()) == 0) {
+          getConstantIntValue(store.getIndex()) == 0) {
         reg = store.getReg();
-        read = store;
       }
     } else if (auto read = selector.getDefiningOp<cbit::ReadOp>()) {
       reg = read.getReg();
     } else if (auto load = selector.getDefiningOp<cbit::LoadOp>();
                load && load.getReg().getType().getWidth() == 1 &&
-               getConstantInteger(load.getIndex()) == 0) {
+               getConstantIntValue(load.getIndex()) == 0) {
       reg = load.getReg();
     }
-    if (!reg || read->getBlock() != ifOp->getBlock() ||
-        !read->isBeforeInBlock(ifOp)) {
+    if (!reg) {
       return fail(ifOp, "OpenQASM 2 if requires a whole-register equality");
     }
-    for (auto* operation = read->getNextNode(); operation != ifOp;
-         operation = operation->getNextNode()) {
-      auto effects = getEffectsRecursively(operation);
-      if (!effects || llvm::any_of(*effects, [&](const auto& effect) {
-            return isa<MemoryEffects::Write>(effect.getEffect()) &&
-                   (!effect.getValue() || effect.getValue() == reg);
-          })) {
-        return fail(ifOp, "OpenQASM 2 if cannot use a stale register value");
-      }
+    if (!unchanged(reg, read, ifOp)) {
+      return fail(ifOp, "OpenQASM 2 if cannot use a stale register value");
     }
     SmallString<32> value;
     expected.toString(value, 10, false);
@@ -2772,8 +3576,7 @@ private:
         continue;
       }
       auto store = dyn_cast<cbit::StoreOp>(operation);
-      if (!store ||
-          measurementStores.lookup(store.getValue().getDefiningOp()) != store) {
+      if (!store || !isFusedStore(store)) {
         return fail(&operation,
                     "operation is not permitted in an OpenQASM 2 if");
       }
@@ -2842,29 +3645,41 @@ private:
   }
 
   [[nodiscard]] LogicalResult emitFor(scf::ForOp forOp) {
-    llvm::SaveAndRestore depthGuard(controlDepth_);
-    const auto boundType =
-        castTarget("arith.index_cast", forOp.getLowerBound().getType());
-    if (boundType.empty()) {
-      return fail(forOp, "scf.for bounds support index and integers of at "
-                         "most 64 bits");
-    }
-    if (failed(declareLocals(forOp.getResults())) ||
-        failed(assignEdge(forOp.getResults(), forOp.getInitArgs(), forOp))) {
-      return failure();
-    }
-    for (auto [argument, result] :
-         llvm::zip_equal(forOp.getRegionIterArgs(), forOp.getResults())) {
-      // Copy before inserting a key can invalidate the stored name.
-      valueNames[argument] = std::string(valueNames.at(result));
-    }
-    const auto lower = getConstantInteger(forOp.getLowerBound());
-    const auto upper = getConstantInteger(forOp.getUpperBound());
-    const auto step = getConstantInteger(forOp.getStep());
+    const auto step = getConstantIntValue(forOp.getStep());
     if (!step || *step <= 0 || forOp.getUnsignedCmp()) {
       return fail(forOp, "scf.for requires signed comparisons and a positive "
                          "constant step");
     }
+    return emitCountedLoop(*forOp.getBody(), forOp.getLowerBound(),
+                           forOp.getUpperBound(), *step, forOp.getInitArgs());
+  }
+
+  [[nodiscard]] LogicalResult emitCountedLoop(Block& body, Value lowerBound,
+                                              Value upperBound, int64_t step,
+                                              ValueRange initial,
+                                              Value active = {},
+                                              Operation* increment = nullptr) {
+    llvm::SaveAndRestore depthGuard(controlDepth_);
+    auto* loop = body.getParentOp();
+    // A while loop carries its induction variable as the first result.
+    const auto offset = increment != nullptr ? 1U : 0U;
+    auto results = loop->getResults().drop_front(offset);
+    const auto boundType = castTarget("arith.index_cast", lowerBound.getType());
+    if (boundType.empty()) {
+      return fail(loop, "scf.for bounds support index and integers of at "
+                        "most 64 bits");
+    }
+    if (failed(declareLocals(results)) ||
+        failed(assignEdge(results, initial, loop))) {
+      return failure();
+    }
+    for (auto [argument, result] :
+         llvm::zip_equal(body.getArguments().drop_front(), results)) {
+      // Copy before inserting a key can invalidate the stored name.
+      valueNames[argument] = std::string(valueNames.at(result));
+    }
+    const auto lower = getConstantIntValue(lowerBound);
+    const auto upper = getConstantIntValue(upperBound);
     if (lower && upper && *lower >= *upper) {
       return success();
     }
@@ -2872,21 +3687,21 @@ private:
     std::string first;
     std::string last;
     if (dynamicBounds) {
-      auto lowerExpression = emitExpression(forOp.getLowerBound());
-      auto upperExpression = emitExpression(forOp.getUpperBound());
+      auto lowerExpression = emitExpression(lowerBound);
+      auto upperExpression = emitExpression(upperBound);
       if (failed(lowerExpression) || failed(upperExpression)) {
         return failure();
       }
       first = uniqueName("lower", nextScalar);
       const auto end = uniqueName("upper", nextScalar);
       // Snapshot bounds before the body can change their source storage.
-      hasNonOutputGlobals_ |= controlDepth_ == 0;
+      needsExplicitOutputs_ |= controlDepth_ == 0;
       *output << "int[64] " << first << " = " << boundType << '('
               << *lowerExpression << ");\n";
       *output << "int[64] " << end << " = " << boundType << '('
               << *upperExpression << ");\n";
       // A nonempty signed range has an upper bound greater than INT64_MIN.
-      if (failed(checkBranch(forOp))) {
+      if (failed(checkBranch(loop))) {
         return failure();
       }
       ++controlDepth_;
@@ -2896,7 +3711,7 @@ private:
     } else {
       const APInt lowerWide(65, static_cast<uint64_t>(*lower), true);
       const APInt upperWide(65, static_cast<uint64_t>(*upper), true);
-      const APInt stepWide(65, static_cast<uint64_t>(*step), true);
+      const APInt stepWide(65, static_cast<uint64_t>(step), true);
       const auto lastWide =
           lowerWide + ((upperWide - 1 - lowerWide).sdiv(stepWide) * stepWide);
       first = std::to_string(*lower);
@@ -2904,21 +3719,49 @@ private:
     }
 
     const auto induction = uniqueName("i", nextLoop);
-    valueNames.try_emplace(forOp.getInductionVar(), induction);
+    // OpenQASM declares a signed induction variable for both scf.for and
+    // counted scf.while loops. Cast only at unsigned uses.
+    auto iv = body.getArgument(0);
+    valueNames.try_emplace(iv, induction);
+    if (!iv.getType().isIndex()) {
+      integerInductions.insert(iv);
+    }
 
-    if (failed(checkLoop(forOp, mqt::PayloadControlFeature::CountedIteration,
-                         mqt::getExactConstantTripCount(forOp)))) {
+    if (increment == nullptr && controlSupport_ &&
+        failed(checkLoop(
+            loop, mqt::PayloadControlFeature::CountedIteration,
+            mqt::getExactConstantTripCount(cast<scf::ForOp>(loop))))) {
       return failure();
     }
     ++controlDepth_;
     *output << "for int " << induction << " in [" << first;
-    if (*step != 1) {
-      *output << ':' << *step;
+    if (step != 1) {
+      *output << ':' << step;
     }
     *output << ':' << last << "] {\n";
     output->indent();
-    if (failed(emitResultBlock(*forOp.getBody(), forOp.getResults()))) {
+    auto* terminator = body.getTerminator();
+    auto yielded = terminator->getOperands().slice(offset, results.size());
+    if (failed(emitBlock(body, increment != nullptr && increment->hasOneUse()
+                                   ? increment
+                                   : nullptr))) {
       return failure();
+    }
+    // Snapshot the exit decision before replacing any carried values.
+    std::string flag;
+    if (active) {
+      auto condition = emitExpression(active);
+      if (failed(condition)) {
+        return failure();
+      }
+      flag = uniqueName("active", nextScalar);
+      *output << "bool " << flag << " = " << *condition << ";\n";
+    }
+    if (failed(assignEdge(results, yielded, terminator))) {
+      return failure();
+    }
+    if (active) {
+      *output << "if (!" << flag << ") { break; }\n";
     }
     output->unindent();
     *output << "}\n";
@@ -2929,7 +3772,41 @@ private:
     return success();
   }
 
-  [[nodiscard]] LogicalResult emitWhile(scf::WhileOp whileOp) {
+  [[nodiscard]] LogicalResult emitWhile(scf::WhileOp loop) {
+    auto range = mqt::matchCountedWhile(loop);
+    if (!range || !range->canElideInduction ||
+        (range->active && range->active != loop.getBeforeArguments().back())) {
+      return emitConditionalLoop(loop);
+    }
+    auto lower = loop.getInits().front();
+    auto upper = range->upper;
+    auto active =
+        range->active ? loop.getYieldOp().getOperands().back() : Value{};
+    if (active && matchPattern(active, m_One())) {
+      active = {};
+    }
+    if (controlSupport_) {
+      const bool guarded =
+          !getConstantIntValue(lower) || !getConstantIntValue(upper);
+      const auto depth = controlDepth_ + (guarded ? 2 : 1);
+      // An early exit can only reduce the iteration count.
+      const auto count =
+          constantTripCount(lower, upper, range->step,
+                            /*isSigned=*/true, scf::computeUbMinusLb);
+      if (!controlSupport_->coversIteration(
+              mqt::PayloadControlFeature::CountedIteration, depth, count) ||
+          (active && !controlSupport_->coversBranch(Value{}, depth + 1,
+                                                    [] { return false; }))) {
+        return emitConditionalLoop(loop);
+      }
+    }
+    return emitCountedLoop(
+        *loop.getAfterBody(), lower, upper, *getConstantIntValue(range->step),
+        loop.getInits().slice(1, loop.getNumResults() - 1), active,
+        loop.getYieldOp().getOperand(0).getDefiningOp());
+  }
+
+  [[nodiscard]] LogicalResult emitConditionalLoop(scf::WhileOp whileOp) {
     llvm::SaveAndRestore depthGuard(controlDepth_);
     auto& before = whileOp.getBefore().front();
     auto& after = whileOp.getAfter().front();
@@ -3050,8 +3927,23 @@ private:
   }
 
   [[nodiscard]] LogicalResult emitReturn(func::ReturnOp returnOp) {
+    if (subroutineNames_.contains(function)) {
+      if (returnOp->getParentOp() != function) {
+        return fail(returnOp, "nested subroutine returns are not supported");
+      }
+      *output << "return";
+      if (returnOp.getNumOperands() != 0) {
+        auto expression = emitSubroutineValue(returnOp.getOperand(0));
+        if (failed(expression)) {
+          return failure();
+        }
+        *output << ' ' << *expression;
+      }
+      *output << ";\n";
+      return success();
+    }
     for (const auto [index, value] : llvm::enumerate(returnOp.getOperands())) {
-      if (isa<cbit::RegisterType>(value.getType())) {
+      if (isa<cbit::RegisterType, RankedTensorType>(value.getType())) {
         continue;
       }
       auto expression = emitExpression(value);
@@ -3067,30 +3959,44 @@ private:
     return success();
   }
 
+  [[nodiscard]] FailureOr<std::string> emitSubroutineValue(Value value) {
+    const auto integer = dyn_cast<IntegerType>(value.getType());
+    const bool wide = integer && integer.getWidth() > 64;
+    auto expression = emitExpression(value, wide ? ExpressionContext::BitVector
+                                                 : ExpressionContext::Scalar);
+    if (failed(expression)) {
+      return failure();
+    }
+    return wide ? *expression
+                : subroutineType(value.getType()) + "(" + *expression + ")";
+  }
+
   [[nodiscard]] std::optional<double> constantGateParameter(Value value) {
     return mqt::attributeToDouble(
         mqt::valueToConstantAttr(value, constantValues_));
   }
 
   [[nodiscard]] FailureOr<std::string> emitGateParameter(Value value) {
-    if (version2_ && !gateNames_.contains(function)) {
-      if (auto constant = mqt::valueToConstantAttr(value, constantValues_)) {
-        return emitConstant(constant, value.getLoc());
-      }
+    if (!version2_) {
+      return emitExpression(value);
+    }
+    auto literal = value.getDefiningOp<arith::ConstantOp>();
+    auto constant = literal ? literal.getValue()
+                            : mqt::valueToConstantAttr(value, constantValues_);
+    if (!constant) {
       return failExpression(
           value, "OpenQASM 2 requires bound constant gate parameters");
     }
-    return emitExpression(value);
+    return emitConstant(constant, value.getLoc());
   }
 
-  [[nodiscard]] FailureOr<GateCall> emitFunctionCall(Operation* operation,
-                                                     ValueRange operands) {
-    auto callee = resolveCallee(operation);
+  [[nodiscard]] LogicalResult
+  emitFunctionCall(Operation* operation, ValueRange operands, GateCall& call) {
+    auto callee = functions_.resolveCallee(operation);
     if (!gateNames_.contains(callee)) {
       return fail(operation, "call does not match an exportable gate function");
     }
 
-    GateCall call;
     call.symbol = gateNames_.at(callee);
     if (nativeTarget_ && callee.isExternal()) {
       SmallVector<CompilerTarget::SiteId> sites;
@@ -3126,21 +4032,37 @@ private:
     }
     for (const auto [operand, type] :
          llvm::zip_equal(operands, callee.getArgumentTypes())) {
-      if (type.isF64()) {
-        auto parameter = emitGateParameter(operand);
-        if (failed(parameter)) {
-          return failure();
-        }
-        call.parameters.push_back(std::move(*parameter));
-      } else {
-        auto qubit = emitQubit(operand);
-        if (failed(qubit)) {
-          return failure();
-        }
-        call.qubits.push_back(std::move(*qubit));
+      if (failed(type.isF64() ? appendParameters(operand, call.parameters)
+                              : appendQubits(operand, call.qubits))) {
+        return failure();
       }
     }
-    return call;
+    return success();
+  }
+
+  [[nodiscard]] LogicalResult
+  appendParameters(ValueRange values,
+                   SmallVectorImpl<std::string>& parameters) {
+    for (Value value : values) {
+      auto parameter = emitGateParameter(value);
+      if (failed(parameter)) {
+        return failure();
+      }
+      parameters.push_back(std::move(*parameter));
+    }
+    return success();
+  }
+
+  [[nodiscard]] LogicalResult
+  appendQubits(ValueRange values, SmallVectorImpl<std::string>& qubits) {
+    for (Value value : values) {
+      auto qubit = emitQubit(value);
+      if (failed(qubit)) {
+        return failure();
+      }
+      qubits.push_back(std::move(*qubit));
+    }
+    return success();
   }
 
   [[nodiscard]] LogicalResult
@@ -3166,7 +4088,8 @@ private:
                 "target operation cannot be emitted as native OpenQASM");
   }
 
-  [[nodiscard]] FailureOr<GateCall> emitNativeGate(UnitaryOpInterface unitary) {
+  [[nodiscard]] LogicalResult emitNativeGate(UnitaryOpInterface unitary,
+                                             GateCall& call) {
     if (isa<InvOp, PowOp, qc::CallOp>(unitary.getOperation())) {
       return fail(unitary,
                   "target modifier cannot be emitted as native OpenQASM");
@@ -3199,8 +4122,18 @@ private:
             ? std::optional<ArrayRef<CompilerTarget::SiteId>>(sites)
             : std::nullopt;
     auto parameters = body.getParameters();
-    const auto parameterAt = [&](size_t i) {
-      return constantGateParameter(parameters[i]);
+    // Read the parameters of the matched gate: a `u2` that is promoted to `u`
+    // has `pi / 2` before its own parameters.
+    bool promoteU2 = false;
+    const auto parameterAt = [&](size_t i) -> mqt::FloatParameter {
+      if (promoteU2 && i == 0) {
+        return std::numbers::pi / 2.;
+      }
+      auto value = parameters[i - static_cast<size_t>(promoteU2)];
+      if (auto constant = constantGateParameter(value)) {
+        return *constant;
+      }
+      return value;
     };
     const auto symbol = body.getBaseSymbol();
     const auto compatibleSpelling = [this, symbol,
@@ -3220,21 +4153,17 @@ private:
     auto selected = nativeTarget_->findOperation(
         symbol, qubits.size(), parameters.size(), parameterAt, knownSites,
         controlCount, compatibleSpelling);
-    const bool promoteU2 = selected.capability == nullptr && symbol == "u2";
+    promoteU2 = selected.capability == nullptr && symbol == "u2";
     if (promoteU2) {
-      selected = nativeTarget_->findOperation(
-          "u", qubits.size(), 3,
-          [&](size_t i) {
-            return i == 0 ? std::numbers::pi / 2. : parameterAt(i - 1);
-          },
-          knownSites, controlCount, compatibleSpelling);
+      selected = nativeTarget_->findOperation("u", qubits.size(), 3,
+                                              parameterAt, knownSites,
+                                              controlCount, compatibleSpelling);
     }
     const auto [capability, genericControls] = selected;
     if (capability == nullptr) {
       return fail(unitary,
                   "target operation cannot be emitted as native OpenQASM");
     }
-    GateCall call;
     call.symbol = capability->name().str();
     if (genericControls) {
       call.modifiers = (Twine("ctrl(") + Twine(controlCount) + ") @ ").str();
@@ -3242,12 +4171,8 @@ private:
     if (promoteU2) {
       call.parameters.emplace_back("pi / 2");
     }
-    for (auto parameter : parameters) {
-      auto expression = emitGateParameter(parameter);
-      if (failed(expression)) {
-        return failure();
-      }
-      call.parameters.push_back(std::move(*expression));
+    if (failed(appendParameters(parameters, call.parameters))) {
+      return failure();
     }
     if (const auto alias = capability->nativeAlias()) {
       // The native gate takes only the parameters its alias leaves open.
@@ -3256,7 +4181,7 @@ private:
         if (!fixed) {
           continue;
         }
-        const auto value = parameterAt(index);
+        const auto value = mqt::parameterToConstantDouble(parameterAt(index));
         if (!value ||
             std::abs(*value - *fixed) > mqt::PARAMETER_COMPARISON_TOLERANCE) {
           return fail(unitary, "native gate '" + call.symbol +
@@ -3276,163 +4201,143 @@ private:
         call.globalPhase = std::move(*phase);
       }
     }
-    for (auto qubit : qubits) {
-      auto expression = emitQubit(qubit);
-      if (failed(expression)) {
-        return failure();
-      }
-      call.qubits.push_back(std::move(*expression));
-    }
-    return call;
+    return appendQubits(qubits, call.qubits);
   }
 
-  [[nodiscard]] FailureOr<GateCall> emitGateCall(UnitaryOpInterface unitary) {
-    if (nativeTarget_) {
-      return emitNativeGate(unitary);
+  [[nodiscard]] LogicalResult emitUnitary(UnitaryOpInterface unitary) {
+    GateCall call;
+    if (failed(nativeTarget_ ? emitNativeGate(unitary, call)
+                             : emitPortableGate(unitary, call))) {
+      return failure();
+    }
+    return emitGateStatement(call, unitary);
+  }
+
+  [[nodiscard]] LogicalResult emitPortableGate(UnitaryOpInterface unitary,
+                                               GateCall& call) {
+    size_t controls = 0;
+    while (isa<CtrlOp, InvOp, PowOp>(unitary.getOperation())) {
+      auto& body = unitary->getRegion(0).front();
+      SmallVector<UnitaryOpInterface, 2> unitaries;
+      for (Operation& operation : body.without_terminator()) {
+        if (auto gate = dyn_cast<UnitaryOpInterface>(&operation)) {
+          unitaries.push_back(gate);
+        } else if (!isInlineExpressionOperation(operation)) {
+          return fail(&operation,
+                      "modifier bodies may only contain unitary operations "
+                      "and scalar expressions");
+        }
+      }
+      if (unitaries.empty()) {
+        return fail(unitary, "modifier body contains no unitary operation");
+      }
+
+      if (auto ctrl = dyn_cast<CtrlOp>(unitary.getOperation())) {
+        if (failed(appendQubits(ctrl.getControls(), call.qubits))) {
+          return failure();
+        }
+        controls += ctrl.getNumControls();
+        // A global phase on either side of U becomes cu's relative phase.
+        if (!version2_ && controls != 0 && unitaries.size() == 2) {
+          auto first = unitaries.front();
+          auto last = unitaries.back();
+          if (isa<GPhaseOp>(last)) {
+            std::swap(first, last);
+          }
+          if (isa<GPhaseOp>(first) && isa<UOp, U2Op>(last)) {
+            return emitPrimitiveGate(last, controls, first.getParameter(0),
+                                     call);
+          }
+        }
+      } else {
+        call.appendControls(controls);
+        controls = 0;
+        if (auto power = dyn_cast<PowOp>(unitary.getOperation())) {
+          auto exponent = emitExpression(power.getExponent());
+          if (failed(exponent)) {
+            return failure();
+          }
+          call.modifiers += (Twine("pow(") + *exponent + ") @ ").str();
+        } else {
+          call.modifiers += "inv @ ";
+        }
+      }
+      if (unitaries.size() != 1) {
+        call.appendControls(controls);
+        if (failed(appendQubits(unitary.getTargets(), call.qubits))) {
+          return failure();
+        }
+        return createCompositeHelper(unitary, unitaries, call);
+      }
+      unitary = unitaries.front();
     }
     if (isa<qc::CallOp>(unitary.getOperation())) {
-      return emitFunctionCall(unitary.getOperation(), unitary->getOperands());
-    }
-    if (auto ctrl = dyn_cast<CtrlOp>(unitary.getOperation())) {
-      return emitModifier(ctrl);
-    }
-    if (auto inverse = dyn_cast<InvOp>(unitary.getOperation())) {
-      return emitModifier(inverse);
-    }
-    if (auto power = dyn_cast<PowOp>(unitary.getOperation())) {
-      return emitModifier(power);
+      call.appendControls(controls);
+      return emitFunctionCall(unitary, unitary->getOperands(), call);
     }
 
-    GateCall call;
-    const auto baseSymbol = unitary.getBaseSymbol();
-    auto symbol = portableGateSymbol(baseSymbol);
+    return emitPrimitiveGate(unitary, controls, {}, call);
+  }
+
+  [[nodiscard]] LogicalResult emitPrimitiveGate(UnitaryOpInterface unitary,
+                                                size_t controls, Value phase,
+                                                GateCall& call) {
+    auto base = unitary.getBaseSymbol();
+    if (base == "gphase" && controls != 0) {
+      // The last control serves as the phase target.
+      base = "p";
+      --controls;
+    }
+    if (base == "u2") {
+      call.parameters.emplace_back("pi / 2");
+      base = "u";
+    }
+    if (failed(appendParameters(unitary.getParameters(), call.parameters)) ||
+        failed(appendQubits(unitary.getTargets(), call.qubits))) {
+      return failure();
+    }
+    if (controls != 0 && base == "u") {
+      call.appendControls(controls - 1);
+      call.symbol = version2_ ? "cu3" : "cu";
+      if (phase) {
+        return appendParameters(phase, call.parameters);
+      }
+      if (!version2_) {
+        call.parameters.emplace_back("0");
+      }
+      return success();
+    }
+    const auto spelling = version2_ && base == "p" ? StringRef("u1") : base;
+    if (controls != 0 && controls <= 2) {
+      const auto* gate =
+          includedGate(qc::controlledGateName(spelling, controls));
+      if (gate != nullptr && gate->controlCount == controls && !gate->inverse &&
+          !gate->variadicControls &&
+          gate->parameterCount == call.parameters.size() &&
+          qc::getStandardGateDescriptor(gate->gate).operationSymbol == base) {
+        call.symbol = gate->name;
+        return success();
+      }
+    }
+    call.appendControls(controls);
+    if (base == "sxdg" && !version2_) {
+      call.modifiers += "inv @ ";
+      call.symbol = "sx";
+      return success();
+    }
+    auto symbol = portableGateSymbol(spelling);
     if (failed(symbol)) {
       return failure();
     }
-    call.symbol = std::move(*symbol);
-    if (baseSymbol == "sxdg" && !version2_) {
-      call.modifiers = "inv @ ";
-    }
-    for (auto parameter : unitary.getParameters()) {
-      auto expression = emitGateParameter(parameter);
-      if (failed(expression)) {
-        return failure();
-      }
-      call.parameters.push_back(std::move(*expression));
-    }
-    if (baseSymbol == "u2") {
-      call.parameters.insert(call.parameters.begin(), "pi / 2");
-    }
-    for (auto qubitValue : unitary.getTargets()) {
-      auto qubit = emitQubit(qubitValue);
-      if (failed(qubit)) {
-        return failure();
-      }
-      call.qubits.push_back(std::move(*qubit));
-    }
-    return call;
+    call.symbol = *symbol;
+    return success();
   }
 
-  template <typename ModifierOp>
-  [[nodiscard]] FailureOr<GateCall> emitModifier(ModifierOp modifier) {
-    auto& body = modifier.getRegion().front();
-    SmallVector<Operation*> unitaries;
-    for (Operation& operation : body.without_terminator()) {
-      if (!isa<UnitaryOpInterface>(&operation) &&
-          !isInlineExpressionOperation(operation)) {
-        return fail(&operation,
-                    "modifier bodies may only contain unitary operations "
-                    "and scalar expressions");
-      }
-      if (isa<UnitaryOpInterface>(&operation)) {
-        unitaries.push_back(&operation);
-      }
-    }
-    if (unitaries.empty()) {
-      return fail(modifier, "modifier body contains no unitary operation");
-    }
-
-    SmallVector<std::string> targets;
-    for (auto target : modifier.getTargets()) {
-      auto qubit = emitQubit(target);
-      if (failed(qubit)) {
-        return failure();
-      }
-      targets.push_back(std::move(*qubit));
-    }
-    for (const auto [argument, target] :
-         llvm::zip_equal(body.getArguments(), targets)) {
-      valueNames[argument] = target;
-    }
-    const auto argumentGuard = llvm::scope_exit([&] {
-      for (Value argument : body.getArguments()) {
-        valueNames.erase(argument);
-      }
-    });
-
-    GateCall call;
-    if (unitaries.size() == 1) {
-      auto nested = emitGateCall(cast<UnitaryOpInterface>(unitaries.front()));
-      if (failed(nested)) {
-        return failure();
-      }
-      call = std::move(*nested);
-    } else {
-      auto helper = createCompositeHelper(modifier, unitaries);
-      if (failed(helper)) {
-        return failure();
-      }
-      call = std::move(*helper);
-      call.qubits = targets;
-    }
-
-    if constexpr (std::is_same_v<ModifierOp, CtrlOp>) {
-      SmallVector<std::string> controls;
-      for (auto control : modifier.getControls()) {
-        auto qubit = emitQubit(control);
-        if (failed(qubit)) {
-          return failure();
-        }
-        controls.push_back(std::move(*qubit));
-      }
-      call.qubits.insert(call.qubits.begin(), controls.begin(), controls.end());
-      if ((controls.size() == 1 || controls.size() == 2) &&
-          call.modifiers.empty()) {
-        const auto alias = qc::controlledGateName(call.symbol, controls.size());
-        const auto* gate = openqasm::frontend::lookupGate(alias);
-        const auto* baseGate = openqasm::frontend::lookupGate(call.symbol);
-        if (gate && baseGate && gate->controlCount == controls.size() &&
-            gate->targetCount + controls.size() == call.qubits.size() &&
-            !gate->inverse && !gate->variadicControls &&
-            isIncludedGate(*gate) && gate->gate == baseGate->gate) {
-          call.symbol = alias;
-          return call;
-        }
-      }
-      call.modifiers =
-          (Twine("ctrl") +
-           (controls.size() == 1 ? Twine{}
-                                 : Twine("(") + Twine(controls.size()) + ")") +
-           " @ " + call.modifiers)
-              .str();
-    } else if constexpr (std::is_same_v<ModifierOp, InvOp>) {
-      call.modifiers = (Twine("inv @ ") + call.modifiers).str();
-    } else {
-      auto exponent = emitExpression(modifier.getExponent());
-      if (failed(exponent)) {
-        return failure();
-      }
-      call.modifiers =
-          (Twine("pow(") + *exponent + ") @ " + call.modifiers).str();
-    }
-    return call;
-  }
-
-  template <typename ModifierOp>
-  [[nodiscard]] FailureOr<GateCall>
-  createCompositeHelper(ModifierOp modifier,
-                        const ArrayRef<Operation*> unitaries) {
-    auto& body = modifier.getRegion().front();
+  [[nodiscard]] LogicalResult
+  createCompositeHelper(UnitaryOpInterface modifier,
+                        ArrayRef<UnitaryOpInterface> unitaries,
+                        GateCall& helperCall) {
+    auto& body = modifier->getRegion(0).front();
     if (body.getNumArguments() == 0) {
       return fail(modifier, "multi-operation modifiers require a target qubit");
     }
@@ -3441,7 +4346,7 @@ private:
     SmallVector<Value> captures;
     DenseSet<Value> captured;
     SmallVector<std::pair<Value, Attribute>> exponents;
-    const auto walk = modifier.getRegion().walk([&](Operation* operation) {
+    const auto walk = modifier->getRegion(0).walk([&](Operation* operation) {
       if (auto power = dyn_cast<PowOp>(operation)) {
         auto exponent =
             mqt::valueToConstantAttr(power.getExponent(), constantValues_);
@@ -3466,7 +4371,6 @@ private:
       return failure();
     }
 
-    GateCall helperCall;
     helperCall.symbol = helperName;
     for (auto capture : captures) {
       auto expression = emitExpression(capture);
@@ -3522,12 +4426,8 @@ private:
     definitionOutput << " {\n";
     definitionOutput.indent();
     llvm::SaveAndRestore outputGuard(output, &definitionOutput);
-    for (auto* operation : unitaries) {
-      auto call = emitGateCall(cast<UnitaryOpInterface>(operation));
-      if (failed(call)) {
-        return failure();
-      }
-      if (failed(emitGateStatement(*call, operation, definitionOutput))) {
+    for (auto operation : unitaries) {
+      if (failed(emitUnitary(operation))) {
         return failure();
       }
     }
@@ -3536,18 +4436,19 @@ private:
     definitionOutput.flush();
     gateDefinitions_.push_back(std::move(definition));
 
-    return helperCall;
+    return success();
   }
 
   [[nodiscard]] LogicalResult emitGateStatement(const GateCall& call,
-                                                Operation* operation,
-                                                raw_indented_ostream& stream) {
-    llvm::SmallDenseSet<StringRef, 4> qubits;
-    for (const auto& qubit : call.qubits) {
-      if (!qubits.insert(qubit).second) {
-        return fail(operation,
-                    "cannot prove that gate operands reference distinct "
-                    "qubits");
+                                                Operation* operation) {
+    if (call.qubits.size() > 1) {
+      llvm::SmallSet<StringRef, 4> qubits;
+      for (const auto& qubit : call.qubits) {
+        if (!qubits.insert(qubit).second) {
+          return fail(operation,
+                      "cannot prove that gate operands reference distinct "
+                      "qubits");
+        }
       }
     }
     if (version2_ && !call.modifiers.empty()) {
@@ -3555,13 +4456,12 @@ private:
                   "OpenQASM 2 requires modifiers to be lowered before export");
     }
     if (nativeTarget_ && !version2_) {
-      if (const auto* gate = openqasm::frontend::lookupGate(call.symbol);
-          gate != nullptr && isIncludedGate(*gate)) {
+      if (const auto* gate = includedGate(call.symbol)) {
         const auto controls = call.modifiers.empty()
                                   ? 0
                                   : cast<CtrlOp>(operation).getNumControls();
-        if (call.parameters.size() != gate->parameterCount ||
-            call.qubits.size() - controls != gate->qubitCount()) {
+        if (!hasSignature(*gate, call.parameters.size(),
+                          call.qubits.size() - controls)) {
           return fail(operation,
                       "native gate conflicts with its OpenQASM signature");
         }
@@ -3574,79 +4474,60 @@ private:
       return failure();
     }
     if (!call.globalPhase.empty()) {
-      stream << "gphase(" << call.globalPhase << ");\n";
+      *output << "gphase(" << call.globalPhase << ");\n";
     }
-    stream << call.modifiers << call.symbol;
-    emitGateOperands(stream, call.parameters, call.qubits);
-    stream << ";\n";
+    *output << call.modifiers << call.symbol;
+    // The symbol already established indentation for this single-line call.
+    emitGateOperands(output->getOStream(), call.parameters, call.qubits);
+    *output << ";\n";
     return success();
   }
 
-  [[nodiscard]] FailureOr<std::string>
-  portableGateSymbol(const StringRef symbol) {
-    if (version2_) {
-      if (symbol == "p") {
-        return std::string("u1");
-      }
-      if (symbol == "u" || symbol == "u2") {
-        if (uHelperName_.empty()) {
-          uHelperName_ = uniqueName("u", nextHelper);
-        }
-        return uHelperName_;
-      }
-      using openqasm::frontend::GateAvailability;
-      const auto* gate = openqasm::frontend::lookupGate(symbol);
-      if (gate != nullptr &&
-          (gate->availability == GateAvailability::QELib1 ||
-           gate->availability == GateAvailability::StandardLibraryAndQELib1)) {
-        return symbol.str();
-      }
-      if (symbol == "sx" || symbol == "sxdg" || symbol == "swap" ||
-          symbol == "r" || symbol == "iswap" || symbol == "dcx" ||
-          symbol == "rxx" || symbol == "ryy" || symbol == "rzz" ||
-          symbol == "rzx" || symbol == "rccx") {
-        if (externalGateNames_.contains(symbol)) {
-          emitError(function.getLoc())
-              << "external gate conflicts with generated definition";
-          return failure();
-        }
-        fixedHelpers.insert(symbol);
-        return symbol.str();
-      }
-      emitError(function.getLoc()) << "OpenQASM 2 requires gate '" << symbol
-                                   << "' to be lowered before export";
-      return failure();
-    }
-    if (symbol == "sxdg") {
-      return std::string("sx");
-    }
-    if (symbol == "u" || symbol == "u2") {
+  [[nodiscard]] FailureOr<StringRef> portableGateSymbol(StringRef symbol) {
+    if (symbol == "u") {
       if (uHelperName_.empty()) {
-        uHelperName_ = usedNames.insert("_mqt_u").second
+        uHelperName_ = !version2_ && usedNames.insert("_mqt_u").second
                            ? "_mqt_u"
                            : uniqueName("u", nextHelper);
       }
-      return uHelperName_;
+      return StringRef(uHelperName_);
     }
+    using openqasm::frontend::GateAvailability;
     const auto* gate = openqasm::frontend::lookupGate(symbol);
-    if (gate == nullptr ||
-        gate->availability == openqasm::frontend::GateAvailability::QELib1) {
+    if (gate != nullptr && isIncludedGate(*gate) &&
+        (!version2_ || gate->availability != GateAvailability::Language)) {
+      return symbol;
+    }
+    if (version2_) {
+      const bool hasHelper =
+          llvm::StringSwitch<bool>(symbol)
+              .Cases({"sx", "sxdg", "swap", "r", "iswap", "dcx"}, true)
+              .Cases({"rxx", "ryy", "rzz", "rzx", "rccx"}, true)
+              .Default(false);
+      if (!hasHelper) {
+        emitError(function.getLoc()) << "OpenQASM 2 requires gate '" << symbol
+                                     << "' to be lowered before export";
+        return failure();
+      }
+    } else if (gate == nullptr ||
+               gate->availability != GateAvailability::Compatibility) {
       emitError(function.getLoc())
           << "OpenQASM emission error: unsupported quantum gate '" << symbol
           << "'";
       return failure();
     }
-    if (gate->availability ==
-        openqasm::frontend::GateAvailability::Compatibility) {
-      if (externalGateNames_.contains(symbol)) {
-        emitError(function.getLoc())
-            << "OpenQASM emission error: external gate '" << symbol
-            << "' conflicts with a generated gate definition";
-        return failure();
-      }
-      fixedHelpers.insert(symbol);
+    if (externalGateNames_.contains(symbol)) {
+      emitError(function.getLoc())
+          << "OpenQASM emission error: external gate '" << symbol
+          << "' conflicts with a generated gate definition";
+      return failure();
     }
-    return symbol.str();
+    auto [it, inserted] = fixedHelpers.try_emplace(symbol);
+    if (inserted) {
+      it->second = usedNames.contains(symbol) ? uniqueName("gate", nextHelper)
+                                              : symbol.str();
+    }
+    return StringRef(it->second);
   }
 
   void emitFixedHelpers(llvm::raw_ostream& stream) const {
@@ -3674,12 +4555,12 @@ private:
     }
     using HelperDefinition = std::pair<StringLiteral, StringLiteral>;
     constexpr std::array helpers{
-        HelperDefinition{"r", "gate r(p0, p1) q {\n"
+        HelperDefinition{"r", "(p0, p1) q {\n"
                               "  rz(-p1) q;\n"
                               "  rx(p0) q;\n"
                               "  rz(p1) q;\n"
                               "}\n"},
-        HelperDefinition{"iswap", "gate iswap q0, q1 {\n"
+        HelperDefinition{"iswap", " q0, q1 {\n"
                                   "  s q0;\n"
                                   "  s q1;\n"
                                   "  h q0;\n"
@@ -3687,11 +4568,11 @@ private:
                                   "  cx q1, q0;\n"
                                   "  h q1;\n"
                                   "}\n"},
-        HelperDefinition{"dcx", "gate dcx q0, q1 {\n"
+        HelperDefinition{"dcx", " q0, q1 {\n"
                                 "  cx q0, q1;\n"
                                 "  cx q1, q0;\n"
                                 "}\n"},
-        HelperDefinition{"rxx", "gate rxx(p0) q0, q1 {\n"
+        HelperDefinition{"rxx", "(p0) q0, q1 {\n"
                                 "  h q0;\n"
                                 "  h q1;\n"
                                 "  cx q0, q1;\n"
@@ -3700,7 +4581,7 @@ private:
                                 "  h q0;\n"
                                 "  h q1;\n"
                                 "}\n"},
-        HelperDefinition{"ryy", "gate ryy(p0) q0, q1 {\n"
+        HelperDefinition{"ryy", "(p0) q0, q1 {\n"
                                 "  rx(pi / 2) q0;\n"
                                 "  rx(pi / 2) q1;\n"
                                 "  cx q0, q1;\n"
@@ -3709,26 +4590,26 @@ private:
                                 "  rx(-pi / 2) q0;\n"
                                 "  rx(-pi / 2) q1;\n"
                                 "}\n"},
-        HelperDefinition{"rzz", "gate rzz(p0) q0, q1 {\n"
+        HelperDefinition{"rzz", "(p0) q0, q1 {\n"
                                 "  cx q0, q1;\n"
                                 "  rz(p0) q1;\n"
                                 "  cx q0, q1;\n"
                                 "}\n"},
-        HelperDefinition{"rzx", "gate rzx(p0) q0, q1 {\n"
+        HelperDefinition{"rzx", "(p0) q0, q1 {\n"
                                 "  h q1;\n"
                                 "  cx q0, q1;\n"
                                 "  rz(p0) q1;\n"
                                 "  cx q0, q1;\n"
                                 "  h q1;\n"
                                 "}\n"},
-        HelperDefinition{"ecr", "gate ecr q0, q1 {\n"
+        HelperDefinition{"ecr", " q0, q1 {\n"
                                 "  gphase(-pi / 4);\n"
                                 "  s q0;\n"
                                 "  sx q1;\n"
                                 "  cx q0, q1;\n"
                                 "  x q0;\n"
                                 "}\n"},
-        HelperDefinition{"rccx", "gate rccx q0, q1, q2 {\n"
+        HelperDefinition{"rccx", " q0, q1, q2 {\n"
                                  "  h q2;\n"
                                  "  t q2;\n"
                                  "  cx q1, q2;\n"
@@ -3739,7 +4620,7 @@ private:
                                  "  tdg q2;\n"
                                  "  h q2;\n"
                                  "}\n"},
-        HelperDefinition{"xx_plus_yy", "gate xx_plus_yy(p0, p1) q0, q1 {\n"
+        HelperDefinition{"xx_plus_yy", "(p0, p1) q0, q1 {\n"
                                        "  rz(p1) q0;\n"
                                        "  sdg q1;\n"
                                        "  s q0;\n"
@@ -3755,7 +4636,7 @@ private:
                                        "  inv @ sx q1;\n"
                                        "  s q1;\n"
                                        "}\n"},
-        HelperDefinition{"xx_minus_yy", "gate xx_minus_yy(p0, p1) q0, q1 {\n"
+        HelperDefinition{"xx_minus_yy", "(p0, p1) q0, q1 {\n"
                                         "  sdg q0;\n"
                                         "  rz(-p1) q1;\n"
                                         "  sx q0;\n"
@@ -3772,9 +4653,9 @@ private:
                                         "  s q0;\n"
                                         "}\n"},
     };
-    for (const auto& helper : helpers) {
-      if (fixedHelpers.contains(helper.first)) {
-        stream << helper.second << '\n';
+    for (const auto& [symbol, body] : helpers) {
+      if (auto it = fixedHelpers.find(symbol); it != fixedHelpers.end()) {
+        stream << "gate " << it->second << body << '\n';
       }
     }
   }
@@ -3787,18 +4668,38 @@ struct PrepareOpenQASMExport final
   void getDependentDialects(DialectRegistry& registry) const override {
     PrepareOpenQASMExportBase::getDependentDialects(registry);
     arith::registerValueBoundsOpInterfaceExternalModels(registry);
+    memref::registerValueBoundsOpInterfaceExternalModels(registry);
+    scf::registerValueBoundsOpInterfaceExternalModels(registry);
     func::registerInlinerExtension(registry);
     LLVM::registerInlinerInterface(registry);
-    // Promotion after inlining splits and promotes memory slots.
-    memref::registerMemorySlotExternalModels(registry);
+    // Promotion runs nested after inlining.
+    mqt::createPromoteClassicalMemory()->getDependentDialects(registry);
   }
 
 protected:
   void runOnOperation() override {
-    const auto attemptedInlining = inlineHelpers();
-    if (failed(attemptedInlining) || failed(foldArrayViews())) {
-      signalPassFailure();
-      return;
+    bool hasCalls = false;
+    bool hasViews = false;
+    const auto checked = getOperation().walk([&](Operation* op) {
+      if (auto cast = dyn_cast<memref::CastOp>(op);
+          cast && !memref::CastOp::canFoldIntoConsumerOp(cast)) {
+        std::ignore = fail(cast, "array casts that assert shape or "
+                                 "layout are not supported");
+        return WalkResult::interrupt();
+      }
+      hasCalls = hasCalls || isa<CallOpInterface>(op);
+      hasViews = hasViews ||
+                 isa<ViewLikeOpInterface, memref::DimOp, memref::RankOp>(op);
+      return WalkResult::advance();
+    });
+    if (checked.wasInterrupted()) {
+      return signalPassFailure();
+    }
+    const auto attemptedInlining =
+        hasCalls ? inlineHelpers() : FailureOr<bool>(false);
+    if (failed(attemptedInlining) ||
+        (hasViews && failed(mqt::foldArrayViews(getOperation())))) {
+      return signalPassFailure();
     }
     if (!openqasm2 && *attemptedInlining) {
       // Inlined bodies can expose promotable classical storage.
@@ -3811,7 +4712,7 @@ protected:
   }
 
 private:
-  /// Inline every called function that cannot become a gate definition.
+  /// Inline called functions that cannot become an OpenQASM definition.
   /// Return whether the inliner ran.
   [[nodiscard]] FailureOr<bool> inlineHelpers() {
     auto moduleOp = getOperation();
@@ -3820,14 +4721,14 @@ private:
       return false;
     }
     auto& callGraph = getAnalysis<CallGraph>();
-    auto found =
-        OpenQASMEmitter::findGateFunctions(callGraph, entry, openqasm2);
-    if (failed(found)) {
+    ExportFunctions functions;
+    if (failed(functions.collect(callGraph, entry, openqasm2))) {
       return failure();
     }
-    if (!found->needsInlining) {
+    if (!functions.needsInlining && !functions.hasArrayParameters) {
       return false;
     }
+    bool attempted = false;
     const InlinerConfig config;
     Inliner inliner(
         moduleOp, callGraph, *this, getAnalysisManager(),
@@ -3837,65 +4738,34 @@ private:
         },
         config,
         [&](const Inliner::ResolvedCall& call) {
-          return !found->isGate(call.targetNode);
+          auto callee = ExportFunctions::functionOf(call.targetNode);
+          if (functions.definitions.contains(callee)) {
+            Operation* site = call.call;
+            auto direct = dyn_cast<func::CallOp>(site);
+            if (!direct || functions.canBorrowArrays(direct, callee)) {
+              return false;
+            }
+          }
+          attempted = true;
+          return true;
         });
     if (failed(inliner.doInlining())) {
       return failure();
     }
-    return true;
-  }
-
-  /// Rewrite array accesses through views to the underlying allocations.
-  [[nodiscard]] LogicalResult foldArrayViews() {
-    auto moduleOp = getOperation();
-    const bool hasViews =
-        moduleOp
-            .walk([](Operation* op) {
-              return isa<ViewLikeOpInterface, memref::DimOp, memref::RankOp>(op)
-                         ? WalkResult::interrupt()
-                         : WalkResult::advance();
-            })
-            .wasInterrupted();
-    if (!hasViews) {
-      return success();
-    }
-    RewritePatternSet patterns(&getContext());
-    memref::populateComposeSubViewPatterns(patterns, &getContext());
-    memref::populateFoldMemRefAliasOpPatterns(patterns);
-    if (failed(applyPatternsGreedily(moduleOp, std::move(patterns)))) {
-      return moduleOp.emitError("array view folding did not converge");
-    }
-    // Lower the introduced affine index arithmetic like lower-affine, whose
-    // vector patterns cannot apply here and whose dependencies load vector.
-    RewritePatternSet lowering(&getContext());
-    populateAffineToStdConversionPatterns(lowering);
-    affine::populateAffineExpandIndexOpsPatterns(lowering);
-    ConversionTarget target(getContext());
-    target.addLegalDialect<arith::ArithDialect, memref::MemRefDialect,
-                           scf::SCFDialect>();
-    return applyPartialConversion(moduleOp, target, std::move(lowering));
+    return attempted;
   }
 };
 
 } // namespace
 
-LogicalResult emitOpenQASM(ModuleOp moduleOp, ProgramFormat format,
-                           llvm::raw_ostream& output) {
+FailureOr<std::string> emitOpenQASM(ModuleOp moduleOp, ProgramFormat format,
+                                    size_t* extraBits) {
   if (format != ProgramFormat::OpenQASM2 &&
       format != ProgramFormat::OpenQASM3) {
     return moduleOp.emitError("expected an OpenQASM output format");
   }
   return OpenQASMEmitter(moduleOp, format == ProgramFormat::OpenQASM2)
-      .emit(output);
-}
-
-FailureOr<std::string> emitOpenQASM(ModuleOp moduleOp, ProgramFormat format) {
-  std::string source;
-  llvm::raw_string_ostream stream(source);
-  if (failed(emitOpenQASM(moduleOp, format, stream))) {
-    return failure();
-  }
-  return source;
+      .emit(extraBits);
 }
 
 } // namespace mlir::qc

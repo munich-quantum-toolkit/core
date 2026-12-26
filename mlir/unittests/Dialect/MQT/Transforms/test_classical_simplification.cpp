@@ -181,7 +181,7 @@ TEST_F(ClassicalSimplificationTest,
        PromotesSnapshotsAcrossBranchesAndNestedLoops) {
   auto moduleOp = parseSourceString<ModuleOp>(R"mlir(
     module {
-      func.func @main(%condition: i1, %count: index) -> !cbit.reg<5> {
+      func.func @main(%condition: i1, %count: index) -> !cbit.reg<5> attributes {mqt.entry_point} {
         %c0 = arith.constant 0 : index
         %c1 = arith.constant 1 : index
         %c4 = arith.constant 4 : index
@@ -304,12 +304,13 @@ TEST_F(ClassicalSimplificationTest, PromotesWideSnapshotComparisons) {
         %c64 = arith.constant 64 : index
         %zero = arith.constant 0 : i65
         %extended = arith.extui %word : i64 to i65
+        // A returned output must not hide a later promotable allocation.
+        %out = cbit.alloc(#cbit.init<zero>) : !cbit.reg<40>
         %reg = cbit.alloc(#cbit.init<zero>) : !cbit.reg<65>
         cbit.write %extended, %reg : i65, !cbit.reg<65>
         cbit.store %sign, %reg[%c64] : !cbit.reg<65>
         %snapshot = cbit.read %reg : !cbit.reg<65> -> i65
         cbit.write %zero, %reg : i65, !cbit.reg<65>
-        %out = cbit.alloc(#cbit.init<zero>) : !cbit.reg<40>
         return %out : !cbit.reg<40>
       }
     }
@@ -387,7 +388,8 @@ TEST_F(ClassicalSimplificationTest, PromotesWideSnapshotComparisons) {
   };
   check();
   PassManager manager(&context_);
-  manager.addPass(mqt::createPromoteClassicalMemory());
+  manager.addPass(
+      mqt::createPromoteClassicalMemory({.deferOutputFolding = true}));
   ASSERT_TRUE(succeeded(manager.run(*moduleOp)));
   EXPECT_TRUE(function.getOps<cbit::ReadOp>().empty());
   moduleOp->walk(

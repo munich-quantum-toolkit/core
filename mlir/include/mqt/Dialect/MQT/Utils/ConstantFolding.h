@@ -19,8 +19,14 @@
 
 namespace mlir::mqt {
 
+/// Returns whether two index values compute the same value, as CSE would find.
+[[nodiscard]] bool sameIndexComputation(Value lhs, Value rhs);
+
 /// Convert a floating-point or integer attribute to a double, if present.
 [[nodiscard]] std::optional<double> attributeToDouble(Attribute attr);
+
+/// Return the attribute of a direct constant-like value, or a null attribute.
+[[nodiscard]] Attribute getLiteral(Value value);
 
 /// Convert a direct constant-like value to a double.
 ///

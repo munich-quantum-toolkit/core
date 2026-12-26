@@ -20,13 +20,9 @@
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/Value.h"
 #include "mlir/Support/LLVM.h"
-#include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 
-#include "llvm/ADT/DenseMap.h"
-#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 
-#include <cstddef>
 #include <cstdint>
 #include <utility>
 
@@ -35,134 +31,94 @@ namespace mlir::qc {
 #define GEN_PASS_DEF_SHRINKQUBITREGISTERSPASS
 #include "mqt/Dialect/QC/Transforms/Passes.h.inc"
 
-namespace {
 /// Shrink static qubit registers to actually read indices.
-struct ShrinkQubitRegister final : OpRewritePattern<memref::DeallocOp> {
-  using OpRewritePattern::OpRewritePattern;
+static bool shrink(memref::DeallocOp op, IRRewriter& rewriter) {
+  if (mqt::preservesProgramQubits(op)) {
+    return false;
+  }
 
-  LogicalResult matchAndRewrite(memref::DeallocOp op,
-                                PatternRewriter& rewriter) const override {
-    if (mqt::preservesProgramQubits(op)) {
-      return failure();
+  auto allocOp = op.getMemref().getDefiningOp<memref::AllocOp>();
+  if (!allocOp) {
+    return false;
+  }
+
+  auto type = allocOp.getType();
+  if (type.getRank() != 1 || !type.hasStaticShape() ||
+      !isa<QubitType>(type.getElementType()) ||
+      !type.getLayout().isIdentity() || type.getMemorySpace()) {
+    return false;
+  }
+
+  SmallVector<std::pair<memref::LoadOp, int64_t>> loads;
+  mqt::detail::RegisterSlots slots;
+  for (auto* user : op.getMemref().getUsers()) {
+    if (user == op.getOperation()) {
+      continue;
     }
-
-    auto allocOp = op.getMemref().getDefiningOp<memref::AllocOp>();
-    if (!allocOp) {
-      return failure();
+    auto loadOp = dyn_cast<memref::LoadOp>(user);
+    if (!loadOp) {
+      return false;
     }
-
-    auto memRefType = dyn_cast<MemRefType>(op.getMemref().getType());
-    if (!memRefType || memRefType.getRank() != 1 ||
-        !memRefType.hasStaticShape()) {
-      return failure();
+    auto index = getConstantIntValue(loadOp.getIndices().front());
+    if (!index || *index < 0 || *index >= type.getDimSize(0)) {
+      return false;
     }
-    if (!isa<QubitType>(memRefType.getElementType())) {
-      return failure();
+    loads.emplace_back(loadOp, *index);
+    if (!loadOp.getResult().use_empty()) {
+      slots.try_emplace(*index, 0);
     }
-    if (!memRefType.getLayout().isIdentity()) {
-      return failure();
+  }
+  if (slots.empty()) {
+    for (auto [load, index] : loads) {
+      rewriter.eraseOp(load);
     }
-    if (memRefType.getMemorySpace() != nullptr) {
-      return failure();
-    }
-
-    SmallVector<memref::LoadOp> loadOps;
-    SmallVector<int64_t> liveIndices;
-    DenseMap<int64_t, size_t> newIndexByOldIndex;
-
-    for (auto* user : op.getMemref().getUsers()) {
-      if (user == op.getOperation()) {
-        continue;
-      }
-      auto loadOp = dyn_cast<memref::LoadOp>(user);
-      if (!loadOp) {
-        return failure();
-      }
-      auto index = getConstantIntValue(loadOp.getIndices().front());
-      if (!index || *index < 0 || *index >= memRefType.getDimSize(0)) {
-        return failure();
-      }
-      loadOps.push_back(loadOp);
-      if (!loadOp.getResult().use_empty() &&
-          newIndexByOldIndex.try_emplace(*index, 0U).second) {
-        liveIndices.push_back(*index);
-      }
-    }
-
-    if (liveIndices.empty()) {
-      for (auto loadOp : loadOps) {
-        rewriter.eraseOp(loadOp);
-      }
-      rewriter.eraseOp(op);
-      rewriter.eraseOp(allocOp);
-      return success();
-    }
-
-    if (std::cmp_equal(liveIndices.size(), memRefType.getDimSize(0))) {
-      return failure();
-    }
-    llvm::sort(liveIndices);
-
-    for (size_t i = 0; i < liveIndices.size(); ++i) {
-      newIndexByOldIndex[liveIndices[i]] = i;
-    }
-
-    rewriter.setInsertionPoint(allocOp);
-    auto newMemRefType =
-        MemRefType::get({static_cast<int64_t>(liveIndices.size())},
-                        memRefType.getElementType());
-    auto newAlloc =
-        memref::AllocOp::create(rewriter, allocOp.getLoc(), newMemRefType);
-    newAlloc->setDiscardableAttrs(allocOp->getDiscardableAttrDictionary());
-
-    for (auto loadOp : loadOps) {
-      if (loadOp.getResult().use_empty()) {
-        rewriter.eraseOp(loadOp);
-        continue;
-      }
-
-      const auto oldIndex = *getConstantIntValue(loadOp.getIndices().front());
-      const auto newIndex =
-          static_cast<int64_t>(newIndexByOldIndex.lookup(oldIndex));
-      rewriter.setInsertionPoint(loadOp);
-      auto index = loadOp.getIndices().front();
-      if (newIndex != oldIndex) {
-        index =
-            arith::ConstantIndexOp::create(rewriter, loadOp.getLoc(), newIndex);
-      }
-      auto newLoad = memref::LoadOp::create(
-          rewriter, loadOp.getLoc(), newAlloc.getResult(), ValueRange{index});
-      rewriter.replaceOp(loadOp, newLoad);
-    }
-
-    rewriter.setInsertionPoint(op);
-    memref::DeallocOp::create(rewriter, op.getLoc(), newAlloc.getResult());
     rewriter.eraseOp(op);
     rewriter.eraseOp(allocOp);
-    return success();
+    return true;
   }
-};
+  if (std::cmp_equal(slots.size(), type.getDimSize(0))) {
+    return false;
+  }
 
+  rewriter.setInsertionPoint(allocOp);
+  auto resized = MemRefType::get({static_cast<int64_t>(slots.size())},
+                                 type.getElementType());
+  auto newAlloc = memref::AllocOp::create(rewriter, allocOp.getLoc(), resized,
+                                          allocOp.getAlignmentAttr());
+  mqt::detail::compactRegister(allocOp, newAlloc, slots);
+  for (auto [load, index] : loads) {
+    if (load.getResult().use_empty()) {
+      rewriter.eraseOp(load);
+    } else if (const auto mapped = slots.at(index); mapped != index) {
+      rewriter.setInsertionPoint(load);
+      Value replacement =
+          arith::ConstantIndexOp::create(rewriter, load.getLoc(), mapped);
+      rewriter.modifyOpInPlace(load, [&] {
+        load.getIndicesMutable().assign(replacement);
+        // The old alignment was a promise about a different offset.
+        load.removeAlignmentAttr();
+      });
+    }
+  }
+  rewriter.replaceOp(allocOp, newAlloc);
+  return true;
+}
+
+namespace {
 struct ShrinkQubitRegistersPass final
     : impl::ShrinkQubitRegistersPassBase<ShrinkQubitRegistersPass> {
 protected:
   void runOnOperation() override {
-    SmallVector<Operation*> candidates;
+    SmallVector<memref::DeallocOp> candidates;
     getOperation()->walk(
         [&](memref::DeallocOp op) { candidates.push_back(op); });
-    if (candidates.empty()) {
-      markAllAnalysesPreserved();
-      return;
+    IRRewriter rewriter(&getContext());
+    bool changed = false;
+    for (auto op : candidates) {
+      changed |= shrink(op, rewriter);
     }
-    RewritePatternSet patterns(&getContext());
-    patterns.add<ShrinkQubitRegister>(&getContext());
-
-    GreedyRewriteConfig config;
-    config.setScope(&getOperation().getRegion());
-    config.setStrictness(GreedyRewriteStrictness::ExistingAndNewOps);
-    if (failed(
-            applyOpPatternsGreedily(candidates, std::move(patterns), config))) {
-      signalPassFailure();
+    if (!changed) {
+      markAllAnalysesPreserved();
     }
   }
 };

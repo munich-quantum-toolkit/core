@@ -17,23 +17,27 @@
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QTensor/IR/QTensorOps.h"
 
+#include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/IR/BuiltinTypes.h"
+#include "mlir/IR/OperationSupport.h"
+#include "mlir/IR/TypeUtilities.h"
 #include "mlir/IR/Visitors.h"
 #include "mlir/Interfaces/ControlFlowInterfaces.h"
 #include "mlir/Support/LLVM.h"
 
+#include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
-#include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/TypeSwitch.h"
 
-#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <map>
 #include <optional>
 #include <string>
+#include <utility>
 
 namespace mlir {
 template <class Gate> static std::string gateName(Gate op) {
@@ -58,94 +62,93 @@ template <class Gate> static std::string gateName(Gate op) {
   return symbol + "(" + name + ")";
 }
 
-static std::string gateName(Operation* op) {
-  return TypeSwitch<Operation*, std::string>(op)
-      .Case<qc::UnitaryOpInterface, qco::UnitaryOpInterface>(
-          [](auto gate) { return gateName(gate); })
-      .Default([](Operation* other) {
-        return other->getName().stripDialect().str();
-      });
-}
-
-static std::map<std::string, size_t>
-countOperationsIf(Operation* root, function_ref<bool(Operation*)> predicate) {
-  std::map<std::string, size_t> counts;
-  if (root != nullptr) {
-    root->walk([&](Operation* op) {
-      if (predicate(op)) {
-        ++counts[op->getName().getStringRef().str()];
-      }
-    });
-  }
-  return counts;
-}
-
 static bool isControlFlow(Operation* op) {
   return isa<BranchOpInterface, RegionBranchOpInterface>(op);
 }
 
-std::map<std::string, size_t> Program::operationCounts() const {
-  return countOperationsIf(mod(), [](Operation*) { return true; });
+static std::map<std::string, size_t>
+countOperations(Operation* root, bool controlFlowOnly = false) {
+  // Interfaces belong to operation names. Keep one instance per name to
+  // include interfaces provided by a dialect fallback.
+  DenseMap<OperationName, std::pair<Operation*, size_t>> counts;
+  root->walk([&](Operation* op) {
+    auto& [example, count] = counts[op->getName()];
+    example = op;
+    ++count;
+  });
+  std::map<std::string, size_t> result;
+  for (const auto& [name, entry] : counts) {
+    const auto& [example, count] = entry;
+    if (!controlFlowOnly || isControlFlow(example)) {
+      result.try_emplace(name.getStringRef().str(), count);
+    }
+  }
+  return result;
 }
 
-static void forEachGate(ModuleOp moduleOp,
-                        function_ref<void(Operation*, size_t)> visit) {
-  auto entryPoint = mqt::getEntryPoint(moduleOp);
-  if (!entryPoint) {
-    return;
-  }
+std::map<std::string, size_t> Program::operationCounts() const {
+  return countOperations(module());
+}
+
+static void countGates(func::FuncOp entryPoint, QuantumProgramInfo& info) {
   entryPoint.walk<WalkOrder::PreOrder>([&](Operation* op) {
     if (isa<qc::BarrierOp, qco::BarrierOp>(op)) {
       return WalkResult::skip();
     }
-    size_t arity = 1;
-    if (auto gate = dyn_cast<qc::UnitaryOpInterface>(op)) {
-      arity = gate.getNumQubits();
-    } else if (auto gate = dyn_cast<qco::UnitaryOpInterface>(op)) {
-      arity = gate.getNumQubits();
-    } else if (!isa<qc::MeasureOp, qco::MeasureOp, qc::ResetOp, qco::ResetOp>(
-                   op)) {
-      return WalkResult::advance();
-    }
-    visit(op, arity);
-    // Count each gate atomically, including modifiers.
-    return WalkResult::skip();
+    const auto record = [&](size_t arity) {
+      ++info.numGates;
+      info.numSingleQubitGates += arity == 1;
+      info.numTwoQubitGates += arity == 2;
+      // Count each modifier once, without traversing its body.
+      return WalkResult::skip();
+    };
+    return TypeSwitch<Operation*, WalkResult>(op)
+        .Case<qc::UnitaryOpInterface, qco::UnitaryOpInterface>([&](auto gate) {
+          ++info.gateCounts[gateName(gate)];
+          return record(gate.getNumQubits());
+        })
+        .Case<qc::MeasureOp, qco::MeasureOp, qc::ResetOp, qco::ResetOp>(
+            [&](Operation*) {
+              ++info.gateCounts[op->getName().stripDialect().str()];
+              return record(1);
+            })
+        .Default(WalkResult::advance());
   });
 }
 
-static QuantumProgramInfo inspectProgram(ModuleOp moduleOp) {
-  QuantumProgramInfo info;
-  auto entry = mqt::getEntryPoint(moduleOp);
-  info.operationCounts =
-      countOperationsIf(moduleOp, [](Operation*) { return true; });
-  info.controlFlowCounts = countOperationsIf(entry, isControlFlow);
-  if (entry && llvm::none_of(entry.getArgumentTypes(), [](Type type) {
-        return isa<qc::QubitType, qco::QubitType>(type) ||
-               (isa<ShapedType>(type) &&
-                isa<qc::QubitType, qco::QubitType>(
-                    cast<ShapedType>(type).getElementType()));
-      })) {
-    info.numQubits = 0;
+QuantumProgramInfo::QuantumProgramInfo(ModuleOp moduleOp)
+    : operationCounts(countOperations(moduleOp)) {
+  if (auto entry = mqt::getEntryPoint(moduleOp)) {
+    countGates(entry, *this);
+    controlFlowCounts = countOperations(entry, /*controlFlowOnly=*/true);
+    if (llvm::none_of(entry.getArgumentTypes(), [](Type type) {
+          return isa<qc::QubitType, qco::QubitType>(getElementTypeOrSelf(type));
+        })) {
+      numQubits = 0;
+    }
   }
   const auto addAllocation = [&](const uint64_t size) {
-    if (!info.numQubits) {
+    if (!numQubits) {
       return;
     }
-    if (size > std::numeric_limits<uint64_t>::max() - *info.numQubits) {
-      info.numQubits.reset();
+    if (size > std::numeric_limits<uint64_t>::max() - *numQubits) {
+      numQubits.reset();
     } else {
-      *info.numQubits += size;
+      *numQubits += size;
     }
   };
+  DenseSet<OperationName> visited;
   moduleOp.walk<WalkOrder::PreOrder>([&](Operation* op) {
     if (isa<ModuleOp>(op) && op != moduleOp) {
       return WalkResult::skip();
     }
-    info.hasControlFlow |= isControlFlow(op);
+    if (!hasControlFlow && visited.insert(op->getName()).second) {
+      hasControlFlow = isControlFlow(op);
+    }
     if (auto qubit = dyn_cast<qc::StaticOp>(op)) {
-      info.staticQubits.push_back(qubit.getIndex());
+      staticQubits.push_back(qubit.getIndex());
     } else if (auto qubit = dyn_cast<qco::StaticOp>(op)) {
-      info.staticQubits.push_back(qubit.getIndex());
+      staticQubits.push_back(qubit.getIndex());
     } else if (isa<qc::AllocOp, qco::AllocOp>(op)) {
       addAllocation(1);
     } else {
@@ -161,84 +164,21 @@ static QuantumProgramInfo inspectProgram(ModuleOp moduleOp) {
                                                     : std::nullopt) {
           addAllocation(static_cast<uint64_t>(*size));
         } else {
-          info.numQubits.reset();
+          numQubits.reset();
         }
       }
     }
     return WalkResult::advance();
   });
-  llvm::sort(info.staticQubits);
-  const auto duplicates = std::ranges::unique(info.staticQubits);
-  info.staticQubits.erase(duplicates.begin(), duplicates.end());
-  if (info.numQubits && !info.staticQubits.empty()) {
-    info.numQubits = info.staticQubits.size();
+  llvm::sort(staticQubits);
+  staticQubits.erase(llvm::unique(staticQubits), staticQubits.end());
+  if (numQubits && !staticQubits.empty()) {
+    numQubits = staticQubits.size();
   }
-  forEachGate(moduleOp, [&](Operation* op, const size_t numQubits) {
-    ++info.numGates;
-    info.numSingleQubitGates += numQubits == 1;
-    info.numTwoQubitGates += numQubits == 2;
-    ++info.gateCounts[gateName(op)];
-  });
-  return info;
-}
-QuantumProgramInfo QCProgram::inspect() const { return inspectProgram(mod()); }
-QuantumProgramInfo QCOProgram::inspect() const { return inspectProgram(mod()); }
-
-QuantumProgramAnalysis::QuantumProgramAnalysis(ModuleOp moduleOp)
-    : info_(inspectProgram(moduleOp)) {}
-
-static size_t countGatesIf(ModuleOp moduleOp,
-                           function_ref<bool(size_t)> predicate) {
-  size_t count = 0;
-  forEachGate(moduleOp, [&](Operation*, const size_t arity) {
-    count += predicate(arity);
-  });
-  return count;
 }
 
-static std::map<std::string, size_t> countGatesByName(ModuleOp moduleOp) {
-  std::map<std::string, size_t> counts;
-  forEachGate(moduleOp, [&](Operation* op, size_t) { ++counts[gateName(op)]; });
-  return counts;
+QuantumProgramInfo QuantumProgram::inspect() const {
+  return QuantumProgramInfo(module());
 }
 
-size_t QCProgram::numGates() const {
-  return countGatesIf(mod(), [](size_t) { return true; });
-}
-
-size_t QCProgram::numSingleQubitGates() const {
-  return countGatesIf(mod(), [](const size_t arity) { return arity == 1; });
-}
-
-size_t QCProgram::numTwoQubitGates() const {
-  return countGatesIf(mod(), [](const size_t arity) { return arity == 2; });
-}
-
-std::map<std::string, size_t> QCProgram::gateCounts() const {
-  return countGatesByName(mod());
-}
-
-std::map<std::string, size_t> QCProgram::controlFlowCounts() const {
-  return countOperationsIf(mqt::getEntryPoint(mod()), isControlFlow);
-}
-
-size_t QCOProgram::numGates() const {
-  return countGatesIf(mod(), [](size_t) { return true; });
-}
-
-size_t QCOProgram::numSingleQubitGates() const {
-  return countGatesIf(mod(), [](const size_t arity) { return arity == 1; });
-}
-
-size_t QCOProgram::numTwoQubitGates() const {
-  return countGatesIf(mod(), [](const size_t arity) { return arity == 2; });
-}
-
-std::map<std::string, size_t> QCOProgram::gateCounts() const {
-  return countGatesByName(mod());
-}
-
-std::map<std::string, size_t> QCOProgram::controlFlowCounts() const {
-  return countOperationsIf(mqt::getEntryPoint(mod()), isControlFlow);
-}
 } // namespace mlir

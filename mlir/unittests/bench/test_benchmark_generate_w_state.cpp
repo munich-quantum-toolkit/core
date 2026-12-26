@@ -13,13 +13,11 @@
 #include "dd/Edge.hpp"
 #include "dd/Package.hpp"
 #include "dd/StateGeneration.hpp"
-#include "mqt/Compiler/Programs.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
 #include "mqt/bench/Generate.h"
 
 #include "TestUtils.h"
-#include "support/TestSupport.hpp"
 
 #include "gtest/gtest.h"
 
@@ -78,18 +76,13 @@ TEST(GenerateProgramTest, Simulates1024QubitWStateWithoutDenseExtraction) {
   auto qc = generate(benchmark);
   ASSERT_TRUE(mlir::succeeded(qc));
   EXPECT_LT(test::countOperations(qc->module()), 100U);
-  auto qco = std::move(*qc).intoQCO();
-  ASSERT_TRUE(mlir::succeeded(qco));
-  auto jeff = std::move(*qco).intoJeff();
-  ASSERT_TRUE(mlir::succeeded(jeff));
-  auto restored = mlir::JeffProgram::fromBytes(jeff->toBytes());
-  MQT_ASSERT_SUCCESS(restored);
-  qco = std::move(*restored).intoQCO();
-  ASSERT_TRUE(mlir::succeeded(qco));
+  auto program = std::move(*qc).intoQCO();
+  ASSERT_TRUE(mlir::succeeded(program));
+  auto qco = test::roundTripQCOThroughJeff(std::move(*program));
   auto packageOwner = llvm::cantFail(dd::Package::create(0));
   auto& package = *packageOwner;
   const auto root = mlir::qco::simulateStatevector(
-      mlir::mqt::getEntryPoint(qco->module()), package);
+      mlir::mqt::getEntryPoint(qco.module()), package);
   ASSERT_TRUE(mlir::succeeded(root));
   EXPECT_EQ(package.qubits(), qubits);
   EXPECT_NEAR(

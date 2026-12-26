@@ -24,16 +24,14 @@
 
 namespace mqt::runtime {
 
-using CustomJobParameters = decltype(qdmi::JobParameters::custom);
-
 /// Own a provider session, its target snapshot, and its default job parameters.
 class Context {
 public:
   Context(qdmi::Device device, mlir::TargetEnvironment environment,
-          CustomJobParameters defaults = {});
+          qdmi::JobParameters defaults = {});
   /// Reuse an open session and target snapshot with a new set of job
   /// parameters.
-  Context(const Context& source, CustomJobParameters parameters);
+  Context(const Context& source, qdmi::JobParameters parameters);
   virtual ~Context() = default;
   Context(const Context&) = delete;
   Context& operator=(const Context&) = delete;
@@ -62,7 +60,7 @@ public:
 private:
   qdmi::Device device_;
   mlir::TargetEnvironment environment_;
-  CustomJobParameters defaults_;
+  qdmi::JobParameters defaults_;
   std::vector<std::vector<std::byte>> parameterBytes_;
 };
 

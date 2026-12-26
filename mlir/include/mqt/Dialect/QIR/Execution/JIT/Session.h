@@ -82,21 +82,18 @@ public:
   /// @param output Borrowed stream for constructor, entry-point, and destructor
   /// records. It must outlive the session; null disables output.
   /// @param maxQubits Optional runtime qubit capacity, also enforced for
-  /// dynamic allocation. Returns an owned error if parsing, validation, or
+  /// dynamic allocation.
+  /// @param expectedProfile QIR profile that the entry point must declare;
+  /// empty accepts either profile.
+  /// @return The session, or an owned error if parsing, validation, or
   /// initialization fails.
   [[nodiscard]] static llvm::Expected<std::unique_ptr<JitSession>>
   create(llvm::StringRef irBytes, llvm::StringRef bufferName,
          Execution execution = Execution::Sampling,
          std::optional<uint64_t> randomSeed = std::nullopt,
          llvm::raw_ostream* output = &llvm::outs(),
-         std::optional<size_t> maxQubits = std::nullopt);
-
-  /// Build a session whose entry point must declare the supplied QIR profile.
-  [[nodiscard]] static llvm::Expected<std::unique_ptr<JitSession>>
-  create(llvm::StringRef irBytes, llvm::StringRef bufferName,
-         Execution execution, std::optional<uint64_t> randomSeed,
-         llvm::raw_ostream* output, std::optional<size_t> maxQubits,
-         llvm::StringRef expectedProfile);
+         std::optional<size_t> maxQubits = std::nullopt,
+         llvm::StringRef expectedProfile = {});
 
   /// Tears down the LLJIT and any JIT'd resources owned by the session.
   ~JitSession();
@@ -116,11 +113,12 @@ public:
   /// only when successful terminal sampling leaves an uncollapsed state. The
   /// caller may then use runtime().takeState() before executing the session
   /// again. Results contain recorded Result and Boolean values; numeric records
-  /// appear only in the textual output.
+  /// appear only in the textual output. Sampling writes no program header;
+  /// call runtime().outputProgramHeader() first when the output needs one.
+  /// The callback overload below follows the same rules.
   llvm::Expected<int64_t> sample(size_t shots,
                                  std::vector<std::string>& results,
-                                 bool* stateAvailable = nullptr,
-                                 bool emitHeader = true);
+                                 bool* stateAvailable = nullptr);
 
   /// Execute a batch and emit each shot before the next is generated.
   ///
@@ -130,7 +128,7 @@ public:
   /// template is produced.
   llvm::Expected<int64_t>
   sample(size_t shots, llvm::function_ref<void(std::string_view)> emit,
-         bool* stateAvailable = nullptr, bool emitHeader = true,
+         bool* stateAvailable = nullptr,
          std::optional<SampledOutput>* terminalOutput = nullptr);
 
   /// Sample a histogram without textual recording or retained shot strings.
@@ -181,24 +179,21 @@ public:
   [[nodiscard]] llvm::Expected<std::unique_ptr<Runtime>>
   makeWorkerRuntime(uint64_t seed) const;
 
-  /// Sample with a worker runtime without changing this session's runtime.
+  /// Emit each shot with a worker runtime without changing this session's
+  /// runtime.
   ///
-  /// Concurrent calls require separate runtimes from makeWorkerRuntime().
-  /// Returns an error when a separate runtime is not eligible.
-  llvm::Expected<int64_t> sampleWithRuntime(Runtime& runtime, size_t shots,
-                                            std::vector<std::string>& results,
-                                            bool emitHeader = true,
-                                            bool* stateAvailable = nullptr);
-
-  /// Emit each shot with a separate worker runtime.
-  /// The view is valid only during the callback.
+  /// The view is valid only during the callback. Like sample(), this writes no
+  /// program header. Concurrent calls require separate runtimes from
+  /// makeWorkerRuntime(). Returns an error when a separate runtime is not
+  /// eligible.
   llvm::Expected<int64_t>
   sampleWithRuntime(Runtime& runtime, size_t shots,
                     llvm::function_ref<void(std::string_view)> emit,
-                    bool emitHeader = true, bool* stateAvailable = nullptr);
+                    bool* stateAvailable = nullptr,
+                    std::optional<SampledOutput>* terminalOutput = nullptr);
 
   /// Whether sampling can use one retained terminal state.
-  [[nodiscard]] bool canSampleTerminal() const;
+  [[nodiscard]] bool canSampleTerminal() const { return staticReadout_; }
 
   [[nodiscard]] Runtime& runtime();
 
@@ -208,7 +203,7 @@ private:
   std::unique_ptr<Runtime> runtime_;
   std::unique_ptr<llvm::orc::LLJIT> jit_;
   EntryPointFn* entryPointFn_ = nullptr;
-  std::optional<std::vector<uintptr_t>> samplingOutputs_;
+  bool staticReadout_ = false;
   bool initializesRuntime_ = false;
   bool shareCompiledCode_ = false;
   BranchSampling branchSampling_ = BranchSampling::PerShot;
@@ -216,11 +211,6 @@ private:
   Execution execution_;
 
   llvm::Expected<int64_t> runWithRuntime(Runtime& runtime);
-  llvm::Expected<int64_t>
-  sampleWithRuntimeImpl(Runtime& runtime, size_t shots,
-                        llvm::function_ref<void(std::string_view)> emit,
-                        bool emitHeader, bool* stateAvailable,
-                        std::optional<SampledOutput>* terminalOutput);
 
   /// Initializes the native target, asm printer and asm parser.
   ///
@@ -245,7 +235,7 @@ private:
   ///
   /// Returns an owned error if validation or JIT initialization fails.
   llvm::Error initialize(llvm::orc::ThreadSafeModule loadedModule,
-                         Execution execution, llvm::StringRef expectedProfile);
+                         llvm::StringRef expectedProfile);
 
   /// Tears down the @c LLJIT.
   void deinitialize() const;

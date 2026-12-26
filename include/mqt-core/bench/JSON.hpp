@@ -11,11 +11,13 @@
 #pragma once
 
 #include "bench/BV.hpp"
+#include "bench/DJ.hpp"
 #include "bench/Evaluation.hpp"
 #include "bench/FanOut.hpp"
 #include "bench/GHZ.hpp"
 #include "bench/Grover.hpp"
 #include "bench/GroverWeakMeasurement.hpp"
+#include "bench/MBQC.hpp"
 #include "bench/MagicStateDistillation.hpp"
 #include "bench/ModularMultiplier.hpp"
 #include "bench/Multiplexer.hpp"
@@ -25,10 +27,13 @@
 #include "bench/QFTAdder.hpp"
 #include "bench/QPE.hpp"
 #include "bench/RepeatUntilSuccess.hpp"
+#include "bench/RippleCarryAdder.hpp"
 #include "bench/Shor.hpp"
+#include "bench/Simon.hpp"
+#include "bench/SyndromeMeasurementAndCorrection.hpp"
 #include "bench/Teleportation.hpp"
+#include "bench/VQEAnsatz.hpp"
 #include "bench/WState.hpp"
-#include "bench/mqt_core_bench_export.h"
 
 #include "llvm/Support/Error.h"
 
@@ -39,11 +44,11 @@
 namespace mqt::bench {
 
 /// One validated benchmark instance from the JSON registry.
-using BenchmarkInstance =
-    std::variant<BV, FanOut, GHZ, Grover, GroverWeakMeasurement,
-                 MagicStateDistillation, ModularMultiplier, Multiplexer, QAE,
-                 QAOA, QFT, QFTAdder, QPE, RepeatUntilSuccess, Shor,
-                 Teleportation, WState>;
+using BenchmarkInstance = std::variant<
+    BV, DJ, FanOut, GHZ, Grover, GroverWeakMeasurement, MagicStateDistillation,
+    MBQC, ModularMultiplier, Multiplexer, QAE, QAOA, QFT, QFTAdder, QPE,
+    RepeatUntilSuccess, RippleCarryAdder, Shor, Simon,
+    SyndromeMeasurementAndCorrection, Teleportation, VQEAnsatz, WState>;
 
 /// Owns a validated benchmark and its canonical manifest metadata.
 struct ParsedBenchmark {
@@ -57,51 +62,40 @@ struct ParsedBenchmark {
 ///
 /// Returns an error for invalid JSON or unsupported parameters.
 /// JSON APIs use the C numeric locale.
-[[nodiscard]] MQT_CORE_BENCH_EXPORT llvm::Expected<ParsedBenchmark>
-parseInstanceSpecificationJSON(
+[[nodiscard]] llvm::Expected<ParsedBenchmark> parseInstanceSpecificationJSON(
     std::string_view json,
     std::string_view source = "<instance-specification>");
-
-/// Return the benchmark ID from an instance specification.
-[[nodiscard]] MQT_CORE_BENCH_EXPORT llvm::Expected<std::string>
-benchmarkIdFromInstanceSpecificationJSON(
-    std::string_view json,
-    std::string_view source = "<instance-specification>");
-
-/// Return the benchmark ID from a manifest envelope.
-[[nodiscard]] MQT_CORE_BENCH_EXPORT llvm::Expected<std::string>
-benchmarkIdFromManifestJSON(std::string_view json,
-                            std::string_view source = "<manifest>");
 
 /// Return the fixed benchmark registry as canonical JSON.
-[[nodiscard]] MQT_CORE_BENCH_EXPORT std::string listBenchmarksJSON();
+[[nodiscard]] std::string listBenchmarksJSON();
 
 /// Return the instance specification schema for a benchmark as canonical JSON.
-[[nodiscard]] MQT_CORE_BENCH_EXPORT llvm::Expected<std::string>
+[[nodiscard]] llvm::Expected<std::string>
 describeBenchmarkJSON(std::string_view benchmark);
 
-/// Family-specific JSON conversions and stable semantic case IDs.
-#define MQT_BENCHMARK_FAMILY(TYPE, STEM, ID, DEFINITION_VERSION)               \
-  [[nodiscard]] MQT_CORE_BENCH_EXPORT llvm::Expected<TYPE>                     \
-  STEM##FromInstanceSpecificationJSON(std::string_view json,                   \
-                                      std::string_view source =                \
-                                          "<instance-specification>");         \
-  [[nodiscard]] MQT_CORE_BENCH_EXPORT std::string toInstanceSpecificationJSON( \
-      const TYPE& benchmark);                                                  \
-  [[nodiscard]] MQT_CORE_BENCH_EXPORT llvm::Expected<TYPE>                     \
-  STEM##FromManifestJSON(std::string_view json,                                \
-                         std::string_view source = "<manifest>");              \
-  [[nodiscard]] MQT_CORE_BENCH_EXPORT std::string toManifestJSON(              \
-      const TYPE& benchmark);                                                  \
-  [[nodiscard]] MQT_CORE_BENCH_EXPORT std::string caseId(const TYPE& benchmark);
-#include "bench/BenchmarkFamilies.inc"
+/// Parse a manifest and check it against its resolved benchmark instance.
+[[nodiscard]] llvm::Expected<ParsedBenchmark>
+parseManifestJSON(std::string_view json,
+                  std::string_view source = "<manifest>");
+
+/// Return the canonical instance specification JSON of a benchmark.
+[[nodiscard]] std::string
+toInstanceSpecificationJSON(const BenchmarkInstance& benchmark);
+
+/// Return the canonical manifest JSON of a benchmark.
+[[nodiscard]] std::string toManifestJSON(const BenchmarkInstance& benchmark);
+
+/// Return the stable semantic case ID of a benchmark.
+[[nodiscard]] std::string caseId(const BenchmarkInstance& benchmark);
 
 /// Parse sampled outcomes from a counts document.
-[[nodiscard]] MQT_CORE_BENCH_EXPORT llvm::Expected<Counts>
+[[nodiscard]] llvm::Expected<Counts>
 countsFromJSON(std::string_view text, std::string_view source = "<counts>");
 
 /// Evaluate a counts document against a benchmark manifest.
-[[nodiscard]] MQT_CORE_BENCH_EXPORT llvm::Expected<std::string>
+///
+/// Returns an error if the benchmark has no evaluation reference.
+[[nodiscard]] llvm::Expected<std::string>
 evaluateJSON(std::string_view manifest, std::string_view counts,
              std::string_view manifestSource = "<manifest>",
              std::string_view countsSource = "<counts>");

@@ -12,16 +12,9 @@
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/Utils/Matrix.h"
 
-#include "mlir/IR/Builders.h"
-#include "mlir/IR/OperationSupport.h"
-#include "mlir/IR/Value.h"
-#include "mlir/IR/ValueRange.h"
+#include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
-
-#include "llvm/ADT/STLExtras.h"
-#include "llvm/ADT/SmallVector.h"
-#include "llvm/Support/ErrorHandling.h"
 
 #include <complex>
 #include <cstdint>
@@ -29,39 +22,9 @@
 using namespace mlir;
 using namespace mlir::qco;
 
-void UnitaryOp::build(OpBuilder& /*builder*/, OperationState& state,
-                      ValueRange qubits, ElementsAttr matrix) {
-  state.addOperands(qubits);
-  state.addTypes(qubits.getTypes());
-  state.addAttribute(getMatrixAttrName(state.name), matrix);
-}
-
 LogicalResult UnitaryOp::verify() {
-  if (getQubitsOut().size() != getQubitsIn().size()) {
-    return emitOpError("must return one qubit for every input qubit");
-  }
   return mqt::verifyDenseUnitaryMatrix(getOperation(), getMatrix(),
                                        getQubitsIn());
-}
-
-Value UnitaryOp::getInputForOutput(Value output) {
-  for (auto [input, candidate] :
-       llvm::zip_equal(getQubitsIn(), getQubitsOut())) {
-    if (candidate == output) {
-      return input;
-    }
-  }
-  llvm::reportFatalUsageError("Given qubit is not an output of UnitaryOp");
-}
-
-Value UnitaryOp::getOutputForInput(Value input) {
-  for (auto [candidate, output] :
-       llvm::zip_equal(getQubitsIn(), getQubitsOut())) {
-    if (candidate == input) {
-      return output;
-    }
-  }
-  llvm::reportFatalUsageError("Given qubit is not an input of UnitaryOp");
 }
 
 DynamicMatrix UnitaryOp::getUnitaryMatrix() {

@@ -14,44 +14,36 @@
 #include "mlir/IR/Value.h"
 
 #include <cstddef>
+#include <cstdint>
 #include <iterator>
 
 namespace mlir::qco {
 
-/// A bidirectional iterator over the def-use chain of a qubit wire.
+/// Traverse a linear QCO qubit or qubit tensor in either direction.
 ///
-/// The iterator follows the flow of a qubit through a sequence of quantum
-/// operations while respecting the semantics of each operation.
-/// It requires a scalar QCO qubit and linear def-use chains.
-/// Unitary calls preserve the wire without entering the callee. Generic
-/// `func.call` operations end traversal; clients manage callee traversal.
+/// QTensor extraction and insertion continue the tensor chain and start or
+/// end a scalar wire. Splits, joins and generic calls end their input chains
+/// and start new output chains. Unitary calls continue the wire.
 class [[nodiscard]] WireIterator {
 public:
   using iterator_category = std::bidirectional_iterator_tag;
   using difference_type = std::ptrdiff_t;
   using value_type = Operation*;
 
-  /// Construct a dead-end sentinel wire-iterator.
-  WireIterator() : op_(nullptr), qubit_(nullptr), pos_(Position::PastTail) {}
+  WireIterator() = default;
 
-  /// Construct a wire iterator pointing at the defining op of a qubit value.
-  explicit WireIterator(Value qubit)
-      : op_(qubit.getDefiningOp()), qubit_(qubit) {
-    if (op_ == nullptr || isHead(op_)) {
-      pos_ = Position::Head;
-    } else {
-      pos_ = Position::Between;
-    }
-  }
+  /// Start at the defining operation, or null for a block argument.
+  explicit WireIterator(Value value)
+      : op_(value.getDefiningOp()), value_(value), pos_(Position::Live) {}
 
   /// Return the operation the iterator points to.
   [[nodiscard]] Operation* operation() const;
 
-  /// Return the qubit the iterator points to.
+  /// Return the quantum value at this position.
   ///
-  /// Terminal operations retain their input qubit. Sentinel access reports a
+  /// Terminal operations retain their input value. Sentinel access reports a
   /// fatal internal error.
-  [[nodiscard]] Value qubit() const;
+  [[nodiscard]] Value value() const;
 
   /// Return the operation the iterator points to.
   [[nodiscard]] Operation* operator*() const { return operation(); }
@@ -78,48 +70,29 @@ public:
     return tmp;
   }
 
-  bool operator==(const WireIterator& other) const {
-    return other.qubit_ == qubit_ && other.op_ == op_ && pos_ == other.pos_;
-  }
+  bool operator==(const WireIterator&) const = default;
 
   bool operator==([[maybe_unused]] std::default_sentinel_t s) const {
     return pos_ == Position::PastTail || pos_ == Position::BeforeHead;
   }
 
 private:
-  /// Labels the position on the wire.
-  enum class Position : uint8_t { BeforeHead, Head, Between, Tail, PastTail };
+  enum class Position : uint8_t { BeforeHead, Live, Tail, PastTail };
 
-  /// Return true, if an op doesn't consume, but only returns, a qubit value.
-  static bool isHead(Operation*);
-
-  // Moves to the next operation on the qubit wire.
   void forward();
-
-  // Moves to the previous operation on the qubit wire.
   void backward();
 
-  Operation* op_;
-  Value qubit_;
-  Position pos_;
+  Operation* op_ = nullptr;
+  Value value_;
+  Position pos_ = Position::PastTail;
 };
 
 /// Categorizes the current traversal direction.
 enum class WireDirection : uint8_t { Forward, Backward };
 
-template <WireDirection Direction> struct WireTraversalTraits {
-  /// Return the increment stride size.
-  static constexpr std::ptrdiff_t stride() {
-    if constexpr (Direction == WireDirection::Forward) {
-      return 1;
-    }
-    return -1;
-  }
-};
-
-/// A range over the def-use chain of a qubit wire.
+/// A range over the def-use chain of a quantum wire.
 struct WireRange {
-  explicit WireRange(Value qubit) : begin_(qubit) {}
+  explicit WireRange(Value value) : begin_(value) {}
 
   [[nodiscard]] WireIterator begin() const { return begin_; }
   [[nodiscard]] static std::default_sentinel_t end() {

@@ -13,6 +13,7 @@
 #include "mqt/Compiler/TargetEnvironment.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/MQT/Transforms/Passes.h"
+#include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/QCOUtils.h"
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
@@ -27,8 +28,11 @@
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/BuiltinTypes.h"
+#include "mlir/IR/IRMapping.h"
+#include "mlir/IR/Matchers.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/Visitors.h"
+#include "mlir/Interfaces/FunctionInterfaces.h"
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
@@ -37,94 +41,113 @@
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 
 #include "llvm/ADT/APInt.h"
+#include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
-#include "llvm/Support/Error.h"
 #include "llvm/Support/MathExtras.h"
 
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <utility>
 
 namespace mlir::qco {
 
 #define GEN_PASS_DEF_LEGALIZECONTROLFLOW
+#define GEN_PASS_DEF_QUANTUMLOOPUNROLL
 #define GEN_PASS_DEF_UNROLLLOOPSFORPAYLOAD
 #include "mqt/Dialect/QCO/Transforms/Passes.h.inc"
 
-/// Check the integer arithmetic used by MLIR's full-loop unroller.
-static bool canUseFullUnroll(scf::ForOp loop, uint64_t iterations) {
-  const auto constant = [&](Value value) -> std::optional<int64_t> {
-    const auto result = getConstantAPIntValue(getAsOpFoldResult(value));
-    if (!result) {
-      return std::nullopt;
-    }
-    if (loop.getUnsignedCmp()) {
-      if (result->first.getActiveBits() > 63) {
-        return std::nullopt;
-      }
-      return static_cast<int64_t>(result->first.getZExtValue());
-    }
-    return result->first.trySExtValue();
-  };
-  const auto lowerBound = constant(loop.getLowerBound());
-  const auto upperBound = constant(loop.getUpperBound());
-  const auto step = constant(loop.getStep());
-  if (!lowerBound || !upperBound || !step || *step <= 0) {
-    return false;
-  }
-  int64_t scaledStep = 0;
-  int64_t unrolledUpperBound = 0;
-  if (llvm::MulOverflow(*step, static_cast<int64_t>(iterations), scaledStep) !=
-          0 ||
-      llvm::AddOverflow(*lowerBound, scaledStep, unrolledUpperBound) != 0) {
-    return false;
-  }
-  auto type = dyn_cast<IntegerType>(loop.getInductionVar().getType());
-  return !type || (loop.getUnsignedCmp()
-                       ? llvm::isUIntN(type.getWidth(),
-                                       static_cast<uint64_t>(scaledStep))
-                       : llvm::isIntN(type.getWidth(), scaledStep));
-}
-
-/// Expand a constant counted loop within a cumulative cloning budget.
-///
-/// Requires literal bounds and an exact trip count greater than one. Diagnose
-/// unsupported arithmetic or excessive expansion before changing the loop.
-static LogicalResult unrollStaticLoop(scf::ForOp loop,
+/// Expand a statically bounded loop within the cumulative cloning budget.
+static LogicalResult unrollStaticLoop(IRRewriter& rewriter, scf::ForOp loop,
                                       const llvm::APInt& tripCount,
                                       uint64_t maxOperations,
-                                      uint64_t& clonedOperations) {
-  IRRewriter rewriter(loop.getContext());
+                                      uint64_t& clonedOperations,
+                                      int64_t factor = -1) {
+  if (tripCount.ule(1)) {
+    if (failed(loop.promoteIfSingleIteration(rewriter))) {
+      return loop.emitError(
+          "failed to simplify a zero- or single-iteration loop");
+    }
+    return success();
+  }
+
+  auto* body = loop.getBody();
+  auto* terminator = body->getTerminator();
+  const bool emptyBody = llvm::hasSingleElement(*body);
+  if (emptyBody) {
+    auto yielded = loop.getYieldedValues();
+    if (llvm::equal(yielded, loop.getRegionIterArgs())) {
+      rewriter.replaceOp(loop, loop.getInitArgs());
+      return success();
+    }
+    if (llvm::all_of(yielded, [&](Value value) {
+          return loop.isDefinedOutsideOfLoop(value);
+        })) {
+      rewriter.replaceOp(loop, yielded);
+      return success();
+    }
+  }
+
   uint64_t bodyOperations = 0;
-  Operation* terminator = loop.getBody()->getTerminator();
   loop.getRegion().walk(
       [&](Operation* operation) { bodyOperations += operation != terminator; });
-  const bool emptyBody = bodyOperations == 0;
   bodyOperations = std::max(bodyOperations, uint64_t{1});
-  if ((tripCount - 1)
-          .ugt((maxOperations - clonedOperations) / bodyOperations)) {
-    return loop.emitError() << "full unrolling would clone more than "
+  const bool partial =
+      factor > 1 && tripCount.ugt(static_cast<uint64_t>(factor));
+  auto copies = tripCount - 1;
+  if (partial) {
+    // The epilogue needs one extra copy for a nonzero remainder.
+    copies = tripCount.urem(factor) == 0 ? factor - 1 : factor;
+  }
+  if (copies.ugt((maxOperations - clonedOperations) / bodyOperations)) {
+    return loop.emitError() << "unrolling would clone more than "
                             << maxOperations << " loop-body operations";
   }
-  if (tripCount.getActiveBits() > 64 ||
-      !canUseFullUnroll(loop, tripCount.getZExtValue())) {
-    return loop.emitError(
-        "cannot safely apply MLIR full unrolling to these loop bounds");
+  clonedOperations += bodyOperations * copies.getZExtValue();
+  // A static trip count above one requires a constant step.
+  const auto step = getConstantAPIntValue(loop.getStep())->first;
+  if (partial) {
+    // MLIR computes the split point and compares bounds as signed int64_t.
+    if (step.getBitWidth() > (loop.getUnsignedCmp() ? 63U : 64U) ||
+        (!loop.getUnsignedCmp() && (step * factor).isNegative()) ||
+        failed(loopUnrollByFactor(loop, factor))) {
+      return loop.emitError() << "cannot unroll with factor " << factor;
+    }
+    return success();
   }
-  clonedOperations += bodyOperations * (tripCount.getZExtValue() - 1);
+
+  // MLIR numbers the cloned iterations with an unsigned index.
+  if (tripCount.ugt(std::numeric_limits<unsigned>::max())) {
+    return loop.emitError("too many iterations for MLIR loop unrolling");
+  }
   if (emptyBody) {
-    // LLVM skips terminator-only bodies; remove this constant when it supports
-    // unrolling them. Caller cleanup removes it after remapping carried values.
-    rewriter.setInsertionPointToStart(loop.getBody());
+    // generateUnrolledLoop expects an operation before the terminator.
+    rewriter.setInsertionPointToStart(body);
     arith::ConstantIndexOp::create(rewriter, loop.getLoc(), 0);
   }
-  if (failed(loopUnrollFull(loop))) {
-    return loop.emitError("failed to fully unroll a static counted loop");
-  }
+
+  // Materialize the original induction values without narrowing the bounds
+  // to int64_t or requiring a representable step for the entire loop.
+  generateUnrolledLoop(
+      body, loop.getInductionVar(), tripCount.getZExtValue(),
+      [&](unsigned i, Value iv, OpBuilder builder) {
+        auto offset = arith::ConstantOp::create(
+            builder, loop.getLoc(),
+            builder.getIntegerAttr(iv.getType(), step * i));
+        return builder.createOrFold<arith::AddIOp>(
+            loop.getLoc(), loop.getLowerBound(), offset);
+      },
+      nullptr, loop.getRegionIterArgs(), loop.getYieldedValues());
+  SmallVector<Value> args{loop.getLowerBound()};
+  llvm::append_range(args, loop.getInitArgs());
+  rewriter.inlineBlockBefore(body, loop, args);
+  rewriter.replaceOp(loop, terminator->getOperands());
+  rewriter.eraseOp(terminator);
   return success();
 }
 
@@ -170,34 +193,329 @@ static LogicalResult foldStaticBranches(ModuleOp moduleOp) {
   scf::IfOp::getCanonicalizationPatterns(patterns, moduleOp.getContext());
   scf::IndexSwitchOp::getCanonicalizationPatterns(patterns,
                                                   moduleOp.getContext());
+  // Structured IR has no unreachable blocks or block arguments to prune, and
+  // the driver already erases dead operations; region DCE would only add a
+  // module walk per iteration.
   return applyPatternsGreedily(
       moduleOp, std::move(patterns),
-      GreedyRewriteConfig{}.setUseTopDownTraversal().setMaxIterations(
+      mqt::localRewriteConfig().setUseTopDownTraversal().setMaxIterations(
           GreedyRewriteConfig::kNoLimit));
 }
 
-[[nodiscard]] static bool isLegal(IfOp operation,
-                                  const PayloadControlSupport& support) {
-  return support.coversBranch(operation, operation.getCondition());
+/// Recover the mapping from integer labels to quantum bodies. OpenQASM
+/// represents shared labels by a constant-valued SCF switch before the QCO
+/// switch. Only fold a table with no other effects or users.
+using RegisterCases = llvm::SmallMapVector<int64_t, Region*, 4>;
+
+static LogicalResult resolveCaseTable(scf::IndexSwitchOp table,
+                                      RegisterCases& cases, Region*& fallback) {
+  RegisterCases resolved;
+  Region* other = nullptr;
+  for (auto [index, region] : llvm::enumerate(table->getRegions())) {
+    Block& block = region.front();
+    if (!llvm::all_of(block.without_terminator(), [](Operation& nested) {
+          return isa<arith::ConstantOp>(nested);
+        })) {
+      return failure();
+    }
+    const auto key = getConstantAPIntValue(
+        getAsOpFoldResult(block.getTerminator()->getOperand(0)));
+    if (!key || !key->first.isIntN(32)) {
+      return failure();
+    }
+    auto* body = cases.lookup(static_cast<int64_t>(key->first.getZExtValue()));
+    if (body == nullptr) {
+      body = fallback;
+    }
+    if (index == 0) {
+      other = body;
+    } else {
+      resolved.try_emplace(table.getCases()[index - 1], body);
+    }
+  }
+  fallback = other;
+  cases = std::move(resolved);
+  return success();
 }
 
-[[nodiscard]] static bool isLegal(IndexSwitchOp operation,
-                                  const PayloadControlSupport& support) {
-  const uint64_t cases = operation.getNumCases();
-  return cases > 0U && support.coversMultiwayBranching(operation, cases);
+/// Equality tests of distinct labels are mutually exclusive. Thread the
+/// qubits through sibling branches instead of nesting one per label.
+static void lowerRegisterSwitch(IndexSwitchOp op,
+                                const PayloadControlSupport& support,
+                                uint64_t& remaining) {
+  auto cast = op.getArg().getDefiningOp<arith::IndexCastUIOp>();
+  if (!cast || op.getNumCases() == 0 ||
+      support.coversMultiwayBranching(op, op.getNumCases()) ||
+      !op.getClassicalResults().empty() ||
+      !support.coversDepth(PayloadControlFeature::ForwardBranching, op)) {
+    return;
+  }
+  RegisterCases cases;
+  for (auto [key, region] :
+       llvm::zip_equal(op.getCases(), op.getCaseRegions())) {
+    cases.try_emplace(key, &region);
+  }
+  Region* fallback = &op.getDefaultRegion();
+  auto table = cast.getIn().getDefiningOp<scf::IndexSwitchOp>();
+  Value selector = cast.getIn();
+  if (table) {
+    auto input = table.getArg().getDefiningOp<arith::IndexCastUIOp>();
+    if (!input || table.getNumResults() != 1 || !table->hasOneUse() ||
+        !cast->hasOneUse() || table->getBlock() != op->getBlock() ||
+        failed(resolveCaseTable(table, cases, fallback))) {
+      return;
+    }
+    selector = input.getIn();
+  }
+
+  while (auto extension = selector.getDefiningOp<arith::ExtUIOp>()) {
+    selector = extension.getIn();
+  }
+  // The cast to index must preserve the tested value even on 32-bit hosts.
+  auto type = dyn_cast<IntegerType>(selector.getType());
+  if (!type || type.getWidth() > 32 ||
+      llvm::any_of(cases.keys(), [&](int64_t key) {
+        return !llvm::isUIntN(type.getWidth(), static_cast<uint64_t>(key));
+      })) {
+    return;
+  }
+  // An empty default needs no test. Never enumerate a large complement.
+  const uint64_t domain = uint64_t{1} << type.getWidth();
+  Block& block = fallback->front();
+  if (cases.size() < domain &&
+      (!llvm::hasSingleElement(block) ||
+       !llvm::equal(block.getArguments(),
+                    block.getTerminator()->getOperands()))) {
+    if (cases.size() + 1 != domain) {
+      return;
+    }
+    int64_t key = 0;
+    while (cases.contains(key)) {
+      ++key;
+    }
+    cases.try_emplace(key, fallback);
+  }
+
+  // Move each body once. Charge only additional uses of a shared arm.
+  DenseMap<Region*, uint64_t> uses;
+  for (auto* body : cases.values()) {
+    ++uses[body];
+  }
+  auto budget = remaining;
+  for (auto [body, count] : uses) {
+    if (count > 1) {
+      uint64_t size = 0;
+      body->walk([&](Operation*) { ++size; });
+      if (size > budget / (count - 1)) {
+        return;
+      }
+      budget -= size * (count - 1);
+    }
+  }
+
+  remaining = budget;
+  IRRewriter rewriter(op);
+  ValueRange targets = op.getTargets();
+  const auto loc = op.getLoc();
+  for (auto [key, body] : cases) {
+    rewriter.setInsertionPoint(op);
+    auto constant = arith::ConstantIntOp::create(rewriter, loc, type, key);
+    auto eq = arith::CmpIOp::create(rewriter, loc, arith::CmpIPredicate::eq,
+                                    selector, constant);
+    auto branch = IfOp::create(rewriter, loc, TypeRange{},
+                               op.getLinearResults().getTypes(), eq, targets);
+    if (--uses[body] != 0) {
+      IRMapping mapping;
+      body->cloneInto(&branch.getThenRegion(), mapping);
+    } else {
+      rewriter.inlineRegionBefore(*body, branch.getThenRegion(),
+                                  branch.getThenRegion().end());
+    }
+    auto& pass = branch.getElseRegion().emplaceBlock();
+    pass.addArguments(targets.getTypes(), SmallVector(targets.size(), loc));
+    rewriter.setInsertionPointToEnd(&pass);
+    YieldOp::create(rewriter, loc, pass.getArguments());
+    targets = branch.getLinearResults();
+  }
+  rewriter.replaceOp(op, targets);
+  if (cast->use_empty()) {
+    rewriter.eraseOp(cast);
+  }
+  if (table) {
+    rewriter.eraseOp(table);
+  }
 }
 
-static void inlineDefaultRegion(Operation* operation, Block& block,
-                                ValueRange blockArguments,
-                                ConversionPatternRewriter& rewriter) {
-  Operation* terminator = block.getTerminator();
-  rewriter.inlineBlockBefore(&block, operation, blockArguments);
-  SmallVector<Value> replacements(terminator->getOperands());
-  rewriter.eraseOp(terminator);
-  rewriter.replaceOp(operation, replacements);
+/// Guard the body before static placement unrolls the indexed loop.
+static LogicalResult guardIndexedLoop(scf::WhileOp loop,
+                                      const mqt::CountedWhile& range,
+                                      PatternRewriter& rewriter) {
+  if (!range.canElideInduction || !loop.isDefinedOutsideOfLoop(range.step)) {
+    return failure();
+  }
+  const auto flag = range.active.getArgNumber();
+  TypeRange types = loop.getResultTypes();
+  if (llvm::any_of(types.take_front(flag), isLinearQubitType) ||
+      !llvm::all_of(types.drop_front(flag), isLinearQubitType) ||
+      !llvm::any_of(types.drop_front(flag), llvm::IsaPred<RankedTensorType>)) {
+    return failure();
+  }
+  auto loc = loop.getLoc();
+  auto counted =
+      scf::ForOp::create(rewriter, loc, loop.getInits().front(), range.upper,
+                         range.step, loop.getInits().drop_front());
+  ValueRange args = counted.getBody()->getArguments();
+  auto wires = args.drop_front(flag + 1);
+  rewriter.setInsertionPointToStart(counted.getBody());
+  auto branch = IfOp::create(rewriter, loc, args.slice(1, flag).getTypes(),
+                             wires.getTypes(), args[flag], wires);
+  scf::YieldOp::create(rewriter, loc, branch.getResults());
+
+  // Both arms thread the same wires. Only the active arm updates the state.
+  const auto addArm = [&](Region& region, ValueRange state) {
+    auto* block = rewriter.createBlock(&region, {}, wires.getTypes(),
+                                       SmallVector(wires.size(), loc));
+    SmallVector<Value> values(state);
+    llvm::append_range(values, block->getArguments());
+    return values;
+  };
+  auto yield = loop.getYieldOp();
+  auto inputs = addArm(branch.getThenRegion(), args.take_front(flag));
+  rewriter.mergeBlocks(loop.getAfterBody(), branch.thenBlock(), inputs);
+  rewriter.replaceOpWithNewOp<YieldOp>(yield, yield.getResults().drop_front());
+  auto forwarded = addArm(branch.getElseRegion(), args.slice(1, flag));
+  YieldOp::create(rewriter, loc, forwarded);
+
+  SmallVector<Value> results{loop.getInits().front()};
+  llvm::append_range(results, counted.getResults());
+  results.erase(results.begin() + flag);
+  rewriter.replaceOp(loop, results);
+  return success();
+}
+
+// A comparison on a single bit needs no classical computation. Keep the
+// register as the branch operand so placement sees the original measurement.
+static void normalizeBitTest(IfOp branch) {
+  auto* test = branch.getCondition().getDefiningOp();
+  bool equality = false;
+  if (auto cmp = dyn_cast_if_present<arith::CmpIOp>(test)) {
+    equality = cmp.getPredicate() == arith::CmpIPredicate::eq;
+    if (!equality && cmp.getPredicate() != arith::CmpIPredicate::ne) {
+      return;
+    }
+  } else if (!isa_and_present<arith::XOrIOp>(test)) {
+    return;
+  }
+  if (!test->getOperand(0).getType().isInteger(1)) {
+    return;
+  }
+  for (const unsigned i : {0U, 1U}) {
+    const auto literal = getConstantIntValue(test->getOperand(1 - i));
+    if (!literal) {
+      continue;
+    }
+    // XOR with one and equality with zero both invert the bit.
+    if (equality ? *literal == 0 : *literal != 0) {
+      Region tmp;
+      tmp.takeBody(branch.getThenRegion());
+      branch.getThenRegion().takeBody(branch.getElseRegion());
+      branch.getElseRegion().takeBody(tmp);
+    }
+    branch.getConditionMutable().set(test->getOperand(i));
+    if (test->use_empty()) {
+      test->erase();
+    }
+    break;
+  }
+}
+
+static LogicalResult legalizeControlFlow(ModuleOp moduleOp,
+                                         const PayloadControlSupport& support,
+                                         uint64_t maxOperations) {
+  if (moduleOp.walk(verifyControlFlowState).wasInterrupted()) {
+    return failure();
+  }
+  if (support.requiresRegisterEquality()) {
+    moduleOp.walk(normalizeBitTest);
+    moduleOp.walk([&](IndexSwitchOp op) {
+      lowerRegisterSwitch(op, support, maxOperations);
+    });
+  }
+  ConversionTarget target(*moduleOp.getContext());
+  RewritePatternSet patterns(moduleOp.getContext());
+  mqt::populatePayloadControlFlowPatternsAndLegality(target, patterns, support,
+                                                     /*includeQCO=*/true);
+  return applyPartialConversion(moduleOp, target, std::move(patterns));
+}
+
+LogicalResult lowerIndexSwitches(ModuleOp moduleOp) {
+  return legalizeControlFlow(moduleOp,
+                             PayloadControlSupport::branchesAndLoops(),
+                             /*maxOperations=*/0);
 }
 
 namespace {
+
+struct QuantumLoopUnroll final
+    : impl::QuantumLoopUnrollBase<QuantumLoopUnroll> {
+  using Base::Base;
+
+protected:
+  void runOnOperation() override {
+    if (unrollFactor < -1) {
+      getOperation()->emitError() << "invalid unroll factor " << unrollFactor;
+      return signalPassFailure();
+    }
+    if (unrollFactor == 0 || unrollFactor == 1) {
+      return markAllAnalysesPreserved();
+    }
+
+    IRRewriter rewriter(&getContext());
+    const auto budget = UnrollLoopsForPayloadOptions{}.maxOperations;
+    uint64_t cloned = 0;
+    do {
+      SmallVector<scf::ForOp> loops;
+      getOperation().walk([&](scf::ForOp loop) {
+        if (llvm::any_of(loop.getInitArgs().getTypes(), isQubitOrTensor)) {
+          loops.push_back(loop);
+        }
+      });
+      if (loops.empty()) {
+        return;
+      }
+
+      bool changed = false;
+      for (auto loop : loops) {
+        const auto trips = unrollFactor == -1 ? loop.getStaticTripCount()
+                                              : getExactConstantTripCount(loop);
+        if (!trips) {
+          if (unrollFactor == -1) {
+            continue;
+          }
+          loop.emitError(
+              "partial unrolling requires literal loop bounds and step");
+          return signalPassFailure();
+        }
+        if (failed(unrollStaticLoop(rewriter, loop, *trips, budget, cloned,
+                                    unrollFactor))) {
+          return signalPassFailure();
+        }
+        changed = true;
+      }
+      if (!changed) {
+        loops.front().emitError("failed to fully unroll");
+        return signalPassFailure();
+      }
+      // Folding the outer induction values can expose more literal bounds.
+      if (unrollFactor == -1 &&
+          failed(applyPatternsGreedily(getOperation(),
+                                       RewritePatternSet(&getContext()),
+                                       mqt::localRewriteConfig()))) {
+        return signalPassFailure();
+      }
+    } while (unrollFactor == -1);
+  }
+};
 
 class UpliftStaticWhile final : public OpRewritePattern<scf::WhileOp> {
 public:
@@ -206,52 +524,34 @@ public:
 
   LogicalResult matchAndRewrite(scf::WhileOp loop,
                                 PatternRewriter& rewriter) const override {
-    if (support_->coversIteration(PayloadControlFeature::ConditionalLoop, loop,
+    const bool placement = !support_->supportsIndexedQubits() &&
+                           loop.getInits().size() == loop.getNumResults() + 1;
+    if (!placement &&
+        support_->coversIteration(PayloadControlFeature::ConditionalLoop, loop,
                                   loop.getStaticTripCount())) {
       return failure();
     }
-    auto condition = loop.getConditionOp();
-    auto comparison = condition.getCondition().getDefiningOp<arith::CmpIOp>();
-    if (!comparison ||
-        ValueRange(loop.getBeforeArguments()) != condition.getArgs()) {
+    auto range = mqt::matchCountedWhile(loop);
+    if (!range) {
       return failure();
     }
-    using Predicate = arith::CmpIPredicate;
-    auto predicate = comparison.getPredicate();
-    if (predicate != Predicate::slt && predicate != Predicate::sgt) {
+    const auto index = range->induction;
+    APInt lower, upper, stride;
+    if (!matchPattern(loop.getInits()[index], m_ConstantInt(&lower)) ||
+        !matchPattern(range->upper, m_ConstantInt(&upper)) ||
+        !matchPattern(range->step, m_ConstantInt(&stride))) {
       return failure();
     }
-    auto induction = dyn_cast<BlockArgument>(predicate == Predicate::slt
-                                                 ? comparison.getLhs()
-                                                 : comparison.getRhs());
-    if (!induction || induction.getOwner() != loop.getBeforeBody()) {
-      return failure();
-    }
-    const auto index = induction.getArgNumber();
-    auto increment =
-        loop.getYieldOp().getOperand(index).getDefiningOp<arith::AddIOp>();
-    if (!increment) {
-      return failure();
-    }
-    auto bodyInduction = loop.getAfterArguments()[index];
-    auto step = increment.getLhs() == bodyInduction ? increment.getRhs()
-                                                    : increment.getLhs();
-    const auto lower =
-        getConstantAPIntValue(getAsOpFoldResult(loop.getInits()[index]));
-    const auto upper = getConstantAPIntValue(
-        getAsOpFoldResult(predicate == Predicate::slt ? comparison.getRhs()
-                                                      : comparison.getLhs()));
-    const auto stride = getConstantAPIntValue(getAsOpFoldResult(step));
-    if (!lower || !upper || !stride || !stride->first.isStrictlyPositive()) {
-      return failure();
+    if (range->active) {
+      return placement ? guardIndexedLoop(loop, *range, rewriter) : failure();
     }
 
     // A wrapping while counter is not a finite counted loop. Use wider
     // arithmetic to prove that even its final increment stays representable.
-    const auto width = lower->first.getBitWidth();
-    const auto start = lower->first.sext(width + 2);
-    const auto end = upper->first.sext(width + 2);
-    const auto incrementValue = stride->first.sext(width + 2);
+    const auto width = lower.getBitWidth();
+    const auto start = lower.sext(width + 2);
+    const auto end = upper.sext(width + 2);
+    const auto incrementValue = stride.sext(width + 2);
     const auto iterations =
         start.slt(end) ? (end - start + incrementValue - 1).sdiv(incrementValue)
                        : llvm::APInt(width + 2, 0);
@@ -260,10 +560,8 @@ public:
       return failure();
     }
 
-    SmallVector<OpOperand*> exitUses;
-    for (OpOperand& use : loop.getResult(index).getUses()) {
-      exitUses.push_back(&use);
-    }
+    auto exitUses = llvm::to_vector(
+        llvm::make_pointer_range(loop.getResult(index).getUses()));
     auto counted = scf::upliftWhileToForLoop(rewriter, loop);
     if (failed(counted)) {
       return failure();
@@ -287,69 +585,6 @@ private:
   const PayloadControlSupport* support_;
 };
 
-class LowerQCOIndexSwitch final : public OpConversionPattern<IndexSwitchOp> {
-public:
-  LowerQCOIndexSwitch(MLIRContext* context,
-                      const PayloadControlSupport& supportIn)
-      : OpConversionPattern(context), support(&supportIn) {}
-
-  LogicalResult
-  matchAndRewrite(IndexSwitchOp operation, OpAdaptor adaptor,
-                  ConversionPatternRewriter& rewriter) const override {
-    auto cases = operation.getCaseRegions();
-    Region* const defaultRegion = &operation.getDefaultRegion();
-
-    if (cases.empty()) {
-      inlineDefaultRegion(operation, defaultRegion->front(),
-                          adaptor.getTargets(), rewriter);
-      return success();
-    }
-    if (!support->canLowerSwitch(operation, cases.size())) {
-      return rewriter.notifyMatchFailure(
-          operation,
-          "switch requires unsupported or excessive branching depth");
-    }
-
-    IfOp replacement;
-    ValueRange targets = adaptor.getTargets();
-    for (size_t index = 0; index < cases.size(); ++index) {
-      auto constant = arith::ConstantIndexOp::create(
-          rewriter, operation.getLoc(), operation.getCases()[index]);
-      auto condition = arith::CmpIOp::create(
-          rewriter, operation.getLoc(), arith::CmpIPredicate::eq,
-          adaptor.getArg(), constant.getResult());
-      auto ifOp = IfOp::create(rewriter, operation.getLoc(),
-                               operation.getClassicalResults().getTypes(),
-                               operation.getLinearResults().getTypes(),
-                               condition, targets);
-      if (index == 0) {
-        replacement = ifOp;
-      } else {
-        YieldOp::create(rewriter, operation.getLoc(), ifOp.getResults());
-      }
-      rewriter.inlineRegionBefore(cases[index], ifOp.getThenRegion(),
-                                  ifOp.getThenRegion().end());
-      if (index + 1U == cases.size()) {
-        rewriter.inlineRegionBefore(*defaultRegion, ifOp.getElseRegion(),
-                                    ifOp.getElseRegion().end());
-        break;
-      }
-
-      Block& elseBlock = ifOp.getElseRegion().emplaceBlock();
-      elseBlock.addArguments(targets.getTypes(),
-                             SmallVector(targets.size(), operation.getLoc()));
-      rewriter.setInsertionPointToEnd(&elseBlock);
-      targets = elseBlock.getArguments();
-    }
-
-    rewriter.replaceOp(operation, replacement.getResults());
-    return success();
-  }
-
-private:
-  const PayloadControlSupport* support;
-};
-
 struct UnrollLoopsForPayload final
     : impl::UnrollLoopsForPayloadBase<UnrollLoopsForPayload> {
   using UnrollLoopsForPayloadBase::UnrollLoopsForPayloadBase;
@@ -361,8 +596,7 @@ struct UnrollLoopsForPayload final
 
   static bool carriesQTensor(scf::ForOp loop) {
     return llvm::any_of(loop.getInitArgs(), [](Value value) {
-      auto type = dyn_cast<RankedTensorType>(value.getType());
-      return type && isa<QubitType>(type.getElementType());
+      return isQubitTensor(value.getType());
     });
   }
 
@@ -411,8 +645,8 @@ protected:
       if (whileLoop.wasInterrupted()) {
         RewritePatternSet patterns(&getContext());
         patterns.add<UpliftStaticWhile>(&getContext(), *support);
-        if (failed(
-                applyPatternsGreedily(getOperation(), std::move(patterns)))) {
+        if (failed(applyPatternsGreedily(getOperation(), std::move(patterns),
+                                         mqt::localRewriteConfig()))) {
           signalPassFailure();
           return;
         }
@@ -451,47 +685,26 @@ protected:
 
       for (size_t index = 0; index < loops.size(); ++index) {
         auto [loop, tripCount] = loops[index];
-        if (tripCount.ule(1)) {
-          SmallVector<scf::ForOp> nestedLoops;
-          if (tripCount == 1) {
-            loop.getRegion().walk<WalkOrder::PreOrder>([&](scf::ForOp nested) {
-              nestedLoops.push_back(nested);
-              return WalkResult::skip();
-            });
-          }
-          if (failed(loop.promoteIfSingleIteration(rewriter))) {
-            loop.emitError(
-                "failed to simplify a zero- or single-iteration loop");
-            signalPassFailure();
-            return;
-          }
-          // Promotion preserves child operations and can make their bounds
-          // literal. Defer larger loops until static branches have folded.
-          for (auto nested : nestedLoops) {
-            const auto nestedTripCount = getExactConstantTripCount(nested);
-            if (nestedTripCount && *nestedTripCount == 1 &&
-                !support->coversIteration(
-                    PayloadControlFeature::CountedIteration, nested,
-                    nestedTripCount)) {
-              loops.emplace_back(nested, *nestedTripCount);
-            }
-          }
-          continue;
+        SmallVector<scf::ForOp> nestedLoops;
+        if (tripCount == 1) {
+          loop.getRegion().walk<WalkOrder::PreOrder>([&](scf::ForOp nested) {
+            nestedLoops.push_back(nested);
+            return WalkResult::skip();
+          });
         }
-        if (llvm::hasSingleElement(loop.getBody()->getOperations())) {
-          ValueRange yielded = loop.getYieldedValues();
-          if (llvm::all_of(yielded, [&](Value value) {
-                return loop.isDefinedOutsideOfLoop(value);
-              })) {
-            rewriter.replaceOp(loop, yielded);
-            continue;
-          }
-        }
-
-        if (failed(unrollStaticLoop(loop, tripCount, maxOperations,
+        if (failed(unrollStaticLoop(rewriter, loop, tripCount, maxOperations,
                                     clonedOperations))) {
-          signalPassFailure();
-          return;
+          return signalPassFailure();
+        }
+        // Promotion preserves child operations and can make their bounds
+        // literal. Defer larger loops until static branches have folded.
+        for (auto nested : nestedLoops) {
+          const auto nestedTripCount = getExactConstantTripCount(nested);
+          if (nestedTripCount && *nestedTripCount == 1 &&
+              !support->coversIteration(PayloadControlFeature::CountedIteration,
+                                        nested, nestedTripCount)) {
+            loops.emplace_back(nested, *nestedTripCount);
+          }
         }
       }
 
@@ -535,22 +748,7 @@ protected:
     const auto support = PayloadControlSupport::read(
         getOperation(), getAnalysis<TargetEnvironmentAnalysis>(), payloadSpec);
     if (!support ||
-        getOperation().walk(verifyControlFlowState).wasInterrupted()) {
-      signalPassFailure();
-      return;
-    }
-
-    ConversionTarget target(getContext());
-    target.addDynamicallyLegalOp<IfOp>(
-        [&](IfOp operation) { return isLegal(operation, *support); });
-    target.addDynamicallyLegalOp<IndexSwitchOp>(
-        [&](IndexSwitchOp operation) { return isLegal(operation, *support); });
-    RewritePatternSet patterns(&getContext());
-    mqt::populatePayloadControlFlowPatternsAndLegality(target, patterns,
-                                                       *support);
-    patterns.add<LowerQCOIndexSwitch>(&getContext(), *support);
-    if (failed(applyPartialConversion(getOperation(), target,
-                                      std::move(patterns)))) {
+        failed(legalizeControlFlow(getOperation(), *support, maxOperations))) {
       signalPassFailure();
     }
   }

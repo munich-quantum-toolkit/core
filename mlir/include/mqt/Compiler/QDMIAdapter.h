@@ -25,8 +25,6 @@
 #include <cstdint>
 #include <optional>
 #include <string>
-#include <string_view>
-#include <vector>
 
 namespace qdmi {
 class Device;
@@ -35,11 +33,27 @@ class Job;
 
 namespace mlir {
 
-/// Optional QPY exporter installed by the Python bindings.
+/// A QPY circuit and its classical width, including any temporary bits
+/// that precede the program outputs in Qiskit bit order.
+struct QPYExport {
+  std::string payload;
+  size_t rawWidth = 0;
+};
+
+/// QPY exporter supplied by the Python bindings.
+///
 /// The callback reads the attached target environment, owns its output and
 /// must acquire the Python GIL itself.
-using QPYExporter = llvm::Expected<std::string> (*)(QCProgram);
-void setQPYExporter(QPYExporter exporter);
+using QPYExporter = llvm::Expected<QPYExport> (*)(QCProgram);
+
+/// Install a QPY exporter or pass `nullptr` to remove it.
+///
+/// The optional availability check runs only when QPY is a candidate for
+/// output. Both callbacks must acquire the GIL themselves if they use Python.
+void setQPYExporter(QPYExporter exporter, bool (*available)() = nullptr);
+
+/// Return the installed exporter, or nullptr if QPY is unavailable.
+[[nodiscard]] QPYExporter getQPYExporter();
 
 /// Snapshot a circuit-model QDMI device as an MQT compiler target.
 ///
@@ -50,19 +64,6 @@ void setQPYExporter(QPYExporter exporter);
 /// required synthesis basis and every emitted operation at its assigned sites.
 [[nodiscard]] llvm::Expected<CompilerTarget>
 compilerTargetFromDevice(const qdmi::Device& device);
-
-/// Open a QDMI device by stable ID and snapshot it as a compiler target.
-///
-/// The returned target owns all queried metadata. QDMI query errors are
-/// returned to the caller.
-[[nodiscard]] llvm::Expected<CompilerTarget>
-compilerTargetFromDeviceId(std::string_view deviceId);
-
-/// List the stable IDs visible to a fresh QDMI session.
-///
-/// QDMI session discovery errors are returned to the caller.
-[[nodiscard]] llvm::Expected<std::vector<std::string>>
-registeredQDMIDeviceIds();
 
 /// Compiler-supported capabilities of a QDMI program format.
 [[nodiscard]] llvm::Expected<PayloadSpecification>
@@ -171,11 +172,9 @@ private:
 
 /// Detect the QDMI format of a QIR payload from its single entry point.
 ///
-/// Reads only the module header and function attributes. Text that is not
-/// LLVM IR yields `std::nullopt` if `otherText` is set, and an error with the
-/// parser diagnostic otherwise.
-[[nodiscard]] llvm::Expected<std::optional<QDMI_Program_Format>>
-detectQIRFormat(llvm::StringRef payload, bool otherText = false);
+/// Reads the module header and function attributes to select the profile.
+[[nodiscard]] llvm::Expected<QDMI_Program_Format>
+detectQIRFormat(llvm::StringRef payload);
 
 /// Compile for a QDMI device.
 [[nodiscard]] llvm::Expected<CompiledProgram>

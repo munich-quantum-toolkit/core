@@ -24,6 +24,7 @@
 #endif
 
 MQT_BENCHMARK_FAMILY(BV, bv, "bv", 1)
+MQT_BENCHMARK_FAMILY(DJ, dj, "dj", 1)
 MQT_BENCHMARK_FAMILY(FanOut, fanOut, "fan-out", 1)
 MQT_BENCHMARK_FAMILY(GHZ, ghz, "ghz", 1)
 MQT_BENCHMARK_FAMILY(Grover, grover, "grover", 1)
@@ -31,6 +32,7 @@ MQT_BENCHMARK_FAMILY(GroverWeakMeasurement, groverWeakMeasurement,
                      "grover-weak-measurement", 1)
 MQT_BENCHMARK_FAMILY(MagicStateDistillation, magicStateDistillation,
                      "magic-state-distillation", 1)
+MQT_BENCHMARK_FAMILY(MBQC, mbqc, "mbqc", 1)
 MQT_BENCHMARK_FAMILY(ModularMultiplier, modularMultiplier, "modular-multiplier",
                      1)
 MQT_BENCHMARK_FAMILY(Multiplexer, multiplexer, "multiplexer", 1)
@@ -41,8 +43,14 @@ MQT_BENCHMARK_FAMILY(QFTAdder, qftAdder, "qft-adder", 1)
 MQT_BENCHMARK_FAMILY(QPE, qpe, "qpe", 1)
 MQT_BENCHMARK_FAMILY(RepeatUntilSuccess, repeatUntilSuccess,
                      "repeat-until-success", 1)
+MQT_BENCHMARK_FAMILY(RippleCarryAdder, rippleCarryAdder, "ripple-carry-adder", 1)
 MQT_BENCHMARK_FAMILY(Shor, shor, "shor", 1)
+MQT_BENCHMARK_FAMILY(Simon, simon, "simon", 1)
+MQT_BENCHMARK_FAMILY(SyndromeMeasurementAndCorrection,
+                     syndromeMeasurementAndCorrection,
+                     "syndrome-measurement-and-correction", 1)
 MQT_BENCHMARK_FAMILY(Teleportation, teleportation, "teleportation", 1)
+MQT_BENCHMARK_FAMILY(VQEAnsatz, vqeAnsatz, "vqe-ansatz", 1)
 MQT_BENCHMARK_FAMILY(WState, wState, "w-state", 1)
 
 #undef MQT_BENCHMARK_FAMILY

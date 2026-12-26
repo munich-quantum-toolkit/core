@@ -14,9 +14,7 @@
 #include "mqt/Dialect/QCO/QCOUtils.h"
 #include "mqt/Dialect/QCO/Utils/Matrix.h"
 
-#include "mlir/IR/Builders.h"
 #include "mlir/IR/MLIRContext.h"
-#include "mlir/IR/OperationSupport.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
@@ -24,77 +22,41 @@
 #include <cmath>
 #include <complex>
 #include <numbers>
-#include <variant>
 
 using namespace mlir;
 using namespace mlir::qco;
 using namespace mlir::mqt;
 
-namespace {
-
-/// Replace R(θ, 0) with RX(θ).
-struct ReplaceRWithRX final : OpRewritePattern<ROp> {
-  using OpRewritePattern::OpRewritePattern;
-
-  LogicalResult matchAndRewrite(ROp op,
-                                PatternRewriter& rewriter) const override {
-    if (const auto phi = valueToDouble(op.getPhi());
-        !phi || std::abs(*phi) > PARAMETER_COMPARISON_TOLERANCE) {
-      return failure();
-    }
+static LogicalResult simplifyR(ROp op, PatternRewriter& rewriter) {
+  const auto phi = valueToDouble(op.getPhi());
+  if (!phi) {
+    return failure();
+  }
+  if (std::abs(*phi) <= PARAMETER_COMPARISON_TOLERANCE) {
     rewriter.replaceOpWithNewOp<RXOp>(op, op.getInputQubit(0), op.getTheta());
     return success();
   }
-};
-
-/// Replace R(θ, π / 2) with RY(θ).
-struct ReplaceRWithRY final : OpRewritePattern<ROp> {
-  using OpRewritePattern::OpRewritePattern;
-
-  LogicalResult matchAndRewrite(ROp op,
-                                PatternRewriter& rewriter) const override {
-    if (const auto phi = valueToDouble(op.getPhi());
-        !phi || std::abs(*phi - (std::numbers::pi / 2.0)) >
-                    PARAMETER_COMPARISON_TOLERANCE) {
-      return failure();
-    }
+  if (std::abs(*phi - std::numbers::pi / 2.0) <=
+      PARAMETER_COMPARISON_TOLERANCE) {
     rewriter.replaceOpWithNewOp<RYOp>(op, op.getInputQubit(0), op.getTheta());
     return success();
   }
-};
+  return failure();
+}
 
-/// Merge subsequent R operations on the same qubit with matching `phi`.
-struct MergeSubsequentR final : OpRewritePattern<ROp> {
-  using OpRewritePattern::OpRewritePattern;
-
-  LogicalResult matchAndRewrite(ROp op,
-                                PatternRewriter& rewriter) const override {
-    auto nextOp = dyn_cast<ROp>(*op.getOutputQubit(0).user_begin());
-    if (!nextOp || op->getBlock() != nextOp->getBlock()) {
-      return failure();
-    }
-
-    if (!valuesMatchWithinTolerance(op.getPhi(), nextOp.getPhi())) {
-      return failure();
-    }
-
-    return mergeOneTargetOneParameter(op, rewriter);
+static LogicalResult mergeSubsequentR(ROp op, PatternRewriter& rewriter) {
+  auto nextOp = dyn_cast<ROp>(*op.getOutputQubit(0).user_begin());
+  if (!nextOp || op->getBlock() != nextOp->getBlock() ||
+      !valuesMatchWithinTolerance(op.getPhi(), nextOp.getPhi())) {
+    return failure();
   }
-};
-
-} // namespace
-
-void ROp::build(OpBuilder& odsBuilder, OperationState& odsState, Value qubitIn,
-                const std::variant<double, Value>& theta,
-                const std::variant<double, Value>& phi) {
-  auto thetaOperand = variantToValue(odsBuilder, odsState.location, theta);
-  auto phiOperand = variantToValue(odsBuilder, odsState.location, phi);
-  build(odsBuilder, odsState, qubitIn, thetaOperand, phiOperand);
+  return mergeOneTargetOneParameter(op, rewriter);
 }
 
 void ROp::getOptimizationPatterns(RewritePatternSet& results,
-                                  MLIRContext* context) {
-  results.add<ReplaceRWithRX, ReplaceRWithRY, MergeSubsequentR>(context);
+                                  MLIRContext* /*context*/) {
+  results.add(simplifyR);
+  results.add(mergeSubsequentR);
 }
 
 Matrix2x2 ROp::unitaryMatrix(double theta, double phi) {

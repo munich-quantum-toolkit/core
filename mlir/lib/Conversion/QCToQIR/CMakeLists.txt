@@ -18,8 +18,8 @@ add_mlir_conversion_library(
   PUBLIC
   MQTCompilerTarget
   MLIRMQTTransforms
+  MLIRSupportMQT
   MLIRQIRTransforms
-  MLIRQIRTranslation
   MLIRIR
   MLIRPass
   MLIRTransforms
@@ -27,6 +27,7 @@ add_mlir_conversion_library(
   MLIRLLVMCommonConversion
   MLIRControlFlowToLLVM
   MLIRFuncToLLVM
+  MLIRFuncTransforms
   MLIRMathDialect
   MLIRMathToLLVM
   MLIRReconcileUnrealizedCasts
@@ -39,11 +40,9 @@ add_mlir_conversion_library(
   MLIRMemRefDialect
   MLIRMemRefTransforms
   MLIRMemRefUtils
-  MLIRLinalgDialect
-  MLIRLinalgTransforms
   MLIRSCFDialect
   MLIRSCFToControlFlow
-  MLIRTensorTransforms
+  MLIRTensorDialect
   MLIRMQTDialect
   MLIRFuncDialect
   MLIRControlFlowDialect
@@ -59,4 +58,5 @@ target_sources(
   PUBLIC
   FILE_SET HEADERS
     BASE_DIRS ${MQT_MLIR_SOURCE_INCLUDE_DIR}
-    FILES ${MQT_MLIR_SOURCE_INCLUDE_DIR}/mqt/Conversion/QCToQIR/QIRCommon.h)
+    FILES ${MQT_MLIR_SOURCE_INCLUDE_DIR}/mqt/Conversion/QCToQIR/QIRCommon.h
+          ${MQT_MLIR_SOURCE_INCLUDE_DIR}/mqt/Conversion/QCToQIR/Capabilities.h)

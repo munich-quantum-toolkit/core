@@ -31,6 +31,7 @@
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SmallBitVector.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/SmallVectorExtras.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/StringSwitch.h"
 #include "llvm/Support/CheckedArithmetic.h"
@@ -82,6 +83,7 @@ constexpr std::array GATE_SPECIFICATIONS{
     GateSpecification{GateKind::CZ, qc::StandardGate::Z, 1},
     GateSpecification{GateKind::CX, qc::StandardGate::X, 1},
     GateSpecification{GateKind::ECR, qc::StandardGate::ECR},
+    GateSpecification{GateKind::CP, qc::StandardGate::P, 1},
 };
 
 } // namespace
@@ -110,6 +112,9 @@ static std::optional<double> synthesisParameter(GateKind gate,
   if (gate == GateKind::RXX || gate == GateKind::RYY || gate == GateKind::RZX ||
       gate == GateKind::RZZ) {
     return std::numbers::pi / 2.;
+  }
+  if (gate == GateKind::CP) {
+    return std::numbers::pi;
   }
   if (gate == GateKind::SQRTISWAP) {
     return nativeGateAlias("sqrt_iswap")->parameters[parameter];
@@ -205,15 +210,36 @@ CompilerTarget::DurationUnit::DurationUnit(std::string unit, double scaleFactor)
 StringRef CompilerTarget::DurationUnit::unit() const noexcept { return unit_; }
 
 std::optional<double> CompilerTarget::DurationUnit::seconds() const noexcept {
+  // QDMI uses case-sensitive ASCII symbols for SI units of time.
   const auto seconds = llvm::StringSwitch<double>(unit_)
-                           .Case("s", 1.)
-                           .Case("ms", 1e-3)
-                           .Case("us", 1e-6)
-                           .Case("ns", 1e-9)
-                           .Case("ps", 1e-12)
+                           .Case("qs", 1e-30)
+                           .Case("rs", 1e-27)
+                           .Case("ys", 1e-24)
+                           .Case("zs", 1e-21)
+                           .Case("as", 1e-18)
                            .Case("fs", 1e-15)
+                           .Case("ps", 1e-12)
+                           .Case("ns", 1e-9)
+                           .Case("us", 1e-6)
+                           .Case("ms", 1e-3)
+                           .Case("cs", 1e-2)
+                           .Case("ds", 1e-1)
+                           .Case("s", 1.)
+                           .Case("das", 1e1)
+                           .Case("hs", 1e2)
+                           .Case("ks", 1e3)
+                           .Case("Ms", 1e6)
+                           .Case("Gs", 1e9)
+                           .Case("Ts", 1e12)
+                           .Case("Ps", 1e15)
+                           .Case("Es", 1e18)
+                           .Case("Zs", 1e21)
+                           .Case("Ys", 1e24)
+                           .Case("Rs", 1e27)
+                           .Case("Qs", 1e30)
                            .Default(0.);
-  return seconds == 0. ? std::nullopt : std::optional(seconds * scaleFactor_);
+  const auto tick = seconds * scaleFactor_;
+  return tick > 0. && std::isfinite(tick) ? std::optional(tick) : std::nullopt;
 }
 
 double CompilerTarget::DurationUnit::scaleFactor() const noexcept {
@@ -506,7 +532,12 @@ StringRef CompilerTarget::OperationCapability::canonicalName() const noexcept {
 
 std::optional<NativeGateAlias>
 CompilerTarget::OperationCapability::nativeAlias() const {
-  auto alias = nativeGateAlias(canonicalOperationName(name_));
+  // Most operations already use their standard name. Only a different
+  // spelling can denote a gate with fixed parameters and a phase correction.
+  if (name_ == canonicalName_) {
+    return std::nullopt;
+  }
+  const auto alias = nativeGateAlias(canonicalOperationName(name_));
   return alias && alias->canonicalName == canonicalName_ ? alias : std::nullopt;
 }
 
@@ -570,20 +601,22 @@ struct CompilerTarget::Storage {
           SmallVector<Coupling> targetCouplings,
           NativeOperations::Kind targetNativeOperationsKind,
           SmallVector<OperationCapability> targetOperations,
-          std::optional<DurationUnit> targetDurationUnit);
+          std::optional<DurationUnit> targetDurationUnit,
+          std::optional<double> targetDt);
 
   [[nodiscard]] llvm::Error initialize(bool deviceConstraints);
   [[nodiscard]] bool containsCoupling(SiteId a, SiteId b) const {
     return std::ranges::binary_search(couplings, Coupling{std::minmax(a, b)});
   }
   [[nodiscard]] bool permitsPlacement(ArrayRef<SiteId> placement) const;
-  void computeDistances(size_t source, MutableArrayRef<size_t> row) const;
+  /// Fill shortest distances and return whether every vertex was reached.
+  bool computeDistances(size_t source, MutableArrayRef<uint32_t> row,
+                        MutableArrayRef<size_t> worklist) const;
 
   [[nodiscard]] bool supportsOperation(
       StringRef name, size_t arity, std::optional<size_t> numParameters,
       std::optional<ArrayRef<SiteId>> orderedSites = std::nullopt,
-      bool variadicOnly = false,
-      function_ref<std::optional<double>(size_t)> parameterAt = nullptr,
+      bool variadicOnly = false, ParameterLookup parameterAt = nullptr,
       function_ref<bool(const OperationCapability&)> capabilityFilter =
           nullptr) const;
   [[nodiscard]] ArrayRef<size_t> canonicalCandidates(StringRef name) const;
@@ -605,14 +638,18 @@ struct CompilerTarget::Storage {
 
   std::optional<std::string> name;
   std::optional<DurationUnit> durationUnit;
+  std::optional<double> dt;
   std::vector<Site> sites;
   SmallVector<SiteId> siteIds;
   llvm::DenseMap<SiteId, size_t> siteToVertex;
   Connectivity::Kind connectivityKind;
   SmallVector<Coupling> couplings;
+  SmallVector<Coupling, 0> interactionCouplings;
   // Keep per-site storage compact.
   SmallVector<SmallVector<size_t, 4>> adjacency;
-  mutable SmallVector<size_t> distances;
+  // The checked square site count bounds all finite distances below UINT32_MAX.
+  static constexpr auto UNREACHABLE = std::numeric_limits<uint32_t>::max();
+  mutable std::vector<uint32_t> distances;
   mutable std::once_flag distancesOnce;
   size_t maximumDegree = 0;
   NativeOperations::Kind nativeOperationsKind;
@@ -625,7 +662,9 @@ struct CompilerTarget::Storage {
   std::vector<llvm::DenseSet<ArrayRef<SiteId>>> operationSites;
   llvm::SmallBitVector allSiteCoverage;
   SmallVector<GateKind> supportedGates;
+  // The prefix contains entanglers usable on every coupling.
   SmallVector<Entangler> entanglers;
+  size_t globalEntanglers = 0;
   std::optional<SynthesisBasis> basis;
 };
 
@@ -635,27 +674,31 @@ CompilerTarget::Storage::Storage(
     SmallVector<Coupling> targetCouplings,
     NativeOperations::Kind targetNativeOperationsKind,
     SmallVector<OperationCapability> targetOperations,
-    std::optional<DurationUnit> targetDurationUnit)
+    std::optional<DurationUnit> targetDurationUnit,
+    std::optional<double> targetDt)
     : name(std::move(targetName)), durationUnit(std::move(targetDurationUnit)),
-      sites(std::move(targetSites)), connectivityKind(targetConnectivityKind),
+      dt(targetDt), sites(std::move(targetSites)),
+      connectivityKind(targetConnectivityKind),
       couplings(std::move(targetCouplings)),
       nativeOperationsKind(targetNativeOperationsKind),
       operations(std::move(targetOperations)) {}
 
-void CompilerTarget::Storage::computeDistances(
-    size_t source, MutableArrayRef<size_t> row) const {
+bool CompilerTarget::Storage::computeDistances(
+    size_t source, MutableArrayRef<uint32_t> row,
+    MutableArrayRef<size_t> worklist) const {
   row[source] = 0;
-  SmallVector<size_t> worklist{source};
-  for (size_t cursor = 0; cursor < worklist.size(); ++cursor) {
+  worklist[0] = source;
+  size_t end = 1;
+  for (size_t cursor = 0; cursor < end && end < row.size(); ++cursor) {
     const auto vertex = worklist[cursor];
     for (const auto neighbour : adjacency[vertex]) {
-      if (row[neighbour] != std::numeric_limits<size_t>::max()) {
-        continue;
+      if (row[neighbour] == UNREACHABLE) {
+        row[neighbour] = row[vertex] + 1;
+        worklist[end++] = neighbour;
       }
-      row[neighbour] = row[vertex] + 1;
-      worklist.emplace_back(neighbour);
     }
   }
+  return end == row.size();
 }
 
 bool CompilerTarget::Storage::permitsPlacement(
@@ -671,16 +714,27 @@ bool CompilerTarget::Storage::permitsPlacement(
   });
 }
 
+static void sortCouplings(SmallVectorImpl<CompilerTarget::Coupling>& edges) {
+  if (!llvm::is_sorted(edges)) {
+    llvm::sort(edges);
+  }
+  edges.erase(llvm::unique(edges), edges.end());
+}
+
 llvm::Error CompilerTarget::Storage::initialize(bool deviceConstraints) {
   if (name && name->empty()) {
     return invalidTarget("Compiler target name must not be empty when present");
+  }
+  if (dt && (!std::isfinite(*dt) || *dt <= 0.)) {
+    return invalidTarget(
+        "Compiler target sample period must be positive and finite");
   }
   if (deviceConstraints && sites.empty()) {
     return invalidTarget("Compiler target must contain at least one site");
   }
   if (!deviceConstraints &&
       (!sites.empty() || connectivityKind != Connectivity::Kind::AllToAll ||
-       !couplings.empty() || durationUnit)) {
+       !couplings.empty() || durationUnit || dt)) {
     return invalidTarget("Gate-set target cannot contain device constraints");
   }
 
@@ -707,8 +761,7 @@ llvm::Error CompilerTarget::Storage::initialize(bool deviceConstraints) {
         std::swap(source, target);
       }
     }
-    std::ranges::sort(couplings);
-    couplings.erase(std::ranges::unique(couplings).begin(), couplings.end());
+    sortCouplings(couplings);
 
     adjacency.resize(sites.size());
     for (const auto& [source, target] : couplings) {
@@ -717,8 +770,12 @@ llvm::Error CompilerTarget::Storage::initialize(bool deviceConstraints) {
       adjacency[sourceVertex].emplace_back(targetVertex);
       adjacency[targetVertex].emplace_back(sourceVertex);
     }
+    // Sorted couplings already visit neighbours in site ID order.
+    const bool ordered = llvm::is_sorted(siteIds);
     for (auto& neighbours : adjacency) {
-      std::ranges::sort(neighbours);
+      if (!ordered) {
+        llvm::sort(neighbours);
+      }
       maximumDegree = std::max(maximumDegree, neighbours.size());
     }
 
@@ -726,10 +783,9 @@ llvm::Error CompilerTarget::Storage::initialize(bool deviceConstraints) {
       return invalidTarget(
           "Compiler target topology distance matrix is too large");
     }
-    constexpr auto unreachable = std::numeric_limits<size_t>::max();
-    SmallVector<size_t> row(sites.size(), unreachable);
-    computeDistances(0, row);
-    if (llvm::is_contained(row, unreachable)) {
+    SmallVector<uint32_t> row(sites.size(), UNREACHABLE);
+    SmallVector<size_t> worklist(sites.size());
+    if (!computeDistances(0, row, worklist)) {
       return invalidTarget("Compiler target topology must be connected");
     }
   } else {
@@ -737,6 +793,19 @@ llvm::Error CompilerTarget::Storage::initialize(bool deviceConstraints) {
   }
 
   if (nativeOperationsKind == NativeOperations::Kind::Explicit) {
+    // Devices report broken placements with a fidelity of zero. An operation
+    // without any placement left must go, since an empty list means every site.
+    llvm::erase_if(operations, [](OperationCapability& operation) {
+      auto& placements = operation.siteTuples_;
+      if (placements.empty()) {
+        return operation.fidelity() == 0.;
+      }
+      llvm::erase_if(placements, [&](const SiteTuple& placement) {
+        return (placement.fidelity() ? placement.fidelity()
+                                     : operation.fidelity()) == 0.;
+      });
+      return placements.empty();
+    });
     operationSites.resize(operations.size());
     for (const auto& [index, operation] : llvm::enumerate(operations)) {
       if (!deviceConstraints && !operation.siteTuples().empty()) {
@@ -865,6 +934,24 @@ llvm::Error CompilerTarget::Storage::initialize(bool deviceConstraints) {
     }
   }
   basis = resolveSynthesisBasis();
+  // A common entangler already covers every physical link. Otherwise the
+  // union of the reported pairs can be smaller than the coupling graph.
+  if (!couplings.empty() && globalEntanglers == 0) {
+    for (const auto& operation : operations) {
+      if (!operation.arity().accepts(2)) {
+        continue;
+      }
+      if (operation.siteTuples().empty()) {
+        interactionCouplings.clear();
+        break;
+      }
+      for (const auto& pair : operation.siteTuples()) {
+        interactionCouplings.push_back(
+            std::minmax(pair.sites()[0], pair.sites()[1]));
+      }
+    }
+    sortCouplings(interactionCouplings);
+  }
   return llvm::Error::success();
 }
 
@@ -875,14 +962,28 @@ bool CompilerTarget::Storage::coversAllSites(
 
 static bool
 matchesParameters(const CompilerTarget::OperationCapability& operation,
-                  function_ref<std::optional<double>(size_t)> parameterAt) {
+                  CompilerTarget::ParameterLookup parameterAt) {
   if (operation.fixedParameters().empty() &&
       operation.parameterBounds().empty()) {
     return true;
   }
   for (size_t i = 0; i < operation.numParameters(); ++i) {
-    if (!operation.acceptsParameter(i, parameterAt ? parameterAt(i)
-                                                   : std::nullopt)) {
+    if (operation.acceptsParameter(i, std::nullopt)) {
+      continue;
+    }
+    const auto parameter = parameterAt ? parameterAt(i) : std::nullopt;
+    if (!parameter) {
+      return false;
+    }
+    if (std::holds_alternative<Value>(*parameter)) {
+      if (auto bounds = mqt::knownFloatBounds(std::get<Value>(*parameter));
+          bounds && operation.acceptsParameter(i, bounds->first) &&
+          operation.acceptsParameter(i, bounds->second)) {
+        continue;
+      }
+    }
+    if (!operation.acceptsParameter(
+            i, mqt::parameterToConstantDouble(*parameter))) {
       return false;
     }
   }
@@ -892,7 +993,7 @@ matchesParameters(const CompilerTarget::OperationCapability& operation,
 bool CompilerTarget::Storage::supportsOperation(
     StringRef operationName, size_t arity, std::optional<size_t> numParameters,
     std::optional<ArrayRef<SiteId>> orderedSites, bool variadicOnly,
-    function_ref<std::optional<double>(size_t)> parameterAt,
+    ParameterLookup parameterAt,
     function_ref<bool(const OperationCapability&)> capabilityFilter) const {
   if (nativeOperationsKind == NativeOperations::Kind::Unrestricted) {
     return !operationName.trim().empty() &&
@@ -994,16 +1095,15 @@ CompilerTarget::Storage::resolveSingleQubitBasis(
   const auto supports = [&](GateKind gate) {
     return supportsGate(gate, locus, AngleSupport::Fixed, !locus);
   };
-  const auto supportsSingleQubitOp =
-      [&](StringRef name, size_t numParameters,
-          function_ref<std::optional<double>(size_t)> parameterAt = nullptr) {
-        return supportsOperation(name, 1, numParameters, locus, false, nullptr,
-                                 [&](const auto& operation) {
-                                   return coversLocus(operation) &&
-                                          matchesParameters(operation,
-                                                            parameterAt);
-                                 });
-      };
+  const auto supportsSingleQubitOp = [&](StringRef name, size_t numParameters,
+                                         ParameterLookup parameterAt =
+                                             nullptr) {
+    return supportsOperation(name, 1, numParameters, locus, false, nullptr,
+                             [&](const auto& operation) {
+                               return coversLocus(operation) &&
+                                      matchesParameters(operation, parameterAt);
+                             });
+  };
   std::optional<SingleQubitBasis> singleQubit;
   std::optional<QuarterTurnGates> quarterTurnGates;
   bool hasHalfTurn = true;
@@ -1074,6 +1174,12 @@ CompilerTarget::Storage::resolveSingleQubitBasis(
                    })) {
     singleQubit = SingleQubitBasis::GPI;
   }
+  const bool useSXdg =
+      !singleQubit && hasZRotation && supportsSingleQubitOp("sxdg", 0);
+  if (useSXdg) {
+    singleQubit = SingleQubitBasis::ZSXX;
+    hasHalfTurn = supports(GateKind::X);
+  }
   const bool xRotationViaHadamard =
       !singleQubit && hasZRotation && supportsSingleQubitOp("h", 0);
   if (xRotationViaHadamard) {
@@ -1090,6 +1196,7 @@ CompilerTarget::Storage::resolveSingleQubitBasis(
       .hasHalfTurn = hasHalfTurn,
       .phaseRotation = phaseRotation,
       .xRotationViaHadamard = xRotationViaHadamard,
+      .useSXdg = useSXdg,
   };
 }
 
@@ -1103,7 +1210,7 @@ CompilerTarget::Storage::resolveSynthesisBasis() {
     if (supportsGate(gate, std::nullopt, angles, true)) {
       return true;
     }
-    if (sites.size() < 2 || !supportsGate(gate, std::nullopt, angles)) {
+    if (sites.size() < 2) {
       return false;
     }
     // A directed entangler suffices in either orientation of each routing edge.
@@ -1129,16 +1236,20 @@ CompilerTarget::Storage::resolveSynthesisBasis() {
   };
 
   constexpr std::array entanglerPreference{
-      GateKind::RXX, GateKind::RYY,   GateKind::RZX,
-      GateKind::RZZ, GateKind::ISWAP, GateKind::CZ,
-      GateKind::CX,  GateKind::ECR,   GateKind::SQRTISWAP,
+      GateKind::RXX,       GateKind::RYY, GateKind::RZX, GateKind::RZZ,
+      GateKind::ISWAP,     GateKind::CZ,  GateKind::CX,  GateKind::ECR,
+      GateKind::SQRTISWAP, GateKind::CP,
   };
+  SmallVector<Entangler> local;
   const auto addEntangler = [&](GateKind gate, AngleSupport angles) {
-    if (!llvm::any_of(entanglers,
-                      [gate](const auto& item) { return item.gate == gate; }) &&
-        supportsOnEveryCoupling(gate, angles)) {
-      entanglers.push_back({.gate = gate, .angles = angles});
+    // A wider domain on one link can coexist with a narrower global one.
+    if (llvm::any_of(entanglers,
+                     [gate](const auto& item) { return item.gate == gate; }) ||
+        !supportsGate(gate, std::nullopt, angles)) {
+      return;
     }
+    auto& recipes = supportsOnEveryCoupling(gate, angles) ? entanglers : local;
+    recipes.push_back({.gate = gate, .angles = angles});
   };
   // An arbitrary-angle Pauli entangler realizes each Cartan rotation directly.
   for (const auto gate :
@@ -1155,61 +1266,40 @@ CompilerTarget::Storage::resolveSynthesisBasis() {
   if (!entanglers.empty()) {
     result->entangler = entanglers.front();
   }
+  globalEntanglers = entanglers.size();
+  entanglers.append(local);
   return result;
 }
 
 llvm::Expected<CompilerTarget>
 CompilerTarget::forGateSet(NativeOperations nativeOperations) {
   return createImpl(std::nullopt, {}, Connectivity::allToAll(),
-                    std::move(nativeOperations), std::nullopt, false);
+                    std::move(nativeOperations), std::nullopt, std::nullopt,
+                    false);
 }
 
 bool CompilerTarget::hasDeviceConstraints() const noexcept {
   return !storage_->sites.empty();
 }
 
-llvm::Expected<CompilerTarget>
-CompilerTarget::create(size_t numSites, Connectivity connectivity,
-                       NativeOperations nativeOperations,
-                       std::optional<DurationUnit> durationUnit) {
+llvm::Expected<CompilerTarget> CompilerTarget::create(
+    size_t numSites, Connectivity connectivity,
+    NativeOperations nativeOperations, std::optional<DurationUnit> durationUnit,
+    std::optional<std::string> name, std::optional<double> dt) {
   auto sites = makeDenseSites(numSites);
   if (!sites) {
     return sites.takeError();
   }
-  return createImpl(std::nullopt, std::move(*sites), std::move(connectivity),
-                    std::move(nativeOperations), std::move(durationUnit));
+  return createImpl(std::move(name), std::move(*sites), std::move(connectivity),
+                    std::move(nativeOperations), std::move(durationUnit), dt);
 }
 
-llvm::Expected<CompilerTarget>
-CompilerTarget::create(std::string name, size_t numSites,
-                       Connectivity connectivity,
-                       NativeOperations nativeOperations,
-                       std::optional<DurationUnit> durationUnit) {
-  auto sites = makeDenseSites(numSites);
-  if (!sites) {
-    return sites.takeError();
-  }
-  return createImpl(std::optional<std::string>(std::move(name)),
-                    std::move(*sites), std::move(connectivity),
-                    std::move(nativeOperations), std::move(durationUnit));
-}
-
-llvm::Expected<CompilerTarget>
-CompilerTarget::create(std::vector<Site> sites, Connectivity connectivity,
-                       NativeOperations nativeOperations,
-                       std::optional<DurationUnit> durationUnit) {
-  return createImpl(std::nullopt, std::move(sites), std::move(connectivity),
-                    std::move(nativeOperations), std::move(durationUnit));
-}
-
-llvm::Expected<CompilerTarget>
-CompilerTarget::create(std::string name, std::vector<Site> sites,
-                       Connectivity connectivity,
-                       NativeOperations nativeOperations,
-                       std::optional<DurationUnit> durationUnit) {
-  return createImpl(std::optional<std::string>(std::move(name)),
-                    std::move(sites), std::move(connectivity),
-                    std::move(nativeOperations), std::move(durationUnit));
+llvm::Expected<CompilerTarget> CompilerTarget::create(
+    std::vector<Site> sites, Connectivity connectivity,
+    NativeOperations nativeOperations, std::optional<DurationUnit> durationUnit,
+    std::optional<std::string> name, std::optional<double> dt) {
+  return createImpl(std::move(name), std::move(sites), std::move(connectivity),
+                    std::move(nativeOperations), std::move(durationUnit), dt);
 }
 
 llvm::Expected<CompilerTarget>
@@ -1351,19 +1441,24 @@ CompilerTarget::create(const mqt::CompilationTargetAttr attribute) {
     }
   }
 
+  const auto period = attribute.getDt();
   return createImpl(std::move(name), std::move(sites), std::move(connectivity),
                     std::move(nativeOperations), std::move(durationUnit),
+                    period ? std::optional(period.getValueAsDouble())
+                           : std::nullopt,
                     !attribute.getGateSet());
 }
 
-llvm::Expected<CompilerTarget> CompilerTarget::createImpl(
-    std::optional<std::string> name, std::vector<Site> sites,
-    Connectivity connectivity, NativeOperations nativeOperations,
-    std::optional<DurationUnit> durationUnit, bool deviceConstraints) {
+llvm::Expected<CompilerTarget>
+CompilerTarget::createImpl(std::optional<std::string> name,
+                           std::vector<Site> sites, Connectivity connectivity,
+                           NativeOperations nativeOperations,
+                           std::optional<DurationUnit> durationUnit,
+                           std::optional<double> dt, bool deviceConstraints) {
   auto storage = std::make_shared<Storage>(
       std::move(name), std::move(sites), connectivity.kind_,
       std::move(connectivity.couplings_), nativeOperations.kind_,
-      std::move(nativeOperations.operations_), std::move(durationUnit));
+      std::move(nativeOperations.operations_), std::move(durationUnit), dt);
   if (auto error = storage->initialize(deviceConstraints)) {
     return std::move(error);
   }
@@ -1383,6 +1478,10 @@ std::optional<StringRef> CompilerTarget::name() const noexcept {
 const std::optional<CompilerTarget::DurationUnit>&
 CompilerTarget::durationUnit() const noexcept {
   return storage_->durationUnit;
+}
+
+std::optional<double> CompilerTarget::dt() const noexcept {
+  return storage_->dt;
 }
 
 size_t CompilerTarget::numSites() const noexcept {
@@ -1439,8 +1538,8 @@ std::optional<SmallVector<SiteId>> CompilerTarget::placeableSiteSubset() const {
     }
     supported->resize(numVertices);
     for (const auto& tuple : op.siteTuples()) {
-      supported->set(
-          static_cast<unsigned>(*vertexForSite(tuple.sites().front())));
+      supported->set(static_cast<unsigned>(
+          storage_->siteToVertex.at(tuple.sites().front())));
     }
   }
   if (measured && !measured->empty()) {
@@ -1507,6 +1606,14 @@ ArrayRef<CompilerTarget::Coupling> CompilerTarget::couplings() const noexcept {
   return storage_->couplings;
 }
 
+ArrayRef<CompilerTarget::Coupling>
+CompilerTarget::interactionCouplings() const noexcept {
+  if (storage_->interactionCouplings.empty()) {
+    return couplings();
+  }
+  return storage_->interactionCouplings;
+}
+
 bool CompilerTarget::areAdjacent(size_t source, size_t target) const {
   assert(source < numSites() && target < numSites() &&
          "Compiler target vertex is out of range");
@@ -1547,17 +1654,18 @@ size_t CompilerTarget::distanceBetween(size_t source, size_t target) const {
   return distanceMatrix()[(source * numSites()) + target];
 }
 
-ArrayRef<size_t> CompilerTarget::distanceMatrix() const {
+ArrayRef<uint32_t> CompilerTarget::distanceMatrix() const {
   if (connectivityKind() == Connectivity::Kind::AllToAll) {
     return {};
   }
   std::call_once(storage_->distancesOnce, [&] {
-    storage_->distances.assign(numSites() * numSites(),
-                               std::numeric_limits<size_t>::max());
-    for (size_t vertex = 0; vertex < numSites(); ++vertex) {
-      storage_->computeDistances(vertex,
-                                 MutableArrayRef<size_t>(storage_->distances)
-                                     .slice(vertex * numSites(), numSites()));
+    const auto n = numSites();
+    storage_->distances.assign(n * n, Storage::UNREACHABLE);
+    SmallVector<size_t> worklist(n);
+    MutableArrayRef<uint32_t> distances(storage_->distances);
+    for (size_t vertex = 0; vertex < n; ++vertex) {
+      storage_->computeDistances(vertex, distances.slice(vertex * n, n),
+                                 worklist);
     }
   });
   return storage_->distances;
@@ -1638,8 +1746,8 @@ CompilerTarget::OperationMatch CompilerTarget::findOperation(
 
 CompilerTarget::OperationMatch CompilerTarget::findOperation(
     StringRef name, size_t arity, size_t numParameters,
-    function_ref<std::optional<double>(size_t)> parameterAt,
-    std::optional<ArrayRef<SiteId>> sites, size_t numControls,
+    ParameterLookup parameterAt, std::optional<ArrayRef<SiteId>> sites,
+    size_t numControls,
     function_ref<bool(const OperationCapability&)> filter) const {
   const auto select = [&](StringRef spelling, bool variadicOnly) {
     return storage_->findCapability(
@@ -1711,17 +1819,16 @@ bool CompilerTarget::supportsImpl(::mlir::Operation* operation,
     return false;
   }
 
-  const auto supports =
-      [&](StringRef name, size_t arity, size_t parameters,
-          bool variadicOnly = false,
-          function_ref<std::optional<double>(size_t)> parameterAt = nullptr) {
-        return storage_->supportsOperation(
-            name, arity, parameters, sites, variadicOnly, nullptr,
-            [&](const auto& capability) {
-              return (sites || storage_->coversAllSites(capability)) &&
-                     matchesParameters(capability, parameterAt);
-            });
-      };
+  const auto supports = [&](StringRef name, size_t arity, size_t parameters,
+                            bool variadicOnly = false,
+                            ParameterLookup parameterAt = nullptr) {
+    return storage_->supportsOperation(
+        name, arity, parameters, sites, variadicOnly, nullptr,
+        [&](const auto& capability) {
+          return (sites || storage_->coversAllSites(capability)) &&
+                 matchesParameters(capability, parameterAt);
+        });
+  };
 
   if (auto unitary = dyn_cast<qco::UnitaryOpInterface>(operation)) {
     if (isa<qco::BarrierOp>(operation)) {
@@ -1737,23 +1844,21 @@ bool CompilerTarget::supportsImpl(::mlir::Operation* operation,
         return false;
       }
       const auto parameterAt = [&](size_t index) {
-        return mqt::valueToConstantDouble(body.getParameter(index));
+        return body.getParameter(index);
       };
-      if (controlled.getNumControls() == 1 && controlled.getNumTargets() == 1 &&
-          nativeOperationsKind() == NativeOperations::Kind::Explicit &&
+      if (nativeOperationsKind() == NativeOperations::Kind::Explicit &&
           isStandardGate(body)) {
-        return findOperation(body.getBaseSymbol(), 2, body.getNumParams(),
-                             parameterAt, sites, 1)
+        return findOperation(body.getBaseSymbol(), controlled.getNumQubits(),
+                             body.getNumParams(), parameterAt, sites,
+                             controlled.getNumControls())
                    .capability != nullptr;
       }
       return supports(body.getBaseSymbol(), controlled.getNumQubits(),
                       body.getNumParams(), /*variadicOnly=*/true, parameterAt);
     }
     return supports(unitary.getBaseSymbol(), unitary.getNumQubits(),
-                    unitary.getNumParams(), false, [&](size_t index) {
-                      return mqt::valueToConstantDouble(
-                          unitary.getParameter(index));
-                    });
+                    unitary.getNumParams(), false,
+                    [&](size_t index) { return unitary.getParameter(index); });
   }
   if (isa<qco::DelayOp>(operation)) {
     return supports("delay", 1, 1);
@@ -1771,6 +1876,11 @@ bool CompilerTarget::supports(GateKind gate) const {
   return llvm::is_contained(storage_->supportedGates, gate);
 }
 
+bool CompilerTarget::supportsUnrestricted(GateKind gate) const {
+  return storage_->supportsGate(gate, std::nullopt, AngleSupport::Unrestricted,
+                                /*requireAllSites=*/true);
+}
+
 bool CompilerTarget::supports(GateKind gate, ArrayRef<SiteId> sites) const {
   return storage_->supportsGate(gate, sites);
 }
@@ -1785,10 +1895,6 @@ bool CompilerTarget::supports(Entangler entangler,
   return storage_->supportsGate(entangler.gate, sites, entangler.angles);
 }
 
-ArrayRef<GateKind> CompilerTarget::supportedGates() const noexcept {
-  return storage_->supportedGates;
-}
-
 const std::optional<CompilerTarget::SynthesisBasis>&
 CompilerTarget::synthesisBasis() const noexcept {
   return storage_->basis;
@@ -1796,6 +1902,22 @@ CompilerTarget::synthesisBasis() const noexcept {
 
 bool CompilerTarget::hasUniformOperationSupport() const noexcept {
   return storage_->allSiteCoverage.all();
+}
+
+bool CompilerTarget::hasUniformRoutingCosts() const noexcept {
+  if (hasUniformOperationSupport()) {
+    return true;
+  }
+  // Synthesis can reverse a CZ at no cost. Keep checking ordered placements
+  // for every other capability, including optional gates on selected edges.
+  return llvm::is_contained(synthesisEntanglers(),
+                            Entangler{.gate = GateKind::CZ}) &&
+         llvm::all_of(operations(), [&](const auto& op) {
+           return storage_->coversAllSites(op) ||
+                  (op.canonicalName() == "cz" &&
+                   op.arity() == OperationCapability::Arity::fixed(2) &&
+                   op.numParameters() == 0);
+         });
 }
 
 bool CompilerTarget::supportsIndexedSynthesis() const noexcept {
@@ -1821,28 +1943,28 @@ bool CompilerTarget::supportsIndexedSynthesis() const noexcept {
 
 ArrayRef<CompilerTarget::Entangler>
 CompilerTarget::synthesisEntanglers() const noexcept {
+  return entanglerCandidates().take_front(storage_->globalEntanglers);
+}
+
+ArrayRef<CompilerTarget::Entangler>
+CompilerTarget::entanglerCandidates() const noexcept {
   return storage_->entanglers;
 }
 
 mqt::CompilationTargetAttr
-CompilerTarget::materialize(MLIRContext& context) const {
+CompilerTarget::buildAttribute(MLIRContext& context) const {
   Builder builder(&context);
 
-  StringAttr nameAttr;
-  if (const auto targetName = name()) {
-    nameAttr = builder.getStringAttr(*targetName);
-  }
-
-  SmallVector<mqt::SiteAttr> siteAttrs;
-  siteAttrs.reserve(sites().size());
-  for (const auto& site : sites()) {
-    StringAttr siteNameAttr;
-    if (const auto siteName = site.name()) {
-      siteNameAttr = builder.getStringAttr(*siteName);
-    }
-    siteAttrs.emplace_back(mqt::SiteAttr::get(&context, site.id(), siteNameAttr,
-                                              site.t1(), site.t2()));
-  }
+  const auto stringAttr = [&](std::optional<StringRef> value) {
+    return value ? builder.getStringAttr(*value) : StringAttr{};
+  };
+  const auto floatAttr = [&](std::optional<double> value) {
+    return value ? builder.getF64FloatAttr(*value) : FloatAttr{};
+  };
+  const auto siteAttrs = llvm::map_to_vector(sites(), [&](const Site& site) {
+    return mqt::SiteAttr::get(&context, site.id(), stringAttr(site.name()),
+                              site.t1(), site.t2());
+  });
 
   mqt::DurationUnitAttr durationUnitAttr;
   if (const auto& unit = durationUnit()) {
@@ -1851,31 +1973,21 @@ CompilerTarget::materialize(MLIRContext& context) const {
         builder.getF64FloatAttr(unit->scaleFactor()));
   }
 
-  SmallVector<mqt::CouplingAttr> couplingAttrs;
-  couplingAttrs.reserve(couplings().size());
-  for (const auto& [source, target] : couplings()) {
-    couplingAttrs.emplace_back(
-        mqt::CouplingAttr::get(&context, source, target));
-  }
+  const auto couplingAttrs =
+      llvm::map_to_vector(couplings(), [&](const Coupling& edge) {
+        return mqt::CouplingAttr::get(&context, edge.first, edge.second);
+      });
 
   SmallVector<mqt::NativeOperationAttr> operationAttrs;
   operationAttrs.reserve(operations().size());
   for (const auto& operation : operations()) {
-    SmallVector<mqt::SiteTupleAttr> siteTupleAttrs;
-    siteTupleAttrs.reserve(operation.siteTuples().size());
-    for (const auto& siteTuple : operation.siteTuples()) {
-      FloatAttr fidelityAttr;
-      if (const auto fidelity = siteTuple.fidelity()) {
-        fidelityAttr = builder.getF64FloatAttr(*fidelity);
-      }
-      siteTupleAttrs.emplace_back(mqt::SiteTupleAttr::get(
-          &context, siteTuple.sites(), siteTuple.duration(), fidelityAttr));
-    }
+    const auto siteTupleAttrs = llvm::map_to_vector(
+        operation.siteTuples(), [&](const SiteTuple& tuple) {
+          return mqt::SiteTupleAttr::get(&context, tuple.sites(),
+                                         tuple.duration(),
+                                         floatAttr(tuple.fidelity()));
+        });
 
-    FloatAttr fidelityAttr;
-    if (const auto fidelity = operation.fidelity()) {
-      fidelityAttr = builder.getF64FloatAttr(*fidelity);
-    }
     const auto arityKind =
         operation.arity().kind() == OperationCapability::Arity::Kind::Fixed
             ? mqt::OperationArityKind::Fixed
@@ -1905,7 +2017,7 @@ CompilerTarget::materialize(MLIRContext& context) const {
     operationAttrs.emplace_back(mqt::NativeOperationAttr::get(
         &context, builder.getStringAttr(operation.name()), arityAttr,
         operation.numParameters(), siteTupleAttrs, operation.duration(),
-        fidelityAttr, fixedParameters,
+        floatAttr(operation.fidelity()), fixedParameters,
         operation.canonicalName() != canonicalOperationName(operation.name())
             ? builder.getStringAttr(operation.canonicalName())
             : StringAttr{},
@@ -1920,9 +2032,10 @@ CompilerTarget::materialize(MLIRContext& context) const {
           ? mqt::NativeOperationsKind::Unrestricted
           : mqt::NativeOperationsKind::Explicit;
   return mqt::CompilationTargetAttr::get(
-      &context, nameAttr, siteAttrs, durationUnitAttr, connectivity,
+      &context, stringAttr(name()), siteAttrs, durationUnitAttr, connectivity,
       couplingAttrs, nativeOperations, operationAttrs,
-      hasDeviceConstraints() ? UnitAttr{} : builder.getUnitAttr());
+      hasDeviceConstraints() ? UnitAttr{} : builder.getUnitAttr(),
+      floatAttr(dt()));
 }
 
 } // namespace mlir

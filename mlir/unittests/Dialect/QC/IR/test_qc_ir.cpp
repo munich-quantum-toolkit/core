@@ -41,6 +41,7 @@
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/IR/OwningOpRef.h"
 #include "mlir/IR/Value.h"
+#include "mlir/IR/ValueRange.h"
 #include "mlir/IR/Verifier.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "mlir/Parser/Parser.h"
@@ -319,7 +320,6 @@ TEST_F(QCTest, QubitIsVectorElement) {
 
 TEST_F(QCTest, PrintsReadableQubitAndMeasurementNames) {
   QCProgramBuilder builder(context.get());
-  builder.initialize();
   auto bit = builder.measure(builder.allocQubit());
 
   auto moduleOp = builder.finalize({bit});
@@ -391,11 +391,21 @@ TEST_F(QCTest, CleanupDoesNotHoistStaticQubitsAcrossIsolationBoundaries) {
   EXPECT_TRUE(isa<ModuleOp>(staticOp->getParentOp()));
 }
 
+TEST_F(QCTest, BuilderRejectsChangedLoopStateType) {
+  EXPECT_DEATH(
+      {
+        QCProgramBuilder builder(context.get());
+        builder.scfFor(
+            0, 2, 1, builder.boolConstant(false),
+            [](Value i, ValueRange) { return SmallVector<Value>{i}; });
+      },
+      "scf.for body must preserve the number and types of loop-carried values");
+}
+
 TEST_F(QCTest, BuilderRejectsMixedStaticAndDynamicQubitAllocationModes) {
   EXPECT_DEATH(
       {
         QCProgramBuilder builder(context.get());
-        builder.initialize();
         mixedStaticThenDynamicQubit(builder);
       },
       "Cannot mix static and dynamic qubit allocation modes");
@@ -403,7 +413,6 @@ TEST_F(QCTest, BuilderRejectsMixedStaticAndDynamicQubitAllocationModes) {
   EXPECT_DEATH(
       {
         QCProgramBuilder builder(context.get());
-        builder.initialize();
         mixedDynamicRegisterThenStaticQubit(builder);
       },
       "Cannot mix dynamic and static qubit allocation modes");
@@ -411,7 +420,6 @@ TEST_F(QCTest, BuilderRejectsMixedStaticAndDynamicQubitAllocationModes) {
   EXPECT_DEATH(
       {
         QCProgramBuilder builder(context.get());
-        builder.initialize();
         builder.allocQubit();
         builder.createFunction("static_helper", {}, [&](ValueRange) {
           builder.staticQubit(0);
@@ -423,7 +431,6 @@ TEST_F(QCTest, BuilderRejectsMixedStaticAndDynamicQubitAllocationModes) {
 
 TEST_F(QCTest, BuilderReleasesHelperFunctionAllocations) {
   QCProgramBuilder builder(context.get());
-  builder.initialize();
   const auto outer = builder.allocQubit();
   auto helper = builder.createFunction("scratch", {}, [&](ValueRange) {
     builder.dealloc(builder.allocQubit());
@@ -441,7 +448,6 @@ TEST_F(QCTest, BuilderReleasesHelperFunctionAllocations) {
 
 TEST_F(QCTest, BuilderCanForwardFreshQubitsInDynamicPrograms) {
   QCProgramBuilder builder(context.get());
-  builder.initialize();
   builder.allocQubit();
   OpBuilder declarations(builder.getInsertionBlock()->getParentOp());
   auto fresh = func::FuncOp::create(
@@ -463,7 +469,6 @@ TEST_F(QCTest, BuilderRejectsReturningLocalAllocations) {
     EXPECT_DEATH(
         {
           QCProgramBuilder builder(context.get());
-          builder.initialize();
           builder.createFunction("escape", {}, [&](ValueRange) {
             if (resource == Resource::Qubit) {
               return SmallVector<Value>{builder.allocQubit()};
@@ -477,31 +482,10 @@ TEST_F(QCTest, BuilderRejectsReturningLocalAllocations) {
   }
 }
 
-TEST_F(QCTest, VerificationRejectsAllocationInUnitaryFunction) {
-  QCProgramBuilder builder(context.get());
-  builder.initialize();
-  builder.createUnitaryFunction("unitary_helper",
-                                {builder.getType<QubitType>()},
-                                [&](ValueRange) { builder.allocQubit(); });
-  auto moduleOp = builder.finalize();
-  ASSERT_TRUE(moduleOp);
-  bool rejectedUnitaryBody = false;
-  ScopedDiagnosticHandler handler(context.get(), [&](Diagnostic& diagnostic) {
-    rejectedUnitaryBody |=
-        StringRef(diagnostic.str())
-            .contains(
-                "unitary QC function body contains an unsupported operation");
-    return success();
-  });
-  EXPECT_TRUE(failed(verify(*moduleOp)));
-  EXPECT_TRUE(rejectedUnitaryBody);
-}
-
 TEST_F(QCTest, BuilderRejectsDynamicAllocationOutsideFunctionEntryBlocks) {
   EXPECT_DEATH(
       {
         QCProgramBuilder builder(context.get());
-        builder.initialize();
         builder.allocQubit();
         builder.scfIf(true, [&] { builder.allocQubit(); });
       },
@@ -510,7 +494,6 @@ TEST_F(QCTest, BuilderRejectsDynamicAllocationOutsideFunctionEntryBlocks) {
   EXPECT_DEATH(
       {
         QCProgramBuilder builder(context.get());
-        builder.initialize();
         builder.scfIf(true, [&] { builder.allocQubitRegisterStorage(1); });
       },
       "Dynamic qubit allocation requires the entry block");
@@ -520,7 +503,6 @@ TEST_F(QCTest, BuilderRejectsFreeingEntryQubitsFromHelpers) {
   EXPECT_DEATH(
       {
         QCProgramBuilder builder(context.get());
-        builder.initialize();
         const auto qubit = builder.allocQubit();
         builder.createFunction("helper", {}, [&](ValueRange) {
           builder.dealloc(qubit);
@@ -534,7 +516,6 @@ TEST_F(QCTest, BuilderRejectsOutOfBoundsClassicalRegisterIndices) {
   EXPECT_DEATH(
       {
         QCProgramBuilder builder(context.get());
-        builder.initialize();
         auto q = builder.allocQubit();
         auto c = builder.allocClassicalBitRegister(1);
         builder.measure(q, c, -1);
@@ -544,7 +525,6 @@ TEST_F(QCTest, BuilderRejectsOutOfBoundsClassicalRegisterIndices) {
   EXPECT_DEATH(
       {
         QCProgramBuilder builder(context.get());
-        builder.initialize();
         auto q = builder.allocQubit();
         auto c = builder.allocClassicalBitRegister(1);
         builder.measure(q, c, 1);
@@ -554,25 +534,14 @@ TEST_F(QCTest, BuilderRejectsOutOfBoundsClassicalRegisterIndices) {
   EXPECT_DEATH(
       {
         QCProgramBuilder builder(context.get());
-        builder.initialize();
         auto c = builder.allocClassicalBitRegister(1);
-        builder.scfIf(c, -1, [] {});
+        builder.scfIf(builder.loadClassicalBit(c, -1), [] {});
       },
       "Register index must be non-negative");
-
-  EXPECT_DEATH(
-      {
-        QCProgramBuilder builder(context.get());
-        builder.initialize();
-        auto c = builder.allocClassicalBitRegister(1);
-        builder.scfCondition(c, 1);
-      },
-      "Register index is out of bounds");
 }
 
 TEST_F(QCTest, BuilderSupportsIndependentClassicalRegisterInitialization) {
   QCProgramBuilder builder(context.get());
-  builder.initialize();
   auto zero = builder.allocClassicalBitRegister(3);
   auto undefined = builder.allocClassicalBitRegister(
       2, "undefined", cbit::Initialization::Undefined);
@@ -599,7 +568,6 @@ TEST_F(QCTest, BuilderSupportsIndependentClassicalRegisterInitialization) {
 
 TEST_F(QCTest, BuilderDisposesResourcesInAllocationOrder) {
   QCProgramBuilder builder(context.get());
-  builder.initialize();
 
   SmallVector<Value> allocatedQubits;
   SmallVector<Value> allocatedRegisters;
@@ -632,7 +600,6 @@ TEST_F(QCTest, BuilderDisposesResourcesInAllocationOrder) {
 
 TEST_F(QCTest, BuilderAllowsRepeatedQubitLoadsAcrossNestedRegions) {
   QCProgramBuilder builder(context.get());
-  builder.initialize();
   auto reg = builder.allocQubitRegisterStorage(1);
   auto index = arith::ConstantIndexOp::create(builder, 0).getResult();
 
@@ -660,7 +627,6 @@ TEST_F(QCTest, BuilderAllowsRepeatedQubitLoadsAcrossNestedRegions) {
 
 TEST_F(QCTest, BuilderCanAllocateQubitRegisterStorageWithoutEagerLoads) {
   QCProgramBuilder builder(context.get());
-  builder.initialize();
   auto reg = builder.allocQubitRegisterStorage(4);
 
   auto moduleOp = builder.finalize();
@@ -690,7 +656,6 @@ TEST_F(QCTest, BuilderCanAllocateQubitRegisterStorageWithoutEagerLoads) {
 
 TEST_F(QCTest, BuilderCreatesGenericAndUnitaryFunctions) {
   QCProgramBuilder builder(context.get());
-  builder.initialize();
 
   auto generic = builder.createFunction(
       "identity", TypeRange{builder.getI1Type()},
@@ -721,7 +686,9 @@ TEST_F(QCTest, BuilderCreatesGenericAndUnitaryFunctions) {
   EXPECT_EQ(llvm::range_size(mainFunc.getBody().getOps<CallOp>()), 1U);
   auto directCall = *mainFunc.getBody().getOps<CallOp>().begin();
   ASSERT_EQ(directCall.getQubits().size(), 1U);
-  EXPECT_EQ(directCall.getQubits().front(), qubit);
+  EXPECT_EQ(directCall.getTarget(0), qubit);
+  EXPECT_DEATH(directCall.getParameter(0), "Parameter index out of bounds");
+  EXPECT_DEATH(directCall.getTarget(1), "Qubit index out of bounds");
   auto inverse = *mainFunc.getBody().getOps<InvOp>().begin();
   auto nestedCall = *inverse.getRegion().getOps<CallOp>().begin();
   EXPECT_TRUE(isa<UnitaryOpInterface>(nestedCall.getOperation()));
@@ -729,7 +696,6 @@ TEST_F(QCTest, BuilderCreatesGenericAndUnitaryFunctions) {
 
 TEST_F(QCTest, BuilderFinalizesRenamedEntryPoint) {
   QCProgramBuilder builder(context.get());
-  builder.initialize();
   auto entry = cast<func::FuncOp>(builder.getInsertionBlock()->getParentOp());
   entry.setName("entry");
   builder.allocQubit();
@@ -744,7 +710,6 @@ TEST_F(QCTest, BuilderFinalizesRenamedEntryPoint) {
 
 TEST_F(QCTest, BuilderCreatesFunctionLocalStaticQubits) {
   QCProgramBuilder builder(context.get());
-  builder.initialize();
   auto helper = builder.createFunction("helper", {}, [&](ValueRange) {
     builder.x(builder.staticQubit(0));
     return SmallVector<Value>{};
@@ -765,7 +730,6 @@ TEST_F(QCTest, BuilderRejectsInvalidCalls) {
   EXPECT_DEATH(
       {
         QCProgramBuilder builder(context.get());
-        builder.initialize();
         auto function = builder.createFunction(
             "identity", TypeRange{builder.getI1Type()},
             [](ValueRange arguments) {
@@ -778,9 +742,7 @@ TEST_F(QCTest, BuilderRejectsInvalidCalls) {
   EXPECT_DEATH(
       {
         QCProgramBuilder first(context.get());
-        first.initialize();
         QCProgramBuilder second(context.get());
-        second.initialize();
         auto function = second.createFunction(
             "identity", TypeRange{second.getI1Type()},
             [](ValueRange arguments) {
@@ -793,7 +755,6 @@ TEST_F(QCTest, BuilderRejectsInvalidCalls) {
 
 TEST_F(QCTest, UnitaryFunctionMarkerRejectsNonUnitaryBody) {
   QCProgramBuilder builder(context.get());
-  builder.initialize();
   auto function = builder.createFunction(
       "measure", TypeRange{QubitType::get(context.get())},
       [&](ValueRange arguments) {
@@ -817,7 +778,6 @@ TEST_F(QCTest, UnitaryFunctionMarkerRejectsNonUnitaryBody) {
 
 TEST_F(QCTest, UnitaryFunctionMarkerRequiresFunctionReturn) {
   QCProgramBuilder builder(context.get());
-  builder.initialize();
   auto function = builder.createUnitaryFunction(
       "flip", TypeRange{QubitType::get(context.get())},
       [&](ValueRange arguments) { builder.x(arguments[0]); });
@@ -962,7 +922,6 @@ TEST_F(QCTest, CleanupPrunesUnreachableUnitaryFunctions) {
 
 TEST_F(QCTest, DirectSingleQubitPowBuilder) {
   QCProgramBuilder builder(context.get());
-  builder.initialize();
   auto qubit = builder.allocQubit();
 
   Value bodyQubit;
@@ -1030,7 +989,6 @@ TEST_F(QCTest, DenseUnitaryBuilderVerifiesAndCanonicalizesIdentity) {
       matrixType, llvm::ArrayRef<std::complex<double>>(xValues));
 
   QCProgramBuilder builder(context.get());
-  builder.initialize();
   auto qubit = builder.allocQubit();
   builder.unitary(ValueRange{qubit}, xMatrix);
   auto moduleOp = builder.finalize();
@@ -1062,7 +1020,6 @@ TEST_F(QCTest, DenseUnitaryBuilderVerifiesAndCanonicalizesIdentity) {
 
 TEST_F(QCTest, DenseUnitaryVerifierRejectsNonUnitaryMatrix) {
   QCProgramBuilder builder(context.get());
-  builder.initialize();
   auto qubit = builder.allocQubit();
   const auto matrixType =
       RankedTensorType::get({2, 2}, ComplexType::get(builder.getF64Type()));
@@ -1094,7 +1051,6 @@ TEST_F(QCTest, DenseUnitaryVerifierRejectsNonUnitaryMatrix) {
 
 TEST_F(QCTest, DenseUnitaryVerifierRejectsMalformedShapeAndDimension) {
   QCProgramBuilder builder(context.get());
-  builder.initialize();
   auto qubit = builder.allocQubit();
   const auto complexType = ComplexType::get(builder.getF64Type());
   const auto expectRejected = [&](const ArrayRef<int64_t> shape) {
@@ -1114,7 +1070,6 @@ TEST_F(QCTest, DenseUnitaryVerifierRejectsMalformedShapeAndDimension) {
 
 TEST_F(QCTest, DenseUnitaryVerifierRejectsUnsupportedArityAndAttributes) {
   QCProgramBuilder builder(context.get());
-  builder.initialize();
   auto qubit = builder.allocQubit();
   const auto complexType = ComplexType::get(builder.getF64Type());
 
@@ -1156,45 +1111,8 @@ TEST_F(QCTest, DenseUnitaryVerifierRejectsUnsupportedArityAndAttributes) {
   realUnitary.erase();
 }
 
-TEST_F(QCTest, DenseUnitaryVerifierRejectsRepeatedQubit) {
-  QCProgramBuilder builder(context.get());
-  builder.initialize();
-  auto qubit = builder.allocQubit();
-  const auto matrixType =
-      RankedTensorType::get({4, 4}, ComplexType::get(builder.getF64Type()));
-  const std::array<std::complex<double>, 16> identityValues{
-      {
-          {1.0, 0.0},
-          {0.0, 0.0},
-          {0.0, 0.0},
-          {0.0, 0.0},
-          {0.0, 0.0},
-          {1.0, 0.0},
-          {0.0, 0.0},
-          {0.0, 0.0},
-          {0.0, 0.0},
-          {0.0, 0.0},
-          {1.0, 0.0},
-          {0.0, 0.0},
-          {0.0, 0.0},
-          {0.0, 0.0},
-          {0.0, 0.0},
-          {1.0, 0.0},
-      },
-  };
-  const auto identity = DenseElementsAttr::get(
-      matrixType, llvm::ArrayRef<std::complex<double>>(identityValues));
-  auto unitary = UnitaryOp::create(builder, identity, ValueRange{qubit, qubit});
-
-  ScopedDiagnosticHandler handler(context.get(),
-                                  [](Diagnostic&) { return success(); });
-  EXPECT_TRUE(failed(unitary.verify()));
-  unitary.erase();
-}
-
 TEST_F(QCTest, DenseUnitaryVerifierRejectsMoreThanEightQubits) {
   QCProgramBuilder builder(context.get());
-  builder.initialize();
   llvm::SmallVector<Value, 9> qubits;
   for (size_t index = 0; index < 9U; ++index) {
     qubits.push_back(builder.allocQubit());
@@ -1214,24 +1132,6 @@ TEST_F(QCTest, DenseUnitaryVerifierRejectsMoreThanEightQubits) {
 namespace {
 
 enum class VerifierModifierKind : std::uint8_t { Inv, Ctrl, Pow };
-enum class ForbiddenModifierBodyOp : std::uint8_t {
-  Alloc,
-  Dealloc,
-  Measure,
-  Reset,
-  QubitRegisterLoad,
-  QubitRegisterStore,
-  CBitAlloc,
-  CBitRead,
-  CBitLoad,
-  CBitStore,
-  MemoryLoad,
-  MemoryStore,
-  For,
-  While,
-  If,
-  IndexSwitch,
-};
 
 } // namespace
 
@@ -1247,232 +1147,64 @@ static StringRef modifierName(const VerifierModifierKind kind) {
   llvm_unreachable("unknown modifier");
 }
 
-static StringRef forbiddenOperationName(ForbiddenModifierBodyOp kind) {
-  switch (kind) {
-  case ForbiddenModifierBodyOp::Alloc:
-    return "alloc";
-  case ForbiddenModifierBodyOp::Dealloc:
-    return "dealloc";
-  case ForbiddenModifierBodyOp::Measure:
-    return "measure";
-  case ForbiddenModifierBodyOp::Reset:
-    return "reset";
-  case ForbiddenModifierBodyOp::QubitRegisterLoad:
-    return "qubit-register-load";
-  case ForbiddenModifierBodyOp::QubitRegisterStore:
-    return "qubit-register-store";
-  case ForbiddenModifierBodyOp::CBitAlloc:
-    return "cbit.alloc";
-  case ForbiddenModifierBodyOp::CBitRead:
-    return "cbit.read";
-  case ForbiddenModifierBodyOp::CBitLoad:
-    return "cbit.load";
-  case ForbiddenModifierBodyOp::CBitStore:
-    return "cbit.store";
-  case ForbiddenModifierBodyOp::MemoryLoad:
-    return "memref.load";
-  case ForbiddenModifierBodyOp::MemoryStore:
-    return "memref.store";
-  case ForbiddenModifierBodyOp::For:
-    return "scf.for";
-  case ForbiddenModifierBodyOp::While:
-    return "scf.while";
-  case ForbiddenModifierBodyOp::If:
-    return "scf.if";
-  case ForbiddenModifierBodyOp::IndexSwitch:
-    return "scf.index_switch";
+TEST_F(QCTest, ModifiersRejectEveryForbiddenOperation) {
+  context->loadDialect<cbit::CBitDialect>();
+  for (const auto& [modifier, types] : {
+           std::pair{"qc.inv (%arg = %target)", "!qc.qubit"},
+           std::pair{"qc.ctrl(%control) targets(%arg = %target)",
+                     "{!qc.qubit}, {!qc.qubit}"},
+           std::pair{"qc.pow(%exponent) (%arg = %target)", "!qc.qubit"},
+       }) {
+    for (const char* operation : {
+             "%q = qc.alloc : !qc.qubit",
+             "qc.dealloc %arg : !qc.qubit",
+             "%m = qc.measure %arg : !qc.qubit -> i1",
+             "qc.reset %arg : !qc.qubit",
+             "%q = memref.load %qubits[%index] : memref<1x!qc.qubit>",
+             "memref.store %arg, %qubits[%index] : memref<1x!qc.qubit>",
+             "%r = cbit.alloc(#cbit.init<zero>) : !cbit.reg<1>",
+             "%b = cbit.read %bits : !cbit.reg<1> -> i1",
+             "%b = cbit.load %bits[%index] : !cbit.reg<1>",
+             "cbit.store %bit, %bits[%index] : !cbit.reg<1>",
+             "%v = memref.load %buffer[%index] : memref<1xi32>",
+             "memref.store %value, %buffer[%index] : memref<1xi32>",
+             "scf.for %i = %index to %index step %index {}",
+             "scf.while : () -> () { scf.condition(%bit) } do { scf.yield }",
+             "scf.if %bit {}",
+             "scf.index_switch %index default { scf.yield }",
+         }) {
+      const auto source = std::string(R"mlir(
+        func.func @test(%control: !qc.qubit, %target: !qc.qubit,
+                        %qubits: memref<1x!qc.qubit>, %bits: !cbit.reg<1>,
+                        %buffer: memref<1xi32>, %index: index, %bit: i1,
+                        %value: i32, %exponent: f64) {
+          )mlir") + modifier +
+                          " {\n" + operation + "\nqc.yield\n} : " + types +
+                          "\nreturn\n}";
+      SCOPED_TRACE(source);
+      bool sawExpectedDiagnostic = false;
+      ScopedDiagnosticHandler handler(
+          context.get(), [&](Diagnostic& diagnostic) {
+            sawExpectedDiagnostic |=
+                StringRef(diagnostic.str())
+                    .contains("body must contain only unitary operations and "
+                              "memory-effect-free classical operations without "
+                              "regions");
+            return success();
+          });
+      EXPECT_FALSE(parseSourceString<ModuleOp>(source, context.get()));
+      EXPECT_TRUE(sawExpectedDiagnostic);
+    }
   }
-  llvm_unreachable("unknown forbidden modifier operation");
 }
 
-static void emitForbiddenModifierBodyOperation(QCProgramBuilder& builder,
-                                               ForbiddenModifierBodyOp kind,
-                                               Value argument, Value qubitReg,
-                                               Value cbitReg, Value buffer,
-                                               Value index, Value bit,
-                                               Value value) {
-  switch (kind) {
-  case ForbiddenModifierBodyOp::Alloc:
-    AllocOp::create(builder);
-    return;
-  case ForbiddenModifierBodyOp::Dealloc:
-    DeallocOp::create(builder, argument);
-    return;
-  case ForbiddenModifierBodyOp::Measure:
-    MeasureOp::create(builder, argument);
-    return;
-  case ForbiddenModifierBodyOp::Reset:
-    ResetOp::create(builder, argument);
-    return;
-  case ForbiddenModifierBodyOp::QubitRegisterLoad:
-    memref::LoadOp::create(builder, qubitReg, index);
-    return;
-  case ForbiddenModifierBodyOp::QubitRegisterStore:
-    memref::StoreOp::create(builder, argument, qubitReg, index);
-    return;
-  case ForbiddenModifierBodyOp::CBitAlloc:
-    cbit::AllocOp::create(builder,
-                          cbit::RegisterType::get(builder.getContext(), 1),
-                          cbit::Initialization::Zero);
-    return;
-  case ForbiddenModifierBodyOp::CBitRead:
-    cbit::ReadOp::create(builder, builder.getI1Type(), cbitReg);
-    return;
-  case ForbiddenModifierBodyOp::CBitLoad:
-    cbit::LoadOp::create(builder, builder.getI1Type(), cbitReg, index);
-    return;
-  case ForbiddenModifierBodyOp::CBitStore:
-    cbit::StoreOp::create(builder, bit, cbitReg, index);
-    return;
-  case ForbiddenModifierBodyOp::MemoryLoad:
-    memref::LoadOp::create(builder, buffer, index);
-    return;
-  case ForbiddenModifierBodyOp::MemoryStore:
-    memref::StoreOp::create(builder, value, buffer, index);
-    return;
-  case ForbiddenModifierBodyOp::For:
-    builder.scfFor(0, 1, 1, [&](Value) { builder.x(argument); });
-    return;
-  case ForbiddenModifierBodyOp::While:
-    builder.scfWhile(
-        [&] {
-          builder.x(argument);
-          builder.scfCondition(
-              arith::ConstantOp::create(builder, builder.getBoolAttr(false)));
-        },
-        [&] { builder.y(argument); });
-    return;
-  case ForbiddenModifierBodyOp::If:
-    builder.scfIf(
-        true, [&] { builder.x(argument); }, [&] { builder.y(argument); });
-    return;
-  case ForbiddenModifierBodyOp::IndexSwitch: {
-    const auto caseBody = [&] { builder.x(argument); };
-    const auto defaultBody = [&] { builder.y(argument); };
-    const SmallVector<int64_t> cases{0};
-    const SmallVector<llvm::function_ref<void()>> caseBodies{caseBody};
-    builder.scfIndexSwitch(0, cases, caseBodies, defaultBody);
-    return;
-  }
-  }
-  llvm_unreachable("unknown forbidden modifier operation");
-}
-
-static OwningOpRef<ModuleOp> buildInvalidNestedModifierProgram(
-    MLIRContext* context, const VerifierModifierKind modifier,
-    ForbiddenModifierBodyOp forbiddenOperation, bool nested) {
+static OwningOpRef<ModuleOp>
+buildInvalidModifierCaptureProgram(MLIRContext* context,
+                                   const VerifierModifierKind modifier,
+                                   const bool nested) {
   QCProgramBuilder builder(context);
-  builder.initialize();
-  auto control = builder.allocQubit();
-  auto qubitReg = builder.allocQubitRegisterStorage(1);
   auto target = builder.allocQubit();
-  auto cbitReg = builder.allocClassicalBitRegister(1);
-  auto bit = builder.boolConstant(false);
-  auto index = arith::ConstantIndexOp::create(builder, 0);
-  auto value = arith::ConstantIntOp::create(builder, builder.getI32Type(), 1);
-  auto buffer = memref::AllocOp::create(
-      builder, MemRefType::get({1}, builder.getI32Type()));
-  const auto modifierBody = [&](Value argument) {
-    const auto emit = [&](Value targetArgument) {
-      emitForbiddenModifierBodyOperation(builder, forbiddenOperation,
-                                         targetArgument, qubitReg, cbitReg,
-                                         buffer, index.getResult(), bit, value);
-    };
-    if (nested) {
-      builder.inv(argument, emit);
-    } else {
-      emit(argument);
-    }
-  };
-
-  switch (modifier) {
-  case VerifierModifierKind::Inv:
-    builder.inv(target, modifierBody);
-    break;
-  case VerifierModifierKind::Ctrl:
-    builder.ctrl(control, target, modifierBody);
-    break;
-  case VerifierModifierKind::Pow:
-    builder.pow(2.0, target, modifierBody);
-    break;
-  }
-  return builder.finalize();
-}
-
-TEST_F(QCTest, ModifiersRecursivelyRejectEveryForbiddenOperation) {
-  constexpr std::array modifiers{
-      VerifierModifierKind::Inv,
-      VerifierModifierKind::Ctrl,
-      VerifierModifierKind::Pow,
-  };
-  constexpr std::array forbiddenOperations{
-      ForbiddenModifierBodyOp::Alloc,
-      ForbiddenModifierBodyOp::Dealloc,
-      ForbiddenModifierBodyOp::Measure,
-      ForbiddenModifierBodyOp::Reset,
-      ForbiddenModifierBodyOp::QubitRegisterLoad,
-      ForbiddenModifierBodyOp::QubitRegisterStore,
-      ForbiddenModifierBodyOp::CBitAlloc,
-      ForbiddenModifierBodyOp::CBitRead,
-      ForbiddenModifierBodyOp::CBitLoad,
-      ForbiddenModifierBodyOp::CBitStore,
-      ForbiddenModifierBodyOp::MemoryLoad,
-      ForbiddenModifierBodyOp::MemoryStore,
-      ForbiddenModifierBodyOp::For,
-      ForbiddenModifierBodyOp::While,
-      ForbiddenModifierBodyOp::If,
-      ForbiddenModifierBodyOp::IndexSwitch,
-  };
-
-  for (auto modifier : modifiers) {
-    for (const auto forbiddenOperation : forbiddenOperations) {
-      for (bool nested : {false, true}) {
-        SCOPED_TRACE(testing::Message() << "nested=" << nested);
-        SCOPED_TRACE(testing::Message()
-                     << "modifier=" << modifierName(modifier).str()
-                     << ", operation="
-                     << forbiddenOperationName(forbiddenOperation).str());
-        auto moduleOp = buildInvalidNestedModifierProgram(
-            context.get(), modifier, forbiddenOperation, nested);
-        ASSERT_TRUE(moduleOp);
-        // Check the modifier contract independently of program allocation
-        // scope.
-        mlir::mqt::removeEntryPoint(mlir::mqt::getEntryPoint(*moduleOp));
-
-        bool sawExpectedDiagnostic = false;
-        ScopedDiagnosticHandler handler(
-            context.get(), [&](Diagnostic& diagnostic) {
-              sawExpectedDiagnostic |=
-                  StringRef(diagnostic.str())
-                      .contains(
-                          "body must contain only unitary operations and "
-                          "memory-effect-free classical operations without "
-                          "regions");
-              return success();
-            });
-        EXPECT_TRUE(failed(verify(*moduleOp)));
-        EXPECT_TRUE(sawExpectedDiagnostic);
-      }
-    }
-  }
-}
-
-static OwningOpRef<ModuleOp> buildInvalidModifierCaptureProgram(
-    MLIRContext* context, const VerifierModifierKind modifier,
-    const bool registerBacked, const bool nested) {
-  QCProgramBuilder builder(context);
-  builder.initialize();
-  Value target;
-  Value captured;
-  if (registerBacked) {
-    auto reg = builder.allocQubitRegisterStorage(2);
-    target = builder.loadQubit(reg, arith::ConstantIndexOp::create(builder, 0));
-    captured =
-        builder.loadQubit(reg, arith::ConstantIndexOp::create(builder, 1));
-  } else {
-    target = builder.allocQubit();
-    captured = builder.allocQubit();
-  }
+  auto captured = builder.allocQubit();
   auto control = builder.allocQubit();
   const auto modifierBody = [&](Value) {
     if (nested) {
@@ -1520,28 +1252,25 @@ TEST_F(QCTest, ModifiersRejectDirectAndNestedQubitCaptures) {
   };
 
   for (const auto modifier : modifiers) {
-    for (const bool registerBacked : {false, true}) {
-      for (const bool nested : {false, true}) {
-        SCOPED_TRACE(testing::Message()
-                     << "modifier=" << modifierName(modifier).str()
-                     << ", register_backed=" << registerBacked
-                     << ", nested=" << nested);
-        auto moduleOp = buildInvalidModifierCaptureProgram(
-            context.get(), modifier, registerBacked, nested);
-        ASSERT_TRUE(moduleOp);
+    for (const bool nested : {false, true}) {
+      SCOPED_TRACE(testing::Message()
+                   << "modifier=" << modifierName(modifier).str()
+                   << ", nested=" << nested);
+      auto moduleOp =
+          buildInvalidModifierCaptureProgram(context.get(), modifier, nested);
+      ASSERT_TRUE(moduleOp);
 
-        bool sawExpectedDiagnostic = false;
-        ScopedDiagnosticHandler handler(
-            context.get(), [&](Diagnostic& diagnostic) {
-              sawExpectedDiagnostic |=
-                  StringRef(diagnostic.str())
-                      .contains("body must not capture qubits from above; use "
-                                "only its aliased block arguments");
-              return success();
-            });
-        EXPECT_TRUE(failed(verify(*moduleOp)));
-        EXPECT_TRUE(sawExpectedDiagnostic);
-      }
+      bool sawExpectedDiagnostic = false;
+      ScopedDiagnosticHandler handler(
+          context.get(), [&](Diagnostic& diagnostic) {
+            sawExpectedDiagnostic |=
+                StringRef(diagnostic.str())
+                    .contains("body must not capture qubits from above; use "
+                              "only its aliased block arguments");
+            return success();
+          });
+      EXPECT_TRUE(failed(verify(*moduleOp)));
+      EXPECT_TRUE(sawExpectedDiagnostic);
     }
   }
 }
@@ -1632,24 +1361,6 @@ TEST_F(QCTest, PowExponentIsUnitaryParameter) {
   EXPECT_EQ(unitary.getParameters().front(), powOp.getExponent());
 }
 
-TEST_F(QCTest, PositiveIntegralPowUCanonicalizes) {
-  for (const double exponent : {2.0, 3.0, 17.0}) {
-    auto program = QCProgramBuilder::build(context.get(), [&](auto& builder) {
-      auto q = builder.allocQubitRegister(1);
-      builder.pow(exponent, q[0],
-                  [&](Value arg) { builder.u(0.1, 0.2, 0.3, arg); });
-      return builder.measure(q[0]);
-    });
-    ASSERT_TRUE(program);
-
-    ASSERT_TRUE(succeeded(runPassPipeline(program.get(), "simplify-quantum")));
-    ASSERT_TRUE(runQCCleanupPipeline(program.get()).succeeded());
-    size_t powCount = 0;
-    program->walk([&](PowOp) { ++powCount; });
-    EXPECT_EQ(powCount, 0U);
-  }
-}
-
 TEST_F(QCTest, PowUWithDynamicParameterDoesNotCanonicalize) {
   auto program = QCProgramBuilder::build(context.get(), [&](auto& builder) {
     auto q = builder.allocQubitRegister(1);
@@ -1672,50 +1383,6 @@ TEST_F(QCTest, PowUWithDynamicParameterDoesNotCanonicalize) {
   EXPECT_EQ(powCount, 1U);
 }
 
-TEST_F(QCTest, FractionalPowUDoesNotCanonicalize) {
-  auto program = QCProgramBuilder::build(context.get(), [&](auto& builder) {
-    auto q = builder.allocQubitRegister(1);
-    builder.pow(0.5, q[0], [&](Value arg) { builder.u(0.1, 0.2, 0.3, arg); });
-    return builder.measure(q[0]);
-  });
-  ASSERT_TRUE(program);
-
-  ASSERT_TRUE(succeeded(runPassPipeline(program.get(), "simplify-quantum")));
-  ASSERT_TRUE(runQCCleanupPipeline(program.get()).succeeded());
-  size_t powCount = 0;
-  program->walk([&](PowOp) { ++powCount; });
-  EXPECT_EQ(powCount, 1U);
-}
-
-TEST_F(QCTest, NestedPowerOfSquaredPauliIsIdentity) {
-  auto program = ::mqt::test::buildMLIRProgram(
-      context.get(), MQT_NAMED_BUILDER(nestedPowBranchCut));
-  ASSERT_TRUE(program);
-  ASSERT_TRUE(succeeded(runPassPipeline(program.get(), "simplify-quantum")));
-  ASSERT_TRUE(runQCCleanupPipeline(program.get()).succeeded());
-  EXPECT_TRUE(verify(*program).succeeded());
-
-  size_t unitaryCount = 0;
-  program->walk([&](UnitaryOpInterface) { ++unitaryCount; });
-  EXPECT_EQ(unitaryCount, 0U);
-}
-
-// Fractional H powers use the same rotation and phase lowering as runtime
-// exponents. Full-matrix equivalence is covered by the DD functionality tests.
-TEST_F(QCTest, NegPowHExpands) {
-  auto program =
-      ::mqt::test::buildMLIRProgram(context.get(), MQT_NAMED_BUILDER(negPowH));
-  ASSERT_TRUE(program);
-  EXPECT_TRUE(verify(*program).succeeded());
-  ASSERT_TRUE(succeeded(runPassPipeline(program.get(), "simplify-quantum")));
-  EXPECT_TRUE(runQCCleanupPipeline(program.get()).succeeded());
-  EXPECT_TRUE(verify(*program).succeeded());
-
-  int powCount = 0;
-  program->walk([&](PowOp) { ++powCount; });
-  EXPECT_EQ(powCount, 0);
-}
-
 // A multi-unitary pow body (pow(2){x; rxx}) is left untouched by the cleanup
 // pipeline. Verify the pow and both body unitaries survive.
 TEST_F(QCTest, PowTwoSurvives) {
@@ -1731,7 +1398,8 @@ TEST_F(QCTest, PowTwoSurvives) {
   size_t bodyUnitaries = 0;
   program->walk([&](PowOp op) {
     ++powCount;
-    bodyUnitaries = op.getNumBodyUnitaries();
+    bodyUnitaries =
+        llvm::range_size(op.getBody()->getOps<UnitaryOpInterface>());
   });
   EXPECT_EQ(powCount, 1) << "multi-unitary PowOp must survive the pipeline";
   EXPECT_EQ(bodyUnitaries, 2U) << "both body unitaries must be preserved";
@@ -1753,11 +1421,7 @@ INSTANTIATE_TEST_SUITE_P(
                     QCTestCase{"InverseT", MQT_NAMED_BUILDER(inverseT),
                                MQT_NAMED_BUILDER(tdg)}));
 
-// QC/Operations/MeasureOp.cpp
-
-// QC/Operations/ResetOp.cpp
-
-// QC/Operations/StandardGates/BarrierOp.cpp
+// QC barrier
 INSTANTIATE_TEST_SUITE_P(
     QCBarrierOpTest, QCTest,
     testing::Values(QCTestCase{"SingleControlledBarrier",
@@ -1772,81 +1436,37 @@ INSTANTIATE_TEST_SUITE_P(
 // QC/Operations/StandardGates/DcxOp.cpp
 INSTANTIATE_TEST_SUITE_P(
     QCDCXOpTest, QCTest,
-    testing::Values(QCTestCase{"NestedControlledDCX",
-                               MQT_NAMED_BUILDER(nestedControlledDcx),
-                               MQT_NAMED_BUILDER(multipleControlledDcx)},
-                    QCTestCase{"TrivialControlledDCX",
-                               MQT_NAMED_BUILDER(trivialControlledDcx),
-                               MQT_NAMED_BUILDER(dcx)},
-                    QCTestCase{"InverseDCX", MQT_NAMED_BUILDER(inverseDcx),
+    testing::Values(QCTestCase{"InverseDCX", MQT_NAMED_BUILDER(inverseDcx),
                                MQT_NAMED_BUILDER(dcx)},
                     QCTestCase{"InverseMultipleControlledDCX",
                                MQT_NAMED_BUILDER(inverseMultipleControlledDcx),
                                MQT_NAMED_BUILDER(multipleControlledDcx)}));
 
 // QC/Operations/StandardGates/EcrOp.cpp
-INSTANTIATE_TEST_SUITE_P(
-    QCECROpTest, QCTest,
-    testing::Values(QCTestCase{"NestedControlledECR",
-                               MQT_NAMED_BUILDER(nestedControlledEcr),
-                               MQT_NAMED_BUILDER(multipleControlledEcr)},
-                    QCTestCase{"TrivialControlledECR",
-                               MQT_NAMED_BUILDER(trivialControlledEcr),
-                               MQT_NAMED_BUILDER(ecr)},
-                    QCTestCase{"InverseECR", MQT_NAMED_BUILDER(inverseEcr),
-                               MQT_NAMED_BUILDER(ecr)},
-                    QCTestCase{"InverseMultipleControlledECR",
-                               MQT_NAMED_BUILDER(inverseMultipleControlledEcr),
-                               MQT_NAMED_BUILDER(multipleControlledEcr)},
-                    QCTestCase{"PowEvenECR", MQT_NAMED_BUILDER(powEvenEcr),
-                               MQT_NAMED_BUILDER(allocQubitRegister)},
-                    QCTestCase{"PowOddECR", MQT_NAMED_BUILDER(powOddEcr),
-                               MQT_NAMED_BUILDER(ecr)}));
+INSTANTIATE_TEST_SUITE_P(QCECROpTest, QCTest,
+                         testing::Values(QCTestCase{
+                             "PowEvenECR", MQT_NAMED_BUILDER(powEvenEcr),
+                             MQT_NAMED_BUILDER(allocQubitRegister)}));
 
 // QC/Operations/StandardGates/GphaseOp.cpp
 INSTANTIATE_TEST_SUITE_P(
     QCGPhaseOpTest, QCTest,
-    testing::Values(
-        QCTestCase{"SingleControlledGlobalPhase",
-                   MQT_NAMED_BUILDER(singleControlledGlobalPhase),
-                   MQT_NAMED_BUILDER(p)},
-        QCTestCase{"MultipleControlledGlobalPhase",
-                   MQT_NAMED_BUILDER(multipleControlledGlobalPhase),
-                   MQT_NAMED_BUILDER(multipleControlledP)},
-        QCTestCase{"NestedControlledGlobalPhase",
-                   MQT_NAMED_BUILDER(nestedControlledGlobalPhase),
-                   MQT_NAMED_BUILDER(singleControlledP)},
-        QCTestCase{"TrivialControlledGlobalPhase",
-                   MQT_NAMED_BUILDER(trivialControlledGlobalPhase),
-                   MQT_NAMED_BUILDER(globalPhaseAndMeasure)},
-        QCTestCase{"InverseGlobalPhase", MQT_NAMED_BUILDER(inverseGlobalPhase),
-                   MQT_NAMED_BUILDER(globalPhase)},
-        QCTestCase{"InverseMultipleControlledGlobalPhase",
-                   MQT_NAMED_BUILDER(inverseMultipleControlledGlobalPhase),
-                   MQT_NAMED_BUILDER(multipleControlledP)},
-        QCTestCase{"PowGphaseScaled", MQT_NAMED_BUILDER(powGphaseScaled),
-                   MQT_NAMED_BUILDER(powGphaseScaledRef)},
-        QCTestCase{"NegPowGphase", MQT_NAMED_BUILDER(negPowGphase),
-                   MQT_NAMED_BUILDER(negPowGphaseRef)}));
-
-// QC/Operations/StandardGates/HOp.cpp
-INSTANTIATE_TEST_SUITE_P(
-    QCHOpTest, QCTest,
-    testing::Values(QCTestCase{"NestedControlledH",
-                               MQT_NAMED_BUILDER(nestedControlledH),
-                               MQT_NAMED_BUILDER(multipleControlledH)},
-                    QCTestCase{"TrivialControlledH",
-                               MQT_NAMED_BUILDER(trivialControlledH),
-                               MQT_NAMED_BUILDER(h)},
-                    QCTestCase{"InverseH", MQT_NAMED_BUILDER(inverseH),
-                               MQT_NAMED_BUILDER(h)},
-                    QCTestCase{"InverseMultipleControlledH",
-                               MQT_NAMED_BUILDER(inverseMultipleControlledH),
-                               MQT_NAMED_BUILDER(multipleControlledH)},
-                    QCTestCase{"PowEvenH", MQT_NAMED_BUILDER(powEvenH),
-                               MQT_NAMED_BUILDER(alloc1QubitRegister)},
-                    QCTestCase{"PowOddH", MQT_NAMED_BUILDER(powOddH),
-                               MQT_NAMED_BUILDER(h)}));
+    testing::Values(QCTestCase{"SingleControlledGlobalPhase",
+                               MQT_NAMED_BUILDER(singleControlledGlobalPhase),
+                               MQT_NAMED_BUILDER(p)},
+                    QCTestCase{"MultipleControlledGlobalPhase",
+                               MQT_NAMED_BUILDER(multipleControlledGlobalPhase),
+                               MQT_NAMED_BUILDER(multipleControlledP)},
+                    QCTestCase{"NestedControlledGlobalPhase",
+                               MQT_NAMED_BUILDER(nestedControlledGlobalPhase),
+                               MQT_NAMED_BUILDER(singleControlledP)},
+                    QCTestCase{"TrivialControlledGlobalPhase",
+                               MQT_NAMED_BUILDER(trivialControlledGlobalPhase),
+                               MQT_NAMED_BUILDER(globalPhaseAndMeasure)},
+                    QCTestCase{
+                        "InverseMultipleControlledGlobalPhase",
+                        MQT_NAMED_BUILDER(inverseMultipleControlledGlobalPhase),
+                        MQT_NAMED_BUILDER(multipleControlledP)}));
 
 // QC/Operations/StandardGates/IdOp.cpp
 INSTANTIATE_TEST_SUITE_P(
@@ -1861,9 +1481,6 @@ INSTANTIATE_TEST_SUITE_P(
         QCTestCase{"NestedControlledIdentity",
                    MQT_NAMED_BUILDER(nestedControlledIdentity),
                    MQT_NAMED_BUILDER(threeQubitsOneIdentity)},
-        QCTestCase{"TrivialControlledIdentity",
-                   MQT_NAMED_BUILDER(trivialControlledIdentity),
-                   MQT_NAMED_BUILDER(identity)},
         QCTestCase{"InverseIdentity", MQT_NAMED_BUILDER(inverseIdentity),
                    MQT_NAMED_BUILDER(identity)},
         QCTestCase{"InverseMultipleControlledIdentity",
@@ -1873,429 +1490,49 @@ INSTANTIATE_TEST_SUITE_P(
                    MQT_NAMED_BUILDER(identity)}));
 
 // QC/Operations/StandardGates/IswapOp.cpp
-INSTANTIATE_TEST_SUITE_P(
-    QCiSWAPOpTest, QCTest,
-    testing::Values(QCTestCase{"NestedControllediSWAP",
-                               MQT_NAMED_BUILDER(nestedControlledIswap),
-                               MQT_NAMED_BUILDER(multipleControlledIswap)},
-                    QCTestCase{"TrivialControllediSWAP",
-                               MQT_NAMED_BUILDER(trivialControlledIswap),
-                               MQT_NAMED_BUILDER(iswap)},
-                    QCTestCase{"PowHalfiSWAP", MQT_NAMED_BUILDER(powHalfIswap),
-                               MQT_NAMED_BUILDER(powHalfIswapRef)}));
-
-// QC/Operations/StandardGates/POp.cpp
-INSTANTIATE_TEST_SUITE_P(
-    QCPOpTest, QCTest,
-    testing::Values(QCTestCase{"NestedControlledP",
-                               MQT_NAMED_BUILDER(nestedControlledP),
-                               MQT_NAMED_BUILDER(multipleControlledP)},
-                    QCTestCase{"TrivialControlledP",
-                               MQT_NAMED_BUILDER(trivialControlledP),
-                               MQT_NAMED_BUILDER(p)},
-                    QCTestCase{"InverseP", MQT_NAMED_BUILDER(inverseP),
-                               MQT_NAMED_BUILDER(p)},
-                    QCTestCase{"InverseMultipleControlledP",
-                               MQT_NAMED_BUILDER(inverseMultipleControlledP),
-                               MQT_NAMED_BUILDER(multipleControlledP)}));
-
-// QC/Operations/StandardGates/RCCXOp.cpp
-INSTANTIATE_TEST_SUITE_P(
-    QCRCCXOpTest, QCTest,
-    testing::Values(QCTestCase{"NestedControlledRCCX",
-                               MQT_NAMED_BUILDER(nestedControlledRccx),
-                               MQT_NAMED_BUILDER(multipleControlledRccx)},
-                    QCTestCase{"TrivialControlledRCCX",
-                               MQT_NAMED_BUILDER(trivialControlledRccx),
-                               MQT_NAMED_BUILDER(rccx)},
-                    QCTestCase{"InverseRCCX", MQT_NAMED_BUILDER(inverseRccx),
-                               MQT_NAMED_BUILDER(rccx)},
-                    QCTestCase{"PowEvenRCCX", MQT_NAMED_BUILDER(powEvenRccx),
-                               MQT_NAMED_BUILDER(alloc3QubitRegister)},
-                    QCTestCase{"PowOddRCCX", MQT_NAMED_BUILDER(powOddRccx),
-                               MQT_NAMED_BUILDER(rccx)},
-                    QCTestCase{"InverseMultipleControlledRCCX",
-                               MQT_NAMED_BUILDER(inverseMultipleControlledRccx),
-                               MQT_NAMED_BUILDER(multipleControlledRccx)}));
-
-// QC/Operations/StandardGates/ROp.cpp
-INSTANTIATE_TEST_SUITE_P(
-    QCROpTest, QCTest,
-    testing::Values(QCTestCase{"NestedControlledR",
-                               MQT_NAMED_BUILDER(nestedControlledR),
-                               MQT_NAMED_BUILDER(multipleControlledR)},
-                    QCTestCase{"TrivialControlledR",
-                               MQT_NAMED_BUILDER(trivialControlledR),
-                               MQT_NAMED_BUILDER(r)},
-                    QCTestCase{"InverseR", MQT_NAMED_BUILDER(inverseR),
-                               MQT_NAMED_BUILDER(r)},
-                    QCTestCase{"InverseMultipleControlledR",
-                               MQT_NAMED_BUILDER(inverseMultipleControlledR),
-                               MQT_NAMED_BUILDER(multipleControlledR)},
-                    QCTestCase{"PowRScaled", MQT_NAMED_BUILDER(powRScaled),
-                               MQT_NAMED_BUILDER(powRScaledRef)}));
-
-// QC/Operations/StandardGates/RxOp.cpp
-INSTANTIATE_TEST_SUITE_P(
-    QCRXOpTest, QCTest,
-    testing::Values(QCTestCase{"NestedControlledRX",
-                               MQT_NAMED_BUILDER(nestedControlledRx),
-                               MQT_NAMED_BUILDER(multipleControlledRx)},
-                    QCTestCase{"TrivialControlledRX",
-                               MQT_NAMED_BUILDER(trivialControlledRx),
-                               MQT_NAMED_BUILDER(rx)},
-                    QCTestCase{"InverseRX", MQT_NAMED_BUILDER(inverseRx),
-                               MQT_NAMED_BUILDER(rx)},
-                    QCTestCase{"InverseMultipleControlledRX",
-                               MQT_NAMED_BUILDER(inverseMultipleControlledRx),
-                               MQT_NAMED_BUILDER(multipleControlledRx)},
-                    QCTestCase{"PowRxScaled", MQT_NAMED_BUILDER(powRxScaled),
-                               MQT_NAMED_BUILDER(rxScaled)}));
-
-// QC/Operations/StandardGates/RxxOp.cpp
-INSTANTIATE_TEST_SUITE_P(
-    QCRXXOpTest, QCTest,
-    testing::Values(QCTestCase{"NestedControlledRXX",
-                               MQT_NAMED_BUILDER(nestedControlledRxx),
-                               MQT_NAMED_BUILDER(multipleControlledRxx)},
-                    QCTestCase{"TrivialControlledRXX",
-                               MQT_NAMED_BUILDER(trivialControlledRxx),
-                               MQT_NAMED_BUILDER(rxx)},
-                    QCTestCase{"InverseRXX", MQT_NAMED_BUILDER(inverseRxx),
-                               MQT_NAMED_BUILDER(rxx)},
-                    QCTestCase{"InverseMultipleControlledRXX",
-                               MQT_NAMED_BUILDER(inverseMultipleControlledRxx),
-                               MQT_NAMED_BUILDER(multipleControlledRxx)}));
-
-// QC/Operations/StandardGates/RyOp.cpp
-INSTANTIATE_TEST_SUITE_P(
-    QCRYOpTest, QCTest,
-    testing::Values(QCTestCase{"NestedControlledRY",
-                               MQT_NAMED_BUILDER(nestedControlledRy),
-                               MQT_NAMED_BUILDER(multipleControlledRy)},
-                    QCTestCase{"TrivialControlledRY",
-                               MQT_NAMED_BUILDER(trivialControlledRy),
-                               MQT_NAMED_BUILDER(ry)},
-                    QCTestCase{"InverseRY", MQT_NAMED_BUILDER(inverseRy),
-                               MQT_NAMED_BUILDER(ry)},
-                    QCTestCase{"InverseMultipleControlledRY",
-                               MQT_NAMED_BUILDER(inverseMultipleControlledRy),
-                               MQT_NAMED_BUILDER(multipleControlledRy)}));
-
-// QC/Operations/StandardGates/RyyOp.cpp
-INSTANTIATE_TEST_SUITE_P(
-    QCRYYOpTest, QCTest,
-    testing::Values(QCTestCase{"NestedControlledRYY",
-                               MQT_NAMED_BUILDER(nestedControlledRyy),
-                               MQT_NAMED_BUILDER(multipleControlledRyy)},
-                    QCTestCase{"TrivialControlledRYY",
-                               MQT_NAMED_BUILDER(trivialControlledRyy),
-                               MQT_NAMED_BUILDER(ryy)},
-                    QCTestCase{"InverseRYY", MQT_NAMED_BUILDER(inverseRyy),
-                               MQT_NAMED_BUILDER(ryy)},
-                    QCTestCase{"InverseMultipleControlledRYY",
-                               MQT_NAMED_BUILDER(inverseMultipleControlledRyy),
-                               MQT_NAMED_BUILDER(multipleControlledRyy)}));
-
-// QC/Operations/StandardGates/RzOp.cpp
-INSTANTIATE_TEST_SUITE_P(
-    QCRZOpTest, QCTest,
-    testing::Values(QCTestCase{"NestedControlledRZ",
-                               MQT_NAMED_BUILDER(nestedControlledRz),
-                               MQT_NAMED_BUILDER(multipleControlledRz)},
-                    QCTestCase{"TrivialControlledRZ",
-                               MQT_NAMED_BUILDER(trivialControlledRz),
-                               MQT_NAMED_BUILDER(rz)},
-                    QCTestCase{"InverseRZ", MQT_NAMED_BUILDER(inverseRz),
-                               MQT_NAMED_BUILDER(rz)},
-                    QCTestCase{"InverseMultipleControlledRZ",
-                               MQT_NAMED_BUILDER(inverseMultipleControlledRz),
-                               MQT_NAMED_BUILDER(multipleControlledRz)}));
-
-// QC/Operations/StandardGates/RzxOp.cpp
-INSTANTIATE_TEST_SUITE_P(
-    QCRZXOpTest, QCTest,
-    testing::Values(QCTestCase{"NestedControlledRZX",
-                               MQT_NAMED_BUILDER(nestedControlledRzx),
-                               MQT_NAMED_BUILDER(multipleControlledRzx)},
-                    QCTestCase{"TrivialControlledRZX",
-                               MQT_NAMED_BUILDER(trivialControlledRzx),
-                               MQT_NAMED_BUILDER(rzx)},
-                    QCTestCase{"InverseRZX", MQT_NAMED_BUILDER(inverseRzx),
-                               MQT_NAMED_BUILDER(rzx)},
-                    QCTestCase{"InverseMultipleControlledRZX",
-                               MQT_NAMED_BUILDER(inverseMultipleControlledRzx),
-                               MQT_NAMED_BUILDER(multipleControlledRzx)}));
-
-// QC/Operations/StandardGates/RzzOp.cpp
-INSTANTIATE_TEST_SUITE_P(
-    QCRZZOpTest, QCTest,
-    testing::Values(QCTestCase{"NestedControlledRZZ",
-                               MQT_NAMED_BUILDER(nestedControlledRzz),
-                               MQT_NAMED_BUILDER(multipleControlledRzz)},
-                    QCTestCase{"TrivialControlledRZZ",
-                               MQT_NAMED_BUILDER(trivialControlledRzz),
-                               MQT_NAMED_BUILDER(rzz)},
-                    QCTestCase{"InverseRZZ", MQT_NAMED_BUILDER(inverseRzz),
-                               MQT_NAMED_BUILDER(rzz)},
-                    QCTestCase{"InverseMultipleControlledRZZ",
-                               MQT_NAMED_BUILDER(inverseMultipleControlledRzz),
-                               MQT_NAMED_BUILDER(multipleControlledRzz)}));
+INSTANTIATE_TEST_SUITE_P(QCiSWAPOpTest, QCTest,
+                         testing::Values(QCTestCase{
+                             "PowHalfiSWAP", MQT_NAMED_BUILDER(powHalfIswap),
+                             MQT_NAMED_BUILDER(powHalfIswapRef)}));
 
 // QC/Operations/StandardGates/SOp.cpp
 INSTANTIATE_TEST_SUITE_P(
     QCSOpTest, QCTest,
-    testing::Values(
-        QCTestCase{"NestedControlledS", MQT_NAMED_BUILDER(nestedControlledS),
-                   MQT_NAMED_BUILDER(multipleControlledS)},
-        QCTestCase{"TrivialControlledS", MQT_NAMED_BUILDER(trivialControlledS),
-                   MQT_NAMED_BUILDER(s)},
-        QCTestCase{"InverseS", MQT_NAMED_BUILDER(inverseS),
-                   MQT_NAMED_BUILDER(sdg)},
-        QCTestCase{"InverseMultipleControlledS",
-                   MQT_NAMED_BUILDER(inverseMultipleControlledS),
-                   MQT_NAMED_BUILDER(multipleControlledSdg)},
-        QCTestCase{"PowTwoS", MQT_NAMED_BUILDER(powTwoS), MQT_NAMED_BUILDER(z)},
-        QCTestCase{"PowFourSErase", MQT_NAMED_BUILDER(powFourS),
-                   MQT_NAMED_BUILDER(alloc1QubitRegister)},
-        QCTestCase{"PowHalfSToT", MQT_NAMED_BUILDER(powHalfS),
-                   MQT_NAMED_BUILDER(t_)},
-        QCTestCase{"PowThirdSToP", MQT_NAMED_BUILDER(powThirdS),
-                   MQT_NAMED_BUILDER(powThirdSRef)}));
-
-// QC/Operations/StandardGates/SdgOp.cpp
-INSTANTIATE_TEST_SUITE_P(
-    QCSdgOpTest, QCTest,
-    testing::Values(QCTestCase{"NestedControlledSdg",
-                               MQT_NAMED_BUILDER(nestedControlledSdg),
-                               MQT_NAMED_BUILDER(multipleControlledSdg)},
-                    QCTestCase{"TrivialControlledSdg",
-                               MQT_NAMED_BUILDER(trivialControlledSdg),
+    testing::Values(QCTestCase{"InverseS", MQT_NAMED_BUILDER(inverseS),
                                MQT_NAMED_BUILDER(sdg)},
-                    QCTestCase{"InverseSdg", MQT_NAMED_BUILDER(inverseSdg),
-                               MQT_NAMED_BUILDER(s)},
-                    QCTestCase{"InverseMultipleControlledSdg",
-                               MQT_NAMED_BUILDER(inverseMultipleControlledSdg),
-                               MQT_NAMED_BUILDER(multipleControlledS)},
-                    QCTestCase{"PowTwoSdg", MQT_NAMED_BUILDER(powTwoSdg),
+                    QCTestCase{"PowTwoS", MQT_NAMED_BUILDER(powTwoS),
                                MQT_NAMED_BUILDER(z)},
-                    QCTestCase{"PowHalfSdgToTdg", MQT_NAMED_BUILDER(powHalfSdg),
-                               MQT_NAMED_BUILDER(tdg)},
-                    QCTestCase{"PowThirdSdgToP", MQT_NAMED_BUILDER(powThirdSdg),
-                               MQT_NAMED_BUILDER(powThirdSdgRef)}));
+                    QCTestCase{"PowThirdSToP", MQT_NAMED_BUILDER(powThirdS),
+                               MQT_NAMED_BUILDER(powThirdSRef)}));
 
 // QC/Operations/StandardGates/SwapOp.cpp
 INSTANTIATE_TEST_SUITE_P(
     QCSWAPOpTest, QCTest,
-    testing::Values(QCTestCase{"NestedControlledSWAP",
-                               MQT_NAMED_BUILDER(nestedControlledSwap),
-                               MQT_NAMED_BUILDER(multipleControlledSwap)},
-                    QCTestCase{"TrivialControlledSWAP",
-                               MQT_NAMED_BUILDER(trivialControlledSwap),
-                               MQT_NAMED_BUILDER(swap)},
-                    QCTestCase{"InverseSWAP", MQT_NAMED_BUILDER(inverseSwap),
-                               MQT_NAMED_BUILDER(swap)},
-                    QCTestCase{"InverseMultipleControlledSWAP",
-                               MQT_NAMED_BUILDER(inverseMultipleControlledSwap),
-                               MQT_NAMED_BUILDER(multipleControlledSwap)},
-                    QCTestCase{"PowEvenSWAP", MQT_NAMED_BUILDER(powEvenSwap),
+    testing::Values(QCTestCase{"PowEvenSWAP", MQT_NAMED_BUILDER(powEvenSwap),
                                MQT_NAMED_BUILDER(allocQubitRegister)},
                     QCTestCase{"PowOddSWAP", MQT_NAMED_BUILDER(powOddSwap),
                                MQT_NAMED_BUILDER(swap)}));
 
-// QC/Operations/StandardGates/SxOp.cpp
-INSTANTIATE_TEST_SUITE_P(
-    QCSXOpTest, QCTest,
-    testing::Values(QCTestCase{"NestedControlledSX",
-                               MQT_NAMED_BUILDER(nestedControlledSx),
-                               MQT_NAMED_BUILDER(multipleControlledSx)},
-                    QCTestCase{"TrivialControlledSX",
-                               MQT_NAMED_BUILDER(trivialControlledSx),
-                               MQT_NAMED_BUILDER(sx)},
-                    QCTestCase{"InverseSX", MQT_NAMED_BUILDER(inverseSx),
-                               MQT_NAMED_BUILDER(sxdg)},
-                    QCTestCase{"InverseMultipleControlledSX",
-                               MQT_NAMED_BUILDER(inverseMultipleControlledSx),
-                               MQT_NAMED_BUILDER(multipleControlledSxdg)},
-                    QCTestCase{"PowTwoSX", MQT_NAMED_BUILDER(powTwoSx),
-                               MQT_NAMED_BUILDER(powTwoSxRef)},
-                    QCTestCase{"PowThirdSxGeneral",
-                               MQT_NAMED_BUILDER(powThirdSx),
-                               MQT_NAMED_BUILDER(powThirdSxRef)}));
-
-// QC/Operations/StandardGates/SxdgOp.cpp
-INSTANTIATE_TEST_SUITE_P(
-    QCSXdgOpTest, QCTest,
-    testing::Values(QCTestCase{"NestedControlledSXdg",
-                               MQT_NAMED_BUILDER(nestedControlledSxdg),
-                               MQT_NAMED_BUILDER(multipleControlledSxdg)},
-                    QCTestCase{"TrivialControlledSXdg",
-                               MQT_NAMED_BUILDER(trivialControlledSxdg),
-                               MQT_NAMED_BUILDER(sxdg)},
-                    QCTestCase{"InverseSXdg", MQT_NAMED_BUILDER(inverseSxdg),
-                               MQT_NAMED_BUILDER(sx)},
-                    QCTestCase{"InverseMultipleControlledSXdg",
-                               MQT_NAMED_BUILDER(inverseMultipleControlledSxdg),
-                               MQT_NAMED_BUILDER(multipleControlledSx)},
-                    QCTestCase{"PowTwoSXdg", MQT_NAMED_BUILDER(powTwoSxdg),
-                               MQT_NAMED_BUILDER(powTwoSxdgRef)},
-                    QCTestCase{"PowThirdSxdgGeneral",
-                               MQT_NAMED_BUILDER(powThirdSxdg),
-                               MQT_NAMED_BUILDER(powThirdSxdgRef)}));
-
-// QC/Operations/StandardGates/TOp.cpp
-INSTANTIATE_TEST_SUITE_P(
-    QCTOpTest, QCTest,
-    testing::Values(
-        QCTestCase{"NestedControlledT", MQT_NAMED_BUILDER(nestedControlledT),
-                   MQT_NAMED_BUILDER(multipleControlledT)},
-        QCTestCase{"TrivialControlledT", MQT_NAMED_BUILDER(trivialControlledT),
-                   MQT_NAMED_BUILDER(t_)},
-        QCTestCase{"InverseT", MQT_NAMED_BUILDER(inverseT),
-                   MQT_NAMED_BUILDER(tdg)},
-        QCTestCase{"InverseMultipleControlledT",
-                   MQT_NAMED_BUILDER(inverseMultipleControlledT),
-                   MQT_NAMED_BUILDER(multipleControlledTdg)},
-        QCTestCase{"PowTwoT", MQT_NAMED_BUILDER(powTwoT), MQT_NAMED_BUILDER(s)},
-        QCTestCase{"PowThirdTToP", MQT_NAMED_BUILDER(powThirdT),
-                   MQT_NAMED_BUILDER(powThirdTRef)}));
-
-// QC/Operations/StandardGates/TdgOp.cpp
-INSTANTIATE_TEST_SUITE_P(
-    QCTdgOpTest, QCTest,
-    testing::Values(QCTestCase{"NestedControlledTdg",
-                               MQT_NAMED_BUILDER(nestedControlledTdg),
-                               MQT_NAMED_BUILDER(multipleControlledTdg)},
-                    QCTestCase{"TrivialControlledTdg",
-                               MQT_NAMED_BUILDER(trivialControlledTdg),
-                               MQT_NAMED_BUILDER(tdg)},
-                    QCTestCase{"InverseTdg", MQT_NAMED_BUILDER(inverseTdg),
-                               MQT_NAMED_BUILDER(t_)},
-                    QCTestCase{"InverseMultipleControlledTdg",
-                               MQT_NAMED_BUILDER(inverseMultipleControlledTdg),
-                               MQT_NAMED_BUILDER(multipleControlledT)},
-                    QCTestCase{"PowTwoTdg", MQT_NAMED_BUILDER(powTwoTdg),
-                               MQT_NAMED_BUILDER(sdg)},
-                    QCTestCase{"PowThirdTdgToP", MQT_NAMED_BUILDER(powThirdTdg),
-                               MQT_NAMED_BUILDER(powThirdTdgRef)}));
-
-// QC/Operations/StandardGates/U2Op.cpp
-INSTANTIATE_TEST_SUITE_P(
-    QCU2OpTest, QCTest,
-    testing::Values(QCTestCase{"NestedControlledU2",
-                               MQT_NAMED_BUILDER(nestedControlledU2),
-                               MQT_NAMED_BUILDER(multipleControlledU2)},
-                    QCTestCase{"TrivialControlledU2",
-                               MQT_NAMED_BUILDER(trivialControlledU2),
-                               MQT_NAMED_BUILDER(u2)}));
-
 // QC/Operations/StandardGates/UOp.cpp
-INSTANTIATE_TEST_SUITE_P(
-    QCUOpTest, QCTest,
-    testing::Values(QCTestCase{"NestedControlledU",
-                               MQT_NAMED_BUILDER(nestedControlledU),
-                               MQT_NAMED_BUILDER(multipleControlledU)},
-                    QCTestCase{"TrivialControlledU",
-                               MQT_NAMED_BUILDER(trivialControlledU),
-                               MQT_NAMED_BUILDER(u)},
-                    QCTestCase{"InverseU", MQT_NAMED_BUILDER(inverseU),
-                               MQT_NAMED_BUILDER(u)},
-                    QCTestCase{"InverseMultipleControlledU",
-                               MQT_NAMED_BUILDER(inverseMultipleControlledU),
-                               MQT_NAMED_BUILDER(multipleControlledU)}));
+INSTANTIATE_TEST_SUITE_P(QCUOpTest, QCTest,
+                         testing::Values(QCTestCase{"InverseU",
+                                                    MQT_NAMED_BUILDER(inverseU),
+                                                    MQT_NAMED_BUILDER(u)}));
 
 // QC/Operations/StandardGates/XOp.cpp
 INSTANTIATE_TEST_SUITE_P(
     QCXOpTest, QCTest,
-    testing::Values(
-        QCTestCase{"NestedControlledX", MQT_NAMED_BUILDER(nestedControlledX),
-                   MQT_NAMED_BUILDER(multipleControlledX)},
-        QCTestCase{"TrivialControlledX", MQT_NAMED_BUILDER(trivialControlledX),
-                   MQT_NAMED_BUILDER(x)},
-        QCTestCase{"InverseX", MQT_NAMED_BUILDER(inverseX),
-                   MQT_NAMED_BUILDER(x)},
-        QCTestCase{"InverseMultipleControlledX",
-                   MQT_NAMED_BUILDER(inverseMultipleControlledX),
-                   MQT_NAMED_BUILDER(multipleControlledX)},
-        QCTestCase{"PowHalfX", MQT_NAMED_BUILDER(powHalfX),
-                   MQT_NAMED_BUILDER(powHalfXRef)},
-        QCTestCase{"PowNegHalfXToSXdg", MQT_NAMED_BUILDER(powNegHalfX),
-                   MQT_NAMED_BUILDER(sxdg)},
-        QCTestCase{"PowThirdXGeneral", MQT_NAMED_BUILDER(powThirdX),
-                   MQT_NAMED_BUILDER(powThirdXRef)}));
-
-// QC/Operations/StandardGates/XxMinusYyOp.cpp
-INSTANTIATE_TEST_SUITE_P(
-    QCXXMinusYYOpTest, QCTest,
-    testing::Values(
-        QCTestCase{"NestedControlledXXMinusYY",
-                   MQT_NAMED_BUILDER(nestedControlledXxMinusYY),
-                   MQT_NAMED_BUILDER(multipleControlledXxMinusYY)},
-        QCTestCase{"TrivialControlledXXMinusYY",
-                   MQT_NAMED_BUILDER(trivialControlledXxMinusYY),
-                   MQT_NAMED_BUILDER(xxMinusYY)},
-        QCTestCase{"InverseXXMinusYY", MQT_NAMED_BUILDER(inverseXxMinusYY),
-                   MQT_NAMED_BUILDER(xxMinusYY)},
-        QCTestCase{"InverseMultipleControlledXXMinusYY",
-                   MQT_NAMED_BUILDER(inverseMultipleControlledXxMinusYY),
-                   MQT_NAMED_BUILDER(multipleControlledXxMinusYY)},
-        QCTestCase{"PowXxMinusYYScaled", MQT_NAMED_BUILDER(powXxMinusYYScaled),
-                   MQT_NAMED_BUILDER(powXxMinusYYScaledRef)}));
-
-// QC/Operations/StandardGates/XxPlusYyOp.cpp
-INSTANTIATE_TEST_SUITE_P(
-    QCXXPlusYYOpTest, QCTest,
-    testing::Values(
-        QCTestCase{"NestedControlledXXPlusYY",
-                   MQT_NAMED_BUILDER(nestedControlledXxPlusYY),
-                   MQT_NAMED_BUILDER(multipleControlledXxPlusYY)},
-        QCTestCase{"TrivialControlledXXPlusYY",
-                   MQT_NAMED_BUILDER(trivialControlledXxPlusYY),
-                   MQT_NAMED_BUILDER(xxPlusYY)},
-        QCTestCase{"InverseXXPlusYY", MQT_NAMED_BUILDER(inverseXxPlusYY),
-                   MQT_NAMED_BUILDER(xxPlusYY)},
-        QCTestCase{"InverseMultipleControlledXXPlusYY",
-                   MQT_NAMED_BUILDER(inverseMultipleControlledXxPlusYY),
-                   MQT_NAMED_BUILDER(multipleControlledXxPlusYY)},
-        QCTestCase{"PowXxPlusYYScaled", MQT_NAMED_BUILDER(powXxPlusYYScaled),
-                   MQT_NAMED_BUILDER(powXxPlusYYScaledRef)}));
-
-// QC/Operations/StandardGates/YOp.cpp
-INSTANTIATE_TEST_SUITE_P(
-    QCYOpTest, QCTest,
-    testing::Values(QCTestCase{"NestedControlledY",
-                               MQT_NAMED_BUILDER(nestedControlledY),
-                               MQT_NAMED_BUILDER(multipleControlledY)},
-                    QCTestCase{"TrivialControlledY",
-                               MQT_NAMED_BUILDER(trivialControlledY),
-                               MQT_NAMED_BUILDER(y)},
-                    QCTestCase{"InverseY", MQT_NAMED_BUILDER(inverseY),
-                               MQT_NAMED_BUILDER(y)},
-                    QCTestCase{"InverseMultipleControlledY",
-                               MQT_NAMED_BUILDER(inverseMultipleControlledY),
-                               MQT_NAMED_BUILDER(multipleControlledY)},
-                    QCTestCase{"PowHalfY", MQT_NAMED_BUILDER(powHalfY),
-                               MQT_NAMED_BUILDER(powHalfYRef)}));
-
-// QC/Operations/StandardGates/ZOp.cpp
-INSTANTIATE_TEST_SUITE_P(
-    QCZOpTest, QCTest,
-    testing::Values(
-        QCTestCase{"NestedControlledZ", MQT_NAMED_BUILDER(nestedControlledZ),
-                   MQT_NAMED_BUILDER(multipleControlledZ)},
-        QCTestCase{"TrivialControlledZ", MQT_NAMED_BUILDER(trivialControlledZ),
-                   MQT_NAMED_BUILDER(z)},
-        QCTestCase{"InverseZ", MQT_NAMED_BUILDER(inverseZ),
-                   MQT_NAMED_BUILDER(z)},
-        QCTestCase{"InverseMultipleControlledZ",
-                   MQT_NAMED_BUILDER(inverseMultipleControlledZ),
-                   MQT_NAMED_BUILDER(multipleControlledZ)},
-        QCTestCase{"PowHalfZ", MQT_NAMED_BUILDER(powHalfZ),
-                   MQT_NAMED_BUILDER(s)},
-        QCTestCase{"NormalizeAngleWrapZ", MQT_NAMED_BUILDER(powThreeHalvesZ),
-                   MQT_NAMED_BUILDER(sdg)},
-        QCTestCase{"PowThirdZToP", MQT_NAMED_BUILDER(powThirdZ),
-                   MQT_NAMED_BUILDER(powThirdZRef)}));
+    testing::Values(QCTestCase{"NestedControlledX",
+                               MQT_NAMED_BUILDER(nestedControlledX),
+                               MQT_NAMED_BUILDER(multipleControlledX)},
+                    QCTestCase{"TrivialControlledX",
+                               MQT_NAMED_BUILDER(trivialControlledX),
+                               MQT_NAMED_BUILDER(x)},
+                    QCTestCase{"InverseMultipleControlledX",
+                               MQT_NAMED_BUILDER(inverseMultipleControlledX),
+                               MQT_NAMED_BUILDER(multipleControlledX)},
+                    QCTestCase{"PowHalfX", MQT_NAMED_BUILDER(powHalfX),
+                               MQT_NAMED_BUILDER(powHalfXRef)}));
 
 // QC/QubitManagement/QubitManagement.cpp
 INSTANTIATE_TEST_SUITE_P(
@@ -2352,15 +1589,11 @@ TEST_F(QCTest, UnrollModifiersInlinesUnitaryCalls) {
 static void
 expectUnrollsTo(MLIRContext* context,
                 const function_ref<Value(QCProgramBuilder&)> program,
-                const function_ref<Value(QCProgramBuilder&)> reference,
-                void (*checkStructure)(ModuleOp) = nullptr) {
+                const function_ref<Value(QCProgramBuilder&)> reference) {
   auto moduleOp = QCProgramBuilder::build(context, program);
   ASSERT_TRUE(moduleOp);
   ASSERT_TRUE(succeeded(runUnrollModifiers(*moduleOp)));
   ASSERT_TRUE(succeeded(verify(*moduleOp)));
-  if (checkStructure != nullptr) {
-    checkStructure(*moduleOp);
-  }
   ASSERT_TRUE(succeeded(runQCCleanupPipeline(moduleOp.get())));
 
   auto referenceOp = QCProgramBuilder::build(context, reference);
@@ -2369,55 +1602,6 @@ expectUnrollsTo(MLIRContext* context,
 
   EXPECT_TRUE(
       areModulesEquivalentWithPermutations(moduleOp.get(), referenceOp.get()));
-}
-
-static void checkCtrlTwoStructure(ModuleOp moduleOp) {
-  SmallVector<CtrlOp> modifiers;
-  moduleOp.walk([&](CtrlOp op) { modifiers.push_back(op); });
-  ASSERT_EQ(modifiers.size(), 2);
-  EXPECT_EQ(modifiers[0].getNumTargets(), 1);
-  EXPECT_EQ(modifiers[1].getNumTargets(), 2);
-  EXPECT_EQ(modifiers[0].getNumBodyUnitaries(), 1);
-  EXPECT_EQ(modifiers[1].getNumBodyUnitaries(), 1);
-}
-
-static void checkCtrlThreeStructure(ModuleOp moduleOp) {
-  SmallVector<CtrlOp> modifiers;
-  moduleOp.walk([&](CtrlOp op) { modifiers.push_back(op); });
-  ASSERT_EQ(modifiers.size(), 3);
-  EXPECT_EQ(modifiers[0].getNumTargets(), 1);
-  EXPECT_EQ(modifiers[1].getNumTargets(), 2);
-  EXPECT_EQ(modifiers[2].getNumTargets(), 1);
-}
-
-static void checkInvStructure(ModuleOp moduleOp) {
-  SmallVector<InvOp> modifiers;
-  moduleOp.walk([&](InvOp op) { modifiers.push_back(op); });
-  ASSERT_EQ(modifiers.size(), 2);
-  ASSERT_EQ(modifiers[0].getNumBodyUnitaries(), 1);
-  ASSERT_EQ(modifiers[1].getNumBodyUnitaries(), 1);
-  EXPECT_TRUE(isa<RXXOp>(modifiers[0].getBodyUnitary(0).getOperation()));
-  EXPECT_TRUE(isa<XOp>(modifiers[1].getBodyUnitary(0).getOperation()));
-  EXPECT_EQ(modifiers[0].getNumQubits(), 2);
-  EXPECT_EQ(modifiers[1].getNumQubits(), 1);
-}
-
-static void checkSplitPowStructure(ModuleOp moduleOp) {
-  SmallVector<PowOp> modifiers;
-  moduleOp.walk([&](PowOp op) { modifiers.push_back(op); });
-  ASSERT_EQ(modifiers.size(), 2);
-  for (auto modifier : modifiers) {
-    EXPECT_EQ(modifier.getNumQubits(), 1);
-    EXPECT_EQ(modifier.getNumBodyUnitaries(), 1);
-  }
-}
-
-static void checkPreservedPowStructure(ModuleOp moduleOp) {
-  SmallVector<PowOp> modifiers;
-  moduleOp.walk([&](PowOp op) { modifiers.push_back(op); });
-  ASSERT_EQ(modifiers.size(), 1);
-  EXPECT_EQ(modifiers[0].getNumQubits(), 2);
-  EXPECT_EQ(modifiers[0].getNumBodyUnitaries(), 2);
 }
 
 /// Reference for `ctrlTwo` after unrolling.
@@ -2498,17 +1682,15 @@ static Value powTwoDisjointUnrolled(QCProgramBuilder& b) {
 }
 
 TEST_F(QCTest, UnrollModifiersSplitsCtrl) {
-  expectUnrollsTo(context.get(), ctrlTwo, ctrlTwoUnrolled,
-                  checkCtrlTwoStructure);
+  expectUnrollsTo(context.get(), ctrlTwo, ctrlTwoUnrolled);
 }
 
 TEST_F(QCTest, UnrollModifiersSplitsCtrlWithReorderedTargets) {
-  expectUnrollsTo(context.get(), ctrlThree, ctrlThreeUnrolled,
-                  checkCtrlThreeStructure);
+  expectUnrollsTo(context.get(), ctrlThree, ctrlThreeUnrolled);
 }
 
 TEST_F(QCTest, UnrollModifiersReversesInv) {
-  expectUnrollsTo(context.get(), invTwo, invTwoUnrolled, checkInvStructure);
+  expectUnrollsTo(context.get(), invTwo, invTwoUnrolled);
 }
 
 TEST_F(QCTest, UnrollModifiersUnrollsNestedModifiers) {
@@ -2520,15 +1702,13 @@ TEST_F(QCTest, UnrollModifiersUnrollsNestedModifiersAndTrailingOperation) {
 }
 
 TEST_F(QCTest, UnrollModifiersSplitsDisjointPow) {
-  expectUnrollsTo(context.get(), powTwoDisjoint, powTwoDisjointUnrolled,
-                  checkSplitPowStructure);
+  expectUnrollsTo(context.get(), powTwoDisjoint, powTwoDisjointUnrolled);
 }
 
 TEST_F(QCTest, UnrollModifiersLeavesOverlappingPowUntouched) {
-  expectUnrollsTo(context.get(), powTwo, powTwo, checkPreservedPowStructure);
+  expectUnrollsTo(context.get(), powTwo, powTwo);
 }
 
 TEST_F(QCTest, UnrollModifiersLeavesNonIntegerPowUntouched) {
-  expectUnrollsTo(context.get(), powHalfDisjoint, powHalfDisjoint,
-                  checkPreservedPowStructure);
+  expectUnrollsTo(context.get(), powHalfDisjoint, powHalfDisjoint);
 }

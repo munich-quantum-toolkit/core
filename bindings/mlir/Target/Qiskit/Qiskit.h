@@ -28,6 +28,9 @@ namespace nb = nanobind;
 /// Register QDMI result conversion in the private Qiskit module.
 void registerResultBindings(nb::module_& m);
 
+/// Export a device snapshot without assuming an execution format.
+[[nodiscard]] nb::object exportTarget(const mlir::CompilerTarget& target);
+
 /// Build the Qiskit transpiler target of a device environment, or None when no
 /// site supports single-qubit gates and measurement.
 ///
@@ -56,13 +59,16 @@ backendTarget(const mlir::TargetEnvironment& environment,
 /// @param circuit Borrowed Python circuit; it is neither modified nor consumed.
 /// @param native Whether the circuit is already compiled for a device.
 /// @param ignoreLayout Whether to skip importing the transpiler layout.
+/// @param resultHeader Optional destination for Qiskit shot formatting
+/// metadata.
 /// @returns A program owning its MLIR context and translated module.
 /// @throws std::runtime_error If the circuit is outside the supported import
 /// subset.
 /// @throws nanobind::python_error If a Python API call fails.
 [[nodiscard]] mlir::QCProgram importCircuit(nb::handle circuit,
                                             bool native = false,
-                                            bool ignoreLayout = false);
+                                            bool ignoreLayout = false,
+                                            nb::object* resultHeader = nullptr);
 
 /// Snapshot a Qiskit Target or BackendV2 into an owned compiler target.
 ///

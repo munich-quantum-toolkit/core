@@ -21,6 +21,8 @@ classical data can each use a suitable representation:
   collections of qubits such as registers.
 - The {doc}`CBit dialect <CBit>` represents initialized classical-bit registers
   shared by QC and QCO.
+- The {doc}`ZX dialect <ZX>` represents linear maps as graphs with symbolic
+  phases and an explicit scalar.
 
 These dialects define various canonicalization patterns and transformation
 passes that enable the compilation of quantum programs to native quantum
@@ -58,7 +60,9 @@ When writing IR or a transformation, observe these requirements:
 - A program with an entry point may allocate scratch qubits in a helper or a
   nested block. Release them in the block that allocates them. Allocations in
   the entry block of the entry point may live until the program ends. Mapping
-  and QIR lowering require all dynamic allocations in that entry block.
+  and Base QIR require all dynamic allocations in that entry block. Adaptive QIR
+  can allocate and release scratch qubits on each execution of a helper, branch
+  or loop body when the target supports dynamic qubit management.
 - Quantum operands of a gate or helper call denote disjoint resources. A
   register and one of its elements cannot be separate operands of the same call.
   Multiple references to a qubit are allowed when used sequentially.
@@ -78,6 +82,10 @@ When writing IR or a transformation, observe these requirements:
   QCO-to-QC pass and public QCO program APIs use `qco::verifyLinearity` to check
   use counts, positional correspondence, and complete registers at function and
   region boundaries.
+
+Define each physical site once with `qco.static` in the entry block of the
+`mqt.entry_point` function. Pass that qubit as an argument when a helper needs
+it. This also applies to MLIR modules supplied to `--run-pipeline`.
 
 A QC reference buffer can group qubits that already exist. Its QCO counterpart
 is `qtensor.from_elements`. After placement, the buffer holds references to
@@ -102,6 +110,24 @@ renumber those indices; it does not change the qubits they denote. Overlapping
 views may be used sequentially, but their overlapping resources cannot be
 separate quantum operands of one operation. Each conversion documents which view
 representations it accepts.
+
+`qtensor.split` partitions a complete register into a prefix and suffix. Its
+index is the prefix length and can be computed at runtime. Zero and the register
+length are valid cuts. `qtensor.join` concatenates complete registers in operand
+order. Joining the suffix before the prefix rotates the indexing without moving
+the qubits. QC releases the original allocation once both slices have reached
+the end of their lifetime in the same block. QC import reconstructs disjoint
+slices borrowed by helper calls from their ordered references.
+
+Placement needs a constant allocation size even when the register type has a
+dynamic dimension. For OpenQASM 3 and targets without indexed access, the
+compiler brings each selected qubit to a fixed wire with conditional swaps and
+reverses those swaps after use. This emits one copy of the operation. When a
+single bit determines the position, only its two possible values participate.
+More general indices can require one comparison per candidate wire. When
+submitting a runtime view to an all-to-all device with uniform gate support,
+select `ProgramFormat.QIR_ADAPTIVE_MODULE` for indexed placement. The DDSIM CLI
+uses adaptive QIR for QCO and JEFF inputs to `simulate`.
 
 For example, this helper borrows one qubit. The caller restores it before
 passing the complete register to the next loop iteration:
@@ -147,6 +173,7 @@ QC
 QCO
 QTensor
 CBit
+ZX
 Transforms
 Conversions
 ```

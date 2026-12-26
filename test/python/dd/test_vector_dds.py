@@ -15,7 +15,7 @@ import gc
 import numpy as np
 import pytest
 
-from mqt.core.dd import BasisStates, DDPackage, VectorDD
+from mqt.core.dd import BasisStates, DDPackage
 
 
 def test_vector_array_ownership() -> None:
@@ -33,7 +33,6 @@ def test_vector_array_ownership() -> None:
     assert np.allclose(vector_dd.get_vector(), [1, 0, 0, 0])
 
     view = vector[::2]
-    package.dec_ref_vec(vector_dd)
     del vector, vector_dd, package
     gc.collect()
 
@@ -52,7 +51,6 @@ def test_basis_states() -> None:
     )
     for state, expected in states:
         np.testing.assert_allclose(state.get_vector(), expected)
-        package.dec_ref_vec(state)
 
 
 def test_seeded_measurement() -> None:
@@ -62,7 +60,6 @@ def test_seeded_measurement() -> None:
     for seed in (0, 2**32 - 1):
         expected = package.measure_all(state, seed=seed)
         assert package.measure_all(state, seed=seed) == expected
-    package.dec_ref_vec(state)
 
 
 def test_from_strided_vector() -> None:
@@ -74,24 +71,20 @@ def test_from_strided_vector() -> None:
         state = package.from_vector(view)
         package.garbage_collect(force=True)
         assert np.allclose(state.get_vector(), view)
-        package.dec_ref_vec(state)
 
 
 def test_from_vector_dimensions() -> None:
     """Reject oversized vectors and retain scalar states across collection."""
     package = DDPackage(1)
-    for length in (3, 4, 8):
+    for length in (3, 4):
         with pytest.raises(ValueError, match=r"power of two|capacity"):
             package.from_vector(np.zeros(length, dtype=np.complex128))
     empty_package = DDPackage(0)
-    with pytest.raises(ValueError, match="capacity"):
-        empty_package.from_vector(np.zeros(2, dtype=np.complex128))
     for vector in (np.empty(0, dtype=np.complex128), np.array([0.25 + 0.5j])):
         state = empty_package.from_vector(vector)
         empty_package.garbage_collect(force=True)
         expected = vector if vector.size else np.array([1])
         assert np.allclose(state.get_vector(), expected)
-        empty_package.dec_ref_vec(state)
 
 
 def test_measurement_rejects_missing_qubits() -> None:
@@ -103,32 +96,73 @@ def test_measurement_rejects_missing_qubits() -> None:
         with pytest.raises(ValueError, match="outside the state"):
             package.measure_collapsing(state, width)
         assert np.array_equal(state.get_vector(), before)
-        package.dec_ref_vec(state)
 
 
 @pytest.mark.parametrize("measure_all", [False, True])
-@pytest.mark.parametrize("released", [False, True])
-def test_collapsing_measurement_requires_root(*, measure_all: bool, released: bool) -> None:
-    """Reject released roots and roots owned by another package before modifying them."""
-    owner = DDPackage(2)
-    state = owner.ghz_state(2)
+def test_collapsing_measurement_rejects_other_package(*, measure_all: bool) -> None:
+    """Reject states owned by another package before modifying them."""
+    state = DDPackage(2).ghz_state(2)
     before = state.get_vector().copy()
-    if released:
-        owner.dec_ref_vec(state)
-        package = owner
-    else:
-        package = DDPackage(2)
+    package = DDPackage(2)
 
     if measure_all:
-        with pytest.raises(ValueError, match="Edge is not part of the root set"):
+        with pytest.raises(ValueError, match="different DDPackage"):
             package.measure_all(state, collapse=True)
     else:
-        with pytest.raises(ValueError, match="Edge is not part of the root set"):
+        with pytest.raises(ValueError, match="different DDPackage"):
             package.measure_collapsing(state, 0)
 
     assert np.array_equal(state.get_vector(), before)
-    if not released:
-        owner.dec_ref_vec(state)
+
+
+def test_operations_reject_other_package() -> None:
+    """Reject DDs owned by another package in every operand position."""
+    package = DDPackage(1)
+    other = DDPackage(1).zero_state(1)
+    state = package.zero_state(1)
+    with pytest.raises(ValueError, match="different DDPackage"):
+        package.vector_add(state, other)
+    with pytest.raises(ValueError, match="different DDPackage"):
+        package.matrix_vector_multiply(package.identity(), other)
+
+
+def test_vector_operation_widths() -> None:
+    """Reject mismatched widths while accepting zeros and implicit identity levels."""
+    package = DDPackage(3)
+    short = package.zero_state(1)
+    wide = package.computational_basis_state(3, [False, False, True])
+    for operation in (package.vector_add, package.inner_product, package.fidelity):
+        with pytest.raises(ValueError, match="same number of qubits"):
+            operation(short, wide)
+    x = package.gate(np.array([[0, 1], [1, 0]], dtype=np.complex128), [2])
+    with pytest.raises(ValueError, match="does not cover"):
+        package.matrix_vector_multiply(x, short)
+
+    zero = package.from_vector(np.zeros(8, dtype=np.complex128))
+    np.testing.assert_array_equal(package.vector_add(zero, wide).get_vector(), wide.get_vector())
+    assert package.inner_product(wide, zero) == package.fidelity(zero, wide) == 0
+    assert package.matrix_vector_multiply(x, zero).is_zero_terminal()
+    np.testing.assert_array_equal(package.matrix_vector_multiply(package.identity(), short).get_vector(), [1, 0])
+
+
+def test_results_own_references() -> None:
+    """Keep results alive across collection until Python drops them."""
+    package = DDPackage(2)
+    total = package.vector_add(package.zero_state(2), package.computational_basis_state(2, [True, True]))
+    package.garbage_collect(force=True)
+    assert np.allclose(total.get_vector(), [1, 0, 0, 1])
+    assert not package.garbage_collect(force=True)
+
+    del total
+    assert package.garbage_collect(force=True)
+
+
+def test_dd_keeps_package_alive() -> None:
+    """Keep the package usable through a DD after the package object is dropped."""
+    state = DDPackage(2).ghz_state(2)
+    gc.collect()
+    assert np.allclose(state.get_vector(), [2**-0.5, 0, 0, 2**-0.5])
+    assert state.size() == 4
 
 
 @pytest.mark.parametrize("width", [0, 1, 3])
@@ -142,7 +176,6 @@ def test_indexing(width: int) -> None:
     for index in (-len(dense) - 1, len(dense), -(1 << 63)):
         with pytest.raises(IndexError):
             _ = state[index]
-    package.dec_ref_vec(state)
 
 
 @pytest.mark.parametrize("width", [63, 64, 65])
@@ -154,7 +187,6 @@ def test_wide_indexing(width: int) -> None:
         state = package.computational_basis_state(width, [bool(normalized & (1 << bit)) for bit in range(width)])
         assert state[index] == 1
         assert state[index + 1] == 0
-        package.dec_ref_vec(state)
 
 
 def test_invalid_path() -> None:
@@ -164,20 +196,3 @@ def test_invalid_path() -> None:
     with pytest.raises(ValueError, match="invalid digit"):
         state.get_amplitude(1, "2")
     assert state.get_amplitude(1, "0ignored") == 1
-    package.dec_ref_vec(state)
-
-
-@pytest.mark.parametrize("data", [b"1\n1\n0 2 (-1 1) ()\n", b"1\n1\n0 0 (-1 1) ()\n1 2 (0 1) ()\n"])
-def test_deserialize_skipped_levels(data: bytes) -> None:
-    """Reject malformed vectors before measurement can encounter a missing qubit."""
-    with pytest.raises(RuntimeError, match="consecutive qubit levels"):
-        VectorDD.from_bytes(DDPackage(3), data, binary=False)
-
-
-def test_untracked_release() -> None:
-    """Reject an unbalanced release at the Python boundary."""
-    package = DDPackage(1)
-    state = package.zero_state(1)
-    package.dec_ref_vec(state)
-    with pytest.raises(ValueError, match="Edge is not part of the root set"):
-        package.dec_ref_vec(state)

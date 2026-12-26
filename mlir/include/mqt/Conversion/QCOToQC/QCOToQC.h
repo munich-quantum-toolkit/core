@@ -12,7 +12,15 @@
 
 #include "mlir/Pass/Pass.h"
 
+#include <cstddef>
+
 namespace mlir {
+class ModuleOp;
+
+/// Bind dynamically selected register slots to fixed wires before routing.
+[[nodiscard]] LogicalResult resolveQubitRegisters(ModuleOp moduleOp,
+                                                  size_t capacity);
+
 #define GEN_PASS_DECL_QCOTOQC
 #include "mqt/Conversion/QCOToQC/QCOToQC.h.inc"
 

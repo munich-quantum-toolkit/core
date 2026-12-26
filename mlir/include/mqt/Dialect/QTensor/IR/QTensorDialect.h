@@ -13,17 +13,8 @@
 #include "mlir/IR/Dialect.h"
 #include "mlir/IR/OpDefinition.h"
 
-#define DIALECT_NAME_QTensor "qtensor"
-
 //===----------------------------------------------------------------------===//
 // QTensor Dialect
 //===----------------------------------------------------------------------===//
 
 #include "mqt/Dialect/QTensor/IR/QTensorOpsDialect.h.inc" // IWYU pragma: export
-
-//===----------------------------------------------------------------------===//
-// Types
-//===----------------------------------------------------------------------===//
-
-#define GET_TYPEDEF_CLASSES
-#include "mqt/Dialect/QTensor/IR/QTensorOpsTypes.h.inc" // IWYU pragma: export

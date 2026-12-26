@@ -14,6 +14,8 @@
 #include "mlir/IR/ValueRange.h"
 #include "mlir/Support/LLVM.h"
 
+#include "llvm/Support/ErrorHandling.h"
+
 #include <cstddef>
 #include <string_view>
 
@@ -28,6 +30,4 @@ LogicalResult verifyUnitaryOpInterface(Operation* op);
 
 } // namespace mlir::qc
 
-// clang-format:off
 #include "mqt/Dialect/QC/IR/QCInterfaces.h.inc" // IWYU pragma: export
-// clang-format:on

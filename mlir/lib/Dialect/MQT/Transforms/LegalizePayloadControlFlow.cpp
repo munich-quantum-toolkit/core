@@ -20,6 +20,7 @@
 
 #include "mlir/AsmParser/AsmParser.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/Arith/Utils/Utils.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/Utils/StaticValueUtils.h"
 #include "mlir/IR/Builders.h"
@@ -37,6 +38,7 @@
 #include "llvm/Support/Error.h"
 
 #include <algorithm>
+#include <concepts>
 #include <utility>
 
 namespace mlir::mqt {
@@ -332,6 +334,65 @@ void PayloadControlSupport::applyConstraint(CapabilityGroup& group,
   group.usable = false;
 }
 
+std::optional<CountedWhile> matchCountedWhile(scf::WhileOp loop) {
+  auto before = loop.getBeforeArguments();
+  auto after = loop.getAfterArguments();
+  auto condition = loop.getConditionOp();
+  Value test = condition.getCondition();
+  BlockArgument active;
+  if (auto both = test.getDefiningOp<arith::AndIOp>()) {
+    auto flag = both.getRhs();
+    test = both.getLhs();
+    if (isa<BlockArgument>(test)) {
+      std::swap(test, flag);
+    }
+    active = dyn_cast<BlockArgument>(flag);
+    if (!active || active.getOwner() != loop.getBeforeBody() ||
+        active.getArgNumber() == 0 ||
+        !matchPattern(loop.getInits()[active.getArgNumber()], m_One())) {
+      return std::nullopt;
+    }
+  }
+  if (!llvm::equal(condition.getArgs(),
+                   llvm::make_filter_range(
+                       before, [&](Value arg) { return arg != active; }))) {
+    return std::nullopt;
+  }
+  auto compare = test.getDefiningOp<arith::CmpIOp>();
+  if (!compare || !llvm::hasNItems(*loop.getBeforeBody(), active ? 3U : 2U)) {
+    return std::nullopt;
+  }
+  Value counter = compare.getLhs();
+  Value upper = compare.getRhs();
+  if (compare.getPredicate() == arith::CmpIPredicate::sgt) {
+    std::swap(counter, upper);
+  } else if (compare.getPredicate() != arith::CmpIPredicate::slt) {
+    return std::nullopt;
+  }
+  auto iv = dyn_cast<BlockArgument>(counter);
+  if (!iv || iv.getOwner() != loop.getBeforeBody() ||
+      (active && iv != before.front()) || !loop.isDefinedOutsideOfLoop(upper)) {
+    return std::nullopt;
+  }
+  const auto index = iv.getArgNumber();
+  auto next =
+      loop.getYieldOp().getOperand(index).getDefiningOp<arith::AddIOp>();
+  if (!next || !llvm::is_contained(next.getOperands(), after[index])) {
+    return std::nullopt;
+  }
+  auto step = next.getLhs() == after[index] ? next.getRhs() : next.getLhs();
+  APInt stride;
+  if (!matchPattern(step, m_ConstantInt(&stride)) ||
+      !stride.isStrictlyPositive()) {
+    return std::nullopt;
+  }
+  const bool implicit =
+      index == 0 && next.hasNoSignedWrap() &&
+      (iv.getType().isIndex() || iv.getType().isInteger(64)) &&
+      loop.getResult(0).use_empty();
+  return CountedWhile{index, upper, step, active, implicit};
+}
+
 std::optional<llvm::APInt> getExactConstantTripCount(scf::ForOp loop) {
   if (!getConstantAPIntValue(getAsOpFoldResult(loop.getLowerBound())) ||
       !getConstantAPIntValue(getAsOpFoldResult(loop.getUpperBound())) ||
@@ -341,119 +402,127 @@ std::optional<llvm::APInt> getExactConstantTripCount(scf::ForOp loop) {
   return loop.getStaticTripCount();
 }
 
-[[nodiscard]] static bool isLegal(scf::IfOp operation,
-                                  const PayloadControlSupport& support) {
-  return support.coversBranch(operation, operation.getCondition());
-}
-
-[[nodiscard]] static bool isLegal(scf::ForOp operation,
-                                  const PayloadControlSupport& support) {
-  return support.coversIteration(PayloadControlFeature::CountedIteration,
-                                 operation,
-                                 getExactConstantTripCount(operation));
-}
-
-[[nodiscard]] static bool isLegal(scf::WhileOp operation,
-                                  const PayloadControlSupport& support) {
-  return support.coversIteration(PayloadControlFeature::ConditionalLoop,
-                                 operation, operation.getStaticTripCount());
-}
-
-[[nodiscard]] static bool isLegal(scf::IndexSwitchOp operation,
-                                  const PayloadControlSupport& support) {
-  const uint64_t cases = operation.getNumCases();
-  return cases > 0U && support.coversMultiwayBranching(operation, cases);
-}
-
 namespace {
 
-class LowerSCFIndexSwitch final
-    : public OpConversionPattern<scf::IndexSwitchOp> {
+template <typename SwitchOp, typename IfOp, typename YieldOp>
+class LowerIndexSwitch final : public OpConversionPattern<SwitchOp> {
 public:
-  LowerSCFIndexSwitch(MLIRContext* context,
-                      const PayloadControlSupport& supportIn)
-      : OpConversionPattern(context), support_(&supportIn) {}
+  LowerIndexSwitch(MLIRContext* context, const PayloadControlSupport& support)
+      : OpConversionPattern<SwitchOp>(context), support_(support) {}
 
   LogicalResult
-  matchAndRewrite(scf::IndexSwitchOp operation, OpAdaptor adaptor,
+  matchAndRewrite(SwitchOp op, SwitchOp::Adaptor adaptor,
                   ConversionPatternRewriter& rewriter) const override {
-    auto cases = operation.getCaseRegions();
-    Region* const defaultRegion = &operation.getDefaultRegion();
-
+    auto cases = op.getCaseRegions();
+    ValueRange targets;
+    if constexpr (std::same_as<SwitchOp, qco::IndexSwitchOp>) {
+      targets = adaptor.getTargets();
+    }
     if (cases.empty()) {
-      Block& block = defaultRegion->front();
+      Block& block = op.getDefaultRegion().front();
       Operation* terminator = block.getTerminator();
-      rewriter.inlineBlockBefore(&block, operation);
-      SmallVector<Value> replacements(terminator->getOperands());
+      rewriter.inlineBlockBefore(&block, op, targets);
+      rewriter.replaceOp(op, terminator->getOperands());
       rewriter.eraseOp(terminator);
-      rewriter.replaceOp(operation, replacements);
       return success();
     }
-    if (!support_->canLowerSwitch(operation, cases.size())) {
+    if (!support_.canLowerSwitch(op, cases.size())) {
       return rewriter.notifyMatchFailure(
-          operation,
-          "switch requires unsupported or excessive branching depth");
+          op, "switch requires unsupported or excessive branching depth");
     }
 
-    scf::IfOp replacement;
-    for (size_t index = 0; index < cases.size(); ++index) {
-      auto constant = arith::ConstantIndexOp::create(
-          rewriter, operation.getLoc(), operation.getCases()[index]);
-      auto condition = arith::CmpIOp::create(
-          rewriter, operation.getLoc(), arith::CmpIPredicate::eq,
-          adaptor.getArg(), constant.getResult());
-      auto ifOp =
-          scf::IfOp::create(rewriter, operation.getLoc(),
-                            operation.getResultTypes(), condition, true);
-      if (index == 0) {
-        replacement = ifOp;
+    const auto loc = op.getLoc();
+    // Compare integer selectors at the width of the case labels. A payload
+    // can use narrower indices for addressing, as jeff does with i32.
+    Value selector = adaptor.getArg();
+    if (auto* producer = selector.getDefiningOp();
+        isa_and_nonnull<arith::IndexCastOp, arith::IndexCastUIOp>(producer)) {
+      selector = convertScalarToDtype(rewriter, loc, producer->getOperand(0),
+                                      rewriter.getI64Type(),
+                                      isa<arith::IndexCastUIOp>(producer));
+    }
+    IfOp replacement;
+    for (auto [index, region] : llvm::enumerate(cases)) {
+      auto constant = arith::ConstantOp::create(
+          rewriter, loc,
+          rewriter.getIntegerAttr(selector.getType(), op.getCases()[index]));
+      auto condition =
+          arith::CmpIOp::create(rewriter, loc, arith::CmpIPredicate::eq,
+                                selector, constant.getResult());
+      IfOp branch;
+      if constexpr (std::same_as<SwitchOp, qco::IndexSwitchOp>) {
+        branch =
+            IfOp::create(rewriter, loc, op.getClassicalResults().getTypes(),
+                         op.getLinearResults().getTypes(), condition, targets);
       } else {
-        scf::YieldOp::create(rewriter, operation.getLoc(), ifOp.getResults());
+        branch = IfOp::create(rewriter, loc, op.getResultTypes(), condition,
+                              /*addThenBlock=*/false, /*addElseBlock=*/false);
       }
-      rewriter.eraseBlock(&ifOp.getThenRegion().front());
-      rewriter.eraseBlock(&ifOp.getElseRegion().front());
-      rewriter.inlineRegionBefore(cases[index], ifOp.getThenRegion(),
-                                  ifOp.getThenRegion().end());
+      if (!replacement) {
+        replacement = branch;
+      } else {
+        YieldOp::create(rewriter, loc, branch.getResults());
+      }
+      auto& thenRegion = branch.getThenRegion();
+      auto& elseRegion = branch.getElseRegion();
+      rewriter.inlineRegionBefore(region, thenRegion, thenRegion.end());
       if (index + 1U == cases.size()) {
-        rewriter.inlineRegionBefore(*defaultRegion, ifOp.getElseRegion(),
-                                    ifOp.getElseRegion().end());
+        rewriter.inlineRegionBefore(op.getDefaultRegion(),
+                                    branch.getElseRegion(), elseRegion.end());
         break;
       }
-
-      Block& elseBlock = ifOp.getElseRegion().emplaceBlock();
-      rewriter.setInsertionPointToEnd(&elseBlock);
+      // Only QCO branches thread linear values into the next test.
+      auto* block = rewriter.createBlock(&elseRegion, elseRegion.end(),
+                                         targets.getTypes(),
+                                         SmallVector(targets.size(), loc));
+      targets = block->getArguments();
     }
-
-    rewriter.replaceOp(operation, replacement.getResults());
+    rewriter.replaceOp(op, replacement.getResults());
     return success();
   }
 
 private:
-  const PayloadControlSupport* support_;
+  const PayloadControlSupport& support_;
 };
 
 } // namespace
 
+template <typename SwitchOp, typename IfOp, typename YieldOp>
+static void addBranches(ConversionTarget& target, RewritePatternSet& patterns,
+                        const PayloadControlSupport& support) {
+  target.addDynamicallyLegalOp<IfOp>(
+      [&](IfOp op) { return support.coversBranch(op, op.getCondition()); });
+  target.addDynamicallyLegalOp<SwitchOp>([&](SwitchOp op) {
+    return op.getNumCases() > 0 &&
+           support.coversMultiwayBranching(op, op.getNumCases());
+  });
+  patterns.add<LowerIndexSwitch<SwitchOp, IfOp, YieldOp>>(patterns.getContext(),
+                                                          support);
+}
+
 void populatePayloadControlFlowPatternsAndLegality(
     ConversionTarget& target, RewritePatternSet& patterns,
-    const PayloadControlSupport& support) {
-  target.addDynamicallyLegalOp<scf::IfOp>(
-      [&](scf::IfOp operation) { return isLegal(operation, support); });
-  target.addDynamicallyLegalOp<scf::ForOp>(
-      [&](scf::ForOp operation) { return isLegal(operation, support); });
-  target.addDynamicallyLegalOp<scf::WhileOp>(
-      [&](scf::WhileOp operation) { return isLegal(operation, support); });
-  target.addDynamicallyLegalOp<scf::IndexSwitchOp>(
-      [&](scf::IndexSwitchOp operation) {
-        return isLegal(operation, support);
-      });
+    const PayloadControlSupport& support, const bool includeQCO) {
+  addBranches<scf::IndexSwitchOp, scf::IfOp, scf::YieldOp>(target, patterns,
+                                                           support);
+  if (includeQCO) {
+    addBranches<qco::IndexSwitchOp, qco::IfOp, qco::YieldOp>(target, patterns,
+                                                             support);
+  }
+  target.addDynamicallyLegalOp<scf::ForOp>([&](scf::ForOp op) {
+    return support.coversIteration(PayloadControlFeature::CountedIteration, op,
+                                   getExactConstantTripCount(op));
+  });
+  target.addDynamicallyLegalOp<scf::WhileOp>([&](scf::WhileOp op) {
+    return support.coversIteration(PayloadControlFeature::ConditionalLoop, op,
+                                   op.getStaticTripCount());
+  });
   target.markUnknownOpDynamicallyLegal([](Operation* operation) {
     if (isa<scf::ExecuteRegionOp>(operation)) {
       return true;
     }
     return !isa<BranchOpInterface, RegionBranchOpInterface>(operation);
   });
-  patterns.add<LowerSCFIndexSwitch>(patterns.getContext(), support);
 }
 
 namespace {

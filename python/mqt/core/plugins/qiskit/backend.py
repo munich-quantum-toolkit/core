@@ -17,26 +17,27 @@ __lazy_modules__ = {
     "mqt.core.mlir",
     "mqt.core.mlir._qdmi",
     "mqt.core.mlir._qiskit",
+    "mqt.core.plugins.qiskit.estimator",
     "mqt.core.plugins.qiskit.exceptions",
     "mqt.core.plugins.qiskit.job",
+    "mqt.core.plugins.qiskit.sampler",
     "mqt.core.qdmi.builtin_driver",
     "numbers",
     "qiskit.circuit",
-    "qiskit.primitives",
 }
 
 from numbers import Integral
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, cast, overload
 
 from qiskit.circuit import Parameter, QuantumCircuit
-from qiskit.primitives import BackendEstimatorV2, BackendSamplerV2
 from qiskit.providers import BackendV2, Options
 from typing_extensions import override
 
 from mqt.core import ddsim
-from mqt.core.mlir import CompiledProgram, CompilerTarget, compile_program, serialize_program
+from mqt.core.mlir import CompiledProgram, CompilerTarget, OutputFormat, compile_program, serialize_program
 from mqt.core.mlir._qdmi import Context
 from mqt.core.mlir._qiskit import backend_target
+from mqt.core.plugins.qiskit.estimator import QDMIEstimator
 from mqt.core.plugins.qiskit.exceptions import (
     CircuitValidationError,
     TranslationError,
@@ -44,16 +45,17 @@ from mqt.core.plugins.qiskit.exceptions import (
     UnsupportedOperationError,
 )
 from mqt.core.plugins.qiskit.job import QDMIJob
+from mqt.core.plugins.qiskit.sampler import QDMISampler
 from mqt.core.qdmi.builtin_driver import open_device
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping, Sequence
-    from typing import ClassVar, Unpack
+    from typing import ClassVar, Literal, Self, Unpack
 
     from qiskit.circuit.parameterexpression import ParameterValueType
     from qiskit.transpiler import CouplingMap, Target
 
-    from mqt.core.mlir import CompilationOptions
+    from mqt.core.mlir import CompilationOptions, TargetEnvironment
     from mqt.core.plugins.qiskit.provider import QDMIProvider
     from mqt.core.qdmi import Device as QDMIDevice
     from mqt.core.typing import QDMIJobParameters, QDMISessionParameters, QiskitEstimatorOptions, QiskitSamplerOptions
@@ -91,39 +93,29 @@ class QDMIBackend(BackendV2):
     """
 
     _options: Options
-    _job_options: ClassVar[Mapping[str, object]] = {"custom_parameters": None}
+    _job_options: ClassVar[Mapping[str, object]] = {"job_parameters": None}
     _job_parameters: ClassVar[Callable[..., QDMIJobParameters] | None] = None
 
-    def __init__(
-        self,
-        device: QDMIDevice,
-        provider: QDMIProvider | None = None,
-        *,
-        device_id: str | None = None,
-    ) -> None:
+    def __init__(self, device: QDMIDevice, provider: QDMIProvider | None = None) -> None:
         """Initialize the backend with a QDMI device wrapper.
-
-        Args:
-            device: QDMI device wrapper.
-            provider: Provider instance that created this backend.
-            device_id: Stable ID for the opened device, if known.
 
         Raises:
             UnsupportedDeviceError: If the device cannot be represented in Qiskit's Target model.
         """
         super().__init__(name=device.name(), provider=provider, backend_version=device.version())
         self._device = device
-        self._device_id = device_id
         try:
             self._context = Context(device)
-            self._environment = self._context.environment
+            self._target = self._build_target()
         except ValueError as exc:
             raise UnsupportedDeviceError(str(exc)) from exc
-        if device.supports_seed():
+        support = device.job_parameter_support()
+        if support.seed:
             self._options.update_options(seed_simulator=None)
+        if support.reservation_id:
+            self._options.update_options(reservation_id=None)
         self._supported_options = frozenset(self._options.keys())
         self.last_job: QDMIJob | None = None
-        self._target = self._build_target()
 
     @classmethod
     def from_device_id(
@@ -131,23 +123,19 @@ class QDMIBackend(BackendV2):
         device_id: str,
         *,
         provider: QDMIProvider | None = None,
-        **session_parameters: Unpack[QDMISessionParameters],
-    ) -> QDMIBackend:
+        session_parameters: QDMISessionParameters | None = None,
+    ) -> Self:
         """Open a client-visible QDMI device and adapt it for Qiskit.
 
         Args:
             device_id: Stable ID reported by the QDMI driver.
             provider: Provider to associate with the backend.
-            session_parameters: Optional device-session parameters for the MQT Core QDMI driver.
+            session_parameters: Session settings for the MQT Core QDMI driver.
 
         Returns:
             A Qiskit backend for a fresh QDMI device session.
         """
-        return cls(
-            device=open_device(device_id, **session_parameters),
-            provider=provider,
-            device_id=device_id,
-        )
+        return cls(device=open_device(device_id, **(session_parameters or {})), provider=provider)
 
     @property
     def device(self) -> QDMIDevice:
@@ -155,25 +143,30 @@ class QDMIBackend(BackendV2):
         return self._device
 
     @property
-    def device_id(self) -> str | None:
-        """Stable QDMI device ID, if known."""
-        return self._device_id
+    def device_id(self) -> str:
+        """Stable ID of the open QDMI device."""
+        return self._device.id
 
-    def sampler(self, **options: Unpack[QiskitSamplerOptions]) -> BackendSamplerV2:
-        """Construct Qiskit's native sampler with typed keyword options.
+    def sampler(self, **options: Unpack[QiskitSamplerOptions]) -> QDMISampler:
+        """Construct a Qiskit sampler that reads each register in its declared bit order.
 
         Returns:
             A sampler that executes on this backend.
         """
-        return BackendSamplerV2(backend=self, options=dict(options))
+        return QDMISampler(self, **options)
 
-    def estimator(self, **options: Unpack[QiskitEstimatorOptions]) -> BackendEstimatorV2:
-        """Construct Qiskit's native estimator with typed keyword options.
+    def estimator(self, **options: Unpack[QiskitEstimatorOptions]) -> QDMIEstimator:
+        """Construct a sampled estimator that reads only its own measurement bits.
 
         Returns:
             An estimator that executes on this backend.
         """
-        return BackendEstimatorV2(backend=self, options=dict(options))
+        return QDMIEstimator(self, **options)
+
+    @property
+    def target_environment(self) -> TargetEnvironment[CompiledProgram]:
+        """The compiler target and payload specification used by this backend."""
+        return self._context.environment
 
     @property
     @override
@@ -202,7 +195,7 @@ class QDMIBackend(BackendV2):
         Raises:
             UnsupportedDeviceError: If no computational sites remain.
         """
-        target = backend_target(self._environment, f"QDMI device: {self.name}")
+        target = backend_target(self.target_environment, f"QDMI device: {self.name}")
         if target is None:
             msg = "The device has no sites with single-qubit gates and measurement."
             raise UnsupportedDeviceError(msg)
@@ -212,11 +205,11 @@ class QDMIBackend(BackendV2):
     @override
     def coupling_map(self) -> CouplingMap | None:
         """Explicit coupling constraints, without expanding all-to-all devices."""
-        if self._environment.target.connectivity_kind == CompilerTarget.ConnectivityKind.ALL_TO_ALL:
+        if self.target_environment.target.connectivity_kind == CompilerTarget.ConnectivityKind.ALL_TO_ALL:
             return None
         return cast("CouplingMap | None", super().coupling_map)
 
-    def _preprocess_circuit(self, circuit: QuantumCircuit) -> QuantumCircuit:  # ruff:ignore[no-self-use]
+    def _preprocess_circuit(self, circuit: QuantumCircuit) -> QuantumCircuit:  # ruff:ignore[unused-self]
         """Rewrite a bound circuit before validation and conversion.
 
         Called once per circuit in :meth:`run`, after parameter binding and
@@ -232,23 +225,62 @@ class QDMIBackend(BackendV2):
         """
         return circuit
 
+    @overload
+    def compile(
+        self, circuits: QuantumCircuit, *, options: CompilationOptions | None = None, output: None = None
+    ) -> CompiledProgram: ...
+
+    @overload
+    def compile(
+        self, circuits: Sequence[QuantumCircuit], *, options: CompilationOptions | None = None, output: None = None
+    ) -> list[CompiledProgram]: ...
+
+    @overload
+    def compile(
+        self,
+        circuits: QuantumCircuit,
+        *,
+        output: Literal[OutputFormat.QISKIT],
+        options: CompilationOptions | None = None,
+    ) -> QuantumCircuit: ...
+
+    @overload
+    def compile(
+        self,
+        circuits: Sequence[QuantumCircuit],
+        *,
+        output: Literal[OutputFormat.QISKIT],
+        options: CompilationOptions | None = None,
+    ) -> list[QuantumCircuit]: ...
+
     def compile(
         self,
         circuits: QuantumCircuit | Sequence[QuantumCircuit],
         *,
         options: CompilationOptions | None = None,
-    ) -> CompiledProgram | list[CompiledProgram]:
-        """Compile circuits to the backend's native gates and execution format.
+        output: Literal[OutputFormat.QISKIT] | None = None,
+    ) -> CompiledProgram | list[CompiledProgram] | QuantumCircuit | list[QuantumCircuit]:
+        """Compile circuits to the backend's native gates.
 
         Returns:
-            One compiled program, or an ordered list for a sequence.
+            A compiled program for :meth:`run`, or a native Qiskit circuit for
+            primitives with ``output=OutputFormat.QISKIT``. A sequence returns
+            a list in input order.
+
+        Raises:
+            ValueError: If an unsupported output format is requested.
         """
+        if output is OutputFormat.QISKIT:
+            return compile_program(circuits, target=self.target_environment, output=output, options=options)
+        if output is not None:
+            msg = "Use OutputFormat.QISKIT for circuits or omit output for compiled programs."
+            raise ValueError(msg)
         circuits = (
             self._preprocess_circuit(circuits)
             if isinstance(circuits, QuantumCircuit)
             else [self._preprocess_circuit(circuit) for circuit in circuits]
         )
-        return compile_program(circuits, target=self._environment, options=options)
+        return compile_program(circuits, target=self.target_environment, options=options)
 
     @override
     def run(
@@ -272,7 +304,8 @@ class QDMIBackend(BackendV2):
             **options: Execution options: nonnegative integer ``shots`` and ``max_retries``, and boolean ``memory``.
                 Memory requires genuine QDMI SHOTS results. Supporting devices accept
                 ``seed_simulator`` for reproducible sampling.
-                Generic backends accept a ``custom_parameters`` mapping keyed by ``CustomJobParameter``.
+                Devices with reservation support accept ``reservation_id`` for the whole run.
+                Generic backends accept ``job_parameters`` keyed by ``CustomJobParameter``.
                 Provider backends expose named options instead.
 
         Returns:
@@ -305,7 +338,7 @@ class QDMIBackend(BackendV2):
             >>> qc2.ry(theta, 0)
             >>> qc2.measure_all()
             >>> job = backend.run([qc1, qc2], parameter_values=[{theta: 0.5}, {theta: 1.5}])
-        """  # ruff:ignore[docstring-extraneous-exception] Job submission raises JobSubmissionError.
+        """  # ruff:ignore[extraneous-docstring-exception] Job submission raises JobSubmissionError.
         self.last_job = None
         circuits = [run_input] if isinstance(run_input, (QuantumCircuit, CompiledProgram)) else run_input
 
@@ -322,6 +355,7 @@ class QDMIBackend(BackendV2):
 
         options = {**self._options, **options}
         unsupported = options.keys() - self._supported_options
+        reservation_id = options.pop("reservation_id", None)
         seed = options.pop("seed_simulator", None)
         # Qiskit's primitives pass seed_simulator=None even on hardware.
         if seed is None:
@@ -350,9 +384,7 @@ class QDMIBackend(BackendV2):
         max_retries = int(max_retries)
         try:
             job_parameters = (
-                options["custom_parameters"]
-                if self._job_parameters is None
-                else self._job_parameters(**options) or None
+                options["job_parameters"] if self._job_parameters is None else self._job_parameters(**options) or None
             )
         except (TypeError, ValueError) as exc:
             raise CircuitValidationError(str(exc)) from exc
@@ -383,7 +415,6 @@ class QDMIBackend(BackendV2):
                     msg = f"Failed to bind parameters for circuit {idx}: expected a mapping or sequence."
                     raise CircuitValidationError(msg)
 
-            # Validate circuit has no unbound parameters
             if bound_circuit.parameters:
                 params = ", ".join(sorted(p.name for p in bound_circuit.parameters))
                 msg = (
@@ -393,7 +424,7 @@ class QDMIBackend(BackendV2):
 
             bound_circuit = self._preprocess_circuit(bound_circuit)
             try:
-                prepared_programs.append(serialize_program(bound_circuit, target=self._environment))
+                prepared_programs.append(serialize_program(bound_circuit, target=self.target_environment))
             except ValueError as exc:
                 # The device rejects an operation, placement, or physical site.
                 msg = f"{exc} Use backend.compile to compile and place logical circuits."
@@ -409,6 +440,7 @@ class QDMIBackend(BackendV2):
             memory=memory,
             max_retries=max_retries,
             job_parameters=job_parameters,
+            reservation_id=reservation_id,
             seed=seed,
         )
         self.last_job = job
@@ -424,16 +456,37 @@ class DDSIMBackend(QDMIBackend):
     Set ``max_workers=0`` for automatic concurrency or ``1`` for serial sampling.
 
     Args:
-        num_qubits: Maximum circuit width, from 1 to 65,535. None selects
-            the full simulator capacity. Set this to the required width
-            to limit target construction and transpiler circuit expansion.
+        num_qubits: Maximum circuit width for a new session, from 1 to 65,535.
+            Set this to the required width to limit target construction and
+            transpiler circuit expansion. Omit it to use the configured width.
         max_workers: Default worker limit for each run. Zero selects automatic concurrency.
+        device: An open DDSIM device. Omit ``num_qubits`` to keep its session width.
+        provider: The provider instance that created this backend.
     """
 
-    def __init__(self, num_qubits: int | None = None, *, max_workers: int = 0) -> None:
-        """Create a sampling backend with its own QDMI session."""
-        device = ddsim.open_device(num_qubits)
-        super().__init__(device, device_id=device.id)
+    def __init__(
+        self,
+        num_qubits: int | None = None,
+        *,
+        max_workers: int = 0,
+        device: QDMIDevice | None = None,
+        provider: QDMIProvider | None = None,
+    ) -> None:
+        """Open a DDSIM session or reuse an existing one.
+
+        Raises:
+            ValueError: If the device is not DDSIM or both ``device`` and ``num_qubits`` are supplied.
+        """
+        if device is None:
+            device = ddsim.open_device(num_qubits)
+        elif num_qubits is not None:
+            msg = "Omit num_qubits when reusing an open DDSIM device."
+            raise ValueError(msg)
+        # A catalogue can register the DDSIM library under several device IDs.
+        elif device.name() != "MQT Core DDSIM QDMI Device":
+            msg = "DDSIMBackend requires a DDSIM device."
+            raise ValueError(msg)
+        super().__init__(device, provider)
         self.set_options(max_workers=max_workers)
 
     _job_options: ClassVar[Mapping[str, object]] = {"max_workers": 0}

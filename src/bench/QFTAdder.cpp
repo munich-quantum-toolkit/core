@@ -10,8 +10,11 @@
 
 #include "bench/QFTAdder.hpp"
 
+#include "bench/BenchmarkBase.hpp"
 #include "bench/Evaluation.hpp"
+#include "bench/Fields.hpp"
 
+#include "AdderUtils.hpp"
 #include "EvaluationUtils.hpp"
 
 #include "llvm/Support/Error.h"
@@ -27,41 +30,13 @@
 #include <utility>
 
 namespace mqt::bench {
-namespace {
-
-[[nodiscard]] std::string sumBits(const std::string_view addend,
-                                  const std::string_view accumulator,
-                                  const QFTAdderOverflow overflow) {
-  const auto offset = overflow == QFTAdderOverflow::Carry ? 1U : 0U;
-  auto result = std::string(addend.size() + offset, '0');
-  auto carry = 0;
-  for (size_t i = addend.size(); i > 0; --i) {
-    const auto sum = (addend[i - 1] - '0') + (accumulator[i - 1] - '0') + carry;
-    result[i - 1 + offset] = static_cast<char>('0' + (sum % 2));
-    carry = sum / 2;
-  }
-  if (offset != 0) {
-    result[0] = static_cast<char>('0' + carry);
-  }
-  return result;
-}
-
-} // namespace
 
 QFTAdder::QFTAdder(QFTAdderOptions options)
-    : options_(std::move(options)), output_{.name = "result", .width = 0} {}
+    : BenchmarkBase(std::move(options)) {}
 
 llvm::Expected<QFTAdder> QFTAdder::create(QFTAdderOptions options) {
-  if (options.method != QFTAdderMethod::Register &&
-      options.method != QFTAdderMethod::Constant) {
-    return llvm::createStringError(
-        std::errc::invalid_argument,
-        "QFT adder method must be register or constant");
-  }
-  if (options.overflow != QFTAdderOverflow::Wrap &&
-      options.overflow != QFTAdderOverflow::Carry) {
-    return llvm::createStringError(std::errc::invalid_argument,
-                                   "QFT adder overflow must be wrap or carry");
+  if (auto error = validateFields(options, "QFT adder")) {
+    return error;
   }
   const auto width = options.addend.size();
   const auto carry = options.overflow == QFTAdderOverflow::Carry;
@@ -86,23 +61,18 @@ llvm::Expected<QFTAdder> QFTAdder::create(QFTAdderOptions options) {
   if (benchmark.options_.addend.find('+') == std::string::npos) {
     benchmark.expectedResult_ =
         (isRegister ? benchmark.options_.addend : std::string{}) +
-        sumBits(benchmark.options_.addend, benchmark.options_.accumulator,
-                benchmark.options_.overflow);
+        detail::sumBits(benchmark.options_.addend,
+                        benchmark.options_.accumulator, carry);
   }
   return benchmark;
 }
-
-const QFTAdderOptions& QFTAdder::options() const noexcept { return options_; }
-
-const Output& QFTAdder::output() const noexcept { return output_; }
 
 const std::optional<std::string>& QFTAdder::expectedResult() const noexcept {
   return expectedResult_;
 }
 
 double QFTAdder::probability(const std::string_view outcome) const {
-  assert(outcome.size() == output_.width &&
-         outcome.find_first_not_of("01") == std::string_view::npos);
+  assert(!validateOutcome(outcome, output_.width));
   if (expectedResult_) {
     return outcome == *expectedResult_ ? 1. : 0.;
   }
@@ -113,7 +83,8 @@ double QFTAdder::probability(const std::string_view outcome) const {
     }
   }
   if (outcome.substr(addend.size()) !=
-      sumBits(addend, options_.accumulator, options_.overflow)) {
+      detail::sumBits(addend, options_.accumulator,
+                      options_.overflow == QFTAdderOverflow::Carry)) {
     return 0.;
   }
   return std::ldexp(
@@ -121,7 +92,9 @@ double QFTAdder::probability(const std::string_view outcome) const {
 }
 
 llvm::Expected<Evaluation> QFTAdder::evaluate(const Counts& counts) const {
-  return detail::evaluate(*this, counts, expectedResult_);
+  return expectedResult_
+             ? detail::evaluateDeterministic(counts, *expectedResult_)
+             : detail::evaluate(*this, counts);
 }
 
 } // namespace mqt::bench

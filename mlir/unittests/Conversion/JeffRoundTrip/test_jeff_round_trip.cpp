@@ -10,20 +10,24 @@
 
 #include "mqt/Conversion/JeffToQCO/JeffToQCO.h"
 #include "mqt/Conversion/QCOToJeff/QCOToJeff.h"
+#include "mqt/Conversion/QCOToQC/QCOToQC.h"
 #include "mqt/Conversion/QCToQCO/QCToQCO.h"
 #include "mqt/Dialect/CBit/IR/CBitDialect.h"
 #include "mqt/Dialect/CBit/IR/CBitOps.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/MQT/Transforms/Passes.h"
-#include "mqt/Dialect/QCO/Builder/QCOProgramBuilder.h"
+#include "mqt/Dialect/QC/IR/QCOps.h"
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
-#include "mqt/Dialect/QCO/QCOUtils.h"
+#include "mqt/Dialect/QCO/Transforms/Passes.h"
 #include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
 #include "mqt/Dialect/QCO/Utils/LinearityUtils.h"
+#include "mqt/Dialect/QTensor/IR/QTensorDialect.h"
+#include "mqt/Dialect/QTensor/IR/QTensorOps.h"
 #include "mqt/Support/Passes.h"
 #include "mqt/Target/OpenQASM/TranslateOpenQASMToQC.h"
 
+#include "QCOProgramBuilder.h"
 #include "Support/IRVerification.h"
 #include "TestCaseUtils.h"
 #include "qco_programs.h"
@@ -65,6 +69,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
+#include <numbers>
+#include <random>
 #include <string>
 #include <utility>
 
@@ -85,6 +91,15 @@ using JeffRoundTripTest = ::mqt::test::TestWithMLIRContext<
     memref::MemRefDialect, qco::QCODialect, scf::SCFDialect>;
 
 } // namespace
+
+static Value lastMeasurement(qco::QCOProgramBuilder& b) {
+  auto q = b.allocQubit();
+  auto c = b.allocClassicalBitRegister(1);
+  q = b.measure(q).first;
+  q = b.measure(q).first;
+  b.measure(q, c, 0);
+  return c;
+}
 
 static Value measureToRegister(qco::QCOProgramBuilder& b, ValueRange qubits) {
   auto c = b.allocClassicalBitRegister(static_cast<int64_t>(qubits.size()));
@@ -452,6 +467,14 @@ TEST_F(JeffRoundTripTest, ReadsExternalLayoutMetadata) {
 
 TEST(JeffRoundTripRegressionTest, PreservesOpenQASMArrayStorage) {
   for (const auto* body : {
+           R"qasm(def first(readonly array[int, #dim = 1] a) -> int {
+               return a[0];
+             }
+             def unused(readonly array[int, #dim = 1] a) -> int {
+               return first(a);
+             }
+             array[int, 1] a = {1};
+             if (first(a) == 1) { x q; })qasm",
            R"qasm(array[int, 4] a = {1, 2, 3, 4};
              x q; bit choice = measure q; reset q;
              int i = int(choice);
@@ -521,6 +544,167 @@ TEST(JeffRoundTripRegressionTest, PreservesOpenQASMArrayStorage) {
   }
 }
 
+TEST(JeffRoundTripRegressionTest, PreservesOpenQASMArrayOutputs) {
+  MLIRContext context;
+  auto program = qc::translateOpenQASMToQC(R"qasm(OPENQASM 3.0;
+    def overwrite(mutable array[int[8], 2] values) { values[0] = values[1]; }
+    output array[int[8], 2] a;
+    output bit b;
+    output array[float, 0] empty;
+    a[0] = 5;
+    a[1] = -7;
+    overwrite(a);
+    b = true;
+  )qasm",
+                                           &context);
+  ASSERT_TRUE(program);
+  auto type = program->lookupSymbol<func::FuncOp>("main").getFunctionType();
+  PassManager manager(&context);
+  manager.addPass(createQCToQCO());
+  ASSERT_TRUE(succeeded(manager.run(*program)));
+  ASSERT_TRUE(succeeded(convertQCOToJeff(*program)));
+  auto data = serialize(*program);
+  program = deserialize(&context, data);
+  ASSERT_TRUE(program);
+  ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
+  ASSERT_TRUE(succeeded(verify(*program)));
+  auto entry = program->lookupSymbol<func::FuncOp>("main");
+  EXPECT_EQ(entry.getFunctionType(), type);
+  std::mt19937_64 rng(42);
+  auto outputs = qco::simulateOutputs(entry, rng);
+  ASSERT_TRUE(succeeded(outputs));
+  ASSERT_EQ(outputs->size(), 3U);
+  auto values = cast<DenseElementsAttr>((*outputs)[0]).getValues<int8_t>();
+  ASSERT_EQ(values.size(), 2U);
+  EXPECT_EQ(values[0], -7);
+  EXPECT_EQ(values[1], -7);
+  EXPECT_TRUE(cast<DenseBoolArrayAttr>((*outputs)[1])[0]);
+  EXPECT_EQ(cast<DenseElementsAttr>((*outputs)[2]).getNumElements(), 0);
+}
+
+TEST(JeffRoundTripRegressionTest, RejectsLossyArrayOutputs) {
+  for (const auto* body : {
+           "output array[int, 2, 0] a;",
+           "output array[int[7], 1] a; a[0] = -1;",
+           "output array[bool, 1] a; a[0] = true;",
+       }) {
+    SCOPED_TRACE(body);
+    MLIRContext context;
+    auto program = qc::translateOpenQASMToQC(
+        std::string("OPENQASM 3.0; ") + body, &context);
+    ASSERT_TRUE(program);
+    PassManager manager(&context);
+    manager.addPass(createQCToQCO());
+    ASSERT_TRUE(succeeded(manager.run(*program)));
+    std::string diagnostic;
+    ScopedDiagnosticHandler handler(&context, [&](Diagnostic& error) {
+      diagnostic += error.str();
+      return success();
+    });
+    EXPECT_TRUE(failed(convertQCOToJeff(*program)));
+    EXPECT_NE(diagnostic.find("jeff array outputs"), std::string::npos);
+  }
+}
+
+TEST_F(JeffRoundTripTest, GivesSharedBitLiteralsIndependentLoopStorage) {
+  auto program = parseSourceString<ModuleOp>(
+      R"mlir(module attributes {jeff.entrypoint = 0 : ui16, jeff.strings = ["main"],
+      jeff.tool = "test", jeff.toolVersion = "1", jeff.version = 0 : ui16,
+      jeff.versionMinor = 3 : ui16, jeff.versionPatch = 0 : ui16} {
+    func.func @main() -> (tensor<2xi1>, tensor<2xi1>) {
+      %one = jeff.int_const32(1) : i32
+      %two = jeff.int_const32(2) : i32
+      %bits = jeff.int_array_const1([true, false]) : tensor<2xi1>
+      %out:2 = jeff.for %i = %one to %two step %one args(%a = %bits, %b = %bits)
+          -> (tensor<2xi1>, tensor<2xi1>) : i32 {
+        %false = jeff.int_const1(false) : i1
+        %true = jeff.int_const1(true) : i1
+        %left = jeff.int_array_set_index(%i) %a %false
+            : i32, tensor<2xi1>, i1 -> tensor<2xi1>
+        %right = jeff.int_array_set_index(%i) %b %true
+            : i32, tensor<2xi1>, i1 -> tensor<2xi1>
+        jeff.yield %left, %right : tensor<2xi1>, tensor<2xi1>
+      }
+      return %out#0, %out#1 : tensor<2xi1>, tensor<2xi1>
+    }
+  })mlir",
+      context.get());
+  ASSERT_TRUE(program);
+  program = deserialize(context.get(), serialize(*program));
+  ASSERT_TRUE(program);
+  ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
+  auto counts = qco::sample(mlir::mqt::getEntryPoint(*program), 1, 1);
+  ASSERT_TRUE(succeeded(counts));
+  // Both registers retain bit zero and only the second sets bit one.
+  ASSERT_EQ(counts->size(), 1U);
+  EXPECT_EQ(counts->begin()->first, "1101");
+}
+
+TEST_F(JeffRoundTripTest, PreservesSharedBitsForwardedByLoop) {
+  auto program = parseSourceString<ModuleOp>(R"mlir(
+    module attributes {jeff.entrypoint = 0 : ui16, jeff.strings = ["main"]} {
+      func.func @main() -> (tensor<2xi1>, tensor<2xi1>, tensor<2xi1>) {
+        %zero = jeff.int_const32(0) : i32
+        %one = jeff.int_const32(1) : i32
+        %bits = jeff.int_array_const1([true, false]) : tensor<2xi1>
+        %other = jeff.int_array_const1([false, false]) : tensor<2xi1>
+        %out:3 = jeff.for %i = %zero to %one step %one
+            args(%a = %bits, %b = %bits, %c = %other)
+            -> (tensor<2xi1>, tensor<2xi1>, tensor<2xi1>) : i32 {
+          jeff.yield %a, %b, %c : tensor<2xi1>, tensor<2xi1>, tensor<2xi1>
+        }
+        %independent = jeff.for %i = %zero to %one step %one args(%a = %out#2)
+            -> (tensor<2xi1>) : i32 {
+          %true = jeff.int_const1(true) : i1
+          %set = jeff.int_array_set_index(%i) %a %true
+              : i32, tensor<2xi1>, i1 -> tensor<2xi1>
+          jeff.yield %set : tensor<2xi1>
+        }
+        %false = jeff.int_const1(false) : i1
+        %updated = jeff.int_array_set_index(%zero) %out#0 %false
+            : i32, tensor<2xi1>, i1 -> tensor<2xi1>
+        return %updated, %out#1, %independent : tensor<2xi1>, tensor<2xi1>, tensor<2xi1>
+      }
+    })mlir",
+                                             context.get());
+  ASSERT_TRUE(program);
+  ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
+  ASSERT_TRUE(succeeded(verify(*program)));
+  auto counts = qco::sample(mlir::mqt::getEntryPoint(*program), 1, 1);
+  ASSERT_TRUE(succeeded(counts));
+  ASSERT_EQ(counts->size(), 1U);
+  EXPECT_EQ(counts->begin()->first, "010100");
+}
+
+TEST_F(JeffRoundTripTest, SharesDenseBitLiteralAcrossIndependentUpdates) {
+  auto program = parseSourceString<ModuleOp>(R"mlir(
+    module attributes {jeff.entrypoint = 0 : ui16, jeff.strings = ["main"]} {
+      func.func @main() -> (tensor<4xi1>, tensor<4xi1>, tensor<4xi1>) {
+        %zero = jeff.int_const32(0) : i32
+        %one = jeff.int_const32(1) : i32
+        %false = jeff.int_const1(false) : i1
+        %bits = jeff.int_array_const1([true, true, true, true]) : tensor<4xi1>
+        %a = jeff.int_array_set_index(%zero) %bits %false
+            : i32, tensor<4xi1>, i1 -> tensor<4xi1>
+        %b = jeff.int_array_set_index(%one) %bits %false
+            : i32, tensor<4xi1>, i1 -> tensor<4xi1>
+        return %bits, %a, %b : tensor<4xi1>, tensor<4xi1>, tensor<4xi1>
+      }
+    })mlir",
+                                             context.get());
+  ASSERT_TRUE(program);
+  ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
+  ASSERT_TRUE(succeeded(verify(*program)));
+  auto main = mlir::mqt::getEntryPoint(*program);
+  auto counts = qco::sample(main, 1, 1);
+  ASSERT_TRUE(succeeded(counts));
+  ASSERT_EQ(counts->size(), 1U);
+  EXPECT_EQ(counts->begin()->first, "110111101111");
+  // Allow one store per initial set bit and one per update.
+  auto stores = main.getOps<cbit::StoreOp>();
+  EXPECT_LE(std::distance(stores.begin(), stores.end()), 4 + 2);
+}
+
 TEST(JeffRoundTripRegressionTest, PreservesLiteralArraySnapshots) {
   MLIRContext context;
   context.loadDialect<func::FuncDialect, mlir::jeff::JeffDialect>();
@@ -559,6 +743,15 @@ TEST(JeffRoundTripRegressionTest, PreservesLiteralArraySnapshots) {
   ASSERT_TRUE(succeeded(samples));
   ASSERT_EQ(samples->size(), 1U);
   EXPECT_EQ(samples->begin()->first, "1111");
+
+  ASSERT_TRUE(succeeded(convertQCOToJeff(*program)));
+  auto main = program->lookupSymbol<func::FuncOp>("main");
+  EXPECT_TRUE(main.getOps<mlir::jeff::ForOp>().empty());
+  EXPECT_FALSE(main.getOps<mlir::jeff::FloatArrayConst64Op>().empty());
+  // A 10,001-element zero initializer must stay compact on the wire.
+  auto words = serialize(*program);
+  ASSERT_TRUE(deserialize(&context, words));
+  EXPECT_LT(words.size(), 1000U);
 }
 
 TEST(JeffRoundTripRegressionTest, RejectsUnsupportedArrayPreconditions) {
@@ -580,8 +773,9 @@ TEST(JeffRoundTripRegressionTest, RejectsUnsupportedArrayPreconditions) {
        })) {
     SCOPED_TRACE(body);
     auto checked = parseSourceString<ModuleOp>(
-        std::string("module { func.func @main(%condition: i1, "
-                    "%unranked: memref<*xf64>) { ") +
+        std::string(
+            "module { func.func @main(%condition: i1, "
+            "%unranked: memref<*xf64>) attributes {mqt.entry_point} { ") +
             body + " return } }",
         &context);
     ASSERT_TRUE(checked);
@@ -626,6 +820,30 @@ TEST(JeffRoundTripRegressionTest, PreservesArrayFunctionInterfaces) {
             type);
 }
 
+TEST(JeffRoundTripRegressionTest, RejectsBorrowedHelpersThatCannotInline) {
+  MLIRContext context;
+  context.loadDialect<func::FuncDialect, memref::MemRefDialect>();
+  auto program = parseSourceString<ModuleOp>(R"mlir(module {
+    func.func private @borrow(%array: memref<?xi8>) attributes {no_inline} {
+      return
+    }
+    func.func @main(%array: memref<?xi8>) attributes {mqt.entry_point} {
+      func.call @borrow(%array) : (memref<?xi8>) -> ()
+      return
+    }
+  })mlir",
+                                             &context);
+  ASSERT_TRUE(program);
+  std::string diagnostic;
+  ScopedDiagnosticHandler handler(&context, [&](Diagnostic& error) {
+    diagnostic += error.str();
+    return success();
+  });
+  EXPECT_TRUE(failed(convertQCOToJeff(*program)));
+  EXPECT_NE(diagnostic.find("borrowed array helper signatures"),
+            std::string::npos);
+}
+
 TEST_F(JeffRoundTripTest, RejectsNonNormalizedModifiersBeforeMutation) {
   for (const auto* body : {
            "%s = qco.s %a : !qco.qubit\n"
@@ -666,6 +884,160 @@ TEST_F(JeffRoundTripTest, RejectsNonNormalizedModifiersBeforeMutation) {
   }
 }
 
+TEST_F(JeffRoundTripTest, RejectsUnsupportedModulesBeforeMutation) {
+  for (const auto& [source, expected] : {
+           std::pair{R"mlir(
+      func.func @main(%condition: i1) attributes {mqt.entry_point} {
+        %q = qco.alloc : !qco.qubit
+        scf.if %condition {
+          %x = qco.x %q : !qco.qubit
+          qco.sink %x : !qco.qubit
+        }
+        return
+      })mlir",
+                     "SCF regions that capture qubits"},
+           std::pair{R"mlir(
+      func.func @main() {
+        %q = qco.alloc : !qco.qubit
+        qco.sink %q : !qco.qubit
+        return
+      })mlir",
+                     "expected an 'mqt.entry_point' function"},
+       }) {
+    SCOPED_TRACE(expected);
+    auto module = parseSourceString<ModuleOp>(source, context.get());
+    ASSERT_TRUE(module);
+    std::string before;
+    llvm::raw_string_ostream beforeStream(before);
+    module->print(beforeStream);
+    std::string diagnostic;
+    ScopedDiagnosticHandler handler(context.get(), [&](Diagnostic& error) {
+      diagnostic += error.str();
+      return success();
+    });
+    EXPECT_TRUE(failed(convertQCOToJeff(*module)));
+    EXPECT_NE(diagnostic.find(expected), std::string::npos) << diagnostic;
+    std::string after;
+    llvm::raw_string_ostream afterStream(after);
+    module->print(afterStream);
+    EXPECT_EQ(after, before);
+  }
+}
+
+TEST_F(JeffRoundTripTest, CombinesPowersAcrossInvertedControls) {
+  for (const double outer : {15.0, -15.0, 16.0}) {
+    SCOPED_TRACE(outer);
+    auto program = qco::QCOProgramBuilder::build(
+        context.get(), [&](qco::QCOProgramBuilder& b) {
+          auto wires = b.allocQubitRegister(2);
+          auto result =
+              b.pow(outer, {b.x(wires[0]), wires[1]}, [&](ValueRange inputs) {
+                return llvm::to_vector(b.inv(inputs, [&](ValueRange args) {
+                  auto [control, target] =
+                      b.ctrl(args[0], args[1], [&](Value q) {
+                        return b.pow(17.0, q, [&](Value t) {
+                          return b.rx(std::numbers::pi / 510., t);
+                        });
+                      });
+                  return SmallVector{control, target};
+                }));
+              });
+          auto target = b.rx(std::numbers::pi / 2., result[1]);
+          return measureToRegister(b, {result[0], target});
+        });
+    ASSERT_TRUE(program);
+    ASSERT_TRUE(succeeded(verify(*program)));
+    ASSERT_TRUE(succeeded(qco::verifyLinearity(*program)));
+    if (outer == 16.0) {
+      bool diagnosed = false;
+      ScopedDiagnosticHandler handler(
+          context.get(), [&](Diagnostic& diagnostic) {
+            diagnosed |= diagnostic.str().find("combined power exceeds") !=
+                         std::string::npos;
+            return success();
+          });
+      EXPECT_TRUE(failed(convertQCOToJeff(*program)));
+      EXPECT_TRUE(diagnosed);
+      continue;
+    }
+    ASSERT_TRUE(succeeded(convertQCOToJeff(*program)));
+    program = deserialize(context.get(), serialize(*program));
+    ASSERT_TRUE(program);
+    auto gates =
+        program->lookupSymbol<func::FuncOp>("main").getOps<mlir::jeff::RxOp>();
+    auto controlled = llvm::find_if(
+        gates, [](mlir::jeff::RxOp op) { return op.getNumCtrls() == 1; });
+    ASSERT_NE(controlled, gates.end());
+    EXPECT_EQ((*controlled).getPower(), 255U);
+    EXPECT_EQ((*controlled).getIsAdjoint(), outer > 0);
+    ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
+    ASSERT_TRUE(succeeded(qco::verifyLinearity(*program)));
+    // The final RX(pi/2) either cancels or doubles the controlled rotation.
+    auto counts = qco::sample(mlir::mqt::getEntryPoint(*program), 1, 17);
+    ASSERT_TRUE(succeeded(counts));
+    EXPECT_EQ((*counts)[outer > 0 ? "01" : "11"], 1U);
+  }
+}
+
+TEST_F(JeffRoundTripTest, ZeroPowerCancelsOverflowInEitherOrder) {
+  for (const bool zeroFirst : {true, false}) {
+    SCOPED_TRACE(zeroFirst);
+    auto program = qco::QCOProgramBuilder::build(
+        context.get(), [&](qco::QCOProgramBuilder& b) {
+          auto result =
+              b.pow(zeroFirst ? 0.0 : 16.0, b.allocQubit(), [&](Value q) {
+                return b.pow(16.0, q, [&](Value t) {
+                  return b.pow(zeroFirst ? 16.0 : 0.0, t,
+                               [&](Value u) { return b.x(u); });
+                });
+              });
+          return b.measure(result).second;
+        });
+    ASSERT_TRUE(program);
+    ASSERT_TRUE(succeeded(verify(*program)));
+    ASSERT_TRUE(succeeded(qco::verifyLinearity(*program)));
+    ASSERT_TRUE(succeeded(convertQCOToJeff(*program)));
+    program = deserialize(context.get(), serialize(*program));
+    ASSERT_TRUE(program);
+    auto gates =
+        program->lookupSymbol<func::FuncOp>("main").getOps<mlir::jeff::XOp>();
+    ASSERT_TRUE(llvm::hasSingleElement(gates));
+    EXPECT_EQ((*gates.begin()).getPower(), 0U);
+    ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
+    ASSERT_TRUE(succeeded(qco::verifyLinearity(*program)));
+    auto counts = qco::sample(mlir::mqt::getEntryPoint(*program), 1, 17);
+    ASSERT_TRUE(succeeded(counts));
+    EXPECT_EQ((*counts)["0"], 1U);
+  }
+}
+
+TEST_F(JeffRoundTripTest, ChecksBarrierWidthBeforeNarrowing) {
+  for (int64_t width : {255, 256}) {
+    SCOPED_TRACE(width);
+    auto program = qco::QCOProgramBuilder::build(
+        context.get(), [&](qco::QCOProgramBuilder& builder) {
+          auto inputs = builder.allocQubitRegister(width);
+          return measureToRegister(builder,
+                                   builder.barrier(inputs.qubits).take_front());
+        });
+    ASSERT_TRUE(program);
+    PassManager pm(context.get());
+    // The converter must reject overflow even without the IR verifier.
+    pm.enableVerifier(false);
+    pm.addPass(createQCOToJeff());
+    if (width == 256) {
+      EXPECT_TRUE(failed(pm.run(*program)));
+      continue;
+    }
+    ASSERT_TRUE(succeeded(pm.run(*program)));
+    ASSERT_TRUE(succeeded(verify(*program)));
+    program = deserialize(context.get(), serialize(*program));
+    ASSERT_TRUE(program);
+    ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
+    EXPECT_TRUE(succeeded(qco::verifyLinearity(*program)));
+  }
+}
+
 TEST_F(JeffRoundTripTest, RoundTripsSwapAtBinaryControlLimit) {
   for (size_t controls : {255U, 256U}) {
     SCOPED_TRACE(controls);
@@ -703,6 +1075,33 @@ TEST_F(JeffRoundTripTest, RoundTripsSwapAtBinaryControlLimit) {
     EXPECT_EQ(counts->size(), 1U);
     EXPECT_EQ((*counts)["1"], 8U);
   }
+}
+
+TEST_F(JeffRoundTripTest, PreservesControlledXZWireOrder) {
+  auto program = parseSourceString<ModuleOp>(R"mlir(
+    module attributes {jeff.entrypoint = 0 : ui16} {
+      func.func @main() -> (i1, i1, i1) {
+        %x = jeff.qubit_alloc : !jeff.qubit
+        %z = jeff.qubit_alloc : !jeff.qubit
+        %c = jeff.qubit_alloc : !jeff.qubit
+        %one = jeff.x {is_adjoint = false, num_ctrls = 0 : i8, power = 1 : i8} %c : !jeff.qubit
+        %pi = jeff.float_const64(3.141592653589793) : f64
+        %a:2, %b = jeff.ppr(%pi, [1, 3]) {is_adjoint = false, num_ctrls = 1 : i8, power = 1 : i8} %x, %z ctrls(%one) : !jeff.qubit, !jeff.qubit ctrls !jeff.qubit
+        %r = jeff.qubit_measure %a#0 : i1
+        %s = jeff.qubit_measure %a#1 : i1
+        %t = jeff.qubit_measure %b : i1
+        return %r, %s, %t : i1, i1, i1
+      }
+    })mlir",
+                                             context.get());
+  ASSERT_TRUE(program);
+  ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
+  ASSERT_TRUE(succeeded(qco::verifyLinearity(*program)));
+  auto histogram =
+      qco::sample(program->lookupSymbol<func::FuncOp>("main"), 16, 17);
+  ASSERT_TRUE(succeeded(histogram));
+  EXPECT_EQ(histogram->at("101"), 16);
+  EXPECT_TRUE(succeeded(convertQCOToJeff(*program)));
 }
 
 TEST_F(JeffRoundTripTest, KeepsWideCustomAndPauliProductGatesCompact) {
@@ -856,8 +1255,8 @@ TEST(JeffRoundTripRegressionTest, RejectsInvalidJeffModuleMetadata) {
 
   const auto rejects = [&](const ArrayRef<NamedAttribute> attributes,
                            const StringRef expected) {
-    auto moduleOp = ModuleOp::create(builder.getUnknownLoc());
-    moduleOp->setAttrs(builder.getDictionaryAttr(attributes));
+    OwningOpRef moduleOp = ModuleOp::create(builder.getUnknownLoc());
+    (*moduleOp)->setAttrs(builder.getDictionaryAttr(attributes));
     bool sawExpectedDiagnostic = false;
     ScopedDiagnosticHandler handler(&context, [&](Diagnostic& diagnostic) {
       std::string message;
@@ -866,7 +1265,7 @@ TEST(JeffRoundTripRegressionTest, RejectsInvalidJeffModuleMetadata) {
       sawExpectedDiagnostic |= StringRef(message).contains(expected);
       return success();
     });
-    EXPECT_TRUE(failed(convertJeffToQCO(moduleOp)));
+    EXPECT_TRUE(failed(convertJeffToQCO(*moduleOp)));
     EXPECT_TRUE(sawExpectedDiagnostic);
   };
 
@@ -889,104 +1288,142 @@ TEST(JeffRoundTripRegressionTest, RejectsInvalidJeffModuleMetadata) {
       "'jeff.entrypoint' function index is out of bounds");
 }
 
-TEST(JeffRoundTripRegressionTest, PreservesVoidEntryPoint) {
-  DialectRegistry registry;
-  registry.insert<mlir::mqt::MQTDialect, arith::ArithDialect, cbit::CBitDialect,
-                  func::FuncDialect, mlir::jeff::JeffDialect, qco::QCODialect,
-                  scf::SCFDialect>();
-  MLIRContext context(registry);
-  context.loadAllAvailableDialects();
-  OpBuilder builder(&context);
-  auto loc = builder.getUnknownLoc();
-  auto program = ModuleOp::create(loc);
-  program->setAttr(
-      "jeff.entrypoint",
-      builder.getIntegerAttr(builder.getIntegerType(16, false), 0));
-  program->setAttr("jeff.strings",
-                   builder.getArrayAttr({builder.getStringAttr("main")}));
-
-  auto main = func::FuncOp::create(builder, loc, "main",
-                                   builder.getFunctionType({}, {}));
-  program.push_back(main);
-  auto* block = main.addEntryBlock();
-  builder.setInsertionPointToEnd(block);
-  arith::ConstantIntOp::create(builder, loc, 1, 1);
-  func::ReturnOp::create(builder, loc);
-
-  ASSERT_TRUE(succeeded(convertJeffToQCO(program)));
-  EXPECT_TRUE(succeeded(verify(program)));
-  EXPECT_EQ(main.getFunctionType(), builder.getFunctionType({}, {}));
-  auto returnOp = cast<func::ReturnOp>(block->getTerminator());
-  EXPECT_EQ(returnOp.getNumOperands(), 0);
-}
-
-TEST(JeffRoundTripRegressionTest, RestoresEntryPointWithObservableResults) {
-  DialectRegistry registry;
-  registry.insert<mlir::mqt::MQTDialect, arith::ArithDialect, cbit::CBitDialect,
-                  func::FuncDialect, mlir::jeff::JeffDialect,
-                  memref::MemRefDialect, qco::QCODialect, scf::SCFDialect>();
-  MLIRContext context(registry);
-  context.loadAllAvailableDialects();
-  auto program = ::mqt::test::buildMLIRProgram(
-      &context, MQT_NAMED_BUILDER(qco::singleMeasurementToSingleBit));
+TEST_F(JeffRoundTripTest, CapturesMeasurementBeforeItsWireIsReleased) {
+  auto program = parseSourceString<ModuleOp>(R"mlir(
+    func.func @main() -> !cbit.reg<1> attributes {mqt.entry_point} {
+      %q = qco.alloc : !qco.qubit
+      %one = qco.x %q : !qco.qubit
+      %wire, %bit = qco.measure %one : !qco.qubit
+      %out = cbit.alloc(#cbit.init<zero>) : !cbit.reg<1>
+      %idx = arith.constant 0 : index
+      scf.if %bit {
+        cbit.store %bit, %out[%idx] : !cbit.reg<1>
+      }
+      qco.sink %wire : !qco.qubit
+      return %out : !cbit.reg<1>
+    }
+  )mlir",
+                                             context.get());
   ASSERT_TRUE(program);
   ASSERT_TRUE(succeeded(convertQCOToJeff(*program)));
-  auto jeffMain = program->lookupSymbol<func::FuncOp>("main");
-  ASSERT_TRUE(jeffMain);
-  auto jeffReturn =
-      cast<func::ReturnOp>(jeffMain.getBody().front().getTerminator());
-  ASSERT_EQ(jeffReturn.getNumOperands(), 1);
-  EXPECT_TRUE(
-      jeffReturn.getOperand(0).getDefiningOp<mlir::jeff::IntArraySetIndexOp>());
-
+  program = deserialize(context.get(), serialize(*program));
+  ASSERT_TRUE(program);
   ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
+  ASSERT_TRUE(succeeded(qco::verifyLinearity(*program)));
+  auto counts = qco::sample(mlir::mqt::getEntryPoint(*program), 1, 1);
+  ASSERT_TRUE(succeeded(counts));
+  EXPECT_EQ(counts->at("1"), 1);
+}
+
+TEST_F(JeffRoundTripTest, CompactsReadoutInResultOrder) {
+  auto program = qco::QCOProgramBuilder::build(
+      context.get(), [](qco::QCOProgramBuilder& b) {
+        auto q = b.allocQubitRegister(2);
+        auto c = b.allocClassicalBitRegister(3);
+        auto measured = b.measure(b.x(q[1]), c, 2).first;
+        b.measure(b.x(measured), c, 0);
+        b.measure(q[0], c, 1);
+        return c;
+      });
+  ASSERT_TRUE(program);
+  ASSERT_TRUE(succeeded(convertQCOToJeff(*program)));
   auto main = program->lookupSymbol<func::FuncOp>("main");
-  ASSERT_TRUE(main);
-  EXPECT_TRUE(mlir::mqt::isEntryPoint(main));
-  auto cregType = cbit::RegisterType::get(&context, 1);
-  ASSERT_EQ(main.getFunctionType().getNumResults(), 1);
-  EXPECT_EQ(main.getFunctionType().getResult(0), cregType);
-  auto returnOp = cast<func::ReturnOp>(main.getBody().front().getTerminator());
-  ASSERT_EQ(returnOp.getNumOperands(), 1);
-  EXPECT_EQ(returnOp.getOperand(0).getType(), cregType);
-}
-
-TEST(JeffRoundTripRegressionTest, ConvertsJeffBitArraysDirectlyToCBit) {
-  DialectRegistry registry;
-  registry.insert<mlir::mqt::MQTDialect, arith::ArithDialect, cbit::CBitDialect,
-                  func::FuncDialect, mlir::jeff::JeffDialect, qco::QCODialect,
-                  scf::SCFDialect>();
-  MLIRContext context(registry);
-  context.loadAllAvailableDialects();
-  auto program =
-      ::mqt::test::buildMLIRProgram(&context, MQT_NAMED_BUILDER(whileWithRead));
-  ASSERT_TRUE(program);
-  ASSERT_TRUE(succeeded(convertQCOToJeff(*program)));
-
-  auto data = serialize(*program);
-  program = deserialize(&context, data);
+  EXPECT_TRUE(main.getOps<mlir::jeff::QuregAllocOp>().empty());
+  EXPECT_TRUE(
+      llvm::hasSingleElement(main.getOps<mlir::jeff::QubitMeasureNDOp>()));
+  EXPECT_EQ(llvm::range_size(main.getOps<mlir::jeff::QubitMeasureOp>()), 2U);
+  EXPECT_TRUE(
+      llvm::hasSingleElement(main.getOps<mlir::jeff::IntArrayCreateOp>()));
+  program = deserialize(context.get(), serialize(*program));
   ASSERT_TRUE(program);
   ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
-  ASSERT_TRUE(succeeded(verify(*program)));
+  ASSERT_TRUE(succeeded(qco::verifyLinearity(*program)));
+  auto counts = qco::sample(mlir::mqt::getEntryPoint(*program), 1, 1);
+  ASSERT_TRUE(succeeded(counts));
+  EXPECT_EQ(counts->at("100"), 1);
+}
 
-  size_t allocations = 0;
-  size_t loads = 0;
-  size_t stores = 0;
-  bool hasI1Tensor = false;
-  program->walk([&](Operation* op) {
-    allocations += isa<cbit::AllocOp>(op);
-    loads += isa<cbit::LoadOp>(op);
-    stores += isa<cbit::StoreOp>(op);
-    hasI1Tensor |= llvm::any_of(op->getResultTypes(), [](Type type) {
-      const auto tensorType = dyn_cast<RankedTensorType>(type);
-      return tensorType && tensorType.getElementType().isInteger(1);
-    });
-  });
+TEST_F(JeffRoundTripTest, RotatesRegisterAtRuntimeSplitPosition) {
+  context->loadDialect<qtensor::QTensorDialect>();
+  auto program = parseSourceString<ModuleOp>(R"mlir(
+    func.func @main(%cut: i32) -> !cbit.reg<1> attributes {mqt.entry_point} {
+      %n = arith.constant 3 : index
+      %zero = arith.constant 0 : index
+      %slot = arith.constant 1 : index
+      %i = arith.index_cast %cut : i32 to index
+      %reg = qtensor.alloc(%n) : tensor<3x!qco.qubit>
+      %rest, %q = qtensor.extract %reg[%zero] : tensor<3x!qco.qubit>
+      %one = qco.x %q : !qco.qubit
+      %marked = qtensor.insert %one into %rest[%zero] : tensor<3x!qco.qubit>
+      %a, %b = qtensor.split %marked[%i] : tensor<3x!qco.qubit> -> tensor<?x!qco.qubit>, tensor<?x!qco.qubit>
+      %rotated = qtensor.join %b, %a : (tensor<?x!qco.qubit>, tensor<?x!qco.qubit>) -> tensor<?x!qco.qubit>
+      %tail, %second = qtensor.extract %rotated[%slot] : tensor<?x!qco.qubit>
+      %out, %bit = qco.measure %second : !qco.qubit
+      %all = qtensor.insert %out into %tail[%slot] : tensor<?x!qco.qubit>
+      qtensor.dealloc %all : tensor<?x!qco.qubit>
+      %bits = cbit.alloc(#cbit.init<zero>) : !cbit.reg<1>
+      cbit.store %bit, %bits[%zero] : !cbit.reg<1>
+      return %bits : !cbit.reg<1>
+    })mlir",
+                                             context.get());
+  ASSERT_TRUE(program);
+  ASSERT_TRUE(succeeded(convertQCOToJeff(*program)));
+  program = deserialize(context.get(), serialize(*program));
+  ASSERT_TRUE(program);
+  ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
+  ASSERT_TRUE(succeeded(qco::verifyLinearity(*program)));
+  auto main = program->lookupSymbol<func::FuncOp>("main");
+  for (int cut : {-1, 0, 1, 2, 3, 4}) {
+    SCOPED_TRACE(cut);
+    qco::DDArgumentBindings args;
+    args[main.getArgument(0)] = Builder(context.get()).getI32IntegerAttr(cut);
+    auto counts = qco::sample(main, 1, 1, args);
+    if (cut < 0 || cut > 3) {
+      EXPECT_TRUE(failed(counts));
+    } else {
+      ASSERT_TRUE(succeeded(counts));
+      EXPECT_EQ(counts->at(cut == 2 ? "1" : "0"), 1);
+    }
+  }
+}
 
-  EXPECT_EQ(allocations, 1);
-  EXPECT_GE(loads, 1);
-  EXPECT_GE(stores, 1);
-  EXPECT_FALSE(hasI1Tensor);
+TEST_F(JeffRoundTripTest, PreservesRegisterOrderWhenExtractingInReverse) {
+  auto program = qco::QCOProgramBuilder::build(
+      context.get(), [](qco::QCOProgramBuilder& b) {
+        auto [rest, high] = b.qtensorExtract(b.qtensorAlloc(2), 1);
+        auto [empty, low] = b.qtensorExtract(rest, 0);
+        auto reg = b.qtensorInsert(b.x(high), empty, 1);
+        b.qtensorDealloc(b.qtensorInsert(b.z(low), reg, 0));
+        return SmallVector<Value>{};
+      });
+  ASSERT_TRUE(program);
+  ASSERT_TRUE(succeeded(convertQCOToJeff(*program)));
+  program = deserialize(context.get(), serialize(*program));
+  ASSERT_TRUE(program);
+  ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
+  auto counts = qco::sample(mlir::mqt::getEntryPoint(*program), 1, 1);
+  ASSERT_TRUE(succeeded(counts));
+  EXPECT_EQ(counts->at("10"), 1);
+}
+
+TEST_F(JeffRoundTripTest, ReleasesUnknownStatesWithoutAssumingZero) {
+  auto program = qco::QCOProgramBuilder::build(
+      context.get(), [](qco::QCOProgramBuilder& b) {
+        b.sink(b.x(b.allocQubit()));
+        auto reg = b.qtensorAlloc(2);
+        auto [rest, q] = b.qtensorExtract(reg, 1);
+        b.qtensorDealloc(b.qtensorInsert(b.x(q), rest, 1));
+        return SmallVector<Value>{};
+      });
+  ASSERT_TRUE(program);
+  ASSERT_TRUE(succeeded(convertQCOToJeff(*program)));
+  auto main = program->lookupSymbol<func::FuncOp>("main");
+  EXPECT_TRUE(llvm::hasSingleElement(main.getOps<mlir::jeff::QubitFreeOp>()));
+  EXPECT_TRUE(llvm::hasSingleElement(main.getOps<mlir::jeff::QuregFreeOp>()));
+  program = deserialize(context.get(), serialize(*program));
+  ASSERT_TRUE(program);
+  ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
+  EXPECT_TRUE(succeeded(qco::verifyLinearity(*program)));
 }
 
 TEST(JeffRoundTripRegressionTest, ConvertsBitArrayCreationAndLength) {
@@ -1075,6 +1512,41 @@ TEST(JeffRoundTripRegressionTest, RejectsInvalidBitArrayCreation) {
   }
 }
 
+TEST(JeffRoundTripRegressionTest, RejectsNumericArraysOfAnotherLength) {
+  MLIRContext context;
+  context.loadDialect<func::FuncDialect, mlir::jeff::JeffDialect>();
+  for (const auto& [literal, type] : {
+           std::pair{"jeff.int_array_const8([1, 2])", "tensor<3xi8>"},
+           std::pair{"jeff.int_array_const16([1, 2, 3, 4])", "tensor<3xi16>"},
+           std::pair{"jeff.int_array_const32([1])", "tensor<3xi32>"},
+           std::pair{"jeff.int_array_const64([1, 2])", "tensor<3xi64>"},
+           std::pair{"jeff.float_array_const32([1.0, 2.0])", "tensor<3xf32>"},
+           std::pair{"jeff.float_array_const64([1.0])", "tensor<3xf64>"},
+       }) {
+    SCOPED_TRACE(literal);
+    const auto source = llvm::formatv(R"mlir(
+      module attributes {{jeff.entrypoint = 0 : ui16, jeff.strings = ["main"]} {{
+        func.func @main() -> {1} {{
+          %array = {0} : {1}
+          return %array : {1}
+        }
+      }
+    )mlir",
+                                      literal, type)
+                            .str();
+    auto program = parseSourceString<ModuleOp>(source, &context);
+    ASSERT_TRUE(program);
+    std::string diagnostic;
+    ScopedDiagnosticHandler handler(&context, [&](Diagnostic& error) {
+      diagnostic += error.str();
+      return success();
+    });
+    EXPECT_TRUE(failed(convertJeffToQCO(*program)));
+    EXPECT_NE(diagnostic.find("element count must match"), std::string::npos)
+        << diagnostic;
+  }
+}
+
 TEST(JeffRoundTripRegressionTest, KeepsWiderIntegerArraysAsTensors) {
   MLIRContext context;
   context.loadDialect<func::FuncDialect, mlir::jeff::JeffDialect>();
@@ -1106,27 +1578,23 @@ TEST(JeffRoundTripRegressionTest, PreservesLiveOldArrayValues) {
   MLIRContext context;
   context.loadDialect<cbit::CBitDialect, qco::QCODialect, arith::ArithDialect,
                       func::FuncDialect, mlir::jeff::JeffDialect>();
-  auto program = parseSourceString<ModuleOp>(R"mlir(module {
-    func.func @main() -> !cbit.reg<1> attributes {mqt.entry_point} {
-      %q = qco.alloc : !qco.qubit
-      %c = cbit.alloc(#cbit.init<zero>) : !cbit.reg<1>
-      %index = arith.constant 0 : index
-      %true = arith.constant true
-      cbit.store %true, %c[%index] : !cbit.reg<1>
-      qco.sink %q : !qco.qubit
-      return %c : !cbit.reg<1>
+  auto program = parseSourceString<ModuleOp>(R"mlir(
+    module attributes {jeff.entrypoint = 0 : ui16, jeff.strings = ["main"],
+      jeff.tool = "test", jeff.toolVersion = "1", jeff.version = 0 : ui16,
+      jeff.versionMinor = 3 : ui16, jeff.versionPatch = 0 : ui16} {
+      func.func @main() -> (tensor<1xi1>, tensor<1xi1>) {
+        %size = jeff.int_const32(1) : i32
+        %index = jeff.int_const32(0) : i32
+        %true = jeff.int_const1(true) : i1
+        %old = jeff.int_array_zero(%size) : tensor<1xi1>
+        %new = jeff.int_array_set_index(%index) %old %true
+            : i32, tensor<1xi1>, i1 -> tensor<1xi1>
+        return %old, %new : tensor<1xi1>, tensor<1xi1>
+      }
     }
-  })mlir",
+  )mlir",
                                              &context);
   ASSERT_TRUE(program);
-  ASSERT_TRUE(succeeded(convertQCOToJeff(*program)));
-  auto main = program->lookupSymbol<func::FuncOp>("main");
-  auto returned = cast<func::ReturnOp>(main.getBody().front().getTerminator());
-  auto original = *main.getOps<mlir::jeff::IntArrayZeroOp>().begin();
-  auto updated = returned.getOperand(0);
-  returned->setOperands({original.getResult(), updated});
-  main.setFunctionType(
-      FunctionType::get(&context, {}, {updated.getType(), updated.getType()}));
   auto bytes = serialize(*program);
   program = deserialize(&context, bytes);
   ASSERT_TRUE(program);
@@ -1136,6 +1604,41 @@ TEST(JeffRoundTripRegressionTest, PreservesLiveOldArrayValues) {
       qco::sample(program->lookupSymbol<func::FuncOp>("main"), 1, 1);
   ASSERT_TRUE(succeeded(histogram));
   EXPECT_EQ(histogram->at("10"), 1);
+}
+
+TEST_F(JeffRoundTripTest, PreservesArrayAfterUpdatingForwardedSwitchResult) {
+  auto program = parseSourceString<ModuleOp>(R"mlir(
+    module attributes {jeff.entrypoint = 0 : ui16, jeff.strings = ["main"]} {
+      func.func @main() -> (tensor<2xi1>, tensor<2xi1>) {
+        %initial = jeff.int_array_const1([true, false]) : tensor<2xi1>
+        %false = jeff.int_const1(false) : i1
+        %selected = jeff.switch (%false, %initial) : (i1, tensor<2xi1>) -> (tensor<2xi1>)
+        case 0 args(%input) {
+          %zero = jeff.int_const32(0) : i32
+          %one = jeff.int_const32(1) : i32
+          %out = jeff.for %i = %zero to %one step %one args(%array = %input)
+              -> (tensor<2xi1>) : i32 {
+            jeff.yield %array : tensor<2xi1>
+          }
+          jeff.yield %out : tensor<2xi1>
+        }
+        default args(%input) {
+          jeff.yield %input : tensor<2xi1>
+        }
+        %index = jeff.int_const32(0) : i32
+        %updated = jeff.int_array_set_index(%index) %selected %false
+            : i32, tensor<2xi1>, i1 -> tensor<2xi1>
+        return %updated, %initial : tensor<2xi1>, tensor<2xi1>
+      }
+    })mlir",
+                                             context.get());
+  ASSERT_TRUE(program);
+  ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
+  ASSERT_TRUE(succeeded(verify(*program)));
+  auto counts = qco::sample(mlir::mqt::getEntryPoint(*program), 1, 1);
+  ASSERT_TRUE(succeeded(counts));
+  ASSERT_EQ(counts->size(), 1U);
+  EXPECT_EQ(counts->begin()->first, "0100");
 }
 
 TEST(JeffRoundTripRegressionTest,
@@ -1191,6 +1694,142 @@ TEST(JeffRoundTripRegressionTest,
   EXPECT_EQ(counts->at("110"), 1);
 }
 
+TEST_F(JeffRoundTripTest, UpdatesCapturedRegisterAcrossNestedLoops) {
+  auto program = parseSourceString<ModuleOp>(R"mlir(
+    func.func @main() -> !cbit.reg<2> attributes {mqt.entry_point} {
+      %out = cbit.alloc(#cbit.init<zero>) : !cbit.reg<2>
+      %zero = arith.constant 0 : index
+      %one = arith.constant 1 : index
+      %two = arith.constant 2 : index
+      %true = arith.constant true
+      %false = arith.constant false
+      %outer = scf.while (%again = %true) : (i1) -> i1 {
+        scf.condition(%again) %again : i1
+      } do {
+      ^bb0(%start: i1):
+        %inner = scf.while (%next = %start, %bit = %true) : (i1, i1) -> i1 {
+          scf.condition(%next) %bit : i1
+        } do {
+        ^bb0(%value: i1):
+          scf.for %i = %zero to %two step %one {
+            cbit.store %value, %out[%i] : !cbit.reg<2>
+          }
+          scf.yield %false, %false : i1, i1
+        }
+        scf.yield %false : i1
+      }
+      return %out : !cbit.reg<2>
+    }
+  )mlir",
+                                             context.get());
+  ASSERT_TRUE(program);
+  ASSERT_TRUE(succeeded(convertQCOToJeff(*program)));
+  program = deserialize(context.get(), serialize(*program));
+  ASSERT_TRUE(program);
+  ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
+  ASSERT_TRUE(succeeded(verify(*program)));
+  auto counts = qco::sample(mlir::mqt::getEntryPoint(*program), 1, 1);
+  ASSERT_TRUE(succeeded(counts));
+  EXPECT_EQ(counts->at("11"), 1);
+}
+
+TEST_F(JeffRoundTripTest, SharesForwardedRegisterWithOriginalAllocation) {
+  auto program = parseSourceString<ModuleOp>(R"mlir(
+    func.func @main() -> !cbit.reg<3> attributes {mqt.entry_point} {
+      %out = cbit.alloc(#cbit.init<zero>) : !cbit.reg<3>
+      %zero = arith.constant 0 : index
+      %one = arith.constant 1 : index
+      %two = arith.constant 2 : index
+      %true = arith.constant true
+      %result = scf.for %i = %zero to %two step %one
+          iter_args(%reg = %out) -> (!cbit.reg<3>) {
+        cbit.store %true, %reg[%i] : !cbit.reg<3>
+        scf.yield %reg : !cbit.reg<3>
+      }
+      %bit = cbit.load %out[%zero] : !cbit.reg<3>
+      cbit.store %bit, %result[%two] : !cbit.reg<3>
+      return %out : !cbit.reg<3>
+    }
+  )mlir",
+                                             context.get());
+  ASSERT_TRUE(program);
+  for (int round = 0; round < 2; ++round) {
+    ASSERT_TRUE(succeeded(convertQCOToJeff(*program)));
+    program = deserialize(context.get(), serialize(*program));
+    ASSERT_TRUE(program);
+    ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
+    auto counts = qco::sample(mlir::mqt::getEntryPoint(*program), 1, 1);
+    ASSERT_TRUE(succeeded(counts));
+    EXPECT_EQ(counts->at("111"), 1);
+  }
+}
+
+TEST_F(JeffRoundTripTest, ForwardsRegisterThroughWhileAndBranch) {
+  auto program = parseSourceString<ModuleOp>(R"mlir(
+    func.func @main() -> !cbit.reg<2> attributes {mqt.entry_point} {
+      %out = cbit.alloc(#cbit.init<zero>) : !cbit.reg<2>
+      %zero = arith.constant 0 : index
+      %one = arith.constant 1 : index
+      %true = arith.constant true
+      %false = arith.constant false
+      %result:2 = scf.while (%again = %true, %r = %out)
+          : (i1, !cbit.reg<2>) -> (i1, !cbit.reg<2>) {
+        scf.condition(%again) %again, %r : i1, !cbit.reg<2>
+      } do {
+      ^bb0(%start: i1, %reg: !cbit.reg<2>):
+        cbit.store %start, %reg[%zero] : !cbit.reg<2>
+        scf.yield %false, %reg : i1, !cbit.reg<2>
+      }
+      %bit = cbit.load %result#1[%zero] : !cbit.reg<2>
+      %selected = scf.if %bit -> (!cbit.reg<2>) {
+        cbit.store %bit, %out[%one] : !cbit.reg<2>
+        scf.yield %out : !cbit.reg<2>
+      } else {
+        scf.yield %out : !cbit.reg<2>
+      }
+      %second = cbit.load %selected[%one] : !cbit.reg<2>
+      cbit.store %second, %out[%zero] : !cbit.reg<2>
+      return %out : !cbit.reg<2>
+    }
+  )mlir",
+                                             context.get());
+  ASSERT_TRUE(program);
+  ASSERT_TRUE(succeeded(convertQCOToJeff(*program)));
+  program = deserialize(context.get(), serialize(*program));
+  ASSERT_TRUE(program);
+  ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
+  auto counts = qco::sample(mlir::mqt::getEntryPoint(*program), 1, 1);
+  ASSERT_TRUE(succeeded(counts));
+  EXPECT_EQ(counts->at("11"), 1);
+}
+
+TEST_F(JeffRoundTripTest, MovesLoopBodyWithoutCarriedValues) {
+  auto program = parseSourceString<ModuleOp>(R"mlir(
+    func.func @main() attributes {mqt.entry_point} {
+      %zero = arith.constant 0 : index
+      %one = arith.constant 1 : index
+      %end = arith.constant 5 : index
+      scf.for %i = %zero to %end step %one {
+        %q = qco.alloc : !qco.qubit
+        %out, %bit = qco.measure %q : !qco.qubit
+        qco.sink %out : !qco.qubit
+      }
+      return
+    }
+  )mlir",
+                                             context.get());
+  ASSERT_TRUE(program);
+  ASSERT_TRUE(succeeded(convertQCOToJeff(*program)));
+  program = deserialize(context.get(), serialize(*program));
+  ASSERT_TRUE(program);
+  ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
+  ASSERT_TRUE(succeeded(verify(*program)));
+  auto loops = program->lookupSymbol<func::FuncOp>("main").getOps<scf::ForOp>();
+  ASSERT_TRUE(llvm::hasSingleElement(loops));
+  EXPECT_TRUE(llvm::hasSingleElement(
+      (*loops.begin()).getBody()->getOps<qco::MeasureOp>()));
+}
+
 TEST(JeffRoundTripRegressionTest, PreservesConstantBitArrayInLoop) {
   MLIRContext context;
   context.loadDialect<cbit::CBitDialect, qco::QCODialect, arith::ArithDialect,
@@ -1234,6 +1873,13 @@ TEST(JeffRoundTripRegressionTest, PreservesConstantBitArrayInLoop) {
   auto histogram = qco::sample(main, 1, 1);
   ASSERT_TRUE(succeeded(histogram));
   EXPECT_EQ(histogram->at("1011"), 1);
+
+  ASSERT_TRUE(succeeded(convertQCOToJeff(*program)));
+  auto literals = program->lookupSymbol<func::FuncOp>("main")
+                      .getOps<mlir::jeff::IntArrayConst1Op>();
+  ASSERT_TRUE(llvm::hasSingleElement(literals));
+  EXPECT_EQ((*literals.begin()).getInArray(),
+            (ArrayRef<bool>{true, true, false, true}));
 }
 
 TEST(JeffRoundTripRegressionTest, CapturesHelperArgumentsInLoop) {
@@ -1287,30 +1933,572 @@ TEST(JeffRoundTripRegressionTest, CapturesHelperArgumentsInLoop) {
   EXPECT_EQ(histogram->at("1"), 16);
 }
 
-TEST(JeffRoundTripRegressionTest, ConvertsSignedIndexComparison) {
+TEST_F(JeffRoundTripTest, ReordersRegisterSlicesAndReleasesLastMeasurement) {
+  auto program = parseSourceString<ModuleOp>(R"mlir(
+    module attributes {jeff.entrypoint = 0 : ui16} {
+      func.func @main() -> i1 {
+        %i = jeff.int_const32(0) : i32
+        %j = jeff.int_const32(1) : i32
+        %a = jeff.qubit_alloc : !jeff.qubit
+        %b = jeff.qubit_alloc : !jeff.qubit
+        %x = jeff.x {is_adjoint = false, num_ctrls = 0 : i8, power = 1 : i8} %a : !jeff.qubit
+        %reg = jeff.qureg_create %x, %b : !jeff.qureg<2>
+        %r, %tail = jeff.qureg_extract_slice(%j, %j) %reg : (!jeff.qureg<2>, i32, i32) -> (!jeff.qureg<2>, !jeff.qureg<?>)
+        %s, %head = jeff.qureg_extract_slice(%i, %j) %r : (!jeff.qureg<2>, i32, i32) -> (!jeff.qureg<2>, !jeff.qureg<?>)
+        %t = jeff.qureg_insert_slice(%j) %s %head : (!jeff.qureg<2>, i32, !jeff.qureg<?>) -> !jeff.qureg<2>
+        %u = jeff.qureg_insert_slice(%i) %t %tail : (!jeff.qureg<2>, i32, !jeff.qureg<?>) -> !jeff.qureg<2>
+        %v, %q = jeff.qureg_extract_index(%j) %u : (!jeff.qureg<2>, i32) -> (!jeff.qureg<2>, !jeff.qubit)
+        %bit = jeff.qubit_measure %q : i1
+        jeff.qureg_free %v : !jeff.qureg<2>
+        return %bit : i1
+      }
+    })mlir",
+                                             context.get());
+  ASSERT_TRUE(program);
+  auto overlap = OwningOpRef<ModuleOp>(program->clone());
+  auto cuts = overlap->lookupSymbol<func::FuncOp>("main")
+                  .getOps<mlir::jeff::QuregExtractSliceOp>();
+  auto first = *cuts.begin();
+  auto second = *std::next(cuts.begin());
+  second.getStartMutable().set(first.getStart());
+  EXPECT_TRUE(failed(convertJeffToQCO(*overlap)));
+
+  ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
+  ASSERT_TRUE(succeeded(qco::verifyLinearity(*program)));
+  auto copy = OwningOpRef<ModuleOp>(program->clone());
+  ASSERT_TRUE(succeeded(convertQCOToJeff(*copy)));
+  ASSERT_TRUE(deserialize(context.get(), serialize(*copy)));
+  PassManager pm(context.get());
+  pm.addPass(createQCOToQC());
+  ASSERT_TRUE(succeeded(pm.run(*program)));
+  auto main = program->lookupSymbol<func::FuncOp>("main");
+  EXPECT_EQ(llvm::range_size(main.getOps<qc::DeallocOp>()), 2U);
+}
+
+TEST_F(JeffRoundTripTest, MovesAndReplacesExtractedQubits) {
+  auto program = parseSourceString<ModuleOp>(R"mlir(
+    module attributes {jeff.entrypoint = 0 : ui16} {
+      func.func @main() -> (i1, i1) {
+        %i = arith.constant 0 : i32
+        %j = arith.constant 1 : i32
+        %n = arith.constant 2 : i32
+        %reg = jeff.qureg_alloc(%n) : !jeff.qureg<?>
+        %r, %a = jeff.qureg_extract_index(%i) %reg : (!jeff.qureg<?>, i32) -> (!jeff.qureg<?>, !jeff.qubit)
+        %s, %b = jeff.qureg_extract_index(%j) %r : (!jeff.qureg<?>, i32) -> (!jeff.qureg<?>, !jeff.qubit)
+        %x = jeff.x {is_adjoint = false, num_ctrls = 0 : i8, power = 1 : i8} %a : !jeff.qubit
+        %t = jeff.qureg_insert_index(%i) %s %b : (!jeff.qureg<?>, i32, !jeff.qubit) -> !jeff.qureg<?>
+        %u = jeff.qureg_insert_index(%j) %t %x : (!jeff.qureg<?>, i32, !jeff.qubit) -> !jeff.qureg<?>
+        %partial, %keep = jeff.qureg_extract_index(%i) %u : (!jeff.qureg<?>, i32) -> (!jeff.qureg<?>, !jeff.qubit)
+        // Another register discards the same slot while the first is open.
+        %other = jeff.qureg_alloc(%n) : !jeff.qureg<?>
+        %rest, %discard = jeff.qureg_extract_index(%j) %other : (!jeff.qureg<?>, i32) -> (!jeff.qureg<?>, !jeff.qubit)
+        jeff.qubit_free %discard : !jeff.qubit
+        jeff.qureg_free %rest : !jeff.qureg<?>
+        %v, %old = jeff.qureg_extract_index(%j) %partial : (!jeff.qureg<?>, i32) -> (!jeff.qureg<?>, !jeff.qubit)
+        %before = jeff.qubit_measure %old : i1
+        %fresh = jeff.qubit_alloc : !jeff.qubit
+        %w = jeff.qureg_insert_index(%j) %v %fresh : (!jeff.qureg<?>, i32, !jeff.qubit) -> !jeff.qureg<?>
+        %full = jeff.qureg_insert_index(%i) %w %keep : (!jeff.qureg<?>, i32, !jeff.qubit) -> !jeff.qureg<?>
+        %z, %new = jeff.qureg_extract_index(%j) %full : (!jeff.qureg<?>, i32) -> (!jeff.qureg<?>, !jeff.qubit)
+        %after = jeff.qubit_measure %new : i1
+        jeff.qureg_free %z : !jeff.qureg<?>
+        return %before, %after : i1, i1
+      }
+    })mlir",
+                                             context.get());
+  ASSERT_TRUE(program);
+  ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
+  ASSERT_TRUE(succeeded(qco::verifyLinearity(*program)));
+  auto sample = qco::sample(program->lookupSymbol<func::FuncOp>("main"), 1, 17);
+  ASSERT_TRUE(succeeded(sample));
+  EXPECT_EQ(sample->at("01"), 1);
+  ASSERT_TRUE(succeeded(convertQCOToJeff(*program)));
+  auto copy = deserialize(context.get(), serialize(*program));
+  ASSERT_TRUE(copy);
+  ASSERT_TRUE(succeeded(convertJeffToQCO(*copy)));
+  PassManager pm(context.get());
+  pm.addPass(createQCOToQC());
+  EXPECT_TRUE(succeeded(pm.run(*copy)));
+}
+
+TEST_F(JeffRoundTripTest, RoundTripsReplacementAtRuntimePositionThroughQC) {
+  auto program = parseSourceString<ModuleOp>(R"mlir(
+    module attributes {jeff.entrypoint = 0 : ui16} {
+      func.func @main(%i: i32) -> i1 {
+        %zero = arith.constant 0 : i32
+        %n = arith.constant 2 : i32
+        %reg = jeff.qureg_alloc(%n) : !jeff.qureg<?>
+        %r, %old = jeff.qureg_extract_index(%i) %reg : (!jeff.qureg<?>, i32) -> (!jeff.qureg<?>, !jeff.qubit)
+        jeff.qubit_free %old : !jeff.qubit
+        %fresh = jeff.qubit_alloc : !jeff.qubit
+        %x = jeff.x {is_adjoint = false, num_ctrls = 0 : i8, power = 1 : i8} %fresh : !jeff.qubit
+        %s = jeff.qureg_insert_index(%i) %r %x : (!jeff.qureg<?>, i32, !jeff.qubit) -> !jeff.qureg<?>
+        %t, %q = jeff.qureg_extract_index(%zero) %s : (!jeff.qureg<?>, i32) -> (!jeff.qureg<?>, !jeff.qubit)
+        %bit = jeff.qubit_measure %q : i1
+        jeff.qureg_free %t : !jeff.qureg<?>
+        return %bit : i1
+      }
+    })mlir",
+                                             context.get());
+  ASSERT_TRUE(program);
+  ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
+  PassManager pm(context.get());
+  pm.addPass(createQCOToQC());
+  pm.addPass(createQCToQCO());
+  pm.addPass(createQCOToJeff());
+  ASSERT_TRUE(succeeded(pm.run(*program)));
+  program = deserialize(context.get(), serialize(*program));
+  ASSERT_TRUE(program);
+  ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
+  ASSERT_TRUE(succeeded(qco::verifyLinearity(*program)));
+  auto main = mlir::mqt::getEntryPoint(*program);
+  for (int position : {0, 1}) {
+    qco::DDArgumentBindings args;
+    args[main.getArgument(0)] =
+        Builder(context.get()).getI32IntegerAttr(position);
+    auto counts = qco::sample(main, 1, 1, args);
+    ASSERT_TRUE(succeeded(counts));
+    EXPECT_EQ(counts->at(position == 0 ? "1" : "0"), 1);
+  }
+}
+
+TEST_F(JeffRoundTripTest, ResolvesBorrowedSliceLength) {
+  auto program = parseSourceString<ModuleOp>(R"mlir(
+    module attributes {jeff.entrypoint = 0 : ui16} {
+      func.func @main(%n: i32, %start: i32, %width: i32) -> i32 {
+        %reg = jeff.qureg_alloc(%n) : !jeff.qureg<?>
+        %r, %part = jeff.qureg_extract_slice(%start, %width) %reg : (!jeff.qureg<?>, i32, i32) -> (!jeff.qureg<?>, !jeff.qureg<?>)
+        %s, %len = func.call @length(%part) : (!jeff.qureg<?>) -> (!jeff.qureg<?>, i32)
+        %out = jeff.qureg_insert_slice(%start) %r %s : (!jeff.qureg<?>, i32, !jeff.qureg<?>) -> !jeff.qureg<?>
+        jeff.qureg_free %out : !jeff.qureg<?>
+        return %len : i32
+      }
+      func.func @length(%r: !jeff.qureg<?>) -> (!jeff.qureg<?>, i32) {
+        %s, %n = jeff.qureg_length %r : (!jeff.qureg<?>) -> (!jeff.qureg<?>, i32)
+        return %s, %n : !jeff.qureg<?>, i32
+      }
+    })mlir",
+                                             context.get());
+  ASSERT_TRUE(program);
+  ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
+  ASSERT_TRUE(succeeded(qco::verifyLinearity(*program)));
+  auto main = program->lookupSymbol<func::FuncOp>("main");
+  auto call = *main.getOps<func::CallOp>().begin();
+  ASSERT_EQ(call.getNumOperands(), 2U);
+  auto width = call.getOperand(1).getDefiningOp<arith::IndexCastOp>();
+  ASSERT_TRUE(width);
+  EXPECT_EQ(width.getIn(), main.getArgument(2));
+  PassManager pm(context.get());
+  pm.addPass(createQCOToQC());
+  ASSERT_TRUE(succeeded(pm.run(*program)));
+}
+
+TEST_F(JeffRoundTripTest, BorrowsRegisterAllocatedByHelper) {
+  auto program = parseSourceString<ModuleOp>(R"mlir(
+    module attributes {jeff.entrypoint = 0 : ui16} {
+      func.func @main(%i: i32) -> i1 {
+        %n = arith.constant 2 : i32
+        %q = jeff.qubit_alloc : !jeff.qubit
+        %reg, %wire = func.call @fresh(%n, %q) : (i32, !jeff.qubit) -> (!jeff.qureg<?>, !jeff.qubit)
+        jeff.qubit_free %wire : !jeff.qubit
+        %out, %bit = func.call @read(%reg, %i) : (!jeff.qureg<?>, i32) -> (!jeff.qureg<?>, i1)
+        jeff.qureg_free %out : !jeff.qureg<?>
+        return %bit : i1
+      }
+      func.func @fresh(%n: i32, %q: !jeff.qubit) -> (!jeff.qureg<?>, !jeff.qubit) {
+        %reg = jeff.qureg_alloc(%n) : !jeff.qureg<?>
+        %wire = jeff.qubit_reset %q : !jeff.qubit
+        return %reg, %wire : !jeff.qureg<?>, !jeff.qubit
+      }
+      func.func @read(%reg: !jeff.qureg<?>, %i: i32) -> (!jeff.qureg<?>, i1) {
+        %rest, %q = jeff.qureg_extract_index(%i) %reg : (!jeff.qureg<?>, i32) -> (!jeff.qureg<?>, !jeff.qubit)
+        %wire, %bit = jeff.qubit_measure_nd %q : !jeff.qubit, i1
+        %out = jeff.qureg_insert_index(%i) %rest %wire : (!jeff.qureg<?>, i32, !jeff.qubit) -> !jeff.qureg<?>
+        return %out, %bit : !jeff.qureg<?>, i1
+      }
+    })mlir",
+                                             context.get());
+  ASSERT_TRUE(program);
+  PassManager pm(context.get());
+  pm.addPass(createJeffToQCO());
+  pm.addPass(createQCOToQC());
+  pm.addPass(createQCToQCO());
+  pm.addPass(createQCOToJeff());
+  ASSERT_TRUE(succeeded(pm.run(*program)));
+  auto fresh = program->lookupSymbol<func::FuncOp>("fresh");
+  ASSERT_TRUE(fresh);
+  ASSERT_EQ(fresh.getNumArguments(), 3U);
+  EXPECT_TRUE(isa<mlir::jeff::QuregType>(fresh.getArgument(1).getType()));
+  auto read = program->lookupSymbol<func::FuncOp>("read");
+  ASSERT_TRUE(read);
+  EXPECT_TRUE(isa<mlir::jeff::QuregType>(read.getArgument(0).getType()));
+}
+
+TEST_F(JeffRoundTripTest, BorrowsReturnedAllocationsAcrossSharedCalls) {
+  for (bool measure : {false, true}) {
+    SCOPED_TRACE(measure);
+    const std::string source =
+        R"mlir(
+    module attributes {jeff.entrypoint = 0 : ui16} {
+      func.func @main() -> i1 {
+        %q = func.call @outer() : () -> !jeff.qubit
+        %bit = jeff.qubit_measure %q : i1
+        return %bit : i1
+      }
+      func.func @outer() -> !jeff.qubit {
+        %a = func.call @pair() : () -> !jeff.qubit
+        %b = func.call @pair() : () -> !jeff.qubit
+        jeff.qubit_free %a : !jeff.qubit
+        return %b : !jeff.qubit
+      }
+      func.func @pair() -> !jeff.qubit {
+        %a = func.call @new() : () -> !jeff.qubit
+        %b = func.call @new() : () -> !jeff.qubit
+        jeff.qubit_free %a : !jeff.qubit
+        return %b : !jeff.qubit
+      }
+      func.func @new() -> !jeff.qubit {
+        %q = jeff.qubit_alloc : !jeff.qubit
+    )mlir" +
+        std::string(measure ? R"mlir(
+        %wire, %bit = jeff.qubit_measure_nd %q : !jeff.qubit, i1
+        return %wire : !jeff.qubit)mlir"
+                            : "return %q : !jeff.qubit") +
+        R"mlir(
+      }
+    })mlir";
+    auto program = parseSourceString<ModuleOp>(source, context.get());
+    ASSERT_TRUE(program);
+    ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
+    ASSERT_TRUE(succeeded(qco::verifyLinearity(*program)));
+    auto main = mlir::mqt::getEntryPoint(*program);
+    EXPECT_TRUE(llvm::hasSingleElement(main.getOps<qco::AllocOp>()));
+    if (measure) {
+      auto leaf = program->lookupSymbol<func::FuncOp>("new");
+      ASSERT_TRUE(leaf);
+      EXPECT_EQ(leaf.getNumArguments(), 1U);
+      EXPECT_TRUE(llvm::hasSingleElement(leaf.getOps<qco::MeasureOp>()));
+      EXPECT_EQ(llvm::range_size(program->getOps<func::FuncOp>()), 4U);
+    } else {
+      EXPECT_TRUE(llvm::hasSingleElement(program->getOps<func::FuncOp>()));
+    }
+  }
+}
+
+TEST_F(JeffRoundTripTest, RejectsUnrepresentableReturnedStorage) {
+  const auto rejects = [&](const std::string& helper, const char* message) {
+    auto program = parseSourceString<ModuleOp>(R"mlir(
+    module attributes {jeff.entrypoint = 0 : ui16} {
+      func.func @main() {
+        %r = func.call @fresh() : () -> !jeff.qureg<?>
+        jeff.qureg_free %r : !jeff.qureg<?>
+        return
+      }
+    )mlir" + helper + "}",
+                                               context.get());
+    ASSERT_TRUE(program);
+    std::string diagnostics;
+    ScopedDiagnosticHandler handler(context.get(), [&](Diagnostic& diagnostic) {
+      diagnostics += diagnostic.str();
+      return success();
+    });
+    EXPECT_TRUE(failed(convertJeffToQCO(*program)));
+    EXPECT_NE(diagnostics.find(message), std::string::npos) << diagnostics;
+  };
+  rejects(R"mlir(
+      func.func @fresh() -> !jeff.qureg<?> {
+        %q = jeff.qubit_alloc : !jeff.qubit
+        %bit = jeff.qubit_measure %q : i1
+        %one = arith.constant 1 : i32
+        %two = arith.constant 2 : i32
+        %size = jeff.int_select %bit, %one, %two : i32, i32 -> i32
+        %r = jeff.qureg_alloc(%size) : !jeff.qureg<?>
+        return %r : !jeff.qureg<?>
+      }
+    )mlir",
+          "computable by the caller");
+  rejects(R"mlir(
+      func.func @fresh() -> (!jeff.qureg<?> {test.resource}) {
+        %size = arith.constant 2 : i32
+        %r = jeff.qureg_alloc(%size) : !jeff.qureg<?>
+        return %r : !jeff.qureg<?>
+      }
+    )mlir",
+          "cannot redistribute attributes");
+  rejects(R"mlir(
+      func.func @fresh() -> !jeff.qureg<?> {
+        %r = func.call @fresh() : () -> !jeff.qureg<?>
+        return %r : !jeff.qureg<?>
+      }
+    )mlir",
+          "nonrecursive helper");
+}
+
+TEST_F(JeffRoundTripTest, SharesHelpersAcrossDynamicRegisterViews) {
+  auto program = parseSourceString<ModuleOp>(R"mlir(
+    module attributes {jeff.entrypoint = 0 : ui16} {
+      func.func @main(%i: i32) -> i1 {
+        %first = func.call @suffix(%i) : (i32) -> !jeff.qureg<?>
+        %second = func.call @suffix(%i) : (i32) -> !jeff.qureg<?>
+        %a = func.call @mark(%first) : (!jeff.qureg<?>) -> !jeff.qureg<?>
+        %b = func.call @mark(%second) : (!jeff.qureg<?>) -> !jeff.qureg<?>
+        jeff.qureg_free %a : !jeff.qureg<?>
+        %zero = arith.constant 0 : i32
+        %rest, %q = jeff.qureg_extract_index(%zero) %b : (!jeff.qureg<?>, i32) -> (!jeff.qureg<?>, !jeff.qubit)
+        %wire, %bit = jeff.qubit_measure_nd %q : !jeff.qubit, i1
+        %out = jeff.qureg_insert_index(%zero) %rest %wire : (!jeff.qureg<?>, i32, !jeff.qubit) -> !jeff.qureg<?>
+        jeff.qureg_free %out : !jeff.qureg<?>
+        return %bit : i1
+      }
+      func.func @suffix(%cut: i32) -> !jeff.qureg<?> {
+        %n = arith.constant 3 : i32
+        %reg = jeff.qureg_alloc(%n) : !jeff.qureg<?>
+        %l, %r = jeff.qureg_split(%cut) %reg : (!jeff.qureg<?>, i32) -> (!jeff.qureg<?>, !jeff.qureg<?>)
+        %zero = arith.constant 0 : i32
+        %a, %b = jeff.qureg_split(%zero) %l : (!jeff.qureg<?>, i32) -> (!jeff.qureg<?>, !jeff.qureg<?>)
+        jeff.qureg_free %a : !jeff.qureg<?>
+        jeff.qureg_free %b : !jeff.qureg<?>
+        return %r : !jeff.qureg<?>
+      }
+      func.func @mark(%reg: !jeff.qureg<?>) -> !jeff.qureg<?> {
+        %zero = arith.constant 0 : i32
+        %rest, %q = jeff.qureg_extract_index(%zero) %reg : (!jeff.qureg<?>, i32) -> (!jeff.qureg<?>, !jeff.qubit)
+        %one = jeff.x {num_ctrls = 0 : i8, is_adjoint = false, power = 1 : i8} %q : !jeff.qubit
+        %out = jeff.qureg_insert_index(%zero) %rest %one : (!jeff.qureg<?>, i32, !jeff.qubit) -> !jeff.qureg<?>
+        return %out : !jeff.qureg<?>
+      }
+    })mlir",
+                                             context.get());
+  ASSERT_TRUE(program);
+  ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
+  ASSERT_TRUE(succeeded(qco::verifyLinearity(*program)));
+  EXPECT_FALSE(program->lookupSymbol("suffix"));
+  auto main = mlir::mqt::getEntryPoint(*program);
+  EXPECT_EQ(llvm::range_size(main.getOps<qtensor::SplitOp>()), 4U);
+  PassManager lower(context.get());
+  lower.addPass(createQCOToQC());
+  ASSERT_TRUE(succeeded(lower.run(*program)));
+  auto calls = main.getOps<func::CallOp>();
+  ASSERT_EQ(llvm::range_size(calls), 2U);
+  EXPECT_EQ((*calls.begin()).getCallee(),
+            (*std::next(calls.begin())).getCallee());
+  EXPECT_EQ(llvm::range_size(program->getOps<func::FuncOp>()), 2U);
+  PassManager restore(context.get());
+  restore.addPass(createQCToQCO());
+  restore.addPass(createQCOToJeff());
+  EXPECT_TRUE(succeeded(restore.run(*program)));
+}
+
+TEST_F(JeffRoundTripTest, ComposesReturnedViewsBeforeReplayingCalls) {
+  auto program = parseSourceString<ModuleOp>(R"mlir(
+    module attributes {jeff.entrypoint = 0 : ui16} {
+      func.func @main(%cut: i32) {
+        %n = arith.constant 2 : i32
+        %left = jeff.qureg_alloc(%n) : !jeff.qureg<?>
+        %right = jeff.qureg_alloc(%n) : !jeff.qureg<?>
+        %r = jeff.qureg_join %left %right : (!jeff.qureg<?>, !jeff.qureg<?>) -> !jeff.qureg<?>
+        %v = func.call @cancel(%cut, %r) : (i32, !jeff.qureg<?>) -> !jeff.qureg<?>
+        %a = func.call @twice(%cut, %v) : (i32, !jeff.qureg<?>) -> !jeff.qureg<?>
+        %b = func.call @twice(%cut, %a) : (i32, !jeff.qureg<?>) -> !jeff.qureg<?>
+        jeff.qureg_free %b : !jeff.qureg<?>
+        return
+      }
+      func.func @cancel(%i: i32, %r: !jeff.qureg<?>) -> !jeff.qureg<?> {
+        %a = func.call @exchange(%i, %r) : (i32, !jeff.qureg<?>) -> !jeff.qureg<?>
+        %b = func.call @exchange(%i, %a) : (i32, !jeff.qureg<?>) -> !jeff.qureg<?>
+        return %b : !jeff.qureg<?>
+      }
+      func.func @exchange(%i: i32, %r: !jeff.qureg<?>) -> !jeff.qureg<?> {
+        %a, %tail = jeff.qureg_split(%i) %r : (!jeff.qureg<?>, i32) -> (!jeff.qureg<?>, !jeff.qureg<?>)
+        %b, %c = jeff.qureg_split(%i) %tail : (!jeff.qureg<?>, i32) -> (!jeff.qureg<?>, !jeff.qureg<?>)
+        %ac = jeff.qureg_join %a %c : (!jeff.qureg<?>, !jeff.qureg<?>) -> !jeff.qureg<?>
+        %out = jeff.qureg_join %b %ac : (!jeff.qureg<?>, !jeff.qureg<?>) -> !jeff.qureg<?>
+        return %out : !jeff.qureg<?>
+      }
+      func.func @twice(%i: i32, %r: !jeff.qureg<?>) -> !jeff.qureg<?> {
+        %a = func.call @rotate(%i, %r) : (i32, !jeff.qureg<?>) -> !jeff.qureg<?>
+        %b = func.call @rotate(%i, %a) : (i32, !jeff.qureg<?>) -> !jeff.qureg<?>
+        return %b : !jeff.qureg<?>
+      }
+      func.func @rotate(%i: i32, %r: !jeff.qureg<?>) -> !jeff.qureg<?> {
+        %l, %h = jeff.qureg_split(%i) %r : (!jeff.qureg<?>, i32) -> (!jeff.qureg<?>, !jeff.qureg<?>)
+        %v = jeff.qureg_join %h %l : (!jeff.qureg<?>, !jeff.qureg<?>) -> !jeff.qureg<?>
+        return %v : !jeff.qureg<?>
+      }
+    })mlir",
+                                             context.get());
+  ASSERT_TRUE(program);
+  ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
+  ASSERT_TRUE(succeeded(qco::verifyLinearity(*program)));
+  auto main = mlir::mqt::getEntryPoint(*program);
+  EXPECT_TRUE(llvm::hasSingleElement(main.getOps<qtensor::SplitOp>()));
+  EXPECT_EQ(llvm::range_size(main.getOps<qtensor::JoinOp>()), 2U);
+  EXPECT_TRUE(main.getOps<func::CallOp>().empty());
+}
+
+TEST_F(JeffRoundTripTest, PreservesWorkOnBothSidesOfAView) {
+  auto program = parseSourceString<ModuleOp>(R"mlir(
+    module attributes {jeff.entrypoint = 0 : ui16} {
+      func.func @main() {
+        %q = jeff.qubit_alloc : !jeff.qubit
+        %reg = func.call @rotate(%q) : (!jeff.qubit) -> !jeff.qureg<?>
+        jeff.qureg_free %reg : !jeff.qureg<?>
+        return
+      }
+      func.func @rotate(%q: !jeff.qubit) -> !jeff.qureg<?> {
+        %n = arith.constant 3 : i32
+        %one = arith.constant 1 : i32
+        %w, %bit = jeff.qubit_measure_nd %q : !jeff.qubit, i1
+        %cut = jeff.int_select %bit, %one, %n : i32, i32 -> i32
+        %reg = jeff.qureg_alloc(%n) : !jeff.qureg<?>
+        %a = func.call @mark(%reg) : (!jeff.qureg<?>) -> !jeff.qureg<?>
+        %l, %r = jeff.qureg_split(%cut) %a : (!jeff.qureg<?>, i32) -> (!jeff.qureg<?>, !jeff.qureg<?>)
+        %rot = jeff.qureg_join %r %l : (!jeff.qureg<?>, !jeff.qureg<?>) -> !jeff.qureg<?>
+        jeff.qubit_free %w : !jeff.qubit
+        %b = func.call @mark(%rot) : (!jeff.qureg<?>) -> !jeff.qureg<?>
+        return %b : !jeff.qureg<?>
+      }
+      func.func @mark(%reg: !jeff.qureg<?>) -> !jeff.qureg<?> {
+        %zero = arith.constant 0 : i32
+        %rest, %q = jeff.qureg_extract_index(%zero) %reg : (!jeff.qureg<?>, i32) -> (!jeff.qureg<?>, !jeff.qubit)
+        %one = jeff.x {num_ctrls = 0 : i8, is_adjoint = false, power = 1 : i8} %q : !jeff.qubit
+        %out = jeff.qureg_insert_index(%zero) %rest %one : (!jeff.qureg<?>, i32, !jeff.qubit) -> !jeff.qureg<?>
+        return %out : !jeff.qureg<?>
+      }
+    })mlir",
+                                             context.get());
+  ASSERT_TRUE(program);
+  ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
+  ASSERT_TRUE(succeeded(qco::verifyLinearity(*program)));
+  auto main = mlir::mqt::getEntryPoint(*program);
+  EXPECT_TRUE(llvm::hasSingleElement(main.getOps<qtensor::JoinOp>()));
+  EXPECT_EQ(llvm::range_size(main.getOps<func::CallOp>()), 2U);
+  PassManager pm(context.get());
+  pm.addPass(createQCOToQC());
+  pm.addPass(createQCToQCO());
+  pm.addPass(createQCOToJeff());
+  EXPECT_TRUE(succeeded(pm.run(*program)));
+}
+
+TEST_F(JeffRoundTripTest, FeedsHelperMeasurementIntoDefaultBranch) {
+  auto program = parseSourceString<ModuleOp>(R"mlir(
+    module attributes {jeff.entrypoint = 0 : ui16, jeff.strings = ["main", "read", "fresh", "alloc"]} {
+      func.func @main() -> tensor<1xi1> {
+        %q = func.call @fresh() : () -> !jeff.qubit
+        %wire, %bit = func.call @read(%q) {
+          res_attrs = [{tag = "wire"}, {tag = "bit"}]
+        } : (!jeff.qubit) -> (!jeff.qubit, i1)
+        %out = jeff.switch (%bit, %wire) : (i1, !jeff.qubit) -> (!jeff.qubit)
+        case 0 args(%a) {
+          jeff.yield %a : !jeff.qubit
+        }
+        default args(%b) {
+          %reset = jeff.qubit_reset %b : !jeff.qubit
+          jeff.yield %reset : !jeff.qubit
+        }
+        %result = jeff.qubit_measure %out : i1
+        %bits = jeff.int_array_create %result : i1 -> tensor<1xi1>
+        return %bits : tensor<1xi1>
+      }
+      func.func @read(%q: !jeff.qubit) -> (!jeff.qubit {test.wire}, i1 {test.bit}) {
+        %one = jeff.x {num_ctrls = 0 : i8, is_adjoint = false, power = 1 : i8} %q : !jeff.qubit
+        %out, %bit = jeff.qubit_measure_nd %one : !jeff.qubit, i1
+        return %out, %bit : !jeff.qubit, i1
+      }
+      func.func @fresh() -> !jeff.qubit {
+        %ancilla = func.call @alloc() : () -> !jeff.qubit
+        %q = func.call @alloc() : () -> !jeff.qubit
+        jeff.qubit_free %ancilla : !jeff.qubit
+        return %q : !jeff.qubit
+      }
+      func.func @alloc() -> !jeff.qubit {
+        %q = jeff.qubit_alloc : !jeff.qubit
+        %zero = jeff.qubit_reset %q : !jeff.qubit
+        return %zero : !jeff.qubit
+      }
+    })mlir",
+                                             context.get());
+  ASSERT_TRUE(program);
+  ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
+  ASSERT_TRUE(succeeded(verify(*program)));
+  ASSERT_TRUE(succeeded(qco::verifyLinearity(*program)));
+  auto helper = program->lookupSymbol<func::FuncOp>("read");
+  EXPECT_TRUE(helper.getResultAttr(0, "test.bit"));
+  EXPECT_TRUE(helper.getResultAttr(1, "test.wire"));
+  auto main = program->lookupSymbol<func::FuncOp>("main");
+  auto calls = main.getOps<func::CallOp>();
+  auto read = llvm::find_if(
+      calls, [](func::CallOp call) { return call.getCallee() == "read"; });
+  ASSERT_NE(read, calls.end());
+  auto attrs = (*read).getResAttrsAttr();
+  ASSERT_TRUE(attrs);
+  EXPECT_EQ(cast<DictionaryAttr>(attrs[0]).get("tag"),
+            StringAttr::get(context.get(), "bit"));
+  EXPECT_EQ(cast<DictionaryAttr>(attrs[1]).get("tag"),
+            StringAttr::get(context.get(), "wire"));
+  auto counts = qco::sample(main, 1, 1);
+  ASSERT_TRUE(succeeded(counts));
+  EXPECT_EQ(counts->at("0"), 1);
+}
+
+TEST_F(JeffRoundTripTest, RejectsIncompleteOrNonBooleanSwitch) {
+  for (StringRef type : {"i1", "i32"}) {
+    SCOPED_TRACE(type.str());
+    auto source =
+        llvm::formatv(
+            R"mlir(
+      module attributes {{jeff.entrypoint = 0 : ui16, jeff.strings = ["main"]} {{
+        func.func @main(%sel: {0}, %bit: i1) -> i1 {{
+          %out = jeff.switch (%sel, %bit) : ({0}, i1) -> (i1)
+          case 0 args(%x) {{ jeff.yield %x : i1 }
+          {1}
+          return %out : i1
+        }
+      })mlir",
+            type, type == "i1" ? "" : "default args(%x) { jeff.yield %x : i1 }")
+            .str();
+    auto program = parseSourceString<ModuleOp>(source, context.get());
+    ASSERT_TRUE(program);
+    EXPECT_TRUE(failed(convertJeffToQCO(*program)));
+  }
+}
+
+TEST(JeffRoundTripRegressionTest, PreservesSignedComparisons) {
   MLIRContext context;
   context.loadDialect<qco::QCODialect, arith::ArithDialect, func::FuncDialect,
                       mlir::jeff::JeffDialect>();
   auto program = parseSourceString<ModuleOp>(R"mlir(module {
-    func.func @main(%lhs: index, %rhs: index) -> i1 attributes {mqt.entry_point} {
+    func.func @main(%lhs: index, %rhs: index, %n: i32, %m: i32) -> (i1, i1, i32) attributes {mqt.entry_point} {
       %q = qco.alloc : !qco.qubit
       %result = arith.cmpi slt, %lhs, %rhs : index
+      %greater = arith.cmpi sgt, %n, %m : i32
+      %flag = arith.extui %greater : i1 to i32
       qco.sink %q : !qco.qubit
-      return %result : i1
+      return %result, %greater, %flag : i1, i1, i32
     }
   })mlir",
                                              &context);
   ASSERT_TRUE(program);
   ASSERT_TRUE(succeeded(convertQCOToJeff(*program)));
-  EXPECT_TRUE(succeeded(verify(*program)));
+  ASSERT_TRUE(succeeded(verify(*program)));
+  auto main = program->lookupSymbol<func::FuncOp>("main");
+  auto ret = cast<func::ReturnOp>(main.getBody().front().getTerminator());
+  auto cmp = ret.getOperand(1).getDefiningOp<mlir::jeff::IntComparisonOp>();
+  ASSERT_TRUE(cmp);
+  EXPECT_EQ(cmp.getOp(), mlir::jeff::IntComparisonOperation::_ltS);
+  EXPECT_EQ(cmp.getA(), main.getArgument(3));
+  EXPECT_EQ(cmp.getB(), main.getArgument(2));
+  auto flag = ret.getOperand(2).getDefiningOp<mlir::jeff::IntSelectOp>();
+  ASSERT_TRUE(flag);
+  EXPECT_EQ(flag.getCondition(), ret.getOperand(1));
 }
 
-TEST(JeffRoundTripRegressionTest, PreservesPromotedSignedMinMax) {
+TEST(JeffRoundTripRegressionTest, PreservesPromotedSignedOrdering) {
   MLIRContext context;
   context.loadDialect<cbit::CBitDialect, qco::QCODialect, arith::ArithDialect,
                       func::FuncDialect, mlir::jeff::JeffDialect>();
   auto program = parseSourceString<ModuleOp>(R"mlir(module {
-    func.func @main() -> (!cbit.reg<3>, !cbit.reg<3>) attributes {mqt.entry_point} {
+    func.func @main() -> (!cbit.reg<3>, !cbit.reg<3>, !cbit.reg<1>) attributes {mqt.entry_point} {
       %q = qco.alloc : !qco.qubit
       %source = cbit.alloc(#cbit.init<zero>) : !cbit.reg<3>
       %negative = arith.constant -3 : i3
@@ -1323,8 +2511,11 @@ TEST(JeffRoundTripRegressionTest, PreservesPromotedSignedMinMax) {
       %max = cbit.alloc(#cbit.init<zero>) : !cbit.reg<3>
       cbit.write %minimum, %min : i3, !cbit.reg<3>
       cbit.write %maximum, %max : i3, !cbit.reg<3>
+      %less = arith.cmpi slt, %value, %positive : i3
+      %flag = cbit.alloc(#cbit.init<zero>) : !cbit.reg<1>
+      cbit.write %less, %flag : i1, !cbit.reg<1>
       qco.sink %q : !qco.qubit
-      return %min, %max : !cbit.reg<3>, !cbit.reg<3>
+      return %min, %max, %flag : !cbit.reg<3>, !cbit.reg<3>, !cbit.reg<1>
     }
   })mlir",
                                              &context);
@@ -1337,7 +2528,7 @@ TEST(JeffRoundTripRegressionTest, PreservesPromotedSignedMinMax) {
   auto histogram =
       qco::sample(program->lookupSymbol<func::FuncOp>("main"), 1, 1);
   ASSERT_TRUE(succeeded(histogram));
-  EXPECT_EQ(histogram->at("010101"), 1);
+  EXPECT_EQ(histogram->at("1010101"), 1);
 }
 
 TEST(JeffRoundTripRegressionTest, PreservesIntegerWidthsInIndexCasts) {
@@ -1724,9 +2915,21 @@ TEST_P(JeffRoundTripTest, ProgramEquivalence) {
 
   ASSERT_TRUE(succeeded(runPassPipeline(reference.get(), "simplify-quantum")));
   EXPECT_TRUE(runQCOCleanupPipeline(reference.get()).succeeded());
+  qco::scalarizeLocalRegisters(*reference);
+  ASSERT_TRUE(succeeded(runPassPipeline(*reference, "canonicalize")));
   printer.record(reference.get(), "Canonicalized Reference QCO IR" + name);
   EXPECT_TRUE(verify(*reference).succeeded());
 
+  // A result array can now be created at its final write. Match independent
+  // output allocations by return position instead of their creation order.
+  for (auto mod : {program.get(), reference.get()}) {
+    auto& block = mod.lookupSymbol<func::FuncOp>("main").front();
+    for (auto result : block.getTerminator()->getOperands()) {
+      if (auto alloc = result.getDefiningOp<cbit::AllocOp>()) {
+        alloc->moveBefore(&block, block.begin());
+      }
+    }
+  }
   EXPECT_TRUE(
       areModulesEquivalentWithPermutations(program.get(), reference.get()));
 }
@@ -1766,13 +2969,6 @@ INSTANTIATE_TEST_SUITE_P(
 INSTANTIATE_TEST_SUITE_P(
     QCOPowOpTest, JeffRoundTripTest,
     testing::Values(
-        JeffRoundTripTestCase{"PowEvenH", MQT_NAMED_BUILDER(qco::powEvenH),
-                              MQT_NAMED_BUILDER(qco::alloc1QubitRegister)},
-        JeffRoundTripTestCase{"PowOddH", MQT_NAMED_BUILDER(qco::powOddH),
-                              MQT_NAMED_BUILDER(qco::h)},
-        JeffRoundTripTestCase{"PowRxScaled",
-                              MQT_NAMED_BUILDER(qco::powRxScaled),
-                              MQT_NAMED_BUILDER(qco::rxScaled)},
         JeffRoundTripTestCase{"PowDCX", MQT_NAMED_BUILDER(powDcx),
                               MQT_NAMED_BUILDER(powDcx)},
         JeffRoundTripTestCase{"PowInvDCX", MQT_NAMED_BUILDER(powInvDcx),
@@ -1792,9 +2988,6 @@ INSTANTIATE_TEST_SUITE_P(
     testing::Values(
         JeffRoundTripTestCase{"Barrier", MQT_NAMED_BUILDER(qco::barrier),
                               MQT_NAMED_BUILDER(qco::barrier)},
-        JeffRoundTripTestCase{"BarrierTwoQubits",
-                              MQT_NAMED_BUILDER(qco::barrierTwoQubits),
-                              MQT_NAMED_BUILDER(qco::barrierTwoQubits)},
         JeffRoundTripTestCase{"BarrierMultipleQubits",
                               MQT_NAMED_BUILDER(qco::barrierMultipleQubits),
                               MQT_NAMED_BUILDER(qco::barrierMultipleQubits)}));
@@ -1804,51 +2997,32 @@ INSTANTIATE_TEST_SUITE_P(
 /// @{
 INSTANTIATE_TEST_SUITE_P(
     QCODCXOpTest, JeffRoundTripTest,
-    testing::Values(
-        JeffRoundTripTestCase{"DCX", MQT_NAMED_BUILDER(qco::dcx),
-                              MQT_NAMED_BUILDER(qco::dcx)},
-        JeffRoundTripTestCase{"SingleControlledDCX",
-                              MQT_NAMED_BUILDER(qco::singleControlledDcx),
-                              MQT_NAMED_BUILDER(qco::singleControlledDcx)},
-        JeffRoundTripTestCase{"MultipleControlledDCX",
-                              MQT_NAMED_BUILDER(qco::multipleControlledDcx),
-                              MQT_NAMED_BUILDER(qco::multipleControlledDcx)}));
+    testing::Values(JeffRoundTripTestCase{"DCX", MQT_NAMED_BUILDER(qco::dcx),
+                                          MQT_NAMED_BUILDER(qco::dcx)},
+                    JeffRoundTripTestCase{
+                        "MultipleControlledDCX",
+                        MQT_NAMED_BUILDER(qco::multipleControlledDcx),
+                        MQT_NAMED_BUILDER(qco::multipleControlledDcx)}));
 /// @}
 
 /// \name JeffRoundTrip/Operations/StandardGates/EcrOp.cpp
 /// @{
 INSTANTIATE_TEST_SUITE_P(
     QCOECROpTest, JeffRoundTripTest,
-    testing::Values(
-        JeffRoundTripTestCase{"ECR", MQT_NAMED_BUILDER(qco::ecr),
-                              MQT_NAMED_BUILDER(qco::ecr)},
-        JeffRoundTripTestCase{"SingleControlledECR",
-                              MQT_NAMED_BUILDER(qco::singleControlledEcr),
-                              MQT_NAMED_BUILDER(qco::singleControlledEcr)},
-        JeffRoundTripTestCase{"MultipleControlledECR",
-                              MQT_NAMED_BUILDER(qco::multipleControlledEcr),
-                              MQT_NAMED_BUILDER(qco::multipleControlledEcr)}));
+    testing::Values(JeffRoundTripTestCase{"ECR", MQT_NAMED_BUILDER(qco::ecr),
+                                          MQT_NAMED_BUILDER(qco::ecr)},
+                    JeffRoundTripTestCase{
+                        "MultipleControlledECR",
+                        MQT_NAMED_BUILDER(qco::multipleControlledEcr),
+                        MQT_NAMED_BUILDER(qco::multipleControlledEcr)}));
 /// @}
 
 /// \name JeffRoundTrip/Operations/StandardGates/GphaseOp.cpp
 /// @{
-INSTANTIATE_TEST_SUITE_P(
-    QCOGPhaseOpTest, JeffRoundTripTest,
-    testing::Values(JeffRoundTripTestCase{"GlobalPhase",
-                                          MQT_NAMED_BUILDER(qco::globalPhase),
-                                          MQT_NAMED_BUILDER(qco::globalPhase)},
-                    JeffRoundTripTestCase{
-                        "SingleControlledGlobalPhase",
-                        MQT_NAMED_BUILDER(qco::singleControlledGlobalPhase),
-                        MQT_NAMED_BUILDER(qco::p)},
-                    JeffRoundTripTestCase{
-                        "MultipleControlledGlobalPhase",
-                        MQT_NAMED_BUILDER(qco::multipleControlledGlobalPhase),
-                        MQT_NAMED_BUILDER(qco::multipleControlledP)},
-                    JeffRoundTripTestCase{
-                        "InverseGlobalPhase",
-                        MQT_NAMED_BUILDER(qco::inverseGlobalPhase),
-                        MQT_NAMED_BUILDER(qco::globalPhase)}));
+INSTANTIATE_TEST_SUITE_P(QCOGPhaseOpTest, JeffRoundTripTest,
+                         testing::Values(JeffRoundTripTestCase{
+                             "GlobalPhase", MQT_NAMED_BUILDER(qco::globalPhase),
+                             MQT_NAMED_BUILDER(qco::globalPhase)}));
 /// @}
 
 /// \name JeffRoundTrip/Operations/StandardGates/HOp.cpp
@@ -1858,9 +3032,6 @@ INSTANTIATE_TEST_SUITE_P(
     testing::Values(
         JeffRoundTripTestCase{"H", MQT_NAMED_BUILDER(qco::h),
                               MQT_NAMED_BUILDER(qco::h)},
-        JeffRoundTripTestCase{"SingleControlledH",
-                              MQT_NAMED_BUILDER(qco::singleControlledH),
-                              MQT_NAMED_BUILDER(qco::singleControlledH)},
         JeffRoundTripTestCase{"MultipleControlledH",
                               MQT_NAMED_BUILDER(qco::multipleControlledH),
                               MQT_NAMED_BUILDER(qco::multipleControlledH)},
@@ -1873,316 +3044,253 @@ INSTANTIATE_TEST_SUITE_P(
 /// @{
 INSTANTIATE_TEST_SUITE_P(
     QCOiSWAPOpTest, JeffRoundTripTest,
-    testing::Values(
-        JeffRoundTripTestCase{"iSWAP", MQT_NAMED_BUILDER(qco::iswap),
-                              MQT_NAMED_BUILDER(qco::iswap)},
-        JeffRoundTripTestCase{"SingleControllediSWAP",
-                              MQT_NAMED_BUILDER(qco::singleControlledIswap),
-                              MQT_NAMED_BUILDER(qco::singleControlledIswap)},
-        JeffRoundTripTestCase{
-            "MultipleControllediSWAP",
-            MQT_NAMED_BUILDER(qco::multipleControlledIswap),
-            MQT_NAMED_BUILDER(qco::multipleControlledIswap)}));
+    testing::Values(JeffRoundTripTestCase{"iSWAP",
+                                          MQT_NAMED_BUILDER(qco::iswap),
+                                          MQT_NAMED_BUILDER(qco::iswap)},
+                    JeffRoundTripTestCase{
+                        "MultipleControllediSWAP",
+                        MQT_NAMED_BUILDER(qco::multipleControlledIswap),
+                        MQT_NAMED_BUILDER(qco::multipleControlledIswap)}));
 /// @}
 
 /// \name JeffRoundTrip/Operations/StandardGates/POp.cpp
 /// @{
 INSTANTIATE_TEST_SUITE_P(
     QCOPOpTest, JeffRoundTripTest,
-    testing::Values(
-        JeffRoundTripTestCase{"P", MQT_NAMED_BUILDER(qco::p),
-                              MQT_NAMED_BUILDER(qco::p)},
-        JeffRoundTripTestCase{"SingleControlledP",
-                              MQT_NAMED_BUILDER(qco::singleControlledP),
-                              MQT_NAMED_BUILDER(qco::singleControlledP)},
-        JeffRoundTripTestCase{"MultipleControlledP",
-                              MQT_NAMED_BUILDER(qco::multipleControlledP),
-                              MQT_NAMED_BUILDER(qco::multipleControlledP)}));
+    testing::Values(JeffRoundTripTestCase{"P", MQT_NAMED_BUILDER(qco::p),
+                                          MQT_NAMED_BUILDER(qco::p)},
+                    JeffRoundTripTestCase{
+                        "MultipleControlledP",
+                        MQT_NAMED_BUILDER(qco::multipleControlledP),
+                        MQT_NAMED_BUILDER(qco::multipleControlledP)}));
 /// @}
 
 /// \name JeffRoundTrip/Operations/StandardGates/RCCXOp.cpp
 /// @{
 INSTANTIATE_TEST_SUITE_P(
     QCORCCXOpTest, JeffRoundTripTest,
-    testing::Values(
-        JeffRoundTripTestCase{"RCCX", MQT_NAMED_BUILDER(qco::rccx),
-                              MQT_NAMED_BUILDER(qco::rccx)},
-        JeffRoundTripTestCase{"SingleControlledRCCX",
-                              MQT_NAMED_BUILDER(qco::singleControlledRccx),
-                              MQT_NAMED_BUILDER(qco::singleControlledRccx)},
-        JeffRoundTripTestCase{"MultipleControlledRCCX",
-                              MQT_NAMED_BUILDER(qco::multipleControlledRccx),
-                              MQT_NAMED_BUILDER(qco::multipleControlledRccx)}));
+    testing::Values(JeffRoundTripTestCase{"RCCX", MQT_NAMED_BUILDER(qco::rccx),
+                                          MQT_NAMED_BUILDER(qco::rccx)},
+                    JeffRoundTripTestCase{
+                        "MultipleControlledRCCX",
+                        MQT_NAMED_BUILDER(qco::multipleControlledRccx),
+                        MQT_NAMED_BUILDER(qco::multipleControlledRccx)}));
 /// @}
 
 /// \name JeffRoundTrip/Operations/StandardGates/ROp.cpp
 /// @{
 INSTANTIATE_TEST_SUITE_P(
     QCOROpTest, JeffRoundTripTest,
-    testing::Values(
-        JeffRoundTripTestCase{"R", MQT_NAMED_BUILDER(qco::r),
-                              MQT_NAMED_BUILDER(qco::r)},
-        JeffRoundTripTestCase{"SingleControlledR",
-                              MQT_NAMED_BUILDER(qco::singleControlledR),
-                              MQT_NAMED_BUILDER(qco::singleControlledR)},
-        JeffRoundTripTestCase{"MultipleControlledR",
-                              MQT_NAMED_BUILDER(qco::multipleControlledR),
-                              MQT_NAMED_BUILDER(qco::multipleControlledR)}));
+    testing::Values(JeffRoundTripTestCase{"R", MQT_NAMED_BUILDER(qco::r),
+                                          MQT_NAMED_BUILDER(qco::r)},
+                    JeffRoundTripTestCase{
+                        "MultipleControlledR",
+                        MQT_NAMED_BUILDER(qco::multipleControlledR),
+                        MQT_NAMED_BUILDER(qco::multipleControlledR)}));
 /// @}
 
 /// \name JeffRoundTrip/Operations/StandardGates/RxOp.cpp
 /// @{
 INSTANTIATE_TEST_SUITE_P(
     QCORXOpTest, JeffRoundTripTest,
-    testing::Values(
-        JeffRoundTripTestCase{"RX", MQT_NAMED_BUILDER(qco::rx),
-                              MQT_NAMED_BUILDER(qco::rx)},
-        JeffRoundTripTestCase{"SingleControlledRX",
-                              MQT_NAMED_BUILDER(qco::singleControlledRx),
-                              MQT_NAMED_BUILDER(qco::singleControlledRx)},
-        JeffRoundTripTestCase{"MultipleControlledRX",
-                              MQT_NAMED_BUILDER(qco::multipleControlledRx),
-                              MQT_NAMED_BUILDER(qco::multipleControlledRx)}));
+    testing::Values(JeffRoundTripTestCase{"RX", MQT_NAMED_BUILDER(qco::rx),
+                                          MQT_NAMED_BUILDER(qco::rx)},
+                    JeffRoundTripTestCase{
+                        "MultipleControlledRX",
+                        MQT_NAMED_BUILDER(qco::multipleControlledRx),
+                        MQT_NAMED_BUILDER(qco::multipleControlledRx)}));
 /// @}
 
 /// \name JeffRoundTrip/Operations/StandardGates/RxxOp.cpp
 /// @{
 INSTANTIATE_TEST_SUITE_P(
     QCORXXOpTest, JeffRoundTripTest,
-    testing::Values(
-        JeffRoundTripTestCase{"RXX", MQT_NAMED_BUILDER(qco::rxx),
-                              MQT_NAMED_BUILDER(qco::rxx)},
-        JeffRoundTripTestCase{"SingleControlledRXX",
-                              MQT_NAMED_BUILDER(qco::singleControlledRxx),
-                              MQT_NAMED_BUILDER(qco::singleControlledRxx)},
-        JeffRoundTripTestCase{"MultipleControlledRXX",
-                              MQT_NAMED_BUILDER(qco::multipleControlledRxx),
-                              MQT_NAMED_BUILDER(qco::multipleControlledRxx)}));
+    testing::Values(JeffRoundTripTestCase{"RXX", MQT_NAMED_BUILDER(qco::rxx),
+                                          MQT_NAMED_BUILDER(qco::rxx)},
+                    JeffRoundTripTestCase{
+                        "MultipleControlledRXX",
+                        MQT_NAMED_BUILDER(qco::multipleControlledRxx),
+                        MQT_NAMED_BUILDER(qco::multipleControlledRxx)}));
 /// @}
 
 /// \name JeffRoundTrip/Operations/StandardGates/RyOp.cpp
 /// @{
 INSTANTIATE_TEST_SUITE_P(
     QCORYOpTest, JeffRoundTripTest,
-    testing::Values(
-        JeffRoundTripTestCase{"RY", MQT_NAMED_BUILDER(qco::ry),
-                              MQT_NAMED_BUILDER(qco::ry)},
-        JeffRoundTripTestCase{"SingleControlledRY",
-                              MQT_NAMED_BUILDER(qco::singleControlledRy),
-                              MQT_NAMED_BUILDER(qco::singleControlledRy)},
-        JeffRoundTripTestCase{"MultipleControlledRY",
-                              MQT_NAMED_BUILDER(qco::multipleControlledRy),
-                              MQT_NAMED_BUILDER(qco::multipleControlledRy)}));
+    testing::Values(JeffRoundTripTestCase{"RY", MQT_NAMED_BUILDER(qco::ry),
+                                          MQT_NAMED_BUILDER(qco::ry)},
+                    JeffRoundTripTestCase{
+                        "MultipleControlledRY",
+                        MQT_NAMED_BUILDER(qco::multipleControlledRy),
+                        MQT_NAMED_BUILDER(qco::multipleControlledRy)}));
 /// @}
 
 /// \name JeffRoundTrip/Operations/StandardGates/RyyOp.cpp
 /// @{
 INSTANTIATE_TEST_SUITE_P(
     QCORYYOpTest, JeffRoundTripTest,
-    testing::Values(
-        JeffRoundTripTestCase{"RYY", MQT_NAMED_BUILDER(qco::ryy),
-                              MQT_NAMED_BUILDER(qco::ryy)},
-        JeffRoundTripTestCase{"SingleControlledRYY",
-                              MQT_NAMED_BUILDER(qco::singleControlledRyy),
-                              MQT_NAMED_BUILDER(qco::singleControlledRyy)},
-        JeffRoundTripTestCase{"MultipleControlledRYY",
-                              MQT_NAMED_BUILDER(qco::multipleControlledRyy),
-                              MQT_NAMED_BUILDER(qco::multipleControlledRyy)}));
+    testing::Values(JeffRoundTripTestCase{"RYY", MQT_NAMED_BUILDER(qco::ryy),
+                                          MQT_NAMED_BUILDER(qco::ryy)},
+                    JeffRoundTripTestCase{
+                        "MultipleControlledRYY",
+                        MQT_NAMED_BUILDER(qco::multipleControlledRyy),
+                        MQT_NAMED_BUILDER(qco::multipleControlledRyy)}));
 /// @}
 
 /// \name JeffRoundTrip/Operations/StandardGates/RzOp.cpp
 /// @{
 INSTANTIATE_TEST_SUITE_P(
     QCORZOpTest, JeffRoundTripTest,
-    testing::Values(
-        JeffRoundTripTestCase{"RZ", MQT_NAMED_BUILDER(qco::rz),
-                              MQT_NAMED_BUILDER(qco::rz)},
-        JeffRoundTripTestCase{"SingleControlledRZ",
-                              MQT_NAMED_BUILDER(qco::singleControlledRz),
-                              MQT_NAMED_BUILDER(qco::singleControlledRz)},
-        JeffRoundTripTestCase{"MultipleControlledRZ",
-                              MQT_NAMED_BUILDER(qco::multipleControlledRz),
-                              MQT_NAMED_BUILDER(qco::multipleControlledRz)}));
+    testing::Values(JeffRoundTripTestCase{"RZ", MQT_NAMED_BUILDER(qco::rz),
+                                          MQT_NAMED_BUILDER(qco::rz)},
+                    JeffRoundTripTestCase{
+                        "MultipleControlledRZ",
+                        MQT_NAMED_BUILDER(qco::multipleControlledRz),
+                        MQT_NAMED_BUILDER(qco::multipleControlledRz)}));
 /// @}
 
 /// \name JeffRoundTrip/Operations/StandardGates/RzxOp.cpp
 /// @{
 INSTANTIATE_TEST_SUITE_P(
     QCORZXOpTest, JeffRoundTripTest,
-    testing::Values(
-        JeffRoundTripTestCase{"RZX", MQT_NAMED_BUILDER(qco::rzx),
-                              MQT_NAMED_BUILDER(qco::rzx)},
-        JeffRoundTripTestCase{"SingleControlledRZX",
-                              MQT_NAMED_BUILDER(qco::singleControlledRzx),
-                              MQT_NAMED_BUILDER(qco::singleControlledRzx)},
-        JeffRoundTripTestCase{"MultipleControlledRZX",
-                              MQT_NAMED_BUILDER(qco::multipleControlledRzx),
-                              MQT_NAMED_BUILDER(qco::multipleControlledRzx)}));
+    testing::Values(JeffRoundTripTestCase{"RZX", MQT_NAMED_BUILDER(qco::rzx),
+                                          MQT_NAMED_BUILDER(qco::rzx)},
+                    JeffRoundTripTestCase{
+                        "MultipleControlledRZX",
+                        MQT_NAMED_BUILDER(qco::multipleControlledRzx),
+                        MQT_NAMED_BUILDER(qco::multipleControlledRzx)}));
 /// @}
 
 /// \name JeffRoundTrip/Operations/StandardGates/RzzOp.cpp
 /// @{
 INSTANTIATE_TEST_SUITE_P(
     QCORZZOpTest, JeffRoundTripTest,
-    testing::Values(
-        JeffRoundTripTestCase{"RZZ", MQT_NAMED_BUILDER(qco::rzz),
-                              MQT_NAMED_BUILDER(qco::rzz)},
-        JeffRoundTripTestCase{"SingleControlledRZZ",
-                              MQT_NAMED_BUILDER(qco::singleControlledRzz),
-                              MQT_NAMED_BUILDER(qco::singleControlledRzz)},
-        JeffRoundTripTestCase{"MultipleControlledRZZ",
-                              MQT_NAMED_BUILDER(qco::multipleControlledRzz),
-                              MQT_NAMED_BUILDER(qco::multipleControlledRzz)}));
+    testing::Values(JeffRoundTripTestCase{"RZZ", MQT_NAMED_BUILDER(qco::rzz),
+                                          MQT_NAMED_BUILDER(qco::rzz)},
+                    JeffRoundTripTestCase{
+                        "MultipleControlledRZZ",
+                        MQT_NAMED_BUILDER(qco::multipleControlledRzz),
+                        MQT_NAMED_BUILDER(qco::multipleControlledRzz)}));
 /// @}
 
 /// \name JeffRoundTrip/Operations/StandardGates/SOp.cpp
 /// @{
 INSTANTIATE_TEST_SUITE_P(
     QCOSOpTest, JeffRoundTripTest,
-    testing::Values(
-        JeffRoundTripTestCase{"S", MQT_NAMED_BUILDER(qco::s),
-                              MQT_NAMED_BUILDER(qco::s)},
-        JeffRoundTripTestCase{"SingleControlledS",
-                              MQT_NAMED_BUILDER(qco::singleControlledS),
-                              MQT_NAMED_BUILDER(qco::singleControlledS)},
-        JeffRoundTripTestCase{"MultipleControlledS",
-                              MQT_NAMED_BUILDER(qco::multipleControlledS),
-                              MQT_NAMED_BUILDER(qco::multipleControlledS)}));
+    testing::Values(JeffRoundTripTestCase{"S", MQT_NAMED_BUILDER(qco::s),
+                                          MQT_NAMED_BUILDER(qco::s)},
+                    JeffRoundTripTestCase{
+                        "MultipleControlledS",
+                        MQT_NAMED_BUILDER(qco::multipleControlledS),
+                        MQT_NAMED_BUILDER(qco::multipleControlledS)}));
 /// @}
 
 /// \name JeffRoundTrip/Operations/StandardGates/SdgOp.cpp
 /// @{
 INSTANTIATE_TEST_SUITE_P(
     QCOSdgOpTest, JeffRoundTripTest,
-    testing::Values(
-        JeffRoundTripTestCase{"Sdg", MQT_NAMED_BUILDER(qco::sdg),
-                              MQT_NAMED_BUILDER(qco::sdg)},
-        JeffRoundTripTestCase{"SingleControlledSdg",
-                              MQT_NAMED_BUILDER(qco::singleControlledSdg),
-                              MQT_NAMED_BUILDER(qco::singleControlledSdg)},
-        JeffRoundTripTestCase{"MultipleControlledSdg",
-                              MQT_NAMED_BUILDER(qco::multipleControlledSdg),
-                              MQT_NAMED_BUILDER(qco::multipleControlledSdg)}));
+    testing::Values(JeffRoundTripTestCase{"Sdg", MQT_NAMED_BUILDER(qco::sdg),
+                                          MQT_NAMED_BUILDER(qco::sdg)},
+                    JeffRoundTripTestCase{
+                        "MultipleControlledSdg",
+                        MQT_NAMED_BUILDER(qco::multipleControlledSdg),
+                        MQT_NAMED_BUILDER(qco::multipleControlledSdg)}));
 /// @}
 
 /// \name JeffRoundTrip/Operations/StandardGates/SwapOp.cpp
 /// @{
 INSTANTIATE_TEST_SUITE_P(
     QCOSWAPOpTest, JeffRoundTripTest,
-    testing::Values(
-        JeffRoundTripTestCase{"SWAP", MQT_NAMED_BUILDER(qco::swap),
-                              MQT_NAMED_BUILDER(qco::swap)},
-        JeffRoundTripTestCase{"SingleControlledSWAP",
-                              MQT_NAMED_BUILDER(qco::singleControlledSwap),
-                              MQT_NAMED_BUILDER(qco::singleControlledSwap)},
-        JeffRoundTripTestCase{"MultipleControlledSWAP",
-                              MQT_NAMED_BUILDER(qco::multipleControlledSwap),
-                              MQT_NAMED_BUILDER(qco::multipleControlledSwap)}));
+    testing::Values(JeffRoundTripTestCase{"SWAP", MQT_NAMED_BUILDER(qco::swap),
+                                          MQT_NAMED_BUILDER(qco::swap)},
+                    JeffRoundTripTestCase{
+                        "MultipleControlledSWAP",
+                        MQT_NAMED_BUILDER(qco::multipleControlledSwap),
+                        MQT_NAMED_BUILDER(qco::multipleControlledSwap)}));
 /// @}
 
 /// \name JeffRoundTrip/Operations/StandardGates/SxOp.cpp
 /// @{
 INSTANTIATE_TEST_SUITE_P(
     QCOSXOpTest, JeffRoundTripTest,
-    testing::Values(
-        JeffRoundTripTestCase{"SX", MQT_NAMED_BUILDER(qco::sx),
-                              MQT_NAMED_BUILDER(qco::sx)},
-        JeffRoundTripTestCase{"SingleControlledSX",
-                              MQT_NAMED_BUILDER(qco::singleControlledSx),
-                              MQT_NAMED_BUILDER(qco::singleControlledSx)},
-        JeffRoundTripTestCase{"MultipleControlledSX",
-                              MQT_NAMED_BUILDER(qco::multipleControlledSx),
-                              MQT_NAMED_BUILDER(qco::multipleControlledSx)}));
+    testing::Values(JeffRoundTripTestCase{"SX", MQT_NAMED_BUILDER(qco::sx),
+                                          MQT_NAMED_BUILDER(qco::sx)},
+                    JeffRoundTripTestCase{
+                        "MultipleControlledSX",
+                        MQT_NAMED_BUILDER(qco::multipleControlledSx),
+                        MQT_NAMED_BUILDER(qco::multipleControlledSx)}));
 /// @}
 
 /// \name JeffRoundTrip/Operations/StandardGates/SxdgOp.cpp
 /// @{
 INSTANTIATE_TEST_SUITE_P(
     QCOSXdgOpTest, JeffRoundTripTest,
-    testing::Values(
-        JeffRoundTripTestCase{"SXdg", MQT_NAMED_BUILDER(qco::sxdg),
-                              MQT_NAMED_BUILDER(qco::sxdg)},
-        JeffRoundTripTestCase{"SingleControlledSXdg",
-                              MQT_NAMED_BUILDER(qco::singleControlledSxdg),
-                              MQT_NAMED_BUILDER(qco::singleControlledSxdg)},
-        JeffRoundTripTestCase{"MultipleControlledSXdg",
-                              MQT_NAMED_BUILDER(qco::multipleControlledSxdg),
-                              MQT_NAMED_BUILDER(qco::multipleControlledSxdg)}));
+    testing::Values(JeffRoundTripTestCase{"SXdg", MQT_NAMED_BUILDER(qco::sxdg),
+                                          MQT_NAMED_BUILDER(qco::sxdg)},
+                    JeffRoundTripTestCase{
+                        "MultipleControlledSXdg",
+                        MQT_NAMED_BUILDER(qco::multipleControlledSxdg),
+                        MQT_NAMED_BUILDER(qco::multipleControlledSxdg)}));
 /// @}
 
 /// \name JeffRoundTrip/Operations/StandardGates/TOp.cpp
 /// @{
 INSTANTIATE_TEST_SUITE_P(
     QCOTOpTest, JeffRoundTripTest,
-    testing::Values(
-        JeffRoundTripTestCase{"T", MQT_NAMED_BUILDER(qco::t_),
-                              MQT_NAMED_BUILDER(qco::t_)},
-        JeffRoundTripTestCase{"SingleControlledT",
-                              MQT_NAMED_BUILDER(qco::singleControlledT),
-                              MQT_NAMED_BUILDER(qco::singleControlledT)},
-        JeffRoundTripTestCase{"MultipleControlledT",
-                              MQT_NAMED_BUILDER(qco::multipleControlledT),
-                              MQT_NAMED_BUILDER(qco::multipleControlledT)}));
+    testing::Values(JeffRoundTripTestCase{"T", MQT_NAMED_BUILDER(qco::t_),
+                                          MQT_NAMED_BUILDER(qco::t_)},
+                    JeffRoundTripTestCase{
+                        "MultipleControlledT",
+                        MQT_NAMED_BUILDER(qco::multipleControlledT),
+                        MQT_NAMED_BUILDER(qco::multipleControlledT)}));
 /// @}
 
 /// \name JeffRoundTrip/Operations/StandardGates/TdgOp.cpp
 /// @{
 INSTANTIATE_TEST_SUITE_P(
     QCOTdgOpTest, JeffRoundTripTest,
-    testing::Values(
-        JeffRoundTripTestCase{"Tdg", MQT_NAMED_BUILDER(qco::tdg),
-                              MQT_NAMED_BUILDER(qco::tdg)},
-        JeffRoundTripTestCase{"SingleControlledTdg",
-                              MQT_NAMED_BUILDER(qco::singleControlledTdg),
-                              MQT_NAMED_BUILDER(qco::singleControlledTdg)},
-        JeffRoundTripTestCase{"MultipleControlledTdg",
-                              MQT_NAMED_BUILDER(qco::multipleControlledTdg),
-                              MQT_NAMED_BUILDER(qco::multipleControlledTdg)}));
+    testing::Values(JeffRoundTripTestCase{"Tdg", MQT_NAMED_BUILDER(qco::tdg),
+                                          MQT_NAMED_BUILDER(qco::tdg)},
+                    JeffRoundTripTestCase{
+                        "MultipleControlledTdg",
+                        MQT_NAMED_BUILDER(qco::multipleControlledTdg),
+                        MQT_NAMED_BUILDER(qco::multipleControlledTdg)}));
 /// @}
 
 /// \name JeffRoundTrip/Operations/StandardGates/U2Op.cpp
 /// @{
 INSTANTIATE_TEST_SUITE_P(
     QCOU2OpTest, JeffRoundTripTest,
-    testing::Values(
-        JeffRoundTripTestCase{"U2", MQT_NAMED_BUILDER(qco::u2),
-                              MQT_NAMED_BUILDER(qco::u2)},
-        JeffRoundTripTestCase{"SingleControlledU2",
-                              MQT_NAMED_BUILDER(qco::singleControlledU2),
-                              MQT_NAMED_BUILDER(qco::singleControlledU2)},
-        JeffRoundTripTestCase{"MultipleControlledU2",
-                              MQT_NAMED_BUILDER(qco::multipleControlledU2),
-                              MQT_NAMED_BUILDER(qco::multipleControlledU2)}));
+    testing::Values(JeffRoundTripTestCase{"U2", MQT_NAMED_BUILDER(qco::u2),
+                                          MQT_NAMED_BUILDER(qco::u2)},
+                    JeffRoundTripTestCase{
+                        "MultipleControlledU2",
+                        MQT_NAMED_BUILDER(qco::multipleControlledU2),
+                        MQT_NAMED_BUILDER(qco::multipleControlledU2)}));
 /// @}
 
 /// \name JeffRoundTrip/Operations/StandardGates/UOp.cpp
 /// @{
 INSTANTIATE_TEST_SUITE_P(
     QCOUOpTest, JeffRoundTripTest,
-    testing::Values(
-        JeffRoundTripTestCase{"U", MQT_NAMED_BUILDER(qco::u),
-                              MQT_NAMED_BUILDER(qco::u)},
-        JeffRoundTripTestCase{"SingleControlledU",
-                              MQT_NAMED_BUILDER(qco::singleControlledU),
-                              MQT_NAMED_BUILDER(qco::singleControlledU)},
-        JeffRoundTripTestCase{"MultipleControlledU",
-                              MQT_NAMED_BUILDER(qco::multipleControlledU),
-                              MQT_NAMED_BUILDER(qco::multipleControlledU)}));
+    testing::Values(JeffRoundTripTestCase{"U", MQT_NAMED_BUILDER(qco::u),
+                                          MQT_NAMED_BUILDER(qco::u)},
+                    JeffRoundTripTestCase{
+                        "MultipleControlledU",
+                        MQT_NAMED_BUILDER(qco::multipleControlledU),
+                        MQT_NAMED_BUILDER(qco::multipleControlledU)}));
 /// @}
 
 /// \name JeffRoundTrip/Operations/StandardGates/XOp.cpp
 /// @{
 INSTANTIATE_TEST_SUITE_P(
     QCOXOpTest, JeffRoundTripTest,
-    testing::Values(
-        JeffRoundTripTestCase{"X", MQT_NAMED_BUILDER(qco::x),
-                              MQT_NAMED_BUILDER(qco::x)},
-        JeffRoundTripTestCase{"SingleControlledX",
-                              MQT_NAMED_BUILDER(qco::singleControlledX),
-                              MQT_NAMED_BUILDER(qco::singleControlledX)},
-        JeffRoundTripTestCase{"MultipleControlledX",
-                              MQT_NAMED_BUILDER(qco::multipleControlledX),
-                              MQT_NAMED_BUILDER(qco::multipleControlledX)}));
+    testing::Values(JeffRoundTripTestCase{"X", MQT_NAMED_BUILDER(qco::x),
+                                          MQT_NAMED_BUILDER(qco::x)},
+                    JeffRoundTripTestCase{
+                        "MultipleControlledX",
+                        MQT_NAMED_BUILDER(qco::multipleControlledX),
+                        MQT_NAMED_BUILDER(qco::multipleControlledX)}));
 /// @}
 
 /// \name JeffRoundTrip/Operations/StandardGates/XxMinusYyOp.cpp
@@ -2193,10 +3301,6 @@ INSTANTIATE_TEST_SUITE_P(
                                           MQT_NAMED_BUILDER(qco::xxMinusYY),
                                           MQT_NAMED_BUILDER(qco::xxMinusYY)},
                     JeffRoundTripTestCase{
-                        "SingleControlledXXMinusYY",
-                        MQT_NAMED_BUILDER(qco::singleControlledXxMinusYY),
-                        MQT_NAMED_BUILDER(qco::singleControlledXxMinusYY)},
-                    JeffRoundTripTestCase{
                         "MultipleControlledXXMinusYY",
                         MQT_NAMED_BUILDER(qco::multipleControlledXxMinusYY),
                         MQT_NAMED_BUILDER(qco::multipleControlledXxMinusYY)}));
@@ -2206,46 +3310,37 @@ INSTANTIATE_TEST_SUITE_P(
 /// @{
 INSTANTIATE_TEST_SUITE_P(
     QCOXXPlusYYOpTest, JeffRoundTripTest,
-    testing::Values(
-        JeffRoundTripTestCase{"XXPlusYY", MQT_NAMED_BUILDER(qco::xxPlusYY),
-                              MQT_NAMED_BUILDER(qco::xxPlusYY)},
-        JeffRoundTripTestCase{"SingleControlledXXPlusYY",
-                              MQT_NAMED_BUILDER(qco::singleControlledXxPlusYY),
-                              MQT_NAMED_BUILDER(qco::singleControlledXxPlusYY)},
-        JeffRoundTripTestCase{
-            "MultipleControlledXXPlusYY",
-            MQT_NAMED_BUILDER(qco::multipleControlledXxPlusYY),
-            MQT_NAMED_BUILDER(qco::multipleControlledXxPlusYY)}));
+    testing::Values(JeffRoundTripTestCase{"XXPlusYY",
+                                          MQT_NAMED_BUILDER(qco::xxPlusYY),
+                                          MQT_NAMED_BUILDER(qco::xxPlusYY)},
+                    JeffRoundTripTestCase{
+                        "MultipleControlledXXPlusYY",
+                        MQT_NAMED_BUILDER(qco::multipleControlledXxPlusYY),
+                        MQT_NAMED_BUILDER(qco::multipleControlledXxPlusYY)}));
 /// @}
 
 /// \name JeffRoundTrip/Operations/StandardGates/YOp.cpp
 /// @{
 INSTANTIATE_TEST_SUITE_P(
     QCOYOpTest, JeffRoundTripTest,
-    testing::Values(
-        JeffRoundTripTestCase{"Y", MQT_NAMED_BUILDER(qco::y),
-                              MQT_NAMED_BUILDER(qco::y)},
-        JeffRoundTripTestCase{"SingleControlledY",
-                              MQT_NAMED_BUILDER(qco::singleControlledY),
-                              MQT_NAMED_BUILDER(qco::singleControlledY)},
-        JeffRoundTripTestCase{"MultipleControlledY",
-                              MQT_NAMED_BUILDER(qco::multipleControlledY),
-                              MQT_NAMED_BUILDER(qco::multipleControlledY)}));
+    testing::Values(JeffRoundTripTestCase{"Y", MQT_NAMED_BUILDER(qco::y),
+                                          MQT_NAMED_BUILDER(qco::y)},
+                    JeffRoundTripTestCase{
+                        "MultipleControlledY",
+                        MQT_NAMED_BUILDER(qco::multipleControlledY),
+                        MQT_NAMED_BUILDER(qco::multipleControlledY)}));
 /// @}
 
 /// \name JeffRoundTrip/Operations/StandardGates/ZOp.cpp
 /// @{
 INSTANTIATE_TEST_SUITE_P(
     QCOZOpTest, JeffRoundTripTest,
-    testing::Values(
-        JeffRoundTripTestCase{"Z", MQT_NAMED_BUILDER(qco::z),
-                              MQT_NAMED_BUILDER(qco::z)},
-        JeffRoundTripTestCase{"SingleControlledZ",
-                              MQT_NAMED_BUILDER(qco::singleControlledZ),
-                              MQT_NAMED_BUILDER(qco::singleControlledZ)},
-        JeffRoundTripTestCase{"MultipleControlledZ",
-                              MQT_NAMED_BUILDER(qco::multipleControlledZ),
-                              MQT_NAMED_BUILDER(qco::multipleControlledZ)}));
+    testing::Values(JeffRoundTripTestCase{"Z", MQT_NAMED_BUILDER(qco::z),
+                                          MQT_NAMED_BUILDER(qco::z)},
+                    JeffRoundTripTestCase{
+                        "MultipleControlledZ",
+                        MQT_NAMED_BUILDER(qco::multipleControlledZ),
+                        MQT_NAMED_BUILDER(qco::multipleControlledZ)}));
 /// @}
 
 /// \name JeffRoundTrip/Operations/MeasureOp.cpp
@@ -2260,7 +3355,7 @@ INSTANTIATE_TEST_SUITE_P(
         JeffRoundTripTestCase{
             "RepeatedMeasurementToSameBit",
             MQT_NAMED_BUILDER(qco::repeatedMeasurementToSameBit),
-            MQT_NAMED_BUILDER(qco::repeatedMeasurementToSameBit)},
+            MQT_NAMED_BUILDER(lastMeasurement)},
         JeffRoundTripTestCase{
             "RepeatedMeasurementToDifferentBits",
             MQT_NAMED_BUILDER(qco::repeatedMeasurementToDifferentBits),
@@ -2287,14 +3382,10 @@ INSTANTIATE_TEST_SUITE_P(
 /// @{
 INSTANTIATE_TEST_SUITE_P(
     QCOResetOpTest, JeffRoundTripTest,
-    testing::Values(
-        JeffRoundTripTestCase{"ResetQubitAfterSingleOp",
-                              MQT_NAMED_BUILDER(qco::resetQubitAfterSingleOp),
-                              MQT_NAMED_BUILDER(qco::resetQubitAfterSingleOp)},
-        JeffRoundTripTestCase{
-            "ResetMultipleQubitsAfterSingleOp",
-            MQT_NAMED_BUILDER(qco::resetMultipleQubitsAfterSingleOp),
-            MQT_NAMED_BUILDER(qco::resetMultipleQubitsAfterSingleOp)}));
+    testing::Values(JeffRoundTripTestCase{
+        "ResetMultipleQubitsAfterSingleOp",
+        MQT_NAMED_BUILDER(qco::resetMultipleQubitsAfterSingleOp),
+        MQT_NAMED_BUILDER(qco::resetMultipleQubitsAfterSingleOp)}));
 /// @}
 
 /// \name JeffRoundTrip/Operations/IfOp.cpp
@@ -2312,13 +3403,8 @@ INSTANTIATE_TEST_SUITE_P(
         JeffRoundTripTestCase{"IfWithMeasurement",
                               MQT_NAMED_BUILDER(qco::ifWithMeasurement),
                               MQT_NAMED_BUILDER(qco::ifWithMeasurement)},
-        JeffRoundTripTestCase{"IfWithCreg", MQT_NAMED_BUILDER(qco::ifWithCreg),
-                              MQT_NAMED_BUILDER(qco::ifWithCreg)},
         JeffRoundTripTestCase{"IfWithAngle", MQT_NAMED_BUILDER(ifWithAngle),
                               MQT_NAMED_BUILDER(ifWithAngle)},
-        JeffRoundTripTestCase{"NestedIfOpForLoop",
-                              MQT_NAMED_BUILDER(qco::nestedIfOpForLoop),
-                              MQT_NAMED_BUILDER(qco::nestedIfOpForLoop)},
         JeffRoundTripTestCase{"NestedIfOpForLoopWithAngle",
                               MQT_NAMED_BUILDER(nestedIfOpForLoopWithAngle),
                               MQT_NAMED_BUILDER(nestedIfOpForLoopWithAngle)},

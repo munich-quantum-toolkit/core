@@ -24,6 +24,15 @@ from mqt.core._qdmi_discovery import discover_qdmi_manifests
 
 def main() -> NoReturn:
     """Run a bundled MQT Core command."""
+    command = sys.argv[1] if len(sys.argv) > 1 else None
+    native = {None, "bench", "run", "simulate", "--help", "--version", "--include-dir", "--cmake-dir"}
+    if command not in native:
+        # Importing the compiler registers installed QDMI manifests in this process.
+        from mqt.core.mlir import _run_compiler  # ruff: ignore[import-outside-top-level] - Only compiler commands load bindings.
+
+        arguments = sys.argv[1:]
+        sys.exit(_run_compiler(arguments if command == "compile" else ["compile", *arguments]))
+
     package = distribution("mqt-core")
     if sys.argv[1:] == ["--version"]:
         sys.stdout.write(f"{package.version}\n")
@@ -32,14 +41,10 @@ def main() -> NoReturn:
     suffix = ".exe" if sys.platform == "win32" else ""
     executable = Path(str(package.locate_file(f"mqt/core/bin/mqt-core{suffix}")))
     arguments = [str(executable), *sys.argv[1:]]
-    if len(arguments) > 1 and arguments[1] in {"compile", "run", "simulate"}:
+    if command in {"run", "simulate"}:
         manifests: list[str] = []
-        discover_qdmi_manifests(lambda path: manifests.append(f"--qdmi-manifest={path}"))
+        discover_qdmi_manifests(lambda path: manifests.append(f"--qdmi-discovered-manifest={path}"))
         arguments[2:2] = manifests
-    if len(arguments) > 1 and arguments[1] == "compile":
-        from mqt.core.mlir import _run_compiler  # ruff: ignore[import-outside-top-level] - Only compiler commands load bindings.
-
-        sys.exit(_run_compiler(arguments[1:]))
     if sys.platform == "win32":
         # Windows exec exits the launcher without waiting for the native tool.
         sys.exit(subprocess.run(arguments, check=False).returncode)  # ruff: ignore[subprocess-without-shell-equals-true]

@@ -79,7 +79,7 @@ run_compiler(0 "${register_input}" --emit=qco)
 file(APPEND "${register_input}"
      "\nfunc.func private @unused(%q: !qc.qubit) { qc.x %q : !qc.qubit return }")
 reject_compiler("QCO programs must not contain QC" "${register_input}" --emit=qc
-                --decompose-multi-controlled)
+                "--pass-pipeline=decompose-multi-controlled,mqt-qco-default")
 
 foreach(option IN ITEMS profile-actions-to log-actions-to)
   reject_compiler("Opening file for --${option} failed" "${QASM_INPUT}" "--${option}=${OUTPUT_DIR}")
@@ -109,21 +109,18 @@ if(NOT gate_count EQUAL 2)
   message(FATAL_ERROR "Isolated pipeline changed the input: ${output}")
 endif()
 
-foreach(option IN ITEMS pass-pipeline passes)
-  run_compiler(0 "${reduced}" --run-pipeline
-               "--${option}=builtin.module(func.func(simplify-quantum,canonicalize,cse))")
-  if(output MATCHES "qco.h")
-    message(FATAL_ERROR "${option} did not run the registered optimization passes: ${output}")
-  endif()
-endforeach()
+run_compiler(0 "${reduced}" --run-pipeline
+             "--pass-pipeline=builtin.module(func.func(simplify-quantum,canonicalize,cse))")
+if(output MATCHES "qco.h")
+  message(FATAL_ERROR "pass-pipeline did not run the registered optimization passes: ${output}")
+endif()
 
-# Both pipeline routes require registered passes and a module anchor.
+# Both routes accept a module body or a full module pipeline.
 foreach(mode IN ITEMS --run-pipeline --emit=qco-optimized)
   reject_compiler("does not refer to a registered pass" "${reduced}" "${mode}"
                   "--pass-pipeline=builtin.module(not-a-pass)")
-  reject_compiler("must be anchored on builtin.module" "${reduced}" "${mode}"
-                  "--pass-pipeline=func.func(cse)")
-  reject_compiler("must be anchored on builtin.module" "${reduced}" "${mode}"
+  run_compiler(0 "${reduced}" "${mode}" "--pass-pipeline=func.func(cse)")
+  reject_compiler("unclosed builtin.module pass pipeline" "${reduced}" "${mode}"
                   "--pass-pipeline=builtin.module(cse")
   reject_compiler(
     "without disabling multi-threading" "${reduced}" "${mode}" "--pass-pipeline=builtin.module()"
@@ -135,6 +132,10 @@ endforeach()
 # MLIR verification alone does not enforce QCO linearity.
 reject_compiler("expected linear QCO value to have exactly one use" "${NONLINEAR_QCO_INPUT}"
                 --run-pipeline "--pass-pipeline=builtin.module()")
+reject_compiler("expected linear QCO value to have exactly one use" "${NONLINEAR_QCO_INPUT}"
+                --emit=qco)
+file(WRITE "${OUTPUT_DIR}/invalid.mlir" "module {\n")
+reject_compiler("expected operation name" "${OUTPUT_DIR}/invalid.mlir")
 
 run_compiler(0 "${reduced}" --run-pipeline "--pass-pipeline=builtin.module(hadamard-lifting)"
              --mlir-print-ir-before-all --mlir-disable-threading)
@@ -147,9 +148,9 @@ endif()
 # Normal compilation retains cleanup on both sides of the custom pipeline.
 run_compiler(0 "${reduced}" --emit=qco-optimized "--pass-pipeline=builtin.module(hadamard-lifting)"
              --mlir-print-ir-before-all --mlir-disable-threading)
-string(FIND "${error}" "Before Canonicalizer" before_cleanup)
+string(FIND "${error}" "remove-unused-qubits{canonicalize=true" before_cleanup)
 string(FIND "${error}" "Before HadamardLifting" custom_pass)
-string(FIND "${error}" "Before Canonicalizer" after_cleanup REVERSE)
+string(FIND "${error}" "remove-unused-qubits{canonicalize=true" after_cleanup REVERSE)
 if(before_cleanup LESS 0
    OR NOT before_cleanup LESS custom_pass
    OR NOT custom_pass LESS after_cleanup)
@@ -319,6 +320,32 @@ set(jeff "${OUTPUT_DIR}/input.jeff")
 set(jeff_profile "${OUTPUT_DIR}/jeff-profile.json")
 file(REMOVE "${jeff_profile}")
 run_compiler(0 "${QASM_INPUT}" --emit=jeff -o "${jeff}")
+# Capture binary stdout directly. CMake strings do not preserve embedded NULs.
+file(WRITE "${OUTPUT_DIR}/-" "keep")
+execute_process(
+  COMMAND "${MQT_CORE_CLI}" compile "${QASM_INPUT}" --emit=jeff
+  WORKING_DIRECTORY "${OUTPUT_DIR}"
+  OUTPUT_FILE "${OUTPUT_DIR}/stdout.jeff"
+  COMMAND_ERROR_IS_FATAL ANY)
+file(SHA256 "${jeff}" jeff_file)
+file(SHA256 "${OUTPUT_DIR}/stdout.jeff" jeff_stdout)
+file(READ "${OUTPUT_DIR}/-" marker)
+if(NOT jeff_file STREQUAL jeff_stdout OR NOT marker STREQUAL "keep")
+  message(FATAL_ERROR "Expected binary jeff on stdout and the file named '-' unchanged")
+endif()
+if(EXISTS "/dev/full")
+  foreach(format IN ITEMS jeff openqasm3)
+    execute_process(
+      COMMAND "${MQT_CORE_CLI}" compile "${QASM_INPUT}" "--emit=${format}" -o -
+      WORKING_DIRECTORY "${OUTPUT_DIR}"
+      OUTPUT_FILE "/dev/full"
+      ERROR_VARIABLE error
+      RESULT_VARIABLE result)
+    if(NOT result STREQUAL "1" OR NOT error OR error MATCHES "LLVM ERROR")
+      message(FATAL_ERROR "Expected a recoverable ${format} output error: ${error}")
+    endif()
+  endforeach()
+endif()
 reject_compiler("without disabling multi-threading" "${jeff}" --emit=qco
                 --mlir-print-ir-module-scope --mlir-disable-threading=false)
 run_compiler(
@@ -354,7 +381,7 @@ module {
 ]=])
 run_compiler(0 "${reusable}" --emit=qir-adaptive "--pass-pipeline=builtin.module(hadamard-lifting)"
              --mlir-print-ir-before-all --mlir-disable-threading)
-string(FIND "${error}" "Before Inliner" inliner)
+string(FIND "${error}" "inline-adaptive-calls" inliner)
 string(FIND "${error}" "Before HadamardLifting" custom_pass)
 if(inliner LESS 0 OR NOT inliner LESS custom_pass OR NOT output MATCHES "define i64 @main")
   message(FATAL_ERROR "Custom pipeline discarded required inlining: ${error}")

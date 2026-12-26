@@ -10,31 +10,22 @@
 
 #include "mqt/Dialect/QCO/Utils/WireIterator.h"
 
-#include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
-#include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/QCOUtils.h"
 #include "mqt/Dialect/QTensor/IR/QTensorOps.h"
 
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/Operation.h"
-#include "mlir/IR/Types.h"
 #include "mlir/IR/Value.h"
 #include "mlir/Support/LLVM.h"
 
-#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/TypeSwitch.h"
 #include "llvm/Support/ErrorHandling.h"
 
 #include <cassert>
-#include <cstddef>
 #include <iterator>
 
 namespace mlir::qco {
-
-bool WireIterator::isHead(Operation* op) {
-  return isa<AllocOp, StaticOp, qtensor::ExtractOp>(op);
-}
 
 Operation* WireIterator::operation() const {
   if (*this == std::default_sentinel) {
@@ -44,117 +35,90 @@ Operation* WireIterator::operation() const {
   return op_;
 }
 
-Value WireIterator::qubit() const {
+Value WireIterator::value() const {
   if (*this == std::default_sentinel) {
-    llvm::reportFatalInternalError("Trying to access qubit of sentinel!");
+    llvm::reportFatalInternalError("Trying to access value of sentinel!");
   }
 
-  return qubit_;
+  return value_;
 }
 
 void WireIterator::forward() {
-  // If the iterator is a tail-sentinel already, there is nothing to do.
-  if (pos_ == Position::PastTail) {
+  if (pos_ == Position::BeforeHead) {
+    pos_ = Position::Live;
     return;
   }
-
-  // After the final operation comes the sentinel.
-  if (pos_ == Position::Tail) {
+  if (pos_ != Position::Live) {
     pos_ = Position::PastTail;
     return;
   }
 
-  // If the iterator is a head-sentinel, reactivate the iterator.
-  if (pos_ == Position::BeforeHead) {
-    pos_ = Position::Head;
-    return;
-  }
-
-  // Find the user-operation of the qubit SSA value.
-  assert(qubit_.hasOneUse() && "expected linear semantics");
-  auto& use = *qubit_.use_begin();
+  assert(value_.hasOneUse() && "expected linear semantics");
+  auto& use = *value_.use_begin();
   op_ = use.getOwner();
-
-  // Find the output from the input qubit SSA value.
-  pos_ = Position::Between;
-
-  TypeSwitch<Operation*>(op_)
-      .Case([&](WireOpInterface op) {
-        const auto index =
-            use.getOperandNumber() - op.getInputQubits().getBeginOperandIndex();
-        qubit_ = op.getOutputQubit(index);
-      })
-      .Case([&](scf::ForOp op) { qubit_ = op.getTiedLoopResult(&use); })
-      .Case([&](scf::WhileOp op) {
-        qubit_ = getCorrespondingQuantumValue(op.getInits(), op.getResults(),
-                                              use.getOperandNumber());
-      })
-      .Default([&](Operation*) { pos_ = Position::Tail; });
+  auto next =
+      TypeSwitch<Operation*, Value>(op_)
+          .Case([&](WireOpInterface op) {
+            const auto index = use.getOperandNumber() -
+                               op.getInputQubits().getBeginOperandIndex();
+            return op.getOutputQubit(index);
+          })
+          .Case([](qtensor::ExtractOp op) { return op.getOutTensor(); })
+          .Case([&](qtensor::InsertOp op) -> Value {
+            return value_ == op.getDest() ? op.getResult() : Value{};
+          })
+          .Case([&](scf::ForOp op) { return op.getTiedLoopResult(&use); })
+          .Case([&](scf::WhileOp op) {
+            return getCorrespondingQuantumValue(op.getInits(), op.getResults(),
+                                                use.getOperandNumber());
+          })
+          .Default(Value{});
+  if (next) {
+    value_ = next;
+  } else {
+    pos_ = Position::Tail;
+  }
 }
 
 void WireIterator::backward() {
-  // If the iterator is a head-sentinel already, there is nothing to do.
-  if (pos_ == Position::BeforeHead) {
-    return;
-  }
-
-  // If the iterator is a tail-sentinel, reactivate the iterator.
   if (pos_ == Position::PastTail) {
-    pos_ = Position::Tail;
+    if (value_) {
+      pos_ = Position::Tail;
+    }
     return;
   }
-
-  // Before the head operation comes the sentinel.
-  if (pos_ == Position::Head) {
+  if (pos_ == Position::Tail) {
+    pos_ = Position::Live;
+    op_ = value_.getDefiningOp();
+    return;
+  }
+  if (op_ == nullptr || pos_ == Position::BeforeHead) {
     pos_ = Position::BeforeHead;
     return;
   }
 
-  // Head operations are always labeled as Position::Head,
-  // so they never reach this point.
-  assert((pos_ == Position::Tail || !isHead(op_)) &&
-         "expected head ops to carry Position::Head");
-
-  // Tails only consume, not produce values.
-  if (pos_ != Position::Tail) {
-    bool unknown = false;
-    // Find the input from the output qubit SSA value.
-    TypeSwitch<Operation*>(op_)
-        .Case(
-            [&](WireOpInterface op) { qubit_ = op.getInputForOutput(qubit_); })
-        .Case([&](scf::ForOp op) {
-          if (auto result = dyn_cast<OpResult>(qubit_)) {
-            qubit_ = op.getTiedLoopInit(result)->get();
-            return;
-          }
-          llvm::reportFatalInternalError("expected result lookup");
-        })
-        .Case([&](scf::WhileOp op) {
-          qubit_ = getCorrespondingQuantumValue(
-              op.getResults(), op.getInits(),
-              cast<OpResult>(qubit_).getResultNumber());
-        })
-        .Default([&](Operation*) { unknown = true; });
-
-    if (unknown) {
-      pos_ = Position::BeforeHead;
-      return;
-    }
+  auto previous =
+      TypeSwitch<Operation*, Value>(op_)
+          .Case(
+              [&](WireOpInterface op) { return op.getInputForOutput(value_); })
+          .Case([&](qtensor::ExtractOp op) -> Value {
+            return value_ == op.getOutTensor() ? op.getTensor() : Value{};
+          })
+          .Case([](qtensor::InsertOp op) { return op.getDest(); })
+          .Case([&](scf::ForOp op) {
+            return op.getTiedLoopInit(cast<OpResult>(value_))->get();
+          })
+          .Case([&](scf::WhileOp op) {
+            return getCorrespondingQuantumValue(
+                op.getResults(), op.getInits(),
+                cast<OpResult>(value_).getResultNumber());
+          })
+          .Default(Value{});
+  if (!previous) {
+    pos_ = Position::BeforeHead;
+    return;
   }
-
-  // Get the operation that produces the qubit value.
-  // If the current qubit SSA value is a BlockArgument (no defining op), the
-  // operation will be a nullptr.
-  op_ = qubit_.getDefiningOp();
-
-  if (op_ == nullptr || isHead(op_)) {
-    pos_ = Position::Head;
-  } else {
-    pos_ = Position::Between;
-  }
+  value_ = previous;
+  op_ = value_.getDefiningOp();
 }
-
-static_assert(std::bidirectional_iterator<WireIterator>);
-static_assert(std::sentinel_for<std::default_sentinel_t, WireIterator>,
-              "std::default_sentinel_t must be a sentinel for WireIterator.");
 } // namespace mlir::qco

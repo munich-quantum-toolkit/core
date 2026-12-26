@@ -13,56 +13,29 @@
 #include "mqt/Dialect/QC/Builder/QCProgramBuilder.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
-#include "mlir/Dialect/SCF/IR/SCF.h"
-#include "mlir/IR/Builders.h"
 #include "mlir/IR/Value.h"
 #include "mlir/IR/ValueRange.h"
 #include "mlir/Support/LLVM.h"
 
-#include <cstddef>
+#include "llvm/ADT/SmallVector.h"
+
 #include <cstdint>
 #include <numbers>
-#include <string_view>
 
 namespace mqt::bench::detail {
 
 using namespace mlir;
 
-void prepareRegister(qc::QCProgramBuilder& builder, Value reg,
-                     std::string_view bits) {
-  for (size_t first = 0; first < bits.size();) {
-    auto last = bits.find_first_not_of(bits[first], first);
-    if (last == std::string_view::npos) {
-      last = bits.size();
-    }
-    if (bits[first] != '0') {
-      builder.scfFor(static_cast<int64_t>(bits.size() - last),
-                     static_cast<int64_t>(bits.size() - first), 1,
-                     [&](Value index) {
-                       auto qubit = builder.loadQubit(reg, index);
-                       if (bits[first] == '+') {
-                         builder.h(qubit);
-                       } else {
-                         builder.x(qubit);
-                       }
-                     });
-    }
-    first = last;
-  }
-}
-
 void phaseRotationLoop(
     qc::QCProgramBuilder& builder, Value lower, Value upper, Value step,
     Value initialAngle, Value scale,
     const function_ref<void(Value angle, Value index)>& body) {
-  auto loop =
-      scf::ForOp::create(builder, lower, upper, step, ValueRange{initialAngle});
-  OpBuilder::InsertionGuard guard(builder);
-  builder.setInsertionPointToStart(loop.getBody());
-  auto angle = loop.getRegionIterArg(0);
-  body(angle, loop.getInductionVar());
-  auto next = arith::MulFOp::create(builder, angle, scale).getResult();
-  scf::YieldOp::create(builder, ValueRange{next});
+  builder.scfFor(
+      lower, upper, step, initialAngle, [&](Value i, ValueRange args) {
+        auto angle = args.front();
+        body(angle, i);
+        return SmallVector<Value>{arith::MulFOp::create(builder, angle, scale)};
+      });
 }
 
 void phaseAdditionLoop(
@@ -73,16 +46,12 @@ void phaseAdditionLoop(
   auto half = builder.floatConstant(0.5);
   auto pi =
       builder.floatConstant(inverse ? -std::numbers::pi : std::numbers::pi);
-  auto loop = scf::ForOp::create(builder, builder.indexConstant(0),
-                                 builder.indexConstant(width),
-                                 builder.indexConstant(1), ValueRange{zero});
-  OpBuilder::InsertionGuard guard(builder);
-  builder.setInsertionPointToStart(loop.getBody());
-  auto target = loop.getInductionVar();
-  auto angle = advancePhaseCorrection(builder, loop.getRegionIterArg(0),
-                                      bit(target), half, pi);
-  body(angle, target);
-  scf::YieldOp::create(builder, ValueRange{angle});
+  builder.scfFor(0, width, 1, zero, [&](Value target, ValueRange args) {
+    auto angle =
+        advancePhaseCorrection(builder, args.front(), bit(target), half, pi);
+    body(angle, target);
+    return SmallVector<Value>{angle};
+  });
 }
 
 Value advancePhaseCorrection(qc::QCProgramBuilder& builder, Value correction,
@@ -104,10 +73,8 @@ void measurePhaseRounds(qc::QCProgramBuilder& builder, Value query,
     if (begin == end) {
       return;
     }
-    auto loop = scf::ForOp::create(
-        builder, builder.indexConstant(begin), builder.indexConstant(end),
-        builder.indexConstant(1), ValueRange{correction},
-        [&](OpBuilder& b, Location loc, Value round, ValueRange args) {
+    auto results = builder.scfFor(
+        begin, end, 1, correction, [&](Value round, ValueRange args) {
           init(round);
           builder.p(args.front(), query);
           builder.h(query);
@@ -115,9 +82,9 @@ void measurePhaseRounds(qc::QCProgramBuilder& builder, Value query,
           builder.reset(query);
           auto next =
               advancePhaseCorrection(builder, args.front(), bit, half, angle);
-          scf::YieldOp::create(b, loc, ValueRange{next});
+          return SmallVector<Value>{next};
         });
-    correction = loop.getResult(0);
+    correction = results.front();
   };
   rounds(0, prefix, [&](Value) { builder.h(query); });
   rounds(prefix, precision, prepare);
@@ -132,7 +99,7 @@ void qft(qc::QCProgramBuilder& builder, Value qubitRegister, int64_t qubits,
   auto firstAngle =
       builder.floatConstant((inverse ? -1. : 1.) * std::numbers::pi / 2.);
   auto half = builder.floatConstant(0.5);
-  builder.scfFor(zero, upper, 1, [&](Value target) {
+  builder.scfFor(zero, upper, one, [&](Value target) {
     if (!inverse) {
       target = arith::SubIOp::create(builder, last, target);
       builder.h(builder.loadQubit(qubitRegister, target));

@@ -25,10 +25,10 @@
 namespace mqt::runtime {
 
 Context::Context(qdmi::Device device, mlir::TargetEnvironment environment,
-                 CustomJobParameters defaults)
+                 qdmi::JobParameters defaults)
     : device_(std::move(device)), environment_(std::move(environment)),
       defaults_(std::move(defaults)) {
-  for (auto& value : defaults_) {
+  for (auto& value : defaults_.custom) {
     if (!value) {
       continue;
     }
@@ -39,12 +39,15 @@ Context::Context(qdmi::Device device, mlir::TargetEnvironment environment,
   }
 }
 
-Context::Context(const Context& source, CustomJobParameters parameters)
+Context::Context(const Context& source, qdmi::JobParameters parameters)
     : Context(source.device_, source.environment_, std::move(parameters)) {}
 
 qdmi::JobParameters Context::jobParameters(size_t shots,
                                            std::optional<uint32_t> seed) const {
-  return {.shots = shots, .seed = seed, .custom = defaults_};
+  auto parameters = defaults_;
+  parameters.shots = shots;
+  parameters.seed = seed;
+  return parameters;
 }
 
 llvm::Expected<mlir::TargetEnvironment>

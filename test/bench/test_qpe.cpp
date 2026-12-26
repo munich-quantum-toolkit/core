@@ -131,8 +131,8 @@ TEST(QPE, SupportsArbitraryWidthOutcomes) {
 }
 
 TEST(QPE, RoundTripsJSON) {
-  const auto parsed = llvm::cantFail(qpeFromInstanceSpecificationJSON(
-      R"({"schema_version":1,"benchmark":"qpe","parameters":{"precision":4,"phase":{"numerator":10,"denominator":8},"method":"iterative"}})"));
+  const auto parsed = test::fromInstanceSpecification<QPE>(
+      R"({"schema_version":1,"benchmark":"qpe","parameters":{"precision":4,"phase":{"numerator":10,"denominator":8},"method":"iterative"}})");
   EXPECT_EQ(parsed.options().phase, llvm::cantFail(Phase::create(1, 4)));
   EXPECT_EQ(parsed.options().method, QPEMethod::Iterative);
   EXPECT_EQ(
@@ -145,9 +145,7 @@ TEST(QPE, RoundTripsJSON) {
       .method = QPEMethod::Iterative,
   }));
   const auto manifest = toManifestJSON(benchmark);
-  EXPECT_EQ(toManifestJSON(llvm::cantFail(qpeFromManifestJSON(manifest))),
-            manifest);
-  EXPECT_EQ(llvm::cantFail(benchmarkIdFromManifestJSON(manifest)), "qpe");
+  EXPECT_EQ(toManifestJSON(test::fromManifest<QPE>(manifest)), manifest);
   EXPECT_EQ(manifest.find("0.333"), std::string::npos);
 }
 
@@ -159,34 +157,34 @@ TEST(QPE, DescribesJSONSchema) {
 TEST(QPE, RejectsInvalidJSONParameters) {
   expectInvalidJSON(
       [] {
-        return qpeFromInstanceSpecificationJSON(
+        return parseInstanceSpecificationJSON(
             R"({"schema_version":1,"benchmark":"qpe","parameters":{"precision":2,"phase":{"numerator":9007199254740993.0,"denominator":9007199254740994}}})");
       },
       "expected uint64_t");
   expectInvalidJSON(
       [] {
-        return qpeFromInstanceSpecificationJSON(
+        return parseInstanceSpecificationJSON(
             R"({"schema_version":1,"benchmark":"qpe","parameters":{"precision":18446744073709551615,"phase":{"numerator":1,"denominator":4}}})");
       },
       "between 1 and 1000000");
   expectInvalidJSON(
       [] {
-        return qpeFromInstanceSpecificationJSON(
+        return parseInstanceSpecificationJSON(
             R"({"schema_version":1,"benchmark":"qpe","parameters":{"precision":2,"phase":{"numerator":1,"denominator":0}}})");
       },
       "denominator must not be zero");
 }
 
 TEST(QPE, PreservesLargeIntegerParametersInManifests) {
-  const auto benchmark = llvm::cantFail(qpeFromInstanceSpecificationJSON(
-      R"({"schema_version":1,"benchmark":"qpe","parameters":{"precision":2,"phase":{"numerator":9007199254740993,"denominator":9007199254740994}}})"));
+  const auto benchmark = test::fromInstanceSpecification<QPE>(
+      R"({"schema_version":1,"benchmark":"qpe","parameters":{"precision":2,"phase":{"numerator":9007199254740993,"denominator":9007199254740994}}})");
   EXPECT_EQ(benchmark.options().phase.numerator(), 9007199254740993ULL);
   EXPECT_EQ(benchmark.options().phase.denominator(), 9007199254740994ULL);
   auto manifest = toManifestJSON(benchmark);
   const auto numerator = manifest.find("9007199254740993");
   ASSERT_NE(numerator, std::string::npos);
   manifest.replace(numerator, 16, "9007199254740992");
-  expectInvalidJSON([&] { return qpeFromManifestJSON(manifest); },
+  expectInvalidJSON([&] { return parseManifestJSON(manifest); },
                     "does not match");
 }
 

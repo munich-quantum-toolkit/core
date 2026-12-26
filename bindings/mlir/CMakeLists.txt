@@ -43,6 +43,7 @@ foreach(registration IN LISTS qiskit_version_registrations)
 endforeach()
 
 target_sources(${TARGET_NAME} PRIVATE ${SOURCES})
+target_include_directories(${TARGET_NAME} PRIVATE "${PROJECT_SOURCE_DIR}/mlir/lib")
 target_link_libraries(
   ${TARGET_NAME}
   PRIVATE
@@ -53,18 +54,9 @@ target_link_libraries(
     MQTQDMIExecution
     MQTQDMIRuntime
     MQTCompilerPipeline
+    MQTCompilerVerification
     MLIRAnalysis
     MLIRMQTDialect
     MLIRMQTUtils
     MLIRQCTranslationSupport
     MLIRQCODDFunctionality)
-
-# Install the Python stub package in editable mode for IDE support.
-if(MQT_CORE_INSTALL AND SKBUILD_STATE STREQUAL "editable")
-  install(
-    DIRECTORY ${PROJECT_SOURCE_DIR}/python/mqt/core/mlir
-    DESTINATION .
-    COMPONENT ${MQT_CORE_TARGET_NAME}_Python
-    FILES_MATCHING
-    PATTERN "*.pyi")
-endif()

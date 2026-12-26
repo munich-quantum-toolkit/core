@@ -16,11 +16,8 @@
 #include "mlir/Pass/PassRegistry.h"
 #include "mlir/Support/LLVM.h"
 
+#include <cstddef>
 #include <string>
-
-namespace llvm {
-class raw_ostream;
-} // namespace llvm
 
 namespace mlir {
 class ModuleOp;
@@ -33,19 +30,25 @@ namespace qc {
 #define GEN_PASS_REGISTRATION
 #include "mqt/Target/OpenQASM/Passes.h.inc" // IWYU pragma: export
 
-/// Write OpenQASM 2 or 3 from a prepared QC module.
+/// Return OpenQASM 2 or 3 source for a prepared QC module.
 ///
 /// The module must satisfy the QC program invariants, including a defined
-/// `mqt.entry_point`. Emission borrows the module. An attached `mqt.target_env`
-/// selects native gate names, alias phase corrections, and payload limits. The
-/// output stream receives text only after emission succeeds.
-[[nodiscard]] LogicalResult emitOpenQASM(ModuleOp moduleOp,
-                                         ProgramFormat format,
-                                         llvm::raw_ostream& output);
-
-/// Return the source for a prepared QC module.
+/// `mqt.entry_point`, and `mqt-prepare-openqasm-export` must have run on it in
+/// its context. The pass also registers the `arith` and `memref` value-bounds
+/// models that emission queries to recover concatenations of dynamic array
+/// slices; without them, such copies keep a scratch array or fail on the
+/// storage limit. Emission borrows the module. An attached `mqt.target_env`
+/// selects native gate names, alias phase corrections, and payload limits.
+/// OpenQASM 3 can retain gates, classical subroutines with borrowed arrays,
+/// and quantum subroutines with borrowed registers. Diagnostics report
+/// failures.
+///
+/// For binary sampling, pass extraBits to store discarded measurements in
+/// named registers. It receives the number of temporary bits following the
+/// logical outputs in each raw sample.
 [[nodiscard]] FailureOr<std::string> emitOpenQASM(ModuleOp moduleOp,
-                                                  ProgramFormat format);
+                                                  ProgramFormat format,
+                                                  size_t* extraBits = nullptr);
 
 } // namespace qc
 } // namespace mlir

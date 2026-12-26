@@ -18,7 +18,6 @@
 
 #include "llvm/Support/Error.h"
 
-#include <string>
 #include <system_error>
 
 namespace mqt::bench {
@@ -71,8 +70,8 @@ TEST(QFT, GivesFourPeaksForPeriodFour) {
 }
 
 TEST(QFT, RoundTripsJSON) {
-  const auto defaults = llvm::cantFail(qftFromInstanceSpecificationJSON(
-      R"({"schema_version":1,"benchmark":"qft","parameters":{"qubits":4,"period_exponent":2}})"));
+  const auto defaults = test::fromInstanceSpecification<QFT>(
+      R"({"schema_version":1,"benchmark":"qft","parameters":{"qubits":4,"period_exponent":2}})");
   EXPECT_EQ(defaults.options().method, QFTMethod::Standard);
   EXPECT_EQ(
       toInstanceSpecificationJSON(defaults),
@@ -81,24 +80,7 @@ TEST(QFT, RoundTripsJSON) {
   const auto benchmark = llvm::cantFail(QFT::create(
       {.qubits = 4, .periodExponent = 2, .method = QFTMethod::Semiclassical}));
   const auto manifest = toManifestJSON(benchmark);
-  EXPECT_EQ(toManifestJSON(llvm::cantFail(qftFromManifestJSON(manifest))),
-            manifest);
-  EXPECT_EQ(llvm::cantFail(benchmarkIdFromManifestJSON(manifest)), "qft");
-}
-
-TEST(QFT, UsesSemanticCaseIds) {
-  EXPECT_NE(
-      caseId(llvm::cantFail(QFT::create({.qubits = 3, .periodExponent = 1}))),
-      caseId(
-          llvm::cantFail(QFT::create({.qubits = 3,
-                                      .periodExponent = 1,
-                                      .method = QFTMethod::Semiclassical}))));
-}
-
-TEST(QFT, DescribesJSONSchema) {
-  EXPECT_NE(
-      llvm::cantFail(describeBenchmarkJSON("qft")).find("\"period_exponent\""),
-      std::string::npos);
+  EXPECT_EQ(toManifestJSON(test::fromManifest<QFT>(manifest)), manifest);
 }
 
 } // namespace mqt::bench

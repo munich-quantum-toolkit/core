@@ -1,0 +1,45 @@
+/*
+ * Copyright (c) 2023 - 2026 Chair for Design Automation, TUM
+ * Copyright (c) 2025 - 2026 Munich Quantum Software Company GmbH
+ * All rights reserved.
+ *
+ * SPDX-License-Identifier: MIT
+ *
+ * Licensed under the MIT License
+ */
+
+/// Gate encodings shared by the two jeff conversions. Fixed arities and custom
+/// gate names come from the QCO operations. Adjoint aliases and U2 are
+/// normalized on export, so only their canonical forms appear here.
+JEFF_GATE(Id, I)
+JEFF_GATE(X, X)
+JEFF_GATE(Y, Y)
+JEFF_GATE(Z, Z)
+JEFF_GATE(H, H)
+JEFF_GATE(S, S)
+JEFF_GATE(T, T)
+JEFF_GATE(RX, Rx)
+JEFF_GATE(RY, Ry)
+JEFF_GATE(RZ, Rz)
+JEFF_GATE(P, R1)
+JEFF_GATE(U, U)
+JEFF_GATE(SWAP, Swap)
+JEFF_GATE(GPhase, GPhase)
+
+JEFF_CUSTOM(SX)
+JEFF_CUSTOM(R)
+JEFF_CUSTOM(iSWAP)
+JEFF_CUSTOM(DCX)
+JEFF_CUSTOM(ECR)
+JEFF_CUSTOM(XXPlusYY)
+JEFF_CUSTOM(XXMinusYY)
+JEFF_CUSTOM(RCCX)
+
+JEFF_PPR(RXX, 1, 1)
+JEFF_PPR(RYY, 2, 2)
+JEFF_PPR(RZX, 3, 1)
+JEFF_PPR(RZZ, 3, 3)
+
+#undef JEFF_GATE
+#undef JEFF_CUSTOM
+#undef JEFF_PPR

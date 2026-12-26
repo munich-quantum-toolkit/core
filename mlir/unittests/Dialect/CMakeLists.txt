@@ -36,6 +36,10 @@ add_executable(
   QCO/Transforms/Mapping/test_placement.cpp
   QCO/Transforms/NativeSynthesis/test_target_synthesis.cpp
   QCO/Transforms/Optimizations/test_qco_combine_controlled.cpp
+  QCO/Transforms/Optimizations/test_qco_context_sensitive_specialization.cpp
+  QCO/Transforms/Optimizations/test_qco_quantum_argument_promotion.cpp
+  QCO/Transforms/Optimizations/test_qco_auxiliary_qubit_hoisting.cpp
+  QCO/Transforms/Optimizations/test_qco_function_boundary_commutation.cpp
   QCO/Transforms/Optimizations/test_qco_elide_permutations.cpp
   QCO/Transforms/Optimizations/test_qco_hadamard_lifting.cpp
   QCO/Transforms/Optimizations/test_qco_measurement_lifting.cpp
@@ -43,10 +47,11 @@ add_executable(
   QCO/Transforms/Optimizations/test_qco_pauli_twirling.cpp
   QCO/Transforms/Optimizations/test_qco_remove_dead_gates.cpp
   QCO/Transforms/Optimizations/test_qco_replace_classical_controls.cpp
+  QCO/Transforms/Optimizations/test_qco_resynthesize_clifford.cpp
+  QCO/Transforms/Optimizations/test_qco_resynthesize_cnot_phase.cpp
   QCO/Transforms/Optimizations/test_qco_reuse_qubits.cpp
   QCO/Transforms/Optimizations/test_quantum_loop_unroll.cpp
   QCO/Utils/test_dd_functionality.cpp
-  QCO/Utils/test_drivers.cpp
   QCO/Utils/test_graph.cpp
   QCO/Utils/test_layout.cpp
   QCO/Utils/test_sorting.cpp
@@ -57,7 +62,10 @@ add_executable(
   QTensor/IR/test_qtensor_ir.cpp
   QTensor/IR/test_qtensor_pair_canonicalization.cpp
   QTensor/Transforms/test_qtensor_transforms.cpp
-  QTensor/Utils/test_tensoriterator.cpp)
+  QTensor/Utils/test_tensoriterator.cpp
+  ZX/IR/test_zx_ir.cpp
+  ZX/Transforms/test_zx_simplify.cpp
+  ZX/Verification/test_zx_verification.cpp)
 target_link_libraries(
   ${target_name}
   PRIVATE
@@ -67,7 +75,6 @@ target_link_libraries(
     MLIRBuiltinToLLVMIRTranslation
     MLIRCBitDialect
     MLIRControlFlowDialect
-    MLIRExactUnitaryTest
     MLIRFuncDialect
     MLIRIndexDialect
     MLIRIR
@@ -88,20 +95,24 @@ target_link_libraries(
     MLIRQCOToQC
     MLIRQCOTransforms
     MLIRQCOUtils
+    MLIRQCOVerification
     MLIRQCProgramBuilder
     MLIRQCPrograms
     MLIRQCToQCO
     MLIRQCTransforms
-    MLIRQIRProgramBuilder
-    MLIRQIRPrograms
+    MLIRQIRTransforms
+    MLIRQIRUtils
     MLIRQTensorDialect
     MLIRQTensorTransforms
-    MLIRQTensorUtils
     MLIRSCFDialect
     MLIRSupport
     MLIRSupportMQT
     MLIRTargetLLVMIRExport
     MLIRTransforms
+    MLIRVerificationTest
+    MLIRZXDialect
+    MLIRZXTransforms
+    MLIRZXVerification
     MQT::CoreDD
     MQTCompilerPipeline
     MQTCompilerTarget)

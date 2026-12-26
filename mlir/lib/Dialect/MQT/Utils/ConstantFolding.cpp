@@ -20,6 +20,7 @@
 #include "mlir/IR/Matchers.h"
 #include "mlir/IR/OpDefinition.h"
 #include "mlir/IR/Operation.h"
+#include "mlir/IR/OperationSupport.h"
 #include "mlir/IR/Value.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "mlir/Support/LLVM.h"
@@ -27,13 +28,50 @@
 
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallVector.h"
 
 #include <cassert>
+#include <cstddef>
 #include <optional>
 #include <utility>
 
 namespace mlir::mqt {
+
+bool sameIndexComputation(Value lhs, Value rhs) {
+  if (lhs == rhs) {
+    return true;
+  }
+  if (isa<BlockArgument>(lhs) || isa<BlockArgument>(rhs)) {
+    return false;
+  }
+  // Compare each pair of SSA producers once, even when both operands of an
+  // expression reuse the same subexpression.
+  llvm::SmallSetVector<std::pair<Value, Value>, 8> pending;
+  pending.insert({lhs, rhs});
+  for (size_t i = 0; i < pending.size(); ++i) {
+    auto [a, b] = pending[i];
+    if (a == b) {
+      continue;
+    }
+    auto* aOp = a.getDefiningOp();
+    auto* bOp = b.getDefiningOp();
+    if (aOp == nullptr || bOp == nullptr ||
+        cast<OpResult>(a).getResultNumber() !=
+            cast<OpResult>(b).getResultNumber() ||
+        !isMemoryEffectFree(aOp) || !isMemoryEffectFree(bOp) ||
+        !OperationEquivalence::isEquivalentTo(
+            aOp, bOp,
+            [&](Value x, Value y) {
+              pending.insert({x, y});
+              return success();
+            },
+            nullptr, OperationEquivalence::IgnoreLocations)) {
+      return false;
+    }
+  }
+  return true;
+}
 
 std::optional<double> attributeToDouble(Attribute attr) {
   if (auto floatAttr = dyn_cast_if_present<FloatAttr>(attr)) {
@@ -49,13 +87,19 @@ std::optional<double> attributeToDouble(Attribute attr) {
   return std::nullopt;
 }
 
-static Attribute getLiteral(Value value) {
-  if (auto literal = value.getDefiningOp<arith::ConstantOp>()) {
-    return literal.getValue();
+static Attribute getLiteral(Operation* op) {
+  // ConstantLike operations have no operands.
+  if (op == nullptr || op->getNumOperands() != 0) {
+    return {};
+  }
+  if (auto literal = dyn_cast<arith::ConstantOp>(op)) {
+    return literal.getProperties().value;
   }
   Attribute attr;
-  return matchPattern(value, m_Constant(&attr)) ? attr : Attribute{};
+  return matchPattern(op, m_Constant(&attr)) ? attr : Attribute{};
 }
+
+Attribute getLiteral(Value value) { return getLiteral(value.getDefiningOp()); }
 
 std::optional<double> valueToDouble(Value value) {
   return attributeToDouble(getLiteral(value));
@@ -111,6 +155,10 @@ static Attribute foldWithAttributes(Operation* op,
 /// unchanged.
 static Attribute
 foldConstantOperation(Operation* op, const DenseMap<Value, Attribute>& cache) {
+  // Query effects only once every operand is known to be constant.
+  if (!isMemoryEffectFree(op)) {
+    return {};
+  }
   Block scratch;
   OpBuilder builder(op->getContext());
   builder.setInsertionPointToEnd(&scratch);
@@ -138,15 +186,14 @@ Attribute valueToConstantAttr(Value value, DenseMap<Value, Attribute>& cache) {
     auto [current, nextOperand] = stack.back();
     Operation* operation = current.getDefiningOp();
     if (nextOperand == 0) {
-      if (auto attr = getLiteral(current)) {
+      if (auto attr = getLiteral(operation)) {
         cache[current] = attr;
         stack.pop_back();
         continue;
       }
       if (operation == nullptr || operation->getNumRegions() != 0 ||
           operation->getNumResults() != 1 ||
-          operation->getNumSuccessors() != 0 ||
-          !isMemoryEffectFree(operation)) {
+          operation->getNumSuccessors() != 0) {
         return {};
       }
     }

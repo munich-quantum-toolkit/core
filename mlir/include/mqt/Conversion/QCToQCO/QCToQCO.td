@@ -19,7 +19,8 @@ def QCToQCO : Pass<"qc-to-qco", "mlir::ModuleOp"> {
     program ends. Reference buffers that group existing qubits must be in a
     function's entry block. Control flow with block successors is unsupported.
 
-    Private helpers may borrow fixed-size rank-one qubit memrefs with identity
+    Functions that borrow qubits or registers must have a single outer block.
+    Private helpers may borrow rank-one qubit memrefs with identity
     layout and default memory space. These become qubit tensors. Each updated
     qubit or register argument becomes an additional result in argument order.
     A register passed as a tensor to a call or region must be complete.
@@ -30,12 +31,16 @@ def QCToQCO : Pass<"qc-to-qco", "mlir::ModuleOp"> {
     control flow can carry individual slots when their indices are statically
     in bounds. Dynamic accesses and whole-register uses require the complete
     tensor. A store may initialize a slot in a reference buffer or write the
-    same reference back to its slot. Reference buffers become tensors of
+    same reference back to its slot. A buffer initialized from register
+    loads may pass disjoint slices to helpers. The pass joins the slices in
+    argument order and restores each source register after the call.
+    Buffers initialized from individual qubits become tensors of
     distinct physical qubits or, in
     [gate-set synthesis](target_compilation.md#gate-set-synthesis), program
     qubits. Static qubit references are hoisted and coalesced as needed.
 
-    Indices must be in bounds and simultaneous operands must be disjoint.
+    Registers must have positive size. Indices must be in bounds and
+    simultaneous operands must be disjoint.
     The pass diagnoses known violations without inserting runtime checks.
     See the [quantum resource rules](index.md#quantum-resource-rules).
   }];

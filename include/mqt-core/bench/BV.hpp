@@ -10,15 +10,18 @@
 
 #pragma once
 
+#include "bench/BenchmarkBase.hpp"
 #include "bench/Evaluation.hpp"
-#include "bench/mqt_core_bench_export.h"
+#include "bench/Fields.hpp"
 
 #include "llvm/Support/Error.h"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <tuple>
 
 namespace mqt::bench {
 
@@ -29,6 +32,8 @@ enum class BVMethod : uint8_t {
   /// Measure, reset, and reuse one query qubit for every hidden bit.
   Dynamic,
 };
+inline constexpr std::array BV_METHODS{Spelling{"static", BVMethod::Static},
+                                       Spelling{"dynamic", BVMethod::Dynamic}};
 
 /// Parameters for one Bernstein--Vazirani benchmark instance.
 struct BVOptions {
@@ -38,15 +43,18 @@ struct BVOptions {
   std::string hiddenBitstring;
   /// Qubit-allocation and measurement method.
   BVMethod method = BVMethod::Static;
+
+  static constexpr std::tuple FIELDS{
+      bitstring("hidden_bitstring", &BVOptions::hiddenBitstring, 1, MAX_BITS),
+      choice("method", &BVOptions::method, BV_METHODS),
+  };
 };
 
 /// A validated Bernstein--Vazirani benchmark.
-class MQT_CORE_BENCH_EXPORT BV final {
+class BV final : public BenchmarkBase<BV, BVOptions> {
 public:
   [[nodiscard]] static llvm::Expected<BV> create(BVOptions options);
 
-  [[nodiscard]] const BVOptions& options() const noexcept;
-  [[nodiscard]] const Output& output() const noexcept;
   /// Return the ideal probability of a big-endian logical outcome.
   ///
   /// Requires a binary outcome of output().width bits.
@@ -56,9 +64,6 @@ public:
 
 private:
   explicit BV(BVOptions options);
-
-  BVOptions options_;
-  Output output_;
 };
 
 } // namespace mqt::bench

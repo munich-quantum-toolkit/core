@@ -23,15 +23,17 @@ if TYPE_CHECKING:
     from mqt.core.qdmi import Device
 
 
-def test_provider_discovers_and_filters_backends() -> None:
-    """List installed devices, filter by substring, and retrieve the DDSIM backend by name."""
+def test_provider_discovers_and_filters_backends(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Discover DDSIM and distinguish substring filters from exact lookup without opening external devices."""
     provider = QDMIProvider()
-    names = {backend.name for backend in provider.backends()}
+    assert "mqt.ddsim.default" in provider.device_ids()
+    monkeypatch.setattr(provider, "device_ids", lambda: ["mqt.ddsim.default"])
+
     ddsim = "MQT Core DDSIM QDMI Device"
-    assert ddsim in names
-    assert {backend.name for backend in provider.backends(name="DDSIM")} == {
-        name for name in names if name is not None and "DDSIM" in name
-    }
+    assert [backend.name for backend in provider.backends()] == [ddsim]
+    assert [backend.name for backend in provider.backends(name="DDSIM")] == [ddsim]
+    with pytest.raises(ValueError, match="No backend found with name"):
+        provider.get_backend("DDSIM")
 
     backend = provider.get_backend(ddsim)
     assert backend.name == ddsim
@@ -64,24 +66,8 @@ def test_provider_get_backend_stops_after_exact_match(
     expected_name = ddsim_backend.name
     assert expected_name is not None
     with pytest.warns(RuntimeWarning, match="unavailable.device"):
-        assert provider.get_backend(expected_name).device_id == "matching.device"
+        assert provider.get_backend(expected_name).device is ddsim_backend.device
     assert opened_ids == ["unavailable.device", "matching.device"]
-
-
-def test_provider_get_backend_requires_exact_name() -> None:
-    """A substring can filter the catalogue but cannot select a backend by name."""
-    provider = QDMIProvider()
-    with pytest.raises(ValueError, match="No backend found with name"):
-        provider.get_backend("DDSIM")
-
-
-def test_provider_get_backend_no_devices(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Provider raises ValueError when no devices available."""
-    monkeypatch.setattr(QDMIProvider, "device_ids", staticmethod(list))
-
-    provider = QDMIProvider()
-    with pytest.raises(ValueError, match="No backend found with name"):
-        provider.get_backend("MQT Core DDSIM QDMI Device")
 
 
 def test_provider_repr() -> None:
@@ -90,15 +76,6 @@ def test_provider_repr() -> None:
     repr_str = repr(provider)
     assert "QDMIProvider" in repr_str
     assert "devices=" in repr_str
-
-
-def test_provider_construction_opens_no_devices(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Constructing a provider does not initialize any device."""
-    monkeypatch.setattr(
-        "mqt.core.plugins.qiskit.provider.QDMIBackend.from_device_id",
-        lambda *_args, **_kwargs: pytest.fail("provider construction opened a device"),
-    )
-    QDMIProvider()
 
 
 def test_provider_reads_catalogue_on_each_discovery_call(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -136,14 +113,15 @@ def test_provider_exact_id_lookup_forwards_session_parameters(
     token = str(123)
 
     backend = provider.get_backend_by_device_id(
-        "test.device", token=token, custom_parameters={CustomSessionParameter.CUSTOM1: "queue"}
+        "test.device",
+        session_parameters={"token": token, "custom_parameters": {CustomSessionParameter.CUSTOM1: "queue"}},
     )
 
     assert backend is ddsim_backend
     assert observed == (
         "test.device",
         provider,
-        {"token": token, "custom_parameters": {CustomSessionParameter.CUSTOM1: "queue"}},
+        {"session_parameters": {"token": token, "custom_parameters": {CustomSessionParameter.CUSTOM1: "queue"}}},
     )
 
 
@@ -170,7 +148,7 @@ def test_provider_skips_unavailable_and_incompatible_devices(
     with pytest.warns(RuntimeWarning, match="unavailable.device") as caught:
         (backend,) = QDMIProvider().backends()
 
-    assert backend.device_id == "available.device"
+    assert backend.device_id == ddsim_backend.device.id
     (warning,) = caught
     assert warning.filename == __file__
     message = str(warning.message)

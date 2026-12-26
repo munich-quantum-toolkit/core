@@ -25,3 +25,13 @@
 
 #define GET_OP_CLASSES
 #include "mqt/Dialect/QC/IR/QCOps.h.inc" // IWYU pragma: export
+
+namespace mlir::qc {
+
+/// Fold inverse and integer power modifiers into the standard gates they wrap.
+///
+/// Controls move outside the folded modifier. Modifiers around calls, dense
+/// unitaries and multi-gate bodies remain.
+void populateGateModifierFoldingPatterns(RewritePatternSet& patterns);
+
+} // namespace mlir::qc

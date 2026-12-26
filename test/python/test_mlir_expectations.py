@@ -36,7 +36,6 @@ def test_expectations_preserve_program_and_terminal_coherence(kind: str) -> None
     np.testing.assert_allclose(expectation_values(program, observables), expected, atol=1e-12)
     if isinstance(program, QCOProgram):
         assert program.ir == original
-        np.testing.assert_allclose(program.expectation_values(observables), expected, atol=1e-12)
 
 
 def test_expectations_bind_qasm_parameters() -> None:

@@ -105,23 +105,121 @@ SVG(filename="bell_state.svg")
 
 See {py:class}`~mqt.core.dd.DDPackage` for the full API.
 
+## Verify a compiled program
+
+To make a successful check a condition of compilation, enable
+[compilation verification](mlir/mqt_compiler_collection.md#verify-compilation).
+
+Use {py:func}`~mqt.core.mlir.verify` to compare source text, paths, Qiskit
+circuits, or typed compiler inputs in any combination. A `QCProgram`,
+`QCOProgram`, `JeffProgram`, or `OpenQASMProgram` can also call `verify`
+directly. Verification preserves both operands. Pass `copy=True` to
+`compile_program` to keep the original available for comparison.
+
+```{code-cell} ipython3
+from mqt.core.mlir import OutputFormat, VerificationVerdict, compile_program
+
+before = QCProgram.from_openqasm_str(bell)
+after = compile_program(before, output=OutputFormat.QCO_OPTIMIZED, copy=True)
+result = before.verify(after)
+assert result.verdict == VerificationVerdict.EQUIVALENT
+```
+
+The default compares coherent operations on all quantum inputs. A standalone
+program can also accept `EQUIVALENT_UP_TO_GLOBAL_PHASE`. Require `EQUIVALENT` if
+the program may later run under quantum control.
+
+With unbound angles, `AUTO` selects the
+[exact ZX checker](mlir/ZX.md#check-exact-equivalence). It compares all real
+assignments of the same parameter IDs. For example, the following identity holds
+for every angle.
+
+```{code-cell} ipython3
+from mqt.core.mlir import verify
+
+decl = 'OPENQASM 3; include "stdgates.inc"; input float[64] theta; qubit q;'
+result = verify(decl + "h q; rz(theta) q; h q;", decl + "rx(theta) q;")
+assert result.verdict == VerificationVerdict.EQUIVALENT
+assert result.distance is None
+```
+
+For concrete programs, `AUTO` uses numerical decision diagrams. Use
+`bind_parameters` to check particular values or `zero_inputs` to fix selected
+program qubits to zero. The numerical verdict applies only to those inputs.
+Request `VerificationMethod.ZX` for an exact comparison of concrete programs. A
+small literal difference can then change the verdict even if a numerical check
+accepts it.
+
+For terminal measurements, compare the joint probabilities of returned bits. A
+phase change just before measurement in the computational basis leaves these
+probabilities unchanged.
+
+```{code-cell} ipython3
+from mqt.core.mlir import VerificationRelation
+
+readout = "bit[2] result; result = measure q;"
+symbolic_bell = (
+    'OPENQASM 3; include "stdgates.inc"; input float[64] theta; '
+    "qubit[2] q; h q[0]; cx q[0], q[1];"
+)
+result = verify(
+    symbolic_bell + readout,
+    symbolic_bell + "rz(theta) q[0];" + readout,
+    relation=VerificationRelation.TERMINAL_PROBABILITIES,
+)
+assert result.verdict == VerificationVerdict.EQUIVALENT
+```
+
+Use `observed_outputs=[(0, 1)]` to check only bit 1 of the first result.
+Unselected register bits may be undefined at return. An empty selection checks
+all bits. Readout equivalence says nothing about the remaining quantum state.
+[Exact ZX readout](mlir/ZX.md#joint-terminal-readout) accepts `zero_inputs` and
+requires clean ancillas. Resets and measurement-dependent control give
+`UNSUPPORTED`.
+
+Inspect `result.verdict` explicitly. The tolerance applies to normalized
+Frobenius distance, which can hide a large error on one input. A sampled
+refutation supplies `result.counterexample` in place of a full distance.
+Matching samples alone cannot prove equivalence. Numerical uncertainty and
+execution limits can give `INCONCLUSIVE`. For `UNSUPPORTED` or `INCONCLUSIVE`,
+`result.diagnostic` gives the checker's explanation when available. Use the
+verdict to make decisions, as diagnostic wording can change.
+
+On larger coherent comparisons, automatic verification can search for a
+counterexample while the alternating checker runs. When some inputs are fixed to
+zero, the second worker first tries all zeros, all ones and all plus on the
+active free qubits. If none refutes equivalence, it constructs the two maps on
+the allowed inputs. Set `max_simulation_samples=0` to skip the probes.
+
+For repeated checks, convert to QCO once. Verification borrows QCO programs and
+lowers other inputs without optimization. Use separate program objects for
+concurrent calls. Set `workers=1` to disable parallel checking within a call.
+Numerical verification shares the DD worker budget with sampling. ZX runs on the
+calling thread and does not reserve a DD worker. The step and qubit limits do
+not bound the time or memory of a single DD operation.
+
 ## Memory and Cache Growth
 
 Decision diagrams share identical nodes through unique tables and reuse computed
-results through caches. Unique tables grow as needed, so sparsely populated
-levels can start small. By default, each qubit level starts with 64 unique-table
-buckets and grows independently. The matrix-vector cache starts with 16,384
-entries. After garbage collection, it can grow to accommodate surviving vector
-nodes when past cache hits indicate reuse. Automatic growth stops at 1,048,576
-entries. Other compute caches keep their initial capacities.
+results through caches. Each unique table allocates buckets only when a node
+first uses a qubit level. By default, that level starts with 64 buckets and
+grows independently. The matrix-vector cache starts with 16,384 entries. After
+garbage collection, it can grow to accommodate surviving vector nodes when past
+cache hits indicate reuse. Automatic growth stops at 1,048,576 entries. Other
+compute caches keep their initial capacities.
 
 This policy trades memory for less recomputation. It can slow workloads whose
 useful cache entries already fit. The cache ceiling does not bound total package
-memory. C++ callers can set initial capacities with `dd::DDPackageConfig`. An
-initial matrix-vector capacity at or above the growth ceiling stays fixed.
-Collection and reset retain grown table capacities. Node pools retain their
-slabs until reset or destruction and zero fresh entries on acquisition, so
-unused reserved slots need not occupy resident memory.
+memory. C++ callers can set the initial unique-table and node-storage sizes with
+`dd::DDPackageConfig`. Collection and reset retain grown table capacities. Each
+node pool allocates its first slab on demand and zeros fresh entries on
+acquisition. Reset keeps the first slab of each used pool.
+
+For short checks, C++ callers can use `dd::Package::compactMatrixCache` to clear
+one matrix cache and reduce it from 16,384 to 4,096 buckets. Pass
+`dd::Package::MatrixCache::Addition` for sums or
+`dd::Package::MatrixCache::Multiplication` for products. A smaller cache saves
+memory but can slow down workloads that reuse many distinct results.
 
 ## How do Quantum Decision Diagrams Work?
 
@@ -221,7 +319,9 @@ and
 \ket{1}\equiv\begin{bmatrix}0 & 1\end{bmatrix}^\top
 ```
 
-In each of the cases, one of the successors ends in the terminal node, while the other ends in a _zero stub_ (indicated by a black dot)---uncannily resembling the corresponding vector descriptions.
+In each of the cases, one of the successors ends in the terminal node, while the
+other ends in a _zero stub_ (indicated by a black dot)---uncannily resembling
+the corresponding vector descriptions.
 ````
 
 Building off the intuition of a single-qubit state, we can move to larger
@@ -234,7 +334,8 @@ Consider the following statevector of a three-qubit system:
 ```{math}
 \ket{\Psi} = \begin{bmatrix} \frac{1}{2\sqrt{2}} & \frac{1}{2\sqrt{2}} &  \frac{1}{2} & 0 & \frac{1}{2\sqrt{2}} & \frac{1}{2\sqrt{2}} & \frac{1}{2} & 0\end{bmatrix}^T
 ```
-Then, $\ket{\Psi}$ can be recursively split into equally-sized parts similar to {eq}`splitting`, i.e.,
+Then, $\ket{\Psi}$ can be recursively split into equally-sized parts similar to
+{eq}`splitting`, i.e.,
 ```{math}
 \overbrace{
 \overbrace{\begin{matrix}
@@ -276,8 +377,8 @@ Then, $\ket{\Psi}$ can be recursively split into equally-sized parts similar to 
 \end{matrix}}^{\ket{1q_1q_0}}
 }^{\ket{q_2q_1q_0}}
 ```
-where $q_2, q_1, q_0 \in \{0, 1\}$.
-This directly translates to the decision-diagram formalism:
+where $q_2, q_1, q_0 \in \{0, 1\}$. This directly translates to the
+decision-diagram formalism:
 
 ```{image} _static/dd-figure-04.svg
 :alt: Unreduced three-qubit state with repeated branches.
@@ -286,9 +387,11 @@ This directly translates to the decision-diagram formalism:
 :width: 65%
 ```
 
-
-Each level of the decision diagram consists of decision nodes with corresponding left and right successor edges.
-These successors represent the path that leads to an amplitude where the local quantum system (corresponding to the _level_ of the node, annotated here with the labels) is in the $\ket{0}$ (left successor) or the $\ket{1}$ state (right successor).
+Each level of the decision diagram consists of decision nodes with corresponding
+left and right successor edges. These successors represent the path that leads
+to an amplitude where the local quantum system (corresponding to the _level_ of
+the node, annotated here with the labels) is in the $\ket{0}$ (left successor)
+or the $\ket{1}$ state (right successor).
 ````
 
 The diagrams above represent each part of the statevector separately. Merging
@@ -308,8 +411,8 @@ result, the whole sub-diagram does not need to be represented twice, i.e.,
 :width: 40%
 ```
 
-The two branches now share one copy of the subdiagram. The root and the
-terminal still occupy the same space.
+The two branches now share one copy of the subdiagram. The root and the terminal
+still occupy the same space.
 ````
 
 Identifying redundancies in these kinds of representations heavily depends on
@@ -329,12 +432,12 @@ after measurement with probabilities that are squared magnitudes of the
 respective weights. MQT Core selects a maximum-magnitude edge (preferring the
 left edge when squared magnitudes agree within relative tolerance) and makes its
 normalized weight real and nonnegative. The incoming edge retains its complex
-phase. Normalization proceeds bottom-up; complex-number comparisons use the
-package tolerance. Recursive addition divides both operands by their largest
+phase. Normalization proceeds bottom-up. Complex-number comparisons use the
+global tolerance. Recursive addition divides both operands by their largest
 component before visiting child nodes and restores that scale on return. This
 keeps small basis-state amplitudes from being discarded before the normalized
 parent is reconstructed, while making the dominant component exactly one for
-subgraph sharing. The same rule applies to magnitude addition.
+subgraph sharing.
 
 Cached vector normalization projects nearly equal or opposite coefficients onto
 the corresponding balanced pair before dividing by their norm. For unit-norm
@@ -343,17 +446,28 @@ Euclidean norm, apart from roundoff. The incoming weight also compensates for
 reuse of a stored dominant weight. These steps limit amplification of small
 coefficient differences; they do not bound accumulated circuit error.
 
-Floating-point arithmetic makes this canonicity approximate. Ordinary real
-components reuse the nearest stored value within the absolute tolerance,
-preferring the smaller magnitude on a tie; zero, one, and $1/\sqrt{2}$ have
-priority. The default tolerance is $2^{-42}$ (1024 times double-precision
-machine epsilon). The numeric index hashes binary intervals without rounding
+Floating-point arithmetic makes this canonicity approximate. For vector weights,
+MQT Core rounds the magnitude of each real and imaginary part to $0$, $1$, or
+$1/\sqrt{2}$ whenever it lies within the absolute tolerance of that value. All
+packages share the weights whose parts are both such constants. For other
+weights, a package reuses the nearest stored pair of magnitudes if both parts
+match within tolerance. Rounded constants must match exactly. Ties favor the
+smaller real magnitude, then the smaller imaginary magnitude. An edge encodes
+both signs, so negation and conjugation need no lookup.
+
+The default tolerance is $2^{-42}$ (1024 times double-precision machine
+epsilon). The numeric index hashes square cells of the plane without rounding
 stored values. C++ callers can set a positive, normal global tolerance with
 {cpp-api:func}`dd::ComplexNumbers::setTolerance`. A smaller tolerance can reduce
 error amplification in small subproblems, but may also prevent sharing of nearly
 equal subgraphs. Neither tolerance choice guarantees polynomial DD size for a
-circuit. Set the tolerance before creating packages: changing it does not
-recanonicalize existing decision diagrams.
+circuit. Set the tolerance before creating packages. Existing decision diagrams
+keep their stored weights.
+
+Within a package, C++ `dd::Edge::operator==` compares the node and the stored
+weight by identity. Use `a.approximatelyEquals(b)` to compare weights within the
+DD tolerance on the same node. Neither comparison checks whether diagrams from
+different packages represent the same map.
 
 ````{admonition} Example _(Normalization of Decision Diagrams)_
 :class: tip
@@ -367,10 +481,14 @@ following _normalized_ and _reduced_ decision diagram:
 :width: 35%
 ```
 
-The first two levels ($q_2$ and $q_1$) of the above diagram naturally encode that the respective qubits have a $50/50$ chance to be in $\ket{0}$ and $\ket{1}$ (since $\vert1/\sqrt{2}\vert^2 = 0.5$).
-Meanwhile, the bottom level ($q_0$) encodes that the probability of $q_0$ depends on the state of $q_1$.
-If $q_1$ is in the $\ket{0}$ state (following the left successor), then $q_0$ has probability $0.5$ for both $\ket{0}$ and $\ket{1}$.
-If $q_1$ is in the $\ket{1}$ state (following the right successor), it is guaranteed that the remaining qubit is in the $\ket{0}$ state.
+The first two levels ($q_2$ and $q_1$) of the above diagram naturally encode
+that the respective qubits have a $50/50$ chance to be in $\ket{0}$ and
+$\ket{1}$ (since $\vert1/\sqrt{2}\vert^2 = 0.5$). Meanwhile, the bottom level
+($q_0$) encodes that the probability of $q_0$ depends on the state of $q_1$. If
+$q_1$ is in the $\ket{0}$ state (following the left successor), then $q_0$ has
+probability $0.5$ for both $\ket{0}$ and $\ket{1}$. If $q_1$ is in the $\ket{1}$
+state (following the right successor), it is guaranteed that the remaining qubit
+is in the $\ket{0}$ state.
 ````
 
 A statevector DD recursively halves the vector and shares redundant subgraphs.
@@ -392,7 +510,7 @@ This representation has the following properties:
   number of qubits.
 - The worst-case size, for states without redundancy, is exponential in the
   number of qubits. More specifically, a maximally large decision diagram has
-  $1+2^1+2^2+\dots+2^{n-1} = 2^n-1$ nodes.
+  $1+2^1+2^2+\dots+2^{n-1} = 2^n-1$ nonterminal nodes.
 - To reduce visual clutter in illustrations of decision diagrams, edge weights
   are commonly not explicitly annotated, but their magnitude and phase are
   reflected in the thickness and the color of the respective edge. In addition,
@@ -438,7 +556,8 @@ operations:
 :width: 65%
 ```
 
-The last equivalence demonstrates how a common factor between the edge weights can be pulled out and attached to the incoming (root) edge.
+The last equivalence demonstrates how a common factor between the edge weights
+can be pulled out and attached to the incoming (root) edge.
 ````
 
 The generalization to larger matrices works analogously to the vector case. To
@@ -451,12 +570,14 @@ the leftmost candidate when squared magnitudes agree within relative tolerance.
 It divides the outgoing weights by the selected weight and moves that factor to
 the incoming edge.
 
-The matrix's overall scale is stored on its root edge. It can be much smaller
-than the internal normalized weights: for example, the root of $H^{\otimes 128}$
-has weight $2^{-64}$. MQT Core retains such small root values using an exact
-index for their real components, while still preferring nonzero special
-constants within tolerance. Internal coefficients use the ordinary numerical
-tolerance, so small local entries may still become zero.
+The root edge stores the matrix's overall scale. For example, the root of
+$H^{\otimes 128}$ has weight $2^{-64}$. MQT Core retains such small root values
+in a separate index. By default, root components within tolerance of $1$ or
+$1/\sqrt{2}$ in magnitude round to those constants. Internal coefficients use
+the same tolerance as vector weights, so small local entries may become zero.
+C++ callers can enable `DDPackageConfig::exactMatrixWeights` to preserve
+distinct matrix weights at the root and on internal edges. Arithmetic still
+rounds to double precision.
 
 Normalization removes a common power-of-two scale before computing squared
 magnitudes and divisions, then retains the original root weight. This avoids
@@ -478,7 +599,8 @@ R_{xx} \Bigl(\theta = \frac{\pi}{2} \Bigl) = \frac{1}{\sqrt{2}}\begin{bmatrix}
 \end{bmatrix}.
 ```
 
-This matrix is equivalent to blocks of $2 \times 2$ matrices corresponding to the identity $I$ and the Pauli-$X$ matrix, i.e.,
+This matrix is equivalent to blocks of $2 \times 2$ matrices corresponding to
+the identity $I$ and the Pauli-$X$ matrix, i.e.,
 
 ```{math}
 :label: rxxmat
@@ -488,7 +610,8 @@ I & -iX \\
 \end{bmatrix}.
 ```
 
-The corresponding (already reduced) decision diagram has the following structure:
+The corresponding (already reduced) decision diagram has the following
+structure:
 
 ```{image} _static/dd-figure-09.svg
 :alt: Rxx rotation sharing identity and Pauli-X submatrices.
@@ -496,10 +619,12 @@ The corresponding (already reduced) decision diagram has the following structure
 :width: 40%
 ```
 
-The two diagonal quadrants in {eq}`rxxmat` share the identity subdiagram.
-The two off-diagonal quadrants share the $X$ subdiagram. MQT Core also
-omits identity levels, so a DD stored in the package can have fewer nodes
-than this illustration.
+The two diagonal quadrants in {eq}`rxxmat` share the identity subdiagram. The
+two off-diagonal quadrants share the $X$ subdiagram. MQT Core also omits
+identity levels, so a DD stored in the package can have fewer nodes than this
+illustration. A matrix with only a terminal represents a scalar multiple of the
+identity. {py:meth}`~mqt.core.dd.MatrixDD.is_identity` ignores global phase by
+default, so it accepts $iI$ and rejects $2I$.
 ````
 
 Again, some interesting properties to point out:
@@ -508,7 +633,7 @@ Again, some interesting properties to point out:
   form of matrix decision diagrams right away, that is, without ever
   constructing the exponentially-sized, maximally-large diagram.
 - A maximally-large matrix decision diagram for $n$ qubits has
-  $\sum_{i=1}^n 4^{i-1} = \frac{(4^n -1)}{3}$ nodes.
+  $\sum_{i=1}^n 4^{i-1} = \frac{(4^n -1)}{3}$ nonterminal nodes.
 - Decision diagrams are not limited to local interactions. Even long-range
   interactions between arbitrary qubits typically produce compact
   representations as decision diagrams. For example, any two-qubit interaction
@@ -525,6 +650,12 @@ DD operations recursively split computations along the graph structure and cache
 shared subproblems. Their cost depends on the distinct subproblems visited and
 the size of the result, as described below. The examples use vectors; the same
 recursive approach extends to matrices.
+
+Use vectors with the same number of qubits for addition, inner products, and
+fidelity. If two nonzero vectors have different widths, Python raises
+`ValueError` and C++ reports a fatal error. An all-zero vector reduces to a
+single terminal that these operations accept at any width. The state $\ket{0}$
+has amplitude one at index zero and retains its qubit.
 
 #### Kronecker Product
 
@@ -588,8 +719,14 @@ do not give a linear time bound.
 
 #### Matrix-Vector Multiplication
 
-Matrix-vector multiplication can be handled in a very similar fashion as
-addition. Standard matrix-vector multiplication can be expressed as
+A nonzero vector must cover every qubit the matrix acts on. Omitted matrix
+levels act as the identity. If the vector is too short, Python's
+{py:meth}`~mqt.core.dd.DDPackage.matrix_vector_multiply` raises `ValueError`. In
+C++, violating this precondition is a fatal error. For inputs of unknown width,
+check `matrix.checkWidth(vector.minWidth())` before calling
+`dd::Package::multiply` or `dd::Package::applyOperation` with a nonzero vector.
+
+For one qubit, matrix-vector multiplication takes the form
 
 ```{math}
 :label: multiplication

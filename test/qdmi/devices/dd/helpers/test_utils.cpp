@@ -17,18 +17,38 @@
 
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/MemoryBuffer.h"
+#include "llvm/Support/Threading.h"
 
+#include <algorithm>
 #include <cassert>
+#include <charconv>
 #include <complex>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
+#include <cstring>
 #include <filesystem>
+#include <iterator>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
 #include <vector>
 
 namespace qdmi_test {
+
+unsigned workerLimit() {
+  auto limit = llvm::heavyweight_hardware_concurrency().compute_thread_count();
+  if (const char* raw = std::getenv("MQT_CORE_DD_WORKER_BUDGET")) {
+    unsigned configured = 0;
+    const auto* last = std::next(raw, static_cast<ptrdiff_t>(std::strlen(raw)));
+    const auto [end, error] = std::from_chars(raw, last, configured);
+    if (error == std::errc{} && end == last && configured > 0) {
+      limit = std::min(limit, configured);
+    }
+  }
+  return limit;
+}
 
 SessionGuard::SessionGuard(const size_t numQubits) {
   auto rc = MQT_DDSIM_QDMI_device_initialize();

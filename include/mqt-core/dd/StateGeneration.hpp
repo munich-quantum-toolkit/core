@@ -33,7 +33,8 @@ namespace dd {
 ///
 /// @param n The number of qubits.
 /// @param dd The DD package to use for making the vector DD.
-/// @param start The starting qubit index. Default is 0.
+/// @param start The first qubit to prepare. For nonempty states, lower
+/// qubits are initialized to zero.
 /// Returns an error if the qubit interval exceeds package
 /// capacity.
 /// @return A vector DD for the all-zero state.
@@ -45,7 +46,8 @@ llvm::Expected<VectorDD> makeZeroState(std::size_t n, Package& dd,
 /// @param n The number of qubits.
 /// @param state The state to construct.
 /// @param dd The DD package to use for making the vector DD.
-/// @param start The starting qubit index. Default is 0.
+/// @param start The first qubit to prepare. For nonempty states, lower
+/// qubits are initialized to zero.
 /// Returns an error if the qubit interval exceeds package capacity
 /// or `size(state) < n`.
 /// @return A vector DD for the computational basis state.
@@ -58,7 +60,8 @@ llvm::Expected<VectorDD> makeBasisState(std::size_t n,
 /// @param n The number of qubits
 /// @param state The state to construct.
 /// @param dd The DD package to use for making the vector DD.
-/// @param start The starting qubit index. Default is 0.
+/// @param start The first qubit to prepare. For nonempty states, lower
+/// qubits are initialized to zero.
 /// Returns an error if the qubit interval exceeds package capacity
 /// or `size(state) < n`.
 /// @return A vector DD for the product state.
@@ -82,8 +85,8 @@ llvm::Expected<VectorDD> makeGHZState(std::size_t n, Package& dd);
 /// \f]
 /// @param n The number of qubits.
 /// @param dd The DD package to use for making the vector DD.
-/// Returns an error if `dd.qubits() < n` or the number of
-/// qubits and currently set tolerance would lead to an underflow.
+/// Returns an error if `dd.qubits() < n` or the amplitude is within
+/// the DD tolerance of zero.
 /// @return A vector DD for the W state.
 llvm::Expected<VectorDD> makeWState(std::size_t n, Package& dd);
 

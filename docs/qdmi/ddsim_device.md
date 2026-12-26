@@ -91,9 +91,9 @@ loop. Sampling supports measurement feedback and reset; loops must terminate.
 
 ### Sampling and statevectors
 
-DDSIM can sample measurement outcomes from every supported program format. Set
-`QDMI_DEVICE_JOB_PARAMETER_SHOTSNUM` to the desired number of shots. In Python,
-use `num_shots`.
+DDSIM can sample every supported program format. The default is 1,024 shots per
+program. To change it, set `QDMI_DEVICE_JOB_PARAMETER_SHOTSNUM` or pass
+`num_shots` in Python.
 
 Jobs that prepare one state for all shots retain it before measurement. You can
 query its statevector and probabilities alongside shots and counts. DDSIM
@@ -145,35 +145,41 @@ sampling applies the same setting independently.
 
 For a fixed shot count, the seed and requested worker setting determine sampled
 outcomes. A smaller grant preserves those outcomes. Changing the worker limit
-may change them. Shot order is unspecified.
+may change them.
 
 ### Program inputs and result order
 
 DDSIM translates OpenQASM through QC to QCO and uses the same decision-diagram
-simulation as {py:class}`~mqt.core.mlir.QCOProgram`.
-
-DDSIM imports OpenQASM 3 in MQT compatibility mode. Unwritten bits read as zero
-in register comparisons and in the returned samples.
+simulation as {py:class}`~mqt.core.mlir.QCOProgram`. It imports OpenQASM 3 in
+MQT compatibility mode. Unwritten bits read as zero in register comparisons and
+in the returned samples.
 
 Sampling returns individual bitstrings through `QDMI_JOB_RESULT_SHOTS` and their
 histogram through `QDMI_JOB_RESULT_HIST_KEYS` and `QDMI_JOB_RESULT_HIST_VALUES`.
-Both results come from the same samples, including mid-circuit measurements. The
-sequence of shots has no defined meaning. Jobs without captured text retain a
-compact histogram and expand shots only when queried. Eligible terminal programs
-in both simulation paths sample populations directly from one prepared DD,
-avoiding a full traversal for every shot when many outcomes coincide. See the
-[QIR execution requirements](../qir/index.md) for sampling eligibility and
-resource limits. OpenQASM classical registers use reverse declaration order,
-with each register most-significant-bit first. QIR records define increasing
-output-bit indices; the device reverses each recorded bitstring before returning
-shots and counts. Equivalent OpenQASM and QIR programs therefore use the same
-bit positions within each bitstring. Adaptive QIR shots can record different
-numbers of bits; their histogram retains these variable-length outcomes.
+Both results come from the same samples, including mid-circuit measurements. If
+every shot records zero bits, `job.get_shots()` returns one empty string per
+shot and `job.get_counts()` returns an empty dictionary. With zero shots, both
+results are empty.
 
-Sparse statevector and probability results use ascending numerical basis-index
-order. Their keys and values share that order. Sparse exports require at most 64
-qubits on a 64-bit platform; wider states return `QDMI_ERROR_NOTSUPPORTED`
-because their basis indices do not fit the sparse representation.
+OpenQASM classical registers appear in reverse declaration order, with the most
+significant bit of each register first. QIR records define increasing output-bit
+indices. DDSIM reverses each recorded bitstring before returning shots and
+counts, so equivalent OpenQASM and QIR programs use the same bit positions.
+Adaptive QIR shots can record different numbers of bits. Their histogram retains
+these variable-length outcomes.
+
+Shot order is unspecified. Jobs without captured text retain a compact histogram
+and expand shots only when queried. Eligible terminal programs in both
+simulation paths sample populations directly from one prepared DD, avoiding a
+full traversal for every shot when many outcomes coincide. See the
+[QIR execution requirements](../qir/index.md) for sampling eligibility and
+resource limits.
+
+Sparse statevectors and probabilities list keys and values in ascending order of
+the basis index. For a zero-qubit state, the only basis key is the empty string.
+On a 64-bit platform, states wider than 64 qubits return
+`QDMI_ERROR_NOTSUPPORTED` because their basis indices do not fit the sparse
+representation.
 
 Dense results are written into the caller's buffer without retaining another
 dense copy. Reuse that buffer when reading the same state repeatedly. Sparse

@@ -20,8 +20,6 @@
 #include "mlir/Support/LLVM.h"
 
 #include "llvm/ADT/SmallVector.h"
-#include "llvm/Support/ErrorHandling.h"
-#include "llvm/Support/FormatVariadic.h"
 
 #include <array>
 #include <cmath>
@@ -29,7 +27,6 @@
 #include <cstdint>
 #include <numbers>
 #include <optional>
-#include <utility>
 
 namespace mlir::qco::decomposition {
 
@@ -52,35 +49,18 @@ static constexpr Matrix2x2 K22_R = Matrix2x2::fromElements(0, 1, -1, 0);
 // TwoQubitBasisDecomposer
 //===----------------------------------------------------------------------===//
 
-TwoQubitBasisDecomposer
-TwoQubitBasisDecomposer::create(const Matrix4x4& basisMatrix,
-                                double basisFidelity) {
-  if (!std::isfinite(basisFidelity) || basisFidelity < 0.0 ||
-      basisFidelity > 1.0) {
-    llvm::reportFatalInternalError(llvm::formatv(
-        "TwoQubitBasisDecomposer: basisFidelity must be finite and in [0, 1] "
-        "(got {0})",
-        basisFidelity));
-  }
-
+std::optional<TwoQubitBasisDecomposer>
+TwoQubitBasisDecomposer::create(const Matrix4x4& basisMatrix) {
   const auto basisWeyl = TwoQubitWeylDecomposition::create(basisMatrix, 1.);
-  if (!basisWeyl) {
-    llvm::reportFatalInternalError(
-        "TwoQubitBasisDecomposer: basis decomposition failed");
+  if (!basisWeyl ||
+      std::abs(basisWeyl->a() - BASIS_PI_OVER_4) >
+          WEYL_DIAGONALIZATION_TOLERANCE ||
+      std::abs(basisWeyl->c()) > WEYL_DIAGONALIZATION_TOLERANCE) {
+    return std::nullopt;
   }
-  const auto isSuperControlled =
-      std::abs(basisWeyl->a() - BASIS_PI_OVER_4) <=
-          WEYL_DIAGONALIZATION_TOLERANCE &&
-      std::abs(basisWeyl->c()) <= WEYL_DIAGONALIZATION_TOLERANCE;
 
   TwoQubitBasisDecomposer decomposer;
-  decomposer.basisFidelity = basisFidelity;
   decomposer.basisWeyl = *basisWeyl;
-  decomposer.isSuperControlled = isSuperControlled;
-  if (!isSuperControlled) {
-    return decomposer;
-  }
-
   const auto b = basisWeyl->b();
   const Complex expMinusB = std::exp(-1i * b);
   const Complex expPlusB = std::exp(1i * b);
@@ -149,180 +129,94 @@ TwoQubitBasisDecomposer::create(const Matrix4x4& basisMatrix,
   return decomposer;
 }
 
-std::optional<TwoQubitNativeDecomposition>
-TwoQubitBasisDecomposer::decomposeTarget(
-    const Matrix4x4& targetUnitary,
-    std::optional<std::uint8_t> numBasisGateUses, uint64_t seed) const {
-  const auto targetWeyl = TwoQubitWeylDecomposition::create(
-      targetUnitary, basisFidelity == 1. ? 1. : WEYL_DEFAULT_FIDELITY, seed);
-  if (!targetWeyl) {
-    return std::nullopt;
-  }
-  return twoQubitDecompose(*targetWeyl, numBasisGateUses);
-}
-
-/// Squared sine of a Weyl angle, up to diagonalization precision.
-static double sineSquared(double angle) {
-  if (std::abs(angle) <= WEYL_DIAGONALIZATION_TOLERANCE) {
-    return 0.;
-  }
-  const auto sine = std::sin(angle);
-  return sine * sine;
-}
-
-/// Average gate infidelity between canonical gates with these angle
-/// differences.
-static double interactionInfidelity(double a, double b, double c) {
-  const auto x = sineSquared(a);
-  const auto y = sineSquared(b);
-  const auto z = sineSquared(c);
-  // 1 - |Tr / 4|² = 1 - (1-x)(1-y)(1-z) - xyz. Expand before
-  // subtracting to retain errors too small to distinguish fidelity from one.
-  return 0.8 * (x * (1. - y) + y * (1. - z) + z * (1. - x));
-}
-
 uint8_t TwoQubitBasisDecomposer::numBasisGates(
     std::array<double, 3> coordinates) const {
   const auto [a, b, c] = coordinates;
-  const std::array infidelities{
-      interactionInfidelity(a, b, c),
-      interactionInfidelity(a - basisWeyl.a(), b - basisWeyl.b(),
-                            c - basisWeyl.c()),
-      0.8 * sineSquared(c),
-      0.,
-  };
-  const uint8_t maxBasisUses = isSuperControlled ? 3 : 1;
-  uint8_t bestNbasis = 0;
-  auto bestError = infidelities[0];
-  double fidelityPower = 1.;
-  for (uint8_t i = 1; i <= maxBasisUses; ++i) {
-    fidelityPower *= basisFidelity;
-    const auto error = (1. - fidelityPower) + fidelityPower * infidelities[i];
-    if (error < bestError) {
-      bestNbasis = i;
-      bestError = error;
+  constexpr double eps = WEYL_DIAGONALIZATION_TOLERANCE;
+  if (std::abs(a) <= eps && std::abs(b) <= eps && std::abs(c) <= eps) {
+    return 0;
+  }
+  if (std::abs(a - basisWeyl.a()) <= eps &&
+      std::abs(b - basisWeyl.b()) <= eps &&
+      std::abs(c - basisWeyl.c()) <= eps) {
+    return 1;
+  }
+  return std::abs(c) <= eps ? 2 : 3;
+}
+
+TwoQubitNativeDecomposition TwoQubitBasisDecomposer::twoQubitDecompose(
+    const TwoQubitWeylDecomposition& target) const {
+  const auto count = numBasisGates(target.coordinates());
+  TwoQubitNativeDecomposition result;
+  result.globalPhase = mqt::normalizeAngle(target.globalPhase() -
+                                           count * basisWeyl.globalPhase() +
+                                           (count == 2 ? BASIS_PI : 0.));
+  if (count == 0) {
+    result.initial = {target.k1l() * target.k2l(), target.k1r() * target.k2r()};
+  } else if (count == 1) {
+    result.initial = {
+        basisWeyl.k2l().adjoint() * target.k2l(),
+        basisWeyl.k2r().adjoint() * target.k2r(),
+    };
+    result.steps.emplace_back().after = {
+        target.k1l() * basisWeyl.k1l().adjoint(),
+        target.k1r() * basisWeyl.k1r().adjoint(),
+    };
+  } else {
+    result.initial = {smb.u3l * target.k2l(), smb.u3r * target.k2r()};
+    result.steps.reserve(count);
+    const auto& left = count == 2 ? smb.q1la : smb.u2la;
+    const auto& right = count == 2 ? smb.q1ra : smb.u2ra;
+    result.steps.emplace_back().after = {
+        left * RZOp::unitaryMatrix(-2. * target.a()) * smb.u2lb,
+        right * RZOp::unitaryMatrix(2. * target.b()) * smb.u2rb,
+    };
+    if (count == 3) {
+      result.steps.emplace_back().after = {
+          smb.u1l,
+          smb.u1ra * RZOp::unitaryMatrix(-2. * target.c()) * smb.u1rb,
+      };
     }
+    result.steps.emplace_back().after = {
+        target.k1l() * (count == 2 ? smb.q0l : smb.u0l),
+        target.k1r() * (count == 2 ? smb.q0r : smb.u0r),
+    };
   }
-  return bestNbasis;
-}
-
-std::optional<TwoQubitNativeDecomposition>
-TwoQubitBasisDecomposer::twoQubitDecompose(
-    const TwoQubitWeylDecomposition& targetDecomposition,
-    std::optional<std::uint8_t> numBasisGateUses) const {
-  const auto bestNbasis =
-      numBasisGateUses ? *numBasisGateUses
-                       : numBasisGates(targetDecomposition.coordinates());
-  if (bestNbasis > (isSuperControlled ? 3 : 1)) {
-    return std::nullopt;
-  }
-
-  SmallVector<Matrix2x2> factors;
-  factors.reserve(singleQubitFactorCount(bestNbasis));
-  switch (bestNbasis) {
-  case 0:
-    decomp0(factors, targetDecomposition);
-    break;
-  case 1:
-    decomp1(factors, targetDecomposition);
-    break;
-  case 2:
-    decomp2Supercontrolled(factors, targetDecomposition);
-    break;
-  case 3:
-    decomp3Supercontrolled(factors, targetDecomposition);
-    break;
-  default:
-    return std::nullopt;
-  }
-
-  double globalPhase = targetDecomposition.globalPhase();
-  globalPhase -= bestNbasis * basisWeyl.globalPhase();
-  if (bestNbasis == 2) {
-    globalPhase += BASIS_PI;
-  }
-  globalPhase = mqt::normalizeAngle(globalPhase);
-
-  return TwoQubitNativeDecomposition{
-      .numBasisUses = bestNbasis,
-      .singleQubitFactors = std::move(factors),
-      .globalPhase = globalPhase,
-  };
-}
-
-void TwoQubitBasisDecomposer::decomp0(SmallVectorImpl<Matrix2x2>& out,
-                                      const TwoQubitWeylDecomposition& target) {
-  out.emplace_back(target.k1r() * target.k2r());
-  out.emplace_back(target.k1l() * target.k2l());
-}
-
-void TwoQubitBasisDecomposer::decomp1(
-    SmallVectorImpl<Matrix2x2>& out,
-    const TwoQubitWeylDecomposition& target) const {
-  out.emplace_back(basisWeyl.k2r().adjoint() * target.k2r());
-  out.emplace_back(basisWeyl.k2l().adjoint() * target.k2l());
-  out.emplace_back(target.k1r() * basisWeyl.k1r().adjoint());
-  out.emplace_back(target.k1l() * basisWeyl.k1l().adjoint());
-}
-
-void TwoQubitBasisDecomposer::decomp2Supercontrolled(
-    SmallVectorImpl<Matrix2x2>& out,
-    const TwoQubitWeylDecomposition& target) const {
-  out.emplace_back(smb.u3r * target.k2r());
-  out.emplace_back(smb.u3l * target.k2l());
-  out.emplace_back(smb.q1ra * RZOp::unitaryMatrix(2. * target.b()) * smb.u2rb);
-  out.emplace_back(smb.q1la * RZOp::unitaryMatrix(-2. * target.a()) * smb.u2lb);
-  out.emplace_back(target.k1r() * smb.q0r);
-  out.emplace_back(target.k1l() * smb.q0l);
-}
-
-void TwoQubitBasisDecomposer::decomp3Supercontrolled(
-    SmallVectorImpl<Matrix2x2>& out,
-    const TwoQubitWeylDecomposition& target) const {
-  out.emplace_back(smb.u3r * target.k2r());
-  out.emplace_back(smb.u3l * target.k2l());
-  out.emplace_back(smb.u2ra * RZOp::unitaryMatrix(2. * target.b()) * smb.u2rb);
-  out.emplace_back(smb.u2la * RZOp::unitaryMatrix(-2. * target.a()) * smb.u2lb);
-  out.emplace_back(smb.u1ra * RZOp::unitaryMatrix(-2. * target.c()) * smb.u1rb);
-  out.emplace_back(smb.u1l);
-  out.emplace_back(target.k1r() * smb.u0r);
-  out.emplace_back(target.k1l() * smb.u0l);
+  return result;
 }
 
 SmallVector<Value, 2> TwoQubitBasisDecomposer::emitCartan(
     RewriterBase& rewriter, Location loc, Value qubit0, Value qubit1,
     std::array<Value, 3> angles, const std::array<Matrix2x2, 2>& frames,
-    const CompilerTarget::SynthesisBasis& basis) const {
+    const CompilerTarget::SynthesisBasis& basis, bool swapped) const {
+  // Absorb the three quarter turns of SWAP without shifting runtime
+  // angles. The second rotation enters this decomposition negated.
+  const auto turn = RZOp::unitaryMatrix(BASIS_PI / 2.);
   // Split the same three-gate template at its parameterized RZ factors.
-  const std::array<TwoQubitNativeDecomposition, 3> stages{
-      {
-          {
-              .numBasisUses = 1,
-              .singleQubitFactors =
-                  {
-                      smb.u3r * frames[1].adjoint(),
-                      smb.u3l * frames[0].adjoint(),
-                      smb.u2rb,
-                      smb.u2lb,
-                  },
-          },
-          {
-              .numBasisUses = 1,
-              .singleQubitFactors = {smb.u2ra, smb.u2la, smb.u1rb, smb.u1l},
-          },
-          {
-              .numBasisUses = 1,
-              .singleQubitFactors =
-                  {
-                      smb.u1ra,
-                      Matrix2x2::identity(),
-                      frames[1] * smb.u0r,
-                      frames[0] * smb.u0l,
-                  },
-          },
-      },
+  using Local = TwoQubitNativeDecomposition::Local;
+  const auto stage = [](const Local& initial, const Local& after) {
+    return TwoQubitNativeDecomposition{
+        .initial = initial,
+        .steps = {{.after = after}},
+    };
   };
-  double phase = -3. * basisWeyl.globalPhase();
+  const std::array stages{
+      stage(
+          {
+              smb.u3l * frames[swapped ? 1 : 0].adjoint(),
+              smb.u3r * frames[swapped ? 0 : 1].adjoint(),
+          },
+          {
+              swapped ? turn * smb.u2lb : smb.u2lb,
+              swapped ? turn.adjoint() * smb.u2rb : smb.u2rb,
+          }),
+      stage({smb.u2la, smb.u2ra},
+            {smb.u1l, swapped ? turn * smb.u1rb : smb.u1rb}),
+      stage({Matrix2x2::identity(), smb.u1ra},
+            {frames[0] * smb.u0l, frames[1] * smb.u0r}),
+  };
+  double phase =
+      (swapped ? BASIS_PI_OVER_4 : 0.) - 3. * basisWeyl.globalPhase();
   std::array wires{qubit0, qubit1};
   for (size_t i = 0; i < stages.size(); ++i) {
     const auto result =
@@ -332,26 +226,18 @@ SmallVector<Value, 2> TwoQubitBasisDecomposer::emitCartan(
     if (i == 0) {
       wires[0] = synthesizePauliRotation1Q(rewriter, loc, wires[0],
                                            PauliAxis::Z, angles[0], basis);
-      wires[1] = synthesizePauliRotation1Q(
-          rewriter, loc, wires[1], PauliAxis::Z,
-          rewriter.createOrFold<arith::NegFOp>(loc, angles[1]), basis);
-    } else if (i == 1) {
+      if (angles[1]) {
+        wires[1] = synthesizePauliRotation1Q(
+            rewriter, loc, wires[1], PauliAxis::Z,
+            rewriter.createOrFold<arith::NegFOp>(loc, angles[1]), basis);
+      }
+    } else if (i == 1 && angles[2]) {
       wires[1] = synthesizePauliRotation1Q(rewriter, loc, wires[1],
                                            PauliAxis::Z, angles[2], basis);
     }
   }
   emitGPhaseIfNeeded(rewriter, loc, phase);
   return {wires[0], wires[1]};
-}
-
-std::optional<TwoQubitNativeDecomposition>
-decomposeTwoQubitWithBasis(const Matrix4x4& target,
-                           const Matrix4x4& basisMatrix,
-                           const double basisFidelity,
-                           const std::optional<std::uint8_t> numBasisUses) {
-  const auto decomposer =
-      TwoQubitBasisDecomposer::create(basisMatrix, basisFidelity);
-  return decomposer.decomposeTarget(target, numBasisUses);
 }
 
 } // namespace mlir::qco::decomposition

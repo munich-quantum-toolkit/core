@@ -15,8 +15,11 @@
 #include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
 #include "mqt/bench/Generate.h"
 
+#include "support/TestSupport.hpp"
+
 #include "gtest/gtest.h"
 
+#include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/Attributes.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/OpDefinition.h"
@@ -30,6 +33,7 @@
 #include "llvm/Support/LogicalResult.h"
 
 #include <cstddef>
+#include <string>
 #include <utility>
 #include <variant>
 
@@ -102,6 +106,30 @@ template <class Op> [[nodiscard]] size_t countOps(mlir::ModuleOp moduleOp) {
   size_t count = 0;
   moduleOp.walk([&count](mlir::Operation* /*unused*/) { ++count; });
   return count;
+}
+
+[[nodiscard]] inline std::string alternatingBits(size_t width = 512) {
+  std::string bits(width, '0');
+  for (size_t index = 0; index < bits.size(); index += 2) {
+    bits[index] = '1';
+  }
+  return bits;
+}
+
+template <class Benchmark>
+void expectStructuredCircuit(const Benchmark& benchmark) {
+  auto program = generate(benchmark);
+  ASSERT_TRUE(mlir::succeeded(program));
+  EXPECT_GT(countOps<mlir::scf::ForOp>(program->module()), 0U);
+  EXPECT_LT(countOperations(program->module()), 100U);
+}
+
+[[nodiscard]] inline mlir::QCOProgram
+roundTripQCOThroughJeff(mlir::QCOProgram&& program) {
+  using ::mqt::test::value;
+  auto jeff = value(std::move(program).intoJeff());
+  auto restored = value(mlir::JeffProgram::fromBytes(jeff.toBytes()));
+  return value(std::move(restored).intoQCO());
 }
 
 inline void expectJeffRoundTrip(mlir::QCProgram&& program) {

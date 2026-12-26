@@ -16,7 +16,7 @@
 #include "mqt/Dialect/QCO/Utils/LinearityUtils.h"
 #include "mqt/Dialect/QCO/Utils/Matrix.h"
 
-#include "ExactUnitaryTest.h"
+#include "VerificationTest.h"
 
 #include "gtest/gtest.h"
 
@@ -497,6 +497,108 @@ TEST_F(QCONumericSimplificationTest, RotationMergeRetainsDynamicAngles) {
   auto function = moduleOp->lookupSymbol<func::FuncOp>("test");
   EXPECT_EQ(llvm::range_size(function.getBody().getOps<RXOp>()), 2U);
   EXPECT_TRUE(function.getBody().getOps<arith::AddFOp>().empty());
+}
+
+TEST_F(QCONumericSimplificationTest,
+       SymbolicRotationsCancelAcrossCommutingProducts) {
+  constexpr StringLiteral source = R"mlir(
+    module {
+      func.func @main(%theta: f64) attributes {mqt.entry_point} {
+        %a = qco.static 0 : !qco.qubit
+        %b = qco.static 1 : !qco.qubit
+        %c = qco.static 2 : !qco.qubit
+        %angle = arith.constant 0.38 : f64
+        %a1, %b1 = qco.rxx(%theta) %a, %b : !qco.qubit, !qco.qubit
+        %a2 = qco.rx(%angle) %a1 : !qco.qubit
+        %a3, %c1 = qco.rxx(%angle) %a2, %c : !qco.qubit, !qco.qubit
+        %neg = arith.negf %theta : f64
+        %b2, %a4 = qco.rxx(%neg) %b1, %a3 : !qco.qubit, !qco.qubit
+        %a5, %b3 = qco.ryy(%neg) %a4, %b2 : !qco.qubit, !qco.qubit
+        %a6, %b4 = qco.rzz(%angle) %a5, %b3 : !qco.qubit, !qco.qubit
+        %a7, %b5 = qco.ryy(%theta) %a6, %b4 : !qco.qubit, !qco.qubit
+        qco.sink %a7 : !qco.qubit
+        qco.sink %b5 : !qco.qubit
+        qco.sink %c1 : !qco.qubit
+        return
+      }
+    }
+  )mlir";
+  auto original = parseSourceString<ModuleOp>(source, &context_);
+  auto actual = simplify(source);
+  ASSERT_TRUE(original);
+  ASSERT_TRUE(actual);
+  auto function = actual->lookupSymbol<func::FuncOp>("main");
+  EXPECT_TRUE(llvm::hasSingleElement(function.getOps<RXXOp>()));
+  EXPECT_TRUE(function.getOps<RYYOp>().empty());
+  ::mqt::test::expectStaticUnitaryEqual(*original, *actual, 3, 1e-12,
+                                        {{-.71}, {4.7}});
+}
+
+TEST_F(QCONumericSimplificationTest,
+       SymbolicRotationsTrackCliffordSignsAndScalarPhase) {
+  constexpr StringLiteral source = R"mlir(
+    module {
+      func.func @main(%theta: f64) attributes {mqt.entry_point} {
+        %a = qco.static 0 : !qco.qubit
+        %b = qco.static 1 : !qco.qubit
+        %b1 = qco.rz(%theta) %b : !qco.qubit
+        %a1, %b2 = qco.ctrl(%a) targets(%t = %b1) {
+          %x = qco.x %t : !qco.qubit
+          qco.yield %x : !qco.qubit
+        } : ({!qco.qubit}, {!qco.qubit})
+        %minus = arith.constant -1.0 : f64
+        %neg = arith.mulf %minus, %theta : f64
+        %a2, %b3 = qco.rzz(%neg) %a1, %b2 : !qco.qubit, !qco.qubit
+        %a3 = qco.p(%theta) %a2 : !qco.qubit
+        %a4 = qco.x %a3 : !qco.qubit
+        %a5 = qco.p(%theta) %a4 : !qco.qubit
+        qco.sink %a5 : !qco.qubit
+        qco.sink %b3 : !qco.qubit
+        return
+      }
+    }
+  )mlir";
+  auto original = parseSourceString<ModuleOp>(source, &context_);
+  auto actual = simplify(source);
+  ASSERT_TRUE(original);
+  ASSERT_TRUE(actual);
+  auto function = actual->lookupSymbol<func::FuncOp>("main");
+  EXPECT_TRUE(function.getOps<RZOp>().empty());
+  EXPECT_TRUE(function.getOps<RZZOp>().empty());
+  EXPECT_TRUE(function.getOps<POp>().empty());
+  ::mqt::test::expectStaticUnitaryEqual(*original, *actual, 2, 1e-12,
+                                        {{-.71}, {4.7}});
+}
+
+TEST_F(QCONumericSimplificationTest,
+       SymbolicRotationsRespectAxesAndWireBoundaries) {
+  constexpr StringLiteral source = R"mlir(
+    module {
+      func.func @main(%theta: f64) attributes {mqt.entry_point} {
+        %a = qco.static 0 : !qco.qubit
+        %b = qco.static 1 : !qco.qubit
+        %neg = arith.negf %theta : f64
+        %a1, %b1 = qco.rxx(%theta) %a, %b : !qco.qubit, !qco.qubit
+        %b2 = qco.rz(%theta) %b1 : !qco.qubit
+        %a2, %b3 = qco.rxx(%neg) %a1, %b2 : !qco.qubit, !qco.qubit
+        %a3, %b4 = qco.rzx(%theta) %a2, %b3 : !qco.qubit, !qco.qubit
+        %b5, %a4 = qco.rzx(%neg) %b4, %a3 : !qco.qubit, !qco.qubit
+        %a5 = qco.rx(%theta) %a4 : !qco.qubit
+        %a6 = qco.barrier %a5 : !qco.qubit
+        %a7 = qco.rx(%neg) %a6 : !qco.qubit
+        qco.sink %a7 : !qco.qubit
+        qco.sink %b5 : !qco.qubit
+        return
+      }
+    }
+  )mlir";
+  auto original = parseSourceString<ModuleOp>(source, &context_);
+  auto actual = simplify(source);
+  ASSERT_TRUE(original);
+  ASSERT_TRUE(actual);
+  auto function = actual->lookupSymbol<func::FuncOp>("main");
+  EXPECT_EQ(llvm::range_size(function.getOps<RXOp>()), 2U);
+  ::mqt::test::expectStaticUnitaryEqual(*original, *actual, 2, 1e-12, {{.37}});
 }
 
 TEST_F(QCONumericSimplificationTest, RotationMergeCombinesSafeConstantAngles) {

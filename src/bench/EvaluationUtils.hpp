@@ -10,8 +10,10 @@
 
 #pragma once
 
+#include "bench/BenchmarkBase.hpp"
 #include "bench/Evaluation.hpp"
 
+#include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/Support/Error.h"
 
 #include <algorithm>
@@ -22,6 +24,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <string>
 #include <string_view>
 #include <system_error>
 
@@ -38,21 +41,6 @@ parseBinaryValue(const std::string_view bitstring) {
     return std::nullopt;
   }
   return value;
-}
-
-inline llvm::Error validateOutcome(const std::string_view outcome,
-                                   const size_t width) {
-  if (outcome.size() != width) {
-    return llvm::createStringError(
-        std::errc::invalid_argument,
-        "outcome width does not match the benchmark output");
-  }
-  if (!std::ranges::all_of(
-          outcome, [](const char bit) { return bit == '0' || bit == '1'; })) {
-    return llvm::createStringError(std::errc::invalid_argument,
-                                   "outcome must contain only '0' and '1'");
-  }
-  return llvm::Error::success();
 }
 
 [[nodiscard]] inline llvm::Expected<size_t> validateCounts(const Counts& counts,
@@ -81,50 +69,73 @@ inline llvm::Error validateOutcome(const std::string_view outcome,
   return totalShots;
 }
 
-template <class Probability>
-[[nodiscard]] llvm::Expected<Evaluation>
-evaluate(const Counts& counts, const size_t width,
-         const Probability& probability,
-         const std::optional<std::string_view> successOutcome = std::nullopt) {
+[[nodiscard]] inline double fraction(size_t part, size_t total) {
+  // NOLINTNEXTLINE(google-runtime-float)
+  return static_cast<double>(static_cast<long double>(part) / total);
+}
+
+using SuccessPredicate = llvm::function_ref<bool(std::string_view, double)>;
+
+[[nodiscard]] inline llvm::Expected<Evaluation>
+evaluate(const Counts& counts, size_t width,
+         llvm::function_ref<double(std::string_view)> probability,
+         SuccessPredicate succeeds) {
   auto totalShots = validateCounts(counts, width);
   if (!totalShots) {
     return totalShots.takeError();
   }
-  size_t successShots = 0;
+  size_t hits = 0;
 
   // Extended precision prevents avoidable loss while summing distributions.
   // NOLINTBEGIN(google-runtime-float)
+  const auto shots = static_cast<long double>(*totalShots);
   long double observedDistance = 0.L;
   long double observedIdealMass = 0.L;
   long double coefficient = 0.L;
   for (const auto& [outcome, count] : counts) {
-    if (successOutcome && outcome == *successOutcome) {
-      successShots = count;
+    const auto mass = probability(outcome);
+    if (succeeds && succeeds(outcome, mass)) {
+      hits += count;
     }
-    const auto ideal = static_cast<long double>(probability(outcome, count));
-    const auto observed =
-        static_cast<long double>(count) / static_cast<long double>(*totalShots);
-    observedDistance += std::abs(observed - ideal);
+    const auto ideal = static_cast<long double>(mass);
+    const auto observed = static_cast<long double>(count);
+    // Compare in shots so the distance needs only one division.
+    observedDistance += std::abs(observed - (ideal * shots));
     observedIdealMass += ideal;
     // Normalize after summation so a positive ideal does not underflow first.
-    coefficient += std::sqrt(static_cast<long double>(count) * ideal);
+    coefficient += std::sqrt(observed * ideal);
   }
 
+  observedDistance /= shots;
   const auto missingIdealMass = std::max(0.L, 1.L - observedIdealMass);
   const auto totalVariation =
       std::clamp((observedDistance + missingIdealMass) / 2.L, 0.L, 1.L);
-  const auto fidelity = std::clamp(coefficient * coefficient /
-                                       static_cast<long double>(*totalShots),
-                                   0.L, 1.L);
-  const auto success =
-      successOutcome ? std::optional<double>{static_cast<double>(successShots) /
-                                             static_cast<double>(*totalShots)}
-                     : std::nullopt;
+  const auto fidelity = std::clamp(coefficient * coefficient / shots, 0.L, 1.L);
   // NOLINTEND(google-runtime-float)
   return Evaluation{
       .shots = *totalShots,
       .totalVariationDistance = static_cast<double>(totalVariation),
       .squaredHellingerFidelity = static_cast<double>(fidelity),
+      .successProbability =
+          succeeds ? std::optional{fraction(hits, *totalShots)} : std::nullopt,
+  };
+}
+
+[[nodiscard]] inline llvm::Expected<Evaluation>
+evaluateDeterministic(const Counts& counts, const std::string& expected) {
+  auto total = validateCounts(counts, expected.size());
+  if (!total) {
+    return total.takeError();
+  }
+  const auto it = counts.find(expected);
+  const auto hits = it == counts.end() ? 0 : it->second;
+  // A point mass has fidelity equal to its observed probability. Compute
+  // the missed fraction independently so a single miss stays visible.
+  const auto success = fraction(hits, *total);
+  return Evaluation{
+      .shots = *total,
+      .totalVariationDistance = fraction(*total - hits, *total),
+      .squaredHellingerFidelity = success,
       .successProbability = success,
   };
 }
@@ -132,13 +143,25 @@ evaluate(const Counts& counts, const size_t width,
 template <class Benchmark>
 [[nodiscard]] llvm::Expected<Evaluation>
 evaluate(const Benchmark& benchmark, const Counts& counts,
-         const std::optional<std::string_view> successOutcome = std::nullopt) {
+         SuccessPredicate succeeds = nullptr) {
   return evaluate(
       counts, benchmark.output().width,
-      [&benchmark](const std::string_view outcome, size_t) {
+      [&benchmark](std::string_view outcome) {
         return benchmark.probability(outcome);
       },
-      successOutcome);
+      succeeds);
 }
 
 } // namespace mqt::bench::detail
+
+namespace mqt::bench {
+
+template <class Derived, class Options>
+llvm::Expected<Evaluation>
+BenchmarkBase<Derived, Options>::evaluate(const Counts& counts) const
+  requires HasProbability<Derived>
+{
+  return detail::evaluate(static_cast<const Derived&>(*this), counts);
+}
+
+} // namespace mqt::bench

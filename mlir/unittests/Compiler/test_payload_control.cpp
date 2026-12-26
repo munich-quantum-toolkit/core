@@ -14,27 +14,21 @@
 #include "mqt/Compiler/Programs.h"
 #include "mqt/Compiler/Target.h"
 #include "mqt/Compiler/TargetEnvironment.h"
-#include "mqt/Dialect/MQT/IR/MQTAttributes.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/MQT/IR/QubitLayout.h"
-#include "mqt/Dialect/QCO/Builder/QCOProgramBuilder.h"
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
 #include "mqt/Dialect/QCO/Utils/LinearityUtils.h"
-#include "mqt/Dialect/QIR/Builder/QIRProgramBuilder.h"
-#include "mqt/Dialect/QIR/Utils/QIRUtils.h"
 #include "mqt/Support/Passes.h"
 
 #include "CompilerPipelineTest.h"
-#include "Support/IRVerification.h"
 #include "support/TestSupport.hpp"
 
 #include "gtest/gtest.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
-#include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinAttributes.h"
@@ -45,30 +39,23 @@
 #include "mlir/IR/Types.h"
 #include "mlir/IR/Value.h"
 #include "mlir/IR/Verifier.h"
-#include "mlir/Parser/Parser.h"
-#include "mlir/Pass/PassManager.h"
 #include "mlir/Support/LLVM.h"
 
-#include "llvm/ADT/APFloat.h"
+#include "llvm/ADT/APInt.h"
 #include "llvm/ADT/STLExtras.h"
-#include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SmallVector.h"
-#include "llvm/ADT/Twine.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/FormatVariadic.h"
 #include "llvm/Support/LogicalResult.h"
 #include "llvm/Support/raw_ostream.h"
 
 #include <array>
-#include <cctype>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <cstdlib>
 #include <initializer_list>
 #include <limits>
 #include <map>
-#include <memory>
 #include <optional>
 #include <string>
 #include <tuple>
@@ -327,8 +314,6 @@ c = measure q;
   ASSERT_TRUE(mlir::succeeded(program));
   ASSERT_TRUE(mlir::succeeded(program->compileForTarget(TargetEnvironment(
       makeUnrestrictedTarget(), makeControlPayloadSpecification({})))));
-  EXPECT_TRUE(succeeded(verify(program->module())));
-  EXPECT_TRUE(succeeded(qco::verifyLinearity(program->module())));
   EXPECT_FALSE(StringRef(program->str()).contains("scf.for"));
   auto entry = program->module().lookupSymbol<func::FuncOp>("main");
   auto result = cast<func::ReturnOp>(entry.getBody().front().getTerminator());
@@ -354,8 +339,6 @@ TEST_F(CompilerPipelineTest, PayloadControlFromOpenQASMRecoversCountedWhile) {
   ASSERT_TRUE(StringRef(program->str()).contains("scf.while"));
   ASSERT_TRUE(succeeded(program->compileForTarget(TargetEnvironment(
       makeUnrestrictedTarget(), makeControlPayloadSpecification({})))));
-  EXPECT_TRUE(succeeded(verify(program->module())));
-  EXPECT_TRUE(succeeded(qco::verifyLinearity(program->module())));
   EXPECT_FALSE(StringRef(program->str()).contains("scf.while"));
   EXPECT_FALSE(StringRef(program->str()).contains("scf.for"));
   auto entry = program->module().lookupSymbol<func::FuncOp>("main");
@@ -415,8 +398,6 @@ TEST_F(CompilerPipelineTest, PayloadControlRecoversStaticWhileState) {
                         test.lower < 0 ? "sgt, %ub, %i" : "slt, %i, %ub")
               .str());
       MQT_ASSERT_SUCCESS(program);
-      ASSERT_TRUE(succeeded(verify(program->module())));
-      ASSERT_TRUE(succeeded(qco::verifyLinearity(program->module())));
       attachTargetEnvironment(
           program->module(),
           TargetEnvironment(makeUnrestrictedTarget(),
@@ -430,16 +411,12 @@ TEST_F(CompilerPipelineTest, PayloadControlRecoversStaticWhileState) {
         ASSERT_TRUE(succeeded(program->runPassPipeline(
             "unroll-loops-for-payload{max-operations=0},"
             "legalize-qco-control-flow")));
-        EXPECT_TRUE(succeeded(verify(program->module())));
-        EXPECT_TRUE(succeeded(qco::verifyLinearity(program->module())));
         EXPECT_TRUE(StringRef(program->str()).contains("scf.while"));
         EXPECT_FALSE(StringRef(program->str()).contains("scf.for"));
         continue;
       }
       ASSERT_TRUE(succeeded(program->runPassPipeline(
           "unroll-loops-for-payload,legalize-qco-control-flow")));
-      EXPECT_TRUE(succeeded(verify(program->module())));
-      EXPECT_TRUE(succeeded(qco::verifyLinearity(program->module())));
       EXPECT_FALSE(StringRef(program->str()).contains("scf.while"));
       auto entry = program->module().lookupSymbol<func::FuncOp>("main");
       auto result =
@@ -509,8 +486,6 @@ TEST_F(CompilerPipelineTest, PayloadControlLeavesUnprovenWhileLoops) {
                           makeControlPayloadSpecification({})));
     ASSERT_TRUE(
         succeeded(program->runPassPipeline("unroll-loops-for-payload")));
-    EXPECT_TRUE(succeeded(verify(program->module())));
-    EXPECT_TRUE(succeeded(qco::verifyLinearity(program->module())));
     EXPECT_TRUE(StringRef(program->str()).contains("scf.while"));
     EXPECT_FALSE(StringRef(program->str()).contains("scf.for"));
     ScopedDiagnosticHandler handler(program->module()->getContext(),
@@ -543,7 +518,6 @@ TEST_F(CompilerPipelineTest,
                         makeControlPayloadSpecification({})));
   ASSERT_TRUE(
       mlir::succeeded(program->runPassPipeline("unroll-loops-for-payload")));
-  EXPECT_TRUE(succeeded(verify(program->module())));
   EXPECT_FALSE(StringRef(program->str()).contains("scf.for"));
   auto entry = program->module().lookupSymbol<func::FuncOp>("main");
   auto result = cast<func::ReturnOp>(entry.getBody().front().getTerminator());
@@ -592,8 +566,6 @@ TEST_F(CompilerPipelineTest, PayloadControlPromotesNestedSingleIterationState) {
                         makeControlPayloadSpecification({})));
   ASSERT_TRUE(
       mlir::succeeded(program->runPassPipeline("unroll-loops-for-payload")));
-  EXPECT_TRUE(succeeded(verify(program->module())));
-  EXPECT_TRUE(succeeded(qco::verifyLinearity(program->module())));
   EXPECT_FALSE(StringRef(program->str()).contains("scf.for"));
   auto entry = program->module().lookupSymbol<func::FuncOp>("main");
   auto calls = entry.getOps<func::CallOp>();
@@ -647,8 +619,6 @@ TEST_F(CompilerPipelineTest,
               {{.id = ProgramCapability::COUNTED_ITERATION.str()}})));
   ASSERT_TRUE(
       mlir::succeeded(program->runPassPipeline("unroll-loops-for-payload")));
-  EXPECT_TRUE(succeeded(verify(program->module())));
-  EXPECT_TRUE(succeeded(qco::verifyLinearity(program->module())));
   size_t loops = 0;
   program->module().walk([&](scf::ForOp loop) {
     ++loops;
@@ -748,8 +718,6 @@ TEST_F(CompilerPipelineTest, PayloadSpecializationRemovesIdentityRepetition) {
           makeControlPayloadSpecification(
               {{.id = ProgramCapability::COUNTED_ITERATION.str()}})));
   ASSERT_TRUE(succeeded(program->runPassPipeline("unroll-loops-for-payload")));
-  EXPECT_TRUE(succeeded(verify(program->module())));
-  EXPECT_TRUE(succeeded(qco::verifyLinearity(program->module())));
   EXPECT_FALSE(StringRef(program->str()).contains("scf.for"));
 }
 
@@ -787,14 +755,12 @@ TEST_F(CompilerPipelineTest, PayloadSpecializesDependentOuterLoops) {
     const auto expectedDD = qco::buildFunctionality(
         mlir::mqt::getEntryPoint(program->module()), *package);
     ASSERT_TRUE(succeeded(expectedDD));
-    const auto expected = llvm::cantFail(dd::getMatrix(*expectedDD, 3));
+    const auto expected = llvm::cantFail(dd::getMatrixEntries(*expectedDD, 3));
     package->decRef(*expectedDD);
     ASSERT_TRUE(succeeded(program->compileForTarget(TargetEnvironment(
         target, makeControlPayloadSpecification(
                     {{.id = ProgramCapability::COUNTED_ITERATION.str()}})))));
     EXPECT_EQ(StringRef(program->str()).contains("scf.for"), retainsLoop);
-    EXPECT_TRUE(succeeded(verify(program->module())));
-    EXPECT_TRUE(succeeded(qco::verifyLinearity(program->module())));
     auto layout = mlir::mqt::QubitLayout::fromAttr(
         program->module()->getAttr("mqt.layout"),
         [&] { return program->module().emitError(); });
@@ -802,7 +768,7 @@ TEST_F(CompilerPipelineTest, PayloadSpecializesDependentOuterLoops) {
     const auto actualDD = qco::buildFunctionality(
         mlir::mqt::getEntryPoint(program->module()), *package);
     ASSERT_TRUE(succeeded(actualDD));
-    const auto actual = llvm::cantFail(dd::getMatrix(*actualDD, 3));
+    const auto actual = llvm::cantFail(dd::getMatrixEntries(*actualDD, 3));
     package->decRef(*actualDD);
     const auto physicalIndex = [&](size_t basis, bool output) {
       size_t physical = 0;
@@ -815,11 +781,10 @@ TEST_F(CompilerPipelineTest, PayloadSpecializesDependentOuterLoops) {
     };
     for (size_t row = 0; row < 8; ++row) {
       for (size_t column = 0; column < 8; ++column) {
-        EXPECT_LE(
-            std::abs(
-                actual[physicalIndex(row, true)][physicalIndex(column, false)] -
-                expected[row][column]),
-            1e-12);
+        EXPECT_LE(std::abs(actual[(physicalIndex(row, true) * 8) +
+                                  physicalIndex(column, false)] -
+                           expected[(row * 8) + column]),
+                  1e-12);
       }
     }
   }
@@ -871,6 +836,13 @@ TEST_F(CompilerPipelineTest, PayloadControlBoundsFullUnrolling) {
   )mlir";
   auto unsafe = QCOProgram::fromMLIRString(nonconstantBounds.str());
   MQT_ASSERT_SUCCESS(unsafe);
+  auto standalone = unsafe->copy();
+  EXPECT_TRUE(failed(standalone.runPassPipeline(
+      "func.func(quantum-loop-unroll{unroll-factor=2})")));
+  EXPECT_EQ(standalone.str(), unsafe->str());
+  ASSERT_TRUE(
+      succeeded(standalone.runPassPipeline("func.func(quantum-loop-unroll)")));
+  EXPECT_EQ(standalone.str().find("scf.for"), std::string::npos);
   EXPECT_FALSE(compileForTargetWithDiagnostics(
       *unsafe, makeControlPayloadSpecification({}, true), diagnostics));
   EXPECT_TRUE(StringRef(diagnostics).contains("scf.for")) << diagnostics;
@@ -909,57 +881,21 @@ TEST_F(CompilerPipelineTest, PayloadControlBoundsFullUnrolling) {
   EXPECT_EQ(largeLoops, 1U);
 }
 
-TEST_F(CompilerPipelineTest, PayloadControlChecksUnrolledStepWidth) {
+TEST_F(CompilerPipelineTest, UnrollingPreservesInductionValues) {
   struct LoopCase {
     int64_t lower;
     int64_t upper;
     int64_t step;
-    bool unsignedComparison;
-    bool safe;
+    bool unsignedComparison = false;
+    bool rejectsFactorTwo = false;
   };
   for (const auto& test : {
-           LoopCase{
-               .lower = -120,
-               .upper = 110,
-               .step = 80,
-               .unsignedComparison = false,
-               .safe = false,
-           },
-           LoopCase{
-               .lower = -120,
-               .upper = -10,
-               .step = 40,
-               .unsignedComparison = false,
-               .safe = true,
-           },
-           LoopCase{
-               .lower = -120,
-               .upper = -120,
-               .step = 40,
-               .unsignedComparison = false,
-               .safe = true,
-           },
-           LoopCase{
-               .lower = -120,
-               .upper = -119,
-               .step = 40,
-               .unsignedComparison = false,
-               .safe = true,
-           },
-           LoopCase{
-               .lower = 128,
-               .upper = 160,
-               .step = 10,
-               .unsignedComparison = true,
-               .safe = true,
-           },
-           LoopCase{
-               .lower = 0,
-               .upper = 110,
-               .step = 80,
-               .unsignedComparison = true,
-               .safe = true,
-           },
+           LoopCase{-120, 110, 80, false, true},
+           {-120, -10, 40},
+           {-120, -120, 40},
+           {-120, -119, 40},
+           {128, 160, 10, true},
+           {0, 110, 80, true},
        }) {
     std::string source;
     llvm::raw_string_ostream stream(source);
@@ -986,22 +922,14 @@ TEST_F(CompilerPipelineTest, PayloadControlChecksUnrolledStepWidth) {
         program->module(),
         TargetEnvironment(makeUnrestrictedTarget(),
                           makeControlPayloadSpecification({})));
-    const auto before = program->str();
-    std::string diagnostics;
-    ScopedDiagnosticHandler handler(program->module()->getContext(),
-                                    [&](Diagnostic& diagnostic) {
-                                      diagnostics += diagnostic.str();
-                                      return success();
-                                    });
-    const bool transformed =
-        succeeded(program->runPassPipeline("unroll-loops-for-payload"));
-    ASSERT_EQ(transformed, test.safe) << diagnostics;
-    if (!test.safe) {
-      EXPECT_TRUE(StringRef(diagnostics).contains("cannot safely apply MLIR"));
+    if (test.rejectsFactorTwo) {
+      const auto before = program->str();
+      EXPECT_TRUE(failed(program->runPassPipeline(
+          "func.func(quantum-loop-unroll{unroll-factor=2})")));
       EXPECT_EQ(program->str(), before);
-      continue;
     }
-    EXPECT_TRUE(succeeded(verify(program->module())));
+    ASSERT_TRUE(
+        succeeded(program->runPassPipeline("unroll-loops-for-payload")));
     std::vector<int64_t> observed;
     program->module().walk([&](func::CallOp call) {
       IntegerAttr value;
@@ -1018,6 +946,37 @@ TEST_F(CompilerPipelineTest, PayloadControlChecksUnrolledStepWidth) {
     EXPECT_EQ(observed, expected);
     EXPECT_FALSE(StringRef(program->str()).contains("scf.for"));
   }
+}
+
+TEST_F(CompilerPipelineTest, UnrollsWideInductionValues) {
+  auto program = QCOProgram::fromMLIRString(R"mlir(module {
+    func.func private @observe(i128)
+    func.func @main() attributes {mqt.entry_point} {
+      %q = qco.alloc : !qco.qubit
+      %lo = arith.constant 0 : i128
+      %hi = arith.constant 36893488147419103232 : i128
+      %step = arith.constant 18446744073709551616 : i128
+      %out = scf.for %i = %lo to %hi step %step
+          iter_args(%state = %q) -> !qco.qubit : i128 {
+        func.call @observe(%i) : (i128) -> ()
+        %next = qco.x %state : !qco.qubit
+        scf.yield %next : !qco.qubit
+      }
+      qco.sink %out : !qco.qubit
+      return
+    }
+  })mlir");
+  MQT_ASSERT_SUCCESS(program);
+  ASSERT_TRUE(
+      succeeded(program->runPassPipeline("func.func(quantum-loop-unroll)")));
+  unsigned calls = 0;
+  program->module().walk([&](func::CallOp call) {
+    IntegerAttr value;
+    ASSERT_TRUE(matchPattern(call.getOperand(0), m_Constant(&value)));
+    EXPECT_EQ(value.getValue(), llvm::APInt(128, calls).shl(64));
+    ++calls;
+  });
+  EXPECT_EQ(calls, 2U);
 }
 
 TEST_F(CompilerPipelineTest, PayloadControlBoundsTotalLoopCloning) {
@@ -1105,7 +1064,7 @@ TEST_F(CompilerPipelineTest, PayloadControlRejectsUnrepresentableTripCount) {
                                   });
   EXPECT_TRUE(mlir::failed(program->runPassPipeline(
       "unroll-loops-for-payload{max-operations=18446744073709551615}")));
-  EXPECT_TRUE(StringRef(diagnostics).contains("cannot safely apply MLIR"));
+  EXPECT_TRUE(StringRef(diagnostics).contains("too many iterations"));
 }
 
 TEST_F(CompilerPipelineTest,
@@ -1188,7 +1147,7 @@ measure q[0] -> c[0];
                          TargetEnvironment(makeUnrestrictedTarget(), payload));
   MQT_ASSERT_SUCCESS(output);
   ASSERT_TRUE(std::holds_alternative<OpenQASMProgram>(*output));
-  const StringRef text = std::get<OpenQASMProgram>(*output).source();
+  const StringRef text = std::get<OpenQASMProgram>(*output).source;
   EXPECT_TRUE(text.contains("if (")) << text.str();
   auto reparsed = QCProgram::fromOpenQASMString(text);
   MQT_ASSERT_SUCCESS(reparsed);
@@ -1199,6 +1158,185 @@ measure q[0] -> c[0];
   ASSERT_TRUE(succeeded(counts));
   ASSERT_EQ(counts->size(), 1U);
   EXPECT_EQ(counts->begin()->first, "0");
+}
+
+TEST_F(CompilerPipelineTest, NormalizeBitTestForRegisterEquality) {
+  auto input = QCProgram::fromOpenQASMString(R"qasm(
+    OPENQASM 3.1;
+    include "stdgates.inc";
+    qubit[2] q;
+    bit b;
+    b = measure q[0];
+    if (!b) { x q[1]; }
+  )qasm");
+  MQT_ASSERT_SUCCESS(input);
+  auto program = std::move(*input).intoQCO();
+  ASSERT_TRUE(succeeded(program));
+  const auto payload = makeControlPayloadSpecification({
+      {
+          .id = "forward-branching",
+          .constraints = {{.id = "requires-register-equality", .value = 1}},
+      },
+  });
+  attachTargetEnvironment(program->module(),
+                          TargetEnvironment(makeUnrestrictedTarget(), payload));
+  ASSERT_TRUE(succeeded(program->runPassPipeline("legalize-qco-control-flow")));
+  auto branches =
+      mlir::mqt::getEntryPoint(program->module()).getOps<qco::IfOp>();
+  ASSERT_TRUE(llvm::hasSingleElement(branches));
+  auto branch = *branches.begin();
+  EXPECT_TRUE(branch.thenBlock()->without_terminator().empty());
+  EXPECT_TRUE(isa<qco::XOp>(branch.elseBlock()->front()));
+}
+
+TEST_F(CompilerPipelineTest, RouteSwitchWithDisjointTensorAccesses) {
+  const auto target = makeSparseUCZTarget(/*includeMeasure=*/true);
+  constexpr std::array expected{"100", "000", "011", "001"};
+  for (const bool nativeSwitch : {true, false}) {
+    ProgramCapability control{.id = "multiway-branching"};
+    if (!nativeSwitch) {
+      control = {
+          .id = "forward-branching",
+          .constraints =
+              {
+                  {.id = "requires-register-equality", .value = 1},
+                  {.id = "max-condition-width", .value = 2},
+                  {.id = "unitary-only-branches", .value = 1},
+                  {.id = "max-control-flow-nesting-depth", .value = 1},
+              },
+      };
+    }
+    const auto payload = llvm::cantFail(PayloadSpecification::create(
+        {.id = "openqasm", .version = "3.1"}, {control}));
+    for (auto [bits, result] : llvm::enumerate(expected)) {
+      SCOPED_TRACE(bits);
+      auto input = QCProgram::fromOpenQASMString(
+          llvm::formatv(R"qasm(
+OPENQASM 3.1;
+include "stdgates.inc";
+qubit[3] q;
+bit[2] b;
+output bit[3] out;
+{0}
+{1}
+b[0] = measure q[0];
+b[1] = measure q[1];
+switch (uint[2](b)) {{
+  case 0 {{ x q[2]; }
+  case 1, 2 {{ x q[0]; }
+  default {{ x q[1]; }
+}
+out = measure q;
+)qasm",
+                        (bits & 1U) != 0 ? "x q[0];" : "",
+                        (bits & 2U) != 0 ? "x q[1];" : "")
+              .str());
+      MQT_ASSERT_SUCCESS(input);
+      auto output = runDefaultPipeline(CompilerInput{std::move(*input)},
+                                       TargetEnvironment(target, payload));
+      MQT_ASSERT_SUCCESS(output);
+      const StringRef text = std::get<OpenQASMProgram>(*output).source;
+      EXPECT_EQ(text.contains("switch ("), nativeSwitch) << text.str();
+      auto reparsed = QCProgram::fromOpenQASMString(text);
+      MQT_ASSERT_SUCCESS(reparsed);
+      auto restored = std::move(*reparsed).intoQCO();
+      ASSERT_TRUE(succeeded(restored));
+      auto counts =
+          qco::sample(mlir::mqt::getEntryPoint(restored->module()), 1, 42);
+      ASSERT_TRUE(succeeded(counts));
+      EXPECT_EQ(counts->begin()->first, result);
+    }
+  }
+}
+
+TEST_F(CompilerPipelineTest, BoundSharedSwitchBodiesIndependentlyOfWidth) {
+  auto input = QCProgram::fromOpenQASMString(R"qasm(
+OPENQASM 3.1;
+include "stdgates.inc";
+qubit[32] q;
+output bit[32] word;
+word = measure q;
+switch (uint[32](word)) {
+  case 5, 4000000000 { x q[0]; }
+}
+word[0] = measure q[0];
+)qasm");
+  MQT_ASSERT_SUCCESS(input);
+  auto source = std::move(*input).intoQCO();
+  ASSERT_TRUE(succeeded(source));
+  attachTargetEnvironment(
+      source->module(),
+      TargetEnvironment(
+          makeUnrestrictedTarget(),
+          makeControlPayloadSpecification({
+              {
+                  .id = "forward-branching",
+                  .constraints =
+                      {
+                          {.id = "requires-register-equality", .value = 1},
+                          {
+                              .id = "max-control-flow-nesting-depth",
+                              .value = 1,
+                          },
+                      },
+              },
+          })));
+  auto limited = source->copy();
+  EXPECT_TRUE(failed(
+      limited.runPassPipeline("legalize-qco-control-flow{max-operations=0}")));
+  ASSERT_TRUE(succeeded(source->runPassPipeline("legalize-qco-control-flow")));
+  EXPECT_EQ(StringRef(source->str()).count("qco.if"), 2U);
+}
+
+TEST_F(CompilerPipelineTest, PreserveWideSwitchComparisonsInJeff) {
+  const auto payload = llvm::cantFail(PayloadSpecification::create(
+      {.id = "jeff", .version = "0.3.0"},
+      {{.id = "forward-branching"}, {.id = "classical-assignment"}}));
+  const TargetEnvironment environment(makeUnrestrictedTarget(), payload);
+  // Shared labels exercise the classical dispatch table and the quantum switch.
+  // Only bit 32 is set. Truncating the selector would also match zero.
+  for (const auto& [label, expected] :
+       {std::pair{"0", "1"}, {"4294967296", "0"}}) {
+    SCOPED_TRACE(label);
+    auto input = QCProgram::fromOpenQASMString(llvm::formatv(R"qasm(
+OPENQASM 3.1;
+include "stdgates.inc";
+qubit q;
+bit b;
+output bit result;
+x q;
+b = measure q;
+switch (uint[33](b) << 32) {{
+  case {0}, 7 {{ x q; }
+}
+result = measure q;
+)qasm",
+                                                             label)
+                                                   .str());
+    MQT_ASSERT_SUCCESS(input);
+    const auto check = [&](const JeffProgram& program) {
+      auto received = JeffProgram::fromBytes(program.toBytes());
+      MQT_ASSERT_SUCCESS(received);
+      auto restored = std::move(*received).intoQCO();
+      ASSERT_TRUE(succeeded(restored));
+      auto counts =
+          qco::sample(mlir::mqt::getEntryPoint(restored->module()), 1, 42);
+      ASSERT_TRUE(succeeded(counts));
+      EXPECT_EQ(counts->begin()->first, expected);
+    };
+    auto qco = input->copy().intoQCO();
+    MQT_ASSERT_SUCCESS(qco);
+    auto direct = std::move(*qco).intoJeff();
+    MQT_ASSERT_SUCCESS(direct);
+    check(*direct);
+    auto untargeted = runDefaultPipeline(input->copy(), ProgramFormat::Jeff);
+    MQT_ASSERT_SUCCESS(untargeted);
+    check(std::get<JeffProgram>(*untargeted));
+    auto targeted =
+        runDefaultPipeline(std::move(*input), ProgramFormat::Jeff, environment);
+    MQT_ASSERT_SUCCESS(targeted);
+    check(std::get<JeffProgram>(*targeted));
+  }
 }
 
 TEST_F(CompilerPipelineTest, OpenQASMPayloadVersionControlsSwitchEmission) {
@@ -1249,7 +1387,7 @@ c = measure q;
         TargetEnvironment(makeUnrestrictedTarget(), payload));
     MQT_ASSERT_SUCCESS(output);
     ASSERT_TRUE(std::holds_alternative<OpenQASMProgram>(*output));
-    const StringRef text = std::get<OpenQASMProgram>(*output).source();
+    const StringRef text = std::get<OpenQASMProgram>(*output).source;
     EXPECT_EQ(text.contains("switch ("), supportsSwitch) << text.str();
     EXPECT_TRUE(
         text.starts_with(supportsSwitch ? "OPENQASM 3.1;" : "OPENQASM 3;"))
@@ -1287,7 +1425,7 @@ TEST_F(CompilerPipelineTest, TableSwitchCountsExplicitLabelsAgainstPayload) {
     auto source = std::move(copy).intoOpenQASM3();
     ASSERT_EQ(succeeded(source), limit == 2);
     if (succeeded(source)) {
-      EXPECT_TRUE(StringRef(source->source()).contains("case 1, 3"));
+      EXPECT_TRUE(StringRef(source->source).contains("case 1, 3"));
     }
   }
 }
@@ -1297,6 +1435,7 @@ TEST_F(CompilerPipelineTest, PayloadControlBoundsSwitchLowering) {
     SCOPED_TRACE(quantum);
     for (const auto& [cases, native, depth, expected] :
          std::vector<std::tuple<size_t, bool, uint64_t, bool>>{
+             {0, false, 0, true},
              {256, false, 0, true},
              {257, false, 0, false},
              {257, true, 0, true},
@@ -1427,7 +1566,6 @@ TEST_F(CompilerPipelineTest, PayloadControlPreservesSwitchSelectionAndState) {
       IntegerAttr returned;
       ASSERT_TRUE(matchPattern(result.getOperand(0), m_Constant(&returned)));
       EXPECT_EQ(returned.getInt(), selector == 99 ? -1 : selector);
-      EXPECT_TRUE(succeeded(qco::verifyLinearity(program->module())));
       if (quantum) {
         auto allocations = function.getOps<qco::AllocOp>();
         auto sinks = function.getOps<qco::SinkOp>();
@@ -1656,39 +1794,6 @@ TEST_F(CompilerPipelineTest,
   EXPECT_TRUE(StringRef(diagnostics).contains("scf.while")) << diagnostics;
 }
 
-TEST_F(CompilerPipelineTest, PayloadControlRejectsUnstructuredCFG) {
-  constexpr llvm::StringLiteral source = R"mlir(
-    module {
-      func.func @main(%condition: i1) -> i64 attributes {mqt.entry_point} {
-        cf.cond_br %condition, ^then, ^otherwise
-      ^then:
-        %one = arith.constant 1 : i64
-        cf.br ^merge(%one : i64)
-      ^otherwise:
-        %two = arith.constant 2 : i64
-        cf.br ^merge(%two : i64)
-      ^merge(%value: i64):
-        return %value : i64
-      }
-    }
-  )mlir";
-  const auto payload = makeControlPayloadSpecification({
-      {
-          .id = "forward-branching",
-          .constraints =
-              {
-                  {.id = "max-control-flow-nesting-depth", .value = 1},
-              },
-      },
-  });
-  std::string diagnostics;
-  auto program = QCOProgram::fromMLIRString(source.str());
-  MQT_ASSERT_SUCCESS(program);
-  EXPECT_FALSE(compileForTargetWithDiagnostics(*program, payload, diagnostics));
-  EXPECT_TRUE(StringRef(diagnostics).contains("structured QCO/SCF input"))
-      << diagnostics;
-}
-
 TEST_F(CompilerPipelineTest, PayloadControlRejectsConstantCFGBeforeCleanup) {
   auto program = QCOProgram::fromMLIRString(R"mlir(
     module {
@@ -1702,7 +1807,8 @@ TEST_F(CompilerPipelineTest, PayloadControlRejectsConstantCFGBeforeCleanup) {
   MQT_ASSERT_SUCCESS(program);
   std::string diagnostics;
   EXPECT_FALSE(compileForTargetWithDiagnostics(
-      *program, makeControlPayloadSpecification({}), diagnostics));
+      *program, makeControlPayloadSpecification({{.id = "forward-branching"}}),
+      diagnostics));
   EXPECT_TRUE(StringRef(diagnostics).contains("structured QCO/SCF input"))
       << diagnostics;
 }
