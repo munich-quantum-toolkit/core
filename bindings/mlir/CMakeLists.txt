@@ -47,7 +47,6 @@ target_include_directories(${TARGET_NAME} PRIVATE "${PROJECT_SOURCE_DIR}/mlir/li
 target_link_libraries(
   ${TARGET_NAME}
   PRIVATE
-    MQT::CoreBenchGenerate
     MQTCompilerQDMIAdapter
     MQTCompilerDriver
     MQTCompilerCatalystAdapter

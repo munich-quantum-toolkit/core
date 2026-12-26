@@ -23,7 +23,7 @@ from qiskit_support import supports_qiskit_translation
 
 from mqt.core.bench import CostMetric
 from mqt.core.bench.hopping import Hopping, Method
-from mqt.core.bench.maxcut import MaxCut
+from mqt.core.bench.max_cut import MaxCut
 from mqt.core.bench.routing import Routing
 from mqt.core.mlir import CompilerTarget, OutputFormat, compile_program
 
@@ -51,7 +51,7 @@ def test_native_cx_benchmark(method: Method | None) -> None:
             ideal.unitary(np.cos(angle) * np.eye(32) - 1j * np.sin(angle) * Pauli(word).to_matrix(), wires)
 
     reference = case.generate_reference().to_qiskit()
-    assert case.reference.metric == CostMetric.NATIVE_CX
+    assert case.reference.metric == CostMetric.NATIVE_CX_COUNT
     assert reference.count_ops()["cx"] == case.reference.minimum == 8
     target = case.target
     compiled = compile_program(case.generate(), target=target, output=OutputFormat.QISKIT)

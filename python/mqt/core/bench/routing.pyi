@@ -31,17 +31,6 @@ class Routing:
 
     def __init__(self, target: mqt.core.mlir.CompilerTarget, depth: int, *, seed: int = 10, swaps: int = 0) -> None: ...
     @property
-    def reference(self) -> mqt.core.bench.CostReference:
-        """The objective and its exact minimum."""
-
-    def evaluate(self, cost: int, *, baseline: int | None = None) -> mqt.core.bench.CostEvaluation:
-        """Score a verified count against the exact minimum.
-
-        Pass nonnegative counts for the same instance and metric. Check equivalence
-        and target legality first. Counts below the minimum raise ValueError.
-        """
-
-    @property
     def target(self) -> mqt.core.mlir.CompilerTarget:
         """The device supplied for compilation."""
 
@@ -62,4 +51,18 @@ class Routing:
         """Exchanges as (number of preceding source gates, site, site)."""
 
     def generate(self) -> mqt.core.mlir.QCProgram:
-        """Return a fresh unmeasured program without the reference route."""
+        """Return a fresh unmeasured input program."""
+
+    @property
+    def reference(self) -> mqt.core.bench.CostReference:
+        """The objective and its exact minimum."""
+
+    def evaluate(self, cost: int, *, baseline: int | None = None) -> mqt.core.bench.CostEvaluation:
+        """Score a verified count against the exact minimum.
+
+        Pass nonnegative counts for the same instance and metric. Check equivalence
+        and target legality first.
+
+        Raises:
+            ValueError: If the cost or baseline is below the minimum.
+        """

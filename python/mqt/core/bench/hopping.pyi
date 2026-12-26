@@ -27,9 +27,9 @@ class Hopping:
     """A fermionic hopping evolution in the Jordan-Wigner encoding.
 
     Args:
-        edges: Undirected tree edges on sites zero through len(edges).
+        edges: Undirected tree edges on sites zero through ``len(edges)``.
         seed: Seed for the permutation and hopping angle.
-        method: Source decomposition of the same unitary.
+        method: Whether to share the parity computation between Pauli rotations.
 
     Raises:
         ValueError: If the edges do not form a tree on at least two sites.
@@ -40,18 +40,7 @@ class Hopping:
     ) -> None: ...
     @property
     def method(self) -> Method:
-        """The source decomposition."""
-
-    @property
-    def reference(self) -> mqt.core.bench.CostReference:
-        """The objective and its exact minimum."""
-
-    def evaluate(self, cost: int, *, baseline: int | None = None) -> mqt.core.bench.CostEvaluation:
-        """Score a verified count against the exact minimum.
-
-        Pass nonnegative counts for the same instance and metric. Check equivalence
-        and target legality first. Counts below the minimum raise ValueError.
-        """
+        """Whether the two Pauli rotations share their parity computation."""
 
     @property
     def target(self) -> mqt.core.mlir.CompilerTarget:
@@ -69,8 +58,22 @@ class Hopping:
     def angle(self) -> float:
         """The interaction angle in radians."""
 
-    def generate(self) -> mqt.core.mlir.QCProgram:
-        """Return a fresh unmeasured program without a placement."""
-
     def generate_reference(self) -> mqt.core.mlir.QCProgram:
-        """Return an equivalent program attaining the minimum with initial_layout."""
+        """Return an equivalent program attaining the minimum with ``initial_layout``."""
+
+    def generate(self) -> mqt.core.mlir.QCProgram:
+        """Return a fresh unmeasured input program."""
+
+    @property
+    def reference(self) -> mqt.core.bench.CostReference:
+        """The objective and its exact minimum."""
+
+    def evaluate(self, cost: int, *, baseline: int | None = None) -> mqt.core.bench.CostEvaluation:
+        """Score a verified count against the exact minimum.
+
+        Pass nonnegative counts for the same instance and metric. Check equivalence
+        and target legality first.
+
+        Raises:
+            ValueError: If the cost or baseline is below the minimum.
+        """

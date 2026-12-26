@@ -473,7 +473,7 @@ says nothing about depth, duration or preparing a state from a fixed input.
 - {py:class}`~mqt.core.bench.hopping.Hopping` evolves one Jordan–Wigner hopping
   term. The grouped input shares parity between the two Pauli rotations. The
   separate input computes it twice. Compare both for the same tree and seed.
-- {py:class}`~mqt.core.bench.maxcut.MaxCut` applies Hadamards, one
+- {py:class}`~mqt.core.bench.max_cut.MaxCut` applies Hadamards, one
   $R_{ZZ}(-\theta)$ per tree edge in shuffled order and an $R_X(\pi/4)$ mixer on
   each qubit. This tests one QAOA layer for MaxCut. The reference concerns
   compilation cost. To evaluate sampled cuts, use [QAOA on a cycle](#qaoa).
@@ -487,7 +487,7 @@ import numpy as np
 from qiskit.quantum_info import Operator
 
 from mqt.core.bench.hopping import Hopping, Method
-from mqt.core.bench.maxcut import MaxCut
+from mqt.core.bench.max_cut import MaxCut
 from mqt.core.mlir import (
     CompilationOptions, MappingOptions, OutputFormat, compile_program,
 )

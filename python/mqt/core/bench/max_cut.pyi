@@ -17,7 +17,7 @@ class MaxCut:
     """One unmeasured QAOA layer for MaxCut on the target tree.
 
     Args:
-        edges: Undirected tree edges on sites zero through len(edges).
+        edges: Undirected tree edges on sites zero through ``len(edges)``.
         seed: Seed for the permutation, edge order and cost angle.
 
     Raises:
@@ -25,17 +25,6 @@ class MaxCut:
     """
 
     def __init__(self, edges: Sequence[tuple[int, int]], *, seed: int = 10) -> None: ...
-    @property
-    def reference(self) -> mqt.core.bench.CostReference:
-        """The objective and its exact minimum."""
-
-    def evaluate(self, cost: int, *, baseline: int | None = None) -> mqt.core.bench.CostEvaluation:
-        """Score a verified count against the exact minimum.
-
-        Pass nonnegative counts for the same instance and metric. Check equivalence
-        and target legality first. Counts below the minimum raise ValueError.
-        """
-
     @property
     def target(self) -> mqt.core.mlir.CompilerTarget:
         """The tree target with local operations and bidirectional CX."""
@@ -52,8 +41,22 @@ class MaxCut:
     def angle(self) -> float:
         """The interaction angle in radians."""
 
-    def generate(self) -> mqt.core.mlir.QCProgram:
-        """Return a fresh unmeasured program without a placement."""
-
     def generate_reference(self) -> mqt.core.mlir.QCProgram:
-        """Return an equivalent program attaining the minimum with initial_layout."""
+        """Return an equivalent program attaining the minimum with ``initial_layout``."""
+
+    def generate(self) -> mqt.core.mlir.QCProgram:
+        """Return a fresh unmeasured input program."""
+
+    @property
+    def reference(self) -> mqt.core.bench.CostReference:
+        """The objective and its exact minimum."""
+
+    def evaluate(self, cost: int, *, baseline: int | None = None) -> mqt.core.bench.CostEvaluation:
+        """Score a verified count against the exact minimum.
+
+        Pass nonnegative counts for the same instance and metric. Check equivalence
+        and target legality first.
+
+        Raises:
+            ValueError: If the cost or baseline is below the minimum.
+        """

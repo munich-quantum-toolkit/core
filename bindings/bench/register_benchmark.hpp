@@ -14,6 +14,8 @@
 #include "bench/Evaluation.hpp"
 #include "bench/Fields.hpp"
 #include "bench/JSON.hpp" // IWYU pragma: keep
+#include "mqt/Compiler/Programs.h"
+#include "mqt/bench/Generate.h"
 
 #include "nanobind/nanobind.h"
 #include "nanobind/stl/map.h"         // NOLINT(misc-include-cleaner)
@@ -23,11 +25,11 @@
 
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/Error.h"
+#include "llvm/Support/LogicalResult.h"
 
 #include <array>
 #include <cstddef>
 #include <memory>
-#include <optional>
 #include <string_view>
 #include <system_error>
 #include <tuple>
@@ -81,24 +83,21 @@ auto benchmarkOutcome(T (Benchmark::*method)(std::string_view) const) {
 }
 
 template <class Benchmark>
-void registerCostEvaluation(nanobind::class_<Benchmark>& benchmark) {
+void registerBenchmarkGeneration(
+    nanobind::class_<Benchmark>& benchmark,
+    const char* doc = "Generate the benchmark as a QC program.") {
   namespace nb = nanobind;
-  using namespace nb::literals;
-  benchmark
-      .def_prop_ro("reference", &Benchmark::reference,
-                   "The objective and its exact minimum.")
-      .def(
-          "evaluate",
-          [](const Benchmark& instance, size_t cost,
-             std::optional<size_t> baseline) {
-            return unwrapBenchmark(
-                instance.reference().evaluate(cost, baseline));
-          },
-          "cost"_a, nb::kw_only(), "baseline"_a = nb::none(),
-          R"pb(Score a verified count against the exact minimum.
-
-Pass nonnegative counts for the same instance and metric. Check equivalence
-and target legality first. Counts below the minimum raise ValueError.)pb");
+  benchmark.def(
+      "generate",
+      [](const Benchmark& value) {
+        llvm::FailureOr<mlir::QCProgram> generated = bench::generate(value);
+        if (llvm::failed(generated)) {
+          throw nb::builtin_exception(nb::exception_type::runtime_error,
+                                      "failed to generate benchmark");
+        }
+        return std::move(*generated);
+      },
+      nb::sig("def generate(self) -> mqt.core.mlir.QCProgram"), doc);
 }
 
 template <class Benchmark, class OptionsArg = nanobind::arg>
@@ -174,5 +173,7 @@ void registerOptions(nanobind::handle scope, const char* doc,
 #define MQT_BENCHMARK_FAMILY(TYPE, STEM, ID, DEFINITION_VERSION)               \
   nanobind::class_<bench::TYPE> register##TYPE(nanobind::module_& parent);
 #include "bench/BenchmarkFamilies.inc"
+
+void registerCompilationBenchmarks(nanobind::module_& m);
 
 } // namespace mqt
