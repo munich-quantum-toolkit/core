@@ -10,7 +10,7 @@ if(NOT TARGET ${MQT_CORE_TARGET_NAME}-dd)
   file(GLOB_RECURSE DD_HEADERS ${MQT_CORE_INCLUDE_BUILD_DIR}/dd/*.hpp)
   file(GLOB_RECURSE DD_SOURCES **.cpp)
 
-  add_mqt_core_library(${MQT_CORE_TARGET_NAME}-dd ALIAS_NAME DD FORCE_STATIC HIDDEN_VISIBILITY)
+  add_mqt_core_library(${MQT_CORE_TARGET_NAME}-dd ALIAS_NAME DD)
   llvm_update_compile_flags(${MQT_CORE_TARGET_NAME}-dd)
   target_sources(
     ${MQT_CORE_TARGET_NAME}-dd

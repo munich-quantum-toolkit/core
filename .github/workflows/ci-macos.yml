@@ -39,12 +39,6 @@ jobs:
             "json/sc/**",
             "vendor/**/include/**"
           ],
-          "python-linter": [
-            "bindings/**",
-            "mlir/CMakeLists.txt",
-            "mlir/{bench,include,lib,tools}/**",
-            "vendor/**/{LICENSE,PROVENANCE.json}"
-          ],
           "cd": [
             ".github/workflows/{ci,ci-macos}.yml",
             "**/CMakeLists.txt",

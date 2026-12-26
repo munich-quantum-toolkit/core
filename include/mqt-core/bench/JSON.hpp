@@ -34,7 +34,6 @@
 #include "bench/Teleportation.hpp"
 #include "bench/VQEAnsatz.hpp"
 #include "bench/WState.hpp"
-#include "bench/mqt_core_bench_export.h"
 
 #include "llvm/Support/Error.h"
 
@@ -63,43 +62,40 @@ struct ParsedBenchmark {
 ///
 /// Returns an error for invalid JSON or unsupported parameters.
 /// JSON APIs use the C numeric locale.
-[[nodiscard]] MQT_CORE_BENCH_EXPORT llvm::Expected<ParsedBenchmark>
-parseInstanceSpecificationJSON(
+[[nodiscard]] llvm::Expected<ParsedBenchmark> parseInstanceSpecificationJSON(
     std::string_view json,
     std::string_view source = "<instance-specification>");
 
 /// Return the fixed benchmark registry as canonical JSON.
-[[nodiscard]] MQT_CORE_BENCH_EXPORT std::string listBenchmarksJSON();
+[[nodiscard]] std::string listBenchmarksJSON();
 
 /// Return the instance specification schema for a benchmark as canonical JSON.
-[[nodiscard]] MQT_CORE_BENCH_EXPORT llvm::Expected<std::string>
+[[nodiscard]] llvm::Expected<std::string>
 describeBenchmarkJSON(std::string_view benchmark);
 
 /// Parse a manifest and check it against its resolved benchmark instance.
-[[nodiscard]] MQT_CORE_BENCH_EXPORT llvm::Expected<ParsedBenchmark>
+[[nodiscard]] llvm::Expected<ParsedBenchmark>
 parseManifestJSON(std::string_view json,
                   std::string_view source = "<manifest>");
 
 /// Return the canonical instance specification JSON of a benchmark.
-[[nodiscard]] MQT_CORE_BENCH_EXPORT std::string
+[[nodiscard]] std::string
 toInstanceSpecificationJSON(const BenchmarkInstance& benchmark);
 
 /// Return the canonical manifest JSON of a benchmark.
-[[nodiscard]] MQT_CORE_BENCH_EXPORT std::string
-toManifestJSON(const BenchmarkInstance& benchmark);
+[[nodiscard]] std::string toManifestJSON(const BenchmarkInstance& benchmark);
 
 /// Return the stable semantic case ID of a benchmark.
-[[nodiscard]] MQT_CORE_BENCH_EXPORT std::string
-caseId(const BenchmarkInstance& benchmark);
+[[nodiscard]] std::string caseId(const BenchmarkInstance& benchmark);
 
 /// Parse sampled outcomes from a counts document.
-[[nodiscard]] MQT_CORE_BENCH_EXPORT llvm::Expected<Counts>
+[[nodiscard]] llvm::Expected<Counts>
 countsFromJSON(std::string_view text, std::string_view source = "<counts>");
 
 /// Evaluate a counts document against a benchmark manifest.
 ///
 /// Returns an error if the benchmark has no evaluation reference.
-[[nodiscard]] MQT_CORE_BENCH_EXPORT llvm::Expected<std::string>
+[[nodiscard]] llvm::Expected<std::string>
 evaluateJSON(std::string_view manifest, std::string_view counts,
              std::string_view manifestSource = "<manifest>",
              std::string_view countsSource = "<counts>");

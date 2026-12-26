@@ -13,7 +13,6 @@
 #include "bench/BenchmarkBase.hpp"
 #include "bench/Evaluation.hpp"
 #include "bench/Fields.hpp"
-#include "bench/mqt_core_bench_export.h"
 
 #include "llvm/Support/Error.h"
 
@@ -40,7 +39,7 @@ struct RepeatUntilSuccessOptions {
 ///
 /// The circuit applies
 /// \f$(I+i\sqrt{2}X^{\otimes n})/\sqrt{3}\f$.
-class MQT_CORE_BENCH_EXPORT RepeatUntilSuccess final
+class RepeatUntilSuccess final
     : public BenchmarkBase<RepeatUntilSuccess, RepeatUntilSuccessOptions> {
 public:
   [[nodiscard]] static llvm::Expected<RepeatUntilSuccess>

@@ -60,13 +60,3 @@ target_link_libraries(
     MLIRMQTUtils
     MLIRQCTranslationSupport
     MLIRQCODDFunctionality)
-
-# Install the Python stub package in editable mode for IDE support.
-if(MQT_CORE_INSTALL AND SKBUILD_STATE STREQUAL "editable")
-  install(
-    DIRECTORY ${PROJECT_SOURCE_DIR}/python/mqt/core/mlir
-    DESTINATION .
-    COMPONENT ${MQT_CORE_TARGET_NAME}_Python
-    FILES_MATCHING
-    PATTERN "*.pyi")
-endif()

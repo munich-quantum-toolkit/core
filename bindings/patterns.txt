@@ -643,28 +643,6 @@ mqt\.core\.qdmi\.builtin_driver\.add_manifest$:
     def add_manifest(manifest_path: str | bytes | os.PathLike[str | bytes]) -> None:
         \doc
 
-mqt\.core\.qdmi\.builtin_driver\.open_device$:
-    \from collections.abc import Mapping
-    \import os, mqt.core.qdmi
-    def open_device(
-        device_id: str,
-        *,
-        driver_path: str | bytes | os.PathLike[str | bytes] | None = None,
-        base_url: str | None = None,
-        token: str | None = None,
-        auth_file: str | bytes | os.PathLike[str | bytes] | None = None,
-        auth_url: str | None = None,
-        username: str | None = None,
-        password: str | None = None,
-        project_id: str | None = None,
-        backend: str | None = None,
-        device_config: str | None = None,
-        device_config_file: str | bytes | os.PathLike[str | bytes] | None = None,
-        request_timeout_ms: int | None = None,
-        custom_parameters: Mapping[mqt.core.qdmi.CustomSessionParameter, str] | None = None,
-    ) -> mqt.core.qdmi.Device:
-        \doc
-
 mqt\.core\.(?:dd\.Control|qdmi\.(?:Job|Device(?:\.(?:Site|Operation))?))\.(__eq__|__ne__)$:
     \from typing_extensions import override
     @override
