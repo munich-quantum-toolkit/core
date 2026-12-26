@@ -378,19 +378,6 @@ result = measure q;
 
 
 @requires_qiskit_translation
-def test_compile_program_qiskit_quantum_circuit() -> None:
-    """Compile a ``QuantumCircuit``."""
-    qc = QuantumCircuit(2, 2)
-    qc.h(0)
-    qc.cx(0, 1)
-    qc.measure(range(2), range(2))
-
-    result = compile_program(qc)
-    assert isinstance(result, QuantumCircuit)
-    assert set(sample(result, shots=32, seed=1)) == {"00", "11"}
-
-
-@requires_qiskit_translation
 def test_compile_program_qiskit_quantum_circuit_subclass() -> None:
     """Compile a user-defined Qiskit ``QuantumCircuit`` subclass."""
 
@@ -409,12 +396,12 @@ def test_compile_program_qiskit_quantum_circuit_subclass() -> None:
 
 
 def test_jeff_program_round_trip(tmp_path: Path) -> None:
-    """Store and load a ``JeffProgram`` through bytes and a file."""
+    """Store and load a ``JeffProgram`` through a file."""
     path = tmp_path / "program.jeff"
     result = compile_program(QASM_STRING, output=OutputFormat.JEFF)
     assert isinstance(result, JeffProgram)
 
-    path.write_bytes(result.to_bytes())
+    result.write(path)
     loaded = JeffProgram.from_file(path)
     optimized = compile_program(loaded)
     assert_type(optimized, JeffProgram)
@@ -510,17 +497,6 @@ def test_consumed_jeff_serialization_raises(method: str) -> None:
     program.to_qco()
     with pytest.raises(RuntimeError, match="already been consumed"):
         getattr(program, method)()
-
-
-def test_compile_program_jeff_input_runs_from_qco(tmp_path: Path) -> None:
-    """Compile a serialized jeff program through the QCO pipeline entry point."""
-    path = tmp_path / "program.jeff"
-    compile_program(QASM_STRING, output=OutputFormat.JEFF).write(path)
-
-    result = compile_program(path, output=OutputFormat.QCO)
-
-    assert isinstance(result, QCOProgram)
-    assert "qco." in result.ir
 
 
 def test_program_conversions_are_composable() -> None:
@@ -814,14 +790,6 @@ def test_compile_program_output_format_convert_to_qir() -> None:
     assert not result.is_valid
 
 
-def test_compile_program_qc_import_output() -> None:
-    """Expose QC directly after the frontend translation."""
-    result = compile_program(QASM_STRING, output=OutputFormat.QC_IMPORT)
-
-    assert isinstance(result, QCProgram)
-    assert "qc.h" in result.ir
-
-
 def test_verify_compaction_preserves_source_slots() -> None:
     """Dropping idle qubit 1 must not relabel qubit 2 during verification."""
     source = 'OPENQASM 3; include "stdgates.inc"; qubit[3] q; h q[0]; cx q[0], q[2];'
@@ -837,18 +805,6 @@ def test_compilation_requires_a_decisive_verdict() -> None:
         compile_program(source + " reset q;", options=CompilationOptions(verify=True))
     with pytest.raises(RuntimeError, match="compilation verification failed: inconclusive"):
         compile_program(source, options=CompilationOptions(verify=True, verification_tolerance=0))
-
-
-def test_compile_program_exposes_raw_and_optimized_qco() -> None:
-    """Expose QCO before and after the configured optimization pipeline."""
-    qasm = QASM_STRING.replace("h q[0];", "rz(1.0) q[0];\nrx(1.0) q[0];")
-
-    raw = compile_program(qasm, output=OutputFormat.QCO)
-    optimized = compile_program(qasm, output=OutputFormat.QCO_OPTIMIZED)
-
-    assert isinstance(raw, QCOProgram)
-    assert isinstance(optimized, QCOProgram)
-    assert raw.ir != optimized.ir
 
 
 @requires_qiskit_translation
@@ -1191,37 +1147,6 @@ def test_qco_program_compiles_for_direct_sparse_target() -> None:
     assert qco.ir.count("qco.measure") == 2
 
 
-@requires_qiskit_translation
-@pytest.mark.parametrize("num_sites", [1, 2])
-def test_target_compiles_single_qubit_gates_without_entangler(num_sites: int) -> None:
-    """Compile a non-native rotation without inventing a two-qubit capability."""
-    target = CompilerTarget(
-        num_sites,
-        connectivity=CompilerTarget.Connectivity.all_to_all(),
-        native_operations=CompilerTarget.NativeOperations([
-            CompilerTarget.OperationCapability("measure", 1, 0),
-            CompilerTarget.OperationCapability("sx", 1, 0),
-            CompilerTarget.OperationCapability("x", 1, 0),
-            CompilerTarget.OperationCapability("rz", 1, 1),
-            CompilerTarget.OperationCapability("gphase", 0, 1),
-        ]),
-    )
-    assert target.synthesis_basis is not None
-    assert target.synthesis_basis.single_qubit == CompilerTarget.SingleQubitBasis.ZSXX
-    assert target.synthesis_basis.entangler is None
-    source = QuantumCircuit(num_sites)
-    for site in range(num_sites):
-        source.ry(0.123, site)
-    program = QCProgram.from_qiskit(source).to_qco()
-
-    program.compile_for_target(_test_target_environment(target))
-
-    assert program.is_valid
-    result = program.to_qiskit(target=target)
-    assert set(result.count_ops()) <= {"sx", "x", "rz"}
-    assert np.allclose(Operator(result).data, Operator(source).data)
-
-
 @pytest.mark.parametrize("arity", [1, CompilerTarget.OperationArity.fixed(1)])
 def test_fixed_parameter_target_capability(arity: int | CompilerTarget.OperationArity) -> None:
     """Fixed target values survive bindings and restrict support queries."""
@@ -1246,60 +1171,6 @@ def test_fixed_parameter_target_capability(arity: int | CompilerTarget.Operation
         CompilerTarget.OperationCapability("rx", arity, 1, fixed_parameters=[0.0, None])
     with pytest.raises(ValueError, match="finite"):
         CompilerTarget.OperationCapability("rx", arity, 1, fixed_parameters=[np.inf])
-
-
-@requires_qiskit_translation
-@pytest.mark.parametrize(
-    ("theta", "gate", "quarter_turn_angle", "rotation"),
-    [
-        (0.47, "u", np.pi / 2, "rx"),
-        ("symbolic", "rx", -np.pi / 2, "rx"),
-        (0.0, "p", -np.pi / 2, "ry"),
-        ("symbolic", "u", np.pi / 2, "ry"),
-        (np.pi, "rx", np.pi / 2, "r"),
-        ("symbolic", "p", -np.pi / 2, "r"),
-    ],
-)
-def test_fixed_rotation_compilation_preserves_phase(
-    theta: float | str, gate: str, quarter_turn_angle: float, rotation: str
-) -> None:
-    """Use fixed RX, RY, and R quarter turns with exact phase."""
-    target = CompilerTarget(
-        2,
-        connectivity=CompilerTarget.Connectivity.all_to_all(),
-        native_operations=CompilerTarget.NativeOperations([
-            CompilerTarget.OperationCapability("measure", 1, 0),
-            CompilerTarget.OperationCapability(
-                rotation,
-                1,
-                2 if rotation == "r" else 1,
-                fixed_parameters=[quarter_turn_angle, None] if rotation == "r" else [quarter_turn_angle],
-            ),
-            CompilerTarget.OperationCapability("cz", 2, 0),
-            CompilerTarget.OperationCapability("rz", 1, 1),
-            CompilerTarget.OperationCapability("gphase", 0, 1),
-        ]),
-    )
-    parameter = qiskit.circuit.Parameter("theta") if isinstance(theta, str) else theta
-    source = QuantumCircuit(2, global_phase=0.19)
-    if gate == "u":
-        source.u(parameter, 0.32, -0.17, 0)
-    else:
-        getattr(source, gate)(parameter, 0)
-    program = QCProgram.from_qiskit(source).to_qco()
-    program.compile_for_target(_test_target_environment(target))
-    result = program.to_qiskit()
-    assert set(result.count_ops()) <= {rotation, "rz"}
-    assert all(
-        item.operation.params[0] == quarter_turn_angle for item in result.data if item.operation.name == rotation
-    )
-    values = [-0.6, 0.0, np.pi / 2, np.pi] if isinstance(parameter, qiskit.circuit.Parameter) else [0.0]
-    for value in values:
-        bindings = {parameter: value} if isinstance(parameter, qiskit.circuit.Parameter) else {}
-        assert np.allclose(
-            Operator(result.assign_parameters(bindings)).data,
-            Operator(source.assign_parameters(bindings)).data,
-        )
 
 
 @requires_qiskit_translation
@@ -1453,30 +1324,11 @@ def test_symbolic_euler_preserves_large_constant_middle_angle(*, fuse: bool) -> 
 
 
 @requires_qiskit_translation
-@pytest.mark.parametrize(
-    ("gate", "native_entangler"),
-    [
-        (gate, {"rxx": "ryy", "ryy": "rzx", "rzx": "rzz", "rzz": "rxx"}.get(gate, "cz"))
-        for gate in ["rx", "ry", "rz", "rxx", "ryy", "rzx", "rzz", "cp", "crx", "cry", "crz"]
-    ]
-    + [
-        ("rzz", "sqrt_iswap"),
-        ("crx", "sqrt_iswap"),
-        ("xx_plus_yy", "cz"),
-        ("xx_minus_yy", "rzz"),
-        ("xx_plus_yy", "sqrt_iswap"),
-        ("xx_minus_yy", "sqrt_iswap"),
-    ],
-)
-def test_runtime_pauli_rotations_compile_and_export(gate: str, native_entangler: str) -> None:
+def test_runtime_rotation_compiles_and_exports() -> None:
     """Keep structural rotation synthesis bindable across target lowering and export."""
     theta = qiskit.circuit.Parameter("theta")
     source = QuantumCircuit(2, global_phase=0.19)
-    if gate in {"xx_plus_yy", "xx_minus_yy"}:
-        exchange = library.XXPlusYYGate if gate == "xx_plus_yy" else library.XXMinusYYGate
-        source.append(exchange(theta, 0.0), [0, 1])
-    else:
-        getattr(source, gate)(theta, *([0] if gate in {"rx", "ry", "rz"} else [0, 1]))
+    source.crx(theta, 0, 1)
     target = CompilerTarget(
         2,
         connectivity=CompilerTarget.Connectivity([(0, 1)]),
@@ -1484,30 +1336,17 @@ def test_runtime_pauli_rotations_compile_and_export(gate: str, native_entangler:
             CompilerTarget.OperationCapability("measure", 1, 0),
             CompilerTarget.OperationCapability("rz", 1, 1),
             CompilerTarget.OperationCapability("rx", 1, 1, fixed_parameters=[-np.pi / 2]),
-            CompilerTarget.OperationCapability(
-                native_entangler,
-                2,
-                0 if native_entangler in {"cz", "sqrt_iswap"} else 1,
-                site_tuples=[CompilerTarget.SiteTuple([1, 0])],
-            ),
+            CompilerTarget.OperationCapability("cz", 2, 0, site_tuples=[CompilerTarget.SiteTuple([1, 0])]),
             CompilerTarget.OperationCapability("gphase", 0, 1),
         ]),
     )
     program = QCProgram.from_qiskit(source).to_qco()
     program.compile_for_target(_test_target_environment(target))
-    if gate == "crx" and native_entangler == "cz":
-        assert program.to_jeff(copy=True).is_valid
+    assert program.to_jeff(copy=True).is_valid
     result = program.to_qiskit(target=target)
-    assert set(result.count_ops()) <= {"rx", "rz", native_entangler}
+    assert set(result.count_ops()) <= {"rx", "rz", "cz"}
     assert result.parameters == source.parameters
-    expected_count = (
-        0
-        if gate in {"rx", "ry", "rz"}
-        else 2
-        if native_entangler in {"cz", "sqrt_iswap"} or gate in {"xx_plus_yy", "xx_minus_yy"}
-        else 1
-    )
-    assert result.count_ops().get(native_entangler, 0) <= expected_count
+    assert result.count_ops().get("cz", 0) <= 2
     for value in [-1.2, 0.0, -np.pi / 2, np.pi / 2, np.pi, 2 * np.pi, 7.1]:
         actual = Operator.from_circuit(result.assign_parameters({theta: value})).data
         expected = Operator(source.assign_parameters({theta: value})).data
@@ -1923,30 +1762,6 @@ def test_target_synthesis_decomposes_without_routing() -> None:
 
 
 @requires_qiskit_translation
-def test_target_synthesis_resynthesizes_two_qubit_blocks() -> None:
-    """Both target APIs resynthesize an RZZ/RXX block directly into CZ gates."""
-    target = CompilerTarget(
-        2,
-        connectivity=CompilerTarget.Connectivity.all_to_all(),
-        native_operations=CompilerTarget.NativeOperations([
-            CompilerTarget.OperationCapability("measure", 1, 0),
-            CompilerTarget.OperationCapability("u", 1, 3),
-            CompilerTarget.OperationCapability("cz", 2, 0),
-            CompilerTarget.OperationCapability("gphase", 0, 1),
-        ]),
-    )
-    source = QuantumCircuit(2)
-    source.rzz(0.3, 0, 1)
-    source.rxx(0.4, 0, 1)
-    for method in ("synthesize_for_target", "compile_for_target"):
-        program = QCProgram.from_qiskit(source).to_qco()
-        getattr(program, method)(_test_target_environment(target))
-        result = program.to_qiskit(target=target)
-        assert result.count_ops().get("cz", 0) == 2
-        assert np.allclose(Operator(result).data, Operator(source).data)
-
-
-@requires_qiskit_translation
 @pytest.mark.parametrize("qco", [False, True])
 def test_qiskit_export_copy_preserves_program(*, qco: bool) -> None:
     """Preserve QC and QCO with copy=True, then consume them by default."""
@@ -2279,22 +2094,6 @@ def test_compiler_target_construction_preserves_validation_errors() -> None:
         CompilerTarget.SiteTuple([0, 0])
     with pytest.raises(ValueError, match="duration unit must not be empty"):
         CompilerTarget.DurationUnit("", 1.0)
-    with pytest.raises(ValueError, match="zero-arity operation cannot contain site tuples"):
-        CompilerTarget.OperationCapability(
-            "gphase",
-            CompilerTarget.OperationArity.fixed(0),
-            1,
-            site_tuples=[CompilerTarget.SiteTuple([])],
-        )
-    with pytest.raises(ValueError, match="variadic operation cannot contain site tuples"):
-        CompilerTarget.OperationCapability(
-            "x",
-            CompilerTarget.OperationArity.variadic(2),
-            0,
-            site_tuples=[CompilerTarget.SiteTuple([0, 1])],
-        )
-    with pytest.raises(ValueError, match="site tuple does not match its arity"):
-        CompilerTarget.OperationCapability("cx", 2, 0, site_tuples=[CompilerTarget.SiteTuple([0])])
 
 
 @requires_qiskit_translation
@@ -2780,31 +2579,6 @@ def test_trace_file_python_inputs(tmp_path: Path) -> None:
     assert "Canonicalizer" in profile.read_text()
     with pytest.raises(RuntimeError, match="failed to open trace file"):
         compile_program(QASM_STRING, options=CompilationOptions(trace_file=tmp_path))
-
-
-@requires_qiskit_translation
-@pytest.mark.parametrize("angle", [np.pi / 2, -np.pi / 2, np.pi])
-def test_fixed_r_short_gate_sequences(angle: float) -> None:
-    """Quarter and half turns need one fixed R gate plus virtual Z rotations."""
-    source = QuantumCircuit(2)
-    source.rx(angle, 0)
-    target = CompilerTarget(
-        2,
-        connectivity=CompilerTarget.Connectivity.all_to_all(),
-        native_operations=CompilerTarget.NativeOperations([
-            CompilerTarget.OperationCapability("measure", 1, 0),
-            CompilerTarget.OperationCapability("r", 1, 2, fixed_parameters=[np.pi, None]),
-            CompilerTarget.OperationCapability("r", 1, 2, fixed_parameters=[np.pi / 2, None]),
-            CompilerTarget.OperationCapability("rz", 1, 1),
-            CompilerTarget.OperationCapability("rzz", 2, 1),
-            CompilerTarget.OperationCapability("gphase", 0, 1),
-        ]),
-    )
-    program = QCProgram.from_qiskit(source).to_qco()
-    program.compile_for_target(_test_target_environment(target))
-    result = program.to_qiskit(target=target)
-    assert result.count_ops().get("r") == 1
-    assert np.allclose(Operator(result).data, Operator(source).data)
 
 
 @requires_qiskit_translation

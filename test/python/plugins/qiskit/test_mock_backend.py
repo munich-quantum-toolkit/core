@@ -17,7 +17,7 @@ import struct
 from io import BytesIO
 from math import pi
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, NoReturn, cast
+from typing import TYPE_CHECKING, cast
 from unittest.mock import Mock
 
 import pytest
@@ -378,29 +378,6 @@ def test_builtin_preflight_maps_control_flow_operands(
     assert len(submissions) == 1
 
 
-def test_backend_qasm_serialization_failure(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Backend should raise TranslationError when OpenQASM serialization fails."""
-
-    # Exercise the shared compiler import error boundary.
-    def failing_dumps(circuit: object, **_kwargs: object) -> NoReturn:  # ruff:ignore[unused-function-parameter]
-        msg = "Simulated conversion failure"
-        raise RuntimeError(msg)
-
-    monkeypatch.setattr("mqt.core.plugins.qiskit.backend.serialize_program", failing_dumps)
-
-    qc = QuantumCircuit(2)
-    qc.cz(0, 1)
-    qc.measure_all()
-
-    device = MockQDMIDevice(sites=[0, 1], operations=[CZ, MEASURE, X])
-    backend = QDMIBackend(device)  # ty: ignore[invalid-argument-type]
-
-    with pytest.raises(TranslationError, match="Failed to serialize circuit") as error:
-        backend.run(qc)
-    assert isinstance(error.value.__cause__, RuntimeError)
-    assert str(error.value.__cause__) == "Simulated conversion failure"
-
-
 def test_backend_submits_qpy(monkeypatch: pytest.MonkeyPatch) -> None:
     """QPY submission preserves the circuit and metadata within the version cap."""
     qc = QuantumCircuit(2)
@@ -439,8 +416,10 @@ def test_backend_qpy_serialization_failure(monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setattr(device, "supported_program_formats", lambda: [ProgramFormat.QPY])
     submissions = _record_submissions(device)
     backend = QDMIBackend(device)  # ty: ignore[invalid-argument-type] Device boundary double.
-    with pytest.raises(TranslationError, match="Failed to serialize circuit"):
+    with pytest.raises(TranslationError, match="Failed to serialize circuit") as error:
         backend.run(circuit, shots=2)
+    assert isinstance(error.value.__cause__, RuntimeError)
+    assert "QPY encoding failed" in str(error.value.__cause__)
     assert not submissions
 
 

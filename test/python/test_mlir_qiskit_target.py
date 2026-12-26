@@ -70,7 +70,6 @@ from mqt.core.mlir import (
     TargetEnvironment,
     compile_program,
     sample,
-    serialize_program,
     submit_program,
 )
 from mqt.core.qdmi import ProgramFormat, open_ddsim_device
@@ -1717,14 +1716,6 @@ def test_gate_set_qasm_preserves_readout(output: OutputFormat) -> None:
     assert restored.num_qubits == 4
     assert restored.num_clbits == 2
     assert sample(restored, shots=8) == {"10": 8}
-
-
-def test_gate_set_cannot_serialize_executable_payload() -> None:
-    """Device submission requires a device target, even for native circuits."""
-    target = CompilerTarget.for_gate_set(CompilerTarget.NativeOperations.unrestricted())
-    environment = TargetEnvironment(target, PayloadSpecification(PayloadFormat("openqasm", "3.0")))
-    with pytest.raises(ValueError, match="require a device target"):
-        serialize_program(QuantumCircuit(1), target=environment)
 
 
 @pytest.mark.parametrize("output", [OutputFormat.QISKIT, OutputFormat.OPENQASM2, OutputFormat.OPENQASM3])

@@ -126,43 +126,19 @@ def test_forwards_device_seed(ddsim_device: partial[QDMIDevice]) -> None:
     assert handle.seed == 42
 
 
-def test_native_groups_preserve_heterogeneous_shot_partitions() -> None:
-    """Real multi-program jobs preserve tape order, wire order, and shot copies."""
-    from mqt.core.plugins.pennylane import QDMIDevice
-
-    from .sdk import QuantumScript, ops, qp
-
-    provider = open_ddsim_device(16)
-    device = QDMIDevice(device=provider, wires=2)
-    assert device.qdmi_device is provider
-    tapes = (
-        QuantumScript([ops.X(0)], [qp.sample(wires=[0, 1])], shots=[2, 3, 2]),
-        QuantumScript([ops.X(1)], [qp.sample(wires=[0, 1])], shots=3),
-    )
-    with qp.Tracker(device) as tracker:
-        results = qp.execute(tapes, device, diff_method=None)
-    assert device.submitted_jobs == 2
-    assert tracker.totals == {"batches": 1, "batch_len": 2, "executions": 4, "shots": 10}
-    for result, count, expected in zip(
-        (*results[0], results[1]), [2, 3, 2, 3], [[1, 0], [1, 0], [1, 0], [0, 1]], strict=True
-    ):
-        np.testing.assert_array_equal(result, np.tile(expected, (count, 1)))
-    assert device.shots.total_shots is None
-
-
 def test_submit_exposes_native_jobs_before_collection(ddsim_device: partial[QDMIDevice]) -> None:
     """Retain real provider handles without waiting or decoding the batch."""
     from .sdk import QuantumScript, ops, qp
 
     device = ddsim_device(wires=2)
     tapes = (
-        QuantumScript([ops.X(0)], [qp.sample(wires=[1, 0])], shots=[2, 3]),
+        QuantumScript([ops.X(0)], [qp.sample(wires=[1, 0])], shots=[2, 3, 2]),
         QuantumScript([ops.X(1)], [qp.sample(wires=[1, 0])], shots=3),
     )
     with qp.Tracker(device) as tracker:
         job = device.submit(tapes)
         assert device.last_job is job
-        assert len(job.entries) == 3
+        assert len(job.entries) == 4
         assert all(entry.result is None for entry in job.entries)
         for entry in job.entries:
             handle = entry.attempts[0].handle
@@ -170,8 +146,8 @@ def test_submit_exposes_native_jobs_before_collection(ddsim_device: partial[QDMI
             assert handle.id
         assert device.submitted_jobs == 2
         results = job.result()
-    assert tracker.totals == {"batches": 1, "batch_len": 2, "executions": 3, "shots": 8}
-    for result, shots, expected in zip((*results[0], results[1]), (2, 3, 3), ([0, 1], [0, 1], [1, 0]), strict=True):
+    assert tracker.totals == {"batches": 1, "batch_len": 2, "executions": 4, "shots": 10}
+    for result, shots, expected in zip((*results[0], results[1]), (2, 3, 2, 3), [[0, 1]] * 3 + [[1, 0]], strict=True):
         np.testing.assert_array_equal(result, np.tile(expected, (shots, 1)))
 
 

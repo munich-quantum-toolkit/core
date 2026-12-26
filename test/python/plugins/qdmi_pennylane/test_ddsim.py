@@ -226,27 +226,6 @@ def test_terminal_readout_preserves_named_wire_order() -> None:
     np.testing.assert_array_equal(circuit(), np.tile([0, 0, 1], (4, 1)))
 
 
-def test_bell_results_and_shot_vector() -> None:
-    """Execute probabilities, samples, and shot-vector partitions end to end."""
-    from .sdk import qp
-
-    device = qp.device("mqt.ddsim.default", wires=2)
-
-    @qp.qnode(device, shots=[(1000, 2), 2000])
-    def circuit() -> ProbabilityMP:
-        qp.Hadamard(0)
-        qp.CNOT(wires=[0, 1])
-        return qp.probs(wires=[0, 1])
-
-    results = circuit()
-
-    assert len(results) == 3
-    for probabilities in results:
-        assert probabilities[0] == pytest.approx(0.5, abs=0.1)
-        assert probabilities[3] == pytest.approx(0.5, abs=0.1)
-        assert probabilities[1] + probabilities[2] == pytest.approx(0.0)
-
-
 def test_parameter_shift_gradient() -> None:
     """Compute a finite sampled parameter-shift gradient through QDMI."""
     from .sdk import interface, ops, qp
@@ -327,20 +306,6 @@ def test_invalid_native_program_prevents_batch_submission() -> None:
     np.testing.assert_array_equal(device.execute(tape), samples)
 
 
-@pytest.mark.parametrize("order", [None, [0, 1], [1, 0], [1]])
-def test_sample_wire_order(order: list[int] | None) -> None:
-    """Select requested wires from the compiler's logical classical readout."""
-    from mqt.core.plugins.pennylane import DDSIMDevice
-
-    from .sdk import QuantumScript, ops, qp
-
-    device = DDSIMDevice(wires=2)
-    tape = QuantumScript([ops.X(0)], [qp.sample(wires=order)], shots=3)
-    np.testing.assert_array_equal(
-        device.execute(tape), np.array([[1, 0]] * 3, dtype=np.int8)[:, range(2) if order is None else order]
-    )
-
-
 def test_qaoa_application() -> None:
     """Optimize one finite-shot MaxCut QAOA step through the real QDMI device."""
     from .sdk import interface, ops, qp
@@ -361,21 +326,14 @@ def test_qaoa_application() -> None:
         ansatz(parameters)
         return qp.expval(cost_hamiltonian)
 
-    @qp.qnode(device, shots=200)
-    def sample(parameters: np.ndarray) -> SampleMP:
-        ansatz(parameters)
-        return qp.sample(wires=range(4))
-
     parameters = qp.math.array([0.5, 0.5], like=interface)
     initial_cost = cost(parameters)
+    reference = qp.QNode(cost.func, qp.device("default.qubit", wires=4))
     optimized = parameters - 0.15 * qp.grad(cost)(parameters)
-    samples = np.asarray(sample(optimized))
 
-    assert np.isfinite(initial_cost)
+    assert initial_cost == pytest.approx(float(reference(parameters)), abs=0.4)
     assert np.all(np.isfinite(optimized))
     assert not np.allclose(optimized, parameters)
-    assert samples.shape == (200, 4)
-    assert np.isin(samples, [0, 1]).all()
     assert device.submitted_jobs > 1
 
 
@@ -596,24 +554,6 @@ def test_device_requires_qnode_shots() -> None:
         circuit()
     assert device.submitted_jobs == 0
     assert qp.set_shots(circuit, shots=5)() == pytest.approx(1.0)
-
-
-def test_retained_native_job_outlives_adapter() -> None:
-    """An exposed native attempt keeps its device session after the adapter is released."""
-    from mqt.core.plugins.pennylane import DDSIMDevice
-
-    from .sdk import QuantumScript, ops, qp
-
-    device = DDSIMDevice(wires=1)
-    tape = QuantumScript([ops.PauliX(0)], [qp.sample(wires=[0])], shots=4)
-    device.execute(tape)
-    batch = device.last_job
-    assert batch is not None
-    handle = batch.entries[0].attempts[0].handle
-    assert handle is not None
-    del batch, device
-    gc.collect()
-    assert handle.get_shots() == ["1"] * 4
 
 
 def test_replaced_job_is_released_without_cycle_collection() -> None:

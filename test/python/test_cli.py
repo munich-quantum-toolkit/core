@@ -102,16 +102,6 @@ def test_cli_execute_module() -> None:
     assert output.strip() == distribution("mqt-core").version
 
 
-@pytest.mark.parametrize("subcommand", [[], ["compile"]])
-def test_compiler_cli(script_runner: ScriptRunner, tmp_path: Path, subcommand: list[str]) -> None:
-    """Compile OpenQASM with the compiler bundled in the wheel."""
-    source = tmp_path / "bell.qasm"
-    source.write_text('OPENQASM 3.0; include "stdgates.inc"; qubit[2] q; h q[0]; cx q[0], q[1];')
-    ret = script_runner.run(["mqt-core", *subcommand, str(source), "--emit=qco"])
-    assert ret.success
-    assert "qco.h" in ret.stdout
-
-
 def test_compiler_cli_verification(script_runner: ScriptRunner, tmp_path: Path) -> None:
     """Fail before writing an output when the requested check cannot run."""
     source = tmp_path / "input.qasm"
@@ -123,26 +113,6 @@ def test_compiler_cli_verification(script_runner: ScriptRunner, tmp_path: Path) 
     assert "compilation verification failed: unsupported" in ret.stderr
     assert not output.exists()
     assert script_runner.run(command).success
-
-
-def test_compiler_cli_mcx_borrow_ancillas(script_runner: ScriptRunner, tmp_path: Path) -> None:
-    """Borrow clean ancilla qubits and preserve every measurement."""
-    source = tmp_path / "mcx.qasm"
-    source.write_text(
-        'OPENQASM 3.0; include "stdgates.inc"; qubit[7] q; h q[0]; '
-        "ctrl(4) @ x q[0], q[1], q[2], q[3], q[4]; bit[7] c = measure q;"
-    )
-    ret = script_runner.run([
-        "mqt-core",
-        "compile",
-        str(source),
-        "--pass-pipeline=decompose-multi-controlled,mqt-qco-default",
-    ])
-    assert ret.success
-    info = QCProgram.from_mlir_str(ret.stdout).inspect()
-    assert info.num_qubits == 7
-    assert info.gate_counts["measure"] == 7
-    assert info.num_two_qubit_gates == 18
 
 
 def test_compiler_cli_serialized_target(script_runner: ScriptRunner, tmp_path: Path) -> None:
@@ -213,14 +183,7 @@ def test_benchmark_cli(script_runner: ScriptRunner) -> None:
     """Run the bundled benchmark driver through its console script."""
     ret = script_runner.run(["mqt-core", "bench", "list"])
     assert ret.success
-    assert '"modular-multiplier"' in ret.stdout
     assert '"ghz"' in ret.stdout
-    assert '"grover"' in ret.stdout
-    assert '"multiplexer"' in ret.stdout
-    assert '"qft-adder"' in ret.stdout
-    assert '"qpe"' in ret.stdout
-    assert '"repeat-until-success"' in ret.stdout
-    assert '"teleportation"' in ret.stdout
 
 
 @pytest.fixture

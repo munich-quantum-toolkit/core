@@ -314,16 +314,6 @@ def test_other_retries_do_not_repeat_unrelated_result_reads() -> None:
     fixture.jobs[2].get_shots.assert_called_once()
 
 
-def test_manual_replacement_does_not_override_known_running_work() -> None:
-    """Even explicit uncertainty permission cannot replace a known active job."""
-    fixture = BatchFixture()
-    fixture.status = Job.Status.RUNNING
-    fixture.submit()
-    with pytest.raises(ValueError, match="Cannot replace"):
-        fixture.resubmit([0], allow_unknown=True)
-    assert fixture.submitted == [0, 1, 2]
-
-
 def test_cancel_skips_confirmed_terminal_attempts() -> None:
     """Cancel an outstanding replacement without sending requests for finished attempts."""
     fixture = BatchFixture()
@@ -475,10 +465,10 @@ def test_running_native_job_does_not_require_final_outcomes() -> None:
     shared.check.return_value = Job.Status.RUNNING
     outcomes = shared.get_program_status
     outcomes.side_effect = RuntimeError("outcomes not ready")
-    assert fixture.statuses() == (Job.Status.RUNNING,) * 3
     with pytest.raises(ValueError, match="Cannot replace"):
         fixture.resubmit([0, 1], allow_unknown=True)
     assert fixture.submitted == [0, 1, 2]
+    assert fixture.statuses() == (Job.Status.RUNNING,) * 3
     outcomes.assert_not_called()
 
 

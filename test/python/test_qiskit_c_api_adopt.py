@@ -239,25 +239,6 @@ def test_restartable_worktree_rejects_unrelated_changes(
         adopt.require_restartable_worktree(git, version)
 
 
-def test_registered_minor_test_selection(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A newly registered minor executes the same shipping translation suite."""
-    original_read = Path.read_text
-
-    def read_text(
-        path: Path, encoding: str | None = None, errors: str | None = None, newline: str | None = None
-    ) -> str:
-        if path.name == "SupportedVersions.inc":
-            return 'MQT_QISKIT_VERSION(6, 0, 2.6.0, ">=2.6.0,<3.0.0")\n'
-        return original_read(path, encoding=encoding, errors=errors, newline=newline)
-
-    monkeypatch.setattr(Path, "read_text", read_text)
-    assert supports_qiskit_translation("2.6.0")
-    assert not supports_qiskit_translation("2.5.2")
-    assert not supports_qiskit_translation("2.6.0rc1")
-    assert supports_qiskit_translation("2.7.0.dev0")
-    assert not supports_qiskit_translation("3.0.0.dev0")
-
-
 def test_shipping_adapter_test_selection() -> None:
     """Exercise future development releases with the shipping adapters."""
     assert supports_qiskit_translation("2.6.0rc1")

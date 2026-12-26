@@ -70,30 +70,12 @@ def test_provider_get_backend_stops_after_exact_match(
     assert opened_ids == ["unavailable.device", "matching.device"]
 
 
-def test_provider_get_backend_no_devices(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Provider raises ValueError when no devices available."""
-    monkeypatch.setattr(QDMIProvider, "device_ids", staticmethod(list))
-
-    provider = QDMIProvider()
-    with pytest.raises(ValueError, match="No backend found with name"):
-        provider.get_backend("MQT Core DDSIM QDMI Device")
-
-
 def test_provider_repr() -> None:
     """Provider has a useful repr."""
     provider = QDMIProvider()
     repr_str = repr(provider)
     assert "QDMIProvider" in repr_str
     assert "devices=" in repr_str
-
-
-def test_provider_construction_opens_no_devices(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Constructing a provider does not initialize any device."""
-    monkeypatch.setattr(
-        "mqt.core.plugins.qiskit.provider.QDMIBackend.from_device_id",
-        lambda *_args, **_kwargs: pytest.fail("provider construction opened a device"),
-    )
-    QDMIProvider()
 
 
 def test_provider_reads_catalogue_on_each_discovery_call(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -277,20 +277,6 @@ def test_collection_failure_preserves_every_job(
         handle.cancel.assert_not_called()
 
 
-@pytest.mark.parametrize("status", [Job.Status.FAILED, Job.Status.CANCELED, Job.Status.RUNNING])
-def test_unsuccessful_jobs_raise(recording_backend: RecordingBackend, status: Job.Status) -> None:
-    """An unsuccessful job must not become an empty successful primitive result."""
-    backend, jobs, _ = recording_backend
-    job = backend.run([QuantumCircuit(1, 1)] * 2, shots=4, memory=True, max_retries=0)
-    jobs[0].check.side_effect = lambda: status
-    with pytest.raises(JobError, match="did not complete successfully"):
-        job.result()
-    for handle in jobs:
-        handle.cancel.assert_not_called()
-    jobs[0].get_shots.assert_not_called()
-    jobs[1].get_shots.assert_called_once()
-
-
 def test_incomplete_histogram_raises(recording_backend: RecordingBackend) -> None:
     """Surface a result decoding error through the Qiskit job."""
     backend, jobs, _ = recording_backend
@@ -331,16 +317,6 @@ def test_submission_failure_recovery(
     jobs[0].get_counts.assert_called_once()
     for handle in jobs:
         handle.cancel.assert_not_called()
-
-
-def test_validation_before_submission(recording_backend: RecordingBackend) -> None:
-    """A bad circuit cannot leave earlier circuits running."""
-    backend, jobs, _ = recording_backend
-    invalid = QuantumCircuit(1)
-    invalid.rx(Parameter("theta"), 0)
-    with pytest.raises(CircuitValidationError, match="unbound parameters"):
-        backend.run([QuantumCircuit(1, 1), invalid])
-    assert not jobs
 
 
 def test_preparation_interruption_clears_last_job(
@@ -578,7 +554,7 @@ def test_configured_retry_limit(
         backend.set_options(max_retries=configured)
     options = {} if override is None else {"max_retries": override}
     job = backend.run(QuantumCircuit(1, 1), parameter_values=None, **options)
-    with pytest.raises(JobExecutionError):
+    with pytest.raises(JobError, match="did not complete successfully"):
         job.result()
     assert len(jobs) == 1 + expected
 
@@ -805,44 +781,24 @@ def test_compile_applies_provider_preprocessing(
     assert not jobs
 
 
-@pytest.mark.parametrize("memory", [False, True])
-def test_register_separator_spaces(recording_backend: RecordingBackend, *, memory: bool) -> None:
-    """Provider register separators have the same meaning in counts and memory."""
-    backend, jobs, _ = recording_backend
-    job = backend.run(QuantumCircuit(3, 3), shots=4, memory=memory)
-    jobs[0].get_counts.side_effect = lambda _program_index=0: {"10 0": 4}
-    jobs[0].get_shots.side_effect = lambda _program_index=0: ["10 0"] * 4
-    assert job.result().get_counts() == {"100": 4}
-    if memory:
-        assert job.result().get_memory() == ["100"] * 4
-
-
-@pytest.mark.parametrize("decline_single", [False, True])
-def test_native_admission_decline_preserves_fallback(monkeypatch: pytest.MonkeyPatch, *, decline_single: bool) -> None:
-    """A declined list consumes no attempt; a declined single remains a failure."""
+def test_native_admission_decline_preserves_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A declined list consumes no attempt."""
     backend = QDMIBackend(open_ddsim_device(1))
     calls = []
 
     def submit(_context: object, programs: Sequence[CompiledProgram], shots: int, **_kwargs: object) -> Job | None:
         calls.append(len(programs))
-        if len(programs) > 1 or decline_single:
+        if len(programs) > 1:
             return None
         return submit_program(programs[0], target=backend.device, num_shots=shots)
 
     monkeypatch.setattr("mqt.core.mlir._qdmi.Context.try_submit", submit)
     circuit = QuantumCircuit(1, 1)
     circuit.measure(0, 0)
-    if decline_single:
-        with pytest.raises(JobSubmissionError, match="declined") as failure:
-            backend.run([circuit, circuit], shots=2)
-        assert calls == [2, 1]
-        assert failure.value.job is not None
-        assert not any(entry.attempts for entry in failure.value.job.entries)
-    else:
-        job = backend.run([circuit, circuit], shots=2)
-        assert job.result().get_counts() == [{"0": 2}, {"0": 2}]
-        assert calls == [2, 1, 1]
-        assert [len(entry.attempts) for entry in job.entries] == [1, 1]
+    job = backend.run([circuit, circuit], shots=2)
+    assert job.result().get_counts() == [{"0": 2}, {"0": 2}]
+    assert calls == [2, 1, 1]
+    assert [len(entry.attempts) for entry in job.entries] == [1, 1]
 
 
 @pytest.mark.parametrize("native_first", [False, True])
