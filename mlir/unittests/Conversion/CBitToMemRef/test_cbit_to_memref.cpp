@@ -134,8 +134,7 @@ TEST_F(CBitToMemRefTest, LargeZeroInitializationProducesBoundedIR) {
 TEST_F(CBitToMemRefTest, LowersWholeRegisterReadsAndWrites) {
   auto moduleOp = convert(R"mlir(
     module {
-      func.func @main() -> i3 {
-        %reg = cbit.alloc(#cbit.init<zero>) : !cbit.reg<3>
+      func.func @main(%reg: !cbit.reg<3>) -> i3 {
         %value = cbit.read %reg : !cbit.reg<3> -> i3
         cbit.write %value, %reg : i3, !cbit.reg<3>
         return %value : i3

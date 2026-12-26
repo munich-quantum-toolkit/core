@@ -31,7 +31,6 @@
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/Diagnostics.h"
-#include "mlir/IR/DialectRegistry.h"
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/IR/OperationSupport.h"
 #include "mlir/IR/Value.h"
@@ -100,7 +99,6 @@ TEST(QCOToQCRegressionTest, ReportsUnsupportedQuantumUses) {
     SCOPED_TRACE(source);
     auto moduleOp = parseSourceString<ModuleOp>(source, &context);
     ASSERT_TRUE(moduleOp);
-    ASSERT_TRUE(succeeded(verify(*moduleOp)));
     ASSERT_TRUE(succeeded(qco::verifyLinearity(*moduleOp)));
     bool sawError = false;
     ScopedDiagnosticHandler handler(&context, [&](Diagnostic& diagnostic) {
@@ -131,7 +129,6 @@ TEST(QCOToQCRegressionTest, RejectsUnsupportedDynamicTensorOwnership) {
       })mlir",
                                               &context);
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
   ASSERT_TRUE(succeeded(qco::verifyLinearity(*moduleOp)));
   std::string diagnostics;
   ScopedDiagnosticHandler handler(&context, [&](Diagnostic& diagnostic) {
@@ -182,10 +179,8 @@ TEST(QCOToQCRegressionTest, RejectsIncompleteOrReorderedBorrowedRegisters) {
        }) {
     SCOPED_TRACE(source);
     auto moduleOp = parseSourceString<ModuleOp>(source, &context);
-    auto original = parseSourceString<ModuleOp>(source, &context);
     ASSERT_TRUE(moduleOp);
-    ASSERT_TRUE(original);
-    ASSERT_TRUE(succeeded(verify(*moduleOp)));
+    OwningOpRef<ModuleOp> original = moduleOp->clone();
     ScopedDiagnosticHandler handler(&context,
                                     [](Diagnostic&) { return success(); });
     EXPECT_TRUE(failed(qco::verifyLinearity(*moduleOp)));
@@ -239,10 +234,8 @@ TEST(QCOToQCRegressionTest, RejectsUnrepresentableDynamicViewCalls) {
 }
 
 TEST(QCOToQCRegressionTest, FindsAllocationModeBeforeConvertingCaller) {
-  DialectRegistry registry;
-  registry.insert<qc::QCDialect, qco::QCODialect, func::FuncDialect>();
-  MLIRContext context(registry);
-  context.loadAllAvailableDialects();
+  MLIRContext context;
+  context.loadDialect<qc::QCDialect, qco::QCODialect, func::FuncDialect>();
   auto moduleOp = parseSourceString<ModuleOp>(R"mlir(module {
  func.func @main() attributes {mqt.entry_point} {
   %q = func.call @make() : () -> !qco.qubit
@@ -266,11 +259,9 @@ TEST(QCOToQCRegressionTest, FindsAllocationModeBeforeConvertingCaller) {
 }
 
 TEST(QCOToQCRegressionTest, RejectsUnrepresentableCallResultAttributes) {
-  DialectRegistry registry;
-  registry.insert<mlir::mqt::MQTDialect, qc::QCDialect, qco::QCODialect,
-                  arith::ArithDialect, func::FuncDialect>();
-  MLIRContext context(registry);
-  context.loadAllAvailableDialects();
+  MLIRContext context;
+  context.loadDialect<mlir::mqt::MQTDialect, qc::QCDialect, qco::QCODialect,
+                      arith::ArithDialect, func::FuncDialect>();
 
   constexpr auto sources = std::to_array<llvm::StringLiteral>({
       R"mlir(
@@ -307,7 +298,6 @@ module {
   for (const auto source : sources) {
     auto moduleOp = parseSourceString<ModuleOp>(source, &context);
     ASSERT_TRUE(moduleOp);
-    ASSERT_TRUE(succeeded(verify(*moduleOp)));
     bool sawExpectedDiagnostic = false;
     ScopedDiagnosticHandler handler(&context, [&](Diagnostic& diagnostic) {
       sawExpectedDiagnostic |=
@@ -320,11 +310,9 @@ module {
 }
 
 TEST(QCOToQCRegressionTest, RejectsUnrepresentableFunctionResultAttributes) {
-  DialectRegistry registry;
-  registry.insert<mlir::mqt::MQTDialect, qc::QCDialect, qco::QCODialect,
-                  arith::ArithDialect, func::FuncDialect>();
-  MLIRContext context(registry);
-  context.loadAllAvailableDialects();
+  MLIRContext context;
+  context.loadDialect<mlir::mqt::MQTDialect, qc::QCDialect, qco::QCODialect,
+                      arith::ArithDialect, func::FuncDialect>();
 
   qco::QCOProgramBuilder builder(&context);
   auto function = builder.createFunction(
@@ -348,10 +336,9 @@ TEST(QCOToQCRegressionTest, RejectsUnrepresentableFunctionResultAttributes) {
 }
 
 TEST(QCOToQCRegressionTest, RejectsMissingPositionalQubitResults) {
-  DialectRegistry registry;
-  registry.insert<qco::QCODialect, arith::ArithDialect, func::FuncDialect>();
-  MLIRContext context(registry);
-  context.loadAllAvailableDialects();
+  MLIRContext context;
+  context
+      .loadDialect<qco::QCODialect, arith::ArithDialect, func::FuncDialect>();
 
   auto moduleOp = parseSourceString<ModuleOp>(R"mlir(module {
     func.func @bad(%q: !qco.qubit) -> i1 {
@@ -362,7 +349,6 @@ TEST(QCOToQCRegressionTest, RejectsMissingPositionalQubitResults) {
   })mlir",
                                               &context);
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
   std::string diagnosticText;
   ScopedDiagnosticHandler handler(&context, [&](Diagnostic& diagnostic) {
     diagnosticText += diagnostic.str();
@@ -397,7 +383,6 @@ TEST(QCOToQCRegressionTest, PreservesFlatControlledGateWires) {
   })mlir",
                                               &context);
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
   ASSERT_TRUE(succeeded(qco::verifyLinearity(*moduleOp)));
   ASSERT_TRUE(succeeded(runQCOToQCConversion(*moduleOp)));
   ASSERT_TRUE(succeeded(verify(*moduleOp)));
@@ -473,7 +458,6 @@ TEST(QCOToQCRegressionTest, RejectsInvalidTensorSlotsBeforeRewriting) {
           body + (graphRegion ? "" : "return\n}\n") + "}";
       auto moduleOp = parseSourceString<ModuleOp>(source, &context);
       ASSERT_TRUE(moduleOp);
-      ASSERT_TRUE(succeeded(verify(*moduleOp)));
       OwningOpRef<ModuleOp> original = moduleOp->clone();
       std::string diagnostics;
       ScopedDiagnosticHandler handler(&context, [&](Diagnostic& emitted) {
@@ -490,12 +474,10 @@ TEST(QCOToQCRegressionTest, RejectsInvalidTensorSlotsBeforeRewriting) {
 }
 
 TEST(QCOToQCRegressionTest, ProvesDynamicRestorationBeforeRewriting) {
-  DialectRegistry registry;
-  registry.insert<qc::QCDialect, qco::QCODialect, qtensor::QTensorDialect,
-                  arith::ArithDialect, func::FuncDialect, memref::MemRefDialect,
-                  scf::SCFDialect>();
-  MLIRContext context(registry);
-  context.loadAllAvailableDialects();
+  MLIRContext context;
+  context.loadDialect<qc::QCDialect, qco::QCODialect, qtensor::QTensorDialect,
+                      arith::ArithDialect, func::FuncDialect,
+                      memref::MemRefDialect, scf::SCFDialect>();
 
   constexpr llvm::StringLiteral source = R"mlir(module {
     func.func @main(%condition: i1) attributes {mqt.entry_point} {
@@ -529,7 +511,6 @@ TEST(QCOToQCRegressionTest, ProvesDynamicRestorationBeforeRewriting) {
     }
     auto moduleOp = parseSourceString<ModuleOp>(text, &context);
     ASSERT_TRUE(moduleOp);
-    ASSERT_TRUE(succeeded(verify(*moduleOp)));
     if (swapSlots) {
       OwningOpRef<ModuleOp> original = moduleOp->clone();
       std::string diagnostics;
@@ -559,12 +540,11 @@ TEST(QCOToQCRegressionTest, ProvesDynamicRestorationBeforeRewriting) {
 }
 
 TEST(QCOToQCRegressionTest, RoundTripsBorrowedPermutation) {
-  DialectRegistry registry;
-  registry.insert<mlir::mqt::MQTDialect, qc::QCDialect, qco::QCODialect,
-                  qtensor::QTensorDialect, arith::ArithDialect,
-                  func::FuncDialect, memref::MemRefDialect, scf::SCFDialect>();
-  MLIRContext context(registry);
-  context.loadAllAvailableDialects();
+  MLIRContext context;
+  context
+      .loadDialect<mlir::mqt::MQTDialect, qc::QCDialect, qco::QCODialect,
+                   qtensor::QTensorDialect, arith::ArithDialect,
+                   func::FuncDialect, memref::MemRefDialect, scf::SCFDialect>();
   qco::QCOProgramBuilder builder(&context);
   auto type = RankedTensorType::get({3}, qco::QubitType::get(&context));
   auto helper =
@@ -597,12 +577,11 @@ TEST(QCOToQCRegressionTest, RoundTripsBorrowedPermutation) {
 }
 
 TEST(QCOToQCRegressionTest, RetainsDynamicQubitRegisterName) {
-  DialectRegistry registry;
-  registry.insert<mlir::mqt::MQTDialect, qc::QCDialect, qco::QCODialect,
-                  qtensor::QTensorDialect, arith::ArithDialect,
-                  func::FuncDialect, memref::MemRefDialect, scf::SCFDialect>();
-  MLIRContext context(registry);
-  context.loadAllAvailableDialects();
+  MLIRContext context;
+  context
+      .loadDialect<mlir::mqt::MQTDialect, qc::QCDialect, qco::QCODialect,
+                   qtensor::QTensorDialect, arith::ArithDialect,
+                   func::FuncDialect, memref::MemRefDialect, scf::SCFDialect>();
 
   constexpr llvm::StringLiteral source = R"mlir(
 module {
@@ -632,12 +611,10 @@ module {
 }
 
 TEST(QCOToQCRegressionTest, PreservesClassicalAndReferenceLoopState) {
-  DialectRegistry registry;
-  registry.insert<qc::QCDialect, qco::QCODialect, qtensor::QTensorDialect,
-                  arith::ArithDialect, func::FuncDialect, memref::MemRefDialect,
-                  scf::SCFDialect>();
-  MLIRContext context(registry);
-  context.loadAllAvailableDialects();
+  MLIRContext context;
+  context.loadDialect<qc::QCDialect, qco::QCODialect, qtensor::QTensorDialect,
+                      arith::ArithDialect, func::FuncDialect,
+                      memref::MemRefDialect, scf::SCFDialect>();
 
   constexpr llvm::StringLiteral source = R"mlir(
 module {
@@ -663,7 +640,6 @@ module {
 
   auto moduleOp = parseSourceString<ModuleOp>(source, &context);
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
   ASSERT_TRUE(succeeded(runQCOToQCConversion(*moduleOp)));
   ASSERT_TRUE(succeeded(verify(*moduleOp)));
 
@@ -687,12 +663,10 @@ module {
 }
 
 TEST(QCOToQCRegressionTest, PreservesTypeChangingClassicalWhileState) {
-  DialectRegistry registry;
-  registry.insert<qc::QCDialect, qco::QCODialect, qtensor::QTensorDialect,
-                  arith::ArithDialect, func::FuncDialect, memref::MemRefDialect,
-                  scf::SCFDialect>();
-  MLIRContext context(registry);
-  context.loadAllAvailableDialects();
+  MLIRContext context;
+  context.loadDialect<qc::QCDialect, qco::QCODialect, qtensor::QTensorDialect,
+                      arith::ArithDialect, func::FuncDialect,
+                      memref::MemRefDialect, scf::SCFDialect>();
 
   constexpr llvm::StringLiteral source = R"mlir(
 module {
@@ -719,7 +693,6 @@ module {
 
   auto moduleOp = parseSourceString<ModuleOp>(source, &context);
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
   ASSERT_TRUE(succeeded(runQCOToQCConversion(*moduleOp)));
   ASSERT_TRUE(succeeded(verify(*moduleOp)));
 
@@ -740,11 +713,9 @@ module {
 }
 
 TEST(QCOToQCRegressionTest, PreservesResetQubitsInWhileRegions) {
-  DialectRegistry registry;
-  registry.insert<qc::QCDialect, qco::QCODialect, arith::ArithDialect,
-                  func::FuncDialect, scf::SCFDialect>();
-  MLIRContext context(registry);
-  context.loadAllAvailableDialects();
+  MLIRContext context;
+  context.loadDialect<qc::QCDialect, qco::QCODialect, arith::ArithDialect,
+                      func::FuncDialect, scf::SCFDialect>();
 
   constexpr llvm::StringLiteral source = R"mlir(
 module {
@@ -772,7 +743,6 @@ module {
 
   auto moduleOp = parseSourceString<ModuleOp>(source, &context);
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
   ASSERT_TRUE(succeeded(runQCOToQCConversion(*moduleOp)));
   ASSERT_TRUE(succeeded(verify(*moduleOp)));
 
@@ -794,12 +764,11 @@ module {
 }
 
 TEST(QCOToQCRegressionTest, RetainsOwnedProgramTensorAfterCleanup) {
-  DialectRegistry registry;
-  registry.insert<mlir::mqt::MQTDialect, qc::QCDialect, qco::QCODialect,
-                  qtensor::QTensorDialect, arith::ArithDialect,
-                  func::FuncDialect, memref::MemRefDialect, scf::SCFDialect>();
-  MLIRContext context(registry);
-  context.loadAllAvailableDialects();
+  MLIRContext context;
+  context
+      .loadDialect<mlir::mqt::MQTDialect, qc::QCDialect, qco::QCODialect,
+                   qtensor::QTensorDialect, arith::ArithDialect,
+                   func::FuncDialect, memref::MemRefDialect, scf::SCFDialect>();
   auto parseProgram = [&](StringRef body) {
     const auto source = llvm::formatv(R"mlir(
 module attributes {{mqt.target_env = #mqt.target_env<
@@ -874,7 +843,6 @@ module attributes {{mqt.target_env = #mqt.target_env<
                                    placed ? "qco.static 0" : "qco.alloc")
                          .str());
     ASSERT_TRUE(moduleOp);
-    ASSERT_TRUE(succeeded(verify(*moduleOp)));
     ASSERT_TRUE(succeeded(qco::verifyLinearity(*moduleOp)));
     ASSERT_TRUE(succeeded(runQCOToQCConversion(*moduleOp)));
     auto main = moduleOp->lookupSymbol<func::FuncOp>("main");

@@ -236,7 +236,6 @@ module {
 
   auto moduleOp = parseSourceString<ModuleOp>(source, &context);
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
 
   ElementsAttr originalMatrix;
   moduleOp->walk(

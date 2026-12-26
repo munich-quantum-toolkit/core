@@ -86,10 +86,37 @@ using QCToQCOTest = ::mqt::test::TestWithMLIRContext<
 
 } // namespace
 
-static LogicalResult runQCToQCOConversion(ModuleOp moduleOp) {
+static LogicalResult runQCToQCOConversion(ModuleOp moduleOp,
+                                          bool disableVerifier = false) {
   PassManager pm(moduleOp.getContext());
+  if (disableVerifier) {
+    pm.enableVerifier(false);
+  }
   pm.addPass(createQCToQCO());
   return pm.run(moduleOp);
+}
+
+static void expectRejected(ModuleOp moduleOp, StringRef expected,
+                           bool disableVerifier = false) {
+  SCOPED_TRACE(expected.str());
+  bool diagnosed = false;
+  ScopedDiagnosticHandler handler(
+      moduleOp.getContext(), [&](Diagnostic& diagnostic) {
+        diagnosed |= StringRef(diagnostic.str()).contains(expected);
+        return success();
+      });
+  EXPECT_TRUE(failed(runQCToQCOConversion(moduleOp, disableVerifier)));
+  EXPECT_TRUE(diagnosed);
+}
+
+static void expectRejectedWithoutMutation(ModuleOp moduleOp) {
+  OwningOpRef<ModuleOp> original = moduleOp.clone();
+  ScopedDiagnosticHandler handler(moduleOp.getContext(),
+                                  [](Diagnostic&) { return success(); });
+  EXPECT_TRUE(failed(runQCToQCOConversion(moduleOp)));
+  EXPECT_TRUE(OperationEquivalence::isEquivalentTo(
+      moduleOp.getOperation(), original->getOperation(),
+      OperationEquivalence::Flags::None));
 }
 
 static LogicalResult runQCOToQCConversion(ModuleOp moduleOp) {
@@ -184,16 +211,11 @@ public:
         const auto tensor = dyn_cast<RankedTensorType>(type);
         return tensor && isa<qco::QubitType>(tensor.getElementType());
       };
-      const bool hasTensorOperand =
-          llvm::any_of(operation->getOperandTypes(), isQubitTensor);
-      const bool hasTensorResult =
-          llvm::any_of(operation->getResultTypes(), isQubitTensor);
-      EXPECT_TRUE(hasTensorOperand);
-      EXPECT_TRUE(hasTensorResult);
       const auto tensorOperands =
           llvm::filter_to_vector(operation->getOperandTypes(), isQubitTensor);
       const auto tensorResults =
           llvm::filter_to_vector(operation->getResultTypes(), isQubitTensor);
+      EXPECT_FALSE(tensorOperands.empty());
       EXPECT_EQ(tensorOperands, tensorResults);
       for (Region& region : operation->getRegions()) {
         if (region.empty()) {
@@ -215,7 +237,6 @@ TEST_F(QCToQCORegressionTest, RejectsYieldOutsideModifier) {
   auto moduleOp = parseSourceString<ModuleOp>(
       "module { func.func @main(%x: i64) { qc.yield } }", &context);
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
 
   ScopedDiagnosticHandler handler(
       &context, [](Diagnostic& /*diagnostic*/) { return success(); });
@@ -246,7 +267,6 @@ module {
 
   auto moduleOp = parseSourceString<ModuleOp>(source, &context);
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
   ASSERT_TRUE(succeeded(runQCToQCOConversion(*moduleOp)));
   ASSERT_TRUE(succeeded(verify(*moduleOp)));
 
@@ -296,7 +316,6 @@ module {
 
   auto moduleOp = parseSourceString<ModuleOp>(source, &context);
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
   ASSERT_TRUE(succeeded(runQCToQCOConversion(*moduleOp)));
   ASSERT_TRUE(succeeded(verify(*moduleOp)));
   EXPECT_TRUE(succeeded(qco::verifyLinearity(*moduleOp)));
@@ -337,7 +356,6 @@ module {
 
   auto moduleOp = parseSourceString<ModuleOp>(source, &context);
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
   ASSERT_TRUE(succeeded(runQCToQCOConversion(*moduleOp)));
   ASSERT_TRUE(succeeded(verify(*moduleOp)));
   bool sawWhile = false;
@@ -394,7 +412,6 @@ module {
 
   auto moduleOp = parseSourceString<ModuleOp>(source, &context);
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
   ASSERT_TRUE(succeeded(runQCToQCOConversion(*moduleOp)));
   ASSERT_TRUE(succeeded(verify(*moduleOp)));
   expectNoQCOperations(*moduleOp);
@@ -432,7 +449,6 @@ module {
 
   auto moduleOp = parseSourceString<ModuleOp>(source, &context);
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
   ASSERT_TRUE(succeeded(runQCToQCOConversion(*moduleOp)));
   ASSERT_TRUE(succeeded(verify(*moduleOp)));
 
@@ -473,7 +489,6 @@ module {
 
   auto moduleOp = parseSourceString<ModuleOp>(source, &context);
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
   ASSERT_TRUE(succeeded(runQCToQCOConversion(*moduleOp)));
   ASSERT_TRUE(succeeded(verify(*moduleOp)));
 
@@ -531,7 +546,6 @@ module {
 
   auto moduleOp = parseSourceString<ModuleOp>(source, &context);
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
   ASSERT_TRUE(succeeded(runQCToQCOConversion(*moduleOp)));
   ASSERT_TRUE(succeeded(verify(*moduleOp)));
 
@@ -579,7 +593,6 @@ module {
 
   auto moduleOp = parseSourceString<ModuleOp>(source, &context);
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
   ASSERT_TRUE(succeeded(runQCToQCOConversion(*moduleOp)));
   ASSERT_TRUE(succeeded(verify(*moduleOp)));
 
@@ -691,7 +704,6 @@ module {
 
   auto moduleOp = parseSourceString<ModuleOp>(source, &context);
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
   ASSERT_TRUE(succeeded(runQCToQCOConversion(*moduleOp)));
   ASSERT_TRUE(succeeded(verify(*moduleOp)));
 
@@ -845,7 +857,6 @@ module {
 
   auto moduleOp = parseSourceString<ModuleOp>(source, &context);
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
   ASSERT_TRUE(succeeded(runQCToQCOConversion(*moduleOp)));
   ASSERT_TRUE(succeeded(verify(*moduleOp)));
   EXPECT_TRUE(succeeded(qco::verifyLinearity(*moduleOp)));
@@ -884,7 +895,6 @@ module {
 
   auto moduleOp = parseSourceString<ModuleOp>(source, &context);
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
   ASSERT_TRUE(succeeded(runQCToQCOConversion(*moduleOp)));
   ASSERT_TRUE(succeeded(verify(*moduleOp)));
   EXPECT_TRUE(succeeded(qco::verifyLinearity(*moduleOp)));
@@ -913,18 +923,9 @@ module {
 )mlir",
                                               &context);
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
 
-  bool sawExpectedDiagnostic = false;
-  ScopedDiagnosticHandler handler(&context, [&](Diagnostic& diagnostic) {
-    sawExpectedDiagnostic |=
-        StringRef(diagnostic.str())
-            .contains("QC-to-QCO does not support unstructured control flow");
-    return success();
-  });
-
-  EXPECT_TRUE(failed(runQCToQCOConversion(*moduleOp)));
-  EXPECT_TRUE(sawExpectedDiagnostic);
+  expectRejected(*moduleOp,
+                 "QC-to-QCO does not support unstructured control flow");
 }
 
 TEST_F(QCToQCORegressionTest, RejectsUnsupportedQuantumReferences) {
@@ -1025,21 +1026,9 @@ module {
 
   auto moduleOp = parseSourceString<ModuleOp>(source, &context);
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
 
-  bool sawExpectedDiagnostic = false;
-  ScopedDiagnosticHandler handler(&context, [&](Diagnostic& diagnostic) {
-    sawExpectedDiagnostic |=
-        StringRef(diagnostic.str())
-            .contains("requires one-dimensional qubit register storage");
-    return success();
-  });
-
-  PassManager pm(&context);
-  pm.enableVerifier(false);
-  pm.addPass(createQCToQCO());
-  EXPECT_TRUE(failed(pm.run(*moduleOp)));
-  EXPECT_TRUE(sawExpectedDiagnostic);
+  expectRejected(*moduleOp, "requires one-dimensional qubit register storage",
+                 /*disableVerifier=*/true);
 }
 
 TEST_F(QCToQCORegressionTest, PreflightRejectsDerivedQubitRegisterValues) {
@@ -1056,21 +1045,9 @@ module {
 
   auto moduleOp = parseSourceString<ModuleOp>(source, &context);
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
 
-  bool sawExpectedDiagnostic = false;
-  ScopedDiagnosticHandler handler(&context, [&](Diagnostic& diagnostic) {
-    sawExpectedDiagnostic |=
-        StringRef(diagnostic.str())
-            .contains("requires a directly allocated qubit register");
-    return success();
-  });
-
-  PassManager pm(&context);
-  pm.enableVerifier(false);
-  pm.addPass(createQCToQCO());
-  EXPECT_TRUE(failed(pm.run(*moduleOp)));
-  EXPECT_TRUE(sawExpectedDiagnostic);
+  expectRejected(*moduleOp, "requires a directly allocated qubit register",
+                 /*disableVerifier=*/true);
 }
 
 TEST_F(QCToQCORegressionTest, ThreadsReferencesThroughExternalCalls) {
@@ -1090,7 +1067,6 @@ TEST_F(QCToQCORegressionTest, ThreadsReferencesThroughExternalCalls) {
   )mlir",
                                               &context);
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
   ASSERT_TRUE(succeeded(runQCToQCOConversion(*moduleOp)));
   ASSERT_TRUE(succeeded(verify(*moduleOp)));
   ASSERT_TRUE(succeeded(qco::verifyLinearity(*moduleOp)));
@@ -1130,7 +1106,6 @@ TEST_F(QCToQCORegressionTest,
     })mlir",
                                               &context);
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
   auto helper = moduleOp->lookupSymbol<func::FuncOp>("helper");
   const auto originalType = helper.getFunctionType();
   ASSERT_TRUE(succeeded(runQCToQCOConversion(*moduleOp)));
@@ -1173,7 +1148,6 @@ TEST_F(QCToQCORegressionTest, PreservesWideInterleavedSignatures) {
             " : f64, f64 } }";
   auto moduleOp = parseSourceString<ModuleOp>(source, &context);
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
   auto function = moduleOp->lookupSymbol<func::FuncOp>("wide");
   const auto originalType = function.getFunctionType();
   const auto originalAttrs = function.getAllArgAttrs();
@@ -1219,7 +1193,6 @@ TEST_F(QCToQCORegressionTest, RemapsRegisterIndexArguments) {
     })mlir",
                                               &context);
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
   auto function = moduleOp->lookupSymbol<func::FuncOp>("helper");
   const auto originalType = function.getFunctionType();
   ASSERT_TRUE(succeeded(runQCToQCOConversion(*moduleOp)));
@@ -1258,7 +1231,6 @@ TEST_F(QCToQCORegressionTest, RoundTripsUnitaryCallInNestedRegions) {
     })mlir",
                                               &context);
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
   ASSERT_TRUE(succeeded(runQCToQCOConversion(*moduleOp)));
   ASSERT_TRUE(succeeded(qco::verifyLinearity(*moduleOp)));
   ASSERT_TRUE(succeeded(runQCOToQCConversion(*moduleOp)));
@@ -1300,7 +1272,6 @@ module {
 
   auto moduleOp = parseSourceString<ModuleOp>(source, &context);
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
   ASSERT_TRUE(succeeded(runQCToQCOConversion(*moduleOp)));
   ASSERT_TRUE(succeeded(verify(*moduleOp)));
   SmallVector<qco::CallOp> qcoCalls;
@@ -1389,7 +1360,6 @@ module {
 
   auto moduleOp = parseSourceString<ModuleOp>(source, &context);
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
   ASSERT_TRUE(succeeded(runQCToQCOConversion(*moduleOp)));
   ASSERT_TRUE(succeeded(verify(*moduleOp)));
   EXPECT_TRUE(succeeded(qco::verifyLinearity(*moduleOp)));
@@ -1460,7 +1430,6 @@ module {
   for (auto [source, expected] : llvm::zip_equal(sources, diagnostics)) {
     auto moduleOp = parseSourceString<ModuleOp>(source, &context);
     ASSERT_TRUE(moduleOp);
-    ASSERT_TRUE(succeeded(verify(*moduleOp)));
     OwningOpRef<ModuleOp> original = moduleOp->clone();
     bool sawExpectedDiagnostic = false;
     ScopedDiagnosticHandler handler(&context, [&](Diagnostic& diagnostic) {
@@ -1500,21 +1469,9 @@ module {
     SCOPED_TRACE(source.str());
     auto moduleOp = parseSourceString<ModuleOp>(source, &context);
     ASSERT_TRUE(moduleOp);
-    ASSERT_TRUE(succeeded(verify(*moduleOp)));
 
-    bool sawExpectedDiagnostic = false;
-    ScopedDiagnosticHandler handler(&context, [&](Diagnostic& diagnostic) {
-      sawExpectedDiagnostic |=
-          StringRef(diagnostic.str())
-              .contains("borrowed registers require private functions");
-      return success();
-    });
-
-    PassManager pm(&context);
-    pm.enableVerifier(false);
-    pm.addPass(createQCToQCO());
-    EXPECT_TRUE(failed(pm.run(*moduleOp)));
-    EXPECT_TRUE(sawExpectedDiagnostic);
+    expectRejected(*moduleOp, "borrowed registers require private functions",
+                   /*disableVerifier=*/true);
   }
 }
 
@@ -1554,22 +1511,11 @@ module {
     SCOPED_TRACE(source.str());
     auto moduleOp = parseSourceString<ModuleOp>(source, &context);
     ASSERT_TRUE(moduleOp);
-    ASSERT_TRUE(succeeded(verify(*moduleOp)));
 
-    bool sawExpectedDiagnostic = false;
-    ScopedDiagnosticHandler handler(&context, [&](Diagnostic& diagnostic) {
-      sawExpectedDiagnostic |=
-          StringRef(diagnostic.str())
-              .contains("cannot capture quantum values in an unsupported "
-                        "region-bearing operation");
-      return success();
-    });
-
-    PassManager pm(&context);
-    pm.enableVerifier(false);
-    pm.addPass(createQCToQCO());
-    EXPECT_TRUE(failed(pm.run(*moduleOp)));
-    EXPECT_TRUE(sawExpectedDiagnostic);
+    expectRejected(*moduleOp,
+                   "cannot capture quantum values in an unsupported "
+                   "region-bearing operation",
+                   /*disableVerifier=*/true);
   }
 }
 
@@ -1588,7 +1534,6 @@ TEST_F(QCToQCORegressionTest, RejectsUnsupportedNestedQuantumAllocations) {
                         "\n} qc.dealloc %outer : !qc.qubit\nreturn } }";
     auto moduleOp = parseSourceString<ModuleOp>(source, &context);
     ASSERT_TRUE(moduleOp);
-    ASSERT_TRUE(succeeded(verify(*moduleOp)));
     OwningOpRef<ModuleOp> original = moduleOp->clone();
     bool diagnosed = false;
     ScopedDiagnosticHandler handler(&context, [&](Diagnostic& diagnostic) {
@@ -1627,7 +1572,6 @@ module {
 
   auto moduleOp = parseSourceString<ModuleOp>(source, &context);
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
   ASSERT_TRUE(succeeded(runQCToQCOConversion(*moduleOp)));
   ASSERT_TRUE(succeeded(verify(*moduleOp)));
 
@@ -1658,16 +1602,8 @@ module {
 
   auto moduleOp = parseSourceString<ModuleOp>(source, &context);
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
 
-  bool sawExpectedDiagnostic = false;
-  ScopedDiagnosticHandler handler(&context, [&](Diagnostic& diagnostic) {
-    sawExpectedDiagnostic |=
-        StringRef(diagnostic.str()).contains("use the same dynamic index");
-    return success();
-  });
-  EXPECT_TRUE(failed(runQCToQCOConversion(*moduleOp)));
-  EXPECT_TRUE(sawExpectedDiagnostic);
+  expectRejected(*moduleOp, "use the same dynamic index");
 }
 
 TEST_F(QCToQCORegressionTest,
@@ -1689,16 +1625,8 @@ module {
 
   auto moduleOp = parseSourceString<ModuleOp>(source, &context);
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
 
-  bool sawExpectedDiagnostic = false;
-  ScopedDiagnosticHandler handler(&context, [&](Diagnostic& diagnostic) {
-    sawExpectedDiagnostic |=
-        StringRef(diagnostic.str()).contains("same constant index");
-    return success();
-  });
-  EXPECT_TRUE(failed(runQCToQCOConversion(*moduleOp)));
-  EXPECT_TRUE(sawExpectedDiagnostic);
+  expectRejected(*moduleOp, "same constant index");
 }
 
 TEST_F(QCToQCORegressionTest, RejectsRegisterAliasingExposedByNormalization) {
@@ -1726,16 +1654,8 @@ TEST_F(QCToQCORegressionTest, RejectsRegisterAliasingExposedByNormalization) {
       })mlir";
     auto moduleOp = parseSourceString<ModuleOp>(source, &context);
     ASSERT_TRUE(moduleOp);
-    ASSERT_TRUE(succeeded(verify(*moduleOp)));
 
-    bool sawExpectedDiagnostic = false;
-    ScopedDiagnosticHandler handler(&context, [&](Diagnostic& diagnostic) {
-      sawExpectedDiagnostic |=
-          StringRef(diagnostic.str()).contains("distinct qubit operands");
-      return success();
-    });
-    EXPECT_TRUE(failed(runQCToQCOConversion(*moduleOp)));
-    EXPECT_TRUE(sawExpectedDiagnostic);
+    expectRejected(*moduleOp, "distinct qubit operands");
   }
 }
 
@@ -2026,7 +1946,6 @@ TEST_F(QCToQCORegressionTest, PreservesLiveQubitsAfterExplicitDeallocation) {
   )mlir",
                                               &context);
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
   ASSERT_TRUE(succeeded(runQCToQCOConversion(*moduleOp)));
   ASSERT_TRUE(succeeded(verify(*moduleOp)));
   ASSERT_TRUE(succeeded(qco::verifyLinearity(*moduleOp)));
@@ -2125,16 +2044,7 @@ TEST_F(QCToQCORegressionTest, RejectsConsumedBorrowedQubit) {
   )mlir",
                                               &context);
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
-  bool sawExpectedDiagnostic = false;
-  ScopedDiagnosticHandler handler(&context, [&](Diagnostic& diagnostic) {
-    sawExpectedDiagnostic |=
-        StringRef(diagnostic.str())
-            .contains("cannot deallocate a borrowed quantum argument");
-    return success();
-  });
-  EXPECT_TRUE(failed(runQCToQCOConversion(*moduleOp)));
-  EXPECT_TRUE(sawExpectedDiagnostic);
+  expectRejected(*moduleOp, "cannot deallocate a borrowed quantum argument");
 }
 
 TEST_F(QCToQCORegressionTest,
@@ -2154,7 +2064,6 @@ TEST_F(QCToQCORegressionTest,
   )mlir",
                                               &context);
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
   ASSERT_TRUE(succeeded(runQCToQCOConversion(*moduleOp)));
   ASSERT_TRUE(succeeded(verify(*moduleOp)));
   ASSERT_TRUE(succeeded(qco::verifyLinearity(*moduleOp)));
@@ -2235,7 +2144,6 @@ TEST_F(QCToQCORegressionTest, RoundTripsBorrowedRegistersThroughNestedHelpers) {
   })mlir",
                                               &context);
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
   for (unsigned round = 0; round < 2; ++round) {
     ASSERT_TRUE(succeeded(runQCToQCOConversion(*moduleOp)));
     ASSERT_TRUE(succeeded(verify(*moduleOp)));
@@ -2365,7 +2273,6 @@ TEST_F(QCToQCORegressionTest, RoundTripsStableBorrowedRegister) {
     }
     auto moduleOp = parseSourceString<ModuleOp>(input, &context);
     ASSERT_TRUE(moduleOp);
-    ASSERT_TRUE(succeeded(verify(*moduleOp)));
     ASSERT_TRUE(succeeded(qco::verifyLinearity(*moduleOp)));
     for (unsigned round = 0; round < 2; ++round) {
       ASSERT_TRUE(succeeded(runQCOToQCConversion(*moduleOp)));
@@ -2478,7 +2385,6 @@ TEST_F(QCToQCORegressionTest,
   })mlir",
                                               &context);
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
   for (unsigned round = 0; round < 2; ++round) {
     ASSERT_TRUE(succeeded(runQCToQCOConversion(*moduleOp)));
     ASSERT_TRUE(succeeded(verify(*moduleOp)));
@@ -2588,13 +2494,7 @@ TEST_F(QCToQCORegressionTest,
                         "\n return } }";
     auto moduleOp = parseSourceString<ModuleOp>(source, &context);
     ASSERT_TRUE(moduleOp);
-    OwningOpRef<ModuleOp> original = moduleOp->clone();
-    ScopedDiagnosticHandler handler(&context,
-                                    [](Diagnostic&) { return success(); });
-    EXPECT_TRUE(failed(runQCToQCOConversion(*moduleOp)));
-    EXPECT_TRUE(OperationEquivalence::isEquivalentTo(
-        moduleOp->getOperation(), original->getOperation(),
-        OperationEquivalence::Flags::None));
+    expectRejectedWithoutMutation(*moduleOp);
   }
 }
 
@@ -2628,13 +2528,7 @@ TEST_F(QCToQCORegressionTest, RejectsInvalidPhysicalReferenceBuffers) {
     )mlir") + stores + "\n return } }";
     auto moduleOp = parseSourceString<ModuleOp>(source, &context);
     ASSERT_TRUE(moduleOp);
-    OwningOpRef<ModuleOp> original = moduleOp->clone();
-    ScopedDiagnosticHandler handler(&context,
-                                    [](Diagnostic&) { return success(); });
-    EXPECT_TRUE(failed(runQCToQCOConversion(*moduleOp)));
-    EXPECT_TRUE(OperationEquivalence::isEquivalentTo(
-        moduleOp->getOperation(), original->getOperation(),
-        OperationEquivalence::Flags::None));
+    expectRejectedWithoutMutation(*moduleOp);
   }
 }
 
@@ -2685,13 +2579,7 @@ TEST_F(QCToQCORegressionTest, RejectsBorrowedRegisterAliasingBeforeRewriting) {
     SCOPED_TRACE(source.str());
     auto moduleOp = parseSourceString<ModuleOp>(source, &context);
     ASSERT_TRUE(moduleOp);
-    OwningOpRef<ModuleOp> original = moduleOp->clone();
-    ScopedDiagnosticHandler handler(&context,
-                                    [](Diagnostic&) { return success(); });
-    EXPECT_TRUE(failed(runQCToQCOConversion(*moduleOp)));
-    EXPECT_TRUE(OperationEquivalence::isEquivalentTo(
-        moduleOp->getOperation(), original->getOperation(),
-        OperationEquivalence::Flags::None));
+    expectRejectedWithoutMutation(*moduleOp);
   }
 }
 
