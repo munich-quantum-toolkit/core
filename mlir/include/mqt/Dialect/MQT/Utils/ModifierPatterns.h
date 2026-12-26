@@ -288,7 +288,6 @@ struct FoldPowIntoGate final : OpRewritePattern<typename Ops::PowOp> {
     if (isa<XOp, YOp, ZOp, HOp, SOp, SdgOp, TOp, TdgOp, SXOp, SXdgOp>(inner)) {
       return foldFixedGate(op, inner, exponent, period, rewriter);
     }
-    // pow(r) { id } → id and pow(r) { barrier } → barrier
     if (isa<IdOp, BarrierOp>(inner)) {
       inlineModifierBody(op, *op.getBody(), qubits(op), rewriter);
       return success();

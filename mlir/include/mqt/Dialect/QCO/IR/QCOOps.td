@@ -454,6 +454,16 @@ def YieldOp
   let hasVerifier = 1;
 }
 
+defvar QCOModifierBodyDescription = [{
+        The body region may contain unitary operations and memory-effect-free classical operations without regions.
+        Parameter computation is eager, as specified by the `mqt.unitary` contract; it need not be speculatable.
+        Classical SSA values may be captured from above, but every qubit used
+        in the body must be passed through a modifier operand and accessed via
+        its aliased block argument.
+        Classical memory access and non-unitary region operations are not allowed.
+        Unitary operations retain their required effects, including global phase.
+}];
+
 def CtrlOp
     : QCOOp<"ctrl",
             traits =
@@ -466,21 +476,14 @@ def CtrlOp
                  SingleBlockImplicitTerminator<"YieldOp">,
                  RecursivelySpeculatable, RecursiveMemoryEffects]> {
   let summary = "Apply a control modifier to a collection of gates";
-  let description = [{
+  let description = !strconcat([{
         A modifier operation that adds control qubits to the gates defined in its body region.
         The controlled operation applies the controlled gates only when all control qubits are in the $|1\rangle$ state.
 
         The operation takes a variadic number of control and target qubits as inputs and produces corresponding output qubits.
         Control qubits are not modified by the operation and simply pass through to the outputs.
-
-        The body region may contain unitary operations and memory-effect-free classical operations without regions.
-        Parameter computation is eager, as specified by the `mqt.unitary` contract; it need not be speculatable.
-        Classical SSA values may be captured from above, but every qubit used
-        in the body must be passed through a modifier operand and accessed via
-        its aliased block argument.
-        Classical memory access and non-unitary region operations are not allowed.
-        Unitary operations retain their required effects, including global phase.
-
+}],
+                               QCOModifierBodyDescription, [{
         Example:
         ```mlir
         %res_ctrl, %res_tgt:2 = qco.ctrl(%ctrl) targets(%a0 = %q0, %a1 = %q1) {
@@ -488,7 +491,7 @@ def CtrlOp
             qco.yield %a0_1, %a1_1 : !qco.qubit, !qco.qubit
         } : ({!qco.qubit}, {!qco.qubit, !qco.qubit})
         ```
-    }];
+    }]);
 
   let arguments =
       (ins Arg<Variadic<QubitType>, "the control qubits">:$controls_in,
@@ -547,19 +550,12 @@ def InvOp
                              RecursivelySpeculatable, RecursiveMemoryEffects]> {
   let summary =
       "Apply an inverse (i.e., adjoint) modifier to a collection of gates";
-  let description = [{
+  let description = !strconcat([{
         A modifier operation that inverts the gates defined in its body region.
 
         The operation takes a variadic number of qubits as inputs and produces corresponding output qubits.
-
-        The body region may contain unitary operations and memory-effect-free classical operations without regions.
-        Parameter computation is eager, as specified by the `mqt.unitary` contract; it need not be speculatable.
-        Classical SSA values may be captured from above, but every qubit used
-        in the body must be passed through a modifier operand and accessed via
-        its aliased block argument.
-        Classical memory access and non-unitary region operations are not allowed.
-        Unitary operations retain their required effects, including global phase.
-
+}],
+                               QCOModifierBodyDescription, [{
         Example:
         ```mlir
         %q_out = qco.inv (%q = %q_in) {
@@ -567,7 +563,7 @@ def InvOp
             qco.yield %q_1 : !qco.qubit
         } : {!qco.qubit} -> {!qco.qubit}
         ```
-    }];
+    }]);
 
   let arguments = (ins Arg<Variadic<QubitType>,
                            "the qubits involved in the operation">:$qubits_in);
@@ -612,7 +608,7 @@ def PowOp
                       SingleBlockImplicitTerminator<"::mlir::qco::YieldOp">,
                       RecursivelySpeculatable, RecursiveMemoryEffects]> {
   let summary = "Raise a unitary operation to a power";
-  let description = [{
+  let description = !strconcat([{
         A modifier operation that raises the gates defined in its body region to a given power.
 
         The operation takes a variadic number of qubits as inputs and produces corresponding output qubits.
@@ -622,15 +618,8 @@ def PowOp
         - r > 0: apply the gate raised to the r-th power.
         - r = 0: identity (no-op).
         - r < 0: equivalent to inv @ pow(-r) @ g.
-
-        The body region may contain unitary operations and memory-effect-free classical operations without regions.
-        Parameter computation is eager, as specified by the `mqt.unitary` contract; it need not be speculatable.
-        Classical SSA values may be captured from above, but every qubit used
-        in the body must be passed through a modifier operand and accessed via
-        its aliased block argument.
-        Classical memory access and non-unitary region operations are not allowed.
-        Unitary operations retain their required effects, including global phase.
-
+}],
+                               QCOModifierBodyDescription, [{
         Example:
         ```mlir
         %q_out = qco.pow(%exponent) (%q = %q_in) {
@@ -638,7 +627,7 @@ def PowOp
             qco.yield %q_1 : !qco.qubit
         } : {!qco.qubit} -> {!qco.qubit}
         ```
-    }];
+    }]);
 
   let arguments = (ins F64:$exponent,
       Arg<Variadic<QubitType>,

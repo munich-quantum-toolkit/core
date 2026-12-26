@@ -185,8 +185,7 @@ def UnrollModifiers : Pass<"unroll-modifiers", "mlir::ModuleOp"> {
     exponent, the principal branch of the matrix power does not distribute over
     them. Modifiers nested in a `pow` body are unrolled either way.
 
-    If a modifier cannot be unrolled, the modifier is left untouched. Such
-    modifiers are skipped silently.
+    The pass silently skips modifiers it cannot unroll.
   }];
 }
 
