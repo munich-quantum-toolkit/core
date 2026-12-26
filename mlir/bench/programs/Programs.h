@@ -13,6 +13,7 @@
 #include "mlir/IR/Value.h"
 #include "mlir/Support/LLVM.h"
 
+#include "llvm/ADT/ArrayRef.h"
 #include "llvm/Support/Error.h"
 
 #include <cstddef>
@@ -22,24 +23,31 @@
 
 namespace mlir {
 class CompilerTarget;
-} // namespace mlir
-
-namespace mlir::qc {
+namespace qc {
 class QCProgramBuilder;
-} // namespace mlir::qc
+} // namespace qc
+} // namespace mlir
 
 namespace mqt::bench {
 
 using namespace mlir;
 
-// Each emitter returns the benchmark outputs, or an empty list on failure.
-// Class names in forward declarations cannot be parenthesized.
+// Each measured emitter returns the benchmark outputs, or an empty list on
+// failure. Class names in forward declarations cannot be parenthesized.
 // NOLINTBEGIN(bugprone-macro-parentheses)
 #define MQT_BENCHMARK_FAMILY(TYPE, STEM, ID, DEFINITION_VERSION)               \
   class TYPE;                                                                  \
   SmallVector<Value> STEM(qc::QCProgramBuilder& builder, const TYPE& benchmark);
 // NOLINTEND(bugprone-macro-parentheses)
 #include "bench/BenchmarkFamilies.inc"
+
+class Hopping;
+class MaxCut;
+
+void hopping(qc::QCProgramBuilder& builder, const Hopping& benchmark,
+             ArrayRef<Value> wires, bool reference);
+void maxCut(qc::QCProgramBuilder& builder, const MaxCut& benchmark,
+            ArrayRef<Value> wires, bool reference);
 
 /// Initial placement and adjacent exchanges produced with the routing circuit.
 struct Route {

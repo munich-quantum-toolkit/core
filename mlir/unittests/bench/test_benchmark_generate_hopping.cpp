@@ -14,6 +14,7 @@
 #include "mqt/Compiler/Target.h"
 #include "mqt/Compiler/TargetEnvironment.h"
 #include "mqt/bench/Generate.h"
+#include "mqt/bench/Hopping.h"
 
 #include "support/TestSupport.hpp"
 
@@ -39,13 +40,13 @@ TEST(GenerateProgramTest, HoppingSharesParityAcrossRotations) {
   EXPECT_LT(hopping.angle(), 1.);
   EXPECT_EQ(hopping.angle(), separate.angle());
   EXPECT_EQ(hopping.initialLayout(), separate.initialLayout());
-  EXPECT_EQ(hopping.generate().inspect().gateCounts.at("cx"), 2U);
-  EXPECT_EQ(separate.generate().inspect().gateCounts.at("cx"), 4U);
+  EXPECT_EQ(generate(hopping).inspect().gateCounts.at("cx"), 2U);
+  EXPECT_EQ(generate(separate).inspect().gateCounts.at("cx"), 4U);
 
   const auto ref = hopping.reference();
   EXPECT_EQ(ref.metric, CostMetric::NativeCXCount);
   EXPECT_EQ(ref.minimum, 2U);
-  EXPECT_EQ(hopping.generateReference().inspect().gateCounts.at("cx"),
+  EXPECT_EQ(generateReference(hopping).inspect().gateCounts.at("cx"),
             ref.minimum);
 }
 
@@ -66,7 +67,7 @@ TEST(GenerateProgramTest, SharesWideParityAcrossBranches) {
       hopping.target(),
       value(PayloadSpecification::forProgramFormat(ProgramFormat::OpenQASM3)));
   auto compiled =
-      runDefaultPipeline(hopping.generate(), ProgramFormat::QC, environment);
+      runDefaultPipeline(generate(hopping), ProgramFormat::QC, environment);
   MQT_ASSERT_SUCCESS(compiled);
   EXPECT_EQ(std::get<QCProgram>(*compiled).inspect().gateCounts.at("cx"),
             hopping.reference().minimum);

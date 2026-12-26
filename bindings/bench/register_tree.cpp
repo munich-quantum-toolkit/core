@@ -10,6 +10,8 @@
 
 #include "mqt/Compiler/Target.h"
 #include "mqt/bench/Generate.h"
+#include "mqt/bench/Hopping.h"
+#include "mqt/bench/MaxCut.h"
 
 #include "register_benchmark.hpp"
 
@@ -51,13 +53,19 @@ void registerTreePrograms(nb::class_<Benchmark>& benchmark) {
                    "The site of each program qubit in the reference circuit.")
       .def_prop_ro("angle", &Benchmark::angle,
                    "The interaction angle in radians.")
-      .def("generate", &Benchmark::generate,
-           nb::sig("def generate(self) -> mqt.core.mlir.QCProgram"),
-           "Return a fresh unmeasured program without a placement.")
-      .def("generate_reference", &Benchmark::generateReference,
-           nb::sig("def generate_reference(self) -> mqt.core.mlir.QCProgram"),
-           "Return an equivalent program attaining the minimum with "
-           "initial_layout.");
+      .def(
+          "generate",
+          [](const Benchmark& instance) { return bench::generate(instance); },
+          nb::sig("def generate(self) -> mqt.core.mlir.QCProgram"),
+          "Return a fresh unmeasured program without a placement.")
+      .def(
+          "generate_reference",
+          [](const Benchmark& instance) {
+            return bench::generateReference(instance);
+          },
+          nb::sig("def generate_reference(self) -> mqt.core.mlir.QCProgram"),
+          "Return an equivalent program attaining the minimum with "
+          "initial_layout.");
 }
 } // namespace
 

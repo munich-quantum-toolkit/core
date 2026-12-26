@@ -17,8 +17,10 @@ add_library(
     Grover.cpp
     GroverUtils.cpp
     GroverWeakMeasurement.cpp
+    Hopping.cpp
     MBQC.cpp
     MagicStateDistillation.cpp
+    MaxCut.cpp
     ModularArithmetic.cpp
     ModularMultiplier.cpp
     Multiplexer.cpp
@@ -36,6 +38,7 @@ add_library(
     Simon.cpp
     SyndromeMeasurementAndCorrection.cpp
     Teleportation.cpp
+    TreeUtils.cpp
     VQEAnsatz.cpp
     WState.cpp)
 target_link_libraries(

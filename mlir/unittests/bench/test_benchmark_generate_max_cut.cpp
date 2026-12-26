@@ -11,6 +11,7 @@
 #include "bench/CostEvaluation.hpp"
 #include "mqt/Compiler/Programs.h"
 #include "mqt/bench/Generate.h"
+#include "mqt/bench/MaxCut.h"
 
 #include "support/TestSupport.hpp"
 
@@ -20,7 +21,6 @@
 
 namespace mqt::bench {
 
-using namespace mlir;
 using ::mqt::test::value;
 
 TEST(GenerateProgramTest, MaxCutReachesTreeMinimum) {
@@ -29,7 +29,7 @@ TEST(GenerateProgramTest, MaxCutReachesTreeMinimum) {
   EXPECT_LT(cut.angle(), 0.5);
   EXPECT_EQ(cut.reference().metric, CostMetric::NativeCXCount);
   EXPECT_EQ(cut.reference().minimum, 8U);
-  EXPECT_EQ(cut.generateReference().inspect().gateCounts.at("cx"),
+  EXPECT_EQ(generateReference(cut).inspect().gateCounts.at("cx"),
             cut.reference().minimum);
 }
 
