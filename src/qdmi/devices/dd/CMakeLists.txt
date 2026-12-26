@@ -12,7 +12,7 @@ set(QDMI_PREFIX "MQT_DDSIM")
 
 if(NOT TARGET ${TARGET_NAME})
 
-  add_mqt_core_library(${TARGET_NAME} FORCE_SHARED HIDDEN_VISIBILITY ALIAS_NAME QDMI_DDSIM_Device)
+  add_mqt_core_library(${TARGET_NAME} FORCE_SHARED ALIAS_NAME QDMI_DDSIM_Device)
 
   generate_prefixed_qdmi_headers(${QDMI_PREFIX})
   file(GLOB_RECURSE QDMI_HDRS ${CMAKE_CURRENT_BINARY_DIR}/include/mqt_ddsim_qdmi/**.h)

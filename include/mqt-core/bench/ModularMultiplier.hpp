@@ -13,7 +13,6 @@
 #include "bench/BenchmarkBase.hpp"
 #include "bench/Evaluation.hpp"
 #include "bench/Fields.hpp"
-#include "bench/mqt_core_bench_export.h"
 
 #include "llvm/Support/Error.h"
 
@@ -62,7 +61,7 @@ struct ModularMultiplierOptions {
 /// \f$c \cdot a \cdot x \bmod N\f$, where \f$c\f$ is the control, \f$a\f$ is
 /// the classical multiplier, \f$x\f$ is the multiplicand, and \f$N\f$ is the
 /// modulus.
-class MQT_CORE_BENCH_EXPORT ModularMultiplier final
+class ModularMultiplier final
     : public BenchmarkBase<ModularMultiplier, ModularMultiplierOptions> {
 public:
   [[nodiscard]] static llvm::Expected<ModularMultiplier>

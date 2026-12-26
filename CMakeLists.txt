@@ -67,8 +67,6 @@ if(BUILD_MQT_CORE_BINDINGS)
 endif()
 
 option(MQT_CORE_INSTALL "Generate installation instructions for MQT Core" ${PROJECT_IS_TOP_LEVEL})
-option(BUILD_MQT_CORE_SHARED_LIBS "Build MQT Core libraries as shared libraries"
-       ${BUILD_SHARED_LIBS})
 option(BUILD_MQT_CORE_QDMI_SC_DEVICE "Build the MQT Core superconducting QDMI device"
        ${PROJECT_IS_TOP_LEVEL})
 option(BUILD_MQT_CORE_DOCUMENTATION "Generate documentation artifacts as part of the CMake build"

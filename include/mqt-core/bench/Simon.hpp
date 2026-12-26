@@ -13,7 +13,6 @@
 #include "bench/BenchmarkBase.hpp"
 #include "bench/Evaluation.hpp"
 #include "bench/Fields.hpp"
-#include "bench/mqt_core_bench_export.h"
 
 #include "llvm/Support/Error.h"
 
@@ -45,8 +44,7 @@ struct SimonOptions {
 ///
 /// The result is uniform over bitstrings whose binary dot product with the
 /// hidden bitstring is zero.
-class MQT_CORE_BENCH_EXPORT Simon final
-    : public BenchmarkBase<Simon, SimonOptions> {
+class Simon final : public BenchmarkBase<Simon, SimonOptions> {
 public:
   [[nodiscard]] static llvm::Expected<Simon> create(SimonOptions options);
 

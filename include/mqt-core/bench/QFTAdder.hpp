@@ -13,7 +13,6 @@
 #include "bench/BenchmarkBase.hpp"
 #include "bench/Evaluation.hpp"
 #include "bench/Fields.hpp"
-#include "bench/mqt_core_bench_export.h"
 
 #include "llvm/Support/Error.h"
 
@@ -77,8 +76,7 @@ struct QFTAdderOptions {
 /// only the sum. Wrap mode computes \f$(a+b) \bmod 2^n\f$; carry mode extends
 /// the sum by one bit. All strings are big-endian; leading zeros determine the
 /// operand width.
-class MQT_CORE_BENCH_EXPORT QFTAdder final
-    : public BenchmarkBase<QFTAdder, QFTAdderOptions> {
+class QFTAdder final : public BenchmarkBase<QFTAdder, QFTAdderOptions> {
 public:
   [[nodiscard]] static llvm::Expected<QFTAdder> create(QFTAdderOptions options);
 

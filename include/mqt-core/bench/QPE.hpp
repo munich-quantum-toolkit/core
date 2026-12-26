@@ -13,7 +13,6 @@
 #include "bench/BenchmarkBase.hpp"
 #include "bench/Evaluation.hpp"
 #include "bench/Fields.hpp"
-#include "bench/mqt_core_bench_export.h"
 
 #include "llvm/ADT/APInt.h"
 #include "llvm/Support/Error.h"
@@ -26,7 +25,7 @@
 namespace mqt::bench {
 
 /// An exact phase φ in turns, reduced modulo one turn.
-class MQT_CORE_BENCH_EXPORT Phase final {
+class Phase final {
 public:
   /// Construct \f$\phi=\mathrm{numerator}/\mathrm{denominator}\f$ turns.
   [[nodiscard]] static llvm::Expected<Phase> create(uint64_t numerator,
@@ -72,7 +71,7 @@ struct QPEOptions {
 };
 
 /// A validated QPE benchmark.
-class MQT_CORE_BENCH_EXPORT QPE final : public BenchmarkBase<QPE, QPEOptions> {
+class QPE final : public BenchmarkBase<QPE, QPEOptions> {
 public:
   [[nodiscard]] static llvm::Expected<QPE> create(QPEOptions options);
 

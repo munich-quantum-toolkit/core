@@ -13,7 +13,6 @@
 #include "bench/BenchmarkBase.hpp"
 #include "bench/Evaluation.hpp"
 #include "bench/Fields.hpp"
-#include "bench/mqt_core_bench_export.h"
 
 #include "llvm/Support/Error.h"
 
@@ -55,8 +54,7 @@ struct QAOAEvaluation {
 };
 
 /// A validated QAOA benchmark for MaxCut.
-class MQT_CORE_BENCH_EXPORT QAOA final
-    : public BenchmarkBase<QAOA, QAOAOptions> {
+class QAOA final : public BenchmarkBase<QAOA, QAOAOptions> {
 public:
   [[nodiscard]] static llvm::Expected<QAOA> create(QAOAOptions options);
 
