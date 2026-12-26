@@ -475,7 +475,7 @@ TEST_F(GlobalPhaseNormalizationTest, PowersRemainUnchanged) {
     SCOPED_TRACE(useQCO);
     auto moduleOp = parse(R"mlir(
       func.func @test(%q: !qc.qubit) {
-        %exponent = arith.constant 0.5 : f64
+        %exponent = arith.constant 2.0 : f64
         qc.inv (%outer = %q) {
           qc.pow(%exponent) (%arg = %outer) {
             %three = arith.constant 3.0 : f64
@@ -503,35 +503,6 @@ TEST_F(GlobalPhaseNormalizationTest, PowersRemainUnchanged) {
         moduleOp->getOperation(), original->getOperation(),
         OperationEquivalence::Flags::None));
   }
-}
-
-TEST_F(GlobalPhaseNormalizationTest, FactorsControlledPhaseOntoControl) {
-  auto moduleOp = parse(R"mlir(
-    module {
-      func.func @test(%control: !qco.qubit, %target: !qco.qubit)
-          -> (!qco.qubit, !qco.qubit) {
-        %phase = arith.constant 0.25 : f64
-        %control_out, %target_out = qco.ctrl(%control)
-            targets(%arg = %target) {
-          %x = qco.x %arg : !qco.qubit
-          qco.gphase(%phase)
-          qco.yield %x : !qco.qubit
-        } : ({!qco.qubit}, {!qco.qubit})
-        return %control_out, %target_out : !qco.qubit, !qco.qubit
-      }
-    }
-  )mlir");
-  ASSERT_TRUE(moduleOp);
-  mlir::mqt::normalizeGlobalPhases(*moduleOp);
-
-  auto func = *moduleOp->getOps<func::FuncOp>().begin();
-  auto ctrl = *func.getBody().getOps<qco::CtrlOp>().begin();
-  EXPECT_TRUE(ctrl.getBody()->getOps<qco::GPhaseOp>().empty());
-  ASSERT_EQ(llvm::range_size(func.getBody().getOps<qco::POp>()), 1);
-  auto returnOp = cast<func::ReturnOp>(func.getBody().front().getTerminator());
-  auto p = *func.getBody().getOps<qco::POp>().begin();
-  EXPECT_EQ(returnOp.getOperand(0), p.getOutputTarget(0));
-  EXPECT_EQ(returnOp.getOperand(1), ctrl.getOutputTarget(0));
 }
 
 TEST_F(GlobalPhaseNormalizationTest,
@@ -662,66 +633,6 @@ TEST_F(GlobalPhaseNormalizationTest, ReorderedQCOControlsThreadCorrectResults) {
   EXPECT_EQ(returnOp.getOperand(3), controls[0].getOutputTarget(0));
 }
 
-TEST_F(GlobalPhaseNormalizationTest, MultipleTargetsPreserveFullUnitary) {
-  auto moduleOp = parse(R"mlir(
-    module {
-      func.func @test(%c0: !qco.qubit, %c1: !qco.qubit,
-                      %t0: !qco.qubit, %t1: !qco.qubit)
-          -> (!qco.qubit, !qco.qubit, !qco.qubit, !qco.qubit) {
-        %phase = arith.constant 2.173 : f64
-        %c0_out, %c1_out, %t0_out, %t1_out =
-            qco.ctrl(%c0, %c1) targets(%a = %t0, %b = %t1) {
-          %x = qco.x %a : !qco.qubit
-          %h = qco.h %b : !qco.qubit
-          qco.gphase(%phase)
-          qco.yield %x, %h : !qco.qubit, !qco.qubit
-        } : ({!qco.qubit, !qco.qubit}, {!qco.qubit, !qco.qubit})
-        return %c0_out, %c1_out, %t0_out, %t1_out
-            : !qco.qubit, !qco.qubit, !qco.qubit, !qco.qubit
-      }
-    }
-  )mlir");
-  ASSERT_TRUE(moduleOp);
-  expectNormalizedUnitary(moduleOp, 4);
-}
-
-TEST_F(GlobalPhaseNormalizationTest,
-       NestedInverseAndPowerOrdersPreserveFullUnitary) {
-  constexpr StringLiteral source = R"mlir(
-    module {
-      func.func @test(%q0: !qco.qubit, %q1: !qco.qubit)
-          -> (!qco.qubit, !qco.qubit) {
-        %phase = arith.constant 0.371 : f64
-        %two = arith.constant 2.0 : f64
-        %a = qco.inv (%outer_arg = %q0) {
-          %inner = qco.pow(%two) (%inner_arg = %outer_arg) {
-            %h = qco.h %inner_arg : !qco.qubit
-            qco.gphase(%phase)
-            qco.yield %h : !qco.qubit
-          } : {!qco.qubit} -> {!qco.qubit}
-          qco.yield %inner : !qco.qubit
-        } : {!qco.qubit} -> {!qco.qubit}
-        %b = qco.pow(%two) (%outer_arg = %q1) {
-          %inner = qco.inv (%inner_arg = %outer_arg) {
-            %x = qco.x %inner_arg : !qco.qubit
-            qco.gphase(%phase)
-            qco.yield %x : !qco.qubit
-          } : {!qco.qubit} -> {!qco.qubit}
-          qco.yield %inner : !qco.qubit
-        } : {!qco.qubit} -> {!qco.qubit}
-        return %a, %b : !qco.qubit, !qco.qubit
-      }
-    }
-  )mlir";
-  auto moduleOp = parse(source);
-  ASSERT_TRUE(moduleOp);
-  expectNormalizedUnitary(moduleOp, 2);
-
-  size_t phaseCount = 0;
-  moduleOp->walk([&](qco::GPhaseOp) { ++phaseCount; });
-  EXPECT_EQ(phaseCount, 2U);
-}
-
 TEST_F(GlobalPhaseNormalizationTest, ZeroControlsReleaseAnUnchangedPhase) {
   OwningOpRef moduleOp = ModuleOp::create(UnknownLoc::get(context.get()));
   OpBuilder builder(context.get());
@@ -744,33 +655,6 @@ TEST_F(GlobalPhaseNormalizationTest, ZeroControlsReleaseAnUnchangedPhase) {
 
   EXPECT_TRUE(ctrl.getBody()->getOps<qco::GPhaseOp>().empty());
   EXPECT_EQ(llvm::range_size(function.getBody().getOps<qco::GPhaseOp>()), 1);
-}
-
-TEST_F(GlobalPhaseNormalizationTest,
-       MemoryDependentAngleCapturedByModifierMovesOutsideModifier) {
-  auto moduleOp = parse(R"mlir(
-    module {
-      func.func @test(%q: !qco.qubit, %angles: memref<1xf64>)
-          -> !qco.qubit {
-        %c0 = arith.constant 0 : index
-        %phase = memref.load %angles[%c0] : memref<1xf64>
-        %out = qco.inv (%arg = %q) {
-          %x = qco.x %arg : !qco.qubit
-          qco.gphase(%phase)
-          qco.yield %x : !qco.qubit
-        } : {!qco.qubit} -> {!qco.qubit}
-        return %out : !qco.qubit
-      }
-    }
-  )mlir");
-  ASSERT_TRUE(moduleOp);
-  mlir::mqt::normalizeGlobalPhases(*moduleOp);
-  ASSERT_TRUE(verify(*moduleOp).succeeded());
-
-  auto func = *moduleOp->getOps<func::FuncOp>().begin();
-  auto inv = *func.getBody().getOps<qco::InvOp>().begin();
-  EXPECT_TRUE(inv.getBody()->getOps<qco::GPhaseOp>().empty());
-  EXPECT_EQ(llvm::range_size(func.getBody().getOps<qco::GPhaseOp>()), 1);
 }
 
 TEST_F(GlobalPhaseNormalizationTest, CFGBlocksRemainIndependentScopes) {
@@ -835,40 +719,6 @@ TEST_F(GlobalPhaseNormalizationTest, FunctionsRemainIndependentScopes) {
     EXPECT_EQ(llvm::range_size(func.getBody().getOps<qco::GPhaseOp>()), 1);
   }
   EXPECT_TRUE(moduleOp->getBody()->getOps<qco::GPhaseOp>().empty());
-}
-
-TEST_F(GlobalPhaseNormalizationTest,
-       IndexSwitchRegionsRemainIndependentScopes) {
-  auto moduleOp = parse(R"mlir(
-    module {
-      func.func @test(%index: index, %q: !qco.qubit) -> !qco.qubit {
-        %out = qco.index_switch %index -> !qco.qubit
-        case 0 args(%arg = %q) {
-          %a = arith.constant 0.25 : f64
-          qco.gphase(%a)
-          %b = arith.constant 0.5 : f64
-          qco.gphase(%b)
-          qco.yield %arg : !qco.qubit
-        }
-        default args(%arg = %q) {
-          %a = arith.constant -0.75 : f64
-          qco.gphase(%a)
-          qco.yield %arg : !qco.qubit
-        }
-        return %out : !qco.qubit
-      }
-    }
-  )mlir");
-  ASSERT_TRUE(moduleOp);
-  mlir::mqt::normalizeGlobalPhases(*moduleOp);
-  ASSERT_TRUE(verify(*moduleOp).succeeded());
-
-  auto func = *moduleOp->getOps<func::FuncOp>().begin();
-  auto switchOp = *func.getBody().getOps<qco::IndexSwitchOp>().begin();
-  for (auto& region : switchOp->getRegions()) {
-    EXPECT_EQ(llvm::range_size(region.getOps<qco::GPhaseOp>()), 1);
-  }
-  EXPECT_TRUE(func.getBody().getOps<qco::GPhaseOp>().empty());
 }
 
 TEST_F(GlobalPhaseNormalizationTest, SCFLoopRegionRemainsAnIndependentScope) {

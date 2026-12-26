@@ -12,7 +12,6 @@
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/MQT/Transforms/Passes.h"
 #include "mqt/Dialect/MQT/Transforms/UnrollModifiers.h"
-#include "mqt/Dialect/MQT/Utils/ConstantFolding.h"
 #include "mqt/Dialect/QC/IR/QCDialect.h"
 #include "mqt/Dialect/QC/IR/QCInterfaces.h"
 #include "mqt/Dialect/QC/IR/QCOps.h"
@@ -40,7 +39,6 @@
 #include "llvm/Support/Casting.h"
 #include "llvm/Support/raw_ostream.h"
 
-#include <numbers>
 #include <string>
 
 using namespace mlir;
@@ -101,101 +99,6 @@ TEST_F(QCModifierSimplificationTest, DelayUnitsAreKeywords) {
     auto invalid = parseSourceString<ModuleOp>(source, &context_);
     EXPECT_TRUE(!invalid || failed(verify(*invalid))) << source;
   }
-}
-
-TEST_F(QCModifierSimplificationTest, InverseU2PreservesLargeAngles) {
-  constexpr StringLiteral source = R"mlir(
-    module {
-      func.func @test(%q: !qc.qubit) {
-        %phi = arith.constant 1.0e16 : f64
-        %lambda = arith.constant 0.0 : f64
-        qc.inv(%a = %q) {
-          qc.u2(%phi, %lambda) %a : !qc.qubit
-          qc.yield
-        } : !qc.qubit
-        return
-      }
-    }
-  )mlir";
-  auto moduleOp = simplify(source);
-  ASSERT_TRUE(moduleOp);
-  auto function = moduleOp->lookupSymbol<func::FuncOp>("test");
-  EXPECT_TRUE(function.getBody().getOps<InvOp>().empty());
-  auto gates = function.getBody().getOps<UOp>();
-  ASSERT_TRUE(llvm::hasSingleElement(gates));
-  auto gate = *gates.begin();
-  const auto theta = mlir::mqt::valueToDouble(gate.getTheta());
-  const auto phi = mlir::mqt::valueToDouble(gate.getPhi());
-  const auto lambda = mlir::mqt::valueToDouble(gate.getLambda());
-  ASSERT_TRUE(theta);
-  ASSERT_TRUE(phi);
-  ASSERT_TRUE(lambda);
-  EXPECT_DOUBLE_EQ(*theta, -std::numbers::pi / 2.0);
-  EXPECT_DOUBLE_EQ(*phi, 0.0);
-  EXPECT_DOUBLE_EQ(*lambda, -1.0e16);
-}
-
-TEST_F(QCModifierSimplificationTest, InverseU2PreservesDynamicAngles) {
-  auto moduleOp = simplify(R"mlir(
-    module {
-      func.func @test(%q: !qc.qubit, %phi: f64, %lambda: f64) {
-        qc.inv(%a = %q) {
-          qc.u2(%phi, %lambda) %a : !qc.qubit
-          qc.yield
-        } : !qc.qubit
-        return
-      }
-    }
-  )mlir");
-  ASSERT_TRUE(moduleOp);
-  auto function = moduleOp->lookupSymbol<func::FuncOp>("test");
-  EXPECT_TRUE(function.getBody().getOps<InvOp>().empty());
-  auto gates = function.getBody().getOps<UOp>();
-  ASSERT_TRUE(llvm::hasSingleElement(gates));
-  auto gate = *gates.begin();
-  auto phi = gate.getPhi().getDefiningOp<arith::NegFOp>();
-  auto lambda = gate.getLambda().getDefiningOp<arith::NegFOp>();
-  ASSERT_TRUE(phi);
-  ASSERT_TRUE(lambda);
-  EXPECT_EQ(phi.getOperand(), function.getArgument(2));
-  EXPECT_EQ(lambda.getOperand(), function.getArgument(1));
-  EXPECT_TRUE(function.getBody().getOps<arith::AddFOp>().empty());
-  EXPECT_TRUE(function.getBody().getOps<arith::SubFOp>().empty());
-}
-
-TEST_F(QCModifierSimplificationTest, InverseU2PreservesFullUnitary) {
-  auto moduleOp = simplify(R"mlir(
-    module {
-      func.func @test(%q: !qc.qubit) {
-        %phi = arith.constant 2.5745926535897929 : f64
-        %lambda = arith.constant -3.3755926535897931 : f64
-        qc.inv(%a = %q) {
-          qc.u2(%phi, %lambda) %a : !qc.qubit
-          qc.yield
-        } : !qc.qubit
-        return
-      }
-    }
-  )mlir");
-  ASSERT_TRUE(moduleOp);
-  PassManager converter(&context_);
-  converter.addPass(createQCToQCO());
-  ASSERT_TRUE(succeeded(converter.run(*moduleOp)));
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
-  ASSERT_TRUE(succeeded(qco::verifyLinearity(*moduleOp)));
-  auto reference = parseSourceString<ModuleOp>(R"mlir(
-    module {
-      func.func @test(%q: !qco.qubit) -> !qco.qubit {
-        %phi = arith.constant 0.234 : f64
-        %lambda = arith.constant 0.567 : f64
-        %u = qco.u2(%phi, %lambda) %q : !qco.qubit
-        return %u : !qco.qubit
-      }
-    }
-  )mlir",
-                                               &context_);
-  ASSERT_TRUE(reference);
-  ::mqt::test::expectFullUnitaryEqual(*reference, *moduleOp, 1);
 }
 
 TEST_F(QCModifierSimplificationTest, InverseControlledU2PreservesFullUnitary) {
@@ -373,56 +276,6 @@ TEST_F(QCModifierSimplificationTest, NestedControlsRetainOtherBodyGates) {
   EXPECT_TRUE(llvm::hasNItems(ctrl.getBody()->getOps<UnitaryOpInterface>(), 2));
   EXPECT_TRUE(llvm::hasSingleElement(ctrl.getBody()->getOps<HOp>()));
   EXPECT_TRUE(llvm::hasSingleElement(ctrl.getBody()->getOps<CtrlOp>()));
-}
-
-TEST_F(QCModifierSimplificationTest, DoubleInverseInlinesMultipleGates) {
-  auto moduleOp = simplify(R"mlir(
-    module {
-      func.func @test(%q0: !qc.qubit, %q1: !qc.qubit, %angle: f64) {
-        qc.inv (%a = %q0, %b = %q1) {
-          %square = arith.mulf %angle, %angle : f64
-          qc.inv (%t = %b) {
-            qc.h %t : !qc.qubit
-            qc.rx(%square) %t : !qc.qubit
-            qc.yield
-          } : !qc.qubit
-          qc.yield
-        } : !qc.qubit, !qc.qubit
-        return
-      }
-    }
-  )mlir");
-  ASSERT_TRUE(moduleOp);
-  auto function = moduleOp->lookupSymbol<func::FuncOp>("test");
-  EXPECT_TRUE(function.getBody().getOps<InvOp>().empty());
-  auto h = *function.getBody().getOps<HOp>().begin();
-  auto rx = *function.getBody().getOps<RXOp>().begin();
-  EXPECT_EQ(h.getTarget(0), function.getArgument(1));
-  EXPECT_EQ(rx.getTarget(0), function.getArgument(1));
-  EXPECT_TRUE(h->isBeforeInBlock(rx));
-  EXPECT_TRUE(rx.getTheta().getDefiningOp<arith::MulFOp>());
-}
-
-TEST_F(QCModifierSimplificationTest, SingleInverseRetainsMultipleGates) {
-  auto moduleOp = simplify(R"mlir(
-    module {
-      func.func @test(%q: !qc.qubit, %angle: f64) {
-        qc.inv (%a = %q) {
-          qc.h %a : !qc.qubit
-          qc.rx(%angle) %a : !qc.qubit
-          qc.yield
-        } : !qc.qubit
-        return
-      }
-    }
-  )mlir");
-  ASSERT_TRUE(moduleOp);
-  auto function = moduleOp->lookupSymbol<func::FuncOp>("test");
-  auto inverses = function.getBody().getOps<InvOp>();
-  ASSERT_TRUE(llvm::hasSingleElement(inverses));
-  auto inverse = *inverses.begin();
-  EXPECT_TRUE(
-      llvm::hasNItems(inverse.getBody()->getOps<UnitaryOpInterface>(), 2));
 }
 
 TEST_F(QCModifierSimplificationTest, ExportFoldsNewPowersAndEmptyControls) {

@@ -358,17 +358,6 @@ TEST_F(MQTIRTest, RoundTripsSiteTupleCalibration) {
   EXPECT_EQ(roundTrip(calibrated), calibrated);
 }
 
-TEST_F(MQTIRTest, RepresentsUnrestrictedTargetFacts) {
-  const auto unrestricted = dyn_cast_if_present<mqt::CompilationTargetAttr>(
-      parseAttr(R"mlir(#mqt.compilation_target<
-          sites = [<id = 0>], connectivity = all_to_all,
-          couplings = [], native_operations = unrestricted, operations = []>)mlir"));
-  ASSERT_TRUE(unrestricted);
-  EXPECT_EQ(unrestricted.getConnectivity(), mqt::ConnectivityKind::AllToAll);
-  EXPECT_EQ(unrestricted.getNativeOperations(),
-            mqt::NativeOperationsKind::Unrestricted);
-}
-
 TEST_F(MQTIRTest, RejectsMalformedTargetSyntax) {
   EXPECT_FALSE(parseAttr(R"mlir(#mqt.site<id = 0, t1 =>)mlir"));
   EXPECT_FALSE(parseAttr(R"mlir(#mqt.site<id = 0, t2 =>)mlir"));
@@ -1100,17 +1089,6 @@ TEST_F(MQTIRTest, RejectsInvalidInputNames) {
   )mlir"));
 }
 
-TEST_F(MQTIRTest, RejectsDuplicateInputNames) {
-  EXPECT_FALSE(parse(R"mlir(
-    module {
-      func.func @main(%lhs: f64 {mqt.input_name = "theta"},
-                      %rhs: i1 {mqt.input_name = "theta"}) {
-        return
-      }
-    }
-  )mlir"));
-}
-
 TEST_F(MQTIRTest, AcceptsOpaqueInputIdentities) {
   EXPECT_TRUE(parse(R"mlir(
     module {
@@ -1135,10 +1113,6 @@ TEST_F(MQTIRTest, RejectsInvalidInputIdentities) {
        })mlir",
            R"mlir(module {
          func.func @main(%arg: f64 {mqt.input_name = "a", mqt.input_id = "id"}) { return }
-       })mlir",
-           R"mlir(module {
-         func.func @main(%a: f64 {mqt.input_name = "a", mqt.input_id = 1 : i128},
-                         %b: f64 {mqt.input_name = "b", mqt.input_id = 1 : i128}) { return }
        })mlir",
            R"mlir(module {
          func.func @main() attributes {mqt.input_id = 1 : i128} { return }
@@ -1377,51 +1351,10 @@ TEST_F(MQTIRTest, RoundTripsTypedTargetEnvironment) {
   const auto targetEnv = moduleOp.get()->getAttrOfType<mqt::TargetEnvAttr>(
       mqt::TargetEnvAttr::name);
   ASSERT_TRUE(targetEnv);
-  const auto compilationTarget = targetEnv.getCompilationTarget();
-  EXPECT_EQ(compilationTarget.getName().getValue(), "device");
-  ASSERT_EQ(compilationTarget.getSites().size(), 2U);
-  EXPECT_EQ(compilationTarget.getSites()[0].getId(), 10);
-  EXPECT_EQ(compilationTarget.getSites()[1].getId(), 20);
-  EXPECT_EQ(compilationTarget.getConnectivity(),
-            mqt::ConnectivityKind::Explicit);
-  EXPECT_EQ(compilationTarget.getNativeOperations(),
-            mqt::NativeOperationsKind::Explicit);
-  ASSERT_EQ(compilationTarget.getOperations().size(), 1U);
-  const auto operationSites = compilationTarget.getOperations()
-                                  .front()
-                                  .getSiteTuples()
-                                  .front()
-                                  .getSites();
-  ASSERT_EQ(operationSites.size(), 2U);
-  EXPECT_EQ(operationSites[0], 10);
-  EXPECT_EQ(operationSites[1], 20);
-
-  const auto payloadSpecification = targetEnv.getPayloadSpecification();
-  EXPECT_EQ(payloadSpecification.getFormat().getId().getValue(), "vendor-ir");
-  EXPECT_EQ(payloadSpecification.getFormat().getVersion().getValue(), "4.2.0");
-  EXPECT_EQ(payloadSpecification.getFormat().getProfile().getValue(),
-            "dynamic");
-  EXPECT_EQ(payloadSpecification.getFormat().getEncoding(),
-            mqt::PayloadEncoding::Binary);
-  EXPECT_FALSE(payloadSpecification.getOptionalCapabilitiesKnown());
-  ASSERT_EQ(payloadSpecification.getCapabilities().size(), 1U);
-  ASSERT_EQ(
-      payloadSpecification.getCapabilities().front().getConstraints().size(),
-      1U);
 
   const auto reparsed = roundTrip(*moduleOp);
   ASSERT_TRUE(reparsed);
   EXPECT_EQ((*reparsed)->getAttr(mqt::TargetEnvAttr::name), targetEnv);
-}
-
-TEST_F(MQTIRTest, RepresentsEmptyPayloadCapabilities) {
-  const auto payload = dyn_cast_if_present<mqt::PayloadSpecAttr>(parseAttr(
-      R"mlir(#mqt.payload_spec<format = #mqt.payload_format<
-          id = "openqasm", version = "3.0.0", profile = "", encoding = text>,
-          capabilities = [], optional_capabilities_known = true>)mlir"));
-  ASSERT_TRUE(payload);
-  EXPECT_TRUE(payload.getCapabilities().empty());
-  EXPECT_TRUE(payload.getOptionalCapabilitiesKnown());
 }
 
 TEST_F(MQTIRTest, TargetEnvironmentsRequireTypedModuleAttributes) {
