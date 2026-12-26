@@ -115,6 +115,7 @@ compilation/index
 qdmi/index
 dd_package
 benchmarks
+compiler_benchmarks
 references
 CHANGELOG
 UPGRADING
