@@ -88,6 +88,12 @@ protected:
                                           trueValue, falseValue);
     return arith::MulFOp::create(builder, builder.getLoc(), thetaValue, scale);
   }
+
+  void checkResult() {
+    ASSERT_TRUE(runReplaceClassicalControlsPass(*program).succeeded());
+    ASSERT_TRUE(runCanonicalizerPass(*reference).succeeded());
+    EXPECT_TRUE(areModulesEquivalentWithPermutations(*program, *reference));
+  }
 };
 
 class QCOReplaceClassicalControlsRZZTest
@@ -129,11 +135,7 @@ TEST_F(QCOReplaceClassicalControlsTest, replaceClassicalControlsOnlyControl) {
 
   reference = referenceBuilder.finalize({cr0, cr1});
 
-  ASSERT_TRUE(runReplaceClassicalControlsPass(program.get()).succeeded());
-  ASSERT_TRUE(runCanonicalizerPass(reference.get()).succeeded());
-
-  EXPECT_TRUE(
-      areModulesEquivalentWithPermutations(program.get(), reference.get()));
+  checkResult();
 }
 
 TEST_F(QCOReplaceClassicalControlsTest,
@@ -190,11 +192,7 @@ TEST_F(QCOReplaceClassicalControlsTest,
 
   reference = referenceBuilder.finalize({cr0, cr1, cr2});
 
-  ASSERT_TRUE(runReplaceClassicalControlsPass(program.get()).succeeded());
-  ASSERT_TRUE(runCanonicalizerPass(reference.get()).succeeded());
-
-  EXPECT_TRUE(
-      areModulesEquivalentWithPermutations(program.get(), reference.get()));
+  checkResult();
 }
 
 TEST_F(QCOReplaceClassicalControlsTest,
@@ -249,11 +247,7 @@ TEST_F(QCOReplaceClassicalControlsTest,
 
   reference = referenceBuilder.finalize({cr0, cr1, cr2});
 
-  ASSERT_TRUE(runReplaceClassicalControlsPass(program.get()).succeeded());
-  ASSERT_TRUE(runCanonicalizerPass(reference.get()).succeeded());
-
-  EXPECT_TRUE(
-      areModulesEquivalentWithPermutations(program.get(), reference.get()));
+  checkResult();
 }
 
 // Test: A measured target of a non-phase gate must not be mistaken for a
@@ -275,34 +269,9 @@ TEST_F(QCOReplaceClassicalControlsTest, doNotReplaceMeasuredNonPhaseTarget) {
   program = programBuilder.finalize(
       {initialTargetOutcome, controlOutcome, targetOutcome});
 
-  auto referenceTarget = referenceBuilder.h(referenceBuilder.allocQubit());
-  auto referenceControl = referenceBuilder.h(referenceBuilder.allocQubit());
+  reference = program->clone();
 
-  Value referenceInitialTargetOutcome;
-  std::tie(referenceTarget, referenceInitialTargetOutcome) =
-      referenceBuilder.measure(referenceTarget);
-  std::tie(referenceControl, referenceTarget) =
-      referenceBuilder.cx(referenceControl, referenceTarget);
-
-  Value referenceControlOutcome;
-  Value referenceTargetOutcome;
-  std::tie(referenceControl, referenceControlOutcome) =
-      referenceBuilder.measure(referenceControl);
-  std::tie(referenceTarget, referenceTargetOutcome) =
-      referenceBuilder.measure(referenceTarget);
-  referenceBuilder.sink(referenceControl);
-  referenceBuilder.sink(referenceTarget);
-  reference = referenceBuilder.finalize({
-      referenceInitialTargetOutcome,
-      referenceControlOutcome,
-      referenceTargetOutcome,
-  });
-
-  ASSERT_TRUE(runReplaceClassicalControlsPass(program.get()).succeeded());
-  ASSERT_TRUE(runCanonicalizerPass(reference.get()).succeeded());
-
-  EXPECT_TRUE(
-      areModulesEquivalentWithPermutations(program.get(), reference.get()));
+  checkResult();
 }
 
 // Test: A measured control of a multi-target gate can be replaced
@@ -357,11 +326,7 @@ TEST_F(QCOReplaceClassicalControlsTest,
       referenceTarget1Outcome,
   });
 
-  ASSERT_TRUE(runReplaceClassicalControlsPass(program.get()).succeeded());
-  ASSERT_TRUE(runCanonicalizerPass(reference.get()).succeeded());
-
-  EXPECT_TRUE(
-      areModulesEquivalentWithPermutations(program.get(), reference.get()));
+  checkResult();
 }
 
 TEST_F(QCOReplaceClassicalControlsTest, MeasuredIdleTargetIsNotAControl) {
@@ -417,11 +382,7 @@ TEST_F(QCOReplaceClassicalControlsTest, replaceClassicalControlsSwapPhase) {
 
   reference = referenceBuilder.finalize({cr0, cr1});
 
-  ASSERT_TRUE(runReplaceClassicalControlsPass(program.get()).succeeded());
-  ASSERT_TRUE(runCanonicalizerPass(reference.get()).succeeded());
-
-  EXPECT_TRUE(
-      areModulesEquivalentWithPermutations(program.get(), reference.get()));
+  checkResult();
 }
 
 TEST_F(QCOReplaceClassicalControlsTest,
@@ -456,9 +417,7 @@ TEST_F(QCOReplaceClassicalControlsTest,
   reference = referenceBuilder.finalize(
       {referenceInitialTargetOutcome, referenceControlOutcome});
 
-  ASSERT_TRUE(runReplaceClassicalControlsPass(*program).succeeded());
-  ASSERT_TRUE(runCanonicalizerPass(*reference).succeeded());
-  EXPECT_TRUE(areModulesEquivalentWithPermutations(*program, *reference));
+  checkResult();
 }
 
 TEST_F(QCOReplaceClassicalControlsTest,
@@ -501,9 +460,7 @@ TEST_F(QCOReplaceClassicalControlsTest,
       referenceControl1Outcome,
   });
 
-  ASSERT_TRUE(runReplaceClassicalControlsPass(*program).succeeded());
-  ASSERT_TRUE(runCanonicalizerPass(*reference).succeeded());
-  EXPECT_TRUE(areModulesEquivalentWithPermutations(*program, *reference));
+  checkResult();
 }
 
 TEST_F(QCOReplaceClassicalControlsTest,
@@ -551,9 +508,7 @@ TEST_F(QCOReplaceClassicalControlsTest,
       referenceOutputTargetOutcome,
   });
 
-  ASSERT_TRUE(runReplaceClassicalControlsPass(*program).succeeded());
-  ASSERT_TRUE(runCanonicalizerPass(*reference).succeeded());
-  EXPECT_TRUE(areModulesEquivalentWithPermutations(*program, *reference));
+  checkResult();
 }
 
 TEST_P(QCOReplaceClassicalControlsRZZTest,
@@ -614,9 +569,7 @@ TEST_P(QCOReplaceClassicalControlsRZZTest,
       referenceOtherTargetOutcome,
   });
 
-  ASSERT_TRUE(runReplaceClassicalControlsPass(*program).succeeded());
-  ASSERT_TRUE(runCanonicalizerPass(*reference).succeeded());
-  EXPECT_TRUE(areModulesEquivalentWithPermutations(*program, *reference));
+  checkResult();
 }
 
 TEST_F(QCOReplaceClassicalControlsTest,
@@ -700,9 +653,7 @@ TEST_F(QCOReplaceClassicalControlsTest,
       referenceOtherTargetOutcome,
   });
 
-  ASSERT_TRUE(runReplaceClassicalControlsPass(*program).succeeded());
-  ASSERT_TRUE(runCanonicalizerPass(*reference).succeeded());
-  EXPECT_TRUE(areModulesEquivalentWithPermutations(*program, *reference));
+  checkResult();
 }
 
 TEST_F(QCOReplaceClassicalControlsTest, replacesRZZWhenBothTargetsAreMeasured) {
@@ -747,9 +698,7 @@ TEST_F(QCOReplaceClassicalControlsTest, replacesRZZWhenBothTargetsAreMeasured) {
   reference = referenceBuilder.finalize(
       {referenceOutcome0, referenceOutcome1, referenceControlOutcome});
 
-  ASSERT_TRUE(runReplaceClassicalControlsPass(*program).succeeded());
-  ASSERT_TRUE(runCanonicalizerPass(*reference).succeeded());
-  EXPECT_TRUE(areModulesEquivalentWithPermutations(*program, *reference));
+  checkResult();
 }
 
 TEST_F(QCOReplaceClassicalControlsTest, removesRZZWhenAllQubitsAreMeasured) {
@@ -818,9 +767,7 @@ TEST_F(QCOReplaceClassicalControlsTest, removesRZZWhenAllQubitsAreMeasured) {
       referenceOutputTarget1Outcome,
   });
 
-  ASSERT_TRUE(runReplaceClassicalControlsPass(*program).succeeded());
-  ASSERT_TRUE(runCanonicalizerPass(*reference).succeeded());
-  EXPECT_TRUE(areModulesEquivalentWithPermutations(*program, *reference));
+  checkResult();
 }
 
 TEST_F(QCOReplaceClassicalControlsTest,
@@ -922,9 +869,7 @@ TEST_F(QCOReplaceClassicalControlsTest,
       referenceOtherTargetOutcome,
   });
 
-  ASSERT_TRUE(runReplaceClassicalControlsPass(*program).succeeded());
-  ASSERT_TRUE(runCanonicalizerPass(*reference).succeeded());
-  EXPECT_TRUE(areModulesEquivalentWithPermutations(*program, *reference));
+  checkResult();
 }
 
 TEST_F(QCOReplaceClassicalControlsTest,
@@ -966,11 +911,7 @@ TEST_F(QCOReplaceClassicalControlsTest,
 
   reference = referenceBuilder.finalize({cr0, cr1, cr2});
 
-  ASSERT_TRUE(runReplaceClassicalControlsPass(program.get()).succeeded());
-  ASSERT_TRUE(runCanonicalizerPass(reference.get()).succeeded());
-
-  EXPECT_TRUE(
-      areModulesEquivalentWithPermutations(program.get(), reference.get()));
+  checkResult();
 }
 
 // Test: Tests replacing a classically controlled gate where one of two
@@ -1023,11 +964,7 @@ TEST_F(QCOReplaceClassicalControlsTest,
 
   reference = referenceBuilder.finalize({cr0, cr1});
 
-  ASSERT_TRUE(runReplaceClassicalControlsPass(program.get()).succeeded());
-  ASSERT_TRUE(runCanonicalizerPass(reference.get()).succeeded());
-
-  EXPECT_TRUE(
-      areModulesEquivalentWithPermutations(program.get(), reference.get()));
+  checkResult();
 }
 
 // Test: Tests replacing a classically controlled gate where only one of
@@ -1083,9 +1020,5 @@ TEST_F(QCOReplaceClassicalControlsTest,
 
   reference = referenceBuilder.finalize({cr0, cr1, cr2});
 
-  ASSERT_TRUE(runReplaceClassicalControlsPass(program.get()).succeeded());
-  ASSERT_TRUE(runCanonicalizerPass(reference.get()).succeeded());
-
-  EXPECT_TRUE(
-      areModulesEquivalentWithPermutations(program.get(), reference.get()));
+  checkResult();
 }

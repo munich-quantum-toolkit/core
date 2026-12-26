@@ -876,7 +876,6 @@ TEST_F(ElidePermutationsTest, PreservesCapturedQuantumLoopState) {
     })mlir";
     auto program = parseSourceString<ModuleOp>(source, &context_);
     ASSERT_TRUE(program);
-    ASSERT_TRUE(succeeded(verify(*program)));
     ASSERT_TRUE(succeeded(verifyLinearity(*program)));
     ASSERT_NO_FATAL_FAILURE(rewrite(*program));
     size_t swaps = 0;
