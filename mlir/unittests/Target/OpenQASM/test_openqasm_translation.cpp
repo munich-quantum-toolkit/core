@@ -84,11 +84,6 @@ static Value measureToRegister(qc::QCProgramBuilder& b, ValueRange qubits) {
   return c;
 }
 
-static Value loadBit(qc::QCProgramBuilder& b, Value reg,
-                     const int64_t index = 0) {
-  return b.loadClassicalBit(reg, index);
-}
-
 static SmallVector<Value> allocMultipleQubitRegisters(qc::QCProgramBuilder& b) {
   auto q0 = b.allocQubitRegister(2);
   auto q1 = b.allocQubitRegister(3);
@@ -615,8 +610,9 @@ static SmallVector<Value> conditionOr(qc::QCProgramBuilder& b) {
   b.h(q[1]);
   auto c0Reg = measureToRegister(b, {q[0]});
   auto c1Reg = measureToRegister(b, {q[1]});
-  auto c0 = loadBit(b, c0Reg);
-  auto condition = shortCircuitOr(b, c0, [&] { return loadBit(b, c1Reg); });
+  auto c0 = b.loadClassicalBit(c0Reg, 0);
+  auto condition =
+      shortCircuitOr(b, c0, [&] { return b.loadClassicalBit(c1Reg, 0); });
   b.scfIf(condition, [&] { b.x(q[2]); }, [&] { b.h(q[2]); });
   auto out = measureToRegister(b, {q[2]});
   return {c0Reg, c1Reg, out};
@@ -630,11 +626,12 @@ static SmallVector<Value> conditionNotAndOr(qc::QCProgramBuilder& b) {
   auto c0Reg = measureToRegister(b, {q[0]});
   auto c1Reg = measureToRegister(b, {q[1]});
   auto c2Reg = measureToRegister(b, {q[2]});
-  auto c0 = loadBit(b, c0Reg);
-  auto both = shortCircuitAnd(b, c0, [&] { return loadBit(b, c1Reg); });
+  auto c0 = b.loadClassicalBit(c0Reg, 0);
+  auto both =
+      shortCircuitAnd(b, c0, [&] { return b.loadClassicalBit(c1Reg, 0); });
   auto notBoth = arith::XOrIOp::create(b, both, b.boolConstant(true));
   auto condition =
-      shortCircuitOr(b, notBoth, [&] { return loadBit(b, c2Reg); });
+      shortCircuitOr(b, notBoth, [&] { return b.loadClassicalBit(c2Reg, 0); });
   b.scfIf(condition, [&] { b.x(q[3]); });
   auto out = measureToRegister(b, {q[3]});
   return {c0Reg, c1Reg, c2Reg, out};
@@ -646,8 +643,9 @@ static SmallVector<Value> conditionBoolVariable(qc::QCProgramBuilder& b) {
   b.h(q[1]);
   auto c0Reg = measureToRegister(b, {q[0]});
   auto c1Reg = measureToRegister(b, {q[1]});
-  auto c0 = loadBit(b, c0Reg);
-  auto both = shortCircuitAnd(b, c0, [&] { return loadBit(b, c1Reg); });
+  auto c0 = b.loadClassicalBit(c0Reg, 0);
+  auto both =
+      shortCircuitAnd(b, c0, [&] { return b.loadClassicalBit(c1Reg, 0); });
   auto neither = arith::XOrIOp::create(b, both, b.boolConstant(true));
   b.scfIf(neither, [&] { b.x(q[2]); });
   auto out = measureToRegister(b, {q[2]});
@@ -661,7 +659,7 @@ static SmallVector<Value> conditionIndexedBit(qc::QCProgramBuilder& b) {
   auto c = b.allocClassicalBitRegister(2);
   b.measure(q[0], c, 0);
   b.measure(q[1], c, 1);
-  b.scfIf(loadBit(b, c, 1), [&] { b.x(q[2]); });
+  b.scfIf(b.loadClassicalBit(c, 1), [&] { b.x(q[2]); });
   auto out = measureToRegister(b, {q[2]});
   return {c, out};
 }
