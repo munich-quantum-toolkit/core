@@ -187,8 +187,7 @@ struct RuntimeSymbol {
 };
 
 using RuntimeRegistry = llvm::DenseMap<llvm::StringRef, RuntimeSymbol>;
-using SelectedSymbols =
-    std::vector<std::pair<llvm::StringRef, llvm::orc::ExecutorAddr>>;
+using SymbolAddress = std::pair<llvm::StringRef, llvm::orc::ExecutorAddr>;
 
 } // namespace
 
@@ -285,10 +284,10 @@ static auto createRuntimeRegistry() -> RuntimeRegistry {
   return registry;
 }
 
-static auto selectRuntimeSymbols(const llvm::Module& module)
-    -> Expected<SelectedSymbols> {
+static Error
+selectRuntimeSymbols(const llvm::Module& module,
+                     llvm::SmallVectorImpl<SymbolAddress>& selected) {
   static const auto REGISTRY = createRuntimeRegistry();
-  SelectedSymbols selected;
   for (const auto& function : module) {
     if (!function.isDeclaration() || function.use_empty() ||
         !function.getName().starts_with("__quantum__")) {
@@ -343,7 +342,7 @@ static auto selectRuntimeSymbols(const llvm::Module& module)
       }
     }
   }
-  return selected;
+  return Error::success();
 }
 
 Expected<llvm::orc::ThreadSafeModule>
@@ -849,7 +848,8 @@ Error JitSession::initialize(llvm::orc::ThreadSafeModule loadedModule,
   const auto execution = execution_;
 
   std::string entryPointName;
-  SelectedSymbols runtimeSymbols;
+  // The QIR fixtures use five to fifteen runtime symbols per module.
+  llvm::SmallVector<SymbolAddress, 16> runtimeSymbols;
   bool hasAggregateLoads = false;
   bool allowTerminalSampling = false;
   bool hasLoops = false;
@@ -935,11 +935,9 @@ Error JitSession::initialize(llvm::orc::ThreadSafeModule loadedModule,
                                     .getValueAsString()
                                     .compare(ADAPTIVE_PROFILE) == 0;
     }
-    auto symbols = selectRuntimeSymbols(module);
-    if (!symbols) {
-      return symbols.takeError();
+    if (auto error = selectRuntimeSymbols(module, runtimeSymbols)) {
+      return error;
     }
-    runtimeSymbols = std::move(*symbols);
     auto qubits = readStaticCapacity(
         module, entryPoint, "dynamic_qubit_management", "required_num_qubits");
     if (!qubits) {
@@ -1032,7 +1030,7 @@ Error JitSession::initialize(llvm::orc::ThreadSafeModule loadedModule,
 
   // Register QIR runtime symbols.
   auto& jd = jit_->getMainJITDylib();
-  llvm::orc::SymbolMap hostSymbols;
+  llvm::orc::SymbolMap hostSymbols(runtimeSymbols.size());
   for (const auto& [name, address] : runtimeSymbols) {
     hostSymbols[jit_->mangleAndIntern(name)] = {address,
                                                 llvm::JITSymbolFlags::Exported};

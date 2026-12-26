@@ -397,8 +397,10 @@ TEST_F(QIRRuntimeTest, ResetGate) {
 
 TEST_F(QIRRuntimeTest, Qir21BulkResourceManagement) {
   __quantum__rt__initialize(nullptr);
+  auto* retained = __quantum__rt__result_allocate(nullptr);
+  __quantum__rt__write_result(true, retained);
   std::array<Qubit*, 2> qubits{};
-  std::array<Result*, 2> results{};
+  std::array<Result*, 4> results{};
   bool error = true;
   __quantum__rt__qubit_array_allocate(qubits.size(), qubits.data(), &error);
   EXPECT_FALSE(error);
@@ -413,9 +415,11 @@ TEST_F(QIRRuntimeTest, Qir21BulkResourceManagement) {
   __quantum__rt__result_array_record_output(results.size(), results.data(),
                                             "results");
   EXPECT_THAT(sink.str(),
-              ::testing::HasSubstr("OUTPUT\tRESULT_ARRAY\t10\tresults\n"));
+              ::testing::HasSubstr("OUTPUT\tRESULT_ARRAY\t1000\tresults\n"));
 
   __quantum__rt__result_array_release(results.size(), results.data());
+  EXPECT_TRUE(__quantum__rt__read_result(retained));
+  __quantum__rt__result_release(retained);
   __quantum__rt__qubit_array_release(qubits.size(), qubits.data());
 }
 
