@@ -337,7 +337,7 @@ build = "cp3*"
 skip = [ "*-musllinux_*", "cp314t-*" ]
 archs = "auto64"
 build-frontend = { name = "uv", args = [ "--no-build-isolation-package", "mqt-core" ] }
-config-settings = { "cmake.define.ENABLE_IPO" = "ON" }
+config-settings = { "cmake.define.ENABLE_IPO" = "ON", "cmake.define.MQT_CORE_BUILD_LLVM_PASS_BUILDER" = "ON" }
 # CMake before 4.6 re-clones FetchContent dependencies when its executable
 # moves between the CPython 3.11 and free-threaded wheel builds.
 environment = { DEPLOY = "ON", CMAKE_EXECUTABLE = "$(uv tool dir --bin)/cmake" }
