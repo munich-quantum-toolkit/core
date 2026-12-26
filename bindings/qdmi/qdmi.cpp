@@ -39,6 +39,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <optional>
 #include <span>
 #include <string>
@@ -494,6 +495,8 @@ when the custom slot is unsupported.)pb");
           nb::sig("def __eq__(self, arg: object, /) -> bool"));
   job.def(nb::self != nb::self,
           nb::sig("def __ne__(self, arg: object, /) -> bool"));
+  job.def("__hash__",
+          [](const qdmi::Job& self) { return std::hash<QDMI_Job>{}(self); });
 
   // JobStatus enum
   nb::enum_<QDMI_Job_Status>(job, "Status", "Enumeration of job status.")
@@ -704,6 +707,9 @@ when the custom slot is unsupported.)pb");
              nb::sig("def __eq__(self, arg: object, /) -> bool"));
   device.def(nb::self != nb::self,
              nb::sig("def __ne__(self, arg: object, /) -> bool"));
+  device.def("__hash__", [](const qdmi::Device& self) {
+    return std::hash<QDMI_Device>{}(self);
+  });
 
   // Site class
   auto site = nb::class_<qdmi::Site>(
@@ -766,6 +772,8 @@ when the custom slot is unsupported.)pb");
            nb::sig("def __eq__(self, arg: object, /) -> bool"));
   site.def(nb::self != nb::self,
            nb::sig("def __ne__(self, arg: object, /) -> bool"));
+  site.def("__hash__",
+           [](const qdmi::Site& self) { return std::hash<QDMI_Site>{}(self); });
   // Operation class
   auto operation = nb::class_<qdmi::Operation>(
       device, "Operation", nb::pooled(),
@@ -873,6 +881,9 @@ when the custom slot is unsupported.)pb");
                 nb::sig("def __eq__(self, arg: object, /) -> bool"));
   operation.def(nb::self != nb::self,
                 nb::sig("def __ne__(self, arg: object, /) -> bool"));
+  operation.def("__hash__", [](const qdmi::Operation& self) {
+    return std::hash<QDMI_Operation>{}(self);
+  });
 
   builtinDriver.def("add_manifest",
                     bindResult(&qdmi::builtin_driver::addManifest),

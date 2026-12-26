@@ -950,7 +950,9 @@ Expected<Job> requireJob(Expected<std::optional<Job>> job) {
     return job.takeError();
   }
   if (!*job) {
-    return qdmi::makeError(QDMI_ERROR_NOTSUPPORTED, "Setting programs");
+    return qdmi::makeError(
+        QDMI_ERROR_NOTSUPPORTED,
+        "The device does not support the program format or batch size.");
   }
   return std::move(**job);
 }
