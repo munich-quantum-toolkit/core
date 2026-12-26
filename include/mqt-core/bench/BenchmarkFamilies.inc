@@ -30,6 +30,8 @@ MQT_BENCHMARK_FAMILY(GHZ, ghz, "ghz", 1)
 MQT_BENCHMARK_FAMILY(Grover, grover, "grover", 1)
 MQT_BENCHMARK_FAMILY(GroverWeakMeasurement, groverWeakMeasurement,
                      "grover-weak-measurement", 1)
+MQT_BENCHMARK_FAMILY(LogicalStatePreparation, logicalStatePreparation,
+                     "logical-state-preparation", 1)
 MQT_BENCHMARK_FAMILY(MagicStateDistillation, magicStateDistillation,
                      "magic-state-distillation", 1)
 MQT_BENCHMARK_FAMILY(MBQC, mbqc, "mbqc", 1)

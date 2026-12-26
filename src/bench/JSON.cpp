@@ -19,6 +19,7 @@
 #include "bench/GHZ.hpp"
 #include "bench/Grover.hpp"
 #include "bench/GroverWeakMeasurement.hpp"
+#include "bench/LogicalStatePreparation.hpp"
 #include "bench/MBQC.hpp"
 #include "bench/MagicStateDistillation.hpp"
 #include "bench/ModularMultiplier.hpp"
@@ -572,6 +573,11 @@ template <class Benchmark>
 [[nodiscard]] Json referenceJSON(const GroverWeakMeasurement& benchmark) {
   return analyticReferenceJSON(benchmark.output(), "grover_weak_measurement",
                                benchmark.options().markedBitstring);
+}
+
+[[nodiscard]] Json referenceJSON(const LogicalStatePreparation& benchmark) {
+  return analyticReferenceJSON(benchmark.output(), "logical_state_preparation",
+                               "0");
 }
 
 [[nodiscard]] Json referenceJSON(const MagicStateDistillation& benchmark) {

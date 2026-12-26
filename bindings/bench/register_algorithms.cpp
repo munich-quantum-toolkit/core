@@ -13,6 +13,7 @@
 #include "bench/GHZ.hpp"
 #include "bench/Grover.hpp"
 #include "bench/GroverWeakMeasurement.hpp"
+#include "bench/LogicalStatePreparation.hpp"
 #include "bench/MBQC.hpp"
 #include "bench/MagicStateDistillation.hpp"
 #include "bench/RepeatUntilSuccess.hpp"
@@ -148,6 +149,31 @@ paper's robustness bound.)pb");
   grover.def_prop_ro("qubits", &bench::GroverWeakMeasurement::qubits,
                      "The number of search qubits.");
   return grover;
+}
+
+nb::class_<bench::LogicalStatePreparation>
+registerLogicalStatePreparation(nb::module_& parent) {
+  const auto m = parent.def_submodule(
+      "logical_state_preparation",
+      "Logical state preparation benchmark instances and options.");
+  registerOptions<bench::LogicalStatePreparationOptions>(
+      m, "Parameters for one logical state preparation benchmark instance.",
+      {
+          R"pb(Distance of the planar surface code.
+
+Must be at least two. The data register must fit a signed 64-bit
+circuit dimension.)pb",
+      });
+  auto logicalStatePreparation = nb::class_<bench::LogicalStatePreparation>(
+      m, "LogicalStatePreparation",
+      R"pb(A validated logical state preparation benchmark.
+
+The circuit prepares logical zero in a planar surface code using ideal
+site measurements and conditional Z corrections. It decodes the state
+and checks all data qubits. The one-bit result is zero on success.)pb");
+  registerBenchmarkAPI(logicalStatePreparation,
+                       "options"_a = bench::LogicalStatePreparationOptions{});
+  return logicalStatePreparation;
 }
 
 nb::class_<bench::MagicStateDistillation>

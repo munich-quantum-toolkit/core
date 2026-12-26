@@ -565,6 +565,37 @@ assert math.isclose(benchmark.options.measurement_strength, 2 ** (-3 / 2))
 assert mlir.sample(benchmark.generate(), shots=128, seed=17) == {"101": 128}
 ```
 
+### Logical state preparation
+
+The `logical-state-preparation` family prepares logical zero in the
+[planar surface code](https://arxiv.org/abs/quant-ph/0110143). Set `distance` to
+an integer $d$ of at least two. The circuit uses $d^2+(d-1)^2$ data qubits and
+$d(d-1)$ ancillas. The data register size must fit a signed 64-bit circuit
+dimension and, for `jeff` export, a signed 32-bit loop bound.
+
+All data qubits start in $|0\rangle$. Each ancilla measures an $X$ site
+stabilizer. A $-1$ outcome marks a defect. Starting at the topmost defect in
+each column, the circuit applies $Z$ to the edge below each site whenever the
+running defect count is odd. This pairs defects or connects them to the bottom
+rough boundary. The circuit assumes ideal measurements. A single round does not
+protect against faulty syndrome measurements.
+
+The circuit decodes the state to check all $X$ site stabilizers, all $Z$
+plaquette stabilizers, and logical $Z$. The one-bit `result` is `0` if all
+checks give $+1$, as they do in ideal execution.
+
+```{code-cell} ipython3
+from mqt.core.bench import logical_state_preparation
+from mqt.core.mlir import sample
+
+preparation = logical_state_preparation.LogicalStatePreparation(
+    logical_state_preparation.Options(distance=3)
+)
+counts = sample(preparation.generate(), shots=128, seed=17)
+assert counts == {"0": 128}
+print(counts)
+```
+
 ### Magic-state distillation
 
 The `magic-state-distillation` family implements concatenated 15-to-1
