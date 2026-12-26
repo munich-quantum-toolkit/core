@@ -31,7 +31,6 @@ function(mqt_mlir_target_use_project_options target_name)
   endif()
 endfunction()
 
-# add main library code
 add_subdirectory(bench)
 add_subdirectory(include)
 
@@ -66,7 +65,6 @@ if(
   add_subdirectory(lib/Runtime/CUDAQ)
 endif()
 
-# add test code
 if(BUILD_MQT_CORE_TESTS)
   add_subdirectory(unittests)
 endif()

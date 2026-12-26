@@ -6,8 +6,6 @@
 #
 # Licensed under the MIT License
 
-# Declare all external dependencies and make sure that they are available.
-
 include(FetchContent)
 include(CMakeDependentOption)
 set(FETCH_PACKAGES "")
@@ -20,7 +18,6 @@ if(BUILD_MQT_CORE_BINDINGS)
   find_package(nanobind CONFIG REQUIRED)
 endif()
 
-# Fetch jeff-mlir
 fetchcontent_declare(
   jeff-mlir
   GIT_REPOSITORY https://github.com/unitaryfoundation/jeff-mlir.git

@@ -47,6 +47,5 @@ function(add_mqt_core_library name)
         VERSION ${PROJECT_VERSION} SOVERSION ${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR})
   endif()
 
-  # Make version available
   target_compile_definitions(${name} PRIVATE MQT_CORE_VERSION="${PROJECT_VERSION_FULL}")
 endfunction()

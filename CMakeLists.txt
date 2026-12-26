@@ -6,7 +6,6 @@
 #
 # Licensed under the MIT License
 
-# set required cmake version
 cmake_minimum_required(VERSION 3.29...4.5)
 
 project(
@@ -29,7 +28,6 @@ if(NOT DEFINED CMAKE_CXX_STANDARD OR CMAKE_CXX_STANDARD LESS 20)
   set(CMAKE_CXX_STANDARD 20 CACHE STRING "C++ standard to conform to" FORCE)
 endif()
 
-# Add path for custom modules
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 
 option(BUILD_MQT_CORE_TESTS "Build tests for the MQT Core project" ${PROJECT_IS_TOP_LEVEL})
@@ -44,7 +42,6 @@ include(AddMQTQDMIDevice)
 
 option(BUILD_MQT_CORE_BINDINGS "Build the MQT Core Python bindings" OFF)
 if(BUILD_MQT_CORE_BINDINGS)
-  # ensure that the BINDINGS option is set
   set(BINDINGS ON CACHE INTERNAL "Enable settings related to Python bindings")
   # Some common settings for finding Python
   set(Python_FIND_VIRTUALENV FIRST
@@ -103,7 +100,6 @@ endif()
 include(cmake/ExternalDependencies.cmake)
 include(CompilerWarnings)
 
-# set the include directory for the build tree
 set(MQT_CORE_INCLUDE_BUILD_DIR "${CMAKE_CURRENT_SOURCE_DIR}/include/mqt-core")
 
 if(MQT_CORE_INSTALL)
@@ -121,15 +117,12 @@ if(MQT_CORE_INSTALL)
   endif()
 endif()
 
-# add main library code
 add_subdirectory(src)
 
-# add bindings code if enabled
 if(BUILD_MQT_CORE_BINDINGS)
   add_subdirectory(bindings)
 endif()
 
-# add test code
 if(BUILD_MQT_CORE_TESTS)
   enable_testing()
   include(GoogleTest)
