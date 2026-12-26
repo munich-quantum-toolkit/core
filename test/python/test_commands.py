@@ -189,14 +189,22 @@ def test_qpy_target_export(tmp_path: Path, gate_name: str, input_format: str, pa
     assert Statevector.from_instruction(restored).data == pytest.approx(expected.data, abs=1e-14)
 
 
-@pytest.mark.parametrize("arguments", [["--help"], ["-o", "output.qasm"], ["-o", "output.qpy"]])
-def test_compile_dispatch(monkeypatch: pytest.MonkeyPatch, arguments: list[str]) -> None:
-    """Every compiler output uses the same in-process command."""
+@pytest.mark.parametrize(
+    ("subcommand", "arguments"),
+    [
+        (["compile"], ["--help"]),
+        (["compile"], ["-o", "output.qasm"]),
+        ([], ["-o", "output.qpy"]),
+        ([], ["input.qasm", "--qdmi-device=installed"]),
+    ],
+)
+def test_compile_dispatch(monkeypatch: pytest.MonkeyPatch, subcommand: list[str], arguments: list[str]) -> None:
+    """Every compiler call uses the same in-process command, with or without its name."""
     from mqt.core import mlir
 
     compiler = Mock(return_value=7)
     monkeypatch.setattr(mlir, "_run_compiler", compiler)
-    monkeypatch.setattr(sys, "argv", ["mqt-core", "compile", *arguments])
+    monkeypatch.setattr(sys, "argv", ["mqt-core", *subcommand, *arguments])
     with pytest.raises(SystemExit) as error:
         distribution("mqt-core").entry_points["mqt-core"].load()()
     assert error.value.code == 7
