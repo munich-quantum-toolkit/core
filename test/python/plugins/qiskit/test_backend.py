@@ -141,6 +141,24 @@ def test_ddsim_from_device_id() -> None:
         DDSIMBackend.from_device_id("mqt.sc.default")
 
 
+def test_result_header_is_independent_of_compiled_program(ddsim_backend: QDMIBackend) -> None:
+    """Editing a result cannot change metadata or decoding on a later run."""
+    circuit = QuantumCircuit(1, 1, metadata={"nested": {"value": 1}})
+    circuit.x(0)
+    circuit.measure(0, 0)
+    program = ddsim_backend.compile(circuit)
+    first = ddsim_backend.run(program, shots=2).result()
+    assert first.results is not None
+    header = first.results[0].header
+    header["metadata"]["nested"]["value"] = 2
+    header["memory_slots"] = 2
+
+    second = ddsim_backend.run(program, shots=2).result()
+    assert second.get_counts() == {"1": 2}
+    assert second.results is not None
+    assert second.results[0].header["metadata"] == {"nested": {"value": 1}}
+
+
 def test_backend_runs_circuit_without_classical_outputs(ddsim_backend: QDMIBackend) -> None:
     """Execute a circuit without classical outputs."""
     circuit = QuantumCircuit(2)

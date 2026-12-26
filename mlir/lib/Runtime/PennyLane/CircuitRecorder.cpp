@@ -143,9 +143,7 @@ std::vector<intptr_t> CircuitRecorder::allocate(size_t count) {
 void CircuitRecorder::release(llvm::ArrayRef<intptr_t> wires) {
   auto indices = wireIndices(wires);
   if (indices.size() == ids_.size()) {
-    builder_.reset();
-    qubits_.clear();
-    available_.clear();
+    finishRecording();
     ids_.clear();
     touched_.clear();
     readout_ = {};
@@ -155,8 +153,10 @@ void CircuitRecorder::release(llvm::ArrayRef<intptr_t> wires) {
           "Cannot release a subset after a mid-circuit measurement.");
   llvm::sort(indices, std::greater<>());
   for (auto index : indices) {
-    available_.push_back(qubits_[index]);
-    qubits_.erase(qubits_.begin() + index);
+    if (builder_) {
+      available_.push_back(qubits_[index]);
+      qubits_.erase(qubits_.begin() + index);
+    }
     ids_.erase(ids_.begin() + static_cast<ptrdiff_t>(index));
     touched_.erase(touched_.begin() + static_cast<ptrdiff_t>(index));
   }
@@ -330,6 +330,12 @@ bool CircuitRecorder::hasTouchedWires() const {
   return readout_ || llvm::is_contained(touched_, true);
 }
 
+void CircuitRecorder::finishRecording() {
+  builder_.reset();
+  qubits_.clear();
+  available_.clear();
+}
+
 mlir::QCProgram CircuitRecorder::takeProgram() {
   require(builder_ != nullptr, "No circuit is available for preparation.");
   auto& builder = *builder_;
@@ -340,7 +346,7 @@ mlir::QCProgram CircuitRecorder::takeProgram() {
     }
   }
   auto moduleOp = builder.finalize({bits});
-  builder_.reset();
+  finishRecording();
   return mlir::QCProgram::fromBuiltModule(compiler_, std::move(moduleOp));
 }
 

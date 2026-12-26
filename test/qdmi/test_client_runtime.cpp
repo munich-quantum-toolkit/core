@@ -294,6 +294,9 @@ TEST(BuiltinDriverExtensionTest, DiscoversThenOpensIndependentSessions) {
       errorStatus([&] { return builtin_driver::addManifest(conflicting); }),
       QDMI_ERROR_INVALIDARGUMENT);
   value(builtin_driver::addManifest(unicode));
+  // Re-registering an edited file must preserve its original ID, even
+  // when another manifest later registers the replacement ID.
+  value(builtin_driver::addManifest(manifest(unicode.filename(), "test.late")));
   {
     const ScopedEnvironmentVariable invalidConfig{"MQT_CORE_QDMI_CONFIG_JSON",
                                                   "{"};
