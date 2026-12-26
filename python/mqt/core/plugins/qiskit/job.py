@@ -14,6 +14,7 @@ Provides a Qiskit JobV1-compatible wrapper for QDMI job execution and results.
 from __future__ import annotations
 
 __lazy_modules__ = {
+    "copy",
     "datetime",
     "mqt.core.mlir._qiskit",
     "mqt.core.plugins.qdmi_batch",
@@ -24,6 +25,7 @@ __lazy_modules__ = {
 }
 
 import datetime as dt
+from copy import deepcopy
 from typing import TYPE_CHECKING, Any
 
 from qiskit.providers import JobError, JobStatus, JobV1
@@ -265,7 +267,9 @@ class QDMIJob(JobV1):
             if self._memory:
                 exc.add_note("memory=True and BackendSamplerV2 require valid QDMI SHOTS results.")
             raise
-        return ExperimentResult(shots=self._shots, success=True, data=ExperimentResultData(**data), header=header)
+        return ExperimentResult(
+            shots=self._shots, success=True, data=ExperimentResultData(**data), header=deepcopy(header)
+        )
 
     @override
     def status(self) -> JobStatus:
