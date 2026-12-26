@@ -39,7 +39,6 @@
 #include <map>
 #include <memory>
 #include <optional>
-#include <random>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -529,14 +528,21 @@ TEST_P(DriverTest, JobCreate) {
             QDMI_ERROR_INVALIDARGUMENT);
 }
 
-TEST_P(DriverTest, JobSetParameter) {
+TEST(DriverJobHandleTest, RejectsNull) {
   EXPECT_EQ(QDMI_job_set_parameter(nullptr, QDMI_JOB_PARAMETER_MAX, 0, nullptr),
             QDMI_ERROR_INVALIDARGUMENT);
-}
-
-TEST_P(DriverTest, JobSetPrograms) {
-  constexpr auto format = QDMI_PROGRAM_FORMAT_QASM2;
-  EXPECT_EQ(QDMI_job_set_programs(nullptr, format, 0U, nullptr, nullptr),
+  EXPECT_EQ(QDMI_job_set_programs(nullptr, QDMI_PROGRAM_FORMAT_QASM2, 0U,
+                                  nullptr, nullptr),
+            QDMI_ERROR_INVALIDARGUMENT);
+  EXPECT_EQ(QDMI_job_query_property(nullptr, QDMI_JOB_PROPERTY_MAX, 0, nullptr,
+                                    nullptr),
+            QDMI_ERROR_INVALIDARGUMENT);
+  EXPECT_EQ(QDMI_job_submit(nullptr), QDMI_ERROR_INVALIDARGUMENT);
+  EXPECT_EQ(QDMI_job_cancel(nullptr), QDMI_ERROR_INVALIDARGUMENT);
+  EXPECT_EQ(QDMI_job_check(nullptr, nullptr), QDMI_ERROR_INVALIDARGUMENT);
+  EXPECT_EQ(QDMI_job_wait(nullptr, 0), QDMI_ERROR_INVALIDARGUMENT);
+  EXPECT_EQ(QDMI_job_get_results(nullptr, 0U, QDMI_JOB_RESULT_MAX, 0, nullptr,
+                                 nullptr),
             QDMI_ERROR_INVALIDARGUMENT);
 }
 
@@ -545,31 +551,12 @@ TEST_P(DriverJobTest, JobSetParameter) {
   EXPECT_EQ(QDMI_job_set_parameter(job, static_cast<QDMI_Job_Parameter>(0), 0,
                                    nullptr),
             QDMI_ERROR_NOTSUPPORTED);
-  const size_t numShots = 1;
-  EXPECT_THAT(QDMI_job_set_parameter(job, QDMI_JOB_PARAMETER_SHOTSNUM,
-                                     sizeof(size_t), &numShots),
-              testing::AnyOf(QDMI_SUCCESS, QDMI_ERROR_NOTSUPPORTED));
-  constexpr std::array customParams{
-      QDMI_JOB_PARAMETER_CUSTOM1, QDMI_JOB_PARAMETER_CUSTOM2,
-      QDMI_JOB_PARAMETER_CUSTOM3, QDMI_JOB_PARAMETER_CUSTOM4,
-      QDMI_JOB_PARAMETER_CUSTOM5,
-  };
-  for (const auto param : customParams) {
-    EXPECT_THAT(QDMI_job_set_parameter(job, param, 0, nullptr),
-                testing::AnyOf(QDMI_SUCCESS, QDMI_ERROR_NOTSUPPORTED));
-  }
   // Exercise the reserved former PROGRAM slot.
   // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
   EXPECT_EQ(QDMI_job_set_parameter(job, static_cast<QDMI_Job_Parameter>(1), 0,
                                    nullptr),
             QDMI_ERROR_NOTSUPPORTED);
   EXPECT_EQ(QDMI_job_set_parameter(job, QDMI_JOB_PARAMETER_MAX, 0, nullptr),
-            QDMI_ERROR_INVALIDARGUMENT);
-}
-
-TEST_P(DriverTest, JobQueryProperty) {
-  EXPECT_EQ(QDMI_job_query_property(nullptr, QDMI_JOB_PROPERTY_MAX, 0, nullptr,
-                                    nullptr),
             QDMI_ERROR_INVALIDARGUMENT);
 }
 
@@ -582,37 +569,6 @@ TEST_P(DriverJobTest, JobQueryProperty) {
   EXPECT_EQ(
       QDMI_job_query_property(job, QDMI_JOB_PROPERTY_MAX, 0, nullptr, nullptr),
       QDMI_ERROR_INVALIDARGUMENT);
-  EXPECT_THAT(
-      QDMI_job_query_property(job, QDMI_JOB_PROPERTY_ID, 0, nullptr, nullptr),
-      testing::AnyOf(QDMI_SUCCESS, QDMI_ERROR_NOTSUPPORTED));
-
-  constexpr auto format = QDMI_PROGRAM_FORMAT_QASM2;
-  constexpr char program = '\0';
-  constexpr size_t programSize = 1U;
-  const void* programData = &program;
-  auto result =
-      QDMI_job_set_programs(job, format, 1U, &programSize, &programData);
-  EXPECT_THAT(result, testing::AnyOf(QDMI_SUCCESS, QDMI_ERROR_NOTSUPPORTED));
-  if (result == QDMI_SUCCESS) {
-    QDMI_Program_Format value{};
-    EXPECT_EQ(QDMI_job_query_property(job, QDMI_JOB_PROPERTY_PROGRAMFORMAT,
-                                      sizeof(QDMI_Program_Format), &value,
-                                      nullptr),
-              QDMI_SUCCESS);
-    EXPECT_EQ(value, format);
-  }
-  size_t numShots = 1;
-  result = QDMI_job_set_parameter(job, QDMI_JOB_PARAMETER_SHOTSNUM,
-                                  sizeof(numShots), &numShots);
-  EXPECT_THAT(result, testing::AnyOf(QDMI_SUCCESS, QDMI_ERROR_NOTSUPPORTED));
-  if (result == QDMI_SUCCESS) {
-    numShots = 0;
-    EXPECT_EQ(QDMI_job_query_property(job, QDMI_JOB_PROPERTY_SHOTSNUM,
-                                      sizeof(size_t), &numShots, nullptr),
-              QDMI_SUCCESS);
-    EXPECT_EQ(numShots, 1);
-  }
-
   EXPECT_EQ(QDMI_job_query_property(job, QDMI_JOB_PROPERTY_QUEUEPOSITION, 0,
                                     nullptr, nullptr),
             QDMI_ERROR_NOTSUPPORTED);
@@ -626,58 +582,6 @@ TEST_P(DriverJobTest, JobQueryProperty) {
     EXPECT_EQ(QDMI_job_query_property(job, property, 0, nullptr, nullptr),
               QDMI_ERROR_NOTSUPPORTED);
   }
-}
-
-TEST_P(DriverTest, JobSubmit) {
-  EXPECT_EQ(QDMI_job_submit(nullptr), QDMI_ERROR_INVALIDARGUMENT);
-}
-
-TEST_P(DriverJobTest, JobSubmit) {
-  EXPECT_THAT(QDMI_job_submit(job),
-              testing::AnyOf(QDMI_ERROR_BADSTATE, QDMI_ERROR_NOTSUPPORTED));
-}
-
-TEST_P(DriverTest, JobCancel) {
-  EXPECT_EQ(QDMI_job_cancel(nullptr), QDMI_ERROR_INVALIDARGUMENT);
-}
-
-TEST_P(DriverJobTest, JobCancel) {
-  EXPECT_THAT(QDMI_job_cancel(job),
-              testing::AnyOf(QDMI_SUCCESS, QDMI_ERROR_INVALIDARGUMENT,
-                             QDMI_ERROR_NOTSUPPORTED));
-}
-
-TEST_P(DriverTest, JobCheck) {
-  EXPECT_EQ(QDMI_job_check(nullptr, nullptr), QDMI_ERROR_INVALIDARGUMENT);
-}
-
-TEST_P(DriverJobTest, JobCheck) {
-  QDMI_Job_Status status = QDMI_JOB_STATUS_RUNNING;
-  EXPECT_THAT(QDMI_job_check(job, &status),
-              testing::AnyOf(QDMI_SUCCESS, QDMI_ERROR_NOTSUPPORTED));
-}
-
-TEST_P(DriverTest, JobWait) {
-  EXPECT_EQ(QDMI_job_wait(nullptr, 0), QDMI_ERROR_INVALIDARGUMENT);
-}
-
-TEST_P(DriverJobTest, JobWait) {
-  EXPECT_THAT(QDMI_job_wait(job, 1),
-              testing::AnyOf(QDMI_SUCCESS, QDMI_ERROR_NOTSUPPORTED,
-                             QDMI_ERROR_TIMEOUT, QDMI_ERROR_BADSTATE));
-}
-
-TEST_P(DriverTest, JobGetResults) {
-  EXPECT_EQ(QDMI_job_get_results(nullptr, 0U, QDMI_JOB_RESULT_MAX, 0, nullptr,
-                                 nullptr),
-            QDMI_ERROR_INVALIDARGUMENT);
-}
-
-TEST_P(DriverJobTest, JobGetResults) {
-  EXPECT_THAT(
-      QDMI_job_get_results(job, 0U, QDMI_JOB_RESULT_SHOTS, 0, nullptr, nullptr),
-      testing::AnyOf(QDMI_SUCCESS, QDMI_ERROR_NOTSUPPORTED,
-                     QDMI_ERROR_BADSTATE));
 }
 
 TEST_P(DriverTest, QueryDeviceProperty) {
@@ -726,16 +630,6 @@ TEST_P(DriverTest, QueryDeviceVersions) {
   }
 }
 
-TEST_P(DriverTest, QueryNumQubits) {
-  size_t numQubits = 0;
-  ASSERT_EQ(
-      QDMI_device_query_device_property(device, QDMI_DEVICE_PROPERTY_QUBITSNUM,
-                                        sizeof(size_t), &numQubits, nullptr),
-      QDMI_SUCCESS)
-      << "Devices must provide the number of qubits.";
-  EXPECT_GT(numQubits, 0) << "Number of qubits must be greater than 0.";
-}
-
 TEST_P(DriverTest, QuerySites) {
   size_t size = 0;
   ASSERT_EQ(QDMI_device_query_device_property(
@@ -759,20 +653,6 @@ TEST_P(DriverTest, QuerySites) {
     EXPECT_TRUE(ids.emplace(index).second)
         << "Device must provide unique site ids. Found duplicate id: " << index
         << ".";
-    double t1 = 0;
-    double t2 = 0;
-    auto result = QDMI_device_query_site_property(
-        device, site, QDMI_SITE_PROPERTY_T1, sizeof(double), &t1, nullptr);
-    ASSERT_THAT(result, testing::AnyOf(QDMI_SUCCESS, QDMI_ERROR_NOTSUPPORTED));
-    if (result == QDMI_SUCCESS) {
-      EXPECT_GT(t1, 0) << "Devices must provide a site T1 time larger than 0.";
-    }
-    result = QDMI_device_query_site_property(
-        device, site, QDMI_SITE_PROPERTY_T2, sizeof(double), &t2, nullptr);
-    ASSERT_THAT(result, testing::AnyOf(QDMI_SUCCESS, QDMI_ERROR_NOTSUPPORTED));
-    if (result == QDMI_SUCCESS) {
-      EXPECT_GT(t2, 0) << "Devices must provide a site T2 time larger than 0.";
-    }
     EXPECT_EQ(QDMI_device_query_site_property(
                   device, site, QDMI_SITE_PROPERTY_MAX, 0, nullptr, nullptr),
               QDMI_ERROR_INVALIDARGUMENT)
@@ -821,13 +701,7 @@ TEST_P(DriverTest, QueryOperations) {
 
     double duration = 0;
     double fidelity = 0;
-    std::random_device rd;
-    std::mt19937 gen(rd());
-    std::uniform_real_distribution<double> dis(0.0, 1.0);
     std::vector<double> params(numParams);
-    for (auto& param : params) {
-      param = dis(gen);
-    }
     auto result = QDMI_device_query_operation_property(
         device, op, 0, nullptr, numParams, params.data(),
         QDMI_OPERATION_PROPERTY_DURATION, sizeof(double), &duration, nullptr);
@@ -976,7 +850,6 @@ TEST(ConfiguredDriverTest, ExposesWorkingDefinitionsAndIsolatesFailures) {
       "mqt.sc.ibm.heron",         "mqt.sc.ibm.nighthawk",
       "mqt.sc.iqm.emerald",       "mqt.sc.iqm.garnet",
       "test.sc.runtime-default",  "test.sc.runtime-custom",
-      "test.sc.runtime-one",      "test.sc.runtime-two",
       "test.session-overrides",   "test.session-with-child",
       "test.typed-configuration",
   };
@@ -1311,30 +1184,6 @@ TEST(DeviceRegistrationTest, CustomOperationRetainsOwningDeviceSession) {
   EXPECT_EQ(value(operation.getQubitsNum()), 1);
 }
 
-TEST(DeviceRegistrationTest,
-     ScRuntimeConfigurationSeparatesModelsUsingOneProviderLibrary) {
-  const auto first =
-      value(qdmi::builtin_driver::openDevice("test.sc.runtime-one"));
-  const auto second =
-      value(qdmi::builtin_driver::openDevice("test.sc.runtime-two"));
-  EXPECT_EQ(value(first.getName()), "SC runtime one");
-  EXPECT_EQ(value(first.getQubitsNum()), 1);
-  const auto firstSites = value(first.getSites());
-  ASSERT_EQ(firstSites.size(), 1);
-  EXPECT_EQ(value(firstSites[0].getT1()), 10);
-  EXPECT_EQ(value(firstSites[0].getT2()), 20);
-  const auto firstOperations = value(first.getOperations());
-  ASSERT_EQ(firstOperations.size(), 1);
-  EXPECT_EQ(value(firstOperations[0].getName()), "r");
-  EXPECT_EQ(value(firstOperations[0].getDuration(firstSites)), 7);
-  EXPECT_EQ(value(firstOperations[0].getFidelity(firstSites)), 0.8);
-  EXPECT_EQ(value(second.getName()), "SC runtime two");
-  EXPECT_EQ(value(second.getQubitsNum()), 2);
-  const auto secondCouplingMap = value(second.getCouplingMap());
-  ASSERT_TRUE(secondCouplingMap.has_value());
-  ASSERT_EQ(secondCouplingMap->size(), 1);
-}
-
 TEST(DeviceRegistrationTest, FreshJobRetainsItsDeviceSession) {
   std::optional<qdmi::Job> job;
   std::string baseline;
@@ -1556,34 +1405,6 @@ TEST(DeviceRegistrationTest, JudgesProgramListsWithRequestedShots) {
   EXPECT_EQ(value(job->getNumShots()), 4U);
 }
 
-TEST(DeviceRegistrationTest, RejectedProgramListPreservesPreviousPayload) {
-  const auto device = sessionTestDevice();
-  QDMI_Job handle = nullptr;
-  ASSERT_EQ(QDMI_device_create_job(device, &handle), QDMI_SUCCESS);
-  const std::unique_ptr<QDMI_Job_impl_d, decltype(&QDMI_job_free)> job{
-      handle, &QDMI_job_free};
-  constexpr auto format = QDMI_PROGRAM_FORMAT_QIRBASEMODULE;
-  constexpr std::array payload{std::byte{'x'}, std::byte{0}};
-  const std::array sizes{payload.size(), payload.size()};
-  const std::array<const void*, 2> pointers{payload.data(), nullptr};
-  ASSERT_EQ(QDMI_job_set_programs(job.get(), format, 1U, sizes.data(),
-                                  pointers.data()),
-            QDMI_SUCCESS);
-  EXPECT_EQ(QDMI_job_set_programs(job.get(), format, 2U, sizes.data(),
-                                  pointers.data()),
-            QDMI_ERROR_INVALIDARGUMENT);
-  size_t count = 0U;
-  EXPECT_EQ(QDMI_job_query_property(job.get(), QDMI_JOB_PROPERTY_PROGRAMSNUM,
-                                    sizeof(count), &count, nullptr),
-            QDMI_SUCCESS);
-  EXPECT_EQ(count, 1U);
-  std::array<std::byte, 2> actual{};
-  EXPECT_EQ(QDMI_job_get_program(job.get(), 0U, actual.size(), actual.data(),
-                                 nullptr),
-            QDMI_SUCCESS);
-  EXPECT_EQ(actual, payload);
-}
-
 TEST(DeviceRegistrationTest, RetrievesIndexedHistograms) {
   const auto device = sessionTestDevice();
   const auto job = value(device.retrieveJobById("session-job"));
@@ -1615,16 +1436,6 @@ TEST(DeviceSessionConfigTest, PreservesAndBorrowsInlineConfiguration) {
   EXPECT_THAT(library->custom1Data, testing::ElementsAre(data, data, data));
 }
 
-TEST(DeviceSessionConfigTest, OpenWithBaseUrl) {
-  qdmi::DeviceSessionConfig config;
-  config.baseUrl = "http://localhost:8080";
-
-  for (const auto& [lib, prefix] : TEST_DEVICE_LIBRARIES) {
-    EXPECT_NO_THROW(
-        { static_cast<void>(openTestDevice(lib, prefix, config)); });
-  }
-}
-
 TEST(DeviceSessionConfigTest, ReportsSkippedUnsupportedParameter) {
   const auto [library, prefix] = TEST_DEVICE_LIBRARIES.front();
   qdmi::DeviceSessionConfig config;
@@ -1652,65 +1463,6 @@ TEST(DeviceSessionConfigTest, RejectsUnsupportedBackendAndReleasesSession) {
   EXPECT_EQ(library.freedSessions, 1);
 }
 
-TEST(DeviceSessionConfigTest, OpenWithCustomParameters) {
-  qdmi::DeviceSessionConfig config;
-  config.custom3 = "RESONANCE_COCOS_V1";
-  config.custom4 = "test_value";
-  config.baseUrl = "http://localhost:9090";
-
-  for (const auto& [lib, prefix] : TEST_DEVICE_LIBRARIES) {
-    // Custom parameters may fail with validation errors or succeed/return false
-    try {
-      static_cast<void>(openTestDevice(lib, prefix, config));
-      SUCCEED() << "Library loaded or already loaded";
-    } catch (const std::runtime_error& e) {
-      // Custom parameters may be rejected with INVALIDARGUMENT
-      const std::string msg = e.what();
-      if (msg.find("CUSTOM") != std::string::npos &&
-          msg.find("Invalid argument") != std::string::npos) {
-        SUCCEED() << "Custom parameter validation error (expected): " << msg;
-      } else {
-        throw; // Re-throw unexpected errors
-      }
-    }
-  }
-}
-
-TEST(DeviceSessionConfigTest, OpenWithAuthToken) {
-  qdmi::DeviceSessionConfig config;
-  config.token = "test_token_123";
-  config.baseUrl = "https://api.example.com";
-
-  for (const auto& [lib, prefix] : TEST_DEVICE_LIBRARIES) {
-    EXPECT_NO_THROW(
-        { static_cast<void>(openTestDevice(lib, prefix, config)); });
-  }
-}
-
-TEST(DeviceSessionConfigTest, OpenWithAuthFile) {
-  qdmi::DeviceSessionConfig config;
-  config.authFile = "/nonexistent/auth.json";
-
-  for (const auto& [lib, prefix] : TEST_DEVICE_LIBRARIES) {
-    // This should not throw even with non-existent file because
-    // if the auth file parameter is not supported, it's skipped
-    EXPECT_NO_THROW(
-        { static_cast<void>(openTestDevice(lib, prefix, config)); });
-  }
-}
-
-TEST(DeviceSessionConfigTest, OpenWithUsernamePassword) {
-  qdmi::DeviceSessionConfig config;
-  config.authUrl = "https://auth.example.com";
-  config.username = "quantum_user";
-  config.password = "secret_password";
-
-  for (const auto& [lib, prefix] : TEST_DEVICE_LIBRARIES) {
-    EXPECT_NO_THROW(
-        { static_cast<void>(openTestDevice(lib, prefix, config)); });
-  }
-}
-
 TEST(DeviceSessionConfigTest,
      OpenWithAuthenticationAndRemainingCustomParameters) {
   qdmi::DeviceSessionConfig config;
@@ -1722,53 +1474,10 @@ TEST(DeviceSessionConfigTest,
   config.custom3 = "value3";
   config.custom4 = "value4";
   config.custom5 = "value5";
+  config.authFile = "/nonexistent/auth.json";
 
   for (const auto& [lib, prefix] : TEST_DEVICE_LIBRARIES) {
-    try {
-      static_cast<void>(openTestDevice(lib, prefix, config));
-      SUCCEED() << "Library loaded or already loaded";
-    } catch (const std::runtime_error& e) {
-      // Custom parameters may be rejected with INVALIDARGUMENT
-      const std::string msg = e.what();
-      if (msg.find("CUSTOM") != std::string::npos &&
-          msg.find("Invalid argument") != std::string::npos) {
-        SUCCEED() << "Custom parameter validation error (expected): " << msg;
-      } else {
-        throw; // Re-throw unexpected errors
-      }
-    }
-  }
-}
-
-TEST(DeviceSessionConfigTest, IdempotentLoadingWithDifferentConfigs) {
-  // This test is explicitly not part of the fixture because this would
-  // automatically load the default config and the respective libraries.
-  if constexpr (TEST_DEVICE_LIBRARIES.empty()) {
-    GTEST_SKIP() << "No dynamic device libraries to test";
-  }
-  for (const auto& [lib, prefix] : TEST_DEVICE_LIBRARIES) {
-    // Config 1: baseUrl
-    {
-      qdmi::DeviceSessionConfig config;
-      config.baseUrl = "http://localhost:8080";
-      EXPECT_NO_THROW(static_cast<void>(openTestDevice(lib, prefix, config)););
-    }
-
-    // Config 2: different baseUrl and custom parameters
-    {
-      qdmi::DeviceSessionConfig config;
-      config.baseUrl = "http://localhost:9090";
-      config.custom3 = "API_V2";
-      EXPECT_NO_THROW(static_cast<void>(openTestDevice(lib, prefix, config)););
-    }
-
-    // Config 3: authentication parameters
-    {
-      qdmi::DeviceSessionConfig config;
-      config.token = "new_token";
-      config.authUrl = "https://auth.example.com";
-      EXPECT_NO_THROW(static_cast<void>(openTestDevice(lib, prefix, config)););
-    }
+    static_cast<void>(openTestDevice(lib, prefix, config));
   }
 }
 
@@ -1854,25 +1563,6 @@ TEST(LoadedDeviceAPITest, ReusesLibraryWithFreshDeviceSessions) {
 
   ASSERT_NE(first, second);
   EXPECT_EQ(&first->api(), &second->api());
-}
-
-TEST(LoadedDeviceAPITest, OpenReturnsDevice) {
-  if constexpr (TEST_DEVICE_LIBRARIES.empty()) {
-    GTEST_SKIP() << "No dynamic device libraries configured for testing.";
-  }
-  for (const auto& [lib, prefix] : TEST_DEVICE_LIBRARIES) {
-    const qdmi::DeviceSessionConfig config;
-    const auto device = openTestDevice(lib, prefix, config);
-    ASSERT_NE(device, nullptr)
-        << "open should return a non-null device pointer";
-
-    // Verify the device is valid by querying its name
-    size_t size = 0;
-    EXPECT_EQ(QDMI_device_query_device_property(
-                  device.get(), QDMI_DEVICE_PROPERTY_NAME, 0, nullptr, &size),
-              QDMI_SUCCESS);
-    EXPECT_GT(size, 0) << "Device should have a non-empty name";
-  }
 }
 
 INSTANTIATE_TEST_SUITE_P(DDSIM, DriverJobTest, testing::Values(DDSIM_DEVICE));

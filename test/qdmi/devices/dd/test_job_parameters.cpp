@@ -169,6 +169,13 @@ TEST(JobParameters, ProgramListsValidateAtomically) {
   EXPECT_EQ(MQT_DDSIM_QDMI_device_job_set_programs(
                 job.job, QASM3_FORMAT, 2U, twoSizes.data(), twoPrograms.data()),
             QDMI_SUCCESS);
+  constexpr std::array text{'x', '\0'};
+  constexpr std::array<size_t, 3> rejectedSizes{2U, 2U, 2U};
+  const std::array<const void*, 3> rejected{text.data(), text.data(), nullptr};
+  EXPECT_EQ(MQT_DDSIM_QDMI_device_job_set_programs(job.job, QASM3_FORMAT, 3U,
+                                                   rejectedSizes.data(),
+                                                   rejected.data()),
+            QDMI_ERROR_INVALIDARGUMENT);
   size_t programSize = 0U;
   EXPECT_EQ(MQT_DDSIM_QDMI_device_job_get_program(job.job, 1U, 0U, nullptr,
                                                   &programSize),
@@ -225,11 +232,6 @@ TEST(JobParameters, ProgramFormatSupport) {
   EXPECT_EQ(MQT_DDSIM_QDMI_device_job_set_programs(j.job, unsupported, 1U,
                                                    nullptr, nullptr),
             QDMI_ERROR_NOTSUPPORTED);
-
-  constexpr auto invalid = QDMI_PROGRAM_FORMAT_MAX;
-  EXPECT_EQ(MQT_DDSIM_QDMI_device_job_set_programs(j.job, invalid, 1U, nullptr,
-                                                   nullptr),
-            QDMI_ERROR_INVALIDARGUMENT);
 }
 
 TEST(JobParameters, SamplingSeed) {

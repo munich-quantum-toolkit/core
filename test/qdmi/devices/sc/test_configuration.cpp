@@ -280,7 +280,7 @@ TEST(ScConfigurationTest, ValidatesOperationSupportAndCalibration) {
       [](auto& root) {
         (*(*root.getAsObject()->getArray("operations"))[1]
               .getAsObject())["sites"] =
-            llvm::json::Array{llvm::json::Value(llvm::json::Array{0, 2})};
+            llvm::json::Array{llvm::json::Value(llvm::json::Array{1, 0})};
         (*(*root.getAsObject()->getArray("operations"))[1]
               .getAsObject())["siteOverrides"] = llvm::json::Array{};
       },
@@ -382,6 +382,12 @@ TEST(ScConfigurationTest, AcceptsExplicitHigherAritySites) {
   ASSERT_TRUE(parsed.operations[0].sites.has_value());
   EXPECT_EQ(parsed.operations[0].sites->front(),
             (std::vector<uint64_t>{2, 0, 1}));
+
+  (*root.getAsObject())["operations"] = llvm::json::Array{};
+  const auto empty = llvm::cantFail(
+      readJSON(llvm::formatv("{0}", root).str(), "no-operations"));
+  EXPECT_TRUE(empty.couplings.empty());
+  EXPECT_TRUE(empty.operations.empty());
 }
 
 TEST(ScConfigurationTest, ReportsFileReadFailures) {

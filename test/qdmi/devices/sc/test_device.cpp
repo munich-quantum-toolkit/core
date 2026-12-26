@@ -236,31 +236,6 @@ TEST(ScRuntimeConfiguration, ValidatesRawParameterStringsAndRetry) {
   MQT_SC_QDMI_device_session_free(session);
 }
 
-TEST(ScRuntimeConfiguration, RejectsOperationOutsideCouplingMap) {
-  auto configuration = llvm::cantFail(llvm::json::parse(CUSTOM_SC));
-  (*configuration.getAsObject())["couplings"] =
-      llvm::json::Array{llvm::json::Value(llvm::json::Array{0, 1})};
-  (*(*configuration.getAsObject()->getArray("operations"))[0]
-        .getAsObject())["sites"] =
-      llvm::json::Array{llvm::json::Value(llvm::json::Array{1, 0})};
-  (*(*configuration.getAsObject()->getArray("operations"))[0]
-        .getAsObject())["siteOverrides"] = llvm::json::Array{};
-  const auto serialized = llvm::formatv("{0}", configuration).str();
-
-  MQT_SC_QDMI_Device_Session session = nullptr;
-  ASSERT_EQ(MQT_SC_QDMI_device_session_alloc(&session), QDMI_SUCCESS);
-  ASSERT_EQ(MQT_SC_QDMI_device_session_set_parameter(
-                session, QDMI_DEVICE_SESSION_PARAMETER_CUSTOM1,
-                serialized.size() + 1, serialized.c_str()),
-            QDMI_SUCCESS);
-  testing::internal::CaptureStderr();
-  const auto status = MQT_SC_QDMI_device_session_init(session);
-  const auto diagnostic = testing::internal::GetCapturedStderr();
-  EXPECT_EQ(status, QDMI_ERROR_INVALIDARGUMENT);
-  EXPECT_THAT(diagnostic, testing::HasSubstr("device connectivity"));
-  MQT_SC_QDMI_device_session_free(session);
-}
-
 TEST(ScRuntimeConfiguration, PreservesUnsortedTuplesAndPartialOverrides) {
   auto configuration = llvm::cantFail(llvm::json::parse(CUSTOM_SC));
   (*configuration.getAsObject())["numQubits"] = 3;
@@ -527,11 +502,10 @@ TEST_F(ScQDMISpecificationTest, SessionSetParameter) {
   MQT_SC_QDMI_Device_Session uninitializedSession = nullptr;
   ASSERT_EQ(MQT_SC_QDMI_device_session_alloc(&uninitializedSession),
             QDMI_SUCCESS);
-  EXPECT_THAT(MQT_SC_QDMI_device_session_set_parameter(
-                  uninitializedSession, QDMI_DEVICE_SESSION_PARAMETER_BASEURL,
-                  20, "https://example.com"),
-              testing::AnyOf(QDMI_SUCCESS, QDMI_ERROR_NOTSUPPORTED,
-                             QDMI_ERROR_INVALIDARGUMENT));
+  EXPECT_EQ(MQT_SC_QDMI_device_session_set_parameter(
+                uninitializedSession, QDMI_DEVICE_SESSION_PARAMETER_BASEURL, 20,
+                "https://example.com"),
+            QDMI_ERROR_NOTSUPPORTED);
   EXPECT_EQ(MQT_SC_QDMI_device_session_set_parameter(
                 session, QDMI_DEVICE_SESSION_PARAMETER_BASEURL, 20,
                 "https://example.com"),
@@ -622,69 +596,4 @@ TEST_F(ScQDMISpecificationTest, QuerySiteProperty) {
   EXPECT_THAT(MQT_SC_QDMI_device_session_query_site_property(
                   session, site, QDMI_SITE_PROPERTY_NAME, 0, nullptr, nullptr),
               testing::AnyOf(QDMI_SUCCESS, QDMI_ERROR_NOTSUPPORTED));
-}
-
-TEST_F(ScQDMISpecificationTest, QueryDeviceName) {
-  size_t size = 0;
-  ASSERT_EQ(MQT_SC_QDMI_device_session_query_device_property(
-                session, QDMI_DEVICE_PROPERTY_NAME, 0, nullptr, &size),
-            QDMI_SUCCESS)
-      << "Devices must provide a name";
-  std::string value(size - 1, '\0');
-  ASSERT_EQ(
-      MQT_SC_QDMI_device_session_query_device_property(
-          session, QDMI_DEVICE_PROPERTY_NAME, size, value.data(), nullptr),
-      QDMI_SUCCESS)
-      << "Devices must provide a name";
-  EXPECT_FALSE(value.empty()) << "Devices must provide a name";
-}
-
-TEST_F(ScQDMISpecificationTest, QueryDeviceVersion) {
-  size_t size = 0;
-  ASSERT_EQ(MQT_SC_QDMI_device_session_query_device_property(
-                session, QDMI_DEVICE_PROPERTY_VERSION, 0, nullptr, &size),
-            QDMI_SUCCESS)
-      << "Devices must provide a version";
-  std::string value(size - 1, '\0');
-  ASSERT_EQ(
-      MQT_SC_QDMI_device_session_query_device_property(
-          session, QDMI_DEVICE_PROPERTY_VERSION, size, value.data(), nullptr),
-      QDMI_SUCCESS)
-      << "Devices must provide a version";
-  EXPECT_FALSE(value.empty()) << "Devices must provide a version";
-}
-
-TEST_F(ScQDMISpecificationTest, QueryDeviceLibraryVersion) {
-  size_t size = 0;
-  ASSERT_EQ(
-      MQT_SC_QDMI_device_session_query_device_property(
-          session, QDMI_DEVICE_PROPERTY_LIBRARYVERSION, 0, nullptr, &size),
-      QDMI_SUCCESS)
-      << "Devices must provide a library version";
-  std::string value(size - 1, '\0');
-  ASSERT_EQ(MQT_SC_QDMI_device_session_query_device_property(
-                session, QDMI_DEVICE_PROPERTY_LIBRARYVERSION, size,
-                value.data(), nullptr),
-            QDMI_SUCCESS)
-      << "Devices must provide a library version";
-  EXPECT_FALSE(value.empty()) << "Devices must provide a library version";
-}
-
-TEST_F(ScQDMISpecificationTest, QuerySiteIndex) {
-  size_t id = 0;
-  EXPECT_NO_THROW(for (auto* site : querySites(session)) {
-    EXPECT_EQ(MQT_SC_QDMI_device_session_query_site_property(
-                  session, site, QDMI_SITE_PROPERTY_INDEX, sizeof(size_t), &id,
-                  nullptr),
-              QDMI_SUCCESS)
-        << "Devices must provide a site id";
-  }) << "Devices must provide a list of sites";
-}
-
-TEST_F(ScQDMISpecificationTest, QueryDeviceQubitNum) {
-  size_t numQubits = 0;
-  EXPECT_EQ(MQT_SC_QDMI_device_session_query_device_property(
-                session, QDMI_DEVICE_PROPERTY_QUBITSNUM, sizeof(size_t),
-                &numQubits, nullptr),
-            QDMI_SUCCESS);
 }

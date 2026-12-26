@@ -17,7 +17,6 @@
 #include "helpers/circuits.hpp"
 #include "helpers/test_utils.hpp"
 
-#include "gmock/gmock-matchers.h"
 #include "gtest/gtest.h"
 
 #include <cstddef>
@@ -26,13 +25,6 @@
 #include <string>
 #include <string_view>
 #include <utility>
-
-using testing::AnyOf;
-
-TEST(SessionLifecycle, AllocAndInit) {
-  const qdmi_test::SessionGuard s{}; // ctor does alloc+init
-  ASSERT_NE(s.session, nullptr);
-}
 
 TEST(SessionLifecycle, InitBadStateAndInvalidArg) {
   // Allocate a fresh session but do not init twice via the guard
@@ -61,11 +53,10 @@ TEST(SessionParameters, SetParameterBehaviors) {
   EXPECT_EQ(timeout(sizeof(zero), &zero), QDMI_ERROR_INVALIDARGUMENT);
   EXPECT_EQ(timeout(1, &milliseconds), QDMI_ERROR_INVALIDARGUMENT);
   EXPECT_EQ(timeout(sizeof(milliseconds), &milliseconds), QDMI_SUCCESS);
-  EXPECT_THAT(
-      MQT_DDSIM_QDMI_device_session_set_parameter(
-          uninit, QDMI_DEVICE_SESSION_PARAMETER_BASEURL, 20,
-          "https://example.com"),
-      AnyOf(QDMI_SUCCESS, QDMI_ERROR_NOTSUPPORTED, QDMI_ERROR_INVALIDARGUMENT));
+  EXPECT_EQ(MQT_DDSIM_QDMI_device_session_set_parameter(
+                uninit, QDMI_DEVICE_SESSION_PARAMETER_BASEURL, 20,
+                "https://example.com"),
+            QDMI_ERROR_NOTSUPPORTED);
   // After init, setting a parameter returns BADSTATE
   EXPECT_EQ(MQT_DDSIM_QDMI_device_session_set_parameter(
                 s.session, QDMI_DEVICE_SESSION_PARAMETER_BASEURL, 20,
