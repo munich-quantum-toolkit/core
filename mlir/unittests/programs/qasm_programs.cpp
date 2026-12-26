@@ -321,39 +321,11 @@ y q[0];
 bit[1] c = measure q;
 )qasm";
 
-const std::string singleControlledY = R"qasm(OPENQASM 3.0;
-include "stdgates.inc";
-qubit[2] q;
-ctrl @ y q[0], q[1];
-bit[2] c = measure q;
-)qasm";
-
-const std::string multipleControlledY = R"qasm(OPENQASM 3.0;
-include "stdgates.inc";
-qubit[3] q;
-ctrl(2) @ y q[0], q[1], q[2];
-bit[3] c = measure q;
-)qasm";
-
 const std::string z = R"qasm(OPENQASM 3.0;
 include "stdgates.inc";
 qubit[1] q;
 z q[0];
 bit[1] c = measure q;
-)qasm";
-
-const std::string singleControlledZ = R"qasm(OPENQASM 3.0;
-include "stdgates.inc";
-qubit[2] q;
-ctrl @ z q[0], q[1];
-bit[2] c = measure q;
-)qasm";
-
-const std::string multipleControlledZ = R"qasm(OPENQASM 3.0;
-include "stdgates.inc";
-qubit[3] q;
-ctrl(2) @ z q[0], q[1], q[2];
-bit[3] c = measure q;
 )qasm";
 
 const std::string h = R"qasm(OPENQASM 3.0;
@@ -363,39 +335,11 @@ h q[0];
 bit[1] c = measure q;
 )qasm";
 
-const std::string singleControlledH = R"qasm(OPENQASM 3.0;
-include "stdgates.inc";
-qubit[2] q;
-ctrl @ h q[0], q[1];
-bit[2] c = measure q;
-)qasm";
-
-const std::string multipleControlledH = R"qasm(OPENQASM 3.0;
-include "stdgates.inc";
-qubit[3] q;
-ctrl(2) @ h q[0], q[1], q[2];
-bit[3] c = measure q;
-)qasm";
-
 const std::string s = R"qasm(OPENQASM 3.0;
 include "stdgates.inc";
 qubit[1] q;
 s q[0];
 bit[1] c = measure q;
-)qasm";
-
-const std::string singleControlledS = R"qasm(OPENQASM 3.0;
-include "stdgates.inc";
-qubit[2] q;
-ctrl @ s q[0], q[1];
-bit[2] c = measure q;
-)qasm";
-
-const std::string multipleControlledS = R"qasm(OPENQASM 3.0;
-include "stdgates.inc";
-qubit[3] q;
-ctrl(2) @ s q[0], q[1], q[2];
-bit[3] c = measure q;
 )qasm";
 
 const std::string sdg = R"qasm(OPENQASM 3.0;
@@ -405,39 +349,11 @@ sdg q[0];
 bit[1] c = measure q;
 )qasm";
 
-const std::string singleControlledSdg = R"qasm(OPENQASM 3.0;
-include "stdgates.inc";
-qubit[2] q;
-ctrl @ sdg q[0], q[1];
-bit[2] c = measure q;
-)qasm";
-
-const std::string multipleControlledSdg = R"qasm(OPENQASM 3.0;
-include "stdgates.inc";
-qubit[3] q;
-ctrl(2) @ sdg q[0], q[1], q[2];
-bit[3] c = measure q;
-)qasm";
-
 const std::string t_ = R"qasm(OPENQASM 3.0;
 include "stdgates.inc";
 qubit[1] q;
 t q[0];
 bit[1] c = measure q;
-)qasm";
-
-const std::string singleControlledT = R"qasm(OPENQASM 3.0;
-include "stdgates.inc";
-qubit[2] q;
-ctrl @ t q[0], q[1];
-bit[2] c = measure q;
-)qasm";
-
-const std::string multipleControlledT = R"qasm(OPENQASM 3.0;
-include "stdgates.inc";
-qubit[3] q;
-ctrl(2) @ t q[0], q[1], q[2];
-bit[3] c = measure q;
 )qasm";
 
 const std::string tdg = R"qasm(OPENQASM 3.0;
@@ -447,39 +363,11 @@ tdg q[0];
 bit[1] c = measure q;
 )qasm";
 
-const std::string singleControlledTdg = R"qasm(OPENQASM 3.0;
-include "stdgates.inc";
-qubit[2] q;
-ctrl @ tdg q[0], q[1];
-bit[2] c = measure q;
-)qasm";
-
-const std::string multipleControlledTdg = R"qasm(OPENQASM 3.0;
-include "stdgates.inc";
-qubit[3] q;
-ctrl(2) @ tdg q[0], q[1], q[2];
-bit[3] c = measure q;
-)qasm";
-
 const std::string sx = R"qasm(OPENQASM 3.0;
 include "stdgates.inc";
 qubit[1] q;
 sx q[0];
 bit[1] c = measure q;
-)qasm";
-
-const std::string singleControlledSx = R"qasm(OPENQASM 3.0;
-include "stdgates.inc";
-qubit[2] q;
-ctrl @ sx q[0], q[1];
-bit[2] c = measure q;
-)qasm";
-
-const std::string multipleControlledSx = R"qasm(OPENQASM 3.0;
-include "stdgates.inc";
-qubit[3] q;
-ctrl(2) @ sx q[0], q[1], q[2];
-bit[3] c = measure q;
 )qasm";
 
 const std::string sxdg = R"qasm(OPENQASM 3.0;
@@ -489,39 +377,11 @@ sxdg q[0];
 bit[1] c = measure q;
 )qasm";
 
-const std::string singleControlledSxdg = R"qasm(OPENQASM 3.0;
-include "stdgates.inc";
-qubit[2] q;
-ctrl @ sxdg q[0], q[1];
-bit[2] c = measure q;
-)qasm";
-
-const std::string multipleControlledSxdg = R"qasm(OPENQASM 3.0;
-include "stdgates.inc";
-qubit[3] q;
-ctrl(2) @ sxdg q[0], q[1], q[2];
-bit[3] c = measure q;
-)qasm";
-
 const std::string rx = R"qasm(OPENQASM 3.0;
 include "stdgates.inc";
 qubit[1] q;
 rx(0.123) q[0];
 bit[1] c = measure q;
-)qasm";
-
-const std::string singleControlledRx = R"qasm(OPENQASM 3.0;
-include "stdgates.inc";
-qubit[2] q;
-ctrl @ rx(0.123) q[0], q[1];
-bit[2] c = measure q;
-)qasm";
-
-const std::string multipleControlledRx = R"qasm(OPENQASM 3.0;
-include "stdgates.inc";
-qubit[3] q;
-ctrl(2) @ rx(0.123) q[0], q[1], q[2];
-bit[3] c = measure q;
 )qasm";
 
 const std::string ry = R"qasm(OPENQASM 3.0;
@@ -531,39 +391,11 @@ ry(0.456) q[0];
 bit[1] c = measure q;
 )qasm";
 
-const std::string singleControlledRy = R"qasm(OPENQASM 3.0;
-include "stdgates.inc";
-qubit[2] q;
-ctrl @ ry(0.456) q[0], q[1];
-bit[2] c = measure q;
-)qasm";
-
-const std::string multipleControlledRy = R"qasm(OPENQASM 3.0;
-include "stdgates.inc";
-qubit[3] q;
-ctrl(2) @ ry(0.456) q[0], q[1], q[2];
-bit[3] c = measure q;
-)qasm";
-
 const std::string rz = R"qasm(OPENQASM 3.0;
 include "stdgates.inc";
 qubit[1] q;
 rz(0.789) q[0];
 bit[1] c = measure q;
-)qasm";
-
-const std::string singleControlledRz = R"qasm(OPENQASM 3.0;
-include "stdgates.inc";
-qubit[2] q;
-ctrl @ rz(0.789) q[0], q[1];
-bit[2] c = measure q;
-)qasm";
-
-const std::string multipleControlledRz = R"qasm(OPENQASM 3.0;
-include "stdgates.inc";
-qubit[3] q;
-ctrl(2) @ rz(0.789) q[0], q[1], q[2];
-bit[3] c = measure q;
 )qasm";
 
 const std::string p = R"qasm(OPENQASM 3.0;
@@ -573,39 +405,11 @@ p(0.123) q[0];
 bit[1] c = measure q;
 )qasm";
 
-const std::string singleControlledP = R"qasm(OPENQASM 3.0;
-include "stdgates.inc";
-qubit[2] q;
-ctrl @ p(0.123) q[0], q[1];
-bit[2] c = measure q;
-)qasm";
-
-const std::string multipleControlledP = R"qasm(OPENQASM 3.0;
-include "stdgates.inc";
-qubit[3] q;
-ctrl(2) @ p(0.123) q[0], q[1], q[2];
-bit[3] c = measure q;
-)qasm";
-
 const std::string r = R"qasm(OPENQASM 3.0;
 include "stdgates.inc";
 qubit[1] q;
 r(0.123, 0.456) q[0];
 bit[1] c = measure q;
-)qasm";
-
-const std::string singleControlledR = R"qasm(OPENQASM 3.0;
-include "stdgates.inc";
-qubit[2] q;
-ctrl @ r(0.123, 0.456) q[0], q[1];
-bit[2] c = measure q;
-)qasm";
-
-const std::string multipleControlledR = R"qasm(OPENQASM 3.0;
-include "stdgates.inc";
-qubit[3] q;
-ctrl(2) @ r(0.123, 0.456) q[0], q[1], q[2];
-bit[3] c = measure q;
 )qasm";
 
 const std::string u2 = R"qasm(OPENQASM 3.0;
@@ -622,32 +426,11 @@ ctrl @ u2(0.234, 0.567) q[0], q[1];
 bit[2] c = measure q;
 )qasm";
 
-const std::string multipleControlledU2 = R"qasm(OPENQASM 3.0;
-include "stdgates.inc";
-qubit[3] q;
-ctrl(2) @ u2(0.234, 0.567) q[0], q[1], q[2];
-bit[3] c = measure q;
-)qasm";
-
 const std::string u = R"qasm(OPENQASM 3.0;
 include "stdgates.inc";
 qubit[1] q;
 u(0.1, 0.2, 0.3) q[0];
 bit[1] c = measure q;
-)qasm";
-
-const std::string singleControlledU = R"qasm(OPENQASM 3.0;
-include "stdgates.inc";
-qubit[2] q;
-ctrl @ u(0.1, 0.2, 0.3) q[0], q[1];
-bit[2] c = measure q;
-)qasm";
-
-const std::string multipleControlledU = R"qasm(OPENQASM 3.0;
-include "stdgates.inc";
-qubit[3] q;
-ctrl(2) @ u(0.1, 0.2, 0.3) q[0], q[1], q[2];
-bit[3] c = measure q;
 )qasm";
 
 const std::string swap = R"qasm(OPENQASM 3.0;
@@ -657,39 +440,11 @@ swap q[0], q[1];
 bit[2] c = measure q;
 )qasm";
 
-const std::string singleControlledSwap = R"qasm(OPENQASM 3.0;
-include "stdgates.inc";
-qubit[3] q;
-ctrl @ swap q[0], q[1], q[2];
-bit[3] c = measure q;
-)qasm";
-
-const std::string multipleControlledSwap = R"qasm(OPENQASM 3.0;
-include "stdgates.inc";
-qubit[4] q;
-ctrl(2) @ swap q[0], q[1], q[2], q[3];
-bit[4] c = measure q;
-)qasm";
-
 const std::string iswap = R"qasm(OPENQASM 3.0;
 include "stdgates.inc";
 qubit[2] q;
 iswap q[0], q[1];
 bit[2] c = measure q;
-)qasm";
-
-const std::string singleControlledIswap = R"qasm(OPENQASM 3.0;
-include "stdgates.inc";
-qubit[3] q;
-ctrl @ iswap q[0], q[1], q[2];
-bit[3] c = measure q;
-)qasm";
-
-const std::string multipleControlledIswap = R"qasm(OPENQASM 3.0;
-include "stdgates.inc";
-qubit[4] q;
-ctrl(2) @ iswap q[0], q[1], q[2], q[3];
-bit[4] c = measure q;
 )qasm";
 
 const std::string inverseIswap = R"qasm(OPENQASM 3.0;
@@ -713,13 +468,6 @@ dcx q[0], q[1];
 bit[2] c = measure q;
 )qasm";
 
-const std::string singleControlledDcx = R"qasm(OPENQASM 3.0;
-include "stdgates.inc";
-qubit[3] q;
-ctrl @ dcx q[0], q[1], q[2];
-bit[3] c = measure q;
-)qasm";
-
 const std::string multipleControlledDcx = R"qasm(OPENQASM 3.0;
 include "stdgates.inc";
 qubit[4] q;
@@ -734,46 +482,11 @@ ecr q[0], q[1];
 bit[2] c = measure q;
 )qasm";
 
-const std::string singleControlledEcr = R"qasm(OPENQASM 3.0;
-include "stdgates.inc";
-qubit[3] q;
-ctrl @ ecr q[0], q[1], q[2];
-bit[3] c = measure q;
-)qasm";
-
-const std::string multipleControlledEcr = R"qasm(OPENQASM 3.0;
-include "stdgates.inc";
-qubit[4] q;
-ctrl(2) @ ecr q[0], q[1], q[2], q[3];
-bit[4] c = measure q;
-)qasm";
-
 const std::string rxx = R"qasm(OPENQASM 3.0;
 include "stdgates.inc";
 qubit[2] q;
 rxx(0.123) q[0], q[1];
 bit[2] c = measure q;
-)qasm";
-
-const std::string singleControlledRxx = R"qasm(OPENQASM 3.0;
-include "stdgates.inc";
-qubit[3] q;
-ctrl @ rxx(0.123) q[0], q[1], q[2];
-bit[3] c = measure q;
-)qasm";
-
-const std::string multipleControlledRxx = R"qasm(OPENQASM 3.0;
-include "stdgates.inc";
-qubit[4] q;
-ctrl(2) @ rxx(0.123) q[0], q[1], q[2], q[3];
-bit[4] c = measure q;
-)qasm";
-
-const std::string tripleControlledRxx = R"qasm(OPENQASM 3.0;
-include "stdgates.inc";
-qubit[5] q;
-ctrl(3) @ rxx(0.123) q[0], q[1], q[2], q[3], q[4];
-bit[5] c = measure q;
 )qasm";
 
 const std::string ryy = R"qasm(OPENQASM 3.0;
@@ -783,39 +496,11 @@ ryy(0.123) q[0], q[1];
 bit[2] c = measure q;
 )qasm";
 
-const std::string singleControlledRyy = R"qasm(OPENQASM 3.0;
-include "stdgates.inc";
-qubit[3] q;
-ctrl @ ryy(0.123) q[0], q[1], q[2];
-bit[3] c = measure q;
-)qasm";
-
-const std::string multipleControlledRyy = R"qasm(OPENQASM 3.0;
-include "stdgates.inc";
-qubit[4] q;
-ctrl(2) @ ryy(0.123) q[0], q[1], q[2], q[3];
-bit[4] c = measure q;
-)qasm";
-
 const std::string rzx = R"qasm(OPENQASM 3.0;
 include "stdgates.inc";
 qubit[2] q;
 rzx(0.123) q[0], q[1];
 bit[2] c = measure q;
-)qasm";
-
-const std::string singleControlledRzx = R"qasm(OPENQASM 3.0;
-include "stdgates.inc";
-qubit[3] q;
-ctrl @ rzx(0.123) q[0], q[1], q[2];
-bit[3] c = measure q;
-)qasm";
-
-const std::string multipleControlledRzx = R"qasm(OPENQASM 3.0;
-include "stdgates.inc";
-qubit[4] q;
-ctrl(2) @ rzx(0.123) q[0], q[1], q[2], q[3];
-bit[4] c = measure q;
 )qasm";
 
 const std::string rzz = R"qasm(OPENQASM 3.0;
@@ -825,39 +510,11 @@ rzz(0.123) q[0], q[1];
 bit[2] c = measure q;
 )qasm";
 
-const std::string singleControlledRzz = R"qasm(OPENQASM 3.0;
-include "stdgates.inc";
-qubit[3] q;
-ctrl @ rzz(0.123) q[0], q[1], q[2];
-bit[3] c = measure q;
-)qasm";
-
-const std::string multipleControlledRzz = R"qasm(OPENQASM 3.0;
-include "stdgates.inc";
-qubit[4] q;
-ctrl(2) @ rzz(0.123) q[0], q[1], q[2], q[3];
-bit[4] c = measure q;
-)qasm";
-
 const std::string xxPlusYY = R"qasm(OPENQASM 3.0;
 include "stdgates.inc";
 qubit[2] q;
 xx_plus_yy(0.123, 0.456) q[0], q[1];
 bit[2] c = measure q;
-)qasm";
-
-const std::string singleControlledXxPlusYY = R"qasm(OPENQASM 3.0;
-include "stdgates.inc";
-qubit[3] q;
-ctrl @ xx_plus_yy(0.123, 0.456) q[0], q[1], q[2];
-bit[3] c = measure q;
-)qasm";
-
-const std::string multipleControlledXxPlusYY = R"qasm(OPENQASM 3.0;
-include "stdgates.inc";
-qubit[4] q;
-ctrl(2) @ xx_plus_yy(0.123, 0.456) q[0], q[1], q[2], q[3];
-bit[4] c = measure q;
 )qasm";
 
 const std::string xxMinusYY = R"qasm(OPENQASM 3.0;
@@ -867,32 +524,11 @@ xx_minus_yy(0.123, 0.456) q[0], q[1];
 bit[2] c = measure q;
 )qasm";
 
-const std::string singleControlledXxMinusYY = R"qasm(OPENQASM 3.0;
-include "stdgates.inc";
-qubit[3] q;
-ctrl @ xx_minus_yy(0.123, 0.456) q[0], q[1], q[2];
-bit[3] c = measure q;
-)qasm";
-
-const std::string multipleControlledXxMinusYY = R"qasm(OPENQASM 3.0;
-include "stdgates.inc";
-qubit[4] q;
-ctrl(2) @ xx_minus_yy(0.123, 0.456) q[0], q[1], q[2], q[3];
-bit[4] c = measure q;
-)qasm";
-
 const std::string rccx = R"qasm(OPENQASM 3.0;
 include "stdgates.inc";
 qubit[3] q;
 rccx q[0], q[1], q[2];
 bit[3] c = measure q;
-)qasm";
-
-const std::string singleControlledRccx = R"qasm(OPENQASM 3.0;
-include "stdgates.inc";
-qubit[4] q;
-ctrl @ rccx q[0], q[1], q[2], q[3];
-bit[4] c = measure q;
 )qasm";
 
 const std::string multipleControlledRccx = R"qasm(OPENQASM 3.0;
@@ -1007,32 +643,6 @@ output bit[1] out;
 out = measure q;
 )qasm";
 
-const std::string ifEmptyThen = R"qasm(OPENQASM 3.0;
-include "stdgates.inc";
-qubit[1] q;
-h q[0];
-bit c = measure q[0];
-if (c) {
-} else {
-  x q[0];
-}
-output bit[1] out;
-out = measure q;
-)qasm";
-
-const std::string nestedIfOpForLoop = R"qasm(OPENQASM 3.0;
-include "stdgates.inc";
-qubit[3] reg;
-qubit q;
-h q;
-bit c = measure q;
-if (c) { h q; } else {
-  for uint i in [0:2] { h reg[i]; }
-}
-output bit out;
-out = measure q;
-)qasm";
-
 const std::string simpleWhileReset = R"qasm(OPENQASM 3.0;
 include "stdgates.inc";
 qubit q;
@@ -1040,56 +650,6 @@ h q;
 bit repeat = measure q;
 while (repeat) { h q; repeat = measure q; }
 bit out = measure q;
-)qasm";
-
-const std::string simpleForLoop = R"qasm(OPENQASM 3.0;
-include "stdgates.inc";
-qubit[2] q;
-for uint i in [0:1] { h q[i]; }
-bit[2] out = measure q;
-)qasm";
-
-const std::string nestedForLoopIfOp = R"qasm(OPENQASM 3.0;
-include "stdgates.inc";
-qubit[2] reg;
-qubit q;
-bit enabled;
-for uint i in [0:1] {
-  h q;
-  enabled = measure q;
-  if (enabled) { h reg[i]; }
-}
-bit out = measure q;
-)qasm";
-
-const std::string nestedForLoopWhileOp = R"qasm(OPENQASM 3.0;
-include "stdgates.inc";
-qubit[2] q;
-for uint i in [0:1] { h q[i]; }
-bit repeat;
-for uint i in [0:1] {
-  repeat = measure q[i];
-  while (repeat) { h q[i]; repeat = measure q[i]; }
-}
-bit[2] out = measure q;
-)qasm";
-
-const std::string nestedForLoopCtrlOpWithSeparateQubit = R"qasm(OPENQASM 3.0;
-include "stdgates.inc";
-qubit[3] q;
-qubit control;
-h control;
-for uint i in [0:2] { h q[i]; cx control, q[i]; }
-bit out = measure control;
-)qasm";
-
-const std::string nestedForLoopCtrlOpWithExtractedQubit =
-    R"qasm(OPENQASM 3.0;
-include "stdgates.inc";
-qubit[4] q;
-h q[0];
-for uint i in [1:3] { h q[i]; cx q[0], q[i]; }
-bit out = measure q[0];
 )qasm";
 
 const std::string broadcastRegisterAndQubit = R"qasm(OPENQASM 3.0;
@@ -1226,13 +786,6 @@ include "stdgates.inc";
 qubit[4] q;
 for uint i in [0:2] { int x = i + 1; h q[x]; }
 bit[4] c = measure q;
-)qasm";
-
-const std::string expressionModIndex = R"qasm(OPENQASM 3.0;
-include "stdgates.inc";
-qubit[2] q;
-for uint i in [0:3] { h q[mod(i, 2)]; }
-bit[2] c = measure q;
 )qasm";
 
 const std::string conditionLiteral = R"qasm(OPENQASM 3.0;

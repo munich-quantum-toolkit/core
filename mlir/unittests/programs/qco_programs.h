@@ -45,12 +45,6 @@ Value alloc2QubitRegister(QCOProgramBuilder& b);
 /// Allocates a qubit register of size `3`.
 Value alloc3QubitRegister(QCOProgramBuilder& b);
 
-/// Allocates two qubit registers of size `2` and `3`.
-Value allocMultipleQubitRegisters(QCOProgramBuilder& b);
-
-/// Allocates a large qubit register.
-Value allocLargeRegister(QCOProgramBuilder& b);
-
 /// Allocates two inline qubits.
 Value staticQubits(QCOProgramBuilder& b);
 
@@ -272,17 +266,8 @@ Value singleControlledY(QCOProgramBuilder& b);
 /// Creates a circuit with a multi-controlled Y gate.
 Value multipleControlledY(QCOProgramBuilder& b);
 
-/// Creates a circuit with a nested controlled Y gate.
-Value nestedControlledY(QCOProgramBuilder& b);
-
-/// Creates a circuit with a trivial controlled Y gate.
-Value trivialControlledY(QCOProgramBuilder& b);
-
 /// Creates a circuit with an inverse modifier applied to a Y gate.
 Value inverseY(QCOProgramBuilder& b);
-
-/// Creates a circuit with an inverse modifier applied to a controlled Y gate.
-Value inverseMultipleControlledY(QCOProgramBuilder& b);
 
 /// Creates a circuit with two Y gates in a row.
 Value twoY(QCOProgramBuilder& b);
@@ -304,17 +289,8 @@ Value singleControlledZ(QCOProgramBuilder& b);
 /// Creates a circuit with a multi-controlled Z gate.
 Value multipleControlledZ(QCOProgramBuilder& b);
 
-/// Creates a circuit with a nested controlled Z gate.
-Value nestedControlledZ(QCOProgramBuilder& b);
-
-/// Creates a circuit with a trivial controlled Z gate.
-Value trivialControlledZ(QCOProgramBuilder& b);
-
 /// Creates a circuit with an inverse modifier applied to a Z gate.
 Value inverseZ(QCOProgramBuilder& b);
-
-/// Creates a circuit with an inverse modifier applied to a controlled Z gate.
-Value inverseMultipleControlledZ(QCOProgramBuilder& b);
 
 /// Creates a circuit with two Z gates in a row.
 Value twoZ(QCOProgramBuilder& b);
@@ -344,17 +320,8 @@ Value singleControlledH(QCOProgramBuilder& b);
 /// Creates a circuit with a multi-controlled H gate.
 Value multipleControlledH(QCOProgramBuilder& b);
 
-/// Creates a circuit with a nested controlled H gate.
-Value nestedControlledH(QCOProgramBuilder& b);
-
-/// Creates a circuit with a trivial controlled H gate.
-Value trivialControlledH(QCOProgramBuilder& b);
-
 /// Creates a circuit with an inverse modifier applied to an H gate.
 Value inverseH(QCOProgramBuilder& b);
-
-/// Creates a circuit with an inverse modifier applied to a controlled H gate.
-Value inverseMultipleControlledH(QCOProgramBuilder& b);
 
 /// Creates a circuit with two H gates in a row.
 Value twoH(QCOProgramBuilder& b);
@@ -379,17 +346,8 @@ Value singleControlledS(QCOProgramBuilder& b);
 /// Creates a circuit with a multi-controlled S gate.
 Value multipleControlledS(QCOProgramBuilder& b);
 
-/// Creates a circuit with a nested controlled S gate.
-Value nestedControlledS(QCOProgramBuilder& b);
-
-/// Creates a circuit with a trivial controlled S gate.
-Value trivialControlledS(QCOProgramBuilder& b);
-
 /// Creates a circuit with an inverse modifier applied to an S gate.
 Value inverseS(QCOProgramBuilder& b);
-
-/// Creates a circuit with an inverse modifier applied to a controlled S gate.
-Value inverseMultipleControlledS(QCOProgramBuilder& b);
 
 /// Creates a circuit with an S gate followed by an Sdg gate.
 Value sThenSdg(QCOProgramBuilder& b);
@@ -427,17 +385,8 @@ Value singleControlledSdg(QCOProgramBuilder& b);
 /// Creates a circuit with a multi-controlled Sdg gate.
 Value multipleControlledSdg(QCOProgramBuilder& b);
 
-/// Creates a circuit with a nested controlled Sdg gate.
-Value nestedControlledSdg(QCOProgramBuilder& b);
-
-/// Creates a circuit with a trivial controlled Sdg gate.
-Value trivialControlledSdg(QCOProgramBuilder& b);
-
 /// Creates a circuit with an inverse modifier applied to an Sdg gate.
 Value inverseSdg(QCOProgramBuilder& b);
-
-/// Creates a circuit with an inverse modifier applied to a controlled Sdg gate.
-Value inverseMultipleControlledSdg(QCOProgramBuilder& b);
 
 /// Creates a circuit with an Sdg gate followed an S gate.
 Value sdgThenS(QCOProgramBuilder& b);
@@ -470,17 +419,8 @@ Value singleControlledT(QCOProgramBuilder& b);
 /// Creates a circuit with a multi-controlled T gate.
 Value multipleControlledT(QCOProgramBuilder& b);
 
-/// Creates a circuit with a nested controlled T gate.
-Value nestedControlledT(QCOProgramBuilder& b);
-
-/// Creates a circuit with a trivial controlled T gate.
-Value trivialControlledT(QCOProgramBuilder& b);
-
 /// Creates a circuit with an inverse modifier applied to a T gate.
 Value inverseT(QCOProgramBuilder& b);
-
-/// Creates a circuit with an inverse modifier applied to a controlled T gate.
-Value inverseMultipleControlledT(QCOProgramBuilder& b);
 
 /// Creates a circuit with a T gate followed by a Tdg gate.
 Value tThenTdg(QCOProgramBuilder& b);
@@ -508,17 +448,8 @@ Value singleControlledTdg(QCOProgramBuilder& b);
 /// Creates a circuit with a multi-controlled Tdg gate.
 Value multipleControlledTdg(QCOProgramBuilder& b);
 
-/// Creates a circuit with a nested controlled Tdg gate.
-Value nestedControlledTdg(QCOProgramBuilder& b);
-
-/// Creates a circuit with a trivial controlled Tdg gate.
-Value trivialControlledTdg(QCOProgramBuilder& b);
-
 /// Creates a circuit with an inverse modifier applied to a Tdg gate.
 Value inverseTdg(QCOProgramBuilder& b);
-
-/// Creates a circuit with an inverse modifier applied to a controlled Tdg gate.
-Value inverseMultipleControlledTdg(QCOProgramBuilder& b);
 
 /// Creates a circuit with a Tdg gate followed by a T gate.
 Value tdgThenT(QCOProgramBuilder& b);
@@ -546,17 +477,8 @@ Value singleControlledSx(QCOProgramBuilder& b);
 /// Creates a circuit with a multi-controlled SX gate.
 Value multipleControlledSx(QCOProgramBuilder& b);
 
-/// Creates a circuit with a nested controlled SX gate.
-Value nestedControlledSx(QCOProgramBuilder& b);
-
-/// Creates a circuit with a trivial controlled SX gate.
-Value trivialControlledSx(QCOProgramBuilder& b);
-
 /// Creates a circuit with an inverse modifier applied to an SX gate.
 Value inverseSx(QCOProgramBuilder& b);
-
-/// Creates a circuit with an inverse modifier applied to a controlled SX gate.
-Value inverseMultipleControlledSx(QCOProgramBuilder& b);
 
 /// Creates a circuit with an SX gate followed by an SXdg gate.
 Value sxThenSxdg(QCOProgramBuilder& b);
@@ -587,18 +509,8 @@ Value singleControlledSxdg(QCOProgramBuilder& b);
 /// Creates a circuit with a multi-controlled SXdg gate.
 Value multipleControlledSxdg(QCOProgramBuilder& b);
 
-/// Creates a circuit with a nested controlled SXdg gate.
-Value nestedControlledSxdg(QCOProgramBuilder& b);
-
-/// Creates a circuit with a trivial controlled SXdg gate.
-Value trivialControlledSxdg(QCOProgramBuilder& b);
-
 /// Creates a circuit with an inverse modifier applied to an SXdg gate.
 Value inverseSxdg(QCOProgramBuilder& b);
-
-/// Creates a circuit with an inverse modifier applied to a controlled SXdg
-/// gate.
-Value inverseMultipleControlledSxdg(QCOProgramBuilder& b);
 
 /// Creates a circuit with an SXdg gate followed by an SX gate.
 Value sxdgThenSx(QCOProgramBuilder& b);
@@ -630,17 +542,8 @@ Value singleControlledRx(QCOProgramBuilder& b);
 /// Creates a circuit with a multi-controlled RX gate.
 Value multipleControlledRx(QCOProgramBuilder& b);
 
-/// Creates a circuit with a nested controlled RX gate.
-Value nestedControlledRx(QCOProgramBuilder& b);
-
-/// Creates a circuit with a trivial controlled RX gate.
-Value trivialControlledRx(QCOProgramBuilder& b);
-
 /// Creates a circuit with an inverse modifier applied to an RX gate.
 Value inverseRx(QCOProgramBuilder& b);
-
-/// Creates a circuit with an inverse modifier applied to a controlled RX gate.
-Value inverseMultipleControlledRx(QCOProgramBuilder& b);
 
 /// Creates a circuit with two RX gates in a row with opposite phases.
 Value twoRxOppositePhase(QCOProgramBuilder& b);
@@ -665,17 +568,8 @@ Value singleControlledRy(QCOProgramBuilder& b);
 /// Creates a circuit with a multi-controlled RY gate.
 Value multipleControlledRy(QCOProgramBuilder& b);
 
-/// Creates a circuit with a nested controlled RY gate.
-Value nestedControlledRy(QCOProgramBuilder& b);
-
-/// Creates a circuit with a trivial controlled RY gate.
-Value trivialControlledRy(QCOProgramBuilder& b);
-
 /// Creates a circuit with an inverse modifier applied to an RY gate.
 Value inverseRy(QCOProgramBuilder& b);
-
-/// Creates a circuit with an inverse modifier applied to a controlled RY gate.
-Value inverseMultipleControlledRy(QCOProgramBuilder& b);
 
 /// Creates a circuit with two RY gates in a row with opposite phases.
 Value twoRyOppositePhase(QCOProgramBuilder& b);
@@ -694,17 +588,8 @@ Value singleControlledRz(QCOProgramBuilder& b);
 /// Creates a circuit with a multi-controlled RZ gate.
 Value multipleControlledRz(QCOProgramBuilder& b);
 
-/// Creates a circuit with a nested controlled RZ gate.
-Value nestedControlledRz(QCOProgramBuilder& b);
-
-/// Creates a circuit with a trivial controlled RZ gate.
-Value trivialControlledRz(QCOProgramBuilder& b);
-
 /// Creates a circuit with an inverse modifier applied to an RZ gate.
 Value inverseRz(QCOProgramBuilder& b);
-
-/// Creates a circuit with an inverse modifier applied to a controlled RZ gate.
-Value inverseMultipleControlledRz(QCOProgramBuilder& b);
 
 /// Creates a circuit with two RZ gates in a row with opposite phases.
 Value twoRzOppositePhase(QCOProgramBuilder& b);
@@ -720,17 +605,8 @@ Value singleControlledP(QCOProgramBuilder& b);
 /// Creates a circuit with a multi-controlled P gate.
 Value multipleControlledP(QCOProgramBuilder& b);
 
-/// Creates a circuit with a nested controlled P gate.
-Value nestedControlledP(QCOProgramBuilder& b);
-
-/// Creates a circuit with a trivial controlled P gate.
-Value trivialControlledP(QCOProgramBuilder& b);
-
 /// Creates a circuit with an inverse modifier applied to a P gate.
 Value inverseP(QCOProgramBuilder& b);
-
-/// Creates a circuit with an inverse modifier applied to a controlled P gate.
-Value inverseMultipleControlledP(QCOProgramBuilder& b);
 
 /// Creates a circuit with two P gates in a row with opposite phases.
 Value twoPOppositePhase(QCOProgramBuilder& b);
@@ -746,17 +622,8 @@ Value singleControlledR(QCOProgramBuilder& b);
 /// Creates a circuit with a multi-controlled R gate.
 Value multipleControlledR(QCOProgramBuilder& b);
 
-/// Creates a circuit with a nested controlled R gate.
-Value nestedControlledR(QCOProgramBuilder& b);
-
-/// Creates a circuit with a trivial controlled R gate.
-Value trivialControlledR(QCOProgramBuilder& b);
-
 /// Creates a circuit with an inverse modifier applied to an R gate.
 Value inverseR(QCOProgramBuilder& b);
-
-/// Creates a circuit with an inverse modifier applied to a controlled R gate.
-Value inverseMultipleControlledR(QCOProgramBuilder& b);
 
 /// Creates a circuit with pow(3.0) wrapping an R gate (scales θ, preserves φ).
 Value powRScaled(QCOProgramBuilder& b);
@@ -784,12 +651,6 @@ Value singleControlledU2(QCOProgramBuilder& b);
 /// Creates a circuit with a multi-controlled U2 gate.
 Value multipleControlledU2(QCOProgramBuilder& b);
 
-/// Creates a circuit with a nested controlled U2 gate.
-Value nestedControlledU2(QCOProgramBuilder& b);
-
-/// Creates a circuit with a trivial controlled U2 gate.
-Value trivialControlledU2(QCOProgramBuilder& b);
-
 /// Creates a circuit with a U2 gate that can be canonicalized to an H gate.
 Value canonicalizeU2ToH(QCOProgramBuilder& b);
 
@@ -810,17 +671,8 @@ Value singleControlledU(QCOProgramBuilder& b);
 /// Creates a circuit with a multi-controlled U gate.
 Value multipleControlledU(QCOProgramBuilder& b);
 
-/// Creates a circuit with a nested controlled U gate.
-Value nestedControlledU(QCOProgramBuilder& b);
-
-/// Creates a circuit with a trivial controlled U gate.
-Value trivialControlledU(QCOProgramBuilder& b);
-
 /// Creates a circuit with an inverse modifier applied to a U gate.
 Value inverseU(QCOProgramBuilder& b);
-
-/// Creates a circuit with an inverse modifier applied to a controlled U gate.
-Value inverseMultipleControlledU(QCOProgramBuilder& b);
 
 /// Creates a circuit with a U gate that can be canonicalized to a P gate.
 Value canonicalizeUToP(QCOProgramBuilder& b);
@@ -845,18 +697,8 @@ Value singleControlledSwap(QCOProgramBuilder& b);
 /// Creates a circuit with a multi-controlled SWAP gate.
 Value multipleControlledSwap(QCOProgramBuilder& b);
 
-/// Creates a circuit with a nested controlled SWAP gate.
-Value nestedControlledSwap(QCOProgramBuilder& b);
-
-/// Creates a circuit with a trivial controlled SWAP gate.
-Value trivialControlledSwap(QCOProgramBuilder& b);
-
 /// Creates a circuit with an inverse modifier applied to a SWAP gate.
 Value inverseSwap(QCOProgramBuilder& b);
-
-/// Creates a circuit with an inverse modifier applied to a controlled SWAP
-/// gate.
-Value inverseMultipleControlledSwap(QCOProgramBuilder& b);
 
 /// Creates a circuit with two SWAP gates in a row.
 Value twoSwap(QCOProgramBuilder& b);
@@ -880,12 +722,6 @@ Value singleControlledIswap(QCOProgramBuilder& b);
 
 /// Creates a circuit with a multi-controlled iSWAP gate.
 Value multipleControlledIswap(QCOProgramBuilder& b);
-
-/// Creates a circuit with a nested controlled iSWAP gate.
-Value nestedControlledIswap(QCOProgramBuilder& b);
-
-/// Creates a circuit with a trivial controlled iSWAP gate.
-Value trivialControlledIswap(QCOProgramBuilder& b);
 
 /// Creates a circuit with an inverse modifier applied to an iSWAP gate.
 Value inverseIswap(QCOProgramBuilder& b);
@@ -912,12 +748,6 @@ Value singleControlledDcx(QCOProgramBuilder& b);
 /// Creates a circuit with a multi-controlled DCX gate.
 Value multipleControlledDcx(QCOProgramBuilder& b);
 
-/// Creates a circuit with a nested controlled DCX gate.
-Value nestedControlledDcx(QCOProgramBuilder& b);
-
-/// Creates a circuit with a trivial controlled DCX gate.
-Value trivialControlledDcx(QCOProgramBuilder& b);
-
 /// Creates a circuit with an inverse modifier applied to a DCX gate.
 Value inverseDcx(QCOProgramBuilder& b);
 
@@ -938,17 +768,8 @@ Value singleControlledEcr(QCOProgramBuilder& b);
 /// Creates a circuit with a multi-controlled ECR gate.
 Value multipleControlledEcr(QCOProgramBuilder& b);
 
-/// Creates a circuit with a nested controlled ECR gate.
-Value nestedControlledEcr(QCOProgramBuilder& b);
-
-/// Creates a circuit with a trivial controlled ECR gate.
-Value trivialControlledEcr(QCOProgramBuilder& b);
-
 /// Creates a circuit with an inverse modifier applied to an ECR gate.
 Value inverseEcr(QCOProgramBuilder& b);
-
-/// Creates a circuit with an inverse modifier applied to a controlled ECR gate.
-Value inverseMultipleControlledEcr(QCOProgramBuilder& b);
 
 /// Creates a circuit with two ECR gates in a row.
 Value twoEcr(QCOProgramBuilder& b);
@@ -969,12 +790,6 @@ Value singleControlledRxx(QCOProgramBuilder& b);
 
 /// Creates a circuit with a multi-controlled RXX gate.
 Value multipleControlledRxx(QCOProgramBuilder& b);
-
-/// Creates a circuit with a nested controlled RXX gate.
-Value nestedControlledRxx(QCOProgramBuilder& b);
-
-/// Creates a circuit with a trivial controlled RXX gate.
-Value trivialControlledRxx(QCOProgramBuilder& b);
 
 /// Creates a circuit with an inverse modifier applied to an RXX gate.
 Value inverseRxx(QCOProgramBuilder& b);
@@ -1012,17 +827,8 @@ Value singleControlledRyy(QCOProgramBuilder& b);
 /// Creates a circuit with a multi-controlled RYY gate.
 Value multipleControlledRyy(QCOProgramBuilder& b);
 
-/// Creates a circuit with a nested controlled RYY gate.
-Value nestedControlledRyy(QCOProgramBuilder& b);
-
-/// Creates a circuit with a trivial controlled RYY gate.
-Value trivialControlledRyy(QCOProgramBuilder& b);
-
 /// Creates a circuit with an inverse modifier applied to an RYY gate.
 Value inverseRyy(QCOProgramBuilder& b);
-
-/// Creates a circuit with an inverse modifier applied to a controlled RYY gate.
-Value inverseMultipleControlledRyy(QCOProgramBuilder& b);
 
 /// Creates a circuit with two RYY gates in a row.
 Value twoRyy(QCOProgramBuilder& b);
@@ -1048,17 +854,8 @@ Value singleControlledRzx(QCOProgramBuilder& b);
 /// Creates a circuit with a multi-controlled RZX gate.
 Value multipleControlledRzx(QCOProgramBuilder& b);
 
-/// Creates a circuit with a nested controlled RZX gate.
-Value nestedControlledRzx(QCOProgramBuilder& b);
-
-/// Creates a circuit with a trivial controlled RZX gate.
-Value trivialControlledRzx(QCOProgramBuilder& b);
-
 /// Creates a circuit with an inverse modifier applied to an RZX gate.
 Value inverseRzx(QCOProgramBuilder& b);
-
-/// Creates a circuit with an inverse modifier applied to a controlled RZX gate.
-Value inverseMultipleControlledRzx(QCOProgramBuilder& b);
 
 /// Creates a circuit with two RZX gates in a row with opposite phases.
 Value twoRzxOppositePhase(QCOProgramBuilder& b);
@@ -1074,17 +871,8 @@ Value singleControlledRzz(QCOProgramBuilder& b);
 /// Creates a circuit with a multi-controlled RZZ gate.
 Value multipleControlledRzz(QCOProgramBuilder& b);
 
-/// Creates a circuit with a nested controlled RZZ gate.
-Value nestedControlledRzz(QCOProgramBuilder& b);
-
-/// Creates a circuit with a trivial controlled RZZ gate.
-Value trivialControlledRzz(QCOProgramBuilder& b);
-
 /// Creates a circuit with an inverse modifier applied to an RZZ gate.
 Value inverseRzz(QCOProgramBuilder& b);
-
-/// Creates a circuit with an inverse modifier applied to a controlled RZZ gate.
-Value inverseMultipleControlledRzz(QCOProgramBuilder& b);
 
 /// Creates a circuit with two RZZ gates in a row.
 Value twoRzz(QCOProgramBuilder& b);
@@ -1110,18 +898,8 @@ Value singleControlledXxPlusYY(QCOProgramBuilder& b);
 /// Creates a circuit with a multi-controlled XXPlusYY gate.
 Value multipleControlledXxPlusYY(QCOProgramBuilder& b);
 
-/// Creates a circuit with a nested controlled XXPlusYY gate.
-Value nestedControlledXxPlusYY(QCOProgramBuilder& b);
-
-/// Creates a circuit with a trivial controlled XXPlusYY gate.
-Value trivialControlledXxPlusYY(QCOProgramBuilder& b);
-
 /// Creates a circuit with an inverse modifier applied to an XXPlusYY gate.
 Value inverseXxPlusYY(QCOProgramBuilder& b);
-
-/// Creates a circuit with an inverse modifier applied to a controlled XXPlusYY
-/// gate.
-Value inverseMultipleControlledXxPlusYY(QCOProgramBuilder& b);
 
 /// Creates a circuit with pow(3.0) wrapping an XX+YY gate (scales θ).
 Value powXxPlusYYScaled(QCOProgramBuilder& b);
@@ -1143,18 +921,8 @@ Value singleControlledXxMinusYY(QCOProgramBuilder& b);
 /// Creates a circuit with a multi-controlled XXMinusYY gate.
 Value multipleControlledXxMinusYY(QCOProgramBuilder& b);
 
-/// Creates a circuit with a nested controlled XXMinusYY gate.
-Value nestedControlledXxMinusYY(QCOProgramBuilder& b);
-
-/// Creates a circuit with a trivial controlled XXMinusYY gate.
-Value trivialControlledXxMinusYY(QCOProgramBuilder& b);
-
 /// Creates a circuit with an inverse modifier applied to an XXMinusYY gate.
 Value inverseXxMinusYY(QCOProgramBuilder& b);
-
-/// Creates a circuit with an inverse modifier applied to a controlled XXMinusYY
-/// gate.
-Value inverseMultipleControlledXxMinusYY(QCOProgramBuilder& b);
 
 /// Creates a circuit with pow(3.0) wrapping an XX-YY gate (scales θ).
 Value powXxMinusYYScaled(QCOProgramBuilder& b);
@@ -1191,15 +959,8 @@ Value multipleControlledRccx(QCOProgramBuilder& b);
 /// Creates a circuit with a nested controlled RCCX gate.
 Value nestedControlledRccx(QCOProgramBuilder& b);
 
-/// Creates a circuit with a trivial controlled RCCX gate.
-Value trivialControlledRccx(QCOProgramBuilder& b);
-
 /// Creates a circuit with an inverse modifier applied to an RCCX gate.
 Value inverseRccx(QCOProgramBuilder& b);
-
-/// Creates a circuit with an inverse modifier applied to a multi-controlled
-/// RCCX gate.
-Value inverseMultipleControlledRccx(QCOProgramBuilder& b);
 
 // --- BarrierOp ------------------------------------------------------------ //
 
@@ -1515,12 +1276,6 @@ SmallVector<Value> qtensorAlloc(QCOProgramBuilder& b);
 
 /// Allocates and explicitly deallocates a tensor.
 SmallVector<Value> qtensorDealloc(QCOProgramBuilder& b);
-
-/// Constructs a tensor with from_elements.
-SmallVector<Value> qtensorFromElements(QCOProgramBuilder& b);
-
-/// Extracts a qubit from a tensor.
-Value qtensorExtract(QCOProgramBuilder& b);
 
 /// Inserts a qubit into a tensor.
 SmallVector<Value> qtensorInsert(QCOProgramBuilder& b);
