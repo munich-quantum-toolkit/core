@@ -188,17 +188,19 @@ static QCProgram maxCutProgram(const MaxCut& instance, bool reference) {
     }
     auto order = llvm::to_vector(instance.target().couplings());
     llvm::shuffle(order.begin(), order.end(), makeMt19937(instance.seed()));
+    auto costAngle = b.floatConstant(-instance.angle());
     for (const auto& [a, c] : order) {
       auto x = q[static_cast<size_t>(a)];
       auto y = q[static_cast<size_t>(c)];
       if (reference) {
-        b.cx(x, y).rz(-instance.angle(), y).cx(x, y);
+        b.cx(x, y).rz(costAngle, y).cx(x, y);
       } else {
-        b.rzz(-instance.angle(), x, y);
+        b.rzz(costAngle, x, y);
       }
     }
+    auto mixerAngle = b.floatConstant(std::numbers::pi / 4);
     for (auto wire : q) {
-      b.rx(std::numbers::pi / 4, wire);
+      b.rx(mixerAngle, wire);
     }
   });
 }
