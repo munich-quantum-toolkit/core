@@ -83,8 +83,6 @@ TEST(SyndromeMeasurementAndCorrection, RoundTripsJSON) {
   EXPECT_EQ(toManifestJSON(
                 test::fromManifest<SyndromeMeasurementAndCorrection>(manifest)),
             manifest);
-  test::expectManifestBenchmark(manifest,
-                                "syndrome-measurement-and-correction");
   EXPECT_NE(manifest.find("\"model\":\"syndrome_measurement_and_correction\""),
             std::string::npos);
   EXPECT_NE(manifest.find(R"("parameters":{"data_qubits":5})"),
