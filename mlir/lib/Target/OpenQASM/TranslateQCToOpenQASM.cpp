@@ -2490,45 +2490,39 @@ private:
       return failExpression(value, "expected a logical or physical qubit "
                                    "reference");
     }
-    auto index = getConstantIntValue(load.getIndices().front());
-    const auto resource = resources.find(load.getMemRef());
-    if (resource == resources.end() ||
-        resource->second.kind != ResourceKind::Qubit) {
-      return failExpression(value, "qubit load refers to unsupported storage");
-    }
-    if (index && (*index < 0 || *index >= resource->second.width)) {
-      return failExpression(value, "constant qubit index is out of bounds");
-    }
-    if (version2_ && !index) {
-      return failExpression(value, "OpenQASM 2 requires static qubit indices");
-    }
-    if (index) {
-      return (Twine(resource->second.name) + "[" + Twine(*index) + "]").str();
-    }
-    auto emittedIndex = emitExpression(load.getIndices().front());
-    if (failed(emittedIndex)) {
-      return failure();
-    }
-    return (Twine(resource->second.name) + "[" + *emittedIndex + "]").str();
+    return emitRegisterReference(load.getMemRef(), load.getIndices().front(),
+                                 value);
   }
 
   [[nodiscard]] FailureOr<std::string> emitBitReference(Value reg,
                                                         Value indexValue) {
+    return emitRegisterReference(reg, indexValue);
+  }
+
+  [[nodiscard]] FailureOr<std::string>
+  emitRegisterReference(Value reg, Value indexValue, Value qubit = {}) {
+    const auto kind = qubit ? ResourceKind::Qubit : ResourceKind::Bit;
     const auto resource = resources.find(reg);
-    if (resource == resources.end() ||
-        resource->second.kind != ResourceKind::Bit) {
+    if (resource == resources.end() || resource->second.kind != kind) {
+      if (qubit) {
+        return failExpression(qubit,
+                              "qubit load refers to unsupported storage");
+      }
       return failExpression(reg, "bit access refers to unsupported storage");
     }
     const auto index = getConstantIntValue(indexValue);
+    const StringRef noun = qubit ? "qubit" : "bit";
+    auto diagnosticValue = qubit ? qubit : indexValue;
     if (index && (*index < 0 || *index >= resource->second.width)) {
-      return failExpression(indexValue, "constant bit index is out of bounds");
+      return failExpression(diagnosticValue,
+                            "constant " + noun + " index is out of bounds");
     }
     if (index) {
       return (Twine(resource->second.name) + "[" + Twine(*index) + "]").str();
     }
     if (version2_) {
-      return failExpression(indexValue,
-                            "OpenQASM 2 requires static bit indices");
+      return failExpression(diagnosticValue,
+                            "OpenQASM 2 requires static " + noun + " indices");
     }
     auto dynamicIndex = emitExpression(indexValue);
     if (failed(dynamicIndex)) {

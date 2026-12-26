@@ -203,7 +203,6 @@ public:
   }
 
 private:
-  // The engine cannot exist without the program and context that outlive it.
   const openqasm::frontend::TypedProgram& program;
   MLIRContext& context;
   StringAttr filename;

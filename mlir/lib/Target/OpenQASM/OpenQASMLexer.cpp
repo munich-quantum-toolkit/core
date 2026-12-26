@@ -209,7 +209,6 @@ const char* Lexer::skipTrivia() {
       continue;
     }
     if (c == '/' && peek() == '/') {
-      // Line comment
       cur += 2;
       while (!atEnd() && *cur != '\n') {
         ++cur;
@@ -217,17 +216,14 @@ const char* Lexer::skipTrivia() {
       continue;
     }
     if (c == '/' && peek() == '*') {
-      // Block comment
       const char* start = cur;
       cur += 2;
       while (!atEnd() && (*cur != '*' || peek() != '/')) {
         ++cur;
       }
       if (atEnd()) {
-        // Report unterminated block comment
         return start;
       }
-      // Consume the closing */
       cur += 2;
       continue;
     }

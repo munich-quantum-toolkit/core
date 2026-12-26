@@ -56,9 +56,7 @@ bool isValidIdentifier(llvm::StringRef name) {
   detail::Lexer lexer(name);
   const auto token = lexer.next();
   return token.kind == detail::TokenKind::Identifier &&
-         token.identifier == name &&
-         lexer.next().kind == detail::TokenKind::Eof &&
-         !getBuiltinConstant(name);
+         token.identifier == name && !getBuiltinConstant(name);
 }
 
 namespace {
@@ -68,10 +66,6 @@ struct ParseArtifacts {
   detail::SyntaxProgram syntax;
   std::vector<Diagnostic> diagnostics;
 };
-
-} // namespace
-
-namespace {
 
 constexpr size_t INCLUDE_NESTING_LIMIT = 64;
 constexpr size_t EXPANDED_STATEMENT_LIMIT = 100'000'000;
