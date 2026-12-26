@@ -111,8 +111,6 @@ conformance validation. Use the QDMI job API below for asynchronous execution
 and additional result types.
 
 ```{code-cell} ipython3
-from mqt.core.mlir import sample, simulate
-
 print(sample(base_llvm, shots=32, seed=71))
 print(simulate(base_llvm))
 ```

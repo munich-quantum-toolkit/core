@@ -23,46 +23,7 @@
 
 \usetikzlibrary{positioning,calc,fit,backgrounds,matrix,shapes,arrows.meta,graphs,quotes,automata,shapes.geometric,chains}
 
-\definecolor{RedEdge}{RGB}{191,40,40}
-\definecolor{BlueEdge}{RGB}{40,191,191}
-\definecolor{Blue01}{rgb}{0.26,0.39,0.85}
-\definecolor{Yellow12}{rgb}{1.0,0.88,0.1}
-\definecolor{Gray23}{rgb}{0.66,0.66,0.66}
-\definecolor{myyellow}{RGB}{255, 253, 0}
-\definecolor{myorange}{RGB}{238, 135, 51}
-\definecolor{myblue}{RGB}{47, 112, 137}
-
-\definecolorset{RGB}{TUM}{}{%
-    Black,   0,   0,   0;%
-    Gray,   51,  51,  51;%
-    White, 255, 255, 255;%
-    Blue, 0, 101, 189;%
-    Ivory,  218, 215, 203;%
-    Orange, 227, 114,  34;%
-    Green,  162, 173,   0%
-}%
-\definecolorset{RGB}{TUMGray}{}{%
-    Lighter,  128, 128, 128;%
-    Lightest, 204, 204, 204%
-}%
-\definecolorset{RGB}{TUMBlue}{}{%
-    Darkest,    0,  51,  89;%
-    Darker,     0,  82, 147;%
-    Lighter,  100, 160, 200;%
-    Lightest, 152, 198, 234%
-}%
-\colorlet{TUMBlueDarkest80}{TUMBlueDarkest!80}%
-\colorlet{TUMBlueDarkest50}{TUMBlueDarkest!50}%
-\colorlet{TUMBlueDarkest20}{TUMBlueDarkest!20}%
-\colorlet{TUMBlueDarker80}{TUMBlueDarker!80}%
-\colorlet{TUMBlueDarker50}{TUMBlueDarker!50}%
-\colorlet{TUMBlueDarker20}{TUMBlueDarker!20}%
-\colorlet{TUMBlueLighter80}{TUMBlueLighter!80}%
-\colorlet{TUMBlueLighter50}{TUMBlueLighter!50}%
-\colorlet{TUMBlueLighter20}{TUMBlueLighter!20}%
-\colorlet{TUMBlueLightest80}{TUMBlueLightest!80}%
-\colorlet{TUMBlueLightest50}{TUMBlueLightest!50}%
-\colorlet{TUMBlueLightest20}{TUMBlueLightest!20}%
+\definecolor{TUMBlue}{RGB}{0,101,189}
 
 \tikzset{%
     font={\footnotesize},
@@ -101,19 +62,7 @@
         minimum size=3pt,
         circle,
         fill=black
-    },
-    cross/.style={cross out, draw=black,
-    minimum size=2*(#1-\pgflinewidth),
-    inner sep=0pt, outer sep=0pt,rotate=45},
-    cross/.default={3pt},
-    edgeOne/.style={color=RedEdge,ultra thick},
-    edgeOneState/.style={color=RedEdge, thick},
-    edgeMOne/.style={color=BlueEdge,ultra thick},
-    edgeSqrt/.style={color=RedEdge, thick},
-    edgeMSqrt/.style={color=BlueEdge, thick},
-    edgeFrac/.style={color=RedEdge, thin},
-    edgeOver/.style={dotted, color=blue, ultra thick},
-    qubit/.style={draw,circle,inner sep=0pt,minimum width=0.35cm,minimum height=0.35cm,font=\footnotesize, thin}
+    }
 }
 
 \begin{document}

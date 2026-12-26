@@ -366,13 +366,10 @@ flexibility in how the library is integrated into the project.
 
 ```cmake
 include(FetchContent)
-set(FETCH_PACKAGES "")
 
 # cmakefmt: off
 set(MQT_CORE_MINIMUM_VERSION "<minimum_version>"
     CACHE STRING "MQT Core minimum version")
-set(MQT_CORE_VERSION "<version>"
-    CACHE STRING "MQT Core version")
 set(MQT_CORE_REV "<revision>"
     CACHE STRING "MQT Core identifier (tag, branch or commit hash)")
 set(MQT_CORE_REPO_OWNER "munich-quantum-toolkit"
@@ -383,10 +380,7 @@ FetchContent_Declare(
   GIT_REPOSITORY https://github.com/${MQT_CORE_REPO_OWNER}/core.git
   GIT_TAG ${MQT_CORE_REV}
   FIND_PACKAGE_ARGS ${MQT_CORE_MINIMUM_VERSION} COMPONENTS Development)
-list(APPEND FETCH_PACKAGES mqt-core)
-
-# Make all declared dependencies available.
-FetchContent_MakeAvailable(${FETCH_PACKAGES})
+FetchContent_MakeAvailable(mqt-core)
 ```
 
 :::
@@ -488,22 +482,15 @@ guidelines and workflows, see {doc}`contributing`.
 
    Now you can make your changes locally.
 
-4. Install the project and its development dependencies:
+4. Install the project and its development dependencies.
 
-   We highly recommend using modern, fast tooling for the development workflow.
-   We recommend using [{code}`uv`][uv]. If you don't have {code}`uv`, follow the
-   installation instructions in the recommendation above (see
-   {ref}`tip above <uv-recommendation>`). See the [uv documentation][uv] for
-   more information.
+   See the {ref}`uv installation instructions <uv-recommendation>`.
 
    ::::{tab-set}
    :sync-group: installer
 
    :::{tab-item} {code}`uv` _(recommended)_
    :sync: uv
-
-   Install the project (including development dependencies) with
-   [{code}`uv`][uv]:
 
    ```console
    uv sync

@@ -49,8 +49,6 @@ a:visited,
   color: var(--mqt-accent);
 }
 
-#titlearea,
-#nav-tree,
 .header,
 .mqt-docs-backlink {
   background: var(--mqt-background-secondary);
