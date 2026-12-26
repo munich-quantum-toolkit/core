@@ -15,6 +15,8 @@
 #include "mqt/Dialect/QC/Builder/QCProgramBuilder.h"
 #include "mqt/Dialect/QIR/Utils/QIRNames.h"
 
+#include "support/TestSupport.hpp"
+
 #include "gtest/gtest.h"
 
 #include "mlir/IR/BuiltinOps.h"
@@ -74,7 +76,7 @@ TEST(IQMJSONPipelineTest, CompilesInputFormatsForAnExplicitTarget) {
     result[0] = measure q[0];
   )qasm";
   auto qc = QCProgram::fromOpenQASMString(source.str());
-  ASSERT_TRUE(static_cast<bool>(qc)) << llvm::toString(qc.takeError());
+  MQT_ASSERT_SUCCESS(qc);
   EXPECT_TRUE(llvm::errorToBool(
       (runDefaultPipeline(CompilerInput(qc->copy()), ProgramFormat::IQMJSON))
           .takeError()));
@@ -89,8 +91,7 @@ TEST(IQMJSONPipelineTest, CompilesInputFormatsForAnExplicitTarget) {
   for (auto& input : inputs) {
     SCOPED_TRACE(input.index());
     auto output = runDefaultPipeline(std::move(input), makeIQMEnvironment());
-    ASSERT_TRUE(static_cast<bool>(output))
-        << llvm::toString(output.takeError());
+    MQT_ASSERT_SUCCESS(output);
     ASSERT_TRUE(std::holds_alternative<IQMJSONProgram>(*output));
     const auto& exported = std::get<IQMJSONProgram>(*output);
     const auto circuit = llvm::cantFail(llvm::json::parse(exported.source));
@@ -120,7 +121,7 @@ TEST(IQMJSONPipelineTest, DiscardsPhaseForTheRequestedIQMOutput) {
                                        "gphase(0.25); r(0.2, 0.1) q; "
                                        "b = measure q;")),
                                    ProgramFormat::IQMJSON, environment);
-  ASSERT_TRUE(static_cast<bool>(output)) << llvm::toString(output.takeError());
+  MQT_ASSERT_SUCCESS(output);
   const auto circuit = llvm::cantFail(
       llvm::json::parse(std::get<IQMJSONProgram>(*output).source));
   const auto& instructions = *circuit.getAsObject()->getArray("instructions");
@@ -145,7 +146,7 @@ TEST(IQMJSONPipelineTest, PreservesReversedStoresToDistinctOutputRegisters) {
   ASSERT_TRUE(succeeded(program));
   auto output = runDefaultPipeline(CompilerInput(std::move(*program)),
                                    makeIQMEnvironment());
-  ASSERT_TRUE(static_cast<bool>(output)) << llvm::toString(output.takeError());
+  MQT_ASSERT_SUCCESS(output);
   const auto circuit = llvm::cantFail(
       llvm::json::parse(std::get<IQMJSONProgram>(*output).source));
   const auto& instructions = *circuit.getAsObject()->getArray("instructions");
@@ -172,7 +173,7 @@ TEST(IQMJSONPipelineTest, UnrollsLoopsAndSynthesizesIQMBasis) {
     result = measure q;
   )qasm")),
                          makeIQMEnvironment());
-  ASSERT_TRUE(static_cast<bool>(output)) << llvm::toString(output.takeError());
+  MQT_ASSERT_SUCCESS(output);
   const auto circuit = llvm::cantFail(
       llvm::json::parse(std::get<IQMJSONProgram>(*output).source));
   const auto& instructions = *circuit.getAsObject()->getArray("instructions");
@@ -202,7 +203,7 @@ TEST(IQMJSONPipelineTest, RejectsOutputsThatRequireAResultLayout) {
     SCOPED_TRACE(source);
     auto input =
         QCProgram::fromOpenQASMString(std::string("OPENQASM 3.0; ") + source);
-    ASSERT_TRUE(static_cast<bool>(input)) << llvm::toString(input.takeError());
+    MQT_ASSERT_SUCCESS(input);
     EXPECT_TRUE(llvm::errorToBool(
         (runDefaultPipeline(CompilerInput(input->copy()), makeIQMEnvironment()))
             .takeError()));
@@ -239,7 +240,7 @@ TEST(IQMJSONPipelineTest, DelaysIndependentReadoutUntilRoutedGatesFinish) {
     a[0] = measure q[2];
   )qasm")),
                          environment);
-  ASSERT_TRUE(static_cast<bool>(output)) << llvm::toString(output.takeError());
+  MQT_ASSERT_SUCCESS(output);
   const auto circuit = llvm::cantFail(
       llvm::json::parse(std::get<IQMJSONProgram>(*output).source));
   const auto& instructions = *circuit.getAsObject()->getArray("instructions");
@@ -275,7 +276,7 @@ TEST(IQMJSONPipelineTest,
     result[0] = measure $5;
     result[1] = measure $17;
   )qasm");
-  ASSERT_TRUE(static_cast<bool>(qc)) << llvm::toString(qc.takeError());
+  MQT_ASSERT_SUCCESS(qc);
   const auto environment = makeIQMEnvironment();
   auto output = std::move(*qc).intoIQMJSON(environment.target());
   ASSERT_TRUE(succeeded(output));
@@ -303,7 +304,7 @@ TEST(IQMJSONPipelineTest, CompiledPayloadRetainsBarrierBetweenPlacedRotations) {
   )qasm";
   auto qc = llvm::cantFail(QCProgram::fromOpenQASMString(source));
   auto output = CompiledProgram::compile(qc.copy(), makeIQMEnvironment());
-  ASSERT_TRUE(static_cast<bool>(output)) << llvm::toString(output.takeError());
+  MQT_ASSERT_SUCCESS(output);
   const auto circuit = llvm::cantFail(llvm::json::parse(output->payload()));
   const auto& instructions = *circuit.getAsObject()->getArray("instructions");
   ASSERT_EQ(instructions.size(), 5U);
@@ -387,8 +388,7 @@ TEST(IQMJSONPipelineTest, PreservesBarriersAfterReadout) {
     EXPECT_EQ(ops[3].getAsObject()->getString("name"), "prx");
     EXPECT_EQ(ops[4].getAsObject()->getString("name"), "measure");
   };
-  ASSERT_TRUE(static_cast<bool>(program))
-      << llvm::toString(program.takeError());
+  MQT_ASSERT_SUCCESS(program);
   check(*program);
 
   auto qc = llvm::cantFail(QCProgram::fromOpenQASMString(R"qasm(
@@ -402,8 +402,7 @@ TEST(IQMJSONPipelineTest, PreservesBarriersAfterReadout) {
     result[1] = measure q[1];
   )qasm"));
   auto compiled = CompiledProgram::compile(std::move(qc), environment);
-  ASSERT_TRUE(static_cast<bool>(compiled))
-      << llvm::toString(compiled.takeError());
+  MQT_ASSERT_SUCCESS(compiled);
   check(*compiled);
 }
 
@@ -419,8 +418,7 @@ TEST(IQMJSONPipelineTest, SerializesTimedResetAndRepeatedReadout) {
   const auto environment = makeIQMEnvironment();
   EXPECT_TRUE(failed(qc.copy().intoIQMJSON(environment.target())));
   auto program = CompiledProgram::serialize(std::move(qc), environment);
-  ASSERT_TRUE(static_cast<bool>(program))
-      << llvm::toString(program.takeError());
+  MQT_ASSERT_SUCCESS(program);
   const auto json = llvm::cantFail(llvm::json::parse(program->payload()));
   EXPECT_EQ(*json.getAsObject()->get("instructions"),
             llvm::cantFail(llvm::json::parse(R"json([
@@ -444,8 +442,7 @@ TEST(IQMJSONPipelineTest, PreservesFeedbackWhenTheOutputIsOverwritten) {
   const auto environment = makeIQMEnvironment();
   EXPECT_TRUE(failed(qc.copy().intoIQMJSON(environment.target())));
   auto program = CompiledProgram::serialize(std::move(qc), environment);
-  ASSERT_TRUE(static_cast<bool>(program))
-      << llvm::toString(program.takeError());
+  MQT_ASSERT_SUCCESS(program);
   const auto json = llvm::cantFail(llvm::json::parse(program->payload()));
   EXPECT_EQ(*json.getAsObject()->get("instructions"),
             llvm::cantFail(llvm::json::parse(R"json([
@@ -463,8 +460,7 @@ TEST(IQMJSONPipelineTest, ConvertsDeviceTicksWithExplicitSamplePeriod) {
       "OPENQASM 3.0; bit b; delay[20dt] $5; b = measure $5;"));
   auto program =
       CompiledProgram::serialize(std::move(qc), makeIQMEnvironment(2e-9));
-  ASSERT_TRUE(static_cast<bool>(program))
-      << llvm::toString(program.takeError());
+  MQT_ASSERT_SUCCESS(program);
   const auto json = llvm::cantFail(llvm::json::parse(program->payload()));
   const auto& instructions = *json.getAsObject()->getArray("instructions");
   ASSERT_EQ(instructions.size(), 2U);

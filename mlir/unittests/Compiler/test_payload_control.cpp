@@ -67,6 +67,23 @@ namespace mqt::test::compiler::payload_control {
 
 using namespace mlir;
 
+constexpr llvm::StringLiteral CONDITIONAL_LOOP_SOURCE = R"mlir(
+  module {
+    func.func @main(%condition: i1) attributes {mqt.entry_point} {
+      %q0 = qco.alloc : !qco.qubit
+      %q1 = scf.while (%arg0 = %q0) : (!qco.qubit) -> !qco.qubit {
+        scf.condition(%condition) %arg0 : !qco.qubit
+      } do {
+      ^bb0(%arg0: !qco.qubit):
+        %q2 = qco.x %arg0 : !qco.qubit
+        scf.yield %q2 : !qco.qubit
+      }
+      qco.sink %q1 : !qco.qubit
+      return
+    }
+  }
+)mlir";
+
 constexpr llvm::StringLiteral QCO_INDEX_SWITCH_SOURCE = R"mlir(
   module {
     func.func @main(%selector: index) -> i64 attributes {mqt.entry_point} {
@@ -176,28 +193,11 @@ TEST_F(CompilerPipelineTest,
       }
     }
   )mlir";
-  constexpr llvm::StringLiteral conditionalLoop = R"mlir(
-    module {
-      func.func @main(%condition: i1) attributes {mqt.entry_point} {
-        %q0 = qco.alloc : !qco.qubit
-        %q1 = scf.while (%arg0 = %q0) : (!qco.qubit) -> !qco.qubit {
-          scf.condition(%condition) %arg0 : !qco.qubit
-        } do {
-        ^bb0(%arg0: !qco.qubit):
-          %q2 = qco.x %arg0 : !qco.qubit
-          scf.yield %q2 : !qco.qubit
-        }
-        qco.sink %q1 : !qco.qubit
-        return
-      }
-    }
-  )mlir";
-
   const auto payload = makeControlPayloadSpecification({}, true);
   const std::vector<std::pair<llvm::StringRef, llvm::StringRef>> cases{
       {forwardBranch, "qco.if"},
       {countedLoop, "scf.for"},
-      {conditionalLoop, "scf.while"},
+      {CONDITIONAL_LOOP_SOURCE, "scf.while"},
       {QCO_INDEX_SWITCH_SOURCE, "qco.index_switch"},
   };
   for (const auto& [source, operation] : cases) {
@@ -1862,30 +1862,15 @@ TEST_F(CompilerPipelineTest, PayloadControlPreservesSingleCaseNativeSwitches) {
 
 TEST_F(CompilerPipelineTest,
        PayloadControlRequiresProofForConstrainedConditionalLoop) {
-  constexpr llvm::StringLiteral source = R"mlir(
-    module {
-      func.func @main(%condition: i1) attributes {mqt.entry_point} {
-        %q0 = qco.alloc : !qco.qubit
-        %q1 = scf.while (%arg0 = %q0) : (!qco.qubit) -> !qco.qubit {
-          scf.condition(%condition) %arg0 : !qco.qubit
-        } do {
-        ^bb0(%arg0: !qco.qubit):
-          %q2 = qco.x %arg0 : !qco.qubit
-          scf.yield %q2 : !qco.qubit
-        }
-        qco.sink %q1 : !qco.qubit
-        return
-      }
-    }
-  )mlir";
-  auto unconstrained = QCOProgram::fromMLIRString(source.str());
+  auto unconstrained =
+      QCOProgram::fromMLIRString(CONDITIONAL_LOOP_SOURCE.str());
   MQT_ASSERT_SUCCESS(unconstrained);
   ASSERT_TRUE(mlir::succeeded(unconstrained->compileForTarget(TargetEnvironment(
       makeUnrestrictedTarget(),
       makeControlPayloadSpecification({{.id = "conditional-loop"}})))));
   EXPECT_TRUE(StringRef(unconstrained->str()).contains("scf.while"));
 
-  auto constrained = QCOProgram::fromMLIRString(source.str());
+  auto constrained = QCOProgram::fromMLIRString(CONDITIONAL_LOOP_SOURCE.str());
   MQT_ASSERT_SUCCESS(constrained);
   std::string diagnostics;
   EXPECT_FALSE(compileForTargetWithDiagnostics(

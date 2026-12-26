@@ -83,12 +83,10 @@ bit[2] c = measure q;
   EXPECT_FALSE(directQC->isValid());
   EXPECT_TRUE(direct->source.starts_with("OPENQASM 3;\n"));
   EXPECT_NE(direct->source.find("bit[2] c;"), std::string::npos);
+  const TemporaryDirectory directory;
+  const auto path = directory.path() / "typed_program_output.qasm";
   EXPECT_TRUE(llvm::errorToBool(
-      direct->write(std::filesystem::path(testing::TempDir()) / "missing" /
-                    "typed_program_output.qasm")));
-
-  const auto path =
-      std::filesystem::path(testing::TempDir()) / "typed_program_output.qasm";
+      direct->write(directory.path() / "missing" / path.filename())));
   llvm::cantFail(direct->write(path));
   auto input = llvm::MemoryBuffer::getFile(path.string());
   ASSERT_TRUE(input);
@@ -704,8 +702,8 @@ include "stdgates.inc";
 qubit q;
 x q;
 )";
-  const auto path = std::filesystem::path(testing::TempDir()) /
-                    "typed_program_round_trip.jeff";
+  const TemporaryDirectory directory;
+  const auto path = directory.path() / "typed_program_round_trip.jeff";
 
   auto qc = QCProgram::fromOpenQASMString(qasm);
   MQT_ASSERT_SUCCESS(qc);
@@ -770,8 +768,6 @@ TEST_F(CompilerPipelineTest, JeffProgramsRoundTripThroughSegmentedMessages) {
     auto patched = JeffProgram::fromMessage(root);
     MQT_ASSERT_SUCCESS(patched);
   }
-  ASSERT_TRUE(fromRoot.has_value());
-  ASSERT_TRUE(fromSegments.has_value());
   EXPECT_EQ(fromRoot->toBytes(), bytes);
   EXPECT_EQ(fromSegments->toBytes(), bytes);
   auto roundTrip = std::move(*fromSegments).intoQCO();
