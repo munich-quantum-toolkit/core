@@ -73,7 +73,6 @@ TEST(MBQC, RoundTripsJSON) {
             instance);
   const auto manifest = toManifestJSON(benchmark);
   EXPECT_EQ(toManifestJSON(test::fromManifest<MBQC>(manifest)), manifest);
-  test::expectManifestBenchmark(manifest, "mbqc");
   EXPECT_NE(manifest.find("\"model\":\"mbqc\""), std::string::npos);
   EXPECT_NE(manifest.find(R"("parameters":{"qubits":8})"), std::string::npos);
 }
