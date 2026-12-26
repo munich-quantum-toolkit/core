@@ -178,16 +178,9 @@ class MockQDMIDevice:
     def submit_job(self, program: str, program_format: ProgramFormat, num_shots: int, **_kwargs: object) -> MockJob:  # ruff:ignore[unused-method-parameter]
         """Submit a mock job to the device.
 
-        Args:
-            program: The program parsed for classical bit count.
-            program_format: The program format (unused in mock).
-            num_shots: Number of shots to simulate.
-
         Returns:
             A mock job with simulated results.
         """
-        # Parse the number of classical bits from a QASM program.
-
         # Look for "creg <name>[<size>];" pattern in QASM2
         matches_qasm2 = re.findall(r"creg\s+\w+\[(\d+)]", program)
         count_qasm2 = sum(int(m) for m in matches_qasm2)

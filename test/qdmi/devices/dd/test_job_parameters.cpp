@@ -37,14 +37,12 @@ TEST(JobParameters, SetAndQueryBasics) {
                                   qdmi_test::QASM3_BELL_SAMPLING),
             QDMI_SUCCESS);
 
-  // Shots
   constexpr size_t shots = 256;
   ASSERT_EQ(
       MQT_DDSIM_QDMI_device_job_set_parameter(
           j.job, QDMI_DEVICE_JOB_PARAMETER_SHOTSNUM, sizeof(size_t), &shots),
       QDMI_SUCCESS);
 
-  // Query properties reflect parameters
   QDMI_Program_Format fmtOut{};
   size_t size = 0;
   ASSERT_EQ(MQT_DDSIM_QDMI_device_job_query_property(

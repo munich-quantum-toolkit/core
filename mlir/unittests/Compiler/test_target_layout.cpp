@@ -2031,7 +2031,6 @@ TEST_F(CompilerPipelineTest, TargetSynthesisRecordsInitialLayout) {
   EXPECT_EQ(layout->inputCount, 1);
 }
 
-// Test: target compilation decomposes, maps, synthesizes, and verifies.
 TEST_F(CompilerPipelineTest, QCOProgramCompilesForTarget) {
   auto qc = QCProgram::fromOpenQASMString(qasm::multipleControlledX);
   MQT_ASSERT_SUCCESS(qc);
@@ -2734,7 +2733,6 @@ TEST_F(CompilerPipelineTest, IndexedPlacementRetainsTargetAndPayloadChecks) {
   }
 }
 
-// Test: target passes use the canonical environment in textual form.
 TEST_F(CompilerPipelineTest, TargetPassesRunFromTextualPipeline) {
   constexpr llvm::StringLiteral source = R"(OPENQASM 3.0;
 include "stdgates.inc";

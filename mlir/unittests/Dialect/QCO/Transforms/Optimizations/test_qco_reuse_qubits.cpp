@@ -59,7 +59,6 @@ protected:
   QCOQubitReuseTest() : programBuilder(&context), referenceBuilder(&context) {}
 
   void SetUp() override {
-    // Register all necessary dialects
     DialectRegistry registry;
     registry.insert<QCODialect, arith::ArithDialect, cf::ControlFlowDialect,
                     func::FuncDialect>();
@@ -67,12 +66,6 @@ protected:
     context.loadAllAvailableDialects();
   }
 
-  /// Adds the qubit reuse pass(es) to the current context and
-  /// runs it.
-  ///
-  /// @param module The module to run the pass on.
-  /// @param liftMeasurements Whether to lift measurements before applying qubit
-  /// reuse.
   static LogicalResult runQubitReusePass(ModuleOp module,
                                          bool liftMeasurements = false) {
     PassManager pm(module.getContext());
@@ -590,8 +583,6 @@ TEST_F(QCOQubitReuseTest, skipReuseAcrossBlocks) {
   EXPECT_EQ(resetCount, 0);
 }
 
-// Test that partial qubit reuse is applied correctly in a context with
-// three qubits.
 TEST_F(QCOQubitReuseTest, reuseOneOfThreeQubits) {
   auto q0 = programBuilder.allocQubit();
   auto q1 = programBuilder.allocQubit();
@@ -644,8 +635,6 @@ TEST_F(QCOQubitReuseTest, reuseOneOfThreeQubits) {
       areModulesEquivalentWithPermutations(module.get(), reference.get()));
 }
 
-// Test that qubit reuse is applied correctly in a context with three
-// qubits that can all be reused.
 TEST_F(QCOQubitReuseTest, reuseAllThreeQubits) {
   auto q0 = programBuilder.allocQubit();
   auto q1 = programBuilder.allocQubit();
@@ -747,7 +736,6 @@ TEST_F(QCOQubitReuseTest, reuseIfPathExists) {
 // Test qubit reuse with measurement lifting and control replacement.
 // ==========================================================================
 
-// Test that qubit reuse can be applied after measurement lifting.
 TEST_F(QCOQubitReuseTest, singleReuseWithLift) {
   auto q0 = programBuilder.allocQubit();
   auto q1 = programBuilder.allocQubit();
@@ -789,8 +777,6 @@ TEST_F(QCOQubitReuseTest, singleReuseWithLift) {
       areModulesEquivalentWithPermutations(module.get(), reference.get()));
 }
 
-// Test that qubit reuse can be applied after lifting measurements and
-// replacing controls.
 TEST_F(QCOQubitReuseTest, singleReuseWithControlLift) {
   auto q0 = programBuilder.allocQubit();
   auto q1 = programBuilder.allocQubit();
