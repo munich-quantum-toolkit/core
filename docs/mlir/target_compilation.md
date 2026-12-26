@@ -374,6 +374,11 @@ only basis permutations. Gates such as `x` and `cx` can change the measured bits
 and cannot be discarded on that basis alone. A basis change such as `h` can make
 a phase observable and stops this simplification.
 
+A Z rotation on a fresh qubit or immediately after reset or measurement changes
+only the phase of a computational basis state. MQT Core can omit it even when
+the measurement outcome is unknown. For example, a single equatorial pulse can
+prepare the plus state from zero before a branch.
+
 If you plan to remove the final measurements and reuse the circuit coherently,
 set `CompilationOptions(preserve_unitary=True)` in Python,
 `CompilationOptions::preserveUnitary` in C++, or `--preserve-unitary` on the
