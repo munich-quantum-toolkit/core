@@ -699,7 +699,7 @@ TEST_F(QCToQIRAdaptiveNativeTest, LowersUnreturnedClassicalControlRegister) {
   auto q = builder.allocQubit();
   auto c = builder.allocClassicalBitRegister(1);
   builder.measure(q, c, 0);
-  builder.scfIf(c, 0, [&] { builder.x(q); });
+  builder.scfIf(builder.loadClassicalBit(c, 0), [&] { builder.x(q); });
   auto module = builder.finalize();
   ASSERT_TRUE(module);
   ASSERT_TRUE(succeeded(verify(*module)));
@@ -719,7 +719,7 @@ TEST_F(QCToQIRAdaptiveNativeTest,
   qc::QCProgramBuilder builder(&context);
   auto q = builder.allocQubit();
   auto c = builder.allocClassicalBitRegister(1);
-  builder.scfIf(c, 0, [&] { builder.x(q); });
+  builder.scfIf(builder.loadClassicalBit(c, 0), [&] { builder.x(q); });
   auto module = builder.finalize();
   ASSERT_TRUE(module);
   ASSERT_TRUE(succeeded(verify(*module)));

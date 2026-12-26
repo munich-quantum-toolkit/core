@@ -166,11 +166,3 @@ FailureOr<unsigned> mlir::qco::traceQubitArgument(Block& block, Value value) {
     value = iterator.value();
   }
 }
-
-FailureOr<unsigned> mlir::qco::traceQubitArgument(func::FuncOp function,
-                                                  Value value) {
-  if (function.isDeclaration()) {
-    return failure();
-  }
-  return traceQubitArgument(function.getBody().front(), value);
-}

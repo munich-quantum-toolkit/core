@@ -386,7 +386,7 @@ static SmallVector<Value> ifWithMeasurement(qc::QCProgramBuilder& b) {
   b.h(q[0]);
   b.measure(q[0], c, 0);
   b.scfIf(
-      c, 0, [&] { b.measure(q[0], measurement, 0); },
+      b.loadClassicalBit(c, 0), [&] { b.measure(q[0], measurement, 0); },
       [&] { b.measure(q[0], measurement, 0); });
   return {c, measurement};
 }
