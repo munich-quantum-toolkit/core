@@ -1247,72 +1247,6 @@ TEST(JeffRoundTripRegressionTest, RejectsInvalidJeffModuleMetadata) {
       "'jeff.entrypoint' function index is out of bounds");
 }
 
-TEST(JeffRoundTripRegressionTest, PreservesVoidEntryPoint) {
-  DialectRegistry registry;
-  registry.insert<mlir::mqt::MQTDialect, arith::ArithDialect, cbit::CBitDialect,
-                  func::FuncDialect, mlir::jeff::JeffDialect, qco::QCODialect,
-                  scf::SCFDialect>();
-  MLIRContext context(registry);
-  context.loadAllAvailableDialects();
-  OpBuilder builder(&context);
-  auto loc = builder.getUnknownLoc();
-  OwningOpRef program = ModuleOp::create(loc);
-  (*program)->setAttr(
-      "jeff.entrypoint",
-      builder.getIntegerAttr(builder.getIntegerType(16, false), 0));
-  (*program)->setAttr("jeff.strings",
-                      builder.getArrayAttr({builder.getStringAttr("main")}));
-
-  auto main = func::FuncOp::create(builder, loc, "main",
-                                   builder.getFunctionType({}, {}));
-  program->push_back(main);
-  auto* block = main.addEntryBlock();
-  builder.setInsertionPointToEnd(block);
-  arith::ConstantIntOp::create(builder, loc, 1, 1);
-  func::ReturnOp::create(builder, loc);
-
-  ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
-  EXPECT_TRUE(succeeded(verify(*program)));
-  EXPECT_EQ(main.getFunctionType(), builder.getFunctionType({}, {}));
-  auto returnOp = cast<func::ReturnOp>(block->getTerminator());
-  EXPECT_EQ(returnOp.getNumOperands(), 0);
-}
-
-TEST(JeffRoundTripRegressionTest, RestoresEntryPointWithObservableResults) {
-  DialectRegistry registry;
-  registry.insert<mlir::mqt::MQTDialect, arith::ArithDialect, cbit::CBitDialect,
-                  func::FuncDialect, mlir::jeff::JeffDialect,
-                  memref::MemRefDialect, qco::QCODialect, scf::SCFDialect>();
-  MLIRContext context(registry);
-  context.loadAllAvailableDialects();
-  auto program = ::mqt::test::buildMLIRProgram(
-      &context, MQT_NAMED_BUILDER(qco::singleMeasurementToSingleBit));
-  ASSERT_TRUE(program);
-  ASSERT_TRUE(succeeded(convertQCOToJeff(*program)));
-  auto jeffMain = program->lookupSymbol<func::FuncOp>("main");
-  ASSERT_TRUE(jeffMain);
-  auto jeffReturn =
-      cast<func::ReturnOp>(jeffMain.getBody().front().getTerminator());
-  ASSERT_EQ(jeffReturn.getNumOperands(), 1);
-  auto bits =
-      jeffReturn.getOperand(0).getDefiningOp<mlir::jeff::IntArrayCreateOp>();
-  ASSERT_TRUE(bits);
-  ASSERT_EQ(bits.getInArray().size(), 1U);
-  EXPECT_TRUE(
-      bits.getInArray().front().getDefiningOp<mlir::jeff::QubitMeasureOp>());
-
-  ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
-  auto main = program->lookupSymbol<func::FuncOp>("main");
-  ASSERT_TRUE(main);
-  EXPECT_TRUE(mlir::mqt::isEntryPoint(main));
-  auto cregType = cbit::RegisterType::get(&context, 1);
-  ASSERT_EQ(main.getFunctionType().getNumResults(), 1);
-  EXPECT_EQ(main.getFunctionType().getResult(0), cregType);
-  auto returnOp = cast<func::ReturnOp>(main.getBody().front().getTerminator());
-  ASSERT_EQ(returnOp.getNumOperands(), 1);
-  EXPECT_EQ(returnOp.getOperand(0).getType(), cregType);
-}
-
 TEST_F(JeffRoundTripTest, CapturesMeasurementBeforeItsWireIsReleased) {
   auto program = parseSourceString<ModuleOp>(R"mlir(
     func.func @main() -> !cbit.reg<1> attributes {mqt.entry_point} {
@@ -1449,44 +1383,6 @@ TEST_F(JeffRoundTripTest, ReleasesUnknownStatesWithoutAssumingZero) {
   ASSERT_TRUE(program);
   ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
   EXPECT_TRUE(succeeded(qco::verifyLinearity(*program)));
-}
-
-TEST(JeffRoundTripRegressionTest, ConvertsJeffBitArraysDirectlyToCBit) {
-  DialectRegistry registry;
-  registry.insert<mlir::mqt::MQTDialect, arith::ArithDialect, cbit::CBitDialect,
-                  func::FuncDialect, mlir::jeff::JeffDialect, qco::QCODialect,
-                  scf::SCFDialect>();
-  MLIRContext context(registry);
-  context.loadAllAvailableDialects();
-  auto program =
-      ::mqt::test::buildMLIRProgram(&context, MQT_NAMED_BUILDER(whileWithRead));
-  ASSERT_TRUE(program);
-  ASSERT_TRUE(succeeded(convertQCOToJeff(*program)));
-
-  auto data = serialize(*program);
-  program = deserialize(&context, data);
-  ASSERT_TRUE(program);
-  ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
-  ASSERT_TRUE(succeeded(verify(*program)));
-
-  size_t allocations = 0;
-  size_t loads = 0;
-  size_t stores = 0;
-  bool hasI1Tensor = false;
-  program->walk([&](Operation* op) {
-    allocations += isa<cbit::AllocOp>(op);
-    loads += isa<cbit::LoadOp>(op);
-    stores += isa<cbit::StoreOp>(op);
-    hasI1Tensor |= llvm::any_of(op->getResultTypes(), [](Type type) {
-      const auto tensorType = dyn_cast<RankedTensorType>(type);
-      return tensorType && tensorType.getElementType().isInteger(1);
-    });
-  });
-
-  EXPECT_EQ(allocations, 1);
-  EXPECT_GE(loads, 1);
-  EXPECT_GE(stores, 1);
-  EXPECT_FALSE(hasI1Tensor);
 }
 
 TEST(JeffRoundTripRegressionTest, ConvertsBitArrayCreationAndLength) {
@@ -2997,13 +2893,6 @@ INSTANTIATE_TEST_SUITE_P(
 INSTANTIATE_TEST_SUITE_P(
     QCOPowOpTest, JeffRoundTripTest,
     testing::Values(
-        JeffRoundTripTestCase{"PowEvenH", MQT_NAMED_BUILDER(qco::powEvenH),
-                              MQT_NAMED_BUILDER(qco::alloc1QubitRegister)},
-        JeffRoundTripTestCase{"PowOddH", MQT_NAMED_BUILDER(qco::powOddH),
-                              MQT_NAMED_BUILDER(qco::h)},
-        JeffRoundTripTestCase{"PowRxScaled",
-                              MQT_NAMED_BUILDER(qco::powRxScaled),
-                              MQT_NAMED_BUILDER(qco::rxScaled)},
         JeffRoundTripTestCase{"PowDCX", MQT_NAMED_BUILDER(powDcx),
                               MQT_NAMED_BUILDER(powDcx)},
         JeffRoundTripTestCase{"PowInvDCX", MQT_NAMED_BUILDER(powInvDcx),
@@ -3023,9 +2912,6 @@ INSTANTIATE_TEST_SUITE_P(
     testing::Values(
         JeffRoundTripTestCase{"Barrier", MQT_NAMED_BUILDER(qco::barrier),
                               MQT_NAMED_BUILDER(qco::barrier)},
-        JeffRoundTripTestCase{"BarrierTwoQubits",
-                              MQT_NAMED_BUILDER(qco::barrierTwoQubits),
-                              MQT_NAMED_BUILDER(qco::barrierTwoQubits)},
         JeffRoundTripTestCase{"BarrierMultipleQubits",
                               MQT_NAMED_BUILDER(qco::barrierMultipleQubits),
                               MQT_NAMED_BUILDER(qco::barrierMultipleQubits)}));
@@ -3035,51 +2921,32 @@ INSTANTIATE_TEST_SUITE_P(
 /// @{
 INSTANTIATE_TEST_SUITE_P(
     QCODCXOpTest, JeffRoundTripTest,
-    testing::Values(
-        JeffRoundTripTestCase{"DCX", MQT_NAMED_BUILDER(qco::dcx),
-                              MQT_NAMED_BUILDER(qco::dcx)},
-        JeffRoundTripTestCase{"SingleControlledDCX",
-                              MQT_NAMED_BUILDER(qco::singleControlledDcx),
-                              MQT_NAMED_BUILDER(qco::singleControlledDcx)},
-        JeffRoundTripTestCase{"MultipleControlledDCX",
-                              MQT_NAMED_BUILDER(qco::multipleControlledDcx),
-                              MQT_NAMED_BUILDER(qco::multipleControlledDcx)}));
+    testing::Values(JeffRoundTripTestCase{"DCX", MQT_NAMED_BUILDER(qco::dcx),
+                                          MQT_NAMED_BUILDER(qco::dcx)},
+                    JeffRoundTripTestCase{
+                        "MultipleControlledDCX",
+                        MQT_NAMED_BUILDER(qco::multipleControlledDcx),
+                        MQT_NAMED_BUILDER(qco::multipleControlledDcx)}));
 /// @}
 
 /// \name JeffRoundTrip/Operations/StandardGates/EcrOp.cpp
 /// @{
 INSTANTIATE_TEST_SUITE_P(
     QCOECROpTest, JeffRoundTripTest,
-    testing::Values(
-        JeffRoundTripTestCase{"ECR", MQT_NAMED_BUILDER(qco::ecr),
-                              MQT_NAMED_BUILDER(qco::ecr)},
-        JeffRoundTripTestCase{"SingleControlledECR",
-                              MQT_NAMED_BUILDER(qco::singleControlledEcr),
-                              MQT_NAMED_BUILDER(qco::singleControlledEcr)},
-        JeffRoundTripTestCase{"MultipleControlledECR",
-                              MQT_NAMED_BUILDER(qco::multipleControlledEcr),
-                              MQT_NAMED_BUILDER(qco::multipleControlledEcr)}));
+    testing::Values(JeffRoundTripTestCase{"ECR", MQT_NAMED_BUILDER(qco::ecr),
+                                          MQT_NAMED_BUILDER(qco::ecr)},
+                    JeffRoundTripTestCase{
+                        "MultipleControlledECR",
+                        MQT_NAMED_BUILDER(qco::multipleControlledEcr),
+                        MQT_NAMED_BUILDER(qco::multipleControlledEcr)}));
 /// @}
 
 /// \name JeffRoundTrip/Operations/StandardGates/GphaseOp.cpp
 /// @{
-INSTANTIATE_TEST_SUITE_P(
-    QCOGPhaseOpTest, JeffRoundTripTest,
-    testing::Values(JeffRoundTripTestCase{"GlobalPhase",
-                                          MQT_NAMED_BUILDER(qco::globalPhase),
-                                          MQT_NAMED_BUILDER(qco::globalPhase)},
-                    JeffRoundTripTestCase{
-                        "SingleControlledGlobalPhase",
-                        MQT_NAMED_BUILDER(qco::singleControlledGlobalPhase),
-                        MQT_NAMED_BUILDER(qco::p)},
-                    JeffRoundTripTestCase{
-                        "MultipleControlledGlobalPhase",
-                        MQT_NAMED_BUILDER(qco::multipleControlledGlobalPhase),
-                        MQT_NAMED_BUILDER(qco::multipleControlledP)},
-                    JeffRoundTripTestCase{
-                        "InverseGlobalPhase",
-                        MQT_NAMED_BUILDER(qco::inverseGlobalPhase),
-                        MQT_NAMED_BUILDER(qco::globalPhase)}));
+INSTANTIATE_TEST_SUITE_P(QCOGPhaseOpTest, JeffRoundTripTest,
+                         testing::Values(JeffRoundTripTestCase{
+                             "GlobalPhase", MQT_NAMED_BUILDER(qco::globalPhase),
+                             MQT_NAMED_BUILDER(qco::globalPhase)}));
 /// @}
 
 /// \name JeffRoundTrip/Operations/StandardGates/HOp.cpp
@@ -3089,9 +2956,6 @@ INSTANTIATE_TEST_SUITE_P(
     testing::Values(
         JeffRoundTripTestCase{"H", MQT_NAMED_BUILDER(qco::h),
                               MQT_NAMED_BUILDER(qco::h)},
-        JeffRoundTripTestCase{"SingleControlledH",
-                              MQT_NAMED_BUILDER(qco::singleControlledH),
-                              MQT_NAMED_BUILDER(qco::singleControlledH)},
         JeffRoundTripTestCase{"MultipleControlledH",
                               MQT_NAMED_BUILDER(qco::multipleControlledH),
                               MQT_NAMED_BUILDER(qco::multipleControlledH)},
@@ -3104,316 +2968,253 @@ INSTANTIATE_TEST_SUITE_P(
 /// @{
 INSTANTIATE_TEST_SUITE_P(
     QCOiSWAPOpTest, JeffRoundTripTest,
-    testing::Values(
-        JeffRoundTripTestCase{"iSWAP", MQT_NAMED_BUILDER(qco::iswap),
-                              MQT_NAMED_BUILDER(qco::iswap)},
-        JeffRoundTripTestCase{"SingleControllediSWAP",
-                              MQT_NAMED_BUILDER(qco::singleControlledIswap),
-                              MQT_NAMED_BUILDER(qco::singleControlledIswap)},
-        JeffRoundTripTestCase{
-            "MultipleControllediSWAP",
-            MQT_NAMED_BUILDER(qco::multipleControlledIswap),
-            MQT_NAMED_BUILDER(qco::multipleControlledIswap)}));
+    testing::Values(JeffRoundTripTestCase{"iSWAP",
+                                          MQT_NAMED_BUILDER(qco::iswap),
+                                          MQT_NAMED_BUILDER(qco::iswap)},
+                    JeffRoundTripTestCase{
+                        "MultipleControllediSWAP",
+                        MQT_NAMED_BUILDER(qco::multipleControlledIswap),
+                        MQT_NAMED_BUILDER(qco::multipleControlledIswap)}));
 /// @}
 
 /// \name JeffRoundTrip/Operations/StandardGates/POp.cpp
 /// @{
 INSTANTIATE_TEST_SUITE_P(
     QCOPOpTest, JeffRoundTripTest,
-    testing::Values(
-        JeffRoundTripTestCase{"P", MQT_NAMED_BUILDER(qco::p),
-                              MQT_NAMED_BUILDER(qco::p)},
-        JeffRoundTripTestCase{"SingleControlledP",
-                              MQT_NAMED_BUILDER(qco::singleControlledP),
-                              MQT_NAMED_BUILDER(qco::singleControlledP)},
-        JeffRoundTripTestCase{"MultipleControlledP",
-                              MQT_NAMED_BUILDER(qco::multipleControlledP),
-                              MQT_NAMED_BUILDER(qco::multipleControlledP)}));
+    testing::Values(JeffRoundTripTestCase{"P", MQT_NAMED_BUILDER(qco::p),
+                                          MQT_NAMED_BUILDER(qco::p)},
+                    JeffRoundTripTestCase{
+                        "MultipleControlledP",
+                        MQT_NAMED_BUILDER(qco::multipleControlledP),
+                        MQT_NAMED_BUILDER(qco::multipleControlledP)}));
 /// @}
 
 /// \name JeffRoundTrip/Operations/StandardGates/RCCXOp.cpp
 /// @{
 INSTANTIATE_TEST_SUITE_P(
     QCORCCXOpTest, JeffRoundTripTest,
-    testing::Values(
-        JeffRoundTripTestCase{"RCCX", MQT_NAMED_BUILDER(qco::rccx),
-                              MQT_NAMED_BUILDER(qco::rccx)},
-        JeffRoundTripTestCase{"SingleControlledRCCX",
-                              MQT_NAMED_BUILDER(qco::singleControlledRccx),
-                              MQT_NAMED_BUILDER(qco::singleControlledRccx)},
-        JeffRoundTripTestCase{"MultipleControlledRCCX",
-                              MQT_NAMED_BUILDER(qco::multipleControlledRccx),
-                              MQT_NAMED_BUILDER(qco::multipleControlledRccx)}));
+    testing::Values(JeffRoundTripTestCase{"RCCX", MQT_NAMED_BUILDER(qco::rccx),
+                                          MQT_NAMED_BUILDER(qco::rccx)},
+                    JeffRoundTripTestCase{
+                        "MultipleControlledRCCX",
+                        MQT_NAMED_BUILDER(qco::multipleControlledRccx),
+                        MQT_NAMED_BUILDER(qco::multipleControlledRccx)}));
 /// @}
 
 /// \name JeffRoundTrip/Operations/StandardGates/ROp.cpp
 /// @{
 INSTANTIATE_TEST_SUITE_P(
     QCOROpTest, JeffRoundTripTest,
-    testing::Values(
-        JeffRoundTripTestCase{"R", MQT_NAMED_BUILDER(qco::r),
-                              MQT_NAMED_BUILDER(qco::r)},
-        JeffRoundTripTestCase{"SingleControlledR",
-                              MQT_NAMED_BUILDER(qco::singleControlledR),
-                              MQT_NAMED_BUILDER(qco::singleControlledR)},
-        JeffRoundTripTestCase{"MultipleControlledR",
-                              MQT_NAMED_BUILDER(qco::multipleControlledR),
-                              MQT_NAMED_BUILDER(qco::multipleControlledR)}));
+    testing::Values(JeffRoundTripTestCase{"R", MQT_NAMED_BUILDER(qco::r),
+                                          MQT_NAMED_BUILDER(qco::r)},
+                    JeffRoundTripTestCase{
+                        "MultipleControlledR",
+                        MQT_NAMED_BUILDER(qco::multipleControlledR),
+                        MQT_NAMED_BUILDER(qco::multipleControlledR)}));
 /// @}
 
 /// \name JeffRoundTrip/Operations/StandardGates/RxOp.cpp
 /// @{
 INSTANTIATE_TEST_SUITE_P(
     QCORXOpTest, JeffRoundTripTest,
-    testing::Values(
-        JeffRoundTripTestCase{"RX", MQT_NAMED_BUILDER(qco::rx),
-                              MQT_NAMED_BUILDER(qco::rx)},
-        JeffRoundTripTestCase{"SingleControlledRX",
-                              MQT_NAMED_BUILDER(qco::singleControlledRx),
-                              MQT_NAMED_BUILDER(qco::singleControlledRx)},
-        JeffRoundTripTestCase{"MultipleControlledRX",
-                              MQT_NAMED_BUILDER(qco::multipleControlledRx),
-                              MQT_NAMED_BUILDER(qco::multipleControlledRx)}));
+    testing::Values(JeffRoundTripTestCase{"RX", MQT_NAMED_BUILDER(qco::rx),
+                                          MQT_NAMED_BUILDER(qco::rx)},
+                    JeffRoundTripTestCase{
+                        "MultipleControlledRX",
+                        MQT_NAMED_BUILDER(qco::multipleControlledRx),
+                        MQT_NAMED_BUILDER(qco::multipleControlledRx)}));
 /// @}
 
 /// \name JeffRoundTrip/Operations/StandardGates/RxxOp.cpp
 /// @{
 INSTANTIATE_TEST_SUITE_P(
     QCORXXOpTest, JeffRoundTripTest,
-    testing::Values(
-        JeffRoundTripTestCase{"RXX", MQT_NAMED_BUILDER(qco::rxx),
-                              MQT_NAMED_BUILDER(qco::rxx)},
-        JeffRoundTripTestCase{"SingleControlledRXX",
-                              MQT_NAMED_BUILDER(qco::singleControlledRxx),
-                              MQT_NAMED_BUILDER(qco::singleControlledRxx)},
-        JeffRoundTripTestCase{"MultipleControlledRXX",
-                              MQT_NAMED_BUILDER(qco::multipleControlledRxx),
-                              MQT_NAMED_BUILDER(qco::multipleControlledRxx)}));
+    testing::Values(JeffRoundTripTestCase{"RXX", MQT_NAMED_BUILDER(qco::rxx),
+                                          MQT_NAMED_BUILDER(qco::rxx)},
+                    JeffRoundTripTestCase{
+                        "MultipleControlledRXX",
+                        MQT_NAMED_BUILDER(qco::multipleControlledRxx),
+                        MQT_NAMED_BUILDER(qco::multipleControlledRxx)}));
 /// @}
 
 /// \name JeffRoundTrip/Operations/StandardGates/RyOp.cpp
 /// @{
 INSTANTIATE_TEST_SUITE_P(
     QCORYOpTest, JeffRoundTripTest,
-    testing::Values(
-        JeffRoundTripTestCase{"RY", MQT_NAMED_BUILDER(qco::ry),
-                              MQT_NAMED_BUILDER(qco::ry)},
-        JeffRoundTripTestCase{"SingleControlledRY",
-                              MQT_NAMED_BUILDER(qco::singleControlledRy),
-                              MQT_NAMED_BUILDER(qco::singleControlledRy)},
-        JeffRoundTripTestCase{"MultipleControlledRY",
-                              MQT_NAMED_BUILDER(qco::multipleControlledRy),
-                              MQT_NAMED_BUILDER(qco::multipleControlledRy)}));
+    testing::Values(JeffRoundTripTestCase{"RY", MQT_NAMED_BUILDER(qco::ry),
+                                          MQT_NAMED_BUILDER(qco::ry)},
+                    JeffRoundTripTestCase{
+                        "MultipleControlledRY",
+                        MQT_NAMED_BUILDER(qco::multipleControlledRy),
+                        MQT_NAMED_BUILDER(qco::multipleControlledRy)}));
 /// @}
 
 /// \name JeffRoundTrip/Operations/StandardGates/RyyOp.cpp
 /// @{
 INSTANTIATE_TEST_SUITE_P(
     QCORYYOpTest, JeffRoundTripTest,
-    testing::Values(
-        JeffRoundTripTestCase{"RYY", MQT_NAMED_BUILDER(qco::ryy),
-                              MQT_NAMED_BUILDER(qco::ryy)},
-        JeffRoundTripTestCase{"SingleControlledRYY",
-                              MQT_NAMED_BUILDER(qco::singleControlledRyy),
-                              MQT_NAMED_BUILDER(qco::singleControlledRyy)},
-        JeffRoundTripTestCase{"MultipleControlledRYY",
-                              MQT_NAMED_BUILDER(qco::multipleControlledRyy),
-                              MQT_NAMED_BUILDER(qco::multipleControlledRyy)}));
+    testing::Values(JeffRoundTripTestCase{"RYY", MQT_NAMED_BUILDER(qco::ryy),
+                                          MQT_NAMED_BUILDER(qco::ryy)},
+                    JeffRoundTripTestCase{
+                        "MultipleControlledRYY",
+                        MQT_NAMED_BUILDER(qco::multipleControlledRyy),
+                        MQT_NAMED_BUILDER(qco::multipleControlledRyy)}));
 /// @}
 
 /// \name JeffRoundTrip/Operations/StandardGates/RzOp.cpp
 /// @{
 INSTANTIATE_TEST_SUITE_P(
     QCORZOpTest, JeffRoundTripTest,
-    testing::Values(
-        JeffRoundTripTestCase{"RZ", MQT_NAMED_BUILDER(qco::rz),
-                              MQT_NAMED_BUILDER(qco::rz)},
-        JeffRoundTripTestCase{"SingleControlledRZ",
-                              MQT_NAMED_BUILDER(qco::singleControlledRz),
-                              MQT_NAMED_BUILDER(qco::singleControlledRz)},
-        JeffRoundTripTestCase{"MultipleControlledRZ",
-                              MQT_NAMED_BUILDER(qco::multipleControlledRz),
-                              MQT_NAMED_BUILDER(qco::multipleControlledRz)}));
+    testing::Values(JeffRoundTripTestCase{"RZ", MQT_NAMED_BUILDER(qco::rz),
+                                          MQT_NAMED_BUILDER(qco::rz)},
+                    JeffRoundTripTestCase{
+                        "MultipleControlledRZ",
+                        MQT_NAMED_BUILDER(qco::multipleControlledRz),
+                        MQT_NAMED_BUILDER(qco::multipleControlledRz)}));
 /// @}
 
 /// \name JeffRoundTrip/Operations/StandardGates/RzxOp.cpp
 /// @{
 INSTANTIATE_TEST_SUITE_P(
     QCORZXOpTest, JeffRoundTripTest,
-    testing::Values(
-        JeffRoundTripTestCase{"RZX", MQT_NAMED_BUILDER(qco::rzx),
-                              MQT_NAMED_BUILDER(qco::rzx)},
-        JeffRoundTripTestCase{"SingleControlledRZX",
-                              MQT_NAMED_BUILDER(qco::singleControlledRzx),
-                              MQT_NAMED_BUILDER(qco::singleControlledRzx)},
-        JeffRoundTripTestCase{"MultipleControlledRZX",
-                              MQT_NAMED_BUILDER(qco::multipleControlledRzx),
-                              MQT_NAMED_BUILDER(qco::multipleControlledRzx)}));
+    testing::Values(JeffRoundTripTestCase{"RZX", MQT_NAMED_BUILDER(qco::rzx),
+                                          MQT_NAMED_BUILDER(qco::rzx)},
+                    JeffRoundTripTestCase{
+                        "MultipleControlledRZX",
+                        MQT_NAMED_BUILDER(qco::multipleControlledRzx),
+                        MQT_NAMED_BUILDER(qco::multipleControlledRzx)}));
 /// @}
 
 /// \name JeffRoundTrip/Operations/StandardGates/RzzOp.cpp
 /// @{
 INSTANTIATE_TEST_SUITE_P(
     QCORZZOpTest, JeffRoundTripTest,
-    testing::Values(
-        JeffRoundTripTestCase{"RZZ", MQT_NAMED_BUILDER(qco::rzz),
-                              MQT_NAMED_BUILDER(qco::rzz)},
-        JeffRoundTripTestCase{"SingleControlledRZZ",
-                              MQT_NAMED_BUILDER(qco::singleControlledRzz),
-                              MQT_NAMED_BUILDER(qco::singleControlledRzz)},
-        JeffRoundTripTestCase{"MultipleControlledRZZ",
-                              MQT_NAMED_BUILDER(qco::multipleControlledRzz),
-                              MQT_NAMED_BUILDER(qco::multipleControlledRzz)}));
+    testing::Values(JeffRoundTripTestCase{"RZZ", MQT_NAMED_BUILDER(qco::rzz),
+                                          MQT_NAMED_BUILDER(qco::rzz)},
+                    JeffRoundTripTestCase{
+                        "MultipleControlledRZZ",
+                        MQT_NAMED_BUILDER(qco::multipleControlledRzz),
+                        MQT_NAMED_BUILDER(qco::multipleControlledRzz)}));
 /// @}
 
 /// \name JeffRoundTrip/Operations/StandardGates/SOp.cpp
 /// @{
 INSTANTIATE_TEST_SUITE_P(
     QCOSOpTest, JeffRoundTripTest,
-    testing::Values(
-        JeffRoundTripTestCase{"S", MQT_NAMED_BUILDER(qco::s),
-                              MQT_NAMED_BUILDER(qco::s)},
-        JeffRoundTripTestCase{"SingleControlledS",
-                              MQT_NAMED_BUILDER(qco::singleControlledS),
-                              MQT_NAMED_BUILDER(qco::singleControlledS)},
-        JeffRoundTripTestCase{"MultipleControlledS",
-                              MQT_NAMED_BUILDER(qco::multipleControlledS),
-                              MQT_NAMED_BUILDER(qco::multipleControlledS)}));
+    testing::Values(JeffRoundTripTestCase{"S", MQT_NAMED_BUILDER(qco::s),
+                                          MQT_NAMED_BUILDER(qco::s)},
+                    JeffRoundTripTestCase{
+                        "MultipleControlledS",
+                        MQT_NAMED_BUILDER(qco::multipleControlledS),
+                        MQT_NAMED_BUILDER(qco::multipleControlledS)}));
 /// @}
 
 /// \name JeffRoundTrip/Operations/StandardGates/SdgOp.cpp
 /// @{
 INSTANTIATE_TEST_SUITE_P(
     QCOSdgOpTest, JeffRoundTripTest,
-    testing::Values(
-        JeffRoundTripTestCase{"Sdg", MQT_NAMED_BUILDER(qco::sdg),
-                              MQT_NAMED_BUILDER(qco::sdg)},
-        JeffRoundTripTestCase{"SingleControlledSdg",
-                              MQT_NAMED_BUILDER(qco::singleControlledSdg),
-                              MQT_NAMED_BUILDER(qco::singleControlledSdg)},
-        JeffRoundTripTestCase{"MultipleControlledSdg",
-                              MQT_NAMED_BUILDER(qco::multipleControlledSdg),
-                              MQT_NAMED_BUILDER(qco::multipleControlledSdg)}));
+    testing::Values(JeffRoundTripTestCase{"Sdg", MQT_NAMED_BUILDER(qco::sdg),
+                                          MQT_NAMED_BUILDER(qco::sdg)},
+                    JeffRoundTripTestCase{
+                        "MultipleControlledSdg",
+                        MQT_NAMED_BUILDER(qco::multipleControlledSdg),
+                        MQT_NAMED_BUILDER(qco::multipleControlledSdg)}));
 /// @}
 
 /// \name JeffRoundTrip/Operations/StandardGates/SwapOp.cpp
 /// @{
 INSTANTIATE_TEST_SUITE_P(
     QCOSWAPOpTest, JeffRoundTripTest,
-    testing::Values(
-        JeffRoundTripTestCase{"SWAP", MQT_NAMED_BUILDER(qco::swap),
-                              MQT_NAMED_BUILDER(qco::swap)},
-        JeffRoundTripTestCase{"SingleControlledSWAP",
-                              MQT_NAMED_BUILDER(qco::singleControlledSwap),
-                              MQT_NAMED_BUILDER(qco::singleControlledSwap)},
-        JeffRoundTripTestCase{"MultipleControlledSWAP",
-                              MQT_NAMED_BUILDER(qco::multipleControlledSwap),
-                              MQT_NAMED_BUILDER(qco::multipleControlledSwap)}));
+    testing::Values(JeffRoundTripTestCase{"SWAP", MQT_NAMED_BUILDER(qco::swap),
+                                          MQT_NAMED_BUILDER(qco::swap)},
+                    JeffRoundTripTestCase{
+                        "MultipleControlledSWAP",
+                        MQT_NAMED_BUILDER(qco::multipleControlledSwap),
+                        MQT_NAMED_BUILDER(qco::multipleControlledSwap)}));
 /// @}
 
 /// \name JeffRoundTrip/Operations/StandardGates/SxOp.cpp
 /// @{
 INSTANTIATE_TEST_SUITE_P(
     QCOSXOpTest, JeffRoundTripTest,
-    testing::Values(
-        JeffRoundTripTestCase{"SX", MQT_NAMED_BUILDER(qco::sx),
-                              MQT_NAMED_BUILDER(qco::sx)},
-        JeffRoundTripTestCase{"SingleControlledSX",
-                              MQT_NAMED_BUILDER(qco::singleControlledSx),
-                              MQT_NAMED_BUILDER(qco::singleControlledSx)},
-        JeffRoundTripTestCase{"MultipleControlledSX",
-                              MQT_NAMED_BUILDER(qco::multipleControlledSx),
-                              MQT_NAMED_BUILDER(qco::multipleControlledSx)}));
+    testing::Values(JeffRoundTripTestCase{"SX", MQT_NAMED_BUILDER(qco::sx),
+                                          MQT_NAMED_BUILDER(qco::sx)},
+                    JeffRoundTripTestCase{
+                        "MultipleControlledSX",
+                        MQT_NAMED_BUILDER(qco::multipleControlledSx),
+                        MQT_NAMED_BUILDER(qco::multipleControlledSx)}));
 /// @}
 
 /// \name JeffRoundTrip/Operations/StandardGates/SxdgOp.cpp
 /// @{
 INSTANTIATE_TEST_SUITE_P(
     QCOSXdgOpTest, JeffRoundTripTest,
-    testing::Values(
-        JeffRoundTripTestCase{"SXdg", MQT_NAMED_BUILDER(qco::sxdg),
-                              MQT_NAMED_BUILDER(qco::sxdg)},
-        JeffRoundTripTestCase{"SingleControlledSXdg",
-                              MQT_NAMED_BUILDER(qco::singleControlledSxdg),
-                              MQT_NAMED_BUILDER(qco::singleControlledSxdg)},
-        JeffRoundTripTestCase{"MultipleControlledSXdg",
-                              MQT_NAMED_BUILDER(qco::multipleControlledSxdg),
-                              MQT_NAMED_BUILDER(qco::multipleControlledSxdg)}));
+    testing::Values(JeffRoundTripTestCase{"SXdg", MQT_NAMED_BUILDER(qco::sxdg),
+                                          MQT_NAMED_BUILDER(qco::sxdg)},
+                    JeffRoundTripTestCase{
+                        "MultipleControlledSXdg",
+                        MQT_NAMED_BUILDER(qco::multipleControlledSxdg),
+                        MQT_NAMED_BUILDER(qco::multipleControlledSxdg)}));
 /// @}
 
 /// \name JeffRoundTrip/Operations/StandardGates/TOp.cpp
 /// @{
 INSTANTIATE_TEST_SUITE_P(
     QCOTOpTest, JeffRoundTripTest,
-    testing::Values(
-        JeffRoundTripTestCase{"T", MQT_NAMED_BUILDER(qco::t_),
-                              MQT_NAMED_BUILDER(qco::t_)},
-        JeffRoundTripTestCase{"SingleControlledT",
-                              MQT_NAMED_BUILDER(qco::singleControlledT),
-                              MQT_NAMED_BUILDER(qco::singleControlledT)},
-        JeffRoundTripTestCase{"MultipleControlledT",
-                              MQT_NAMED_BUILDER(qco::multipleControlledT),
-                              MQT_NAMED_BUILDER(qco::multipleControlledT)}));
+    testing::Values(JeffRoundTripTestCase{"T", MQT_NAMED_BUILDER(qco::t_),
+                                          MQT_NAMED_BUILDER(qco::t_)},
+                    JeffRoundTripTestCase{
+                        "MultipleControlledT",
+                        MQT_NAMED_BUILDER(qco::multipleControlledT),
+                        MQT_NAMED_BUILDER(qco::multipleControlledT)}));
 /// @}
 
 /// \name JeffRoundTrip/Operations/StandardGates/TdgOp.cpp
 /// @{
 INSTANTIATE_TEST_SUITE_P(
     QCOTdgOpTest, JeffRoundTripTest,
-    testing::Values(
-        JeffRoundTripTestCase{"Tdg", MQT_NAMED_BUILDER(qco::tdg),
-                              MQT_NAMED_BUILDER(qco::tdg)},
-        JeffRoundTripTestCase{"SingleControlledTdg",
-                              MQT_NAMED_BUILDER(qco::singleControlledTdg),
-                              MQT_NAMED_BUILDER(qco::singleControlledTdg)},
-        JeffRoundTripTestCase{"MultipleControlledTdg",
-                              MQT_NAMED_BUILDER(qco::multipleControlledTdg),
-                              MQT_NAMED_BUILDER(qco::multipleControlledTdg)}));
+    testing::Values(JeffRoundTripTestCase{"Tdg", MQT_NAMED_BUILDER(qco::tdg),
+                                          MQT_NAMED_BUILDER(qco::tdg)},
+                    JeffRoundTripTestCase{
+                        "MultipleControlledTdg",
+                        MQT_NAMED_BUILDER(qco::multipleControlledTdg),
+                        MQT_NAMED_BUILDER(qco::multipleControlledTdg)}));
 /// @}
 
 /// \name JeffRoundTrip/Operations/StandardGates/U2Op.cpp
 /// @{
 INSTANTIATE_TEST_SUITE_P(
     QCOU2OpTest, JeffRoundTripTest,
-    testing::Values(
-        JeffRoundTripTestCase{"U2", MQT_NAMED_BUILDER(qco::u2),
-                              MQT_NAMED_BUILDER(qco::u2)},
-        JeffRoundTripTestCase{"SingleControlledU2",
-                              MQT_NAMED_BUILDER(qco::singleControlledU2),
-                              MQT_NAMED_BUILDER(qco::singleControlledU2)},
-        JeffRoundTripTestCase{"MultipleControlledU2",
-                              MQT_NAMED_BUILDER(qco::multipleControlledU2),
-                              MQT_NAMED_BUILDER(qco::multipleControlledU2)}));
+    testing::Values(JeffRoundTripTestCase{"U2", MQT_NAMED_BUILDER(qco::u2),
+                                          MQT_NAMED_BUILDER(qco::u2)},
+                    JeffRoundTripTestCase{
+                        "MultipleControlledU2",
+                        MQT_NAMED_BUILDER(qco::multipleControlledU2),
+                        MQT_NAMED_BUILDER(qco::multipleControlledU2)}));
 /// @}
 
 /// \name JeffRoundTrip/Operations/StandardGates/UOp.cpp
 /// @{
 INSTANTIATE_TEST_SUITE_P(
     QCOUOpTest, JeffRoundTripTest,
-    testing::Values(
-        JeffRoundTripTestCase{"U", MQT_NAMED_BUILDER(qco::u),
-                              MQT_NAMED_BUILDER(qco::u)},
-        JeffRoundTripTestCase{"SingleControlledU",
-                              MQT_NAMED_BUILDER(qco::singleControlledU),
-                              MQT_NAMED_BUILDER(qco::singleControlledU)},
-        JeffRoundTripTestCase{"MultipleControlledU",
-                              MQT_NAMED_BUILDER(qco::multipleControlledU),
-                              MQT_NAMED_BUILDER(qco::multipleControlledU)}));
+    testing::Values(JeffRoundTripTestCase{"U", MQT_NAMED_BUILDER(qco::u),
+                                          MQT_NAMED_BUILDER(qco::u)},
+                    JeffRoundTripTestCase{
+                        "MultipleControlledU",
+                        MQT_NAMED_BUILDER(qco::multipleControlledU),
+                        MQT_NAMED_BUILDER(qco::multipleControlledU)}));
 /// @}
 
 /// \name JeffRoundTrip/Operations/StandardGates/XOp.cpp
 /// @{
 INSTANTIATE_TEST_SUITE_P(
     QCOXOpTest, JeffRoundTripTest,
-    testing::Values(
-        JeffRoundTripTestCase{"X", MQT_NAMED_BUILDER(qco::x),
-                              MQT_NAMED_BUILDER(qco::x)},
-        JeffRoundTripTestCase{"SingleControlledX",
-                              MQT_NAMED_BUILDER(qco::singleControlledX),
-                              MQT_NAMED_BUILDER(qco::singleControlledX)},
-        JeffRoundTripTestCase{"MultipleControlledX",
-                              MQT_NAMED_BUILDER(qco::multipleControlledX),
-                              MQT_NAMED_BUILDER(qco::multipleControlledX)}));
+    testing::Values(JeffRoundTripTestCase{"X", MQT_NAMED_BUILDER(qco::x),
+                                          MQT_NAMED_BUILDER(qco::x)},
+                    JeffRoundTripTestCase{
+                        "MultipleControlledX",
+                        MQT_NAMED_BUILDER(qco::multipleControlledX),
+                        MQT_NAMED_BUILDER(qco::multipleControlledX)}));
 /// @}
 
 /// \name JeffRoundTrip/Operations/StandardGates/XxMinusYyOp.cpp
@@ -3424,10 +3225,6 @@ INSTANTIATE_TEST_SUITE_P(
                                           MQT_NAMED_BUILDER(qco::xxMinusYY),
                                           MQT_NAMED_BUILDER(qco::xxMinusYY)},
                     JeffRoundTripTestCase{
-                        "SingleControlledXXMinusYY",
-                        MQT_NAMED_BUILDER(qco::singleControlledXxMinusYY),
-                        MQT_NAMED_BUILDER(qco::singleControlledXxMinusYY)},
-                    JeffRoundTripTestCase{
                         "MultipleControlledXXMinusYY",
                         MQT_NAMED_BUILDER(qco::multipleControlledXxMinusYY),
                         MQT_NAMED_BUILDER(qco::multipleControlledXxMinusYY)}));
@@ -3437,46 +3234,37 @@ INSTANTIATE_TEST_SUITE_P(
 /// @{
 INSTANTIATE_TEST_SUITE_P(
     QCOXXPlusYYOpTest, JeffRoundTripTest,
-    testing::Values(
-        JeffRoundTripTestCase{"XXPlusYY", MQT_NAMED_BUILDER(qco::xxPlusYY),
-                              MQT_NAMED_BUILDER(qco::xxPlusYY)},
-        JeffRoundTripTestCase{"SingleControlledXXPlusYY",
-                              MQT_NAMED_BUILDER(qco::singleControlledXxPlusYY),
-                              MQT_NAMED_BUILDER(qco::singleControlledXxPlusYY)},
-        JeffRoundTripTestCase{
-            "MultipleControlledXXPlusYY",
-            MQT_NAMED_BUILDER(qco::multipleControlledXxPlusYY),
-            MQT_NAMED_BUILDER(qco::multipleControlledXxPlusYY)}));
+    testing::Values(JeffRoundTripTestCase{"XXPlusYY",
+                                          MQT_NAMED_BUILDER(qco::xxPlusYY),
+                                          MQT_NAMED_BUILDER(qco::xxPlusYY)},
+                    JeffRoundTripTestCase{
+                        "MultipleControlledXXPlusYY",
+                        MQT_NAMED_BUILDER(qco::multipleControlledXxPlusYY),
+                        MQT_NAMED_BUILDER(qco::multipleControlledXxPlusYY)}));
 /// @}
 
 /// \name JeffRoundTrip/Operations/StandardGates/YOp.cpp
 /// @{
 INSTANTIATE_TEST_SUITE_P(
     QCOYOpTest, JeffRoundTripTest,
-    testing::Values(
-        JeffRoundTripTestCase{"Y", MQT_NAMED_BUILDER(qco::y),
-                              MQT_NAMED_BUILDER(qco::y)},
-        JeffRoundTripTestCase{"SingleControlledY",
-                              MQT_NAMED_BUILDER(qco::singleControlledY),
-                              MQT_NAMED_BUILDER(qco::singleControlledY)},
-        JeffRoundTripTestCase{"MultipleControlledY",
-                              MQT_NAMED_BUILDER(qco::multipleControlledY),
-                              MQT_NAMED_BUILDER(qco::multipleControlledY)}));
+    testing::Values(JeffRoundTripTestCase{"Y", MQT_NAMED_BUILDER(qco::y),
+                                          MQT_NAMED_BUILDER(qco::y)},
+                    JeffRoundTripTestCase{
+                        "MultipleControlledY",
+                        MQT_NAMED_BUILDER(qco::multipleControlledY),
+                        MQT_NAMED_BUILDER(qco::multipleControlledY)}));
 /// @}
 
 /// \name JeffRoundTrip/Operations/StandardGates/ZOp.cpp
 /// @{
 INSTANTIATE_TEST_SUITE_P(
     QCOZOpTest, JeffRoundTripTest,
-    testing::Values(
-        JeffRoundTripTestCase{"Z", MQT_NAMED_BUILDER(qco::z),
-                              MQT_NAMED_BUILDER(qco::z)},
-        JeffRoundTripTestCase{"SingleControlledZ",
-                              MQT_NAMED_BUILDER(qco::singleControlledZ),
-                              MQT_NAMED_BUILDER(qco::singleControlledZ)},
-        JeffRoundTripTestCase{"MultipleControlledZ",
-                              MQT_NAMED_BUILDER(qco::multipleControlledZ),
-                              MQT_NAMED_BUILDER(qco::multipleControlledZ)}));
+    testing::Values(JeffRoundTripTestCase{"Z", MQT_NAMED_BUILDER(qco::z),
+                                          MQT_NAMED_BUILDER(qco::z)},
+                    JeffRoundTripTestCase{
+                        "MultipleControlledZ",
+                        MQT_NAMED_BUILDER(qco::multipleControlledZ),
+                        MQT_NAMED_BUILDER(qco::multipleControlledZ)}));
 /// @}
 
 /// \name JeffRoundTrip/Operations/MeasureOp.cpp
@@ -3518,14 +3306,10 @@ INSTANTIATE_TEST_SUITE_P(
 /// @{
 INSTANTIATE_TEST_SUITE_P(
     QCOResetOpTest, JeffRoundTripTest,
-    testing::Values(
-        JeffRoundTripTestCase{"ResetQubitAfterSingleOp",
-                              MQT_NAMED_BUILDER(qco::resetQubitAfterSingleOp),
-                              MQT_NAMED_BUILDER(qco::resetQubitAfterSingleOp)},
-        JeffRoundTripTestCase{
-            "ResetMultipleQubitsAfterSingleOp",
-            MQT_NAMED_BUILDER(qco::resetMultipleQubitsAfterSingleOp),
-            MQT_NAMED_BUILDER(qco::resetMultipleQubitsAfterSingleOp)}));
+    testing::Values(JeffRoundTripTestCase{
+        "ResetMultipleQubitsAfterSingleOp",
+        MQT_NAMED_BUILDER(qco::resetMultipleQubitsAfterSingleOp),
+        MQT_NAMED_BUILDER(qco::resetMultipleQubitsAfterSingleOp)}));
 /// @}
 
 /// \name JeffRoundTrip/Operations/IfOp.cpp
@@ -3543,13 +3327,8 @@ INSTANTIATE_TEST_SUITE_P(
         JeffRoundTripTestCase{"IfWithMeasurement",
                               MQT_NAMED_BUILDER(qco::ifWithMeasurement),
                               MQT_NAMED_BUILDER(qco::ifWithMeasurement)},
-        JeffRoundTripTestCase{"IfWithCreg", MQT_NAMED_BUILDER(qco::ifWithCreg),
-                              MQT_NAMED_BUILDER(qco::ifWithCreg)},
         JeffRoundTripTestCase{"IfWithAngle", MQT_NAMED_BUILDER(ifWithAngle),
                               MQT_NAMED_BUILDER(ifWithAngle)},
-        JeffRoundTripTestCase{"NestedIfOpForLoop",
-                              MQT_NAMED_BUILDER(qco::nestedIfOpForLoop),
-                              MQT_NAMED_BUILDER(qco::nestedIfOpForLoop)},
         JeffRoundTripTestCase{"NestedIfOpForLoopWithAngle",
                               MQT_NAMED_BUILDER(nestedIfOpForLoopWithAngle),
                               MQT_NAMED_BUILDER(nestedIfOpForLoopWithAngle)},

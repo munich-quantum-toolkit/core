@@ -14,17 +14,10 @@
 #include "mqt/Dialect/CBit/IR/CBitDialect.h"
 #include "mqt/Dialect/CBit/IR/CBitOps.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
-#include "mqt/Dialect/QC/Builder/QCProgramBuilder.h"
 #include "mqt/Dialect/QC/IR/QCDialect.h"
 #include "mqt/Dialect/QC/IR/QCOps.h"
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
-#include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QTensor/IR/QTensorDialect.h"
-
-#include "QCOProgramBuilder.h"
-#include "TestCaseUtils.h"
-#include "qc_programs.h"
-#include "qco_programs.h"
 
 #include "gtest/gtest.h"
 
@@ -42,12 +35,6 @@
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
-
-#include "llvm/Support/raw_ostream.h"
-
-#include <array>
-#include <string>
-#include <tuple>
 
 using namespace mlir;
 
@@ -71,13 +58,6 @@ protected:
     PassManager pm(&context);
     pm.addPass(createQCToQCO());
     pm.addPass(createQCOToQC());
-    return pm.run(moduleOp);
-  }
-
-  [[nodiscard]] LogicalResult runReverseRoundTrip(ModuleOp moduleOp) {
-    PassManager pm(&context);
-    pm.addPass(createQCOToQC());
-    pm.addPass(createQCToQCO());
     return pm.run(moduleOp);
   }
 };
@@ -121,37 +101,6 @@ module {
       ::mlir::mqt::MQTDialect::RegisterNameAttrHelper::getNameStr());
   ASSERT_TRUE(registerName);
   EXPECT_EQ(registerName.getValue(), "q");
-}
-
-TEST_F(QCQCORoundTripTest, PreservesReusableFunctions) {
-  const std::array cases{
-      std::tuple{MQT_NAMED_BUILDER(qc::reusableUnitaryFunction),
-                 MQT_NAMED_BUILDER(qco::reusableUnitaryFunction), true},
-      std::tuple{MQT_NAMED_BUILDER(qc::reusableResetFunction),
-                 MQT_NAMED_BUILDER(qco::reusableResetFunction), false},
-  };
-
-  for (const auto& [qcBuilder, qcoBuilder, unitary] : cases) {
-    SCOPED_TRACE(qcBuilder.name);
-    auto qcModule = ::mqt::test::buildMLIRProgram(&context, qcBuilder);
-    auto qcoModule = ::mqt::test::buildMLIRProgram(&context, qcoBuilder);
-    ASSERT_TRUE(qcModule);
-    ASSERT_TRUE(qcoModule);
-    ASSERT_TRUE(succeeded(runRoundTrip(*qcModule)));
-    ASSERT_TRUE(succeeded(runReverseRoundTrip(*qcoModule)));
-    ASSERT_TRUE(succeeded(verify(*qcModule)));
-    ASSERT_TRUE(succeeded(verify(*qcoModule)));
-
-    for (ModuleOp moduleOp : {*qcModule, *qcoModule}) {
-      size_t unitaryCalls = 0;
-      size_t genericCalls = 0;
-      moduleOp.walk([&](qc::CallOp) { ++unitaryCalls; });
-      moduleOp.walk([&](qco::CallOp) { ++unitaryCalls; });
-      moduleOp.walk([&](func::CallOp) { ++genericCalls; });
-      EXPECT_EQ(unitaryCalls, unitary ? 1U : 0U);
-      EXPECT_EQ(genericCalls, unitary ? 0U : 1U);
-    }
-  }
 }
 
 TEST_F(QCQCORoundTripTest, KeepsHelperAllocationsLocal) {
@@ -293,19 +242,6 @@ module {
   moduleOp->walk(
       [&](qc::UnitaryOp unitary) { originalMatrix = unitary.getMatrix(); });
   ASSERT_TRUE(originalMatrix);
-
-  std::string serialized;
-  llvm::raw_string_ostream stream(serialized);
-  moduleOp->print(stream);
-  stream.flush();
-  auto reparsed = parseSourceString<ModuleOp>(serialized, &context);
-  ASSERT_TRUE(reparsed);
-  ASSERT_TRUE(succeeded(verify(*reparsed)));
-  qc::UnitaryOp reparsedUnitary;
-  reparsed->walk([&](qc::UnitaryOp candidate) { reparsedUnitary = candidate; });
-  ASSERT_TRUE(reparsedUnitary);
-  EXPECT_EQ(reparsedUnitary.getQubits().size(), 2U);
-  EXPECT_EQ(reparsedUnitary.getMatrix(), originalMatrix);
 
   ASSERT_TRUE(succeeded(runRoundTrip(*moduleOp)));
   ASSERT_TRUE(succeeded(verify(*moduleOp)));

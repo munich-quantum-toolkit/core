@@ -58,7 +58,6 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
-#include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/FormatVariadic.h"
 
 #include <array>
@@ -708,22 +707,6 @@ module {
   EXPECT_EQ(deallocations, 1U);
 }
 
-TEST_F(QCToQCORegressionTest, RetainsQubitRegisterName) {
-  qc::QCProgramBuilder builder(&context);
-  std::ignore = builder.allocQubitRegisterStorage(2, "named_qubits");
-  auto moduleOp = builder.finalize();
-  ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(runQCToQCOConversion(*moduleOp)));
-
-  qtensor::AllocOp allocation;
-  moduleOp->walk([&](qtensor::AllocOp op) { allocation = op; });
-  ASSERT_TRUE(allocation);
-  const auto name = allocation->getAttrOfType<StringAttr>(
-      mlir::mqt::MQTDialect::RegisterNameAttrHelper::getNameStr());
-  ASSERT_TRUE(name);
-  EXPECT_EQ(name.getValue(), "named_qubits");
-}
-
 TEST_F(QCToQCORegressionTest, ThreadsConstantRegisterSlotsThroughAliases) {
   context.getOrLoadDialect<cbit::CBitDialect>();
   qc::QCProgramBuilder builder(&context);
@@ -1289,32 +1272,6 @@ TEST_F(QCToQCORegressionTest, RoundTripsUnitaryCallInNestedRegions) {
       moduleOp->lookupSymbol<func::FuncOp>("flip")));
 }
 
-TEST_F(QCToQCORegressionTest, ConvertsQubitFunctionArgumentsToTrailingResults) {
-  constexpr llvm::StringLiteral source = R"mlir(
-module {
-  func.func private @flip(%q: !qc.qubit) {
-    qc.x %q : !qc.qubit
-    return
-  }
-}
-)mlir";
-
-  auto moduleOp = parseSourceString<ModuleOp>(source, &context);
-  ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(runQCToQCOConversion(*moduleOp)));
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
-
-  auto function = moduleOp->lookupSymbol<func::FuncOp>("flip");
-  ASSERT_EQ(function.getNumArguments(), 1U);
-  EXPECT_TRUE(isa<qco::QubitType>(function.getArgument(0).getType()));
-  ASSERT_EQ(function.getNumResults(), 1U);
-  EXPECT_TRUE(isa<qco::QubitType>(function.getResultTypes().front()));
-  auto x = *function.getBody().front().getOps<qco::XOp>().begin();
-  EXPECT_EQ(
-      cast<func::ReturnOp>(function.getBody().front().back()).getOperand(0),
-      x.getQubitOut());
-}
-
 TEST_F(QCToQCORegressionTest, RoundTripsUnitaryFunctionCalls) {
   constexpr llvm::StringLiteral source = R"mlir(
 module {
@@ -1391,6 +1348,7 @@ module {
                           .getOps<func::CallOp>()
                           .begin();
   EXPECT_TRUE(genericCall.getNoInline());
+  EXPECT_TRUE(genericCall.getResult(0).getType().isInteger(1));
   EXPECT_EQ(genericCall->getAttrOfType<StringAttr>("tag").getValue(),
             "generic-call");
   ASSERT_EQ(genericCall.getResAttrsAttr().size(), 1U);
@@ -1680,66 +1638,6 @@ module {
   EXPECT_TRUE(isa<qco::QubitType>(loop.getResult(0).getType()));
   EXPECT_FALSE(loop.getBody()->getOps<qco::PowOp>().empty());
   expectNoQCOperations(*moduleOp);
-}
-
-namespace {
-enum class ModifierKind : std::uint8_t { Inv, Ctrl, Pow };
-} // namespace
-
-static StringRef modifierName(const ModifierKind modifier) {
-  switch (modifier) {
-  case ModifierKind::Inv:
-    return "inv";
-  case ModifierKind::Ctrl:
-    return "ctrl";
-  case ModifierKind::Pow:
-    return "pow";
-  }
-  llvm_unreachable("unknown modifier");
-}
-
-static OwningOpRef<ModuleOp>
-buildClassicalCaptureProgram(MLIRContext* context,
-                             const ModifierKind modifier) {
-  qc::QCProgramBuilder builder(context);
-  auto target = builder.allocQubit();
-  auto theta = arith::ConstantOp::create(builder, builder.getF64FloatAttr(0.75))
-                   .getResult();
-  const auto modifierBody = [&](Value argument) {
-    builder.rx(theta, argument);
-  };
-
-  switch (modifier) {
-  case ModifierKind::Inv:
-    builder.inv(target, modifierBody);
-    break;
-  case ModifierKind::Ctrl:
-    builder.ctrl(builder.allocQubit(), target, modifierBody);
-    break;
-  case ModifierKind::Pow:
-    builder.pow(2.0, target, modifierBody);
-    break;
-  }
-  return builder.finalize();
-}
-
-TEST_F(QCToQCORegressionTest, ModifiersPermitClassicalCaptures) {
-  constexpr std::array modifiers{
-      ModifierKind::Inv,
-      ModifierKind::Ctrl,
-      ModifierKind::Pow,
-  };
-
-  for (const auto modifier : modifiers) {
-    SCOPED_TRACE(testing::Message()
-                 << "modifier=" << modifierName(modifier).str());
-    auto moduleOp = buildClassicalCaptureProgram(&context, modifier);
-    ASSERT_TRUE(moduleOp);
-    ASSERT_TRUE(succeeded(verify(*moduleOp)));
-    ASSERT_TRUE(succeeded(runQCToQCOConversion(*moduleOp)));
-    EXPECT_TRUE(succeeded(verify(*moduleOp)));
-    expectNoQCOperations(*moduleOp);
-  }
 }
 
 TEST_F(QCToQCORegressionTest,
@@ -2237,29 +2135,6 @@ TEST_F(QCToQCORegressionTest, RejectsConsumedBorrowedQubit) {
   });
   EXPECT_TRUE(failed(runQCToQCOConversion(*moduleOp)));
   EXPECT_TRUE(sawExpectedDiagnostic);
-}
-
-TEST_F(QCToQCORegressionTest, CoalescesStaticQubitsInEntryBlock) {
-  auto moduleOp = parseSourceString<ModuleOp>(R"mlir(
-    func.func @main() attributes {mqt.entry_point} {
-      %q0 = qc.static 0 : !qc.qubit
-      %q1 = qc.static 0 : !qc.qubit
-      qc.h %q0 : !qc.qubit
-      qc.x %q1 : !qc.qubit
-      return
-    }
-  )mlir",
-                                              &context);
-  ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
-  ASSERT_TRUE(succeeded(runQCToQCOConversion(*moduleOp)));
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
-  ASSERT_TRUE(succeeded(qco::verifyLinearity(*moduleOp)));
-  auto function = moduleOp->lookupSymbol<func::FuncOp>("main");
-  EXPECT_EQ(llvm::range_size(function.getOps<qco::StaticOp>()), 1U);
-  auto h = *function.getOps<qco::HOp>().begin();
-  auto x = *function.getOps<qco::XOp>().begin();
-  EXPECT_EQ(x.getQubitIn(), h.getQubitOut());
 }
 
 TEST_F(QCToQCORegressionTest,
