@@ -559,6 +559,16 @@ def test_configured_retry_limit(
     assert len(jobs) == 1 + expected
 
 
+@pytest.mark.parametrize("limit", [-1, True, 0.5, float("inf")])
+def test_direct_job_rejects_invalid_retry_limit(recording_backend: RecordingBackend, limit: object) -> None:
+    """Direct construction must enforce the same retry limit as backend.run()."""
+    backend, jobs, _ = recording_backend
+    program = serialize_program(QuantumCircuit(1, 1), target=backend.target_environment)
+    with pytest.raises(ValueError, match="max_retries"):
+        QDMIJob(backend, [program], shots=4, memory=False, max_retries=cast("int", limit))
+    assert not jobs
+
+
 def test_prepared_job_submits_once(recording_backend: RecordingBackend) -> None:
     """Construction prepares circuits; submission creates remote work once."""
     backend, jobs, events = recording_backend

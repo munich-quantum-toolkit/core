@@ -10,13 +10,14 @@
 
 from __future__ import annotations
 
-__lazy_modules__ = {"contextlib", "operator"}
+__lazy_modules__ = {"contextlib", "numbers", "operator"}
 
 import operator
 from abc import ABC, abstractmethod
 from contextlib import suppress
 from dataclasses import dataclass, replace
 from enum import StrEnum
+from numbers import Integral
 from typing import TYPE_CHECKING, Generic, Self, SupportsIndex, TypeVar
 
 from mqt.core.qdmi import Job
@@ -28,6 +29,14 @@ __all__ = ["Batch", "BatchEntry", "FailureStage", "JobAttempt", "JobFailure"]
 
 _Result = TypeVar("_Result")
 _TERMINAL = {Job.Status.DONE, Job.Status.FAILED, Job.Status.CANCELED}
+
+
+def validate_max_retries(value: object, error: type[Exception] = ValueError) -> int:
+    """Return a nonnegative retry limit or raise the adapter's validation error."""
+    if isinstance(value, bool) or not isinstance(value, Integral) or value < 0:
+        msg = f"max_retries must be a nonnegative integer, got {value!r}."
+        raise error(msg)
+    return int(value)
 
 
 class FailureStage(StrEnum):
@@ -111,10 +120,10 @@ class Batch(ABC, Generic[_Result]):
         """Capture prepared entries and a lifetime retry limit.
 
         Raises:
-            ValueError: If the base seed is outside the unsigned 32-bit integer domain.
+            ValueError: If the retry limit is invalid or the base seed is outside the unsigned 32-bit integer domain.
         """
         self._entries = list(entries)
-        self._max_retries = max_retries
+        self._max_retries = validate_max_retries(max_retries)
         self._cancelled = False
         self._submitting = False
         self._group_by = tuple(group_by) if group_by is not None else None

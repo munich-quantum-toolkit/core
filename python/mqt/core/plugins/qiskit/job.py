@@ -158,7 +158,7 @@ class QDMIJob(Batch["ExperimentResult"], JobV1):
         """Prepare compiled programs without submitting or querying remote jobs.
 
         Raises:
-            ValueError: If programs are empty or incompatible with the backend.
+            ValueError: If programs are empty or incompatible with the backend, or the retry limit is invalid.
             JobError: If outputs cannot form Qiskit results or have inconsistent widths.
         """
         if not programs:
