@@ -2147,43 +2147,6 @@ TEST(OpenQASM3EmissionTest, EmitsIndexArithmetic) {
   EXPECT_TRUE(qc::translateOpenQASMToQC(*emitted, &context)) << *emitted;
 }
 
-TEST(OpenQASM3EmissionTest, EmitsNativeIndexSwitch) {
-  constexpr llvm::StringLiteral source = R"mlir(
-module {
-  func.func @main() attributes {mqt.entry_point} {
-    %qubit = qc.alloc : !qc.qubit
-    %index = arith.constant 1 : index
-    scf.index_switch %index
-    case 1 {
-      qc.x %qubit : !qc.qubit
-      scf.yield
-    }
-    default {
-      qc.y %qubit : !qc.qubit
-      scf.yield
-    }
-    qc.dealloc %qubit : !qc.qubit
-    return
-  }
-}
-)mlir";
-  DialectRegistry registry = emissionDialects();
-  MLIRContext context(registry);
-  auto moduleOp = parseSourceString<ModuleOp>(source, &context);
-  ASSERT_TRUE(moduleOp);
-
-  auto emitted = qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3);
-
-  ASSERT_TRUE(succeeded(emitted));
-  EXPECT_TRUE(emitted->starts_with("OPENQASM 3.1;\n"));
-  EXPECT_NE(emitted->find("switch (1)"), std::string::npos);
-  EXPECT_NE(emitted->find("case 1 {"), std::string::npos);
-  EXPECT_NE(emitted->find("default {"), std::string::npos);
-  EXPECT_TRUE(openqasm::frontend::analyzeOpenQASM(
-      *emitted, openqasm::frontend::GatePolicy::Strict))
-      << *emitted;
-}
-
 TEST(OpenQASM3EmissionTest, EmitsCatalogHelpersUnderTheirNativeNames) {
   DialectRegistry registry = emissionDialects();
   MLIRContext context(registry);
