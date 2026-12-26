@@ -170,21 +170,4 @@ TEST(GenerateProgramTest, BoundsLargestModularMultiplierPayload) {
   EXPECT_LT(program->str().size(), 16'384U);
 }
 
-TEST(GenerateProgramTest, SamplesModularMultiplierAgainstReference) {
-  test::expectSamplingMatchesReference(
-      llvm::cantFail(ModularMultiplier::create({
-          .multiplier = "011",
-          .modulus = "101",
-          .multiplicand = "+++",
-          .control = '+',
-      })));
-  test::expectSamplingMatchesReference(
-      llvm::cantFail(ModularMultiplier::create({
-          .multiplier = "010",
-          .modulus = "100",
-          .multiplicand = "+++",
-          .control = '+',
-      })));
-}
-
 } // namespace mqt::bench

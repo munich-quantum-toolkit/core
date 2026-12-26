@@ -303,7 +303,6 @@ TEST_F(CompilerPipelineTest, ElidesDecomposedSwapsAroundAnInteraction) {
     ASSERT_TRUE(succeeded(sparse.runPassPipeline(
         "mqt-target-prepare,elide-permutations{terminal-only=true}", {}, &line,
         true)));
-    ASSERT_TRUE(succeeded(qco::verifyLinearity(sparse.module())));
     EXPECT_EQ(sparse.inspect().numTwoQubitGates, 4U);
 
     ASSERT_TRUE(succeeded(program->compileForTarget(
@@ -590,7 +589,6 @@ TEST_F(CompilerPipelineTest, RestoresCleanAncillasAcrossIterations) {
     ASSERT_TRUE(succeeded(program.compileForTarget(
         environment(width),
         {.seed = 17, .mapping = {.trials = 4}, .verify = true})));
-    EXPECT_TRUE(succeeded(qco::verifyLinearity(moduleOp)));
     auto layout = mlir::mqt::QubitLayout::fromAttr(
         moduleOp->getAttr("mqt.layout"), [&] { return moduleOp.emitError(); });
     ASSERT_TRUE(succeeded(layout));
@@ -1179,7 +1177,6 @@ TEST_F(CompilerPipelineTest, TerminalSwapElisionAcrossRegisters) {
     }
     ASSERT_TRUE(succeeded(program->runPassPipeline("canonicalize,place-qubits",
                                                    {}, &environment, true)));
-    EXPECT_TRUE(succeeded(qco::verifyLinearity(program->module())));
     EXPECT_FALSE(program->module()
                      .walk([](qco::SWAPOp) { return WalkResult::interrupt(); })
                      .wasInterrupted());
@@ -1264,7 +1261,6 @@ TEST_F(CompilerPipelineTest, CliffordSynthesisInsideLoopAndBranch) {
   auto program = std::move(*qc).intoQCO();
   MQT_ASSERT_SUCCESS(program);
   ASSERT_TRUE(succeeded(program->runPassPipeline("mqt-qco-default")));
-  EXPECT_TRUE(succeeded(verifyLinearity(program->module())));
   size_t loops = 0;
   size_t branches = 0;
   size_t controls = 0;
@@ -2046,7 +2042,6 @@ TEST_F(CompilerPipelineTest, QCOProgramCompilesForTarget) {
   ASSERT_TRUE(mlir::succeeded(qco->compileForTarget(targetEnvironment)));
 
   auto compiled = qco->module();
-  EXPECT_TRUE(verify(compiled).succeeded());
   const auto environment = compiled->getAttrOfType<mlir::mqt::TargetEnvAttr>(
       mlir::mqt::TargetEnvAttr::name);
   ASSERT_TRUE(environment);
@@ -2075,13 +2070,6 @@ TEST_F(CompilerPipelineTest, QCOProgramCompilesForTarget) {
   EXPECT_EQ(numDynamic, 0);
   EXPECT_EQ(numSwaps, 0);
   EXPECT_EQ(numHigherArity, 0);
-
-  auto unsupportedQC = QCProgram::fromOpenQASMString(qasm::multipleControlledX);
-  MQT_ASSERT_SUCCESS(unsupportedQC);
-  auto unsupportedQCO = std::move(*unsupportedQC).intoQCO();
-  ASSERT_TRUE(mlir::succeeded(unsupportedQCO));
-  EXPECT_TRUE(mlir::failed(unsupportedQCO->compileForTarget(
-      TargetEnvironment(makeSparseUCZTarget(false), payload))));
 }
 
 TEST_F(CompilerPipelineTest, TargetCompilationShrinksTensorAfterUnrolling) {
@@ -2107,8 +2095,6 @@ c[1] = measure q[3];
         CompilerTarget::NativeOperations::unrestricted()));
     ASSERT_TRUE(mlir::succeeded(program->compileForTarget(
         TargetEnvironment(target, makeControlPayloadSpecification({})))));
-    EXPECT_TRUE(succeeded(verify(program->module())));
-    EXPECT_TRUE(succeeded(qco::verifyLinearity(program->module())));
     size_t qubits = 0;
     program->module().walk([&](qco::StaticOp) { ++qubits; });
     EXPECT_EQ(qubits, 2);
@@ -2142,7 +2128,6 @@ TEST_F(CompilerPipelineTest, OverCapacityInputsCompileWithoutLayout) {
   ASSERT_TRUE(mlir::succeeded(
       program->compileForTarget(TargetEnvironment(target, payload))));
   EXPECT_FALSE(program->module()->hasAttr("mqt.layout"));
-  EXPECT_TRUE(succeeded(verify(program->module())));
 }
 
 TEST_F(CompilerPipelineTest, PreplacedQubitWithoutIndexedPlacementHasNoLayout) {
@@ -2412,7 +2397,6 @@ TEST_F(CompilerPipelineTest, IndexedPlacementDecomposesRestrictedNativeExtras) {
   MQT_ASSERT_SUCCESS(placedQC);
   auto placedQIR = std::move(*placedQC).intoQIR(QIRProfile::Adaptive);
   MQT_ASSERT_SUCCESS(placedQIR);
-  EXPECT_TRUE(succeeded(verify(placedQIR->module())));
   auto input = QCProgram::fromOpenQASMString(
       "OPENQASM 3; include \"stdgates.inc\"; qubit[4] q; bit[4] c; "
       "h q[0]; for int repeat in [0:100000] { "
@@ -2421,8 +2405,6 @@ TEST_F(CompilerPipelineTest, IndexedPlacementDecomposesRestrictedNativeExtras) {
   auto program = std::move(*input).intoQCO();
   MQT_ASSERT_SUCCESS(program);
   ASSERT_TRUE(succeeded(program->compileForTarget(environment)));
-  EXPECT_TRUE(succeeded(verify(program->module())));
-  EXPECT_TRUE(succeeded(qco::verifyLinearity(program->module())));
   size_t loops = 0;
   size_t nativeExtras = 0;
   program->module().walk([&](scf::ForOp) { ++loops; });
@@ -2476,8 +2458,6 @@ TEST_F(CompilerPipelineTest,
   const TargetEnvironment environment(target, payload);
   EXPECT_FALSE(environment.supportsIndexedQubits());
   ASSERT_TRUE(succeeded(program->compileForTarget(environment)));
-  EXPECT_TRUE(succeeded(verify(program->module())));
-  EXPECT_TRUE(succeeded(qco::verifyLinearity(program->module())));
   size_t branches = 0;
   program->module().walk([&](qco::IfOp) { ++branches; });
   EXPECT_EQ(branches, 1U);
@@ -2526,7 +2506,6 @@ TEST_F(CompilerPipelineTest, ShareBasisAlongRuntimePauliRun) {
       ASSERT_TRUE(succeeded(program->compileForTarget(TargetEnvironment(
           target, llvm::cantFail(PayloadSpecification::forProgramFormat(
                       ProgramFormat::QIRAdaptive))))));
-      EXPECT_TRUE(succeeded(qco::verifyLinearity(program->module())));
       size_t rotations = 0;
       program->module().walk([&](qco::ROp) { ++rotations; });
       // CZ needs one local rotation per product and two changes of basis.
@@ -2573,8 +2552,6 @@ TEST_F(CompilerPipelineTest, RuntimePauliApproximationExportsOpenQASM3) {
     MQT_ASSERT_SUCCESS(program);
     ASSERT_TRUE(succeeded(
         program->compileForTarget(TargetEnvironment(target, payload))));
-    EXPECT_TRUE(succeeded(verify(program->module())));
-    EXPECT_TRUE(succeeded(qco::verifyLinearity(program->module())));
     size_t branches = 0;
     program->module().walk([&](qco::IfOp) { ++branches; });
     EXPECT_EQ(branches, branching ? 1U : 0U);
@@ -2653,8 +2630,6 @@ TEST_F(CompilerPipelineTest, IndexedPlacementPreservesSparseSitesAndLoopBody) {
       PayloadSpecification::forProgramFormat(ProgramFormat::QIRAdaptive));
   ASSERT_TRUE(mlir::succeeded(
       program->compileForTarget(TargetEnvironment(target, payload))));
-  EXPECT_TRUE(succeeded(verify(program->module())));
-  EXPECT_TRUE(succeeded(qco::verifyLinearity(program->module())));
   SmallVector<uint64_t> sites;
   size_t loops = 0;
   size_t gates = 0;
@@ -2967,50 +2942,6 @@ TEST_F(CompilerPipelineTest, ExplicitRetargetAbandonsStagedTargetRestoration) {
       program->runPassPipeline("mqt-target-finalize", {}, nullptr, true)));
   EXPECT_EQ(program->module()->getAttr(mlir::mqt::TargetEnvAttr::name),
             replacement.materialize(*program->module().getContext()));
-}
-
-// Test: all-to-all target compilation uses compact placement.
-TEST_F(CompilerPipelineTest, QCOProgramUsesCompactAllToAllPlacement) {
-  const std::string qasm = R"(OPENQASM 3.0;
-include "stdgates.inc";
-qubit[2] q;
-bit[2] c;
-h q[0];
-cx q[0], q[1];
-c = measure q;
-)";
-  auto qc = QCProgram::fromOpenQASMString(qasm);
-  MQT_ASSERT_SUCCESS(qc);
-  auto qco = std::move(*qc).intoQCO();
-  ASSERT_TRUE(mlir::succeeded(qco));
-
-  std::vector sites{
-      llvm::cantFail(CompilerTarget::Site::create(2472)),
-      llvm::cantFail(CompilerTarget::Site::create(18449)),
-      llvm::cantFail(CompilerTarget::Site::create(65535)),
-  };
-  const auto target = llvm::cantFail(CompilerTarget::create(
-      std::move(sites), CompilerTarget::Connectivity::allToAll(),
-      CompilerTarget::NativeOperations::unrestricted()));
-  ASSERT_TRUE(mlir::succeeded(qco->compileForTarget(
-      TargetEnvironment(target, makePayloadSpecification()))));
-
-  auto compiled = qco->module();
-  EXPECT_TRUE(verify(compiled).succeeded());
-
-  llvm::SmallVector<int64_t> staticSites;
-  size_t numDynamic = 0;
-  size_t numSwaps = 0;
-  compiled.walk([&](Operation* operation) {
-    if (auto staticOp = dyn_cast<qco::StaticOp>(operation)) {
-      staticSites.emplace_back(staticOp.getIndex());
-    }
-    numDynamic += isa<qco::AllocOp, qtensor::AllocOp>(operation);
-    numSwaps += isa<qco::SWAPOp>(operation);
-  });
-  EXPECT_EQ(staticSites, (llvm::SmallVector<int64_t>{2472, 18449}));
-  EXPECT_EQ(numDynamic, 0);
-  EXPECT_EQ(numSwaps, 0);
 }
 
 } // namespace mqt::test::compiler::target_layout

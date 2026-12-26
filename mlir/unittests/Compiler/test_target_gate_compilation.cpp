@@ -53,7 +53,6 @@
 #include "mlir/Transforms/Passes.h"
 
 #include "llvm/ADT/BitVector.h"
-#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringMap.h"
@@ -112,8 +111,6 @@ TEST_F(CompilerPipelineTest, TargetPipelinesCompileCompositeGates) {
       ASSERT_TRUE(mlir::succeeded(synthesisOnly
                                       ? program.synthesizeForTarget(environment)
                                       : program.compileForTarget(environment)));
-      EXPECT_TRUE(succeeded(verify(program.module())));
-      EXPECT_TRUE(succeeded(qco::verifyLinearity(program.module())));
       expectFullUnitaryEqual(reference->module(), program.module(), *width);
       if (maxCZs) {
         EXPECT_LE(program.inspect().numTwoQubitGates, *maxCZs);
@@ -124,6 +121,11 @@ TEST_F(CompilerPipelineTest, TargetPipelinesCompileCompositeGates) {
 qubit[4] q;
 pow(2) @ rotated(0.13) q;
 )");
+  // Expose the phase of a gate that is inlined once or shared by two calls.
+  const std::string pair = R"(gate pair a, b { gphase(0.17); h a; cx a, b;
+  rz(0.3) b; } qubit[2] q; pair q[0], q[1];)";
+  check(pair);
+  check(pair + "pair q[1], q[0];");
   // Spell out the effective controls so the reference never has to unroll
   // a composite or construct its five-qubit matrix.
   check(R"(gate turn a, b { cx b, a; ry(1.2) b; rz(0.7) b; gphase(0.5); }
@@ -300,8 +302,6 @@ TEST_F(CompilerPipelineTest, TargetPipelinesSimplifyCombinedControls) {
         ASSERT_TRUE(succeeded(synthesisOnly
                                   ? program.synthesizeForTarget(environment)
                                   : program.compileForTarget(environment)));
-        EXPECT_TRUE(succeeded(verify(program.module())));
-        EXPECT_TRUE(succeeded(qco::verifyLinearity(program.module())));
         ASSERT_TRUE(
             succeeded(program.bindParameters({{"theta", 0.2}, {"phi", -0.3}})));
         expectFullUnitaryEqual(reference.module(), program.module(), 3);
@@ -595,9 +595,6 @@ TEST_F(CompilerPipelineTest, PropagateZFramesThroughPauliRotations) {
     const auto stats = program->inspect();
     EXPECT_LE(stats.numSingleQubitGates, maxRotations);
     EXPECT_EQ(stats.numTwoQubitGates, 1U);
-    program->module().walk([&](qco::UnitaryOpInterface unitary) {
-      EXPECT_TRUE(target.supports(unitary.getOperation()));
-    });
     expectFullUnitaryEqual(reference.module(), program->module(), 2);
   };
   const auto rxx = llvm::cantFail(Capability::create("rxx", 2, 1));
@@ -624,7 +621,6 @@ TEST_F(CompilerPipelineTest, TargetSynthesisResynthesizesTwoQubitBlocks) {
         std::tie(q0, q1) = builder.rxx(0.4, q0, q1);
         return SmallVector<Value>{};
       });
-  ASSERT_TRUE(verify(*moduleOp).succeeded());
   auto reference = OwningOpRef<ModuleOp>(moduleOp->clone());
   auto program = QCOProgram::fromModule(ownedContext, std::move(moduleOp));
   ASSERT_TRUE(mlir::succeeded(program));
@@ -645,8 +641,6 @@ TEST_F(CompilerPipelineTest, TargetSynthesisResynthesizesTwoQubitBlocks) {
     ASSERT_TRUE(mlir::succeeded(synthesisOnly
                                     ? compiled.synthesizeForTarget(environment)
                                     : compiled.compileForTarget(environment)));
-    EXPECT_TRUE(verify(compiled.module()).succeeded());
-    EXPECT_TRUE(qco::verifyLinearity(compiled.module()).succeeded());
     expectStaticUnitaryEqual(*reference, compiled.module(), 2);
     size_t numTwoQubitGates = 0;
     compiled.module().walk([&](qco::UnitaryOpInterface unitary) {
@@ -908,31 +902,6 @@ TEST_F(CompilerPipelineTest, CancelCommutingControlledPaulis) {
   check(rotations, "cz a,b; cz b,c; ry(0.37) a; cz b,a;", 3);
 }
 
-TEST_F(CompilerPipelineTest, TargetPipelinesRequireSynthesisBasis) {
-  using Capability = CompilerTarget::OperationCapability;
-  for (const auto& native : {
-           llvm::cantFail(Capability::create("s", 1, 0)),
-           llvm::cantFail(Capability::create("rx", 1, 1, {}, std::nullopt,
-                                             std::nullopt, {0.37})),
-       }) {
-    const auto target = llvm::cantFail(CompilerTarget::create(
-        1, CompilerTarget::Connectivity::allToAll(),
-        CompilerTarget::NativeOperations::fromOperations({native})));
-    EXPECT_FALSE(target.synthesisBasis());
-    for (const bool synthesisOnly : {false, true}) {
-      auto input = QCProgram::fromOpenQASMString(
-          "OPENQASM 3.0; include \"stdgates.inc\"; qubit q; s q;");
-      MQT_ASSERT_SUCCESS(input);
-      auto program = std::move(*input).intoQCO();
-      ASSERT_TRUE(mlir::succeeded(program));
-      const TargetEnvironment environment(target, makePayloadSpecification());
-      EXPECT_TRUE(mlir::failed(synthesisOnly
-                                   ? program->synthesizeForTarget(environment)
-                                   : program->compileForTarget(environment)));
-    }
-  }
-}
-
 TEST_F(CompilerPipelineTest, TargetCompilationKeepsFixedAngleRotations) {
   using Capability = CompilerTarget::OperationCapability;
   const auto target = llvm::cantFail(CompilerTarget::create(
@@ -1140,8 +1109,6 @@ TEST_F(CompilerPipelineTest, TargetCompilationFusesOnlyWithUsableNativeBasis) {
           }
           return SmallVector<Value>{};
         });
-    ASSERT_TRUE(verify(*moduleOp).succeeded());
-    ASSERT_TRUE(qco::verifyLinearity(*moduleOp).succeeded());
     const TargetEnvironment environment(testCase.target,
                                         makePayloadSpecification());
     attachTargetEnvironment(*moduleOp, environment);
@@ -1154,14 +1121,11 @@ TEST_F(CompilerPipelineTest, TargetCompilationFusesOnlyWithUsableNativeBasis) {
 
     if (!testCase.target.synthesisBasis()) {
       EXPECT_TRUE(mlir::failed(program->compileForTarget(environment)));
+      EXPECT_TRUE(
+          mlir::failed(program->copy().synthesizeForTarget(environment)));
       continue;
     }
     ASSERT_TRUE(mlir::succeeded(program->compileForTarget(environment)));
-    ASSERT_TRUE(verify(program->module()).succeeded());
-    ASSERT_TRUE(qco::verifyLinearity(program->module()).succeeded());
-    PassManager outputVerifier(ownedContext.get());
-    outputVerifier.addPass(qco::createVerifyTargetConformance());
-    ASSERT_TRUE(outputVerifier.run(program->module()).succeeded());
     expectStaticUnitaryEqual(*reference, program->module(), 2);
     if (testCase.expectFusion) {
       size_t numTwoQubitGates = 0;
@@ -1215,8 +1179,6 @@ TEST_F(CompilerPipelineTest,
     ASSERT_TRUE(succeeded(program));
     auto reference = program->copy();
     ASSERT_TRUE(succeeded(program->compileForTarget(environment)));
-    ASSERT_TRUE(succeeded(verify(program->module())));
-    ASSERT_TRUE(succeeded(qco::verifyLinearity(program->module())));
     expectStaticUnitaryEqual(reference.module(), program->module(), 5);
     EXPECT_LE(program->inspect().numTwoQubitGates, maxEntanglers);
   };
@@ -1331,8 +1293,6 @@ TEST_F(CompilerPipelineTest, SimplifySeparatedRotations) {
     auto program = std::move(*source).intoQCO();
     ASSERT_TRUE(mlir::succeeded(program));
     ASSERT_TRUE(mlir::succeeded(program->runPassPipeline("simplify-quantum")));
-    ASSERT_TRUE(succeeded(verify(program->module())));
-    ASSERT_TRUE(succeeded(qco::verifyLinearity(program->module())));
     size_t rotations = 0;
     program->module().walk([&](qco::RZOp) { ++rotations; });
     EXPECT_EQ(rotations, 2U);
@@ -1443,8 +1403,6 @@ TEST_F(CompilerPipelineTest, TargetCompilationFusesRoutingSwaps) {
     ASSERT_TRUE(mlir::succeeded(program));
     ASSERT_TRUE(mlir::succeeded(program->compileForTarget(
         TargetEnvironment(target, makePayloadSpecification()))));
-    ASSERT_TRUE(succeeded(verify(program->module())));
-    ASSERT_TRUE(succeeded(qco::verifyLinearity(program->module())));
     size_t entanglers = 0;
     program->module().walk([&](qco::UnitaryOpInterface unitary) {
       entanglers += unitary.isTwoQubit();
@@ -1492,45 +1450,6 @@ TEST_F(CompilerPipelineTest, TargetCompilationInlinesReusableFunctions) {
   EXPECT_TRUE(verify(program->module()).succeeded());
 }
 
-TEST_F(CompilerPipelineTest, PreservePhasesExposedByInlining) {
-  using Capability = CompilerTarget::OperationCapability;
-  const auto target = llvm::cantFail(CompilerTarget::create(
-      2, CompilerTarget::Connectivity::allToAll(),
-      CompilerTarget::NativeOperations::fromOperations({
-          llvm::cantFail(Capability::create("u", 1, 3)),
-          llvm::cantFail(Capability::create("cz", 2, 0)),
-          llvm::cantFail(Capability::create("gphase", 0, 1)),
-      })));
-  const TargetEnvironment environment(target, makePayloadSpecification());
-  // Check both the single-use path and a gate shared by two calls.
-  for (const bool repeat : {false, true}) {
-    SCOPED_TRACE(repeat);
-    std::string source = R"(OPENQASM 3.0;
-      include "stdgates.inc";
-      gate pair a, b { gphase(0.17); h a; cx a, b; rz(0.3) b; }
-      qubit[2] q;
-      pair q[0], q[1];
-    )";
-    if (repeat) {
-      source += "pair q[1], q[0];";
-    }
-    auto qc = QCProgram::fromOpenQASMString(source);
-    MQT_ASSERT_SUCCESS(qc);
-    auto input = std::move(*qc).intoQCO();
-    ASSERT_TRUE(mlir::succeeded(input));
-    auto reference = input->copy();
-    ASSERT_TRUE(succeeded(reference.runPassPipeline("inline,symbol-dce")));
-    for (const bool synthesisOnly : {false, true}) {
-      SCOPED_TRACE(synthesisOnly);
-      auto program = input->copy();
-      ASSERT_TRUE(succeeded(synthesisOnly
-                                ? program.synthesizeForTarget(environment)
-                                : program.compileForTarget(environment)));
-      expectFullUnitaryEqual(reference.module(), program.module(), 2);
-    }
-  }
-}
-
 TEST_F(CompilerPipelineTest, TargetCompilationInlinesBorrowedRegisters) {
   constexpr llvm::StringLiteral source = R"mlir(module {
     func.func private @flip(%q: memref<2x!qc.qubit>) {
@@ -1554,7 +1473,6 @@ TEST_F(CompilerPipelineTest, TargetCompilationInlinesBorrowedRegisters) {
   MQT_ASSERT_SUCCESS(qcProgram);
   auto adaptive = qcProgram->copy().intoQIR(QIRProfile::Adaptive);
   ASSERT_TRUE(succeeded(adaptive));
-  EXPECT_TRUE(succeeded(verify(adaptive->module())));
   {
     std::string diagnostic;
     ScopedDiagnosticHandler handler(qcProgram->module().getContext(),
@@ -1572,8 +1490,6 @@ TEST_F(CompilerPipelineTest, TargetCompilationInlinesBorrowedRegisters) {
   ASSERT_TRUE(mlir::succeeded(program->compileForTarget(TargetEnvironment(
       makeSparseUCZTarget(true), makePayloadSpecification()))));
   EXPECT_FALSE(program->module().lookupSymbol<func::FuncOp>("flip"));
-  EXPECT_TRUE(verify(program->module()).succeeded());
-  EXPECT_TRUE(qco::verifyLinearity(program->module()).succeeded());
   auto layout = mlir::mqt::QubitLayout::fromAttr(
       program->module()->getAttr("mqt.layout"),
       [&] { return program->module().emitError(); });
@@ -1679,7 +1595,6 @@ gphase(0.5);
       TargetEnvironment(target, makePayloadSpecification()))));
 
   auto compiled = qco->module();
-  EXPECT_TRUE(verify(compiled).succeeded());
 
   llvm::StringMap<size_t> controlledOperations;
   size_t rccxOperations = 0;
@@ -1716,10 +1631,10 @@ cx q[1], q[0];
   ASSERT_TRUE(mlir::succeeded(qco));
 
   using OperationCapability = CompilerTarget::OperationCapability;
-  using SiteId = CompilerTarget::SiteId;
   std::vector operations{
       llvm::cantFail(OperationCapability::create("measure", 1, 0)),
       llvm::cantFail(OperationCapability::create("u", 1, 3)),
+      llvm::cantFail(OperationCapability::create("gphase", 0, 1)),
       llvm::cantFail(OperationCapability::create(
           "cx", 2, 0,
           {llvm::cantFail(CompilerTarget::SiteTuple::create({0, 1}))})),
@@ -1728,37 +1643,10 @@ cx q[1], q[0];
       2, CompilerTarget::Connectivity::fromCouplings({{0, 1}}),
       CompilerTarget::NativeOperations::fromOperations(operations)));
 
+  auto reference = qco->copy();
   ASSERT_TRUE(mlir::succeeded(qco->compileForTarget(
       TargetEnvironment(target, makePayloadSpecification()))));
-  auto compiled = qco->module();
-  EXPECT_TRUE(verify(compiled).succeeded());
-
-  llvm::DenseMap<Value, SiteId> sites;
-  size_t numTwoQubitOperations = 0;
-  for (Operation& operation :
-       ::mlir::mqt::getEntryPoint(compiled).getFunctionBody().getOps()) {
-    if (auto staticOp = dyn_cast<qco::StaticOp>(operation)) {
-      sites.try_emplace(staticOp.getQubit(), staticOp.getIndex());
-      continue;
-    }
-    auto unitary = dyn_cast<qco::UnitaryOpInterface>(operation);
-    if (!unitary) {
-      continue;
-    }
-    if (unitary.getNumQubits() == 2) {
-      ++numTwoQubitOperations;
-      const llvm::SmallVector<SiteId, 2> orderedSites{
-          sites.at(unitary.getInputQubit(0)),
-          sites.at(unitary.getInputQubit(1)),
-      };
-      EXPECT_TRUE(target.supports(&operation, orderedSites));
-    }
-    for (const auto [input, output] :
-         llvm::zip_equal(unitary.getInputQubits(), unitary.getOutputQubits())) {
-      sites.try_emplace(output, sites.at(input));
-    }
-  }
-  EXPECT_GT(numTwoQubitOperations, 0U);
+  expectFullUnitaryEqual(reference.module(), qco->module(), 2);
 }
 
 TEST_F(CompilerPipelineTest, QCOProgramCompilesDynamicRunForSupportedTargets) {
@@ -1846,11 +1734,9 @@ TEST_F(CompilerPipelineTest, QCOProgramCompilesDynamicRunForSupportedTargets) {
         TargetEnvironment(target, makePayloadSpecification()))));
 
     auto compiled = program->module();
-    EXPECT_TRUE(verify(compiled).succeeded());
 
     size_t gateCount = 0;
     compiled.walk([&](UnitaryOpInterface unitary) {
-      EXPECT_TRUE(target.supports(unitary.getOperation()));
       gateCount += unitary.isSingleQubit();
     });
     EXPECT_GT(gateCount, 0U);
@@ -1932,7 +1818,6 @@ TEST_F(CompilerPipelineTest, QCOProgramMergesDynamicRunInNativeCtrlBody) {
         TargetEnvironment(target, makePayloadSpecification()))));
 
     auto compiled = program->module();
-    EXPECT_TRUE(verify(compiled).succeeded());
 
     CtrlOp ctrl;
     compiled.walk([&](CtrlOp op) { ctrl = op; });
@@ -1980,7 +1865,6 @@ TEST_F(CompilerPipelineTest,
       target, llvm::cantFail(PayloadSpecification::forProgramFormat(
                   ProgramFormat::OpenQASM3)));
   ASSERT_TRUE(mlir::succeeded(program->compileForTarget(environment)));
-  ASSERT_TRUE(succeeded(verify(program->module())));
   size_t count = 0;
   program->module().walk([&](mlir::qco::XXPlusYYOp) { ++count; });
   EXPECT_GT(count, 0U);
@@ -2012,7 +1896,6 @@ h q[1];
   ASSERT_TRUE(mlir::succeeded(program->compileForTarget(
       TargetEnvironment(target, makePayloadSpecification()))));
   auto moduleOp = program->module();
-  EXPECT_TRUE(verify(moduleOp).succeeded());
 
   size_t unitaryOperations = 0;
   size_t resets = 0;

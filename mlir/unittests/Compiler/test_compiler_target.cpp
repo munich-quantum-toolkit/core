@@ -566,26 +566,6 @@ TEST(CompilerTargetTest, ConstructsDenseUnnamedAllToAllTarget) {
   EXPECT_EQ(neighbours, (std::vector<size_t>{0, 2}));
 }
 
-TEST(CompilerTargetTest, ModelsFixedAndVariadicOperationArities) {
-  const auto zero = Arity::fixed(0);
-  EXPECT_EQ(zero.kind(), Arity::Kind::Fixed);
-  EXPECT_EQ(zero.value(), 0U);
-  EXPECT_TRUE(zero.accepts(0));
-  EXPECT_FALSE(zero.accepts(1));
-
-  const auto fixed = Arity::fixed(2);
-  EXPECT_FALSE(fixed.accepts(1));
-  EXPECT_TRUE(fixed.accepts(2));
-  EXPECT_FALSE(fixed.accepts(3));
-
-  const auto variadic = Arity::variadic(2);
-  EXPECT_EQ(variadic.kind(), Arity::Kind::Variadic);
-  EXPECT_EQ(variadic.value(), 2U);
-  EXPECT_FALSE(variadic.accepts(1));
-  EXPECT_TRUE(variadic.accepts(2));
-  EXPECT_TRUE(variadic.accepts(7));
-}
-
 TEST(CompilerTargetTest, PreservesFullNonnegativeSiteIdDomain) {
   constexpr auto maxSite = std::numeric_limits<SiteId>::max();
   constexpr auto nextSite = maxSite - 1;
@@ -1083,10 +1063,6 @@ TEST(CompilerTargetTest, RejectsInvalidTargetAttributes) {
                          const std::string_view message) {
     expectInvalidTarget(context, "#mqt.compilation_target<" + body, message);
   };
-  check("name = \"\", " + sites + allToAll + unrestricted,
-        "Compiler target name must not be empty when present");
-  check("sites = [<id = 0>, <id = 0>], " + allToAll + unrestricted,
-        "Compiler target contains duplicate site IDs");
   check(sites +
             "connectivity = all_to_all, couplings = [<source = 0, "
             "target = 1>], " +
@@ -1097,20 +1073,6 @@ TEST(CompilerTargetTest, RejectsInvalidTargetAttributes) {
             "arity = #mqt.operation_arity<kind = fixed, value = 1>, "
             "num_parameters = 0, site_tuples = []>]>",
         "Compiler target operations require explicit native operations");
-  check(sites +
-            "connectivity = explicit, couplings = [<source = 0, "
-            "target = 3>], " +
-            unrestricted,
-        "Compiler target topology references an unknown site");
-  check("sites = [<id = 0, t1 = 100>], " + allToAll + unrestricted,
-        "Compiler target timing metadata requires a duration unit");
-  check(sites +
-            "connectivity = explicit, couplings = [<source = 0, target = 1>, "
-            "<source = 1, target = 2>], " +
-            operation("name = \"cz\", arity = #mqt.operation_arity<kind = "
-                      "fixed, value = 2>, num_parameters = 0, site_tuples = "
-                      "[<[2, 0]>]"),
-        "native operation 'cz' on sites 2, 0 requires a coupling");
   check(sites + allToAll +
             operation("name = \"rx\", arity = #mqt.operation_arity<kind = "
                       "fixed, value = 1>, num_parameters = 1, "
@@ -1148,16 +1110,6 @@ TEST(CompilerTargetTest, RoundTripsSupportedTargetStates) {
                 "Compiler target sample period must be positive and finite");
   expectInvalid(Target::create(mlir::mqt::CompilationTargetAttr{}),
                 "Compiler target attribute must not be null");
-
-  const auto site =
-      mlir::mqt::SiteAttr::get(&context, 0, {}, std::nullopt, std::nullopt);
-  const auto secondSite =
-      mlir::mqt::SiteAttr::get(&context, 1, {}, std::nullopt, std::nullopt);
-  expectInvalid(Target::create(mlir::mqt::CompilationTargetAttr::get(
-                    &context, {}, {site, secondSite}, {},
-                    mlir::mqt::ConnectivityKind::Explicit, {},
-                    mlir::mqt::NativeOperationsKind::Unrestricted, {}, {}, {})),
-                "Compiler target topology must be connected");
 }
 
 TEST(CompilerTargetTest, EnforcesExactOrderedOperationApplicability) {

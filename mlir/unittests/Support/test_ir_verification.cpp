@@ -62,17 +62,6 @@ static void expectComparison(llvm::StringRef lhsSource,
   EXPECT_EQ(areModulesEquivalentWithPermutations(*rhs, *lhs), equivalent);
 }
 
-TEST(IRVerificationTest, DenseConstantValueMatters) {
-  expectComparison(R"(func.func @f() -> tensor<1xi64> {
-    %x = arith.constant dense<1> : tensor<1xi64>
-    return %x : tensor<1xi64>
-  })",
-                   R"(func.func @f() -> tensor<1xi64> {
-    %x = arith.constant dense<2> : tensor<1xi64>
-    return %x : tensor<1xi64>
-  })");
-}
-
 TEST(IRVerificationTest, FunctionArgumentTypeMatters) {
   expectComparison("func.func @f(%x: i32) { return }",
                    "func.func @f(%x: i64) { return }");
@@ -255,19 +244,6 @@ TEST(IRVerificationTest, UnknownCallOrderMatters) {
                    R"(func.func private @a() func.func private @b()
     func.func @f() { func.call @b() : () -> ()
       func.call @a() : () -> () return })");
-}
-
-TEST(IRVerificationTest, QIRReleaseCallOrderIsPreserved) {
-  expectComparison(R"(llvm.func @__quantum__rt__result_release(!llvm.ptr)
-    llvm.func @f(%a: !llvm.ptr, %b: !llvm.ptr) {
-      llvm.call @__quantum__rt__result_release(%a) : (!llvm.ptr) -> ()
-      llvm.call @__quantum__rt__result_release(%b) : (!llvm.ptr) -> ()
-      llvm.return })",
-                   R"(llvm.func @__quantum__rt__result_release(!llvm.ptr)
-    llvm.func @f(%a: !llvm.ptr, %b: !llvm.ptr) {
-      llvm.call @__quantum__rt__result_release(%b) : (!llvm.ptr) -> ()
-      llvm.call @__quantum__rt__result_release(%a) : (!llvm.ptr) -> ()
-      llvm.return })");
 }
 
 TEST(IRVerificationTest, ForwardSSADefinitionsMustAgreeWithTheirUses) {

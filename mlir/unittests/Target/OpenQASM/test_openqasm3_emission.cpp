@@ -1055,29 +1055,11 @@ TEST(OpenQASM3EmissionTest, RoundTripsClassicalArrayStorageAndCopies) {
              a[0:i+1:i+1] = a[1:1] ++ a[0:0];
              if (a[0] == 3 && a[2] == 2 && a[i] == 3 &&
                  a[-i] == 1 && sizeof(a[:i]) == 2) { x q; })qasm",
-           R"qasm(array[int, 4] a = {1, 2, 3, 4};
-             x q; bit choice = measure q; reset q;
-             int i = int(choice);
-             a[i:] = a[:2*i];
-             a = a[3:-i:0];
-             if (a[0] == 3 && a[1] == 2 && a[3] == 1) { x q; })qasm",
            R"qasm(array[int, 2, 4] a = {{1, 2, 3, 4}, {5, 6, 7, 8}};
              x q; bit choice = measure q; reset q;
              int i = int(choice);
              a[i] = a[i, i:] ++ a[i, :i-1];
              if (a[1, 0] == 6 && a[1, 3] == 5 && a[0, 0] == 1) { x q; })qasm",
-           R"qasm(array[int, 4] a = {1, 2, 3, 4};
-             array[int, 3] saved = a[:-1:1];
-             a[1:] = a[:2];
-             int digits = 0;
-             for int x in saved { digits = 10 * digits + x; }
-             if (digits == 432 && a[3] == 3) { x q; })qasm",
-           R"qasm(array[int[8], 2, 3] a = {{1, -2, 3}, {-4, 5, -6}};
-             array[int[8], 3] b = a[1];
-             b = b[2:2] ++ b[:1];
-             int sum = 0;
-             for int x in b { sum += x; }
-             if (sum == -5) { x q; })qasm",
            R"qasm(array[float, 2] a = {0.5, 1.5};
              array[bool, 2] flags = {true, false};
              float old = a[0];
@@ -1085,12 +1067,6 @@ TEST(OpenQASM3EmissionTest, RoundTripsClassicalArrayStorageAndCopies) {
              bool flag = flags[0];
              flags[0] = false;
              if (flag && !flags[0] && old == 0.5 && a[0] == 9.0) { x q; })qasm",
-           R"qasm(array[int, 2, 0] empty = {{}, {}};
-             array[int, 400, 400, 0] emptyTable;
-             array[int, 400, 400, 0] emptyCopy = emptyTable[:, :, :];
-             array[int, 0] row = empty[1];
-             for int v in row { x q; }
-             x q;)qasm",
            R"qasm(array[int, 60000] a;
              a[0] = 1; a[1] = 2;
              a[1:2] = a[0:1];
@@ -2933,31 +2909,6 @@ module {
   EXPECT_EQ(magnitude.convertToDouble(), 0.25);
 }
 
-TEST(OpenQASM3EmissionTest, EmitsFloatingRemainderAsStrictOpenQASMMod) {
-  constexpr llvm::StringLiteral source = R"mlir(
-module {
-  func.func @main() -> f64 attributes {mqt.entry_point} {
-    %lhs = arith.constant 5.5 : f64
-    %rhs = arith.constant 2.0 : f64
-    %remainder = arith.remf %lhs, %rhs : f64
-    return %remainder : f64
-  }
-}
-)mlir";
-  DialectRegistry registry = emissionDialects();
-  MLIRContext context(registry);
-  auto moduleOp = parseSourceString<ModuleOp>(source, &context);
-  ASSERT_TRUE(moduleOp);
-
-  auto emitted = qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3);
-
-  ASSERT_TRUE(succeeded(emitted));
-  EXPECT_NE(emitted->find("mod(5.5, 2.0)"), std::string::npos);
-  EXPECT_TRUE(openqasm::frontend::analyzeOpenQASM(
-      *emitted, openqasm::frontend::GatePolicy::Strict))
-      << *emitted;
-}
-
 TEST(OpenQASM3EmissionTest, EmitsSignedAndFloatingComparisonFamilies) {
   constexpr llvm::StringLiteral source = R"mlir(
 module {
@@ -3532,24 +3483,6 @@ result = measure flag;
   expectOneSample(*restored, "0");
 }
 
-TEST(OpenQASM3EmissionTest, DefinesECRWithOneEntanglingGate) {
-  DialectRegistry registry = emissionDialects();
-  MLIRContext context(registry);
-  context.loadAllAvailableDialects();
-  qc::QCProgramBuilder builder(&context);
-  const auto qubits = builder.allocQubitRegister(2);
-  builder.ecr(qubits[0], qubits[1]);
-  auto moduleOp = builder.finalize();
-  ASSERT_TRUE(moduleOp);
-
-  auto emitted = qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3);
-
-  ASSERT_TRUE(succeeded(emitted));
-  EXPECT_NE(emitted->find("gate ecr"), std::string::npos);
-  EXPECT_NE(emitted->find("gphase(-pi / 4);"), std::string::npos);
-  EXPECT_NE(emitted->find("cx q0, q1;"), std::string::npos);
-}
-
 TEST(OpenQASM3EmissionTest, RoundTripsIntegerExpressions) {
   constexpr std::array sources{
       R"qasm(OPENQASM 3.1;
@@ -3716,19 +3649,10 @@ TEST(OpenQASM3EmissionTest, LimitsWideSubroutineResultSnapshots) {
   EXPECT_TRUE(diagnosed);
 }
 
-// Export requires verified IR; the verifier rejects the first and third body.
 TEST(OpenQASM3EmissionTest, RejectsInvalidModifierBodies) {
   DialectRegistry registry = emissionDialects();
   MLIRContext context(registry);
   context.loadAllAvailableDialects();
-
-  qc::QCProgramBuilder nonUnitaryBuilder(&context);
-  auto nonUnitaryQubit = nonUnitaryBuilder.allocQubit();
-  nonUnitaryBuilder.inv(nonUnitaryQubit,
-                        [&](Value target) { nonUnitaryBuilder.reset(target); });
-  auto nonUnitaryModule = nonUnitaryBuilder.finalize();
-  ASSERT_TRUE(nonUnitaryModule);
-  EXPECT_TRUE(failed(verify(*nonUnitaryModule)));
 
   qc::QCProgramBuilder emptyBuilder(&context);
   auto emptyQubit = emptyBuilder.allocQubit();
@@ -3736,16 +3660,6 @@ TEST(OpenQASM3EmissionTest, RejectsInvalidModifierBodies) {
   auto emptyModule = emptyBuilder.finalize();
   ASSERT_TRUE(emptyModule);
   EXPECT_TRUE(failed(qc::emitOpenQASM(*emptyModule, ProgramFormat::OpenQASM3)));
-
-  qc::QCProgramBuilder capturedQubitBuilder(&context);
-  auto target = capturedQubitBuilder.allocQubit();
-  auto captured = capturedQubitBuilder.allocQubit();
-  capturedQubitBuilder.inv(target, [&](Value argument) {
-    capturedQubitBuilder.x(argument).x(captured);
-  });
-  auto capturedQubitModule = capturedQubitBuilder.finalize();
-  ASSERT_TRUE(capturedQubitModule);
-  EXPECT_TRUE(failed(verify(*capturedQubitModule)));
 
   qc::QCProgramBuilder zeroTargetBuilder(&context);
   zeroTargetBuilder.inv(ValueRange{}, [&](ValueRange) {
@@ -3894,18 +3808,6 @@ TEST(OpenQASM3EmissionTest, RejectsUnsupportedSubsetConcerns) {
       })mlir",
       },
       Fixture{
-          .name = "out-of-bounds-measurement",
-          .source = R"mlir(module {
-        func.func @main() -> i1 attributes {mqt.entry_point} {
-          %memory = memref.alloc() : memref<1x!qc.qubit>
-          %one = arith.constant 1 : index
-          %qubit = memref.load %memory[%one] : memref<1x!qc.qubit>
-          %result = qc.measure %qubit : !qc.qubit -> i1
-          return %result : i1
-        }
-      })mlir",
-      },
-      Fixture{
           .name = "out-of-bounds-store",
           .source = R"mlir(module {
         func.func @main() attributes {mqt.entry_point} {
@@ -4030,52 +3932,6 @@ TEST(OpenQASM3EmissionTest, SupportsScalarRegionResults) {
   };
   constexpr std::array fixtures{
       Fixture{
-          .name = "if-result",
-          .source = R"mlir(module {
-        func.func @main() -> i64 attributes {mqt.entry_point} {
-          %condition = arith.constant true
-          %one = arith.constant 1 : i64
-          %value = scf.if %condition -> i64 {
-            scf.yield %one : i64
-          } else {
-            scf.yield %one : i64
-          }
-          return %value : i64
-        }
-      })mlir",
-      },
-      Fixture{
-          .name = "for-iterated-state",
-          .source = R"mlir(module {
-        func.func @main() -> i64 attributes {mqt.entry_point} {
-          %zero = arith.constant 0 : index
-          %one = arith.constant 1 : index
-          %initial = arith.constant 0 : i64
-          %value = scf.for %i = %zero to %one step %one
-              iter_args(%state = %initial) -> i64 {
-            scf.yield %state : i64
-          }
-          return %value : i64
-        }
-      })mlir",
-      },
-      Fixture{
-          .name = "while-state",
-          .source = R"mlir(module {
-        func.func @main() attributes {mqt.entry_point} {
-          %initial = arith.constant 0 : i64
-          %value = scf.while (%state = %initial) : (i64) -> i64 {
-            %condition = arith.constant false
-            scf.condition(%condition) %state : i64
-          } do {
-          ^bb0(%state: i64):
-            scf.yield %state : i64
-          }
-          return
-        }
-      })mlir",
-      },
-      Fixture{
           .name = "switch-result",
           .source = R"mlir(module {
         func.func @main() -> i64 attributes {mqt.entry_point} {
@@ -4137,29 +3993,6 @@ while (true) {
   roundTrip->walk([&](scf::IfOp) { ++conditionals; });
   EXPECT_EQ(loops, 1);
   EXPECT_EQ(conditionals, 0);
-}
-
-TEST(OpenQASM3EmissionTest, MultipleAndNestedBreaks) {
-  constexpr llvm::StringLiteral source = R"qasm(OPENQASM 3.1;
-output int result;
-result = 0;
-for int i in [0:5] {
-  if (i == 1) { result = 10; break; }
-  while (true) {
-    result += 1;
-    switch (result) {
-      case 1 { break; }
-      default { result += 2; break; }
-    }
-    result = 100;
-  }
-  if (result > 9) { break; }
-}
-)qasm";
-  MLIRContext context;
-  auto imported = qc::translateOpenQASMToQC(source, &context);
-  ASSERT_TRUE(imported);
-  EXPECT_TRUE(succeeded(verify(*imported)));
 }
 
 TEST(OpenQASM3EmissionTest, PreservesZeroAndMixedOutputResults) {

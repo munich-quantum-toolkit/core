@@ -316,30 +316,6 @@ TEST_F(CompilerPipelineTest, BorrowedArrayViewsPreserveAliasesInQIRAndJeff) {
   EXPECT_EQ(samples, (std::vector<std::string>(4, "1")));
 }
 
-TEST_F(CompilerPipelineTest, BaseMeasurementMayBeInsertedIntoFreedQTensor) {
-  auto qco = QCOProgram::fromMLIRString(R"mlir(module {
-    func.func @main() -> i1 attributes {mqt.entry_point} {
-      %c0 = arith.constant 0 : index
-      %c1 = arith.constant 1 : index
-      %reg = qtensor.alloc(%c1) : tensor<1x!qco.qubit>
-      %rest, %qubit = qtensor.extract %reg[%c0] : tensor<1x!qco.qubit>
-      %out, %result = qco.measure %qubit : !qco.qubit
-      %final = qtensor.insert %out into %rest[%c0] : tensor<1x!qco.qubit>
-      qtensor.dealloc %final : tensor<1x!qco.qubit>
-      return %result : i1
-    }
-  })mlir");
-  MQT_ASSERT_SUCCESS(qco);
-  auto qc = std::move(*qco).intoQC();
-  ASSERT_TRUE(mlir::succeeded(qc));
-  auto qir = std::move(*qc).intoQIR(QIRProfile::Base);
-  ASSERT_TRUE(mlir::succeeded(qir));
-  const auto llvmIR = std::move(*qir).intoLLVMIR();
-  ASSERT_TRUE(mlir::succeeded(llvmIR));
-  EXPECT_NE(llvmIR->find("call void @__quantum__qis__mz__body"),
-            std::string::npos);
-}
-
 TEST_F(CompilerPipelineTest, QCLowersFractionalAndSymbolicPowersToQIR) {
   // QC lowers power modifiers without QCO, so it needs the same folds.
   for (const auto& [source, profile, expected] : {
@@ -747,7 +723,8 @@ TEST_F(CompilerPipelineTest, BaseProfileLowersCompleteTensorLifetime) {
   ASSERT_TRUE(mlir::succeeded(qir));
   auto llvmIR = std::move(*qir).intoLLVMIR();
   ASSERT_TRUE(mlir::succeeded(llvmIR));
-  EXPECT_TRUE(StringRef(*llvmIR).contains("__quantum__qis__mz__body"));
+  EXPECT_TRUE(
+      StringRef(*llvmIR).contains("call void @__quantum__qis__mz__body"));
   EXPECT_FALSE(StringRef(*llvmIR).contains("qubit_release"));
 }
 

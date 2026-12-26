@@ -132,6 +132,10 @@ endforeach()
 # MLIR verification alone does not enforce QCO linearity.
 reject_compiler("expected linear QCO value to have exactly one use" "${NONLINEAR_QCO_INPUT}"
                 --run-pipeline "--pass-pipeline=builtin.module()")
+reject_compiler("expected linear QCO value to have exactly one use" "${NONLINEAR_QCO_INPUT}"
+                --emit=qco)
+file(WRITE "${OUTPUT_DIR}/invalid.mlir" "module {\n")
+reject_compiler("expected operation name" "${OUTPUT_DIR}/invalid.mlir")
 
 run_compiler(0 "${reduced}" --run-pipeline "--pass-pipeline=builtin.module(hadamard-lifting)"
              --mlir-print-ir-before-all --mlir-disable-threading)

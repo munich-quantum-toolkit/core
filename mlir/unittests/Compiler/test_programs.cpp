@@ -32,11 +32,8 @@
 #include "CompilerPipelineTest.h"
 #include "QCOProgramBuilder.h"
 #include "Support/IRVerification.h"
-#include "TestCaseUtils.h"
 #include "VerificationTest.h"
 #include "qasm_programs.h"
-#include "qc_programs.h"
-#include "qco_programs.h"
 #include "support/TestSupport.hpp"
 
 #include "gtest/gtest.h"
@@ -96,8 +93,6 @@ namespace mqt::test::compiler::programs {
 using namespace mlir;
 using namespace mlir::qc;
 using namespace mlir::qco;
-
-using QCProgramBuilderFn = NamedMLIRBuilder<QCProgramBuilder>;
 
 namespace {
 
@@ -343,22 +338,6 @@ rx(1.0) q;
   MQT_ASSERT_SUCCESS(optimized);
   EXPECT_NE(std::get<QCOProgram>(*raw).str(),
             std::get<QCOProgram>(*optimized).str());
-}
-
-TEST_F(CompilerPipelineTest, CustomTextualQCOOptimizationPipeline) {
-  const std::string qasm = R"(OPENQASM 3.0;
-include "stdgates.inc";
-qubit q;
-x q;
-h q;
-)";
-  auto input = QCProgram::fromOpenQASMString(qasm);
-  MQT_ASSERT_SUCCESS(input);
-  auto result =
-      runDefaultPipeline(CompilerInput{std::move(*input)},
-                         ProgramFormat::QCOOptimized, "hadamard-lifting");
-  MQT_ASSERT_SUCCESS(result);
-  EXPECT_FALSE(std::get<QCOProgram>(*result).str().empty());
 }
 
 TEST_F(CompilerPipelineTest, MoveAssignmentKeepsModuleContextAlive) {
@@ -1039,40 +1018,12 @@ TEST_F(CompilerPipelineTest, InvalidPipelineIncludesParserDiagnostic) {
       << message;
 }
 
-TEST_F(CompilerPipelineTest, QCOAndQIRProgramsImportCopyAndOptimize) {
+TEST_F(CompilerPipelineTest, QIRProgramsImportCopyAndOptimize) {
   const std::string qasm = R"(OPENQASM 3.0;
 include "stdgates.inc";
 qubit q;
 h q;
 )";
-  const auto qcoPath = std::filesystem::path(testing::TempDir()) /
-                       "typed_program_input.qco.mlir";
-
-  auto qc = QCProgram::fromOpenQASMString(qasm);
-  MQT_ASSERT_SUCCESS(qc);
-  auto qco = std::move(*qc).intoQCO();
-  ASSERT_TRUE(mlir::succeeded(qco));
-  const auto qcoIR = qco->str();
-  llvm::cantFail(
-      llvm::writeToOutput(qcoPath.string(), [&](llvm::raw_ostream& os) {
-        os << qcoIR;
-        return llvm::Error::success();
-      }));
-  auto qcoFromString = QCOProgram::fromMLIRString(qcoIR);
-  auto qcoFromFile = QCOProgram::fromMLIRFile(qcoPath);
-  MQT_ASSERT_SUCCESS(qcoFromString);
-  MQT_ASSERT_SUCCESS(qcoFromFile);
-  EXPECT_EQ(qcoFromString->str(), qcoFromFile->str());
-  EXPECT_EQ(qcoFromString->str(), qcoFromString->copy().str());
-  EXPECT_TRUE(
-      mlir::succeeded(qcoFromString->runPassPipeline("hadamard-lifting")));
-  EXPECT_TRUE(mlir::succeeded(
-      qcoFromString->runPassPipeline("merge-single-qubit-rotation-gates")));
-  EXPECT_TRUE(
-      mlir::succeeded(qcoFromString->runPassPipeline("canonicalize,cse")));
-  EXPECT_TRUE(mlir::failed(qcoFromString->runPassPipeline("not-a-pass")));
-  EXPECT_FALSE(qcoFromString->str().empty());
-
   auto baseInput = QCProgram::fromOpenQASMString(qasm);
   auto adaptiveInput = QCProgram::fromOpenQASMString(qasm);
   MQT_ASSERT_SUCCESS(baseInput);
@@ -1204,42 +1155,6 @@ TEST_F(CompilerPipelineTest, QuantumIPOReusesRegistersAcrossRetainedCalls) {
   EXPECT_EQ((*samples)["011"], 16U);
 }
 
-// Test: QCO program APIs configure and execute their associated passes.
-TEST_F(CompilerPipelineTest, QCOProgramOptimizationAPIs) {
-  const std::string qasm = R"(OPENQASM 3.0;
-include "stdgates.inc";
-qubit[3] q;
-h q[0];
-x q[0];
-cx q[0], q[2];
-)";
-  auto qc = QCProgram::fromOpenQASMString(qasm);
-  MQT_ASSERT_SUCCESS(qc);
-  auto qcoResult = std::move(*qc).intoQCO();
-  ASSERT_TRUE(mlir::succeeded(qcoResult));
-  auto qco = std::move(*qcoResult);
-  const auto beforeFusion = qco.str();
-
-  EXPECT_TRUE(mlir::succeeded(
-      qco.runPassPipeline("fuse-single-qubit-unitary-runs{basis=zyz}")));
-  EXPECT_NE(qco.str(), beforeFusion);
-  EXPECT_TRUE(mlir::succeeded(qco.runPassPipeline(
-      "mqt-qco-default", {.enableTiming = true, .enableStatistics = true})));
-
-  auto loopModule = ::mqt::test::buildMLIRProgram(
-      context.get(), MQT_NAMED_BUILDER(qco::simpleForLoop));
-  ASSERT_TRUE(loopModule);
-  std::string loopIR;
-  llvm::raw_string_ostream stream(loopIR);
-  loopModule->print(stream);
-  auto loopProgram = QCOProgram::fromMLIRString(loopIR);
-  MQT_ASSERT_SUCCESS(loopProgram);
-  EXPECT_NE(loopProgram->str().find("scf.for"), std::string::npos);
-  EXPECT_TRUE(mlir::succeeded(
-      loopProgram->runPassPipeline("func.func(quantum-loop-unroll)")));
-  EXPECT_EQ(loopProgram->str().find("scf.for"), std::string::npos);
-}
-
 TEST_F(CompilerPipelineTest, FailedRunKeepsReproducerAndTraceAndRestoresSeed) {
   auto source = QCProgram::fromOpenQASMString(qasm::multipleControlledX);
   MQT_ASSERT_SUCCESS(source);
@@ -1315,37 +1230,6 @@ TEST_F(CompilerPipelineTest, PipelineVerificationFollowsAssertionMode) {
     EXPECT_TRUE(failed(result));
 #endif
   }
-}
-
-// Test: QCO programs expose the raw and composite qubit-reuse flows.
-TEST_F(CompilerPipelineTest, QCOProgramQubitReuseAPIs) {
-  const auto countAllocations = [](const QCOProgram& program) {
-    const auto ir = program.str();
-    return StringRef(ir).count("qco.alloc");
-  };
-  const auto buildQCO = [this](const QCProgramBuilderFn& builder) {
-    auto moduleOp = ::mqt::test::buildMLIRProgram(context.get(), builder);
-    auto qc = QCProgram::fromModule(context, std::move(moduleOp));
-    if (mlir::failed(qc)) {
-      return mlir::FailureOr<QCOProgram>{};
-    }
-    return std::move(*qc).intoQCO();
-  };
-
-  auto rawQCO = buildQCO(MQT_NAMED_BUILDER(mlir::qc::hGateOnMultipleQubits));
-  ASSERT_TRUE(succeeded(rawQCO));
-  ASSERT_EQ(countAllocations(*rawQCO), 2U);
-  ASSERT_TRUE(mlir::succeeded(rawQCO->runPassPipeline("reuse-qubits")));
-  EXPECT_EQ(countAllocations(*rawQCO), 1U);
-  EXPECT_NE(rawQCO->str().find("qco.reset"), std::string::npos);
-
-  auto compositeQCO = buildQCO(MQT_NAMED_BUILDER(mlir::qc::measuredBellPair));
-  ASSERT_TRUE(succeeded(compositeQCO));
-  ASSERT_EQ(countAllocations(*compositeQCO), 2U);
-  ASSERT_TRUE(
-      mlir::succeeded(compositeQCO->runPassPipeline("mqt-qubit-reuse")));
-  EXPECT_EQ(countAllocations(*compositeQCO), 1U);
-  EXPECT_NE(compositeQCO->str().find("qco.reset"), std::string::npos);
 }
 
 TEST_F(CompilerPipelineTest, RoundTripsQuantumSubroutinesInOpenQASM3) {

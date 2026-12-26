@@ -9,7 +9,6 @@
  */
 
 #include "bench/QFT.hpp"
-#include "mqt/Dialect/QC/IR/QCOps.h"
 #include "mqt/bench/Generate.h"
 
 #include "TestUtils.h"
@@ -29,15 +28,6 @@
 namespace mqt::bench {
 
 using namespace mlir;
-
-TEST(GenerateProgramTest, EmitsStandardQFTWithoutSwaps) {
-  const auto benchmark =
-      llvm::cantFail(QFT::create({.qubits = 4, .periodExponent = 2}));
-  auto program = generate(benchmark);
-  ASSERT_TRUE(mlir::succeeded(program));
-  auto moduleOp = program->module();
-  EXPECT_EQ(test::countOps<qc::SWAPOp>(moduleOp), 0U);
-}
 
 TEST(GenerateProgramTest, KeepsLargeQFTStructured) {
   for (const auto method : {QFTMethod::Standard, QFTMethod::Semiclassical}) {

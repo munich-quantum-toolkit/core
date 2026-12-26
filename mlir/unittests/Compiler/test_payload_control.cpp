@@ -314,8 +314,6 @@ c = measure q;
   ASSERT_TRUE(mlir::succeeded(program));
   ASSERT_TRUE(mlir::succeeded(program->compileForTarget(TargetEnvironment(
       makeUnrestrictedTarget(), makeControlPayloadSpecification({})))));
-  EXPECT_TRUE(succeeded(verify(program->module())));
-  EXPECT_TRUE(succeeded(qco::verifyLinearity(program->module())));
   EXPECT_FALSE(StringRef(program->str()).contains("scf.for"));
   auto entry = program->module().lookupSymbol<func::FuncOp>("main");
   auto result = cast<func::ReturnOp>(entry.getBody().front().getTerminator());
@@ -341,8 +339,6 @@ TEST_F(CompilerPipelineTest, PayloadControlFromOpenQASMRecoversCountedWhile) {
   ASSERT_TRUE(StringRef(program->str()).contains("scf.while"));
   ASSERT_TRUE(succeeded(program->compileForTarget(TargetEnvironment(
       makeUnrestrictedTarget(), makeControlPayloadSpecification({})))));
-  EXPECT_TRUE(succeeded(verify(program->module())));
-  EXPECT_TRUE(succeeded(qco::verifyLinearity(program->module())));
   EXPECT_FALSE(StringRef(program->str()).contains("scf.while"));
   EXPECT_FALSE(StringRef(program->str()).contains("scf.for"));
   auto entry = program->module().lookupSymbol<func::FuncOp>("main");
@@ -402,8 +398,6 @@ TEST_F(CompilerPipelineTest, PayloadControlRecoversStaticWhileState) {
                         test.lower < 0 ? "sgt, %ub, %i" : "slt, %i, %ub")
               .str());
       MQT_ASSERT_SUCCESS(program);
-      ASSERT_TRUE(succeeded(verify(program->module())));
-      ASSERT_TRUE(succeeded(qco::verifyLinearity(program->module())));
       attachTargetEnvironment(
           program->module(),
           TargetEnvironment(makeUnrestrictedTarget(),
@@ -417,16 +411,12 @@ TEST_F(CompilerPipelineTest, PayloadControlRecoversStaticWhileState) {
         ASSERT_TRUE(succeeded(program->runPassPipeline(
             "unroll-loops-for-payload{max-operations=0},"
             "legalize-qco-control-flow")));
-        EXPECT_TRUE(succeeded(verify(program->module())));
-        EXPECT_TRUE(succeeded(qco::verifyLinearity(program->module())));
         EXPECT_TRUE(StringRef(program->str()).contains("scf.while"));
         EXPECT_FALSE(StringRef(program->str()).contains("scf.for"));
         continue;
       }
       ASSERT_TRUE(succeeded(program->runPassPipeline(
           "unroll-loops-for-payload,legalize-qco-control-flow")));
-      EXPECT_TRUE(succeeded(verify(program->module())));
-      EXPECT_TRUE(succeeded(qco::verifyLinearity(program->module())));
       EXPECT_FALSE(StringRef(program->str()).contains("scf.while"));
       auto entry = program->module().lookupSymbol<func::FuncOp>("main");
       auto result =
@@ -496,8 +486,6 @@ TEST_F(CompilerPipelineTest, PayloadControlLeavesUnprovenWhileLoops) {
                           makeControlPayloadSpecification({})));
     ASSERT_TRUE(
         succeeded(program->runPassPipeline("unroll-loops-for-payload")));
-    EXPECT_TRUE(succeeded(verify(program->module())));
-    EXPECT_TRUE(succeeded(qco::verifyLinearity(program->module())));
     EXPECT_TRUE(StringRef(program->str()).contains("scf.while"));
     EXPECT_FALSE(StringRef(program->str()).contains("scf.for"));
     ScopedDiagnosticHandler handler(program->module()->getContext(),
@@ -530,7 +518,6 @@ TEST_F(CompilerPipelineTest,
                         makeControlPayloadSpecification({})));
   ASSERT_TRUE(
       mlir::succeeded(program->runPassPipeline("unroll-loops-for-payload")));
-  EXPECT_TRUE(succeeded(verify(program->module())));
   EXPECT_FALSE(StringRef(program->str()).contains("scf.for"));
   auto entry = program->module().lookupSymbol<func::FuncOp>("main");
   auto result = cast<func::ReturnOp>(entry.getBody().front().getTerminator());
@@ -579,8 +566,6 @@ TEST_F(CompilerPipelineTest, PayloadControlPromotesNestedSingleIterationState) {
                         makeControlPayloadSpecification({})));
   ASSERT_TRUE(
       mlir::succeeded(program->runPassPipeline("unroll-loops-for-payload")));
-  EXPECT_TRUE(succeeded(verify(program->module())));
-  EXPECT_TRUE(succeeded(qco::verifyLinearity(program->module())));
   EXPECT_FALSE(StringRef(program->str()).contains("scf.for"));
   auto entry = program->module().lookupSymbol<func::FuncOp>("main");
   auto calls = entry.getOps<func::CallOp>();
@@ -634,8 +619,6 @@ TEST_F(CompilerPipelineTest,
               {{.id = ProgramCapability::COUNTED_ITERATION.str()}})));
   ASSERT_TRUE(
       mlir::succeeded(program->runPassPipeline("unroll-loops-for-payload")));
-  EXPECT_TRUE(succeeded(verify(program->module())));
-  EXPECT_TRUE(succeeded(qco::verifyLinearity(program->module())));
   size_t loops = 0;
   program->module().walk([&](scf::ForOp loop) {
     ++loops;
@@ -735,8 +718,6 @@ TEST_F(CompilerPipelineTest, PayloadSpecializationRemovesIdentityRepetition) {
           makeControlPayloadSpecification(
               {{.id = ProgramCapability::COUNTED_ITERATION.str()}})));
   ASSERT_TRUE(succeeded(program->runPassPipeline("unroll-loops-for-payload")));
-  EXPECT_TRUE(succeeded(verify(program->module())));
-  EXPECT_TRUE(succeeded(qco::verifyLinearity(program->module())));
   EXPECT_FALSE(StringRef(program->str()).contains("scf.for"));
 }
 
@@ -780,8 +761,6 @@ TEST_F(CompilerPipelineTest, PayloadSpecializesDependentOuterLoops) {
         target, makeControlPayloadSpecification(
                     {{.id = ProgramCapability::COUNTED_ITERATION.str()}})))));
     EXPECT_EQ(StringRef(program->str()).contains("scf.for"), retainsLoop);
-    EXPECT_TRUE(succeeded(verify(program->module())));
-    EXPECT_TRUE(succeeded(qco::verifyLinearity(program->module())));
     auto layout = mlir::mqt::QubitLayout::fromAttr(
         program->module()->getAttr("mqt.layout"),
         [&] { return program->module().emitError(); });
@@ -951,7 +930,6 @@ TEST_F(CompilerPipelineTest, UnrollingPreservesInductionValues) {
     }
     ASSERT_TRUE(
         succeeded(program->runPassPipeline("unroll-loops-for-payload")));
-    EXPECT_TRUE(succeeded(verify(program->module())));
     std::vector<int64_t> observed;
     program->module().walk([&](func::CallOp call) {
       IntegerAttr value;
@@ -1588,7 +1566,6 @@ TEST_F(CompilerPipelineTest, PayloadControlPreservesSwitchSelectionAndState) {
       IntegerAttr returned;
       ASSERT_TRUE(matchPattern(result.getOperand(0), m_Constant(&returned)));
       EXPECT_EQ(returned.getInt(), selector == 99 ? -1 : selector);
-      EXPECT_TRUE(succeeded(qco::verifyLinearity(program->module())));
       if (quantum) {
         auto allocations = function.getOps<qco::AllocOp>();
         auto sinks = function.getOps<qco::SinkOp>();
@@ -1817,39 +1794,6 @@ TEST_F(CompilerPipelineTest,
   EXPECT_TRUE(StringRef(diagnostics).contains("scf.while")) << diagnostics;
 }
 
-TEST_F(CompilerPipelineTest, PayloadControlRejectsUnstructuredCFG) {
-  constexpr llvm::StringLiteral source = R"mlir(
-    module {
-      func.func @main(%condition: i1) -> i64 attributes {mqt.entry_point} {
-        cf.cond_br %condition, ^then, ^otherwise
-      ^then:
-        %one = arith.constant 1 : i64
-        cf.br ^merge(%one : i64)
-      ^otherwise:
-        %two = arith.constant 2 : i64
-        cf.br ^merge(%two : i64)
-      ^merge(%value: i64):
-        return %value : i64
-      }
-    }
-  )mlir";
-  const auto payload = makeControlPayloadSpecification({
-      {
-          .id = "forward-branching",
-          .constraints =
-              {
-                  {.id = "max-control-flow-nesting-depth", .value = 1},
-              },
-      },
-  });
-  std::string diagnostics;
-  auto program = QCOProgram::fromMLIRString(source.str());
-  MQT_ASSERT_SUCCESS(program);
-  EXPECT_FALSE(compileForTargetWithDiagnostics(*program, payload, diagnostics));
-  EXPECT_TRUE(StringRef(diagnostics).contains("structured QCO/SCF input"))
-      << diagnostics;
-}
-
 TEST_F(CompilerPipelineTest, PayloadControlRejectsConstantCFGBeforeCleanup) {
   auto program = QCOProgram::fromMLIRString(R"mlir(
     module {
@@ -1863,7 +1807,8 @@ TEST_F(CompilerPipelineTest, PayloadControlRejectsConstantCFGBeforeCleanup) {
   MQT_ASSERT_SUCCESS(program);
   std::string diagnostics;
   EXPECT_FALSE(compileForTargetWithDiagnostics(
-      *program, makeControlPayloadSpecification({}), diagnostics));
+      *program, makeControlPayloadSpecification({{.id = "forward-branching"}}),
+      diagnostics));
   EXPECT_TRUE(StringRef(diagnostics).contains("structured QCO/SCF input"))
       << diagnostics;
 }

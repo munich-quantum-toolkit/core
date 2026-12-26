@@ -15,14 +15,6 @@ add_test(
     "${CMAKE_CURRENT_SOURCE_DIR}/verify_qir_output.cmake")
 
 add_test(
-  NAME mqt-core-compile-invalid-mlir-test
-  COMMAND
-    ${CMAKE_COMMAND} "-DMQT_CORE_CLI=$<TARGET_FILE:mqt-core>"
-    "-DNONLINEAR_QCO_INPUT=${CMAKE_CURRENT_SOURCE_DIR}/nonlinear.qco.mlir"
-    "-DOUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/invalid-output-$<CONFIG>" -P
-    "${CMAKE_CURRENT_SOURCE_DIR}/verify_invalid_mlir.cmake")
-
-add_test(
   NAME mqt-core-compile-debugging-test
   COMMAND
     ${CMAKE_COMMAND}
