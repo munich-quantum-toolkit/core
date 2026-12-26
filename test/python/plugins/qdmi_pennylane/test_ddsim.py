@@ -486,6 +486,19 @@ def test_measurement_scalar_promotion() -> None:
     assert circuit() == {"101": 4}
 
 
+def test_tapes_without_static_wires() -> None:
+    """Import a global phase and dynamic wires without any labeled wire."""
+    from .sdk import qp
+
+    def circuit() -> None:
+        qp.GlobalPhase(0.1)
+        with qp.allocate(1) as wire:
+            qp.X(wire[0])
+
+    counts = QCProgram.from_pennylane(qp.tape.make_qscript(circuit)()).operation_counts()
+    assert counts["qc.gphase"] == counts["qc.x"] == 1
+
+
 def test_conditional_block_reuses_predicate() -> None:
     """Import a shared parity once, even before compiler cleanup."""
     from .sdk import qp
