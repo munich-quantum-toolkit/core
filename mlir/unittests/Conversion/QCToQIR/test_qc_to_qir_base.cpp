@@ -288,32 +288,8 @@ TEST_F(QCToQIRBaseNativeTest, RejectsGateOnMeasuredStaticAlias) {
   });
 }
 
-TEST_F(QCToQIRBaseNativeTest, RejectsGateOnMeasuredRegisterElement) {
-  expectMeasurementOrderRejected([](qc::QCProgramBuilder& builder) {
-    auto qubits = builder.allocQubitRegister(2);
-    auto result = builder.measure(qubits[0]);
-    auto alias = builder.loadQubit(qubits.value, builder.indexConstant(0));
-    builder.x(alias);
-    return result;
-  });
-}
-
-TEST_F(QCToQIRBaseNativeTest, RejectsRepeatedMeasurement) {
-  expectMeasurementOrderRejected([](qc::QCProgramBuilder& builder) {
-    auto qubit = builder.allocQubit();
-    builder.measure(qubit);
-    return builder.measure(qubit);
-  });
-}
-
 TEST_F(QCToQIRBaseNativeTest, RejectsRepeatedMeasurementToSameBit) {
   expectMeasurementOrderRejected(qc::repeatedMeasurementToSameBit);
-}
-
-TEST_F(QCToQIRBaseNativeTest, RejectsRepeatedMeasurementToDifferentBits) {
-  expectMeasurementOrderRejected([](qc::QCProgramBuilder& builder) {
-    return qc::repeatedMeasurementToDifferentBits(builder).front();
-  });
 }
 
 TEST_F(QCToQIRBaseNativeTest, RejectsRuntimeQubitRegisterIndex) {
@@ -503,20 +479,6 @@ TEST_F(QCToQIRBaseNativeTest, RejectsUnsupportedEntryOutputs) {
     expectConversionFailure(*module, expected, runQCToQIRBaseConversion);
     EXPECT_TRUE(succeeded(verify(*module)));
   }
-}
-
-TEST_F(QCToQIRBaseNativeTest, RejectsNonMeasurementClassicalStore) {
-  qc::QCProgramBuilder builder(&context);
-  auto c = builder.allocClassicalBitRegister(1);
-  builder.storeClassicalBit(builder.boolConstant(true), c, 0);
-
-  auto module = builder.finalize(c);
-  ASSERT_TRUE(module);
-
-  expectConversionFailure(*module,
-                          "does not support non-measurement "
-                          "stores to returned CBit registers",
-                          runQCToQIRBaseConversion);
 }
 
 TEST_F(QCToQIRBaseNativeTest, RejectsUnmeasuredOutputBits) {

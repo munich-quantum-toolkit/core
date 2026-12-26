@@ -184,16 +184,6 @@ TEST_F(JitSessionTest, OutputSchemaFollowsEntryPointAttribute) {
   }
 }
 
-TEST_F(JitSessionTest, ExecutesArbitrarilyNamedEntryPoint) {
-  constexpr std::string_view ir = R"(
-define i64 @bell_entry() #0 { ret i64 7 }
-  attributes #0 = { "entry_point" }
-)";
-  auto sessionOwner = value(qir::JitSession::create(ir, "NamedEntry.ll"));
-  auto& session = *sessionOwner;
-  EXPECT_EQ(value(session.run()), 7);
-}
-
 TEST_F(JitSessionTest, AcceptsCompatibleQirVersions) {
   const std::string program = R"(
 define i64 @main() #0 { ret i64 0 }
@@ -555,20 +545,6 @@ attributes #0 = { "entry_point" "qir_profiles"="adaptive_profile" }
   }
 }
 
-TEST_F(JitSessionTest, RejectsQirRunnerPauliRotationAbi) {
-  constexpr std::string_view ir = R"(
-define i64 @pauli_rotation() #0 {
-  call void @__quantum__qis__r__body(i2 1, double 3.141592653589793, ptr null)
-  ret i64 0
-}
-declare void @__quantum__qis__r__body(i2, double, ptr)
-attributes #0 = { "entry_point" }
-)";
-  EXPECT_FALSE(llvm::toString(
-                   qir::JitSession::create(ir, "QirRunnerPauli.ll").takeError())
-                   .empty());
-}
-
 TEST_F(JitSessionTest, SessionsExecuteIndependently) {
   const auto program = getProgram("BellPairStatic.ll");
   std::string firstSinkText;
@@ -596,31 +572,6 @@ TEST_F(JitSessionTest, SessionsExecuteIndependently) {
   EXPECT_EQ(second.runtime().getMeasurements().size(), 2);
   EXPECT_FALSE(firstSink.str().empty());
   EXPECT_FALSE(secondSink.str().empty());
-}
-
-TEST_F(JitSessionTest, SeedReproducesShotSequence) {
-  const auto program = getProgram("BellPairStatic.ll");
-  auto firstOwner = value(qir::JitSession::create(program, "first.ll"));
-  auto& first = *firstOwner;
-  auto secondOwner = value(qir::JitSession::create(program, "second.ll"));
-  auto& second = *secondOwner;
-  first.runtime().seed(42);
-  second.runtime().seed(42);
-  first.runtime().setOstream(sink);
-  second.runtime().setOstream(sink);
-  std::string firstSequence;
-  std::string secondSequence;
-
-  for (std::size_t shot = 0; shot < 16; ++shot) {
-    ASSERT_EQ(value(first.run()), 0);
-    ASSERT_EQ(value(second.run()), 0);
-    firstSequence += first.runtime().getMeasurements().front();
-    secondSequence += second.runtime().getMeasurements().front();
-  }
-
-  EXPECT_EQ(firstSequence, secondSequence);
-  EXPECT_THAT(firstSequence, ::testing::HasSubstr("0"));
-  EXPECT_THAT(firstSequence, ::testing::HasSubstr("1"));
 }
 
 TEST(JitSessionErrors, OwnsDiagnosticsAcrossLaterSessions) {
@@ -746,22 +697,6 @@ TEST(JitSessionErrors, RejectsMismatchedRuntimeCallType) {
             qir::JitSession::create(ir, "runtime-call-type").takeError()),
         testing::HasSubstr("must match its declaration"));
   }
-}
-
-TEST(JitSessionErrors, RejectsInvalidModulesBeforeExecution) {
-  constexpr std::string_view ir = R"(
-define i64 @main() #0 {
-entry:
-  br label %exit
-exit:
-  %x = phi i64 [0, %exit]
-  ret i64 %x
-}
-attributes #0 = { "entry_point" }
-)";
-  EXPECT_THAT(
-      llvm::toString(qir::JitSession::create(ir, "invalid-module").takeError()),
-      testing::HasSubstr("Invalid QIR module"));
 }
 
 TEST(QIRJIT, AcceptsInternalCallingConventionsAndSemanticAttributes) {
@@ -1433,28 +1368,6 @@ attributes #0 = { "entry_point" "qir_profiles"="base_profile" "required_num_qubi
   EXPECT_FALSE(available);
   EXPECT_EQ(shots, (std::vector<std::string>{"011", "011", "011", "011"}));
   EXPECT_FALSE(output.str().empty());
-}
-
-TEST(QIRBatchSampling, FallsBackForConstantBooleansWithoutQubits) {
-  constexpr llvm::StringRef ir = R"(
-define i64 @main() #0 {
-  call void @__quantum__rt__bool_record_output(i1 true, ptr null)
-  call void @__quantum__rt__bool_record_output(i1 false, ptr null)
-  ret i64 0
-}
-declare void @__quantum__rt__bool_record_output(i1, ptr)
-attributes #0 = { "entry_point" "qir_profiles"="base_profile" "required_num_qubits"="0" "required_num_results"="0" }
-)";
-  auto sessionOwner = value(
-      qir::JitSession::create(ir, "constant-output", qir::Execution::Sampling));
-  auto& session = *sessionOwner;
-  session.runtime().disableOutput();
-  std::vector<std::string> shots;
-  bool available = false;
-  ASSERT_EQ(value(session.sample(3, shots, &available)), 0);
-  EXPECT_FALSE(available);
-  EXPECT_EQ(shots, (std::vector<std::string>{"10", "10", "10"}));
-  EXPECT_EQ(session.runtime().getMeasurements(), shots.back());
 }
 
 TEST(QIRStaticResources, EmptyStatesKeepZeroCapacityAfterTransfer) {

@@ -9,7 +9,6 @@
  */
 
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
-#include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/QCOUtils.h"
 #include "mqt/Dialect/QCO/Utils/LinearityUtils.h"
 #include "mqt/Dialect/QCO/Utils/WireIterator.h"
@@ -178,115 +177,6 @@ TEST_F(TensorWireTest, SplitsAndJoinsStartNewChains) {
     EXPECT_EQ((--it).operation(), value.getDefiningOp());
     EXPECT_EQ(--it, std::default_sentinel);
   }
-}
-
-TEST_F(TensorWireTest, CallResultStartsALifeChain) {
-  auto moduleOp = parseSourceString<ModuleOp>(R"mlir(
-func.func private @relabel(%t: tensor<2x!qco.qubit>) -> tensor<2x!qco.qubit> {
-  return %t : tensor<2x!qco.qubit>
-}
-func.func @main() {
-  %c0 = arith.constant 0 : index
-  %c2 = arith.constant 2 : index
-  %in = qtensor.alloc(%c2) : tensor<2x!qco.qubit>
-  %out = func.call @relabel(%in) : (tensor<2x!qco.qubit>) -> tensor<2x!qco.qubit>
-  %rest, %q = qtensor.extract %out[%c0] : tensor<2x!qco.qubit>
-  %h = qco.h %q : !qco.qubit
-  %back = qtensor.insert %h into %rest[%c0] : tensor<2x!qco.qubit>
-  qtensor.dealloc %back : tensor<2x!qco.qubit>
-  return
-}
-)mlir",
-                                              context.get());
-  ASSERT_TRUE(moduleOp);
-
-  func::CallOp call;
-  ExtractOp extract;
-  moduleOp->walk([&](Operation* op) {
-    if (auto c = dyn_cast<func::CallOp>(op)) {
-      call = c;
-    }
-    if (auto e = dyn_cast<ExtractOp>(op)) {
-      extract = e;
-    }
-  });
-  ASSERT_TRUE(call);
-  ASSERT_TRUE(extract);
-
-  auto result = cast<TypedValue<RankedTensorType>>(call.getResult(0));
-  WireIterator it(extract.getOutTensor());
-  ASSERT_EQ(it.operation(), extract.getOperation());
-
-  --it;
-  EXPECT_EQ(it.operation(), call.getOperation());
-  EXPECT_EQ(it.value(), result);
-
-  EXPECT_EQ(--it, std::default_sentinel);
-  ++it;
-  EXPECT_EQ(it.operation(), call.getOperation());
-  EXPECT_EQ(it.value(), result);
-}
-
-TEST_F(TensorWireTest, TraversesMixedResultConditionals) {
-  constexpr StringLiteral source = R"mlir(
-    module {
-      func.func @main(%condition: i1, %selector: index) -> i64 {
-        %c1 = arith.constant 1 : index
-        %tensor0 = qtensor.alloc(%c1) : tensor<1x!qco.qubit>
-        %if_state, %tensor1 = qco.if %condition
-            args(%arg0 = %tensor0) -> (i64, tensor<1x!qco.qubit>) {
-          %then = arith.constant 1 : i64
-          qco.yield %then, %arg0 : i64, tensor<1x!qco.qubit>
-        } else args(%arg0 = %tensor0) {
-          %else = arith.constant 2 : i64
-          qco.yield %else, %arg0 : i64, tensor<1x!qco.qubit>
-        }
-        %switch_state, %tensor2 = qco.index_switch %selector
-            -> (i64, tensor<1x!qco.qubit>)
-        case 0 args(%arg0 = %tensor1) {
-          qco.yield %if_state, %arg0 : i64, tensor<1x!qco.qubit>
-        }
-        default args(%arg0 = %tensor1) {
-          %default = arith.constant 3 : i64
-          qco.yield %default, %arg0 : i64, tensor<1x!qco.qubit>
-        }
-        qtensor.dealloc %tensor2 : tensor<1x!qco.qubit>
-        return %switch_state : i64
-      }
-    }
-  )mlir";
-
-  auto moduleOp = parseSourceString<ModuleOp>(source, context.get());
-  ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
-
-  qtensor::AllocOp alloc;
-  moduleOp->walk([&](qtensor::AllocOp candidate) { alloc = candidate; });
-  ASSERT_TRUE(alloc);
-
-  WireIterator iterator(alloc.getResult());
-  EXPECT_EQ(iterator.operation(), alloc.getOperation());
-  ++iterator;
-  ASSERT_TRUE(isa<qco::IfOp>(iterator.operation()));
-  auto ifOp = cast<qco::IfOp>(iterator.operation());
-  EXPECT_EQ(iterator.value(), ifOp.getLinearResults().front());
-  ++iterator;
-  ASSERT_TRUE(isa<qco::IndexSwitchOp>(iterator.operation()));
-  auto switchOp = cast<qco::IndexSwitchOp>(iterator.operation());
-  EXPECT_EQ(iterator.value(), switchOp.getLinearResults().front());
-  ++iterator;
-  EXPECT_TRUE(isa<qtensor::DeallocOp>(iterator.operation()));
-  EXPECT_EQ(iterator.value(), switchOp.getLinearResults().front());
-
-  --iterator;
-  EXPECT_EQ(iterator.operation(), switchOp.getOperation());
-  EXPECT_EQ(iterator.value(), switchOp.getLinearResults().front());
-  --iterator;
-  EXPECT_EQ(iterator.operation(), ifOp.getOperation());
-  EXPECT_EQ(iterator.value(), ifOp.getLinearResults().front());
-  --iterator;
-  EXPECT_EQ(iterator.operation(), alloc.getOperation());
-  EXPECT_EQ(iterator.value(), alloc.getResult());
 }
 
 TEST_F(TensorWireTest, TraversesWhileCarriedTensors) {

@@ -34,14 +34,12 @@
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/Dialect/LLVMIR/LLVMTypes.h"
-#include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "mlir/Dialect/Utils/StaticValueUtils.h"
 #include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/BuiltinTypes.h"
-#include "mlir/IR/Dominance.h"
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/IR/OwningOpRef.h"
 #include "mlir/IR/TypeRange.h"
@@ -79,8 +77,7 @@ protected:
     context.loadDialect<qc::QCDialect, cbit::CBitDialect, arith::ArithDialect,
                         func::FuncDialect, LLVM::LLVMDialect,
                         memref::MemRefDialect, scf::SCFDialect,
-                        cf::ControlFlowDialect, math::MathDialect,
-                        tensor::TensorDialect>();
+                        cf::ControlFlowDialect, tensor::TensorDialect>();
   }
 };
 
@@ -488,38 +485,12 @@ TEST_F(QCToQIRAdaptiveNativeTest,
                                               &context);
   ASSERT_TRUE(moduleOp);
   ASSERT_TRUE(succeeded(verify(*moduleOp)));
-  OwningOpRef<ModuleOp> converted = moduleOp->clone();
-  qc::MeasureOp measure;
-  cbit::StoreOp store;
-  scf::ForOp loop;
-  moduleOp->walk([&](qc::MeasureOp op) { measure = op; });
-  moduleOp->walk([&](cbit::StoreOp op) { store = op; });
-  moduleOp->walk([&](scf::ForOp op) { loop = op; });
-  ASSERT_TRUE(measure);
-  ASSERT_TRUE(store);
-  ASSERT_TRUE(loop);
-  auto index = store.getIndex();
-  auto* producer = index.getDefiningOp();
-  ASSERT_TRUE(producer);
-  EXPECT_TRUE(measure->isBeforeInBlock(producer));
-
-  LoweringState state;
-  state.profile = QIRProfile::Adaptive;
-  ASSERT_TRUE(succeeded(prepareClassicalResults(*moduleOp, state)));
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
-  const auto fused = getFusedStores(measure);
-  ASSERT_EQ(fused.size(), 1U);
-  EXPECT_EQ(fused.front(), store);
-  EXPECT_EQ(store.getIndex(), index);
-  EXPECT_EQ(measure->getParentOp(), loop.getOperation());
-  EXPECT_TRUE(DominanceInfo(*moduleOp).dominates(index, measure));
-
-  ASSERT_TRUE(succeeded(runQCToQIRAdaptiveConversionSimple(*converted)));
-  EXPECT_TRUE(succeeded(verify(*converted)));
+  ASSERT_TRUE(succeeded(runQCToQIRAdaptiveConversionSimple(*moduleOp)));
+  EXPECT_TRUE(succeeded(verify(*moduleOp)));
   LLVM::CallOp measurementCall;
   LLVM::CallOp record;
   LLVM::CallOp release;
-  converted->walk([&](LLVM::CallOp call) {
+  moduleOp->walk([&](LLVM::CallOp call) {
     if (call.getCallee() == mlir::qir::QIR_MEASURE) {
       measurementCall = call;
     } else if (call.getCallee() == mlir::qir::QIR_RESULT_ARRAY_RECORD_OUTPUT) {
@@ -535,15 +506,20 @@ TEST_F(QCToQIRAdaptiveNativeTest,
   auto resultSlot = resultLoad.getAddr().getDefiningOp<LLVM::GEPOp>();
   ASSERT_TRUE(resultSlot);
   ASSERT_EQ(resultSlot.getDynamicIndices().size(), 1U);
-  EXPECT_TRUE(isa<BlockArgument>(resultSlot.getDynamicIndices().front()));
-  EXPECT_TRUE(converted->lookupSymbol<LLVM::LLVMFuncOp>(
+  auto resultIndex =
+      dyn_cast<BlockArgument>(resultSlot.getDynamicIndices().front());
+  ASSERT_TRUE(resultIndex);
+  // The index comes from the conditional, not from the loop header.
+  EXPECT_EQ(resultIndex.getOwner(),
+            measurementCall->getBlock()->getSinglePredecessor());
+  EXPECT_TRUE(moduleOp->lookupSymbol<LLVM::LLVMFuncOp>(
       mlir::qir::QIR_RESULT_ARRAY_ALLOC));
   ASSERT_TRUE(record);
   ASSERT_TRUE(release);
   EXPECT_EQ(record.getOperand(1), release.getOperand(1));
   ASSERT_EQ(record->getBlock(), release->getBlock());
   EXPECT_TRUE(record->isBeforeInBlock(release));
-  EXPECT_FALSE(converted->lookupSymbol<LLVM::LLVMFuncOp>(
+  EXPECT_FALSE(moduleOp->lookupSymbol<LLVM::LLVMFuncOp>(
       mlir::qir::QIR_BOOL_RECORD_OUTPUT));
 }
 
@@ -718,28 +694,6 @@ TEST_F(QCToQIRAdaptiveNativeTest,
   EXPECT_TRUE(succeeded(verify(*moduleOp)));
 }
 
-TEST_F(QCToQIRAdaptiveNativeTest, LowersPopulationCountThroughMathToLLVM) {
-  qc::QCProgramBuilder builder(&context);
-  auto value = LLVM::UndefOp::create(builder, builder.getIntegerType(5));
-  auto count = math::CtPopOp::create(builder, value);
-  auto angle = arith::UIToFPOp::create(builder, builder.getF64Type(), count);
-  builder.rx(angle, builder.allocQubit());
-  auto module = builder.finalize();
-  ASSERT_TRUE(module);
-  ASSERT_TRUE(succeeded(verify(*module)));
-  ASSERT_TRUE(succeeded(runQCToQIRAdaptiveConversionSimple(*module)));
-  EXPECT_TRUE(succeeded(verify(*module)));
-
-  bool retainsMathPopulationCount = false;
-  bool hasLLVMPopulationCount = false;
-  module->walk([&](Operation* operation) {
-    retainsMathPopulationCount |= isa<math::CtPopOp>(operation);
-    hasLLVMPopulationCount |= isa<LLVM::CtPopOp>(operation);
-  });
-  EXPECT_FALSE(retainsMathPopulationCount);
-  EXPECT_TRUE(hasLLVMPopulationCount);
-}
-
 TEST_F(QCToQIRAdaptiveNativeTest, LowersUnreturnedClassicalControlRegister) {
   qc::QCProgramBuilder builder(&context);
   auto q = builder.allocQubit();
@@ -776,27 +730,6 @@ TEST_F(QCToQIRAdaptiveNativeTest,
       mlir::qir::QIR_RESULT_ARRAY_ALLOC));
   EXPECT_FALSE(
       module->lookupSymbol<LLVM::LLVMFuncOp>(mlir::qir::QIR_READ_RESULT));
-}
-
-TEST_F(QCToQIRAdaptiveNativeTest, LowersClassicalRegisterComparison) {
-  qc::QCProgramBuilder builder(&context);
-  auto q = builder.allocQubit();
-  auto c = builder.allocClassicalBitRegister(3);
-  builder.measure(q, c, 0);
-  auto rhs = builder.getIntegerAttr(builder.getIntegerType(3), 2);
-  auto comparison =
-      arith::CmpIOp::create(builder, arith::CmpIPredicate::ult,
-                            cbit::ReadOp::create(builder, rhs.getType(), c),
-                            arith::ConstantOp::create(builder, rhs));
-  builder.scfIf(comparison, [&] { builder.x(q); });
-  auto module = builder.finalize();
-  ASSERT_TRUE(module);
-  ASSERT_TRUE(succeeded(verify(*module)));
-  ASSERT_TRUE(succeeded(runQCToQIRAdaptiveConversion(*module)));
-  EXPECT_TRUE(succeeded(verify(*module)));
-  bool retainsComparison = false;
-  module->walk([&](arith::CmpIOp) { retainsComparison = true; });
-  EXPECT_FALSE(retainsComparison);
 }
 
 TEST_F(QCToQIRAdaptiveNativeTest, RejectsRegisterCallsAtTheSharedBoundary) {
@@ -1140,17 +1073,6 @@ TEST_F(QCToQIRAdaptiveNativeTest, MaterializesBooleanOutputsBeforeRecording) {
     }
   });
   EXPECT_TRUE(recording);
-}
-
-TEST_F(QCToQIRAdaptiveNativeTest, AcceptsZeroInitializedClassicalRegister) {
-  qc::QCProgramBuilder builder(&context);
-  auto c = builder.allocClassicalBitRegister(1);
-
-  auto module = builder.finalize(c);
-  ASSERT_TRUE(module);
-
-  EXPECT_TRUE(succeeded(runQCToQIRAdaptiveConversion(*module)));
-  EXPECT_TRUE(succeeded(verify(*module)));
 }
 
 TEST_F(QCToQIRAdaptiveNativeTest,

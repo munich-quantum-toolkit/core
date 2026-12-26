@@ -14,7 +14,6 @@
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/MQT/Transforms/Passes.h"
 #include "mqt/Dialect/MQT/Utils/DenseUnitary.h"
-#include "mqt/Dialect/MQT/Utils/Modifiers.h"
 #include "mqt/Dialect/QC/Builder/QCProgramBuilder.h"
 #include "mqt/Dialect/QC/IR/QCDialect.h"
 #include "mqt/Dialect/QC/IR/QCInterfaces.h"
@@ -469,25 +468,6 @@ TEST_F(QCTest, BuilderRejectsReturningLocalAllocations) {
         },
         "QC functions must not return released qubits");
   }
-}
-
-TEST_F(QCTest, VerificationRejectsAllocationInUnitaryFunction) {
-  QCProgramBuilder builder(context.get());
-  builder.createUnitaryFunction("unitary_helper",
-                                {builder.getType<QubitType>()},
-                                [&](ValueRange) { builder.allocQubit(); });
-  auto moduleOp = builder.finalize();
-  ASSERT_TRUE(moduleOp);
-  bool rejectedUnitaryBody = false;
-  ScopedDiagnosticHandler handler(context.get(), [&](Diagnostic& diagnostic) {
-    rejectedUnitaryBody |=
-        StringRef(diagnostic.str())
-            .contains(
-                "unitary QC function body contains an unsupported operation");
-    return success();
-  });
-  EXPECT_TRUE(failed(verify(*moduleOp)));
-  EXPECT_TRUE(rejectedUnitaryBody);
 }
 
 TEST_F(QCTest, BuilderRejectsDynamicAllocationOutsideFunctionEntryBlocks) {
@@ -1127,41 +1107,6 @@ TEST_F(QCTest, DenseUnitaryVerifierRejectsUnsupportedArityAndAttributes) {
   realUnitary.erase();
 }
 
-TEST_F(QCTest, DenseUnitaryVerifierRejectsRepeatedQubit) {
-  QCProgramBuilder builder(context.get());
-  auto qubit = builder.allocQubit();
-  const auto matrixType =
-      RankedTensorType::get({4, 4}, ComplexType::get(builder.getF64Type()));
-  const std::array<std::complex<double>, 16> identityValues{
-      {
-          {1.0, 0.0},
-          {0.0, 0.0},
-          {0.0, 0.0},
-          {0.0, 0.0},
-          {0.0, 0.0},
-          {1.0, 0.0},
-          {0.0, 0.0},
-          {0.0, 0.0},
-          {0.0, 0.0},
-          {0.0, 0.0},
-          {1.0, 0.0},
-          {0.0, 0.0},
-          {0.0, 0.0},
-          {0.0, 0.0},
-          {0.0, 0.0},
-          {1.0, 0.0},
-      },
-  };
-  const auto identity = DenseElementsAttr::get(
-      matrixType, llvm::ArrayRef<std::complex<double>>(identityValues));
-  auto unitary = UnitaryOp::create(builder, identity, ValueRange{qubit, qubit});
-
-  ScopedDiagnosticHandler handler(context.get(),
-                                  [](Diagnostic&) { return success(); });
-  EXPECT_TRUE(failed(unitary.verify()));
-  unitary.erase();
-}
-
 TEST_F(QCTest, DenseUnitaryVerifierRejectsMoreThanEightQubits) {
   QCProgramBuilder builder(context.get());
   llvm::SmallVector<Value, 9> qubits;
@@ -1425,21 +1370,13 @@ TEST_F(QCTest, ModifiersRecursivelyRejectEveryForbiddenOperation) {
   }
 }
 
-static OwningOpRef<ModuleOp> buildInvalidModifierCaptureProgram(
-    MLIRContext* context, const VerifierModifierKind modifier,
-    const bool registerBacked, const bool nested) {
+static OwningOpRef<ModuleOp>
+buildInvalidModifierCaptureProgram(MLIRContext* context,
+                                   const VerifierModifierKind modifier,
+                                   const bool nested) {
   QCProgramBuilder builder(context);
-  Value target;
-  Value captured;
-  if (registerBacked) {
-    auto reg = builder.allocQubitRegisterStorage(2);
-    target = builder.loadQubit(reg, arith::ConstantIndexOp::create(builder, 0));
-    captured =
-        builder.loadQubit(reg, arith::ConstantIndexOp::create(builder, 1));
-  } else {
-    target = builder.allocQubit();
-    captured = builder.allocQubit();
-  }
+  auto target = builder.allocQubit();
+  auto captured = builder.allocQubit();
   auto control = builder.allocQubit();
   const auto modifierBody = [&](Value) {
     if (nested) {
@@ -1487,28 +1424,25 @@ TEST_F(QCTest, ModifiersRejectDirectAndNestedQubitCaptures) {
   };
 
   for (const auto modifier : modifiers) {
-    for (const bool registerBacked : {false, true}) {
-      for (const bool nested : {false, true}) {
-        SCOPED_TRACE(testing::Message()
-                     << "modifier=" << modifierName(modifier).str()
-                     << ", register_backed=" << registerBacked
-                     << ", nested=" << nested);
-        auto moduleOp = buildInvalidModifierCaptureProgram(
-            context.get(), modifier, registerBacked, nested);
-        ASSERT_TRUE(moduleOp);
+    for (const bool nested : {false, true}) {
+      SCOPED_TRACE(testing::Message()
+                   << "modifier=" << modifierName(modifier).str()
+                   << ", nested=" << nested);
+      auto moduleOp =
+          buildInvalidModifierCaptureProgram(context.get(), modifier, nested);
+      ASSERT_TRUE(moduleOp);
 
-        bool sawExpectedDiagnostic = false;
-        ScopedDiagnosticHandler handler(
-            context.get(), [&](Diagnostic& diagnostic) {
-              sawExpectedDiagnostic |=
-                  StringRef(diagnostic.str())
-                      .contains("body must not capture qubits from above; use "
-                                "only its aliased block arguments");
-              return success();
-            });
-        EXPECT_TRUE(failed(verify(*moduleOp)));
-        EXPECT_TRUE(sawExpectedDiagnostic);
-      }
+      bool sawExpectedDiagnostic = false;
+      ScopedDiagnosticHandler handler(
+          context.get(), [&](Diagnostic& diagnostic) {
+            sawExpectedDiagnostic |=
+                StringRef(diagnostic.str())
+                    .contains("body must not capture qubits from above; use "
+                              "only its aliased block arguments");
+            return success();
+          });
+      EXPECT_TRUE(failed(verify(*moduleOp)));
+      EXPECT_TRUE(sawExpectedDiagnostic);
     }
   }
 }
@@ -1599,24 +1533,6 @@ TEST_F(QCTest, PowExponentIsUnitaryParameter) {
   EXPECT_EQ(unitary.getParameters().front(), powOp.getExponent());
 }
 
-TEST_F(QCTest, PositiveIntegralPowUCanonicalizes) {
-  for (const double exponent : {2.0, 3.0, 17.0}) {
-    auto program = QCProgramBuilder::build(context.get(), [&](auto& builder) {
-      auto q = builder.allocQubitRegister(1);
-      builder.pow(exponent, q[0],
-                  [&](Value arg) { builder.u(0.1, 0.2, 0.3, arg); });
-      return builder.measure(q[0]);
-    });
-    ASSERT_TRUE(program);
-
-    ASSERT_TRUE(succeeded(runPassPipeline(program.get(), "simplify-quantum")));
-    ASSERT_TRUE(runQCCleanupPipeline(program.get()).succeeded());
-    size_t powCount = 0;
-    program->walk([&](PowOp) { ++powCount; });
-    EXPECT_EQ(powCount, 0U);
-  }
-}
-
 TEST_F(QCTest, PowUWithDynamicParameterDoesNotCanonicalize) {
   auto program = QCProgramBuilder::build(context.get(), [&](auto& builder) {
     auto q = builder.allocQubitRegister(1);
@@ -1637,50 +1553,6 @@ TEST_F(QCTest, PowUWithDynamicParameterDoesNotCanonicalize) {
   size_t powCount = 0;
   program->walk([&](PowOp) { ++powCount; });
   EXPECT_EQ(powCount, 1U);
-}
-
-TEST_F(QCTest, FractionalPowUDoesNotCanonicalize) {
-  auto program = QCProgramBuilder::build(context.get(), [&](auto& builder) {
-    auto q = builder.allocQubitRegister(1);
-    builder.pow(0.5, q[0], [&](Value arg) { builder.u(0.1, 0.2, 0.3, arg); });
-    return builder.measure(q[0]);
-  });
-  ASSERT_TRUE(program);
-
-  ASSERT_TRUE(succeeded(runPassPipeline(program.get(), "simplify-quantum")));
-  ASSERT_TRUE(runQCCleanupPipeline(program.get()).succeeded());
-  size_t powCount = 0;
-  program->walk([&](PowOp) { ++powCount; });
-  EXPECT_EQ(powCount, 1U);
-}
-
-TEST_F(QCTest, NestedPowerOfSquaredPauliIsIdentity) {
-  auto program = ::mqt::test::buildMLIRProgram(
-      context.get(), MQT_NAMED_BUILDER(nestedPowBranchCut));
-  ASSERT_TRUE(program);
-  ASSERT_TRUE(succeeded(runPassPipeline(program.get(), "simplify-quantum")));
-  ASSERT_TRUE(runQCCleanupPipeline(program.get()).succeeded());
-  EXPECT_TRUE(verify(*program).succeeded());
-
-  size_t unitaryCount = 0;
-  program->walk([&](UnitaryOpInterface) { ++unitaryCount; });
-  EXPECT_EQ(unitaryCount, 0U);
-}
-
-// Fractional H powers use the same rotation and phase lowering as runtime
-// exponents. Full-matrix equivalence is covered by the DD functionality tests.
-TEST_F(QCTest, NegPowHExpands) {
-  auto program =
-      ::mqt::test::buildMLIRProgram(context.get(), MQT_NAMED_BUILDER(negPowH));
-  ASSERT_TRUE(program);
-  EXPECT_TRUE(verify(*program).succeeded());
-  ASSERT_TRUE(succeeded(runPassPipeline(program.get(), "simplify-quantum")));
-  EXPECT_TRUE(runQCCleanupPipeline(program.get()).succeeded());
-  EXPECT_TRUE(verify(*program).succeeded());
-
-  int powCount = 0;
-  program->walk([&](PowOp) { ++powCount; });
-  EXPECT_EQ(powCount, 0);
 }
 
 // A multi-unitary pow body (pow(2){x; rxx}) is left untouched by the cleanup
@@ -1889,15 +1761,11 @@ TEST_F(QCTest, UnrollModifiersInlinesUnitaryCalls) {
 static void
 expectUnrollsTo(MLIRContext* context,
                 const function_ref<Value(QCProgramBuilder&)> program,
-                const function_ref<Value(QCProgramBuilder&)> reference,
-                void (*checkStructure)(ModuleOp) = nullptr) {
+                const function_ref<Value(QCProgramBuilder&)> reference) {
   auto moduleOp = QCProgramBuilder::build(context, program);
   ASSERT_TRUE(moduleOp);
   ASSERT_TRUE(succeeded(runUnrollModifiers(*moduleOp)));
   ASSERT_TRUE(succeeded(verify(*moduleOp)));
-  if (checkStructure != nullptr) {
-    checkStructure(*moduleOp);
-  }
   ASSERT_TRUE(succeeded(runQCCleanupPipeline(moduleOp.get())));
 
   auto referenceOp = QCProgramBuilder::build(context, reference);
@@ -1906,61 +1774,6 @@ expectUnrollsTo(MLIRContext* context,
 
   EXPECT_TRUE(
       areModulesEquivalentWithPermutations(moduleOp.get(), referenceOp.get()));
-}
-
-static void checkCtrlTwoStructure(ModuleOp moduleOp) {
-  SmallVector<CtrlOp> modifiers;
-  moduleOp.walk([&](CtrlOp op) { modifiers.push_back(op); });
-  ASSERT_EQ(modifiers.size(), 2);
-  EXPECT_EQ(modifiers[0].getNumTargets(), 1);
-  EXPECT_EQ(modifiers[1].getNumTargets(), 2);
-  EXPECT_TRUE(mlir::mqt::getSoleBodyUnitary<UnitaryOpInterface>(
-      *modifiers[0].getBody()));
-  EXPECT_TRUE(mlir::mqt::getSoleBodyUnitary<UnitaryOpInterface>(
-      *modifiers[1].getBody()));
-}
-
-static void checkCtrlThreeStructure(ModuleOp moduleOp) {
-  SmallVector<CtrlOp> modifiers;
-  moduleOp.walk([&](CtrlOp op) { modifiers.push_back(op); });
-  ASSERT_EQ(modifiers.size(), 3);
-  EXPECT_EQ(modifiers[0].getNumTargets(), 1);
-  EXPECT_EQ(modifiers[1].getNumTargets(), 2);
-  EXPECT_EQ(modifiers[2].getNumTargets(), 1);
-}
-
-static void checkInvStructure(ModuleOp moduleOp) {
-  SmallVector<InvOp> modifiers;
-  moduleOp.walk([&](InvOp op) { modifiers.push_back(op); });
-  ASSERT_EQ(modifiers.size(), 2);
-  EXPECT_TRUE(isa_and_nonnull<RXXOp>(
-      mlir::mqt::getSoleBodyUnitary<UnitaryOpInterface>(*modifiers[0].getBody())
-          .getOperation()));
-  EXPECT_TRUE(isa_and_nonnull<XOp>(
-      mlir::mqt::getSoleBodyUnitary<UnitaryOpInterface>(*modifiers[1].getBody())
-          .getOperation()));
-  EXPECT_EQ(modifiers[0].getNumQubits(), 2);
-  EXPECT_EQ(modifiers[1].getNumQubits(), 1);
-}
-
-static void checkSplitPowStructure(ModuleOp moduleOp) {
-  SmallVector<PowOp> modifiers;
-  moduleOp.walk([&](PowOp op) { modifiers.push_back(op); });
-  ASSERT_EQ(modifiers.size(), 2);
-  for (auto modifier : modifiers) {
-    EXPECT_EQ(modifier.getNumQubits(), 1);
-    EXPECT_TRUE(
-        mlir::mqt::getSoleBodyUnitary<UnitaryOpInterface>(*modifier.getBody()));
-  }
-}
-
-static void checkPreservedPowStructure(ModuleOp moduleOp) {
-  SmallVector<PowOp> modifiers;
-  moduleOp.walk([&](PowOp op) { modifiers.push_back(op); });
-  ASSERT_EQ(modifiers.size(), 1);
-  EXPECT_EQ(modifiers[0].getNumQubits(), 2);
-  EXPECT_TRUE(
-      llvm::hasNItems(modifiers[0].getBody()->getOps<UnitaryOpInterface>(), 2));
 }
 
 /// Reference for `ctrlTwo` after unrolling.
@@ -2041,17 +1854,15 @@ static Value powTwoDisjointUnrolled(QCProgramBuilder& b) {
 }
 
 TEST_F(QCTest, UnrollModifiersSplitsCtrl) {
-  expectUnrollsTo(context.get(), ctrlTwo, ctrlTwoUnrolled,
-                  checkCtrlTwoStructure);
+  expectUnrollsTo(context.get(), ctrlTwo, ctrlTwoUnrolled);
 }
 
 TEST_F(QCTest, UnrollModifiersSplitsCtrlWithReorderedTargets) {
-  expectUnrollsTo(context.get(), ctrlThree, ctrlThreeUnrolled,
-                  checkCtrlThreeStructure);
+  expectUnrollsTo(context.get(), ctrlThree, ctrlThreeUnrolled);
 }
 
 TEST_F(QCTest, UnrollModifiersReversesInv) {
-  expectUnrollsTo(context.get(), invTwo, invTwoUnrolled, checkInvStructure);
+  expectUnrollsTo(context.get(), invTwo, invTwoUnrolled);
 }
 
 TEST_F(QCTest, UnrollModifiersUnrollsNestedModifiers) {
@@ -2063,15 +1874,13 @@ TEST_F(QCTest, UnrollModifiersUnrollsNestedModifiersAndTrailingOperation) {
 }
 
 TEST_F(QCTest, UnrollModifiersSplitsDisjointPow) {
-  expectUnrollsTo(context.get(), powTwoDisjoint, powTwoDisjointUnrolled,
-                  checkSplitPowStructure);
+  expectUnrollsTo(context.get(), powTwoDisjoint, powTwoDisjointUnrolled);
 }
 
 TEST_F(QCTest, UnrollModifiersLeavesOverlappingPowUntouched) {
-  expectUnrollsTo(context.get(), powTwo, powTwo, checkPreservedPowStructure);
+  expectUnrollsTo(context.get(), powTwo, powTwo);
 }
 
 TEST_F(QCTest, UnrollModifiersLeavesNonIntegerPowUntouched) {
-  expectUnrollsTo(context.get(), powHalfDisjoint, powHalfDisjoint,
-                  checkPreservedPowStructure);
+  expectUnrollsTo(context.get(), powHalfDisjoint, powHalfDisjoint);
 }

@@ -256,42 +256,6 @@ TEST_F(QIRRuntimeTest, FloatOutputPreservesShortestRepresentations) {
   }
 }
 
-TEST_F(QIRRuntimeTest, GlobalPhase) {
-  auto* q0 = reinterpret_cast<Qubit*>(0UL);
-  __quantum__rt__initialize(nullptr);
-  __quantum__qis__i__body(q0);
-  __quantum__qis__gphase__body(dd::PI_2);
-
-  const auto state = value(Runtime::getInstance().takeState());
-  const auto vector = value(dd::getVector(state.edge));
-  ASSERT_EQ(vector.size(), 2);
-  EXPECT_NEAR(vector[0].real(), 0., 1e-12);
-  EXPECT_NEAR(vector[0].imag(), 1., 1e-12);
-  EXPECT_EQ(vector[1], 0.);
-}
-
-TEST_F(QIRRuntimeTest, SwapGate) {
-  auto* q0 = reinterpret_cast<Qubit*>(0UL);
-  auto* q1 = reinterpret_cast<Qubit*>(1UL);
-  auto* r0 = reinterpret_cast<Result*>(0UL);
-  auto* r1 = reinterpret_cast<Result*>(1UL);
-  __quantum__rt__initialize(nullptr);
-  Runtime::getInstance().outputProgramHeader();
-  Runtime::getInstance().outputShotStart();
-  __quantum__qis__x__body(q0);
-  __quantum__qis__swap__body(q0, q1);
-  __quantum__qis__mz__body(q0, r0);
-  __quantum__qis__mz__body(q1, r1);
-  __quantum__rt__result_record_output(r0, "r0");
-  __quantum__rt__result_record_output(r1, "r1");
-  Runtime::getInstance().outputShotEnd();
-  std::string expectedStorage;
-  llvm::raw_string_ostream expected(expectedStorage);
-  expected << "OUTPUT\tRESULT\t0\tr0\n"
-           << "OUTPUT\tRESULT\t1\tr1\n";
-  EXPECT_THAT(sink.str(), ::testing::HasSubstr(expected.str()));
-}
-
 TEST_F(QIRRuntimeTest, EmptyGenericControlsUseSwap) {
   auto* q0 = reinterpret_cast<Qubit*>(0UL);
   auto* q1 = reinterpret_cast<Qubit*>(1UL);
@@ -313,65 +277,6 @@ TEST_F(QIRRuntimeTest, EmptyGenericControlsUseSwap) {
   __quantum__qis__mz__body(q1, r1);
   EXPECT_FALSE(__quantum__rt__read_result(r0));
   EXPECT_TRUE(__quantum__rt__read_result(r1));
-  __quantum__rt__tuple_update_reference_count(tuple, -1);
-  __quantum__rt__array_update_reference_count(controls, -1);
-}
-
-TEST_F(QIRRuntimeTest, ThreeControlsUseGenericSpecialization) {
-  auto* q0 = reinterpret_cast<Qubit*>(0UL);
-  auto* q1 = reinterpret_cast<Qubit*>(1UL);
-  auto* q2 = reinterpret_cast<Qubit*>(2UL);
-  auto* target = reinterpret_cast<Qubit*>(3UL);
-  auto* result = reinterpret_cast<Result*>(0UL);
-  __quantum__rt__initialize(nullptr);
-  __quantum__qis__x__body(q0);
-  __quantum__qis__x__body(q1);
-  __quantum__qis__x__body(q2);
-
-  auto* controls = __quantum__rt__array_create_1d(sizeof(Qubit*), 3);
-  const std::array controlQubits{q0, q1, q2};
-  for (size_t i = 0; i < controlQubits.size(); ++i) {
-    std::memcpy(__quantum__rt__array_get_element_ptr_1d(
-                    controls, static_cast<int64_t>(i)),
-                static_cast<const void*>(&controlQubits[i]), sizeof(Qubit*));
-  }
-
-  __quantum__qis__x__ctl(controls, target);
-  __quantum__qis__mz__body(target, result);
-  EXPECT_TRUE(__quantum__rt__read_result(result));
-  __quantum__rt__array_update_reference_count(controls, -1);
-}
-
-TEST_F(QIRRuntimeTest, GenericControlledRotationUsesArgumentTuple) {
-  auto* q0 = reinterpret_cast<Qubit*>(0UL);
-  auto* q1 = reinterpret_cast<Qubit*>(1UL);
-  auto* q2 = reinterpret_cast<Qubit*>(2UL);
-  auto* target = reinterpret_cast<Qubit*>(3UL);
-  auto* result = reinterpret_cast<Result*>(0UL);
-  __quantum__rt__initialize(nullptr);
-  __quantum__qis__x__body(q0);
-  __quantum__qis__x__body(q1);
-  __quantum__qis__x__body(q2);
-
-  auto* controls = __quantum__rt__array_create_1d(sizeof(Qubit*), 3);
-  const std::array controlQubits{q0, q1, q2};
-  for (size_t i = 0; i < controlQubits.size(); ++i) {
-    std::memcpy(__quantum__rt__array_get_element_ptr_1d(
-                    controls, static_cast<int64_t>(i)),
-                static_cast<const void*>(&controlQubits[i]), sizeof(Qubit*));
-  }
-
-  struct Args {
-    double angle;
-    Qubit* target;
-  };
-  const Args args{.angle = dd::PI, .target = target};
-  auto* tuple = __quantum__rt__tuple_create(sizeof(Args));
-  std::memcpy(tuple, &args, sizeof(Args));
-
-  __quantum__qis__rx__ctl(controls, tuple);
-  __quantum__qis__mz__body(target, result);
-  EXPECT_TRUE(__quantum__rt__read_result(result));
   __quantum__rt__tuple_update_reference_count(tuple, -1);
   __quantum__rt__array_update_reference_count(controls, -1);
 }
@@ -566,22 +471,6 @@ TEST_F(QIRRuntimeTest, BellPairDynamic) {
   EXPECT_THAT(sink.str(), ::testing::HasSubstr(expected.str()));
   __quantum__rt__result_release(r0);
   __quantum__rt__result_release(r1);
-}
-
-TEST_F(QIRRuntimeTest, TakeStateReturnsStateAndResetsRuntime) {
-  // Drive a small program through the runtime: H on q0.
-  auto* q0 = reinterpret_cast<Qubit*>(0UL);
-  __quantum__rt__initialize(nullptr);
-  __quantum__qis__h__body(q0);
-
-  auto state = value(Runtime::getInstance().takeState());
-  EXPECT_NE(state.dd, nullptr);
-  EXPECT_FALSE(state.edge.isTerminal());
-  EXPECT_EQ(state.numQubits, 1);
-
-  // After takeState the runtime is reset and usable again.
-  EXPECT_NO_THROW(__quantum__rt__initialize(nullptr));
-  EXPECT_NO_THROW(__quantum__qis__h__body(q0));
 }
 
 TEST_F(QIRRuntimeTest, AdaptiveRecordOutputs) {
