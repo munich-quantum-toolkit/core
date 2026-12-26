@@ -12,16 +12,21 @@
 
 #include "bench/JSON.hpp"
 #include "mqt/Compiler/Programs.h"
+#include "mqt/Compiler/Target.h"
+#include "mqt/Compiler/TargetCompilation.h"
 #include "mqt/Dialect/QC/Builder/QCProgramBuilder.h"
+#include "mqt/bench/Routing.h"
 
 #include "programs/Programs.h"
 
 #include "mlir/Support/LLVM.h"
 
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/Support/Error.h"
 #include "llvm/Support/LogicalResult.h"
 #include "llvm/Support/raw_ostream.h"
 
+#include <cstdint>
 #include <string_view>
 #include <utility>
 #include <variant>
@@ -54,6 +59,37 @@ using namespace mlir;
     });                                                                        \
   }
 #include "bench/BenchmarkFamilies.inc"
+
+llvm::Expected<RoutingBenchmark>
+generateRoutingBenchmark(const CompilerTarget& target, int64_t depth,
+                         uint64_t seed, int64_t swaps) {
+  if (depth <= 0 || swaps < 0 || swaps > depth / 6) {
+    return llvm::createStringError(
+        "Routing requires positive depth and six layers per requested SWAP");
+  }
+  auto placement = getPlacementTarget(target);
+  if (!placement) {
+    return placement.takeError();
+  }
+  auto context = createCompilerContext();
+  qc::QCProgramBuilder builder(context.get());
+  auto route = routing(builder, *placement, depth, seed, swaps);
+  if (!route) {
+    return route.takeError();
+  }
+  return RoutingBenchmark{
+      QCProgram::fromBuiltModule(context, builder.finalize()),
+      target,
+      depth,
+      seed,
+      std::move(route->initialLayout),
+      std::move(route->swaps),
+  };
+}
+
+QCProgram generate(const RoutingBenchmark& benchmark) {
+  return benchmark.program.copy();
+}
 
 FailureOr<GeneratedBenchmark>
 generate(const std::string_view instanceSpecificationJSON,

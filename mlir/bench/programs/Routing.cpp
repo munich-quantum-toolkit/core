@@ -8,12 +8,11 @@
  * Licensed under the MIT License
  */
 
-#include "mqt/Compiler/Programs.h"
 #include "mqt/Compiler/Target.h"
-#include "mqt/Compiler/TargetCompilation.h"
 #include "mqt/Dialect/QC/Builder/QCProgramBuilder.h"
 #include "mqt/Support/RandomSeed.h"
-#include "mqt/bench/Generate.h"
+
+#include "Programs.h"
 
 #include "mlir/IR/Value.h"
 
@@ -29,6 +28,7 @@
 #include <numbers>
 #include <numeric>
 #include <random>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -128,18 +128,9 @@ static void entangle(qc::QCProgramBuilder& b, CompilerTarget::Entangler gate,
   }
 }
 
-llvm::Expected<RoutingBenchmark>
-generateRoutingBenchmark(const mlir::CompilerTarget& target, int64_t depth,
-                         uint64_t seed, int64_t swaps) {
-  if (depth <= 0 || swaps < 0 || swaps > depth / 6) {
-    return llvm::createStringError(
-        "Routing requires positive depth and six layers per requested SWAP");
-  }
-  auto placement = getPlacementTarget(target);
-  if (!placement) {
-    return placement.takeError();
-  }
-  const auto& device = *placement;
+llvm::Expected<Route> routing(qc::QCProgramBuilder& builder,
+                              const CompilerTarget& device, int64_t depth,
+                              uint64_t seed, int64_t swaps) {
   const auto& basis = device.synthesisBasis();
   if (device.numSites() < 2 || !basis || !basis->entangler ||
       device.nativeOperationsKind() !=
@@ -177,8 +168,6 @@ generateRoutingBenchmark(const mlir::CompilerTarget& target, int64_t depth,
     });
   }
 
-  auto context = createCompilerContext();
-  qc::QCProgramBuilder builder(context.get());
   auto reg = builder.allocQubitRegister(static_cast<int64_t>(ids.size()), "q");
   SmallVector<Value> wires(ids.size());
   for (auto [i, id] : llvm::enumerate(layout)) {
@@ -250,14 +239,7 @@ generateRoutingBenchmark(const mlir::CompilerTarget& target, int64_t depth,
       }
     }
   }
-  return RoutingBenchmark{
-      QCProgram::fromBuiltModule(context, builder.finalize()),
-      target,
-      depth,
-      seed,
-      std::move(layout),
-      std::move(route),
-  };
+  return Route{std::move(layout), std::move(route)};
 }
 
 } // namespace mqt::bench

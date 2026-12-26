@@ -31,6 +31,7 @@ add_library(
     QPEUtils.cpp
     RepeatUntilSuccess.cpp
     RippleCarryAdder.cpp
+    Routing.cpp
     Shor.cpp
     Simon.cpp
     SyndromeMeasurementAndCorrection.cpp
@@ -39,5 +40,6 @@ add_library(
     WState.cpp)
 target_link_libraries(
   MQTBenchmarkPrograms
-  PUBLIC MQT::CoreBench MLIRQCProgramBuilder MLIRArithDialect MLIRMathDialect MLIRTensorDialect)
+  PUBLIC MQT::CoreBench MLIRQCProgramBuilder MLIRArithDialect MLIRMathDialect MLIRTensorDialect
+  PRIVATE MQTCompilerTarget)
 mqt_mlir_target_use_project_options(MQTBenchmarkPrograms)

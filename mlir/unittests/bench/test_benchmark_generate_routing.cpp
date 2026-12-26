@@ -11,6 +11,7 @@
 #include "mqt/Compiler/Programs.h"
 #include "mqt/Compiler/Target.h"
 #include "mqt/bench/Generate.h"
+#include "mqt/bench/Routing.h"
 
 #include "support/TestSupport.hpp"
 
@@ -57,7 +58,7 @@ TEST(GenerateProgramTest, RoutingRespectsSiteIdsAndSeed) {
   const auto replay = value(generateRoutingBenchmark(target, 6, 42, 1));
   EXPECT_EQ(routing.initialLayout, replay.initialLayout);
   EXPECT_EQ(routing.swaps, replay.swaps);
-  EXPECT_EQ(routing.program.str(), replay.program.str());
+  EXPECT_EQ(generate(routing).str(), replay.program.str());
   std::ranges::sort(routing.initialLayout);
   EXPECT_EQ(routing.initialLayout, (std::vector<int64_t>{3, 7, 21}));
   const auto counts = routing.program.inspect().gateCounts;

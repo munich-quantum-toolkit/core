@@ -10,6 +10,7 @@
 
 #include "mqt/Compiler/Programs.h"
 #include "mqt/bench/Generate.h"
+#include "mqt/bench/Routing.h"
 
 #include "register_benchmark.hpp"
 
@@ -59,7 +60,7 @@ Raises:
               "Exchanges as (number of preceding source gates, site, site).")
       .def(
           "generate",
-          [](const Routing& instance) { return instance.program.copy(); },
+          [](const Routing& instance) { return bench::generate(instance); },
           nb::sig("def generate(self) -> mqt.core.mlir.QCProgram"),
           "Return a fresh unmeasured program without the reference route.");
 }

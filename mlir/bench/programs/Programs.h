@@ -13,6 +13,17 @@
 #include "mlir/IR/Value.h"
 #include "mlir/Support/LLVM.h"
 
+#include "llvm/Support/Error.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <tuple>
+#include <vector>
+
+namespace mlir {
+class CompilerTarget;
+} // namespace mlir
+
 namespace mlir::qc {
 class QCProgramBuilder;
 } // namespace mlir::qc
@@ -29,5 +40,15 @@ using namespace mlir;
   SmallVector<Value> STEM(qc::QCProgramBuilder& builder, const TYPE& benchmark);
 // NOLINTEND(bugprone-macro-parentheses)
 #include "bench/BenchmarkFamilies.inc"
+
+/// Initial placement and adjacent exchanges produced with the routing circuit.
+struct Route {
+  std::vector<int64_t> initialLayout;
+  std::vector<std::tuple<size_t, int64_t, int64_t>> swaps;
+};
+
+llvm::Expected<Route> routing(qc::QCProgramBuilder& builder,
+                              const CompilerTarget& device, int64_t depth,
+                              uint64_t seed, int64_t swaps);
 
 } // namespace mqt::bench
