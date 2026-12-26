@@ -1608,6 +1608,14 @@ ExpressionExporter::emit(mlir::Value value, mlir::Block& evaluationBlock,
     state.expressionOperations.insert(operation);
     return uintOperand(cast.getIn());
   }
+  if (llvm::isa<mlir::arith::FPToUIOp>(operation) &&
+      value.getType().isInteger(1)) {
+    // Qiskit's Float-to-Bool cast tests for nonzero instead of truncating.
+    state.expressionOperations.insert(operation);
+    result->kind = ExpressionKind::Cast;
+    result->left = uintOperand(operation->getOperand(0));
+    return result;
+  }
   if (llvm::isa<mlir::arith::UIToFPOp, mlir::arith::FPToUIOp>(operation)) {
     return unary(ExpressionKind::Cast, operation->getOperand(0));
   }
