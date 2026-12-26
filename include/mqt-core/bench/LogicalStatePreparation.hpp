@@ -24,7 +24,10 @@ namespace mqt::bench {
 
 /// Parameters for one logical state preparation benchmark instance.
 struct LogicalStatePreparationOptions {
-  // Largest distance for which d² + (d−1)² fits a signed 64-bit dimension.
+  /// Maximum supported code distance.
+  ///
+  /// At distance \f$d\f$, the number of data qubits \f$d^2 + (d-1)^2\f$ must
+  /// fit a signed 64-bit dimension.
   static constexpr size_t MAX_DISTANCE = size_t{1} << 31U;
 
   /// Distance of the planar surface code.

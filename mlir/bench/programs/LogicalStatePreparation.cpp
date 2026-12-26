@@ -44,6 +44,7 @@ logicalStatePreparation(qc::QCProgramBuilder& builder,
   auto one = builder.indexConstant(1);
   auto stride = builder.indexConstant(distance);
   auto end = builder.indexConstant(sites);
+  auto last = builder.indexConstant(sites - 1);
 
   // Vertical edges come first. In row-major order, each row has one
   // more site than horizontal edge, so edge i starts at site i + row.
@@ -72,7 +73,6 @@ logicalStatePreparation(qc::QCProgramBuilder& builder,
 
   // Measure from bottom to top to find the topmost defect in each column.
   // A column without defects skips the parity loop.
-  auto last = builder.indexConstant(sites - 1);
   builder.scfFor(zero, stride, one, [&](Value column) {
     auto first = builder.scfFor(
         column, end, stride, end, [&](Value offset, ValueRange args) {
