@@ -2985,6 +2985,12 @@ r(0.5, 0.25) q;
 TEST(OpenQASMFrontendTest, RejectsCompatibilityGateSignatureMismatch) {
   constexpr auto sources = std::to_array<llvm::StringLiteral>({
       R"qasm(OPENQASM 3.1;
+gate mcx q {}
+)qasm",
+      R"qasm(OPENQASM 3.1;
+gate mcphase a, b, c, d {}
+)qasm",
+      R"qasm(OPENQASM 3.1;
 gate r(theta) q {}
 )qasm",
       R"qasm(OPENQASM 3.1;

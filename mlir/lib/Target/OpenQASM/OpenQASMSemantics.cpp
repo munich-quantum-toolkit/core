@@ -5174,7 +5174,9 @@ private:
       if (!declaration.opaque &&
           catalog->availability == GateAvailability::Compatibility) {
         if (declaration.parameters.size() != catalog->parameterCount ||
-            declaration.qubits.size() != catalog->qubitCount()) {
+            (catalog->variadicControls
+                 ? declaration.qubits.size() < catalog->qubitCount()
+                 : declaration.qubits.size() != catalog->qubitCount())) {
           return fail(location,
                       "gate '" + declaration.identifier +
                           "' does not match its compatibility signature");
