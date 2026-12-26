@@ -211,6 +211,21 @@ struct ExportState {
   DenseMap<Value, Value> arrays;
   DenseMap<Operation*, SmallVector<Value>> captures;
 
+  LogicalResult currentArray(Operation* op, Value reg,
+                             ConversionPatternRewriter& rewriter,
+                             Value& array) const {
+    auto original = arrays.lookup(reg);
+    if (!original) {
+      return rewriter.notifyMatchFailure(op, "unknown classical register");
+    }
+    array = rewriter.getRemappedValue(original);
+    if (!array) {
+      return rewriter.notifyMatchFailure(op,
+                                         "failed to remap classical register");
+    }
+    return success();
+  }
+
   /// Make the implicit captures into trailing arguments shared by all
   /// branches. Do this before dialect conversion can detach source blocks.
   void capture(Operation* op, ArrayRef<Region*> regions) {
@@ -784,11 +799,10 @@ struct ConvertClassicalStoreToJeff final
                   ConversionPatternRewriter& rewriter) const override {
     auto& state = this->getState();
     auto reg = op->getOperand(1);
-    auto array = state.arrays.lookup(reg);
-    if (!array) {
-      return rewriter.notifyMatchFailure(op, "unknown classical register");
+    Value array;
+    if (failed(state.currentArray(op, reg, rewriter, array))) {
+      return failure();
     }
-    array = rewriter.getRemappedValue(array);
     auto index = arrayIndex(reg, adaptor.getOperands().drop_front(2),
                             op.getLoc(), rewriter);
     Value updated;
@@ -818,11 +832,10 @@ struct ConvertClassicalLoadToJeff final : StatefulOpConversionPattern<LoadOp> {
                   ConversionPatternRewriter& rewriter) const override {
     auto& state = this->getState();
     auto reg = op->getOperand(0);
-    auto array = state.arrays.lookup(reg);
-    if (!array) {
-      return rewriter.notifyMatchFailure(op, "unknown classical register");
+    Value array;
+    if (failed(state.currentArray(op, reg, rewriter, array))) {
+      return failure();
     }
-    array = rewriter.getRemappedValue(array);
     auto index = arrayIndex(reg, adaptor.getOperands().drop_front(),
                             op.getLoc(), rewriter);
     auto type = this->getTypeConverter()->convertType(op.getType());
@@ -977,11 +990,10 @@ struct ConvertCBitReadOpToJeff final
     }
     auto& state = getState();
     auto reg = op->getOperand(0);
-    auto array = state.arrays.lookup(reg);
-    if (!array) {
-      return rewriter.notifyMatchFailure(op, "unknown classical register");
+    Value array;
+    if (failed(state.currentArray(op, reg, rewriter, array))) {
+      return failure();
     }
-    array = rewriter.getRemappedValue(array);
     auto type =
         cast<IntegerType>(getTypeConverter()->convertType(op.getType()));
     auto zero =
@@ -1014,11 +1026,10 @@ struct ConvertCBitWriteOpToJeff final
                   ConversionPatternRewriter& rewriter) const override {
     auto& state = getState();
     auto reg = op->getOperand(1);
-    auto array = state.arrays.lookup(reg);
-    if (!array) {
-      return rewriter.notifyMatchFailure(op, "unknown classical register");
+    Value array;
+    if (failed(state.currentArray(op, reg, rewriter, array))) {
+      return failure();
     }
-    array = rewriter.getRemappedValue(array);
     // Captured scalar operands may already have their promoted jeff width.
     const auto width = static_cast<uint64_t>(
         cast<RankedTensorType>(array.getType()).getDimSize(0));

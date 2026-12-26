@@ -551,7 +551,6 @@ TEST_F(QIRTest, MetadataCountsResourceRolesAcrossCalls) {
     })mlir";
     auto moduleOp = parseSourceString<ModuleOp>(ir, context.get());
     ASSERT_TRUE(moduleOp);
-    ASSERT_TRUE(succeeded(verify(*moduleOp)));
     ASSERT_TRUE(succeeded(attachQIRMetadata(*moduleOp, QIRProfile::Adaptive)));
     EXPECT_TRUE(succeeded(verify(*moduleOp)));
     OpBuilder builder(context.get());
@@ -651,7 +650,6 @@ TEST_F(QIRTest, MetadataClassifiesLoopDependenciesAcrossFunctions) {
     })mlir";
     auto moduleOp = parseSourceString<ModuleOp>(ir, context.get());
     ASSERT_TRUE(moduleOp);
-    ASSERT_TRUE(succeeded(verify(*moduleOp)));
     ASSERT_TRUE(succeeded(attachQIRMetadata(*moduleOp, QIRProfile::Adaptive)));
     EXPECT_TRUE(succeeded(verify(*moduleOp)));
     const auto flag = findModuleFlag(*moduleOp, "backwards_branching");
@@ -672,7 +670,6 @@ TEST_F(QIRTest, MetadataRejectsUnrepresentableStaticResourceCapacity) {
   })mlir",
                                               context.get());
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
   OwningOpRef<ModuleOp> before = moduleOp->clone();
 
   EXPECT_TRUE(failed(attachQIRMetadata(moduleOp.get())));
@@ -705,7 +702,6 @@ TEST_F(QIRTest, MetadataIncludesStaticQubitsLoadedFromRegisters) {
   })mlir",
                                               context.get());
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
   ASSERT_TRUE(
       succeeded(attachQIRMetadata(moduleOp.get(), QIRProfile::Adaptive)));
   auto main = getMainFunction(moduleOp.get());

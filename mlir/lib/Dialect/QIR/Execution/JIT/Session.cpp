@@ -92,10 +92,6 @@ using llvm::Expected;
 namespace qir {
 using namespace mlir::qir;
 
-static auto isEntryPoint(const llvm::Function& function) -> bool {
-  return function.hasFnAttribute(ENTRY_POINT_ATTR);
-}
-
 static Error validateNativeABI(llvm::CallingConv::ID convention,
                                llvm::AttributeList attributes,
                                const llvm::Twine& description) {
@@ -138,7 +134,8 @@ static auto selectEntryPoint(llvm::Module& module)
     -> Expected<llvm::Function*> {
   llvm::Function* selected = nullptr;
   for (auto& function : module) {
-    if (!function.isDeclaration() && isEntryPoint(function)) {
+    if (!function.isDeclaration() &&
+        function.hasFnAttribute(ENTRY_POINT_ATTR)) {
       if (selected != nullptr) {
         return createStringError(
             std::make_error_code(std::errc::invalid_argument),

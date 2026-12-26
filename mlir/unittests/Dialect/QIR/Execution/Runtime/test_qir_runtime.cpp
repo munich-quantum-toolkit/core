@@ -51,6 +51,19 @@ protected:
     Runtime::getInstance().resetOstream();
     Runtime::getInstance().setOutputSchema(Runtime::OutputSchema::Labeled);
   }
+
+  void expectBellResults(Result* r0, Result* r1) {
+    const auto m1 = __quantum__rt__read_result(r0);
+    const auto m2 = __quantum__rt__read_result(r1);
+    EXPECT_EQ(m1, m2);
+    __quantum__rt__result_record_output(r0, "r0");
+    __quantum__rt__result_record_output(r1, "r1");
+    std::string expectedStorage;
+    llvm::raw_string_ostream expected(expectedStorage);
+    expected << "OUTPUT\tRESULT\t" << (m1 ? '1' : '0') << "\tr0\n"
+             << "OUTPUT\tRESULT\t" << (m2 ? '1' : '0') << "\tr1\n";
+    EXPECT_THAT(sink.str(), ::testing::HasSubstr(expected.str()));
+  }
 };
 
 TEST(QIRRuntimeArgumentsTest, RejectsInvalidArrayDimensions) {
@@ -438,29 +451,15 @@ TEST_F(QIRRuntimeTest, BellPairStatic) {
   auto* r0 = reinterpret_cast<Result*>(0UL);
   auto* r1 = reinterpret_cast<Result*>(1UL);
   __quantum__rt__initialize(nullptr);
-  Runtime::getInstance().outputProgramHeader();
-  Runtime::getInstance().outputShotStart();
   __quantum__qis__h__body(q0);
   __quantum__qis__cx__body(q0, q1);
   __quantum__qis__mz__body(q0, r0);
   __quantum__qis__mz__body(q1, r1);
-  const auto m1 = __quantum__rt__read_result(r0);
-  const auto m2 = __quantum__rt__read_result(r1);
-  EXPECT_EQ(m1, m2);
-  __quantum__rt__result_record_output(r0, "r0");
-  __quantum__rt__result_record_output(r1, "r1");
-  Runtime::getInstance().outputShotEnd();
-  std::string expectedStorage;
-  llvm::raw_string_ostream expected(expectedStorage);
-  expected << "OUTPUT\tRESULT\t" << (m1 ? '1' : '0') << "\tr0\n"
-           << "OUTPUT\tRESULT\t" << (m2 ? '1' : '0') << "\tr1\n";
-  EXPECT_THAT(sink.str(), ::testing::HasSubstr(expected.str()));
+  expectBellResults(r0, r1);
 }
 
 TEST_F(QIRRuntimeTest, BellPairDynamic) {
   __quantum__rt__initialize(nullptr);
-  Runtime::getInstance().outputProgramHeader();
-  Runtime::getInstance().outputShotStart();
   auto* q0 = __quantum__rt__qubit_allocate(nullptr);
   auto* q1 = __quantum__rt__qubit_allocate(nullptr);
   auto* r0 = __quantum__rt__result_allocate(nullptr);
@@ -471,25 +470,13 @@ TEST_F(QIRRuntimeTest, BellPairDynamic) {
   __quantum__qis__mz__body(q1, r1);
   __quantum__rt__qubit_release(q0);
   __quantum__rt__qubit_release(q1);
-  const auto m1 = __quantum__rt__read_result(r0);
-  const auto m2 = __quantum__rt__read_result(r1);
-  EXPECT_EQ(m1, m2);
-  __quantum__rt__result_record_output(r0, "r0");
-  __quantum__rt__result_record_output(r1, "r1");
-  Runtime::getInstance().outputShotEnd();
-  std::string expectedStorage;
-  llvm::raw_string_ostream expected(expectedStorage);
-  expected << "OUTPUT\tRESULT\t" << (m1 ? '1' : '0') << "\tr0\n"
-           << "OUTPUT\tRESULT\t" << (m2 ? '1' : '0') << "\tr1\n";
-  EXPECT_THAT(sink.str(), ::testing::HasSubstr(expected.str()));
+  expectBellResults(r0, r1);
   __quantum__rt__result_release(r0);
   __quantum__rt__result_release(r1);
 }
 
 TEST_F(QIRRuntimeTest, AdaptiveRecordOutputs) {
   __quantum__rt__initialize(nullptr);
-  Runtime::getInstance().outputProgramHeader();
-  Runtime::getInstance().outputShotStart();
   auto* q0 = __quantum__rt__qubit_allocate(nullptr);
   auto* q1 = __quantum__rt__qubit_allocate(nullptr);
   auto* q2 = __quantum__rt__qubit_allocate(nullptr);
@@ -522,7 +509,6 @@ TEST_F(QIRRuntimeTest, AdaptiveRecordOutputs) {
   __quantum__rt__bool_record_output(b2, "m2");
   __quantum__rt__int_record_output(weight, "hamming_weight");
   __quantum__rt__double_record_output(mean, "mean");
-  Runtime::getInstance().outputShotEnd();
 
   std::string expectedStorage;
   llvm::raw_string_ostream expected(expectedStorage);
