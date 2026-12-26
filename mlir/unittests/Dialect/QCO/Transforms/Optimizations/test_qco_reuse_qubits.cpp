@@ -444,6 +444,41 @@ TEST_F(QCOQubitReuseTest, preserveEffectfulUserOrder) {
   EXPECT_EQ(callees[1], "record0");
 }
 
+// The branch on the first qubit reads %b, so the first qubit can take the place
+// of the second one, but not the other way around.
+TEST_F(QCOQubitReuseTest, FollowsUsersNestedInBranches) {
+  module = parseSourceString<ModuleOp>(R"mlir(
+    func.func @main() -> (i1, i1) attributes {mqt.entry_point} {
+      %x = arith.constant 0.3 : f64
+      %y = arith.constant 0.7 : f64
+      %q0 = qco.alloc : !qco.qubit
+      %q1 = qco.h %q0 : !qco.qubit
+      %q2, %a = qco.measure %q1 : !qco.qubit
+      %r0 = qco.alloc : !qco.qubit
+      %r1 = qco.h %r0 : !qco.qubit
+      %r2, %b = qco.measure %r1 : !qco.qubit
+      qco.sink %r2 : !qco.qubit
+      %q3 = qco.if %a args(%t = %q2) -> (!qco.qubit) {
+        %angle = arith.select %b, %x, %y : f64
+        %u = qco.rx(%angle) %t : !qco.qubit
+        qco.yield %u : !qco.qubit
+      } else args(%t = %q2) {
+        qco.yield %t : !qco.qubit
+      }
+      %q4, %c = qco.measure %q3 : !qco.qubit
+      qco.sink %q4 : !qco.qubit
+      return %b, %c : i1, i1
+    }
+  )mlir",
+                                       &context);
+  ASSERT_TRUE(module);
+
+  ASSERT_TRUE(runQubitReusePass(module.get()).succeeded());
+
+  auto main = module->lookupSymbol<func::FuncOp>("main");
+  EXPECT_EQ(llvm::range_size(main.getOps<AllocOp>()), 1U);
+}
+
 TEST_F(QCOQubitReuseTest, PreservesHelpersInsideNestedSymbolTables) {
   module = parseSourceString<ModuleOp>(R"mlir(
     module {
