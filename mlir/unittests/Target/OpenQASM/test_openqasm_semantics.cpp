@@ -204,7 +204,7 @@ TEST(OpenQASMFrontendTest, ValidatesArrayReferenceArguments) {
            "def f(array[int, 1] a) {}",
            "def f(readonly array[int, #dim = 0] a) {}",
            "def f(readonly array[int, #dim = 8] a) {}",
-           "input int n; def f(readonly array[int, #dim = n] a) {}",
+           "int n = 1; def f(readonly array[int, #dim = n] a) {}",
            "def f() -> readonly array[int, 1] {}",
            "def f(readonly array[int, 1] a) -> int { return a; }",
            "def f(readonly array[int, 1] a) { a[0] = 1; }",
@@ -2368,6 +2368,10 @@ TEST(OpenQASMFrontendTest, RejectsInvalidProgramsAcrossSemanticFamilies) {
       },
       {.name = "unknown-assignment", .source = "OPENQASM 3.1; value = 1;"},
       {
+          .name = "initialized-output",
+          .source = "OPENQASM 3.1; output bit value = true;",
+      },
+      {
           .name = "const-assignment",
           .source = "OPENQASM 3.1; const int value = 1; value = 2;",
       },
@@ -2399,7 +2403,7 @@ TEST(OpenQASMFrontendTest, RejectsInvalidProgramsAcrossSemanticFamilies) {
       },
       {
           .name = "float-modulo-by-zero",
-          .source = "OPENQASM 3.1; const float value = 1.0 % 0.0;",
+          .source = "OPENQASM 3.1; const float value = mod(1.0, 0.0);",
       },
       {
           .name = "float-percent",
@@ -2753,7 +2757,6 @@ TEST(OpenQASMFrontendTest, RejectsMeasurementsInGeneralExpressions) {
   constexpr auto sources = std::to_array<llvm::StringLiteral>({
       "OPENQASM 3.1; qubit q; if (measure q) {}",
       "OPENQASM 3.1; qubit q; bool value = measure q && true;",
-      "OPENQASM 3.1; qubit q; output bit value = measure q;",
       "OPENQASM 3.1; qubit q; bit value; value += measure q;",
   });
   for (const auto source : sources) {

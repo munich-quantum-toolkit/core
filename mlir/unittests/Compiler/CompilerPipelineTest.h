@@ -78,8 +78,8 @@ makeCZTarget(std::initializer_list<NameAndCount> singleQubitGates) {
   operations.emplace_back(
       llvm::cantFail(OperationCapability::create("measure", 1, 0)));
   for (const auto& [name, numParameters] : singleQubitGates) {
-    operations.emplace_back(llvm::cantFail(
-        OperationCapability::create(name.str(), 1, numParameters)));
+    operations.emplace_back(llvm::cantFail(OperationCapability::create(
+        name.str(), name == "gphase" ? 0 : 1, numParameters)));
   }
   operations.emplace_back(
       llvm::cantFail(OperationCapability::create("cz", 2, 0)));

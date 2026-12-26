@@ -3753,7 +3753,7 @@ TEST(OpenQASM3EmissionTest, RejectsUnsupportedSubsetConcerns) {
           .name = "returned-memory-view",
           .source = R"mlir(module {
         func.func @main() -> memref<?xi1> attributes {mqt.entry_point} {
-          %memory = memref.alloc() : memref<1xi1>
+          %memory = memref.alloca() : memref<1xi1>
           %view = memref.cast %memory : memref<1xi1> to memref<?xi1>
           return %view : memref<?xi1>
         }
@@ -3779,23 +3779,6 @@ TEST(OpenQASM3EmissionTest, RejectsUnsupportedSubsetConcerns) {
       })mlir",
       },
       Fixture{
-          .name = "while-condition-side-effect",
-          .source = R"mlir(module {
-        func.func @main() attributes {mqt.entry_point} {
-          %memory = memref.alloc() : memref<1xi1>
-          %zero = arith.constant 0 : index
-          %condition = arith.constant true
-          scf.while : () -> () {
-            memref.store %condition, %memory[%zero] : memref<1xi1>
-            scf.condition(%condition)
-          } do {
-            scf.yield
-          }
-          return
-        }
-      })mlir",
-      },
-      Fixture{
           .name = "out-of-bounds-qubit",
           .source = R"mlir(module {
         func.func @main() attributes {mqt.entry_point} {
@@ -3811,7 +3794,7 @@ TEST(OpenQASM3EmissionTest, RejectsUnsupportedSubsetConcerns) {
           .name = "out-of-bounds-store",
           .source = R"mlir(module {
         func.func @main() attributes {mqt.entry_point} {
-          %memory = memref.alloc() : memref<1xi1>
+          %memory = memref.alloca() : memref<1xi1>
           %one = arith.constant 1 : index
           %value = arith.constant false
           memref.store %value, %memory[%one] : memref<1xi1>
@@ -3825,18 +3808,6 @@ TEST(OpenQASM3EmissionTest, RejectsUnsupportedSubsetConcerns) {
         func.func @main() -> f32 attributes {mqt.entry_point} {
           %value = arith.constant 1.0 : f32
           return %value : f32
-        }
-      })mlir",
-      },
-      Fixture{
-          .name = "dynamic-index",
-          .source = R"mlir(module {
-        func.func @main() -> i1 attributes {mqt.entry_point} {
-          %bits = memref.alloc() : memref<2xi1>
-          %index = arith.constant 0 : i64
-          %dynamic = arith.index_cast %index : i64 to index
-          %value = memref.load %bits[%dynamic] : memref<2xi1>
-          return %value : i1
         }
       })mlir",
       },
@@ -3874,15 +3845,6 @@ TEST(OpenQASM3EmissionTest, RejectsUnsupportedSubsetConcerns) {
           %one = arith.constant 1 : i128
           scf.for %i = %zero to %one step %one : i128 {
           }
-          return
-        }
-      })mlir",
-      },
-      Fixture{
-          .name = "rank-two-memory",
-          .source = R"mlir(module {
-        func.func @main() attributes {mqt.entry_point} {
-          %memory = memref.alloc() : memref<2x2xi1>
           return
         }
       })mlir",

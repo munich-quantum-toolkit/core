@@ -3156,12 +3156,16 @@ def test_export_expression_depth_is_bounded(*, initial: bool) -> None:
     operations = [
         '%classical = cbit.alloc(#cbit.init<zero>) {mqt.register_name = "c"} : !cbit.reg<1>',
         "%zero = arith.constant 0 : index",
-        "%true = arith.constant true",
         f"%initial = arith.constant {str(initial).lower()}",
         "cbit.store %initial, %classical[%zero] : !cbit.reg<1>",
         "%value0 = cbit.load %classical[%zero] : !cbit.reg<1>",
+        "%measured = qc.measure %q : !qc.qubit -> i1",
     ]
-    operations.extend(f"%value{index} = arith.andi %value{index - 1}, %true : i1" for index in range(1, 65))
+    for index in range(1, 65, 2):
+        operations.extend([
+            f"%value{index} = arith.xori %value{index - 1}, %measured : i1",
+            f"%value{index + 1} = arith.andi %value{index}, %value0 : i1",
+        ])
     operations.extend([
         "scf.if %value64 { qc.x %q : !qc.qubit }",
         "%final = qc.measure %q : !qc.qubit -> i1",
@@ -3170,7 +3174,8 @@ def test_export_expression_depth_is_bounded(*, initial: bool) -> None:
     program = _single_qubit_program(operations, returns_classical=True)
 
     restored = program.to_qiskit()
-    assert sample(restored, shots=1, seed=1) == {str(int(initial)): 1}
+    # The exporter adds a second bit for the measured zero.
+    assert sample(restored, shots=1, seed=1) == {f"{int(initial)}0": 1}
 
 
 def test_general_boolean_select_round_trip() -> None:
@@ -3185,18 +3190,21 @@ def test_general_boolean_select_round_trip() -> None:
             "  scf.yield %then : i1",
             "} else {",
             "  %else = cbit.load %classical[%zero] : !cbit.reg<1>",
-            "  scf.yield %else : i1",
+            "  %true = arith.constant true",
+            "  %negated = arith.xori %else, %true : i1",
+            "  scf.yield %negated : i1",
             "}",
             "scf.if %selected {",
             "  qc.x %q : !qc.qubit",
             "}",
+            "%final = qc.measure %q : !qc.qubit -> i1",
+            "cbit.store %final, %classical[%zero] : !cbit.reg<1>",
         ],
         returns_classical=True,
     )
 
-    expected = sample(program, shots=1, seed=1)
     restored = program.to_qiskit()
-    assert sample(restored, shots=1, seed=1) == expected
+    assert sample(restored, shots=1, seed=1) == {"1": 1}
 
 
 def test_export_control_flow_depth_is_bounded() -> None:

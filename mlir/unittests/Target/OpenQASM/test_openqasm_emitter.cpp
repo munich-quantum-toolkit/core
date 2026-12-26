@@ -1513,20 +1513,24 @@ TEST(OpenQASMTargetTest, SelectsFloatingPowForNegativeSignedExponent) {
   constexpr llvm::StringLiteral source = R"qasm(
 OPENQASM 3.1;
 int base = 4;
-float result = pow(base, -2);
-qubit q;
-if (result == 0.0625) { x q; }
+output float result;
+result = pow(base, -2);
 )qasm";
 
   MLIRContext context;
   auto moduleOp = qc::translateOpenQASMToQC(source, &context);
   ASSERT_TRUE(moduleOp);
   ASSERT_TRUE(succeeded(verify(*moduleOp)));
-  bool foundResult = false;
-  moduleOp->walk([&](arith::ConstantFloatOp constant) {
-    foundResult |= constant.value().convertToDouble() == 0.0625;
-  });
-  EXPECT_TRUE(foundResult);
+  PassManager canonicalizer(&context);
+  canonicalizer.addPass(createCanonicalizerPass());
+  ASSERT_TRUE(succeeded(canonicalizer.run(*moduleOp)));
+
+  auto function = *moduleOp->getOps<func::FuncOp>().begin();
+  auto result =
+      cast<func::ReturnOp>(function.getBody().front().getTerminator());
+  FloatAttr value;
+  ASSERT_TRUE(matchPattern(result.getOperand(0), m_Constant(&value)));
+  EXPECT_EQ(value.getValueAsDouble(), 0.0625);
 }
 
 TEST(OpenQASMTargetTest, PreservesSignedPowResultWithUnsignedExponent) {

@@ -1686,7 +1686,7 @@ TEST(DDPackageTest, expectationValueLocalOperators) {
     const auto zeroState = value(makeZeroState(nrQubits, *dd));
 
     // Local expectation values at each site
-    for (Qubit site = 0; site < nrQubits - 1; ++site) {
+    for (Qubit site = 0; site < nrQubits; ++site) {
       // Definition local operators
       auto const xGate = getDD(TestGate(site, Fixture::X), *dd);
       auto const zGate = getDD(TestGate(site, Fixture::Z), *dd);

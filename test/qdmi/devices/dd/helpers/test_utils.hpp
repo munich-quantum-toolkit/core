@@ -66,6 +66,7 @@ std::pair<std::vector<std::string>, std::vector<double>>
 getSparseProbabilities(MQT_DDSIM_QDMI_Device_Job job);
 
 // Small helpers
+unsigned workerLimit();
 std::string getQIRProgram(std::string_view file);
 std::vector<std::string> splitCSV(const std::string& csv);
 

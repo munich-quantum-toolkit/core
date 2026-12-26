@@ -1455,15 +1455,27 @@ TEST(FuseSingleQubitUnitaryRunsTest, FusesOverlongInBasisRun) {
 TEST(FuseSingleQubitUnitaryRunsTest, DoesNotFuseCanonicalInBasisRun) {
   TestFixture fx;
   fx.setUp();
+  const auto markGates = [](func::FuncOp funcOp, const Matrix2x2&) {
+    funcOp.walk([](UnitaryOpInterface op) {
+      op->setAttr("test.original", UnitAttr::get(op.getContext()));
+    });
+  };
+  const auto expectOriginalGates = [](func::FuncOp funcOp) {
+    funcOp.walk([](UnitaryOpInterface op) {
+      EXPECT_TRUE(op->hasAttr("test.original"));
+    });
+  };
 
-  runFuseOnProgram(fx.ctx(), &singlePauliX, "zsxx", skipBeforeFuse,
-                   [](func::FuncOp funcOp, const Matrix2x2& original) {
+  runFuseOnProgram(fx.ctx(), &singlePauliX, "zsxx", markGates,
+                   [&](func::FuncOp funcOp, const Matrix2x2& original) {
+                     expectOriginalGates(funcOp);
                      EXPECT_EQ(countOps<XOp>(funcOp), 1U);
                      expectFusePreserved(funcOp, original, "zsxx");
                    });
 
-  runFuseOnProgram(fx.ctx(), &canonicalZYZRun, "zyz", skipBeforeFuse,
-                   [](func::FuncOp funcOp, const Matrix2x2& original) {
+  runFuseOnProgram(fx.ctx(), &canonicalZYZRun, "zyz", markGates,
+                   [&](func::FuncOp funcOp, const Matrix2x2& original) {
+                     expectOriginalGates(funcOp);
                      EXPECT_EQ(countZYZGates(funcOp), 3U);
                      expectFusePreserved(funcOp, original, "zyz");
                    });
