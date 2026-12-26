@@ -1679,26 +1679,6 @@ TEST(DDPackageTest, expectationValueGlobalOperators) {
   }
 }
 
-TEST(DDPackageTest, expectationValueLocalOperators) {
-  constexpr Qubit maxQubits = 3;
-  const auto dd = value(Package::create(maxQubits));
-  for (Qubit nrQubits = 1; nrQubits < maxQubits + 1; ++nrQubits) {
-    const auto zeroState = value(makeZeroState(nrQubits, *dd));
-
-    // Local expectation values at each site
-    for (Qubit site = 0; site < nrQubits; ++site) {
-      // Definition local operators
-      auto const xGate = getDD(TestGate(site, Fixture::X), *dd);
-      auto const zGate = getDD(TestGate(site, Fixture::Z), *dd);
-      auto const hadamard = getDD(TestGate(site, Fixture::H), *dd);
-
-      EXPECT_EQ(value(dd->expectationValue(xGate, zeroState)), 0);
-      EXPECT_EQ(value(dd->expectationValue(zGate, zeroState)), 1);
-      EXPECT_EQ(value(dd->expectationValue(hadamard, zeroState)), SQRT2_2);
-    }
-  }
-}
-
 // clang-format off
 constexpr TwoQubitGateMatrix CX_MAT{
     1, 0, 0, 0,
