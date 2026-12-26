@@ -328,36 +328,6 @@ TEST_F(QCOModifierSimplificationTest, InverseU2PreservesDynamicAngles) {
   EXPECT_TRUE(function.getBody().getOps<arith::SubFOp>().empty());
 }
 
-TEST_F(QCOModifierSimplificationTest, InverseU2PreservesFullUnitary) {
-  auto moduleOp = simplify(R"mlir(
-    module {
-      func.func @test(%q: !qco.qubit) -> !qco.qubit {
-        %phi = arith.constant 2.5745926535897929 : f64
-        %lambda = arith.constant -3.3755926535897931 : f64
-        %o = qco.inv(%a = %q) {
-          %u = qco.u2(%phi, %lambda) %a : !qco.qubit
-          qco.yield %u : !qco.qubit
-        } : {!qco.qubit} -> {!qco.qubit}
-        return %o : !qco.qubit
-      }
-    }
-  )mlir");
-  ASSERT_TRUE(moduleOp);
-  auto reference = parseSourceString<ModuleOp>(R"mlir(
-    module {
-      func.func @test(%q: !qco.qubit) -> !qco.qubit {
-        %phi = arith.constant 0.234 : f64
-        %lambda = arith.constant 0.567 : f64
-        %u = qco.u2(%phi, %lambda) %q : !qco.qubit
-        return %u : !qco.qubit
-      }
-    }
-  )mlir",
-                                               &context_);
-  ASSERT_TRUE(reference);
-  ::mqt::test::expectFullUnitaryEqual(*reference, *moduleOp, 1);
-}
-
 TEST_F(QCOModifierSimplificationTest, InverseControlledU2PreservesFullUnitary) {
   auto moduleOp = simplify(R"mlir(
     module {

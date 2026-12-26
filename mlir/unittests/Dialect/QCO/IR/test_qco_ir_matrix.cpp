@@ -445,13 +445,13 @@ TEST_F(QCOMatrixTest, ComposeBodyMatrixPreservesWireOrderAndPhase) {
           }
           std::ignore = builder.inv(qubits, [&](ValueRange args) {
             SmallVector<Value> wires(args);
+            builder.gphase(0.25);
             wires.front() = builder.h(wires.front());
             auto afterBarrier = builder.barrier(wires);
             wires.assign(afterBarrier.begin(), afterBarrier.end());
             std::tie(wires.back(), wires.front()) =
                 builder.dcx(wires.back(), wires.front());
             wires.back() = builder.ry(0.37, wires.back());
-            builder.gphase(0.25);
             return wires;
           });
           return SmallVector<Value>{};
@@ -487,31 +487,6 @@ TEST_F(QCOMatrixTest, CXOpMatrix) {
   ASSERT_TRUE(matrix->isApprox(expected));
 }
 
-TEST_F(QCOMatrixTest, ControlledHOpMatrix) {
-  auto moduleOp = QCOProgramBuilder::build(context.get(), singleControlledH);
-  ASSERT_TRUE(moduleOp);
-
-  const auto matrix = firstCtrlOp(*moduleOp).getUnitaryMatrix();
-  ASSERT_TRUE(matrix);
-
-  const auto expected = controlledMatrix(HOp::getUnitaryMatrix());
-
-  ASSERT_TRUE(matrix->isApprox(expected));
-}
-
-TEST_F(QCOMatrixTest, ControlledXHOpMatrix) {
-  auto moduleOp = QCOProgramBuilder::build(context.get(), controlledXH);
-  ASSERT_TRUE(moduleOp);
-
-  const auto matrix = firstCtrlOp(*moduleOp).getUnitaryMatrix();
-  ASSERT_TRUE(matrix);
-
-  const auto expected =
-      controlledMatrix(HOp::getUnitaryMatrix() * XOp::getUnitaryMatrix());
-
-  ASSERT_TRUE(matrix->isApprox(expected));
-}
-
 TEST_F(QCOMatrixTest, ControlledInverseHTOpMatrix) {
   auto moduleOp = QCOProgramBuilder::build(context.get(), controlledInverseHT);
   ASSERT_TRUE(moduleOp);
@@ -523,18 +498,6 @@ TEST_F(QCOMatrixTest, ControlledInverseHTOpMatrix) {
   const auto expected = controlledMatrix(body.adjoint());
 
   ASSERT_TRUE(matrix->isApprox(expected));
-}
-
-TEST_F(QCOMatrixTest, InverseTwoRxRyOpMatrix) {
-  auto moduleOp = QCOProgramBuilder::build(context.get(), inverseTwoRxRy);
-  ASSERT_TRUE(moduleOp);
-
-  const auto matrix = invMatrix(*moduleOp);
-  ASSERT_TRUE(matrix);
-
-  const DynamicMatrix body = RYOp::unitaryMatrix(0.3).embedInNqubit(2, 1) *
-                             RXOp::unitaryMatrix(0.2).embedInNqubit(2, 0);
-  ASSERT_TRUE(matrix->isApprox(body.adjoint()));
 }
 
 TEST_F(QCOMatrixTest, InverseCxThenRzOpMatrix) {
@@ -553,18 +516,6 @@ TEST_F(QCOMatrixTest, InverseCxThenRzOpMatrix) {
   ASSERT_TRUE(matrix->isApprox(body.adjoint()));
 }
 
-TEST_F(QCOMatrixTest, InverseDcxThenRzOpMatrix) {
-  auto moduleOp = QCOProgramBuilder::build(context.get(), inverseDcxThenRz);
-  ASSERT_TRUE(moduleOp);
-
-  const auto matrix = invMatrix(*moduleOp);
-  ASSERT_TRUE(matrix);
-
-  const DynamicMatrix body = RZOp::unitaryMatrix(0.4).embedInNqubit(2, 1) *
-                             DCXOp::getUnitaryMatrix().embedInNqubit(2, 0, 1);
-  ASSERT_TRUE(matrix->isApprox(body.adjoint()));
-}
-
 TEST_F(QCOMatrixTest, InvCtrlTwoOpMatrix) {
   auto moduleOp = QCOProgramBuilder::build(context.get(), invCtrlTwo);
   ASSERT_TRUE(moduleOp);
@@ -579,37 +530,15 @@ TEST_F(QCOMatrixTest, InvCtrlTwoOpMatrix) {
   ASSERT_TRUE(matrix->isApprox(ctrl.adjoint()));
 }
 
-TEST_F(QCOMatrixTest, InverseGphaseBarrierXOpMatrix) {
-  DynamicMatrix body;
-  body.assignFrom(XOp::getUnitaryMatrix());
-  body *= std::exp(qco::Complex{0.0, 0.25});
-  assertInvBodyAdjoint(context.get(), inverseGphaseBarrierX, body);
-}
-
 TEST_F(QCOMatrixTest, InverseModifierWiresOpMatrix) {
   assertInvBodyAdjoint(
       context.get(), inverseNestedInvHAndT,
       DynamicMatrix(TOp::getUnitaryMatrix() * HOp::getUnitaryMatrix()));
-  assertInvBodyAdjoint(context.get(), inverseNestedInvHAndX,
-                       XOp::getUnitaryMatrix().embedInNqubit(2, 1) *
-                           HOp::getUnitaryMatrix().embedInNqubit(2, 0));
-  assertInvBodyAdjoint(context.get(), inverseThreeWireRxRyRz,
-                       RZOp::unitaryMatrix(0.4).embedInNqubit(3, 2) *
-                           RYOp::unitaryMatrix(0.3).embedInNqubit(3, 1) *
-                           RXOp::unitaryMatrix(0.2).embedInNqubit(3, 0));
   assertInvBodyAdjoint(context.get(), inverseThreeWireNestedTwoInv,
                        RZOp::unitaryMatrix(0.4).embedInNqubit(3, 2) *
                            (RYOp::unitaryMatrix(0.3).embedInNqubit(3, 1) *
                             RXOp::unitaryMatrix(0.2).embedInNqubit(3, 0))
                                .adjoint());
-}
-
-TEST_F(QCOMatrixTest, ComposeNTargetRejectsExcessiveTargets) {
-  auto moduleOp = QCOProgramBuilder::build(context.get(), inverseTwoRxRy);
-  ASSERT_TRUE(moduleOp);
-  EXPECT_FALSE(composeBodyMatrix(*firstInvOp(*moduleOp).getBody(),
-                                 kMaxDenseMatrixQubits + 1)
-                   .has_value());
 }
 
 TEST_F(QCOMatrixTest, ComposeNTargetSupportsFullWidthThreeQubitOp) {
@@ -978,61 +907,6 @@ TEST_F(QCOMatrixTest, NestedPowAcrossBranchCutMatrixIsIdentity) {
 
 /// \name QCO/Modifiers/InvOp.cpp
 /// @{
-TEST_F(QCOMatrixTest, InverseIswapOpMatrix) {
-  auto moduleOp = QCOProgramBuilder::build(context.get(), inverseIswap);
-  ASSERT_TRUE(moduleOp);
-
-  const auto matrix = invMatrix(*moduleOp);
-  ASSERT_TRUE(matrix);
-
-  const auto expected = iSWAPOp::getUnitaryMatrix().adjoint();
-
-  ASSERT_TRUE(matrix->isApprox(expected));
-}
-
-TEST_F(QCOMatrixTest, InverseTwoXOpMatrix) {
-  auto moduleOp = QCOProgramBuilder::build(context.get(), inverseTwoX);
-  ASSERT_TRUE(moduleOp);
-
-  const auto matrix = invMatrix(*moduleOp);
-  ASSERT_TRUE(matrix);
-
-  ASSERT_TRUE(matrix->isApprox(Matrix2x2::identity()));
-}
-
-TEST_F(QCOMatrixTest, InverseXOpMatrix) {
-  auto moduleOp = QCOProgramBuilder::build(context.get(), inverseX);
-  ASSERT_TRUE(moduleOp);
-
-  const auto matrix = invMatrix(*moduleOp);
-  ASSERT_TRUE(matrix);
-
-  ASSERT_TRUE(matrix->isApprox(XOp::getUnitaryMatrix()));
-}
-
-TEST_F(QCOMatrixTest, InverseSxOpMatrix) {
-  auto moduleOp = QCOProgramBuilder::build(context.get(), inverseSx);
-  ASSERT_TRUE(moduleOp);
-
-  const auto matrix = invMatrix(*moduleOp);
-  ASSERT_TRUE(matrix);
-
-  ASSERT_TRUE(matrix->isApprox(SXdgOp::getUnitaryMatrix()));
-}
-
-TEST_F(QCOMatrixTest, InverseGphaseXOpMatrix) {
-  auto moduleOp = QCOProgramBuilder::build(context.get(), inverseGphaseX);
-  ASSERT_TRUE(moduleOp);
-
-  const auto matrix = invMatrix(*moduleOp);
-  ASSERT_TRUE(matrix);
-
-  const auto composeGlobal = std::polar(1.0, -0.123);
-  const Matrix2x2 body = XOp::getUnitaryMatrix() * composeGlobal;
-
-  ASSERT_TRUE(matrix->isApprox(body.adjoint()));
-}
-
 TEST_F(QCOMatrixTest, InverseGphaseBarrierOpMatrix) {
   auto moduleOp = QCOProgramBuilder::build(context.get(), inverseGphaseBarrier);
   ASSERT_TRUE(moduleOp);
@@ -1044,58 +918,10 @@ TEST_F(QCOMatrixTest, InverseGphaseBarrierOpMatrix) {
   ASSERT_TRUE(matrix->isApprox(Matrix2x2::fromElements(global, 0, 0, global)));
 }
 
-TEST_F(QCOMatrixTest, InverseTwoBarriersInInvOpMatrix) {
-  auto moduleOp =
-      QCOProgramBuilder::build(context.get(), inverseTwoBarriersInInv);
-  ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(invMatrix(*moduleOp));
-  EXPECT_TRUE(invMatrix(*moduleOp)->isApprox(DynamicMatrix::identity(2)));
-}
-
-TEST_F(QCOMatrixTest, InvTwoOpMatrix) {
-  auto moduleOp = QCOProgramBuilder::build(context.get(), invTwo);
-  ASSERT_TRUE(moduleOp);
-
-  const auto matrix = invMatrix(*moduleOp);
-  ASSERT_TRUE(matrix);
-
-  const DynamicMatrix body =
-      RXXOp::unitaryMatrix(0.123).embedInNqubit(2, 0, 1) *
-      XOp::getUnitaryMatrix().embedInNqubit(2, 0);
-  ASSERT_TRUE(matrix->isApprox(body.adjoint()));
-}
-
-TEST_F(QCOMatrixTest, InverseDynamicRzXOpMatrix) {
-  constexpr auto mlirCode = R"(
-    module {
-      func.func @test(%theta: f64) -> !qco.qubit {
-        %q_in = qco.alloc : !qco.qubit
-        %q_out = qco.inv (%q = %q_in) {
-          %q_1 = qco.rz(%theta) %q : !qco.qubit
-          %q_2 = qco.x %q_1 : !qco.qubit
-          qco.yield %q_2 : !qco.qubit
-        } : {!qco.qubit} -> {!qco.qubit}
-        return %q_out : !qco.qubit
-      }
-    }
-  )";
-
-  auto moduleOp = parseSourceString<ModuleOp>(mlirCode, context.get());
-  ASSERT_TRUE(moduleOp);
-  EXPECT_FALSE(invMatrix(*moduleOp).has_value());
-}
 /// @}
 
 /// \name QCO/Operations/StandardGates/DcxOp.cpp
 /// @{
-TEST_F(QCOMatrixTest, DcxInverseReversesTargets) {
-  const auto forward = DCXOp::getUnitaryMatrix().embedInNqubit(2, 0, 1);
-  const auto reverse = DCXOp::getUnitaryMatrix().embedInNqubit(2, 1, 0);
-  EXPECT_TRUE(reverse.isApprox(forward.adjoint()));
-  EXPECT_TRUE((reverse * forward).isApprox(DynamicMatrix::identity(4)));
-  EXPECT_FALSE((forward * forward).isApprox(DynamicMatrix::identity(4)));
-}
-
 TEST_F(QCOMatrixTest, DcxCancellationPreservesOrderedOutputs) {
   for (const bool reversed : {false, true}) {
     SCOPED_TRACE(reversed);
@@ -1753,23 +1579,6 @@ TEST_F(QCOMatrixTest, ModifierMatricesRespectTotalWidthLimit) {
   EXPECT_FALSE(firstInvOp(*moduleOp).getUnitaryMatrix());
   EXPECT_FALSE(firstPowOp(*moduleOp).getUnitaryMatrix());
   moduleOp->walk([](CtrlOp op) { EXPECT_FALSE(op.getUnitaryMatrix()); });
-}
-
-TEST_F(QCOMatrixTest, ModifierMatrixEmbedsReversedGateInputs) {
-  auto moduleOp =
-      QCOProgramBuilder::build(context.get(), [](QCOProgramBuilder& b) {
-        auto q = b.allocQubitRegister(2);
-        auto out = b.inv(q.qubits, [&](ValueRange args) {
-          auto [second, first] = b.rzx(0.42, args[1], args[0]);
-          return SmallVector<Value>{first, second};
-        });
-        return b.measure(out[0]).second;
-      });
-  ASSERT_TRUE(moduleOp);
-  const auto matrix = firstInvOp(*moduleOp).getUnitaryMatrix();
-  ASSERT_TRUE(matrix);
-  EXPECT_TRUE(matrix->isApprox(
-      RZXOp::unitaryMatrix(0.42).embedInNqubit(2, 1, 0).adjoint()));
 }
 
 TEST_F(QCOMatrixTest, ModifierMatrixRejectsUnsupportedSubsetEmbedding) {

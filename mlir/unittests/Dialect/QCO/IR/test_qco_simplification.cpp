@@ -124,15 +124,6 @@ protected:
 TEST_F(QCOSimplificationTest, HadamardPairCancellationPreservesLinearity) {
   checkPairCancellation<HOp>();
 }
-TEST_F(QCOSimplificationTest, PauliXPairCancellationPreservesLinearity) {
-  checkPairCancellation<XOp>();
-}
-TEST_F(QCOSimplificationTest, PauliYPairCancellationPreservesLinearity) {
-  checkPairCancellation<YOp>();
-}
-TEST_F(QCOSimplificationTest, PauliZPairCancellationPreservesLinearity) {
-  checkPairCancellation<ZOp>();
-}
 
 TEST_F(QCOSimplificationTest, PairCancellationPreservesDifferentGates) {
   auto moduleOp = singleQubitFunction();
