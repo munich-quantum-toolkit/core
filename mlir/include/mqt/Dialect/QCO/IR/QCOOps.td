@@ -635,7 +635,7 @@ def PowOp
         ```mlir
         %q_out = qco.pow(%exponent) (%q = %q_in) {
             %q_1 = qco.s %q : !qco.qubit
-            qco.yield %q_1
+            qco.yield %q_1 : !qco.qubit
         } : {!qco.qubit} -> {!qco.qubit}
         ```
     }];

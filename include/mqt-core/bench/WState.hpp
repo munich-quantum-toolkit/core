@@ -42,6 +42,7 @@ class MQT_CORE_BENCH_EXPORT WState final
     : public BenchmarkBase<WState, WStateOptions> {
 public:
   [[nodiscard]] static llvm::Expected<WState> create(WStateOptions options);
+  /// Return the ideal probability of a big-endian logical outcome.
   ///
   /// Requires a binary outcome of output().width bits.
   [[nodiscard]] double probability(std::string_view outcome) const;
