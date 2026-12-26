@@ -783,11 +783,16 @@ integerSchema(uint64_t minimum, uint64_t maximum,
   return result;
 }
 
-[[nodiscard]] Json enumSchema(llvm::json::Array values,
-                              llvm::StringRef defaultValue) {
+template <class T, size_t N>
+[[nodiscard]] Json enumSchema(const std::array<Spelling<T>, N>& spellings,
+                              T fallback) {
+  llvm::json::Array values;
+  for (const auto& value : spellings) {
+    values.emplace_back(llvm::StringRef(value.name));
+  }
   return llvm::json::Object{
       {"enum", std::move(values)},
-      {"default", defaultValue},
+      {"default", spelling(spellings, fallback)},
   };
 }
 
@@ -814,11 +819,7 @@ template <class Options, class T, size_t N>
   const Options defaults{};
   const auto& fallback = defaults.*field.member;
   if constexpr (N != 0) {
-    llvm::json::Array values;
-    for (const auto& value : field.spellings) {
-      values.emplace_back(llvm::StringRef(value.name));
-    }
-    return enumSchema(std::move(values), spelling(field.spellings, fallback));
+    return enumSchema(field.spellings, fallback);
   } else if constexpr (std::is_same_v<T, std::string>) {
     return bitstringSchema(field.minimum, field.maximum, field.pattern);
   } else if constexpr (std::is_same_v<T, bool>) {
@@ -1003,8 +1004,7 @@ template <> Json instanceSpecificationSchema<QPE>() {
       llvm::json::Object{
           {
               "method",
-              enumSchema(llvm::json::Array{"standard", "iterative"},
-                         "standard"),
+              enumSchema(QPE_METHODS, QPEMethod::Standard),
           },
           {"phase", std::move(phase)},
           {"precision", integerSchema(1, QPEOptions::MAX_PRECISION)},

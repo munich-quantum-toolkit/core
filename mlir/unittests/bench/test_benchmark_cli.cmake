@@ -60,19 +60,17 @@ endif()
 set(instance_specification "${OUTPUT_DIR}/instance-specification.json")
 file(WRITE "${instance_specification}"
      "{\"schema_version\":1,\"benchmark\":\"multiplexer\",\"parameters\":{\"qubits\":2}}\n")
+set(generate_qc
+    "${CLI}"
+    bench
+    generate
+    --instance-specification
+    "${instance_specification}"
+    --format
+    qc
+    --output)
 set(qc_directory "${OUTPUT_DIR}/qc")
-run_success(
-  "QC generation"
-  generate_output
-  "${CLI}"
-  bench
-  generate
-  --instance-specification
-  "${instance_specification}"
-  --format
-  qc
-  --output
-  "${qc_directory}")
+run_success("QC generation" generate_output ${generate_qc} "${qc_directory}")
 string(JSON case_id GET "${generate_output}" case_id)
 string(JSON program_path GET "${generate_output}" program_path)
 string(JSON manifest_path GET "${generate_output}" manifest_path)
@@ -95,34 +93,14 @@ file(MAKE_DIRECTORY "${manifest_only_directory}")
 set(manifest_only_path "${manifest_only_directory}/${manifest_name}")
 set(manifest_only_program_path "${manifest_only_directory}/${program_name}")
 file(COPY_FILE "${manifest_path}" "${manifest_only_path}")
-run_failure(
-  "generation beside an existing manifest"
-  "${CLI}"
-  bench
-  generate
-  --instance-specification
-  "${instance_specification}"
-  --format
-  qc
-  --output
-  "${manifest_only_directory}")
+run_failure("generation beside an existing manifest" ${generate_qc} "${manifest_only_directory}")
 file(SHA256 "${manifest_only_path}" retained_manifest_only_hash)
 if(EXISTS "${manifest_only_program_path}"
    OR NOT retained_manifest_only_hash STREQUAL original_manifest_hash)
   message(FATAL_ERROR "a manifest collision created a program or changed the manifest")
 endif()
 
-run_failure(
-  "generation beside existing outputs"
-  "${CLI}"
-  bench
-  generate
-  --instance-specification
-  "${instance_specification}"
-  --format
-  qc
-  --output
-  "${qc_directory}")
+run_failure("generation beside existing outputs" ${generate_qc} "${qc_directory}")
 file(SHA256 "${program_path}" retained_program_hash)
 file(SHA256 "${manifest_path}" retained_manifest_hash)
 if(NOT retained_program_hash STREQUAL original_program_hash
@@ -135,18 +113,8 @@ if(qc_temporary_files)
 endif()
 
 set(percent_directory "${OUTPUT_DIR}/literal-%")
-run_success(
-  "generation in a path containing a percent sign"
-  percent_output
-  "${CLI}"
-  bench
-  generate
-  --instance-specification
-  "${instance_specification}"
-  --format
-  qc
-  --output
-  "${percent_directory}")
+run_success("generation in a path containing a percent sign" percent_output ${generate_qc}
+            "${percent_directory}")
 string(JSON percent_program_path GET "${percent_output}" program_path)
 string(JSON percent_manifest_path GET "${percent_output}" manifest_path)
 if(NOT EXISTS "${percent_program_path}" OR NOT EXISTS "${percent_manifest_path}")

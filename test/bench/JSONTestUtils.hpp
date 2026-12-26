@@ -10,6 +10,7 @@
 
 #pragma once
 
+#include "bench/Evaluation.hpp"
 #include "bench/JSON.hpp"
 
 #include "gtest/gtest.h"
@@ -41,6 +42,25 @@ void expectError(llvm::Expected<T> result, const std::errc code) {
             std::make_error_code(code));
 }
 
+template <class Benchmark>
+void expectZeroBitReference(const Benchmark& benchmark) {
+  EXPECT_EQ(benchmark.output(), (Output{"result", 1}));
+  EXPECT_DOUBLE_EQ(benchmark.probability("0"), 1.);
+  EXPECT_DOUBLE_EQ(benchmark.probability("1"), 0.);
+  expectError(benchmark.evaluate({{"00", 1}}), std::errc::invalid_argument);
+  expectError(benchmark.evaluate({{"x", 1}}), std::errc::invalid_argument);
+
+  const auto exact = llvm::cantFail(benchmark.evaluate({{"0", 8}}));
+  EXPECT_DOUBLE_EQ(exact.totalVariationDistance, 0.);
+  EXPECT_DOUBLE_EQ(exact.squaredHellingerFidelity, 1.);
+  EXPECT_EQ(exact.successProbability, 1.);
+
+  const auto noisy = llvm::cantFail(benchmark.evaluate({{"0", 6}, {"1", 2}}));
+  EXPECT_DOUBLE_EQ(noisy.totalVariationDistance, 0.25);
+  EXPECT_DOUBLE_EQ(noisy.squaredHellingerFidelity, 0.75);
+  EXPECT_EQ(noisy.successProbability, 0.75);
+}
+
 template <class Operation>
 void expectInvalidJSON(const Operation& operation,
                        const std::string_view diagnostic) {
@@ -48,6 +68,19 @@ void expectInvalidJSON(const Operation& operation,
   ASSERT_FALSE(static_cast<bool>(result)) << "Expected invalid JSON input";
   const auto error = llvm::toString(result.takeError());
   EXPECT_NE(error.find(diagnostic), std::string::npos) << error;
+}
+
+inline void
+expectInvalidParameters(const std::string& benchmark,
+                        const std::string& parameters,
+                        const std::string_view diagnostic = "$/parameters") {
+  SCOPED_TRACE(parameters);
+  const auto specification = R"({"schema_version":1,"benchmark":")" +
+                             benchmark + R"(","parameters":)" + parameters +
+                             "}";
+  expectInvalidJSON(
+      [&] { return parseInstanceSpecificationJSON(specification); },
+      diagnostic);
 }
 
 inline void expectSchemaAndReference(std::string_view specification,

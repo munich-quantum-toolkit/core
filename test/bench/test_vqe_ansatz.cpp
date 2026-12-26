@@ -116,13 +116,7 @@ TEST(VQEAnsatz, DescribesJSONSchema) {
 TEST(VQEAnsatz, RejectsInvalidJSONParameters) {
   const auto reject = [](const std::string& parameters,
                          const char* diagnostic) {
-    expectInvalidJSON(
-        [&] {
-          return parseInstanceSpecificationJSON(
-              R"({"schema_version":1,"benchmark":"vqe-ansatz","parameters":)" +
-              parameters + "}");
-        },
-        diagnostic);
+    test::expectInvalidParameters("vqe-ansatz", parameters, diagnostic);
   };
   reject("{}", "qubits");
   reject(R"({"qubits":0})", "qubits");

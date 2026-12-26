@@ -164,12 +164,7 @@ TEST(QFTAdder, RejectsInvalidJSONParameters) {
            R"({"addend":"1","accumulator":"0","qubits":1})",
            R"({"addend":"1"})",
        }) {
-    const auto instance =
-        std::string{
-            R"({"schema_version":1,"benchmark":"qft-adder","parameters":)"} +
-        parameters + "}";
-    test::expectInvalidJSON(
-        [&] { return parseInstanceSpecificationJSON(instance); }, "");
+    test::expectInvalidParameters("qft-adder", parameters);
   }
 }
 
