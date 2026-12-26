@@ -15,6 +15,7 @@
 #include "gtest/gtest.h"
 #include "qdmi/constants.h"
 
+#include "llvm/Support/Error.h"
 #include "llvm/Support/Program.h"
 
 #include <algorithm>
@@ -22,6 +23,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <tuple>
 #include <variant>
 #include <vector>
@@ -166,6 +168,32 @@ TEST(DeviceRegistry, PreservesEmbeddedNullInLengthDelimitedSessionValues) {
   EXPECT_EQ(qdmi::detail::parseDeviceSessionJson(wrongShape.data(),
                                                  wrongShape.size(), config),
             QDMI_ERROR_INVALIDARGUMENT);
+}
+
+TEST(DeviceRegistry, IgnoresUnrelatedDanglingLinksNextToManifests) {
+  const TemporaryDirectory directory;
+  const ScopedCurrentPath currentPath(directory.path());
+  const auto manifest = directory.write("provider/device.qdmi.json", R"({
+    "schema-version": 1,
+    "qdmi": {"devices": [{"id": "linked", "library": "file.so", "prefix": "FILE"}]}
+  })");
+  const auto provider = manifest.parent_path();
+  std::error_code error;
+  std::filesystem::create_symlink(provider / "missing", provider / "unrelated",
+                                  error);
+  if (error) {
+    GTEST_SKIP() << "Cannot create symbolic links: " << error.message();
+  }
+  const ScopedEnvironmentVariable manifestPath("MQT_CORE_QDMI_MANIFEST_DIRS",
+                                               provider.string());
+  const auto registry = value(qdmi::detail::DeviceRegistry::discover());
+  EXPECT_NE(findDefinition(registry, "linked"), nullptr);
+
+  std::filesystem::create_symlink(provider / "missing",
+                                  provider / "broken.qdmi.json");
+  EXPECT_NE(llvm::toString(qdmi::detail::DeviceRegistry::discover().takeError())
+                .find("broken.qdmi.json"),
+            std::string::npos);
 }
 
 TEST(DeviceRegistry, MergesInstalledManifestsAndExplicitConfiguration) {

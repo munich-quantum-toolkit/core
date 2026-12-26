@@ -431,13 +431,15 @@ Error appendFragments(std::vector<std::filesystem::path>& files,
   std::error_code error;
   for (llvm::sys::fs::directory_iterator entry(*filename, error), end;
        !error && entry != end; entry.increment(error)) {
+    if (!llvm::StringRef(entry->path()).ends_with(".qdmi.json")) {
+      continue;
+    }
     const auto status = entry->status();
     if (!status) {
       return qdmi::makeError(QDMI_ERROR_FATAL, entry->path() + ": " +
                                                    status.getError().message());
     }
-    if (llvm::sys::fs::is_regular_file(*status) &&
-        llvm::StringRef(entry->path()).ends_with(".qdmi.json")) {
+    if (llvm::sys::fs::is_regular_file(*status)) {
       auto foundPath = pathFromString(entry->path());
       if (!foundPath) {
         return foundPath.takeError();
