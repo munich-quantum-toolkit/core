@@ -719,22 +719,9 @@ mapping. If a separate Clifford rewrite exists and the source exceeds the
 64-qubit parity window, only the fully rewritten circuit undergoes phase
 synthesis and the separate cancellation trial is skipped.
 
-On an explicit coupling graph, the compiler can focus the search on a single
-Clifford rewrite. It must save more than one two-qubit gate per program qubit
-and reduce two-qubit depth compared with the original and each of its phase and
-cancellation alternatives. If any comparison is unavailable or too close, each
-network keeps the requested mapping budget.
-
-In the shorter search, the compiler routes the original from up to two starting
-layouts without refinement. Only the rewritten network and its alternatives get
-the full budget. This requires uniform operation support, at least two requested
-starts and at least one refinement round. It does not apply when a Pauli
-rotation or directly connected candidate also competes.
-
 Before native synthesis, the compiler can discard a route if another route saves
 more than the estimated cost of two SWAPs and has lower two-qubit depth. The
-original route stays in the search unless the prioritized Clifford rewrite beats
-it by the same rule. Routes without estimates also stay in the search. The
+original route and routes without estimates always stay in the search. The
 margin allows one SWAP to fuse differently in each circuit. Later cleanup can
 still change the ranking.
 

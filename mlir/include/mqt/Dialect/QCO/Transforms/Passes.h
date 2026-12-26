@@ -110,15 +110,6 @@ elidePermutations(ModuleOp moduleOp, bool terminalOnly,
 [[nodiscard]] SmallVector<OwningOpRef<ModuleOp>>
 createCNOTPhaseCandidates(ModuleOp moduleOp, bool earlyCancellation = true);
 
-/// Does the rewrite save more than one two-qubit gate per qubit
-/// and reduce two-qubit depth against every competing network?
-[[nodiscard]] bool
-preferShorterNetwork(ModuleOp original, ModuleOp rewritten,
-                     ArrayRef<OwningOpRef<ModuleOp>> variants, size_t width);
-
-/// Exchange the bodies of two circuits together with their layout attributes.
-void exchangeCircuits(ModuleOp first, ModuleOp second);
-
 /// Select the best native alternative that increases neither gate count
 /// (one- or two-qubit) nor depth (total or two-qubit) over the input.
 void selectNativeImprovement(ModuleOp moduleOp,
