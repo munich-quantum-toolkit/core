@@ -62,9 +62,11 @@ class TreeBenchmark {
 public:
   [[nodiscard]] const mlir::CompilerTarget& target() const { return target_; }
   [[nodiscard]] uint64_t seed() const { return seed_; }
+  /// Map each program qubit index to its site in the reference circuit.
   [[nodiscard]] const std::vector<int64_t>& initialLayout() const {
     return initialLayout_;
   }
+  /// Return the interaction angle in radians.
   [[nodiscard]] double angle() const { return angle_; }
   [[nodiscard]] CostReference reference() const {
     return {
@@ -103,7 +105,9 @@ public:
          uint64_t seed = 10, HoppingMethod method = HoppingMethod::Grouped);
 
   [[nodiscard]] HoppingMethod method() const { return method_; }
+  /// Generate the unplaced input program.
   [[nodiscard]] mlir::QCProgram generate() const;
+  /// Generate a circuit that attains the CX minimum with initialLayout().
   [[nodiscard]] mlir::QCProgram generateReference() const;
 
 private:
@@ -121,7 +125,9 @@ public:
   create(llvm::ArrayRef<mlir::CompilerTarget::Coupling> edges,
          uint64_t seed = 10);
 
+  /// Generate the unplaced input program.
   [[nodiscard]] mlir::QCProgram generate() const;
+  /// Generate a circuit that attains the CX minimum with initialLayout().
   [[nodiscard]] mlir::QCProgram generateReference() const;
 
 private:

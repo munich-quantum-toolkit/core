@@ -298,14 +298,19 @@ find_package(mqt-core CONFIG REQUIRED COMPONENTS Development)
 target_link_libraries(my-benchmark PRIVATE MQT::CoreBench)
 ```
 
-The source build also provides `MQT::CoreBenchGenerate`. It exposes typed
-`mqt::bench::generate(...)` overloads from `mqt/bench/Generate.h` and returns a
-`llvm::FailureOr<mlir::QCProgram>`. This target is only available in source
-builds.
+Source builds also provide `MQT::CoreBenchGenerate`. Include
+`mqt/bench/Generate.h` to generate a measured benchmark with
+`mqt::bench::generate(...)`, which returns `llvm::FailureOr<mlir::QCProgram>`.
+
+For `Hopping` and `MaxCut`, call `generate()` for the compiler input and
+`generateReference()` for a circuit that attains the minimum. Both return
+`mlir::QCProgram`. Place program qubit `i` of the reference circuit at site
+`initialLayout()[i]`. Score a verified gate count with
+`reference().evaluate(cost, baseline)`.
 
 ## Add a benchmark
 
-For an unmeasured compiler benchmark, follow `Routing` or `Hopping` in
+For an unmeasured compiler benchmark, follow `RoutingBenchmark` or `Hopping` in
 `mqt/bench/Generate.h`. Define a `CostReference` for the precise transformation
 rules, prove the lower bound and supply a legal implementation that attains it.
 Use `registerCostEvaluation` in the bindings and check the source and reference
@@ -549,8 +554,8 @@ solved case is a regression.
 Cut one physical edge. It is the only link between the two sides. Normalize the
 vectorized unitary to length one. Zero crossing CX gates give Schmidt rank one.
 With one crossing CX the
-[two Schmidt coefficients](https://arxiv.org/pdf/quant-ph/0208077#page=3) are
-both $1/\sqrt{2}$. Gates confined to either side preserve them.
+[two Schmidt coefficients](https://arxiv.org/abs/quant-ph/0208077) are both
+$1/\sqrt{2}$. Gates confined to either side preserve them.
 
 Remove local input and output gates. Both remaining unitaries $U$ below are
 nonproduct across every nontrivial logical cut and have overlap
@@ -574,8 +579,8 @@ $1/2\leq\theta<1$. If the endpoints are separated, $I,A,B,AB$ have orthogonal
 Pauli restrictions on each side. Otherwise the side without endpoints has $I$
 and a nonempty Z string paired with independent operators on the other side. The
 ranks are four and two, respectively. To attain the bound, accumulate
-[parity](https://arxiv.org/pdf/2005.14475#page=5) up each remaining branch with
-CX gates. Use a CZ on its last edge to attach the Z string to both rotations.
+[parity](https://arxiv.org/abs/2005.14475) up each remaining branch with CX
+gates. Use a CZ on its last edge to attach the Z string to both rotations.
 Implement the endpoint $XX+YY$ evolution with two CX gates and local rotations,
 then undo the branches. Each CZ costs one CX and two Hadamards.
 
