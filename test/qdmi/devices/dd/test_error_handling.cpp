@@ -20,8 +20,6 @@
 
 #include "gtest/gtest.h"
 
-#include "llvm/Support/Threading.h"
-
 #include <cstddef>
 #include <string>
 #include <string_view>
@@ -292,7 +290,7 @@ TEST_F(ErrorHandling, MalformedProgramFailsForBothModes) {
 }
 
 TEST_F(ErrorHandling, ParallelQIRExitCodeFailsJob) {
-  if (llvm::heavyweight_hardware_concurrency().compute_thread_count() < 2) {
+  if (qdmi_test::workerLimit() < 2) {
     GTEST_SKIP() << "Parallel execution requires two worker slots";
   }
   constexpr std::string_view program = R"qir(
@@ -327,7 +325,7 @@ attributes #0 = { "entry_point" "qir_profiles"="adaptive_profile" }
 }
 
 TEST_F(ErrorHandling, WorkerCrashesDoNotAffectConcurrentOrLaterJobs) {
-  if (llvm::heavyweight_hardware_concurrency().compute_thread_count() < 2) {
+  if (qdmi_test::workerLimit() < 2) {
     GTEST_SKIP() << "Concurrent crash isolation requires two worker slots";
   }
   const qdmi_test::SessionGuard session{};

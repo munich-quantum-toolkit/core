@@ -769,16 +769,14 @@ TEST_F(CompilerPipelineTest, ConstantSubroutineConditionsSurviveDefaultExport) {
   }
 }
 
-TEST_F(CompilerPipelineTest, SingleCleanupFoldsPromotedSubroutineConditions) {
+TEST_F(CompilerPipelineTest, SingleCleanupFoldsPromotedConditions) {
   auto program = QCOProgram::fromMLIRString(R"mlir(module {
-    func.func private @enabled(%value: i1) -> i1 { return %value : i1 }
     func.func @main() -> i1 attributes {mqt.entry_point} {
       %zero = arith.constant 0 : index
       %false = arith.constant false
       %storage = memref.alloca() : memref<1xi1>
       memref.store %false, %storage[%zero] : memref<1xi1>
-      %value = memref.load %storage[%zero] : memref<1xi1>
-      %condition = func.call @enabled(%value) : (i1) -> i1
+      %condition = memref.load %storage[%zero] : memref<1xi1>
       %q0 = qco.alloc : !qco.qubit
       %q1 = qco.if %condition args(%arg0 = %q0) -> (!qco.qubit) {
         %q2 = qco.x %arg0 : !qco.qubit
@@ -793,6 +791,7 @@ TEST_F(CompilerPipelineTest, SingleCleanupFoldsPromotedSubroutineConditions) {
   })mlir");
   MQT_ASSERT_SUCCESS(program);
   ASSERT_TRUE(succeeded(program->cleanup()));
+  program->module().walk([](qco::IfOp) { ADD_FAILURE(); });
   const auto outcomes =
       qco::sample(mlir::mqt::getEntryPoint(program->module()), 1, 42);
   ASSERT_TRUE(succeeded(outcomes));

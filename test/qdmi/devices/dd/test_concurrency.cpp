@@ -25,27 +25,23 @@
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/MemoryBuffer.h"
-#include "llvm/Support/Threading.h"
 
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <barrier>
 #include <cerrno>
-#include <charconv>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
-#include <iterator>
 #include <memory>
 #include <numbers>
 #include <numeric>
 #include <ranges>
 #include <string>
-#include <system_error>
 #include <thread>
 #include <tuple>
 #include <utility>
@@ -58,19 +54,6 @@
 #endif
 
 namespace {
-
-unsigned workerLimit() {
-  auto limit = llvm::heavyweight_hardware_concurrency().compute_thread_count();
-  if (const char* raw = std::getenv("MQT_CORE_DD_WORKER_BUDGET")) {
-    unsigned configured = 0;
-    const auto* last = std::next(raw, static_cast<ptrdiff_t>(std::strlen(raw)));
-    const auto [end, error] = std::from_chars(raw, last, configured);
-    if (error == std::errc{} && end == last && configured > 0) {
-      limit = std::min(limit, configured);
-    }
-  }
-  return limit;
-}
 
 std::vector<std::array<uint64_t, 5>> readProgramTrace(const std::string& path) {
   const auto buffer = llvm::MemoryBuffer::getFile(path);
@@ -101,7 +84,7 @@ std::vector<std::array<uint64_t, 5>> readProgramTrace(const std::string& path) {
 
 #ifdef __linux__
 TEST(Concurrency, FinalizeReapsIdleWorkers) {
-  const auto count = std::min(2U, workerLimit());
+  const auto count = std::min(2U, qdmi_test::workerLimit());
   const qdmi_test::SessionGuard session{};
   {
     const qdmi_test::JobGuard job{session.session};
@@ -266,7 +249,7 @@ TEST(Concurrency, NativeProgramsRunConcurrentlyAndCancelQueuedWork) {
   const auto path = (directory.path() / "canceled.tsv").string();
   const mqt::test::ScopedEnvironmentVariable trace(
       "MQT_CORE_DDSIM_PROGRAM_TRACE", path);
-  const auto limit = workerLimit();
+  const auto limit = qdmi_test::workerLimit();
   const qdmi_test::SessionGuard session{};
   const qdmi_test::JobGuard job{session.session};
   const size_t count = static_cast<size_t>(limit) + 1;

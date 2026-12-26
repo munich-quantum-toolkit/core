@@ -3332,8 +3332,8 @@ Value indexSwitchMultiCase(QCOProgramBuilder& b) {
     std::tie(reg[i], bit) = b.measure(reg[i]);
     auto index =
         arith::IndexCastUIOp::create(b, b.getIndexType(), bit).getOut();
-    condition = arith::OrIOp::create(b, {condition, index}).getResult();
     condition = arith::ShLIOp::create(b, {condition, c1});
+    condition = arith::OrIOp::create(b, {condition, index}).getResult();
   }
 
   reg.qubits = b.qcoIndexSwitch(
