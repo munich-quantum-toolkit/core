@@ -153,14 +153,6 @@ $R_X(8\theta)$ agrees with the identity up to phase at every multiple of
 $\pi/4$, yet it flips a qubit at $\theta = \pi/8$. Agreement at all three
 assignments leaves the result `Inconclusive`.
 
-To inspect the product directly, link `MLIRZXVerification`, include
-`mqt/Dialect/ZX/Verification/Verification.h` and call
-`mlir::zx::buildMiter(left, right)` on two ZX diagrams. The input counts, output
-counts and parameter sets must match. The returned diagram belongs to the right
-MLIR context. Both source diagrams remain unchanged. Failure produces a
-diagnostic and a null handle. This operation also accepts nonunitary diagrams,
-for which an identity product alone cannot establish equality.
-
 ### Clean ancillas
 
 For each program, the checker prepares each ancilla in $|0\rangle$ and projects
