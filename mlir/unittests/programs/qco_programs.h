@@ -70,8 +70,6 @@ Value deadGatesWithIfOpProgram(QCOProgramBuilder& b);
 /// Allocates two qubits and performs only non-dead `if` operations.
 Value deadGatesWithIfOpSimplified(QCOProgramBuilder& b);
 
-// --- Invalid / mixed addressing (unit tests) --------------------------------
-
 // --- MeasureOp ------------------------------------------------------------ //
 
 Value singleMeasurementToSingleBit(QCOProgramBuilder& b);
@@ -388,9 +386,6 @@ Value twoSxdg(QCOProgramBuilder& b);
 /// Creates a circuit with pow(2) wrapping an SXdg gate (folds to X: SXdg^2 =
 /// X).
 Value powTwoSxdg(QCOProgramBuilder& b);
-
-/// Creates the reference for powTwoSxdg: x (SXdg^2 = X exactly).
-Value powTwoSxdgRef(QCOProgramBuilder& b);
 
 /// Creates a circuit with pow(1/3) wrapping an SXdg gate (default: gphase+rx).
 Value powThirdSxdg(QCOProgramBuilder& b);
@@ -816,9 +811,6 @@ Value negPowH(QCOProgramBuilder& b);
 ///
 /// MovePowOutside emits pow(-0.5){H} (not wrapping in inv).
 Value invPowHFrac(QCOProgramBuilder& b);
-
-/// Creates a circuit with pow(-0.5) wrapping H (reference for invPowHFrac).
-Value powHFracNeg(QCOProgramBuilder& b);
 
 /// Creates inv wrapping pow(2){H}.
 ///

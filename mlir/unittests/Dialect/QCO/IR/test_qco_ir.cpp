@@ -56,6 +56,7 @@
 
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/FormatVariadic.h"
@@ -231,7 +232,6 @@ TEST_F(QCOTest, PrintsReadableQubitAndClassicalNames) {
   EXPECT_NE(text.find("%q = qco.alloc"), std::string::npos) << text;
   EXPECT_NE(text.find("%c = cbit.alloc"), std::string::npos) << text;
   EXPECT_NE(text.find(", %b = qco.measure"), std::string::npos) << text;
-  EXPECT_NE(text.find(" = qco.measure"), std::string::npos) << text;
   EXPECT_TRUE(parseSourceString<ModuleOp>(text, context.get()));
 }
 
@@ -266,7 +266,6 @@ TEST_F(QCOTest, PrintsCompactGateAndControlTypes) {
   EXPECT_EQ(text.find(") -> ({!qco.qubit}"), std::string::npos) << text;
   auto reparsed = parseSourceString<ModuleOp>(text, context.get());
   ASSERT_TRUE(reparsed);
-  EXPECT_TRUE(succeeded(verify(*reparsed)));
 }
 
 TEST_F(QCOTest, BuilderDisposesScalarsInDefinitionOrder) {
@@ -315,7 +314,6 @@ TEST_F(QCOTest, ChecksOutstandingConstantRegisterSlots) {
                             .str();
     auto moduleOp = parseSourceString<ModuleOp>(source, context.get());
     ASSERT_TRUE(moduleOp);
-    ASSERT_TRUE(succeeded(verify(*moduleOp)));
     std::string diagnostics;
     ScopedDiagnosticHandler handler(context.get(), [&](Diagnostic& diagnostic) {
       diagnostics += diagnostic.str();
@@ -362,7 +360,6 @@ TEST_F(QCOTest, KeepsRegisterSlotsDistinctAcrossRegistersAndBranches) {
   )mlir",
                                               context.get());
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
   EXPECT_TRUE(succeeded(qco::verifyLinearity(*moduleOp)));
 }
 
@@ -391,7 +388,6 @@ TEST_F(QCOTest, RejectsMismatchedInsertionBeforeDeallocation) {
                             .str();
     auto moduleOp = parseSourceString<ModuleOp>(source, context.get());
     ASSERT_TRUE(moduleOp);
-    ASSERT_TRUE(succeeded(verify(*moduleOp)));
     std::string diagnostics;
     ScopedDiagnosticHandler handler(context.get(), [&](Diagnostic& diagnostic) {
       diagnostics += diagnostic.str();
@@ -929,7 +925,6 @@ TEST_F(QCOTest, CleanupPrunesUnreachableUnitaryFunctions) {
   })mlir",
                                               context.get());
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
   ASSERT_TRUE(succeeded(runQCOCleanupPipeline(*moduleOp)));
   EXPECT_TRUE(succeeded(verify(*moduleOp)));
   EXPECT_TRUE(succeeded(verifyLinearity(*moduleOp)));
@@ -1041,6 +1036,13 @@ TEST_F(QCOTest, UnitaryVerifierRejectsNonFiniteConstantParameters) {
 namespace {
 
 enum class VerifierModifierKind : uint8_t { Inv, Ctrl, Pow };
+
+constexpr std::array MODIFIERS{
+    VerifierModifierKind::Inv,
+    VerifierModifierKind::Ctrl,
+    VerifierModifierKind::Pow,
+};
+
 enum class ForbiddenModifierBodyOp : uint8_t {
   Measure,
   CBitAlloc,
@@ -1082,6 +1084,22 @@ static StringRef forbiddenOperationName(ForbiddenModifierBodyOp kind) {
   llvm_unreachable("unknown forbidden modifier operation");
 }
 
+static Operation* createTestModifier(QCOProgramBuilder& builder,
+                                     VerifierModifierKind modifier,
+                                     Value target, Value control,
+                                     llvm::function_ref<Value(Value)> body) {
+  switch (modifier) {
+  case VerifierModifierKind::Inv:
+    return InvOp::create(builder, target, body).getOperation();
+  case VerifierModifierKind::Ctrl:
+    return CtrlOp::create(builder, ValueRange{control}, target, body)
+        .getOperation();
+  case VerifierModifierKind::Pow:
+    return PowOp::create(builder, target, 2.0, body).getOperation();
+  }
+  llvm_unreachable("unknown modifier");
+}
+
 static Operation*
 buildInvalidModifierCapture(QCOProgramBuilder& builder,
                             const VerifierModifierKind modifier,
@@ -1102,16 +1120,7 @@ buildInvalidModifierCapture(QCOProgramBuilder& builder,
     return argument;
   };
 
-  switch (modifier) {
-  case VerifierModifierKind::Inv:
-    return InvOp::create(builder, target, modifierBody).getOperation();
-  case VerifierModifierKind::Ctrl:
-    return CtrlOp::create(builder, ValueRange{control}, target, modifierBody)
-        .getOperation();
-  case VerifierModifierKind::Pow:
-    return PowOp::create(builder, target, 2.0, modifierBody).getOperation();
-  }
-  llvm_unreachable("unknown modifier");
+  return createTestModifier(builder, modifier, target, control, modifierBody);
 }
 
 static Operation*
@@ -1157,24 +1166,10 @@ buildInvalidNestedModifierBody(QCOProgramBuilder& builder,
         .getOutputTarget(0);
   };
 
-  switch (modifier) {
-  case VerifierModifierKind::Inv:
-    return InvOp::create(builder, target, modifierBody).getOperation();
-  case VerifierModifierKind::Ctrl:
-    return CtrlOp::create(builder, ValueRange{control}, target, modifierBody)
-        .getOperation();
-  case VerifierModifierKind::Pow:
-    return PowOp::create(builder, target, 2.0, modifierBody).getOperation();
-  }
-  llvm_unreachable("unknown modifier");
+  return createTestModifier(builder, modifier, target, control, modifierBody);
 }
 
 TEST_F(QCOTest, ModifiersRecursivelyRejectNonUnitaryOperations) {
-  constexpr std::array modifiers{
-      VerifierModifierKind::Inv,
-      VerifierModifierKind::Ctrl,
-      VerifierModifierKind::Pow,
-  };
   constexpr std::array forbiddenOperations{
       ForbiddenModifierBodyOp::Measure,
       ForbiddenModifierBodyOp::CBitAlloc,
@@ -1184,7 +1179,7 @@ TEST_F(QCOTest, ModifiersRecursivelyRejectNonUnitaryOperations) {
       ForbiddenModifierBodyOp::StructuredControlFlow,
   };
 
-  for (const auto modifier : modifiers) {
+  for (const auto modifier : MODIFIERS) {
     for (const auto forbiddenOperation : forbiddenOperations) {
       SCOPED_TRACE(testing::Message()
                    << "modifier=" << modifierName(modifier).str()
@@ -1211,13 +1206,7 @@ TEST_F(QCOTest, ModifiersRecursivelyRejectNonUnitaryOperations) {
 }
 
 TEST_F(QCOTest, ModifiersRejectDirectAndNestedQubitCaptures) {
-  constexpr std::array modifiers{
-      VerifierModifierKind::Inv,
-      VerifierModifierKind::Ctrl,
-      VerifierModifierKind::Pow,
-  };
-
-  for (const auto modifier : modifiers) {
+  for (const auto modifier : MODIFIERS) {
     for (const bool nested : {false, true}) {
       SCOPED_TRACE(testing::Message()
                    << "modifier=" << modifierName(modifier).str()
@@ -1325,7 +1314,6 @@ TEST_F(QCOTest, QubitScopesAllowClassicalCapturesAndLocalQuantumValues) {
   )mlir",
                                               context.get());
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
   ASSERT_TRUE(succeeded(verifyLinearity(*moduleOp)));
   auto function = moduleOp->lookupSymbol<func::FuncOp>("test");
   auto outer = cast<IfOp>(function.front().front());
@@ -1343,13 +1331,7 @@ TEST_F(QCOTest, QubitScopesAllowClassicalCapturesAndLocalQuantumValues) {
 }
 
 TEST_F(QCOTest, GlobalPhaseMakesModifiersEffectfulAndNonSpeculatable) {
-  constexpr std::array modifiers{
-      VerifierModifierKind::Inv,
-      VerifierModifierKind::Ctrl,
-      VerifierModifierKind::Pow,
-  };
-
-  for (const auto modifier : modifiers) {
+  for (const auto modifier : MODIFIERS) {
     SCOPED_TRACE(testing::Message()
                  << "modifier=" << modifierName(modifier).str());
     QCOProgramBuilder builder(context.get());
@@ -1360,18 +1342,8 @@ TEST_F(QCOTest, GlobalPhaseMakesModifiersEffectfulAndNonSpeculatable) {
       return argument;
     };
 
-    Operation* modifierOp = nullptr;
-    switch (modifier) {
-    case VerifierModifierKind::Inv:
-      modifierOp = InvOp::create(builder, target, body);
-      break;
-    case VerifierModifierKind::Ctrl:
-      modifierOp = CtrlOp::create(builder, ValueRange{control}, target, body);
-      break;
-    case VerifierModifierKind::Pow:
-      modifierOp = PowOp::create(builder, target, 2.0, body);
-      break;
-    }
+    auto* modifierOp =
+        createTestModifier(builder, modifier, target, control, body);
 
     EXPECT_FALSE(isMemoryEffectFree(modifierOp));
     EXPECT_FALSE(isSpeculatable(modifierOp));
@@ -1399,7 +1371,6 @@ TEST_F(QCOTest, GlobalPhaseEffectsPropagateAcrossUnitaryCalls) {
   )mlir",
                                               context.get());
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
 
   CallOp call;
   InvOp inv;
@@ -1492,7 +1463,6 @@ TEST_F(QCOTest, IfOpParser) {
 
   auto parsed = parseSourceString<ModuleOp>(mlirCode, context.get());
   ASSERT_TRUE(parsed);
-  EXPECT_TRUE(verify(*parsed).succeeded());
   EXPECT_TRUE(runQCOCleanupPipeline(parsed.get()).succeeded());
   EXPECT_TRUE(verify(*parsed).succeeded());
 
@@ -1528,7 +1498,6 @@ TEST_F(QCOTest, IfOpWithClassicalResultRoundTripsAndPreservesTies) {
 
   auto moduleOp = parseSourceString<ModuleOp>(mlirCode, context.get());
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
 
   IfOp ifOp;
   moduleOp->walk([&](IfOp candidate) { ifOp = candidate; });
@@ -1549,7 +1518,6 @@ TEST_F(QCOTest, IfOpWithClassicalResultRoundTripsAndPreservesTies) {
   stream.flush();
   auto reparsedModule = parseSourceString<ModuleOp>(printed, context.get());
   ASSERT_TRUE(reparsedModule);
-  EXPECT_TRUE(succeeded(verify(*reparsedModule)));
   EXPECT_TRUE(
       areModulesStructurallyEquivalent(moduleOp.get(), reparsedModule.get()));
 }
@@ -1633,7 +1601,6 @@ TEST_F(QCOTest, CanonicalizesConstantIfWithClassicalResult) {
 
   auto moduleOp = parseSourceString<ModuleOp>(mlirCode, context.get());
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
   ASSERT_TRUE(succeeded(runQCOCleanupPipeline(moduleOp.get())));
   ASSERT_TRUE(succeeded(verify(*moduleOp)));
 
@@ -1679,7 +1646,6 @@ TEST_F(QCOTest, CanonicalizesRedundantClassicalIfResults) {
 
   auto moduleOp = parseSourceString<ModuleOp>(mlirCode, context.get());
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
   ASSERT_TRUE(succeeded(runQCOCleanupPipeline(moduleOp.get())));
   ASSERT_TRUE(succeeded(verify(*moduleOp)));
 
@@ -1757,7 +1723,6 @@ TEST_F(QCOTest, IndexSwitchParser) {
 
   auto parsed = parseSourceString<ModuleOp>(mlirCode, context.get());
   ASSERT_TRUE(parsed);
-  EXPECT_TRUE(verify(*parsed).succeeded());
   EXPECT_TRUE(runQCOCleanupPipeline(parsed.get()).succeeded());
   EXPECT_TRUE(verify(*parsed).succeeded());
 
@@ -1808,7 +1773,6 @@ TEST_F(QCOTest, DefaultOnlyIndexSwitchParser) {
 
   auto parsedModule = parseSourceString<ModuleOp>(mlirCode, context.get());
   ASSERT_TRUE(parsedModule);
-  EXPECT_TRUE(verify(*parsedModule).succeeded());
 
   std::string printed;
   llvm::raw_string_ostream stream(printed);
@@ -1817,7 +1781,6 @@ TEST_F(QCOTest, DefaultOnlyIndexSwitchParser) {
 
   auto reparsedModule = parseSourceString<ModuleOp>(printed, context.get());
   ASSERT_TRUE(reparsedModule);
-  EXPECT_TRUE(verify(*reparsedModule).succeeded());
   reparsedModule->walk(
       [](IndexSwitchOp op) { EXPECT_TRUE(op->hasAttr("test.marker")); });
 }
@@ -1843,7 +1806,6 @@ TEST_F(QCOTest, IndexSwitchWithClassicalResultRoundTripsAndPreservesTies) {
 
   auto moduleOp = parseSourceString<ModuleOp>(mlirCode, context.get());
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
 
   PassManager manager(context.get());
   manager.addPass(createCanonicalizerPass());
@@ -1882,7 +1844,6 @@ TEST_F(QCOTest, IndexSwitchWithClassicalResultRoundTripsAndPreservesTies) {
   stream.flush();
   auto reparsedModule = parseSourceString<ModuleOp>(printed, context.get());
   ASSERT_TRUE(reparsedModule);
-  EXPECT_TRUE(succeeded(verify(*reparsedModule)));
   EXPECT_TRUE(
       areModulesStructurallyEquivalent(moduleOp.get(), reparsedModule.get()));
 }
@@ -2069,7 +2030,6 @@ TEST_F(QCOTest, CanonicalizesConstantIndexSwitchToSelectedCaseOrDefault) {
 
   auto moduleOp = parseSourceString<ModuleOp>(mlirCode, context.get());
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
   ASSERT_TRUE(succeeded(runQCOCleanupPipeline(moduleOp.get())));
   ASSERT_TRUE(succeeded(verify(*moduleOp)));
 
@@ -2196,7 +2156,7 @@ INSTANTIATE_TEST_SUITE_P(
         QCOTestCase{"NegPowInvIswap", MQT_NAMED_BUILDER(negPowInvIswap),
                     MQT_NAMED_BUILDER(negPowInvIswapRef)},
         QCOTestCase{"InvPowHFrac", MQT_NAMED_BUILDER(invPowHFrac),
-                    MQT_NAMED_BUILDER(powHFracNeg)},
+                    ::mqt::test::NamedMLIRBuilder{"powHFracNeg", negPowH}},
         QCOTestCase{"InvPowEvenH", MQT_NAMED_BUILDER(invPowEvenH),
                     MQT_NAMED_BUILDER(alloc1QubitRegister)},
         QCOTestCase{"InvPowEvenSwap", MQT_NAMED_BUILDER(invPowEvenSwap),
@@ -2254,7 +2214,6 @@ TEST_F(QCOTest, UnboundedGateParametersRetainDominance) {
   )mlir",
                                              context.get());
   ASSERT_TRUE(program);
-  ASSERT_TRUE(succeeded(verify(*program)));
 
   PassManager manager(context.get());
   manager.addPass(createCanonicalizerPass());
@@ -2492,7 +2451,6 @@ INSTANTIATE_TEST_SUITE_P(
                     QCOTestCase{"PowOddECR", MQT_NAMED_BUILDER(powOddEcr),
                                 MQT_NAMED_BUILDER(ecr)}));
 
-// QCO/Operations/StandardGates/GphaseOp.cpp
 INSTANTIATE_TEST_SUITE_P(
     QCOGPhaseOpTest, QCOTest,
     testing::Values(
@@ -2727,7 +2685,8 @@ INSTANTIATE_TEST_SUITE_P(
                     QCOTestCase{"TwoSXdg", MQT_NAMED_BUILDER(twoSxdg),
                                 MQT_NAMED_BUILDER(x)},
                     QCOTestCase{"PowTwoSXdg", MQT_NAMED_BUILDER(powTwoSxdg),
-                                MQT_NAMED_BUILDER(powTwoSxdgRef)},
+                                ::mqt::test::NamedMLIRBuilder{"powTwoSxdgRef",
+                                                              powTwoSxRef}},
                     QCOTestCase{"PowThirdSxdgGeneral",
                                 MQT_NAMED_BUILDER(powThirdSxdg),
                                 MQT_NAMED_BUILDER(powThirdSxdgRef)}));
@@ -2876,7 +2835,6 @@ INSTANTIATE_TEST_SUITE_P(
                                 MQT_NAMED_BUILDER(repeatedResetAfterSingleOp),
                                 MQT_NAMED_BUILDER(resetQubitAfterSingleOp)}));
 
-// QCO/QubitManagement/QubitManagement.cpp
 INSTANTIATE_TEST_SUITE_P(
     QCOQubitManagementTest, QCOTest,
     testing::Values(QCOTestCase{"AllocQubit",
