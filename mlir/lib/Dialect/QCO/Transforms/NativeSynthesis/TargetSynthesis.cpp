@@ -16,6 +16,7 @@
 #include "mqt/Dialect/MQT/IR/PayloadVersion.h"
 #include "mqt/Dialect/MQT/IR/QubitLayout.h"
 #include "mqt/Dialect/MQT/Transforms/GlobalPhaseNormalization.h"
+#include "mqt/Dialect/MQT/Transforms/LegalizePayloadControlFlow.h"
 #include "mqt/Dialect/MQT/Transforms/Passes.h"
 #include "mqt/Dialect/MQT/Utils/Angles.h"
 #include "mqt/Dialect/MQT/Utils/ConstantFolding.h"
@@ -31,6 +32,7 @@
 #include "mqt/Dialect/QCO/Transforms/NativeSynthesis/NativeCost.h"
 #include "mqt/Dialect/QCO/Transforms/NativeSynthesis/SingleQubitFusion.h"
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
+#include "mqt/Dialect/QCO/Utils/LinearityUtils.h"
 #include "mqt/Dialect/QCO/Utils/Matrix.h"
 #include "mqt/Dialect/QTensor/IR/QTensorOps.h"
 #include "mqt/Support/Pauli.h"
@@ -40,6 +42,7 @@
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
+#include "mlir/Dialect/Utils/StaticValueUtils.h"
 #include "mlir/IR/Block.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinOps.h"
@@ -64,6 +67,7 @@
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 #include "mlir/Transforms/Passes.h"
 
+#include "llvm/ADT/APInt.h"
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
@@ -579,6 +583,105 @@ static std::optional<bool> nativeOrientation(UnitaryOpInterface operation,
     return true;
   }
   return std::nullopt;
+}
+
+LogicalResult orientIndexedGates(ModuleOp moduleOp,
+                                 const CompilerTarget& target) {
+  DenseMap<Value, Value> origins;
+  if (failed(collectWireOrigins(moduleOp, origins))) {
+    return failure();
+  }
+  // Follow a wire to its source outside all enclosing counted loops.
+  const auto root = [&](Value wire) {
+    wire = origins.lookup_or(wire, wire);
+    while (auto arg = dyn_cast<BlockArgument>(wire)) {
+      auto loop = dyn_cast<scf::ForOp>(arg.getOwner()->getParentOp());
+      if (!loop) {
+        break;
+      }
+      wire = loop.getTiedLoopInit(arg)->get();
+      wire = origins.lookup_or(wire, wire);
+    }
+    return wire;
+  };
+  // Holds the induction value under test while folding register indices.
+  DenseMap<Value, Attribute> constants;
+  const auto resolve = [&](Value source) -> StaticOp {
+    if (auto extract = source.getDefiningOp<qtensor::ExtractOp>()) {
+      auto elements =
+          root(extract.getTensor()).getDefiningOp<qtensor::FromElementsOp>();
+      auto slot = dyn_cast_if_present<IntegerAttr>(
+          mqt::valueToConstantAttr(extract.getIndex(), constants));
+      if (!elements || !slot ||
+          slot.getValue().uge(elements.getElements().size())) {
+        return {};
+      }
+      source = root(elements.getElements()[slot.getValue().getZExtValue()]);
+    }
+    return source.getDefiningOp<StaticOp>();
+  };
+
+  IRRewriter rewriter(moduleOp.getContext());
+  // Bound the number of gate instances to check.
+  uint64_t remaining = 100'000;
+  auto result = moduleOp.walk<WalkOrder::PreOrder, ReverseIterator>(
+      [&](UnitaryOpInterface gate) {
+        if (!gate.isTwoQubit() || isa<BarrierOp>(gate)) {
+          return WalkResult::skip();
+        }
+        auto loop = gate->getParentOfType<scf::ForOp>();
+        APInt iv(64, 0);
+        APInt step(64, 0);
+        uint64_t count = 1;
+        if (loop) {
+          auto trips = mqt::getExactConstantTripCount(loop);
+          if (!trips || !loop.getInductionVar().getType().isIndex()) {
+            return WalkResult::interrupt();
+          }
+          count = trips->getLimitedValue();
+          iv = getConstantAPIntValue(getAsOpFoldResult(loop.getLowerBound()))
+                   ->first;
+          step =
+              getConstantAPIntValue(getAsOpFoldResult(loop.getStep()))->first;
+        }
+        if (count > remaining) {
+          return WalkResult::interrupt();
+        }
+        remaining -= count;
+        const bool symmetric = !target.hasUniformOperationSupport() &&
+                               isOperandSwapInvariant(gate);
+        bool forward = true;
+        bool reverse = symmetric;
+        auto firstWire = root(gate.getInputQubit(0));
+        auto secondWire = root(gate.getInputQubit(1));
+        for (size_t i = 0; i < count; ++i, iv += step) {
+          constants.clear();
+          if (loop) {
+            constants[loop.getInductionVar()] =
+                rewriter.getIntegerAttr(rewriter.getIndexType(), iv);
+          }
+          auto lhs = resolve(firstWire);
+          auto rhs = resolve(secondWire);
+          if (!lhs || !rhs) {
+            return WalkResult::interrupt();
+          }
+          const std::array<SiteId, 2> sites{
+              static_cast<SiteId>(lhs.getIndex()),
+              static_cast<SiteId>(rhs.getIndex()),
+          };
+          forward = forward && target.supports(gate, sites);
+          reverse =
+              reverse && target.supports(gate, std::array{sites[1], sites[0]});
+          if (!forward && !reverse) {
+            return WalkResult::interrupt();
+          }
+        }
+        if (!forward) {
+          exchangeQubits(rewriter, gate, 0, 1);
+        }
+        return WalkResult::skip();
+      });
+  return failure(result.wasInterrupted());
 }
 
 /// Hashes only accelerate lookup.
@@ -2506,10 +2609,7 @@ protected:
          payload.versionRange()->withinMajor(3));
     const bool canEmitRuntimeBranches =
         supportsFloatBranches &&
-        llvm::any_of(payload.capabilities(), [](const auto& capability) {
-          return capability.id == ProgramCapability::FORWARD_BRANCHING &&
-                 capability.value == 0 && capability.constraints.empty();
-        });
+        payload.supportsUnrestricted(ProgramCapability::FORWARD_BRANCHING);
     const bool checkTopology =
         !indexed && target.connectivityKind() ==
                         CompilerTarget::Connectivity::Kind::Explicit;

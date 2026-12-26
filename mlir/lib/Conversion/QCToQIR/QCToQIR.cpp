@@ -114,11 +114,7 @@ static void
 prepareAdaptiveResources(ModuleOp moduleOp, Block& entry, LoweringState& state,
                          const std::optional<PayloadSpecification>& payload) {
   const auto permits = [&](StringRef id) {
-    return !payload ||
-           llvm::any_of(payload->capabilities(), [&](const auto& capability) {
-             return capability.id == id && capability.value == 0 &&
-                    capability.constraints.empty();
-           });
+    return !payload || payload->supportsUnrestricted(id);
   };
   const bool supports21 =
       !payload || payload->versionRange()->contains(llvm::VersionTuple(2, 1));

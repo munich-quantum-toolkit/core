@@ -161,6 +161,15 @@ createDecomposeMultiControlledForRouting(OwningOpRef<ModuleOp>* pairing,
 [[nodiscard]] std::unique_ptr<Pass>
 createDecomposeMultiControlledForRouting(OwningOpRef<ModuleOp>& alternative);
 
+/// Check that every two-qubit gate fits @p target at each site pair it can
+/// reach through a counted loop over a placed register.
+///
+/// Requires QCO that passes @ref verifyLinearity.
+/// Exchanges the operands of a symmetric gate if only that order fits. Fails
+/// without a diagnostic if a gate does not fit or a site cannot be resolved.
+[[nodiscard]] LogicalResult orientIndexedGates(ModuleOp moduleOp,
+                                               const CompilerTarget& target);
+
 /// Normalize placed QCO, synthesize native gates, and verify target support.
 ///
 /// Requires a valid target environment and placed qubits.

@@ -2665,6 +2665,55 @@ TEST_F(CompilerPipelineTest, RuntimePauliApproximationExportsOpenQASM3) {
   }
 }
 
+TEST_F(CompilerPipelineTest, CheckIndexedInteractionsBeforeQIRExport) {
+  using Capability = CompilerTarget::OperationCapability;
+  using Tuple = CompilerTarget::SiteTuple;
+  const auto adaptive = llvm::cantFail(
+      PayloadSpecification::forProgramFormat(ProgramFormat::QIRAdaptive));
+  for (StringRef control : {"i-1", "i+1", "i-2", "0"}) {
+    SCOPED_TRACE(control.str());
+    const bool star = control == "0";
+    SmallVector<CompilerTarget::Coupling> edges;
+    std::vector<Tuple> tuples;
+    for (int64_t i = 1; i < 24; ++i) {
+      edges.push_back({star ? 0 : i - 1, i});
+      if (!star) {
+        tuples.push_back(llvm::cantFail(Tuple::create({i - 1, i})));
+      }
+    }
+    const auto target = llvm::cantFail(CompilerTarget::create(
+        24, CompilerTarget::Connectivity::fromCouplings(edges),
+        CompilerTarget::NativeOperations::fromOperations({
+            llvm::cantFail(Capability::create("prx", 1, 2)),
+            llvm::cantFail(Capability::create("measure", 1, 0)),
+            llvm::cantFail(Capability::create(star ? "cx" : "cz", 2, 0,
+                                              std::move(tuples))),
+        })));
+    const std::string source = R"(
+      OPENQASM 3; include "stdgates.inc";
+      qubit[24] q; bit[24] c;
+      h q[0]; for int i in [2:22] { cx q[)" +
+                               control.str() + "],q[i]; } c = measure q;";
+    auto compiled = runDefaultPipeline(
+        llvm::cantFail(QCProgram::fromOpenQASMString(source)),
+        TargetEnvironment(target, adaptive));
+    MQT_ASSERT_SUCCESS(compiled);
+    auto ir = std::get<QIRProgram>(std::move(*compiled)).intoLLVMIR();
+    MQT_ASSERT_SUCCESS(ir);
+    auto text = StringRef(*ir);
+    if (control == "i-2") {
+      // The line lacks these edges. Ordinary routing must take over.
+      EXPECT_FALSE(text.contains("call void @__quantum__qis__cz__body(ptr %"));
+    } else {
+      EXPECT_EQ(text.count(star ? "call void @__quantum__qis__cx__body("
+                                : "call void @__quantum__qis__cz__body("),
+                1U);
+      EXPECT_FALSE(
+          text.contains("call void @__quantum__qis__measure__body(ptr %"));
+    }
+  }
+}
+
 TEST_F(CompilerPipelineTest, IndexedPlacementPreservesSparseSitesAndLoopBody) {
   auto program = QCOProgram::fromMLIRString(R"mlir(module {
     func.func @main() -> i1 attributes {mqt.entry_point} {

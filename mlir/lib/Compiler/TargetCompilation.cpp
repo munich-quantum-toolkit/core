@@ -10,6 +10,7 @@
 
 #include "mqt/Compiler/TargetCompilation.h"
 
+#include "mqt/Compiler/ProgramFormat.h"
 #include "mqt/Compiler/Target.h"
 #include "mqt/Compiler/TargetEnvironment.h"
 #include "mqt/Conversion/QCOToQC/QCOToQC.h"
@@ -17,6 +18,7 @@
 #include "mqt/Dialect/MQT/IR/MQTAttributes.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/MQT/IR/QubitLayout.h"
+#include "mqt/Dialect/MQT/Transforms/LegalizePayloadControlFlow.h"
 #include "mqt/Dialect/MQT/Transforms/Passes.h"
 #include "mqt/Dialect/MQT/Utils/Parameters.h"
 #include "mqt/Dialect/QC/IR/QCOps.h"
@@ -35,6 +37,7 @@
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
+#include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/Utils/StaticValueUtils.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/Diagnostics.h"
@@ -484,14 +487,14 @@ public:
 
   CompileForTargetPass(const CompileForTargetPass& other)
       : PassWrapper(other), pipeline_(other.pipeline_),
-        cleanup_(other.cleanup_), freshInputs_(other.freshInputs_) {}
+        cleanup_(other.cleanup_), output_(other.output_) {}
 
-  explicit CompileForTargetPass(const MappingOptions& mapping = {},
-                                bool preserve = false,
-                                TargetPipeline pipeline = TargetPipeline::Auto,
-                                llvm::ThreadPoolTaskGroup* cleanup = nullptr,
-                                bool freshInputs = false)
-      : pipeline_(pipeline), cleanup_(cleanup), freshInputs_(freshInputs) {
+  explicit CompileForTargetPass(
+      const MappingOptions& mapping = {}, bool preserve = false,
+      TargetPipeline pipeline = TargetPipeline::Auto,
+      llvm::ThreadPoolTaskGroup* cleanup = nullptr,
+      std::optional<ProgramFormat> output = std::nullopt)
+      : pipeline_(pipeline), cleanup_(cleanup), output_(output) {
     preserveUnitary = preserve;
     if (mapping.trials) {
       trials = *mapping.trials;
@@ -537,11 +540,14 @@ protected:
         canCompareNativeCircuits(target, analysis.environment().target());
     // The first nested pass must see the routing target, even on a flat
     // circuit.
-    if (moduleOp->getAttr(mqt::TargetEnvAttr::name) != original) {
+    const bool routed = moduleOp->getAttr(mqt::TargetEnvAttr::name) != original;
+    if (routed) {
       getAnalysisManager().invalidate({});
     }
     prepare(*working, pipeline, compare);
-    moduleOp->setAttr(mqt::TargetEnvAttr::name, original);
+    if (routed) {
+      moduleOp->setAttr(mqt::TargetEnvAttr::name, original);
+    }
   }
 
 private:
@@ -669,7 +675,8 @@ private:
       return signalPassFailure();
     }
     optimize(target, pipeline, compare,
-             freshInputs_ && !hasStatic && entry && entry.getNumResults() != 0);
+             output_ && !preserveUnitary && !hasStatic && entry &&
+                 entry.getNumResults() != 0);
   }
 
   void optimize(const CompilerTarget& target, TargetPipeline pipeline,
@@ -688,6 +695,7 @@ private:
                                bool collectRoutes = false);
   };
   LogicalResult runCandidate(ModuleOp input, auto populate);
+  bool placeIndexed(const Search& search);
   [[nodiscard]] bool canPrioritize(const Search& search) const {
     const auto& circuits = search.circuits;
     return trials >= 2 && iterations != 0 && !circuits.flips &&
@@ -701,7 +709,9 @@ private:
 
   TargetPipeline pipeline_;
   llvm::ThreadPoolTaskGroup* cleanup_;
-  bool freshInputs_;
+  // Set for a direct export without verification. Only such a program can
+  // rely on fresh inputs.
+  std::optional<ProgramFormat> output_;
   Option<bool> preserveUnitary{
       *this, "preserve-unitary",
       llvm::cl::desc("Keep relative phases before measurement and reset"),
@@ -1006,6 +1016,10 @@ void CompileForTargetPass::optimize(const CompilerTarget& target,
   auto& circuits = search.circuits;
   const bool explicitGraph =
       target.connectivityKind() == CompilerTarget::Connectivity::Kind::Explicit;
+  if (output_ == ProgramFormat::QIRAdaptive && features.loops &&
+      explicitGraph && placeIndexed(search)) {
+    return;
+  }
   OwningOpRef<ModuleOp> reversed;
   if (compare && explicitGraph && features.simple &&
       features.multiControlledX) {
@@ -1262,6 +1276,98 @@ populateTargetMapping(OpPassManager& pm, const CompilerTarget& target,
   }
 }
 
+// Try to keep counted loops over a register on an explicit coupling graph.
+// Synthesize for a routing target that permits every site pair, then check
+// each gate at the sites it reaches. The routing target stays attached so
+// that export keeps the runtime indices.
+bool CompileForTargetPass::placeIndexed(const Search& search) {
+  auto moduleOp = search.input;
+  auto env =
+      moduleOp->getAttrOfType<mqt::TargetEnvAttr>(mqt::TargetEnvAttr::name);
+  if (!moduleOp->hasAttr(mqt::kSourceQubitCountAttr) ||
+      env.getRoutingTarget()) {
+    return false;
+  }
+  // Unrolling a short loop costs less than indexing at runtime.
+  const auto sweep = moduleOp.walk([](qtensor::ExtractOp extract) {
+    auto loop = dyn_cast<scf::ForOp>(extract->getParentOp());
+    if (!loop || getConstantIntValue(extract.getIndex())) {
+      return WalkResult::advance();
+    }
+    auto trips = mqt::getExactConstantTripCount(loop);
+    return trips && trips->uge(16) ? WalkResult::interrupt()
+                                   : WalkResult::advance();
+  });
+  if (!sweep.wasInterrupted()) {
+    return false;
+  }
+  const auto& payload = getAnalysis<TargetEnvironmentAnalysis>()
+                            .environment()
+                            .payloadSpecification();
+  if (payload.compilerOutput() != ProgramFormat::QIRAdaptive ||
+      !payload.versionRange()->contains(llvm::VersionTuple(2, 1)) ||
+      !payload.supportsUnrestricted("qir.arrays") ||
+      !payload.supportsUnrestricted("qir.int-computations") ||
+      !payload.supportsUnrestricted(ProgramCapability::COUNTED_ITERATION) ||
+      !payload.supportsUnrestricted(ProgramCapability::FORWARD_BRANCHING)) {
+    return false;
+  }
+  const auto& target = search.target;
+  using Capability = CompilerTarget::OperationCapability;
+  SmallVector<Capability> basis;
+  for (const auto& op : target.operations()) {
+    if (op.arity().kind() != Capability::Arity::Kind::Fixed) {
+      continue;
+    }
+    if (op.arity().value() < 2 && op.siteTuples().empty()) {
+      basis.push_back(op);
+    } else if (op.arity().value() == 2) {
+      if (op.name() != op.canonicalName() || !op.fixedParameters().empty() ||
+          !op.parameterBounds().empty()) {
+        return false;
+      }
+      basis.push_back(llvm::cantFail(
+          Capability::create(op.name().str(), 2, op.numParameters())));
+    }
+  }
+  auto routing = CompilerTarget::create(
+      {target.sites().begin(), target.sites().end()},
+      CompilerTarget::Connectivity::allToAll(),
+      CompilerTarget::NativeOperations::fromOperations(basis),
+      target.durationUnit());
+  if (!routing) {
+    llvm::consumeError(routing.takeError());
+    return false;
+  }
+  if (!routing->synthesisBasis() ||
+      routing->supportsOperation("gphase", 0, 1) !=
+          target.supportsOperation("gphase", 0, 1)) {
+    return false;
+  }
+  OwningOpRef<ModuleOp> candidate(moduleOp.clone());
+  (*candidate)
+      ->setAttr(
+          mqt::TargetEnvAttr::name,
+          env.withRoutingTarget(routing->materialize(*moduleOp.getContext())));
+  // The synthesis pipeline neither unrolls loops nor routes.
+  Search indexed{
+      *candidate, *routing, TargetPipeline::Synthesize, search.features, {},
+      true,       {},
+  };
+  const auto populate = [&](OpPassManager& pm) {
+    indexed.populateOptimizations(pm, nullptr);
+    populateTargetMapping(pm, *routing, {}, indexed.pipeline);
+    qco::populateTargetNativeSynthesisPipeline(pm, preserveUnitary,
+                                               search.features.freshInputs);
+  };
+  if (failed(runCandidate(*candidate, populate)) ||
+      failed(qco::orientIndexedGates(*candidate, target))) {
+    return false;
+  }
+  qco::exchangeCircuits(moduleOp, *candidate);
+  return true;
+}
+
 void CompileForTargetPass::getDependentDialects(
     DialectRegistry& registry) const {
   OpPassManager pm(ModuleOp::getOperationName());
@@ -1465,11 +1571,12 @@ std::unique_ptr<Pass> createCompileForTargetPass(const MappingOptions& mapping,
 }
 
 void addExportCompilation(OpPassManager& pm, const CompilationOptions& options,
-                          llvm::ThreadPoolTaskGroup* cleanup) {
+                          llvm::ThreadPoolTaskGroup* cleanup,
+                          ProgramFormat output) {
   // Verification compares arbitrary inputs even for programs with readout.
   pm.addPass(std::make_unique<CompileForTargetPass>(
       options.mapping, options.preserveUnitary, TargetPipeline::Auto, cleanup,
-      !options.verify && !options.preserveUnitary));
+      options.verify ? std::nullopt : std::optional{output}));
 }
 
 void registerTargetCompilationPasses() {

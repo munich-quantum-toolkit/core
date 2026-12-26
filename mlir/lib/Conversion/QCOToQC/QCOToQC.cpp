@@ -362,8 +362,10 @@ static void copyStorageAttrs(Operation* source, Operation* storage) {
 }
 
 /// Store individually owned program qubits or placed sites in a fixed buffer.
-static LogicalResult lowerBuffer(Operation* op, ValueRange qubits,
-                                 AllocationMode mode, IRRewriter& rewriter) {
+static LogicalResult
+lowerBuffer(Operation* op, ValueRange qubits, AllocationMode mode,
+            IRRewriter& rewriter,
+            DenseMap<Value, SmallVector<Value>>* sites = nullptr) {
   auto function = op->getParentOfType<func::FuncOp>();
   if (!function) {
     return op->emitOpError(
@@ -380,6 +382,11 @@ static LogicalResult lowerBuffer(Operation* op, ValueRange qubits,
     storage = memref::AllocaOp::create(rewriter, op->getLoc(), type);
   }
   copyStorageAttrs(op, storage);
+  if (sites != nullptr && llvm::all_of(qubits, [](Value q) {
+        return q.getDefiningOp<qc::StaticOp>();
+      })) {
+    sites->try_emplace(storage, qubits);
+  }
   for (auto [index, qubit] : llvm::enumerate(qubits)) {
     auto offset = arith::ConstantIndexOp::create(rewriter, op->getLoc(),
                                                  static_cast<int64_t>(index));
@@ -619,6 +626,7 @@ struct Lowering {
   SmallVector<func::FuncOp> functions;
   IRRewriter rewriter;
   DenseMap<OperationName, OperationName> gates;
+  DenseMap<Value, SmallVector<Value>> sites;
   qc::QubitType qubitType;
   DictionaryAttr emptyAttributes;
   SmallVector<qtensor::DeallocOp> releases;
@@ -1028,12 +1036,20 @@ struct Lowering {
     } else if (auto alloc = dyn_cast<qtensor::AllocOp>(op)) {
       return lowerTensorAlloc(alloc, mode, rewriter);
     } else if (auto buf = dyn_cast<qtensor::FromElementsOp>(op)) {
-      return lowerBuffer(buf, operands, mode, rewriter);
+      return lowerBuffer(buf, operands, mode, rewriter, &sites);
     } else if (isa<qtensor::SplitOp, qtensor::JoinOp>(op)) {
       views.push_back(op);
     } else if (auto release = dyn_cast<qtensor::DeallocOp>(op)) {
       releases.push_back(release);
     } else if (isa<qtensor::ExtractOp>(op)) {
+      // A static register holds immutable references, even across a loop.
+      if (auto it = sites.find(operands.front()); it != sites.end()) {
+        auto slot = getConstantIntValue(operands[1]);
+        if (slot && *slot >= 0 && std::cmp_less(*slot, it->second.size())) {
+          rewriter.replaceOp(op, {operands.front(), it->second[*slot]});
+          return success();
+        }
+      }
       auto load = memref::LoadOp::create(
           rewriter, loc, qubitType, operands.front(), operands.drop_front());
       rewriter.replaceOp(op, {operands.front(), load.getResult()});
