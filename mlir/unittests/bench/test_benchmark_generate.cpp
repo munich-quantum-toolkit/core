@@ -57,20 +57,18 @@ TEST(GenerateProgramTest, TreeCosts) {
   const auto hopping = value(Hopping::create(edges));
   const auto separate =
       value(Hopping::create(edges, hopping.seed(), HoppingMethod::Separate));
+  EXPECT_GE(hopping.angle(), 0.5);
+  EXPECT_LT(hopping.angle(), 1.);
   EXPECT_EQ(hopping.angle(), separate.angle());
   EXPECT_EQ(hopping.initialLayout(), separate.initialLayout());
   EXPECT_EQ(hopping.generate().inspect().gateCounts.at("cx"), 2U);
   EXPECT_EQ(separate.generate().inspect().gateCounts.at("cx"), 4U);
 
-  const auto cut = value(MaxCut::create(edges));
-  for (const auto ref : {hopping.reference(), cut.reference()}) {
-    EXPECT_EQ(ref.metric, CostMetric::NativeCX);
-    EXPECT_EQ(ref.minimum, 2U);
-  }
-  EXPECT_EQ(hopping.generateReference().inspect().gateCounts.at("cx"), 2U);
-  EXPECT_EQ(cut.generateReference().inspect().gateCounts.at("cx"), 2U);
-
   const auto ref = hopping.reference();
+  EXPECT_EQ(ref.metric, CostMetric::NativeCX);
+  EXPECT_EQ(ref.minimum, 2U);
+  EXPECT_EQ(hopping.generateReference().inspect().gateCounts.at("cx"),
+            ref.minimum);
   EXPECT_FALSE(value(ref.evaluate(2)).fractionClosed);
   EXPECT_FALSE(value(ref.evaluate(3, 2)).fractionClosed);
   EXPECT_EQ(value(ref.evaluate(2, 4)).fractionClosed, 1.);
@@ -79,6 +77,14 @@ TEST(GenerateProgramTest, TreeCosts) {
   auto invalid = ref.evaluate(2, 1);
   EXPECT_FALSE(invalid);
   llvm::consumeError(invalid.takeError());
+
+  const auto cut = value(MaxCut::create({{0, 1}, {1, 2}, {1, 3}, {3, 4}}));
+  EXPECT_GE(cut.angle(), 0.25);
+  EXPECT_LT(cut.angle(), 0.5);
+  EXPECT_EQ(cut.reference().metric, CostMetric::NativeCX);
+  EXPECT_EQ(cut.reference().minimum, 8U);
+  EXPECT_EQ(cut.generateReference().inspect().gateCounts.at("cx"),
+            cut.reference().minimum);
 }
 
 TEST(GenerateProgramTest, RequiresTree) {
