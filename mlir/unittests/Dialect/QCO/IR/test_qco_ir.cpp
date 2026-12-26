@@ -287,31 +287,55 @@ TEST_F(QCOTest, BuilderDisposesScalarsInDefinitionOrder) {
   EXPECT_EQ(sunk, qubits);
 }
 
-TEST_F(QCOTest, ChecksOutstandingConstantRegisterSlots) {
-  for (const int64_t secondIndex : {0, 1}) {
-    SCOPED_TRACE(secondIndex);
+TEST_F(QCOTest, ChecksOutstandingRegisterSlots) {
+  struct Case {
+    StringRef first;
+    StringRef second;
+    StringRef restore;
+    StringRef error;
+  };
+  for (const auto& [first, second, restore, error] : {
+           Case{"%c0", "%other", "%c0", "already extracted"},
+           Case{"%c0", "%c1", "%restored", ""},
+           Case{"%c0", "%restored", "%c0", "already extracted"},
+           Case{"%sum", "%twice", "%sum", "already extracted"},
+           Case{"%x", "%y", "%x", "already extracted"},
+           Case{"%cancel", "%c0", "%cancel", "already extracted"},
+           Case{"%i", "%next", "%next", "original register slot"},
+           Case{"%i", "%next", "%back", ""},
+           Case{"%i", "%c0", "%j", ""},
+       }) {
     const auto source = llvm::formatv(R"mlir(
       module {{
-        func.func @main() attributes {{mqt.entry_point} {{
+        func.func @main(%i: index, %j: index, %flag: i1) attributes {{mqt.entry_point} {{
           %c0 = arith.constant 0 : index
-          %other = arith.constant {0} : index
+          %other = arith.constant 0 : index
+          %c1 = arith.constant 1 : index
           %c2 = arith.constant 2 : index
-          %tensor = qtensor.alloc(%c2) : tensor<2x!qco.qubit>
-          %t1, %left = qtensor.extract %tensor[%c0] : tensor<2x!qco.qubit>
-          %t2, %right = qtensor.extract %t1[%other] : tensor<2x!qco.qubit>
-          %changed = qco.h %left : !qco.qubit
           %restored = arith.addi %c0, %c0 : index
-          %t3 = qtensor.insert %changed into %t2[%restored] : tensor<2x!qco.qubit>
-          %t4 = qtensor.insert %right into %t3[%other] : tensor<2x!qco.qubit>
-          %t5, %again = qtensor.extract %t4[%c0] : tensor<2x!qco.qubit>
-          %t6 = qtensor.insert %again into %t5[%c0] : tensor<2x!qco.qubit>
+          %x = arith.select %flag, %i, %j : index
+          %y = arith.select %flag, %i, %j : index
+          %cancel = arith.subi %x, %y : index
+          %sum = arith.addi %i, %i : index
+          %twice = arith.muli %c2, %i : index
+          %next = arith.addi %i, %c1 : index
+          %back = arith.subi %next, %c1 : index
+          %tensor = qtensor.alloc(%c2) : tensor<2x!qco.qubit>
+          %t1, %left = qtensor.extract %tensor[{0}] : tensor<2x!qco.qubit>
+          %t2, %right = qtensor.extract %t1[{1}] : tensor<2x!qco.qubit>
+          %changed = qco.h %left : !qco.qubit
+          %t3 = qtensor.insert %changed into %t2[{2}] : tensor<2x!qco.qubit>
+          %t4 = qtensor.insert %right into %t3[{1}] : tensor<2x!qco.qubit>
+          %t5, %again = qtensor.extract %t4[{0}] : tensor<2x!qco.qubit>
+          %t6 = qtensor.insert %again into %t5[{0}] : tensor<2x!qco.qubit>
           qtensor.dealloc %t6 : tensor<2x!qco.qubit>
           return
         }
       }
     )mlir",
-                                      secondIndex)
+                                      first, second, restore)
                             .str();
+    SCOPED_TRACE(source);
     auto moduleOp = parseSourceString<ModuleOp>(source, context.get());
     ASSERT_TRUE(moduleOp);
     std::string diagnostics;
@@ -319,10 +343,9 @@ TEST_F(QCOTest, ChecksOutstandingConstantRegisterSlots) {
       diagnostics += diagnostic.str();
       return success();
     });
-    EXPECT_EQ(succeeded(qco::verifyLinearity(*moduleOp)), secondIndex != 0);
-    if (secondIndex == 0) {
-      EXPECT_NE(diagnostics.find("register slot that is already extracted"),
-                std::string::npos);
+    EXPECT_EQ(succeeded(qco::verifyLinearity(*moduleOp)), error.empty());
+    if (!error.empty()) {
+      EXPECT_TRUE(StringRef(diagnostics).contains(error)) << diagnostics;
     }
     EXPECT_TRUE(succeeded(verify(*moduleOp)));
   }
@@ -364,8 +387,17 @@ TEST_F(QCOTest, KeepsRegisterSlotsDistinctAcrossRegistersAndBranches) {
 }
 
 TEST_F(QCOTest, RejectsMismatchedInsertionBeforeDeallocation) {
-  for (const bool anotherRegister : {false, true}) {
-    SCOPED_TRACE(anotherRegister);
+  struct Case {
+    StringRef sink;
+    StringRef insert;
+    StringRef remaining;
+  };
+  for (const auto& [sink, insert, remaining] : {
+           Case{"%fresh", "%q into %rest[%c1]", "%other"},
+           Case{"%fresh", "%q into %other[%c0]", "%rest"},
+           Case{"%q", "%fresh into %rest[%c0]", "%other"},
+           Case{"%q", "%fresh into %other[%c0]", "%rest"},
+       }) {
     const auto source = llvm::formatv(R"mlir(
       module {{
         func.func @main() attributes {{mqt.entry_point} {{
@@ -375,17 +407,18 @@ TEST_F(QCOTest, RejectsMismatchedInsertionBeforeDeallocation) {
           %tensor = qtensor.alloc(%c2) : tensor<2x!qco.qubit>
           %other = qtensor.alloc(%c2) : tensor<2x!qco.qubit>
           %rest, %q = qtensor.extract %tensor[%c0] : tensor<2x!qco.qubit>
-          %wrong = qtensor.insert %q into {0}[{1}] : tensor<2x!qco.qubit>
+          %fresh = qco.alloc : !qco.qubit
+          qco.sink {0} : !qco.qubit
+          %wrong = qtensor.insert {1} : tensor<2x!qco.qubit>
           qtensor.dealloc %wrong : tensor<2x!qco.qubit>
           qtensor.dealloc {2} : tensor<2x!qco.qubit>
           return
         }
       }
     )mlir",
-                                      anotherRegister ? "%other" : "%rest",
-                                      anotherRegister ? "%c0" : "%c1",
-                                      anotherRegister ? "%rest" : "%other")
+                                      sink, insert, remaining)
                             .str();
+    SCOPED_TRACE(source);
     auto moduleOp = parseSourceString<ModuleOp>(source, context.get());
     ASSERT_TRUE(moduleOp);
     std::string diagnostics;

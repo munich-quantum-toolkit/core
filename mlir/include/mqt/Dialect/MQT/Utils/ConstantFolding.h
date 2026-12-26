@@ -12,15 +12,38 @@
 
 #include "mlir/IR/Attributes.h"
 #include "mlir/IR/Value.h"
+#include "mlir/Support/LLVM.h"
 
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/SmallVector.h"
 
+#include <cstdint>
 #include <optional>
+#include <utility>
 
 namespace mlir::mqt {
 
 /// Returns whether two index values compute the same value, as CSE would find.
 [[nodiscard]] bool sameIndexComputation(Value lhs, Value rhs);
+
+/// Linear terms in an index followed by its constant offset.
+using RegisterIndex =
+    std::pair<SmallVector<std::pair<Value, uint64_t>, 1>, uint64_t>;
+
+/// Normalize indices against the same opaque SSA values within a register.
+class RegisterIndices {
+  SmallVector<Value, 2> symbols_;
+  llvm::SmallDenseSet<RegisterIndex, 2> slots_;
+
+public:
+  [[nodiscard]] bool insert(Value index);
+  void erase(Value index);
+  [[nodiscard]] bool empty() const { return slots_.empty(); }
+};
+
+/// Unknown index relationships remain program preconditions.
+[[nodiscard]] bool differentIndices(Value lhs, Value rhs);
 
 /// Convert a floating-point or integer attribute to a double, if present.
 [[nodiscard]] std::optional<double> attributeToDouble(Attribute attr);

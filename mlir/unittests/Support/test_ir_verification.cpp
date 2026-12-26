@@ -29,6 +29,7 @@
 #include "mlir/Parser/Parser.h"
 
 #include "llvm/ADT/StringRef.h"
+#include "llvm/Support/FormatVariadic.h"
 
 #include <array>
 #include <string>
@@ -267,53 +268,49 @@ TEST(IRVerificationTest, ForwardSSADefinitionsMustAgreeWithTheirUses) {
 }
 
 TEST(IRVerificationTest, TensorWritesToTheSameSlotKeepTheirOrder) {
-  const std::string source =
-      R"(func.func @f(%index: index)
-      -> tensor<1x!qco.qubit> {
-    %a = qco.alloc : !qco.qubit
-    %b = qco.alloc : !qco.qubit
-    %zero = arith.constant 0 : index
-    %one = arith.constant 1 : index
-    %tensor = qtensor.alloc(%one) : tensor<1x!qco.qubit>
-    %first = qtensor.insert %a into %tensor[%zero] : tensor<1x!qco.qubit>
-    %second = qtensor.insert %b into %first[%zero] : tensor<1x!qco.qubit>
-    return %second : tensor<1x!qco.qubit>
-  })";
-  auto reversed = source;
-  reversed.replace(reversed.find("insert %a"), 9, "insert %b");
-  reversed.replace(reversed.find("insert %b into %first"), 9, "insert %a");
-  expectComparison(source, reversed);
-  auto dynamic = source;
-  while (dynamic.find("[%zero]") != std::string::npos) {
-    dynamic.replace(dynamic.find("[%zero]"), 7, "[%index]");
+  for (StringRef index : {"%zero", "%index"}) {
+    const auto writes = [index](StringRef first, StringRef second) {
+      return llvm::formatv(
+                 R"(func.func @f(%index: index) -> tensor<1x!qco.qubit> {{
+        %zero = arith.constant 0 : index
+        %one = arith.constant 1 : index
+        %tensor = qtensor.alloc(%one) : tensor<1x!qco.qubit>
+        %t0, %a = qtensor.extract %tensor[{0}] : tensor<1x!qco.qubit>
+        %x = qco.{1} %a : !qco.qubit
+        %t1 = qtensor.insert %x into %t0[{0}] : tensor<1x!qco.qubit>
+        %t2, %b = qtensor.extract %t1[{0}] : tensor<1x!qco.qubit>
+        %y = qco.{2} %b : !qco.qubit
+        %t3 = qtensor.insert %y into %t2[{0}] : tensor<1x!qco.qubit>
+        return %t3 : tensor<1x!qco.qubit>
+      })",
+                 index, first, second)
+          .str();
+    };
+    expectComparison(writes("h", "x"), writes("x", "h"));
   }
-  reversed = dynamic;
-  reversed.replace(reversed.find("insert %a"), 9, "insert %b");
-  reversed.replace(reversed.find("insert %b into %first"), 9, "insert %a");
-  expectComparison(dynamic, reversed);
 }
 
-TEST(IRVerificationTest, TensorWritesToDistinctConstantSlotsCanCommute) {
-  const std::string source = R"(func.func @f()
-      -> tensor<2x!qco.qubit> {
-    %a = qco.alloc : !qco.qubit
-    %b = qco.alloc : !qco.qubit
-    %zero = arith.constant 0 : index
-    %one = arith.constant 1 : index
-    %two = arith.constant 2 : index
-    %tensor = qtensor.alloc(%two) : tensor<2x!qco.qubit>
-    %first = qtensor.insert %a into %tensor[%zero] : tensor<2x!qco.qubit>
-    %second = qtensor.insert %b into %first[%one] : tensor<2x!qco.qubit>
-    return %second : tensor<2x!qco.qubit>
-  })";
-  auto reversed = source;
-  reversed.replace(reversed.find("%a into %tensor[%zero]"),
-                   std::string("%a into %tensor[%zero]").size(),
-                   "%b into %tensor[%one]");
-  reversed.replace(reversed.find("%b into %first[%one]"),
-                   std::string("%b into %first[%one]").size(),
-                   "%a into %first[%zero]");
-  expectComparison(source, reversed, true);
+TEST(IRVerificationTest, OnlyDistinctConstantTensorWritesCanCommute) {
+  const auto writes = [](StringRef first, StringRef second, bool reverse) {
+    return llvm::formatv(
+               R"(func.func @f(%i: index, %j: index) -> tensor<2x!qco.qubit> {{
+      %zero = arith.constant 0 : index
+      %one = arith.constant 1 : index
+      %two = arith.constant 2 : index
+      %tensor = qtensor.alloc(%two) : tensor<2x!qco.qubit>
+      %t0, %a = qtensor.extract %tensor[{0}] : tensor<2x!qco.qubit>
+      %t1, %b = qtensor.extract %t0[{1}] : tensor<2x!qco.qubit>
+      %t2 = qtensor.insert {2} into %t1[{3}] : tensor<2x!qco.qubit>
+      %t3 = qtensor.insert {4} into %t2[{5}] : tensor<2x!qco.qubit>
+      return %t3 : tensor<2x!qco.qubit>
+    })",
+               first, second, reverse ? "%b" : "%a", reverse ? second : first,
+               reverse ? "%a" : "%b", reverse ? first : second)
+        .str();
+  };
+  expectComparison(writes("%zero", "%one", false),
+                   writes("%zero", "%one", true), true);
+  expectComparison(writes("%i", "%j", false), writes("%i", "%j", true));
 }
 
 TEST(IRVerificationTest, TensorComparisonWaitsForItsAllocation) {
