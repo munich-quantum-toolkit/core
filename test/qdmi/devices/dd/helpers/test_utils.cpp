@@ -16,8 +16,22 @@
 #include "gtest/gtest.h"
 
 #include "llvm/ADT/StringExtras.h"
+#include "llvm/AsmParser/Parser.h"
+#ifdef _MSC_VER
+// shortcut: LLVM narrows ScaledNumber scales; remove when fixed upstream.
+#pragma warning(push)
+#pragma warning(disable : 4242)
+#endif
+#include "llvm/Bitcode/BitcodeWriter.h"
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
+#include "llvm/IR/LLVMContext.h"
+#include "llvm/IR/Module.h"
 #include "llvm/Support/MemoryBuffer.h"
+#include "llvm/Support/SourceMgr.h"
 #include "llvm/Support/Threading.h"
+#include "llvm/Support/raw_ostream.h"
 
 #include <algorithm>
 #include <cassert>
@@ -29,6 +43,7 @@
 #include <cstring>
 #include <filesystem>
 #include <iterator>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -67,7 +82,6 @@ SessionGuard::SessionGuard(const size_t numQubits) {
 SessionGuard::~SessionGuard() {
   if (session != nullptr) {
     MQT_DDSIM_QDMI_device_session_free(session);
-    session = nullptr;
   }
   MQT_DDSIM_QDMI_device_finalize();
 }
@@ -82,7 +96,6 @@ JobGuard::JobGuard(MQT_DDSIM_QDMI_Device_Session s) {
 JobGuard::~JobGuard() {
   if (job != nullptr) {
     MQT_DDSIM_QDMI_device_job_free(job);
-    job = nullptr;
   }
 }
 
@@ -117,9 +130,6 @@ queryOperations(MQT_DDSIM_QDMI_Device_Session session) {
 
 int setProgram(MQT_DDSIM_QDMI_Device_Job job, const QDMI_Program_Format fmt,
                const std::string_view program) {
-  if (job == nullptr) {
-    return QDMI_ERROR_INVALIDARGUMENT;
-  }
   // Text payloads include the trailing '\0' per the QDMI wire convention.
   // Binary payloads ship the exact byte count.
   // The `+1` is safe here because every existing call to `setProgram` with a
@@ -137,25 +147,16 @@ int setProgram(MQT_DDSIM_QDMI_Device_Job job, const QDMI_Program_Format fmt,
 }
 
 int setShots(MQT_DDSIM_QDMI_Device_Job job, const size_t shots) {
-  if (job == nullptr) {
-    return QDMI_ERROR_INVALIDARGUMENT;
-  }
   return MQT_DDSIM_QDMI_device_job_set_parameter(
       job, QDMI_DEVICE_JOB_PARAMETER_SHOTSNUM, sizeof(size_t), &shots);
 }
 
 int setSeed(MQT_DDSIM_QDMI_Device_Job job, const uint32_t seed) {
-  if (job == nullptr) {
-    return QDMI_ERROR_INVALIDARGUMENT;
-  }
   return MQT_DDSIM_QDMI_device_job_set_parameter(
       job, QDMI_DEVICE_JOB_PARAMETER_SEED, sizeof(seed), &seed);
 }
 
 int submitAndWait(MQT_DDSIM_QDMI_Device_Job job, size_t timeoutSeconds) {
-  if (job == nullptr) {
-    return QDMI_ERROR_INVALIDARGUMENT;
-  }
   if (const int rc = MQT_DDSIM_QDMI_device_job_submit(job);
       rc != QDMI_SUCCESS) {
     return rc;
@@ -180,6 +181,20 @@ std::string getQIRProgram(const std::string_view file) {
     return {};
   }
   return (*buffer)->getBuffer().str();
+}
+
+std::string toBitcode(const std::string& text) {
+  llvm::LLVMContext context;
+  llvm::SMDiagnostic error;
+  const auto llvmModule = llvm::parseAssemblyString(text, error, context);
+  if (!llvmModule) {
+    ADD_FAILURE() << "parseAssemblyString failed: " << error.getMessage().str();
+    return {};
+  }
+  std::string bitcode;
+  llvm::raw_string_ostream stream(bitcode);
+  llvm::WriteBitcodeToFile(*llvmModule, stream);
+  return bitcode;
 }
 
 std::vector<std::string> splitCSV(const std::string& csv) {

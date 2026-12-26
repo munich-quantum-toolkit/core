@@ -226,28 +226,32 @@ TEST(BuiltinDriverExtensionTest, DiscoversThenOpensIndependentSessions) {
   EXPECT_EQ(errorStatus([] { return builtin_driver::openDevice(""); }),
             QDMI_ERROR_INVALIDARGUMENT);
   const TemporaryDirectory directory;
-  const auto definition = [](const std::string& id) {
+  const auto definition = [](const std::string& id,
+                             const std::string& library) {
     return llvm::json::Object{
         {"id", id},
-        {"library", MQT_CORE_QDMI_SESSION_DEVICE},
+        {"library", library},
         {"prefix", "TEST_SESSION"},
         {"session", llvm::json::Object{{"custom4", "idle"}}},
     };
   };
   const auto manifest = [&](const std::filesystem::path& name,
-                            const std::string& id) {
+                            const std::string& id,
+                            const std::string& library =
+                                MQT_CORE_QDMI_SESSION_DEVICE) {
     return directory.write(
         name,
         llvm::formatv(
-            "{0}", llvm::json::Value(llvm::json::Object{
-                       {"schema-version", 1},
-                       {
-                           "qdmi",
-                           llvm::json::Object{
-                               {"devices", llvm::json::Array{definition(id)}},
-                           },
-                       },
-                   }))
+            "{0}",
+            llvm::json::Value(llvm::json::Object{
+                {"schema-version", 1},
+                {
+                    "qdmi",
+                    llvm::json::Object{
+                        {"devices", llvm::json::Array{definition(id, library)}},
+                    },
+                },
+            }))
             .str());
   };
   const auto configured = manifest("device.qdmi.json", "test.session");
@@ -256,26 +260,9 @@ TEST(BuiltinDriverExtensionTest, DiscoversThenOpensIndependentSessions) {
       std::filesystem::path{u8"device-ünicode.qdmi.json"}, "test.unicode");
   const auto late = manifest("late.qdmi.json", "test.late");
   const auto malformed = directory.write("malformed.qdmi.json", "{");
-  auto missingLibrary = definition("test.missing-library");
-  missingLibrary["library"] = (directory.path() / "missing-device").string();
-  const auto unavailable = directory.write(
-      "unavailable.qdmi.json",
-      llvm::formatv("{0}",
-                    llvm::json::Value(llvm::json::Object{
-                        {"schema-version", 1},
-                        {
-                            "qdmi",
-                            llvm::json::Object{
-                                {
-                                    "devices",
-                                    llvm::json::Array{
-                                        llvm::json::Object(missingLibrary),
-                                    },
-                                },
-                            },
-                        },
-                    }))
-          .str());
+  const auto unavailable =
+      manifest("unavailable.qdmi.json", "test.missing-library",
+               (directory.path() / "missing-device").string());
   EXPECT_EQ(
       errorStatus([&] { return builtin_driver::addManifest(unavailable); }),
       QDMI_ERROR_LIBNOTFOUND);

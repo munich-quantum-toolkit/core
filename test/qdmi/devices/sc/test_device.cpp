@@ -64,11 +64,7 @@ protected:
     ASSERT_EQ(MQT_SC_QDMI_device_session_alloc(&session), QDMI_SUCCESS)
         << "Failed to allocate a session";
 
-    ASSERT_EQ(MQT_SC_QDMI_device_session_init(session), QDMI_SUCCESS)
-        << "Failed to initialize a session. Potential errors: Wrong or missing "
-           "authentication information, device status is offline, or in "
-           "maintenance. To provide credentials, take a look in " __FILE__
-        << (__LINE__ - 4);
+    ASSERT_EQ(MQT_SC_QDMI_device_session_init(session), QDMI_SUCCESS);
   }
 
   void TearDown() override {

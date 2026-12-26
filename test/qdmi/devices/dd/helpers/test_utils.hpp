@@ -68,6 +68,7 @@ getSparseProbabilities(MQT_DDSIM_QDMI_Device_Job job);
 // Small helpers
 unsigned workerLimit();
 std::string getQIRProgram(std::string_view file);
+std::string toBitcode(const std::string& text);
 std::vector<std::string> splitCSV(const std::string& csv);
 
 } // namespace qdmi_test
