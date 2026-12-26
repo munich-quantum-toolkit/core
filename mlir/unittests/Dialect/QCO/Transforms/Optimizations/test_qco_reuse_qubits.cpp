@@ -86,6 +86,12 @@ protected:
     pm.addPass(createCanonicalizerPass());
     return pm.run(module);
   }
+
+  void checkResult(bool liftMeasurements = false) {
+    ASSERT_TRUE(runQubitReusePass(*module, liftMeasurements).succeeded());
+    ASSERT_TRUE(runCanonicalizerPass(*reference).succeeded());
+    EXPECT_TRUE(areModulesEquivalentWithPermutations(*module, *reference));
+  }
 };
 
 } // namespace
@@ -420,7 +426,6 @@ TEST_F(QCOQubitReuseTest, PreservesHelpersInsideNestedSymbolTables) {
   )mlir",
                                        &context);
   ASSERT_TRUE(module);
-  ASSERT_TRUE(succeeded(verify(*module)));
   PassManager pm(&context);
   pm.addPass(createReuseQubits());
   ASSERT_TRUE(succeeded(pm.run(*module)));
@@ -581,11 +586,7 @@ TEST_F(QCOQubitReuseTest, reuseOneOfThreeQubits) {
 
   reference = referenceBuilder.finalize({cr0, cr1, cr2});
 
-  ASSERT_TRUE(runQubitReusePass(module.get()).succeeded());
-  ASSERT_TRUE(runCanonicalizerPass(reference.get()).succeeded());
-
-  EXPECT_TRUE(
-      areModulesEquivalentWithPermutations(module.get(), reference.get()));
+  checkResult();
 }
 
 TEST_F(QCOQubitReuseTest, reuseAllThreeQubits) {
@@ -628,11 +629,7 @@ TEST_F(QCOQubitReuseTest, reuseAllThreeQubits) {
 
   reference = referenceBuilder.finalize({cr0, cr1, cr2});
 
-  ASSERT_TRUE(runQubitReusePass(module.get()).succeeded());
-  ASSERT_TRUE(runCanonicalizerPass(reference.get()).succeeded());
-
-  EXPECT_TRUE(
-      areModulesEquivalentWithPermutations(module.get(), reference.get()));
+  checkResult();
 }
 
 // Test that qubit reuse can be applied even if the qubits are indirectly
@@ -678,11 +675,7 @@ TEST_F(QCOQubitReuseTest, reuseIfPathExists) {
 
   reference = referenceBuilder.finalize({cr0, cr1, cr2});
 
-  ASSERT_TRUE(runQubitReusePass(module.get()).succeeded());
-  ASSERT_TRUE(runCanonicalizerPass(reference.get()).succeeded());
-
-  EXPECT_TRUE(
-      areModulesEquivalentWithPermutations(module.get(), reference.get()));
+  checkResult();
 }
 
 // ==========================================================================
@@ -723,11 +716,7 @@ TEST_F(QCOQubitReuseTest, singleReuseWithLift) {
 
   reference = referenceBuilder.finalize({cr0, cr1});
 
-  ASSERT_TRUE(runQubitReusePass(module.get(), true).succeeded());
-  ASSERT_TRUE(runCanonicalizerPass(reference.get()).succeeded());
-
-  EXPECT_TRUE(
-      areModulesEquivalentWithPermutations(module.get(), reference.get()));
+  checkResult(true);
 }
 
 TEST_F(QCOQubitReuseTest, singleReuseWithControlLift) {
@@ -809,11 +798,7 @@ TEST_F(QCOQubitReuseTest, singleReuseThroughComplexLift) {
   cr0 = xorOp.getResult();
   reference = referenceBuilder.finalize({cr0, cr1});
 
-  ASSERT_TRUE(runQubitReusePass(module.get(), true).succeeded());
-  ASSERT_TRUE(runCanonicalizerPass(reference.get()).succeeded());
-
-  EXPECT_TRUE(
-      areModulesEquivalentWithPermutations(module.get(), reference.get()));
+  checkResult(true);
 }
 
 // Test that qubit reuse can be applied after lifting measurements over
@@ -864,9 +849,5 @@ TEST_F(QCOQubitReuseTest, multiReuseLiftOutOfIf) {
 
   reference = referenceBuilder.finalize({cr0, cr1, cr2});
 
-  ASSERT_TRUE(runQubitReusePass(module.get(), true).succeeded());
-  ASSERT_TRUE(runCanonicalizerPass(reference.get()).succeeded());
-
-  EXPECT_TRUE(
-      areModulesEquivalentWithPermutations(module.get(), reference.get()));
+  checkResult(true);
 }
