@@ -214,7 +214,6 @@ Value QCOProgramBuilder::allocQubit() {
   auto allocOp = AllocOp::create(*this);
   auto qubit = allocOp.getResult();
 
-  // Track the allocated qubit as valid
   validQubits.try_emplace(qubit);
 
   return qubit;
@@ -227,7 +226,6 @@ Value QCOProgramBuilder::staticQubit(const uint64_t index) {
   auto staticOp = StaticOp::create(*this, index);
   auto qubit = staticOp.getQubit();
 
-  // Track the static qubit as valid
   validQubits.try_emplace(qubit);
 
   return qubit;
@@ -508,13 +506,7 @@ std::pair<Value, Value> QCOProgramBuilder::measure(Value qubit) {
 std::pair<Value, Value>
 QCOProgramBuilder::measure(Value qubit, Value reg,
                            const std::variant<int64_t, Value>& index) {
-  checkFinalized();
-
-  auto measureOp = MeasureOp::create(*this, qubit);
-  auto qubitOut = measureOp.getQubitOut();
-  auto result = measureOp.getResult();
-
-  consume(validQubits, qubit, qubitOut);
+  auto [qubitOut, result] = measure(qubit);
 
   storeClassicalBit(result, reg, index);
 
@@ -798,7 +790,6 @@ ValueRange QCOProgramBuilder::scfFor(
   // Get the updated arguments after inserting the extracted qubits
   auto updatedArgs = prepareInitArgs(initArgs);
 
-  // Create the empty for operation
   auto forOp = scf::ForOp::create(*this, lb, ub, stepSize, updatedArgs);
   auto* forBody = forOp.getBody();
   auto iv = forBody->getArgument(0);
@@ -807,10 +798,8 @@ ValueRange QCOProgramBuilder::scfFor(
   const InsertionGuard guard(*this);
   setInsertionPointToStart(forBody);
 
-  // Update the qubit values to the iter args
   updateQubitValueTracking(updatedArgs, iterArgs);
 
-  // Build the body
   const auto bodyResults = body(iv, iterArgs);
 
   if (bodyResults.size() != initArgs.size()) {
@@ -818,10 +807,8 @@ ValueRange QCOProgramBuilder::scfFor(
         "scf.for body must return exactly one value per iter arg");
   }
   validateControlFlowResults(iterArgs, bodyResults);
-  // Create the yield operation
   scf::YieldOp::create(*this, bodyResults);
 
-  // Update the qubit tracking
   updateQubitValueTracking(bodyResults, forOp.getResults());
 
   return forOp->getResults();
@@ -835,20 +822,16 @@ ValueRange QCOProgramBuilder::scfWhile(
 
   // Get the updated arguments after inserting the extracted qubits
   auto updatedArgs = prepareInitArgs(initArgs);
-  // Create the empty while operation
   auto whileOp = scf::WhileOp::create(*this, initArgs.getTypes(), updatedArgs);
 
   const SmallVector locs(initArgs.size(), getLoc());
   const InsertionGuard guard(*this);
 
-  // Helper for creating the body regions
   auto createBody =
       [&](Block* block, function_ref<SmallVector<Value>(ValueRange)> body,
           ValueRange innerInitArgs, bool createYield) -> SmallVector<Value> {
     auto blockArgs = block->getArguments();
-    // Update the qubit values to the block args
     updateQubitValueTracking(innerInitArgs, blockArgs);
-    // Construct the body
     const auto& results = body(blockArgs);
 
     if (results.size() != innerInitArgs.size()) {
@@ -873,7 +856,6 @@ ValueRange QCOProgramBuilder::scfWhile(
     return results;
   };
 
-  // Construct the blocks
   auto* beforeBlock =
       createBlock(&whileOp.getBefore(), {}, initArgs.getTypes(), locs);
   auto beforeResults = createBody(beforeBlock, beforeBody, updatedArgs, false);
@@ -882,7 +864,6 @@ ValueRange QCOProgramBuilder::scfWhile(
       createBlock(&whileOp.getAfter(), {}, initArgs.getTypes(), locs);
   auto afterResults = createBody(afterBlock, afterBody, beforeResults, true);
 
-  // Update the qubit tracking
   updateQubitValueTracking(afterResults, whileOp->getResults());
 
   return whileOp->getResults();
@@ -897,13 +878,11 @@ ValueRange QCOProgramBuilder::qcoIf(
 
   auto conditionValue = variantToValue(*this, getLoc(), condition);
   auto updatedArgs = prepareInitArgs(initArgs);
-  // Create the empty if operation
   auto ifOp = IfOp::create(*this, conditionValue, updatedArgs);
 
   const SmallVector locs(initArgs.size(), getLoc());
   const InsertionGuard guard(*this);
 
-  // Create the then block
   auto* thenBlock =
       createBlock(&ifOp.getThenRegion(), {}, initArgs.getTypes(), locs);
   auto thenArgs = thenBlock->getArguments();
@@ -943,7 +922,6 @@ ValueRange QCOProgramBuilder::qcoIf(
     ifOp = replacement;
   }
 
-  // Create the else block
   auto* elseBlock =
       createBlock(&ifOp.getElseRegion(), {}, initArgs.getTypes(), locs);
   auto elseArgs = elseBlock->getArguments();
@@ -977,9 +955,8 @@ ValueRange QCOProgramBuilder::qcoIndexSwitch(
   checkQubitType(targets);
 
   if (cases.size() != caseBodies.size()) {
-    const char* msg = "Each case must have a corresponding case body function";
-    llvm::reportFatalUsageError(msg);
-    llvm_unreachable(msg);
+    llvm::reportFatalUsageError(
+        "Each case must have a corresponding case body function");
   }
 
   const auto ntargets = targets.size();
@@ -1000,10 +977,8 @@ ValueRange QCOProgramBuilder::qcoIndexSwitch(
 
     const auto result = f(block->getArguments());
     if (result.size() != ntargets) {
-      const char* msg =
-          "Case body must return exactly one value per input value";
-      llvm::reportFatalUsageError(msg);
-      llvm_unreachable(msg);
+      llvm::reportFatalUsageError(
+          "Case body must return exactly one value per input value");
     }
     validateControlFlowResults(block->getArguments(), result);
 

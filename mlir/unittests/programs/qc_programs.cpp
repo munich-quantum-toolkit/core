@@ -32,10 +32,6 @@ static Value measureToRegister(QCProgramBuilder& b, ValueRange qubits) {
   return c;
 }
 
-static Value measureToRegister(QCProgramBuilder& b, Value qubit) {
-  return measureToRegister(b, ValueRange(qubit));
-}
-
 static Value measureAndReturn(QCProgramBuilder& b, ValueRange qubits) {
   return measureToRegister(b, qubits);
 }
