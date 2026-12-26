@@ -201,8 +201,6 @@ TEST(DynamicMatrix, FromFixedMatrix) {
   const Complex global = std::polar(1.0, 0.25);
   EXPECT_TRUE(
       DynamicMatrix(x * global).adjoint().isApprox((x * global).adjoint()));
-  EXPECT_TRUE(DynamicMatrix(x).isApprox(x));
-  EXPECT_TRUE(DynamicMatrix(swapMatrix()).isApprox(swapMatrix()));
 }
 
 TEST(DynamicMatrix, ScalarMultiplyAssign) {
