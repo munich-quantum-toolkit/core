@@ -792,9 +792,8 @@ edge. This gives the mapper a starting layout. The router chooses the SWAPs.
 
 A few conflicting pairs can prevent placement of an entire circuit. For example,
 adding a diagonal to a square creates triangles that cannot fit a square grid.
-The mapper can leave conflicting pairs to the router and place the rest. It can
-also place just the most frequent pairs. Either placement must cover at least
-80% of the interaction weight.
+The mapper can then place just the most frequent pairs and leave the rest to the
+router. The placed pairs must cover at least 80% of the interaction weight.
 
 A positive static loop count weights each interaction by that count. Each branch
 and each other loop body contributes once. These weights guide placement without

@@ -1575,30 +1575,6 @@ private:
           findTopologyLayout(graph, target, remaining, 0, oddCycle, &partial);
     }
     bool adjacent = vertices.has_value() && !oddCycle;
-    if (!vertices && maxOmitted != 0 && remaining >= graph.size()) {
-      // A site cannot host more partners than its degree. On a bipartite
-      // device two neighbors of the same wire cannot also be adjacent.
-      const auto limit = target.maxDegree();
-      InteractionGraph subset(graph.size());
-      size_t omitted = 0;
-      for (auto [u, row] : llvm::enumerate(graph)) {
-        for (const auto& edge : row) {
-          const auto v = edge.neighbor;
-          if (row.size() > limit || graph[v].size() > limit ||
-              (oddCycle && llvm::any_of(neighbors(u), [&](size_t w) {
-                 return llvm::is_contained(neighbors(v), w);
-               }))) {
-            omitted += edge.weight;
-          } else {
-            subset[u].push_back(edge);
-          }
-        }
-      }
-      // Each interaction appears at both endpoints.
-      if (omitted != 0 && omitted <= 2 * maxOmitted) {
-        vertices = findTopologyLayout(subset, target, remaining);
-      }
-    }
     if (!vertices && cutoff != 0) {
       remaining += reserved;
       vertices = findTopologyLayout(graph, target, remaining, cutoff);
