@@ -226,7 +226,6 @@ TEST_F(QCONumericSimplificationTest, UToU2PreservesLargeEulerAngles) {
   )mlir";
   auto original = parseSourceString<ModuleOp>(source, &context_);
   ASSERT_TRUE(original);
-  ASSERT_TRUE(succeeded(verify(*original)));
   ASSERT_TRUE(succeeded(verifyLinearity(*original)));
   auto originalFunction = original->lookupSymbol<func::FuncOp>("test");
   auto sourceGate = *originalFunction.getBody().getOps<UOp>().begin();

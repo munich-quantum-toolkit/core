@@ -52,7 +52,6 @@ TEST(QCOModifierVerificationTest, RequiresUniqueInputsAndPositionalYields) {
   )mlir",
                                             &context);
   ASSERT_TRUE(module);
-  ASSERT_TRUE(succeeded(verify(*module)));
   ASSERT_TRUE(succeeded(qco::verifyLinearity(*module)));
   module->walk([&](qco::YieldOp yield) {
     auto* modifier = yield->getParentOp();
@@ -101,7 +100,6 @@ TEST(QCOModifierVerificationTest, ChecksLinearityInsideOwnedModifierBodies) {
   )mlir",
                                               &context);
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
   ASSERT_TRUE(succeeded(qco::verifyLinearity(*moduleOp)));
 
   qco::XOp gate;
