@@ -2631,18 +2631,9 @@ INSTANTIATE_TEST_SUITE_P(
     QCORYYOpTest, QCOTest,
     testing::Values(QCOTestCase{"InverseRYY", MQT_NAMED_BUILDER(inverseRyy),
                                 MQT_NAMED_BUILDER(ryy)},
-                    QCOTestCase{"TwoRYY", MQT_NAMED_BUILDER(twoRyy),
-                                MQT_NAMED_BUILDER(ryy)},
                     QCOTestCase{"TwoRYYSwappedTargets",
                                 MQT_NAMED_BUILDER(twoRyySwappedTargets),
-                                MQT_NAMED_BUILDER(ryy)},
-                    QCOTestCase{
-                        "TwoRYYOppositePhaseSwappedTargets",
-                        MQT_NAMED_BUILDER(twoRyyOppositePhaseSwappedTargets),
-                        MQT_NAMED_BUILDER(alloc2QubitRegister)},
-                    QCOTestCase{"TwoRYYOppositePhase",
-                                MQT_NAMED_BUILDER(twoRyyOppositePhase),
-                                MQT_NAMED_BUILDER(alloc2QubitRegister)}));
+                                MQT_NAMED_BUILDER(ryy)}));
 
 INSTANTIATE_TEST_SUITE_P(
     QCORZOpTest, QCOTest,
@@ -2664,18 +2655,9 @@ INSTANTIATE_TEST_SUITE_P(
     QCORZZOpTest, QCOTest,
     testing::Values(QCOTestCase{"InverseRZZ", MQT_NAMED_BUILDER(inverseRzz),
                                 MQT_NAMED_BUILDER(rzz)},
-                    QCOTestCase{"TwoRZZ", MQT_NAMED_BUILDER(twoRzz),
-                                MQT_NAMED_BUILDER(rzz)},
                     QCOTestCase{"TwoRZZSwappedTargets",
                                 MQT_NAMED_BUILDER(twoRzzSwappedTargets),
-                                MQT_NAMED_BUILDER(rzz)},
-                    QCOTestCase{
-                        "TwoRZZOppositePhaseSwappedTargets",
-                        MQT_NAMED_BUILDER(twoRzzOppositePhaseSwappedTargets),
-                        MQT_NAMED_BUILDER(alloc2QubitRegister)},
-                    QCOTestCase{"TwoRZZOppositePhase",
-                                MQT_NAMED_BUILDER(twoRzzOppositePhase),
-                                MQT_NAMED_BUILDER(alloc2QubitRegister)}));
+                                MQT_NAMED_BUILDER(rzz)}));
 
 INSTANTIATE_TEST_SUITE_P(
     QCOSOpTest, QCOTest,

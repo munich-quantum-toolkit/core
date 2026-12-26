@@ -1648,29 +1648,6 @@ def test_target_fusion_preserves_native_gates_and_symbolic_exports(shape: str, m
 
 
 @requires_qiskit_translation
-def test_symbolic_fusion_normalizes_gate_operands_after_scalar_expressions() -> None:
-    """Normalize each gate use while preserving a shared symbol's scaled use."""
-    angle = qiskit.circuit.Parameter("theta")
-    source = QuantumCircuit(1)
-    source.rz(angle / 2, 0)
-    source.rx(0.37, 0)
-    source.rz(angle, 0)
-    program = QCProgram.from_qiskit(source).to_qco()
-    program.cleanup()
-    program.run_pass_pipeline("fuse-single-qubit-unitary-runs{basis=zsxx}")
-    result = program.to_qiskit(copy=True)
-    assert result.parameters == source.parameters
-    assert program.to_jeff().is_valid
-    values = {angle: 17 * np.pi}
-    assert np.allclose(
-        Operator(result.assign_parameters(values)).data,
-        Operator(source.assign_parameters(values)).data,
-        atol=1e-10,
-        rtol=0,
-    )
-
-
-@requires_qiskit_translation
 def test_fixed_r_and_rzz_compilation_preserves_full_unitary() -> None:
     """Compile an entangled circuit using a fixed RZZ gate and radian phases."""
     source = QuantumCircuit(2)

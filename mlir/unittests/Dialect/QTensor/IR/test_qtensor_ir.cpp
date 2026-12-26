@@ -73,20 +73,6 @@ protected:
     context->loadAllAvailableDialects();
   }
 
-  /// Build a module using the QCOProgramBuilder and run the cleanup pipeline.
-  template <typename BuildFn>
-  [[nodiscard]] OwningOpRef<ModuleOp> buildAndCleanup(BuildFn&& buildFn) const {
-    auto module =
-        QCOProgramBuilder::build(context.get(), std::forward<BuildFn>(buildFn));
-    if (!module) {
-      return {};
-    }
-    if (runQCOCleanupPipeline(module.get()).failed()) {
-      return {};
-    }
-    return module;
-  }
-
   /// Count occurrences of a specific op kind inside a module.
   template <typename OpT>
   [[nodiscard]] static std::size_t countOps(ModuleOp module) {
@@ -200,14 +186,14 @@ TEST_F(QTensorTest, AllocOpStaticTypeWithDynamicSizeOperandFailsVerification) {
 // ============================================================================
 
 TEST_F(QTensorTest, DeallocOpAllocDeallocPairIsRemoved) {
-  auto canonicalized = buildAndCleanup([](QCOProgramBuilder& b) {
-    b.qtensorAlloc(3);
-    return SmallVector<Value>{};
-  });
-  ASSERT_TRUE(canonicalized);
-  EXPECT_TRUE(verify(*canonicalized).succeeded());
-  EXPECT_EQ(countOps<qtensor::AllocOp>(*canonicalized), 0U);
-  EXPECT_EQ(countOps<qtensor::DeallocOp>(*canonicalized), 0U);
+  QCOProgramBuilder builder(context.get());
+  builder.qtensorAlloc(3);
+  auto module = builder.finalize();
+  ASSERT_TRUE(module);
+  ASSERT_TRUE(runQCOCleanupPipeline(module.get()).succeeded());
+  EXPECT_TRUE(verify(*module).succeeded());
+  EXPECT_EQ(countOps<qtensor::AllocOp>(*module), 0U);
+  EXPECT_EQ(countOps<qtensor::DeallocOp>(*module), 0U);
 }
 
 // ============================================================================
