@@ -40,7 +40,7 @@ llvm::Error normalizeQAEProblem(QAEProblem& problem) {
   }
   const auto width = states.front().size();
   for (const auto& state : states) {
-    if (auto error = validateOutcome(state, width)) {
+    if (auto error = validateOutcome(state, width, "good_states")) {
       return error;
     }
   }
