@@ -14,6 +14,7 @@ from mqt.core.bench import fan_out as fan_out
 from mqt.core.bench import ghz as ghz
 from mqt.core.bench import grover as grover
 from mqt.core.bench import grover_weak_measurement as grover_weak_measurement
+from mqt.core.bench import logical_state_preparation as logical_state_preparation
 from mqt.core.bench import magic_state_distillation as magic_state_distillation
 from mqt.core.bench import mbqc as mbqc
 from mqt.core.bench import modular_multiplier as modular_multiplier
@@ -72,6 +73,7 @@ def from_instance_specification_json(
     | ghz.GHZ
     | grover.Grover
     | grover_weak_measurement.Grover
+    | logical_state_preparation.LogicalStatePreparation
     | magic_state_distillation.MagicStateDistillation
     | mbqc.MBQC
     | modular_multiplier.ModularMultiplier
@@ -101,6 +103,7 @@ def from_manifest_json(
     | ghz.GHZ
     | grover.Grover
     | grover_weak_measurement.Grover
+    | logical_state_preparation.LogicalStatePreparation
     | magic_state_distillation.MagicStateDistillation
     | mbqc.MBQC
     | modular_multiplier.ModularMultiplier
