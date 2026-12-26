@@ -15,6 +15,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <system_error>
 
 namespace mqt::bench {
 
@@ -48,6 +49,7 @@ struct CostReference {
   evaluate(size_t cost, std::optional<size_t> baseline = std::nullopt) const {
     if (cost < minimum || (baseline && *baseline < minimum)) {
       return llvm::createStringError(
+          std::errc::invalid_argument,
           "Cost and baseline must be at least the reference minimum");
     }
     CostEvaluation result{

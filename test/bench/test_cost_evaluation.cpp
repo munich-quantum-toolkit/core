@@ -10,9 +10,13 @@
 
 #include "bench/CostEvaluation.hpp"
 
+#include "JSONTestUtils.hpp"
+
 #include "gtest/gtest.h"
 
 #include "llvm/Support/Error.h"
+
+#include <system_error>
 
 namespace mqt::bench {
 
@@ -27,12 +31,8 @@ TEST(CostEvaluationTest, ComparesVerifiedCostsWithMinimum) {
   EXPECT_EQ(llvm::cantFail(ref.evaluate(2, 4)).fractionClosed, 1.);
   EXPECT_EQ(llvm::cantFail(ref.evaluate(3, 4)).fractionClosed, 0.5);
   EXPECT_EQ(llvm::cantFail(ref.evaluate(5, 4)).fractionClosed, -0.5);
-  auto belowMinimum = ref.evaluate(1);
-  EXPECT_FALSE(belowMinimum);
-  llvm::consumeError(belowMinimum.takeError());
-  auto invalid = ref.evaluate(2, 1);
-  EXPECT_FALSE(invalid);
-  llvm::consumeError(invalid.takeError());
+  test::expectError(ref.evaluate(1), std::errc::invalid_argument);
+  test::expectError(ref.evaluate(2, 1), std::errc::invalid_argument);
 }
 
 } // namespace mqt::bench
