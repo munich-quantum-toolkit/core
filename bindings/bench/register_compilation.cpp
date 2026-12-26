@@ -39,8 +39,8 @@ namespace {
 
 template <class Benchmark>
 void registerCompilerBenchmarkAPI(nb::class_<Benchmark> benchmark) {
-  registerBenchmarkGeneration(benchmark,
-                              "Return a fresh unmeasured input program.");
+  registerBenchmarkGeneration(
+      benchmark, "Return a fresh input program without measurements.");
   benchmark
       .def_prop_ro("reference", &Benchmark::reference,
                    "The objective and its exact minimum.")
@@ -130,7 +130,7 @@ nb::class_<bench::MaxCut> registerMaxCut(nb::module_& parent) {
       "max_cut", "Compilation benchmarks for MaxCut on a tree.");
   auto benchmark = nb::class_<bench::MaxCut>(
       m, "MaxCut",
-      R"pb(One unmeasured QAOA layer for MaxCut on the target tree.
+      R"pb(One QAOA layer for MaxCut on the target tree.
 
 Args:
     edges: Undirected tree edges on sites zero through ``len(edges)``.

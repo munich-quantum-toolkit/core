@@ -32,8 +32,8 @@ namespace mqt::bench {
 
 using namespace mlir;
 
-// Each measured emitter returns the benchmark outputs, or an empty list on
-// failure. Class names in forward declarations cannot be parenthesized.
+// Each emitter returns the benchmark outputs, or an empty list on failure.
+// Class names in forward declarations cannot be parenthesized.
 // NOLINTBEGIN(bugprone-macro-parentheses)
 #define MQT_BENCHMARK_FAMILY(TYPE, STEM, ID, DEFINITION_VERSION)               \
   class TYPE;                                                                  \

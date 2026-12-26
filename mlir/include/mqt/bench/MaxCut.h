@@ -23,7 +23,7 @@
 
 namespace mqt::bench {
 
-/// One unmeasured MaxCut QAOA layer on the target tree.
+/// One QAOA layer for MaxCut on the target tree.
 class MaxCut final {
 public:
   /// Create an instance from a tree on sites zero through `edges.size()`.

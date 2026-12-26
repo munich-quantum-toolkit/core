@@ -51,7 +51,7 @@ class Routing:
         """Exchanges as (number of preceding source gates, site, site)."""
 
     def generate(self) -> mqt.core.mlir.QCProgram:
-        """Return a fresh unmeasured input program."""
+        """Return a fresh input program without measurements."""
 
     @property
     def reference(self) -> mqt.core.bench.CostReference:

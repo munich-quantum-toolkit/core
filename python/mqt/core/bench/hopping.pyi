@@ -62,7 +62,7 @@ class Hopping:
         """Return an equivalent program attaining the minimum with ``initial_layout``."""
 
     def generate(self) -> mqt.core.mlir.QCProgram:
-        """Return a fresh unmeasured input program."""
+        """Return a fresh input program without measurements."""
 
     @property
     def reference(self) -> mqt.core.bench.CostReference:

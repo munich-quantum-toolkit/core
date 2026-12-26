@@ -296,8 +296,8 @@ target_link_libraries(my-benchmark PRIVATE MQT::CoreBench)
 ```
 
 Source builds also provide `MQT::CoreBenchGenerate`. Include
-`mqt/bench/Generate.h` to generate a measured benchmark with
-`mqt::bench::generate(...)`, which returns `llvm::FailureOr<mlir::QCProgram>`.
+`mqt/bench/Generate.h` and call `mqt::bench::generate(instance)`. For families
+in the catalog, this returns `llvm::FailureOr<mlir::QCProgram>`.
 
 ## Add a benchmark
 

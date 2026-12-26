@@ -13,8 +13,8 @@ Use these benchmarks to check how close a compiler comes to a known minimum.
 synthesis. [Hopping and MaxCut](#benchmark-native-cx-count) count native CX
 gates after compilation on a tree.
 
-Give the compiler the unmeasured program and its target. Keep the reference
-layout and route or circuit for verification. To evaluate sampled results, see
+Give the compiler `case.generate()` and `case.target`. Keep the reference layout
+and route or circuit for verification. To evaluate sampled results, see
 {doc}`benchmarks`.
 
 ## Benchmark qubit routing
@@ -132,10 +132,10 @@ comparisons across versions.
 
 ## Benchmark native CX count
 
-Use these two unmeasured workloads to evaluate synthesis, placement and routing
-together. Supply the undirected edges of a tree on sites $0,\ldots,n-1$. Each
-instance provides a target with arbitrary single-qubit unitaries, global phase
-and bidirectional CX on those edges. Implement the **full unitary** on all $n$
+Use Hopping and MaxCut to evaluate synthesis, placement, and routing together.
+Supply the undirected edges of a tree on sites $0,\ldots,n-1$. Each instance
+provides a target with arbitrary single-qubit unitaries, global phase and
+bidirectional CX on those edges. Implement the **full unitary** on all $n$
 sites. Input and output layouts are free. Ancillas, measurements, resets and
 approximations are excluded. The minimum is **$2(n-1)$ native CX gates**. It
 says nothing about depth, duration or preparing a state from a fixed input.

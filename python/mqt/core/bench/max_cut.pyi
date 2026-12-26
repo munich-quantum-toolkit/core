@@ -14,7 +14,7 @@ import mqt.core.bench
 import mqt.core.mlir
 
 class MaxCut:
-    """One unmeasured QAOA layer for MaxCut on the target tree.
+    """One QAOA layer for MaxCut on the target tree.
 
     Args:
         edges: Undirected tree edges on sites zero through ``len(edges)``.
@@ -45,7 +45,7 @@ class MaxCut:
         """Return an equivalent program attaining the minimum with ``initial_layout``."""
 
     def generate(self) -> mqt.core.mlir.QCProgram:
-        """Return a fresh unmeasured input program."""
+        """Return a fresh input program without measurements."""
 
     @property
     def reference(self) -> mqt.core.bench.CostReference:
