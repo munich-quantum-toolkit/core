@@ -200,21 +200,15 @@ def test_backend_serialization_without_supported_formats() -> None:
         QDMIBackend(device)  # ty: ignore[invalid-argument-type]
 
 
-@pytest.mark.parametrize(
-    ("formats", "expected"),
-    [
-        ([ProgramFormat.QASM2], ProgramFormat.QASM2),
-        ([ProgramFormat.QASM3], ProgramFormat.QASM3),
-    ],
-)
-def test_backend_qasm_serialization(formats: list[ProgramFormat], expected: ProgramFormat) -> None:
+@pytest.mark.parametrize("expected", [ProgramFormat.QASM2, ProgramFormat.QASM3])
+def test_backend_qasm_serialization(expected: ProgramFormat) -> None:
     """MQT Core preserves operations in each advertised OpenQASM format."""
     circuit = QuantumCircuit(2)
     circuit.h(0)
     circuit.cx(0, 1)
     circuit.measure_all()
     device = MockQDMIDevice(sites=[0, 1], operations=[Op("h", 1, 0), Op("cx", 2, 0), MEASURE])
-    device.supported_program_formats = lambda: formats
+    device.supported_program_formats = lambda: [expected]
     submissions = _record_submissions(device)
     QDMIBackend(device).run(circuit, shots=100)  # ty: ignore[invalid-argument-type]
     assert len(submissions) == 1

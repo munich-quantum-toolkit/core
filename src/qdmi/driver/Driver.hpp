@@ -99,8 +99,7 @@ struct DeviceDefinition {
 
 /// Function table for one QDMI device implementation.
 struct DeviceAPI {
-  // we keep the naming scheme of QDMI, i.e., snail_case for function names,
-  // here to ease the `LOAD_SYMBOL` macro later on.
+  // LOAD_DYNAMIC_SYMBOL uses the exact QDMI function names for symbol lookup.
   // NOLINTBEGIN(readability-identifier-naming)
   decltype(QDMI_device_initialize)* device_initialize{};
   decltype(QDMI_device_finalize)* device_finalize{};
@@ -134,7 +133,6 @@ struct DeviceAPI {
   DeviceAPI() = default;
   DeviceAPI(const DeviceAPI&) = delete;
   DeviceAPI& operator=(const DeviceAPI&) = delete;
-  // define move constructor and move assignment operator
   DeviceAPI(DeviceAPI&&) = default;
   DeviceAPI& operator=(DeviceAPI&&) = default;
   // destructor should be virtual to allow for polymorphic deletion

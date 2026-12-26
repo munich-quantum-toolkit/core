@@ -334,7 +334,6 @@ def test_native_group_or_single_fallback_preserves_attempts(*, unsupported: bool
     fixture.native = not unsupported
     fixture.submit()
     fixture.result()
-    # Without a support check, a declined group is halved.
     assert fixture.native_calls == ([[0, 1, 2], [0, 1]] if unsupported else [[0, 1, 2]])
     assert fixture.submitted == [0, 1, 2]
     assert [entry.result for entry in fixture.entries] == ["0", "1", "2"]

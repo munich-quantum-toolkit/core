@@ -353,14 +353,13 @@ class QDMIJob(Batch["ExperimentResult"], JobV1):
                 raise ValueError(msg)
             statuses.append(status_map[qdmi_status])
 
-        if JobStatus.ERROR in statuses:
-            return JobStatus.ERROR
-        if JobStatus.CANCELLED in statuses:
-            return JobStatus.CANCELLED
-        if JobStatus.RUNNING in statuses:
-            return JobStatus.RUNNING
-        if JobStatus.QUEUED in statuses:
-            return JobStatus.QUEUED
-        if JobStatus.INITIALIZING in statuses:
-            return JobStatus.INITIALIZING
+        for status in (
+            JobStatus.ERROR,
+            JobStatus.CANCELLED,
+            JobStatus.RUNNING,
+            JobStatus.QUEUED,
+            JobStatus.INITIALIZING,
+        ):
+            if status in statuses:
+                return status
         return JobStatus.DONE
