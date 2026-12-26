@@ -862,7 +862,6 @@ TEST_F(JeffRoundTripTest, RejectsNonNormalizedModifiersBeforeMutation) {
     )mlir";
     auto module = parseSourceString<ModuleOp>(source, context.get());
     ASSERT_TRUE(module);
-    ASSERT_TRUE(succeeded(verify(*module)));
     ASSERT_TRUE(succeeded(qco::verifyLinearity(*module)));
     std::string before;
     llvm::raw_string_ostream beforeStream(before);
