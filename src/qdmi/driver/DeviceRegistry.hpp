@@ -12,15 +12,25 @@
 
 #include "Driver.hpp"
 
-#include "llvm/ADT/ArrayRef.h"
 #include "llvm/Support/Error.h"
 
 #include <cstddef>
 #include <filesystem>
+#include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
 namespace qdmi::detail {
+
+struct DefinitionPatch {
+  std::string id;
+  std::optional<std::filesystem::path> library;
+  std::optional<std::string> prefix;
+  std::optional<bool> enabled;
+  DeviceSessionConfig session;
+  std::string source;
+};
 
 /// Stages one low-precedence device manifest before the driver is frozen.
 int stageDeviceManifest(const std::filesystem::path& path);
@@ -36,7 +46,7 @@ public:
   [[nodiscard]] static llvm::Expected<const DeviceRegistry&> get();
 
   [[nodiscard]] static llvm::Expected<DeviceRegistry>
-  discover(llvm::ArrayRef<std::filesystem::path> staged = {});
+  discover(std::map<std::string, DefinitionPatch> merged = {});
 
   /// Return enabled devices sorted by ID.
   [[nodiscard]] const std::vector<qdmi::DeviceDefinition>& definitions() const {
