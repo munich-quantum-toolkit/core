@@ -17,10 +17,19 @@ from typing import TYPE_CHECKING
 import numpy as np
 import pytest
 
-from mqt.core.dd import DDPackage, MatrixDD
+from mqt.core.dd import DDPackage, MatrixDD, VectorDD
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+
+def _export_dd(*, matrix: bool) -> MatrixDD | VectorDD:
+    package = DDPackage(1)
+    return (
+        package.from_matrix(np.array([[1, 1j], [1, -1j]]) / np.sqrt(2))
+        if matrix
+        else package.from_vector(np.array([1, 1j]) / np.sqrt(2))
+    )
 
 
 @pytest.mark.parametrize(
@@ -29,12 +38,7 @@ if TYPE_CHECKING:
 )
 def test_dot_options(*, matrix: bool, colored: bool, classic: bool, edge_labels: bool) -> None:
     """Keep export options available for both DD types."""
-    package = DDPackage(1)
-    dd = (
-        package.from_matrix(np.array([[1, 1j], [1, -1j]]) / np.sqrt(2))
-        if matrix
-        else package.from_vector(np.array([1, 1j]) / np.sqrt(2))
-    )
+    dd = _export_dd(matrix=matrix)
     dot = dd.to_dot(colored=colored, classic=classic, edge_labels=edge_labels)
     edges = "\n".join(line for line in dot.splitlines() if "->" in line)
     assert (' color="' in edges) == colored
@@ -45,12 +49,7 @@ def test_dot_options(*, matrix: bool, colored: bool, classic: bool, edge_labels:
 @pytest.mark.parametrize("matrix", [False, True])
 def test_svg_without_graphviz_executable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, matrix: bool) -> None:
     """Render both DD types with PyGraphviz and retain the DOT sidecar."""
-    package = DDPackage(1)
-    dd = (
-        package.from_matrix(np.array([[1, 1j], [1, -1j]]) / np.sqrt(2))
-        if matrix
-        else package.from_vector(np.array([1, 1j]) / np.sqrt(2))
-    )
+    dd = _export_dd(matrix=matrix)
     monkeypatch.setenv("PATH", "")
     dd.to_svg(str(tmp_path / "diagram.svg"), edge_labels=True, format_as_polar=False)
 

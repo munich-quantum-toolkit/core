@@ -58,7 +58,6 @@ void traverseVectorImpl(const vEdge& edge, const std::complex<fp>& amp,
     return;
   }
 
-  // recursive case
   if (const auto& e = edge.p->e[0]; !e.w.exactlyZero()) {
     traverseVectorImpl(e, c, i, f, threshold);
   }

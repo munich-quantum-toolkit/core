@@ -39,7 +39,6 @@ class MemoryManager {
   MemoryManager(size_t entrySize, std::size_t initialAllocationSize);
 
 public:
-  // delete copy construction and assignment
   MemoryManager(const MemoryManager&) = delete;
   MemoryManager& operator=(const MemoryManager&) = delete;
 

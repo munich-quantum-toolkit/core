@@ -172,7 +172,6 @@ void Package::markRoots() noexcept {
 }
 
 bool Package::garbageCollect(const bool force) {
-  // return immediately if no table needs collection
   if (!force && !vUniqueTable.possiblyNeedsCollection() &&
       !mUniqueTable.possiblyNeedsCollection() &&
       !cUniqueTable.possiblyNeedsCollection()) {
