@@ -96,6 +96,23 @@ getLiteralRotationAngle(Operation* op) {
   return (isa<SdgOp, TdgOp, SXdgOp>(op) ? -2. : 2.) * std::numbers::pi / period;
 }
 
+/// Exchange two operands of a symmetric gate and keep wire order at its users.
+inline void exchangeQubits(RewriterBase& rewriter, UnitaryOpInterface op,
+                           size_t a, size_t b) {
+  auto inputs = op.getInputQubits();
+  auto& lhs = *op.getOutputQubit(a).use_begin();
+  auto& rhs = *op.getOutputQubit(b).use_begin();
+  rewriter.modifyOpInPlace(op, [&] {
+    auto first = inputs[a];
+    op->setOperand(inputs.getBeginOperandIndex() + a, inputs[b]);
+    op->setOperand(inputs.getBeginOperandIndex() + b, first);
+  });
+  rewriter.modifyOpInPlace(lhs.getOwner(),
+                           [&] { lhs.set(op.getOutputQubit(b)); });
+  rewriter.modifyOpInPlace(rhs.getOwner(),
+                           [&] { rhs.set(op.getOutputQubit(a)); });
+}
+
 /// Return the only gate of a one-target control with no supporting operations.
 [[nodiscard]] inline Operation* getSingleTargetGate(CtrlOp op) {
   if (!op) {
