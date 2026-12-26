@@ -305,9 +305,12 @@ auto Device::queryProperty(const QDMI_Device_Property prop, const size_t size,
   }
 }
 
-auto Device::generateUniqueID() -> int {
-  const std::scoped_lock<std::mutex> lock(rngMutex_);
-  return dis_(rng_);
+auto Device::generateUniqueID() -> std::optional<uint64_t> {
+  const std::scoped_lock lock(sessionsMutex_);
+  if (lastJobId_ == std::numeric_limits<uint64_t>::max()) {
+    return std::nullopt;
+  }
+  return ++lastJobId_;
 }
 auto Device::increaseRunningJobs() -> void { ++runningJobs_; }
 auto Device::decreaseRunningJobs() -> void { --runningJobs_; }
@@ -370,7 +373,12 @@ auto MQT_DDSIM_QDMI_Device_Session_impl_d::createDeviceJob(
   if (status_ == Status::ALLOCATED) {
     return QDMI_ERROR_BADSTATE;
   }
-  auto uniqueJob = std::make_unique<MQT_DDSIM_QDMI_Device_Job_impl_d>(this);
+  const auto id = qdmi::dd::Device::get().generateUniqueID();
+  if (!id) {
+    return QDMI_ERROR_FATAL;
+  }
+  auto uniqueJob =
+      std::make_unique<MQT_DDSIM_QDMI_Device_Job_impl_d>(this, *id);
   const std::scoped_lock<std::mutex> lock(jobsMutex_);
   jobs_.push_back(uniqueJob.get());
   *job = uniqueJob.release();
@@ -478,8 +486,8 @@ auto MQT_DDSIM_QDMI_Device_Session_impl_d::queryOperationProperty(
   }
 }
 MQT_DDSIM_QDMI_Device_Job_impl_d::MQT_DDSIM_QDMI_Device_Job_impl_d(
-    MQT_DDSIM_QDMI_Device_Session_impl_d* session)
-    : session_(session), id_(qdmi::dd::Device::get().generateUniqueID()),
+    MQT_DDSIM_QDMI_Device_Session_impl_d* session, const uint64_t id)
+    : session_(session), id_(id),
       execution_(std::make_shared<qdmi::dd::Execution>()) {}
 MQT_DDSIM_QDMI_Device_Job_impl_d::~MQT_DDSIM_QDMI_Device_Job_impl_d() {
   std::ignore = wait(0);

@@ -22,11 +22,9 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
-#include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <random>
 #include <string>
 #include <vector>
 
@@ -40,17 +38,10 @@ class Device final : public Singleton<Device> {
 
   /// The list of device sessions.
   llvm::iplist<MQT_DDSIM_QDMI_Device_Session_impl_d> sessions_;
-  /// Mutex protecting access to sessions_.
-  mutable std::mutex sessionsMutex_;
-
-  /// RNG for generating unique IDs.
-  std::mt19937_64 rng_{std::random_device{}()};
-  /// Mutex protecting RNG usage.
-  mutable std::mutex rngMutex_;
-
-  /// Distribution for generating unique IDs.
-  std::uniform_int_distribution<> dis_ =
-      std::uniform_int_distribution<>(0, std::numeric_limits<int>::max());
+  /// Last job ID issued across all sessions.
+  uint64_t lastJobId_ = 0;
+  /// Mutex protecting sessions_ and lastJobId_.
+  std::mutex sessionsMutex_;
 
   /// The number of running jobs.
   std::atomic<size_t> runningJobs_{0};
@@ -75,8 +66,8 @@ public:
   auto queryProperty(QDMI_Device_Property prop, size_t size, void* value,
                      size_t* sizeRet) const -> QDMI_STATUS;
 
-  /// Generates a unique ID.
-  auto generateUniqueID() -> int;
+  /// Returns a fresh job ID until the device exhausts its ID space.
+  auto generateUniqueID() -> std::optional<uint64_t>;
 
   /// Bumps the number of running programs.
   auto increaseRunningJobs() -> void;
@@ -163,7 +154,7 @@ private:
   MQT_DDSIM_QDMI_Device_Session_impl_d* session_;
 
   /// The unique identifier of the job.
-  int id_ = 0;
+  uint64_t id_;
 
   QDMI_Program_Format format_ = QDMI_PROGRAM_FORMAT_MAX;
   size_t numShots_ = 1024;
@@ -175,8 +166,8 @@ private:
 
 public:
   /// Constructor for the MQT_DDSIM_QDMI_Device_Job_impl_d.
-  explicit MQT_DDSIM_QDMI_Device_Job_impl_d(
-      MQT_DDSIM_QDMI_Device_Session_impl_d* session);
+  MQT_DDSIM_QDMI_Device_Job_impl_d(
+      MQT_DDSIM_QDMI_Device_Session_impl_d* session, uint64_t id);
   ~MQT_DDSIM_QDMI_Device_Job_impl_d();
   /// Frees the device job.
   ///

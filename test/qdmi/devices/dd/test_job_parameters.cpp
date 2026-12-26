@@ -29,6 +29,27 @@ constexpr auto QASM3_FORMAT = QDMI_PROGRAM_FORMAT_QASM3;
 constexpr auto QIR_BINARY_FORMAT = QDMI_PROGRAM_FORMAT_QIRBASEMODULE;
 } // namespace
 
+TEST(JobParameters, JobIdsIncreaseAcrossSessions) {
+  const qdmi_test::SessionGuard first{};
+  const qdmi_test::SessionGuard second{};
+  uint64_t previous = 0;
+  for (size_t i = 0; i < 16; ++i) {
+    // Keep every job alive until its session is released.
+    MQT_DDSIM_QDMI_Device_Job job = nullptr;
+    ASSERT_EQ(MQT_DDSIM_QDMI_device_session_create_device_job(
+                  i % 2 == 0 ? first.session : second.session, &job),
+              QDMI_SUCCESS);
+    std::array<char, 32> id{};
+    ASSERT_EQ(
+        MQT_DDSIM_QDMI_device_job_query_property(
+            job, QDMI_DEVICE_JOB_PROPERTY_ID, id.size(), id.data(), nullptr),
+        QDMI_SUCCESS);
+    const auto current = std::stoull(id.data());
+    ASSERT_GT(current, previous);
+    previous = current;
+  }
+}
+
 TEST(JobParameters, SetAndQueryBasics) {
   const qdmi_test::SessionGuard s{};
   const qdmi_test::JobGuard j{s.session};
