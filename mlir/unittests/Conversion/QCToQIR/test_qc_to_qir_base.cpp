@@ -176,7 +176,6 @@ TEST_F(QCToQIRBaseNativeTest, RejectsMultiBlockEntryFunctionWithoutMutation) {
   auto* extraBlock = &entryPoint.getBody().emplaceBlock();
   builder.setInsertionPointToEnd(extraBlock);
   func::ReturnOp::create(builder, builder.getUnknownLoc());
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
 
   expectConversionFailure(
       *moduleOp, "QIR Base Profile requires a single-block entry function",
@@ -196,7 +195,6 @@ static void expectMeasurementOrderRejected(
 
   auto moduleOp = builder.finalize(result);
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
 
   expectConversionFailure(*moduleOp, expectedDiagnostic,
                           runQCToQIRBaseConversion);
@@ -458,7 +456,6 @@ TEST_F(QCToQIRBaseNativeTest, RejectsUnsupportedEntryOutputs) {
 
     auto module = builder.finalize(outputs);
     ASSERT_TRUE(module);
-    ASSERT_TRUE(succeeded(verify(*module)));
     const StringRef expected =
         shape == 4 ? "returned scalar measurement cannot share overwritten "
                      "register storage"

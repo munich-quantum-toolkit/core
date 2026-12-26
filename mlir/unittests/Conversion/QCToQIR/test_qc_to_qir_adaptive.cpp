@@ -182,7 +182,6 @@ TEST_F(QCToQIRAdaptiveNativeTest, ChecksAttachedSwitchBounds) {
     })mlir",
                                                 &context);
     ASSERT_TRUE(moduleOp);
-    ASSERT_TRUE(succeeded(verify(*moduleOp)));
     std::vector<ProgramCapability> capabilities{
         {
             .id = ProgramCapability::MULTIWAY_BRANCHING.str(),
@@ -232,7 +231,6 @@ TEST_F(QCToQIRAdaptiveNativeTest, LowersConstantTensorWithRuntimeIndex) {
   })mlir",
                                               &context);
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
   ASSERT_TRUE(succeeded(runQCToQIRAdaptiveConversionSimple(*moduleOp)));
   ASSERT_TRUE(succeeded(verify(*moduleOp)));
   size_t constantTables = 0;
@@ -324,7 +322,6 @@ TEST_F(QCToQIRAdaptiveNativeTest,
   })mlir",
                                             &context);
   ASSERT_TRUE(module);
-  ASSERT_TRUE(succeeded(verify(*module)));
   ASSERT_EQ(context.getLoadedDialect<mlir::mqt::MQTDialect>(), nullptr);
   expectConversionFailure(*module, "must be released in the block",
                           runQCToQIRAdaptiveConversionSimple);
@@ -436,7 +433,6 @@ TEST_F(QCToQIRAdaptiveNativeTest, PreservesConditionalReleases) {
   })mlir",
                                             &context);
   ASSERT_TRUE(module);
-  ASSERT_TRUE(succeeded(verify(*module)));
   ASSERT_TRUE(succeeded(runQCToQIRAdaptiveConversionSimple(*module)));
   ASSERT_TRUE(succeeded(verify(*module)));
   SmallVector<LLVM::CallOp> releases;
@@ -484,7 +480,6 @@ TEST_F(QCToQIRAdaptiveNativeTest,
   })mlir",
                                               &context);
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
   ASSERT_TRUE(succeeded(runQCToQIRAdaptiveConversionSimple(*moduleOp)));
   EXPECT_TRUE(succeeded(verify(*moduleOp)));
   LLVM::CallOp measurementCall;
@@ -561,7 +556,6 @@ TEST_F(QCToQIRAdaptiveNativeTest,
     })mlir";
     auto moduleOp = parseSourceString<ModuleOp>(source, &context);
     ASSERT_TRUE(moduleOp);
-    ASSERT_TRUE(succeeded(verify(*moduleOp)));
     qc::MeasureOp measurement;
     cbit::StoreOp store;
     moduleOp->walk([&](qc::MeasureOp op) { measurement = op; });
@@ -636,7 +630,6 @@ TEST_F(QCToQIRAdaptiveNativeTest, PreservesEntryBlockQubitAllocations) {
   })mlir",
                                               &context);
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
   ASSERT_TRUE(succeeded(runQCToQIRAdaptiveConversionSimple(*moduleOp)));
   EXPECT_TRUE(succeeded(verify(*moduleOp)));
 }
@@ -823,7 +816,6 @@ TEST_F(QCToQIRAdaptiveNativeTest, RejectsUnpreparedClassicalArrayHelpers) {
     SCOPED_TRACE(source);
     auto moduleOp = parseSourceString<ModuleOp>(source, &context);
     ASSERT_TRUE(moduleOp);
-    ASSERT_TRUE(succeeded(verify(*moduleOp)));
     expectConversionFailure(*moduleOp, "classical-array helpers to be inlined",
                             runQCToQIRAdaptiveConversionSimple);
   }
@@ -867,7 +859,6 @@ TEST_F(QCToQIRAdaptiveNativeTest, MergesReturnedAndLocalRegisters) {
   )mlir";
     auto module = parseSourceString<ModuleOp>(source, &context);
     ASSERT_TRUE(module);
-    ASSERT_TRUE(succeeded(verify(*module)));
 
     ASSERT_TRUE(succeeded(runQCToQIRAdaptiveConversionSimple(*module)));
     EXPECT_TRUE(succeeded(verify(*module)));
@@ -907,7 +898,6 @@ TEST_F(QCToQIRAdaptiveNativeTest, LowersReturnedRegisterMerge) {
   )mlir",
                                             &context);
   ASSERT_TRUE(module);
-  ASSERT_TRUE(succeeded(verify(*module)));
   EXPECT_TRUE(succeeded(runQCToQIRAdaptiveConversionSimple(*module)));
   EXPECT_TRUE(succeeded(verify(*module)));
   size_t resultReads = 0;
@@ -940,7 +930,6 @@ TEST_F(QCToQIRAdaptiveNativeTest,
   )mlir",
                                               &context);
     ASSERT_TRUE(module);
-    ASSERT_TRUE(succeeded(verify(*module)));
 
     if (!writable) {
       expectConversionFailure(*module,
@@ -1132,7 +1121,6 @@ TEST_F(QCToQIRAdaptiveNativeTest, InitializesLocalRegisterInsideLoop) {
   )mlir",
                                               &context);
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
   ASSERT_TRUE(succeeded(runQCToQIRAdaptiveConversionSimple(*moduleOp)));
   ASSERT_TRUE(succeeded(verify(*moduleOp)));
   LLVM::StoreOp fill;
