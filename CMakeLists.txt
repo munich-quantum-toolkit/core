@@ -69,8 +69,6 @@ endif()
 option(MQT_CORE_INSTALL "Generate installation instructions for MQT Core" ${PROJECT_IS_TOP_LEVEL})
 option(BUILD_MQT_CORE_QDMI_SC_DEVICE "Build the MQT Core superconducting QDMI device"
        ${PROJECT_IS_TOP_LEVEL})
-option(BUILD_MQT_CORE_DOCUMENTATION "Generate documentation artifacts as part of the CMake build"
-       OFF)
 if(BUILD_MQT_CORE_TESTS AND NOT BUILD_MQT_CORE_QDMI_SC_DEVICE)
   message(FATAL_ERROR "BUILD_MQT_CORE_TESTS requires BUILD_MQT_CORE_QDMI_SC_DEVICE")
 endif()
@@ -156,26 +154,6 @@ if(PROJECT_IS_TOP_LEVEL)
     COMMENT "Copying and cleaning up generated MLIR documentation"
     VERBATIM)
 endif()
-if(BUILD_MQT_CORE_DOCUMENTATION)
-  if(PROJECT_IS_TOP_LEVEL)
-    add_custom_target(mqt-core-docs DEPENDS mlir-doc)
-  else()
-    add_custom_target(
-      mqt-core-docs
-      COMMAND
-        ${CMAKE_COMMAND} -E copy_directory ${CMAKE_CURRENT_BINARY_DIR}/docs/
-        ${CMAKE_CURRENT_SOURCE_DIR}/docs/mlir/
-      COMMAND
-        ${CMAKE_COMMAND} -D DOCS_DIR:PATH=${CMAKE_CURRENT_SOURCE_DIR}/docs/mlir -P
-        ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CleanMLIRDocs.cmake
-      DEPENDS mlir-doc
-      COMMENT "Copying and cleaning up generated MLIR documentation"
-      VERBATIM)
-  endif()
-  if(BUILD_MQT_CORE_BINDINGS)
-    add_dependencies(${MQT_CORE_TARGET_NAME}-bindings mqt-core-docs)
-  endif()
-endif()
 
 if(BUILD_MQT_CORE_BINDINGS)
   add_custom_target(mqt-core-wheel DEPENDS mqt-core-bindings mqt-core)
@@ -191,6 +169,4 @@ if(PROJECT_IS_TOP_LEVEL)
       mqt-core-uninstall
       COMMAND ${CMAKE_COMMAND} -P ${CMAKE_CURRENT_BINARY_DIR}/cmake_uninstall.cmake)
   endif()
-else()
-  set(mqt-core_FOUND TRUE CACHE INTERNAL "True if mqt-core is found on the system")
 endif()

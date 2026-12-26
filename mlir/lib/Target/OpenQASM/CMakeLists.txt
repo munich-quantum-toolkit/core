@@ -22,11 +22,6 @@ add_mlir_library(
 
 mqt_mlir_target_use_project_options(MLIROpenQASMFrontend)
 
-file(GLOB_RECURSE OPENQASM_DETAIL_HEADERS_SOURCE
-     ${MQT_MLIR_SOURCE_INCLUDE_DIR}/mqt/Target/OpenQASM/Detail/*.h)
-
-target_sources(MLIROpenQASMFrontend PRIVATE ${OPENQASM_DETAIL_HEADERS_SOURCE})
-
 add_mlir_library(
   MLIRQCOpenQASMTranslation
   EXCLUDE_FROM_LIBMLIR

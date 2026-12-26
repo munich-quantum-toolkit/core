@@ -14,7 +14,6 @@ if(NOT TARGET MQT::ProjectWarnings)
   set_project_warnings(project_warnings)
 
   add_library(MQT::ProjectWarnings ALIAS project_warnings)
-  set_target_properties(project_warnings PROPERTIES EXPORT_NAME ProjectWarnings)
 endif()
 
 if(NOT TARGET MQT::ProjectOptions)
@@ -27,7 +26,6 @@ if(NOT TARGET MQT::ProjectOptions)
   enable_sanitizers(project_options)
 
   add_library(MQT::ProjectOptions ALIAS project_options)
-  set_target_properties(project_options PROPERTIES EXPORT_NAME ProjectOptions)
 endif()
 
 add_subdirectory(bench)

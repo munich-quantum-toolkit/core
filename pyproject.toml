@@ -327,9 +327,6 @@ cache-keys = [
   { env = "DEPLOY" },
 ]
 
-[tool.uv.sources]
-mqt-core = { workspace = true }
-
 
 [tool.cibuildwheel]
 build = "cp3*"
