@@ -15,6 +15,7 @@ __lazy_modules__ = {
     "numpy",
     "qiskit.primitives.backend_sampler_v2",
     "qiskit.primitives.containers",
+    "qiskit.result",
     "warnings",
 }
 
@@ -25,6 +26,7 @@ import numpy as np
 from qiskit.primitives import BaseSamplerV2, BitArray, DataBin, SamplerPubResult
 from qiskit.primitives.backend_sampler_v2 import Options
 from qiskit.primitives.containers import SamplerPub
+from qiskit.result import Result
 from typing_extensions import override
 
 from mqt.core.plugins.qiskit.job import batch_job
@@ -87,13 +89,15 @@ class QDMISampler(BaseSamplerV2):
     def _batch(self, pubs: Collection[SamplerPub], shots: int) -> list[SamplerPubResult]:
         # Keep a single submission for all parameter bindings with this shot count.
         circuits = [circuit for pub in pubs for circuit in pub.parameter_values.bind_all(pub.circuit).flat]
-        result = self.backend.run(
-            circuits,
-            memory=True,
-            shots=shots,
-            seed_simulator=self.options.seed_simulator,
-            **(self.options.run_options or {}),
-        ).result()
+        result = Result()
+        if circuits:
+            result = self.backend.run(
+                circuits,
+                memory=True,
+                shots=shots,
+                seed_simulator=self.options.seed_simulator,
+                **(self.options.run_options or {}),
+            ).result()
         results = []
         start = 0
         for pub in pubs:

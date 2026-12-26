@@ -122,6 +122,17 @@ def test_sampler_register_views_and_broadcasts(sampler: BaseSamplerV2) -> None:
     assert wide.get_bitstrings(1) == ["1000000011"]
 
 
+def test_sampler_empty_sweep(sampler: BaseSamplerV2) -> None:
+    """Return an empty result for a sweep without bindings."""
+    theta = Parameter("theta")
+    qc = QuantumCircuit(1)
+    qc.ry(theta, 0)
+    qc.measure_all()
+    result = sampler.run([(qc, {theta: np.empty((0, 1))})], shots=4).result()
+    assert result[0].data["meas"].shape == (0,)
+    assert result[0].data["meas"].num_shots == 4
+
+
 def test_sampler_groups_shots_without_private_hooks(
     ddsim_backend: QDMIBackend, monkeypatch: pytest.MonkeyPatch
 ) -> None:
