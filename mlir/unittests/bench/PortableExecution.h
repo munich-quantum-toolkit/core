@@ -26,6 +26,7 @@
 #include "llvm/Support/Error.h"
 #include "llvm/Support/LogicalResult.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <string>
 #include <utility>
@@ -44,10 +45,19 @@ inline void expectReference(const Shor& benchmark, const Counts& counts) {
   ASSERT_TRUE(result.factors);
   EXPECT_EQ(result.factors->first * result.factors->second,
             benchmark.options().number);
+  // Base 2 has order 4 modulo 15: four equally likely phases, with no tails.
+  double distance = 1.;
+  size_t shots = 0;
+  for (const auto& [outcome, count] : counts) {
+    shots += count;
+  }
   for (const auto& [outcome, count] : counts) {
     EXPECT_TRUE(outcome == "00000000" || outcome == "01000000" ||
                 outcome == "10000000" || outcome == "11000000");
+    distance -=
+        std::min(0.25, static_cast<double>(count) / static_cast<double>(shots));
   }
+  EXPECT_LT(distance, 0.4);
 }
 
 template <class Benchmark>

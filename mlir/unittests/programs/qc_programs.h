@@ -644,10 +644,6 @@ SmallVector<Value> ifTwoQubits(QCProgramBuilder& b);
 
 SmallVector<Value> ifWithMeasurement(QCProgramBuilder& b);
 
-/// Creates a circuit with an if operation conditioned on a bit loaded from a
-/// classical bit register.
-SmallVector<Value> ifWithCreg(QCProgramBuilder& b);
-
 /// Creates a circuit with an if operation with a nested for operation with
 /// a register.
 Value nestedIfOpForLoop(QCProgramBuilder& b);
