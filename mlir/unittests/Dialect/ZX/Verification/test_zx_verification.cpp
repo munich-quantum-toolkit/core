@@ -15,7 +15,6 @@
 #include "mqt/Dialect/QCO/Utils/VerificationTypes.h"
 #include "mqt/Dialect/ZX/IR/ZXDialect.h"
 #include "mqt/Dialect/ZX/IR/ZXOps.h"
-#include "mqt/Dialect/ZX/Transforms/Simplify.h"
 #include "mqt/Dialect/ZX/Verification/Verification.h"
 
 #include "QCOProgramBuilder.h"
@@ -34,7 +33,6 @@
 #include "mlir/IR/TypeRange.h"
 #include "mlir/IR/Value.h"
 #include "mlir/IR/ValueRange.h"
-#include "mlir/IR/Verifier.h"
 #include "mlir/Parser/Parser.h"
 #include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
@@ -77,43 +75,41 @@ TEST(ZXVerification, ContractsOutputsAndConjugatesTheLeftScalar) {
                                          &context);
   ASSERT_TRUE(rhs);
   auto right = *rhs->getOps<zx::DiagramOp>().begin();
-  OwningOpRef<zx::DiagramOp> miter;
-  {
-    MLIRContext other;
-    other.loadDialect<zx::ZXDialect>();
-    auto lhs = parseSourceString<ModuleOp>(R"mlir(
-      zx.diagram params ["y", "x"] sqrt2_pow -1 phase(pi/8 + x/2 - y) half_rad 1.0 {
-        zx.edge %b - H - %a
-        %b = zx.output 1
-        %a = zx.output 0
-      }
-    )mlir",
-                                           &other);
-    ASSERT_TRUE(lhs);
-    auto left = *lhs->getOps<zx::DiagramOp>().begin();
-    miter = zx::buildMiter(left, right);
-    ASSERT_TRUE(miter);
-    EXPECT_TRUE(succeeded(verify(left)));
-  }
-  EXPECT_TRUE(succeeded(verify(right)));
-  EXPECT_EQ(right.getSqrt2Power(), -1);
-  ASSERT_TRUE(succeeded(verify(*miter)));
-  ASSERT_TRUE(succeeded(zx::simplifyZX(*miter, 10)));
+  MLIRContext other;
+  other.loadDialect<zx::ZXDialect>();
+  auto lhs = parseSourceString<ModuleOp>(R"mlir(
+    zx.diagram params ["y", "x"] sqrt2_pow -1 phase(pi/8 + x/2 - y) half_rad 1.0 {
+      zx.edge %b - H - %a
+      %b = zx.output 1
+      %a = zx.output 0
+    }
+  )mlir",
+                                         &other);
+  ASSERT_TRUE(lhs);
+  auto left = *lhs->getOps<zx::DiagramOp>().begin();
+  int64_t budget = 10;
+  const auto verifyStates = [&] {
+    return zx::detail::verifyOverlap(left, right, /*width=*/2,
+                                     /*hasAncillas=*/false, budget);
+  };
+
+  // A wrapped scalar would look too small and refute equivalence.
+  left.setSqrt2Power(1);
+  right.setSqrt2Power(std::numeric_limits<int64_t>::max());
+  EXPECT_EQ(verifyStates(), Inconclusive);
+
+  left.setSqrt2Power(-1);
+  right.setSqrt2Power(-1);
+  EXPECT_EQ(verifyStates(), EquivalentUpToGlobalPhase);
   // The two normalized H edges close to tr(H H) = 2.
-  EXPECT_TRUE(miter->getBody().getOps().empty());
-  EXPECT_EQ(miter->getSqrt2Power(), 0);
-  EXPECT_EQ(miter->getScalarPiEighths(), -1);
-  auto terms = miter->getScalarCoefficients();
+  EXPECT_TRUE(right.getBody().getOps().empty());
+  EXPECT_EQ(right.getSqrt2Power(), 0);
+  EXPECT_EQ(right.getScalarPiEighths(), -1);
+  auto terms = right.getScalarCoefficients();
   EXPECT_EQ(terms.size(), 1U);
   EXPECT_EQ(terms.get("y"), Builder(&context).getI64IntegerAttr(2));
-  EXPECT_EQ(miter->getScalarRadianOffsetAttr(),
+  EXPECT_EQ(right.getScalarRadianOffsetAttr(),
             Builder(&context).getF64FloatAttr(-0.75));
-
-  // A scalar product outside the representable range must not wrap.
-  right.setSqrt2Power(std::numeric_limits<int64_t>::max());
-  ScopedDiagnosticHandler silence(&context, [](Diagnostic&) {});
-  EXPECT_FALSE(zx::buildMiter(right, right));
-  EXPECT_FALSE(zx::buildMiter(*miter, right));
 }
 
 TEST(ZXVerification, ComparesAllBindingsByIdAndPreservesGlobalPhase) {
