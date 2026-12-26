@@ -30,6 +30,7 @@ def main() -> None:
         for language, filename in (("cpp", "main.cpp"), ("cmake", "CMakeLists.txt")):
             code = source.split(f"```{language}\n", 1)[1].split("\n```", 1)[0]
             if language == "cmake":
+                code = "set(CMAKE_DISABLE_FIND_PACKAGE_LLVM TRUE)\n" + code
                 code += "\nadd_test(NAME compiler COMMAND MQT::mqt-core --version)\n"
                 code += "add_test(NAME benchmark COMMAND MQT::mqt-core bench list)\n"
                 code += "set_tests_properties(qdmi-runtime compiler benchmark PROPERTIES TIMEOUT 60)\n"
@@ -43,7 +44,6 @@ def main() -> None:
                 str(root / "build"),
                 f"-DCMAKE_PREFIX_PATH={prefix}",
                 "-DCMAKE_BUILD_TYPE=Release",
-                "-DCMAKE_DISABLE_FIND_PACKAGE_LLVM=TRUE",
             ],
             check=True,
         )
