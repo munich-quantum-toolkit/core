@@ -42,10 +42,12 @@ using namespace mlir;
 #include "bench/BenchmarkFamilies.inc"
 
 class Hopping;
-class MaxCut;
 
 void hopping(qc::QCProgramBuilder& builder, const Hopping& benchmark,
              ArrayRef<Value> wires, bool reference);
+
+class MaxCut;
+
 void maxCut(qc::QCProgramBuilder& builder, const MaxCut& benchmark,
             ArrayRef<Value> wires, bool reference);
 

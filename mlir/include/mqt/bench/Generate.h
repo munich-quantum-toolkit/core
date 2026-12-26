@@ -38,21 +38,24 @@ struct GeneratedBenchmark {
 // NOLINTEND(bugprone-macro-parentheses)
 #include "bench/BenchmarkFamilies.inc"
 
-/// Return a fresh copy of the input circuit without the reference route.
-[[nodiscard]] mlir::QCProgram generate(const RoutingBenchmark& benchmark);
-
 class Hopping;
-class MaxCut;
 
 /// Generate an unplaced hopping evolution.
 [[nodiscard]] mlir::QCProgram generate(const Hopping& benchmark);
-/// Generate an unplaced MaxCut layer.
-[[nodiscard]] mlir::QCProgram generate(const MaxCut& benchmark);
 
 /// Generate a hopping circuit attaining the CX minimum with initialLayout().
 [[nodiscard]] mlir::QCProgram generateReference(const Hopping& benchmark);
+
+class MaxCut;
+
+/// Generate an unplaced MaxCut layer.
+[[nodiscard]] mlir::QCProgram generate(const MaxCut& benchmark);
+
 /// Generate a MaxCut circuit attaining the CX minimum with initialLayout().
 [[nodiscard]] mlir::QCProgram generateReference(const MaxCut& benchmark);
+
+/// Generate an unplaced copy of the routing circuit.
+[[nodiscard]] mlir::QCProgram generate(const RoutingBenchmark& benchmark);
 
 /// Parse a benchmark instance specification and generate the benchmark.
 [[nodiscard]] llvm::FailureOr<GeneratedBenchmark>
