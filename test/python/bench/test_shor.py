@@ -58,19 +58,7 @@ def test_factor_callback() -> None:
     assert exhausted.status == shor.FactorStatus.ATTEMPTS_EXHAUSTED
     assert exhausted.factors is None
     assert exhausted.attempts == 1
-
-
-@pytest.mark.parametrize(("number", "factors"), [(31, None), (27, (3, 9))])
-def test_factor_prechecks(number: int, factors: tuple[int, int] | None) -> None:
-    """Classical prechecks require no execution."""
-
-    def unexpected(_: shor.Shor) -> dict[str, int]:
-        pytest.fail("classical precheck called the executor")
-
-    result = shor.factor(number, unexpected)
-    assert result.factors == factors
-    assert result.status == (shor.FactorStatus.PRIME if factors is None else shor.FactorStatus.SUCCESS)
-    assert result.attempts == 0
+    assert shor.factor(31, run).status == shor.FactorStatus.PRIME
 
 
 def test_shor_errors() -> None:

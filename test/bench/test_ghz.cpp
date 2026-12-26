@@ -132,7 +132,6 @@ TEST(GHZ, RoundTripsJSON) {
     const auto restored = test::fromManifest<GHZ>(manifest);
     EXPECT_EQ(restored.options().topology, topology);
     EXPECT_EQ(toManifestJSON(restored), manifest);
-    test::expectManifestBenchmark(manifest, "ghz");
   }
 }
 
@@ -163,12 +162,6 @@ TEST(GHZ, RejectsInvalidJSONParameters) {
             R"({"schema_version":1,"benchmark":"ghz","parameters":{"qubits":2,"extra":true}})");
       },
       "extra");
-  expectInvalidJSON(
-      [] {
-        return parseInstanceSpecificationJSON(
-            R"({"schema_version":1,"benchmark":"ghz","parameters":{"qubits":2.5}})");
-      },
-      "expected uint64_t");
   expectInvalidJSON(
       [] {
         return parseInstanceSpecificationJSON(

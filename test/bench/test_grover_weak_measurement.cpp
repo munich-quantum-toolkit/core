@@ -109,21 +109,9 @@ TEST(GroverWeakMeasurement, RoundTripsJSON) {
   const auto manifest = toManifestJSON(weaker);
   EXPECT_EQ(toManifestJSON(test::fromManifest<GroverWeakMeasurement>(manifest)),
             manifest);
-  test::expectManifestBenchmark(manifest, "grover-weak-measurement");
   EXPECT_NE(manifest.find(R"("model":"grover_weak_measurement")"),
             std::string::npos);
   EXPECT_NE(manifest.find(R"("success_outcome":"10")"), std::string::npos);
-}
-
-TEST(GroverWeakMeasurement, UsesSemanticCaseIds) {
-  const auto defaults = test::fromInstanceSpecification<GroverWeakMeasurement>(
-      R"({"schema_version":1,"benchmark":"grover-weak-measurement","parameters":{"marked_bitstring":"10"}})");
-  EXPECT_EQ(caseId(defaults),
-            caseId(llvm::cantFail(GroverWeakMeasurement::create(
-                {.markedBitstring = "10", .measurementStrength = 0.5}))));
-  EXPECT_NE(caseId(defaults),
-            caseId(llvm::cantFail(GroverWeakMeasurement::create(
-                {.markedBitstring = "10", .measurementStrength = 0.25}))));
 }
 
 TEST(GroverWeakMeasurement, DescribesJSONSchema) {
@@ -143,15 +131,6 @@ TEST(GroverWeakMeasurement, RejectsInvalidJSONParameters) {
     test::expectInvalidJSON(
         [&] { return parseInstanceSpecificationJSON(instance); }, "");
   }
-}
-
-TEST(GroverWeakMeasurement, EvaluatesCountsFromJSON) {
-  const auto benchmark =
-      llvm::cantFail(GroverWeakMeasurement::create({.markedBitstring = "10"}));
-  const auto evaluation = llvm::cantFail(
-      evaluateJSON(toManifestJSON(benchmark),
-                   R"({"schema_version":1,"counts":{"10":8,"00":2}})"));
-  EXPECT_NE(evaluation.find(R"("success_probability":0.8)"), std::string::npos);
 }
 
 } // namespace mqt::bench

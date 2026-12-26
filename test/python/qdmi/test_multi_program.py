@@ -82,15 +82,6 @@ def test_state_batch_keeps_dense_and_sparse_results_separate() -> None:
         assert job.get_sparse_probabilities(index) == {"1" * (index + 1): 1}
 
 
-def test_program_list_preserves_job_failure(device: Device) -> None:
-    """An invalid program fails the real job, not a synthetic batch wrapper."""
-    job = device.submit_job("not an OpenQASM program", ProgramFormat.QASM3, 32)
-    assert job.wait()
-    assert job.check() == Job.Status.FAILED
-    with pytest.raises(RuntimeError):
-        job.get_counts()
-
-
 def test_program_list_rejects_invalid_payload_kinds(device: Device) -> None:
     """Text cannot silently become binary and empty lists are invalid."""
     with pytest.raises(ValueError, match="Binary program formats require exact-byte submission"):

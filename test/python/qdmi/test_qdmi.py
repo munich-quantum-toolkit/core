@@ -166,13 +166,6 @@ def test_advertised_quil_format() -> None:
     assert ProgramFormat(10) == ProgramFormat.QUIL
 
 
-def test_is_binary_program_format() -> None:
-    """Classify the program formats that require exact-byte submission."""
-    binary = {ProgramFormat.QIR_BASE_MODULE, ProgramFormat.QIR_ADAPTIVE_MODULE, ProgramFormat.QPY}
-    for fmt in ProgramFormat:
-        assert is_binary_program_format(fmt) == (fmt in binary), fmt.name
-
-
 @pytest.mark.parametrize("program", [b"OPENQASM 3.0;", b"OPENQASM 3.0;\0garbage\0", "OPENQASM 3.0;\0garbage"])
 def test_device_rejects_invalid_text_payloads(ddsim_device: Device, program: str | bytes) -> None:
     """Reject payloads that do not satisfy QDMI's text contract."""
@@ -217,6 +210,7 @@ c = measure q;
     program = compile_program(qasm3_program, output=OutputFormat.QIR_BASE)
     program_bytes = program.to_bitcode()
     assert ProgramFormat.QIR_BASE_MODULE in ddsim_device.supported_program_formats()
+    assert is_binary_program_format(ProgramFormat.QIR_BASE_MODULE)
 
     job = ddsim_device.submit_job(
         program_bytes,

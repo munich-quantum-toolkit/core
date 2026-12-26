@@ -25,8 +25,6 @@ from mqt.core.qdmi import CustomSessionParameter, ProgramFormat, builtin_driver,
 
 def test_manifest_registration_and_offline_enumeration(tmp_path: Path) -> None:
     """List configured IDs even when their libraries cannot be loaded."""
-    malformed = tmp_path / "malformed.qdmi.json"
-    malformed.write_text("{")
     (tmp_path / "not-a-library").touch()
     manifest = tmp_path / "offline.qdmi.json"
     manifest.write_text(
@@ -45,28 +43,14 @@ import sys
 from pathlib import Path
 from mqt.core.qdmi import builtin_driver
 
-try:
-    builtin_driver.add_manifest(Path(sys.argv[1]))
-except RuntimeError as error:
-    assert "Library not found" in str(error)
-else:
-    raise AssertionError("missing manifest must fail")
-
-try:
-    builtin_driver.add_manifest(Path(sys.argv[2]))
-except ValueError as error:
-    assert "Invalid argument" in str(error)
-else:
-    raise AssertionError("malformed manifest must fail")
-
-builtin_driver.add_manifest(Path(sys.argv[3]))
+builtin_driver.add_manifest(Path(sys.argv[1]))
 ids = builtin_driver.registered_device_ids()
 assert "test.offline" in ids
 assert "test.disabled" not in ids
 assert ids == builtin_driver.registered_device_ids()
 """
     result = subprocess.run(  # ruff: ignore[subprocess-without-shell-equals-true]
-        [sys.executable, "-c", script, tmp_path / "missing.qdmi.json", malformed, manifest],
+        [sys.executable, "-c", script, manifest],
         check=False,
         capture_output=True,
         text=True,

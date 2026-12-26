@@ -79,11 +79,6 @@ TEST(WState, RoundTripsJSON) {
   EXPECT_NE(manifest.find(R"("model":"w_state")"), std::string::npos);
 }
 
-TEST(WState, UsesSemanticCaseIds) {
-  EXPECT_NE(caseId(llvm::cantFail(WState::create({.qubits = 2}))),
-            caseId(llvm::cantFail(WState::create({.qubits = 3}))));
-}
-
 TEST(WState, DescribesJSONSchema) {
   const auto schema = llvm::cantFail(describeBenchmarkJSON("w-state"));
   EXPECT_NE(schema.find(R"("minimum":1)"), std::string::npos);

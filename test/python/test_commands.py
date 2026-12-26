@@ -77,25 +77,6 @@ qpy.dump = fail
     assert output.read_bytes() == b"existing"
 
 
-@pytest.mark.parametrize("input_format", ["openqasm", "qc", "jeff"])
-def test_input_formats(tmp_path: Path, input_format: str) -> None:
-    """Load each frontend from a file, including an explicit extension override."""
-    source = tmp_path / {"openqasm": "circuit.txt", "qc": "qc.mlir", "jeff": "circuit.jeff"}[input_format]
-    qasm = "OPENQASM 3; qubit q; x q;"
-    if input_format == "jeff":
-        compile_program(qasm, output=OutputFormat.JEFF).write(source)
-    elif input_format == "openqasm":
-        source.write_text(qasm)
-    else:
-        source.write_text(QCProgram.from_openqasm_str(qasm).ir)
-    arguments = ["compile", str(source), "--emit=qc"]
-    if input_format == "openqasm":
-        arguments.append("--input-format=openqasm")
-    result = run_command(arguments)
-    assert result.returncode == 0
-    assert QCProgram.from_mlir_str(result.stdout.decode()).inspect().gate_counts == {"x": 1}
-
-
 def test_decomposition_threshold(tmp_path: Path) -> None:
     """Keep multi-controlled gates below the requested decomposition width."""
     source = tmp_path / "input.qasm"

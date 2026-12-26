@@ -50,13 +50,6 @@ void expectInvalidJSON(const Operation& operation,
   EXPECT_NE(error.find(diagnostic), std::string::npos) << error;
 }
 
-inline void expectManifestBenchmark(llvm::StringRef manifest,
-                                    llvm::StringRef id) {
-  const auto json = llvm::cantFail(llvm::json::parse(manifest));
-  ASSERT_NE(json.getAsObject(), nullptr);
-  EXPECT_EQ(json.getAsObject()->getString("benchmark"), id);
-}
-
 inline void expectSchemaAndReference(std::string_view specification,
                                      llvm::StringRef key,
                                      llvm::StringRef model) {

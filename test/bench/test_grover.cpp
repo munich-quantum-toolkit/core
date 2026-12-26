@@ -90,7 +90,6 @@ TEST(Grover, RoundTripsJSON) {
       Grover::create({.markedBitstring = "001", .iterations = 2}));
   const auto manifest = toManifestJSON(configured);
   EXPECT_EQ(toManifestJSON(test::fromManifest<Grover>(manifest)), manifest);
-  test::expectManifestBenchmark(manifest, "grover");
   EXPECT_NE(manifest.find("\"success_outcome\":\"001\""), std::string::npos);
 }
 

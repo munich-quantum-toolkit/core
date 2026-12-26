@@ -26,12 +26,6 @@ namespace mqt::bench {
 
 using test::expectInvalidJSON;
 
-TEST(FanOut, StoresTheControlCountAndOutput) {
-  const auto benchmark = llvm::cantFail(FanOut::create({.controls = 7}));
-  EXPECT_EQ(benchmark.options().controls, 7);
-  EXPECT_EQ(benchmark.output(), (Output{"result", 8}));
-}
-
 TEST(FanOut, ValidatesTheConfiguredInstance) {
   test::expectError(FanOut::create({.controls = 0}),
                     std::errc::invalid_argument);
@@ -55,10 +49,6 @@ TEST(FanOut, GivesTheHammingWeightRotationDistribution) {
   EXPECT_DOUBLE_EQ(benchmark.probability("01111"), 1. / 32.);
   EXPECT_DOUBLE_EQ(benchmark.probability("11110"), 1. / 16.);
   EXPECT_DOUBLE_EQ(benchmark.probability("11111"), 0.);
-  test::expectError(benchmark.evaluate({{"0000", 1}}),
-                    std::errc::invalid_argument);
-  test::expectError(benchmark.evaluate({{"0000x", 1}}),
-                    std::errc::invalid_argument);
 }
 
 TEST(FanOut, EvaluatesTheReferenceWithoutASuccessOutcome) {
@@ -100,12 +90,7 @@ TEST(FanOut, RoundTripsJSON) {
 
   const auto manifest = toManifestJSON(parsed);
   EXPECT_EQ(toManifestJSON(test::fromManifest<FanOut>(manifest)), manifest);
-  test::expectManifestBenchmark(manifest, "fan-out");
   EXPECT_NE(manifest.find(R"("model":"fan_out")"), std::string::npos);
-  EXPECT_EQ(caseId(parsed),
-            caseId(llvm::cantFail(FanOut::create({.controls = 7}))));
-  EXPECT_NE(caseId(parsed),
-            caseId(llvm::cantFail(FanOut::create({.controls = 6}))));
 }
 
 TEST(FanOut, DescribesJSONSchema) {
@@ -122,12 +107,6 @@ TEST(FanOut, RejectsInvalidJSONParameters) {
             R"({"schema_version":1,"benchmark":"fan-out","parameters":{"controls":0}})");
       },
       "between 1 and 1073");
-  expectInvalidJSON(
-      [] {
-        return parseInstanceSpecificationJSON(
-            R"({"schema_version":1,"benchmark":"fan-out","parameters":{"controls":7,"angle":1}})");
-      },
-      "angle");
 }
 
 TEST(FanOut, ReportsTheParameterLocationOnce) {

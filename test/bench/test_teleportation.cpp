@@ -70,7 +70,6 @@ TEST(Teleportation, RoundTripsJSON) {
   const auto manifest = toManifestJSON(benchmark);
   EXPECT_EQ(toManifestJSON(test::fromManifest<Teleportation>(manifest)),
             manifest);
-  test::expectManifestBenchmark(manifest, "teleportation");
   EXPECT_NE(manifest.find("\"model\":\"teleportation\""), std::string::npos);
   EXPECT_NE(manifest.find("\"parameters\":{}"), std::string::npos);
 }

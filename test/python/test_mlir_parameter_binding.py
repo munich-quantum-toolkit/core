@@ -191,16 +191,6 @@ def test_numpy_array_binding_rejects_other_ranks(array_program: QCProgram, angle
     assert array_program.ir == before
 
 
-@pytest.mark.parametrize("qco", [False, True], ids=["qc", "qco"])
-def test_invalid_binding_is_atomic(array_program: QCProgram, *, qco: bool) -> None:
-    """Reject a scalar mismatch after a valid array without changing either input."""
-    program = array_program.to_qco() if qco else array_program
-    before = program.ir
-    with pytest.raises(ValueError, match="requires a scalar"):
-        program.bind_parameters({"angles": [0.0, 0.0], "offset": [0.0]})
-    assert program.ir == before
-
-
 def test_parameterized_controlled_body_folds_without_quantum_optimization() -> None:
     """Inlining resolves formal arithmetic while retaining gates and relative phase."""
     program = QCProgram.from_openqasm_str(

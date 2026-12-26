@@ -324,6 +324,7 @@ TEST(OpenQASMExecutionTest, ExecutesInclusiveRangeBoundaries) {
           {"[hi-1:hi]", "", 2},
           {"[lo:hi:hi]", "", 3},
           {"[hi-1+delta:hi]", "continue;", 2},
+          {"[1:hi:1]", "continue;", 1},
           {"[lo+1+delta:-1:lo]", "", 2},
           {"[uint(-2)+uint(delta):uint(-1)]", "", 2},
           {"[int(-1)+delta:-1:uint(-3)]", "if (count == 2) { break; }", 2},

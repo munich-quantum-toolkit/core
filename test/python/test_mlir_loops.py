@@ -198,21 +198,6 @@ result = bit[8](value);
     check_paths(program, expected)
 
 
-def test_for_continue_does_not_wrap_induction() -> None:
-    """A singleton range stops before its positive step can overflow."""
-    program = QCProgram.from_openqasm_str("""
-OPENQASM 3.1;
-output bit[8] result;
-uint[8] iterations = 0;
-for int i in [1:9223372036854775807:1] {
-  iterations += 1;
-  continue;
-}
-result = bit[8](iterations);
-""")
-    assert observe(program) == 1
-
-
 def test_nested_classical_jump_bounds() -> None:
     """Qiskit must be able to evaluate the inner bound from an outer integer."""
     program = QCProgram.from_openqasm_str("""
@@ -456,14 +441,6 @@ result = bit[8](value);
     ):
         program = QCProgram.from_openqasm_str(f"OPENQASM 3.1; output bit[8] result; for int i in [0:0] {{ {body} }}")
         check_paths(program, 17)
-    with pytest.raises((ValueError, RuntimeError)):
-        QCProgram.from_openqasm_str("""
-OPENQASM 3.1;
-output bit result;
-bool value;
-while (false) { value = true; }
-result = value;
-""")
 
 
 def test_loop_export_diagnostics_include_context() -> None:

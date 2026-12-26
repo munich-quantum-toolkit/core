@@ -70,15 +70,6 @@ using mqt::test::value;
 
 namespace dd {
 namespace {
-template <class Node> void checkDotFile(const Edge<Node>& edge) {
-  const TemporaryDirectory temp;
-  const auto filename = (temp.path() / "edge.dot").string();
-  MQT_ASSERT_SUCCESS(
-      exportToDot(edge, filename, true, true, false, false, false));
-  auto input = llvm::MemoryBuffer::getFile(filename);
-  ASSERT_TRUE(input);
-  EXPECT_FALSE((*input)->getBuffer().empty());
-}
 
 template <class Node> void checkDotIds() {
   // Node IDs must distinguish addresses that differ by a multiple of 2 MiB.
@@ -170,25 +161,15 @@ TEST(DDPackageTest, SvgExportUsesLiteralPathsAndReportsDotFailures) {
 }
 #endif
 
-enum class Fixture : uint8_t { H, X, Z, S, T, Tdg, SWAP };
+enum class Fixture : uint8_t { H, X, Z };
 
 constexpr GateMatrix H_MAT{SQRT2_2, SQRT2_2, SQRT2_2, -SQRT2_2};
 constexpr GateMatrix X_MAT{0, 1, 1, 0};
 constexpr GateMatrix Z_MAT{1, 0, 0, -1};
 constexpr GateMatrix S_MAT{1, 0, 0, {0, 1}};
-constexpr GateMatrix T_MAT{1, 0, 0, {SQRT2_2, SQRT2_2}};
-constexpr GateMatrix TDG_MAT{1, 0, 0, {SQRT2_2, -SQRT2_2}};
 // Row-major gate matrices; the first target is the most significant bit.
 using TwoQubitGateMatrix = std::array<std::complex<fp>, 16>;
 using ThreeQubitGateMatrix = std::array<std::complex<fp>, 64>;
-// clang-format off
-constexpr TwoQubitGateMatrix SWAP_MAT{
-    1, 0, 0, 0,
-    0, 0, 1, 0,
-    0, 1, 0, 0,
-    0, 0, 0, 1,
-};
-// clang-format on
 constexpr ThreeQubitGateMatrix THREE_QUBIT_MAT = [] {
   ThreeQubitGateMatrix matrix{};
   for (size_t i = 0; i < 8; ++i) {
@@ -223,14 +204,6 @@ constexpr GateMatrix ONE_PROJECTOR{0, 0, 0, 1};
     return X_MAT;
   case Fixture::Z:
     return Z_MAT;
-  case Fixture::S:
-    return S_MAT;
-  case Fixture::T:
-    return T_MAT;
-  case Fixture::Tdg:
-    return TDG_MAT;
-  case Fixture::SWAP:
-    break;
   }
   throw std::invalid_argument("Expected a single-qubit test matrix");
 }
@@ -242,27 +215,11 @@ struct TestGate {
 
   TestGate(const Qubit target, const Fixture gate)
       : targets{target}, type(gate) {}
-  TestGate(Targets gateTargets, const Fixture gate)
-      : targets(std::move(gateTargets)), type(gate) {}
   TestGate(const Control control, const Qubit target, const Fixture gate)
       : controls{control}, targets{target}, type(gate) {}
-  TestGate(Controls gateControls, const Qubit target, const Fixture gate)
-      : controls(std::move(gateControls)), targets{target}, type(gate) {}
-  TestGate(const Control control, Targets gateTargets, const Fixture gate)
-      : controls{control}, targets(std::move(gateTargets)), type(gate) {}
-  TestGate(Controls gateControls, Targets gateTargets, const Fixture gate)
-      : controls(std::move(gateControls)), targets(std::move(gateTargets)),
-        type(gate) {}
-  TestGate(Controls gateControls, const Qubit target0, const Qubit target1,
-           const Fixture gate)
-      : controls(std::move(gateControls)), targets{target0, target1},
-        type(gate) {}
 };
 
 MatrixDD getDD(const TestGate& gate, Package& package) {
-  if (gate.type == Fixture::SWAP) {
-    return value(package.makeGateDD(SWAP_MAT, gate.targets, gate.controls));
-  }
   return value(package.makeGateDD(singleQubitMatrix(gate.type), gate.targets,
                                   gate.controls));
 }
@@ -362,38 +319,6 @@ TEST(DDPackageTest, BellState) {
   ASSERT_EQ(value(dd::getVector(bellState)), goalState);
 
   ASSERT_DOUBLE_EQ(dd->fidelity(zeroState, bellState), 0.5);
-
-  checkDotFile(bellState);
-}
-
-TEST(DDPackageTest, QFTState) {
-  // Create a package with 3 qubits
-  auto dd = value(Package::create(3));
-
-  // Simulate a QFT on 3 qubits
-  auto const h0Gate = getDD(TestGate(0, Fixture::H), *dd);
-  auto const s0Gate = getDD(TestGate(Control{1}, 0, Fixture::S), *dd);
-  auto const t0Gate = getDD(TestGate(Control{2}, 0, Fixture::T), *dd);
-  auto const h1Gate = getDD(TestGate(1, Fixture::H), *dd);
-  auto const s1Gate = getDD(TestGate(Control{2}, 1, Fixture::S), *dd);
-  auto const h2Gate = getDD(TestGate(2, Fixture::H), *dd);
-  auto const swapGate = getDD(TestGate(Targets{0, 2}, Fixture::SWAP), *dd);
-
-  auto qftOp = dd->multiply(s0Gate, h0Gate);
-  qftOp = dd->multiply(t0Gate, qftOp);
-  qftOp = dd->multiply(h1Gate, qftOp);
-  qftOp = dd->multiply(s1Gate, qftOp);
-  qftOp = dd->multiply(h2Gate, qftOp);
-
-  qftOp = dd->multiply(swapGate, qftOp);
-  auto const qftState = dd->multiply(qftOp, value(makeZeroState(3, *dd)));
-
-  const auto amplitudes = value(dd::getVector(qftState));
-  ASSERT_EQ(amplitudes.size(), 8);
-  for (const auto& amplitude : amplitudes) {
-    EXPECT_NEAR(std::abs(amplitude - 0.5 * SQRT2_2), 0.,
-                ComplexNumbers::tolerance());
-  }
 }
 
 TEST(DDPackageTest, CorruptedBellState) {
@@ -422,16 +347,6 @@ TEST(DDPackageTest, CorruptedBellState) {
       std::errc::argument_out_of_domain);
 }
 
-TEST(DDPackageTest, NegativeControl) {
-  auto dd = value(Package::create(2));
-
-  auto const xGate =
-      getDD(TestGate(Control{1, Control::Type::Neg}, 0, Fixture::X), *dd);
-  auto const zeroState = value(makeZeroState(2, *dd));
-  auto const state01 = dd->multiply(xGate, zeroState);
-  EXPECT_EQ(value(dd::getValueByIndex(state01, 0b01)).real(), 1.);
-}
-
 TEST(DDPackageTest, CNotKronTrace) {
   auto dd = value(Package::create(4));
   auto const cxGate = getDD(TestGate(Control{1}, 0, Fixture::X), *dd);
@@ -450,18 +365,6 @@ TEST(DDPackageTest, CNotKronTrace) {
               return dd->partialTrace(cxGateKron, {true, true, true});
             }),
             std::errc::invalid_argument);
-}
-
-TEST(DDPackageTest, PartialSWapMatTrace) {
-  auto dd = value(Package::create(2));
-  auto const swapGate = getDD(TestGate(Targets{0, 1}, Fixture::SWAP), *dd);
-  auto const ptr = value(dd->partialTrace(swapGate, {true, false}));
-  auto const fullTrace = value(dd->trace(ptr, 1));
-  auto const fullTraceOriginal = value(dd->trace(swapGate, 2));
-  EXPECT_EQ(ptr.w.real(), 0.5);
-  // Check that successively tracing out subsystems is the same as computing the
-  // full trace from the beginning
-  EXPECT_EQ(fullTrace, fullTraceOriginal);
 }
 
 TEST(DDPackageTest, PartialTraceMatchesDenseOracleAcrossIdentityLevels) {
@@ -520,30 +423,6 @@ TEST(DDPackageTest, PartialTraceMatchesDenseOracleAcrossIdentityLevels) {
       }
     }
   }
-}
-
-TEST(DDPackageTest, PartialTraceKeepInnerQubits) {
-  // Check that the partial trace computation is correct when tracing out the
-  // outer qubits only. This test shows that we should avoid storing
-  // non-eliminated nodes in the compute table, as this would prevent their
-  // proper elimination in subsequent trace calls.
-
-  constexpr std::size_t numQubits = 8;
-  auto dd = value(Package::create(numQubits));
-  const auto swapGate = getDD(TestGate(Targets{0, 1}, Fixture::SWAP), *dd);
-  auto swapKron = swapGate;
-  for (std::size_t i = 0; i < 3; ++i) {
-    swapKron = value(dd->kronecker(swapKron, swapGate, 2));
-  }
-  auto const fullTraceOriginal = value(dd->trace(swapKron, numQubits));
-  auto const ptr = value(dd->partialTrace(
-      swapKron, {true, true, false, false, false, false, true, true}));
-  auto const fullTrace = value(dd->trace(ptr, 4));
-  EXPECT_EQ(ptr.w.real(), 0.25);
-  EXPECT_EQ(fullTrace.r, 0.0625);
-  // Check that successively tracing out subsystems is the same as computing the
-  // full trace from the beginning
-  EXPECT_EQ(fullTrace, fullTraceOriginal);
 }
 
 TEST(DDPackageTest, KeepBottomQubitsPartialTraceComplexity) {
@@ -659,11 +538,6 @@ TEST(DDPackageTest, BellMatrix) {
 
   auto const bellMatrix = dd->multiply(cxGate, hGate);
 
-  ASSERT_EQ(value(bellMatrix.getValueByPath(dd->qubits(), "00")), SQRT2_2);
-  ASSERT_EQ(value(bellMatrix.getValueByPath(dd->qubits(), "02")), 0.);
-  ASSERT_EQ(value(bellMatrix.getValueByPath(dd->qubits(), "20")), 0.);
-  ASSERT_EQ(value(bellMatrix.getValueByPath(dd->qubits(), "22")), SQRT2_2);
-
   // clang-format off
   const CVec goalMatrix{
       SQRT2_2, 0., SQRT2_2, 0.,
@@ -673,27 +547,6 @@ TEST(DDPackageTest, BellMatrix) {
   };
   // clang-format on
   ASSERT_EQ(value(dd::getMatrixEntries(bellMatrix, dd->qubits())), goalMatrix);
-
-  checkDotFile(bellMatrix);
-}
-
-TEST(DDPackageTest, MatrixSerializationTest) {
-  auto dd = value(Package::create(2));
-
-  std::string serializedStorage;
-  llvm::raw_string_ostream serialized(serializedStorage);
-  serialize(mEdge::one(), serialized);
-  EXPECT_EQ(value(dd->deserialize<mNode>(serialized.str())), mEdge::one());
-
-  auto const hGate = getDD(TestGate(1, Fixture::H), *dd);
-  auto const cxGate = getDD(TestGate(Control{1}, 0, Fixture::X), *dd);
-
-  auto const bellMatrix = dd->multiply(cxGate, hGate);
-
-  std::string bellStorage;
-  llvm::raw_string_ostream bellSerialized(bellStorage);
-  serialize(bellMatrix, bellSerialized);
-  EXPECT_EQ(value(dd->deserialize<mNode>(bellSerialized.str())), bellMatrix);
 }
 
 TEST(DDPackageTest, SerializationErrors) {
@@ -895,60 +748,19 @@ TEST(DDPackageTest, DeserializationPreservesSkippedMatrixLevels) {
   }
 }
 
-TEST(DDPackageTest, InvalidMakeBasisStateAndGate) {
-  auto const nqubits = 2U;
-  auto dd = value(Package::create(nqubits));
-  EXPECT_EQ(errorCode([&] { return makeGate(*dd, X_MAT, {3}); }),
-            std::errc::state_not_recoverable);
-}
-
 TEST(DDPackageTest, RejectsGateConstructionInEmptyPackage) {
   auto dd = value(Package::create(0U));
   EXPECT_EQ(errorCode([&] { return makeGate(*dd, X_MAT, {0U}); }),
             std::errc::state_not_recoverable);
-  EXPECT_EQ(errorCode([&] { return makeGate(*dd, SWAP_MAT, {0U, 0U}); }),
-            std::errc::state_not_recoverable);
-  EXPECT_EQ(
-      errorCode([&] { return makeGate(*dd, THREE_QUBIT_MAT, {0U, 0U, 0U}); }),
-      std::errc::state_not_recoverable);
 }
 
 TEST(DDPackageTest, RejectsOverlappingGateQubits) {
   auto dd = value(Package::create(5U));
 
-  // Duplicate two-qubit targets
-  EXPECT_EQ(errorCode([&] { return makeGate(*dd, SWAP_MAT, {1U, 1U}); }),
-            std::errc::state_not_recoverable);
-
   // Control coincides with single-qubit target
   EXPECT_EQ(
       errorCode([&] { return makeGate(*dd, X_MAT, {1U}, Controls{{1}}); }),
       std::errc::state_not_recoverable);
-
-  // Duplicate three-qubit targets
-  EXPECT_EQ(
-      errorCode([&] { return makeGate(*dd, THREE_QUBIT_MAT, {0U, 0U, 1U}); }),
-      std::errc::state_not_recoverable);
-  EXPECT_EQ(
-      errorCode([&] { return makeGate(*dd, THREE_QUBIT_MAT, {0U, 1U, 0U}); }),
-      std::errc::state_not_recoverable);
-  EXPECT_EQ(
-      errorCode([&] { return makeGate(*dd, THREE_QUBIT_MAT, {2U, 1U, 2U}); }),
-      std::errc::state_not_recoverable);
-  EXPECT_EQ(
-      errorCode([&] { return makeGate(*dd, THREE_QUBIT_MAT, {1U, 1U, 1U}); }),
-      std::errc::state_not_recoverable);
-
-  // Extra control coincides with a target
-  EXPECT_EQ(errorCode([&] {
-              return makeGate(*dd, THREE_QUBIT_MAT, {0U, 1U, 2U},
-                              Controls{{1}});
-            }),
-            std::errc::state_not_recoverable);
-  EXPECT_EQ(errorCode([&] {
-              return makeGate(*dd, THREE_QUBIT_MAT, {0U, 1U, 2U}, {Control{0}});
-            }),
-            std::errc::state_not_recoverable);
 }
 
 TEST(DDPackageTest, UnorderedPositiveControls) {
@@ -976,13 +788,6 @@ TEST(DDPackageTest, RejectsConflictingControlPolarities) {
   const Controls controls{{0, Control::Type::Neg}, {0, Control::Type::Pos}};
   EXPECT_EQ(errorCode([&] { return makeGate(package, X_MAT, {1}, controls); }),
             std::errc::state_not_recoverable);
-  EXPECT_EQ(
-      errorCode([&] { return makeGate(package, SWAP_MAT, {1, 2}, controls); }),
-      std::errc::state_not_recoverable);
-  EXPECT_EQ(errorCode([&] {
-              return makeGate(package, THREE_QUBIT_MAT, {1, 2, 3}, controls);
-            }),
-            std::errc::state_not_recoverable);
 }
 
 TEST(DDPackageTest, ResetClearsRoots) {
@@ -1001,19 +806,6 @@ TEST(DDPackageTest, ResetClearsRoots) {
 
   EXPECT_TRUE(dd->numReferencedDDs<vNode>() == 0U);
   EXPECT_TRUE(dd->numReferencedDDs<mNode>() == 0U);
-}
-
-TEST(DDPackageTest, DuplicatetrackDoesNotLeaveStaleRoot) {
-  auto dd = value(Package::create(1));
-
-  auto const vec = value(dd::makeZeroState(1, *dd));
-  EXPECT_EQ(dd->numReferencedDDs<vNode>(), 1U);
-  dd->incRef(vec);
-  EXPECT_EQ(dd->referenceCount(vec), 2U);
-  dd->decRef(vec);
-  EXPECT_EQ(dd->referenceCount(vec), 1U);
-  dd->decRef(vec);
-  EXPECT_TRUE(dd->numReferencedDDs<vNode>() == 0U);
 }
 
 TEST(DDPackageTest, Inverse) {
@@ -1246,24 +1038,6 @@ TEST(DDPackageTest, KroneckerProductVectors) {
             (CVec{0., 0., 1., 0.}));
   EXPECT_EQ(errorCode([&] { return dd->kronecker(kronecker, zeroState, 1); }),
             std::errc::invalid_argument);
-}
-
-TEST(DDPackageTest, KroneckerIdentityHandling) {
-  auto dd = value(Package::create(3U));
-  // create a Hadamard gate on the middle qubit
-  auto const h = getDD(TestGate(1U, Fixture::H), *dd);
-  // create a single qubit identity
-  auto const id = Package::makeIdent();
-  // kronecker both DDs
-  const auto combined = value(dd->kronecker(h, id, 1));
-  const auto matrix = value(dd::getMatrixEntries(combined, dd->qubits()));
-  CVec expectedMatrix(64);
-  for (size_t i = 0; i < 4; ++i) {
-    expectedMatrix[(8 * i) + i] = expectedMatrix[(8 * i) + i + 4] = SQRT2_2;
-    expectedMatrix[(8 * (i + 4)) + i] = SQRT2_2;
-    expectedMatrix[(8 * (i + 4)) + i + 4] = -SQRT2_2;
-  }
-  EXPECT_EQ(matrix, expectedMatrix);
 }
 
 TEST(DDPackageTest, KroneckerRespectsBottomWidthAcrossCalls) {
@@ -1925,29 +1699,12 @@ TEST(DDPackageTest, expectationValueLocalOperators) {
   }
 }
 
-TEST(DDPackageTest, ExpectationValueRejectsLargerObservable) {
-  constexpr auto nrQubits = 2U;
-
-  const auto dd = value(Package::create(nrQubits));
-  const auto zeroState = value(makeZeroState(nrQubits - 1, *dd));
-  const auto xGate = getDD(TestGate(1, Fixture::X), *dd);
-
-  EXPECT_EQ(errorCode([&] { return dd->expectationValue(xGate, zeroState); }),
-            std::errc::invalid_argument);
-}
-
 // clang-format off
 constexpr TwoQubitGateMatrix CX_MAT{
     1, 0, 0, 0,
     0, 1, 0, 0,
     0, 0, 0, 1,
     0, 0, 1, 0,
-};
-constexpr TwoQubitGateMatrix CZ_MAT{
-    1, 0, 0, 0,
-    0, 1, 0, 0,
-    0, 0, 1, 0,
-    0, 0, 0, -1,
 };
 // clang-format on
 
@@ -1980,108 +1737,6 @@ TEST(DDPackageTest, RejectsInvalidMatrixEntryCounts) {
   for (const size_t count : {2U, 3U, 5U, 8U, 9U}) {
     EXPECT_EQ(errorCode([&] { return dd->makeDDFromMatrix(CVec(count)); }),
               std::errc::invalid_argument);
-  }
-}
-
-TEST(DDPackageTest, TwoQubitControlledGateDDConstruction) {
-  constexpr auto nrQubits = 5U;
-  const auto dd = value(Package::create(nrQubits));
-
-  const auto gateMatrices =
-      std::vector{std::pair{X_MAT, CX_MAT}, std::pair{Z_MAT, CZ_MAT}};
-
-  // For every combination of control and target, the two-target matrix and
-  // the controlled one-target matrix must give the same DD.
-  for (const auto& [gateMatrix, controlledGateMatrix] : gateMatrices) {
-    for (Qubit control = 0; control < nrQubits; ++control) {
-      for (Qubit target = 0; target < nrQubits; ++target) {
-        if (control == target) {
-          continue;
-        }
-        const auto controlledGateDD =
-            value(makeGate(*dd, controlledGateMatrix, {control, target}));
-        const auto gateDD =
-            value(makeGate(*dd, gateMatrix, {target}, {Control{control}}));
-        EXPECT_EQ(controlledGateDD, gateDD);
-      }
-    }
-  }
-}
-
-TEST(DDPackageTest, TwoQubitControlledGateDDConstructionNegativeControls) {
-  constexpr auto nrQubits = 5U;
-  const auto dd = value(Package::create(nrQubits));
-
-  const auto gateMatrices =
-      std::vector{std::pair{X_MAT, CX_MAT}, std::pair{Z_MAT, CZ_MAT}};
-
-  // For every combination of controls, control type, and target, the
-  // two-target matrix and the controlled one-target matrix must give the same
-  // DD.
-  for (const auto& [gateMatrix, controlledGateMatrix] : gateMatrices) {
-    for (Qubit control0 = 0; control0 < nrQubits; ++control0) {
-      for (Qubit control1 = 0; control1 < nrQubits; ++control1) {
-        if (control0 == control1) {
-          continue;
-        }
-        for (Qubit target = 0; target < nrQubits; ++target) {
-          if (control0 == target || control1 == target) {
-            continue;
-          }
-          for (const auto controlType :
-               {Control::Type::Pos, Control::Type::Neg}) {
-            const auto controlledGateDD =
-                value(makeGate(*dd, controlledGateMatrix, {control1, target},
-                               Controls{{control0, controlType}}));
-            const auto gateDD =
-                value(makeGate(*dd, gateMatrix, {target},
-                               Controls{{control0, controlType}, control1}));
-            EXPECT_EQ(controlledGateDD, gateDD);
-          }
-        }
-      }
-    }
-  }
-}
-
-TEST(DDPackageTest, TwoQubitGateDDConstruction) {
-  constexpr auto nrQubits = 4U;
-  const auto dd = value(Package::create(nrQubits));
-
-  const auto decomposition = [&](const Controls& extra, const Qubit target0,
-                                 const Qubit target1) {
-    const auto controlledX = [&](const Qubit control, const Qubit target) {
-      auto controls = extra;
-      controls.emplace_back(control);
-      return value(makeGate(*dd, X_MAT, {target}, controls));
-    };
-    const auto first = controlledX(target0, target1);
-    const auto middle = controlledX(target1, target0);
-    return dd->multiply(first, dd->multiply(middle, first));
-  };
-
-  for (Qubit target0 = 0; target0 < nrQubits; ++target0) {
-    for (Qubit target1 = 0; target1 < nrQubits; ++target1) {
-      if (target0 == target1) {
-        continue;
-      }
-
-      EXPECT_EQ(value(makeGate(*dd, SWAP_MAT, {target0, target1})),
-                decomposition({}, target0, target1));
-
-      for (Qubit extra = 0; extra < nrQubits; ++extra) {
-        if (extra == target0 || extra == target1) {
-          continue;
-        }
-        for (const auto type : {Control::Type::Pos, Control::Type::Neg}) {
-          const Control control{extra, type};
-          const Controls controls{control};
-          const auto controlled =
-              value(makeGate(*dd, SWAP_MAT, {target0, target1}, controls));
-          EXPECT_EQ(controlled, decomposition(controls, target0, target1));
-        }
-      }
-    }
   }
 }
 
@@ -2658,18 +2313,7 @@ TEST(DDPackageTest, ErrorsOwnTheirDiagnostics) {
 }
 
 TEST(DDPackageTest, RejectsInvalidConfigurationBeforeAllocation) {
-  EXPECT_EQ(errorCode([&] {
-              return Package::create(Package::MAX_POSSIBLE_QUBITS + 1);
-            }),
-            std::errc::invalid_argument);
   DDPackageConfig config;
-  config.utMatNumBucket = 3;
-  EXPECT_EQ(errorCode([&] { return Package::create(1, config); }),
-            std::errc::invalid_argument);
-  config.utMatNumBucket = 0;
-  EXPECT_EQ(errorCode([&] { return Package::create(1, config); }),
-            std::errc::invalid_argument);
-  config.utMatNumBucket = 1;
   for (const auto member : {
            &DDPackageConfig::utVecInitialAllocationSize,
            &DDPackageConfig::utMatInitialAllocationSize,

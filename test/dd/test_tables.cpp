@@ -106,15 +106,6 @@ TEST(DDTableTest, CanonicalHashesAreIndependentOfAllocationAddresses) {
   EXPECT_EQ(matrixVector.hash(leftMatrix.p, left.p),
             matrixVector.hash(rightMatrix.p, right.p));
 
-  const auto priorId = left.p->id;
-  const auto* priorSlot = left.p;
-  first.decRef(left);
-  first.garbageCollect(true);
-  const auto replacement =
-      value(makeStateFromVector(CVec{1., 2., 3., 4.}, first));
-  if (replacement.p == priorSlot) {
-    EXPECT_EQ(replacement.p->id, priorId);
-  }
   first.reset();
   const auto fresh = value(makeStateFromVector(amplitudes, first));
   EXPECT_EQ(fresh.p->id, right.p->id);

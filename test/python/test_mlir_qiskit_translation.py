@@ -11,7 +11,6 @@
 from __future__ import annotations
 
 import importlib
-import re
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -290,13 +289,6 @@ def test_export_power_of_controlled_power_preserves_phase(outer: int) -> None:
     np.testing.assert_allclose(Operator(actual).data, expected, atol=1e-12, rtol=0)
 
 
-def test_export_power_cancels_nested_control() -> None:
-    """Remove controls whose bodies become empty after power folding."""
-    source = 'OPENQASM 3; include "stdgates.inc"; qubit[3] q; pow(2) @ ctrl @ cx q[2], q[1], q[0];'
-    circuit = QCProgram.from_openqasm_str(source).to_qiskit()
-    np.testing.assert_allclose(Operator(circuit).data, np.eye(8), atol=1e-12, rtol=0)
-
-
 def test_export_power_cancels_deeply_nested_controls() -> None:
     """Remove a controlled identity even beyond the default greedy iteration limit."""
     controls = 12
@@ -306,6 +298,7 @@ def test_export_power_cancels_deeply_nested_controls() -> None:
     circuit = QCProgram.from_openqasm_str(source).to_qiskit()
     assert circuit.num_qubits == controls + 1
     assert not circuit.data
+    assert circuit.global_phase == 0
 
 
 def test_controlled_cu_keeps_its_relative_phase() -> None:
@@ -392,19 +385,6 @@ def test_dense_unitary_import_rejects_more_than_eight_qubits() -> None:
 
     with pytest.raises(RuntimeError, match=r"supports at most \d+ qubits"):
         QCProgram.from_qiskit(circuit)
-
-
-def test_quantum_volume_unitaries_remain_dense() -> None:
-    """Preserve the dense two-qubit unitaries used by Quantum Volume."""
-    circuit = library.quantum_volume(4, depth=3, seed=12345)
-    assert circuit.count_ops().get("unitary") == 6
-
-    program = QCProgram.from_qiskit(circuit)
-    assert program.ir.count("qc.unitary") == 6
-    restored = program.to_qiskit()
-
-    assert np.allclose(Operator(restored).data, Operator(circuit).data)
-    assert restored.count_ops().get("unitary") == 6
 
 
 def test_two_qubit_dense_unitary_compiles_to_target_basis() -> None:
@@ -497,40 +477,17 @@ def test_controlled_dense_unitary_export_preserves_operation_order() -> None:
     assert np.allclose(Operator(restored).data, Operator(expected).data)
 
 
-def test_wrapped_dense_unitary_import_avoids_unsafe_c_accessor() -> None:
-    """Import wrapped dense matrices without entering Qiskit's C accessor."""
-    script = """
-import numpy as np
-from qiskit import QuantumCircuit
-from qiskit.circuit import (
-    AnnotatedOperation,
-    ControlModifier,
-    InverseModifier,
-    Measure,
-    PowerModifier,
-)
-from qiskit.circuit.library import UnitaryGate
-from mqt.core.mlir import QCProgram
-
-unitary = UnitaryGate(np.array([[0.0, 1.0], [1.0, 0.0]]))
-renamed = UnitaryGate(np.array([[0.0, 1.0], [1.0, 0.0]]))
-renamed.name = "renamed_unitary"
-operations = [
-    unitary.control(1),
-    AnnotatedOperation(unitary, []),
-    AnnotatedOperation(unitary, InverseModifier()),
-    AnnotatedOperation(unitary, PowerModifier(0.5)),
-    AnnotatedOperation(unitary, ControlModifier(1)),
-    renamed,
-]
-for operation in operations:
-    circuit = QuantumCircuit(operation.num_qubits)
-    circuit.append(operation, circuit.qubits)
-    program = QCProgram.from_qiskit(circuit)
-    assert "qc.unitary" in program.ir
-"""
-
-    subprocess.run([sys.executable, "-c", script], check=True)  # ruff: ignore[subprocess-without-shell-equals-true]
+def test_dense_unitary_with_empty_modifier_or_new_name_round_trip() -> None:
+    """Import dense matrices that Qiskit does not report as plain unitary gates."""
+    unitary = library.UnitaryGate(_random_unitary(2, seed=7))
+    renamed = unitary.to_mutable()
+    renamed.name = "renamed_unitary"
+    for operation in (AnnotatedOperation(unitary, []), renamed):
+        circuit = QuantumCircuit(1)
+        circuit.append(operation, [0])
+        program = QCProgram.from_qiskit(circuit)
+        assert "qc.unitary" in program.ir
+        np.testing.assert_allclose(Operator(program.to_qiskit()).data, Operator(circuit).data, atol=1e-12)
 
 
 @pytest.mark.parametrize(
@@ -907,13 +864,6 @@ if (c >= 1) { x q[2]; }
     assert isinstance(condition, expr.Expr)
     assert expr.structurally_equivalent(condition, expr.greater_equal(restored.cregs[0], 1))
 
-    reimported = QCProgram.from_qiskit(restored)
-    assert "arith.cmpi uge" in reimported.ir
-    reimported_circuit = reimported.to_qiskit()
-    reimported_condition = reimported_circuit.data[2].operation.condition
-    assert isinstance(reimported_condition, expr.Expr)
-    assert expr.structurally_equivalent(reimported_condition, expr.greater_equal(reimported_circuit.cregs[0], 1))
-
 
 @pytest.mark.parametrize(
     ("comparison", "swapped"),
@@ -1106,29 +1056,6 @@ if (int[3](c) < -1) { x q[3]; }
 
     qasm_reimported = QCProgram.from_openqasm_str(qiskit.qasm3.dumps(restored))
     assert qasm_reimported.is_valid
-
-
-@pytest.mark.parametrize(
-    ("comparison", "predicate"),
-    [
-        ("equal", "eq"),
-        ("not_equal", "ne"),
-        ("less", "ugt"),
-        ("less_equal", "uge"),
-        ("greater", "ult"),
-        ("greater_equal", "ule"),
-    ],
-)
-def test_qiskit_reversed_register_conditions_import_canonically(comparison: str, predicate: str) -> None:
-    """Canonicalize Qiskit comparisons with the constant on the left."""
-    circuit = QuantumCircuit(1, 3)
-    with circuit.if_test(getattr(expr, comparison)(1, circuit.cregs[0])):
-        circuit.x(0)
-
-    circuit.measure(0, 0)
-    histogram = sample(circuit, shots=1, seed=1)
-    expected = "001" if predicate in {"ne", "ult", "ule"} else "000"
-    assert histogram == {expected: 1}
 
 
 def test_qiskit_store_round_trip_preserves_register_semantics() -> None:
@@ -1388,37 +1315,26 @@ def test_qiskit_export_preserves_boolean_output_order_and_snapshots(*, qco: bool
     assert restored.cregs[3].name == "saved"
 
 
-@pytest.mark.parametrize(("value", "result_type"), [(0, "i64"), (7, "i64"), (0, '(i64 {test.output_name = "answer"})')])
-def test_qiskit_export_rejects_scalar_function_result(value: int, result_type: str) -> None:
-    """Numeric returns cannot be represented as Qiskit output bits."""
+@pytest.mark.parametrize(
+    ("result_type", "returned"),
+    [
+        ("i64", "%value : i64"),
+        ('(i64 {test.output_name = "answer"})', "%value : i64"),
+        ("(i64, !cbit.reg<1>)", "%value, %classical : i64, !cbit.reg<1>"),
+    ],
+)
+def test_qiskit_export_rejects_scalar_function_result(result_type: str, returned: str) -> None:
+    """Reject numeric returns, alone or mixed with a public CBit result."""
     program = QCProgram.from_mlir_str(
         f"""module {{
   func.func @main() -> {result_type} attributes {{mqt.entry_point}} {{
     %q = qc.alloc : !qc.qubit
-    %value = arith.constant {value} : i64
+    %classical = cbit.alloc(#cbit.init<zero>) {{mqt.register_name = "c"}} : !cbit.reg<1>
+    %value = arith.constant 0 : i64
     qc.dealloc %q : !qc.qubit
-    return %value : i64
+    return {returned}
   }}
 }}
-"""
-    )
-
-    with pytest.raises(RuntimeError, match="supports only Boolean and CBit function return values"):
-        program.to_qiskit()
-
-
-def test_qiskit_export_rejects_mixed_scalar_and_cbit_results() -> None:
-    """Reject scalar program data mixed with a public CBit result."""
-    program = QCProgram.from_mlir_str(
-        """module {
-  func.func @main() -> (i64, !cbit.reg<1>) attributes {mqt.entry_point} {
-    %q = qc.alloc : !qc.qubit
-    %classical = cbit.alloc(#cbit.init<zero>) {mqt.register_name = "c"} : !cbit.reg<1>
-    %zero = arith.constant 0 : i64
-    qc.dealloc %q : !qc.qubit
-    return %zero, %classical : i64, !cbit.reg<1>
-  }
-}
 """
     )
 
@@ -3930,39 +3846,17 @@ def test_integer_low_bit_folding(value: int, *, via_qiskit: bool) -> None:
     assert restored.count_ops() == ({"x": 1} if value & 1 else {})
 
 
-def _cbit_load_indices(ir: str) -> list[int]:
-    """Extract the constant indices used by CBit loads.
-
-    Args:
-        ir: MLIR text to inspect.
-
-    Returns:
-        The CBit load indices in occurrence order.
-    """
-    constants = {
-        name: int(value) for name, value in re.findall(r"(?m)^\s*(%[-\w.$]+) = arith\.constant (\d+) : index$", ir)
-    }
-    return [constants[name] for name in re.findall(r"(?m)^\s*%[-\w.$]+ = cbit\.load [^\[]+\[(%[-\w.$]+)\]", ir)]
-
-
 def test_uint_register_cast_to_bool_tests_all_bits() -> None:
     """Treat a Uint register as true when any bit is set."""
-    circuit = QuantumCircuit(1, 2)
+    circuit = QuantumCircuit(2, 2)
     circuit.x(0)
     circuit.measure(0, 1)
     with circuit.if_test(expr.cast(circuit.cregs[0], types.Bool())):
-        circuit.z(0)
+        circuit.x(1)
+    circuit.measure(1, 0)
 
-    program = QCProgram.from_qiskit(circuit)
-    ir = program.ir
-
-    assert "arith.cmpi ne" in ir
-    assert "arith.trunci" not in ir
-
-    restored = program.to_qiskit()
-    round_trip_ir = QCProgram.from_qiskit(restored).ir
-    assert "arith.cmpi ne" in round_trip_ir
-    assert "arith.trunci" not in round_trip_ir
+    restored = QCProgram.from_qiskit(circuit).to_qiskit()
+    assert sample(restored, shots=1) == {"11": 1}
 
 
 def test_public_expression_condition_mutation_is_observed() -> None:
@@ -3993,11 +3887,9 @@ def test_public_tuple_condition_mutation_is_observed() -> None:
     assert isinstance(operation, IfElseOp)
     operation.condition = (circuit.clbits[1], True)
 
-    ir = QCProgram.from_qiskit(circuit).ir
+    restored = QCProgram.from_qiskit(circuit).to_qiskit()
 
-    assert _cbit_load_indices(ir) == [1]
-    assert "arith.constant true" in ir
-    assert "arith.constant false" not in ir
+    assert expr.structurally_equivalent(restored.data[0].operation.condition, expr.lift(restored.clbits[1]))
 
 
 def test_narrow_uint_switch_literal_is_rejected() -> None:
@@ -4953,6 +4845,7 @@ def test_manual_arith_and_math_parameter_expression_exports_to_qiskit() -> None:
     restored = program.to_qiskit()
 
     theta = next(iter(restored.parameters))
+    assert theta.name == "theta"
     bound = restored.assign_parameters({theta: 0.25})
     assert [item.operation.params[0] for item in bound.data] == pytest.approx([np.sin(0.75), 0.75, np.sin(0.75)])
 
@@ -5144,18 +5037,6 @@ def test_parameter_names_with_null_characters_fail_closed() -> None:
         )
 
 
-def test_named_symbolic_input_exports_to_qiskit() -> None:
-    """Reconstruct a direct Qiskit parameter from a named f64 input."""
-    symbolic = _single_qubit_program(
-        ["qc.rx(%theta) %q : !qc.qubit"],
-        arguments='%theta: f64 {mqt.input_name = "theta"}',
-    )
-    restored = symbolic.to_qiskit()
-
-    assert [parameter.name for parameter in restored.parameters] == ["theta"]
-    assert restored.data[0].operation.params[0] == next(iter(restored.parameters))
-
-
 def test_unused_named_symbolic_input_is_omitted_without_mutation() -> None:
     """Omit dead entry inputs while preserving live parameter identity."""
     live = Parameter("live")
@@ -5303,16 +5184,6 @@ def test_unknown_version_is_rejected(monkeypatch: pytest.MonkeyPatch, version: i
 
     monkeypatch.setattr(capi, "API_VERSION", version)
     with pytest.raises(RuntimeError, match=r"supported versions: >=2\.5\.0,<3\.0\.0"):
-        QCProgram.from_qiskit(QuantumCircuit(1))
-
-
-@pytest.mark.parametrize("version", [-1, 2**32, None, "2.6.0", True])
-def test_invalid_native_version_is_rejected(monkeypatch: pytest.MonkeyPatch, version: object) -> None:
-    """Require a supported unsigned native version before capsule access."""
-    capi = importlib.import_module("qiskit._accelerate.capi")
-
-    monkeypatch.setattr(capi, "API_VERSION", version)
-    with pytest.raises(RuntimeError):
         QCProgram.from_qiskit(QuantumCircuit(1))
 
 

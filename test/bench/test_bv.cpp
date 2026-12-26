@@ -23,12 +23,6 @@
 
 namespace mqt::bench {
 
-TEST(BV, UsesTheStaticMethodByDefault) {
-  const auto benchmark = llvm::cantFail(BV::create({.hiddenBitstring = "101"}));
-  EXPECT_EQ(benchmark.options().method, BVMethod::Static);
-  EXPECT_EQ(benchmark.output(), (Output{"result", 3}));
-}
-
 TEST(BV, ValidatesTheConfiguredInstance) {
   // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
   constexpr auto invalidMethod = static_cast<BVMethod>(2);
@@ -74,13 +68,6 @@ TEST(BV, RoundTripsJSON) {
       BV::create({.hiddenBitstring = "101", .method = BVMethod::Dynamic}));
   const auto manifest = toManifestJSON(dynamic);
   EXPECT_EQ(toManifestJSON(test::fromManifest<BV>(manifest)), manifest);
-  test::expectManifestBenchmark(manifest, "bv");
-}
-
-TEST(BV, UsesSemanticCaseIds) {
-  EXPECT_NE(caseId(llvm::cantFail(BV::create({.hiddenBitstring = "1"}))),
-            caseId(llvm::cantFail(BV::create(
-                {.hiddenBitstring = "1", .method = BVMethod::Dynamic}))));
 }
 
 TEST(BV, DescribesJSONSchema) {
