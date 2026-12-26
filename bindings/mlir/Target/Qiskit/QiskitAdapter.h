@@ -3179,8 +3179,7 @@ public:
   }
 
   [[nodiscard]] std::optional<std::string>
-  nativeGateName(nb::handle operation,
-                 bool selectNamedControls) const override {
+  nativeGateName(nb::handle operation, ControlSupport support) const override {
     if (!nb::isinstance(operation, python_->gate) ||
         (nb::isinstance(operation, python_->controlledGate) &&
          !canUnwrapControl(operation))) {
@@ -3199,11 +3198,14 @@ public:
     const auto& base =
         mlir::qc::getStandardGateDescriptor(gate->translation.gate);
     const auto controls = gate->translation.controls + base.controlCount;
-    // Default device discovery keeps routing edges to controlled Paulis.
-    if (controls != 0 &&
+    if (controls != 0 && support != ControlSupport::All &&
         (controls != 1 || base.targetCount != 1 ||
-         (!selectNamedControls &&
+         (support == ControlSupport::Pauli &&
           !llvm::is_contained({"x", "y", "z"}, base.operationSymbol)))) {
+      return std::nullopt;
+    }
+    // A fixed C3X instance shares its name with the variable-width class.
+    if (name == "mcx") {
       return std::nullopt;
     }
     return mlir::canonicalOperationName(name);
