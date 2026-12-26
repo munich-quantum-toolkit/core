@@ -17,6 +17,7 @@ __lazy_modules__ = {
     "mqt.core.mlir",
     "mqt.core.mlir._qdmi",
     "mqt.core.mlir._qiskit",
+    "mqt.core.plugins.qdmi_batch",
     "mqt.core.plugins.qiskit.estimator",
     "mqt.core.plugins.qiskit.exceptions",
     "mqt.core.plugins.qiskit.job",
@@ -37,6 +38,7 @@ from mqt.core import ddsim
 from mqt.core.mlir import CompiledProgram, CompilerTarget, OutputFormat, compile_program, serialize_program
 from mqt.core.mlir._qdmi import Context
 from mqt.core.mlir._qiskit import backend_target
+from mqt.core.plugins.qdmi_batch import validate_max_retries
 from mqt.core.plugins.qiskit.estimator import QDMIEstimator
 from mqt.core.plugins.qiskit.exceptions import (
     CircuitValidationError,
@@ -377,11 +379,7 @@ class QDMIBackend(BackendV2):
             msg = f"Invalid 'memory' value: {memory!r}"
             raise CircuitValidationError(msg)
 
-        max_retries = options.pop("max_retries")
-        if isinstance(max_retries, bool) or not isinstance(max_retries, Integral) or max_retries < 0:
-            msg = f"max_retries must be a nonnegative integer, got {max_retries!r}."
-            raise CircuitValidationError(msg)
-        max_retries = int(max_retries)
+        max_retries = validate_max_retries(options.pop("max_retries"), CircuitValidationError)
         try:
             job_parameters = (
                 options["job_parameters"] if self._job_parameters is None else self._job_parameters(**options) or None

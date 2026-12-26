@@ -10,13 +10,14 @@
 
 from __future__ import annotations
 
-__lazy_modules__ = {"contextlib", "operator"}
+__lazy_modules__ = {"contextlib", "numbers", "operator"}
 
 import operator
 from abc import ABC, abstractmethod
 from contextlib import suppress
 from dataclasses import dataclass, replace
 from enum import StrEnum
+from numbers import Integral
 from typing import TYPE_CHECKING, Generic, Self, SupportsIndex, TypeVar
 
 from mqt.core.qdmi import Job
@@ -28,6 +29,14 @@ __all__ = ["Batch", "BatchEntry", "FailureStage", "JobAttempt", "JobFailure"]
 
 _Result = TypeVar("_Result")
 _TERMINAL = {Job.Status.DONE, Job.Status.FAILED, Job.Status.CANCELED}
+
+
+def validate_max_retries(value: object, error: type[Exception] = ValueError) -> int:
+    """Return a nonnegative retry limit or raise the adapter's validation error."""
+    if isinstance(value, bool) or not isinstance(value, Integral) or value < 0:
+        msg = f"max_retries must be a nonnegative integer, got {value!r}."
+        raise error(msg)
+    return int(value)
 
 
 class FailureStage(StrEnum):
@@ -111,11 +120,12 @@ class Batch(ABC, Generic[_Result]):
         """Capture prepared entries and a lifetime retry limit.
 
         Raises:
-            ValueError: If the base seed is outside the unsigned 32-bit integer domain.
+            ValueError: If the retry limit is invalid or the base seed is outside the unsigned 32-bit integer domain.
         """
         self._entries = list(entries)
-        self._max_retries = max_retries
+        self._max_retries = validate_max_retries(max_retries)
         self._cancelled = False
+        self._submitting = False
         self._group_by = tuple(group_by) if group_by is not None else None
         if seed is not None:
             if isinstance(seed, SupportsIndex):
@@ -128,6 +138,8 @@ class Batch(ABC, Generic[_Result]):
         # Selective recovery can observe job completion before all programs are queried.
         # Attempts retain each handle, so its identity is stable for the batch lifetime.
         self._finished_jobs: dict[int, Job.Status] = {}
+        # A failed lookup can be retried. A provider returning None does not support it.
+        self._retry_program_status: set[int] = set()
 
     @abstractmethod
     def _submit_programs(self, indices: Sequence[int]) -> Job | None:
@@ -197,9 +209,23 @@ class Batch(ABC, Generic[_Result]):
         """Submit selected entries, retaining earlier work if admission fails.
 
         The adapter's submission error preserves the original cause.
+
+        Raises:
+            RuntimeError: If a callback tries to submit more work on this batch.
         """
         if not indices:
             return
+        # A tracker can call back into the batch while later groups are still untouched.
+        if self._submitting:
+            msg = "Batch submission is already in progress."
+            raise RuntimeError(msg)
+        self._submitting = True
+        try:
+            self._submit_groups(indices, automatic=automatic)
+        finally:
+            self._submitting = False
+
+    def _submit_groups(self, indices: Sequence[int], *, automatic: bool) -> None:
         groups: dict[Hashable, list[int]] = {}
         for index in indices:
             key = self._group_by[index] if self._group_by is not None else index
@@ -299,6 +325,9 @@ class Batch(ABC, Generic[_Result]):
         msg = f"Failed to submit batch entries {list(indices)}: {exc}"
         return self._submission_error(msg)
 
+    def _status_pending(self, index: int) -> bool:
+        return index in self._retry_program_status or self._entries[index].attempts[-1].job_status not in _TERMINAL
+
     def _refresh(self, indices: Sequence[int], *, wait: bool = False) -> Iterator[list[int]]:
         groups: dict[int, list[int]] = {}
         for index in indices:
@@ -306,7 +335,7 @@ class Batch(ABC, Generic[_Result]):
             if entry.attempts and (handle := entry.attempts[-1].handle) is not None:
                 groups.setdefault(id(handle), []).append(index)
         for job_id, group in groups.items():
-            pending = [i for i in group if self._entries[i].attempts[-1].job_status not in _TERMINAL]
+            pending = [i for i in group if self._status_pending(i)]
             if not pending:
                 yield group
                 continue
@@ -340,11 +369,13 @@ class Batch(ABC, Generic[_Result]):
                     if attempt.program_count > 1 and aggregate in {Job.Status.FAILED, Job.Status.CANCELED}:
                         status = handle.get_program_status(attempt.program_index)
                 except BaseException as exc:
-                    self._set_attempt(index, replace(attempt, status=None))
+                    self._retry_program_status.add(index)
+                    self._set_attempt(index, replace(attempt, status=None, job_status=aggregate))
                     self._record_failure(index, FailureStage.STATUS, exc)
                     if not isinstance(exc, Exception):
                         raise
                 else:
+                    self._retry_program_status.discard(index)
                     self._set_attempt(index, replace(attempt, status=status, job_status=aggregate))
             yield group
 
@@ -360,7 +391,7 @@ class Batch(ABC, Generic[_Result]):
         for group in self._refresh(range(len(self._entries))):
             for index in group:
                 attempt = self._entries[index].attempts[-1]
-                if attempt.status is None and attempt.job_status not in _TERMINAL and attempt.failures:
+                if attempt.status is None and self._status_pending(index) and attempt.failures:
                     raise attempt.failures[-1].cause
         return tuple(entry.attempts[-1].status if entry.attempts else None for entry in self._entries)
 

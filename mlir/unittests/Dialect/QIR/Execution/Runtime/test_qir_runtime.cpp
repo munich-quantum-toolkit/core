@@ -195,6 +195,15 @@ TEST_F(QIRRuntimeTest, RejectsStaticQubitBeyondDDRange) {
           .empty());
 }
 
+TEST_F(QIRRuntimeTest, StaleQubitAfterResetDoesNotSelectStaticMode) {
+  Runtime runtime{0};
+  auto* stale = value(runtime.qAlloc());
+  runtime.reset();
+  EXPECT_THAT(llvm::toString(runtime.measure(stale, nullptr)),
+              testing::HasSubstr("exceeds the supported qubit range"));
+  EXPECT_NE(value(runtime.qAlloc()), nullptr);
+}
+
 TEST_F(QIRRuntimeTest, RejectsDynamicQubitBeyondDDRange) {
   Runtime runtime{0};
   for (size_t i = 0; i < dd::Package::MAX_POSSIBLE_QUBITS; ++i) {

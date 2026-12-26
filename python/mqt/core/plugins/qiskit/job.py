@@ -12,6 +12,7 @@ from __future__ import annotations
 
 __lazy_modules__ = {
     "concurrent.futures",
+    "copy",
     "datetime",
     "mqt.core.mlir._qiskit",
     "mqt.core.plugins.qiskit.exceptions",
@@ -23,6 +24,7 @@ __lazy_modules__ = {
 
 import datetime as dt
 from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
 from functools import lru_cache
 from os import getpid
 from typing import TYPE_CHECKING, Any, TypeVar
@@ -156,7 +158,7 @@ class QDMIJob(Batch["ExperimentResult"], JobV1):
         """Prepare compiled programs without submitting or querying remote jobs.
 
         Raises:
-            ValueError: If programs are empty or incompatible with the backend.
+            ValueError: If programs are empty or incompatible with the backend, or the retry limit is invalid.
             JobError: If outputs cannot form Qiskit results or have inconsistent widths.
         """
         if not programs:
@@ -306,7 +308,9 @@ class QDMIJob(Batch["ExperimentResult"], JobV1):
             if self._memory:
                 exc.add_note("memory=True and QDMISampler require valid QDMI SHOTS results.")
             raise
-        return ExperimentResult(shots=self._shots, success=True, data=ExperimentResultData(**data), header=header)
+        return ExperimentResult(
+            shots=self._shots, success=True, data=ExperimentResultData(**data), header=deepcopy(header)
+        )
 
     @override
     def status(self) -> JobStatus:

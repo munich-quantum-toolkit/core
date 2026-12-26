@@ -17,9 +17,9 @@ __lazy_modules__ = {
     "mqt.core.mlir._pennylane",
     "mqt.core.plugins.pennylane.exceptions",
     "mqt.core.plugins.pennylane.job",
+    "mqt.core.plugins.qdmi_batch",
     "mqt.core.qdmi",
     "mqt.core.qdmi.builtin_driver",
-    "numbers",
     "operator",
     "packaging.specifiers",
     "packaging.version",
@@ -39,7 +39,6 @@ import operator
 import warnings
 from dataclasses import replace
 from importlib.metadata import version
-from numbers import Integral
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -54,6 +53,7 @@ from mqt.core.plugins.pennylane.exceptions import PennyLaneConfigurationError as
 from mqt.core.plugins.pennylane.exceptions import PennyLaneTranslationError as TranslationError
 from mqt.core.plugins.pennylane.exceptions import PennyLaneValidationError as ValidationError
 from mqt.core.plugins.pennylane.job import PennyLaneJob
+from mqt.core.plugins.qdmi_batch import validate_max_retries
 from mqt.core.qdmi import Device as QDMIDeviceHandle
 from mqt.core.qdmi.builtin_driver import open_device
 
@@ -203,10 +203,7 @@ class QDMIDevice(Device):
         Raises:
             PennyLaneConfigurationError: If configuration or requested wires are invalid.
         """
-        if isinstance(max_retries, bool) or not isinstance(max_retries, Integral) or max_retries < 0:
-            msg = f"max_retries must be a nonnegative integer, got {max_retries!r}."
-            raise ConfigurationError(msg)
-        self._max_retries = int(max_retries)
+        self._max_retries = validate_max_retries(max_retries, ConfigurationError)
         self.last_job: PennyLaneJob | None = None
         if isinstance(device, str):
             try:
@@ -349,12 +346,12 @@ class QDMIDevice(Device):
         for tape in tapes:
             _require_finite_shots(tape.shots)
         prepared = [(self.prepare_program(tape), tape.shots) for tape in tapes]
+        job = PennyLaneJob(self, prepared, tapes, single=single, max_retries=self._max_retries)
 
         if tapes and self.tracker.active:
             self.tracker.update(batches=1, batch_len=len(tapes))
             self.tracker.record()
 
-        job = PennyLaneJob(self, prepared, tapes, single=single, max_retries=self._max_retries)
         self.last_job = job
         if tapes:
             job.submit()

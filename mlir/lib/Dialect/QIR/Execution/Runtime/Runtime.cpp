@@ -160,10 +160,7 @@ auto Runtime::enlargeState(size_t maxQubit) -> Error {
 }
 
 auto Runtime::resolveAddress(const Qubit* qubit) -> Expected<dd::Qubit> {
-  if (qubitMode == ResourceMode::UNKNOWN) {
-    qubitMode = ResourceMode::STATIC;
-  }
-  if (qubitMode == ResourceMode::STATIC) {
+  if (qubitMode != ResourceMode::DYNAMIC) {
     auto id = staticQubitId(qubit);
     if (!id) {
       return id.takeError();
@@ -173,6 +170,7 @@ auto Runtime::resolveAddress(const Qubit* qubit) -> Expected<dd::Qubit> {
           std::errc::result_out_of_range,
           "Static QIR qubit ID exceeds its declared capacity");
     }
+    qubitMode = ResourceMode::STATIC;
     return *id;
   }
 

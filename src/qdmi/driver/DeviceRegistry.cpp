@@ -91,19 +91,10 @@ namespace detail {
 namespace {
 using Json = llvm::json::Value;
 
-struct DefinitionPatch {
-  std::string id;
-  std::optional<std::filesystem::path> library;
-  std::optional<std::string> prefix;
-  std::optional<bool> enabled;
-  DeviceSessionConfig session;
-  std::string source;
-};
-
 struct DeviceManifestState {
   std::mutex mutex;
   std::vector<std::filesystem::path> paths;
-  llvm::StringSet<> ids;
+  std::map<std::string, DefinitionPatch> patches;
   std::optional<DeviceRegistry> registry;
 };
 
@@ -681,13 +672,13 @@ int stageDeviceManifest(const std::filesystem::path& path) {
     return QDMI_ERROR_BADSTATE;
   }
   for (const auto& patch : *patches) {
-    if (state.ids.contains(patch.id)) {
+    if (state.patches.contains(patch.id)) {
       return QDMI_ERROR_INVALIDARGUMENT;
     }
   }
   state.paths.emplace_back(canonical);
-  for (const auto& patch : *patches) {
-    state.ids.insert(patch.id);
+  for (auto& patch : *patches) {
+    state.patches.emplace(patch.id, std::move(patch));
   }
   return QDMI_SUCCESS;
 }
@@ -724,7 +715,7 @@ Expected<const DeviceRegistry&> DeviceRegistry::get() {
   auto& state = deviceManifestState();
   const std::scoped_lock lock(state.mutex);
   if (!state.registry) {
-    auto registry = discover(state.paths);
+    auto registry = discover(state.patches);
     if (!registry) {
       return registry.takeError();
     }
@@ -734,7 +725,7 @@ Expected<const DeviceRegistry&> DeviceRegistry::get() {
 }
 
 Expected<DeviceRegistry>
-DeviceRegistry::discover(llvm::ArrayRef<std::filesystem::path> staged) {
+DeviceRegistry::discover(std::map<std::string, DefinitionPatch> merged) {
   llvm::SmallString<256> directory;
   if (const auto filesystemError = llvm::sys::fs::current_path(directory)) {
     return qdmi::makeError(QDMI_ERROR_FATAL, "Cannot read current directory: " +
@@ -748,7 +739,6 @@ DeviceRegistry::discover(llvm::ArrayRef<std::filesystem::path> staged) {
   if (!files) {
     return files.takeError();
   }
-  std::map<std::string, DefinitionPatch> merged;
   const auto mergePatches =
       [&merged](const Json& root, const std::string_view source,
                 const std::filesystem::path& base) -> Error {
@@ -765,7 +755,6 @@ DeviceRegistry::discover(llvm::ArrayRef<std::filesystem::path> staged) {
     }
     return Error::success();
   };
-  files->insert(files->begin(), staged.begin(), staged.end());
   for (const auto& file : (*files)) {
     auto root = readJson(file);
     if (!root) {
