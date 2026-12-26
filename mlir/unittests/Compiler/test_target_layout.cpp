@@ -500,6 +500,39 @@ static size_t nativeDepth(ModuleOp moduleOp, bool twoQubitOnly) {
   return depth;
 }
 
+TEST_F(CompilerPipelineTest, PrepareStateBeforeBranch) {
+  auto input = QCProgram::fromOpenQASMString(R"(
+    OPENQASM 3; include "stdgates.inc";
+    qubit a; qubit b; bit flag; bit out;
+    h b; flag = measure b;
+    U(pi/2, 0, 0.7) a;
+    U(pi/2, 0, 0.7) b;
+    if (flag) { ry(pi/2) a; ry(pi/2) b; }
+    else { ry(-pi/2) a; ry(-pi/2) b; }
+    out = measure a; flag = measure b;
+  )");
+  MQT_ASSERT_SUCCESS(input);
+  const auto check = [&](const CompilerTarget& target, size_t maxGates) {
+    const TargetEnvironment environment(
+        target, llvm::cantFail(PayloadSpecification::forProgramFormat(
+                    ProgramFormat::QIRAdaptive)));
+    auto compiled = runDefaultPipeline(
+        input->copy(), ProgramFormat::QCOOptimized, environment);
+    MQT_ASSERT_SUCCESS(compiled);
+    auto& program = std::get<QCOProgram>(*compiled);
+    EXPECT_LE(program.inspect().numGates, maxGates);
+    // The branch copies the original measurement to a and returns b to zero.
+    auto counts =
+        qco::sample(mlir::mqt::getEntryPoint(program.module()), 64, 42);
+    ASSERT_TRUE(succeeded(counts));
+    EXPECT_EQ(counts->size(), 2U);
+    EXPECT_TRUE(counts->contains("00"));
+    EXPECT_TRUE(counts->contains("10"));
+  };
+  check(makeCZTarget({{"prx", 2}}), 10);
+  check(makeCZTarget({{"sx", 0}, {"rz", 1}}), 20);
+}
+
 TEST_F(CompilerPipelineTest, FuseControlPhaseBeforeReadout) {
   const TargetEnvironment environment(makeCZTarget({{"sx", 0}, {"rz", 1}}),
                                       makePayloadSpecification());

@@ -165,6 +165,7 @@ createDecomposeMultiControlledForRouting(OwningOpRef<ModuleOp>& alternative);
 ///
 /// Requires a valid target environment and placed qubits.
 void populateTargetNativeSynthesisPipeline(OpPassManager& pm,
-                                           bool preserveUnitary = true);
+                                           bool preserveUnitary = true,
+                                           bool freshInputs = false);
 
 } // namespace mlir::qco
