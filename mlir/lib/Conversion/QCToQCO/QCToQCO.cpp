@@ -76,12 +76,6 @@ struct RegisterAccess {
       index ? getConstantIntValue(index) : std::nullopt;
 };
 
-/// Indices already used for one register by a quantum operation.
-struct SeenRegisterIndices {
-  llvm::SmallDenseSet<int64_t, 4> constants;
-  SmallVector<Value, 4> dynamicValues;
-};
-
 /// A constant register position that a structured operation carries as a
 /// single qubit. The index stays null until it is materialized outside the
 /// operation.
@@ -194,18 +188,6 @@ static bool isOwnedBufferElement(Value qubit) {
     return mqt::preservesProgramQubits(call);
   }
   return isa_and_nonnull<qc::AllocOp>(qubit.getDefiningOp());
-}
-
-/// Returns a register index as a constant, folding constant index arithmetic.
-[[nodiscard]] static std::optional<int64_t> constantIndex(Value index) {
-  if (const auto constant = getConstantIntValue(index)) {
-    return constant;
-  }
-  if (auto attr =
-          dyn_cast_if_present<IntegerAttr>(mqt::valueToConstantAttr(index))) {
-    return attr.getInt();
-  }
-  return std::nullopt;
 }
 
 /// Return the extent when it is known, including constant dynamic sizes.
@@ -392,7 +374,7 @@ checkDistinctOperands(Operation* operation, const LoweringState& state) {
     return success();
   }
 
-  llvm::SmallDenseMap<Value, SeenRegisterIndices, 4> registerIndices;
+  llvm::SmallDenseMap<Value, mqt::RegisterIndices, 4> registerIndices;
   for (auto qubit : operands) {
     if (!isa<qc::QubitType>(qubit.getType())) {
       continue;
@@ -405,24 +387,14 @@ checkDistinctOperands(Operation* operation, const LoweringState& state) {
       return operation->emitOpError(
           "cannot borrow a register together with one of its qubits");
     }
-    auto& seen = registerIndices[access.reg];
-    if (const auto constant =
-            access.position ? access.position : constantIndex(access.index)) {
-      if (!seen.constants.insert(*constant).second) {
-        return operation->emitOpError(
-            "requires distinct qubit operands; register-backed operands "
-            "have the same constant index");
-      }
-      continue;
-    }
-    if (llvm::any_of(seen.dynamicValues, [&](Value index) {
-          return mqt::sameIndexComputation(index, access.index);
-        })) {
+    if (!registerIndices[access.reg].insert(access.index)) {
+      const bool constant =
+          access.position || mqt::valueToConstantAttr(access.index);
       return operation->emitOpError(
-          "requires distinct qubit operands; register-backed operands use "
-          "the same dynamic index");
+                 "requires distinct qubit operands; register-backed operands ")
+             << (constant ? "have the same constant index"
+                          : "use the same dynamic index");
     }
-    seen.dynamicValues.push_back(access.index);
   }
   return success();
 }
@@ -431,13 +403,8 @@ checkDistinctOperands(Operation* operation, const LoweringState& state) {
 [[nodiscard]] static LogicalResult checkRegisterStore(memref::StoreOp store,
                                                       LoweringState& state) {
   auto access = state.accessFor(store.getValue());
-  if (access.reg != store.getMemref()) {
-    return store.emitOpError(
-        "cannot replace a qubit in a stable register slot");
-  }
-  const auto source = constantIndex(access.index);
-  const auto dest = constantIndex(store.getIndices().front());
-  if (source && dest && *source != *dest) {
+  if (access.reg != store.getMemref() ||
+      mqt::differentIndices(access.index, store.getIndices().front())) {
     return store.emitOpError(
         "cannot replace a qubit in a stable register slot");
   }

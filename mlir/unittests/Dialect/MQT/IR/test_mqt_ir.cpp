@@ -605,6 +605,7 @@ TEST_F(MQTIRTest, RequiresReleaseInTheAllocatingBlock) {
     EXPECT_FALSE(parse(source));
     EXPECT_TRUE(
         StringRef(diagnostics).contains("must be released in the block") ||
+        StringRef(diagnostics).contains("original register slot") ||
         StringRef(diagnostics)
             .contains("positional quantum state correspondence"))
         << diagnostics;

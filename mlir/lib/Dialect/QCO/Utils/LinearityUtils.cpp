@@ -11,6 +11,7 @@
 #include "mqt/Dialect/QCO/Utils/LinearityUtils.h"
 
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
+#include "mqt/Dialect/MQT/Utils/ConstantFolding.h"
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
@@ -20,7 +21,6 @@
 
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
-#include "mlir/Dialect/Utils/StaticValueUtils.h"
 #include "mlir/IR/Block.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/BuiltinTypes.h"
@@ -139,11 +139,7 @@ bool TensorLifetimeAnalysis::isComplete(Value tensor) {
 [[nodiscard]] static LogicalResult
 analyzeWires(Operation* root, DenseMap<Value, Value>& origins,
              DenseMap<Value, Value>* successors = nullptr) {
-  struct ExtractedSlots {
-    llvm::SmallDenseSet<int64_t, 4> constants;
-    llvm::SmallDenseSet<Value, 4> dynamicValues;
-  };
-  DenseMap<Value, ExtractedSlots> extractedSlots;
+  DenseMap<Value, mqt::RegisterIndices> extractedSlots;
   const auto origin = [&](Value value) {
     return origins.lookup_or(value, value);
   };
@@ -227,6 +223,11 @@ analyzeWires(Operation* root, DenseMap<Value, Value>& origins,
                         region.front().getTerminator()->getOperands());
       }
       tieWires(cast<WireOpInterface>(op));
+    } else if (auto execute = dyn_cast<scf::ExecuteRegionOp>(op);
+               execute && execute.getRegion().hasOneBlock()) {
+      // Captured wires flow out through the yield, not through op operands.
+      tie(execute.getRegion().front().getTerminator()->getOperands(),
+          op->getResults());
     } else if (auto function = dyn_cast<func::FuncOp>(op)) {
       const BorrowedQubits borrowed(function.getArgumentTypes(),
                                     function.getResultTypes());
@@ -262,41 +263,27 @@ analyzeWires(Operation* root, DenseMap<Value, Value>& origins,
     } else if (auto extract = dyn_cast<qtensor::ExtractOp>(op)) {
       auto tensor = origin(extract.getTensor());
       // Graph regions need not place definitions before uses.
-      if (mayHaveSSADominance(*extract->getParentRegion())) {
-        auto& slots = extractedSlots[tensor];
-        const auto index = getConstantIntValue(extract.getIndex());
-        const bool inserted =
-            index ? slots.constants.insert(*index).second
-                  : slots.dynamicValues.insert(extract.getIndex()).second;
-        if (!inserted) {
-          extract.emitOpError("cannot extract a register slot that is already "
-                              "extracted");
-          return WalkResult::interrupt();
-        }
+      if (mayHaveSSADominance(*extract->getParentRegion()) &&
+          !extractedSlots[tensor].insert(extract.getIndex())) {
+        extract.emitOpError("cannot extract a register slot that is already "
+                            "extracted");
+        return WalkResult::interrupt();
       }
       record(extract.getTensor(), extract.getOutTensor());
     } else if (auto insert = dyn_cast<qtensor::InsertOp>(op)) {
       auto extract =
           origin(insert.getScalar()).getDefiningOp<qtensor::ExtractOp>();
       auto tensor = origin(insert.getDest());
-      if (extract && mayHaveSSADominance(*insert->getParentRegion())) {
-        const auto source = getConstantIntValue(extract.getIndex());
-        const auto dest = getConstantIntValue(insert.getIndex());
-        // Unknown index equality is a program precondition.
-        if (origin(extract.getTensor()) != tensor ||
-            (source && dest && *source != *dest)) {
+      if (mayHaveSSADominance(*insert->getParentRegion())) {
+        if (!extract || origin(extract.getTensor()) != tensor ||
+            mqt::differentIndices(extract.getIndex(), insert.getIndex())) {
           insert.emitOpError("must restore the extracted qubit to its original "
                              "register slot");
           return WalkResult::interrupt();
         }
         if (auto it = extractedSlots.find(tensor); it != extractedSlots.end()) {
-          auto& slots = it->second;
-          if (source) {
-            slots.constants.erase(*source);
-          } else {
-            slots.dynamicValues.erase(extract.getIndex());
-          }
-          if (slots.constants.empty() && slots.dynamicValues.empty()) {
+          it->second.erase(extract.getIndex());
+          if (it->second.empty()) {
             extractedSlots.erase(it);
           }
         }

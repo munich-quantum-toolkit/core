@@ -34,8 +34,8 @@ class SinkOp;
 /// In SSA regions, an extracted slot stays unavailable until the qubit is
 /// reinserted into its original slot.
 /// Registers crossing function or structured region boundaries must be
-/// complete. Checks compare constant indices and dynamic SSA identity;
-/// disjointness of other index values is a program precondition.
+/// complete. Checks recognize folded constants and linear index arithmetic.
+/// Unresolved equality and disjointness remain program preconditions.
 [[nodiscard]] LogicalResult verifyLinearity(Operation* root);
 
 /// Verify linearity and retain the wire origins used for positional checks.
