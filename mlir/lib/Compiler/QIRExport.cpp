@@ -103,8 +103,17 @@ static LogicalResult materializeNativeQISNames(ModuleOp moduleOp) {
   return success();
 }
 
-static std::unique_ptr<llvm::Module>
-translateQIRToLLVM(ModuleOp mod, llvm::LLVMContext& context) {
+[[nodiscard]] static std::unique_ptr<llvm::Module>
+translateToLLVM(ModuleOp mod, llvm::LLVMContext& context) {
+  auto environment =
+      mod->getAttrOfType<mqt::TargetEnvAttr>(mqt::TargetEnvAttr::name);
+  if (environment && environment.getCompilationTarget().getNativeOperations() ==
+                         mqt::NativeOperationsKind::Explicit) {
+    if (failed(materializeNativeQISNames(mod))) {
+      return nullptr;
+    }
+  }
+
   // The verification below also covers the normalized module flags.
   auto llvmModule = translateModuleToLLVMIR(mod, context, "LLVMDialectModule",
                                             /*disableVerification=*/true);
@@ -118,19 +127,6 @@ translateQIRToLLVM(ModuleOp mod, llvm::LLVMContext& context) {
     return nullptr;
   }
   return llvmModule;
-}
-
-[[nodiscard]] static std::unique_ptr<llvm::Module>
-translateToLLVM(ModuleOp mod, llvm::LLVMContext& context) {
-  auto environment =
-      mod->getAttrOfType<mqt::TargetEnvAttr>(mqt::TargetEnvAttr::name);
-  if (environment && environment.getCompilationTarget().getNativeOperations() ==
-                         mqt::NativeOperationsKind::Explicit) {
-    if (failed(materializeNativeQISNames(mod))) {
-      return nullptr;
-    }
-  }
-  return translateQIRToLLVM(mod, context);
 }
 
 } // namespace mlir::qir

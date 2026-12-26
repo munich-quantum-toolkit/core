@@ -55,12 +55,6 @@ static constexpr llvm::StringLiteral TERMINAL_REGION_ERROR =
     "QIR state extraction requires irreversible operations to form a terminal "
     "region";
 
-static bool isIrreversible(const llvm::CallBase& call) {
-  const auto* callee = llvm::dyn_cast<llvm::Function>(
-      call.getCalledOperand()->stripPointerCasts());
-  return callee != nullptr && callee->hasFnAttribute(IRREVERSIBLE_ATTR);
-}
-
 /// Find the exit code on the unconditional path discarded by Base extraction.
 static llvm::Expected<llvm::Value*>
 terminalExitCode(llvm::CallInst& boundary,
@@ -76,7 +70,7 @@ terminalExitCode(llvm::CallInst& boundary,
                           : llvm::dyn_cast<llvm::Function>(
                                 call->getCalledOperand()->stripPointerCasts());
       if (callee != nullptr && callee->getName().starts_with(QIR_QIS_PREFIX) &&
-          !isIrreversible(*call)) {
+          !callee->hasFnAttribute(IRREVERSIBLE_ATTR)) {
         return createStringError(
             std::make_error_code(std::errc::invalid_argument),
             TERMINAL_REGION_ERROR);
@@ -137,7 +131,8 @@ static Error validateAdaptiveStateExtraction(llvm::Function& entryPoint) {
               return nativeCallName(*user) == QIR_BOOL_RECORD_OUTPUT;
             });
         if (readsForComputation || name == QIR_RESET ||
-            (isIrreversible(*call) && name != QIR_MEASURE)) {
+            (callee->hasFnAttribute(IRREVERSIBLE_ATTR) &&
+             name != QIR_MEASURE)) {
           return createStringError(
               std::make_error_code(std::errc::invalid_argument),
               "Adaptive QIR state extraction does not support "
@@ -198,7 +193,7 @@ llvm::Expected<bool> prepareForStateExtraction(llvm::Function& entryPoint) {
             std::make_error_code(std::errc::invalid_argument),
             "QIR state extraction requires direct calls to declared functions");
       }
-      if (isIrreversible(*call)) {
+      if (callee->hasFnAttribute(IRREVERSIBLE_ATTR)) {
         irreversibleCalls.emplace_back(llvm::cast<llvm::CallInst>(call));
       }
     }

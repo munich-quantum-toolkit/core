@@ -555,7 +555,6 @@ struct ConvertQCStaticOp final : StatefulOpConversionPattern<StaticOp> {
   }
 };
 
-/// Inlines qc.ctrl region removes the operation
 struct ConvertQCCtrlOp final : StatefulOpConversionPattern<CtrlOp> {
   using StatefulOpConversionPattern::StatefulOpConversionPattern;
 

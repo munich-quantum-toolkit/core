@@ -110,9 +110,7 @@ static const qc::StandardGateDescriptor* lookupQuakeGate(StringRef name) {
 namespace {
 class QuakeImporter {
 public:
-  explicit QuakeImporter(MLIRContext* context) : builder_(context) {
-    context->loadDialect<arith::ArithDialect, func::FuncDialect>();
-  }
+  explicit QuakeImporter(MLIRContext* context) : builder_(context) {}
 
   FailureOr<OwningOpRef<ModuleOp>> run(func::FuncOp entry) {
     for (auto& op : entry.front()) {
