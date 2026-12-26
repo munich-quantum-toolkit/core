@@ -13,6 +13,7 @@
 #include "llvm/Support/Error.h"
 
 #include <cstddef>
+#include <cstdint>
 #include <map>
 #include <optional>
 #include <string>
@@ -20,6 +21,42 @@
 #include <system_error>
 
 namespace mqt::bench {
+
+/// Cost of a correct implementation under the benchmark's transformation rules.
+enum class CostMetric : uint8_t { InsertedSwaps, NativeCX };
+
+/// Distance from a known minimum. A negative fraction denotes a regression.
+struct CostEvaluation {
+  size_t excess;
+  /// Absent if the baseline is omitted or already optimal.
+  std::optional<double> fractionClosed;
+};
+
+/// An exact minimum under the benchmark's target and cost model.
+struct CostReference {
+  CostMetric metric;
+  size_t minimum;
+
+  /// Score a verified cost. A value below the minimum violates the model.
+  [[nodiscard]] llvm::Expected<CostEvaluation>
+  evaluate(size_t cost, std::optional<size_t> baseline = std::nullopt) const {
+    if (cost < minimum || (baseline && *baseline < minimum)) {
+      return llvm::createStringError(
+          "Cost and baseline must be at least the reference minimum");
+    }
+    CostEvaluation result{
+        .excess = cost - minimum,
+        .fractionClosed = std::nullopt,
+    };
+    if (baseline && *baseline > minimum) {
+      const double saved = cost <= *baseline
+                               ? static_cast<double>(*baseline - cost)
+                               : -static_cast<double>(cost - *baseline);
+      result.fractionClosed = saved / static_cast<double>(*baseline - minimum);
+    }
+    return result;
+  }
+};
 
 /// Describes one logical classical output register.
 struct Output {

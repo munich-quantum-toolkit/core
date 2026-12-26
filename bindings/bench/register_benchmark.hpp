@@ -17,6 +17,7 @@
 
 #include "nanobind/nanobind.h"
 #include "nanobind/stl/map.h"         // NOLINT(misc-include-cleaner)
+#include "nanobind/stl/optional.h"    // NOLINT(misc-include-cleaner)
 #include "nanobind/stl/string.h"      // NOLINT(misc-include-cleaner)
 #include "nanobind/stl/string_view.h" // NOLINT(misc-include-cleaner)
 
@@ -26,6 +27,7 @@
 #include <array>
 #include <cstddef>
 #include <memory>
+#include <optional>
 #include <string_view>
 #include <system_error>
 #include <tuple>
@@ -76,6 +78,27 @@ auto benchmarkOutcome(T (Benchmark::*method)(std::string_view) const) {
     }
     return (self.*method)(outcome);
   };
+}
+
+template <class Benchmark>
+void registerCostEvaluation(nanobind::class_<Benchmark>& benchmark) {
+  namespace nb = nanobind;
+  using namespace nb::literals;
+  benchmark
+      .def_prop_ro("reference", &Benchmark::reference,
+                   "The objective and its exact minimum.")
+      .def(
+          "evaluate",
+          [](const Benchmark& instance, size_t cost,
+             std::optional<size_t> baseline) {
+            return unwrapBenchmark(
+                instance.reference().evaluate(cost, baseline));
+          },
+          "cost"_a, nb::kw_only(), "baseline"_a = nb::none(),
+          R"pb(Score a verified count against the exact minimum.
+
+Pass nonnegative counts for the same instance and metric. Check equivalence
+and target legality first. Counts below the minimum raise ValueError.)pb");
 }
 
 template <class Benchmark, class OptionsArg = nanobind::arg>

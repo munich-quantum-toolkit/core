@@ -10,8 +10,9 @@ mystnb:
 
 Use MQT Core's benchmarks to generate quantum programs and compare results
 across backends. Most families provide a reference for evaluating results. To
-evaluate a router, use a
-[circuit with a known minimum SWAP count](#benchmark-qubit-routing).
+evaluate the compiler, measure [inserted SWAPs](#benchmark-qubit-routing) or the
+[final CX count](#benchmark-native-cx-count). You can also
+[compare compiler revisions](#compare-compiler-revisions) on a hopping step.
 
 Each benchmark family in the catalog describes an algorithm or circuit, such as
 quantum phase estimation or a QFT adder. Choosing its parameters creates an
@@ -296,14 +297,25 @@ find_package(mqt-core CONFIG REQUIRED COMPONENTS Development)
 target_link_libraries(my-benchmark PRIVATE MQT::CoreBench)
 ```
 
-The source build also provides `MQT::CoreBenchGenerate`. It exposes typed
-`mqt::bench::generate(...)` overloads from `mqt/bench/Generate.h` and returns a
-`llvm::FailureOr<mlir::QCProgram>`. This target is only available in source
-builds.
+Source builds also provide `MQT::CoreBenchGenerate`. Include
+`mqt/bench/Generate.h` to generate a measured benchmark with
+`mqt::bench::generate(...)`, which returns `llvm::FailureOr<mlir::QCProgram>`.
+
+For `Hopping` and `MaxCut`, call `generate()` for the compiler input and
+`generateReference()` for a circuit that attains the minimum. Both return
+`mlir::QCProgram`. Place program qubit `i` of the reference circuit at site
+`initialLayout()[i]`. Score a verified gate count with
+`reference().evaluate(cost, baseline)`.
 
 ## Add a benchmark
 
-Adding a family requires five extension points:
+For an unmeasured compiler benchmark, follow `RoutingBenchmark` or `Hopping` in
+`mqt/bench/Generate.h`. Define a `CostReference` for the precise transformation
+rules, prove the lower bound and supply a legal implementation that attains it.
+Use `registerCostEvaluation` in the bindings and check the source and reference
+against an independent definition of the workload.
+
+Adding a family to the measured catalog requires five extension points:
 
 1. Add one `(TYPE, STEM, ID, DEFINITION_VERSION)` row to
    `include/mqt-core/bench/BenchmarkFamilies.inc`. Include the family header and
@@ -405,7 +417,7 @@ intermediate = CompilerTarget(
     native_operations=CompilerTarget.NativeOperations.unrestricted(),
 )
 reference = Operator(case.generate().to_qiskit()).data
-print("Minimum SWAP count", len(case.swaps))
+print("Minimum SWAP count", case.reference.minimum)
 rows = ["Trials  SWAPs  Extra layers  CX  Two-qubit depth  Total depth"]
 for trials, iterations in [(1, 1), (8, 2)]:
     mapping = MappingOptions(trials=trials, iterations=iterations)
@@ -447,6 +459,173 @@ The source attains that count.
 For replay, save the target, depth, seed and requested SWAP count with the MQT
 Core version. Save the source program and reference route separately for
 comparisons across versions.
+
+## Benchmark native CX count
+
+Use these two unmeasured workloads to evaluate synthesis, placement and routing
+together. Supply the undirected edges of a tree on sites $0,\ldots,n-1$. Each
+instance provides a target with arbitrary single-qubit unitaries, global phase
+and bidirectional CX on those edges. Implement the **full unitary** on all $n$
+sites. Input and output layouts are free. Ancillas, measurements, resets and
+approximations are excluded. The minimum is **$2(n-1)$ native CX gates**. It
+says nothing about depth, duration or preparing a state from a fixed input.
+
+- {py:class}`~mqt.core.bench.hopping.Hopping` evolves one Jordan–Wigner hopping
+  term. The grouped input shares parity between the two Pauli rotations. The
+  separate input computes it twice. Compare both for the same tree and seed.
+- {py:class}`~mqt.core.bench.maxcut.MaxCut` applies Hadamards, one
+  $R_{ZZ}(-\theta)$ per tree edge in shuffled order and an $R_X(\pi/4)$ mixer on
+  each qubit. This tests one QAOA layer for MaxCut. The reference concerns
+  compilation cost. To evaluate sampled cuts, use [QAOA on a cycle](#qaoa).
+
+The seed sets the angle and permutes the program qubits. Give the compiler only
+`generate()` and `target`. Check the reference separately with its
+`initial_layout`. The following example uses dense matrices, so keep it small.
+
+```{code-cell} ipython3
+import numpy as np
+from qiskit.quantum_info import Operator
+
+from mqt.core.bench.hopping import Hopping, Method
+from mqt.core.bench.maxcut import MaxCut
+from mqt.core.mlir import (
+    CompilationOptions, MappingOptions, OutputFormat, compile_program,
+)
+
+mapping = MappingOptions(trials=8, iterations=2)
+options = CompilationOptions(seed=7, mapping=mapping)
+
+
+def checked_cx(circuit, target, sites, expected):
+    for gate in circuit.data:
+        operands = [sites[circuit.find_bit(q).index] for q in gate.qubits]
+        params = gate.operation.params
+        assert target.supports_operation(
+            gate.name, len(operands), len(params), operands, parameters=params
+        )
+    actual = Operator.from_circuit(circuit).data
+    np.testing.assert_allclose(actual, expected, rtol=0, atol=1e-10)
+    return circuit.count_ops().get("cx", 0)
+
+
+def compile_cx(program, target, expected):
+    result = compile_program(
+        program, target=target, options=options, output=OutputFormat.QISKIT
+    )
+    return checked_cx(result, target, range(target.num_sites), expected)
+
+
+def audit(case, baseline=None):
+    program = case.generate()
+    expected = Operator(program.to_qiskit(copy=True)).data
+    witness = case.generate_reference().to_qiskit()
+    optimum = checked_cx(witness, case.target, case.initial_layout, expected)
+    assert optimum == case.reference.minimum
+    cost = compile_cx(program, case.target, expected)
+    return cost, case.evaluate(cost, baseline=baseline)
+
+
+line = [(i, i + 1) for i in range(7)]
+for label, case in [
+    ("Grouped hopping", Hopping(line, seed=0)),
+    ("Separate hopping", Hopping(line, seed=0, method=Method.SEPARATE)),
+    ("MaxCut", MaxCut(line, seed=0)),
+]:
+    cost, score = audit(case)
+    print(label, cost, "CX,", score.excess, "above minimum")
+```
+
+For all three compiler benchmarks, `case.reference.metric` identifies the count
+to pass to `case.evaluate(cost, baseline=before)`. For routing, count inserted
+SWAPs before synthesis. For hopping and MaxCut, count CX gates after target
+compilation. Pass nonnegative integers. The evaluator checks the numbers only
+and raises `ValueError` for counts below the minimum. Audit the model, circuit
+and layouts if that happens.
+
+With minimum $m$, baseline $b$ and candidate $c$, `excess` is $c-m$ and
+`fraction_closed` is $(b-c)/(b-m)$. Going from 24 to 19 CX with a minimum of 14
+closes half the gap. A regression gives a negative fraction. If the baseline is
+missing or already optimal, the fraction is `None`. Any excess on a previously
+solved case is a regression.
+
+### Why the CX minimum is exact
+
+Cut one physical edge. It is the only link between the two sides. Normalize the
+vectorized unitary to length one. Zero crossing CX gates give Schmidt rank one.
+With one crossing CX the
+[two Schmidt coefficients](https://arxiv.org/abs/quant-ph/0208077) are both
+$1/\sqrt{2}$. Gates confined to either side preserve them.
+
+Remove local input and output gates. Both remaining unitaries $U$ below are
+nonproduct across every nontrivial logical cut and have overlap
+$|\operatorname{Tr}U|/2^n > 1/\sqrt{2}$ with the logical identity.
+
+- If the same program qubits enter and leave each side, the identity is a
+  product across the cut. The nonproduct property excludes zero crossings. The
+  overlap exceeds the largest Schmidt coefficient for one crossing.
+- If the sets differ, at least two wires change sides. The vectorized identity
+  then has at least two Bell pairs across the cut and at least four equal
+  Schmidt coefficients. A vector of rank at most two can overlap it by at most
+  $\sqrt{2/4}$, the norm of the two largest coefficients.
+
+Thus every edge needs at least two CX gates even with independent layouts. The
+following constructions attain the bound.
+
+**Hopping.** Let $A=XZ\cdots ZX$ and $B=YZ\cdots ZY$. The endpoints occupy the
+lowest-numbered leaf and its neighbor in the reference layout. The evolution
+$\exp(-i\theta(A+B)/2)$ has normalized trace $\cos^2(\theta/2)$ for
+$1/2\leq\theta<1$. If the endpoints are separated, $I,A,B,AB$ have orthogonal
+Pauli restrictions on each side. Otherwise the side without endpoints has $I$
+and a nonempty Z string paired with independent operators on the other side. The
+ranks are four and two, respectively. To attain the bound, accumulate
+[parity](https://arxiv.org/abs/2005.14475) up each remaining branch with CX
+gates. Use a CZ on its last edge to attach the Z string to both rotations.
+Implement the endpoint $XX+YY$ evolution with two CX gates and local rotations,
+then undo the branches. Each CZ costs one CX and two Hadamards.
+
+**MaxCut.** Remove the Hadamards and mixers. The edge parities of a uniform bit
+string on a tree are independent, so the normalized trace is
+$\cos^{n-1}(\theta/2)\geq 1-(n-1)\theta^2/8\geq 7/8$ for
+$1/2\leq\theta\sqrt{n-1}<1$. Every logical cut separates the ends of some edge.
+Fix all other bits. For the four resulting diagonal entries,
+$U_{00}U_{11}/(U_{01}U_{10})=e^{2i\theta}\ne 1$, excluding a product. A CX, an
+$R_Z(-\theta)$ and a second CX implement each edge.
+
+## Compare compiler revisions
+
+Compile the same programs with both revisions using identical targets, seeds,
+and options. Compare the verified CX counts. If a count exceeds the minimum,
+check which interactions the compiler chose before routing and where it inserted
+SWAPs. Keep cases that reach the minimum as regression tests.
+
+Adjacent hopping terms share qubits and may favor different layouts. To see how
+these choices interact, compile a full hopping step on a $2\times L$ lattice in
+row-major order. The example applies horizontal terms before vertical terms. The
+benchmark certifies a minimum only for individual terms, so compare the CX
+counts for the full step directly.
+
+```{code-cell} ipython3
+from qiskit import QuantumCircuit, transpile
+from qiskit.circuit.library import PauliEvolutionGate
+from qiskit.quantum_info import SparsePauliOp
+
+
+def hopping_step(cols):
+    n = 2 * cols
+    step = QuantumCircuit(n)
+    horizontal = [(i, i + 1) for i in range(n - 1) if i + 1 != cols]
+    vertical = [(i, i + cols) for i in range(cols)]
+    for i, j in horizontal + vertical:
+        terms = SparsePauliOp([p + "Z" * (j - i - 1) + p for p in "XY"])
+        step.append(PauliEvolutionGate(terms, time=np.pi / 12), range(i, j + 1))
+    return transpile(step, basis_gates=["u", "cx"], optimization_level=0)
+
+
+for cols in (3, 4):
+    step = hopping_step(cols)
+    device = Hopping([(i, i + 1) for i in range(2 * cols - 1)]).target
+    print(cols, "columns,", compile_cx(step, device, Operator(step).data), "CX")
+```
 
 ## Benchmark families
 

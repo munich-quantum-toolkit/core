@@ -27,6 +27,8 @@ namespace mqt {
 
 namespace nb = nanobind;
 
+void registerHopping(const nb::module_& m);
+void registerMaxCut(const nb::module_& m);
 void registerRouting(const nb::module_& m);
 
 namespace {
@@ -88,6 +90,26 @@ void registerBench(nb::module_& m) {
       .def_ro("success_probability", &bench::Evaluation::successProbability,
               "The observed success probability, when defined.");
 
+  nb::enum_<bench::CostMetric>(
+      m, "CostMetric", "The objective minimized by a compiler benchmark.")
+      .value("INSERTED_SWAPS", bench::CostMetric::InsertedSwaps)
+      .value("NATIVE_CX", bench::CostMetric::NativeCX);
+  nb::class_<bench::CostReference>(
+      m, "CostReference", "An exact minimum under the benchmark's cost model.")
+      .def_ro("metric", &bench::CostReference::metric,
+              "The cost being minimized.")
+      .def_ro("minimum", &bench::CostReference::minimum,
+              "The minimum achievable cost.");
+  nb::class_<bench::CostEvaluation>(
+      m, "CostEvaluation", "A comparison with an exact cost reference.")
+      .def_ro("excess", &bench::CostEvaluation::excess,
+              "The observed cost minus the minimum.")
+      .def_ro("fraction_closed", &bench::CostEvaluation::fractionClosed,
+              R"pb(The fraction of the baseline gap closed.
+
+Negative values indicate regressions. The fraction is None if the baseline
+is absent or already optimal.)pb");
+
 #define MQT_BENCHMARK_FAMILY(TYPE, STEM, ID, DEFINITION_VERSION)               \
   registerBenchmarkIO(register##TYPE(m));
 #include "bench/BenchmarkFamilies.inc"
@@ -109,6 +131,10 @@ void registerBench(nb::module_& m) {
       "json"_a, nb::kw_only(), "source"_a = "<manifest>",
       "Parse a strict benchmark manifest.");
 
+  registerHopping(
+      m.def_submodule("hopping", "Jordan-Wigner hopping benchmarks."));
+  registerMaxCut(m.def_submodule(
+      "maxcut", "Compilation benchmarks for MaxCut on a tree."));
   registerRouting(
       m.def_submodule("routing", "Routing benchmarks and reference routes."));
 }

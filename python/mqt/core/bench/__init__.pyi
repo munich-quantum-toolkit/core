@@ -8,13 +8,17 @@
 
 """Typed benchmark instances and references."""
 
+import enum
+
 from mqt.core.bench import bv as bv
 from mqt.core.bench import dj as dj
 from mqt.core.bench import fan_out as fan_out
 from mqt.core.bench import ghz as ghz
 from mqt.core.bench import grover as grover
 from mqt.core.bench import grover_weak_measurement as grover_weak_measurement
+from mqt.core.bench import hopping as hopping
 from mqt.core.bench import magic_state_distillation as magic_state_distillation
+from mqt.core.bench import maxcut as maxcut
 from mqt.core.bench import mbqc as mbqc
 from mqt.core.bench import modular_multiplier as modular_multiplier
 from mqt.core.bench import multiplexer as multiplexer
@@ -62,6 +66,39 @@ class Evaluation:
     @property
     def success_probability(self) -> float | None:
         """The observed success probability, when defined."""
+
+class CostMetric(enum.Enum):
+    """The objective minimized by a compiler benchmark."""
+
+    INSERTED_SWAPS = 0
+
+    NATIVE_CX = 1
+
+class CostReference:
+    """An exact minimum under the benchmark's cost model."""
+
+    @property
+    def metric(self) -> CostMetric:
+        """The cost being minimized."""
+
+    @property
+    def minimum(self) -> int:
+        """The minimum achievable cost."""
+
+class CostEvaluation:
+    """A comparison with an exact cost reference."""
+
+    @property
+    def excess(self) -> int:
+        """The observed cost minus the minimum."""
+
+    @property
+    def fraction_closed(self) -> float | None:
+        """The fraction of the baseline gap closed.
+
+        Negative values indicate regressions. The fraction is None if the baseline
+        is absent or already optimal.
+        """
 
 def from_instance_specification_json(
     json: str, *, source: str = "<instance-specification>"
