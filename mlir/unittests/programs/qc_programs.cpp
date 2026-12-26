@@ -1364,15 +1364,6 @@ Value powSingleExponent(QCProgramBuilder& b) {
   b.pow(6.0, q[0], [&](Value qubits) { b.rx(0.123, qubits); });
   return b.measure(q[0]);
 }
-
-Value nestedPowBranchCut(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  b.pow(0.5, q[0], [&](Value outer) {
-    b.pow(2.0, outer, [&](Value inner) { b.x(inner); });
-  });
-  return b.measure(q[0]);
-}
-
 Value powRxx(QCProgramBuilder& b) {
   auto q = b.allocQubitRegister(2);
   b.pow(2.0, {q[0], q[1]},
@@ -1397,13 +1388,6 @@ Value powRxNeg(QCProgramBuilder& b) {
   b.pow(2.0, q[0], [&](Value qubits) { b.rx(-0.123, qubits); });
   return b.measure(q[0]);
 }
-
-Value negPowH(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  b.pow(-0.5, q[0], [&](Value qubits) { b.h(qubits); });
-  return b.measure(q[0]);
-}
-
 Value invPowHFrac(QCProgramBuilder& b) {
   auto q = b.allocQubitRegister(1);
   b.inv(q[0], [&](ValueRange args) {
