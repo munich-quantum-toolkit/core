@@ -1554,12 +1554,12 @@ static LogicalResult bindValuePairs(ValueRange sources, ValueRange dests,
       }
       values.emplace_back(*q);
     } else if (isQubitTensor(dest.getType(), 1)) {
-      const auto slots = walk.tensors->lookup(src);
+      auto slots = walk.tensors->lookup(src);
       if (!slots) {
         return op->emitError()
                << "qtensor SSA value is not mapped for QCO DD simulation";
       }
-      values.emplace_back(slots);
+      values.emplace_back(std::move(slots));
     } else if (isa<cbit::RegisterType>(dest.getType())) {
       const auto it = walk.classical->registers.find(src);
       if (it == walk.classical->registers.end()) {
@@ -1592,13 +1592,15 @@ static LogicalResult bindValuePairs(ValueRange sources, ValueRange dests,
     if (isa<QubitType>(dest.getType())) {
       walk.qubits->bind(dest, std::get<dd::Qubit>(value));
     } else if (isQubitTensor(dest.getType(), 1)) {
-      walk.tensors->bind(dest, std::get<TensorState>(value));
+      walk.tensors->bind(dest, std::get<TensorState>(std::move(value)));
     } else if (isa<cbit::RegisterType>(dest.getType())) {
       walk.classical->registers[dest] =
-          std::get<std::shared_ptr<ClassicalEnv::RegisterState>>(value);
+          std::get<std::shared_ptr<ClassicalEnv::RegisterState>>(
+              std::move(value));
     } else if (isa<MemRefType>(dest.getType())) {
       walk.classical->memrefs[dest] =
-          std::get<std::shared_ptr<ClassicalEnv::MemRefState>>(value);
+          std::get<std::shared_ptr<ClassicalEnv::MemRefState>>(
+              std::move(value));
     } else if (std::holds_alternative<dd::Qubit>(value)) {
       walk.classical->values.erase(dest);
       walk.classical->deferredMeasurements[dest] = std::get<dd::Qubit>(value);

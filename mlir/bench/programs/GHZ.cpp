@@ -15,11 +15,11 @@
 #include "Programs.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
-#include "mlir/Dialect/SCF/IR/SCF.h"
-#include "mlir/IR/Builders.h"
 #include "mlir/IR/Value.h"
 #include "mlir/IR/ValueRange.h"
 #include "mlir/Support/LLVM.h"
+
+#include "llvm/ADT/SmallVector.h"
 
 #include <cstdint>
 
@@ -59,21 +59,19 @@ static void prepareMeasurementBasedGHZ(qc::QCProgramBuilder& b, Value q,
 
   // The incoming parity aligns the left neighbor with qubit zero. The
   // current measurement contributes to the correction for the next pair.
-  auto loop = scf::ForOp::create(
-      b, one, b.indexConstant(size), two, ValueRange{b.boolConstant(false)},
-      [&](OpBuilder& builder, Location loc, Value i, ValueRange args) {
+  auto parity = b.scfFor(
+      one, size, two, b.boolConstant(false), [&](Value i, ValueRange args) {
         auto left = b.loadQubit(q, arith::SubIOp::create(b, i, one));
         auto odd = b.loadQubit(q, i);
         auto bit = b.measure(odd);
         b.scfIf(bit, [&] { b.x(odd); });
         b.scfIf(args.front(), [&] { b.x(left); });
         b.cx(left, odd);
-        auto parity = arith::XOrIOp::create(b, args.front(), bit);
-        scf::YieldOp::create(builder, loc, ValueRange{parity.getResult()});
+        return SmallVector<Value>{arith::XOrIOp::create(b, args.front(), bit)};
       });
   if (size % 2 != 0) {
     auto last = b.loadQubit(q, b.indexConstant(size - 1));
-    b.scfIf(loop.getResult(0), [&] { b.x(last); });
+    b.scfIf(parity.front(), [&] { b.x(last); });
   }
 }
 

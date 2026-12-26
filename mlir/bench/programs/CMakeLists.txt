@@ -33,6 +33,7 @@ add_library(
     RippleCarryAdder.cpp
     Shor.cpp
     Simon.cpp
+    SyndromeMeasurementAndCorrection.cpp
     Teleportation.cpp
     VQEAnsatz.cpp
     WState.cpp)

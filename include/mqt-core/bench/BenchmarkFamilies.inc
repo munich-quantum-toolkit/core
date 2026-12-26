@@ -46,6 +46,9 @@ MQT_BENCHMARK_FAMILY(RepeatUntilSuccess, repeatUntilSuccess,
 MQT_BENCHMARK_FAMILY(RippleCarryAdder, rippleCarryAdder, "ripple-carry-adder", 1)
 MQT_BENCHMARK_FAMILY(Shor, shor, "shor", 1)
 MQT_BENCHMARK_FAMILY(Simon, simon, "simon", 1)
+MQT_BENCHMARK_FAMILY(SyndromeMeasurementAndCorrection,
+                     syndromeMeasurementAndCorrection,
+                     "syndrome-measurement-and-correction", 1)
 MQT_BENCHMARK_FAMILY(Teleportation, teleportation, "teleportation", 1)
 MQT_BENCHMARK_FAMILY(VQEAnsatz, vqeAnsatz, "vqe-ansatz", 1)
 MQT_BENCHMARK_FAMILY(WState, wState, "w-state", 1)

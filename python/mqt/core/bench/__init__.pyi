@@ -28,6 +28,7 @@ from mqt.core.bench import ripple_carry_adder as ripple_carry_adder
 from mqt.core.bench import routing as routing
 from mqt.core.bench import shor as shor
 from mqt.core.bench import simon as simon
+from mqt.core.bench import syndrome_measurement_and_correction as syndrome_measurement_and_correction
 from mqt.core.bench import teleportation as teleportation
 from mqt.core.bench import vqe_ansatz as vqe_ansatz
 from mqt.core.bench import w_state as w_state
@@ -84,6 +85,7 @@ def from_instance_specification_json(
     | ripple_carry_adder.RippleCarryAdder
     | shor.Shor
     | simon.Simon
+    | syndrome_measurement_and_correction.SyndromeMeasurementAndCorrection
     | teleportation.Teleportation
     | vqe_ansatz.VQEAnsatz
     | w_state.WState
@@ -112,6 +114,7 @@ def from_manifest_json(
     | ripple_carry_adder.RippleCarryAdder
     | shor.Shor
     | simon.Simon
+    | syndrome_measurement_and_correction.SyndromeMeasurementAndCorrection
     | teleportation.Teleportation
     | vqe_ansatz.VQEAnsatz
     | w_state.WState

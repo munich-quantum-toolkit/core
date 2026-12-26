@@ -41,6 +41,7 @@
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/IR/OwningOpRef.h"
 #include "mlir/IR/Value.h"
+#include "mlir/IR/ValueRange.h"
 #include "mlir/IR/Verifier.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "mlir/Parser/Parser.h"
@@ -388,6 +389,17 @@ TEST_F(QCTest, CleanupDoesNotHoistStaticQubitsAcrossIsolationBoundaries) {
   moduleOp->walk([&](StaticOp op) { staticOp = op; });
   ASSERT_TRUE(staticOp);
   EXPECT_TRUE(isa<ModuleOp>(staticOp->getParentOp()));
+}
+
+TEST_F(QCTest, BuilderRejectsChangedLoopStateType) {
+  EXPECT_DEATH(
+      {
+        QCProgramBuilder builder(context.get());
+        builder.scfFor(
+            0, 2, 1, builder.boolConstant(false),
+            [](Value i, ValueRange) { return SmallVector<Value>{i}; });
+      },
+      "scf.for body must preserve the number and types of loop-carried values");
 }
 
 TEST_F(QCTest, BuilderRejectsMixedStaticAndDynamicQubitAllocationModes) {

@@ -17,6 +17,7 @@
 #include "bench/MagicStateDistillation.hpp"
 #include "bench/RepeatUntilSuccess.hpp"
 #include "bench/Simon.hpp"
+#include "bench/SyndromeMeasurementAndCorrection.hpp"
 #include "bench/Teleportation.hpp"
 #include "bench/WState.hpp"
 
@@ -244,6 +245,37 @@ Ideal outcomes are uniform over bitstrings whose dot product with the
 hidden bitstring is zero modulo two.)pb");
   registerBenchmarkAPI(simon);
   return simon;
+}
+
+nb::class_<bench::SyndromeMeasurementAndCorrection>
+registerSyndromeMeasurementAndCorrection(nb::module_& parent) {
+  const auto m = parent.def_submodule(
+      "syndrome_measurement_and_correction",
+      "Syndrome measurement and correction benchmark instances and options.");
+  registerOptions<bench::SyndromeMeasurementAndCorrectionOptions>(
+      m,
+      "Parameters for one syndrome measurement and correction benchmark "
+      "instance.",
+      {
+          R"pb(Number of data qubits in the repetition code.
+
+Must be odd and at least three. The total qubit count (three times the
+number of data qubits) must fit an unsigned 64-bit integer.)pb",
+      });
+  auto syndromeMeasurementAndCorrection =
+      nb::class_<bench::SyndromeMeasurementAndCorrection>(
+          m, "SyndromeMeasurementAndCorrection",
+          R"pb(A validated syndrome measurement and correction benchmark.
+
+The circuit encodes half of a Bell pair in a bit-flip repetition code.
+It injects up to :math:`(n-1)/2` bit flips on :math:`n` data qubits and corrects
+them using ideal measurements of adjacent :math:`ZZ` checks.
+The one-bit result is zero if decoding restores the Bell pair and all
+remaining data qubits return to zero.)pb");
+  registerBenchmarkAPI(syndromeMeasurementAndCorrection,
+                       "options"_a =
+                           bench::SyndromeMeasurementAndCorrectionOptions{});
+  return syndromeMeasurementAndCorrection;
 }
 
 nb::class_<bench::Teleportation> registerTeleportation(nb::module_& parent) {

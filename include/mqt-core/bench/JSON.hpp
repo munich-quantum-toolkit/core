@@ -30,6 +30,7 @@
 #include "bench/RippleCarryAdder.hpp"
 #include "bench/Shor.hpp"
 #include "bench/Simon.hpp"
+#include "bench/SyndromeMeasurementAndCorrection.hpp"
 #include "bench/Teleportation.hpp"
 #include "bench/VQEAnsatz.hpp"
 #include "bench/WState.hpp"
@@ -44,12 +45,11 @@
 namespace mqt::bench {
 
 /// One validated benchmark instance from the JSON registry.
-using BenchmarkInstance =
-    std::variant<BV, DJ, FanOut, GHZ, Grover, GroverWeakMeasurement,
-                 MagicStateDistillation, MBQC, ModularMultiplier, Multiplexer,
-                 QAE, QAOA, QFT, QFTAdder, QPE, RepeatUntilSuccess,
-                 RippleCarryAdder, Shor, Simon, Teleportation, VQEAnsatz,
-                 WState>;
+using BenchmarkInstance = std::variant<
+    BV, DJ, FanOut, GHZ, Grover, GroverWeakMeasurement, MagicStateDistillation,
+    MBQC, ModularMultiplier, Multiplexer, QAE, QAOA, QFT, QFTAdder, QPE,
+    RepeatUntilSuccess, RippleCarryAdder, Shor, Simon,
+    SyndromeMeasurementAndCorrection, Teleportation, VQEAnsatz, WState>;
 
 /// Owns a validated benchmark and its canonical manifest metadata.
 struct ParsedBenchmark {

@@ -373,11 +373,7 @@ def test_qae_device_execution(ddsim_device: Device) -> None:
 def test_qpe_device_execution(ddsim_device: Device, method: qpe.Method, program_format: ProgramFormat) -> None:
     """Recover QPE's exact phase through mapped OpenQASM and QIR execution."""
     benchmark = qpe.QPE(qpe.Options(precision=8, phase=Fraction(3, 8), method=method))
-    job = submit_program(
-        benchmark.generate(), target=ddsim_device, program_format=program_format, num_shots=32, seed=17
-    )
-    job.wait()
-    counts = job.get_counts()
+    counts = sample(benchmark.generate(), target=ddsim_device, program_format=program_format, shots=32, seed=17)
     assert counts == {"01100000": 32}
     assert benchmark.evaluate(counts).total_variation_distance == pytest.approx(0)
 

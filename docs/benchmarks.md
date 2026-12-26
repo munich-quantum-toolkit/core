@@ -860,23 +860,22 @@ following the
 [iterative phase-estimation construction](https://arxiv.org/abs/quant-ph/0610214).
 The controlled unitary powers extract information about the eigenphase, while
 the feedback implements a semiclassical inverse QFT. At eight-bit precision MQT
-Core's two methods use nine and two qubits, respectively.
+Core's two methods use nine and two qubits, respectively. `sample` returns the
+bits in program order even when the device measures them in a different order.
 
 ```{code-cell} ipython3
 from fractions import Fraction
 
 from mqt.core.bench import qpe
-from mqt.core.mlir import compile_program, submit_program
+from mqt.core.mlir import sample
 from mqt.core.qdmi import open_ddsim_device
 
 device = open_ddsim_device(9)
 for method in (qpe.Method.STANDARD, qpe.Method.ITERATIVE):
     phase_estimation = qpe.QPE(qpe.Options(precision=8, phase=Fraction(3, 8), method=method))
-    compiled = compile_program(phase_estimation.generate(), target=device)
-    job = submit_program(compiled, target=device, num_shots=64, seed=17)
-    job.wait()
-    assert job.get_counts() == {"01100000": 64}
-    assert phase_estimation.evaluate(job.get_counts()).total_variation_distance < 1e-12
+    counts = sample(phase_estimation.generate(), target=device, shots=64, seed=17)
+    assert counts == {"01100000": 64}
+    assert phase_estimation.evaluate(counts).total_variation_distance < 1e-12
 ```
 
 A phase such as $1/3$ lies between eight-bit estimates, giving a distribution
@@ -885,10 +884,8 @@ analytic reference; finite samples generally have nonzero distance.
 
 ```{code-cell} ipython3
 approximate = qpe.QPE(qpe.Options(precision=8, phase=Fraction(1, 3), method=qpe.Method.ITERATIVE))
-compiled = compile_program(approximate.generate(), target=device)
-job = submit_program(compiled, target=device, num_shots=4096, seed=17)
-job.wait()
-evaluation = approximate.evaluate(job.get_counts())
+counts = sample(approximate.generate(), target=device, shots=4096, seed=17)
+evaluation = approximate.evaluate(counts)
 assert evaluation.total_variation_distance < 0.08
 print(f"Total variation distance: {evaluation.total_variation_distance:.3f}")
 ```
@@ -1066,6 +1063,42 @@ for k in range(8):
     outcome = f"{k:03b}"
     if probability := period.probability(outcome):
         print(outcome, probability)
+```
+
+### Syndrome measurement and correction
+
+The `syndrome-measurement-and-correction` family encodes half of a Bell pair in
+a [bit-flip repetition code](https://arxiv.org/abs/1907.11157). Set
+`data_qubits` to an odd number $n=2t+1$ of at least three. Starting at qubit
+zero, the circuit flips each data qubit with probability $1/2$ until it has
+flipped $t$ qubits or visited all $n$.
+
+One round of ideal $ZZ$ measurements on
+[adjacent pairs](https://arxiv.org/abs/2308.08909) gives the syndrome. Starting
+with zero, the cumulative parities of the syndrome bits form either the error
+pattern or its complement. The decoder counts ones as it computes each parity.
+If more than $t$ parities are one, it uses the complement. It applies $X$ to
+each qubit in the resulting error pattern.
+
+The circuit undoes the encoding and Bell preparation. The one-bit `result` is
+`0` if the reference and all data qubits measure zero, as they do in ideal
+execution. The [Bell pair check](https://arxiv.org/abs/quant-ph/9604034) detects
+logical phase flips, but the code corrects only bit flips.
+
+The circuit uses $n$ data qubits, $n$ qubits for error injection, $n-1$ syndrome
+ancillas, and one reference qubit. The total of $3n$ qubits must fit an unsigned
+64-bit integer. For `jeff` export, $n$ must fit a signed 32-bit loop bound.
+
+```{code-cell} ipython3
+from mqt.core.bench import syndrome_measurement_and_correction
+from mqt.core.mlir import sample
+
+recovery = syndrome_measurement_and_correction.SyndromeMeasurementAndCorrection(
+    syndrome_measurement_and_correction.Options(data_qubits=5)
+)
+counts = sample(recovery.generate(), shots=128, seed=17)
+assert counts == {"0": 128}
+print(counts)
 ```
 
 ### VQE ansatz
