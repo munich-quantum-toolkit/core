@@ -30,8 +30,8 @@
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/DynamicAPInt.h"
 #include "llvm/ADT/STLExtras.h"
-#include "llvm/ADT/Sequence.h"
 #include "llvm/ADT/ScopeExit.h"
+#include "llvm/ADT/Sequence.h"
 #include "llvm/ADT/SetOperations.h"
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/SmallVector.h"
@@ -1325,9 +1325,8 @@ private:
     }
     const auto width = asSigned(constant);
     if (!width || *width < 1 || std::cmp_greater(*width, maxWidth)) {
-      return fail(location,
-                  "type supports widths from 1 through " +
-                      std::to_string(maxWidth));
+      return fail(location, "type supports widths from 1 through " +
+                                std::to_string(maxWidth));
     }
     return static_cast<uint64_t>(*width);
   }
