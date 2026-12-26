@@ -89,18 +89,14 @@ def _random_unitary(dimension: int, seed: int) -> NDArray[np.complex128]:
     return np.linalg.qr(rng.normal(size=(dimension, dimension)) + 1j * rng.normal(size=(dimension, dimension)))[0]
 
 
-def _test_payload_specification() -> PayloadSpecification:
-    """Return the selected payload contract for target tests."""
-    return PayloadSpecification(PayloadFormat("qir", "2.1.0", "base", PayloadEncoding.BINARY))
-
-
 def _test_target_environment(target: CompilerTarget) -> TargetEnvironment:
     """Pair a compiler target with the test payload specification.
 
     Returns:
         The complete target environment.
     """
-    return TargetEnvironment(target, _test_payload_specification())
+    payload_format = PayloadFormat("qir", "2.1.0", "base", PayloadEncoding.BINARY)
+    return TargetEnvironment(target, PayloadSpecification(payload_format))
 
 
 STANDARD_GATES = (
@@ -2007,8 +2003,7 @@ def test_repeated_definition_graph_remains_compact() -> None:
     assert restored.ir.count("qc.call") == (2 * levels) + 1
 
 
-def test_custom_gate_export_reuses_a_long_call_chain() -> None:
-    """Export repeated calls after visiting enough helpers to grow the graph."""
+def _custom_gate_chain(levels: int) -> tuple[list[str], str]:
     functions = [
         """  func.func private @leaf(%q: !qc.qubit) attributes {mqt.unitary} {
     qc.h %q : !qc.qubit
@@ -2016,7 +2011,7 @@ def test_custom_gate_export_reuses_a_long_call_chain() -> None:
   }"""
     ]
     callee = "leaf"
-    for level in range(59):
+    for level in range(levels):
         name = f"level_{level}"
         functions.append(
             f"""  func.func private @{name}(%q: !qc.qubit) attributes {{mqt.unitary}} {{
@@ -2025,6 +2020,12 @@ def test_custom_gate_export_reuses_a_long_call_chain() -> None:
   }}"""
         )
         callee = name
+    return functions, callee
+
+
+def test_custom_gate_export_reuses_a_long_call_chain() -> None:
+    """Export repeated calls after visiting enough helpers to grow the graph."""
+    functions, callee = _custom_gate_chain(59)
     functions.append(
         f"""  func.func @main() attributes {{mqt.entry_point}} {{
     %q = qc.alloc : !qc.qubit
@@ -2044,22 +2045,7 @@ def test_custom_gate_export_reuses_a_long_call_chain() -> None:
 
 def test_custom_gate_export_checks_longest_shared_call_path() -> None:
     """Reject a deep path even when its shared leaf was already visited."""
-    functions = [
-        """  func.func private @leaf(%q: !qc.qubit) attributes {mqt.unitary} {
-    qc.h %q : !qc.qubit
-    return
-  }"""
-    ]
-    callee = "leaf"
-    for level in range(64):
-        name = f"level_{level}"
-        functions.append(
-            f"""  func.func private @{name}(%q: !qc.qubit) attributes {{mqt.unitary}} {{
-    qc.call @{callee}(%q) : !qc.qubit
-    return
-  }}"""
-        )
-        callee = name
+    functions, callee = _custom_gate_chain(64)
     functions.append(
         f"""  func.func @main() attributes {{mqt.entry_point}} {{
     %q = qc.alloc : !qc.qubit

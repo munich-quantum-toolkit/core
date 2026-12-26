@@ -116,12 +116,12 @@ def vendored_files(root: Path) -> dict[Path, bytes]:
     if not provenance_path.is_file():
         msg = f"vendored snapshot has no provenance: {root}"
         raise RuntimeError(msg)
-    provenance = json.loads(provenance_path.read_text(encoding="utf-8"))
-    files = provenance.get("files")
-    if not isinstance(files, dict) or not all(isinstance(path, str) for path in files):
-        msg = f"vendored snapshot has invalid file provenance: {root}"
-        raise RuntimeError(msg)
-    paths = {Path(path) for path in files}
+    match json.loads(provenance_path.read_text(encoding="utf-8")).get("files"):
+        case dict() as files:
+            paths = {Path(path) for path in files}
+        case _:
+            msg = f"vendored snapshot has invalid file provenance: {root}"
+            raise RuntimeError(msg)
     contents = directory_contents(root)
     if any(path not in contents for path in paths):
         msg = f"vendored snapshot is missing recorded content: {root}"
@@ -176,11 +176,10 @@ def populate_vendor_tree(target: Path, version: str, wheel: Path, artifact: Json
     if embedded_match is None or embedded_match.group(1) != version:
         msg = "wheel C API headers do not embed the requested Qiskit version"
         raise RuntimeError(msg)
-    embedded_version = embedded_match.group(1)
 
     provenance = {
         "component": "Qiskit C API headers",
-        "embedded_version": embedded_version,
+        "embedded_version": version,
         "license": "Apache-2.0",
         "qiskit_version": version,
         "source": {
