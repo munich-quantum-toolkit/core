@@ -2332,7 +2332,7 @@ build = [
     { name = "scikit-build-core", specifier = ">=1.2" },
 ]
 cpp-lint = [
-    { name = "cpp-linter", specifier = "==2.0.1" },
+    { name = "cpp-linter", specifier = "~=2.0.1" },
     { name = "nanobind", specifier = "~=3.1.0" },
 ]
 dev = [
