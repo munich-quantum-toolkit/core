@@ -81,23 +81,6 @@ TEST(GenerateProgramTest, TreeCosts) {
   llvm::consumeError(invalid.takeError());
 }
 
-TEST(GenerateProgramTest, SharesWideParityAcrossBranches) {
-  std::vector<CompilerTarget::Coupling> edges;
-  for (int64_t i = 1; i < 64; ++i) {
-    edges.emplace_back((i - 1) / 2, i);
-  }
-  const auto hopping =
-      value(Hopping::create(edges, 10, HoppingMethod::Separate));
-  const TargetEnvironment environment(
-      hopping.target(),
-      value(PayloadSpecification::forProgramFormat(ProgramFormat::OpenQASM3)));
-  auto compiled =
-      runDefaultPipeline(hopping.generate(), ProgramFormat::QC, environment);
-  MQT_ASSERT_SUCCESS(compiled);
-  EXPECT_EQ(std::get<QCProgram>(*compiled).inspect().gateCounts.at("cx"),
-            hopping.reference().minimum);
-}
-
 TEST(GenerateProgramTest, RequiresTree) {
   auto empty = Hopping::create({});
   EXPECT_FALSE(empty);

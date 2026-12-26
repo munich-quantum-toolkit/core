@@ -32,6 +32,7 @@
 #include "mqt/Dialect/QTensor/IR/QTensorOps.h"
 #include "mqt/Support/Passes.h"
 #include "mqt/Support/RandomSeed.h"
+#include "mqt/bench/Generate.h"
 
 #include "CompilerPipelineTest.h"
 #include "QCOProgramBuilder.h"
@@ -77,6 +78,7 @@
 #include <string>
 #include <tuple>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace mqt::test::compiler::target_layout {
@@ -990,6 +992,23 @@ TEST_F(CompilerPipelineTest, ChoosePauliRotationsAfterRouting) {
             "h q[0]; h q[3]; parity(0.19) q[0],q[1],q[2],q[3]; h q[0]; h q[3];",
         environment, {}, limit, limit);
   }
+}
+
+TEST_F(CompilerPipelineTest, SharesWideParityAcrossBranches) {
+  std::vector<CompilerTarget::Coupling> edges;
+  for (int64_t i = 1; i < 64; ++i) {
+    edges.emplace_back((i - 1) / 2, i);
+  }
+  const auto hopping = llvm::cantFail(
+      bench::Hopping::create(edges, 10, bench::HoppingMethod::Separate));
+  const TargetEnvironment environment(
+      hopping.target(), llvm::cantFail(PayloadSpecification::forProgramFormat(
+                            ProgramFormat::OpenQASM3)));
+  auto compiled =
+      runDefaultPipeline(hopping.generate(), ProgramFormat::QC, environment);
+  MQT_ASSERT_SUCCESS(compiled);
+  EXPECT_EQ(std::get<QCProgram>(*compiled).inspect().gateCounts.at("cx"),
+            hopping.reference().minimum);
 }
 
 TEST_F(CompilerPipelineTest, SwapElisionFollowsTargetTopology) {

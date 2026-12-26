@@ -38,6 +38,7 @@ target_link_libraries(
   PRIVATE
     MQTCoreTestSupport
     GTest::gtest_main
+    MQT::CoreBenchGenerate
     MQT::CoreQIRJIT
     MLIRVerificationTest
     MQTCompilerQDMIAdapter
