@@ -397,13 +397,18 @@ def test_later_native_status_read_failure_keeps_confirmed_siblings() -> None:
     fixture = BatchFixture(native=True)
     fixture.submit()
     shared = fixture.jobs[0]
+    shared.id = "job-42"
+    shared.check.return_value = Job.Status.RUNNING
+    assert fixture.statuses() == (Job.Status.RUNNING,) * 3
     shared.check.return_value = Job.Status.FAILED
     cause = RuntimeError("status unavailable")
-    shared.get_program_status.side_effect = [Job.Status.DONE, cause, Job.Status.DONE, Job.Status.DONE]
+    shared.get_program_status.side_effect = [Job.Status.DONE, cause, Job.Status.DONE, cause, Job.Status.DONE]
 
     with pytest.raises(RuntimeError, match="status unavailable") as caught:
         fixture.result()
     assert caught.value.__cause__ is cause
+    assert all(entry.attempts[-1].job_status == Job.Status.FAILED for entry in fixture.entries)
+    assert "job 'job-42' FAILED with unknown outcomes for programs [1]" in str(caught.value)
     assert [entry.result for entry in fixture.entries] == ["0", None, "2"]
     assert [entry.attempts[-1].status for entry in fixture.entries] == [
         Job.Status.DONE,
@@ -412,7 +417,10 @@ def test_later_native_status_read_failure_keeps_confirmed_siblings() -> None:
     ]
     assert fixture.submitted == [0, 1, 2]
 
+    with pytest.raises(RuntimeError, match="status unavailable"):
+        fixture.statuses()
     fixture.result()
+    assert shared.check.call_count == 2
     assert [entry.result for entry in fixture.entries] == ["0", "1", "2"]
     assert fixture.submitted == [0, 1, 2]
 

@@ -652,6 +652,7 @@ def test_unreported_programs_require_explicit_replacement(
     job_id.side_effect = RuntimeError("ID unavailable")
     with pytest.raises(JobExecutionError, match=f"job {aggregate.name}.*unknown outcomes"):
         job.result()
+    assert shared.get_program_status.call_count == 2
     submit.assert_called_once()
 
     job.resubmit([1], allow_unknown=True)
