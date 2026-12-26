@@ -22,6 +22,7 @@
 #include <array>
 #include <cstddef>
 #include <string>
+#include <utility>
 #include <variant>
 
 using namespace mlir;
@@ -490,80 +491,48 @@ OPENQASM 3.1;
 }
 
 TEST(OpenQASMFrontendTest, DiagnosesMalformedLexicalAndGrammarFamilies) {
-  struct InvalidSource {
-    llvm::StringRef name;
-    llvm::StringRef source;
-  };
-  const auto fixtures = std::to_array<InvalidSource>({
-      {.name = "unterminated-comment", .source = "OPENQASM 3.1; /*"},
+  constexpr auto fixtures = std::to_array<
+      std::pair<llvm::StringRef, llvm::StringRef>>({
+      {"unterminated-comment", "OPENQASM 3.1; /*"},
+      {"unterminated-string", "OPENQASM 3.1; include \"missing.inc;"},
+      {"missing-include", "OPENQASM 3.1; include \"missing.inc\";"},
+      {"invalid-hardware-qubit", "OPENQASM 3.1; qubit q; x $;"},
+      {"float-overflow", "OPENQASM 3.1; float value = 1e99999;"},
+      {"missing-duration-initializer", "OPENQASM 3.1; duration wait_time;"},
+      {"opaque-with-body", "OPENQASM 2.0; opaque custom q {}"},
+      {"output-qubit", "OPENQASM 3.1; output qubit q;"},
+      {"const-qubit", "OPENQASM 3.1; const qubit q;"},
+      {"duplicate-version", "OPENQASM 3.1; OPENQASM 3.1;"},
+      {"non-string-include", "OPENQASM 3.1; include stdgates.inc;"},
+      {"gate-designator", "OPENQASM 3.1; gate custom[2] q {}"},
+      {"missing-range-members", "OPENQASM 3.1; for int i in [:] {}"},
+      {"missing-while-condition", "OPENQASM 3.1; while () {}"},
       {
-          .name = "unterminated-string",
-          .source = "OPENQASM 3.1; include \"missing.inc;",
+          "switch-without-cases",
+          "OPENQASM 3.1; int value = 0; switch (value) {}",
       },
       {
-          .name = "missing-include",
-          .source = "OPENQASM 3.1; include \"missing.inc\";",
+          "switch-case-after-default",
+          "OPENQASM 3.1; int value = 0; switch (value) { default {} case 0 {} "
+          "}",
       },
       {
-          .name = "invalid-hardware-qubit",
-          .source = "OPENQASM 3.1; qubit q; x $;",
+          "switch-with-repeated-default",
+          "OPENQASM 3.1; int value = 0; switch (value) { case 0 {} default {} "
+          "default {} }",
       },
-      {
-          .name = "float-overflow",
-          .source = "OPENQASM 3.1; float value = 1e99999;",
-      },
-      {
-          .name = "missing-duration-initializer",
-          .source = "OPENQASM 3.1; duration wait_time;",
-      },
-      {
-          .name = "opaque-with-body",
-          .source = "OPENQASM 2.0; opaque custom q {}",
-      },
-      {.name = "output-qubit", .source = "OPENQASM 3.1; output qubit q;"},
-      {.name = "const-qubit", .source = "OPENQASM 3.1; const qubit q;"},
-      {.name = "duplicate-version", .source = "OPENQASM 3.1; OPENQASM 3.1;"},
-      {
-          .name = "non-string-include",
-          .source = "OPENQASM 3.1; include stdgates.inc;",
-      },
-      {
-          .name = "gate-designator",
-          .source = "OPENQASM 3.1; gate custom[2] q {}",
-      },
-      {
-          .name = "missing-range-members",
-          .source = "OPENQASM 3.1; for int i in [:] {}",
-      },
-      {
-          .name = "missing-while-condition",
-          .source = "OPENQASM 3.1; while () {}",
-      },
-      {
-          .name = "switch-without-cases",
-          .source = "OPENQASM 3.1; int value = 0; switch (value) {}",
-      },
-      {
-          .name = "switch-case-after-default",
-          .source = "OPENQASM 3.1; int value = 0; switch (value) { "
-                    "default {} case 0 {} }",
-      },
-      {
-          .name = "switch-with-repeated-default",
-          .source = "OPENQASM 3.1; int value = 0; switch (value) { "
-                    "case 0 {} default {} default {} }",
-      },
-      {
-          .name = "const-without-initializer",
-          .source = "OPENQASM 3.1; const int value;",
-      },
+      {"const-without-initializer", "OPENQASM 3.1; const int value;"},
   });
 
-  for (const auto& fixture : fixtures) {
-    SCOPED_TRACE(fixture.name.str());
-    auto analyzed = openqasm::frontend::analyzeOpenQASM(fixture.source);
-    ASSERT_FALSE(analyzed);
-    ASSERT_FALSE(analyzed.diagnostics.empty());
+  for (const auto& [name, source] : fixtures) {
+    SCOPED_TRACE(name.str());
+    SCOPED_TRACE(source.str());
+    auto analyzed = openqasm::frontend::analyzeOpenQASM(source);
+    EXPECT_FALSE(analyzed);
+    if (analyzed.diagnostics.empty()) {
+      ADD_FAILURE() << "Expected a diagnostic";
+      continue;
+    }
     EXPECT_FALSE(analyzed.diagnostics.front().message.empty());
   }
 }
