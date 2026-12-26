@@ -223,7 +223,7 @@ Expected<CVec> getVector(const vEdge& edge, const fp threshold) {
   }
   if (edge.minWidth() > MAX_DENSE_QUBITS) {
     return createStringError(
-        std::make_error_code(std::errc::result_out_of_range),
+        std::make_error_code(std::errc::not_enough_memory),
         "dense statevector dimensions exceed addressable memory");
   }
 
