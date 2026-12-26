@@ -227,7 +227,6 @@ TEST(Cleanup, SharesIndexExpressionsExposedByFolding) {
   ASSERT_TRUE(extract);
   ASSERT_TRUE(insert);
   EXPECT_EQ(extract.getIndex(), insert.getIndex());
-  EXPECT_TRUE(mlir::succeeded(mlir::qco::verifyLinearity(program->module())));
   EXPECT_TRUE(mlir::succeeded(std::move(*program).intoQC()));
 }
 

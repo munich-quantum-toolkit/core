@@ -335,16 +335,7 @@ TEST(CompilerQDMIAdapterTest, SerializesExactHeterogeneousPlacements) {
       return queryDevice(session, property, size, value, sizeRet);
     }
     constexpr auto format = QDMI_PROGRAM_FORMAT_QASM3;
-    if (sizeRet) {
-      *sizeRet = sizeof(format);
-    }
-    if (value) {
-      if (size < sizeof(format)) {
-        return QDMI_ERROR_INVALIDARGUMENT;
-      }
-      std::memcpy(value, &format, sizeof(format));
-    }
-    return QDMI_SUCCESS;
+    return qdmi::writeValue(format, size, value, sizeRet);
   };
   for (const auto& [first, last] : {std::pair{0, 1}, std::pair{1, 2}}) {
     auto program =
@@ -488,17 +479,7 @@ TEST(CompilerQDMIAdapterTest,
     if (property != QDMI_DEVICE_PROPERTY_SUPPORTEDPROGRAMFORMATS) {
       return query(session, property, size, value, sizeRet);
     }
-    const size_t required = formats.size() * sizeof(QDMI_Program_Format);
-    if (sizeRet != nullptr) {
-      *sizeRet = required;
-    }
-    if (value != nullptr) {
-      if (size < required) {
-        return QDMI_ERROR_INVALIDARGUMENT;
-      }
-      std::memcpy(value, formats.data(), required);
-    }
-    return QDMI_SUCCESS;
+    return qdmi::writeList(formats, size, value, sizeRet);
   };
   formats = {
       QDMI_PROGRAM_FORMAT_QASM2,
@@ -823,16 +804,7 @@ TEST(CompilerQDMIAdapterTest,
       return queryDevice(session, property, size, value, sizeRet);
     }
     constexpr auto format = QDMI_PROGRAM_FORMAT_IQMJSON;
-    if (sizeRet) {
-      *sizeRet = sizeof(format);
-    }
-    if (value) {
-      if (size < sizeof(format)) {
-        return QDMI_ERROR_INVALIDARGUMENT;
-      }
-      std::memcpy(value, &format, sizeof(format));
-    }
-    return QDMI_SUCCESS;
+    return qdmi::writeValue(format, size, value, sizeRet);
   };
   api->device_session_query_site_property =
       [](QDMI_Device_Session session, QDMI_Site site,
@@ -902,7 +874,6 @@ TEST(CompilerQDMIAdapterTest,
       llvm::cantFail(mlir::compileProgram(parseQC(source), device));
   EXPECT_EQ(creations, 0);
   EXPECT_EQ(compiled.programFormat(), QDMI_PROGRAM_FORMAT_QASM3);
-  ASSERT_GE(compiled.payload().size(), 4);
   EXPECT_TRUE(compiled.payload().starts_with("OPENQASM 3;"));
   const auto destination = llvm::cantFail(
       mlir::prepareProgramSubmission(device, {&compiled, &compiled}));
@@ -967,13 +938,11 @@ TEST(CompilerQDMIAdapterTest,
       (mlir::runDefaultPipeline(input->copy(), mlir::ProgramFormat::QIRAdaptive,
                                 restrictedEnvironment))
           .takeError());
-  EXPECT_FALSE(diagnostics.empty());
   EXPECT_NE(diagnostics.find("qir.arrays"), std::string::npos);
   diagnostics.clear();
   diagnostics = llvm::toString(
       mlir::CompiledProgram::compile(input->copy(), restrictedEnvironment)
           .takeError());
-  EXPECT_FALSE(diagnostics.empty());
   EXPECT_NE(diagnostics.find("qir.arrays"), std::string::npos);
 
   auto mapped = std::move(*input).intoQCO();
@@ -988,7 +957,6 @@ TEST(CompilerQDMIAdapterTest,
   diagnostics = llvm::toString(
       (mlir::runDefaultPipeline(qc->copy(), mlir::ProgramFormat::QIRAdaptive))
           .takeError());
-  EXPECT_FALSE(diagnostics.empty());
   EXPECT_NE(diagnostics.find("qir.arrays"), std::string::npos);
 
   for (const mlir::PayloadFormat& format : {
@@ -2262,8 +2230,7 @@ TEST(CompilerQDMIAdapterTest, TerminalReadoutAllowsIndependentGates) {
 }
 
 TEST(CompilerQDMIAdapterTest, PreservesClassicalWritesBeforeTerminalReadout) {
-  const auto context = mlir::createCompilerContext();
-  auto moduleOp = mlir::parseSourceString<mlir::ModuleOp>(R"mlir(module {
+  auto program = mlir::QCProgram::fromMLIRString(R"mlir(module {
     func.func private @write(%c: !cbit.reg<2>) {
       %true = arith.constant true
       %zero = arith.constant 0 : index
@@ -2279,11 +2246,8 @@ TEST(CompilerQDMIAdapterTest, PreservesClassicalWritesBeforeTerminalReadout) {
       cbit.store %bit, %c[%one] : !cbit.reg<2>
       return %c : !cbit.reg<2>
     }
-  })mlir",
-                                                          context.get());
-  ASSERT_TRUE(moduleOp);
-  auto program = mlir::QCProgram::fromModule(context, std::move(moduleOp));
-  ASSERT_TRUE(mlir::succeeded(program));
+  })mlir");
+  MQT_ASSERT_SUCCESS(program);
   const auto device = openTwoQubitDdsimDevice();
   auto compiled = mlir::CompiledProgram::serialize(std::move(*program), device,
                                                    QDMI_PROGRAM_FORMAT_QASM3);
@@ -2295,8 +2259,7 @@ TEST(CompilerQDMIAdapterTest, PreservesClassicalWritesBeforeTerminalReadout) {
 }
 
 TEST(CompilerQDMIAdapterTest, PreservesGeneralCallsAfterMeasurement) {
-  const auto context = mlir::createCompilerContext();
-  auto moduleOp = mlir::parseSourceString<mlir::ModuleOp>(R"mlir(module {
+  auto program = mlir::QCProgram::fromMLIRString(R"mlir(module {
     func.func private @flip(%unused: !qc.qubit) {
       %q = qc.static 0 : !qc.qubit
       qc.x %q : !qc.qubit
@@ -2312,11 +2275,8 @@ TEST(CompilerQDMIAdapterTest, PreservesGeneralCallsAfterMeasurement) {
       func.call @flip(%other) : (!qc.qubit) -> ()
       return %c : !cbit.reg<1>
     }
-  })mlir",
-                                                          context.get());
-  ASSERT_TRUE(moduleOp);
-  auto program = mlir::QCProgram::fromModule(context, std::move(moduleOp));
-  ASSERT_TRUE(mlir::succeeded(program));
+  })mlir");
+  MQT_ASSERT_SUCCESS(program);
   const auto device = openTwoQubitDdsimDevice();
   auto compiled = mlir::CompiledProgram::serialize(std::move(*program), device,
                                                    QDMI_PROGRAM_FORMAT_QASM3);
@@ -2328,8 +2288,7 @@ TEST(CompilerQDMIAdapterTest, PreservesGeneralCallsAfterMeasurement) {
 }
 
 TEST(CompilerQDMIAdapterTest, RejectsCapturedMeasurementFeedback) {
-  const auto context = mlir::createCompilerContext();
-  auto moduleOp = mlir::parseSourceString<mlir::ModuleOp>(R"mlir(module {
+  auto program = mlir::QCProgram::fromMLIRString(R"mlir(module {
     func.func @main() -> !cbit.reg<2> attributes {mqt.entry_point} {
       %zero = arith.constant 0 : index
       %one = arith.constant 1 : index
@@ -2349,11 +2308,8 @@ TEST(CompilerQDMIAdapterTest, RejectsCapturedMeasurementFeedback) {
       cbit.store %n, %c[%one] : !cbit.reg<2>
       return %c : !cbit.reg<2>
     }
-  })mlir",
-                                                          context.get());
-  ASSERT_TRUE(moduleOp);
-  auto program = mlir::QCProgram::fromModule(context, std::move(moduleOp));
-  ASSERT_TRUE(mlir::succeeded(program));
+  })mlir");
+  MQT_ASSERT_SUCCESS(program);
   const auto device = openTwoQubitDdsimDevice();
   auto compiled = mlir::CompiledProgram::serialize(std::move(*program), device,
                                                    QDMI_PROGRAM_FORMAT_QASM3);

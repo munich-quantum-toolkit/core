@@ -195,9 +195,13 @@ def test_mlir_verifier_notes_reach_python(capfd: pytest.CaptureFixture[str]) -> 
     assert not capfd.readouterr().err
 
 
-def _test_payload_specification() -> PayloadSpecification:
-    """Return one explicit selected payload contract for target tests."""
-    return PayloadSpecification(
+def _test_target_environment(target: CompilerTarget) -> TargetEnvironment:
+    """Configure forward branches for target compilation tests.
+
+    Returns:
+        A target environment with a QIR payload and a nesting limit of eight.
+    """
+    payload = PayloadSpecification(
         PayloadFormat("qir", "2.1.0", "base", PayloadEncoding.BINARY),
         [
             ProgramCapability(
@@ -206,15 +210,7 @@ def _test_payload_specification() -> PayloadSpecification:
         ],
         optional_capabilities_known=True,
     )
-
-
-def _test_target_environment(target: CompilerTarget) -> TargetEnvironment:
-    """Pair a compiler target with the test payload specification.
-
-    Returns:
-        The complete target environment.
-    """
-    return TargetEnvironment(target, _test_payload_specification())
+    return TargetEnvironment(target, payload)
 
 
 def test_compile_program_jeff_file() -> None:

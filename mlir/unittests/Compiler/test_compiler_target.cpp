@@ -684,9 +684,12 @@ TEST(CompilerTargetTest, ShortestPathsOnSingleSiteTargets) {
 }
 
 TEST(CompilerTargetTest, RejectsInvalidMetadata) {
-  expectInvalid(Target::create(0, Connectivity::allToAll(),
-                               NativeOperations::unrestricted()),
-                "Compiler target must contain at least one site");
+  for (const auto& name : {std::optional<std::string>{}, {"invalid"}}) {
+    expectInvalid(Target::create(0, Connectivity::allToAll(),
+                                 NativeOperations::unrestricted(), std::nullopt,
+                                 name),
+                  "Compiler target must contain at least one site");
+  }
   if constexpr (sizeof(size_t) >= sizeof(uint64_t)) {
     expectInvalid(
         Target::create(std::numeric_limits<size_t>::max(),
@@ -751,10 +754,6 @@ TEST(CompilerTargetTest, RejectsInvalidMetadata) {
                                NativeOperations::unrestricted(), std::nullopt,
                                ""),
                 "Compiler target name must not be empty when present");
-  expectInvalid(Target::create(0, Connectivity::allToAll(),
-                               NativeOperations::unrestricted(), std::nullopt,
-                               "invalid"),
-                "Compiler target must contain at least one site");
   expectInvalid(Target::create(
                     std::vector{valid(Site::create(1)), valid(Site::create(1))},
                     Connectivity::allToAll(), NativeOperations::unrestricted()),

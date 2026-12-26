@@ -78,34 +78,35 @@ TEST(CompilerCLI, ValidatesMappingOptionArguments) {
   }
 }
 
+constexpr llvm::StringLiteral TARGET =
+    "--target=#mqt.compilation_target<sites = [<id = 0>, <id = 1>], "
+    "connectivity = all_to_all, couplings = [], native_operations = "
+    "unrestricted, operations = []>";
+constexpr llvm::StringLiteral PAYLOAD =
+    "--payload-spec=#mqt.payload_spec<format = <id = \"openqasm\", "
+    "version = \"3.1.0\", profile = \"\", encoding = text>, capabilities = "
+    "[], optional_capabilities_known = false>";
+
 TEST(CompilerCLI, ValidatesExplicitTarget) {
-  const llvm::StringRef target =
-      "--target=#mqt.compilation_target<sites = [<id = 0>, <id = 1>], "
-      "connectivity = all_to_all, couplings = [], native_operations = "
-      "unrestricted, operations = []>";
-  const llvm::StringRef payload =
-      "--payload-spec=#mqt.payload_spec<format = <id = \"openqasm\", "
-      "version = \"3.1.0\", profile = \"\", encoding = text>, capabilities = "
-      "[], optional_capabilities_known = false>";
   struct InvalidOptions {
     llvm::SmallVector<llvm::StringRef> arguments;
     llvm::StringRef diagnostic;
   };
   for (const auto& test : {
            InvalidOptions{
-               .arguments = {"--target=invalid", payload},
+               .arguments = {"--target=invalid", PAYLOAD},
                .diagnostic = "--target must be a valid",
            },
            InvalidOptions{
-               .arguments = {"--target=", payload},
+               .arguments = {"--target=", PAYLOAD},
                .diagnostic = "--target must be a valid",
            },
            InvalidOptions{
-               .arguments = {"--target= \t", payload},
+               .arguments = {"--target= \t", PAYLOAD},
                .diagnostic = "--target must be a valid",
            },
            InvalidOptions{
-               .arguments = {"--target=42 : i64", payload},
+               .arguments = {"--target=42 : i64", PAYLOAD},
                .diagnostic = "--target must be a valid",
            },
            InvalidOptions{
@@ -114,36 +115,36 @@ TEST(CompilerCLI, ValidatesExplicitTarget) {
                        "--target=#mqt.compilation_target<sites = [], "
                        "connectivity = all_to_all, couplings = [], "
                        "native_operations = unrestricted, operations = []>",
-                       payload,
+                       PAYLOAD,
                    },
                .diagnostic = "must contain at least one site",
            },
            InvalidOptions{
-               .arguments = {target, payload, "--qdmi-device=mqt.sc.default"},
+               .arguments = {TARGET, PAYLOAD, "--qdmi-device=mqt.sc.default"},
                .diagnostic = "mutually exclusive",
            },
            InvalidOptions{
-               .arguments = {target},
+               .arguments = {TARGET},
                .diagnostic = "must be provided together",
            },
            InvalidOptions{
-               .arguments = {payload},
+               .arguments = {PAYLOAD},
                .diagnostic = "must be provided together",
            },
            InvalidOptions{
-               .arguments = {target, payload, "--emit=qc"},
+               .arguments = {TARGET, PAYLOAD, "--emit=qc"},
                .diagnostic = "Only --emit=qco-optimized",
            },
            InvalidOptions{
-               .arguments = {target, payload, "--qdmi-list-devices"},
+               .arguments = {TARGET, PAYLOAD, "--qdmi-list-devices"},
                .diagnostic = "cannot be combined with target compilation",
            },
            InvalidOptions{
-               .arguments = {target, payload, "--pass-pipeline=canonicalize"},
+               .arguments = {TARGET, PAYLOAD, "--pass-pipeline=canonicalize"},
                .diagnostic = "cannot be combined with --pass-pipeline",
            },
            InvalidOptions{
-               .arguments = {target, payload, "--run-reproducer"},
+               .arguments = {TARGET, PAYLOAD, "--run-reproducer"},
                .diagnostic = "without --emit, target compilation",
            },
        }) {
@@ -173,21 +174,13 @@ TEST(CompilerCLI, CompilesForExplicitTarget) {
   ASSERT_FALSE(llvm::sys::fs::createTemporaryFile("mqt-core-target", "mlir",
                                                   outputPath));
   const llvm::FileRemover cleanup(outputPath);
-  const llvm::StringRef target =
-      "--target=#mqt.compilation_target<sites = [<id = 0>, <id = 1>], "
-      "connectivity = all_to_all, couplings = [], native_operations = "
-      "unrestricted, operations = []>";
-  const llvm::StringRef payload =
-      "--payload-spec=#mqt.payload_spec<format = <id = \"openqasm\", "
-      "version = \"3.1.0\", profile = \"\", encoding = text>, capabilities = "
-      "[], optional_capabilities_known = false>";
   llvm::SmallVector<llvm::StringRef> args{
       MQT_CORE_CLI,
       MQT_CORE_CLI_INPUT,
       "--emit=qco-optimized",
       "--mapping-trials=1",
-      target,
-      payload,
+      TARGET,
+      PAYLOAD,
   };
   ASSERT_EQ(llvm::sys::ExecuteAndWait(
                 MQT_CORE_CLI, args, std::nullopt,
@@ -215,7 +208,7 @@ TEST(CompilerCLI, CompilesForExplicitTarget) {
   args = {
       MQT_CORE_CLI,
       feedbackPath,
-      target,
+      TARGET,
       "--payload-spec=#mqt.payload_spec<format = <id = \"qir\", "
       "version = \"2.1\", profile = \"adaptive\", encoding = text>, "
       "capabilities = [<id = \"forward-branching\", value = 0, constraints = "

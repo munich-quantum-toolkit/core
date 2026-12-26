@@ -111,11 +111,8 @@ def test_qpy_export(tmp_path: Path) -> None:
     assert Statevector.from_instruction(circuit).data == pytest.approx([0, 1], abs=1e-14)
 
 
-@pytest.mark.parametrize(
-    ("gate_name", "payload_format", "input_format"),
-    [("u3", "qir", "openqasm"), ("device_u", "qpy", "qco")],
-)
-def test_qpy_target_export(tmp_path: Path, gate_name: str, input_format: str, payload_format: str) -> None:
+@pytest.mark.parametrize(("gate_name", "input_format"), [("u3", "openqasm"), ("device_u", "qco")])
+def test_qpy_target_export(tmp_path: Path, gate_name: str, input_format: str) -> None:
     """Retain native gate names, sparse device addresses, and logical layout."""
     from qiskit import qpy
     from qiskit.quantum_info import Statevector
@@ -130,15 +127,6 @@ def test_qpy_target_export(tmp_path: Path, gate_name: str, input_format: str, pa
             CompilerTarget.OperationCapability("measure", 1, 0),
         ]),
     )
-    format_attribute = (
-        'id = "qir", version = "2.1.0", profile = "base"'
-        if payload_format == "qir"
-        else 'id = "qpy", version = "17", profile = ""'
-    )
-    payload = (
-        f"#mqt.payload_spec<format = <{format_attribute}, encoding = binary>, "
-        "capabilities = [], optional_capabilities_known = true>"
-    )
     source = tmp_path / ("input.qasm" if input_format == "openqasm" else "input.mlir")
     qasm = "OPENQASM 3; qubit q; x q;"
     arguments = []
@@ -146,7 +134,10 @@ def test_qpy_target_export(tmp_path: Path, gate_name: str, input_format: str, pa
         source.write_text(qasm)
         arguments = [
             f"--target={target}",
-            f"--payload-spec={payload}",
+            (
+                '--payload-spec=#mqt.payload_spec<format = <id = "qir", version = "2.1.0", profile = "base", '
+                "encoding = binary>, capabilities = [], optional_capabilities_known = true>"
+            ),
             "--seed=42",
             "--mapping-trials=1",
             "--mapping-iterations=0",

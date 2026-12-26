@@ -664,12 +664,9 @@ TEST(CompilerVerification, ChecksSymbolicReadoutByDestination) {
   ASSERT_TRUE(succeeded(source));
   const auto check = [&](const std::string& tail,
                          qco::VerificationOptions options = {}) {
-    auto other = fromQASM(decl + tail);
-    if (failed(other)) {
-      return Verdict::Inconclusive;
-    }
+    auto other = value(fromQASM(decl + tail));
     options.relation = READOUT;
-    auto result = value(verify(*source, *other, options));
+    auto result = value(verify(*source, other, options));
     EXPECT_FALSE(result.distance);
     return result.verdict;
   };

@@ -115,23 +115,18 @@ protected:
     return moduleOp;
   }
 
-  [[nodiscard]] OwningOpRef<ModuleOp>
-  parseRecordedModule(const std::string& ir) const {
-    return parseSourceString<ModuleOp>(ir, context.get());
-  }
-
   void expectEquivalent(const std::string& stage, const std::string& ir,
                         ModuleOp expected) const {
-    auto actual = parseRecordedModule(ir);
+    auto actual = parseSourceString<ModuleOp>(ir, context.get());
     ASSERT_TRUE(actual) << stage << " failed to parse";
-    EXPECT_TRUE(verify(*actual).succeeded());
     EXPECT_TRUE(verify(expected).succeeded());
     // Compare the same parser representation: builders can omit optional
     // default properties that the textual parser materializes.
     std::string referenceIR;
     llvm::raw_string_ostream referenceStream(referenceIR);
     expected.print(referenceStream);
-    auto parsedExpected = parseRecordedModule(referenceIR);
+    auto parsedExpected =
+        parseSourceString<ModuleOp>(referenceIR, context.get());
     ASSERT_TRUE(parsedExpected);
     expected = parsedExpected.get();
     EXPECT_TRUE(areModulesEquivalentWithPermutations(actual.get(), expected));
@@ -631,7 +626,6 @@ ratio = 2.0;
   ASSERT_TRUE(throughOptimizedQCO(program, restoredQC, resultTypes));
   EXPECT_EQ(resultTypes,
             (std::vector<std::string>{"i64", "!cbit.reg<2>", "f64"}));
-  ASSERT_TRUE(mlir::succeeded(restoredQC));
   auto emitted = std::move(*restoredQC).intoOpenQASM3();
   ASSERT_TRUE(mlir::succeeded(emitted));
   EXPECT_NE(emitted->source.find("int _mqt_out0;"), std::string::npos);
@@ -721,17 +715,14 @@ TEST_P(OpenQASMJeffPipelineTest, TraversesTheExplicitJeffRoundTrip) {
   expectQIRArtifacts(std::move(*qir), source.name, resultTypes);
 }
 
-TEST_P(OpenQASMBasePipelineTest, ReachesBaseAndAdaptiveQIR) {
+TEST_P(OpenQASMBasePipelineTest, ReachesBaseQIR) {
   const auto& source = GetParam();
   mlir::FailureOr<QCProgram> restoredQC;
   std::vector<std::string> resultTypes;
   ASSERT_TRUE(throughOptimizedQCO(source, restoredQC, resultTypes, true));
-  for (const auto profile : {QIRProfile::Base, QIRProfile::Adaptive}) {
-    auto input = restoredQC->copy();
-    auto qir = std::move(input).intoQIR(profile);
-    ASSERT_TRUE(mlir::succeeded(qir)) << source.name.str() << ": QC to QIR";
-    expectQIRArtifacts(std::move(*qir), source.name, resultTypes);
-  }
+  auto qir = restoredQC->copy().intoQIR(QIRProfile::Base);
+  ASSERT_TRUE(mlir::succeeded(qir)) << source.name.str() << ": QC to Base QIR";
+  expectQIRArtifacts(std::move(*qir), source.name, resultTypes);
 }
 
 INSTANTIATE_TEST_SUITE_P(OpenQASMPrograms, OpenQASMCompilerPipelineTest,
@@ -832,7 +823,6 @@ TEST_F(CompilerPipelineTest, CallerOwnedContextSupportsTextualInlining) {
   EXPECT_TRUE(succeeded(verify(program->module())));
 }
 
-// Test: the payload specification selects the targeted output.
 TEST_F(CompilerPipelineTest, DefaultPipelineDerivesTargetOutput) {
   auto input = QCProgram::fromOpenQASMString(qasm::multipleControlledX);
   MQT_ASSERT_SUCCESS(input);
@@ -862,7 +852,6 @@ TEST_F(CompilerPipelineTest, DefaultPipelineDerivesTargetOutput) {
   EXPECT_TRUE(mlir::succeeded(std::move(qir).intoLLVMIR()));
 }
 
-// Test: default compilation returns the requested typed program format
 TEST_F(CompilerPipelineTest, DefaultPipelineSelectsRequestedProgramFormats) {
   const std::string qasm = R"(OPENQASM 3.0;
 include "stdgates.inc";

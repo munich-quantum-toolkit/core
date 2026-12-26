@@ -422,19 +422,9 @@ include "stdgates.inc";
 qubit q;
 h q;
 )";
-  const auto temporaryDirectory = std::filesystem::path(testing::TempDir());
-  const auto mlirPath = temporaryDirectory / "typed_program_input.mlir";
-  const auto qasmPath = temporaryDirectory / "typed_program_input.qasm";
-  llvm::cantFail(
-      llvm::writeToOutput(mlirPath.string(), [&](llvm::raw_ostream& os) {
-        os << mlir;
-        return llvm::Error::success();
-      }));
-  llvm::cantFail(
-      llvm::writeToOutput(qasmPath.string(), [&](llvm::raw_ostream& os) {
-        os << qasm;
-        return llvm::Error::success();
-      }));
+  const TemporaryDirectory directory;
+  const auto mlirPath = directory.write("typed_program_input.mlir", mlir);
+  const auto qasmPath = directory.write("typed_program_input.qasm", qasm);
 
   auto qcFromMLIR = QCProgram::fromMLIRString(mlir);
   auto qcFromMLIRFile = QCProgram::fromMLIRFile(mlirPath);
@@ -450,19 +440,19 @@ h q;
   EXPECT_EQ(qcFromMLIR->str(), qcFromMLIR->copy().str());
   EXPECT_TRUE(llvm::errorToBool(
       (QCProgram::fromMLIRString("not valid MLIR")).takeError()));
-  auto missing = QCProgram::fromMLIRFile(temporaryDirectory / "missing.mlir");
+  auto missing = QCProgram::fromMLIRFile(directory.path() / "missing.mlir");
   ASSERT_FALSE(missing);
   EXPECT_TRUE(
       StringRef(llvm::toString(missing.takeError())).contains("missing.mlir"));
   EXPECT_TRUE(llvm::errorToBool(
       (QCProgram::fromOpenQASMString("not valid OpenQASM")).takeError()));
   EXPECT_TRUE(llvm::errorToBool(
-      (QCProgram::fromOpenQASMFile(temporaryDirectory / "missing.qasm"))
+      (QCProgram::fromOpenQASMFile(directory.path() / "missing.qasm"))
           .takeError()));
   EXPECT_TRUE(llvm::errorToBool(
       (QCOProgram::fromMLIRString("not valid MLIR")).takeError()));
   EXPECT_TRUE(llvm::errorToBool(
-      (QCOProgram::fromMLIRFile(temporaryDirectory / "missing.qco.mlir"))
+      (QCOProgram::fromMLIRFile(directory.path() / "missing.qco.mlir"))
           .takeError()));
   auto qcoFromQC = std::move(*qcFromMLIR).intoQCO();
   ASSERT_TRUE(mlir::succeeded(qcoFromQC));
@@ -509,16 +499,9 @@ TEST_F(CompilerPipelineTest, EmptyCompiledProgramsRoundTrip) {
       EXPECT_NE(dialect, "qco");
     });
 
-    SmallString<128> filename;
-    ASSERT_FALSE(llvm::sys::fs::createTemporaryFile("empty-compiled-program",
-                                                    "mlir", filename));
-    const llvm::FileRemover cleanup(filename);
-    const auto path = std::filesystem::path(filename.str().str());
-    llvm::cantFail(
-        llvm::writeToOutput(path.string(), [&](llvm::raw_ostream& os) {
-          os << qco->str();
-          return llvm::Error::success();
-        }));
+    const TemporaryDirectory directory;
+    const auto path =
+        directory.write("empty-compiled-program.mlir", qco->str());
     auto qcoFromString = QCOProgram::fromMLIRString(qco->str());
     auto qcoFromFile = QCOProgram::fromMLIRFile(path);
     MQT_ASSERT_SUCCESS(qcoFromString);
@@ -529,11 +512,7 @@ TEST_F(CompilerPipelineTest, EmptyCompiledProgramsRoundTrip) {
     auto restoredQC = std::move(*qcoFromString).intoQC();
     ASSERT_TRUE(mlir::succeeded(restoredQC));
     EXPECT_EQ(restoredQC->inspect().numGates, 0U);
-    llvm::cantFail(
-        llvm::writeToOutput(path.string(), [&](llvm::raw_ostream& os) {
-          os << restoredQC->str();
-          return llvm::Error::success();
-        }));
+    ASSERT_EQ(directory.write(path.filename(), restoredQC->str()), path);
     auto qcFromString = QCProgram::fromMLIRString(restoredQC->str());
     auto qcFromFile = QCProgram::fromMLIRFile(path);
     MQT_ASSERT_SUCCESS(qcFromString);
@@ -555,7 +534,6 @@ TEST_F(CompilerPipelineTest, ProgramImportsRejectMixedQuantumDialects) {
   })mlir";
   auto moduleOp = parseSourceString<ModuleOp>(source, context.get());
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
 
   auto qcError = QCProgram::fromMLIRString(source).takeError();
   auto qcoError = QCOProgram::fromMLIRString(source).takeError();
@@ -638,7 +616,6 @@ TEST_F(CompilerPipelineTest, ProgramImportsRequireExplicitEntryPoint) {
   constexpr auto source = "module { func.func @helper() { return } }";
   auto library = parseSourceString<ModuleOp>(source, context.get());
   ASSERT_TRUE(library);
-  EXPECT_TRUE(succeeded(verify(*library)));
 
   auto qc = QCProgram::fromMLIRString(source);
   ASSERT_FALSE(qc);
@@ -665,7 +642,6 @@ TEST_F(CompilerPipelineTest, ProgramImportsLoadEntryPointVerifier) {
         "return } func.func @main() attributes {mqt.entry_point} { return } }";
     auto moduleOp = parseSourceString<ModuleOp>(source, compilerContext.get());
     ASSERT_TRUE(moduleOp);
-    ASSERT_TRUE(succeeded(verify(*moduleOp)));
     ASSERT_EQ(compilerContext->getLoadedDialect<mlir::mqt::MQTDialect>(),
               nullptr);
 
@@ -963,12 +939,9 @@ TEST_F(CompilerPipelineTest, QCOProgramImportsEnforceLinearity) {
   EXPECT_TRUE(llvm::errorToBool(
       (QCOProgram::fromMLIRString(unusedVectorArgument)).takeError()));
 
-  const auto path = std::filesystem::path(testing::TempDir()) /
-                    "nonlinear_block_argument.qco.mlir";
-  llvm::cantFail(llvm::writeToOutput(path.string(), [&](llvm::raw_ostream& os) {
-    os << reusedBlockArgument;
-    return llvm::Error::success();
-  }));
+  const TemporaryDirectory directory;
+  const auto path =
+      directory.write("nonlinear_block_argument.qco.mlir", reusedBlockArgument);
   EXPECT_TRUE(llvm::errorToBool(QCOProgram::fromMLIRFile(path).takeError()));
 }
 
@@ -1034,8 +1007,8 @@ h q;
   ASSERT_TRUE(mlir::succeeded(bitcode));
   EXPECT_FALSE(adaptive->isValid());
   EXPECT_NE(bitcode->find('\0'), std::string::npos);
-  const auto bitcodePath =
-      std::filesystem::path(testing::TempDir()) / "typed_program_output.bc";
+  const TemporaryDirectory directory;
+  const auto bitcodePath = directory.path() / "typed_program_output.bc";
   ASSERT_TRUE(
       mlir::succeeded(std::move(adaptiveCopy).writeBitcode(bitcodePath)));
   auto file = llvm::MemoryBuffer::getFile(bitcodePath.string());

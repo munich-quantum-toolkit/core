@@ -1610,9 +1610,7 @@ TEST_F(CompilerPipelineTest, CompactRepeatedInteractionsOnLine) {
     llvm::raw_string_ostream stream(source);
     stream << "OPENQASM 3.1; include \"stdgates.inc\"; qubit[" << width
            << "] q;";
-    for (size_t i = 0; i < width; ++i) {
-      stream << "ry(0.13) q[" << i << "];";
-    }
+    stream << "ry(0.13) q;";
     stream << "swap q[0], q[1];";
     for (size_t round = 0; round < 2; ++round) {
       for (auto [index, a] : llvm::enumerate(cycle)) {
@@ -1665,9 +1663,7 @@ TEST_F(CompilerPipelineTest, MapDenseCliffordOnCalibratedGraph) {
     llvm::raw_string_ostream stream(source);
     stream << "OPENQASM 3.0; include \"stdgates.inc\"; qubit[" << width
            << "] q; gphase(0.37);";
-    for (size_t i = 0; i < width; ++i) {
-      stream << "ry(0.13) q[" << i << "];";
-    }
+    stream << "ry(0.13) q;";
     for (size_t round = 0; round < (split ? 6U : 3U); ++round) {
       if (round == 3) {
         stream << "barrier q;";

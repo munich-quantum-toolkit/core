@@ -13,6 +13,8 @@
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
 
+#include "support/TestSupport.hpp"
+
 #include "capnp/any.h"
 #include "capnp/list.h"
 #include "capnp/message.h"
@@ -48,7 +50,7 @@ input float[64] alpha;
 qubit q;
 rz(alpha + 2 * beta) q;
 )");
-  ASSERT_TRUE(static_cast<bool>(qc)) << llvm::toString(qc.takeError());
+  MQT_ASSERT_SUCCESS(qc);
   auto entry = mlir::mqt::getEntryPoint(qc->module());
   entry.setArgAttr(
       0, "mqt.input_id",
@@ -59,8 +61,7 @@ rz(alpha + 2 * beta) q;
   auto jeff = std::move(*qco).intoJeff();
   ASSERT_TRUE(mlir::succeeded(jeff));
   auto decoded = mlir::JeffProgram::fromBytes(jeff->toBytes());
-  ASSERT_TRUE(static_cast<bool>(decoded))
-      << llvm::toString(decoded.takeError());
+  MQT_ASSERT_SUCCESS(decoded);
   qco = std::move(*decoded).intoQCO();
   ASSERT_TRUE(mlir::succeeded(qco));
   auto restoredQC = qco->copy().intoQC();
@@ -68,8 +69,7 @@ rz(alpha + 2 * beta) q;
   auto exported = std::move(*restoredQC).intoOpenQASM3();
   ASSERT_TRUE(mlir::succeeded(exported));
   auto restored = mlir::QCProgram::fromOpenQASMString(exported->source);
-  ASSERT_TRUE(static_cast<bool>(restored))
-      << llvm::toString(restored.takeError());
+  MQT_ASSERT_SUCCESS(restored);
 
   EXPECT_EQ(qco->parameters(), (std::vector<std::string>{"beta", "alpha"}));
   EXPECT_EQ(restored->parameters(),
@@ -111,7 +111,7 @@ TEST(ParameterBinding, RejectsInvalidJeffInputNameMetadata) {
       }
     }
   )");
-  ASSERT_TRUE(static_cast<bool>(qco)) << llvm::toString(qco.takeError());
+  MQT_ASSERT_SUCCESS(qco);
   capnp::MallocMessageBuilder message;
   auto list =
       message.getRoot<capnp::AnyPointer>().initAs<capnp::List<uint32_t>>(1);
@@ -171,7 +171,7 @@ TEST(ParameterBinding, MixedArrayBindingPreservesRemainingInputs) {
       }
     }
   )");
-  ASSERT_TRUE(static_cast<bool>(qc)) << llvm::toString(qc.takeError());
+  MQT_ASSERT_SUCCESS(qc);
   EXPECT_EQ(qc->parameters(), (std::vector<std::string>{"a", "theta", "b"}));
   ASSERT_TRUE(mlir::succeeded(
       qc->bindParameters({{"a", std::vector<double>{0.25, -0.5}}})));
@@ -228,7 +228,7 @@ TEST(ParameterBinding, BindsNamedScalarsAndStaticRankOneF64Inputs) {
       }
     }
   )");
-  ASSERT_TRUE(static_cast<bool>(qc)) << llvm::toString(qc.takeError());
+  MQT_ASSERT_SUCCESS(qc);
   EXPECT_EQ(qc->parameters(),
             (std::vector<std::string>{"scalar", "n", "array", "empty"}));
   ASSERT_TRUE(mlir::succeeded(qc->bindParameters({{"scalar", 0.5}})));
@@ -254,7 +254,7 @@ TEST(ParameterBinding, InvalidBindingDoesNotChangeProgram) {
       }
     }
   )");
-  ASSERT_TRUE(static_cast<bool>(qc)) << llvm::toString(qc.takeError());
+  MQT_ASSERT_SUCCESS(qc);
   const auto before = qc->str();
   for (const auto& invalid : std::vector<mlir::ParameterValue>{
            1.0,
@@ -285,7 +285,7 @@ TEST(ParameterBinding, InvalidBindingDoesNotChangeProgram) {
 TEST(ParameterBinding, RejectsReachableNonFiniteGateParameters) {
   auto qc = mlir::QCProgram::fromOpenQASMString(
       "OPENQASM 3.1; input float theta; qubit q; ry(1.0 / theta) q;");
-  ASSERT_TRUE(static_cast<bool>(qc)) << llvm::toString(qc.takeError());
+  MQT_ASSERT_SUCCESS(qc);
   auto qco = qc->copy().intoQCO();
   ASSERT_TRUE(mlir::succeeded(qco));
   EXPECT_TRUE(mlir::failed(qc->bindParameters({{"theta", 0.0}})));
@@ -295,7 +295,7 @@ TEST(ParameterBinding, RejectsReachableNonFiniteGateParameters) {
       "OPENQASM 3.1; input float theta; input float unused; qubit q; "
       "if (theta != 0) { ry(1.0 / theta) q; } else { x q; } "
       "output bit result; result = measure q;");
-  ASSERT_TRUE(static_cast<bool>(qc)) << llvm::toString(qc.takeError());
+  MQT_ASSERT_SUCCESS(qc);
   qco = qc->copy().intoQCO();
   ASSERT_TRUE(mlir::succeeded(qco));
   ASSERT_TRUE(mlir::succeeded(qc->bindParameters({{"theta", 0.0}})));
@@ -312,7 +312,7 @@ TEST(ParameterBinding, RejectsReachableNonFiniteGateParameters) {
 TEST(ParameterBinding, QIRRequiresBoundParameters) {
   auto qc = mlir::QCProgram::fromOpenQASMString(
       "OPENQASM 3.1; input float theta; qubit q; ry(theta) q;");
-  ASSERT_TRUE(static_cast<bool>(qc)) << llvm::toString(qc.takeError());
+  MQT_ASSERT_SUCCESS(qc);
   for (const auto profile :
        {mlir::QIRProfile::Base, mlir::QIRProfile::Adaptive}) {
     auto unbound = qc->copy();
@@ -339,7 +339,7 @@ TEST(ParameterBinding, BindingRejectsReferencedEntryPoint) {
       }
     }
   )");
-  ASSERT_TRUE(static_cast<bool>(qc)) << llvm::toString(qc.takeError());
+  MQT_ASSERT_SUCCESS(qc);
   const auto before = qc->str();
   EXPECT_TRUE(mlir::failed(qc->bindParameters({{"a", 1.0}})));
   EXPECT_EQ(qc->str(), before);
