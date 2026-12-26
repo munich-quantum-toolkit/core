@@ -717,6 +717,21 @@ void DynamicMatrix::premultiplyByEmbedded(std::span<const Complex> gate,
     applyEmbedded1Q(data_, dim, gate, width, targets.front());
     return;
   }
+  if (targets.size() == 2 && controls.empty()) {
+    const auto offsets = twoQubitOffsets(width, targets[0], targets[1]);
+    for (size_t base = 0; base < dim; ++base) {
+      if ((base & offsets.back()) != 0) {
+        continue;
+      }
+      for (size_t col = 0; col < dim; ++col) {
+        apply4x4LeftToColumn(gate, data_[(base * dim) + col],
+                             data_[((base | offsets[1]) * dim) + col],
+                             data_[((base | offsets[2]) * dim) + col],
+                             data_[((base | offsets[3]) * dim) + col]);
+      }
+    }
+    return;
+  }
   size_t active = 0;
   for (const auto wire : controls) {
     active |= qubitMask(width, wire);
@@ -745,35 +760,6 @@ void DynamicMatrix::premultiplyByEmbedded(std::span<const Complex> gate,
         data_[(base | offset) * dim + col] = std::inner_product(
             weights.begin(), weights.end(), column.begin(), Complex{});
       }
-    }
-  }
-}
-
-void DynamicMatrix::premultiplyByEmbedded1Q(const Matrix2x2& gate,
-                                            const size_t numQubits,
-                                            const size_t qubitIndex) {
-  assert(rows() == checkedHilbertDim(numQubits) &&
-         "Matrix dimension must match numQubits");
-  applyEmbedded1Q(data_, checkedDim(rows()), gate.data, numQubits, qubitIndex);
-}
-
-void DynamicMatrix::premultiplyByEmbedded2Q(const Matrix4x4& gate,
-                                            const size_t numQubits,
-                                            const size_t q0Index,
-                                            const size_t q1Index) {
-  assert(rows() == checkedHilbertDim(numQubits) &&
-         "Matrix dimension must match numQubits");
-  const auto udim = checkedDim(rows());
-  const auto offsets = twoQubitOffsets(numQubits, q0Index, q1Index);
-  for (size_t base = 0; base < udim; ++base) {
-    if ((base & offsets.back()) != 0) {
-      continue;
-    }
-    for (size_t col = 0; col < udim; ++col) {
-      apply4x4LeftToColumn(gate.data, data_[(base * udim) + col],
-                           data_[((base | offsets[1]) * udim) + col],
-                           data_[((base | offsets[2]) * udim) + col],
-                           data_[((base | offsets[3]) * udim) + col]);
     }
   }
 }

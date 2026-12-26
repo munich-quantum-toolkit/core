@@ -225,19 +225,19 @@ TEST(DynamicMatrix, PremultiplyBy) {
 TEST(DynamicMatrix, PremultiplyByEmbeddedMatchesDense) {
   const Matrix2x2 x = pauliX();
   const auto gate = nonDiagonalTestMatrix4x4();
-  for (const size_t numQubits : {1U, 2U, 3U}) {
+  for (const uint16_t numQubits : {1, 2, 3}) {
     const auto dim = static_cast<int64_t>(uint64_t{1} << numQubits);
-    for (size_t q0 = 0; q0 < numQubits; ++q0) {
+    for (uint16_t q0 = 0; q0 < numQubits; ++q0) {
       const auto input = x.embedInNqubit(numQubits, q0);
       auto single = DynamicMatrix::identity(dim);
-      single.premultiplyByEmbedded1Q(x, numQubits, q0);
+      single.premultiplyByEmbedded(x.entries(), {{q0}}, {});
       EXPECT_TRUE(single.isApprox(input));
-      for (size_t q1 = 0; q1 < numQubits; ++q1) {
+      for (uint16_t q1 = 0; q1 < numQubits; ++q1) {
         if (q0 == q1) {
           continue;
         }
         auto product = input;
-        product.premultiplyByEmbedded2Q(gate, numQubits, q0, q1);
+        product.premultiplyByEmbedded(gate.entries(), {{q0, q1}}, {});
         EXPECT_TRUE(
             product.isApprox(gate.embedInNqubit(numQubits, q0, q1) * input));
       }
