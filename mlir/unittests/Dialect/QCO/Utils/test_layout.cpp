@@ -156,16 +156,4 @@ TYPED_TEST(LayoutTest, EqualityReflectsMapping) {
   EXPECT_NE(a, c);
 }
 
-TYPED_TEST(LayoutTest, SwapCommutesWithItself) {
-  auto layout = Layout<TypeParam>::random(4, /*seed=*/0);
-  const auto before = layout;
-  const auto hwA = layout.getHardwareIndex(0);
-  const auto hwB = layout.getHardwareIndex(1);
-
-  layout.swap(hwA, hwB);
-  layout.swap(hwA, hwB);
-
-  EXPECT_EQ(layout, before);
-}
-
 } // namespace

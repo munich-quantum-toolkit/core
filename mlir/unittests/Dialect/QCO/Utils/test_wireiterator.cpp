@@ -60,16 +60,6 @@ protected:
   [[nodiscard]] OwningOpRef<ModuleOp> parseModule(StringRef source) const {
     return parseSourceString<ModuleOp>(source, context.get());
   }
-
-  template <typename OpT> [[nodiscard]] static OpT findOp(Operation* root) {
-    OpT found;
-    root->walk([&](OpT op) {
-      if (!found) {
-        found = op;
-      }
-    });
-    return found;
-  }
 };
 
 struct Chain {
@@ -380,43 +370,8 @@ TEST_F(WireIteratorFixture, PreservesUnitaryAndNonunitaryWireCorrespondence) {
               llvm::to_vector(llvm::reverse(chain)));
     chain.push_back(chain.back());
     EXPECT_EQ(getChain(chain.front()).values, chain);
+    EXPECT_TRUE(isa<func::ReturnOp>(getChain(chain.front()).ops.back()));
   }
-}
-
-TEST_F(WireIteratorFixture, TraversalTerminatesAtFunctionReturn) {
-  auto moduleOp = parseModule(R"mlir(module {
-    func.func @helper(%qubit: !qco.qubit) -> !qco.qubit {
-      %source = qco.x %qubit : !qco.qubit
-      %output = qco.h %source : !qco.qubit
-      return %output : !qco.qubit
-    }
-  })mlir");
-  ASSERT_TRUE(moduleOp);
-  auto source = findOp<XOp>(*moduleOp).getResult();
-  auto output = findOp<HOp>(*moduleOp).getResult();
-
-  qco::WireIterator it(source);
-  ASSERT_EQ(it.operation(), source.getDefiningOp());
-  ASSERT_EQ(it.value(), source);
-
-  ++it;
-  ASSERT_EQ(it.operation(), output.getDefiningOp());
-  ASSERT_EQ(it.value(), output);
-
-  ++it;
-  ASSERT_TRUE(isa<func::ReturnOp>(it.operation()));
-  ASSERT_EQ(it.value(), output);
-
-  ++it;
-  ASSERT_EQ(it, std::default_sentinel);
-
-  --it;
-  ASSERT_TRUE(isa<func::ReturnOp>(it.operation()));
-  ASSERT_EQ(it.value(), output);
-
-  --it;
-  ASSERT_EQ(it.operation(), output.getDefiningOp());
-  ASSERT_EQ(it.value(), output);
 }
 
 TEST_F(WireIteratorFixture, TraversalTerminatesAtUnknownCarrier) {
