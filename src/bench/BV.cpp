@@ -32,8 +32,9 @@ llvm::Expected<BV> BV::create(BVOptions options) {
   if (auto error = validateFields(options, "Bernstein--Vazirani")) {
     return error;
   }
-  if (auto error = validateOutcome(options.hiddenBitstring,
-                                   options.hiddenBitstring.size())) {
+  if (auto error =
+          validateOutcome(options.hiddenBitstring,
+                          options.hiddenBitstring.size(), "hidden_bitstring")) {
     return error;
   }
   return BV(std::move(options));

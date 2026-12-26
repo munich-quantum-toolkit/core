@@ -259,6 +259,10 @@ TEST(DDComplexTest, LowestFractions) {
   EXPECT_THAT(ComplexValue::getLowestFraction(0.75), ::testing::Pair(3, 4));
   EXPECT_THAT(ComplexValue::getLowestFraction(1.5), ::testing::Pair(3, 2));
   EXPECT_THAT(ComplexValue::getLowestFraction(2.0), ::testing::Pair(2, 1));
+  EXPECT_THAT(ComplexValue::getLowestFraction(1e10 + 0.5),
+              ::testing::Pair(20000000001U, 2));
+  // Values without a 64-bit integer part have no fraction.
+  EXPECT_THAT(ComplexValue::getLowestFraction(1e30), ::testing::Pair(0, 1));
   EXPECT_THAT(ComplexValue::getLowestFraction(2047.0 / 2048.0, 1024U),
               ::testing::Pair(1, 1));
 }

@@ -723,8 +723,11 @@ applyArgumentBindings(func::FuncOp func,
 
 static FailureOr<bool> lookupBool(Value value, const ClassicalEnv& classical,
                                   Operation* op) {
+  if (!value.getType().isInteger(1)) {
+    return op->emitError() << "expected an i1 SSA value";
+  }
   auto integer = dyn_cast_if_present<IntegerAttr>(classical.lookup(value, op));
-  if (!integer || !value.getType().isInteger(1)) {
+  if (!integer) {
     return failure();
   }
   return !integer.getValue().isZero();
@@ -1223,7 +1226,8 @@ static LogicalResult applyFloatOp(Operation& op, ClassicalEnv& classical) {
   if (op.hasAttr("roundingmode") ||
       llvm::any_of(operands,
                    [](const auto& value) { return !value.isFinite(); }) ||
-      (isa<math::LogOp, math::SqrtOp>(op) && lhs.isNegative()) ||
+      (isa<math::LogOp, math::SqrtOp>(op) && lhs.isNegative() &&
+       !lhs.isZero()) ||
       (isa<math::Atan2Op>(op) && lhs.isZero() && operands[1].isZero())) {
     // Fold on private IR to keep live use lists intact across sampling workers.
     // An earlier iteration may have bound this result with different operands.
@@ -2191,10 +2195,15 @@ walkFunctionBody(func::FuncOp func, WalkState& walk, StateDD& state) {
     return func.emitError() << "QCO DD execution requires one-block functions";
   }
   Block& block = func.getBody().front();
+  auto returnOp = dyn_cast<func::ReturnOp>(block.getTerminator());
+  if (!returnOp) {
+    return func.emitError()
+           << "single-block QCO DD execution requires func.return";
+  }
   if (failed(walkBlock(block, walk, state))) {
     return failure();
   }
-  return cast<func::ReturnOp>(block.getTerminator());
+  return returnOp;
 }
 
 namespace {

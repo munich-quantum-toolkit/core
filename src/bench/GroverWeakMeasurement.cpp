@@ -48,7 +48,8 @@ GroverWeakMeasurement::create(GroverWeakMeasurementOptions options) {
         "weak-measurement Grover requires a marked bitstring of width 2 "
         "through 2044");
   }
-  if (auto error = validateOutcome(options.markedBitstring, width)) {
+  if (auto error =
+          validateOutcome(options.markedBitstring, width, "marked_bitstring")) {
     return error;
   }
 

@@ -32,17 +32,20 @@ struct Output {
 };
 
 /// Check that a logical outcome is binary and has the requested width.
+///
+/// Diagnostics refer to the checked value by `name`.
 [[nodiscard]] inline llvm::Error validateOutcome(std::string_view outcome,
-                                                 size_t width) {
+                                                 size_t width,
+                                                 const char* name = "outcome") {
   if (outcome.size() != width) {
     return llvm::createStringError(
         std::errc::invalid_argument,
-        "outcome width does not match the benchmark output");
+        "%s width does not match the benchmark output", name);
   }
   for (const char bit : outcome) {
     if (bit != '0' && bit != '1') {
       return llvm::createStringError(std::errc::invalid_argument,
-                                     "outcome must contain only '0' and '1'");
+                                     "%s must contain only '0' and '1'", name);
     }
   }
   return llvm::Error::success();

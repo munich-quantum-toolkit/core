@@ -32,7 +32,7 @@ llvm::Expected<DJ> DJ::create(DJOptions options) {
   if (auto error = validateFields(options, "Deutsch-Jozsa")) {
     return error;
   }
-  if (auto error = validateOutcome(options.mask, options.mask.size())) {
+  if (auto error = validateOutcome(options.mask, options.mask.size(), "mask")) {
     return error;
   }
   return DJ(std::move(options));

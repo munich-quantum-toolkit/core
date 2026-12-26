@@ -94,9 +94,9 @@ TEST(VectorFunctionality, WideIndices) {
             std::errc::result_out_of_range);
   const auto tooLarge = value(makeZeroState(digits - 1U, *dd));
   EXPECT_EQ(errorCode([&] { return dd::getVector(tooLarge); }),
-            std::errc::result_out_of_range);
+            std::errc::not_enough_memory);
   EXPECT_EQ(errorCode([&] { return dd::getVector(ones, 2.); }),
-            std::errc::result_out_of_range);
+            std::errc::not_enough_memory);
 }
 
 TEST(VectorFunctionality, InvalidPaths) {

@@ -58,7 +58,8 @@ llvm::Expected<Grover> Grover::create(GroverOptions options) {
   if (auto error = validateFields(options, "Grover")) {
     return error;
   }
-  if (auto error = validateOutcome(options.markedBitstring, width)) {
+  if (auto error =
+          validateOutcome(options.markedBitstring, width, "marked_bitstring")) {
     return error;
   }
 
