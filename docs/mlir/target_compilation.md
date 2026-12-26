@@ -886,25 +886,6 @@ placement. It orders active wires and hardware sites with Cuthill–McKee and ma
 the wires to the first sites in that order. This can move a wire to a spare
 site. The same native cost and depth estimates rank this route with the others.
 
-On a line with uniform routing costs, the mapper can plan several layers of
-disjoint pairs together, even with spare sites. It groups successive
-interactions on the same pair. A straight-line circuit needs at least three
-layers with at least half the program qubits paired on average. The mapper tries
-up to four initial orders within the trial limit. It skips this search if the
-estimated storage exceeds 32 MiB.
-
-The mapper averages positions across neighboring layers for 32 sweeps, then
-assigns adjacent sites to pairs. Four more sweeps update these discrete
-positions. Five final sweeps exchange neighboring groups to reduce crossings.
-Each crossing costs one SWAP. Alternating even and odd edges lets independent
-SWAPs run in parallel. The mapper scores the plan with the ordinary routing
-traversal, which enforces barriers and other dependencies. The plan must improve
-the estimated two-qubit count or depth without increasing the other. Changing
-the interaction order can change which gates fuse throughout the circuit. Target
-compilation skips native synthesis of the previous routes only if the plan saves
-more than two SWAPs and more than their estimated two-qubit cost compared with
-the previous winner.
-
 By default, the trial limit is the number of logical CPUs available to LLVM,
 with a minimum of eight. Duplicate starting layouts are discarded. Set
 `MappingOptions.trials` and `CompilationOptions.seed` to repeat the search on

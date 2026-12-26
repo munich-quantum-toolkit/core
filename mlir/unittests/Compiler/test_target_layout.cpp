@@ -1604,50 +1604,14 @@ rzz(0.348) q[0],q[4]; rzz(0.348) q[1],q[2];
         20, 14);
 }
 
-TEST_F(CompilerPipelineTest, RoutePairLayersOnLine) {
-  // The program uses only eight of the nine sites.
-  const auto environment = cliffordEnvironment(
-      9, {{0, 1}, {1, 2}, {2, 3}, {3, 4}, {4, 5}, {5, 6}, {6, 7}, {7, 8}});
-  const CompilationOptions options{.seed = 42, .mapping = {.trials = 8}};
-  std::string source;
-  llvm::raw_string_ostream stream(source);
-  stream << "OPENQASM 3.0; include \"stdgates.inc\"; qubit[8] q;";
-  const auto layer = [&](ArrayRef<std::pair<size_t, size_t>> pairs) {
-    stream << "ry(0.13) q;";
-    for (const auto& [a, b] : pairs) {
-      stream << "cx q[" << a << "],q[" << b << "]; ry(0.23) q[" << a
-             << "]; rz(0.27) q[" << b << "]; cx q[" << a << "],q[" << b << "];";
-    }
-  };
-  layer({{0, 6}, {1, 3}, {2, 7}, {4, 5}});
-  layer({{0, 4}, {1, 7}, {2, 6}, {3, 5}});
-  layer({{0, 5}, {1, 2}, {3, 4}, {6, 7}});
-  layer({{0, 2}, {1, 4}, {3, 7}, {5, 6}});
-
-  // Four layers of eight CX gates. Fourteen SWAPs add at most eighteen
-  // levels when disjoint edges run in parallel.
-  checkNativeCircuit(source, environment, options, 32 + 3 * 14, 8 + 3 * 6);
-
-  // The layer plan leads by more than two SWAPs before synthesis. Fusion
-  // along the previous route saves one more CX than the plan.
-  const auto line =
-      cliffordEnvironment(6, {{0, 1}, {1, 2}, {2, 3}, {3, 4}, {4, 5}});
-  checkNativeCircuit(R"(OPENQASM 3.0; include "stdgates.inc"; qubit[6] q;
-    rzz(0.3) q[1],q[3]; rzz(0.3) q[0],q[5]; cz q[2],q[4];
-    cz q[5],q[1]; cx q[0],q[4]; rz(0.3) q[2]; cx q[3],q[2];
-    cx q[1],q[4]; cx q[5],q[0]; rz(0.3) q[0]; cx q[5],q[0];
-    cz q[0],q[2]; rz(0.3) q[1]; cx q[3],q[1]; cx q[4],q[5];
-    cz q[2],q[5]; cx q[0],q[1]; cz q[4],q[3];
-    rz(0.3) q[1]; cx q[2],q[1]; cz q[4],q[3]; cx q[2],q[4];
-    rzz(0.3) q[1],q[3]; cx q[0],q[1]; rz(0.3) q[1]; cx q[0],q[1];
-    cx q[3],q[2];)",
-                     line, options, 42, 25);
-
-  // The runner-up starts after the winner. Refining it saves one CX.
-  checkNativeCircuit(R"(OPENQASM 3.0; include "stdgates.inc"; qubit[6] q;
+TEST_F(CompilerPipelineTest, RefineRunnerUpPlacement) {
+  // Refining the start that ranks second saves one CX.
+  checkNativeCircuit(
+      R"(OPENQASM 3.0; include "stdgates.inc"; qubit[6] q;
     cp(0.3) q[2],q[1]; cz q[2],q[4]; cz q[0],q[4]; cp(0.3) q[3],q[5];
     cz q[4],q[3]; cz q[0],q[1]; cx q[1],q[5];)",
-                     line, options, 15, 15);
+      cliffordEnvironment(6, {{0, 1}, {1, 2}, {2, 3}, {3, 4}, {4, 5}}),
+      {.seed = 42, .mapping = {.trials = 8}}, 15, 15);
 }
 
 TEST_F(CompilerPipelineTest, CompactRepeatedInteractionsOnLine) {
