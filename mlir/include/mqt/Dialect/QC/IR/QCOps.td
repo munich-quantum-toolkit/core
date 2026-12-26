@@ -411,7 +411,8 @@ def CtrlOp
         ```mlir
         qc.ctrl(%q0) targets(%a0 = %q1) {
           qc.x %a0 : !qc.qubit
-        } : !qc.qubit
+          qc.yield
+        } : {!qc.qubit}, {!qc.qubit}
         ```
     }];
 
@@ -469,7 +470,8 @@ def InvOp : QCOp<"inv",
         ```mlir
         qc.inv (%a0 = %q0) {
           qc.s %a0 : !qc.qubit
-        }
+          qc.yield
+        } : !qc.qubit
         ```
     }];
 
@@ -528,6 +530,7 @@ def PowOp : QCOp<"pow",
           ```mlir
           qc.pow(%exponent) (%a0 = %q0) {
             qc.s %a0 : !qc.qubit
+            qc.yield
           } : !qc.qubit
           ```
       }];

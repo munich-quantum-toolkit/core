@@ -284,10 +284,10 @@ builds and disabled by default when MQT Core is embedded through
 {code}`FetchContent` or {code}`add_subdirectory`. C++ test builds require it to
 be enabled.
 
-The driver is a shared library. The C++ QDMI library follows the project’s
-static/shared build setting and is shared in Python wheels. Applications can use
-another QDMI driver through `driver_path` or `MQT_CORE_QDMI_DRIVER`. The builtin
-MQT Core QDMI driver can load external device libraries through
+The driver is a shared library, and the C++ QDMI library is a static library.
+Applications can use another QDMI driver through `driver_path` or
+`MQT_CORE_QDMI_DRIVER`. The builtin MQT Core QDMI driver can load external
+device libraries through
 [QDMI device configuration](configuration.md).
 
 ## Python Bindings
