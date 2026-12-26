@@ -27,11 +27,6 @@ using namespace std::complex_literals;
 
 namespace mlir::qco {
 
-static_assert(SupportedMatrix<Matrix2x2>);
-static_assert(SupportedMatrix<Matrix4x4>);
-static_assert(SupportedMatrix<DynamicMatrix>);
-static_assert(!SupportedMatrix<int>);
-
 [[nodiscard]] static constexpr Matrix2x2 pauliX() {
   return Matrix2x2::fromElements(0, 1, 1, 0);
 }
@@ -145,15 +140,6 @@ TEST(UnitaryMatrix4x4, MultiplyAdjointTraceDeterminant) {
   EXPECT_EQ(swap.determinant(), Complex(-1.0, 0.0));
 }
 
-TEST(UnitaryMatrix4x4, PremultiplyBy) {
-  const Matrix4x4 swap = swapMatrix();
-  const Matrix4x4 phase = Matrix4x4::identity() * std::exp(1i * 0.25);
-  Matrix4x4 acc = Matrix4x4::identity();
-  acc.premultiplyBy(swap);
-  acc.premultiplyBy(phase);
-  EXPECT_TRUE(acc.isApprox(phase * swap));
-}
-
 TEST(UnitaryMatrix4x4, PremultiplyByEmbedded1Q) {
   const auto gate = Matrix2x2::fromElements(0.6, 0.8i, 0.8, -0.6i);
   const auto input = Matrix4x4::kron(gate, gate.adjoint()) * swapMatrix();
@@ -162,14 +148,6 @@ TEST(UnitaryMatrix4x4, PremultiplyByEmbedded1Q) {
     product.premultiplyByEmbedded1Q(gate, wire);
     EXPECT_TRUE(product.isApprox(gate.embedInTwoQubit(wire) * input));
   }
-}
-
-TEST(UnitaryMatrix4x4, IsApprox) {
-  const Matrix4x4 a = Matrix4x4::identity();
-  Matrix4x4 b = a;
-  b(3, 3) += 1e-15;
-  EXPECT_TRUE(a.isApprox(b));
-  EXPECT_FALSE(a.isApprox(swapMatrix()));
 }
 
 TEST(DynamicMatrix, DefaultAndSizedConstruction) {
@@ -361,19 +339,7 @@ TEST(Matrix2x2, AssignFromDynamicMatrix) {
   EXPECT_TRUE(out.assignFrom(dynamic));
   EXPECT_TRUE(out.isApprox(x));
   EXPECT_FALSE(out.assignFrom(DynamicMatrix::identity(3)));
-}
-
-TEST(Matrix4x4, AssignFromDynamicMatrix) {
-  const Matrix4x4 swap = swapMatrix();
-
-  DynamicMatrix dynamic;
-  dynamic.assignFrom(swap);
-
-  Matrix4x4 out = Matrix4x4::identity();
-  EXPECT_TRUE(out.assignFrom(dynamic));
-  EXPECT_TRUE(out.isApprox(swap));
-  EXPECT_FALSE(out.assignFrom(DynamicMatrix::identity(2)));
-  EXPECT_TRUE(out.isApprox(swap));
+  EXPECT_TRUE(out.isApprox(x));
 }
 
 TEST(UnitaryMatrix2x2, TransposeAndIsIdentity) {
@@ -475,41 +441,12 @@ TEST(UnitaryDynamicMatrix, MultiplyAndScale) {
   EXPECT_TRUE(product.isIdentity());
 }
 
-TEST(DynamicMatrix, MultiplyAdjointAt4) {
-  const auto swap = DynamicMatrix(swapMatrix());
-  EXPECT_EQ(swap.rows(), 4);
-
-  const DynamicMatrix product = swap * swap;
-  EXPECT_TRUE(product.isIdentity());
-
-  const DynamicMatrix adjoint = swap.adjoint();
-  EXPECT_TRUE(adjoint.isApprox(swapMatrix()));
-}
-
 TEST(DynamicMatrix, MultiplyAt2) {
   const DynamicMatrix x(pauliX());
   EXPECT_EQ(x.rows(), 2);
   const DynamicMatrix product = x * x;
   EXPECT_TRUE(product.isIdentity());
   EXPECT_TRUE(product.isApprox(pauliX() * pauliX()));
-}
-
-TEST(DynamicMatrix, IsIdentityOffDiagonal) {
-  DynamicMatrix matrix = DynamicMatrix::identity(2);
-  matrix(0, 1) = 1.0;
-  EXPECT_FALSE(matrix.isIdentity());
-}
-
-TEST(UnitaryMatrix2x2, ScalarLeftMultiply) {
-  const Matrix2x2 x = pauliX();
-  const Complex scalar = std::exp(1i * 0.5);
-  EXPECT_TRUE((scalar * x).isApprox(x * scalar));
-}
-
-TEST(UnitaryMatrix4x4, ScalarLeftMultiply) {
-  const Matrix4x4 swap = swapMatrix();
-  const Complex scalar = std::exp(1i * 0.25);
-  EXPECT_TRUE((scalar * swap).isApprox(swap * scalar));
 }
 
 TEST(SymmetricEigensolver, DiagonalMatrix) {

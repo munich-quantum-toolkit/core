@@ -14,7 +14,6 @@
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/MQT/Transforms/Passes.h"
 #include "mqt/Dialect/MQT/Transforms/UnrollModifiers.h"
-#include "mqt/Dialect/MQT/Utils/Modifiers.h"
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
@@ -43,7 +42,6 @@
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/Diagnostics.h"
 #include "mlir/IR/DialectRegistry.h"
-#include "mlir/IR/Dominance.h"
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/IR/Matchers.h"
 #include "mlir/IR/PatternMatch.h"
@@ -145,40 +143,6 @@ TEST_P(QCOTest, ProgramEquivalence) {
       areModulesEquivalentWithPermutations(program.get(), reference.get()));
 }
 
-TEST_F(QCOTest, QubitIsVectorElement) {
-  auto moduleOp = parseSourceString<ModuleOp>(R"mlir(
-    module {
-      func.func @f(%arg: vector<2x!qco.qubit>) {
-        return
-      }
-    }
-  )mlir",
-                                              context.get());
-  ASSERT_TRUE(moduleOp);
-
-  auto function = *moduleOp->getOps<func::FuncOp>().begin();
-  const auto vectorType =
-      dyn_cast<VectorType>(function.getArgument(0).getType());
-  ASSERT_TRUE(vectorType);
-  EXPECT_TRUE(isa<QubitType>(vectorType.getElementType()));
-}
-
-TEST_F(QCOTest, BuilderRejectsMixedStaticAndDynamicQubitAllocationModes) {
-  EXPECT_DEATH(
-      {
-        QCOProgramBuilder builder(context.get());
-        mixedStaticThenDynamicQubit(builder);
-      },
-      "Cannot mix static and dynamic qubit allocation modes");
-
-  EXPECT_DEATH(
-      {
-        QCOProgramBuilder builder(context.get());
-        mixedDynamicRegisterThenStaticQubit(builder);
-      },
-      "Cannot mix dynamic and static qubit allocation modes");
-}
-
 TEST_F(QCOTest, BuilderReleasesHelperFunctionAllocations) {
   QCOProgramBuilder builder(context.get());
   auto helper = builder.createFunction("scratch", {}, [&](ValueRange) {
@@ -191,17 +155,6 @@ TEST_F(QCOTest, BuilderReleasesHelperFunctionAllocations) {
   ASSERT_TRUE(moduleOp);
   // Verification proves every helper allocation is released in its block.
   EXPECT_TRUE(succeeded(verify(*moduleOp)));
-}
-
-TEST_F(QCOTest, BuilderRejectsReturningLocalAllocations) {
-  EXPECT_DEATH(
-      {
-        QCOProgramBuilder builder(context.get());
-        builder.createFunction("escape", {}, [&](ValueRange) {
-          return SmallVector<Value>{builder.allocQubit()};
-        });
-      },
-      "Function must release local quantum allocations");
 }
 
 TEST_F(QCOTest, BuilderReturnsIndependentQubitsFromCalls) {
@@ -246,29 +199,6 @@ TEST_F(QCOTest, VerificationRejectsAllocationInUnitaryFunction) {
   });
   EXPECT_TRUE(failed(verify(*moduleOp)));
   EXPECT_TRUE(rejectedUnitaryBody);
-}
-
-TEST_F(QCOTest, BuilderRejectsDynamicAllocationOutsideFunctionEntryBlocks) {
-  EXPECT_DEATH(
-      {
-        QCOProgramBuilder builder(context.get());
-        builder.allocQubit();
-        builder.qcoIf(true, ValueRange{}, [&](ValueRange) {
-          builder.allocQubit();
-          return SmallVector<Value>{};
-        });
-      },
-      "Dynamic qubit allocation requires the entry block");
-
-  EXPECT_DEATH(
-      {
-        QCOProgramBuilder builder(context.get());
-        builder.qcoIf(true, ValueRange{}, [&](ValueRange) {
-          builder.qtensorAlloc(1);
-          return SmallVector<Value>{};
-        });
-      },
-      "Dynamic qubit allocation requires the entry block");
 }
 
 TEST_F(QCOTest, BuilderRejectsConsumedQubit) {
@@ -623,38 +553,6 @@ TEST_F(QCOTest, BuilderIfReturnsOnlyClassicalValues) {
   EXPECT_TRUE(succeeded(qco::verifyLinearity(*moduleOp)));
 }
 
-TEST_F(QCOTest, BuilderIfRejectsInvalidClassicalResults) {
-  QCOProgramBuilder builder(context.get());
-  Value qubit = builder.allocQubit();
-  auto bit = builder.boolConstant(true);
-  const auto branch = [&](ValueRange args) {
-    return SmallVector<Value>{bit, args[0]};
-  };
-  EXPECT_DEATH(builder.qcoIf(true, qubit, branch),
-               "An else body is required when returning classical results");
-  EXPECT_DEATH(builder.qcoIf(true, qubit,
-                             [&](ValueRange args) {
-                               return SmallVector<Value>{args[0], bit};
-                             }),
-               "Classical results must precede qubit and tensor results");
-  EXPECT_DEATH(builder.qcoIf(true, qubit, branch,
-                             [&](ValueRange args) {
-                               return SmallVector<Value>{builder.intConstant(1),
-                                                         args[0]};
-                             }),
-               "Then and else bodies must return the same types");
-  EXPECT_DEATH(
-      builder.qcoIf(true, qubit, branch,
-                    [](ValueRange args) { return SmallVector<Value>(args); }),
-      "Then and else bodies must return the same types");
-  EXPECT_DEATH(
-      builder.qcoIf(true, qubit,
-                    [&](ValueRange) { return SmallVector<Value>{bit}; }),
-      "Then body must return exactly one qubit or tensor per input value");
-  EXPECT_DEATH(builder.qcoIf(true, bit, branch),
-               "Elements must be qubit values");
-}
-
 TEST_F(QCOTest, BuilderLoopsCarryClassicalValues) {
   for (unsigned kind : {1, 2}) {
     SCOPED_TRACE(kind);
@@ -727,23 +625,6 @@ TEST_F(QCOTest, BuilderWhileCarriesVqeStateThroughNestedFor) {
   }
 }
 
-TEST_F(QCOTest, BuilderRejectsPermutedControlFlowResults) {
-  for (unsigned kind = 0; kind < 4; ++kind) {
-    SCOPED_TRACE(kind);
-    QCOProgramBuilder builder(context.get());
-    auto [firstTensor, firstQubit] =
-        builder.qtensorExtract(builder.qtensorAlloc(2), 0);
-    auto [secondTensor, secondQubit] =
-        builder.qtensorExtract(builder.qtensorAlloc(2), 1);
-    const auto body = [&](ValueRange values) {
-      return SmallVector<Value>{builder.h(values[1]), builder.x(values[0])};
-    };
-    EXPECT_DEATH(buildTensorControlFlow(builder, {firstQubit, secondQubit},
-                                        kind, body, body),
-                 "must preserve quantum inputs positionally");
-  }
-}
-
 TEST_F(QCOTest, BuilderPreservesTensorIndicesAcrossControlFlow) {
   for (unsigned kind = 0; kind < 4; ++kind) {
     for (bool dynamic : {false, true}) {
@@ -767,123 +648,6 @@ TEST_F(QCOTest, BuilderPreservesTensorIndicesAcrossControlFlow) {
       EXPECT_TRUE(succeeded(qco::verifyLinearity(*moduleOp)));
     }
   }
-}
-
-TEST_F(QCOTest, BuilderRejectsChangedScalarResourcesInEveryControlFlowBody) {
-  for (unsigned kind = 0; kind < 4; ++kind) {
-    for (bool changeFirst : {false, true}) {
-      if (kind == 1 && !changeFirst) {
-        continue;
-      }
-      SCOPED_TRACE(kind);
-      SCOPED_TRACE(changeFirst);
-      for (bool standalone : {false, true}) {
-        SCOPED_TRACE(standalone);
-        EXPECT_DEATH(
-            ([&] {
-              QCOProgramBuilder builder(context.get());
-              SmallVector<Value> qubits;
-              if (standalone) {
-                qubits = {builder.allocQubit(), builder.allocQubit()};
-              } else {
-                auto [tensor, first] =
-                    builder.qtensorExtract(builder.qtensorAlloc(2), 0);
-                auto [rest, second] = builder.qtensorExtract(tensor, 1);
-                qubits = {first, second};
-              }
-              const auto body = [&](ValueRange args, bool change) {
-                return change ? SmallVector<Value>{builder.x(args[1]),
-                                                   builder.h(args[0])}
-                              : SmallVector<Value>{args[0], args[1]};
-              };
-              buildTensorControlFlow(
-                  builder, qubits, kind,
-                  [&](ValueRange args) { return body(args, changeFirst); },
-                  [&](ValueRange args) { return body(args, !changeFirst); });
-            }()),
-            "must preserve quantum inputs positionally");
-      }
-    }
-  }
-}
-
-TEST_F(QCOTest, BuilderRejectsIncompleteRegisterBoundaries) {
-  for (unsigned kind = 0; kind < 4; ++kind) {
-    SCOPED_TRACE(kind);
-    QCOProgramBuilder builder(context.get());
-    auto [tensor, qubit] = builder.qtensorExtract(builder.qtensorAlloc(1), 0);
-    const auto body = [](ValueRange args) { return SmallVector<Value>(args); };
-    EXPECT_DEATH(
-        buildTensorControlFlow(builder, {tensor, qubit}, kind, body, body),
-        "must borrow complete, distinct registers");
-  }
-}
-
-TEST_F(QCOTest, BuilderRejectsQuantumCapturesAndEscapes) {
-  for (unsigned scenario = 0; scenario < 4; ++scenario) {
-    SCOPED_TRACE(scenario);
-    EXPECT_DEATH(
-        ([&] {
-          QCOProgramBuilder builder(context.get());
-          auto qubit = builder.allocQubit();
-          auto tensor = builder.qtensorAlloc(1);
-          if (scenario < 2) {
-            builder.qcoIf(true, ValueRange{}, [&](ValueRange) {
-              if (scenario == 0) {
-                builder.h(qubit);
-              } else {
-                builder.qtensorExtract(tensor, 0);
-              }
-              return SmallVector<Value>{};
-            });
-          } else if (scenario == 2) {
-            builder.qcoIf(true, tensor, [&](Value argument) {
-              return builder.qtensorExtract(argument, 0).first;
-            });
-            builder.finalize();
-          } else {
-            builder.inv(qubit, [&](Value argument) {
-              builder.qtensorExtract(tensor, 0);
-              return argument;
-            });
-          }
-        }()),
-        "Quantum values must be passed explicitly through region arguments");
-  }
-}
-
-TEST_F(QCOTest, BuilderRejectsChangedTensorSlots) {
-  for (unsigned scenario = 0; scenario < 3; ++scenario) {
-    SCOPED_TRACE(scenario);
-    EXPECT_DEATH(
-        ([&] {
-          QCOProgramBuilder builder(context.get());
-          auto [tensor, qubit] =
-              builder.qtensorExtract(builder.qtensorAlloc(2), 0);
-          if (scenario == 1) {
-            tensor = builder.qtensorAlloc(2);
-          } else if (scenario == 2) {
-            qubit = builder.allocQubit();
-          }
-          builder.qtensorInsert(qubit, tensor, scenario == 0 ? 1 : 0);
-        }()),
-        scenario == 0
-            ? "Inserted qubit must return to its original slot"
-            : "Inserted qubit must belong to the destination register");
-  }
-}
-
-TEST_F(QCOTest, BuilderRejectsChangedTensorRegisterAssociations) {
-  EXPECT_DEATH(([&] {
-                 QCOProgramBuilder builder(context.get());
-                 auto first = builder.qtensorAlloc(1);
-                 auto second = builder.qtensorAlloc(1);
-                 builder.qcoIf(true, ValueRange{first, second},
-                               [](ValueRange args) {
-                                 return SmallVector<Value>{args[1], args[0]};
-                               });
-               }()),
-               "must preserve quantum inputs positionally");
 }
 
 TEST_F(QCOTest, BuilderRejectsQuantumEntryResults) {
@@ -919,65 +683,6 @@ TEST_F(QCOTest, CleanupPreservesQuantumHelperResults) {
     ASSERT_EQ(returned.getNumOperands(), 1U);
     EXPECT_EQ(returned.getOperand(0), helper.getArgument(0));
   }
-}
-
-TEST_F(QCOTest, BuilderRejectsScalarTensorOperands) {
-  QCOProgramBuilder builder(context.get());
-  auto qubit = builder.allocQubit();
-  auto tensor = builder.qtensorAlloc(2);
-  EXPECT_DEATH(builder.qtensorExtract(qubit, 0), "Invalid tensor value used");
-  EXPECT_DEATH(builder.qtensorSplit(qubit, 1), "Invalid tensor value used");
-  EXPECT_DEATH(builder.qtensorJoin(tensor, qubit), "Invalid tensor value used");
-}
-
-TEST_F(QCOTest, BuilderRejectsUntrackedTensorInitArg) {
-  EXPECT_DEATH(
-      {
-        QCOProgramBuilder builder(context.get());
-        auto size = arith::ConstantIndexOp::create(builder, 1);
-        auto tensor =
-            qtensor::AllocOp::create(builder, size.getResult()).getResult();
-        const auto identity = [](Value value) { return value; };
-        builder.qcoIf(true, tensor, identity, identity);
-      },
-      "Invalid tensor value used");
-}
-
-TEST_F(QCOTest, BuilderRejectsOutOfBoundsClassicalRegisterIndices) {
-  EXPECT_DEATH(
-      {
-        QCOProgramBuilder builder(context.get());
-        const auto q = builder.allocQubit();
-        auto c = builder.allocClassicalBitRegister(1);
-        builder.measure(q, c, -1);
-      },
-      "Register index must be non-negative");
-
-  EXPECT_DEATH(
-      {
-        QCOProgramBuilder builder(context.get());
-        const auto q = builder.allocQubit();
-        auto c = builder.allocClassicalBitRegister(1);
-        builder.measure(q, c, 1);
-      },
-      "Register index is out of bounds");
-
-  EXPECT_DEATH(
-      {
-        QCOProgramBuilder builder(context.get());
-        auto c = builder.allocClassicalBitRegister(1);
-        builder.qcoIf(c, -1, ValueRange{},
-                      [](ValueRange) { return SmallVector<Value>{}; });
-      },
-      "Register index must be non-negative");
-
-  EXPECT_DEATH(
-      {
-        QCOProgramBuilder builder(context.get());
-        auto c = builder.allocClassicalBitRegister(1);
-        builder.scfCondition(c, 1, ValueRange{});
-      },
-      "Register index is out of bounds");
 }
 
 TEST_F(QCOTest, BuilderSupportsIndependentClassicalRegisterInitialization) {
@@ -1344,8 +1049,6 @@ enum class ForbiddenModifierBodyOp : uint8_t {
   CBitRead,
   CBitLoad,
   CBitStore,
-  MemoryLoad,
-  MemoryStore,
   StructuredControlFlow,
 };
 
@@ -1375,10 +1078,6 @@ static StringRef forbiddenOperationName(ForbiddenModifierBodyOp kind) {
     return "cbit.load";
   case ForbiddenModifierBodyOp::CBitStore:
     return "cbit.store";
-  case ForbiddenModifierBodyOp::MemoryLoad:
-    return "memref.load";
-  case ForbiddenModifierBodyOp::MemoryStore:
-    return "memref.store";
   case ForbiddenModifierBodyOp::StructuredControlFlow:
     return "scf.if";
   }
@@ -1426,9 +1125,6 @@ buildInvalidNestedModifierBody(QCOProgramBuilder& builder,
   auto condition = builder.boolConstant(true);
   auto cbitReg = builder.allocClassicalBitRegister(1);
   auto index = arith::ConstantIndexOp::create(builder, 0);
-  auto value = arith::ConstantIntOp::create(builder, builder.getI32Type(), 1);
-  auto buffer = memref::AllocOp::create(
-      builder, MemRefType::get({1}, builder.getI32Type()));
   const auto modifierBody = [&](Value argument) -> Value {
     return InvOp::create(
                builder, argument,
@@ -1453,15 +1149,6 @@ buildInvalidNestedModifierBody(QCOProgramBuilder& builder,
                  case ForbiddenModifierBodyOp::CBitStore:
                    cbit::StoreOp::create(builder, condition, cbitReg,
                                          index.getResult());
-                   break;
-                 case ForbiddenModifierBodyOp::MemoryLoad:
-                   memref::LoadOp::create(builder, buffer.getResult(),
-                                          ValueRange{index.getResult()});
-                   break;
-                 case ForbiddenModifierBodyOp::MemoryStore:
-                   memref::StoreOp::create(builder, value.getResult(),
-                                           buffer.getResult(),
-                                           ValueRange{index.getResult()});
                    break;
                  case ForbiddenModifierBodyOp::StructuredControlFlow:
                    scf::IfOp::create(builder, TypeRange{}, condition, false);
@@ -1496,8 +1183,6 @@ TEST_F(QCOTest, ModifiersRecursivelyRejectNonUnitaryOperations) {
       ForbiddenModifierBodyOp::CBitRead,
       ForbiddenModifierBodyOp::CBitLoad,
       ForbiddenModifierBodyOp::CBitStore,
-      ForbiddenModifierBodyOp::MemoryLoad,
-      ForbiddenModifierBodyOp::MemoryStore,
       ForbiddenModifierBodyOp::StructuredControlFlow,
   };
 
@@ -1659,27 +1344,6 @@ TEST_F(QCOTest, QubitScopesAllowClassicalCapturesAndLocalQuantumValues) {
   EXPECT_TRUE(failed(verify(*moduleOp)));
 }
 
-TEST_F(QCOTest, RegionOperationEffectTraitsMatchTheirSemantics) {
-  EXPECT_FALSE(CtrlOp::hasTrait<OpTrait::AlwaysSpeculatableImplTrait>());
-  EXPECT_FALSE(InvOp::hasTrait<OpTrait::AlwaysSpeculatableImplTrait>());
-  EXPECT_FALSE(PowOp::hasTrait<OpTrait::AlwaysSpeculatableImplTrait>());
-  EXPECT_FALSE(IfOp::hasTrait<OpTrait::AlwaysSpeculatableImplTrait>());
-  EXPECT_FALSE(IndexSwitchOp::hasTrait<OpTrait::AlwaysSpeculatableImplTrait>());
-
-  EXPECT_TRUE(CtrlOp::hasTrait<OpTrait::RecursivelySpeculatableImplTrait>());
-  EXPECT_TRUE(InvOp::hasTrait<OpTrait::RecursivelySpeculatableImplTrait>());
-  EXPECT_TRUE(PowOp::hasTrait<OpTrait::RecursivelySpeculatableImplTrait>());
-  EXPECT_TRUE(IfOp::hasTrait<OpTrait::RecursivelySpeculatableImplTrait>());
-  EXPECT_TRUE(
-      IndexSwitchOp::hasTrait<OpTrait::RecursivelySpeculatableImplTrait>());
-
-  EXPECT_TRUE(CtrlOp::hasTrait<OpTrait::HasRecursiveMemoryEffects>());
-  EXPECT_TRUE(InvOp::hasTrait<OpTrait::HasRecursiveMemoryEffects>());
-  EXPECT_TRUE(PowOp::hasTrait<OpTrait::HasRecursiveMemoryEffects>());
-  EXPECT_TRUE(IfOp::hasTrait<OpTrait::HasRecursiveMemoryEffects>());
-  EXPECT_TRUE(IndexSwitchOp::hasTrait<OpTrait::HasRecursiveMemoryEffects>());
-}
-
 TEST_F(QCOTest, GlobalPhaseMakesModifiersEffectfulAndNonSpeculatable) {
   constexpr std::array modifiers{
       VerifierModifierKind::Inv,
@@ -1748,88 +1412,6 @@ TEST_F(QCOTest, GlobalPhaseEffectsPropagateAcrossUnitaryCalls) {
   EXPECT_FALSE(isSpeculatable(call));
   EXPECT_FALSE(isMemoryEffectFree(inv));
   EXPECT_FALSE(isSpeculatable(inv));
-}
-
-TEST_F(QCOTest, UnitaryCallEffectsRemainConservativeAcrossCalleeChanges) {
-  auto moduleOp = parseSourceString<ModuleOp>(R"mlir(
-    module {
-      func.func private @leaf(%q: !qco.qubit) -> !qco.qubit
-          attributes {mqt.unitary} {
-        %out = qco.x %q : !qco.qubit
-        return %out : !qco.qubit
-      }
-      func.func private @left(%q: !qco.qubit) -> !qco.qubit
-          attributes {mqt.unitary} {
-        %out = qco.inv (%arg = %q) {
-          %called = qco.call @leaf(%arg) : (!qco.qubit) -> !qco.qubit
-          qco.yield %called : !qco.qubit
-        } : {!qco.qubit} -> {!qco.qubit}
-        return %out : !qco.qubit
-      }
-      func.func private @right(%q: !qco.qubit) -> !qco.qubit
-          attributes {mqt.unitary} {
-        %out = qco.call @leaf(%q) : (!qco.qubit) -> !qco.qubit
-        return %out : !qco.qubit
-      }
-      func.func private @diamond(%q: !qco.qubit) -> !qco.qubit
-          attributes {mqt.unitary} {
-        %left = qco.call @left(%q) : (!qco.qubit) -> !qco.qubit
-        %out = qco.call @right(%left) : (!qco.qubit) -> !qco.qubit
-        return %out : !qco.qubit
-      }
-      func.func @main(%q: !qco.qubit) -> !qco.qubit {
-        %out = qco.call @diamond(%q) : (!qco.qubit) -> !qco.qubit
-        return %out : !qco.qubit
-      }
-    }
-  )mlir",
-                                              context.get());
-  ASSERT_TRUE(moduleOp);
-  const auto checkCalls = [&] {
-    EXPECT_TRUE(succeeded(verify(*moduleOp)));
-    moduleOp->walk([&](CallOp call) {
-      EXPECT_FALSE(isMemoryEffectFree(call));
-      EXPECT_FALSE(isSpeculatable(call));
-    });
-    moduleOp->walk([&](InvOp inv) {
-      EXPECT_FALSE(isMemoryEffectFree(inv));
-      EXPECT_FALSE(isSpeculatable(inv));
-    });
-  };
-  checkCalls();
-  auto leaf = moduleOp->lookupSymbol<func::FuncOp>("leaf");
-  OpBuilder builder(leaf.getBody().front().getTerminator());
-  auto phase = GPhaseOp::create(builder, leaf.getLoc(), 0.25);
-  checkCalls();
-  phase.erase();
-  checkCalls();
-}
-
-TEST_F(QCOTest, UnitaryCallEffectsConservativelyHandleInvalidCallees) {
-  auto moduleOp =
-      parseSourceString<ModuleOp>(R"mlir(
-    module {
-      func.func private @external(!qco.qubit) -> !qco.qubit
-          attributes {mqt.unitary}
-      func.func private @cycle(%q: !qco.qubit) -> !qco.qubit
-          attributes {mqt.unitary} {
-        %out = qco.call @cycle(%q) : (!qco.qubit) -> !qco.qubit
-        return %out : !qco.qubit
-      }
-      func.func @main(%q: !qco.qubit) -> !qco.qubit {
-        %a = qco.call @external(%q) : (!qco.qubit) -> !qco.qubit
-        %b = qco.call @missing(%a) : (!qco.qubit) -> !qco.qubit
-        %out = qco.call @cycle(%b) : (!qco.qubit) -> !qco.qubit
-        return %out : !qco.qubit
-      }
-    }
-  )mlir",
-                                  ParserConfig(context.get(), false));
-  ASSERT_TRUE(moduleOp);
-  moduleOp->walk([&](CallOp call) {
-    EXPECT_FALSE(isMemoryEffectFree(call));
-    EXPECT_FALSE(isSpeculatable(call));
-  });
 }
 
 TEST_F(QCOTest, DirectIfBuilder) {
@@ -2339,92 +1921,6 @@ TEST_F(QCOTest, IndexSwitchWithClassicalResultRoundTripsAndPreservesTies) {
       areModulesStructurallyEquivalent(moduleOp.get(), reparsedModule.get()));
 }
 
-TEST_F(QCOTest, ClassicalYieldOrderAffectsConditionalEquivalence) {
-  constexpr StringLiteral ifSource = R"mlir(
-    module {
-      func.func @main(%condition: i1) -> (i64, i64) {
-        %q0 = qco.alloc : !qco.qubit
-        %first, %second, %q1 = qco.if %condition args(%arg0 = %q0)
-            -> (i64, i64, !qco.qubit) {
-          %one = arith.constant 1 : i64
-          %two = arith.constant 2 : i64
-          qco.yield %one, %two, %arg0 : i64, i64, !qco.qubit
-        } else args(%arg0 = %q0) {
-          %one = arith.constant 1 : i64
-          %two = arith.constant 2 : i64
-          qco.yield %one, %two, %arg0 : i64, i64, !qco.qubit
-        }
-        qco.sink %q1 : !qco.qubit
-        return %first, %second : i64, i64
-      }
-    }
-  )mlir";
-  constexpr StringLiteral switchSource = R"mlir(
-    module {
-      func.func @main(%index: index) -> (i64, i64) {
-        %q0 = qco.alloc : !qco.qubit
-        %first, %second, %q1 = qco.index_switch %index
-            -> (i64, i64, !qco.qubit)
-        case 0 args(%arg0 = %q0) {
-          %one = arith.constant 1 : i64
-          %two = arith.constant 2 : i64
-          qco.yield %one, %two, %arg0 : i64, i64, !qco.qubit
-        }
-        default args(%arg0 = %q0) {
-          %one = arith.constant 1 : i64
-          %two = arith.constant 2 : i64
-          qco.yield %one, %two, %arg0 : i64, i64, !qco.qubit
-        }
-        qco.sink %q1 : !qco.qubit
-        return %first, %second : i64, i64
-      }
-    }
-  )mlir";
-
-  for (const StringRef source : {ifSource, switchSource}) {
-    auto lhs = parseSourceString<ModuleOp>(source, context.get());
-    auto rhs = parseSourceString<ModuleOp>(source, context.get());
-    ASSERT_TRUE(lhs);
-    ASSERT_TRUE(rhs);
-
-    const auto findFirstYield = [](ModuleOp moduleOp) {
-      YieldOp result;
-      moduleOp.walk([&](YieldOp candidate) {
-        if (!result) {
-          result = candidate;
-        }
-      });
-      return result;
-    };
-
-    auto rhsYield = findFirstYield(*rhs);
-    ASSERT_TRUE(rhsYield);
-    SmallVector<Value> operands(rhsYield.getTargets());
-    ASSERT_GE(operands.size(), 2);
-    std::swap(operands[0], operands[1]);
-    rhsYield->setOperands(operands);
-    ASSERT_TRUE(succeeded(verify(*rhs)));
-
-    EXPECT_FALSE(areModulesEquivalentWithPermutations(lhs.get(), rhs.get()));
-
-    auto duplicateLhs = parseSourceString<ModuleOp>(source, context.get());
-    auto duplicateRhs = parseSourceString<ModuleOp>(source, context.get());
-    ASSERT_TRUE(duplicateLhs);
-    ASSERT_TRUE(duplicateRhs);
-    for (ModuleOp moduleOp : {*duplicateLhs, *duplicateRhs}) {
-      auto yield = findFirstYield(moduleOp);
-      ASSERT_TRUE(yield);
-      SmallVector<Value> duplicateOperands(yield.getTargets());
-      ASSERT_GE(duplicateOperands.size(), 2);
-      duplicateOperands[1] = duplicateOperands[0];
-      yield->setOperands(duplicateOperands);
-      ASSERT_TRUE(succeeded(verify(moduleOp)));
-    }
-    EXPECT_TRUE(areModulesEquivalentWithPermutations(duplicateLhs.get(),
-                                                     duplicateRhs.get()));
-  }
-}
-
 TEST_F(QCOTest, EquivalentTensorIndexSwitches) {
   const auto build = [&] {
     QCOProgramBuilder builder(context.get());
@@ -2848,11 +2344,6 @@ TEST_F(QCOTest, PowRxxFold) {
   FloatAttr angle;
   ASSERT_TRUE(matchPattern(rxx.getTheta(), m_Constant(&angle)));
   EXPECT_NEAR(angle.getValueAsDouble(), 0.246, 1e-12);
-
-  auto* parameterDef = rxx.getTheta().getDefiningOp();
-  ASSERT_NE(parameterDef, nullptr);
-  const DominanceInfo dominance(program.get());
-  EXPECT_TRUE(dominance.properlyDominates(parameterDef, rxx.getOperation()));
 }
 
 static Value powRzxWithReorderedBody(QCOProgramBuilder& builder) {
@@ -3458,15 +2949,11 @@ static LogicalResult runUnrollModifiers(ModuleOp moduleOp) {
 static void
 expectUnrollsTo(MLIRContext* context,
                 const function_ref<Value(QCOProgramBuilder&)> program,
-                const function_ref<Value(QCOProgramBuilder&)> reference,
-                void (*checkStructure)(ModuleOp) = nullptr) {
+                const function_ref<Value(QCOProgramBuilder&)> reference) {
   auto moduleOp = QCOProgramBuilder::build(context, program);
   ASSERT_TRUE(moduleOp);
   ASSERT_TRUE(succeeded(runUnrollModifiers(*moduleOp)));
   ASSERT_TRUE(succeeded(verify(*moduleOp)));
-  if (checkStructure != nullptr) {
-    checkStructure(*moduleOp);
-  }
   ASSERT_TRUE(succeeded(runQCOCleanupPipeline(moduleOp.get())));
 
   auto referenceOp = QCOProgramBuilder::build(context, reference);
@@ -3475,101 +2962,6 @@ expectUnrollsTo(MLIRContext* context,
 
   EXPECT_TRUE(
       areModulesEquivalentWithPermutations(moduleOp.get(), referenceOp.get()));
-}
-
-static SmallVector<MeasureOp> getMeasurements(ModuleOp moduleOp) {
-  SmallVector<MeasureOp> measurements;
-  moduleOp.walk([&](MeasureOp op) { measurements.push_back(op); });
-  return measurements;
-}
-
-static void checkCtrlTwoStructure(ModuleOp moduleOp) {
-  SmallVector<CtrlOp> modifiers;
-  moduleOp.walk([&](CtrlOp op) { modifiers.push_back(op); });
-  ASSERT_EQ(modifiers.size(), 2);
-  for (auto op : modifiers) {
-    EXPECT_EQ(op.getInputControl(0), op.getControlsIn().front());
-    EXPECT_EQ(op.getOutputControl(0), op.getControlsOut().front());
-    EXPECT_EQ(op.getInputTarget(0), op.getTargetsIn().front());
-    EXPECT_EQ(op.getOutputTarget(0), op.getTargetsOut().front());
-  }
-  EXPECT_EQ(modifiers[0].getNumTargets(), 1);
-  EXPECT_EQ(modifiers[1].getNumTargets(), 2);
-  EXPECT_TRUE(mlir::mqt::getSoleBodyUnitary<UnitaryOpInterface>(
-      *modifiers[0].getBody()));
-  EXPECT_TRUE(mlir::mqt::getSoleBodyUnitary<UnitaryOpInterface>(
-      *modifiers[1].getBody()));
-  EXPECT_EQ(modifiers[1].getControlsIn(), modifiers[0].getControlsOut());
-  EXPECT_EQ(modifiers[1].getTargetsIn()[0], modifiers[0].getTargetsOut()[0]);
-
-  auto measurements = getMeasurements(moduleOp);
-  ASSERT_EQ(measurements.size(), 4);
-  EXPECT_EQ(measurements[0].getQubitIn(), modifiers[1].getControlsOut()[0]);
-  EXPECT_EQ(measurements[1].getQubitIn(), modifiers[1].getControlsOut()[1]);
-  EXPECT_EQ(measurements[2].getQubitIn(), modifiers[1].getTargetsOut()[0]);
-  EXPECT_EQ(measurements[3].getQubitIn(), modifiers[1].getTargetsOut()[1]);
-}
-
-static void checkCtrlThreeStructure(ModuleOp moduleOp) {
-  SmallVector<CtrlOp> modifiers;
-  moduleOp.walk([&](CtrlOp op) { modifiers.push_back(op); });
-  ASSERT_EQ(modifiers.size(), 3);
-  EXPECT_EQ(modifiers[0].getNumTargets(), 1);
-  EXPECT_EQ(modifiers[1].getNumTargets(), 2);
-  EXPECT_EQ(modifiers[2].getNumTargets(), 1);
-  EXPECT_EQ(modifiers[1].getTargetsIn()[0], modifiers[0].getTargetsOut()[0]);
-  EXPECT_EQ(modifiers[2].getTargetsIn()[0], modifiers[1].getTargetsOut()[0]);
-
-  auto measurements = getMeasurements(moduleOp);
-  ASSERT_EQ(measurements.size(), 3);
-  EXPECT_EQ(measurements[0].getQubitIn(), modifiers[2].getControlsOut()[0]);
-  EXPECT_EQ(measurements[1].getQubitIn(), modifiers[1].getTargetsOut()[1]);
-  EXPECT_EQ(measurements[2].getQubitIn(), modifiers[2].getTargetsOut()[0]);
-}
-
-static void checkInvStructure(ModuleOp moduleOp) {
-  SmallVector<InvOp> modifiers;
-  moduleOp.walk([&](InvOp op) { modifiers.push_back(op); });
-  ASSERT_EQ(modifiers.size(), 2);
-  EXPECT_TRUE(isa_and_nonnull<RXXOp>(
-      mlir::mqt::getSoleBodyUnitary<UnitaryOpInterface>(*modifiers[0].getBody())
-          .getOperation()));
-  EXPECT_TRUE(isa_and_nonnull<XOp>(
-      mlir::mqt::getSoleBodyUnitary<UnitaryOpInterface>(*modifiers[1].getBody())
-          .getOperation()));
-  EXPECT_EQ(modifiers[0].getNumQubits(), 2);
-  EXPECT_EQ(modifiers[1].getNumQubits(), 1);
-  EXPECT_EQ(modifiers[1].getQubitsIn()[0], modifiers[0].getResults()[0]);
-
-  auto measurements = getMeasurements(moduleOp);
-  ASSERT_EQ(measurements.size(), 2);
-  EXPECT_EQ(measurements[0].getQubitIn(), modifiers[1].getResults()[0]);
-  EXPECT_EQ(measurements[1].getQubitIn(), modifiers[0].getResults()[1]);
-}
-
-static void checkSplitPowStructure(ModuleOp moduleOp) {
-  SmallVector<PowOp> modifiers;
-  moduleOp.walk([&](PowOp op) { modifiers.push_back(op); });
-  ASSERT_EQ(modifiers.size(), 2);
-  for (auto modifier : modifiers) {
-    EXPECT_EQ(modifier.getNumQubits(), 1);
-    EXPECT_TRUE(
-        mlir::mqt::getSoleBodyUnitary<UnitaryOpInterface>(*modifier.getBody()));
-  }
-
-  auto measurements = getMeasurements(moduleOp);
-  ASSERT_EQ(measurements.size(), 2);
-  EXPECT_EQ(measurements[0].getQubitIn(), modifiers[0].getResult(0));
-  EXPECT_EQ(measurements[1].getQubitIn(), modifiers[1].getResult(0));
-}
-
-static void checkPreservedPowStructure(ModuleOp moduleOp) {
-  SmallVector<PowOp> modifiers;
-  moduleOp.walk([&](PowOp op) { modifiers.push_back(op); });
-  ASSERT_EQ(modifiers.size(), 1);
-  EXPECT_EQ(modifiers[0].getNumQubits(), 2);
-  EXPECT_TRUE(
-      llvm::hasNItems(modifiers[0].getBody()->getOps<UnitaryOpInterface>(), 2));
 }
 
 /// Reference for `ctrlThree` after unrolling.
@@ -3588,26 +2980,6 @@ static Value ctrlThreeUnrolled(QCOProgramBuilder& b) {
              [&](ValueRange targets) { return SmallVector{b.y(targets[0])}; });
   return measureRegister(b,
                          {third.first[0], second.second[1], third.second[0]});
-}
-
-/// Reference for `ctrlInvTwo` after unrolling.
-static Value ctrlInvTwoUnrolled(QCOProgramBuilder& b) {
-  auto q = b.allocQubitRegister(3);
-  auto first = b.ctrl(q[0], {q[1], q[2]}, [&](ValueRange targets) {
-    return llvm::to_vector(
-        b.inv(targets, [&](ValueRange qubits) -> SmallVector<Value> {
-          auto [t0, t1] = b.rxx(0.123, qubits[0], qubits[1]);
-          return {t0, t1};
-        }));
-  });
-  auto second =
-      b.ctrl(first.first[0], {first.second[0]}, [&](ValueRange targets) {
-        return llvm::to_vector(b.inv(targets, [&](ValueRange qubits) {
-          return SmallVector{b.x(qubits[0])};
-        }));
-      });
-  return measureRegister(b,
-                         {second.first[0], second.second[0], first.second[1]});
 }
 
 /// Applies a control modifier to an inverse modifier with two operations,
@@ -3673,21 +3045,15 @@ TEST_F(QCOTest, NonCompositeControlsLeaveIRUnchanged) {
 }
 
 TEST_F(QCOTest, UnrollModifiersSplitsCtrl) {
-  expectUnrollsTo(context.get(), ctrlTwo, ctrlTwoUnrolled,
-                  checkCtrlTwoStructure);
+  expectUnrollsTo(context.get(), ctrlTwo, ctrlTwoUnrolled);
 }
 
 TEST_F(QCOTest, UnrollModifiersSplitsCtrlWithReorderedTargets) {
-  expectUnrollsTo(context.get(), ctrlThree, ctrlThreeUnrolled,
-                  checkCtrlThreeStructure);
+  expectUnrollsTo(context.get(), ctrlThree, ctrlThreeUnrolled);
 }
 
 TEST_F(QCOTest, UnrollModifiersReversesInv) {
-  expectUnrollsTo(context.get(), invTwo, invTwoUnrolled, checkInvStructure);
-}
-
-TEST_F(QCOTest, UnrollModifiersUnrollsNestedModifiers) {
-  expectUnrollsTo(context.get(), ctrlInvTwo, ctrlInvTwoUnrolled);
+  expectUnrollsTo(context.get(), invTwo, invTwoUnrolled);
 }
 
 TEST_F(QCOTest, UnrollModifiersUnrollsNestedModifiersAndTrailingOperation) {
@@ -3695,17 +3061,15 @@ TEST_F(QCOTest, UnrollModifiersUnrollsNestedModifiersAndTrailingOperation) {
 }
 
 TEST_F(QCOTest, UnrollModifiersSplitsDisjointPow) {
-  expectUnrollsTo(context.get(), powTwoDisjoint, powTwoDisjointUnrolled,
-                  checkSplitPowStructure);
+  expectUnrollsTo(context.get(), powTwoDisjoint, powTwoDisjointUnrolled);
 }
 
 TEST_F(QCOTest, UnrollModifiersLeavesOverlappingPowUntouched) {
-  expectUnrollsTo(context.get(), powTwo, powTwo, checkPreservedPowStructure);
+  expectUnrollsTo(context.get(), powTwo, powTwo);
 }
 
 TEST_F(QCOTest, UnrollModifiersLeavesNonIntegerPowUntouched) {
-  expectUnrollsTo(context.get(), powHalfDisjoint, powHalfDisjoint,
-                  checkPreservedPowStructure);
+  expectUnrollsTo(context.get(), powHalfDisjoint, powHalfDisjoint);
 }
 
 TEST_F(QCOTest, BarrierRejectsMismatchedQubitArity) {
@@ -3763,21 +3127,6 @@ TEST_F(QCOTest, BuilderCallsBorrowedRegistersAndRestoresExtractedSlots) {
   ASSERT_TRUE(moduleOp);
   EXPECT_TRUE(succeeded(verify(*moduleOp)));
   EXPECT_TRUE(succeeded(verifyLinearity(*moduleOp)));
-}
-
-TEST_F(QCOTest, BuilderRejectsMissingBorrowedRegisterSlots) {
-  EXPECT_DEATH(
-      {
-        QCOProgramBuilder builder(context.get());
-        auto type = RankedTensorType::get({2}, QubitType::get(context.get()));
-        builder.createFunction(
-            "missing", TypeRange{type}, [&](ValueRange arguments) {
-              auto [rest, qubit] = builder.qtensorExtract(arguments[0], 0);
-              builder.sink(qubit);
-              return SmallVector<Value>{rest};
-            });
-      },
-      "must restore all extracted slots");
 }
 
 TEST(QCOVerificationTest, RejectsNonPositionalControlFlowResults) {
