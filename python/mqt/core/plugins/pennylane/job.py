@@ -71,7 +71,8 @@ class PennyLaneJob:
         """Snapshot prepared programs and shot partitions before the first submission."""
         self._device = device
         self._context = device._context  # ruff:ignore[private-member-access] Use the device context that prepared the programs.
-        self._tapes = tuple(tapes)
+        # Snapshot only the measurements and shot partitions needed for readout.
+        self._tapes = tuple(tape.copy(operations=()) for tape in tapes)
         self._wires: list[Wires] = []
         self._single = single
         self._prepared: list[tuple[CompiledProgram | None, int, int]] = []

@@ -314,12 +314,12 @@ class QDMIDevice(Device):
         for tape in tapes:
             _require_finite_shots(tape.shots)
         prepared = [(self.prepare_program(tape), tape.shots) for tape in tapes]
+        job = PennyLaneJob(self, prepared, tapes, single=single, max_retries=self._max_retries)
 
         if tapes and self.tracker.active:
             self.tracker.update(batches=1, batch_len=len(tapes))
             self.tracker.record()
 
-        job = PennyLaneJob(self, prepared, tapes, single=single, max_retries=self._max_retries)
         self.last_job = job
         if tapes:
             job.submit()
