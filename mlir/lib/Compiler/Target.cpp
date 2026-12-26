@@ -793,6 +793,19 @@ llvm::Error CompilerTarget::Storage::initialize(bool deviceConstraints) {
   }
 
   if (nativeOperationsKind == NativeOperations::Kind::Explicit) {
+    // Devices report broken placements with a fidelity of zero. An operation
+    // without any placement left must go, since an empty list means every site.
+    llvm::erase_if(operations, [](OperationCapability& operation) {
+      auto& placements = operation.siteTuples_;
+      if (placements.empty()) {
+        return operation.fidelity() == 0.;
+      }
+      llvm::erase_if(placements, [&](const SiteTuple& placement) {
+        return (placement.fidelity() ? placement.fidelity()
+                                     : operation.fidelity()) == 0.;
+      });
+      return placements.empty();
+    });
     operationSites.resize(operations.size());
     for (const auto& [index, operation] : llvm::enumerate(operations)) {
       if (!deviceConstraints && !operation.siteTuples().empty()) {

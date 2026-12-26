@@ -1209,6 +1209,47 @@ TEST(CompilerTargetTest, EnforcesExactOrderedOperationApplicability) {
       target.supportsOperation("device.operation", 3, 0, {30, 20, 10}));
 }
 
+TEST(CompilerTargetTest, OmitsPlacementsWithZeroFidelity) {
+  const auto tuple = [](llvm::ArrayRef<SiteId> sites,
+                        std::optional<double> fidelity = std::nullopt) {
+    return valid(SiteTuple::create(sites, std::nullopt, fidelity));
+  };
+  const auto operation = [](const std::string& name, size_t arity,
+                            std::vector<SiteTuple> placements,
+                            std::optional<double> fidelity = std::nullopt) {
+    return valid(OperationCapability::create(
+        name, arity, 0, std::move(placements), std::nullopt, fidelity));
+  };
+  const auto target = valid(Target::create(
+      3, Connectivity::fromCouplings({{0, 1}, {1, 2}, {0, 2}}),
+      NativeOperations::fromOperations({
+          // A placement overrides the default of its operation.
+          operation("cz", 2,
+                    {tuple({0, 1}, 0.), tuple({1, 2}, 0.5), tuple({0, 2})}),
+          operation("h", 1, {tuple({0}), tuple({1}, 0.9)}, 0.),
+          // Without a placement left, an operation is unsupported.
+          operation("x", 1, {tuple({0}, 0.)}),
+          operation("y", 1, {}, 0.),
+          operation("z", 1, {}),
+      })));
+
+  const auto supports = [&](const std::string& name,
+                            llvm::ArrayRef<SiteId> sites) {
+    return target.supportsOperation(name, sites.size(), 0, sites);
+  };
+  ASSERT_EQ(target.operations().size(), 3U);
+  EXPECT_FALSE(supports("cz", {0, 1}));
+  EXPECT_TRUE(supports("cz", {1, 2}));
+  EXPECT_TRUE(supports("cz", {0, 2}));
+  EXPECT_EQ(target.interactionCouplings(),
+            llvm::ArrayRef<Coupling>({{0, 2}, {1, 2}}));
+  EXPECT_FALSE(supports("h", {0}));
+  EXPECT_TRUE(supports("h", {1}));
+  EXPECT_FALSE(target.supportsOperation("x", 1, 0));
+  EXPECT_FALSE(target.supportsOperation("y", 1, 0));
+  EXPECT_TRUE(target.supportsOperation("z", 1, 0));
+}
+
 TEST(CompilerTargetTest, MatchesFixedParametersAndPreservesPlacements) {
   const auto rotation = valid(OperationCapability::create(
       "prx_90", 1, 2, {valid(SiteTuple::create({0}))}, std::nullopt,

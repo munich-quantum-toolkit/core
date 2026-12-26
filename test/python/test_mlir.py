@@ -2198,6 +2198,29 @@ def test_compiler_target_accepts_plain_site_tuples(arity: int | CompilerTarget.O
         CompilerTarget.OperationCapability("cx", arity, 0, site_tuples=[(0,)])
 
 
+def test_compile_avoids_couplers_with_zero_fidelity() -> None:
+    """Route around a coupler that the device reports as broken."""
+    edges = [(0, 1), (1, 2), (2, 3), (3, 0)]
+    edges += [(b, a) for a, b in edges]
+    placements = [CompilerTarget.SiteTuple(edge, fidelity=0.0 if set(edge) == {0, 1} else 0.99) for edge in edges]
+    capability = CompilerTarget.OperationCapability
+    target = CompilerTarget(
+        4,
+        connectivity=CompilerTarget.Connectivity(edges),
+        native_operations=CompilerTarget.NativeOperations([
+            capability("rz", 1, 1),
+            capability("sx", 1, 0),
+            capability("measure", 1, 0),
+            capability("cz", 2, 0, placements),
+        ]),
+    )
+    bell = 'OPENQASM 3; include "stdgates.inc"; qubit[2] q; h q[0]; cx q[0], q[1]; bit[2] c = measure q;'
+    source = compile_program(bell, target=target, output=OutputFormat.OPENQASM3).source
+    sites = re.findall(r"cz \$(\d), \$(\d);", source)
+    assert len(sites) == 1
+    assert set(sites[0]) != {"0", "1"}
+
+
 def test_payload_specification_preserves_python_api() -> None:
     """Construct and validate one context-free selected payload contract."""
     payload_format = PayloadFormat("qir", "2.1.0", "base", PayloadEncoding.BINARY)

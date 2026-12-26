@@ -78,6 +78,9 @@ operations require explicit tuples. Every explicit two-qubit tuple must be an
 exact ordered edge in the coupling map. Every site override must select one of
 the operation's supported tuples and supply a duration, fidelity, or both.
 
+A fidelity of zero marks an operation that does not work on these sites. The
+compiler does not use it there.
+
 When operation duration or fidelity is queried, a matching tuple override wins
 over the operation default. Missing data returns `QDMI_ERROR_NOTSUPPORTED`. Each
 qubit override may also provide a non-empty site name. Qubit T1 and T2 use a
