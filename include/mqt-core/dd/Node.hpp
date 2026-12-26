@@ -58,17 +58,10 @@ struct NodeBase : LLBase {
   /// Unmark the node.
   void unmark() noexcept { flags &= static_cast<uint16_t>(~MARK_FLAG); }
 
-  /// Getter for the next object.
-  [[nodiscard]] NodeBase* next() const noexcept {
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-static-cast-downcast)
-    return static_cast<NodeBase*>(next_);
-  }
-
   /// Check if a node is terminal
   [[nodiscard]] static constexpr bool isTerminal(const NodeBase* p) noexcept {
     return p == nullptr;
   }
-  static constexpr NodeBase* getTerminal() noexcept { return nullptr; }
 };
 
 static_assert(sizeof(NodeBase) == 16);

@@ -15,15 +15,11 @@
 
 #include "dd/DDDefinitions.hpp"
 
-#include "llvm/ADT/StringRef.h"
-#include "llvm/Support/Error.h"
 #include "llvm/Support/raw_ostream.h"
 
 #include <cmath>
 #include <complex>
-#include <cstddef>
 #include <cstdint>
-#include <functional>
 #include <string>
 #include <utility>
 
@@ -138,16 +134,3 @@ ComplexValue operator/(const ComplexValue& c1, const ComplexValue& c2);
 /// Print a complex value to the given output stream.
 llvm::raw_ostream& operator<<(llvm::raw_ostream& os, const ComplexValue& c);
 } // namespace dd
-
-/// Hash function for complex values
-template <> struct std::hash<dd::ComplexValue> {
-  /// Compute the hash value for the given complex value.
-  ///
-  /// Scale each component by the table tolerance and round to an integer
-  /// value. Hash the rounded floating-point values without integer conversion.
-  /// Nearby values can lie on opposite sides of a rounding boundary and thus
-  /// have different hashes. Compute-table lookups still compare full keys.
-  /// @param c The complex value to compute the hash value for.
-  /// @returns The hash value for the given complex value.
-  std::size_t operator()(dd::ComplexValue const& c) const noexcept;
-};
