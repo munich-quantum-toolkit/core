@@ -50,7 +50,10 @@
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "mlir/IR/AsmState.h"
+#include "mlir/IR/Block.h"
+#include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/Diagnostics.h"
+#include "mlir/IR/Dialect.h"
 #include "mlir/IR/DialectRegistry.h"
 #include "mlir/IR/Location.h"
 #include "mlir/IR/OwningOpRef.h"
@@ -137,7 +140,7 @@ namespace {
 enum class ProgramDialect : uint8_t { QC, QCO, Infer };
 } // namespace
 
-/// Validate or infer the dialect from operations and function signatures.
+/// Validate or infer the dialect from operations, SSA values and signatures.
 /// Purely classical inputs default to QC.
 [[nodiscard]] static FailureOr<ProgramDialect>
 verifyProgramModule(const std::shared_ptr<MLIRContext>& context,
@@ -167,18 +170,40 @@ verifyProgramModule(const std::shared_ptr<MLIRContext>& context,
   }
   bool needsQC = dialect == ProgramDialect::QC;
   bool needsQCO = dialect == ProgramDialect::QCO;
-  moduleOp->walk([&](Operation* operation) {
-    const auto ns = operation->getName().getDialectNamespace();
-    needsQC |= ns == qc::QCDialect::getDialectNamespace();
-    needsQCO |= ns == qco::QCODialect::getDialectNamespace() ||
-                ns == qtensor::QTensorDialect::getDialectNamespace();
-    // A helper can forward qubits without any quantum operations.
-    if (auto function = dyn_cast<func::FuncOp>(operation)) {
-      for (auto type : llvm::concat<const Type>(function.getArgumentTypes(),
-                                                function.getResultTypes())) {
-        auto element = getElementTypeOrSelf(type);
-        needsQC |= isa<qc::QubitType>(element);
-        needsQCO |= isa<qco::QubitType>(element);
+  // Consecutive gates commonly share a dialect and result type.
+  Dialect* lastDialect = nullptr;
+  Type lastType;
+  const auto checkType = [&](Type type) {
+    if (std::exchange(lastType, type) == type ||
+        isa<IntegerType, IndexType, FloatType>(type)) {
+      return;
+    }
+    auto element = getElementTypeOrSelf(type);
+    needsQC |= isa<qc::QubitType>(element);
+    needsQCO |= isa<qco::QubitType>(element);
+  };
+  moduleOp.walk<WalkOrder::PreOrder>([&](Operation* op) {
+    if (auto* owner = op->getDialect();
+        !owner || std::exchange(lastDialect, owner) != owner) {
+      const auto ns = op->getName().getDialectNamespace();
+      needsQC |= ns == qc::QCDialect::getDialectNamespace();
+      needsQCO |= ns == qco::QCODialect::getDialectNamespace() ||
+                  ns == qtensor::QTensorDialect::getDialectNamespace();
+    }
+    for (auto result : op->getResults()) {
+      checkType(result.getType());
+    }
+    if (op->getNumRegions() != 0) {
+      for (auto& region : op->getRegions()) {
+        for (auto& block : region) {
+          llvm::for_each(block.getArgumentTypes(), checkType);
+        }
+      }
+      if (auto function = dyn_cast<func::FuncOp>(op)) {
+        if (function.isExternal()) {
+          llvm::for_each(function.getArgumentTypes(), checkType);
+        }
+        llvm::for_each(function.getResultTypes(), checkType);
       }
     }
     return needsQC && needsQCO ? WalkResult::interrupt()
@@ -188,9 +213,9 @@ verifyProgramModule(const std::shared_ptr<MLIRContext>& context,
     return moduleOp.emitError(
         dialect == ProgramDialect::QC
             ? "QC programs must not contain QCO or QTensor operations or "
-              "!qco.qubit in function signatures"
+              "!qco.qubit in SSA values or function signatures"
             : "QCO programs must not contain QC operations or !qc.qubit in "
-              "function signatures");
+              "SSA values or function signatures");
   }
   if (failed(needsQCO ? qco::verifyLinearity(moduleOp)
                       : qc::verifyQuantumReleaseOrder(moduleOp))) {

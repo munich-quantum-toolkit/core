@@ -246,8 +246,8 @@ public:
   ///
   /// The context must own every dialect referenced by the module and must
   /// remain the module's context. The factory verifies the module. It rejects
-  /// QCO operations, QTensor operations, and `!qco.qubit` in function
-  /// signatures. QC operations are optional. The module must define an
+  /// QCO operations, QTensor operations, and `!qco.qubit` in SSA values or
+  /// function signatures. QC operations are optional. The module must define an
   /// `mqt.entry_point` function. All other functions must be private. Release
   /// dynamic allocations outside its entry block in the block that allocates
   /// them.
@@ -346,11 +346,11 @@ public:
   ///
   /// The context must own every dialect referenced by the module and must
   /// remain the module's context. The factory verifies the module and QCO
-  /// linearity. It rejects QC operations and `!qc.qubit` in function
-  /// signatures. QCO operations are optional. The module must define an
-  /// `mqt.entry_point` function. All other functions must be private. Release
-  /// dynamic allocations outside its entry block in the block that allocates
-  /// them.
+  /// linearity. It rejects QC operations and `!qc.qubit` in SSA values or
+  /// function signatures. QCO operations are optional. The module must define
+  /// an `mqt.entry_point` function. All other functions must be private.
+  /// Release dynamic allocations outside its entry block in the block that
+  /// allocates them.
   [[nodiscard]] static FailureOr<QCOProgram>
   fromModule(std::shared_ptr<MLIRContext> context,
              OwningOpRef<ModuleOp> moduleOp);
@@ -548,8 +548,9 @@ enum class InputFormat : uint8_t {
 
 /// Parse the main buffer of @p sourceMgr as a compiler input in @p context.
 ///
-/// Infer QCO from QCO or QTensor operations or from `!qco.qubit` in a function
-/// signature. Reject mixed QC and QCO input. Other MLIR input defaults to QC.
+/// Infer QCO from QCO or QTensor operations or from `!qco.qubit` in an SSA
+/// value or function signature, including register elements. Reject mixed QC
+/// and QCO input. Other MLIR input defaults to QC.
 /// OpenQASM, Quake, and QIR become QC programs.
 /// For QIR, set @p profile to the default profile for re-export if requested.
 /// Report failures as diagnostics in @p context.
