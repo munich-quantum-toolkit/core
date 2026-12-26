@@ -1245,6 +1245,43 @@ static std::string cliffordCycle() {
   return source;
 }
 
+TEST_F(CompilerPipelineTest, FoldConditionalChangeOfBasis) {
+  const auto payload = llvm::cantFail(
+      PayloadSpecification::forProgramFormat(ProgramFormat::QIRAdaptive));
+  const auto check = [&](StringRef branch, const CompilerTarget& target,
+                         size_t gates, size_t bound, size_t outcomes = 2) {
+    SCOPED_TRACE(branch.str());
+    const auto source = (llvm::Twine("OPENQASM 3.1; include \"stdgates.inc\"; "
+                                     "qubit a; qubit b; bit flag; bit out; "
+                                     "h b; flag = measure b; h a; ") +
+                         branch + " h a; out = measure a;")
+                            .str();
+    auto input = QCProgram::fromOpenQASMString(source);
+    MQT_ASSERT_SUCCESS(input);
+    auto program = std::move(*input).intoQCO();
+    MQT_ASSERT_SUCCESS(program);
+    ASSERT_TRUE(succeeded(program->cleanup()));
+    EXPECT_EQ(program->inspect().numGates, gates);
+    const TargetEnvironment environment(target, payload);
+    ASSERT_TRUE(succeeded(program->compileForTarget(environment)));
+    EXPECT_LE(program->inspect().numGates, bound);
+    auto counts =
+        qco::sample(mlir::mqt::getEntryPoint(program->module()), 64, 42);
+    ASSERT_TRUE(succeeded(counts));
+    EXPECT_EQ(counts->size(), outcomes);
+    EXPECT_TRUE(counts->contains("00"));
+    EXPECT_TRUE(counts->contains("11"));
+  };
+  const auto target = makeSparseUCZTarget(true);
+  check("if (flag) { rz(pi) a; }", target, 6, 4);
+  check("if (flag) { rz(pi) a; } else { x a; }", target, 7, 5);
+  check("switch (int(flag)) { case 1 { rz(pi) a; rx(0.3) a; } default { } }",
+        target, 7, 4);
+  // This target would have to undo the change of basis in each arm.
+  check("if (flag) { rz(pi) a; } else { rz(pi/2) a; }",
+        makeCZTarget({{"h", 0}, {"rz", 1}}), 7, 7, 3);
+}
+
 TEST_F(CompilerPipelineTest, CliffordSynthesisInsideLoopAndBranch) {
   // Fusing H and S into U2 first would hide these Clifford blocks.
   std::string block;

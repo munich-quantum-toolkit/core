@@ -423,6 +423,12 @@ calls take the same parameters as the target operation, such as
 names match the same target operations. The DDSIM device executes both payload
 kinds, so target-native IonQ programs can be simulated before submission.
 
+MQT Core can move a pair of inverse gates into the arms of a conditional or
+index switch that apply single-qubit gates to the wire. The pair cancels on idle
+paths. For example, Hadamards around a conditional Z rotation turn it into a
+conditional X rotation. If the target implements X rotations with Hadamards and
+Z rotations, MQT Core can keep the Hadamards shared across active arms.
+
 ### Placement and routing
 
 Placement assigns each qubit in the input program (a {term}`program qubit`) to a
