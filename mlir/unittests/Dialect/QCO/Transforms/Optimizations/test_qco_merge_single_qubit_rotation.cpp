@@ -106,6 +106,30 @@ protected:
     }
   }
 
+  void makeRotationAnglesDynamic(func::FuncOp funcOp) {
+    module->walk([&](UnitaryOpInterface op) {
+      if (isa<RXOp, RYOp, RZOp>(op.getOperation())) {
+        const auto index = funcOp.getNumArguments();
+        ASSERT_TRUE(succeeded(funcOp.insertArgument(
+            index, Float64Type::get(&context), {}, funcOp.getLoc())));
+        op.getParameter(0).replaceAllUsesWith(funcOp.getArgument(index));
+      }
+    });
+  }
+
+  void expectBoundPair(ModuleOp original, ArrayRef<double> values) {
+    OwningOpRef<ModuleOp> before = original.clone();
+    OwningOpRef<ModuleOp> after = module->clone();
+    bindLeadingArgs(before->lookupSymbol<func::FuncOp>("main"), values);
+    bindLeadingArgs(after->lookupSymbol<func::FuncOp>("main"), values);
+    PassManager pm(&context);
+    pm.addPass(createCanonicalizerPass());
+    ASSERT_TRUE(succeeded(pm.run(*after)));
+    ASSERT_TRUE(succeeded(verify(*after)));
+    ASSERT_TRUE(succeeded(verifyLinearity(*after)));
+    ::mqt::test::expectFullUnitaryEqual(*before, *after, 2);
+  }
+
   Value buildRotations(ArrayRef<RotationGate> rotations, Value q) {
     auto qubit = q;
 
@@ -580,14 +604,7 @@ TEST_F(MergeSingleQubitRotationGatesTest,
       return SmallVector<Value>{};
     });
     auto funcOp = module->lookupSymbol<func::FuncOp>("main");
-    module->walk([&](UnitaryOpInterface op) {
-      if (isa<RXOp, RYOp, RZOp>(op.getOperation())) {
-        const auto index = funcOp.getNumArguments();
-        ASSERT_TRUE(succeeded(funcOp.insertArgument(
-            index, Float64Type::get(&context), {}, funcOp.getLoc())));
-        op.getParameter(0).replaceAllUsesWith(funcOp.getArgument(index));
-      }
-    });
+    ASSERT_NO_FATAL_FAILURE(makeRotationAnglesDynamic(funcOp));
     ASSERT_EQ(funcOp.getNumArguments(), 3U);
     ASSERT_TRUE(succeeded(verify(*module)));
     ASSERT_TRUE(succeeded(verifyLinearity(*module)));
@@ -610,16 +627,7 @@ TEST_F(MergeSingleQubitRotationGatesTest,
              std::array{1.0e5, 0.37, 1.0e5},
          }) {
       SCOPED_TRACE(testing::PrintToString(angles));
-      OwningOpRef<ModuleOp> before = original->clone();
-      OwningOpRef<ModuleOp> after = module->clone();
-      bindLeadingArgs(before->lookupSymbol<func::FuncOp>("main"), angles);
-      bindLeadingArgs(after->lookupSymbol<func::FuncOp>("main"), angles);
-      PassManager pm(&context);
-      pm.addPass(createCanonicalizerPass());
-      ASSERT_TRUE(succeeded(pm.run(*after)));
-      ASSERT_TRUE(succeeded(verify(*after)));
-      ASSERT_TRUE(succeeded(verifyLinearity(*after)));
-      ::mqt::test::expectFullUnitaryEqual(*before, *after, 2);
+      ASSERT_NO_FATAL_FAILURE(expectBoundPair(*original, angles));
     }
   }
 }
@@ -682,14 +690,7 @@ TEST_F(MergeSingleQubitRotationGatesTest,
            std::array{1.e16, 0.37, -1.e16},
        }) {
     SCOPED_TRACE(testing::PrintToString(angles));
-    OwningOpRef<ModuleOp> before = original->clone();
-    OwningOpRef<ModuleOp> after = module->clone();
-    bindLeadingArgs(before->lookupSymbol<func::FuncOp>("main"), angles);
-    bindLeadingArgs(after->lookupSymbol<func::FuncOp>("main"), angles);
-    PassManager pm(&context);
-    pm.addPass(createCanonicalizerPass());
-    ASSERT_TRUE(succeeded(pm.run(*after)));
-    ::mqt::test::expectFullUnitaryEqual(*before, *after, 2);
+    ASSERT_NO_FATAL_FAILURE(expectBoundPair(*original, angles));
   }
 }
 
@@ -733,14 +734,7 @@ TEST_F(MergeSingleQubitRotationGatesTest,
           return SmallVector<Value>{};
         });
         auto funcOp = module->lookupSymbol<func::FuncOp>("main");
-        module->walk([&](UnitaryOpInterface op) {
-          if (isa<RXOp, RYOp, RZOp>(op.getOperation())) {
-            const auto index = funcOp.getNumArguments();
-            ASSERT_TRUE(succeeded(funcOp.insertArgument(
-                index, Float64Type::get(&context), {}, funcOp.getLoc())));
-            op.getParameter(0).replaceAllUsesWith(funcOp.getArgument(index));
-          }
-        });
+        ASSERT_NO_FATAL_FAILURE(makeRotationAnglesDynamic(funcOp));
         ASSERT_TRUE(succeeded(verify(*module)));
         ASSERT_TRUE(succeeded(verifyLinearity(*module)));
         OwningOpRef<ModuleOp> original = module->clone();
@@ -781,17 +775,8 @@ TEST_F(MergeSingleQubitRotationGatesTest,
                  std::array{1.0e16, 0.37, 0.7},
              }) {
           SCOPED_TRACE(testing::PrintToString(angles));
-          OwningOpRef<ModuleOp> before = original->clone();
-          OwningOpRef<ModuleOp> after = module->clone();
           auto values = ArrayRef(angles).take_front(funcOp.getNumArguments());
-          bindLeadingArgs(before->lookupSymbol<func::FuncOp>("main"), values);
-          bindLeadingArgs(after->lookupSymbol<func::FuncOp>("main"), values);
-          PassManager canonicalizer(&context);
-          canonicalizer.addPass(createCanonicalizerPass());
-          ASSERT_TRUE(succeeded(canonicalizer.run(*after)));
-          ASSERT_TRUE(succeeded(verify(*after)));
-          ASSERT_TRUE(succeeded(verifyLinearity(*after)));
-          ::mqt::test::expectFullUnitaryEqual(*before, *after, 2);
+          ASSERT_NO_FATAL_FAILURE(expectBoundPair(*original, values));
         }
       }
     }
@@ -841,14 +826,7 @@ TEST_F(MergeSingleQubitRotationGatesTest, composesHadamardZChainsDirectly) {
         EXPECT_EQ(countOps<math::CosOp>(), 0);
         for (const double angle : {0., 0.37, PI, -2 * PI, 37 * PI, 1.e5}) {
           SCOPED_TRACE(angle);
-          OwningOpRef<ModuleOp> before = original->clone();
-          OwningOpRef<ModuleOp> after = module->clone();
-          bindLeadingArgs(before->lookupSymbol<func::FuncOp>("main"), {angle});
-          bindLeadingArgs(after->lookupSymbol<func::FuncOp>("main"), {angle});
-          PassManager canonicalizer(&context);
-          canonicalizer.addPass(createCanonicalizerPass());
-          ASSERT_TRUE(succeeded(canonicalizer.run(*after)));
-          ::mqt::test::expectFullUnitaryEqual(*before, *after, 2);
+          ASSERT_NO_FATAL_FAILURE(expectBoundPair(*original, {angle}));
         }
       }
     }
