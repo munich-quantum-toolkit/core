@@ -28,8 +28,6 @@
 
 namespace dd {
 
-struct ComplexValue;
-
 /// A class for managing complex numbers in the DD package.
 class ComplexNumbers {
 

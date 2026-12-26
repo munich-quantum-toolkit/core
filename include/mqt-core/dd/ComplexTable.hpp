@@ -48,11 +48,6 @@ class ComplexTable {
   static constexpr std::size_t INITIAL_GC_LIMIT = 16384U;
 
 public:
-  /// Create an empty table.
-  ///
-  /// @param initialGCLim The initial garbage collection limit.
-  explicit ComplexTable(size_t initialGCLim = INITIAL_GC_LIMIT);
-
   /// Get entry and bucket statistics for both indexes.
   [[nodiscard]] const auto& getStats() const noexcept { return stats; }
 
@@ -128,10 +123,8 @@ private:
   /// A collection of statistics
   TableStatistics stats{};
 
-  /// The initial garbage collection limit
-  std::size_t initialGCLimit;
   /// The current garbage collection limit
-  std::size_t gcLimit = initialGCLimit;
+  std::size_t gcLimit = INITIAL_GC_LIMIT;
 
   template <bool RootWeight> Complex lookupImpl(fp re, fp im, fp eps);
   /// Lower endpoint of the tolerance cell containing a non-negative value.
