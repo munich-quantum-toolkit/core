@@ -19,27 +19,13 @@
 
 #include "gtest/gtest.h"
 
-#include "llvm/AsmParser/Parser.h"
-#ifdef _MSC_VER
-// shortcut: LLVM narrows ScaledNumber scales; remove when fixed upstream.
-#pragma warning(push)
-#pragma warning(disable : 4242)
-#endif
-#include "llvm/Bitcode/BitcodeWriter.h"
-#ifdef _MSC_VER
-#pragma warning(pop)
-#endif
 #include "llvm/ADT/StringExtras.h"
-#include "llvm/IR/LLVMContext.h"
-#include "llvm/Support/SourceMgr.h"
-#include "llvm/Support/raw_ostream.h"
 
 #include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <map>
-#include <memory>
 #include <numeric>
 #include <optional>
 #include <ranges>
@@ -198,26 +184,7 @@ protected:
   }
 };
 
-class QIRHistogramTestModule : public HistogramTest {
-protected:
-  static std::string getProgram(const std::string_view file) {
-    const std::string text = qdmi_test::getQIRProgram(file);
-    llvm::LLVMContext context;
-    llvm::SMDiagnostic err;
-    auto const llvmModule = llvm::parseAssemblyString(text, err, context);
-    EXPECT_NE(llvmModule, nullptr)
-        << "parseAssemblyString failed: " << err.getMessage().str();
-    if (llvmModule == nullptr) {
-      return {};
-    }
-    std::string bitcodeBuffer;
-    llvm::raw_string_ostream os(bitcodeBuffer);
-    llvm::WriteBitcodeToFile(*llvmModule, os);
-    os.flush();
-    return bitcodeBuffer;
-  }
-};
-
+using QIRHistogramTestModule = HistogramTest;
 class QIRHistogramTestString : public HistogramTest {};
 
 } // namespace
@@ -272,7 +239,10 @@ c1 = measure q[2];
 
 TEST_F(QIRHistogramTestModule, BaseStatic) {
   constexpr auto format = QDMI_PROGRAM_FORMAT_QIRBASEMODULE;
-  checkHistogram(runProgram(format, getProgram("BellPairStatic.ll")));
+  const auto program =
+      qdmi_test::toBitcode(qdmi_test::getQIRProgram("BellPairStatic.ll"));
+  ASSERT_FALSE(program.empty());
+  checkHistogram(runProgram(format, program));
 }
 
 TEST_F(QIRHistogramTestString, DynamicAllocation) {
@@ -283,7 +253,10 @@ TEST_F(QIRHistogramTestString, DynamicAllocation) {
 
 TEST_F(QIRHistogramTestModule, Adaptive) {
   constexpr auto format = QDMI_PROGRAM_FORMAT_QIRADAPTIVEMODULE;
-  checkHistogram(runProgram(format, getProgram("BellPairAdaptive.ll")));
+  const auto program =
+      qdmi_test::toBitcode(qdmi_test::getQIRProgram("BellPairAdaptive.ll"));
+  ASSERT_FALSE(program.empty());
+  checkHistogram(runProgram(format, program));
 }
 
 TEST_F(QIRHistogramTestString, AdaptiveRecordOutputs) {
@@ -497,15 +470,14 @@ TEST(ResultsSampling, BufferTooSmallErrors) {
   // The required size is reported even when the buffer is too small.
   EXPECT_EQ(required, shotsSize);
 
-  if (const size_t vs =
-          qdmi_test::querySize(j.job, QDMI_JOB_RESULT_HIST_VALUES);
-      vs > 0) {
-    std::vector<char> tooSmall(vs - 1);
-    EXPECT_EQ(MQT_DDSIM_QDMI_device_job_get_results(
-                  j.job, 0, QDMI_JOB_RESULT_HIST_VALUES, tooSmall.size(),
-                  tooSmall.data(), nullptr),
-              QDMI_ERROR_INVALIDARGUMENT);
-  }
+  const auto valuesSize =
+      qdmi_test::querySize(j.job, QDMI_JOB_RESULT_HIST_VALUES);
+  ASSERT_GT(valuesSize, 1U);
+  std::vector<char> valuesTooSmall(valuesSize - 1);
+  EXPECT_EQ(MQT_DDSIM_QDMI_device_job_get_results(
+                j.job, 0, QDMI_JOB_RESULT_HIST_VALUES, valuesTooSmall.size(),
+                valuesTooSmall.data(), nullptr),
+            QDMI_ERROR_INVALIDARGUMENT);
 }
 
 TEST(ResultsSampling, RepeatedShotProgramsDoNotExposeATrajectory) {

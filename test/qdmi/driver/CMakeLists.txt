@@ -14,19 +14,7 @@ if(TARGET MQT::CoreQDMIDriver)
   set_target_properties(
     mqt-core-qdmi-metadata-device
     PROPERTIES
-      WINDOWS_EXPORT_ALL_SYMBOLS
-      ON
-      INTERPROCEDURAL_OPTIMIZATION
-      OFF
-      LIBRARY_OUTPUT_DIRECTORY
-      "${CMAKE_CURRENT_BINARY_DIR}/device"
-      RUNTIME_OUTPUT_DIRECTORY
-      "${CMAKE_CURRENT_BINARY_DIR}/device"
-      QDMI_DEVICE_ID
-      "test.metadata-only"
-      QDMI_DEVICE_PREFIX
-      "TEST_METADATA"
-      QDMI_RUNTIME_FILES
+      QDMI_DEVICE_ID "test.metadata-only" QDMI_DEVICE_PREFIX "TEST_METADATA" QDMI_RUNTIME_FILES
       "metadata-runtime.json")
   add_custom_command(
     TARGET mqt-core-qdmi-metadata-device
@@ -41,7 +29,7 @@ if(TARGET MQT::CoreQDMIDriver)
   add_library(mqt-core-qdmi-session-device SHARED session_device.cpp)
   target_link_libraries(mqt-core-qdmi-session-device PRIVATE qdmi::qdmi MQT::ProjectWarnings)
   set_target_properties(
-    mqt-core-qdmi-session-device
+    mqt-core-qdmi-metadata-device mqt-core-qdmi-session-device
     PROPERTIES
       WINDOWS_EXPORT_ALL_SYMBOLS
       ON
@@ -131,8 +119,6 @@ if(TARGET MQT::CoreQDMIDriver)
       ${CMAKE_COMMAND}
       -S
       "${CMAKE_CURRENT_SOURCE_DIR}/runtime_file_device"
-      -B
-      "${runtime_file_device_build_dir}"
       -G
       "${CMAKE_GENERATOR}"
       "-DMQT_CORE_QDMI_HELPER=${PROJECT_SOURCE_DIR}/cmake/AddMQTQDMIDevice.cmake"
@@ -146,7 +132,9 @@ if(TARGET MQT::CoreQDMIDriver)
   endif()
   add_test(
     NAME mqt-core-qdmi-runtime-file-configure
-    COMMAND ${runtime_file_device_configure_command})
+    COMMAND
+      ${runtime_file_device_configure_command} -B "${runtime_file_device_build_dir}"
+      "-DMQT_CORE_QDMI_INVALID_CONFIGURATION=")
   add_test(
     NAME mqt-core-qdmi-runtime-file-build
     COMMAND ${CMAKE_COMMAND} --build "${runtime_file_device_build_dir}" --config $<CONFIG>)
@@ -183,32 +171,13 @@ if(TARGET MQT::CoreQDMIDriver)
     mqt-core-qdmi-runtime-file-install-verify
     PROPERTIES FIXTURES_REQUIRED mqt-core-qdmi-runtime-file-install)
 
-  function(add_qdmi_configuration_rejection_test name invalid_configuration)
-    set(build_dir "${CMAKE_CURRENT_BINARY_DIR}/runtime-file-device-invalid-${name}")
-    set(configure_command
-        ${CMAKE_COMMAND}
-        -S
-        "${CMAKE_CURRENT_SOURCE_DIR}/runtime_file_device"
-        -B
-        "${build_dir}"
-        -G
-        "${CMAKE_GENERATOR}"
-        "-DMQT_CORE_QDMI_HELPER=${PROJECT_SOURCE_DIR}/cmake/AddMQTQDMIDevice.cmake"
-        "-DMQT_CORE_QDMI_TEST_SOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
-        "-DMQT_CORE_QDMI_INVALID_CONFIGURATION=${invalid_configuration}"
-        "-DCMAKE_BUILD_TYPE=$<CONFIG>")
-    if(CMAKE_GENERATOR_PLATFORM)
-      list(APPEND configure_command -A "${CMAKE_GENERATOR_PLATFORM}")
-    endif()
-    if(CMAKE_GENERATOR_TOOLSET)
-      list(APPEND configure_command -T "${CMAKE_GENERATOR_TOOLSET}")
-    endif()
-    add_test(NAME "mqt-core-qdmi-configuration-rejects-${name}" COMMAND ${configure_command})
+  foreach(name IN ITEMS empty-id empty-file duplicate-base-id duplicate-configured-id)
+    add_test(
+      NAME "mqt-core-qdmi-configuration-rejects-${name}"
+      COMMAND
+        ${runtime_file_device_configure_command} -B
+        "${CMAKE_CURRENT_BINARY_DIR}/runtime-file-device-invalid-${name}"
+        "-DMQT_CORE_QDMI_INVALID_CONFIGURATION=${name}")
     set_tests_properties("mqt-core-qdmi-configuration-rejects-${name}" PROPERTIES WILL_FAIL TRUE)
-  endfunction()
-
-  add_qdmi_configuration_rejection_test(empty-id empty-id)
-  add_qdmi_configuration_rejection_test(empty-file empty-file)
-  add_qdmi_configuration_rejection_test(duplicate-base-id duplicate-base-id)
-  add_qdmi_configuration_rejection_test(duplicate-configured-id duplicate-configured-id)
+  endforeach()
 endif()
