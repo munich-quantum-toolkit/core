@@ -239,28 +239,6 @@ public:
                              std::span<const uint16_t> targets,
                              std::span<const uint16_t> controls);
 
-  /// Premultiplies by a single-qubit gate embedded on @p qubitIndex.
-  ///
-  /// Uses the same MSB-first wire convention as @ref Matrix2x2::embedInNqubit.
-  ///
-  /// @param gate Single-qubit unitary.
-  /// @param numQubits Number of qubits in this matrix.
-  /// @param qubitIndex Target wire index.
-  void premultiplyByEmbedded1Q(const Matrix2x2& gate, size_t numQubits,
-                               size_t qubitIndex);
-
-  /// Premultiplies by a two-qubit gate embedded on @p q0Index and @p
-  /// q1Index.
-  ///
-  /// Uses the same MSB-first wire convention as @ref Matrix4x4::embedInNqubit.
-  ///
-  /// @param gate Two-qubit unitary.
-  /// @param numQubits Number of qubits in this matrix.
-  /// @param q0Index First target wire index.
-  /// @param q1Index Second target wire index.
-  void premultiplyByEmbedded2Q(const Matrix4x4& gate, size_t numQubits,
-                               size_t q0Index, size_t q1Index);
-
   /// Element-wise scaling by a complex scalar.
   [[nodiscard]] DynamicMatrix operator*(const Complex& scalar) const;
 

@@ -121,20 +121,6 @@ const mlir::CompilationOptions& Context::options() const noexcept {
   return options_;
 }
 
-llvm::Expected<qdmi::Job> Context::submit(const mlir::CompiledProgram& program,
-                                          size_t shots,
-                                          std::optional<uint32_t> seed) const {
-  auto job = trySubmit({&program}, jobParameters(shots, seed));
-  if (!job) {
-    return job.takeError();
-  }
-  if (!*job) {
-    return llvm::createStringError(
-        "Device declined the compiled program before submission.");
-  }
-  return std::move(**job);
-}
-
 const QDMIDevice::ObservableWires&
 QDMIDevice::getObservable(ObsIdType id) const {
   require(id >= firstObservable_ &&
@@ -168,8 +154,12 @@ const runtime::Readout& QDMIDevice::read(bool samples) {
     if (!job_) {
       const auto seed = catalystSeed_ ? std::optional{(*catalystSeed_)++}
                                       : context_->reserveSeeds(1);
-      auto job = unwrap(context_->submit(*compiled_, shots_, seed));
-      require(unwrap(job.wait()) && unwrap(job.check()) == QDMI_JOB_STATUS_DONE,
+      auto job = unwrap(context_->trySubmit(
+          {&*compiled_}, context_->jobParameters(shots_, seed)));
+      require(job.has_value(),
+              "Device declined the compiled program before submission.");
+      require(unwrap(job->wait()) &&
+                  unwrap(job->check()) == QDMI_JOB_STATUS_DONE,
               "QDMI job did not complete successfully.");
       job_ = std::move(job);
     }

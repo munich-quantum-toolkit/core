@@ -1381,33 +1381,6 @@ static LogicalResult synthesizeWithAncillas(CtrlOp op, UnitaryOpInterface inner,
   return success();
 }
 
-/// Rewrite controlled-SWAP (Fredkin) as CX–MCX–CX.
-///
-/// Identity: MCSWAP(C, a, b) = CX(a, b) · MCX(C ∪ {b}, a) · CX(a, b).
-/// Callers gate on the controlled-SWAP's total qubit count (`min-qubits`).
-static SmallVector<Value>
-synthesizeControlledSwap(OpBuilder& builder, Location loc, ValueRange controls,
-                         Value targetA, Value targetB) {
-  const auto makeX = [&](Value t) {
-    return XOp::create(builder, loc, t).getOutputQubit(0);
-  };
-
-  auto cx1 = CtrlOp::create(builder, loc, targetA, targetB, makeX);
-
-  SmallVector<Value> mcxControls(controls);
-  mcxControls.push_back(cx1.getOutputTarget(0));
-  auto mcx =
-      CtrlOp::create(builder, loc, mcxControls, cx1.getOutputControl(0), makeX);
-
-  auto cx2 = CtrlOp::create(builder, loc, mcx.getOutputTarget(0),
-                            mcx.getOutputControl(controls.size()), makeX);
-
-  SmallVector<Value> results(mcx.getOutputControls().drop_back());
-  results.push_back(cx2.getOutputControl(0));
-  results.push_back(cx2.getOutputTarget(0));
-  return results;
-}
-
 //===----------------------------------------------------------------------===//
 // Patterns and pass
 //===----------------------------------------------------------------------===//
@@ -2317,9 +2290,14 @@ struct DecomposeControlledGatePattern final : OpRewritePattern<CtrlOp> {
     // MCSWAP(C, a, b) = CX(a,b) · MCX(C ∪ {b}, a) · CX(a,b).
     if (op.getNumTargets() == 2 && isa<SWAPOp>(inner.getOperation())) {
       rewriter.setInsertionPoint(op);
-      rewriter.replaceOp(op, synthesizeControlledSwap(
-                                 rewriter, op.getLoc(), op.getControlsIn(),
-                                 op.getInputTarget(0), op.getInputTarget(1)));
+      SmallVector<Value> wires(op.getInputQubits());
+      GateEmitter emitter(rewriter, op.getLoc(), wires);
+      auto mcx = llvm::to_vector(llvm::seq(numControls));
+      mcx.append({numControls + 1, numControls});
+      emitter.cx(numControls, numControls + 1);
+      emitter.x(mcx);
+      emitter.cx(numControls, numControls + 1);
+      rewriter.replaceOp(op, wires);
       return success();
     }
 

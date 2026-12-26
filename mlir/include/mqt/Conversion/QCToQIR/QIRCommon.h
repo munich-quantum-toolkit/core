@@ -186,12 +186,6 @@ template <typename OpType> struct EraseOp final : OpConversionPattern<OpType> {
 // Pattern population
 //===----------------------------------------------------------------------===//
 
-/// Adds QIR initialization call to the entry block
-///
-/// This QIR runtime function initializes the quantum execution environment.
-[[nodiscard]] LogicalResult
-addInitialize(LLVM::LLVMFuncOp& main, MLIRContext* ctx, LoweringState& state);
-
 /// Populates common conversion patterns for QC-to-QIR lowering.
 void populateQCToQIRPatterns(RewritePatternSet& patterns,
                              QCToQIRTypeConverter& typeConverter,
