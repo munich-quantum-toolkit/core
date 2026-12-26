@@ -441,20 +441,20 @@ Token Lexer::next() {
   if (llvm::isAlpha(c) || c == '_') {
     return lexIdentifierOrKeyword(start);
   }
+  const auto take = [&](TokenKind kind, size_t length = 1) {
+    cur += length;
+    token.kind = kind;
+    token.spelling = StringRef(start, length);
+    return token;
+  };
   const auto remaining = static_cast<size_t>(end - cur);
   if (c == '#' && remaining >= 4 && StringRef(cur, 4) == "#dim" &&
       (remaining == 4 || !canContinueIdentifier(cur[4]))) {
-    cur += 4;
-    token.kind = TokenKind::Dim;
-    token.spelling = StringRef(start, 4);
-    return token;
+    return take(TokenKind::Dim, 4);
   }
   if (c == '#' && remaining >= 7 && StringRef(cur, 7) == "#pragma" &&
       (remaining == 7 || !canContinueIdentifier(cur[7]))) {
-    cur += 7;
-    token.kind = TokenKind::UnsupportedKeyword;
-    token.spelling = StringRef(start, 7);
-    return token;
+    return take(TokenKind::UnsupportedKeyword, 7);
   }
   if (static_cast<unsigned char>(c) >= 0x80) {
     const auto codePoint = decodeCodePoint(cur, end);
@@ -478,123 +478,102 @@ Token Lexer::next() {
   }
 
   // Punctuation and operators
-  const auto single = [&](const TokenKind kind) {
-    ++cur;
-    token.kind = kind;
-    token.spelling = StringRef(start, 1);
-    return token;
-  };
-  const auto twoChar = [&](const TokenKind kind) {
-    cur += 2;
-    token.kind = kind;
-    token.spelling = StringRef(start, 2);
-    return token;
-  };
-  const auto threeChar = [&](const TokenKind kind) {
-    cur += 3;
-    token.kind = kind;
-    token.spelling = StringRef(start, 3);
-    return token;
-  };
-
   switch (c) {
   case '(':
-    return single(TokenKind::LParen);
+    return take(TokenKind::LParen);
   case ')':
-    return single(TokenKind::RParen);
+    return take(TokenKind::RParen);
   case '[':
-    return single(TokenKind::LBracket);
+    return take(TokenKind::LBracket);
   case ']':
-    return single(TokenKind::RBracket);
+    return take(TokenKind::RBracket);
   case '{':
-    return single(TokenKind::LBrace);
+    return take(TokenKind::LBrace);
   case '}':
-    return single(TokenKind::RBrace);
+    return take(TokenKind::RBrace);
   case ',':
-    return single(TokenKind::Comma);
+    return take(TokenKind::Comma);
   case ';':
-    return single(TokenKind::Semicolon);
+    return take(TokenKind::Semicolon);
   case ':':
-    return single(TokenKind::Colon);
+    return take(TokenKind::Colon);
   case '@':
-    return single(TokenKind::At);
+    return take(TokenKind::At);
   case '~':
-    return peek() == '=' ? twoChar(TokenKind::CompoundAssign)
-                         : single(TokenKind::Tilde);
+    return peek() == '=' ? take(TokenKind::CompoundAssign, 2)
+                         : take(TokenKind::Tilde);
   case '=':
-    return peek() == '=' ? twoChar(TokenKind::EqualsEquals)
-                         : single(TokenKind::Equals);
+    return peek() == '=' ? take(TokenKind::EqualsEquals, 2)
+                         : take(TokenKind::Equals);
   case '!':
-    return peek() == '=' ? twoChar(TokenKind::NotEquals)
-                         : single(TokenKind::ExclamationPoint);
+    return peek() == '=' ? take(TokenKind::NotEquals, 2)
+                         : take(TokenKind::ExclamationPoint);
   case '<':
     if (peek() == '<') {
-      return cur + 2 < end && cur[2] == '='
-                 ? threeChar(TokenKind::CompoundAssign)
-                 : twoChar(TokenKind::ShiftLeft);
+      return cur + 2 < end && cur[2] == '=' ? take(TokenKind::CompoundAssign, 3)
+                                            : take(TokenKind::ShiftLeft, 2);
     }
-    return peek() == '=' ? twoChar(TokenKind::LessEquals)
-                         : single(TokenKind::Less);
+    return peek() == '=' ? take(TokenKind::LessEquals, 2)
+                         : take(TokenKind::Less);
   case '>':
     if (peek() == '>') {
-      return cur + 2 < end && cur[2] == '='
-                 ? threeChar(TokenKind::CompoundAssign)
-                 : twoChar(TokenKind::ShiftRight);
+      return cur + 2 < end && cur[2] == '=' ? take(TokenKind::CompoundAssign, 3)
+                                            : take(TokenKind::ShiftRight, 2);
     }
-    return peek() == '=' ? twoChar(TokenKind::GreaterEquals)
-                         : single(TokenKind::Greater);
+    return peek() == '=' ? take(TokenKind::GreaterEquals, 2)
+                         : take(TokenKind::Greater);
   case '+':
     if (peek() == '+') {
-      return twoChar(TokenKind::DoublePlus);
+      return take(TokenKind::DoublePlus, 2);
     }
-    return peek() == '=' ? twoChar(TokenKind::CompoundAssign)
-                         : single(TokenKind::Plus);
+    return peek() == '=' ? take(TokenKind::CompoundAssign, 2)
+                         : take(TokenKind::Plus);
   case '-':
     if (peek() == '>') {
-      return twoChar(TokenKind::Arrow);
+      return take(TokenKind::Arrow, 2);
     }
-    return peek() == '=' ? twoChar(TokenKind::CompoundAssign)
-                         : single(TokenKind::Minus);
+    return peek() == '=' ? take(TokenKind::CompoundAssign, 2)
+                         : take(TokenKind::Minus);
   case '*':
     if (peek() == '*') {
       return cur + 2 < end && cur[2] == '='
-                 ? threeChar(TokenKind::CompoundAssign)
-                 : twoChar(TokenKind::DoubleAsterisk);
+                 ? take(TokenKind::CompoundAssign, 3)
+                 : take(TokenKind::DoubleAsterisk, 2);
     }
-    return peek() == '=' ? twoChar(TokenKind::CompoundAssign)
-                         : single(TokenKind::Asterisk);
+    return peek() == '=' ? take(TokenKind::CompoundAssign, 2)
+                         : take(TokenKind::Asterisk);
   case '/':
-    return peek() == '=' ? twoChar(TokenKind::CompoundAssign)
-                         : single(TokenKind::Slash);
+    return peek() == '=' ? take(TokenKind::CompoundAssign, 2)
+                         : take(TokenKind::Slash);
   case '&':
     if (peek() == '&') {
-      return twoChar(TokenKind::AmpAmp);
+      return take(TokenKind::AmpAmp, 2);
     }
     if (peek() == '=') {
-      return twoChar(TokenKind::CompoundAssign);
+      return take(TokenKind::CompoundAssign, 2);
     }
-    return single(TokenKind::Amp);
+    return take(TokenKind::Amp);
   case '|':
     if (peek() == '|') {
-      return twoChar(TokenKind::PipePipe);
+      return take(TokenKind::PipePipe, 2);
     }
     if (peek() == '=') {
-      return twoChar(TokenKind::CompoundAssign);
+      return take(TokenKind::CompoundAssign, 2);
     }
-    return single(TokenKind::Pipe);
+    return take(TokenKind::Pipe);
   case '%':
-    return peek() == '=' ? twoChar(TokenKind::CompoundAssign)
-                         : single(TokenKind::Percent);
+    return peek() == '=' ? take(TokenKind::CompoundAssign, 2)
+                         : take(TokenKind::Percent);
   case '^':
     if (peek() == '=') {
-      return twoChar(TokenKind::CompoundAssign);
+      return take(TokenKind::CompoundAssign, 2);
     }
-    return single(TokenKind::Caret);
+    return take(TokenKind::Caret);
   default:
     break;
   }
 
-  return single(TokenKind::Error);
+  return take(TokenKind::Error);
 }
 
 } // namespace mlir::openqasm::frontend::detail

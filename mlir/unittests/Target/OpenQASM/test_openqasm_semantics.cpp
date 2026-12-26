@@ -996,6 +996,11 @@ TEST(OpenQASMFrontendTest, RejectsUnprovedQuantumIndices) {
               "cannot prove that qubit index is in bounds",
           },
           {
+              "OPENQASM 3.1; qubit[2] q; int a = 0; for int outer in [0:1] { "
+              "x q[a]; for int inner in [0:1] { a = 2; } }",
+              "cannot prove that qubit index is in bounds",
+          },
+          {
               "OPENQASM 3.1; qubit[4] q; for int i in [0:3] { for int j in "
               "[0:3] { cx q[i], q[j]; } }",
               "distinct qubits",
