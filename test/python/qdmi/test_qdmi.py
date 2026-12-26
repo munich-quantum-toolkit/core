@@ -120,6 +120,16 @@ def test_device_catalog(device_id: str) -> None:
     assert operations[0].query_custom_property(CustomProperty.CUSTOM1, bytes) is None
 
 
+def test_equal_handles_share_a_hash(ddsim_device: Device) -> None:
+    """Repeated queries return equal wrappers that find each other in sets."""
+    assert set(ddsim_device.sites()) == set(ddsim_device.sites())
+    assert set(ddsim_device.operations()) == set(ddsim_device.operations())
+    session = Session()
+    assert len({session.get_device(ddsim_device.id) for _ in range(2)}) == 1
+    job = ddsim_device.submit_job("OPENQASM 3; qubit q;", ProgramFormat.QASM3, 1)
+    assert hash(job) == hash(job)
+
+
 def test_custom_property_types(ddsim_device: Device) -> None:
     """Map absent optional values to None and reject unsupported Python types."""
     for value_type in (str, bool, int, float, bytes):

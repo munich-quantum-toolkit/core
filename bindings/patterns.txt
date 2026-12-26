@@ -670,7 +670,7 @@ mqt\.core\.(?:dd\.Control|qdmi\.(?:Job|Device(?:\.(?:Site|Operation))?))\.(__eq_
     @override
     def \1(self, arg: object, /) -> bool: ...
 
-mqt\.core\.dd\.Control\.__hash__$:
+mqt\.core\.(?:dd\.Control|qdmi\.(?:Job|Device(?:\.(?:Site|Operation))?))\.__hash__$:
     \from typing_extensions import override
     @override
     def __hash__(self) -> int: ...
