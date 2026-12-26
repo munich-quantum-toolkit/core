@@ -14,6 +14,7 @@
 #include "mqt/Compiler/Programs.h"
 #include "mqt/Compiler/Target.h"
 
+#include "llvm/ADT/ArrayRef.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/LogicalResult.h"
 
@@ -98,7 +99,7 @@ class Hopping final : public TreeBenchmark {
 public:
   /// The edges must form a tree on sites 0 through edges.size().
   [[nodiscard]] static llvm::Expected<Hopping>
-  create(const std::vector<mlir::CompilerTarget::Coupling>& edges,
+  create(llvm::ArrayRef<mlir::CompilerTarget::Coupling> edges,
          uint64_t seed = 10, HoppingMethod method = HoppingMethod::Grouped);
 
   [[nodiscard]] HoppingMethod method() const { return method_; }
@@ -117,7 +118,7 @@ class MaxCut final : public TreeBenchmark {
 public:
   /// The edges must form a tree on sites 0 through edges.size().
   [[nodiscard]] static llvm::Expected<MaxCut>
-  create(const std::vector<mlir::CompilerTarget::Coupling>& edges,
+  create(llvm::ArrayRef<mlir::CompilerTarget::Coupling> edges,
          uint64_t seed = 10);
 
   [[nodiscard]] mlir::QCProgram generate() const;

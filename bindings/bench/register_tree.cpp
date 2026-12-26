@@ -8,6 +8,7 @@
  * Licensed under the MIT License
  */
 
+#include "mqt/Compiler/Target.h"
 #include "mqt/bench/Generate.h"
 
 #include "register_benchmark.hpp"
@@ -16,12 +17,28 @@
 #include "nanobind/stl/pair.h"   // NOLINT(misc-include-cleaner)
 #include "nanobind/stl/vector.h" // NOLINT(misc-include-cleaner)
 
+#include "llvm/ADT/ArrayRef.h"
+#include "llvm/Support/Error.h"
+
+#include <vector>
+
 namespace mqt {
 
 namespace nb = nanobind;
 using namespace nb::literals;
 
 namespace {
+using Edge = mlir::CompilerTarget::Coupling;
+
+template <class Benchmark, class... Args>
+auto treeInit(llvm::Expected<Benchmark> (*create)(llvm::ArrayRef<Edge>,
+                                                  Args...)) {
+  return [init = benchmarkInit(create)](
+             Benchmark* self, const std::vector<Edge>& edges, Args... args) {
+    init(self, edges, args...);
+  };
+}
+
 template <class Benchmark>
 void registerTreePrograms(nb::class_<Benchmark>& benchmark) {
   registerCostEvaluation(benchmark);
@@ -64,7 +81,7 @@ Args:
 Raises:
     ValueError: If the edges do not form a tree on at least two sites.
 )pb");
-  hop.def("__init__", benchmarkInit(&bench::Hopping::create), "edges"_a,
+  hop.def("__init__", treeInit(&bench::Hopping::create), "edges"_a,
           nb::kw_only(), "seed"_a = 10, "method"_a = Method::Grouped)
       .def_prop_ro("method", &bench::Hopping::method,
                    "The source decomposition.");
@@ -84,7 +101,7 @@ Args:
 Raises:
     ValueError: If the edges do not form a tree on at least two sites.
 )pb");
-  cut.def("__init__", benchmarkInit(&bench::MaxCut::create), "edges"_a,
+  cut.def("__init__", treeInit(&bench::MaxCut::create), "edges"_a,
           nb::kw_only(), "seed"_a = 10);
   registerTreePrograms(cut);
 }

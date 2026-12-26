@@ -28,7 +28,6 @@
 #include <cstdint>
 #include <numbers>
 #include <utility>
-#include <vector>
 
 namespace mqt::bench {
 
@@ -36,8 +35,7 @@ using namespace mlir;
 using Edge = CompilerTarget::Coupling;
 using Builder = qc::QCProgramBuilder;
 
-static llvm::Expected<CompilerTarget>
-makeTreeTarget(const std::vector<Edge>& edges) {
+static llvm::Expected<CompilerTarget> makeTreeTarget(ArrayRef<Edge> edges) {
   if (edges.empty()) {
     return llvm::createStringError("A tree needs at least one edge");
   }
@@ -78,8 +76,8 @@ buildTreeProgram(const TreeBenchmark& tree,
   return QCProgram::fromBuiltModule(context, b.finalize());
 }
 
-llvm::Expected<Hopping> Hopping::create(const std::vector<Edge>& edges,
-                                        uint64_t seed, HoppingMethod method) {
+llvm::Expected<Hopping> Hopping::create(ArrayRef<Edge> edges, uint64_t seed,
+                                        HoppingMethod method) {
   auto tree = makeTreeTarget(edges);
   if (!tree) {
     return tree.takeError();
@@ -171,8 +169,7 @@ QCProgram Hopping::generateReference() const {
   return hoppingProgram(*this, true);
 }
 
-llvm::Expected<MaxCut> MaxCut::create(const std::vector<Edge>& edges,
-                                      uint64_t seed) {
+llvm::Expected<MaxCut> MaxCut::create(ArrayRef<Edge> edges, uint64_t seed) {
   auto tree = makeTreeTarget(edges);
   if (!tree) {
     return tree.takeError();
