@@ -2428,13 +2428,17 @@ public:
           return parameter.getNumber() != nullptr;
         })) {
       llvm::SmallVector<double, 4> numbers;
-      for (const auto& parameter : parameters) {
+      // Matching tolerates rounding, but Qiskit checks fixed angles exactly.
+      const auto fixed = capability == nullptr
+                             ? llvm::ArrayRef<std::optional<double>>{}
+                             : capability->fixedParameters();
+      for (const auto [index, parameter] : llvm::enumerate(parameters)) {
         const auto value = parameter.getNumber()->value;
         if (!std::isfinite(value)) {
           throw std::runtime_error(
               "cannot construct a non-finite Qiskit parameter");
         }
-        numbers.push_back(value);
+        numbers.push_back(fixed.empty() ? value : fixed[index].value_or(value));
       }
       checkExitCode(qk_circuit_gate(circuit_, gate->native, qubits.data(),
                                     numbers.data()),
