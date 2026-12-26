@@ -110,7 +110,13 @@ generateRoutingBenchmark(const CompilerTarget& target, int64_t depth,
   }
   auto context = createCompilerContext();
   qc::QCProgramBuilder builder(context.get());
-  auto route = routing(builder, *placement, depth, seed, swaps);
+  const Routing benchmark{
+      .device = *placement,
+      .depth = depth,
+      .seed = seed,
+      .swaps = swaps,
+  };
+  auto route = routing(builder, benchmark);
   if (!route) {
     return route.takeError();
   }

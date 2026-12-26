@@ -129,8 +129,8 @@ static void entangle(qc::QCProgramBuilder& b, CompilerTarget::Entangler gate,
 }
 
 llvm::Expected<Route> routing(qc::QCProgramBuilder& builder,
-                              const CompilerTarget& device, int64_t depth,
-                              uint64_t seed, int64_t swaps) {
+                              const Routing& benchmark) {
+  const auto& device = benchmark.device;
   const auto& basis = device.synthesisBasis();
   if (device.numSites() < 2 || !basis || !basis->entangler ||
       device.nativeOperationsKind() !=
@@ -140,7 +140,7 @@ llvm::Expected<Route> routing(qc::QCProgramBuilder& builder,
         "synthesis basis with an entangler");
   }
 
-  auto rng = makeMt19937(seed);
+  auto rng = makeMt19937(benchmark.seed);
   auto ids = device.siteIds();
   std::vector<int64_t> layout(ids.begin(), ids.end());
   llvm::shuffle(layout.begin(), layout.end(), rng);
@@ -150,7 +150,7 @@ llvm::Expected<Route> routing(qc::QCProgramBuilder& builder,
   std::iota(vertices.begin(), vertices.end(), size_t{0});
   llvm::shuffle(vertices.begin(), vertices.end(), rng);
   size_t center = vertices.front();
-  if (swaps > 0) {
+  if (benchmark.swaps > 0) {
     if (complete || ids.size() < 3 ||
         llvm::any_of(device.couplings(), [&](auto edge) {
           const auto a = *device.vertexForSite(edge.first);
@@ -178,8 +178,8 @@ llvm::Expected<Route> routing(qc::QCProgramBuilder& builder,
   size_t emitted = 0;
   size_t left = 0;
   size_t right = 0;
-  for (int64_t layer = 0; layer < depth; ++layer) {
-    if (depth != 1 && layer % 2 == 0) {
+  for (int64_t layer = 0; layer < benchmark.depth; ++layer) {
+    if (benchmark.depth != 1 && layer % 2 == 0) {
       for (auto wire : reg.qubits) {
         rotate(builder, *basis, wire, rng);
       }
@@ -213,7 +213,7 @@ llvm::Expected<Route> routing(qc::QCProgramBuilder& builder,
     // AB, BC, AC force a move on a triangle-free graph. Exchanging A and B
     // before AC suffices. Successive triples share the wire now at B.
     auto neighbours = device.explicitNeighbours(center);
-    if (layer / 6 < swaps) {
+    if (layer / 6 < benchmark.swaps) {
       if (layer % 6 == 1) {
         const auto i = rng() % neighbours.size();
         left = neighbours[i];

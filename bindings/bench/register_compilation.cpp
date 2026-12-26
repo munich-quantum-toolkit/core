@@ -148,8 +148,8 @@ Raises:
 nb::class_<bench::RoutingBenchmark> registerRouting(nb::module_& parent) {
   const auto m = parent.def_submodule(
       "routing", "Routing benchmarks and reference routes.");
-  using Routing = bench::RoutingBenchmark;
-  auto benchmark = nb::class_<Routing>(
+  using bench::RoutingBenchmark;
+  auto benchmark = nb::class_<RoutingBenchmark>(
       m, "Routing",
       R"pb(A circuit with a known minimum number of inserted SWAPs.
 
@@ -172,13 +172,14 @@ Raises:
            "target"_a, "depth"_a, nb::kw_only(), "seed"_a = 10, "swaps"_a = 0,
            nb::sig("def __init__(self, target: mqt.core.mlir.CompilerTarget, "
                    "depth: int, *, seed: int = 10, swaps: int = 0) -> None"))
-      .def_ro("target", &Routing::target,
+      .def_ro("target", &RoutingBenchmark::target,
               "The device supplied for compilation.")
-      .def_ro("depth", &Routing::depth, "The unit-gate depth before routing.")
-      .def_ro("seed", &Routing::seed, "The generation seed.")
-      .def_ro("initial_layout", &Routing::initialLayout,
+      .def_ro("depth", &RoutingBenchmark::depth,
+              "The unit-gate depth before routing.")
+      .def_ro("seed", &RoutingBenchmark::seed, "The generation seed.")
+      .def_ro("initial_layout", &RoutingBenchmark::initialLayout,
               "The initial site ID of each program qubit in register order.")
-      .def_ro("swaps", &Routing::swaps,
+      .def_ro("swaps", &RoutingBenchmark::swaps,
               "Exchanges as (number of preceding source gates, site, site).");
   return benchmark;
 }

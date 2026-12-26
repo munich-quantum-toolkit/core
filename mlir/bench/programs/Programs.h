@@ -51,6 +51,13 @@ class MaxCut;
 void maxCut(qc::QCProgramBuilder& builder, const MaxCut& benchmark,
             ArrayRef<Value> wires, bool reference);
 
+struct Routing {
+  const CompilerTarget& device;
+  int64_t depth;
+  uint64_t seed;
+  int64_t swaps;
+};
+
 /// Initial placement and adjacent exchanges produced with the routing circuit.
 struct Route {
   std::vector<int64_t> initialLayout;
@@ -58,7 +65,6 @@ struct Route {
 };
 
 llvm::Expected<Route> routing(qc::QCProgramBuilder& builder,
-                              const CompilerTarget& device, int64_t depth,
-                              uint64_t seed, int64_t swaps);
+                              const Routing& benchmark);
 
 } // namespace mqt::bench
