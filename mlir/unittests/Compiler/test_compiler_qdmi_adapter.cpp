@@ -284,16 +284,19 @@ TEST(CompilerQDMIAdapterTest, PreservesNonhomogeneousOperationSupport) {
     auto output = mlir::CompiledProgram::compile(
         parseQC(std::string("OPENQASM 3; include \"stdgates.inc\"; ") +
                 circuit),
-        environment);
+        environment, {.preserveUnitary = true});
     MQT_ASSERT_SUCCESS(output);
     EXPECT_EQ(output->environment().target().numSites(), 3U);
   }
-  // Two distinct pairs cannot share the only usable link without routing.
-  auto compiled = mlir::CompiledProgram::compile(
-      parseQC("OPENQASM 3; include \"stdgates.inc\"; "
-              "qubit[3] q; cx q[0], q[2]; cx q[1], q[2]; "
-              "bit[3] c = measure q;"),
-      environment);
+  // Fresh controls eliminate both links. Arbitrary inputs require two
+  // distinct pairs, which cannot share the only usable link without routing.
+  auto pairs = parseQC("OPENQASM 3; include \"stdgates.inc\"; "
+                       "qubit[3] q; cx q[0], q[2]; cx q[1], q[2]; "
+                       "bit[3] c = measure q;");
+  auto reduced = mlir::CompiledProgram::compile(pairs.copy(), environment);
+  MQT_ASSERT_SUCCESS(reduced);
+  auto compiled = mlir::CompiledProgram::compile(std::move(pairs), environment,
+                                                 {.preserveUnitary = true});
   ASSERT_FALSE(compiled);
   const auto message = llvm::toString(compiled.takeError());
   EXPECT_NE(message.find("entangler"), std::string::npos);
@@ -1464,8 +1467,9 @@ TEST(CompilerQDMIAdapterTest, ExecutesNativeAliasPayloadsOnDDSIM) {
                 "qubit[2] q; x q[0]; cx q[0], q[1]; "
                 "bit[2] c = measure q;"),
         mlir::TargetEnvironment(
-            target, llvm::cantFail(
-                        mlir::payloadSpecificationForProgramFormat(format))));
+            target,
+            llvm::cantFail(mlir::payloadSpecificationForProgramFormat(format))),
+        {.preserveUnitary = true});
     MQT_ASSERT_SUCCESS(compiled);
     const auto& payload = compiled->payload();
     EXPECT_NE(payload.find("gpi"), std::string::npos);
@@ -1590,7 +1594,7 @@ TEST(CompilerQDMIAdapterTest, NativeAliasDevicesUseTheirOwnSignatures) {
         parseQC("OPENQASM 3; include \"stdgates.inc\"; "
                 "qubit[2] q; x q[0]; cx q[0], q[1]; "
                 "bit[2] c = measure q;"),
-        environment);
+        environment, {.preserveUnitary = true});
     MQT_ASSERT_SUCCESS(synthesized);
     auto program = mlir::QCProgram::fromMLIRString(opaque);
     MQT_ASSERT_SUCCESS(program);

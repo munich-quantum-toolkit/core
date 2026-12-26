@@ -810,6 +810,67 @@ h q[3]; rzz(0.27) q[3], q[4];
   checkNativeCircuit(source, environment, {}, 20, 20);
 }
 
+TEST_F(CompilerPipelineTest, FoldOnlyInvariantPhaseTargets) {
+  const TargetEnvironment environment(
+      makeSparseUCZTarget(true),
+      llvm::cantFail(
+          PayloadSpecification::forProgramFormat(ProgramFormat::QIRAdaptive)));
+  for (bool changes : {false, true}) {
+    const std::string source = R"(
+      OPENQASM 3; include "stdgates.inc";
+      qubit a; qubit b; qubit c; bit flag; bit out;
+      x b; h c; flag = measure c;
+      for int i in [0:4] {
+        h a; if (flag) { cz a, b; } else { )" +
+                               std::string(changes ? "h b;" : "") + R"( }
+        h a;
+      }
+      out = measure a;
+    )";
+    auto input = QCProgram::fromOpenQASMString(source);
+    MQT_ASSERT_SUCCESS(input);
+    auto result = runDefaultPipeline(std::move(*input),
+                                     ProgramFormat::QCOOptimized, environment);
+    MQT_ASSERT_SUCCESS(result);
+    auto& program = std::get<QCOProgram>(*result);
+    EXPECT_EQ(program.inspect().numTwoQubitGates != 0, changes);
+    if (!changes) {
+      auto counts =
+          qco::sample(mlir::mqt::getEntryPoint(program.module()), 64, 42);
+      ASSERT_TRUE(succeeded(counts));
+      EXPECT_EQ(counts->size(), 2U);
+      EXPECT_TRUE(counts->contains("00"));
+      EXPECT_TRUE(counts->contains("11"));
+    }
+    EXPECT_TRUE(StringRef(program.str()).contains("scf.for"));
+  }
+}
+
+TEST_F(CompilerPipelineTest, PreserveCoherentLoopInputs) {
+  const TargetEnvironment environment(
+      makeSparseUCZTarget(true),
+      llvm::cantFail(
+          PayloadSpecification::forProgramFormat(ProgramFormat::QIRAdaptive)));
+  for (bool verify : {false, true}) {
+    auto input = QCProgram::fromOpenQASMString(R"(
+      OPENQASM 3; include "stdgates.inc";
+      qubit a; qubit b; qubit plus; bit[3] c;
+      h plus;
+      for int i in [0:2] { ry(0.13) b; cx a,b; cx b,plus; }
+      c[0] = measure a;
+      c[1] = measure b;
+      c[2] = measure plus;
+    )");
+    MQT_ASSERT_SUCCESS(input);
+    auto result =
+        runDefaultPipeline(std::move(*input), ProgramFormat::QCOOptimized,
+                           environment, {.verify = verify});
+    MQT_ASSERT_SUCCESS(result);
+    auto& program = std::get<QCOProgram>(*result);
+    EXPECT_EQ(program.inspect().numTwoQubitGates != 0, verify);
+  }
+}
+
 TEST_F(CompilerPipelineTest, SharePauliRotationsInsideLoopAndBranch) {
   const std::string block = R"(
     h q[0]; cx q[0], q[1]; cx q[1], q[2]; rz(0.3) q[2];

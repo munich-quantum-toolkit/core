@@ -424,23 +424,6 @@ static LogicalResult propagateSites(ValueRange inputs, ValueRange outputs,
   return success();
 }
 
-static void reorderTwoQubitOperation(IRRewriter& rewriter,
-                                     UnitaryOpInterface unitary) {
-  auto* operation = unitary.getOperation();
-  auto inputs = unitary.getInputQubits();
-  auto& firstUse = *unitary.getOutputQubit(0).use_begin();
-  auto& secondUse = *unitary.getOutputQubit(1).use_begin();
-  rewriter.modifyOpInPlace(operation, [&] {
-    auto first = inputs[0];
-    operation->setOperand(inputs.getBeginOperandIndex(), inputs[1]);
-    operation->setOperand(inputs.getBeginOperandIndex() + 1, first);
-  });
-  rewriter.modifyOpInPlace(firstUse.getOwner(),
-                           [&] { firstUse.set(unitary.getOutputQubit(1)); });
-  rewriter.modifyOpInPlace(secondUse.getOwner(),
-                           [&] { secondUse.set(unitary.getOutputQubit(0)); });
-}
-
 static LogicalResult verifyTopology(Operation* operation,
                                     ArrayRef<SiteId> sites,
                                     const CompilerTarget& target) {
@@ -1485,7 +1468,7 @@ lowerNative(UnitaryOpInterface op, const CompilerTarget& target,
   }
   if (const auto reverse = nativeOrientation(op, target, sites)) {
     if (emit != nullptr && *reverse) {
-      reorderTwoQubitOperation(emit->rewriter, op);
+      exchangeQubits(emit->rewriter, op, 0, 1);
     }
     return op.isTwoQubit() ? 1 : 0;
   }
@@ -2675,7 +2658,7 @@ protected:
               "generated operation has no supported native locus");
         }
         if (*reverse) {
-          reorderTwoQubitOperation(rewriter, gate);
+          exchangeQubits(rewriter, gate, 0, 1);
           std::swap(placement[0], placement[1]);
         }
         return success();
