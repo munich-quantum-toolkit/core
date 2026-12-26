@@ -76,7 +76,7 @@ void sharePauliRotations(ModuleOp moduleOp);
 /// Logical alternatives and rotation plans awaiting target lowering.
 struct RoutingCandidates {
   SmallVector<OwningOpRef<ModuleOp>> logical, diagonal;
-  OwningOpRef<ModuleOp> pauli, controls;
+  OwningOpRef<ModuleOp> pauli;
   bool direct = false;
 };
 
@@ -131,19 +131,11 @@ bool selectCircuit(ModuleOp moduleOp,
 bool cancelCommutingPairs(
     ModuleOp moduleOp, const CompilerTarget::SynthesisBasis* basis = nullptr);
 
-/// Combine controls using the attached target. An empty output captures a
-/// competing grouping. A saved grouping keeps the original runs intact.
-/// The output must outlive the module pass.
-[[nodiscard]] std::unique_ptr<Pass>
-createCombineControlledGatesForRouting(OwningOpRef<ModuleOp>& alternative);
-
-/// Decompose controls before routing and retain a competing pairing.
+/// Decompose controls using the attached target before routing.
 ///
 /// Leave Toffolis with common controls unfactored if a CX tree would change
-/// the interactions. Pass a null pairing to use product grouping. A supplied
-/// output must outlive the pass.
-[[nodiscard]] std::unique_ptr<Pass>
-createDecomposeMultiControlledForRouting(OwningOpRef<ModuleOp>* pairing);
+/// the interactions.
+[[nodiscard]] std::unique_ptr<Pass> createDecomposeMultiControlledForRouting();
 
 /// Normalize placed QCO, synthesize native gates, and verify target support.
 ///

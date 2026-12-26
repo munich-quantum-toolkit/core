@@ -91,13 +91,7 @@ def CombineControlledGates
     within their block; the pass does not combine across loop iterations.
 
     If each body contains just one fixed single-qubit gate and the gates
-    are inverses, the controls cancel. When removing an identity creates
-    a choice of groupings, target compilation can compare the original
-    runs with one regrouped circuit after routing and native synthesis.
-    If either cancellation leaves the same fixed gate, the existing
-    run takes precedence. Both groupings use the same rotation plans
-    when available. The compiler ranks both groupings by two-qubit count,
-    two-qubit depth, total depth and total gate count, in that order.
+    are inverses, the controls cancel.
     Target pipelines preserve native control groups and their bodies, including
     fixed-parameter operations. They retain native controlled U fusion,
     then unroll surviving composites before routing and native synthesis.

@@ -37,7 +37,6 @@
 #include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/BuiltinTypes.h"
-#include "mlir/IR/IRMapping.h"
 #include "mlir/IR/Location.h"
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/IR/Operation.h"
@@ -1913,7 +1912,6 @@ class ToffoliPairs {
     // Leading RCCX control or retained CX control at the first gate.
     size_t control;
 
-    [[nodiscard]] bool operator==(const Pair&) const = default;
     [[nodiscard]] bool exactControls() const {
       return kind == Kind::Standard || kind == Kind::Drop;
     }
@@ -1928,7 +1926,6 @@ class ToffoliPairs {
 
   llvm::SmallMapVector<CtrlOp, Pair, 4> pairs_;
   DenseMap<Value, Bit> bits_;
-  bool products_;
 
   // Cache a bit and its polarity while all original SSA values are live.
   Bit bit(Value v) {
@@ -1941,7 +1938,7 @@ class ToffoliPairs {
       }
       const auto i = cast<OpResult>(result.root).getResultNumber();
       if (i >= op.getNumControls() && !(isa<RCCXOp>(op) && i < 2) &&
-          !isa<RZZOp>(op) && !(products_ && isa<XOp>(op)) &&
+          !isa<RZZOp, XOp>(op) &&
           (op.getNumTargets() != 1 || !isDiagonalGate(op))) {
         break;
       }
@@ -1958,7 +1955,7 @@ class ToffoliPairs {
   // On a = 1, a CX from a flips the bit and a gate controlled by !a is idle.
   Bit onOne(Bit b, Bit a, CtrlOp first = {}) {
     while (auto ctrl = b.root.getDefiningOp<CtrlOp>()) {
-      if (!products_ || ctrl.getNumTargets() != 1 || pairs_.contains(ctrl) ||
+      if (ctrl.getNumTargets() != 1 || pairs_.contains(ctrl) ||
           (first && (ctrl->getBlock() != first->getBlock() ||
                      ctrl->isBeforeInBlock(first)))) {
         break;
@@ -2099,8 +2096,7 @@ class ToffoliPairs {
     auto b = bit(first.getInputControl(1 - i));
     auto end = bit(last.getInputControl(1 - j));
     auto after = onOne(end, a, first);
-    const bool idle =
-        products_ && first.getOutputTarget(0) == last.getInputTarget(0);
+    const bool idle = first.getOutputTarget(0) == last.getInputTarget(0);
     const auto flips = static_cast<unsigned>(flipA) +
                        static_cast<unsigned>(b.flipped != after.flipped);
     if (b.root != after.root || flips > (idle ? 1U : 0U)) {
@@ -2125,11 +2121,6 @@ class ToffoliPairs {
   }
 
 public:
-  explicit ToffoliPairs(bool products) : products_(products) {}
-  [[nodiscard]] bool samePairs(const ToffoliPairs& other) const {
-    return llvm::equal(pairs_, other.pairs_);
-  }
-
   void visit(CtrlOp last, const CompilerTarget* target, StaticSites* sites) {
     if (!isControlledX(last) || mayBeGraphRegion(*last->getParentRegion())) {
       return;
@@ -2140,8 +2131,7 @@ public:
         std::pair{0U, true},
         std::pair{1U, true},
     };
-    const auto count =
-        products_ && last.getNumControls() == 2 ? orders.size() : 1;
+    const auto count = last.getNumControls() == 2 ? orders.size() : 1;
     std::optional<Pair> pair;
     for (size_t k = 0; k < count && !pair; ++k) {
       auto [j, flip] = orders[k];
@@ -2151,19 +2141,6 @@ public:
         !isWithinTargetNativeUnitary(last, target, sites)) {
       pairs_.try_emplace(last, *pair);
     }
-  }
-
-  // Lower the pairings already proven on the input, before a competing
-  // grouping can rewrite the controls that established them.
-  ModuleOp lowerCopy(ModuleOp input, PatternRewriter& rewriter) {
-    IRMapping copy;
-    auto module = cast<ModuleOp>(input->clone(copy));
-    for (auto [last, pair] : pairs_.takeVector()) {
-      pair.first = cast<CtrlOp>(copy.lookup(pair.first.getOperation()));
-      pairs_.try_emplace(cast<CtrlOp>(copy.lookup(last.getOperation())), pair);
-    }
-    lower(rewriter);
-    return module;
   }
 
   void lower(PatternRewriter& rewriter) {
@@ -2676,15 +2653,11 @@ protected:
         }
       }
       SmallVector<CtrlOp> candidates;
-      const bool compare = alternative != nullptr && !*alternative;
-      ToffoliPairs pairs(alternative == nullptr), products(true);
+      ToffoliPairs pairs;
       getOperation().walk([&](CtrlOp op) {
         if (op.getNumQubits() <= 3) {
           if (minQubits == 3 && minControls <= 2) {
             pairs.visit(op, nativeTarget, sites);
-            if (compare) {
-              products.visit(op, nativeTarget, sites);
-            }
           }
           return;
         }
@@ -2703,11 +2676,6 @@ protected:
         }
       });
       rewriter.setListener(sites);
-      // Keep the ordinary routing search intact when products expose a
-      // different pairing.
-      if (compare && !products.samePairs(pairs)) {
-        *alternative = products.lowerCopy(getOperation(), rewriter);
-      }
       pairs.lower(rewriter);
       // These proofs remain valid only during this input-gate sweep. Discard
       // them before greedy rewriting can erase or recycle the SSA values.
@@ -2762,17 +2730,14 @@ protected:
   }
 
 public:
-  OwningOpRef<ModuleOp>* alternative = nullptr;
   bool keepFlipNetwork = false;
 };
 
 } // namespace
 
-std::unique_ptr<Pass>
-createDecomposeMultiControlledForRouting(OwningOpRef<ModuleOp>* pairing) {
+std::unique_ptr<Pass> createDecomposeMultiControlledForRouting() {
   auto pass = std::make_unique<DecomposeMultiControlled>(
       DecomposeMultiControlledOptions{.useTarget = true});
-  pass->alternative = pairing;
   pass->keepFlipNetwork = true;
   return pass;
 }

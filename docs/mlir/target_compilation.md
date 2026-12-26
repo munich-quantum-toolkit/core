@@ -231,10 +231,9 @@ return sequence if only the shared control depends on earlier gates in that
 sequence. Unrelated operations may intervene. The shared control can be either
 operand of each gate.
 
-The compiler keeps the original routing search. If no other control grouping
-competes, it selects the cheapest logical network for the reversed order before
-routing. It tries up to three additional starting layouts for that network,
-subject to the requested trial limit.
+The compiler keeps the original routing search. It selects the cheapest logical
+network for the reversed order before routing. It tries up to three additional
+starting layouts for that network, subject to the requested trial limit.
 
 After native synthesis and readout cleanup, the compiler compares each surviving
 reversal with the same winner of the original search. It accepts a reversal only
@@ -720,7 +719,7 @@ After native synthesis and cleanup, the compiler compares all surviving circuits
 by two-qubit count, then two-qubit depth, total wire depth and total gate count.
 It keeps the earlier circuit on an exact tie. The winning circuit keeps its
 layout. Saving two-qubit gates can increase either depth, including when a
-diagonal rotation or different grouping of controls wins.
+diagonal rotation wins.
 
 Exploring a rewrite requires mapping the entire circuit. The compiler tries a
 separate diagonal route only when the eligible blocks together cover at least
@@ -735,8 +734,7 @@ how often a branch or loop executes.
 
 Alternative circuits can run concurrently in the MLIR thread pool. This costs
 extra work and peak memory. Comparing circuits requires a synthesis basis with
-an entangler. The compiler can compare control groupings inside structured
-programs. Individual rewrites such as diagonal sweeps require straight-line
+an entangler. Individual rewrites such as diagonal sweeps require straight-line
 code. Site-dependent multi-qubit decomposition and targets with MOVE operations
 keep the ordinary path.
 

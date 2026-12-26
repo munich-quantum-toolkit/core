@@ -702,9 +702,7 @@ private:
     qco::RoutingCandidates circuits;
     bool speculative = false;
 
-    void populateOptimizations(OpPassManager& pm,
-                               OwningOpRef<ModuleOp>* grouping,
-                               bool collectRoutes = false);
+    void populateOptimizations(OpPassManager& pm, bool collectRoutes = false);
   };
   LogicalResult runCandidate(ModuleOp input, auto populate);
   void extendCandidates(Search& search);
@@ -1018,25 +1016,17 @@ void CompileForTargetPass::optimize(const CompilerTarget& target,
       branch.circuits = qco::prepareRotations(
           branch.input, explicitGraph ? &target : nullptr);
     }
-    const bool explore = compare && !branch.circuits.direct;
+    const bool explore = compare && explicitGraph && !branch.circuits.direct;
     return runCandidate(branch.input, [&](OpPassManager& pm) {
-      auto* output = explore && branch.input == moduleOp
-                         ? &branch.circuits.controls
-                         : nullptr;
-      branch.populateOptimizations(pm, output, explore && explicitGraph);
+      branch.populateOptimizations(pm, explore);
     });
   };
   if (failed(optimizeBranch(search))) {
     return signalPassFailure();
   }
-  // Keep the existing grouping when the two transformations compete.
-  const bool reordered = reversed && !circuits.controls;
-  auto& alternative = reordered ? reversed : circuits.controls;
   auto* context = moduleOp.getContext();
-
-  // Each grouping can expose different Clifford and phase rewrites.
   Search other{
-      alternative.get(), target, pipeline, features, {}, reordered,
+      reversed.get(), target, pipeline, features, {}, /*speculative=*/true,
   };
   const auto lower = [&](Search& branch) {
     if (compare && !branch.circuits.direct) {
@@ -1046,7 +1036,7 @@ void CompileForTargetPass::optimize(const CompilerTarget& target,
   };
   auto primary = failure();
   auto secondary = failure();
-  parallelFor(context, 0, alternative ? 2 : 1, [&](size_t i) {
+  parallelFor(context, 0, reversed ? 2 : 1, [&](size_t i) {
     if (i == 0) {
       primary = lower(search);
     } else if (succeeded(optimizeBranch(other))) {
@@ -1060,16 +1050,15 @@ void CompileForTargetPass::optimize(const CompilerTarget& target,
   auto& candidates = circuits.logical;
   const auto ordinary = candidates.size();
   if (succeeded(secondary)) {
-    candidates.push_back(std::move(alternative));
+    candidates.push_back(std::move(reversed));
     llvm::move(other.circuits.logical, std::back_inserter(candidates));
   }
   // Score each reversal against the same native winner. The cheapest one
   // may increase depth while another improves every metric.
   auto choices = ArrayRef(candidates);
-  const size_t count = reordered ? ordinary : choices.size();
-  qco::selectCircuit(moduleOp, choices.take_front(count),
+  qco::selectCircuit(moduleOp, choices.take_front(ordinary),
                      /*preserveDepth=*/false);
-  auto extra = choices.drop_front(count);
+  auto extra = choices.drop_front(ordinary);
   if (readout) {
     const auto cleanup = [](ModuleOp circuit) {
       removeReadoutPhases(mqt::getEntryPoint(circuit).front(),
@@ -1084,9 +1073,6 @@ void CompileForTargetPass::optimize(const CompilerTarget& target,
   if (pipeline == TargetPipeline::Compile && features.simple &&
       !features.delay && !mqt::usesVirtualCZ(moduleOp)) {
     qco::improveFidelity(moduleOp, target);
-  }
-  if (reversed) {
-    candidates.push_back(std::move(reversed));
   }
   // Only detached modules remain. Release them during export when the
   // caller can join the work before the compiler context is released.
@@ -1141,14 +1127,12 @@ void CompileForTargetPass::extendCandidates(Search& search) {
   }
 }
 
-void CompileForTargetPass::Search::populateOptimizations(
-    OpPassManager& pm, OwningOpRef<ModuleOp>* grouping, bool collectRoutes) {
+void CompileForTargetPass::Search::populateOptimizations(OpPassManager& pm,
+                                                         bool collectRoutes) {
   if (features.simple && features.phase) {
     pm.addPass(mqt::createNormalizeGlobalPhases());
   }
-  pm.addPass(grouping != nullptr
-                 ? qco::createCombineControlledGatesForRouting(*grouping)
-                 : qco::createCombineControlledGates({.useTarget = true}));
+  pm.addPass(qco::createCombineControlledGates({.useTarget = true}));
   // Combining native gates can produce angles outside a discrete gate set.
   if (target.synthesisBasis()) {
     pm.addPass(mqt::createSimplifyQuantum());
@@ -1175,7 +1159,7 @@ void CompileForTargetPass::Search::populateOptimizations(
       !needsSitesForDecomposition(target)) {
     // Reversed controls receive only one routing attempt.
     pm.addPass(collectRoutes && !speculative
-                   ? qco::createDecomposeMultiControlledForRouting(grouping)
+                   ? qco::createDecomposeMultiControlledForRouting()
                    : qco::createDecomposeMultiControlled({.useTarget = true}));
   }
   if (target.hasDeviceConstraints()) {
@@ -1240,7 +1224,7 @@ void CompileForTargetPass::getDependentDialects(
   Search search{
       {}, target, pipeline, {.branches = true, .loops = true}, {},
   };
-  search.populateOptimizations(pm, nullptr);
+  search.populateOptimizations(pm);
   if (pipeline_ != TargetPipeline::PrepareOnly) {
     populateTargetMapping(pm, target, {}, pipeline);
     qco::populateTargetNativeSynthesisPipeline(pm);
@@ -1329,12 +1313,11 @@ LogicalResult CompileForTargetPass::lowerCandidates(Search& search,
       return success();
     });
   };
-  auto* grouping = circuits.controls ? &circuits.controls : nullptr;
   const auto map = [&](OpPassManager& pm, Route& route) {
     const bool diagonal = route.plan == Plan::Diagonal;
     const bool optimize = diagonal || route.plan == Plan::Pauli;
     if (optimize) {
-      search.populateOptimizations(pm, grouping);
+      search.populateOptimizations(pm);
     }
     if (route.plan == Plan::Elide || (routed && !features.delay && diagonal)) {
       pm.addPass(qco::createElidePermutations());

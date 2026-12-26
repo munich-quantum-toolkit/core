@@ -1261,13 +1261,13 @@ TEST_F(CompilerPipelineTest, MinimizeNativeTwoQubitCount) {
   )",
         2, 1, 4);
 
-  // Keeping the run lets synthesis absorb the H into the controlled T.
+  // Removing the zero rotation cancels both CXs before the controlled T.
   check(R"(qubit[2] q;
     h q[0]; cx q[1],q[0]; p(0) q[0]; cx q[1],q[0]; ctrl @ t q[1],q[0];
   )",
-        2, 2, 7);
+        2, 2, 10);
 
-  // With shared parities, the same CY pair before CH favors the original run.
+  // Shared parities precede a CY pair that cancels before the CH.
   check(R"(qubit[3] q;
     rzz(0.25) q[0],q[1]; rzz(0.25) q[1],q[2]; rzz(0.375) q[0],q[2];
     cy q[2],q[1]; rzz(0) q[2],q[1]; cy q[2],q[1]; ch q[2],q[1];
