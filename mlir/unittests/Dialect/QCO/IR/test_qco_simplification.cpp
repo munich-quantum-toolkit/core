@@ -18,6 +18,7 @@
 
 #include "gtest/gtest.h"
 
+#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/IR/Attributes.h"
 #include "mlir/IR/Builders.h"
@@ -56,7 +57,7 @@ protected:
   MLIRContext context_;
 
   void SetUp() override {
-    context_.loadDialect<QCODialect, func::FuncDialect>();
+    context_.loadDialect<QCODialect, arith::ArithDialect, func::FuncDialect>();
   }
 
   OwningOpRef<ModuleOp> singleQubitFunction() {
@@ -228,6 +229,59 @@ TEST_F(QCOSimplificationTest,
     EXPECT_EQ(rewrittenPhase.getMatrix(), matrix);
     ::mqt::test::expectFullUnitaryEqual(*original, *rewritten, 1);
   }
+}
+
+class QCOWireSimplificationTest : public QCOSimplificationTest {
+protected:
+  template <typename GateOp>
+  void checkMerge(bool reverseTargets, double secondBeta,
+                  size_t expectedGates) {
+    auto original = twoQubitFunction();
+    ASSERT_TRUE(original);
+    auto function = original->lookupSymbol<func::FuncOp>("main");
+    auto returned = cast<func::ReturnOp>(function.getBody().front().back());
+    OpBuilder builder(returned);
+    auto first =
+        GateOp::create(builder, function.getLoc(), function.getArgument(0),
+                       function.getArgument(1), 0.045, 0.456);
+    auto second = GateOp::create(builder, function.getLoc(),
+                                 first.getOutputQubit(reverseTargets ? 1 : 0),
+                                 first.getOutputQubit(reverseTargets ? 0 : 1),
+                                 0.078, secondBeta);
+    returned->setOperands(ValueRange{
+        second.getOutputQubit(reverseTargets ? 1 : 0),
+        second.getOutputQubit(reverseTargets ? 0 : 1),
+    });
+    ASSERT_TRUE(succeeded(verify(*original)));
+    ASSERT_TRUE(succeeded(verifyLinearity(*original)));
+    OwningOpRef<ModuleOp> rewritten(original->clone());
+    ASSERT_NO_FATAL_FAILURE(simplify(*rewritten));
+
+    size_t gateCount = 0;
+    rewritten->walk([&](GateOp) { ++gateCount; });
+    EXPECT_EQ(gateCount, expectedGates);
+    ::mqt::test::expectFullUnitaryEqual(*original, *rewritten, 2);
+  }
+};
+
+TEST_F(QCOWireSimplificationTest, XXPlusYYMergesOrderedWires) {
+  checkMerge<XXPlusYYOp>(false, 0.456, 1);
+}
+
+TEST_F(QCOWireSimplificationTest, XXPlusYYDoesNotMergeReversedWires) {
+  checkMerge<XXPlusYYOp>(true, 0.456, 2);
+}
+
+TEST_F(QCOWireSimplificationTest, XXMinusYYMergesReversedWires) {
+  checkMerge<XXMinusYYOp>(true, 0.456, 1);
+}
+
+TEST_F(QCOWireSimplificationTest, XXPlusYYDoesNotMergeDifferentAxes) {
+  checkMerge<XXPlusYYOp>(false, 0.789, 2);
+}
+
+TEST_F(QCOWireSimplificationTest, XXMinusYYDoesNotMergeDifferentAxes) {
+  checkMerge<XXMinusYYOp>(true, 0.789, 2);
 }
 
 } // namespace
