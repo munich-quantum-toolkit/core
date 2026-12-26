@@ -67,8 +67,8 @@ using namespace mlir;
 #include "bench/BenchmarkFamilies.inc"
 
 // Preserve the input decomposition and the reference gate count.
-static QCProgram buildTreeProgram(const auto& benchmark, auto emit,
-                                  bool reference) {
+static QCProgram buildUnitaryProgram(const auto& benchmark, auto emit,
+                                     bool reference) {
   auto context = createCompilerContext();
   qc::QCProgramBuilder builder(context.get());
   const auto n = benchmark.initialLayout().size();
@@ -82,19 +82,19 @@ static QCProgram buildTreeProgram(const auto& benchmark, auto emit,
 }
 
 QCProgram generate(const Hopping& benchmark) {
-  return buildTreeProgram(benchmark, hopping, /*reference=*/false);
+  return buildUnitaryProgram(benchmark, hopping, /*reference=*/false);
 }
 
 QCProgram generateReference(const Hopping& benchmark) {
-  return buildTreeProgram(benchmark, hopping, /*reference=*/true);
+  return buildUnitaryProgram(benchmark, hopping, /*reference=*/true);
 }
 
 QCProgram generate(const MaxCut& benchmark) {
-  return buildTreeProgram(benchmark, maxCut, /*reference=*/false);
+  return buildUnitaryProgram(benchmark, maxCut, /*reference=*/false);
 }
 
 QCProgram generateReference(const MaxCut& benchmark) {
-  return buildTreeProgram(benchmark, maxCut, /*reference=*/true);
+  return buildUnitaryProgram(benchmark, maxCut, /*reference=*/true);
 }
 
 llvm::Expected<RoutingBenchmark>

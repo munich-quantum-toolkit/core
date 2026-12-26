@@ -12,9 +12,9 @@
 
 #include "mqt/Compiler/Target.h"
 #include "mqt/Dialect/QC/Builder/QCProgramBuilder.h"
+#include "mqt/bench/CXBenchmarkData.h"
 
 #include "Programs.h"
-#include "TreeUtils.h"
 
 #include "mlir/IR/Value.h"
 #include "mlir/Support/LLVM.h"
@@ -36,11 +36,11 @@ using namespace mlir;
 llvm::Expected<Hopping>
 Hopping::create(ArrayRef<CompilerTarget::Coupling> edges, uint64_t seed,
                 HoppingMethod method) {
-  auto tree = detail::makeTree(edges, seed);
-  if (!tree) {
-    return tree.takeError();
+  auto data = detail::CXBenchmarkData::create(edges, seed);
+  if (!data) {
+    return data.takeError();
   }
-  return Hopping{std::move(*tree), method};
+  return Hopping{std::move(*data), method};
 }
 
 // Rotate X or Y into Z at both endpoints and phase the entire string parity.

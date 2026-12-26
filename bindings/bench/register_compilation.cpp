@@ -65,8 +65,8 @@ Raises:
 using Edge = mlir::CompilerTarget::Coupling;
 
 template <class Benchmark, class... Args>
-auto treeInit(llvm::Expected<Benchmark> (*create)(llvm::ArrayRef<Edge>,
-                                                  Args...)) {
+auto benchmarkInitFromEdges(
+    llvm::Expected<Benchmark> (*create)(llvm::ArrayRef<Edge>, Args...)) {
   return [init = benchmarkInit(create)](
              Benchmark* self, const std::vector<Edge>& edges, Args... args) {
     init(self, edges, args...);
@@ -74,7 +74,7 @@ auto treeInit(llvm::Expected<Benchmark> (*create)(llvm::ArrayRef<Edge>,
 }
 
 template <class Benchmark>
-void registerTreePrograms(nb::class_<Benchmark>& benchmark) {
+void registerCXBenchmarkAPI(nb::class_<Benchmark>& benchmark) {
   benchmark
       .def_prop_ro(
           "target", &Benchmark::target,
@@ -116,12 +116,13 @@ Raises:
     ValueError: If the edges do not form a tree on at least two sites.
 )pb");
   benchmark
-      .def("__init__", treeInit(&bench::Hopping::create), "edges"_a,
-           nb::kw_only(), "seed"_a = 10, "method"_a = Method::Grouped)
+      .def("__init__", benchmarkInitFromEdges(&bench::Hopping::create),
+           "edges"_a, nb::kw_only(), "seed"_a = 10,
+           "method"_a = Method::Grouped)
       .def_prop_ro(
           "method", &bench::Hopping::method,
           "Whether the two Pauli rotations share their parity computation.");
-  registerTreePrograms(benchmark);
+  registerCXBenchmarkAPI(benchmark);
   return benchmark;
 }
 
@@ -139,9 +140,9 @@ Args:
 Raises:
     ValueError: If the edges do not form a tree on at least two sites.
 )pb");
-  benchmark.def("__init__", treeInit(&bench::MaxCut::create), "edges"_a,
-                nb::kw_only(), "seed"_a = 10);
-  registerTreePrograms(benchmark);
+  benchmark.def("__init__", benchmarkInitFromEdges(&bench::MaxCut::create),
+                "edges"_a, nb::kw_only(), "seed"_a = 10);
+  registerCXBenchmarkAPI(benchmark);
   return benchmark;
 }
 

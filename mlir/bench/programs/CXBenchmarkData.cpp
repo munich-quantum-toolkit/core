@@ -8,11 +8,10 @@
  * Licensed under the MIT License
  */
 
-#include "TreeUtils.h"
+#include "mqt/bench/CXBenchmarkData.h"
 
 #include "mqt/Compiler/Target.h"
 #include "mqt/Support/RandomSeed.h"
-#include "mqt/bench/Tree.h"
 
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/STLExtras.h"
@@ -25,8 +24,9 @@ namespace mqt::bench::detail {
 
 using namespace mlir;
 
-llvm::Expected<Tree> makeTree(llvm::ArrayRef<CompilerTarget::Coupling> edges,
-                              uint64_t seed) {
+llvm::Expected<CXBenchmarkData>
+CXBenchmarkData::create(llvm::ArrayRef<CompilerTarget::Coupling> edges,
+                        uint64_t seed) {
   if (edges.empty()) {
     return llvm::createStringError("A tree needs at least one edge");
   }
@@ -49,7 +49,7 @@ llvm::Expected<Tree> makeTree(llvm::ArrayRef<CompilerTarget::Coupling> edges,
   auto layout = target->siteIds().vec();
   llvm::shuffle(layout.begin(), layout.end(), rng);
   const double angle = 0.5 + static_cast<double>(rng()) * 0x1p-33;
-  return Tree{*target, seed, std::move(layout), angle};
+  return CXBenchmarkData{*target, seed, std::move(layout), angle};
 }
 
 } // namespace mqt::bench::detail

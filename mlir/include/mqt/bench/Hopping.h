@@ -12,7 +12,7 @@
 
 #include "bench/CostEvaluation.hpp"
 #include "mqt/Compiler/Target.h"
-#include "mqt/bench/Tree.h"
+#include "mqt/bench/CXBenchmarkData.h"
 
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/Support/Error.h"
@@ -35,21 +35,21 @@ public:
 
   [[nodiscard]] HoppingMethod method() const { return method_; }
   [[nodiscard]] const mlir::CompilerTarget& target() const {
-    return tree_.target;
+    return data_.target;
   }
-  [[nodiscard]] uint64_t seed() const { return tree_.seed; }
+  [[nodiscard]] uint64_t seed() const { return data_.seed; }
   /// Site ID of each program qubit in the reference circuit.
   [[nodiscard]] const std::vector<int64_t>& initialLayout() const {
-    return tree_.initialLayout;
+    return data_.initialLayout;
   }
   /// Interaction angle in radians.
-  [[nodiscard]] double angle() const { return tree_.angle; }
-  [[nodiscard]] CostReference reference() const { return tree_.reference(); }
+  [[nodiscard]] double angle() const { return data_.angle; }
+  [[nodiscard]] CostReference reference() const { return data_.reference(); }
 
 private:
-  Hopping(detail::Tree tree, HoppingMethod method)
-      : tree_(std::move(tree)), method_(method) {}
-  detail::Tree tree_;
+  Hopping(detail::CXBenchmarkData data, HoppingMethod method)
+      : data_(std::move(data)), method_(method) {}
+  detail::CXBenchmarkData data_;
   HoppingMethod method_;
 };
 

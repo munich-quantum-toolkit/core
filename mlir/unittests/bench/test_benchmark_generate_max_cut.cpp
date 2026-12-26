@@ -23,7 +23,7 @@ namespace mqt::bench {
 
 using ::mqt::test::value;
 
-TEST(GenerateProgramTest, MaxCutReachesTreeMinimum) {
+TEST(GenerateProgramTest, MaxCutReachesMinimumCXCount) {
   const auto cut = value(MaxCut::create({{0, 1}, {1, 2}, {1, 3}, {3, 4}}));
   EXPECT_GE(cut.angle(), 0.25);
   EXPECT_LT(cut.angle(), 0.5);

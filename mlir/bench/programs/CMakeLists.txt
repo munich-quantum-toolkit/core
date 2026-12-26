@@ -11,6 +11,7 @@ add_library(
   STATIC
     BV.cpp
     Bitstring.cpp
+    CXBenchmarkData.cpp
     DJ.cpp
     FanOut.cpp
     GHZ.cpp
@@ -38,7 +39,6 @@ add_library(
     Simon.cpp
     SyndromeMeasurementAndCorrection.cpp
     Teleportation.cpp
-    TreeUtils.cpp
     VQEAnsatz.cpp
     WState.cpp)
 target_link_libraries(

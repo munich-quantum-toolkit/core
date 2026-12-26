@@ -13,9 +13,9 @@
 #include "mqt/Compiler/Target.h"
 #include "mqt/Dialect/QC/Builder/QCProgramBuilder.h"
 #include "mqt/Support/RandomSeed.h"
+#include "mqt/bench/CXBenchmarkData.h"
 
 #include "Programs.h"
-#include "TreeUtils.h"
 
 #include "mlir/IR/Value.h"
 #include "mlir/Support/LLVM.h"
@@ -36,13 +36,13 @@ using namespace mlir;
 
 llvm::Expected<MaxCut> MaxCut::create(ArrayRef<CompilerTarget::Coupling> edges,
                                       uint64_t seed) {
-  auto tree = detail::makeTree(edges, seed);
-  if (!tree) {
-    return tree.takeError();
+  auto data = detail::CXBenchmarkData::create(edges, seed);
+  if (!data) {
+    return data.takeError();
   }
   // Keep the normalized trace of the cost layer above 1/sqrt(2) at any width.
-  tree->angle *= 1. / std::sqrt(static_cast<double>(edges.size()));
-  return MaxCut(std::move(*tree));
+  data->angle *= 1. / std::sqrt(static_cast<double>(edges.size()));
+  return MaxCut(std::move(*data));
 }
 
 void maxCut(qc::QCProgramBuilder& builder, const MaxCut& benchmark,
