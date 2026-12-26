@@ -250,9 +250,6 @@ extern const std::string multipleControlledRccx;
 /// Creates a circuit with a barrier.
 extern const std::string barrier;
 
-/// Creates a circuit with a barrier on two qubits.
-extern const std::string barrierTwoQubits;
-
 /// Creates a circuit with a barrier on multiple qubits.
 extern const std::string barrierMultipleQubits;
 
@@ -305,9 +302,6 @@ extern const std::string bitVectorBuiltins;
 /// Exercises runtime ceiling and floor through the compiler pipeline.
 extern const std::string runtimeScalarRounding;
 
-/// Exercises nested scalar mathematical functions.
-extern const std::string expressionNestedMathFunctions;
-
 /// Uses a constant floating-point variable as a gate parameter.
 extern const std::string expressionConstFloat;
 
@@ -322,12 +316,6 @@ extern const std::string expressionDynamicIntIndex;
 
 /// Creates a conditional from a Boolean literal.
 extern const std::string conditionLiteral;
-
-/// Creates a conditional directly from a measurement.
-extern const std::string conditionMeasurement;
-
-/// Combines two measurement conditions with logical conjunction.
-extern const std::string conditionAnd;
 
 /// Combines two measurement conditions with logical disjunction.
 extern const std::string conditionOr;

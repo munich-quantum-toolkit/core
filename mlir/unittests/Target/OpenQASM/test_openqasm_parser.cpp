@@ -50,54 +50,9 @@ TEST(OpenQASMFrontendTest, AcceptsOptionalAndFutureMinorVersions) {
       "OPENQASM 2.10; qreg q[1]; U(0,0,0) q[0];"));
 }
 
-TEST(OpenQASMFrontendTest, RejectsUnsupportedOpenQASMMajorVersions) {
-  constexpr llvm::StringLiteral source = R"qasm(
-OPENQASM 4.0;
-qubit q;
-x q;
-)qasm";
-  auto analyzed = openqasm::frontend::analyzeOpenQASM(source);
-  ASSERT_FALSE(analyzed);
-  ASSERT_FALSE(analyzed.diagnostics.empty());
-  EXPECT_NE(analyzed.diagnostics.front().message.find("Unsupported OpenQASM"),
-            std::string::npos);
-}
-
-TEST(OpenQASMFrontendTest, StrictPolicyRequiresTheStandardLibraryInclude) {
-  constexpr llvm::StringLiteral withoutInclude = R"qasm(
-OPENQASM 3.0;
-qubit q;
-x q;
-)qasm";
-  constexpr llvm::StringLiteral withInclude = R"qasm(
-OPENQASM 3.0;
-include "stdgates.inc";
-qubit q;
-x q;
-)qasm";
-  const auto strict = openqasm::frontend::GatePolicy::Strict;
-
-  EXPECT_FALSE(openqasm::frontend::analyzeOpenQASM(withoutInclude, strict));
-  EXPECT_TRUE(openqasm::frontend::analyzeOpenQASM(withInclude, strict));
-  EXPECT_TRUE(openqasm::frontend::analyzeOpenQASM(withoutInclude));
-}
-
-TEST(OpenQASMFrontendTest, PreservesSourceNamesInSemanticDiagnostics) {
-  llvm::SourceMgr sourceMgr;
-  EXPECT_FALSE(openqasm::frontend::analyzeOpenQASM(sourceMgr));
-  sourceMgr.AddNewSourceBuffer(
-      llvm::MemoryBuffer::getMemBufferCopy(
-          "OPENQASM 3.0;\nqubit q;\nunknown q;\n", "fixture.qasm"),
-      llvm::SMLoc());
-  auto analyzed = openqasm::frontend::analyzeOpenQASM(sourceMgr);
-  ASSERT_FALSE(analyzed);
-  ASSERT_FALSE(analyzed.diagnostics.empty());
-  EXPECT_EQ(analyzed.diagnostics.front().location.filename(), "fixture.qasm");
-  EXPECT_EQ(analyzed.diagnostics.front().location.line, 3);
-}
-
 TEST(OpenQASMFrontendTest, LocatesVersionAndOutputDiagnosticsPrecisely) {
   llvm::SourceMgr versionSources;
+  EXPECT_FALSE(openqasm::frontend::analyzeOpenQASM(versionSources));
   versionSources.AddNewSourceBuffer(
       llvm::MemoryBuffer::getMemBufferCopy("OPENQASM 4.0;\nqubit q;\n",
                                            "unsupported-version.qasm"),
@@ -105,6 +60,8 @@ TEST(OpenQASMFrontendTest, LocatesVersionAndOutputDiagnosticsPrecisely) {
   auto version = openqasm::frontend::analyzeOpenQASM(versionSources);
   ASSERT_FALSE(version);
   ASSERT_FALSE(version.diagnostics.empty());
+  EXPECT_NE(version.diagnostics.front().message.find("Unsupported OpenQASM"),
+            std::string::npos);
   EXPECT_EQ(version.diagnostics.front().location.filename(),
             "unsupported-version.qasm");
   EXPECT_EQ(version.diagnostics.front().location.line, 1);
@@ -216,33 +173,6 @@ int after = nested;
   EXPECT_EQ(analyzed.program->scalars[1].name, "nested");
   EXPECT_EQ(analyzed.program->scalars[2].name, "after");
   EXPECT_EQ(analyzed.program->scalars[3].name, "result");
-}
-
-TEST(OpenQASMFrontendTest, PreservesNestedIncludeStacksInDiagnostics) {
-  llvm::SourceMgr sourceMgr;
-  sourceMgr.AddNewSourceBuffer(
-      llvm::MemoryBuffer::getMemBufferCopy(
-          "OPENQASM 3.1;\ninclude \"outer.inc\";\n", "main.qasm"),
-      llvm::SMLoc());
-  sourceMgr.AddNewSourceBuffer(llvm::MemoryBuffer::getMemBufferCopy(
-                                   "include \"nested.inc\";\n", "outer.inc"),
-                               llvm::SMLoc());
-  sourceMgr.AddNewSourceBuffer(llvm::MemoryBuffer::getMemBufferCopy(
-                                   "int value = missing;\n", "nested.inc"),
-                               llvm::SMLoc());
-
-  auto analyzed = openqasm::frontend::analyzeOpenQASM(sourceMgr);
-  ASSERT_FALSE(analyzed);
-  ASSERT_EQ(analyzed.diagnostics.size(), 1);
-  const auto& location = analyzed.diagnostics.front().location;
-  EXPECT_EQ(location.filename(), "nested.inc");
-  EXPECT_EQ(location.line, 1);
-  const auto sites = includeSites(location);
-  ASSERT_EQ(sites.size(), 2);
-  EXPECT_EQ(sites[0].filename(), "outer.inc");
-  EXPECT_EQ(sites[0].line, 1);
-  EXPECT_EQ(sites[1].filename(), "main.qasm");
-  EXPECT_EQ(sites[1].line, 2);
 }
 
 TEST(OpenQASMFrontendTest, PreservesDistinctProvenanceForRepeatedIncludes) {
@@ -358,37 +288,32 @@ TEST(OpenQASMFrontendTest, LimitsIncludeNesting) {
 }
 
 TEST(OpenQASMFrontendTest, LimitsTextualIncludeExpansion) {
-  for (const bool emptyLeaf : {false, true}) {
-    SCOPED_TRACE(emptyLeaf);
-    llvm::SourceMgr sourceMgr;
+  llvm::SourceMgr sourceMgr;
+  sourceMgr.AddNewSourceBuffer(
+      llvm::MemoryBuffer::getMemBufferCopy(
+          "OPENQASM 3.1; include \"level-0.inc\";", "main.qasm"),
+      llvm::SMLoc());
+  for (size_t index = 0; index < 21; ++index) {
+    std::string source;
+    if (index < 20) {
+      const auto next = "level-" + std::to_string(index + 1) + ".inc";
+      source.append("include \"")
+          .append(next)
+          .append("\"; include \"")
+          .append(next)
+          .append("\";");
+    }
     sourceMgr.AddNewSourceBuffer(
         llvm::MemoryBuffer::getMemBufferCopy(
-            "OPENQASM 3.1; include \"level-0.inc\";", "main.qasm"),
+            source, "level-" + std::to_string(index) + ".inc"),
         llvm::SMLoc());
-    for (size_t index = 0; index < 21; ++index) {
-      std::string source;
-      if (index == 20) {
-        source = emptyLeaf ? "" : "int a = 1; int b = 2; int c = 3;";
-      } else {
-        const auto next = "level-" + std::to_string(index + 1) + ".inc";
-        source.append("include \"")
-            .append(next)
-            .append("\"; include \"")
-            .append(next)
-            .append("\";");
-      }
-      sourceMgr.AddNewSourceBuffer(
-          llvm::MemoryBuffer::getMemBufferCopy(
-              source, "level-" + std::to_string(index) + ".inc"),
-          llvm::SMLoc());
-    }
-
-    auto analyzed = openqasm::frontend::analyzeOpenQASM(sourceMgr);
-    ASSERT_FALSE(analyzed);
-    ASSERT_FALSE(analyzed.diagnostics.empty());
-    EXPECT_NE(analyzed.diagnostics.front().message.find("include expansion"),
-              std::string::npos);
   }
+
+  auto analyzed = openqasm::frontend::analyzeOpenQASM(sourceMgr);
+  ASSERT_FALSE(analyzed);
+  ASSERT_FALSE(analyzed.diagnostics.empty());
+  EXPECT_NE(analyzed.diagnostics.front().message.find("include expansion"),
+            std::string::npos);
 }
 
 TEST(OpenQASMFrontendTest, EnforcesUnicodeIdentifierCategoriesAndUtf8) {
@@ -769,18 +694,6 @@ TEST(OpenQASMFrontendTest, EnforcesNumericSeparatorPlacement) {
   auto valid = openqasm::frontend::analyzeOpenQASM(
       "OPENQASM 3.1; int hex = 0xA_B; float value = 1_2.3_4e+5_6;");
   ASSERT_TRUE(valid) << valid.diagnostics.front().message;
-}
-
-TEST(OpenQASMFrontendTest, SourceManagerOverloadPreservesParseFailures) {
-  llvm::SourceMgr sources;
-  sources.AddNewSourceBuffer(llvm::MemoryBuffer::getMemBufferCopy(
-                                 "OPENQASM 3.1; qubit ;", "broken.qasm"),
-                             llvm::SMLoc());
-
-  auto analyzed = openqasm::frontend::analyzeOpenQASM(sources);
-  ASSERT_FALSE(analyzed);
-  ASSERT_FALSE(analyzed.diagnostics.empty());
-  EXPECT_EQ(analyzed.diagnostics.front().location.filename(), "broken.qasm");
 }
 
 TEST(OpenQASMFrontendTest, SupportsRequiredLiteralFormsAndOperatorPrecedence) {

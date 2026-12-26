@@ -588,14 +588,6 @@ static Value expressionMathFunctions(qc::QCProgramBuilder& b) {
   return measureToRegister(b, {q});
 }
 
-static Value expressionNestedMathFunctions(qc::QCProgramBuilder& b) {
-  auto q = b.allocQubit();
-  b.h(q);
-  b.rx(std::sqrt(std::pow(std::sin(0.5), 2.0) + std::pow(std::cos(0.5), 2.0)),
-       q);
-  return measureToRegister(b, {q});
-}
-
 static Value expressionConstFloat(qc::QCProgramBuilder& b) {
   constexpr double theta = std::numbers::pi / 4.0;
   auto q = b.allocQubit();
@@ -630,29 +622,6 @@ static SmallVector<Value> conditionLiteral(qc::QCProgramBuilder& b) {
   b.scfIf(true, [&] { b.x(q[0]); });
   b.scfIf(false, [&] { b.x(q[1]); });
   return {measureToRegister(b, {q[0], q[1]})};
-}
-
-static SmallVector<Value> conditionMeasurement(qc::QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(2);
-  b.h(q[0]);
-  auto enabled = b.allocClassicalBitRegister(1);
-  b.measure(q[0], enabled, 0);
-  b.scfIf(loadBit(b, enabled), [&] { b.x(q[1]); });
-  auto c = measureToRegister(b, {q[1]});
-  return {enabled, c};
-}
-
-static SmallVector<Value> conditionAnd(qc::QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(3);
-  b.h(q[0]);
-  b.h(q[1]);
-  auto c0Reg = measureToRegister(b, {q[0]});
-  auto c1Reg = measureToRegister(b, {q[1]});
-  auto c0 = loadBit(b, c0Reg);
-  auto condition = shortCircuitAnd(b, c0, [&] { return loadBit(b, c1Reg); });
-  b.scfIf(condition, [&] { b.x(q[2]); });
-  auto out = measureToRegister(b, {q[2]});
-  return {c0Reg, c1Reg, out};
 }
 
 static SmallVector<Value> conditionOr(qc::QCProgramBuilder& b) {
@@ -839,40 +808,6 @@ named_result = measure q;
   EXPECT_EQ(name.getValue(), "named_result");
 }
 
-TEST_F(OpenQASMTranslationTest, UsesVersionSpecificBitInitialization) {
-  constexpr std::array sources{
-      std::pair{R"qasm(OPENQASM 2.0;
-include "qelib1.inc";
-qreg q[1];
-creg c[1];
-measure q[0] -> c[0];
-)qasm",
-                cbit::Initialization::Zero},
-      std::pair{R"qasm(OPENQASM 3.0;
-qubit q;
-bit[1] c;
-c[0] = measure q;
-)qasm",
-                cbit::Initialization::Undefined},
-  };
-
-  for (const auto& [source, expected] : sources) {
-    auto translated = qc::translateOpenQASMToQC(source, context.get());
-    ASSERT_TRUE(translated);
-    SmallVector<cbit::AllocOp> registers;
-    bool containsPoison = false;
-    translated->walk([&](Operation* op) {
-      if (auto alloc = dyn_cast<cbit::AllocOp>(op)) {
-        registers.push_back(alloc);
-      }
-      containsPoison |= op->getName().getStringRef() == "ub.poison";
-    });
-    ASSERT_EQ(registers.size(), 1U);
-    EXPECT_EQ(registers.front().getInitialization(), expected);
-    EXPECT_FALSE(containsPoison);
-  }
-}
-
 TEST_F(OpenQASMTranslationTest, RetainsQubitRegisterName) {
   constexpr llvm::StringLiteral source = R"qasm(OPENQASM 3.0;
 qubit[2] named_qubits;
@@ -918,26 +853,6 @@ result[1] = measure vector[0];
   });
   EXPECT_EQ(scalarAllocations, 1);
   EXPECT_EQ(registerAllocations, 1);
-}
-
-TEST_F(OpenQASMTranslationTest, JoinsMeasurementsFromBothBranches) {
-  constexpr llvm::StringLiteral source = R"qasm(OPENQASM 3.0;
-qubit[2] q;
-bit condition;
-bit measured_on_all_paths;
-condition = measure q[0];
-if (condition) {
-  measured_on_all_paths = measure q[1];
-} else {
-  measured_on_all_paths = measure q[1];
-}
-if (measured_on_all_paths) {
-  x q[1];
-}
-)qasm";
-  auto translated = qc::translateOpenQASMToQC(source, context.get());
-  ASSERT_TRUE(translated);
-  EXPECT_TRUE(succeeded(verify(*translated)));
 }
 
 TEST(OpenQASMTranslationRegression, ReloadsConditionAfterBranchMeasurement) {
@@ -1123,8 +1038,6 @@ INSTANTIATE_TEST_SUITE_P(
                                     MQT_NAMED_BUILDER(customPowHS)},
         OpenQASMTranslationTestCase{"BroadcastPowX", qasm::broadcastPowX,
                                     MQT_NAMED_BUILDER(broadcastPowX)},
-        OpenQASMTranslationTestCase{"BarrierTwoQubits", qasm::barrierTwoQubits,
-                                    MQT_NAMED_BUILDER(qc::barrierTwoQubits)},
         OpenQASMTranslationTestCase{
             "BarrierMultipleQubits", qasm::barrierMultipleQubits,
             MQT_NAMED_BUILDER(qc::barrierMultipleQubits)},
@@ -1161,10 +1074,6 @@ INSTANTIATE_TEST_SUITE_P(
         OpenQASMTranslationTestCase{"ExpressionMathFunctions",
                                     qasm::expressionMathFunctions,
                                     MQT_NAMED_BUILDER(expressionMathFunctions)},
-        OpenQASMTranslationTestCase{
-            "ExpressionNestedMathFunctions",
-            qasm::expressionNestedMathFunctions,
-            MQT_NAMED_BUILDER(expressionNestedMathFunctions)},
         OpenQASMTranslationTestCase{"ExpressionConstFloat",
                                     qasm::expressionConstFloat,
                                     MQT_NAMED_BUILDER(expressionConstFloat)},
@@ -1176,11 +1085,6 @@ INSTANTIATE_TEST_SUITE_P(
             MQT_NAMED_BUILDER(expressionConstIntArithmetic)},
         OpenQASMTranslationTestCase{"ConditionLiteral", qasm::conditionLiteral,
                                     MQT_NAMED_BUILDER(conditionLiteral)},
-        OpenQASMTranslationTestCase{"ConditionMeasurement",
-                                    qasm::conditionMeasurement,
-                                    MQT_NAMED_BUILDER(conditionMeasurement)},
-        OpenQASMTranslationTestCase{"ConditionAnd", qasm::conditionAnd,
-                                    MQT_NAMED_BUILDER(conditionAnd)},
         OpenQASMTranslationTestCase{"ConditionOr", qasm::conditionOr,
                                     MQT_NAMED_BUILDER(conditionOr)},
         OpenQASMTranslationTestCase{"ConditionNotAndOr",

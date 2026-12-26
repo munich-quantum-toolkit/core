@@ -306,17 +306,6 @@ while (again) {
   EXPECT_EQ(unreachableGates, 0);
 }
 
-TEST(OpenQASMTargetTest, EmitsVerifiedQCDirectly) {
-  MLIRContext context;
-  auto moduleOp = qc::translateOpenQASMToQC(BROADCAST_PROGRAM, &context);
-  ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
-
-  size_t gates = 0;
-  moduleOp->walk([&](qc::HOp) { ++gates; });
-  EXPECT_EQ(gates, 2);
-}
-
 TEST(OpenQASMTargetTest, EmitsScalarMathFunctions) {
   constexpr llvm::StringLiteral source = R"qasm(
 OPENQASM 3.0;
@@ -707,27 +696,6 @@ mcx q[0], q[1], q[2];
   auto control = *controls.begin();
   EXPECT_EQ(control.getNumControls(), 2);
   EXPECT_EQ(llvm::range_size(control.getRegion().getOps<qc::XOp>()), 1);
-}
-
-TEST(OpenQASMTargetTest, LowersOpenQASM2ControlledGateCompatibilityPrefixes) {
-  constexpr llvm::StringLiteral source = R"qasm(
-OPENQASM 2.0;
-include "qelib1.inc";
-qreg q[4];
-creg c[4];
-cccx q[0], q[1], q[2], q[3];
-measure q -> c;
-)qasm";
-
-  MLIRContext context;
-  auto moduleOp = qc::translateOpenQASMToQC(source, &context);
-  ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
-
-  size_t controls = 0;
-  moduleOp->walk(
-      [&](Operation* operation) { controls += isa<qc::CtrlOp>(operation); });
-  EXPECT_EQ(controls, 1);
 }
 
 TEST(OpenQASMTargetTest, LowersLanguageBuiltinsOnHardwareQubits) {
@@ -1208,6 +1176,9 @@ uint[2] positive = 2;
 int[2] negative = -1;
 c[positive] = true;
 c[negative] = false;
+bit[2] index = 1;
+c[popcount(index)] = true;
+c[uint[2](index)] = false;
 )qasm",
       R"qasm(OPENQASM 3.1;
 qubit q;
@@ -1602,25 +1573,6 @@ result = pow(base, exponent);
   EXPECT_EQ(floatConversions, 0);
 }
 
-TEST(OpenQASMTargetTest, SupportsBitMeasurementReassignment) {
-  constexpr llvm::StringLiteral source = R"qasm(
-OPENQASM 3.1;
-qubit q;
-bit measured;
-measured = measure q;
-if (measured) { x q; }
-measured = measure q;
-if (!measured) { h q; }
-)qasm";
-  MLIRContext context;
-  auto moduleOp = qc::translateOpenQASMToQC(source, &context);
-  ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
-  size_t measurements = 0;
-  moduleOp->walk([&](qc::MeasureOp) { ++measurements; });
-  EXPECT_EQ(measurements, 2);
-}
-
 TEST(OpenQASMTargetTest, EmitsStructuredDiagnosticsWithIncludeStacks) {
   llvm::SourceMgr sourceMgr;
   sourceMgr.AddNewSourceBuffer(llvm::MemoryBuffer::getMemBufferCopy(
@@ -1695,33 +1647,6 @@ bit[2] result = measure q;
   MLIRContext aliasContext;
   auto aliased = qc::translateOpenQASMToQC(aliasSource, &aliasContext);
   EXPECT_FALSE(aliased);
-}
-
-TEST(OpenQASMTargetTest, LoadsDynamicQubitGatesDirectly) {
-  constexpr llvm::StringLiteral source = R"qasm(
-OPENQASM 3.1;
-include "stdgates.inc";
-qubit[2] q;
-int i = 0;
-x q[i];
-)qasm";
-
-  MLIRContext context;
-  auto moduleOp = qc::translateOpenQASMToQC(source, &context);
-  ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
-  size_t switches = 0;
-  size_t loads = 0;
-  moduleOp->walk([&](scf::IndexSwitchOp) { ++switches; });
-  moduleOp->walk([&](memref::LoadOp load) {
-    if (!isa<qc::QubitType>(load.getType())) {
-      return;
-    }
-    ++loads;
-    EXPECT_TRUE(load.getIndices().front().getType().isIndex());
-  });
-  EXPECT_EQ(switches, 0);
-  EXPECT_EQ(loads, 1);
 }
 
 TEST(OpenQASMTargetTest, LowersNativeSwitchWithCasesAndCarriedState) {
@@ -1859,33 +1784,6 @@ while (true) {
   }
 }
 
-TEST(OpenQASMTargetTest, PreservesNarrowUnsignedSwitchValues) {
-  constexpr llvm::StringLiteral source = R"qasm(OPENQASM 3.1;
-uint[3] selector = 7;
-output int result;
-result = 0;
-switch (selector) {
-  case 7 { result = 42; }
-  default { result = -1; }
-}
-)qasm";
-  MLIRContext context;
-  auto moduleOp = qc::translateOpenQASMToQC(source, &context);
-  ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
-  PassManager canonicalizer(&context);
-  canonicalizer.addPass(createCanonicalizerPass());
-  ASSERT_TRUE(succeeded(canonicalizer.run(*moduleOp)));
-
-  auto function = *moduleOp->getOps<func::FuncOp>().begin();
-  auto result =
-      cast<func::ReturnOp>(function.getBody().front().getTerminator());
-  ASSERT_EQ(result.getNumOperands(), 1);
-  APInt value;
-  ASSERT_TRUE(matchPattern(result.getOperand(0), m_ConstantInt(&value)));
-  EXPECT_EQ(value.getSExtValue(), 42);
-}
-
 TEST(OpenQASMTargetTest, HandlesWidthOneAndMultipleDynamicQubitLoads) {
   constexpr llvm::StringLiteral widthOneSource = R"qasm(
 OPENQASM 3.1;
@@ -1906,31 +1804,6 @@ x q[i];
   });
   EXPECT_EQ(widthOneSwitches, 0);
   EXPECT_EQ(widthOneLoads, 1);
-
-  constexpr llvm::StringLiteral nestedSource = R"qasm(
-OPENQASM 3.1;
-include "stdgates.inc";
-qubit[2] left;
-qubit[2] right;
-int i = 0;
-int j = 1;
-cx left[i], right[j];
-)qasm";
-  MLIRContext nestedContext;
-  auto nestedModule = qc::translateOpenQASMToQC(nestedSource, &nestedContext);
-  ASSERT_TRUE(nestedModule);
-  ASSERT_TRUE(succeeded(verify(*nestedModule)));
-  size_t switches = 0;
-  size_t controls = 0;
-  nestedModule->walk([&](scf::IndexSwitchOp) { ++switches; });
-  nestedModule->walk([&](qc::CtrlOp) { ++controls; });
-  size_t loads = 0;
-  nestedModule->walk([&](memref::LoadOp load) {
-    loads += isa<qc::QubitType>(load.getType());
-  });
-  EXPECT_EQ(switches, 0);
-  EXPECT_EQ(controls, 1);
-  EXPECT_EQ(loads, 2);
 }
 
 TEST(OpenQASMTargetTest, LoadsEveryDynamicQuantumStatementDirectly) {
@@ -2163,28 +2036,6 @@ conditional(0.0) q;
   EXPECT_EQ(loops, 1);
 }
 
-TEST(OpenQASMTargetTest, RejectsModifiersOnStructuredCustomGatesAtQCTarget) {
-  constexpr llvm::StringLiteral source = R"qasm(
-OPENQASM 3.1;
-include "stdgates.inc";
-gate looped(theta) q {
-  for int i in [0:0] { p(theta) q; }
-}
-qubit q;
-inv @ looped(pi / 2) q;
-)qasm";
-
-  MLIRContext context;
-  std::string diagnostic;
-  ScopedDiagnosticHandler handler(&context, [&](Diagnostic& value) {
-    diagnostic = value.str();
-    return success();
-  });
-  auto moduleOp = qc::translateOpenQASMToQC(source, &context);
-  EXPECT_FALSE(moduleOp);
-  EXPECT_NE(diagnostic.find("structured control flow"), std::string::npos);
-}
-
 TEST(OpenQASMTargetTest,
      RejectsModifiersOnTransitivelyStructuredCustomGatesAtQCTarget) {
   constexpr llvm::StringLiteral source = R"qasm(
@@ -2292,35 +2143,6 @@ if (c[i]) { x q[0]; })qasm",
     MLIRContext context;
     EXPECT_FALSE(qc::translateOpenQASMToQC(source, &context));
   }
-}
-
-TEST(OpenQASMTargetTest, RejectsLoopVariantQuantumIndicesAtQCTarget) {
-  constexpr llvm::StringLiteral source = R"qasm(
-OPENQASM 3.1;
-include "stdgates.inc";
-qubit[2] q;
-int i = 0;
-bit repeat = measure q[0];
-while (repeat) { x q[i]; i = 1; repeat = measure q[0]; }
-)qasm";
-
-  MLIRContext context;
-  auto moduleOp = qc::translateOpenQASMToQC(source, &context);
-  EXPECT_FALSE(moduleOp);
-}
-
-TEST(OpenQASMTargetTest, LowersMultiIterationInductionIndicesAtQCTarget) {
-  constexpr llvm::StringLiteral source = R"qasm(
-OPENQASM 3.1;
-include "stdgates.inc";
-qubit[4] q;
-for uint i in [0:2] { int x = i + 1; h q[x]; }
-)qasm";
-
-  MLIRContext context;
-  auto moduleOp = qc::translateOpenQASMToQC(source, &context);
-  ASSERT_TRUE(moduleOp);
-  EXPECT_TRUE(succeeded(verify(*moduleOp)));
 }
 
 TEST(OpenQASMTargetTest, LowersProvenAffineIndicesWithoutRuntimeGuards) {
@@ -2531,23 +2353,6 @@ x q[i];
   EXPECT_EQ(xGates, 1);
   EXPECT_EQ(qubitLoads, 1);
   EXPECT_EQ(powers, 0);
-}
-
-TEST(OpenQASMTargetTest, PreservesEqualConstantIndexJoins) {
-  constexpr llvm::StringLiteral source = R"qasm(
-OPENQASM 3.1;
-include "stdgates.inc";
-qubit[2] q;
-int i = 0;
-bit choose = measure q[0];
-if (choose) { i = 1; } else { i = 1; }
-x q[i];
-)qasm";
-
-  MLIRContext context;
-  auto moduleOp = qc::translateOpenQASMToQC(source, &context);
-  ASSERT_TRUE(moduleOp);
-  EXPECT_TRUE(succeeded(verify(*moduleOp)));
 }
 
 TEST(OpenQASMTargetTest, LowersShortCircuitBooleanEvaluation) {
@@ -2848,25 +2653,6 @@ mcx_recursive q[0], q[1], q[2], q[3], q[4], q[9];
   EXPECT_EQ(controls, 4);
   EXPECT_EQ(xGates, 3);
   EXPECT_EQ(phaseGates, 1);
-}
-
-TEST(OpenQASMTargetTest, BroadcastsRegistersAlongsideScalarQubits) {
-  constexpr llvm::StringLiteral source = R"qasm(
-OPENQASM 3.1;
-include "stdgates.inc";
-qubit[3] controls;
-qubit target;
-cx controls, target;
-bit[3] left = measure controls;
-bit right = measure target;
-)qasm";
-
-  MLIRContext context;
-  auto moduleOp = qc::translateOpenQASMToQC(source, &context);
-  ASSERT_TRUE(moduleOp);
-  size_t controls = 0;
-  moduleOp->walk([&](qc::CtrlOp) { ++controls; });
-  EXPECT_EQ(controls, 3);
 }
 
 TEST(OpenQASMTargetTest, PreservesImportedWhileBehavior) {

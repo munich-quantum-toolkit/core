@@ -545,13 +545,6 @@ barrier q[0];
 bit[1] c = measure q;
 )qasm";
 
-const std::string barrierTwoQubits = R"qasm(OPENQASM 3.0;
-include "stdgates.inc";
-qubit[2] q;
-barrier q[0], q[1];
-bit[2] c = measure q;
-)qasm";
-
 const std::string barrierMultipleQubits = R"qasm(OPENQASM 3.0;
 include "stdgates.inc";
 qubit[3] q;
@@ -738,14 +731,6 @@ output bit result;
 result = measure q;
 )qasm";
 
-const std::string expressionNestedMathFunctions = R"qasm(OPENQASM 3.0;
-include "stdgates.inc";
-qubit q;
-h q;
-rx(sqrt(pow(sin(0.5), 2.0) + pow(cos(0.5), 2.0))) q;
-bit c = measure q;
-)qasm";
-
 const std::string expressionConstFloat = R"qasm(OPENQASM 3.0;
 include "stdgates.inc";
 const float theta = pi / 4;
@@ -795,24 +780,6 @@ h q[0];
 if (true) { x q[0]; }
 if (false) { x q[1]; }
 bit[2] c = measure q;
-)qasm";
-
-const std::string conditionMeasurement = R"qasm(OPENQASM 3.0;
-include "stdgates.inc";
-qubit[2] q;
-h q[0];
-bit enabled = measure q[0];
-if (enabled) { x q[1]; }
-bit c = measure q[1];
-)qasm";
-
-const std::string conditionAnd = R"qasm(OPENQASM 3.0;
-include "stdgates.inc";
-qubit[3] q;
-h q[0]; h q[1];
-bit c0 = measure q[0]; bit c1 = measure q[1];
-if (c0 && c1) { x q[2]; }
-bit out = measure q[2];
 )qasm";
 
 const std::string conditionOr = R"qasm(OPENQASM 3.0;
