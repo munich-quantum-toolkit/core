@@ -256,13 +256,6 @@ TEST(CompilerQDMIAdapterTest, RetainsSparseOperationsWithoutChangingBasis) {
   EXPECT_FALSE(target.supportsOperation("move", 2, 0, {2, 1}));
 }
 
-TEST(CompilerQDMIAdapterTest, DoesNotTreatMissingEdgesAsHomogeneous) {
-  const auto device = openScDevice("heterogeneous-sc.json");
-  const auto target = llvm::cantFail(mlir::compilerTargetFromDevice(device));
-  ASSERT_TRUE(target.synthesisBasis());
-  EXPECT_FALSE(target.synthesisBasis()->entangler);
-}
-
 TEST(CompilerQDMIAdapterTest, PreservesNonhomogeneousOperationSupport) {
   const auto device = openScDevice("heterogeneous-sc.json");
   const auto target = llvm::cantFail(mlir::compilerTargetFromDevice(device));

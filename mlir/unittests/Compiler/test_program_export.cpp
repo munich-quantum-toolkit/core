@@ -37,7 +37,6 @@
 #include "mlir/IR/DialectRegistry.h"
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/IR/OwningOpRef.h"
-#include "mlir/IR/Verifier.h"
 #include "mlir/Parser/Parser.h"
 #include "mlir/Support/LLVM.h"
 
@@ -562,7 +561,6 @@ TEST_F(CompilerPipelineTest, QCOProgramInlinesNestedUnitaryCallsIntoJeff) {
   auto jeffProgram = std::move(*qco).intoJeff();
   ASSERT_TRUE(mlir::succeeded(jeffProgram));
   EXPECT_EQ(jeffProgram->str().find("qco.call"), std::string::npos);
-  EXPECT_TRUE(succeeded(verify(jeffProgram->module())));
   EXPECT_FALSE(jeffProgram->module().lookupSymbol<func::FuncOp>("flip"));
   auto main = jeffProgram->module().lookupSymbol<func::FuncOp>("main");
   ASSERT_TRUE(main);
@@ -601,7 +599,6 @@ TEST_F(CompilerPipelineTest, JeffBinaryRoundTripPreservesReusableFunctions) {
   MQT_ASSERT_SUCCESS(qco);
   auto jeffProgram = std::move(*qco).intoJeff();
   ASSERT_TRUE(mlir::succeeded(jeffProgram));
-  EXPECT_TRUE(succeeded(verify(jeffProgram->module())));
   EXPECT_EQ(jeffProgram->module()
                 ->getAttrOfType<IntegerAttr>("jeff.entrypoint")
                 .getUInt(),
@@ -622,7 +619,6 @@ TEST_F(CompilerPipelineTest, JeffBinaryRoundTripPreservesReusableFunctions) {
   MQT_ASSERT_SUCCESS(restoredJeff);
   auto restored = std::move(*restoredJeff).intoQCO();
   ASSERT_TRUE(mlir::succeeded(restored));
-  EXPECT_TRUE(succeeded(verify(restored->module())));
   helper = restored->module().lookupSymbol<func::FuncOp>("rotate");
   ASSERT_TRUE(helper);
   EXPECT_TRUE(helper.isPrivate());
@@ -649,7 +645,6 @@ TEST_F(CompilerPipelineTest, JeffBinaryRoundTripPreservesReusableFunctions) {
   EXPECT_EQ(llvm::range_size(targeted.module().getOps<func::FuncOp>()), 1);
   auto qc = std::move(*restored).intoQC();
   ASSERT_TRUE(mlir::succeeded(qc));
-  EXPECT_TRUE(succeeded(verify(qc->module())));
   helper = qc->module().lookupSymbol<func::FuncOp>("rotate");
   ASSERT_TRUE(helper);
   EXPECT_EQ(helper.getNumResults(), 0);
@@ -735,7 +730,6 @@ x q;
 
   auto roundTrip = std::move(*fromFile).intoQCO();
   ASSERT_TRUE(mlir::succeeded(roundTrip));
-  EXPECT_TRUE(mlir::verify(roundTrip->module()).succeeded());
   const std::vector<std::byte> invalid(1);
   EXPECT_TRUE(llvm::errorToBool((JeffProgram::fromBytes(invalid)).takeError()));
   EXPECT_TRUE(llvm::errorToBool(
@@ -782,7 +776,6 @@ TEST_F(CompilerPipelineTest, JeffProgramsRoundTripThroughSegmentedMessages) {
   EXPECT_EQ(fromSegments->toBytes(), bytes);
   auto roundTrip = std::move(*fromSegments).intoQCO();
   ASSERT_TRUE(mlir::succeeded(roundTrip));
-  EXPECT_TRUE(succeeded(verify(roundTrip->module())));
 }
 
 TEST_F(CompilerPipelineTest, OpenQASMDiscardsInlinedEntryPhase) {

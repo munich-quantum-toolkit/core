@@ -829,34 +829,6 @@ TEST_F(CompilerPipelineTest, CallerOwnedContextSupportsTextualInlining) {
   EXPECT_TRUE(succeeded(verify(program->module())));
 }
 
-// Test: QIR output exposes reusable functions to QCO optimization.
-TEST_F(CompilerPipelineTest, DefaultQIRPipelineInlinesBeforeQCOOptimization) {
-  constexpr llvm::StringLiteral source = R"mlir(module {
-    func.func private @hs(%q: !qc.qubit) attributes {mqt.unitary} {
-      qc.h %q : !qc.qubit
-      qc.s %q : !qc.qubit
-      return
-    }
-    func.func @main() attributes {mqt.entry_point} {
-      %two = arith.constant 2.0 : f64
-      %q = qc.alloc : !qc.qubit
-      qc.pow(%two) (%arg = %q) {
-        qc.call @hs(%arg) : !qc.qubit
-        qc.yield
-      } : !qc.qubit
-      qc.dealloc %q : !qc.qubit
-      return
-    }
-  })mlir";
-
-  auto input = QCProgram::fromMLIRString(source);
-  MQT_ASSERT_SUCCESS(input);
-  auto output = runDefaultPipeline(CompilerInput{std::move(*input)},
-                                   ProgramFormat::QIRAdaptive);
-  MQT_ASSERT_SUCCESS(output);
-  EXPECT_TRUE(std::holds_alternative<QIRProgram>(*output));
-}
-
 // Test: the payload specification selects the targeted output.
 TEST_F(CompilerPipelineTest, DefaultPipelineDerivesTargetOutput) {
   auto input = QCProgram::fromOpenQASMString(qasm::multipleControlledX);

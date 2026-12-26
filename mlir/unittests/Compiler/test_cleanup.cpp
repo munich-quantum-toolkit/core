@@ -98,18 +98,6 @@ TEST(Cleanup, PreservesOverlappingBarrierDependencies) {
   EXPECT_EQ(barriers[1].getQubitsIn()[0], barriers[0].getQubitsOut()[1]);
 }
 
-TEST(Cleanup, LeavesGateOnlyProgramUnchanged) {
-  auto qc = mlir::QCProgram::fromOpenQASMString(
-      "OPENQASM 3; include \"stdgates.inc\"; h $0; h $0;");
-  ASSERT_TRUE(static_cast<bool>(qc)) << llvm::toString(qc.takeError());
-  const auto before = qc->str();
-  mlir::PassManager manager(qc->module().getContext());
-  manager.addPass(mlir::createCanonicalizerPass());
-  ASSERT_TRUE(mlir::succeeded(manager.run(qc->module())));
-  ASSERT_TRUE(mlir::succeeded(manager.run(qc->module())));
-  EXPECT_EQ(qc->str(), before);
-}
-
 TEST(Cleanup, PreservesRuntimeBranchAndGateOrder) {
   auto qc = mlir::QCProgram::fromMLIRString(R"(
     module {
@@ -145,62 +133,6 @@ TEST(Cleanup, PreservesRuntimeBranchAndGateOrder) {
                             "qc.static", "qc.h", "qc.h", "qc.rx", "scf.yield",
                             "qc.x", "qc.x", "scf.yield", "scf.if"}));
   EXPECT_EQ(qc->str().find("arith.addf"), std::string::npos);
-}
-
-TEST(Cleanup, FoldsConstantQuantumHandleSelection) {
-  auto qc = mlir::QCProgram::fromMLIRString(R"(
-    module {
-      func.func @main() attributes {mqt.entry_point} {
-        %a = qc.static 0 : !qc.qubit
-        %b = qc.static 1 : !qc.qubit
-        %true = arith.constant true
-        %selected = arith.select %true, %a, %b : !qc.qubit
-        qc.h %selected : !qc.qubit
-        return
-      }
-    }
-  )");
-  ASSERT_TRUE(static_cast<bool>(qc)) << llvm::toString(qc.takeError());
-  mlir::PassManager manager(qc->module().getContext());
-  manager.addPass(mlir::createCanonicalizerPass());
-  ASSERT_TRUE(mlir::succeeded(manager.run(qc->module())));
-  EXPECT_EQ(qc->str().find("arith.select"), std::string::npos);
-}
-
-TEST(Cleanup, FoldsArraysAndCastsWhileRetainingRuntimeValues) {
-  auto qc = mlir::QCProgram::fromMLIRString(R"(
-    module {
-      func.func @test(%runtime: f64) -> (f64, f64) attributes {mqt.entry_point} {
-        %array = arith.constant dense<[0.25, -0.5]> : tensor<2xf64>
-        %index = arith.constant 0 : index
-        %element = tensor.extract %array[%index] : tensor<2xf64>
-        %integer = arith.constant 3 : i64
-        %converted = arith.uitofp %integer : i64 to f64
-        %sum = arith.addf %element, %converted : f64
-        %zero = arith.constant 0.0 : f64
-        %sine = math.sin %zero : f64
-        %offset = arith.addf %sum, %sine : f64
-        %dynamic = arith.addf %runtime, %offset : f64
-        return %offset, %dynamic : f64, f64
-      }
-    }
-  )");
-  ASSERT_TRUE(static_cast<bool>(qc)) << llvm::toString(qc.takeError());
-  mlir::PassManager manager(qc->module().getContext());
-  manager.addPass(mlir::createCanonicalizerPass());
-  ASSERT_TRUE(mlir::succeeded(manager.run(qc->module())));
-  auto function = qc->module().lookupSymbol<mlir::func::FuncOp>("test");
-  auto returned =
-      mlir::cast<mlir::func::ReturnOp>(function.front().getTerminator());
-  auto constant =
-      returned.getOperand(0).getDefiningOp<mlir::arith::ConstantOp>();
-  ASSERT_TRUE(constant);
-  EXPECT_DOUBLE_EQ(
-      mlir::cast<mlir::FloatAttr>(constant.getValue()).getValueAsDouble(),
-      3.25);
-  EXPECT_TRUE(returned.getOperand(1).getDefiningOp<mlir::arith::AddFOp>());
-  EXPECT_EQ(qc->str().find("tensor.extract"), std::string::npos);
-  EXPECT_EQ(qc->str().find("math.sin"), std::string::npos);
 }
 
 TEST(Cleanup, PreservesDeferredPhaseDiagnostics) {

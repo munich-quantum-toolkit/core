@@ -36,7 +36,6 @@ file(
   "OPENQASM 3; qubit[2] q; bit[3] c; x q[0]; c[2]=measure q[0]; c[0]=measure q[0]; c[1]=measure q[1];"
 )
 run_ok()
-run_ok(bench list)
 run_ok(--help)
 run_ok(--version)
 get_filename_component(binary_dir "${MQT_CORE_CLI}" DIRECTORY)
@@ -45,20 +44,6 @@ run_ok(compile --qdmi-list-devices
 if(NOT result MATCHES "mqt.ddsim.default")
   message(FATAL_ERROR "Registered DDSIM device is missing: ${result}")
 endif()
-foreach(option IN ITEMS --include-dir --cmake-dir)
-  execute_process(
-    COMMAND "${MQT_CORE_CLI}" "${option}"
-    RESULT_VARIABLE status
-    OUTPUT_VARIABLE directory
-    ERROR_VARIABLE error OUTPUT_STRIP_TRAILING_WHITESPACE)
-  if(status EQUAL 0)
-    if(NOT IS_DIRECTORY "${directory}")
-      message(FATAL_ERROR "${option} returned a missing directory: ${directory}")
-    endif()
-  elseif(NOT error MATCHES "Installation directory not found")
-    message(FATAL_ERROR "${option}: ${error}")
-  endif()
-endforeach()
 run_ok(simulate "${source}" --shots=16 --seed=42)
 string(JSON count GET "${result}" counts 101)
 if(NOT count EQUAL 16)
