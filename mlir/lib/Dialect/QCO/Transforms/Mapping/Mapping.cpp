@@ -343,7 +343,6 @@ static FailureOr<Wires> applyPlacement(Region& body,
     auto op =
         StaticOp::create(rewriter, body.getLoc(), target.siteForVertex(hw));
     staticQubits.emplace_back(op.getQubit());
-    rewriter.setInsertionPointAfter(op);
   }
 
   size_t prog = 0;
