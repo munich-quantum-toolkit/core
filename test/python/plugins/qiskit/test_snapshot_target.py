@@ -504,6 +504,26 @@ def test_round_trip_fixed_angles(native: str, name: str) -> None:
     assert "quarter_turn" in {op.name for op in CompilerTarget.from_qiskit(target).operations}
 
 
+def test_fixed_rx_calibration() -> None:
+    """Emit the exact quarter turn advertised by the device."""
+    angle = float(np.nextafter(np.pi / 2, 0))
+    operation = CompilerTarget.OperationCapability
+    hardware = CompilerTarget(
+        1,
+        connectivity=CompilerTarget.Connectivity.all_to_all(),
+        native_operations=CompilerTarget.NativeOperations([
+            operation("rx", 1, 1, fixed_parameters=[angle]),
+            operation("rz", 1, 1),
+            operation("measure", 1, 0),
+        ]),
+    )
+    target = hardware.to_qiskit()
+    source = QuantumCircuit(1)
+    source.sx(0)
+    compiled = compile_program(source, target=TargetEnvironment.from_qiskit(target, strict=True))
+    assert [item.operation.params for item in compiled if item.name == "rx"] == [[angle]]
+
+
 def test_projected_variant_sites(monkeypatch: pytest.MonkeyPatch) -> None:
     """A filtered backend and the full target can assign different keys to the same angle."""
     op = CompilerTarget.OperationCapability
