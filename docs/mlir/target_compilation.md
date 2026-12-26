@@ -346,6 +346,10 @@ sites requires a coupling. With no listed placements, it is available on every
 coupling in either order. A list specifies the supported ordered pairs. Branch
 exits and loop backedges must retain compatible physical sites.
 
+A fidelity of zero marks a placement that does not work, such as a broken
+coupler. The target omits it, so the compiler uses other sites. A placement
+without a fidelity, or with a low one, stays available.
+
 Global phase is a native operation like any other. Compile for a target that
 lists `gphase` to keep the program-wide phase. Otherwise, and always for IQM
 JSON, compilation and export drop the entry-point global phase, which no

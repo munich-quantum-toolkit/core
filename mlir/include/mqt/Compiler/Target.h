@@ -274,6 +274,8 @@ public:
     [[nodiscard]] std::optional<double> fidelity() const noexcept;
 
   private:
+    friend class CompilerTarget;
+
     OperationCapability(
         std::string name, std::string canonicalName, Arity arity,
         size_t numParameters, std::vector<SiteTuple> siteTuples,
@@ -295,6 +297,9 @@ public:
   /// Native-operation support. Each canonical operation with the same arity,
   /// parameter count, and fixed parameter values has one native spelling
   /// across all sites and parameter bounds.
+  ///
+  /// A target omits placements with a fidelity of zero, and operations without
+  /// any other placement.
   class NativeOperations {
   public:
     enum class Kind : uint8_t { Unrestricted, Explicit };
