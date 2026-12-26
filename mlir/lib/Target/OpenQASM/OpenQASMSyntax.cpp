@@ -144,26 +144,6 @@ LogicalResult SyntaxBuilder::subroutineDefinition(
   return success();
 }
 
-LogicalResult SyntaxBuilder::gateDefinition(
-    SMLoc location, StringRef identifier, ArrayRef<StringRef> parameters,
-    ArrayRef<StringRef> qubits, function_ref<LogicalResult()> continuation,
-    bool opaque) {
-  SyntaxGateDefinition definition{
-      .opaque = opaque,
-      .identifier = identifier,
-      .parameters = parameters.vec(),
-      .qubits = qubits.vec(),
-      .body = {},
-  };
-  auto body = parseNestedBody(continuation);
-  if (failed(body)) {
-    return failure();
-  }
-  definition.body = std::move(*body);
-  addStatement(location, std::move(definition));
-  return success();
-}
-
 FailureOr<std::vector<SyntaxStatementId>>
 SyntaxBuilder::parseNestedBody(function_ref<LogicalResult()> continuation) {
   std::vector<SyntaxStatementId> body;
@@ -174,96 +154,6 @@ SyntaxBuilder::parseNestedBody(function_ref<LogicalResult()> continuation) {
     return failure();
   }
   return body;
-}
-
-LogicalResult
-SyntaxBuilder::ifStmt(SMLoc location, SyntaxExpressionId condition,
-                      function_ref<LogicalResult()> thenContinuation,
-                      function_ref<LogicalResult()> elseContinuation) {
-  auto thenStatements = parseNestedBody(thenContinuation);
-  if (failed(thenStatements)) {
-    return failure();
-  }
-  auto elseStatements = parseNestedBody(elseContinuation);
-  if (failed(elseStatements)) {
-    return failure();
-  }
-  addStatement(location, SyntaxIf{
-                             .condition = condition,
-                             .thenStatements = std::move(*thenStatements),
-                             .elseStatements = std::move(*elseStatements),
-                         });
-  return success();
-}
-
-LogicalResult
-SyntaxBuilder::forStmt(SMLoc location, SyntaxFor loop,
-                       function_ref<LogicalResult()> continuation) {
-  auto body = parseNestedBody(continuation);
-  if (failed(body)) {
-    return failure();
-  }
-  loop.body = std::move(*body);
-  addStatement(location, std::move(loop));
-  return success();
-}
-
-LogicalResult
-SyntaxBuilder::whileStmt(SMLoc location, SyntaxExpressionId condition,
-                         function_ref<LogicalResult()> continuation) {
-  auto body = parseNestedBody(continuation);
-  if (failed(body)) {
-    return failure();
-  }
-  addStatement(location, SyntaxWhile{
-                             .condition = condition,
-                             .body = std::move(*body),
-                         });
-  return success();
-}
-
-LogicalResult
-SyntaxBuilder::switchStmt(SMLoc location, SyntaxExpressionId control,
-                          function_ref<LogicalResult()> continuation) {
-  SyntaxSwitch statement{
-      .control = control,
-      .cases = {},
-      .defaultStatements = {},
-  };
-  switchStack.push_back(&statement);
-  const auto result = continuation();
-  switchStack.pop_back();
-  if (failed(result)) {
-    return failure();
-  }
-  addStatement(location, std::move(statement));
-  return success();
-}
-
-LogicalResult
-SyntaxBuilder::switchCase(SMLoc /*location*/,
-                          const ArrayRef<SyntaxExpressionId> labels,
-                          function_ref<LogicalResult()> continuation) {
-  SyntaxSwitchCase switchCase;
-  switchCase.labels = labels.vec();
-  auto body = parseNestedBody(continuation);
-  if (failed(body)) {
-    return failure();
-  }
-  switchCase.body = std::move(*body);
-  switchStack.back()->cases.push_back(std::move(switchCase));
-  return success();
-}
-
-LogicalResult
-SyntaxBuilder::switchDefault(SMLoc /*location*/,
-                             function_ref<LogicalResult()> continuation) {
-  auto body = parseNestedBody(continuation);
-  if (failed(body)) {
-    return failure();
-  }
-  switchStack.back()->defaultStatements = std::move(*body);
-  return success();
 }
 
 } // namespace mlir::openqasm::frontend::detail

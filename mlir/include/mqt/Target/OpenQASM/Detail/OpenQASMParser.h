@@ -19,7 +19,6 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/SmallString.h"
-#include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/StringSwitch.h"
 #include "llvm/ADT/Twine.h"
@@ -33,6 +32,7 @@
 #include <limits>
 #include <optional>
 #include <utility>
+#include <vector>
 
 namespace mlir::openqasm::frontend::detail {
 
@@ -283,24 +283,13 @@ private:
   }
 
   /// Parse a `{ ... }` block or a single statement.
-  ///
-  /// The block is parsed in a new scope.
   [[nodiscard]] LogicalResult parseBlock() {
     if (blockDepth >= BLOCK_DEPTH_LIMIT) {
       return sink.error(current().loc,
                         Twine("block depth exceeds the limit of ") +
                             Twine(static_cast<unsigned>(BLOCK_DEPTH_LIMIT)));
     }
-    ++blockDepth;
-    const auto result = parseBlockInScope();
-    --blockDepth;
-    return result;
-  }
-
-  /// Parse a `{ ... }` block or a single statement.
-  ///
-  /// The block is parsed into the current scope.
-  [[nodiscard]] LogicalResult parseBlockInScope() {
+    const llvm::SaveAndRestore depthGuard(blockDepth, blockDepth + 1);
     if (current().kind == TokenKind::LBrace) {
       advance();
       while (!atEnd() && current().kind != TokenKind::RBrace) {
@@ -311,6 +300,11 @@ private:
       return expect(TokenKind::RBrace);
     }
     return parseStatement();
+  }
+
+  /// Parse a block and return its statements instead of adding them.
+  [[nodiscard]] FailureOr<std::vector<SyntaxStatementId>> parseNestedBlock() {
+    return sink.parseNestedBody([this] { return parseBlock(); });
   }
 
   //===--- Helpers ------------------------------------------------------===//
@@ -1081,15 +1075,16 @@ private:
     if (current().kind != TokenKind::Identifier) {
       return expectedIdentifier("expected gate name");
     }
-    const auto id = current().identifier;
+    SyntaxGateDefinition definition;
+    definition.opaque = opaque;
+    definition.identifier = current().identifier;
     advance();
 
     // Parse parameters
-    SmallVector<StringRef> parameters;
     if (current().kind == TokenKind::LParen) {
       advance();
       if (current().kind != TokenKind::RParen &&
-          failed(parseIdentifierList(parameters))) {
+          failed(parseIdentifierList(definition.parameters))) {
         return failure();
       }
       if (failed(expect(TokenKind::RParen))) {
@@ -1098,22 +1093,26 @@ private:
     }
 
     // Parse target qubits
-    SmallVector<StringRef> targets;
-    if (failed(parseIdentifierList(targets))) {
+    if (failed(parseIdentifierList(definition.qubits))) {
       return failure();
     }
     if (opaque) {
-      return sink.gateDefinition(
-          loc, id, parameters, targets,
-          [this] { return expect(TokenKind::Semicolon); },
-          /*opaque=*/true);
+      if (failed(expect(TokenKind::Semicolon))) {
+        return failure();
+      }
+    } else {
+      if (current().kind != TokenKind::LBrace) {
+        return sink.error(current().loc,
+                          "expected '{' to begin gate definition body");
+      }
+      auto body = parseNestedBlock();
+      if (failed(body)) {
+        return failure();
+      }
+      definition.body = std::move(*body);
     }
-    if (current().kind != TokenKind::LBrace) {
-      return sink.error(current().loc,
-                        "expected '{' to begin gate definition body");
-    }
-    return sink.gateDefinition(loc, id, parameters, targets,
-                               [this] { return parseBlock(); });
+    sink.addStatement(loc, std::move(definition));
+    return success();
   }
 
   [[nodiscard]] LogicalResult parseGateCallStatement() {
@@ -1418,7 +1417,7 @@ private:
   }
 
   [[nodiscard]] LogicalResult
-  parseIdentifierList(SmallVectorImpl<StringRef>& identifiers) {
+  parseIdentifierList(std::vector<StringRef>& identifiers) {
     if (current().kind != TokenKind::Identifier) {
       return expectedIdentifier("expected an identifier");
     }
@@ -1444,17 +1443,23 @@ private:
     if (failed(condition)) {
       return failure();
     }
-    return sink.ifStmt(
-        loc, *condition, [this] { return parseBlock(); },
-        [this] { return parseElse(); });
-  }
-
-  [[nodiscard]] LogicalResult parseElse() {
-    if (current().kind != TokenKind::Else) {
-      return success();
+    SyntaxIf conditional;
+    conditional.condition = *condition;
+    auto thenStatements = parseNestedBlock();
+    if (failed(thenStatements)) {
+      return failure();
     }
-    advance(); // else
-    return parseBlock();
+    conditional.thenStatements = std::move(*thenStatements);
+    if (current().kind == TokenKind::Else) {
+      advance(); // else
+      auto elseStatements = parseNestedBlock();
+      if (failed(elseStatements)) {
+        return failure();
+      }
+      conditional.elseStatements = std::move(*elseStatements);
+    }
+    sink.addStatement(loc, std::move(conditional));
+    return success();
   }
 
   [[nodiscard]] LogicalResult parseSwitch() {
@@ -1464,10 +1469,16 @@ private:
     if (failed(control)) {
       return failure();
     }
-    return sink.switchStmt(loc, *control, [this] { return parseSwitchBody(); });
+    SyntaxSwitch statement;
+    statement.control = *control;
+    if (failed(parseSwitchBody(statement))) {
+      return failure();
+    }
+    sink.addStatement(loc, std::move(statement));
+    return success();
   }
 
-  [[nodiscard]] LogicalResult parseSwitchBody() {
+  [[nodiscard]] LogicalResult parseSwitchBody(SyntaxSwitch& statement) {
     if (failed(expect(TokenKind::LBrace))) {
       return failure();
     }
@@ -1481,22 +1492,24 @@ private:
         }
         sawCase = true;
         advance(); // case
-        SmallVector<SyntaxExpressionId> labels;
+        SyntaxSwitchCase switchCase;
         while (true) {
           auto label = parseExpression();
           if (failed(label)) {
             return failure();
           }
-          labels.push_back(*label);
+          switchCase.labels.push_back(*label);
           if (current().kind != TokenKind::Comma) {
             break;
           }
           advance();
         }
-        if (failed(sink.switchCase(loc, labels,
-                                   [this] { return parseBlock(); }))) {
+        auto body = parseNestedBlock();
+        if (failed(body)) {
           return failure();
         }
+        switchCase.body = std::move(*body);
+        statement.cases.push_back(std::move(switchCase));
         continue;
       }
       if (current().kind == TokenKind::Default) {
@@ -1505,9 +1518,11 @@ private:
         }
         sawDefault = true;
         advance(); // default
-        if (failed(sink.switchDefault(loc, [this] { return parseBlock(); }))) {
+        auto body = parseNestedBlock();
+        if (failed(body)) {
           return failure();
         }
+        statement.defaultStatements = std::move(*body);
         continue;
       }
       return sink.error(current().loc,
@@ -1558,8 +1573,7 @@ private:
         return failure();
       }
       loop.iterable = *iterable;
-      return sink.forStmt(loc, std::move(loop),
-                          [this] { return parseBlock(); });
+      return parseForBody(loc, std::move(loop));
     }
     advance(); // [
     auto start = parseExpression();
@@ -1599,7 +1613,17 @@ private:
     loop.start = *start;
     loop.step = step;
     loop.stop = stop;
-    return sink.forStmt(loc, std::move(loop), [this] { return parseBlock(); });
+    return parseForBody(loc, std::move(loop));
+  }
+
+  [[nodiscard]] LogicalResult parseForBody(SMLoc loc, SyntaxFor loop) {
+    auto body = parseNestedBlock();
+    if (failed(body)) {
+      return failure();
+    }
+    loop.body = std::move(*body);
+    sink.addStatement(loc, std::move(loop));
+    return success();
   }
 
   [[nodiscard]] LogicalResult parseWhile() {
@@ -1609,7 +1633,13 @@ private:
     if (failed(condition)) {
       return failure();
     }
-    return sink.whileStmt(loc, *condition, [this] { return parseBlock(); });
+    auto body = parseNestedBlock();
+    if (failed(body)) {
+      return failure();
+    }
+    sink.addStatement(
+        loc, SyntaxWhile{.condition = *condition, .body = std::move(*body)});
+    return success();
   }
 
   //===--- Expressions --------------------------------------------------===//
