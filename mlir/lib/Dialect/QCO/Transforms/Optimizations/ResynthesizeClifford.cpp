@@ -684,7 +684,6 @@ protected:
     auto moduleOp = getOperation();
     auto entry = mqt::getEntryPoint(moduleOp);
     const CompilerTarget* topology = nullptr;
-    const CompilerTarget* connected = nullptr;
     bool preservePhase = true;
     const CompilerTarget* permutationTarget = nullptr;
     if (useTarget) {
@@ -715,26 +714,25 @@ protected:
       if (target.connectivityKind() == Connectivity::Explicit &&
           bases.size() == 1 &&
           (bases.front().gate == CX || bases.front().gate == CZ) &&
+          llvm::none_of(
+              device.getOperations(),
+              [](auto op) {
+                auto name = op.getCanonicalName() ? op.getCanonicalName()
+                                                  : op.getName();
+                return name.getValue().trim().equals_insensitive("move");
+              }) &&
+          llvm::none_of(
+              device.getSites(),
+              [](auto site) { return site.getT1() || site.getT2(); }) &&
           llvm::none_of(device.getOperations(), [](auto op) {
-            auto name =
-                op.getCanonicalName() ? op.getCanonicalName() : op.getName();
-            return name.getValue().trim().equals_insensitive("move");
+            return llvm::any_of(op.getSiteTuples(),
+                                [](auto t) { return t.getFidelity(); });
           })) {
-        connected = &target;
-        if (llvm::none_of(
-                device.getSites(),
-                [](auto site) { return site.getT1() || site.getT2(); }) &&
-            llvm::none_of(device.getOperations(), [](auto op) {
-              return llvm::any_of(op.getSiteTuples(),
-                                  [](auto t) { return t.getFidelity(); });
-            })) {
-          topology = &target;
-        }
+        topology = &target;
       }
     }
     OwningOpRef<ModuleOp> original;
     bool changed = false;
-    size_t eligible = 0;
     const bool prepared = entry && entry.getBody().hasOneBlock() &&
                           moduleOp->hasAttr(mqt::kSourceQubitCountAttr) &&
                           llvm::hasSingleElement(*moduleOp.getBody());
@@ -774,9 +772,6 @@ protected:
           continue;
         }
         const auto* graph = count == region.entanglers ? topology : nullptr;
-        if (compare && connected && !graph && region.canUseTopology()) {
-          eligible += region.entanglers;
-        }
         // The path uses more logical gates. Only consider it when the
         // original will be compared with the routed result.
         if ((compare && permutationTarget &&
@@ -848,30 +843,6 @@ protected:
       full->getBodyRegion().takeBody(moduleOp.getBodyRegion());
       moduleOp->setAttrs((*original)->getAttrDictionary());
       moduleOp.getBodyRegion().takeBody(original->getBodyRegion());
-    }
-    if (eligible != 0 && 2 * eligible >= countInteractions(moduleOp)) {
-      // Synthesize on program wires. Only direct placement needs one block
-      // to cover all interactions. Keep one alternative for the whole entry.
-      OwningOpRef<ModuleOp> copy;
-      CliffordBlock region;
-      for (auto& op :
-           llvm::make_early_inc_range(mqt::getEntryPoint(moduleOp).front())) {
-        if (region.collect(op)) {
-          continue;
-        }
-        if (region.canUseTopology() && region.plan(connected, preservePhase) &&
-            !region.sites.empty()) {
-          if (!copy) {
-            copy = forkCircuit(moduleOp);
-          }
-          region.replace();
-        }
-        region = CliffordBlock();
-      }
-      if (copy) {
-        alternatives->connected = std::move(copy);
-        return;
-      }
     }
     if (!changed) {
       markAllAnalysesPreserved();

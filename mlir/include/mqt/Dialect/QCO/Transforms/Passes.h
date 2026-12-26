@@ -76,7 +76,7 @@ void sharePauliRotations(ModuleOp moduleOp);
 /// Logical alternatives and rotation plans awaiting target lowering.
 struct RoutingCandidates {
   SmallVector<OwningOpRef<ModuleOp>> logical, diagonal;
-  OwningOpRef<ModuleOp> pauli, connected, controls;
+  OwningOpRef<ModuleOp> pauli, controls;
   bool direct = false;
 };
 

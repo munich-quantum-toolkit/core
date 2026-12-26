@@ -681,14 +681,6 @@ sites after logical synthesis. The low-level pipeline skips resynthesis if the
 caller supplies a device with sites unavailable for placement. The default
 compiler first narrows the target to placeable sites.
 
-Even when direct placement is unavailable, the compiler can use the coupling
-graph to synthesize dense Clifford blocks on program wires. This applies to
-graphs with calibration data and to circuits with several blocks separated by
-barriers. The same limits on constant rotations apply. The compiler builds at
-most one such alternative for the entire circuit and lets the mapper assign
-sites. The comparison uses native gate counts and depths. It does not estimate
-fidelity from calibration data.
-
 Direct synthesis estimates routing cost from the number of distinct interacting
 pairs and available edges. It limits two-qubit depth to twice the input depth
 and stops when the estimated gate budget runs out. This avoids compiling a
@@ -714,10 +706,9 @@ When it finds a shorter network, the compiler compares that network with the
 original. The compiler also tries canceling commuting controlled gates before
 routing. This can save SWAPs for interactions that would disappear after native
 synthesis. Logical Clifford rewrites can expose or hide shared parities, so each
-logical network gets this opportunity. The connected candidate goes directly to
-mapping. If a separate Clifford rewrite exists and the source exceeds the
-64-qubit parity window, only the fully rewritten circuit undergoes phase
-synthesis and the separate cancellation trial is skipped.
+logical network gets this opportunity. If a separate Clifford rewrite exists and
+the source exceeds the 64-qubit parity window, only the fully rewritten circuit
+undergoes phase synthesis and the separate cancellation trial is skipped.
 
 Before native synthesis, the compiler can discard a route if another route saves
 more than the estimated cost of two SWAPs and has lower two-qubit depth. The
@@ -729,13 +720,11 @@ After native synthesis and cleanup, the compiler compares all surviving circuits
 by two-qubit count, then two-qubit depth, total wire depth and total gate count.
 It keeps the earlier circuit on an exact tie. The winning circuit keeps its
 layout. Saving two-qubit gates can increase either depth, including when a
-diagonal rotation, connected Clifford circuit, compact placement or different
-grouping of controls wins.
+diagonal rotation or different grouping of controls wins.
 
 Exploring a rewrite requires mapping the entire circuit. The compiler tries a
-separate diagonal or connected Clifford route only when the eligible blocks
-together cover at least half the two-qubit interactions. It counts all eligible
-Clifford blocks before planning, since synthesis may find a saving in just one.
+separate diagonal route only when the eligible blocks together cover at least
+half the two-qubit interactions.
 
 Depth counts layers along qubit wires. Each gate adds one layer after the latest
 layer on its inputs. For two-qubit depth only two-qubit gates add a layer.

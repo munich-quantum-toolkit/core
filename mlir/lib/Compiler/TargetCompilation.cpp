@@ -1313,9 +1313,6 @@ LogicalResult CompileForTargetPass::lowerCandidates(Search& search,
       routes.emplace_back(Plan::Pauli, std::move(circuits.pauli));
     }
     enqueue(Plan::Diagonal, circuits.diagonal);
-    if (circuits.connected) {
-      routes.emplace_back(Plan::Logical, std::move(circuits.connected));
-    }
   }
   auto* context = moduleOp.getContext();
   const auto lower = [&](auto populate) {

@@ -1854,8 +1854,6 @@ TEST_F(CompilerPipelineTest, MapDenseCliffordOnCalibratedGraph) {
   check(4, {{0, 1}, {1, 2}, {2, 3}}, 11, 33);
   // Neither block alone covers the full circuit.
   check(4, {{0, 1}, {1, 2}, {2, 3}}, 22, 65, /*split=*/true);
-  // On a grid the rewrite saves a CZ at equal two-qubit depth, but its
-  // extra single-qubit gates increase the full depth from 61 to 64.
   check(6, {{0, 1}, {1, 2}, {3, 4}, {4, 5}, {0, 3}, {1, 4}, {2, 5}}, 29, 64);
 }
 
