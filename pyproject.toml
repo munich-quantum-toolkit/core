@@ -191,7 +191,7 @@ build = [
   "scikit-build-core>=1.2",
 ]
 cpp-lint = [
-  "cpp-linter==2",
+  "cpp-linter==2.0.1",
   "nanobind~=3.1.0",
 ]
 pennylane2 = [

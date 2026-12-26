@@ -53,7 +53,7 @@ def cpp_lint(session: nox.Session) -> None:
         session.install("cmake")
     if shutil.which("ninja") is None:
         session.install("ninja")
-    # Keep this group aligned with cpp-linter-action v3.0.0 and its inputs.
+    # Keep this group aligned with cpp-linter-action v3.0.2 and its inputs.
     session.install("--group", "cpp-lint")
 
     clang_tidy = shutil.which("clang-tidy-23") or shutil.which("clang-tidy")
