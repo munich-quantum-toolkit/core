@@ -617,6 +617,16 @@ private:
         expression.constant);
   }
 
+  template <class Op> Value emitMath(frontend::ExpressionId operandId) {
+    auto operand = emitExpression(operandId);
+    if (!operand) {
+      return {};
+    }
+    assert(isa<FloatType>(operand.getType()) &&
+           "semantic analysis must normalize math operands");
+    return Op::create(builder, operand);
+  }
+
   Value emitExpression(frontend::ExpressionId id) {
     if (assignmentLhs_ && assignmentLhs_->first == id) {
       return assignmentLhs_->second;
@@ -693,49 +703,27 @@ private:
       return arith::SubIOp::create(builder, zero, operand);
     }
     case frontend::ExpressionKind::ArcCos:
+      return emitMath<math::AcosOp>(expression.lhs);
     case frontend::ExpressionKind::ArcSin:
+      return emitMath<math::AsinOp>(expression.lhs);
     case frontend::ExpressionKind::ArcTan:
+      return emitMath<math::AtanOp>(expression.lhs);
     case frontend::ExpressionKind::Ceiling:
+      return emitMath<math::CeilOp>(expression.lhs);
     case frontend::ExpressionKind::Sin:
+      return emitMath<math::SinOp>(expression.lhs);
     case frontend::ExpressionKind::Cos:
+      return emitMath<math::CosOp>(expression.lhs);
     case frontend::ExpressionKind::Floor:
+      return emitMath<math::FloorOp>(expression.lhs);
     case frontend::ExpressionKind::Tan:
+      return emitMath<math::TanOp>(expression.lhs);
     case frontend::ExpressionKind::Exp:
+      return emitMath<math::ExpOp>(expression.lhs);
     case frontend::ExpressionKind::Log:
-    case frontend::ExpressionKind::Sqrt: {
-      Value operand = emitExpression(expression.lhs);
-      if (!operand) {
-        return {};
-      }
-      assert(isa<FloatType>(operand.getType()) &&
-             "semantic analysis must normalize math operands");
-      switch (expression.kind) {
-      case frontend::ExpressionKind::ArcCos:
-        return math::AcosOp::create(builder, operand);
-      case frontend::ExpressionKind::ArcSin:
-        return math::AsinOp::create(builder, operand);
-      case frontend::ExpressionKind::ArcTan:
-        return math::AtanOp::create(builder, operand);
-      case frontend::ExpressionKind::Ceiling:
-        return math::CeilOp::create(builder, operand);
-      case frontend::ExpressionKind::Sin:
-        return math::SinOp::create(builder, operand);
-      case frontend::ExpressionKind::Cos:
-        return math::CosOp::create(builder, operand);
-      case frontend::ExpressionKind::Floor:
-        return math::FloorOp::create(builder, operand);
-      case frontend::ExpressionKind::Tan:
-        return math::TanOp::create(builder, operand);
-      case frontend::ExpressionKind::Exp:
-        return math::ExpOp::create(builder, operand);
-      case frontend::ExpressionKind::Log:
-        return math::LogOp::create(builder, operand);
-      case frontend::ExpressionKind::Sqrt:
-        return math::SqrtOp::create(builder, operand);
-      default:
-        llvm_unreachable("unknown scalar math function");
-      }
-    }
+      return emitMath<math::LogOp>(expression.lhs);
+    case frontend::ExpressionKind::Sqrt:
+      return emitMath<math::SqrtOp>(expression.lhs);
     case frontend::ExpressionKind::PopCount: {
       const auto& bitVector =
           program.bitVectorExpressions.at(expression.bitVector);
@@ -920,16 +908,6 @@ private:
     return resolved;
   }
 
-  [[nodiscard]] Value
-  emitQubitOperation(const frontend::QubitReference& reference,
-                     llvm::function_ref<Value(Value)> emitResolvedOperation) {
-    const auto indices = emitQubitIndices({reference});
-    if (indices.empty()) {
-      return {};
-    }
-    return emitResolvedOperation(resolveQubit(reference, indices.front()));
-  }
-
   static Value emitOpenQASM3Phase(OpBuilder& opBuilder, const Location loc,
                                   ValueRange uParameters) {
     assert(uParameters.size() == 3);
@@ -991,13 +969,6 @@ private:
                                    function.getArgumentTypes()[index], value);
       }
       operands.push_back(value);
-    }
-    if (function.getArgumentTypes() != ValueRange(operands).getTypes()) {
-      emitError(getLocation(call.location))
-          << "OpenQASM QC emission error: subroutine call does not match its "
-             "verified declaration";
-      emissionFailed = true;
-      return {};
     }
     return func::CallOp::create(builder, getLocation(call.location), function,
                                 operands);
@@ -2165,14 +2136,8 @@ private:
     }
     for (const auto [target, qubit] :
          llvm::zip_equal(measurement.targets, measurement.qubits)) {
-      const auto emitMeasurement = [&](Value resolved) {
-        return builder.measure(resolved);
-      };
-      auto measured = emitQubitOperation(qubit, emitMeasurement);
-      if (!measured) {
-        return;
-      }
-      assignBit(target, measured);
+      const auto indices = emitQubitIndices({qubit});
+      assignBit(target, builder.measure(resolveQubit(qubit, indices.front())));
     }
   }
 
