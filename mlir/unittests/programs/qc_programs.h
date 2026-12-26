@@ -531,10 +531,6 @@ Value nestedPow(QCProgramBuilder& b);
 /// Creates a circuit with pow(6.0) as the merged reference for nestedPow.
 Value powSingleExponent(QCProgramBuilder& b);
 
-/// Creates pow(0.5){pow(2){X}}, which is identity under principal-branch
-/// matrix-power semantics and must not be flattened to pow(1){X}.
-Value nestedPowBranchCut(QCProgramBuilder& b);
-
 /// Creates a circuit with pow(2.0) wrapping a two-qubit RXX gate.
 Value powRxx(QCProgramBuilder& b);
 
@@ -547,12 +543,6 @@ Value negPowRx(QCProgramBuilder& b);
 /// Creates a circuit with pow(2.0) wrapping RX(-0.123) (reference for
 /// negPowRx and invPowRx — inv folds into angle negation).
 Value powRxNeg(QCProgramBuilder& b);
-
-/// Creates a circuit with pow(-0.5) wrapping H (negative non-integer exponent).
-///
-/// Expected to remain unchanged: fractional exponent on a unitary with
-/// eigenvalue -1 cannot safely apply NegPowToInvPow.
-Value negPowH(QCProgramBuilder& b);
 
 /// Creates a circuit with inv wrapping pow(0.5) wrapping H.
 ///
