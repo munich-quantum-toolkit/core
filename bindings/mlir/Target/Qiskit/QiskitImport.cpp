@@ -891,7 +891,6 @@ struct ImportedVariables {
       elseBody();
       return;
     }
-    const auto saved = variables;
     const auto keys = slots();
     const auto initial = values(keys);
     Environment thenValues, elseValues;
@@ -899,7 +898,7 @@ struct ImportedVariables {
     const auto emitBranch =
         [&](mlir::Block* block, llvm::function_ref<void()> body,
             Environment& output, bool& fallsThrough, mlir::Block* join) {
-          variables = saved;
+          output = variables;
           reachable = true;
           builder.setInsertionPointToEnd(block);
           if (!block->empty() &&
@@ -907,7 +906,6 @@ struct ImportedVariables {
             block->back().erase();
           }
           body();
-          output = variables;
           fallsThrough = reachable;
           if (reachable) {
             if (join) {
@@ -916,6 +914,7 @@ struct ImportedVariables {
               mlir::scf::YieldOp::create(builder, values(keys));
             }
           }
+          variables.swap(output);
         };
     llvm::SmallVector<mlir::Value> results;
     if (loop != nullptr) {
@@ -933,7 +932,6 @@ struct ImportedVariables {
       builder.setInsertionPointToEnd(join);
       llvm::append_range(results, join->getArguments());
       if (!thenReachable && !elseReachable) {
-        variables = saved;
         loop->branch(false, values(loopSlots));
       }
     } else {
@@ -946,7 +944,6 @@ struct ImportedVariables {
       builder.setInsertionPointAfter(ifOp);
       llvm::append_range(results, ifOp.getResults());
     }
-    variables = saved;
     assign(keys, results);
     for (auto& [key, entry] : variables) {
       entry.initialized =
