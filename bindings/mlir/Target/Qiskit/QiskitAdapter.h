@@ -2180,17 +2180,6 @@ public:
   }
 
   void setGlobalPhase(const Parameter& phase) override {
-    if (const auto* number = phase.getNumber()) {
-      if (!std::isfinite(number->value)) {
-        throw std::runtime_error(
-            "cannot construct a non-finite Qiskit parameter");
-      }
-      auto* native = qk_param_from_double(number->value);
-      const auto guard = llvm::scope_exit([native] { qk_param_free(native); });
-      checkExitCode(qk_circuit_set_global_phase(circuit_, native),
-                    "setting global phase");
-      return;
-    }
     pythonCircuit_.attr("global_phase") = pythonParameter(phase);
   }
 
@@ -2717,71 +2706,41 @@ private:
     }
     if (const auto* unary = parameter.getUnary()) {
       auto operand = pythonParameter(unary->operand);
-      if (nb::isinstance<nb::float_>(operand)) {
-        auto numeric = nb::cast<double>(operand);
-        switch (unary->operation) {
-        case UnaryParameterKind::Negate:
-          numeric = -numeric;
-          break;
-        case UnaryParameterKind::Sin:
-          numeric = std::sin(numeric);
-          break;
-        case UnaryParameterKind::Cos:
-          numeric = std::cos(numeric);
-          break;
-        case UnaryParameterKind::Tan:
-          numeric = std::tan(numeric);
-          break;
-        case UnaryParameterKind::ArcSin:
-          numeric = std::asin(numeric);
-          break;
-        case UnaryParameterKind::ArcCos:
-          numeric = std::acos(numeric);
-          break;
-        case UnaryParameterKind::ArcTan:
-          numeric = std::atan(numeric);
-          break;
-        case UnaryParameterKind::Exp:
-          numeric = std::exp(numeric);
-          break;
-        case UnaryParameterKind::Log:
-          numeric = std::log(numeric);
-          break;
-        case UnaryParameterKind::Abs:
-          numeric = std::abs(numeric);
-          break;
-        case UnaryParameterKind::Conjugate:
-          break;
+      const auto apply = [&](double (*function)(double),
+                             const char* method) -> nb::object {
+        if (!nb::isinstance<nb::float_>(operand)) {
+          return operand.attr(method)();
         }
-        if (!std::isfinite(numeric)) {
+        const auto result = function(nb::cast<double>(operand));
+        if (!std::isfinite(result)) {
           throw std::runtime_error(
               "cannot construct a non-finite Qiskit parameter");
         }
-        return nb::float_(numeric);
-      }
+        return nb::float_(result);
+      };
       switch (unary->operation) {
       case UnaryParameterKind::Negate:
-        return -operand;
+        return apply([](double value) { return -value; }, "__neg__");
       case UnaryParameterKind::Sin:
-        return operand.attr("sin")();
+        return apply(std::sin, "sin");
       case UnaryParameterKind::Cos:
-        return operand.attr("cos")();
+        return apply(std::cos, "cos");
       case UnaryParameterKind::Tan:
-        return operand.attr("tan")();
+        return apply(std::tan, "tan");
       case UnaryParameterKind::ArcSin:
-        return operand.attr("arcsin")();
+        return apply(std::asin, "arcsin");
       case UnaryParameterKind::ArcCos:
-        return operand.attr("arccos")();
+        return apply(std::acos, "arccos");
       case UnaryParameterKind::ArcTan:
-        return operand.attr("arctan")();
+        return apply(std::atan, "arctan");
       case UnaryParameterKind::Exp:
-        return operand.attr("exp")();
+        return apply(std::exp, "exp");
       case UnaryParameterKind::Log:
-        return operand.attr("log")();
+        return apply(std::log, "log");
       case UnaryParameterKind::Abs:
-        return operand.attr("abs")();
+        return apply(std::abs, "abs");
       case UnaryParameterKind::Conjugate:
-        return operand.attr("conjugate")();
+        return apply([](double value) { return value; }, "conjugate");
       }
     }
     if (const auto* binary = parameter.getBinary()) {
