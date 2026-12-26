@@ -729,7 +729,7 @@ TEST_F(QCToQCORegressionTest, ThreadsConstantRegisterSlotsThroughAliases) {
   builder.x(separate);
   auto classicalRegister = builder.allocClassicalBitRegister(4);
   std::ignore = builder.measure(right, classicalRegister, 0);
-  builder.scfIf(classicalRegister, 0, [&] {
+  builder.scfIf(builder.loadClassicalBit(classicalRegister, 0), [&] {
     auto two = builder.indexConstant(2);
     auto unused = builder.loadQubit(reg, two);
     memref::StoreOp::create(builder, unused, reg, ValueRange{two});

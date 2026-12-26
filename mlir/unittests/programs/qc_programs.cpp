@@ -1569,7 +1569,7 @@ SmallVector<Value> simpleIf(QCProgramBuilder& b) {
   auto c1 = b.allocClassicalBitRegister(1);
   b.h(q[0]);
   b.measure(q[0], c0, 0);
-  b.scfIf(c0, 0, [&] { b.x(q[0]); });
+  b.scfIf(b.loadClassicalBit(c0, 0), [&] { b.x(q[0]); });
   b.measure(q[0], c1, 0);
   return {c0, c1};
 }
@@ -1580,7 +1580,7 @@ SmallVector<Value> ifElse(QCProgramBuilder& b) {
   auto c1 = b.allocClassicalBitRegister(1);
   b.h(q[0]);
   b.measure(q[0], c0, 0);
-  b.scfIf(c0, 0, [&] { b.x(q[0]); }, [&] { b.z(q[0]); });
+  b.scfIf(b.loadClassicalBit(c0, 0), [&] { b.x(q[0]); }, [&] { b.z(q[0]); });
   b.measure(q[0], c1, 0);
   return {c0, c1};
 }
@@ -1591,7 +1591,7 @@ SmallVector<Value> ifTwoQubits(QCProgramBuilder& b) {
   auto c1 = b.allocClassicalBitRegister(2);
   b.h(q[0]);
   b.measure(q[0], c0, 0);
-  b.scfIf(c0, 0, [&] {
+  b.scfIf(b.loadClassicalBit(c0, 0), [&] {
     b.x(q[0]);
     b.x(q[1]);
   });
@@ -1606,7 +1606,7 @@ SmallVector<Value> ifWithMeasurement(QCProgramBuilder& b) {
   auto c1 = b.allocClassicalBitRegister(1);
   b.h(q[0]);
   b.measure(q[0], c0, 0);
-  b.scfIf(c0, 0, [&] { b.measure(q[0], c1, 0); });
+  b.scfIf(b.loadClassicalBit(c0, 0), [&] { b.measure(q[0], c1, 0); });
   return {c0, c1};
 }
 
@@ -1616,7 +1616,7 @@ SmallVector<Value> ifWithCreg(QCProgramBuilder& b) {
   auto c1 = b.allocClassicalBitRegister(1);
   b.h(q[0]);
   b.measure(q[0], c0, 0);
-  b.scfIf(c0, 0, [&] { b.x(q[0]); });
+  b.scfIf(b.loadClassicalBit(c0, 0), [&] { b.x(q[0]); });
   b.measure(q[0], c1, 0);
   return {c0, c1};
 }
