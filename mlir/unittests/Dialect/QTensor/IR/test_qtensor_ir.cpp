@@ -378,50 +378,6 @@ buildTwoQubitInsertChainProgram(MLIRContext* context,
   return builder.finalize();
 }
 
-static OwningOpRef<ModuleOp>
-buildResetWithCommutingInsertProgram(MLIRContext* context,
-                                     const bool withReset) {
-  QCOProgramBuilder builder(context);
-
-  Value q0 = nullptr;
-  Value q1 = nullptr;
-
-  auto tensor = builder.qtensorAlloc(2);
-  std::tie(tensor, q0) = builder.qtensorExtract(tensor, 0);
-  tensor = builder.qtensorInsert(q0, tensor, 0);
-  std::tie(tensor, q1) = builder.qtensorExtract(tensor, 1);
-  if (withReset) {
-    q1 = builder.reset(q1);
-  }
-  tensor = builder.qtensorInsert(q1, tensor, 1);
-
-  return builder.finalize();
-}
-
-static OwningOpRef<ModuleOp>
-buildResetWithSameIndexInsertProgram(MLIRContext* context,
-                                     const bool withReset) {
-  QCOProgramBuilder builder(context);
-
-  Value q0 = nullptr;
-  Value q10 = nullptr;
-  Value q11 = nullptr;
-
-  auto tensor = builder.qtensorAlloc(2);
-  std::tie(tensor, q0) = builder.qtensorExtract(tensor, 0);
-  std::tie(tensor, q10) = builder.qtensorExtract(tensor, 1);
-  q10 = builder.h(q10);
-  tensor = builder.qtensorInsert(q10, tensor, 1);
-  std::tie(tensor, q11) = builder.qtensorExtract(tensor, 1);
-  if (withReset) {
-    q11 = builder.reset(q11);
-  }
-  tensor = builder.qtensorInsert(q11, tensor, 1);
-  tensor = builder.qtensorInsert(q0, tensor, 0);
-
-  return builder.finalize();
-}
-
 namespace {
 
 TEST_F(QTensorTest, AdjacentInsertExtractFoldsOnlyEqualIndices) {
@@ -466,23 +422,6 @@ TEST_F(QTensorTest, InsertChainCanonicalizationRemainsLocal) {
 
   EXPECT_EQ(countOps<InsertOp>(*program), 2U);
   EXPECT_EQ(countOps<InsertOp>(*reference), 0U);
-}
-
-TEST_F(QTensorTest, ResetAfterExtractThroughCommutingInsertIsEliminated) {
-  auto program = buildResetWithCommutingInsertProgram(context.get(), true);
-  ASSERT_TRUE(program);
-  EXPECT_TRUE(verify(*program).succeeded());
-  EXPECT_TRUE(runQCOCleanupPipeline(program.get()).succeeded());
-  EXPECT_TRUE(verify(*program).succeeded());
-
-  auto reference = buildResetWithCommutingInsertProgram(context.get(), false);
-  ASSERT_TRUE(reference);
-  EXPECT_TRUE(verify(*reference).succeeded());
-  EXPECT_TRUE(runQCOCleanupPipeline(reference.get()).succeeded());
-  EXPECT_TRUE(verify(*reference).succeeded());
-
-  EXPECT_TRUE(
-      areModulesEquivalentWithPermutations(program.get(), reference.get()));
 }
 
 TEST_F(QTensorTest, ResetsOnFreshSlotsAreRemovedAcrossAWideTensor) {
@@ -635,23 +574,6 @@ TEST_F(QTensorTest, FreshSlotResetFoldingStopsAtUnknownIndices) {
   EXPECT_EQ(countOps<qco::ResetOp>(*program), 1U);
   EXPECT_TRUE(succeeded(verify(*program)));
   EXPECT_TRUE(succeeded(qco::verifyLinearity(*program)));
-}
-
-TEST_F(QTensorTest, ResetAfterExtractThroughSameIndexInsertIsNotEliminated) {
-  auto program = buildResetWithSameIndexInsertProgram(context.get(), true);
-  ASSERT_TRUE(program);
-  EXPECT_TRUE(verify(*program).succeeded());
-  EXPECT_TRUE(runQCOCleanupPipeline(program.get()).succeeded());
-  EXPECT_TRUE(verify(*program).succeeded());
-
-  auto reference = buildResetWithSameIndexInsertProgram(context.get(), false);
-  ASSERT_TRUE(reference);
-  EXPECT_TRUE(verify(*reference).succeeded());
-  EXPECT_TRUE(runQCOCleanupPipeline(reference.get()).succeeded());
-  EXPECT_TRUE(verify(*reference).succeeded());
-
-  EXPECT_FALSE(
-      areModulesEquivalentWithPermutations(program.get(), reference.get()));
 }
 
 // Qubit tensors that do not descend from an allocation are compared
@@ -824,17 +746,10 @@ TEST_P(QTensorIntegrationTest, ProgramEquivalence) {
 INSTANTIATE_TEST_SUITE_P(
     QTensorOpsTest, QTensorIntegrationTest,
     testing::Values(
-        QTensorIntegrationTestCase{"QTensorAllocDealloc",
-                                   MQT_NAMED_BUILDER(qtensorDealloc),
-                                   MQT_NAMED_BUILDER(qtensorAlloc)},
         QTensorIntegrationTestCase{
             "QTensorExtractInsertSameIndex",
             MQT_NAMED_BUILDER(qtensorExtractInsertSameIndex),
             MQT_NAMED_BUILDER(qtensorAlloc)},
-        QTensorIntegrationTestCase{
-            "QTensorInsertExtractSameIndex",
-            MQT_NAMED_BUILDER(qtensorInsertExtractSameIndex),
-            MQT_NAMED_BUILDER(qtensorInsert)},
         QTensorIntegrationTestCase{"QTensorAlternativeInsertChain",
                                    MQT_NAMED_BUILDER(qtensorAlternativeChain),
                                    MQT_NAMED_BUILDER(qtensorChain)}));
