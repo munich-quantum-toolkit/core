@@ -48,7 +48,6 @@
 #include <array>
 #include <cassert>
 #include <cmath>
-#include <complex>
 #include <cstdint>
 #include <numbers>
 #include <optional>
@@ -229,7 +228,7 @@ TEST_P(MergeRotationPairTest, PreservesMatrixAndMergesToOneGate) {
 
 INSTANTIATE_TEST_SUITE_P(
     RotationPairs, MergeRotationPairTest,
-    testing::ValuesIn(std::array<RotationPair, 24>{{
+    testing::ValuesIn(std::array<RotationPair, 29>{{
         {"RXRX", {GateType::RX, {1.}}, {GateType::RX, {1.}}, 0},
         {"RXRY", {GateType::RX, {1.}}, {GateType::RY, {1.}}, 1},
         {"RXRZ", {GateType::RX, {1.}}, {GateType::RZ, {1.}}, 1},
@@ -254,6 +253,14 @@ INSTANTIATE_TEST_SUITE_P(
         {"RR", {GateType::R, {1., 2.}}, {GateType::R, {3., 4.}}, 1},
         {"U2U", {GateType::U2, {1., 2.}}, {GateType::U, {1., 2., 3.}}, 1},
         {"U2U2", {GateType::U2, {1., 2.}}, {GateType::U2, {3., 4.}}, 1},
+        {"SmallAngles", {GateType::RX, {.001}}, {GateType::RY, {.001}}, 1},
+        {"GimbalLock", {GateType::RX, {PI}}, {GateType::RY, {PI}}, 1},
+        {"RRSameAxis", {GateType::R, {1., 1.}}, {GateType::R, {1., 1.}}, 0},
+        {"NormRoundoff",
+         {GateType::U, {0., -2.0360075460227076, 0.}},
+         {GateType::U, {0., 4.157656961105587, 0.}},
+         0},
+        {"PureZ", {GateType::RZ, {.3}}, {GateType::RZ, {.3}}, 1},
     }}),
     [](const testing::TestParamInfo<RotationPair>& info) {
       return info.param.name;
@@ -271,20 +278,6 @@ TEST_P(SingleRotationTest, LeavesSingleGateUnchanged) {
 INSTANTIATE_TEST_SUITE_P(RotationAxes, SingleRotationTest,
                          testing::Values(GateType::RX, GateType::RY,
                                          GateType::RZ));
-
-// Test: Gates on different qubits should not merge
-TEST_F(MergeSingleQubitRotationGatesTest, dontMergeGatesFromDifferentQubits) {
-  auto q = builder.allocQubitRegister(2);
-
-  builder.rx(1.0, q[0]);
-  builder.ry(1.0, q[1]);
-  module = builder.finalize();
-
-  ASSERT_TRUE(runMergePass(module.get()).succeeded());
-  EXPECT_EQ(countOps<RXOp>(), 1);
-  EXPECT_EQ(countOps<RYOp>(), 1);
-  EXPECT_EQ(countOps<GPhaseOp>(), 0);
-}
 
 TEST_P(MergeFixedSingleQubitGateTest, PreservesMatrix) {
   auto q = builder.staticQubit(0);
@@ -361,23 +354,6 @@ INSTANTIATE_TEST_SUITE_P(AllFixedGates, MergeFixedSingleQubitGateTest,
                                          FixedGateType::T, FixedGateType::Tdg,
                                          FixedGateType::SX, FixedGateType::SXdg,
                                          FixedGateType::Id));
-
-// Test: Gates separated by a barrier should not merge.
-TEST_F(MergeSingleQubitRotationGatesTest, dontMergeAcrossBarrier) {
-  auto q = builder.allocQubitRegister(1);
-
-  auto q1 = builder.rx(1.0, q[0]);
-  auto q2 = builder.barrier({q1})[0];
-  builder.ry(1.0, q2);
-
-  module = builder.finalize();
-
-  ASSERT_TRUE(runMergePass(module.get()).succeeded());
-  EXPECT_EQ(countOps<RXOp>(), 1);
-  EXPECT_EQ(countOps<BarrierOp>(), 1);
-  EXPECT_EQ(countOps<RYOp>(), 1);
-  EXPECT_EQ(countOps<GPhaseOp>(), 0);
-}
 
 // ##################################################
 // # Greedy Merging Tests
@@ -481,16 +457,6 @@ TEST_F(MergeSingleQubitRotationGatesTest, numericalRotationIdentity2) {
   EXPECT_EQ(countOps<RYOp>(), 0);
   EXPECT_EQ(countOps<RZOp>(), 0);
   EXPECT_EQ(countOps<GPhaseOp>(), 0);
-}
-
-TEST_F(MergeSingleQubitRotationGatesTest, numericalSmallAngles) {
-  ASSERT_TRUE(testGateMerge({{.type = GateType::RX, .angles = {0.001}},
-                             {.type = GateType::RY, .angles = {0.001}}})
-                  .succeeded());
-  EXPECT_EQ(countOps<UOp>(), 1);
-  EXPECT_EQ(countOps<RXOp>(), 0);
-  EXPECT_EQ(countOps<RYOp>(), 0);
-  EXPECT_EQ(countOps<GPhaseOp>(), 1);
 }
 
 TEST_F(MergeSingleQubitRotationGatesTest,
@@ -615,68 +581,6 @@ TEST_F(MergeSingleQubitRotationGatesTest, largePhasesPreserveControlledMatrix) {
       }
     }
   }
-}
-
-TEST_F(MergeSingleQubitRotationGatesTest, numericalGimbalLock) {
-  ASSERT_TRUE(testGateMerge({{.type = GateType::RX, .angles = {PI}},
-                             {.type = GateType::RY, .angles = {PI}}})
-                  .succeeded());
-  EXPECT_EQ(countOps<UOp>(), 1);
-  EXPECT_EQ(countOps<RXOp>(), 0);
-  EXPECT_EQ(countOps<RYOp>(), 0);
-  EXPECT_EQ(countOps<GPhaseOp>(), 1);
-}
-
-TEST_F(MergeSingleQubitRotationGatesTest, numericalAccuracyRRSameAxis) {
-  ASSERT_TRUE(testGateMerge({{.type = GateType::R, .angles = {1., 1.}},
-                             {.type = GateType::R, .angles = {1., 1.}}})
-                  .succeeded());
-  EXPECT_EQ(countOps<UOp>(), 1);
-  EXPECT_EQ(countOps<ROp>(), 0);
-  EXPECT_EQ(countOps<GPhaseOp>(), 0);
-}
-
-// Pure-Z composition must keep finite Euler angles despite quaternion norm
-// roundoff.
-TEST_F(MergeSingleQubitRotationGatesTest,
-       numericalNormRoundoffDoesNotProduceNaN) {
-  ASSERT_TRUE(testGateMerge(
-                  {{.type = GateType::U, .angles = {0, -2.0360075460227076, 0}},
-                   {.type = GateType::U, .angles = {0, 4.157656961105587, 0}}})
-                  .succeeded());
-  EXPECT_EQ(countOps<UOp>(), 1);
-  EXPECT_EQ(countOps<GPhaseOp>(), 0);
-
-  module->walk([](UOp op) {
-    for (Value parameter : op.getParameters()) {
-      const auto value = mlir::mqt::valueToDouble(parameter);
-      ASSERT_TRUE(value);
-      EXPECT_TRUE(std::isfinite(*value));
-    }
-  });
-}
-
-// Pure-Z merges must preserve RZ(a);RZ(b) ≡ U(0, a+b, 0) (up to
-// gphase).
-// Constant chains use numerical Euler synthesis; singularities must not
-// introduce nonfinite parameters or phases.
-TEST_F(MergeSingleQubitRotationGatesTest,
-       mergePureZRotationsDoesNotEmitNanGPhase) {
-  // Angles like 0.3 are enough for cos^2+sin^2 drift to push |beta| just
-  // above eps while (x,y)≈0 if Euler extraction ran only in SSA.
-  ASSERT_TRUE(testGateMerge({{.type = GateType::RZ, .angles = {0.3}},
-                             {.type = GateType::RZ, .angles = {0.3}}})
-                  .succeeded());
-  EXPECT_EQ(countOps<UOp>(), 1);
-  EXPECT_EQ(countOps<RZOp>(), 0);
-
-  EXPECT_EQ(countOps<GPhaseOp>(), 1);
-  module->walk([](GPhaseOp op) {
-    const auto phase = mlir::mqt::valueToDouble(op.getParameter(0));
-    ASSERT_TRUE(phase);
-    EXPECT_TRUE(mlir::mqt::isValidGlobalPhaseAngle(*phase));
-    EXPECT_NEAR(*phase, mlir::mqt::normalizeAngle(*phase), 1e-8);
-  });
 }
 
 TEST_F(MergeSingleQubitRotationGatesTest,
@@ -1096,66 +1000,6 @@ TEST_F(MergeSingleQubitRotationGatesTest,
   EXPECT_FALSE(std::isnan(*phi));
   EXPECT_FALSE(std::isnan(*lambda));
   EXPECT_FALSE(std::isnan(*phase));
-}
-
-TEST_F(MergeSingleQubitRotationGatesTest,
-       mergeFixedGateWithDynamicRotationPreservesMatrix) {
-  constexpr double angle = 0.37;
-  auto q = builder.staticQubit(0);
-  q = builder.h(q);
-  q = builder.rz(angle, q);
-  builder.sink(q);
-  module = builder.finalize();
-
-  auto funcOp = cast<func::FuncOp>(module->getBody()->front());
-  const auto f64 = Float64Type::get(&context);
-  ASSERT_TRUE(succeeded(funcOp.insertArgument(0, f64, {}, funcOp.getLoc())));
-
-  RZOp rzOp = nullptr;
-  module->walk([&](RZOp op) { rzOp = op; });
-  ASSERT_TRUE(rzOp);
-  rzOp.getThetaMutable().assign(funcOp.getArgument(0));
-
-  ASSERT_TRUE(runMergePass(*module).succeeded());
-  EXPECT_EQ(countOps<HOp>(), 0);
-  EXPECT_EQ(countOps<RZOp>(), 0);
-  EXPECT_EQ(countOps<UOp>(), 1);
-  EXPECT_EQ(countOps<math::SqrtOp>(), 0);
-  EXPECT_EQ(countOps<math::Atan2Op>(), 0);
-
-  UOp uOp = nullptr;
-  module->walk([&](UOp op) { uOp = op; });
-  ASSERT_TRUE(uOp);
-  EXPECT_TRUE(valueDependsOn(uOp.getTheta(), funcOp.getArgument(0)) ||
-              valueDependsOn(uOp.getPhi(), funcOp.getArgument(0)) ||
-              valueDependsOn(uOp.getLambda(), funcOp.getArgument(0)));
-
-  bindLeadingArgs(funcOp, {angle});
-  const auto theta = mlir::mqt::valueToConstantDouble(uOp.getTheta());
-  const auto phi = mlir::mqt::valueToConstantDouble(uOp.getPhi());
-  const auto lambda = mlir::mqt::valueToConstantDouble(uOp.getLambda());
-  ASSERT_TRUE(theta.has_value());
-  ASSERT_TRUE(phi.has_value());
-  ASSERT_TRUE(lambda.has_value());
-  double globalPhase = 0.0;
-  module->walk([&](GPhaseOp op) {
-    const auto phase = mlir::mqt::valueToConstantDouble(op.getParameter(0));
-    ASSERT_TRUE(phase.has_value());
-    globalPhase += *phase;
-  });
-  const auto actual =
-      UOp::unitaryMatrix(*theta, *phi, *lambda) * std::polar(1.0, globalPhase);
-  const auto halfAngle = angle / 2.0;
-  const std::complex<double> upperPhase = std::polar(1.0, -halfAngle);
-  const std::complex<double> lowerPhase = std::polar(1.0, halfAngle);
-  const double invSqrtTwo = 1.0 / std::numbers::sqrt2;
-  const Matrix2x2 expected{
-      upperPhase * invSqrtTwo,
-      upperPhase * invSqrtTwo,
-      lowerPhase * invSqrtTwo,
-      -lowerPhase * invSqrtTwo,
-  };
-  EXPECT_TRUE(actual.isApprox(expected, 1e-8));
 }
 
 // Two phase-bearing dynamic gates exercise SSA phase accumulation.

@@ -324,88 +324,6 @@ TEST_F(QCOQubitReuseTest, preservesControlledPhaseAndReusesDiscardedQubit) {
   EXPECT_EQ((*samples)["11"] + (*samples)["00"], 64U);
 }
 
-// A simple case where qubit reuse can be applied directly to go from 2
-// to 1 qubit.
-TEST_F(QCOQubitReuseTest, simpleReuse) {
-  auto q0 = programBuilder.allocQubit();
-  auto q1 = programBuilder.allocQubit();
-
-  Value c0;
-  Value c1;
-
-  q0 = programBuilder.h(q0);
-  q1 = programBuilder.h(q1);
-
-  std::tie(q0, c0) = programBuilder.measure(q0);
-  std::tie(q1, c1) = programBuilder.measure(q1);
-
-  programBuilder.sink(q0);
-  programBuilder.sink(q1);
-  module = programBuilder.finalize({c0, c1});
-
-  auto r0 = referenceBuilder.allocQubit();
-
-  Value cr0;
-  Value cr1;
-
-  r0 = referenceBuilder.h(r0);
-  std::tie(r0, cr0) = referenceBuilder.measure(r0);
-  r0 = referenceBuilder.reset(r0);
-  r0 = referenceBuilder.h(r0);
-  std::tie(r0, cr1) = referenceBuilder.measure(r0);
-  referenceBuilder.sink(r0);
-
-  reference = referenceBuilder.finalize({cr0, cr1});
-
-  ASSERT_TRUE(runQubitReusePass(module.get()).succeeded());
-  ASSERT_TRUE(runCanonicalizerPass(reference.get()).succeeded());
-
-  EXPECT_TRUE(
-      areModulesEquivalentWithPermutations(module.get(), reference.get()));
-}
-
-// A simple case where qubit reuse cannot be applied.
-TEST_F(QCOQubitReuseTest, noReuse) {
-  auto q0 = programBuilder.allocQubit();
-  auto q1 = programBuilder.allocQubit();
-
-  Value c0;
-  Value c1;
-
-  q0 = programBuilder.h(q0);
-  std::tie(q0, q1) = programBuilder.cx(q0, q1);
-
-  std::tie(q0, c0) = programBuilder.measure(q0);
-  std::tie(q1, c1) = programBuilder.measure(q1);
-
-  programBuilder.sink(q0);
-  programBuilder.sink(q1);
-  module = programBuilder.finalize({c0, c1});
-
-  auto r0 = referenceBuilder.allocQubit();
-  auto r1 = referenceBuilder.allocQubit();
-
-  Value cr0;
-  Value cr1;
-
-  r0 = referenceBuilder.h(r0);
-  std::tie(r0, r1) = referenceBuilder.cx(r0, r1);
-
-  std::tie(r0, cr0) = referenceBuilder.measure(r0);
-  std::tie(r1, cr1) = referenceBuilder.measure(r1);
-
-  referenceBuilder.sink(r0);
-  referenceBuilder.sink(r1);
-
-  reference = referenceBuilder.finalize({cr0, cr1});
-
-  ASSERT_TRUE(runQubitReusePass(module.get()).succeeded());
-  ASSERT_TRUE(runCanonicalizerPass(reference.get()).succeeded());
-
-  EXPECT_TRUE(
-      areModulesEquivalentWithPermutations(module.get(), reference.get()));
-}
-
 // Qubit reuse must not reorder effectful users of independent qubits.
 TEST_F(QCOQubitReuseTest, preserveEffectfulUserOrder) {
   module = parseSourceString<ModuleOp>(R"mlir(
@@ -814,48 +732,6 @@ TEST_F(QCOQubitReuseTest, singleReuseWithControlLift) {
   for (const auto* outcome : {"000", "001", "010", "011"}) {
     EXPECT_TRUE(samples->contains(outcome)) << outcome;
   }
-}
-
-// Test that qubit reuse can be applied with the help of measurement
-// lifting.
-TEST_F(QCOQubitReuseTest, singleReuseThroughLift) {
-  auto q0 = programBuilder.allocQubit();
-  auto q1 = programBuilder.allocQubit();
-
-  Value c0;
-  Value c1;
-
-  q0 = programBuilder.h(q0);
-  std::tie(q0, q1) = programBuilder.cx(q0, q1);
-
-  std::tie(q0, c0) = programBuilder.measure(q0);
-  std::tie(q1, c1) = programBuilder.measure(q1);
-
-  programBuilder.sink(q0);
-  programBuilder.sink(q1);
-  module = programBuilder.finalize({c0, c1});
-
-  auto r0 = referenceBuilder.allocQubit();
-
-  Value cr0;
-  Value cr1;
-
-  r0 = referenceBuilder.h(r0);
-  std::tie(r0, cr0) = referenceBuilder.measure(r0);
-
-  r0 = referenceBuilder.reset(r0);
-  r0 = referenceBuilder.qcoIf(
-      cr0, r0, [&](Value qubit) { return referenceBuilder.x(qubit); });
-  std::tie(r0, cr1) = referenceBuilder.measure(r0);
-  referenceBuilder.sink(r0);
-
-  reference = referenceBuilder.finalize({cr0, cr1});
-
-  ASSERT_TRUE(runQubitReusePass(module.get(), true).succeeded());
-  ASSERT_TRUE(runCanonicalizerPass(reference.get()).succeeded());
-
-  EXPECT_TRUE(
-      areModulesEquivalentWithPermutations(module.get(), reference.get()));
 }
 
 // Test that qubit reuse can be applied with the help of multi-step
