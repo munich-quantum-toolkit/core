@@ -400,7 +400,7 @@ TEST_F(QCTest, BuilderRejectsChangedLoopStateType) {
             0, 2, 1, builder.boolConstant(false),
             [](Value i, ValueRange) { return SmallVector<Value>{i}; });
       },
-      "scf.for results must match initial values");
+      "scf.for body must preserve the number and types of loop-carried values");
 }
 
 TEST_F(QCTest, BuilderRejectsMixedStaticAndDynamicQubitAllocationModes) {

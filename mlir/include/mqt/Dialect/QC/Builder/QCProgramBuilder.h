@@ -553,8 +553,9 @@ public:
 
   /// Build a counted loop and return its final loop-carried values.
   ///
-  /// The body receives the index and current values and returns one value
-  /// of the same type for each initial value.
+  /// The body receives the induction variable and the current loop-carried
+  /// values. The builder terminates with a usage error if the body returns
+  /// a different number of values or changes the type at any position.
   ValueRange scfFor(const std::variant<int64_t, Value>& lowerbound,
                     const std::variant<int64_t, Value>& upperbound,
                     const std::variant<int64_t, Value>& step,

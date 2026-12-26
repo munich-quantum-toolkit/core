@@ -618,7 +618,8 @@ ValueRange QCProgramBuilder::scfFor(
         auto results = body(iv, args);
         if (!llvm::equal(args.getTypes(), ValueRange(results).getTypes())) {
           llvm::reportFatalUsageError(
-              "scf.for results must match initial values");
+              "scf.for body must preserve the number and types of loop-carried "
+              "values");
         }
         scf::YieldOp::create(b, l, results);
       });
