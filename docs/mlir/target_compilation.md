@@ -225,6 +225,17 @@ On all-to-all targets, MQT Core can keep named controlled gates such as `ccx`,
 three and zero parameters. On explicit coupling graphs, MQT Core decomposes
 these gates before routing unplaced program qubits.
 
+MQT Core simplifies controlled gates in straight-line code, branches and counted
+loops. It keeps a known state after a branch only if all arms agree. Inside a
+loop, the state must hold on entry and after every iteration. For example, a CZ
+acts as Z on its control when the target stays in state one. A CX has no effect
+when its target stays in the $|+\rangle$ state.
+
+A reset prepares zero. The default pipeline can also use the initial zero state
+of allocated qubits in a program with only classical results. Staged
+compilation, verification and requests to preserve the unitary keep program
+inputs arbitrary.
+
 On an explicit coupling graph, a shared control can travel back along the same
 route when a circuit reuses Toffoli control pairs. MQT Core can reverse the
 return sequence if only the shared control depends on earlier gates in that
@@ -360,8 +371,8 @@ By default, target compilation preserves the joint readout probabilities. For
 straight-line circuits, it removes diagonal gates such as `cz` and `rzz` when
 every affected qubit reaches a computational-basis measurement or reset through
 only basis permutations. Gates such as `x` and `cx` can change the measured bits
-and stay in the circuit. A basis change such as `h` can make a phase observable
-and stops this simplification.
+and cannot be discarded on that basis alone. A basis change such as `h` can make
+a phase observable and stops this simplification.
 
 If you plan to remove the final measurements and reuse the circuit coherently,
 set `CompilationOptions(preserve_unitary=True)` in Python,

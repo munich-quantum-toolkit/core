@@ -483,13 +483,14 @@ public:
 
   CompileForTargetPass(const CompileForTargetPass& other)
       : PassWrapper(other), pipeline_(other.pipeline_),
-        cleanup_(other.cleanup_) {}
+        cleanup_(other.cleanup_), freshInputs_(other.freshInputs_) {}
 
   explicit CompileForTargetPass(const MappingOptions& mapping = {},
                                 bool preserve = false,
                                 TargetPipeline pipeline = TargetPipeline::Auto,
-                                llvm::ThreadPoolTaskGroup* cleanup = nullptr)
-      : pipeline_(pipeline), cleanup_(cleanup) {
+                                llvm::ThreadPoolTaskGroup* cleanup = nullptr,
+                                bool freshInputs = false)
+      : pipeline_(pipeline), cleanup_(cleanup), freshInputs_(freshInputs) {
     preserveUnitary = preserve;
     if (mapping.trials) {
       trials = *mapping.trials;
@@ -666,11 +667,12 @@ private:
         failed(resolveQubitRegisters(moduleOp, target.numSites()))) {
       return signalPassFailure();
     }
-    optimize(target, pipeline, compare);
+    optimize(target, pipeline, compare,
+             freshInputs_ && !hasStatic && entry && entry.getNumResults() != 0);
   }
 
   void optimize(const CompilerTarget& target, TargetPipeline pipeline,
-                bool compare);
+                bool compare, bool freshInputs);
   struct Search {
     ModuleOp input;
     const CompilerTarget& target;
@@ -698,6 +700,7 @@ private:
 
   TargetPipeline pipeline_;
   llvm::ThreadPoolTaskGroup* cleanup_;
+  bool freshInputs_;
   Option<bool> preserveUnitary{
       *this, "preserve-unitary",
       llvm::cl::desc("Keep relative phases before measurement and reset"),
@@ -961,7 +964,8 @@ static void removeReadoutPhases(Block& block, bool beforeSynthesis) {
 }
 
 void CompileForTargetPass::optimize(const CompilerTarget& target,
-                                    TargetPipeline pipeline, bool compare) {
+                                    TargetPipeline pipeline, bool compare,
+                                    bool freshInputs) {
   auto moduleOp = getOperation();
   Search search{moduleOp, target, pipeline, {}, {}, false, {}};
   auto& features = search.features;
@@ -986,11 +990,16 @@ void CompileForTargetPass::optimize(const CompilerTarget& target,
                                                  : WalkResult::advance();
     });
   }
+  auto entry = mqt::getEntryPoint(moduleOp);
+  if (entry &&
+      (features.branches ||
+       (freshInputs && !entry.front().getOps<qco::CtrlOp>().empty()))) {
+    qco::simplifyKnownControls(entry.front(), freshInputs);
+  }
   const bool readout =
       !preserveUnitary && features.simple && features.measurement;
   if (readout) {
-    removeReadoutPhases(mqt::getEntryPoint(moduleOp).front(),
-                        /*beforeSynthesis=*/true);
+    removeReadoutPhases(entry.front(), /*beforeSynthesis=*/true);
   }
   auto& circuits = search.circuits;
   const bool explicitGraph =
@@ -1453,8 +1462,10 @@ std::unique_ptr<Pass> createCompileForTargetPass(const MappingOptions& mapping,
 
 void addExportCompilation(OpPassManager& pm, const CompilationOptions& options,
                           llvm::ThreadPoolTaskGroup* cleanup) {
+  // Verification compares arbitrary inputs even for programs with readout.
   pm.addPass(std::make_unique<CompileForTargetPass>(
-      options.mapping, options.preserveUnitary, TargetPipeline::Auto, cleanup));
+      options.mapping, options.preserveUnitary, TargetPipeline::Auto, cleanup,
+      !options.verify && !options.preserveUnitary));
 }
 
 void registerTargetCompilationPasses() {

@@ -116,20 +116,7 @@ static void trySwapControlAndTargetOfPhaseGate(CtrlOp op,
       continue;
     }
 
-    Value controlOut = op.getControlsOut()[controlIndex];
-    Value targetOut = op.getTargetsOut()[0];
-
-    rewriter.modifyOpInPlace(op, [&] {
-      op.getTargetsInMutable()[0].set(control);
-      op.getControlsInMutable()[controlIndex].set(target);
-    });
-
-    // This works because each qubit is only ever used once.
-    auto controlUse = controlOut.getUses().begin();
-    auto targetUse = targetOut.getUses().begin();
-    controlUse->set(targetOut);
-    targetUse->set(controlOut);
-
+    exchangeQubits(rewriter, op, controlIndex, op.getNumControls());
     break;
   }
 }
