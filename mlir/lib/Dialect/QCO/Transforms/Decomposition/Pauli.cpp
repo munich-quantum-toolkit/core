@@ -71,7 +71,7 @@ Matrix2x2 pauliFrame(PauliAxis axis, PauliAxis from) {
     return RXOp::unitaryMatrix(-std::numbers::pi / 2.);
   case PauliAxis::I:
   case PauliAxis::Z:
-    return Matrix2x2::identity();
+    break;
   }
   llvm_unreachable("unknown Pauli axis");
 }
@@ -303,6 +303,16 @@ emitCliffordSandwich(RewriterBase& rewriter, Location loc, Value wire0,
   return {second.qubit0, second.qubit1};
 }
 
+static void emitSqrtISwap(RewriterBase& rewriter, Location loc, Value& wire0,
+                          Value& wire1) {
+  auto native = XXPlusYYOp::create(
+      rewriter, loc, wire0, wire1,
+      mqt::constantFromScalar(rewriter, loc, -std::numbers::pi / 2.),
+      mqt::constantFromScalar(rewriter, loc, 0.));
+  wire0 = native.getResult(0);
+  wire1 = native.getResult(1);
+}
+
 /// Emit two commuting generators with two square-root iSWAPs.
 ///
 /// The SO(4) construction uses atan ratios to keep the chamber boundaries
@@ -383,14 +393,6 @@ emitSqrtISwapPair(RewriterBase& rewriter, Location loc, Value wire0,
     wire = synthesizePauliRotation1Q(rewriter, loc, wire, axis,
                                      angle.getValue(), basis);
   };
-  const auto entangle = [&] {
-    auto native = XXPlusYYOp::create(
-        rewriter, loc, wire0, wire1,
-        mqt::constantFromScalar(rewriter, loc, -std::numbers::pi / 2.),
-        mqt::constantFromScalar(rewriter, loc, 0.));
-    wire0 = native.getResult(0);
-    wire1 = native.getResult(1);
-  };
   factor(wire0, frames[0].adjoint());
   factor(wire1, frames[1].adjoint());
   rotate(wire0, PauliAxis::X, -flipX);
@@ -400,11 +402,11 @@ emitSqrtISwapPair(RewriterBase& rewriter, Location loc, Value wire0,
   rotate(wire0, PauliAxis::Z, xi);
   rotate(wire1, PauliAxis::Z, phi);
   rotate(wire1, PauliAxis::X, psi);
-  entangle();
+  emitSqrtISwap(rewriter, loc, wire0, wire1);
   rotate(wire1, PauliAxis::Z, gamma);
   rotate(wire1, PauliAxis::X, beta);
   rotate(wire1, PauliAxis::Z, gamma);
-  entangle();
+  emitSqrtISwap(rewriter, loc, wire0, wire1);
   rotate(wire1, PauliAxis::X, psi);
   rotate(wire1, PauliAxis::Z, phi);
   rotate(wire0, PauliAxis::Z, xi);
@@ -631,19 +633,11 @@ emitPauliSequence(RewriterBase& rewriter, Location loc, ValueRange inputs,
         const auto alpha = ratio.atan();
         const auto beta =
             scalar(-2.) * (ratio * scalar(std::numbers::sqrt2)).atan();
-        const auto entangle = [&] {
-          auto native = XXPlusYYOp::create(
-              rewriter, loc, wire0, wire1,
-              mqt::constantFromScalar(rewriter, loc, -std::numbers::pi / 2.),
-              mqt::constantFromScalar(rewriter, loc, 0.));
-          wire0 = native.getResult(0);
-          wire1 = native.getResult(1);
-        };
         rotate(wire1, PauliAxis::X, alpha);
-        entangle();
+        emitSqrtISwap(rewriter, loc, wire0, wire1);
         rotate(wire1, PauliAxis::X, beta);
         emitFactor(wire0, ZOp::getUnitaryMatrix());
-        entangle();
+        emitSqrtISwap(rewriter, loc, wire0, wire1);
         emitFactor(wire0, ZOp::getUnitaryMatrix());
         rotate(wire1, PauliAxis::X, alpha);
       } else {

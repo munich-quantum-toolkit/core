@@ -381,9 +381,7 @@ Value QCProgramBuilder::measure(Value qubit) {
 
 Value QCProgramBuilder::measure(Value qubit, Value reg,
                                 const std::variant<int64_t, Value>& index) {
-  checkFinalized();
-  auto measureOp = MeasureOp::create(*this, qubit);
-  auto result = measureOp.getResult();
+  auto result = measure(qubit);
   storeClassicalBit(result, reg, index);
   return result;
 }
@@ -684,7 +682,6 @@ QCProgramBuilder::scfIndexSwitch(const std::variant<int64_t, Value>& arg,
   if (cases.size() != caseBodies.size()) {
     const char* msg = "Each case must have a corresponding case body function";
     llvm::reportFatalUsageError(msg);
-    llvm_unreachable(msg);
   }
 
   auto argValue = variantToValue(*this, getLoc(), arg);
