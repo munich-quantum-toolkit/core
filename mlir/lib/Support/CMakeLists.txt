@@ -38,7 +38,6 @@ add_mlir_library(
 
 mqt_mlir_target_use_project_options(MLIRSupportMQT)
 
-# add library alias
 add_library(MQT::MLIRSupport ALIAS MLIRSupportMQT)
 
 file(GLOB_RECURSE SUPPORT_HEADERS_SOURCE "${MQT_MLIR_SOURCE_INCLUDE_DIR}/mqt/Support/*.h")

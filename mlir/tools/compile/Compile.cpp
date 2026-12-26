@@ -81,7 +81,6 @@ parseInputFormat(const StringRef format, const StringRef filename) {
       .Default(std::nullopt);
 }
 
-/// Parse an output format.
 [[nodiscard]] static std::optional<ProgramFormat>
 parseOutputFormat(const StringRef format) {
   return llvm::StringSwitch<std::optional<ProgramFormat>>(format)

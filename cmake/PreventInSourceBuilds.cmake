@@ -6,13 +6,11 @@
 #
 # Licensed under the MIT License
 
-# This function will prevent in-source builds
 function(assure_out_of_source_builds)
   # Resolve symlinks before comparing source and build directories.
   get_filename_component(srcdir "${CMAKE_SOURCE_DIR}" REALPATH)
   get_filename_component(bindir "${CMAKE_BINARY_DIR}" REALPATH)
 
-  # disallow in-source builds
   if("${srcdir}" STREQUAL "${bindir}")
     message("######################################################")
     message("Warning: in-source builds are disabled")

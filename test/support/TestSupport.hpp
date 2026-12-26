@@ -123,7 +123,9 @@ public:
   ScopedEnvironmentVariable(std::string name,
                             const std::optional<std::string>& value)
       : name_(std::move(name)), previous_(llvm::sys::Process::GetEnv(name_)) {
-    set(value);
+    if (!setWithoutChecking(value)) {
+      throw std::runtime_error("Failed to set environment variable " + name_);
+    }
   }
 
   ~ScopedEnvironmentVariable() {
@@ -138,12 +140,6 @@ public:
   ScopedEnvironmentVariable& operator=(ScopedEnvironmentVariable&&) = delete;
 
 private:
-  void set(const std::optional<std::string>& value) const {
-    if (!setWithoutChecking(value)) {
-      throw std::runtime_error("Failed to set environment variable " + name_);
-    }
-  }
-
   [[nodiscard]] bool
   setWithoutChecking(const std::optional<std::string>& value) const {
 #ifdef _WIN32
