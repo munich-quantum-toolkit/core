@@ -82,6 +82,7 @@
 #include <algorithm>
 #include <cmath>
 #include <complex>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -270,17 +271,7 @@ static void validateExportParameter(const Parameter& parameter,
   if (++nodes > MAX_PARAMETER_EXPRESSION_NODES) {
     throwExportedParameterExpressionSizeError();
   }
-  if (parameter.getNumber() != nullptr) {
-    return;
-  }
-  if (const auto* symbol = parameter.getSymbol()) {
-    if (symbol->name.empty()) {
-      throw std::runtime_error("QC parameter symbol has an invalid name");
-    }
-    if (symbol->name.find('\0') != std::string::npos) {
-      throw std::runtime_error(
-          "QC parameter symbol name contains a null character");
-    }
+  if (parameter.getNumber() != nullptr || parameter.getSymbol() != nullptr) {
     return;
   }
   if (const auto* unary = parameter.getUnary()) {
@@ -295,19 +286,9 @@ static void validateExportParameter(const Parameter& parameter,
   throw std::runtime_error("unknown QC parameter expression");
 }
 
-[[nodiscard]] static uint32_t checkedIndex(const int64_t index,
+[[nodiscard]] static uint32_t checkedIndex(const std::integral auto index,
                                            const std::string_view kind) {
-  if (index < 0 ||
-      std::cmp_greater(index, std::numeric_limits<uint32_t>::max())) {
-    throw std::runtime_error(std::string(kind) +
-                             " index cannot be represented by Qiskit");
-  }
-  return static_cast<uint32_t>(index);
-}
-
-[[nodiscard]] static uint32_t checkedIndex(const uint64_t index,
-                                           const std::string_view kind) {
-  if (index > std::numeric_limits<uint32_t>::max()) {
+  if (!std::in_range<uint32_t>(index)) {
     throw std::runtime_error(std::string(kind) +
                              " index cannot be represented by Qiskit");
   }
@@ -422,24 +403,11 @@ struct ExportState {
 
 [[nodiscard]] static ParameterGroup
 parameterGroup(const mlir::Attribute attribute) {
-  const auto metadata = llvm::dyn_cast<mlir::DictionaryAttr>(attribute);
-  if (!metadata || metadata.size() != 4U) {
-    throw std::runtime_error(
-        "Qiskit circuit export requires complete and valid parameter-group "
-        "metadata");
-  }
+  const auto metadata = llvm::cast<mlir::DictionaryAttr>(attribute);
   const auto identity = metadata.getAs<mlir::StringAttr>("identity");
   const auto name = metadata.getAs<mlir::StringAttr>("name");
   const auto index = metadata.getAs<mlir::IntegerAttr>("index");
   const auto size = metadata.getAs<mlir::IntegerAttr>("size");
-  if (!identity || !name || !index || !size || identity.getValue().empty() ||
-      identity.getValue().contains('\0') || name.getValue().contains('\0') ||
-      !index.getType().isInteger(64) || index.getInt() < 0 ||
-      !size.getType().isInteger(64) || size.getInt() < 0) {
-    throw std::runtime_error(
-        "Qiskit circuit export requires complete and valid parameter-group "
-        "metadata");
-  }
   return {
       .identity = identity.str(),
       .name = name.str(),
@@ -500,9 +468,6 @@ static void validateExportParameters(const ExportedCircuit& circuit) {
     if (!instruction.controlFlow) {
       continue;
     }
-    if (instruction.controlFlow->loop.parameter) {
-      validate(*instruction.controlFlow->loop.parameter);
-    }
     for (const auto& block : instruction.controlFlow->blocks) {
       validateExportParameters(block);
     }
@@ -518,26 +483,13 @@ static void collectParameters(mlir::func::FuncOp function, ExportState& state) {
       throw std::runtime_error(
           "Qiskit circuit export requires named f64 program inputs");
     }
-    if (name.getValue().contains('\0')) {
-      throw std::runtime_error(
-          "Qiskit circuit export does not support parameter names with null "
-          "characters");
-    }
-    if (!state.usedNames.insert(name.getValue()).second) {
-      throw std::runtime_error(
-          "Qiskit circuit export requires unique parameter names");
-    }
+    state.usedNames.insert(name.getValue());
 
     const auto groupAttribute = function.getArgAttr(
         index, mlir::mqt::MQTDialect::ParameterGroupAttrHelper::getNameStr());
     std::optional<ParameterGroup> group;
     if (groupAttribute) {
       group = parameterGroup(groupAttribute);
-      if (name.getValue() !=
-          group->name + "[" + std::to_string(group->index) + "]") {
-        throw std::runtime_error(
-            "Qiskit parameter input name does not match its group and index");
-      }
       state.parameterGroups.add(*group);
     }
     std::optional<llvm::APInt> identity;
@@ -598,10 +550,6 @@ collectUnitaryInstruction(mlir::Operation& operation,
 
 [[nodiscard]] static llvm::SmallVector<mlir::Operation*>
 modifierBodyOperations(mlir::Region& region) {
-  if (!llvm::hasSingleElement(region)) {
-    throw std::runtime_error(
-        "QC to Qiskit export requires single-block modifier regions");
-  }
   llvm::SmallVector<mlir::Operation*> operations;
   for (auto& operation : region.front()) {
     if (!llvm::isa<mlir::qc::YieldOp, mlir::arith::ConstantOp>(operation) &&
@@ -615,10 +563,6 @@ modifierBodyOperations(mlir::Region& region) {
 [[nodiscard]] static llvm::DenseMap<mlir::Value, uint32_t>
 modifierQubitMap(const llvm::DenseMap<mlir::Value, uint32_t>& outer,
                  mlir::Block& block, mlir::ValueRange operands) {
-  if (block.getNumArguments() != operands.size()) {
-    throw std::runtime_error(
-        "QC modifier block arguments do not match its qubit operands");
-  }
   llvm::DenseMap<mlir::Value, uint32_t> result;
   for (auto [argument, operand] :
        llvm::zip_equal(block.getArguments(), operands)) {
@@ -638,18 +582,9 @@ static void invertGate(ExportedInstruction& instruction) {
     throw std::runtime_error(
         "QC inverse modifier has no supported Qiskit gate equivalent");
   }
-  if (instruction.unitaryControls > instruction.qubits.size()) {
-    throw std::runtime_error("QC unitary has an invalid control count");
-  }
   const auto numTargets =
       instruction.qubits.size() - instruction.unitaryControls;
-  if (numTargets >= std::numeric_limits<size_t>::digits / 2U) {
-    throw std::runtime_error("QC unitary matrix is too large to represent");
-  }
   const auto dimension = size_t{1} << numTargets;
-  if (dimension * dimension != instruction.matrix.size()) {
-    throw std::runtime_error("QC unitary matrix has an invalid dimension");
-  }
   for (size_t row = 0U; row < dimension; ++row) {
     instruction.matrix[row * dimension + row] =
         std::conj(instruction.matrix[row * dimension + row]);
@@ -707,9 +642,6 @@ collectUnitaryInstruction(mlir::Operation& operation,
       auto phase = llvm::cast<mlir::qc::GPhaseOp>(*bodyOperations[0]);
       auto unitary = llvm::cast<mlir::qc::UOp>(*bodyOperations[1]);
       auto targets = mapQubits(unitary.getTargets(), nestedMap);
-      if (targets.size() != 1U) {
-        throw std::runtime_error("QC controlled-U modifier has invalid arity");
-      }
       ExportedInstruction result{
           .kind = ExportedInstruction::Kind::Gate,
           .gate = {mlir::qc::StandardGate::CU, 0},
@@ -731,8 +663,7 @@ collectUnitaryInstruction(mlir::Operation& operation,
     if (result.kind == ExportedInstruction::Kind::CustomGate) {
       result.modifiers.push_back({
           .kind = GateModifierKind::Control,
-          .numControls =
-              checkedIndex(static_cast<uint64_t>(controls.size()), "control"),
+          .numControls = checkedIndex(controls.size(), "control"),
       });
       result.qubits.insert(result.qubits.begin(), controls.begin(),
                            controls.end());
@@ -1194,18 +1125,6 @@ collectResources(mlir::func::FuncOp function, ExportState& state,
   return target;
 }
 
-[[nodiscard]] static std::optional<uint64_t>
-constantUnsignedInteger(mlir::Value value) {
-  auto constant = value.getDefiningOp<mlir::arith::ConstantOp>();
-  const auto integer =
-      constant ? llvm::dyn_cast<mlir::IntegerAttr>(constant.getValue())
-               : mlir::IntegerAttr{};
-  if (!integer || integer.getValue().getBitWidth() > 64U) {
-    return std::nullopt;
-  }
-  return integer.getValue().getZExtValue();
-}
-
 static void setExpressionType(Expression& expression, const mlir::Type type) {
   if (type.isInteger(1)) {
     expression.type = ClassicalType::Bool;
@@ -1511,23 +1430,13 @@ ExpressionExporter::emit(mlir::Value value, mlir::Block& evaluationBlock,
       if (!bitVectorWidth) {
         return;
       }
-      if (operand->type == ClassicalType::Uint &&
-          operand->width == *bitVectorWidth) {
-        return;
-      }
       if (operand->kind == ExpressionKind::Value &&
           operand->type == ClassicalType::Bool && *bitVectorWidth == 1U) {
         operand->type = ClassicalType::Uint;
         operand->uintValue = llvm::APInt(1U, operand->boolValue);
         return;
       }
-      countExpressionNode(nodeCount);
-      auto cast = std::make_unique<Expression>();
-      cast->kind = ExpressionKind::Cast;
-      cast->type = ClassicalType::Uint;
-      cast->width = *bitVectorWidth;
-      cast->left = std::move(operand);
-      operand = std::move(cast);
+      operand = uintCast(std::move(operand), *bitVectorWidth, nodeCount);
     };
     requireUint(result->left);
     requireUint(result->right);
@@ -1888,12 +1797,13 @@ exportSwitchTarget(mlir::Value value, ExportState& state,
     state.expressionOperations.insert(cast);
     value = cast.getIn();
   } else if (value.getType().isIndex()) {
-    if (const auto constant = constantUnsignedInteger(value)) {
+    if (const auto constant = mlir::getConstantIntValue(value)) {
       auto expression = std::make_unique<Expression>();
       expression->kind = ExpressionKind::Value;
       expression->type = ClassicalType::Uint;
       expression->width = 64U;
-      expression->uintValue = llvm::APInt(64U, *constant);
+      expression->uintValue =
+          llvm::APInt(64U, static_cast<uint64_t>(*constant));
       return {
           .kind = ClassicalTargetKind::Expression,
           .width = 64U,
@@ -2715,11 +2625,6 @@ collectSwitch(mlir::scf::IndexSwitchOp switchOp, ExportedCircuit& containing,
         });
         continue;
       }
-      if (llvm::isa<mlir::qc::UnitaryOp>(operation)) {
-        circuit.instructions.push_back(collectUnitaryInstruction(
-            operation, state.qubits, state.parameters));
-        continue;
-      }
       if (auto ifOp = llvm::dyn_cast<mlir::scf::IfOp>(operation)) {
         if (isConditionOperation(*ifOp.getOperation()) &&
             !needsScalarSnapshot(ifOp.getResult(0), state)) {
@@ -3021,11 +2926,10 @@ collectGateDefinition(mlir::func::FuncOp function, const ExportState& entry,
     state.parameters[argument] = Parameter::symbol(formalParameters.back());
   }
   const auto numQubits = function.getNumArguments() - numParameters;
-  state.numQubits = checkedIndex(static_cast<uint64_t>(numQubits), "qubit");
+  state.numQubits = checkedIndex(numQubits, "qubit");
   for (auto [index, argument] :
        llvm::enumerate(function.getArguments().drop_front(numParameters))) {
-    state.qubits[argument] =
-        checkedIndex(static_cast<uint64_t>(index), "qubit");
+    state.qubits[argument] = checkedIndex(index, "qubit");
   }
   auto circuit = collectBlock(function.getBody().front(), state, 0U);
   validateExportParameters(circuit);
