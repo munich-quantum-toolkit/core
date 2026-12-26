@@ -120,18 +120,10 @@ struct FusableTwoQubitRun {
 
 // --- Run membership ------------------------------------------------------- //
 
-/// Whether `op` is nested under a modifier body.
-///
-/// Such unitaries are handled through their shell op, so the top-level walk
-/// skips them.
-static bool isExcludedFromTopLevelUnitaryWalk(Operation* op) {
-  return op->getParentOfType<CtrlOp, InvOp, PowOp>() != nullptr;
-}
-
-/// Whether `op` is a unitary shell the pass may rewrite at top level.
+/// Rewrite modifier shells at top level and skip the gates inside their bodies.
 static bool isWalkableUnitaryShell(Operation* op) {
   return !isa<BarrierOp, GPhaseOp>(op) &&
-         !isExcludedFromTopLevelUnitaryWalk(op);
+         op->getParentOfType<CtrlOp, InvOp, PowOp>() == nullptr;
 }
 
 static Operation* singleControlledGate(Operation* operation) {

@@ -145,6 +145,14 @@ template <class Op> [[nodiscard]] static size_t countOps(ModuleOp module) {
   return count;
 }
 
+[[nodiscard]] static size_t countTwoQubitGates(ModuleOp module) {
+  size_t count = 0;
+  module.walk([&](mlir::qco::UnitaryOpInterface gate) {
+    count += static_cast<size_t>(gate.isTwoQubit());
+  });
+  return count;
+}
+
 [[nodiscard]] static std::string printModule(ModuleOp module) {
   std::string result;
   llvm::raw_string_ostream stream(result);
@@ -285,6 +293,24 @@ protected:
     return QCOProgramBuilder::build(context.get(), builder);
   }
 
+  [[nodiscard]] OwningOpRef<ModuleOp> buildPulseCircuit(double theta) const {
+    return build([theta](QCOProgramBuilder& builder) {
+      auto q0 = builder.u(theta, .42, -.31, builder.staticQubit(0));
+      auto q1 = builder.rx(-.73, builder.staticQubit(1));
+      auto [control, targetQubit] = builder.cx(q0, q1);
+      builder.sink(control);
+      builder.sink(builder.ry(theta, targetQubit));
+      return llvm::SmallVector<Value>{};
+    });
+  }
+
+  [[nodiscard]] OwningOpRef<ModuleOp> buildControlledPhase() const {
+    return build([](QCOProgramBuilder& builder) {
+      static_cast<void>(builder.cgphase(0.25, builder.staticQubit(0)));
+      return llvm::SmallVector<Value>{};
+    });
+  }
+
   [[nodiscard]] std::string
   expectFailure(ModuleOp module, std::unique_ptr<mlir::Pass> pass) const {
     std::string diagnostics;
@@ -403,16 +429,8 @@ TEST_F(TargetSynthesisTest, GPIPulsesPreserveFullUnitary) {
                            NativeOperations::fromOperations(operations)));
   ASSERT_TRUE(target.synthesisBasis());
   for (double theta : {0., .37, std::numbers::pi / 2., std::numbers::pi}) {
-    const auto circuit = [&](QCOProgramBuilder& builder) {
-      auto q0 = builder.u(theta, .42, -.31, builder.staticQubit(0));
-      auto q1 = builder.rx(-.73, builder.staticQubit(1));
-      auto [control, targetQubit] = builder.cx(q0, q1);
-      builder.sink(control);
-      builder.sink(builder.ry(theta, targetQubit));
-      return llvm::SmallVector<Value>{};
-    };
-    auto expected = build(circuit);
-    auto actual = build(circuit);
+    auto expected = buildPulseCircuit(theta);
+    OwningOpRef<ModuleOp> actual = expected->clone();
     ASSERT_TRUE(mlir::succeeded(runTargetPass(
         *actual, target, mlir::qco::createTargetNativeSynthesis())));
     ASSERT_TRUE(mlir::succeeded(
@@ -518,15 +536,7 @@ TEST_F(TargetSynthesisTest, ZSXXSynthesisPreservesFullUnitary) {
                 1U);
     }
     for (double theta : {0., .37, std::numbers::pi / 2., std::numbers::pi}) {
-      const auto circuit = [&](QCOProgramBuilder& builder) {
-        auto q0 = builder.u(theta, .42, -.31, builder.staticQubit(0));
-        auto q1 = builder.rx(-.73, builder.staticQubit(1));
-        auto [control, targetQubit] = builder.cx(q0, q1);
-        builder.sink(control);
-        builder.sink(builder.ry(theta, targetQubit));
-        return llvm::SmallVector<Value>{};
-      };
-      auto expected = build(circuit);
+      auto expected = buildPulseCircuit(theta);
       for (const std::optional<unsigned> parameterIndex : {
                std::optional<unsigned>{},
                std::optional{0U},
@@ -1271,11 +1281,7 @@ TEST_F(TargetSynthesisTest, NativeCostDistinguishesLocalAndNearLocalRotations) {
     EXPECT_EQ(score->first, expected);
     ASSERT_TRUE(mlir::succeeded(runTargetPass(
         *moduleOp, target, mlir::qco::createTargetNativeSynthesis())));
-    size_t emitted = 0;
-    moduleOp->walk([&](mlir::qco::UnitaryOpInterface gate) {
-      emitted += static_cast<size_t>(gate.isTwoQubit());
-    });
-    EXPECT_EQ(score->first, emitted);
+    EXPECT_EQ(score->first, countTwoQubitGates(*moduleOp));
   }
 }
 
@@ -1587,11 +1593,7 @@ module {
           *synthesized, target, mlir::qco::createTargetNativeSynthesis())));
       ASSERT_TRUE(mlir::succeeded(runTargetPass(
           *synthesized, target, mlir::qco::createVerifyTargetConformance())));
-      size_t emitted = 0;
-      synthesized->walk([&](mlir::qco::UnitaryOpInterface op) {
-        emitted += static_cast<size_t>(op.isTwoQubit());
-      });
-      EXPECT_EQ(emitted, expectedCost);
+      EXPECT_EQ(countTwoQubitGates(*synthesized), expectedCost);
       mlir::qco::NativeCostTracker tracker(target, 2023);
       for (const auto direction : {
                mlir::qco::WireDirection::Forward,
@@ -1921,11 +1923,7 @@ TEST_F(TargetSynthesisTest, ColdCostIncludesPositiveSwapAdjustment) {
   EXPECT_EQ(printModule(*moduleOp), before);
   ASSERT_TRUE(succeeded(runTargetPass(
       *moduleOp, target, mlir::qco::createTargetNativeSynthesis())));
-  size_t emitted = 0;
-  moduleOp->walk([&](mlir::qco::UnitaryOpInterface gate) {
-    emitted += static_cast<size_t>(gate.isTwoQubit());
-  });
-  EXPECT_EQ(costs.score()->first, emitted);
+  EXPECT_EQ(costs.score()->first, countTwoQubitGates(*moduleOp));
 }
 
 TEST_F(TargetSynthesisTest, ColdCostBarrierJoinsQubitDependencies) {
@@ -1982,11 +1980,8 @@ TEST_F(TargetSynthesisTest, NativeSynthesisUsesBlockCostInTargetBasis) {
           *synthesized, target, mlir::qco::createTargetNativeSynthesis())));
       ASSERT_TRUE(mlir::succeeded(runTargetPass(
           *synthesized, target, mlir::qco::createVerifyTargetConformance())));
-      size_t entanglers = 0;
-      synthesized->walk([&](mlir::qco::UnitaryOpInterface op) {
-        entanglers += op.isTwoQubit();
-      });
-      EXPECT_EQ(entanglers, swap && !nativeSwap ? 3U : 2U);
+      EXPECT_EQ(countTwoQubitGates(*synthesized),
+                swap && !nativeSwap ? 3U : 2U);
       EXPECT_EQ(countOps<SWAPOp>(*synthesized), swap && nativeSwap ? 1U : 0U);
       expectEquivalent(expected, synthesized);
     }
@@ -2728,7 +2723,6 @@ TEST_F(TargetSynthesisTest, RejectsUnknownSitesWithoutWideningNativeSupport) {
   )mlir",
                                                     context.get());
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(mlir::succeeded(mlir::verify(*moduleOp)));
   ASSERT_TRUE(mlir::succeeded(mlir::qco::verifyLinearity(*moduleOp)));
   const auto target = makeOneWayUCxTarget();
   for (auto pass : {false, true}) {
@@ -2902,7 +2896,6 @@ TEST_F(TargetSynthesisTest, RejectsLoopCarriedSitePermutations) {
     )mlir";
     auto moduleOp = mlir::parseSourceString<ModuleOp>(source, context.get());
     ASSERT_TRUE(moduleOp);
-    ASSERT_TRUE(mlir::succeeded(mlir::verify(*moduleOp)));
     const auto target = makeOneWayUCxTarget();
     const auto diagnostics = expectTargetFailure(
         *moduleOp, target, mlir::qco::createTargetNativeSynthesis());
@@ -2935,7 +2928,6 @@ TEST_F(TargetSynthesisTest, WhileResultsMayDifferFromLoopEntrySites) {
   )mlir",
                                                     context.get());
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(mlir::succeeded(mlir::verify(*moduleOp)));
   const auto target = makeOneWayUCxTarget();
   attachTestEnvironment(*moduleOp, target);
   const auto before = printModule(*moduleOp);
@@ -3924,11 +3916,7 @@ TEST_F(TargetSynthesisTest, ParameterizedEntanglersUseCartanAngles) {
       ASSERT_TRUE(mlir::succeeded(mlir::verify(*synthesized)));
       ASSERT_TRUE(mlir::succeeded(runTargetPass(
           *synthesized, target, mlir::qco::createVerifyTargetConformance())));
-      size_t emitted = 0;
-      synthesized->walk([&](mlir::qco::UnitaryOpInterface operation) {
-        emitted += static_cast<size_t>(operation.isTwoQubit());
-      });
-      EXPECT_EQ(emitted, count);
+      EXPECT_EQ(countTwoQubitGates(*synthesized), count);
       expectEquivalent(original, synthesized);
     }
   }
@@ -4213,11 +4201,8 @@ TEST_F(TargetSynthesisTest, CommutingPauliRunsPreservePhaseAndNativeBounds) {
           *synthesized, target, mlir::qco::createTargetNativeSynthesis())));
       ASSERT_TRUE(mlir::succeeded(runTargetPass(
           *synthesized, target, mlir::qco::createVerifyTargetConformance())));
-      size_t entanglers = 0;
-      synthesized->walk([&](mlir::qco::UnitaryOpInterface op) {
-        entanglers += static_cast<size_t>(op.isTwoQubit());
-      });
-      EXPECT_LE(entanglers, entangler == "sqrt_iswap" ? sqrtEntanglers
+      EXPECT_LE(countTwoQubitGates(*synthesized), entangler == "sqrt_iswap"
+                                                      ? sqrtEntanglers
                                                       : expectedEntanglers);
       expectEquivalent(original, synthesized,
                        {
@@ -4488,7 +4473,6 @@ TEST(TargetSynthesisPassContract, LoadsMathDialectForRuntimeSynthesis) {
   )mlir",
                                                     &context);
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(mlir::succeeded(mlir::verify(*moduleOp)));
   const auto target = valid(
       Target::create(2, Connectivity::allToAll(),
                      NativeOperations::fromOperations({
@@ -4748,13 +4732,8 @@ TEST_F(TargetSynthesisTest,
 
 TEST_F(TargetSynthesisTest,
        SingleQubitFusionPreservesControlledGlobalPhaseSemantics) {
-  const auto controlledPhase = [](QCOProgramBuilder& builder) {
-    auto control = builder.staticQubit(0);
-    static_cast<void>(builder.cgphase(0.25, control));
-    return llvm::SmallVector<Value>{};
-  };
-  auto expected = build(controlledPhase);
-  auto optimized = build(controlledPhase);
+  auto expected = buildControlledPhase();
+  OwningOpRef<ModuleOp> optimized = expected->clone();
   ASSERT_TRUE(mlir::succeeded(mlir::verify(*optimized)));
   ASSERT_TRUE(mlir::succeeded(mlir::qco::verifyLinearity(*optimized)));
   mlir::qco::FuseSingleQubitUnitaryRunsOptions options;
@@ -4770,14 +4749,8 @@ TEST_F(TargetSynthesisTest,
 
 TEST_F(TargetSynthesisTest,
        TargetNativeSynthesisPreservesControlledGlobalPhaseSemantics) {
-  const auto controlledPhase = [](QCOProgramBuilder& builder) {
-    auto control = builder.staticQubit(0);
-    control = builder.cgphase(0.25, control);
-    static_cast<void>(control);
-    return llvm::SmallVector<Value>{};
-  };
-  auto expected = build(controlledPhase);
-  auto synthesized = build(controlledPhase);
+  auto expected = buildControlledPhase();
+  OwningOpRef<ModuleOp> synthesized = expected->clone();
   const auto target = valid(
       Target::create(1, Connectivity::allToAll(),
                      NativeOperations::fromOperations(
@@ -4859,10 +4832,7 @@ TEST_F(TargetSynthesisTest, UnrestrictedTargetOptimizesNativeBlocks) {
       *synthesized, permissive, mlir::qco::createTargetNativeSynthesis())));
   ASSERT_TRUE(mlir::succeeded(runTargetPass(
       *synthesized, permissive, mlir::qco::createVerifyTargetConformance())));
-  size_t entanglers = 0;
-  synthesized->walk(
-      [&](mlir::qco::UnitaryOpInterface op) { entanglers += op.isTwoQubit(); });
-  EXPECT_EQ(entanglers, 1U);
+  EXPECT_EQ(countTwoQubitGates(*synthesized), 1U);
   expectEquivalent(expected, synthesized);
 }
 
