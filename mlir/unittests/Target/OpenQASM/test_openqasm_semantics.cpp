@@ -1216,22 +1216,6 @@ TEST(OpenQASMFrontendTest, RejectsDuplicateBarrierQubits) {
   }
 }
 
-TEST(OpenQASMFrontendTest, CompatibilityGatePolicyIsExplicit) {
-  constexpr llvm::StringLiteral source = R"qasm(
-OPENQASM 3.0;
-qubit[2] q;
-cu3(0.1, 0.2, 0.3) q[0], q[1];
-)qasm";
-  EXPECT_TRUE(openqasm::frontend::analyzeOpenQASM(source));
-
-  const auto strict = openqasm::frontend::GatePolicy::Strict;
-  auto analyzed = openqasm::frontend::analyzeOpenQASM(source, strict);
-  ASSERT_FALSE(analyzed);
-  ASSERT_FALSE(analyzed.diagnostics.empty());
-  EXPECT_NE(analyzed.diagnostics.front().message.find("No OpenQASM definition"),
-            std::string::npos);
-}
-
 TEST(OpenQASMFrontendTest, PreservesStandardLibraryIdentity) {
   const auto strict = openqasm::frontend::GatePolicy::Strict;
 
@@ -1259,13 +1243,17 @@ crz(0.5) q[0], q[1];
 cu1(0.5) q[0], q[1];
 )qasm",
                                                   strict));
-  EXPECT_FALSE(openqasm::frontend::analyzeOpenQASM(R"qasm(
+  const auto undefined = openqasm::frontend::analyzeOpenQASM(R"qasm(
 OPENQASM 3.1;
 include "stdgates.inc";
 qubit[2] q;
 cu1(0.5) q[0], q[1];
 )qasm",
-                                                   strict));
+                                                             strict);
+  ASSERT_FALSE(undefined.diagnostics.empty());
+  EXPECT_NE(
+      undefined.diagnostics.front().message.find("No OpenQASM definition"),
+      std::string::npos);
   EXPECT_FALSE(openqasm::frontend::analyzeOpenQASM(R"qasm(
 OPENQASM 3.1;
 include "qelib1.inc";

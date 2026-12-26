@@ -1820,28 +1820,6 @@ Value inverseRyy(QCOProgramBuilder& b) {
   return measureAndReturn(b, q.qubits);
 }
 
-Value twoRyy(QCOProgramBuilder& b) {
-  auto q = b.allocQubitRegister(2);
-  // 0.045 + 0.078 = 0.123
-  std::tie(q[0], q[1]) = b.ryy(0.045, q[0], q[1]);
-  std::tie(q[0], q[1]) = b.ryy(0.078, q[0], q[1]);
-  return measureAndReturn(b, q.qubits);
-}
-
-Value twoRyyOppositePhaseSwappedTargets(QCOProgramBuilder& b) {
-  auto q = b.allocQubitRegister(2);
-  std::tie(q[0], q[1]) = b.ryy(0.123, q[0], q[1]);
-  std::tie(q[1], q[0]) = b.ryy(-0.123, q[1], q[0]);
-  return measureAndReturn(b, q.qubits);
-}
-
-Value twoRyyOppositePhase(QCOProgramBuilder& b) {
-  auto q = b.allocQubitRegister(2);
-  std::tie(q[0], q[1]) = b.ryy(0.123, q[0], q[1]);
-  std::tie(q[0], q[1]) = b.ryy(-0.123, q[0], q[1]);
-  return measureAndReturn(b, q.qubits);
-}
-
 Value twoRyySwappedTargets(QCOProgramBuilder& b) {
   auto q = b.allocQubitRegister(2);
   // 0.045 + 0.078 = 0.123
@@ -1919,33 +1897,11 @@ Value inverseRzz(QCOProgramBuilder& b) {
   return measureAndReturn(b, q.qubits);
 }
 
-Value twoRzz(QCOProgramBuilder& b) {
-  auto q = b.allocQubitRegister(2);
-  // 0.045 + 0.078 = 0.123
-  std::tie(q[0], q[1]) = b.rzz(0.045, q[0], q[1]);
-  std::tie(q[0], q[1]) = b.rzz(0.078, q[0], q[1]);
-  return measureAndReturn(b, q.qubits);
-}
-
 Value twoRzzSwappedTargets(QCOProgramBuilder& b) {
   auto q = b.allocQubitRegister(2);
   // 0.045 + 0.078 = 0.123
   std::tie(q[0], q[1]) = b.rzz(0.045, q[0], q[1]);
   std::tie(q[1], q[0]) = b.rzz(0.078, q[1], q[0]);
-  return measureAndReturn(b, q.qubits);
-}
-
-Value twoRzzOppositePhase(QCOProgramBuilder& b) {
-  auto q = b.allocQubitRegister(2);
-  std::tie(q[0], q[1]) = b.rzz(0.123, q[0], q[1]);
-  std::tie(q[0], q[1]) = b.rzz(-0.123, q[0], q[1]);
-  return measureAndReturn(b, q.qubits);
-}
-
-Value twoRzzOppositePhaseSwappedTargets(QCOProgramBuilder& b) {
-  auto q = b.allocQubitRegister(2);
-  std::tie(q[0], q[1]) = b.rzz(0.123, q[0], q[1]);
-  std::tie(q[1], q[0]) = b.rzz(-0.123, q[1], q[0]);
   return measureAndReturn(b, q.qubits);
 }
 

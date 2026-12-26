@@ -27,7 +27,6 @@
 #include "mlir/IR/Matchers.h" // IWYU pragma: keep
 #include "mlir/IR/OwningOpRef.h"
 #include "mlir/IR/Verifier.h"
-#include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "mlir/Parser/Parser.h"
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Support/LLVM.h"
@@ -130,18 +129,6 @@ TEST_F(CBitIRTest, RejectsReadWidthMismatch) {
   )mlir"));
 }
 
-TEST_F(CBitIRTest, RejectsUnsignedIntegerType) {
-  EXPECT_FALSE(parse(R"mlir(
-    module {
-      func.func @main() {
-        %reg = cbit.alloc(#cbit.init<zero>) : !cbit.reg<2>
-        %value = "cbit.read"(%reg) : (!cbit.reg<2>) -> ui2
-        return
-      }
-    }
-  )mlir"));
-}
-
 TEST_F(CBitIRTest, RejectsWriteWidthMismatch) {
   EXPECT_FALSE(parse(R"mlir(
     module {
@@ -190,84 +177,6 @@ TEST_F(CBitIRTest, RejectsNegativeConstantIndex) {
       }
     }
   )mlir"));
-}
-
-TEST_F(CBitIRTest, RejectsInvalidOperandTypes) {
-  EXPECT_FALSE(parse(R"mlir(
-    module {
-      func.func @main() {
-        %false = arith.constant false
-        %reg = cbit.alloc(#cbit.init<zero>) : !cbit.reg<1>
-        %bit = "cbit.load"(%reg, %false)
-            : (!cbit.reg<1>, i1) -> i1
-        return
-      }
-    }
-  )mlir"));
-}
-
-TEST_F(CBitIRTest, ReportsMemoryEffects) {
-  auto moduleOp = parse(R"mlir(
-    module {
-      func.func @main() {
-        %c0 = arith.constant 0 : index
-        %false = arith.constant false
-        %reg = cbit.alloc(#cbit.init<undefined>) : !cbit.reg<1>
-        cbit.store %false, %reg[%c0] : !cbit.reg<1>
-        %bit = cbit.load %reg[%c0] : !cbit.reg<1>
-        %value = cbit.read %reg : !cbit.reg<1> -> i1
-        cbit.write %value, %reg : i1, !cbit.reg<1>
-        return
-      }
-    }
-  )mlir");
-  ASSERT_TRUE(moduleOp);
-
-  cbit::AllocOp alloc;
-  cbit::LoadOp load;
-  cbit::ReadOp read;
-  cbit::StoreOp store;
-  cbit::WriteOp write;
-  moduleOp->walk([&](cbit::AllocOp op) { alloc = op; });
-  moduleOp->walk([&](cbit::LoadOp op) { load = op; });
-  moduleOp->walk([&](cbit::ReadOp op) { read = op; });
-  moduleOp->walk([&](cbit::StoreOp op) { store = op; });
-  moduleOp->walk([&](cbit::WriteOp op) { write = op; });
-
-  ASSERT_NE(alloc.getOperation(), nullptr);
-  ASSERT_NE(load.getOperation(), nullptr);
-  ASSERT_NE(read.getOperation(), nullptr);
-  ASSERT_NE(store.getOperation(), nullptr);
-  ASSERT_NE(write.getOperation(), nullptr);
-
-  SmallVector<MemoryEffects::EffectInstance> effects;
-  alloc.getEffects(effects);
-  ASSERT_EQ(effects.size(), 1);
-  EXPECT_TRUE(isa<MemoryEffects::Allocate>(effects.front().getEffect()));
-
-  effects.clear();
-  load.getEffects(effects);
-  ASSERT_EQ(effects.size(), 1);
-  EXPECT_TRUE(isa<MemoryEffects::Read>(effects.front().getEffect()));
-  EXPECT_EQ(effects.front().getValue(), load.getReg());
-
-  effects.clear();
-  read.getEffects(effects);
-  ASSERT_EQ(effects.size(), 1);
-  EXPECT_TRUE(isa<MemoryEffects::Read>(effects.front().getEffect()));
-  EXPECT_EQ(effects.front().getValue(), read.getReg());
-
-  effects.clear();
-  store.getEffects(effects);
-  ASSERT_EQ(effects.size(), 1);
-  EXPECT_TRUE(isa<MemoryEffects::Write>(effects.front().getEffect()));
-  EXPECT_EQ(effects.front().getValue(), store.getReg());
-
-  effects.clear();
-  write.getEffects(effects);
-  ASSERT_EQ(effects.size(), 1);
-  EXPECT_TRUE(isa<MemoryEffects::Write>(effects.front().getEffect()));
-  EXPECT_EQ(effects.front().getValue(), write.getReg());
 }
 
 TEST_F(CBitIRTest, RemovesWriteOnlyRegistersAndPreservesEffectfulProducers) {

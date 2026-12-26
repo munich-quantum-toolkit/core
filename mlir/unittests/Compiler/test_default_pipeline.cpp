@@ -98,7 +98,6 @@ namespace {
 struct CompilerPipelineTestCase {
   std::string name;
   QCProgramBuilderFn qcProgramBuilder;
-  QCProgramBuilderFn qcReferenceBuilder;
   bool convertToQIR = true;
   std::optional<std::string_view> qcoPipeline = std::nullopt;
   /// The number of qubits that the compiled QIR uses.
@@ -426,14 +425,12 @@ TEST_P(NativeQCProgramPipelineTest, CanonicalizationConverges) {
 }
 
 TEST_P(NativeQCProgramPipelineTest, EndToEndPipeline) {
-  SCOPED_TRACE(
-      llvm::formatv("CompilerPipeline: {0}, original={1}, qcReference={2}, "
-                    "qcoPipeline={3}",
-                    GetParam().name,
-                    displayName(GetParam().qcProgramBuilder.name),
-                    displayName(GetParam().qcReferenceBuilder.name),
-                    GetParam().qcoPipeline.value_or("default"))
-          .str());
+  SCOPED_TRACE(llvm::formatv("CompilerPipeline: {0}, original={1}, "
+                             "qcoPipeline={2}",
+                             GetParam().name,
+                             displayName(GetParam().qcProgramBuilder.name),
+                             GetParam().qcoPipeline.value_or("default"))
+                   .str());
   const auto& testCase = GetParam();
   const auto name = " (" + testCase.name + ")";
   DeferredPrinter printer;
@@ -470,8 +467,7 @@ TEST_P(NativeQCProgramPipelineTest, EndToEndPipeline) {
   ASSERT_TRUE(succeeded(verify(qc.module())));
   // Compare canonical QC on both sides; compilation retains layout metadata.
   ASSERT_TRUE(succeeded(qc.cleanup()));
-  ASSERT_TRUE(testCase.qcReferenceBuilder);
-  auto expected = buildQCReference(testCase.qcReferenceBuilder);
+  auto expected = buildQCReference(testCase.qcProgramBuilder);
   ASSERT_TRUE(expected);
   expectEquivalent("Final output", qc.str(), expected.get());
 }
@@ -986,63 +982,56 @@ INSTANTIATE_TEST_SUITE_P(
     testing::Values(
         CompilerPipelineTestCase{"StaticQubits",
                                  MQT_NAMED_BUILDER(mlir::qc::staticQubits),
-                                 nullptr, true, std::nullopt, 2},
+                                 true, std::nullopt, 2},
         CompilerPipelineTestCase{
             "StaticQubitsWithOps",
-            MQT_NAMED_BUILDER(mlir::qc::staticQubitsWithOps), nullptr, true,
+            MQT_NAMED_BUILDER(mlir::qc::staticQubitsWithOps), true,
             std::nullopt, 2},
         CompilerPipelineTestCase{
             "StaticQubitsWithParametricOps",
-            MQT_NAMED_BUILDER(mlir::qc::staticQubitsWithParametricOps), nullptr,
-            true, std::nullopt, 2},
+            MQT_NAMED_BUILDER(mlir::qc::staticQubitsWithParametricOps), true,
+            std::nullopt, 2},
         CompilerPipelineTestCase{
             "StaticQubitsWithTwoTargetOps",
-            MQT_NAMED_BUILDER(mlir::qc::staticQubitsWithTwoTargetOps), nullptr,
-            true, std::nullopt, 2},
+            MQT_NAMED_BUILDER(mlir::qc::staticQubitsWithTwoTargetOps), true,
+            std::nullopt, 2},
         CompilerPipelineTestCase{
             "StaticQubitsWithCtrl",
-            MQT_NAMED_BUILDER(mlir::qc::staticQubitsWithCtrl), nullptr, true,
+            MQT_NAMED_BUILDER(mlir::qc::staticQubitsWithCtrl), true,
             std::nullopt, 2},
         CompilerPipelineTestCase{
             "StaticQubitsWithInv",
-            MQT_NAMED_BUILDER(mlir::qc::staticQubitsWithInv), nullptr, true,
+            MQT_NAMED_BUILDER(mlir::qc::staticQubitsWithInv), true,
             std::nullopt, 1},
         CompilerPipelineTestCase{
             "PartialMeasurementToRegister",
-            MQT_NAMED_BUILDER(mlir::qc::partialMeasurementToRegister),
             MQT_NAMED_BUILDER(mlir::qc::partialMeasurementToRegister), false},
         CompilerPipelineTestCase{
             "DynamicallyIndexedMeasurement",
-            MQT_NAMED_BUILDER(mlir::qc::dynamicallyIndexedMeasurement),
             MQT_NAMED_BUILDER(mlir::qc::dynamicallyIndexedMeasurement), false},
         CompilerPipelineTestCase{
             "MeasurementWithoutRegisters",
-            MQT_NAMED_BUILDER(mlir::qc::measurementWithoutRegisters), nullptr,
-            true, std::nullopt, 1},
+            MQT_NAMED_BUILDER(mlir::qc::measurementWithoutRegisters), true,
+            std::nullopt, 1},
         CompilerPipelineTestCase{"HWithoutRegister",
                                  MQT_NAMED_BUILDER(mlir::qc::hWithoutRegister),
-                                 nullptr, true, std::nullopt, 1},
+                                 true, std::nullopt, 1},
         CompilerPipelineTestCase{
             "ReusableUnitaryFunction",
-            MQT_NAMED_BUILDER(mlir::qc::reusableUnitaryFunction),
             MQT_NAMED_BUILDER(mlir::qc::reusableUnitaryFunction), false},
         CompilerPipelineTestCase{
             "ReusableResetFunction",
-            MQT_NAMED_BUILDER(mlir::qc::reusableResetFunction),
             MQT_NAMED_BUILDER(mlir::qc::reusableResetFunction), false},
         CompilerPipelineTestCase{
-            "InverseIswap", MQT_NAMED_BUILDER(mlir::qc::inverseIswap),
-            MQT_NAMED_BUILDER(mlir::qc::inverseIswap), false},
+            "InverseIswap", MQT_NAMED_BUILDER(mlir::qc::inverseIswap), false},
         CompilerPipelineTestCase{
             "QubitReuse", MQT_NAMED_BUILDER(mlir::qc::hGateOnMultipleQubits),
-            nullptr, true, "reuse-qubits,mqt-qco-default", 1},
+            true, "reuse-qubits,mqt-qco-default", 1},
         CompilerPipelineTestCase{"QubitReuseWithLifting",
                                  MQT_NAMED_BUILDER(mlir::qc::measuredBellPair),
-                                 nullptr, true,
-                                 "mqt-qubit-reuse,mqt-qco-default", 1},
+                                 true, "mqt-qubit-reuse,mqt-qco-default", 1},
         CompilerPipelineTestCase{"QubitReuseWithoutLifting",
                                  MQT_NAMED_BUILDER(mlir::qc::measuredBellPair),
-                                 nullptr, true, "reuse-qubits,mqt-qco-default",
-                                 2}));
+                                 true, "reuse-qubits,mqt-qco-default", 2}));
 
 } // namespace mqt::test::compiler::default_pipeline

@@ -699,6 +699,8 @@ namespace {
 struct DynamicGateCase {
   StringRef name;
   size_t numParameters = 0;
+  /// Gates needed in the u, zyz, zxz, zsxx, and gpi bases.
+  std::array<size_t, 5> directGateCounts{};
   Value (*build)(QCOProgramBuilder&, Value) = nullptr;
 };
 
@@ -706,119 +708,51 @@ const std::array DYNAMIC_GATE_CASES = {
     DynamicGateCase{
         .name = "rx",
         .numParameters = 1,
+        .directGateCounts = {1, 3, 1, 5, 3},
         .build = [](QCOProgramBuilder& b, Value q) { return b.rx(0.11, q); },
     },
     DynamicGateCase{
         .name = "ry",
         .numParameters = 1,
+        .directGateCounts = {1, 1, 3, 4, 3},
         .build = [](QCOProgramBuilder& b, Value q) { return b.ry(0.13, q); },
     },
     DynamicGateCase{
         .name = "rz",
         .numParameters = 1,
+        .directGateCounts = {1, 1, 1, 1, 2},
         .build = [](QCOProgramBuilder& b, Value q) { return b.rz(0.17, q); },
     },
     DynamicGateCase{
         .name = "p",
         .numParameters = 1,
+        .directGateCounts = {1, 1, 1, 1, 2},
         .build = [](QCOProgramBuilder& b, Value q) { return b.p(0.19, q); },
     },
     DynamicGateCase{
         .name = "r",
         .numParameters = 2,
+        .directGateCounts = {1, 3, 3, 5, 3},
         .build = [](QCOProgramBuilder& b,
                     Value q) { return b.r(0.23, -0.29, q); },
     },
     DynamicGateCase{
         .name = "u2",
         .numParameters = 2,
+        .directGateCounts = {1, 3, 3, 3, 2},
         .build = [](QCOProgramBuilder& b,
                     Value q) { return b.u2(0.31, -0.37, q); },
     },
     DynamicGateCase{
         .name = "u",
         .numParameters = 3,
+        .directGateCounts = {1, 3, 3, 5, 3},
         .build = [](QCOProgramBuilder& b,
                     Value q) { return b.u(0.41, -0.43, 0.47, q); },
     },
 };
 
-struct DirectSynthesisCounts {
-  size_t u = 0;
-  size_t rz = 0;
-  size_t ry = 0;
-  size_t rx = 0;
-  size_t sx = 0;
-  size_t r = 0;
-  bool gphase = false;
-};
-
 } // namespace
-
-[[nodiscard]] static DirectSynthesisCounts
-expectedDirectSynthesisCounts(StringRef gate, SingleQubitBasis basis) {
-  switch (basis) {
-  case U:
-    return {.u = 1, .gphase = gate == "rz"};
-  case ZYZ:
-    if (gate == "ry") {
-      return {.ry = 1};
-    }
-    if (gate == "rz" || gate == "p") {
-      return {.rz = 1, .gphase = gate == "p"};
-    }
-    return {.rz = 2, .ry = 1, .gphase = gate == "u" || gate == "u2"};
-  case ZXZ:
-    if (gate == "rx") {
-      return {.rx = 1};
-    }
-    if (gate == "rz" || gate == "p") {
-      return {.rz = 1, .gphase = gate == "p"};
-    }
-    return {.rz = 2, .rx = 1, .gphase = gate == "u" || gate == "u2"};
-  case ZSXX:
-    if (gate == "rz" || gate == "p") {
-      return {.rz = 1, .gphase = gate == "p"};
-    }
-    if (gate == "u2") {
-      return {.rz = 2, .sx = 1, .gphase = true};
-    }
-    if (gate == "ry") {
-      return {.rz = 2, .sx = 2, .gphase = true};
-    }
-    return {.rz = 3, .sx = 2, .gphase = true};
-  case GPI:
-    if (gate == "rz" || gate == "p" || gate == "u2") {
-      return {.r = 2, .gphase = gate != "rz"};
-    }
-    return {.r = 3, .gphase = gate == "u"};
-  case XZX:
-  case XYX:
-  case R:
-    llvm_unreachable("basis does not use direct synthesis");
-  }
-  llvm_unreachable("invalid single-qubit synthesis basis");
-}
-
-static void expectDirectSynthesisCounts(func::FuncOp funcOp,
-                                        const DirectSynthesisCounts& expected) {
-  EXPECT_EQ(countOps<UOp>(funcOp), expected.u);
-  EXPECT_EQ(countOps<RZOp>(funcOp), expected.rz);
-  EXPECT_EQ(countOps<RYOp>(funcOp), expected.ry);
-  EXPECT_EQ(countOps<RXOp>(funcOp), expected.rx);
-  EXPECT_EQ(countOps<SXOp>(funcOp), expected.sx);
-  EXPECT_EQ(countOps<ROp>(funcOp), expected.r);
-  EXPECT_EQ(countOps<GPhaseOp>(funcOp), static_cast<size_t>(expected.gphase));
-  EXPECT_EQ(countOps<U2Op>(funcOp), 0U);
-  EXPECT_EQ(countOps<POp>(funcOp), 0U);
-
-  EXPECT_EQ(countOps<math::SinOp>(funcOp), 0U);
-  EXPECT_EQ(countOps<math::CosOp>(funcOp), 0U);
-  EXPECT_EQ(countOps<math::AbsFOp>(funcOp), 0U);
-  EXPECT_EQ(countOps<math::FloorOp>(funcOp), 0U);
-  EXPECT_EQ(countOps<math::AcosOp>(funcOp), 0U);
-  EXPECT_EQ(countOps<math::Atan2Op>(funcOp), 0U);
-}
 
 template <typename ProgramT, typename BeforeT, typename AfterT>
 static void runFuseOnProgram(MLIRContext* ctx, ProgramT program,
@@ -1206,7 +1140,9 @@ TEST(FuseSingleQubitUnitaryRunsTest,
 
   for (const auto& gateCase : DYNAMIC_GATE_CASES) {
     SCOPED_TRACE(gateCase.name.str());
-    for (const auto& [basisName, basis] : directBases) {
+    for (const auto& [directBasis, count] :
+         llvm::zip_equal(directBases, gateCase.directGateCounts)) {
+      const auto& [basisName, basis] = directBasis;
       SCOPED_TRACE(basisName.str());
       auto owned = QCOProgramBuilder::build(
           fx.ctx(), [build = gateCase.build](QCOProgramBuilder& b) {
@@ -1245,8 +1181,15 @@ TEST(FuseSingleQubitUnitaryRunsTest,
           rewriter, parameterizedGate.getOperation(),
           CompilerTarget::SynthesisBasis{.singleQubit = basis});
       ASSERT_TRUE(succeeded(verify(mlirModule)));
-      expectDirectSynthesisCounts(
-          funcOp, expectedDirectSynthesisCounts(gateCase.name, basis));
+      EXPECT_EQ(countBasisGates(funcOp, basis), count);
+      funcOp.walk([basis](Operation* op) {
+        if (isa<UnitaryOpInterface>(op) && !isa<GPhaseOp>(op)) {
+          EXPECT_TRUE(isAllowedBasisGate(*op, basis));
+        }
+        // Native Euler gates need no runtime angle extraction.
+        EXPECT_FALSE((isa<math::SinOp, math::CosOp, math::AbsFOp, math::FloorOp,
+                          math::AcosOp, math::Atan2Op>(op)));
+      });
 
       auto originalFunc = original->lookupSymbol<func::FuncOp>("main");
       ASSERT_TRUE(originalFunc);

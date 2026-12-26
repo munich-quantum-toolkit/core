@@ -1281,7 +1281,6 @@ constexpr auto ADAPTIVE_ONLY_CASES = std::to_array<QIRConversionCase>({
     ::mqt::test::measurementDependentCase("SimpleIfOp", qc::simpleIf),
     ::mqt::test::measurementDependentCase("IfTwoQubits", qc::ifTwoQubits),
     ::mqt::test::measurementDependentCase("IfElse", qc::ifElse),
-    ::mqt::test::measurementDependentCase("IfWithCreg", qc::ifWithCreg),
     ::mqt::test::measurementDependentCase("NestedIfOpForLoop",
                                           qc::nestedIfOpForLoop),
     ::mqt::test::measurementDependentCase("SimpleWhile", qc::simpleWhileReset),

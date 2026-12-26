@@ -450,15 +450,6 @@ INSTANTIATE_TEST_SUITE_P(TwoQubitMatrices, BasisDecomposerTest,
                          testing::Combine(cxBasisCases(),
                                           entangledMatrixCases()));
 
-namespace {
-
-struct Synthesized2QCircuit {
-  OwningOpRef<ModuleOp> mlirModule;
-  func::FuncOp func;
-};
-
-} // namespace
-
 [[nodiscard]] static FailureOr<Matrix4x4>
 computeTwoQubitUnitaryFromFunc(func::FuncOp funcOp) {
   auto dd = llvm::cantFail(dd::Package::create(2));
@@ -475,13 +466,11 @@ computeTwoQubitUnitaryFromFunc(func::FuncOp funcOp) {
   return matrix;
 }
 
-[[nodiscard]] static FailureOr<Synthesized2QCircuit>
-synthesize2QMatrix(MLIRContext* ctx, const Matrix4x4& target,
-                   const CompilerTarget::SynthesisBasis basis) {
+static void
+expectSynthesized2QMatrix(MLIRContext* ctx, const Matrix4x4& target,
+                          const CompilerTarget::SynthesisBasis basis) {
   const auto decomposition = decomposeUnitary2QWeyl(target, *basis.entangler);
-  if (!decomposition) {
-    return failure();
-  }
+  ASSERT_TRUE(decomposition);
   OwningOpRef mlirModule = ModuleOp::create(UnknownLoc::get(ctx));
   OpBuilder builder(ctx);
   builder.setInsertionPointToStart(mlirModule->getBody());
@@ -500,19 +489,8 @@ synthesize2QMatrix(MLIRContext* ctx, const Matrix4x4& target,
   emitGPhaseIfNeeded(builder, loc, synthesized.globalPhase);
   func::ReturnOp::create(builder, loc,
                          ValueRange{synthesized.qubit0, synthesized.qubit1});
-  return Synthesized2QCircuit{
-      .mlirModule = std::move(mlirModule),
-      .func = func,
-  };
-}
-
-static void
-expectSynthesized2QMatrix(MLIRContext* ctx, const Matrix4x4& target,
-                          const CompilerTarget::SynthesisBasis basis) {
-  const auto circuit = synthesize2QMatrix(ctx, target, basis);
-  ASSERT_TRUE(succeeded(circuit));
-  ASSERT_TRUE(succeeded(verify(*circuit->mlirModule)));
-  const auto actual = computeTwoQubitUnitaryFromFunc(circuit->func);
+  ASSERT_TRUE(succeeded(verify(*mlirModule)));
+  const auto actual = computeTwoQubitUnitaryFromFunc(func);
   ASSERT_TRUE(succeeded(actual));
   EXPECT_TRUE(actual->isApprox(target, WEYL_TOLERANCE));
 }

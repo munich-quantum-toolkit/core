@@ -602,13 +602,7 @@ Value multipleControlledRyy(QCOProgramBuilder& b);
 
 Value inverseRyy(QCOProgramBuilder& b);
 
-Value twoRyy(QCOProgramBuilder& b);
-
 Value twoRyySwappedTargets(QCOProgramBuilder& b);
-
-Value twoRyyOppositePhase(QCOProgramBuilder& b);
-
-Value twoRyyOppositePhaseSwappedTargets(QCOProgramBuilder& b);
 
 // --- RZXOp ---------------------------------------------------------------- //
 
@@ -630,13 +624,7 @@ Value multipleControlledRzz(QCOProgramBuilder& b);
 
 Value inverseRzz(QCOProgramBuilder& b);
 
-Value twoRzz(QCOProgramBuilder& b);
-
 Value twoRzzSwappedTargets(QCOProgramBuilder& b);
-
-Value twoRzzOppositePhase(QCOProgramBuilder& b);
-
-Value twoRzzOppositePhaseSwappedTargets(QCOProgramBuilder& b);
 
 // --- XXPlusYYOp ----------------------------------------------------------- //
 

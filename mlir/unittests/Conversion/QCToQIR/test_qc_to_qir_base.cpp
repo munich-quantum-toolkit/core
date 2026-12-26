@@ -82,33 +82,6 @@ static LogicalResult runQCToQIRBaseConversion(ModuleOp moduleOp) {
   return pm.run(moduleOp);
 }
 
-static void expectFollowingXIsUncontrolled(
-    const function_ref<void(qc::QCProgramBuilder&, Value, Value)>
-        buildModifier) {
-  MLIRContext context;
-  context.loadDialect<qc::QCDialect, arith::ArithDialect, func::FuncDialect,
-                      LLVM::LLVMDialect>();
-  qc::QCProgramBuilder builder(&context);
-  auto control = builder.allocQubit();
-  auto target = builder.allocQubit();
-  buildModifier(builder, control, target);
-  builder.x(target);
-  auto moduleOp = builder.finalize();
-  ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
-  ASSERT_TRUE(succeeded(runQCToQIRBaseConversion(*moduleOp)));
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
-
-  size_t xCalls = 0;
-  size_t controlledXCalls = 0;
-  moduleOp->walk([&](LLVM::CallOp call) {
-    xCalls += call.getCallee() == mlir::qir::QIR_X;
-    controlledXCalls += call.getCallee() == mlir::qir::QIR_CX;
-  });
-  EXPECT_EQ(xCalls, 1);
-  EXPECT_EQ(controlledXCalls, 0);
-}
-
 TEST_F(QCToQIRBaseNativeTest, RejectsExplicitRuntimeAssertions) {
   qc::QCProgramBuilder builder(&context);
   cf::AssertOp::create(builder, builder.getUnknownLoc(),
@@ -379,11 +352,26 @@ TEST_F(QCToQIRBaseNativeTest, AllowsGateAfterMeasurementOnIndependentQubit) {
 }
 
 TEST_F(QCToQIRBaseNativeTest, ControlledBarrierDoesNotControlFollowingGate) {
-  expectFollowingXIsUncontrolled(
-      [](qc::QCProgramBuilder& builder, Value control, Value target) {
-        builder.ctrl(control, target,
-                     [&](Value bodyTarget) { builder.barrier(bodyTarget); });
-      });
+  qc::QCProgramBuilder builder(&context);
+  auto control = builder.allocQubit();
+  auto target = builder.allocQubit();
+  builder.ctrl(control, target,
+               [&](Value bodyTarget) { builder.barrier(bodyTarget); });
+  builder.x(target);
+  auto moduleOp = builder.finalize();
+  ASSERT_TRUE(moduleOp);
+  ASSERT_TRUE(succeeded(verify(*moduleOp)));
+  ASSERT_TRUE(succeeded(runQCToQIRBaseConversion(*moduleOp)));
+  ASSERT_TRUE(succeeded(verify(*moduleOp)));
+
+  size_t xCalls = 0;
+  size_t controlledXCalls = 0;
+  moduleOp->walk([&](LLVM::CallOp call) {
+    xCalls += call.getCallee() == mlir::qir::QIR_X;
+    controlledXCalls += call.getCallee() == mlir::qir::QIR_CX;
+  });
+  EXPECT_EQ(xCalls, 1);
+  EXPECT_EQ(controlledXCalls, 0);
 }
 
 TEST_F(QCToQIRBaseNativeTest, RejectsResidualClassicalComputations) {

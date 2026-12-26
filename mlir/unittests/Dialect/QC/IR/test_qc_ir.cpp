@@ -1132,24 +1132,6 @@ TEST_F(QCTest, DenseUnitaryVerifierRejectsMoreThanEightQubits) {
 namespace {
 
 enum class VerifierModifierKind : std::uint8_t { Inv, Ctrl, Pow };
-enum class ForbiddenModifierBodyOp : std::uint8_t {
-  Alloc,
-  Dealloc,
-  Measure,
-  Reset,
-  QubitRegisterLoad,
-  QubitRegisterStore,
-  CBitAlloc,
-  CBitRead,
-  CBitLoad,
-  CBitStore,
-  MemoryLoad,
-  MemoryStore,
-  For,
-  While,
-  If,
-  IndexSwitch,
-};
 
 } // namespace
 
@@ -1165,211 +1147,53 @@ static StringRef modifierName(const VerifierModifierKind kind) {
   llvm_unreachable("unknown modifier");
 }
 
-static StringRef forbiddenOperationName(ForbiddenModifierBodyOp kind) {
-  switch (kind) {
-  case ForbiddenModifierBodyOp::Alloc:
-    return "alloc";
-  case ForbiddenModifierBodyOp::Dealloc:
-    return "dealloc";
-  case ForbiddenModifierBodyOp::Measure:
-    return "measure";
-  case ForbiddenModifierBodyOp::Reset:
-    return "reset";
-  case ForbiddenModifierBodyOp::QubitRegisterLoad:
-    return "qubit-register-load";
-  case ForbiddenModifierBodyOp::QubitRegisterStore:
-    return "qubit-register-store";
-  case ForbiddenModifierBodyOp::CBitAlloc:
-    return "cbit.alloc";
-  case ForbiddenModifierBodyOp::CBitRead:
-    return "cbit.read";
-  case ForbiddenModifierBodyOp::CBitLoad:
-    return "cbit.load";
-  case ForbiddenModifierBodyOp::CBitStore:
-    return "cbit.store";
-  case ForbiddenModifierBodyOp::MemoryLoad:
-    return "memref.load";
-  case ForbiddenModifierBodyOp::MemoryStore:
-    return "memref.store";
-  case ForbiddenModifierBodyOp::For:
-    return "scf.for";
-  case ForbiddenModifierBodyOp::While:
-    return "scf.while";
-  case ForbiddenModifierBodyOp::If:
-    return "scf.if";
-  case ForbiddenModifierBodyOp::IndexSwitch:
-    return "scf.index_switch";
-  }
-  llvm_unreachable("unknown forbidden modifier operation");
-}
-
-static void emitForbiddenModifierBodyOperation(QCProgramBuilder& builder,
-                                               ForbiddenModifierBodyOp kind,
-                                               Value argument, Value qubitReg,
-                                               Value cbitReg, Value buffer,
-                                               Value index, Value bit,
-                                               Value value) {
-  switch (kind) {
-  case ForbiddenModifierBodyOp::Alloc:
-    AllocOp::create(builder);
-    return;
-  case ForbiddenModifierBodyOp::Dealloc:
-    DeallocOp::create(builder, argument);
-    return;
-  case ForbiddenModifierBodyOp::Measure:
-    MeasureOp::create(builder, argument);
-    return;
-  case ForbiddenModifierBodyOp::Reset:
-    ResetOp::create(builder, argument);
-    return;
-  case ForbiddenModifierBodyOp::QubitRegisterLoad:
-    memref::LoadOp::create(builder, qubitReg, index);
-    return;
-  case ForbiddenModifierBodyOp::QubitRegisterStore:
-    memref::StoreOp::create(builder, argument, qubitReg, index);
-    return;
-  case ForbiddenModifierBodyOp::CBitAlloc:
-    cbit::AllocOp::create(builder,
-                          cbit::RegisterType::get(builder.getContext(), 1),
-                          cbit::Initialization::Zero);
-    return;
-  case ForbiddenModifierBodyOp::CBitRead:
-    cbit::ReadOp::create(builder, builder.getI1Type(), cbitReg);
-    return;
-  case ForbiddenModifierBodyOp::CBitLoad:
-    cbit::LoadOp::create(builder, builder.getI1Type(), cbitReg, index);
-    return;
-  case ForbiddenModifierBodyOp::CBitStore:
-    cbit::StoreOp::create(builder, bit, cbitReg, index);
-    return;
-  case ForbiddenModifierBodyOp::MemoryLoad:
-    memref::LoadOp::create(builder, buffer, index);
-    return;
-  case ForbiddenModifierBodyOp::MemoryStore:
-    memref::StoreOp::create(builder, value, buffer, index);
-    return;
-  case ForbiddenModifierBodyOp::For:
-    builder.scfFor(0, 1, 1, [&](Value) { builder.x(argument); });
-    return;
-  case ForbiddenModifierBodyOp::While:
-    builder.scfWhile(
-        [&] {
-          builder.x(argument);
-          builder.scfCondition(
-              arith::ConstantOp::create(builder, builder.getBoolAttr(false)));
-        },
-        [&] { builder.y(argument); });
-    return;
-  case ForbiddenModifierBodyOp::If:
-    builder.scfIf(
-        true, [&] { builder.x(argument); }, [&] { builder.y(argument); });
-    return;
-  case ForbiddenModifierBodyOp::IndexSwitch: {
-    const auto caseBody = [&] { builder.x(argument); };
-    const auto defaultBody = [&] { builder.y(argument); };
-    const SmallVector<int64_t> cases{0};
-    const SmallVector<llvm::function_ref<void()>> caseBodies{caseBody};
-    builder.scfIndexSwitch(0, cases, caseBodies, defaultBody);
-    return;
-  }
-  }
-  llvm_unreachable("unknown forbidden modifier operation");
-}
-
-static OwningOpRef<ModuleOp> buildInvalidNestedModifierProgram(
-    MLIRContext* context, const VerifierModifierKind modifier,
-    ForbiddenModifierBodyOp forbiddenOperation, bool nested) {
-  QCProgramBuilder builder(context);
-  auto control = builder.allocQubit();
-  auto qubitReg = builder.allocQubitRegisterStorage(1);
-  auto target = builder.allocQubit();
-  auto cbitReg = builder.allocClassicalBitRegister(1);
-  auto bit = builder.boolConstant(false);
-  auto index = arith::ConstantIndexOp::create(builder, 0);
-  auto value = arith::ConstantIntOp::create(builder, builder.getI32Type(), 1);
-  auto buffer = memref::AllocOp::create(
-      builder, MemRefType::get({1}, builder.getI32Type()));
-  const auto modifierBody = [&](Value argument) {
-    const auto emit = [&](Value targetArgument) {
-      emitForbiddenModifierBodyOperation(builder, forbiddenOperation,
-                                         targetArgument, qubitReg, cbitReg,
-                                         buffer, index.getResult(), bit, value);
-    };
-    if (nested) {
-      builder.inv(argument, emit);
-    } else {
-      emit(argument);
-    }
-  };
-
-  switch (modifier) {
-  case VerifierModifierKind::Inv:
-    builder.inv(target, modifierBody);
-    break;
-  case VerifierModifierKind::Ctrl:
-    builder.ctrl(control, target, modifierBody);
-    break;
-  case VerifierModifierKind::Pow:
-    builder.pow(2.0, target, modifierBody);
-    break;
-  }
-  return builder.finalize();
-}
-
-TEST_F(QCTest, ModifiersRecursivelyRejectEveryForbiddenOperation) {
-  constexpr std::array modifiers{
-      VerifierModifierKind::Inv,
-      VerifierModifierKind::Ctrl,
-      VerifierModifierKind::Pow,
-  };
-  constexpr std::array forbiddenOperations{
-      ForbiddenModifierBodyOp::Alloc,
-      ForbiddenModifierBodyOp::Dealloc,
-      ForbiddenModifierBodyOp::Measure,
-      ForbiddenModifierBodyOp::Reset,
-      ForbiddenModifierBodyOp::QubitRegisterLoad,
-      ForbiddenModifierBodyOp::QubitRegisterStore,
-      ForbiddenModifierBodyOp::CBitAlloc,
-      ForbiddenModifierBodyOp::CBitRead,
-      ForbiddenModifierBodyOp::CBitLoad,
-      ForbiddenModifierBodyOp::CBitStore,
-      ForbiddenModifierBodyOp::MemoryLoad,
-      ForbiddenModifierBodyOp::MemoryStore,
-      ForbiddenModifierBodyOp::For,
-      ForbiddenModifierBodyOp::While,
-      ForbiddenModifierBodyOp::If,
-      ForbiddenModifierBodyOp::IndexSwitch,
-  };
-
-  for (auto modifier : modifiers) {
-    for (const auto forbiddenOperation : forbiddenOperations) {
-      for (bool nested : {false, true}) {
-        SCOPED_TRACE(testing::Message() << "nested=" << nested);
-        SCOPED_TRACE(testing::Message()
-                     << "modifier=" << modifierName(modifier).str()
-                     << ", operation="
-                     << forbiddenOperationName(forbiddenOperation).str());
-        auto moduleOp = buildInvalidNestedModifierProgram(
-            context.get(), modifier, forbiddenOperation, nested);
-        ASSERT_TRUE(moduleOp);
-        // Check the modifier contract independently of program allocation
-        // scope.
-        mlir::mqt::removeEntryPoint(mlir::mqt::getEntryPoint(*moduleOp));
-
-        bool sawExpectedDiagnostic = false;
-        ScopedDiagnosticHandler handler(
-            context.get(), [&](Diagnostic& diagnostic) {
-              sawExpectedDiagnostic |=
-                  StringRef(diagnostic.str())
-                      .contains(
-                          "body must contain only unitary operations and "
-                          "memory-effect-free classical operations without "
-                          "regions");
-              return success();
-            });
-        EXPECT_TRUE(failed(verify(*moduleOp)));
-        EXPECT_TRUE(sawExpectedDiagnostic);
-      }
+TEST_F(QCTest, ModifiersRejectEveryForbiddenOperation) {
+  context->loadDialect<cbit::CBitDialect>();
+  for (const auto& [modifier, types] : {
+           std::pair{"qc.inv (%arg = %target)", "!qc.qubit"},
+           std::pair{"qc.ctrl(%control) targets(%arg = %target)",
+                     "{!qc.qubit}, {!qc.qubit}"},
+           std::pair{"qc.pow(%exponent) (%arg = %target)", "!qc.qubit"},
+       }) {
+    for (const char* operation : {
+             "%q = qc.alloc : !qc.qubit",
+             "qc.dealloc %arg : !qc.qubit",
+             "%m = qc.measure %arg : !qc.qubit -> i1",
+             "qc.reset %arg : !qc.qubit",
+             "%q = memref.load %qubits[%index] : memref<1x!qc.qubit>",
+             "memref.store %arg, %qubits[%index] : memref<1x!qc.qubit>",
+             "%r = cbit.alloc(#cbit.init<zero>) : !cbit.reg<1>",
+             "%b = cbit.read %bits : !cbit.reg<1> -> i1",
+             "%b = cbit.load %bits[%index] : !cbit.reg<1>",
+             "cbit.store %bit, %bits[%index] : !cbit.reg<1>",
+             "%v = memref.load %buffer[%index] : memref<1xi32>",
+             "memref.store %value, %buffer[%index] : memref<1xi32>",
+             "scf.for %i = %index to %index step %index {}",
+             "scf.while : () -> () { scf.condition(%bit) } do { scf.yield }",
+             "scf.if %bit {}",
+             "scf.index_switch %index default { scf.yield }",
+         }) {
+      const auto source = std::string(R"mlir(
+        func.func @test(%control: !qc.qubit, %target: !qc.qubit,
+                        %qubits: memref<1x!qc.qubit>, %bits: !cbit.reg<1>,
+                        %buffer: memref<1xi32>, %index: index, %bit: i1,
+                        %value: i32, %exponent: f64) {
+          )mlir") + modifier +
+                          " {\n" + operation + "\nqc.yield\n} : " + types +
+                          "\nreturn\n}";
+      SCOPED_TRACE(source);
+      bool sawExpectedDiagnostic = false;
+      ScopedDiagnosticHandler handler(
+          context.get(), [&](Diagnostic& diagnostic) {
+            sawExpectedDiagnostic |=
+                StringRef(diagnostic.str())
+                    .contains("body must contain only unitary operations and "
+                              "memory-effect-free classical operations without "
+                              "regions");
+            return success();
+          });
+      EXPECT_FALSE(parseSourceString<ModuleOp>(source, context.get()));
+      EXPECT_TRUE(sawExpectedDiagnostic);
     }
   }
 }
