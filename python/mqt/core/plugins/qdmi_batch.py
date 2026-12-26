@@ -116,6 +116,7 @@ class Batch(ABC, Generic[_Result]):
         self._entries = list(entries)
         self._max_retries = max_retries
         self._cancelled = False
+        self._submitting = False
         self._group_by = tuple(group_by) if group_by is not None else None
         if seed is not None:
             if isinstance(seed, SupportsIndex):
@@ -197,9 +198,23 @@ class Batch(ABC, Generic[_Result]):
         """Submit selected entries, retaining earlier work if admission fails.
 
         The adapter's submission error preserves the original cause.
+
+        Raises:
+            RuntimeError: If a callback tries to submit more work on this batch.
         """
         if not indices:
             return
+        # A tracker can call back into the batch while later groups are still untouched.
+        if self._submitting:
+            msg = "Batch submission is already in progress."
+            raise RuntimeError(msg)
+        self._submitting = True
+        try:
+            self._submit_groups(indices, automatic=automatic)
+        finally:
+            self._submitting = False
+
+    def _submit_groups(self, indices: Sequence[int], *, automatic: bool) -> None:
         groups: dict[Hashable, list[int]] = {}
         for index in indices:
             key = self._group_by[index] if self._group_by is not None else index
