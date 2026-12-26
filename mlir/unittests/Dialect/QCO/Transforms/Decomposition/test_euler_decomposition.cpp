@@ -46,9 +46,11 @@
 #include "mlir/Support/WalkResult.h"
 #include "mlir/Transforms/Passes.h"
 
+#include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/StringRef.h"
 #include "llvm/Support/FormatVariadic.h"
 
 #include <array>
@@ -569,9 +571,7 @@ static WalkResult visitBasisGateOp(Operation* op, StringRef basis,
 }
 
 static void skipBeforeFuse(func::FuncOp /*funcOp*/,
-                           const Matrix2x2& /*original*/) {
-  // Pre-fuse checks are not required for this scenario.
-}
+                           const Matrix2x2& /*original*/) {}
 
 template <typename ParentOp>
 [[nodiscard]] static Matrix2x2 matrixInParent(func::FuncOp funcOp) {
@@ -607,10 +607,6 @@ static void expectFusePreserved(func::FuncOp funcOp, const Matrix2x2& original,
   return SXOp::getUnitaryMatrix() * RZOp::unitaryMatrix(0.321);
 }
 
-[[nodiscard]] static Matrix2x2 overlongZSXXPureZRunMatrix() {
-  return SXOp::getUnitaryMatrix() * RZOp::unitaryMatrix(std::numbers::pi) *
-         SXOp::getUnitaryMatrix();
-}
 template <typename OpTy, typename ParentOp>
 [[nodiscard]] static std::size_t countInParent(func::FuncOp funcOp) {
   std::size_t count = 0;
@@ -1037,10 +1033,52 @@ TEST(FuseSingleQubitUnitaryRunsTest, MergesUnboundedShortSameAxisRun) {
   }
 }
 
+static void makeDynamicGate(func::FuncOp funcOp,
+                            const DynamicGateCase& gateCase,
+                            UnitaryOpInterface& gate) {
+  ASSERT_TRUE(funcOp);
+  SmallVector<UnitaryOpInterface> gates;
+  funcOp.walk([&](UnitaryOpInterface op) {
+    if (op.getNumParams() != 0) {
+      gates.push_back(op);
+    }
+  });
+  ASSERT_EQ(gates.size(), 1U);
+  gate = gates.front();
+  ASSERT_EQ(gate.getBaseSymbol(), gateCase.name);
+  ASSERT_EQ(gate.getNumParams(), gateCase.numParameters);
+  SmallVector<Value> parameters(gate.getParameters().begin(),
+                                gate.getParameters().end());
+  ASSERT_EQ(parameters.size(), gateCase.numParameters);
+  for (auto [index, parameter] : llvm::enumerate(parameters)) {
+    ASSERT_TRUE(succeeded(funcOp.insertArgument(
+        index, Float64Type::get(funcOp.getContext()), {}, funcOp.getLoc())));
+    parameter.replaceAllUsesWith(funcOp.getArgument(index));
+  }
+  ASSERT_TRUE(succeeded(verify(funcOp->getParentOfType<ModuleOp>())));
+}
+
+static void expectBoundEuler(ModuleOp original, ModuleOp actual,
+                             ArrayRef<double> values, StringRef basis) {
+  auto originalFunc = original.lookupSymbol<func::FuncOp>("main");
+  auto actualFunc = actual.lookupSymbol<func::FuncOp>("main");
+  ASSERT_TRUE(originalFunc);
+  ASSERT_TRUE(actualFunc);
+  bindLeadingArguments(originalFunc, values);
+  bindLeadingArguments(actualFunc, values);
+  ASSERT_TRUE(succeeded(canonicalizeBoundValues(original)));
+  ASSERT_TRUE(succeeded(canonicalizeBoundValues(actual)));
+  ASSERT_TRUE(succeeded(verify(original)));
+  ASSERT_TRUE(succeeded(verify(actual)));
+  const Matrix2x2 expected = compute1QUnitaryMatrix(originalFunc.getBody());
+  expectMatrixPreserved(actualFunc, expected, basis);
+}
+
+constexpr std::array DYNAMIC_EULER_ANGLES = {0.37, -0.61, 0.83};
+
 TEST(FuseSingleQubitUnitaryRunsTest, FusesNamedDynamicGatesInAllBases) {
   TestFixture fx;
   fx.setUp();
-  constexpr std::array boundValues = {0.37, -0.61, 0.83};
 
   for (const auto& gateCase : DYNAMIC_GATE_CASES) {
     SCOPED_TRACE(gateCase.name.str());
@@ -1057,28 +1095,8 @@ TEST(FuseSingleQubitUnitaryRunsTest, FusesNamedDynamicGatesInAllBases) {
 
       ModuleOp mlirModule = *owned;
       auto funcOp = mlirModule.lookupSymbol<func::FuncOp>("main");
-      ASSERT_TRUE(funcOp);
-      for (size_t i = 0; i < gateCase.numParameters; ++i) {
-        ASSERT_TRUE(succeeded(funcOp.insertArgument(
-            i, Float64Type::get(fx.ctx()), {}, funcOp.getLoc())));
-      }
-
-      SmallVector<UnitaryOpInterface> parameterizedGates;
-      funcOp.walk([&](UnitaryOpInterface unitary) {
-        if (unitary.getNumParams() != 0) {
-          parameterizedGates.push_back(unitary);
-        }
-      });
-      ASSERT_EQ(parameterizedGates.size(), 1U);
-      UnitaryOpInterface parameterizedGate = parameterizedGates.front();
-      ASSERT_EQ(parameterizedGate.getBaseSymbol(), gateCase.name);
-      ASSERT_EQ(parameterizedGate.getNumParams(), gateCase.numParameters);
-      SmallVector<Value> parameters(parameterizedGate.getParameters().begin(),
-                                    parameterizedGate.getParameters().end());
-      for (auto [index, parameter] : llvm::enumerate(parameters)) {
-        parameter.replaceAllUsesWith(funcOp.getArgument(index));
-      }
-      ASSERT_TRUE(succeeded(verify(mlirModule)));
+      UnitaryOpInterface gate;
+      ASSERT_NO_FATAL_FAILURE(makeDynamicGate(funcOp, gateCase, gate));
 
       OwningOpRef<ModuleOp> original = cast<ModuleOp>(mlirModule->clone());
       ASSERT_TRUE(succeeded(runFuse(mlirModule, basis)));
@@ -1112,17 +1130,10 @@ TEST(FuseSingleQubitUnitaryRunsTest, FusesNamedDynamicGatesInAllBases) {
       EXPECT_TRUE(llvm::all_of(dependsOnParameter,
                                [](bool depends) { return depends; }));
 
-      ArrayRef values{boundValues.data(), gateCase.numParameters};
-      auto originalFunc = original->lookupSymbol<func::FuncOp>("main");
-      ASSERT_TRUE(originalFunc);
-      bindLeadingArguments(originalFunc, values);
-      bindLeadingArguments(funcOp, values);
-      ASSERT_TRUE(succeeded(canonicalizeBoundValues(*original)));
-      ASSERT_TRUE(succeeded(canonicalizeBoundValues(mlirModule)));
-      ASSERT_TRUE(succeeded(verify(*original)));
-      ASSERT_TRUE(succeeded(verify(mlirModule)));
-      const Matrix2x2 expected = compute1QUnitaryMatrix(originalFunc.getBody());
-      expectMatrixPreserved(funcOp, expected, basis);
+      ASSERT_NO_FATAL_FAILURE(expectBoundEuler(
+          *original, mlirModule,
+          ArrayRef(DYNAMIC_EULER_ANGLES).take_front(gateCase.numParameters),
+          basis));
     });
   }
 }
@@ -1131,7 +1142,6 @@ TEST(FuseSingleQubitUnitaryRunsTest,
      DirectlySynthesizesParameterizedGatesInNativeEulerBases) {
   TestFixture fx;
   fx.setUp();
-  constexpr std::array boundValues = {0.37, -0.61, 0.83};
   const std::array directBases = {
       std::pair{StringRef{"u"}, U},     std::pair{StringRef{"zyz"}, ZYZ},
       std::pair{StringRef{"zxz"}, ZXZ}, std::pair{StringRef{"zsxx"}, ZSXX},
@@ -1154,31 +1164,13 @@ TEST(FuseSingleQubitUnitaryRunsTest,
 
       ModuleOp mlirModule = *owned;
       auto funcOp = mlirModule.lookupSymbol<func::FuncOp>("main");
-      ASSERT_TRUE(funcOp);
-      for (size_t i = 0; i < gateCase.numParameters; ++i) {
-        ASSERT_TRUE(succeeded(funcOp.insertArgument(
-            i, Float64Type::get(fx.ctx()), {}, funcOp.getLoc())));
-      }
-
-      UnitaryOpInterface parameterizedGate;
-      funcOp.walk([&](UnitaryOpInterface unitary) {
-        if (unitary.getBaseSymbol() == gateCase.name) {
-          parameterizedGate = unitary;
-        }
-      });
-      ASSERT_TRUE(parameterizedGate);
-      SmallVector<Value> parameters(parameterizedGate.getParameters().begin(),
-                                    parameterizedGate.getParameters().end());
-      ASSERT_EQ(parameters.size(), gateCase.numParameters);
-      for (auto [index, parameter] : llvm::enumerate(parameters)) {
-        parameter.replaceAllUsesWith(funcOp.getArgument(index));
-      }
-      ASSERT_TRUE(succeeded(verify(mlirModule)));
+      UnitaryOpInterface gate;
+      ASSERT_NO_FATAL_FAILURE(makeDynamicGate(funcOp, gateCase, gate));
 
       OwningOpRef<ModuleOp> original = cast<ModuleOp>(mlirModule->clone());
       IRRewriter rewriter(fx.ctx());
       synthesizeParameterizedUnitary1Q(
-          rewriter, parameterizedGate.getOperation(),
+          rewriter, gate.getOperation(),
           CompilerTarget::SynthesisBasis{.singleQubit = basis});
       ASSERT_TRUE(succeeded(verify(mlirModule)));
       EXPECT_EQ(countBasisGates(funcOp, basis), count);
@@ -1191,17 +1183,10 @@ TEST(FuseSingleQubitUnitaryRunsTest,
                           math::AcosOp, math::Atan2Op>(op)));
       });
 
-      auto originalFunc = original->lookupSymbol<func::FuncOp>("main");
-      ASSERT_TRUE(originalFunc);
-      ArrayRef values{boundValues.data(), gateCase.numParameters};
-      bindLeadingArguments(originalFunc, values);
-      bindLeadingArguments(funcOp, values);
-      ASSERT_TRUE(succeeded(canonicalizeBoundValues(*original)));
-      ASSERT_TRUE(succeeded(canonicalizeBoundValues(mlirModule)));
-      ASSERT_TRUE(succeeded(verify(*original)));
-      ASSERT_TRUE(succeeded(verify(mlirModule)));
-      const Matrix2x2 expected = compute1QUnitaryMatrix(originalFunc.getBody());
-      expectMatrixPreserved(funcOp, expected, basisName);
+      ASSERT_NO_FATAL_FAILURE(expectBoundEuler(
+          *original, mlirModule,
+          ArrayRef(DYNAMIC_EULER_ANGLES).take_front(gateCase.numParameters),
+          basisName));
     }
   }
 }
@@ -1222,18 +1207,8 @@ TEST(FuseSingleQubitUnitaryRunsTest, DirectlySynthesizesCardinalAxesInRBasis) {
         });
     ASSERT_TRUE(owned);
     auto funcOp = owned->lookupSymbol<func::FuncOp>("main");
-    ASSERT_TRUE(funcOp);
-    ASSERT_TRUE(succeeded(funcOp.insertArgument(0, Float64Type::get(fx.ctx()),
-                                                {}, funcOp.getLoc())));
     UnitaryOpInterface gate;
-    funcOp.walk([&](UnitaryOpInterface op) {
-      if (op.getBaseSymbol() == gateCase.name) {
-        gate = op;
-      }
-    });
-    ASSERT_TRUE(gate);
-    gate.getParameter(0).replaceAllUsesWith(funcOp.getArgument(0));
-    ASSERT_TRUE(succeeded(verify(*owned)));
+    ASSERT_NO_FATAL_FAILURE(makeDynamicGate(funcOp, gateCase, gate));
     IRRewriter rewriter(fx.ctx());
     synthesizeParameterizedUnitary1Q(
         rewriter, gate.getOperation(),
@@ -1327,18 +1302,8 @@ TEST(FuseSingleQubitUnitaryRunsTest,
       SCOPED_TRACE(values.front());
       OwningOpRef<ModuleOp> boundOriginal = original->clone();
       OwningOpRef<ModuleOp> boundActual = cast<ModuleOp>(mlirModule->clone());
-      auto originalFunc = boundOriginal->lookupSymbol<func::FuncOp>("main");
-      auto actualFunc = boundActual->lookupSymbol<func::FuncOp>("main");
-      ASSERT_TRUE(originalFunc);
-      ASSERT_TRUE(actualFunc);
-      bindLeadingArguments(originalFunc, values);
-      bindLeadingArguments(actualFunc, values);
-      ASSERT_TRUE(succeeded(canonicalizeBoundValues(*boundOriginal)));
-      ASSERT_TRUE(succeeded(canonicalizeBoundValues(*boundActual)));
-      ASSERT_TRUE(succeeded(verify(*boundOriginal)));
-      ASSERT_TRUE(succeeded(verify(*boundActual)));
-      const Matrix2x2 expected = compute1QUnitaryMatrix(originalFunc.getBody());
-      expectMatrixPreserved(actualFunc, expected, basis);
+      ASSERT_NO_FATAL_FAILURE(
+          expectBoundEuler(*boundOriginal, *boundActual, values, basis));
     }
   }
 }
@@ -1434,9 +1399,8 @@ TEST(FuseSingleQubitUnitaryRunsTest,
         ASSERT_EQ(countZSXXGates(funcOp), 3U);
       },
       [&fx](func::FuncOp funcOp, const Matrix2x2& original) {
-        EXPECT_EQ(
-            countZSXXGates(funcOp),
-            expectedGateCount(fx.ctx(), overlongZSXXPureZRunMatrix(), ZSXX));
+        EXPECT_EQ(countZSXXGates(funcOp),
+                  expectedGateCount(fx.ctx(), original, ZSXX));
         expectFusePreserved(funcOp, original, "zsxx");
       });
 }
