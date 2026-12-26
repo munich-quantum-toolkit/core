@@ -64,3 +64,15 @@ def test_generated_navigation(tmp_path: Path, check_links: Callable[[Path], list
 def test_missing_build(tmp_path: Path, check_links: Callable[[Path], list[str]]) -> None:
     """An empty output directory must not count as a validated site."""
     assert check_links(tmp_path) == [f"No HTML pages found in {tmp_path}"]
+
+
+def test_root_relative_links(tmp_path: Path, check_links: Callable[[Path], list[str]]) -> None:
+    """Root-relative links resolve against the documentation root."""
+    (tmp_path / "index.html").write_text('<h1 id="top">Home</h1>', encoding="utf-8")
+    nested = tmp_path / "nested"
+    nested.mkdir()
+    (nested / "page.html").write_text(
+        '<a href="/index.html">root</a><a href="/../index.html">normalized</a><a href="/absent.html">missing</a>',
+        encoding="utf-8",
+    )
+    assert check_links(tmp_path) == ["nested/page.html: missing file: /absent.html"]
