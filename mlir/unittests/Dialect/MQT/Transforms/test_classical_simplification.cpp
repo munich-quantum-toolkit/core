@@ -86,7 +86,6 @@ TEST_F(ClassicalSimplificationTest, PayloadControlInlinesDefaultOnlySwitch) {
   )mlir",
                                               &context_);
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
   mlir::mqt::LegalizeControlFlowOptions options;
   options.payloadSpec = R"mlir(#mqt.payload_spec<
     format = <id = "openqasm", version = "3.0.0", profile = "", encoding = text>,

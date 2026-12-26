@@ -144,7 +144,6 @@ TEST_F(QTensorCanonicalizationTest, CleansUpNestedSingletonLoops) {
   })mlir",
                                               &context_);
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
   ASSERT_TRUE(succeeded(verifyLinearity(*moduleOp)));
   PassManager pm(&context_);
   pm.addPass(createCanonicalizerPass());
@@ -252,7 +251,6 @@ TEST_F(QTensorCanonicalizationTest,
 
   auto moduleOp = parseSourceString<ModuleOp>(mlirCode, &context_);
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
   ASSERT_TRUE(succeeded(verifyLinearity(*moduleOp)));
   PassManager pm(&context_);
   pm.addPass(createCanonicalizerPass());
@@ -325,7 +323,6 @@ TEST_F(QTensorCanonicalizationTest, ScalarizesOnlyAccessedQTensorElements) {
 
   auto moduleOp = parseSourceString<ModuleOp>(mlirCode, &context_);
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
   ASSERT_TRUE(succeeded(verifyLinearity(*moduleOp)));
   ASSERT_TRUE(succeeded(runQCOCleanupPipeline(moduleOp.get())));
   ASSERT_TRUE(succeeded(verify(*moduleOp)));
@@ -379,7 +376,6 @@ TEST_F(QTensorCanonicalizationTest, ForwardsUnaccessedQTensorAroundIf) {
 
   auto moduleOp = parseSourceString<ModuleOp>(mlirCode, &context_);
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
   ASSERT_TRUE(succeeded(verifyLinearity(*moduleOp)));
   ASSERT_TRUE(succeeded(runQCOCleanupPipeline(moduleOp.get())));
   ASSERT_TRUE(succeeded(verify(*moduleOp)));
@@ -450,7 +446,6 @@ TEST_F(QTensorCanonicalizationTest,
 
   auto moduleOp = parseSourceString<ModuleOp>(mlirCode, &context_);
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
   ASSERT_TRUE(succeeded(verifyLinearity(*moduleOp)));
   ASSERT_TRUE(succeeded(runQCOCleanupPipeline(moduleOp.get())));
   ASSERT_TRUE(succeeded(verify(*moduleOp)));
@@ -541,7 +536,6 @@ TEST_F(QTensorCanonicalizationTest, LeavesUnsupportedQTensorIfUnchanged) {
   for (StringRef mlirCode : mlirCodes) {
     auto moduleOp = parseSourceString<ModuleOp>(mlirCode, &context_);
     ASSERT_TRUE(moduleOp);
-    ASSERT_TRUE(succeeded(verify(*moduleOp)));
     ASSERT_TRUE(succeeded(verifyLinearity(*moduleOp)));
     ASSERT_TRUE(succeeded(runQCOCleanupPipeline(moduleOp.get())));
     ASSERT_TRUE(succeeded(verify(*moduleOp)));

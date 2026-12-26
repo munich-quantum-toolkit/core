@@ -461,10 +461,6 @@ static bool compareBlocks(Block& lhs, Block& rhs,
       }
     }
 
-    // At this point, we've successfully matched each operation on the lhs
-    // with one on the rhs. Subsequently, update the open and closed sets and
-    // recursively compare the nested regions of each operation pair.
-
     lhsOpen.set_subtract(lhsReady);
     lhsClosed.set_union(lhsReady);
 

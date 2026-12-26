@@ -75,7 +75,6 @@ TEST_F(CBitIRTest, ParsesAndPrintsRegisterOperations) {
   )mlir");
 
   ASSERT_TRUE(moduleOp);
-  EXPECT_TRUE(verify(*moduleOp).succeeded());
 
   std::string printed;
   llvm::raw_string_ostream stream(printed);
@@ -86,8 +85,6 @@ TEST_F(CBitIRTest, ParsesAndPrintsRegisterOperations) {
       << printed;
   EXPECT_NE(printed.find("!cbit.reg<2>"), std::string::npos);
   EXPECT_NE(printed.find("cbit.store"), std::string::npos);
-  EXPECT_NE(printed.find("cbit.load"), std::string::npos);
-  EXPECT_NE(printed.find("cbit.read"), std::string::npos);
   EXPECT_NE(printed.find("%b = cbit.load"), std::string::npos) << printed;
   EXPECT_NE(printed.find("%val = cbit.read"), std::string::npos) << printed;
   EXPECT_NE(printed.find("cbit.write"), std::string::npos);
