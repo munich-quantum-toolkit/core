@@ -1845,20 +1845,6 @@ private:
   }
 
   [[nodiscard]] uint32_t rootClbitIndex(const nb::handle bit) const {
-    const auto clbits = pythonAttribute(
-        instruction_, "clbits",
-        "Qiskit control-flow instruction has no classical-bit operands");
-    if (numBlocks() == 0U ||
-        nb::len(clbits) != qk_circuit_num_clbits(qk_control_flow_block_circuit(
-                               controlFlow_, 0U))) {
-      throw std::runtime_error(
-          "Qiskit control flow has incompatible classical-bit captures");
-    }
-    const auto* const map = qk_control_flow_clbit_map(controlFlow_);
-    if (map == nullptr && nb::len(clbits) != 0U) {
-      throw std::runtime_error(
-          "Qiskit control flow has no classical-bit capture map");
-    }
     // Conditions and switch targets refer to bits in the containing circuit.
     // The current block-operand map is not an identity source: a bit can be
     // absent from all blocks, and a nested map can still use a local index.

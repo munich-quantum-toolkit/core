@@ -711,10 +711,6 @@ qubitValue(mlir::qc::QCProgramBuilder& builder,
   case ClassicalType::Bool:
     return builder.getI1Type();
   case ClassicalType::Uint:
-    if (width == 0U) {
-      throw std::runtime_error(
-          "Qiskit unsigned classical values require a nonzero width");
-    }
     if (width > mlir::IntegerType::kMaxWidth) {
       throw std::runtime_error(
           "Qiskit integer width exceeds MLIR's type limit");
@@ -729,10 +725,6 @@ qubitValue(mlir::qc::QCProgramBuilder& builder,
 [[nodiscard]] static mlir::Value
 integerConstant(mlir::ImplicitLocOpBuilder& builder, const uint32_t width,
                 const llvm::APInt& value) {
-  if (value.getActiveBits() > width) {
-    throw std::runtime_error(
-        "Qiskit Uint literal does not fit its declared width");
-  }
   const auto type = expressionType(builder, ClassicalType::Uint, width);
   const auto attribute = builder.getIntegerAttr(type, value.zextOrTrunc(width));
   return mlir::arith::ConstantOp::create(builder, attribute).getResult();
@@ -747,11 +739,7 @@ integerConstant(mlir::ImplicitLocOpBuilder& builder, const uint32_t width,
 [[nodiscard]] static mlir::Value
 castInteger(mlir::ImplicitLocOpBuilder& builder, mlir::Value value,
             const mlir::IntegerType target) {
-  const auto source = llvm::dyn_cast<mlir::IntegerType>(value.getType());
-  if (!source) {
-    throw std::runtime_error(
-        "Qiskit classical integer cast has a non-integer operand");
-  }
+  const auto source = llvm::cast<mlir::IntegerType>(value.getType());
   if (source == target) {
     return value;
   }
@@ -769,23 +757,12 @@ struct ClassicalBitRef {
 };
 } // namespace
 
-[[nodiscard]] static const ClassicalBitRef&
-classicalBitRef(const llvm::ArrayRef<ClassicalBitRef> classicalBits,
-                const llvm::ArrayRef<uint32_t> rootClbitMap, uint32_t index) {
-  if (index >= rootClbitMap.size() ||
-      rootClbitMap[index] >= classicalBits.size()) {
-    throw std::runtime_error(
-        "Qiskit control flow references an invalid classical bit");
-  }
-  return classicalBits[rootClbitMap[index]];
-}
-
 [[nodiscard]] static mlir::Value
 loadClassicalBit(mlir::qc::QCProgramBuilder& builder,
                  const llvm::ArrayRef<ClassicalBitRef> classicalBits,
                  const llvm::ArrayRef<uint32_t> rootClbitMap,
                  const uint32_t index) {
-  const auto& bit = classicalBitRef(classicalBits, rootClbitMap, index);
+  const auto& bit = classicalBits[rootClbitMap[index]];
   return builder.loadClassicalBit(bit.storage, bit.index);
 }
 
@@ -795,8 +772,7 @@ registerStorage(const llvm::ArrayRef<ClassicalBitRef> classicalBits,
                 const RegisterReference& reg) {
   mlir::Value storage;
   for (size_t index = 0U; index < reg.bits.size(); ++index) {
-    const auto& bit =
-        classicalBitRef(classicalBits, rootClbitMap, reg.bits[index]);
+    const auto& bit = classicalBits[rootClbitMap[reg.bits[index]]];
     if (!bit.wholeRegister || bit.index != index ||
         (storage && bit.storage != storage)) {
       return {};
@@ -1246,10 +1222,6 @@ static void translateControlFlow(mlir::qc::QCProgramBuilder& builder,
   // Region builders run before their operation joins the function, so create
   // the static qubits of all captured sites first.
   for (const auto site : qubitMap) {
-    if (site >= allQubits.size()) {
-      throw std::runtime_error(
-          "Qiskit control flow references an invalid qubit");
-    }
     static_cast<void>(qubitValue(builder, allQubits, site));
   }
   const auto rootClbits = static_cast<uint32_t>(rootClbitMap.size());
@@ -1967,19 +1939,6 @@ void translateCircuit(mlir::qc::QCProgramBuilder& builder,
 
 static void validateExpression(const Expression& expression,
                                const uint32_t rootClbits) {
-  if ((expression.type == ClassicalType::Bool && expression.width != 1U) ||
-      (expression.type == ClassicalType::Uint && expression.width == 0U) ||
-      (expression.type == ClassicalType::Float && expression.width != 64U)) {
-    throw std::runtime_error(
-        "Qiskit classical expression has an invalid type width");
-  }
-  const auto requireOperand = [&](const std::unique_ptr<Expression>& operand) {
-    if (!operand) {
-      throw std::runtime_error(
-          "Qiskit classical expression has a missing operand");
-    }
-    validateExpression(*operand, rootClbits);
-  };
   const auto sameType = [](const Expression& first, const Expression& second) {
     return first.type == second.type && first.width == second.width;
   };
@@ -1995,16 +1954,7 @@ static void validateExpression(const Expression& expression,
   };
   switch (expression.kind) {
   case ExpressionKind::Variable:
-    if (expression.variable.empty()) {
-      throw std::runtime_error("Qiskit variable reference has no identity");
-    }
-    return;
   case ExpressionKind::Value:
-    if (expression.type == ClassicalType::Uint &&
-        expression.uintValue.getActiveBits() > expression.width) {
-      throw std::runtime_error(
-          "Qiskit Uint literal does not fit its declared width");
-    }
     return;
   case ExpressionKind::ClassicalBit:
     if (expression.type != ClassicalType::Bool || expression.width != 1U ||
@@ -2029,7 +1979,7 @@ static void validateExpression(const Expression& expression,
     return;
   }
   case ExpressionKind::Unary: {
-    requireOperand(expression.left);
+    validateExpression(*expression.left, rootClbits);
     const auto& operand = *expression.left;
     switch (expression.unaryOperation) {
     case UnaryOperation::BitNot:
@@ -2049,11 +1999,11 @@ static void validateExpression(const Expression& expression,
     return;
   }
   case ExpressionKind::Cast:
-    requireOperand(expression.left);
+    validateExpression(*expression.left, rootClbits);
     return;
   case ExpressionKind::Binary: {
-    requireOperand(expression.left);
-    requireOperand(expression.right);
+    validateExpression(*expression.left, rootClbits);
+    validateExpression(*expression.right, rootClbits);
     const auto& left = *expression.left;
     const auto& right = *expression.right;
     switch (expression.binaryOperation) {
@@ -2102,8 +2052,8 @@ static void validateExpression(const Expression& expression,
     return;
   }
   case ExpressionKind::Index:
-    requireOperand(expression.left);
-    requireOperand(expression.right);
+    validateExpression(*expression.left, rootClbits);
+    validateExpression(*expression.right, rootClbits);
     requireCompatible(hasType(expression, ClassicalType::Bool) &&
                       hasType(*expression.left, ClassicalType::Uint) &&
                       hasType(*expression.right, ClassicalType::Uint));
@@ -2132,10 +2082,6 @@ static void validateTarget(const ClassicalTarget& target,
     }
     return;
   case ClassicalTargetKind::Expression:
-    if (!target.expression) {
-      throw std::runtime_error(
-          "Qiskit control flow contains an empty classical expression");
-    }
     validateExpression(*target.expression, rootClbits);
     return;
   }
@@ -2207,16 +2153,13 @@ static void emitStore(mlir::qc::QCProgramBuilder& builder,
                       const llvm::ArrayRef<ClassicalBitRef> classicalBits,
                       const llvm::ArrayRef<uint32_t> clbitMap,
                       ImportedVariables& variables) {
-  if (!assignment.value) {
-    throw std::runtime_error("Qiskit Store has no rvalue");
-  }
   const auto& source = *assignment.value;
   const auto& target = assignment.target;
   const auto width = static_cast<uint32_t>(clbitMap.size());
   validateTarget(target, width);
   validateExpression(source, width);
   const auto store = [&](uint32_t bit, mlir::Value value) {
-    const auto& ref = classicalBitRef(classicalBits, clbitMap, bit);
+    const auto& ref = classicalBits[clbitMap[bit]];
     builder.storeClassicalBit(value, ref.storage, ref.index);
   };
   if (target.kind == ClassicalTargetKind::ClassicalRegister) {
@@ -2328,7 +2271,7 @@ static void emitStore(mlir::qc::QCProgramBuilder& builder,
     if (!llvm::isUIntN(expression.right->width, position)) {
       break;
     }
-    const auto& ref = classicalBitRef(classicalBits, clbitMap, bit);
+    const auto& ref = classicalBits[clbitMap[bit]];
     auto matches = mlir::arith::CmpIOp::create(
         builder, mlir::arith::CmpIPredicate::eq, index,
         integerConstant(builder, expression.right->width, position));
