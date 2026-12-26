@@ -93,11 +93,6 @@ Value allocQubitRegister(QCProgramBuilder& b) {
   return measureAndReturn(b, q.qubits);
 }
 
-Value alloc3QubitRegister(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(3);
-  return measureAndReturn(b, q.qubits);
-}
-
 Value allocMultipleQubitRegisters(QCProgramBuilder& b) {
   auto q0 = b.allocQubitRegister(2);
   auto q1 = b.allocQubitRegister(3);
@@ -364,26 +359,6 @@ Value inverseMultipleControlledGlobalPhase(QCProgramBuilder& b) {
   return measureAndReturn(b, q.qubits);
 }
 
-SmallVector<Value> powGphaseScaled(QCProgramBuilder& b) {
-  b.pow(3.0, ValueRange{}, [&](ValueRange) { b.gphase(0.123); });
-  return {};
-}
-
-SmallVector<Value> powGphaseScaledRef(QCProgramBuilder& b) {
-  b.gphase(3.0 * 0.123);
-  return {};
-}
-
-SmallVector<Value> negPowGphase(QCProgramBuilder& b) {
-  b.pow(-3.0, ValueRange{}, [&](ValueRange) { b.gphase(0.123); });
-  return {};
-}
-
-SmallVector<Value> negPowGphaseRef(QCProgramBuilder& b) {
-  b.gphase(-3.0 * 0.123);
-  return {};
-}
-
 Value identity(QCProgramBuilder& b) {
   auto q = b.allocQubitRegister(1);
   b.id(q[0]);
@@ -425,12 +400,6 @@ Value nestedControlledIdentity(QCProgramBuilder& b) {
   b.ctrl(q[0], {q[1], q[2]},
          [&](ValueRange targets) { b.cid(targets[0], targets[1]); });
   return measureAndReturn(b, q.qubits);
-}
-
-Value trivialControlledIdentity(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  b.mcid({}, q[0]);
-  return measureToRegister(b, q[0]);
 }
 
 Value inverseIdentity(QCProgramBuilder& b) {
@@ -521,25 +490,6 @@ Value powHalfXRef(QCProgramBuilder& b) {
   return b.measure(q[0]);
 }
 
-Value powNegHalfX(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  b.pow(-0.5, q[0], [&](Value qubits) { b.x(qubits); });
-  return measureToRegister(b, q[0]);
-}
-
-Value powThirdX(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  b.pow(1.0 / 3.0, q[0], [&](Value qubits) { b.x(qubits); });
-  return b.measure(q[0]);
-}
-
-Value powThirdXRef(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  b.gphase(1.0 / 3.0 * std::numbers::pi / 2.0);
-  b.rx(1.0 / 3.0 * std::numbers::pi, q[0]);
-  return b.measure(q[0]);
-}
-
 Value y(QCProgramBuilder& b) {
   auto q = b.allocQubitRegister(1);
   b.y(q[0]);
@@ -556,45 +506,6 @@ Value multipleControlledY(QCProgramBuilder& b) {
   auto q = b.allocQubitRegister(3);
   b.mcy({q[0], q[1]}, q[2]);
   return measureAndReturn(b, q.qubits);
-}
-
-Value nestedControlledY(QCProgramBuilder& b) {
-  auto reg = b.allocQubitRegister(3);
-  b.ctrl(reg[0], {reg[1], reg[2]},
-         [&](ValueRange targets) { b.cy(targets[0], targets[1]); });
-  return measureAndReturn(b, reg.qubits);
-}
-
-Value trivialControlledY(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  b.mcy({}, q[0]);
-  return measureToRegister(b, q[0]);
-}
-
-Value inverseY(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  b.inv(q[0], [&](Value qubit) { b.y(qubit); });
-  return measureToRegister(b, q[0]);
-}
-
-Value inverseMultipleControlledY(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(3);
-  b.inv({q[0], q[1], q[2]},
-        [&](ValueRange qubits) { b.mcy({qubits[0], qubits[1]}, qubits[2]); });
-  return measureAndReturn(b, q.qubits);
-}
-
-Value powHalfY(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  b.pow(0.5, q[0], [&](Value qubits) { b.y(qubits); });
-  return b.measure(q[0]);
-}
-
-Value powHalfYRef(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  b.gphase(std::numbers::pi / 4.0);
-  b.ry(std::numbers::pi / 2.0, q[0]);
-  return b.measure(q[0]);
 }
 
 Value z(QCProgramBuilder& b) {
@@ -615,56 +526,6 @@ Value multipleControlledZ(QCProgramBuilder& b) {
   return measureAndReturn(b, q.qubits);
 }
 
-Value nestedControlledZ(QCProgramBuilder& b) {
-  auto reg = b.allocQubitRegister(3);
-  b.ctrl(reg[0], {reg[1], reg[2]},
-         [&](ValueRange targets) { b.cz(targets[0], targets[1]); });
-  return measureAndReturn(b, reg.qubits);
-}
-
-Value trivialControlledZ(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  b.mcz({}, q[0]);
-  return measureToRegister(b, q[0]);
-}
-
-Value inverseZ(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  b.inv(q[0], [&](Value qubit) { b.z(qubit); });
-  return measureToRegister(b, q[0]);
-}
-
-Value inverseMultipleControlledZ(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(3);
-  b.inv({q[0], q[1], q[2]},
-        [&](ValueRange qubits) { b.mcz({qubits[0], qubits[1]}, qubits[2]); });
-  return measureAndReturn(b, q.qubits);
-}
-
-Value powHalfZ(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  b.pow(0.5, q[0], [&](Value qubits) { b.z(qubits); });
-  return measureToRegister(b, q[0]);
-}
-
-Value powThreeHalvesZ(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  b.pow(1.5, q[0], [&](Value qubits) { b.z(qubits); });
-  return measureToRegister(b, q[0]);
-}
-
-Value powThirdZ(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  b.pow(1.0 / 3.0, q[0], [&](Value qubits) { b.z(qubits); });
-  return b.measure(q[0]);
-}
-
-Value powThirdZRef(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  b.p(1.0 / 3.0 * std::numbers::pi, q[0]);
-  return b.measure(q[0]);
-}
-
 Value h(QCProgramBuilder& b) {
   auto q = b.allocQubitRegister(1);
   b.h(q[0]);
@@ -683,48 +544,10 @@ Value multipleControlledH(QCProgramBuilder& b) {
   return measureAndReturn(b, q.qubits);
 }
 
-Value nestedControlledH(QCProgramBuilder& b) {
-  auto reg = b.allocQubitRegister(3);
-  b.ctrl(reg[0], {reg[1], reg[2]},
-         [&](ValueRange targets) { b.ch(targets[0], targets[1]); });
-  return measureAndReturn(b, reg.qubits);
-}
-
-Value trivialControlledH(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  b.mch({}, q[0]);
-  return measureToRegister(b, q[0]);
-}
-
-Value inverseH(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  b.inv(q[0], [&](Value qubit) { b.h(qubit); });
-  return measureToRegister(b, q[0]);
-}
-
-Value inverseMultipleControlledH(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(3);
-  b.inv({q[0], q[1], q[2]},
-        [&](ValueRange qubits) { b.mch({qubits[0], qubits[1]}, qubits[2]); });
-  return measureAndReturn(b, q.qubits);
-}
-
 Value hWithoutRegister(QCProgramBuilder& b) {
   auto q = b.allocQubit();
   b.h(q);
   return b.measure(q);
-}
-
-Value powEvenH(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  b.pow(2.0, q[0], [&](Value qubits) { b.h(qubits); });
-  return measureToRegister(b, q[0]);
-}
-
-Value powOddH(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  b.pow(3.0, q[0], [&](Value qubits) { b.h(qubits); });
-  return measureToRegister(b, q[0]);
 }
 
 Value s(QCProgramBuilder& b) {
@@ -745,47 +568,15 @@ Value multipleControlledS(QCProgramBuilder& b) {
   return measureAndReturn(b, q.qubits);
 }
 
-Value nestedControlledS(QCProgramBuilder& b) {
-  auto reg = b.allocQubitRegister(3);
-  b.ctrl(reg[0], {reg[1], reg[2]},
-         [&](ValueRange targets) { b.cs(targets[0], targets[1]); });
-  return measureAndReturn(b, reg.qubits);
-}
-
-Value trivialControlledS(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  b.mcs({}, q[0]);
-  return measureToRegister(b, q[0]);
-}
-
 Value inverseS(QCProgramBuilder& b) {
   auto q = b.allocQubitRegister(1);
   b.inv(q[0], [&](Value qubit) { b.s(qubit); });
   return measureToRegister(b, q[0]);
 }
 
-Value inverseMultipleControlledS(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(3);
-  b.inv({q[0], q[1], q[2]},
-        [&](ValueRange qubits) { b.mcs({qubits[0], qubits[1]}, qubits[2]); });
-  return measureAndReturn(b, q.qubits);
-}
-
 Value powTwoS(QCProgramBuilder& b) {
   auto q = b.allocQubitRegister(1);
   b.pow(2.0, q[0], [&](Value qubits) { b.s(qubits); });
-  return measureToRegister(b, q[0]);
-}
-
-Value powFourS(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  b.pow(4.0, q[0], [&](Value qubits) { b.s(qubits); });
-  return measureToRegister(b, q[0]);
-}
-
-Value powHalfS(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  b.pow(0.5, q[0], [&](Value qubits) { b.s(qubits); });
   return measureToRegister(b, q[0]);
 }
 
@@ -819,56 +610,6 @@ Value multipleControlledSdg(QCProgramBuilder& b) {
   return measureAndReturn(b, q.qubits);
 }
 
-Value nestedControlledSdg(QCProgramBuilder& b) {
-  auto reg = b.allocQubitRegister(3);
-  b.ctrl(reg[0], {reg[1], reg[2]},
-         [&](ValueRange targets) { b.csdg(targets[0], targets[1]); });
-  return measureAndReturn(b, reg.qubits);
-}
-
-Value trivialControlledSdg(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  b.mcsdg({}, q[0]);
-  return measureToRegister(b, q[0]);
-}
-
-Value inverseSdg(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  b.inv(q[0], [&](Value qubit) { b.sdg(qubit); });
-  return measureToRegister(b, q[0]);
-}
-
-Value inverseMultipleControlledSdg(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(3);
-  b.inv({q[0], q[1], q[2]},
-        [&](ValueRange qubits) { b.mcsdg({qubits[0], qubits[1]}, qubits[2]); });
-  return measureAndReturn(b, q.qubits);
-}
-
-Value powTwoSdg(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  b.pow(2.0, q[0], [&](Value qubits) { b.sdg(qubits); });
-  return measureToRegister(b, q[0]);
-}
-
-Value powHalfSdg(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  b.pow(0.5, q[0], [&](Value qubits) { b.sdg(qubits); });
-  return measureToRegister(b, q[0]);
-}
-
-Value powThirdSdg(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  b.pow(1.0 / 3.0, q[0], [&](Value qubits) { b.sdg(qubits); });
-  return b.measure(q[0]);
-}
-
-Value powThirdSdgRef(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  b.p(-1.0 / 3.0 * std::numbers::pi / 2.0, q[0]);
-  return b.measure(q[0]);
-}
-
 Value t_(QCProgramBuilder& b) {
   auto q = b.allocQubitRegister(1);
   b.t(q[0]);
@@ -887,48 +628,10 @@ Value multipleControlledT(QCProgramBuilder& b) {
   return measureAndReturn(b, q.qubits);
 }
 
-Value nestedControlledT(QCProgramBuilder& b) {
-  auto reg = b.allocQubitRegister(3);
-  b.ctrl(reg[0], {reg[1], reg[2]},
-         [&](ValueRange targets) { b.ct(targets[0], targets[1]); });
-  return measureAndReturn(b, reg.qubits);
-}
-
-Value trivialControlledT(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  b.mct({}, q[0]);
-  return measureToRegister(b, q[0]);
-}
-
 Value inverseT(QCProgramBuilder& b) {
   auto q = b.allocQubitRegister(1);
   b.inv(q[0], [&](Value qubit) { b.t(qubit); });
   return measureToRegister(b, q[0]);
-}
-
-Value inverseMultipleControlledT(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(3);
-  b.inv({q[0], q[1], q[2]},
-        [&](ValueRange qubits) { b.mct({qubits[0], qubits[1]}, qubits[2]); });
-  return measureAndReturn(b, q.qubits);
-}
-
-Value powTwoT(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  b.pow(2.0, q[0], [&](Value qubits) { b.t(qubits); });
-  return measureToRegister(b, q[0]);
-}
-
-Value powThirdT(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  b.pow(1.0 / 3.0, q[0], [&](Value qubits) { b.t(qubits); });
-  return b.measure(q[0]);
-}
-
-Value powThirdTRef(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  b.p(1.0 / 3.0 * std::numbers::pi / 4.0, q[0]);
-  return b.measure(q[0]);
 }
 
 Value tdg(QCProgramBuilder& b) {
@@ -949,50 +652,6 @@ Value multipleControlledTdg(QCProgramBuilder& b) {
   return measureAndReturn(b, q.qubits);
 }
 
-Value nestedControlledTdg(QCProgramBuilder& b) {
-  auto reg = b.allocQubitRegister(3);
-  b.ctrl(reg[0], {reg[1], reg[2]},
-         [&](ValueRange targets) { b.ctdg(targets[0], targets[1]); });
-  return measureAndReturn(b, reg.qubits);
-}
-
-Value trivialControlledTdg(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  b.mctdg({}, q[0]);
-  return measureToRegister(b, q[0]);
-}
-
-Value inverseTdg(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  b.inv(q[0], [&](Value qubit) { b.tdg(qubit); });
-  return measureToRegister(b, q[0]);
-}
-
-Value inverseMultipleControlledTdg(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(3);
-  b.inv({q[0], q[1], q[2]},
-        [&](ValueRange qubits) { b.mctdg({qubits[0], qubits[1]}, qubits[2]); });
-  return measureAndReturn(b, q.qubits);
-}
-
-Value powTwoTdg(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  b.pow(2.0, q[0], [&](Value qubits) { b.tdg(qubits); });
-  return measureToRegister(b, q[0]);
-}
-
-Value powThirdTdg(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  b.pow(1.0 / 3.0, q[0], [&](Value qubits) { b.tdg(qubits); });
-  return b.measure(q[0]);
-}
-
-Value powThirdTdgRef(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  b.p(-1.0 / 3.0 * std::numbers::pi / 4.0, q[0]);
-  return b.measure(q[0]);
-}
-
 Value sx(QCProgramBuilder& b) {
   auto q = b.allocQubitRegister(1);
   b.sx(q[0]);
@@ -1009,57 +668,6 @@ Value multipleControlledSx(QCProgramBuilder& b) {
   auto q = b.allocQubitRegister(3);
   b.mcsx({q[0], q[1]}, q[2]);
   return measureAndReturn(b, q.qubits);
-}
-
-Value nestedControlledSx(QCProgramBuilder& b) {
-  auto reg = b.allocQubitRegister(3);
-  b.ctrl(reg[0], {reg[1], reg[2]},
-         [&](ValueRange targets) { b.csx(targets[0], targets[1]); });
-  return measureAndReturn(b, reg.qubits);
-}
-
-Value trivialControlledSx(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  b.mcsx({}, q[0]);
-  return measureToRegister(b, q[0]);
-}
-
-Value inverseSx(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  b.inv(q[0], [&](Value qubit) { b.sx(qubit); });
-  return measureToRegister(b, q[0]);
-}
-
-Value inverseMultipleControlledSx(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(3);
-  b.inv({q[0], q[1], q[2]},
-        [&](ValueRange qubits) { b.mcsx({qubits[0], qubits[1]}, qubits[2]); });
-  return measureAndReturn(b, q.qubits);
-}
-
-Value powTwoSx(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  b.pow(2.0, q[0], [&](Value qubits) { b.sx(qubits); });
-  return b.measure(q[0]);
-}
-
-Value powTwoSxRef(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  b.x(q[0]);
-  return b.measure(q[0]);
-}
-
-Value powThirdSx(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  b.pow(1.0 / 3.0, q[0], [&](Value qubits) { b.sx(qubits); });
-  return b.measure(q[0]);
-}
-
-Value powThirdSxRef(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  b.gphase(1.0 / 3.0 * std::numbers::pi / 4.0);
-  b.rx(1.0 / 3.0 * std::numbers::pi / 2.0, q[0]);
-  return b.measure(q[0]);
 }
 
 Value sxdg(QCProgramBuilder& b) {
@@ -1080,58 +688,6 @@ Value multipleControlledSxdg(QCProgramBuilder& b) {
   return measureAndReturn(b, q.qubits);
 }
 
-Value nestedControlledSxdg(QCProgramBuilder& b) {
-  auto reg = b.allocQubitRegister(3);
-  b.ctrl(reg[0], {reg[1], reg[2]},
-         [&](ValueRange targets) { b.csxdg(targets[0], targets[1]); });
-  return measureAndReturn(b, reg.qubits);
-}
-
-Value trivialControlledSxdg(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  b.mcsxdg({}, q[0]);
-  return measureToRegister(b, q[0]);
-}
-
-Value inverseSxdg(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  b.inv(q[0], [&](Value qubit) { b.sxdg(qubit); });
-  return measureToRegister(b, q[0]);
-}
-
-Value inverseMultipleControlledSxdg(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(3);
-  b.inv({q[0], q[1], q[2]}, [&](ValueRange qubits) {
-    b.mcsxdg({qubits[0], qubits[1]}, qubits[2]);
-  });
-  return measureAndReturn(b, q.qubits);
-}
-
-Value powTwoSxdg(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  b.pow(2.0, q[0], [&](Value qubits) { b.sxdg(qubits); });
-  return b.measure(q[0]);
-}
-
-Value powTwoSxdgRef(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  b.x(q[0]);
-  return b.measure(q[0]);
-}
-
-Value powThirdSxdg(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  b.pow(1.0 / 3.0, q[0], [&](Value qubits) { b.sxdg(qubits); });
-  return b.measure(q[0]);
-}
-
-Value powThirdSxdgRef(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  b.gphase(-1.0 / 3.0 * std::numbers::pi / 4.0);
-  b.rx(-1.0 / 3.0 * std::numbers::pi / 2.0, q[0]);
-  return b.measure(q[0]);
-}
-
 Value rx(QCProgramBuilder& b) {
   auto q = b.allocQubitRegister(1);
   b.rx(0.123, q[0]);
@@ -1150,45 +706,6 @@ Value multipleControlledRx(QCProgramBuilder& b) {
   return measureAndReturn(b, q.qubits);
 }
 
-Value nestedControlledRx(QCProgramBuilder& b) {
-  auto reg = b.allocQubitRegister(3);
-  b.ctrl(reg[0], {reg[1], reg[2]},
-         [&](ValueRange targets) { b.crx(0.123, targets[0], targets[1]); });
-  return measureAndReturn(b, reg.qubits);
-}
-
-Value trivialControlledRx(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  b.mcrx(0.123, {}, q[0]);
-  return measureToRegister(b, q[0]);
-}
-
-Value inverseRx(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  b.inv(q[0], [&](Value qubit) { b.rx(-0.123, qubit); });
-  return measureToRegister(b, q[0]);
-}
-
-Value inverseMultipleControlledRx(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(3);
-  b.inv({q[0], q[1], q[2]}, [&](ValueRange qubits) {
-    b.mcrx(-0.123, {qubits[0], qubits[1]}, qubits[2]);
-  });
-  return measureAndReturn(b, q.qubits);
-}
-
-Value powRxScaled(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  b.pow(2.0, q[0], [&](Value qubits) { b.rx(0.123, qubits); });
-  return b.measure(q[0]);
-}
-
-Value rxScaled(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  b.rx(0.246, q[0]);
-  return b.measure(q[0]);
-}
-
 Value ry(QCProgramBuilder& b) {
   auto q = b.allocQubitRegister(1);
   b.ry(0.456, q[0]);
@@ -1204,33 +721,6 @@ Value singleControlledRy(QCProgramBuilder& b) {
 Value multipleControlledRy(QCProgramBuilder& b) {
   auto q = b.allocQubitRegister(3);
   b.mcry(0.456, {q[0], q[1]}, q[2]);
-  return measureAndReturn(b, q.qubits);
-}
-
-Value nestedControlledRy(QCProgramBuilder& b) {
-  auto reg = b.allocQubitRegister(3);
-  b.ctrl(reg[0], {reg[1], reg[2]},
-         [&](ValueRange targets) { b.cry(0.456, targets[0], targets[1]); });
-  return measureAndReturn(b, reg.qubits);
-}
-
-Value trivialControlledRy(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  b.mcry(0.456, {}, q[0]);
-  return measureToRegister(b, q[0]);
-}
-
-Value inverseRy(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  b.inv(q[0], [&](Value qubit) { b.ry(-0.456, qubit); });
-  return measureToRegister(b, q[0]);
-}
-
-Value inverseMultipleControlledRy(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(3);
-  b.inv({q[0], q[1], q[2]}, [&](ValueRange qubits) {
-    b.mcry(-0.456, {qubits[0], qubits[1]}, qubits[2]);
-  });
   return measureAndReturn(b, q.qubits);
 }
 
@@ -1252,33 +742,6 @@ Value multipleControlledRz(QCProgramBuilder& b) {
   return measureAndReturn(b, q.qubits);
 }
 
-Value nestedControlledRz(QCProgramBuilder& b) {
-  auto reg = b.allocQubitRegister(3);
-  b.ctrl(reg[0], {reg[1], reg[2]},
-         [&](ValueRange targets) { b.crz(0.789, targets[0], targets[1]); });
-  return measureAndReturn(b, reg.qubits);
-}
-
-Value trivialControlledRz(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  b.mcrz(0.789, {}, q[0]);
-  return measureToRegister(b, q[0]);
-}
-
-Value inverseRz(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  b.inv(q[0], [&](Value qubit) { b.rz(-0.789, qubit); });
-  return measureToRegister(b, q[0]);
-}
-
-Value inverseMultipleControlledRz(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(3);
-  b.inv({q[0], q[1], q[2]}, [&](ValueRange qubits) {
-    b.mcrz(-0.789, {qubits[0], qubits[1]}, qubits[2]);
-  });
-  return measureAndReturn(b, q.qubits);
-}
-
 Value p(QCProgramBuilder& b) {
   auto q = b.allocQubitRegister(1);
   b.p(0.123, q[0]);
@@ -1294,33 +757,6 @@ Value singleControlledP(QCProgramBuilder& b) {
 Value multipleControlledP(QCProgramBuilder& b) {
   auto q = b.allocQubitRegister(3);
   b.mcp(0.123, {q[0], q[1]}, q[2]);
-  return measureAndReturn(b, q.qubits);
-}
-
-Value nestedControlledP(QCProgramBuilder& b) {
-  auto reg = b.allocQubitRegister(3);
-  b.ctrl(reg[0], {reg[1], reg[2]},
-         [&](ValueRange targets) { b.cp(0.123, targets[0], targets[1]); });
-  return measureAndReturn(b, reg.qubits);
-}
-
-Value trivialControlledP(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  b.mcp(0.123, {}, q[0]);
-  return measureToRegister(b, q[0]);
-}
-
-Value inverseP(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  b.inv(q[0], [&](Value qubit) { b.p(-0.123, qubit); });
-  return measureToRegister(b, q[0]);
-}
-
-Value inverseMultipleControlledP(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(3);
-  b.inv({q[0], q[1], q[2]}, [&](ValueRange qubits) {
-    b.mcp(-0.123, {qubits[0], qubits[1]}, qubits[2]);
-  });
   return measureAndReturn(b, q.qubits);
 }
 
@@ -1342,46 +778,6 @@ Value multipleControlledR(QCProgramBuilder& b) {
   return measureAndReturn(b, q.qubits);
 }
 
-Value nestedControlledR(QCProgramBuilder& b) {
-  auto reg = b.allocQubitRegister(3);
-  b.ctrl(reg[0], {reg[1], reg[2]}, [&](ValueRange targets) {
-    b.cr(0.123, 0.456, targets[0], targets[1]);
-  });
-  return measureAndReturn(b, reg.qubits);
-}
-
-Value trivialControlledR(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  b.mcr(0.123, 0.456, {}, q[0]);
-  return measureToRegister(b, q[0]);
-}
-
-Value inverseR(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  b.inv(q[0], [&](Value qubit) { b.r(-0.123, 0.456, qubit); });
-  return measureToRegister(b, q[0]);
-}
-
-Value inverseMultipleControlledR(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(3);
-  b.inv({q[0], q[1], q[2]}, [&](ValueRange qubits) {
-    b.mcr(-0.123, 0.456, {qubits[0], qubits[1]}, qubits[2]);
-  });
-  return measureAndReturn(b, q.qubits);
-}
-
-Value powRScaled(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  b.pow(3.0, q[0], [&](Value qubits) { b.r(0.123, 0.456, qubits); });
-  return b.measure(q[0]);
-}
-
-Value powRScaledRef(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  b.r(3.0 * 0.123, 0.456, q[0]);
-  return b.measure(q[0]);
-}
-
 Value u2(QCProgramBuilder& b) {
   auto q = b.allocQubitRegister(1);
   b.u2(0.234, 0.567, q[0]);
@@ -1398,20 +794,6 @@ Value multipleControlledU2(QCProgramBuilder& b) {
   auto q = b.allocQubitRegister(3);
   b.mcu2(0.234, 0.567, {q[0], q[1]}, q[2]);
   return measureAndReturn(b, q.qubits);
-}
-
-Value nestedControlledU2(QCProgramBuilder& b) {
-  auto reg = b.allocQubitRegister(3);
-  b.ctrl(reg[0], {reg[1], reg[2]}, [&](ValueRange targets) {
-    b.cu2(0.234, 0.567, targets[0], targets[1]);
-  });
-  return measureAndReturn(b, reg.qubits);
-}
-
-Value trivialControlledU2(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  b.mcu2(0.234, 0.567, {}, q[0]);
-  return measureToRegister(b, q[0]);
 }
 
 Value u(QCProgramBuilder& b) {
@@ -1432,32 +814,10 @@ Value multipleControlledU(QCProgramBuilder& b) {
   return measureAndReturn(b, q.qubits);
 }
 
-Value nestedControlledU(QCProgramBuilder& b) {
-  auto reg = b.allocQubitRegister(3);
-  b.ctrl(reg[0], {reg[1], reg[2]}, [&](ValueRange targets) {
-    b.cu(0.1, 0.2, 0.3, targets[0], targets[1]);
-  });
-  return measureAndReturn(b, reg.qubits);
-}
-
-Value trivialControlledU(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  b.mcu(0.1, 0.2, 0.3, {}, q[0]);
-  return measureToRegister(b, q[0]);
-}
-
 Value inverseU(QCProgramBuilder& b) {
   auto q = b.allocQubitRegister(1);
   b.inv(q[0], [&](Value qubit) { b.u(-0.1, -0.3, -0.2, qubit); });
   return measureToRegister(b, q[0]);
-}
-
-Value inverseMultipleControlledU(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(3);
-  b.inv({q[0], q[1], q[2]}, [&](ValueRange qubits) {
-    b.mcu(-0.1, -0.3, -0.2, {qubits[0], qubits[1]}, qubits[2]);
-  });
-  return measureAndReturn(b, q.qubits);
 }
 
 Value swap(QCProgramBuilder& b) {
@@ -1475,34 +835,6 @@ Value singleControlledSwap(QCProgramBuilder& b) {
 Value multipleControlledSwap(QCProgramBuilder& b) {
   auto q = b.allocQubitRegister(4);
   b.mcswap({q[0], q[1]}, q[2], q[3]);
-  return measureAndReturn(b, q.qubits);
-}
-
-Value nestedControlledSwap(QCProgramBuilder& b) {
-  auto reg = b.allocQubitRegister(4);
-  b.ctrl(reg[0], {reg[1], reg[2], reg[3]}, [&](ValueRange targets) {
-    b.cswap(targets[0], targets[1], targets[2]);
-  });
-  return measureAndReturn(b, reg.qubits);
-}
-
-Value trivialControlledSwap(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(2);
-  b.mcswap({}, q[0], q[1]);
-  return measureAndReturn(b, q.qubits);
-}
-
-Value inverseSwap(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(2);
-  b.inv({q[0], q[1]}, [&](ValueRange qubits) { b.swap(qubits[0], qubits[1]); });
-  return measureAndReturn(b, q.qubits);
-}
-
-Value inverseMultipleControlledSwap(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(4);
-  b.inv({q[0], q[1], q[2], q[3]}, [&](ValueRange qubits) {
-    b.mcswap({qubits[0], qubits[1]}, qubits[2], qubits[3]);
-  });
   return measureAndReturn(b, q.qubits);
 }
 
@@ -1535,20 +867,6 @@ Value singleControlledIswap(QCProgramBuilder& b) {
 Value multipleControlledIswap(QCProgramBuilder& b) {
   auto q = b.allocQubitRegister(4);
   b.mciswap({q[0], q[1]}, q[2], q[3]);
-  return measureAndReturn(b, q.qubits);
-}
-
-Value nestedControlledIswap(QCProgramBuilder& b) {
-  auto reg = b.allocQubitRegister(4);
-  b.ctrl(reg[0], {reg[1], reg[2], reg[3]}, [&](ValueRange targets) {
-    b.ciswap(targets[0], targets[1], targets[2]);
-  });
-  return measureAndReturn(b, reg.qubits);
-}
-
-Value trivialControlledIswap(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(2);
-  b.mciswap({}, q[0], q[1]);
   return measureAndReturn(b, q.qubits);
 }
 
@@ -1598,20 +916,6 @@ Value multipleControlledDcx(QCProgramBuilder& b) {
   return measureAndReturn(b, q.qubits);
 }
 
-Value nestedControlledDcx(QCProgramBuilder& b) {
-  auto reg = b.allocQubitRegister(4);
-  b.ctrl(reg[0], {reg[1], reg[2], reg[3]}, [&](ValueRange targets) {
-    b.cdcx(targets[0], targets[1], targets[2]);
-  });
-  return measureAndReturn(b, reg.qubits);
-}
-
-Value trivialControlledDcx(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(2);
-  b.mcdcx({}, q[0], q[1]);
-  return measureAndReturn(b, q.qubits);
-}
-
 Value inverseDcx(QCProgramBuilder& b) {
   auto q = b.allocQubitRegister(2);
   b.inv({q[0], q[1]}, [&](ValueRange qubits) { b.dcx(qubits[1], qubits[0]); });
@@ -1644,44 +948,9 @@ Value multipleControlledEcr(QCProgramBuilder& b) {
   return measureAndReturn(b, q.qubits);
 }
 
-Value nestedControlledEcr(QCProgramBuilder& b) {
-  auto reg = b.allocQubitRegister(4);
-  b.ctrl(reg[0], {reg[1], reg[2], reg[3]}, [&](ValueRange targets) {
-    b.cecr(targets[0], targets[1], targets[2]);
-  });
-  return measureAndReturn(b, reg.qubits);
-}
-
-Value trivialControlledEcr(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(2);
-  b.mcecr({}, q[0], q[1]);
-  return measureAndReturn(b, q.qubits);
-}
-
-Value inverseEcr(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(2);
-  b.inv({q[0], q[1]}, [&](ValueRange qubits) { b.ecr(qubits[0], qubits[1]); });
-  return measureAndReturn(b, q.qubits);
-}
-
-Value inverseMultipleControlledEcr(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(4);
-  b.inv({q[0], q[1], q[2], q[3]}, [&](ValueRange qubits) {
-    b.mcecr({qubits[0], qubits[1]}, qubits[2], qubits[3]);
-  });
-  return measureAndReturn(b, q.qubits);
-}
-
 Value powEvenEcr(QCProgramBuilder& b) {
   auto q = b.allocQubitRegister(2);
   b.pow(2.0, {q[0], q[1]},
-        [&](ValueRange qubits) { b.ecr(qubits[0], qubits[1]); });
-  return measureAndReturn(b, q.qubits);
-}
-
-Value powOddEcr(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(2);
-  b.pow(3.0, {q[0], q[1]},
         [&](ValueRange qubits) { b.ecr(qubits[0], qubits[1]); });
   return measureAndReturn(b, q.qubits);
 }
@@ -1701,35 +970,6 @@ Value singleControlledRxx(QCProgramBuilder& b) {
 Value multipleControlledRxx(QCProgramBuilder& b) {
   auto q = b.allocQubitRegister(4);
   b.mcrxx(0.123, {q[0], q[1]}, q[2], q[3]);
-  return measureAndReturn(b, q.qubits);
-}
-
-Value nestedControlledRxx(QCProgramBuilder& b) {
-  auto reg = b.allocQubitRegister(4);
-  b.ctrl(reg[0], {reg[1], reg[2], reg[3]}, [&](ValueRange targets) {
-    b.crxx(0.123, targets[0], targets[1], targets[2]);
-  });
-  return measureAndReturn(b, reg.qubits);
-}
-
-Value trivialControlledRxx(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(2);
-  b.mcrxx(0.123, {}, q[0], q[1]);
-  return measureAndReturn(b, q.qubits);
-}
-
-Value inverseRxx(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(2);
-  b.inv({q[0], q[1]},
-        [&](ValueRange qubits) { b.rxx(-0.123, qubits[0], qubits[1]); });
-  return measureAndReturn(b, q.qubits);
-}
-
-Value inverseMultipleControlledRxx(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(4);
-  b.inv({q[0], q[1], q[2], q[3]}, [&](ValueRange qubits) {
-    b.mcrxx(-0.123, {qubits[0], qubits[1]}, qubits[2], qubits[3]);
-  });
   return measureAndReturn(b, q.qubits);
 }
 
@@ -1763,35 +1003,6 @@ Value multipleControlledRyy(QCProgramBuilder& b) {
   return measureAndReturn(b, q.qubits);
 }
 
-Value nestedControlledRyy(QCProgramBuilder& b) {
-  auto reg = b.allocQubitRegister(4);
-  b.ctrl(reg[0], {reg[1], reg[2], reg[3]}, [&](ValueRange targets) {
-    b.cryy(0.123, targets[0], targets[1], targets[2]);
-  });
-  return measureAndReturn(b, reg.qubits);
-}
-
-Value trivialControlledRyy(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(2);
-  b.mcryy(0.123, {}, q[0], q[1]);
-  return measureAndReturn(b, q.qubits);
-}
-
-Value inverseRyy(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(2);
-  b.inv({q[0], q[1]},
-        [&](ValueRange qubits) { b.ryy(-0.123, qubits[0], qubits[1]); });
-  return measureAndReturn(b, q.qubits);
-}
-
-Value inverseMultipleControlledRyy(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(4);
-  b.inv({q[0], q[1], q[2], q[3]}, [&](ValueRange qubits) {
-    b.mcryy(-0.123, {qubits[0], qubits[1]}, qubits[2], qubits[3]);
-  });
-  return measureAndReturn(b, q.qubits);
-}
-
 Value rzx(QCProgramBuilder& b) {
   auto q = b.allocQubitRegister(2);
   b.rzx(0.123, q[0], q[1]);
@@ -1807,35 +1018,6 @@ Value singleControlledRzx(QCProgramBuilder& b) {
 Value multipleControlledRzx(QCProgramBuilder& b) {
   auto q = b.allocQubitRegister(4);
   b.mcrzx(0.123, {q[0], q[1]}, q[2], q[3]);
-  return measureAndReturn(b, q.qubits);
-}
-
-Value nestedControlledRzx(QCProgramBuilder& b) {
-  auto reg = b.allocQubitRegister(4);
-  b.ctrl(reg[0], {reg[1], reg[2], reg[3]}, [&](ValueRange targets) {
-    b.crzx(0.123, targets[0], targets[1], targets[2]);
-  });
-  return measureAndReturn(b, reg.qubits);
-}
-
-Value trivialControlledRzx(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(2);
-  b.mcrzx(0.123, {}, q[0], q[1]);
-  return measureAndReturn(b, q.qubits);
-}
-
-Value inverseRzx(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(2);
-  b.inv({q[0], q[1]},
-        [&](ValueRange qubits) { b.rzx(-0.123, qubits[0], qubits[1]); });
-  return measureAndReturn(b, q.qubits);
-}
-
-Value inverseMultipleControlledRzx(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(4);
-  b.inv({q[0], q[1], q[2], q[3]}, [&](ValueRange qubits) {
-    b.mcrzx(-0.123, {qubits[0], qubits[1]}, qubits[2], qubits[3]);
-  });
   return measureAndReturn(b, q.qubits);
 }
 
@@ -1857,35 +1039,6 @@ Value multipleControlledRzz(QCProgramBuilder& b) {
   return measureAndReturn(b, q.qubits);
 }
 
-Value nestedControlledRzz(QCProgramBuilder& b) {
-  auto reg = b.allocQubitRegister(4);
-  b.ctrl(reg[0], {reg[1], reg[2], reg[3]}, [&](ValueRange targets) {
-    b.crzz(0.123, targets[0], targets[1], targets[2]);
-  });
-  return measureAndReturn(b, reg.qubits);
-}
-
-Value trivialControlledRzz(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(2);
-  b.mcrzz(0.123, {}, q[0], q[1]);
-  return measureAndReturn(b, q.qubits);
-}
-
-Value inverseRzz(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(2);
-  b.inv({q[0], q[1]},
-        [&](ValueRange qubits) { b.rzz(-0.123, qubits[0], qubits[1]); });
-  return measureAndReturn(b, q.qubits);
-}
-
-Value inverseMultipleControlledRzz(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(4);
-  b.inv({q[0], q[1], q[2], q[3]}, [&](ValueRange qubits) {
-    b.mcrzz(-0.123, {qubits[0], qubits[1]}, qubits[2], qubits[3]);
-  });
-  return measureAndReturn(b, q.qubits);
-}
-
 Value xxPlusYY(QCProgramBuilder& b) {
   auto q = b.allocQubitRegister(2);
   b.xx_plus_yy(0.123, 0.456, q[0], q[1]);
@@ -1901,50 +1054,6 @@ Value singleControlledXxPlusYY(QCProgramBuilder& b) {
 Value multipleControlledXxPlusYY(QCProgramBuilder& b) {
   auto q = b.allocQubitRegister(4);
   b.mcxx_plus_yy(0.123, 0.456, {q[0], q[1]}, q[2], q[3]);
-  return measureAndReturn(b, q.qubits);
-}
-
-Value nestedControlledXxPlusYY(QCProgramBuilder& b) {
-  auto reg = b.allocQubitRegister(4);
-  b.ctrl(reg[0], {reg[1], reg[2], reg[3]}, [&](ValueRange targets) {
-    b.cxx_plus_yy(0.123, 0.456, targets[0], targets[1], targets[2]);
-  });
-  return measureAndReturn(b, reg.qubits);
-}
-
-Value trivialControlledXxPlusYY(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(2);
-  b.mcxx_plus_yy(0.123, 0.456, {}, q[0], q[1]);
-  return measureAndReturn(b, q.qubits);
-}
-
-Value inverseXxPlusYY(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(2);
-  b.inv({q[0], q[1]}, [&](ValueRange qubits) {
-    b.xx_plus_yy(-0.123, 0.456, qubits[0], qubits[1]);
-  });
-  return measureAndReturn(b, q.qubits);
-}
-
-Value inverseMultipleControlledXxPlusYY(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(4);
-  b.inv({q[0], q[1], q[2], q[3]}, [&](ValueRange qubits) {
-    b.mcxx_plus_yy(-0.123, 0.456, {qubits[0], qubits[1]}, qubits[2], qubits[3]);
-  });
-  return measureAndReturn(b, q.qubits);
-}
-
-Value powXxPlusYYScaled(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(2);
-  b.pow(3.0, {q[0], q[1]}, [&](ValueRange qubits) {
-    b.xx_plus_yy(0.123, 0.456, qubits[0], qubits[1]);
-  });
-  return measureAndReturn(b, q.qubits);
-}
-
-Value powXxPlusYYScaledRef(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(2);
-  b.xx_plus_yy(3.0 * 0.123, 0.456, q[0], q[1]);
   return measureAndReturn(b, q.qubits);
 }
 
@@ -1966,68 +1075,9 @@ Value multipleControlledXxMinusYY(QCProgramBuilder& b) {
   return measureAndReturn(b, q.qubits);
 }
 
-Value nestedControlledXxMinusYY(QCProgramBuilder& b) {
-  auto reg = b.allocQubitRegister(4);
-  b.ctrl(reg[0], {reg[1], reg[2], reg[3]}, [&](ValueRange targets) {
-    b.cxx_minus_yy(0.123, 0.456, targets[0], targets[1], targets[2]);
-  });
-  return measureAndReturn(b, reg.qubits);
-}
-
-Value trivialControlledXxMinusYY(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(2);
-  b.mcxx_minus_yy(0.123, 0.456, {}, q[0], q[1]);
-  return measureAndReturn(b, q.qubits);
-}
-
-Value inverseXxMinusYY(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(2);
-  b.inv({q[0], q[1]}, [&](ValueRange qubits) {
-    b.xx_minus_yy(-0.123, 0.456, qubits[0], qubits[1]);
-  });
-  return measureAndReturn(b, q.qubits);
-}
-
-Value inverseMultipleControlledXxMinusYY(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(4);
-  b.inv({q[0], q[1], q[2], q[3]}, [&](ValueRange qubits) {
-    b.mcxx_minus_yy(-0.123, 0.456, {qubits[0], qubits[1]}, qubits[2],
-                    qubits[3]);
-  });
-  return measureAndReturn(b, q.qubits);
-}
-
-Value powXxMinusYYScaled(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(2);
-  b.pow(3.0, {q[0], q[1]}, [&](ValueRange qubits) {
-    b.xx_minus_yy(0.123, 0.456, qubits[0], qubits[1]);
-  });
-  return measureAndReturn(b, q.qubits);
-}
-
-Value powXxMinusYYScaledRef(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(2);
-  b.xx_minus_yy(3.0 * 0.123, 0.456, q[0], q[1]);
-  return measureAndReturn(b, q.qubits);
-}
-
 Value rccx(QCProgramBuilder& b) {
   auto q = b.allocQubitRegister(3);
   b.rccx(q[0], q[1], q[2]);
-  return measureAndReturn(b, q.qubits);
-}
-
-Value powEvenRccx(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(3);
-  b.pow(2.0, q.qubits,
-        [&](ValueRange args) { b.rccx(args[0], args[1], args[2]); });
-  return measureAndReturn(b, q.qubits);
-}
-
-Value powOddRccx(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(3);
-  b.pow(3.0, q.qubits,
-        [&](ValueRange args) { b.rccx(args[0], args[1], args[2]); });
   return measureAndReturn(b, q.qubits);
 }
 
@@ -2040,35 +1090,6 @@ Value singleControlledRccx(QCProgramBuilder& b) {
 Value multipleControlledRccx(QCProgramBuilder& b) {
   auto q = b.allocQubitRegister(5);
   b.mcrccx({q[0], q[1]}, q[2], q[3], q[4]);
-  return measureAndReturn(b, q.qubits);
-}
-
-Value nestedControlledRccx(QCProgramBuilder& b) {
-  auto reg = b.allocQubitRegister(5);
-  b.ctrl(reg[0], {reg[1], reg[2], reg[3], reg[4]}, [&](ValueRange targets) {
-    b.crccx(targets[0], targets[1], targets[2], targets[3]);
-  });
-  return measureAndReturn(b, reg.qubits);
-}
-
-Value trivialControlledRccx(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(3);
-  b.mcrccx({}, q[0], q[1], q[2]);
-  return measureAndReturn(b, q.qubits);
-}
-
-Value inverseRccx(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(3);
-  b.inv({q[0], q[1], q[2]},
-        [&](ValueRange qubits) { b.rccx(qubits[0], qubits[1], qubits[2]); });
-  return measureAndReturn(b, q.qubits);
-}
-
-Value inverseMultipleControlledRccx(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(5);
-  b.inv({q[0], q[1], q[2], q[3], q[4]}, [&](ValueRange qubits) {
-    b.mcrccx({qubits[0], qubits[1]}, qubits[2], qubits[3], qubits[4]);
-  });
   return measureAndReturn(b, q.qubits);
 }
 
@@ -2314,17 +1335,6 @@ Value invTwo(QCProgramBuilder& b) {
   b.inv({q[0], q[1]}, [&](ValueRange qubits) {
     b.x(qubits[0]);
     b.rxx(0.123, qubits[0], qubits[1]);
-  });
-  return measureAndReturn(b, q.qubits);
-}
-
-Value invCtrlTwo(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(3);
-  b.inv({q[0], q[1], q[2]}, [&](ValueRange qubits) {
-    b.ctrl(qubits[0], {qubits[1], qubits[2]}, [&](ValueRange targets) {
-      b.x(targets[0]);
-      b.rxx(0.123, targets[0], targets[1]);
-    });
   });
   return measureAndReturn(b, q.qubits);
 }

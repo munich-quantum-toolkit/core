@@ -23,6 +23,7 @@ from mqt.core.bench import (
     grover,
     grover_weak_measurement,
     magic_state_distillation,
+    mbqc,
     modular_multiplier,
     multiplexer,
     qae,
@@ -46,6 +47,7 @@ ReferenceBenchmark = (
     | grover.Grover
     | grover_weak_measurement.Grover
     | magic_state_distillation.MagicStateDistillation
+    | mbqc.MBQC
     | modular_multiplier.ModularMultiplier
     | multiplexer.Multiplexer
     | qae.QAE
@@ -76,6 +78,7 @@ ReferenceBenchmark = (
             id="weak-grover",
         ),
         pytest.param(magic_state_distillation.MagicStateDistillation(), id="distillation"),
+        pytest.param(mbqc.MBQC(), id="mbqc"),
         pytest.param(
             modular_multiplier.ModularMultiplier(
                 modular_multiplier.Options(multiplier="10", modulus="11", multiplicand="+0", control="+")

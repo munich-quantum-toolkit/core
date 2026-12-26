@@ -36,6 +36,7 @@
 #include "mlir/Dialect/Bufferization/IR/Bufferization.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
@@ -4897,7 +4898,16 @@ TEST_F(QCODDFunctionalityTest,
            },
            std::array{"math.exp", "f64", "0.0", "0.0", "1.0", ""},
            std::array{"math.log", "f64", "1.0", "0.0", "0.0", ""},
+           std::array{
+               "math.log",
+               "f64",
+               "-0.0",
+               "0.0",
+               "0xFFF0000000000000",
+               "",
+           },
            std::array{"math.sqrt", "f64", "4.0", "0.0", "2.0", ""},
+           std::array{"math.sqrt", "f64", "-0.0", "0.0", "-0.0", ""},
            std::array{"math.powf", "f64", "2.0", "3.0", "8.0", ""},
            std::array{
                "arith.addf",
@@ -5128,6 +5138,39 @@ TEST_F(QCODDFunctionalityTest, RejectsInvalidIntegerFlagsAndDivisionOverflow) {
   }
 }
 
+TEST_F(QCODDFunctionalityTest, DiagnosesUnsupportedConditionsAndTerminators) {
+  context->loadDialect<LLVM::LLVMDialect>();
+  for (const auto& [source, expected] : {
+           std::pair{R"mlir(
+      func.func @main(%condition: i1) {
+        %conditions = arith.constant dense<[true, false]> : tensor<2xi1>
+        %values = arith.constant dense<[1.0, 2.0]> : tensor<2xf64>
+        %result = arith.select %conditions, %values, %values
+            : tensor<2xi1>, tensor<2xf64>
+        return
+      })mlir",
+                     "expected an i1 SSA value"},
+           std::pair{R"mlir(
+      func.func @main() {
+        func.call @helper() : () -> ()
+        return
+      }
+      func.func private @helper() {
+        llvm.unreachable
+      })mlir",
+                     "requires func.return"},
+       }) {
+    SCOPED_TRACE(expected);
+    std::string diagnostic;
+    ScopedDiagnosticHandler handler(context.get(), [&](Diagnostic& error) {
+      diagnostic += error.str();
+      return success();
+    });
+    expectMlirSimulationFails(0, source);
+    EXPECT_NE(diagnostic.find(expected), std::string::npos) << diagnostic;
+  }
+}
+
 TEST_F(QCODDFunctionalityTest, RejectsShiftAndMathDomainErrors) {
   for (const auto* const opcode :
        {"arith.shli", "arith.shrui", "arith.shrsi"}) {
@@ -5152,20 +5195,18 @@ TEST_F(QCODDFunctionalityTest, RejectsShiftAndMathDomainErrors) {
     }
   }
   for (const auto* const opcode : {"math.log", "math.sqrt"}) {
-    for (const auto* const value : {"-1.0", "-0.0"}) {
-      SCOPED_TRACE(::testing::Message() << opcode << " " << value);
-      expectMlirSimulationFails(0, llvm::formatv(R"mlir(
+    SCOPED_TRACE(opcode);
+    expectMlirSimulationFails(0, llvm::formatv(R"mlir(
         module {{
           func.func @main() {{
-            %value = arith.constant {0} : f64
-            %result = {1} %value : f64
+            %value = arith.constant -1.0 : f64
+            %result = {0} %value : f64
             return
           }
         }
       )mlir",
-                                                 value, opcode)
-                                       .str());
-    }
+                                               opcode)
+                                     .str());
   }
 }
 

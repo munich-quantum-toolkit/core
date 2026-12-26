@@ -59,7 +59,6 @@ protected:
   QCOQubitReuseTest() : programBuilder(&context), referenceBuilder(&context) {}
 
   void SetUp() override {
-    // Register all necessary dialects
     DialectRegistry registry;
     registry.insert<QCODialect, arith::ArithDialect, cf::ControlFlowDialect,
                     func::FuncDialect>();
@@ -67,12 +66,6 @@ protected:
     context.loadAllAvailableDialects();
   }
 
-  /// Adds the qubit reuse pass(es) to the current context and
-  /// runs it.
-  ///
-  /// @param module The module to run the pass on.
-  /// @param liftMeasurements Whether to lift measurements before applying qubit
-  /// reuse.
   static LogicalResult runQubitReusePass(ModuleOp module,
                                          bool liftMeasurements = false) {
     PassManager pm(module.getContext());
@@ -451,6 +444,41 @@ TEST_F(QCOQubitReuseTest, preserveEffectfulUserOrder) {
   EXPECT_EQ(callees[1], "record0");
 }
 
+// The branch on the first qubit reads %b, so the first qubit can take the place
+// of the second one, but not the other way around.
+TEST_F(QCOQubitReuseTest, FollowsUsersNestedInBranches) {
+  module = parseSourceString<ModuleOp>(R"mlir(
+    func.func @main() -> (i1, i1) attributes {mqt.entry_point} {
+      %x = arith.constant 0.3 : f64
+      %y = arith.constant 0.7 : f64
+      %q0 = qco.alloc : !qco.qubit
+      %q1 = qco.h %q0 : !qco.qubit
+      %q2, %a = qco.measure %q1 : !qco.qubit
+      %r0 = qco.alloc : !qco.qubit
+      %r1 = qco.h %r0 : !qco.qubit
+      %r2, %b = qco.measure %r1 : !qco.qubit
+      qco.sink %r2 : !qco.qubit
+      %q3 = qco.if %a args(%t = %q2) -> (!qco.qubit) {
+        %angle = arith.select %b, %x, %y : f64
+        %u = qco.rx(%angle) %t : !qco.qubit
+        qco.yield %u : !qco.qubit
+      } else args(%t = %q2) {
+        qco.yield %t : !qco.qubit
+      }
+      %q4, %c = qco.measure %q3 : !qco.qubit
+      qco.sink %q4 : !qco.qubit
+      return %b, %c : i1, i1
+    }
+  )mlir",
+                                       &context);
+  ASSERT_TRUE(module);
+
+  ASSERT_TRUE(runQubitReusePass(module.get()).succeeded());
+
+  auto main = module->lookupSymbol<func::FuncOp>("main");
+  EXPECT_EQ(llvm::range_size(main.getOps<AllocOp>()), 1U);
+}
+
 TEST_F(QCOQubitReuseTest, PreservesHelpersInsideNestedSymbolTables) {
   module = parseSourceString<ModuleOp>(R"mlir(
     module {
@@ -590,8 +618,6 @@ TEST_F(QCOQubitReuseTest, skipReuseAcrossBlocks) {
   EXPECT_EQ(resetCount, 0);
 }
 
-// Test that partial qubit reuse is applied correctly in a context with
-// three qubits.
 TEST_F(QCOQubitReuseTest, reuseOneOfThreeQubits) {
   auto q0 = programBuilder.allocQubit();
   auto q1 = programBuilder.allocQubit();
@@ -644,8 +670,6 @@ TEST_F(QCOQubitReuseTest, reuseOneOfThreeQubits) {
       areModulesEquivalentWithPermutations(module.get(), reference.get()));
 }
 
-// Test that qubit reuse is applied correctly in a context with three
-// qubits that can all be reused.
 TEST_F(QCOQubitReuseTest, reuseAllThreeQubits) {
   auto q0 = programBuilder.allocQubit();
   auto q1 = programBuilder.allocQubit();
@@ -747,7 +771,6 @@ TEST_F(QCOQubitReuseTest, reuseIfPathExists) {
 // Test qubit reuse with measurement lifting and control replacement.
 // ==========================================================================
 
-// Test that qubit reuse can be applied after measurement lifting.
 TEST_F(QCOQubitReuseTest, singleReuseWithLift) {
   auto q0 = programBuilder.allocQubit();
   auto q1 = programBuilder.allocQubit();
@@ -789,8 +812,6 @@ TEST_F(QCOQubitReuseTest, singleReuseWithLift) {
       areModulesEquivalentWithPermutations(module.get(), reference.get()));
 }
 
-// Test that qubit reuse can be applied after lifting measurements and
-// replacing controls.
 TEST_F(QCOQubitReuseTest, singleReuseWithControlLift) {
   auto q0 = programBuilder.allocQubit();
   auto q1 = programBuilder.allocQubit();

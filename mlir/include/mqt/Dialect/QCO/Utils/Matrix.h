@@ -176,8 +176,6 @@ public:
   DynamicMatrix() = default;
 
   /// Creates a zero-initialized square matrix.
-  ///
-  /// @param dim Side length of the square matrix.
   explicit DynamicMatrix(int64_t dim);
 
   /// Copy a fixed-size matrix into dynamic storage.
@@ -186,33 +184,15 @@ public:
   }
 
   /// Returns a square identity matrix of the given dimension.
-  ///
-  /// @param dim Side length of the identity matrix.
-  /// @return Identity matrix with ones on the diagonal.
   [[nodiscard]] static DynamicMatrix identity(int64_t dim);
 
   /// Returns the number of rows.
-  ///
-  /// @return Matrix dimension.
   [[nodiscard]] int64_t rows() const;
 
-  /// Returns the number of columns.
-  ///
-  /// @return Matrix dimension.
-  [[nodiscard]] int64_t cols() const;
-
   /// Mutable element access.
-  ///
-  /// @param row Row index in `[0, dim)`.
-  /// @param col Column index in `[0, dim)`.
-  /// @return Reference to the element at `(row, col)`.
   [[nodiscard]] Complex& operator()(int64_t row, int64_t col);
 
   /// Const element access.
-  ///
-  /// @param row Row index in `[0, dim)`.
-  /// @param col Column index in `[0, dim)`.
-  /// @return Copy of the element at `(row, col)`.
   [[nodiscard]] Complex operator()(int64_t row, int64_t col) const;
 
   /// Return the matrix entries in row-major order.
@@ -224,8 +204,6 @@ public:
   void setBottomRightCorner(const DynamicMatrix& block);
 
   /// Returns the conjugate transpose (adjoint) of this matrix.
-  ///
-  /// @return Adjoint matrix `A†`.
   [[nodiscard]] DynamicMatrix adjoint() const;
 
   /// Replace this matrix with a single entry, as for a global phase.
@@ -248,20 +226,10 @@ public:
     return isApproxEntries(other.entries(), tol);
   }
 
-  /// Returns the trace of this matrix.
-  ///
-  /// @return Sum of diagonal entries.
-  [[nodiscard]] Complex trace() const;
-
   /// Matrix product `*this * rhs`.
-  ///
-  /// @param rhs Right-hand factor.
-  /// @return Product of the two matrices.
   [[nodiscard]] DynamicMatrix operator*(const DynamicMatrix& rhs) const;
 
   /// Premultiplies by a matrix: `*this = lhs * *this`.
-  ///
-  /// @param lhs Left-hand factor.
   void premultiplyBy(const DynamicMatrix& lhs);
 
   /// Premultiply by a row-major gate on distinct MSB-first wires.
@@ -294,15 +262,9 @@ public:
                                size_t q0Index, size_t q1Index);
 
   /// Element-wise scaling by a complex scalar.
-  ///
-  /// @param scalar Factor applied to every matrix entry.
-  /// @return Scaled copy of this matrix.
   [[nodiscard]] DynamicMatrix operator*(const Complex& scalar) const;
 
   /// Element-wise in-place scaling by a complex scalar.
-  ///
-  /// @param scalar Factor applied to every matrix entry.
-  /// @return Reference to this matrix.
   DynamicMatrix& operator*=(const Complex& scalar);
 
   /// Checks whether this matrix is approximately the identity.
@@ -332,9 +294,7 @@ template <SupportedMatrix Matrix>
 /// corresponding orthonormal eigenvectors as columns (column `j` is the
 /// eigenvector for `eigenvalues[j]`).
 struct SymmetricEigenDecomposition4x4 {
-  /// Eigenvalues in ascending order.
   std::array<double, 4> eigenvalues{};
-  /// Orthonormal eigenvectors as columns (column `j` matches `eigenvalues[j]`).
   Matrix4x4 eigenvectors{};
 };
 

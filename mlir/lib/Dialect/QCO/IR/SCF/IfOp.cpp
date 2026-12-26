@@ -36,16 +36,13 @@ void IfOp::build(OpBuilder& odsBuilder, OperationState& odsState,
                  Value condition, ValueRange qubits,
                  function_ref<SmallVector<Value>(ValueRange)> thenBuilder,
                  function_ref<SmallVector<Value>(ValueRange)> elseBuilder) {
-  // Build the empty operation
   build(odsBuilder, odsState, TypeRange{}, qubits.getTypes(), condition,
         qubits);
 
-  // Add the blocks to the regions
   auto& thenBlock = odsState.regions.front()->emplaceBlock();
   auto& elseBlock = odsState.regions.back()->emplaceBlock();
 
   const OpBuilder::InsertionGuard guard(odsBuilder);
-  // Add the block arguments and insert the yield operation
   thenBlock.addArguments(qubits.getTypes(),
                          SmallVector(qubits.size(), odsState.location));
   odsBuilder.setInsertionPointToStart(&thenBlock);

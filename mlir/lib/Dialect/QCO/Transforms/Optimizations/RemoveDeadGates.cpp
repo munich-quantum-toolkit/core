@@ -30,9 +30,6 @@ namespace mlir::qco {
 
 /// Check if given quantum operation is unused (i.e., only used by sinks
 /// or resets and has no memory effects).
-///
-/// @param op The operation to check.
-/// @return bool True if the operation is unused, false otherwise.
 static bool checkDeadGate(Operation* op) {
   if (!isMemoryEffectFree(op)) {
     // This ignores operations and regions that have children with memory
@@ -49,8 +46,6 @@ static bool checkDeadGate(Operation* op) {
 ///
 /// @param qubit The value that was an input to a `ResetOp` or `SinkOp` from
 /// which the search is started.
-/// @param rewriter The pattern rewriter.
-/// @return LogicalResult Success or failure of the elimination.
 static LogicalResult tryEliminateDeadGateValue(Value qubit,
                                                PatternRewriter& rewriter) {
   auto* currentOp = qubit.getDefiningOp();

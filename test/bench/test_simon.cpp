@@ -43,6 +43,9 @@ TEST(Simon, RequiresANonzeroPeriodAndRepresentableProbabilities) {
     test::expectError(Simon::create({.hiddenBitstring = hidden}),
                       std::errc::invalid_argument);
   }
+  EXPECT_EQ(
+      llvm::toString(Simon::create({.hiddenBitstring = "10x"}).takeError()),
+      "hidden_bitstring must contain only '0' and '1'");
   const std::string tooLong(SimonOptions::MAX_BITS + 1, '1');
   test::expectError(Simon::create({.hiddenBitstring = tooLong}),
                     std::errc::invalid_argument);

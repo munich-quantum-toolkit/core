@@ -87,9 +87,6 @@ bool isSingleQubitBasisGate(Operation* op,
 /// Conjugates a single-qubit matrix by Hadamard (`H * m * H`).
 ///
 /// Maps XYX / XZX parameterizations to ZYZ / ZXZ.
-///
-/// @param m The single-qubit matrix to conjugate.
-/// @return `H * m * H`.
 [[nodiscard]] static Matrix2x2 hadamardConjugate(const Matrix2x2& m) {
   const auto a = m(0, 0);
   const auto b = m(0, 1);
@@ -150,9 +147,6 @@ void emitGPhaseIfNeeded(OpBuilder& builder, Location loc, const double phase,
 //===----------------------------------------------------------------------===//
 
 /// Z-Y-Z Euler angles and global phase for a 2x2 unitary.
-///
-/// @param matrix Single-qubit unitary to decompose.
-/// @return Z-Y-Z angles and global phase.
 [[nodiscard]] static EulerAngles paramsZYZ(const Matrix2x2& matrix) {
   // det(U) = exp(2i*phase)
   const Complex det = matrix.determinant();
@@ -173,9 +167,6 @@ void emitGPhaseIfNeeded(OpBuilder& builder, Location loc, const double phase,
 }
 
 /// Z-X-Z Euler angles via `RY(θ) = RZ(π/2)*RX(θ)*RZ(-π/2)`.
-///
-/// @param matrix Single-qubit unitary to decompose.
-/// @return Z-X-Z angles and global phase.
 [[nodiscard]] static EulerAngles paramsZXZ(const Matrix2x2& matrix) {
   const auto [theta, phi, lambda, phase] = paramsZYZ(matrix);
   return {
@@ -187,17 +178,11 @@ void emitGPhaseIfNeeded(OpBuilder& builder, Location loc, const double phase,
 }
 
 /// X-Z-X Euler angles (Z-X-Z under H conjugation).
-///
-/// @param matrix Single-qubit unitary to decompose.
-/// @return X-Z-X angles and global phase.
 [[nodiscard]] static EulerAngles paramsXZX(const Matrix2x2& matrix) {
   return paramsZXZ(hadamardConjugate(matrix));
 }
 
 /// X-Y-X Euler angles via `H*RY(θ)*H = RY(-θ)`.
-///
-/// @param matrix Single-qubit unitary to decompose.
-/// @return X-Y-X angles and global phase.
 [[nodiscard]] static EulerAngles paramsXYX(const Matrix2x2& matrix) {
   // Shift outer angles by π and fix global phase.
   const auto [theta, phi, lambda, phase] = paramsZYZ(hadamardConjugate(matrix));

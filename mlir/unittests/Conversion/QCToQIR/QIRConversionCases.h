@@ -19,7 +19,6 @@
 #include "mqt/Support/Passes.h"
 
 #include "QIRExecutionTest.h"
-#include "Support/IRVerification.h"
 #include "TestCaseUtils.h"
 #include "qc_programs.h"
 

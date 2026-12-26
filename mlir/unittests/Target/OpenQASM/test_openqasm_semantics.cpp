@@ -1570,6 +1570,12 @@ qubit[2] q;
 qubit[3] r;
 cx q, r;
 )qasm";
+  constexpr llvm::StringLiteral mismatchedAliasBroadcast = R"qasm(
+OPENQASM 3.1;
+qubit[3] r;
+let pair = $0 ++ $1;
+cx r, pair;
+)qasm";
   constexpr llvm::StringLiteral overflowingControlCount = R"qasm(
 OPENQASM 3.1;
 qubit q;
@@ -1592,13 +1598,13 @@ mcx q[a], q[b], q[c], q[d];
       zeroControlResult.diagnostics.front().message.find("must be positive"),
       std::string::npos);
 
-  auto mismatchedBroadcastResult =
-      openqasm::frontend::analyzeOpenQASM(mismatchedBroadcast);
-  ASSERT_FALSE(mismatchedBroadcastResult);
-  ASSERT_FALSE(mismatchedBroadcastResult.diagnostics.empty());
-  EXPECT_NE(
-      mismatchedBroadcastResult.diagnostics.front().message.find("same width"),
-      std::string::npos);
+  for (const auto source : {mismatchedBroadcast, mismatchedAliasBroadcast}) {
+    auto result = openqasm::frontend::analyzeOpenQASM(source);
+    ASSERT_FALSE(result);
+    ASSERT_FALSE(result.diagnostics.empty());
+    EXPECT_NE(result.diagnostics.front().message.find("same width"),
+              std::string::npos);
+  }
 
   auto overflowingControlCountResult =
       openqasm::frontend::analyzeOpenQASM(overflowingControlCount);
@@ -2979,6 +2985,12 @@ r(0.5, 0.25) q;
 TEST(OpenQASMFrontendTest, RejectsCompatibilityGateSignatureMismatch) {
   constexpr auto sources = std::to_array<llvm::StringLiteral>({
       R"qasm(OPENQASM 3.1;
+gate mcx q {}
+)qasm",
+      R"qasm(OPENQASM 3.1;
+gate mcphase a, b, c, d {}
+)qasm",
+      R"qasm(OPENQASM 3.1;
 gate r(theta) q {}
 )qasm",
       R"qasm(OPENQASM 3.1;
@@ -3103,6 +3115,10 @@ TEST(OpenQASMFrontendTest, RejectsInvalidSizedBitRegisterCasts) {
     llvm::StringRef diagnostic;
   };
   constexpr auto invalidCasts = std::to_array<InvalidCast>({
+      {
+          .source = "OPENQASM 3.1; int[65] value = 1;",
+          .diagnostic = "type supports widths from 1 through 64",
+      },
       {
           .source = "OPENQASM 3.1; qubit[2] q; bit[2] value = measure q; "
                     "uint result = uint[3](value);",

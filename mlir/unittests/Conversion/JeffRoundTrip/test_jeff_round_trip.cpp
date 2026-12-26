@@ -19,7 +19,6 @@
 #include "mqt/Dialect/QC/IR/QCOps.h"
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
-#include "mqt/Dialect/QCO/QCOUtils.h"
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
 #include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
 #include "mqt/Dialect/QCO/Utils/LinearityUtils.h"
@@ -774,8 +773,9 @@ TEST(JeffRoundTripRegressionTest, RejectsUnsupportedArrayPreconditions) {
        })) {
     SCOPED_TRACE(body);
     auto checked = parseSourceString<ModuleOp>(
-        std::string("module { func.func @main(%condition: i1, "
-                    "%unranked: memref<*xf64>) { ") +
+        std::string(
+            "module { func.func @main(%condition: i1, "
+            "%unranked: memref<*xf64>) attributes {mqt.entry_point} { ") +
             body + " return } }",
         &context);
     ASSERT_TRUE(checked);
@@ -877,6 +877,46 @@ TEST_F(JeffRoundTripTest, RejectsNonNormalizedModifiersBeforeMutation) {
     pm.addPass(createQCOToJeff());
     EXPECT_TRUE(failed(pm.run(*module)));
     EXPECT_TRUE(diagnosed);
+    std::string after;
+    llvm::raw_string_ostream afterStream(after);
+    module->print(afterStream);
+    EXPECT_EQ(after, before);
+  }
+}
+
+TEST_F(JeffRoundTripTest, RejectsUnsupportedModulesBeforeMutation) {
+  for (const auto& [source, expected] : {
+           std::pair{R"mlir(
+      func.func @main(%condition: i1) attributes {mqt.entry_point} {
+        %q = qco.alloc : !qco.qubit
+        scf.if %condition {
+          %x = qco.x %q : !qco.qubit
+          qco.sink %x : !qco.qubit
+        }
+        return
+      })mlir",
+                     "SCF regions that capture qubits"},
+           std::pair{R"mlir(
+      func.func @main() {
+        %q = qco.alloc : !qco.qubit
+        qco.sink %q : !qco.qubit
+        return
+      })mlir",
+                     "expected an 'mqt.entry_point' function"},
+       }) {
+    SCOPED_TRACE(expected);
+    auto module = parseSourceString<ModuleOp>(source, context.get());
+    ASSERT_TRUE(module);
+    std::string before;
+    llvm::raw_string_ostream beforeStream(before);
+    module->print(beforeStream);
+    std::string diagnostic;
+    ScopedDiagnosticHandler handler(context.get(), [&](Diagnostic& error) {
+      diagnostic += error.str();
+      return success();
+    });
+    EXPECT_TRUE(failed(convertQCOToJeff(*module)));
+    EXPECT_NE(diagnostic.find(expected), std::string::npos) << diagnostic;
     std::string after;
     llvm::raw_string_ostream afterStream(after);
     module->print(afterStream);
@@ -1573,6 +1613,41 @@ TEST(JeffRoundTripRegressionTest, RejectsInvalidBitArrayCreation) {
     llvm::raw_string_ostream afterStream(after);
     program->print(afterStream);
     EXPECT_EQ(after, before);
+  }
+}
+
+TEST(JeffRoundTripRegressionTest, RejectsNumericArraysOfAnotherLength) {
+  MLIRContext context;
+  context.loadDialect<func::FuncDialect, mlir::jeff::JeffDialect>();
+  for (const auto& [literal, type] : {
+           std::pair{"jeff.int_array_const8([1, 2])", "tensor<3xi8>"},
+           std::pair{"jeff.int_array_const16([1, 2, 3, 4])", "tensor<3xi16>"},
+           std::pair{"jeff.int_array_const32([1])", "tensor<3xi32>"},
+           std::pair{"jeff.int_array_const64([1, 2])", "tensor<3xi64>"},
+           std::pair{"jeff.float_array_const32([1.0, 2.0])", "tensor<3xf32>"},
+           std::pair{"jeff.float_array_const64([1.0])", "tensor<3xf64>"},
+       }) {
+    SCOPED_TRACE(literal);
+    const auto source = llvm::formatv(R"mlir(
+      module attributes {{jeff.entrypoint = 0 : ui16, jeff.strings = ["main"]} {{
+        func.func @main() -> {1} {{
+          %array = {0} : {1}
+          return %array : {1}
+        }
+      }
+    )mlir",
+                                      literal, type)
+                            .str();
+    auto program = parseSourceString<ModuleOp>(source, &context);
+    ASSERT_TRUE(program);
+    std::string diagnostic;
+    ScopedDiagnosticHandler handler(&context, [&](Diagnostic& error) {
+      diagnostic += error.str();
+      return success();
+    });
+    EXPECT_TRUE(failed(convertJeffToQCO(*program)));
+    EXPECT_NE(diagnostic.find("element count must match"), std::string::npos)
+        << diagnostic;
   }
 }
 

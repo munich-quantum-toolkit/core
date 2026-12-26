@@ -122,12 +122,8 @@ public:
 /// Materialize a scalar as an arithmetic constant.
 [[nodiscard]] Value constantFromScalar(OpBuilder& builder, Location loc,
                                        double value);
-
-/// Materialize a scalar as an arithmetic constant.
 [[nodiscard]] Value constantFromScalar(OpBuilder& builder, Location loc,
                                        int64_t value);
-
-/// Materialize a scalar as an arithmetic constant.
 [[nodiscard]] Value constantFromScalar(OpBuilder& builder, Location loc,
                                        bool value);
 

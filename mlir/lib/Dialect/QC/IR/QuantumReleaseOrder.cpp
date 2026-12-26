@@ -17,7 +17,6 @@
 #include "mlir/IR/Block.h"
 #include "mlir/IR/BlockSupport.h"
 #include "mlir/IR/BuiltinOps.h"
-#include "mlir/IR/BuiltinTypeInterfaces.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/Operation.h"
 #include "mlir/IR/Region.h"

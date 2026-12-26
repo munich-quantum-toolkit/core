@@ -37,14 +37,6 @@ struct Version {
   uint32_t minor = 0;
 };
 
-/// @defgroup ParseVocabulary Parser vocabulary
-/// The vocabulary the parser hands to a sink.
-///
-/// Expressions use IDs in the persistent syntax arena.
-
-/// @ingroup ParseVocabulary
-/// A (sub-)expression.
-///
 /// Expression kinds shared by parsing and semantic analysis.
 struct Expr {
   enum class Kind : uint8_t {
@@ -131,7 +123,6 @@ getMathFunctionKind(StringRef name) {
       .Default(std::nullopt);
 }
 
-/// @ingroup ParseVocabulary
 /// A gate modifier: `inv @`, `pow(e) @`, `ctrl(e) @`, or `negctrl(e) @`.
 struct Modifier {
   ModifierKind kind = ModifierKind::Inv;
@@ -147,7 +138,6 @@ struct Slice {
   std::optional<SyntaxExpressionId> stop;
 };
 
-/// @ingroup ParseVocabulary
 /// A gate operand: a (possibly indexed) identifier, or a hardware qubit.
 struct Operand {
   SMLoc location;

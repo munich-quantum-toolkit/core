@@ -61,10 +61,6 @@ protected:
     context->appendDialectRegistry(registry);
     context->loadAllAvailableDialects();
   }
-
-  [[nodiscard]] OwningOpRef<ModuleOp> parseModule(StringRef source) const {
-    return parseSourceString<ModuleOp>(source, context.get());
-  }
 };
 } // namespace
 

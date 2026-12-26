@@ -246,8 +246,6 @@ LogicalResult unrollModifier(qco::PowOp op, RewriterBase& rewriter) {
   return unrollForward(op, rewriter);
 }
 
-/// Unroll a `qco.inv` modifier with more than one body unitary,
-/// or fail if it cannot be unrolled.
 LogicalResult unrollModifier(qco::InvOp op, RewriterBase& rewriter) {
   auto* body = op.getBody();
   if (!llvm::hasNItemsOrMore(body->getOps<qco::UnitaryOpInterface>(), 2)) {

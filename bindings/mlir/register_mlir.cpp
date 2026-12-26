@@ -8,26 +8,6 @@
  * Licensed under the MIT License
  */
 
-#include "bench/BV.hpp"
-#include "bench/DJ.hpp"
-#include "bench/FanOut.hpp"
-#include "bench/GHZ.hpp"
-#include "bench/Grover.hpp"
-#include "bench/GroverWeakMeasurement.hpp"
-#include "bench/MagicStateDistillation.hpp"
-#include "bench/ModularMultiplier.hpp"
-#include "bench/Multiplexer.hpp"
-#include "bench/QAE.hpp"
-#include "bench/QAOA.hpp"
-#include "bench/QFT.hpp"
-#include "bench/QFTAdder.hpp"
-#include "bench/QPE.hpp"
-#include "bench/RepeatUntilSuccess.hpp"
-#include "bench/RippleCarryAdder.hpp"
-#include "bench/Shor.hpp"
-#include "bench/Simon.hpp"
-#include "bench/Teleportation.hpp"
-#include "bench/WState.hpp"
 #include "dd/DDDefinitions.hpp"
 #include "dd/DDHandle.hpp"
 #include "dd/Dense.hpp"
@@ -50,7 +30,6 @@
 #include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
 #include "mqt/Dialect/QCO/Utils/Verification.h"
 #include "mqt/Dialect/QIR/Utils/QIRProfile.h"
-#include "mqt/bench/Generate.h"
 #include "qdmi/Parameters.hpp"
 #include "qdmi/QDMI.hpp"
 
@@ -84,7 +63,6 @@
 #include "mlir/IR/MLIRContext.h"
 
 #include "llvm/ADT/ArrayRef.h"
-#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringRef.h"
@@ -96,9 +74,7 @@
 #include "llvm/Support/SourceMgr.h"
 #include "llvm/Support/raw_ostream.h"
 
-#include <array>
 #include <atomic>
-#include <cassert>
 #include <complex>
 #include <cstddef>
 #include <cstdint>
@@ -1310,7 +1286,6 @@ void registerMLIR(nb::module_& m) {
   m.doc() = "MQT Core MLIR compiler bindings.";
   mlir::setQPYExporter(&exportQPY, &qpyAvailable);
 
-  nb::module_::import_("typing");
   const auto inputTypes = std::make_shared<PythonInputTypes>();
   [[maybe_unused]] const auto initialQiskitType = inputTypes->quantumCircuit();
 

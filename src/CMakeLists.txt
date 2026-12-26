@@ -9,10 +9,8 @@
 set(MQT_CORE_TARGETS "")
 
 if(NOT TARGET MQT::ProjectWarnings)
-  # use the warnings specified in CompilerWarnings.cmake
   add_library(project_warnings INTERFACE)
 
-  # standard compiler warnings
   set_project_warnings(project_warnings)
 
   add_library(MQT::ProjectWarnings ALIAS project_warnings)
@@ -20,14 +18,11 @@ if(NOT TARGET MQT::ProjectWarnings)
 endif()
 
 if(NOT TARGET MQT::ProjectOptions)
-  # use the options specified in CompilerOptions.cmake
   add_library(project_options INTERFACE)
 
-  # standard compiler options
   include(${PROJECT_SOURCE_DIR}/cmake/CompilerOptions.cmake)
   enable_project_options(project_options)
 
-  # sanitizer options if supported by compiler
   include(${PROJECT_SOURCE_DIR}/cmake/Sanitizers.cmake)
   enable_sanitizers(project_options)
 

@@ -33,7 +33,6 @@
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/LogicalResult.h"
 
-#include <cassert>
 #include <cstdint>
 #include <memory>
 #include <tuple>
@@ -42,10 +41,6 @@ using namespace mlir;
 using namespace mlir::qco;
 
 /// Build a program that constructs a GHZ state using a loop.
-///
-/// @param context The MLIR context to build the module.
-/// @param n The number of qubits of the GHZ state.
-/// @return A module with an entry point function containing the GHZ logic.
 static OwningOpRef<ModuleOp> getGHZ(MLIRContext* context, int64_t n) {
   QCOProgramBuilder builder(context);
 

@@ -97,10 +97,6 @@ scanFusableRun(UnitaryOpInterface head, Matrix2x2 matrix,
 }
 
 /// Erases a contiguous run from @p tail back to @p head.
-///
-/// @param rewriter The pattern rewriter.
-/// @param head First gate of the run.
-/// @param tail Last gate of the run.
 static void eraseFusableRun(RewriterBase& rewriter, UnitaryOpInterface head,
                             UnitaryOpInterface tail) {
   // Tail-first: each erased op is dead once its successor is gone.
@@ -225,7 +221,6 @@ struct FuseSingleQubitUnitaryRunsPattern final
   }
 };
 
-/// Pass that fuses single-qubit unitary runs via Euler resynthesis.
 struct FuseSingleQubitUnitaryRunsPass final
     : impl::FuseSingleQubitUnitaryRunsBase<FuseSingleQubitUnitaryRunsPass> {
   using Base::Base;

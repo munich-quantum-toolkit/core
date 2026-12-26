@@ -587,7 +587,6 @@ struct ConvertQCCtrlOp final : StatefulOpConversionPattern<CtrlOp> {
                                         llvm::to_vector(adaptor.getControls()));
     }
 
-    // Inline block and remove operation
     rewriter.inlineBlockBefore(&op.getRegion().front(), op,
                                adaptor.getTargets());
     rewriter.eraseOp(op);

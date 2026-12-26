@@ -46,17 +46,11 @@ template <typename Node> struct CachedEdge {
   bool operator==(const CachedEdge&) const = default;
 
   /// Create a terminal edge with the given weight.
-  ///
-  /// @param w The weight of the terminal edge.
-  /// @return A terminal edge with the given weight.
   [[nodiscard]] static constexpr CachedEdge terminal(const ComplexValue& w) {
     return CachedEdge{Node::getTerminal(), w};
   }
 
   /// Create a terminal edge with the given weight.
-  ///
-  /// @param w The weight of the terminal edge.
-  /// @return A terminal edge with the given weight.
   [[nodiscard]] static constexpr CachedEdge
   terminal(const std::complex<fp>& w) {
     return CachedEdge{Node::getTerminal(), static_cast<ComplexValue>(w)};
@@ -71,22 +65,16 @@ template <typename Node> struct CachedEdge {
   }
 
   /// Create a zero terminal edge.
-  ///
-  /// @return A zero terminal edge.
   [[nodiscard]] static constexpr CachedEdge zero() {
     return terminal(ComplexValue(0.));
   }
 
   /// Create a one terminal edge.
-  ///
-  /// @return A one terminal edge.
   [[nodiscard]] static constexpr CachedEdge one() {
     return terminal(ComplexValue(1.));
   }
 
   /// Check whether this is a terminal.
-  ///
-  /// @return whether this is a terminal
   [[nodiscard]] constexpr bool isTerminal() const {
     return Node::isTerminal(p);
   }

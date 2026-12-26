@@ -11,13 +11,11 @@
 #include "mqt/Compiler/ProgramFormat.h"
 #include "mqt/Compiler/Programs.h"
 #include "mqt/Compiler/Target.h"
-#include "mqt/Compiler/TargetCompilation.h"
 #include "mqt/Compiler/TargetEnvironment.h"
 #include "mqt/Conversion/QCToQIR/Capabilities.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/QC/Builder/QCProgramBuilder.h"
 #include "mqt/Dialect/QC/IR/QCDialect.h"
-#include "mqt/Dialect/QCO/Transforms/Passes.h"
 #include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
 #include "mqt/Dialect/QIR/Execution/JIT/Session.h"
 #include "mqt/Dialect/QIR/Utils/QIRProfile.h"
@@ -25,8 +23,6 @@
 #include "mqt/Support/Passes.h"
 
 #include "CompilerPipelineTest.h"
-#include "QCOProgramBuilder.h"
-#include "Support/IRVerification.h"
 #include "support/TestSupport.hpp"
 
 #include "gtest/gtest.h"
@@ -34,8 +30,6 @@
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
-#include "mlir/Dialect/LLVMIR/LLVMTypes.h"
-#include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/BuiltinOps.h"
@@ -69,16 +63,11 @@
 #include "llvm/Support/raw_ostream.h"
 
 #include <array>
-#include <cctype>
-#include <cmath>
 #include <cstddef>
-#include <cstdlib>
 #include <initializer_list>
 #include <map>
 #include <memory>
-#include <optional>
 #include <set>
-#include <span>
 #include <string>
 #include <tuple>
 #include <utility>

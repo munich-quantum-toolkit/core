@@ -128,8 +128,6 @@ protected:
       return typeConverter.isSignatureLegal(op.getFunctionType()) &&
              typeConverter.isLegal(&op.getBody());
     });
-    target.addDynamicallyLegalOp<func::ReturnOp, func::CallOp>(
-        [&](Operation* op) { return typeConverter.isLegal(op); });
 
     patterns.add<ConvertAllocOp, ConvertLoadOp, ConvertStoreOp>(typeConverter,
                                                                 context);

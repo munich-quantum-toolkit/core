@@ -53,14 +53,12 @@ protected:
       : programBuilder(&context), referenceBuilder(&context) {}
 
   void SetUp() override {
-    // Register all necessary dialects
     DialectRegistry registry;
     registry.insert<QCODialect, arith::ArithDialect, func::FuncDialect>();
     context.appendDialectRegistry(registry);
     context.loadAllAvailableDialects();
   }
 
-  /// Adds the measurementLiftingPass to the current context and runs it.
   static LogicalResult runMeasurementLiftingPass(ModuleOp program) {
     PassManager pm(program.getContext());
     pm.addPass(createMeasurementLifting());
@@ -111,8 +109,6 @@ TEST_F(QCOMeasurementLiftingTest, MeasuresBlockArguments) {
   EXPECT_EQ(h.getQubitIn(), hadamard.getArgument(0));
 }
 
-// Test: Measurements on control bits can be lifted over the controlled
-// gates.
 TEST_F(QCOMeasurementLiftingTest, liftMeasurementOverPositiveControl) {
   auto q0 = programBuilder.allocQubit();
   auto q1 = programBuilder.allocQubit();
@@ -153,8 +149,6 @@ TEST_F(QCOMeasurementLiftingTest, liftMeasurementOverPositiveControl) {
       areModulesEquivalentWithPermutations(program.get(), reference.get()));
 }
 
-// Test: Tests that lifting also works if there are multiple controls in
-// a controlled gate.
 TEST_F(QCOMeasurementLiftingTest, liftMeasurementOverOneOfMultipleControls) {
   auto q0 = programBuilder.allocQubit();
   auto q1 = programBuilder.allocQubit();
@@ -231,8 +225,6 @@ TEST_F(QCOMeasurementLiftingTest, liftMeasurementOverOneOfMultipleControls) {
       areModulesEquivalentWithPermutations(program.get(), reference.get()));
 }
 
-// Test: Tests that multiple measurements that each target a control
-// qubit of a controlled gate can be lifted over the controlled gate.
 TEST_F(QCOMeasurementLiftingTest,
        liftMeasurementMultipleOverOneControlledGate) {
 
@@ -281,8 +273,6 @@ TEST_F(QCOMeasurementLiftingTest,
       areModulesEquivalentWithPermutations(program.get(), reference.get()));
 }
 
-// Test: Tests that a measurement can also be lifted over the control of
-// a parametrized gate.
 TEST_F(QCOMeasurementLiftingTest,
        liftMeasurementOverControlledParametrizedGate) {
   const auto q0Input = programBuilder.allocQubit();
@@ -376,7 +366,6 @@ TEST_F(QCOMeasurementLiftingTest, liftMeasurementOverSingleY) {
       areModulesEquivalentWithPermutations(program.get(), reference.get()));
 }
 
-// Test: Tests lifting a measurement over different diagonal phase-gates.
 TEST_F(QCOMeasurementLiftingTest, liftMeasurementOverPhaseGates) {
   auto q = programBuilder.allocQubit();
   q = programBuilder.id(q);
@@ -432,7 +421,6 @@ TEST_F(QCOMeasurementLiftingTest, removeRZBeforeObservedMeasurement) {
       areModulesEquivalentWithPermutations(program.get(), reference.get()));
 }
 
-// Test: Tests lifting a measurement over multiple anti-diagonal gates.
 TEST_F(QCOMeasurementLiftingTest, liftMeasurementOverMultipleXY) {
   auto q = programBuilder.allocQubit();
   q = programBuilder.x(q);
@@ -454,8 +442,6 @@ TEST_F(QCOMeasurementLiftingTest, liftMeasurementOverMultipleXY) {
       areModulesEquivalentWithPermutations(program.get(), reference.get()));
 }
 
-// Test: Tests lifting a measurement over multiple anti-diagonal and
-// controlled gates.
 TEST_F(QCOMeasurementLiftingTest, liftMeasurementOverXAndControlledGates) {
   const auto q0Input = programBuilder.allocQubit();
   const auto q1Input = programBuilder.allocQubit();
@@ -492,7 +478,6 @@ TEST_F(QCOMeasurementLiftingTest, liftMeasurementOverXAndControlledGates) {
       areModulesEquivalentWithPermutations(program.get(), reference.get()));
 }
 
-// Test: Tests lifting a measurement over a controlled diagonal gate.
 TEST_F(QCOMeasurementLiftingTest, liftMeasurementOverDiagonalGateInControl) {
   const auto q0Input = programBuilder.allocQubit();
   const auto q1Input = programBuilder.allocQubit();
@@ -568,8 +553,6 @@ TEST_F(QCOMeasurementLiftingTest, preserveControlledPhaseKickback) {
       areModulesEquivalentWithPermutations(program.get(), reference.get()));
 }
 
-// Test: Tests that a measurement is not lifted over a controlled
-// sequence gate if there are multiple gates inside the control block.
 TEST_F(QCOMeasurementLiftingTest, dontLiftMeasurementMultipleGatesInControl) {
   auto q0S0 = programBuilder.allocQubit();
   auto q1S0 = programBuilder.allocQubit();
@@ -609,7 +592,6 @@ TEST_F(QCOMeasurementLiftingTest, dontLiftMeasurementMultipleGatesInControl) {
       areModulesEquivalentWithPermutations(program.get(), reference.get()));
 }
 
-// Test: Tests lifting a measurement over an inverted phase gate.
 TEST_F(QCOMeasurementLiftingTest, liftMeasurementOverInvertedPhaseGates) {
   auto q = programBuilder.allocQubit();
 

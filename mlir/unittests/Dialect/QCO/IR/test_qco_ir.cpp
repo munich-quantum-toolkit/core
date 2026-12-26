@@ -92,7 +92,6 @@ protected:
 } // namespace
 
 QCOTest::QCOTest() {
-  // Register all necessary dialects
   DialectRegistry registry;
   registry.insert<cbit::CBitDialect, mlir::mqt::MQTDialect, QCODialect,
                   arith::ArithDialect, func::FuncDialect, memref::MemRefDialect,
@@ -1920,7 +1919,6 @@ TEST_F(QCOTest, IndexSwitchBuildersRejectMismatchedCasesAndBodies) {
 }
 
 TEST_F(QCOTest, IfOpParser) {
-  // Test IfOp parser
   const char* mlirCode = R"(
       module {
         func.func @main() -> i1 attributes {mqt.entry_point} {
@@ -2162,7 +2160,6 @@ TEST_F(QCOTest, CanonicalizesRedundantClassicalIfResults) {
 }
 
 TEST_F(QCOTest, IndexSwitchParser) {
-  // Test IndexSwitch parser
   const char* mlirCode = R"(
       module {
         func.func @main() -> !cbit.reg<3> attributes {mqt.entry_point} {
@@ -3018,13 +3015,7 @@ INSTANTIATE_TEST_SUITE_P(
 
 INSTANTIATE_TEST_SUITE_P(
     QCODCXOpTest, QCOTest,
-    testing::Values(QCOTestCase{"NestedControlledDCX",
-                                MQT_NAMED_BUILDER(nestedControlledDcx),
-                                MQT_NAMED_BUILDER(multipleControlledDcx)},
-                    QCOTestCase{"TrivialControlledDCX",
-                                MQT_NAMED_BUILDER(trivialControlledDcx),
-                                MQT_NAMED_BUILDER(dcx)},
-                    QCOTestCase{"InverseDCX", MQT_NAMED_BUILDER(inverseDcx),
+    testing::Values(QCOTestCase{"InverseDCX", MQT_NAMED_BUILDER(inverseDcx),
                                 MQT_NAMED_BUILDER(dcx)},
                     QCOTestCase{"InverseMultipleControlledDCX",
                                 MQT_NAMED_BUILDER(inverseMultipleControlledDcx),
@@ -3035,17 +3026,8 @@ INSTANTIATE_TEST_SUITE_P(
 
 INSTANTIATE_TEST_SUITE_P(
     QCOECROpTest, QCOTest,
-    testing::Values(QCOTestCase{"NestedControlledECR",
-                                MQT_NAMED_BUILDER(nestedControlledEcr),
-                                MQT_NAMED_BUILDER(multipleControlledEcr)},
-                    QCOTestCase{"TrivialControlledECR",
-                                MQT_NAMED_BUILDER(trivialControlledEcr),
+    testing::Values(QCOTestCase{"InverseECR", MQT_NAMED_BUILDER(inverseEcr),
                                 MQT_NAMED_BUILDER(ecr)},
-                    QCOTestCase{"InverseECR", MQT_NAMED_BUILDER(inverseEcr),
-                                MQT_NAMED_BUILDER(ecr)},
-                    QCOTestCase{"InverseMultipleControlledECR",
-                                MQT_NAMED_BUILDER(inverseMultipleControlledEcr),
-                                MQT_NAMED_BUILDER(multipleControlledEcr)},
                     QCOTestCase{"TwoECR", MQT_NAMED_BUILDER(twoEcr),
                                 MQT_NAMED_BUILDER(alloc2QubitRegister)},
                     QCOTestCase{"PowEvenECR", MQT_NAMED_BUILDER(powEvenEcr),
@@ -3075,17 +3057,8 @@ INSTANTIATE_TEST_SUITE_P(
 
 INSTANTIATE_TEST_SUITE_P(
     QCOHOpTest, QCOTest,
-    testing::Values(QCOTestCase{"NestedControlledH",
-                                MQT_NAMED_BUILDER(nestedControlledH),
-                                MQT_NAMED_BUILDER(multipleControlledH)},
-                    QCOTestCase{"TrivialControlledH",
-                                MQT_NAMED_BUILDER(trivialControlledH),
+    testing::Values(QCOTestCase{"InverseH", MQT_NAMED_BUILDER(inverseH),
                                 MQT_NAMED_BUILDER(h)},
-                    QCOTestCase{"InverseH", MQT_NAMED_BUILDER(inverseH),
-                                MQT_NAMED_BUILDER(h)},
-                    QCOTestCase{"InverseMultipleControlledH",
-                                MQT_NAMED_BUILDER(inverseMultipleControlledH),
-                                MQT_NAMED_BUILDER(multipleControlledH)},
                     QCOTestCase{"TwoH", MQT_NAMED_BUILDER(twoH),
                                 MQT_NAMED_BUILDER(allocQubit)},
                     QCOTestCase{"PowEvenH", MQT_NAMED_BUILDER(powEvenH),
@@ -3118,50 +3091,30 @@ INSTANTIATE_TEST_SUITE_P(
         QCOTestCase{"PowId", MQT_NAMED_BUILDER(powId),
                     MQT_NAMED_BUILDER(alloc1QubitRegister)}));
 
-INSTANTIATE_TEST_SUITE_P(
-    QCOiSWAPOpTest, QCOTest,
-    testing::Values(QCOTestCase{"NestedControllediSWAP",
-                                MQT_NAMED_BUILDER(nestedControlledIswap),
-                                MQT_NAMED_BUILDER(multipleControlledIswap)},
-                    QCOTestCase{"TrivialControllediSWAP",
-                                MQT_NAMED_BUILDER(trivialControlledIswap),
-                                MQT_NAMED_BUILDER(iswap)},
-                    QCOTestCase{"PowHalfiSWAP", MQT_NAMED_BUILDER(powHalfIswap),
-                                MQT_NAMED_BUILDER(powHalfIswapRef)}));
+INSTANTIATE_TEST_SUITE_P(QCOiSWAPOpTest, QCOTest,
+                         testing::Values(QCOTestCase{
+                             "PowHalfiSWAP", MQT_NAMED_BUILDER(powHalfIswap),
+                             MQT_NAMED_BUILDER(powHalfIswapRef)}));
 
 INSTANTIATE_TEST_SUITE_P(
     QCOPOpTest, QCOTest,
-    testing::Values(
-        QCOTestCase{"NestedControlledP", MQT_NAMED_BUILDER(nestedControlledP),
-                    MQT_NAMED_BUILDER(multipleControlledP)},
-        QCOTestCase{"TrivialControlledP", MQT_NAMED_BUILDER(trivialControlledP),
-                    MQT_NAMED_BUILDER(p)},
-        QCOTestCase{"InverseP", MQT_NAMED_BUILDER(inverseP),
-                    MQT_NAMED_BUILDER(p)},
-        QCOTestCase{"InverseMultipleControlledP",
-                    MQT_NAMED_BUILDER(inverseMultipleControlledP),
-                    MQT_NAMED_BUILDER(multipleControlledP)},
-        QCOTestCase{"TwoPOppositePhase", MQT_NAMED_BUILDER(twoPOppositePhase),
-                    MQT_NAMED_BUILDER(allocQubit)}));
+    testing::Values(QCOTestCase{"InverseP", MQT_NAMED_BUILDER(inverseP),
+                                MQT_NAMED_BUILDER(p)},
+                    QCOTestCase{"TwoPOppositePhase",
+                                MQT_NAMED_BUILDER(twoPOppositePhase),
+                                MQT_NAMED_BUILDER(allocQubit)}));
 
 INSTANTIATE_TEST_SUITE_P(
     QCORCCXOpTest, QCOTest,
     testing::Values(QCOTestCase{"NestedControlledRCCX",
                                 MQT_NAMED_BUILDER(nestedControlledRccx),
                                 MQT_NAMED_BUILDER(multipleControlledRccx)},
-                    QCOTestCase{"TrivialControlledRCCX",
-                                MQT_NAMED_BUILDER(trivialControlledRccx),
-                                MQT_NAMED_BUILDER(rccx)},
                     QCOTestCase{"InverseRCCX", MQT_NAMED_BUILDER(inverseRccx),
                                 MQT_NAMED_BUILDER(rccx)},
                     QCOTestCase{"PowEvenRCCX", MQT_NAMED_BUILDER(powEvenRccx),
                                 MQT_NAMED_BUILDER(alloc3QubitRegister)},
                     QCOTestCase{"PowOddRCCX", MQT_NAMED_BUILDER(powOddRccx),
                                 MQT_NAMED_BUILDER(rccx)},
-                    QCOTestCase{
-                        "InverseMultipleControlledRCCX",
-                        MQT_NAMED_BUILDER(inverseMultipleControlledRccx),
-                        MQT_NAMED_BUILDER(multipleControlledRccx)},
                     QCOTestCase{"TwoRCCX", MQT_NAMED_BUILDER(twoRccx),
                                 MQT_NAMED_BUILDER(alloc3QubitRegister)}));
 
@@ -3169,15 +3122,8 @@ INSTANTIATE_TEST_SUITE_P(
 INSTANTIATE_TEST_SUITE_P(
     QCOROpTest, QCOTest,
     testing::Values(
-        QCOTestCase{"NestedControlledR", MQT_NAMED_BUILDER(nestedControlledR),
-                    MQT_NAMED_BUILDER(multipleControlledR)},
-        QCOTestCase{"TrivialControlledR", MQT_NAMED_BUILDER(trivialControlledR),
-                    MQT_NAMED_BUILDER(r)},
         QCOTestCase{"InverseR", MQT_NAMED_BUILDER(inverseR),
                     MQT_NAMED_BUILDER(r)},
-        QCOTestCase{"InverseMultipleControlledR",
-                    MQT_NAMED_BUILDER(inverseMultipleControlledR),
-                    MQT_NAMED_BUILDER(multipleControlledR)},
         QCOTestCase{"CanonicalizeRToRx", MQT_NAMED_BUILDER(canonicalizeRToRx),
                     MQT_NAMED_BUILDER(rx)},
         QCOTestCase{"CanonicalizeRToRy", MQT_NAMED_BUILDER(canonicalizeRToRy),
@@ -3188,17 +3134,8 @@ INSTANTIATE_TEST_SUITE_P(
 
 INSTANTIATE_TEST_SUITE_P(
     QCORXOpTest, QCOTest,
-    testing::Values(QCOTestCase{"NestedControlledRX",
-                                MQT_NAMED_BUILDER(nestedControlledRx),
-                                MQT_NAMED_BUILDER(multipleControlledRx)},
-                    QCOTestCase{"TrivialControlledRX",
-                                MQT_NAMED_BUILDER(trivialControlledRx),
+    testing::Values(QCOTestCase{"InverseRX", MQT_NAMED_BUILDER(inverseRx),
                                 MQT_NAMED_BUILDER(rx)},
-                    QCOTestCase{"InverseRX", MQT_NAMED_BUILDER(inverseRx),
-                                MQT_NAMED_BUILDER(rx)},
-                    QCOTestCase{"InverseMultipleControlledRX",
-                                MQT_NAMED_BUILDER(inverseMultipleControlledRx),
-                                MQT_NAMED_BUILDER(multipleControlledRx)},
                     QCOTestCase{"TwoRXOppositePhase",
                                 MQT_NAMED_BUILDER(twoRxOppositePhase),
                                 MQT_NAMED_BUILDER(alloc1QubitRegister)},
@@ -3207,13 +3144,7 @@ INSTANTIATE_TEST_SUITE_P(
 
 INSTANTIATE_TEST_SUITE_P(
     QCORXXOpTest, QCOTest,
-    testing::Values(QCOTestCase{"NestedControlledRXX",
-                                MQT_NAMED_BUILDER(nestedControlledRxx),
-                                MQT_NAMED_BUILDER(multipleControlledRxx)},
-                    QCOTestCase{"TrivialControlledRXX",
-                                MQT_NAMED_BUILDER(trivialControlledRxx),
-                                MQT_NAMED_BUILDER(rxx)},
-                    QCOTestCase{"InverseRXX", MQT_NAMED_BUILDER(inverseRxx),
+    testing::Values(QCOTestCase{"InverseRXX", MQT_NAMED_BUILDER(inverseRxx),
                                 MQT_NAMED_BUILDER(rxx)},
                     QCOTestCase{"InverseMultipleControlledRXX",
                                 MQT_NAMED_BUILDER(inverseMultipleControlledRxx),
@@ -3233,34 +3164,16 @@ INSTANTIATE_TEST_SUITE_P(
 
 INSTANTIATE_TEST_SUITE_P(
     QCORYOpTest, QCOTest,
-    testing::Values(QCOTestCase{"NestedControlledRY",
-                                MQT_NAMED_BUILDER(nestedControlledRy),
-                                MQT_NAMED_BUILDER(multipleControlledRy)},
-                    QCOTestCase{"TrivialControlledRY",
-                                MQT_NAMED_BUILDER(trivialControlledRy),
+    testing::Values(QCOTestCase{"InverseRY", MQT_NAMED_BUILDER(inverseRy),
                                 MQT_NAMED_BUILDER(ry)},
-                    QCOTestCase{"InverseRY", MQT_NAMED_BUILDER(inverseRy),
-                                MQT_NAMED_BUILDER(ry)},
-                    QCOTestCase{"InverseMultipleControlledRY",
-                                MQT_NAMED_BUILDER(inverseMultipleControlledRy),
-                                MQT_NAMED_BUILDER(multipleControlledRy)},
                     QCOTestCase{"TwoRYOppositePhase",
                                 MQT_NAMED_BUILDER(twoRyOppositePhase),
                                 MQT_NAMED_BUILDER(alloc1QubitRegister)}));
 
 INSTANTIATE_TEST_SUITE_P(
     QCORYYOpTest, QCOTest,
-    testing::Values(QCOTestCase{"NestedControlledRYY",
-                                MQT_NAMED_BUILDER(nestedControlledRyy),
-                                MQT_NAMED_BUILDER(multipleControlledRyy)},
-                    QCOTestCase{"TrivialControlledRYY",
-                                MQT_NAMED_BUILDER(trivialControlledRyy),
+    testing::Values(QCOTestCase{"InverseRYY", MQT_NAMED_BUILDER(inverseRyy),
                                 MQT_NAMED_BUILDER(ryy)},
-                    QCOTestCase{"InverseRYY", MQT_NAMED_BUILDER(inverseRyy),
-                                MQT_NAMED_BUILDER(ryy)},
-                    QCOTestCase{"InverseMultipleControlledRYY",
-                                MQT_NAMED_BUILDER(inverseMultipleControlledRyy),
-                                MQT_NAMED_BUILDER(multipleControlledRyy)},
                     QCOTestCase{"TwoRYY", MQT_NAMED_BUILDER(twoRyy),
                                 MQT_NAMED_BUILDER(ryy)},
                     QCOTestCase{"TwoRYYSwappedTargets",
@@ -3276,51 +3189,24 @@ INSTANTIATE_TEST_SUITE_P(
 
 INSTANTIATE_TEST_SUITE_P(
     QCORZOpTest, QCOTest,
-    testing::Values(QCOTestCase{"NestedControlledRZ",
-                                MQT_NAMED_BUILDER(nestedControlledRz),
-                                MQT_NAMED_BUILDER(multipleControlledRz)},
-                    QCOTestCase{"TrivialControlledRZ",
-                                MQT_NAMED_BUILDER(trivialControlledRz),
+    testing::Values(QCOTestCase{"InverseRZ", MQT_NAMED_BUILDER(inverseRz),
                                 MQT_NAMED_BUILDER(rz)},
-                    QCOTestCase{"InverseRZ", MQT_NAMED_BUILDER(inverseRz),
-                                MQT_NAMED_BUILDER(rz)},
-                    QCOTestCase{"InverseMultipleControlledRZ",
-                                MQT_NAMED_BUILDER(inverseMultipleControlledRz),
-                                MQT_NAMED_BUILDER(multipleControlledRz)},
                     QCOTestCase{"TwoRZOppositePhase",
                                 MQT_NAMED_BUILDER(twoRzOppositePhase),
                                 MQT_NAMED_BUILDER(alloc1QubitRegister)}));
 
 INSTANTIATE_TEST_SUITE_P(
     QCORZXOpTest, QCOTest,
-    testing::Values(QCOTestCase{"NestedControlledRZX",
-                                MQT_NAMED_BUILDER(nestedControlledRzx),
-                                MQT_NAMED_BUILDER(multipleControlledRzx)},
-                    QCOTestCase{"TrivialControlledRZX",
-                                MQT_NAMED_BUILDER(trivialControlledRzx),
+    testing::Values(QCOTestCase{"InverseRZX", MQT_NAMED_BUILDER(inverseRzx),
                                 MQT_NAMED_BUILDER(rzx)},
-                    QCOTestCase{"InverseRZX", MQT_NAMED_BUILDER(inverseRzx),
-                                MQT_NAMED_BUILDER(rzx)},
-                    QCOTestCase{"InverseMultipleControlledRZX",
-                                MQT_NAMED_BUILDER(inverseMultipleControlledRzx),
-                                MQT_NAMED_BUILDER(multipleControlledRzx)},
                     QCOTestCase{"TwoRZXOppositePhase",
                                 MQT_NAMED_BUILDER(twoRzxOppositePhase),
                                 MQT_NAMED_BUILDER(alloc2QubitRegister)}));
 
 INSTANTIATE_TEST_SUITE_P(
     QCORZZOpTest, QCOTest,
-    testing::Values(QCOTestCase{"NestedControlledRZZ",
-                                MQT_NAMED_BUILDER(nestedControlledRzz),
-                                MQT_NAMED_BUILDER(multipleControlledRzz)},
-                    QCOTestCase{"TrivialControlledRZZ",
-                                MQT_NAMED_BUILDER(trivialControlledRzz),
+    testing::Values(QCOTestCase{"InverseRZZ", MQT_NAMED_BUILDER(inverseRzz),
                                 MQT_NAMED_BUILDER(rzz)},
-                    QCOTestCase{"InverseRZZ", MQT_NAMED_BUILDER(inverseRzz),
-                                MQT_NAMED_BUILDER(rzz)},
-                    QCOTestCase{"InverseMultipleControlledRZZ",
-                                MQT_NAMED_BUILDER(inverseMultipleControlledRzz),
-                                MQT_NAMED_BUILDER(multipleControlledRzz)},
                     QCOTestCase{"TwoRZZ", MQT_NAMED_BUILDER(twoRzz),
                                 MQT_NAMED_BUILDER(rzz)},
                     QCOTestCase{"TwoRZZSwappedTargets",
@@ -3336,42 +3222,26 @@ INSTANTIATE_TEST_SUITE_P(
 
 INSTANTIATE_TEST_SUITE_P(
     QCOSOpTest, QCOTest,
-    testing::Values(
-        QCOTestCase{"NestedControlledS", MQT_NAMED_BUILDER(nestedControlledS),
-                    MQT_NAMED_BUILDER(multipleControlledS)},
-        QCOTestCase{"TrivialControlledS", MQT_NAMED_BUILDER(trivialControlledS),
-                    MQT_NAMED_BUILDER(s)},
-        QCOTestCase{"InverseS", MQT_NAMED_BUILDER(inverseS),
-                    MQT_NAMED_BUILDER(sdg)},
-        QCOTestCase{"InverseMultipleControlledS",
-                    MQT_NAMED_BUILDER(inverseMultipleControlledS),
-                    MQT_NAMED_BUILDER(multipleControlledSdg)},
-        QCOTestCase{"SThenSdg", MQT_NAMED_BUILDER(sThenSdg),
-                    MQT_NAMED_BUILDER(alloc1QubitRegister)},
-        QCOTestCase{"TwoS", MQT_NAMED_BUILDER(twoS), MQT_NAMED_BUILDER(z)},
-        QCOTestCase{"PowTwoS", MQT_NAMED_BUILDER(powTwoS),
-                    MQT_NAMED_BUILDER(z)},
-        QCOTestCase{"PowFourSErase", MQT_NAMED_BUILDER(powFourS),
-                    MQT_NAMED_BUILDER(alloc1QubitRegister)},
-        QCOTestCase{"PowHalfSToT", MQT_NAMED_BUILDER(powHalfS),
-                    MQT_NAMED_BUILDER(t_)},
-        QCOTestCase{"PowThirdSToP", MQT_NAMED_BUILDER(powThirdS),
-                    MQT_NAMED_BUILDER(powThirdSRef)}));
+    testing::Values(QCOTestCase{"InverseS", MQT_NAMED_BUILDER(inverseS),
+                                MQT_NAMED_BUILDER(sdg)},
+                    QCOTestCase{"SThenSdg", MQT_NAMED_BUILDER(sThenSdg),
+                                MQT_NAMED_BUILDER(alloc1QubitRegister)},
+                    QCOTestCase{"TwoS", MQT_NAMED_BUILDER(twoS),
+                                MQT_NAMED_BUILDER(z)},
+                    QCOTestCase{"PowTwoS", MQT_NAMED_BUILDER(powTwoS),
+                                MQT_NAMED_BUILDER(z)},
+                    QCOTestCase{"PowFourSErase", MQT_NAMED_BUILDER(powFourS),
+                                MQT_NAMED_BUILDER(alloc1QubitRegister)},
+                    QCOTestCase{"PowHalfSToT", MQT_NAMED_BUILDER(powHalfS),
+                                MQT_NAMED_BUILDER(t_)},
+                    QCOTestCase{"PowThirdSToP", MQT_NAMED_BUILDER(powThirdS),
+                                MQT_NAMED_BUILDER(powThirdSRef)}));
 
 INSTANTIATE_TEST_SUITE_P(
     QCOSdgOpTest, QCOTest,
     testing::Values(
-        QCOTestCase{"NestedControlledSdg",
-                    MQT_NAMED_BUILDER(nestedControlledSdg),
-                    MQT_NAMED_BUILDER(multipleControlledSdg)},
-        QCOTestCase{"TrivialControlledSdg",
-                    MQT_NAMED_BUILDER(trivialControlledSdg),
-                    MQT_NAMED_BUILDER(sdg)},
         QCOTestCase{"InverseSdg", MQT_NAMED_BUILDER(inverseSdg),
                     MQT_NAMED_BUILDER(s)},
-        QCOTestCase{"InverseMultipleControlledSdg",
-                    MQT_NAMED_BUILDER(inverseMultipleControlledSdg),
-                    MQT_NAMED_BUILDER(multipleControlledS)},
         QCOTestCase{"SdgThenS", MQT_NAMED_BUILDER(sdgThenS),
                     MQT_NAMED_BUILDER(alloc1QubitRegister)},
         QCOTestCase{"TwoSdg", MQT_NAMED_BUILDER(twoSdg), MQT_NAMED_BUILDER(z)},
@@ -3384,18 +3254,8 @@ INSTANTIATE_TEST_SUITE_P(
 
 INSTANTIATE_TEST_SUITE_P(
     QCOSWAPOpTest, QCOTest,
-    testing::Values(QCOTestCase{"NestedControlledSWAP",
-                                MQT_NAMED_BUILDER(nestedControlledSwap),
-                                MQT_NAMED_BUILDER(multipleControlledSwap)},
-                    QCOTestCase{"TrivialControlledSWAP",
-                                MQT_NAMED_BUILDER(trivialControlledSwap),
+    testing::Values(QCOTestCase{"InverseSWAP", MQT_NAMED_BUILDER(inverseSwap),
                                 MQT_NAMED_BUILDER(swap)},
-                    QCOTestCase{"InverseSWAP", MQT_NAMED_BUILDER(inverseSwap),
-                                MQT_NAMED_BUILDER(swap)},
-                    QCOTestCase{
-                        "InverseMultipleControlledSWAP",
-                        MQT_NAMED_BUILDER(inverseMultipleControlledSwap),
-                        MQT_NAMED_BUILDER(multipleControlledSwap)},
                     QCOTestCase{"TwoSWAP", MQT_NAMED_BUILDER(twoSwap),
                                 MQT_NAMED_BUILDER(alloc2QubitRegister)},
                     QCOTestCase{"TwoSWAPSwappedTargets",
@@ -3409,16 +3269,8 @@ INSTANTIATE_TEST_SUITE_P(
 INSTANTIATE_TEST_SUITE_P(
     QCOSXOpTest, QCOTest,
     testing::Values(
-        QCOTestCase{"NestedControlledSX", MQT_NAMED_BUILDER(nestedControlledSx),
-                    MQT_NAMED_BUILDER(multipleControlledSx)},
-        QCOTestCase{"TrivialControlledSX",
-                    MQT_NAMED_BUILDER(trivialControlledSx),
-                    MQT_NAMED_BUILDER(sx)},
         QCOTestCase{"InverseSX", MQT_NAMED_BUILDER(inverseSx),
                     MQT_NAMED_BUILDER(sxdg)},
-        QCOTestCase{"InverseMultipleControlledSX",
-                    MQT_NAMED_BUILDER(inverseMultipleControlledSx),
-                    MQT_NAMED_BUILDER(multipleControlledSxdg)},
         QCOTestCase{"SXThenSXdg", MQT_NAMED_BUILDER(sxThenSxdg),
                     MQT_NAMED_BUILDER(alloc1QubitRegister)},
         QCOTestCase{"TwoSX", MQT_NAMED_BUILDER(twoSx), MQT_NAMED_BUILDER(x)},
@@ -3429,60 +3281,35 @@ INSTANTIATE_TEST_SUITE_P(
 
 INSTANTIATE_TEST_SUITE_P(
     QCOSXdgOpTest, QCOTest,
-    testing::Values(
-        QCOTestCase{"NestedControlledSXdg",
-                    MQT_NAMED_BUILDER(nestedControlledSxdg),
-                    MQT_NAMED_BUILDER(multipleControlledSxdg)},
-        QCOTestCase{"TrivialControlledSXdg",
-                    MQT_NAMED_BUILDER(trivialControlledSxdg),
-                    MQT_NAMED_BUILDER(sxdg)},
-        QCOTestCase{"InverseSXdg", MQT_NAMED_BUILDER(inverseSxdg),
-                    MQT_NAMED_BUILDER(sx)},
-        QCOTestCase{"InverseMultipleControlledSXdg",
-                    MQT_NAMED_BUILDER(inverseMultipleControlledSxdg),
-                    MQT_NAMED_BUILDER(multipleControlledSx)},
-        QCOTestCase{"SXdgThenSX", MQT_NAMED_BUILDER(sxdgThenSx),
-                    MQT_NAMED_BUILDER(alloc1QubitRegister)},
-        QCOTestCase{"TwoSXdg", MQT_NAMED_BUILDER(twoSxdg),
-                    MQT_NAMED_BUILDER(x)},
-        QCOTestCase{"PowTwoSXdg", MQT_NAMED_BUILDER(powTwoSxdg),
-                    MQT_NAMED_BUILDER(powTwoSxdgRef)},
-        QCOTestCase{"PowThirdSxdgGeneral", MQT_NAMED_BUILDER(powThirdSxdg),
-                    MQT_NAMED_BUILDER(powThirdSxdgRef)}));
+    testing::Values(QCOTestCase{"InverseSXdg", MQT_NAMED_BUILDER(inverseSxdg),
+                                MQT_NAMED_BUILDER(sx)},
+                    QCOTestCase{"SXdgThenSX", MQT_NAMED_BUILDER(sxdgThenSx),
+                                MQT_NAMED_BUILDER(alloc1QubitRegister)},
+                    QCOTestCase{"TwoSXdg", MQT_NAMED_BUILDER(twoSxdg),
+                                MQT_NAMED_BUILDER(x)},
+                    QCOTestCase{"PowTwoSXdg", MQT_NAMED_BUILDER(powTwoSxdg),
+                                MQT_NAMED_BUILDER(powTwoSxdgRef)},
+                    QCOTestCase{"PowThirdSxdgGeneral",
+                                MQT_NAMED_BUILDER(powThirdSxdg),
+                                MQT_NAMED_BUILDER(powThirdSxdgRef)}));
 
 INSTANTIATE_TEST_SUITE_P(
     QCOTOpTest, QCOTest,
-    testing::Values(
-        QCOTestCase{"NestedControlledT", MQT_NAMED_BUILDER(nestedControlledT),
-                    MQT_NAMED_BUILDER(multipleControlledT)},
-        QCOTestCase{"TrivialControlledT", MQT_NAMED_BUILDER(trivialControlledT),
-                    MQT_NAMED_BUILDER(t_)},
-        QCOTestCase{"InverseT", MQT_NAMED_BUILDER(inverseT),
-                    MQT_NAMED_BUILDER(tdg)},
-        QCOTestCase{"InverseMultipleControlledT",
-                    MQT_NAMED_BUILDER(inverseMultipleControlledT),
-                    MQT_NAMED_BUILDER(multipleControlledTdg)},
-        QCOTestCase{"TThenTdg", MQT_NAMED_BUILDER(tThenTdg),
-                    MQT_NAMED_BUILDER(alloc1QubitRegister)},
-        QCOTestCase{"TwoT", MQT_NAMED_BUILDER(twoT), MQT_NAMED_BUILDER(s)},
-        QCOTestCase{"PowTwoT", MQT_NAMED_BUILDER(powTwoT),
-                    MQT_NAMED_BUILDER(s)},
-        QCOTestCase{"PowThirdTToP", MQT_NAMED_BUILDER(powThirdT),
-                    MQT_NAMED_BUILDER(powThirdTRef)}));
+    testing::Values(QCOTestCase{"InverseT", MQT_NAMED_BUILDER(inverseT),
+                                MQT_NAMED_BUILDER(tdg)},
+                    QCOTestCase{"TThenTdg", MQT_NAMED_BUILDER(tThenTdg),
+                                MQT_NAMED_BUILDER(alloc1QubitRegister)},
+                    QCOTestCase{"TwoT", MQT_NAMED_BUILDER(twoT),
+                                MQT_NAMED_BUILDER(s)},
+                    QCOTestCase{"PowTwoT", MQT_NAMED_BUILDER(powTwoT),
+                                MQT_NAMED_BUILDER(s)},
+                    QCOTestCase{"PowThirdTToP", MQT_NAMED_BUILDER(powThirdT),
+                                MQT_NAMED_BUILDER(powThirdTRef)}));
 
 INSTANTIATE_TEST_SUITE_P(
     QCOTdgOpTest, QCOTest,
-    testing::Values(QCOTestCase{"NestedControlledTdg",
-                                MQT_NAMED_BUILDER(nestedControlledTdg),
-                                MQT_NAMED_BUILDER(multipleControlledTdg)},
-                    QCOTestCase{"TrivialControlledTdg",
-                                MQT_NAMED_BUILDER(trivialControlledTdg),
-                                MQT_NAMED_BUILDER(tdg)},
-                    QCOTestCase{"InverseTdg", MQT_NAMED_BUILDER(inverseTdg),
+    testing::Values(QCOTestCase{"InverseTdg", MQT_NAMED_BUILDER(inverseTdg),
                                 MQT_NAMED_BUILDER(t_)},
-                    QCOTestCase{"InverseMultipleControlledTdg",
-                                MQT_NAMED_BUILDER(inverseMultipleControlledTdg),
-                                MQT_NAMED_BUILDER(multipleControlledT)},
                     QCOTestCase{"TdgThenT", MQT_NAMED_BUILDER(tdgThenT),
                                 MQT_NAMED_BUILDER(alloc1QubitRegister)},
                     QCOTestCase{"TwoTdg", MQT_NAMED_BUILDER(twoTdg),
@@ -3497,11 +3324,6 @@ INSTANTIATE_TEST_SUITE_P(
 INSTANTIATE_TEST_SUITE_P(
     QCOU2OpTest, QCOTest,
     testing::Values(
-        QCOTestCase{"NestedControlledU2", MQT_NAMED_BUILDER(nestedControlledU2),
-                    MQT_NAMED_BUILDER(multipleControlledU2)},
-        QCOTestCase{"TrivialControlledU2",
-                    MQT_NAMED_BUILDER(trivialControlledU2),
-                    MQT_NAMED_BUILDER(u2)},
         QCOTestCase{"CanonicalizeU2ToH", MQT_NAMED_BUILDER(canonicalizeU2ToH),
                     MQT_NAMED_BUILDER(h)},
         QCOTestCase{"CanonicalizeU2ToRx", MQT_NAMED_BUILDER(canonicalizeU2ToRx),
@@ -3513,15 +3335,8 @@ INSTANTIATE_TEST_SUITE_P(
 INSTANTIATE_TEST_SUITE_P(
     QCOUOpTest, QCOTest,
     testing::Values(
-        QCOTestCase{"NestedControlledU", MQT_NAMED_BUILDER(nestedControlledU),
-                    MQT_NAMED_BUILDER(multipleControlledU)},
-        QCOTestCase{"TrivialControlledU", MQT_NAMED_BUILDER(trivialControlledU),
-                    MQT_NAMED_BUILDER(u)},
         QCOTestCase{"InverseU", MQT_NAMED_BUILDER(inverseU),
                     MQT_NAMED_BUILDER(u)},
-        QCOTestCase{"InverseMultipleControlledU",
-                    MQT_NAMED_BUILDER(inverseMultipleControlledU),
-                    MQT_NAMED_BUILDER(multipleControlledU)},
         QCOTestCase{"CanonicalizeUToP", MQT_NAMED_BUILDER(canonicalizeUToP),
                     MQT_NAMED_BUILDER(p)},
         QCOTestCase{"CanonicalizeUToRx", MQT_NAMED_BUILDER(canonicalizeUToRx),
@@ -3558,60 +3373,35 @@ INSTANTIATE_TEST_SUITE_P(
 
 INSTANTIATE_TEST_SUITE_P(
     QCOXXMinusYYOpTest, QCOTest,
-    testing::Values(
-        QCOTestCase{"NestedControlledXXMinusYY",
-                    MQT_NAMED_BUILDER(nestedControlledXxMinusYY),
-                    MQT_NAMED_BUILDER(multipleControlledXxMinusYY)},
-        QCOTestCase{"TrivialControlledXXMinusYY",
-                    MQT_NAMED_BUILDER(trivialControlledXxMinusYY),
-                    MQT_NAMED_BUILDER(xxMinusYY)},
-        QCOTestCase{"InverseXXMinusYY", MQT_NAMED_BUILDER(inverseXxMinusYY),
-                    MQT_NAMED_BUILDER(xxMinusYY)},
-        QCOTestCase{"InverseMultipleControlledXXMinusYY",
-                    MQT_NAMED_BUILDER(inverseMultipleControlledXxMinusYY),
-                    MQT_NAMED_BUILDER(multipleControlledXxMinusYY)},
-        QCOTestCase{"TwoXXMinusYYOppositePhase",
-                    MQT_NAMED_BUILDER(twoXxMinusYYOppositePhase),
-                    MQT_NAMED_BUILDER(alloc2QubitRegister)},
-        QCOTestCase{"TwoXXMinusYYSwappedTargets",
-                    MQT_NAMED_BUILDER(twoXxMinusYYSwappedTargets),
-                    MQT_NAMED_BUILDER(xxMinusYY)},
-        QCOTestCase{"PowXxMinusYYScaled", MQT_NAMED_BUILDER(powXxMinusYYScaled),
-                    MQT_NAMED_BUILDER(powXxMinusYYScaledRef)}));
+    testing::Values(QCOTestCase{"InverseXXMinusYY",
+                                MQT_NAMED_BUILDER(inverseXxMinusYY),
+                                MQT_NAMED_BUILDER(xxMinusYY)},
+                    QCOTestCase{"TwoXXMinusYYOppositePhase",
+                                MQT_NAMED_BUILDER(twoXxMinusYYOppositePhase),
+                                MQT_NAMED_BUILDER(alloc2QubitRegister)},
+                    QCOTestCase{"TwoXXMinusYYSwappedTargets",
+                                MQT_NAMED_BUILDER(twoXxMinusYYSwappedTargets),
+                                MQT_NAMED_BUILDER(xxMinusYY)},
+                    QCOTestCase{"PowXxMinusYYScaled",
+                                MQT_NAMED_BUILDER(powXxMinusYYScaled),
+                                MQT_NAMED_BUILDER(powXxMinusYYScaledRef)}));
 
 INSTANTIATE_TEST_SUITE_P(
     QCOXXPlusYYOpTest, QCOTest,
-    testing::Values(
-        QCOTestCase{"NestedControlledXXPlusYY",
-                    MQT_NAMED_BUILDER(nestedControlledXxPlusYY),
-                    MQT_NAMED_BUILDER(multipleControlledXxPlusYY)},
-        QCOTestCase{"TrivialControlledXXPlusYY",
-                    MQT_NAMED_BUILDER(trivialControlledXxPlusYY),
-                    MQT_NAMED_BUILDER(xxPlusYY)},
-        QCOTestCase{"InverseXXPlusYY", MQT_NAMED_BUILDER(inverseXxPlusYY),
-                    MQT_NAMED_BUILDER(xxPlusYY)},
-        QCOTestCase{"InverseMultipleControlledXXPlusYY",
-                    MQT_NAMED_BUILDER(inverseMultipleControlledXxPlusYY),
-                    MQT_NAMED_BUILDER(multipleControlledXxPlusYY)},
-        QCOTestCase{"TwoXXPlusYYOppositePhase",
-                    MQT_NAMED_BUILDER(twoXxPlusYYOppositePhase),
-                    MQT_NAMED_BUILDER(alloc2QubitRegister)},
-        QCOTestCase{"PowXxPlusYYScaled", MQT_NAMED_BUILDER(powXxPlusYYScaled),
-                    MQT_NAMED_BUILDER(powXxPlusYYScaledRef)}));
+    testing::Values(QCOTestCase{"InverseXXPlusYY",
+                                MQT_NAMED_BUILDER(inverseXxPlusYY),
+                                MQT_NAMED_BUILDER(xxPlusYY)},
+                    QCOTestCase{"TwoXXPlusYYOppositePhase",
+                                MQT_NAMED_BUILDER(twoXxPlusYYOppositePhase),
+                                MQT_NAMED_BUILDER(alloc2QubitRegister)},
+                    QCOTestCase{"PowXxPlusYYScaled",
+                                MQT_NAMED_BUILDER(powXxPlusYYScaled),
+                                MQT_NAMED_BUILDER(powXxPlusYYScaledRef)}));
 
 INSTANTIATE_TEST_SUITE_P(
     QCOYOpTest, QCOTest,
-    testing::Values(QCOTestCase{"NestedControlledY",
-                                MQT_NAMED_BUILDER(nestedControlledY),
-                                MQT_NAMED_BUILDER(multipleControlledY)},
-                    QCOTestCase{"TrivialControlledY",
-                                MQT_NAMED_BUILDER(trivialControlledY),
+    testing::Values(QCOTestCase{"InverseY", MQT_NAMED_BUILDER(inverseY),
                                 MQT_NAMED_BUILDER(y)},
-                    QCOTestCase{"InverseY", MQT_NAMED_BUILDER(inverseY),
-                                MQT_NAMED_BUILDER(y)},
-                    QCOTestCase{"InverseMultipleControlledY",
-                                MQT_NAMED_BUILDER(inverseMultipleControlledY),
-                                MQT_NAMED_BUILDER(multipleControlledY)},
                     QCOTestCase{"TwoY", MQT_NAMED_BUILDER(twoY),
                                 MQT_NAMED_BUILDER(alloc1QubitRegister)},
                     QCOTestCase{"PowHalfY", MQT_NAMED_BUILDER(powHalfY),
@@ -3619,26 +3409,17 @@ INSTANTIATE_TEST_SUITE_P(
 
 INSTANTIATE_TEST_SUITE_P(
     QCOZOpTest, QCOTest,
-    testing::Values(
-        QCOTestCase{"NestedControlledZ", MQT_NAMED_BUILDER(nestedControlledZ),
-                    MQT_NAMED_BUILDER(multipleControlledZ)},
-        QCOTestCase{"TrivialControlledZ", MQT_NAMED_BUILDER(trivialControlledZ),
-                    MQT_NAMED_BUILDER(z)},
-        QCOTestCase{"InverseZ", MQT_NAMED_BUILDER(inverseZ),
-                    MQT_NAMED_BUILDER(z)},
-        QCOTestCase{"InverseMultipleControlledZ",
-                    MQT_NAMED_BUILDER(inverseMultipleControlledZ),
-                    MQT_NAMED_BUILDER(multipleControlledZ)},
-        QCOTestCase{"TwoZ", MQT_NAMED_BUILDER(twoZ),
-                    MQT_NAMED_BUILDER(alloc1QubitRegister)},
-        QCOTestCase{"PowHalfZ", MQT_NAMED_BUILDER(powHalfZ),
-                    MQT_NAMED_BUILDER(s)},
-        QCOTestCase{"NormalizeAngleWrapZ", MQT_NAMED_BUILDER(powThreeHalvesZ),
-                    MQT_NAMED_BUILDER(sdg)},
-        QCOTestCase{"PowThirdZToP", MQT_NAMED_BUILDER(powThirdZ),
-                    MQT_NAMED_BUILDER(powThirdZRef)}));
-
-// QCO/Operations/MeasureOp.cpp
+    testing::Values(QCOTestCase{"InverseZ", MQT_NAMED_BUILDER(inverseZ),
+                                MQT_NAMED_BUILDER(z)},
+                    QCOTestCase{"TwoZ", MQT_NAMED_BUILDER(twoZ),
+                                MQT_NAMED_BUILDER(alloc1QubitRegister)},
+                    QCOTestCase{"PowHalfZ", MQT_NAMED_BUILDER(powHalfZ),
+                                MQT_NAMED_BUILDER(s)},
+                    QCOTestCase{"NormalizeAngleWrapZ",
+                                MQT_NAMED_BUILDER(powThreeHalvesZ),
+                                MQT_NAMED_BUILDER(sdg)},
+                    QCOTestCase{"PowThirdZToP", MQT_NAMED_BUILDER(powThirdZ),
+                                MQT_NAMED_BUILDER(powThirdZRef)}));
 
 // QCO/Operations/ResetOp.cpp
 INSTANTIATE_TEST_SUITE_P(

@@ -31,7 +31,6 @@ class AllocOp;
 // Registration
 //===----------------------------------------------------------------------===//
 
-/// Generate the code for registering passes.
 #define GEN_PASS_REGISTRATION
 #include "mqt/Dialect/QTensor/Transforms/Passes.h.inc" // IWYU pragma: export
 

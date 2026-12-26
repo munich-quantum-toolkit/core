@@ -983,8 +983,14 @@ def test_default_controlled_gate_discovery_preserves_routing(gate: Gate) -> None
 
 def test_unknown_width_and_disconnected_topology() -> None:
     """Missing connectivity must not turn into an all-to-all device."""
+    unbounded = Target(num_qubits=None)
+    unbounded.add_instruction(library.MCXGate, name="mcx")
     with pytest.raises(ValueError, match="positive qubit count"):
-        CompilerTarget.from_qiskit(Target(num_qubits=None))
+        CompilerTarget.from_qiskit(unbounded)
+    gates = CompilerTarget.for_gate_set(CompilerTarget.NativeOperations.from_qiskit(unbounded))
+    assert gates.supports_operation("x", 5, 0)
+    assert not gates.supports_operation("x", 3, 0)
+
     source = Target(num_qubits=2)
     source.add_instruction(XGate())
     source.add_instruction(CXGate(), {})

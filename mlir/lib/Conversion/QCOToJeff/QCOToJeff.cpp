@@ -256,7 +256,6 @@ public:
                               MLIRContext* context, ExportState* state)
       : OpConversionPattern<OpType>(typeConverter, context), state_(state) {}
 
-  /// Returns the shared lowering state object
   [[nodiscard]] ExportState& getState() const { return *state_; }
 
 private:
@@ -525,7 +524,7 @@ static LogicalResult cleanUp(ModuleOp moduleOp, StringRef entryPointName) {
     }
   });
 
-  std::optional<uint16_t> entryPoint;
+  uint16_t entryPoint = 0;
   for (auto [index, function] :
        llvm::enumerate(moduleOp.getOps<func::FuncOp>())) {
     if (index > std::numeric_limits<uint16_t>::max()) {
@@ -537,9 +536,6 @@ static LogicalResult cleanUp(ModuleOp moduleOp, StringRef entryPointName) {
       entryPoint = static_cast<uint16_t>(index);
     }
   }
-  if (!entryPoint) {
-    return failure();
-  }
   if (strings.size() > size_t{std::numeric_limits<uint16_t>::max()} + 1) {
     return moduleOp.emitError("too many strings for the jeff string table");
   }
@@ -548,7 +544,7 @@ static LogicalResult cleanUp(ModuleOp moduleOp, StringRef entryPointName) {
   auto uint16Type = builder.getIntegerType(16, false);
 
   moduleOp->setAttr("jeff.entrypoint",
-                    builder.getIntegerAttr(uint16Type, *entryPoint));
+                    builder.getIntegerAttr(uint16Type, entryPoint));
 
   moduleOp->setAttr("jeff.strings", builder.getStrArrayAttr(strings));
 
@@ -1277,7 +1273,6 @@ struct ConvertIntegerExpression final : ConversionPattern {
   }
 };
 
-/// Converts qtensor.insert to jeff.qureg_insert_index
 struct ConvertQTensorInsertOp final : OpConversionPattern<qtensor::InsertOp> {
   using OpConversionPattern::OpConversionPattern;
 
@@ -1437,11 +1432,9 @@ struct ConvertTerminator final : StatefulOpConversionPattern<Source> {
   }
 };
 
-/// Type converter for QCO-to-jeff conversion
 class QCOToJeffTypeConverter final : public TypeConverter {
 public:
   explicit QCOToJeffTypeConverter(MLIRContext* ctx) {
-    // Identity conversion for all types by default
     addConversion([](Type type) { return type; });
 
     addConversion([ctx](IntegerType type) -> Type {
@@ -1524,7 +1517,6 @@ static bool needsControlDecomposition(CtrlOp op) {
 
 namespace {
 
-/// Pass for converting QCO operations to jeff operations
 struct QCOToJeff final : impl::QCOToJeffBase<QCOToJeff> {
   using QCOToJeffBase::QCOToJeffBase;
 
@@ -1562,6 +1554,12 @@ protected:
                        !isa_and_nonnull<QCODialect, qtensor::QTensorDialect,
                                         cbit::CBitDialect, func::FuncDialect>(
                            op->getDialect()));
+      if (isa_and_nonnull<scf::SCFDialect>(op->getDialect()) &&
+          hasLinearQubitCapture(op)) {
+        op->emitError("jeff conversion does not support SCF regions that "
+                      "capture qubits; use QCO control flow");
+        return WalkResult::interrupt();
+      }
       if (!isa<CtrlOp, InvOp, PowOp>(op)) {
         return WalkResult::advance();
       }
@@ -1583,6 +1581,10 @@ protected:
     if (preflight.wasInterrupted()) {
       signalPassFailure();
       return;
+    }
+    if (!mqt::getEntryPoint(moduleOp)) {
+      moduleOp.emitError("expected an 'mqt.entry_point' function");
+      return signalPassFailure();
     }
     // Only Boolean jeff switches round-trip. Lower before converting qubits.
     if (hasSwitches && failed(qco::lowerIndexSwitches(moduleOp))) {
@@ -1810,7 +1812,6 @@ protected:
       return;
     }
 
-    // Configure conversion target
     target.addIllegalDialect<cbit::CBitDialect, QCODialect,
                              qtensor::QTensorDialect, arith::ArithDialect,
                              math::MathDialect, tensor::TensorDialect,
@@ -1829,7 +1830,6 @@ protected:
         patterns, typeConverter);
     populateCallOpTypeConversionPattern(patterns, typeConverter);
 
-    // Register operation conversion patterns
     patterns.add<ConvertZeroArray<arith::ConstantOp>>(
         initializationTypeConverter, context, &state);
     jeff::populateNativeToJeffConversionPatterns(patterns,

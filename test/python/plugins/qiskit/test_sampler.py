@@ -39,7 +39,6 @@ def test_sampler_run_parameterized_circuit(sampler: BaseSamplerV2) -> None:
     qc.ry(theta, 0)
     qc.measure_all()
 
-    # Run with two different parameter values
     params = {theta: [[0], [np.pi]]}
     job = sampler.run([(qc, params)], shots=100)
     result = job.result()
@@ -47,6 +46,7 @@ def test_sampler_run_parameterized_circuit(sampler: BaseSamplerV2) -> None:
     pub_result = result[0]
     assert pub_result.metadata["shots"] == 100
 
+    # Shape should be (2,) because we provided 2 parameter sets
     # Shape should be (2,) because we provided 2 parameter sets
     bit_array = pub_result.data["meas"]
     assert bit_array.shape == (2,)
@@ -120,6 +120,17 @@ def test_sampler_register_views_and_broadcasts(sampler: BaseSamplerV2) -> None:
     assert wide.num_bits == 10
     assert wide.get_bitstrings(0) == ["0000000011"]
     assert wide.get_bitstrings(1) == ["1000000011"]
+
+
+def test_sampler_empty_sweep(sampler: BaseSamplerV2) -> None:
+    """Return an empty result for a sweep without bindings."""
+    theta = Parameter("theta")
+    qc = QuantumCircuit(1)
+    qc.ry(theta, 0)
+    qc.measure_all()
+    result = sampler.run([(qc, {theta: np.empty((0, 1))})], shots=4).result()
+    assert result[0].data["meas"].shape == (0,)
+    assert result[0].data["meas"].num_shots == 4
 
 
 def test_sampler_groups_shots_without_private_hooks(

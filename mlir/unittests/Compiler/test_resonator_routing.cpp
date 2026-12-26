@@ -13,7 +13,6 @@
 #include "mqt/Compiler/Target.h"
 #include "mqt/Compiler/TargetCompilation.h"
 #include "mqt/Compiler/TargetEnvironment.h"
-#include "mqt/Dialect/QC/IR/QCOps.h"
 #include "mqt/Support/Passes.h"
 
 #include "gtest/gtest.h"

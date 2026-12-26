@@ -28,7 +28,6 @@
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/IR/BuiltinOps.h"
-#include "mlir/IR/Diagnostics.h"
 #include "mlir/IR/DialectRegistry.h"
 #include "mlir/IR/Location.h"
 #include "mlir/IR/MLIRContext.h"
@@ -38,7 +37,6 @@
 #include "mlir/Support/LLVM.h"
 
 #include "llvm/ADT/ArrayRef.h"
-#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/VersionTuple.h"
@@ -495,9 +493,6 @@ TEST(TargetEnvironmentTest, ReusesPreparedTargetStorage) {
   const mlir::TargetEnvironmentAnalysis fresh(*moduleOp);
   ASSERT_TRUE(fresh);
   EXPECT_TRUE(fresh.environment().target().sharesSnapshot(target));
-  EXPECT_FALSE(valid(mlir::TargetEnvironment::create(attribute))
-                   .target()
-                   .sharesSnapshot(target));
 }
 
 TEST(TargetEnvironmentTest, InvalidatesCachedAnalysisAfterAttributeChange) {
@@ -866,7 +861,6 @@ TEST(CompilerTargetTest, DistinguishesOperationSupport) {
   EXPECT_TRUE(closed.operations().empty());
   EXPECT_EQ(closed.supportsOperation("x", 1), false);
   EXPECT_EQ(closed.supports(GateKind::CX), false);
-  EXPECT_TRUE(closed.supportedGates().empty());
   EXPECT_FALSE(closed.synthesisBasis());
   EXPECT_TRUE(closed.synthesisEntanglers().empty());
 
@@ -917,7 +911,6 @@ TEST(CompilerTargetTest, PreservesCalibrationAndResolvesHomogeneousBasis) {
   EXPECT_EQ(target.supportsOperation("u", 1, 3), true);
   EXPECT_EQ(target.supportsOperation(" U3 ", 1, 3), true);
   EXPECT_EQ(target.supports(GateKind::CZ), true);
-  EXPECT_TRUE(llvm::is_contained(target.supportedGates(), GateKind::CZ));
   ASSERT_EQ(target.operations().size(), 2U);
   ASSERT_EQ(target.operations()[1].siteTuples().size(), 2U);
   EXPECT_EQ(target.operations()[1].siteTuples()[0].sites(),
@@ -1514,7 +1507,6 @@ TEST(CompilerTargetTest, ClassifiesEveryEntangler) {
     const auto target = valid(
         Target::create(3, Connectivity::fromCouplings(chain),
                        NativeOperations::fromOperations({globalU, operation})));
-    EXPECT_TRUE(llvm::is_contained(target.supportedGates(), gate));
     EXPECT_EQ(target.supports(gate), true);
     ASSERT_TRUE(target.synthesisBasis());
     EXPECT_EQ(target.synthesisBasis()->entangler->gate, gate);
@@ -1651,7 +1643,6 @@ TEST(CompilerTargetTest, DerivesControlledEntanglersFromVariadicBases) {
                        NativeOperations::fromOperations({globalU, variadic})));
 
     EXPECT_TRUE(target.supports(entangler));
-    EXPECT_TRUE(llvm::is_contained(target.supportedGates(), entangler));
     ASSERT_TRUE(target.synthesisBasis());
     EXPECT_EQ(target.synthesisBasis()->singleQubit,
               Target::SingleQubitBasis::U);

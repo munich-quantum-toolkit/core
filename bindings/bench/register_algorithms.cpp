@@ -13,6 +13,7 @@
 #include "bench/GHZ.hpp"
 #include "bench/Grover.hpp"
 #include "bench/GroverWeakMeasurement.hpp"
+#include "bench/MBQC.hpp"
 #include "bench/MagicStateDistillation.hpp"
 #include "bench/RepeatUntilSuccess.hpp"
 #include "bench/Simon.hpp"
@@ -180,6 +181,32 @@ input noise, physical error correction, or retries.)pb");
   return magicStateDistillation;
 }
 
+nb::class_<bench::MBQC> registerMBQC(nb::module_& parent) {
+  const auto m = parent.def_submodule(
+      "mbqc",
+      "Measurement-based quantum computation benchmark instances and options.");
+  registerOptions<bench::MBQCOptions>(
+      m,
+      "Parameters for one measurement-based quantum computation benchmark "
+      "instance.",
+      {
+          R"pb(Number of qubits in the linear cluster.
+
+Must be at least five and fit a signed 64-bit circuit dimension.)pb",
+      });
+  auto mbqc = nb::class_<bench::MBQC>(
+      m, "MBQC",
+      R"pb(A validated measurement-based quantum computation benchmark.
+
+The first four measurements implement
+:math:`R_X(\pi/6)R_Z(\pi/3)R_X(\pi/4)` on :math:`|+i\rangle`.
+Each additional cluster qubit adds one :math:`H R_Z(\pi/4)` step.
+The circuit corrects the final qubit and checks it against the target state.
+The one-bit result is zero on success. Earlier outcomes stay internal.)pb");
+  registerBenchmarkAPI(mbqc, "options"_a = bench::MBQCOptions{});
+  return mbqc;
+}
+
 nb::class_<bench::RepeatUntilSuccess>
 registerRepeatUntilSuccess(nb::module_& parent) {
   const auto m = parent.def_submodule(
@@ -261,16 +288,7 @@ nb::class_<bench::Teleportation> registerTeleportation(nb::module_& parent) {
 The circuit teleports the fixed :math:`|+\rangle` state and measures Bob's qubit
 in the :math:`X` basis. The one-bit result is zero on success; Alice's
 measurements stay internal.)pb");
-  teleportation.def(nb::init<>())
-      .def_prop_ro("output", &bench::Teleportation::output,
-                   nb::rv_policy::reference_internal,
-                   "The logical output register.")
-      .def("probability", benchmarkOutcome(&bench::Teleportation::probability),
-           "outcome"_a, "Return the ideal probability of an outcome.")
-      .def("evaluate",
-           benchmarkMethod<bench::Teleportation>(
-               &bench::Teleportation::evaluate),
-           "counts"_a, "Compare sampled counts with the ideal distribution.");
+  registerBenchmarkAPI(teleportation);
   return teleportation;
 }
 

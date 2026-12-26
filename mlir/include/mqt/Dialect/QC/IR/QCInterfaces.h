@@ -30,6 +30,4 @@ LogicalResult verifyUnitaryOpInterface(Operation* op);
 
 } // namespace mlir::qc
 
-// clang-format:off
 #include "mqt/Dialect/QC/IR/QCInterfaces.h.inc" // IWYU pragma: export
-// clang-format:on

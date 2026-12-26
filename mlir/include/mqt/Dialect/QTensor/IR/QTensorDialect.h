@@ -13,8 +13,6 @@
 #include "mlir/IR/Dialect.h"
 #include "mlir/IR/OpDefinition.h"
 
-#define DIALECT_NAME_QTensor "qtensor"
-
 //===----------------------------------------------------------------------===//
 // QTensor Dialect
 //===----------------------------------------------------------------------===//

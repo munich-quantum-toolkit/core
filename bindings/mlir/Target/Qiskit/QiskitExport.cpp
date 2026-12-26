@@ -80,12 +80,10 @@
 #include "llvm/Support/Casting.h"
 
 #include <algorithm>
-#include <array>
 #include <cmath>
 #include <complex>
 #include <cstddef>
 #include <cstdint>
-#include <functional>
 #include <limits>
 #include <memory>
 #include <numeric>
@@ -1610,6 +1608,14 @@ ExpressionExporter::emit(mlir::Value value, mlir::Block& evaluationBlock,
     state.expressionOperations.insert(operation);
     return uintOperand(cast.getIn());
   }
+  if (llvm::isa<mlir::arith::FPToUIOp>(operation) &&
+      value.getType().isInteger(1)) {
+    // Qiskit's Float-to-Bool cast tests for nonzero instead of truncating.
+    state.expressionOperations.insert(operation);
+    result->kind = ExpressionKind::Cast;
+    result->left = uintOperand(operation->getOperand(0));
+    return result;
+  }
   if (llvm::isa<mlir::arith::UIToFPOp, mlir::arith::FPToUIOp>(operation)) {
     return unary(ExpressionKind::Cast, operation->getOperand(0));
   }
@@ -1635,10 +1641,6 @@ ExpressionExporter::emit(mlir::Value value, mlir::Block& evaluationBlock,
     }
     state.expressionOperations.insert(operation);
     return result;
-  }
-  if (auto cast = llvm::dyn_cast<mlir::arith::IndexCastUIOp>(operation)) {
-    state.expressionOperations.insert(operation);
-    return emit(cast.getIn(), evaluationBlock, depth + 1U);
   }
   if (auto op = llvm::dyn_cast<mlir::arith::CmpIOp>(operation)) {
     const auto type = llvm::dyn_cast<mlir::IntegerType>(op.getLhs().getType());

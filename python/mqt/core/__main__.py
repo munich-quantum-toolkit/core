@@ -25,11 +25,13 @@ from mqt.core._qdmi_discovery import discover_qdmi_manifests
 def main() -> NoReturn:
     """Run a bundled MQT Core command."""
     command = sys.argv[1] if len(sys.argv) > 1 else None
-    if command == "compile":
+    native = {None, "bench", "run", "simulate", "--help", "--version", "--include-dir", "--cmake-dir"}
+    if command not in native:
         # Importing the compiler registers installed QDMI manifests in this process.
         from mqt.core.mlir import _run_compiler  # ruff: ignore[import-outside-top-level] - Only compiler commands load bindings.
 
-        sys.exit(_run_compiler(sys.argv[1:]))
+        arguments = sys.argv[1:]
+        sys.exit(_run_compiler(arguments if command == "compile" else ["compile", *arguments]))
 
     package = distribution("mqt-core")
     if sys.argv[1:] == ["--version"]:

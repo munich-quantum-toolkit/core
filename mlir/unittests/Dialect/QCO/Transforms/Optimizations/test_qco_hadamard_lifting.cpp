@@ -53,7 +53,6 @@ protected:
       : programBuilder(&context), referenceBuilder(&context) {}
 
   void SetUp() override {
-    // Register all necessary dialects
     DialectRegistry registry;
     registry.insert<QCODialect, arith::ArithDialect, func::FuncDialect,
                     memref::MemRefDialect>();
@@ -61,14 +60,12 @@ protected:
     context.loadAllAvailableDialects();
   }
 
-  /// Adds the hadamardLiftingPass to the current context and runs it.
   static LogicalResult runHadamardLiftingPass(ModuleOp moduleOp) {
     PassManager pm(moduleOp.getContext());
     pm.addPass(createHadamardLifting());
     return pm.run(moduleOp);
   }
 
-  /// Adds the canonicalizerPass to the current context and runs it.
   static LogicalResult runCanonicalizerPass(ModuleOp moduleOp) {
     PassManager pm(moduleOp.getContext());
     pm.addPass(createCanonicalizerPass());
@@ -212,7 +209,6 @@ TEST_F(QCOHadamardLiftingTest, doNotLiftPauliOverHadamardGate) {
       areModulesEquivalentWithPermutations(module.get(), reference.get()));
 }
 
-// Test: Checks if Hadamard gates can be lifted over multiple Pauli gate.
 TEST_F(QCOHadamardLiftingTest, liftHadamardOverMultiplePauliGate) {
   auto q = programBuilder.allocQubitRegister(3);
   q[0] = programBuilder.x(q[0]);
@@ -253,8 +249,6 @@ TEST_F(QCOHadamardLiftingTest, liftHadamardOverMultiplePauliGate) {
       areModulesEquivalentWithPermutations(module.get(), reference.get()));
 }
 
-// Test: Checks if Hadamard gates are lifted over preceding and not over
-// succeeding Pauli gates.
 TEST_F(QCOHadamardLiftingTest, liftHadamardOnlyOverPrecedingPauliGate) {
   auto q = programBuilder.allocQubitRegister(2);
   q[0] = programBuilder.x(q[0]);
@@ -311,8 +305,6 @@ TEST_F(QCOHadamardLiftingTest, doNotLiftHadamardOverPauliGateIfControlled) {
       areModulesEquivalentWithPermutations(module.get(), reference.get()));
 }
 
-// Test: Checks that a Hadamard gate is not lifted if they are controlled
-// by a different qubit than the one lifted gate is.
 TEST_F(QCOHadamardLiftingTest, doNotLiftHadamardIfDifferentControls) {
   auto q = programBuilder.allocQubitRegister(3);
   auto qubitPair = programBuilder.cx(q[1], q[0]);
@@ -440,8 +432,6 @@ TEST_F(QCOHadamardLiftingTest, doNotLiftHadamardOverCNOTGate) {
       areModulesEquivalentWithPermutations(module.get(), reference.get()));
 }
 
-// Test: Checks that a Hadamard gate is not lifted over a CNOT gate
-// target if a measurement is following directly after the controls.
 TEST_F(QCOHadamardLiftingTest,
        doNotLiftHadamardOverCNOTIfMeasurementsAfterControlsGate) {
   auto q = programBuilder.allocQubitRegister(5);

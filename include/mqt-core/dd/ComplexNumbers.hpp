@@ -56,31 +56,20 @@ public:
   [[nodiscard]] static bool approximatelyZero(fp value) noexcept;
 
   /// Compute the squared magnitude of a complex number.
-  ///
-  /// @param a The complex number.
-  /// @returns The squared magnitude.
   [[nodiscard]] static fp mag2(const Complex& a) noexcept {
     return a.magnitudes().mag2();
   }
 
   /// Compute the magnitude of a complex number.
-  ///
-  /// @param a The complex number.
-  /// @returns The magnitude.
   [[nodiscard]] static fp mag(const Complex& a) noexcept {
     return a.magnitudes().mag();
   }
 
   /// Compute the argument of a complex number.
-  ///
-  /// @param a The complex number.
-  /// @returns The argument.
   [[nodiscard]] static fp arg(const Complex& a) noexcept;
 
   /// Compute the complex conjugate of a complex number.
   ///
-  /// @param a The complex number.
-  /// @returns The complex conjugate.
   /// @note Conjugation only changes the pointer tags.
   [[nodiscard]] static Complex conj(const Complex& a) noexcept {
     if (a.entry()->im == 0.) {
@@ -90,9 +79,6 @@ public:
   }
 
   /// Compute the negation of a complex number.
-  ///
-  /// @param a The complex number.
-  /// @returns The negation.
   [[nodiscard]] static Complex neg(const Complex& a) noexcept {
     const auto signs = (a.entry()->re != 0. ? Complex::NEG_RE : 0U) |
                        (a.entry()->im != 0. ? Complex::NEG_IM : 0U);

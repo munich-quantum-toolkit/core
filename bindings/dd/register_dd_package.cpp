@@ -93,13 +93,11 @@ Args:
     num_qubits: The maximum number of qubits that the DDPackage can handle.
         Defaults to 32; use `resize` to grow the capacity.)pb");
 
-  // Constructor
   dd.def(nb::new_([](size_t numQubits) {
            return unwrap(dd::Package::create(numQubits));
          }),
          "num_qubits"_a = dd::Package::DEFAULT_QUBITS);
 
-  // Resizing the package
   dd.def("resize", bindResult(&dd::Package::resize), "num_qubits"_a,
          R"pb(Grow the DDPackage to accommodate more qubits.
 
@@ -109,7 +107,6 @@ Args:
 Raises:
     ValueError: If num_qubits is less than the current capacity or exceeds the supported limit.)pb");
 
-  // Getting the number of qubits the package is configured for
   dd.def_prop_ro("max_qubits", &dd::Package::qubits,
                  "The maximum number of qubits that the DDPackage can handle.");
 
@@ -349,7 +346,6 @@ Args:
 Returns:
     The DD for the matrix.)pb");
 
-  // Garbage collection
   dd.def("garbage_collect", &dd::Package::garbageCollect, "force"_a = false,
          R"pb(Perform garbage collection on the DDPackage.
 

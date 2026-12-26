@@ -44,7 +44,15 @@ ComplexValue::getLowestFraction(const fp x,
                                 const std::uint64_t maxDenominator) {
   assert(x >= 0.);
 
-  std::pair<std::uint64_t, std::uint64_t> lowerBound{0U, 1U};
+  if (!(x < 0x1p64)) {
+    return {0U, 1U};
+  }
+  // Start at the integer part instead of counting up to it.
+  std::pair<std::uint64_t, std::uint64_t> lowerBound{
+      static_cast<std::uint64_t>(x), 1U};
+  if (x - static_cast<fp>(lowerBound.first) <= ComplexNumbers::tolerance()) {
+    return lowerBound;
+  }
   std::pair<std::uint64_t, std::uint64_t> upperBound{1U, 0U};
 
   while ((lowerBound.second <= maxDenominator) &&

@@ -30,7 +30,6 @@ from typing_extensions import override
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
-    from sphinx import addnodes
     from sphinx.application import Sphinx
     from sphinx.builders import Builder
     from sphinx.environment import BuildEnvironment
@@ -45,30 +44,6 @@ class ApiTarget:
 
     kind: str
     uri: str
-
-
-class ApiXRefRole(XRefRole):
-    """Cross-reference role supporting Sphinx's shortened-title syntax."""
-
-    @override
-    def process_link(
-        self,
-        env: BuildEnvironment,
-        refnode: addnodes.pending_xref,
-        has_explicit_title: bool,
-        title: str,
-        target: str,
-    ) -> tuple[str, str]:
-        """Strip a leading tilde and shorten the displayed qualified name.
-
-        Returns:
-            The display title and normalized reference target.
-        """
-        title, target = super().process_link(env, refnode, has_explicit_title, title, target)
-        if not has_explicit_title and target.startswith("~"):
-            target = target[1:]
-            title = title.lstrip("~").rsplit("::", maxsplit=1)[-1]
-        return title, target
 
 
 def read_tagfile(path: Path) -> dict[str, ApiTarget]:
@@ -100,14 +75,7 @@ def read_tagfile(path: Path) -> dict[str, ApiTarget]:
             targets.setdefault(member_name, target)
 
             if compound_kind in {"class", "concept", "namespace", "struct", "union"}:
-                qualified_name = f"{compound_name}::{member_name}"
-                targets.setdefault(qualified_name, target)
-            else:
-                qualified_name = member_name
-
-            arglist = member.findtext("arglist", "")
-            if arglist:
-                targets.setdefault(f"{qualified_name}{arglist}", target)
+                targets.setdefault(f"{compound_name}::{member_name}", target)
 
     return targets
 
@@ -118,7 +86,7 @@ class CppApiDomain(Domain):
     name = "cpp-api"
     label = "MQT Core C and C++ API"
     roles: ClassVar[dict[str, XRefRole]] = {
-        role: ApiXRefRole() for role in ("any", "class", "concept", "enum", "func", "struct", "type", "var")
+        role: XRefRole() for role in ("any", "class", "concept", "enum", "func", "struct", "type", "var")
     }
     directives: ClassVar[dict[str, object]] = {}
     initial_data: ClassVar[dict[str, object]] = {}

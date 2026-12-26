@@ -56,15 +56,12 @@ protected:
       : programBuilder(&context), referenceBuilder(&context) {}
 
   void SetUp() override {
-    // Register all necessary dialects
     DialectRegistry registry;
     registry.insert<QCODialect, arith::ArithDialect, func::FuncDialect>();
     context.appendDialectRegistry(registry);
     context.loadAllAvailableDialects();
   }
 
-  /// Adds the replaceClassicalControls pass to the current context and
-  /// runs it.
   static LogicalResult
   runReplaceClassicalControlsPass(ModuleOp program,
                                   bool liftMeasurements = false) {
@@ -77,7 +74,6 @@ protected:
     return pm.run(program);
   }
 
-  /// Adds the canonicalizerPass to the current context and runs it.
   static LogicalResult runCanonicalizerPass(ModuleOp program) {
     PassManager pm(program.getContext());
     pm.addPass(createCanonicalizerPass());
@@ -155,8 +151,6 @@ TEST(QCOClassicalControlPhaseIdentityTest,
   }
 }
 
-// Test: Tests replacing a classically controlled gate where there is
-// only one control.
 TEST_F(QCOReplaceClassicalControlsTest, replaceClassicalControlsOnlyControl) {
   auto q0 = programBuilder.allocQubit();
   auto q1 = programBuilder.allocQubit();
@@ -197,8 +191,6 @@ TEST_F(QCOReplaceClassicalControlsTest, replaceClassicalControlsOnlyControl) {
       areModulesEquivalentWithPermutations(program.get(), reference.get()));
 }
 
-// Test: Tests replacing a classically controlled gate where only one of
-// two controls can be replaced.
 TEST_F(QCOReplaceClassicalControlsTest,
        replaceClassicalControlsOneOfTwoControls) {
   auto q0 = programBuilder.allocQubit();
@@ -260,8 +252,6 @@ TEST_F(QCOReplaceClassicalControlsTest,
       areModulesEquivalentWithPermutations(program.get(), reference.get()));
 }
 
-// Test: Tests replacing a classically controlled gate where both of the
-// two controls can be replaced.
 TEST_F(QCOReplaceClassicalControlsTest,
        replaceClassicalControlsTwoOfTwoControls) {
   auto q0 = programBuilder.allocQubit();
@@ -1151,8 +1141,6 @@ TEST_F(QCOReplaceClassicalControlsTest,
   EXPECT_TRUE(areModulesEquivalentWithPermutations(*program, *reference));
 }
 
-// Test: Tests that a phase target gate is not swapped with a
-// classical control if it's not necessary.
 TEST_F(QCOReplaceClassicalControlsTest,
        replaceClassicalControlsDontSwapPhaseIfNotNecessary) {
   auto q0 = programBuilder.allocQubit();

@@ -70,11 +70,6 @@ using namespace mlir::qco;
 using namespace mlir::qco::decomposition;
 using enum SingleQubitBasis;
 
-// File layout:
-//   1. Fixtures and parametric test types
-//   2. Euler synthesis support + tests
-//   3. FuseSingleQubitUnitaryRuns support + tests
-
 namespace {
 
 struct TestFixture {
@@ -112,11 +107,6 @@ class EulerSynthesisExactTest
 
 } // namespace
 
-/// Measures the given qubits and returns the measurement outcomes.
-///
-/// @param b The `ProgramBuilder` used to perform the measurements.
-/// @param qubits The qubits to be measured.
-/// @return The result values.
 static SmallVector<Value> measureAndReturn(QCOProgramBuilder& b,
                                            ValueRange qubits) {
   return llvm::map_to_vector(qubits,
@@ -214,7 +204,6 @@ static Matrix2x2 compute1QUnitaryMatrix(WalkRange& range) {
 static void expectMatrixPreserved(func::FuncOp funcOp,
                                   const Matrix2x2& original,
                                   StringRef label = {}) {
-  // Logging of the matrices
   auto printMatrix = [](const Matrix2x2& matrix) {
     return llvm::formatv("[[({0:F4},{1:F4}), ({2:F4},{3:F4})],\n"
                          " [({4:F4},{5:F4}), ({6:F4},{7:F4})]]",

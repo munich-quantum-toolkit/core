@@ -178,8 +178,10 @@ static void recordCircuit(mqt::pennylane::CircuitRecorder& recorder,
     }
     wireMap[wire] = nb::int_(width++);
   }
+  // The recorder needs an active register, even without static wires.
+  const auto registerSize = std::max<size_t>(width, 1);
   // Recorder IDs continue across allocations; labels map to offsets.
-  const auto first = recorder.allocate(width).front();
+  const auto first = recorder.allocate(registerSize).front();
   const auto indices = [&wireMap, first](const nb::object& wireLabels) {
     std::vector<QubitIdType> result;
     for (const auto wire : nb::borrow<nb::iterable>(wireLabels)) {
@@ -329,7 +331,7 @@ static void recordCircuit(mqt::pennylane::CircuitRecorder& recorder,
                               controlValues);
     });
   }
-  if (recorder.wires().size() != width) {
+  if (recorder.wires().size() != registerSize) {
     throw nb::value_error("Dynamic wires must be released before readout");
   }
 }

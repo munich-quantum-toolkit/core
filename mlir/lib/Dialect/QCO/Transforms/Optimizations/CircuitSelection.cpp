@@ -37,7 +37,6 @@
 #include <compare>
 #include <cstddef>
 #include <optional>
-#include <utility>
 
 namespace mlir::qco {
 namespace {

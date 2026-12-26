@@ -22,7 +22,6 @@
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/Twine.h"
 #include "llvm/Support/Error.h"
-#include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/FormatVariadic.h"
 #include "llvm/Support/JSON.h"
 #include "llvm/Support/Process.h"
@@ -951,7 +950,9 @@ Expected<Job> requireJob(Expected<std::optional<Job>> job) {
     return job.takeError();
   }
   if (!*job) {
-    return qdmi::makeError(QDMI_ERROR_NOTSUPPORTED, "Setting programs");
+    return qdmi::makeError(
+        QDMI_ERROR_NOTSUPPORTED,
+        "The device does not support the program format or batch size.");
   }
   return std::move(**job);
 }

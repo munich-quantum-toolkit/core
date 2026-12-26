@@ -47,24 +47,6 @@ transformQTensorElement(QCOProgramBuilder& b, Value tensor,
   return b.qtensorInsert(transform(qubit), outTensor, index);
 }
 
-static std::pair<Value, Value>
-measureQTensorElement(QCOProgramBuilder& b, Value tensor,
-                      const std::variant<int64_t, Value>& index) {
-  auto [outTensor, qubit] = b.qtensorExtract(tensor, index);
-  auto [outQubit, bit] = b.measure(qubit);
-  return {b.qtensorInsert(outQubit, outTensor, index), bit};
-}
-
-static Value
-measureQTensorElement(QCOProgramBuilder& b, Value tensor,
-                      const std::variant<int64_t, Value>& tensorIndex,
-                      Value classicalRegister,
-                      const std::variant<int64_t, Value>& classicalIndex) {
-  auto [outTensor, qubit] = b.qtensorExtract(tensor, tensorIndex);
-  auto [outQubit, bit] = b.measure(qubit, classicalRegister, classicalIndex);
-  return b.qtensorInsert(outQubit, outTensor, tensorIndex);
-}
-
 static Value measureToRegister(QCOProgramBuilder& b, ValueRange qubits) {
   auto c = b.allocClassicalBitRegister(static_cast<int64_t>(qubits.size()));
   for (auto [i, q] : llvm::enumerate(qubits)) {
@@ -133,17 +115,6 @@ Value alloc2QubitRegister(QCOProgramBuilder& b) {
 Value alloc3QubitRegister(QCOProgramBuilder& b) {
   auto reg = b.allocQubitRegister(3);
   return measureAndReturn(b, reg.qubits);
-}
-
-Value allocMultipleQubitRegisters(QCOProgramBuilder& b) {
-  auto r1 = b.allocQubitRegister(2);
-  auto r2 = b.allocQubitRegister(3);
-  return measureAndReturn(b, {r1[0], r1[1], r2[0], r2[1], r2[2]});
-}
-
-Value allocLargeRegister(QCOProgramBuilder& b) {
-  auto r = b.allocQubitRegister(100);
-  return measureToRegister(b, {r[0], r[99]});
 }
 
 SmallVector<Value> staticQubitsNoMeasure(QCOProgramBuilder& b) {
@@ -734,43 +705,10 @@ Value multipleControlledY(QCOProgramBuilder& b) {
   return measureAndReturn(b, q.qubits);
 }
 
-Value nestedControlledY(QCOProgramBuilder& b) {
-  auto reg = b.allocQubitRegister(3);
-  auto res = b.ctrl({reg[0]}, {reg[1], reg[2]}, [&](ValueRange targets) {
-    auto [innerControlsOut, innerTargetsOut] = b.ctrl(
-        targets[0], targets[1], [&](Value target) { return b.y(target); });
-    return SmallVector{innerControlsOut, innerTargetsOut};
-  });
-  reg[0] = res.first[0];
-  reg[1] = res.second[0];
-  reg[2] = res.second[1];
-  return measureAndReturn(b, reg.qubits);
-}
-
-Value trivialControlledY(QCOProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  auto res = b.mcy({}, q[0]);
-  q[0] = res.second;
-  return measureToRegister(b, q[0]);
-}
-
 Value inverseY(QCOProgramBuilder& b) {
   auto q = b.allocQubitRegister(1);
   auto res = b.inv(q[0], [&](Value qubit) { return b.y(qubit); });
   return measureToRegister(b, res);
-}
-
-Value inverseMultipleControlledY(QCOProgramBuilder& b) {
-  auto q = b.allocQubitRegister(3);
-  auto res = b.inv({q[0], q[1], q[2]}, [&](ValueRange qubits) {
-    auto [controlsOut, targetOut] = b.mcy({qubits[0], qubits[1]}, qubits[2]);
-    return llvm::to_vector(
-        llvm::concat<Value>(controlsOut, ValueRange{targetOut}));
-  });
-  q[0] = res[0];
-  q[1] = res[1];
-  q[2] = res[2];
-  return measureAndReturn(b, q.qubits);
 }
 
 Value twoY(QCOProgramBuilder& b) {
@@ -817,43 +755,10 @@ Value multipleControlledZ(QCOProgramBuilder& b) {
   return measureAndReturn(b, q.qubits);
 }
 
-Value nestedControlledZ(QCOProgramBuilder& b) {
-  auto reg = b.allocQubitRegister(3);
-  auto res = b.ctrl({reg[0]}, {reg[1], reg[2]}, [&](ValueRange targets) {
-    auto [innerControlsOut, innerTargetsOut] = b.ctrl(
-        targets[0], targets[1], [&](Value target) { return b.z(target); });
-    return SmallVector{innerControlsOut, innerTargetsOut};
-  });
-  reg[0] = res.first[0];
-  reg[1] = res.second[0];
-  reg[2] = res.second[1];
-  return measureAndReturn(b, reg.qubits);
-}
-
-Value trivialControlledZ(QCOProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  auto res = b.mcz({}, q[0]);
-  q[0] = res.second;
-  return measureToRegister(b, q[0]);
-}
-
 Value inverseZ(QCOProgramBuilder& b) {
   auto q = b.allocQubitRegister(1);
   auto res = b.inv(q[0], [&](Value qubit) { return b.z(qubit); });
   return measureToRegister(b, res);
-}
-
-Value inverseMultipleControlledZ(QCOProgramBuilder& b) {
-  auto q = b.allocQubitRegister(3);
-  auto res = b.inv({q[0], q[1], q[2]}, [&](ValueRange qubits) {
-    auto [controlsOut, targetOut] = b.mcz({qubits[0], qubits[1]}, qubits[2]);
-    return llvm::to_vector(
-        llvm::concat<Value>(controlsOut, ValueRange{targetOut}));
-  });
-  q[0] = res[0];
-  q[1] = res[1];
-  q[2] = res[2];
-  return measureAndReturn(b, q.qubits);
 }
 
 Value twoZ(QCOProgramBuilder& b) {
@@ -917,43 +822,10 @@ Value multipleControlledH(QCOProgramBuilder& b) {
   return measureAndReturn(b, q.qubits);
 }
 
-Value nestedControlledH(QCOProgramBuilder& b) {
-  auto reg = b.allocQubitRegister(3);
-  auto res = b.ctrl({reg[0]}, {reg[1], reg[2]}, [&](ValueRange targets) {
-    auto [innerControlsOut, innerTargetsOut] = b.ctrl(
-        targets[0], targets[1], [&](Value target) { return b.h(target); });
-    return SmallVector{innerControlsOut, innerTargetsOut};
-  });
-  reg[0] = res.first[0];
-  reg[1] = res.second[0];
-  reg[2] = res.second[1];
-  return measureAndReturn(b, reg.qubits);
-}
-
-Value trivialControlledH(QCOProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  auto res = b.mch({}, q[0]);
-  q[0] = res.second;
-  return measureToRegister(b, q[0]);
-}
-
 Value inverseH(QCOProgramBuilder& b) {
   auto q = b.allocQubitRegister(1);
   auto res = b.inv(q[0], [&](Value qubit) { return b.h(qubit); });
   return measureToRegister(b, res);
-}
-
-Value inverseMultipleControlledH(QCOProgramBuilder& b) {
-  auto q = b.allocQubitRegister(3);
-  auto res = b.inv({q[0], q[1], q[2]}, [&](ValueRange qubits) {
-    auto [controlsOut, targetOut] = b.mch({qubits[0], qubits[1]}, qubits[2]);
-    return llvm::to_vector(
-        llvm::concat<Value>(controlsOut, ValueRange{targetOut}));
-  });
-  q[0] = res[0];
-  q[1] = res[1];
-  q[2] = res[2];
-  return measureAndReturn(b, q.qubits);
 }
 
 Value twoH(QCOProgramBuilder& b) {
@@ -1010,43 +882,10 @@ Value multipleControlledS(QCOProgramBuilder& b) {
   return measureAndReturn(b, q.qubits);
 }
 
-Value nestedControlledS(QCOProgramBuilder& b) {
-  auto reg = b.allocQubitRegister(3);
-  auto res = b.ctrl({reg[0]}, {reg[1], reg[2]}, [&](ValueRange targets) {
-    auto [innerControlsOut, innerTargetsOut] = b.ctrl(
-        targets[0], targets[1], [&](Value target) { return b.s(target); });
-    return SmallVector{innerControlsOut, innerTargetsOut};
-  });
-  reg[0] = res.first[0];
-  reg[1] = res.second[0];
-  reg[2] = res.second[1];
-  return measureAndReturn(b, reg.qubits);
-}
-
-Value trivialControlledS(QCOProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  auto res = b.mcs({}, q[0]);
-  q[0] = res.second;
-  return measureToRegister(b, q[0]);
-}
-
 Value inverseS(QCOProgramBuilder& b) {
   auto q = b.allocQubitRegister(1);
   auto res = b.inv(q[0], [&](Value qubit) { return b.s(qubit); });
   return measureToRegister(b, res);
-}
-
-Value inverseMultipleControlledS(QCOProgramBuilder& b) {
-  auto q = b.allocQubitRegister(3);
-  auto res = b.inv({q[0], q[1], q[2]}, [&](ValueRange qubits) {
-    auto [controlsOut, targetOut] = b.mcs({qubits[0], qubits[1]}, qubits[2]);
-    return llvm::to_vector(
-        llvm::concat<Value>(controlsOut, ValueRange{targetOut}));
-  });
-  q[0] = res[0];
-  q[1] = res[1];
-  q[2] = res[2];
-  return measureAndReturn(b, q.qubits);
 }
 
 Value sThenSdg(QCOProgramBuilder& b) {
@@ -1128,43 +967,10 @@ Value multipleControlledSdg(QCOProgramBuilder& b) {
   return measureAndReturn(b, q.qubits);
 }
 
-Value nestedControlledSdg(QCOProgramBuilder& b) {
-  auto reg = b.allocQubitRegister(3);
-  auto res = b.ctrl({reg[0]}, {reg[1], reg[2]}, [&](ValueRange targets) {
-    auto [innerControlsOut, innerTargetsOut] = b.ctrl(
-        targets[0], targets[1], [&](Value target) { return b.sdg(target); });
-    return SmallVector{innerControlsOut, innerTargetsOut};
-  });
-  reg[0] = res.first[0];
-  reg[1] = res.second[0];
-  reg[2] = res.second[1];
-  return measureAndReturn(b, reg.qubits);
-}
-
-Value trivialControlledSdg(QCOProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  auto res = b.mcsdg({}, q[0]);
-  q[0] = res.second;
-  return measureToRegister(b, q[0]);
-}
-
 Value inverseSdg(QCOProgramBuilder& b) {
   auto q = b.allocQubitRegister(1);
   auto res = b.inv(q[0], [&](Value qubit) { return b.sdg(qubit); });
   return measureToRegister(b, res);
-}
-
-Value inverseMultipleControlledSdg(QCOProgramBuilder& b) {
-  auto q = b.allocQubitRegister(3);
-  auto res = b.inv({q[0], q[1], q[2]}, [&](ValueRange qubits) {
-    auto [controlsOut, targetOut] = b.mcsdg({qubits[0], qubits[1]}, qubits[2]);
-    return llvm::to_vector(
-        llvm::concat<Value>(controlsOut, ValueRange{targetOut}));
-  });
-  q[0] = res[0];
-  q[1] = res[1];
-  q[2] = res[2];
-  return measureAndReturn(b, q.qubits);
 }
 
 Value sdgThenS(QCOProgramBuilder& b) {
@@ -1237,43 +1043,10 @@ Value multipleControlledT(QCOProgramBuilder& b) {
   return measureAndReturn(b, q.qubits);
 }
 
-Value nestedControlledT(QCOProgramBuilder& b) {
-  auto reg = b.allocQubitRegister(3);
-  auto res = b.ctrl({reg[0]}, {reg[1], reg[2]}, [&](ValueRange targets) {
-    auto [innerControlsOut, innerTargetsOut] = b.ctrl(
-        targets[0], targets[1], [&](Value target) { return b.t(target); });
-    return SmallVector{innerControlsOut, innerTargetsOut};
-  });
-  reg[0] = res.first[0];
-  reg[1] = res.second[0];
-  reg[2] = res.second[1];
-  return measureAndReturn(b, reg.qubits);
-}
-
-Value trivialControlledT(QCOProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  auto res = b.mct({}, q[0]);
-  q[0] = res.second;
-  return measureToRegister(b, q[0]);
-}
-
 Value inverseT(QCOProgramBuilder& b) {
   auto q = b.allocQubitRegister(1);
   auto res = b.inv(q[0], [&](Value qubit) { return b.t(qubit); });
   return measureToRegister(b, res);
-}
-
-Value inverseMultipleControlledT(QCOProgramBuilder& b) {
-  auto q = b.allocQubitRegister(3);
-  auto res = b.inv({q[0], q[1], q[2]}, [&](ValueRange qubits) {
-    auto [controlsOut, targetOut] = b.mct({qubits[0], qubits[1]}, qubits[2]);
-    return llvm::to_vector(
-        llvm::concat<Value>(controlsOut, ValueRange{targetOut}));
-  });
-  q[0] = res[0];
-  q[1] = res[1];
-  q[2] = res[2];
-  return measureAndReturn(b, q.qubits);
 }
 
 Value tThenTdg(QCOProgramBuilder& b) {
@@ -1337,43 +1110,10 @@ Value multipleControlledTdg(QCOProgramBuilder& b) {
   return measureAndReturn(b, q.qubits);
 }
 
-Value nestedControlledTdg(QCOProgramBuilder& b) {
-  auto reg = b.allocQubitRegister(3);
-  auto res = b.ctrl({reg[0]}, {reg[1], reg[2]}, [&](ValueRange targets) {
-    auto [innerControlsOut, innerTargetsOut] = b.ctrl(
-        targets[0], targets[1], [&](Value target) { return b.tdg(target); });
-    return SmallVector{innerControlsOut, innerTargetsOut};
-  });
-  reg[0] = res.first[0];
-  reg[1] = res.second[0];
-  reg[2] = res.second[1];
-  return measureAndReturn(b, reg.qubits);
-}
-
-Value trivialControlledTdg(QCOProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  auto res = b.mctdg({}, q[0]);
-  q[0] = res.second;
-  return measureToRegister(b, q[0]);
-}
-
 Value inverseTdg(QCOProgramBuilder& b) {
   auto q = b.allocQubitRegister(1);
   auto res = b.inv(q[0], [&](Value qubit) { return b.tdg(qubit); });
   return measureToRegister(b, res);
-}
-
-Value inverseMultipleControlledTdg(QCOProgramBuilder& b) {
-  auto q = b.allocQubitRegister(3);
-  auto res = b.inv({q[0], q[1], q[2]}, [&](ValueRange qubits) {
-    auto [controlsOut, targetOut] = b.mctdg({qubits[0], qubits[1]}, qubits[2]);
-    return llvm::to_vector(
-        llvm::concat<Value>(controlsOut, ValueRange{targetOut}));
-  });
-  q[0] = res[0];
-  q[1] = res[1];
-  q[2] = res[2];
-  return measureAndReturn(b, q.qubits);
 }
 
 Value tdgThenT(QCOProgramBuilder& b) {
@@ -1437,43 +1177,10 @@ Value multipleControlledSx(QCOProgramBuilder& b) {
   return measureAndReturn(b, q.qubits);
 }
 
-Value nestedControlledSx(QCOProgramBuilder& b) {
-  auto reg = b.allocQubitRegister(3);
-  auto res = b.ctrl({reg[0]}, {reg[1], reg[2]}, [&](ValueRange targets) {
-    auto [innerControlsOut, innerTargetsOut] = b.ctrl(
-        targets[0], targets[1], [&](Value target) { return b.sx(target); });
-    return SmallVector{innerControlsOut, innerTargetsOut};
-  });
-  reg[0] = res.first[0];
-  reg[1] = res.second[0];
-  reg[2] = res.second[1];
-  return measureAndReturn(b, reg.qubits);
-}
-
-Value trivialControlledSx(QCOProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  auto res = b.mcsx({}, q[0]);
-  q[0] = res.second;
-  return measureToRegister(b, q[0]);
-}
-
 Value inverseSx(QCOProgramBuilder& b) {
   auto q = b.allocQubitRegister(1);
   auto res = b.inv(q[0], [&](Value qubit) { return b.sx(qubit); });
   return measureToRegister(b, res);
-}
-
-Value inverseMultipleControlledSx(QCOProgramBuilder& b) {
-  auto q = b.allocQubitRegister(3);
-  auto res = b.inv({q[0], q[1], q[2]}, [&](ValueRange qubits) {
-    auto [controlsOut, targetOut] = b.mcsx({qubits[0], qubits[1]}, qubits[2]);
-    return llvm::to_vector(
-        llvm::concat<Value>(controlsOut, ValueRange{targetOut}));
-  });
-  q[0] = res[0];
-  q[1] = res[1];
-  q[2] = res[2];
-  return measureAndReturn(b, q.qubits);
 }
 
 Value sxThenSxdg(QCOProgramBuilder& b) {
@@ -1544,43 +1251,10 @@ Value multipleControlledSxdg(QCOProgramBuilder& b) {
   return measureAndReturn(b, q.qubits);
 }
 
-Value nestedControlledSxdg(QCOProgramBuilder& b) {
-  auto reg = b.allocQubitRegister(3);
-  auto res = b.ctrl({reg[0]}, {reg[1], reg[2]}, [&](ValueRange targets) {
-    auto [innerControlsOut, innerTargetsOut] = b.ctrl(
-        targets[0], targets[1], [&](Value target) { return b.sxdg(target); });
-    return SmallVector{innerControlsOut, innerTargetsOut};
-  });
-  reg[0] = res.first[0];
-  reg[1] = res.second[0];
-  reg[2] = res.second[1];
-  return measureAndReturn(b, reg.qubits);
-}
-
-Value trivialControlledSxdg(QCOProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  auto res = b.mcsxdg({}, q[0]);
-  q[0] = res.second;
-  return measureToRegister(b, q[0]);
-}
-
 Value inverseSxdg(QCOProgramBuilder& b) {
   auto q = b.allocQubitRegister(1);
   auto res = b.inv(q[0], [&](Value qubit) { return b.sxdg(qubit); });
   return measureToRegister(b, res);
-}
-
-Value inverseMultipleControlledSxdg(QCOProgramBuilder& b) {
-  auto q = b.allocQubitRegister(3);
-  auto res = b.inv({q[0], q[1], q[2]}, [&](ValueRange qubits) {
-    auto [controlsOut, targetOut] = b.mcsxdg({qubits[0], qubits[1]}, qubits[2]);
-    return llvm::to_vector(
-        llvm::concat<Value>(controlsOut, ValueRange{targetOut}));
-  });
-  q[0] = res[0];
-  q[1] = res[1];
-  q[2] = res[2];
-  return measureAndReturn(b, q.qubits);
 }
 
 Value sxdgThenSx(QCOProgramBuilder& b) {
@@ -1651,45 +1325,10 @@ Value multipleControlledRx(QCOProgramBuilder& b) {
   return measureAndReturn(b, q.qubits);
 }
 
-Value nestedControlledRx(QCOProgramBuilder& b) {
-  auto reg = b.allocQubitRegister(3);
-  auto res = b.ctrl({reg[0]}, {reg[1], reg[2]}, [&](ValueRange targets) {
-    auto [innerControlsOut, innerTargetsOut] =
-        b.ctrl(targets[0], targets[1],
-               [&](Value target) { return b.rx(0.123, target); });
-    return SmallVector{innerControlsOut, innerTargetsOut};
-  });
-  reg[0] = res.first[0];
-  reg[1] = res.second[0];
-  reg[2] = res.second[1];
-  return measureAndReturn(b, reg.qubits);
-}
-
-Value trivialControlledRx(QCOProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  auto res = b.mcrx(0.123, {}, q[0]);
-  q[0] = res.second;
-  return measureToRegister(b, q[0]);
-}
-
 Value inverseRx(QCOProgramBuilder& b) {
   auto q = b.allocQubitRegister(1);
   auto res = b.inv(q[0], [&](Value qubit) { return b.rx(-0.123, qubit); });
   return measureToRegister(b, res);
-}
-
-Value inverseMultipleControlledRx(QCOProgramBuilder& b) {
-  auto q = b.allocQubitRegister(3);
-  auto res = b.inv({q[0], q[1], q[2]}, [&](ValueRange qubits) {
-    auto [controlsOut, targetOut] =
-        b.mcrx(-0.123, {qubits[0], qubits[1]}, qubits[2]);
-    return llvm::to_vector(
-        llvm::concat<Value>(controlsOut, ValueRange{targetOut}));
-  });
-  q[0] = res[0];
-  q[1] = res[1];
-  q[2] = res[2];
-  return measureAndReturn(b, q.qubits);
 }
 
 Value twoRxOppositePhase(QCOProgramBuilder& b) {
@@ -1741,45 +1380,10 @@ Value multipleControlledRy(QCOProgramBuilder& b) {
   return measureAndReturn(b, q.qubits);
 }
 
-Value nestedControlledRy(QCOProgramBuilder& b) {
-  auto reg = b.allocQubitRegister(3);
-  auto res = b.ctrl({reg[0]}, {reg[1], reg[2]}, [&](ValueRange targets) {
-    auto [innerControlsOut, innerTargetsOut] =
-        b.ctrl(targets[0], targets[1],
-               [&](Value target) { return b.ry(0.456, target); });
-    return SmallVector{innerControlsOut, innerTargetsOut};
-  });
-  reg[0] = res.first[0];
-  reg[1] = res.second[0];
-  reg[2] = res.second[1];
-  return measureAndReturn(b, reg.qubits);
-}
-
-Value trivialControlledRy(QCOProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  auto res = b.mcry(0.456, {}, q[0]);
-  q[0] = res.second;
-  return measureToRegister(b, q[0]);
-}
-
 Value inverseRy(QCOProgramBuilder& b) {
   auto q = b.allocQubitRegister(1);
   auto res = b.inv(q[0], [&](Value qubit) { return b.ry(-0.456, qubit); });
   return measureToRegister(b, res);
-}
-
-Value inverseMultipleControlledRy(QCOProgramBuilder& b) {
-  auto q = b.allocQubitRegister(3);
-  auto res = b.inv({q[0], q[1], q[2]}, [&](ValueRange qubits) {
-    auto [controlsOut, targetOut] =
-        b.mcry(-0.456, {qubits[0], qubits[1]}, qubits[2]);
-    return llvm::to_vector(
-        llvm::concat<Value>(controlsOut, ValueRange{targetOut}));
-  });
-  q[0] = res[0];
-  q[1] = res[1];
-  q[2] = res[2];
-  return measureAndReturn(b, q.qubits);
 }
 
 Value twoRyOppositePhase(QCOProgramBuilder& b) {
@@ -1816,45 +1420,10 @@ Value multipleControlledRz(QCOProgramBuilder& b) {
   return measureAndReturn(b, q.qubits);
 }
 
-Value nestedControlledRz(QCOProgramBuilder& b) {
-  auto reg = b.allocQubitRegister(3);
-  auto res = b.ctrl({reg[0]}, {reg[1], reg[2]}, [&](ValueRange targets) {
-    auto [innerControlsOut, innerTargetsOut] =
-        b.ctrl(targets[0], targets[1],
-               [&](Value target) { return b.rz(0.789, target); });
-    return SmallVector{innerControlsOut, innerTargetsOut};
-  });
-  reg[0] = res.first[0];
-  reg[1] = res.second[0];
-  reg[2] = res.second[1];
-  return measureAndReturn(b, reg.qubits);
-}
-
-Value trivialControlledRz(QCOProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  auto res = b.mcrz(0.789, {}, q[0]);
-  q[0] = res.second;
-  return measureToRegister(b, q[0]);
-}
-
 Value inverseRz(QCOProgramBuilder& b) {
   auto q = b.allocQubitRegister(1);
   auto res = b.inv(q[0], [&](Value qubit) { return b.rz(-0.789, qubit); });
   return measureToRegister(b, res);
-}
-
-Value inverseMultipleControlledRz(QCOProgramBuilder& b) {
-  auto q = b.allocQubitRegister(3);
-  auto res = b.inv({q[0], q[1], q[2]}, [&](ValueRange qubits) {
-    auto [controlsOut, targetOut] =
-        b.mcrz(-0.789, {qubits[0], qubits[1]}, qubits[2]);
-    return llvm::to_vector(
-        llvm::concat<Value>(controlsOut, ValueRange{targetOut}));
-  });
-  q[0] = res[0];
-  q[1] = res[1];
-  q[2] = res[2];
-  return measureAndReturn(b, q.qubits);
 }
 
 Value twoRzOppositePhase(QCOProgramBuilder& b) {
@@ -1885,45 +1454,10 @@ Value multipleControlledP(QCOProgramBuilder& b) {
   return measureAndReturn(b, q.qubits);
 }
 
-Value nestedControlledP(QCOProgramBuilder& b) {
-  auto reg = b.allocQubitRegister(3);
-  auto res = b.ctrl({reg[0]}, {reg[1], reg[2]}, [&](ValueRange targets) {
-    auto [innerControlsOut, innerTargetsOut] =
-        b.ctrl(targets[0], targets[1],
-               [&](Value target) { return b.p(0.123, target); });
-    return SmallVector{innerControlsOut, innerTargetsOut};
-  });
-  reg[0] = res.first[0];
-  reg[1] = res.second[0];
-  reg[2] = res.second[1];
-  return measureAndReturn(b, reg.qubits);
-}
-
-Value trivialControlledP(QCOProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  auto res = b.mcp(0.123, {}, q[0]);
-  q[0] = res.second;
-  return measureToRegister(b, q[0]);
-}
-
 Value inverseP(QCOProgramBuilder& b) {
   auto q = b.allocQubitRegister(1);
   auto res = b.inv(q[0], [&](Value qubit) { return b.p(-0.123, qubit); });
   return measureToRegister(b, res);
-}
-
-Value inverseMultipleControlledP(QCOProgramBuilder& b) {
-  auto q = b.allocQubitRegister(3);
-  auto res = b.inv({q[0], q[1], q[2]}, [&](ValueRange qubits) {
-    auto [controlsOut, targetOut] =
-        b.mcp(-0.123, {qubits[0], qubits[1]}, qubits[2]);
-    return llvm::to_vector(
-        llvm::concat<Value>(controlsOut, ValueRange{targetOut}));
-  });
-  q[0] = res[0];
-  q[1] = res[1];
-  q[2] = res[2];
-  return measureAndReturn(b, q.qubits);
 }
 
 Value twoPOppositePhase(QCOProgramBuilder& b) {
@@ -1954,46 +1488,11 @@ Value multipleControlledR(QCOProgramBuilder& b) {
   return measureAndReturn(b, q.qubits);
 }
 
-Value nestedControlledR(QCOProgramBuilder& b) {
-  auto reg = b.allocQubitRegister(3);
-  auto res = b.ctrl({reg[0]}, {reg[1], reg[2]}, [&](ValueRange targets) {
-    auto [innerControlsOut, innerTargetsOut] =
-        b.ctrl(targets[0], targets[1],
-               [&](Value target) { return b.r(0.123, 0.456, target); });
-    return SmallVector{innerControlsOut, innerTargetsOut};
-  });
-  reg[0] = res.first[0];
-  reg[1] = res.second[0];
-  reg[2] = res.second[1];
-  return measureAndReturn(b, reg.qubits);
-}
-
-Value trivialControlledR(QCOProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  auto res = b.mcr(0.123, 0.456, {}, q[0]);
-  q[0] = res.second;
-  return measureToRegister(b, q[0]);
-}
-
 Value inverseR(QCOProgramBuilder& b) {
   auto q = b.allocQubitRegister(1);
   auto res =
       b.inv(q[0], [&](Value qubit) { return b.r(-0.123, 0.456, qubit); });
   return measureToRegister(b, res);
-}
-
-Value inverseMultipleControlledR(QCOProgramBuilder& b) {
-  auto q = b.allocQubitRegister(3);
-  auto res = b.inv({q[0], q[1], q[2]}, [&](ValueRange qubits) {
-    auto [controlsOut, targetOut] =
-        b.mcr(-0.123, 0.456, {qubits[0], qubits[1]}, qubits[2]);
-    return llvm::to_vector(
-        llvm::concat<Value>(controlsOut, ValueRange{targetOut}));
-  });
-  q[0] = res[0];
-  q[1] = res[1];
-  q[2] = res[2];
-  return measureAndReturn(b, q.qubits);
 }
 
 Value powRScaled(QCOProgramBuilder& b) {
@@ -2051,27 +1550,6 @@ Value multipleControlledU2(QCOProgramBuilder& b) {
   return measureAndReturn(b, q.qubits);
 }
 
-Value nestedControlledU2(QCOProgramBuilder& b) {
-  auto reg = b.allocQubitRegister(3);
-  auto res = b.ctrl({reg[0]}, {reg[1], reg[2]}, [&](ValueRange targets) {
-    auto [innerControlsOut, innerTargetsOut] =
-        b.ctrl(targets[0], targets[1],
-               [&](Value target) { return b.u2(0.234, 0.567, target); });
-    return SmallVector{innerControlsOut, innerTargetsOut};
-  });
-  reg[0] = res.first[0];
-  reg[1] = res.second[0];
-  reg[2] = res.second[1];
-  return measureAndReturn(b, reg.qubits);
-}
-
-Value trivialControlledU2(QCOProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  auto res = b.mcu2(0.234, 0.567, {}, q[0]);
-  q[0] = res.second;
-  return measureToRegister(b, q[0]);
-}
-
 Value canonicalizeU2ToH(QCOProgramBuilder& b) {
   auto q = b.allocQubitRegister(1);
   q[0] = b.u2(0., std::numbers::pi, q[0]);
@@ -2111,46 +1589,11 @@ Value multipleControlledU(QCOProgramBuilder& b) {
   return measureAndReturn(b, q.qubits);
 }
 
-Value nestedControlledU(QCOProgramBuilder& b) {
-  auto reg = b.allocQubitRegister(3);
-  auto res = b.ctrl({reg[0]}, {reg[1], reg[2]}, [&](ValueRange targets) {
-    auto [innerControlsOut, innerTargetsOut] =
-        b.ctrl(targets[0], targets[1],
-               [&](Value target) { return b.u(0.1, 0.2, 0.3, target); });
-    return SmallVector{innerControlsOut, innerTargetsOut};
-  });
-  reg[0] = res.first[0];
-  reg[1] = res.second[0];
-  reg[2] = res.second[1];
-  return measureAndReturn(b, reg.qubits);
-}
-
-Value trivialControlledU(QCOProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  auto res = b.mcu(0.1, 0.2, 0.3, {}, q[0]);
-  q[0] = res.second;
-  return measureToRegister(b, q[0]);
-}
-
 Value inverseU(QCOProgramBuilder& b) {
   auto q = b.allocQubitRegister(1);
   auto res =
       b.inv(q[0], [&](Value qubit) { return b.u(-0.1, -0.3, -0.2, qubit); });
   return measureToRegister(b, res);
-}
-
-Value inverseMultipleControlledU(QCOProgramBuilder& b) {
-  auto q = b.allocQubitRegister(3);
-  auto res = b.inv({q[0], q[1], q[2]}, [&](ValueRange qubits) {
-    auto [controlsOut, targetOut] =
-        b.mcu(-0.1, -0.3, -0.2, {qubits[0], qubits[1]}, qubits[2]);
-    return llvm::to_vector(
-        llvm::concat<Value>(controlsOut, ValueRange{targetOut}));
-  });
-  q[0] = res[0];
-  q[1] = res[1];
-  q[2] = res[2];
-  return measureAndReturn(b, q.qubits);
 }
 
 Value canonicalizeUToP(QCOProgramBuilder& b) {
@@ -2202,34 +1645,6 @@ Value multipleControlledSwap(QCOProgramBuilder& b) {
   return measureAndReturn(b, q.qubits);
 }
 
-Value nestedControlledSwap(QCOProgramBuilder& b) {
-  auto reg = b.allocQubitRegister(4);
-  auto [c, t] =
-      b.ctrl({reg[0]}, {reg[1], reg[2], reg[3]}, [&](ValueRange targets) {
-        auto [innerControlsOut, innerTargetsOut] =
-            b.ctrl({targets[0]}, {targets[1], targets[2]},
-                   [&](ValueRange innerTargets) {
-                     auto [fst, snd] = b.swap(innerTargets[0], innerTargets[1]);
-                     return SmallVector{fst, snd};
-                   });
-        return llvm::to_vector(
-            llvm::concat<Value>(innerControlsOut, innerTargetsOut));
-      });
-  reg[0] = c[0];
-  reg[1] = t[0];
-  reg[2] = t[1];
-  reg[3] = t[2];
-  return measureAndReturn(b, reg.qubits);
-}
-
-Value trivialControlledSwap(QCOProgramBuilder& b) {
-  auto q = b.allocQubitRegister(2);
-  auto [c, t] = b.mcswap({}, q[0], q[1]);
-  q[0] = t.first;
-  q[1] = t.second;
-  return measureAndReturn(b, q.qubits);
-}
-
 Value inverseSwap(QCOProgramBuilder& b) {
   auto q = b.allocQubitRegister(2);
   auto res = b.inv({q[0], q[1]}, [&](ValueRange qubits) {
@@ -2238,21 +1653,6 @@ Value inverseSwap(QCOProgramBuilder& b) {
   });
   q[0] = res[0];
   q[1] = res[1];
-  return measureAndReturn(b, q.qubits);
-}
-
-Value inverseMultipleControlledSwap(QCOProgramBuilder& b) {
-  auto q = b.allocQubitRegister(4);
-  auto res = b.inv({q[0], q[1], q[2], q[3]}, [&](ValueRange qubits) {
-    auto [controlsOut, targetsOut] =
-        b.mcswap({qubits[0], qubits[1]}, qubits[2], qubits[3]);
-    SmallVector<Value, 2> targets{targetsOut.first, targetsOut.second};
-    return llvm::to_vector(llvm::concat<Value>(controlsOut, targets));
-  });
-  q[0] = res[0];
-  q[1] = res[1];
-  q[2] = res[2];
-  q[3] = res[3];
   return measureAndReturn(b, q.qubits);
 }
 
@@ -2310,35 +1710,6 @@ Value multipleControlledIswap(QCOProgramBuilder& b) {
   q[1] = c[1];
   q[2] = t.first;
   q[3] = t.second;
-  return measureAndReturn(b, q.qubits);
-}
-
-Value nestedControlledIswap(QCOProgramBuilder& b) {
-  auto reg = b.allocQubitRegister(4);
-  auto [c, t] =
-      b.ctrl({reg[0]}, {reg[1], reg[2], reg[3]}, [&](ValueRange targets) {
-        auto [innerControlsOut, innerTargetsOut] =
-            b.ctrl({targets[0]}, {targets[1], targets[2]},
-                   [&](ValueRange innerTargets) {
-                     auto [fst, snd] =
-                         b.iswap(innerTargets[0], innerTargets[1]);
-                     return SmallVector{fst, snd};
-                   });
-        return llvm::to_vector(
-            llvm::concat<Value>(innerControlsOut, innerTargetsOut));
-      });
-  reg[0] = c[0];
-  reg[1] = t[0];
-  reg[2] = t[1];
-  reg[3] = t[2];
-  return measureAndReturn(b, reg.qubits);
-}
-
-Value trivialControlledIswap(QCOProgramBuilder& b) {
-  auto q = b.allocQubitRegister(2);
-  auto [c, t] = b.mciswap({}, q[0], q[1]);
-  q[0] = t.first;
-  q[1] = t.second;
   return measureAndReturn(b, q.qubits);
 }
 
@@ -2408,34 +1779,6 @@ Value multipleControlledDcx(QCOProgramBuilder& b) {
   return measureAndReturn(b, q.qubits);
 }
 
-Value nestedControlledDcx(QCOProgramBuilder& b) {
-  auto reg = b.allocQubitRegister(4);
-  auto [c, t] =
-      b.ctrl({reg[0]}, {reg[1], reg[2], reg[3]}, [&](ValueRange targets) {
-        auto [innerControlsOut, innerTargetsOut] =
-            b.ctrl({targets[0]}, {targets[1], targets[2]},
-                   [&](ValueRange innerTargets) {
-                     auto [fst, snd] = b.dcx(innerTargets[0], innerTargets[1]);
-                     return SmallVector{fst, snd};
-                   });
-        return llvm::to_vector(
-            llvm::concat<Value>(innerControlsOut, innerTargetsOut));
-      });
-  reg[0] = c[0];
-  reg[1] = t[0];
-  reg[2] = t[1];
-  reg[3] = t[2];
-  return measureAndReturn(b, reg.qubits);
-}
-
-Value trivialControlledDcx(QCOProgramBuilder& b) {
-  auto q = b.allocQubitRegister(2);
-  auto [c, t] = b.mcdcx({}, q[0], q[1]);
-  q[0] = t.first;
-  q[1] = t.second;
-  return measureAndReturn(b, q.qubits);
-}
-
 Value inverseDcx(QCOProgramBuilder& b) {
   auto q = b.allocQubitRegister(2);
   auto res = b.inv({q[1], q[0]}, [&](ValueRange qubits) {
@@ -2494,34 +1837,6 @@ Value multipleControlledEcr(QCOProgramBuilder& b) {
   return measureAndReturn(b, q.qubits);
 }
 
-Value nestedControlledEcr(QCOProgramBuilder& b) {
-  auto reg = b.allocQubitRegister(4);
-  auto [c, t] =
-      b.ctrl({reg[0]}, {reg[1], reg[2], reg[3]}, [&](ValueRange targets) {
-        auto [innerControlsOut, innerTargetsOut] =
-            b.ctrl({targets[0]}, {targets[1], targets[2]},
-                   [&](ValueRange innerTargets) {
-                     auto [fst, snd] = b.ecr(innerTargets[0], innerTargets[1]);
-                     return SmallVector{fst, snd};
-                   });
-        return llvm::to_vector(
-            llvm::concat<Value>(innerControlsOut, innerTargetsOut));
-      });
-  reg[0] = c[0];
-  reg[1] = t[0];
-  reg[2] = t[1];
-  reg[3] = t[2];
-  return measureAndReturn(b, reg.qubits);
-}
-
-Value trivialControlledEcr(QCOProgramBuilder& b) {
-  auto q = b.allocQubitRegister(2);
-  auto [c, t] = b.mcecr({}, q[0], q[1]);
-  q[0] = t.first;
-  q[1] = t.second;
-  return measureAndReturn(b, q.qubits);
-}
-
 Value inverseEcr(QCOProgramBuilder& b) {
   auto q = b.allocQubitRegister(2);
   auto res = b.inv({q[0], q[1]}, [&](ValueRange qubits) {
@@ -2530,21 +1845,6 @@ Value inverseEcr(QCOProgramBuilder& b) {
   });
   q[0] = res[0];
   q[1] = res[1];
-  return measureAndReturn(b, q.qubits);
-}
-
-Value inverseMultipleControlledEcr(QCOProgramBuilder& b) {
-  auto q = b.allocQubitRegister(4);
-  auto res = b.inv({q[0], q[1], q[2], q[3]}, [&](ValueRange qubits) {
-    auto [controlsOut, targetsOut] =
-        b.mcecr({qubits[0], qubits[1]}, qubits[2], qubits[3]);
-    SmallVector<Value, 2> targets{targetsOut.first, targetsOut.second};
-    return llvm::to_vector(llvm::concat<Value>(controlsOut, targets));
-  });
-  q[0] = res[0];
-  q[1] = res[1];
-  q[2] = res[2];
-  q[3] = res[3];
   return measureAndReturn(b, q.qubits);
 }
 
@@ -2595,35 +1895,6 @@ Value multipleControlledRxx(QCOProgramBuilder& b) {
   q[1] = c[1];
   q[2] = t.first;
   q[3] = t.second;
-  return measureAndReturn(b, q.qubits);
-}
-
-Value nestedControlledRxx(QCOProgramBuilder& b) {
-  auto reg = b.allocQubitRegister(4);
-  auto [c, t] =
-      b.ctrl({reg[0]}, {reg[1], reg[2], reg[3]}, [&](ValueRange targets) {
-        auto [innerControlsOut, innerTargetsOut] =
-            b.ctrl({targets[0]}, {targets[1], targets[2]},
-                   [&](ValueRange innerTargets) {
-                     auto [fst, snd] =
-                         b.rxx(0.123, innerTargets[0], innerTargets[1]);
-                     return SmallVector{fst, snd};
-                   });
-        return llvm::to_vector(
-            llvm::concat<Value>(innerControlsOut, innerTargetsOut));
-      });
-  reg[0] = c[0];
-  reg[1] = t[0];
-  reg[2] = t[1];
-  reg[3] = t[2];
-  return measureAndReturn(b, reg.qubits);
-}
-
-Value trivialControlledRxx(QCOProgramBuilder& b) {
-  auto q = b.allocQubitRegister(2);
-  auto [c, t] = b.mcrxx(0.123, {}, q[0], q[1]);
-  q[0] = t.first;
-  q[1] = t.second;
   return measureAndReturn(b, q.qubits);
 }
 
@@ -2731,35 +2002,6 @@ Value multipleControlledRyy(QCOProgramBuilder& b) {
   return measureAndReturn(b, q.qubits);
 }
 
-Value nestedControlledRyy(QCOProgramBuilder& b) {
-  auto reg = b.allocQubitRegister(4);
-  auto [c, t] =
-      b.ctrl({reg[0]}, {reg[1], reg[2], reg[3]}, [&](ValueRange targets) {
-        auto [innerControlsOut, innerTargetsOut] =
-            b.ctrl({targets[0]}, {targets[1], targets[2]},
-                   [&](ValueRange innerTargets) {
-                     auto [fst, snd] =
-                         b.ryy(0.123, innerTargets[0], innerTargets[1]);
-                     return SmallVector{fst, snd};
-                   });
-        return llvm::to_vector(
-            llvm::concat<Value>(innerControlsOut, innerTargetsOut));
-      });
-  reg[0] = c[0];
-  reg[1] = t[0];
-  reg[2] = t[1];
-  reg[3] = t[2];
-  return measureAndReturn(b, reg.qubits);
-}
-
-Value trivialControlledRyy(QCOProgramBuilder& b) {
-  auto q = b.allocQubitRegister(2);
-  auto [c, t] = b.mcryy(0.123, {}, q[0], q[1]);
-  q[0] = t.first;
-  q[1] = t.second;
-  return measureAndReturn(b, q.qubits);
-}
-
 Value inverseRyy(QCOProgramBuilder& b) {
   auto q = b.allocQubitRegister(2);
   auto res = b.inv({q[0], q[1]}, [&](ValueRange qubits) {
@@ -2768,21 +2010,6 @@ Value inverseRyy(QCOProgramBuilder& b) {
   });
   q[0] = res[0];
   q[1] = res[1];
-  return measureAndReturn(b, q.qubits);
-}
-
-Value inverseMultipleControlledRyy(QCOProgramBuilder& b) {
-  auto q = b.allocQubitRegister(4);
-  auto res = b.inv({q[0], q[1], q[2], q[3]}, [&](ValueRange qubits) {
-    auto [controlsOut, targetsOut] =
-        b.mcryy(-0.123, {qubits[0], qubits[1]}, qubits[2], qubits[3]);
-    SmallVector<Value, 2> targets{targetsOut.first, targetsOut.second};
-    return llvm::to_vector(llvm::concat<Value>(controlsOut, targets));
-  });
-  q[0] = res[0];
-  q[1] = res[1];
-  q[2] = res[2];
-  q[3] = res[3];
   return measureAndReturn(b, q.qubits);
 }
 
@@ -2841,35 +2068,6 @@ Value multipleControlledRzx(QCOProgramBuilder& b) {
   return measureAndReturn(b, q.qubits);
 }
 
-Value nestedControlledRzx(QCOProgramBuilder& b) {
-  auto reg = b.allocQubitRegister(4);
-  auto [c, t] =
-      b.ctrl({reg[0]}, {reg[1], reg[2], reg[3]}, [&](ValueRange targets) {
-        auto [innerControlsOut, innerTargetsOut] =
-            b.ctrl({targets[0]}, {targets[1], targets[2]},
-                   [&](ValueRange innerTargets) {
-                     auto [fst, snd] =
-                         b.rzx(0.123, innerTargets[0], innerTargets[1]);
-                     return SmallVector{fst, snd};
-                   });
-        return llvm::to_vector(
-            llvm::concat<Value>(innerControlsOut, innerTargetsOut));
-      });
-  reg[0] = c[0];
-  reg[1] = t[0];
-  reg[2] = t[1];
-  reg[3] = t[2];
-  return measureAndReturn(b, reg.qubits);
-}
-
-Value trivialControlledRzx(QCOProgramBuilder& b) {
-  auto q = b.allocQubitRegister(2);
-  auto [c, t] = b.mcrzx(0.123, {}, q[0], q[1]);
-  q[0] = t.first;
-  q[1] = t.second;
-  return measureAndReturn(b, q.qubits);
-}
-
 Value inverseRzx(QCOProgramBuilder& b) {
   auto q = b.allocQubitRegister(2);
   auto res = b.inv({q[0], q[1]}, [&](ValueRange qubits) {
@@ -2878,21 +2076,6 @@ Value inverseRzx(QCOProgramBuilder& b) {
   });
   q[0] = res[0];
   q[1] = res[1];
-  return measureAndReturn(b, q.qubits);
-}
-
-Value inverseMultipleControlledRzx(QCOProgramBuilder& b) {
-  auto q = b.allocQubitRegister(4);
-  auto res = b.inv({q[0], q[1], q[2], q[3]}, [&](ValueRange qubits) {
-    auto [controlsOut, targetsOut] =
-        b.mcrzx(-0.123, {qubits[0], qubits[1]}, qubits[2], qubits[3]);
-    SmallVector<Value, 2> targets{targetsOut.first, targetsOut.second};
-    return llvm::to_vector(llvm::concat<Value>(controlsOut, targets));
-  });
-  q[0] = res[0];
-  q[1] = res[1];
-  q[2] = res[2];
-  q[3] = res[3];
   return measureAndReturn(b, q.qubits);
 }
 
@@ -2928,35 +2111,6 @@ Value multipleControlledRzz(QCOProgramBuilder& b) {
   return measureAndReturn(b, q.qubits);
 }
 
-Value nestedControlledRzz(QCOProgramBuilder& b) {
-  auto reg = b.allocQubitRegister(4);
-  auto [c, t] =
-      b.ctrl({reg[0]}, {reg[1], reg[2], reg[3]}, [&](ValueRange targets) {
-        auto [innerControlsOut, innerTargetsOut] =
-            b.ctrl({targets[0]}, {targets[1], targets[2]},
-                   [&](ValueRange innerTargets) {
-                     auto [fst, snd] =
-                         b.rzz(0.123, innerTargets[0], innerTargets[1]);
-                     return SmallVector{fst, snd};
-                   });
-        return llvm::to_vector(
-            llvm::concat<Value>(innerControlsOut, innerTargetsOut));
-      });
-  reg[0] = c[0];
-  reg[1] = t[0];
-  reg[2] = t[1];
-  reg[3] = t[2];
-  return measureAndReturn(b, reg.qubits);
-}
-
-Value trivialControlledRzz(QCOProgramBuilder& b) {
-  auto q = b.allocQubitRegister(2);
-  auto [c, t] = b.mcrzz(0.123, {}, q[0], q[1]);
-  q[0] = t.first;
-  q[1] = t.second;
-  return measureAndReturn(b, q.qubits);
-}
-
 Value inverseRzz(QCOProgramBuilder& b) {
   auto q = b.allocQubitRegister(2);
   auto res = b.inv({q[0], q[1]}, [&](ValueRange qubits) {
@@ -2965,21 +2119,6 @@ Value inverseRzz(QCOProgramBuilder& b) {
   });
   q[0] = res[0];
   q[1] = res[1];
-  return measureAndReturn(b, q.qubits);
-}
-
-Value inverseMultipleControlledRzz(QCOProgramBuilder& b) {
-  auto q = b.allocQubitRegister(4);
-  auto res = b.inv({q[0], q[1], q[2], q[3]}, [&](ValueRange qubits) {
-    auto [controlsOut, targetsOut] =
-        b.mcrzz(-0.123, {qubits[0], qubits[1]}, qubits[2], qubits[3]);
-    SmallVector<Value, 2> targets{targetsOut.first, targetsOut.second};
-    return llvm::to_vector(llvm::concat<Value>(controlsOut, targets));
-  });
-  q[0] = res[0];
-  q[1] = res[1];
-  q[2] = res[2];
-  q[3] = res[3];
   return measureAndReturn(b, q.qubits);
 }
 
@@ -3038,35 +2177,6 @@ Value multipleControlledXxPlusYY(QCOProgramBuilder& b) {
   return measureAndReturn(b, q.qubits);
 }
 
-Value nestedControlledXxPlusYY(QCOProgramBuilder& b) {
-  auto reg = b.allocQubitRegister(4);
-  auto [c, t] =
-      b.ctrl({reg[0]}, {reg[1], reg[2], reg[3]}, [&](ValueRange targets) {
-        auto [innerControlsOut, innerTargetsOut] =
-            b.ctrl({targets[0]}, {targets[1], targets[2]},
-                   [&](ValueRange innerTargets) {
-                     auto [fst, snd] = b.xx_plus_yy(
-                         0.123, 0.456, innerTargets[0], innerTargets[1]);
-                     return SmallVector{fst, snd};
-                   });
-        return llvm::to_vector(
-            llvm::concat<Value>(innerControlsOut, innerTargetsOut));
-      });
-  reg[0] = c[0];
-  reg[1] = t[0];
-  reg[2] = t[1];
-  reg[3] = t[2];
-  return measureAndReturn(b, reg.qubits);
-}
-
-Value trivialControlledXxPlusYY(QCOProgramBuilder& b) {
-  auto q = b.allocQubitRegister(2);
-  auto [c, t] = b.mcxx_plus_yy(0.123, 0.456, {}, q[0], q[1]);
-  q[0] = t.first;
-  q[1] = t.second;
-  return measureAndReturn(b, q.qubits);
-}
-
 Value inverseXxPlusYY(QCOProgramBuilder& b) {
   auto q = b.allocQubitRegister(2);
   auto res = b.inv({q[0], q[1]}, [&](ValueRange qubits) {
@@ -3075,21 +2185,6 @@ Value inverseXxPlusYY(QCOProgramBuilder& b) {
   });
   q[0] = res[0];
   q[1] = res[1];
-  return measureAndReturn(b, q.qubits);
-}
-
-Value inverseMultipleControlledXxPlusYY(QCOProgramBuilder& b) {
-  auto q = b.allocQubitRegister(4);
-  auto res = b.inv({q[0], q[1], q[2], q[3]}, [&](ValueRange qubits) {
-    auto [controlsOut, targetsOut] = b.mcxx_plus_yy(
-        -0.123, 0.456, {qubits[0], qubits[1]}, qubits[2], qubits[3]);
-    SmallVector<Value, 2> targets{targetsOut.first, targetsOut.second};
-    return llvm::to_vector(llvm::concat<Value>(controlsOut, targets));
-  });
-  q[0] = res[0];
-  q[1] = res[1];
-  q[2] = res[2];
-  q[3] = res[3];
   return measureAndReturn(b, q.qubits);
 }
 
@@ -3140,35 +2235,6 @@ Value multipleControlledXxMinusYY(QCOProgramBuilder& b) {
   return measureAndReturn(b, q.qubits);
 }
 
-Value nestedControlledXxMinusYY(QCOProgramBuilder& b) {
-  auto reg = b.allocQubitRegister(4);
-  auto [c, t] =
-      b.ctrl({reg[0]}, {reg[1], reg[2], reg[3]}, [&](ValueRange targets) {
-        auto [innerControlsOut, innerTargetsOut] =
-            b.ctrl({targets[0]}, {targets[1], targets[2]},
-                   [&](ValueRange innerTargets) {
-                     auto [fst, snd] = b.xx_minus_yy(
-                         0.123, 0.456, innerTargets[0], innerTargets[1]);
-                     return SmallVector{fst, snd};
-                   });
-        return llvm::to_vector(
-            llvm::concat<Value>(innerControlsOut, innerTargetsOut));
-      });
-  reg[0] = c[0];
-  reg[1] = t[0];
-  reg[2] = t[1];
-  reg[3] = t[2];
-  return measureAndReturn(b, reg.qubits);
-}
-
-Value trivialControlledXxMinusYY(QCOProgramBuilder& b) {
-  auto q = b.allocQubitRegister(2);
-  auto [c, t] = b.mcxx_minus_yy(0.123, 0.456, {}, q[0], q[1]);
-  q[0] = t.first;
-  q[1] = t.second;
-  return measureAndReturn(b, q.qubits);
-}
-
 Value inverseXxMinusYY(QCOProgramBuilder& b) {
   auto q = b.allocQubitRegister(2);
   auto res = b.inv({q[0], q[1]}, [&](ValueRange qubits) {
@@ -3177,21 +2243,6 @@ Value inverseXxMinusYY(QCOProgramBuilder& b) {
   });
   q[0] = res[0];
   q[1] = res[1];
-  return measureAndReturn(b, q.qubits);
-}
-
-Value inverseMultipleControlledXxMinusYY(QCOProgramBuilder& b) {
-  auto q = b.allocQubitRegister(4);
-  auto res = b.inv({q[0], q[1], q[2], q[3]}, [&](ValueRange qubits) {
-    auto [controlsOut, targetsOut] = b.mcxx_minus_yy(
-        -0.123, 0.456, {qubits[0], qubits[1]}, qubits[2], qubits[3]);
-    SmallVector<Value, 2> targets{targetsOut.first, targetsOut.second};
-    return llvm::to_vector(llvm::concat<Value>(controlsOut, targets));
-  });
-  q[0] = res[0];
-  q[1] = res[1];
-  q[2] = res[2];
-  q[3] = res[3];
   return measureAndReturn(b, q.qubits);
 }
 
@@ -3295,16 +2346,6 @@ Value nestedControlledRccx(QCOProgramBuilder& b) {
   return measureAndReturn(b, reg.qubits);
 }
 
-Value trivialControlledRccx(QCOProgramBuilder& b) {
-  auto q = b.allocQubitRegister(3);
-  auto [c, t] = b.mcrccx({}, q[0], q[1], q[2]);
-  auto [q0, q1, q2] = t;
-  q[0] = q0;
-  q[1] = q1;
-  q[2] = q2;
-  return measureAndReturn(b, q.qubits);
-}
-
 Value inverseRccx(QCOProgramBuilder& b) {
   auto q = b.allocQubitRegister(3);
   auto res = b.inv({q[0], q[1], q[2]}, [&](ValueRange qubits) {
@@ -3314,22 +2355,6 @@ Value inverseRccx(QCOProgramBuilder& b) {
   q[0] = res[0];
   q[1] = res[1];
   q[2] = res[2];
-  return measureAndReturn(b, q.qubits);
-}
-
-Value inverseMultipleControlledRccx(QCOProgramBuilder& b) {
-  auto q = b.allocQubitRegister(5);
-  auto res = b.inv({q[0], q[1], q[2], q[3], q[4]}, [&](ValueRange qubits) {
-    auto [controlsOut, targetsOut] =
-        b.mcrccx({qubits[0], qubits[1]}, qubits[2], qubits[3], qubits[4]);
-    auto [q0, q1, q2] = targetsOut;
-    return SmallVector<Value>{controlsOut[0], controlsOut[1], q0, q1, q2};
-  });
-  q[0] = res[0];
-  q[1] = res[1];
-  q[2] = res[2];
-  q[3] = res[3];
-  q[4] = res[4];
   return measureAndReturn(b, q.qubits);
 }
 
@@ -4345,20 +3370,6 @@ SmallVector<Value> qtensorDealloc(QCOProgramBuilder& b) {
   auto qtensor = b.qtensorAlloc(3);
   b.qtensorDealloc(qtensor);
   return {};
-}
-
-SmallVector<Value> qtensorFromElements(QCOProgramBuilder& b) {
-  auto q0 = b.allocQubit();
-  auto q1 = b.allocQubit();
-  auto q2 = b.allocQubit();
-  (void)b.qtensorFromElements({q0, q1, q2});
-  return {};
-}
-
-Value qtensorExtract(QCOProgramBuilder& b) {
-  auto qtensor = b.qtensorAlloc(3);
-  auto [t, q] = b.qtensorExtract(qtensor, 0);
-  return measureToRegister(b, q);
 }
 
 SmallVector<Value> qtensorInsert(QCOProgramBuilder& b) {

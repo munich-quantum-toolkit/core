@@ -189,6 +189,23 @@ result = measure q;
                          "1");
 }
 
+TEST(OpenQASMExecutionTest, ComparesScalarBitsWithBooleans) {
+  expectOpenQASMSampling(R"qasm(OPENQASM 3.1;
+qubit source;
+qubit[4] q;
+x source;
+bit b = measure source;
+const bool set = true;
+if (b == true) { x q[0]; }
+if (false != b) { x q[1]; }
+if (b == set) { x q[2]; }
+if (b != true) { x q[3]; }
+output bit[4] out;
+out = measure q;
+)qasm",
+                         "0111");
+}
+
 TEST(OpenQASMExecutionTest, ExecutesAliasedQuantumSlices) {
   expectOpenQASMSampling(R"qasm(OPENQASM 3.1;
 qubit[4] q;
@@ -201,6 +218,17 @@ output bit[5] out;
 out = measure chunks;
 )qasm",
                          "10111");
+  expectOpenQASMSampling(R"qasm(OPENQASM 3.1;
+qubit first;
+qubit[2] rest;
+qubit[3] targets;
+let mixed = first ++ rest;
+x mixed;
+cx mixed, targets;
+output bit[3] out;
+out = measure targets;
+)qasm",
+                         "111");
 }
 
 TEST(OpenQASMExecutionTest, ExecutesMeasurementDependentArithmetic) {

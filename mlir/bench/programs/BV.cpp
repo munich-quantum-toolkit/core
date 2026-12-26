@@ -32,12 +32,15 @@ SmallVector<Value> bv(qc::QCProgramBuilder& builder, const BV& benchmark) {
   const detail::Bitstring hidden(builder, benchmark.options().hiddenBitstring);
   builder.x(flag);
 
+  const auto applyOracle = [&](Value qubit, Value index) {
+    builder.h(qubit);
+    builder.scfIf(hidden[index], [&] { builder.cz(qubit, flag); });
+    builder.h(qubit);
+  };
   if (benchmark.options().method == BVMethod::Dynamic) {
     auto query = builder.allocQubit();
     builder.scfFor(0, width, 1, [&](Value index) {
-      builder.h(query);
-      builder.scfIf(hidden[index], [&] { builder.cz(query, flag); });
-      builder.h(query);
+      applyOracle(query, index);
       builder.measure(query, result, index);
       builder.reset(query);
     });
@@ -46,14 +49,7 @@ SmallVector<Value> bv(qc::QCProgramBuilder& builder, const BV& benchmark) {
 
   auto query = builder.allocQubitRegisterStorage(width, "query");
   builder.scfFor(0, width, 1, [&](Value index) {
-    builder.h(builder.loadQubit(query, index));
-  });
-  builder.scfFor(0, width, 1, [&](Value index) {
-    builder.scfIf(hidden[index],
-                  [&] { builder.cz(builder.loadQubit(query, index), flag); });
-  });
-  builder.scfFor(0, width, 1, [&](Value index) {
-    builder.h(builder.loadQubit(query, index));
+    applyOracle(builder.loadQubit(query, index), index);
   });
   builder.measureQubitRegister(query, result, width);
   return {result};

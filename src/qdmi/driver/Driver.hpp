@@ -49,9 +49,6 @@ using DeviceConfigurationSource =
     std::variant<InlineDeviceConfiguration, FileDeviceConfiguration>;
 
 /// Configuration for device session parameters.
-///
-/// This struct holds optional parameters that can be set on a device
-/// session before initialization. All parameters are optional.
 struct DeviceSessionConfig {
   /// Per-request transport timeout in milliseconds.
   std::optional<uint64_t> requestTimeoutMs;
@@ -63,9 +60,7 @@ struct DeviceSessionConfig {
   std::optional<std::filesystem::path> authFile;
   /// URL to authentication server
   std::optional<std::string> authUrl;
-  /// Username for authentication
   std::optional<std::string> username;
-  /// Password for authentication
   std::optional<std::string> password;
   /// Provider project for this device session.
   std::optional<std::string> projectId;
@@ -73,15 +68,10 @@ struct DeviceSessionConfig {
   std::optional<std::string> backend;
   /// Typed runtime device-description source.
   std::optional<DeviceConfigurationSource> deviceConfiguration;
-  /// Custom configuration parameter 1
   std::optional<std::string> custom1;
-  /// Custom configuration parameter 2
   std::optional<std::string> custom2;
-  /// Custom configuration parameter 3
   std::optional<std::string> custom3;
-  /// Custom configuration parameter 4
   std::optional<std::string> custom4;
-  /// Custom configuration parameter 5
   std::optional<std::string> custom5;
 
   /// Replace only fields present in the override, including empty strings.
@@ -112,57 +102,36 @@ struct DeviceAPI {
   // we keep the naming scheme of QDMI, i.e., snail_case for function names,
   // here to ease the `LOAD_SYMBOL` macro later on.
   // NOLINTBEGIN(readability-identifier-naming)
-  /// Function pointer to @ref QDMI_device_initialize.
   decltype(QDMI_device_initialize)* device_initialize{};
-  /// Function pointer to @ref QDMI_device_finalize.
   decltype(QDMI_device_finalize)* device_finalize{};
-  /// Function pointer to @ref QDMI_device_session_alloc.
   decltype(QDMI_device_session_alloc)* device_session_alloc{};
-  /// Function pointer to @ref QDMI_device_session_init.
   decltype(QDMI_device_session_init)* device_session_init{};
-  /// Function pointer to @ref QDMI_device_session_free.
   decltype(QDMI_device_session_free)* device_session_free{};
-  /// Function pointer to @ref QDMI_device_session_set_parameter.
   decltype(QDMI_device_session_set_parameter)* device_session_set_parameter{};
-  /// Function pointer to @ref QDMI_device_session_create_device_job.
   decltype(QDMI_device_session_create_device_job)*
       device_session_create_device_job{};
-  /// Function pointer to @ref QDMI_device_session_retrieve_device_job_by_id.
   decltype(QDMI_device_session_retrieve_device_job_by_id)*
       device_session_retrieve_device_job_by_id{};
-  /// Function pointer to @ref QDMI_device_job_free.
   decltype(QDMI_device_job_free)* device_job_free{};
-  /// Function pointer to @ref QDMI_device_job_set_parameter.
   decltype(QDMI_device_job_set_parameter)* device_job_set_parameter{};
   decltype(QDMI_device_job_set_programs)* device_job_set_programs{};
   decltype(QDMI_device_job_get_program)* device_job_get_program{};
   decltype(QDMI_device_job_get_program_status)* device_job_get_program_status{};
-  /// Function pointer to @ref QDMI_device_job_query_property.
   decltype(QDMI_device_job_query_property)* device_job_query_property{};
-  /// Function pointer to @ref QDMI_device_job_submit.
   decltype(QDMI_device_job_submit)* device_job_submit{};
-  /// Function pointer to @ref QDMI_device_job_cancel.
   decltype(QDMI_device_job_cancel)* device_job_cancel{};
-  /// Function pointer to @ref QDMI_device_job_check.
   decltype(QDMI_device_job_check)* device_job_check{};
-  /// Function pointer to @ref QDMI_device_job_wait.
   decltype(QDMI_device_job_wait)* device_job_wait{};
-  /// Function pointer to @ref QDMI_device_job_get_results.
   decltype(QDMI_device_job_get_results)* device_job_get_results{};
-  /// Function pointer to @ref QDMI_device_session_query_device_property.
   decltype(QDMI_device_session_query_device_property)*
       device_session_query_device_property{};
-  /// Function pointer to @ref QDMI_device_session_query_site_property.
   decltype(QDMI_device_session_query_site_property)*
       device_session_query_site_property{};
-  /// Function pointer to @ref QDMI_device_session_query_operation_property.
   decltype(QDMI_device_session_query_operation_property)*
       device_session_query_operation_property{};
   // NOLINTEND(readability-identifier-naming)
 
-  // Default constructor
   DeviceAPI() = default;
-  // delete copy constructor and copy assignment operator
   DeviceAPI(const DeviceAPI&) = delete;
   DeviceAPI& operator=(const DeviceAPI&) = delete;
   // define move constructor and move assignment operator
@@ -187,9 +156,6 @@ public:
 };
 
 /// The status of a session.
-///
-/// This enum defines the possible states of a session in the QDMI
-/// library. A session can be either allocated or initialized.
 enum class SessionStatus : uint8_t {
   ALLOCATED,   ///< The session has been allocated but not initialized
   INITIALIZED, ///< The session has been initialized and is ready for use

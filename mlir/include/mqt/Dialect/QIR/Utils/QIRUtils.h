@@ -102,9 +102,7 @@ LLVM::LLVMFuncOp getMainFunction(Operation* op);
 /// measurement and write_result are write-only; read_result parameters are
 /// read-only.
 ///
-/// @param builder The builder to use for creating operations
 /// @param op The operation requesting the function (for context)
-/// @param fnName The name of the QIR function
 /// @param fnType The LLVM function type signature
 /// @return The declaration, or null after diagnosing a symbol conflict.
 LLVM::LLVMFuncOp getOrCreateFunctionDeclaration(OpBuilder& builder,
@@ -116,11 +114,6 @@ LLVM::LLVMFuncOp getOrCreateFunctionDeclaration(OpBuilder& builder,
 /// Creates a constant operation with the given index and converts it to a
 /// pointer using inttoptr. This is used for static qubit/result references in
 /// QIR.
-///
-/// @param builder The builder to use for creating operations
-/// @param loc The location for the operations
-/// @param index The integer index
-/// @return The pointer value
 Value createPointerFromIndex(OpBuilder& builder, Location loc, int64_t index);
 
 /// A classical bit register.

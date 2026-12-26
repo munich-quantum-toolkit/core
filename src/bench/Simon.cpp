@@ -36,8 +36,9 @@ llvm::Expected<Simon> Simon::create(SimonOptions options) {
   if (auto error = validateFields(options, "Simon")) {
     return error;
   }
-  if (auto error = validateOutcome(options.hiddenBitstring,
-                                   options.hiddenBitstring.size())) {
+  if (auto error =
+          validateOutcome(options.hiddenBitstring,
+                          options.hiddenBitstring.size(), "hidden_bitstring")) {
     return error;
   }
   if (options.hiddenBitstring.find('1') == std::string::npos) {

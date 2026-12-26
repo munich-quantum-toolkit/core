@@ -19,7 +19,7 @@ import numpy as np
 import pytest
 from qiskit import qpy, transpile
 from qiskit.circuit import AnnotatedOperation, ControlModifier, Gate, Measure, Parameter, QuantumCircuit
-from qiskit.circuit.library import CU3Gate, CXGate, RZGate, U1Gate
+from qiskit.circuit.library import C3SXGate, CU3Gate, CXGate, MCPhaseGate, RZGate, U1Gate
 from qiskit.quantum_info import Operator
 from qiskit.transpiler import InstructionProperties, QubitProperties, Target
 
@@ -504,6 +504,26 @@ def test_round_trip_fixed_angles(native: str, name: str) -> None:
     assert "quarter_turn" in {op.name for op in CompilerTarget.from_qiskit(target).operations}
 
 
+def test_fixed_rx_calibration() -> None:
+    """Emit the exact quarter turn advertised by the device."""
+    angle = float(np.nextafter(np.pi / 2, 0))
+    operation = CompilerTarget.OperationCapability
+    hardware = CompilerTarget(
+        1,
+        connectivity=CompilerTarget.Connectivity.all_to_all(),
+        native_operations=CompilerTarget.NativeOperations([
+            operation("rx", 1, 1, fixed_parameters=[angle]),
+            operation("rz", 1, 1),
+            operation("measure", 1, 0),
+        ]),
+    )
+    target = hardware.to_qiskit()
+    source = QuantumCircuit(1)
+    source.sx(0)
+    compiled = compile_program(source, target=TargetEnvironment.from_qiskit(target, strict=True))
+    assert [item.operation.params for item in compiled if item.name == "rx"] == [[angle]]
+
+
 def test_projected_variant_sites(monkeypatch: pytest.MonkeyPatch) -> None:
     """A filtered backend and the full target can assign different keys to the same angle."""
     op = CompilerTarget.OperationCapability
@@ -619,14 +639,33 @@ def test_braket_aliases_global_duration_and_native_validation(monkeypatch: pytes
     serialize_native(target, circuit)
 
 
-def test_ddsim_target_names_and_native_mcphase() -> None:
-    """DDSIM's ``cp`` and ``cu1`` spellings form one CP gate that also accepts multi-controlled phases."""
+def test_ddsim_target_controlled_gates() -> None:
+    """DDSIM exposes one CP spelling and retains native controls through Qiskit."""
     backend = QDMIBackend(open_ddsim_device(4))
     assert "cp" in backend.target.operation_names
     assert "cu1" not in backend.target.operation_names
     circuit = QuantumCircuit(4)
     circuit.mcp(0.3, [0, 1, 2], 3)
     assert transpile(circuit, backend, optimization_level=0).count_ops() == {"mcphase": 1}
+
+    circuit.mcx([0, 1, 2], 3)
+    circuit.append(C3SXGate(), range(4))
+    for width in (None, 4):
+        environment = TargetEnvironment.from_qiskit(backend.target, native_num_qubits=width, strict=True)
+        compiled = compile_program(circuit, target=environment)
+        assert compiled.count_ops() == circuit.count_ops()
+        np.testing.assert_allclose(Operator.from_circuit(compiled).data, Operator(circuit).data, atol=1e-12)
+        if width is None:
+            assert {"mcx", "mcphase", "c3sx"} <= environment.target.to_qiskit().operation_names
+
+
+def test_mcphase_requires_unrestricted_cp() -> None:
+    """A two-qubit MCPhase exports as CP, which must be available at any angle."""
+    target = Target(num_qubits=2)
+    target.add_instruction(CXGate())
+    target.add_instruction(MCPhaseGate, name="mcphase")
+    with pytest.raises(ValueError, match="mcphase"):
+        TargetEnvironment.from_qiskit(target, strict=True)
 
 
 def test_ddsim_native_cu3_preserves_control_phase() -> None:

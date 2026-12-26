@@ -605,22 +605,6 @@ static void symmetricTql24(std::array<double, 4>& diag,
   }
 }
 
-/// Computes the eigendecomposition of a real symmetric `4x4` matrix.
-///
-/// Uses Householder tridiagonalization (EISPACK `tred2`) followed by implicit
-/// QL iteration (`tql2`) on the tridiagonal form. Adapted from John Burkardt's
-/// MIT-licensed EISPACK C port (`tred2`, `tql2`):
-/// https://people.sc.fsu.edu/~jburkardt/c_src/eispack/eispack.c
-/// Original Fortran: https://netlib.org/eispack/tred2.f,
-/// https://netlib.org/eispack/tql2.f
-///
-/// @pre @p symmetric has length `16` and forms a real symmetric matrix in
-/// row-major order: `symmetric[(i * 4) + j] == symmetric[(j * 4) + i]` for all
-/// `i, j`. Only the lower triangle (including the diagonal) is read, but
-/// supplying a non-symmetric matrix yields undefined numerical results.
-///
-/// @param symmetric Row-major real symmetric `4x4` matrix (`16` entries).
-/// @return Ascending eigenvalues and matching eigenvectors (as columns).
 SymmetricEigenDecomposition4x4
 symmetricEigenDecomposition4x4(std::span<const double, 16> symmetric) {
   constexpr size_t n = 4;
@@ -646,8 +630,6 @@ int64_t DynamicMatrix::rows() const {
   // Moving the entries leaves the source empty.
   return data_.empty() ? 0 : dim_;
 }
-
-int64_t DynamicMatrix::cols() const { return rows(); }
 
 DynamicMatrix DynamicMatrix::identity(const int64_t dim) {
   DynamicMatrix matrix(dim);
@@ -694,16 +676,6 @@ DynamicMatrix DynamicMatrix::adjoint() const {
 bool DynamicMatrix::isApproxEntries(std::span<const Complex> other,
                                     double tol) const {
   return entriesAreApprox(data_, other, tol);
-}
-
-Complex DynamicMatrix::trace() const {
-  Complex sum{0.0, 0.0};
-  const auto udim = checkedDim(rows());
-  const ArrayRef<Complex> storage = data_;
-  for (size_t i = 0; i < udim; ++i) {
-    sum += storage[(i * udim) + i];
-  }
-  return sum;
 }
 
 DynamicMatrix DynamicMatrix::operator*(const DynamicMatrix& rhs) const {

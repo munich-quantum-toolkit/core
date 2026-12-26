@@ -26,8 +26,6 @@
 #include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
 
-#include "llvm/ADT/SmallVector.h"
-
 #include <optional>
 #include <variant>
 

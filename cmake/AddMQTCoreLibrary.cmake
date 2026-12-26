@@ -6,18 +6,6 @@
 #
 # Licensed under the MIT License
 
-function(kebab_to_camel output input)
-  string(REPLACE "-" ";" parts "${input}")
-  set(result "")
-  foreach(part ${parts})
-    string(SUBSTRING ${part} 0 1 first)
-    string(SUBSTRING ${part} 1 -1 rest)
-    string(TOUPPER ${first} first)
-    string(APPEND result "${first}${rest}")
-  endforeach()
-  set(${output} "${result}" PARENT_SCOPE)
-endfunction()
-
 function(add_mqt_core_library name)
   cmake_parse_arguments(ARG "FORCE_SHARED;FORCE_STATIC;HIDDEN_VISIBILITY" "ALIAS_NAME" "" ${ARGN})
 
@@ -33,11 +21,6 @@ function(add_mqt_core_library name)
     add_library(${name} STATIC ${ARG_UNPARSED_ARGUMENTS})
   endif()
 
-  if(NOT ARG_ALIAS_NAME)
-    # remove prefix 'mqt-' from target name if exists
-    string(REGEX REPLACE "^${MQT_CORE_TARGET_NAME}" "" ALIAS_NAME_ARG ${name})
-    kebab_to_camel(ARG_ALIAS_NAME ${ALIAS_NAME_ARG})
-  endif()
   add_library(MQT::Core${ARG_ALIAS_NAME} ALIAS ${name})
 
   get_target_property(target_type ${name} TYPE)

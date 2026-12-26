@@ -250,13 +250,11 @@ TEST(OperationProperties, BasicQueries) {
       EXPECT_GE(nqubits, 0U);
 
       if (nqubits > 0) {
-        // get as many sites as needed
         std::vector<MQT_DDSIM_QDMI_Site> opSites{nqubits};
         for (size_t i = 0; i < nqubits; ++i) {
           opSites[i] = sites[i];
         }
 
-        // query the fidelity with those sites
         ASSERT_EQ(MQT_DDSIM_QDMI_device_session_query_operation_property(
                       s.session, op, nqubits, opSites.data(), 0, nullptr,
                       QDMI_OPERATION_PROPERTY_FIDELITY, sizeof(double),

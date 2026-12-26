@@ -384,7 +384,7 @@ int mqtCoreRunWorker(const char* endpoint) {
   llvm::sys::DisableSystemDialogsOnCrash();
   auto connection = qdmi::dd::connectWorker(endpoint);
   if (!connection) {
-    llvm::consumeError(connection.takeError());
+    qdmi::diagnostics::error("{0}", llvm::toString(connection.takeError()));
     return 1;
   }
   const auto& stream = *connection;

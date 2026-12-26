@@ -124,7 +124,7 @@ file(WRITE "${OUTPUT_DIR}/invalid.qasm" "not OpenQASM")
 run_bad("." simulate "${OUTPUT_DIR}/invalid.qasm")
 foreach(extension IN ITEMS json qpy)
   file(WRITE "${OUTPUT_DIR}/unsupported.${extension}" "{}")
-  run_bad("." simulate "${OUTPUT_DIR}/unsupported.${extension}")
+  run_bad("does not support the program format" simulate "${OUTPUT_DIR}/unsupported.${extension}")
 endforeach()
 file(WRITE "${OUTPUT_DIR}/failed.ll"
      "define i64 @main() \"entry_point\" \"qir_profiles\"=\"adaptive_profile\" { ret i64 7 }")

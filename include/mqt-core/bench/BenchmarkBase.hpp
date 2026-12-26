@@ -20,6 +20,11 @@
 
 namespace mqt::bench {
 
+/// Whether the benchmark exposes configurable parameters.
+template <class Benchmark>
+concept HasOptions =
+    requires(const Benchmark& benchmark) { benchmark.options(); };
+
 /// Whether the benchmark supplies an ideal outcome distribution.
 template <class Benchmark>
 concept HasProbability =

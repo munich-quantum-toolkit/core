@@ -1628,7 +1628,6 @@ private:
         statement.data);
   }
 
-  /// Emit `statements` in order.
   void emitStatements(ArrayRef<frontend::StatementId> statements) {
     for (const auto statement : statements) {
       emitStatement(statement);
@@ -1859,6 +1858,8 @@ private:
       auto type = MemRefType::get(
           resultShape, cast<MemRefType>(storage.getType()).getElementType());
       auto [emptyStrides, emptyOffset] = type.getStridesAndOffset();
+      // A zero extent makes the strides of the leading dimensions dynamic.
+      llvm::replace(emptyStrides, ShapedType::kDynamic, int64_t{0});
       return memref::ReinterpretCastOp::create(
                  builder, type, storage, emptyOffset, resultShape, emptyStrides)
           .getResult();

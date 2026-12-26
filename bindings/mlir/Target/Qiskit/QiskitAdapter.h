@@ -1604,8 +1604,11 @@ public:
                           nb::object instruction,
                           nb::object containingPythonCircuit,
                           DefinitionRegistry& definitions)
-      : circuit_(circuit), index_(index), parent_(parent),
-        instruction_(std::move(instruction)),
+      : circuit_(circuit),
+#if QISKIT_VERSION_MINOR >= 6
+        index_(index),
+#endif
+        parent_(parent), instruction_(std::move(instruction)),
         operation_(pythonAttribute(
             instruction_, "operation",
             "Qiskit circuit instruction has no control-flow operation")),
@@ -1891,7 +1894,9 @@ private:
   }
 
   const QkCircuit* circuit_ = nullptr;
+#if QISKIT_VERSION_MINOR >= 6
   size_t index_ = 0U;
+#endif
   const QkControlFlowInstruction* parent_ = nullptr;
   nb::object instruction_;
   nb::object operation_;
@@ -2423,13 +2428,17 @@ public:
           return parameter.getNumber() != nullptr;
         })) {
       llvm::SmallVector<double, 4> numbers;
-      for (const auto& parameter : parameters) {
+      // Matching tolerates rounding, but Qiskit checks fixed angles exactly.
+      const auto fixed = capability == nullptr
+                             ? llvm::ArrayRef<std::optional<double>>{}
+                             : capability->fixedParameters();
+      for (const auto [index, parameter] : llvm::enumerate(parameters)) {
         const auto value = parameter.getNumber()->value;
         if (!std::isfinite(value)) {
           throw std::runtime_error(
               "cannot construct a non-finite Qiskit parameter");
         }
-        numbers.push_back(value);
+        numbers.push_back(fixed.empty() ? value : fixed[index].value_or(value));
       }
       checkExitCode(qk_circuit_gate(circuit_, gate->native, qubits.data(),
                                     numbers.data()),
@@ -3170,8 +3179,7 @@ public:
   }
 
   [[nodiscard]] std::optional<std::string>
-  nativeGateName(nb::handle operation,
-                 bool selectNamedControls) const override {
+  nativeGateName(nb::handle operation, ControlSupport support) const override {
     if (!nb::isinstance(operation, python_->gate) ||
         (nb::isinstance(operation, python_->controlledGate) &&
          !canUnwrapControl(operation))) {
@@ -3190,11 +3198,14 @@ public:
     const auto& base =
         mlir::qc::getStandardGateDescriptor(gate->translation.gate);
     const auto controls = gate->translation.controls + base.controlCount;
-    // Default device discovery keeps routing edges to controlled Paulis.
-    if (controls != 0 &&
+    if (controls != 0 && support != ControlSupport::All &&
         (controls != 1 || base.targetCount != 1 ||
-         (!selectNamedControls &&
+         (support == ControlSupport::Pauli &&
           !llvm::is_contained({"x", "y", "z"}, base.operationSymbol)))) {
+      return std::nullopt;
+    }
+    // A fixed C3X instance shares its name with the variable-width class.
+    if (name == "mcx") {
       return std::nullopt;
     }
     return mlir::canonicalOperationName(name);

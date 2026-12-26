@@ -261,9 +261,6 @@ static bool matchWires(Operation* lhs, Operation* rhs, IRMapping& m,
 
 static bool matchOperations(Operation* lhs, Operation* rhs, IRMapping& m,
                             TensorMapping& tm) {
-
-  // Compare top-level signature-like characteristics.
-
   if (lhs->getName() != rhs->getName() ||
       lhs->getNumOperands() != rhs->getNumOperands() ||
       lhs->getOperandTypes() != rhs->getOperandTypes() ||
@@ -402,9 +399,6 @@ static SetVector<Operation*> getReadyOps(const SetVector<Operation*>& open,
       }
 
     } else {
-
-      // Otherwise, simply check if all operands are ready.
-
       if (llvm::all_of(op->getOperands(), isReady)) {
         ready.insert(op);
       }
@@ -492,7 +486,6 @@ static bool compareBlocks(Block& lhs, Block& rhs,
   return lhsOpen.empty() && rhsOpen.empty();
 }
 
-/// Compare two regions for structural equivalence.
 static bool compareRegions(Region& lhs, Region& rhs,
                            SetVector<Operation*>& lhsClosed,
                            SetVector<Operation*>& rhsClosed, IRMapping& m,

@@ -90,8 +90,6 @@
 #include <utility>
 #include <vector>
 
-#define DEBUG_TYPE "mapping-pass"
-
 namespace mlir::qco {
 
 using namespace mlir::qtensor;
@@ -1057,7 +1055,6 @@ private:
       queue.push({.node = node, .priority = priority});
     }
 
-    /// Pop a node from the frontier.
     [[nodiscard]] Node* pop() {
       while (!queue.empty()) {
         Node* node = queue.top().node;
@@ -1467,7 +1464,6 @@ private:
   };
 
 public:
-  /// Construct default mapping pass.
   MappingPass() = default;
 
   explicit MappingPass(const MappingPassOptions& options,

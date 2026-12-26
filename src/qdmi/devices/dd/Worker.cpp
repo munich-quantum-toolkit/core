@@ -165,6 +165,7 @@ bool Worker::start() {
     }
     if (hasExited(process_)) {
       process_ = {};
+      qdmi::diagnostics::error("DDSIM worker exited before connecting.");
       return false;
     }
   }
