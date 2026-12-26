@@ -10,7 +10,6 @@
 
 #include "dd/DDDefinitions.hpp"
 #include "dd/Edge.hpp"
-#include "dd/Node.hpp"
 
 #include "Array.hpp"
 #include "DDHandle.hpp"
@@ -55,8 +54,7 @@ void registerVectorDDs(const nb::module_& m) {
       "__getitem__",
       [](const VectorDDHandle& handle, nb::ssize_t idx) {
         const auto& v = handle.edge();
-        const auto numQubits =
-            v.isTerminal() ? 0U : static_cast<size_t>(v.p->v) + 1U;
+        const auto numQubits = v.minWidth();
         auto index = static_cast<size_t>(idx);
         constexpr auto digits = std::numeric_limits<size_t>::digits;
         if (numQubits < digits) {

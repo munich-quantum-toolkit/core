@@ -37,6 +37,14 @@ using mqt::test::value;
 using namespace dd;
 
 namespace {
+CVec phaseVector() {
+  return {
+      {.25, 0},  {.25, 0},  {-.25, 0}, {-.25, 0}, {0, .25}, {0, .25},
+      {0, -.25}, {0, -.25}, {0, -.25}, {0, -.25}, {0, .25}, {0, .25},
+      {.25, 0},  {.25, 0},  {-.25, 0}, {-.25, 0},
+  };
+}
+
 /// Compare the elements of @p a and @p b with precision @p delta.
 void expectStateVectorNear(const CVec& a, const CVec& b, double delta = 1e-6) {
   ASSERT_EQ(a.size(), b.size());
@@ -57,11 +65,7 @@ TEST(StateGenerationTest, ProductBasisPreservesRelativePhase) {
       BasisStates::left,
   };
 
-  const CVec vec{
-      {.25, 0},  {.25, 0},  {-.25, 0}, {-.25, 0}, {0, .25}, {0, .25},
-      {0, -.25}, {0, -.25}, {0, -.25}, {0, -.25}, {0, .25}, {0, .25},
-      {.25, 0},  {.25, 0},  {-.25, 0}, {-.25, 0},
-  };
+  const auto vec = phaseVector();
 
   auto dd = value(Package::create(nq));
   auto const basis = value(makeBasisState(nq, state, *dd));
@@ -139,11 +143,7 @@ TEST(StateGenerationTest, FromVectorScalar) {
 TEST(StateGenerationTest, FromVector) {
   constexpr std::size_t nq = 4;
 
-  const CVec vec{
-      {.25, 0},  {.25, 0},  {-.25, 0}, {-.25, 0}, {0, .25}, {0, .25},
-      {0, -.25}, {0, -.25}, {0, -.25}, {0, -.25}, {0, .25}, {0, .25},
-      {.25, 0},  {.25, 0},  {-.25, 0}, {-.25, 0},
-  };
+  const auto vec = phaseVector();
 
   auto dd = value(Package::create(nq));
   const auto psi = value(makeStateFromVector(vec, *dd));
