@@ -777,6 +777,12 @@ static Error expandNativeAlias(llvm::Function& function,
           std::make_error_code(std::errc::invalid_argument),
           "Native QIR gate '" + function.getName() + "' requires direct calls");
     }
+    if (call->getFunctionType() != function.getFunctionType()) {
+      return createStringError(
+          std::make_error_code(std::errc::invalid_argument),
+          "Native QIR gate call to '" + function.getName() +
+              "' must match its declaration");
+    }
     llvm::IRBuilder<> builder(call);
     const llvm::SmallVector<llvm::Value*> operands(call->args());
     auto arguments = alias.expandParameters<llvm::Value*>(
@@ -813,7 +819,9 @@ static Error normalizeNativeQISNames(llvm::Module& module) {
     }
     // Runtime names of the QIR gate table that differ from compiler names.
     canonical = llvm::StringSwitch<std::string>(canonical)
-                    .Case("r", "prx")
+                    .Cases({"r", "phased_rx"}, "prx")
+                    .Case("r1", "p")
+                    .Case("toffoli", "ccx")
                     .Case("u", "u3")
                     .Case("id", "i")
                     .Case("measure", "mz")

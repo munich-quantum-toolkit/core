@@ -368,6 +368,43 @@ attributes #0 = { "entry_point" "qir_profiles"="base_profile" "required_num_qubi
   EXPECT_EQ(session.runtime().getMeasurements(), "11");
 }
 
+TEST_F(JitSessionTest, ExecutesImportedGateSpellings) {
+  // phased_rx flips both controls, and the phase between two H flips the
+  // target, which toffoli flips back.
+  constexpr std::string_view ir = R"(
+define i64 @imported_spellings() #0 {
+  call void @__quantum__rt__initialize(ptr null)
+  call void @__quantum__qis__phased_rx__body(double 3.141592653589793, double 0.0, ptr null)
+  call void @__quantum__qis__phased_rx__body(double 3.141592653589793, double 0.0, ptr inttoptr (i64 1 to ptr))
+  call void @__quantum__qis__h__body(ptr inttoptr (i64 2 to ptr))
+  call void @__quantum__qis__r1__body(double 3.141592653589793, ptr inttoptr (i64 2 to ptr))
+  call void @__quantum__qis__h__body(ptr inttoptr (i64 2 to ptr))
+  call void @__quantum__qis__toffoli__body(ptr null, ptr inttoptr (i64 1 to ptr), ptr inttoptr (i64 2 to ptr))
+  call void @__quantum__qis__mz__body(ptr null, ptr null)
+  call void @__quantum__qis__mz__body(ptr inttoptr (i64 1 to ptr), ptr inttoptr (i64 1 to ptr))
+  call void @__quantum__qis__mz__body(ptr inttoptr (i64 2 to ptr), ptr inttoptr (i64 2 to ptr))
+  call void @__quantum__rt__result_record_output(ptr null, ptr null)
+  call void @__quantum__rt__result_record_output(ptr inttoptr (i64 1 to ptr), ptr null)
+  call void @__quantum__rt__result_record_output(ptr inttoptr (i64 2 to ptr), ptr null)
+  ret i64 0
+}
+declare void @__quantum__rt__initialize(ptr)
+declare void @__quantum__qis__h__body(ptr)
+declare void @__quantum__qis__phased_rx__body(double, double, ptr)
+declare void @__quantum__qis__r1__body(double, ptr)
+declare void @__quantum__qis__toffoli__body(ptr, ptr, ptr)
+declare void @__quantum__qis__mz__body(ptr, ptr)
+declare void @__quantum__rt__result_record_output(ptr, ptr)
+attributes #0 = { "entry_point" "qir_profiles"="base_profile" "required_num_qubits"="3" "required_num_results"="3" }
+)";
+  auto sessionOwner =
+      value(qir::JitSession::create(ir, "ImportedSpellings.ll"));
+  auto& session = *sessionOwner;
+  session.runtime().setOstream(sink);
+  EXPECT_EQ(value(session.run()), 0);
+  EXPECT_EQ(session.runtime().getMeasurements(), "110");
+}
+
 TEST_F(JitSessionTest, RejectsObsoleteQubitAllocationSignature) {
   constexpr std::string_view ir = R"(
 define i64 @legacy() #0 {
@@ -690,17 +727,25 @@ TEST(JitSessionErrors, RejectsRuntimeABIAttributes) {
 }
 
 TEST(JitSessionErrors, RejectsMismatchedRuntimeCallType) {
-  constexpr std::string_view ir = R"(
-declare void @__quantum__qis__h__body(ptr)
-define i64 @main() #0 {
-  call void @__quantum__qis__h__body(double 0.0)
-  ret i64 0
-}
-attributes #0 = { "entry_point" }
-)";
-  EXPECT_THAT(llvm::toString(
-                  qir::JitSession::create(ir, "runtime-call-type").takeError()),
-              testing::HasSubstr("must match its declaration"));
+  // A native gate is expanded before the general check.
+  for (const auto& [declaration, call] : {
+           std::pair{"void @__quantum__qis__h__body(ptr)",
+                     "call void @__quantum__qis__h__body(double 0.0)"},
+           std::pair{"void @__quantum__qis__gpi__body(double, ptr)",
+                     "call void @__quantum__qis__gpi__body()"},
+           std::pair{"void @__quantum__qis__gpi__body(double, ptr)",
+                     "%x = call i64 @__quantum__qis__gpi__body(double 0.0, ptr "
+                     "null)"},
+       }) {
+    SCOPED_TRACE(call);
+    const auto ir = std::string("declare ") + declaration +
+                    "\ndefine i64 @main() #0 {\n" + call +
+                    "\nret i64 0 }\nattributes #0 = { \"entry_point\" }";
+    EXPECT_THAT(
+        llvm::toString(
+            qir::JitSession::create(ir, "runtime-call-type").takeError()),
+        testing::HasSubstr("must match its declaration"));
+  }
 }
 
 TEST(JitSessionErrors, RejectsInvalidModulesBeforeExecution) {
