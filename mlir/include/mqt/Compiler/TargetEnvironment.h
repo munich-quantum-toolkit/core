@@ -153,6 +153,9 @@ public:
   [[nodiscard]] PayloadSpecification
   restrictCapabilities(const PayloadSpecification& other) const;
 
+  /// Whether the receiver advertises a feature without limits.
+  [[nodiscard]] bool supportsUnrestricted(llvm::StringRef id) const noexcept;
+
   /// Whether generated switches may have arbitrary nesting and case counts.
   [[nodiscard]] bool supportsUnrestrictedMultiwayBranching() const noexcept;
 

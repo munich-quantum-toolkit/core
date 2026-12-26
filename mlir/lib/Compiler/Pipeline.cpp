@@ -611,7 +611,7 @@ runDefaultPipelineImpl(CompilerInput program, ProgramFormat output,
       if (moduleOp.getContext()->isMultithreadingEnabled()) {
         cleanup.emplace(moduleOp.getContext()->getThreadPool());
       }
-      addExportCompilation(pm, options, cleanup ? &*cleanup : nullptr);
+      addExportCompilation(pm, options, cleanup ? &*cleanup : nullptr, output);
     }
     if (!options.verify && !deferExport) {
       populateExport(pm);
@@ -653,6 +653,13 @@ runDefaultPipelineImpl(CompilerInput program, ProgramFormat output,
                                   options,
                                   /*preservesLayout=*/true))) {
       return failure();
+    }
+  }
+  if (environment != nullptr && output == ProgramFormat::QIRAdaptive) {
+    auto env =
+        moduleOp->getAttrOfType<mqt::TargetEnvAttr>(mqt::TargetEnvAttr::name);
+    if (env && env.getRoutingTarget()) {
+      moduleOp->setAttr(mqt::TargetEnvAttr::name, env.withRoutingTarget({}));
     }
   }
   auto storage = std::visit(ProgramAccess::release, std::move(program));
