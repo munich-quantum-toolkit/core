@@ -94,7 +94,11 @@ class CostEvaluation:
 
     @property
     def fraction_closed(self) -> float | None:
-        """Fraction of the baseline gap closed. Negative values denote regressions. None if the baseline is absent or optimal."""
+        """The fraction of the baseline gap closed.
+
+        Negative values indicate regressions. The fraction is None if the baseline
+        is absent or already optimal.
+        """
 
 def from_instance_specification_json(
     json: str, *, source: str = "<instance-specification>"

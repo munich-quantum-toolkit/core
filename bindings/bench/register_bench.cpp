@@ -105,9 +105,10 @@ void registerBench(nb::module_& m) {
       .def_ro("excess", &bench::CostEvaluation::excess,
               "The observed cost minus the minimum.")
       .def_ro("fraction_closed", &bench::CostEvaluation::fractionClosed,
-              "Fraction of the baseline gap closed. Negative values denote "
-              "regressions. "
-              "None if the baseline is absent or optimal.");
+              R"pb(The fraction of the baseline gap closed.
+
+Negative values indicate regressions. The fraction is None if the baseline
+is absent or already optimal.)pb");
 
 #define MQT_BENCHMARK_FAMILY(TYPE, STEM, ID, DEFINITION_VERSION)               \
   registerBenchmarkIO(register##TYPE(m));
