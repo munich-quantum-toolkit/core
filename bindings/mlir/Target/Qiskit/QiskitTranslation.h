@@ -471,6 +471,8 @@ public:
 /// Resolve an annotated symbolic call once its actual arguments are known.
 [[nodiscard]] nb::object materializeQPYGate(nb::handle operation);
 
+enum class ControlSupport : uint8_t { Pauli, Single, All };
+
 class VersionedTranslation {
 public:
   VersionedTranslation() = default;
@@ -488,7 +490,7 @@ public:
   matchesDefinition(nb::handle operation, const mlir::NativeGateAlias& alias,
                     nb::handle parameters) = 0;
   [[nodiscard]] virtual std::optional<std::string>
-  nativeGateName(nb::handle operation, bool selectNamedControls) const = 0;
+  nativeGateName(nb::handle operation, ControlSupport support) const = 0;
   [[nodiscard]] virtual mlir::PayloadSpecification
   payloadSpecification(nb::handle target) const = 0;
   [[nodiscard]] virtual std::unique_ptr<CircuitWriter>

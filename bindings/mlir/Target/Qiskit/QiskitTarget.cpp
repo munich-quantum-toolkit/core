@@ -88,6 +88,10 @@ calibrationFidelity(nb::handle error) {
   return 1. - probability;
 }
 
+// Qiskit exports smaller controls as CX, CCX and CP.
+static constexpr size_t MCX_WIDTH = 4;
+static constexpr size_t MCPHASE_WIDTH = 3;
+
 static mlir::CompilerTarget::NativeOperations
 readOperations(VersionedTranslation& translation, nb::handle target,
                nb::handle operationNames, bool strict,
@@ -125,7 +129,16 @@ readOperations(VersionedTranslation& translation, nb::handle target,
     }
   }
 
-  const bool selectNamedControls = activeSites == nullptr || selected;
+  // Other controlled gates cannot add routing edges when CX already
+  // connects every pair. A native gate set has no routing graph.
+  const bool globalCX =
+      activeSites != nullptr && !selected && names.contains("cx") &&
+      nb::cast<nb::dict>(target[nb::str("cx")]).contains(nb::none()) &&
+      translation.nativeGateName(target.attr("operation_from_name")("cx"),
+                                 ControlSupport::Pauli) == "cx";
+  const auto support = activeSites == nullptr || globalCX ? ControlSupport::All
+                       : selected ? ControlSupport::Single
+                                  : ControlSupport::Pauli;
   bool hasGlobalInstruction = false;
   bool hasGlobalDelay = false;
   std::vector<Target::OperationCapability> operations;
@@ -168,7 +181,7 @@ readOperations(VersionedTranslation& translation, nb::handle target,
             ? std::optional<std::string>("measure")
         : nb::isinstance(instruction, resetType)
             ? std::optional<std::string>("reset")
-            : translation.nativeGateName(instruction, selectNamedControls);
+            : translation.nativeGateName(instruction, support);
     if (properties.empty() || nb::issubclass(instructionType, ignoredTypes) ||
         nativeName == "gphase") {
       if (selected && include) {
@@ -199,6 +212,37 @@ readOperations(VersionedTranslation& translation, nb::handle target,
 
     if (!include) {
       continue;
+    }
+
+    if (instruction.is_type() && global &&
+        (operationName == "mcx" || operationName == "mcphase")) {
+      const bool phase = operationName == "mcphase";
+      const auto minimum = phase ? MCPHASE_WIDTH : MCX_WIDTH;
+      const auto width = activeSites == nullptr
+                             ? nativeWidth.value_or(minimum)
+                             : nb::cast<size_t>(target.attr("num_qubits"));
+      // A single-control MCPhase exports as CP. Sorted names put CP first.
+      const bool hasLowerWidths =
+          !phase || width < 2 ||
+          llvm::any_of(
+              operations,
+              [](const auto& op) {
+                return op.name() == "cp" && op.canonicalName() == "cp" &&
+                       op.siteTuples().empty() && op.fixedParameters().empty();
+              });
+      if (hasLowerWidths &&
+          (width < minimum || support == ControlSupport::All) &&
+          instruction.is(circuit.attr("library").attr(phase ? "MCPhaseGate"
+                                                            : "MCXGate"))) {
+        if (width >= minimum) {
+          operations.push_back(unwrap(Target::OperationCapability::create(
+              operationName,
+              Target::OperationCapability::Arity::variadic(minimum),
+              phase ? 1 : 0, {}, std::nullopt, std::nullopt, {},
+              phase ? "p" : "x")));
+        }
+        continue;
+      }
     }
 
     std::string reason;
@@ -729,6 +773,27 @@ static nb::object projectTarget(
     }
     const bool variadic = capability.arity().kind() ==
                           Target::OperationCapability::Arity::Kind::Variadic;
+    // Instruction classes cannot carry placement or parameter restrictions.
+    if (variadic && placeable.size() == width &&
+        target.connectivityKind() != Target::Connectivity::Kind::Explicit &&
+        capability.fixedParameters().empty() &&
+        capability.parameterBounds().empty()) {
+      const auto minimum = capability.arity().value();
+      const auto base = capability.canonicalName();
+      if (base == "x" && capability.numParameters() == 0 &&
+          (minimum == 1 || minimum == MCX_WIDTH)) {
+        add(capability, "mcx", library.attr("MCXGate"));
+        if (minimum == MCX_WIDTH) {
+          continue;
+        }
+      } else if (base == "p" && capability.numParameters() == 1 &&
+                 (minimum == 1 || minimum == MCPHASE_WIDTH)) {
+        add(capability, "mcphase", library.attr("MCPhaseGate"));
+        if (minimum == MCPHASE_WIDTH) {
+          continue;
+        }
+      }
+    }
     nb::object gate = nb::none();
     if (const auto alias = capability.nativeAlias()) {
       const auto fixed = capability.fixedParameters();
@@ -797,18 +862,6 @@ static nb::object projectTarget(
                   1) {
         add(capability, nb::cast<std::string>(name), nb::borrow(controlled));
       }
-    }
-    // Instruction classes cannot carry placement or parameter restrictions.
-    if (placeable.size() != width ||
-        target.connectivityKind() == Target::Connectivity::Kind::Explicit ||
-        !capability.fixedParameters().empty() ||
-        !capability.parameterBounds().empty()) {
-      continue;
-    }
-    if (baseName == "x") {
-      add(capability, "mcx", library.attr("MCXGate"));
-    } else if (baseName == "p") {
-      add(capability, "mcphase", library.attr("MCPhaseGate"));
     }
   }
 
