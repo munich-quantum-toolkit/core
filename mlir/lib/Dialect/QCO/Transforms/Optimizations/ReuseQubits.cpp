@@ -22,7 +22,6 @@
 #include "QubitReuse.h"
 
 #include "mlir/Analysis/CallGraph.h"
-#include "mlir/Analysis/SliceAnalysis.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/Utils/StaticValueUtils.h"
@@ -91,14 +90,18 @@ public:
   analyze(AllocOp alloc, const DenseSet<Operation*>& effectFreeFunctions,
           SymbolTableCollection& symbols) {
     ReuseAnalysis analysis(alloc->getBlock());
-    getForwardSlice(alloc.getResult(), &analysis.forwardSlice);
-
-    for (auto* operation : analysis.forwardSlice) {
-      auto* ancestor = analysis.block->findAncestorOpInBlock(*operation);
-      if (ancestor == nullptr) {
-        return std::nullopt;
+    // A nested user makes every result of its enclosing operation dependent.
+    SmallVector<Value> dependent{alloc.getResult()};
+    while (!dependent.empty()) {
+      for (auto* user : dependent.pop_back_val().getUsers()) {
+        auto* ancestor = analysis.block->findAncestorOpInBlock(*user);
+        if (ancestor == nullptr) {
+          return std::nullopt;
+        }
+        if (analysis.users.insert(ancestor).second) {
+          llvm::append_range(dependent, ancestor->getResults());
+        }
       }
-      analysis.users.insert(ancestor);
     }
 
     for (auto& operation : *analysis.block) {
@@ -113,7 +116,7 @@ public:
   }
 
   [[nodiscard]] bool canReuse(SinkOp sink) const {
-    return !forwardSlice.contains(sink.getOperation()) &&
+    return !users.contains(sink.getOperation()) &&
            (firstEffectfulUser == nullptr ||
             sink->isBeforeInBlock(firstEffectfulUser));
   }
@@ -143,7 +146,6 @@ private:
   explicit ReuseAnalysis(Block* const block) : block(block) {}
 
   Block* block;
-  SetVector<Operation*> forwardSlice;
   llvm::DenseSet<Operation*> users;
   Operation* firstEffectfulUser = nullptr;
 };
