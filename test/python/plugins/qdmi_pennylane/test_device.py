@@ -151,6 +151,17 @@ def test_submit_exposes_native_jobs_before_collection(ddsim_device: partial[QDMI
         np.testing.assert_array_equal(result, np.tile(expected, (shots, 1)))
 
 
+def test_submit_retains_measurement_wires(ddsim_device: partial[QDMIDevice]) -> None:
+    """Editing a submitted tape cannot redirect its counts to another wire."""
+    from .sdk import QuantumScript, ops, qp
+
+    device = ddsim_device(wires=2)
+    tape = QuantumScript([ops.X(0), ops.Z(1)], [qp.counts(wires=[0])], shots=3)
+    job = device.submit(tape)
+    tape.measurements[0] = qp.counts(wires=[1])
+    assert job.result() == {"1": 3}
+
+
 def test_tracker_cannot_submit_pending_shot_copy(ddsim_device: partial[QDMIDevice]) -> None:
     """Keep accepted work and allow recovery after a tracker tries to submit the next group."""
     from mqt.core.plugins.pennylane import PennyLaneExecutionError
