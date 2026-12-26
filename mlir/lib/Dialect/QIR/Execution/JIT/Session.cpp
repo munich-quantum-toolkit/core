@@ -68,7 +68,6 @@
 #include "llvm/Transforms/Scalar/MemCpyOptimizer.h"
 
 #include <algorithm>
-#include <array>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
@@ -182,11 +181,8 @@ static auto readOutputSchema(const llvm::Function& entryPoint)
 
 namespace {
 
-enum class AbiType : uint8_t { Void, Pointer, I1, I32, I64, F64 };
-
 struct RuntimeSymbol {
-  AbiType result{};
-  llvm::ArrayRef<AbiType> parameters;
+  llvm::FunctionType* (*type)(llvm::LLVMContext&);
   llvm::orc::ExecutorAddr address;
 };
 
@@ -196,82 +192,20 @@ using SelectedSymbols =
 
 } // namespace
 
-static auto abiTypeName(const AbiType type) -> std::string_view {
-  switch (type) {
-  case AbiType::Void:
-    return "void";
-  case AbiType::Pointer:
-    return "ptr";
-  case AbiType::I1:
-    return "i1";
-  case AbiType::I32:
-    return "i32";
-  case AbiType::I64:
-    return "i64";
-  case AbiType::F64:
-    return "double";
-  }
-  llvm_unreachable("unknown QIR ABI type");
-}
-
-static auto matches(const llvm::Type* actual, const AbiType expected) -> bool {
-  switch (expected) {
-  case AbiType::Void:
-    return actual->isVoidTy();
-  case AbiType::Pointer:
-    return actual->isPointerTy();
-  case AbiType::I1:
-    return actual->isIntegerTy(1);
-  case AbiType::I32:
-    return actual->isIntegerTy(32);
-  case AbiType::I64:
-    return actual->isIntegerTy(64);
-  case AbiType::F64:
-    return actual->isDoubleTy();
-  }
-  llvm_unreachable("unknown QIR ABI type");
-}
-
-static auto matches(const llvm::FunctionType& actual,
-                    const RuntimeSymbol& expected) -> bool {
-  if (actual.isVarArg() || !matches(actual.getReturnType(), expected.result) ||
-      actual.getNumParams() != expected.parameters.size()) {
-    return false;
-  }
-  return std::ranges::equal(actual.params(), expected.parameters,
-                            [](const llvm::Type* type, const AbiType abiType) {
-                              return matches(type, abiType);
-                            });
-}
-
-static auto describe(const RuntimeSymbol& symbol) -> std::string {
-  std::string descriptionStorage;
-  llvm::raw_string_ostream description(descriptionStorage);
-  description << abiTypeName(symbol.result) << " (";
-  for (std::size_t i = 0; i < symbol.parameters.size(); ++i) {
-    if (i != 0) {
-      description << ", ";
-    }
-    description << abiTypeName(symbol.parameters[i]);
-  }
-  description << ")";
-  return descriptionStorage;
-}
-
-template <typename T> static consteval AbiType abiType() {
+template <typename T> static llvm::Type* llvmType(llvm::LLVMContext& context) {
   if constexpr (std::is_void_v<T>) {
-    return AbiType::Void;
+    return llvm::Type::getVoidTy(context);
   } else if constexpr (std::is_pointer_v<T>) {
-    return AbiType::Pointer;
+    return llvm::PointerType::getUnqual(context);
   } else if constexpr (std::is_same_v<T, bool>) {
-    return AbiType::I1;
+    return llvm::Type::getInt1Ty(context);
   } else if constexpr (std::is_same_v<T, int32_t>) {
-    return AbiType::I32;
+    return llvm::Type::getInt32Ty(context);
   } else if constexpr (std::is_same_v<T, int64_t>) {
-    return AbiType::I64;
+    return llvm::Type::getInt64Ty(context);
   } else {
     static_assert(std::is_same_v<T, double>);
-    return AbiType::F64;
+    return llvm::Type::getDoubleTy(context);
   }
 }
 
@@ -285,14 +219,16 @@ static void
 addSymbol(RuntimeRegistry& registry, llvm::StringLiteral name,
           R (*function)(Args...),
           std::type_identity_t<R (*)(AdapterArg<Args>...)> adapter = nullptr) {
-  static constexpr std::array<AbiType, sizeof...(Args)> PARAMETERS{
-      abiType<Args>()...};
   const auto address = adapter != nullptr
                            ? llvm::orc::ExecutorAddr::fromPtr(adapter)
                            : llvm::orc::ExecutorAddr::fromPtr(function);
   registry.try_emplace(name, RuntimeSymbol{
-                                 .result = abiType<R>(),
-                                 .parameters = PARAMETERS,
+                                 .type =
+                                     [](llvm::LLVMContext& context) {
+                                       return llvm::FunctionType::get(
+                                           llvmType<R>(context),
+                                           {llvmType<Args>(context)...}, false);
+                                     },
                                  .address = address,
                              });
 }
@@ -371,12 +307,13 @@ static auto selectRuntimeSymbols(const llvm::Module& module)
       return error;
     }
     const auto& symbol = it->second;
-    if (!matches(*function.getFunctionType(), symbol)) {
+    const auto* expected = symbol.type(module.getContext());
+    if (function.getFunctionType() != expected) {
       return createStringError(
           std::make_error_code(std::errc::invalid_argument),
           llvm::formatv(
               "QIR declaration '{0}' has unsupported type {1}; expected {2}",
-              function.getName(), *function.getFunctionType(), describe(symbol))
+              function.getName(), *function.getFunctionType(), *expected)
               .str());
     }
     selected.emplace_back(it->first, symbol.address);
@@ -510,8 +447,8 @@ Expected<int64_t> JitSession::sample(size_t shots,
 Expected<int64_t> JitSession::sample(
     size_t shots, llvm::function_ref<void(std::string_view)> emit,
     bool* stateAvailable, std::optional<SampledOutput>* terminalOutput) {
-  return sampleWithRuntimeImpl(*runtime_, shots, emit, stateAvailable,
-                               terminalOutput);
+  return sampleWithRuntime(*runtime_, shots, emit, stateAvailable,
+                           terminalOutput);
 }
 
 Expected<int64_t>
@@ -600,14 +537,8 @@ Expected<int64_t> JitSession::sampleBranchesWithRuntime(
 Expected<int64_t>
 JitSession::sampleWithRuntime(Runtime& runtime, size_t shots,
                               llvm::function_ref<void(std::string_view)> emit,
-                              bool* stateAvailable) {
-  return sampleWithRuntimeImpl(runtime, shots, emit, stateAvailable, nullptr);
-}
-
-Expected<int64_t> JitSession::sampleWithRuntimeImpl(
-    Runtime& runtime, size_t shots,
-    llvm::function_ref<void(std::string_view)> emit, bool* stateAvailable,
-    std::optional<SampledOutput>* terminalOutput) {
+                              bool* stateAvailable,
+                              std::optional<SampledOutput>* terminalOutput) {
   if (&runtime != runtime_.get() && !shareCompiledCode_) {
     return createStringError(std::make_error_code(std::errc::invalid_argument),
                              "QIR entry point cannot be shared across workers");
