@@ -59,6 +59,8 @@ public:
   void setBasisState(std::span<const int8_t> state,
                      const std::vector<intptr_t>& wires);
   [[nodiscard]] bool hasTouchedWires() const;
+  /// End recording while keeping the register available for readout.
+  void finishRecording();
   [[nodiscard]] mlir::QCProgram takeProgram();
 
 private:

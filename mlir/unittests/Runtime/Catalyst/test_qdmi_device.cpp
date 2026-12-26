@@ -348,6 +348,13 @@ TEST(CatalystQDMI, UntouchedWiresNeedNoSubmission) {
   EXPECT_EQ(probabilities, (std::vector<double>{1, 0, 0, 0, 0, 0, 0, 0}));
   EXPECT_THROW(runtime.NamedOperation("PauliX", {}, {wires[0]}),
                std::runtime_error);
+  runtime.SetDeviceShots(3);
+  EXPECT_THROW(runtime.NamedOperation("PauliX", {}, {wires[0]}),
+               std::runtime_error);
+  runtime.Probs(view);
+  EXPECT_EQ(probabilities.front(), 1);
+  runtime.ReleaseQubits(wires);
+  runtime.NamedOperation("PauliX", {}, runtime.AllocateQubits(1));
 }
 
 TEST(CatalystQDMI, InvalidBasisStateLeavesRecordingUsable) {
@@ -408,4 +415,5 @@ TEST(CatalystRecorder, ReleasesInternedAttributesPeriodically) {
     }
     recorder.release(wires);
   }
+  EXPECT_FALSE(recorder.hasTouchedWires());
 }

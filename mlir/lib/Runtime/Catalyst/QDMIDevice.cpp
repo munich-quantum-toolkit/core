@@ -184,6 +184,7 @@ const runtime::Readout& QDMIDevice::read(bool samples) {
   validateShots(shots_);
   require(context_ != nullptr, "No QDMI execution context is configured.");
   if (!result_ && !recorder_.hasTouchedWires()) {
+    recorder_.finishRecording();
     result_ = runtime::Readout{
         {{std::string(recorder_.wires().size(), '0'), shots_}},
         {},
@@ -258,7 +259,6 @@ void QDMIDevice::NamedOperation(
     const std::vector<std::string>& optionalParameters) {
   require(optionalParameters.empty(),
           "Optional Catalyst gate parameters are unsupported.");
-  require(!result_, "Operations after terminal readout are unsupported.");
   recorder_.namedOperation(name, parameters, wires, inverse, controls,
                            controlValues);
 }
@@ -268,13 +268,11 @@ void QDMIDevice::MatrixOperation(
     const std::vector<QubitIdType>& wires, bool inverse,
     const std::vector<QubitIdType>& controls,
     const std::vector<bool>& controlValues) {
-  require(!result_, "Operations after terminal readout are unsupported.");
   recorder_.matrixOperation(matrix, wires, inverse, controls, controlValues);
 }
 
 void QDMIDevice::SetBasisState(DataView<int8_t, 1>& state,
                                std::vector<QubitIdType>& wires) {
-  require(!result_, "Operations after terminal readout are unsupported.");
   std::vector<int8_t> values;
   values.reserve(state.size());
   for (const auto bit : state) {

@@ -135,9 +135,9 @@ void CircuitRecorder::release(llvm::ArrayRef<intptr_t> wires) {
   const auto indices = wireIndices(wires);
   require(indices.size() == ids_.size(),
           "Partial qubit release is unsupported.");
-  builder_.reset();
-  qubits_.clear();
+  finishRecording();
   ids_.clear();
+  touched_.clear();
 }
 
 void CircuitRecorder::namedOperation(const std::string& name,
@@ -282,6 +282,11 @@ bool CircuitRecorder::hasTouchedWires() const {
   return llvm::is_contained(touched_, true);
 }
 
+void CircuitRecorder::finishRecording() {
+  builder_.reset();
+  qubits_.clear();
+}
+
 mlir::QCProgram CircuitRecorder::takeProgram() {
   require(builder_ != nullptr, "No circuit is available for preparation.");
   auto& builder = *builder_;
@@ -293,7 +298,7 @@ mlir::QCProgram CircuitRecorder::takeProgram() {
     }
   }
   auto moduleOp = builder.finalize({bits});
-  builder_.reset();
+  finishRecording();
   return mlir::QCProgram::fromBuiltModule(compiler_, std::move(moduleOp));
 }
 
