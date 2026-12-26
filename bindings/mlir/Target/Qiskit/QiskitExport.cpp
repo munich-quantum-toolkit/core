@@ -229,8 +229,7 @@ exportParameterImpl(mlir::Value value, ExportedParameters& parameters,
         "Qiskit circuit export requires f64 scalar parameters");
   }
   auto* const operation = value.getDefiningOp();
-  if (operation == nullptr || operation->getNumResults() != 1U ||
-      operation->getResult(0) != value) {
+  if (operation == nullptr || operation->getNumResults() != 1U) {
     throw std::runtime_error(
         "Qiskit runtime classical gate parameters are not supported; use a "
         "constant or symbolic gate parameter");
@@ -3049,8 +3048,7 @@ exportCircuitImpl(mlir::QCProgram program, const mlir::CompilerTarget* target,
     }
     outlinePowerBodies(moduleOp);
   }
-  if (function.getBody().empty() ||
-      !llvm::hasSingleElement(function.getBody())) {
+  if (!llvm::hasSingleElement(function.getBody())) {
     throw std::runtime_error(
         "QC to Qiskit export requires a single-block entry function");
   }

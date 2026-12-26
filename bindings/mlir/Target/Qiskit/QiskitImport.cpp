@@ -1335,7 +1335,6 @@ static void translateControlFlow(mlir::qc::QCProgramBuilder& builder,
                                                         builder.getLoc());
       auto* before =
           builder.createBlock(&loop.getBefore(), {}, types, locations);
-      variables.variables = saved;
       variables.assign(keys, before->getArguments());
       mlir::scf::ConditionOp::create(builder,
                                      emitExpression(builder, condition,
@@ -1343,7 +1342,6 @@ static void translateControlFlow(mlir::qc::QCProgramBuilder& builder,
                                                     variables),
                                      before->getArguments());
       auto* after = builder.createBlock(&loop.getAfter(), {}, types, locations);
-      variables.variables = saved;
       variables.assign(keys, after->getArguments());
       translateBlock(*body, localParameters);
       mlir::scf::YieldOp::create(builder, variables.values(keys));
@@ -1939,9 +1937,6 @@ static void validateExpression(const Expression& expression,
   const auto sameType = [](const Expression& first, const Expression& second) {
     return first.type == second.type && first.width == second.width;
   };
-  const auto hasType = [](const Expression& value, const ClassicalType type) {
-    return value.type == type;
-  };
   const auto requireCompatible = [](const bool compatible) {
     if (!compatible) {
       throw std::runtime_error(
@@ -1980,17 +1975,17 @@ static void validateExpression(const Expression& expression,
     const auto& operand = *expression.left;
     switch (expression.unaryOperation) {
     case UnaryOperation::BitNot:
-      requireCompatible((hasType(operand, ClassicalType::Bool) ||
-                         hasType(operand, ClassicalType::Uint)) &&
+      requireCompatible((operand.type == ClassicalType::Bool ||
+                         operand.type == ClassicalType::Uint) &&
                         sameType(expression, operand));
       return;
     case UnaryOperation::LogicNot:
-      requireCompatible(hasType(expression, ClassicalType::Bool) &&
-                        hasType(operand, ClassicalType::Bool));
+      requireCompatible(expression.type == ClassicalType::Bool &&
+                        operand.type == ClassicalType::Bool);
       return;
     case UnaryOperation::Negate:
-      requireCompatible(hasType(expression, ClassicalType::Float) &&
-                        hasType(operand, ClassicalType::Float));
+      requireCompatible(expression.type == ClassicalType::Float &&
+                        operand.type == ClassicalType::Float);
       return;
     }
     return;
@@ -2008,33 +2003,33 @@ static void validateExpression(const Expression& expression,
     case BinaryOperation::BitOr:
     case BinaryOperation::BitXor:
       requireCompatible(sameType(left, right) && sameType(expression, left) &&
-                        (hasType(left, ClassicalType::Bool) ||
-                         hasType(left, ClassicalType::Uint)));
+                        (left.type == ClassicalType::Bool ||
+                         left.type == ClassicalType::Uint));
       return;
     case BinaryOperation::LogicAnd:
     case BinaryOperation::LogicOr:
-      requireCompatible(hasType(expression, ClassicalType::Bool) &&
-                        hasType(left, ClassicalType::Bool) &&
-                        hasType(right, ClassicalType::Bool));
+      requireCompatible(expression.type == ClassicalType::Bool &&
+                        left.type == ClassicalType::Bool &&
+                        right.type == ClassicalType::Bool);
       return;
     case BinaryOperation::Equal:
     case BinaryOperation::NotEqual:
-      requireCompatible(hasType(expression, ClassicalType::Bool) &&
+      requireCompatible(expression.type == ClassicalType::Bool &&
                         sameType(left, right));
       return;
     case BinaryOperation::Less:
     case BinaryOperation::LessEqual:
     case BinaryOperation::Greater:
     case BinaryOperation::GreaterEqual:
-      requireCompatible(hasType(expression, ClassicalType::Bool) &&
+      requireCompatible(expression.type == ClassicalType::Bool &&
                         sameType(left, right) &&
-                        (hasType(left, ClassicalType::Uint) ||
-                         hasType(left, ClassicalType::Float)));
+                        (left.type == ClassicalType::Uint ||
+                         left.type == ClassicalType::Float));
       return;
     case BinaryOperation::ShiftLeft:
     case BinaryOperation::ShiftRight:
-      requireCompatible(hasType(left, ClassicalType::Uint) &&
-                        hasType(right, ClassicalType::Uint) &&
+      requireCompatible(left.type == ClassicalType::Uint &&
+                        right.type == ClassicalType::Uint &&
                         sameType(expression, left));
       return;
     case BinaryOperation::Add:
@@ -2042,8 +2037,8 @@ static void validateExpression(const Expression& expression,
     case BinaryOperation::Multiply:
     case BinaryOperation::Divide:
       requireCompatible(sameType(left, right) && sameType(expression, left) &&
-                        (hasType(left, ClassicalType::Uint) ||
-                         hasType(left, ClassicalType::Float)));
+                        (left.type == ClassicalType::Uint ||
+                         left.type == ClassicalType::Float));
       return;
     }
     return;
@@ -2051,9 +2046,9 @@ static void validateExpression(const Expression& expression,
   case ExpressionKind::Index:
     validateExpression(*expression.left, rootClbits);
     validateExpression(*expression.right, rootClbits);
-    requireCompatible(hasType(expression, ClassicalType::Bool) &&
-                      hasType(*expression.left, ClassicalType::Uint) &&
-                      hasType(*expression.right, ClassicalType::Uint));
+    requireCompatible(expression.type == ClassicalType::Bool &&
+                      expression.left->type == ClassicalType::Uint &&
+                      expression.right->type == ClassicalType::Uint);
     return;
   }
 }
