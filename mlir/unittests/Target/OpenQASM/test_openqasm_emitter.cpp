@@ -66,6 +66,13 @@
 using namespace mlir;
 using namespace mlir::openqasm::test;
 
+static void verifyAndCanonicalize(ModuleOp moduleOp) {
+  ASSERT_TRUE(succeeded(verify(moduleOp)));
+  PassManager manager(moduleOp.getContext());
+  manager.addPass(createCanonicalizerPass());
+  ASSERT_TRUE(succeeded(manager.run(moduleOp)));
+}
+
 namespace {
 
 TEST(OpenQASMTargetTest, KeepsWholeRegisterSlicesCompact) {
@@ -129,10 +136,7 @@ barrier q[first:step:0], r[1:2];
   MLIRContext context;
   auto moduleOp = qc::translateOpenQASMToQC(source, &context);
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
-  PassManager manager(&context);
-  manager.addPass(createCanonicalizerPass());
-  ASSERT_TRUE(succeeded(manager.run(*moduleOp)));
+  ASSERT_NO_FATAL_FAILURE(verifyAndCanonicalize(*moduleOp));
   size_t barriers = 0;
   moduleOp->walk([&](qc::BarrierOp barrier) {
     ++barriers;
@@ -425,73 +429,24 @@ bool unsigned_greater_equal = unsigned_left >= unsigned_right;
   ASSERT_TRUE(moduleOp);
   ASSERT_TRUE(succeeded(verify(*moduleOp)));
 
-  std::array<size_t, 6> floatPredicates{};
-  std::array<size_t, 10> integerPredicates{};
-  moduleOp->walk([&](Operation* operation) {
-    if (auto comparison = dyn_cast<arith::CmpFOp>(operation)) {
-      switch (comparison.getPredicate()) {
-      case arith::CmpFPredicate::OEQ:
-        ++floatPredicates[0];
-        break;
-      case arith::CmpFPredicate::UNE:
-        ++floatPredicates[1];
-        break;
-      case arith::CmpFPredicate::OLT:
-        ++floatPredicates[2];
-        break;
-      case arith::CmpFPredicate::OLE:
-        ++floatPredicates[3];
-        break;
-      case arith::CmpFPredicate::OGT:
-        ++floatPredicates[4];
-        break;
-      case arith::CmpFPredicate::OGE:
-        ++floatPredicates[5];
-        break;
-      default:
-        break;
-      }
-    }
-    if (auto comparison = dyn_cast<arith::CmpIOp>(operation)) {
-      switch (comparison.getPredicate()) {
-      case arith::CmpIPredicate::eq:
-        ++integerPredicates[0];
-        break;
-      case arith::CmpIPredicate::ne:
-        ++integerPredicates[1];
-        break;
-      case arith::CmpIPredicate::slt:
-        ++integerPredicates[2];
-        break;
-      case arith::CmpIPredicate::sle:
-        ++integerPredicates[3];
-        break;
-      case arith::CmpIPredicate::sgt:
-        ++integerPredicates[4];
-        break;
-      case arith::CmpIPredicate::sge:
-        ++integerPredicates[5];
-        break;
-      case arith::CmpIPredicate::ult:
-        ++integerPredicates[6];
-        break;
-      case arith::CmpIPredicate::ule:
-        ++integerPredicates[7];
-        break;
-      case arith::CmpIPredicate::ugt:
-        ++integerPredicates[8];
-        break;
-      case arith::CmpIPredicate::uge:
-        ++integerPredicates[9];
-        break;
-      default:
-        break;
-      }
-    }
+  using F = arith::CmpFPredicate;
+  using I = arith::CmpIPredicate;
+  constexpr std::array expectedFloat{
+      F::OEQ, F::UNE, F::OLT, F::OLE, F::OGT, F::OGE,
+  };
+  constexpr std::array expectedInteger{
+      I::eq, I::ne, I::slt, I::sle, I::sgt, I::sge,
+      I::eq, I::ne, I::ult, I::ule, I::ugt, I::uge,
+  };
+  std::vector<F> floatPredicates;
+  std::vector<I> integerPredicates;
+  moduleOp->walk(
+      [&](arith::CmpFOp op) { floatPredicates.push_back(op.getPredicate()); });
+  moduleOp->walk([&](arith::CmpIOp op) {
+    integerPredicates.push_back(op.getPredicate());
   });
-  EXPECT_EQ(floatPredicates, (std::array<size_t, 6>{1, 1, 1, 1, 1, 1}));
-  EXPECT_EQ(integerPredicates,
-            (std::array<size_t, 10>{2, 2, 1, 1, 1, 1, 1, 1, 1, 1}));
+  EXPECT_TRUE(std::ranges::is_permutation(floatPredicates, expectedFloat));
+  EXPECT_TRUE(std::ranges::is_permutation(integerPredicates, expectedInteger));
 }
 
 TEST(OpenQASMTargetTest, FoldsAndEmitsCeilingAndFloor) {
@@ -636,20 +591,15 @@ out = measure q;
   ASSERT_TRUE(succeeded(verify(*moduleOp)));
 
   size_t conditionals = 0;
-  moduleOp->walk([&](Operation* operation) {
-    conditionals += operation->getName().getStringRef() == "scf.if";
-  });
-  EXPECT_EQ(conditionals, 1);
-
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
-
   size_t resets = 0;
   size_t barriers = 0;
   moduleOp->walk([&](Operation* operation) {
-    auto name = operation->getName().getStringRef();
+    const auto name = operation->getName().getStringRef();
+    conditionals += name == "scf.if";
     resets += name == "qc.reset";
     barriers += name == "qc.barrier";
   });
+  EXPECT_EQ(conditionals, 1);
   EXPECT_EQ(resets, 1);
   EXPECT_EQ(barriers, 1);
 
@@ -1045,10 +995,7 @@ if (target[0] || target[1]) { x q[0]; }
   MLIRContext context;
   auto moduleOp = qc::translateOpenQASMToQC(source, &context);
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
-  PassManager canonicalizer(&context);
-  canonicalizer.addPass(createCanonicalizerPass());
-  ASSERT_TRUE(succeeded(canonicalizer.run(*moduleOp)));
+  ASSERT_NO_FATAL_FAILURE(verifyAndCanonicalize(*moduleOp));
 
   SmallVector<cbit::WriteOp> writes;
   moduleOp->walk([&](cbit::WriteOp write) { writes.push_back(write); });
@@ -1464,10 +1411,7 @@ if (c == 0) x q[0];
   MLIRContext context;
   auto moduleOp = qc::translateOpenQASMToQC(source, &context);
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
-  PassManager canonicalizer(&context);
-  canonicalizer.addPass(createCanonicalizerPass());
-  ASSERT_TRUE(succeeded(canonicalizer.run(*moduleOp)));
+  ASSERT_NO_FATAL_FAILURE(verifyAndCanonicalize(*moduleOp));
 
   const auto returned = returnedBitValues(*moduleOp);
   ASSERT_EQ(returned.size(), 2);
@@ -1495,10 +1439,7 @@ if (c == 1) x q[0];
   MLIRContext context;
   auto moduleOp = qc::translateOpenQASMToQC(source, &context);
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
-  PassManager canonicalizer(&context);
-  canonicalizer.addPass(createCanonicalizerPass());
-  ASSERT_TRUE(succeeded(canonicalizer.run(*moduleOp)));
+  ASSERT_NO_FATAL_FAILURE(verifyAndCanonicalize(*moduleOp));
 
   const auto returned = returnedBitValues(*moduleOp);
   ASSERT_EQ(returned.size(), 2);
@@ -1520,10 +1461,7 @@ result = pow(base, -2);
   MLIRContext context;
   auto moduleOp = qc::translateOpenQASMToQC(source, &context);
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
-  PassManager canonicalizer(&context);
-  canonicalizer.addPass(createCanonicalizerPass());
-  ASSERT_TRUE(succeeded(canonicalizer.run(*moduleOp)));
+  ASSERT_NO_FATAL_FAILURE(verifyAndCanonicalize(*moduleOp));
 
   auto function = *moduleOp->getOps<func::FuncOp>().begin();
   auto result =
@@ -1774,10 +1712,7 @@ while (true) {
     MLIRContext context;
     auto moduleOp = qc::translateOpenQASMToQC(source, &context);
     ASSERT_TRUE(moduleOp);
-    ASSERT_TRUE(succeeded(verify(*moduleOp)));
-    PassManager canonicalizer(&context);
-    canonicalizer.addPass(createCanonicalizerPass());
-    ASSERT_TRUE(succeeded(canonicalizer.run(*moduleOp)));
+    ASSERT_NO_FATAL_FAILURE(verifyAndCanonicalize(*moduleOp));
     auto function = *moduleOp->getOps<func::FuncOp>().begin();
     auto returned =
         cast<func::ReturnOp>(function.getBody().front().getTerminator());
@@ -1980,10 +1915,7 @@ for uint i in [start:-1:stop] { x q; }
   MLIRContext context;
   auto moduleOp = qc::translateOpenQASMToQC(source, &context);
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
-  PassManager canonicalizer(&context);
-  canonicalizer.addPass(createCanonicalizerPass());
-  ASSERT_TRUE(succeeded(canonicalizer.run(*moduleOp)));
+  ASSERT_NO_FATAL_FAILURE(verifyAndCanonicalize(*moduleOp));
   size_t loops = 0;
   size_t xGates = 0;
   moduleOp->walk([&](Operation* operation) {
@@ -2006,10 +1938,7 @@ for int i in [-1:stop] { x q; }
   MLIRContext context;
   auto moduleOp = qc::translateOpenQASMToQC(source, &context);
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
-  PassManager canonicalizer(&context);
-  canonicalizer.addPass(createCanonicalizerPass());
-  ASSERT_TRUE(succeeded(canonicalizer.run(*moduleOp)));
+  ASSERT_NO_FATAL_FAILURE(verifyAndCanonicalize(*moduleOp));
   size_t loops = 0;
   size_t xGates = 0;
   moduleOp->walk([&](Operation* operation) {
@@ -2723,11 +2652,7 @@ TEST(OpenQASMTargetTest, PreservesImportedWhileBehavior) {
     MLIRContext context;
     auto moduleOp = qc::translateOpenQASMToQC(fixture.source, &context);
     ASSERT_TRUE(moduleOp);
-    ASSERT_TRUE(succeeded(verify(*moduleOp)));
-
-    PassManager canonicalizer(&context);
-    canonicalizer.addPass(createCanonicalizerPass());
-    ASSERT_TRUE(succeeded(canonicalizer.run(*moduleOp)));
+    ASSERT_NO_FATAL_FAILURE(verifyAndCanonicalize(*moduleOp));
     ASSERT_TRUE(succeeded(verify(*moduleOp)));
     size_t hGates = 0;
     size_t xGates = 0;
@@ -2824,10 +2749,7 @@ TEST(OpenQASMTargetTest, ConvertsConstantsToTheirDeclaredType) {
       "wrapped = 300; rounded = 9007199254740993;",
       &context);
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
-  PassManager canonicalizer(&context);
-  canonicalizer.addPass(createCanonicalizerPass());
-  ASSERT_TRUE(succeeded(canonicalizer.run(*moduleOp)));
+  ASSERT_NO_FATAL_FAILURE(verifyAndCanonicalize(*moduleOp));
   func::ReturnOp result;
   moduleOp->walk([&](func::ReturnOp operation) { result = operation; });
   ASSERT_TRUE(result);
