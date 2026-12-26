@@ -175,7 +175,6 @@ TEST(UnitaryMatrix4x4, IsApprox) {
 TEST(DynamicMatrix, DefaultAndSizedConstruction) {
   const DynamicMatrix empty;
   EXPECT_EQ(empty.rows(), 0);
-  EXPECT_EQ(empty.cols(), 0);
 
   const DynamicMatrix sized(2);
   EXPECT_EQ(sized.rows(), 2);
@@ -208,7 +207,6 @@ TEST(DynamicMatrix, CopyMoveAssign) {
 TEST(DynamicMatrix, IdentityAndElementAccess) {
   const DynamicMatrix identity = DynamicMatrix::identity(3);
   EXPECT_EQ(identity.rows(), 3);
-  EXPECT_EQ(identity.cols(), 3);
   EXPECT_EQ(identity(0, 0), 1.0);
   EXPECT_EQ(identity(1, 2), 0.0);
   EXPECT_EQ(identity(2, 2), 1.0);
@@ -465,10 +463,9 @@ TEST(UnitaryDynamicMatrix, EmbedSingleQubitOnMiddleWire) {
 
   const DynamicMatrix product = embedded * embedded;
   EXPECT_TRUE(product.isIdentity());
-  EXPECT_NEAR(product.trace().real(), 8.0, MATRIX_TOLERANCE);
 }
 
-TEST(UnitaryDynamicMatrix, MultiplyTraceAndScalar) {
+TEST(UnitaryDynamicMatrix, MultiplyAndScale) {
   const Matrix2x2 x = pauliX();
   const DynamicMatrix embedded = x.embedInNqubit(2, 0);
   EXPECT_FALSE(embedded.isIdentity());
@@ -476,16 +473,14 @@ TEST(UnitaryDynamicMatrix, MultiplyTraceAndScalar) {
   EXPECT_TRUE((scalar * embedded).isApprox(embedded * scalar));
   const DynamicMatrix product = embedded * embedded;
   EXPECT_TRUE(product.isIdentity());
-  EXPECT_NEAR(product.trace().real(), 4.0, MATRIX_TOLERANCE);
 }
 
-TEST(DynamicMatrix, MultiplyAdjointTraceAt4) {
+TEST(DynamicMatrix, MultiplyAdjointAt4) {
   const auto swap = DynamicMatrix(swapMatrix());
   EXPECT_EQ(swap.rows(), 4);
 
   const DynamicMatrix product = swap * swap;
   EXPECT_TRUE(product.isIdentity());
-  EXPECT_NEAR(product.trace().real(), 4.0, MATRIX_TOLERANCE);
 
   const DynamicMatrix adjoint = swap.adjoint();
   EXPECT_TRUE(adjoint.isApprox(swapMatrix()));
@@ -496,7 +491,6 @@ TEST(DynamicMatrix, MultiplyAt2) {
   EXPECT_EQ(x.rows(), 2);
   const DynamicMatrix product = x * x;
   EXPECT_TRUE(product.isIdentity());
-  EXPECT_NEAR(product.trace().real(), 2.0, MATRIX_TOLERANCE);
   EXPECT_TRUE(product.isApprox(pauliX() * pauliX()));
 }
 

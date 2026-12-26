@@ -53,7 +53,6 @@
 namespace mlir::qco {
 
 #define GEN_PASS_DEF_ELIDEPERMUTATIONS
-#define GEN_PASS_DEF_ELIDETERMINALSWAPSPASS
 #include "mqt/Dialect/QCO/Transforms/Passes.h.inc"
 
 using Resource = size_t;

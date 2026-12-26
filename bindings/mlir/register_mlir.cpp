@@ -1286,7 +1286,6 @@ void registerMLIR(nb::module_& m) {
   m.doc() = "MQT Core MLIR compiler bindings.";
   mlir::setQPYExporter(&exportQPY, &qpyAvailable);
 
-  nb::module_::import_("typing");
   const auto inputTypes = std::make_shared<PythonInputTypes>();
   [[maybe_unused]] const auto initialQiskitType = inputTypes->quantumCircuit();
 

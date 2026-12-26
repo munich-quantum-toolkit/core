@@ -179,11 +179,6 @@ class TargetEnvironment {
 public:
   TargetEnvironment(const CompilerTarget& target, PayloadSpecification payload);
 
-  /// Read the effective target and payload, using the routing target if
-  /// present.
-  [[nodiscard]] static llvm::Expected<TargetEnvironment>
-  create(mqt::TargetEnvAttr attribute);
-
   /// Return the compiler target.
   [[nodiscard]] const CompilerTarget& target() const noexcept {
     return storage_->target;

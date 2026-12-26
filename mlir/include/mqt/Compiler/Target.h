@@ -624,9 +624,6 @@ public:
   [[nodiscard]] bool supports(Entangler entangler,
                               llvm::ArrayRef<SiteId> sites) const;
 
-  /// Return the recognized gates supported by the target.
-  [[nodiscard]] llvm::ArrayRef<GateKind> supportedGates() const noexcept;
-
   /// Return a globally usable single-qubit basis with an optional entangler.
   ///
   /// The cached basis remains valid while this target or a copy exists.

@@ -196,11 +196,6 @@ public:
   /// @return Matrix dimension.
   [[nodiscard]] int64_t rows() const;
 
-  /// Returns the number of columns.
-  ///
-  /// @return Matrix dimension.
-  [[nodiscard]] int64_t cols() const;
-
   /// Mutable element access.
   ///
   /// @param row Row index in `[0, dim)`.
@@ -247,11 +242,6 @@ public:
                               double tol = MATRIX_TOLERANCE) const {
     return isApproxEntries(other.entries(), tol);
   }
-
-  /// Returns the trace of this matrix.
-  ///
-  /// @return Sum of diagonal entries.
-  [[nodiscard]] Complex trace() const;
 
   /// Matrix product `*this * rhs`.
   ///
