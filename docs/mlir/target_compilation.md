@@ -993,6 +993,19 @@ can leave the supplied environment and partial changes on the program. A
 pipeline parsing error leaves the program unchanged. Native inspection counts
 are static; Qiskit depth and the unitary check above apply to flat circuits.
 
+### Indexed gates on a coupling graph
+
+For direct Adaptive QIR export, MQT Core can retain long counted loops over a
+qubit register. It first assigns sites in target order and checks both operands
+of each native two-qubit gate together for every iteration. A symmetric gate
+such as CZ can exchange its operands if the target lists every pair in the other
+order. Directional gates such as CX must fit as emitted.
+
+This requires support for QIR 2.1 arrays, integer arithmetic, counted loops and
+branches. The compiler uses ordinary routing for short loops, verified
+compilation, or when it cannot prove that the assigned sites support every call.
+Keeping the loop can reduce the payload size at the cost of runtime indexing.
+
 ### Gate-set synthesis
 
 Create a target with {py:meth}`~mqt.core.mlir.CompilerTarget.for_gate_set` to

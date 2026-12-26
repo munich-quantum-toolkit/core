@@ -381,12 +381,17 @@ PayloadSpecification PayloadSpecification::restrictCapabilities(
           sameFormat && other.optionalCapabilitiesKnown_, output_};
 }
 
+bool PayloadSpecification::supportsUnrestricted(
+    llvm::StringRef id) const noexcept {
+  return llvm::any_of(capabilities_, [id](const auto& feature) {
+    return feature.id == id && feature.value == 0 &&
+           feature.constraints.empty();
+  });
+}
+
 bool PayloadSpecification::supportsUnrestrictedMultiwayBranching()
     const noexcept {
-  return llvm::any_of(capabilities_, [](const auto& capability) {
-    return capability.id == ProgramCapability::MULTIWAY_BRANCHING &&
-           capability.value == 0 && capability.constraints.empty();
-  });
+  return supportsUnrestricted(ProgramCapability::MULTIWAY_BRANCHING);
 }
 
 mqt::PayloadSpecAttr
