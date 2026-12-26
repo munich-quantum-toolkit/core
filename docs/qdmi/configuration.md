@@ -182,10 +182,11 @@ builtin_driver.add_manifest("vendor/device/example.qdmi.json")
 ```
 
 Register manifests before listing or opening devices with the MQT Core QDMI
-driver. Explicitly registering the same file again is harmless. Explicit
-registration rejects conflicting IDs in distinct files. Configuration becomes
-immutable when the driver first reads the catalogue, either for enumeration or
-for opening a device.
+driver. The driver keeps the definitions it validated when you first registered
+each file. Registering the same path again has no effect, even if the file
+changed. Explicit registration rejects conflicting IDs in distinct files.
+Configuration becomes immutable when the driver first reads the catalogue,
+either for enumeration or for opening a device.
 
 `builtin_driver` always uses the builtin MQT Core QDMI driver, independently of
 `MQT_CORE_QDMI_DRIVER`. Standard `Session` and `open_device` calls honor that

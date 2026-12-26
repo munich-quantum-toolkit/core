@@ -28,9 +28,6 @@ llvm::Error validateDeviceId(std::string_view id);
 /// Stages one low-precedence device manifest before the driver is frozen.
 int stageDeviceManifest(const std::filesystem::path& path);
 
-/// Freezes and returns the staged device manifests.
-[[nodiscard]] std::vector<std::filesystem::path> freezeDeviceManifests();
-
 /// Reopens device-manifest staging after driver construction fails.
 void rollbackDeviceManifestFreeze();
 

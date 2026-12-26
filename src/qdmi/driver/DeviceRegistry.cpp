@@ -75,7 +75,7 @@ struct DefinitionPatch {
 struct DeviceManifestState {
   std::mutex mutex;
   std::vector<std::filesystem::path> paths;
-  llvm::StringSet<> ids;
+  std::map<std::string, DefinitionPatch> patches;
   bool frozen = false;
 };
 
@@ -705,13 +705,13 @@ int stageDeviceManifest(const std::filesystem::path& path) {
     return QDMI_ERROR_BADSTATE;
   }
   for (const auto& patch : *patches) {
-    if (state.ids.contains(patch.id)) {
+    if (state.patches.contains(patch.id)) {
       return QDMI_ERROR_INVALIDARGUMENT;
     }
   }
   state.paths.emplace_back(canonical);
-  for (const auto& patch : *patches) {
-    state.ids.insert(patch.id);
+  for (auto& patch : *patches) {
+    state.patches.emplace(patch.id, std::move(patch));
   }
   return QDMI_SUCCESS;
 }
@@ -744,13 +744,6 @@ int parseDeviceSessionJson(const char* const data, const size_t size,
   return QDMI_SUCCESS;
 }
 
-std::vector<std::filesystem::path> freezeDeviceManifests() {
-  auto& state = deviceManifestState();
-  const std::scoped_lock lock(state.mutex);
-  state.frozen = true;
-  return state.paths;
-}
-
 void rollbackDeviceManifestFreeze() {
   auto& state = deviceManifestState();
   const std::scoped_lock lock(state.mutex);
@@ -772,6 +765,12 @@ Expected<DeviceRegistry> DeviceRegistry::discover() {
     return files.takeError();
   }
   std::map<std::string, DefinitionPatch> merged;
+  {
+    auto& state = deviceManifestState();
+    const std::scoped_lock lock(state.mutex);
+    state.frozen = true;
+    merged = state.patches;
+  }
   const auto mergePatches =
       [&merged](const Json& root, const std::string_view source,
                 const std::filesystem::path& base) -> Error {
@@ -788,8 +787,6 @@ Expected<DeviceRegistry> DeviceRegistry::discover() {
     }
     return Error::success();
   };
-  auto staged = freezeDeviceManifests();
-  files->insert(files->begin(), staged.begin(), staged.end());
   for (const auto& file : (*files)) {
     auto root = readJson(file);
     if (!root) {
