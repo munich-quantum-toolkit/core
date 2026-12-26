@@ -2822,6 +2822,40 @@ bit[3] result = measure q;
   EXPECT_EQ(barriers, 1);
 }
 
+TEST(OpenQASMTargetTest, ExpandsAnOperandlessBarrierToTheGateQubits) {
+  constexpr llvm::StringLiteral source = R"qasm(
+OPENQASM 2.0;
+include "qelib1.inc";
+qreg q[3];
+gate pair a, b { h a; barrier; h b; }
+pair q[0], q[2];
+)qasm";
+  MLIRContext context;
+  auto moduleOp = qc::translateOpenQASMToQC(source, &context);
+  ASSERT_TRUE(moduleOp);
+  ASSERT_TRUE(succeeded(verify(*moduleOp)));
+  size_t barriers = 0;
+  moduleOp->walk([&](qc::BarrierOp barrier) {
+    ++barriers;
+    EXPECT_EQ(barrier.getNumQubits(), 2);
+  });
+  EXPECT_EQ(barriers, 1);
+}
+
+TEST(OpenQASMTargetTest, PassesPartOfAnArrayWithAZeroExtent) {
+  constexpr llvm::StringLiteral source = R"qasm(
+OPENQASM 3.1;
+def rows(readonly array[int, #dim = 2] a) -> int { return sizeof(a); }
+output int result;
+array[int, 3, 0] empty;
+result = rows(empty[0:1, :]);
+)qasm";
+  MLIRContext context;
+  auto moduleOp = qc::translateOpenQASMToQC(source, &context);
+  ASSERT_TRUE(moduleOp);
+  EXPECT_TRUE(succeeded(verify(*moduleOp)));
+}
+
 TEST(OpenQASMTargetTest, CanonicalizesVariadicCompatibilityGates) {
   constexpr llvm::StringLiteral source = R"qasm(
 OPENQASM 3.1;

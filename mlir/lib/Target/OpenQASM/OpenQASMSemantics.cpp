@@ -31,6 +31,7 @@
 #include "llvm/ADT/DynamicAPInt.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/ScopeExit.h"
+#include "llvm/ADT/Sequence.h"
 #include "llvm/ADT/SetOperations.h"
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/SmallVector.h"
@@ -625,6 +626,7 @@ private:
   llvm::DenseMap<SyntaxExpressionId, ExpressionId> sizeOfExpressions_;
   std::optional<std::pair<SyntaxExpressionId, ExpressionId>> assignmentLhs_;
   StringRef activeGate_;
+  uint32_t activeGateQubits_ = 0;
   bool stdGatesIncluded_ = false;
   bool qelib1Included_ = false;
   std::set<uint64_t> hardwareQubits;
@@ -1316,17 +1318,15 @@ private:
     const llvm::SaveAndRestore evaluated(typeCheckOnly_, false);
     MQT_OQ3_TRY_ASSIGN(constant,
                        requireConstant(*size, location,
-                                       "bit-register cast width must be a "
-                                       "constant integer expression"));
+                                       "type width must be a constant "
+                                       "integer expression"));
     if (!isInteger(constant.type)) {
-      return fail(location,
-                  "bit-register cast width must be an integer expression");
+      return fail(location, "type width must be an integer expression");
     }
     const auto width = asSigned(constant);
     if (!width || *width < 1 || std::cmp_greater(*width, maxWidth)) {
-      return fail(location,
-                  "bit-register cast supports widths from 1 through " +
-                      std::to_string(maxWidth));
+      return fail(location, "type supports widths from 1 through " +
+                                std::to_string(maxWidth));
     }
     return static_cast<uint64_t>(*width);
   }
@@ -5225,6 +5225,7 @@ private:
       }
     }
     activeGate_ = declaration.identifier;
+    activeGateQubits_ = static_cast<uint32_t>(declaration.qubits.size());
     const auto bodyResult =
         analyzeBody(declaration.body, definition.body, /*global=*/false);
     activeGate_ = {};
@@ -5289,7 +5290,15 @@ private:
   [[nodiscard]] FailureOr<StatementId>
   analyzeBarrier(SMLoc location, const SyntaxBarrier& barrier) {
     std::vector<QubitReference> qubits;
-    if (barrier.operands.empty()) {
+    if (barrier.operands.empty() && !activeGate_.empty()) {
+      for (const auto index : llvm::seq(activeGateQubits_)) {
+        qubits.push_back({
+            .kind = QubitReferenceKind::GateArgument,
+            .symbol = index,
+            .provenIndex = std::nullopt,
+        });
+      }
+    } else if (barrier.operands.empty()) {
       for (const auto registerId : qubitRegisters_) {
         const auto& declaration = program.registers[registerId];
         if (failed(checkRegisterExpansion(qubits.size() + declaration.width,
@@ -5950,7 +5959,9 @@ private:
         }
         const auto other = swapped ? *condition.lhs : *condition.rhs;
         MQT_OQ3_TRY_ASSIGN(isConstant, isConstantExpression(other));
-        if (!isConstant) {
+        // A scalar bit and a Boolean compare as scalars.
+        if (!isConstant || (program.registers[symbol->id].isScalar &&
+                            expressionProducesBool(other))) {
           break;
         }
         const auto& constantSyntax = syntax.expressions[other];

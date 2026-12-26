@@ -3116,6 +3116,10 @@ TEST(OpenQASMFrontendTest, RejectsInvalidSizedBitRegisterCasts) {
   };
   constexpr auto invalidCasts = std::to_array<InvalidCast>({
       {
+          .source = "OPENQASM 3.1; int[65] value = 1;",
+          .diagnostic = "type supports widths from 1 through 64",
+      },
+      {
           .source = "OPENQASM 3.1; qubit[2] q; bit[2] value = measure q; "
                     "uint result = uint[3](value);",
           .diagnostic = "must match the bit-register width",
