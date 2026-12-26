@@ -19,7 +19,6 @@ namespace mqt {
 namespace nb = nanobind;
 using namespace nb::literals;
 
-// forward declarations
 void registerVectorDDs(const nb::module_& m);
 void registerMatrixDDs(const nb::module_& m);
 void registerDDPackage(const nb::module_& m);
@@ -58,16 +57,12 @@ Args:
 void registerDD(const nb::module_& m) {
   m.doc() = "MQT Core decision diagram module.";
 
-  // Controls for raw matrix DD construction.
   registerControl(m);
 
-  // Vector Decision Diagrams
   registerVectorDDs(m);
 
-  // Matrix Decision Diagrams
   registerMatrixDDs(m);
 
-  // DD Package
   registerDDPackage(m);
 }
 

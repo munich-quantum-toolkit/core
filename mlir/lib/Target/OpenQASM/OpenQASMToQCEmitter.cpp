@@ -1628,7 +1628,6 @@ private:
         statement.data);
   }
 
-  /// Emit `statements` in order.
   void emitStatements(ArrayRef<frontend::StatementId> statements) {
     for (const auto statement : statements) {
       emitStatement(statement);

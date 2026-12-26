@@ -148,7 +148,6 @@ private:
   Operation* firstEffectfulUser = nullptr;
 };
 
-/// This is the main qubit reuse pattern.
 struct ReuseQubitsPattern final : OpRewritePattern<AllocOp> {
   ReuseQubitsPattern(MLIRContext* context,
                      const DenseSet<Operation*>& effectFreeFunctions,
@@ -156,13 +155,6 @@ struct ReuseQubitsPattern final : OpRewritePattern<AllocOp> {
       : OpRewritePattern(context), effectFreeFunctions_(effectFreeFunctions),
         symbols_(symbols) {}
 
-  /// Rewrites the given `AllocOp` and `SinkOp` to reuse the
-  /// qubit instead.
-  ///
-  /// @param alloc The allocation that will be replaced by qubit reuse.
-  /// @param sink The sink that will be replaced by a new reset
-  /// operation.
-  /// @param rewriter The pattern rewriter to use for the rewrite.
   static void rewriteForReuse(AllocOp alloc, SinkOp sink,
                               const ReuseAnalysis& analysis,
                               PatternRewriter& rewriter) {

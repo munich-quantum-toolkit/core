@@ -256,7 +256,6 @@ public:
                               MLIRContext* context, ExportState* state)
       : OpConversionPattern<OpType>(typeConverter, context), state_(state) {}
 
-  /// Returns the shared lowering state object
   [[nodiscard]] ExportState& getState() const { return *state_; }
 
 private:
@@ -1277,7 +1276,6 @@ struct ConvertIntegerExpression final : ConversionPattern {
   }
 };
 
-/// Converts qtensor.insert to jeff.qureg_insert_index
 struct ConvertQTensorInsertOp final : OpConversionPattern<qtensor::InsertOp> {
   using OpConversionPattern::OpConversionPattern;
 
@@ -1437,11 +1435,9 @@ struct ConvertTerminator final : StatefulOpConversionPattern<Source> {
   }
 };
 
-/// Type converter for QCO-to-jeff conversion
 class QCOToJeffTypeConverter final : public TypeConverter {
 public:
   explicit QCOToJeffTypeConverter(MLIRContext* ctx) {
-    // Identity conversion for all types by default
     addConversion([](Type type) { return type; });
 
     addConversion([ctx](IntegerType type) -> Type {
@@ -1524,7 +1520,6 @@ static bool needsControlDecomposition(CtrlOp op) {
 
 namespace {
 
-/// Pass for converting QCO operations to jeff operations
 struct QCOToJeff final : impl::QCOToJeffBase<QCOToJeff> {
   using QCOToJeffBase::QCOToJeffBase;
 
@@ -1810,7 +1805,6 @@ protected:
       return;
     }
 
-    // Configure conversion target
     target.addIllegalDialect<cbit::CBitDialect, QCODialect,
                              qtensor::QTensorDialect, arith::ArithDialect,
                              math::MathDialect, tensor::TensorDialect,
@@ -1829,7 +1823,6 @@ protected:
         patterns, typeConverter);
     populateCallOpTypeConversionPattern(patterns, typeConverter);
 
-    // Register operation conversion patterns
     patterns.add<ConvertZeroArray<arith::ConstantOp>>(
         initializationTypeConverter, context, &state);
     jeff::populateNativeToJeffConversionPatterns(patterns,

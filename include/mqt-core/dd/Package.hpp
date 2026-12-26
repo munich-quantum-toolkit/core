@@ -365,10 +365,6 @@ public:
   //
 
   /// Clear all compute tables.
-  ///
-  /// This method clears all entries in the compute tables used for
-  /// various operations. It resets the state of the compute tables, making them
-  /// ready for new computations.
   void clearComputeTables();
 
   /// Operation whose matrix results can use a smaller cache.
@@ -477,11 +473,6 @@ public:
   ///
   /// @pre Two nonzero vectors must have the same number of qubits.
   /// Violating this precondition is a fatal error.
-  /// @tparam Node The type of the node.
-  /// @param x The first DD.
-  /// @param y The second DD.
-  /// @return The resulting DD after addition.
-  ///
   template <class Node>
   Edge<Node> add(const Edge<Node>& x, const Edge<Node>& y) {
     if constexpr (IsVector<Node>) {
@@ -511,11 +502,6 @@ private:
   }
 
   /// Internal function to add two decision diagrams.
-  ///
-  /// @tparam Node The type of the node.
-  /// @param x The first DD.
-  /// @param y The second DD.
-  /// @return The resulting DD after addition.
   template <class Node>
   CachedEdge<Node> add2(const CachedEdge<Node>& x, const CachedEdge<Node>& y) {
     if (x.w.exactlyZero()) {
@@ -675,13 +661,6 @@ public:
   ///
   /// @pre A nonzero vector must cover every qubit the matrix acts on.
   /// Violating this precondition is a fatal error.
-  ///
-  /// @tparam LeftOperandNode The type of the left operand node.
-  /// @tparam RightOperandNode The type of the right operand node.
-  /// @param x The left operand decision diagram.
-  /// @param y The right operand decision diagram.
-  /// @return The resulting decision diagram after multiplication.
-  ///
   template <class LeftOperandNode, class RightOperandNode>
     requires IsMatrix<LeftOperandNode> &&
              (IsVector<RightOperandNode> || IsMatrix<RightOperandNode>)
@@ -838,11 +817,7 @@ private:
   /// Internal function to compute the Kronecker product of two decision
   /// diagrams.
   ///
-  /// @tparam Node The type of the node.
-  /// @param x The first decision diagram.
-  /// @param y The second decision diagram.
   /// @param shift The qubit index offset for nodes from the first DD.
-  /// @return The resulting decision diagram after the Kronecker product.
   template <class Node>
   CachedEdge<Node> kronecker2(const Edge<Node>& x, const Edge<Node>& y,
                               const size_t shift) {
@@ -863,7 +838,6 @@ private:
       }
     }
 
-    // check if we already computed the product before and return the result
     auto& computeTable = tables<Node>().kronecker;
     const auto key = computeTable.hash(x.p, y.p);
     if (const auto* r = computeTable.lookupAt(key, x.p, y.p); r != nullptr) {

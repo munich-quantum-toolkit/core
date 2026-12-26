@@ -93,8 +93,6 @@ namespace {
 
 Error LoadedDeviceAPI::initialize(const std::string& prefix) {
 //===----------------------------------------------------------------------===//
-// Macro for loading a symbol from the dynamic library.
-// @param symbol is the name of the symbol to load.
 #define LOAD_DYNAMIC_SYMBOL(symbol)                                            \
   {                                                                            \
     const std::string symbolName = std::string(prefix) + "_QDMI_" + #symbol;   \
@@ -109,7 +107,6 @@ Error LoadedDeviceAPI::initialize(const std::string& prefix) {
   //===----------------------------------------------------------------------===//
 
   // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast)
-  // load the function symbols from the dynamic library
   LOAD_DYNAMIC_SYMBOL(device_initialize)
   LOAD_DYNAMIC_SYMBOL(device_finalize)
   // device session interface

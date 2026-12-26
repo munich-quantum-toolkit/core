@@ -15,9 +15,6 @@
 // Core. The Array and Tuple declarations support the generic controlled
 // specializations and are distinct from QIR 2.1 resource arrays.
 
-// Instructions to wrap a C++ class with a C interface are taken from
-// https://stackoverflow.com/a/11971205
-
 #pragma once
 
 // NOLINTBEGIN(modernize-use-using)

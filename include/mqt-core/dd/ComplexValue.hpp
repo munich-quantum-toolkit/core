@@ -43,38 +43,24 @@ struct ComplexValue {
   ComplexValue(const fp real, const fp imag) noexcept : r{real}, i{imag} {}
 
   /// Check for exact equality.
-  ///
-  /// @param other The other complex number to compare to.
-  /// @returns True if the complex numbers are exactly equal, false otherwise.
   // NOLINTNEXTLINE(clang-diagnostic-float-equal)
   [[nodiscard]] bool
   operator==(const ComplexValue& other) const noexcept = default;
 
   /// Check whether the complex number is exactly equal to zero.
-  ///
-  /// @return True if the complex number is exactly equal to zero, false
-  /// otherwise.
   [[nodiscard]] bool exactlyZero() const noexcept { return r == 0. && i == 0.; }
 
   /// Check whether the complex number is exactly equal to one.
-  ///
-  /// @return True if the complex number is exactly equal to one, false
-  /// otherwise.
   [[nodiscard]] bool exactlyOne() const noexcept { return r == 1. && i == 0.; }
 
   /// Check whether the complex number is approximately equal to the given
   /// complex number.
   ///
-  /// @param c The complex number to compare to.
-  /// @returns True if the complex number is approximately equal to the given
-  /// complex number, false otherwise.
   /// @see ComplexNumbers::approximatelyEquals
   [[nodiscard]] bool approximatelyEquals(const ComplexValue& c) const noexcept;
 
   /// Check whether the complex number is approximately equal to zero.
   ///
-  /// @returns True if the complex number is approximately equal to zero, false
-  /// otherwise.
   /// @see ComplexNumbers::approximatelyZero
   [[nodiscard]] bool approximatelyZero() const noexcept;
 
@@ -110,13 +96,9 @@ struct ComplexValue {
   explicit operator auto() const noexcept { return std::complex<fp>{r, i}; }
 
   /// Compute the squared magnitude of the complex number.
-  ///
-  /// @return The squared magnitude of the complex number.
   [[nodiscard]] fp mag2() const noexcept { return (r * r) + (i * i); }
 
   /// Compute the magnitude of the complex number.
-  ///
-  /// @return The magnitude of the complex number.
   [[nodiscard]] fp mag() const noexcept { return std::hypot(r, i); }
 
   /// In-place addition of two complex numbers
@@ -154,10 +136,6 @@ inline ComplexValue operator/(const ComplexValue& c1, const fp r) {
 ComplexValue operator/(const ComplexValue& c1, const ComplexValue& c2);
 
 /// Print a complex value to the given output stream.
-///
-/// @param os The output stream to write to.
-/// @param c The complex value to print.
-/// @returns The output stream.
 llvm::raw_ostream& operator<<(llvm::raw_ostream& os, const ComplexValue& c);
 } // namespace dd
 

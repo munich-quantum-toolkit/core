@@ -116,7 +116,6 @@ struct LoweringState {
   /// Converted controls associated with their specific body unitary.
   DenseMap<Operation*, SmallVector<Value>> controlledGates;
 
-  /// Block information
   Block* entryBlock{};
   Block* measurementsBlock{};
   Block* outputBlock{};
@@ -158,8 +157,6 @@ struct QCToQIRTypeConverter final : LLVMTypeConverter {
 /// Extends OpConversionPattern to provide access to a shared LoweringState
 /// object, which tracks qubit/result counts and caches values across multiple
 /// pattern applications.
-///
-/// @tparam OpType The operation type to convert
 template <typename OpType>
 class StatefulOpConversionPattern : public OpConversionPattern<OpType> {
 public:
@@ -192,17 +189,10 @@ template <typename OpType> struct EraseOp final : OpConversionPattern<OpType> {
 /// Adds QIR initialization call to the entry block
 ///
 /// This QIR runtime function initializes the quantum execution environment.
-///
-/// @param main The main LLVM function
-/// @param ctx The MLIR context
-/// @param state The lowering state
 [[nodiscard]] LogicalResult
 addInitialize(LLVM::LLVMFuncOp& main, MLIRContext* ctx, LoweringState& state);
 
 /// Populates common conversion patterns for QC-to-QIR lowering.
-///
-/// Centralizes pattern registration so adding a new QC gate typically only
-/// requires adding a new `ConvertQCUnitaryOpQIR<...>` specialization.
 void populateQCToQIRPatterns(RewritePatternSet& patterns,
                              QCToQIRTypeConverter& typeConverter,
                              MLIRContext* ctx, LoweringState& state);

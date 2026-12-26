@@ -230,7 +230,6 @@ protected:
     auto op = getOperation();
     auto* ctx = &getContext();
 
-    // Define the set of patterns to use.
     RewritePatternSet patterns(ctx);
     patterns.add<ReplaceBasisStateControlsWithIfPattern>(patterns.getContext());
 
