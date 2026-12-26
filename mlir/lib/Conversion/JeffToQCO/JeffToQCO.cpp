@@ -705,8 +705,7 @@ struct ConvertJeffArrayConst final : OpConversionPattern<ConstOp> {
                   ConversionPatternRewriter& rewriter) const override {
     auto type = dyn_cast_or_null<MemRefType>(
         this->getTypeConverter()->convertType(op.getType()));
-    if (!type || std::cmp_not_equal(op.getType().getDimSize(0),
-                                    op.getInArray().size())) {
+    if (!type) {
       return failure();
     }
     materializeArray(
@@ -1564,12 +1563,19 @@ protected:
         operation->emitOpError("unsupported operation on a jeff qubit");
         return WalkResult::interrupt();
       }
-      if (auto constant = dyn_cast<jeff::IntArrayConst1Op>(operation);
-          constant && getCBitType(constant.getType()) &&
-          std::cmp_not_equal(constant.getInArray().size(),
-                             constant.getType().getDimSize(0))) {
-        constant.emitError("CBit array element count must match its static "
-                           "result width");
+      const auto hasDeclaredLength =
+          TypeSwitch<Operation*, bool>(operation)
+              .Case<jeff::IntArrayConst1Op, jeff::IntArrayConst8Op,
+                    jeff::IntArrayConst16Op, jeff::IntArrayConst32Op,
+                    jeff::IntArrayConst64Op, jeff::FloatArrayConst32Op,
+                    jeff::FloatArrayConst64Op>([](auto constant) {
+                return std::cmp_equal(constant.getInArray().size(),
+                                      constant.getType().getDimSize(0));
+              })
+              .Default(true);
+      if (!hasDeclaredLength) {
+        operation->emitError(
+            "array element count must match its static result width");
         return WalkResult::interrupt();
       }
       if (auto create = dyn_cast<jeff::IntArrayCreateOp>(operation);

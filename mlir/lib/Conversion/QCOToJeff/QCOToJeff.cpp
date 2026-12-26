@@ -524,7 +524,7 @@ static LogicalResult cleanUp(ModuleOp moduleOp, StringRef entryPointName) {
     }
   });
 
-  std::optional<uint16_t> entryPoint;
+  uint16_t entryPoint = 0;
   for (auto [index, function] :
        llvm::enumerate(moduleOp.getOps<func::FuncOp>())) {
     if (index > std::numeric_limits<uint16_t>::max()) {
@@ -536,9 +536,6 @@ static LogicalResult cleanUp(ModuleOp moduleOp, StringRef entryPointName) {
       entryPoint = static_cast<uint16_t>(index);
     }
   }
-  if (!entryPoint) {
-    return failure();
-  }
   if (strings.size() > size_t{std::numeric_limits<uint16_t>::max()} + 1) {
     return moduleOp.emitError("too many strings for the jeff string table");
   }
@@ -547,7 +544,7 @@ static LogicalResult cleanUp(ModuleOp moduleOp, StringRef entryPointName) {
   auto uint16Type = builder.getIntegerType(16, false);
 
   moduleOp->setAttr("jeff.entrypoint",
-                    builder.getIntegerAttr(uint16Type, *entryPoint));
+                    builder.getIntegerAttr(uint16Type, entryPoint));
 
   moduleOp->setAttr("jeff.strings", builder.getStrArrayAttr(strings));
 
@@ -1557,6 +1554,12 @@ protected:
                        !isa_and_nonnull<QCODialect, qtensor::QTensorDialect,
                                         cbit::CBitDialect, func::FuncDialect>(
                            op->getDialect()));
+      if (isa_and_nonnull<scf::SCFDialect>(op->getDialect()) &&
+          hasLinearQubitCapture(op)) {
+        op->emitError("jeff conversion does not support SCF regions that "
+                      "capture qubits; use QCO control flow");
+        return WalkResult::interrupt();
+      }
       if (!isa<CtrlOp, InvOp, PowOp>(op)) {
         return WalkResult::advance();
       }
@@ -1578,6 +1581,10 @@ protected:
     if (preflight.wasInterrupted()) {
       signalPassFailure();
       return;
+    }
+    if (!mqt::getEntryPoint(moduleOp)) {
+      moduleOp.emitError("expected an 'mqt.entry_point' function");
+      return signalPassFailure();
     }
     // Only Boolean jeff switches round-trip. Lower before converting qubits.
     if (hasSwitches && failed(qco::lowerIndexSwitches(moduleOp))) {
