@@ -606,6 +606,61 @@ print(direct_counts)
 
 For device execution, see {doc}`qdmi/ddsim_device`.
 
+### Measurement-based quantum computation
+
+The `mbqc` family rotates one logical qubit by measuring a linear cluster of $n$
+qubits. Set `qubits` to at least five. The first four measurements implement the
+rotation described by
+[Raussendorf, Browne, and Briegel](https://arxiv.org/abs/quant-ph/0301052).
+Each additional cluster qubit adds one adaptive measurement that implements
+$H R_Z(\pi/4)$, following the
+[quantum wire construction](https://arxiv.org/abs/1605.08053).
+The target rotation is
+
+```{math}
+U_n = \bigl(H R_Z(\pi/4)\bigr)^{n-5} R_X(\zeta) R_Z(\eta) R_X(\xi),
+\qquad (\xi,\eta,\zeta)=(\pi/4,\pi/3,\pi/6).
+```
+
+The first qubit starts in $|+i\rangle=(|0\rangle+i|1\rangle)/\sqrt{2}$ and the
+others in $|+\rangle$. A CZ gate entangles each neighboring pair. The circuit
+measures the first $n-1$ qubits in order in the basis
+$(|0\rangle\pm e^{i\varphi}|1\rangle)/\sqrt{2}$, where the plus sign gives
+outcome zero. For outcomes $s_1,\ldots,s_4$, the first four angles are
+
+```{math}
+\varphi_1=0,\quad
+\varphi_2=-(-1)^{s_1}\xi,\quad
+\varphi_3=-(-1)^{s_2}\eta,\quad
+\varphi_4=-(-1)^{s_1\oplus s_3}\zeta.
+```
+
+After these measurements, two bits track the pending Pauli corrections,
+$x=s_2\oplus s_4$ and $z=s_1\oplus s_3$. Each additional measurement uses the
+current $x$ to choose its angle and the outcome $s$ to update both bits.
+
+```{math}
+\varphi=-(-1)^x\pi/4,\qquad (x,z)\leftarrow(z\oplus s,x).
+```
+
+On the last qubit, the circuit applies $X$ if $x=1$ and then $Z$ if $z=1$. To
+check the corrected state $U_n|+i\rangle$, it undoes the rotation and measures
+in the Y basis. Only this last measurement contributes to the one-bit `result`.
+Ideal execution returns `0` for every combination of earlier outcomes.
+
+The qubit count must fit a signed 64-bit circuit dimension. For `jeff` export,
+it must fit a signed 32-bit loop bound.
+
+```{code-cell} ipython3
+from mqt.core.bench import mbqc
+from mqt.core.mlir import sample
+
+rotation = mbqc.MBQC(mbqc.Options(qubits=8))
+counts = sample(rotation.generate(), shots=128, seed=17)
+assert counts == {"0": 128}
+print(counts)
+```
+
 ### Modular multiplier
 
 The `modular-multiplier` family uses the controlled modular arithmetic circuit

@@ -17,6 +17,7 @@ add_library(
     Grover.cpp
     GroverUtils.cpp
     GroverWeakMeasurement.cpp
+    MBQC.cpp
     MagicStateDistillation.cpp
     ModularArithmetic.cpp
     ModularMultiplier.cpp

@@ -11,6 +11,7 @@
 #include "bench/JSON.hpp"
 
 #include "bench/BV.hpp"
+#include "bench/BenchmarkBase.hpp"
 #include "bench/DJ.hpp"
 #include "bench/Evaluation.hpp"
 #include "bench/FanOut.hpp"
@@ -18,6 +19,7 @@
 #include "bench/GHZ.hpp"
 #include "bench/Grover.hpp"
 #include "bench/GroverWeakMeasurement.hpp"
+#include "bench/MBQC.hpp"
 #include "bench/MagicStateDistillation.hpp"
 #include "bench/ModularMultiplier.hpp"
 #include "bench/Multiplexer.hpp"
@@ -34,6 +36,7 @@
 #include "bench/VQEAnsatz.hpp"
 #include "bench/WState.hpp"
 
+#include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/Error.h"
@@ -76,7 +79,6 @@ template <class Benchmark> [[nodiscard]] Json instanceSpecificationSchema();
 template <> Json instanceSpecificationSchema<GroverWeakMeasurement>();
 template <> Json instanceSpecificationSchema<QAE>();
 template <> Json instanceSpecificationSchema<QPE>();
-template <> Json instanceSpecificationSchema<Teleportation>();
 
 struct ParameterReader;
 
@@ -153,13 +155,18 @@ bool keys(const Json& value, std::initializer_list<llvm::StringRef> known,
   });
 }
 
+struct ResolvedBenchmark {
+  BenchmarkInstance instance;
+  Json manifest;
+};
+
 struct BenchmarkDocument {
   Json root;
   const RegistryEntry* family;
   std::string_view source;
   bool manifest;
 
-  [[nodiscard]] llvm::Expected<BenchmarkInstance> resolve() const;
+  [[nodiscard]] llvm::Expected<ResolvedBenchmark> resolve() const;
 };
 
 [[nodiscard]] llvm::Expected<BenchmarkDocument>
@@ -235,6 +242,15 @@ struct ParameterReader {
   llvm::json::ObjectMapper object{parameters, path};
 
   template <class Benchmark> [[nodiscard]] llvm::Expected<Benchmark> read();
+
+  template <class Benchmark>
+    requires(!HasOptions<Benchmark>)
+  [[nodiscard]] llvm::Expected<Benchmark> read() {
+    if (!checkKeys({})) {
+      return diagnostic.getError();
+    }
+    return Benchmark{};
+  }
 
   [[nodiscard]] bool
   checkKeys(std::initializer_list<llvm::StringRef> known) const {
@@ -359,14 +375,6 @@ template <> llvm::Expected<QAE> ParameterReader::read<QAE>() {
   return diagnostic.getError();
 }
 
-template <>
-llvm::Expected<Teleportation> ParameterReader::read<Teleportation>() {
-  if (!checkKeys({})) {
-    return diagnostic.getError();
-  }
-  return Teleportation{};
-}
-
 template <> llvm::Expected<QPE> ParameterReader::read<QPE>() {
   size_t precision = 0;
   auto method = QPEMethod::Standard;
@@ -440,13 +448,15 @@ template <class Options, class T, size_t N>
 template <class Benchmark>
 [[nodiscard]] Json parametersJSON(const Benchmark& benchmark) {
   llvm::json::Object parameters;
-  std::apply(
-      [&](const auto&... fields) {
-        ((parameters[llvm::StringRef(fields.name)] =
-              fieldJSON(fields, benchmark.options())),
-         ...);
-      },
-      OptionsOf<Benchmark>::FIELDS);
+  if constexpr (HasOptions<Benchmark>) {
+    std::apply(
+        [&](const auto&... fields) {
+          ((parameters[llvm::StringRef(fields.name)] =
+                fieldJSON(fields, benchmark.options())),
+           ...);
+        },
+        OptionsOf<Benchmark>::FIELDS);
+  }
   return parameters;
 }
 
@@ -489,10 +499,6 @@ template <class Benchmark>
       },
       {"precision", options.precision},
   };
-}
-
-[[nodiscard]] Json parametersJSON(const Teleportation& /*unused*/) {
-  return llvm::json::Object{};
 }
 
 [[nodiscard]] Json analyticReferenceJSON(
@@ -572,6 +578,10 @@ template <class Benchmark>
                                "00");
 }
 
+[[nodiscard]] Json referenceJSON(const MBQC& benchmark) {
+  return analyticReferenceJSON(benchmark.output(), "mbqc", "0");
+}
+
 [[nodiscard]] Json referenceJSON(const ModularMultiplier& benchmark) {
   return analyticReferenceJSON(benchmark.output(), "modular_multiplier",
                                benchmark.expectedResult());
@@ -616,8 +626,8 @@ template <class Benchmark>
 
 [[nodiscard]] Json semanticJSON(const std::string_view id,
                                 const uint64_t definitionVersionValue,
-                                const Json& parameters, const Output& output,
-                                const Json& reference) {
+                                Json parameters, const Output& output,
+                                Json reference) {
   return llvm::json::Object{
       {"benchmark", std::string(id)},
       {"definition_version", definitionVersionValue},
@@ -630,8 +640,8 @@ template <class Benchmark>
               },
           },
       },
-      {"parameters", parameters},
-      {"reference", reference},
+      {"parameters", std::move(parameters)},
+      {"reference", std::move(reference)},
   };
 }
 
@@ -644,13 +654,12 @@ template <class Benchmark>
 }
 
 [[nodiscard]] std::string semanticCaseId(const Json& semantic) {
-  auto input = std::string(CASE_DOMAIN);
+  llvm::SmallString<256> input(CASE_DOMAIN);
   input.push_back('\0');
-  llvm::raw_string_ostream raw(input);
-  raw << semantic;
-  return "sha256-" +
-         llvm::toHex(llvm::SHA256::hash(llvm::arrayRefFromStringRef(input)),
-                     true);
+  llvm::raw_svector_ostream(input) << semantic;
+  const auto digest = llvm::SHA256::hash(llvm::arrayRefFromStringRef(input));
+  llvm::toHex(digest, true, input);
+  return ("sha256-" + input.str()).str();
 }
 
 template <class Benchmark>
@@ -675,14 +684,18 @@ template <class Benchmark>
       [](const auto& benchmark) { return manifestJSON(benchmark); }, instance);
 }
 
-llvm::Expected<BenchmarkInstance> BenchmarkDocument::resolve() const {
+llvm::Expected<ResolvedBenchmark> BenchmarkDocument::resolve() const {
   ParameterReader reader{*root.getAsObject()->get("parameters"), source};
   auto parsed = family->parse(reader);
-  if (parsed && manifest && root != manifestJSON(*parsed)) {
+  if (!parsed) {
+    return parsed.takeError();
+  }
+  auto canonical = manifestJSON(*parsed);
+  if (manifest && root != canonical) {
     return fail(source, "$",
                 "does not match its resolved benchmark instance and case ID");
   }
-  return parsed;
+  return ResolvedBenchmark{std::move(*parsed), std::move(canonical)};
 }
 
 [[nodiscard]] llvm::Expected<ParsedBenchmark>
@@ -696,12 +709,11 @@ parseDocument(const std::string_view text, const std::string_view source,
   if (!parsed) {
     return parsed.takeError();
   }
-  const auto manifestValue = manifestJSON(*parsed);
   return ParsedBenchmark{
-      .instance = std::move(*parsed),
+      .instance = std::move(parsed->instance),
       .benchmarkId = std::string(document->family->id),
-      .caseId = manifestValue.getAsObject()->getString("case_id")->str(),
-      .manifestJSON = llvm::formatv("{0}", manifestValue).str(),
+      .caseId = parsed->manifest.getAsObject()->getString("case_id")->str(),
+      .manifestJSON = llvm::formatv("{0}", parsed->manifest).str(),
   };
 }
 
@@ -821,14 +833,16 @@ void extendSchema(llvm::json::Object& /*properties*/,
 template <class Benchmark> Json instanceSpecificationSchema() {
   llvm::json::Object properties;
   llvm::json::Array required;
-  const auto add = [&](const auto& field) {
-    properties[llvm::StringRef(field.name)] = fieldSchema(field);
-    if (field.presence == Presence::Required) {
-      required.emplace_back(llvm::StringRef(field.name));
-    }
-  };
-  std::apply([&](const auto&... fields) { (add(fields), ...); },
-             OptionsOf<Benchmark>::FIELDS);
+  if constexpr (HasOptions<Benchmark>) {
+    const auto add = [&](const auto& field) {
+      properties[llvm::StringRef(field.name)] = fieldSchema(field);
+      if (field.presence == Presence::Required) {
+        required.emplace_back(llvm::StringRef(field.name));
+      }
+    };
+    std::apply([&](const auto&... fields) { (add(fields), ...); },
+               OptionsOf<Benchmark>::FIELDS);
+  }
   llvm::json::Object parameters;
   extendSchema<Benchmark>(properties, parameters);
   return baseInstanceSpecificationSchema<Benchmark>(
@@ -982,10 +996,6 @@ template <> Json instanceSpecificationSchema<QPE>() {
           {"precision", integerSchema(1, QPEOptions::MAX_PRECISION)},
       },
       llvm::json::Array{"precision", "phase"});
-}
-
-template <> Json instanceSpecificationSchema<Teleportation>() {
-  return baseInstanceSpecificationSchema<Teleportation>(llvm::json::Object{});
 }
 
 [[nodiscard]] std::string
@@ -1178,7 +1188,7 @@ llvm::Expected<std::string> evaluateJSON(const std::string_view manifest,
   if (!parsed) {
     return parsed.takeError();
   }
-  const auto id = *document->root.getAsObject()->getString("case_id");
+  const auto id = *parsed->manifest.getAsObject()->getString("case_id");
   return std::visit(
       [&](const auto& benchmark) -> llvm::Expected<std::string> {
         if constexpr (requires { benchmark.evaluate(*parsedCounts); }) {
@@ -1193,7 +1203,7 @@ llvm::Expected<std::string> evaluateJSON(const std::string_view manifest,
                       "benchmark does not define a built-in evaluation");
         }
       },
-      *parsed);
+      parsed->instance);
 }
 
 } // namespace mqt::bench

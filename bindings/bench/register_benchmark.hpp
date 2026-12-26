@@ -85,13 +85,17 @@ void registerBenchmarkAPI(
   namespace nb = nanobind;
   using namespace nb::literals;
 
-  benchmark.def("__init__", benchmarkInit(&Benchmark::create), options)
-      .def_prop_ro("options", &Benchmark::options,
-                   nb::rv_policy::reference_internal,
-                   "The resolved benchmark parameters.")
-      .def_prop_ro("output", &Benchmark::output,
-                   nb::rv_policy::reference_internal,
-                   "The logical output register.");
+  if constexpr (bench::HasOptions<Benchmark>) {
+    benchmark.def("__init__", benchmarkInit(&Benchmark::create), options)
+        .def_prop_ro("options", &Benchmark::options,
+                     nb::rv_policy::reference_internal,
+                     "The resolved benchmark parameters.");
+  } else {
+    benchmark.def(nb::init<>());
+  }
+  benchmark.def_prop_ro("output", &Benchmark::output,
+                        nb::rv_policy::reference_internal,
+                        "The logical output register.");
   if constexpr (bench::HasProbability<Benchmark>) {
     benchmark
         .def("probability", benchmarkOutcome(&Benchmark::probability),
