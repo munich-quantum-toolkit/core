@@ -510,7 +510,8 @@ TEST_F(CNOTPhaseResynthesisTest, LeavesForwardReferencesInGraphRegionsIntact) {
   ASSERT_TRUE(succeeded(verify(*graph)));
   OwningOpRef<ModuleOp> original = graph->clone();
   ASSERT_TRUE(succeeded(runPassPipeline(
-      *graph, "qco-verify,resynthesize-cnot-phase,qco-verify")));
+      *graph, "qco-verify,resynthesize-cnot-phase{max-qubits=3 max-gates=32},"
+              "qco-verify")));
   EXPECT_TRUE(areModulesStructurallyEquivalent(*original, *graph));
 }
 
@@ -587,15 +588,6 @@ TEST_F(CNOTPhaseResynthesisTest, RandomCircuitsPreserveCompleteMatrices) {
     auto moduleOp = randomBuilder.finalize();
     check(*moduleOp, width);
   }
-}
-
-TEST_F(CNOTPhaseResynthesisTest, RegisteredTextualPipeline) {
-  auto qubits = staticQubits(builder, 3);
-  threeGadgets(builder, qubits);
-  auto moduleOp = builder.finalize();
-  ASSERT_TRUE(succeeded(runPassPipeline(
-      *moduleOp, "resynthesize-cnot-phase{max-qubits=3 max-gates=32}")));
-  EXPECT_LE(countOps<CtrlOp>(*moduleOp), 4U);
 }
 
 } // namespace

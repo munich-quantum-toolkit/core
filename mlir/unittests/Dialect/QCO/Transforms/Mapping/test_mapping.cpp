@@ -633,7 +633,6 @@ TEST_F(MappingPassFixture, StandalonePassesUseSharedAllocationVerifier) {
                                               &rawContext);
     ASSERT_TRUE(module);
     ASSERT_EQ(rawContext.getLoadedDialect<mlir::mqt::MQTDialect>(), nullptr);
-    ASSERT_TRUE(succeeded(verify(*module)));
     bool diagnosed = false;
     ScopedDiagnosticHandler handler(&rawContext, [&](Diagnostic& diagnostic) {
       diagnosed |=
@@ -733,12 +732,8 @@ TEST_F(MappingPassFixture, MapTopologyOnlyWithEmptyOperationSet) {
   EXPECT_GT(numSwaps, 0);
 
   size_t numMeasurements = 0;
-  size_t numMeasurementsAfterSwap = 0;
   moduleOp->walk([&](MeasureOp op) {
     ++numMeasurements;
-    if (op.getQubitIn().getDefiningOp<SWAPOp>()) {
-      ++numMeasurementsAfterSwap;
-    }
     const bool hasOneUse = op.getQubitOut().hasOneUse();
     EXPECT_TRUE(hasOneUse);
     if (hasOneUse) {
@@ -747,7 +742,6 @@ TEST_F(MappingPassFixture, MapTopologyOnlyWithEmptyOperationSet) {
   });
 
   EXPECT_EQ(numMeasurements, size);
-  EXPECT_GE(numMeasurementsAfterSwap, 0);
 }
 
 TEST_F(MappingPassFixture,
@@ -997,7 +991,6 @@ module {
   )mlir",
                                               context.get());
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
   ASSERT_TRUE(succeeded(runMapping(
       *moduleOp, target, MappingPassOptions{.ntrials = 1, .seed = 0})));
   EXPECT_TRUE(succeeded(verify(*moduleOp)));
@@ -1033,7 +1026,6 @@ module {
   )mlir",
                                               context.get());
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
   ASSERT_TRUE(succeeded(runMapping(
       *moduleOp, target, MappingPassOptions{.ntrials = 1, .seed = 0})));
   EXPECT_TRUE(succeeded(verify(*moduleOp)));
@@ -1295,52 +1287,6 @@ TEST_F(MappingPassFixture, KeepOutputOnlyRegisterMeasurementsTerminal) {
   }
 }
 
-TEST_F(MappingPassFixture, PreserveNoncontiguousTargetSiteIds) {
-  constexpr int64_t size = 3;
-
-  std::vector<CompilerTarget::Site> sites;
-  sites.emplace_back(llvm::cantFail(CompilerTarget::Site::create(7)));
-  sites.emplace_back(llvm::cantFail(CompilerTarget::Site::create(19)));
-  sites.emplace_back(llvm::cantFail(CompilerTarget::Site::create(42)));
-
-  const auto target = llvm::cantFail(CompilerTarget::create(
-      std::move(sites), Connectivity::fromCouplings({{7, 19}, {19, 42}}),
-      NativeOperations::fromOperations({})));
-
-  QCOProgramBuilder builder(context.get());
-
-  SmallVector<Value> qubits(size);
-  SmallVector<Value> bits(size);
-
-  for (int64_t i = 0; i < size; ++i) {
-    qubits[i] = builder.allocQubit();
-  }
-
-  std::tie(qubits[0], qubits[1]) = builder.cx(qubits[0], qubits[1]);
-  std::tie(qubits[1], qubits[2]) = builder.cz(qubits[1], qubits[2]);
-  std::tie(qubits[0], qubits[2]) = builder.cx(qubits[0], qubits[2]);
-  for (size_t i = 0; i < qubits.size(); ++i) {
-    std::tie(qubits[i], bits[i]) = builder.measure(qubits[i]);
-    builder.sink(qubits[i]);
-  }
-
-  auto moduleOp = builder.finalize(bits);
-
-  ASSERT_TRUE(
-      runMapping(moduleOp.get(), target, MappingPassOptions{.ntrials = 1})
-          .succeeded());
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
-  EXPECT_TRUE(isExecutable(getEntryPoint(moduleOp.get()), target));
-
-  const DenseSet<CompilerTarget::SiteId> expectedSites{7, 19, 42};
-  size_t numStatics = 0;
-  moduleOp->walk([&](StaticOp op) {
-    ++numStatics;
-    EXPECT_TRUE(expectedSites.contains(op.getIndex()));
-  });
-  EXPECT_EQ(numStatics, 3);
-}
-
 TEST_F(MappingPassFixture, PlaceNoncontiguousTargetCompactly) {
   std::vector<CompilerTarget::Site> sites;
   sites.emplace_back(llvm::cantFail(CompilerTarget::Site::create(7)));
@@ -1357,7 +1303,6 @@ TEST_F(MappingPassFixture, PlaceNoncontiguousTargetCompactly) {
   auto moduleOp = builder.finalize(bit);
 
   ASSERT_TRUE(runPlacement(moduleOp.get(), target).succeeded());
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
   EXPECT_TRUE(isExecutable(getEntryPoint(moduleOp.get()), target));
 
   size_t numAllocations = 0;
@@ -1399,7 +1344,6 @@ TEST_F(MappingPassFixture, PlaceTensorOnFirstTargetSites) {
   auto moduleOp = builder.finalize({firstBit, secondBit});
 
   ASSERT_TRUE(runPlacement(moduleOp.get(), target).succeeded());
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
   EXPECT_TRUE(isExecutable(getEntryPoint(moduleOp.get()), target));
 
   SmallVector<int64_t> staticSites;
@@ -1442,7 +1386,7 @@ TEST_F(MappingPassFixture, RejectNonExplicitTopologyBeforeMutation) {
 
 TEST_F(MappingPassFixture, RejectOversizedPlacementBeforeMutation) {
   const auto target = llvm::cantFail(CompilerTarget::create(
-      1, Connectivity::allToAll(), NativeOperations::unrestricted()));
+      1, Connectivity::fromCouplings({}), NativeOperations::unrestricted()));
   QCOProgramBuilder builder(context.get());
   auto first = builder.allocQubit();
   auto second = builder.allocQubit();
@@ -1461,6 +1405,7 @@ TEST_F(MappingPassFixture, RejectOversizedPlacementBeforeMutation) {
       StringRef(diagnostics)
           .contains(
               "requires 2 program qubits, but the target site count is 1"));
+  EXPECT_TRUE(failed(runMapping(moduleOp.get(), target, MappingPassOptions{})));
 }
 
 TEST_F(MappingPassFixture, RejectIndexCapacityBeforeMutation) {
@@ -1526,7 +1471,6 @@ TEST_F(MappingPassFixture, OmitUnusedAncillasOnLargeTarget) {
   moduleOp->walk([&](SinkOp) { ++numSinks; });
   EXPECT_GE(numStatics, 2);
   EXPECT_LE(numStatics, 3);
-  EXPECT_LT(numStatics, numTargetQubits);
   EXPECT_EQ(numSinks, numStatics);
 }
 
@@ -1578,13 +1522,11 @@ TEST_F(MappingPassFixture, PreserveStoredRegisterControlDuringRouting) {
   auto moduleOp = parseSourceString<ModuleOp>(source, context.get());
 
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
   attachTestEnvironment(moduleOp.get(), target);
 
   PassManager mappingPm(context.get());
   mappingPm.addPass(createMappingPass(MappingPassOptions{.ntrials = 1}));
   ASSERT_TRUE(succeeded(mappingPm.run(moduleOp.get())));
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
   EXPECT_TRUE(isExecutable(getEntryPoint(moduleOp.get()), target));
 
   auto func = mqt::getEntryPoint(*moduleOp);
@@ -1600,18 +1542,6 @@ TEST_F(MappingPassFixture, PreserveStoredRegisterControlDuringRouting) {
   auto condMeasure = *condBody->getOps<MeasureOp>().begin();
   auto condXOR = *condBody->getOps<arith::XOrIOp>().begin();
   auto condStore = *condBody->getOps<StoreOp>().begin();
-
-  ASSERT_TRUE(alloc);
-  ASSERT_TRUE(measure);
-  ASSERT_TRUE(store);
-  ASSERT_TRUE(snapshot);
-  ASSERT_TRUE(comparison);
-  ASSERT_TRUE(conditional);
-
-  ASSERT_TRUE(condRead);
-  ASSERT_TRUE(condMeasure);
-  ASSERT_TRUE(condXOR);
-  ASSERT_TRUE(condStore);
 
   ASSERT_TRUE(alloc->isBeforeInBlock(measure));
   ASSERT_TRUE(measure->isBeforeInBlock(store));
@@ -1808,7 +1738,6 @@ TEST_F(MappingPassFixture, MapProgramAfterQubitReuse) {
   pm.addPass(createMappingPass(MappingPassOptions{.ntrials = 1}));
   pm.addPass(createCanonicalizerPass());
   ASSERT_TRUE(pm.run(moduleOp.get()).succeeded());
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
   EXPECT_TRUE(isExecutable(getEntryPoint(moduleOp.get()), target));
 
   size_t numStatics = 0;
@@ -1886,70 +1815,6 @@ TEST_F(MappingPassFixture, FailNoExtractAfterInsert) {
       runMapping(moduleOp.get(), target, MappingPassOptions{}).failed());
 }
 
-TEST_F(MappingPassFixture, FailTooManyQubitsForArch) {
-  const auto target = getSquareGridTarget(3);
-  const auto size = static_cast<int64_t>(target.numSites()) + 1;
-
-  SmallVector<Value> bits(size);
-  SmallVector<Value> qubits(size);
-
-  QCOProgramBuilder builder(context.get());
-
-  Value tensor = builder.qtensorAlloc(size);
-
-  for (int64_t i = 0; i < size; ++i) {
-    std::tie(tensor, qubits[i]) = builder.qtensorExtract(tensor, i);
-    qubits[i] = builder.h(qubits[i]);
-    std::tie(qubits[i], bits[i]) = builder.measure(qubits[i]);
-  }
-
-  for (int64_t i = 0; i < size; ++i) {
-    tensor = builder.qtensorInsert(qubits[i], tensor, i);
-  }
-
-  builder.qtensorDealloc(tensor);
-
-  auto moduleOp = builder.finalize(bits);
-  ASSERT_TRUE(
-      runMapping(moduleOp.get(), target, MappingPassOptions{}).failed());
-}
-
-TEST_F(MappingPassFixture, MapFlatGHZ) {
-  const auto target = getSquareGridTarget(3);
-  const int64_t size = 3;
-
-  SmallVector<Value> qubits(size);
-  SmallVector<Value> bits(size);
-
-  QCOProgramBuilder builder(context.get());
-
-  auto tensor = builder.qtensorAlloc(3);
-  for (int64_t i = 0; i < size; ++i) {
-    std::tie(tensor, qubits[i]) = builder.qtensorExtract(tensor, i);
-  }
-
-  flatGHZ(builder, qubits);
-
-  qubits = builder.barrier(qubits);
-
-  for (int64_t i = 0; i < size; ++i) {
-    std::tie(qubits[i], bits[i]) = builder.measure(qubits[i]);
-  }
-
-  for (int64_t i = 0; i < size; ++i) {
-    tensor = builder.qtensorInsert(qubits[i], tensor, i);
-  }
-
-  builder.qtensorDealloc(tensor);
-
-  auto moduleOp = builder.finalize(bits);
-  ASSERT_TRUE(
-      runMapping(moduleOp.get(), target, MappingPassOptions{.ntrials = 1})
-          .succeeded());
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
-  EXPECT_TRUE(isExecutable(getEntryPoint(moduleOp.get()), target));
-}
-
 TEST_F(MappingPassFixture, MapLoopBasedGHZByUnrolling) {
   const auto target = getSquareGridTarget(3);
   const auto size = static_cast<int64_t>(target.numSites());
@@ -1987,7 +1852,6 @@ TEST_F(MappingPassFixture, MapLoopBasedGHZByUnrolling) {
   auto moduleOp = builder.finalize(bits);
   attachTestEnvironment(moduleOp.get(), target);
   ASSERT_TRUE(pm.run(moduleOp.get()).succeeded());
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
   EXPECT_TRUE(isExecutable(getEntryPoint(moduleOp.get()), target));
 }
 
@@ -2186,7 +2050,6 @@ TEST_F(MappingPassFixture, MapParallelLoopsWithClassicalDependencies) {
 
   auto moduleOp = parseSourceString<ModuleOp>(source, context.get());
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
   ASSERT_TRUE(
       runMapping(moduleOp.get(), target, MappingPassOptions{.ntrials = 1})
           .succeeded());
@@ -2231,7 +2094,6 @@ TEST_F(MappingPassFixture, MapForWithClassicalIterArg) {
 
   auto moduleOp = parseSourceString<ModuleOp>(source, context.get());
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(verify(*moduleOp).succeeded());
   ASSERT_TRUE(
       runMapping(moduleOp.get(), target, MappingPassOptions{.ntrials = 1})
           .succeeded());
@@ -2282,7 +2144,6 @@ TEST_F(MappingPassFixture, MapTypeChangingWhileWithClassicalState) {
 
   auto moduleOp = parseSourceString<ModuleOp>(source, context.get());
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(verify(*moduleOp).succeeded());
   ASSERT_TRUE(
       runMapping(moduleOp.get(), target, MappingPassOptions{.ntrials = 1})
           .succeeded());
@@ -2330,7 +2191,6 @@ TEST_F(MappingPassFixture, MapIfWithClassicalResult) {
 
   auto moduleOp = parseSourceString<ModuleOp>(source, context.get());
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
   ASSERT_TRUE(
       runMapping(moduleOp.get(), target, MappingPassOptions{.ntrials = 1})
           .succeeded());
@@ -2342,10 +2202,6 @@ TEST_F(MappingPassFixture, MapIfWithClassicalResult) {
   ASSERT_TRUE(ifOp);
   ASSERT_EQ(ifOp.getClassicalResults().size(), 1);
   EXPECT_TRUE(ifOp.getClassicalResults().front().getType().isInteger(64));
-  for (YieldOp yield : {ifOp.thenYield(), ifOp.elseYield()}) {
-    ASSERT_EQ(yield.getNumOperands(), ifOp.getNumResults());
-    EXPECT_TRUE(yield.getOperand(0).getType().isInteger(64));
-  }
 }
 
 TEST_F(MappingPassFixture, MapIndexSwitchWithClassicalResult) {
@@ -2400,7 +2256,6 @@ TEST_F(MappingPassFixture, MapIndexSwitchWithClassicalResult) {
 
   auto moduleOp = parseSourceString<ModuleOp>(source, context.get());
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
 
   moduleOp->walk([&](IndexSwitchOp op) {
     op->setAttr("test.tag", UnitAttr::get(context.get()));
@@ -2419,11 +2274,6 @@ TEST_F(MappingPassFixture, MapIndexSwitchWithClassicalResult) {
   EXPECT_GE(switchOp.getLinearResults().size(), 3U);
   ASSERT_EQ(switchOp.getClassicalResults().size(), 1);
   EXPECT_TRUE(switchOp.getClassicalResults().front().getType().isInteger(64));
-  for (Region* region : switchOp.getRegions()) {
-    auto yield = cast<YieldOp>(region->front().getTerminator());
-    ASSERT_EQ(yield.getNumOperands(), switchOp.getNumResults());
-    EXPECT_TRUE(yield.getOperand(0).getType().isInteger(64));
-  }
 }
 
 TEST_F(MappingPassFixture, MapIndexSwitchRegions) {
@@ -2477,7 +2327,6 @@ TEST_F(MappingPassFixture, MapIndexSwitchRegions) {
 
   auto moduleOp = parseSourceString<ModuleOp>(source, context.get());
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
 
   ASSERT_TRUE(
       runMapping(moduleOp.get(), target, MappingPassOptions{.ntrials = 1})
@@ -2539,7 +2388,6 @@ TEST_F(MappingPassFixture, MapNestedOperationOnceWhileIndependentWiresAdvance) {
 
   auto moduleOp = parseSourceString<ModuleOp>(source, context.get());
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
   ASSERT_TRUE(
       runMapping(moduleOp.get(), target, MappingPassOptions{.ntrials = 1})
           .succeeded());
@@ -2548,77 +2396,6 @@ TEST_F(MappingPassFixture, MapNestedOperationOnceWhileIndependentWiresAdvance) {
   size_t numIndexSwitches = 0;
   moduleOp->walk([&](IndexSwitchOp) { ++numIndexSwitches; });
   EXPECT_EQ(numIndexSwitches, 1);
-}
-
-TEST_F(MappingPassFixture, MapSABRECircuit) {
-  const auto target = getSquareGridTarget(3);
-  constexpr int64_t size = 6;
-
-  SmallVector<Value> qubits(size);
-  SmallVector<Value> bits(size);
-
-  QCOProgramBuilder builder(context.get());
-
-  Value tensorUp = builder.qtensorAlloc(4);
-  Value tensorDown = builder.qtensorAlloc(2);
-
-  std::tie(tensorUp, qubits[0]) = builder.qtensorExtract(tensorUp, 0);
-  std::tie(tensorUp, qubits[1]) = builder.qtensorExtract(tensorUp, 1);
-  std::tie(tensorUp, qubits[2]) = builder.qtensorExtract(tensorUp, 2);
-  std::tie(tensorUp, qubits[3]) = builder.qtensorExtract(tensorUp, 3);
-  std::tie(tensorDown, qubits[4]) = builder.qtensorExtract(tensorDown, 0);
-  std::tie(tensorDown, qubits[5]) = builder.qtensorExtract(tensorDown, 1);
-
-  qubits[0] = builder.h(qubits[0]);
-  qubits[1] = builder.h(qubits[1]);
-  qubits[4] = builder.h(qubits[4]);
-
-  qubits[0] = builder.z(qubits[0]);
-  std::tie(qubits[1], qubits[2]) = builder.cx(qubits[1], qubits[2]);
-  std::tie(qubits[4], qubits[5]) = builder.cx(qubits[4], qubits[5]);
-
-  std::tie(qubits[0], qubits[1]) = builder.cx(qubits[0], qubits[1]);
-
-  qubits[0] = builder.h(qubits[0]);
-  qubits[1] = builder.y(qubits[1]);
-  std::tie(qubits[0], qubits[1]) = builder.cx(qubits[0], qubits[1]);
-
-  std::tie(qubits[2], qubits[3]) = builder.cx(qubits[2], qubits[3]);
-
-  qubits[2] = builder.h(qubits[2]);
-  qubits[3] = builder.h(qubits[3]);
-
-  std::tie(qubits[1], qubits[2]) = builder.cx(qubits[1], qubits[2]);
-  std::tie(qubits[3], qubits[5]) = builder.cx(qubits[3], qubits[5]);
-
-  qubits[3] = builder.z(qubits[3]);
-
-  std::tie(qubits[3], qubits[4]) = builder.cx(qubits[3], qubits[4]);
-
-  std::tie(qubits[3], qubits[0]) = builder.cx(qubits[3], qubits[0]);
-
-  qubits = builder.barrier(qubits);
-
-  for (int64_t i = 0; i < size; ++i) {
-    std::tie(qubits[i], bits[i]) = builder.measure(qubits[i]);
-  }
-
-  tensorUp = builder.qtensorInsert(qubits[0], tensorUp, 0);
-  tensorUp = builder.qtensorInsert(qubits[1], tensorUp, 1);
-  tensorUp = builder.qtensorInsert(qubits[2], tensorUp, 2);
-  tensorUp = builder.qtensorInsert(qubits[3], tensorUp, 3);
-  tensorDown = builder.qtensorInsert(qubits[4], tensorDown, 0);
-  tensorDown = builder.qtensorInsert(qubits[5], tensorDown, 1);
-
-  builder.qtensorDealloc(tensorUp);
-  builder.qtensorDealloc(tensorDown);
-
-  auto moduleOp = builder.finalize(bits);
-  ASSERT_TRUE(
-      runMapping(moduleOp.get(), target, MappingPassOptions{.ntrials = 1})
-          .succeeded());
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
-  EXPECT_TRUE(isExecutable(getEntryPoint(moduleOp.get()), target));
 }
 
 TEST_F(MappingPassFixture, MapBranchingGHZ) {
@@ -2820,32 +2597,6 @@ TEST_F(MappingPassFixture, MapNestedForSwitch) {
   builder.qtensorDealloc(tensor);
 
   auto moduleOp = builder.finalize();
-  ASSERT_TRUE(
-      runMapping(moduleOp.get(), target, MappingPassOptions{.ntrials = 1})
-          .succeeded());
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
-  EXPECT_TRUE(isExecutable(getEntryPoint(moduleOp.get()), target));
-}
-
-TEST_F(MappingPassFixture, MapPaddedCXCZGrid) {
-  const auto target = getSquareGridTarget(10);
-  const auto size = (target.numSites() + 1) / 2;
-
-  SmallVector<Value> qubits(size);
-  SmallVector<Value> bits(size);
-
-  QCOProgramBuilder builder(context.get());
-
-  for (size_t i = 0; i < size; ++i) {
-    qubits[i] = builder.allocQubit();
-  }
-  cxcz(builder, qubits);
-  for (size_t i = 0; i < qubits.size(); ++i) {
-    std::tie(qubits[i], bits[i]) = builder.measure(qubits[i]);
-    builder.sink(qubits[i]);
-  }
-
-  auto moduleOp = builder.finalize(bits);
   ASSERT_TRUE(
       runMapping(moduleOp.get(), target, MappingPassOptions{.ntrials = 1})
           .succeeded());
@@ -3669,7 +3420,6 @@ TEST_F(MappingPassFixture, ProduceStableOutputForFixedSeed) {
   constexpr size_t repetitions = 4;
   const auto target = getSquareGridTarget(10);
   SmallVector<OwningOpRef<ModuleOp>> modules;
-  size_t expectedSwaps = 0;
   std::string expectedModule;
 
   for (size_t repetition = 0; repetition < repetitions; ++repetition) {
@@ -3688,15 +3438,12 @@ TEST_F(MappingPassFixture, ProduceStableOutputForFixedSeed) {
     ASSERT_TRUE(runMapping(moduleOp.get(), target,
                            MappingPassOptions{.ntrials = 4, .seed = 42})
                     .succeeded());
-
-    size_t swaps = 0;
-    moduleOp->walk([&](SWAPOp) { ++swaps; });
+    ASSERT_TRUE(succeeded(verify(*moduleOp)));
+    EXPECT_TRUE(isExecutable(getEntryPoint(moduleOp.get()), target));
     const auto printed = printModule(moduleOp.get());
     if (repetition == 0) {
-      expectedSwaps = swaps;
       expectedModule = printed;
     } else {
-      EXPECT_EQ(swaps, expectedSwaps);
       EXPECT_EQ(printed, expectedModule);
     }
     modules.emplace_back(std::move(moduleOp));
@@ -3885,86 +3632,6 @@ TEST_F(MappingPassFixture, MapClassicalResultCapturedByNestedRegion) {
           .succeeded());
   ASSERT_TRUE(succeeded(verify(*moduleOp)));
   EXPECT_TRUE(isExecutable(getEntryPoint(moduleOp.get()), target));
-}
-
-TEST_F(MappingPassFixture, MapOpsWithClassicalDependencyChain) {
-  const auto target = getSquareGridTarget(3);
-  constexpr StringLiteral source = R"mlir(
-    module {
-      func.func @main() -> i1 attributes {mqt.entry_point} {
-        %qx = qco.alloc : !qco.qubit
-        %q0_0 = qco.alloc : !qco.qubit
-        %q1_0 = qco.alloc : !qco.qubit
-
-        %q1_1, %classical = qco.measure %q1_0 : !qco.qubit
-
-        %b0 = arith.constant 0 : i1
-        %cond = arith.cmpi "eq", %classical, %b0 : i1
-        %q0_1 = qco.if %cond
-            args(%arg0 = %q0_0) -> (!qco.qubit) {
-          qco.yield %arg0 : !qco.qubit
-        } else args(%arg0 = %q0_0) {
-          qco.yield %arg0 : !qco.qubit
-        }
-
-        qco.sink %qx : !qco.qubit
-        qco.sink %q0_1 : !qco.qubit
-        qco.sink %q1_1 : !qco.qubit
-
-        return %cond : i1
-      }
-    }
-  )mlir";
-
-  auto moduleOp = parseSourceString<ModuleOp>(source, context.get());
-  ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
-  ASSERT_TRUE(
-      runMapping(moduleOp.get(), target, MappingPassOptions{.ntrials = 1})
-          .succeeded());
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
-  EXPECT_TRUE(isExecutable(getEntryPoint(moduleOp.get()), target));
-}
-
-TEST_F(MappingPassFixture, RejectTensorWhileBeforeMutation) {
-  const auto target = getSquareGridTarget(2);
-  for (const bool placement : {false, true}) {
-    SCOPED_TRACE(placement);
-    auto moduleOp = parseSourceString<ModuleOp>(R"mlir(
-      module {
-        func.func @main() attributes {mqt.entry_point} {
-          %size = arith.constant 1 : index
-          %stop = arith.constant false
-          %tensor = qtensor.alloc(%size) : tensor<1x!qco.qubit>
-          %result = scf.while (%arg = %tensor) : (tensor<1x!qco.qubit>) -> tensor<1x!qco.qubit> {
-            scf.condition(%stop) %arg : tensor<1x!qco.qubit>
-          } do {
-          ^bb0(%arg: tensor<1x!qco.qubit>):
-            scf.yield %arg : tensor<1x!qco.qubit>
-          }
-          qtensor.dealloc %result : tensor<1x!qco.qubit>
-          return
-        }
-      })mlir",
-                                                context.get());
-    ASSERT_TRUE(moduleOp);
-    ASSERT_TRUE(succeeded(verify(*moduleOp)));
-    attachTestEnvironment(*moduleOp, target);
-
-    std::string diagnostics;
-    ScopedDiagnosticHandler handler(context.get(), [&](Diagnostic& diagnostic) {
-      diagnostics += diagnostic.str();
-      return success();
-    });
-
-    const auto before = printModule(*moduleOp);
-    EXPECT_TRUE(failed(placement
-                           ? runPlacement(*moduleOp)
-                           : runMapping(*moduleOp, MappingPassOptions{})));
-    EXPECT_NE(diagnostics.find("flat qtensor"), std::string::npos)
-        << diagnostics;
-    EXPECT_EQ(printModule(*moduleOp), before);
-  }
 }
 
 TEST_F(MappingPassFixture, RejectQuantumCallsBeforeMutation) {

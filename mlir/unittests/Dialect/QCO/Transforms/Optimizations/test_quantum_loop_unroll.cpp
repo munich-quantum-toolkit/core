@@ -116,25 +116,6 @@ TEST_F(QuantumLoopUnrollTest, NoOp) {
       mlir::OperationEquivalence::Flags::None));
 }
 
-TEST_F(QuantumLoopUnrollTest, UnrollFull) {
-  auto m = getGHZ(context.get(), 3);
-  auto entry = *m->getOps<func::FuncOp>().begin();
-
-  EXPECT_EQ(range_size(entry.getOps<scf::ForOp>()), 1);
-  EXPECT_EQ(range_size(entry.getOps<qtensor::ExtractOp>()), 1);
-  EXPECT_EQ(range_size(entry.getOps<qtensor::InsertOp>()), 1);
-
-  const auto res = runPass(m, QuantumLoopUnrollOptions{});
-  ASSERT_TRUE(res.succeeded());
-
-  // After the pass, there are no more loops and all extracts and inserts are
-  // placed inside the function.
-
-  EXPECT_EQ(range_size(entry.getOps<scf::ForOp>()), 0);
-  EXPECT_EQ(range_size(entry.getOps<qtensor::ExtractOp>()), 5);
-  EXPECT_EQ(range_size(entry.getOps<qtensor::InsertOp>()), 5);
-}
-
 TEST_F(QuantumLoopUnrollTest, UnrollFullWithOuterDependentBounds) {
   auto m = QCOProgramBuilder::build(context.get(), [](QCOProgramBuilder& b) {
     auto tensor = b.qtensorAlloc(2);

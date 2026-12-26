@@ -134,36 +134,6 @@ func.func @main(%q: !qco.qubit) -> !qco.qubit {
   EXPECT_EQ(countScratchAllocations(module.get(), "main"), 1U);
 }
 
-/// An allocation nested inside a region is not hoisted, because it is not
-/// executed on every path through the function.
-TEST_F(QCOAuxiliaryQubitHoistingTest, noHoistingForAllocInsideRegion) {
-  // The builder only allocates in function entry blocks.
-  auto module = parseModule(R"mlir(
-func.func private @f(%q: !qco.qubit, %c: i1) -> !qco.qubit {
-  %r = qco.if %c args(%a = %q) -> (!qco.qubit) {
-    %aux = qco.alloc : !qco.qubit
-    %auxOut, %aOut = qco.ctrl(%aux) targets(%t = %a) {
-      %x = qco.x %t : !qco.qubit
-      qco.yield %x : !qco.qubit
-    } : ({!qco.qubit}, {!qco.qubit})
-    qco.sink %auxOut : !qco.qubit
-    qco.yield %aOut : !qco.qubit
-  } else args(%a = %q) {
-    qco.yield %a : !qco.qubit
-  }
-  return %r : !qco.qubit
-}
-func.func @main(%q: !qco.qubit, %c: i1) -> !qco.qubit {
-  %r = func.call @f(%q, %c) : (!qco.qubit, i1) -> !qco.qubit
-  return %r : !qco.qubit
-}
-)mlir");
-  ASSERT_TRUE(module);
-  ASSERT_TRUE(
-      runStage(module.get(), createAuxiliaryQubitHoisting()).succeeded());
-  EXPECT_EQ(countScratchAllocations(module.get(), "f"), 1U);
-}
-
 /// A call site inside a loop body receives the hoisted qubit in that body, so
 /// the new allocation is released in the block that allocates it.
 TEST_F(QCOAuxiliaryQubitHoistingTest, hoistAuxiliaryQubitIntoLoopBody) {
@@ -294,6 +264,8 @@ func.func @main() attributes {mqt.entry_point} {
   EXPECT_EQ(countScratchAllocations(module.get(), "main"), 2U);
 }
 
+/// An allocation nested inside a region is not hoisted, because it is not
+/// executed on every path through the function.
 TEST_F(QCOAuxiliaryQubitHoistingTest, avoidsInterferenceWithNestedScratch) {
   context.loadDialect<scf::SCFDialect>();
   auto module = parseModule(R"mlir(

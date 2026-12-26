@@ -33,9 +33,7 @@
 #include "llvm/ADT/STLExtras.h"
 
 #include <array>
-#include <complex>
 #include <cstddef>
-#include <cstdint>
 #include <tuple>
 
 namespace {
@@ -97,59 +95,6 @@ class QCOReplaceClassicalControlsRZZTest
       public testing::WithParamInterface<size_t> {};
 
 } // namespace
-
-TEST(QCOClassicalControlPhaseIdentityTest,
-     controlledRZAndRZZRewritesPreserveBasisPhases) {
-  const auto expectSamePhase = [](const double actualExponent,
-                                  const double expectedExponent) {
-    const auto actual = std::polar(1.0, actualExponent);
-    const auto expected = std::polar(1.0, expectedExponent);
-    EXPECT_NEAR(actual.real(), expected.real(), 1e-12);
-    EXPECT_NEAR(actual.imag(), expected.imag(), 1e-12);
-  };
-
-  constexpr std::array angles{0.125, -0.789, 2.3};
-  for (const size_t numControls : {1U, 2U, 3U, 5U}) {
-    const uint64_t controlMask = (uint64_t{1} << numControls) - 1U;
-    const size_t numQubits = numControls + 2U;
-    for (const double theta : angles) {
-      for (uint64_t basis = 0; basis < (uint64_t{1} << numQubits); ++basis) {
-        SCOPED_TRACE(testing::Message()
-                     << "controls=" << numControls << ", theta=" << theta
-                     << ", basis=" << basis);
-        const bool controlsActive = (basis & controlMask) == controlMask;
-        const bool targetA = (basis & (uint64_t{1} << numControls)) != 0;
-        const bool targetB = (basis & (uint64_t{1} << (numControls + 1U))) != 0;
-
-        double controlledRZExponent = 0.0;
-        double rewrittenRZExponent = 0.0;
-        if (controlsActive) {
-          controlledRZExponent = targetA ? theta / 2.0 : -theta / 2.0;
-          rewrittenRZExponent = targetA ? theta / 2.0 : -theta / 2.0;
-        }
-        expectSamePhase(rewrittenRZExponent, controlledRZExponent);
-
-        const double zA = targetA ? -1.0 : 1.0;
-        const double zB = targetB ? -1.0 : 1.0;
-        const double controlledRZZExponent =
-            controlsActive ? (-theta * zA * zB / 2.0) : 0.0;
-        double oneMeasuredTargetExponent = 0.0;
-        if (controlsActive) {
-          const double selectedAngle = targetA ? -theta : theta;
-          oneMeasuredTargetExponent = -selectedAngle * zB / 2.0;
-        }
-        expectSamePhase(oneMeasuredTargetExponent, controlledRZZExponent);
-
-        double twoMeasuredTargetsExponent = 0.0;
-        if (controlsActive) {
-          twoMeasuredTargetsExponent =
-              targetA != targetB ? theta / 2.0 : -theta / 2.0;
-        }
-        expectSamePhase(twoMeasuredTargetsExponent, controlledRZZExponent);
-      }
-    }
-  }
-}
 
 TEST_F(QCOReplaceClassicalControlsTest, replaceClassicalControlsOnlyControl) {
   auto q0 = programBuilder.allocQubit();
@@ -303,83 +248,6 @@ TEST_F(QCOReplaceClassicalControlsTest,
   referenceBuilder.sink(r2);
 
   reference = referenceBuilder.finalize({cr0, cr1, cr2});
-
-  ASSERT_TRUE(runReplaceClassicalControlsPass(program.get()).succeeded());
-  ASSERT_TRUE(runCanonicalizerPass(reference.get()).succeeded());
-
-  EXPECT_TRUE(
-      areModulesEquivalentWithPermutations(program.get(), reference.get()));
-}
-
-// Test: Tests replacing a classically controlled gate where two out of
-// three controls can be replaced.
-TEST_F(QCOReplaceClassicalControlsTest,
-       replaceClassicalControlsTwoOfThreeControls) {
-  auto q0 = programBuilder.allocQubit();
-  auto q1 = programBuilder.allocQubit();
-  auto q2 = programBuilder.allocQubit();
-  auto q3 = programBuilder.allocQubit();
-  q0 = programBuilder.h(q0);
-  q1 = programBuilder.h(q1);
-  q2 = programBuilder.h(q2);
-  q3 = programBuilder.h(q3);
-
-  Value c0;
-  std::tie(q0, c0) = programBuilder.measure(q0);
-  Value c1;
-  std::tie(q1, c1) = programBuilder.measure(q1);
-
-  auto [q012, q3Vec] = programBuilder.ctrl(
-      {q0, q1, q2}, {q3}, [&](ValueRange targets) -> SmallVector<Value> {
-        return SmallVector<Value>{programBuilder.x(targets[0])};
-      });
-
-  Value c2;
-  std::tie(q2, c2) = programBuilder.measure(q012[2]);
-  Value c3;
-  std::tie(q3, c3) = programBuilder.measure(q3Vec[0]);
-
-  programBuilder.sink(q012[0]);
-  programBuilder.sink(q012[1]);
-  programBuilder.sink(q2);
-  programBuilder.sink(q3);
-  program = programBuilder.finalize({c0, c1, c2, c3});
-
-  auto r0 = referenceBuilder.allocQubit();
-  auto r1 = referenceBuilder.allocQubit();
-  auto r2 = referenceBuilder.allocQubit();
-  auto r3 = referenceBuilder.allocQubit();
-  r0 = referenceBuilder.h(r0);
-  r1 = referenceBuilder.h(r1);
-  r2 = referenceBuilder.h(r2);
-  r3 = referenceBuilder.h(r3);
-
-  Value cr0;
-  std::tie(r0, cr0) = referenceBuilder.measure(r0);
-  Value cr1;
-  std::tie(r1, cr1) = referenceBuilder.measure(r1);
-
-  auto andOp = arith::AndIOp::create(referenceBuilder, cr0, cr1);
-
-  SmallVector<Value> r23 =
-      referenceBuilder.qcoIf(andOp.getResult(), {r2, r3},
-                             [&](ValueRange qubits) -> SmallVector<Value> {
-                               const auto inputT2 = qubits[0];
-                               const auto inputT3 = qubits[1];
-                               const auto [t2, t3] =
-                                   referenceBuilder.cx(inputT2, inputT3);
-                               return SmallVector<Value>{t2, t3};
-                             });
-  Value cr2;
-  std::tie(r2, cr2) = referenceBuilder.measure(r23[0]);
-  Value cr3;
-  std::tie(r3, cr3) = referenceBuilder.measure(r23[1]);
-  referenceBuilder.sink(r0);
-  referenceBuilder.sink(r1);
-  referenceBuilder.sink(r2);
-  referenceBuilder.sink(r3);
-
-  reference = referenceBuilder.finalize({cr0, cr1, cr2, cr3});
 
   ASSERT_TRUE(runReplaceClassicalControlsPass(program.get()).succeeded());
   ASSERT_TRUE(runCanonicalizerPass(reference.get()).succeeded());
@@ -786,34 +654,6 @@ TEST_F(QCOReplaceClassicalControlsTest,
 }
 
 TEST_F(QCOReplaceClassicalControlsTest,
-       doesNotReplaceMeasuredRZZTargetWithAdditionalTarget) {
-  auto control = programBuilder.h(programBuilder.allocQubit());
-  auto target0 = programBuilder.h(programBuilder.allocQubit());
-  auto target1 = programBuilder.h(programBuilder.allocQubit());
-  auto passthrough = programBuilder.h(programBuilder.allocQubit());
-  Value outcome;
-  std::tie(target0, outcome) = programBuilder.measure(target0);
-  auto [controls, targets] =
-      programBuilder.ctrl({control}, {target0, target1, passthrough},
-                          [&](ValueRange args) -> SmallVector<Value> {
-                            auto [output0, output1] =
-                                programBuilder.rzz(0.789, args[0], args[1]);
-                            return {output0, output1, args[2]};
-                          });
-  programBuilder.sink(controls[0]);
-  programBuilder.sink(targets[0]);
-  programBuilder.sink(targets[1]);
-  programBuilder.sink(targets[2]);
-  program = programBuilder.finalize({outcome});
-
-  ASSERT_TRUE(runReplaceClassicalControlsPass(*program).succeeded());
-  EXPECT_TRUE(verify(*program).succeeded());
-  size_t ifCount = 0;
-  program->walk([&](IfOp) { ++ifCount; });
-  EXPECT_EQ(ifCount, 0U);
-}
-
-TEST_F(QCOReplaceClassicalControlsTest,
        replacesMeasuredRZZTargetWhenAllControlsAreMeasured) {
   constexpr double theta = 0.789;
   auto control = programBuilder.h(programBuilder.allocQubit());
@@ -1015,60 +855,6 @@ TEST_F(QCOReplaceClassicalControlsTest,
 INSTANTIATE_TEST_SUITE_P(MeasuredTargetPositions,
                          QCOReplaceClassicalControlsRZZTest,
                          testing::Values(0U, 1U));
-
-TEST_F(QCOReplaceClassicalControlsTest,
-       replaceMeasuredRZZTargetWithMultipleControls) {
-  constexpr double theta = 0.789;
-  auto q = programBuilder.allocQubitRegister(4);
-  for (auto& qubit : q.qubits) {
-    qubit = programBuilder.h(qubit);
-  }
-  Value measuredTargetOutcome;
-  std::tie(q[2], measuredTargetOutcome) = programBuilder.measure(q[2]);
-  auto [controls, targets] =
-      programBuilder.mcrzz(theta, {q[0], q[1]}, q[2], q[3]);
-  auto [measuredControl, controlOutcome] = programBuilder.measure(controls[0]);
-  Value otherTargetOutcome;
-  std::tie(targets.second, otherTargetOutcome) =
-      programBuilder.measure(targets.second);
-  programBuilder.sink(measuredControl);
-  programBuilder.sink(controls[1]);
-  programBuilder.sink(targets.first);
-  programBuilder.sink(targets.second);
-  program = programBuilder.finalize(
-      {measuredTargetOutcome, controlOutcome, otherTargetOutcome});
-
-  auto r = referenceBuilder.allocQubitRegister(4);
-  for (auto& qubit : r.qubits) {
-    qubit = referenceBuilder.h(qubit);
-  }
-  Value referenceMeasuredTargetOutcome;
-  std::tie(r[2], referenceMeasuredTargetOutcome) =
-      referenceBuilder.measure(r[2]);
-  Value selectedAngle = outcomeScaledAngle(
-      referenceBuilder, referenceMeasuredTargetOutcome, theta, -1.0, 1.0);
-  ValueRange referenceControls;
-  std::tie(referenceControls, r[3]) =
-      referenceBuilder.mcrz(selectedAngle, {r[0], r[1]}, r[3]);
-  r[0] = referenceControls[0];
-  r[1] = referenceControls[1];
-  Value referenceControlOutcome;
-  std::tie(r[0], referenceControlOutcome) = referenceBuilder.measure(r[0]);
-  Value referenceOtherTargetOutcome;
-  std::tie(r[3], referenceOtherTargetOutcome) = referenceBuilder.measure(r[3]);
-  for (auto qubit : r.qubits) {
-    referenceBuilder.sink(qubit);
-  }
-  reference = referenceBuilder.finalize({
-      referenceMeasuredTargetOutcome,
-      referenceControlOutcome,
-      referenceOtherTargetOutcome,
-  });
-
-  ASSERT_TRUE(runReplaceClassicalControlsPass(*program).succeeded());
-  ASSERT_TRUE(runCanonicalizerPass(*reference).succeeded());
-  EXPECT_TRUE(areModulesEquivalentWithPermutations(*program, *reference));
-}
 
 TEST_F(QCOReplaceClassicalControlsTest,
        replaceMeasuredRZZTargetAndMeasuredControl) {

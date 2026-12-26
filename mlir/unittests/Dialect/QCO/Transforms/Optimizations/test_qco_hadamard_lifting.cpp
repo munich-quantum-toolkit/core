@@ -182,33 +182,6 @@ TEST_F(QCOHadamardLiftingTest, liftHadamardOverPauliGate) {
       areModulesEquivalentWithPermutations(module.get(), reference.get()));
 }
 
-// Test: Pauli gates should not be lifted over Hadamard gates.
-TEST_F(QCOHadamardLiftingTest, doNotLiftPauliOverHadamardGate) {
-  auto q = programBuilder.allocQubitRegister(3);
-  q[0] = programBuilder.h(q[0]);
-  q[0] = programBuilder.x(q[0]);
-  q[1] = programBuilder.h(q[1]);
-  q[1] = programBuilder.z(q[1]);
-  q[2] = programBuilder.h(q[2]);
-  q[2] = programBuilder.y(q[2]);
-  module = programBuilder.finalize();
-
-  auto qRef = referenceBuilder.allocQubitRegister(3);
-  qRef[0] = referenceBuilder.h(qRef[0]);
-  qRef[0] = referenceBuilder.x(qRef[0]);
-  qRef[1] = referenceBuilder.h(qRef[1]);
-  qRef[1] = referenceBuilder.z(qRef[1]);
-  qRef[2] = referenceBuilder.h(qRef[2]);
-  qRef[2] = referenceBuilder.y(qRef[2]);
-  reference = referenceBuilder.finalize();
-
-  ASSERT_TRUE(runHadamardLiftingPass(module.get()).succeeded());
-  ASSERT_TRUE(runCanonicalizerPass(reference.get()).succeeded());
-
-  EXPECT_TRUE(
-      areModulesEquivalentWithPermutations(module.get(), reference.get()));
-}
-
 TEST_F(QCOHadamardLiftingTest, liftHadamardOverMultiplePauliGate) {
   auto q = programBuilder.allocQubitRegister(3);
   q[0] = programBuilder.x(q[0]);

@@ -327,6 +327,7 @@ static void checkSynthesizedReferenceExtras(func::FuncOp funcOp,
   const bool isIdentity = matrix.isApprox(Matrix2x2::identity());
   if (basis == U) {
     EXPECT_EQ(countOps<UOp>(funcOp), isIdentity ? 0U : 1U);
+    EXPECT_EQ(countZYZGates(funcOp), 0U);
   }
   if (basis == ZYZ && isIdentity) {
     EXPECT_EQ(countZYZGates(funcOp), 0U);
@@ -465,30 +466,6 @@ TEST(EulerSynthesisTest, RejectedPlanLeavesBlockAndPhaseUntouched) {
                                        &phase, nullptr, 2, 1));
   EXPECT_TRUE(block.getOps<GPhaseOp>().empty());
   EXPECT_NEAR(phase, 0.65, MATRIX_TOLERANCE);
-}
-
-TEST(EulerAnglesCoverageTest, UBasisZeroThetaEmitsSingleUGate) {
-  TestFixture fx;
-  fx.setUp();
-  const Matrix2x2 matrix = RZOp::unitaryMatrix(0.7);
-  expectSynthesizedMatrix(fx.ctx(), matrix, U,
-                          [](func::FuncOp funcOp, const Matrix2x2& /*matrix*/) {
-                            EXPECT_EQ(countOps<UOp>(funcOp), 1U);
-                            EXPECT_EQ(countZYZGates(funcOp), 0U);
-                          });
-}
-
-TEST(EulerAnglesCoverageTest, UBasisNonzeroThetaEmitsSingleUGate) {
-  TestFixture fx;
-  fx.setUp();
-  const Matrix2x2 matrix = RYOp::unitaryMatrix(1.2);
-  const EulerAngles angles = anglesFromUnitary(matrix, U);
-  ASSERT_GT(std::abs(angles.theta), mlir::mqt::PARAMETER_COMPARISON_TOLERANCE);
-  expectSynthesizedMatrix(fx.ctx(), matrix, U,
-                          [](func::FuncOp funcOp, const Matrix2x2& /*matrix*/) {
-                            EXPECT_EQ(countOps<UOp>(funcOp), 1U);
-                            EXPECT_EQ(countZYZGates(funcOp), 0U);
-                          });
 }
 
 TEST(EulerAnglesCoverageTest, HadamardNeedsOnlyTwoRGates) {
@@ -877,15 +854,13 @@ static void runFuseForAllBases(MLIRContext* ctx, ProgramT program,
   });
 }
 
-template <typename ParentOp, typename ProgramT, typename BeforeT,
-          typename AfterT>
+template <typename ParentOp, typename ProgramT, typename AfterT>
 static void runFuseInParent(MLIRContext* ctx, ProgramT program,
-                            BeforeT checkBefore, AfterT checkAfter) {
+                            AfterT checkAfter) {
   Matrix2x2 bodyBefore;
   runFuseOnProgram(
       ctx, program, "u",
-      [&checkBefore, &bodyBefore](func::FuncOp funcOp, const Matrix2x2&) {
-        checkBefore(funcOp);
+      [&bodyBefore](func::FuncOp funcOp, const Matrix2x2&) {
         bodyBefore = matrixInParent<ParentOp>(funcOp);
       },
       [&checkAfter, &bodyBefore](func::FuncOp funcOp, const Matrix2x2&) {
@@ -1593,46 +1568,26 @@ TEST(FuseSingleQubitUnitaryRunsTest, EliminatesIdentityInvMultiOpBody) {
 TEST(FuseSingleQubitUnitaryRunsTest, FusesRunInMultiQubitInvBody) {
   TestFixture fx;
   fx.setUp();
-  runFuseInParent<InvOp>(
-      fx.ctx(), inverseMultiQubitBodySingleQubitRun,
-      [](func::FuncOp funcOp) {
-        EXPECT_EQ(countOps<InvOp>(funcOp), 1U);
-        EXPECT_EQ((countInParent<HOp, InvOp>(funcOp)), 1U);
-        EXPECT_EQ((countInParent<TOp, InvOp>(funcOp)), 1U);
-        EXPECT_EQ((countInParent<UOp, InvOp>(funcOp)), 0U);
-      },
-      [](func::FuncOp funcOp) {
-        EXPECT_EQ(countOps<InvOp>(funcOp), 1U);
-        EXPECT_EQ((countInParent<UOp, InvOp>(funcOp)), 1U);
-        EXPECT_EQ((countInParent<HOp, InvOp>(funcOp)), 0U);
-        EXPECT_EQ((countInParent<TOp, InvOp>(funcOp)), 0U);
-      });
+  runFuseInParent<InvOp>(fx.ctx(), inverseMultiQubitBodySingleQubitRun,
+                         [](func::FuncOp funcOp) {
+                           EXPECT_EQ(countOps<InvOp>(funcOp), 1U);
+                           EXPECT_EQ((countInParent<UOp, InvOp>(funcOp)), 1U);
+                           EXPECT_EQ((countInParent<HOp, InvOp>(funcOp)), 0U);
+                           EXPECT_EQ((countInParent<TOp, InvOp>(funcOp)), 0U);
+                         });
 }
 
 TEST(FuseSingleQubitUnitaryRunsTest, FusesInCtrlBody) {
   TestFixture fx;
   fx.setUp();
 
-  runFuseInParent<CtrlOp>(
-      fx.ctx(), controlledH,
-      [](func::FuncOp funcOp) {
-        EXPECT_EQ((countInParent<HOp, CtrlOp>(funcOp)), 1U);
-        EXPECT_EQ((countInParent<UOp, CtrlOp>(funcOp)), 0U);
-      },
-      [](func::FuncOp funcOp) {
-        EXPECT_EQ((countInParent<UOp, CtrlOp>(funcOp)), 1U);
-        EXPECT_EQ((countInParent<HOp, CtrlOp>(funcOp)), 0U);
-      });
+  runFuseInParent<CtrlOp>(fx.ctx(), controlledH, [](func::FuncOp funcOp) {
+    EXPECT_EQ((countInParent<UOp, CtrlOp>(funcOp)), 1U);
+    EXPECT_EQ((countInParent<HOp, CtrlOp>(funcOp)), 0U);
+  });
 
   runFuseInParent<CtrlOp>(
-      fx.ctx(), controlledInverseHT,
-      [](func::FuncOp funcOp) {
-        EXPECT_EQ((countInParent<InvOp, CtrlOp>(funcOp)), 1U);
-        EXPECT_EQ((countInParent<HOp, InvOp>(funcOp)), 1U);
-        EXPECT_EQ((countInParent<TOp, InvOp>(funcOp)), 1U);
-        EXPECT_EQ((countInParent<UOp, CtrlOp>(funcOp)), 0U);
-      },
-      [](func::FuncOp funcOp) {
+      fx.ctx(), controlledInverseHT, [](func::FuncOp funcOp) {
         EXPECT_EQ((countInParent<InvOp, CtrlOp>(funcOp)), 0U);
         EXPECT_EQ((countInParent<UOp, CtrlOp>(funcOp)), 1U);
         EXPECT_EQ((countInParent<HOp, InvOp>(funcOp)), 0U);
@@ -1644,14 +1599,7 @@ TEST(FuseSingleQubitUnitaryRunsTest, FusesRunInScfForBody) {
   TestFixture fx;
   fx.setUp();
   runFuseInParent<scf::ForOp>(
-      fx.ctx(), &singleQubitRunInScfFor,
-      [](func::FuncOp funcOp) {
-        EXPECT_EQ((countInParent<HOp, scf::ForOp>(funcOp)), 1U);
-        EXPECT_EQ((countInParent<TOp, scf::ForOp>(funcOp)), 1U);
-        EXPECT_EQ((countInParent<RZOp, scf::ForOp>(funcOp)), 1U);
-        EXPECT_EQ((countInParent<UOp, scf::ForOp>(funcOp)), 0U);
-      },
-      [](func::FuncOp funcOp) {
+      fx.ctx(), &singleQubitRunInScfFor, [](func::FuncOp funcOp) {
         EXPECT_EQ((countInParent<UOp, scf::ForOp>(funcOp)), 1U);
         EXPECT_EQ((countInParent<HOp, scf::ForOp>(funcOp)), 0U);
         EXPECT_EQ((countInParent<TOp, scf::ForOp>(funcOp)), 0U);

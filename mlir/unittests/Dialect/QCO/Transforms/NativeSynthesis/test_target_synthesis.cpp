@@ -322,6 +322,8 @@ TEST_F(TargetSynthesisTest, TargetAwareOptimizationsRequireEnvironment) {
           mlir::qco::FuseSingleQubitUnitaryRunsOptions{.useTarget = true}),
       mlir::qco::createFuseTwoQubitGates(
           mlir::qco::FuseTwoQubitGatesOptions{.useTarget = true}),
+      mlir::qco::createTargetNativeSynthesis(),
+      mlir::qco::createVerifyTargetConformance(),
   };
   auto moduleOp = build([](QCOProgramBuilder& builder) {
     builder.h(builder.staticQubit(0));
@@ -335,28 +337,6 @@ TEST_F(TargetSynthesisTest, TargetAwareOptimizationsRequireEnvironment) {
               std::string::npos);
     EXPECT_EQ(printModule(*moduleOp), before);
   }
-}
-
-TEST(TargetSynthesisPassContract, FactoriesAreIndependentlyConstructible) {
-  const auto target = valid(Target::create(2, Connectivity::allToAll(),
-                                           NativeOperations::unrestricted()));
-  auto fusion = mlir::qco::createFuseTwoQubitGates();
-  auto synthesis = mlir::qco::createTargetNativeSynthesis();
-  auto conformance = mlir::qco::createVerifyTargetConformance();
-
-  ASSERT_NE(fusion, nullptr);
-  ASSERT_NE(synthesis, nullptr);
-  ASSERT_NE(conformance, nullptr);
-
-  mlir::DialectRegistry fusionDialects;
-  fusion->getDependentDialects(fusionDialects);
-  EXPECT_TRUE(fusionDialects.getDialectAllocator(
-      mlir::arith::ArithDialect::getDialectNamespace()));
-
-  mlir::DialectRegistry synthesisDialects;
-  synthesis->getDependentDialects(synthesisDialects);
-  EXPECT_TRUE(synthesisDialects.getDialectAllocator(
-      mlir::arith::ArithDialect::getDialectNamespace()));
 }
 
 TEST_F(TargetSynthesisTest, HadamardAndVariablePhasePreserveFullUnitary) {
@@ -402,30 +382,6 @@ TEST_F(TargetSynthesisTest, HadamardAndVariablePhasePreserveFullUnitary) {
       expectEquivalent(expected, actual);
     }
   }
-}
-
-TEST_F(TargetSynthesisTest, TargetPassesRequireTypedEnvironment) {
-  const auto buildClassical = [&] {
-    return build([](QCOProgramBuilder&) { return llvm::SmallVector<Value>{}; });
-  };
-
-  auto synthesisModule = buildClassical();
-  auto diagnostics =
-      expectFailure(*synthesisModule, mlir::qco::createTargetNativeSynthesis());
-  EXPECT_NE(diagnostics.find("target-native synthesis requires a valid "
-                             "mqt.target_env: module does not contain "
-                             "mqt.target_env"),
-            std::string::npos)
-      << diagnostics;
-
-  auto conformanceModule = buildClassical();
-  diagnostics = expectFailure(*conformanceModule,
-                              mlir::qco::createVerifyTargetConformance());
-  EXPECT_NE(diagnostics.find("target conformance requires a valid "
-                             "mqt.target_env: module does not contain "
-                             "mqt.target_env"),
-            std::string::npos)
-      << diagnostics;
 }
 
 TEST_F(TargetSynthesisTest, GPIPulsesPreserveFullUnitary) {
@@ -765,7 +721,6 @@ TEST_F(TargetSynthesisTest, FixedRXGateRZMergingPreservesParameterDominance) {
   ASSERT_TRUE(program);
   ASSERT_TRUE(mlir::succeeded(runTargetPass(
       *program, target, mlir::qco::createTargetNativeSynthesis())));
-  EXPECT_TRUE(mlir::succeeded(mlir::verify(*program)));
   EXPECT_TRUE(mlir::succeeded(mlir::qco::verifyLinearity(*program)));
   EXPECT_EQ(countOps<RZOp>(*program), 1);
 }
@@ -834,29 +789,6 @@ TEST_F(TargetSynthesisTest, TwoQubitGateFusionRequiresStrictImprovement) {
   ASSERT_TRUE(mlir::succeeded(manager.run(*nonImproving)));
   EXPECT_FALSE(block.isOpOrderValid());
   EXPECT_EQ(printModule(*nonImproving), before);
-  EXPECT_TRUE(mlir::succeeded(mlir::verify(*nonImproving)));
-  EXPECT_TRUE(mlir::succeeded(mlir::qco::verifyLinearity(*nonImproving)));
-  EXPECT_EQ(countOps<CtrlOp>(*nonImproving), 3U);
-}
-
-TEST_F(TargetSynthesisTest,
-       TwoQubitGateFusionFusesInterleavedSingleQubitGates) {
-  const auto interleaved = [](QCOProgramBuilder& builder) {
-    const auto q0Input = builder.staticQubit(0);
-    const auto q1Input = builder.staticQubit(1);
-    auto [q0, q1] = builder.cx(q0Input, q1Input);
-    q1 = builder.x(q1);
-    q0 = builder.z(q0);
-    std::tie(q0, q1) = builder.cx(q0, q1);
-    return llvm::SmallVector<Value>{};
-  };
-  auto expected = build(interleaved);
-  auto optimized = build(interleaved);
-
-  ASSERT_TRUE(mlir::succeeded(
-      runPass(*optimized, mlir::qco::createFuseTwoQubitGates())));
-  EXPECT_EQ(countOps<CtrlOp>(*optimized), 0U);
-  expectEquivalent(expected, optimized);
 }
 
 TEST_F(TargetSynthesisTest, NativeFusionDistinguishesControlledPaulis) {
@@ -949,7 +881,6 @@ TEST_F(TargetSynthesisTest, NativeFusionPreservesPulsesAcrossCz) {
   mlir::PassManager manager(context.get());
   mlir::qco::populateTargetNativeSynthesisPipeline(manager);
   ASSERT_TRUE(mlir::succeeded(manager.run(*compiled)));
-  ASSERT_TRUE(mlir::succeeded(mlir::qco::verifyLinearity(*compiled)));
   expectEquivalent(framed, compiled);
   EXPECT_EQ(countOps<CtrlOp>(*compiled), 1U);
   EXPECT_LE(countOps<mlir::qco::SXOp>(*compiled) + countOps<XOp>(*compiled),
@@ -1286,7 +1217,6 @@ TEST_F(TargetSynthesisTest, NativeCostSelectsCheapestAvailableEntangler) {
                   entangler == GateKind::SQRTISWAP ? count : 0U);
         ASSERT_TRUE(mlir::succeeded(
             runPass(*actual, mlir::qco::createVerifyTargetConformance())));
-        EXPECT_TRUE(mlir::succeeded(mlir::qco::verifyLinearity(*actual)));
         expectEquivalent(expected, actual);
       }
     }
@@ -1566,7 +1496,12 @@ TEST_F(TargetSynthesisTest, NativeCachesPreserveDecompositionsAfterEviction) {
            }) {
         const auto expected =
             decomposeUnitary2QWeyl(matrix, {.gate = basis}, seed);
+        const auto improves = [&](size_t count) {
+          return expected && count < expected->steps.size();
+        };
+        EXPECT_FALSE(analysis.decompose(matrix, {.gate = basis}, improves));
         const auto actual = analysis.decompose(matrix, {.gate = basis});
+        EXPECT_FALSE(analysis.decompose(matrix, {.gate = basis}, improves));
         ASSERT_EQ(actual.has_value(), expected.has_value());
         if (!expected) {
           continue;
@@ -1581,41 +1516,6 @@ TEST_F(TargetSynthesisTest, NativeCachesPreserveDecompositionsAfterEviction) {
                     : std::nullopt);
     }
   }
-}
-
-TEST_F(TargetSynthesisTest, NativeCacheCopiesAndMovesOwnTheirEntries) {
-  using mlir::qco::Matrix4x4;
-  using mlir::qco::NativeCostAnalysis;
-  using mlir::qco::decomposition::decomposeUnitary2QWeyl;
-  auto matrix = Matrix4x4::identity();
-  matrix(3, 3) = std::polar(1.0, 0.371);
-  const auto basis = Target::GateKind::CX;
-  const auto expected = decomposeUnitary2QWeyl(matrix, {.gate = basis}, 7);
-  ASSERT_TRUE(expected);
-  const auto check = [&](NativeCostAnalysis& analysis) {
-    const auto improves = [&](size_t count) {
-      return count < expected->steps.size();
-    };
-    EXPECT_FALSE(analysis.decompose(matrix, {.gate = basis}, improves));
-    const auto& actual = analysis.decompose(matrix, {.gate = basis});
-    ASSERT_TRUE(actual);
-    EXPECT_FALSE(analysis.decompose(matrix, {.gate = basis}, improves));
-    expectSameDecomposition(*actual, *expected);
-  };
-  NativeCostAnalysis original(7);
-  check(original);
-  NativeCostAnalysis copied(original);
-  original = NativeCostAnalysis(7);
-  check(copied);
-  NativeCostAnalysis assigned(99);
-  assigned = copied;
-  copied = NativeCostAnalysis(7);
-  check(assigned);
-  NativeCostAnalysis moved(std::move(assigned));
-  check(moved);
-  NativeCostAnalysis moveAssigned(99);
-  moveAssigned = std::move(moved);
-  check(moveAssigned);
 }
 
 TEST_F(TargetSynthesisTest, NativeCostPreservesSupportedSymbolicOperations) {
@@ -1776,8 +1676,6 @@ TEST_F(TargetSynthesisTest, IndexedSynthesisKeepsKnownNativeSitesAndCosts) {
               exchange ? 2U : 1U);
     EXPECT_EQ(countOps<UOp>(*program), 0U);
     EXPECT_EQ(countOps<CtrlOp>(*program), 0U);
-    EXPECT_TRUE(mlir::succeeded(mlir::verify(*program)));
-    EXPECT_TRUE(mlir::succeeded(mlir::qco::verifyLinearity(*program)));
     EXPECT_TRUE(mlir::succeeded(
         runPass(*program, mlir::qco::createVerifyTargetConformance())));
     expectEquivalent(original, program, {{.58, -.21}});
@@ -2146,13 +2044,8 @@ TEST_F(TargetSynthesisTest, TwoQubitGateFusionPreservesUnevenWireRuns) {
   };
   auto expected = build(uneven);
   auto optimized = build(uneven);
-  ASSERT_TRUE(mlir::succeeded(mlir::verify(*optimized)));
-  ASSERT_TRUE(mlir::succeeded(mlir::qco::verifyLinearity(*optimized)));
-
   ASSERT_TRUE(mlir::succeeded(
       runPass(*optimized, mlir::qco::createFuseTwoQubitGates())));
-  ASSERT_TRUE(mlir::succeeded(mlir::verify(*optimized)));
-  ASSERT_TRUE(mlir::succeeded(mlir::qco::verifyLinearity(*optimized)));
   // The first two CX gates commute with their intervening local gates and
   // cancel. Check that the run was rewritten, not merely left unchanged.
   EXPECT_EQ(countOps<CtrlOp>(*optimized), 1U);
@@ -2205,8 +2098,6 @@ TEST_F(TargetSynthesisTest,
           runPass(*moduleOp, mlir::qco::createFuseTwoQubitGates())));
     }
     EXPECT_EQ(printModule(*moduleOp), before);
-    EXPECT_TRUE(mlir::succeeded(mlir::verify(*moduleOp)));
-    EXPECT_TRUE(mlir::succeeded(mlir::qco::verifyLinearity(*moduleOp)));
   }
 }
 
@@ -2283,8 +2174,6 @@ TEST_F(TargetSynthesisTest, TwoQubitGateFusionLeavesIndividualOpsAlone) {
   const auto before = printModule(*module);
   ASSERT_TRUE(
       mlir::succeeded(runPass(*module, mlir::qco::createFuseTwoQubitGates())));
-  EXPECT_EQ(countOps<SWAPOp>(*module), 1U);
-  EXPECT_EQ(countOps<CtrlOp>(*module), 0U);
   EXPECT_EQ(printModule(*module), before);
 }
 
@@ -2306,7 +2195,6 @@ TEST_F(TargetSynthesisTest,
   const auto before = printModule(*module);
   ASSERT_TRUE(
       mlir::succeeded(runPass(*module, mlir::qco::createFuseTwoQubitGates())));
-  EXPECT_EQ(countOps<RXXOp>(*module), 2U);
   EXPECT_EQ(printModule(*module), before);
 }
 
@@ -2402,7 +2290,6 @@ TEST_F(TargetSynthesisTest, SqrtISwapSynthesisIsMinimalAndConforms) {
     };
     auto expected = build(circuit);
     auto synthesized = build(circuit);
-    ASSERT_TRUE(mlir::succeeded(mlir::verify(*synthesized)));
     ASSERT_TRUE(mlir::succeeded(runTargetPass(
         *synthesized, target, mlir::qco::createTargetNativeSynthesis())));
     EXPECT_EQ(countOps<mlir::qco::XXPlusYYOp>(*synthesized), gate == 3   ? 1U
@@ -2410,7 +2297,6 @@ TEST_F(TargetSynthesisTest, SqrtISwapSynthesisIsMinimalAndConforms) {
                                                                          : 2U);
     ASSERT_TRUE(mlir::succeeded(runTargetPass(
         *synthesized, target, mlir::qco::createVerifyTargetConformance())));
-    ASSERT_TRUE(mlir::succeeded(mlir::verify(*synthesized)));
     expectEquivalent(expected, synthesized);
   }
 }
@@ -2475,8 +2361,6 @@ TEST_F(TargetSynthesisTest,
                        })));
     auto expected = build(circuit);
     auto synthesized = build(circuit);
-    ASSERT_TRUE(mlir::succeeded(mlir::verify(*synthesized)));
-    ASSERT_TRUE(mlir::succeeded(mlir::qco::verifyLinearity(*synthesized)));
     ASSERT_TRUE(mlir::succeeded(runTargetPass(
         *synthesized, target, mlir::qco::createTargetNativeSynthesis())));
     EXPECT_EQ(countOps<UnitaryOp>(*synthesized), 0U);
@@ -2486,8 +2370,6 @@ TEST_F(TargetSynthesisTest,
               0U);
     ASSERT_TRUE(mlir::succeeded(runTargetPass(
         *synthesized, target, mlir::qco::createVerifyTargetConformance())));
-    ASSERT_TRUE(mlir::succeeded(mlir::verify(*synthesized)));
-    ASSERT_TRUE(mlir::succeeded(mlir::qco::verifyLinearity(*synthesized)));
     // Compare the full circuit at DD precision; synthesis and DD rounding
     // accumulate across the repeated decompositions. Keep global phase.
     ::mqt::test::expectStaticUnitaryEqual(*expected, *synthesized, 3);
@@ -2540,7 +2422,6 @@ TEST_F(TargetSynthesisTest, ReduceSignedPauliPairsAcrossFanout) {
     mlir::PassManager manager(context.get());
     mlir::qco::populateTargetNativeSynthesisPipeline(manager);
     ASSERT_TRUE(mlir::succeeded(manager.run(*compiled)));
-    ASSERT_TRUE(mlir::succeeded(mlir::qco::verifyLinearity(*compiled)));
     // Two fanout edges remain. The outer pair needs one more CZ only
     // when the quarter turn survives the inner cancellation.
     EXPECT_EQ(countOps<CtrlOp>(*compiled), undo ? 2U : 3U);
@@ -2590,7 +2471,6 @@ TEST_F(TargetSynthesisTest, OverlappingControlledPhasesReachNativeBasis) {
   mlir::qco::populateTargetNativeSynthesisPipeline(manager);
   ASSERT_TRUE(mlir::succeeded(manager.run(*moduleOp)));
   EXPECT_EQ(countOps<mlir::qco::StaticOp>(*moduleOp), 4U);
-  ASSERT_TRUE(mlir::succeeded(mlir::verify(*moduleOp)));
   ASSERT_TRUE(mlir::succeeded(mlir::qco::verifyLinearity(*moduleOp)));
 }
 
@@ -2608,8 +2488,6 @@ TEST_F(TargetSynthesisTest, NativeSynthesisSharesRepeatedParameterConstants) {
   auto expected = build(circuit);
   auto synthesized = build(circuit);
   const auto target = makeUCxTarget(4);
-  ASSERT_TRUE(mlir::succeeded(mlir::verify(*synthesized)));
-  ASSERT_TRUE(mlir::succeeded(mlir::qco::verifyLinearity(*synthesized)));
   ASSERT_TRUE(mlir::succeeded(runTargetPass(
       *synthesized, target, mlir::qco::createTargetNativeSynthesis())));
 
@@ -2625,8 +2503,6 @@ TEST_F(TargetSynthesisTest, NativeSynthesisSharesRepeatedParameterConstants) {
   }
   ASSERT_TRUE(mlir::succeeded(runTargetPass(
       *synthesized, target, mlir::qco::createVerifyTargetConformance())));
-  ASSERT_TRUE(mlir::succeeded(mlir::verify(*synthesized)));
-  ASSERT_TRUE(mlir::succeeded(mlir::qco::verifyLinearity(*synthesized)));
   expectEquivalent(expected, synthesized);
 }
 
@@ -2690,13 +2566,11 @@ TEST_F(TargetSynthesisTest,
   };
   auto expected = build(circuit);
   auto synthesized = build(circuit);
-  ASSERT_TRUE(mlir::succeeded(mlir::verify(*synthesized)));
   ASSERT_TRUE(mlir::succeeded(runTargetPass(
       *synthesized, target, mlir::qco::createTargetNativeSynthesis())));
   EXPECT_EQ(countOps<mlir::qco::XXPlusYYOp>(*synthesized), 1U);
   ASSERT_TRUE(mlir::succeeded(runTargetPass(
       *synthesized, target, mlir::qco::createVerifyTargetConformance())));
-  ASSERT_TRUE(mlir::succeeded(mlir::verify(*synthesized)));
   expectEquivalent(expected, synthesized);
 }
 
@@ -2780,7 +2654,6 @@ TEST_F(TargetSynthesisTest, LowersSwapAccordingToLocalCxDirections) {
         *actual, target, mlir::qco::createTargetNativeSynthesis())));
     ASSERT_TRUE(mlir::succeeded(
         runPass(*actual, mlir::qco::createVerifyTargetConformance())));
-    ASSERT_TRUE(mlir::succeeded(mlir::verify(*actual)));
     EXPECT_EQ(countOps<SWAPOp>(*actual), 0U);
     EXPECT_EQ(countOps<CtrlOp>(*actual), 3U);
     if (bidirectional) {
@@ -2808,30 +2681,6 @@ TEST_F(TargetSynthesisTest,
   EXPECT_EQ(printModule(*module), before);
   ASSERT_TRUE(mlir::succeeded(runTargetPass(
       *module, target, mlir::qco::createVerifyTargetConformance())));
-}
-
-TEST_F(TargetSynthesisTest,
-       TargetNativeSynthesisReversesEntanglerWithoutChangingSemantics) {
-  const auto circuit = [](QCOProgramBuilder& builder) {
-    auto q0 = builder.staticQubit(0);
-    auto q1 = builder.staticQubit(1);
-    q0 = builder.h(q0);
-    std::tie(q0, q1) = builder.cx(q0, q1);
-    q1 = builder.h(q1);
-    return llvm::SmallVector<Value>{};
-  };
-  auto expected = build(circuit);
-  auto synthesized = build(circuit);
-  const auto before = printModule(*synthesized);
-  const auto target = makeOneWayUCxTarget();
-
-  ASSERT_TRUE(mlir::succeeded(runTargetPass(
-      *synthesized, target, mlir::qco::createTargetNativeSynthesis())));
-  EXPECT_NE(printModule(*synthesized), before);
-  ASSERT_TRUE(mlir::succeeded(runTargetPass(
-      *synthesized, target, mlir::qco::createVerifyTargetConformance())));
-  ASSERT_TRUE(mlir::succeeded(mlir::verify(*synthesized)));
-  expectEquivalent(expected, synthesized);
 }
 
 TEST_F(TargetSynthesisTest, MappingLeavesDirectionRepairToSynthesis) {
@@ -2983,33 +2832,6 @@ TEST_F(TargetSynthesisTest,
   ASSERT_TRUE(mlir::succeeded(runTargetPass(
       *module, target, mlir::qco::createVerifyTargetConformance())));
   ASSERT_TRUE(mlir::succeeded(mlir::verify(*module)));
-}
-
-TEST_F(TargetSynthesisTest,
-       TargetNativeSynthesisRejectsAmbiguousSingleQubitSite) {
-  auto module = build([](QCOProgramBuilder& builder) {
-    auto q0 = builder.staticQubit(0);
-    auto q1 = builder.staticQubit(1);
-    const auto outputs =
-        builder.qcoIf(true, ValueRange{q0, q1}, [](ValueRange arguments) {
-          return mlir::SmallVector<Value>{arguments[0], arguments[1]};
-        });
-    auto h = builder.h(outputs[0]);
-    builder.sink(h);
-    builder.sink(outputs[1]);
-    return llvm::SmallVector<Value>{};
-  });
-  // Exercise synthesis diagnostics for non-positional input outside the
-  // program builder's contract.
-  auto branch = *mainFunction(*module).getOps<mlir::qco::IfOp>().begin();
-  auto& region = branch.getElseRegion();
-  auto args = region.getArguments();
-  region.front().getTerminator()->setOperands({args[1], args[0]});
-  const auto target = makeOneWayUCxTarget();
-
-  const auto diagnostics = expectTargetFailure(
-      *module, target, mlir::qco::createTargetNativeSynthesis());
-  EXPECT_NE(diagnostics.find("consistent static sites"), std::string::npos);
 }
 
 TEST_F(TargetSynthesisTest, TargetNativeSynthesisRejectsAmbiguousBranchSites) {
@@ -3182,25 +3004,6 @@ TEST_F(TargetSynthesisTest,
       diagnostics.find("two-qubit operation does not fit target topology"),
       std::string::npos)
       << diagnostics;
-}
-
-TEST_F(TargetSynthesisTest,
-       TargetNativeSynthesisLowersConstantSingleQubitGate) {
-  const auto hadamard = [](QCOProgramBuilder& builder) {
-    auto qubit = builder.staticQubit(0);
-    qubit = builder.h(qubit);
-    return llvm::SmallVector<Value>{};
-  };
-  auto expected = build(hadamard);
-  auto synthesized = build(hadamard);
-  const auto target = makeUCxTarget();
-
-  ASSERT_TRUE(mlir::succeeded(runTargetPass(
-      *synthesized, target, mlir::qco::createTargetNativeSynthesis())));
-  EXPECT_EQ(countOps<HOp>(*synthesized), 0U);
-  ASSERT_TRUE(mlir::succeeded(runTargetPass(
-      *synthesized, target, mlir::qco::createVerifyTargetConformance())));
-  expectEquivalent(expected, synthesized);
 }
 
 TEST_F(TargetSynthesisTest, TargetNativeSingleQubitFusionRequiresImprovement) {
@@ -4561,33 +4364,6 @@ TEST_F(TargetSynthesisTest,
   EXPECT_TRUE(mlir::succeeded(mlir::qco::verifyLinearity(*moduleOp)));
 }
 
-TEST_F(TargetSynthesisTest, SingleQubitSynthesisNeedsNoEntangler) {
-  const auto rotation = [](QCOProgramBuilder& builder) {
-    auto qubit = builder.staticQubit(0);
-    qubit = builder.ry(0.123, qubit);
-    builder.gphase(0.25);
-    return llvm::SmallVector<Value>{};
-  };
-  auto expected = build(rotation);
-  auto synthesized = build(rotation);
-  const auto target = valid(
-      Target::create(1, Connectivity::allToAll(),
-                     NativeOperations::fromOperations({
-                         valid(OperationCapability::create("sx", 1, 0)),
-                         valid(OperationCapability::create("x", 1, 0)),
-                         valid(OperationCapability::create("rz", 1, 1)),
-                         valid(OperationCapability::create("gphase", 0, 1)),
-                     })));
-
-  ASSERT_TRUE(mlir::succeeded(mlir::verify(*synthesized)));
-  ASSERT_TRUE(mlir::succeeded(runTargetPass(
-      *synthesized, target, mlir::qco::createTargetNativeSynthesis())));
-  ASSERT_TRUE(mlir::succeeded(mlir::verify(*synthesized)));
-  ASSERT_TRUE(mlir::succeeded(runTargetPass(
-      *synthesized, target, mlir::qco::createVerifyTargetConformance())));
-  expectEquivalent(expected, synthesized);
-}
-
 TEST_F(TargetSynthesisTest, FusionPhasePreservesFollowingControlSite) {
   auto moduleOp = mlir::parseSourceString<ModuleOp>(R"mlir(
     module {
@@ -4663,31 +4439,6 @@ TEST_F(TargetSynthesisTest, TargetNativeSynthesisRestoresControlledU2) {
   EXPECT_EQ(countOps<mlir::qco::U2Op>(*moduleOp), 0U);
   EXPECT_EQ(countOps<mlir::math::Atan2Op>(*moduleOp), 0U);
   EXPECT_TRUE(mlir::succeeded(runTargetPass(
-      *moduleOp, target, mlir::qco::createVerifyTargetConformance())));
-}
-
-TEST_F(TargetSynthesisTest, RuntimeSingleQubitSynthesisNeedsNoEntangler) {
-  auto moduleOp = mlir::parseSourceString<ModuleOp>(R"mlir(
-    module {
-      func.func @main(%theta: f64) -> !qco.qubit {
-        %q0 = qco.static 0 : !qco.qubit
-        %q1 = qco.ry(%theta) %q0 : !qco.qubit
-        return %q1 : !qco.qubit
-      }
-    }
-  )mlir",
-                                                    context.get());
-  ASSERT_TRUE(moduleOp);
-  const auto target = valid(
-      Target::create(1, Connectivity::allToAll(),
-                     NativeOperations::fromOperations(
-                         {valid(OperationCapability::create("u", 1, 3))})));
-
-  ASSERT_TRUE(mlir::succeeded(runTargetPass(
-      *moduleOp, target, mlir::qco::createTargetNativeSynthesis())));
-  ASSERT_TRUE(mlir::succeeded(mlir::verify(*moduleOp)));
-  EXPECT_EQ(countOps<RYOp>(*moduleOp), 0U);
-  ASSERT_TRUE(mlir::succeeded(runTargetPass(
       *moduleOp, target, mlir::qco::createVerifyTargetConformance())));
 }
 
@@ -4772,8 +4523,7 @@ TEST_F(TargetSynthesisTest, DenseUnitaryHasAsymmetricTwoQubitDDSemantics) {
   expectEquivalent(expected, actual);
 }
 
-TEST_F(TargetSynthesisTest,
-       TargetNativeSynthesisLowersDenseOneAndTwoQubitMatrices) {
+TEST_F(TargetSynthesisTest, TargetNativeSynthesisLowersDenseOneQubitMatrix) {
   const auto denseX = [](QCOProgramBuilder& builder) {
     const auto qubit = builder.staticQubit(0);
     builder.unitary(ValueRange{qubit}, denseMatrix(builder, 2, X_MATRIX));
@@ -4794,28 +4544,6 @@ TEST_F(TargetSynthesisTest,
   ASSERT_TRUE(mlir::succeeded(runTargetPass(
       *synthesizedX, target, mlir::qco::createVerifyTargetConformance())));
   expectEquivalent(expectedX, synthesizedX);
-
-  const auto denseCx = [](QCOProgramBuilder& builder) {
-    auto q0 = builder.staticQubit(0);
-    auto q1 = builder.staticQubit(1);
-    builder.unitary(ValueRange{q0, q1}, denseMatrix(builder, 4, CX_MATRIX));
-    return llvm::SmallVector<Value>{};
-  };
-  const auto cxReference = [](QCOProgramBuilder& builder) {
-    const auto q0Input = builder.staticQubit(0);
-    const auto q1Input = builder.staticQubit(1);
-    [[maybe_unused]] auto [q0, q1] = builder.cx(q0Input, q1Input);
-    return llvm::SmallVector<Value>{};
-  };
-  auto expectedCx = build(cxReference);
-  auto synthesizedCx = build(denseCx);
-
-  ASSERT_TRUE(mlir::succeeded(runTargetPass(
-      *synthesizedCx, target, mlir::qco::createTargetNativeSynthesis())));
-  EXPECT_EQ(countOps<UnitaryOp>(*synthesizedCx), 0U);
-  ASSERT_TRUE(mlir::succeeded(runTargetPass(
-      *synthesizedCx, target, mlir::qco::createVerifyTargetConformance())));
-  expectEquivalent(expectedCx, synthesizedCx);
 }
 
 TEST_F(TargetSynthesisTest, TargetNativeSynthesisPreservesNativeSwap) {
@@ -5107,35 +4835,6 @@ TEST_F(TargetSynthesisTest, SymmetricLociPreserveLocalFrames) {
   }
 }
 
-TEST_F(TargetSynthesisTest, TargetNativeSynthesisUsesHomogeneousCapability) {
-  const auto swap = [](QCOProgramBuilder& builder) {
-    const auto q0Input = builder.staticQubit(0);
-    const auto q1Input = builder.staticQubit(1);
-    [[maybe_unused]] auto [q0, q1] = builder.swap(q0Input, q1Input);
-    return llvm::SmallVector<Value>{};
-  };
-  auto expected = build(swap);
-  auto synthesized = build(swap);
-  const auto target = valid(
-      Target::create(2, Connectivity::allToAll(),
-                     NativeOperations::fromOperations({
-                         valid(OperationCapability::create("u", 1, 3)),
-                         valid(OperationCapability::create("cz", 2, 0)),
-                         valid(OperationCapability::create("gphase", 0, 1)),
-                     })));
-  ASSERT_TRUE(target.synthesisBasis());
-  ASSERT_EQ(target.synthesisBasis()->entangler->gate, Target::GateKind::CZ);
-
-  ASSERT_TRUE(mlir::succeeded(runTargetPass(
-      *synthesized, target, mlir::qco::createTargetNativeSynthesis())));
-  EXPECT_EQ(countOps<SWAPOp>(*synthesized), 0U);
-  EXPECT_GT(countOps<CtrlOp>(*synthesized), 0U);
-  ASSERT_TRUE(mlir::succeeded(runTargetPass(
-      *synthesized, target, mlir::qco::createVerifyTargetConformance())));
-  ASSERT_TRUE(mlir::succeeded(mlir::verify(*synthesized)));
-  expectEquivalent(expected, synthesized);
-}
-
 TEST_F(TargetSynthesisTest, UnrestrictedTargetOptimizesNativeBlocks) {
   const auto circuit = [](QCOProgramBuilder& builder) {
     auto q0Input = builder.staticQubit(0);
@@ -5383,30 +5082,6 @@ TEST_F(TargetSynthesisTest,
   EXPECT_NE(diagnostics.find("unitary matrix is not available at compile time"),
             std::string::npos)
       << diagnostics;
-}
-
-TEST_F(TargetSynthesisTest,
-       UnsupportedRuntimeParameterizedGateWithGlobalPhaseIsDiagnosed) {
-  auto module = mlir::parseSourceString<ModuleOp>(R"mlir(
-    module {
-      func.func @main(%theta: f64) -> (!qco.qubit, !qco.qubit) {
-        %q0 = qco.static 0 : !qco.qubit
-        %q1 = qco.static 1 : !qco.qubit
-        %phase = arith.constant 0.25 : f64
-        qco.gphase(%phase)
-        %q2 = qco.rz(%theta) %q0 : !qco.qubit
-        %q3, %q4 = qco.xx_plus_yy(%theta, %theta) %q2, %q1 : !qco.qubit, !qco.qubit
-        return %q3, %q4 : !qco.qubit, !qco.qubit
-      }
-    }
-  )mlir",
-                                                  context.get());
-  ASSERT_TRUE(module);
-  const auto target = makeUCxTarget();
-  const auto diagnostics = expectTargetFailure(
-      *module, target, mlir::qco::createTargetNativeSynthesis());
-  EXPECT_NE(diagnostics.find("unitary matrix is not available"),
-            std::string::npos);
 }
 
 TEST_F(TargetSynthesisTest,

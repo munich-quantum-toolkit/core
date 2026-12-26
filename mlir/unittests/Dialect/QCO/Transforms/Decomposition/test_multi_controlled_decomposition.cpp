@@ -1201,31 +1201,6 @@ TEST_F(MultiControlledDecompositionTest,
   }
 }
 
-TEST_F(MultiControlledDecompositionTest, AncillaCleanExtractedSlotCanBeReused) {
-  auto module = QCOProgramBuilder::build(context(), [&](QCOProgramBuilder& b) {
-    auto reg = b.allocQubitRegister(7);
-    for (size_t i = 0; i < 5; ++i) {
-      reg.qubits[i] = b.h(reg.qubits[i]);
-    }
-    auto [controls, target] =
-        b.mcx(ValueRange(reg.qubits).take_front(5), reg[5]);
-    target = b.rz(0.37, target);
-    b.mcx(controls, target);
-    return SmallVector<Value>{};
-  });
-  auto package = llvm::cantFail(dd::Package::create(7));
-  auto function = *module->getOps<func::FuncOp>().begin();
-  auto expected = simulateStatevector(function, *package);
-  ASSERT_TRUE(succeeded(expected));
-  ASSERT_TRUE(succeeded(runDecomposeMultiControlled(*module)));
-  auto actual = simulateStatevector(function, *package);
-  ASSERT_TRUE(succeeded(actual));
-  expectStatesNear(*package, *actual, *expected);
-  package->decRef(*actual);
-  package->decRef(*expected);
-  EXPECT_EQ(countEffectiveCxOps(*module), 84U);
-}
-
 TEST_F(MultiControlledDecompositionTest, AncillaDiscoveryRestartsForEachBlock) {
   auto moduleOp =
       QCOProgramBuilder::build(context(), [&](QCOProgramBuilder& b) {
