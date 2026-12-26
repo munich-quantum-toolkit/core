@@ -544,12 +544,12 @@ disable_warnings = [
   "no-sysmon",
 ]
 core = "sysmon"
+patch = [ "subprocess" ]
 
 [tool.coverage.report]
 precision = 1
 exclude_also = [
   "@overload",                 # Overloads are only for static typing
-  '\.\.\.',
   "def __dir__()",             # Ignore __dir__ method that exists mainly for better IDE support
   "if TYPE_CHECKING:",
   "raise AssertionError",
