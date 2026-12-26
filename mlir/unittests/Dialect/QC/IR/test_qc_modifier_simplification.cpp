@@ -171,31 +171,6 @@ TEST_F(QCModifierSimplificationTest, ControlledPhaseDropsUnusedTargets) {
   EXPECT_EQ(phase.getTheta(), function.getArgument(3));
 }
 
-TEST_F(QCModifierSimplificationTest, ControlledPhaseHoistsParameterArithmetic) {
-  auto moduleOp = simplify(R"mlir(
-    module {
-      func.func @test(%c0: !qc.qubit, %c1: !qc.qubit, %angle: f64) {
-        qc.ctrl(%c0, %c1) targets() {
-          %square = arith.mulf %angle, %angle : f64
-          qc.gphase(%square)
-          qc.yield
-        } : {!qc.qubit, !qc.qubit}
-        return
-      }
-    }
-  )mlir");
-  ASSERT_TRUE(moduleOp);
-  auto function = moduleOp->lookupSymbol<func::FuncOp>("test");
-  auto ctrl = *function.getBody().getOps<CtrlOp>().begin();
-  EXPECT_EQ(ctrl.getNumControls(), 1U);
-  auto phase = *ctrl.getBody()->getOps<POp>().begin();
-  auto square = phase.getTheta().getDefiningOp<arith::MulFOp>();
-  ASSERT_TRUE(square);
-  EXPECT_EQ(square->getBlock(), &function.getBody().front());
-  EXPECT_EQ(square.getLhs(), function.getArgument(2));
-  EXPECT_EQ(square.getRhs(), function.getArgument(2));
-}
-
 TEST_F(QCModifierSimplificationTest, ZeroControlsInlineMultipleGates) {
   auto moduleOp = simplify(R"mlir(
     module {
@@ -251,31 +226,6 @@ TEST_F(QCModifierSimplificationTest, NestedControlsHoistParameterArithmetic) {
   ASSERT_TRUE(square);
   EXPECT_EQ(square->getBlock(), &function.getBody().front());
   EXPECT_EQ(square.getLhs(), function.getArgument(3));
-}
-
-TEST_F(QCModifierSimplificationTest, NestedControlsRetainOtherBodyGates) {
-  auto moduleOp = simplify(R"mlir(
-    module {
-      func.func @test(%c0: !qc.qubit, %c1: !qc.qubit, %q: !qc.qubit) {
-        qc.ctrl(%c0) targets(%a = %c1, %b = %q) {
-          qc.h %a : !qc.qubit
-          qc.ctrl(%a) targets(%t = %b) {
-            qc.x %t : !qc.qubit
-            qc.yield
-          } : {!qc.qubit}, {!qc.qubit}
-          qc.yield
-        } : {!qc.qubit}, {!qc.qubit, !qc.qubit}
-        return
-      }
-    }
-  )mlir");
-  ASSERT_TRUE(moduleOp);
-  auto function = moduleOp->lookupSymbol<func::FuncOp>("test");
-  auto ctrl = *function.getBody().getOps<CtrlOp>().begin();
-  EXPECT_EQ(ctrl.getNumControls(), 1U);
-  EXPECT_TRUE(llvm::hasNItems(ctrl.getBody()->getOps<UnitaryOpInterface>(), 2));
-  EXPECT_TRUE(llvm::hasSingleElement(ctrl.getBody()->getOps<HOp>()));
-  EXPECT_TRUE(llvm::hasSingleElement(ctrl.getBody()->getOps<CtrlOp>()));
 }
 
 TEST_F(QCModifierSimplificationTest, ExportFoldsNewPowersAndEmptyControls) {

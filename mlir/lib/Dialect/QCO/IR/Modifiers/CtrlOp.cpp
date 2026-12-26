@@ -32,7 +32,6 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SmallVector.h"
-#include "llvm/ADT/SmallVectorExtras.h"
 
 #include <optional>
 
@@ -95,77 +94,6 @@ struct SimplifyAdjacentControls final : OpRewritePattern<CtrlOp> {
   }
 };
 
-/// Inline uncontrolled bodies and reduce controls around a single gate.
-struct ReduceCtrl final : OpRewritePattern<CtrlOp> {
-  using OpRewritePattern::OpRewritePattern;
-  LogicalResult matchAndRewrite(CtrlOp op,
-                                PatternRewriter& rewriter) const override {
-    if (op.getNumControls() == 0) {
-      mqt::inlineModifierBody(op, *op.getBody(), op.getTargetsIn(), rewriter);
-      return success();
-    }
-
-    auto inner = mqt::getSoleBodyUnitary<UnitaryOpInterface>(*op.getBody());
-    if (!inner || inner.getNumQubits() != op.getNumTargets()) {
-      return failure();
-    }
-    auto* innerOp = inner.getOperation();
-    if (auto nested = dyn_cast<CtrlOp>(innerOp)) {
-      mergeNested(op, nested, rewriter);
-      return success();
-    }
-    // Control does not change an identity gate or barrier.
-    if (isa<IdOp, BarrierOp>(innerOp)) {
-      mqt::inlineModifierBody(op, *op.getBody(), op.getTargetsIn(), rewriter,
-                              op.getControlsIn());
-      return success();
-    }
-
-    auto gPhaseOp = dyn_cast<GPhaseOp>(innerOp);
-    if (!gPhaseOp) {
-      return failure();
-    }
-
-    mqt::hoistSupportingOpsBefore(*op.getBody(), gPhaseOp, op, rewriter);
-
-    auto* relative = mqt::createControlledPhase<CtrlOp, POp>(
-        rewriter, op.getLoc(), op.getControlsIn(), gPhaseOp.getTheta());
-    rewriter.replaceOp(op, relative);
-    return success();
-  }
-
-private:
-  static void mergeNested(CtrlOp op, CtrlOp innerCtrlOp,
-                          PatternRewriter& rewriter) {
-    // Resolve the inner block arguments to outer targets. Preserve target
-    // order so the merged control can reuse the inner body.
-    auto outerTargets = op.getTargetsIn();
-    auto innerControls = innerCtrlOp.getControlsIn();
-    auto innerTargets = innerCtrlOp.getTargetsIn();
-
-    SmallVector<Value> controls(op.getControlsIn());
-    for (auto control : innerControls) {
-      controls.push_back(mqt::getValueFromBlockArgument(control, outerTargets));
-    }
-    const auto targets = llvm::map_to_vector(innerTargets, [&](Value t) {
-      return mqt::getValueFromBlockArgument(t, outerTargets);
-    });
-
-    mqt::hoistSupportingOpsBefore(*op.getBody(), innerCtrlOp, op, rewriter);
-
-    auto merged =
-        CtrlOp::create(rewriter, op.getLoc(), controls, targets,
-                       [&](ValueRange mergedTargets) -> SmallVector<Value> {
-                         return mqt::inlineBodyReturningYields(
-                             *innerCtrlOp.getBody(), mergedTargets, rewriter);
-                       });
-
-    // Every qubit output of the original control follows its input qubit to the
-    // corresponding output of the merged control.
-    qco::detail::PatternOps::replacePermutedGate(op, merged, rewriter);
-  }
-};
-
 } // namespace
 
 void CtrlOp::build(OpBuilder& odsBuilder, OperationState& odsState,
@@ -191,7 +119,7 @@ LogicalResult CtrlOp::verifyRegions() {
 
 void CtrlOp::getLoweringPatterns(RewritePatternSet& results,
                                  MLIRContext* context) {
-  results.add<ReduceCtrl>(context);
+  results.add<mqt::ReduceCtrl<detail::PatternOps>>(context);
   getCanonicalizationPatterns(results, context);
 }
 
