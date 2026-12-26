@@ -50,27 +50,6 @@ protected:
   // NOLINTEND(readability-identifier-naming)
 };
 
-template <typename BuilderT, typename RetT = void> struct NamedBuilder {
-  const char* name = nullptr;
-  RetT (*fn)(BuilderT&) = nullptr;
-
-  constexpr NamedBuilder(const char* nameIn, RetT (*fnIn)(BuilderT&)) noexcept
-      : name(nameIn), fn(fnIn) {}
-
-  // NOLINTNEXTLINE(*-explicit-constructor)
-  constexpr NamedBuilder(std::nullptr_t) noexcept : fn(nullptr) {}
-
-  [[nodiscard]] constexpr explicit operator bool() const noexcept {
-    return fn != nullptr;
-  }
-};
-
-template <typename BuilderT, typename RetT>
-[[nodiscard]] constexpr NamedBuilder<BuilderT, RetT>
-namedBuilder(const char* name, RetT (*fn)(BuilderT&)) noexcept {
-  return NamedBuilder<BuilderT, RetT>{name, fn};
-}
-
 template <typename BuilderT> struct NamedMLIRBuilder {
   using SingleFn = mlir::Value (*)(BuilderT&);
   using MultiFn = mlir::SmallVector<mlir::Value> (*)(BuilderT&);

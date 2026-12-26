@@ -20,7 +20,6 @@
 #include "mqt/Support/Passes.h"
 
 #include "QCOProgramBuilder.h"
-#include "TestCaseUtils.h"
 #include "VerificationTest.h"
 #include "qco_programs.h"
 
@@ -174,13 +173,7 @@ static void assertInvBodyAdjoint(MLIRContext* ctx, Builder&& build,
 
 namespace {
 
-struct QCOMatrixTestCase {
-  std::string name;
-  ::mqt::test::NamedMLIRBuilder<QCOProgramBuilder> programBuilder;
-  ::mqt::test::NamedMLIRBuilder<QCOProgramBuilder> referenceBuilder;
-};
-
-class QCOMatrixTest : public testing::TestWithParam<QCOMatrixTestCase> {
+class QCOMatrixTest : public testing::Test {
 protected:
   std::unique_ptr<MLIRContext> context;
 
