@@ -805,23 +805,22 @@ following the
 [iterative phase-estimation construction](https://arxiv.org/abs/quant-ph/0610214).
 The controlled unitary powers extract information about the eigenphase, while
 the feedback implements a semiclassical inverse QFT. At eight-bit precision MQT
-Core's two methods use nine and two qubits, respectively.
+Core's two methods use nine and two qubits, respectively. `sample` returns the
+bits in program order even when the device measures them in a different order.
 
 ```{code-cell} ipython3
 from fractions import Fraction
 
 from mqt.core.bench import qpe
-from mqt.core.mlir import compile_program, submit_program
+from mqt.core.mlir import sample
 from mqt.core.qdmi import open_ddsim_device
 
 device = open_ddsim_device(9)
 for method in (qpe.Method.STANDARD, qpe.Method.ITERATIVE):
     phase_estimation = qpe.QPE(qpe.Options(precision=8, phase=Fraction(3, 8), method=method))
-    compiled = compile_program(phase_estimation.generate(), target=device)
-    job = submit_program(compiled, target=device, num_shots=64, seed=17)
-    job.wait()
-    assert job.get_counts() == {"01100000": 64}
-    assert phase_estimation.evaluate(job.get_counts()).total_variation_distance < 1e-12
+    counts = sample(phase_estimation.generate(), target=device, shots=64, seed=17)
+    assert counts == {"01100000": 64}
+    assert phase_estimation.evaluate(counts).total_variation_distance < 1e-12
 ```
 
 A phase such as $1/3$ lies between eight-bit estimates, giving a distribution
@@ -830,10 +829,8 @@ analytic reference; finite samples generally have nonzero distance.
 
 ```{code-cell} ipython3
 approximate = qpe.QPE(qpe.Options(precision=8, phase=Fraction(1, 3), method=qpe.Method.ITERATIVE))
-compiled = compile_program(approximate.generate(), target=device)
-job = submit_program(compiled, target=device, num_shots=4096, seed=17)
-job.wait()
-evaluation = approximate.evaluate(job.get_counts())
+counts = sample(approximate.generate(), target=device, shots=4096, seed=17)
+evaluation = approximate.evaluate(counts)
 assert evaluation.total_variation_distance < 0.08
 print(f"Total variation distance: {evaluation.total_variation_distance:.3f}")
 ```
