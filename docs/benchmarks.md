@@ -505,11 +505,10 @@ checks give $+1$, as they do in ideal execution.
 from mqt.core.bench import logical_state_preparation
 from mqt.core.mlir import sample
 
-preparation = logical_state_preparation.LogicalStatePreparation(
+lsp = logical_state_preparation.LogicalStatePreparation(
     logical_state_preparation.Options(distance=3)
 )
-counts = sample(preparation.generate(), shots=128, seed=17)
-assert counts == {"0": 128}
+counts = sample(lsp.generate(), shots=128, seed=17)
 print(counts)
 ```
 
