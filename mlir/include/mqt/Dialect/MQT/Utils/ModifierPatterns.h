@@ -107,6 +107,68 @@ struct MoveCtrlOutside final : OpRewritePattern<ModifierOp> {
   }
 };
 
+/// Inline uncontrolled bodies and reduce controls around a single gate.
+template <typename Ops>
+struct ReduceCtrl final : OpRewritePattern<typename Ops::CtrlOp> {
+  using CtrlOp = typename Ops::CtrlOp;
+  using OpRewritePattern<CtrlOp>::OpRewritePattern;
+
+  LogicalResult matchAndRewrite(CtrlOp op,
+                                PatternRewriter& rewriter) const override {
+    auto controls = Ops::getQubits(op).take_front(op.getNumControls());
+    auto targets = Ops::getQubits(op).drop_front(op.getNumControls());
+    if (controls.empty()) {
+      inlineModifierBody(op, *op.getBody(), targets, rewriter);
+      return success();
+    }
+
+    auto inner =
+        getSoleBodyUnitary<typename Ops::UnitaryOpInterface>(*op.getBody());
+    if (!inner) {
+      return failure();
+    }
+    // A QCO replacement must provide every output of the outer modifier.
+    const bool hasResults = op->getNumResults() != 0;
+    if (hasResults && inner.getNumQubits() != targets.size()) {
+      return failure();
+    }
+    auto* innerOp = inner.getOperation();
+    if (auto nested = dyn_cast<CtrlOp>(innerOp)) {
+      // Resolve the inner block arguments to outer targets. Preserve target
+      // order so the merged control can reuse the inner body.
+      SmallVector<Value> qubits(controls);
+      for (auto qubit : Ops::getQubits(nested)) {
+        qubits.push_back(getValueFromBlockArgument(qubit, targets));
+      }
+      const auto count = controls.size() + nested.getNumControls();
+      hoistSupportingOpsBefore(*op.getBody(), nested, op, rewriter);
+      auto merged = Ops::createCtrl(
+          rewriter, op.getLoc(), ValueRange(qubits).take_front(count),
+          ValueRange(qubits).drop_front(count), [&](ValueRange args) {
+            return inlineBodyReturningYields(*nested.getBody(), args, rewriter);
+          });
+      Ops::replacePermutedGate(op, merged, rewriter);
+      return success();
+    }
+    // Control does not change an identity gate or barrier.
+    if (isa<typename Ops::IdOp, typename Ops::BarrierOp>(innerOp)) {
+      inlineModifierBody(op, *op.getBody(), targets, rewriter,
+                         hasResults ? ValueRange(controls) : ValueRange{});
+      return success();
+    }
+
+    auto phase = dyn_cast<typename Ops::GPhaseOp>(innerOp);
+    if (!phase) {
+      return failure();
+    }
+    hoistSupportingOpsBefore(*op.getBody(), phase, op, rewriter);
+    rewriter.replaceOp(op,
+                       createControlledPhase<CtrlOp, typename Ops::POp>(
+                           rewriter, op.getLoc(), controls, phase.getTheta()));
+    return success();
+  }
+};
+
 /// Drop untouched targets. For a single QCO gate, put the remaining targets
 /// in gate order so that exporters can consume the whole modifier chain.
 template <typename Ops, typename ModifierOp>
