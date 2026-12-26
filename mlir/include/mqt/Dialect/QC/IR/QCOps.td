@@ -278,9 +278,6 @@ def UnitaryOp : QCOp<"unitary", traits = [UnitaryOpInterface]> {
   let assemblyFormat = "$matrix $qubits attr-dict `:` type($qubits)";
 
   let extraClassDeclaration = [{
-    /// Populate explicit quantum simplification patterns.
-    static void getOptimizationPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
-
         size_t getNumQubits() { return getNumTargets(); }
         size_t getNumTargets() { return getQubits().size(); }
         static size_t getNumControls() { return 0; }
