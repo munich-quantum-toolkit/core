@@ -485,6 +485,7 @@ struct CircuitFeatures {
   bool loops = false;
   bool delay = false;
   bool tensor = false;
+  bool freshInputs = false;
 };
 
 /// Prepare, synthesize or compile for the attached target environment.
@@ -1009,6 +1010,7 @@ void CompileForTargetPass::optimize(const CompilerTarget& target,
                                                  : WalkResult::advance();
     });
   }
+  features.freshInputs = freshInputs;
   auto entry = mqt::getEntryPoint(moduleOp);
   if (entry &&
       (features.branches ||
@@ -1392,6 +1394,10 @@ LogicalResult CompileForTargetPass::lowerCandidates(Search& search,
     });
   };
   auto* grouping = circuits.controls ? &circuits.controls : nullptr;
+  const auto synthesize = [&](OpPassManager& pm, Route&) {
+    qco::populateTargetNativeSynthesisPipeline(pm, preserveUnitary,
+                                               features.freshInputs);
+  };
   const auto map = [&](OpPassManager& pm, Route& route) {
     const bool diagonal = route.plan == Plan::Diagonal;
     const bool optimize =
@@ -1417,7 +1423,7 @@ LogicalResult CompileForTargetPass::lowerCandidates(Search& search,
                           routed ? &route.estimate : nullptr,
                           unroll || optimize);
     if (!routed) {
-      qco::populateTargetNativeSynthesisPipeline(pm, preserveUnitary);
+      synthesize(pm, route);
     }
   };
   if (failed(lower(map))) {
@@ -1445,9 +1451,7 @@ LogicalResult CompileForTargetPass::lowerCandidates(Search& search,
     }
     enqueue(Plan::Logical, candidates);
     enqueue(Plan::Flips, flips);
-    if (failed(lower([this](OpPassManager& pm, Route&) {
-          qco::populateTargetNativeSynthesisPipeline(pm, preserveUnitary);
-        }))) {
+    if (failed(lower(synthesize))) {
       return failure();
     }
   }

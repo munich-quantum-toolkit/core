@@ -18,6 +18,7 @@
 #include "mqt/Dialect/QCO/Transforms/Decomposition/Euler.h"
 #include "mqt/Dialect/QCO/Transforms/NativeSynthesis/SingleQubitFusion.h"
 #include "mqt/Dialect/QCO/Utils/Matrix.h"
+#include "mqt/Dialect/QTensor/IR/QTensorOps.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/IR/BuiltinOps.h"
@@ -206,9 +207,27 @@ static bool canNegateAngle(Operation* op, std::optional<double> frameAngle,
          (isa<RZXOp>(op) && target.supportsUnrestricted(Gate::RZX));
 }
 
+// Reset and measurement leave a computational basis state, the latter in
+// each classical branch. A fresh program input is zero before its first use.
+static bool isBasisState(Value wire, bool freshInputs) {
+  const auto known = [freshInputs](Value qubit) {
+    auto* source = qubit.getDefiningOp();
+    return isa_and_present<ResetOp, MeasureOp>(source) ||
+           (freshInputs && isa_and_present<AllocOp, StaticOp>(source));
+  };
+  if (auto extract = wire.getDefiningOp<qtensor::ExtractOp>()) {
+    auto tensor = extract.getTensor();
+    if (auto slots = tensor.getDefiningOp<qtensor::FromElementsOp>()) {
+      return llvm::all_of(slots.getElements(), known);
+    }
+    return freshInputs && tensor.getDefiningOp<qtensor::AllocOp>();
+  }
+  return known(wire);
+}
+
 LogicalResult propagateZFrames(RewriterBase& rewriter, ModuleOp moduleOp,
                                const CompilerTarget& target,
-                               bool preserveUnitary) {
+                               bool preserveUnitary, bool freshInputs) {
   const auto& basis = target.synthesisBasis();
   const bool equatorial = basis && basis->isEquatorial();
   const bool nativeRZ =
@@ -348,6 +367,16 @@ LogicalResult propagateZFrames(RewriterBase& rewriter, ModuleOp moduleOp,
           if (gate && gate.isSingleQubit() && !isa<BarrierOp>(operation) &&
               (equatorial || isa<RZOp>(operation))) {
             auto wire = gate.getInputQubit(0);
+            // A Z rotation only changes the phase of a basis state.
+            const bool phaseOnly =
+                !preserveUnitary && isBasisState(wire, freshInputs);
+            if (isa<RZOp>(operation) &&
+                (phaseOnly || (!preserveUnitary &&
+                               isa<MeasureOp, ResetOp>(
+                                   *gate.getOutputQubit(0).user_begin())))) {
+              rewriter.replaceOp(&operation, wire);
+              continue;
+            }
             if (!equatorial && !frames.contains(wire)) {
               auto next = dyn_cast<UnitaryOpInterface>(
                   *gate.getOutputQubit(0).user_begin());
@@ -423,8 +452,10 @@ LogicalResult propagateZFrames(RewriterBase& rewriter, ModuleOp moduleOp,
                 return WalkResult::interrupt();
               }
               auto [theta, phi, lambda, phase] = *angles;
-              frame.append(rewriter, loc,
-                           addRotationParameters(rewriter, loc, lambda, phi));
+              if (!phaseOnly) {
+                frame.append(rewriter, loc,
+                             addRotationParameters(rewriter, loc, lambda, phi));
+              }
               if (!isZero(theta)) {
                 // RZ(p) RY(t) RZ(l) = R(t,p+pi/2) RZ(p+l).
                 wire =
