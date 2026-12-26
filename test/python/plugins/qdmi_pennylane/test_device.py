@@ -166,6 +166,29 @@ def test_submit_exposes_native_jobs_before_collection(ddsim_device: partial[QDMI
         np.testing.assert_array_equal(result, np.tile(expected, (shots, 1)))
 
 
+def test_tracker_cannot_submit_pending_shot_copy(ddsim_device: partial[QDMIDevice]) -> None:
+    """Keep accepted work and allow recovery after a tracker tries to submit the next group."""
+    import pennylane as qp
+
+    from mqt.core.plugins.pennylane import PennyLaneExecutionError
+
+    device = ddsim_device(wires=1)
+    tape = qp.tape.QuantumScript([qp.X(0)], [qp.counts(wires=[0])], shots=[2, 3])
+
+    def submit_next(**_kwargs: object) -> None:
+        if device.submitted_jobs == 1:
+            assert device.last_job is not None
+            device.last_job.submit([1])
+
+    with qp.Tracker(device, callback=submit_next), pytest.raises(PennyLaneExecutionError, match="already in progress"):
+        device.submit(tape)
+    job = device.last_job
+    assert job is not None
+    job.submit()
+    assert job.result() == ({"1": 2}, {"1": 3})
+    assert device.submitted_jobs == 2
+
+
 def test_empty_batch_keeps_execution_state(ddsim_device: partial[QDMIDevice]) -> None:
     """Empty execution does not compile, submit, or record a batch."""
     import pennylane as qp
