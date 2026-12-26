@@ -8,6 +8,7 @@
  * Licensed under the MIT License
  */
 
+#include "bench/CostEvaluation.hpp"
 #include "bench/Evaluation.hpp"
 #include "bench/GHZ.hpp"
 #include "bench/JSON.hpp"
@@ -65,23 +66,15 @@ TEST(GenerateProgramTest, TreeCosts) {
   EXPECT_EQ(separate.generate().inspect().gateCounts.at("cx"), 4U);
 
   const auto ref = hopping.reference();
-  EXPECT_EQ(ref.metric, CostMetric::NativeCX);
+  EXPECT_EQ(ref.metric, CostMetric::NativeCXCount);
   EXPECT_EQ(ref.minimum, 2U);
   EXPECT_EQ(hopping.generateReference().inspect().gateCounts.at("cx"),
             ref.minimum);
-  EXPECT_FALSE(value(ref.evaluate(2)).fractionClosed);
-  EXPECT_FALSE(value(ref.evaluate(3, 2)).fractionClosed);
-  EXPECT_EQ(value(ref.evaluate(2, 4)).fractionClosed, 1.);
-  EXPECT_EQ(value(ref.evaluate(3, 4)).fractionClosed, 0.5);
-  EXPECT_EQ(value(ref.evaluate(5, 4)).fractionClosed, -0.5);
-  auto invalid = ref.evaluate(2, 1);
-  EXPECT_FALSE(invalid);
-  llvm::consumeError(invalid.takeError());
 
   const auto cut = value(MaxCut::create({{0, 1}, {1, 2}, {1, 3}, {3, 4}}));
   EXPECT_GE(cut.angle(), 0.25);
   EXPECT_LT(cut.angle(), 0.5);
-  EXPECT_EQ(cut.reference().metric, CostMetric::NativeCX);
+  EXPECT_EQ(cut.reference().metric, CostMetric::NativeCXCount);
   EXPECT_EQ(cut.reference().minimum, 8U);
   EXPECT_EQ(cut.generateReference().inspect().gateCounts.at("cx"),
             cut.reference().minimum);

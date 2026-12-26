@@ -8,6 +8,7 @@
  * Licensed under the MIT License
  */
 
+#include "bench/CostEvaluation.hpp"
 #include "bench/Evaluation.hpp"
 #include "bench/JSON.hpp"
 #include "mqt/bench/Generate.h"
@@ -93,7 +94,7 @@ void registerBench(nb::module_& m) {
   nb::enum_<bench::CostMetric>(
       m, "CostMetric", "The objective minimized by a compiler benchmark.")
       .value("INSERTED_SWAPS", bench::CostMetric::InsertedSwaps)
-      .value("NATIVE_CX", bench::CostMetric::NativeCX);
+      .value("NATIVE_CX", bench::CostMetric::NativeCXCount);
   nb::class_<bench::CostReference>(
       m, "CostReference", "An exact minimum under the benchmark's cost model.")
       .def_ro("metric", &bench::CostReference::metric,

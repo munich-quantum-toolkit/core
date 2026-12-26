@@ -10,7 +10,7 @@
 
 #pragma once
 
-#include "bench/Evaluation.hpp"
+#include "bench/CostEvaluation.hpp"
 #include "mqt/Compiler/Programs.h"
 #include "mqt/Compiler/Target.h"
 
@@ -70,7 +70,7 @@ public:
   [[nodiscard]] double angle() const { return angle_; }
   [[nodiscard]] CostReference reference() const {
     return {
-        .metric = CostMetric::NativeCX,
+        .metric = CostMetric::NativeCXCount,
         .minimum = 2 * (target_.numSites() - 1),
     };
   }
