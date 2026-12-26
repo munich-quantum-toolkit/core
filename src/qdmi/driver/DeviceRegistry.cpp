@@ -391,27 +391,25 @@ void mergePatch(DefinitionPatch& target, const DefinitionPatch& source) {
 
 Error appendIfFile(std::vector<std::filesystem::path>& files,
                    const std::filesystem::path& path) {
-  const auto& absolute = path;
-  if (absolute.empty()) {
+  if (path.empty()) {
     return Error::success();
   }
-  auto filename = pathToString(absolute);
+  auto filename = pathToString(path);
   if (!filename) {
     return filename.takeError();
   }
   if (llvm::sys::fs::is_regular_file(*filename)) {
-    files.emplace_back(absolute);
+    files.emplace_back(path);
   }
   return Error::success();
 }
 
 Error appendFragments(std::vector<std::filesystem::path>& files,
                       const std::filesystem::path& directory) {
-  const auto& absolute = directory;
-  if (absolute.empty()) {
+  if (directory.empty()) {
     return Error::success();
   }
-  auto filename = pathToString(absolute);
+  auto filename = pathToString(directory);
   if (!filename) {
     return filename.takeError();
   }
@@ -510,16 +508,12 @@ discoverFiles(const std::filesystem::path& cwd) {
     }
   }
 
-  std::optional<std::filesystem::path> explicitFile;
   if (auto value = llvm::sys::Process::GetEnv("MQT_CORE_QDMI_CONFIG_FILE")) {
-    auto filename = pathFromString(*value);
-    if (!filename) {
-      return filename.takeError();
+    auto path = pathFromString(*value);
+    if (!path) {
+      return path.takeError();
     }
-    explicitFile = std::move(*filename);
-  }
-  if (explicitFile) {
-    const auto resolved = resolvePath(*explicitFile, cwd);
+    const auto resolved = resolvePath(std::move(*path), cwd);
     auto filename = pathToString(resolved);
     if (!filename) {
       return filename.takeError();

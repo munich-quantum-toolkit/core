@@ -337,7 +337,6 @@ Args:
 Returns:
     The opened DDSIM device.)pb");
 
-  // Job class
   auto job = nb::class_<qdmi::Job>(
       qdmiModule, "Job",
       "A job represents a submitted quantum program execution.");
@@ -498,7 +497,6 @@ when the custom slot is unsupported.)pb");
   job.def("__hash__",
           [](const qdmi::Job& self) { return std::hash<QDMI_Job>{}(self); });
 
-  // JobStatus enum
   nb::enum_<QDMI_Job_Status>(job, "Status", "Enumeration of job status.")
       .value("CREATED", QDMI_JOB_STATUS_CREATED)
       .value("SUBMITTED", QDMI_JOB_STATUS_SUBMITTED)
@@ -508,7 +506,6 @@ when the custom slot is unsupported.)pb");
       .value("CANCELED", QDMI_JOB_STATUS_CANCELED)
       .value("FAILED", QDMI_JOB_STATUS_FAILED);
 
-  // ProgramFormat enum
   nb::enum_<QDMI_Program_Format>(qdmiModule, "ProgramFormat",
                                  "Enumeration of program formats.")
       .value("QASM2", QDMI_PROGRAM_FORMAT_QASM2)
@@ -550,7 +547,6 @@ Returns:
       .value("CUSTOM4", qdmi::CustomProperty::Custom4)
       .value("CUSTOM5", qdmi::CustomProperty::Custom5);
 
-  // Device class
   nb::class_<qdmi::JobParameterSupport>(
       qdmiModule, "JobParameterSupport",
       "Optional job parameters accepted in this device session.")
@@ -711,7 +707,6 @@ when the custom slot is unsupported.)pb");
     return std::hash<QDMI_Device>{}(self);
   });
 
-  // Site class
   auto site = nb::class_<qdmi::Site>(
       device, "Site",
       "A site represents a potential qubit location on a quantum device.");
@@ -774,7 +769,6 @@ when the custom slot is unsupported.)pb");
            nb::sig("def __ne__(self, arg: object, /) -> bool"));
   site.def("__hash__",
            [](const qdmi::Site& self) { return std::hash<QDMI_Site>{}(self); });
-  // Operation class
   auto operation = nb::class_<qdmi::Operation>(
       device, "Operation", nb::pooled(),
       "An operation represents a quantum operation that can be performed on a "

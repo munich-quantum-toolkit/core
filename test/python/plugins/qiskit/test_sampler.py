@@ -46,8 +46,6 @@ def test_sampler_run_parameterized_circuit(sampler: BaseSamplerV2) -> None:
     pub_result = result[0]
     assert pub_result.metadata["shots"] == 100
 
-    # Shape should be (2,) because we provided 2 parameter sets
-    # Shape should be (2,) because we provided 2 parameter sets
     bit_array = pub_result.data["meas"]
     assert bit_array.shape == (2,)
     assert bit_array.num_shots == 100

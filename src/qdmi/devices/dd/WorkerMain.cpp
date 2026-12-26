@@ -322,16 +322,12 @@ bool qirProgram(const WorkerRequest& request, const WorkerStream& stream,
     for (auto& task : tasks) {
       task.join();
     }
-    int64_t firstError = 0;
     for (const auto& result : results) {
-      if (firstError == 0 && result.code != 0) {
-        firstError = result.code;
+      if (result.code != 0) {
+        qdmi::diagnostics::error("QIR program returned exit code {0}",
+                                 result.code);
+        return false;
       }
-    }
-    if (firstError != 0) {
-      qdmi::diagnostics::error("QIR program returned exit code {0}",
-                               firstError);
-      return false;
     }
     size_t packedSize = 0;
     for (const auto& result : results) {
