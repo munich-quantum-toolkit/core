@@ -16,7 +16,6 @@
 namespace mlir::qc {
 class QCProgramBuilder;
 
-/// Creates an empty QC Program.
 SmallVector<Value> emptyQC(QCProgramBuilder& b);
 
 /// Calls a reusable unitary rotation.
@@ -27,13 +26,10 @@ Value reusableResetFunction(QCProgramBuilder& b);
 
 // --- Qubit Management ----------------------------------------------------- //
 
-/// Allocates a single qubit.
 Value allocQubit(QCProgramBuilder& b);
 
-/// Allocates a single qubit without measuring it.
 SmallVector<Value> allocQubitNoMeasure(QCProgramBuilder& b);
 
-/// Allocates a qubit register of size `1`.
 Value alloc1QubitRegister(QCProgramBuilder& b);
 
 /// Allocates a qubit register of size `2`.
@@ -45,7 +41,6 @@ Value allocMultipleQubitRegisters(QCProgramBuilder& b);
 /// Allocates two qubit registers of size `2` and `3` and applies operations.
 Value allocMultipleQubitRegistersWithOps(QCProgramBuilder& b);
 
-/// Allocates a large qubit register.
 Value allocLargeRegister(QCProgramBuilder& b);
 
 /// Allocates two inline qubits.
@@ -89,13 +84,10 @@ Value mixedDynamicRegisterThenStaticQubit(QCProgramBuilder& b);
 
 // --- MeasureOp ------------------------------------------------------------ //
 
-/// Measures a single qubit into a single classical bit.
 Value singleMeasurementToSingleBit(QCProgramBuilder& b);
 
-/// Repeatedly measures a single qubit into the same classical bit.
 Value repeatedMeasurementToSameBit(QCProgramBuilder& b);
 
-/// Repeatedly measures a single qubit into different classical bits.
 SmallVector<Value> repeatedMeasurementToDifferentBits(QCProgramBuilder& b);
 
 /// Measures multiple qubits into multiple classical bits.
@@ -114,57 +106,41 @@ Value measurementWithoutRegisters(QCProgramBuilder& b);
 
 // --- ResetOp -------------------------------------------------------------- //
 
-/// Resets a single qubit without any operations being applied.
 Value resetQubitWithoutOp(QCProgramBuilder& b);
 
-/// Resets multiple qubits without any operations being applied.
 Value resetMultipleQubitsWithoutOp(QCProgramBuilder& b);
 
-/// Repeatedly resets a single qubit without any operations being applied.
 Value repeatedResetWithoutOp(QCProgramBuilder& b);
 
-/// Resets a single qubit after a single operation.
 SmallVector<Value> resetQubitAfterSingleOp(QCProgramBuilder& b);
 
-/// Resets multiple qubits after a single operation.
 SmallVector<Value> resetMultipleQubitsAfterSingleOp(QCProgramBuilder& b);
 
-/// Repeatedly resets a single qubit after a single operation.
 SmallVector<Value> repeatedResetAfterSingleOp(QCProgramBuilder& b);
 
 // --- GPhaseOp ------------------------------------------------------------- //
 
-/// Creates a circuit with just a global phase.
 SmallVector<Value> globalPhase(QCProgramBuilder& b);
 
 /// Creates a circuit with just a global phase and a single measured qubit.
 Value globalPhaseAndMeasure(QCProgramBuilder& b);
 
-/// Creates a controlled global phase gate with a single control qubit.
 Value singleControlledGlobalPhase(QCProgramBuilder& b);
 
-/// Creates a multi-controlled global phase gate with multiple control qubits.
 Value multipleControlledGlobalPhase(QCProgramBuilder& b);
 
-/// Creates a circuit with a nested controlled global phase gate.
 Value nestedControlledGlobalPhase(QCProgramBuilder& b);
 
-/// Creates a circuit with a trivial controlled global phase gate.
 Value trivialControlledGlobalPhase(QCProgramBuilder& b);
 
-/// Creates a circuit with an inverse modifier applied to a global phase gate.
 SmallVector<Value> inverseGlobalPhase(QCProgramBuilder& b);
 
-/// Creates a circuit with an inverse modifier applied to a controlled global
-/// phase gate.
 Value inverseMultipleControlledGlobalPhase(QCProgramBuilder& b);
 
 // --- IdOp ----------------------------------------------------------------- //
 
-/// Creates a circuit with just an identity gate.
 Value identity(QCProgramBuilder& b);
 
-/// Creates a controlled identity gate with a single control qubit.
 Value singleControlledIdentity(QCProgramBuilder& b);
 
 /// Creates an identity gate on a single qubit in a two-qubit register.
@@ -173,20 +149,15 @@ Value twoQubitsOneIdentity(QCProgramBuilder& b);
 /// Creates an identity gate on a single qubit in a three-qubit register.
 Value threeQubitsOneIdentity(QCProgramBuilder& b);
 
-/// Creates a multi-controlled identity gate with multiple control qubits.
 Value multipleControlledIdentity(QCProgramBuilder& b);
 
 /// Creates a barrier operation on a single qubit in a two-qubit register.
 Value twoQubitsOneBarrier(QCProgramBuilder& b);
 
-/// Creates a circuit with a nested controlled identity gate.
 Value nestedControlledIdentity(QCProgramBuilder& b);
 
-/// Creates a circuit with an inverse modifier applied to an identity gate.
 Value inverseIdentity(QCProgramBuilder& b);
 
-/// Creates a circuit with an inverse modifier applied to a controlled identity
-/// gate.
 Value inverseMultipleControlledIdentity(QCProgramBuilder& b);
 
 /// Creates a circuit with pow(2.0) wrapping id (should pass through).
@@ -194,28 +165,20 @@ Value powId(QCProgramBuilder& b);
 
 // --- XOp ------------------------------------------------------------------ //
 
-/// Creates a circuit with just an X gate.
 Value x(QCProgramBuilder& b);
 
-/// Creates a circuit with a single controlled X gate.
 Value singleControlledX(QCProgramBuilder& b);
 
-/// Creates a circuit with a multi-controlled X gate.
 Value multipleControlledX(QCProgramBuilder& b);
 
-/// Creates a circuit with a nested controlled X gate.
 Value nestedControlledX(QCProgramBuilder& b);
 
-/// Creates a circuit with a trivial controlled X gate.
 Value trivialControlledX(QCProgramBuilder& b);
 
-/// Creates a circuit with repeated controlled X gates.
 Value repeatedControlledX(QCProgramBuilder& b);
 
-/// Creates a circuit with an inverse modifier applied to an X gate.
 Value inverseX(QCProgramBuilder& b);
 
-/// Creates a circuit with an inverse modifier applied to a controlled X gate.
 Value inverseMultipleControlledX(QCProgramBuilder& b);
 
 /// Creates a circuit with pow(0.5) wrapping an X gate (folds to gphase + RX).
@@ -226,52 +189,38 @@ Value powHalfXRef(QCProgramBuilder& b);
 
 // --- YOp ------------------------------------------------------------------ //
 
-/// Creates a circuit with just a Y gate.
 Value y(QCProgramBuilder& b);
 
-/// Creates a circuit with a single controlled Y gate.
 Value singleControlledY(QCProgramBuilder& b);
 
-/// Creates a circuit with a multi-controlled Y gate.
 Value multipleControlledY(QCProgramBuilder& b);
 
 // --- ZOp ------------------------------------------------------------------ //
 
-/// Creates a circuit with just a Z gate.
 Value z(QCProgramBuilder& b);
 
-/// Creates a circuit with a single controlled Z gate.
 Value singleControlledZ(QCProgramBuilder& b);
 
-/// Creates a circuit with a multi-controlled Z gate.
 Value multipleControlledZ(QCProgramBuilder& b);
 
 // --- HOp ------------------------------------------------------------------ //
 
-/// Creates a circuit with just an H gate.
 Value h(QCProgramBuilder& b);
 
-/// Creates a circuit with a single controlled H gate.
 Value singleControlledH(QCProgramBuilder& b);
 
-/// Creates a circuit with a multi-controlled H gate.
 Value multipleControlledH(QCProgramBuilder& b);
 
-/// Creates a circuit with just an H gate and no qubit register.
 Value hWithoutRegister(QCProgramBuilder& b);
 
 // --- SOp ------------------------------------------------------------------ //
 
-/// Creates a circuit with just an S gate.
 Value s(QCProgramBuilder& b);
 
-/// Creates a circuit with a single controlled S gate.
 Value singleControlledS(QCProgramBuilder& b);
 
-/// Creates a circuit with a multi-controlled S gate.
 Value multipleControlledS(QCProgramBuilder& b);
 
-/// Creates a circuit with an inverse modifier applied to an S gate.
 Value inverseS(QCProgramBuilder& b);
 
 /// Creates a circuit with pow(2) wrapping an S gate (folds to P(π) = Z).
@@ -285,151 +234,110 @@ Value powThirdSRef(QCProgramBuilder& b);
 
 // --- SdgOp ---------------------------------------------------------------- //
 
-/// Creates a circuit with just an Sdg gate.
 Value sdg(QCProgramBuilder& b);
 
-/// Creates a circuit with a single controlled Sdg gate.
 Value singleControlledSdg(QCProgramBuilder& b);
 
-/// Creates a circuit with a multi-controlled Sdg gate.
 Value multipleControlledSdg(QCProgramBuilder& b);
 
 // --- TOp ------------------------------------------------------------------ //
 
-/// Creates a circuit with just a T gate.
 Value t_(QCProgramBuilder& b); // NOLINT(*-identifier-naming)
 
-/// Creates a circuit with a single controlled T gate.
 Value singleControlledT(QCProgramBuilder& b);
 
-/// Creates a circuit with a multi-controlled T gate.
 Value multipleControlledT(QCProgramBuilder& b);
 
-/// Creates a circuit with an inverse modifier applied to a T gate.
 Value inverseT(QCProgramBuilder& b);
 
 // --- TdgOp ---------------------------------------------------------------- //
 
-/// Creates a circuit with just a Tdg gate.
 Value tdg(QCProgramBuilder& b);
 
-/// Creates a circuit with a single controlled Tdg gate.
 Value singleControlledTdg(QCProgramBuilder& b);
 
-/// Creates a circuit with a multi-controlled Tdg gate.
 Value multipleControlledTdg(QCProgramBuilder& b);
 
 // --- SXOp ----------------------------------------------------------------- //
 
-/// Creates a circuit with just an SX gate.
 Value sx(QCProgramBuilder& b);
 
-/// Creates a circuit with a single controlled SX gate.
 Value singleControlledSx(QCProgramBuilder& b);
 
-/// Creates a circuit with a multi-controlled SX gate.
 Value multipleControlledSx(QCProgramBuilder& b);
 
 // --- SXdgOp --------------------------------------------------------------- //
 
-/// Creates a circuit with just an SXdg gate.
 Value sxdg(QCProgramBuilder& b);
 
-/// Creates a circuit with a single controlled SXdg gate.
 Value singleControlledSxdg(QCProgramBuilder& b);
 
-/// Creates a circuit with a multi-controlled SXdg gate.
 Value multipleControlledSxdg(QCProgramBuilder& b);
 
 // --- RXOp ----------------------------------------------------------------- //
 
-/// Creates a circuit with just an RX gate.
 Value rx(QCProgramBuilder& b);
 
-/// Creates a circuit with a single controlled RX gate.
 Value singleControlledRx(QCProgramBuilder& b);
 
-/// Creates a circuit with a multi-controlled RX gate.
 Value multipleControlledRx(QCProgramBuilder& b);
 
 // --- RYOp ----------------------------------------------------------------- //
 
-/// Creates a circuit with just an RY gate.
 Value ry(QCProgramBuilder& b);
 
-/// Creates a circuit with a single controlled RY gate.
 Value singleControlledRy(QCProgramBuilder& b);
 
-/// Creates a circuit with a multi-controlled RY gate.
 Value multipleControlledRy(QCProgramBuilder& b);
 
 // --- RZOp ----------------------------------------------------------------- //
 
-/// Creates a circuit with just an RZ gate.
 Value rz(QCProgramBuilder& b);
 
-/// Creates a circuit with a single controlled RZ gate.
 Value singleControlledRz(QCProgramBuilder& b);
 
-/// Creates a circuit with a multi-controlled RZ gate.
 Value multipleControlledRz(QCProgramBuilder& b);
 
 // --- POp ------------------------------------------------------------------ //
 
-/// Creates a circuit with just a P gate.
 Value p(QCProgramBuilder& b);
 
-/// Creates a circuit with a single controlled P gate.
 Value singleControlledP(QCProgramBuilder& b);
 
-/// Creates a circuit with a multi-controlled P gate.
 Value multipleControlledP(QCProgramBuilder& b);
 
 // --- ROp ------------------------------------------------------------------ //
 
-/// Creates a circuit with just an R gate.
 Value r(QCProgramBuilder& b);
 
-/// Creates a circuit with a single controlled R gate.
 Value singleControlledR(QCProgramBuilder& b);
 
-/// Creates a circuit with a multi-controlled R gate.
 Value multipleControlledR(QCProgramBuilder& b);
 
 // --- U2Op ----------------------------------------------------------------- //
 
-/// Creates a circuit with just a U2 gate.
 Value u2(QCProgramBuilder& b);
 
-/// Creates a circuit with a single controlled U2 gate.
 Value singleControlledU2(QCProgramBuilder& b);
 
-/// Creates a circuit with a multi-controlled U2 gate.
 Value multipleControlledU2(QCProgramBuilder& b);
 
 // --- UOp ------------------------------------------------------------------ //
 
-/// Creates a circuit with just a U gate.
 Value u(QCProgramBuilder& b);
 
-/// Creates a circuit with a single controlled U gate.
 Value singleControlledU(QCProgramBuilder& b);
 
-/// Creates a circuit with a multi-controlled U gate.
 Value multipleControlledU(QCProgramBuilder& b);
 
-/// Creates a circuit with an inverse modifier applied to a U gate.
 Value inverseU(QCProgramBuilder& b);
 
 // --- SWAPOp --------------------------------------------------------------- //
 
-/// Creates a circuit with just a SWAP gate.
 Value swap(QCProgramBuilder& b);
 
-/// Creates a circuit with a single controlled SWAP gate.
 Value singleControlledSwap(QCProgramBuilder& b);
 
-/// Creates a circuit with a multi-controlled SWAP gate.
 Value multipleControlledSwap(QCProgramBuilder& b);
 
 /// Creates a circuit with pow(2) wrapping a SWAP gate (even hermitian → erase).
@@ -440,20 +348,14 @@ Value powOddSwap(QCProgramBuilder& b);
 
 // --- iSWAPOp -------------------------------------------------------------- //
 
-/// Creates a circuit with just an iSWAP gate.
 Value iswap(QCProgramBuilder& b);
 
-/// Creates a circuit with a single controlled iSWAP gate.
 Value singleControlledIswap(QCProgramBuilder& b);
 
-/// Creates a circuit with a multi-controlled iSWAP gate.
 Value multipleControlledIswap(QCProgramBuilder& b);
 
-/// Creates a circuit with an inverse modifier applied to an iSWAP gate.
 Value inverseIswap(QCProgramBuilder& b);
 
-/// Creates a circuit with an inverse modifier applied to a controlled iSWAP
-/// gate.
 Value inverseMultipleControlledIswap(QCProgramBuilder& b);
 
 /// Creates a circuit with pow(0.5) wrapping an iSWAP gate (folds to
@@ -465,30 +367,22 @@ Value powHalfIswapRef(QCProgramBuilder& b);
 
 // --- DCXOp ---------------------------------------------------------------- //
 
-/// Creates a circuit with just a DCX gate.
 Value dcx(QCProgramBuilder& b);
 
-/// Creates a circuit with a single controlled DCX gate.
 Value singleControlledDcx(QCProgramBuilder& b);
 
-/// Creates a circuit with a multi-controlled DCX gate.
 Value multipleControlledDcx(QCProgramBuilder& b);
 
-/// Creates a circuit with an inverse modifier applied to a DCX gate.
 Value inverseDcx(QCProgramBuilder& b);
 
-/// Creates a circuit with an inverse modifier applied to a controlled DCX gate.
 Value inverseMultipleControlledDcx(QCProgramBuilder& b);
 
 // --- ECROp ---------------------------------------------------------------- //
 
-/// Creates a circuit with just an ECR gate.
 Value ecr(QCProgramBuilder& b);
 
-/// Creates a circuit with a single controlled ECR gate.
 Value singleControlledEcr(QCProgramBuilder& b);
 
-/// Creates a circuit with a multi-controlled ECR gate.
 Value multipleControlledEcr(QCProgramBuilder& b);
 
 /// Creates a circuit with pow(2) wrapping an ECR gate (even hermitian → erase).
@@ -496,102 +390,74 @@ Value powEvenEcr(QCProgramBuilder& b);
 
 // --- RXXOp ---------------------------------------------------------------- //
 
-/// Creates a circuit with just an RXX gate.
 Value rxx(QCProgramBuilder& b);
 
-/// Creates a circuit with a single controlled RXX gate.
 Value singleControlledRxx(QCProgramBuilder& b);
 
-/// Creates a circuit with a multi-controlled RXX gate.
 Value multipleControlledRxx(QCProgramBuilder& b);
 
-/// Creates a circuit with a triple-controlled RXX gate.
 Value tripleControlledRxx(QCProgramBuilder& b);
 
-/// Creates a circuit with a four-controlled RXX gate.
 Value fourControlledRxx(QCProgramBuilder& b);
 
 // --- RYYOp ---------------------------------------------------------------- //
 
-/// Creates a circuit with just an RYY gate.
 Value ryy(QCProgramBuilder& b);
 
-/// Creates a circuit with a single controlled RYY gate.
 Value singleControlledRyy(QCProgramBuilder& b);
 
-/// Creates a circuit with a multi-controlled RYY gate.
 Value multipleControlledRyy(QCProgramBuilder& b);
 
 // --- RZXOp ---------------------------------------------------------------- //
 
-/// Creates a circuit with just an RZX gate.
 Value rzx(QCProgramBuilder& b);
 
-/// Creates a circuit with a single controlled RZX gate.
 Value singleControlledRzx(QCProgramBuilder& b);
 
-/// Creates a circuit with a multi-controlled RZX gate.
 Value multipleControlledRzx(QCProgramBuilder& b);
 
 // --- RZZOp ---------------------------------------------------------------- //
 
-/// Creates a circuit with just an RZZ gate.
 Value rzz(QCProgramBuilder& b);
 
-/// Creates a circuit with a single controlled RZZ gate.
 Value singleControlledRzz(QCProgramBuilder& b);
 
-/// Creates a circuit with a multi-controlled RZZ gate.
 Value multipleControlledRzz(QCProgramBuilder& b);
 
 // --- XXPlusYYOp ----------------------------------------------------------- //
 
-/// Creates a circuit with just an XXPlusYY gate.
 Value xxPlusYY(QCProgramBuilder& b);
 
-/// Creates a circuit with a single controlled XXPlusYY gate.
 Value singleControlledXxPlusYY(QCProgramBuilder& b);
 
-/// Creates a circuit with a multi-controlled XXPlusYY gate.
 Value multipleControlledXxPlusYY(QCProgramBuilder& b);
 
 // --- XXMinusYYOp ---------------------------------------------------------- //
 
-/// Creates a circuit with just an XXMinusYY gate.
 Value xxMinusYY(QCProgramBuilder& b);
 
-/// Creates a circuit with a single controlled XXMinusYY gate.
 Value singleControlledXxMinusYY(QCProgramBuilder& b);
 
-/// Creates a circuit with a multi-controlled XXMinusYY gate.
 Value multipleControlledXxMinusYY(QCProgramBuilder& b);
 
 // --- RCCXOp --------------------------------------------------------------- //
 
-/// Creates a circuit with just an RCCX gate.
 Value rccx(QCProgramBuilder& b);
 
-/// Creates a circuit with a single controlled RCCX gate.
 Value singleControlledRccx(QCProgramBuilder& b);
 
-/// Creates a circuit with a multi-controlled RCCX gate.
 Value multipleControlledRccx(QCProgramBuilder& b);
 
 // --- BarrierOp ------------------------------------------------------------ //
 
-/// Creates a circuit with a barrier.
 Value barrier(QCProgramBuilder& b);
 
-/// Creates a circuit with a barrier on two qubits.
 Value barrierTwoQubits(QCProgramBuilder& b);
 
-/// Creates a circuit with a barrier on multiple qubits.
 Value barrierMultipleQubits(QCProgramBuilder& b);
 
-/// Creates a circuit with a single controlled barrier.
 Value singleControlledBarrier(QCProgramBuilder& b);
 
-/// Creates a circuit with an inverse modifier applied to a barrier.
 Value inverseBarrier(QCProgramBuilder& b);
 
 /// Creates a circuit with pow(2.0) wrapping barrier (should pass through).
@@ -599,16 +465,12 @@ Value powBarrier(QCProgramBuilder& b);
 
 // --- CtrlOp --------------------------------------------------------------- //
 
-/// Creates a circuit with a trivial ctrl modifier.
 Value trivialCtrl(QCProgramBuilder& b);
 
-/// Creates a circuit with an empty ctrl modifier.
 Value emptyCtrl(QCProgramBuilder& b);
 
-/// Creates a circuit with nested ctrl modifiers.
 Value nestedCtrl(QCProgramBuilder& b);
 
-/// Creates a circuit with triple nested ctrl modifiers.
 Value tripleNestedCtrl(QCProgramBuilder& b);
 
 /// Creates a circuit with double nested ctrl modifiers with two qubits each.
@@ -617,7 +479,6 @@ Value doubleNestedCtrlTwoQubits(QCProgramBuilder& b);
 /// Creates a circuit with control modifiers interleaved by an inverse modifier.
 Value ctrlInvSandwich(QCProgramBuilder& b);
 
-/// Creates a circuit with a control modifier applied to two gates.
 Value ctrlTwo(QCProgramBuilder& b);
 
 /// Creates a circuit with a control modifier applied to three gates that use
@@ -629,7 +490,6 @@ Value ctrlThree(QCProgramBuilder& b);
 /// non-controlled gate.
 Value ctrlTwoMixed(QCProgramBuilder& b);
 
-/// Creates a circuit with nested control modifiers applied to two gates.
 Value nestedCtrlTwo(QCProgramBuilder& b);
 
 /// Creates a circuit with a control modifier applied to a inverse modifier
@@ -644,22 +504,17 @@ Value modifierBodyReuseReorderedRef(QCProgramBuilder& b);
 
 // --- InvOp ---------------------------------------------------------------- //
 
-/// Creates a circuit with an empty inverse modifier.
 Value emptyInv(QCProgramBuilder& b);
 
-/// Creates a circuit with an empty power modifier.
 Value emptyPow(QCProgramBuilder& b);
 
-/// Creates a circuit with nested inverse modifiers.
 Value nestedInv(QCProgramBuilder& b);
 
-/// Creates a circuit with triple nested inverse modifiers.
 Value tripleNestedInv(QCProgramBuilder& b);
 
 /// Creates a circuit with inverse modifiers interleaved by a control modifier.
 Value invCtrlSandwich(QCProgramBuilder& b);
 
-/// Creates a circuit with an inverse modifier applied to two gates.
 Value invTwo(QCProgramBuilder& b);
 
 // --- PowOp ---------------------------------------------------------------- //
@@ -793,13 +648,10 @@ Value pow0Two(QCProgramBuilder& b);
 /// Creates a circuit with a simple if operation with one qubit.
 SmallVector<Value> simpleIf(QCProgramBuilder& b);
 
-/// Creates a circuit with an if operation with an else branch.
 SmallVector<Value> ifElse(QCProgramBuilder& b);
 
-/// Creates a circuit with an if operation with two qubits.
 SmallVector<Value> ifTwoQubits(QCProgramBuilder& b);
 
-/// Creates a circuit that measures a qubit inside an if operation.
 SmallVector<Value> ifWithMeasurement(QCProgramBuilder& b);
 
 /// Creates a circuit with an if operation conditioned on a bit loaded from a
@@ -815,15 +667,12 @@ Value nestedIfOpForLoop(QCProgramBuilder& b);
 /// Creates a circuit with an index switch operation with one qubit.
 SmallVector<Value> simpleIndexSwitch(QCProgramBuilder& b);
 
-/// Creates a circuit with an index switch operation with multiple cases.
 Value indexSwitchMultiCase(QCProgramBuilder& b);
 
 // --- WhileOp -------------------------------------------------------------- //
 
-/// Creates a circuit with a while operation using a while loop.
 Value simpleWhileReset(QCProgramBuilder& b);
 
-/// Creates a circuit with a while operation using a do-while loop.
 Value simpleDoWhileReset(QCProgramBuilder& b);
 
 // --- ForOp ---------------------------------------------------------------- //
