@@ -668,6 +668,7 @@ def test_qir_results(ddsim_device: Device, program_format: ProgramFormat, *, cap
         seed=7,
         custom_parameters=ddsim.job_parameters(capture_qir_output=capture),
     )
+    assert job.program_format == program_format
     assert job.wait()
     shots = job.get_shots()
     assert len(shots) == 8
