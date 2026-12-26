@@ -2825,6 +2825,8 @@ bit[3] result = measure q;
 TEST(OpenQASMTargetTest, CanonicalizesVariadicCompatibilityGates) {
   constexpr llvm::StringLiteral source = R"qasm(
 OPENQASM 3.1;
+gate mcx a, b, c, d {}
+gate mcphase(theta) a, b, c {}
 qubit[10] q;
 mcx q[0], q[1], q[2], q[3];
 mcphase(0.5) q[0], q[1], q[2];
