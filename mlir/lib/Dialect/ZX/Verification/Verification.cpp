@@ -23,7 +23,6 @@
 #include "mlir/IR/OwningOpRef.h"
 #include "mlir/IR/Region.h"
 #include "mlir/IR/Value.h"
-#include "mlir/IR/Verifier.h"
 #include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
 
@@ -77,7 +76,7 @@ static Angle scalarAngle(DiagramOp diagram) {
   return {diagram.getScalarCoefficients(), diagram.getScalarRadianOffsetAttr()};
 }
 
-// Append the conjugated left graph to an owned copy of the right graph.
+// Append the conjugated left graph to the right graph, forming L†R.
 // Real, symmetric edge tensors are unchanged by the adjoint.
 static LogicalResult appendAdjoint(DiagramOp left, DiagramOp right,
                                    size_t width) {
@@ -156,26 +155,6 @@ static LogicalResult appendAdjoint(DiagramOp left, DiagramOp right,
                    edge.getHadamard() != (a.hadamard != b.hadamard));
   }
   return success();
-}
-
-OwningOpRef<DiagramOp> buildMiter(DiagramOp left, DiagramOp right) {
-  if (failed(mlir::verify(left)) || failed(mlir::verify(right))) {
-    return {};
-  }
-  const auto width = llvm::range_size(right.getBody().getOps<OutputOp>());
-  if (width != llvm::range_size(left.getBody().getOps<OutputOp>()) ||
-      llvm::range_size(left.getBody().getOps<InputOp>()) !=
-          llvm::range_size(right.getBody().getOps<InputOp>()) ||
-      !sameParameters(left.getSignature(), right.getSignature())) {
-    right.emitError("miter requires matching boundaries and parameter IDs");
-    return {};
-  }
-  OwningOpRef<DiagramOp> result(right.clone());
-  if (failed(appendAdjoint(left, *result, width))) {
-    right.emitError("miter phase or scalar overflow");
-    return {};
-  }
-  return result;
 }
 
 // A contraction on k wires is a unit scalar identity iff |tr(U)| = 2^k.

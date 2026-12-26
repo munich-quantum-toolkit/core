@@ -13,7 +13,6 @@
 #include "bench/BenchmarkBase.hpp"
 #include "bench/Evaluation.hpp"
 #include "bench/Fields.hpp"
-#include "bench/mqt_core_bench_export.h"
 
 #include "llvm/Support/Error.h"
 
@@ -47,8 +46,7 @@ struct GroverOptions {
 };
 
 /// A validated single-solution Grover benchmark.
-class MQT_CORE_BENCH_EXPORT Grover final
-    : public BenchmarkBase<Grover, GroverOptions> {
+class Grover final : public BenchmarkBase<Grover, GroverOptions> {
 public:
   [[nodiscard]] static llvm::Expected<Grover> create(GroverOptions options);
 

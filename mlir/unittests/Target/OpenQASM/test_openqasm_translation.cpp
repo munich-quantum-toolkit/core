@@ -21,7 +21,6 @@
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
 #include "mqt/Dialect/QCO/Utils/Matrix.h"
-#include "mqt/Dialect/QTensor/IR/QTensorDialect.h"
 #include "mqt/Support/Passes.h"
 #include "mqt/Target/OpenQASM/TranslateOpenQASMToQC.h"
 
@@ -34,11 +33,9 @@
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
-#include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/BuiltinAttributes.h"
-#include "mlir/IR/DialectRegistry.h"
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/IR/Value.h"
 #include "mlir/IR/Verifier.h"
@@ -56,7 +53,6 @@
 #include <complex>
 #include <cstddef>
 #include <cstdint>
-#include <memory>
 #include <numbers>
 #include <string>
 #include <utility>
@@ -75,18 +71,7 @@ struct OpenQASMTranslationTestCase {
 class OpenQASMTranslationTest
     : public testing::TestWithParam<OpenQASMTranslationTestCase> {
 protected:
-  std::unique_ptr<MLIRContext> context;
-
-  void SetUp() override {
-    DialectRegistry registry;
-    registry.insert<arith::ArithDialect, cbit::CBitDialect, func::FuncDialect,
-                    math::MathDialect, memref::MemRefDialect,
-                    mlir::mqt::MQTDialect, qc::QCDialect, qco::QCODialect,
-                    qtensor::QTensorDialect, scf::SCFDialect>();
-    context = std::make_unique<MLIRContext>();
-    context->appendDialectRegistry(registry);
-    context->loadAllAvailableDialects();
-  }
+  MLIRContext context;
 };
 
 } // namespace
@@ -97,11 +82,6 @@ static Value measureToRegister(qc::QCProgramBuilder& b, ValueRange qubits) {
     b.measure(q, c, static_cast<int64_t>(i));
   }
   return c;
-}
-
-static Value loadBit(qc::QCProgramBuilder& b, Value reg,
-                     const int64_t index = 0) {
-  return b.loadClassicalBit(reg, index);
 }
 
 static SmallVector<Value> allocMultipleQubitRegisters(qc::QCProgramBuilder& b) {
@@ -386,7 +366,7 @@ static SmallVector<Value> ifWithMeasurement(qc::QCProgramBuilder& b) {
   b.h(q[0]);
   b.measure(q[0], c, 0);
   b.scfIf(
-      c, 0, [&] { b.measure(q[0], measurement, 0); },
+      b.loadClassicalBit(c, 0), [&] { b.measure(q[0], measurement, 0); },
       [&] { b.measure(q[0], measurement, 0); });
   return {c, measurement};
 }
@@ -630,8 +610,9 @@ static SmallVector<Value> conditionOr(qc::QCProgramBuilder& b) {
   b.h(q[1]);
   auto c0Reg = measureToRegister(b, {q[0]});
   auto c1Reg = measureToRegister(b, {q[1]});
-  auto c0 = loadBit(b, c0Reg);
-  auto condition = shortCircuitOr(b, c0, [&] { return loadBit(b, c1Reg); });
+  auto c0 = b.loadClassicalBit(c0Reg, 0);
+  auto condition =
+      shortCircuitOr(b, c0, [&] { return b.loadClassicalBit(c1Reg, 0); });
   b.scfIf(condition, [&] { b.x(q[2]); }, [&] { b.h(q[2]); });
   auto out = measureToRegister(b, {q[2]});
   return {c0Reg, c1Reg, out};
@@ -645,11 +626,12 @@ static SmallVector<Value> conditionNotAndOr(qc::QCProgramBuilder& b) {
   auto c0Reg = measureToRegister(b, {q[0]});
   auto c1Reg = measureToRegister(b, {q[1]});
   auto c2Reg = measureToRegister(b, {q[2]});
-  auto c0 = loadBit(b, c0Reg);
-  auto both = shortCircuitAnd(b, c0, [&] { return loadBit(b, c1Reg); });
+  auto c0 = b.loadClassicalBit(c0Reg, 0);
+  auto both =
+      shortCircuitAnd(b, c0, [&] { return b.loadClassicalBit(c1Reg, 0); });
   auto notBoth = arith::XOrIOp::create(b, both, b.boolConstant(true));
   auto condition =
-      shortCircuitOr(b, notBoth, [&] { return loadBit(b, c2Reg); });
+      shortCircuitOr(b, notBoth, [&] { return b.loadClassicalBit(c2Reg, 0); });
   b.scfIf(condition, [&] { b.x(q[3]); });
   auto out = measureToRegister(b, {q[3]});
   return {c0Reg, c1Reg, c2Reg, out};
@@ -661,8 +643,9 @@ static SmallVector<Value> conditionBoolVariable(qc::QCProgramBuilder& b) {
   b.h(q[1]);
   auto c0Reg = measureToRegister(b, {q[0]});
   auto c1Reg = measureToRegister(b, {q[1]});
-  auto c0 = loadBit(b, c0Reg);
-  auto both = shortCircuitAnd(b, c0, [&] { return loadBit(b, c1Reg); });
+  auto c0 = b.loadClassicalBit(c0Reg, 0);
+  auto both =
+      shortCircuitAnd(b, c0, [&] { return b.loadClassicalBit(c1Reg, 0); });
   auto neither = arith::XOrIOp::create(b, both, b.boolConstant(true));
   b.scfIf(neither, [&] { b.x(q[2]); });
   auto out = measureToRegister(b, {q[2]});
@@ -676,7 +659,7 @@ static SmallVector<Value> conditionIndexedBit(qc::QCProgramBuilder& b) {
   auto c = b.allocClassicalBitRegister(2);
   b.measure(q[0], c, 0);
   b.measure(q[1], c, 1);
-  b.scfIf(loadBit(b, c, 1), [&] { b.x(q[2]); });
+  b.scfIf(b.loadClassicalBit(c, 1), [&] { b.x(q[2]); });
   auto out = measureToRegister(b, {q[2]});
   return {c, out};
 }
@@ -697,7 +680,7 @@ TEST_P(OpenQASMTranslationTest, ProgramEquivalence) {
   const auto referenceBuilder = GetParam().referenceBuilder;
   ::mqt::test::DeferredPrinter printer;
 
-  auto translated = qc::translateOpenQASMToQC(source, context.get());
+  auto translated = qc::translateOpenQASMToQC(source, &context);
   ASSERT_TRUE(translated);
   printer.record(translated.get(), "Translated QC IR" + name);
   EXPECT_TRUE(verify(*translated).succeeded());
@@ -710,8 +693,7 @@ TEST_P(OpenQASMTranslationTest, ProgramEquivalence) {
   const auto initialization = StringRef(source).contains("OPENQASM 2")
                                   ? cbit::Initialization::Zero
                                   : cbit::Initialization::Undefined;
-  auto reference =
-      ::mqt::test::buildMLIRProgram(context.get(), referenceBuilder);
+  auto reference = ::mqt::test::buildMLIRProgram(&context, referenceBuilder);
   ASSERT_TRUE(reference);
   reference->walk(
       [&](cbit::AllocOp op) { op.setInitialization(initialization); });
@@ -744,11 +726,7 @@ TEST_P(OpenQASMTranslationTest, ProgramEquivalence) {
 }
 
 TEST(OpenQASMTranslationErrors, AcceptsFloatingAndRejectsBooleanPowerExponent) {
-  DialectRegistry registry;
-  registry.insert<qc::QCDialect, arith::ArithDialect, func::FuncDialect,
-                  memref::MemRefDialect, scf::SCFDialect>();
-  MLIRContext context(registry);
-  context.loadAllAvailableDialects();
+  MLIRContext context;
 
   auto translated = qc::translateOpenQASMToQC(qasm::floatingPowX, &context);
   ASSERT_TRUE(translated);
@@ -762,11 +740,7 @@ TEST(OpenQASMTranslationErrors, AcceptsFloatingAndRejectsBooleanPowerExponent) {
 }
 
 TEST(OpenQASMTranslationErrors, ChecksPowerExponentPrecisionAndNesting) {
-  DialectRegistry registry;
-  registry.insert<qc::QCDialect, arith::ArithDialect, func::FuncDialect,
-                  memref::MemRefDialect, scf::SCFDialect>();
-  MLIRContext context(registry);
-  context.loadAllAvailableDialects();
+  MLIRContext context;
 
   auto translated = qc::translateOpenQASMToQC(qasm::exactLargePowX, &context);
   ASSERT_TRUE(translated);
@@ -796,7 +770,7 @@ qubit q;
 output bit named_result;
 named_result = measure q;
 )qasm";
-  auto translated = qc::translateOpenQASMToQC(source, context.get());
+  auto translated = qc::translateOpenQASMToQC(source, &context);
   ASSERT_TRUE(translated);
 
   cbit::AllocOp classicalRegister;
@@ -812,7 +786,7 @@ TEST_F(OpenQASMTranslationTest, RetainsQubitRegisterName) {
   constexpr llvm::StringLiteral source = R"qasm(OPENQASM 3.0;
 qubit[2] named_qubits;
 )qasm";
-  auto translated = qc::translateOpenQASMToQC(source, context.get());
+  auto translated = qc::translateOpenQASMToQC(source, &context);
   ASSERT_TRUE(translated);
 
   memref::AllocOp qubitRegister;
@@ -837,7 +811,7 @@ output bit[2] result;
 result[0] = measure scalar;
 result[1] = measure vector[0];
 )qasm";
-  auto translated = qc::translateOpenQASMToQC(source, context.get());
+  auto translated = qc::translateOpenQASMToQC(source, &context);
   ASSERT_TRUE(translated);
 
   size_t scalarAllocations = 0;
@@ -856,11 +830,7 @@ result[1] = measure vector[0];
 }
 
 TEST(OpenQASMTranslationRegression, ReloadsConditionAfterBranchMeasurement) {
-  DialectRegistry registry;
-  registry.insert<qc::QCDialect, arith::ArithDialect, func::FuncDialect,
-                  memref::MemRefDialect, scf::SCFDialect>();
-  MLIRContext context(registry);
-  context.loadAllAvailableDialects();
+  MLIRContext context;
 
   constexpr auto source = R"qasm(OPENQASM 3.0;
 include "stdgates.inc";

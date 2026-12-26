@@ -156,47 +156,16 @@ diagnosticLevelName(const DiagnosticLevel level) noexcept {
   return "error";
 }
 
-/// Writes one diagnostic to standard error without allocating memory.
-void writeDiagnostic(const DiagnosticLevel level,
-                     const std::string_view message) noexcept {
-#ifdef _WIN32
-  _lock_file(stderr);
-#else
-  // NOLINTNEXTLINE(misc-include-cleaner)
-  flockfile(stderr);
-#endif
-  const auto write = [](const std::string_view part) noexcept {
-    if (!part.empty()) {
-#ifdef _WIN32
-      _fwrite_nolock(part.data(), sizeof(char), part.size(), stderr);
-#else
-      std::fwrite(part.data(), sizeof(char), part.size(), stderr);
-#endif
-    }
-  };
-  write("[mqt-core] [");
-  write(diagnosticLevelName(level));
-  write("] ");
-  write(message);
-#ifdef _WIN32
-  _fputc_nolock('\n', stderr);
-  _fflush_nolock(stderr);
-  _unlock_file(stderr);
-#else
-  std::fputc('\n', stderr);
-  std::fflush(stderr);
-  // NOLINTNEXTLINE(misc-include-cleaner)
-  funlockfile(stderr);
-#endif
-}
-
 } // namespace
 
 void emit(const DiagnosticLevel level,
           const llvm::formatv_object_base& message) noexcept {
   llvm::SmallString<256> buffer;
   llvm::raw_svector_ostream stream(buffer);
-  stream << message;
-  writeDiagnostic(level, std::string_view(buffer.data(), buffer.size()));
+  stream << "[mqt-core] [" << diagnosticLevelName(level) << "] " << message
+         << '\n';
+  // One write keeps concurrent diagnostics on separate lines.
+  std::fwrite(buffer.data(), sizeof(char), buffer.size(), stderr);
+  std::fflush(stderr);
 }
 } // namespace qdmi::diagnostics::detail

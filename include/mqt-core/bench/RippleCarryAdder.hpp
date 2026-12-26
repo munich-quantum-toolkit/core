@@ -13,7 +13,6 @@
 #include "bench/BenchmarkBase.hpp"
 #include "bench/Evaluation.hpp"
 #include "bench/Fields.hpp"
-#include "bench/mqt_core_bench_export.h"
 
 #include "llvm/Support/Error.h"
 
@@ -63,7 +62,7 @@ struct RippleCarryAdderOptions {
 };
 
 /// In-place binary addition with a deterministic sum-only result.
-class MQT_CORE_BENCH_EXPORT RippleCarryAdder final
+class RippleCarryAdder final
     : public BenchmarkBase<RippleCarryAdder, RippleCarryAdderOptions> {
 public:
   [[nodiscard]] static llvm::Expected<RippleCarryAdder>

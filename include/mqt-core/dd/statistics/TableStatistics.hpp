@@ -26,8 +26,7 @@ struct TableStatistics {
   size_t numBuckets = 0U;
   /// The number of entries in the table
   size_t numEntries = 0U;
-  /// The number of lookups since construction. The real-number table does not
-  /// count them.
+  /// Lookups since construction. ComplexTable does not count them.
   size_t lookups = 0U;
   /// The number of compute-table lookups that found their entry
   size_t hits = 0U;

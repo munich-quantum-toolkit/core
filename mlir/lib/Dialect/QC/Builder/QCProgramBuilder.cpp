@@ -381,9 +381,7 @@ Value QCProgramBuilder::measure(Value qubit) {
 
 Value QCProgramBuilder::measure(Value qubit, Value reg,
                                 const std::variant<int64_t, Value>& index) {
-  checkFinalized();
-  auto measureOp = MeasureOp::create(*this, qubit);
-  auto result = measureOp.getResult();
+  auto result = measure(qubit);
   storeClassicalBit(result, reg, index);
   return result;
 }
@@ -675,15 +673,6 @@ QCProgramBuilder::scfIf(const std::variant<bool, Value>& cond,
 }
 
 QCProgramBuilder&
-QCProgramBuilder::scfIf(Value reg, const std::variant<int64_t, Value>& index,
-                        const function_ref<void()>& thenBody,
-                        const function_ref<void()>& elseBody) {
-  checkFinalized();
-  auto condition = loadClassicalBit(reg, index);
-  return scfIf(condition, thenBody, elseBody);
-}
-
-QCProgramBuilder&
 QCProgramBuilder::scfIndexSwitch(const std::variant<int64_t, Value>& arg,
                                  ArrayRef<int64_t> cases,
                                  ArrayRef<function_ref<void()>> caseBodies,
@@ -693,7 +682,6 @@ QCProgramBuilder::scfIndexSwitch(const std::variant<int64_t, Value>& arg,
   if (cases.size() != caseBodies.size()) {
     const char* msg = "Each case must have a corresponding case body function";
     llvm::reportFatalUsageError(msg);
-    llvm_unreachable(msg);
   }
 
   auto argValue = variantToValue(*this, getLoc(), arg);
@@ -721,14 +709,6 @@ QCProgramBuilder& QCProgramBuilder::scfCondition(Value condition) {
   checkFinalized();
   scf::ConditionOp::create(*this, condition, ValueRange{});
   return *this;
-}
-
-QCProgramBuilder&
-QCProgramBuilder::scfCondition(Value reg,
-                               const std::variant<int64_t, Value>& index) {
-  checkFinalized();
-  auto condition = loadClassicalBit(reg, index);
-  return scfCondition(condition);
 }
 
 //===----------------------------------------------------------------------===//

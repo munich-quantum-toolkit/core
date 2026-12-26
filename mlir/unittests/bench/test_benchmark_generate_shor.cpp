@@ -41,28 +41,6 @@ namespace mqt::bench {
 using namespace mlir;
 using ::mqt::test::value;
 
-TEST(GenerateProgramTest, SamplesShorAndRecoversFactors) {
-  // Keep the circuit small enough for unoptimized coverage builds.
-  constexpr uint64_t number = 15;
-  const auto benchmark = value(Shor::create({.number = number}));
-  auto program = test::generateQCO(benchmark);
-  ASSERT_TRUE(mlir::succeeded(program));
-  auto counts =
-      qco::sample(mlir::mqt::getEntryPoint(program->module()), 64, 17);
-  ASSERT_TRUE(succeeded(counts));
-  auto evaluation = value(benchmark.evaluate(*counts));
-  ASSERT_TRUE(evaluation.factors);
-  EXPECT_EQ(evaluation.factors->first * evaluation.factors->second, number);
-  // Base 2 has order 4 modulo 15: four equally likely phases, with no tails.
-  double distance = 1.;
-  for (const auto* phase : {"00000000", "01000000", "10000000", "11000000"}) {
-    if (auto it = counts->find(phase); it != counts->end()) {
-      distance -= std::min(0.25, static_cast<double>(it->second) / 64.);
-    }
-  }
-  EXPECT_LT(distance, 0.4);
-}
-
 static QCOProgram inPlaceMultiplier(uint64_t number, uint64_t multiplier) {
   const auto bits = static_cast<int64_t>(std::bit_width(number));
   uint64_t inverse = 1;

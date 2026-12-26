@@ -13,7 +13,6 @@
 #include "bench/BenchmarkBase.hpp"
 #include "bench/Evaluation.hpp"
 #include "bench/Fields.hpp"
-#include "bench/mqt_core_bench_export.h"
 
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/Support/Error.h"
@@ -62,8 +61,7 @@ struct ShorEvaluation {
 /// allocated. Evaluation uses exact continued fractions and verifies factors by
 /// division. It does not compute an ideal phase distribution or the order
 /// classically.
-class MQT_CORE_BENCH_EXPORT Shor final
-    : public BenchmarkBase<Shor, ShorOptions> {
+class Shor final : public BenchmarkBase<Shor, ShorOptions> {
 public:
   [[nodiscard]] static llvm::Expected<Shor> create(ShorOptions options);
   [[nodiscard]] llvm::Expected<ShorEvaluation>
@@ -96,7 +94,7 @@ struct FactorResult {
 /// execution seeds. Invalid counts and callback errors propagate to the caller.
 /// The callable must be nonempty and is borrowed for this call. It must return
 /// errors through Expected and must not throw.
-[[nodiscard]] MQT_CORE_BENCH_EXPORT llvm::Expected<FactorResult>
+[[nodiscard]] llvm::Expected<FactorResult>
 factor(uint64_t number,
        llvm::function_ref<llvm::Expected<Counts>(const Shor&)> run,
        const FactorOptions& options = {});

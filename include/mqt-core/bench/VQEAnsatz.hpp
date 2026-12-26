@@ -12,7 +12,6 @@
 
 #include "bench/BenchmarkBase.hpp"
 #include "bench/Fields.hpp"
-#include "bench/mqt_core_bench_export.h"
 
 #include "llvm/Support/Error.h"
 
@@ -80,8 +79,7 @@ struct VQEAnsatzOptions {
 };
 
 /// A validated VQE ansatz benchmark.
-class MQT_CORE_BENCH_EXPORT VQEAnsatz final
-    : public BenchmarkBase<VQEAnsatz, VQEAnsatzOptions> {
+class VQEAnsatz final : public BenchmarkBase<VQEAnsatz, VQEAnsatzOptions> {
 public:
   [[nodiscard]] static llvm::Expected<VQEAnsatz>
   create(VQEAnsatzOptions options);

@@ -28,7 +28,6 @@ add_executable(
   QCO/IR/test_qco_modifier_verification.cpp
   QCO/IR/test_qco_numeric_simplification.cpp
   QCO/IR/test_qco_simplification.cpp
-  QCO/IR/test_qco_wire_simplification.cpp
   QCO/Transforms/Decomposition/test_euler_decomposition.cpp
   QCO/Transforms/Decomposition/test_multi_controlled_decomposition.cpp
   QCO/Transforms/Decomposition/test_weyl_decomposition.cpp

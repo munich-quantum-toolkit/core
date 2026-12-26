@@ -177,6 +177,24 @@ class QCOMatrixTest : public testing::Test {
 protected:
   std::unique_ptr<MLIRContext> context;
 
+  template <typename GateOp>
+  auto gateMatrix(Value (*build)(QCOProgramBuilder&))
+      -> decltype(GateOp{}.getUnitaryMatrix()) {
+    auto moduleOp = QCOProgramBuilder::build(context.get(), build);
+    if (!moduleOp) {
+      return std::nullopt;
+    }
+    auto functions = moduleOp->getOps<func::FuncOp>();
+    if (functions.empty()) {
+      return std::nullopt;
+    }
+    auto gates = (*functions.begin()).getBody().getOps<GateOp>();
+    if (gates.empty()) {
+      return std::nullopt;
+    }
+    return (*gates.begin()).getUnitaryMatrix();
+  }
+
   QCOMatrixTest() {
     DialectRegistry registry;
     registry.insert<QCODialect, arith::ArithDialect, func::FuncDialect,
@@ -245,26 +263,10 @@ TEST_F(QCOMatrixTest, DenseUnitaryVerifierRejectsRepeatedQubit) {
   const auto qubit = builder.allocQubit();
   const auto matrixType =
       RankedTensorType::get({4, 4}, ComplexType::get(builder.getF64Type()));
-  const std::array<std::complex<double>, 16> identityValues{
-      {
-          {1.0, 0.0},
-          {0.0, 0.0},
-          {0.0, 0.0},
-          {0.0, 0.0},
-          {0.0, 0.0},
-          {1.0, 0.0},
-          {0.0, 0.0},
-          {0.0, 0.0},
-          {0.0, 0.0},
-          {0.0, 0.0},
-          {1.0, 0.0},
-          {0.0, 0.0},
-          {0.0, 0.0},
-          {0.0, 0.0},
-          {0.0, 0.0},
-          {1.0, 0.0},
-      },
-  };
+  std::array<std::complex<double>, 16> identityValues{};
+  for (size_t index = 0; index < 4; ++index) {
+    identityValues[5 * index] = 1.0;
+  }
   const auto identity = DenseElementsAttr::get(
       matrixType, llvm::ArrayRef<std::complex<double>>(identityValues));
   auto unitary = UnitaryOp::create(builder, ValueRange{qubit, qubit}, identity);
@@ -693,9 +695,7 @@ TEST_F(QCOMatrixTest, PowHalfXOpMatrix) {
   auto moduleOp = QCOProgramBuilder::build(context.get(), powHalfX);
   ASSERT_TRUE(moduleOp);
 
-  auto funcOp = *moduleOp->getBody()->getOps<func::FuncOp>().begin();
-  auto powOp = *funcOp.getBody().getOps<PowOp>().begin();
-  auto matrix = powOp.getUnitaryMatrix();
+  const auto matrix = firstPowOp(*moduleOp).getUnitaryMatrix();
   ASSERT_TRUE(matrix.has_value());
 
   // X^0.5 == SX (principal branch: (-1)^0.5 = i).
@@ -706,9 +706,7 @@ TEST_F(QCOMatrixTest, PowNegHalfXOpMatrix) {
   auto moduleOp = QCOProgramBuilder::build(context.get(), powNegHalfX);
   ASSERT_TRUE(moduleOp);
 
-  auto funcOp = *moduleOp->getBody()->getOps<func::FuncOp>().begin();
-  auto powOp = *funcOp.getBody().getOps<PowOp>().begin();
-  auto matrix = powOp.getUnitaryMatrix();
+  const auto matrix = firstPowOp(*moduleOp).getUnitaryMatrix();
   ASSERT_TRUE(matrix.has_value());
 
   // X^-0.5 == SXdg (principal branch: (-1)^-0.5 = -i).
@@ -719,9 +717,7 @@ TEST_F(QCOMatrixTest, PowThirdXOpMatrix) {
   auto moduleOp = QCOProgramBuilder::build(context.get(), powThirdX);
   ASSERT_TRUE(moduleOp);
 
-  auto funcOp = *moduleOp->getBody()->getOps<func::FuncOp>().begin();
-  auto powOp = *funcOp.getBody().getOps<PowOp>().begin();
-  auto matrix = powOp.getUnitaryMatrix();
+  const auto matrix = firstPowOp(*moduleOp).getUnitaryMatrix();
   ASSERT_TRUE(matrix.has_value());
 
   // Fractional power: (X^(1/3))^3 == X.
@@ -897,9 +893,7 @@ TEST_F(QCOMatrixTest, NestedPowAcrossBranchCutMatrixIsIdentity) {
   auto moduleOp = QCOProgramBuilder::build(context.get(), nestedPowBranchCut);
   ASSERT_TRUE(moduleOp);
 
-  auto funcOp = *moduleOp->getBody()->getOps<func::FuncOp>().begin();
-  auto powOp = *funcOp.getBody().getOps<PowOp>().begin();
-  const auto matrix = powOp.getUnitaryMatrix();
+  const auto matrix = firstPowOp(*moduleOp).getUnitaryMatrix();
   ASSERT_TRUE(matrix);
   EXPECT_TRUE(matrix->isApprox(DynamicMatrix::identity(2)));
 }
@@ -917,11 +911,8 @@ TEST_F(QCOMatrixTest, InverseGphaseBarrierOpMatrix) {
   const auto global = std::conj(std::polar(1.0, 0.123));
   ASSERT_TRUE(matrix->isApprox(Matrix2x2::fromElements(global, 0, 0, global)));
 }
-
 /// @}
 
-/// \name QCO/Operations/StandardGates/DcxOp.cpp
-/// @{
 TEST_F(QCOMatrixTest, DcxCancellationPreservesOrderedOutputs) {
   for (const bool reversed : {false, true}) {
     SCOPED_TRACE(reversed);
@@ -983,10 +974,7 @@ TEST_F(QCOMatrixTest, DCXOpMatrix) {
 
   ASSERT_TRUE(matrix.isApprox(expected));
 }
-/// @}
 
-/// \name QCO/Operations/StandardGates/EcrOp.cpp
-/// @{
 TEST_F(QCOMatrixTest, ECROpMatrix) {
   const auto matrix = ECROp::getUnitaryMatrix();
   constexpr auto s = 1.0 / std::numbers::sqrt2;
@@ -999,10 +987,7 @@ TEST_F(QCOMatrixTest, ECROpMatrix) {
 
   ASSERT_TRUE(matrix.isApprox(expected));
 }
-/// @}
 
-/// \name QCO/Operations/StandardGates/GphaseOp.cpp
-/// @{
 TEST_F(QCOMatrixTest, GPhaseOpMatrix) {
   auto moduleOp = QCOProgramBuilder::build(context.get(), globalPhase);
   ASSERT_TRUE(moduleOp);
@@ -1019,10 +1004,7 @@ TEST_F(QCOMatrixTest, GPhaseOpMatrix) {
   EXPECT_EQ((*matrix)(0, 0), *phase);
   EXPECT_FALSE(unitary.getUnitaryMatrix<Matrix2x2>());
 }
-/// @}
 
-/// \name QCO/Operations/StandardGates/HOp.cpp
-/// @{
 TEST_F(QCOMatrixTest, HOpMatrix) {
   const auto matrix = HOp::getUnitaryMatrix();
   constexpr auto s = 1.0 / std::numbers::sqrt2;
@@ -1031,20 +1013,14 @@ TEST_F(QCOMatrixTest, HOpMatrix) {
 
   ASSERT_TRUE(matrix.isApprox(expected));
 }
-/// @}
 
-/// \name QCO/Operations/StandardGates/IdOp.cpp
-/// @{
 TEST_F(QCOMatrixTest, IdOpMatrix) {
   const auto matrix = IdOp::getUnitaryMatrix();
   const auto expected = Matrix2x2::identity();
 
   ASSERT_TRUE(matrix.isApprox(expected));
 }
-/// @}
 
-/// \name QCO/Operations/StandardGates/IswapOp.cpp
-/// @{
 TEST_F(QCOMatrixTest, iSWAPOpMatrix) {
   const auto matrix = iSWAPOp::getUnitaryMatrix();
   constexpr qco::Complex i{0.0, 1.0};
@@ -1055,28 +1031,18 @@ TEST_F(QCOMatrixTest, iSWAPOpMatrix) {
 
   ASSERT_TRUE(matrix.isApprox(expected));
 }
-/// @}
 
-/// \name QCO/Operations/StandardGates/POp.cpp
-/// @{
 TEST_F(QCOMatrixTest, POpMatrix) {
-  auto moduleOp = QCOProgramBuilder::build(context.get(), p);
-  ASSERT_TRUE(moduleOp);
-
-  auto funcOp = *moduleOp->getBody()->getOps<func::FuncOp>().begin();
-  auto pOp = *funcOp.getBody().getOps<POp>().begin();
-  const auto matrix = *pOp.getUnitaryMatrix();
+  const auto matrix = gateMatrix<POp>(p);
+  ASSERT_TRUE(matrix);
 
   const auto expected =
       Matrix2x2::fromElements(1, 0,                       // row 0
                               0, std::polar(1.0, 0.123)); // row 1
 
-  ASSERT_TRUE(matrix.isApprox(expected));
+  ASSERT_TRUE(matrix->isApprox(expected));
 }
-/// @}
 
-/// \name QCO/Operations/StandardGates/RCCXOp.cpp
-/// @{
 TEST_F(QCOMatrixTest, RCCXOpMatrix) {
   const auto& matrix = RCCXOp::getUnitaryMatrix();
   auto expected = DynamicMatrix::identity(8);
@@ -1107,17 +1073,12 @@ TEST_F(QCOMatrixTest, RCCXOpMatrix) {
   ASSERT_TRUE(adjoint);
   EXPECT_TRUE(adjoint->isApprox(expected.adjoint()));
 }
-/// @}
 
 /// \name QCO/Operations/StandardGates/ROp.cpp
 /// @{
 TEST_F(QCOMatrixTest, ROpMatrix) {
-  auto moduleOp = QCOProgramBuilder::build(context.get(), r);
-  ASSERT_TRUE(moduleOp);
-
-  auto funcOp = *moduleOp->getBody()->getOps<func::FuncOp>().begin();
-  auto rOp = *funcOp.getBody().getOps<ROp>().begin();
-  const auto matrix = *rOp.getUnitaryMatrix();
+  const auto matrix = gateMatrix<ROp>(r);
+  ASSERT_TRUE(matrix);
 
   constexpr double theta = 0.123;
   constexpr double phi = 0.456;
@@ -1128,19 +1089,13 @@ TEST_F(QCOMatrixTest, ROpMatrix) {
       qco::Complex{s * std::sin(phi), -s * std::cos(phi)}, c   // row 1
   );
 
-  ASSERT_TRUE(matrix.isApprox(expected));
+  ASSERT_TRUE(matrix->isApprox(expected));
 }
 /// @}
 
-/// \name QCO/Operations/StandardGates/RxOp.cpp
-/// @{
 TEST_F(QCOMatrixTest, RXOpMatrix) {
-  auto moduleOp = QCOProgramBuilder::build(context.get(), rx);
-  ASSERT_TRUE(moduleOp);
-
-  auto funcOp = *moduleOp->getBody()->getOps<func::FuncOp>().begin();
-  auto rxOp = *funcOp.getBody().getOps<RXOp>().begin();
-  const auto matrix = *rxOp.getUnitaryMatrix();
+  const auto matrix = gateMatrix<RXOp>(rx);
+  ASSERT_TRUE(matrix);
 
   constexpr double theta = 0.123;
   const auto c = std::cos(theta / 2);
@@ -1148,19 +1103,12 @@ TEST_F(QCOMatrixTest, RXOpMatrix) {
   const auto expected = Matrix2x2::fromElements(c, minusIS,  // row 0
                                                 minusIS, c); // row 1
 
-  ASSERT_TRUE(matrix.isApprox(expected));
+  ASSERT_TRUE(matrix->isApprox(expected));
 }
-/// @}
 
-/// \name QCO/Operations/StandardGates/RxxOp.cpp
-/// @{
 TEST_F(QCOMatrixTest, RXXOpMatrix) {
-  auto moduleOp = QCOProgramBuilder::build(context.get(), rxx);
-  ASSERT_TRUE(moduleOp);
-
-  auto funcOp = *moduleOp->getBody()->getOps<func::FuncOp>().begin();
-  auto rxxOp = *funcOp.getBody().getOps<RXXOp>().begin();
-  const auto matrix = *rxxOp.getUnitaryMatrix();
+  const auto matrix = gateMatrix<RXXOp>(rxx);
+  ASSERT_TRUE(matrix);
 
   constexpr double theta = 0.123;
   const auto c = std::cos(theta / 2);
@@ -1171,19 +1119,12 @@ TEST_F(QCOMatrixTest, RXXOpMatrix) {
                                                 minusIS, 0, 0, c  // row 3
   );
 
-  ASSERT_TRUE(matrix.isApprox(expected));
+  ASSERT_TRUE(matrix->isApprox(expected));
 }
-/// @}
 
-/// \name QCO/Operations/StandardGates/RyOp.cpp
-/// @{
 TEST_F(QCOMatrixTest, RYOpMatrix) {
-  auto moduleOp = QCOProgramBuilder::build(context.get(), ry);
-  ASSERT_TRUE(moduleOp);
-
-  auto funcOp = *moduleOp->getBody()->getOps<func::FuncOp>().begin();
-  auto ryOp = *funcOp.getBody().getOps<RYOp>().begin();
-  const auto matrix = *ryOp.getUnitaryMatrix();
+  const auto matrix = gateMatrix<RYOp>(ry);
+  ASSERT_TRUE(matrix);
 
   constexpr double theta = 0.456;
   const auto c = std::cos(theta / 2);
@@ -1191,19 +1132,12 @@ TEST_F(QCOMatrixTest, RYOpMatrix) {
   const auto expected = Matrix2x2::fromElements(c, -s, // row 0
                                                 s, c); // row 1
 
-  ASSERT_TRUE(matrix.isApprox(expected));
+  ASSERT_TRUE(matrix->isApprox(expected));
 }
-/// @}
 
-/// \name QCO/Operations/StandardGates/RyyOp.cpp
-/// @{
 TEST_F(QCOMatrixTest, RYYOpMatrix) {
-  auto moduleOp = QCOProgramBuilder::build(context.get(), ryy);
-  ASSERT_TRUE(moduleOp);
-
-  auto funcOp = *moduleOp->getBody()->getOps<func::FuncOp>().begin();
-  auto ryyOp = *funcOp.getBody().getOps<RYYOp>().begin();
-  const auto matrix = *ryyOp.getUnitaryMatrix();
+  const auto matrix = gateMatrix<RYYOp>(ryy);
+  ASSERT_TRUE(matrix);
 
   constexpr double theta = 0.123;
   const auto c = std::cos(theta / 2);
@@ -1214,19 +1148,12 @@ TEST_F(QCOMatrixTest, RYYOpMatrix) {
                                                 is, 0, 0, c   // row 3
   );
 
-  ASSERT_TRUE(matrix.isApprox(expected));
+  ASSERT_TRUE(matrix->isApprox(expected));
 }
-/// @}
 
-/// \name QCO/Operations/StandardGates/RzOp.cpp
-/// @{
 TEST_F(QCOMatrixTest, RZOpMatrix) {
-  auto moduleOp = QCOProgramBuilder::build(context.get(), rz);
-  ASSERT_TRUE(moduleOp);
-
-  auto funcOp = *moduleOp->getBody()->getOps<func::FuncOp>().begin();
-  auto rzOp = *funcOp.getBody().getOps<RZOp>().begin();
-  const auto matrix = *rzOp.getUnitaryMatrix();
+  const auto matrix = gateMatrix<RZOp>(rz);
+  ASSERT_TRUE(matrix);
 
   constexpr double theta = 0.789;
   const auto expected =
@@ -1234,19 +1161,12 @@ TEST_F(QCOMatrixTest, RZOpMatrix) {
                               0, std::polar(1.0, theta / 2)   // row 1
       );
 
-  ASSERT_TRUE(matrix.isApprox(expected));
+  ASSERT_TRUE(matrix->isApprox(expected));
 }
-/// @}
 
-/// \name QCO/Operations/StandardGates/RzxOp.cpp
-/// @{
 TEST_F(QCOMatrixTest, RZXOpMatrix) {
-  auto moduleOp = QCOProgramBuilder::build(context.get(), rzx);
-  ASSERT_TRUE(moduleOp);
-
-  auto funcOp = *moduleOp->getBody()->getOps<func::FuncOp>().begin();
-  auto rzxOp = *funcOp.getBody().getOps<RZXOp>().begin();
-  const auto matrix = *rzxOp.getUnitaryMatrix();
+  const auto matrix = gateMatrix<RZXOp>(rzx);
+  ASSERT_TRUE(matrix);
 
   constexpr double theta = 0.123;
   const auto c = std::cos(theta / 2);
@@ -1257,19 +1177,12 @@ TEST_F(QCOMatrixTest, RZXOpMatrix) {
                                                 0, 0, is, c   // row 3
   );
 
-  ASSERT_TRUE(matrix.isApprox(expected));
+  ASSERT_TRUE(matrix->isApprox(expected));
 }
-/// @}
 
-/// \name QCO/Operations/StandardGates/RzzOp.cpp
-/// @{
 TEST_F(QCOMatrixTest, RZZOpMatrix) {
-  auto moduleOp = QCOProgramBuilder::build(context.get(), rzz);
-  ASSERT_TRUE(moduleOp);
-
-  auto funcOp = *moduleOp->getBody()->getOps<func::FuncOp>().begin();
-  auto rzzOp = *funcOp.getBody().getOps<RZZOp>().begin();
-  const auto matrix = *rzzOp.getUnitaryMatrix();
+  const auto matrix = gateMatrix<RZZOp>(rzz);
+  ASSERT_TRUE(matrix);
 
   constexpr double theta = 0.123;
   const auto plus = std::polar(1.0, theta / 2);
@@ -1280,12 +1193,9 @@ TEST_F(QCOMatrixTest, RZZOpMatrix) {
                                                 0, 0, 0, minus  // row 3
   );
 
-  ASSERT_TRUE(matrix.isApprox(expected));
+  ASSERT_TRUE(matrix->isApprox(expected));
 }
-/// @}
 
-/// \name QCO/Operations/StandardGates/SOp.cpp
-/// @{
 TEST_F(QCOMatrixTest, SOpMatrix) {
   const auto matrix = SOp::getUnitaryMatrix();
   const auto expected = Matrix2x2::fromElements(1, 0,           // row 0
@@ -1293,10 +1203,7 @@ TEST_F(QCOMatrixTest, SOpMatrix) {
 
   ASSERT_TRUE(matrix.isApprox(expected));
 }
-/// @}
 
-/// \name QCO/Operations/StandardGates/SdgOp.cpp
-/// @{
 TEST_F(QCOMatrixTest, SdgOpMatrix) {
   const auto matrix = SdgOp::getUnitaryMatrix();
   const auto expected = Matrix2x2::fromElements(1, 0,            // row 0
@@ -1304,10 +1211,7 @@ TEST_F(QCOMatrixTest, SdgOpMatrix) {
 
   ASSERT_TRUE(matrix.isApprox(expected));
 }
-/// @}
 
-/// \name QCO/Operations/StandardGates/SwapOp.cpp
-/// @{
 TEST_F(QCOMatrixTest, SWAPOpMatrix) {
   const auto matrix = SWAPOp::getUnitaryMatrix();
   const auto expected = Matrix4x4::fromElements(1, 0, 0, 0,  // row 0
@@ -1317,10 +1221,7 @@ TEST_F(QCOMatrixTest, SWAPOpMatrix) {
 
   ASSERT_TRUE(matrix.isApprox(expected));
 }
-/// @}
 
-/// \name QCO/Operations/StandardGates/SxOp.cpp
-/// @{
 TEST_F(QCOMatrixTest, SXOpMatrix) {
   const auto matrix = SXOp::getUnitaryMatrix();
   const auto expected = Matrix2x2::fromElements(
@@ -1330,10 +1231,7 @@ TEST_F(QCOMatrixTest, SXOpMatrix) {
 
   ASSERT_TRUE(matrix.isApprox(expected));
 }
-/// @}
 
-/// \name QCO/Operations/StandardGates/SxdgOp.cpp
-/// @{
 TEST_F(QCOMatrixTest, SXdgOpMatrix) {
   const auto matrix = SXdgOp::getUnitaryMatrix();
   const auto expected = Matrix2x2::fromElements(
@@ -1343,10 +1241,7 @@ TEST_F(QCOMatrixTest, SXdgOpMatrix) {
 
   ASSERT_TRUE(matrix.isApprox(expected));
 }
-/// @}
 
-/// \name QCO/Operations/StandardGates/TOp.cpp
-/// @{
 TEST_F(QCOMatrixTest, TOpMatrix) {
   const auto matrix = TOp::getUnitaryMatrix();
   const auto expected =
@@ -1356,10 +1251,7 @@ TEST_F(QCOMatrixTest, TOpMatrix) {
 
   ASSERT_TRUE(matrix.isApprox(expected));
 }
-/// @}
 
-/// \name QCO/Operations/StandardGates/TdgOp.cpp
-/// @{
 TEST_F(QCOMatrixTest, TdgOpMatrix) {
   const auto matrix = TdgOp::getUnitaryMatrix();
   const auto expected =
@@ -1369,17 +1261,12 @@ TEST_F(QCOMatrixTest, TdgOpMatrix) {
 
   ASSERT_TRUE(matrix.isApprox(expected));
 }
-/// @}
 
 /// \name QCO/Operations/StandardGates/UOp.cpp (U2)
 /// @{
 TEST_F(QCOMatrixTest, U2OpMatrix) {
-  auto moduleOp = QCOProgramBuilder::build(context.get(), u2);
-  ASSERT_TRUE(moduleOp);
-
-  auto funcOp = *moduleOp->getBody()->getOps<func::FuncOp>().begin();
-  auto u2Op = *funcOp.getBody().getOps<U2Op>().begin();
-  const auto matrix = *u2Op.getUnitaryMatrix();
+  const auto matrix = gateMatrix<U2Op>(u2);
+  ASSERT_TRUE(matrix);
 
   constexpr double phi = 0.234;
   constexpr double lambda = 0.567;
@@ -1388,19 +1275,15 @@ TEST_F(QCOMatrixTest, U2OpMatrix) {
       s, std::polar(s, lambda + std::numbers::pi),      // row 0
       std::polar(s, phi), std::polar(s, phi + lambda)); // row 1
 
-  ASSERT_TRUE(matrix.isApprox(expected));
+  ASSERT_TRUE(matrix->isApprox(expected));
 }
 /// @}
 
 /// \name QCO/Operations/StandardGates/UOp.cpp
 /// @{
 TEST_F(QCOMatrixTest, UOpMatrix) {
-  auto moduleOp = QCOProgramBuilder::build(context.get(), u);
-  ASSERT_TRUE(moduleOp);
-
-  auto funcOp = *moduleOp->getBody()->getOps<func::FuncOp>().begin();
-  auto uOp = *funcOp.getBody().getOps<UOp>().begin();
-  const auto matrix = *uOp.getUnitaryMatrix();
+  const auto matrix = gateMatrix<UOp>(u);
+  ASSERT_TRUE(matrix);
 
   constexpr double theta = 0.1;
   constexpr double phi = 0.2;
@@ -1411,12 +1294,10 @@ TEST_F(QCOMatrixTest, UOpMatrix) {
       c, std::polar(s, lambda + std::numbers::pi),      // row 0
       std::polar(s, phi), std::polar(c, phi + lambda)); // row 1
 
-  ASSERT_TRUE(matrix.isApprox(expected));
+  ASSERT_TRUE(matrix->isApprox(expected));
 }
 /// @}
 
-/// \name QCO/Operations/StandardGates/XOp.cpp
-/// @{
 TEST_F(QCOMatrixTest, XOpMatrix) {
   const auto matrix = XOp::getUnitaryMatrix();
   const auto expected = Matrix2x2::fromElements(0, 1,  // row 0
@@ -1424,10 +1305,7 @@ TEST_F(QCOMatrixTest, XOpMatrix) {
 
   ASSERT_TRUE(matrix.isApprox(expected));
 }
-/// @}
 
-/// \name QCO/Operations/StandardGates/XxMinusYyOp.cpp
-/// @{
 TEST_F(QCOMatrixTest, XXPlusMinusYYRemainUnitaryForLargeBeta) {
   for (const double beta :
        {0.456, 1e16, -1e16, std::numeric_limits<double>::max()}) {
@@ -1442,12 +1320,8 @@ TEST_F(QCOMatrixTest, XXPlusMinusYYRemainUnitaryForLargeBeta) {
 }
 
 TEST_F(QCOMatrixTest, XXMinusYYOpMatrix) {
-  auto moduleOp = QCOProgramBuilder::build(context.get(), xxMinusYY);
-  ASSERT_TRUE(moduleOp);
-
-  auto funcOp = *moduleOp->getBody()->getOps<func::FuncOp>().begin();
-  auto xxMinusYYOp = *funcOp.getBody().getOps<XXMinusYYOp>().begin();
-  const auto matrix = *xxMinusYYOp.getUnitaryMatrix();
+  const auto matrix = gateMatrix<XXMinusYYOp>(xxMinusYY);
+  ASSERT_TRUE(matrix);
 
   constexpr double theta = 0.123;
   constexpr double beta = 0.456;
@@ -1460,19 +1334,12 @@ TEST_F(QCOMatrixTest, XXMinusYYOpMatrix) {
       std::polar(s, beta - std::numbers::pi / 2), 0, 0, c   // row 3
   );
 
-  ASSERT_TRUE(matrix.isApprox(expected));
+  ASSERT_TRUE(matrix->isApprox(expected));
 }
-/// @}
 
-/// \name QCO/Operations/StandardGates/XxPlusYyOp.cpp
-/// @{
 TEST_F(QCOMatrixTest, XXPlusYYOp) {
-  auto moduleOp = QCOProgramBuilder::build(context.get(), xxPlusYY);
-  ASSERT_TRUE(moduleOp);
-
-  auto funcOp = *moduleOp->getBody()->getOps<func::FuncOp>().begin();
-  auto xxPlusYYOp = *funcOp.getBody().getOps<XXPlusYYOp>().begin();
-  const auto matrix = *xxPlusYYOp.getUnitaryMatrix();
+  const auto matrix = gateMatrix<XXPlusYYOp>(xxPlusYY);
+  ASSERT_TRUE(matrix);
 
   constexpr double theta = 0.123;
   constexpr double beta = 0.456;
@@ -1485,12 +1352,9 @@ TEST_F(QCOMatrixTest, XXPlusYYOp) {
       0, 0, 0, 1                                            // row 3
   );
 
-  ASSERT_TRUE(matrix.isApprox(expected));
+  ASSERT_TRUE(matrix->isApprox(expected));
 }
-/// @}
 
-/// \name QCO/Operations/StandardGates/YOp.cpp
-/// @{
 TEST_F(QCOMatrixTest, YOpMatrix) {
   const auto matrix = YOp::getUnitaryMatrix();
   const auto expected =
@@ -1499,10 +1363,7 @@ TEST_F(QCOMatrixTest, YOpMatrix) {
 
   ASSERT_TRUE(matrix.isApprox(expected));
 }
-/// @}
 
-/// \name QCO/Operations/StandardGates/ZOp.cpp
-/// @{
 TEST_F(QCOMatrixTest, ZOpMatrix) {
   const auto matrix = ZOp::getUnitaryMatrix();
   const auto expected = Matrix2x2::fromElements(1, 0,   // row 0
@@ -1510,7 +1371,6 @@ TEST_F(QCOMatrixTest, ZOpMatrix) {
 
   ASSERT_TRUE(matrix.isApprox(expected));
 }
-/// @}
 
 TEST_F(QCOMatrixTest, ModifierMatricesIncludeIdleTargets) {
   auto moduleOp =

@@ -13,7 +13,6 @@
 #include "bench/BenchmarkBase.hpp"
 #include "bench/Evaluation.hpp"
 #include "bench/Fields.hpp"
-#include "bench/mqt_core_bench_export.h"
 
 #include "llvm/Support/Error.h"
 
@@ -45,7 +44,7 @@ struct MagicStateDistillationOptions {
 /// preceding level's retained quantum states. Bit 1 flags any rejected block;
 /// bit 0 checks the root output against T†|+⟩.
 /// Each shot executes 15^levels leaf rotations with five qubits per level.
-class MQT_CORE_BENCH_EXPORT MagicStateDistillation final
+class MagicStateDistillation final
     : public BenchmarkBase<MagicStateDistillation,
                            MagicStateDistillationOptions> {
 public:

@@ -32,10 +32,6 @@ static Value measureToRegister(QCProgramBuilder& b, ValueRange qubits) {
   return c;
 }
 
-static Value measureToRegister(QCProgramBuilder& b, Value qubit) {
-  return measureToRegister(b, ValueRange(qubit));
-}
-
 static Value measureAndReturn(QCProgramBuilder& b, ValueRange qubits) {
   return measureToRegister(b, qubits);
 }
@@ -1364,15 +1360,6 @@ Value powSingleExponent(QCProgramBuilder& b) {
   b.pow(6.0, q[0], [&](Value qubits) { b.rx(0.123, qubits); });
   return b.measure(q[0]);
 }
-
-Value nestedPowBranchCut(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  b.pow(0.5, q[0], [&](Value outer) {
-    b.pow(2.0, outer, [&](Value inner) { b.x(inner); });
-  });
-  return b.measure(q[0]);
-}
-
 Value powRxx(QCProgramBuilder& b) {
   auto q = b.allocQubitRegister(2);
   b.pow(2.0, {q[0], q[1]},
@@ -1397,13 +1384,6 @@ Value powRxNeg(QCProgramBuilder& b) {
   b.pow(2.0, q[0], [&](Value qubits) { b.rx(-0.123, qubits); });
   return b.measure(q[0]);
 }
-
-Value negPowH(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  b.pow(-0.5, q[0], [&](Value qubits) { b.h(qubits); });
-  return b.measure(q[0]);
-}
-
 Value invPowHFrac(QCProgramBuilder& b) {
   auto q = b.allocQubitRegister(1);
   b.inv(q[0], [&](ValueRange args) {
@@ -1569,7 +1549,7 @@ SmallVector<Value> simpleIf(QCProgramBuilder& b) {
   auto c1 = b.allocClassicalBitRegister(1);
   b.h(q[0]);
   b.measure(q[0], c0, 0);
-  b.scfIf(c0, 0, [&] { b.x(q[0]); });
+  b.scfIf(b.loadClassicalBit(c0, 0), [&] { b.x(q[0]); });
   b.measure(q[0], c1, 0);
   return {c0, c1};
 }
@@ -1580,7 +1560,7 @@ SmallVector<Value> ifElse(QCProgramBuilder& b) {
   auto c1 = b.allocClassicalBitRegister(1);
   b.h(q[0]);
   b.measure(q[0], c0, 0);
-  b.scfIf(c0, 0, [&] { b.x(q[0]); }, [&] { b.z(q[0]); });
+  b.scfIf(b.loadClassicalBit(c0, 0), [&] { b.x(q[0]); }, [&] { b.z(q[0]); });
   b.measure(q[0], c1, 0);
   return {c0, c1};
 }
@@ -1591,7 +1571,7 @@ SmallVector<Value> ifTwoQubits(QCProgramBuilder& b) {
   auto c1 = b.allocClassicalBitRegister(2);
   b.h(q[0]);
   b.measure(q[0], c0, 0);
-  b.scfIf(c0, 0, [&] {
+  b.scfIf(b.loadClassicalBit(c0, 0), [&] {
     b.x(q[0]);
     b.x(q[1]);
   });
@@ -1606,18 +1586,7 @@ SmallVector<Value> ifWithMeasurement(QCProgramBuilder& b) {
   auto c1 = b.allocClassicalBitRegister(1);
   b.h(q[0]);
   b.measure(q[0], c0, 0);
-  b.scfIf(c0, 0, [&] { b.measure(q[0], c1, 0); });
-  return {c0, c1};
-}
-
-SmallVector<Value> ifWithCreg(QCProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  auto c0 = b.allocClassicalBitRegister(1);
-  auto c1 = b.allocClassicalBitRegister(1);
-  b.h(q[0]);
-  b.measure(q[0], c0, 0);
-  b.scfIf(c0, 0, [&] { b.x(q[0]); });
-  b.measure(q[0], c1, 0);
+  b.scfIf(b.loadClassicalBit(c0, 0), [&] { b.measure(q[0], c1, 0); });
   return {c0, c1};
 }
 

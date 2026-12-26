@@ -11,8 +11,6 @@
 from __future__ import annotations
 
 import re
-import secrets
-import string
 import struct
 from io import BytesIO
 from math import pi
@@ -70,11 +68,8 @@ class MockQDMIDevice:
             """Initialize mock job with number of classical bits and shots."""
             self.num_clbits = num_clbits
             self._shots = shots
-            alphabet = string.ascii_lowercase + string.digits
-            self._id = "mock-job-" + "".join(secrets.choice(alphabet) for _ in range(8))
-
+            self._id = "mock-job"
             self._status = QDMIJobHandle.Status.DONE
-            self._counts: dict[str, int] | None = None
 
         @property
         def id(self) -> str:
@@ -101,30 +96,8 @@ class MockQDMIDevice:
             return True
 
         def get_counts(self, program_index: int = 0) -> dict[str, int]:  # ruff:ignore[unused-method-parameter] Match the indexed result interface.
-            """Get measurement counts with uniform random distribution.
-
-            Returns:
-                Dictionary mapping measurement outcomes to counts.
-            """
-            if self.num_clbits == 0:
-                return {"": self._shots}
-
-            if self._counts is None:
-                # Generate random counts with uniform distribution
-                num_outcomes = 2**self.num_clbits
-                outcomes = [format(i, f"0{self.num_clbits}b") for i in range(num_outcomes)]
-
-                # Distribute shots randomly among outcomes
-                counts_list = [0] * num_outcomes
-                for _ in range(self._shots):
-                    counts_list[secrets.randbelow(num_outcomes)] += 1
-
-                # Create dictionary, including only non-zero counts
-                self._counts = {
-                    outcome: count for outcome, count in zip(outcomes, counts_list, strict=True) if count > 0
-                }
-
-            return self._counts
+            """Return the all-zero outcome for every shot."""
+            return {"0" * self.num_clbits: self._shots}
 
         def cancel(self) -> None:
             """Cancel job (no-op for mock)."""

@@ -1223,7 +1223,6 @@ TEST(JeffRoundTripRegressionTest, PreservesPhaseOfControlledFunctionCall) {
   })mlir",
                                               &context);
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
   ASSERT_TRUE(succeeded(convertQCOToJeff(*moduleOp)));
   EXPECT_TRUE(succeeded(verify(*moduleOp)));
   auto main = moduleOp->lookupSymbol<func::FuncOp>("main");
@@ -1246,11 +1245,9 @@ TEST(JeffRoundTripRegressionTest, PreservesPhaseOfControlledFunctionCall) {
 }
 
 TEST(JeffRoundTripRegressionTest, RejectsInvalidJeffModuleMetadata) {
-  DialectRegistry registry;
-  registry.insert<mlir::mqt::MQTDialect, func::FuncDialect,
-                  mlir::jeff::JeffDialect, qco::QCODialect>();
-  MLIRContext context(registry);
-  context.loadAllAvailableDialects();
+  MLIRContext context;
+  context.loadDialect<mlir::mqt::MQTDialect, func::FuncDialect,
+                      mlir::jeff::JeffDialect, qco::QCODialect>();
   OpBuilder builder(&context);
 
   const auto rejects = [&](const ArrayRef<NamedAttribute> attributes,
@@ -1444,7 +1441,6 @@ TEST(JeffRoundTripRegressionTest, ConvertsBitArrayCreationAndLength) {
   )mlir",
                                              &context);
   ASSERT_TRUE(program);
-  ASSERT_TRUE(succeeded(verify(*program)));
   ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
   ASSERT_TRUE(succeeded(verify(*program)));
   auto main = program->lookupSymbol<func::FuncOp>("main");
@@ -1492,7 +1488,6 @@ TEST(JeffRoundTripRegressionTest, RejectsInvalidBitArrayCreation) {
     )mlir";
     auto program = parseSourceString<ModuleOp>(source, &context);
     ASSERT_TRUE(program);
-    ASSERT_TRUE(succeeded(verify(*program)));
     std::string before;
     llvm::raw_string_ostream beforeStream(before);
     program->print(beforeStream);
@@ -1560,7 +1555,6 @@ TEST(JeffRoundTripRegressionTest, KeepsWiderIntegerArraysAsTensors) {
   )mlir",
                                              &context);
   ASSERT_TRUE(program);
-  ASSERT_TRUE(succeeded(verify(*program)));
   ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
   ASSERT_TRUE(succeeded(verify(*program)));
   auto main = program->lookupSymbol<func::FuncOp>("main");
@@ -1853,7 +1847,6 @@ TEST(JeffRoundTripRegressionTest, PreservesConstantBitArrayInLoop) {
   })mlir",
                                              &context);
   ASSERT_TRUE(program);
-  ASSERT_TRUE(succeeded(verify(*program)));
   ASSERT_TRUE(succeeded(qco::verifyLinearity(*program)));
   ASSERT_TRUE(succeeded(convertQCOToJeff(*program)));
   ASSERT_TRUE(succeeded(verify(*program)));
@@ -1917,7 +1910,6 @@ TEST(JeffRoundTripRegressionTest, CapturesHelperArgumentsInLoop) {
   })mlir",
                                              &context);
   ASSERT_TRUE(program);
-  ASSERT_TRUE(succeeded(verify(*program)));
   ASSERT_TRUE(succeeded(qco::verifyLinearity(*program)));
   ASSERT_TRUE(succeeded(convertQCOToJeff(*program)));
   ASSERT_TRUE(succeeded(verify(*program)));
@@ -2726,7 +2718,6 @@ TEST(JeffRoundTripRegressionTest, RejectsLoopLocalArrayResults) {
         })mlir",
         &context);
     ASSERT_TRUE(program);
-    ASSERT_TRUE(succeeded(verify(*program)));
     EXPECT_TRUE(failed(convertJeffToQCO(*program)));
   }
 }
@@ -2775,7 +2766,6 @@ TEST(JeffRoundTripRegressionTest, AcceptsArrayLengthAfterSwitchUpdate) {
             .str(),
         &context);
     ASSERT_TRUE(program);
-    ASSERT_TRUE(succeeded(verify(*program)));
     ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
     EXPECT_TRUE(succeeded(verify(*program)));
     size_t allocations = 0;
@@ -2791,12 +2781,11 @@ TEST(JeffRoundTripRegressionTest, AcceptsArrayLengthAfterSwitchUpdate) {
 }
 
 TEST(JeffRoundTripRegressionTest, PreservesClassicalIfResults) {
-  DialectRegistry registry;
-  registry.insert<mlir::mqt::MQTDialect, arith::ArithDialect, cbit::CBitDialect,
-                  func::FuncDialect, mlir::jeff::JeffDialect, qco::QCODialect,
-                  scf::SCFDialect>();
-  MLIRContext context(registry);
-  context.loadAllAvailableDialects();
+  MLIRContext context;
+  context
+      .loadDialect<mlir::mqt::MQTDialect, arith::ArithDialect,
+                   cbit::CBitDialect, func::FuncDialect,
+                   mlir::jeff::JeffDialect, qco::QCODialect, scf::SCFDialect>();
 
   constexpr llvm::StringLiteral source = R"mlir(
 module {
@@ -2819,7 +2808,6 @@ module {
 
   auto moduleOp = parseSourceString<ModuleOp>(source, &context);
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
 
   ASSERT_TRUE(succeeded(convertQCOToJeff(*moduleOp)));
   ASSERT_TRUE(succeeded(verify(*moduleOp)));
@@ -2830,12 +2818,11 @@ module {
 }
 
 TEST(JeffRoundTripRegressionTest, RejectsLegacyClassicalMemref) {
-  DialectRegistry registry;
-  registry.insert<mlir::mqt::MQTDialect, arith::ArithDialect, cbit::CBitDialect,
-                  func::FuncDialect, mlir::jeff::JeffDialect,
-                  memref::MemRefDialect, qco::QCODialect, scf::SCFDialect>();
-  MLIRContext context(registry);
-  context.loadAllAvailableDialects();
+  MLIRContext context;
+  context.loadDialect<mlir::mqt::MQTDialect, arith::ArithDialect,
+                      cbit::CBitDialect, func::FuncDialect,
+                      mlir::jeff::JeffDialect, memref::MemRefDialect,
+                      qco::QCODialect, scf::SCFDialect>();
 
   constexpr llvm::StringLiteral source = R"mlir(
 module {
@@ -2848,7 +2835,6 @@ module {
 )mlir";
   auto moduleOp = parseSourceString<ModuleOp>(source, &context);
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
   EXPECT_TRUE(failed(convertQCOToJeff(*moduleOp)));
 }
 

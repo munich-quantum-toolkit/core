@@ -479,7 +479,13 @@ protected:
     const auto dialect = getQuantumDialect(getOperation());
     const auto target = dialect == "qco" ? rotationTarget() : std::nullopt;
     if (dialect == "qc") {
-      qc::UnitaryOp::getOptimizationPatterns(patterns, &getContext());
+      patterns.add(+[](qc::UnitaryOp op, PatternRewriter& rewriter) {
+        if (!isExactIdentityMatrix(op.getMatrix())) {
+          return failure();
+        }
+        rewriter.eraseOp(op);
+        return success();
+      });
       qc::PowOp::getLoweringPatterns(patterns, &getContext());
       qc::CtrlOp::getLoweringPatterns(patterns, &getContext());
       qc::InvOp::getLoweringPatterns(patterns, &getContext());

@@ -71,7 +71,6 @@ TEST(QCOControlFlowCanonicalization, RemovesIdentityBranches) {
   )mlir",
                                               &context);
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
   ASSERT_TRUE(succeeded(qco::verifyLinearity(*moduleOp)));
   PassManager manager(&context);
   manager.addPass(createCanonicalizerPass());
@@ -164,7 +163,6 @@ TEST(QCOControlFlowCanonicalization, RemovesForwardedIdleLoopQubit) {
   )mlir",
                                               &context);
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
   ASSERT_TRUE(succeeded(qco::verifyLinearity(*moduleOp)));
   auto function = moduleOp->lookupSymbol<func::FuncOp>("test");
   auto originalLoop = *function.getOps<scf::ForOp>().begin();
@@ -211,7 +209,6 @@ TEST(QCOControlFlowCanonicalization,
   )mlir",
                                               &context);
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
   ASSERT_TRUE(succeeded(qco::verifyLinearity(*moduleOp)));
   PassManager manager(&context);
   manager.addPass(createCanonicalizerPass());

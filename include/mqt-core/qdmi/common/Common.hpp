@@ -357,27 +357,6 @@ constexpr auto toString(const QDMI_Session_Parameter param) -> const char* {
   llvm_unreachable("Invalid QDMI enum value");
 }
 
-/// Returns the string representation of the given session property @p prop.
-constexpr auto toString(const QDMI_Session_Property prop) -> const char* {
-  switch (prop) {
-  case QDMI_SESSION_PROPERTY_DEVICES:
-    return "DEVICES";
-  case QDMI_SESSION_PROPERTY_MAX:
-    return "MAX";
-  case QDMI_SESSION_PROPERTY_CUSTOM1:
-    return "CUSTOM1";
-  case QDMI_SESSION_PROPERTY_CUSTOM2:
-    return "CUSTOM2";
-  case QDMI_SESSION_PROPERTY_CUSTOM3:
-    return "CUSTOM3";
-  case QDMI_SESSION_PROPERTY_CUSTOM4:
-    return "CUSTOM4";
-  case QDMI_SESSION_PROPERTY_CUSTOM5:
-    return "CUSTOM5";
-  }
-  llvm_unreachable("Invalid QDMI enum value");
-}
-
 /// Returns the string representation of the given device session parameter
 /// @p param.
 constexpr auto toString(const QDMI_Device_Session_Parameter param) -> const

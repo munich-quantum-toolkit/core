@@ -105,11 +105,6 @@ combineHash(const std::size_t lhs, const std::size_t rhs) noexcept {
   return lhs ^ (rhs + 0x9e3779b97f4a7c15ULL + (lhs << 6U) + (lhs >> 2U));
 }
 
-/// Add an integer to a hash.
-constexpr void hashCombine(std::size_t& hash, const std::size_t with) noexcept {
-  hash = combineHash(hash, with);
-}
-
 static constexpr std::uint64_t SERIALIZATION_VERSION = 1;
 
 using CVec = std::vector<std::complex<fp>>;

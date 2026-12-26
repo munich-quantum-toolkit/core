@@ -13,8 +13,6 @@
 #include "mqt/Dialect/QCO/Utils/VerificationTypes.h"
 #include "mqt/Dialect/ZX/IR/ZXOps.h"
 
-#include "mlir/IR/OwningOpRef.h"
-
 #include "llvm/ADT/SmallVector.h"
 
 #include <cstddef>
@@ -22,18 +20,8 @@
 #include <stop_token>
 #include <utility>
 
-namespace mlir::zx {
+namespace mlir::zx::detail {
 
-/// Construct L†R by joining equally numbered outputs of L and R.
-///
-/// The diagrams must have matching input and output counts and declare the
-/// same parameter IDs in any order. Neither diagram is modified. The result
-/// belongs to the right context. Invalid inputs, mismatched interfaces and
-/// unrepresentable phases or scalars produce a diagnostic and a null handle.
-[[nodiscard]] OwningOpRef<DiagramOp> buildMiter(DiagramOp left,
-                                                DiagramOp right);
-
-namespace detail {
 /// Pairs of sources for each selected bit. After the program wires,
 /// the next two indices denote the constants zero and one.
 struct Readout {
@@ -54,5 +42,5 @@ struct Readout {
 verifyOverlap(DiagramOp left, DiagramOp right, size_t width, bool hasAncillas,
               int64_t& remaining, const Readout* readout = nullptr,
               const std::stop_token& stop = {});
-} // namespace detail
-} // namespace mlir::zx
+
+} // namespace mlir::zx::detail

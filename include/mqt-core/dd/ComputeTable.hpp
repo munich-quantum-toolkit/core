@@ -43,12 +43,6 @@ class ComputeTable<Result(Operands...)> {
   static_assert(sizeof...(Operands) > 0, "A cached operation needs operands.");
 
 public:
-  /// Default number of buckets
-  static constexpr size_t DEFAULT_NUM_BUCKETS = 16384U;
-
-  /// Construct a table with the default bucket count.
-  ComputeTable() : ComputeTable(DEFAULT_NUM_BUCKETS) {}
-
   /// Create a table whose bucket count is a power of two.
   [[nodiscard]] static llvm::Expected<ComputeTable>
   create(const size_t numBuckets) {

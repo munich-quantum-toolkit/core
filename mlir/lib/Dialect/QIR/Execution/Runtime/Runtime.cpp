@@ -160,10 +160,7 @@ auto Runtime::enlargeState(size_t maxQubit) -> Error {
 }
 
 auto Runtime::resolveAddress(const Qubit* qubit) -> Expected<dd::Qubit> {
-  if (qubitMode == ResourceMode::UNKNOWN) {
-    qubitMode = ResourceMode::STATIC;
-  }
-  if (qubitMode == ResourceMode::STATIC) {
+  if (qubitMode != ResourceMode::DYNAMIC) {
     auto id = staticQubitId(qubit);
     if (!id) {
       return id.takeError();
@@ -173,6 +170,7 @@ auto Runtime::resolveAddress(const Qubit* qubit) -> Expected<dd::Qubit> {
           std::errc::result_out_of_range,
           "Static QIR qubit ID exceeds its declared capacity");
     }
+    qubitMode = ResourceMode::STATIC;
     return *id;
   }
 
@@ -479,12 +477,12 @@ auto Runtime::rAlloc() -> Expected<Result*> {
   }
   resultMode = ResourceMode::DYNAMIC;
   auto* result = reinterpret_cast<Result*>(currentMaxResultAddress++);
-  rRegister.emplace(result, ResultStruct{.r = false});
+  rRegister.try_emplace(result);
   return result;
 }
 
 auto Runtime::rFree(Result* result) -> Error {
-  if (resultMode != ResourceMode::DYNAMIC || rRegister.erase(result) == 0) {
+  if (resultMode != ResourceMode::DYNAMIC || !rRegister.erase(result)) {
     return createStringError(std::errc::result_out_of_range,
                              "QIR result was not dynamically allocated");
   }
@@ -501,14 +499,14 @@ auto Runtime::deref(Result* result) -> Expected<ResultStruct*> {
     }
     return &resultValues_[id];
   }
+  if (resultMode != ResourceMode::DYNAMIC) {
+    resultMode = ResourceMode::STATIC;
+    return &rRegister[result];
+  }
   auto it = rRegister.find(result);
   if (it == rRegister.end()) {
-    if (resultMode == ResourceMode::DYNAMIC) {
-      return createStringError(std::errc::invalid_argument,
-                               "Result not allocated (not found)");
-    }
-    resultMode = ResourceMode::STATIC;
-    it = rRegister.emplace(result, ResultStruct{.r = false}).first;
+    return createStringError(std::errc::invalid_argument,
+                             "Result not allocated (not found)");
   }
   return &it->second;
 }

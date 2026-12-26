@@ -39,10 +39,7 @@ release = version.split("+")[0]
 
 project = "MQT Core"
 author = "MQSC & Chair for Design Automation, TUM"
-language = "en"
 project_copyright = "2023 - 2026 Chair for Design Automation, TUM & 2025 - 2026 Munich Quantum Software Company GmbH"
-
-master_doc = "index"
 
 templates_path = ["_templates"]
 
@@ -101,10 +98,6 @@ intersphinx_mapping = {
     "pennylane": ("https://docs.pennylane.ai/en/stable/", None),
     "pennylane2": ("https://docs.pennylane.ai/en/latest/", None),
     "mqt": ("https://mqt.readthedocs.io/stable", None),
-    "ddsim": ("https://mqt.readthedocs.io/projects/ddsim/stable", None),
-    "qmap": ("https://mqt.readthedocs.io/projects/qmap/stable", None),
-    "qcec": ("https://mqt.readthedocs.io/projects/qcec/stable", None),
-    "syrec": ("https://mqt.readthedocs.io/projects/syrec/stable", None),
 }
 
 myst_enable_extensions = [
@@ -173,7 +166,6 @@ autoapi_keep_files = True
 add_module_names = False
 toc_object_entries_show_parents = "hide"
 python_use_unqualified_type_names = True
-napoleon_google_docstring = True
 napoleon_numpy_docstring = False
 
 # AutoAPI renders these annotations as Python cross-references although they

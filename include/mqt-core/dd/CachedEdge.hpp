@@ -56,14 +56,6 @@ template <typename Node> struct CachedEdge {
     return CachedEdge{Node::getTerminal(), static_cast<ComplexValue>(w)};
   }
 
-  /// Create a terminal edge with the given weight.
-  ///
-  /// @param w The weight of the terminal edge.
-  /// @return A terminal edge with the given weight.
-  [[nodiscard]] static constexpr CachedEdge terminal(const Complex& w) {
-    return terminal(static_cast<ComplexValue>(w));
-  }
-
   /// Create a zero terminal edge.
   [[nodiscard]] static constexpr CachedEdge zero() {
     return terminal(ComplexValue(0.));
@@ -107,13 +99,6 @@ auto normalize(mNode* p, const std::array<CachedEdge<mNode>, NEDGE>& e,
 /// A global phase has unit magnitude within the DD tolerance.
 [[nodiscard]] bool isIdentity(const CachedEdge<mNode>& edge,
                               bool upToGlobalPhase = true);
-
-// Deduction guide for constructor: CachedEdge(Node*, const ComplexValue&)
-template <class Node>
-CachedEdge(Node*, const ComplexValue&) -> CachedEdge<Node>;
-
-// Deduction guide for constructor: CachedEdge(Node*, const Complex&)
-template <class Node> CachedEdge(Node*, const Complex&) -> CachedEdge<Node>;
 
 } // namespace dd
 

@@ -1012,54 +1012,50 @@ template <> Json instanceSpecificationSchema<QPE>() {
       llvm::json::Array{"precision", "phase"});
 }
 
-[[nodiscard]] std::string
-referenceEvaluationToJSON(std::string_view caseIdValue,
-                          const Evaluation& evaluation,
-                          llvm::json::Object metrics) {
-  metrics["squared_hellinger_fidelity"] = evaluation.squaredHellingerFidelity;
-  metrics["total_variation_distance"] = evaluation.totalVariationDistance;
-  metrics["success_probability"] = evaluation.successProbability
-                                       ? Json(*evaluation.successProbability)
-                                       : Json(nullptr);
-  return llvm::formatv("{0}", Json(llvm::json::Object{
-                                  {"case_id", std::string(caseIdValue)},
-                                  {"metrics", std::move(metrics)},
-                                  {"schema_version", SCHEMA_VERSION},
-                                  {"shots", evaluation.shots},
-                              }))
-      .str();
+/// Add the keys shared by all evaluation documents to @p document.
+[[nodiscard]] std::string evaluationDocument(std::string_view caseIdValue,
+                                             size_t shots,
+                                             llvm::json::Object metrics,
+                                             llvm::json::Object document = {}) {
+  document["case_id"] = std::string(caseIdValue);
+  document["metrics"] = std::move(metrics);
+  document["schema_version"] = SCHEMA_VERSION;
+  document["shots"] = shots;
+  return llvm::formatv("{0}", Json(std::move(document))).str();
 }
+
+[[nodiscard]] llvm::json::Object
+referenceMetrics(const Evaluation& evaluation) {
+  return llvm::json::Object{
+      {"squared_hellinger_fidelity", evaluation.squaredHellingerFidelity},
+      {"total_variation_distance", evaluation.totalVariationDistance},
+      {"success_probability", evaluation.successProbability},
+  };
+}
+
 [[nodiscard]] std::string evaluationToJSON(std::string_view caseIdValue,
                                            const Evaluation& evaluation) {
-  return referenceEvaluationToJSON(caseIdValue, evaluation, {});
+  return evaluationDocument(caseIdValue, evaluation.shots,
+                            referenceMetrics(evaluation));
 }
+
 [[nodiscard]] std::string evaluationToJSON(std::string_view caseIdValue,
                                            const QAEEvaluation& evaluation) {
-  llvm::json::Object metrics;
+  auto metrics = referenceMetrics(evaluation);
   if (evaluation.estimate) {
     metrics["estimate"] = *evaluation.estimate;
   }
-  return referenceEvaluationToJSON(caseIdValue, evaluation, std::move(metrics));
+  return evaluationDocument(caseIdValue, evaluation.shots, std::move(metrics));
 }
 
-[[nodiscard]] std::string evaluationToJSON(const std::string_view caseIdValue,
+[[nodiscard]] std::string evaluationToJSON(std::string_view caseIdValue,
                                            const QAOAEvaluation& evaluation) {
-  return llvm::formatv("{0}", llvm::json::Value(llvm::json::Object{
-                                  {"case_id", std::string(caseIdValue)},
-                                  {
-                                      "metrics",
-                                      llvm::json::Object{
-                                          {
-                                              "approximation_ratio",
-                                              evaluation.approximationRatio,
-                                          },
-                                          {"mean_cut", evaluation.meanCut},
-                                      },
-                                  },
-                                  {"schema_version", SCHEMA_VERSION},
-                                  {"shots", evaluation.shots},
-                              }))
-      .str();
+  return evaluationDocument(
+      caseIdValue, evaluation.shots,
+      llvm::json::Object{
+          {"approximation_ratio", evaluation.approximationRatio},
+          {"mean_cut", evaluation.meanCut},
+      });
 }
 
 [[nodiscard]] std::string evaluationToJSON(std::string_view caseIdValue,
@@ -1069,22 +1065,12 @@ referenceEvaluationToJSON(std::string_view caseIdValue,
     const auto [first, second] = *evaluation.factors;
     factors = llvm::json::Array{first, second};
   }
-  return llvm::formatv("{0}", llvm::json::Value(llvm::json::Object{
-                                  {"case_id", std::string(caseIdValue)},
-                                  {"factors", factors},
-                                  {
-                                      "metrics",
-                                      llvm::json::Object{
-                                          {
-                                              "success_probability",
-                                              evaluation.successProbability,
-                                          },
-                                      },
-                                  },
-                                  {"schema_version", SCHEMA_VERSION},
-                                  {"shots", evaluation.shots},
-                              }))
-      .str();
+  return evaluationDocument(
+      caseIdValue, evaluation.shots,
+      llvm::json::Object{
+          {"success_probability", evaluation.successProbability},
+      },
+      llvm::json::Object{{"factors", std::move(factors)}});
 }
 
 } // namespace

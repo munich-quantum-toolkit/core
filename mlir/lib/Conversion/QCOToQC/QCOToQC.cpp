@@ -69,11 +69,11 @@
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/MathExtras.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
 #include <limits>
-#include <map>
 #include <queue>
 #include <tuple>
 #include <utility>
@@ -1277,13 +1277,19 @@ static LogicalResult resolveGroup(ArrayRef<Operation*> ops, size_t capacity,
   // Keep the original allocations and their layout. Only extract slots
   // which can participate in the computation, once per physical wire.
   int64_t count = 0;
-  std::map<int64_t, Value> registers;
+  using Register = std::pair<int64_t, Value>;
+  // Positive register sizes give us strictly increasing bases.
+  SmallVector<Register> registers;
+  auto registerAt = [&](int64_t i) -> Register& {
+    return *std::prev(
+        std::ranges::upper_bound(registers, i, {}, &Register::first));
+  };
   DenseMap<Value, int64_t> bases;
   llvm::MapVector<int64_t, Value> wires;
   auto wireAt = [&](int64_t i) {
     auto [it, fresh] = wires.try_emplace(i);
     if (fresh) {
-      auto& [base, tensor] = *std::prev(registers.upper_bound(i));
+      auto& [base, tensor] = registerAt(i);
       OpBuilder::InsertionGuard guard(rewriter);
       rewriter.setInsertionPointAfter(tensor.getDefiningOp());
       auto loc = tensor.getLoc();
@@ -1335,7 +1341,7 @@ static LogicalResult resolveGroup(ArrayRef<Operation*> ops, size_t capacity,
             "static placement requires a constant qubit count");
       }
       bases[alloc.getResult()] = count;
-      registers[count] = alloc.getResult();
+      registers.emplace_back(count, alloc.getResult());
       if (llvm::AddOverflow(count, *size, count) != 0 ||
           std::cmp_greater(count, capacity)) {
         return alloc.emitError(
@@ -1446,7 +1452,7 @@ static LogicalResult resolveGroup(ArrayRef<Operation*> ops, size_t capacity,
   }
   rewriter.setInsertionPoint(block.getTerminator());
   for (auto [i, wire] : wires) {
-    auto& [base, tensor] = *std::prev(registers.upper_bound(i));
+    auto& [base, tensor] = registerAt(i);
     auto pos =
         arith::ConstantIndexOp::create(rewriter, tensor.getLoc(), i - base);
     tensor =

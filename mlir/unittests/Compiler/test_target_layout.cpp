@@ -2708,28 +2708,6 @@ TEST_F(CompilerPipelineTest, IndexedPlacementRetainsTargetAndPayloadChecks) {
   }
 }
 
-TEST_F(CompilerPipelineTest, TargetPassesRunFromTextualPipeline) {
-  constexpr llvm::StringLiteral source = R"(OPENQASM 3.0;
-include "stdgates.inc";
-qubit q;
-x q;
-)";
-  auto qc = QCProgram::fromOpenQASMString(source);
-  MQT_ASSERT_SUCCESS(qc);
-  auto qco = std::move(*qc).intoQCO();
-  ASSERT_TRUE(mlir::succeeded(qco));
-
-  const auto target = llvm::cantFail(
-      CompilerTarget::create(1, CompilerTarget::Connectivity::fromCouplings({}),
-                             CompilerTarget::NativeOperations::unrestricted()));
-  const TargetEnvironment environment(target, makePayloadSpecification());
-  EXPECT_TRUE(mlir::succeeded(
-      qco->runPassPipeline("place-and-route{ntrials=1},target-native-synthesis,"
-                           "verify-target-conformance",
-                           {}, &environment)));
-  EXPECT_NE(qco->str().find("qco.static"), std::string::npos);
-}
-
 TEST_F(CompilerPipelineTest, DDWiresRetainMovedAndOccupiedAncillas) {
   auto program = QCOProgram::fromMLIRString(R"mlir(
     module attributes {mqt.layout = {

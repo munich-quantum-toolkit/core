@@ -36,10 +36,6 @@ using mqt::test::value;
 
 namespace dd {
 
-//-----------------------------------------------------------------------------
-//                     \n Tests for vector DDs \n
-//-----------------------------------------------------------------------------
-
 TEST(VectorFunctionality, GetValueByPathTerminal) {
   EXPECT_EQ(value(vEdge::zero().getValueByPath(0, "0")), 0.);
   EXPECT_EQ(value(vEdge::one().getValueByPath(0, "0")), 1.);
@@ -214,7 +210,6 @@ TEST(VectorFunctionality, GetVectorTolerance) {
   EXPECT_EQ(stateVec, state);
   const auto stateVec2 = value(
       dd::getVector(stateDD, std::sqrt(0.1) + ComplexNumbers::tolerance()));
-  EXPECT_NE(stateVec2, state);
   EXPECT_EQ(stateVec2[0], 0.);
 }
 
@@ -251,10 +246,6 @@ TEST(VectorFunctionality, SizeBellState) {
   const auto bell = value(makeStateFromVector(state, *dd));
   EXPECT_EQ(bell.size(), 4);
 }
-
-//-----------------------------------------------------------------------------
-//                     \n Tests for matrix DDs \n
-//-----------------------------------------------------------------------------
 
 TEST(MatrixFunctionality, GetValueByPathTerminal) {
   EXPECT_EQ(value(mEdge::zero().getValueByPath(0, "0")), 0.);

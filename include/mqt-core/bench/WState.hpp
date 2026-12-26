@@ -13,7 +13,6 @@
 #include "bench/BenchmarkBase.hpp"
 #include "bench/Evaluation.hpp"
 #include "bench/Fields.hpp"
-#include "bench/mqt_core_bench_export.h"
 
 #include "llvm/Support/Error.h"
 
@@ -38,8 +37,7 @@ struct WStateOptions {
 };
 
 /// A validated W-state benchmark.
-class MQT_CORE_BENCH_EXPORT WState final
-    : public BenchmarkBase<WState, WStateOptions> {
+class WState final : public BenchmarkBase<WState, WStateOptions> {
 public:
   [[nodiscard]] static llvm::Expected<WState> create(WStateOptions options);
   /// Return the ideal probability of a big-endian logical outcome.

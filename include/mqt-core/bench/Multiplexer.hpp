@@ -13,7 +13,6 @@
 #include "bench/BenchmarkBase.hpp"
 #include "bench/Evaluation.hpp"
 #include "bench/Fields.hpp"
-#include "bench/mqt_core_bench_export.h"
 
 #include "llvm/Support/Error.h"
 
@@ -36,7 +35,7 @@ struct MultiplexerOptions {
 };
 
 /// A validated quantum multiplexer benchmark.
-class MQT_CORE_BENCH_EXPORT Multiplexer final
+class Multiplexer final
     : public BenchmarkBase<Multiplexer, MultiplexerOptions> {
 public:
   [[nodiscard]] static llvm::Expected<Multiplexer>

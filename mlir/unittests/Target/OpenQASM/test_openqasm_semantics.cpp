@@ -19,6 +19,7 @@
 #include "mlir/IR/BuiltinTypes.h"
 
 #include "llvm/ADT/APInt.h"
+#include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/MemoryBuffer.h"
@@ -996,6 +997,11 @@ TEST(OpenQASMFrontendTest, RejectsUnprovedQuantumIndices) {
               "cannot prove that qubit index is in bounds",
           },
           {
+              "OPENQASM 3.1; qubit[2] q; int a = 0; for int outer in [0:1] { "
+              "x q[a]; for int inner in [0:1] { a = 2; } }",
+              "cannot prove that qubit index is in bounds",
+          },
+          {
               "OPENQASM 3.1; qubit[4] q; for int i in [0:3] { for int j in "
               "[0:3] { cx q[i], q[j]; } }",
               "distinct qubits",
@@ -1211,22 +1217,6 @@ TEST(OpenQASMFrontendTest, RejectsDuplicateBarrierQubits) {
   }
 }
 
-TEST(OpenQASMFrontendTest, CompatibilityGatePolicyIsExplicit) {
-  constexpr llvm::StringLiteral source = R"qasm(
-OPENQASM 3.0;
-qubit[2] q;
-cu3(0.1, 0.2, 0.3) q[0], q[1];
-)qasm";
-  EXPECT_TRUE(openqasm::frontend::analyzeOpenQASM(source));
-
-  const auto strict = openqasm::frontend::GatePolicy::Strict;
-  auto analyzed = openqasm::frontend::analyzeOpenQASM(source, strict);
-  ASSERT_FALSE(analyzed);
-  ASSERT_FALSE(analyzed.diagnostics.empty());
-  EXPECT_NE(analyzed.diagnostics.front().message.find("No OpenQASM definition"),
-            std::string::npos);
-}
-
 TEST(OpenQASMFrontendTest, PreservesStandardLibraryIdentity) {
   const auto strict = openqasm::frontend::GatePolicy::Strict;
 
@@ -1254,13 +1244,17 @@ crz(0.5) q[0], q[1];
 cu1(0.5) q[0], q[1];
 )qasm",
                                                   strict));
-  EXPECT_FALSE(openqasm::frontend::analyzeOpenQASM(R"qasm(
+  const auto undefined = openqasm::frontend::analyzeOpenQASM(R"qasm(
 OPENQASM 3.1;
 include "stdgates.inc";
 qubit[2] q;
 cu1(0.5) q[0], q[1];
 )qasm",
-                                                   strict));
+                                                             strict);
+  ASSERT_FALSE(undefined.diagnostics.empty());
+  EXPECT_NE(
+      undefined.diagnostics.front().message.find("No OpenQASM definition"),
+      std::string::npos);
   EXPECT_FALSE(openqasm::frontend::analyzeOpenQASM(R"qasm(
 OPENQASM 3.1;
 include "qelib1.inc";
@@ -2357,206 +2351,142 @@ if (mutable_bool) { x q; }
 }
 
 TEST(OpenQASMFrontendTest, RejectsInvalidProgramsAcrossSemanticFamilies) {
-  struct InvalidSource {
-    llvm::StringRef name;
-    llvm::StringRef source;
-  };
-  const auto fixtures = std::to_array<InvalidSource>({
+  constexpr auto fixtures = std::to_array<
+      std::pair<llvm::StringRef, llvm::StringRef>>({
+      {"duplicate-scalar", "OPENQASM 3.1; int value; int value;"},
+      {"unknown-assignment", "OPENQASM 3.1; value = 1;"},
+      {"initialized-output", "OPENQASM 3.1; output bit value = true;"},
+      {"const-assignment", "OPENQASM 3.1; const int value = 1; value = 2;"},
       {
-          .name = "duplicate-scalar",
-          .source = "OPENQASM 3.1; int value; int value;",
-      },
-      {.name = "unknown-assignment", .source = "OPENQASM 3.1; value = 1;"},
-      {
-          .name = "initialized-output",
-          .source = "OPENQASM 3.1; output bit value = true;",
+          "negated-signed-minimum",
+          "OPENQASM 3.1; const int minimum = -9223372036854775808; const int "
+          "value = -minimum;",
       },
       {
-          .name = "const-assignment",
-          .source = "OPENQASM 3.1; const int value = 1; value = 2;",
+          "negation-overflow",
+          "OPENQASM 3.1; const int value = -9223372036854775809;",
       },
       {
-          .name = "negated-signed-minimum",
-          .source = "OPENQASM 3.1; const int minimum = -9223372036854775808; "
-                    "const int "
-                    "value = -minimum;",
+          "constant-bool-arithmetic",
+          "OPENQASM 3.1; const bool value = true + false;",
+      },
+      {"mixed-bool-comparison", "OPENQASM 3.1; const bool value = 1 < true;"},
+      {
+          "non-finite-constant-math",
+          "OPENQASM 3.1; const float value = sqrt(-1.0);",
       },
       {
-          .name = "negation-overflow",
-          .source = "OPENQASM 3.1; const int value = -9223372036854775809;",
+          "float-division-by-zero",
+          "OPENQASM 3.1; const float value = 1.0 / 0.0;",
       },
       {
-          .name = "constant-bool-arithmetic",
-          .source = "OPENQASM 3.1; const bool value = true + false;",
+          "float-modulo-by-zero",
+          "OPENQASM 3.1; const float value = mod(1.0, 0.0);",
+      },
+      {"float-percent", "OPENQASM 3.1; const float value = 5.0 % 2.0;"},
+      {"integer-division-by-zero", "OPENQASM 3.1; const int value = 1 / 0;"},
+      {"integer-modulo-by-zero", "OPENQASM 3.1; const int value = 1 % 0;"},
+      {"negative-integer-power", "OPENQASM 3.1; const int value = 2 ** -1;"},
+      {
+          "integer-add-overflow",
+          "OPENQASM 3.1; const int value = 9223372036854775807 + 1;",
       },
       {
-          .name = "mixed-bool-comparison",
-          .source = "OPENQASM 3.1; const bool value = 1 < true;",
+          "integer-subtract-overflow",
+          "OPENQASM 3.1; const int value = -9223372036854775808 - 1;",
       },
       {
-          .name = "non-finite-constant-math",
-          .source = "OPENQASM 3.1; const float value = sqrt(-1.0);",
+          "integer-multiply-overflow",
+          "OPENQASM 3.1; const int value = 9223372036854775807 * 2;",
       },
       {
-          .name = "float-division-by-zero",
-          .source = "OPENQASM 3.1; const float value = 1.0 / 0.0;",
+          "bool-ordering",
+          "OPENQASM 3.1; bool left = true; bool right = false; "
+          "if (left < right) {}",
+      },
+      {"zero-register", "OPENQASM 3.1; qubit[0] q;"},
+      {"negative-register", "OPENQASM 3.1; qubit[-1] q;"},
+      {"dynamic-register-size", "OPENQASM 3.1; int size = 2; qubit[size] q;"},
+      {"float-register-size", "OPENQASM 3.1; qubit[1.5] q;"},
+      {"out-of-bounds-qubit", "OPENQASM 3.1; qubit[2] q; x q[2];"},
+      {"float-qubit-index", "OPENQASM 3.1; qubit[2] q; x q[1.0];"},
+      {
+          "measurement-width",
+          "OPENQASM 3.1; qubit[2] q; bit[3] c; c = measure q;",
+      },
+      {"unknown-reset", "OPENQASM 3.1; reset missing;"},
+      {"unknown-barrier", "OPENQASM 3.1; barrier missing;"},
+      {
+          "duplicate-gate-parameter",
+          "OPENQASM 3.1; gate custom(a, a) q { U(a, 0, 0) q; }",
+      },
+      {"duplicate-gate-qubit", "OPENQASM 3.1; gate custom q, q { cx q, q; }"},
+      {
+          "duplicate-custom-gate",
+          "OPENQASM 3.1; gate custom q {} gate custom q {}",
       },
       {
-          .name = "float-modulo-by-zero",
-          .source = "OPENQASM 3.1; const float value = mod(1.0, 0.0);",
+          "custom-gate-conflicts-with-import",
+          "OPENQASM 3.1; include \"stdgates.inc\"; gate x q {}",
+      },
+      {"wrong-gate-parameter-count", "OPENQASM 3.1; qubit q; rx(1, 2) q;"},
+      {"wrong-gate-qubit-count", "OPENQASM 3.1; qubit q; cx q;"},
+      {
+          "negative-control-count",
+          "OPENQASM 3.1; qubit[2] q; ctrl(-1) @ x q[0], q[1];",
       },
       {
-          .name = "float-percent",
-          .source = "OPENQASM 3.1; const float value = 5.0 % 2.0;",
+          "dynamic-control-count",
+          "OPENQASM 3.1; int n = 1; qubit[2] q; ctrl(n) @ x q[0], q[1];",
+      },
+      {"non-integer-range", "OPENQASM 3.1; for int i in [0.0:1.0] {}"},
+      {"non-bool-condition", "OPENQASM 3.1; int value = 1; if (value) {}"},
+      {
+          "bool-compound-assignment",
+          "OPENQASM 3.1; bool value = true; value += false;",
+      },
+      {"uninitialized-scalar", "OPENQASM 3.1; int x; int y = x + 1;"},
+      {"self-initialization", "OPENQASM 3.1; int x = x + 1;"},
+      {"uninitialized-condition", "OPENQASM 3.1; bool ready; if (ready) {}"},
+      {
+          "partially-initialized-branch",
+          "OPENQASM 3.1; qubit q; bit choose = measure q; int x; if (choose) { "
+          "x "
+          "= 1; } int y = x;",
       },
       {
-          .name = "integer-division-by-zero",
-          .source = "OPENQASM 3.1; const int value = 1 / 0;",
+          "forward-gate-call",
+          "OPENQASM 3.1; qubit q; later q; gate later a { x a; }",
       },
       {
-          .name = "integer-modulo-by-zero",
-          .source = "OPENQASM 3.1; const int value = 1 % 0;",
+          "forward-gate-in-definition",
+          "OPENQASM 3.1; gate first q { second q; } gate second q { x q; }",
+      },
+      {"hardware-qubit-in-gate", "OPENQASM 3.1; gate invalid q { x $0; }"},
+      {"negative-index-out-of-bounds", "OPENQASM 3.1; qubit[2] q; x q[-3];"},
+      {
+          "bool-gate-parameter",
+          "OPENQASM 3.1; bool value = true; qubit q; rx(value) q;",
       },
       {
-          .name = "negative-integer-power",
-          .source = "OPENQASM 3.1; const int value = 2 ** -1;",
+          "local-qubit",
+          "OPENQASM 3.1; bool value = true; if (value) { qubit q; }",
       },
       {
-          .name = "integer-add-overflow",
-          .source = "OPENQASM 3.1; const int value = 9223372036854775807 + 1;",
-      },
-      {
-          .name = "integer-subtract-overflow",
-          .source = "OPENQASM 3.1; const int value = -9223372036854775808 - 1;",
-      },
-      {
-          .name = "integer-multiply-overflow",
-          .source = "OPENQASM 3.1; const int value = 9223372036854775807 * 2;",
-      },
-      {
-          .name = "bool-ordering",
-          .source =
-              "OPENQASM 3.1; bool left = true; bool right = false; if (left < "
-              "right) {}",
-      },
-      {.name = "zero-register", .source = "OPENQASM 3.1; qubit[0] q;"},
-      {.name = "negative-register", .source = "OPENQASM 3.1; qubit[-1] q;"},
-      {
-          .name = "dynamic-register-size",
-          .source = "OPENQASM 3.1; int size = 2; qubit[size] q;",
-      },
-      {.name = "float-register-size", .source = "OPENQASM 3.1; qubit[1.5] q;"},
-      {
-          .name = "out-of-bounds-qubit",
-          .source = "OPENQASM 3.1; qubit[2] q; x q[2];",
-      },
-      {
-          .name = "float-qubit-index",
-          .source = "OPENQASM 3.1; qubit[2] q; x q[1.0];",
-      },
-      {
-          .name = "measurement-width",
-          .source = "OPENQASM 3.1; qubit[2] q; bit[3] c; c = measure q;",
-      },
-      {.name = "unknown-reset", .source = "OPENQASM 3.1; reset missing;"},
-      {.name = "unknown-barrier", .source = "OPENQASM 3.1; barrier missing;"},
-      {
-          .name = "duplicate-gate-parameter",
-          .source = "OPENQASM 3.1; gate custom(a, a) q { U(a, 0, 0) q; }",
-      },
-      {
-          .name = "duplicate-gate-qubit",
-          .source = "OPENQASM 3.1; gate custom q, q { cx q, q; }",
-      },
-      {
-          .name = "duplicate-custom-gate",
-          .source = "OPENQASM 3.1; gate custom q {} gate custom q {}",
-      },
-      {
-          .name = "custom-gate-conflicts-with-import",
-          .source = "OPENQASM 3.1; include \"stdgates.inc\"; gate x q {}",
-      },
-      {
-          .name = "wrong-gate-parameter-count",
-          .source = "OPENQASM 3.1; qubit q; rx(1, 2) q;",
-      },
-      {
-          .name = "wrong-gate-qubit-count",
-          .source = "OPENQASM 3.1; qubit q; cx q;",
-      },
-      {
-          .name = "negative-control-count",
-          .source = "OPENQASM 3.1; qubit[2] q; ctrl(-1) @ x q[0], q[1];",
-      },
-      {
-          .name = "dynamic-control-count",
-          .source =
-              "OPENQASM 3.1; int n = 1; qubit[2] q; ctrl(n) @ x q[0], q[1];",
-      },
-      {
-          .name = "non-integer-range",
-          .source = "OPENQASM 3.1; for int i in [0.0:1.0] {}",
-      },
-      {
-          .name = "non-bool-condition",
-          .source = "OPENQASM 3.1; int value = 1; if (value) {}",
-      },
-      {
-          .name = "bool-compound-assignment",
-          .source = "OPENQASM 3.1; bool value = true; value += false;",
-      },
-      {
-          .name = "uninitialized-scalar",
-          .source = "OPENQASM 3.1; int x; int y = x + 1;",
-      },
-      {.name = "self-initialization", .source = "OPENQASM 3.1; int x = x + 1;"},
-      {
-          .name = "uninitialized-condition",
-          .source = "OPENQASM 3.1; bool ready; if (ready) {}",
-      },
-      {
-          .name = "partially-initialized-branch",
-          .source = "OPENQASM 3.1; qubit q; bit choose = measure q; int x; if "
-                    "(choose) "
-                    "{ x = 1; } int y = x;",
-      },
-      {
-          .name = "forward-gate-call",
-          .source = "OPENQASM 3.1; qubit q; later q; gate later a { x a; }",
-      },
-      {
-          .name = "forward-gate-in-definition",
-          .source =
-              "OPENQASM 3.1; gate first q { second q; } gate second q { x q; }",
-      },
-      {
-          .name = "hardware-qubit-in-gate",
-          .source = "OPENQASM 3.1; gate invalid q { x $0; }",
-      },
-      {
-          .name = "negative-index-out-of-bounds",
-          .source = "OPENQASM 3.1; qubit[2] q; x q[-3];",
-      },
-      {
-          .name = "bool-gate-parameter",
-          .source = "OPENQASM 3.1; bool value = true; qubit q; rx(value) q;",
-      },
-      {
-          .name = "local-qubit",
-          .source = "OPENQASM 3.1; bool value = true; if (value) { qubit q; }",
-      },
-      {
-          .name = "local-output",
-          .source =
-              "OPENQASM 3.1; bool value = true; if (value) { output bit c; }",
+          "local-output",
+          "OPENQASM 3.1; bool value = true; if (value) { output bit c; }",
       },
   });
 
-  for (const auto& fixture : fixtures) {
-    SCOPED_TRACE(fixture.name.str());
-    auto analyzed = openqasm::frontend::analyzeOpenQASM(fixture.source);
-    ASSERT_FALSE(analyzed);
-    ASSERT_FALSE(analyzed.diagnostics.empty());
+  for (const auto& [name, source] : fixtures) {
+    SCOPED_TRACE(name.str());
+    SCOPED_TRACE(source.str());
+    auto analyzed = openqasm::frontend::analyzeOpenQASM(source);
+    EXPECT_FALSE(analyzed);
+    if (analyzed.diagnostics.empty()) {
+      ADD_FAILURE() << "Expected a diagnostic";
+      continue;
+    }
     EXPECT_FALSE(analyzed.diagnostics.front().message.empty());
   }
 }
@@ -2908,11 +2838,31 @@ if (uint[2](value) < -1) {}
             openqasm::frontend::ScalarType::Int);
 }
 
+struct InvalidExpression {
+  llvm::StringRef source;
+  llvm::StringRef diagnostic;
+};
+
+} // namespace
+
+static void expectRejections(llvm::ArrayRef<InvalidExpression> expressions,
+                             openqasm::frontend::GatePolicy policy) {
+  for (const auto& [source, diagnostic] : expressions) {
+    SCOPED_TRACE(source.str());
+    auto analyzed = openqasm::frontend::analyzeOpenQASM(source, policy);
+    EXPECT_FALSE(analyzed);
+    if (analyzed.diagnostics.empty()) {
+      ADD_FAILURE() << "Expected a diagnostic";
+      continue;
+    }
+    const auto& message = analyzed.diagnostics.front().message;
+    EXPECT_NE(message.find(diagnostic), std::string::npos) << message;
+  }
+}
+
+namespace {
+
 TEST(OpenQASMFrontendTest, RejectsUnsupportedBitRegisterExpressionOperands) {
-  struct InvalidExpression {
-    llvm::StringRef source;
-    llvm::StringRef diagnostic;
-  };
   constexpr auto invalidExpressions = std::to_array<InvalidExpression>({
       {
           .source = "OPENQASM 3.1; qubit[3] q; bit[3] value = measure q; "
@@ -2932,23 +2882,12 @@ TEST(OpenQASMFrontendTest, RejectsUnsupportedBitRegisterExpressionOperands) {
       },
   });
 
-  for (const auto& invalid : invalidExpressions) {
-    SCOPED_TRACE(invalid.source.str());
-    auto analyzed = openqasm::frontend::analyzeOpenQASM(invalid.source);
-    ASSERT_FALSE(analyzed);
-    ASSERT_FALSE(analyzed.diagnostics.empty());
-    EXPECT_NE(analyzed.diagnostics.front().message.find(invalid.diagnostic),
-              std::string::npos)
-        << analyzed.diagnostics.front().message;
-  }
+  expectRejections(invalidExpressions,
+                   openqasm::frontend::GatePolicy::MQTCompatibility);
 }
 
 TEST(OpenQASMFrontendTest, RejectsInvalidSizedBitRegisterCasts) {
-  struct InvalidCast {
-    llvm::StringRef source;
-    llvm::StringRef diagnostic;
-  };
-  constexpr auto invalidCasts = std::to_array<InvalidCast>({
+  constexpr auto invalidCasts = std::to_array<InvalidExpression>({
       {
           .source = "OPENQASM 3.1; int[65] value = 1;",
           .diagnostic = "type supports widths from 1 through 64",
@@ -3000,16 +2939,7 @@ TEST(OpenQASMFrontendTest, RejectsInvalidSizedBitRegisterCasts) {
       },
   });
 
-  for (const auto& invalid : invalidCasts) {
-    SCOPED_TRACE(invalid.source.str());
-    auto analyzed = openqasm::frontend::analyzeOpenQASM(
-        invalid.source, openqasm::frontend::GatePolicy::Strict);
-    ASSERT_FALSE(analyzed);
-    ASSERT_FALSE(analyzed.diagnostics.empty());
-    EXPECT_NE(analyzed.diagnostics.front().message.find(invalid.diagnostic),
-              std::string::npos)
-        << analyzed.diagnostics.front().message;
-  }
+  expectRejections(invalidCasts, openqasm::frontend::GatePolicy::Strict);
 }
 
 TEST(OpenQASMFrontendTest,

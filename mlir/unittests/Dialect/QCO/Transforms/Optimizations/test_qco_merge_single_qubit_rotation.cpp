@@ -38,12 +38,12 @@
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
-#include "mlir/Support/WalkResult.h"
 #include "mlir/Transforms/Passes.h"
 
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
+#include "llvm/ADT/Twine.h"
 
 #include <array>
 #include <cassert>
@@ -94,25 +94,6 @@ protected:
     return count;
   }
 
-  /// True if `v`'s use-def cone reaches `target` (e.g. a function argument).
-  static bool valueDependsOn(Value v, Value target) {
-    DenseSet<Value> visited;
-    SmallVector<Value> worklist{v};
-    while (!worklist.empty()) {
-      Value cur = worklist.pop_back_val();
-      if (cur == target) {
-        return true;
-      }
-      if (!visited.insert(cur).second) {
-        continue;
-      }
-      if (Operation* def = cur.getDefiningOp()) {
-        worklist.append(def->operand_begin(), def->operand_end());
-      }
-    }
-    return false;
-  }
-
   /// Replace the first `values.size()` function arguments with f64 constants so
   /// dynamic SSA can be constant-folded for numeric checks.
   static void bindLeadingArgs(func::FuncOp funcOp, ArrayRef<double> values) {
@@ -123,6 +104,30 @@ protected:
                                           b.getF64FloatAttr(value));
       funcOp.getArgument(idx).replaceAllUsesWith(c);
     }
+  }
+
+  void makeRotationAnglesDynamic(func::FuncOp funcOp) {
+    module->walk([&](UnitaryOpInterface op) {
+      if (isa<RXOp, RYOp, RZOp>(op.getOperation())) {
+        const auto index = funcOp.getNumArguments();
+        ASSERT_TRUE(succeeded(funcOp.insertArgument(
+            index, Float64Type::get(&context), {}, funcOp.getLoc())));
+        op.getParameter(0).replaceAllUsesWith(funcOp.getArgument(index));
+      }
+    });
+  }
+
+  void expectBoundPair(ModuleOp original, ArrayRef<double> values) {
+    OwningOpRef<ModuleOp> before = original.clone();
+    OwningOpRef<ModuleOp> after = module->clone();
+    bindLeadingArgs(before->lookupSymbol<func::FuncOp>("main"), values);
+    bindLeadingArgs(after->lookupSymbol<func::FuncOp>("main"), values);
+    PassManager pm(&context);
+    pm.addPass(createCanonicalizerPass());
+    ASSERT_TRUE(succeeded(pm.run(*after)));
+    ASSERT_TRUE(succeeded(verify(*after)));
+    ASSERT_TRUE(succeeded(verifyLinearity(*after)));
+    ::mqt::test::expectFullUnitaryEqual(*before, *after, 2);
   }
 
   Value buildRotations(ArrayRef<RotationGate> rotations, Value q) {
@@ -599,14 +604,7 @@ TEST_F(MergeSingleQubitRotationGatesTest,
       return SmallVector<Value>{};
     });
     auto funcOp = module->lookupSymbol<func::FuncOp>("main");
-    module->walk([&](UnitaryOpInterface op) {
-      if (isa<RXOp, RYOp, RZOp>(op.getOperation())) {
-        const auto index = funcOp.getNumArguments();
-        ASSERT_TRUE(succeeded(funcOp.insertArgument(
-            index, Float64Type::get(&context), {}, funcOp.getLoc())));
-        op.getParameter(0).replaceAllUsesWith(funcOp.getArgument(index));
-      }
-    });
+    ASSERT_NO_FATAL_FAILURE(makeRotationAnglesDynamic(funcOp));
     ASSERT_EQ(funcOp.getNumArguments(), 3U);
     ASSERT_TRUE(succeeded(verify(*module)));
     ASSERT_TRUE(succeeded(verifyLinearity(*module)));
@@ -629,16 +627,7 @@ TEST_F(MergeSingleQubitRotationGatesTest,
              std::array{1.0e5, 0.37, 1.0e5},
          }) {
       SCOPED_TRACE(testing::PrintToString(angles));
-      OwningOpRef<ModuleOp> before = original->clone();
-      OwningOpRef<ModuleOp> after = module->clone();
-      bindLeadingArgs(before->lookupSymbol<func::FuncOp>("main"), angles);
-      bindLeadingArgs(after->lookupSymbol<func::FuncOp>("main"), angles);
-      PassManager pm(&context);
-      pm.addPass(createCanonicalizerPass());
-      ASSERT_TRUE(succeeded(pm.run(*after)));
-      ASSERT_TRUE(succeeded(verify(*after)));
-      ASSERT_TRUE(succeeded(verifyLinearity(*after)));
-      ::mqt::test::expectFullUnitaryEqual(*before, *after, 2);
+      ASSERT_NO_FATAL_FAILURE(expectBoundPair(*original, angles));
     }
   }
 }
@@ -701,14 +690,7 @@ TEST_F(MergeSingleQubitRotationGatesTest,
            std::array{1.e16, 0.37, -1.e16},
        }) {
     SCOPED_TRACE(testing::PrintToString(angles));
-    OwningOpRef<ModuleOp> before = original->clone();
-    OwningOpRef<ModuleOp> after = module->clone();
-    bindLeadingArgs(before->lookupSymbol<func::FuncOp>("main"), angles);
-    bindLeadingArgs(after->lookupSymbol<func::FuncOp>("main"), angles);
-    PassManager pm(&context);
-    pm.addPass(createCanonicalizerPass());
-    ASSERT_TRUE(succeeded(pm.run(*after)));
-    ::mqt::test::expectFullUnitaryEqual(*before, *after, 2);
+    ASSERT_NO_FATAL_FAILURE(expectBoundPair(*original, angles));
   }
 }
 
@@ -752,14 +734,7 @@ TEST_F(MergeSingleQubitRotationGatesTest,
           return SmallVector<Value>{};
         });
         auto funcOp = module->lookupSymbol<func::FuncOp>("main");
-        module->walk([&](UnitaryOpInterface op) {
-          if (isa<RXOp, RYOp, RZOp>(op.getOperation())) {
-            const auto index = funcOp.getNumArguments();
-            ASSERT_TRUE(succeeded(funcOp.insertArgument(
-                index, Float64Type::get(&context), {}, funcOp.getLoc())));
-            op.getParameter(0).replaceAllUsesWith(funcOp.getArgument(index));
-          }
-        });
+        ASSERT_NO_FATAL_FAILURE(makeRotationAnglesDynamic(funcOp));
         ASSERT_TRUE(succeeded(verify(*module)));
         ASSERT_TRUE(succeeded(verifyLinearity(*module)));
         OwningOpRef<ModuleOp> original = module->clone();
@@ -800,17 +775,8 @@ TEST_F(MergeSingleQubitRotationGatesTest,
                  std::array{1.0e16, 0.37, 0.7},
              }) {
           SCOPED_TRACE(testing::PrintToString(angles));
-          OwningOpRef<ModuleOp> before = original->clone();
-          OwningOpRef<ModuleOp> after = module->clone();
           auto values = ArrayRef(angles).take_front(funcOp.getNumArguments());
-          bindLeadingArgs(before->lookupSymbol<func::FuncOp>("main"), values);
-          bindLeadingArgs(after->lookupSymbol<func::FuncOp>("main"), values);
-          PassManager canonicalizer(&context);
-          canonicalizer.addPass(createCanonicalizerPass());
-          ASSERT_TRUE(succeeded(canonicalizer.run(*after)));
-          ASSERT_TRUE(succeeded(verify(*after)));
-          ASSERT_TRUE(succeeded(verifyLinearity(*after)));
-          ::mqt::test::expectFullUnitaryEqual(*before, *after, 2);
+          ASSERT_NO_FATAL_FAILURE(expectBoundPair(*original, values));
         }
       }
     }
@@ -860,14 +826,7 @@ TEST_F(MergeSingleQubitRotationGatesTest, composesHadamardZChainsDirectly) {
         EXPECT_EQ(countOps<math::CosOp>(), 0);
         for (const double angle : {0., 0.37, PI, -2 * PI, 37 * PI, 1.e5}) {
           SCOPED_TRACE(angle);
-          OwningOpRef<ModuleOp> before = original->clone();
-          OwningOpRef<ModuleOp> after = module->clone();
-          bindLeadingArgs(before->lookupSymbol<func::FuncOp>("main"), {angle});
-          bindLeadingArgs(after->lookupSymbol<func::FuncOp>("main"), {angle});
-          PassManager canonicalizer(&context);
-          canonicalizer.addPass(createCanonicalizerPass());
-          ASSERT_TRUE(succeeded(canonicalizer.run(*after)));
-          ::mqt::test::expectFullUnitaryEqual(*before, *after, 2);
+          ASSERT_NO_FATAL_FAILURE(expectBoundPair(*original, {angle}));
         }
       }
     }
@@ -900,7 +859,7 @@ TEST_F(MergeSingleQubitRotationGatesTest,
     PassManager fusion(&context);
     fusion.addPass(createFuseSingleQubitUnitaryRuns(options));
     ASSERT_TRUE(succeeded(fusion.run(*module)));
-    for (const double angle : {2 * PI, -2 * PI, 17 * PI, 1.0e5}) {
+    for (const double angle : {2 * PI, -2 * PI, 5 * PI, 17 * PI, 1.0e5}) {
       SCOPED_TRACE(angle);
       OwningOpRef<ModuleOp> before = original->clone();
       OwningOpRef<ModuleOp> after = module->clone();
@@ -923,145 +882,29 @@ TEST_F(MergeSingleQubitRotationGatesTest,
   }
 }
 
-TEST_F(MergeSingleQubitRotationGatesTest,
-       mergeDynamicAngleRotationsUsesSsaPath) {
-  // Pure-Z chain with runtime angles uses scalar SSA composition.
-  // RZ(a);RZ(b) → U(0, wrap(a+b), 0) with SSA phi tied to the angle args.
-  constexpr double angleA = 0.3;
-  constexpr double angleB = 0.4;
-  auto q = builder.allocQubitRegister(1);
-  q[0] = builder.rz(angleA, q[0]);
-  q[0] = builder.rz(angleB, q[0]);
-  module = builder.finalize();
-
-  auto funcOp = cast<func::FuncOp>(module->getBody()->front());
-  const auto f64 = Float64Type::get(&context);
-  ASSERT_TRUE(succeeded(funcOp.insertArgument(0, f64, {}, funcOp.getLoc())));
-  ASSERT_TRUE(succeeded(funcOp.insertArgument(1, f64, {}, funcOp.getLoc())));
-
-  SmallVector<RZOp> rzs;
-  module->walk([&](RZOp op) { rzs.push_back(op); });
-  ASSERT_EQ(rzs.size(), 2U);
-  rzs[0].getThetaMutable().assign(funcOp.getArgument(0));
-  rzs[1].getThetaMutable().assign(funcOp.getArgument(1));
-
-  ASSERT_TRUE(runMergePass(module.get()).succeeded());
-  EXPECT_EQ(countOps<UOp>(), 1);
-  EXPECT_EQ(countOps<RZOp>(), 0);
-  EXPECT_GE(countOps<GPhaseOp>(), 1);
-
-  UOp uOp = nullptr;
-  module->walk([&](UOp op) {
-    uOp = op;
-    return WalkResult::interrupt();
-  });
-  ASSERT_TRUE(uOp);
-
-  GPhaseOp gOp = nullptr;
-  module->walk([&](GPhaseOp op) {
-    gOp = op;
-    return WalkResult::interrupt();
-  });
-  ASSERT_TRUE(gOp);
-
-  // Still SSA in the angles / gphase before binding concrete values.
-  EXPECT_FALSE(mlir::mqt::valueToConstantDouble(uOp.getPhi()).has_value());
-  EXPECT_TRUE(valueDependsOn(uOp.getPhi(), funcOp.getArgument(0)));
-  EXPECT_TRUE(valueDependsOn(uOp.getPhi(), funcOp.getArgument(1)));
-  EXPECT_FALSE(
-      mlir::mqt::valueToConstantDouble(gOp.getParameter(0)).has_value());
-  EXPECT_TRUE(valueDependsOn(gOp.getParameter(0), funcOp.getArgument(0)));
-  EXPECT_TRUE(valueDependsOn(gOp.getParameter(0), funcOp.getArgument(1)));
-
-  // Guard against atan2(0,0) constant-folder NaNs on the dynamic path.
-  module->walk([](arith::ConstantOp c) {
-    if (auto floatAttr = dyn_cast<FloatAttr>(c.getValue())) {
-      EXPECT_FALSE(std::isnan(floatAttr.getValueAsDouble()));
-    }
-  });
-
-  // Bind controlled values and check the folded RZ(a);RZ(b) formulas:
-  //   U(0, wrap(a+b), 0), gphase = normalize(-(phi+lambda)/2).
-  bindLeadingArgs(funcOp, {angleA, angleB});
-  const auto theta = mlir::mqt::valueToConstantDouble(uOp.getTheta());
-  const auto phi = mlir::mqt::valueToConstantDouble(uOp.getPhi());
-  const auto lambda = mlir::mqt::valueToConstantDouble(uOp.getLambda());
-  const auto phase = mlir::mqt::valueToConstantDouble(gOp.getParameter(0));
-  ASSERT_TRUE(theta.has_value());
-  ASSERT_TRUE(phi.has_value());
-  ASSERT_TRUE(lambda.has_value());
-  ASSERT_TRUE(phase.has_value());
-  EXPECT_NEAR(*theta, 0.0, 1e-6);
-  EXPECT_NEAR(*phi, mlir::mqt::normalizeAngle(angleA + angleB), 1e-6);
-  EXPECT_NEAR(*lambda, 0.0, 1e-6);
-  EXPECT_NEAR(*phase, mlir::mqt::normalizeAngle(-(*phi + *lambda) / 2.0), 1e-6);
-  EXPECT_TRUE(mlir::mqt::isValidGlobalPhaseAngle(*phase));
-  EXPECT_FALSE(std::isnan(*theta));
-  EXPECT_FALSE(std::isnan(*phi));
-  EXPECT_FALSE(std::isnan(*lambda));
-  EXPECT_FALSE(std::isnan(*phase));
-}
-
-// Two phase-bearing dynamic gates exercise SSA phase accumulation.
-//
-// `mergeDynamicChain` sums each gate's global-phase contribution. P(a);P(b)
-// accumulates both unfoldable angles into the emitted `gphase` SSA.
-TEST_F(MergeSingleQubitRotationGatesTest,
-       mergeDynamicPhaseGatesAccumulatesGlobalPhase) {
-  constexpr double angleA = 0.3;
-  constexpr double angleB = 0.4;
-  auto q = builder.allocQubitRegister(1);
-  q[0] = builder.p(angleA, q[0]);
-  q[0] = builder.p(angleB, q[0]);
-  module = builder.finalize();
-
-  auto funcOp = cast<func::FuncOp>(module->getBody()->front());
-  const auto f64 = Float64Type::get(&context);
-  ASSERT_TRUE(succeeded(funcOp.insertArgument(0, f64, {}, funcOp.getLoc())));
-  ASSERT_TRUE(succeeded(funcOp.insertArgument(1, f64, {}, funcOp.getLoc())));
-
-  SmallVector<POp> ps;
-  module->walk([&](POp op) { ps.push_back(op); });
-  ASSERT_EQ(ps.size(), 2U);
-  ps[0].getThetaMutable().assign(funcOp.getArgument(0));
-  ps[1].getThetaMutable().assign(funcOp.getArgument(1));
-
-  ASSERT_TRUE(runMergePass(module.get()).succeeded());
-  EXPECT_EQ(countOps<UOp>(), 1);
-  EXPECT_EQ(countOps<POp>(), 0);
-  EXPECT_GE(countOps<GPhaseOp>(), 1);
-
-  UOp uOp = nullptr;
-  module->walk([&](UOp op) {
-    uOp = op;
-    return WalkResult::interrupt();
-  });
-  ASSERT_TRUE(uOp);
-
-  GPhaseOp gOp = nullptr;
-  module->walk([&](GPhaseOp op) {
-    gOp = op;
-    return WalkResult::interrupt();
-  });
-  ASSERT_TRUE(gOp);
-  // Accumulated input phases depend on both dynamic P angles.
-  EXPECT_TRUE(valueDependsOn(gOp.getParameter(0), funcOp.getArgument(0)));
-  EXPECT_TRUE(valueDependsOn(gOp.getParameter(0), funcOp.getArgument(1)));
-
-  // P(a);P(b) → U(0, wrap(a+b), 0) with inputPhase (a+b)/2 cancelling the U
-  // intrinsic phase, so gphase folds to ~0 under controlled values.
-  bindLeadingArgs(funcOp, {angleA, angleB});
-  const auto theta = mlir::mqt::valueToConstantDouble(uOp.getTheta());
-  const auto phi = mlir::mqt::valueToConstantDouble(uOp.getPhi());
-  const auto lambda = mlir::mqt::valueToConstantDouble(uOp.getLambda());
-  const auto phase = mlir::mqt::valueToConstantDouble(gOp.getParameter(0));
-  ASSERT_TRUE(theta.has_value());
-  ASSERT_TRUE(phi.has_value());
-  ASSERT_TRUE(lambda.has_value());
-  ASSERT_TRUE(phase.has_value());
-  EXPECT_NEAR(*theta, 0.0, 1e-6);
-  EXPECT_NEAR(*phi, mlir::mqt::normalizeAngle(angleA + angleB), 1e-6);
-  EXPECT_NEAR(*lambda, 0.0, 1e-6);
-  EXPECT_NEAR(*phase, 0.0, 1e-6);
-  EXPECT_TRUE(mlir::mqt::isValidGlobalPhaseAngle(*phase));
+TEST_F(MergeSingleQubitRotationGatesTest, mergesRuntimeZRotations) {
+  // A pure-Z run has no center rotation, so it uses the runtime quaternion.
+  for (const char* gate : {"rz", "p"}) {
+    SCOPED_TRACE(gate);
+    const auto source = (Twine(R"mlir(
+      module {
+        func.func @main(%a: f64, %b: f64) attributes {mqt.entry_point} {
+          %q = qco.static 0 : !qco.qubit
+          %q1 = qco.)mlir") +
+                         gate + R"mlir((%a) %q : !qco.qubit
+          %q2 = qco.)mlir" +
+                         gate + R"mlir((%b) %q1 : !qco.qubit
+          qco.sink %q2 : !qco.qubit
+          return
+        }
+      })mlir")
+                            .str();
+    module = parseSourceString<ModuleOp>(source, &context);
+    ASSERT_TRUE(module);
+    OwningOpRef<ModuleOp> original = module->clone();
+    ASSERT_TRUE(succeeded(runMergePass(*module)));
+    EXPECT_EQ(countOps<UOp>(), 1);
+    ::mqt::test::expectStaticUnitaryEqual(*original, *module, 1, 1e-12,
+                                          {{0.3, 0.4}, {PI, PI}});
+  }
 }

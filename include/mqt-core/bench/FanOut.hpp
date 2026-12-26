@@ -13,7 +13,6 @@
 #include "bench/BenchmarkBase.hpp"
 #include "bench/Evaluation.hpp"
 #include "bench/Fields.hpp"
-#include "bench/mqt_core_bench_export.h"
 
 #include "llvm/Support/Error.h"
 
@@ -39,8 +38,7 @@ struct FanOutOptions {
 };
 
 /// A validated quantum fan-out benchmark.
-class MQT_CORE_BENCH_EXPORT FanOut final
-    : public BenchmarkBase<FanOut, FanOutOptions> {
+class FanOut final : public BenchmarkBase<FanOut, FanOutOptions> {
 public:
   [[nodiscard]] static llvm::Expected<FanOut> create(FanOutOptions options);
 

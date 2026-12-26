@@ -161,11 +161,6 @@ public:
     /// @param index The index of the qubit to access
     /// @return The specified qubit value
     Value operator[](size_t index) const;
-
-    /// Conversion to the backing memref value
-    ///
-    /// @return The memref value representing the qubit register
-    explicit operator Value() const { return value; }
   };
 
   /// Allocate a single qubit initialized to |0⟩.
@@ -617,20 +612,6 @@ public:
                           const function_ref<void()>& thenBody,
                           const function_ref<void()>& elseBody = nullptr);
 
-  /// Construct an scf.if operation conditioned on a classical bit
-  ///
-  /// Loads the classical bit from the given classical register at the
-  /// given index and uses it as the condition of the if operation.
-  ///
-  /// @param reg The memref representing the classical register
-  /// @param index The index within the register to load the condition from
-  /// @param thenBody Function that builds the then body of the if operation
-  /// @param elseBody Function that builds the else body of the if operation
-  /// @return Reference to this builder for method chaining
-  QCProgramBuilder& scfIf(Value reg, const std::variant<int64_t, Value>& index,
-                          const function_ref<void()>& thenBody,
-                          const function_ref<void()>& elseBody = nullptr);
-
   /// Construct an scf.index_switch operation
   ///
   /// @param arg Index argument.
@@ -673,17 +654,6 @@ public:
   /// scf.condition(%condition)
   /// ```
   QCProgramBuilder& scfCondition(Value condition);
-
-  /// Construct an scf.condition operation conditioned on a classical bit
-  ///
-  /// Loads the classical bit from the given classical register at the
-  /// given index and uses it as the condition of the condition operation.
-  ///
-  /// @param reg The memref representing the classical register
-  /// @param index The index within the register to load the condition from
-  /// @return Reference to this builder for method chaining
-  QCProgramBuilder& scfCondition(Value reg,
-                                 const std::variant<int64_t, Value>& index);
 
   //===--------------------------------------------------------------------===//
   // Finalization

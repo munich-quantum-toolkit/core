@@ -17,6 +17,8 @@
 #include "dd/Edge.hpp"
 #include "dd/Node.hpp"
 
+#include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/StringRef.h"
@@ -77,27 +79,8 @@ Error renderDotToSvg(llvm::StringRef dotFilename) {
 }
 
 namespace {
-std::string colorFromPhase(const Complex& a) {
-  auto phase = ComplexNumbers::arg(a) / (2 * PI);
-  if (phase < 0) {
-    phase += 1.;
-  }
-  return llvm::formatv("{0:F3} 0.667 0.750", phase).str();
-}
 fp thicknessFromMagnitude(const Complex& a) {
   return 3.0 * std::max(ComplexNumbers::mag(a), 0.10);
-}
-// Memory views show node addresses and the full signed weight of each edge.
-raw_ostream& memoryAttributes(raw_ostream& os, const Complex& w,
-                              bool edgeLabels) {
-  os << "[penwidth=\"" << thicknessFromMagnitude(w) << "\",tooltip=\""
-     << w.toString(false, 4) << "\" color=\"" << colorFromPhase(w) << "\"";
-  if (edgeLabels) {
-    os << ",label=<<font point-size=\"8\">&nbsp;["
-       << w.toString(false, std::numeric_limits<fp>::max_digits10)
-       << "]</font>>";
-  }
-  return os << "]\n";
 }
 } // namespace
 
@@ -151,14 +134,13 @@ llvm::StringRef zeroMarker(bool zero) {
 }
 
 void modernNode(const mEdge& e, size_t nodeId, raw_ostream& os,
-                bool formatAsPolar) {
+                llvm::ArrayRef<std::string> labels) {
   os << nodeId << "[label=<";
   os << R"(<font point-size="10"><table border="1" cellspacing="0" cellpadding="2" style="rounded">)";
   const auto port = [&](size_t i) {
     const auto& weight = e.p->e[i].w;
     os << R"(<td colspan="2" rowspan="2" port=")" << i
-       << R"(" href="javascript:;" border="0" tooltip=")"
-       << conditionalFormat(weight, formatAsPolar) << "\">"
+       << R"(" href="javascript:;" border="0" tooltip=")" << labels[i] << "\">"
        << zeroMarker(weight.approximatelyZero()) << "</td>";
   };
   const auto row = [&](size_t first) {
@@ -179,7 +161,7 @@ void modernNode(const mEdge& e, size_t nodeId, raw_ostream& os,
 }
 
 void modernNode(const vEdge& e, size_t nodeId, raw_ostream& os,
-                bool formatAsPolar) {
+                llvm::ArrayRef<std::string> labels) {
   os << nodeId << "[label=<";
   os << R"(<font point-size="8"><table border="1" cellspacing="0" cellpadding="0" style="rounded">)";
   os << R"(<tr><td colspan="2" border="0" cellpadding="1"><font point-size="20">q<sub><font point-size="12">)"
@@ -187,8 +169,8 @@ void modernNode(const vEdge& e, size_t nodeId, raw_ostream& os,
   for (size_t i = 0; i < e.p->e.size(); ++i) {
     const auto& weight = e.p->e[i].w;
     os << R"(<td height="6" width="14" port=")" << i << R"(" tooltip=")"
-       << conditionalFormat(weight, formatAsPolar)
-       << R"(" href="javascript:;" sides=")" << (i == 0 ? "RT" : "LT") << "\">"
+       << labels[i] << R"(" href="javascript:;" sides=")"
+       << (i == 0 ? "RT" : "LT") << "\">"
        << zeroMarker(weight.approximatelyZero()) << "</td>";
   }
   os << "</tr></table></font>>,tooltip=\"q" << static_cast<size_t>(e.p->v)
@@ -197,7 +179,7 @@ void modernNode(const vEdge& e, size_t nodeId, raw_ostream& os,
 
 template <class Node>
 void classicNode(const Edge<Node>& e, size_t nodeId, raw_ostream& os,
-                 bool formatAsPolar) {
+                 llvm::ArrayRef<std::string> labels) {
   os << nodeId << "[shape=circle, width=" << (IsVector<Node> ? "0.46" : "0.53")
      << ", fixedsize=true, label=<";
   os << R"(<font point-size="6"><table border="0" cellspacing="0" cellpadding="0">)";
@@ -206,8 +188,7 @@ void classicNode(const Edge<Node>& e, size_t nodeId, raw_ostream& os,
      << static_cast<size_t>(e.p->v) << R"(</font></sub></font></td></tr><tr>)";
   const auto port = [&](size_t i) {
     const auto& weight = e.p->e[i].w;
-    os << R"(<td port=")" << i << R"(" tooltip=")"
-       << conditionalFormat(weight, formatAsPolar)
+    os << R"(<td port=")" << i << R"(" tooltip=")" << labels[i]
        << R"(" href="javascript:;">)";
     if (weight.approximatelyZero()) {
       os << R"(<font point-size=")" << (IsVector<Node> ? 10 : 8)
@@ -233,7 +214,8 @@ void classicNode(const Edge<Node>& e, size_t nodeId, raw_ostream& os,
 }
 
 template <class Node>
-void memoryNode(const Edge<Node>& e, size_t nodeId, raw_ostream& os) {
+void memoryNode(const Edge<Node>& e, size_t nodeId, raw_ostream& os,
+                llvm::ArrayRef<std::string> labels) {
   const auto n = e.p->e.size();
   os << nodeId << "[label=<";
   os << R"(<font point-size="10"><table border="1" cellspacing="0" cellpadding="2" style="rounded">)";
@@ -243,7 +225,7 @@ void memoryNode(const Edge<Node>& e, size_t nodeId, raw_ostream& os) {
   os << "<tr>";
   for (size_t i = 0; i < n; ++i) {
     os << "<td port=\"" << i << R"(" href="javascript:;" border="0" tooltip=")"
-       << e.p->e[i].w.toString(false, 4) << "\">";
+       << labels[i] << "\">";
     os << zeroMarker(e.p->e[i].isZeroTerminal()) << "</td>";
   }
   os << "</tr>";
@@ -257,7 +239,12 @@ void memoryNode(const Edge<Node>& e, size_t nodeId, raw_ostream& os) {
 template <class Node>
 void toDot(const Edge<Node>& e, raw_ostream& os, bool colored, bool edgeLabels,
            bool classic, bool memory, bool formatAsPolar) {
-  const auto writeEdge = [&](const Edge<Node>& target, size_t id, bool root) {
+  const auto format = [&](const Edge<Node>& edge) {
+    return memory ? edge.w.toString(false, 4)
+                  : conditionalFormat(edge.w, formatAsPolar);
+  };
+  const auto writeEdge = [&](const Edge<Node>& target, size_t id, bool root,
+                             llvm::StringRef label) {
     os << "->";
     if (target.isTerminal()) {
       os << "t";
@@ -266,20 +253,26 @@ void toDot(const Edge<Node>& e, raw_ostream& os, bool colored, bool edgeLabels,
     }
 
     const auto& weight = target.w;
-    if (memory) {
-      memoryAttributes(os, weight, edgeLabels);
-      return;
-    }
-    const auto label = conditionalFormat(weight, formatAsPolar);
     os << "[penwidth=\"" << thicknessFromMagnitude(weight) << "\",tooltip=\""
        << label << "\"";
-    if (colored) {
-      os << (root ? ',' : ' ') << "color=\"" << colorFromPhase(weight) << "\"";
+    if (memory || colored) {
+      const auto phase = ComplexNumbers::arg(weight) / (2 * PI);
+      os << (root && !memory ? ',' : ' ') << "color=\""
+         << llvm::formatv("{0:F3} 0.667 0.750", phase < 0 ? phase + 1. : phase)
+         << "\"";
     } else if (!weight.exactlyOne()) {
       os << ",style=dashed";
     }
     if (edgeLabels) {
-      os << ",label=<<font point-size=\"8\">&nbsp;" << label << "</font>>";
+      os << ",label=<<font point-size=\"8\">&nbsp;";
+      if (memory) {
+        os << '['
+           << weight.toString(false, std::numeric_limits<fp>::max_digits10)
+           << ']';
+      } else {
+        os << label;
+      }
+      os << "</font>>";
     }
     os << "]\n";
   };
@@ -290,7 +283,7 @@ void toDot(const Edge<Node>& e, raw_ostream& os, bool colored, bool edgeLabels,
         "point-size=\"20\">1</"
         "font>>,shape=box,tooltip=\"1\",width=0.3,height=0.3]\n"
         "root";
-  writeEdge(e, 0, /*root=*/true);
+  writeEdge(e, 0, /*root=*/true, format(e));
 
   // Assign IDs on discovery, independent of allocation addresses.
   std::unordered_map<const Node*, size_t> nodes{{e.p, 0}};
@@ -308,14 +301,18 @@ void toDot(const Edge<Node>& e, raw_ostream& os, bool colored, bool edgeLabels,
 
     const auto nodeId = nodes.at(node->p);
 
+    // The port and the outgoing edge share the same tooltip.
+    std::array<std::string, IsVector<Node> ? RADIX : NEDGE> labels;
+    llvm::transform(node->p->e, labels.begin(), format);
+
     // node definition as HTML-like label (href="javascript:;" is used as
     // workaround to make tooltips work)
     if (memory) {
-      memoryNode(*node, nodeId, os);
+      memoryNode(*node, nodeId, os, labels);
     } else if (classic) {
-      classicNode(*node, nodeId, os, formatAsPolar);
+      classicNode(*node, nodeId, os, labels);
     } else {
-      modernNode(*node, nodeId, os, formatAsPolar);
+      modernNode(*node, nodeId, os, labels);
     }
 
     // Visit ports in reverse to preserve the node numbering.
@@ -342,7 +339,7 @@ void toDot(const Edge<Node>& e, raw_ostream& os, bool colored, bool edgeLabels,
       } else {
         os << "s";
       }
-      writeEdge(edge, childId, /*root=*/false);
+      writeEdge(edge, childId, /*root=*/false, labels[i]);
     }
   }
   os << "}\n";

@@ -43,13 +43,20 @@
 using namespace mlir;
 
 namespace {
-TEST(QTensorTransformsTest, ShrinkToFitPreservesMetadata) {
-  DialectRegistry registry;
-  registry.insert<arith::ArithDialect, func::FuncDialect, mqt::MQTDialect,
-                  qco::QCODialect, qtensor::QTensorDialect>();
-  MLIRContext context(registry);
-  context.loadAllAvailableDialects();
+class QTensorTransformsTest : public testing::Test {
+protected:
+  MLIRContext context;
 
+  void SetUp() override {
+    DialectRegistry registry;
+    registry.insert<arith::ArithDialect, func::FuncDialect, mqt::MQTDialect,
+                    qco::QCODialect, qtensor::QTensorDialect>();
+    context.appendDialectRegistry(registry);
+    context.loadAllAvailableDialects();
+  }
+};
+
+TEST_F(QTensorTransformsTest, ShrinkToFitPreservesMetadata) {
   auto moduleOp = parseSourceString<ModuleOp>(R"mlir(
     module {
       func.func @main() {
@@ -92,13 +99,7 @@ TEST(QTensorTransformsTest, ShrinkToFitPreservesMetadata) {
   ASSERT_TRUE(succeeded(qco::verifyLinearity(*moduleOp)));
 }
 
-TEST(QTensorTransformsTest, HugeDeclaredTensorUsesSparseShrinkPlan) {
-  DialectRegistry registry;
-  registry.insert<arith::ArithDialect, func::FuncDialect, mqt::MQTDialect,
-                  qco::QCODialect, qtensor::QTensorDialect>();
-  MLIRContext context(registry);
-  context.loadAllAvailableDialects();
-
+TEST_F(QTensorTransformsTest, HugeDeclaredTensorUsesSparseShrinkPlan) {
   auto moduleOp = parseSourceString<ModuleOp>(R"mlir(
     module {
       func.func @main() {
@@ -117,7 +118,6 @@ TEST(QTensorTransformsTest, HugeDeclaredTensorUsesSparseShrinkPlan) {
   )mlir",
                                               &context);
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
 
   PassManager manager(&context);
   manager.addPass(qtensor::createShrinkQTensorToFitPass());
@@ -131,12 +131,7 @@ TEST(QTensorTransformsTest, HugeDeclaredTensorUsesSparseShrinkPlan) {
             ArrayRef<int64_t>{1});
 }
 
-TEST(QTensorTransformsTest, ShrinkRequiresFoldedIndices) {
-  DialectRegistry registry;
-  registry.insert<arith::ArithDialect, func::FuncDialect, mqt::MQTDialect,
-                  qco::QCODialect, qtensor::QTensorDialect>();
-  MLIRContext context(registry);
-  context.loadAllAvailableDialects();
+TEST_F(QTensorTransformsTest, ShrinkRequiresFoldedIndices) {
   auto moduleOp = parseSourceString<ModuleOp>(R"mlir(
     module {
       func.func @main() {

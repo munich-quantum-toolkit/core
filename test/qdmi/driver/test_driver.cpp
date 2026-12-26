@@ -260,15 +260,23 @@ public:
 [[nodiscard]] auto queryTextProperty(QDMI_Device_impl_d* const device,
                                      const QDMI_Device_Property property)
     -> std::string {
+  SCOPED_TRACE(property);
   size_t size = 0;
-  EXPECT_EQ(
-      QDMI_device_query_device_property(device, property, 0, nullptr, &size),
-      QDMI_SUCCESS);
-  std::string name(size - 1, '\0');
-  EXPECT_EQ(QDMI_device_query_device_property(device, property, size,
-                                              name.data(), nullptr),
-            QDMI_SUCCESS);
-  return name;
+  const auto status =
+      QDMI_device_query_device_property(device, property, 0, nullptr, &size);
+  if (status != QDMI_SUCCESS || size == 0) {
+    ADD_FAILURE() << "Text property probe returned status " << status
+                  << " and size " << size;
+    return {};
+  }
+  std::string text(size - 1, '\0');
+  if (const auto result = QDMI_device_query_device_property(
+          device, property, size, text.data(), nullptr);
+      result != QDMI_SUCCESS) {
+    ADD_FAILURE() << "Text property read returned status " << result;
+    return {};
+  }
+  return text;
 }
 
 [[nodiscard]] auto queryName(QDMI_Device_impl_d* const device) -> std::string {
@@ -319,18 +327,7 @@ protected:
         << "Failed to retrieve devices.";
 
     for (auto* const dev : devices) {
-      size_t namesSize = 0;
-      ASSERT_EQ(QDMI_device_query_device_property(
-                    dev, QDMI_DEVICE_PROPERTY_NAME, 0, nullptr, &namesSize),
-                QDMI_SUCCESS)
-          << "Failed to retrieve the length of the device's name.";
-      std::string name(namesSize - 1, '\0');
-      ASSERT_EQ(
-          QDMI_device_query_device_property(dev, QDMI_DEVICE_PROPERTY_NAME,
-                                            namesSize, name.data(), nullptr),
-          QDMI_SUCCESS)
-          << "Failed to retrieve the device's name.";
-
+      const auto name = queryName(dev);
       ASSERT_FALSE(name.empty()) << "Device must provide a non-empty name.";
 
       if (name == deviceName) {
@@ -617,16 +614,7 @@ TEST_P(DriverTest, QueryDeviceVersions) {
   for (const auto prop :
        {QDMI_DEVICE_PROPERTY_VERSION, QDMI_DEVICE_PROPERTY_LIBRARYVERSION}) {
     SCOPED_TRACE(prop);
-    size_t size = 0;
-    ASSERT_EQ(
-        QDMI_device_query_device_property(device, prop, 0, nullptr, &size),
-        QDMI_SUCCESS);
-    ASSERT_GT(size, 1U);
-    std::string value(size - 1, '\0');
-    ASSERT_EQ(QDMI_device_query_device_property(device, prop, size,
-                                                value.data(), nullptr),
-              QDMI_SUCCESS);
-    EXPECT_FALSE(value.empty());
+    ASSERT_FALSE(queryTextProperty(device, prop).empty());
   }
 }
 
@@ -745,17 +733,10 @@ TEST_P(DriverTest, RetrieveJobById) {
 }
 
 INSTANTIATE_TEST_SUITE_P(
-    // Custom instantiation name
-    DefaultDevices,
-    // Test suite name
-    DriverTest,
-    // Parameters to test with
-    testing::Values(SC_DEVICE, DDSIM_DEVICE),
+    DefaultDevices, DriverTest, testing::Values(SC_DEVICE, DDSIM_DEVICE),
     [](const testing::TestParamInfo<const char*>& paramInfo) {
       std::string name = paramInfo.param;
-      // Replace spaces with underscores for valid test names
       std::ranges::replace(name, ' ', '_');
-      // Remove parentheses for valid test names
       std::erase(name, '(');
       std::erase(name, ')');
       return name;

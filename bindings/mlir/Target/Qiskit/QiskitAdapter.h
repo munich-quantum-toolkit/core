@@ -1845,20 +1845,6 @@ private:
   }
 
   [[nodiscard]] uint32_t rootClbitIndex(const nb::handle bit) const {
-    const auto clbits = pythonAttribute(
-        instruction_, "clbits",
-        "Qiskit control-flow instruction has no classical-bit operands");
-    if (numBlocks() == 0U ||
-        nb::len(clbits) != qk_circuit_num_clbits(qk_control_flow_block_circuit(
-                               controlFlow_, 0U))) {
-      throw std::runtime_error(
-          "Qiskit control flow has incompatible classical-bit captures");
-    }
-    const auto* const map = qk_control_flow_clbit_map(controlFlow_);
-    if (map == nullptr && nb::len(clbits) != 0U) {
-      throw std::runtime_error(
-          "Qiskit control flow has no classical-bit capture map");
-    }
     // Conditions and switch targets refer to bits in the containing circuit.
     // The current block-operand map is not an identity source: a bit can be
     // absent from all blocks, and a nested map can still use a local index.
@@ -2007,91 +1993,12 @@ public:
                                "Qiskit circuit has no classical registers")),
         expressionModule_(python.expr), typesModule_(python.classicalTypes) {}
 
-  [[nodiscard]] nb::object expression(const Expression& value) const {
-    return expression(value, 0U);
-  }
-
-  [[nodiscard]] nb::object lvalue(const ClassicalTarget& target) const {
-    switch (target.kind) {
-    case ClassicalTargetKind::ClassicalBit:
-      return expressionModule_.attr("lift")(classicalBit(target.bit));
-    case ClassicalTargetKind::ClassicalRegister:
-      return expressionModule_.attr("lift")(
-          cregs_[target.reg.index],
-          classicalType(ClassicalType::Uint, target.width));
-    case ClassicalTargetKind::Expression:
-      if (!target.expression) {
-        throw std::runtime_error("Qiskit Store has no lvalue expression");
-      }
-      return expression(*target.expression);
-    }
-    throw std::runtime_error("Qiskit Store has an unknown lvalue");
-  }
-
-  [[nodiscard]] nb::object condition(const ClassicalTarget& target) const {
-    if (target.kind != ClassicalTargetKind::Expression || !target.expression) {
-      throw std::runtime_error(
-          "Qiskit control-flow condition has no expression");
-    }
-    if (target.expression->type != ClassicalType::Bool) {
-      throw std::runtime_error(
-          "Qiskit control-flow condition expression must be Boolean");
-    }
-    return expression(*target.expression);
-  }
-
-  [[nodiscard]] nb::object switchTarget(const ClassicalTarget& target) const {
-    if (!target.expression) {
-      throw std::runtime_error("Qiskit switch target has no expression");
-    }
-    return expression(*target.expression);
-  }
-
-  [[nodiscard]] nb::object classicalType(const ClassicalType type,
-                                         const uint32_t width) const {
-    switch (type) {
-    case ClassicalType::Bool:
-      if (width != 1U) {
-        throw std::runtime_error("Qiskit Boolean expressions require width 1");
-      }
-      return typesModule_.attr("Bool")();
-    case ClassicalType::Uint:
-      if (width == 0U) {
-        throw std::runtime_error("Qiskit unsigned expressions require a width");
-      }
-      return typesModule_.attr("Uint")(width);
-    case ClassicalType::Float:
-      if (width != 64U) {
-        throw std::runtime_error(
-            "Qiskit floating-point expressions require width 64");
-      }
-      return typesModule_.attr("Float")();
-    }
-    throw std::runtime_error("Qiskit expression has an unknown type");
-  }
-
-private:
-  [[nodiscard]] nb::object classicalBit(const uint32_t bit) const {
-    if (bit >= nb::len(clbits_)) {
-      throw std::runtime_error(
-          "Qiskit classical expression references an invalid bit");
-    }
-    return nb::borrow<nb::object>(clbits_[bit]);
-  }
-
   [[nodiscard]] nb::object expression(const Expression& value,
-                                      const size_t depth) const {
+                                      const size_t depth = 0U) const {
     if (depth >= MAX_EXPRESSION_DEPTH) {
       throw std::runtime_error(
           "Qiskit classical expressions exceed the nesting limit of 64");
     }
-    const auto requireOperand = [](const std::unique_ptr<Expression>& operand) {
-      if (!operand) {
-        throw std::runtime_error(
-            "Qiskit classical expression has a missing operand");
-      }
-      return operand.get();
-    };
     switch (value.kind) {
     case ExpressionKind::Variable: {
       const auto found = variables_.find(value.variable);
@@ -2109,57 +2016,79 @@ private:
       switch (value.type) {
       case ClassicalType::Bool:
         return expressionModule_.attr("lift")(nb::bool_(value.boolValue), type);
-      case ClassicalType::Uint: {
-        if (value.uintValue.getActiveBits() > value.width) {
-          throw std::runtime_error(
-              "Qiskit unsigned expression value exceeds its width");
-        }
+      case ClassicalType::Uint:
         return expressionModule_.attr("lift")(
             pythonInteger(value.uintValue,
                           "Qiskit failed to convert a Uint literal"),
             type);
-      }
       case ClassicalType::Float:
-        if (!std::isfinite(value.floatValue)) {
-          throw std::runtime_error(
-              "Qiskit floating-point expression value must be finite");
-        }
         return expressionModule_.attr("lift")(nb::float_(value.floatValue),
                                               type);
       }
       break;
     }
     case ExpressionKind::ClassicalBit:
-      if (value.type != ClassicalType::Bool || value.width != 1U) {
-        throw std::runtime_error(
-            "Qiskit classical-bit expression must have Boolean type");
-      }
       return expressionModule_.attr("lift")(classicalBit(value.bit));
     case ExpressionKind::ClassicalRegister:
-      if (value.type != ClassicalType::Uint || value.width == 0U) {
-        throw std::runtime_error(
-            "Qiskit classical-register expression has an invalid type");
-      }
       return expressionModule_.attr("lift")(
           cregs_[value.reg.index],
           classicalType(ClassicalType::Uint, value.width));
     case ExpressionKind::Unary:
       return expressionModule_.attr(expressionFunction(value.unaryOperation))(
-          expression(*requireOperand(value.left), depth + 1U));
+          expression(*value.left, depth + 1U));
     case ExpressionKind::Binary:
       return expressionModule_.attr(expressionFunction(value.binaryOperation))(
-          expression(*requireOperand(value.left), depth + 1U),
-          expression(*requireOperand(value.right), depth + 1U));
+          expression(*value.left, depth + 1U),
+          expression(*value.right, depth + 1U));
     case ExpressionKind::Cast:
       return expressionModule_.attr("cast")(
-          expression(*requireOperand(value.left), depth + 1U),
+          expression(*value.left, depth + 1U),
           classicalType(value.type, value.width));
     case ExpressionKind::Index:
       return expressionModule_.attr("index")(
-          expression(*requireOperand(value.left), depth + 1U),
-          expression(*requireOperand(value.right), depth + 1U));
+          expression(*value.left, depth + 1U),
+          expression(*value.right, depth + 1U));
     }
     throw std::runtime_error("Qiskit classical expression has an unknown kind");
+  }
+
+  [[nodiscard]] nb::object lvalue(const ClassicalTarget& target) const {
+    switch (target.kind) {
+    case ClassicalTargetKind::ClassicalBit:
+      return expressionModule_.attr("lift")(classicalBit(target.bit));
+    case ClassicalTargetKind::ClassicalRegister:
+      return expressionModule_.attr("lift")(
+          cregs_[target.reg.index],
+          classicalType(ClassicalType::Uint, target.width));
+    case ClassicalTargetKind::Expression:
+      return expression(*target.expression);
+    }
+    throw std::runtime_error("Qiskit Store has an unknown lvalue");
+  }
+
+  [[nodiscard]] nb::object classicalType(const ClassicalType type,
+                                         const uint32_t width) const {
+    switch (type) {
+    case ClassicalType::Bool:
+      return typesModule_.attr("Bool")();
+    case ClassicalType::Uint:
+      if (width == 0U) {
+        throw std::runtime_error("Qiskit unsigned expressions require a width");
+      }
+      return typesModule_.attr("Uint")(width);
+    case ClassicalType::Float:
+      return typesModule_.attr("Float")();
+    }
+    throw std::runtime_error("Qiskit expression has an unknown type");
+  }
+
+private:
+  [[nodiscard]] nb::object classicalBit(const uint32_t bit) const {
+    if (bit >= nb::len(clbits_)) {
+      throw std::runtime_error(
+          "Qiskit classical expression references an invalid bit");
+    }
+    return nb::borrow<nb::object>(clbits_[bit]);
   }
 
   nb::object circuit_;
@@ -2251,17 +2180,6 @@ public:
   }
 
   void setGlobalPhase(const Parameter& phase) override {
-    if (const auto* number = phase.getNumber()) {
-      if (!std::isfinite(number->value)) {
-        throw std::runtime_error(
-            "cannot construct a non-finite Qiskit parameter");
-      }
-      auto* native = qk_param_from_double(number->value);
-      const auto guard = llvm::scope_exit([native] { qk_param_free(native); });
-      checkExitCode(qk_circuit_set_global_phase(circuit_, native),
-                    "setting global phase");
-      return;
-    }
     pythonCircuit_.attr("global_phase") = pythonParameter(phase);
   }
 
@@ -2514,10 +2432,6 @@ public:
       return;
     }
     const nb::object formalParameters = gate->second.operation.attr("params");
-    if (nb::len(formalParameters) != parameters.size()) {
-      throw std::runtime_error("Qiskit custom Gate '" + std::string(name) +
-                               "' has incompatible parameters");
-    }
     nb::object operation = gate->second.operation;
     if (!parameters.empty()) {
       nb::dict parameterMap;
@@ -2619,9 +2533,6 @@ public:
 
   void addStore(ClassicalTarget target,
                 std::unique_ptr<Expression> value) override {
-    if (!value) {
-      throw std::runtime_error("Qiskit Store has no rvalue");
-    }
     const auto& classical = classicalBuilder();
     pythonCircuit_.attr("store")(classical.lvalue(target),
                                  classical.expression(*value));
@@ -2630,9 +2541,6 @@ public:
   void addUnitary(const std::vector<std::complex<double>>& matrix,
                   llvm::ArrayRef<uint32_t> qubits,
                   const uint32_t numControls) override {
-    if (numControls >= qubits.size()) {
-      throw std::runtime_error("Qiskit unitary has an invalid control count");
-    }
     auto targets = qubits.drop_front(numControls);
     std::vector<QkComplex64> native;
     native.reserve(matrix.size());
@@ -2660,47 +2568,18 @@ public:
     auto local = python_->expr.attr("Var").attr("new")(
         variable.name, classical.classicalType(variable.type, variable.width));
     pythonCircuit_.attr("add_uninitialized_var")(local);
-    if (!variables_.try_emplace(variable.identity, local).second) {
-      throw std::runtime_error(
-          "Qiskit export contains a duplicate local variable identity");
-    }
+    variables_.try_emplace(variable.identity, local);
   }
 
   void
   addControlFlow(const ControlFlowKind kind, ClassicalTarget target, Loop loop,
                  std::vector<SwitchCase> switchCases,
                  std::vector<std::unique_ptr<CircuitWriter>> blocks) override {
-    const bool validBlockCount = [&] {
-      switch (kind) {
-      case ControlFlowKind::IfElse:
-        return blocks.size() == 1U || blocks.size() == 2U;
-      case ControlFlowKind::While:
-      case ControlFlowKind::For:
-        return blocks.size() == 1U;
-      case ControlFlowKind::Switch:
-        return !blocks.empty() && blocks.size() == switchCases.size();
-      case ControlFlowKind::Break:
-      case ControlFlowKind::Continue:
-        return blocks.empty();
-      case ControlFlowKind::Box:
-        return false;
-      }
-      return false;
-    }();
-    if (!validBlockCount) {
-      throw std::runtime_error(
-          "Qiskit control flow has an unexpected number of blocks");
-    }
     const auto numQubits = qk_circuit_num_qubits(circuit_);
     const auto numClbits = qk_circuit_num_clbits(circuit_);
     std::vector<nb::object> pythonBlocks;
     for (auto& block : blocks) {
       auto body = block->finish();
-      if (nb::cast<uint32_t>(body.attr("num_qubits")) != numQubits ||
-          nb::cast<uint32_t>(body.attr("num_clbits")) != numClbits) {
-        throw std::runtime_error(
-            "Qiskit control-flow block has incompatible bit counts");
-      }
       for (auto captured : nb::iter(body.attr("iter_captured_vars")())) {
         if (!nb::cast<bool>(pythonCircuit_.attr("has_var")(captured))) {
           pythonCircuit_.attr("add_capture")(captured);
@@ -2827,71 +2706,41 @@ private:
     }
     if (const auto* unary = parameter.getUnary()) {
       auto operand = pythonParameter(unary->operand);
-      if (nb::isinstance<nb::float_>(operand)) {
-        auto numeric = nb::cast<double>(operand);
-        switch (unary->operation) {
-        case UnaryParameterKind::Negate:
-          numeric = -numeric;
-          break;
-        case UnaryParameterKind::Sin:
-          numeric = std::sin(numeric);
-          break;
-        case UnaryParameterKind::Cos:
-          numeric = std::cos(numeric);
-          break;
-        case UnaryParameterKind::Tan:
-          numeric = std::tan(numeric);
-          break;
-        case UnaryParameterKind::ArcSin:
-          numeric = std::asin(numeric);
-          break;
-        case UnaryParameterKind::ArcCos:
-          numeric = std::acos(numeric);
-          break;
-        case UnaryParameterKind::ArcTan:
-          numeric = std::atan(numeric);
-          break;
-        case UnaryParameterKind::Exp:
-          numeric = std::exp(numeric);
-          break;
-        case UnaryParameterKind::Log:
-          numeric = std::log(numeric);
-          break;
-        case UnaryParameterKind::Abs:
-          numeric = std::abs(numeric);
-          break;
-        case UnaryParameterKind::Conjugate:
-          break;
+      const auto apply = [&](double (*function)(double),
+                             const char* method) -> nb::object {
+        if (!nb::isinstance<nb::float_>(operand)) {
+          return operand.attr(method)();
         }
-        if (!std::isfinite(numeric)) {
+        const auto result = function(nb::cast<double>(operand));
+        if (!std::isfinite(result)) {
           throw std::runtime_error(
               "cannot construct a non-finite Qiskit parameter");
         }
-        return nb::float_(numeric);
-      }
+        return nb::float_(result);
+      };
       switch (unary->operation) {
       case UnaryParameterKind::Negate:
-        return -operand;
+        return apply([](double value) { return -value; }, "__neg__");
       case UnaryParameterKind::Sin:
-        return operand.attr("sin")();
+        return apply(std::sin, "sin");
       case UnaryParameterKind::Cos:
-        return operand.attr("cos")();
+        return apply(std::cos, "cos");
       case UnaryParameterKind::Tan:
-        return operand.attr("tan")();
+        return apply(std::tan, "tan");
       case UnaryParameterKind::ArcSin:
-        return operand.attr("arcsin")();
+        return apply(std::asin, "arcsin");
       case UnaryParameterKind::ArcCos:
-        return operand.attr("arccos")();
+        return apply(std::acos, "arccos");
       case UnaryParameterKind::ArcTan:
-        return operand.attr("arctan")();
+        return apply(std::atan, "arctan");
       case UnaryParameterKind::Exp:
-        return operand.attr("exp")();
+        return apply(std::exp, "exp");
       case UnaryParameterKind::Log:
-        return operand.attr("log")();
+        return apply(std::log, "log");
       case UnaryParameterKind::Abs:
-        return operand.attr("abs")();
+        return apply(std::abs, "abs");
       case UnaryParameterKind::Conjugate:
-        return operand.attr("conjugate")();
+        return apply([](double value) { return value; }, "conjugate");
       }
     }
     if (const auto* binary = parameter.getBinary()) {
@@ -2946,24 +2795,12 @@ private:
     throw std::runtime_error("unknown normalized parameter expression");
   }
 
-  [[nodiscard]] static nb::object loopIndexSet(const Loop& loop) {
-    if (!loop.isRange) {
-      throw std::runtime_error(
-          "Qiskit circuit export supports only range-based for loops");
-    }
-    return nb::builtins()["range"](loop.start, loop.stop, loop.step);
-  }
-
   [[nodiscard]] static nb::object loopParameter(const Loop& loop,
                                                 const nb::handle body) {
     if (!loop.parameter) {
       return nb::borrow<nb::object>(nb::none());
     }
     const auto* symbol = loop.parameter->getSymbol();
-    if (symbol == nullptr) {
-      throw std::runtime_error(
-          "Qiskit for-loop parameter has invalid symbol metadata");
-    }
     const auto parameterName =
         symbol->group ? symbol->group->name + "[" +
                             std::to_string(symbol->group->index) + "]"
@@ -2982,15 +2819,15 @@ private:
     switch (kind) {
     case ControlFlowKind::IfElse:
       return circuitModule.attr("IfElseOp")(
-          classical.condition(target), blocks.front(),
+          classical.expression(*target.expression), blocks.front(),
           blocks.size() == 2U ? blocks[1] : nb::borrow<nb::object>(nb::none()));
     case ControlFlowKind::While:
-      return circuitModule.attr("WhileLoopOp")(classical.condition(target),
-                                               blocks.front());
+      return circuitModule.attr("WhileLoopOp")(
+          classical.expression(*target.expression), blocks.front());
     case ControlFlowKind::For:
       return circuitModule.attr("ForLoopOp")(
-          loopIndexSet(loop), loopParameter(loop, blocks.front()),
-          blocks.front());
+          nb::builtins()["range"](loop.start, loop.stop, loop.step),
+          loopParameter(loop, blocks.front()), blocks.front());
     case ControlFlowKind::Switch: {
       nb::list cases;
       for (size_t index = 0U; index < switchCases.size(); ++index) {
@@ -2999,16 +2836,12 @@ private:
         if (switchCase.isDefault) {
           labels = nb::borrow<nb::object>(circuitModule.attr("CASE_DEFAULT"));
         } else {
-          if (switchCase.labels.size() != 1U) {
-            throw std::runtime_error(
-                "Qiskit circuit export requires one label per switch case");
-          }
           labels = nb::int_(switchCase.labels.front());
         }
         cases.append(nb::make_tuple(labels, blocks[index]));
       }
-      return circuitModule.attr("SwitchCaseOp")(classical.switchTarget(target),
-                                                cases);
+      return circuitModule.attr("SwitchCaseOp")(
+          classical.expression(*target.expression), cases);
     }
     case ControlFlowKind::Break:
       return circuitModule.attr("BreakLoopOp")(numQubits, numClbits);
@@ -3111,10 +2944,6 @@ public:
                           const std::vector<std::string>& formalParameters,
                           std::unique_ptr<CircuitWriter> definition,
                           bool forQPY) override {
-    if (gates_->contains(symbol)) {
-      throw std::runtime_error("Qiskit custom Gate '" + std::string(symbol) +
-                               "' is already registered");
-    }
     // Qiskit dispatches controls by name, also inside inverted definitions.
     // Each inversion can strip a trailing "_dg" from a custom gate name.
     auto gateName = nb::str(name.data(), name.size());

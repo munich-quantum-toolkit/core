@@ -13,7 +13,6 @@
 #include "bench/BenchmarkBase.hpp"
 #include "bench/Evaluation.hpp"
 #include "bench/Fields.hpp"
-#include "bench/mqt_core_bench_export.h"
 
 #include "llvm/Support/Error.h"
 
@@ -62,7 +61,7 @@ struct QFTOptions {
 /// classical feedback. For this benchmark's input states, it also prepares each
 /// input bit as needed and reuses one measured and reset qubit. The standard
 /// method uses a full register. Both methods return the same number of bits.
-class MQT_CORE_BENCH_EXPORT QFT final : public BenchmarkBase<QFT, QFTOptions> {
+class QFT final : public BenchmarkBase<QFT, QFTOptions> {
 public:
   [[nodiscard]] static llvm::Expected<QFT> create(QFTOptions options);
 

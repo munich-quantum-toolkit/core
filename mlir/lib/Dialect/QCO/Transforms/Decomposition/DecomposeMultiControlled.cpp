@@ -352,10 +352,6 @@ controlledAngle(UnitaryOpInterface inner) {
   return ControlledAngle{theta, rotation};
 }
 
-[[nodiscard]] static size_t estimateIncrementerPartitionedOps(size_t n) {
-  return (16 * n) + 4;
-}
-
 /// Undo a numeric block of self-inverse gates, phases and controlled RXs.
 static void appendAdjoint(CircuitPlan& plan, size_t begin, size_t end) {
   for (size_t i = end; i-- > begin;) {
@@ -485,7 +481,7 @@ static CircuitPlan planBorrowedMcx(size_t numControls) {
 // Relative-phase incrementer: restore ancillas' bits, not their phases yet.
 static CircuitPlan planRelativeIncrementerPartitioned(size_t n) {
   CircuitPlan plan;
-  plan.reserve(estimateIncrementerPartitionedOps(n));
+  plan.reserve((16 * n) + 4);
   const size_t lastRegister = n - 1;
   const size_t carry = n;
 
@@ -524,11 +520,10 @@ static CircuitPlan planRelativeIncrementerPartitioned(size_t n) {
   return plan;
 }
 
-// Relative-phase HP24 Fig. 6/8 incrementer. One-dirty borrows the target;
-// two-dirty also borrows the top control. Use only with its exact adjoint
-// around a diagonal phase ladder, which cancels all these relative phases.
-static CircuitPlan planRelativeBorrowedIncrementer(size_t n,
-                                                   bool secondAncilla) {
+// The HP24 incrementer (Figs. 6 and 8) borrows the last control for even
+// control counts and the target for odd counts. Pair it with its exact
+// adjoint around a diagonal phase ladder to cancel the relative phases.
+static CircuitPlan planRelativeBorrowedIncrementer(size_t n) {
   assert(n % 2 == 1 && "the incremented register has odd width");
   const size_t k = (n + 1) / 2;
   const size_t ancilla = n;
@@ -538,7 +533,7 @@ static CircuitPlan planRelativeBorrowedIncrementer(size_t n,
   plan.reserve(3 * increment.size() + 2 * toggle.size() + 2 * (n - k) + 2);
 
   // Sub-incrementer over the low half: wire order [ancilla, high half, low
-  // half, (ancilla2)]. `U_{+1}` borrows the trailing wires as ancillas.
+  // half]. `U_{+1}` borrows the trailing wires as ancillas.
   SmallVector<size_t> lowIncrementWires;
   lowIncrementWires.push_back(ancilla);
   for (size_t q = k; q < n; ++q) {
@@ -547,11 +542,8 @@ static CircuitPlan planRelativeBorrowedIncrementer(size_t n,
   for (size_t q = 0; q < k; ++q) {
     lowIncrementWires.push_back(q);
   }
-  if (secondAncilla) {
-    lowIncrementWires.push_back(n + 1);
-  }
 
-  // Half-register MCX: wire order [low half, ancilla, high half, (ancilla2)]
+  // Half-register MCX: wire order [low half, ancilla, high half]
   // with the borrowed ancilla as its target.
   SmallVector<size_t> halfMcxWires;
   for (size_t q = 0; q < k; ++q) {
@@ -560,9 +552,6 @@ static CircuitPlan planRelativeBorrowedIncrementer(size_t n,
   halfMcxWires.push_back(ancilla);
   for (size_t q = k; q < n; ++q) {
     halfMcxWires.push_back(q);
-  }
-  if (secondAncilla) {
-    halfMcxWires.push_back(n + 1);
   }
   const auto fanOutAncilla = [&] {
     for (size_t q = k; q < n; ++q) {
@@ -590,7 +579,7 @@ static CircuitPlan planHp24Core(size_t numControls) {
   assert(numControls >= 9 && "narrower widths use the phase-corrected RZ plan");
   const bool secondAncilla = numControls % 2 == 0;
   const size_t registerWidth = numControls - static_cast<size_t>(secondAncilla);
-  auto plan = planRelativeBorrowedIncrementer(registerWidth, secondAncilla);
+  auto plan = planRelativeBorrowedIncrementer(registerWidth);
   const auto computeSize = plan.size();
   plan.reserve(2 * computeSize + 2 * registerWidth - 1);
   const auto appendPhase = [&](size_t control, double angle) {
@@ -1379,33 +1368,6 @@ static LogicalResult synthesizeWithAncillas(CtrlOp op, UnitaryOpInterface inner,
   }
   rewriter.replaceOp(op, ArrayRef<Value>(wires).take_front(k + 1));
   return success();
-}
-
-/// Rewrite controlled-SWAP (Fredkin) as CX–MCX–CX.
-///
-/// Identity: MCSWAP(C, a, b) = CX(a, b) · MCX(C ∪ {b}, a) · CX(a, b).
-/// Callers gate on the controlled-SWAP's total qubit count (`min-qubits`).
-static SmallVector<Value>
-synthesizeControlledSwap(OpBuilder& builder, Location loc, ValueRange controls,
-                         Value targetA, Value targetB) {
-  const auto makeX = [&](Value t) {
-    return XOp::create(builder, loc, t).getOutputQubit(0);
-  };
-
-  auto cx1 = CtrlOp::create(builder, loc, targetA, targetB, makeX);
-
-  SmallVector<Value> mcxControls(controls);
-  mcxControls.push_back(cx1.getOutputTarget(0));
-  auto mcx =
-      CtrlOp::create(builder, loc, mcxControls, cx1.getOutputControl(0), makeX);
-
-  auto cx2 = CtrlOp::create(builder, loc, mcx.getOutputTarget(0),
-                            mcx.getOutputControl(controls.size()), makeX);
-
-  SmallVector<Value> results(mcx.getOutputControls().drop_back());
-  results.push_back(cx2.getOutputControl(0));
-  results.push_back(cx2.getOutputTarget(0));
-  return results;
 }
 
 //===----------------------------------------------------------------------===//
@@ -2317,9 +2279,14 @@ struct DecomposeControlledGatePattern final : OpRewritePattern<CtrlOp> {
     // MCSWAP(C, a, b) = CX(a,b) · MCX(C ∪ {b}, a) · CX(a,b).
     if (op.getNumTargets() == 2 && isa<SWAPOp>(inner.getOperation())) {
       rewriter.setInsertionPoint(op);
-      rewriter.replaceOp(op, synthesizeControlledSwap(
-                                 rewriter, op.getLoc(), op.getControlsIn(),
-                                 op.getInputTarget(0), op.getInputTarget(1)));
+      SmallVector<Value> wires(op.getInputQubits());
+      GateEmitter emitter(rewriter, op.getLoc(), wires);
+      auto mcx = llvm::to_vector(llvm::seq(numControls));
+      mcx.append({numControls + 1, numControls});
+      emitter.cx(numControls, numControls + 1);
+      emitter.x(mcx);
+      emitter.cx(numControls, numControls + 1);
+      rewriter.replaceOp(op, wires);
       return success();
     }
 

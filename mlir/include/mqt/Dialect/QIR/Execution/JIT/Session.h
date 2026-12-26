@@ -189,7 +189,8 @@ public:
   llvm::Expected<int64_t>
   sampleWithRuntime(Runtime& runtime, size_t shots,
                     llvm::function_ref<void(std::string_view)> emit,
-                    bool* stateAvailable = nullptr);
+                    bool* stateAvailable = nullptr,
+                    std::optional<SampledOutput>* terminalOutput = nullptr);
 
   /// Whether sampling can use one retained terminal state.
   [[nodiscard]] bool canSampleTerminal() const { return staticReadout_; }
@@ -210,11 +211,6 @@ private:
   Execution execution_;
 
   llvm::Expected<int64_t> runWithRuntime(Runtime& runtime);
-  llvm::Expected<int64_t>
-  sampleWithRuntimeImpl(Runtime& runtime, size_t shots,
-                        llvm::function_ref<void(std::string_view)> emit,
-                        bool* stateAvailable,
-                        std::optional<SampledOutput>* terminalOutput);
 
   /// Initializes the native target, asm printer and asm parser.
   ///

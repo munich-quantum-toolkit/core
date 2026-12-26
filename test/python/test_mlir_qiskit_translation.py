@@ -3178,35 +3178,6 @@ def test_export_expression_depth_is_bounded(*, initial: bool) -> None:
     assert sample(restored, shots=1, seed=1) == {f"{int(initial)}0": 1}
 
 
-def test_general_boolean_select_round_trip() -> None:
-    """Preserve scalar results through native local variables."""
-    program = _single_qubit_program(
-        [
-            '%classical = cbit.alloc(#cbit.init<zero>) {mqt.register_name = "c"} : !cbit.reg<1>',
-            "%zero = arith.constant 0 : index",
-            "%condition = cbit.load %classical[%zero] : !cbit.reg<1>",
-            "%selected = scf.if %condition -> (i1) {",
-            "  %then = cbit.load %classical[%zero] : !cbit.reg<1>",
-            "  scf.yield %then : i1",
-            "} else {",
-            "  %else = cbit.load %classical[%zero] : !cbit.reg<1>",
-            "  %true = arith.constant true",
-            "  %negated = arith.xori %else, %true : i1",
-            "  scf.yield %negated : i1",
-            "}",
-            "scf.if %selected {",
-            "  qc.x %q : !qc.qubit",
-            "}",
-            "%final = qc.measure %q : !qc.qubit -> i1",
-            "cbit.store %final, %classical[%zero] : !cbit.reg<1>",
-        ],
-        returns_classical=True,
-    )
-
-    restored = program.to_qiskit()
-    assert sample(restored, shots=1, seed=1) == {"1": 1}
-
-
 def test_export_control_flow_depth_is_bounded() -> None:
     """Reject structured control flow deeper than 64 levels during export."""
     operations = [

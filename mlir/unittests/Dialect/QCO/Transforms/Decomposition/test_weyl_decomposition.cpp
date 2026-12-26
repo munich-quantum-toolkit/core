@@ -45,7 +45,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
-#include <memory>
 #include <numbers>
 #include <optional>
 #include <random>
@@ -324,15 +323,7 @@ TEST(WeylDecompositionStandalone, Random) {
   }
 }
 
-TEST(WeylDecompositionStandalone, NearUnitaryNonconvergenceReturnsFailure) {
-  auto target = Matrix4x4::identity();
-  target(0, 3) = 4e-11;
-  ASSERT_TRUE(isUnitaryMatrix(target, mlir::mqt::DENSE_UNITARY_TOLERANCE));
-
-  EXPECT_FALSE(TwoQubitWeylDecomposition::create(target, std::nullopt));
-  EXPECT_FALSE(
-      TwoQubitWeylDecomposition::create(target, WEYL_DEFAULT_FIDELITY));
-  EXPECT_FALSE(TwoQubitBasisDecomposer::create(target));
+static void expectNativeWeylFailure(const Matrix4x4& target) {
   for (const auto entangler : {
            CompilerTarget::Entangler{.gate = CompilerTarget::GateKind::CX},
            CompilerTarget::Entangler{
@@ -347,6 +338,18 @@ TEST(WeylDecompositionStandalone, NearUnitaryNonconvergenceReturnsFailure) {
   }
 }
 
+TEST(WeylDecompositionStandalone, NearUnitaryNonconvergenceReturnsFailure) {
+  auto target = Matrix4x4::identity();
+  target(0, 3) = 4e-11;
+  ASSERT_TRUE(isUnitaryMatrix(target, mlir::mqt::DENSE_UNITARY_TOLERANCE));
+
+  EXPECT_FALSE(TwoQubitWeylDecomposition::create(target, std::nullopt));
+  EXPECT_FALSE(
+      TwoQubitWeylDecomposition::create(target, WEYL_DEFAULT_FIDELITY));
+  EXPECT_FALSE(TwoQubitBasisDecomposer::create(target));
+  expectNativeWeylFailure(target);
+}
+
 TEST(WeylDecompositionStandalone,
      NearUnitaryReconstructionFailureReturnsFailure) {
   auto target = Matrix4x4::identity();
@@ -356,18 +359,7 @@ TEST(WeylDecompositionStandalone,
   // Its real symmetric M2 can be diagonalized, but the normalized local
   // factors cannot reconstruct the input within the Weyl tolerance.
   EXPECT_FALSE(TwoQubitWeylDecomposition::create(target, std::nullopt));
-  for (const auto entangler : {
-           CompilerTarget::Entangler{.gate = CompilerTarget::GateKind::CX},
-           CompilerTarget::Entangler{
-               .gate = CompilerTarget::GateKind::SQRTISWAP,
-           },
-           CompilerTarget::Entangler{
-               .gate = CompilerTarget::GateKind::RZZ,
-               .angles = CompilerTarget::AngleSupport::Unrestricted,
-           },
-       }) {
-    EXPECT_FALSE(decomposeUnitary2QWeyl(target, entangler));
-  }
+  expectNativeWeylFailure(target);
 }
 
 INSTANTIATE_TEST_SUITE_P(ProductTwoQubitMatrices, WeylDecompositionTest,
@@ -450,15 +442,6 @@ INSTANTIATE_TEST_SUITE_P(TwoQubitMatrices, BasisDecomposerTest,
                          testing::Combine(cxBasisCases(),
                                           entangledMatrixCases()));
 
-namespace {
-
-struct Synthesized2QCircuit {
-  OwningOpRef<ModuleOp> mlirModule;
-  func::FuncOp func;
-};
-
-} // namespace
-
 [[nodiscard]] static FailureOr<Matrix4x4>
 computeTwoQubitUnitaryFromFunc(func::FuncOp funcOp) {
   auto dd = llvm::cantFail(dd::Package::create(2));
@@ -475,13 +458,11 @@ computeTwoQubitUnitaryFromFunc(func::FuncOp funcOp) {
   return matrix;
 }
 
-[[nodiscard]] static FailureOr<Synthesized2QCircuit>
-synthesize2QMatrix(MLIRContext* ctx, const Matrix4x4& target,
-                   const CompilerTarget::SynthesisBasis basis) {
+static void
+expectSynthesized2QMatrix(MLIRContext* ctx, const Matrix4x4& target,
+                          const CompilerTarget::SynthesisBasis basis) {
   const auto decomposition = decomposeUnitary2QWeyl(target, *basis.entangler);
-  if (!decomposition) {
-    return failure();
-  }
+  ASSERT_TRUE(decomposition);
   OwningOpRef mlirModule = ModuleOp::create(UnknownLoc::get(ctx));
   OpBuilder builder(ctx);
   builder.setInsertionPointToStart(mlirModule->getBody());
@@ -500,38 +481,13 @@ synthesize2QMatrix(MLIRContext* ctx, const Matrix4x4& target,
   emitGPhaseIfNeeded(builder, loc, synthesized.globalPhase);
   func::ReturnOp::create(builder, loc,
                          ValueRange{synthesized.qubit0, synthesized.qubit1});
-  return Synthesized2QCircuit{
-      .mlirModule = std::move(mlirModule),
-      .func = func,
-  };
-}
-
-static void
-expectSynthesized2QMatrix(MLIRContext* ctx, const Matrix4x4& target,
-                          const CompilerTarget::SynthesisBasis basis) {
-  const auto circuit = synthesize2QMatrix(ctx, target, basis);
-  ASSERT_TRUE(succeeded(circuit));
-  ASSERT_TRUE(succeeded(verify(*circuit->mlirModule)));
-  const auto actual = computeTwoQubitUnitaryFromFunc(circuit->func);
+  ASSERT_TRUE(succeeded(verify(*mlirModule)));
+  const auto actual = computeTwoQubitUnitaryFromFunc(func);
   ASSERT_TRUE(succeeded(actual));
   EXPECT_TRUE(actual->isApprox(target, WEYL_TOLERANCE));
 }
 
 namespace {
-
-struct MlirTestContext {
-  std::unique_ptr<MLIRContext> context;
-
-  void setUp() {
-    DialectRegistry registry;
-    registry.insert<QCODialect, arith::ArithDialect, func::FuncDialect>();
-    context = std::make_unique<MLIRContext>();
-    context->appendDialectRegistry(registry);
-    context->loadAllAvailableDialects();
-  }
-
-  [[nodiscard]] MLIRContext* ctx() const { return context.get(); }
-};
 
 struct WeylSynthesisCase {
   const char* name;
@@ -541,15 +497,20 @@ struct WeylSynthesisCase {
 
 class WeylSynthesisTest : public testing::TestWithParam<WeylSynthesisCase> {
 protected:
-  MlirTestContext mlir;
+  MLIRContext context;
 
-  void SetUp() override { mlir.setUp(); }
+  void SetUp() override {
+    DialectRegistry registry;
+    registry.insert<QCODialect, arith::ArithDialect, func::FuncDialect>();
+    context.appendDialectRegistry(registry);
+    context.loadAllAvailableDialects();
+  }
 };
 
 } // namespace
 
 TEST_P(WeylSynthesisTest, PreservesTargetUnitary) {
-  expectSynthesized2QMatrix(mlir.ctx(), GetParam().target(), GetParam().basis);
+  expectSynthesized2QMatrix(&context, GetParam().target(), GetParam().basis);
 }
 
 INSTANTIATE_TEST_SUITE_P(

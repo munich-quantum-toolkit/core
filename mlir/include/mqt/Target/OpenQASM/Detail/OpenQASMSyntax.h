@@ -420,29 +420,9 @@ public:
   [[nodiscard]] LogicalResult
   subroutineDefinition(SMLoc location, SyntaxSubroutineDefinition definition,
                        function_ref<LogicalResult()> continuation);
-  [[nodiscard]] LogicalResult
-  gateDefinition(SMLoc location, StringRef identifier,
-                 ArrayRef<StringRef> parameters, ArrayRef<StringRef> qubits,
-                 function_ref<LogicalResult()> continuation,
-                 bool opaque = false);
-  [[nodiscard]] LogicalResult
-  ifStmt(SMLoc location, SyntaxExpressionId condition,
-         function_ref<LogicalResult()> thenContinuation,
-         function_ref<LogicalResult()> elseContinuation);
-  [[nodiscard]] LogicalResult
-  forStmt(SMLoc location, SyntaxFor loop,
-          function_ref<LogicalResult()> continuation);
-  [[nodiscard]] LogicalResult
-  whileStmt(SMLoc location, SyntaxExpressionId condition,
-            function_ref<LogicalResult()> continuation);
-  [[nodiscard]] LogicalResult
-  switchStmt(SMLoc location, SyntaxExpressionId control,
-             function_ref<LogicalResult()> continuation);
-  [[nodiscard]] LogicalResult
-  switchCase(SMLoc location, ArrayRef<SyntaxExpressionId> labels,
-             function_ref<LogicalResult()> continuation);
-  [[nodiscard]] LogicalResult
-  switchDefault(SMLoc location, function_ref<LogicalResult()> continuation);
+  /// Collect the statements that `continuation` adds into a separate body.
+  [[nodiscard]] FailureOr<std::vector<SyntaxStatementId>>
+  parseNestedBody(function_ref<LogicalResult()> continuation);
 
   [[nodiscard]] bool isOpenQASM2() const {
     return program.version && program.version->major == 2;
@@ -466,13 +446,9 @@ public:
       std::vector<SyntaxIncludeContext> contexts);
 
 private:
-  [[nodiscard]] FailureOr<std::vector<SyntaxStatementId>>
-  parseNestedBody(function_ref<LogicalResult()> continuation);
-
   SyntaxProgram program;
   std::vector<SyntaxDiagnostic> diagnostics;
   SmallVector<std::vector<SyntaxStatementId>*> bodyStack{&program.body};
-  SmallVector<SyntaxSwitch*> switchStack;
   bool sawConstruct = false;
 };
 

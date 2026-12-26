@@ -41,24 +41,13 @@ static void swapGateWithMeasurement(UnitaryOpInterface gate,
                                     mlir::PatternRewriter& rewriter) {
   auto measurementInput = measurement.getQubitIn();
   auto gateInput = gate.getInputForOutput(measurementInput);
-  rewriter.replaceUsesWithIf(measurementInput, gateInput,
-                             [&](mlir::OpOperand& operand) {
-                               // We only replace the single use by the
-                               // measure op
-                               return operand.getOwner() == measurement;
-                             });
-  rewriter.replaceUsesWithIf(gateInput, measurement.getQubitOut(),
-                             [&](mlir::OpOperand& operand) {
-                               // We only replace the single use by the
-                               // predecessor
-                               return operand.getOwner() == gate;
-                             });
-  rewriter.replaceUsesWithIf(measurement.getQubitOut(), measurementInput,
-                             [&](mlir::OpOperand& operand) {
-                               // All further uses of the measurement output now
-                               // use the gate output
-                               return operand.getOwner() != gate;
-                             });
+  rewriter.modifyOpInPlace(
+      measurement, [&] { measurement.getQubitInMutable().assign(gateInput); });
+  rewriter.modifyOpInPlace(gate, [&] {
+    gate->replaceUsesOfWith(gateInput, measurement.getQubitOut());
+  });
+  rewriter.replaceAllUsesExcept(measurement.getQubitOut(), measurementInput,
+                                gate);
   rewriter.moveOpBefore(measurement, gate);
 }
 
@@ -121,12 +110,8 @@ struct LiftMeasurementsAboveInvertingGatesPattern final
           rewriter, op.getLoc(), rewriter.getBoolAttr(true));
       auto inversion = mlir::arith::XOrIOp::create(
           rewriter, op.getLoc(), op.getResult(), trueConstant);
-      // We need `replaceUsesWithIf` so that we can replace all uses except for
-      // the one use that defines the inverted bit.
-      rewriter.replaceUsesWithIf(op.getResult(), inversion.getResult(),
-                                 [&](mlir::OpOperand& operand) {
-                                   return operand.getOwner() != inversion;
-                                 });
+      rewriter.replaceAllUsesExcept(op.getResult(), inversion.getResult(),
+                                    inversion);
       return mlir::success();
     }
 

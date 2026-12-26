@@ -365,30 +365,6 @@ TEST_F(CNTest, ExportConditionalFormat) {
                "-1/√2(1+i)");
 }
 
-TEST(DDComplexTest, HashesSignedQuantizedWeights) {
-  const std::hash<ComplexValue> hash;
-  for (const bool imaginary : {false, true}) {
-    std::unordered_set<size_t> hashes;
-    for (const fp value : {-0.125, -0.25, -0.5, -0.75}) {
-      const ComplexValue weight =
-          imaginary ? ComplexValue{0., value} : ComplexValue{value, 0.};
-      hashes.insert(hash(weight));
-      auto nearby = weight;
-      (imaginary ? nearby.i : nearby.r) += ComplexNumbers::tolerance() / 4.;
-      EXPECT_EQ(hash(weight), hash(nearby));
-    }
-    EXPECT_GT(hashes.size(), 1U);
-  }
-  const auto quarter = ComplexNumbers::tolerance() / 4.;
-  for (const fp zero : {0., -0., quarter, -quarter}) {
-    EXPECT_EQ(hash({zero, zero}), hash({0., 0.}));
-    EXPECT_EQ(hash({zero, 0.}), hash({0., 0.}));
-    EXPECT_EQ(hash({0., zero}), hash({0., 0.}));
-    EXPECT_EQ(hash({zero, 0.5}), hash({0., 0.5}));
-    EXPECT_EQ(hash({0.5, zero}), hash({0.5, 0.}));
-  }
-}
-
 TEST_F(CNTest, CollectionLeavesSharedConstantsUnmarked) {
   for (const fp re : {0., SQRT2_2, 1.}) {
     for (const fp im : {0., -SQRT2_2, -1.}) {

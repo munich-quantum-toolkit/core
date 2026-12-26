@@ -79,6 +79,13 @@ protected:
     ASSERT_TRUE(succeeded(verify(moduleOp)));
     ASSERT_TRUE(succeeded(verifyLinearity(moduleOp)));
   }
+
+  static void expectBit(ModuleOp moduleOp, const char* expected) {
+    auto counts = sample(mlir::mqt::getEntryPoint(moduleOp), 1, 42);
+    ASSERT_TRUE(succeeded(counts));
+    ASSERT_EQ(counts->size(), 1U);
+    EXPECT_EQ(counts->begin()->first, expected);
+  }
 };
 } // namespace
 
@@ -104,10 +111,7 @@ TEST_F(CombineControlledGatesTest, PropagatesResetControlsInWireOrder) {
     ASSERT_NO_FATAL_FAILURE(combine(*moduleOp, false));
     EXPECT_EQ(countControls(*moduleOp), 1U);
     moduleOp->walk([](CtrlOp ctrl) { EXPECT_TRUE(isCX(ctrl)); });
-    auto counts = sample(mlir::mqt::getEntryPoint(*moduleOp), 1, 42);
-    ASSERT_TRUE(succeeded(counts));
-    ASSERT_EQ(counts->size(), 1U);
-    EXPECT_EQ(counts->begin()->first, input ? "0" : "1");
+    ASSERT_NO_FATAL_FAILURE(expectBit(*moduleOp, input ? "0" : "1"));
   }
 }
 
@@ -134,10 +138,7 @@ TEST_F(CombineControlledGatesTest, UsesCorrelatedControlsAfterReset) {
     // cancel across the intervening X.
     EXPECT_EQ(countControls(*moduleOp), opposite ? 0U : 3U);
     moduleOp->walk([](CtrlOp ctrl) { EXPECT_TRUE(isCX(ctrl)); });
-    auto counts = sample(mlir::mqt::getEntryPoint(*moduleOp), 1, 42);
-    ASSERT_TRUE(succeeded(counts));
-    ASSERT_EQ(counts->size(), 1U);
-    EXPECT_EQ(counts->begin()->first, opposite ? "0" : "1");
+    ASSERT_NO_FATAL_FAILURE(expectBit(*moduleOp, opposite ? "0" : "1"));
   }
 }
 
@@ -160,10 +161,7 @@ TEST_F(CombineControlledGatesTest, RecoversKnownBitAfterUncomputingCopy) {
     ASSERT_TRUE(moduleOp);
     ASSERT_NO_FATAL_FAILURE(combine(*moduleOp, false));
     moduleOp->walk([](CtrlOp ctrl) { EXPECT_EQ(ctrl.getNumControls(), 1U); });
-    auto counts = sample(mlir::mqt::getEntryPoint(*moduleOp), 1, 42);
-    ASSERT_TRUE(succeeded(counts));
-    ASSERT_EQ(counts->size(), 1U);
-    EXPECT_EQ(counts->begin()->first, opposite ? "0" : "1");
+    ASSERT_NO_FATAL_FAILURE(expectBit(*moduleOp, opposite ? "0" : "1"));
   }
 }
 
@@ -178,10 +176,7 @@ TEST_F(CombineControlledGatesTest, PropagatesFlipsExposedByResetControls) {
   ASSERT_TRUE(moduleOp);
   ASSERT_NO_FATAL_FAILURE(combine(*moduleOp, false));
   EXPECT_EQ(countControls(*moduleOp), 0U);
-  auto counts = sample(mlir::mqt::getEntryPoint(*moduleOp), 1, 42);
-  ASSERT_TRUE(succeeded(counts));
-  ASSERT_EQ(counts->size(), 1U);
-  EXPECT_EQ(counts->begin()->first, "1");
+  ASSERT_NO_FATAL_FAILURE(expectBit(*moduleOp, "1"));
 }
 
 TEST_F(CombineControlledGatesTest, FoldsMixedFlipsOnlyOnAnUnobservedTarget) {
@@ -204,10 +199,7 @@ TEST_F(CombineControlledGatesTest, FoldsMixedFlipsOnlyOnAnUnobservedTarget) {
     ASSERT_TRUE(moduleOp);
     ASSERT_NO_FATAL_FAILURE(combine(*moduleOp, false));
     EXPECT_EQ(countControls(*moduleOp), observe ? 4U : 1U);
-    auto counts = sample(mlir::mqt::getEntryPoint(*moduleOp), 1, 42);
-    ASSERT_TRUE(succeeded(counts));
-    ASSERT_EQ(counts->size(), 1U);
-    EXPECT_EQ(counts->begin()->first, observe ? "1" : "0");
+    ASSERT_NO_FATAL_FAILURE(expectBit(*moduleOp, observe ? "1" : "0"));
   }
 }
 

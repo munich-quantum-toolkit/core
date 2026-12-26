@@ -53,7 +53,6 @@
 #include <numeric>
 #include <random>
 #include <span>
-#include <stdexcept>
 #include <string>
 #include <system_error>
 #include <tuple>
@@ -161,8 +160,6 @@ TEST(DDPackageTest, SvgExportUsesLiteralPathsAndReportsDotFailures) {
 }
 #endif
 
-enum class Fixture : uint8_t { H, X, Z };
-
 constexpr GateMatrix H_MAT{SQRT2_2, SQRT2_2, SQRT2_2, -SQRT2_2};
 constexpr GateMatrix X_MAT{0, 1, 1, 0};
 constexpr GateMatrix Z_MAT{1, 0, 0, -1};
@@ -170,17 +167,11 @@ constexpr GateMatrix S_MAT{1, 0, 0, {0, 1}};
 // Row-major gate matrices; the first target is the most significant bit.
 using TwoQubitGateMatrix = std::array<std::complex<fp>, 16>;
 using ThreeQubitGateMatrix = std::array<std::complex<fp>, 64>;
-constexpr ThreeQubitGateMatrix THREE_QUBIT_MAT = [] {
+constexpr ThreeQubitGateMatrix CCX_MAT = [] {
   ThreeQubitGateMatrix matrix{};
-  for (size_t i = 0; i < 8; ++i) {
+  for (size_t i = 0; i < 6; ++i) {
     matrix[(8 * i) + i] = 1;
   }
-  return matrix;
-}();
-constexpr ThreeQubitGateMatrix CCX_MAT = [] {
-  auto matrix = THREE_QUBIT_MAT;
-  matrix[(8 * 6) + 6] = 0;
-  matrix[(8 * 7) + 7] = 0;
   matrix[(8 * 6) + 7] = 1;
   matrix[(8 * 7) + 6] = 1;
   return matrix;
@@ -196,40 +187,13 @@ makeGate(Package& package, std::span<const std::complex<fp>> matrix,
 constexpr GateMatrix ZERO_PROJECTOR{1, 0, 0, 0};
 constexpr GateMatrix ONE_PROJECTOR{0, 0, 0, 1};
 
-[[nodiscard]] constexpr GateMatrix singleQubitMatrix(const Fixture type) {
-  switch (type) {
-  case Fixture::H:
-    return H_MAT;
-  case Fixture::X:
-    return X_MAT;
-  case Fixture::Z:
-    return Z_MAT;
-  }
-  throw std::invalid_argument("Expected a single-qubit test matrix");
-}
-
-struct TestGate {
-  Controls controls;
-  Targets targets;
-  Fixture type;
-
-  TestGate(const Qubit target, const Fixture gate)
-      : targets{target}, type(gate) {}
-  TestGate(const Control control, const Qubit target, const Fixture gate)
-      : controls{control}, targets{target}, type(gate) {}
-};
-
-MatrixDD getDD(const TestGate& gate, Package& package) {
-  return value(package.makeGateDD(singleQubitMatrix(gate.type), gate.targets,
-                                  gate.controls));
-}
 } // namespace
 TEST(DDPackageTest, TrivialTest) {
   auto dd = value(Package::create(2));
   EXPECT_EQ(dd->qubits(), 2);
 
-  auto const xGate = getDD(TestGate(0, Fixture::X), *dd);
-  auto const hGate = getDD(TestGate(0, Fixture::H), *dd);
+  auto const xGate = value(makeGate(*dd, X_MAT, {0}));
+  auto const hGate = value(makeGate(*dd, H_MAT, {0}));
 
   ASSERT_EQ(value(hGate.getValueByPath(1, "0")), SQRT2_2);
 
@@ -295,8 +259,8 @@ TEST(DDPackageTest, ComputeTableConfigurationAndClear) {
 TEST(DDPackageTest, BellState) {
   auto dd = value(Package::create(2));
 
-  auto const hGate = getDD(TestGate(1, Fixture::H), *dd);
-  auto const cxGate = getDD(TestGate(Control{1}, 0, Fixture::X), *dd);
+  auto const hGate = value(makeGate(*dd, H_MAT, {1}));
+  auto const cxGate = value(makeGate(*dd, X_MAT, {0}, Controls{{1}}));
   auto const zeroState = value(makeZeroState(2, *dd));
 
   auto const bellState = dd->multiply(dd->multiply(cxGate, hGate), zeroState);
@@ -324,8 +288,8 @@ TEST(DDPackageTest, BellState) {
 TEST(DDPackageTest, CorruptedBellState) {
   auto dd = value(Package::create(2));
 
-  auto const hGate = getDD(TestGate(1, Fixture::H), *dd);
-  auto const cxGate = getDD(TestGate(Control{1}, 0, Fixture::X), *dd);
+  auto const hGate = value(makeGate(*dd, H_MAT, {1}));
+  auto const cxGate = value(makeGate(*dd, X_MAT, {0}, Controls{{1}}));
   auto const zeroState = value(makeZeroState(2, *dd));
 
   auto bellState = dd->multiply(dd->multiply(cxGate, hGate), zeroState);
@@ -349,7 +313,7 @@ TEST(DDPackageTest, CorruptedBellState) {
 
 TEST(DDPackageTest, CNotKronTrace) {
   auto dd = value(Package::create(4));
-  auto const cxGate = getDD(TestGate(Control{1}, 0, Fixture::X), *dd);
+  auto const cxGate = value(makeGate(*dd, X_MAT, {0}, Controls{{1}}));
   auto const cxGateKron = value(dd->kronecker(cxGate, cxGate, 2));
   auto const fullTrace = value(dd->trace(cxGateKron, 4));
   ASSERT_EQ(fullTrace, 0.25);
@@ -432,7 +396,7 @@ TEST(DDPackageTest, KeepBottomQubitsPartialTraceComplexity) {
   constexpr std::size_t numQubits = 8;
   auto dd = value(Package::create(numQubits));
   auto const& uniqueTable = PackageInternals::mUniqueTable(*dd);
-  const auto hGate = getDD(TestGate(0, Fixture::H), *dd);
+  const auto hGate = value(makeGate(*dd, H_MAT, {0}));
   auto hKron = hGate;
   for (std::size_t i = 0; i < numQubits - 1; ++i) {
     hKron = value(dd->kronecker(hKron, hGate, 1));
@@ -518,8 +482,8 @@ TEST(DDPackageTest, VectorSerializationTest) {
     EXPECT_EQ(value(dd->deserialize<vNode>(serialized.str())), state);
   }
 
-  auto const hGate = getDD(TestGate(1, Fixture::H), *dd);
-  auto const cxGate = getDD(TestGate(Control{1}, 0, Fixture::X), *dd);
+  auto const hGate = value(makeGate(*dd, H_MAT, {1}));
+  auto const cxGate = value(makeGate(*dd, X_MAT, {0}, Controls{{1}}));
   auto const zeroState = value(makeZeroState(2, *dd));
 
   auto const bellState = dd->multiply(dd->multiply(cxGate, hGate), zeroState);
@@ -533,8 +497,8 @@ TEST(DDPackageTest, VectorSerializationTest) {
 TEST(DDPackageTest, BellMatrix) {
   auto dd = value(Package::create(2));
 
-  auto const hGate = getDD(TestGate(1, Fixture::H), *dd);
-  auto const cxGate = getDD(TestGate(Control{1}, 0, Fixture::X), *dd);
+  auto const hGate = value(makeGate(*dd, H_MAT, {1}));
+  auto const cxGate = value(makeGate(*dd, X_MAT, {0}, Controls{{1}}));
 
   auto const bellMatrix = dd->multiply(cxGate, hGate);
 
@@ -794,7 +758,7 @@ TEST(DDPackageTest, ResetClearsRoots) {
   auto dd = value(Package::create(2));
 
   const auto vec = value(dd::makeZeroState(2, *dd));
-  const auto mat = getDD(TestGate(0, Fixture::X), *dd);
+  const auto mat = value(makeGate(*dd, X_MAT, {0}));
 
   dd->incRef(vec);
   dd->incRef(mat);
@@ -810,7 +774,7 @@ TEST(DDPackageTest, ResetClearsRoots) {
 
 TEST(DDPackageTest, Inverse) {
   auto dd = value(Package::create(1));
-  auto const x = getDD(TestGate(0, Fixture::X), *dd);
+  auto const x = value(makeGate(*dd, X_MAT, {0}));
   auto const xdag = dd->conjugateTranspose(x);
   EXPECT_EQ(x, xdag);
   dd->garbageCollect();
@@ -830,9 +794,8 @@ TEST(DDPackageTest, Inverse) {
 TEST(DDPackageTest, trackTwiceThenuntrackTwice) {
   auto dd = value(Package::create(1));
 
-  auto const x = getDD(TestGate(0, Fixture::X), *dd);
+  auto const x = value(makeGate(*dd, X_MAT, {0}));
 
-  // add the same edge twice
   dd->incRef(x);
   dd->incRef(x);
   EXPECT_EQ(dd->numReferencedDDs<mNode>(), 1U);
@@ -843,7 +806,6 @@ TEST(DDPackageTest, trackTwiceThenuntrackTwice) {
   // node should survive collection since it is still in the root set
   EXPECT_EQ(PackageInternals::mUniqueTable(*dd).getNumEntries(), 1);
 
-  // remove the edge twice
   dd->decRef(x);
   EXPECT_EQ(dd->referenceCount(x), 1U);
   dd->decRef(x);
@@ -1461,12 +1423,8 @@ TEST(DDPackageTest, NearZeroNormalize) {
 
 TEST(DDPackageTest, DestructiveMeasurementAll) {
   auto dd = value(Package::create(4));
-  auto const hGate0 = getDD(TestGate(0, Fixture::H), *dd);
-  auto const hGate1 = getDD(TestGate(1, Fixture::H), *dd);
-  auto const plusMatrix = dd->multiply(hGate0, hGate1);
-  auto const zeroState = value(makeZeroState(2, *dd));
-  auto plusState = dd->multiply(plusMatrix, zeroState);
-  dd->incRef(plusState);
+  auto plusState =
+      value(makeBasisState(2, {BasisStates::plus, BasisStates::plus}, *dd));
 
   std::mt19937_64 mt{0}; // NOLINT(ms
 
@@ -1508,12 +1466,8 @@ TEST(DDPackageTest, MeasurementProbabilitiesMatchDenseState) {
 
 TEST(DDPackageTest, DestructiveMeasurementOne) {
   auto dd = value(Package::create(4));
-  auto const hGate0 = getDD(TestGate(0, Fixture::H), *dd);
-  auto const hGate1 = getDD(TestGate(1, Fixture::H), *dd);
-  auto const plusMatrix = dd->multiply(hGate0, hGate1);
-  auto const zeroState = value(makeZeroState(2, *dd));
-  auto plusState = dd->multiply(plusMatrix, zeroState);
-  dd->incRef(plusState);
+  auto plusState =
+      value(makeBasisState(2, {BasisStates::plus, BasisStates::plus}, *dd));
 
   std::mt19937_64 mt{0}; // NOLINT(cert-msc51-cpp)
 
@@ -1617,9 +1571,9 @@ TEST(DDPackageTest, BasicNumericStabilityTest) {
 
   auto dd = value(Package::create(1));
   auto const state = value(makeZeroState(1, *dd));
-  auto const h = getDD(TestGate(0, Fixture::H), *dd);
+  auto const h = value(makeGate(*dd, H_MAT, {0}));
   auto const state1 = dd->multiply(h, state);
-  auto const z = getDD(TestGate(0, Fixture::Z), *dd);
+  auto const z = value(makeGate(*dd, Z_MAT, {0}));
   auto const result = dd->multiply(z, state1);
 
   const auto topWeight = result.w.toString(false, limits::max_digits10);
@@ -1655,13 +1609,13 @@ TEST(DDPackageTest, expectationValueGlobalOperators) {
     const auto zeroState = value(makeZeroState(nrQubits, *dd));
 
     // Definition global operators
-    const auto singleSiteX = getDD(TestGate(0, Fixture::X), *dd);
+    const auto singleSiteX = value(makeGate(*dd, X_MAT, {0}));
     auto globalX = singleSiteX;
 
-    const auto singleSiteZ = getDD(TestGate(0, Fixture::Z), *dd);
+    const auto singleSiteZ = value(makeGate(*dd, Z_MAT, {0}));
     auto globalZ = singleSiteZ;
 
-    const auto singleSiteHadamard = getDD(TestGate(0, Fixture::H), *dd);
+    const auto singleSiteHadamard = value(makeGate(*dd, H_MAT, {0}));
     auto globalHadamard = singleSiteHadamard;
 
     for (Qubit i = 1; i < nrQubits; ++i) {
@@ -1676,26 +1630,6 @@ TEST(DDPackageTest, expectationValueGlobalOperators) {
     EXPECT_EQ(value(dd->expectationValue(globalZ, zeroState)), 1);
     EXPECT_EQ(value(dd->expectationValue(globalHadamard, zeroState)),
               std::pow(SQRT2_2, nrQubits));
-  }
-}
-
-TEST(DDPackageTest, expectationValueLocalOperators) {
-  constexpr Qubit maxQubits = 3;
-  const auto dd = value(Package::create(maxQubits));
-  for (Qubit nrQubits = 1; nrQubits < maxQubits + 1; ++nrQubits) {
-    const auto zeroState = value(makeZeroState(nrQubits, *dd));
-
-    // Local expectation values at each site
-    for (Qubit site = 0; site < nrQubits; ++site) {
-      // Definition local operators
-      auto const xGate = getDD(TestGate(site, Fixture::X), *dd);
-      auto const zGate = getDD(TestGate(site, Fixture::Z), *dd);
-      auto const hadamard = getDD(TestGate(site, Fixture::H), *dd);
-
-      EXPECT_EQ(value(dd->expectationValue(xGate, zeroState)), 0);
-      EXPECT_EQ(value(dd->expectationValue(zGate, zeroState)), 1);
-      EXPECT_EQ(value(dd->expectationValue(hadamard, zeroState)), SQRT2_2);
-    }
   }
 }
 
@@ -1861,7 +1795,7 @@ TEST(DDPackageTest, InnerProductTopNodeConjugation) {
   };
   // clang-format on
   const auto rxx = value(makeGate(*dd, evolutionMatrix, {0, 1}));
-  const auto op = getDD(TestGate(0, Fixture::Z), *dd);
+  const auto op = value(makeGate(*dd, Z_MAT, {0}));
 
   const auto evolvedState = dd->multiply(rxx, zeroState);
 

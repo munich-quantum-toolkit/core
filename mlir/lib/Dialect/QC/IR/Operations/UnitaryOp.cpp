@@ -11,36 +11,12 @@
 #include "mqt/Dialect/MQT/Utils/DenseUnitary.h"
 #include "mqt/Dialect/QC/IR/QCOps.h"
 
-#include "mlir/IR/MLIRContext.h"
-#include "mlir/IR/PatternMatch.h"
 #include "mlir/Support/LogicalResult.h"
 
 using namespace mlir;
 using namespace mlir::qc;
 
-namespace {
-
-struct EraseIdentityUnitary final : OpRewritePattern<UnitaryOp> {
-  using OpRewritePattern::OpRewritePattern;
-
-  LogicalResult matchAndRewrite(UnitaryOp op,
-                                PatternRewriter& rewriter) const override {
-    if (!mqt::isExactIdentityMatrix(op.getMatrix())) {
-      return failure();
-    }
-    rewriter.eraseOp(op);
-    return success();
-  }
-};
-
-} // namespace
-
 LogicalResult UnitaryOp::verify() {
   return mqt::verifyDenseUnitaryMatrix(getOperation(), getMatrix(),
                                        getQubits());
-}
-
-void UnitaryOp::getOptimizationPatterns(RewritePatternSet& results,
-                                        MLIRContext* context) {
-  results.add<EraseIdentityUnitary>(context);
 }

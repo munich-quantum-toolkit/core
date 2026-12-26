@@ -13,7 +13,6 @@
 #include "bench/BenchmarkBase.hpp"
 #include "bench/Evaluation.hpp"
 #include "bench/Fields.hpp"
-#include "bench/mqt_core_bench_export.h"
 
 #include "llvm/Support/Error.h"
 
@@ -72,7 +71,7 @@ struct GHZOptions {
 };
 
 /// A validated GHZ benchmark.
-class MQT_CORE_BENCH_EXPORT GHZ final : public BenchmarkBase<GHZ, GHZOptions> {
+class GHZ final : public BenchmarkBase<GHZ, GHZOptions> {
 public:
   [[nodiscard]] static llvm::Expected<GHZ> create(GHZOptions options);
 

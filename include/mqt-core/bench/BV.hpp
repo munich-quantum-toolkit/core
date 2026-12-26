@@ -13,7 +13,6 @@
 #include "bench/BenchmarkBase.hpp"
 #include "bench/Evaluation.hpp"
 #include "bench/Fields.hpp"
-#include "bench/mqt_core_bench_export.h"
 
 #include "llvm/Support/Error.h"
 
@@ -52,7 +51,7 @@ struct BVOptions {
 };
 
 /// A validated Bernstein--Vazirani benchmark.
-class MQT_CORE_BENCH_EXPORT BV final : public BenchmarkBase<BV, BVOptions> {
+class BV final : public BenchmarkBase<BV, BVOptions> {
 public:
   [[nodiscard]] static llvm::Expected<BV> create(BVOptions options);
 

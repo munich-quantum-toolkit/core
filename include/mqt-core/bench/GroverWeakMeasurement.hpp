@@ -12,7 +12,6 @@
 
 #include "bench/BenchmarkBase.hpp"
 #include "bench/Evaluation.hpp"
-#include "bench/mqt_core_bench_export.h"
 
 #include "llvm/Support/Error.h"
 
@@ -35,7 +34,7 @@ struct GroverWeakMeasurementOptions {
 };
 
 /// A validated weak-measurement Grover benchmark.
-class MQT_CORE_BENCH_EXPORT GroverWeakMeasurement final
+class GroverWeakMeasurement final
     : public BenchmarkBase<GroverWeakMeasurement,
                            GroverWeakMeasurementOptions> {
 public:

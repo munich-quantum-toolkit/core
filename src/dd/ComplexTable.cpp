@@ -25,9 +25,6 @@
 
 namespace dd {
 
-ComplexTable::ComplexTable(const size_t initialGCLim)
-    : initialGCLimit(initialGCLim) {}
-
 fp ComplexTable::cell(const fp val) const noexcept {
   assert(val >= 0.);
   // If the quotient overflows, adjacent values are already farther apart
@@ -226,7 +223,8 @@ std::size_t ComplexTable::garbageCollect(const bool force) noexcept {
 
   // Leave room for a quarter of the surviving weights to amortize the
   // next sweep. Small diagrams get at least the initial allowance.
-  gcLimit = stats.numEntries + std::max(initialGCLimit, stats.numEntries / 4U);
+  gcLimit =
+      stats.numEntries + std::max(INITIAL_GC_LIMIT, stats.numEntries / 4U);
   return before - stats.numEntries;
 }
 
@@ -239,7 +237,7 @@ void ComplexTable::clear() noexcept {
   };
   reset(cells);
   reset(roots);
-  gcLimit = initialGCLimit;
+  gcLimit = INITIAL_GC_LIMIT;
   stats.numEntries = 0U;
 }
 

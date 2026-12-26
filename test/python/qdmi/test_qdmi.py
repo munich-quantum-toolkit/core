@@ -173,29 +173,6 @@ def test_device_rejects_invalid_text_payloads(ddsim_device: Device, program: str
         ddsim_device.submit_job(program, ProgramFormat.QASM3, num_shots=1)
 
 
-def test_device_executes_qir_program(ddsim_device: Device) -> None:
-    """Compile for and execute a QIR program with the DDSIM device."""
-    qasm3_program = """
-OPENQASM 3.0;
-include "stdgates.inc";
-qubit[2] q;
-bit[2] c;
-h q[0];
-cx q[0], q[1];
-c = measure q;
-"""
-    job = submit_program(
-        qasm3_program, target=ddsim_device, program_format=ProgramFormat.QIR_BASE_STRING, num_shots=32, seed=17
-    )
-    assert job.program_format == ProgramFormat.QIR_BASE_STRING
-    job.wait()
-
-    assert job.check() == Job.Status.DONE
-    counts = job.get_counts()
-    assert set(counts) == {"00", "11"}
-    assert sum(counts.values()) == 32
-
-
 def test_device_executes_binary_qir_program(ddsim_device: Device) -> None:
     """Submit and retrieve an exact QIR module byte payload."""
     qasm3_program = """

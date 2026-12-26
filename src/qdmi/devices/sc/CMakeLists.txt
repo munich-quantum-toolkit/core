@@ -10,7 +10,7 @@ set(TARGET_NAME ${MQT_CORE_TARGET_NAME}-qdmi-sc-device-config)
 
 if(NOT TARGET ${TARGET_NAME})
 
-  add_mqt_core_library(${TARGET_NAME} ALIAS_NAME QDMIScDeviceConfig FORCE_STATIC HIDDEN_VISIBILITY)
+  add_mqt_core_library(${TARGET_NAME} ALIAS_NAME QDMIScDeviceConfig)
 
   llvm_update_compile_flags(${TARGET_NAME})
 
@@ -26,14 +26,6 @@ if(NOT TARGET ${TARGET_NAME})
   target_link_libraries(${TARGET_NAME} PUBLIC LLVMSupport)
 
   list(APPEND MQT_CORE_TARGETS ${TARGET_NAME})
-
-  # Place the library in the common output directories.
-  set_target_properties(
-    ${TARGET_NAME}
-    PROPERTIES
-      LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/${CMAKE_INSTALL_LIBDIR}"
-      ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/${CMAKE_INSTALL_LIBDIR}"
-      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/${CMAKE_INSTALL_BINDIR}")
 endif()
 
 set(TARGET_NAME ${MQT_CORE_TARGET_NAME}-qdmi-sc-device)
@@ -42,7 +34,7 @@ set(QDMI_PREFIX "MQT_SC")
 
 if(NOT TARGET ${TARGET_NAME})
 
-  add_mqt_core_library(${TARGET_NAME} FORCE_SHARED HIDDEN_VISIBILITY ALIAS_NAME QDMIScDevice)
+  add_mqt_core_library(${TARGET_NAME} FORCE_SHARED ALIAS_NAME QDMIScDevice)
 
   llvm_update_compile_flags(${TARGET_NAME})
 

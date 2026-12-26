@@ -74,6 +74,12 @@ protected:
     pm.addPass(createCanonicalizerPass());
     return pm.run(program);
   }
+
+  void checkResult() {
+    ASSERT_TRUE(runMeasurementLiftingPass(*program).succeeded());
+    ASSERT_TRUE(runCanonicalizerPass(*reference).succeeded());
+    EXPECT_TRUE(areModulesEquivalentWithPermutations(*program, *reference));
+  }
 };
 
 } // namespace
@@ -94,7 +100,6 @@ TEST_F(QCOMeasurementLiftingTest, MeasuresBlockArguments) {
   )mlir",
                                             &context);
   ASSERT_TRUE(parsed);
-  ASSERT_TRUE(succeeded(verify(*parsed)));
   ASSERT_TRUE(succeeded(verifyLinearity(*parsed)));
   PassManager pm(&context);
   pm.addPass(createMeasurementLifting());
@@ -142,11 +147,7 @@ TEST_F(QCOMeasurementLiftingTest, liftMeasurementOverPositiveControl) {
   referenceBuilder.sink(r1);
   reference = referenceBuilder.finalize({cr0, cr1});
 
-  ASSERT_TRUE(runMeasurementLiftingPass(program.get()).succeeded());
-  ASSERT_TRUE(runCanonicalizerPass(reference.get()).succeeded());
-
-  EXPECT_TRUE(
-      areModulesEquivalentWithPermutations(program.get(), reference.get()));
+  checkResult();
 }
 
 TEST_F(QCOMeasurementLiftingTest, liftMeasurementOverOneOfMultipleControls) {
@@ -218,11 +219,7 @@ TEST_F(QCOMeasurementLiftingTest, liftMeasurementOverOneOfMultipleControls) {
 
   reference = referenceBuilder.finalize({cr0, cr1, cr2});
 
-  ASSERT_TRUE(runMeasurementLiftingPass(program.get()).succeeded());
-  ASSERT_TRUE(runCanonicalizerPass(reference.get()).succeeded());
-
-  EXPECT_TRUE(
-      areModulesEquivalentWithPermutations(program.get(), reference.get()));
+  checkResult();
 }
 
 TEST_F(QCOMeasurementLiftingTest,
@@ -266,11 +263,7 @@ TEST_F(QCOMeasurementLiftingTest,
   referenceBuilder.sink(r12[1]);
   reference = referenceBuilder.finalize({cr1, cr2});
 
-  ASSERT_TRUE(runMeasurementLiftingPass(program.get()).succeeded());
-  ASSERT_TRUE(runCanonicalizerPass(reference.get()).succeeded());
-
-  EXPECT_TRUE(
-      areModulesEquivalentWithPermutations(program.get(), reference.get()));
+  checkResult();
 }
 
 TEST_F(QCOMeasurementLiftingTest,
@@ -303,11 +296,7 @@ TEST_F(QCOMeasurementLiftingTest,
   referenceBuilder.sink(r1);
   reference = referenceBuilder.finalize({cr0, cr1});
 
-  ASSERT_TRUE(runMeasurementLiftingPass(program.get()).succeeded());
-  ASSERT_TRUE(runCanonicalizerPass(reference.get()).succeeded());
-
-  EXPECT_TRUE(
-      areModulesEquivalentWithPermutations(program.get(), reference.get()));
+  checkResult();
 }
 
 // Test: Tests lifting a measurement over a single X (anti-diagonal)
@@ -333,11 +322,7 @@ TEST_F(QCOMeasurementLiftingTest, liftMeasurementOverSingleX) {
   referenceBuilder.sink(r);
   reference = referenceBuilder.finalize(xorOp.getResult());
 
-  ASSERT_TRUE(runMeasurementLiftingPass(program.get()).succeeded());
-  ASSERT_TRUE(runCanonicalizerPass(reference.get()).succeeded());
-
-  EXPECT_TRUE(
-      areModulesEquivalentWithPermutations(program.get(), reference.get()));
+  checkResult();
 }
 
 // Test: Tests lifting a measurement over a single Y (anti-diagonal)
@@ -359,11 +344,7 @@ TEST_F(QCOMeasurementLiftingTest, liftMeasurementOverSingleY) {
   referenceBuilder.sink(r);
   reference = referenceBuilder.finalize({xorOp.getResult()});
 
-  ASSERT_TRUE(runMeasurementLiftingPass(program.get()).succeeded());
-  ASSERT_TRUE(runCanonicalizerPass(reference.get()).succeeded());
-
-  EXPECT_TRUE(
-      areModulesEquivalentWithPermutations(program.get(), reference.get()));
+  checkResult();
 }
 
 TEST_F(QCOMeasurementLiftingTest, liftMeasurementOverPhaseGates) {
@@ -386,11 +367,7 @@ TEST_F(QCOMeasurementLiftingTest, liftMeasurementOverPhaseGates) {
   referenceBuilder.sink(r);
   reference = referenceBuilder.finalize({cr});
 
-  ASSERT_TRUE(runMeasurementLiftingPass(program.get()).succeeded());
-  ASSERT_TRUE(runCanonicalizerPass(reference.get()).succeeded());
-
-  EXPECT_TRUE(
-      areModulesEquivalentWithPermutations(program.get(), reference.get()));
+  checkResult();
 }
 
 // Test: An RZ immediately before a measurement is removed even when the
@@ -415,10 +392,7 @@ TEST_F(QCOMeasurementLiftingTest, removeRZBeforeObservedMeasurement) {
   reference = referenceBuilder.finalize(
       {referenceFirstOutcome, referenceSecondOutcome});
 
-  ASSERT_TRUE(runMeasurementLiftingPass(program.get()).succeeded());
-  ASSERT_TRUE(runCanonicalizerPass(reference.get()).succeeded());
-  EXPECT_TRUE(
-      areModulesEquivalentWithPermutations(program.get(), reference.get()));
+  checkResult();
 }
 
 TEST_F(QCOMeasurementLiftingTest, liftMeasurementOverMultipleXY) {
@@ -435,11 +409,7 @@ TEST_F(QCOMeasurementLiftingTest, liftMeasurementOverMultipleXY) {
   referenceBuilder.sink(r);
   reference = referenceBuilder.finalize({cr});
 
-  ASSERT_TRUE(runMeasurementLiftingPass(program.get()).succeeded());
-  ASSERT_TRUE(runCanonicalizerPass(reference.get()).succeeded());
-
-  EXPECT_TRUE(
-      areModulesEquivalentWithPermutations(program.get(), reference.get()));
+  checkResult();
 }
 
 TEST_F(QCOMeasurementLiftingTest, liftMeasurementOverXAndControlledGates) {
@@ -471,11 +441,7 @@ TEST_F(QCOMeasurementLiftingTest, liftMeasurementOverXAndControlledGates) {
   referenceBuilder.sink(r1);
   reference = referenceBuilder.finalize({cr0});
 
-  ASSERT_TRUE(runMeasurementLiftingPass(program.get()).succeeded());
-  ASSERT_TRUE(runCanonicalizerPass(reference.get()).succeeded());
-
-  EXPECT_TRUE(
-      areModulesEquivalentWithPermutations(program.get(), reference.get()));
+  checkResult();
 }
 
 TEST_F(QCOMeasurementLiftingTest, liftMeasurementOverDiagonalGateInControl) {
@@ -504,11 +470,7 @@ TEST_F(QCOMeasurementLiftingTest, liftMeasurementOverDiagonalGateInControl) {
   referenceBuilder.sink(r1);
   reference = referenceBuilder.finalize({cr0, cr1});
 
-  ASSERT_TRUE(runMeasurementLiftingPass(program.get()).succeeded());
-  ASSERT_TRUE(runCanonicalizerPass(reference.get()).succeeded());
-
-  EXPECT_TRUE(
-      areModulesEquivalentWithPermutations(program.get(), reference.get()));
+  checkResult();
 }
 
 // Test: A controlled diagonal gate is preserved when lifting a target
@@ -547,10 +509,7 @@ TEST_F(QCOMeasurementLiftingTest, preserveControlledPhaseKickback) {
   reference = referenceBuilder.finalize(
       {referenceTargetOutcome.getResult(), referenceControlOutcome});
 
-  ASSERT_TRUE(runMeasurementLiftingPass(program.get()).succeeded());
-  ASSERT_TRUE(runCanonicalizerPass(reference.get()).succeeded());
-  EXPECT_TRUE(
-      areModulesEquivalentWithPermutations(program.get(), reference.get()));
+  checkResult();
 }
 
 TEST_F(QCOMeasurementLiftingTest, dontLiftMeasurementMultipleGatesInControl) {
@@ -585,11 +544,7 @@ TEST_F(QCOMeasurementLiftingTest, dontLiftMeasurementMultipleGatesInControl) {
   referenceBuilder.sink(r1S2);
   reference = referenceBuilder.finalize({cr0, cr1});
 
-  ASSERT_TRUE(runMeasurementLiftingPass(program.get()).succeeded());
-  ASSERT_TRUE(runCanonicalizerPass(reference.get()).succeeded());
-
-  EXPECT_TRUE(
-      areModulesEquivalentWithPermutations(program.get(), reference.get()));
+  checkResult();
 }
 
 TEST_F(QCOMeasurementLiftingTest, liftMeasurementOverInvertedPhaseGates) {
@@ -608,9 +563,5 @@ TEST_F(QCOMeasurementLiftingTest, liftMeasurementOverInvertedPhaseGates) {
   referenceBuilder.sink(r);
   reference = referenceBuilder.finalize({cr});
 
-  ASSERT_TRUE(runMeasurementLiftingPass(program.get()).succeeded());
-  ASSERT_TRUE(runCanonicalizerPass(reference.get()).succeeded());
-
-  EXPECT_TRUE(
-      areModulesEquivalentWithPermutations(program.get(), reference.get()));
+  checkResult();
 }

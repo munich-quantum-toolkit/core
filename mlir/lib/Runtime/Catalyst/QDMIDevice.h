@@ -53,10 +53,6 @@ public:
   [[nodiscard]] uint64_t id() const noexcept;
   [[nodiscard]] size_t qubits() const noexcept;
   [[nodiscard]] const mlir::CompilationOptions& options() const noexcept;
-  /// Submit one compiled program with the retained job parameters.
-  [[nodiscard]] llvm::Expected<qdmi::Job>
-  submit(const mlir::CompiledProgram& program, size_t shots,
-         std::optional<uint32_t> seed) const;
 
 private:
   explicit Context(const qdmi::Device& device, qdmi::JobParameters parameters,

@@ -124,11 +124,6 @@ public:
     /// @param index The index of the qubit to access
     /// @return The specified qubit value
     Value& operator[](size_t index);
-
-    /// Conversion to the backing QTensor value
-    ///
-    /// @return The QTensor value representing the qubit register
-    explicit operator Value() const { return value; }
   };
 
   /// Allocate a single qubit initialized to |0⟩.

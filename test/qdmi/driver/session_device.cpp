@@ -130,22 +130,6 @@ constexpr auto FAILURE_MODE = "MQT_CORE_QDMI_TEST_DEVICE_FAILURE";
   return nullptr;
 }
 
-auto queryString(const std::string& result, const size_t size, void* value,
-                 size_t* sizeRet) -> int {
-  const auto required = result.size() + 1;
-  if (sizeRet != nullptr) {
-    *sizeRet = required;
-  }
-  if (value == nullptr) {
-    return QDMI_SUCCESS;
-  }
-  if (size < required) {
-    return QDMI_ERROR_INVALIDARGUMENT;
-  }
-  std::memcpy(value, result.c_str(), required);
-  return QDMI_SUCCESS;
-}
-
 auto queryBytes(const std::span<const std::byte> result, const size_t size,
                 void* value, size_t* sizeRet) -> int {
   if (sizeRet != nullptr) {
@@ -163,20 +147,16 @@ auto queryBytes(const std::span<const std::byte> result, const size_t size,
   return QDMI_SUCCESS;
 }
 
+auto queryString(const std::string& result, const size_t size, void* value,
+                 size_t* sizeRet) -> int {
+  return queryBytes(std::as_bytes(std::span{result.c_str(), result.size() + 1}),
+                    size, value, sizeRet);
+}
+
 template <typename T>
 auto queryValue(const T& result, const size_t size, void* value,
                 size_t* sizeRet) -> int {
-  if (sizeRet != nullptr) {
-    *sizeRet = sizeof(T);
-  }
-  if (value == nullptr) {
-    return QDMI_SUCCESS;
-  }
-  if (size < sizeof(T)) {
-    return QDMI_ERROR_INVALIDARGUMENT;
-  }
-  std::memcpy(value, &result, sizeof(T));
-  return QDMI_SUCCESS;
+  return queryBytes(std::as_bytes(std::span{&result, 1}), size, value, sizeRet);
 }
 } // namespace
 
@@ -305,41 +285,14 @@ extern "C" int TEST_SESSION_QDMI_device_session_query_device_property(
             "with-child") {
       return QDMI_ERROR_NOTSUPPORTED;
     }
-    constexpr auto required = sizeof(QDMI_Child_Device);
-    if (sizeRet != nullptr) {
-      *sizeRet = required;
-    }
-    if (value == nullptr) {
-      return QDMI_SUCCESS;
-    }
-    if (size < required) {
-      return QDMI_ERROR_INVALIDARGUMENT;
-    }
-    const auto* const child = childDeviceHandle();
-    std::memcpy(value, static_cast<const void*>(&child),
-                sizeof(QDMI_Child_Device));
-    return QDMI_SUCCESS;
+    return queryValue(childDeviceHandle(), size, value, sizeRet);
   }
   if (prop == QDMI_DEVICE_PROPERTY_CUSTOM1) {
-    const auto& operations = customOperationHandles();
-    const auto required = operations.size() * sizeof(QDMI_Operation);
-    if (sizeRet != nullptr) {
-      *sizeRet = required;
-    }
-    if (value == nullptr) {
-      return QDMI_SUCCESS;
-    }
-    if (size < required) {
-      return QDMI_ERROR_INVALIDARGUMENT;
-    }
-    std::memcpy(value, static_cast<const void*>(operations.data()), required);
-    return QDMI_SUCCESS;
+    return queryBytes(std::as_bytes(std::span{customOperationHandles()}), size,
+                      value, sizeRet);
   }
   if (prop == QDMI_DEVICE_PROPERTY_CUSTOM2) {
-    if (sizeRet != nullptr) {
-      *sizeRet = 0;
-    }
-    return QDMI_SUCCESS;
+    return queryBytes({}, size, value, sizeRet);
   }
   if (prop == QDMI_DEVICE_PROPERTY_CUSTOM3) {
     if (sizeRet != nullptr) {

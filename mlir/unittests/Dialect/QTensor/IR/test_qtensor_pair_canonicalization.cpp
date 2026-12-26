@@ -190,7 +190,6 @@ TEST_F(QTensorPairCanonicalizationTest,
   auto function = moduleOp->lookupSymbol<func::FuncOp>("main");
   auto extract = *function.getOps<ExtractOp>().begin();
   auto insert = *function.getOps<InsertOp>().begin();
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
   ASSERT_TRUE(succeeded(qco::verifyLinearity(*moduleOp)));
 
   EXPECT_TRUE(failed(applyInsertPattern(insert)));
@@ -211,7 +210,6 @@ TEST_F(QTensorPairCanonicalizationTest,
   auto function = moduleOp->lookupSymbol<func::FuncOp>("main");
   SmallVector<InsertOp> inserts(function.getOps<InsertOp>());
   ASSERT_EQ(inserts.size(), 4);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
   ASSERT_TRUE(succeeded(qco::verifyLinearity(*moduleOp)));
 
   // Each rewrite must traverse only its chain, not recompute whole-block order.

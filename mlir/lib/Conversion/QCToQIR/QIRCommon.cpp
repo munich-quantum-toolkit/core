@@ -596,25 +596,6 @@ struct ConvertQCCtrlOp final : StatefulOpConversionPattern<CtrlOp> {
 
 } // namespace
 
-LogicalResult addInitialize(LLVM::LLVMFuncOp& main, MLIRContext* ctx,
-                            LoweringState& state) {
-  OpBuilder builder(ctx);
-  auto ptrType = LLVM::LLVMPointerType::get(ctx);
-  auto voidType = LLVM::LLVMVoidType::get(ctx);
-
-  builder.setInsertionPointToStart(state.entryBlock);
-
-  auto initSig = LLVM::LLVMFunctionType::get(voidType, ptrType);
-  auto initDec =
-      getOrCreateFunctionDeclaration(builder, main, QIR_INITIALIZE, initSig);
-  if (!initDec) {
-    return failure();
-  }
-  auto zero = LLVM::ZeroOp::create(builder, main->getLoc(), ptrType);
-  LLVM::CallOp::create(builder, main->getLoc(), initDec, zero.getResult());
-  return success();
-}
-
 static bool isRecordableScalar(Type type) {
   return type.isF64() ||
          (type.isSignlessInteger() && type.getIntOrFloatBitWidth() <= 64);

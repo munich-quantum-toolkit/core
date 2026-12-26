@@ -75,6 +75,12 @@ protected:
     mlir::mqt::normalizeGlobalPhases(moduleOp);
     return success();
   }
+
+  void checkResult() {
+    ASSERT_TRUE(runHadamardLiftingPass(*module).succeeded());
+    ASSERT_TRUE(runCanonicalizerPass(*reference).succeeded());
+    EXPECT_TRUE(areModulesEquivalentWithPermutations(*module, *reference));
+  }
 };
 
 } // namespace
@@ -95,7 +101,6 @@ TEST_F(QCOHadamardLiftingTest, MeasuresBlockArguments) {
   )mlir",
                                             &context);
   ASSERT_TRUE(parsed);
-  ASSERT_TRUE(succeeded(verify(*parsed)));
   ASSERT_TRUE(succeeded(verifyLinearity(*parsed)));
   PassManager pm(&context);
   pm.addPass(createHadamardLifting());
@@ -139,7 +144,6 @@ TEST_F(QCOHadamardLiftingTest, LeavesUnsupportedControlShapesUnchanged) {
        }) {
     auto parsed = parseSourceString<ModuleOp>(source, &context);
     ASSERT_TRUE(parsed);
-    ASSERT_TRUE(succeeded(verify(*parsed)));
     ASSERT_TRUE(succeeded(verifyLinearity(*parsed)));
     OwningOpRef<ModuleOp> before = parsed->clone();
     ASSERT_TRUE(succeeded(runHadamardLiftingPass(*parsed)));
@@ -175,11 +179,7 @@ TEST_F(QCOHadamardLiftingTest, liftHadamardOverPauliGate) {
   referenceBuilder.gphase(std::numbers::pi);
   reference = referenceBuilder.finalize();
 
-  ASSERT_TRUE(runHadamardLiftingPass(module.get()).succeeded());
-  ASSERT_TRUE(runCanonicalizerPass(reference.get()).succeeded());
-
-  EXPECT_TRUE(
-      areModulesEquivalentWithPermutations(module.get(), reference.get()));
+  checkResult();
 }
 
 TEST_F(QCOHadamardLiftingTest, liftHadamardOverMultiplePauliGate) {
@@ -215,11 +215,7 @@ TEST_F(QCOHadamardLiftingTest, liftHadamardOverMultiplePauliGate) {
   referenceBuilder.gphase(std::numbers::pi);
   reference = referenceBuilder.finalize();
 
-  ASSERT_TRUE(runHadamardLiftingPass(module.get()).succeeded());
-  ASSERT_TRUE(runCanonicalizerPass(reference.get()).succeeded());
-
-  EXPECT_TRUE(
-      areModulesEquivalentWithPermutations(module.get(), reference.get()));
+  checkResult();
 }
 
 TEST_F(QCOHadamardLiftingTest, liftHadamardOnlyOverPrecedingPauliGate) {
@@ -243,11 +239,7 @@ TEST_F(QCOHadamardLiftingTest, liftHadamardOnlyOverPrecedingPauliGate) {
   qRef[1] = referenceBuilder.z(qRef[1]);
   reference = referenceBuilder.finalize();
 
-  ASSERT_TRUE(runHadamardLiftingPass(module.get()).succeeded());
-  ASSERT_TRUE(runCanonicalizerPass(reference.get()).succeeded());
-
-  EXPECT_TRUE(
-      areModulesEquivalentWithPermutations(module.get(), reference.get()));
+  checkResult();
 }
 
 // #############################################################
@@ -264,18 +256,9 @@ TEST_F(QCOHadamardLiftingTest, doNotLiftHadamardOverPauliGateIfControlled) {
   programBuilder.cx(qubitPair.first, qubitPair.second);
   module = programBuilder.finalize();
 
-  auto qRef = referenceBuilder.allocQubitRegister(2);
-  qRef[0] = referenceBuilder.x(qRef[0]);
-  auto qubitPairRef = referenceBuilder.cx(qRef[1], qRef[0]);
-  qubitPairRef = referenceBuilder.ch(qubitPairRef.first, qubitPairRef.second);
-  referenceBuilder.cx(qubitPairRef.first, qubitPairRef.second);
-  reference = referenceBuilder.finalize();
+  reference = module->clone();
 
-  ASSERT_TRUE(runHadamardLiftingPass(module.get()).succeeded());
-  ASSERT_TRUE(runCanonicalizerPass(reference.get()).succeeded());
-
-  EXPECT_TRUE(
-      areModulesEquivalentWithPermutations(module.get(), reference.get()));
+  checkResult();
 }
 
 TEST_F(QCOHadamardLiftingTest, doNotLiftHadamardIfDifferentControls) {
@@ -286,18 +269,9 @@ TEST_F(QCOHadamardLiftingTest, doNotLiftHadamardIfDifferentControls) {
   programBuilder.ch(qubitPair.first, q[0]);
   module = programBuilder.finalize();
 
-  auto qRef = referenceBuilder.allocQubitRegister(3);
-  auto qubitPairRef = referenceBuilder.cx(qRef[1], qRef[0]);
-  qubitPairRef = referenceBuilder.ch(qRef[2], qubitPairRef.second);
-  qRef[0] = referenceBuilder.z(qubitPairRef.second);
-  referenceBuilder.ch(qubitPairRef.first, qRef[0]);
-  reference = referenceBuilder.finalize();
+  reference = module->clone();
 
-  ASSERT_TRUE(runHadamardLiftingPass(module.get()).succeeded());
-  ASSERT_TRUE(runCanonicalizerPass(reference.get()).succeeded());
-
-  EXPECT_TRUE(
-      areModulesEquivalentWithPermutations(module.get(), reference.get()));
+  checkResult();
 }
 
 // ##################################################
@@ -327,11 +301,7 @@ TEST_F(QCOHadamardLiftingTest, liftHadamardOverCNOTGate) {
 
   reference = referenceBuilder.finalize({bRef});
 
-  ASSERT_TRUE(runHadamardLiftingPass(module.get()).succeeded());
-  ASSERT_TRUE(runCanonicalizerPass(reference.get()).succeeded());
-
-  EXPECT_TRUE(
-      areModulesEquivalentWithPermutations(module.get(), reference.get()));
+  checkResult();
 }
 
 // Test: Checks that a Hadamard gate is lifted over the target of a
@@ -360,11 +330,7 @@ TEST_F(QCOHadamardLiftingTest, liftHadamardOverMultipleControlledXGate) {
 
   reference = referenceBuilder.finalize({bRef});
 
-  ASSERT_TRUE(runHadamardLiftingPass(module.get()).succeeded());
-  ASSERT_TRUE(runCanonicalizerPass(reference.get()).succeeded());
-
-  EXPECT_TRUE(
-      areModulesEquivalentWithPermutations(module.get(), reference.get()));
+  checkResult();
 }
 
 // Test: Checks that a Hadamard gate is not lifted over a CNOT gate
@@ -384,25 +350,9 @@ TEST_F(QCOHadamardLiftingTest, doNotLiftHadamardOverCNOTGate) {
 
   module = programBuilder.finalize({b});
 
-  auto qRef = referenceBuilder.allocQubitRegister(6);
-  auto bRef = referenceBuilder.allocClassicalBitRegister(3);
-  referenceBuilder.cx(qRef[1], qRef[0]);
-  auto [q3Ref, q2Ref] = referenceBuilder.cx(qRef[3], qRef[2]);
-  referenceBuilder.measure(q3Ref, bRef, 0);
-  auto [q5Ref, q4Ref] = referenceBuilder.cx(qRef[5], qRef[4]);
-  qRef[4] = referenceBuilder.h(q4Ref);
-  qRef[5] = referenceBuilder.h(q5Ref);
-  qRef[4] = referenceBuilder.s(qRef[4]);
-  referenceBuilder.measure(qRef[4], bRef, 1);
-  referenceBuilder.measure(qRef[5], bRef, 2);
+  reference = module->clone();
 
-  reference = referenceBuilder.finalize({bRef});
-
-  ASSERT_TRUE(runHadamardLiftingPass(module.get()).succeeded());
-  ASSERT_TRUE(runCanonicalizerPass(reference.get()).succeeded());
-
-  EXPECT_TRUE(
-      areModulesEquivalentWithPermutations(module.get(), reference.get()));
+  checkResult();
 }
 
 TEST_F(QCOHadamardLiftingTest,
@@ -442,9 +392,5 @@ TEST_F(QCOHadamardLiftingTest,
 
   reference = referenceBuilder.finalize({bRef});
 
-  ASSERT_TRUE(runHadamardLiftingPass(module.get()).succeeded());
-  ASSERT_TRUE(runCanonicalizerPass(reference.get()).succeeded());
-
-  EXPECT_TRUE(
-      areModulesEquivalentWithPermutations(module.get(), reference.get()));
+  checkResult();
 }

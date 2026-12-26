@@ -240,7 +240,6 @@ version = ">=4.4.1"
 [tool.scikit-build.cmake.define]
 BUILD_MQT_CORE_BINDINGS = "ON"
 BUILD_MQT_CORE_TESTS = "OFF"
-BUILD_MQT_CORE_SHARED_LIBS = "ON"
 CMAKE_UNITY_BUILD = "ON"
 
 [tool.scikit-build.ninja]
@@ -327,9 +326,6 @@ cache-keys = [
   { env = "CI" },
   { env = "DEPLOY" },
 ]
-
-[tool.uv.sources]
-mqt-core = { workspace = true }
 
 
 [tool.cibuildwheel]

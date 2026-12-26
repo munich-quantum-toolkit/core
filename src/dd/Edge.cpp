@@ -46,7 +46,7 @@ constexpr auto MAX_DENSE_QUBITS =
     static_cast<size_t>(std::bit_width(CVec{}.max_size()) - 1);
 
 void traverseVectorImpl(const vEdge& edge, const std::complex<fp>& amp,
-                        const size_t i, AmplitudeFunc f, const fp threshold) {
+                        const size_t i, auto f, const fp threshold) {
   const auto c = amp * static_cast<std::complex<fp>>(edge.w);
 
   if (threshold > 0. && std::abs(c) < threshold) {
@@ -58,7 +58,6 @@ void traverseVectorImpl(const vEdge& edge, const std::complex<fp>& amp,
     return;
   }
 
-  // recursive case
   if (const auto& e = edge.p->e[0]; !e.w.exactlyZero()) {
     traverseVectorImpl(e, c, i, f, threshold);
   }
@@ -68,7 +67,7 @@ void traverseVectorImpl(const vEdge& edge, const std::complex<fp>& amp,
 }
 
 void traverseMatrixImpl(const mEdge& edge, const std::complex<fp>& amp,
-                        const size_t i, const size_t j, MatrixEntryFunc f,
+                        const size_t i, const size_t j, auto f,
                         const size_t level, const fp threshold) {
   const auto c = amp * static_cast<std::complex<fp>>(edge.w);
 

@@ -2991,19 +2991,23 @@ TEST_F(TargetSynthesisTest,
       << diagnostics;
 }
 
-TEST_F(TargetSynthesisTest,
-       TargetNativeSynthesisRejectsNonadjacentSynthesisPlacement) {
+TEST_F(TargetSynthesisTest, TargetPassesRejectNonadjacentTwoQubitPlacement) {
   auto module = build([](QCOProgramBuilder& builder) {
     builder.swap(builder.staticQubit(0), builder.staticQubit(2));
     return llvm::SmallVector<Value>{};
   });
 
-  const auto diagnostics = expectTargetFailure(
-      *module, makeUCxLineTarget(), mlir::qco::createTargetNativeSynthesis());
-  EXPECT_NE(
-      diagnostics.find("two-qubit operation does not fit target topology"),
-      std::string::npos)
-      << diagnostics;
+  for (auto* createPass : {
+           +[] { return mlir::qco::createTargetNativeSynthesis(); },
+           +[] { return mlir::qco::createVerifyTargetConformance(); },
+       }) {
+    const auto diagnostics =
+        expectTargetFailure(*module, makeUCxLineTarget(), createPass());
+    EXPECT_NE(
+        diagnostics.find("two-qubit operation does not fit target topology"),
+        std::string::npos)
+        << diagnostics;
+  }
 }
 
 TEST_F(TargetSynthesisTest, TargetNativeSingleQubitFusionRequiresImprovement) {

@@ -35,7 +35,6 @@
 #include <string>
 #include <string_view>
 #include <system_error>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -103,7 +102,7 @@ private:
   std::vector<dd::Qubit> qubitPermutation;
   static constexpr uintptr_t MIN_DYN_RESULT_ADDRESS = 0x10000;
   ResourceMode resultMode;
-  std::unordered_map<Result*, ResultStruct> rRegister;
+  llvm::SmallDenseMap<Result*, ResultStruct> rRegister;
   size_t maxQubits_ = dd::Package::MAX_POSSIBLE_QUBITS;
   std::optional<size_t> staticQubits_;
   std::optional<size_t> staticResults_;
@@ -190,6 +189,7 @@ public:
   llvm::Expected<Qubit*> qAlloc();
   llvm::Error qFree(Qubit* qubit);
   llvm::Expected<Result*> rAlloc();
+  /// The returned storage is valid until the next register change.
   llvm::Expected<ResultStruct*> deref(Result* result);
   llvm::Error rFree(Result* result);
 

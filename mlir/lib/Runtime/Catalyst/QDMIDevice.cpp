@@ -121,20 +121,6 @@ const mlir::CompilationOptions& Context::options() const noexcept {
   return options_;
 }
 
-llvm::Expected<qdmi::Job> Context::submit(const mlir::CompiledProgram& program,
-                                          size_t shots,
-                                          std::optional<uint32_t> seed) const {
-  auto job = trySubmit({&program}, jobParameters(shots, seed));
-  if (!job) {
-    return job.takeError();
-  }
-  if (!*job) {
-    return llvm::createStringError(
-        "Device declined the compiled program before submission.");
-  }
-  return std::move(**job);
-}
-
 const QDMIDevice::ObservableWires&
 QDMIDevice::getObservable(ObsIdType id) const {
   require(id >= firstObservable_ &&
@@ -153,6 +139,7 @@ ObsIdType QDMIDevice::addObservable(ObservableWires value) {
 const runtime::Readout& QDMIDevice::read(bool samples) {
   validateShots(shots_);
   if (!result_ && !recorder_.hasTouchedWires()) {
+    recorder_.finishRecording();
     result_ = runtime::Readout{
         {{std::string(recorder_.wires().size(), '0'), shots_}},
         {},
@@ -168,8 +155,12 @@ const runtime::Readout& QDMIDevice::read(bool samples) {
     if (!job_) {
       const auto seed = catalystSeed_ ? std::optional{(*catalystSeed_)++}
                                       : context_->reserveSeeds(1);
-      auto job = unwrap(context_->submit(*compiled_, shots_, seed));
-      require(unwrap(job.wait()) && unwrap(job.check()) == QDMI_JOB_STATUS_DONE,
+      auto job = unwrap(context_->trySubmit(
+          {&*compiled_}, context_->jobParameters(shots_, seed)));
+      require(job.has_value(),
+              "Device declined the compiled program before submission.");
+      require(unwrap(job->wait()) &&
+                  unwrap(job->check()) == QDMI_JOB_STATUS_DONE,
               "QDMI job did not complete successfully.");
       job_ = std::move(job);
     }
@@ -228,7 +219,6 @@ void QDMIDevice::NamedOperation(
     const std::vector<std::string>& optionalParameters) {
   require(optionalParameters.empty(),
           "Optional Catalyst gate parameters are unsupported.");
-  require(!result_, "Operations after terminal readout are unsupported.");
   recorder_.namedOperation(name, parameters, wires, inverse, controls,
                            controlValues);
 }
@@ -238,13 +228,11 @@ void QDMIDevice::MatrixOperation(
     const std::vector<QubitIdType>& wires, bool inverse,
     const std::vector<QubitIdType>& controls,
     const std::vector<bool>& controlValues) {
-  require(!result_, "Operations after terminal readout are unsupported.");
   recorder_.matrixOperation(matrix, wires, inverse, controls, controlValues);
 }
 
 void QDMIDevice::SetBasisState(DataView<int8_t, 1>& state,
                                std::vector<QubitIdType>& wires) {
-  require(!result_, "Operations after terminal readout are unsupported.");
   std::vector<int8_t> values;
   values.reserve(state.size());
   for (const auto bit : state) {

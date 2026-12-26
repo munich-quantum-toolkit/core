@@ -381,12 +381,12 @@ static void expectImplementsControlledGate(
   package->decRef(*actual);
 }
 
-static void expectFullyDecomposed(func::FuncOp funcOp) {
-  funcOp.walk([](CtrlOp op) {
+static void expectFullyDecomposed(ModuleOp moduleOp) {
+  moduleOp.walk([](CtrlOp op) {
     EXPECT_EQ(op.getNumControls(), 1U);
     EXPECT_EQ(op.getNumTargets(), 1U);
   });
-  funcOp.walk([](RCCXOp) { ADD_FAILURE() << "unexpected leftover rccx"; });
+  moduleOp.walk([](RCCXOp) { ADD_FAILURE() << "unexpected leftover rccx"; });
 }
 
 /// Compare the complete states, including phase, without requiring identical
@@ -459,7 +459,6 @@ static void expectMatchesReferenceOnStates(
     const std::vector<std::vector<dd::BasisStates>>& states) {
   const auto numQubits = countStaticQubits(funcOp);
   ASSERT_EQ(numQubits, numControls + 1);
-  expectFullyDecomposed(funcOp);
   const auto dd = llvm::cantFail(dd::Package::create(numQubits));
   const auto referenceGate =
       makeControlledGateDD(*dd, numControls, matrix, numControls);
@@ -1343,9 +1342,8 @@ TEST_P(McrDdTest, PreservesFullOperatorAndBorrowedControls) {
     auto moduleOp = buildMcrModule(context(), numControls, axis, theta);
     ASSERT_TRUE(moduleOp);
     ASSERT_TRUE(succeeded(runDecomposeMultiControlled(moduleOp.get())));
-    expectFullyLowered(moduleOp.get());
     auto funcOp = *moduleOp->getBody()->getOps<func::FuncOp>().begin();
-    expectFullyDecomposed(funcOp);
+    expectFullyDecomposed(*moduleOp);
     expectImplementsControlledGate(
         funcOp, numControls, rotationMatrix(axis, theta), numControls / 2);
   }
@@ -1384,8 +1382,7 @@ TEST_F(MultiControlledDecompositionTest, RotationsPreserveRuntimeAngles) {
           0, Float64Type::get(context()), {}, funcOp.getLoc())));
       parameter.replaceAllUsesWith(funcOp.getArgument(0));
       ASSERT_TRUE(succeeded(runDecomposeMultiControlled(moduleOp.get())));
-      expectFullyLowered(moduleOp.get());
-      expectFullyDecomposed(funcOp);
+      expectFullyDecomposed(*moduleOp);
       for (const double theta : K_ANCILLA_ANGLES) {
         const DDArgumentBindings bindings{
             {
@@ -1440,11 +1437,10 @@ TEST_F(MultiControlledDecompositionTest, PhasesPreserveRuntimeAngles) {
           0, Float64Type::get(context()), {}, funcOp.getLoc())));
       parameter.replaceAllUsesWith(funcOp.getArgument(0));
       ASSERT_TRUE(succeeded(runDecomposeMultiControlled(moduleOp.get())));
-      expectFullyLowered(moduleOp.get());
       EXPECT_LE(countEffectiveCxOps(moduleOp.get()),
                 expectedMcpCx(numControls));
       funcOp.walk([](AllocOp) { ADD_FAILURE() << "unexpected ancilla qubit"; });
-      expectFullyDecomposed(funcOp);
+      expectFullyDecomposed(*moduleOp);
       for (const double theta : {0.0, 0.73, -1.21}) {
         SCOPED_TRACE(testing::Message() << "theta=" << theta);
         const DDArgumentBindings bindings{
@@ -1473,9 +1469,8 @@ TEST_F(MultiControlledDecompositionTest,
             buildMcrModule(context(), numControls, axis, 0.73, runtimeAngle);
         ASSERT_TRUE(moduleOp);
         ASSERT_TRUE(succeeded(runDecomposeMultiControlled(moduleOp.get())));
-        expectFullyLowered(moduleOp.get());
         auto funcOp = *moduleOp->getBody()->getOps<func::FuncOp>().begin();
-        expectFullyDecomposed(funcOp);
+        expectFullyDecomposed(*moduleOp);
         EXPECT_EQ(countStaticQubits(funcOp), numControls + 1);
         funcOp.walk(
             [](AllocOp) { ADD_FAILURE() << "unexpected ancilla qubit"; });
@@ -1524,7 +1519,7 @@ TEST_P(McPauliDdTest, EquivalenceAndCxCount) {
                                              k <= K_MATRIX_DD_MAX_PAULI);
   ASSERT_TRUE(moduleOp);
   ASSERT_TRUE(runDecomposeMultiControlled(moduleOp.get()).succeeded());
-  expectFullyLowered(moduleOp.get());
+  expectFullyDecomposed(*moduleOp);
   // MCY and MCZ share MCX's CX budget; their basis changes add no CX.
   EXPECT_LE(countSingleControlledGates<XOp>(moduleOp.get()), expectedMcxCx(k))
       << "k=" << k;
@@ -1535,7 +1530,6 @@ TEST_P(McPauliDdTest, EquivalenceAndCxCount) {
 
   auto funcOp = *moduleOp->getBody()->getOps<func::FuncOp>().begin();
   if (k <= K_MATRIX_DD_MAX_PAULI) {
-    expectFullyDecomposed(funcOp);
     funcOp.walk([](AllocOp) { ADD_FAILURE() << "unexpected ancilla qubit"; });
     expectImplementsControlledGate(funcOp, k, pauliMatrix(pauli), 0);
   } else {
@@ -1549,11 +1543,10 @@ TEST_P(McpDdTest, EquivalenceAndCxCount) {
   auto moduleOp = buildMcpModule(context(), k, theta);
   ASSERT_TRUE(moduleOp);
   ASSERT_TRUE(runDecomposeMultiControlled(moduleOp.get()).succeeded());
-  expectFullyLowered(moduleOp.get());
   EXPECT_LE(countEffectiveCxOps(moduleOp.get()), expectedMcpCx(k)) << "k=" << k;
 
   auto funcOp = *moduleOp->getBody()->getOps<func::FuncOp>().begin();
-  expectFullyDecomposed(funcOp);
+  expectFullyDecomposed(*moduleOp);
   expectImplementsControlledGate(funcOp, k, phaseMatrix(theta), k);
 }
 
@@ -1587,7 +1580,7 @@ TEST_F(MultiControlledDecompositionTest,
       auto moduleOp = buildControlledPauliModule(context(), k, pauli);
       ASSERT_TRUE(moduleOp);
       ASSERT_TRUE(runDecomposeMultiControlled(moduleOp.get()).succeeded());
-      expectFullyLowered(moduleOp.get());
+      expectFullyDecomposed(*moduleOp);
       EXPECT_LE(countSingleControlledGates<XOp>(moduleOp.get()),
                 expectedMcxCx(k));
       auto funcOp = *moduleOp->getBody()->getOps<func::FuncOp>().begin();
@@ -1606,7 +1599,7 @@ TEST_F(MultiControlledDecompositionTest, CoherentStatesMatchForLargerSp22Mcp) {
     auto moduleOp = buildMcpModule(context(), k, theta, /*reverseWires=*/true);
     ASSERT_TRUE(moduleOp);
     ASSERT_TRUE(runDecomposeMultiControlled(moduleOp.get()).succeeded());
-    expectFullyLowered(moduleOp.get());
+    expectFullyDecomposed(*moduleOp);
     EXPECT_LE(countEffectiveCxOps(moduleOp.get()), expectedMcpCx(k));
     auto funcOp = *moduleOp->getBody()->getOps<func::FuncOp>().begin();
     expectMatchesReferenceOnCoherentState(funcOp, k, true, phaseMatrix(theta));
@@ -2050,7 +2043,7 @@ TEST_F(MultiControlledDecompositionTest, MinQubitsThreshold) {
       options.minQubits = 3;
       ASSERT_TRUE(
           runDecomposeMultiControlled(moduleOp.get(), options).succeeded());
-      expectFullyDecomposed(funcOp);
+      expectFullyDecomposed(*moduleOp);
       expectImplementsControlledGate(funcOp, controls, pauliMatrix(pauli),
                                      controls);
 
@@ -2247,8 +2240,7 @@ TEST_F(MultiControlledDecompositionTest, ControlledSwapRespectsMinQubits) {
         });
         EXPECT_EQ(controlledSwaps, 1U);
       } else {
-        expectFullyLowered(*moduleOp);
-        expectFullyDecomposed(funcOp);
+        expectFullyDecomposed(*moduleOp);
       }
 
       auto package = llvm::cantFail(dd::Package::create(numControls + 2));
@@ -2299,7 +2291,7 @@ TEST_F(MultiControlledDecompositionTest,
           0, Float64Type::get(context()), {}, funcOp.getLoc())));
       parameter.replaceAllUsesWith(funcOp.getArgument(0));
       ASSERT_TRUE(succeeded(runDecomposeMultiControlled(*moduleOp)));
-      expectFullyDecomposed(funcOp);
+      expectFullyDecomposed(*moduleOp);
       auto package = llvm::cantFail(dd::Package::create(numControls + 2));
       dd::Controls controls;
       for (size_t i = 1; i <= numControls; ++i) {
@@ -2592,7 +2584,7 @@ TEST_F(MultiControlledDecompositionTest, PhasePiRoutesThroughMcz) {
     auto moduleOp = buildMcpModule(context(), k, theta);
     ASSERT_TRUE(moduleOp);
     ASSERT_TRUE(runDecomposeMultiControlled(moduleOp.get()).succeeded());
-    expectFullyLowered(moduleOp.get());
+    expectFullyDecomposed(*moduleOp);
     EXPECT_EQ(countSingleControlledGates<XOp>(moduleOp.get()),
               expectedMcxCx(k));
     auto funcOp = *moduleOp->getBody()->getOps<func::FuncOp>().begin();

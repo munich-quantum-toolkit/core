@@ -71,9 +71,9 @@ std::optional<DynamicMatrix> composeBodyMatrix(Block& block,
     return std::nullopt;
   }
 
-  llvm::SmallDenseMap<Value, size_t, 8> wireIds;
+  llvm::SmallDenseMap<Value, uint16_t, 8> wireIds;
   for (auto [i, arg] : llvm::enumerate(block.getArguments())) {
-    wireIds[arg] = i;
+    wireIds[arg] = static_cast<uint16_t>(i);
   }
 
   std::optional<DynamicMatrix> acc;
@@ -99,7 +99,7 @@ std::optional<DynamicMatrix> composeBodyMatrix(Block& block,
       continue;
     }
 
-    SmallVector<size_t, kMaxDenseMatrixQubits> wires;
+    SmallVector<uint16_t, kMaxDenseMatrixQubits> wires;
     for (auto [input, output] :
          llvm::zip_equal(gate.getInputQubits(), gate.getOutputQubits())) {
       const auto it = wireIds.find(input);
@@ -120,7 +120,7 @@ std::optional<DynamicMatrix> composeBodyMatrix(Block& block,
         return std::nullopt;
       }
       if (acc) {
-        acc->premultiplyByEmbedded1Q(*matrix, numTargets, wires[0]);
+        acc->premultiplyByEmbedded(matrix->entries(), wires, {});
       } else {
         acc = matrix->embedInNqubit(numTargets, wires[0]);
       }
@@ -130,7 +130,7 @@ std::optional<DynamicMatrix> composeBodyMatrix(Block& block,
         return std::nullopt;
       }
       if (acc) {
-        acc->premultiplyByEmbedded2Q(*matrix, numTargets, wires[0], wires[1]);
+        acc->premultiplyByEmbedded(matrix->entries(), wires, {});
       } else {
         acc = matrix->embedInNqubit(numTargets, wires[0], wires[1]);
       }

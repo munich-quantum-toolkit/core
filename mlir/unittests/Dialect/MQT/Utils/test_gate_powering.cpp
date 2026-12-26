@@ -159,8 +159,6 @@ TEST(GatePoweringTest, LargeEulerPhasePowersPreserveFullMatrix) {
            std::array{1.0e308, 1.0e308},
            std::array{-1.0e308, 1.0e308},
        }) {
-    // Large powers can exceed the reconstruction bound within the exponent
-    // limit. Stable cases above separately cover the maximum exponent.
     for (unsigned exponent : std::array{2U, 3U, 17U}) {
       ASSERT_NO_FATAL_FAILURE(
           expectPowerPreservesMatrix(0.3, phi, lambda, exponent));
@@ -169,8 +167,6 @@ TEST(GatePoweringTest, LargeEulerPhasePowersPreserveFullMatrix) {
 }
 
 TEST(GatePoweringTest, RejectsFinitePowerBeyondReconstructionBound) {
-  // This supported exponent still exceeds the full-matrix reconstruction
-  // bound.
   EXPECT_FALSE(mlir::mqt::powerUParameters(
       0.615926832310562, -2.7139721469341298, -2.7602783230969417, 1024.0));
 }

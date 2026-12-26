@@ -13,7 +13,6 @@
 #include "bench/BenchmarkBase.hpp"
 #include "bench/Evaluation.hpp"
 #include "bench/Fields.hpp"
-#include "bench/mqt_core_bench_export.h"
 
 #include "llvm/Support/Error.h"
 
@@ -47,7 +46,7 @@ struct SyndromeMeasurementAndCorrectionOptions {
 /// them using ideal measurements of adjacent \f$ZZ\f$ checks.
 /// The one-bit result is zero if decoding restores the Bell pair and all
 /// remaining data qubits return to zero.
-class MQT_CORE_BENCH_EXPORT SyndromeMeasurementAndCorrection final
+class SyndromeMeasurementAndCorrection final
     : public BenchmarkBase<SyndromeMeasurementAndCorrection,
                            SyndromeMeasurementAndCorrectionOptions> {
 public:

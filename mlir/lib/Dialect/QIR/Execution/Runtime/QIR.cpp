@@ -408,9 +408,9 @@ void __quantum__rt__write_result(bool value, Result* result) noexcept {
 void __quantum__rt__result_record_output(Result* result,
                                          const char* label) noexcept {
   auto& runtime = qir::Runtime::getInstance();
-  const auto* value = requireValue(runtime.deref(result));
-  runtime.outputResult(value->r, label);
-  runtime.appendMeasurementBit(value->r, value->deferredWire);
+  const auto value = *requireValue(runtime.deref(result));
+  runtime.outputResult(value.r, label);
+  runtime.appendMeasurementBit(value.r, value.deferredWire);
 }
 
 void __quantum__rt__bool_record_output(bool value, const char* label) noexcept {

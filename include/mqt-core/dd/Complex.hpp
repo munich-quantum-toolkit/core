@@ -80,12 +80,6 @@ struct ComplexEntry final : LLBase {
     }
   }
 
-  /// Clear the collection flag of @p e.
-  static void unmark(ComplexEntry* e) noexcept {
-    e->next_ = reinterpret_cast<LLBase*>(
-        reinterpret_cast<std::uintptr_t>(e->next_) & ~MARK_FLAG);
-  }
-
   /// Check whether @p e is marked for garbage collection.
   [[nodiscard]] static bool isMarked(const ComplexEntry* e) noexcept {
     return (reinterpret_cast<std::uintptr_t>(e->next_) & MARK_FLAG) != 0U;
@@ -274,19 +268,6 @@ inline ComplexValue operator*(const Complex& c1, const fp real) {
 }
 inline ComplexValue operator*(const fp real, const Complex& c1) {
   return c1 * real;
-}
-
-inline ComplexValue operator/(const Complex& c1, const ComplexValue& c2) {
-  return static_cast<ComplexValue>(c1) / c2;
-}
-inline ComplexValue operator/(const ComplexValue& c1, const Complex& c2) {
-  return c1 / static_cast<ComplexValue>(c2);
-}
-inline ComplexValue operator/(const Complex& c1, const Complex& c2) {
-  return static_cast<ComplexValue>(c1) / static_cast<ComplexValue>(c2);
-}
-inline ComplexValue operator/(const Complex& c1, const fp real) {
-  return static_cast<ComplexValue>(c1) / real;
 }
 
 } // namespace dd

@@ -1026,7 +1026,11 @@ private:
         ArrayAttr::get(ctx, {StringAttr::get(ctx, ::qir::ENTRY_POINT_ATTR)}));
     mqt::removeEntryPoint(main);
     ensureBlocks(main, state);
-    if (failed(addInitialize(main, ctx, state))) {
+    auto builder = OpBuilder::atBlockBegin(state.entryBlock);
+    auto zero = LLVM::ZeroOp::create(builder, main.getLoc(),
+                                     LLVM::LLVMPointerType::get(ctx));
+    if (!lowering::createCall(builder, main, qir::QIR_INITIALIZE,
+                              zero.getResult())) {
       return failure();
     }
 

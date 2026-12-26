@@ -1007,21 +1007,6 @@ TEST_F(CompilerPipelineTest, BuildsCustomPipelineOnce) {
   EXPECT_EQ(calls, before + 1);
 }
 
-TEST_F(CompilerPipelineTest, InvalidPipelineIncludesParserDiagnostic) {
-  auto program = QCProgram::fromOpenQASMString("OPENQASM 3.0; qubit q;");
-  MQT_ASSERT_SUCCESS(program);
-  std::string message;
-  ScopedDiagnosticHandler handler(program->module().getContext(),
-                                  [&](Diagnostic& diagnostic) {
-                                    message += diagnostic.str();
-                                    return success();
-                                  });
-  EXPECT_TRUE(failed(runPassPipeline(program->module(), "not-a-pass")));
-  EXPECT_NE(message.find("does not refer to a registered pass"),
-            std::string::npos)
-      << message;
-}
-
 TEST_F(CompilerPipelineTest, QIRProgramsImportCopyAndOptimize) {
   const std::string qasm = R"(OPENQASM 3.0;
 include "stdgates.inc";

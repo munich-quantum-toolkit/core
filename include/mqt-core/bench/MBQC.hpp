@@ -13,7 +13,6 @@
 #include "bench/BenchmarkBase.hpp"
 #include "bench/Evaluation.hpp"
 #include "bench/Fields.hpp"
-#include "bench/mqt_core_bench_export.h"
 
 #include "llvm/Support/Error.h"
 
@@ -45,8 +44,7 @@ struct MBQCOptions {
 /// Each additional cluster qubit adds one \f$H R_Z(\pi/4)\f$ step.
 /// The circuit corrects the final qubit and checks it against the target state.
 /// The one-bit result is zero on success. Earlier outcomes stay internal.
-class MQT_CORE_BENCH_EXPORT MBQC final
-    : public BenchmarkBase<MBQC, MBQCOptions> {
+class MBQC final : public BenchmarkBase<MBQC, MBQCOptions> {
 public:
   [[nodiscard]] static llvm::Expected<MBQC> create(MBQCOptions options = {});
 

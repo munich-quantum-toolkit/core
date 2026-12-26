@@ -19,21 +19,6 @@
 
 #include "gtest/gtest.h"
 
-#include "llvm/AsmParser/Parser.h"
-#ifdef _MSC_VER
-// shortcut: LLVM narrows ScaledNumber scales; remove when fixed upstream.
-#pragma warning(push)
-#pragma warning(disable : 4242)
-#endif
-#include "llvm/Bitcode/BitcodeWriter.h"
-#ifdef _MSC_VER
-#pragma warning(pop)
-#endif
-#include "llvm/IR/LLVMContext.h"
-#include "llvm/IR/Module.h"
-#include "llvm/Support/SourceMgr.h"
-#include "llvm/Support/raw_ostream.h"
-
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -176,14 +161,8 @@ TEST(ResultsStatevector, SamplingRetainsStateWithoutChangingSamples) {
                     : adaptive;
       if (format == QDMI_PROGRAM_FORMAT_QIRBASEMODULE ||
           format == QDMI_PROGRAM_FORMAT_QIRADAPTIVEMODULE) {
-        llvm::LLVMContext context;
-        llvm::SMDiagnostic error;
-        const auto llvmModule =
-            llvm::parseAssemblyString(program, error, context);
-        ASSERT_NE(llvmModule, nullptr);
-        program.clear();
-        llvm::raw_string_ostream stream(program);
-        llvm::WriteBitcodeToFile(*llvmModule, stream);
+        program = qdmi_test::toBitcode(program);
+        ASSERT_FALSE(program.empty());
       }
     }
     const qdmi_test::SessionGuard session{};
@@ -524,14 +503,8 @@ TEST(ResultsStatevector, SizesDoNotMaterializeUnaddressableVectors) {
 
 TEST(ResultsStatevector, QIRAdaptiveStringAndBitcodePreserveDynamicState) {
   const auto text = qdmi_test::getQIRProgram("StatevectorAdaptive.ll");
-  llvm::LLVMContext context;
-  llvm::SMDiagnostic error;
-  const auto llvmModule = llvm::parseAssemblyString(text, error, context);
-  ASSERT_NE(llvmModule, nullptr);
-  std::string bitcode;
-  llvm::raw_string_ostream stream(bitcode);
-  llvm::WriteBitcodeToFile(*llvmModule, stream);
-  stream.flush();
+  const auto bitcode = qdmi_test::toBitcode(text);
+  ASSERT_FALSE(bitcode.empty());
   for (const auto format : {
            QDMI_PROGRAM_FORMAT_QIRADAPTIVESTRING,
            QDMI_PROGRAM_FORMAT_QIRADAPTIVEMODULE,

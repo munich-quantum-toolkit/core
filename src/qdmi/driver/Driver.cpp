@@ -613,23 +613,6 @@ int QDMI_Session_impl_d::querySessionProperty(QDMI_Session_Property prop,
 }
 
 namespace qdmi {
-namespace {
-Error validatePath(const std::filesystem::path& path,
-                   const std::string_view description) {
-  if (path.empty()) {
-    return qdmi::makeError(QDMI_ERROR_INVALIDARGUMENT,
-                           std::string(description) + " must not be empty");
-  }
-  if (path.native().find(std::filesystem::path::value_type{}) !=
-      std::filesystem::path::string_type::npos) {
-    return qdmi::makeError(QDMI_ERROR_INVALIDARGUMENT,
-                           std::string(description) +
-                               " must not contain null bytes");
-  }
-  return Error::success();
-}
-} // namespace
-
 Error DeviceSessionConfig::validate(const llvm::Twine& path) const {
   if (backend && backend->find('\0') != std::string::npos) {
     return qdmi::makeError(QDMI_ERROR_INVALIDARGUMENT,
@@ -639,20 +622,6 @@ Error DeviceSessionConfig::validate(const llvm::Twine& path) const {
     return qdmi::makeError(
         QDMI_ERROR_INVALIDARGUMENT,
         path + ".request-timeout-ms must be a positive integer");
-  }
-  if (authFile) {
-    if (auto error = validatePath(*authFile, "Device session auth file")) {
-      return error;
-    }
-  }
-  if (const auto* source =
-          deviceConfiguration
-              ? std::get_if<FileDeviceConfiguration>(&*deviceConfiguration)
-              : nullptr;
-      source != nullptr) {
-    if (auto error = validatePath(source->path, "Device configuration file")) {
-      return error;
-    }
   }
   if (deviceConfiguration && (custom1 || custom2)) {
     return qdmi::makeError(
