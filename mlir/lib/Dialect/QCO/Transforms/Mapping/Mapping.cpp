@@ -1386,7 +1386,6 @@ private:
     Trial primary;
     std::optional<Trial> alternative;
     bool rankAdjacent = false;
-    InteractionGraph graph;
   };
 
   // The neighbors of a vertex must all have the opposite color.
@@ -1598,27 +1597,10 @@ private:
     return Trial{Layout<QubitIndex>::fromMapping(mapping), adjacent};
   }
 
-  static void compactLayout(Layout<QubitIndex>& layout,
-                            const InteractionGraph& graph,
-                            const CompilerTarget& target) {
-    auto wires = cuthillMcKeeOrder(graph.size(), [&](size_t wire) {
-      return graph[wire] | std::views::transform(&Interaction::neighbor);
-    });
-    llvm::erase_if(wires, [&](size_t wire) { return graph[wire].empty(); });
-    const auto sites = cuthillMcKeeOrder(target.numSites(), [&](size_t site) {
-      return target.explicitNeighbours(site);
-    });
-
-    for (auto [wire, site] : llvm::zip(wires, sites)) {
-      layout.swap(layout.getHardwareIndex(wire), site);
-    }
-  }
-
   /// Record the circuit and prepare the starting layouts.
-  FailureOr<InteractionGraph> prepareRouting(func::FuncOp func,
-                                             const Computation& program,
-                                             Environment& env,
-                                             SmallVectorImpl<Trial>& trials) {
+  LogicalResult prepareRouting(func::FuncOp func, const Computation& program,
+                               Environment& env,
+                               SmallVectorImpl<Trial>& trials) {
     const auto& wires = program.wires;
     // Bound both sums over neighbors and their distance-weighted costs.
     const size_t maximumWeight = std::numeric_limits<size_t>::max() /
@@ -1649,11 +1631,11 @@ private:
       return failure();
     }
 
-    auto [primary, alternative, rankAdjacent, graph] =
+    auto [primary, alternative, rankAdjacent] =
         generateInitialLayouts(env, recorder);
     if (ntrials == 1 || (primary.adjacent && !rankAdjacent)) {
       trials.push_back(std::move(primary));
-      return std::move(graph);
+      return success();
     }
     // Reserve trial storage before borrowing the layout permutations.
     trials.reserve(ntrials);
@@ -1673,7 +1655,7 @@ private:
     for (size_t i = std::max<size_t>(2, trials.size()); i < ntrials; ++i) {
       addStart({Layout<QubitIndex>::random(env.target.numSites(), rng())});
     }
-    return std::move(graph);
+    return success();
   }
 
   /// Generate at most two structured starts for the routing trials.
@@ -1695,7 +1677,6 @@ private:
           std::nullopt,
           rankAdjacent ||
               (recorder.requiresIdentity && env.plan.hasControlFlow()),
-          {},
       };
     }
 
@@ -1733,13 +1714,13 @@ private:
         maxOmitted, partial, native ? &fan : nullptr);
     if (alternative && !fan.tree.empty()) {
       fan.rewrite();
-      return {std::move(*alternative), std::nullopt, false, {}};
+      return {std::move(*alternative), std::nullopt, false};
     }
     // A greedy start can beat a non-identity embedding on a native cost tie.
     rankAdjacent |= recorder.requiresIdentity;
     if (alternative && alternative->adjacent &&
         (!rankAdjacent || ntrials < 3)) {
-      return {std::move(*alternative), std::nullopt, rankAdjacent, {}};
+      return {std::move(*alternative), std::nullopt, rankAdjacent};
     }
 
     env.hops = env.target.distanceMatrix();
@@ -1872,7 +1853,6 @@ private:
         Trial{std::move(greedy)},
         std::move(alternative),
         rankAdjacent,
-        native ? std::move(neighbours) : InteractionGraph{},
     };
   }
 
@@ -1932,8 +1912,7 @@ private:
                                   Environment& env,
                                   SmallVectorImpl<Trial>& runners) {
     SmallVector<Trial, 0> trials;
-    auto graph = prepareRouting(func, program, env, trials);
-    if (failed(graph)) {
+    if (failed(prepareRouting(func, program, env, trials))) {
       return failure();
     }
     // A sole complete embedding needs neither ranking nor SWAP guidance.
@@ -2044,7 +2023,7 @@ private:
     auto best = std::move(*winner);
 
     const bool wide = env.numProgramQubits > nlookahead;
-    const size_t count = (wide ? 3U : 2U) + (graph->empty() ? 0U : 1U);
+    const size_t count = wide ? 3 : 2;
     runners.assign(env.plan.hasControlFlow() ? 2 * count : count,
                    Trial{best.layout, false, best.score});
     auto windows = MutableArrayRef(runners).drop_front(count);
@@ -2062,11 +2041,8 @@ private:
         if (trial.layout != best.layout) {
           refine(trial, Focus::Window, niterations, /*extended=*/true);
         }
-      } else if (i == 2 && wide) {
-        refine(trial, Focus::Window, niterations, /*extended=*/true);
       } else {
-        compactLayout(trial.layout, *graph, env.target);
-        refine(trial, Focus::Pair, 0);
+        refine(trial, Focus::Window, niterations, /*extended=*/true);
       }
       // Lookahead stops at region boundaries. Try the fixed window once
       // from each new layout and keep both routes for close native scores.

@@ -1614,53 +1614,6 @@ TEST_F(CompilerPipelineTest, RefineRunnerUpPlacement) {
       {.seed = 42, .mapping = {.trials = 8}}, 15, 15);
 }
 
-TEST_F(CompilerPipelineTest, CompactRepeatedInteractionsOnLine) {
-  const auto check = [&](ArrayRef<size_t> cycle, size_t maxGates,
-                         size_t maxDepth) {
-    const auto width = cycle.size();
-    SCOPED_TRACE(width);
-    std::vector<CompilerTarget::Coupling> couplings;
-    for (size_t site = 1; site < width; ++site) {
-      couplings.emplace_back(site - 1, site);
-    }
-    using Capability = CompilerTarget::OperationCapability;
-    const TargetEnvironment environment(
-        llvm::cantFail(CompilerTarget::create(
-            width, CompilerTarget::Connectivity::fromCouplings(couplings),
-            CompilerTarget::NativeOperations::fromOperations({
-                llvm::cantFail(Capability::create("rz", 1, 1)),
-                llvm::cantFail(Capability::create("sx", 1, 0)),
-                llvm::cantFail(Capability::create("cz", 2, 0)),
-                llvm::cantFail(Capability::create("gphase", 0, 1)),
-            }))),
-        makePayloadSpecification());
-
-    std::string source;
-    llvm::raw_string_ostream stream(source);
-    stream << "OPENQASM 3.1; include \"stdgates.inc\"; qubit[" << width
-           << "] q;";
-    stream << "ry(0.13) q;";
-    stream << "swap q[0], q[1];";
-    for (size_t round = 0; round < 2; ++round) {
-      for (auto [index, a] : llvm::enumerate(cycle)) {
-        const auto b = cycle[(index + 1) % width];
-        stream << "cx q[" << a << "], q[" << b << "]; ry(0.23) q[" << b << "];";
-      }
-    }
-
-    const CompilationOptions options{
-        .seed = 42,
-        .mapping = {.trials = 2, .iterations = 1},
-    };
-    checkNativeCircuit(source, environment, options, maxGates, maxDepth,
-                       /*twoQubitOnly=*/true);
-  };
-  // Compact placement shortens the route around the eight-qubit cycle.
-  check({1, 0, 2, 4, 5, 6, 3, 7}, 49, 46);
-  // On the shorter cycle, saving two CZ gates serializes more of them.
-  check({4, 0, 1, 3, 5, 2, 6}, 42, 42);
-}
-
 TEST_F(CompilerPipelineTest, PreferCalibratedNativeLayout) {
   using Capability = CompilerTarget::OperationCapability;
   using Tuple = CompilerTarget::SiteTuple;

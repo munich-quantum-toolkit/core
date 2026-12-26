@@ -880,11 +880,6 @@ straight-line circuits the compiler carries distinct routes within the same
 two-SWAP margin through native synthesis, since cleanup can reverse their
 estimated order.
 
-For straight-line circuits the mapper also tries a forward route from a compact
-placement. It orders active wires and hardware sites with Cuthill–McKee and maps
-the wires to the first sites in that order. This can move a wire to a spare
-site. The same native cost and depth estimates rank this route with the others.
-
 By default, the trial limit is the number of logical CPUs available to LLVM,
 with a minimum of eight. Duplicate starting layouts are discarded. Set
 `MappingOptions.trials` and `CompilationOptions.seed` to repeat the search on

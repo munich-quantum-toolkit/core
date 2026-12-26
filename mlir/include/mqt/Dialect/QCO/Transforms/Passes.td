@@ -632,11 +632,6 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     additional interaction per program qubit and uses the same layer
     weights as the second placement.
 
-    For straight-line target compilation the mapper can also try one
-    forward route from a compact placement. It orders the interaction
-    and device graphs with Cuthill–McKee, breaking degree ties by index,
-    and matches active wires to the first sites in the device order.
-
     Refinements rank routes by estimated native two-qubit count, then by
     estimated two-qubit depth. A route can use more SWAPs if fusion
     reduces its native cost. Without native estimates, fewer SWAPs win.
