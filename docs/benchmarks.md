@@ -11,9 +11,8 @@ mystnb:
 Use MQT Core's benchmarks to generate quantum programs and compare results
 across backends. Most families provide a reference for evaluating results. To
 evaluate the compiler, measure [inserted SWAPs](#benchmark-qubit-routing) or the
-[final CX count](#benchmark-native-cx-count). The
-[agent workflow](#optimize-the-compiler-with-an-ai-agent) shows how to use both
-measures to find and verify improvements.
+[final CX count](#benchmark-native-cx-count). You can also
+[compare compiler revisions](#compare-compiler-revisions) on a hopping step.
 
 Each benchmark family in the catalog describes an algorithm or circuit, such as
 quantum phase estimation or a QFT adder. Choosing its parameters creates an
@@ -592,44 +591,18 @@ Fix all other bits. For the four resulting diagonal entries,
 $U_{00}U_{11}/(U_{01}U_{10})=e^{2i\theta}\ne 1$, excluding a product. A CX, an
 $R_Z(-\theta)$ and a second CX implement each edge.
 
-## Optimize the compiler with an AI agent
+## Compare compiler revisions
 
-Use the following steps as a brief for an audit or optimization run. For an
-audit, stop after step 3. Keep the evaluator and held-out inputs outside the
-agent's editable files. Follow the [AI usage guidelines](ai_usage.md).
+Compile the same programs with both revisions using identical targets, seeds,
+and options. Compare the verified CX counts. If a count exceeds the minimum,
+check which interactions the compiler chose before routing and where it inserted
+SWAPs. Keep cases that reach the minimum as regression tests.
 
-1. **Freeze the comparison.** Record the baseline revision, build, input
-   programs, targets and options. Use the settings above for both versions. Set
-   a compile-time budget before starting. Time compilation separately from
-   generation and verification.
-2. **Find a gap.** Run both hopping inputs and MaxCut on paths and binary trees
-   with 4, 6 and 8 sites and seeds 0 through 7. Use edges `((i - 1) // 2, i)`
-   for each nonzero site of a binary tree. Rank cases by excess CX. Treat the
-   two decompositions as paired observations. Keep solved cases as regression
-   tests. Compile the reference without its layout as a diagnostic, outside the
-   score.
-3. **Locate the cause.** Reproduce the smallest case with a gap. Inspect the
-   interactions before mapping, the inserted exchanges and the final native
-   gates. Check where a shared parity computation is lost or a cheaper
-   implementation is discarded. Explain the cost difference with a concrete
-   circuit. A router can be optimal for an expensive decomposition.
-4. **Test one general change.** Change one compiler decision at a time. Never
-   special-case benchmark names, fixtures or seeds. Rerun the smallest case
-   first, then the paired cases and controls. Reject illegal gates, incorrect
-   layouts or failed equivalence checks. Record timeouts and missing results as
-   failures.
-5. **Check transfer.** Compile whole applications with one layout per program.
-   Require a gain on unseen workloads within the budget. Hold back different
-   geometries, mode orderings and application blocks. Report per-case costs,
-   excess, fraction closed, exact hits and worst regressions. Report two-qubit
-   depth, total depth and compile time separately. Include the patch and
-   commands needed to replay the comparison.
-
-For a first transfer check, compile a first-order hopping step on a $2\times L$
-lattice in row-major order. Apply horizontal terms before vertical terms.
-Adjacent terms share qubits, so individually optimal layouts can conflict. There
-is no certified minimum for this complete step. Compare the verified native
-counts directly across compiler revisions.
+Adjacent hopping terms share qubits and may favor different layouts. To see how
+these choices interact, compile a full hopping step on a $2\times L$ lattice in
+row-major order. The example applies horizontal terms before vertical terms. The
+benchmark certifies a minimum only for individual terms, so compare the CX
+counts for the full step directly.
 
 ```{code-cell} ipython3
 from qiskit import QuantumCircuit, transpile
