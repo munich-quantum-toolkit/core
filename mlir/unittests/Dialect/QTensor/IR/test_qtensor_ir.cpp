@@ -60,11 +60,11 @@ using namespace mlir::qco;
 
 namespace {
 
-class QTensorTest : public ::testing::Test {
+class QTensorContext : public ::testing::Test {
 protected:
   std::unique_ptr<MLIRContext> context;
 
-  QTensorTest() {
+  QTensorContext() {
     DialectRegistry registry;
     registry.insert<QCODialect, arith::ArithDialect, func::FuncDialect,
                     memref::MemRefDialect, QTensorDialect>();
@@ -72,7 +72,10 @@ protected:
     context->appendDialectRegistry(registry);
     context->loadAllAvailableDialects();
   }
+};
 
+class QTensorTest : public QTensorContext {
+protected:
   /// Count occurrences of a specific op kind inside a module.
   template <typename OpT>
   [[nodiscard]] static std::size_t countOps(ModuleOp module) {
@@ -107,7 +110,6 @@ TEST_F(QTensorTest, PrintsReadableTensorAndQubitNames) {
   EXPECT_NE(text.find(", %q = qtensor.extract"), std::string::npos) << text;
   auto reparsed = parseSourceString<ModuleOp>(text, context.get());
   ASSERT_TRUE(reparsed);
-  EXPECT_TRUE(succeeded(verify(*reparsed)));
 }
 
 TEST_F(QTensorTest, PrintsSourceRegisterNames) {
@@ -164,8 +166,7 @@ TEST_F(QTensorTest, AllocOpStaticTypeWithDynamicSizeOperandFailsVerification) {
   ImplicitLocOpBuilder b(loc, context.get());
   b.setInsertionPointToStart(module->getBody());
 
-  // We need a block argument to act as a non-constant size
-  // Create a func.func to hold the block argument
+  // Use a block argument for a non-constant size.
   auto funcType =
       FunctionType::get(context.get(), {IndexType::get(context.get())}, {});
   auto func = func::FuncOp::create(b, "test", funcType);
@@ -554,7 +555,6 @@ TEST_F(QTensorTest, FreshSlotResetFoldingStopsAtUnknownIndices) {
   })mlir";
   auto program = parseSourceString<ModuleOp>(source, context.get());
   ASSERT_TRUE(program);
-  ASSERT_TRUE(succeeded(verify(*program)));
   ASSERT_TRUE(succeeded(qco::verifyLinearity(*program)));
   ASSERT_TRUE(succeeded(canonicalize(*program)));
   EXPECT_EQ(countOps<qco::ResetOp>(*program), 1U);
@@ -591,7 +591,6 @@ func.func @f(%t: tensor<2x!qco.qubit>) -> tensor<2x!qco.qubit> {
     return module;
   };
 
-  // Takes element 0 out, applies a gate, and puts it back.
   auto program = parse(R"mlir(
   %out, %q = qtensor.extract %t[%c0] : tensor<2x!qco.qubit>
   %g = qco.h %q : !qco.qubit
@@ -607,14 +606,12 @@ func.func @f(%t: tensor<2x!qco.qubit>) -> tensor<2x!qco.qubit> {
   %r = qtensor.insert %g into %out[%c0] : tensor<2x!qco.qubit>
   return %r : tensor<2x!qco.qubit>)mlir");
 
-  // A different gate on the same element.
   auto otherGate = parse(R"mlir(
   %out, %q = qtensor.extract %t[%c0] : tensor<2x!qco.qubit>
   %g = qco.x %q : !qco.qubit
   %r = qtensor.insert %g into %out[%c0] : tensor<2x!qco.qubit>
   return %r : tensor<2x!qco.qubit>)mlir");
 
-  // The same gate on the other element.
   auto otherElement = parse(R"mlir(
   %out, %q = qtensor.extract %t[%c1] : tensor<2x!qco.qubit>
   %g = qco.h %q : !qco.qubit
@@ -639,8 +636,7 @@ func.func @f(%t: tensor<2x!qco.qubit>) -> tensor<2x!qco.qubit> {
 // Only tensors descending from a `qtensor.alloc` join an equivalence group.
 // The `rhs` guard is what stops a tracked left-hand tensor from being compared
 // against a right-hand one that has no group, which would look the group up on
-// a missing key. It is only reachable once the left-hand side is tracked, so
-// it needs a case where the two sides disagree about that.
+// a missing key.
 TEST_F(QTensorTest, DoesNotMatchATrackedTensorAgainstAnUntrackedOne) {
   const auto parse = [&](const char* worked, const char* released) {
     const std::string source = std::string(R"mlir(
@@ -660,10 +656,6 @@ func.func @f(%arg: tensor<2x!qco.qubit>) -> tensor<2x!qco.qubit> {
     return parseSourceString<ModuleOp>(source, context.get());
   };
 
-  // The same shape either way, with the two tensors swapping roles. The one
-  // that is worked on descends from the allocation in the first module and is
-  // the function argument in the second, so it is tracked in one and not in
-  // the other.
   auto allocated = parse("own", "arg");
   auto argument = parse("arg", "own");
   ASSERT_TRUE(allocated);
@@ -686,19 +678,8 @@ struct QTensorIntegrationTestCase {
 };
 
 class QTensorIntegrationTest
-    : public testing::TestWithParam<QTensorIntegrationTestCase> {
-protected:
-  std::unique_ptr<MLIRContext> context;
-
-  QTensorIntegrationTest() {
-    DialectRegistry registry;
-    registry.insert<QCODialect, arith::ArithDialect, func::FuncDialect,
-                    memref::MemRefDialect, QTensorDialect>();
-    context = std::make_unique<MLIRContext>();
-    context->appendDialectRegistry(registry);
-    context->loadAllAvailableDialects();
-  }
-};
+    : public QTensorContext,
+      public testing::WithParamInterface<QTensorIntegrationTestCase> {};
 
 TEST_P(QTensorIntegrationTest, ProgramEquivalence) {
   SCOPED_TRACE(GetParam().name);

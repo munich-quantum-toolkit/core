@@ -527,7 +527,6 @@ TEST_F(GlobalPhaseNormalizationTest,
     }
   )mlir");
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(verify(*moduleOp).succeeded());
   auto function = *moduleOp->getOps<func::FuncOp>().begin();
   ASSERT_EQ(llvm::range_size(function.getBody().getOps<qco::CtrlOp>()), 1U);
 
@@ -620,16 +619,12 @@ TEST_F(GlobalPhaseNormalizationTest, ReorderedQCOControlsThreadCorrectResults) {
     }
   )mlir");
   ASSERT_TRUE(moduleOp);
-  auto cloned = cast<ModuleOp>((*moduleOp)->clone());
-  OwningOpRef<ModuleOp> expected(cloned);
-  mlir::mqt::normalizeGlobalPhases(*moduleOp);
-  ASSERT_TRUE(verify(*moduleOp).succeeded());
+  ASSERT_NO_FATAL_FAILURE(expectNormalizedUnitary(moduleOp, 4));
 
   auto func = *moduleOp->getOps<func::FuncOp>().begin();
   auto controls = llvm::to_vector(func.getBody().getOps<qco::CtrlOp>());
   ASSERT_EQ(controls.size(), 2);
   auto returnOp = cast<func::ReturnOp>(func.getBody().front().getTerminator());
-  ::mqt::test::expectFullUnitaryEqual(*expected, *moduleOp, 4);
   EXPECT_EQ(returnOp.getOperand(3), controls[0].getOutputTarget(0));
 }
 

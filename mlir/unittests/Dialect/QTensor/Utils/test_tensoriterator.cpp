@@ -29,7 +29,6 @@
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/IR/OwningOpRef.h"
 #include "mlir/IR/Value.h"
-#include "mlir/IR/Verifier.h"
 #include "mlir/Parser/Parser.h"
 #include "mlir/Support/LLVM.h"
 
@@ -211,7 +210,6 @@ TEST_F(TensorWireTest, TraversesWhileCarriedTensors) {
   )mlir",
                                               context.get());
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
   ASSERT_TRUE(succeeded(qco::verifyLinearity(*moduleOp)));
   scf::WhileOp loop;
   moduleOp->walk([&](scf::WhileOp op) { loop = op; });

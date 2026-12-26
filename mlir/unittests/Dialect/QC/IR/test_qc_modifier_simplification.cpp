@@ -61,7 +61,6 @@ protected:
     if (!moduleOp) {
       return {};
     }
-    EXPECT_TRUE(succeeded(verify(*moduleOp)));
     PassManager manager(&context_);
     manager.addPass(mlir::mqt::createSimplifyQuantum());
     EXPECT_TRUE(succeeded(manager.run(*moduleOp)));
@@ -80,7 +79,6 @@ TEST_F(QCModifierSimplificationTest, DelayUnitsAreKeywords) {
   )mlir",
                                               &context_);
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
   std::string printed;
   llvm::raw_string_ostream os(printed);
   moduleOp->print(os);
@@ -97,7 +95,7 @@ TEST_F(QCModifierSimplificationTest, DelayUnitsAreKeywords) {
            "!qc.qubit\n return }",
        }) {
     auto invalid = parseSourceString<ModuleOp>(source, &context_);
-    EXPECT_TRUE(!invalid || failed(verify(*invalid))) << source;
+    EXPECT_FALSE(invalid) << source;
   }
 }
 

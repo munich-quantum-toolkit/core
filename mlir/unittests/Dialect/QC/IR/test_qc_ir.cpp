@@ -253,7 +253,6 @@ TEST_F(QCTest, PermitsSequentialAliasesAndUnprovenDynamicReferences) {
   )mlir",
                                               context.get());
   ASSERT_TRUE(moduleOp);
-  EXPECT_TRUE(succeeded(verify(*moduleOp)));
 }
 
 static Value measureRegister(QCProgramBuilder& b, ValueRange qubits) {
@@ -333,7 +332,6 @@ TEST_F(QCTest, PrintsReadableQubitAndMeasurementNames) {
   EXPECT_NE(text.find("%b = qc.measure"), std::string::npos) << text;
   auto reparsed = parseSourceString<ModuleOp>(text, context.get());
   ASSERT_TRUE(reparsed);
-  EXPECT_TRUE(succeeded(verify(*reparsed)));
 }
 
 TEST_F(QCTest, CleanupHoistsAndCoalescesStaticQubits) {
@@ -381,7 +379,6 @@ TEST_F(QCTest, CleanupDoesNotHoistStaticQubitsAcrossIsolationBoundaries) {
   )mlir",
                                               context.get());
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
   ASSERT_TRUE(succeeded(runQCCleanupPipeline(*moduleOp)));
   ASSERT_TRUE(succeeded(verify(*moduleOp)));
 
@@ -907,7 +904,6 @@ TEST_F(QCTest, CleanupPrunesUnreachableUnitaryFunctions) {
   })mlir",
                                               context.get());
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
   ASSERT_TRUE(succeeded(runQCCleanupPipeline(*moduleOp)));
   EXPECT_TRUE(succeeded(verify(*moduleOp)));
   auto entry = mlir::mqt::getEntryPoint(*moduleOp);
