@@ -73,7 +73,7 @@ void measurePhaseRounds(qc::QCProgramBuilder& builder, Value query,
     if (begin == end) {
       return;
     }
-    auto loop = builder.scfFor(
+    auto results = builder.scfFor(
         begin, end, 1, correction, [&](Value round, ValueRange args) {
           init(round);
           builder.p(args.front(), query);
@@ -84,7 +84,7 @@ void measurePhaseRounds(qc::QCProgramBuilder& builder, Value query,
               advancePhaseCorrection(builder, args.front(), bit, half, angle);
           return SmallVector<Value>{next};
         });
-    correction = loop.front();
+    correction = results.front();
   };
   rounds(0, prefix, [&](Value) { builder.h(query); });
   rounds(prefix, precision, prepare);
