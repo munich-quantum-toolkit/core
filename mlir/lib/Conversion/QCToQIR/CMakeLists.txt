@@ -18,6 +18,7 @@ add_mlir_conversion_library(
   PUBLIC
   MQTCompilerTarget
   MLIRMQTTransforms
+  MLIRSupportMQT
   MLIRQIRTransforms
   MLIRIR
   MLIRPass
