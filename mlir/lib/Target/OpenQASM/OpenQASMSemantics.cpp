@@ -1037,11 +1037,11 @@ private:
     std::vector<size_t> depths(syntax.expressions.size(), 1);
     for (const auto [id, expression] : llvm::enumerate(syntax.expressions)) {
       auto depth = size_t{1};
-      if (expression.lhs) {
-        depth = std::max(depth, depths[*expression.lhs] + 1);
-      }
-      if (expression.rhs) {
-        depth = std::max(depth, depths[*expression.rhs] + 1);
+      for (const auto child :
+           {expression.lhs, expression.rhs, expression.step}) {
+        if (child) {
+          depth = std::max(depth, depths[*child] + 1);
+        }
       }
       for (const auto operand : expression.operands) {
         depth = std::max(depth, depths[operand] + 1);
@@ -5254,7 +5254,10 @@ private:
     }
 
     size_t comparisons = 0;
-    if (barrier.operands.size() > 1 &&
+    const bool singleAlias =
+        barrier.operands.size() == 1 && qubits.size() > 1 &&
+        lookup(barrier.operands.front().identifier)->kind == SymbolKind::Alias;
+    if ((barrier.operands.size() > 1 || singleAlias) &&
         !operandsAreDistinct(qubits, comparisons)) {
       return fail(
           location,

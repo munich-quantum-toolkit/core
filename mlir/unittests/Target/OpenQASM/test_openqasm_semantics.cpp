@@ -1202,6 +1202,7 @@ TEST(OpenQASMFrontendTest, DiagnosesUnsupportedDelayForms) {
 TEST(OpenQASMFrontendTest, RejectsDuplicateBarrierQubits) {
   constexpr auto sources = std::to_array<llvm::StringLiteral>({
       "OPENQASM 3.1; qubit q; barrier q, q;",
+      "OPENQASM 3.1; qubit q; let pair = q ++ q; barrier pair;",
       "OPENQASM 3.1; qubit[2] q; barrier q[0], q[0];",
       "OPENQASM 3.1; qubit[2] q; int i = 0; barrier q, q[i];",
       "OPENQASM 3.1; barrier $0, $0;",
@@ -1215,6 +1216,8 @@ TEST(OpenQASMFrontendTest, RejectsDuplicateBarrierQubits) {
     EXPECT_NE(analyzed.diagnostics.front().message.find("same qubit"),
               std::string::npos);
   }
+  EXPECT_TRUE(openqasm::frontend::analyzeOpenQASM(
+      "OPENQASM 3.1; qubit[2] q; let twice = q ++ q; barrier twice[1:2];"));
 }
 
 TEST(OpenQASMFrontendTest, PreservesStandardLibraryIdentity) {
@@ -1834,6 +1837,18 @@ TEST(OpenQASMFrontendTest, BoundsExpressionAndBlockDepth) {
   ASSERT_FALSE(flat);
   ASSERT_FALSE(flat.diagnostics.empty());
   EXPECT_NE(flat.diagnostics.front().message.find("expression depth"),
+            std::string::npos);
+
+  // The range, subscript and sizeof leave 253 levels for the step.
+  std::string slice = "OPENQASM 3.1; array[int, 1] a; uint n = sizeof(a[0:1";
+  for (size_t terms = 1; terms < 253; ++terms) {
+    slice += " + 1";
+  }
+  EXPECT_TRUE(openqasm::frontend::analyzeOpenQASM(slice + ":0]);"));
+  auto deepStep = openqasm::frontend::analyzeOpenQASM(slice + " + 1:0]);");
+  ASSERT_FALSE(deepStep);
+  ASSERT_FALSE(deepStep.diagnostics.empty());
+  EXPECT_NE(deepStep.diagnostics.front().message.find("expression depth"),
             std::string::npos);
 
   std::string nestedExpression = "OPENQASM 3.1; int value = ";
