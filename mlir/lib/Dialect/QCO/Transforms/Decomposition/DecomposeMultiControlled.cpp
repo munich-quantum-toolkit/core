@@ -20,6 +20,7 @@
 #include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/QCOUtils.h"
+#include "mqt/Dialect/QCO/Transforms/Decomposition/Euler.h"
 #include "mqt/Dialect/QCO/Transforms/Mapping/Mapping.h"
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
 #include "mqt/Dialect/QCO/Utils/FunctionUtils.h"
@@ -2340,6 +2341,34 @@ struct DecomposeControlledGatePattern final : OpRewritePattern<CtrlOp> {
 
     if (op.getNumTargets() != 1) {
       return failure();
+    }
+    if (isa<ROp, UOp, U2Op>(inner.getOperation())) {
+      mqt::hoistSupportingOpsBefore(*op.getBody(), inner.getOperation(), op,
+                                    rewriter);
+      rewriter.setInsertionPoint(op);
+      auto loc = op.getLoc();
+      const auto [theta, phi, lambda, phase] =
+          *decomposition::zyzAnglesFromOperation(rewriter, loc, inner);
+      // U = exp(i phase) A X B X C, with A B C = I. Only the two X
+      // gates need controls. The scalar phase acts on the controls.
+      const auto half = mqt::scaleParameter(rewriter, loc, theta, 0.5);
+      const auto negativePhase = mqt::scaleParameter(rewriter, loc, phase, -1.);
+      SmallVector<Value> wires(op.getInputQubits());
+      GateEmitter emitter(rewriter, loc, wires);
+      const auto indices = llvm::to_vector(llvm::seq(numControls + 1));
+      emitter.rz(numControls, decomposition::addRotationParameters(
+                                  rewriter, loc, lambda, negativePhase));
+      emitter.x(indices);
+      if (mqt::parameterToConstantDouble(phase) != 0.) {
+        emitter.p(ArrayRef(indices).drop_back(), phase);
+        emitter.rz(numControls, negativePhase);
+      }
+      emitter.ry(numControls, mqt::scaleParameter(rewriter, loc, half, -1.));
+      emitter.x(indices);
+      emitter.ry(numControls, half);
+      emitter.rz(numControls, phi);
+      rewriter.replaceOp(op, wires);
+      return success();
     }
     if (isa<HOp>(inner.getOperation())) {
       // H = RY(-π/4) X RY(π/4). Only the X needs controls.

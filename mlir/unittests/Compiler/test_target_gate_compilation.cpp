@@ -117,6 +117,9 @@ TEST_F(CompilerPipelineTest, TargetPipelinesCompileCompositeGates) {
       }
     }
   };
+  check("qubit[3] q; ctrl(2) @ U(0.82, -0.31, 0.47) q[2], q[0], q[1];");
+  check("qubit[3] q; ctrl(2) @ u2(0.27, -0.61) q[0], q[2], q[1];");
+  check("qubit[3] q; ctrl(2) @ r(0.43, -0.39) q[1], q[2], q[0];");
   check(R"(gate rotated(t) a { gphase(t); h a; rz(t) a; }
 qubit[4] q;
 pow(2) @ rotated(0.13) q;
