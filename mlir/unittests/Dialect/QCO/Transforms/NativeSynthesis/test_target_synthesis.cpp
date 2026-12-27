@@ -5163,21 +5163,22 @@ TEST_F(TargetSynthesisTest, ConformanceChecksTypeArityAndParameters) {
 
 TEST_F(TargetSynthesisTest, ConformanceChecksNonUnitaryCapabilities) {
   auto module = build([](QCOProgramBuilder& builder) {
-    auto qubit = builder.staticQubit(0);
-    auto [measured, result] = builder.measure(qubit);
-    static_cast<void>(result);
-    measured = builder.reset(measured);
+    auto measured = builder.measure(builder.staticQubit(0)).first;
+    builder.sink(builder.reset(measured));
     return llvm::SmallVector<Value>{};
   });
-  const auto xOnly = valid(
-      Target::create(1, Connectivity::allToAll(),
-                     NativeOperations::fromOperations(
-                         {valid(OperationCapability::create("x", 1, 0))})));
-  const auto diagnostics = expectTargetFailure(
-      *module, xOnly, mlir::qco::createVerifyTargetConformance());
-  EXPECT_NE(diagnostics.find("'qco.measure' with arity 1 and 0 parameter(s)"),
-            std::string::npos)
-      << diagnostics;
+  for (const auto& [supported, expected] : {
+           std::pair{"reset", "'qco.measure' with arity 1 and 0 parameter(s)"},
+           std::pair{"measure", "'qco.reset' with arity 1 and 0 parameter(s)"},
+       }) {
+    const auto target = valid(Target::create(
+        1, Connectivity::allToAll(),
+        NativeOperations::fromOperations(
+            {valid(OperationCapability::create(supported, 1, 0))})));
+    const auto diagnostics = expectTargetFailure(
+        *module, target, mlir::qco::createVerifyTargetConformance());
+    EXPECT_NE(diagnostics.find(expected), std::string::npos) << diagnostics;
+  }
 }
 
 } // namespace mqt::test::qco
