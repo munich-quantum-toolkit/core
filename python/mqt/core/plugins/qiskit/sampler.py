@@ -66,6 +66,7 @@ class QDMISampler(BaseSamplerV2):
         """Configure sampling on a QDMI backend."""
         self.backend = backend
         self.options = Options(**options)
+        self._seed_explicit = "seed_simulator" in options
 
     @override
     def run(
@@ -91,13 +92,10 @@ class QDMISampler(BaseSamplerV2):
         circuits = [circuit for pub in pubs for circuit in pub.parameter_values.bind_all(pub.circuit).flat]
         result = Result()
         if circuits:
-            result = self.backend.run(
-                circuits,
-                memory=True,
-                shots=shots,
-                seed_simulator=self.options.seed_simulator,
-                **(self.options.run_options or {}),
-            ).result()
+            run_options = dict(self.options.run_options or {})
+            if self._seed_explicit or self.options.seed_simulator is not None:
+                run_options["seed_simulator"] = self.options.seed_simulator
+            result = self.backend.run(circuits, memory=True, shots=shots, **run_options).result()
         results = []
         start = 0
         for pub in pubs:

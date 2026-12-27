@@ -357,8 +357,11 @@ mapping keyed by `CustomJobParameter`. Invalid options raise
 `CircuitValidationError` before submission. The backend handles `shots`,
 `memory`, `seed_simulator`, `reservation_id`, and `max_retries` itself.
 
-`backend.set_options(...)` also sets defaults for primitives. Sampler accepts
-`run_options={...}`; Estimator uses backend defaults.
+`backend.set_options(...)` also sets defaults for the sampler and estimator.
+Both use the backend's current `seed_simulator` unless you pass a seed to
+`backend.sampler()` or `backend.estimator()`. Pass `seed_simulator=None` to
+clear it. The sampler also accepts `run_options={...}`. A seed passed directly
+to `backend.sampler()` takes precedence over one in `run_options`.
 
 ## API reference
 
