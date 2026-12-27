@@ -634,7 +634,9 @@ struct CompilerTarget::Storage {
   [[nodiscard]] std::optional<SynthesisBasis>
   resolveSingleQubitBasis(std::optional<ArrayRef<SiteId>> locus) const;
   [[nodiscard]] std::optional<SynthesisBasis> resolveSynthesisBasis();
-  [[nodiscard]] bool coversAllSites(const OperationCapability& operation) const;
+  [[nodiscard]] llvm::SmallBitVector computeSiteCoverage(bool byName) const;
+  [[nodiscard]] bool coversAllSites(const OperationCapability& operation,
+                                    bool byName = false) const;
 
   std::optional<std::string> name;
   std::optional<DurationUnit> durationUnit;
@@ -661,6 +663,8 @@ struct CompilerTarget::Storage {
   // Nonempty keys borrow immutable site tuples owned by operations.
   std::vector<llvm::DenseSet<ArrayRef<SiteId>>> operationSites;
   llvm::SmallBitVector allSiteCoverage;
+  // Empty when every compiler operation has only one reported name.
+  llvm::SmallBitVector nameCoverage;
   SmallVector<GateKind> supportedGates;
   // The prefix contains entanglers usable on every coupling.
   SmallVector<Entangler> entanglers;
@@ -792,6 +796,7 @@ llvm::Error CompilerTarget::Storage::initialize(bool deviceConstraints) {
     maximumDegree = sites.empty() ? 0 : sites.size() - 1;
   }
 
+  bool hasAliases = false;
   if (nativeOperationsKind == NativeOperations::Kind::Explicit) {
     // Devices report broken placements with a fidelity of zero. An operation
     // without any placement left must go, since an empty list means every site.
@@ -846,72 +851,19 @@ llvm::Error CompilerTarget::Storage::initialize(bool deviceConstraints) {
           supportedSites.insert(tupleSites);
         }
       }
-      capabilities[operation.canonicalName()].emplace_back(index);
+      auto& group = capabilities[operation.canonicalName()];
+      if (!group.empty() &&
+          operations[group.front()].name() != operation.name()) {
+        hasAliases = true;
+      }
+      group.emplace_back(index);
       reportedCapabilities[operation.name()].emplace_back(index);
     }
   }
 
-  allSiteCoverage.resize(operations.size());
-  llvm::SmallBitVector coverageComputed(operations.size());
-  for (const auto& [index, operation] : llvm::enumerate(operations)) {
-    if (coverageComputed[index]) {
-      continue;
-    }
-    if (operation.siteTuples().empty()) {
-      allSiteCoverage[index] = true;
-      continue;
-    }
-    size_t count = 1;
-    if (connectivityKind == Connectivity::Kind::Explicit &&
-        operation.arity().value() == 2) {
-      // Each undirected coupling has two ordered placements.
-      count = 2 * couplings.size();
-    } else {
-      for (size_t i = 0; i < operation.arity().value(); ++i) {
-        auto next = llvm::checkedMulUnsigned(count, sites.size() - i);
-        if (!next) {
-          count = 0;
-          break;
-        }
-        count = *next;
-      }
-    }
-    if (count == 0) {
-      continue;
-    }
-    if (operation.siteTuples().size() == count) {
-      allSiteCoverage[index] = true;
-      continue;
-    }
-    const auto found = capabilities.find(operation.canonicalName());
-    assert(found != capabilities.end());
-    if (found->second.size() == 1) {
-      continue;
-    }
-    llvm::DenseSet<ArrayRef<SiteId>> covered;
-    SmallVector<size_t> group;
-    bool unrestricted = false;
-    for (const auto candidateIndex : found->second) {
-      const auto& candidate = operations[candidateIndex];
-      if (candidate.arity() != operation.arity() ||
-          candidate.numParameters() != operation.numParameters() ||
-          candidate.fixedParameters() != operation.fixedParameters() ||
-          candidate.parameterBounds() != operation.parameterBounds()) {
-        continue;
-      }
-      group.push_back(candidateIndex);
-      if (candidate.siteTuples().empty()) {
-        unrestricted = true;
-      } else {
-        for (const auto& tuple : candidate.siteTuples()) {
-          covered.insert(tuple.sites());
-        }
-      }
-    }
-    for (const auto candidateIndex : group) {
-      coverageComputed[candidateIndex] = true;
-      allSiteCoverage[candidateIndex] = unrestricted || covered.size() == count;
-    }
+  allSiteCoverage = computeSiteCoverage(/*byName=*/false);
+  if (hasAliases) {
+    nameCoverage = computeSiteCoverage(/*byName=*/true);
   }
 
   const auto hasSiteTiming =
@@ -955,9 +907,80 @@ llvm::Error CompilerTarget::Storage::initialize(bool deviceConstraints) {
   return llvm::Error::success();
 }
 
+llvm::SmallBitVector
+CompilerTarget::Storage::computeSiteCoverage(bool byName) const {
+  llvm::SmallBitVector coverage(operations.size());
+  llvm::SmallBitVector coverageComputed(operations.size());
+  for (const auto& [index, operation] : llvm::enumerate(operations)) {
+    if (coverageComputed[index]) {
+      continue;
+    }
+    if (operation.siteTuples().empty()) {
+      coverage[index] = true;
+      continue;
+    }
+    size_t count = 1;
+    if (connectivityKind == Connectivity::Kind::Explicit &&
+        operation.arity().value() == 2) {
+      // Each undirected coupling has two ordered placements.
+      count = 2 * couplings.size();
+    } else {
+      for (size_t i = 0; i < operation.arity().value(); ++i) {
+        auto next = llvm::checkedMulUnsigned(count, sites.size() - i);
+        if (!next) {
+          count = 0;
+          break;
+        }
+        count = *next;
+      }
+    }
+    if (count == 0) {
+      continue;
+    }
+    if (operation.siteTuples().size() == count) {
+      coverage[index] = true;
+      continue;
+    }
+    const auto& candidates = byName
+                                 ? reportedCapabilities.at(operation.name())
+                                 : capabilities.at(operation.canonicalName());
+    if (candidates.size() == 1) {
+      continue;
+    }
+    llvm::DenseSet<ArrayRef<SiteId>> covered;
+    SmallVector<size_t> group;
+    bool unrestricted = false;
+    for (const auto candidateIndex : candidates) {
+      const auto& candidate = operations[candidateIndex];
+      if (candidate.canonicalName() != operation.canonicalName() ||
+          candidate.arity() != operation.arity() ||
+          candidate.numParameters() != operation.numParameters() ||
+          candidate.fixedParameters() != operation.fixedParameters() ||
+          candidate.parameterBounds() != operation.parameterBounds()) {
+        continue;
+      }
+      group.push_back(candidateIndex);
+      if (candidate.siteTuples().empty()) {
+        unrestricted = true;
+      } else {
+        for (const auto& tuple : candidate.siteTuples()) {
+          covered.insert(tuple.sites());
+        }
+      }
+    }
+    for (const auto candidateIndex : group) {
+      coverageComputed[candidateIndex] = true;
+      coverage[candidateIndex] = unrestricted || covered.size() == count;
+    }
+  }
+  return coverage;
+}
+
 bool CompilerTarget::Storage::coversAllSites(
-    const OperationCapability& operation) const {
-  return allSiteCoverage[static_cast<size_t>(&operation - operations.data())];
+    const OperationCapability& operation, bool byName) const {
+  const auto& coverage =
+      byName && !nameCoverage.empty() ? nameCoverage : allSiteCoverage;
+  return coverage[static_cast<size_t>(&operation - operations.data())];
 }
 
 static bool
@@ -1753,7 +1776,8 @@ CompilerTarget::OperationMatch CompilerTarget::findOperation(
     return storage_->findCapability(
         storage_->canonicalCandidates(spelling), arity, numParameters, sites,
         variadicOnly, [&](const OperationCapability& operation) {
-          return (sites || storage_->coversAllSites(operation)) &&
+          return (sites ||
+                  storage_->coversAllSites(operation, /*byName=*/true)) &&
                  matchesParameters(operation, parameterAt) &&
                  (!filter || filter(operation));
         });
@@ -1782,7 +1806,7 @@ const CompilerTarget::OperationCapability* CompilerTarget::findNativeCall(
   return storage_->findCapability(
       candidates, arity, std::nullopt, sites, false,
       [&](const OperationCapability& operation) {
-        if ((!sites && !storage_->coversAllSites(operation)) ||
+        if ((!sites && !storage_->coversAllSites(operation, /*byName=*/true)) ||
             (filter && !filter(operation))) {
           return false;
         }
@@ -1847,11 +1871,12 @@ bool CompilerTarget::supportsImpl(::mlir::Operation* operation,
         return body.getParameter(index);
       };
       if (nativeOperationsKind() == NativeOperations::Kind::Explicit &&
-          isStandardGate(body)) {
-        return findOperation(body.getBaseSymbol(), controlled.getNumQubits(),
-                             body.getNumParams(), parameterAt, sites,
-                             controlled.getNumControls())
-                   .capability != nullptr;
+          isStandardGate(body) &&
+          supports(qc::controlledGateName(body.getBaseSymbol(),
+                                          controlled.getNumControls()),
+                   controlled.getNumQubits(), body.getNumParams(), false,
+                   parameterAt)) {
+        return true;
       }
       return supports(body.getBaseSymbol(), controlled.getNumQubits(),
                       body.getNumParams(), /*variadicOnly=*/true, parameterAt);

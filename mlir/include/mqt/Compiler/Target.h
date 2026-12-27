@@ -294,9 +294,9 @@ public:
     std::optional<double> fidelity_;
   };
 
-  /// Native-operation support. Each canonical operation with the same arity,
-  /// parameter count, and fixed parameter values has one native spelling
-  /// across all sites and parameter bounds.
+  /// Native operations and the placements supported by each reported name.
+  ///
+  /// Several names can represent the same compiler operation.
   ///
   /// A target omits placements with a fidelity of zero, and operations without
   /// any other placement.
@@ -568,8 +568,8 @@ public:
   ///
   /// Prefer named controlled operations, then variadic base operations.
   /// Reported names with the same compiler name and signature, such as `cp` and
-  /// `cu1`, are aliases; the first reported one that supports the sites is
-  /// selected. Unknown sites require support at every legal ordered placement.
+  /// `cu1`, are aliases. Select the first name that supports the sites.
+  /// For unknown sites, that name must cover every legal ordered placement.
   /// The capability is null for unsupported operations and unrestricted
   /// native-operation sets.
   [[nodiscard]] OperationMatch
@@ -593,6 +593,8 @@ public:
                     nullptr) const;
 
   /// Resolve a receiver-defined call by its exact reported name when present.
+  ///
+  /// For unknown sites, one name must cover every legal ordered placement.
   /// A native alias requires its reported name and just the parameters
   /// left open by its definition. Other gates allow compiler name matching.
   [[nodiscard]] const OperationCapability*
@@ -635,7 +637,8 @@ public:
   [[nodiscard]] const std::optional<SynthesisBasis>&
   synthesisBasis() const noexcept;
 
-  /// Whether each native capability covers every legal ordered placement.
+  /// Whether each compiler operation covers every legal ordered placement
+  /// across its matching aliases.
   [[nodiscard]] bool hasUniformOperationSupport() const noexcept;
 
   /// Whether native gate counts are independent of the chosen routing edge.

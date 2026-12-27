@@ -450,6 +450,7 @@ TEST(TargetEnvironmentTest, IndexedNativeOnlyOperationsCoverAllSites) {
       };
   const auto complete = targetWith({first, second});
   ASSERT_FALSE(complete.synthesisBasis());
+  EXPECT_NE(complete.findNativeCall("x", 1, {}, std::nullopt), nullptr);
   EXPECT_TRUE(
       mlir::TargetEnvironment(complete, payload).supportsIndexedQubits());
   const auto partial = targetWith({first});
@@ -866,10 +867,14 @@ TEST(CompilerTargetTest, ResolvesSpellingWithCoverageOnEveryCoupling) {
                                             valid(SiteTuple::create({1, 2})),
                                             valid(SiteTuple::create({2, 1})),
                                         }));
+  const auto cnot = valid(OperationCapability::create(
+      "cnot", 2, 0, {valid(SiteTuple::create({0, 1}))}));
   const auto target =
       valid(Target::create(3, Connectivity::fromCouplings({{0, 1}, {1, 2}}),
-                           NativeOperations::fromOperations({cx})));
-  EXPECT_TRUE(target.findOperation("x", 2, {}, std::nullopt, 1).capability);
+                           NativeOperations::fromOperations({cnot, cx})));
+  const auto match = target.findOperation("x", 2, {}, std::nullopt, 1);
+  ASSERT_NE(match.capability, nullptr);
+  EXPECT_EQ(match.capability->name(), "cx");
 }
 
 TEST(CompilerTargetTest, PreservesCalibrationAndResolvesHomogeneousBasis) {
@@ -1752,6 +1757,9 @@ TEST(CompilerTargetTest, SupportsRealQCOOperationsAndStructuralOps) {
       Connectivity::allToAll(), NativeOperations::fromOperations(operations)));
   const std::array<SiteId, 2> forward{10, 20};
   const std::array<SiteId, 2> backward{20, 10};
+  EXPECT_TRUE(aliased.supports(cx));
+  EXPECT_FALSE(aliased.findOperation("x", 2, {}, std::nullopt, 1).capability);
+  EXPECT_EQ(aliased.findNativeCall("cnot", 2, {}, std::nullopt), nullptr);
   EXPECT_EQ(aliased.findOperation("x", 2, {}, forward, 1).capability->name(),
             "cnot");
   EXPECT_EQ(aliased.findOperation("x", 2, {}, backward, 1).capability->name(),
