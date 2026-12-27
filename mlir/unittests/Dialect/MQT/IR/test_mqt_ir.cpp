@@ -1166,13 +1166,17 @@ TEST_F(MQTIRTest, RejectsInvalidInputGroups) {
                                  index = 0 : i64, size = 1 : i64}}) { return }
     }
   )mlir"));
-  EXPECT_FALSE(parse(R"mlir(
-    module {
-      func.func @wrong_integer_type(%arg: f64 {mqt.input_name = "theta[0]",
-          mqt.parameter_group = {identity = "group", name = "theta",
-                                 index = 0 : i32, size = 1 : i64}}) { return }
-    }
-  )mlir"));
+  const std::string group = R"mlir(
+    func.func @wrong_integer_type(%arg: f64 {mqt.input_name = "theta[0]",
+        mqt.parameter_group = {identity = "group", name = "theta", )mlir";
+  for (const auto* fields : {
+           "index = 0 : i32, size = 1 : i64",
+           "index = 0 : si64, size = 1 : i64",
+           "index = 0 : i64, size = 1 : ui64",
+       }) {
+    SCOPED_TRACE(fields);
+    EXPECT_FALSE(parse(group + fields + "}}) { return }"));
+  }
   EXPECT_FALSE(parse(R"mlir(
     module {
       func.func @wrong_name(%arg: f64 {mqt.input_name = "phi[0]",
