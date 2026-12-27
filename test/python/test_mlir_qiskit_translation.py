@@ -3004,7 +3004,7 @@ def test_nested_for_loop_induction_values_remain_lexically_scoped() -> None:
     with circuit.for_loop(range(2), None, None, None, None, label=None) as outer:
         circuit.rz(outer, 0)
         with circuit.for_loop(range(4, 0, -2), None, None, None, None, label=None) as inner:
-            circuit.rx(inner, 0)
+            circuit.rx(inner + outer, 0)
         circuit.ry(outer, 0)
 
     restored = QCProgram.from_qiskit(circuit).to_qiskit()
@@ -3017,7 +3017,7 @@ def test_nested_for_loop_induction_values_remain_lexically_scoped() -> None:
     assert outer_parameter.uuid != inner_parameter.uuid
     assert outer_body.data[0].operation.params[0].uuid == outer_parameter.uuid
     assert outer_body.data[2].operation.params[0].uuid == outer_parameter.uuid
-    assert inner_loop.blocks[0].data[0].operation.params[0].uuid == inner_parameter.uuid
+    assert inner_loop.blocks[0].data[0].operation.params[0] == inner_parameter + outer_parameter
 
 
 def test_generated_loop_parameter_name_avoids_free_symbol_collision() -> None:

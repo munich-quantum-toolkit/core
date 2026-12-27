@@ -139,7 +139,12 @@ struct ExportedInstruction {
   }
 };
 
-using ExportedParameters = llvm::DenseMap<mlir::Value, Parameter>;
+struct CachedParameter {
+  Parameter value;
+  bool used = false;
+};
+
+using ExportedParameters = llvm::DenseMap<mlir::Value, CachedParameter>;
 
 struct ExportedCircuit {
   Parameter globalPhase = Parameter::number(0.0);
@@ -212,7 +217,8 @@ exportParameterImpl(mlir::Value value, ExportedParameters& parameters,
     throwExportedParameterExpressionDepthError();
   }
   if (const auto cached = parameters.find(value); cached != parameters.end()) {
-    return cached->second;
+    cached->second.used = true;
+    return cached->second.value;
   }
   if (++nodes > MAX_PARAMETER_EXPRESSION_NODES) {
     throwExportedParameterExpressionSizeError();
@@ -415,45 +421,6 @@ parameterGroup(const mlir::Attribute attribute) {
   };
 }
 
-[[nodiscard]] static bool parameterUsesName(const Parameter& parameter,
-                                            const std::string_view name) {
-  if (const auto* symbol = parameter.getSymbol()) {
-    return symbol->name == name;
-  }
-  if (const auto* unary = parameter.getUnary()) {
-    return parameterUsesName(*unary->operand, name);
-  }
-  if (const auto* binary = parameter.getBinary()) {
-    return parameterUsesName(*binary->left, name) ||
-           parameterUsesName(*binary->right, name);
-  }
-  return false;
-}
-
-[[nodiscard]] static bool
-circuitUsesParameterName(const ExportedCircuit& circuit,
-                         const std::string_view name) {
-  if (parameterUsesName(circuit.globalPhase, name)) {
-    return true;
-  }
-  for (const auto& instruction : circuit.instructions) {
-    if (llvm::any_of(instruction.parameters, [&](const auto& parameter) {
-          return parameterUsesName(parameter, name);
-        })) {
-      return true;
-    }
-    if (!instruction.controlFlow) {
-      continue;
-    }
-    if (llvm::any_of(instruction.controlFlow->blocks, [&](const auto& block) {
-          return circuitUsesParameterName(block, name);
-        })) {
-      return true;
-    }
-  }
-  return false;
-}
-
 static void validateExportParameters(const ExportedCircuit& circuit) {
   const auto validate = [](const Parameter& parameter) {
     size_t nodes = 0U;
@@ -496,8 +463,9 @@ static void collectParameters(mlir::func::FuncOp function, ExportState& state) {
             index, mlir::mqt::MQTDialect::InputIdAttrHelper::getNameStr())) {
       identity = id.getValue();
     }
-    state.parameters[argument] =
-        Parameter::symbol(name.str(), std::move(group), std::move(identity));
+    state.parameters.try_emplace(
+        argument,
+        Parameter::symbol(name.str(), std::move(group), std::move(identity)));
   }
 }
 
@@ -2257,19 +2225,17 @@ collectFor(mlir::LoopLikeOpInterface loop, ExportedCircuit& containing,
     sourceGroup = parameterGroup(attribute);
     state.parameterGroups.add(*sourceGroup);
   }
-  std::optional<Parameter> loopParameter;
-  std::string loopParameterName;
   if (projection) {
     state.expressionOperations.insert(projection->operations.begin(),
                                       projection->operations.end());
     if (!projection->value.use_empty()) {
-      size_t identity = 0U;
+      std::string name;
       do {
-        identity = state.nextLoopParameter++;
-        loopParameterName = "_mqt_loop_" + std::to_string(identity);
-      } while (!state.usedNames.insert(loopParameterName).second);
-      loopParameter = Parameter::symbol(loopParameterName, sourceGroup);
-      state.parameters[projection->value] = *loopParameter;
+        name = "_mqt_loop_" + std::to_string(state.nextLoopParameter++);
+      } while (!state.usedNames.insert(name).second);
+      state.parameters.try_emplace(
+          projection->value,
+          Parameter::symbol(std::move(name), std::move(sourceGroup)));
     }
   }
   auto body = collectBlock(block, state, controlFlowDepth + 1U);
@@ -2288,9 +2254,11 @@ collectFor(mlir::LoopLikeOpInterface loop, ExportedCircuit& containing,
         .controlFlow = std::move(exit),
     });
   }
-  if (projection && loopParameter &&
-      circuitUsesParameterName(body, loopParameterName)) {
-    result->loop.parameter = *loopParameter;
+  // Only an emitted expression reads the projection from the cache.
+  if (auto it = projection ? state.parameters.find(projection->value)
+                           : state.parameters.end();
+      it != state.parameters.end() && it->second.used) {
+    result->loop.parameter = it->second.value;
     if (count != 0) {
       result->loop.start = checkedAffine(
           projection->multiplier, *mlir::getConstantIntValue(lower),
@@ -2922,7 +2890,8 @@ collectGateDefinition(mlir::func::FuncOp function, const ExportState& entry,
       name = "p" + std::to_string(nextFormal++);
     } while (entry.usedNames.contains(name));
     formalParameters.push_back(std::move(name));
-    state.parameters[argument] = Parameter::symbol(formalParameters.back());
+    state.parameters.try_emplace(argument,
+                                 Parameter::symbol(formalParameters.back()));
   }
   const auto numQubits = function.getNumArguments() - numParameters;
   state.numQubits = checkedIndex(numQubits, "qubit");
