@@ -20,6 +20,7 @@ from qiskit import QuantumCircuit
 from qiskit.circuit import Parameter
 from qiskit.quantum_info import Operator
 from qiskit_support import supports_qiskit_translation
+from typing_extensions import override
 
 from mqt.core.mlir import QCProgram, build_functionality, sample
 
@@ -133,6 +134,20 @@ def array_program() -> QCProgram:
       }
     }
     """)
+
+
+@pytest.mark.parametrize("copy", [False, True])
+def test_binding_rechecks_program_after_lookup(array_program: QCProgram, *, copy: bool) -> None:
+    """A mapping can consume the receiver while supplying a parameter."""
+
+    class Values(UserDict[str, float]):
+        @override
+        def __getitem__(self, key: str) -> float:
+            array_program.to_qco()
+            return super().__getitem__(key)
+
+    with pytest.raises(RuntimeError, match="already been consumed"):
+        array_program.bind_parameters(Values({"offset": 0.25}), copy=copy)
 
 
 @pytest.mark.parametrize("qco", [False, True], ids=["qc", "qco"])

@@ -220,6 +220,8 @@ static void registerParameterBinding(nb::class_<T, mlir::Program>& binding) {
               }
               bindings.emplace(std::move(name), std::move(parameter));
             }
+            // Python callbacks during conversion can consume the program.
+            requireValid(program);
             auto result = copy ? nb::cast(program.copy())
                                : nb::cast(program, nb::rv_policy::reference);
             auto& bound = nb::cast<T&>(result);
@@ -888,7 +890,7 @@ serializeProgram(const nb::handle program, const nb::handle target,
   nb::object header;
   auto native =
       nb::isinstance<mlir::QCProgram>(program)
-          ? nb::cast<const mlir::QCProgram&>(program).copy()
+          ? copyProgram(nb::cast<const mlir::QCProgram&>(program))
           : bindings::qiskit::importCircuit(program, true, false, &header);
   auto compiled = [&] {
     if (nb::isinstance<mlir::TargetEnvironment>(target)) {
