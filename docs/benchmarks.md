@@ -1081,6 +1081,32 @@ assert counts == {"0": 128}
 print(counts)
 ```
 
+### Toffoli-heavy circuits
+
+The `toffoli-heavy` family computes the three-party
+[generalized inner product](https://arxiv.org/abs/1711.10661). Set `triples` to
+a positive number $n$ of disjoint triples of data qubits. The default is two.
+Hadamard gates prepare the data in a uniform superposition. Starting with a
+target in $|0\rangle$, the circuit flips it for each triple in $|111\rangle$.
+The one-bit `result` is the parity of the number of such triples.
+
+Each triple flips the target independently with probability $1/8$, so each
+multiplies $P(0)-P(1)$ by $1-2/8=3/4$. Thus $P(1)=(1-(3/4)^n)/2$.
+
+Each loop iteration selects the next triple by index and uses a
+[clean ancilla](https://arxiv.org/abs/1904.01671) to implement the
+three-controlled $X$ gate with three Toffoli gates. It restores the ancilla to
+$|0\rangle$ before releasing it. At most $3n+2$ qubits are live at once. The
+loop bound $3n$ must fit a signed 64-bit integer and, for `jeff` export, a
+signed 32-bit integer.
+
+```{code-cell} ipython3
+from mqt.core.bench import toffoli_heavy
+
+oracle = toffoli_heavy.ToffoliHeavy(toffoli_heavy.Options(triples=3))
+print(oracle.probability("1"))
+```
+
 ### VQE ansatz
 
 The `vqe-ansatz` family prepares trial states for the

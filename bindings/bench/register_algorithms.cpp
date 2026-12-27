@@ -21,6 +21,7 @@
 #include "bench/Simon.hpp"
 #include "bench/SyndromeMeasurementAndCorrection.hpp"
 #include "bench/Teleportation.hpp"
+#include "bench/ToffoliHeavy.hpp"
 #include "bench/WState.hpp"
 
 #include "register_benchmark.hpp"
@@ -345,6 +346,29 @@ in the :math:`X` basis. The one-bit result is zero on success; Alice's
 measurements stay internal.)pb");
   registerBenchmarkAPI(teleportation);
   return teleportation;
+}
+
+nb::class_<bench::ToffoliHeavy> registerToffoliHeavy(nb::module_& parent) {
+  const auto m = parent.def_submodule(
+      "toffoli_heavy", "Toffoli-heavy benchmark instances and options.");
+  registerOptions<bench::ToffoliHeavyOptions>(
+      m, "Parameters for one Toffoli-heavy benchmark instance.",
+      {
+          R"pb(Number :math:`n` of disjoint triples of data qubits.
+
+Must be positive. The :math:`3n` data qubits must fit a signed 64-bit circuit
+dimension.)pb",
+      });
+  auto toffoliHeavy =
+      nb::class_<bench::ToffoliHeavy>(m, "ToffoliHeavy",
+                                      R"pb(A validated Toffoli-heavy benchmark.
+
+The circuit computes the three-party generalized inner product on a uniform
+superposition. The one-bit result is the parity of the number of triples in
+state :math:`|111\rangle`.)pb");
+  registerBenchmarkAPI(toffoliHeavy,
+                       "options"_a = bench::ToffoliHeavyOptions{});
+  return toffoliHeavy;
 }
 
 nb::class_<bench::WState> registerWState(nb::module_& parent) {

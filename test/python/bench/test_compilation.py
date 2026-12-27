@@ -21,11 +21,11 @@ from qiskit.quantum_info import Operator, Pauli
 from qiskit.transpiler import Target
 from qiskit_support import supports_qiskit_translation
 
-from mqt.core.bench import CostMetric, block_encoding
+from mqt.core.bench import CostMetric, block_encoding, toffoli_heavy
 from mqt.core.bench.hopping import Hopping, Method
 from mqt.core.bench.max_cut import MaxCut
 from mqt.core.bench.routing import Routing
-from mqt.core.mlir import CompilerTarget, OutputFormat, compile_program
+from mqt.core.mlir import CompilerTarget, JeffProgram, OutputFormat, compile_program
 
 if not supports_qiskit_translation():
     pytest.skip("Qiskit version has no compiler translation adapter", allow_module_level=True)
@@ -46,6 +46,35 @@ def test_block_encoding() -> None:
     block = Operator(circuit).data[::2, ::2]
     expected = (3 * np.eye(8) + Pauli("XXX").to_matrix()) / 4
     np.testing.assert_allclose(block, expected, atol=1e-12, rtol=0)
+
+
+@pytest.mark.parametrize("triples", [1, 2])
+def test_toffoli_heavy(triples: int) -> None:
+    """Check the coherent oracle and each released scratch qubit after a binary jeff round trip."""
+    benchmark = toffoli_heavy.ToffoliHeavy(toffoli_heavy.Options(triples=triples))
+    payload = benchmark.generate().to_qco().to_jeff().to_bytes()
+    program = JeffProgram.from_bytes(payload).to_qco()
+    # Expose each scratch lifetime on a separate wire so a dirty release remains observable.
+    program.run_pass_pipeline("func.func(quantum-loop-unroll),inline")
+    circuit = program.to_qiskit()
+    target = 3 * triples
+    assert circuit.num_qubits == target + 1 + triples
+    first = next(i for i, op in enumerate(circuit.data) if op.name == "measure")
+    assert circuit.data[first].qubits == (circuit.qubits[target],)
+    del circuit.data[first:]
+
+    # Cancel preparation on the low data wires. Both target inputs have all high scratch bits zero.
+    preparation = QuantumCircuit(target)
+    preparation.h(range(target))
+    circuit.compose(preparation, front=True, inplace=True)
+    inputs = np.arange(1 << (target + 1))
+    outputs = inputs.copy()
+    for offset in range(0, target, 3):
+        outputs ^= ((inputs >> offset) & 7 == 7) << target
+    # Unit magnitude leaves no amplitude on any other output. The phase must be common to all inputs.
+    amplitudes = Operator(circuit).data[outputs, inputs]
+    np.testing.assert_allclose(amplitudes, amplitudes[0], atol=1e-12, rtol=0)
+    assert abs(amplitudes[0]) == pytest.approx(1.0, abs=1e-12)
 
 
 @pytest.mark.parametrize("method", [Method.GROUPED, Method.SEPARATE, None])
