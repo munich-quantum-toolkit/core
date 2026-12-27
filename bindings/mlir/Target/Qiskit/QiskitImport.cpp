@@ -37,6 +37,7 @@
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/Attributes.h"
+#include "mlir/IR/Block.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/BuiltinTypes.h"
@@ -192,6 +193,7 @@ struct GateImportState {
   bool hasDenseUnitary = false;
   llvm::StringSet<> registerNames;
   llvm::StringMap<llvm::APInt> parameterNames;
+  mlir::Block* moduleBody = nullptr;
   llvm::StringMap<mlir::func::FuncOp> opaqueGates;
   // Equal bodies may share a function while binding different source symbols.
   struct Gate {
@@ -286,10 +288,8 @@ struct GateImportState {
       return function;
     }
     mlir::OpBuilder::InsertionGuard guard(builder);
-    auto moduleOp = builder.getInsertionBlock()
-                        ->getParentOp()
-                        ->getParentOfType<mlir::ModuleOp>();
-    builder.setInsertionPointToStart(moduleOp.getBody());
+    // A loop body may not be attached to the module yet.
+    builder.setInsertionPointToStart(moduleBody);
     function = mlir::func::FuncOp::create(
         builder, builder.getLoc(), uniqueName("opaque"),
         builder.getFunctionType(operands.getTypes(), {}));
@@ -1344,8 +1344,6 @@ static void translateControlFlow(mlir::qc::QCProgramBuilder& builder,
                                                              nullptr);
     auto initial = snapshot.values();
     const auto types = mlir::ValueRange(initial).getTypes();
-    // Build the regions after the loop is in the IR: imported opaque gates
-    // find the module through the parent operations.
     auto loop = mlir::scf::WhileOp::create(builder, types, initial);
     {
       mlir::OpBuilder::InsertionGuard guard(builder);
@@ -2575,6 +2573,7 @@ mlir::QCProgram importCircuit(const nb::handle circuit, const bool native,
   std::iota(qubitMap.begin(), qubitMap.end(), 0U);
   std::iota(clbitMap.begin(), clbitMap.end(), 0U);
   ImportedVariables variables;
+  gateState.moduleBody = function->getBlock();
   gateState.functionNames.insert(function.getName());
   translateCircuit(builder, *view, qubitMap, clbitMap, qubitMap, clbitMap,
                    qubits, classicalBits, {}, globalParameters, gateState, 0U,
