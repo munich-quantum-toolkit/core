@@ -30,9 +30,11 @@
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
+#include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/BuiltinOps.h"
+#include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/Diagnostics.h"
 #include "mlir/IR/DialectRegistry.h"
 #include "mlir/IR/MLIRContext.h"
@@ -728,6 +730,28 @@ TEST_F(CompilerPipelineTest, BaseProfileLowersCompleteTensorLifetime) {
   EXPECT_FALSE(StringRef(*llvmIR).contains("qubit_release"));
 }
 
+TEST_F(CompilerPipelineTest, FixedAngleStorageFeedsGateParameters) {
+  QCProgramBuilder builder(context.get());
+  auto q = builder.allocQubit();
+  auto type = builder.getIntegerType(4);
+  auto slot = memref::AllocaOp::create(builder, MemRefType::get({}, type));
+  auto ticks = arith::ConstantIntOp::create(builder, type, 7);
+  memref::StoreOp::create(builder, ticks, slot);
+  auto loaded = memref::LoadOp::create(builder, slot, {});
+  // Seven sixteenths rounds to a half turn. Truncation would give zero.
+  auto halfTurn = builder.fixedAngleCast(loaded, builder.getI1Type());
+  builder.rx(builder.fixedAngleCast(halfTurn, builder.getF64Type()), q);
+  auto qc =
+      QCProgram::fromModule(context, builder.finalize({builder.measure(q)}));
+  MQT_ASSERT_SUCCESS(qc);
+  auto qcoProgram = std::move(*qc).intoQCO();
+  ASSERT_TRUE(succeeded(qcoProgram));
+  const auto outcomes =
+      qco::sample(mlir::mqt::getEntryPoint(qcoProgram->module()), 4, 42);
+  ASSERT_TRUE(succeeded(outcomes));
+  EXPECT_EQ(*outcomes, (std::map<std::string, size_t>{{"1", 4}}));
+}
+
 TEST_F(CompilerPipelineTest, ClassicalArraysSurviveQCQCOAndQIR) {
   constexpr auto programs = std::to_array<llvm::StringLiteral>({
       R"qasm(OPENQASM 3.0;
@@ -1121,6 +1145,23 @@ TEST_F(CompilerPipelineTest, ClassicalArraysSurviveQCQCOAndQIR) {
         if (bool(copied[0])) { U(angles[0, 0], 0, 0) q; }
         output bit result;
         result = measure q;
+      )qasm",
+      R"qasm(OPENQASM 3.1;
+        qubit q;
+        U(pi, 0, 0) q;
+        bit b = measure q;
+        reset q;
+        array[angle[4], 1] expected = {pi/2};
+        angle[4] a = -pi/8;
+        if (b) { for int i in [0:1] { a += angle[3](pi/4); } }
+        angle[3] rounded;
+        rounded = a;
+        angle[5] wide = -a;
+        if (wide > angle[4](pi/2) && wide / 2 == angle[5](13*pi/16) &&
+            angle[3](a / 2) == 0.0 && rounded == expected[0]) {
+          U(2 * rounded, 0, 0) q;
+        }
+        b = measure q;
       )qasm",
   });
   for (auto source : programs) {

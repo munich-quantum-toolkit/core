@@ -64,9 +64,9 @@ includes switches generated from indexed tables.
 | OpenQASM concept           | Support and restrictions                                                                                                                                                                                                                                           |
 | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Versions and includes      | Versionless input and versions 2.0, 3.0, and 3.1 are accepted within the supported subset below. `stdgates.inc`, `qelib1.inc`, and nested textual includes are supported.                                                                                          |
-| Classical types            | `bit`, `bool`, `int`, `uint`, and `float` declarations are supported, including integer widths 1–64 and `float[64]`. Initialized compile-time `angle[N]` values support widths 1–52. Other sized scalar declarations, complex values, and aliases are unsupported. |
+| Classical types            | MQT Core supports `bit`, `bool`, `int`, `uint`, `float`, and `angle`. Integer widths range from 1 to 64 bits, angle widths from 1 to 52 bits. Only `float[64]` is supported for floats. Complex values and aliases are unsupported.                                |
 | Inputs                     | Global `input float name;` and `input float[64] name;` become named `f64` entry-point arguments in declaration order. Other input types and widths are diagnosed; names beginning `_mqt_` are reserved. Inputs are not implicit outputs.                           |
-| Outputs                    | Explicit `output` declarations are preserved in source order. Without any explicit output, global runtime scalars and bit registers become outputs.                                                                                                                |
+| Outputs                    | Explicit `output` declarations are preserved in source order. Without explicit outputs, global runtime scalars other than angles and all global bit registers become outputs.                                                                                      |
 | Gates                      | Language gates, the standard libraries, custom gates, broadcasting, and `inv`, `ctrl`, `negctrl`, and `pow` modifiers are supported. Custom definitions remain private QC functions instead of being expanded at every use. Recursive custom gates are rejected.   |
 | Quantum statements         | Measurement, reset, barrier, and OpenQASM 3 delays with literal or named durations are supported. A program can use either program qubits or physical qubits.                                                                                                      |
 | Expressions                | Scalar arithmetic, comparisons, Boolean expressions, and the supported math functions are type checked before translation. Initialized bit registers support `~`, `&`, `\|`, `^`, `<<`, `>>`, `popcount`, `rotl`, and `rotr`.                                      |
@@ -333,20 +333,33 @@ expression never reads `x` or divides by zero.
 
 ### Fixed-width angles
 
-Scalar fixed-width angles hold compile-time values. An omitted angle width
-resolves to 52 bits. Both `const angle[N]` and initialized `angle[N]`
-declarations are accepted as write-once values. Initializers and angle casts
-must be compile-time expressions. MQT Core supports float-to-angle conversion,
-angle resizing, unary negation, addition and subtraction, multiplication and
-division by nonnegative integer literals that fit the angle width, comparisons,
-and `sin`, `cos`, and `tan`. Mixed-width angle operands promote to the wider
-width. It uses round-to-nearest, ties-to-even for float conversion and
-narrowing. Scalar angle reassignment, runtime fixed-width angle arithmetic,
-bit-level angle operations, and angle inputs or outputs are unsupported. Angle
-arrays use the same widths and quantization. Their indices can be dynamic, but
-initializers and assigned values must be compile-time float or angle
-expressions. Use `float(angles[i])` for arithmetic or mixed-type comparisons on
-an entry's value in radians; this cast is an MQT Core extension to OpenQASM.
+An `angle[N]` uses the
+[fixed-width angle representation](MQT.md#fixed-width-angles) with $2^N$ ticks
+per turn. The default width is 52 bits. Assign a value before reading the angle.
+You can update it inside a branch or loop.
+
+```openqasm3
+angle[4] phase = -pi / 8;
+if (measured) { phase += angle[4](pi / 4); }
+rx(phase) q;
+```
+
+Here, adding two ticks to 15 wraps to one tick. Negation, addition, subtraction,
+and multiplication wrap at one turn. Multiplication and division require a
+nonnegative integer literal that fits the angle width. Division discards
+fractional ticks and requires a nonzero divisor. Arithmetic and comparisons
+between angles use the wider width.
+
+You can convert a constant float in radians to an angle or change an angle's
+width. Both float conversion and narrowing round to the nearest tick, breaking
+ties toward the even tick. Gates, `sin`, `cos`, and `tan` take radians. The MQT
+Core extension `float(phase)` gives the value in radians. Use it to multiply by
+a variable or compare with a runtime float.
+
+Scalar angle inputs, outputs, and bit-level operations are unsupported. Angle
+arrays use the same widths and rounding. Their indices can be dynamic, but
+initializers and assigned values must be constant float or angle expressions.
+Use `float(angles[i])` for arithmetic or mixed-type comparisons.
 
 ### Indexing and initialization
 
@@ -590,10 +603,10 @@ OpenQASM export supports fixed-size stack arrays, strided and overlapping
 copies, and concatenation. Arrays support one to seven dimensions and up to
 100,000 elements in total, including temporary arrays whose copies cannot be
 folded into one assignment. Export preserves loaded values across writes,
-retains integer bit patterns, and emits angles as floating-point radians. Dense
-constant initialization becomes an array declaration initializer; it must write
-a whole entry-block allocation before any other use. Reimport also requires the
-combined register-and-array limit described above.
+retains integer bit patterns, and emits angle arrays in floating-point radians.
+Dense constant initialization becomes an array declaration initializer; it must
+write a whole entry-block allocation before any other use. Reimport also
+requires the combined register-and-array limit described above.
 
 jeff export flattens fixed-size stack arrays in row-major order and carries
 updates through control flow. Import uses reference storage with copies for live
@@ -847,13 +860,15 @@ separate register. For example, a device can return `10` when the feedback bit
 is one and the requested result is zero. Decoding gives `0`.
 
 Import and export do not preserve `uint`, fixed-angle spelling or width,
-scalar-versus-one-element bit spelling, or scalar output names. Integer
-computations use explicit `int[N]`/`uint[N]` casts, so signedness is chosen by
-each MLIR operation rather than inferred from its source register. Truncation,
-sign/zero extension, arithmetic, bitwise operations, comparisons, shifts, and
-integer selection are supported. Selection uses a fixed-width bit mask and does
-not allocate a temporary register. The frontend accepts the casts and
-expressions emitted by the exporter, including Boolean/integer conversions.
+scalar-versus-one-element bit spelling, or scalar output names. Runtime angle
+arithmetic exports as integer operations with an explicit scale factor for
+conversion to radians. Integer computations use explicit `int[N]`/`uint[N]`
+casts, so signedness is chosen by each MLIR operation rather than inferred from
+its source register. Truncation, sign/zero extension, arithmetic, bitwise
+operations, comparisons, shifts, and integer selection are supported. Selection
+uses a fixed-width bit mask and does not allocate a temporary register. The
+frontend accepts the casts and expressions emitted by the exporter, including
+Boolean/integer conversions.
 
 #### Export limitations
 

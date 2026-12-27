@@ -14,12 +14,21 @@
 #include "mlir/IR/Value.h"
 #include "mlir/Support/LogicalResult.h"
 
+#include <cmath>
 #include <cstdint>
 #include <numbers>
 #include <optional>
 #include <utility>
 
 namespace mlir::mqt {
+
+/// Maximum resolution of a fixed angle in bits.
+inline constexpr unsigned MAX_FIXED_ANGLE_WIDTH = 52;
+
+/// Radians per tick for an unsigned fraction of a turn.
+[[nodiscard]] inline double fixedAngleStep(unsigned width) {
+  return std::ldexp(2 * std::numbers::pi, -static_cast<int>(width));
+}
 
 /// Largest supported magnitude of a global-phase angle in radians.
 inline constexpr double MAX_GLOBAL_PHASE_ANGLE = 1.0e4;
