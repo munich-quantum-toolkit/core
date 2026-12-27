@@ -3692,9 +3692,8 @@ def test_multi_result_boolean_select_round_trip() -> None:
         "  %false = arith.constant false",
         "  scf.yield %false, %true : i1, i1",
         "}",
-        "scf.if %first {",
-        "  qc.x %q : !qc.qubit",
-        "}",
+        "scf.if %first { qc.x %q : !qc.qubit }",
+        "scf.if %second { qc.reset %q : !qc.qubit }",
     ])
 
     circuit = program.to_qiskit()
@@ -5300,12 +5299,12 @@ def test_shallow_list_loop_with_jump_exports(values: list[int]) -> None:
     """Generated dispatch has bounded depth for both regular and irregular lists."""
     circuit = QuantumCircuit(1, 1)
     with circuit.for_loop(values, None, None, None, None, label=None) as index:
-        circuit.rz(index, 0)
+        circuit.rx(index * (np.pi / sum(values)), 0)
         circuit.continue_loop()
     circuit.measure(0, 0)
     program = QCProgram.from_qiskit(circuit)
     restored = program.to_qiskit()
-    assert sample(restored, shots=1, seed=1) == {"0": 1}
+    assert sample(restored, shots=1, seed=1) == {"1": 1}
 
 
 @pytest.mark.parametrize("symbol_position", range(3))
@@ -5350,10 +5349,10 @@ def test_numeric_import_decodes_parameters_at_most_twice(monkeypatch: pytest.Mon
     assert reads <= (0 if tuple(map(int, qiskit.__version__.split(".")[:2])) >= (2, 6) else 2 * len(circuit))
 
 
-@pytest.mark.parametrize("selected", [0, 69, 100])
-def test_large_switch_with_jumps_has_bounded_dispatch(selected: int) -> None:
+@pytest.mark.parametrize(("selected", "expected"), [(0, 0), (69, 70), (100, 101)])
+def test_large_switch_with_jumps_has_bounded_dispatch(selected: int, expected: int) -> None:
     """Switch dispatch remains shallow and chooses the correct case or default."""
-    circuit = QuantumCircuit(1, 8)
+    circuit = QuantumCircuit(2, 8)
     circuit.store(circuit.cregs[0], selected)
     selector = circuit.add_var("selector", expr.lift(circuit.cregs[0]))
     with (
@@ -5363,14 +5362,14 @@ def test_large_switch_with_jumps_has_bounded_dispatch(selected: int) -> None:
         for value in range(70):
             with case(value):
                 if value == 69:
-                    circuit.x(0)
+                    circuit.x(1)
                 circuit.continue_loop()
         with case(CASE_DEFAULT):
             circuit.x(0)
             circuit.continue_loop()
-    circuit.measure(0, 0)
+    circuit.measure([0, 1], [0, 1])
     restored = QCProgram.from_qiskit(circuit).to_qiskit()
-    assert sample(restored, shots=1, seed=1) == sample(circuit, shots=1, seed=1)
+    assert sample(restored, shots=1, seed=1) == {f"{expected:08b}": 1}
 
 
 def test_generated_dispatch_counts_toward_nesting_limit() -> None:
