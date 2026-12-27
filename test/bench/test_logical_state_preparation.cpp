@@ -95,6 +95,8 @@ TEST(LogicalStatePreparation, DescribesJSONSchema) {
       schema.find("\"maximum\":" +
                   std::to_string(LogicalStatePreparationOptions::MAX_DISTANCE)),
       std::string::npos);
+  EXPECT_NE(schema.find(R"("verification_rounds":false)"), std::string::npos);
+  EXPECT_NE(schema.find(R"("distance":{"maximum":4})"), std::string::npos);
 }
 
 TEST(LogicalStatePreparation, RejectsInvalidJSONParameters) {

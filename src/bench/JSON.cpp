@@ -871,6 +871,21 @@ void extendSchema<GHZ>(llvm::json::Object& /*properties*/,
 }
 
 template <>
+void extendSchema<LogicalStatePreparation>(llvm::json::Object& properties,
+                                           llvm::json::Object& parameters) {
+  // JSON Schema cannot compute a minimum from another field.
+  (*properties.getObject("verification_rounds"))["description"] =
+      "Requires distance >= 3 and at least floor((distance - 1) / 2) rounds.";
+  parameters["allOf"] = llvm::json::Array{
+      conditionalProperties("distance", 2,
+                            llvm::json::Object{{"verification_rounds", false}}),
+      conditionalProperties(
+          "verification_rounds", 1,
+          llvm::json::Object{{"distance", llvm::json::Object{{"maximum", 4}}}}),
+  };
+}
+
+template <>
 void extendSchema<QFTAdder>(llvm::json::Object& properties,
                             llvm::json::Object& parameters) {
   constexpr auto maxQubits = QFTAdderOptions::MAX_QUBITS;

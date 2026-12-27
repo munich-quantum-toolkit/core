@@ -488,9 +488,9 @@ The `logical-state-preparation` family prepares $|0_L\rangle$ in the unrotated
 planar surface code. The distance $d$ defaults to three. The $d^2+(d-1)^2$ data
 qubits start in $|0\rangle$, so the $Z$ plaquettes and logical $Z$ already have
 eigenvalue $+1$. Following
-[Dennis et al., Section VIII.B](https://arxiv.org/pdf/quant-ph/0110143#page=29),
-the circuit measures the $X$ sites and applies chains of $Z$ corrections to pair
-defects or connect them to the bottom rough boundary.
+[Dennis et al.](https://arxiv.org/abs/quant-ph/0110143), the circuit measures
+the $X$ sites and applies chains of $Z$ corrections to pair defects or connect
+them to the bottom rough boundary.
 
 **Ideal preparation** uses $d(d-1)$ ancillas and accepts distances of at least
 two. Each $X$ check visits the neighbors in the order used by
@@ -508,10 +508,10 @@ plaquette. A flag ancilla detects errors that could spread from the measurement
 ancilla to several data qubits. Any nonzero syndrome or flag rejects the
 preparation. Each shot makes one attempt.
 
-This adapts
-[Gottesman's verification procedure, Section 13.1.1](https://www.cs.umd.edu/~dgottesm/QECCbook-2026.pdf#page=226)
+The verification rounds combine
+[Gottesman's approach to postselection](https://www.cs.umd.edu/~dgottesm/QECCbook-2026.pdf)
 with
-[Peham et al.'s flagged checks, Section VI and Figure 8](https://www.cda.cit.tum.de/files/eda/2025_prxq_automated_synthesis_state_preparation_circuits.pdf#page=13).
+[flagged checks from Peham et al.](https://arxiv.org/abs/2408.11894).
 With $s\le t$ local Pauli faults, either the initial preparation or at least one
 verification round is fault-free. The rounds need only measure the code
 stabilizers. Each fault can introduce an $X$ component on at most two edges up
