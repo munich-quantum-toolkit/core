@@ -121,15 +121,8 @@ TEST_F(QCOMeasurementLiftingTest, liftMeasurementOverPositiveControl) {
   std::tie(q1, q0) = programBuilder.cx(q1, q0);
   std::tie(q0, q1) = programBuilder.ch(q0, q1);
   std::tie(q0, q1) = programBuilder.cx(q0, q1);
-
-  Value c0;
-  Value c1;
-  std::tie(q0, c0) = programBuilder.measure(q0);
-  std::tie(q1, c1) = programBuilder.measure(q1);
-
-  programBuilder.sink(q0);
-  programBuilder.sink(q1);
-  program = programBuilder.finalize({c0, c1});
+  program = programBuilder.finalize(
+      {programBuilder.measure(q0).second, programBuilder.measure(q1).second});
 
   auto r0 = referenceBuilder.allocQubit();
   auto r1 = referenceBuilder.allocQubit();
@@ -233,16 +226,10 @@ TEST_F(QCOMeasurementLiftingTest,
       programBuilder.ctrl({q1, q2}, {q0}, [&](ValueRange target) {
         return SmallVector<Value>{programBuilder.x(target[0])};
       });
-
-  Value c1;
-  Value c2;
-  std::tie(q1, c1) = programBuilder.measure(q12[0]);
-  std::tie(q2, c2) = programBuilder.measure(q12[1]);
-
-  programBuilder.sink(q0Vec[0]);
-  programBuilder.sink(q1);
-  programBuilder.sink(q2);
-  program = programBuilder.finalize({c1, c2});
+  program = programBuilder.finalize({
+      programBuilder.measure(q12[0]).second,
+      programBuilder.measure(q12[1]).second,
+  });
 
   auto r0 = referenceBuilder.allocQubit();
   auto r1 = referenceBuilder.allocQubit();
@@ -271,15 +258,8 @@ TEST_F(QCOMeasurementLiftingTest,
   const auto q0Input = programBuilder.allocQubit();
   const auto q1Input = programBuilder.allocQubit();
   auto [q0, q1] = programBuilder.crx(std::numbers::pi / 2, q0Input, q1Input);
-
-  Value c0;
-  Value c1;
-  std::tie(q0, c0) = programBuilder.measure(q0);
-  std::tie(q1, c1) = programBuilder.measure(q1);
-
-  programBuilder.sink(q0);
-  programBuilder.sink(q1);
-  program = programBuilder.finalize({c0, c1});
+  program = programBuilder.finalize(
+      {programBuilder.measure(q0).second, programBuilder.measure(q1).second});
 
   auto r0 = referenceBuilder.allocQubit();
   auto r1 = referenceBuilder.allocQubit();
@@ -330,10 +310,7 @@ TEST_F(QCOMeasurementLiftingTest, liftMeasurementOverSingleX) {
 TEST_F(QCOMeasurementLiftingTest, liftMeasurementOverSingleY) {
   auto q = programBuilder.allocQubit();
   q = programBuilder.y(q);
-  Value c;
-  std::tie(q, c) = programBuilder.measure(q);
-  programBuilder.sink(q);
-  program = programBuilder.finalize({c});
+  program = programBuilder.finalize({programBuilder.measure(q).second});
 
   auto r = referenceBuilder.allocQubit();
   auto trueConstant = referenceBuilder.boolConstant(true);
@@ -357,15 +334,11 @@ TEST_F(QCOMeasurementLiftingTest, liftMeasurementOverPhaseGates) {
   q = programBuilder.tdg(q);
   q = programBuilder.p(std::numbers::pi / 2, q);
   q = programBuilder.rz(std::numbers::pi / 2, q);
-  Value c;
-  std::tie(q, c) = programBuilder.measure(q);
-  programBuilder.sink(q);
-  program = programBuilder.finalize({c});
+  program = programBuilder.finalize({programBuilder.measure(q).second});
 
   const auto rInput = referenceBuilder.allocQubit();
-  auto [r, cr] = referenceBuilder.measure(rInput);
-  referenceBuilder.sink(r);
-  reference = referenceBuilder.finalize({cr});
+  reference =
+      referenceBuilder.finalize({referenceBuilder.measure(rInput).second});
 
   checkResult();
 }
@@ -378,19 +351,14 @@ TEST_F(QCOMeasurementLiftingTest, removeRZBeforeObservedMeasurement) {
   Value firstOutcome;
   std::tie(q, firstOutcome) = programBuilder.measure(q);
   q = programBuilder.h(q);
-  Value secondOutcome;
-  std::tie(q, secondOutcome) = programBuilder.measure(q);
-  programBuilder.sink(q);
-  program = programBuilder.finalize({firstOutcome, secondOutcome});
+  program =
+      programBuilder.finalize({firstOutcome, programBuilder.measure(q).second});
 
   const auto rInput = referenceBuilder.h(referenceBuilder.allocQubit());
   auto [r, referenceFirstOutcome] = referenceBuilder.measure(rInput);
   r = referenceBuilder.h(r);
-  Value referenceSecondOutcome;
-  std::tie(r, referenceSecondOutcome) = referenceBuilder.measure(r);
-  referenceBuilder.sink(r);
   reference = referenceBuilder.finalize(
-      {referenceFirstOutcome, referenceSecondOutcome});
+      {referenceFirstOutcome, referenceBuilder.measure(r).second});
 
   checkResult();
 }
@@ -399,15 +367,11 @@ TEST_F(QCOMeasurementLiftingTest, liftMeasurementOverMultipleXY) {
   auto q = programBuilder.allocQubit();
   q = programBuilder.x(q);
   q = programBuilder.y(q);
-  Value c;
-  std::tie(q, c) = programBuilder.measure(q);
-  programBuilder.sink(q);
-  program = programBuilder.finalize({c});
+  program = programBuilder.finalize({programBuilder.measure(q).second});
 
   const auto rInput = referenceBuilder.allocQubit();
-  auto [r, cr] = referenceBuilder.measure(rInput);
-  referenceBuilder.sink(r);
-  reference = referenceBuilder.finalize({cr});
+  reference =
+      referenceBuilder.finalize({referenceBuilder.measure(rInput).second});
 
   checkResult();
 }
@@ -448,27 +412,15 @@ TEST_F(QCOMeasurementLiftingTest, liftMeasurementOverDiagonalGateInControl) {
   const auto q0Input = programBuilder.allocQubit();
   const auto q1Input = programBuilder.allocQubit();
   auto [q0, q1] = programBuilder.cz(q0Input, q1Input);
-
-  Value c0;
-  Value c1;
-  std::tie(q0, c0) = programBuilder.measure(q0);
-  std::tie(q1, c1) = programBuilder.measure(q1);
-
-  programBuilder.sink(q0);
-  programBuilder.sink(q1);
-  program = programBuilder.finalize({c0, c1});
+  program = programBuilder.finalize(
+      {programBuilder.measure(q0).second, programBuilder.measure(q1).second});
 
   auto r0 = referenceBuilder.allocQubit();
   auto r1 = referenceBuilder.allocQubit();
-
-  Value cr0;
-  Value cr1;
-  std::tie(r0, cr0) = referenceBuilder.measure(r0);
-  std::tie(r1, cr1) = referenceBuilder.measure(r1);
-
-  referenceBuilder.sink(r0);
-  referenceBuilder.sink(r1);
-  reference = referenceBuilder.finalize({cr0, cr1});
+  reference = referenceBuilder.finalize({
+      referenceBuilder.measure(r0).second,
+      referenceBuilder.measure(r1).second,
+  });
 
   checkResult();
 }
@@ -520,13 +472,10 @@ TEST_F(QCOMeasurementLiftingTest, dontLiftMeasurementMultipleGatesInControl) {
     auto t = programBuilder.z(target);
     return programBuilder.x(t);
   });
-
-  auto [q0S2, c0] = programBuilder.measure(q0S1);
-  auto [q1S2, c1] = programBuilder.measure(q1S1);
-
-  programBuilder.sink(q0S2);
-  programBuilder.sink(q1S2);
-  program = programBuilder.finalize({c0, c1});
+  program = programBuilder.finalize({
+      programBuilder.measure(q0S1).second,
+      programBuilder.measure(q1S1).second,
+  });
 
   auto r0S0 = referenceBuilder.allocQubit();
   auto r1S0 = referenceBuilder.allocQubit();
@@ -552,16 +501,11 @@ TEST_F(QCOMeasurementLiftingTest, liftMeasurementOverInvertedPhaseGates) {
 
   q = programBuilder.inv(
       q, [&](Value target) { return programBuilder.s(target); });
-
-  Value c;
-  std::tie(q, c) = programBuilder.measure(q);
-  programBuilder.sink(q);
-  program = programBuilder.finalize({c});
+  program = programBuilder.finalize({programBuilder.measure(q).second});
 
   const auto rInput = referenceBuilder.allocQubit();
-  auto [r, cr] = referenceBuilder.measure(rInput);
-  referenceBuilder.sink(r);
-  reference = referenceBuilder.finalize({cr});
+  reference =
+      referenceBuilder.finalize({referenceBuilder.measure(rInput).second});
 
   checkResult();
 }

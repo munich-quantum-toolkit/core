@@ -545,22 +545,14 @@ TEST_F(QCOQubitReuseTest, reuseOneOfThreeQubits) {
   auto q1 = programBuilder.allocQubit();
   auto q2 = programBuilder.allocQubit();
 
-  Value c0;
-  Value c1;
-  Value c2;
-
   q0 = programBuilder.h(q0);
   std::tie(q0, q1) = programBuilder.cx(q0, q1);
   q2 = programBuilder.h(q2);
-
-  std::tie(q0, c0) = programBuilder.measure(q0);
-  std::tie(q1, c1) = programBuilder.measure(q1);
-  std::tie(q2, c2) = programBuilder.measure(q2);
-
-  programBuilder.sink(q0);
-  programBuilder.sink(q1);
-  programBuilder.sink(q2);
-  module = programBuilder.finalize({c0, c1, c2});
+  module = programBuilder.finalize({
+      programBuilder.measure(q0).second,
+      programBuilder.measure(q1).second,
+      programBuilder.measure(q2).second,
+  });
 
   auto r0 = referenceBuilder.allocQubit();
   auto r1 = referenceBuilder.allocQubit();
@@ -593,22 +585,14 @@ TEST_F(QCOQubitReuseTest, reuseAllThreeQubits) {
   auto q1 = programBuilder.allocQubit();
   auto q2 = programBuilder.allocQubit();
 
-  Value c0;
-  Value c1;
-  Value c2;
-
   q0 = programBuilder.h(q0);
   q1 = programBuilder.h(q1);
   q2 = programBuilder.h(q2);
-
-  std::tie(q0, c0) = programBuilder.measure(q0);
-  std::tie(q1, c1) = programBuilder.measure(q1);
-  std::tie(q2, c2) = programBuilder.measure(q2);
-
-  programBuilder.sink(q0);
-  programBuilder.sink(q1);
-  programBuilder.sink(q2);
-  module = programBuilder.finalize({c0, c1, c2});
+  module = programBuilder.finalize({
+      programBuilder.measure(q0).second,
+      programBuilder.measure(q1).second,
+      programBuilder.measure(q2).second,
+  });
 
   auto r0 = referenceBuilder.allocQubit();
 
@@ -638,22 +622,14 @@ TEST_F(QCOQubitReuseTest, reuseIfPathExists) {
   auto q1 = programBuilder.allocQubit();
   auto q2 = programBuilder.allocQubit();
 
-  Value c0;
-  Value c1;
-  Value c2;
-
   q0 = programBuilder.h(q0);
   std::tie(q0, q1) = programBuilder.cx(q0, q1);
   std::tie(q0, q2) = programBuilder.cx(q0, q2);
-
-  std::tie(q0, c0) = programBuilder.measure(q0);
-  std::tie(q1, c1) = programBuilder.measure(q1);
-  std::tie(q2, c2) = programBuilder.measure(q2);
-
-  programBuilder.sink(q0);
-  programBuilder.sink(q1);
-  programBuilder.sink(q2);
-  module = programBuilder.finalize({c0, c1, c2});
+  module = programBuilder.finalize({
+      programBuilder.measure(q0).second,
+      programBuilder.measure(q1).second,
+      programBuilder.measure(q2).second,
+  });
 
   auto r0 = referenceBuilder.allocQubit();
   auto r1 = referenceBuilder.allocQubit();
@@ -685,18 +661,10 @@ TEST_F(QCOQubitReuseTest, singleReuseWithLift) {
   auto q0 = programBuilder.allocQubit();
   auto q1 = programBuilder.allocQubit();
 
-  Value c0;
-  Value c1;
-
   q0 = programBuilder.x(q0);
   q1 = programBuilder.h(q1);
-
-  std::tie(q0, c0) = programBuilder.measure(q0);
-  std::tie(q1, c1) = programBuilder.measure(q1);
-
-  programBuilder.sink(q0);
-  programBuilder.sink(q1);
-  module = programBuilder.finalize({c0, c1});
+  module = programBuilder.finalize(
+      {programBuilder.measure(q0).second, programBuilder.measure(q1).second});
 
   auto r0 = referenceBuilder.allocQubit();
 
@@ -723,23 +691,15 @@ TEST_F(QCOQubitReuseTest, singleReuseWithControlLift) {
   auto q1 = programBuilder.allocQubit();
   auto q2 = programBuilder.allocQubit();
 
-  Value c0;
-  Value c1;
-  Value c2;
-
   q0 = programBuilder.h(q0);
   std::tie(q0, q1) = programBuilder.cx(q0, q1);
   std::tie(q2, q0) = programBuilder.cx(q2, q0);
   q0 = programBuilder.h(q0);
-
-  std::tie(q0, c0) = programBuilder.measure(q0);
-  std::tie(q1, c1) = programBuilder.measure(q1);
-  std::tie(q2, c2) = programBuilder.measure(q2);
-
-  programBuilder.sink(q0);
-  programBuilder.sink(q1);
-  programBuilder.sink(q2);
-  module = programBuilder.finalize({c0, c1, c2});
+  module = programBuilder.finalize({
+      programBuilder.measure(q0).second,
+      programBuilder.measure(q1).second,
+      programBuilder.measure(q2).second,
+  });
 
   ASSERT_TRUE(succeeded(runQubitReusePass(*module, true)));
   ASSERT_TRUE(succeeded(verifyLinearity(*module)));
@@ -763,19 +723,11 @@ TEST_F(QCOQubitReuseTest, singleReuseThroughComplexLift) {
   auto q0 = programBuilder.allocQubit();
   auto q1 = programBuilder.allocQubit();
 
-  Value c0;
-  Value c1;
-
   q0 = programBuilder.h(q0);
   std::tie(q0, q1) = programBuilder.cx(q0, q1);
   q0 = programBuilder.x(q0);
-
-  std::tie(q0, c0) = programBuilder.measure(q0);
-  std::tie(q1, c1) = programBuilder.measure(q1);
-
-  programBuilder.sink(q0);
-  programBuilder.sink(q1);
-  module = programBuilder.finalize({c0, c1});
+  module = programBuilder.finalize(
+      {programBuilder.measure(q0).second, programBuilder.measure(q1).second});
 
   auto r0 = referenceBuilder.allocQubit();
 
@@ -810,22 +762,14 @@ TEST_F(QCOQubitReuseTest, multiReuseLiftOutOfIf) {
   auto q2 = programBuilder.allocQubit();
   auto q0 = programBuilder.allocQubit();
 
-  Value c0;
-  Value c1;
-  Value c2;
-
   q0 = programBuilder.h(q0);
   std::tie(q1, q0) = programBuilder.cx(q1, q0);
   std::tie(q0, q2) = programBuilder.cx(q0, q2);
-
-  std::tie(q0, c0) = programBuilder.measure(q0);
-  std::tie(q1, c1) = programBuilder.measure(q1);
-  std::tie(q2, c2) = programBuilder.measure(q2);
-
-  programBuilder.sink(q0);
-  programBuilder.sink(q1);
-  programBuilder.sink(q2);
-  module = programBuilder.finalize({c0, c1, c2});
+  module = programBuilder.finalize({
+      programBuilder.measure(q0).second,
+      programBuilder.measure(q1).second,
+      programBuilder.measure(q2).second,
+  });
 
   auto r0 = referenceBuilder.allocQubit();
 
