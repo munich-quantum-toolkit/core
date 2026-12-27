@@ -1161,21 +1161,18 @@ TEST_F(JeffRoundTripTest, KeepsWideCustomAndPauliProductGatesCompact) {
 TEST_F(JeffRoundTripTest, RejectsOversizedNestedControlOnUnsupportedGate) {
   auto program = qco::QCOProgramBuilder::build(
       context.get(), [](qco::QCOProgramBuilder& builder) {
-        SmallVector<Value> inputs;
-        for (size_t i = 0; i < 257; ++i) {
-          inputs.push_back(builder.allocQubit());
+        SmallVector<Value> controls;
+        for (size_t i = 0; i < 255; ++i) {
+          controls.push_back(builder.allocQubit());
         }
-        ValueRange wires(inputs);
         auto [unused, targets] = builder.ctrl(
-            wires.take_front(1), wires.drop_front(1), [&](ValueRange args) {
-              auto [controls, target] =
-                  builder.ctrl(args.drop_back(), args.back(),
-                               [&](Value input) { return builder.h(input); });
-              SmallVector<Value> results(controls);
-              results.push_back(target);
-              return results;
+            controls,
+            {builder.allocQubit(), builder.allocQubit(), builder.allocQubit()},
+            [&](ValueRange args) {
+              auto [control, pair] = builder.cdcx(args[0], args[1], args[2]);
+              return SmallVector{control, pair.first, pair.second};
             });
-        return measureToRegister(builder, targets.take_back());
+        return measureToRegister(builder, targets);
       });
   ASSERT_TRUE(program);
   bool diagnosed = false;
