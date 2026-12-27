@@ -8,7 +8,6 @@
  * Licensed under the MIT License
  */
 
-#include "bench/Evaluation.hpp"
 #include "bench/JSON.hpp"
 #include "bench/LogicalStatePreparation.hpp"
 
@@ -24,8 +23,6 @@
 
 namespace mqt::bench {
 
-using test::expectInvalidJSON;
-
 TEST(LogicalStatePreparation, ValidatesDistanceAndChecksTheLogicalState) {
   const auto benchmark = llvm::cantFail(LogicalStatePreparation::create());
   EXPECT_EQ(benchmark.options().distance, 3U);
@@ -39,23 +36,7 @@ TEST(LogicalStatePreparation, ValidatesDistanceAndChecksTheLogicalState) {
     test::expectError(LogicalStatePreparation::create({.distance = distance}),
                       std::errc::invalid_argument);
   }
-  EXPECT_EQ(benchmark.output(), (Output{"result", 1}));
-  EXPECT_DOUBLE_EQ(benchmark.probability("0"), 1.);
-  EXPECT_DOUBLE_EQ(benchmark.probability("1"), 0.);
-  test::expectError(benchmark.evaluate({{"00", 1}}),
-                    std::errc::invalid_argument);
-  test::expectError(benchmark.evaluate({{"x", 1}}),
-                    std::errc::invalid_argument);
-
-  const auto exact = llvm::cantFail(benchmark.evaluate({{"0", 8}}));
-  EXPECT_DOUBLE_EQ(exact.totalVariationDistance, 0.);
-  EXPECT_DOUBLE_EQ(exact.squaredHellingerFidelity, 1.);
-  EXPECT_EQ(exact.successProbability, 1.);
-
-  const auto noisy = llvm::cantFail(benchmark.evaluate({{"0", 6}, {"1", 2}}));
-  EXPECT_DOUBLE_EQ(noisy.totalVariationDistance, 0.25);
-  EXPECT_DOUBLE_EQ(noisy.squaredHellingerFidelity, 0.75);
-  EXPECT_EQ(noisy.successProbability, 0.75);
+  test::expectZeroBitReference(benchmark);
 }
 
 TEST(LogicalStatePreparation, RoundTripsJSON) {
@@ -107,18 +88,10 @@ TEST(LogicalStatePreparation, DescribesJSONSchema) {
 }
 
 TEST(LogicalStatePreparation, RejectsInvalidJSONParameters) {
-  expectInvalidJSON(
-      [] {
-        return parseInstanceSpecificationJSON(
-            R"({"schema_version":1,"benchmark":"logical-state-preparation","parameters":{"distance":1}})");
-      },
-      "distance");
-  expectInvalidJSON(
-      [] {
-        return parseInstanceSpecificationJSON(
-            R"({"schema_version":1,"benchmark":"logical-state-preparation","parameters":{"extra":true}})");
-      },
-      "extra");
+  test::expectInvalidParameters("logical-state-preparation",
+                                R"({"distance":1})", "distance");
+  test::expectInvalidParameters("logical-state-preparation",
+                                R"({"extra":true})", "extra");
 }
 
 } // namespace mqt::bench
