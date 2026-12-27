@@ -1132,11 +1132,8 @@ public:
             opBuilder, loc, catalog->gate,
             alias->expandParameters<Value>(native, constant), bodyQubits);
       }
-      // `u` and the `qelib1.inc` CU3 decomposition apply the exact QC U.
-      if (catalog->gate == qc::StandardGate::BuiltinU ||
-          catalog->gate == qc::StandardGate::U2 ||
-          (catalog->gate == qc::StandardGate::U && catalog->name != "u" &&
-           catalog->name != "cu3")) {
+      if (catalog->availability != frontend::GateAvailability::Native &&
+          frontend::hasSpecialUPhase(catalog->name)) {
         Value phase;
         if (catalog->gate == qc::StandardGate::BuiltinU && !openQASM2) {
           phase = emitOpenQASM3Phase(opBuilder, loc, parameters);
@@ -2635,20 +2632,10 @@ void defineNativeOpenQASM2OpaqueGates(
     if (!supportsGate(name, parameterCount, qubitCount)) {
       continue;
     }
-    const auto* catalog = frontend::lookupGate(name);
-    size_t extraControls = 0;
-    if (catalog == nullptr) {
-      const auto base = name.ltrim('c');
-      extraControls = name.size() - base.size();
-      catalog = frontend::lookupGate(canonicalOperationName(base));
-    }
-    if (catalog == nullptr || catalog->variadicControls) {
-      continue;
-    }
-    auto signature = *catalog;
-    signature.controlCount += extraControls;
-    if (parameterCount != signature.parameterCount ||
-        qubitCount != signature.qubitCount()) {
+    const auto* catalog = frontend::lookupNativeGate(name);
+    if (catalog == nullptr || catalog->variadicControls ||
+        parameterCount != catalog->parameterCount ||
+        qubitCount != catalog->qubitCount()) {
       continue;
     }
     auto* block = function.addEntryBlock();
@@ -2657,7 +2644,7 @@ void defineNativeOpenQASM2OpaqueGates(
     auto parameters = arguments.take_front(parameterCount);
     auto qubits = arguments.drop_front(parameterCount);
     const auto loc = function.getLoc();
-    OpenQASMToQCEmitter::emitCatalogGate(opBuilder, &signature, loc, parameters,
+    OpenQASMToQCEmitter::emitCatalogGate(opBuilder, catalog, loc, parameters,
                                          qubits, /*openQASM2=*/true);
     func::ReturnOp::create(opBuilder, loc);
   }

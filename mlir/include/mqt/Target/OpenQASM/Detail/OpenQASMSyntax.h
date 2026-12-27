@@ -48,6 +48,7 @@ struct Expr {
     Identifier,
     HardwareQubit,
     Call,
+    StandaloneCall, ///< May also denote a gate without qubit operands.
     IntCast,
     BoolCast,
     BitCast,

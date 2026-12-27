@@ -1123,7 +1123,7 @@ private:
     const auto loc = call->location;
     if (mayBeSubroutine && call->modifiers.empty() && call->operands.empty()) {
       SyntaxExpression expression;
-      expression.kind = Expr::Kind::Call;
+      expression.kind = Expr::Kind::StandaloneCall;
       expression.location = loc;
       expression.identifier = call->identifier;
       expression.operands = std::move(call->parameters);

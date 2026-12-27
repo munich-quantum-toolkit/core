@@ -25,8 +25,8 @@ enum class GatePolicy : uint8_t {
   /// Accept only gates the source declares or includes, as the specification
   /// requires.
   Strict,
-  /// Also accept MQT Core's standard gates without declaration and
-  /// zero-initialize OpenQASM 3 bits.
+  /// Also accept MQT Core's standard gates without declaration. In OpenQASM 3,
+  /// recognize native target names for these gates and initialize bits to zero.
   MQTCompatibility,
 };
 } // namespace openqasm::frontend

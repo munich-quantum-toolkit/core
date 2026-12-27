@@ -297,6 +297,14 @@ def test_export_power_cancels_deeply_nested_controls() -> None:
     assert circuit.global_phase == 0
 
 
+def test_native_cu2_keeps_its_relative_phase() -> None:
+    """A native CU2 controls the QC gate without the phase of OpenQASM u2."""
+    source = "OPENQASM 3; negctrl @ cu2(0.2, 0.3) $0, $1, $2;"
+    actual = QCProgram.from_openqasm_str(source).to_qiskit()
+    expected = library.U2Gate(0.2, 0.3).control(2, ctrl_state="10")
+    np.testing.assert_allclose(Operator(actual).data, Operator(expected).data, atol=1e-12, rtol=0)
+
+
 def test_controlled_cu_keeps_its_relative_phase() -> None:
     """An extra control wraps the whole CU, including its phase."""
     circuit = QuantumCircuit(3)

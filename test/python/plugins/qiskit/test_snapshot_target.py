@@ -29,6 +29,7 @@ from mqt.core.mlir import (
     PayloadSpecification,
     ProgramCapability,
     ProgramConstraint,
+    QCProgram,
     TargetEnvironment,
     compile_program,
     serialize_program,
@@ -59,11 +60,19 @@ def backend_for_snapshot(
     return QDMIBackend(device)  # ty: ignore[invalid-argument-type] Prepared snapshot fixture.
 
 
-def serialize_native(target: CompilerTarget, circuit: QuantumCircuit) -> None:
-    """Serialize a native circuit to OpenQASM 3 for a prepared snapshot."""
-    serialize_program(
+def serialize_native(target: CompilerTarget, circuit: QuantumCircuit) -> str:
+    """Return the native OpenQASM 3 payload for a prepared snapshot."""
+    payload = serialize_program(
         circuit, target=TargetEnvironment(target, PayloadSpecification.from_program_format(ProgramFormat.QASM3))
-    )
+    ).payload
+    assert isinstance(payload, str)
+    return payload
+
+
+def assert_native_round_trip(target: CompilerTarget, circuit: QuantumCircuit) -> None:
+    """Compare native OpenQASM with the original circuit, including its phase."""
+    restored = QCProgram.from_openqasm_str(serialize_native(target, circuit)).to_qiskit()
+    np.testing.assert_allclose(Operator(restored).data, Operator(circuit).data, atol=1e-12, rtol=0)
 
 
 def test_snapshot_properties_variants_and_opaque_operations(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -439,14 +448,11 @@ def test_device_snapshot_retains_opaque_native_gates(monkeypatch: pytest.MonkeyP
         assert set(backend.target[name]) == {tuple(sites)}
         circuit.append(backend.target.operation_from_name(name), sites)
     circuit.assign_parameters([0.25] * circuit.num_parameters, inplace=True)
-    program = serialize_program(
-        circuit, target=TargetEnvironment(target, PayloadSpecification.from_program_format(ProgramFormat.QASM3))
-    )
-    assert isinstance(program.payload, str)
-    assert "gpi(0.25) $0;" in program.payload
-    assert "ms(0.25, 0.25, 0.25) $0, $1;" in program.payload
-    assert "xy(0.25) $1, $0;" in program.payload
-    assert "custom_native $0;" in program.payload
+    payload = serialize_native(target, circuit)
+    assert "gpi(0.25) $0;" in payload
+    assert "ms(0.25, 0.25, 0.25) $0, $1;" in payload
+    assert "xy(0.25) $1, $0;" in payload
+    assert "custom_native $0;" in payload
     qir = serialize_program(
         circuit,
         target=TargetEnvironment(target, PayloadSpecification.from_program_format(ProgramFormat.QIR_BASE_STRING)),
@@ -577,11 +583,7 @@ def test_snapshot_variant_names_preserve_native_names(monkeypatch: pytest.Monkey
     circuit.rx(0.8, 1)
     circuit.append(Gate("rx_1", 1, []), [0])
     circuit.append(Gate("zz", 2, []), [0, 1])
-    program = serialize_program(
-        circuit, target=TargetEnvironment(target, PayloadSpecification.from_program_format(ProgramFormat.QASM3))
-    )
-    assert isinstance(program.payload, str)
-    assert "zz $0, $1;" in program.payload
+    assert "zz $0, $1;" in serialize_native(target, circuit)
     coupling = backend.coupling_map
     assert coupling is not None
     assert set(coupling.get_edges()) == {(0, 1)}
@@ -614,6 +616,19 @@ def test_snapshot_projects_only_physical_durations(monkeypatch: pytest.MonkeyPat
         assert coherence is None
 
 
+def test_native_gate_name_conflict() -> None:
+    """A CX calibration named cs would be read back as controlled S."""
+    target = Target(num_qubits=2)
+    target.add_instruction(CXGate(), name="cs")
+    circuit = QuantumCircuit(2)
+    circuit.cx(0, 1)
+    with pytest.raises(ValueError, match="cannot be emitted as native OpenQASM"):
+        serialize_native(CompilerTarget.from_qiskit(target), circuit)
+
+    target.add_instruction(CXGate())
+    assert_native_round_trip(CompilerTarget.from_qiskit(target), circuit)
+
+
 def test_braket_aliases_global_duration_and_native_validation(monkeypatch: pytest.MonkeyPatch) -> None:
     """Native Braket spellings share compiler meaning and global calibration."""
     capability = CompilerTarget.OperationCapability
@@ -636,7 +651,7 @@ def test_braket_aliases_global_duration_and_native_validation(monkeypatch: pytes
     circuit.sx(0)
     circuit.p(0.3, 0)
     circuit.cx(0, 1)
-    serialize_native(target, circuit)
+    assert_native_round_trip(target, circuit)
 
 
 def test_ddsim_target_controlled_gates() -> None:
@@ -657,6 +672,12 @@ def test_ddsim_target_controlled_gates() -> None:
         np.testing.assert_allclose(Operator.from_circuit(compiled).data, Operator(circuit).data, atol=1e-12)
         if width is None:
             assert {"mcx", "mcphase", "c3sx"} <= environment.target.to_qiskit().operation_names
+            assert_native_round_trip(environment.target, circuit)
+
+    circuit.id(0)
+    circuit.cs(1, 2)
+    circuit.csdg(2, 3)
+    assert_native_round_trip(backend.target_environment.target, circuit)
 
 
 def test_mcphase_requires_unrestricted_cp() -> None:
@@ -735,9 +756,7 @@ def test_native_pulse_requires_its_declared_native_name() -> None:
     circuit = QuantumCircuit(1)
     circuit.append(Gate("gpi", 1, [0.25]), [0])
     with pytest.raises(ValueError, match="not native for the target"):
-        serialize_program(
-            circuit, target=TargetEnvironment(target, PayloadSpecification.from_program_format(ProgramFormat.QASM3))
-        )
+        serialize_native(target, circuit)
 
 
 @pytest.mark.parametrize("name", ["gpi", "gpi2"])
