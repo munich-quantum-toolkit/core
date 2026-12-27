@@ -61,12 +61,13 @@ def test_native_programs_preserve_successful_siblings(device: Device) -> None:
 
 
 def test_binary_program_sequence(device: Device) -> None:
-    """A sequence of byte payloads uses the binary submission path."""
-    bitcode = compile_program(PROGRAM, output=OutputFormat.QIR_BASE).to_bitcode()
-    job = device.submit_job((bitcode, bitcode), ProgramFormat.QIR_BASE_MODULE, 4)
+    """Preserve the order of both binary payloads and their results."""
+    one, zero = compile_program([PROGRAM, PROGRAM.replace("x q;", "")], output=OutputFormat.QIR_BASE)
+    bitcodes = (one.to_bitcode(), zero.to_bitcode())
+    job = device.submit_job(bitcodes, ProgramFormat.QIR_BASE_MODULE, 1)
     assert job.wait()
-    assert job.get_program(bytes, 1) == bitcode
-    assert [job.get_counts(i) for i in range(2)] == [{"1": 4}, {"1": 4}]
+    assert tuple(job.get_program(bytes, i) for i in range(2)) == bitcodes
+    assert [job.get_counts(i) for i in range(2)] == [{"1": 1}, {"0": 1}]
 
 
 def test_state_batch_keeps_dense_and_sparse_results_separate() -> None:

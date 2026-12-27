@@ -395,8 +395,9 @@ while (result) {
     ASSERT_TRUE(mlir::succeeded(assembly));
     const auto exported = roundTrip(*assembly, mlir::PayloadEncoding::Text,
                                     mlir::QIRProfile::Adaptive);
-    EXPECT_EQ(sampleQIR(exported), sampleQIR(*assembly));
-    EXPECT_EQ(sampleQIR(exported).front(), row);
+    const std::vector<std::string> expected(4, row);
+    EXPECT_EQ(sampleQIR(*assembly), expected);
+    EXPECT_EQ(sampleQIR(exported), expected);
     // The integer output of the first program stays an entry result.
     EXPECT_EQ(exported.find("int_record_output") != std::string::npos,
               assembly->find("int_record_output") != std::string::npos);
