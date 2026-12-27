@@ -995,7 +995,8 @@ def DecomposeMultiControlled
     `min-qubits` qubits (default 3: everything wider than a two-qubit gate).
     Supported shapes: `qco.ctrl` with a sole `qco.x`, `qco.y`, `qco.z`, `qco.h`,
     `qco.s`, `qco.sdg`, `qco.t`, `qco.tdg`, `qco.sx`, `qco.sxdg`,
-    `qco.rx`, `qco.ry`, `qco.rz`, `qco.rxx`, `qco.ryy`, `qco.rzx`, `qco.rzz`,
+    `qco.rx`, `qco.ry`, `qco.rz`, `qco.r`, `qco.u`, `qco.u2`,
+    `qco.rxx`, `qco.ryy`, `qco.rzx`, `qco.rzz`,
     `qco.swap`, or `qco.p` body, and
     `qco.rccx`. Rotation and phase angles may be constants or runtime SSA values,
     including classical expressions inside the control region.
@@ -1028,6 +1029,7 @@ def DecomposeMultiControlled
     | Y | ≥3 | X decomposition with `S†` before and `S` after on the target |
     | RX/RY/RZ | 3–4 | Gray-code rotations on the target |
     | RX/RY/RZ | ≥5 | Relative-phase control halves with quarter-angle RZ rotations; basis changes give RX/RY |
+    | R/U/U2 | ≥3 | Two controlled X gates and local rotations. U and U2 also apply a phase to the controls. |
     | RXX/RYY/RZX/RZZ | ≥3 | Pauli basis changes and two CX gates around a controlled RZ on the second target |
     | Phase | 3 | Optimized `C^2(P)` |
     | Phase | 4–9 | Relative-phase RZ construction with recursive scalar-phase correction |
