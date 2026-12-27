@@ -1043,7 +1043,8 @@ TEST_F(CompilerPipelineTest, TargetCompilationFusesOnlyWithUsableNativeBasis) {
   using OperationCapability = CompilerTarget::OperationCapability;
   const auto measure =
       llvm::cantFail(OperationCapability::create("measure", 1, 0));
-  const auto x = llvm::cantFail(OperationCapability::create("x", 1, 0));
+  const auto pulse = llvm::cantFail(OperationCapability::create(
+      "rz", 1, 1, {}, std::nullopt, std::nullopt, {0.25}));
   const auto cx = llvm::cantFail(OperationCapability::create("cx", 2, 0));
   const auto dcx = llvm::cantFail(OperationCapability::create("dcx", 2, 0));
   const auto u = llvm::cantFail(OperationCapability::create("u", 1, 3));
@@ -1061,9 +1062,9 @@ TEST_F(CompilerPipelineTest, TargetCompilationFusesOnlyWithUsableNativeBasis) {
   };
   const std::vector cases{
       Case{
-          .name = "cx-only",
-          .target =
-              makeTarget(NativeOperations::fromOperations({x, cx, measure})),
+          .name = "fixed-rz-cx",
+          .target = makeTarget(
+              NativeOperations::fromOperations({pulse, cx, measure})),
           .useDcx = false,
           .expectFusion = false,
       },
@@ -1103,6 +1104,10 @@ TEST_F(CompilerPipelineTest, TargetCompilationFusesOnlyWithUsableNativeBasis) {
         ownedContext.get(), [&](QCOProgramBuilder& builder) {
           auto q0 = builder.staticQubit(0);
           auto q1 = builder.staticQubit(1);
+          if (!testCase.target.synthesisBasis()) {
+            // The individual pulses are native, but their sum is not.
+            q0 = builder.rz(0.25, builder.rz(0.25, q0));
+          }
           for (size_t i = 0; i < inputGateCount; ++i) {
             std::tie(q0, q1) =
                 testCase.useDcx ? builder.dcx(q0, q1) : builder.cx(q0, q1);
@@ -1120,10 +1125,9 @@ TEST_F(CompilerPipelineTest, TargetCompilationFusesOnlyWithUsableNativeBasis) {
     ASSERT_TRUE(mlir::succeeded(program));
 
     if (!testCase.target.synthesisBasis()) {
-      EXPECT_TRUE(mlir::failed(program->compileForTarget(environment)));
-      EXPECT_TRUE(
-          mlir::failed(program->copy().synthesizeForTarget(environment)));
-      continue;
+      auto synthesized = program->copy();
+      ASSERT_TRUE(succeeded(synthesized.synthesizeForTarget(environment)));
+      expectStaticUnitaryEqual(*reference, synthesized.module(), 2);
     }
     ASSERT_TRUE(mlir::succeeded(program->compileForTarget(environment)));
     expectStaticUnitaryEqual(*reference, program->module(), 2);
