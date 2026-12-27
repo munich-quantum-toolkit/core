@@ -347,22 +347,28 @@ def test_qiskit_uninitialized_local() -> None:
         QCProgram.from_qiskit(circuit)
 
 
-@pytest.mark.parametrize("initialize_before", [False, True])
-def test_qiskit_continue_initialization(*, initialize_before: bool) -> None:
-    """Only assignments reached before continue initialize the eventual exit."""
+@pytest.mark.parametrize(("store_before_continue", "store_before_break"), [(False, True), (True, False), (True, True)])
+def test_qiskit_loop_exit_initialization(*, store_before_continue: bool, store_before_break: bool) -> None:
+    """A variable must be initialized on both the break and the final continue."""
     circuit = QuantumCircuit(1, 1)
     variable = expr.Var.new("value", types.Bool())
     circuit.add_uninitialized_var(variable)
+    circuit.measure(0, 0)
     with circuit.for_loop(range(1), None, None, None, None, label=None):
-        if initialize_before:
+        with circuit.if_test((circuit.clbits[0], True)):
+            if store_before_break:
+                local = circuit.add_var("inner", initial=True)
+                circuit.store(variable, local)
+            circuit.break_loop()
+        if store_before_continue:
             circuit.store(variable, True)  # ruff: ignore[boolean-positional-value-in-call] - Qiskit requires a positional value.
         circuit.continue_loop()
-        if not initialize_before:
+        if not store_before_continue:
             circuit.store(variable, True)  # ruff: ignore[boolean-positional-value-in-call] - Qiskit requires a positional value.
     with circuit.if_test(variable):
         circuit.x(0)
     circuit.measure(0, 0)
-    if initialize_before:
+    if store_before_continue and store_before_break:
         check_paths(QCProgram.from_qiskit(circuit), 1)
     else:
         with pytest.raises(RuntimeError, match="initialization"):
