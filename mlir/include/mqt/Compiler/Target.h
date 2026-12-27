@@ -33,6 +33,9 @@ namespace mlir {
 
 class MLIRContext;
 class Operation;
+namespace qco {
+class UnitaryOpInterface;
+} // namespace qco
 
 /// Immutable description of the operations and topology available to
 /// compilation.
@@ -558,13 +561,6 @@ public:
                     std::optional<llvm::ArrayRef<SiteId>> sites,
                     llvm::ArrayRef<std::optional<double>> parameters) const;
 
-  /// Closest fixed P angle within the circular error limit in radians.
-  ///
-  /// Ties favor the smaller value. Unknown sites require uniform support.
-  [[nodiscard]] std::optional<double>
-  nearestFixedPhase(double angle, double maxError,
-                    std::optional<llvm::ArrayRef<SiteId>> sites) const;
-
   /// Native capability and the control packing required by its calling form.
   struct OperationMatch {
     const OperationCapability* capability = nullptr;
@@ -598,6 +594,16 @@ public:
                 std::optional<llvm::ArrayRef<SiteId>> sites, size_t numControls,
                 llvm::function_ref<bool(const OperationCapability&)> filter =
                     nullptr) const;
+
+  /// Visit the fixed parameter tuples available to a standard gate.
+  ///
+  /// Open parameters must satisfy their bounds at the given placement.
+  /// Each tuple borrows storage from this target.
+  void forEachFixedParameters(
+      qco::UnitaryOpInterface gate, size_t numControls,
+      std::optional<llvm::ArrayRef<SiteId>> sites,
+      llvm::function_ref<void(llvm::ArrayRef<std::optional<double>>)> visit)
+      const;
 
   /// Resolve a receiver-defined call by its exact reported name when present.
   /// A native alias requires its reported name and just the parameters

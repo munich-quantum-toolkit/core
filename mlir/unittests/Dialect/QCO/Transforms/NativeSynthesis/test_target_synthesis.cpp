@@ -764,6 +764,10 @@ TEST_F(TargetSynthesisTest, FixedParametersRejectNonNativeValues) {
   }
 }
 
+static auto quantizeAngles(double limit) {
+  return mlir::qco::createTargetNativeSynthesis({.maxAngleError = limit});
+}
+
 TEST_F(TargetSynthesisTest, QuantizeFixedPhasesPerSite) {
   const auto phase = [](double angle, std::vector<SiteTuple> sites = {}) {
     return valid(OperationCapability::create(
@@ -774,38 +778,75 @@ TEST_F(TargetSynthesisTest, QuantizeFixedPhasesPerSite) {
                            NativeOperations::fromOperations({
                                phase(4.5),
                                phase(3.5),
+                               phase(-std::numbers::pi),
+                               phase(std::numbers::pi),
                                phase(4.25, {valid(SiteTuple::create({1}))}),
                            })));
   auto program = build([](QCOProgramBuilder& builder) {
     auto theta = builder.floatConstant(4.24);
     auto a = builder.p(theta, builder.staticQubit(0));
     auto b = builder.p(theta, builder.staticQubit(1));
-    builder.sink(builder.p(4., a)); // Tie at the error limit, above π.
+    a = builder.p(4., a); // Tie at the error limit, above π.
+    builder.sink(builder.p(3.125, a));
     builder.sink(builder.p(3.49 + 2. * std::numbers::pi, b));
     return llvm::SmallVector<Value>{};
   });
   attachTestEnvironment(*program, target);
-  const auto synthesize = [](double limit) {
-    return mlir::qco::createTargetNativeSynthesis({.maxPhaseError = limit});
-  };
   for (double limit : {0., .02}) {
     SCOPED_TRACE(limit);
     OwningOpRef<ModuleOp> copy = program->clone();
-    EXPECT_FALSE(expectFailure(*copy, synthesize(limit)).empty());
+    EXPECT_FALSE(expectFailure(*copy, quantizeAngles(limit)).empty());
   }
-  ASSERT_TRUE(mlir::succeeded(runPass(*program, synthesize(.5))));
+  ASSERT_TRUE(mlir::succeeded(runPass(*program, quantizeAngles(.5))));
   ASSERT_TRUE(mlir::succeeded(
       runPass(*program, mlir::qco::createVerifyTargetConformance())));
   std::vector<std::optional<double>> phases;
   program->walk([&](POp gate) {
     phases.push_back(mlir::mqt::valueToConstantDouble(gate.getTheta()));
   });
-  EXPECT_EQ(phases, (decltype(phases){4.5, 4.25, 3.5, 3.5}));
+  EXPECT_EQ(phases, (decltype(phases){4.5, 4.25, 3.5, std::numbers::pi, 3.5}));
   for (double limit : {-1., std::numeric_limits<double>::infinity()}) {
     EXPECT_NE(
-        expectFailure(*program, synthesize(limit)).find("max-phase-error"),
+        expectFailure(*program, quantizeAngles(limit)).find("max-angle-error"),
         std::string::npos);
   }
+}
+
+TEST_F(TargetSynthesisTest, QuantizeNativeRotations) {
+  const auto target = valid(Target::create(
+      2, Connectivity::allToAll(),
+      NativeOperations::fromOperations({
+          valid(OperationCapability::create("crx", 2, 1, {}, std::nullopt,
+                                            std::nullopt, {.25})),
+          valid(OperationCapability::create("rzz", 2, 1,
+                                            {valid(SiteTuple::create({1, 0}))},
+                                            std::nullopt, std::nullopt, {.5})),
+          valid(OperationCapability::create("r", 1, 2, {}, std::nullopt,
+                                            std::nullopt, {.25, .75})),
+          valid(OperationCapability::create("r", 1, 2, {}, std::nullopt,
+                                            std::nullopt, {.5, .5})),
+      })));
+  const auto circuit = [&](double turns) {
+    return build([&](QCOProgramBuilder& builder) {
+      auto [a, b] = builder.crx(.26 + turns * 2. * std::numbers::pi,
+                                builder.staticQubit(0), builder.staticQubit(1));
+      std::tie(a, b) = builder.rzz(.51, a, b);
+      builder.sink(builder.r(.26, .73, a));
+      builder.sink(b);
+      return llvm::SmallVector<Value>{};
+    });
+  };
+  // RX(2π) changes the relative phase of the control.
+  EXPECT_FALSE(
+      expectTargetFailure(*circuit(1), target, quantizeAngles(.04)).empty());
+  // Both parameters fit separately, but their errors add up to .03.
+  EXPECT_FALSE(
+      expectTargetFailure(*circuit(2), target, quantizeAngles(.025)).empty());
+  auto program = circuit(2);
+  ASSERT_TRUE(
+      mlir::succeeded(runTargetPass(*program, target, quantizeAngles(.04))));
+  EXPECT_TRUE(mlir::succeeded(
+      runPass(*program, mlir::qco::createVerifyTargetConformance())));
 }
 
 TEST_F(TargetSynthesisTest, TwoQubitGateFusionRequiresStrictImprovement) {

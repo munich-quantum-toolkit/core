@@ -85,6 +85,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <numbers>
@@ -1388,15 +1389,20 @@ emitFactors(IRRewriter& rewriter, UnitaryOpInterface op,
 }
 
 namespace {
+using FixedAngles = ArrayRef<std::optional<double>>;
+using GridKey = std::tuple<OperationName, size_t, SiteId, SiteId>;
+using AngleGrid = SmallVector<std::pair<double, FixedAngles>>;
+
 struct NativeEmission {
   IRRewriter& rewriter;
   decomposition::SynthesisPhases& phases;
   bool canEmitRuntimeBranches;
   bool hasSwaps;
-  double maxPhaseError;
+  double maxAngleError;
   bool needsOrientation = false;
   Block* block = nullptr;
   DenseMap<uint64_t, Value> angles{0};
+  DenseMap<GridKey, AngleGrid> grids{0};
 
   auto constant(Location loc) {
     return [this, loc](double value) { return angle(loc, value); };
@@ -1417,8 +1423,126 @@ struct NativeEmission {
     }
     return result;
   }
+
+  void visitNeighbours(const CompilerTarget& target, UnitaryOpInterface gate,
+                       size_t controls, NativeCostAnalysis::Sites placement,
+                       double input, double period,
+                       function_ref<void(FixedAngles)> consider) {
+    const GridKey key{gate->getName(), controls,
+                      placement ? placement->front() : DYNAMIC_SITE,
+                      placement ? placement->back() : DYNAMIC_SITE};
+    auto [it, inserted] = grids.try_emplace(key);
+    auto& grid = it->second;
+    if (inserted) {
+      target.forEachFixedParameters(
+          gate, controls, placement, [&](FixedAngles fixed) {
+            grid.emplace_back(mqt::reduceAngle(*fixed.front(), period), fixed);
+          });
+      llvm::sort(grid, llvm::less_first());
+    }
+    if (grid.empty()) {
+      return;
+    }
+    auto* const pos = llvm::lower_bound(
+        grid, mqt::reduceAngle(input, period),
+        [](const auto& entry, double angle) { return entry.first < angle; });
+    // The two neighbouring directions may each have multiple encodings,
+    // such as -π and π. Compare their original values at the error limit.
+    const auto visit = [&](auto current, const auto& end) {
+      const auto direction = current->first;
+      do {
+        consider(current->second);
+        ++current;
+      } while (current != end && current->first == direction);
+    };
+    visit(pos == grid.end() ? grid.begin() : pos, grid.end());
+    visit(pos == grid.begin() ? grid.rbegin() : std::make_reverse_iterator(pos),
+          grid.rend());
+  }
 };
 } // namespace
+
+/// Subtract first to preserve ties. Reduce separately if subtraction lost
+/// precision or overflowed.
+static double angleDistance(double angle, double value, double period) {
+  const auto [delta, residual] = mqt::twoSum(angle, -value);
+  if (std::abs(delta) > period / 2. && residual != 0.) {
+    return std::abs(mqt::reduceAngle(mqt::reduceAngle(angle, period) -
+                                         mqt::reduceAngle(value, period),
+                                     period));
+  }
+  return std::abs(mqt::reduceAngle(delta, period));
+}
+
+static bool quantizeRotation(UnitaryOpInterface op, Operation* inner,
+                             const CompilerTarget& target,
+                             NativeCostAnalysis::Sites sites,
+                             NativeEmission& emit) {
+  auto* operation = inner != nullptr ? inner : op.getOperation();
+  if (!isSingleAngleRotation(operation) &&
+      !isa<ROp, UOp, U2Op, XXPlusYYOp, XXMinusYYOp>(operation)) {
+    return false;
+  }
+  auto gate = cast<UnitaryOpInterface>(operation);
+  auto params = gate.getParameters();
+  const auto values = llvm::map_to_vector(params, mqt::valueToConstantDouble);
+  // Only theta in a rotation has period 4π. The other angles are phases.
+  constexpr double turn = 2. * std::numbers::pi;
+  const double first = isa<POp, U2Op>(gate) ? turn : 2. * turn;
+  const auto controls = op.getNumControls();
+  if (values.size() == 1 &&
+      (!values.front() || !std::isfinite(*values.front()))) {
+    return false;
+  }
+  double limit = emit.maxAngleError;
+  FixedAngles best;
+  const auto consider = [&](FixedAngles fixed) {
+    double error = 0.;
+    for (const auto [i, value] : llvm::enumerate(fixed)) {
+      if (value) {
+        if (!values[i] || !std::isfinite(*values[i])) {
+          return;
+        }
+        error += angleDistance(*values[i], *value, i == 0 ? first : turn);
+      }
+    }
+    if (error <= limit && (error < limit || best.empty() ||
+                           std::ranges::lexicographical_compare(fixed, best))) {
+      best = fixed;
+      limit = error;
+    }
+  };
+  const auto search = [&](NativeCostAnalysis::Sites placement) {
+    if (values.size() == 1) {
+      emit.visitNeighbours(target, gate, controls, placement, *values.front(),
+                           first, consider);
+    } else {
+      target.forEachFixedParameters(gate, controls, placement, consider);
+    }
+  };
+  search(sites);
+  const auto forward = best;
+  if (sites && op.isTwoQubit() && isOperandSwapInvariant(op)) {
+    search(std::array{(*sites)[1], (*sites)[0]});
+  }
+  if (best.empty()) {
+    return false;
+  }
+  auto& rewriter = emit.rewriter;
+  rewriter.setInsertionPoint(op);
+  rewriter.modifyOpInPlace(gate, [&] {
+    for (const auto [i, value] : llvm::enumerate(best)) {
+      if (value) {
+        gate->setOperand(params.getBeginOperandIndex() + i,
+                         emit.angle(op.getLoc(), *value));
+      }
+    }
+  });
+  if (best != forward) {
+    reorderTwoQubitOperation(rewriter, op);
+  }
+  return true;
+}
 
 // A known zero control makes the first CX of a SWAP redundant.
 static Value emitSwapCX(IRRewriter& rewriter, SWAPOp swap, Value zero = {}) {
@@ -1492,6 +1616,10 @@ lowerNative(UnitaryOpInterface op, const CompilerTarget& target,
   }
   const auto unsupported = [&](StringRef reason) -> std::optional<size_t> {
     if (emit != nullptr) {
+      if (emit->maxAngleError > 0. &&
+          quantizeRotation(op, inner, target, sites, *emit)) {
+        return op.isTwoQubit() ? 1 : 0;
+      }
       operation->emitError()
           << "target-native synthesis cannot lower operation '"
           << operation->getName() << "': " << reason;
@@ -1499,24 +1627,6 @@ lowerNative(UnitaryOpInterface op, const CompilerTarget& target,
     return std::nullopt;
   };
   if (!basis) {
-    if (auto gate = dyn_cast<POp>(operation);
-        gate && emit != nullptr && emit->maxPhaseError > 0.) {
-      const auto theta = mqt::valueToConstantDouble(gate.getTheta());
-      if (!theta || !std::isfinite(*theta)) {
-        return unsupported(
-            "phase quantization requires a finite constant angle");
-      }
-      const auto phase =
-          target.nearestFixedPhase(*theta, emit->maxPhaseError, sites);
-      if (!phase) {
-        return unsupported("no fixed phase within max-phase-error");
-      }
-      return apply(0, [&](IRRewriter& rewriter) {
-        auto angle = emit->angle(gate.getLoc(), *phase);
-        rewriter.modifyOpInPlace(gate,
-                                 [&] { gate.getThetaMutable().set(angle); });
-      });
-    }
     return unsupported("the target has no usable synthesis basis");
   }
   if (op.isSingleQubit()) {
@@ -2487,8 +2597,8 @@ struct TargetNativeSynthesisPass final
 protected:
   void runOnOperation() override {
     ModuleOp moduleOp = getOperation();
-    if (!std::isfinite(maxPhaseError.getValue()) || maxPhaseError < 0.) {
-      moduleOp.emitError("max-phase-error must be finite and non-negative");
+    if (!std::isfinite(maxAngleError.getValue()) || maxAngleError < 0.) {
+      moduleOp.emitError("max-angle-error must be finite and non-negative");
       return signalPassFailure();
     }
     bool needsComposition = false;
@@ -2636,7 +2746,7 @@ protected:
     // original operands and their collected sites. Native gates are already
     // ordered here. Only two-qubit lowering can introduce gates to orient.
     NativeEmission emission(rewriter, phases, canEmitRuntimeBranches, hasSwaps,
-                            maxPhaseError);
+                            maxAngleError);
     const auto result = moduleOp->walk<WalkOrder::PreOrder, ReverseIterator>(
         [&, inputSites =
                 std::exchange(*sites, SiteMap{})](UnitaryOpInterface unitary) {

@@ -11,7 +11,6 @@
 #include "mqt/Compiler/Target.h"
 
 #include "mqt/Dialect/MQT/IR/MQTAttributes.h"
-#include "mqt/Dialect/MQT/Utils/Angles.h"
 #include "mqt/Dialect/MQT/Utils/ConstantFolding.h"
 #include "mqt/Dialect/MQT/Utils/Modifiers.h"
 #include "mqt/Dialect/MQT/Utils/Parameters.h"
@@ -620,6 +619,23 @@ struct CompilerTarget::Storage {
       bool variadicOnly = false, ParameterLookup parameterAt = nullptr,
       function_ref<bool(const OperationCapability&)> capabilityFilter =
           nullptr) const;
+  [[nodiscard]] OperationMatch
+  findOperation(StringRef name, size_t arity, size_t numParameters,
+                std::optional<ArrayRef<SiteId>> sites, size_t numControls,
+                function_ref<bool(const OperationCapability&)> accepts) const;
+  /// Use the same subtraction as acceptsParameter at the tolerance boundary.
+  [[nodiscard]] ArrayRef<size_t> matchingAngles(ArrayRef<size_t> sorted,
+                                                double angle) const {
+    const auto delta = [&](size_t i) {
+      return *operations[i].fixedParameters().front() - angle;
+    };
+    const auto* const begin = llvm::partition_point(sorted, [&](size_t i) {
+      return delta(i) < -mqt::PARAMETER_COMPARISON_TOLERANCE;
+    });
+    return ArrayRef(begin, sorted.end()).take_while([&](size_t i) {
+      return delta(i) <= mqt::PARAMETER_COMPARISON_TOLERANCE;
+    });
+  }
   [[nodiscard]] ArrayRef<size_t> canonicalCandidates(StringRef name) const;
   [[nodiscard]] const OperationCapability*
   findCapability(ArrayRef<size_t> candidates, size_t arity,
@@ -658,6 +674,7 @@ struct CompilerTarget::Storage {
   // Keys borrow the immutable strings owned by operations.
   llvm::DenseMap<StringRef, SmallVector<size_t, 1>> capabilities;
   llvm::DenseMap<StringRef, SmallVector<size_t, 1>> reportedCapabilities;
+  llvm::DenseMap<StringRef, SmallVector<size_t, 0>> fixedAngles;
   // Empty sets mean unrestricted placements or full one-qubit coverage.
   // Nonempty keys borrow immutable site tuples owned by operations.
   std::vector<llvm::DenseSet<ArrayRef<SiteId>>> operationSites;
@@ -852,6 +869,19 @@ llvm::Error CompilerTarget::Storage::initialize(bool deviceConstraints) {
     }
   }
 
+  // Keep the reported order for aliases. Index fixed rotations separately.
+  for (const auto& [symbol, indices] : capabilities) {
+    if (indices.size() > 1 && llvm::all_of(indices, [&](size_t i) {
+          return operations[i].fixedParameters().size() == 1;
+        })) {
+      auto& sorted = fixedAngles[symbol];
+      sorted.assign(indices);
+      std::ranges::sort(sorted, {}, [&](size_t i) {
+        return *operations[i].fixedParameters().front();
+      });
+    }
+  }
+
   allSiteCoverage.resize(operations.size());
   llvm::SmallBitVector coverageComputed(operations.size());
   for (const auto& [index, operation] : llvm::enumerate(operations)) {
@@ -989,6 +1019,24 @@ matchesParameters(const CompilerTarget::OperationCapability& operation,
     }
   }
   return true;
+}
+
+/// A device may report a separate capability for each value of a rotation.
+/// Fold its operand once, and only if a fixed candidate needs it.
+static auto parameterMatcher(CompilerTarget::ParameterLookup parameterAt) {
+  return [parameterAt, folded = false, angle = std::optional<double>{}](
+             const CompilerTarget::OperationCapability& operation) mutable {
+    if (!parameterAt || operation.fixedParameters().size() != 1) {
+      return matchesParameters(operation, parameterAt);
+    }
+    if (!folded) {
+      if (const auto parameter = parameterAt(0)) {
+        angle = mqt::parameterToConstantDouble(*parameter);
+      }
+      folded = true;
+    }
+    return operation.acceptsParameter(0, angle);
+  };
 }
 
 bool CompilerTarget::Storage::supportsOperation(
@@ -1735,36 +1783,6 @@ bool CompilerTarget::supportsOperation(
       });
 }
 
-std::optional<double>
-CompilerTarget::nearestFixedPhase(double angle, double maxError,
-                                  std::optional<ArrayRef<SiteId>> sites) const {
-  const auto available = [&](const OperationCapability& op) {
-    return !op.fixedParameters().empty() &&
-           (sites || storage_->coversAllSites(op));
-  };
-  std::optional<std::pair<double, double>> best;
-  for (const auto index : storage_->canonicalCandidates("p")) {
-    const auto* op =
-        storage_->findCapability(index, 1, 1, sites, false, available);
-    if (op == nullptr) {
-      continue;
-    }
-    const double value = *op->fixedParameters().front();
-    // Subtract first to preserve exact ties. Reduce separately if the
-    // subtraction would lose a small angle or overflow.
-    const auto [delta, residual] = mqt::twoSum(angle, -value);
-    const double error = std::abs(mqt::normalizeAngle(
-        residual == 0.
-            ? delta
-            : mqt::normalizeAngle(angle) - mqt::normalizeAngle(value)));
-    const auto candidate = std::pair{error, value};
-    if (error <= maxError && (!best || candidate < *best)) {
-      best = candidate;
-    }
-  }
-  return best ? std::optional{best->second} : std::nullopt;
-}
-
 CompilerTarget::OperationMatch CompilerTarget::findOperation(
     StringRef name, size_t arity, ArrayRef<std::optional<double>> parameters,
     std::optional<ArrayRef<SiteId>> sites, size_t numControls,
@@ -1780,13 +1798,23 @@ CompilerTarget::OperationMatch CompilerTarget::findOperation(
     ParameterLookup parameterAt, std::optional<ArrayRef<SiteId>> sites,
     size_t numControls,
     function_ref<bool(const OperationCapability&)> filter) const {
+  auto matches = parameterMatcher(parameterAt);
+  const auto accepts = [&](const OperationCapability& operation) {
+    return matches(operation) && (!filter || filter(operation));
+  };
+  return storage_->findOperation(name, arity, numParameters, sites, numControls,
+                                 accepts);
+}
+
+CompilerTarget::OperationMatch CompilerTarget::Storage::findOperation(
+    StringRef name, size_t arity, size_t numParameters,
+    std::optional<ArrayRef<SiteId>> sites, size_t numControls,
+    function_ref<bool(const OperationCapability&)> accepts) const {
   const auto select = [&](StringRef spelling, bool variadicOnly) {
-    return storage_->findCapability(
-        storage_->canonicalCandidates(spelling), arity, numParameters, sites,
+    return findCapability(
+        canonicalCandidates(spelling), arity, numParameters, sites,
         variadicOnly, [&](const OperationCapability& operation) {
-          return (sites || storage_->coversAllSites(operation)) &&
-                 matchesParameters(operation, parameterAt) &&
-                 (!filter || filter(operation));
+          return (sites || coversAllSites(operation)) && accepts(operation);
         });
   };
   if (numControls != 0) {
@@ -1799,6 +1827,29 @@ CompilerTarget::OperationMatch CompilerTarget::findOperation(
       .capability = select(name, numControls != 0),
       .genericControls = numControls != 0,
   };
+}
+
+void CompilerTarget::forEachFixedParameters(
+    qco::UnitaryOpInterface gate, size_t numControls,
+    std::optional<ArrayRef<SiteId>> sites,
+    function_ref<void(ArrayRef<std::optional<double>>)> visit) const {
+  const auto collect = [&](const OperationCapability& cap) {
+    const auto fixed = cap.fixedParameters();
+    const auto parameterAt = [&](size_t i) -> mqt::FloatParameter {
+      if (fixed[i]) {
+        return *fixed[i];
+      }
+      return gate.getParameter(i);
+    };
+    if (!fixed.empty() && (cap.parameterBounds().empty() ||
+                           matchesParameters(cap, parameterAt))) {
+      visit(fixed);
+    }
+    return false;
+  };
+  (void)storage_->findOperation(
+      gate.getBaseSymbol(), gate.getNumQubits() + numControls,
+      gate.getNumParams(), sites, numControls, collect);
 }
 
 const CompilerTarget::OperationCapability* CompilerTarget::findNativeCall(
@@ -1853,11 +1904,28 @@ bool CompilerTarget::supportsImpl(::mlir::Operation* operation,
   const auto supports = [&](StringRef name, size_t arity, size_t parameters,
                             bool variadicOnly = false,
                             ParameterLookup parameterAt = nullptr) {
+    if (parameters == 1 && parameterAt && !storage_->fixedAngles.empty()) {
+      if (const auto found = storage_->fixedAngles.find(name);
+          found != storage_->fixedAngles.end()) {
+        const auto angle = mqt::parameterToConstantDouble(*parameterAt(0));
+        if (!angle || !std::isfinite(*angle)) {
+          return false;
+        }
+        const auto candidates = storage_->matchingAngles(found->second, *angle);
+        return storage_->findCapability(
+                   candidates, arity, 1, sites, variadicOnly,
+                   [&](const auto& cap) {
+                     return (sites || storage_->coversAllSites(cap)) &&
+                            cap.acceptsParameter(0, angle);
+                   }) != nullptr;
+      }
+    }
+    auto matches = parameterMatcher(parameterAt);
     return storage_->supportsOperation(
         name, arity, parameters, sites, variadicOnly, nullptr,
         [&](const auto& capability) {
           return (sites || storage_->coversAllSites(capability)) &&
-                 matchesParameters(capability, parameterAt);
+                 matches(capability);
         });
   };
 
