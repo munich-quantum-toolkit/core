@@ -518,8 +518,7 @@ Matrix4x4 TwoQubitWeylDecomposition::getCanonicalMatrix(double a, double b,
   const auto iSinAMinusB = Complex{0.0, 1.0} * std::sin(a - b);
   const auto iSinAPlusB = Complex{0.0, 1.0} * std::sin(a + b);
 
-  // Closed form of RZZ(-2c) * RYY(-2b) * RXX(-2a) = exp(-i(a XX + b YY + c
-  // ZZ)).
+  // RZZ(-2c) * RYY(-2b) * RXX(-2a) = exp(+i(a XX + b YY + c ZZ)).
   return Matrix4x4::fromElements(
       cosAMinusB * expPlusC, zero, zero, iSinAMinusB * expPlusC, //
       zero, cosAPlusB * expMinusC, iSinAPlusB * expMinusC, zero, //
