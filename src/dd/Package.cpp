@@ -795,7 +795,15 @@ Expected<fp> Package::expectationValue(const mEdge& x, const vEdge& y) {
   const auto yPrime = multiply(x, y);
   const auto expValue = innerProductRec(y, yPrime);
 
-  assert(ComplexNumbers::approximatelyZero(expValue.i));
+  // Cancellation can occur in either the matrix product or the inner product.
+  const auto stateNorm = ComplexNumbers::mag(y.w);
+  const auto productScale = std::max(ComplexNumbers::mag(yPrime.w),
+                                     ComplexNumbers::mag(x.w) * stateNorm);
+  const auto scale = std::max(1., stateNorm * productScale);
+  if (!ComplexNumbers::approximatelyZero(expValue.i / scale)) {
+    return createStringError(std::make_error_code(std::errc::invalid_argument),
+                             "The expectation value must be real.");
+  }
   return expValue.r;
 }
 
