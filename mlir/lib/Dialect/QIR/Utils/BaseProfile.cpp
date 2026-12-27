@@ -11,7 +11,9 @@
 #include "mqt/Dialect/QIR/Utils/QIRUtils.h"
 
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
+#include "mlir/Dialect/LLVMIR/LLVMTypes.h"
 #include "mlir/IR/Block.h"
+#include "mlir/IR/Iterators.h"
 #include "mlir/IR/Operation.h"
 #include "mlir/IR/Value.h"
 #include "mlir/Support/LLVM.h"
@@ -19,6 +21,9 @@
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
+
+#include <cstdint>
+#include <utility>
 
 namespace mlir::qir {
 
@@ -75,7 +80,6 @@ static bool isBaseConstant(Value value) {
 }
 
 LogicalResult verifyBaseInstructions(LLVM::LLVMFuncOp function) {
-  DenseSet<Value> initializedResults;
   const auto result = function.getBody().walk([&](Operation* op) {
     const auto constantOperands =
         llvm::all_of(op->getOperands(), isBaseConstant);
@@ -89,18 +93,12 @@ LogicalResult verifyBaseInstructions(LLVM::LLVMFuncOp function) {
                                                 call.getNumResults() == 0 &&
                                                 constantOperands) {
       const auto name = *call.getCallee();
-      if (name == QIR_MEASURE) {
-        if (call.getNumOperands() != 2) {
-          call.emitError("QIR measurement expects a qubit and a result");
-          return WalkResult::interrupt();
-        }
-        initializedResults.insert(call.getOperand(1));
-      } else if (name == QIR_RECORD_OUTPUT &&
-                 (call.getNumOperands() != 2 ||
-                  !initializedResults.contains(call.getOperand(0)))) {
-        call.emitError("QIR Base Profile requires every output bit to be "
-                       "measured; use Adaptive Profile for initialized "
-                       "classical outputs");
+      if (name == QIR_MEASURE && call.getNumOperands() != 2) {
+        call.emitError("QIR measurement expects a qubit and a result");
+        return WalkResult::interrupt();
+      }
+      if (name == QIR_RECORD_OUTPUT && call.getNumOperands() != 2) {
+        call.emitError("QIR result recording expects a result and a label");
         return WalkResult::interrupt();
       }
       if (name.starts_with(QIR_QIS_PREFIX) || name == QIR_INITIALIZE ||
@@ -112,7 +110,38 @@ LogicalResult verifyBaseInstructions(LLVM::LLVMFuncOp function) {
     op->emitError("operation requires capabilities beyond QIR Base Profile");
     return WalkResult::interrupt();
   });
-  return failure(result.wasInterrupted());
+  if (result.wasInterrupted()) {
+    return failure();
+  }
+
+  // Only direct static pointers can identify the same result across SSA values.
+  const auto resultKey = [](Value pointer) -> std::pair<Value, uint64_t> {
+    if (auto type = dyn_cast<LLVM::LLVMPointerType>(pointer.getType());
+        type && type.getAddressSpace() == 0) {
+      if (const auto id = staticResource(pointer); id && id->isIntN(64)) {
+        return {{}, id->getZExtValue()};
+      }
+    }
+    return {pointer, 0};
+  };
+  DenseSet<std::pair<Value, uint64_t>> initializedResults;
+  // With only unconditional branches, DFS visits each reachable block in
+  // execution order.
+  for (auto& block :
+       ForwardDominanceIterator<>::makeIterable(function.getBody())) {
+    for (auto call : block.getOps<LLVM::CallOp>()) {
+      if (call.getCallee() == QIR_MEASURE) {
+        initializedResults.insert(resultKey(call.getOperand(1)));
+      } else if (call.getCallee() == QIR_RECORD_OUTPUT &&
+                 !initializedResults.contains(resultKey(call.getOperand(0)))) {
+        return call.emitError(
+            "QIR Base Profile requires every output bit to be "
+            "measured; use Adaptive Profile for initialized "
+            "classical outputs");
+      }
+    }
+  }
+  return success();
 }
 
 } // namespace mlir::qir

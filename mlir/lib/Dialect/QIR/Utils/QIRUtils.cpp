@@ -21,6 +21,7 @@
 #include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/Location.h"
+#include "mlir/IR/Matchers.h"
 #include "mlir/IR/Operation.h"
 #include "mlir/IR/SymbolTable.h"
 #include "mlir/IR/Value.h"
@@ -28,6 +29,7 @@
 #include "mlir/Interfaces/DataLayoutInterfaces.h"
 #include "mlir/Support/LLVM.h"
 
+#include "llvm/ADT/APInt.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
@@ -41,6 +43,7 @@
 #include <cassert>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <string>
 
 namespace mlir::qir {
@@ -315,6 +318,17 @@ LLVM::LLVMFuncOp getOrCreateFunctionDeclaration(OpBuilder& builder,
   entries.push_back(irreversible);
   function->setAttr("passthrough", builder.getArrayAttr(entries));
   return function;
+}
+
+std::optional<APInt> staticResource(Value pointer) {
+  if (pointer.getDefiningOp<LLVM::ZeroOp>()) {
+    return APInt(1, 0);
+  }
+  IntegerAttr index;
+  if (matchPattern(pointer, m_Op<LLVM::IntToPtrOp>(m_Constant(&index)))) {
+    return index.getValue();
+  }
+  return std::nullopt;
 }
 
 Value createPointerFromIndex(OpBuilder& builder, const Location loc,

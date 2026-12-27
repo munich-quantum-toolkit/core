@@ -18,12 +18,14 @@
 #include "mlir/IR/ValueRange.h"
 #include "mlir/Support/LLVM.h"
 
+#include "llvm/ADT/APInt.h"
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <variant>
 
@@ -108,6 +110,9 @@ LLVM::LLVMFuncOp getMainFunction(Operation* op);
 LLVM::LLVMFuncOp getOrCreateFunctionDeclaration(OpBuilder& builder,
                                                 Operation* op, StringRef fnName,
                                                 Type fnType);
+
+/// Decode a direct static qubit or result pointer without narrowing its ID.
+[[nodiscard]] std::optional<APInt> staticResource(Value pointer);
 
 /// Create a pointer value from an integer index
 ///

@@ -307,19 +307,6 @@ private:
     return preserved;
   }
 
-  /// Extend the resource capacity to include an ID without overflow.
-  static FailureOr<uint64_t> includeResourceId(IntegerAttr index,
-                                               uint64_t capacity,
-                                               Operation* operation) {
-    const auto& value = index.getValue();
-    if (value.getActiveBits() > 64 ||
-        value.getZExtValue() == std::numeric_limits<uint64_t>::max()) {
-      return operation->emitError("static QIR resource ID requires a capacity "
-                                  "that does not fit in 64 bits");
-    }
-    return std::max(capacity, value.getZExtValue() + 1);
-  }
-
   /// Return the half-open range of scalar qubit operands in a QIS call.
   static std::pair<size_t, size_t> getQubitOperandRange(StringRef callee) {
     if (callee == QIR_MEASURE || callee == QIR_RESET) {
@@ -335,22 +322,6 @@ private:
       }
     }
     return {};
-  }
-
-  /// Extend capacity for a direct static resource pointer, ignoring dynamic
-  /// IDs.
-  static FailureOr<uint64_t> includeStaticResource(Value pointer,
-                                                   uint64_t capacity) {
-    if (pointer.getDefiningOp<LLVM::ZeroOp>()) {
-      return std::max(capacity, uint64_t{1});
-    }
-    auto toPtr = pointer.getDefiningOp<LLVM::IntToPtrOp>();
-    auto constant = toPtr ? toPtr.getArg().getDefiningOp<LLVM::ConstantOp>()
-                          : LLVM::ConstantOp{};
-    auto index =
-        constant ? dyn_cast<IntegerAttr>(constant.getValue()) : IntegerAttr{};
-    return index ? includeResourceId(index, capacity, constant)
-                 : FailureOr<uint64_t>(capacity);
   }
 
   /// Visit incoming values and report whether any were found.
@@ -401,12 +372,13 @@ private:
             llvm::for_each(result.getOperands(), enqueue);
           });
         }
-      } else {
-        auto next = includeStaticResource(value, capacity);
-        if (failed(next)) {
-          return failure();
+      } else if (const auto id = staticResource(value)) {
+        if (id->uge(std::numeric_limits<uint64_t>::max())) {
+          return value.getDefiningOp()->emitError(
+              "static QIR resource ID requires a capacity that does not fit in "
+              "64 bits");
         }
-        capacity = *next;
+        capacity = std::max(capacity, id->getZExtValue() + 1);
       }
     }
     return capacity;
