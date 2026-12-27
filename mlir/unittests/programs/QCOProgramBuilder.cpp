@@ -807,7 +807,10 @@ ValueRange QCOProgramBuilder::scfFor(
         "scf.for body must return exactly one value per iter arg");
   }
   validateControlFlowResults(iterArgs, bodyResults);
-  scf::YieldOp::create(*this, bodyResults);
+  // MLIR inserts the yield for a loop without iterated values.
+  if (!bodyResults.empty()) {
+    scf::YieldOp::create(*this, bodyResults);
+  }
 
   updateQubitValueTracking(bodyResults, forOp.getResults());
 
@@ -842,12 +845,13 @@ ValueRange QCOProgramBuilder::scfWhile(
     if (createYield) {
       scf::YieldOp::create(*this, results);
     } else {
-      auto* terminator = block->getTerminator();
-      if (!isa_and_nonnull<scf::ConditionOp>(terminator)) {
+      auto conditionOp = block->empty()
+                             ? scf::ConditionOp{}
+                             : dyn_cast<scf::ConditionOp>(block->back());
+      if (!conditionOp) {
         llvm::reportFatalUsageError(
             "scf.while beforeBody must terminate with scf.condition");
       }
-      auto conditionOp = cast<scf::ConditionOp>(terminator);
       if (conditionOp.getArgs() != results) {
         llvm::reportFatalUsageError(
             "scf.while beforeBody must return the args of scf.condition");

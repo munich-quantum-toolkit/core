@@ -582,6 +582,17 @@ TEST_F(QCOTest, BuilderIfReturnsOnlyClassicalValues) {
   EXPECT_TRUE(succeeded(qco::verifyLinearity(*moduleOp)));
 }
 
+TEST_F(QCOTest, BuilderLoopsWithoutCarriedValues) {
+  QCOProgramBuilder builder(context.get());
+  const auto empty = [](ValueRange) { return SmallVector<Value>{}; };
+  EXPECT_DEATH(builder.scfWhile({}, empty, empty),
+               "beforeBody must terminate with scf.condition");
+  builder.scfFor(0, 2, 1, {},
+                 [](Value, ValueRange) { return SmallVector<Value>{}; });
+  auto moduleOp = builder.finalize();
+  EXPECT_TRUE(succeeded(verify(*moduleOp)));
+}
+
 TEST_F(QCOTest, BuilderLoopsCarryClassicalValues) {
   for (unsigned kind : {1, 2}) {
     SCOPED_TRACE(kind);
