@@ -1532,26 +1532,6 @@ module {
   EXPECT_TRUE(failed(sample(func, 64, 42, bindings)));
 }
 
-TEST_F(QCODDFunctionalityTest, DisabledContextUsesOneSamplingWorker) {
-  auto mod = buildModule([](QCOProgramBuilder& b) {
-    auto [q, bit] = b.measure(b.h(b.staticQubit(0)));
-    q = b.qcoIf(
-        bit, q, [&](Value arg) { return b.x(arg); },
-        [&](Value arg) { return arg; });
-    b.sink(q);
-    return bit;
-  });
-  ASSERT_TRUE(mod);
-  context->disableMultithreading();
-  const auto serial =
-      sample(mainFunc(*mod), 512, 29, DDArgumentBindings{}, nullptr, {}, 1);
-  const auto capped =
-      sample(mainFunc(*mod), 512, 29, DDArgumentBindings{}, nullptr, {}, 4);
-  ASSERT_TRUE(succeeded(serial));
-  ASSERT_TRUE(succeeded(capped));
-  EXPECT_EQ(*capped, *serial);
-}
-
 TEST_F(QCODDFunctionalityTest, SampleHandlesZeroShotsAndSimulationFailure) {
   auto unitary = buildModule([](QCOProgramBuilder& b) {
     auto q = b.x(b.staticQubit(0));
@@ -3004,21 +2984,23 @@ TEST_F(QCODDFunctionalityTest, SampleFallbackHonorsExternalWorkerGrant) {
     ASSERT_TRUE(succeeded(granted));
     EXPECT_EQ(*granted, *histogram);
   }
-  if (dd::WorkerBudget{}.limit() < 2) {
-    GTEST_SKIP() << "External worker grants require two worker slots";
-  }
-  size_t requestedWorkers = 0;
-  const auto fullGrant =
-      sample(mainFunc(*mod), 1024, 9, DDArgumentBindings{}, nullptr, {}, 0);
-  const auto capped = sample(mainFunc(*mod), 1024, 9, DDArgumentBindings{},
-                             nullptr, {}, 0, [&](size_t requested) {
-                               requestedWorkers = requested;
-                               return size_t{1};
-                             });
+  constexpr size_t shots = 512; // Request two workers in automatic mode.
+  const bool spareWorkers = dd::WorkerBudget{}.limit() > 1;
+  const auto fullGrant = sample(mainFunc(*mod), shots, 9);
   ASSERT_TRUE(succeeded(fullGrant));
-  ASSERT_TRUE(succeeded(capped));
-  EXPECT_GT(requestedWorkers, 1U);
-  EXPECT_EQ(*capped, *fullGrant);
+  for (const bool multithreading : {true, false}) {
+    context->enableMultithreading(multithreading);
+    bool requested = false;
+    const auto capped = sample(mainFunc(*mod), shots, 9, DDArgumentBindings{},
+                               nullptr, {}, 0, [&](size_t workers) {
+                                 EXPECT_GT(workers, 1U);
+                                 requested = true;
+                                 return size_t{1};
+                               });
+    ASSERT_TRUE(succeeded(capped));
+    EXPECT_EQ(requested, multithreading && spareWorkers);
+    EXPECT_EQ(*capped, *fullGrant);
+  }
   // Workers must leave the shared constant's use list intact.
   auto products = mainFunc(*mod).getBody().getOps<arith::MulFOp>();
   ASSERT_FALSE(products.empty());
