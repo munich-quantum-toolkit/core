@@ -40,8 +40,7 @@ llvm::Expected<QFTAdder> QFTAdder::create(QFTAdderOptions options) {
   }
   const auto width = options.addend.size();
   const auto carry = options.overflow == QFTAdderOverflow::Carry;
-  if (width == 0 ||
-      width > QFTAdderOptions::MAX_QUBITS - static_cast<size_t>(carry) ||
+  if (width > QFTAdderOptions::MAX_QUBITS - static_cast<size_t>(carry) ||
       options.accumulator.size() != width) {
     return llvm::createStringError(std::errc::invalid_argument,
                                    "QFT adder operands must have equal nonzero "

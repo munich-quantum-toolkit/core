@@ -142,22 +142,15 @@ struct OpenSibling {
 };
 } // namespace
 
-[[nodiscard]] static std::filesystem::path
-siblingPath(const std::filesystem::path& finalPath,
-            const std::string_view purpose) {
-  const auto random =
-      (static_cast<uint64_t>(llvm::sys::Process::GetRandomNumber()) << 32U) |
-      llvm::sys::Process::GetRandomNumber();
-  const auto name = finalPath.filename().string() + "." + std::string(purpose) +
-                    "-" + llvm::utohexstr(random);
-  return finalPath.parent_path() / name;
-}
-
 [[nodiscard]] static Expected<OpenSibling>
-createSibling(const std::filesystem::path& finalPath,
-              const std::string_view purpose) {
+createSibling(const std::filesystem::path& finalPath) {
   for (size_t attempt = 0; attempt < 32; ++attempt) {
-    auto path = siblingPath(finalPath, purpose);
+    const auto random =
+        (static_cast<uint64_t>(llvm::sys::Process::GetRandomNumber()) << 32U) |
+        llvm::sys::Process::GetRandomNumber();
+    const auto name =
+        finalPath.filename().string() + ".tmp-" + llvm::utohexstr(random);
+    auto path = finalPath.parent_path() / name;
     int descriptor = -1;
     const auto error = llvm::sys::fs::openFileForWrite(
         path.string(), descriptor, llvm::sys::fs::CD_CreateNew);
@@ -166,19 +159,18 @@ createSibling(const std::filesystem::path& finalPath,
     }
     if (error != std::errc::file_exists) {
       return createStringError(
-          llvm::formatv("failed to create a {0} file next to '{1}': {2}",
-                        purpose, finalPath.string(), error.message()));
+          llvm::formatv("failed to create a tmp file next to '{0}': {1}",
+                        finalPath.string(), error.message()));
     }
   }
-  return createStringError(
-      llvm::formatv("failed to choose a unique {0} file next to '{1}'", purpose,
-                    finalPath.string()));
+  return createStringError(llvm::formatv(
+      "failed to choose a unique tmp file next to '{0}'", finalPath.string()));
 }
 
 [[nodiscard]] static Expected<std::filesystem::path>
 stageFile(const std::filesystem::path& finalPath,
           const std::string_view contents) {
-  auto temporary = createSibling(finalPath, "tmp");
+  auto temporary = createSibling(finalPath);
   if (!temporary) {
     return temporary.takeError();
   }

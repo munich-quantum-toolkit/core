@@ -9,7 +9,6 @@
 set(MQT_MLIR_UNITTESTS_DIR ${CMAKE_CURRENT_SOURCE_DIR})
 
 add_library(MLIRTestSupport STATIC Support/IRVerification.cpp)
-target_include_directories(MLIRTestSupport PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(
   MLIRTestSupport
   PUBLIC
@@ -24,24 +23,14 @@ target_link_libraries(
     MLIRSupport
     MLIRTransformUtils
     LLVMSupport)
-target_sources(
-  MLIRTestSupport
-  PUBLIC
-  FILE_SET HEADERS
-    BASE_DIRS ${CMAKE_CURRENT_SOURCE_DIR}
-    FILES Support/IRVerification.h)
+target_sources(MLIRTestSupport PUBLIC FILE_SET HEADERS FILES Support/IRVerification.h)
 mqt_mlir_target_use_project_options(MLIRTestSupport)
 
 add_library(MLIRTestCaseUtils INTERFACE)
 target_link_libraries(
   MLIRTestCaseUtils
   INTERFACE GTest::gtest MLIRIR MLIRSupportMQT MLIRTestSupport)
-target_sources(
-  MLIRTestCaseUtils
-  INTERFACE
-  FILE_SET HEADERS
-    BASE_DIRS ${CMAKE_CURRENT_SOURCE_DIR}
-    FILES TestCaseUtils.h)
+target_sources(MLIRTestCaseUtils INTERFACE FILE_SET HEADERS FILES TestCaseUtils.h)
 
 add_library(MLIRVerificationTest STATIC VerificationTest.cpp)
 target_link_libraries(
@@ -56,12 +45,7 @@ target_link_libraries(
     MLIRQCOVerification
     MLIRQTensorDialect
     MQT::CoreDD)
-target_sources(
-  MLIRVerificationTest
-  PUBLIC
-  FILE_SET HEADERS
-    BASE_DIRS ${CMAKE_CURRENT_SOURCE_DIR}
-    FILES VerificationTest.h)
+target_sources(MLIRVerificationTest PUBLIC FILE_SET HEADERS FILES VerificationTest.h)
 mqt_mlir_target_use_project_options(MLIRVerificationTest)
 
 add_library(MLIRQIRExecutionTest INTERFACE)
@@ -70,12 +54,7 @@ target_link_libraries(
   INTERFACE
     GTest::gtest MLIRFuncDialect MLIRQCODDFunctionality MQT::CoreDD MQT::CoreQIRJIT
     MQT::CoreQIRRuntime)
-target_sources(
-  MLIRQIRExecutionTest
-  INTERFACE
-  FILE_SET HEADERS
-    BASE_DIRS ${CMAKE_CURRENT_SOURCE_DIR}
-    FILES QIRExecutionTest.h)
+target_sources(MLIRQIRExecutionTest INTERFACE FILE_SET HEADERS FILES QIRExecutionTest.h)
 
 function(mqt_mlir_configure_unittest_target target_name)
   cmake_parse_arguments(PARSE_ARGV 1 arg "REQUIRES_EH;UNITY_GROUP_BY_DIRECTORY" "SHARDS" "")

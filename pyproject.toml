@@ -229,7 +229,6 @@ build-dir = "build/python/{build_type}"
 
 [tool.scikit-build.build]
 
-# All the targets to build
 targets = [ "mqt-core-wheel" ]
 
 [tool.scikit-build.cmake]
@@ -244,7 +243,6 @@ CMAKE_UNITY_BUILD = "ON"
 
 [tool.scikit-build.ninja]
 
-# Set required Ninja version
 version = ">=1.10"
 
 [tool.scikit-build.sdist]
@@ -265,10 +263,8 @@ exclude = [
 
 [tool.scikit-build.wheel]
 
-# Set the wheel install directory
 install-dir = "mqt/core"
 
-# Explicitly set the package directory
 packages = [ "python/mqt" ]
 
 # Build one split-mode Stable ABI wheel for GIL-enabled CPython 3.11+

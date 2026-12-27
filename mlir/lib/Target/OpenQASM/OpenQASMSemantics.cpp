@@ -1262,27 +1262,39 @@ private:
     return expression;
   }
 
+  [[nodiscard]] FailureOr<uint64_t> checkedWidth(SyntaxExpressionId size,
+                                                 SMLoc location,
+                                                 uint64_t maxWidth,
+                                                 bool isAngle) {
+    const StringRef description = isAngle ? "angle width" : "type width";
+    // The width is part of the operand type, so it is always evaluated.
+    const llvm::SaveAndRestore evaluated(typeCheckOnly_, false);
+    MQT_OQ3_TRY_ASSIGN(
+        constant, requireConstant(
+                      size, location,
+                      description + " must be a constant integer expression"));
+    if (!isInteger(constant.type)) {
+      return fail(location, description + " must be an integer expression");
+    }
+    const auto width = asSigned(constant);
+    if (!width || *width < 1 || std::cmp_greater(*width, maxWidth)) {
+      const StringRef rangeError = isAngle
+                                       ? "angle width must be between 1 and "
+                                       : "type supports widths from 1 through ";
+      return fail(location, rangeError + Twine(maxWidth));
+    }
+    return static_cast<uint64_t>(*width);
+  }
+
   [[nodiscard]] FailureOr<uint32_t>
   angleWidth(const std::optional<SyntaxExpressionId> size,
              const SMLoc location) {
     if (!size) {
       return DEFAULT_ANGLE_WIDTH;
     }
-    // The width is part of the operand type, so it is always evaluated.
-    const llvm::SaveAndRestore evaluated(typeCheckOnly_, false);
-    MQT_OQ3_TRY_ASSIGN(
-        constant,
-        requireConstant(*size, location,
-                        "angle width must be a constant integer expression"));
-    if (!isInteger(constant.type)) {
-      return fail(location, "angle width must be an integer expression");
-    }
-    const auto width = asSigned(constant);
-    if (!width || *width < 1 || std::cmp_greater(*width, MAX_ANGLE_WIDTH)) {
-      return fail(location, Twine("angle width must be between 1 and ") +
-                                Twine(MAX_ANGLE_WIDTH));
-    }
-    return static_cast<uint32_t>(*width);
+    MQT_OQ3_TRY_ASSIGN(width, checkedWidth(*size, location, MAX_ANGLE_WIDTH,
+                                           /*isAngle=*/true));
+    return static_cast<uint32_t>(width);
   }
 
   [[nodiscard]] FailureOr<Constant>
@@ -1315,21 +1327,7 @@ private:
     if (!size) {
       return 64;
     }
-    // The width is part of the operand type, so it is always evaluated.
-    const llvm::SaveAndRestore evaluated(typeCheckOnly_, false);
-    MQT_OQ3_TRY_ASSIGN(constant,
-                       requireConstant(*size, location,
-                                       "type width must be a constant "
-                                       "integer expression"));
-    if (!isInteger(constant.type)) {
-      return fail(location, "type width must be an integer expression");
-    }
-    const auto width = asSigned(constant);
-    if (!width || *width < 1 || std::cmp_greater(*width, maxWidth)) {
-      return fail(location, "type supports widths from 1 through " +
-                                std::to_string(maxWidth));
-    }
-    return static_cast<uint64_t>(*width);
+    return checkedWidth(*size, location, maxWidth, /*isAngle=*/false);
   }
 
   [[nodiscard]] bool expressionProducesBool(const SyntaxExpressionId id) const {
@@ -5644,14 +5642,11 @@ private:
           return fail(syntax.expressions[labelExpression].location,
                       "switch case labels must have integer type");
         }
-        if (label.type == ScalarType::Uint &&
-            std::get<uint64_t>(label.value) >
-                static_cast<uint64_t>(std::numeric_limits<int64_t>::max())) {
+        const auto value = asSigned(label);
+        if (!value) {
           return fail(syntax.expressions[labelExpression].location,
                       "switch case label does not fit in signed i64");
         }
-        const auto value = asSigned(label);
-        assert(value.has_value() && "label range checked above");
         if (!labels.insert(*value).second) {
           return fail(syntax.expressions[labelExpression].location,
                       "duplicate switch case label");
@@ -6142,10 +6137,6 @@ private:
         activeBaseOperands -= ancillas;
       } else if (standard->name == "mcx_recursive" && baseOperandCount > 5) {
         --activeBaseOperands;
-      }
-      if (activeBaseOperands <= standard->targetCount) {
-        return fail(call.location, "Invalid number of controls for gate '" +
-                                       call.identifier + "'.");
       }
       const auto intrinsicControls = activeBaseOperands - standard->targetCount;
       modifiers.push_back({

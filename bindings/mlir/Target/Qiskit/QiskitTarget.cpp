@@ -857,9 +857,8 @@ static nb::object projectTarget(
           nb::len(nb::object(controlled.attr("params"))) ==
               capability.numParameters() &&
           nb::cast<uint64_t>(controlled.attr("ctrl_state")) ==
-              (uint64_t{1} << nb::cast<size_t>(
-                   controlled.attr("num_ctrl_qubits"))) -
-                  1) {
+              closedControlState(
+                  nb::cast<uint64_t>(controlled.attr("num_ctrl_qubits")))) {
         add(capability, nb::cast<std::string>(name), nb::borrow(controlled));
       }
     }

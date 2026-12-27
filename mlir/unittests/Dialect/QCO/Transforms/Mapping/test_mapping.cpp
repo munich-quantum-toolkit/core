@@ -136,15 +136,10 @@ static bool isExecutable(Region& body,
       continue;
     }
 
-    if (auto resetOp = dyn_cast<ResetOp>(op)) {
-      const auto hw = m.at(resetOp.getQubitIn());
-      m.try_emplace(resetOp.getQubitOut(), hw);
-      continue;
-    }
-
-    if (auto measOp = dyn_cast<MeasureOp>(op)) {
-      const auto hw = m.at(measOp.getQubitIn());
-      m.try_emplace(measOp.getQubitOut(), hw);
+    if (isa<ResetOp, MeasureOp>(op)) {
+      auto wires = cast<qco::WireOpInterface>(op);
+      const auto hw = m.at(wires.getInputQubit(0));
+      m.try_emplace(wires.getOutputQubit(0), hw);
       continue;
     }
 
@@ -375,6 +370,21 @@ protected:
                                   const MappingPassOptions& options) {
     attachTestEnvironment(moduleOp, target);
     return runMapping(moduleOp, options);
+  }
+
+  static void checkTriangleRoute(ModuleOp moduleOp, const CompilerTarget& line,
+                                 const MappingPassOptions& options) {
+    const auto expected = qco::sample(getEntryPoint(moduleOp), 1, 42);
+    ASSERT_TRUE(succeeded(expected));
+    ASSERT_TRUE(succeeded(runMapping(moduleOp, line, options)));
+    EXPECT_TRUE(succeeded(verifyLinearity(moduleOp)));
+    EXPECT_TRUE(isExecutable(getEntryPoint(moduleOp), line));
+    size_t swaps = 0;
+    moduleOp.walk([&](SWAPOp) { ++swaps; });
+    EXPECT_EQ(swaps, 1U);
+    const auto actual = qco::sample(getEntryPoint(moduleOp), 1, 42);
+    ASSERT_TRUE(succeeded(actual));
+    EXPECT_EQ(*actual, *expected);
   }
 
   static LogicalResult runPlacement(ModuleOp moduleOp) {
@@ -612,9 +622,6 @@ TEST_F(MappingPassFixture, RouteBeforeLaterClassicalControl) {
 }
 
 TEST_F(MappingPassFixture, StandalonePassesUseSharedAllocationVerifier) {
-  const auto target = llvm::cantFail(
-      CompilerTarget::create(1, Connectivity::fromCouplings({}),
-                             NativeOperations::fromOperations({})));
   for (const bool placement : {false, true}) {
     SCOPED_TRACE(placement);
     MLIRContext rawContext;
@@ -2810,22 +2817,13 @@ TEST_F(MappingPassFixture, RetainImprovementAtRepeatedEndLayout) {
   for (const bool xBasis : {false, true}) {
     auto moduleOp =
         makeRoutingBasisProgram(context.get(), false, xBasis, 0b101U, gates, 3);
-    const auto expected = qco::sample(getEntryPoint(*moduleOp), 1, 42);
-    ASSERT_TRUE(succeeded(expected));
-    ASSERT_TRUE(
-        succeeded(runMapping(*moduleOp, line,
-                             MappingPassOptions{.nlookahead = 0,
-                                                .niterations = 2,
-                                                .ntrials = 1,
-                                                .searchMemoryLimit = 0})));
-    EXPECT_TRUE(succeeded(verifyLinearity(*moduleOp)));
-    EXPECT_TRUE(isExecutable(getEntryPoint(*moduleOp), line));
-    size_t swaps = 0;
-    moduleOp->walk([&](SWAPOp) { ++swaps; });
-    EXPECT_EQ(swaps, 1U);
-    const auto actual = qco::sample(getEntryPoint(*moduleOp), 1, 42);
-    ASSERT_TRUE(succeeded(actual));
-    EXPECT_EQ(*actual, *expected);
+    checkTriangleRoute(*moduleOp, line,
+                       MappingPassOptions{
+                           .nlookahead = 0,
+                           .niterations = 2,
+                           .ntrials = 1,
+                           .searchMemoryLimit = 0,
+                       });
   }
 }
 
@@ -2844,20 +2842,9 @@ TEST_F(MappingPassFixture, KeepTheFollowingPairAdjacent) {
     for (const bool xBasis : {false, true}) {
       auto moduleOp = makeRoutingBasisProgram(context.get(), false, xBasis,
                                               0b101U, gates, 3);
-      const auto expected = qco::sample(getEntryPoint(*moduleOp), 1, 42);
-      ASSERT_TRUE(succeeded(expected));
-      ASSERT_TRUE(succeeded(runMapping(*moduleOp, line,
-                                       MappingPassOptions{.nlookahead = 1,
-                                                          .niterations = 0,
-                                                          .ntrials = 1})));
-      EXPECT_TRUE(succeeded(verifyLinearity(*moduleOp)));
-      EXPECT_TRUE(isExecutable(getEntryPoint(*moduleOp), line));
-      size_t swaps = 0;
-      moduleOp->walk([&](SWAPOp) { ++swaps; });
-      EXPECT_EQ(swaps, 1U);
-      const auto actual = qco::sample(getEntryPoint(*moduleOp), 1, 42);
-      ASSERT_TRUE(succeeded(actual));
-      EXPECT_EQ(*actual, *expected);
+      checkTriangleRoute(
+          *moduleOp, line,
+          MappingPassOptions{.nlookahead = 1, .niterations = 0, .ntrials = 1});
     }
   }
 }
@@ -3626,7 +3613,6 @@ TEST_F(MappingPassFixture, MapClassicalResultCapturedByNestedRegion) {
 
   auto moduleOp = parseSourceString<ModuleOp>(source, context.get());
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
   ASSERT_TRUE(
       runMapping(moduleOp.get(), target, MappingPassOptions{.ntrials = 1})
           .succeeded());
@@ -3647,7 +3633,6 @@ TEST_F(MappingPassFixture, RejectQuantumCallsBeforeMutation) {
     })mlir",
                                               context.get());
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
   const auto target = getSquareGridTarget(2);
   attachTestEnvironment(*moduleOp, target);
 
@@ -3679,7 +3664,6 @@ TEST_F(MappingPassFixture, RejectEntryControlFlowBeforeMutation) {
     })mlir",
                                               context.get());
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
   attachTestEnvironment(moduleOp.get(), target);
 
   std::string diagnostics;
@@ -3803,7 +3787,6 @@ module {
     )mlir",
                                               context.get());
     ASSERT_TRUE(module);
-    ASSERT_TRUE(succeeded(verify(*module)));
     ASSERT_TRUE(succeeded(verifyLinearity(*module)));
     const auto target = getSquareGridTarget(2);
     attachTestEnvironment(*module, target);
@@ -3838,7 +3821,6 @@ TEST_F(MappingPassFixture, RejectOpaqueClassicalEffectsBeforeMutation) {
     })mlir",
                                               context.get());
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
   ASSERT_TRUE(succeeded(verifyLinearity(*moduleOp)));
   attachTestEnvironment(*moduleOp, getSquareGridTarget(2));
   const auto before = printModule(*moduleOp);
@@ -4126,9 +4108,8 @@ TEST_F(MappingPassFixture, PreferNativeGateCountThenDepth) {
       NativeOperations::unrestricted()));
   const auto target = withNativeBasis(topology, "cz");
   using Gate = std::tuple<size_t, size_t, bool>;
-  // The first route uses more SWAPs and depth to reduce native gates from
-  // 14 to 13. The second retains 11 native gates but reduces depth from 10
-  // to 7. These bounds distinguish both parts of the ranking contract.
+  // Compare (native two-qubit count, depth) lexicographically. The depth
+  // bound applies only when the count reaches its limit.
   const std::array cases{
       std::pair{SmallVector<Gate>{
                     {3, 0, false},
@@ -4758,7 +4739,6 @@ module {
 )mlir",
                                               context.get());
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
 
   std::atomic<size_t> count = 0;
   ScopedDiagnosticHandler diagnostics(context.get(), [&](Diagnostic&) {

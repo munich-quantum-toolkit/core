@@ -80,6 +80,15 @@ if not supports_qiskit_translation():
     pytest.skip("Qiskit version has no compiler translation adapter", allow_module_level=True)
 
 
+def _assert_supported(circuit: QuantumCircuit, target: Target) -> None:
+    for item in circuit.data:
+        assert target.instruction_supported(
+            operation_name=item.operation.name,
+            qargs=tuple(circuit.find_bit(qubit).index for qubit in item.qubits),
+            parameters=item.operation.params,
+        )
+
+
 @pytest.mark.parametrize("target_kind", [None, "backend", "qiskit", "compiler", "environment"])
 def test_compile_program_qiskit_output(target_kind: str | None) -> None:
     """Compile a symbolic circuit with phase, routing, and backend constraints."""
@@ -121,14 +130,7 @@ def test_compile_program_qiskit_output(target_kind: str | None) -> None:
         assert compiled.num_qubits == backend.num_qubits
         assert compiled.layout is not None
         assert len(compiled.layout.final_index_layout()) == circuit.num_qubits
-        assert all(
-            backend.target.instruction_supported(
-                operation_name=item.operation.name,
-                qargs=tuple(compiled.find_bit(qubit).index for qubit in item.qubits),
-                parameters=item.operation.params,
-            )
-            for item in compiled.data
-        )
+        _assert_supported(compiled, backend.target)
         with pytest.raises(RuntimeError, match="layout"):
             compile_program(compiled)
 
@@ -675,14 +677,7 @@ def test_compile_named_fixed_rotations(*, symbolic: bool) -> None:
     program.compile_for_target(TargetEnvironment(target, PayloadSpecification(PayloadFormat("openqasm", "3.0"))))
     exported = program.to_qiskit(target=target)
     assert any(item.operation.name == "quarter_turn" for item in exported.data)
-    assert all(
-        source.instruction_supported(
-            item.operation.name,
-            tuple(exported.find_bit(qubit).index for qubit in item.qubits),
-            parameters=item.operation.params,
-        )
-        for item in exported.data
-    )
+    _assert_supported(exported, source)
     if symbolic:
         exported = exported.assign_parameters({"theta": 0.7})
         circuit = circuit.assign_parameters({"theta": 0.7})
@@ -784,14 +779,7 @@ def test_export_standard_aliases_on_ordered_sites(*, qco: bool, symbolic: bool) 
     exported = (program.to_qco() if qco else program).to_qiskit(target=target)
     assert exported.count_ops() == {"u1": 1}
     assert exported.data[0].operation.base_class is U1Gate
-    assert all(
-        source.instruction_supported(
-            operation_name=item.operation.name,
-            qargs=tuple(exported.find_bit(qubit).index for qubit in item.qubits),
-            parameters=item.operation.params,
-        )
-        for item in exported.data
-    )
+    _assert_supported(exported, source)
     if symbolic:
         exported = exported.assign_parameters({"theta": 0.3})
         circuit = circuit.assign_parameters({theta: 0.3})
@@ -907,14 +895,7 @@ def test_backend_bases_compile(basis: list[str]) -> None:
     assert restored.data
     if "u3" in basis:
         assert any(item.operation.base_class is U3Gate for item in restored.data)
-    assert all(
-        backend.target.instruction_supported(
-            operation_name=item.operation.name,
-            qargs=tuple(restored.find_bit(qubit).index for qubit in item.qubits),
-            parameters=item.operation.params,
-        )
-        for item in restored.data
-    )
+    _assert_supported(restored, backend.target)
 
 
 @pytest.mark.parametrize("gate", [CPhaseGate(Parameter("a")), CCXGate(), CUGate(*[Parameter("a")] * 4)])

@@ -6,10 +6,8 @@
 #
 # Licensed under the MIT License
 
-# enable organization of targets into folders
 set_property(GLOBAL PROPERTY USE_FOLDERS ON)
 
-# Set a default build type if none was specified
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   message(STATUS "Setting build type to 'Release' as none was specified.")
   set(CMAKE_BUILD_TYPE Release CACHE STRING "Choose the type of build." FORCE)
@@ -19,7 +17,6 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     PROPERTY STRINGS "Debug" "Release" "MinSizeRel" "RelWithDebInfo")
 endif()
 
-# Require C++ standard
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
@@ -44,9 +41,7 @@ if(DEFINED ENV{DEPLOY})
   message(STATUS "Setting deployment configuration to '${DEPLOY}' from environment")
 endif()
 
-# set deployment specific options
 if(DEPLOY)
-  # set the macOS deployment target appropriately
   set(CMAKE_OSX_DEPLOYMENT_TARGET "13.3" CACHE STRING "" FORCE)
 endif()
 

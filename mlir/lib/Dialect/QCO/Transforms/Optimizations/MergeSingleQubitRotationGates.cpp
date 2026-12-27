@@ -306,11 +306,7 @@ static std::array<Val, 4> anglesFromQuaternion(const Quat& q,
   const auto safe1 = beta.abs().oge(c.eps);
   const auto betaMinusPi = beta - c.pi;
   const auto safe2 = betaMinusPi.abs().oge(c.eps);
-  const auto notXy = rewriter.createOrFold<arith::CmpIOp>(
-      loc, arith::CmpIPredicate::eq, xyNearZero,
-      mqt::constantFromScalar(rewriter, loc, false));
-  const auto safe = land(land(safe1, safe2), notXy);
-  const auto usePiGimbal = land(safe1, notXy);
+  const auto safe = land(safe1, safe2);
 
   // theta+ = atan2(z, w); theta- = atan2(-x, y)
   // Sanitize y when (x,y)≈0 for the constant folder.
@@ -325,8 +321,7 @@ static std::array<Val, 4> anglesFromQuaternion(const Quat& q,
   // Gimbal: beta≈0 → alpha = 2*theta+; beta≈π → alpha = 2*theta-; gamma = 0
   const auto alphaSafe = thetaPlus + thetaMinus;
   const auto gammaSafe = thetaPlus - thetaMinus;
-  const auto alphaUnsafe =
-      Val::select(usePiGimbal, twoThetaMinus, twoThetaPlus);
+  const auto alphaUnsafe = Val::select(safe1, twoThetaMinus, twoThetaPlus);
   const auto alpha = Val::select(safe, alphaSafe, alphaUnsafe);
   const auto gamma = Val::select(safe, gammaSafe, c.zero);
 

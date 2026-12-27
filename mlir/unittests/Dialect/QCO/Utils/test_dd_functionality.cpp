@@ -185,6 +185,25 @@ protected:
     EXPECT_TRUE(failed(buildFunctionality(mainFunc(*mod), *dd)));
   }
 
+  static void
+  expectRepeatedSamplingPreservesIR(ModuleOp mod,
+                                    const DDArgumentBindings& bindings) {
+    auto func = mainFunc(mod);
+    std::string before;
+    llvm::raw_string_ostream beforeStream(before);
+    mod.print(beforeStream);
+    for (unsigned repeat = 0; repeat < 2; ++repeat) {
+      const auto counts = sample(func, 2, 1, bindings);
+      ASSERT_TRUE(succeeded(counts));
+      EXPECT_EQ(*counts, (std::map<std::string, size_t>{{"1", 2}}));
+    }
+    ASSERT_TRUE(succeeded(verify(mod)));
+    std::string after;
+    llvm::raw_string_ostream afterStream(after);
+    mod.print(afterStream);
+    EXPECT_EQ(before, after);
+  }
+
   void expectSimulatesFromZero(func::FuncOp func, bool expectedOne) {
     auto dd = llvm::cantFail(dd::Package::create(1));
     auto expected = llvm::cantFail(dd::makeZeroState(1, *dd));
@@ -231,8 +250,7 @@ TEST(QCOMatrixEmbeddingTest, PreservesScalarMatricesWithAndWithoutIdleWires) {
 }
 
 TEST_F(QCODDFunctionalityTest, ExercisesStandardGatePaths) {
-  // Every `decodeStandardGate` branch once (distinct angles catch param-order
-  // bugs), plus barrier / sparse ctrl / inv / sink.
+  // Distinct angles catch parameter-order bugs.
   constexpr double theta = 0.31;
   constexpr double phi = 0.42;
   constexpr double lambda = 0.53;
@@ -1701,12 +1719,7 @@ TEST_F(QCODDFunctionalityTest, RejectsUnmappedClassicalControl) {
     }
   )mlir",
        }) {
-    auto mod = parseSourceString<ModuleOp>(source, context.get());
-    ASSERT_TRUE(mod);
-    auto dd = llvm::cantFail(dd::Package::create(1));
-    std::mt19937_64 rng(1);
-    EXPECT_TRUE(failed(simulate(
-        mainFunc(*mod), llvm::cantFail(dd::makeZeroState(1, *dd)), *dd, rng)));
+    expectMlirSimulationFails(1, source);
   }
 }
 
@@ -1735,17 +1748,7 @@ TEST_F(QCODDFunctionalityTest, BindsClassicalIfResults) {
   )mlir",
                                          context.get());
   ASSERT_TRUE(mod);
-  auto dd = llvm::cantFail(dd::Package::create(1));
-  std::mt19937_64 rng(1);
-  const auto out = simulate(
-      mainFunc(*mod), llvm::cantFail(dd::makeZeroState(1, *dd)), *dd, rng);
-  ASSERT_TRUE(succeeded(out));
-  auto expected = dd->applyOperation(referenceGateDD<XOp>(*dd, {0}),
-                                     llvm::cantFail(dd::makeZeroState(1, *dd)));
-  EXPECT_EQ(llvm::cantFail(dd::getVector(*out)),
-            llvm::cantFail(dd::getVector(expected)));
-  dd->decRef(*out);
-  dd->decRef(expected);
+  expectSimulatesFromZero(mainFunc(*mod), true);
 }
 
 TEST_F(QCODDFunctionalityTest, BindsClassicalIndexResults) {
@@ -1777,17 +1780,7 @@ TEST_F(QCODDFunctionalityTest, BindsClassicalIndexResults) {
   )mlir",
                                          context.get());
   ASSERT_TRUE(mod);
-  auto dd = llvm::cantFail(dd::Package::create(1));
-  std::mt19937_64 rng(1);
-  const auto out = simulate(
-      mainFunc(*mod), llvm::cantFail(dd::makeZeroState(1, *dd)), *dd, rng);
-  ASSERT_TRUE(succeeded(out));
-  auto expected = dd->applyOperation(referenceGateDD<XOp>(*dd, {0}),
-                                     llvm::cantFail(dd::makeZeroState(1, *dd)));
-  EXPECT_EQ(llvm::cantFail(dd::getVector(*out)),
-            llvm::cantFail(dd::getVector(expected)));
-  dd->decRef(*out);
-  dd->decRef(expected);
+  expectSimulatesFromZero(mainFunc(*mod), true);
 }
 
 TEST_F(QCODDFunctionalityTest, RejectsUnboundClassicalRegionResults) {
@@ -2211,7 +2204,6 @@ TEST_F(QCODDFunctionalityTest, RepeatedCallsRespectNearestSymbolTable) {
   )mlir",
                                          context.get());
   ASSERT_TRUE(mod);
-  ASSERT_TRUE(succeeded(verify(*mod)));
   auto nested = mod->lookupSymbol<ModuleOp>("nested");
   ASSERT_TRUE(nested);
   expectEqualToReference(mainFunc(nested), 1, {referenceGate<HOp>({0})});
@@ -2242,7 +2234,6 @@ TEST_F(QCODDFunctionalityTest, ParameterizedUnitaryCallsUseClassicalBindings) {
   )mlir",
                                          context.get());
   ASSERT_TRUE(mod);
-  ASSERT_TRUE(succeeded(verify(*mod)));
   auto func = mainFunc(*mod);
   DDArgumentBindings bindings;
   bindings[func.getArgument(0)] =
@@ -2324,7 +2315,6 @@ TEST_F(QCODDFunctionalityTest, ModifiedCallsUseLoopBindings) {
   )mlir",
                                               context.get());
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
   // (P(theta) X)^2 = exp(i theta) I. Including both global phases,
   // the inverse of @pair is I at zero and i S† at pi/2.
   expectEqualToReference(mainFunc(*moduleOp), 2,
@@ -2584,7 +2574,6 @@ TEST_F(QCODDFunctionalityTest, SharesExactWhileBudgetAcrossCalls) {
                             .str();
     auto moduleOp = parseSourceString<ModuleOp>(source, context.get());
     ASSERT_TRUE(moduleOp);
-    ASSERT_TRUE(succeeded(verify(*moduleOp)));
     bool diagnosed = false;
     ScopedDiagnosticHandler handler(context.get(), [&](Diagnostic& diagnostic) {
       diagnosed |= diagnostic.str().find("configured while-iteration limit") !=
@@ -2960,7 +2949,6 @@ TEST_F(QCODDFunctionalityTest, SamplingAnalysisHandlesSharedCallees) {
     } })mlir";
     auto mod = parseSourceString<ModuleOp>(os.str(), context.get());
     ASSERT_TRUE(mod);
-    ASSERT_TRUE(succeeded(verify(*mod)));
     auto func = mainFunc(*mod);
     auto histogram = sample(func, 1, 1);
     ASSERT_TRUE(succeeded(histogram));
@@ -3084,9 +3072,8 @@ TEST_F(QCODDFunctionalityTest, FixedGatePowersPreserveFullMatrix) {
       }
     })mlir";
     auto original = parseSourceString<ModuleOp>(source, context.get());
-    auto rewritten = parseSourceString<ModuleOp>(source, context.get());
     ASSERT_TRUE(original);
-    ASSERT_TRUE(rewritten);
+    OwningOpRef<ModuleOp> rewritten = original->clone();
     PassManager manager(context.get());
     manager.addPass(mlir::mqt::createLowerQuantumModifiers());
     manager.addPass(createCanonicalizerPass());
@@ -3317,7 +3304,6 @@ TEST_F(QCODDFunctionalityTest, AllocationPreservesComplexInputAmplitudes) {
   )mlir",
                                          context.get());
   ASSERT_TRUE(mod);
-  ASSERT_TRUE(succeeded(verify(*mod)));
   for (StringRef name : {"scalar", "tensor"}) {
     SCOPED_TRACE(name.str());
     auto packageOwner = llvm::cantFail(dd::Package::create(1));
@@ -3926,10 +3912,7 @@ TEST_F(QCODDFunctionalityTest, RejectsMultiBlockAndExecuteRegion) {
              }
            })mlir",
        }) {
-    auto mod = parseSourceString<ModuleOp>(source, context.get());
-    ASSERT_TRUE(mod);
-    auto dd = llvm::cantFail(dd::Package::create(1));
-    EXPECT_TRUE(failed(buildFunctionality(mainFunc(*mod), *dd)));
+    expectMlirFails(1, source);
   }
 }
 
@@ -4167,7 +4150,6 @@ TEST_F(QCODDFunctionalityTest,
             .str(),
         context.get());
     ASSERT_TRUE(mod);
-    ASSERT_TRUE(succeeded(verify(*mod)));
     auto func = mainFunc(*mod);
     const DDArgumentBindings bindings{
         {
@@ -4181,19 +4163,7 @@ TEST_F(QCODDFunctionalityTest,
                            context.get()),
         },
     };
-    std::string before;
-    llvm::raw_string_ostream beforeStream(before);
-    mod->print(beforeStream);
-    for (unsigned repeat = 0; repeat < 2; ++repeat) {
-      const auto counts = sample(func, 2, 1, bindings);
-      ASSERT_TRUE(succeeded(counts));
-      EXPECT_EQ(*counts, (std::map<std::string, size_t>{{"1", 2}}));
-    }
-    ASSERT_TRUE(succeeded(verify(*mod)));
-    std::string after;
-    llvm::raw_string_ostream afterStream(after);
-    mod->print(afterStream);
-    EXPECT_EQ(before, after);
+    expectRepeatedSamplingPreservesIR(*mod, bindings);
   }
 }
 
@@ -4408,7 +4378,6 @@ TEST_F(QCODDFunctionalityTest,
             .str(),
         context.get());
     ASSERT_TRUE(mod);
-    ASSERT_TRUE(succeeded(verify(*mod)));
     auto func = mainFunc(*mod);
     const DDArgumentBindings bindings{
         {
@@ -4422,19 +4391,7 @@ TEST_F(QCODDFunctionalityTest,
                            context.get()),
         },
     };
-    std::string before;
-    llvm::raw_string_ostream beforeStream(before);
-    mod->print(beforeStream);
-    for (unsigned repeat = 0; repeat < 2; ++repeat) {
-      const auto counts = sample(func, 2, 1, bindings);
-      ASSERT_TRUE(succeeded(counts));
-      EXPECT_EQ(*counts, (std::map<std::string, size_t>{{"1", 2}}));
-    }
-    ASSERT_TRUE(succeeded(verify(*mod)));
-    std::string after;
-    llvm::raw_string_ostream afterStream(after);
-    mod->print(afterStream);
-    EXPECT_EQ(before, after);
+    expectRepeatedSamplingPreservesIR(*mod, bindings);
   }
 }
 

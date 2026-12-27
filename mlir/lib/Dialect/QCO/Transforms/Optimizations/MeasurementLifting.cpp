@@ -15,7 +15,6 @@
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
-#include "mlir/IR/MLIRContext.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/Value.h"
 #include "mlir/Support/LLVM.h"
@@ -29,12 +28,6 @@ namespace mlir::qco {
 
 #define GEN_PASS_DEF_MEASUREMENTLIFTING
 #include "mqt/Dialect/QCO/Transforms/Passes.h.inc"
-
-/// Checks if the given operation is an inverting gate.
-///
-/// @param op The operation to check.
-/// @return True if the operation is an inverting gate, false otherwise.
-static bool isInverting(Operation* op) { return isa<XOp, YOp>(op); }
 
 static void swapGateWithMeasurement(UnitaryOpInterface gate,
                                     MeasureOp measurement,
@@ -57,27 +50,23 @@ namespace {
 struct LiftMeasurementsAbovePhaseGatesPattern final
     : mlir::OpRewritePattern<MeasureOp> {
 
-  explicit LiftMeasurementsAbovePhaseGatesPattern(mlir::MLIRContext* context)
-      : OpRewritePattern(context) {}
+  using OpRewritePattern::OpRewritePattern;
 
   mlir::LogicalResult
   matchAndRewrite(MeasureOp op,
                   mlir::PatternRewriter& rewriter) const override {
-    auto qubitVariable = op.getQubitIn();
-    auto* predecessor = qubitVariable.getDefiningOp();
+    auto gate = op.getQubitIn().getDefiningOp<UnitaryOpInterface>();
 
-    auto predecessorUnitary = qubitVariable.getDefiningOp<UnitaryOpInterface>();
-
-    if (!predecessorUnitary || !isDiagonalGate(predecessor)) {
+    if (!gate || !isDiagonalGate(gate.getOperation())) {
       return mlir::failure();
     }
 
-    if (predecessorUnitary.isSingleQubit()) {
-      rewriter.replaceOp(predecessor, predecessorUnitary.getInputQubits());
+    if (gate.isSingleQubit()) {
+      rewriter.replaceOp(gate.getOperation(), gate.getInputQubits());
       return mlir::success();
     }
 
-    swapGateWithMeasurement(predecessorUnitary, op, rewriter);
+    swapGateWithMeasurement(gate, op, rewriter);
     return mlir::success();
   }
 };
@@ -87,35 +76,26 @@ struct LiftMeasurementsAbovePhaseGatesPattern final
 struct LiftMeasurementsAboveInvertingGatesPattern final
     : mlir::OpRewritePattern<MeasureOp> {
 
-  explicit LiftMeasurementsAboveInvertingGatesPattern(
-      mlir::MLIRContext* context)
-      : OpRewritePattern(context) {}
+  using OpRewritePattern::OpRewritePattern;
 
   mlir::LogicalResult
   matchAndRewrite(MeasureOp op,
                   mlir::PatternRewriter& rewriter) const override {
-    auto qubitVariable = op.getQubitIn();
-    auto* predecessor = qubitVariable.getDefiningOp();
+    auto gate = op.getQubitIn().getDefiningOp<UnitaryOpInterface>();
 
-    auto predecessorUnitary = qubitVariable.getDefiningOp<UnitaryOpInterface>();
-
-    if (!predecessorUnitary) {
+    if (!gate || !isa<XOp, YOp>(gate.getOperation())) {
       return mlir::failure();
     }
 
-    if (isInverting(predecessor)) {
-      swapGateWithMeasurement(predecessorUnitary, op, rewriter);
-      rewriter.setInsertionPointAfter(op);
-      mlir::Value trueConstant = mlir::arith::ConstantOp::create(
-          rewriter, op.getLoc(), rewriter.getBoolAttr(true));
-      auto inversion = mlir::arith::XOrIOp::create(
-          rewriter, op.getLoc(), op.getResult(), trueConstant);
-      rewriter.replaceAllUsesExcept(op.getResult(), inversion.getResult(),
-                                    inversion);
-      return mlir::success();
-    }
-
-    return mlir::failure();
+    swapGateWithMeasurement(gate, op, rewriter);
+    rewriter.setInsertionPointAfter(op);
+    mlir::Value trueConstant = mlir::arith::ConstantOp::create(
+        rewriter, op.getLoc(), rewriter.getBoolAttr(true));
+    auto inversion = mlir::arith::XOrIOp::create(rewriter, op.getLoc(),
+                                                 op.getResult(), trueConstant);
+    rewriter.replaceAllUsesExcept(op.getResult(), inversion.getResult(),
+                                  inversion);
+    return mlir::success();
   }
 };
 
@@ -124,8 +104,7 @@ struct LiftMeasurementsAboveInvertingGatesPattern final
 struct LiftMeasurementsAboveControlsPattern final
     : mlir::OpRewritePattern<MeasureOp> {
 
-  explicit LiftMeasurementsAboveControlsPattern(mlir::MLIRContext* context)
-      : OpRewritePattern(context) {}
+  using OpRewritePattern::OpRewritePattern;
 
   mlir::LogicalResult
   matchAndRewrite(MeasureOp op,

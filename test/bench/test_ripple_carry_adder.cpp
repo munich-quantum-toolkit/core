@@ -99,12 +99,7 @@ TEST(RippleCarryAdder, RejectsInvalidParameters) {
            R"({"addend":"1","accumulator":"0","kind":"unknown"})",
            R"({"addend":"1","accumulator":"0","carry_in":1})",
        }) {
-    const auto instance =
-        std::string{
-            R"({"schema_version":1,"benchmark":"ripple-carry-adder","parameters":)"} +
-        parameters + "}";
-    test::expectInvalidJSON(
-        [&] { return parseInstanceSpecificationJSON(instance); }, "");
+    test::expectInvalidParameters("ripple-carry-adder", parameters);
   }
   // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
   constexpr auto invalidMethod = static_cast<RippleCarryAdderMethod>(2);

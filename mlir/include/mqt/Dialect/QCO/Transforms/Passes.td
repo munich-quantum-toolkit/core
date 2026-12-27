@@ -827,22 +827,10 @@ def PauliTwirl2QGates : Pass<"pauli-twirl-2q-gates", "mlir::ModuleOp"> {
 
 def HadamardLifting : Pass<"hadamard-lifting", "mlir::ModuleOp"> {
   let dependentDialects = ["mlir::qco::QCODialect"];
-  let summary = "This pass attempts to move Hadamard gates as far away from "
-                "measurements as possible by commuting them "
-                "with Pauli gates. This is done in order to apply measurement "
-                "lifting more efficiently, which is a sub-routine of "
-                "qubit reuse. Additionally, it can change target and control "
-                "qubits from Pauli-Z gates to make Hadamard lifting "
-                "applicable. It also lifts Hadamard gates over CNOT gates if "
-                "that moves a measurement directly after a control.";
+  let summary = "Move Hadamards before Pauli and controlled X gates to expose "
+                "measurements";
   let description = [{
-    This pass lifts Hadamard gates away from the measurements in order to apply measurement lifting more effectively.
-    Measurement lifting is a subroutine of the qubit reuse routine. The goal is to measure qubits earlier in the
-    circuit to reuse them and to potentially remove some quantum gates.
-
-    Measurement lifting commutes measurements with Pauli and phase gates. However, the routine stops if a Hadamard gate
-    is applied before the measurement takes place. Hadamard lifting attempts to move Hadamards further in front of the
-    circuit, in order to improve the results provided by measurement lifting.
+    A Hadamard blocks lifting a Z-basis measurement. Moving it earlier can free a qubit for reuse.
 
     Hadamard lifting uses the following commutation rules:
     ```text
@@ -857,12 +845,10 @@ def HadamardLifting : Pass<"hadamard-lifting", "mlir::ModuleOp"> {
          └───┘ └───┘      └───┘ └───┘                                └───────┘
     ```
 
-    Hadamard lifting is only applied to commute Hadamard gates further in front in the circuit, not the other way
-    around. A global phase is added if the Hadamard gate is commuted with a Pauli-Y gate, as YH = -HY.
+    The pass moves Hadamards earlier across uncontrolled Pauli gates.
+    Commuting through Y adds a global phase because YH = -HY.
 
-    The routine is only applied to non-controlled Pauli and Hadamard gates.
-
-    In order to reduce multi-qubit gates, a second transformation routine is applied. Using the commutation rule
+    The next diagram shows the controlled X identity.
     ```text
                  ┌───┐┌───┐┌───┐
         ──■──    ┤ H ├┤ X ├┤ H ├
@@ -871,8 +857,9 @@ def HadamardLifting : Pass<"hadamard-lifting", "mlir::ModuleOp"> {
         └───┘    └───┘     └───┘
     ```
 
-    the following transformation is applied to circuits where a Hadamard gate follows a target gate of a controlled
-    Pauli-X gate, which is followed by a measurement:
+    When a Hadamard on the target is followed by a measurement, the pass swaps the target with
+    the first control not immediately followed by a measurement. Any additional controls stay in place.
+    If every control is immediately measured, the rewrite does not apply.
     ```text
                               ┌───┐┌───┐┌───┐
         ──■─────────────      ┤ H ├┤ X ├┤ H ├──
@@ -881,7 +868,8 @@ def HadamardLifting : Pass<"hadamard-lifting", "mlir::ModuleOp"> {
         └───┘└───┘└──────┘    └───┘     └──────┘
     ```
 
-    Afterward the measurement lifting routine could transform the CNOT into a classically controlled Pauli-X.
+    Measurement lifting can move the measurement before the controlled gate.
+    The `replace-classical-controls` pass can then use the result to control X.
 
   }];
 }

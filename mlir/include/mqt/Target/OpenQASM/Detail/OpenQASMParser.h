@@ -1080,7 +1080,6 @@ private:
     definition.identifier = current().identifier;
     advance();
 
-    // Parse parameters
     if (current().kind == TokenKind::LParen) {
       advance();
       if (current().kind != TokenKind::RParen &&
@@ -1092,7 +1091,6 @@ private:
       }
     }
 
-    // Parse target qubits
     if (failed(parseIdentifierList(definition.qubits))) {
       return failure();
     }
@@ -1348,7 +1346,6 @@ private:
       return sink.error(current().loc, "expected gate name");
     }
 
-    // Parse parameters
     if (current().kind == TokenKind::LParen) {
       // OpenQASM 2 gate parameters use real arithmetic for integer literals.
       llvm::SaveAndRestore parameterGuard(realGateParameters,
@@ -1364,7 +1361,6 @@ private:
                         "OpenQASM subset");
     }
 
-    // Parse target qubits
     while (current().kind != TokenKind::Semicolon) {
       auto operand = parseGateOperand();
       if (failed(operand)) {

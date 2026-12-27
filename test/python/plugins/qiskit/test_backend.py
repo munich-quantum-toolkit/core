@@ -296,7 +296,6 @@ def test_backend_run_parameter_values_length_mismatch(ddsim_backend: QDMIBackend
     qc.ry(theta, 0)
     qc.measure_all()
 
-    # Pass 2 parameter values for only 1 circuit
     with pytest.raises(CircuitValidationError, match=r"Length of parameter_values.*must match"):
         ddsim_backend.run(qc, parameter_values=[{theta: 0.5}, {theta: 1.5}])
 
@@ -305,12 +304,10 @@ def test_backend_run_raises_unused_parameter_values(ddsim_backend: QDMIBackend) 
     """Backend should raise when parameter values provided for circuit without parameters."""
     theta = Parameter("theta")
 
-    # Circuit without parameters
     qc = QuantumCircuit(2)
     qc.h(0)
     qc.measure_all()
 
-    # Provide parameter values for non-parameterized circuit
     with pytest.raises(CircuitValidationError, match="Failed to bind parameters for circuit"):
         ddsim_backend.run(qc, parameter_values=[{theta: 1.0}], shots=100)
 

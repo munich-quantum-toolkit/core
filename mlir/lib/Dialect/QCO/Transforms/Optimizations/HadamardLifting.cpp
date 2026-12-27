@@ -15,14 +15,10 @@
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
 
-#include "mlir/IR/MLIRContext.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/Value.h"
 #include "mlir/Support/LLVM.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
-
-#include "llvm/ADT/STLExtras.h"
-#include "llvm/ADT/TypeSwitch.h"
 
 #include <numbers>
 #include <utility>
@@ -45,39 +41,13 @@ namespace {
 /// In case of Pauli-Y, a global phase is applied, as HY = -YH.
 struct LiftHadamardsAbovePauliGatesPattern final
     : OpInterfaceRewritePattern<UnitaryOpInterface> {
-  explicit LiftHadamardsAbovePauliGatesPattern(MLIRContext* context)
-      : OpInterfaceRewritePattern(context) {}
-
-  static LogicalResult swapPauliWithHadamard(UnitaryOpInterface gate,
-                                             HOp hadamardGate,
-                                             PatternRewriter& rewriter) {
-    auto* op = gate.getOperation();
-    return TypeSwitch<Operation*, LogicalResult>(op)
-        .Case([&](XOp) {
-          rewriter.replaceOpWithNewOp<HOp>(gate, gate.getInputQubit(0));
-          rewriter.replaceOpWithNewOp<ZOp>(hadamardGate,
-                                           hadamardGate.getInputQubit(0));
-          return success();
-        })
-        .Case([&](ZOp) {
-          rewriter.replaceOpWithNewOp<HOp>(gate, gate.getInputQubit(0));
-          rewriter.replaceOpWithNewOp<XOp>(hadamardGate,
-                                           hadamardGate.getInputQubit(0));
-          return success();
-        })
-        .Case([&](YOp) {
-          rewriter.replaceOpWithNewOp<HOp>(gate, gate.getInputQubit(0));
-          auto yGate = rewriter.replaceOpWithNewOp<YOp>(
-              hadamardGate, hadamardGate.getInputQubit(0));
-          GPhaseOp::create(rewriter, yGate.getLoc(), std::numbers::pi);
-          return success();
-        })
-        .Default([&](auto) { return failure(); });
-  }
+  using OpInterfaceRewritePattern::OpInterfaceRewritePattern;
 
   LogicalResult matchAndRewrite(UnitaryOpInterface op,
                                 PatternRewriter& rewriter) const override {
-    if (!isa<XOp>(op) && !isa<YOp>(op) && !isa<ZOp>(op)) {
+    const bool isX = isa<XOp>(op);
+    const bool isY = isa<YOp>(op);
+    if (!isX && !isY && !isa<ZOp>(op)) {
       return failure();
     }
 
@@ -88,7 +58,17 @@ struct LiftHadamardsAbovePauliGatesPattern final
       return failure();
     }
 
-    return swapPauliWithHadamard(op, hadamardGate, rewriter);
+    rewriter.replaceOpWithNewOp<HOp>(op, op.getInputQubit(0));
+    auto input = hadamardGate.getInputQubit(0);
+    if (isX) {
+      rewriter.replaceOpWithNewOp<ZOp>(hadamardGate, input);
+    } else if (isY) {
+      auto yGate = rewriter.replaceOpWithNewOp<YOp>(hadamardGate, input);
+      GPhaseOp::create(rewriter, yGate.getLoc(), std::numbers::pi);
+    } else {
+      rewriter.replaceOpWithNewOp<XOp>(hadamardGate, input);
+    }
+    return success();
   }
 };
 
@@ -109,8 +89,7 @@ struct LiftHadamardsAbovePauliGatesPattern final
 /// the rewrite does not apply.
 struct LiftHadamardAboveCNOTPattern final : OpRewritePattern<MeasureOp> {
 
-  explicit LiftHadamardAboveCNOTPattern(MLIRContext* context)
-      : OpRewritePattern(context) {}
+  using OpRewritePattern::OpRewritePattern;
 
   LogicalResult matchAndRewrite(MeasureOp op,
                                 PatternRewriter& rewriter) const override {

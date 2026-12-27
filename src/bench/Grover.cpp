@@ -39,9 +39,7 @@ namespace {
   return amplitude * amplitude;
 }
 
-[[nodiscard]] size_t resolveIterations(const size_t qubits) {
-  const auto states = std::ldexp(1.L, static_cast<int>(qubits));
-  const auto theta = std::asin(1.L / std::sqrt(states));
+[[nodiscard]] size_t resolveIterations(const long double theta) {
   const auto target = (std::numbers::pi_v<long double> / (4.L * theta)) - 0.5L;
   return static_cast<size_t>(std::floor(target + 0.5L));
 }
@@ -63,15 +61,15 @@ llvm::Expected<Grover> Grover::create(GroverOptions options) {
     return error;
   }
 
-  // The resolved count stays below 2^31 for at most 62 qubits.
-  if (!options.iterations) {
-    options.iterations = resolveIterations(width);
-  }
-
-  Grover benchmark(std::move(options));
   // NOLINTBEGIN(google-runtime-float)
   const auto states = std::ldexp(1.L, static_cast<int>(width));
   const auto theta = std::asin(1.L / std::sqrt(states));
+  // The resolved count stays below 2^31 for at most 62 qubits.
+  if (!options.iterations) {
+    options.iterations = resolveIterations(theta);
+  }
+
+  Grover benchmark(std::move(options));
   const auto marked = std::clamp(
       successProbability(*benchmark.options_.iterations, theta), 0.L, 1.L);
   benchmark.markedProbability_ = static_cast<double>(marked);

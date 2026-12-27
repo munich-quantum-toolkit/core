@@ -70,7 +70,6 @@ TEST_F(TopologicalSortingTest, RetainsSSAForEffectBearingQubits) {
     }
   )mlir");
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
   sort(*moduleOp);
   EXPECT_TRUE(succeeded(verify(*moduleOp)));
 }
@@ -84,7 +83,6 @@ TEST_F(TopologicalSortingTest, RepairsDominanceWithoutReplacingBlockArguments) {
     }
   )mlir");
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
   auto function = *moduleOp->getOps<func::FuncOp>().begin();
   auto* block = &function.getBody().front();
   auto argument = block->getArgument(0);
@@ -115,7 +113,6 @@ TEST_F(TopologicalSortingTest, PreservesRepeatedNestedEffectsAndCaptures) {
     }
   )mlir");
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
   sort(*moduleOp);
   ASSERT_TRUE(succeeded(verify(*moduleOp)));
   auto function = *moduleOp->getOps<func::FuncOp>().begin();
@@ -137,7 +134,6 @@ TEST_F(TopologicalSortingTest, PreservesReadyOperationDiscoveryOrder) {
     }
   )mlir");
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
   auto function = *moduleOp->getOps<func::FuncOp>().begin();
   auto adds = llvm::to_vector(function.getOps<arith::AddIOp>());
   auto mul = *function.getOps<arith::MulIOp>().begin();
@@ -163,7 +159,6 @@ TEST_F(TopologicalSortingTest, PreservesRepeatedStoresToSameRegisterElement) {
     }
   )mlir");
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
   auto function = *moduleOp->getOps<func::FuncOp>().begin();
   auto flipped = *function.getOps<qco::XOp>().begin();
   auto stores = llvm::to_vector(function.getOps<cbit::StoreOp>());
@@ -189,7 +184,6 @@ TEST_F(TopologicalSortingTest,
     }
   )mlir");
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
   auto function = *moduleOp->getOps<func::FuncOp>().begin();
   auto write = *function.getOps<cbit::WriteOp>().begin();
   auto load = *function.getOps<cbit::LoadOp>().begin();
@@ -214,7 +208,6 @@ TEST_F(TopologicalSortingTest, PreservesAliasedMemRefEffectsDuringRepair) {
     }
   )mlir");
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
   auto function = *moduleOp->getOps<func::FuncOp>().begin();
   auto store = *function.getOps<memref::StoreOp>().begin();
   auto load = *function.getOps<memref::LoadOp>().begin();

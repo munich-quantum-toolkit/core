@@ -1631,6 +1631,8 @@ module {
 
 TEST_F(QCToQCORegressionTest, RejectsRegisterAliasingExposedByNormalization) {
   for (const auto* indices : {
+           "%lhs = arith.addi %i, %one : index\n"
+           "%rhs = arith.addi %one, %i : index",
            "%lhs = arith.addi %one, %one : index\n"
            "%rhs = arith.constant 2 : index",
            "%a = arith.addi %i, %one : index\n"
@@ -2534,6 +2536,15 @@ TEST_F(QCToQCORegressionTest, RejectsInvalidPhysicalReferenceBuffers) {
 
 TEST_F(QCToQCORegressionTest, RejectsBorrowedRegisterAliasingBeforeRewriting) {
   constexpr auto sources = std::to_array<llvm::StringLiteral>({
+      R"mlir(module {
+        func.func private @helper(%reg: memref<4x!qc.qubit>, %i: index) {
+          %one = arith.constant 1 : index
+          %next = arith.addi %i, %one : index
+          %q = memref.load %reg[%i] : memref<4x!qc.qubit>
+          memref.store %q, %reg[%next] : memref<4x!qc.qubit>
+          return
+        }
+      })mlir",
       R"mlir(module {
         func.func private @helper(%reg: memref<2x!qc.qubit>) {
           %zero = arith.constant 0 : index

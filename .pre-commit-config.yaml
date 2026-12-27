@@ -114,7 +114,6 @@ repos:
         files: ^(include|src|mlir|bindings|test)/.*\.(c|cc|cpp|cxx|h|hh|hpp|hxx|inc|cu|cuh)$
         priority: 0
 
-  ## Check for typos
   - repo: https://github.com/adhtruong/mirrors-typos
     rev: v1.53.0
     hooks:
@@ -122,7 +121,6 @@ repos:
         exclude: ^vendor/
         priority: 3
 
-  ## Check license headers
   - repo: https://github.com/emzeat/mz-lictools
     rev: v2.10.0
     hooks:
@@ -130,7 +128,6 @@ repos:
         exclude: ^vendor/
         priority: 4
 
-  ## Format BibTeX files with bibtex-tidy
   - repo: https://github.com/FlamingTempura/bibtex-tidy
     rev: v1.16.1
     hooks:
@@ -167,14 +164,12 @@ repos:
       - id: rumdl-fmt
         priority: 6
 
-  ## Format pyproject.toml with pyproject-fmt
   - repo: https://github.com/tox-dev/pyproject-fmt
     rev: v2.31.6
     hooks:
       - id: pyproject-fmt
         priority: 5
 
-  ## Format CMake files with cmakefmt
   - repo: https://github.com/cmakefmt/cmakefmt
     rev: v2.4.0
     hooks:
@@ -198,7 +193,6 @@ repos:
         files: \.td$
         priority: 5
 
-  ## Format and lint Python files with ruff
   - repo: https://github.com/astral-sh/ruff-pre-commit
     rev: v0.17.8
     hooks:

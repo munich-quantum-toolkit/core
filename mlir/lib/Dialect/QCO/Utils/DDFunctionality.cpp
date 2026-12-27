@@ -1853,7 +1853,6 @@ static LogicalResult applyOp(Operation& op, WalkState& walk, StateDD& state) {
           return failure();
         }
 
-        // Map callee return operands onto call results via the return op.
         return bindValuePairs(returnOp->getOperands(), call.getResults(), walk,
                               call);
       })

@@ -123,13 +123,12 @@ def test_exact_estimator_rejects_invalid_precision(precision: float) -> None:
         DDEstimator().run([(QuantumCircuit(1), "Z")], precision=precision)
 
 
-@pytest.mark.parametrize("value", [np.nan])
-def test_exact_estimator_rejects_nonfinite_parameters(value: float) -> None:
+def test_exact_estimator_rejects_nonfinite_parameters() -> None:
     """Invalid parameter values fail before asynchronous execution."""
     circuit = QuantumCircuit(1)
     circuit.ry(Parameter("angle"), 0)
     with pytest.raises(ValueError, match="finite"):
-        DDEstimator().run([(circuit, "Z", {"angle": [value]})])
+        DDEstimator().run([(circuit, "Z", {"angle": [np.nan]})])
 
 
 def test_exact_estimator_terminal_readout_and_dynamic_rejection(monkeypatch: pytest.MonkeyPatch) -> None:

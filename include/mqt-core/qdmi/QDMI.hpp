@@ -256,9 +256,6 @@ customProperty(const CustomProperty property, const Property first) {
   }
   return static_cast<Property>(first + static_cast<unsigned>(property) - 1);
 }
-} // namespace detail
-
-namespace detail {
 /// Borrow the exact bytes of an owned payload, including the text terminator.
 [[nodiscard]] inline llvm::Expected<std::span<const std::byte>>
 programBytes(const std::string& payload, QDMI_Program_Format format) {

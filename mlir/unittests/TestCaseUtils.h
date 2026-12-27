@@ -71,19 +71,6 @@ template <typename BuilderT> struct NamedMLIRBuilder {
   }
 };
 
-template <typename BuilderT>
-[[nodiscard]] constexpr NamedMLIRBuilder<BuilderT>
-namedBuilder(const char* name, mlir::Value (*fn)(BuilderT&)) noexcept {
-  return NamedMLIRBuilder<BuilderT>{name, fn};
-}
-
-template <typename BuilderT>
-[[nodiscard]] constexpr NamedMLIRBuilder<BuilderT>
-namedBuilder(const char* name,
-             mlir::SmallVector<mlir::Value> (*fn)(BuilderT&)) noexcept {
-  return NamedMLIRBuilder<BuilderT>{name, fn};
-}
-
 template <typename BuilderT, typename... Args>
 [[nodiscard]] mlir::OwningOpRef<mlir::ModuleOp>
 buildMLIRProgram(mlir::MLIRContext* context,
@@ -141,10 +128,6 @@ public:
   DeferredPrinter& operator=(DeferredPrinter&&) = delete;
 
   /// Capture the current state of @p module under the given @p header.
-  ///
-  /// The IR is rendered to a string immediately (so later mutations to the
-  /// module do not affect already-captured snapshots). The output is deferred
-  /// until the printer is destroyed.
   void record(mlir::ModuleOp module, llvm::StringRef header) {
     auto& entry = entries_.emplace_back(header.str(), std::string{});
     llvm::raw_string_ostream stream(entry.second);
@@ -152,8 +135,6 @@ public:
   }
 
   /// Flush all captured entries to @c llvm::errs() if needed.
-  ///
-  /// Triggered by a test failure or the @c MQT_MLIR_TEST_PRINT_IR env var.
   ~DeferredPrinter() {
     if (!irPrintingForced() && !::testing::Test::HasFailure()) {
       return;
@@ -170,4 +151,4 @@ private:
 
 } // namespace mqt::test
 
-#define MQT_NAMED_BUILDER(fn) ::mqt::test::namedBuilder(#fn, fn)
+#define MQT_NAMED_BUILDER(fn) ::mqt::test::NamedMLIRBuilder(#fn, fn)

@@ -1213,11 +1213,10 @@ void CompileForTargetPass::Search::populateOptimizations(
                  : qco::createResynthesizeClifford({.useTarget = true}));
 }
 
-static void
-populateTargetMapping(OpPassManager& pm, const CompilerTarget& target,
-                      const MappingOptions& mapping, TargetPipeline pipeline,
-                      std::optional<qco::RouteEstimate>* estimate = nullptr,
-                      bool unroll = true) {
+static void populateTargetMapping(
+    OpPassManager& pm, const CompilerTarget& target,
+    const qco::MappingPassOptions& mapping, TargetPipeline pipeline,
+    std::optional<qco::RouteEstimate>* estimate = nullptr, bool unroll = true) {
   if (target.hasDeviceConstraints() &&
       target.connectivityKind() ==
           CompilerTarget::Connectivity::Kind::AllToAll) {
@@ -1240,14 +1239,8 @@ populateTargetMapping(OpPassManager& pm, const CompilerTarget& target,
   if (pipeline == TargetPipeline::Compile &&
       target.connectivityKind() ==
           CompilerTarget::Connectivity::Kind::Explicit) {
-    qco::MappingPassOptions mappingOptions;
-    mappingOptions.ntrials = mapping.trials.value_or(mappingOptions.ntrials);
-    mappingOptions.niterations = mapping.iterations;
-    mappingOptions.nlookahead = mapping.lookahead;
-    mappingOptions.searchMemoryLimit = mapping.searchMemoryLimit;
-    pm.addPass(estimate != nullptr
-                   ? qco::createMappingPass(mappingOptions, *estimate)
-                   : qco::createMappingPass(mappingOptions));
+    pm.addPass(estimate != nullptr ? qco::createMappingPass(mapping, *estimate)
+                                   : qco::createMappingPass(mapping));
   }
 }
 
@@ -1374,18 +1367,17 @@ LogicalResult CompileForTargetPass::lowerCandidates(Search& search,
     if (route.plan == Plan::Elide || (routed && !features.delay && diagonal)) {
       pm.addPass(qco::createElidePermutations());
     }
-    MappingOptions options{
-        .trials = circuits.direct ? 1 : trials.getValue(),
-        .iterations = iterations,
-        .lookahead = lookahead,
-        .searchMemoryLimit = searchMemoryLimit,
-    };
+    qco::MappingPassOptions options;
+    options.ntrials = circuits.direct ? 1 : trials.getValue();
+    options.niterations = iterations;
+    options.nlookahead = lookahead;
+    options.searchMemoryLimit = searchMemoryLimit;
     if (route.plan == Plan::Input && prioritizeRewrite) {
       // Score two starts without backward refinement.
-      options.trials = 2;
-      options.iterations = 0;
+      options.ntrials = 2;
+      options.niterations = 0;
     } else if (diagonal || speculative) {
-      options.trials = std::min<size_t>(trials, 3);
+      options.ntrials = std::min<size_t>(trials, 3);
     }
     populateTargetMapping(pm, target, options, pipeline,
                           routed ? &route.estimate : nullptr,

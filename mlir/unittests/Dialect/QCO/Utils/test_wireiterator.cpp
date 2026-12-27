@@ -56,10 +56,6 @@ protected:
   }
 
   std::unique_ptr<MLIRContext> context;
-
-  [[nodiscard]] OwningOpRef<ModuleOp> parseModule(StringRef source) const {
-    return parseSourceString<ModuleOp>(source, context.get());
-  }
 };
 
 struct Chain {
@@ -278,7 +274,7 @@ TEST_F(WireIteratorFixture, TraversalRespectsStructuredSemantics) {
 }
 
 TEST_F(WireIteratorFixture, PreservesUnitaryAndNonunitaryWireCorrespondence) {
-  auto moduleOp = parseModule(R"mlir(
+  auto moduleOp = parseSourceString<ModuleOp>(R"mlir(
     module {
       func.func @test(%condition: i1, %index: index,
                       %q0: !qco.qubit, %q1: !qco.qubit,
@@ -310,7 +306,8 @@ TEST_F(WireIteratorFixture, PreservesUnitaryAndNonunitaryWireCorrespondence) {
             : i1, !qco.qubit, !qco.qubit, tensor<2x!qco.qubit>
       }
     }
-  )mlir");
+  )mlir",
+                                              context.get());
   ASSERT_TRUE(moduleOp);
   ASSERT_TRUE(succeeded(qco::verifyLinearity(*moduleOp)));
 

@@ -6,7 +6,6 @@
 #
 # Licensed under the MIT License
 
-# set common compiler options for projects
 function(enable_project_options target_name)
   include(CheckCXXCompilerFlag)
 
@@ -80,12 +79,10 @@ function(enable_project_options target_name)
       endif()
     endif()
 
-    # enable some more optimizations in release mode
     target_compile_options(
       ${target_name}
       INTERFACE "$<$<CONFIG:RELEASE>:-fno-math-errno;-fno-trapping-math;-fno-stack-protector>")
 
-    # enable some more options for better debugging
     target_compile_options(
       ${target_name}
       INTERFACE

@@ -184,11 +184,7 @@ TEST(QAOA, RejectsInvalidJSONParameters) {
            R"({"qubits":3,"depth":1.5})",
            R"({"qubits":3,"depth":true})",
        }) {
-    const auto specification =
-        std::string(R"({"schema_version":1,"benchmark":"qaoa","parameters":)") +
-        parameters + "}";
-    test::expectInvalidJSON(
-        [&] { return parseInstanceSpecificationJSON(specification); }, "");
+    test::expectInvalidParameters("qaoa", parameters);
   }
   expectInvalidJSON(
       [] {

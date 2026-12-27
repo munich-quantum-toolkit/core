@@ -1461,7 +1461,6 @@ struct ConvertJeffYieldOpToQCO final : OpConversionPattern<jeff::YieldOp> {
 class JeffToQCOTypeConverter final : public TypeConverter {
 public:
   explicit JeffToQCOTypeConverter(MLIRContext* ctx, bool preserveArrayValues) {
-    // Identity conversion for all types by default
     addConversion([](Type type) { return type; });
 
     addConversion([ctx](jeff::QubitType /*type*/) -> Type {
@@ -1652,7 +1651,6 @@ protected:
       normalizeResults(function, rewriter);
     }
 
-    // Configure conversion target
     target.addIllegalDialect<jeff::JeffDialect>();
     target.addLegalDialect<cbit::CBitDialect, QCODialect,
                            qtensor::QTensorDialect, arith::ArithDialect,
@@ -1667,7 +1665,6 @@ protected:
     target.addDynamicallyLegalOp<func::CallOp, func::ReturnOp>(
         [&](Operation* op) { return typeConverter.isLegal(op); });
 
-    // Register operation conversion patterns
     jeff::populateJeffToNativeConversionPatterns(patterns);
     populateFunctionOpInterfaceTypeConversionPattern<func::FuncOp>(
         patterns, typeConverter);
@@ -1706,7 +1703,6 @@ protected:
         ConvertJeffWhileOpToQCO, ConvertJeffYieldOpToQCO>(typeConverter,
                                                           context);
 
-    // Apply the conversion
     if (applyPartialConversion(moduleOp, target, std::move(patterns))
             .failed()) {
       signalPassFailure();

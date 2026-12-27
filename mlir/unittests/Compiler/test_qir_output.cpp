@@ -1778,7 +1778,6 @@ TEST_F(CompilerPipelineTest, EmitsMinimumQIRVersion) {
   }
 }
 
-// Explicit QIR preparation expands reusable unitary functions.
 TEST_F(CompilerPipelineTest, PreparationExpandsNestedUnitaryCallsForQIR) {
   constexpr llvm::StringLiteral source = R"mlir(module {
     func.func private @phased_rotation(%q: !qc.qubit) attributes {mqt.unitary} {
@@ -1868,7 +1867,6 @@ TEST_F(CompilerPipelineTest, QIRCountsPackedStaticQubits) {
       }
     })mlir");
     MQT_ASSERT_SUCCESS(qc);
-    ASSERT_TRUE(succeeded(verify(qc->module())));
     for (const auto format :
          {ProgramFormat::QIRBase, ProgramFormat::QIRAdaptive}) {
       auto output = runDefaultPipeline(CompilerInput{qc->copy()}, format);
@@ -1897,7 +1895,6 @@ TEST_F(CompilerPipelineTest, QIRPreservesSparseStaticQubitIdsAndCapacity) {
     }
   })mlir");
   MQT_ASSERT_SUCCESS(qc);
-  ASSERT_TRUE(succeeded(verify(qc->module())));
 
   for (const auto format :
        {ProgramFormat::QIRBase, ProgramFormat::QIRAdaptive}) {

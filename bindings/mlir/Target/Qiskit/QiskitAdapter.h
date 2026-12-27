@@ -44,6 +44,7 @@
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/StringSwitch.h"
 #include "llvm/Support/Error.h"
+#include "llvm/Support/ErrorHandling.h"
 
 #include <algorithm>
 #include <array>
@@ -2620,9 +2621,6 @@ private:
     return result;
   }
 
-  /// Before export, check node-count and depth limits after expanding
-  /// definitions.
-  ///
   /// Retain shared children so cached identities remain valid across gates.
   [[nodiscard]] nb::object
   pythonParameter(const std::shared_ptr<const Parameter>& parameter) {
@@ -2779,9 +2777,8 @@ private:
       auto right = pythonParameter(binary->right);
       switch (binary->operation) {
       case BinaryParameterKind::Add:
-        return left + right;
       case BinaryParameterKind::Subtract:
-        return left - right;
+        llvm_unreachable("additive parameters handled above");
       case BinaryParameterKind::Multiply:
         // Qiskit simplifies a leading numeric coefficient more cheaply.
         return binary->right->getNumber() != nullptr ? right * left

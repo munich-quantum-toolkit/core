@@ -154,10 +154,13 @@ def test_download_wheel_rejects_hash_mismatch_and_removes_staging(
     assert not destination.with_suffix(".whl.part").exists()
 
 
-def test_translation_registration_is_idempotent_and_detects_conflicts(
-    adopt: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Resume before or after registration without duplicating generated state."""
+@pytest.fixture
+def translation_root(adopt: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Set up an isolated translation template and registry.
+
+    Returns:
+        The repository root used by the adoption script.
+    """
     root = tmp_path / "repository"
     translation_dir = root / "bindings" / "mlir" / "Target" / "Qiskit"
     translation_dir.mkdir(parents=True)
@@ -168,51 +171,39 @@ def test_translation_registration_is_idempotent_and_detects_conflicts(
     monkeypatch.setattr(adopt, "ROOT", root)
     monkeypatch.setattr(adopt, "TRANSLATION_TEMPLATE", template)
     monkeypatch.setattr(adopt, "REGISTRY", registry)
+    return root
 
+
+@pytest.mark.usefixtures("translation_root")
+def test_translation_registration_is_idempotent_and_detects_conflicts(adopt: ModuleType) -> None:
+    """Resume before or after registration without duplicating generated state."""
     version = Version("2.6.0")
     adopt.register_translation(version)
     adopt.register_translation(version)
 
     destination, source, registration = adopt.translation_artifacts(version)
     assert destination.read_text() == source
-    assert registry.read_text().count(registration) == 1
+    assert adopt.REGISTRY.read_text().count(registration) == 1
 
     destination.write_text("conflicting source\n")
     with pytest.raises(RuntimeError, match="not the generated source"):
         adopt.register_translation(version)
 
 
-def test_translation_registration_preserves_patch_minimum(
-    adopt: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+@pytest.mark.usefixtures("translation_root")
+def test_translation_registration_preserves_patch_minimum(adopt: ModuleType) -> None:
     """Keep later patch adoptions from widening support to earlier releases."""
-    translation_dir = tmp_path / "bindings" / "mlir" / "Target" / "Qiskit"
-    translation_dir.mkdir(parents=True)
-    template = translation_dir / "QiskitMinor.cpp.in"
-    template.write_text("@QISKIT_FACTORY@\n")
-    monkeypatch.setattr(adopt, "TRANSLATION_TEMPLATE", template)
-
     _, _, registration = adopt.translation_artifacts(Version("2.6.2"))
 
     assert registration == 'MQT_QISKIT_VERSION(6, 2, 2.6.2, ">=2.6.2,<3.0.0")'
 
 
 def test_restartable_worktree_rejects_unrelated_changes(
-    adopt: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    adopt: ModuleType, translation_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Permit exact interrupted-run artifacts but retain clean-worktree isolation."""
-    root = tmp_path / "repository"
-    translation_dir = root / "bindings" / "mlir" / "Target" / "Qiskit"
-    translation_dir.mkdir(parents=True)
-    template = translation_dir / "QiskitMinor.cpp.in"
-    template.write_text("@QISKIT_FACTORY@\n")
-    registry = translation_dir / "SupportedVersions.inc"
-    registry.write_text("// translations\n")
-    vendor_root = root / "vendor" / "qiskit-c-api"
+    vendor_root = translation_root / "vendor" / "qiskit-c-api"
     vendor_root.mkdir(parents=True)
-    monkeypatch.setattr(adopt, "ROOT", root)
-    monkeypatch.setattr(adopt, "TRANSLATION_TEMPLATE", template)
-    monkeypatch.setattr(adopt, "REGISTRY", registry)
     monkeypatch.setattr(adopt, "VENDOR_ROOT", vendor_root)
 
     git = shutil.which("git")
@@ -220,7 +211,7 @@ def test_restartable_worktree_rejects_unrelated_changes(
 
     def run_git(*arguments: str) -> None:
         subprocess.run(  # ruff: ignore[subprocess-without-shell-equals-true]
-            [git, *arguments], cwd=root, check=True, timeout=30
+            [git, *arguments], cwd=translation_root, check=True, timeout=30
         )
 
     run_git("init", "-q")
@@ -234,7 +225,7 @@ def test_restartable_worktree_rejects_unrelated_changes(
     adopt.register_translation(version)
     adopt.require_restartable_worktree(git, version)
 
-    (root / "unrelated.txt").write_text("user change\n")
+    (translation_root / "unrelated.txt").write_text("user change\n")
     with pytest.raises(RuntimeError, match="unrelated worktree changes"):
         adopt.require_restartable_worktree(git, version)
 

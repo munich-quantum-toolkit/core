@@ -37,6 +37,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <string_view>
 #include <utility>
 #include <variant>
 
@@ -123,6 +124,22 @@ TEST(GenerateProgramTest, RunsMeasurementBasedGHZThroughJeffAndAdaptiveQIR) {
 }
 
 template <class Benchmark>
+static void expectOpenQASMSampling(const Benchmark& benchmark,
+                                   std::string_view source, size_t shots,
+                                   bool hasLoop = false) {
+  auto restored = QCProgram::fromOpenQASMString(source);
+  MQT_ASSERT_SUCCESS(restored);
+  if (hasLoop) {
+    EXPECT_GT(test::countOps<scf::ForOp>(restored->module()), 0);
+  }
+  auto qco = std::move(*restored).intoQCO();
+  ASSERT_TRUE(mlir::succeeded(qco));
+  auto counts = qco::sample(mlir::mqt::getEntryPoint(qco->module()), shots, 17);
+  ASSERT_TRUE(succeeded(counts));
+  expectReference(benchmark, *counts);
+}
+
+template <class Benchmark>
 static void expectOpenQASMRoundTrip(const Benchmark& benchmark, size_t shots) {
   SCOPED_TRACE(toManifestJSON(benchmark));
   auto qc = generate(benchmark);
@@ -140,17 +157,8 @@ static void expectOpenQASMRoundTrip(const Benchmark& benchmark, size_t shots) {
       qasm = qc->copy().intoOpenQASM3();
     }
     ASSERT_TRUE(mlir::succeeded(qasm));
-    auto restored = QCProgram::fromOpenQASMString(qasm->source);
-    MQT_ASSERT_SUCCESS(restored);
-    if (hasLoop) {
-      EXPECT_GT(test::countOps<scf::ForOp>(restored->module()), 0);
-    }
-    auto qco = std::move(*restored).intoQCO();
-    ASSERT_TRUE(mlir::succeeded(qco));
-    auto counts =
-        qco::sample(mlir::mqt::getEntryPoint(qco->module()), shots, 17);
-    ASSERT_TRUE(succeeded(counts));
-    expectReference(benchmark, *counts);
+    ASSERT_NO_FATAL_FAILURE(
+        expectOpenQASMSampling(benchmark, qasm->source, shots, hasLoop));
   }
 }
 
@@ -202,14 +210,8 @@ static void expectStaticTargetExecution(const Benchmark& benchmark) {
   const TargetEnvironment qasmTarget(*target, std::move(*qasmPayload));
   compiled = runDefaultPipeline(CompilerInput{std::move(*qc)}, qasmTarget);
   MQT_ASSERT_SUCCESS(compiled);
-  auto restored = QCProgram::fromOpenQASMString(
-      std::get<OpenQASMProgram>(*compiled).source);
-  MQT_ASSERT_SUCCESS(restored);
-  auto qco = std::move(*restored).intoQCO();
-  ASSERT_TRUE(mlir::succeeded(qco));
-  auto sampled = qco::sample(mlir::mqt::getEntryPoint(qco->module()), 2048, 17);
-  ASSERT_TRUE(succeeded(sampled));
-  expectReference(benchmark, *sampled);
+  expectOpenQASMSampling(benchmark, std::get<OpenQASMProgram>(*compiled).source,
+                         2048);
 }
 
 TEST(GenerateProgramTest, CompilesRuntimePhasesForStaticTargets) {
@@ -235,13 +237,7 @@ TEST(GenerateProgramTest, RoundTripsWStateThroughOpenQASM) {
   ASSERT_TRUE(mlir::succeeded(qc));
   auto qasm = std::move(*qc).intoOpenQASM3();
   ASSERT_TRUE(mlir::succeeded(qasm));
-  auto restored = QCProgram::fromOpenQASMString(qasm->source);
-  MQT_ASSERT_SUCCESS(restored);
-  auto qco = std::move(*restored).intoQCO();
-  ASSERT_TRUE(mlir::succeeded(qco));
-  auto counts = qco::sample(mlir::mqt::getEntryPoint(qco->module()), 2048, 17);
-  ASSERT_TRUE(succeeded(counts));
-  expectReference(benchmark, *counts);
+  expectOpenQASMSampling(benchmark, qasm->source, 2048);
 }
 
 } // namespace mqt::bench

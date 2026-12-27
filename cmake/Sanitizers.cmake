@@ -6,7 +6,6 @@
 #
 # Licensed under the MIT License
 
-# enable support for all kinds of sanitizers
 function(enable_sanitizers target_name)
   if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR CMAKE_CXX_COMPILER_ID MATCHES ".*Clang")
     set(sanitizers "")
@@ -53,9 +52,7 @@ function(enable_sanitizers target_name)
   endif()
 
   if(list_of_sanitizers)
-    if(NOT "${list_of_sanitizers}" STREQUAL "")
-      target_compile_options(${target_name} INTERFACE -fsanitize=${list_of_sanitizers})
-      target_link_options(${target_name} INTERFACE -fsanitize=${list_of_sanitizers})
-    endif()
+    target_compile_options(${target_name} INTERFACE -fsanitize=${list_of_sanitizers})
+    target_link_options(${target_name} INTERFACE -fsanitize=${list_of_sanitizers})
   endif()
 endfunction()

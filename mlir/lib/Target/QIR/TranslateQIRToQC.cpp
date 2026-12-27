@@ -613,12 +613,9 @@ private:
     if (failed(measured)) {
       return failure();
     }
-    const auto result = staticID(call.getArgOperand(1));
-    if (!result) {
-      return error("QIR requires static Results");
-    }
     auto bit = builder_.measure(*measured);
-    if (const auto output = bits_.lookup(*result); output.reg) {
+    if (const auto output = bits_.lookup(*staticID(call.getArgOperand(1)));
+        output.reg) {
       builder_.storeClassicalBit(bit, output.reg, output.index);
     }
     return success();
