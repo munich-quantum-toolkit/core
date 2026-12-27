@@ -26,7 +26,7 @@ For an overview of the compilation framework built on MLIR, see
 Collection, please use the following BibTeX entry:
 
 ```bibtex
-@article{MQTCompilerCollection2026,
+@inproceedings{MQTCompilerCollection2026,
   title        = {The {{MQT Compiler Collection}}: {{A}} Blueprint for a Future-Proof Quantum-Classical Compilation Framework},
   author       = {Burgholzer, Lukas and Haag, Daniel and Stade, Yannick and Rovara, Damian and Hopf, Patrick and Wille, Robert},
   year         = {2026},
