@@ -9,6 +9,7 @@
 add_executable(
   mqt-core-mlir-unittests-benchmark
   test_benchmark_generate.cpp
+  test_benchmark_generate_block_encoding.cpp
   test_benchmark_generate_bv.cpp
   test_benchmark_generate_dj.cpp
   test_benchmark_generate_fan_out.cpp

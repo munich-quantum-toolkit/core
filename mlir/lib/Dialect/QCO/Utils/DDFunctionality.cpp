@@ -2755,7 +2755,8 @@ simulateOutputs(func::FuncOp func, std::mt19937_64& rng,
   return results;
 }
 
-static void analyzeSampling(func::FuncOp func, SamplingPlan& plan) {
+static void analyzeSampling(func::FuncOp func, SamplingPlan& plan,
+                            bool statevectorAnalysis) {
   DenseMap<Operation*, std::optional<bool>> cached;
   SymbolTableCollection symbols;
   DenseSet<Operation*> regions;
@@ -2776,6 +2777,24 @@ static void analyzeSampling(func::FuncOp func, SamplingPlan& plan) {
     canGroup &= current.getBody().hasOneBlock();
     bool branches = false;
     current.getBody().walk([&](Operation* op) {
+      // An entry branch or the first while test would force a prefix replay.
+      if (!statevectorAnalysis && !plan.dynamic && op->getNumRegions() != 0 &&
+          op->getBlock() == &func.front()) {
+        Value condition = TypeSwitch<Operation*, Value>(op)
+                              .Case<IfOp, scf::IfOp>([](auto branch) {
+                                return branch.getCondition();
+                              })
+                              .Case([](scf::WhileOp loop) {
+                                return loop.getConditionOp().getCondition();
+                              })
+                              .Default(Value{});
+        if (condition) {
+          if (auto known = cbit::findKnownValue(condition)) {
+            condition = known;
+          }
+          plan.dynamic = condition.getDefiningOp<MeasureOp>() != nullptr;
+        }
+      }
       if (auto call = dyn_cast<func::CallOp>(op)) {
         auto callee = symbols.lookupNearestSymbolFrom<func::FuncOp>(
             call, call.getCalleeAttr());
@@ -2841,7 +2860,7 @@ getSamplingPlan(func::FuncOp func, bool statevectorAnalysis = false) {
     }
   }
 
-  analyzeSampling(func, plan);
+  analyzeSampling(func, plan, statevectorAnalysis);
   return plan;
 }
 

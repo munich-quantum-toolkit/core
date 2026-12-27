@@ -105,8 +105,7 @@ TEST(GenerateProgramTest,
   constexpr size_t maxQubits = std::numeric_limits<int32_t>::max();
   const auto wide = value(
       SyndromeMeasurementAndCorrection::create({.dataQubits = maxQubits}));
-  test::expectStructuredCircuit(wide);
-  test::expectJeffRoundTrip(value(generate(wide)));
+  test::expectJeffRoundTrip(test::expectStructuredCircuit(wide));
 
   // The number of data qubits is a signed 32-bit loop bound in jeff.
   auto oversized =

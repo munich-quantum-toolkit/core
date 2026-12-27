@@ -333,6 +333,40 @@ to the manifest's big-endian `result` order before evaluation.
 
 ## Benchmark families
 
+### Block encoding
+
+The `block-encoding` family uses the
+[linear combination of unitaries (LCU) algorithm](https://arxiv.org/abs/1610.06546)
+to construct a [block encoding](https://arxiv.org/abs/1806.01838) of
+$A=(3I+P)/4$ with $P=X^{\otimes n}$. The operator $A$ preserves the $+1$
+eigenspace of $P$ and halves amplitudes in the $-1$ eigenspace.
+
+Set `data_qubits` to a positive $n$ (default 1). The width must fit a signed
+64-bit circuit dimension and, for `jeff` export, a signed 32-bit loop bound.
+
+The circuit prepares one ancilla in
+$R_y(\pi/3)|0\rangle=(\sqrt{3}|0\rangle+|1\rangle)/2$. The ancilla selects $I$
+on zero and $P$ on one. The circuit then undoes the rotation. The resulting
+unitary $U$ satisfies $\langle 0|U|0\rangle=(3I+P)/4$ for any data input. The
+weights are the squared amplitudes of the prepared ancilla.
+
+The benchmark starts the data qubits in $|0\rangle^{\otimes n}$. The two-bit
+`result` gives the ancilla outcome followed by the $X$-basis parity of the data.
+For this input, the ancilla signals success (zero) with probability $5/8$. On
+outcome one, the benchmark applies $Z$ to the first data qubit before measuring
+parity. This makes the parity even for this input. It does not recover the
+action of $A$ on arbitrary inputs. The ideal probabilities of `00`, `01`, `10`,
+and `11` are $1/2$, $1/8$, $3/8$, and $0$, respectively.
+
+```{code-cell} ipython3
+from mqt.core.bench import block_encoding
+from mqt.core.mlir import sample
+
+encoding = block_encoding.BlockEncoding(block_encoding.Options(data_qubits=3))
+counts = sample(encoding.generate(), shots=1024, seed=17)
+print(counts)
+```
+
 ### Deutsch–Jozsa
 
 The `dj` benchmark uses an affine Boolean oracle

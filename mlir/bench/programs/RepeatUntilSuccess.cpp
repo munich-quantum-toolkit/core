@@ -25,9 +25,9 @@ using namespace mlir;
 
 SmallVector<Value> repeatUntilSuccess(qc::QCProgramBuilder& builder,
                                       const RepeatUntilSuccess& benchmark) {
-  auto ancilla = builder.allocQubit();
   const auto size = static_cast<int64_t>(benchmark.options().dataQubits);
   auto data = builder.allocQubitRegisterStorage(size, "data");
+  auto ancilla = builder.allocQubit();
   auto first = builder.loadQubit(data, builder.indexConstant(0));
   auto result = builder.allocClassicalBitRegister(
       static_cast<int64_t>(benchmark.output().width), benchmark.output().name);
@@ -38,13 +38,9 @@ SmallVector<Value> repeatUntilSuccess(qc::QCProgramBuilder& builder,
         // X.
         builder.h(ancilla);
         builder.t(ancilla);
-        builder.scfFor(0, size, 1, [&](Value iv) {
-          builder.cx(ancilla, builder.loadQubit(data, iv));
-        });
+        applyFanOut(builder, ancilla, data, 0, size);
         builder.h(ancilla);
-        builder.scfFor(0, size, 1, [&](Value iv) {
-          builder.cx(ancilla, builder.loadQubit(data, iv));
-        });
+        applyFanOut(builder, ancilla, data, 0, size);
         builder.t(ancilla);
         builder.h(ancilla);
 
@@ -59,12 +55,7 @@ SmallVector<Value> repeatUntilSuccess(qc::QCProgramBuilder& builder,
 
   // Measure Y on the first data qubit and X on the rest, returning parity.
   builder.sdg(first);
-  builder.scfFor(0, size, 1,
-                 [&](Value iv) { builder.h(builder.loadQubit(data, iv)); });
-  builder.scfFor(1, size, 1, [&](Value iv) {
-    builder.cx(builder.loadQubit(data, iv), first);
-  });
-  builder.measure(first, result, 0);
+  measureXParity(builder, data, size, result);
   return {result};
 }
 
