@@ -25,6 +25,7 @@
 #include <limits>
 #include <string>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 namespace mqt::bench {
@@ -218,23 +219,16 @@ TEST(Shor, DescribesJSONSchema) {
 }
 
 TEST(Shor, RejectsInvalidJSONParameters) {
-  for (const auto* parameters : {
-           R"({"number":true})",
-           R"({"number":21.0})",
-           R"({"number":"21"})",
-           R"({"number":21,"base":false})",
-           R"({"number":21,"extra":0})",
-           R"({"number":21,"base":7})",
-           R"({})",
+  for (const auto& [parameters, field] : {
+           std::pair{R"({"number":true})", "number"},
+           std::pair{R"({"number":21.0})", "number"},
+           std::pair{R"({"number":"21"})", "number"},
+           std::pair{R"({"number":21,"base":false})", "base"},
+           std::pair{R"({"number":21,"extra":0})", "extra"},
+           std::pair{R"({"number":21,"base":7})", "base"},
+           std::pair{R"({})", "number"},
        }) {
-    test::expectInvalidJSON(
-        [&] {
-          return parseInstanceSpecificationJSON(
-              std::string(
-                  R"({"schema_version":1,"benchmark":"shor","parameters":)") +
-              parameters + "}");
-        },
-        "");
+    test::expectInvalidParameters("shor", parameters, field);
   }
 }
 

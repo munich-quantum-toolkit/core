@@ -124,12 +124,11 @@ TEST(GroverWeakMeasurement, DescribesJSONSchema) {
 
 TEST(GroverWeakMeasurement, RejectsInvalidJSONParameters) {
   for (const auto* strength : {"0", "0.3", "true", "\"0.25\""}) {
-    const auto instance =
-        std::string{
-            R"({"schema_version":1,"benchmark":"grover-weak-measurement","parameters":{"marked_bitstring":"0000","measurement_strength":)"} +
-        strength + "}}";
-    test::expectInvalidJSON(
-        [&] { return parseInstanceSpecificationJSON(instance); }, "");
+    test::expectInvalidParameters(
+        "grover-weak-measurement",
+        std::string{R"({"marked_bitstring":"0000","measurement_strength":)"} +
+            strength + "}",
+        "strength");
   }
 }
 

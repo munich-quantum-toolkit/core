@@ -86,12 +86,7 @@ TEST(WState, DescribesJSONSchema) {
 }
 
 TEST(WState, RejectsInvalidJSONParameters) {
-  test::expectInvalidJSON(
-      [&] {
-        return parseInstanceSpecificationJSON(
-            R"({"schema_version":1,"benchmark":"w-state","parameters":{"qubits":0}})");
-      },
-      "");
+  test::expectInvalidParameters("w-state", R"({"qubits":0})", "qubits");
 }
 
 } // namespace mqt::bench

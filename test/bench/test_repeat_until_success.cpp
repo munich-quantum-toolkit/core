@@ -24,8 +24,6 @@
 
 namespace mqt::bench {
 
-using test::expectInvalidJSON;
-
 TEST(RepeatUntilSuccess, HasTheOutput) {
   const auto benchmark = llvm::cantFail(RepeatUntilSuccess::create());
   EXPECT_EQ(benchmark.output(), (Output{"result", 1}));
@@ -102,21 +100,12 @@ TEST(RepeatUntilSuccess, DescribesJSONSchema) {
 
 TEST(RepeatUntilSuccess, RejectsInvalidJSONParameters) {
   for (const auto* width : {"0", "1000001", "-1", "1.5", "true", "\"5\""}) {
-    test::expectInvalidJSON(
-        [&] {
-          return parseInstanceSpecificationJSON(
-              std::string(
-                  R"({"schema_version":1,"benchmark":"repeat-until-success","parameters":{"data_qubits":)") +
-              width + "}}");
-        },
-        "");
+    test::expectInvalidParameters(
+        "repeat-until-success", std::string{R"({"data_qubits":)"} + width + "}",
+        "qubits");
   }
-  expectInvalidJSON(
-      [] {
-        return parseInstanceSpecificationJSON(
-            R"({"schema_version":1,"benchmark":"repeat-until-success","parameters":{"attempts":1}})");
-      },
-      "attempts");
+  test::expectInvalidParameters("repeat-until-success", R"({"attempts":1})",
+                                "attempts");
 }
 
 } // namespace mqt::bench
