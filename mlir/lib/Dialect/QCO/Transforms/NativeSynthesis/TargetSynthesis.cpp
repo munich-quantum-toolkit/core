@@ -1578,7 +1578,8 @@ lowerNative(UnitaryOpInterface op, const CompilerTarget& target,
         rewriter.replaceOp(operation,
                            decomposition::emitPauliRotations(
                                rewriter, operation, *sequence, *basis,
-                               choice->reverse, emit->canEmitRuntimeBranches));
+                               choice->reverse,
+                               emit->canEmitRuntimeBranches && count == 1));
       });
     }
   }

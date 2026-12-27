@@ -1353,32 +1353,20 @@ def test_z_frames_stop_at_control_flow_and_barriers(*, native_rz: bool) -> None:
 
 
 @pytest.mark.parametrize("entangler", [CZGate(), RZZGate(Parameter("zz"))])
-def test_pauli_synthesis_uses_weyl_approximation(entangler: Gate) -> None:
-    """Small nonlocal angles share the matrix planner's fidelity floor."""
-    source = Target(num_qubits=2)
-    source.add_instruction(RXGate(Parameter("x")))
-    source.add_instruction(RZGate(Parameter("z")))
-    source.add_instruction(entangler)
-    target = CompilerTarget.from_qiskit(source)
-    environment = TargetEnvironment(target, PayloadSpecification(PayloadFormat("openqasm", "3.0")))
-    for gate in ("cp", "rxx"):
-        for angle in (1e-6, -1e-6, 1e-5, pi + 1e-6):
-            circuit = QuantumCircuit(2)
-            getattr(circuit, gate)(angle, 0, 1)
-            program = QCProgram.from_qiskit(circuit).to_qco()
-            program.synthesize_for_target(environment)
-            exported = program.to_qiskit(target=target)
-            expected, actual = Operator(circuit).data, Operator(exported).data
-            fidelity = (4 + abs(np.trace(expected.conj().T @ actual)) ** 2) / 20
-            assert fidelity >= 1 - 1e-12 - 2e-15
-            assert np.max(np.abs(expected - actual)) < 2e-6
-            count = exported.count_ops().get(entangler.name, 0)
-            if abs(angle) < 2e-6 or (gate == "rxx" and angle > pi):
-                assert count == 0
-            elif entangler.name == "rzz":
-                assert count == 1
-            else:
-                assert count == 2
+def test_pauli_synthesis_preserves_small_angles(entangler: Gate) -> None:
+    """Preserve small nonlocal rotations on fixed and parameterized entanglers."""
+    target = Target(num_qubits=2)
+    target.add_instruction(RXGate(Parameter("x")))
+    target.add_instruction(RZGate(Parameter("z")))
+    target.add_instruction(entangler)
+    options = CompilationOptions(verify=True, preserve_unitary=True)
+    for gate in (CPhaseGate(1e-6), RXXGate(-1e-8), RXXGate(pi + 1e-6)):
+        circuit = QuantumCircuit(2)
+        circuit.append(gate, [0, 1])
+        compiled = compile_program(circuit, target=target, options=options)
+        assert isinstance(compiled, QuantumCircuit)
+        np.testing.assert_allclose(Operator.from_circuit(compiled).data, Operator(gate).data, rtol=0, atol=1e-12)
+        assert compiled.num_nonlocal_gates() == (1 if isinstance(entangler, RZZGate) else 2)
 
 
 def test_native_rz_frames_merge_across_diagonal_entanglers() -> None:

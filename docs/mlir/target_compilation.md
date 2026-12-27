@@ -546,7 +546,10 @@ the factors of each parity tree and emits the plan that saves more CNOT pairs.
 
 With a fixed Clifford entangler, MQT Core can choose which qubit carries the
 local rotation. Successive Pauli products can share basis changes on their
-common qubit. Each runtime angle keeps its own approximation check.
+common qubit. When the payload supports branching, MQT Core can skip the
+entangling gates of a Pauli rotation if the runtime angle is zero. Small nonzero
+angles retain their effect even when the average gate fidelity with the identity
+rounds to one.
 
 On all-to-all targets, the compiler shares parities before inlining so repeated
 calls copy the smaller circuit. For an isolated group of commuting products, the

@@ -1243,13 +1243,12 @@ TEST_F(TargetSynthesisTest, NativeCostDistinguishesLocalAndNearLocalRotations) {
                          valid(OperationCapability::create("cz", 2, 0)),
                          valid(OperationCapability::create("sqrt_iswap", 2, 0)),
                      })));
-  // Only an exact multiple of pi is local in isolation. Weyl fusion can
-  // drop a small residual rotation within its fidelity tolerance.
+  // Fusion with a local gate must preserve a small entangling rotation.
   constexpr double pi = std::numbers::pi;
   for (const auto& [angle, followedByOneQubitGate, expected] : {
            std::tuple{pi, false, 0U},
            std::tuple{pi + 1e-7, false, 1U},
-           std::tuple{pi + 1e-7, true, 0U},
+           std::tuple{pi + 1e-7, true, 1U},
        }) {
     SCOPED_TRACE(testing::Message()
                  << angle - pi << ", trailing gate=" << followedByOneQubitGate);
@@ -1357,7 +1356,8 @@ TEST_F(TargetSynthesisTest,
                      NativeOperations::fromOperations({
                          valid(OperationCapability::create("u", 1, 3)),
                          valid(OperationCapability::create("gphase", 0, 1)),
-                         valid(OperationCapability::create("rxx", 2, 1)),
+                         valid(OperationCapability::create("xx_plus_yy", 2, 2)),
+                         valid(OperationCapability::create("cx", 2, 0)),
                      })));
   for (const bool before : {false, true}) {
     auto moduleOp = build([&](QCOProgramBuilder& builder) {
@@ -1366,9 +1366,9 @@ TEST_F(TargetSynthesisTest,
       if (before) {
         a = builder.ry(0.37, a);
       }
-      // Keep the isolated rotation entangling but within the fidelity
-      // tolerance of a local matrix when fused with a trailing gate.
-      std::tie(a, b) = builder.rxx(std::numbers::pi + 1e-7, a, b);
+      // A full exchange turn is a native gate in isolation. Fusion with
+      // a trailing gate exposes its local Z factors.
+      std::tie(a, b) = builder.xx_plus_yy(2. * std::numbers::pi, 0., a, b);
       if (!before) {
         a = builder.ry(0.37, a);
       }
@@ -1395,7 +1395,7 @@ TEST_F(TargetSynthesisTest,
     }
     ASSERT_TRUE(succeeded(runTargetPass(
         *moduleOp, target, mlir::qco::createTargetNativeSynthesis())));
-    EXPECT_EQ(countOps<RXXOp>(*moduleOp), before ? 1U : 0U);
+    EXPECT_EQ(countTwoQubitGates(*moduleOp), before ? 1U : 0U);
   }
 }
 
@@ -3227,23 +3227,25 @@ TEST_F(TargetSynthesisTest, FoldsConstantPauliAngleScales) {
   expectEquivalent(original, actual);
 }
 
-TEST_F(TargetSynthesisTest,
-       RuntimePauliApproximationPreservesFidelityAndPhase) {
+TEST_F(TargetSynthesisTest, RuntimePauliRotationsPreserveSmallAnglesAndPhase) {
   using Capability = mlir::ProgramCapability;
   for (const auto [controlledPhase, explicitTopology] : {
            std::pair{false, false},
            std::pair{true, false},
            std::pair{true, true},
        }) {
-    auto original = build([&](QCOProgramBuilder& builder) {
-      auto q0 = builder.staticQubit(0);
-      auto q1 = builder.staticQubit(1);
-      const auto outputs =
-          controlledPhase ? builder.cp(.37, q0, q1) : builder.rzz(.37, q0, q1);
-      builder.sink(outputs.first);
-      builder.sink(outputs.second);
-      return llvm::SmallVector<Value>{};
-    });
+    const auto makeCircuit = [&](double angle) {
+      return build([&](QCOProgramBuilder& builder) {
+        auto q0 = builder.staticQubit(0);
+        auto q1 = builder.staticQubit(1);
+        auto [a, b] = controlledPhase ? builder.cp(angle, q0, q1)
+                                      : builder.rzz(angle, q0, q1);
+        builder.sink(a);
+        builder.sink(b);
+        return llvm::SmallVector<Value>{};
+      });
+    };
+    auto original = makeCircuit(.37);
     auto function = mainFunction(*original);
     ASSERT_TRUE(mlir::succeeded(function.insertArgument(
         0, mlir::Float64Type::get(context.get()), {}, function.getLoc())));
@@ -3297,12 +3299,8 @@ TEST_F(TargetSynthesisTest,
       }
       ASSERT_TRUE(mlir::succeeded(
           runPass(*synthesized, mlir::qco::createTargetNativeSynthesis())));
-      const auto branches = countOps<mlir::qco::IfOp>(*synthesized);
-      if (branching == 2) {
-        EXPECT_EQ(branches, 1U);
-      } else {
-        EXPECT_EQ(branches, 0U);
-      }
+      EXPECT_EQ(countOps<mlir::qco::IfOp>(*synthesized),
+                branching == 2 ? 1U : 0U);
       EXPECT_TRUE(mlir::succeeded(mlir::verify(*synthesized)));
       EXPECT_TRUE(mlir::succeeded(mlir::qco::verifyLinearity(*synthesized)));
       ASSERT_TRUE(mlir::succeeded(
@@ -3310,10 +3308,7 @@ TEST_F(TargetSynthesisTest,
       for (double angle : {
                0.,
                1e-6,
-               -1e-6,
-               3e-6,
-               -3e-6,
-               6e-6,
+               -1e-8,
                -.37,
                std::numeric_limits<double>::infinity(),
                -std::numeric_limits<double>::infinity(),
@@ -3327,53 +3322,25 @@ TEST_F(TargetSynthesisTest,
         auto constant = mlir::arith::ConstantOp::create(
             builder, entry.getLoc(), builder.getF64FloatAttr(angle));
         entry.getArgument(0).replaceAllUsesWith(constant);
+        actual->walk([&](mlir::qco::IfOp branch) {
+          auto condition = mlir::dyn_cast_if_present<mlir::IntegerAttr>(
+              mlir::mqt::valueToConstantAttr(branch.getCondition()));
+          ASSERT_TRUE(condition);
+          EXPECT_EQ(condition.getValue().getBoolValue(), angle != 0.);
+        });
         if (!std::isfinite(angle)) {
-          actual->walk([&](mlir::qco::IfOp branch) {
-            auto condition = mlir::dyn_cast_if_present<mlir::IntegerAttr>(
-                mlir::mqt::valueToConstantAttr(branch.getCondition()));
-            ASSERT_TRUE(condition);
-            EXPECT_FALSE(condition.getValue().getBoolValue());
-          });
           continue;
         }
-        const double pauliAngle = controlledPhase ? -angle / 2. : angle;
-        const double floor = mlir::qco::decomposition::WEYL_DEFAULT_FIDELITY;
-        const auto fidelity = [](double trace) {
-          return mlir::qco::decomposition::traceToFidelity(trace);
-        };
-        const double scale = controlledPhase ? .5 : 1.;
-        const double bound =
-            std::nextafter(std::sqrt(5. * (1. - floor)) / scale, 0.);
-        const bool approximate = branching == 2 && std::abs(angle) <= bound;
         ASSERT_TRUE(
             mlir::succeeded(runPass(*actual, mlir::createCanonicalizerPass())));
-        auto expected = build([&](QCOProgramBuilder& reference) {
-          auto q0 = reference.staticQubit(0);
-          auto q1 = reference.staticQubit(1);
-          if (approximate && controlledPhase) {
-            q0 = reference.rz(angle / 2., q0);
-            q1 = reference.rz(angle / 2., q1);
-            reference.gphase(angle / 4.);
-          } else if (!approximate) {
-            const auto outputs = controlledPhase ? reference.cp(angle, q0, q1)
-                                                 : reference.rzz(angle, q0, q1);
-            q0 = outputs.first;
-            q1 = outputs.second;
-          }
-          reference.sink(q0);
-          reference.sink(q1);
-          return llvm::SmallVector<Value>{};
-        });
+        auto expected = makeCircuit(angle);
         ::mqt::test::expectStaticUnitaryEqual(*expected, *actual, 2, 1e-12);
-        if (approximate) {
-          EXPECT_GE(fidelity(4. * std::cos(pauliAngle / 2.)), floor);
-        }
       }
     }
   }
 }
 
-TEST_F(TargetSynthesisTest, RuntimePauliApproximationRequiresSupportedFormat) {
+TEST_F(TargetSynthesisTest, RuntimePauliBranchRequiresSupportedFormat) {
   auto program = mlir::parseSourceString<ModuleOp>(R"mlir(module {
     func.func @main(%theta: f64) {
       %a = qco.static 0 : !qco.qubit

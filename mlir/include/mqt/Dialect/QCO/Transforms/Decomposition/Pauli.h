@@ -82,13 +82,12 @@ struct PauliRotationSequence {
 [[nodiscard]] std::optional<PauliRotationSequence>
 getPauliRotations(Operation* operation);
 
-/// Whether the Weyl fidelity bound permits a nearest Clifford rotation.
+/// Whether a Pauli rotation matches a Clifford angle within Weyl precision.
 [[nodiscard]] bool isNearClifford(double angle);
 
 /// Classify the sequence once before comparing native entanglers.
 ///
-/// Constants within the Weyl fidelity bound of a Clifford angle use the matrix
-/// planner to shorten their entangling part.
+/// Clifford angles use the matrix planner to shorten the entangling part.
 [[nodiscard]] std::optional<size_t>
 countPauliRotations(const PauliRotationSequence& sequence);
 
@@ -100,7 +99,7 @@ countPauliRotations(const PauliRotationSequence& sequence);
 emitPauliRotations(RewriterBase& rewriter, Operation* operation,
                    const PauliRotationSequence& sequence,
                    const CompilerTarget::SynthesisBasis& basis, bool reverse,
-                   bool allowRuntimeApproximation = false);
+                   bool allowRuntimeBranch = false);
 
 /// Combine commuting runtime Pauli rotations and intervening SWAPs without
 /// increasing the native two-qubit count.

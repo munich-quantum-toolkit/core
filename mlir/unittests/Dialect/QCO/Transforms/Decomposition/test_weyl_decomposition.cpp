@@ -235,7 +235,7 @@ protected:
 
 TEST_P(WeylDecompositionTest, ReconstructsWithinRequestedFidelity) {
   const Matrix4x4 originalMatrix = GetParam()();
-  for (const double fidelity : {1.0, WEYL_DEFAULT_FIDELITY}) {
+  for (const double fidelity : {WEYL_DEFAULT_FIDELITY, 1. - WEYL_TOLERANCE}) {
     const auto decomposition =
         TwoQubitWeylDecomposition::create(originalMatrix, fidelity);
     ASSERT_TRUE(decomposition.has_value());
@@ -703,15 +703,8 @@ TEST(SqrtISwap, NearChamberBoundaries) {
           countUnitary2QWeyl(canonical->coordinates(),
                              {.gate = CompilerTarget::GateKind::SQRTISWAP}),
           result->steps.size());
-      const auto actual = reconstructSqrtISwap(*result);
       EXPECT_TRUE(
-          actual.isApprox(canonical->unitaryMatrix(), 2. * WEYL_TOLERANCE));
-      const auto overlap = (target.adjoint() * actual).trace();
-      EXPECT_GE(traceToFidelity(overlap), WEYL_DEFAULT_FIDELITY - 2e-15);
-      EXPECT_NEAR(std::arg(overlap), 0., 1e-12);
-      if (traceToFidelity(target.trace()) >= WEYL_DEFAULT_FIDELITY) {
-        EXPECT_EQ(result->steps.size(), 0U);
-      }
+          reconstructSqrtISwap(*result).isApprox(target, 2. * WEYL_TOLERANCE));
     }
   }
 }
