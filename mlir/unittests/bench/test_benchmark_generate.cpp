@@ -10,7 +10,6 @@
 
 #include "bench/GHZ.hpp"
 #include "bench/JSON.hpp"
-#include "bench/LogicalStatePreparation.hpp"
 #include "bench/ModularMultiplier.hpp"
 #include "bench/QAE.hpp"
 #include "bench/QFTAdder.hpp"
@@ -20,17 +19,12 @@
 #include "mqt/Compiler/Programs.h"
 #include "mqt/Compiler/Target.h"
 #include "mqt/Compiler/TargetEnvironment.h"
-#include "mqt/Dialect/MQT/IR/MQTDialect.h"
-#include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
 #include "mqt/bench/Generate.h"
 
 #include "PortableExecution.h"
-#include "TestUtils.h"
 #include "support/TestSupport.hpp"
 
 #include "gtest/gtest.h"
-
-#include "mlir/Dialect/SCF/IR/SCF.h"
 
 #include "llvm/Support/Error.h"
 #include "llvm/Support/LogicalResult.h"
@@ -38,17 +32,16 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
-#include <string_view>
 #include <utility>
 #include <variant>
-#include <vector>
 
 namespace mqt::bench {
 
 using namespace mlir;
+using test::expectOpenQASMRoundTrip;
+using test::expectOpenQASMSampling;
 using test::expectPortableExecution;
 using test::expectQIRSampling;
-using test::expectReference;
 
 TEST(GenerateProgramTest, ResolvesInstanceMetadata) {
   const auto benchmark = llvm::cantFail(GHZ::create({.qubits = 3}));
@@ -125,45 +118,6 @@ TEST(GenerateProgramTest, RunsMeasurementBasedGHZThroughJeffAndAdaptiveQIR) {
   }
 }
 
-template <class Benchmark>
-static void expectOpenQASMSampling(const Benchmark& benchmark,
-                                   std::string_view source, size_t shots,
-                                   bool hasLoop = false) {
-  auto restored = QCProgram::fromOpenQASMString(source);
-  MQT_ASSERT_SUCCESS(restored);
-  if (hasLoop) {
-    EXPECT_GT(test::countOps<scf::ForOp>(restored->module()), 0);
-  }
-  auto qco = std::move(*restored).intoQCO();
-  ASSERT_TRUE(mlir::succeeded(qco));
-  auto counts = qco::sample(mlir::mqt::getEntryPoint(qco->module()), shots, 17);
-  ASSERT_TRUE(succeeded(counts));
-  expectReference(benchmark, *counts);
-}
-
-template <class Benchmark>
-static void expectOpenQASMRoundTrip(const Benchmark& benchmark, size_t shots) {
-  SCOPED_TRACE(toManifestJSON(benchmark));
-  auto qc = generate(benchmark);
-  ASSERT_TRUE(mlir::succeeded(qc));
-  const bool hasLoop = test::countOps<scf::ForOp>(qc->module()) != 0;
-  for (const bool optimize : {false, true}) {
-    SCOPED_TRACE(optimize);
-    FailureOr<OpenQASMProgram> qasm = failure();
-    if (optimize) {
-      auto compiled = runDefaultPipeline(CompilerInput{qc->copy()},
-                                         ProgramFormat::OpenQASM3);
-      MQT_ASSERT_SUCCESS(compiled);
-      qasm = std::get<OpenQASMProgram>(std::move(*compiled));
-    } else {
-      qasm = qc->copy().intoOpenQASM3();
-    }
-    ASSERT_TRUE(mlir::succeeded(qasm));
-    ASSERT_NO_FATAL_FAILURE(
-        expectOpenQASMSampling(benchmark, qasm->source, shots, hasLoop));
-  }
-}
-
 TEST(GenerateProgramTest,
      RoundTripsStructuredOpenQASMThroughBothCompilerPaths) {
   expectOpenQASMRoundTrip(
@@ -186,31 +140,6 @@ TEST(GenerateProgramTest,
                           })),
                           2048);
   expectOpenQASMRoundTrip(llvm::cantFail(Shor::create({.number = 15})), 64);
-  expectOpenQASMRoundTrip(llvm::cantFail(LogicalStatePreparation::create()), 8);
-  expectOpenQASMRoundTrip(llvm::cantFail(LogicalStatePreparation::create(
-                              {.verificationRounds = 2})),
-                          8);
-}
-
-TEST(GenerateProgramTest, RoutesRepeatedChecksAtSurfaceCodeBoundaries) {
-  const auto benchmark = llvm::cantFail(
-      LogicalStatePreparation::create({.verificationRounds = 2}));
-  // A zero-trip boundary loop must not expose an out-of-range neighbor
-  // when the mapper specializes the checks inside a repeated round.
-  std::vector<CompilerTarget::Coupling> line;
-  for (size_t i = 1; i < 15; ++i) {
-    line.emplace_back(i - 1, i);
-  }
-  const auto target = llvm::cantFail(CompilerTarget::create(
-      15, CompilerTarget::Connectivity::fromCouplings(line),
-      CompilerTarget::NativeOperations::unrestricted()));
-  const TargetEnvironment env(
-      target, llvm::cantFail(PayloadSpecification::forProgramFormat(
-                  ProgramFormat::QIRAdaptive)));
-  auto compiled = runDefaultPipeline(
-      CompilerInput{::mqt::test::value(generate(benchmark))}, env);
-  MQT_ASSERT_SUCCESS(compiled);
-  expectQIRSampling(benchmark, std::get<QIRProgram>(std::move(*compiled)), 8);
 }
 
 template <class Benchmark>
