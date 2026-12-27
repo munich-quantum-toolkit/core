@@ -111,12 +111,7 @@ TEST_F(QCOReplaceClassicalControlsTest, replaceClassicalControlsOnlyControl) {
   Value c0;
   std::tie(q0, c0) = programBuilder.measure(q0);
   std::tie(q0, q1) = programBuilder.cx(q0, q1);
-  Value c1;
-  std::tie(q1, c1) = programBuilder.measure(q1);
-
-  programBuilder.sink(q0);
-  programBuilder.sink(q1);
-  program = programBuilder.finalize({c0, c1});
+  program = programBuilder.finalize({c0, programBuilder.measure(q1).second});
 
   auto r0 = referenceBuilder.allocQubit();
   auto r1 = referenceBuilder.allocQubit();
@@ -128,12 +123,8 @@ TEST_F(QCOReplaceClassicalControlsTest, replaceClassicalControlsOnlyControl) {
 
   r1 = referenceBuilder.qcoIf(
       cr0, r1, [&](Value qubit) -> Value { return referenceBuilder.x(qubit); });
-  Value cr1;
-  std::tie(r1, cr1) = referenceBuilder.measure(r1);
-  referenceBuilder.sink(r0);
-  referenceBuilder.sink(r1);
-
-  reference = referenceBuilder.finalize({cr0, cr1});
+  reference =
+      referenceBuilder.finalize({cr0, referenceBuilder.measure(r1).second});
 
   checkResult();
 }
@@ -155,15 +146,11 @@ TEST_F(QCOReplaceClassicalControlsTest,
         return SmallVector<Value>{programBuilder.x(targets[0])};
       });
 
-  Value c1;
-  std::tie(q1, c1) = programBuilder.measure(q01[1]);
-  Value c2;
-  std::tie(q2, c2) = programBuilder.measure(q2Vec[0]);
-
-  programBuilder.sink(q01[0]);
-  programBuilder.sink(q1);
-  programBuilder.sink(q2);
-  program = programBuilder.finalize({c0, c1, c2});
+  program = programBuilder.finalize({
+      c0,
+      programBuilder.measure(q01[1]).second,
+      programBuilder.measure(q2Vec[0]).second,
+  });
 
   auto r0 = referenceBuilder.allocQubit();
   auto r1 = referenceBuilder.allocQubit();
@@ -182,15 +169,11 @@ TEST_F(QCOReplaceClassicalControlsTest,
         const auto [t1, t2] = referenceBuilder.cx(inputT1, inputT2);
         return SmallVector<Value>{t1, t2};
       });
-  Value cr1;
-  std::tie(r1, cr1) = referenceBuilder.measure(r12[0]);
-  Value cr2;
-  std::tie(r2, cr2) = referenceBuilder.measure(r12[1]);
-  referenceBuilder.sink(r0);
-  referenceBuilder.sink(r1);
-  referenceBuilder.sink(r2);
-
-  reference = referenceBuilder.finalize({cr0, cr1, cr2});
+  reference = referenceBuilder.finalize({
+      cr0,
+      referenceBuilder.measure(r12[0]).second,
+      referenceBuilder.measure(r12[1]).second,
+  });
 
   checkResult();
 }
@@ -214,13 +197,8 @@ TEST_F(QCOReplaceClassicalControlsTest,
         return SmallVector<Value>{programBuilder.x(targets[0])};
       });
 
-  Value c2;
-  std::tie(q2, c2) = programBuilder.measure(q2Vec[0]);
-
-  programBuilder.sink(q01[0]);
-  programBuilder.sink(q01[1]);
-  programBuilder.sink(q2);
-  program = programBuilder.finalize({c0, c1, c2});
+  program = programBuilder.finalize(
+      {c0, c1, programBuilder.measure(q2Vec[0]).second});
 
   auto r0 = referenceBuilder.allocQubit();
   auto r1 = referenceBuilder.allocQubit();
@@ -239,13 +217,8 @@ TEST_F(QCOReplaceClassicalControlsTest,
   r2 = referenceBuilder.qcoIf(andOp.getResult(), r2, [&](Value qubit) -> Value {
     return referenceBuilder.x(qubit);
   });
-  Value cr2;
-  std::tie(r2, cr2) = referenceBuilder.measure(r2);
-  referenceBuilder.sink(r0);
-  referenceBuilder.sink(r1);
-  referenceBuilder.sink(r2);
-
-  reference = referenceBuilder.finalize({cr0, cr1, cr2});
+  reference = referenceBuilder.finalize(
+      {cr0, cr1, referenceBuilder.measure(r2).second});
 
   checkResult();
 }
@@ -260,14 +233,11 @@ TEST_F(QCOReplaceClassicalControlsTest, doNotReplaceMeasuredNonPhaseTarget) {
   std::tie(target, initialTargetOutcome) = programBuilder.measure(target);
   std::tie(control, target) = programBuilder.cx(control, target);
 
-  Value controlOutcome;
-  Value targetOutcome;
-  std::tie(control, controlOutcome) = programBuilder.measure(control);
-  std::tie(target, targetOutcome) = programBuilder.measure(target);
-  programBuilder.sink(control);
-  programBuilder.sink(target);
-  program = programBuilder.finalize(
-      {initialTargetOutcome, controlOutcome, targetOutcome});
+  program = programBuilder.finalize({
+      initialTargetOutcome,
+      programBuilder.measure(control).second,
+      programBuilder.measure(target).second,
+  });
 
   reference = program->clone();
 
@@ -287,15 +257,11 @@ TEST_F(QCOReplaceClassicalControlsTest,
   auto [controlOut, targetsOut] =
       programBuilder.cswap(control, target0, target1);
 
-  Value target0Outcome;
-  Value target1Outcome;
-  std::tie(target0, target0Outcome) = programBuilder.measure(targetsOut.first);
-  std::tie(target1, target1Outcome) = programBuilder.measure(targetsOut.second);
-  programBuilder.sink(controlOut);
-  programBuilder.sink(target0);
-  programBuilder.sink(target1);
-  program =
-      programBuilder.finalize({controlOutcome, target0Outcome, target1Outcome});
+  program = programBuilder.finalize({
+      controlOutcome,
+      programBuilder.measure(targetsOut.first).second,
+      programBuilder.measure(targetsOut.second).second,
+  });
 
   auto referenceControl = referenceBuilder.h(referenceBuilder.allocQubit());
   auto referenceTarget0 = referenceBuilder.h(referenceBuilder.allocQubit());
@@ -311,19 +277,10 @@ TEST_F(QCOReplaceClassicalControlsTest,
         return {out0, out1};
       });
 
-  Value referenceTarget0Outcome;
-  Value referenceTarget1Outcome;
-  std::tie(referenceTarget0, referenceTarget0Outcome) =
-      referenceBuilder.measure(referenceTargets[0]);
-  std::tie(referenceTarget1, referenceTarget1Outcome) =
-      referenceBuilder.measure(referenceTargets[1]);
-  referenceBuilder.sink(referenceControl);
-  referenceBuilder.sink(referenceTarget0);
-  referenceBuilder.sink(referenceTarget1);
   reference = referenceBuilder.finalize({
       referenceControlOutcome,
-      referenceTarget0Outcome,
-      referenceTarget1Outcome,
+      referenceBuilder.measure(referenceTargets[0]).second,
+      referenceBuilder.measure(referenceTargets[1]).second,
   });
 
   checkResult();
@@ -358,12 +315,7 @@ TEST_F(QCOReplaceClassicalControlsTest, replaceClassicalControlsSwapPhase) {
   Value c0;
   std::tie(q0, c0) = programBuilder.measure(q0);
   std::tie(q1, q0) = programBuilder.cz(q1, q0);
-  Value c1;
-  std::tie(q1, c1) = programBuilder.measure(q1);
-
-  programBuilder.sink(q0);
-  programBuilder.sink(q1);
-  program = programBuilder.finalize({c0, c1});
+  program = programBuilder.finalize({c0, programBuilder.measure(q1).second});
 
   auto r0 = referenceBuilder.allocQubit();
   auto r1 = referenceBuilder.allocQubit();
@@ -375,12 +327,8 @@ TEST_F(QCOReplaceClassicalControlsTest, replaceClassicalControlsSwapPhase) {
 
   r1 = referenceBuilder.qcoIf(
       cr0, r1, [&](Value qubit) -> Value { return referenceBuilder.z(qubit); });
-  Value cr1;
-  std::tie(r1, cr1) = referenceBuilder.measure(r1);
-  referenceBuilder.sink(r0);
-  referenceBuilder.sink(r1);
-
-  reference = referenceBuilder.finalize({cr0, cr1});
+  reference =
+      referenceBuilder.finalize({cr0, referenceBuilder.measure(r1).second});
 
   checkResult();
 }
@@ -472,17 +420,11 @@ TEST_F(QCOReplaceClassicalControlsTest,
   std::tie(control, controlOutcome) = programBuilder.measure(control);
   std::tie(target, targetOutcome) = programBuilder.measure(target);
   std::tie(control, target) = programBuilder.crz(0.789, control, target);
-  Value outputControlOutcome;
-  Value outputTargetOutcome;
-  std::tie(control, outputControlOutcome) = programBuilder.measure(control);
-  std::tie(target, outputTargetOutcome) = programBuilder.measure(target);
-  programBuilder.sink(control);
-  programBuilder.sink(target);
   program = programBuilder.finalize({
       controlOutcome,
       targetOutcome,
-      outputControlOutcome,
-      outputTargetOutcome,
+      programBuilder.measure(control).second,
+      programBuilder.measure(target).second,
   });
 
   auto referenceControl = referenceBuilder.h(referenceBuilder.allocQubit());
@@ -493,19 +435,11 @@ TEST_F(QCOReplaceClassicalControlsTest,
       referenceBuilder.measure(referenceControl);
   std::tie(referenceTarget, referenceTargetOutcome) =
       referenceBuilder.measure(referenceTarget);
-  Value referenceOutputControlOutcome;
-  Value referenceOutputTargetOutcome;
-  std::tie(referenceControl, referenceOutputControlOutcome) =
-      referenceBuilder.measure(referenceControl);
-  std::tie(referenceTarget, referenceOutputTargetOutcome) =
-      referenceBuilder.measure(referenceTarget);
-  referenceBuilder.sink(referenceControl);
-  referenceBuilder.sink(referenceTarget);
   reference = referenceBuilder.finalize({
       referenceControlOutcome,
       referenceTargetOutcome,
-      referenceOutputControlOutcome,
-      referenceOutputTargetOutcome,
+      referenceBuilder.measure(referenceControl).second,
+      referenceBuilder.measure(referenceTarget).second,
   });
 
   checkResult();
@@ -618,14 +552,11 @@ TEST_F(QCOReplaceClassicalControlsTest,
   std::tie(target0, targetOutcome) = programBuilder.measure(target0);
   auto [outputControl, outputTargets] =
       programBuilder.crzz(theta, control, target0, target1);
-  Value otherTargetOutcome;
-  std::tie(target1, otherTargetOutcome) =
-      programBuilder.measure(outputTargets.second);
-  programBuilder.sink(outputControl);
-  programBuilder.sink(outputTargets.first);
-  programBuilder.sink(target1);
-  program = programBuilder.finalize(
-      {controlOutcome, targetOutcome, otherTargetOutcome});
+  program = programBuilder.finalize({
+      controlOutcome,
+      targetOutcome,
+      programBuilder.measure(outputTargets.second).second,
+  });
 
   auto referenceControl = referenceBuilder.h(referenceBuilder.allocQubit());
   auto referenceTarget0 = referenceBuilder.h(referenceBuilder.allocQubit());
@@ -641,16 +572,10 @@ TEST_F(QCOReplaceClassicalControlsTest,
   referenceTarget1 = referenceBuilder.qcoIf(
       referenceControlOutcome, referenceTarget1,
       [&](Value target) { return referenceBuilder.rz(selectedAngle, target); });
-  Value referenceOtherTargetOutcome;
-  std::tie(referenceTarget1, referenceOtherTargetOutcome) =
-      referenceBuilder.measure(referenceTarget1);
-  referenceBuilder.sink(referenceControl);
-  referenceBuilder.sink(referenceTarget0);
-  referenceBuilder.sink(referenceTarget1);
   reference = referenceBuilder.finalize({
       referenceControlOutcome,
       referenceTargetOutcome,
-      referenceOtherTargetOutcome,
+      referenceBuilder.measure(referenceTarget1).second,
   });
 
   checkResult();
@@ -713,25 +638,13 @@ TEST_F(QCOReplaceClassicalControlsTest, removesRZZWhenAllQubitsAreMeasured) {
   std::tie(target1, target1Outcome) = programBuilder.measure(target1);
   auto [outputControl, outputTargets] =
       programBuilder.crzz(0.789, control, target0, target1);
-  control = outputControl;
-  target0 = outputTargets.first;
-  target1 = outputTargets.second;
-  Value outputControlOutcome;
-  Value outputTarget0Outcome;
-  Value outputTarget1Outcome;
-  std::tie(control, outputControlOutcome) = programBuilder.measure(control);
-  std::tie(target0, outputTarget0Outcome) = programBuilder.measure(target0);
-  std::tie(target1, outputTarget1Outcome) = programBuilder.measure(target1);
-  programBuilder.sink(control);
-  programBuilder.sink(target0);
-  programBuilder.sink(target1);
   program = programBuilder.finalize({
       controlOutcome,
       target0Outcome,
       target1Outcome,
-      outputControlOutcome,
-      outputTarget0Outcome,
-      outputTarget1Outcome,
+      programBuilder.measure(outputControl).second,
+      programBuilder.measure(outputTargets.first).second,
+      programBuilder.measure(outputTargets.second).second,
   });
 
   auto referenceControl = referenceBuilder.h(referenceBuilder.allocQubit());
@@ -746,25 +659,13 @@ TEST_F(QCOReplaceClassicalControlsTest, removesRZZWhenAllQubitsAreMeasured) {
       referenceBuilder.measure(referenceTarget0);
   std::tie(referenceTarget1, referenceTarget1Outcome) =
       referenceBuilder.measure(referenceTarget1);
-  Value referenceOutputControlOutcome;
-  Value referenceOutputTarget0Outcome;
-  Value referenceOutputTarget1Outcome;
-  std::tie(referenceControl, referenceOutputControlOutcome) =
-      referenceBuilder.measure(referenceControl);
-  std::tie(referenceTarget0, referenceOutputTarget0Outcome) =
-      referenceBuilder.measure(referenceTarget0);
-  std::tie(referenceTarget1, referenceOutputTarget1Outcome) =
-      referenceBuilder.measure(referenceTarget1);
-  referenceBuilder.sink(referenceControl);
-  referenceBuilder.sink(referenceTarget0);
-  referenceBuilder.sink(referenceTarget1);
   reference = referenceBuilder.finalize({
       referenceControlOutcome,
       referenceTarget0Outcome,
       referenceTarget1Outcome,
-      referenceOutputControlOutcome,
-      referenceOutputTarget0Outcome,
-      referenceOutputTarget1Outcome,
+      referenceBuilder.measure(referenceControl).second,
+      referenceBuilder.measure(referenceTarget0).second,
+      referenceBuilder.measure(referenceTarget1).second,
   });
 
   checkResult();
@@ -1012,13 +913,8 @@ TEST_F(QCOReplaceClassicalControlsTest,
   r2 = referenceBuilder.qcoIf(andOp.getResult(), r2, [&](Value qubit) -> Value {
     return referenceBuilder.z(qubit);
   });
-  Value cr2;
-  std::tie(r2, cr2) = referenceBuilder.measure(r2);
-  referenceBuilder.sink(r0);
-  referenceBuilder.sink(r1);
-  referenceBuilder.sink(r2);
-
-  reference = referenceBuilder.finalize({cr0, cr1, cr2});
+  reference = referenceBuilder.finalize(
+      {cr0, cr1, referenceBuilder.measure(r2).second});
 
   checkResult();
 }
