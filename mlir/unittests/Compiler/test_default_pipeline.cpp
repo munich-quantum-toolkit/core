@@ -852,37 +852,30 @@ TEST_F(CompilerPipelineTest, DefaultPipelineDerivesTargetOutput) {
 }
 
 TEST_F(CompilerPipelineTest, DefaultPipelineSelectsRequestedProgramFormats) {
-  const std::string qasm = R"(OPENQASM 3.0;
+  const auto input = value(QCProgram::fromOpenQASMString(R"(OPENQASM 3.0;
 include "stdgates.inc";
 qubit q;
 h q;
-)";
-  const auto compile = [&qasm](const ProgramFormat output) {
-    auto input = llvm::cantFail(QCProgram::fromOpenQASMString(qasm));
-    return runDefaultPipeline(CompilerInput{std::move(input)}, output);
+)"));
+  const auto compile = [&input](ProgramFormat output) {
+    return value(runDefaultPipeline(input.copy(), output));
   };
 
-  auto qcOutput = compile(ProgramFormat::QC);
-  auto qcoOutput = compile(ProgramFormat::QCO);
-  auto optimizedQCOOutput = compile(ProgramFormat::QCOOptimized);
-  auto jeffOutput = compile(ProgramFormat::Jeff);
-  MQT_ASSERT_SUCCESS(qcOutput);
-  MQT_ASSERT_SUCCESS(qcoOutput);
-  MQT_ASSERT_SUCCESS(optimizedQCOOutput);
-  MQT_ASSERT_SUCCESS(jeffOutput);
-  EXPECT_TRUE(std::holds_alternative<QCProgram>(*qcOutput));
-  EXPECT_TRUE(std::holds_alternative<QCOProgram>(*qcoOutput));
-  EXPECT_TRUE(std::holds_alternative<QCOProgram>(*optimizedQCOOutput));
-  EXPECT_TRUE(std::holds_alternative<JeffProgram>(*jeffOutput));
+  EXPECT_TRUE(std::holds_alternative<QCProgram>(compile(ProgramFormat::QC)));
+  EXPECT_TRUE(
+      std::holds_alternative<QCProgram>(compile(ProgramFormat::QCImport)));
+  EXPECT_TRUE(std::holds_alternative<QCOProgram>(compile(ProgramFormat::QCO)));
+  EXPECT_TRUE(
+      std::holds_alternative<QCOProgram>(compile(ProgramFormat::QCOOptimized)));
+  EXPECT_TRUE(
+      std::holds_alternative<JeffProgram>(compile(ProgramFormat::Jeff)));
 
-  auto profiledInput = QCProgram::fromOpenQASMString(qasm);
-  MQT_ASSERT_SUCCESS(profiledInput);
   llvm::SmallString<128> profilePath;
   ASSERT_FALSE(llvm::sys::fs::createTemporaryFile("mqt-action-profile", "json",
                                                   profilePath));
   const llvm::FileRemover cleanup(profilePath);
-  auto profiled = runDefaultPipeline(CompilerInput{std::move(*profiledInput)},
-                                     ProgramFormat::QCOOptimized, std::nullopt,
+  auto profiled = runDefaultPipeline(input.copy(), ProgramFormat::QCOOptimized,
+                                     std::nullopt,
                                      {
                                          .enableTiming = true,
                                          .enableStatistics = true,
@@ -895,59 +888,34 @@ h q;
   ASSERT_TRUE(profile);
   EXPECT_TRUE((*profile)->getBuffer().contains("QCToQCO"));
 
-  auto customPipelineInput = QCProgram::fromOpenQASMString(qasm);
-  MQT_ASSERT_SUCCESS(customPipelineInput);
   EXPECT_TRUE(llvm::errorToBool(
-      (runDefaultPipeline(CompilerInput{std::move(*customPipelineInput)},
-                          ProgramFormat::QCO,
+      (runDefaultPipeline(input.copy(), ProgramFormat::QCO,
                           "builtin.module(merge-single-qubit-rotation-gates)"))
           .takeError()));
 
   auto base = compile(ProgramFormat::QIRBase);
-  MQT_ASSERT_SUCCESS(base);
-  ASSERT_TRUE(std::holds_alternative<QIRProgram>(*base));
-  EXPECT_EQ(std::get<QIRProgram>(*base).profile(), QIRProfile::Base);
+  ASSERT_TRUE(std::holds_alternative<QIRProgram>(base));
+  EXPECT_EQ(std::get<QIRProgram>(base).profile(), QIRProfile::Base);
   EXPECT_TRUE(
-      mlir::succeeded(std::get<QIRProgram>(std::move(*base)).intoLLVMIR()));
+      mlir::succeeded(std::get<QIRProgram>(std::move(base)).intoLLVMIR()));
 
   auto adaptive = compile(ProgramFormat::QIRAdaptive);
-  MQT_ASSERT_SUCCESS(adaptive);
-  ASSERT_TRUE(std::holds_alternative<QIRProgram>(*adaptive));
-  EXPECT_EQ(std::get<QIRProgram>(*adaptive).profile(), QIRProfile::Adaptive);
+  ASSERT_TRUE(std::holds_alternative<QIRProgram>(adaptive));
+  EXPECT_EQ(std::get<QIRProgram>(adaptive).profile(), QIRProfile::Adaptive);
 
-  auto imported = QCProgram::fromOpenQASMString(qasm);
-  MQT_ASSERT_SUCCESS(imported);
-  auto importedResult = runDefaultPipeline(CompilerInput{std::move(*imported)},
-                                           ProgramFormat::QCImport);
-  MQT_ASSERT_SUCCESS(importedResult);
-  EXPECT_TRUE(std::holds_alternative<QCProgram>(*importedResult));
-
-  auto qcoInput = QCProgram::fromOpenQASMString(qasm);
-  MQT_ASSERT_SUCCESS(qcoInput);
-  auto qco = std::move(*qcoInput).intoQCO();
-  ASSERT_TRUE(mlir::succeeded(qco));
+  auto qco = value(input.copy().intoQCO());
   EXPECT_TRUE(llvm::errorToBool(
-      (runDefaultPipeline(CompilerInput{qco->copy()}, ProgramFormat::QCImport))
-          .takeError()));
+      (runDefaultPipeline(qco.copy(), ProgramFormat::QCImport)).takeError()));
   EXPECT_TRUE(llvm::errorToBool(
-      (runDefaultPipeline(CompilerInput{qco->copy()}, ProgramFormat::QCImport,
+      (runDefaultPipeline(qco.copy(), ProgramFormat::QCImport,
                           "merge-single-qubit-rotation-gates"))
           .takeError()));
-  auto fromQCO =
-      runDefaultPipeline(CompilerInput{std::move(*qco)}, ProgramFormat::QC);
-  MQT_ASSERT_SUCCESS(fromQCO);
-  EXPECT_TRUE(std::holds_alternative<QCProgram>(*fromQCO));
+  auto fromQCO = value(runDefaultPipeline(qco.copy(), ProgramFormat::QC));
+  EXPECT_TRUE(std::holds_alternative<QCProgram>(fromQCO));
 
-  auto jeffInput = QCProgram::fromOpenQASMString(qasm);
-  MQT_ASSERT_SUCCESS(jeffInput);
-  auto jeffQCO = std::move(*jeffInput).intoQCO();
-  ASSERT_TRUE(mlir::succeeded(jeffQCO));
-  auto jeff = std::move(*jeffQCO).intoJeff();
-  ASSERT_TRUE(mlir::succeeded(jeff));
-  auto fromJeff =
-      runDefaultPipeline(CompilerInput{std::move(*jeff)}, ProgramFormat::QC);
-  MQT_ASSERT_SUCCESS(fromJeff);
-  EXPECT_TRUE(std::holds_alternative<QCProgram>(*fromJeff));
+  auto jeff = value(std::move(qco).intoJeff());
+  auto fromJeff = value(runDefaultPipeline(std::move(jeff), ProgramFormat::QC));
+  EXPECT_TRUE(std::holds_alternative<QCProgram>(fromJeff));
 }
 
 TEST_F(CompilerPipelineTest, UnsupportedTargetOutputConsumesInput) {
